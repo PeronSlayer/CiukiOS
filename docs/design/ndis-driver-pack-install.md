@@ -1535,3 +1535,217 @@ Manager: `C:\WINDOWS\SYSTEM\Prounstl.exe`, `e1000325.din` and
 `ndis-destfiles-restart` (one destination held open by a program during the
 install: replaced at the next boot, not before), and `ndis-delservice-marvell`
 (the Marvell install logs `yukon`/`sk98wxp` as absent).
+
+## Round 12: STOPSERVICE, long destination names, originals kept by rename
+
+Lead decisions of 2026-11-28 11:00 (follow Windows; no restriction without
+the owner). Written 2026-11-28; host-tested; no QEMU or hardware run. They
+close known gaps (1), (3) and (4) of Round 11.
+
+Research. Wine [install.c](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/install.c)
+`del_service` (lines 1467-1484 of the current file): `OpenServiceW(scm,
+name, SERVICE_STOP | DELETE)`; `ERROR_SERVICE_DOES_NOT_EXIST` returns
+success; `if (flags & SPSVCINST_STOPSERVICE) ControlService(service,
+SERVICE_CONTROL_STOP, &status);` with its result unused; then
+`DeleteService`. Microsoft [ControlService](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-controlservice):
+SERVICE_CONTROL_STOP "Notifies a service that it should stop";
+ERROR_SERVICE_NOT_ACTIVE "The service has not been started". Microsoft
+[MINIPORT_UNLOAD](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nc-ndis-miniport_unload):
+NDIS "will not call MiniportDriverUnload until after NDIS calls the
+MiniportHaltEx function one time for each device instance";
+[MINIPORT_HALT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nc-ndis-miniport_halt)
+lists the stop/remove reasons (the NDIS 5 page of MiniportHalt is no longer
+published). Microsoft [Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file):
+the reserved characters `< > : " / \ | ? *`, "characters whose integer
+representations are in the range from 1 through 31", the reserved names
+CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, "also avoid these names followed
+immediately by an extension", and "Do not end a file or directory name with
+a space or a period". Microsoft [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw):
+a move to another volume "simulates the move by using the CopyFile and
+DeleteFile functions" (a same-volume move does not copy);
+MOVEFILE_DELAY_UNTIL_REBOOT moves "until the operating system is restarted".
+The local Resource Kit, Chapter 25 (`wrkc25_5.htm`): "After you install an
+application, Windows 98 checks for files that are commonly overwritten by
+setup applications. If any are found, a dialog box appears, enabling you to
+restore the files from the hidden \Windows\Sysbckup directory".
+
+Decision 1, STOPSERVICE. `struct sysvc_pack_ops` gains `stop(ctx, device)`
+with ControlService(SERVICE_CONTROL_STOP) meaning: 0 stopped, 1 not active
+(ERROR_SERVICE_NOT_ACTIVE), <0 failed. The call-99 adapter and the REGISTRY
+participant route both pass `pack_stop` (`proc/syscalls_sysvc.c`), which
+mediates the kernel's `ndis_installed_service_stop` (`ndis/installed.c`): a
+published interface leaves the stack through `netif_stop`, whose NDIS stop
+(`ndis/netif.c`) issues MiniportHalt and then stops and fences the host; an
+unpublished adapter is halted the same way; one still initializing has its
+host stopped (NDIS halts only initialized adapters). A completed stop closes
+any open probe attempt and leaves the instance SKIPPED with reason
+`service_stopped`; package admission already skips a package whose service
+was deleted (Round 11), as Windows does not start a deleted service. A halt
+that does not complete within the 2 s control deadline, or a stop without
+an idle proof, is a fault (quarantine and the durable CKA1 attempt). The
+SYSTEM transaction records, while resolving DelService, the device of each
+installed package whose service it deletes with SPSVCINST_STOPSERVICE, and
+calls `stop` for each once the deletion is committed (after COMMIT and the
+journal cleanup, or after FINISH on the participant route): a rolled-back
+installation stops nothing. As in SetupAPI the stop result never fails the
+installation; it is logged (`stop: stopped|not active|failed`). An
+installation interrupted after COMMIT completes at recovery without the
+stop; the deleted package is then no longer admitted, so its host does not
+run after the next start.
+
+Decision 2, destination names. Destination subdirectories, DelFiles names
+and CopyFiles destination names accept every Windows long-name character
+(`ndp_long_name`/`ndp_long_relative`, `ndis/package.c`): refused are only
+the characters Windows rejects (0x00-0x1F, `" * / : < > ? \ |`), DEL (the
+CiukiOS VFS refuses it: `fs/path.c` `path_validate_name`), a trailing space
+or period, the reserved device names with or without an extension, and
+".", ".." or empty components (traversal outside the DIRID root). Bytes
+0x80-0xFF are letters of the manifest's ANSI page; the SYSTEM transaction
+spells paths as the VFS's UTF-8 (`ndp_ansi_utf8`, `ndis/setup_files.c`).
+Store names stay strict: NDP v6 (161,480 bytes,
+`CIUKI_DRIVER_PACK_MANIFEST_BYTES`; exact v5 prefix and seal, 159,432 bytes)
+appends `destination_names[32][64]`, the CopyFiles destination name of a
+file whose name is not a strict store name; the importer stores those bytes
+as `lfnNN.dat`. A v5 record keeps its strict rules; a long name needs a
+destination, never spells the store name itself, and a strict name that is
+a device to Windows (`CON.dat`) is no destination either. Records keep
+UTF-8 target paths of at most 256 bytes (Windows MAX_PATH less
+`C:\WINDOWS\` for an ASCII path): the owned record (`files.ndp`, NDF1
+version 2; the Round 11 version 1 is read exactly and widened) and the
+restart record (NDQ1 version 2; version 1 read exactly). A Round 11 plan
+(NDP5 version 1) is not replayed: its before-images were copies this code no
+longer reads; recovery refuses and admission stays closed (no Round 11 image
+left the lead's QEMU runs).
+
+Decision 3, originals kept by rename. No target is copied any more, so its
+size does not matter (the 64 MiB bound is gone; observation streams 4 KiB
+reads for the hash and version). When a write or DelFiles step applies, the
+target (verified to still hold the bytes the plan observed, else ESTALE)
+moves through the administrator-bound table to `~nd<seal><step>.old` beside
+it (proving that administrator may rename it), then through the SYSTEM table
+into the store: to the next package's `oNN.ndp` when those bytes are its
+original, otherwise to the journal's `bNN.ndp`, discarded after COMMIT. A
+removal (or an update for targets it no longer covers) moves the previous
+package's original back from `<previous>.remove/oNN.ndp`; an update takes
+the previous package's originals over by rename (plan step ADOPT). Only an
+original another installed package keeps is copied, inside the store. An
+in-use target is replaced at the next restart as before; the restart moves
+the replaced target into its owner's `oNN.ndp` when it still holds the
+recorded original (otherwise it is replaced as Windows replaces it, and
+logged); until then the package has no original for that target and its
+removal leaves the target alone. Recovery before COMMIT reverses every step
+by renames it can repeat after any interruption: new bytes leave the target
+(a next-package copy is deleted, a previous original moves back to
+`.remove`), then the kept bytes (beside the target, in the journal or in the
+next package) move back; a foreign change still wins. Renames reserve fresh
+LFN slots (`vfs_rename_relocate`): FAT's in-place rename keeps the short
+entry's index and fails when a longer name needs more slots.
+
+Decision 4. The destination-file cases of H16 run in their own runner,
+`tests/host/security/test_driver_pack_files.py` (the same program in its
+`driver-pack-files` mode; 45 s including the build), so the main H16 runner
+(237 s including the build) stays under its 300 s program limit. The main
+runner now creates `C:\WINDOWS\SYSTEM` before its resource baseline, as the
+moved cases did: the namespace keeps a directory identity until teardown.
+`test_updateux.py` (services group) and `test_policy_coverage.py` build the
+H16 program through `test_system_services.build`, replacing copies of its
+source list that had lost the registry participant sources and include path.
+
+Host tests: the Round 11 H16 cases (35) on the rename design; Round 12 H16
+cases: originals and update hand-over by rename (the same first cluster),
+the journal keeping replaced bytes until COMMIT, every rename of an install,
+an update, a removal and a rollback interrupted (28 cases, two recoveries
+each), long destination names with spaces and an ANSI letter through
+install and removal, 13 Windows-rejected names and 7 refused subdirectories,
+v5/v6 rules, and STOPSERVICE (stopped, not active, failed, no flag,
+rolled back, already deleted); `installed_test.c` (netif stop, halt,
+initializing, busy, halt timeout, unproved idle); importer long names
+(`package_test.c`); `ndp_ansi_utf8` and long-name leaves
+(`setup_files_test.c`); the exact v5 reader (`manifest_versions_test.c`).
+
+Lead runtime evidence for this section (QEMU or hardware, not run here):
+`ndis-delservice-stop` (two NDIS packages; installing one whose INF deletes
+the other's service with 0x200 halts and stops the other's running host,
+`stop: stopped` in the log, its interface leaves Network Neighborhood),
+`ndis-destfiles-lfn` (a package whose DestinationDirs names a subdirectory
+with spaces: the files appear there and removal restores the previous
+state), `ndis-destfiles-large` (an existing destination larger than 64 MiB
+on the image is replaced and restored by rename, no second copy on the
+volume).
+
+## Round 12: device co-installers, a contract for review (not implemented)
+
+AGENTS.md requires a reviewed contract before a new mechanism's code. This
+section is that proposal for the helper item of the Remaining list; no code
+runs a vendor DLL yet, and the importer still ignores `[DDInstall.CoInstallers]`
+sections (so a package installs without its co-installer, as before).
+
+Measured on the owner's pack (read-only scan of its 89 `Class=Net` INFs,
+2026-11-28): 87 carry decorated NT sections and the other two are
+`$Windows NT$` INFs; 38 declare `CoInstallers32` (37 through a
+`.CoInstallers` section): `intelnic.dll` 8, `nicco.dll` 7, `cinsx500.dll` 4,
+`w29ncpa.dll` 3, `fdco1ins.dll` 3, `etcoinst.dll`, `3c99x.dll`, `fdco1.dll`,
+`nvcoe.dll`, `wl5cfg.dll`, `w20ncpa.dll`, `aeiwlcfg.cpl` 2 each, others 1.
+None uses RegisterDlls/UnregisterDlls, ProfileItems, UpdateInis, RunOnce or
+ClassInstall32; the pack holds no cabinet (CAB Quantum and cabinet sets are
+not needed for it). Windows 98's own setup has no co-installers; they belong
+to the NT SetupAPI semantics the selected NT sections carry.
+
+Windows behaviour (Microsoft [Registering a Device-Specific Co-installer](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/registering-a-device-specific-co-installer),
+[Co-installer Interface](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/co-installer-interface),
+[Co-installer Operation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/co-installer-operation)):
+the `.CoInstallers` section copies the DLL (DIRID 11) and adds `HKR,,CoInstallers32,0x00010000,"file,entry"`
+(REG_MULTI_SZ; the entry defaults to `CoDeviceInstall`); "Device-specific
+co-installers are registered during the process of installing a device,
+when the Coinstallers INF section is processed", and SetupAPI "then calls the
+co-installers at each subsequent step". The entry is `DWORD CALLBACK
+(DI_FUNCTION, HDEVINFO, PSP_DEVINFO_DATA, PCOINSTALLER_CONTEXT_DATA)`;
+NO_ERROR, ERROR_DI_POSTPROCESSING_REQUIRED ("called again after the Class
+Installer has processed the request") or another error, never
+ERROR_DI_DO_DEFAULT. Per DIF request: class co-installers, device
+co-installers, the class installer, the default handler (SetupDiInstallDevice
+for DIF_INSTALLDEVICE), then post-processing "in reverse order", also after
+an earlier failure. Device co-installers take no part in DIF_ALLOW_INSTALL,
+DIF_INSTALLDEVICEFILES or DIF_SELECTBESTCOMPATDRV.
+
+Proposed contract (decisions needed before code; see the report):
+
+1. Declaration. The importer reads the selected `DDInstall.CoInstallers`
+   section: its CopyFiles become ordinary v6 destination files (Round 11/12
+   machinery), its `HKR,,CoInstallers32` value a new v6 helper record
+   `{dll name, entry point}` (at most 8; store name rules as for files; the
+   DLL must be one of the package's destination files). Other AddReg lines of
+   the section are ordinary declared effects. Any other helper form refuses
+   with its own reason.
+2. Runner. `apps/ndhelper` (new): a Win32 process started by Device Manager's
+   install/removal flow as the initiating administrator, loading only the
+   recorded DLL from its staged copy, calling the entry with one
+   HDEVINFO/SP_DEVINFO_DATA for the target PCI function and the DIF codes
+   SetupAPI sends from DIF_REGISTER_COINSTALLERS on (install:
+   DIF_REGISTER_COINSTALLERS, DIF_INSTALLINTERFACES, DIF_INSTALLDEVICE,
+   DIF_NEWDEVICEWIZARD_FINISHINSTALL; removal: DIF_REMOVE), with pre- and
+   post-processing as above. Needed from the Win32 lane: a setupapi.dll
+   subset (SetupDiGetDeviceRegistryProperty, SetupDiOpenDevRegKey(DIREG_DRV)
+   to the package's private HKR view, SetupDiGetDeviceInstallParams/
+   SetupDiSetDeviceInstallParams, SetupDiGetSelectedDriver,
+   SetupDiGetDeviceInstanceId), and a process restriction: no network
+   sockets, file writes only below the Windows folder through the
+   administrator's own access.
+3. Effects. The helper's registry writes go to a capture session of the
+   REGISTRY participant bound to the transaction token (reads see the
+   staged plan over the live hives); captured values become declared,
+   package-owned effects of the same SYSTEM transaction, undone by its
+   rollback and by removal. Files it writes outside the package's
+   destinations are recorded as owned destination files.
+4. Placement. Pre-processing of DIF_INSTALLDEVICE runs after staging and
+   before BEGIN; the default handler is the SYSTEM transaction up to APPLY;
+   post-processing runs after APPLY and before COMMIT, so all effects commit
+   or roll back together (Windows starts the device before post-processing;
+   CiukiOS starts it after COMMIT). An error, a crash or a hang (deadline,
+   then termination) of the helper fails the request and rolls back.
+
+Win9x VxD loading, measured: the pack's only Net-class VxD is Cisco's
+`vxdx500.vxd`, in the Windows 9x sections of `netX500.inf`/`netA504.inf`
+(42 model bindings) whose NT sections are selected instead. No NIC of the
+pack needs an LE/VxD loader; whether the item stays open for other media is
+a lead decision.

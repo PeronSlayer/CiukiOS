@@ -2699,8 +2699,12 @@ msgid "Install driver from pack..."
 msgstr "Installa driver dal pacchetto..."
 
 #: apps/control/app.c
-msgid "Remove driver package..."
-msgstr "Rimuovi pacchetto di driver..."
+msgid "Remove package..."
+msgstr "Rimuovi pacchetto..."
+
+#: apps/control/app.c
+msgid "Driver files..."
+msgstr "File del driver..."
 
 #: apps/control/app.c
 msgid "Built-in drivers (kernel build; bindings and boot policy)"
@@ -3208,6 +3212,18 @@ msgstr "Usa predefinito"
 #: apps/control/app.c
 msgid "Default cursor from this scheme."
 msgstr "Cursore predefinito di questa combinazione."
+
+#: apps/control/app.c apps/control/internet.inc
+msgid "Low"
+msgstr "Bassa"
+
+#: apps/control/app.c apps/control/internet.inc
+msgid "High"
+msgstr "Alta"
+
+#: apps/control/app.c
+msgid "Pointer &acceleration:"
+msgstr "&Accelerazione puntatore:"
 
 #: apps/control/app.c
 msgctxt "dialog:control mouse"
@@ -4775,12 +4791,12 @@ msgid "Unsafe dependency path."
 msgstr "Percorso di dipendenza non sicuro."
 
 #: apps/control/driver_pack.c
-msgid "Unsupported dependency or compressed source; no helpers are executed."
-msgstr "Dipendenza non supportata o origine compressa; nessun programma ausiliario viene eseguito."
+msgid "Unsupported dependency type; helper installation is not implemented."
+msgstr "Tipo di dipendenza non supportato; l'installazione dei programmi di supporto non è implementata."
 
 #: apps/control/driver_pack.c
-msgid "Compressed or unsupported source dependency."
-msgstr "Dipendenza di origine compressa o non supportata."
+msgid "Unsupported source dependency type."
+msgstr "Tipo di dipendenza di origine non supportato."
 
 #: apps/control/driver_pack.c
 msgid "Reserved package filename."
@@ -4807,16 +4823,24 @@ msgid "Missing or oversized INF dependency."
 msgstr "Dipendenza INF mancante o troppo grande."
 
 #: apps/control/driver_pack.c
-msgid "Not enough memory for INF."
-msgstr "Memoria insufficiente per il file INF."
+msgid "UTF-8 INF files are unsupported; use system ANSI or UTF-16."
+msgstr "I file INF UTF-8 non sono supportati; utilizzare la codifica ANSI di sistema o UTF-16."
 
 #: apps/control/driver_pack.c
 msgid "Truncated UTF-16 INF."
 msgstr "File INF UTF-16 troncato."
 
 #: apps/control/driver_pack.c
+msgid "Not enough memory for INF."
+msgstr "Memoria insufficiente per il file INF."
+
+#: apps/control/driver_pack.c
 msgid "NUL in INF."
 msgstr "Carattere NUL nel file INF."
+
+#: apps/control/driver_pack.c
+msgid "Malformed UTF-16 INF."
+msgstr "File INF UTF-16 non valido."
 
 #: apps/control/driver_pack.c
 msgid "Oversized or malformed INF line."
@@ -4827,8 +4851,16 @@ msgid "Malformed INF section."
 msgstr "Sezione INF non valida."
 
 #: apps/control/driver_pack.c
+msgid "INF section is not lossless in the system ANSI code page."
+msgstr "La sezione INF non può essere rappresentata senza perdite nella tabella codici ANSI di sistema."
+
+#: apps/control/driver_pack.c
 msgid "Too many INF entries."
 msgstr "Troppe voci INF."
+
+#: apps/control/driver_pack.c
+msgid "Not enough memory for INF parser."
+msgstr "Memoria insufficiente per l'analisi del file INF."
 
 #: apps/control/driver_pack.c
 msgid "Malformed Manufacturer row."
@@ -4847,10 +4879,6 @@ msgid "Malformed model row."
 msgstr "Riga del modello non valida."
 
 #: apps/control/driver_pack.c
-msgid "Unresolved model string."
-msgstr "Stringa del modello non risolta."
-
-#: apps/control/driver_pack.c
 msgid "Malformed model hardware IDs."
 msgstr "ID hardware del modello non validi."
 
@@ -4867,6 +4895,10 @@ msgid "Ambiguous model selection; select an unambiguous INF."
 msgstr "Selezione del modello ambigua; selezionare un file INF non ambiguo."
 
 #: apps/control/driver_pack.c
+msgid "Unresolved or oversized model string."
+msgstr "Stringa del modello non risolta o troppo lunga."
+
+#: apps/control/driver_pack.c
 msgid "Install section name too long."
 msgstr "Nome della sezione di installazione troppo lungo."
 
@@ -4879,24 +4911,28 @@ msgid "Services section name too long."
 msgstr "Nome della sezione Services troppo lungo."
 
 #: apps/control/driver_pack.c
-msgid "Only private HKR registry values are permitted."
-msgstr "Sono consentiti solo valori privati del Registro HKR."
+msgid "Too many declared global registry effects."
+msgstr "Troppe modifiche globali del Registro di sistema dichiarate."
+
+#: apps/control/driver_pack.c
+msgid "Invalid declared global registry effect."
+msgstr "Modifica globale del Registro di sistema dichiarata non valida."
 
 #: apps/control/driver_pack.c
 msgid "Unsupported AddReg type or operation."
 msgstr "Tipo od operazione AddReg non supportati."
 
 #: apps/control/driver_pack.c
-msgid "Unsafe registry key or helper registration."
-msgstr "Chiave del Registro o registrazione di programma ausiliario non sicura."
-
-#: apps/control/driver_pack.c
-msgid "Registry key too long."
-msgstr "Chiave del Registro troppo lunga."
+msgid "Invalid DWORD bytes."
+msgstr "Byte DWORD non validi."
 
 #: apps/control/driver_pack.c
 msgid "Invalid DWORD parameter."
 msgstr "Parametro DWORD non valido."
+
+#: apps/control/driver_pack.c
+msgid "Invalid QWORD parameter."
+msgstr "Parametro QWORD non valido."
 
 #: apps/control/driver_pack.c
 msgid "Invalid binary parameter length."
@@ -4907,12 +4943,56 @@ msgid "Invalid binary parameter."
 msgstr "Parametro binario non valido."
 
 #: apps/control/driver_pack.c
+msgid "Empty interior multi-string parameter."
+msgstr "Parametro multistringa con una stringa interna vuota."
+
+#: apps/control/driver_pack.c
+msgid "Multi-string parameter too long."
+msgstr "Parametro multistringa troppo lungo."
+
+#: apps/control/driver_pack.c
 msgid "Invalid string parameter."
 msgstr "Parametro stringa non valido."
 
 #: apps/control/driver_pack.c
+msgid "Invalid registry parameter type or length."
+msgstr "Tipo o lunghezza del parametro del Registro di sistema non validi."
+
+#: apps/control/driver_pack.c
+msgid "Invalid global registry root, flags or path."
+msgstr "Radice, flag o percorso globale del Registro di sistema non validi."
+
+#: apps/control/driver_pack.c
+msgid "Registry value name too long."
+msgstr "Nome del valore del Registro di sistema troppo lungo."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported global AddReg key or deletion operation."
+msgstr "Chiave AddReg globale od operazione di eliminazione non supportate."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported global AddReg type or operation."
+msgstr "Tipo od operazione AddReg globali non supportati."
+
+#: apps/control/driver_pack.c
 msgid "Too many registry parameters."
 msgstr "Troppi parametri del Registro."
+
+#: apps/control/driver_pack.c
+msgid "Only private HKR registry values are permitted."
+msgstr "Sono consentiti solo valori privati del Registro HKR."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe registry key or helper registration."
+msgstr "Chiave del Registro o registrazione di programma ausiliario non sicura."
+
+#: apps/control/driver_pack.c
+msgid "Registry key too long."
+msgstr "Chiave del Registro troppo lunga."
+
+#: apps/control/driver_pack.c
+msgid "Append target is not a multi-string."
+msgstr "La destinazione dell'aggiunta non è una multistringa."
 
 #: apps/control/driver_pack.c
 msgid "Missing AddReg section."
@@ -4923,6 +5003,46 @@ msgid "Unresolved or malformed AddReg string."
 msgstr "Stringa AddReg non risolta o non valida."
 
 #: apps/control/driver_pack.c
+msgid "Missing DelReg section."
+msgstr "Sezione DelReg mancante."
+
+#: apps/control/driver_pack.c
+msgid "Malformed registry deletion."
+msgstr "Eliminazione dal Registro di sistema non valida."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported DelReg flags or operation."
+msgstr "Flag od operazione DelReg non supportati."
+
+#: apps/control/driver_pack.c
+msgid "Invalid global registry deletion root or path."
+msgstr "Radice o percorso globale dell'eliminazione dal Registro di sistema non validi."
+
+#: apps/control/driver_pack.c
+msgid "Registry deletion string too long."
+msgstr "Stringa di eliminazione dal Registro di sistema troppo lunga."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe registry deletion path."
+msgstr "Percorso di eliminazione dal Registro di sistema non sicuro."
+
+#: apps/control/driver_pack.c
+msgid "Invalid multi-string deletion target."
+msgstr "Destinazione dell'eliminazione multistringa non valida."
+
+#: apps/control/driver_pack.c
+msgid "Malformed DestinationDirs entry."
+msgstr "Voce DestinationDirs non valida."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported destination directory identifier (DIRID)."
+msgstr "Identificatore della cartella di destinazione (DIRID) non supportato."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe destination subdirectory."
+msgstr "Sottocartella di destinazione non sicura."
+
+#: apps/control/driver_pack.c
 msgid "Unsafe source file name."
 msgstr "Nome del file di origine non sicuro."
 
@@ -4931,12 +5051,44 @@ msgid "Malformed SourceDisksFiles."
 msgstr "SourceDisksFiles non valido."
 
 #: apps/control/driver_pack.c
-msgid "Malformed SourceDisksNames."
-msgstr "SourceDisksNames non valido."
+msgid "Unsupported SourceDisksNames flags or fields."
+msgstr "Flag o campi SourceDisksNames non supportati."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe source directory."
+msgstr "Cartella di origine non sicura."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe source tag or cabinet name."
+msgstr "File di riconoscimento o nome del file cabinet di origine non sicuri."
+
+#: apps/control/driver_pack.c
+msgid "Cabinet-only source needs a cabinet name."
+msgstr "Un'origine costituita solo da file cabinet richiede il nome del file cabinet."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported source tag file."
+msgstr "File di riconoscimento dell'origine non supportato."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe source subdirectory."
+msgstr "Sottocartella di origine non sicura."
 
 #: apps/control/driver_pack.c
 msgid "Source path too long."
 msgstr "Percorso di origine troppo lungo."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe destination file name."
+msgstr "Nome del file di destinazione non sicuro."
+
+#: apps/control/driver_pack.c
+msgid "A file is copied to two destinations or with conflicting flags."
+msgstr "Un file viene copiato in due destinazioni o con flag in conflitto."
+
+#: apps/control/driver_pack.c
+msgid "Conflicting source media declarations."
+msgstr "Dichiarazioni dei supporti di origine in conflitto."
 
 #: apps/control/driver_pack.c
 msgid "Missing CopyFiles section."
@@ -4945,6 +5097,50 @@ msgstr "Sezione CopyFiles mancante."
 #: apps/control/driver_pack.c
 msgid "Unsupported CopyFiles operation."
 msgstr "Operazione CopyFiles non supportata."
+
+#: apps/control/driver_pack.c
+msgid "CopyFiles NODECOMP (copy compressed bytes) is not supported."
+msgstr "CopyFiles NODECOMP (copia dei byte compressi) non è supportato."
+
+#: apps/control/driver_pack.c
+msgid "Missing DelFiles section."
+msgstr "Sezione DelFiles mancante."
+
+#: apps/control/driver_pack.c
+msgid "Malformed DelFiles entry."
+msgstr "Voce DelFiles non valida."
+
+#: apps/control/driver_pack.c
+msgid "Too many DelFiles entries."
+msgstr "Troppe voci DelFiles."
+
+#: apps/control/driver_pack.c
+msgid "Missing BitReg section."
+msgstr "Sezione BitReg mancante."
+
+#: apps/control/driver_pack.c
+msgid "Invalid BitReg flags, mask or byte index."
+msgstr "Flag, maschera o indice di byte BitReg non validi."
+
+#: apps/control/driver_pack.c
+msgid "Invalid BitReg registry path or name."
+msgstr "Percorso o nome del Registro di sistema BitReg non validi."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe BitReg private path or helper registration."
+msgstr "Percorso privato BitReg o registrazione di un programma di supporto non sicuri."
+
+#: apps/control/driver_pack.c
+msgid "BitReg target type or byte index is invalid."
+msgstr "Il tipo di destinazione o l'indice di byte BitReg non è valido."
+
+#: apps/control/driver_pack.c
+msgid "Malformed DelService directive."
+msgstr "Direttiva DelService non valida."
+
+#: apps/control/driver_pack.c
+msgid "Too many DelService directives."
+msgstr "Troppe direttive DelService."
 
 #: apps/control/driver_pack.c
 msgid "Exactly one associated miniport service is required."
@@ -5023,8 +5219,20 @@ msgid "Invalid integer default."
 msgstr "Valore intero predefinito non valido."
 
 #: apps/control/driver_pack.c
+msgid "Invalid integer bounds."
+msgstr "Limiti dell'intero non validi."
+
+#: apps/control/driver_pack.c
 msgid "Integer default outside declared range."
 msgstr "Valore intero predefinito fuori dall'intervallo dichiarato."
+
+#: apps/control/driver_pack.c
+msgid "Invalid integer step."
+msgstr "Incremento dell'intero non valido."
+
+#: apps/control/driver_pack.c
+msgid "Integer default does not match declared step."
+msgstr "Il valore predefinito dell'intero non corrisponde all'incremento dichiarato."
 
 #: apps/control/driver_pack.c
 msgid "Default is absent from Ndi enumeration."
@@ -5035,49 +5243,49 @@ msgid "Unsupported Ndi default type."
 msgstr "Tipo di valore predefinito Ndi non supportato."
 
 #: apps/control/driver_pack.c
-msgid "Not enough memory for INF parser."
-msgstr "Memoria insufficiente per l'analisi del file INF."
-
-#: apps/control/driver_pack.c
-msgid "Only NT Net-class packages are eligible."
-msgstr "Sono ammessi solo pacchetti NT di classe Net."
+msgid "Only Net-class packages with an explicit NT installation are eligible."
+msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
 
 #: apps/control/driver_pack.c
 msgid "Missing or oversized driver metadata."
 msgstr "Metadati del driver mancanti o troppo grandi."
 
 #: apps/control/driver_pack.c
-msgid "Missing display name or provider."
-msgstr "Nome visualizzato o fornitore mancante."
+msgid "DelService would delete the package's own miniport service."
+msgstr "DelService eliminerebbe il servizio miniport del pacchetto stesso."
 
 #: apps/control/driver_pack.c
-msgid "Invalid NetworkAddress override."
-msgstr "Valore NetworkAddress sostitutivo non valido."
-
-#: apps/control/driver_pack.c
-msgid "NetworkAddress override must be nonzero unicast."
-msgstr "Il valore NetworkAddress sostitutivo deve essere unicast e diverso da zero."
-
-#: apps/control/driver_pack.c
-msgid "Additional kernel service binary is prohibited."
-msgstr "Non è consentito un ulteriore file binario di servizio del kernel."
+msgid "Invalid display name or provider."
+msgstr "Nome visualizzato o fornitore non validi."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe package directory."
 msgstr "Cartella del pacchetto non sicura."
+
+#: apps/control/driver_pack.c
+msgid "Selected INF text is not lossless in the system ANSI code page."
+msgstr "Il testo INF selezionato non può essere rappresentato senza perdite nella tabella codici ANSI di sistema."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported system locale for INF installation."
+msgstr "Impostazioni internazionali di sistema non supportate per l'installazione da file INF."
+
+#: apps/control/driver_pack.c
+msgid "Staged package does not match its selected INF."
+msgstr "Il pacchetto preparato non corrisponde al file INF selezionato."
 
 #: apps/control/driver_pack_io.c
 msgid "Select a local folder or mounted CD with safe INF paths."
 msgstr "Selezionare una cartella locale o un CD montato con percorsi INF sicuri."
 
 #: apps/control/driver_pack_io.c
-msgid "Binary is not a native i386 PE32 NT driver."
-msgstr "Il file binario non è un driver NT PE32 i386 nativo."
+msgid "Cannot read the system locale for INF installation."
+msgstr "Impossibile leggere le impostazioni internazionali di sistema per l'installazione da file INF."
 
 #: apps/control/driver_pack_io.c
 #, c-format
-msgid "Missing, unsafe, compressed or oversized dependency: %.64s"
-msgstr "Dipendenza mancante, non sicura, compressa o troppo grande: %.64s"
+msgid "Invalid, unsafe or oversized dependency: %.64s"
+msgstr "Dipendenza non valida, non sicura o troppo grande: %.64s"
 
 #: apps/control/driver_pack_io.c
 msgid "Source INF changed during selection; select the package again."
@@ -5086,6 +5294,14 @@ msgstr "Il file INF di origine è cambiato durante la selezione; selezionare di 
 #: apps/control/driver_pack_io.c
 msgid "Invalid or unauthorized package plan."
 msgstr "Piano del pacchetto non valido o non autorizzato."
+
+#: apps/control/driver_pack_io.c
+msgid "Global registry effects require the SYSTEM registry transaction participant."
+msgstr "Le modifiche globali del Registro di sistema richiedono il partecipante SYSTEM alla transazione del Registro."
+
+#: apps/control/driver_pack_io.c
+msgid "Destination files require the SYSTEM driver package transaction."
+msgstr "I file di destinazione richiedono la transazione SYSTEM dei pacchetti di driver."
 
 #: apps/control/driver_pack_io.c
 msgid "Unsafe source path in package plan."
@@ -5139,13 +5355,23 @@ msgstr "Rimozione non riuscita; il pacchetto installato è stato mantenuto."
 msgid "Package disabled; removal cleanup needs retry."
 msgstr "Pacchetto disattivato; ripetere la pulizia della rimozione."
 
-#: apps/control/driver_pack_io.c
+#: apps/control/driver_pack_io.c apps/control/main.c
 msgid "Driver package removed. Native driver remains the default."
 msgstr "Pacchetto di driver rimosso. Il driver nativo rimane quello predefinito."
 
 #: apps/control/driver_pack_ui.c
 msgid "Install driver from pack"
 msgstr "Installa driver dal pacchetto"
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "The driver service was deleted by the installation of %s. Update or reinstall this driver.\n\n"
+msgstr "Il servizio del driver è stato eliminato dall'installazione di %s. Aggiornare o reinstallare il driver.\n\n"
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "Deleted: Windows%s%s%s%s\\%s\n"
+msgstr "Eliminato: Windows%s%s%s%s\\%s\n"
 
 #: apps/control/driver_pack_ui.c
 msgid "No files."
@@ -5174,8 +5400,8 @@ msgstr "INF: %s\n\nImpossibile installare: %s"
 
 #: apps/control/driver_pack_ui.c
 #, c-format
-msgid "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n"
-msgstr "Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"
+msgid "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nStatus: %s\nFiles:\n"
+msgstr "Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nStato: %s\nFile:\n"
 
 #: apps/control/driver_pack_ui.c
 msgid "\nNative driver remains the default."
@@ -5194,6 +5420,10 @@ msgid "Next INF"
 msgstr "INF successivo"
 
 #: apps/control/driver_pack_ui.c
+msgid "No installed driver package is available."
+msgstr "Nessun pacchetto di driver installato disponibile."
+
+#: apps/control/driver_pack_ui.c
 msgid "Pack folder or mounted CD location:"
 msgstr "Cartella del pacchetto o percorso del CD montato:"
 
@@ -5205,7 +5435,7 @@ msgstr "Rimuovi pacchetto di driver"
 msgid "Remove this adapter's imported package? The native driver remains the default."
 msgstr "Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."
 
-#: apps/control/driver_pack_ui.c apps/control/main.c
+#: apps/control/driver_pack_ui.c
 msgid "The location is too long."
 msgstr "Il percorso è troppo lungo."
 
@@ -5673,6 +5903,15 @@ msgstr "La periferica non è più presente nell'inventario. Scegliere Aggiorna."
 #: apps/control/hardware.inc
 msgid "Not enough memory."
 msgstr "Memoria insufficiente."
+
+#: apps/control/hardware.inc
+msgid "Driver change requested. Refresh Device Manager to see its state."
+msgstr "Modifica del driver richiesta. Aggiornare Gestione periferiche per visualizzarne lo stato."
+
+#: apps/control/hardware.inc
+#, c-format
+msgid "The driver change could not complete (%d). The saved hardware profile applies at restart."
+msgstr "Impossibile completare la modifica del driver (%d). Il profilo hardware salvato verrà applicato al riavvio."
 
 #: apps/control/hardware.inc
 msgid "\n\nRestart the computer for the change to take effect."
@@ -6422,16 +6661,8 @@ msgid "Prompt"
 msgstr "Chiedi"
 
 #: apps/control/internet.inc
-msgid "High"
-msgstr "Alta"
-
-#: apps/control/internet.inc
 msgid "Medium-low"
 msgstr "Medio-bassa"
-
-#: apps/control/internet.inc
-msgid "Low"
-msgstr "Bassa"
 
 #: apps/control/internet.inc
 msgid "Reset zone:"
@@ -6887,24 +7118,32 @@ msgid "Choose a joystick and COM/LPT bindings for each game."
 msgstr "Scegliere un joystick e le associazioni COM/LPT per ciascun gioco."
 
 #: apps/control/main.c
+msgid "Invalid driver package location or selection."
+msgstr "Percorso o selezione del pacchetto di driver non validi."
+
+#: apps/control/main.c
+msgid "Not enough memory to install the package."
+msgstr "Memoria insufficiente per installare il pacchetto."
+
+#: apps/control/main.c
 msgid "You must be an administrator to change driver packages."
 msgstr "Per modificare i pacchetti di driver è necessario essere amministratori."
 
 #: apps/control/main.c
-msgid "The driver package service is unavailable."
-msgstr "Il servizio dei pacchetti di driver non è disponibile."
+msgid "The driver package transaction failed. Refresh the installed driver before retrying."
+msgstr "Transazione del pacchetto di driver non riuscita. Aggiornare il driver installato prima di riprovare."
+
+#: apps/control/main.c
+msgid "Driver package installed. Restart the computer to use the new driver."
+msgstr "Pacchetto di driver installato. Riavviare il computer per utilizzare il nuovo driver."
 
 #: apps/control/main.c
 msgid "Device changed or is quarantined. Refresh the inventory."
 msgstr "La periferica è cambiata o è in quarantena. Aggiornare l'inventario."
 
 #: apps/control/main.c
-msgid "Qualification changed or the driver host is busy. Select the package again."
-msgstr "La qualificazione è cambiata o l'host dei driver è occupato. Selezionare di nuovo il pacchetto."
-
-#: apps/control/main.c
-msgid "Not enough memory to install the package."
-msgstr "Memoria insufficiente per installare il pacchetto."
+msgid "Device eligibility changed or the driver host is busy. Select the package again."
+msgstr "L'idoneità della periferica è cambiata o l'host dei driver è occupato. Selezionare di nuovo il pacchetto."
 
 #: apps/control/main.c
 msgid "Multimedia Properties"
@@ -9077,8 +9316,8 @@ msgid "Refresh rate"
 msgstr "Frequenza di aggiornamento"
 
 #: apps/control/voodoo_page.inc
-msgid "Resolution:"
-msgstr "Risoluzione:"
+msgid "All resolutions:"
+msgstr "Tutte le risoluzioni:"
 
 #: apps/control/voodoo_page.inc
 msgid "Program default"
@@ -9090,20 +9329,20 @@ msgid "%u Hz"
 msgstr "%u Hz"
 
 #: apps/control/voodoo_page.inc
-msgid "Gamma correction"
-msgstr "Correzione gamma"
+msgid "Resolution:"
+msgstr "Risoluzione:"
 
 #: apps/control/voodoo_page.inc
-msgid "Wait for vertical sync in Glide programs"
-msgstr "Attendi la sincronizzazione verticale nei programmi Glide"
+msgid "Gamma correction"
+msgstr "Correzione gamma"
 
 #: apps/control/voodoo_page.inc
 msgid "Wait for vertical sync in Glide, OpenGL and Direct3D programs"
 msgstr "Attendi la sincronizzazione verticale nei programmi Glide, OpenGL e Direct3D"
 
 #: apps/control/voodoo_page.inc
-msgid "All resolutions:"
-msgstr "Tutte le risoluzioni:"
+msgid "Wait for vertical sync in Glide programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Glide"
 
 #: apps/control/voodoo_page.inc
 msgid "Wait for vertical sync in Direct3D programs"
@@ -9124,6 +9363,3 @@ msgstr "Impossibile salvare le impostazioni della scheda 3D."
 #: apps/control/voodoo_page.inc
 msgid "3D board settings saved."
 msgstr "Impostazioni della scheda 3D salvate."
-
-msgid "Pointer &acceleration:"
-msgstr "&Accelerazione puntatore:"

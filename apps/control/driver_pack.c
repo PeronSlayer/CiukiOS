@@ -651,7 +651,8 @@ static int destination(struct parser *p,struct document *d,const char *section,u
         if(!ndp_dirid_known(*dirid)) return fail(p,_("Unsupported destination directory identifier (DIRID)."));
         if(n>1 && *v[1]) {
             const char *dir=v[1];if(*dir=='\\') dir++;
-            if(*dir && (!ndp_relative(dir) || copy(subdir,64,dir))) return fail(p,_("Unsafe destination subdirectory."));
+            /* Round 12 decision 2: any Windows long name below the DIRID root. */
+            if(*dir && (!ndp_long_relative(dir) || copy(subdir,64,dir))) return fail(p,_("Unsafe destination subdirectory."));
         }
     }
     return 0;
@@ -693,8 +694,29 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
            (*cab && snprintf(cabinet,sizeof(cabinet),"%s%s%s/%s",subdir,*subdir?"/":"",cab,source)>=(int)sizeof(cabinet)))
             return fail(p,_("Source path too long."));
     }
-    int index=add_file(p,path,dest,1);if(index<0) return -EINVAL;
-    struct dp_plan *plan=p->plan;
+    /* Round 12 decision 2: a destination name with characters the store's
+     * strict names exclude (a Windows long name: spaces, ANSI letters) is
+     * kept as the v6 destination name; the store holds the bytes under a
+     * generated strict name, lfnNN.dat. The same long name from the same
+     * source is one file, as the same store name is. */
+    struct dp_plan *plan=p->plan;struct ndp_manifest *dm=&plan->manifest;
+    const char *store=dest;char generated[16];int index=-1;
+    /* Windows rejects a reserved device name (CON.dat) as a file name even
+     * where the store's strict character set would allow it. */
+    if(!ndp_long_name(dest)) return fail(p,_("Unsafe destination file name."));
+    if(!ndp_component(dest)) {
+        for(unsigned i=0;i<dm->file_count && index<0;i++) if(equal(dm->destination_names[i],dest)) {
+            if(!equal(plan->source[i],path)) return fail(p,_("Dependency basename collision."));
+            index=(int)i;
+        }
+        snprintf(generated,sizeof(generated),"lfn%02u.dat",dm->file_count);store=generated;
+    }
+    if(index<0) index=add_file(p,path,store,1);
+    if(index<0) return -EINVAL;
+    if(store!=dest) {
+        if(dm->destination_names[index][0] && !equal(dm->destination_names[index],dest)) return fail(p,_("Dependency basename collision."));
+        copy(dm->destination_names[index],sizeof(dm->destination_names[index]),dest);
+    }
     /* One destination per package file (setup_files.h): the first
      * declaration fixes it; another target or other flags refuse. */
     struct ndp_destination *to=&plan->manifest.destinations[index];
@@ -747,7 +769,7 @@ static int delfiles(struct parser *p,struct document *d,const char *section)
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *v[8];if(row_text(d,i,scratch->a)) return -EINVAL;
         int n=fields(d,scratch->a,scratch->a,v,8);uint32_t flags=0;
-        if(n<1 || n>4 || !ndp_component(v[0]) || (n>3 && *v[3] && number(v[3],&flags)) || (flags&~NDP_DELFLG_KNOWN))
+        if(n<1 || n>4 || !ndp_long_name(v[0]) || (n>3 && *v[3] && number(v[3],&flags)) || (flags&~NDP_DELFLG_KNOWN))
             return fail(p,_("Malformed DelFiles entry."));
         int seen=0;
         for(unsigned k=0;k<m->delete_count;k++)
@@ -1054,8 +1076,10 @@ int dp_verify_staged(const struct ndp_manifest *m,ndp_reader read,void *ctx,char
     }
     expected->version=m->version;expected->size=m->size;expected->enabled=m->enabled;
     /* v1-v4 packages predate INF-named destinations: they were installed
-     * package-local, so their reparse comparison excludes the v5 records. */
+     * package-local, so their reparse comparison excludes the v5 records;
+     * v5 packages predate long destination names (round 12, v6). */
     if(m->version<5) memset((uint8_t *)expected+NDP_V4_BYTES,0,sizeof(*expected)-NDP_V4_BYTES);
+    else if(m->version<6) memset((uint8_t *)expected+NDP_V5_BYTES,0,sizeof(*expected)-NDP_V5_BYTES);
     strcpy(expected->reason,m->reason);
     memcpy(expected->ownership_hash,m->ownership_hash,32);ndp_seal(expected);
     if(memcmp(expected,m,sizeof(*m))) { e=-EILSEQ;goto mismatch; }

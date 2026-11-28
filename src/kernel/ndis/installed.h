@@ -8,4 +8,10 @@ void ndis_installed_start(void);
 int ndis_installed_control(const struct pci_func *,bool enabled);
 void ndis_installed_device(const struct pci_func *,struct ciuki_device_record *);
 const char *ndis_installed_name(const struct pci_func *);
+/* fx-ndis round 12 (lead decision 1): ControlService(SERVICE_CONTROL_STOP)
+ * for the installed miniport of this adapter, requested by the SYSTEM
+ * driver-pack service for a DelService with SPSVCINST_STOPSERVICE.
+ * 0 stopped, 1 not active, -EBUSY a control request is in progress,
+ * -ETIMEDOUT the halt did not complete (contained as a fault). */
+int ndis_installed_service_stop(const struct pci_func *);
 #endif

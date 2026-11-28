@@ -75,7 +75,18 @@ int main(void)
     assert(ndp_delete_decide(0,false,false)==NDP_DELETE_ABSENT && ndp_delete_decide(0,true,false)==NDP_DELETE_NOW);
     assert(ndp_delete_decide(0,true,true)==NDP_DELETE_KEEP && ndp_delete_decide(NDP_DELFLG_IN_USE,true,true)==NDP_DELETE_AT_RESTART);
     assert(ndp_delete_decide(NDP_DELFLG_IN_USE1,true,true)==NDP_DELETE_AT_RESTART);
+    /* Round 12 decision 2: Windows long names, and their UTF-8 path text. */
+    assert(!ndp_dirid_leaf(10,"\\Program Files\\Intel PRO","PROSet Help (v2).exe",leaf,sizeof(leaf)) &&
+           !strcmp(leaf,"Program Files\\Intel PRO\\PROSet Help (v2).exe"));
+    assert(ndp_dirid_leaf(10,"A B\\..","x",leaf,sizeof(leaf))==-22 && ndp_dirid_leaf(10,0,"nul.txt",leaf,sizeof(leaf))==-22);
+    assert(ndp_dirid_leaf(10,"x.","y",leaf,sizeof(leaf))==-22 && ndp_dirid_leaf(10,0,"a*b",leaf,sizeof(leaf))==-22);
+    char utf8[64];
+    assert(!ndp_ansi_utf8(1252,"Caf\351 \200 \223x\224",utf8,sizeof(utf8)));
+    assert(!strcmp(utf8,"Caf\303\251 \342\202\254 \342\200\234x\342\200\235"));
+    assert(ndp_ansi_utf8(1252,"\351",utf8,3)==0 && ndp_ansi_utf8(1252,"\351",utf8,2)==-36); /* 2 bytes and NUL */
+    assert(ndp_ansi_utf8(0,"x",utf8,sizeof(utf8))==-84 && ndp_ansi_utf8(1252,0,utf8,sizeof(utf8))==-22);
+    assert(!ndp_ansi_utf8(1252,"",utf8,1) && !utf8[0]);
     puts("PASS setup files: DIRID 10/11/12/17/18/20 leaves, VS_FIXEDFILEINFO and nine malformed/absent forms, "
-         "CopyFiles version/flag/in-use decisions, DelFiles in-use decisions");
+         "CopyFiles version/flag/in-use decisions, DelFiles in-use decisions, round 12 long-name leaves and ANSI-to-UTF-8 path text");
     return 0;
 }

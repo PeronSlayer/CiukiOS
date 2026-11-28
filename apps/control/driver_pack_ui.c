@@ -45,15 +45,23 @@ static void files(struct cp_app *a)
          * File Details lists each file's installed path. */
         const struct ndp_destination *d=m->version>=5?&m->destinations[i]:NULL;
         const char *folder=d && d->dirid?ndp_dirid_folder(d->dirid):NULL;
-        int n=folder?snprintf(body+at,sizeof(body)-at,"%s  (Windows%s%s%s%s)\n",m->files[i].name,*folder?"\\":"",folder,
-                               d->subdir[0]?"\\":"",d->subdir):
+        /* Round 12: the destination's own (long, ANSI) name and folder. */
+        char leaf[200],subdir[200];
+        ciuki_ansi_label_utf8(ndp_destination_name(m,i),64,leaf,sizeof(leaf));
+        ciuki_ansi_label_utf8(d?d->subdir:"",64,subdir,sizeof(subdir));
+        int n=folder?snprintf(body+at,sizeof(body)-at,"%s  (Windows%s%s%s%s)\n",leaf,*folder?"\\":"",folder,
+                               subdir[0]?"\\":"",subdir):
                      snprintf(body+at,sizeof(body)-at,"%s\n",m->files[i].name);
         if(n<0 || (size_t)n>=sizeof(body)-at) break;
         at+=(size_t)n;
     }
     for(unsigned i=0;!a->pack_file_page && m->version>=5 && i<m->delete_count;i++) {
         const char *folder=ndp_dirid_folder(m->deletes[i].dirid);
-        int n=snprintf(body+at,sizeof(body)-at,_("Deleted: Windows%s%s\\%s\n"),folder && *folder?"\\":"",folder?folder:"",m->deletes[i].name);
+        char leaf[200],subdir[200];
+        ciuki_ansi_label_utf8(m->deletes[i].name,64,leaf,sizeof(leaf));
+        ciuki_ansi_label_utf8(m->deletes[i].subdir,64,subdir,sizeof(subdir));
+        int n=snprintf(body+at,sizeof(body)-at,_("Deleted: Windows%s%s%s%s\\%s\n"),folder && *folder?"\\":"",folder?folder:"",
+                       subdir[0]?"\\":"",subdir,leaf);
         if(n<0 || (size_t)n>=sizeof(body)-at) break;
         at+=(size_t)n;
     }

@@ -23,6 +23,8 @@
 extern bool ndis_qualified_package(const uint8_t hash[32], const struct pci_func *, const uint8_t seal[32]) __attribute__((weak));
 extern bool ndis_package_busy(const struct pci_func *) __attribute__((weak));
 extern void ndis_installed_schedule(void) __attribute__((weak));
+/* fx-ndis round 12 (lead decision 1): the mediated driver-host stop. */
+extern int ndis_installed_service_stop(const struct pci_func *) __attribute__((weak));
 
 static void *buffer_alloc(size_t bytes) { return bytes <= 2040 ? kzalloc(bytes ? bytes : 1) : fs_contig_alloc(bytes); }
 static void buffer_free(void *p, size_t bytes) { if (!p) return; if (bytes <= 2040) kfree(p); else fs_contig_free(p, bytes); }
@@ -125,6 +127,13 @@ static int pack_busy(void *ctx, const struct ndp_device *d)
     /* Fail closed: an unobservable host counts as busy. */
     return !f || !ndis_package_busy ? 1 : ndis_package_busy(f) ? 1 : 0;
 }
+/* ControlService(SERVICE_CONTROL_STOP) for a DelService STOPSERVICE: an
+ * absent adapter or no NDIS host is ERROR_SERVICE_NOT_ACTIVE (1). */
+static int pack_stop(void *ctx, const struct ndp_device *d)
+{
+    (void)ctx; const struct pci_func *f = adapter(d);
+    return !f || !ndis_installed_service_stop ? 1 : ndis_installed_service_stop(f);
+}
 static int pack_qualified(void *ctx, const struct ndp_device *d, const uint8_t hash[32], const uint8_t seal[32])
 {
     (void)ctx; const struct pci_func *f = adapter(d);
@@ -191,7 +200,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
         }
         struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
-        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop};
         if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
         if(cwd) release(cwd);
     } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
@@ -206,7 +215,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     } else if(!e && (r.action==NDS_APPLY || r.action==NDS_COMMIT || r.action==NDS_FINISH)) {
         if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
            r.which || r.offset || r.buffer || r.bytes || r.name[0]) e=-EINVAL;
-        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified};
+        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified,pack_stop};
         if(!e) e=sysvc_pack_live(service,peer,&ops,&r);
         if(!e && r.action==NDS_FINISH && ndis_installed_schedule) ndis_installed_schedule();
     } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
@@ -234,7 +243,7 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
     if (!e && (r->version != CIUKI_DRIVER_PACK_JOB_VERSION || r->size != sizeof(*r) || r->reserved)) e = -EINVAL;
     r->root[sizeof(r->root) - 1] = 0;
     struct pack_caller caller = { .p=p, .s=s, .root=r->root };
-    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified };
+    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop };
     struct ndp_manifest *m = 0; char (*sources)[192] = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
         if (!ndp_manifest_extent(r->manifest_bytes) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||

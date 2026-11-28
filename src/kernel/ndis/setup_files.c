@@ -3,16 +3,17 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "setup_files.h"
 #include "package.h"
+#include "../../../sdk/private/system_ansi.h"
 static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
 static uint32_t u32(const uint8_t *p) { return u16(p)|(uint32_t)u16(p+2)<<16; }
 static size_t length(const char *s) { size_t n=0;while(s[n]) n++;return n; }
 int ndp_dirid_leaf(uint32_t dirid,const char *subdir,const char *name,char *out,size_t capacity)
 {
-    if(!name || !out || !capacity || !ndp_component(name)) return -22;
+    if(!name || !out || !capacity || !ndp_long_name(name)) return -22;
     const char *dir=ndp_dirid_folder(dirid);
     if(!dir) return -2;
     if(subdir && *subdir=='\\') subdir++;
-    if(subdir && *subdir && !ndp_relative(subdir)) return -22;
+    if(subdir && *subdir && !ndp_long_relative(subdir)) return -22;
     const char *parts[3]={dir,subdir?subdir:"",name};
     size_t at=0;
     for(unsigned i=0;i<3;i++) {
@@ -23,6 +24,24 @@ int ndp_dirid_leaf(uint32_t dirid,const char *subdir,const char *name,char *out,
         if(n>=capacity-at) return -36;
         for(size_t k=0;k<n;k++) out[at+k]=parts[i][k]=='/'?'\\':parts[i][k];
         at+=n;
+    }
+    out[at]=0;return 0;
+}
+int ndp_ansi_utf8(uint32_t page,const char *ansi,char *out,size_t capacity)
+{
+    if(!ansi || !out || !capacity) return -22;
+    size_t at=0;
+    for(const char *p=ansi;*p;p++) {
+        uint8_t unit[2];size_t produced=0,required=0;
+        if(ciuki_ansi_to_utf16(page,p,1,unit,sizeof(unit),&produced,&required)!=CIUKI_ANSI_OK || produced!=2) return -84;
+        uint32_t c=(uint32_t)unit[0]|(uint32_t)unit[1]<<8;
+        if(c>=0xd800u && c<=0xdfffu) return -84; /* single-byte pages map into the BMP only */
+        uint8_t bytes[3];size_t n;
+        if(c<0x80u) { bytes[0]=(uint8_t)c;n=1; }
+        else if(c<0x800u) { bytes[0]=(uint8_t)(0xc0u|c>>6);bytes[1]=(uint8_t)(0x80u|(c&63u));n=2; }
+        else { bytes[0]=(uint8_t)(0xe0u|c>>12);bytes[1]=(uint8_t)(0x80u|((c>>6)&63u));bytes[2]=(uint8_t)(0x80u|(c&63u));n=3; }
+        if(n>=capacity-at) return -36;
+        for(size_t k=0;k<n;k++) out[at++]=(char)bytes[k];
     }
     out[at]=0;return 0;
 }

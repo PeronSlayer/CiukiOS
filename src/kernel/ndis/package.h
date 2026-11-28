@@ -4,11 +4,12 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 5u
+#define NDP_VERSION 6u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
 #define NDP_V3_BYTES 152572u
 #define NDP_V4_BYTES 152576u
+#define NDP_V5_BYTES 159432u
 #define NDP_EFFECTS 96u
 #define NDP_FILES 32u
 #define NDP_LEGACY_PARAMS 96u
@@ -154,6 +155,12 @@ struct ndp_manifest {
     uint32_t delete_count, service_delete_count;
     struct ndp_delete deletes[NDP_DELETES];
     struct ndp_service_delete service_deletes[NDP_SERVICE_DELETES];
+    /* v6 (fx-ndis round 12, lead decision 2): the CopyFiles
+     * destination-file-name of files[i], in the manifest's ANSI code page,
+     * when it is not the store name files[i].name (a Windows long name with
+     * spaces or other characters the store's strict names exclude). Empty:
+     * the destination name is files[i].name. Only for a destination. */
+    char destination_names[NDP_FILES][64];
 };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
@@ -166,7 +173,8 @@ _Static_assert(offsetof(struct ndp_manifest,language)==NDP_V3_BYTES,"v3 prefix l
 _Static_assert(offsetof(struct ndp_manifest,destinations)==NDP_V4_BYTES,"v4 prefix layout");
 _Static_assert(sizeof(struct ndp_destination)==72 && sizeof(struct ndp_delete)==136 &&
                sizeof(struct ndp_service_delete)==148,"v5 file effect layout");
-_Static_assert(sizeof(struct ndp_manifest)==159432,"package manifest layout");
+_Static_assert(offsetof(struct ndp_manifest,destination_names)==NDP_V5_BYTES,"v5 prefix layout");
+_Static_assert(sizeof(struct ndp_manifest)==161480,"package manifest layout");
 static inline unsigned ndp_parameter_limit(uint32_t version)
 { return version==1 || version==2?NDP_LEGACY_PARAMS:version>=3 && version<=NDP_VERSION?NDP_PARAMS:0; }
 static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest *m,unsigned i)
@@ -180,7 +188,8 @@ static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest *m,uns
     return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
 }
 static inline int ndp_manifest_extent(size_t bytes)
-{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==NDP_V4_BYTES || bytes==sizeof(struct ndp_manifest); }
+{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==NDP_V4_BYTES || bytes==NDP_V5_BYTES ||
+         bytes==sizeof(struct ndp_manifest); }
 static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
 { return (m->parameter_count<NDP_LEGACY_PARAMS?m->parameter_count:NDP_LEGACY_PARAMS)*sizeof(struct ndp_parameter); }
 /* Copy an exact logical registry-file range. No allocation or partial output
@@ -188,6 +197,19 @@ static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
 int ndp_registry_copy(const struct ndp_manifest *,size_t,void *,size_t);
 int ndp_component(const char *);
 int ndp_relative(const char *);
+/* fx-ndis round 12 (lead decision 2): a Windows long name, or a relative
+ * path of them, below a DIRID root: every character Windows accepts in a
+ * long file name (spaces and ANSI letters included), refusing only what
+ * Windows rejects (control characters, " * / : < > ? \ |, a trailing space
+ * or dot, the reserved device names CON PRN AUX NUL COM1-9 LPT1-9 with any
+ * extension) and what leaves the root (".", "..", empty components). A
+ * relative path may start with one backslash (DestinationDirs spelling).
+ * At most 63 bytes per component (the record fields). */
+int ndp_long_name(const char *);
+int ndp_long_relative(const char *);
+/* The destination name of files[i]: destination_names[i] when set (v6),
+ * else files[i].name. NULL for an index past file_count. */
+const char *ndp_destination_name(const struct ndp_manifest *,unsigned);
 int ndp_manifest_valid(const struct ndp_manifest *);
 int ndp_manifest_local_only(const struct ndp_manifest *);
 /* v5: the package declares an INF-named destination file, a DelFiles entry or

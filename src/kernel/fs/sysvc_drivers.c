@@ -23,6 +23,7 @@
 #include "../ndis/setup_files.h"
 #include "../../../sdk/private/ndis_store.h"
 #include "../../../sdk/private/pack_stream.h"
+#include "../../../sdk/private/system_ansi.h"
 #include <ciuki/elf.h>
 #include <ciuki/security.h>
 #include <ciuki/sha256.h>
@@ -79,6 +80,10 @@ struct store {
     bool registry_ready;
     bool registry_forward;
     bool registry_pending;
+    /* fx-ndis round 12 (lead decision 1): the adapters whose service the
+     * prepared plan deletes with SPSVCINST_STOPSERVICE; stopped after COMMIT. */
+    unsigned stops;
+    struct { char package[64], service[64]; struct ndp_device device; } stop[NDP_SERVICE_DELETES];
 };
 static void sysvc_pack_snapshot_reap(void);
 struct store;
@@ -590,48 +595,81 @@ static int verify_directory(struct store *st, const char *directory, const struc
     if (r.fd >= 0) { int closed = sysvc_error(vfs_close(&st->t, r.fd)); if (!e) e = closed; }
     return e;
 }
-/* ---- fx-ndis round 11 (lead decision 5): INF-named destination files ----
+/* ---- fx-ndis round 11 (lead decision 5) and round 12 (decisions 2, 3):
+ * INF-named destination files ----
  * CopyFiles/DelFiles effects as SetupAPI applies them (ndis/setup_files.h),
  * inside this journal. Before BEGIN: a self-sealed plan bound to BEGIN's
- * identities (_ndp.transaction/files.ndp), each modified target's
- * before-image (bNN.ndp) and the next package's owned record and originals
- * (<stage>/files.ndp, oNN.ndp). After publication, before COMMIT: each write
- * goes through a temporary file in the target directory and a rename, on a
- * table bound to the initiating administrator, so SYSTEM never writes where
- * that administrator could not. Recovery before COMMIT restores every target
- * that still holds the transaction's bytes from its before-image (a foreign
+ * identities (_ndp.transaction/files.ndp) and the next package's owned
+ * record (<stage>/files.ndp) with the originals another installed package
+ * hands over (copied from its oNN.ndp). After publication, before COMMIT:
+ * each write goes through a temporary file in the target directory and a
+ * rename, on a table bound to the initiating administrator, so SYSTEM never
+ * writes where that administrator could not.
+ * Round 12 (lead decision 3): the bytes a target had are never copied; they
+ * move by rename on the same volume, as Windows keeps a replaced file for
+ * rollback: first beside the target through the bound table (which proves
+ * the administrator may rename it), then into the store: to the next
+ * package's oNN.ndp when they become its original, else to the journal's
+ * bNN.ndp, discarded after COMMIT. So the size of an existing target does
+ * not matter. Recovery before COMMIT renames every kept file back (a foreign
  * write is kept). In-use targets are replaced or deleted at the next restart
- * (_ndp.pending, consumed once per boot by sysvc_pack_recover), as
- * MOVEFILE_DELAY_UNTIL_REBOOT does. Removal restores an original only while
- * the target still holds the package's bytes and no other installed package
- * claims those bytes. Missing directories are created and never removed
- * (SetupAPI leaves them too). */
+ * (_ndp.pending, consumed by the first recovery of each boot), as
+ * MOVEFILE_DELAY_UNTIL_REBOOT does; the replaced target then moves into its
+ * owner's oNN.ndp when it is that original. Removal renames an original
+ * back while the target still holds the package's bytes and no other
+ * installed package claims them. Missing directories are created and never
+ * removed (SetupAPI leaves them too). Record paths are the VFS's UTF-8
+ * spelling of the manifest's ANSI names (round 12 decision 2: Windows long
+ * names), at most PACK_REL bytes: MAX_PATH's 260 characters less "C:\WINDOWS\"
+ * for an ASCII path. */
 #define PACK_OWNED_MAX (NDP_FILES+NDP_DELETES)
 #define PACK_STEPS (2u*PACK_OWNED_MAX)
-#define PACK_REL 128u
+#define PACK_REL 256u
+#define PACK_REL_V1 128u
 #define PACK_PENDING_MAX 256u
-#define PACK_TARGET_MAX (64u*1024u*1024u)
 #define FOLDER_ID_COMPAT_WINDOWS 77u /* config/native-layout-folders.json: the Windows folder */
 enum { OWN_COPY=1, OWN_DELETE=2 };
-enum { STEP_WRITE=1, STEP_DELETE=2, STEP_RESTART_WRITE=3, STEP_RESTART_DELETE=4 };
+enum { STEP_WRITE=1, STEP_DELETE=2, STEP_RESTART_WRITE=3, STEP_RESTART_DELETE=4,
+       STEP_ADOPT=5 /* round 12: an update takes the previous package's original oNN.ndp (source) as its oII.ndp (item), by rename */ };
 enum { SRC_NONE=0, SRC_NEXT=1, SRC_OLD=2 };
+/* Where a step keeps the bytes its target had (round 12): nowhere (absent
+ * target), the journal's bNN.ndp, or the next package's original oII.ndp
+ * (item II). For a restart step: whether the restart keeps them (ORIGINAL)
+ * or discards them. */
+enum { KEEP_NONE=0, KEEP_JOURNAL=1, KEEP_ORIGINAL=2 };
 /* One target the package owns: its bytes (COPY) or the deletion it made
- * (DELETE), and the bytes the target had before (oNN.ndp), if any. */
+ * (DELETE), and the bytes the target had before (oNN.ndp), if any. A
+ * deferred (restart) target's oNN.ndp appears at that restart; a missing
+ * one counts as no original. */
 struct pack_owned {
-    char path[PACK_REL];            /* below the Windows folder, '/' separated */
+    char path[PACK_REL];            /* below the Windows folder, '/' separated, UTF-8 */
     uint32_t kind, installed_bytes, original, original_bytes, deferred, reserved;
     uint8_t installed_hash[32], original_hash[32];
 };
 struct pack_owned_file {
     char magic[4];
-    uint32_t version, size, count;
+    uint32_t version, size, count;  /* "NDF1" version 2 (round 12) */
     char package[64];
     struct pack_owned item[PACK_OWNED_MAX];
     uint8_t seal[32];
 };
+/* Round 11's owned record (NDF1 version 1, 128-byte paths), read exactly
+ * and widened in memory; installed packages keep it until removal. */
+struct pack_owned_v1 {
+    char path[PACK_REL_V1];
+    uint32_t kind, installed_bytes, original, original_bytes, deferred, reserved;
+    uint8_t installed_hash[32], original_hash[32];
+};
+struct pack_owned_file_v1 {
+    char magic[4];
+    uint32_t version, size, count;
+    char package[64];
+    struct pack_owned_v1 item[PACK_OWNED_MAX];
+    uint8_t seal[32];
+};
 struct pack_step {
     char path[PACK_REL], source[64]; /* source: a file of the next package, or oNN.ndp of the previous one */
-    uint32_t action, before, before_bytes, after_bytes, source_kind, reserved;
+    uint32_t action, before, before_bytes, after_bytes, source_kind, keep, item, next_owned;
     uint8_t before_hash[32], after_hash[32];
 };
 /* Round 10 decision 1: a DelService entry naming an installed package's
@@ -640,6 +678,9 @@ struct pack_service {
     char package[64], service[64], event_type[16], event_name[64];
     uint32_t flags, existing;
 };
+/* "NDP5" version 2 (round 12). A version-1 plan (round 11, copy-based) is
+ * not replayed: its before-images were copies this code no longer reads;
+ * recovery then refuses (-EILSEQ) and admission stays closed. */
 struct pack_plan {
     char magic[4];
     uint32_t version, size, count, removing, services;
@@ -649,18 +690,30 @@ struct pack_plan {
     uint8_t seal[32];
 };
 /* A committed restart operation: the temporary file (beside the target) is
- * renamed over it, or the target deleted. owned: only while the owning
- * package (name and seal) is still installed, so a removal or an update
- * before the restart cancels it. */
+ * renamed over it, or the target deleted; keep: the target first moves to
+ * the owner's oNN.ndp (item) when it still holds that recorded original.
+ * owned: only while the owning package (name and seal) is still installed,
+ * so a removal or an update before the restart cancels it. "NDQ1" v2. */
 struct pack_pending {
     char magic[4];
     uint32_t version, size, action;
     char path[PACK_REL], temp[32], owner[64];
     uint8_t owner_seal[32], after_hash[32];
+    uint32_t after_bytes, owned, keep, item;
+    uint8_t seal[32];
+};
+/* Round 11's restart record (NDQ1 version 1): no keep (its original was
+ * copied at installation). */
+struct pack_pending_v1 {
+    char magic[4];
+    uint32_t version, size, action;
+    char path[PACK_REL_V1], temp[32], owner[64];
+    uint8_t owner_seal[32], after_hash[32];
     uint32_t after_bytes, owned;
     uint8_t seal[32];
 };
-_Static_assert(sizeof(struct pack_owned)==216 && sizeof(struct pack_step)==280, "file effect records");
+_Static_assert(sizeof(struct pack_owned_v1)==216 && sizeof(struct pack_owned)==344 && sizeof(struct pack_step)==416,
+               "file effect records");
 struct pack_target { bool exists, in_use, versioned; uint32_t bytes, ms, ls; uint8_t hash[32]; };
 struct pack_claim { bool found; char dir[64]; struct pack_owned owned; unsigned item; };
 struct pack_work {
@@ -669,16 +722,19 @@ struct pack_work {
     struct pack_plan plan;
     struct pack_owned_file next, old, other;
     struct pack_pending pending;
-    struct pack_claim claim[PACK_STEPS];
-    char rel[PACK_STEPS][PACK_REL];
+    struct pack_pending_v1 pending_v1;
+    struct pack_claim *claim;       /* [PACK_STEPS], preparation only */
+    char (*rel)[PACK_REL];          /* [PACK_STEPS], preparation only */
     unsigned rels;
-    char path[FS_PATH_BYTES], temp[FS_PATH_BYTES], from[FS_PATH_BYTES];
+    char path[FS_PATH_BYTES], temp[FS_PATH_BYTES], from[FS_PATH_BYTES], hold[FS_PATH_BYTES], keep[FS_PATH_BYTES];
     struct fat_entry entry;
     struct vfs_find find;
     char names[PACK_PENDING_MAX][16]; /* restart records, collected before any directory change */
-    /* Where each next-package original comes from: a claimant's oNN.ndp, or
-     * the target itself (claim false). Copied after files.ndp is written. */
-    struct { bool claim; char dir[64]; unsigned item; } origin[PACK_OWNED_MAX];
+    /* Where each next-package original comes from: a claimant's oNN.ndp
+     * (claim; copied after files.ndp is written) or the target itself
+     * (target; renamed there when the step applies). */
+    struct { bool claim, target, adopt; char dir[64]; unsigned item; } origin[PACK_OWNED_MAX];
+    const char *previous_dir;       /* preparation: the package an update replaces */
     struct ndp_deleted_marker marker;
 };
 static const char *last_slash(const char *s) { const char *at = 0; for (; *s; s++) if (*s == '/') at = s; return at; }
@@ -690,23 +746,30 @@ static void hex8(char *out, const uint8_t *seal, unsigned extra)
     for (unsigned i = 0; i < 4; i++) { out[i*2] = digits[seal[i] >> 4]; out[i*2+1] = digits[seal[i] & 15]; }
     out[8] = digits[(extra >> 4) & 15]; out[9] = digits[extra & 15]; out[10] = 0;
 }
+static void index_name(char name[16], char kind, unsigned i)
+{ memcpy(name, "x00.ndp", 8); name[0] = kind; name[1] = (char)('0' + i / 10); name[2] = (char)('0' + i % 10); }
 static int windows_path(const struct store *st, const char *rel, char out[FS_PATH_BYTES])
 { return sysvc_folder_path(out, st->drive, FOLDER_ID_COMPAT_WINDOWS, rel, 0); }
-static int dest_rel(uint32_t dirid, const char *subdir, const char *name, char rel[PACK_REL])
+/* The target below the Windows folder, as the VFS spells it: the manifest's
+ * ANSI long names (round 12 decision 2) in UTF-8, '/' separated. */
+static int dest_rel(const struct ndp_manifest *m, uint32_t dirid, const char *subdir, const char *name, char rel[PACK_REL])
 {
-    int e = ndp_dirid_leaf(dirid, subdir, name, rel, PACK_REL);
+    char leaf[160];
+    int e = ndp_dirid_leaf(dirid, subdir, name, leaf, sizeof(leaf));
+    if (!e) e = ndp_ansi_utf8(ciuki_ansi_locale_page(m->language), leaf, rel, PACK_REL);
     if (e) return e;
     for (char *c = rel; *c; c++) if (*c == '\\') *c = '/';
     return 0;
 }
-/* The temporary name beside a target: ~nd<plan seal 8 hex><step>.tmp. */
-static int temp_path(const char *target, const uint8_t seal[32], unsigned step, char out[FS_PATH_BYTES])
+/* A name beside a target: ~nd<plan seal 8 hex><step><ext> (ext ".tmp": the
+ * new bytes; ".old": the target moved aside, round 12). */
+static int beside_path(const char *target, const uint8_t seal[32], unsigned step, const char *ext, char out[FS_PATH_BYTES])
 {
     const char *slash = last_slash(target);
     size_t dir = slash ? (size_t)(slash - target) + 1 : 0;
     if (dir + 18 > FS_PATH_BYTES) return -ENAMETOOLONG;
     memcpy(out, target, dir); memcpy(out + dir, "~nd", 3);
-    hex8(out + dir + 3, seal, step); memcpy(out + dir + 13, ".tmp", 5);
+    hex8(out + dir + 3, seal, step); memcpy(out + dir + 13, ext, 5);
     return 0;
 }
 static bool rel_equal(const char *a, const char *b) { return equal(a, b); }
@@ -719,7 +782,8 @@ static int version_read(void *ctx, uint32_t offset, void *out, uint32_t bytes)
 }
 /* Size, SHA-256 and (optionally) VS_FIXEDFILEINFO of a file; absent is not
  * an error. Read without denying other openers (an in-use target is still
- * observed; its replacement waits for the restart). */
+ * observed; its replacement waits for the restart). Any size (round 12):
+ * the file is streamed, never held. */
 static int file_observe(struct vfs_table *t, const char *path, uint8_t *buffer, struct pack_target *o, bool version)
 {
     memset(o, 0, sizeof(*o));
@@ -729,7 +793,6 @@ static int file_observe(struct vfs_table *t, const char *path, uint8_t *buffer, 
     struct fat_entry entry; uint64_t position;
     int e = sysvc_error(vfs_handle_stat(t, fd, &entry, &position));
     if (!e && (entry.attr & FAT_ATTR_DIR)) e = -EISDIR;
-    if (!e && entry.size > PACK_TARGET_MAX) e = -EFBIG;
     struct sha256_ctx hash; sha256_init(&hash);
     for (uint32_t at = 0; !e && at < entry.size;) {
         size_t got = 0, want = entry.size - at; if (want > COPY_BYTES) want = COPY_BYTES;
@@ -746,6 +809,8 @@ static int file_observe(struct vfs_table *t, const char *path, uint8_t *buffer, 
     int closed = sysvc_error(vfs_close(t, fd));
     return e ? e : closed;
 }
+static bool target_is(const struct pack_target *t, uint32_t bytes, const uint8_t hash[32])
+{ return t->exists && t->bytes == bytes && !memcmp(t->hash, hash, 32); }
 /* Open by anyone: a deny-all read open fails with a sharing violation
  * (vfs.c open_claim: -FS_EACCES between native opens, -VFS_ESHARE or
  * -VFS_ECRITICAL_SHARE against a DOS opener). Callers have just read the
@@ -758,6 +823,14 @@ static int file_in_use(struct vfs_table *t, const char *path)
     if (fd == -FS_ENOENT || fd == -FS_ENOTDIR) return 0;
     if (fd < 0) return sysvc_error(fd);
     return sysvc_error(vfs_close(t, fd));
+}
+/* 1 present, 0 absent, <0 error. */
+static int file_present(struct vfs_table *t, const char *path)
+{
+    struct fat_entry entry;
+    int e = vfs_stat(t, path, &entry);
+    if (e == -FS_ENOENT || e == -FS_ENOTDIR) return 0;
+    return e ? sysvc_error(e) : 1;
 }
 /* Exactly bytes/hash from one file into a new one (exclusive create). */
 static int file_copy(struct vfs_table *ft, const char *from, enum vfs_share share, struct vfs_table *tt, const char *to,
@@ -791,10 +864,33 @@ static int file_remove(struct vfs_table *t, const char *path)
     int e = vfs_delete(t, path);
     return e == -FS_ENOENT || e == -FS_ENOTDIR ? 0 : sysvc_error(e);
 }
+/* Renames reserve fresh LFN slots (vfs_rename_relocate): an in-place FAT
+ * rename keeps the short entry's index and fails (ENOSPC) when the new long
+ * name needs more slots than are free before it, as a long destination
+ * name or a ~nd...old name may. The destination is always absent here. */
 static int file_replace(struct vfs_table *t, const char *temp, const char *target)
 {
     int e = file_remove(t, target);
-    return e ? e : sysvc_error(vfs_rename(t, temp, target));
+    return e ? e : sysvc_error(vfs_rename_relocate(t, temp, target));
+}
+/* A rename on one volume (round 12): the bytes move, nothing is copied.
+ * An absent source is -ENOENT; the destination must be absent. */
+static int file_move(struct vfs_table *t, const char *from, const char *to)
+{
+#ifdef FS_HOST
+    /* Host fixtures: a power cut between any two renames. */
+    extern int sysvc_pack_test_move(const char *, const char *) __attribute__((weak));
+    if (sysvc_pack_test_move && sysvc_pack_test_move(from, to)) return -EIO;
+#endif
+    int e = vfs_rename_relocate(t, from, to);
+    return e == -FS_ENOENT || e == -FS_ENOTDIR ? -ENOENT : sysvc_error(e);
+}
+/* Proves the bound subject may create a file in that directory now. */
+static int directory_writable(struct vfs_table *t, const char *probe)
+{
+    int fd = vfs_open(t, probe, VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_ALL, 0);
+    int e = fd < 0 ? sysvc_error(fd) : sysvc_error(vfs_close(t, fd));
+    return e ? e : file_remove(t, probe);
 }
 /* Every missing directory above path (SetupAPI creates destination dirs). */
 static int make_parents(struct vfs_table *t, char *path)
@@ -810,30 +906,65 @@ static int make_parents(struct vfs_table *t, char *path)
     }
     return 0;
 }
+static int owned_check(const struct pack_owned_file *o)
+{
+    uint8_t seal[32]; pack_files_seal(o, offsetof(struct pack_owned_file, seal), seal);
+    if (memcmp(o->magic, "NDF1", 4) || o->version != 2 || o->size != sizeof(*o) || o->count > PACK_OWNED_MAX ||
+        !terminated_name(o->package) || memcmp(seal, o->seal, 32)) return -EILSEQ;
+    for (unsigned i = 0; i < o->count; i++) if (!has_nul(o->item[i].path, PACK_REL)) return -EILSEQ;
+    return 0;
+}
 static int owned_read(struct store *st, const char *directory, struct pack_owned_file *o)
 {
     int e = read_blob(st, directory, "files.ndp", o, sizeof(*o));
-    if (e) return e;
-    uint8_t seal[32]; pack_files_seal(o, offsetof(struct pack_owned_file, seal), seal);
-    if (memcmp(o->magic, "NDF1", 4) || o->version != 1 || o->size != sizeof(*o) || o->count > PACK_OWNED_MAX ||
-        !terminated_name(o->package) || memcmp(seal, o->seal, 32)) return -EILSEQ;
-    return 0;
+    if (!e) return owned_check(o);
+    if (e != -EINVAL) return e;
+    struct pack_owned_file_v1 *v = fs_contig_alloc(sizeof(*v));
+    if (!v) return -ENOMEM;
+    e = read_blob(st, directory, "files.ndp", v, sizeof(*v));
+    uint8_t seal[32];
+    if (!e) {
+        pack_files_seal(v, offsetof(struct pack_owned_file_v1, seal), seal);
+        if (memcmp(v->magic, "NDF1", 4) || v->version != 1 || v->size != sizeof(*v) || v->count > PACK_OWNED_MAX ||
+            !terminated_name(v->package) || memcmp(seal, v->seal, 32)) e = -EILSEQ;
+    }
+    if (!e) {
+        memset(o, 0, sizeof(*o)); memcpy(o->magic, "NDF1", 4); o->version = 2; o->size = sizeof(*o); o->count = v->count;
+        memcpy(o->package, v->package, sizeof(o->package));
+        for (unsigned i = 0; !e && i < v->count; i++) {
+            const struct pack_owned_v1 *a = &v->item[i]; struct pack_owned *b = &o->item[i];
+            if (!has_nul(a->path, PACK_REL_V1)) { e = -EILSEQ; break; }
+            memcpy(b->path, a->path, PACK_REL_V1); b->kind = a->kind; b->installed_bytes = a->installed_bytes;
+            b->original = a->original; b->original_bytes = a->original_bytes; b->deferred = a->deferred;
+            memcpy(b->installed_hash, a->installed_hash, 32); memcpy(b->original_hash, a->original_hash, 32);
+        }
+    }
+    fs_contig_free(v, sizeof(*v));
+    return e;
 }
 static int plan_read(struct store *st, struct pack_plan *p)
 {
     int e = read_blob(st, PACK_JOURNAL, "files.ndp", p, sizeof(*p));
+    if (e == -EINVAL) return -EILSEQ; /* a round 11 (version 1) plan: not replayed */
     if (e) return e;
     uint8_t seal[32]; pack_files_seal(p, offsetof(struct pack_plan, seal), seal);
-    if (memcmp(p->magic, "NDP5", 4) || p->version != 1 || p->size != sizeof(*p) || p->count > PACK_STEPS ||
+    if (memcmp(p->magic, "NDP5", 4) || p->version != 2 || p->size != sizeof(*p) || p->count > PACK_STEPS ||
         p->services > NDP_SERVICE_DELETES || memcmp(seal, p->seal, 32)) return -EILSEQ;
+    for (unsigned i = 0; i < p->count; i++) {
+        const struct pack_step *s = &p->step[i];
+        if (!has_nul(s->path, PACK_REL) || !has_nul(s->source, sizeof(s->source)) || s->keep > KEEP_ORIGINAL ||
+            s->action < STEP_WRITE || s->action > STEP_ADOPT ||
+            ((s->keep == KEEP_ORIGINAL || s->action == STEP_ADOPT) && s->item >= PACK_OWNED_MAX)) return -EILSEQ;
+    }
     for (unsigned i = 0; i < p->services; i++)
         if (!terminated_name(p->service[i].package) || !ndp_component(p->service[i].package)) return -EILSEQ;
     return 0;
 }
 /* Exact inventory removal: the oNN/bNN files a sealed record lists (kind
- * 'o': an owned record's originals, 'b': a plan's before-images), then the
- * record itself, so an interrupted cleanup replays from the same list. No
- * record: nothing of these was ever written. A corrupt record is retained. */
+ * 'o': an owned record's originals, 'b': a plan's journal-kept targets),
+ * then the record itself, so an interrupted cleanup replays from the same
+ * list. No record: nothing of these was ever written. A corrupt record is
+ * retained. */
 static int pack_files_cleanup(struct store *st, const char *directory, const char *record, char kind)
 {
     size_t bytes = kind == 'o' ? sizeof(struct pack_owned_file) : sizeof(struct pack_plan);
@@ -845,8 +976,8 @@ static int pack_files_cleanup(struct store *st, const char *directory, const cha
         unsigned count = kind == 'o' ? ((struct pack_owned_file *)data)->count : ((struct pack_plan *)data)->count;
         for (unsigned i = 0; !e && i < count; i++) {
             bool present = kind == 'o' ? ((struct pack_owned_file *)data)->item[i].original != 0 :
-                                         ((struct pack_plan *)data)->step[i].before != 0;
-            char name[16] = "x00.ndp"; name[0] = kind; name[1] = (char)('0' + i / 10); name[2] = (char)('0' + i % 10);
+                                         ((struct pack_plan *)data)->step[i].keep == KEEP_JOURNAL;
+            char name[16]; index_name(name, kind, i);
             if (present) e = remove_entry(st, directory, name);
         }
     }
@@ -864,10 +995,18 @@ static int pack_files_bound(struct store *st, struct pack_work *w)
     w->bound_ready = !e;
     return e;
 }
+static struct pack_work *pack_work_new(void)
+{
+    struct pack_work *w = fs_contig_alloc(sizeof(*w));
+    if (w) memset(w, 0, sizeof(*w));
+    return w;
+}
 static void pack_files_done(struct pack_work *w)
 {
     if (!w) return;
     if (w->bound_ready) vfs_table_destroy(&w->bound);
+    if (w->claim) fs_contig_free(w->claim, PACK_STEPS * sizeof(*w->claim));
+    if (w->rel) fs_contig_free(w->rel, PACK_STEPS * sizeof(*w->rel));
     fs_contig_free(w, sizeof(*w));
 }
 static int interest(struct pack_work *w, const char *rel)
@@ -893,8 +1032,8 @@ static int claims_scan(struct store *st, struct pack_work *w, const struct pack_
             if (!owned_read(st, name, &w->other))
                 for (unsigned i = 0; i < w->other.count; i++) for (unsigned k = 0; k < w->rels; k++) {
                     const struct pack_owned *o = &w->other.item[i];
-                    if (!w->claim[k].found && o->kind == OWN_COPY && current[k].exists && rel_equal(o->path, w->rel[k]) &&
-                        o->installed_bytes == current[k].bytes && !memcmp(o->installed_hash, current[k].hash, 32)) {
+                    if (!w->claim[k].found && o->kind == OWN_COPY && rel_equal(o->path, w->rel[k]) &&
+                        target_is(&current[k], o->installed_bytes, o->installed_hash)) {
                         w->claim[k].found = true; memcpy(w->claim[k].dir, name, n + 1);
                         w->claim[k].owned = *o; w->claim[k].item = i;
                     }
@@ -905,65 +1044,81 @@ static int claims_scan(struct store *st, struct pack_work *w, const struct pack_
     return e == -FS_ENOENT || e == -FS_ENOTDIR ? 0 : sysvc_error(e);
 }
 static int step_add(struct pack_work *w, const char *rel, unsigned action, const struct pack_target *t,
-                    unsigned source_kind, const char *source, uint32_t after_bytes, const uint8_t *after_hash)
+                    unsigned source_kind, const char *source, uint32_t after_bytes, const uint8_t *after_hash,
+                    unsigned keep, unsigned item, bool next_owned)
 {
     struct pack_plan *p = &w->plan;
     if (p->count == PACK_STEPS) return -ENOSPC;
     struct pack_step *s = &p->step[p->count++];
-    memcpy(s->path, rel, PACK_REL); s->action = action;
+    size_t n = strlen(rel);
+    if (n >= PACK_REL) return -ENAMETOOLONG;
+    memcpy(s->path, rel, n + 1); s->action = action;
     s->before = t->exists; s->before_bytes = t->bytes; memcpy(s->before_hash, t->hash, 32);
     s->source_kind = source_kind; if (source) memcpy(s->source, source, strlen(source) + 1);
     s->after_bytes = after_bytes; if (after_hash) memcpy(s->after_hash, after_hash, 32);
+    s->keep = t->exists ? keep : KEEP_NONE; s->item = item; s->next_owned = next_owned;
     return 0;
 }
+/* An original oNN.ndp in a store directory: present (1), absent (0). */
+static int original_present(struct store *st, struct pack_work *w, const char *directory, unsigned item)
+{
+    char name[16]; index_name(name, 'o', item);
+    int e = entry_path(st, directory, name, w->from);
+    return e ? e : file_present(&st->t, w->from);
+}
 /* The next package's record of a target, with its original: the claimant's
- * (an update or another package that installed these bytes) or the target's
- * current bytes. Originals are copied into the stage as oNN.ndp. */
-static int owned_add(struct store *st, struct pack_work *w, const char *stage, const char *rel, unsigned kind,
+ * (an update or another package that installed these bytes; copied into
+ * the stage as oNN.ndp) or the target's current bytes (renamed into the
+ * package directory when the step applies). *index: the record's item. */
+static int owned_add(struct store *st, struct pack_work *w, const char *rel, unsigned kind,
                      const struct pack_target *t, const struct pack_claim *claim, uint32_t bytes, const uint8_t *hash,
-                     bool deferred)
+                     bool deferred, unsigned *index)
 {
     struct pack_owned_file *n = &w->next;
     if (n->count == PACK_OWNED_MAX) return -ENOSPC;
-    unsigned index = n->count++;
-    struct pack_owned *o = &n->item[index];
+    unsigned at = n->count++;
+    if (index) *index = at;
+    struct pack_owned *o = &n->item[at];
     memset(o, 0, sizeof(*o)); memcpy(o->path, rel, PACK_REL); o->kind = kind; o->deferred = deferred;
     o->installed_bytes = bytes; if (hash) memcpy(o->installed_hash, hash, 32);
-    (void)st; (void)stage;
     if (claim && claim->found) {
         if (!claim->owned.original) return 0;
+        int present = original_present(st, w, claim->dir, claim->item);
+        if (present <= 0) return present; /* a deferred original not yet kept: none */
         o->original = 1; o->original_bytes = claim->owned.original_bytes; memcpy(o->original_hash, claim->owned.original_hash, 32);
-        w->origin[index].claim = true; memcpy(w->origin[index].dir, claim->dir, 64); w->origin[index].item = claim->item;
+        /* The package an update replaces hands its original over by rename
+         * (STEP_ADOPT); another installed package keeps its own (a copy). */
+        if (w->previous_dir && equal(claim->dir, w->previous_dir)) w->origin[at].adopt = true;
+        else w->origin[at].claim = true;
+        memcpy(w->origin[at].dir, claim->dir, 64); w->origin[at].item = claim->item;
         return 0;
     }
     if (!t->exists) return 0;
     o->original = 1; o->original_bytes = t->bytes; memcpy(o->original_hash, t->hash, 32);
+    w->origin[at].target = true;
     return 0;
 }
-/* The originals files.ndp lists, into the stage (after the record). */
+/* The originals another package hands over, into the stage (after the
+ * record): store-internal copies of its oNN.ndp, which it keeps. */
 static int originals_copy(struct store *st, struct pack_work *w, const char *stage)
 {
     int e = 0;
     for (unsigned i = 0; !e && i < w->next.count; i++) {
         const struct pack_owned *o = &w->next.item[i];
-        if (!o->original) continue;
-        char name[16] = "o00.ndp"; name[1] = (char)('0' + i / 10); name[2] = (char)('0' + i % 10);
+        if (!o->original || !w->origin[i].claim) continue;
+        char name[16], from[16]; index_name(name, 'o', i); index_name(from, 'o', w->origin[i].item);
         e = entry_path(st, stage, name, w->temp);
-        if (!e && w->origin[i].claim) {
-            char from[16] = "o00.ndp"; from[1] = (char)('0' + w->origin[i].item / 10); from[2] = (char)('0' + w->origin[i].item % 10);
-            e = entry_path(st, w->origin[i].dir, from, w->from);
-            if (!e) e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &st->t, w->temp, o->original_bytes, o->original_hash, st->buffer);
-        } else if (!e) {
-            e = windows_path(st, o->path, w->from);
-            if (!e) e = file_copy(&w->bound, w->from, VFS_DENY_NONE, &st->t, w->temp, o->original_bytes, o->original_hash, st->buffer);
-        }
+        if (!e) e = entry_path(st, w->origin[i].dir, from, w->from);
+        if (!e) e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &st->t, w->temp, o->original_bytes, o->original_hash, st->buffer);
     }
     return e;
 }
 /* DelService (Round 10 decision 1, SetupAPI: an absent service is success,
  * an installed one is deleted): every other installed package whose
  * associated service the next package names. Identical adapters share a
- * service name, as Windows devices share one service, so each is marked. */
+ * service name, as Windows devices share one service, so each is marked.
+ * Round 12 decision 1: with SPSVCINST_STOPSERVICE its device is listed for
+ * the stop request after COMMIT (st->stop). */
 static int services_resolve(struct store *st, struct pack_work *w, const struct ndp_manifest *next, const char *skip)
 {
     struct pack_plan *p = &w->plan;
@@ -986,6 +1141,11 @@ static int services_resolve(struct store *st, struct pack_work *w, const struct 
                     memcpy(v->event_name, d->event_name, sizeof(v->event_name)); v->flags = d->flags;
                     int found = read_blob(st, name, "deleted.ndp", &w->marker, sizeof(w->marker));
                     v->existing = found != -ENOENT;
+                    if (!v->existing && (d->flags & NDP_SPSVCINST_STOPSERVICE) && st->stops < NDP_SERVICE_DELETES) {
+                        memcpy(st->stop[st->stops].package, name, n + 1);
+                        memcpy(st->stop[st->stops].service, d->name, sizeof(st->stop[0].service));
+                        st->stop[st->stops++].device = st->observed.device;
+                    }
                 }
         }
         e = vfs_find_next(&st->t, &w->find, &w->entry);
@@ -1007,37 +1167,43 @@ static bool plan_required(const struct ndp_manifest *next, const struct ndp_mani
 static int pack_files_prepare(struct store *st, const struct ndp_manifest *next, const char *stage,
                               const struct ndp_manifest *previous, const char *previous_dir)
 {
+    st->stops = 0;
     if (!plan_required(next, previous)) return 0;
     int made = entry_path(st, PACK_JOURNAL, 0, st->path);
     if (!made) { made = sysvc_error(vfs_mkdir(&st->t, st->path, 0)); if (!made) st->begin_prepared = true; else if (made == -EEXIST) made = 0; }
     if (made) return made;
-    struct pack_work *w = fs_contig_alloc(sizeof(*w));
+    struct pack_work *w = pack_work_new();
     if (!w) return -ENOMEM;
-    memset(w, 0, sizeof(*w));
+    w->claim = fs_contig_alloc(PACK_STEPS * sizeof(*w->claim));
+    w->rel = fs_contig_alloc(PACK_STEPS * sizeof(*w->rel));
     struct pack_target *current = fs_contig_alloc(PACK_STEPS * sizeof(*current));
-    int e = current ? pack_files_bound(st, w) : -ENOMEM;
-    if (current) memset(current, 0, PACK_STEPS * sizeof(*current));
+    int e = current && w->claim && w->rel ? pack_files_bound(st, w) : -ENOMEM;
+    if (!e) {
+        memset(current, 0, PACK_STEPS * sizeof(*current));
+        memset(w->claim, 0, PACK_STEPS * sizeof(*w->claim)); memset(w->rel, 0, PACK_STEPS * sizeof(*w->rel));
+    }
     bool have_old = false;
+    w->previous_dir = previous_dir;
     if (!e && previous_dir) {
         e = owned_read(st, previous_dir, &w->old);
         if (!e) have_old = true;
         else if (e == -ENOENT && !ndp_manifest_file_effects(previous)) e = 0;
     }
     struct pack_plan *p = &w->plan;
-    memcpy(p->magic, "NDP5", 4); p->version = 1; p->size = sizeof(*p); p->removing = !next;
+    memcpy(p->magic, "NDP5", 4); p->version = 2; p->size = sizeof(*p); p->removing = !next;
     if (next) memcpy(p->next_seal, next->seal, 32);
     if (previous) memcpy(p->previous_seal, previous->seal, 32);
-    memcpy(w->next.magic, "NDF1", 4); w->next.version = 1; w->next.size = sizeof(w->next);
+    memcpy(w->next.magic, "NDF1", 4); w->next.version = 2; w->next.size = sizeof(w->next);
     if (next) memcpy(w->next.package, next->package, sizeof(w->next.package));
     /* Targets of interest: the next package's copies and deletions, then
      * the previous package's owned targets. */
     unsigned copies = 0;
     for (unsigned i = 0; !e && next && i < next->file_count; i++) if (next->destinations[i].dirid) {
-        e = dest_rel(next->destinations[i].dirid, next->destinations[i].subdir, next->files[i].name, w->path);
+        e = dest_rel(next, next->destinations[i].dirid, next->destinations[i].subdir, ndp_destination_name(next, i), w->path);
         int k = e ? e : interest(w, w->path); if (k < 0) e = k; else copies = w->rels;
     }
     for (unsigned i = 0; !e && next && i < next->delete_count; i++) {
-        e = dest_rel(next->deletes[i].dirid, next->deletes[i].subdir, next->deletes[i].name, w->path);
+        e = dest_rel(next, next->deletes[i].dirid, next->deletes[i].subdir, next->deletes[i].name, w->path);
         int k = e ? e : interest(w, w->path); if (k < 0) e = k;
     }
     for (unsigned i = 0; !e && have_old && i < w->old.count; i++) { int k = interest(w, w->old.item[i].path); if (k < 0) e = k; }
@@ -1054,21 +1220,20 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
     /* Copies, in file order. */
     for (unsigned i = 0; !e && next && i < next->file_count; i++) if (next->destinations[i].dirid) {
         const struct ndp_destination *d = &next->destinations[i];
-        e = dest_rel(d->dirid, d->subdir, next->files[i].name, w->path);
+        e = dest_rel(next, d->dirid, d->subdir, ndp_destination_name(next, i), w->path);
         int k = e ? -1 : interest(w, w->path);
         if (k < 0) { if (!e) e = -EINVAL; break; }
         const struct pack_target *t = &current[k];
         struct pack_claim claim = w->claim[k];
         for (unsigned j = 0; have_old && j < w->old.count; j++) {
             const struct pack_owned *o = &w->old.item[j];
-            if (o->kind == OWN_COPY && rel_equal(o->path, w->rel[k]) && t->exists && o->installed_bytes == t->bytes &&
-                !memcmp(o->installed_hash, t->hash, 32)) {
+            if (o->kind == OWN_COPY && rel_equal(o->path, w->rel[k]) && target_is(t, o->installed_bytes, o->installed_hash)) {
                 claim.found = true; memcpy(claim.dir, previous_dir, strlen(previous_dir) + 1); claim.owned = *o; claim.item = j;
             }
         }
         const struct ndp_file *f = &next->files[i];
-        if (t->exists && t->bytes == f->bytes && !memcmp(t->hash, f->hash, 32)) {
-            if (claim.found) e = owned_add(st, w, stage, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, false);
+        if (target_is(t, f->bytes, f->hash)) {
+            if (claim.found) e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, false, NULL);
             continue; /* the same bytes: nothing to write */
         }
         struct ndp_copy_target target = { .exists = t->exists, .in_use = t->in_use, .target_versioned = t->versioned,
@@ -1083,17 +1248,18 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         enum ndp_copy_result r = ndp_copy_decide(d->flags, &target);
         if (r == NDP_COPY_REFUSE) { e = -EINVAL; break; }
         if (r == NDP_COPY_KEEP) {
-            if (claim.found) e = owned_add(st, w, stage, w->rel[k], OWN_COPY, t, &claim, t->bytes, t->hash, false);
+            if (claim.found) e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, t->bytes, t->hash, false, NULL);
             continue;
         }
-        bool restart = r == NDP_COPY_AT_RESTART;
-        e = step_add(w, w->rel[k], restart ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_NEXT, f->name, f->bytes, f->hash);
-        if (!e) e = owned_add(st, w, stage, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, restart);
+        bool restart = r == NDP_COPY_AT_RESTART; unsigned index = 0;
+        e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, restart, &index);
+        if (!e) e = step_add(w, w->rel[k], restart ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_NEXT, f->name, f->bytes, f->hash,
+                             w->origin[index].target ? KEEP_ORIGINAL : KEEP_JOURNAL, index, true);
     }
     /* Deletions not superseded by a copy of the same target. */
     for (unsigned i = 0; !e && next && i < next->delete_count; i++) {
         const struct ndp_delete *d = &next->deletes[i];
-        e = dest_rel(d->dirid, d->subdir, d->name, w->path);
+        e = dest_rel(next, d->dirid, d->subdir, d->name, w->path);
         int k = e ? -1 : interest(w, w->path);
         if (k < 0) { if (!e) e = -EINVAL; break; }
         if ((unsigned)k < copies) continue;
@@ -1106,33 +1272,44 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
                 if (o->kind != OWN_DELETE || !rel_equal(o->path, w->rel[k])) continue;
                 struct pack_claim c = { .found = true, .owned = *o, .item = j };
                 memcpy(c.dir, previous_dir, strlen(previous_dir) + 1);
-                e = owned_add(st, w, stage, w->rel[k], OWN_DELETE, t, &c, 0, NULL, false);
+                e = owned_add(st, w, w->rel[k], OWN_DELETE, t, &c, 0, NULL, false, NULL);
             }
             continue;
         }
-        bool restart = r == NDP_DELETE_AT_RESTART;
-        e = step_add(w, w->rel[k], restart ? STEP_RESTART_DELETE : STEP_DELETE, t, SRC_NONE, NULL, 0, NULL);
-        if (!e) e = owned_add(st, w, stage, w->rel[k], OWN_DELETE, t, NULL, 0, NULL, restart);
+        bool restart = r == NDP_DELETE_AT_RESTART; unsigned index = 0;
+        e = owned_add(st, w, w->rel[k], OWN_DELETE, t, NULL, 0, NULL, restart, &index);
+        if (!e) e = step_add(w, w->rel[k], restart ? STEP_RESTART_DELETE : STEP_DELETE, t, SRC_NONE, NULL, 0, NULL,
+                             KEEP_ORIGINAL, index, true);
     }
-    /* The previous package's targets the next one does not take over. */
+    /* The previous package's targets the next one does not take over. Its
+     * originals move back from <previous>.remove when the step applies. */
     for (unsigned j = 0; !e && have_old && j < w->old.count; j++) {
         const struct pack_owned *o = &w->old.item[j];
         int k = interest(w, o->path);
         if (k < 0) { e = k; break; }
         bool covered = false;
         for (unsigned i = 0; next && i < next->file_count && !covered; i++) if (next->destinations[i].dirid &&
-            !dest_rel(next->destinations[i].dirid, next->destinations[i].subdir, next->files[i].name, w->path)) covered = rel_equal(w->path, o->path);
+            !dest_rel(next, next->destinations[i].dirid, next->destinations[i].subdir, ndp_destination_name(next, i), w->path))
+            covered = rel_equal(w->path, o->path);
         for (unsigned i = 0; next && i < next->delete_count && !covered; i++)
-            if (!dest_rel(next->deletes[i].dirid, next->deletes[i].subdir, next->deletes[i].name, w->path)) covered = rel_equal(w->path, o->path);
+            if (!dest_rel(next, next->deletes[i].dirid, next->deletes[i].subdir, next->deletes[i].name, w->path)) covered = rel_equal(w->path, o->path);
         if (covered) continue;
         const struct pack_target *t = &current[k];
-        char source[16] = "o00.ndp"; source[1] = (char)('0' + j / 10); source[2] = (char)('0' + j % 10);
+        char source[16]; index_name(source, 'o', j);
+        int original = o->original ? original_present(st, w, previous_dir, j) : 0;
+        if (original < 0) { e = original; break; }
         if (o->kind == OWN_COPY) {
-            if (!t->exists || t->bytes != o->installed_bytes || memcmp(t->hash, o->installed_hash, 32) || w->claim[k].found) continue;
-            if (o->original) e = step_add(w, o->path, t->in_use ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_OLD, source, o->original_bytes, o->original_hash);
-            else e = step_add(w, o->path, t->in_use ? STEP_RESTART_DELETE : STEP_DELETE, t, SRC_NONE, NULL, 0, NULL);
-        } else if (o->kind == OWN_DELETE && !t->exists && o->original)
-            e = step_add(w, o->path, STEP_WRITE, t, SRC_OLD, source, o->original_bytes, o->original_hash);
+            if (!target_is(t, o->installed_bytes, o->installed_hash) || w->claim[k].found) continue;
+            if (original) e = step_add(w, o->path, t->in_use ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_OLD, source,
+                                       o->original_bytes, o->original_hash, KEEP_JOURNAL, j, false);
+            else e = step_add(w, o->path, t->in_use ? STEP_RESTART_DELETE : STEP_DELETE, t, SRC_NONE, NULL, 0, NULL,
+                              KEEP_JOURNAL, j, false);
+        } else if (o->kind == OWN_DELETE && !t->exists && original)
+            e = step_add(w, o->path, STEP_WRITE, t, SRC_OLD, source, o->original_bytes, o->original_hash, KEEP_NONE, j, false);
+    }
+    for (unsigned i = 0; !e && i < w->next.count; i++) if (w->origin[i].adopt) {
+        struct pack_target none = { 0 }; char source[16]; index_name(source, 'o', w->origin[i].item);
+        e = step_add(w, "", STEP_ADOPT, &none, SRC_OLD, source, 0, NULL, KEEP_NONE, i, true);
     }
     if (!e && next && next->service_delete_count) e = services_resolve(st, w, next, previous_dir);
     /* Each sealed inventory precedes the files it lists, so an interrupted
@@ -1146,19 +1323,37 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         pack_files_seal(p, offsetof(struct pack_plan, seal), p->seal);
         e = write_new(st, PACK_JOURNAL, "files.ndp", p, sizeof(*p));
     }
-    /* Before-images of every target this transaction modifies now. */
-    for (unsigned i = 0; !e && i < p->count; i++) {
-        struct pack_step *s = &p->step[i];
-        if (!s->before || s->action == STEP_RESTART_WRITE || s->action == STEP_RESTART_DELETE) continue;
-        char name[16] = "b00.ndp"; name[1] = (char)('0' + i / 10); name[2] = (char)('0' + i % 10);
-        e = windows_path(st, s->path, w->from);
-        if (!e) e = entry_path(st, PACK_JOURNAL, name, w->temp);
-        if (!e) e = file_copy(&w->bound, w->from, VFS_DENY_NONE, &st->t, w->temp, s->before_bytes, s->before_hash, st->buffer);
-    }
     if (!e) e = pack_barrier(st, "files-prepared");
-    if (e) pack_log("[sysvc] driver pack destination files refused package=%s result=%d", next ? next->package : previous ? previous->package : "?", e);
+    if (e) { st->stops = 0; pack_log("[sysvc] driver pack destination files refused package=%s result=%d", next ? next->package : previous ? previous->package : "?", e); }
     fs_contig_free(current, PACK_STEPS * sizeof(*current));
     pack_files_done(w);
+    return e;
+}
+/* The store place of a step's kept target bytes (KEEP_JOURNAL/ORIGINAL). */
+static int keep_path(struct store *st, const struct pack_step *s, unsigned n, char out[FS_PATH_BYTES])
+{
+    char name[16];
+    if (s->keep == KEEP_ORIGINAL) { index_name(name, 'o', s->item); return entry_path(st, st->begin.next, name, out); }
+    index_name(name, 'b', n); return entry_path(st, PACK_JOURNAL, name, out);
+}
+/* The previous package's original a SRC_OLD step moves (in <previous>.remove). */
+static int old_source(struct store *st, const struct pack_step *s, char out[FS_PATH_BYTES])
+{
+    char backup[80]; size_t old = strlen(st->begin.previous);
+    if (!old) return -EILSEQ;
+    memcpy(backup, st->begin.previous, old); memcpy(backup + old, ".remove", 8);
+    return entry_path(st, backup, s->source, out);
+}
+/* The target, still holding exactly the bytes the plan observed, moves
+ * aside through the bound table, then into the store. */
+static int keep_target(struct store *st, struct pack_work *w, const struct pack_step *s, unsigned n)
+{
+    struct pack_target t;
+    int e = file_observe(&w->bound, w->path, st->buffer, &t, false);
+    if (!e && !target_is(&t, s->before_bytes, s->before_hash)) e = -ESTALE; /* changed since preparation */
+    if (!e) e = file_move(&w->bound, w->path, w->hold);
+    if (!e) e = keep_path(st, s, n, w->keep);
+    if (!e) e = file_move(&st->t, w->hold, w->keep);
     return e;
 }
 /* After the namespace switch, before COMMIT (BEGIN supplies the package
@@ -1166,40 +1361,51 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
 static int pack_files_apply(struct store *st)
 {
     const struct pack_begin *b = &st->begin;
-    struct pack_work *w = fs_contig_alloc(sizeof(*w));
+    struct pack_work *w = pack_work_new();
     if (!w) return -ENOMEM;
-    memset(w, 0, sizeof(*w));
     int e = plan_read(st, &w->plan);
     if (e == -ENOENT) { pack_files_done(w); return 0; }
     struct pack_plan *p = &w->plan;
     if (!e && (p->removing != b->removing || memcmp(p->next_seal, b->next_seal, 32) || memcmp(p->previous_seal, b->previous_seal, 32))) e = -EILSEQ;
     if (!e && p->count) e = pack_files_bound(st, w);
-    char backup[80]; size_t old = strlen(b->previous);
-    memcpy(backup, b->previous, old); memcpy(backup + old, ".remove", 8);
     for (unsigned i = 0; !e && i < p->count; i++) {
         const struct pack_step *s = &p->step[i];
+        bool write = s->action == STEP_WRITE || s->action == STEP_RESTART_WRITE;
+        if (s->action == STEP_ADOPT) {
+            char name[16]; index_name(name, 'o', s->item);
+            e = old_source(st, s, w->from);
+            if (!e) e = entry_path(st, b->next, name, w->keep);
+            if (!e) e = file_move(&st->t, w->from, w->keep);
+            continue;
+        }
         e = windows_path(st, s->path, w->path);
-        if (!e) e = temp_path(w->path, p->seal, i, w->temp);
-        if (!e && (s->action == STEP_WRITE || s->action == STEP_RESTART_WRITE)) {
-            e = entry_path(st, s->source_kind == SRC_NEXT ? b->next : backup, s->source, w->from);
-            if (!e) e = make_parents(&w->bound, w->path);
+        if (!e) e = beside_path(w->path, p->seal, i, ".tmp", w->temp);
+        if (!e) e = beside_path(w->path, p->seal, i, ".old", w->hold);
+        if (!e && write) e = make_parents(&w->bound, w->path);
+        if (!e && write && s->source_kind == SRC_NEXT) {
+            e = entry_path(st, b->next, s->source, w->from);
             if (!e) e = file_remove(&w->bound, w->temp);
             if (!e) e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &w->bound, w->temp, s->after_bytes, s->after_hash, st->buffer);
-            if (!e && s->action == STEP_WRITE) e = file_replace(&w->bound, w->temp, w->path);
-        } else if (!e && s->action == STEP_DELETE) e = file_remove(&w->bound, w->path);
-        else if (!e && s->action == STEP_RESTART_DELETE) {
-            /* Proves the administrator may change that directory now. */
-            int fd = vfs_open(&w->bound, w->temp, VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_ALL, 0);
-            e = fd < 0 ? sysvc_error(fd) : sysvc_error(vfs_close(&w->bound, fd));
-            if (!e) e = file_remove(&w->bound, w->temp);
+        } else if (!e && write) {
+            /* A previous original moves back: no copy (round 12). */
+            e = old_source(st, s, w->from);
+            if (!e) e = directory_writable(&w->bound, w->temp);
+            if (!e) e = file_move(&st->t, w->from, w->temp);
         }
+        if (!e && (s->action == STEP_WRITE || s->action == STEP_DELETE) && s->keep) e = keep_target(st, w, s, i);
+        /* The rename refuses a target created since preparation (EEXIST). */
+        if (!e && s->action == STEP_WRITE) { e = file_move(&w->bound, w->temp, w->path); if (e == -EEXIST) e = -ESTALE; }
+        if (!e && s->action == STEP_RESTART_DELETE) e = directory_writable(&w->bound, w->temp);
         if (!e && (s->action == STEP_RESTART_WRITE || s->action == STEP_RESTART_DELETE)) {
             struct pack_pending *q = &w->pending; memset(q, 0, sizeof(*q));
-            memcpy(q->magic, "NDQ1", 4); q->version = 1; q->size = sizeof(*q); q->action = s->action;
+            memcpy(q->magic, "NDQ1", 4); q->version = 2; q->size = sizeof(*q); q->action = s->action;
             memcpy(q->path, s->path, PACK_REL);
             const char *leaf = last_slash(w->temp); memcpy(q->temp, leaf + 1, strlen(leaf + 1) + 1);
             q->after_bytes = s->after_bytes; memcpy(q->after_hash, s->after_hash, 32);
-            if (s->source_kind == SRC_NEXT && b->next[0]) { q->owned = 1; memcpy(q->owner, b->next, 64); memcpy(q->owner_seal, b->next_seal, 32); }
+            if (s->next_owned && b->next[0]) {
+                q->owned = 1; memcpy(q->owner, b->next, 64); memcpy(q->owner_seal, b->next_seal, 32);
+                q->keep = s->keep == KEEP_ORIGINAL; q->item = s->item;
+            }
             pack_files_seal(q, offsetof(struct pack_pending, seal), q->seal);
             char name[16]; hex8(name, p->seal, i); memcpy(name + 10, ".ndp", 5);
             e = entry_path(st, PACK_PENDING, 0, w->from);
@@ -1208,10 +1414,9 @@ static int pack_files_apply(struct store *st)
             if (!e) e = write_new(st, PACK_PENDING, name, q, sizeof(*q));
         }
     }
-    /* DelService: the marker that deletes another package's service. A
-     * running host keeps running until it is disabled or the machine
-     * restarts (no SYSTEM stop request exists yet; DeleteService likewise
-     * only marks a running service); STOPSERVICE is recorded with it. */
+    /* DelService: the marker that deletes another package's service. With
+     * SPSVCINST_STOPSERVICE its running host is stopped after COMMIT
+     * (round 12 decision 1, sysvc_pack_ops.stop). */
     for (unsigned i = 0; !e && i < p->services; i++) {
         const struct pack_service *v = &p->service[i];
         if (v->existing) { pack_log("[sysvc] driver pack DelService service=%s package=%s: already deleted", v->service, v->package); continue; }
@@ -1221,51 +1426,77 @@ static int pack_files_apply(struct store *st)
         memcpy(d->event_type, v->event_type, sizeof(d->event_type)); memcpy(d->event_name, v->event_name, sizeof(d->event_name));
         memcpy(d->plan_seal, p->seal, 32); pack_files_seal(d, offsetof(struct ndp_deleted_marker, seal), d->seal);
         e = write_new(st, v->package, "deleted.ndp", d, sizeof(*d));
-        if (!e) pack_log("[sysvc] driver pack DelService service=%s package=%s by=%s flags=0x%x%s", v->service, v->package, b->next,
-                         v->flags, (v->flags & NDP_SPSVCINST_STOPSERVICE) ? " (stop: takes effect when the adapter stops or at restart)" : "");
+        if (!e) pack_log("[sysvc] driver pack DelService service=%s package=%s by=%s flags=0x%x", v->service, v->package, b->next, v->flags);
     }
     if (!e && (p->count || p->services)) e = pack_barrier(st, "files-applied");
     pack_files_done(w);
     return e;
 }
-/* Recovery. Before COMMIT every step is reversed (last first): a target
- * that still holds this transaction's bytes (or that this transaction
- * removed) gets its before-image back; a foreign change is kept; restart
- * records of this plan are withdrawn. After COMMIT nothing remains to do. */
+/* Undo a step's new bytes at the target: the next package's copy is
+ * deleted; a previous original moves back to <previous>.remove. */
+static int undo_ours(struct store *st, struct pack_work *w, const struct pack_step *s, const char *path)
+{
+    if (s->source_kind != SRC_OLD) return file_remove(&st->t, path);
+    int e = old_source(st, s, w->from);
+    int there = e ? e : file_present(&st->t, w->from);
+    if (there < 0) return there;
+    return there ? file_remove(&st->t, path) : file_move(&st->t, path, w->from);
+}
+/* Recovery. Before COMMIT every step is reversed (last first), each by
+ * renames it can repeat after an interruption: the new bytes leave the
+ * target, then the kept target (beside it, or in the store) moves back. A
+ * foreign change is kept; restart records of this plan are withdrawn.
+ * After COMMIT nothing remains to do. */
 static int pack_files_recover(struct store *st, bool commit, const struct ndp_manifest *next, const struct ndp_manifest *previous)
 {
     if (commit) return 0;
-    const struct pack_begin *b = &st->begin;
-    struct pack_work *w = fs_contig_alloc(sizeof(*w));
+    struct pack_work *w = pack_work_new();
     if (!w) return -ENOMEM;
-    memset(w, 0, sizeof(*w));
+    const struct pack_begin *b = &st->begin;
     int e = plan_read(st, &w->plan);
     if (e == -ENOENT) { pack_files_done(w); return plan_required(next, previous) ? -EILSEQ : 0; }
     struct pack_plan *p = &w->plan;
     if (!e && (p->removing != b->removing || memcmp(p->next_seal, b->next_seal, 32) || memcmp(p->previous_seal, b->previous_seal, 32))) e = -EILSEQ;
     for (unsigned n = p->count; !e && n--;) {
         const struct pack_step *s = &p->step[n];
-        struct pack_target t;
+        bool write = s->action == STEP_WRITE || s->action == STEP_RESTART_WRITE;
+        if (s->action == STEP_ADOPT) {
+            char name[16]; index_name(name, 'o', s->item);
+            e = old_source(st, s, w->from);
+            if (!e) e = entry_path(st, b->next, name, w->keep);
+            int adopted = e ? e : file_present(&st->t, w->keep), back = adopted > 0 ? file_present(&st->t, w->from) : 0;
+            if (adopted < 0 || back < 0) e = adopted < 0 ? adopted : back;
+            else if (adopted && !back) e = file_move(&st->t, w->keep, w->from);
+            continue;
+        }
         e = windows_path(st, s->path, w->path);
-        if (!e) e = temp_path(w->path, p->seal, n, w->temp);
-        if (!e) e = file_remove(&st->t, w->temp);
+        if (!e) e = beside_path(w->path, p->seal, n, ".tmp", w->temp);
+        if (!e) e = beside_path(w->path, p->seal, n, ".old", w->hold);
+        int temp = e ? e : write ? file_present(&st->t, w->temp) : 0;
+        if (temp < 0) e = temp;
+        else if (temp) e = undo_ours(st, w, s, w->temp);
         if (!e && (s->action == STEP_RESTART_WRITE || s->action == STEP_RESTART_DELETE)) {
             char name[16]; hex8(name, p->seal, n); memcpy(name + 10, ".ndp", 5);
             e = remove_entry(st, PACK_PENDING, name);
             continue;
         }
-        if (!e) e = file_observe(&st->t, w->path, st->buffer, &t, false);
         if (e) break;
-        bool before = t.exists && s->before && t.bytes == s->before_bytes && !memcmp(t.hash, s->before_hash, 32);
-        bool ours = s->action == STEP_WRITE ? t.exists && t.bytes == s->after_bytes && !memcmp(t.hash, s->after_hash, 32) : false;
-        if (before || (t.exists && !ours)) continue; /* untouched, or a foreign change */
-        if (!s->before) { if (t.exists) e = file_remove(&st->t, w->path); continue; }
-        char name[16] = "b00.ndp"; name[1] = (char)('0' + n / 10); name[2] = (char)('0' + n % 10);
-        e = entry_path(st, PACK_JOURNAL, name, w->from);
-        if (!e) e = make_parents(&st->t, w->path);
-        if (!e) e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &st->t, w->temp, s->before_bytes, s->before_hash, st->buffer);
-        if (!e) e = file_replace(&st->t, w->temp, w->path);
-        if (e == -ENOENT) e = -EILSEQ; /* a before-image the plan names is missing */
+        /* Where the target's previous bytes are now, if anywhere. */
+        int held = s->keep ? file_present(&st->t, w->hold) : 0, kept = 0;
+        if (held < 0) { e = held; break; }
+        if (!held && s->keep) {
+            e = keep_path(st, s, n, w->keep);
+            kept = e ? e : file_present(&st->t, w->keep);
+            if (kept < 0) { e = kept; break; }
+        }
+        struct pack_target t;
+        e = file_observe(&st->t, w->path, st->buffer, &t, false);
+        if (e) break;
+        bool ours = s->action == STEP_WRITE && target_is(&t, s->after_bytes, s->after_hash);
+        if (!held && !kept) { if (ours) e = undo_ours(st, w, s, w->path); continue; }
+        if (t.exists && !ours) { if (held) e = file_remove(&st->t, w->hold); continue; } /* a foreign change wins */
+        if (ours) e = undo_ours(st, w, s, w->path);
+        if (!e) e = file_move(&st->t, held ? w->hold : w->keep, w->path);
     }
     for (unsigned i = p->services; !e && i--;) {
         const struct pack_service *v = &p->service[i];
@@ -1279,6 +1510,54 @@ static int pack_files_recover(struct store *st, bool commit, const struct ndp_ma
     pack_files_done(w);
     return e;
 }
+/* One restart record, either version, as version 2 (round 11's carry no
+ * keep: their originals were copied at installation). -EILSEQ: unreadable. */
+static int pending_read(struct store *st, struct pack_work *w, const char *name)
+{
+    struct pack_pending *q = &w->pending; uint8_t seal[32];
+    int e = read_blob(st, PACK_PENDING, name, q, sizeof(*q));
+    if (!e) {
+        pack_files_seal(q, offsetof(struct pack_pending, seal), seal);
+        if (memcmp(q->magic, "NDQ1", 4) || q->version != 2 || q->size != sizeof(*q) || memcmp(seal, q->seal, 32) ||
+            !has_nul(q->path, sizeof(q->path)) || q->keep > 1 || (q->keep && (!q->owned || q->item >= PACK_OWNED_MAX))) e = -EILSEQ;
+    } else if (e == -EINVAL) {
+        struct pack_pending_v1 *v = &w->pending_v1;
+        e = read_blob(st, PACK_PENDING, name, v, sizeof(*v));
+        if (!e) pack_files_seal(v, offsetof(struct pack_pending_v1, seal), seal);
+        if (!e && (memcmp(v->magic, "NDQ1", 4) || v->version != 1 || v->size != sizeof(*v) || memcmp(seal, v->seal, 32) ||
+                   !has_nul(v->path, sizeof(v->path)))) e = -EILSEQ;
+        if (!e) {
+            memset(q, 0, sizeof(*q)); memcpy(q->magic, "NDQ1", 4); q->version = 2; q->size = sizeof(*q); q->action = v->action;
+            memcpy(q->path, v->path, sizeof(v->path)); memcpy(q->temp, v->temp, sizeof(q->temp)); memcpy(q->owner, v->owner, 64);
+            memcpy(q->owner_seal, v->owner_seal, 32); memcpy(q->after_hash, v->after_hash, 32);
+            q->after_bytes = v->after_bytes; q->owned = v->owned;
+        }
+    }
+    if (!e && (!terminated_name(q->owner) || !has_nul(q->temp, sizeof(q->temp)) ||
+               (q->action != STEP_RESTART_WRITE && q->action != STEP_RESTART_DELETE))) e = -EILSEQ;
+    return e;
+}
+/* keep: the replaced target becomes the owner's original oNN.ndp when it
+ * still holds exactly the recorded original; otherwise it is replaced as
+ * Windows replaces it, and logged. */
+static int pending_keep(struct store *st, struct pack_work *w, const struct pack_pending *q)
+{
+    struct pack_target t;
+    int e = file_observe(&st->t, w->path, st->buffer, &t, false);
+    if (e || !t.exists) return e;
+    e = owned_read(st, q->owner, &w->other);
+    if (e == -ENOENT || e == -EILSEQ) e = 0;
+    else if (!e && q->item < w->other.count && w->other.item[q->item].original &&
+             target_is(&t, w->other.item[q->item].original_bytes, w->other.item[q->item].original_hash)) {
+        char name[16]; index_name(name, 'o', q->item);
+        e = entry_path(st, q->owner, name, w->keep);
+        int there = e ? e : file_present(&st->t, w->keep);
+        if (there < 0) return there;
+        if (!there) return file_move(&st->t, w->path, w->keep);
+    }
+    if (!e) pack_log("[sysvc] driver pack restart path=%s: the target changed since installation; replaced without keeping it", q->path);
+    return e;
+}
 /* Restart operations, once per boot, before any driver host starts: those
  * of an owner that is no longer installed (removed or updated since) are
  * dropped with their temporary file; a target still in use waits again. */
@@ -1288,9 +1567,8 @@ static int pack_files_pending(struct store *st)
     if (pending_consumed) return 0;
     int present = directory_present(st, PACK_PENDING);
     if (present <= 0) { if (!present) pending_consumed = true; return present; }
-    struct pack_work *w = fs_contig_alloc(sizeof(*w));
+    struct pack_work *w = pack_work_new();
     if (!w) return -ENOMEM;
-    memset(w, 0, sizeof(*w));
     char (*names)[16] = w->names;
     unsigned count = 0, kept = 0;
     int e = entry_path(st, PACK_PENDING, "*.ndp", w->path);
@@ -1302,14 +1580,10 @@ static int pack_files_pending(struct store *st)
     }
     e = e == -FS_ENOENT || e == -FS_ENOTDIR ? 0 : sysvc_error(e);
     for (unsigned i = 0; !e && i < count; i++) {
-        struct pack_pending *q = &w->pending; uint8_t seal[32];
-        int r = read_blob(st, PACK_PENDING, names[i], q, sizeof(*q));
-        if (!r) pack_files_seal(q, offsetof(struct pack_pending, seal), seal);
-        if (r || memcmp(q->magic, "NDQ1", 4) || q->version != 1 || q->size != sizeof(*q) || memcmp(seal, q->seal, 32) ||
-            !terminated_name(q->owner) || !has_nul(q->temp, sizeof(q->temp)) || !has_nul(q->path, sizeof(q->path)) ||
-            (q->action != STEP_RESTART_WRITE && q->action != STEP_RESTART_DELETE)) {
-            pack_log("[sysvc] driver pack restart record %s unreadable; kept", names[i]); kept++; continue;
-        }
+        struct pack_pending *q = &w->pending;
+        int r = pending_read(st, w, names[i]);
+        if (r == -EILSEQ || r == -EINVAL) { pack_log("[sysvc] driver pack restart record %s unreadable; kept", names[i]); kept++; continue; }
+        if (r) { e = r; break; }
         bool live = !q->owned;
         if (q->owned) {
             int m = read_record(st, q->owner, "manifest.ndp", &st->observed);
@@ -1329,11 +1603,12 @@ static int pack_files_pending(struct store *st)
             struct pack_target t;
             if (q->action == STEP_RESTART_WRITE) {
                 e = file_observe(&st->t, w->temp, st->buffer, &t, false);
-                if (!e && (!t.exists || t.bytes != q->after_bytes || memcmp(t.hash, q->after_hash, 32))) {
+                if (!e && !target_is(&t, q->after_bytes, q->after_hash)) {
                     pack_log("[sysvc] driver pack restart file changed path=%s; dropped", q->path); live = false;
                 }
-                if (!e && live) e = file_replace(&st->t, w->temp, w->path);
-            } else e = file_remove(&st->t, w->path);
+            }
+            if (!e && live && q->keep) e = pending_keep(st, w, q);
+            if (!e && live) e = q->action == STEP_RESTART_WRITE ? file_replace(&st->t, w->temp, w->path) : file_remove(&st->t, w->path);
             if (e) break;
             if (live) pack_log("[sysvc] driver pack restart %s path=%s", q->action == STEP_RESTART_WRITE ? "replaced" : "deleted", q->path);
         }
@@ -1353,7 +1628,19 @@ static int pack_files_pending(struct store *st)
 /* Host fixtures: the next sysvc_pack_recover behaves as the first of a boot. */
 void sysvc_pack_test_reboot(void) { pending_consumed = false; }
 #endif
-/* ---- end fx-ndis round 11 file effects ---- */
+/* Round 12 decision 1: SPSVCINST_STOPSERVICE as SetupAPI's DelService
+ * issues it (ControlService SERVICE_CONTROL_STOP, its result not failing
+ * the installation), after COMMIT, for each deleted service's adapter. */
+static void pack_services_stop(struct store *st, const struct sysvc_pack_ops *ops)
+{
+    for (unsigned i = 0; i < st->stops; i++) {
+        int r = ops && ops->stop ? ops->stop(ops->ctx, &st->stop[i].device) : -ENOSYS;
+        pack_log("[sysvc] driver pack DelService service=%s package=%s stop: %s (result=%d)", st->stop[i].service, st->stop[i].package,
+                 r == 0 ? "stopped" : r == 1 ? "not active" : "failed", r);
+    }
+    st->stops = 0;
+}
+/* ---- end fx-ndis round 11/12 file effects ---- */
 
 struct pack_source { struct ciuki_file *file;int error; };
 static void *pack_alloc(void *ctx,uint32_t bytes)
@@ -1540,6 +1827,10 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     if (!e) e = pack_files_apply(st);
     if (!e) e = journal_commit(st);
     if (!e) e = journal_recover(st);
+    /* Round 12 decision 1: DelService STOPSERVICE, once the deletion is
+     * committed (a rolled-back installation stops nothing). */
+    if (!e) pack_services_stop(st, ops);
+    st->stops = 0;
     if (e) {
         /* Replay may roll back an uncommitted apply or finish a committed one.
          * On another I/O failure retain every record for the next boot. */
@@ -2056,6 +2347,8 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
     } else if(!e) {
         st->registry_ready=true;e=journal_recover(st);st->registry_ready=false;
         if(!e) { p->journal=false;p->staged=false; }
+        /* Round 12 decision 1: the committed DelService STOPSERVICE requests. */
+        if(!e) pack_services_stop(st,ops);
     }
     snapshot_busy=false;return e;
 }

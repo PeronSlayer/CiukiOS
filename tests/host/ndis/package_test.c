@@ -570,8 +570,46 @@ static void destination_cases(struct dp_plan *plan,char reason[160])
     /* A file listed for two destinations refuses. */
     char *twice=replace(text,"CopyFiles=driver.files,@extra.bin","CopyFiles=driver.files,@mini.sys");changed=twice;
     assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason) && strstr(reason,"two destinations"));
-    free(twice);free(text);
-    puts("PASS INF destinations: DestinationDirs/DefaultDestDir/system default, @file, COPYFLG and DelFiles records, 9 refusals");
+    free(twice);
+    /* Round 12 decision 2: Windows long names below the DIRID root. The
+     * store keeps a generated strict name; the v6 record keeps the long one. */
+    char *lfn1=replace(text,"driver.files=11,Vendor\\Tools","driver.files=11,\\Vendor Tools\\Configuraci\363n");
+    char *lfn2=replace(lfn1,"mini.sys\nsupport.dat","mini.sys\nSupport Data (v2).dat,support.dat\nSupport Data (v2).dat,support.dat");
+    char *lfn3=replace(lfn2,"old.files=10,Help","old.files=10,Old Help");
+    char *lfn=replace(lfn3,"[old.files]\nold.hlp","[old.files]\nRead Me.txt");changed=lfn;
+    r=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+    if(r) fprintf(stderr,"long-name case: %s\n",reason);
+    assert(!r && plan->manifest.version==6);
+    const struct ndp_manifest *m=&plan->manifest;int support=-1;
+    for(unsigned i=0;i<m->file_count;i++) if(!strcmp(m->destination_names[i],"Support Data (v2).dat")) { assert(support<0);support=(int)i; }
+    assert(support>=0 && !strncmp(m->files[support].name,"lfn",3) && ndp_component(m->files[support].name));
+    assert(!strcmp(ndp_destination_name(m,(unsigned)support),"Support Data (v2).dat") && !strcmp(plan->source[support],"support.dat"));
+    assert(m->destinations[support].dirid==11 && !strcmp(m->destinations[support].subdir,"Vendor Tools\\Configuraci\363n"));
+    assert(!strcmp(ndp_destination_name(m,0),m->files[0].name)); /* strict names keep the empty v6 form */
+    assert(!strcmp(m->deletes[0].subdir,"Old Help") && !strcmp(m->deletes[0].name,"Read Me.txt"));
+    /* The records the importer wrote validate once staging fills sizes. */
+    { struct ndp_manifest *sealed=malloc(sizeof(*sealed));assert(sealed);*sealed=*m;
+      for(unsigned i=0;i<sealed->file_count;i++) if(!sealed->files[i].bytes) sealed->files[i].bytes=1;
+      strcpy(sealed->reason,sealed->enabled?NDP_QUALIFIED:NDP_DISABLED);ndp_seal(sealed);
+      if(!ndp_manifest_valid(sealed)) fprintf(stderr,"long-name manifest invalid\n");
+      assert(ndp_manifest_valid(sealed));free(sealed); }
+    const char *const lfn_refused[][2]={
+        {"Support Data (v2).dat,support.dat\nSupport","Supp?rt.dat,support.dat\nSupport"},
+        {"Support Data (v2).dat,support.dat\nSupport","CON.dat,support.dat\nSupport"},
+        {"Support Data (v2).dat,support.dat\nSupport","Trailing.,support.dat\nSupport"},
+        {"Configuraci\363n","Configuraci\363n\\.."},{"Old Help","Old Help\\x:y"},
+        {"[old.files]\nRead Me.txt","[old.files]\nRead|Me.txt"},
+        /* the same long destination from another source */
+        {"Support Data (v2).dat,support.dat\nSupport Data (v2).dat,support.dat","Support Data (v2).dat,support.dat\nSupport Data (v2).dat,mini.sys"},
+    };
+    for(unsigned i=0;i<sizeof(lfn_refused)/sizeof(lfn_refused[0]);i++) {
+        char *t=replace(lfn,lfn_refused[i][0],lfn_refused[i][1]);changed=t;
+        assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason) && *reason);
+        free(t);
+    }
+    free(lfn);free(lfn3);free(lfn2);free(lfn1);free(text);
+    puts("PASS INF destinations: DestinationDirs/DefaultDestDir/system default, @file, COPYFLG and DelFiles records, 9 refusals; "
+         "round 12 long destination names (v6 record, generated store name, one file per long name) and 7 refusals");
 }
 int main(int argc,char **argv)
 {

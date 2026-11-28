@@ -7147,10 +7147,10 @@ char name[48];
 #define CIUKI_DRIVER_PACK_JOB_VERSION 1u
 #define CIUKI_DRIVER_PACK_INSTALL 1u
 #define CIUKI_DRIVER_PACK_REMOVE 2u
-#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 159432u
+#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 161480u
 ```
 
-NDP v5 (fx-ndis round 11: INF-named destinations, DelFiles, DelService)
+NDP v6 (fx-ndis round 11: INF-named destinations, DelFiles, DelService; round 12: long destination names)
 
 ```c
 #define CIUKI_DRIVER_PACK_SOURCE_BYTES 192u

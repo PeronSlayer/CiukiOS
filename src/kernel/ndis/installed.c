@@ -315,6 +315,55 @@ void ndis_installed_device(const struct pci_func *p,struct ciuki_device_record *
     }
 }
 
+/* fx-ndis round 12 (lead decision 1). SetupAPI's DelService with
+ * SPSVCINST_STOPSERVICE sends SERVICE_CONTROL_STOP before deleting the
+ * service; NDIS stops a miniport driver by halting each initialized
+ * adapter (MiniportHalt) before the driver unloads. So: a published
+ * interface leaves the network stack through netif_stop, whose NDIS stop
+ * (netif.c) halts the miniport and then stops and fences the host; an
+ * adapter not yet published is halted here the same way; one still
+ * initializing has its host stopped (NDIS halts only an initialized
+ * adapter). A completed stop is not a fault: its attempt is closed and the
+ * instance stays stopped (SKIPPED, "service_stopped"); the deleted service
+ * is not admitted again (package_kernel.c), as Windows does not start a
+ * deleted service. A halt that does not complete within the control
+ * deadline is a fault: quarantine and the durable attempt record. */
+int ndis_installed_service_stop(const struct pci_func *p)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
+        struct installed *s=installed[i];struct ndis_native *n=&s->native;
+        enum ndis_activation_state state=s->activation.state;
+        if(state==NDIS_ACT_NEW || state==NDIS_ACT_SKIPPED || state==NDIS_ACT_FAILED || !ndis_host_live(&n->host)) return 1;
+        if(s->control_busy) return -EBUSY;
+        s->control_busy=true;
+        uint64_t end=ndis_execution_now()+2000000;int e=-EAGAIN;
+        if(n->netif) {
+            while(e==-EAGAIN) {
+                e=netif_stop(n->netif);
+                if(e==-EAGAIN) { if(ndis_execution_now()>=end) { e=-ETIMEDOUT;break; } task_sleep_ms(1); }
+            }
+        } else if(state==NDIS_ACT_STARTING) {
+            ndis_host_stop(&n->host,"service-stopped",0,0,ndis_execution_now());e=0;
+        } else {
+            while(e==-EAGAIN && ndis_host_live(&n->host)) {
+                ndis_native_poll(n);
+                if(n->miniport.state==NDIS_MP_RUNNING) (void)ndis_mp_halt(&n->miniport);
+                if(n->miniport.state==NDIS_MP_STOPPED) { ndis_host_stop(&n->host,"service-stopped",0,0,ndis_execution_now());e=0; }
+                else if(ndis_execution_now()>=end) e=-ETIMEDOUT;
+                else task_sleep_ms(1);
+            }
+            if(e==-EAGAIN) e=-EIO; /* the host left LIVE on its own: a fault */
+        }
+        s->control_busy=false;
+        if(!e && (n->host.state==NDIS_HOST_LIVE || !n->host.idle_proved)) e=-EIO;
+        if(e) { ndis_activation_fault(&s->activation,e==-ETIMEDOUT?"ndis-service-stop-timeout":"ndis-service-stop-failed");return e; }
+        if(s->activation.attempt) { (void)clear(s);s->activation.attempt=false; }
+        s->activation.state=NDIS_ACT_SKIPPED;reason(s,"service_stopped");
+        if(n->netif) { n->netif->reason=s->reason;net_state_changed(); }
+        return 0;
+    }
+    return 1;
+}
 int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
 {
     if(!d || d->kind!=KMOD_DEVICE_PCI) return -ENODEV;

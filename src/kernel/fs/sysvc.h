@@ -55,6 +55,12 @@ struct sysvc_pack_ops {
     int (*busy)(void *ctx, const struct ndp_device *);
     /* 1: the lead qualification record admits this binary and seal. */
     int (*qualified)(void *ctx, const struct ndp_device *, const uint8_t hash[32], const uint8_t seal[32]);
+    /* fx-ndis round 12 (lead decision 1): ControlService(SERVICE_CONTROL_STOP)
+     * for the adapter's running driver host, mediated by the kernel: the
+     * miniport is halted (MiniportHalt) and its host stopped. 0 stopped,
+     * 1 not active (ERROR_SERVICE_NOT_ACTIVE), <0 the stop failed. NULL:
+     * no host can run (the stop is reported as not active). */
+    int (*stop)(void *ctx, const struct ndp_device *);
 };
 int sysvc_pack_install(struct security_subject *, const struct sysvc_pack_ops *, const struct ndp_manifest *,
                        const char (*sources)[192], char reason[SYSVC_REASON]);

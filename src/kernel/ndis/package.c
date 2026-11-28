@@ -35,6 +35,56 @@ int ndp_relative(const char *p)
 }
 static int terminated(const char *s,size_t n) { for(size_t i=0;i<n;i++) if(!s[i]) return 1; return 0; }
 static unsigned lower(unsigned char c) { return c>='A' && c<='Z'?c+32u:c; }
+/* fx-ndis round 12 (lead decision 2). Windows long names (Microsoft "Naming
+ * Files, Paths, and Namespaces"; the FAT LFN character set): any character
+ * except NUL-0x1F and " * / : < > ? \ |, no trailing space or period, and
+ * not a reserved device name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, also
+ * followed by an extension). DEL (0x7F) is refused too: CiukiOS's VFS
+ * (fs/path.c path_validate_name) rejects it, so it could never be created.
+ * Bytes 0x80-0xFF are ANSI letters of the manifest's code page; the SYSTEM
+ * transaction converts them to the VFS's UTF-8 (setup_files.h). */
+static int reserved_device(const char *p,size_t n)
+{
+    size_t base=0;while(base<n && p[base]!='.') base++;
+    while(base && p[base-1]==' ') base--;
+    char upper[5];
+    if(base<3 || base>4) return 0;
+    for(size_t i=0;i<base;i++) { unsigned c=(unsigned char)p[i];upper[i]=(char)(c>='a' && c<='z'?c-32u:c); }
+    if(base==3) return !memcmp(upper,"CON",3) || !memcmp(upper,"PRN",3) || !memcmp(upper,"AUX",3) || !memcmp(upper,"NUL",3);
+    return (!memcmp(upper,"COM",3) || !memcmp(upper,"LPT",3)) && upper[3]>='1' && upper[3]<='9';
+}
+static int long_component(const char *p,size_t n)
+{
+    if(!n || n>63 || p[n-1]==' ' || p[n-1]=='.') return 0;
+    for(size_t i=0;i<n;i++) {
+        unsigned char c=(unsigned char)p[i];
+        if(c<0x20 || c==0x7f || c=='"' || c=='*' || c=='/' || c==':' || c=='<' || c=='>' || c=='?' || c=='\\' || c=='|') return 0;
+    }
+    return !reserved_device(p,n);
+}
+int ndp_long_name(const char *p)
+{
+    if(!p) return 0;
+    size_t n=0;while(p[n] && n<64) n++;
+    return n<64 && long_component(p,n);
+}
+int ndp_long_relative(const char *p)
+{
+    if(!p) return 0;
+    if(*p=='\\') p++;
+    if(!*p) return 0;
+    for(;;) {
+        size_t n=0;while(p[n] && p[n]!='\\' && p[n]!='/') n++;
+        if(!long_component(p,n)) return 0;
+        if(!p[n]) return 1;
+        p+=n+1;
+    }
+}
+const char *ndp_destination_name(const struct ndp_manifest *m,unsigned i)
+{
+    if(!m || i>=m->file_count || i>=NDP_FILES) return NULL;
+    return m->version>=6 && m->destination_names[i][0]?m->destination_names[i]:m->files[i].name;
+}
 static int same_id(const char *a,const char *b)
 {
     while(*a && *b && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++;b++; }
@@ -76,6 +126,7 @@ size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
     if(version==2 && size==NDP_V2_BYTES) return NDP_V2_BYTES;
     if(version==3 && size==NDP_V3_BYTES) return NDP_V3_BYTES;
     if(version==4 && size==NDP_V4_BYTES) return NDP_V4_BYTES;
+    if(version==5 && size==NDP_V5_BYTES) return NDP_V5_BYTES;
     return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
 }
 int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_t bytes)
@@ -162,6 +213,12 @@ int ndp_multi_remove(const uint8_t *base,uint32_t base_bytes,const char *remove,
 }
 static int zero(const void *p,size_t n) { const uint8_t *b=p;for(size_t i=0;i<n;i++) if(b[i]) return 0;return 1; }
 static int optional_relative(const char *s,size_t n) { return terminated(s,n) && (!*s || ndp_relative(s)); }
+/* v6 accepts Windows long names below the DIRID root (round 12); the exact
+ * v5 reader keeps the strict v5 rule its records were written under. */
+static int destination_relative(const struct ndp_manifest *m,const char *s,size_t n)
+{ return m->version>=6?terminated(s,n) && (!*s || ndp_long_relative(s)):optional_relative(s,n); }
+static int destination_leaf(const struct ndp_manifest *m,const char *s,size_t n)
+{ return terminated(s,n) && (m->version>=6?ndp_long_name(s):ndp_component(s)); }
 /* Target identity of a destination: DIRID, subdirectory and name, compared
  * case-insensitively with either separator (the FAT namespace folds case). */
 static int same_target(uint32_t da,const char *sa,const char *na,uint32_t db,const char *sb,const char *nb)
@@ -186,19 +243,26 @@ static int file_effects_valid(const struct ndp_manifest *m)
     for(unsigned i=0;i<NDP_FILES;i++) {
         const struct ndp_destination *d=&m->destinations[i];
         if(i>=m->file_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
-        if(!optional_relative(d->subdir,sizeof(d->subdir))) return 0;
+        if(!destination_relative(m,d->subdir,sizeof(d->subdir))) return 0;
+        /* v6: a long destination name only for a destination, never spelling
+         * the store name itself (that is the empty form). */
+        const char *long_name=m->version>=6?m->destination_names[i]:"";
+        if(m->version>=6 && long_name[0] && (!d->dirid || !destination_leaf(m,long_name,64) || same_id(long_name,m->files[i].name))) return 0;
         if(!d->dirid) { if(d->flags || d->subdir[0]) return 0;continue; }
+        if(m->version>=6 && !ndp_long_name(ndp_destination_name(m,i))) return 0; /* CON.dat: a device to Windows */
         if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_COPYFLG_KNOWN) || (d->flags&NDP_COPYFLG_NODECOMP) ||
            ((d->flags&NDP_COPYFLG_NO_OVERWRITE) && d->flags!=NDP_COPYFLG_NO_OVERWRITE)) return 0;
         for(unsigned j=0;j<i;j++)
-            if(m->destinations[j].dirid && same_target(d->dirid,d->subdir,m->files[i].name,
-                    m->destinations[j].dirid,m->destinations[j].subdir,m->files[j].name)) return 0;
+            if(m->destinations[j].dirid && same_target(d->dirid,d->subdir,ndp_destination_name(m,i),
+                    m->destinations[j].dirid,m->destinations[j].subdir,ndp_destination_name(m,j))) return 0;
     }
+    for(unsigned i=m->file_count;m->version>=6 && i<NDP_FILES;i++)
+        if(!zero(m->destination_names[i],sizeof(m->destination_names[i]))) return 0;
     for(unsigned i=0;i<NDP_DELETES;i++) {
         const struct ndp_delete *d=&m->deletes[i];
         if(i>=m->delete_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
-        if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_DELFLG_KNOWN) || !optional_relative(d->subdir,sizeof(d->subdir)) ||
-           !terminated(d->name,sizeof(d->name)) || !ndp_component(d->name)) return 0;
+        if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_DELFLG_KNOWN) || !destination_relative(m,d->subdir,sizeof(d->subdir)) ||
+           !destination_leaf(m,d->name,sizeof(d->name))) return 0;
         for(unsigned j=0;j<i;j++)
             if(same_target(d->dirid,d->subdir,d->name,m->deletes[j].dirid,m->deletes[j].subdir,m->deletes[j].name)) return 0;
     }

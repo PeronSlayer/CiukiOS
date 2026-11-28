@@ -1163,6 +1163,9 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon_fra
 # configuration, system/user logs, driver packs) for administrator, standard
 # user and Guest, with the direct routes refused by the bound policy.
 python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_services.py
+# fx-ndis round 12 (decision 4): the driver-pack destination-file cases of
+# H16 in their own runner (each stays under its 300 s limit).
+python3 -B -m unittest discover -s "$root/tests/host/security" -p test_driver_pack_files.py
 # ---- end sec-sysvc ----
 # ---- sec-sysvc2 (one block): H16 above also covers the SYSTEM jobs and the
 # sealed boot settings; H07 Registry Checker in the SYSTEM registry broker

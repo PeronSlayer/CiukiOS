@@ -21,35 +21,45 @@ OWNER = [f'src/kernel/fs/{name}.c' for name in (
     'sysvc_jobs')]  # sec-sysvc2: SYSTEM jobs and sealed boot settings
 
 
+def build(name, fixture, extra=()):
+    """The H16 program (shared with test_driver_pack_files.py, fx-ndis
+    round 12 decision 4, and the runners that build the same fixture:
+    test_policy_coverage.py, test_updateux.py), compiled into its own name
+    over a private FAT fixture set: fake.c writes the images in place.
+    extra: additional compiler flags (for example -DCIUKI_POLICY_COVERAGE)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TMPDIR=str(OUT))
+    subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(fixture)], check=True, env=env)
+    sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
+               'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c', 'tests/host/security/update_stubs.c',
+               'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
+               'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
+               'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
+               'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
+               'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
+               'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/setup_files.c', 'src/kernel/ndis/reg_effects.c', 'src/kernel/lib/tzrule.c', *OWNER]
+    sources += ['apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c',
+                'apps/registry/broker.c', 'apps/control/driver_pack.c',
+                'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c',
+                'apps/w32srv/directory.c', 'sdk/libreg/registry.c', 'sdk/libreg/transport.c']
+    program = OUT / name
+    subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    # The v2 inventories exhaust 32768 saved sectors during
+                    # the serial cut matrix. Retain every undo sector; keep
+                    # the fake device's pending-write limit unchanged.
+                    '-DFAKE_UNDO_LIMIT=131072u',
+                    '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                    '-I.', '-Isdk/win32/include',
+                    '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'), *extra,
+                    *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env, cwd=ROOT)
+    return program, env
+
+
 class SystemServicesTests(unittest.TestCase):
     def test_system_services(self):
-        OUT.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, TMPDIR=str(OUT))
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=env)
-        sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
-                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c', 'tests/host/security/update_stubs.c',
-                   'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
-                   'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
-                   'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
-                   'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
-                   'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
-                   'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/setup_files.c', 'src/kernel/ndis/reg_effects.c', 'src/kernel/lib/tzrule.c', *OWNER]
-        sources += ['apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c',
-                    'apps/registry/broker.c', 'apps/control/driver_pack.c',
-                    'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c',
-                    'apps/w32srv/directory.c', 'sdk/libreg/registry.c', 'sdk/libreg/transport.c']
-        program = OUT / 'system_services'
-        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
-                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                        # The v2 inventories exhaust 32768 saved sectors during
-                        # the serial cut matrix. Retain every undo sector; keep
-                        # the fake device's pending-write limit unchanged.
-                        '-DFAKE_UNDO_LIMIT=131072u',
-                        '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
-                        '-I.', '-Isdk/win32/include',
-                        '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
-                        *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
+        program, env = build('system_services', FAT)
         result = subprocess.run([str(program), str(FAT / 'fat32.img'),
                                  str(FAT / 'fat16.img')],
                                 env=env, capture_output=True, text=True, timeout=300)

@@ -88,6 +88,19 @@ int main(void)
     m->service_delete_count=1;strcpy(m->service_deletes[0].name,"mini");ndp_seal(m);assert(!ndp_manifest_valid(m)); /* own service */
     strcpy(m->service_deletes[0].name,"other");strcpy(m->service_deletes[0].event_type,"Bogus");ndp_seal(m);assert(!ndp_manifest_valid(m));
     strcpy(m->service_deletes[0].event_type,"system");ndp_seal(m);assert(ndp_manifest_valid(m));
+    /* Round 12: v5 keeps its exact 159,432-byte extent and seal and its
+     * strict destination names; v6 adds long destination names. */
+    m->destinations[0].dirid=12;
+    m->version=5;m->size=NDP_V5_BYTES;
+    sha256_init(&hash);sha256_update(&hash,m,48056);
+    sha256_update(&hash,(const uint8_t *)m+48088,NDP_V5_BYTES-48088);sha256_final(&hash,m->seal);
+    in.bytes=NDP_V5_BYTES;assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in) && !memcmp(m,read,sizeof(*m)));
+    memcpy(old_seal,m->seal,32);ndp_seal(m);assert(!memcmp(old_seal,m->seal,32));
+    strcpy(m->destination_names[0],"Long Name.sys");ndp_seal(m);assert(!ndp_manifest_valid(m)); /* past the v5 extent */
+    m->version=NDP_VERSION;m->size=sizeof(*m);ndp_seal(m);assert(ndp_manifest_valid(m));
+    strcpy(m->destinations[0].subdir,"Vendor Tools");ndp_seal(m);assert(ndp_manifest_valid(m));
+    m->version=5;m->size=NDP_V5_BYTES;memset(m->destination_names[0],0,64);ndp_seal(m);assert(!ndp_manifest_valid(m));
+    memset(&m->destinations[0],0,sizeof(m->destinations[0]));
     memset(m->deletes,0,sizeof(m->deletes));memset(m->service_deletes,0,sizeof(m->service_deletes));m->delete_count=m->service_delete_count=0;
     m->version=NDP_VERSION;m->size=sizeof(*m);m->language=0x410;ndp_seal(m);in.bytes=sizeof(*m);
     assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));

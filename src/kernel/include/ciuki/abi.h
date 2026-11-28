@@ -4290,7 +4290,7 @@ _Static_assert(sizeof(struct ciuki_system_log) == 96, "system log ABI");
 #define CIUKI_DRIVER_PACK_JOB_VERSION 1u
 #define CIUKI_DRIVER_PACK_INSTALL 1u
 #define CIUKI_DRIVER_PACK_REMOVE 2u
-#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 159432u /* NDP v5 (fx-ndis round 11: INF-named destinations, DelFiles, DelService) */
+#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 161480u /* NDP v6 (fx-ndis round 11: INF-named destinations, DelFiles, DelService; round 12: long destination names) */
 #define CIUKI_DRIVER_PACK_SOURCE_BYTES 192u
 #define CIUKI_DRIVER_PACK_FILES 32u
 struct ciuki_driver_pack_job {

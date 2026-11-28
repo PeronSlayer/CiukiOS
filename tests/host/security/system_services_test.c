@@ -375,7 +375,7 @@ static void test_user_logs(void)
 }
 
 /* ---- driver packs ---- */
-static void test_driver_pack_files(void);   /* fx-ndis round 11 */
+static void test_driver_pack_files_suite(void);   /* fx-ndis round 11/12 */
 static int32_t sys_unlink_as(struct actor *,const char *);
 static int dev_present=1, dev_busy, dev_qualified;
 bool ndis_package_busy(const struct pci_func *f) { CHECK(f==&snapshot_pci);return dev_busy!=0; }
@@ -396,6 +396,9 @@ int sysvc_pack_test_barrier(const char *step)
 static int fake_present(void *ctx,const struct ndp_device *d) { (void)ctx; (void)d; return dev_present; }
 static int fake_busy(void *ctx,const struct ndp_device *d) { (void)ctx; (void)d; return dev_busy; }
 static int fake_qualified(void *ctx,const struct ndp_device *d,const uint8_t h[32],const uint8_t s[32]) { (void)ctx; (void)d; (void)h; (void)s; return dev_qualified; }
+/* fx-ndis round 12 (lead decision 1): the mediated driver-host stop. */
+static unsigned stop_calls; static int stop_result; static struct ndp_device stop_device;
+static int fake_stop(void *ctx,const struct ndp_device *d) { (void)ctx; stop_calls++; stop_device=*d; return stop_result; }
 static struct ndp_manifest *manifest;
 static char sources[NDP_FILES][192];
 static const char driver_bytes[]="MZ fake NT miniport image bytes for the package store";
@@ -417,13 +420,13 @@ static void make_manifest(int enabled)
 static int install(struct actor *a,const char *root,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=root};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop};
     return sysvc_pack_install(a->p->subject,&ops,manifest,(const char (*)[192])sources,reason);
 }
 static int uninstall(struct actor *a,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=""};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop};
     return sysvc_pack_remove(a->p->subject,&ops,&manifest->device,reason);
 }
 struct store_reader { struct vfs_table t; };
@@ -689,7 +692,8 @@ static void test_driver_packs(void)
     CHECK(!install(&admin,"/Program Files/pack",reason));
     CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==sizeof(*observed));
     CHECK(observed->version==NDP_VERSION && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
-    test_driver_pack_files();   /* fx-ndis round 11 */
+    /* fx-ndis round 11/12 destination files: their own runner (round 12
+     * decision 4, test_driver_pack_files.py, test_driver_pack_files_suite). */
     free(observed);free(manifest); manifest=0;
     printf("H16 driver pack transactions: %u durable cut/reopen/repeated-recovery cases, same-name and renamed updates, removal, exact previous/new values PASS\n",replay_cases);
     puts("H16 driver pack record: adapter validation, administrator check first (standard user/Guest EPERM), device observation, reason returned PASS");
@@ -709,12 +713,13 @@ static const char helper_new[]="MZ helper version two", helper_old[]="old helper
 #define DEST_DRIVER "C:/Windows/SYSTEM32/DRIVERS/netdrv.sys"
 #define DEST_RUNTIME "C:/Windows/SYSTEM32/DRIVERS/EL99XRUN.OUT"
 #define DEST_HELP "C:/Windows/old.hlp"
+static const char *dest_helper=helper_new; /* round 12: the helper an update installs */
 static void make_dest_manifest(uint32_t helper_flags)
 {
     make_manifest(0);
     manifest->file_count=4;
-    strcpy(manifest->files[2].name,"Prounstl.exe");manifest->files[2].bytes=sizeof(helper_new)-1;
-    sha256(helper_new,sizeof(helper_new)-1,manifest->files[2].hash);
+    strcpy(manifest->files[2].name,"Prounstl.exe");manifest->files[2].bytes=(uint32_t)strlen(dest_helper);
+    sha256(dest_helper,strlen(dest_helper),manifest->files[2].hash);
     strcpy(manifest->files[3].name,"EL99XRUN.OUT");manifest->files[3].bytes=sizeof(typhoon)-1;
     sha256(typhoon,sizeof(typhoon)-1,manifest->files[3].hash);
     strcpy(sources[2],"Prounstl.exe");strcpy(sources[3],"EL99XRUN.OUT");
@@ -881,6 +886,174 @@ static void test_driver_pack_files(void)
            "interrupted rollback, restart replacement and cancellation, NO_OVERWRITE, foreign change, administrator-bound access, "
            "DelService of an installed package's service across cuts) PASS\n",
            cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),(unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])));
+}
+/* fx-ndis round 12. Decision 3: a target's bytes move by rename (the same
+ * first cluster before and after, so no size bound applies), and every
+ * rename of an install, an update and a removal can be the last before a
+ * power cut, as can every rename of the rollback itself. Decision 2:
+ * Windows long names (spaces, an ANSI letter) below a DIRID root, and the
+ * names Windows rejects. Decision 1: DelService STOPSERVICE stops the
+ * deleted package's host once, after COMMIT, whatever the stop returns. */
+static unsigned move_count,move_fail_at;
+int sysvc_pack_test_move(const char *from,const char *to)
+{ (void)from;(void)to; move_count++; return move_fail_at && move_count==move_fail_at; }
+static uint32_t cluster_of(const char *path)
+{
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e;
+    int r=vfs_stat(&t,path,&e); vfs_table_destroy(&t); CHECK(!r && e.first); return e.first;
+}
+static const char helper_three[]="MZ helper version three";
+static void test_driver_pack_round12(void)
+{
+    char reason[160]; unsigned cases=0,cuts=0;
+    /* Decision 3: the originals are the same allocation, moved. */
+    make_dest_manifest(0);
+    uint32_t helper=cluster_of(DEST_HELPER),help=cluster_of(DEST_HELP);
+    CHECK(!install(&admin,"/Program Files/pack",reason) && dest_installed());
+    CHECK(cluster_of("C:/System/drivers/netpkg/o01.ndp")==helper && cluster_of("C:/System/drivers/netpkg/o03.ndp")==help);
+    uint32_t installed_helper=cluster_of(DEST_HELPER);
+    /* An update keeps the replaced bytes in the journal (b00.ndp) until COMMIT. */
+    kernel_file("C:/Program Files/pack/Prounstl.exe",helper_three,sizeof(helper_three)-1);
+    dest_helper=helper_three;make_dest_manifest(0);
+    pack_cut_step="files-applied";pack_cut_hit=false;
+    CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+    /* install's own replay stops at the same cut: the journal remains */
+    CHECK(cluster_of("C:/System/drivers/_ndp.transaction/b00.ndp")==installed_helper);
+    CHECK(same_file(DEST_HELPER,helper_three,sizeof(helper_three)-1));
+    pack_cut_step=NULL;pack_cut_hit=false;CHECK(!sysvc_pack_recover(reason));
+    CHECK(cluster_of(DEST_HELPER)==installed_helper && same_file(DEST_HELPER,helper_new,sizeof(helper_new)-1));
+    CHECK(!kernel_exists("C:/System/drivers/_ndp.transaction"));
+    CHECK(!install(&admin,"/Program Files/pack",reason) && same_file(DEST_HELPER,helper_three,sizeof(helper_three)-1));
+    /* The update took the originals over by rename (same clusters). */
+    CHECK(same_file("C:/System/drivers/netpkg/o01.ndp",helper_old,sizeof(helper_old)-1));
+    CHECK(cluster_of("C:/System/drivers/netpkg/o01.ndp")==helper && cluster_of("C:/System/drivers/netpkg/o03.ndp")==help);
+    CHECK(!uninstall(&admin,reason) && dest_original() && cluster_of(DEST_HELP)==help && cluster_of(DEST_HELPER)==helper);cases+=3;
+    kernel_file("C:/Program Files/pack/Prounstl.exe",helper_new,sizeof(helper_new)-1);dest_helper=helper_new;
+    /* Every rename of an install, an update and a removal, then every rename of
+     * the rollback after a cut at files-applied: two recoveries leave exactly
+     * the state before (or, for the removal, the installed package). */
+    for(unsigned op=0;op<3;op++) {
+        unsigned total;
+        for(unsigned k=1;;k++) {
+            if(op) { dest_helper=helper_new;make_dest_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason)); }
+            if(op==1) { kernel_file("C:/Program Files/pack/Prounstl.exe",helper_three,sizeof(helper_three)-1);dest_helper=helper_three; }
+            make_dest_manifest(0);
+            move_count=0;move_fail_at=k;
+            int r=op==2?uninstall(&admin,reason):install(&admin,"/Program Files/pack",reason);
+            total=move_count;move_fail_at=0;
+            CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+            if(op==1) { kernel_file("C:/Program Files/pack/Prounstl.exe",helper_new,sizeof(helper_new)-1);dest_helper=helper_new; }
+            bool done=!r;
+            if(op==0) CHECK(done?dest_installed():dest_original());
+            if(op==1) CHECK(done?same_file(DEST_HELPER,helper_three,sizeof(helper_three)-1):same_file(DEST_HELPER,helper_new,sizeof(helper_new)-1));
+            if(op==2) CHECK(done?dest_original():dest_installed());
+            bool present=op==0?done:op==1?true:!done;
+            if(present) { make_dest_manifest(0);CHECK(!uninstall(&admin,reason)); }
+            CHECK(dest_original());cuts++;
+            if(done) break; /* k passed the operation's last rename */
+            CHECK(r==-EIO && k<=total);
+        }
+    }
+    for(unsigned k=1;;k++) {
+        make_dest_manifest(0);pack_cut_step="files-applied";pack_cut_hit=false;
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        /* install's own replay ran with the cut active: the journal is left */
+        move_count=0;move_fail_at=k;int r=sysvc_pack_recover(reason);move_fail_at=0;
+        CHECK(!sysvc_pack_recover(reason) && dest_original());cuts++;
+        if(!r) break;
+    }
+    cases++;
+    /* Decision 2: Windows long names below the DIRID root. */
+    { int e=make_dir("/Windows/Old Tools");CHECK(!e || e==-EEXIST); }
+    kernel_file("C:/Windows/Old Tools/Read Me.txt","old readme",10);
+    make_manifest(0);manifest->file_count=3;
+    strcpy(manifest->files[2].name,"lfn02.dat");manifest->files[2].bytes=sizeof(helper_new)-1;
+    sha256(helper_new,sizeof(helper_new)-1,manifest->files[2].hash);strcpy(sources[2],"Prounstl.exe");
+    manifest->destinations[2].dirid=10;strcpy(manifest->destinations[2].subdir,"Program Files\\Intel Ethernet\\Configuraci\363n");
+    strcpy(manifest->destination_names[2],"PROSet Help (v2).exe");
+    manifest->delete_count=1;manifest->deletes[0].dirid=10;strcpy(manifest->deletes[0].subdir,"Old Tools");strcpy(manifest->deletes[0].name,"Read Me.txt");
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+    const char *lfn="C:/Windows/Program Files/Intel Ethernet/Configuraci\303\263n/PROSet Help (v2).exe";
+    CHECK(!install(&admin,"/Program Files/pack",reason) && same_file(lfn,helper_new,sizeof(helper_new)-1));
+    CHECK(!kernel_exists("C:/Windows/Old Tools/Read Me.txt") && same_file("C:/System/drivers/netpkg/o01.ndp","old readme",10));
+    CHECK(kernel_exists("C:/System/drivers/netpkg/lfn02.dat"));
+    CHECK(!uninstall(&admin,reason) && !kernel_exists(lfn) && same_file("C:/Windows/Old Tools/Read Me.txt","old readme",10));cases++;
+    /* What Windows rejects, what leaves the root, and the canonical form. */
+    static const char *const bad_names[]={"bad?.exe","a:b","pipe|x","trail.","trail ","CON","con.txt","LPT1.dat","Aux .x",
+        "COM9","tab\tname","PROSet\x7f",".."};
+    for(unsigned i=0;i<sizeof(bad_names)/sizeof(*bad_names);i++) {
+        strcpy(manifest->destination_names[2],bad_names[i]);ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest));
+    }
+    static const char *const good_names[]={"COM10.txt","CONSOLE.sys","LPT0","nul2","Caf\351 Tools.exe"," leading.txt","a.b.c"};
+    for(unsigned i=0;i<sizeof(good_names)/sizeof(*good_names);i++) {
+        strcpy(manifest->destination_names[2],good_names[i]);ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+    }
+    strcpy(manifest->destination_names[2],"LFN02.DAT");ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest));
+    /* A strict store name that Windows reads as a device is no destination name either. */
+    memset(manifest->destination_names[2],0,64);strcpy(manifest->files[2].name,"CON.dat");ndp_seal(manifest);
+    CHECK(!ndp_manifest_valid(manifest));strcpy(manifest->files[2].name,"lfn02.dat");
+    strcpy(manifest->destination_names[2],"Help.exe");
+    static const char *const bad_dirs[]={"a\\..\\b","..","a\\.\\b","a\\\\b","a\\","x\\trail.","x\\con"};
+    for(unsigned i=0;i<sizeof(bad_dirs)/sizeof(*bad_dirs);i++) {
+        memset(manifest->destinations[2].subdir,0,64);strcpy(manifest->destinations[2].subdir,bad_dirs[i]);ndp_seal(manifest);
+        CHECK(!ndp_manifest_valid(manifest));
+    }
+    memset(manifest->destinations[2].subdir,0,64);strcpy(manifest->destinations[2].subdir,"\\Program Files\\A B");
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+    memset(manifest->deletes[0].name,0,64);strcpy(manifest->deletes[0].name,"x<y");ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest));
+    strcpy(manifest->deletes[0].name,"Read Me.txt");
+    /* A long name needs a destination; a v5 record keeps v5's strict names. */
+    manifest->destinations[2].dirid=0;memset(manifest->destinations[2].subdir,0,64);ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest));
+    manifest->destinations[2].dirid=10;memset(manifest->destination_names[2],0,64);ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+    manifest->version=5;manifest->size=NDP_V5_BYTES;ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest)); /* "A B" */
+    strcpy(manifest->destinations[2].subdir,"Program_Files");ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest)); /* "Read Me.txt" */
+    strcpy(manifest->deletes[0].name,"ReadMe.txt");ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest)); /* "Old Tools" */
+    strcpy(manifest->deletes[0].subdir,"Old_Tools");ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));cases++;
+    { struct vfs_table r;CHECK(!vfs_table_init(&vfs,&r,2));CHECK(!vfs_delete(&r,"C:/Windows/Old Tools/Read Me.txt"));vfs_table_destroy(&r); }
+    /* Decision 1: STOPSERVICE stops the deleted package's host after COMMIT. */
+    make_manifest(0);manifest->device.slot=4;strcpy(manifest->package,"otherpkg");strcpy(manifest->service,"oldsvc");ndp_seal(manifest);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    struct ndp_manifest other=*manifest;
+    static const int results[]={0,1,-EIO};
+    for(unsigned i=0;i<5;i++) {
+        make_manifest(0);manifest->service_delete_count=1;strcpy(manifest->service_deletes[0].name,"oldsvc");
+        manifest->service_deletes[0].flags=i==3?0:NDP_SPSVCINST_STOPSERVICE;ndp_seal(manifest);
+        stop_calls=0;stop_result=i<3?results[i]:0;memset(&stop_device,0,sizeof(stop_device));
+        if(i==4) { pack_cut_step="files-applied";pack_cut_hit=false; }
+        int r=install(&admin,"/Program Files/pack",reason);
+        pack_cut_step=NULL;pack_cut_hit=false;CHECK(!sysvc_pack_recover(reason));
+        if(i<3) CHECK(!r && stop_calls==1 && stop_device.slot==4 && !memcmp(&stop_device,&other.device,sizeof(stop_device)));
+        else CHECK(stop_calls==0 && (i==3?!r:r==-EIO));
+        CHECK(kernel_exists("C:/System/drivers/otherpkg/deleted.ndp")==(i!=4));
+        if(i==0) {
+            /* An already deleted service is absent: no second stop. */
+            make_manifest(0);strcpy(manifest->package,"netpkg2");manifest->device.slot=5;manifest->service_delete_count=1;
+            strcpy(manifest->service_deletes[0].name,"oldsvc");manifest->service_deletes[0].flags=NDP_SPSVCINST_STOPSERVICE;ndp_seal(manifest);
+            CHECK(!install(&admin,"/Program Files/pack",reason) && stop_calls==1);
+            CHECK(!uninstall(&admin,reason));
+        }
+        make_manifest(0);
+        if(i!=4) CHECK(!uninstall(&admin,reason));
+        *manifest=other;if(i!=4) CHECK(!install(&admin,"/Program Files/pack",reason));
+        CHECK(!kernel_exists("C:/System/drivers/otherpkg/deleted.ndp"));
+        cases++;
+    }
+    *manifest=other;CHECK(!uninstall(&admin,reason) && !kernel_exists("C:/System/drivers/otherpkg"));
+    make_manifest(0);
+    printf("fx-ndis round 12 H16 driver pack files: %u cases, %u interrupted renames (install, update, removal, rollback); "
+           "originals kept by rename (same cluster), long destination names and Windows-rejected names, "
+           "DelService STOPSERVICE after COMMIT (stopped, not active, failed, no flag, rolled back) PASS\n",cases,cuts);
+}
+static void test_driver_pack_files_suite(void)
+{
+    manifest=calloc(1,sizeof(*manifest)); CHECK(manifest);
+    { int made=make_dir("/Program Files/pack/bin"); CHECK(!made || made==-EEXIST); }
+    kernel_file("C:/Program Files/pack/bin/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
+    kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
+    test_driver_pack_files();
+    test_driver_pack_round12();
+    free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
  * production user copies and FAT/VFS. Only PCI hardware remains a fake. */
@@ -1213,6 +1386,11 @@ static void test_driver_snapshots(void)
      * kernel-owned request resources (including the maximum source list). */
     uint8_t zero_page[PAGE_SIZE]={0};
     for(unsigned at=0;at<256*1024;at+=PAGE_SIZE) CHECK(!ua_write(systemp.p->memory,systemp.data+at,zero_page,PAGE_SIZE));
+    /* The joined transaction installs to DIRID 11 (C:\WINDOWS\SYSTEM).
+     * The namespace keeps a directory's identity until teardown; create it
+     * before the baseline, as the destination-file cases did before they
+     * moved to their own runner (fx-ndis round 12 decision 4). */
+    { int made=make_dir("/Windows/SYSTEM"); CHECK(!made || made==-EEXIST); }
     unsigned base_pages=pages_used,base_heap=heap_blocks,base_contig=fs_host_contig_live;
     unsigned base_watches=snapshot_watch_refs();
     CHECK(snapshot_begin(&user,"/Program Files/pack",&opened)==-EPERM);
@@ -2382,7 +2560,10 @@ static void test_settings_native(void)
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
+    /* fx-ndis round 12 decision 4: "driver-pack-files" runs only the
+     * destination-file transaction cases (their own runner and time limit). */
+    bool files_only=argc==4 && !strcmp(argv[3],"driver-pack-files");
+    CHECK(argc==3 || files_only); setvbuf(stdout,0,_IONBF,0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!fake_open(&disk[0],argv[1]) && !fake_open(&disk[1],argv[2])); disk[0].undo_enabled=disk[1].undo_enabled=true;
     CHECK(!cache_init(&cache,0)); vfs_init(&vfs);
@@ -2398,6 +2579,8 @@ int main(int argc,char **argv)
     security_sessions[3].bootstrap=true; /* the interim session of a first boot (security_bootstrap_desktop) */
     /* fx-folderids: before the legacy policy table is installed (its OWNER store knows no /CiukiOS root);
      * the settings service writes as SYSTEM either way, only the spelling of the folder is under test. */
+    if (files_only) { bind_policy(); test_driver_pack_files_suite(); }
+    else {
     test_settings_native();
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
@@ -2410,6 +2593,7 @@ int main(int argc,char **argv)
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */
 #endif
+    }
     struct actor *all[]={&alice,&bob,&admin,&guest,&interim,&systemp,&service_subject};
     for(unsigned i=0;i<7;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
     g_current=client_thread->task; all_closed(); stop_collect(client);
@@ -2426,6 +2610,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<2;i++) { fake_reset(&disk[i]); fake_close(&disk[i]); }
     kfree(supervisor_task); supervisor_task=0;
     CHECK(!pages_used); free(ram);
-    printf("H16 sec-sysvc SYSTEM services: boot configuration, system and user logs, driver packs, SFC restore, sec-sysvc2 jobs and sealed settings, checks=%u PASS\n",checks);
+    if (files_only) printf("H16 driver pack destination files runner: checks=%u PASS\n",checks);
+    else printf("H16 sec-sysvc SYSTEM services: boot configuration, system and user logs, driver packs, SFC restore, sec-sysvc2 jobs and sealed settings, checks=%u PASS\n",checks);
     return 0;
 }

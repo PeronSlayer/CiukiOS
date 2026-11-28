@@ -18,8 +18,15 @@
  * directory, 11 SYSTEM (Windows 98's system directory), 12 SYSTEM32\DRIVERS
  * (where Windows 98 keeps WDM drivers; lead decision, round 10), 17 INF,
  * 18 HELP, 20 FONTS. Others are not mapped: -ENOENT. subdir is relative
- * (no drive, no "..", no empty component). 0, -EINVAL or -ENAMETOOLONG. */
+ * (no drive, no "." or "..", no empty component). 0, -EINVAL or -ENAMETOOLONG. */
 int ndp_dirid_leaf(uint32_t dirid,const char *subdir,const char *name,char *out,size_t capacity);
+/* fx-ndis round 12: subdir and name are Windows long names (package.h
+ * ndp_long_name/ndp_long_relative) in an ANSI code page; the leaf keeps
+ * those bytes. ndp_ansi_utf8 spells such a string as the VFS's UTF-8 path
+ * text (page: ciuki_ansi_locale_page of the manifest language): 0, -EINVAL
+ * (arguments), -EILSEQ (an unsupported page or a byte with no mapping) or
+ * -ENAMETOOLONG. */
+int ndp_ansi_utf8(uint32_t page,const char *ansi,char *out,size_t capacity);
 /* The VS_FIXEDFILEINFO file version (dwFileVersionMS/LS) of a PE32 image:
  * 1 found, 0 none (not a PE image, or no RT_VERSION resource, or no fixed
  * information), -1 malformed resource extents or a read failure. The reader
