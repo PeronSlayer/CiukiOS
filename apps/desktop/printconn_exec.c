@@ -84,7 +84,7 @@ int pcx_take(struct pcx *x)
     }
     pthread_mutex_lock(&x->lock);
     x->token = r.key; x->kind = r.type; x->client = r.disposition; x->pid = 0; x->result = 0;
-    x->launch_tries = x->report_tries = 0; x->early_next = 0; memset(x->early, 0, sizeof(x->early));
+    x->launch_tries = x->report_tries = 0; x->abandoned = 0; x->close_frames = x->close_tries = 0; x->early_next = 0; memset(x->early, 0, sizeof(x->early));
     memset(x->path, 0, sizeof(x->path)); memset(x->name, 0, sizeof(x->name));
     memcpy(x->path, data, pl); memcpy(x->name, data + pl + 1, strlen((const char *)data + pl + 1));
     x->state = PCX_TAKEN;
@@ -103,7 +103,7 @@ int pcx_report(struct pcx *x)
     pthread_mutex_lock(&x->lock);
     /* 87: the service no longer has it (its client cancelled or the service restarted): nothing is owed. */
     if (!e || e == 87 || e == 5 || ++x->report_tries >= PCX_REPORT_TRIES) {
-        x->state = PCX_IDLE; x->token = 0; x->pid = 0;
+        x->state = PCX_IDLE; x->token = 0; x->pid = 0; x->abandoned = 0;
         pthread_mutex_unlock(&x->lock);
         note(x, e ? "[printconn] done refused" : "[printconn] done", e ? e : result);
         return e && e != 87 && e != 5 ? -1 : 1;
@@ -111,20 +111,59 @@ int pcx_report(struct pcx *x)
     pthread_mutex_unlock(&x->lock);
     return -1;
 }
+int pcx_check(struct pcx *x)
+{
+    pthread_mutex_lock(&x->lock);
+    enum pcx_state st = x->state;
+    uint32_t token = x->token;
+    int already = x->abandoned;
+    pthread_mutex_unlock(&x->lock);
+    if ((st != PCX_TAKEN && st != PCX_LAUNCHING && st != PCX_RUNNING) || !token || already) return already ? 1 : 0;
+    struct w32r_reply r;
+    uint32_t e = call(x, W32R_PC_POLL, token, 0, &r, NULL, 0);
+    int gone;
+    if (e == 87) gone = 1;                                        /* the service no longer has it: the caller collected its result or left */
+    else if (e) return -1;                                        /* unreachable: asked again at the next look */
+    else gone = r.disposition != W32R_PC_LAUNCHED;
+    if (!gone) return 0;
+    pthread_mutex_lock(&x->lock);
+    if (x->token == token && (x->state == PCX_TAKEN || x->state == PCX_LAUNCHING || x->state == PCX_RUNNING)) { x->abandoned = 1; x->close_frames = 0; x->close_tries = 0; }
+    pthread_mutex_unlock(&x->lock);
+    note(x, "[printconn] caller gone", token);
+    return 1;
+}
+int pcx_abandon_tick(struct pcx *x)
+{
+    pthread_mutex_lock(&x->lock);
+    if (!x->abandoned) { pthread_mutex_unlock(&x->lock); return 0; }
+    if (x->state == PCX_TAKEN) {                                  /* never started: nothing to close */
+        x->result = PCS_CANCELLED; x->state = PCX_FINISHED; x->abandoned = 0;
+        pthread_mutex_unlock(&x->lock);
+        note(x, "[printconn] abandoned before launch", x->token);
+        return 1;
+    }
+    if (x->state != PCX_RUNNING) {                                /* a start still binding its pid: closed once it has one; finished: nothing left */
+        if (x->state == PCX_FINISHED || x->state == PCX_IDLE) x->abandoned = 0;
+        pthread_mutex_unlock(&x->lock);
+        return 0;
+    }
+    if (x->close_frames) { x->close_frames--; pthread_mutex_unlock(&x->lock); return 0; }
+    int pid = x->pid, force = x->close_tries >= PCX_CLOSE_TRIES;
+    x->close_tries++; x->close_frames = PCX_CLOSE_FRAMES;
+    pthread_mutex_unlock(&x->lock);
+    if (x->io.close) (void)x->io.close(x->io.ctx, pid, force);
+    note(x, force ? "[printconn] caller gone: program ended" : "[printconn] caller gone: closing", (uint32_t)pid);
+    return 0;
+}
 int pcx_launch(struct pcx *x)
 {
     pthread_mutex_lock(&x->lock);
-    if (x->state != PCX_TAKEN) { pthread_mutex_unlock(&x->lock); return 0; }
-    if (x->kind != 1) {                                          /* AddPrinterDriver: no installer without a server */
-        x->result = PCS_NOT_SUPPORTED; x->state = PCX_FINISHED;
-        pthread_mutex_unlock(&x->lock);
-        note(x, "[printconn] driver request not supported", x->token);
-        return 1;
-    }
-    char target[W32R_PC_PATH]; memcpy(target, x->path, sizeof(target));
+    if (x->state != PCX_TAKEN || x->abandoned) { pthread_mutex_unlock(&x->lock); return 0; }
+    char path[W32R_PC_PATH], name[W32R_PC_NAME]; unsigned kind = x->kind;
+    memcpy(path, x->path, sizeof(path)); memcpy(name, x->name, sizeof(name));
     x->state = PCX_LAUNCHING;
     pthread_mutex_unlock(&x->lock);
-    int rv = x->io.launch(x->io.ctx, target);
+    int rv = x->io.launch(x->io.ctx, kind, path, name);
     pthread_mutex_lock(&x->lock);
     if (x->state != PCX_LAUNCHING) { pthread_mutex_unlock(&x->lock); return 1; }   /* a completion or exit already arrived */
     if (rv > 0) { x->pid = rv; x->state = PCX_RUNNING; }

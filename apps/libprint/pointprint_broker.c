@@ -54,7 +54,7 @@ static int commit(const char *store_root, const struct pp_broker_subject *who, c
     if (out) memset(out, 0, sizeof(*out));
     if (!store_root || !who || !candidate || !request || !ops || !out || !ops->now || !ops->poll || !ops->utc ||
         !ops->random || !ops->consent || !ops->signing_policy || !ops->in_use || !ops->registry_put ||
-        !ops->registry_remove || !ops->fence || (!ops->printer_create && !request->defer_printer) ||
+        !ops->registry_remove || !ops->fence || (!ops->printer_create && !request->defer_printer && !request->install.driver_only) ||
         request->defer_printer > 1) return -EINVAL;
     if (!roots != !root_count) return -EINVAL;
     if (strnlen(store_root, PP_PATH) == PP_PATH) return -ENAMETOOLONG;
@@ -64,6 +64,10 @@ static int commit(const char *store_root, const struct pp_broker_subject *who, c
     if (who->role > PP_ROLE_ADMIN) return -EINVAL;
     if (who->role == PP_ROLE_GUEST) return -EACCES;
     int e = pp_install_target_valid(q->target); if (e) return e;
+    /* Continuation 21: installing a driver from the computer's own media (no server) or a printer on a local port is an administrator's act (Windows XP: only
+     * Point and Print from a server lets a Standard user install a driver); a driver-only request must say so on the local target and creates no printer. */
+    if (q->driver_only > 1 || (q->driver_only && !pp_install_target_local(q->target)) || (q->driver_only && request->defer_printer)) return -EINVAL;
+    if (pp_install_target_local(q->target) && who->role != PP_ROLE_ADMIN) return -EACCES;
     if (!q->consent_ticket || !memchr(q->printer_name, 0, sizeof(q->printer_name)) ||
         !memchr(q->model, 0, sizeof(q->model))) return -EINVAL;
     if (q->make_default > 1 || q->capture > 3) return -EINVAL;
@@ -141,14 +145,20 @@ static int commit(const char *store_root, const struct pp_broker_subject *who, c
     if ((e = pp_reg_driver(drv_p, drv_p->model, driver))) goto freed;
     struct pp_reg_printer *pp = &w->p;
     snprintf(pp->name, sizeof(pp->name), "%s", q->printer_name);
-    snprintf(pp->port, sizeof(pp->port), "%s", q->target);
+    snprintf(pp->port, sizeof(pp->port), "%s", q->port[0] ? q->port : q->target);
     snprintf(pp->driver, sizeof(pp->driver), "%s", drv_p->model);
     snprintf(pp->datatype, sizeof(pp->datatype), "%s", drv_p->datatype);
-    if ((e = pp_reg_printer(pp, printer))) goto freed;
+    if (!q->driver_only && (e = pp_reg_printer(pp, printer))) goto freed;
     if ((e = ops->registry_put(ops->ctx, driver))) { e = e > 0 ? -EPROTO : e; goto freed; }
     int driver_new = !keep && existing == PP_EXISTING_NONE;
     if ((e = fence(&run, PP_PHASE_DRIVER_REGISTERED, mf_p->digest)) || (e = live(&run))) goto rollback;
     unsigned index = 0;
+    if (q->driver_only) {
+        /* No printer, nothing to finish: the driver is installed. A journal write failure is the recovery's (phase >= PRINTER_CREATED is complete). */
+        out->install.replaced = !keep && existing == PP_EXISTING_DIFFERENT;
+        (void)fence(&run, PP_PHASE_DRIVER_INSTALLED, mf_p->digest);
+        e = 0; goto freed;
+    }
     if (request->defer_printer) {
         out->pending = 1; out->pending_driver_new = (unsigned)driver_new;
         snprintf(out->pending_driver_path, sizeof(out->pending_driver_path), "%s", driver->path);

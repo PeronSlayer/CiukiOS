@@ -12,6 +12,7 @@
 #define PPW_STAGE 512u
 enum ppw_op { PPW_COMMIT = 1, PPW_FINISH = 2, PPW_REMOVE = 3 };
 #define PPW_FLAG_ACK 1u              /* the user pressed Continue on the signature warning */
+#define PPW_FLAG_DRIVER_ONLY 2u      /* continuation 21: install the driver and no printer (target PP_LOCAL_TARGET, administrators only): no FINISH follows */
 /* COMMIT: everything the broker needs to re-derive the candidate from the client's sealed staging directory. The
  * metadata here is only a proposal: the broker recomputes the manifest chain from the staged files and refuses any
  * disagreement with the consented manifest digest. The file list is the staged manifest's, not this record's. */

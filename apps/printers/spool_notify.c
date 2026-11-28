@@ -48,3 +48,19 @@ void spool_notify_init(void)
     char *end; long n = strtol(fd, &end, 10);
     if (*fd && !*end && n >= 3 && n < 128) { notify_fd = (int)n; cp_job_outcome = job_outcome; }
 }
+/* fx-pointprint continuation 21: a NetWare queue waits for a password. Same channel, same "Open Printer" action: the Printers program shows "Enter Network Password"
+ * for the printer's queue. Never blocks; a full channel drops it (the want record stays, and the queue shows it). */
+void spool_notify_credential(const char *server, unsigned printer)
+{
+    if (notify_fd < 0 || !server) return;
+    char body[DESK_NOTIFY_BODY_MAX + 1], key[DESK_NOTIFY_KEY_MAX + 1];
+    snprintf(body, sizeof(body), _("The NetWare server %.60s needs your password before documents can be printed on it."), server);
+    snprintf(key, sizeof(key), "queue:%u", printer);
+    uint32_t serial = ++notify_serial ? notify_serial : ++notify_serial;
+    struct desk_notify_request r = {.serial = serial, .urgency = 1, .timeout_ms = -1, .app = "Printers", /* l10n-ignore: notification identity (mute key) */
+        .icon = "printer-error", .category = "transfer.error", .summary = _("Password needed"), .body = body,
+        .action_count = 1, .action_key = {key}, .action_label = {_("Enter Password")}};
+    struct ciuki_message m[DESK_NOTIFY_MESSAGES];
+    int n = desk_notify_messages(&r, m);
+    for (int k = 0; k < n; k++) if (ciuki_channel_send(notify_fd, &m[k], DONTWAIT)) return;
+}

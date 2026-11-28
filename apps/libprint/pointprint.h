@@ -21,6 +21,9 @@
  * No files/defaults are returned; source selection is still required. */
 #define PP_MODEL_ONLY 1
 
+/* Continuation 21: the one target that is not a server's queue: "the installation media of this computer" (pointprint_install.h). \\.\LOCAL is a valid
+ * kernel consent target and never a network printer name. */
+#define PP_LOCAL_TARGET "\\\\.\\LOCAL"
 enum pp_peer { PP_NT, PP_WIN98, PP_BINDERY, PP_NDS, PP_LOCAL };
 enum pp_signature { PP_UNSIGNED, PP_VERIFIED, PP_INVALID_SIGNATURE, PP_UNVERIFIED };
 enum pp_trust_action { PP_ALLOW, PP_WARN, PP_BLOCK };

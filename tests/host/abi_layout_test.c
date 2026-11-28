@@ -500,6 +500,7 @@ _Static_assert(W32R_HIVE == 28u, "fx-xf5 hive RPC");
 _Static_assert(W32R_PRINT_CONNECT == 29u, "fx-pointprint winspool relay RPC");
 _Static_assert(W32R_PC_CONNECT == 1u && W32R_PC_DRIVER == 2u && W32R_PC_STATUS == 3u, "winspool relay client actions");
 _Static_assert(W32R_PC_CANCEL == 4u && W32R_PC_TAKE == 5u && W32R_PC_DONE == 6u, "winspool relay cancel and desktop actions");
+_Static_assert(W32R_PC_POLL == 7u, "winspool relay: the desktop asks whether a taken request's caller still waits");
 _Static_assert(W32R_PC_QUEUED == 1u && W32R_PC_LAUNCHED == 2u && W32R_PC_FINISHED == 3u, "winspool relay request states");
 _Static_assert(W32R_PC_EX == 1u && W32R_PC_MAX == 8u && W32R_PC_PER_CLIENT == 2u, "winspool relay driver flag and bounds");
 _Static_assert(W32R_PC_PATH == 256u && W32R_PC_NAME == 64u, "winspool relay string bounds (CP_PATH, driver name)");

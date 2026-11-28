@@ -174,8 +174,8 @@ class PointPrintTests(unittest.TestCase):
         sources = ['tests/host/net/pointprint_registry_broker_test.c', 'apps/printbroker/registry_w32r.c', 'apps/registry/broker.c',
                    'apps/registry/restart.c', 'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c',
                    'apps/w32srv/directory.c', 'sdk/libreg/registry.c', 'sdk/libreg/transport.c', 'apps/libprint/pointprint.c',
-                   'src/kernel/lib/sha256.c']
-        command = ['clang', *cls.flags, '-DCIUKI_REG_REMOTE', '-DCIUKI_REG_TRANSPORT_FAKE', '-Wno-misleading-indentation',
+                   'src/kernel/lib/sha256.c', 'apps/libprint/netprint_order.c']
+        command = ['clang', *cls.flags, '-DCIUKI_REG_REMOTE', '-DCIUKI_REG_TRANSPORT_FAKE', '-DCP_ORDER_W32R', '-Wno-misleading-indentation',
                    '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-macro-redefined', '-I', str(ROOT / 'sdk/win32/include'),
                    '-I', str(ROOT / 'apps/libprint'), *(str(ROOT / source) for source in sources), '-o', str(cls.registry_broker_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
@@ -189,7 +189,7 @@ class PointPrintTests(unittest.TestCase):
         subprocess.run(command, check=True)
 
         cls.nwprint_binary = OUT / 'pointprint-nwprint-test'
-        sources = ['tests/host/net/netprint_netware_test.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint.c',
+        sources = ['tests/host/net/netprint_netware_test.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint.c', 'apps/libprint/nwcred.c', 'apps/libprint/netprint_order.c',
                    'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c',
                    'apps/libprint/pointprint_ncp_sign.c', 'apps/libprint/pointprint_ipx_sock.c']
         command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.nwprint_binary)]

@@ -47,6 +47,7 @@ def local_cases(test, binary, out):
                 test.assertFalse((root / 'bytes').exists())
             return int(re.search(r'polls=(\d+)', result.stdout)[1])
 
+    run(fault='server-less')   # continuation 21: the preparation without a server (Have Disk, AddPrinterDriver)
     polls = run()
     run(fault='direct')
     run(fault='caller-mutate')

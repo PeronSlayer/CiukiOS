@@ -66,4 +66,9 @@ int pp_local_media_package_need(const char *inf_path, const char *exact_model,
 int pp_local_need_browse(const struct pp_local_need *need, const char *default_root,
                          const char *new_root, uint32_t flags,
                          struct pp_local_disk *map, unsigned *count, unsigned cap);
+/* Continuation 21: AddPrinterDriver names a directory and a driver name, not an INF. The INF of `dir` (an absolute native directory, read as the initiating user,
+ * no recursion, at most 64 *.inf files) whose [Manufacturer]/model sections resolve `model` exactly (pp_inf_resolve: the same check the copy repeats), its optional
+ * LayoutFile read from the same directory; the first in case-insensitive name order when several do. The result is only a selection: the real read is the held,
+ * no-symlink traversal of pp_local_media_package_need. 0 and the path in out, -ENOENT (no INF resolves the model), -E2BIG (more than 64 INFs), -EINVAL, -errno. */
+int pp_local_find_inf(const char *dir, const char *model, char out[PP_PATH]);
 #endif

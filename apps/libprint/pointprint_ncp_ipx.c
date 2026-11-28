@@ -210,11 +210,15 @@ int pp_ncpc_send_job(struct pp_ncpc *c, uint32_t queue_id, const char *descripti
     return 0;
 }
 /* ---- login (continuation 19) ---- */
-int pp_ncpc_login(struct pp_ncpc *c, uint16_t type, const char *name, const char *password, int *expired)
+/* The login of both entry points: `password` (the stored form is derived once the object ID is known) or `stored_in` (the 16-byte form of the credential
+ * cache; `expected_id` non-zero must equal the server's object ID, else -ESTALE: the cached credential belongs to another object and is never sent). */
+static int login_core(struct pp_ncpc *c, uint16_t type, const char *name, const char *password, const uint8_t *stored_in, uint32_t expected_id,
+                      struct pp_nw_login_result *result, int *expired)
 {
     if (expired) *expired = 0;
-    if (!c || !c->open || !name || !password) return -EINVAL;
-    uint8_t body[PP_NCPC_BODY], reply[PP_NCP_BODY], key[8];
+    if (result) memset(result, 0, sizeof(*result));
+    if (!c || !c->open || !name || (!password && !stored_in)) return -EINVAL;
+    uint8_t body[PP_NCPC_BODY], reply[PP_NCP_BODY], key[8], stored[16];
     struct pp_ncp_object user;
     /* the order of ncp_login_object: the login key, then the object ID, then the keyed login */
     int len = pp_ncp_login_key_body(body, sizeof(body));
@@ -227,25 +231,37 @@ int pp_ncpc_login(struct pp_ncpc *c, uint16_t type, const char *name, const char
     if (got < 0) return got == -EIO ? -ENOENT : got;
     e = pp_ncp_parse_object_id(reply, (size_t)got, &user);
     if (e) return e;
-    len = pp_ncp_keyed_login_body(body, sizeof(body), type, name, user.id, key, password);
-    if (len < 0) { memset(body, 0, sizeof(body)); return len; }
+    if (stored_in) {
+        if (expected_id && expected_id != user.id) { memset(key, 0, sizeof(key)); return -ESTALE; }
+        memcpy(stored, stored_in, sizeof(stored));
+    } else {
+        e = pp_nw_password_stored(user.id, password, stored);
+        if (e) return e;
+    }
+    len = pp_ncp_keyed_login_body_stored(body, sizeof(body), type, name, key, stored);
+    if (len < 0) { memset(body, 0, sizeof(body)); memset(stored, 0, sizeof(stored)); return len; }
     got = pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
     memset(body, 0, sizeof(body));
     int logged_in = got >= 0 || (got == -EIO && c->completion == PP_NCP_PASSWORD_EXPIRED);
     if (logged_in && c->sign_wanted) {
         /* ncp_login_encrypted: sign_init over the shuffled password and the login key, started after a successful or expired login */
-        uint8_t stored[16], root[8];
-        if (!pp_nw_password_stored(user.id, password, stored)) {
-            pp_nw_sign_root(stored, key, root);
-            pp_ncp_sign_start(&c->sign, root); c->sign_active = 1;
-        }
-        memset(stored, 0, sizeof(stored)); memset(root, 0, sizeof(root));
+        uint8_t root[8];
+        pp_nw_sign_root(stored, key, root);
+        pp_ncp_sign_start(&c->sign, root); c->sign_active = 1;
+        memset(root, 0, sizeof(root));
     }
-    memset(key, 0, sizeof(key));
+    if (logged_in && result) { result->object_id = user.id; memcpy(result->stored, stored, sizeof(stored)); }
+    memset(stored, 0, sizeof(stored)); memset(key, 0, sizeof(key));
     if (got == -EIO && c->completion == PP_NCP_PASSWORD_EXPIRED) { if (expired) *expired = 1; return 0; }   /* logged in, password expired */
     if (got == -EIO) return -EACCES;                          /* bad password, disabled account, intruder lock, time restriction */
     return got < 0 ? got : 0;
 }
+int pp_ncpc_login(struct pp_ncpc *c, uint16_t type, const char *name, const char *password, int *expired)
+{ return login_core(c, type, name, password, NULL, 0, NULL, expired); }
+int pp_ncpc_login_password(struct pp_ncpc *c, uint16_t type, const char *name, const char *password, struct pp_nw_login_result *result, int *expired)
+{ return login_core(c, type, name, password, NULL, 0, result, expired); }
+int pp_ncpc_login_stored(struct pp_ncpc *c, uint16_t type, const char *name, uint32_t expected_id, const uint8_t stored[16], int *expired)
+{ if (!stored) return -EINVAL; return login_core(c, type, name, NULL, stored, expected_id, NULL, expired); }
 int pp_ncpc_negotiate(struct pp_ncpc *c, int *signing)
 {
     if (signing) *signing = 0;

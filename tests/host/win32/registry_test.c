@@ -83,7 +83,11 @@ static uint32_t pcx_exchange(void *ctx,const void *in,uint32_t n,void *out,uint3
     size_t u=0;if(wr_dispatch(pcx_server,pcx_pid,in,n,out,cap,&u))return 1062;*used=(uint32_t)u;return 0;
 }
 static void pcx_record(void *ctx,const char *event,uint32_t value){(void)ctx;if(getenv("PCX_TRACE"))fprintf(stderr,"[pcx] %s %u\n",event,value);}
-static int pcx_launch_cb(void *ctx,const char *target){(void)ctx;pcx_launch_calls++;snprintf(pcx_target,sizeof(pcx_target),"%s",target);return pcx_launch_value;}
+static unsigned pcx_close_calls,pcx_force_calls,pcx_notifies;static int pcx_close_pid;
+static int pcx_close_cb(void *ctx,int pid,int force){(void)ctx;pcx_close_calls++;if(force)pcx_force_calls++;pcx_close_pid=pid;return 0;}
+static void pcx_notify_cb(void){pcx_notifies++;}
+static char pcx_name[W32R_PC_NAME];static unsigned pcx_kind;
+static int pcx_launch_cb(void *ctx,unsigned kind,const char *target,const char *name){(void)ctx;pcx_launch_calls++;pcx_kind=kind;snprintf(pcx_target,sizeof(pcx_target),"%s",target);snprintf(pcx_name,sizeof(pcx_name),"%s",name);return pcx_launch_value;}
 static uint32_t rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,const char *path,const char *name,unsigned type,const void *data,uint32_t n,uint32_t index)
 {
     uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0xf003f,0,(uint32_t)strlen(path)+1,(uint32_t)strlen(name)+1,n};
@@ -1226,7 +1230,7 @@ static void malformed(void)
     {
         const unsigned CONNECT=W32R_PC_CONNECT,DRIVER=W32R_PC_DRIVER,STATUS=W32R_PC_STATUS,CANCEL=W32R_PC_CANCEL,desktop=77;
         s.compat_writer_pid=desktop;pcx_server=&s;pcx_pid=desktop;
-        struct pcx x;struct pcx_io pio={NULL,pcx_exchange,pcx_launch_cb,pcx_record};pcx_init(&x,&pio);
+        struct pcx x;struct pcx_io pio={NULL,pcx_exchange,pcx_launch_cb,pcx_record,pcx_close_cb};pcx_init(&x,&pio);s.printconn_notify=pcx_notify_cb;
         CHECK(!pcx_take(&x) && pcx_state(&x)==PCX_IDLE);                                          /* nothing waits */
         /* a connection that succeeds: the exit status 0 of Printers */
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\prn","",0,NULL,0,CONNECT));uint32_t t1=r.key;
@@ -1252,10 +1256,15 @@ static void malformed(void)
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\k","",0,NULL,0,CONNECT));uint32_t tk=r.key;
         CHECK(pcx_take(&x)==1);pcx_launch_value=5100;CHECK(pcx_launch(&x)==1);pcx_exited(&x,5100,9);CHECK(pcx_report(&x)==1);   /* End Task */
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tk,"","",0,NULL,0,STATUS) && r.type==1223);
-        /* AddPrinterDriver: no installer without a server; refused at once, Printers is not started */
+        /* AddPrinterDriver (continuation 21): Printers is started on the driver (directory and name reach the launcher), its exit status is the result */
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"C:\\DRV","HP LaserJet 4",0,NULL,0,DRIVER));uint32_t td=r.key;
-        pcx_launch_calls=0;CHECK(pcx_take(&x)==1 && pcx_launch(&x)==1 && !pcx_launch_calls && pcx_state(&x)==PCX_FINISHED);
-        CHECK(pcx_report(&x)==1);CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,td,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==50);
+        pcx_launch_calls=0;pcx_launch_value=5200;pcx_kind=0;
+        CHECK(pcx_take(&x)==1 && pcx_launch(&x)==1 && pcx_launch_calls==1 && pcx_kind==2 && !strcmp(pcx_target,"C:\\DRV") && !strcmp(pcx_name,"HP LaserJet 4") && pcx_state(&x)==PCX_RUNNING);
+        pcx_exited(&x,5200,(int)((unsigned)pcs_encode(5)<<8));CHECK(pcx_report(&x)==1);                                  /* an ordinary user: access denied */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,td,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==5);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"C:\\DRV","HP LaserJet 4",0,NULL,0,DRIVER));uint32_t td2=r.key;
+        pcx_launch_value=5201;CHECK(pcx_take(&x)==1 && pcx_launch(&x)==1 && pcx_kind==2);pcx_exited(&x,5201,(int)((unsigned)pcs_encode(0)<<8));CHECK(pcx_report(&x)==1);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,td2,"","",0,NULL,0,STATUS) && r.type==0);                                  /* installed */
         /* a deferred start: the pid arrives with the completion; an exit seen before it is not lost */
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\d","",0,NULL,0,CONNECT));uint32_t tdf=r.key;
         CHECK(pcx_take(&x)==1);pcx_launch_value=0;CHECK(pcx_launch(&x)==1 && pcx_state(&x)==PCX_LAUNCHING);
@@ -1285,6 +1294,54 @@ static void malformed(void)
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tc,"","",0,NULL,0,CANCEL));
         pcx_exited(&x,8001,0);CHECK(pcx_report(&x)==1 && pcx_state(&x)==PCX_IDLE);
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tc,"","",0,NULL,0,STATUS) && r.type==1223);
+        /* continuation 21: a caller that cancels (or exits) closes the Printers window the desktop opened for it. The service tells the desktop (its watch event) and answers POLL. */
+        {
+            const unsigned POLL=W32R_PC_POLL,TAKE=W32R_PC_TAKE;
+            CHECK(pcx_check(&x)==0 && pcx_abandon_tick(&x)==0);                                    /* nothing active */
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\w","",0,NULL,0,CONNECT));uint32_t tw=r.key;
+            CHECK(pcx_take(&x)==1);pcx_launch_value=8101;CHECK(pcx_launch(&x)==1 && pcx_state(&x)==PCX_RUNNING);
+            CHECK(pcx_check(&x)==0 && !x.abandoned);                                                 /* the caller waits: POLL says LAUNCHED */
+            CHECK(rpc(&s,10,W32R_PRINT_CONNECT,tw,"","",0,NULL,0,POLL)==5);                           /* POLL is the desktop's: a client is refused */
+            CHECK(rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,POLL)==87 && rpc(&s,desktop,W32R_PRINT_CONNECT,tw+1000,"","",0,NULL,0,POLL)==87);   /* unknown token */
+            CHECK(rpc(&s,desktop,W32R_PRINT_CONNECT,tw,"x","",0,NULL,0,POLL)==87 && rpc(&s,desktop,W32R_PRINT_CONNECT,tw,"","y",0,NULL,0,POLL)==87);
+            pcx_link_down=1;CHECK(pcx_check(&x)==-1 && !x.abandoned);                                /* unreachable: nothing decided */
+            unsigned notes=pcx_notifies;
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tw,"","",0,NULL,0,CANCEL) && pcx_notifies==notes+1);   /* the cancel wakes the desktop */
+            CHECK(pcx_check(&x)==1 && x.abandoned && pcx_state(&x)==PCX_RUNNING && pcx_check(&x)==1);
+            pcx_close_calls=pcx_force_calls=0;
+            CHECK(pcx_abandon_tick(&x)==0 && pcx_close_calls==1 && !pcx_force_calls && pcx_close_pid==8101);            /* the user's own Close first */
+            for(unsigned i=0;i<PCX_CLOSE_FRAMES;i++)CHECK(!pcx_abandon_tick(&x) && pcx_close_calls==1);                  /* then it is given time */
+            for(unsigned t=1;t<PCX_CLOSE_TRIES;t++){CHECK(!pcx_abandon_tick(&x) && pcx_close_calls==t+1 && !pcx_force_calls);for(unsigned i=0;i<PCX_CLOSE_FRAMES;i++)(void)pcx_abandon_tick(&x);}
+            CHECK(!pcx_abandon_tick(&x) && pcx_force_calls==1 && pcx_close_calls==PCX_CLOSE_TRIES+1);                    /* a program that did not close is ended */
+            pcx_exited(&x,8101,9);CHECK(pcx_state(&x)==PCX_FINISHED && pcx_report(&x)==1 && pcx_state(&x)==PCX_IDLE && !x.abandoned);   /* DONE refused (87): nothing owed */
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tw,"","",0,NULL,0,STATUS) && r.type==1223);
+            /* the caller exits while its window is open: the same */
+            CHECK(!rpc(&s,30,W32R_PRINT_CONNECT,0,"\\\\srv\\x","",0,NULL,0,CONNECT));uint32_t tx=r.key;
+            CHECK(pcx_take(&x)==1);pcx_launch_value=8102;CHECK(pcx_launch(&x)==1);
+            CHECK(pcx_check(&x)==0);notes=pcx_notifies;CHECK(!wr_exit(&s,30) && pcx_notifies==notes+1);
+            CHECK(pcx_check(&x)==1 && x.abandoned);pcx_close_calls=0;CHECK(!pcx_abandon_tick(&x) && pcx_close_calls==1 && pcx_close_pid==8102);
+            pcx_exited(&x,8102,pcs_encode(1223)<<8);CHECK(pcx_report(&x)==1 && !x.abandoned);(void)tx;
+            /* the caller collected its cancelled result already: the token is unknown, which means the same */
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\y","",0,NULL,0,CONNECT));uint32_t ty=r.key;
+            CHECK(pcx_take(&x)==1);pcx_launch_value=8103;CHECK(pcx_launch(&x)==1);
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,ty,"","",0,NULL,0,CANCEL) && !rpc(&s,10,W32R_PRINT_CONNECT,ty,"","",0,NULL,0,STATUS) && r.type==1223);
+            CHECK(pcx_check(&x)==1 && x.abandoned);pcx_exited(&x,8103,9);CHECK(pcx_report(&x)==1);
+            /* taken, not yet started: nothing is launched for a caller that left */
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\u","",0,NULL,0,CONNECT));uint32_t tu=r.key;
+            CHECK(pcx_take(&x)==1 && pcx_state(&x)==PCX_TAKEN);
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tu,"","",0,NULL,0,CANCEL) && pcx_check(&x)==1);
+            pcx_launch_calls=0;CHECK(pcx_launch(&x)==0 && !pcx_launch_calls && pcx_abandon_tick(&x)==1 && pcx_state(&x)==PCX_FINISHED && !pcx_launch_calls);
+            CHECK(pcx_report(&x)==1 && pcx_state(&x)==PCX_IDLE && !x.abandoned);
+            /* a deferred start: abandoned while it binds its pid, closed as soon as it has one */
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\v","",0,NULL,0,CONNECT));uint32_t tv=r.key;
+            CHECK(pcx_take(&x)==1);pcx_launch_value=0;CHECK(pcx_launch(&x)==1 && pcx_state(&x)==PCX_LAUNCHING);
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tv,"","",0,NULL,0,CANCEL) && pcx_check(&x)==1);
+            pcx_close_calls=0;CHECK(!pcx_abandon_tick(&x) && !pcx_close_calls);                      /* no pid yet */
+            pcx_started(&x,8104);CHECK(pcx_state(&x)==PCX_RUNNING && !pcx_abandon_tick(&x) && pcx_close_calls==1 && pcx_close_pid==8104);
+            pcx_exited(&x,8104,9);CHECK(pcx_report(&x)==1);
+            (void)TAKE;
+            for(unsigned pid=10;pid<=30;pid+=10)(void)wr_exit(&s,pid);
+        }
         /* the link to the service fails: the result is kept and retried, then given up after the bound */
         CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\l","",0,NULL,0,CONNECT));uint32_t tl=r.key;
         CHECK(pcx_take(&x)==1);pcx_launch_value=9001;CHECK(pcx_launch(&x)==1);pcx_exited(&x,9001,0);

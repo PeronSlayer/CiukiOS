@@ -75,12 +75,12 @@ int ppc_install(struct ppc *c, const struct pp_install_request *q, const struct 
                 unsigned acknowledged, ppc_create_fn create, void *ctx, struct pp_install_result *result,
                 struct ppw_reply *reply_out)
 {
-    if (!c || !c->sys || !q || !md || !st || !create || !result || !reply_out) return -EINVAL;
+    if (!c || !c->sys || !q || !md || !st || (!create && !q->driver_only) || !result || !reply_out) return -EINVAL;
     memset(result, 0, sizeof(*result)); memset(reply_out, 0, sizeof(*reply_out));
     if (!st->owned || !st->sealed || strnlen(st->path, PPW_STAGE) >= PPW_STAGE || strnlen(q->target, PP_PATH) >= PPW_TARGET)
         return -EINVAL;
     struct ppw_commit *w = calloc(1, sizeof(*w)); if (!w) return -ENOMEM;
-    w->version = PPW_VERSION; w->flags = acknowledged ? PPW_FLAG_ACK : 0; w->ticket = q->consent_ticket;
+    w->version = PPW_VERSION; w->flags = (acknowledged ? PPW_FLAG_ACK : 0u) | (q->driver_only ? PPW_FLAG_DRIVER_ONLY : 0u); w->ticket = q->consent_ticket;
     memcpy(w->target, q->target, strlen(q->target) + 1);
     memcpy(w->manifest_digest, q->manifest_digest, 32); memcpy(w->binding, q->binding, 32);
     w->bound = q->bound; w->existing = (uint32_t)q->existing; w->answer = (uint32_t)q->answer;
@@ -101,6 +101,11 @@ int ppc_install(struct ppc *c, const struct pp_install_request *q, const struct 
     memset(w, 0, sizeof(*w)); free(w);
     if (e) return e;
     if (reply_out->status) return reply_out->status;
+    if (q->driver_only) {                       /* no printer, no FINISH: the broker has recorded the installation */
+        if (reply_out->pending) return -EPROTO;
+        result->replaced = reply_out->replaced;
+        return 0;
+    }
     if (!reply_out->pending) return -EPROTO;
     /* The driver is registered. The printer is the user's own: created here, in the user's profile. */
     unsigned index = 0;

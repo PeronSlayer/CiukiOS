@@ -7,10 +7,11 @@
  * copy from byte 0, exactly as for the SMB provider (netprint.h). The wire work is pointprint_ncp_ipx.h (SAP, NCP over IPX, login, packet
  * signing); this unit only maps one spooler handle to one NetWare connection and one queue job.
  *
- * Credentials. The print worker has no user interface: the bindery login uses the credentials the environment's callback supplies for the
- * server (a per-session store the "Enter Network Password" dialog of the Printers program would feed), and otherwise the bindery's GUEST
- * account without a password, as a NetWare queue that lets EVERYONE print is used. A queue that needs a user keeps its documents offline
- * (the job waits on this computer) until a credential exists; nothing is cached in this unit.
+ * Credentials (continuation 21, as Windows 98's Client for NetWare Networks). The login uses, in order: the credentials the environment's callback supplies
+ * for the server (tests, a session override); the user's cached credential for that server (nwcred.h: the per-user password list that "Enter Network Password"
+ * fills; the GUEST account only when the user chose it); and otherwise the user is asked: the open fails with EACCES, the environment's need_password
+ * callback records the want and tells the user, and the job waits Offline on this computer until the answer is in the cache. A refused cached credential
+ * is a want as well. Nothing is sent to a server without a credential and the GUEST account is never tried on its own.
  *
  * Provider order. A server name can be a NetBIOS name or a NetWare server; Windows tries its providers in turn. The chain asks the
  * canonical (SMB) provider first and falls back to NetWare only when SMB reports that no such server exists (ENOENT, ENODEV, ENXIO,
@@ -19,6 +20,8 @@
 #ifndef CIUKI_PRINT_NETPRINT_NETWARE_H
 #define CIUKI_PRINT_NETPRINT_NETWARE_H
 #include "netprint.h"
+#include "netprint_order.h"
+#include "nwcred.h"
 #include "pointprint_ncp_ipx.h"
 
 #define CP_NETWARE_SLOTS 4u
@@ -41,13 +44,27 @@ struct cp_netware_env {
     int (*poll)(void *ctx);            /* the worker is not stopping: 0, else a negative errno that ends the wait (may be NULL) */
     unsigned sap_attempts, sap_timeout_ms;   /* 0: CP_NETWARE_SAP_ATTEMPTS / CP_NETWARE_SAP_TIMEOUT_MS */
     unsigned ncp_retries, ncp_timeout_ms;    /* 0: CP_NETWARE_NCP_RETRIES / CP_NETWARE_NCP_TIMEOUT_MS */
+    /* Continuation 21. The user's credential cache: 0 and the folder of netware.pwl, or -ENOENT (no cache: no credential survives). NULL: no cache. */
+    int (*cache_path)(void *ctx, char *out, size_t cap);
+    /* A queue needs a credential the user has not given (or the cached one was refused): the worker records it and tells the user (once per server). */
+    void (*need_password)(void *ctx, const char *server, const char *target);
 };
+/* Continuation 21 (Enter Network Password for NetWare): connects as the user would at the prompt and checks the credential: SAP lookup of `server`, connection,
+ * negotiation, bindery login of `user` with `password` (user "GUEST" with an empty password is the guest choice), logout. On 0 *out holds what the cache keeps
+ * (nwcred.h; the stored form, never the password) and, when the server says the password has expired, the login still counts. -ENOENT: no such server
+ * (no SAP answer), -EACCES: refused, the other errnos are the transport's. The caller's buffers are the caller's to wipe; `out` is cleared on a failure. */
+int cp_netware_verify(const struct cp_netware_env *, const char *server, const char *user, const char *password, struct cp_nwcred *out);
 /* The NetWare half alone. The environment must outlive the backend. */
 const struct cp_net_backend *cp_netware_backend(const struct cp_netware_env *);
 /* The chain described above; `first` may be NULL (host builds without an SMB redirector: NetWare only). */
 const struct cp_net_backend *cp_netware_chain(const struct cp_net_backend *first, const struct cp_netware_env *);
+/* The chain with the provider order of netprint_order.h: `order` names the provider asked first (NetWare first: SMB only when NetWare reports no such server). */
+const struct cp_net_backend *cp_netware_chain_ordered(const struct cp_net_backend *first, const struct cp_netware_env *, enum cp_provider order);
 /* The production environment: the kernel's AF_IPX datagram socket (pointprint_ipx_sock.h), guest credentials. */
 const struct cp_netware_env *cp_netware_native_env(void);
-/* Installs the chain over the current backend of netprint.c with the native environment; the print worker calls it at start. 0 or -errno. */
-int cp_netware_install(void);
+/* The worker is stopping (async-signal-safe): every wait of the native environment ends with ECANCELED. */
+void cp_netware_native_stop(void);
+/* The worker's answer to "this queue needs a credential" (the environment's need_password), set before the chain is installed (spool_netware.c). */
+void cp_netware_native_need_password(void (*need)(void *ctx, const char *server, const char *target), void *ctx);
+/* The production wiring (the chain over the current backend of netprint.c, read from the registry order) is spool_netware.c's: this unit has no dependency on netprint.c. */
 #endif

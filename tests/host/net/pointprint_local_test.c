@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 struct fixture {
@@ -276,6 +277,51 @@ int main(int argc,char **argv)
         assert(e==-ENOENT && f->source_opens==2 && !pp_connect_view(c,v) && !v->denied[0]);
         assert(!f->stage.owned); pp_connect_close(c);
         printf("PASS source password flow\n"); free(v); free(f); return 0;
+    }
+    if (!strcmp(f->fault,"server-less")) {
+        /* Continuation 21: the Have Disk / AddPrinterDriver preparation without a server: find the INF of a directory for a model, then the same consented
+         * local media path as for a model-only server, from a controller that never discovers anything. */
+        struct pp_native_ops ops={f,now,poll,control,source_close};
+        char dir[PP_PATH],found[PP_PATH]; strcpy(dir,argv[1]); char *slash=strrchr(dir,'/'); assert(slash); *slash=0;
+        assert(!pp_local_find_inf(dir,f->model,found) && !strcasecmp(strrchr(found,'/')+1,"Printer.INF") && !strncmp(found,dir,strlen(dir)));
+        char good[PP_PATH]; strcpy(good,found);
+        assert(pp_local_find_inf(dir,"No Such Model",found)==-ENOENT && !found[0]);
+        assert(pp_local_find_inf("/does-not-exist-pp",f->model,found)==-ENOENT || pp_local_find_inf("/does-not-exist-pp",f->model,found)<0);
+        assert(pp_local_find_inf("relative",f->model,found)==-EINVAL && pp_local_find_inf(dir,"",found)==-EINVAL && pp_local_find_inf(NULL,f->model,found)==-EINVAL);
+        struct pp_connect *c=NULL; struct pp_connect_view *v=calloc(1,sizeof(*v)); assert(v);
+        assert(pp_connect_open_local(NULL,&ops,&c)==-EINVAL && pp_connect_open_local("",&ops,&c)==-EINVAL && pp_connect_open_local("a\\b",&ops,&c)==-EINVAL &&
+               pp_connect_open_local("tab\there",&ops,&c)==-EINVAL && !c);
+        char longname[200]; memset(longname,'M',sizeof(longname)-1); longname[sizeof(longname)-1]=0; assert(pp_connect_open_local(longname,&ops,&c)==-EINVAL);
+        struct pp_native_ops bad={f,NULL,poll,control,source_close}; assert(pp_connect_open_local(f->model,&bad,&c)==-EINVAL);
+        assert(!pp_connect_open_local(f->model,&ops,&c) && c && !pp_connect_view(c,v));
+        assert(v->state==PP_CONNECT_CONFIRM && v->ticket && !strcmp(v->target,PP_LOCAL_TARGET) && !strcmp(v->metadata.model,f->model) && !v->metadata.count);
+        uint64_t ticket=v->ticket; uint8_t nonce[16]={7}; assert(!pp_stage_init(&f->stage,argv[3],nonce));
+        f->armed=1;
+        /* no discovery, no network copy, and no source before the user's confirmation */
+        assert(pp_connect_discover(c)==-EINVAL && pp_connect_copy(c,ticket,&f->stage)==-EINVAL && pp_connect_local_media(c,ticket,good,&f->stage)==-EINVAL);
+        { struct pp_inf_input in={"x",1,"x.inf"}; assert(pp_connect_media(c,ticket,&in,NULL,"/r",&f->stage)==-EINVAL); }
+        assert(pp_connect_confirm(c,ticket+1,1)==-ESTALE && pp_connect_confirm(c,ticket,2)==-EINVAL);
+        assert(!pp_connect_confirm(c,ticket,1) && !pp_connect_view(c,v) && v->state==PP_CONNECT_SOURCE);
+        assert(!pp_connect_local_media_disks(c,ticket,good,NULL,0,&f->stage));
+        assert(!pp_connect_view(c,v) && v->state==PP_CONNECT_PACKAGE);
+        struct pp_package *p=NULL; assert(!pp_connect_package(c,ticket,&p) && p);
+        struct pp_metadata *m=calloc(1,sizeof(*m)); struct pp_manifest *manifest=calloc(1,sizeof(*manifest)); assert(m && manifest);
+        assert(!pp_package_records(p,m,manifest) && m->peer==PP_LOCAL && m->count>=1 && !strcmp(m->model,f->model) && m->source[0]=='/');
+        FILE *out=fopen(argv[6],"wb"); assert(out);
+        for (unsigned i=0;i<m->count;i++) {
+            uint8_t buffer[4096]; unsigned offset=0;
+            for (;;) { int n=pp_package_read(p,i,offset,buffer,sizeof(buffer)); assert(n>=0); if (!n) break; assert(fwrite(buffer,1,(unsigned)n,out)==(unsigned)n); offset+=(unsigned)n; }
+            assert(offset==manifest->files[i].bytes);
+        }
+        assert(!fclose(out)); free(m); free(manifest); pp_package_close(p); pp_connect_close(c);
+        /* declining ends it, and a model the INF does not carry fails as media without ever asking a server */
+        c=NULL; assert(!pp_connect_open_local(f->model,&ops,&c) && !pp_connect_view(c,v)); ticket=v->ticket;
+        assert(!pp_connect_confirm(c,ticket,0) && !pp_connect_view(c,v) && v->state==PP_CONNECT_CANCELLED); pp_connect_close(c);
+        assert(!pp_stage_init(&f->stage,argv[3],nonce)); c=NULL;
+        assert(!pp_connect_open_local("No Such Model",&ops,&c) && !pp_connect_view(c,v)); ticket=v->ticket; assert(!pp_connect_confirm(c,ticket,1));
+        assert(pp_connect_local_media_disks(c,ticket,good,NULL,0,&f->stage)<0 && !f->stage.owned); pp_connect_close(c);
+        assert(f->discoveries==0);
+        printf("PASS server-less preparation: INF found for the model, consent, local media, package; no discovery polls=%u\n",f->polls); free(v); free(f); return 0;
     }
     char selected[PP_PATH]; assert(strlen(argv[1])<sizeof(selected)); strcpy(selected,argv[1]); f->selected=selected;
     struct pp_native_ops ops={f,now,poll,control,source_close};

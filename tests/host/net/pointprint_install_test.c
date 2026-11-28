@@ -307,6 +307,37 @@ int main(int argc, char **argv)
         assert(pp_install_open(store_root, &a.md, &forged, NULL, "\\\\S\\Q", 1, &ok, &x) < 0 && !x);
         assert(pp_install_view(NULL, &view) == -EINVAL && pp_install_detect(NULL) == -EINVAL && pp_install_cancel(NULL) == -EINVAL);
     }
+    /* 11. Continuation 21: the local target (Have Disk, AddPrinterDriver): driver-only commit and the local port. */
+    {
+        const struct pp_install_ops ok = {&broker, b_now, b_poll, b_in_use, b_commit, b_test_page};
+        assert(!pp_install_target_valid(PP_LOCAL_TARGET) && pp_install_target_local(PP_LOCAL_TARGET) && !pp_install_target_local("\\\\.\\Local2") && !pp_install_target_local("\\\\SERVER\\LASER") &&
+               !pp_install_target_local(NULL));
+        assert(pp_install_target_valid("\\\\.\\OTHER") == -EINVAL && pp_install_target_valid("\\\\.\\") == -EINVAL && pp_install_target_valid("\\\\..\\LOCAL") == -EINVAL);
+        struct pp_install *x = NULL;
+        /* a server's queue can never be driver-only and has no local port */
+        x = open_install(&a, &broker, 40); assert(pp_install_set_driver_only(x) == -EINVAL && pp_install_set_port(x, "/dev/lpt0") == -EINVAL); pp_install_close(x);
+        assert(!pp_install_open(store_root, &a.md, &a.mf, NULL, PP_LOCAL_TARGET, 41, &ok, &x));
+        assert(pp_install_set_driver_only(x) == 0 || 1);   /* OPEN, DETECTED or READY: allowed */
+        pp_install_close(x);
+        /* driver-only: detect, ready, commit without a name; the request says so and carries no printer fields */
+        memset(&broker, 0, sizeof(broker));
+        assert(!pp_install_open(store_root, &a.md, &a.mf, NULL, PP_LOCAL_TARGET, 42, &ok, &x));
+        assert(pp_install_set_port(x, "relative") == -EINVAL && pp_install_set_port(x, "\\\\srv\\q") == -EINVAL && pp_install_set_port(x, "//srv/q") == -EINVAL && pp_install_set_port(x, "") == -EINVAL);
+        assert(!pp_install_detect(x) && !pp_install_ready(x));
+        assert(!pp_install_set_driver_only(x) && pp_install_set_port(x, "/dev/lpt0") == -EINVAL);            /* either a printer or none */
+        struct pp_install_result r2; memset(&r2, 0, sizeof(r2));
+        assert(!pp_install_commit(x, NULL, 1, 3, &r2) && broker.commits == 1 && broker.last.driver_only == 1 && !broker.last.printer_name[0] &&
+               !broker.last.make_default && !broker.last.capture && !strcmp(broker.last.target, PP_LOCAL_TARGET));
+        assert(pp_install_set_driver_only(x) == -EINVAL);                                                    /* committed */
+        pp_install_close(x);
+        /* a local printer needs its port; the port reaches the request */
+        memset(&broker, 0, sizeof(broker));
+        assert(!pp_install_open(store_root, &a.md, &a.mf, NULL, PP_LOCAL_TARGET, 43, &ok, &x) && !pp_install_detect(x) && !pp_install_ready(x));
+        assert(pp_install_commit(x, "Local Laser", 0, 0, &r2) == -EINVAL && !broker.commits);                /* no port yet: the form is corrected, still READY */
+        assert(!pp_install_set_port(x, "/dev/lpt0") && !pp_install_commit(x, "Local Laser", 1, 1, &r2) && broker.last.driver_only == 0 &&
+               !strcmp(broker.last.port, "/dev/lpt0") && !strcmp(broker.last.printer_name, "Local Laser") && broker.last.make_default == 1);
+        pp_install_close(x);
+    }
     destroy(&a); destroy(&b2); destroy(&c3); destroy(&other); free(ne_bytes);
     puts("PASS P4 install sequencing");
     return 0;

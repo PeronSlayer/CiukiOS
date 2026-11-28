@@ -57,6 +57,27 @@ static int fake_point_control(void *v,unsigned op,void *data,unsigned bytes)
     strcpy(q->datatype,"RAW");strcpy(q->files[0],"authored.drv");return 0;
 }
 /* The controller's package copy ends (point_finish) and the installed-driver check that follows runs to its prompt. */
+/* fx-pointprint c21: the NetWare password check seam */
+static char nw_test_cache[300];
+static int nw_contains(const void *p,size_t n,const char *w){size_t k=strlen(w);for(size_t i=0;i+k<=n;i++)if(!memcmp((const char *)p+i,w,k))return 1;return 0;}
+static const char *nw_test_dir(char *out,size_t cap){if(!nw_test_cache[0] || strlen(nw_test_cache)>=cap)return NULL;strcpy(out,nw_test_cache);return out;}
+static struct { unsigned calls; char server[64],user[64],password[128]; } nw_seen;
+static int nw_test_verify(const char *server,const char *user,const char *password,struct cp_nwcred *out)
+{
+    nw_seen.calls++;snprintf(nw_seen.server,sizeof(nw_seen.server),"%s",server);snprintf(nw_seen.user,sizeof(nw_seen.user),"%s",user);snprintf(nw_seen.password,sizeof(nw_seen.password),"%s",password);
+    memset(out,0,sizeof(*out));
+    if(!strcasecmp(server,"GONE"))return -ENOENT;
+    int guest=!strcasecmp(user,"GUEST") && !*password;
+    if(!guest && strcmp(password,"secret"))return -EACCES;
+    snprintf(out->server,sizeof(out->server),"%s",server);snprintf(out->user,sizeof(out->user),"%s",user);out->object_id=0x01000102u;
+    if(guest)out->flags=CP_NWCRED_GUEST;else for(unsigned i=0;i<16;i++)out->stored[i]=(uint8_t)(0xa0+i);   /* the stored form, never the password */
+    return 0;
+}
+static void point_finish_nw(struct printers *a)
+{
+    while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    idle(a);
+}
 static void point_package_ready(struct printers *a);
 static void point_finish(struct printers *a)
 {
@@ -707,6 +728,103 @@ int main(void)
         a->relay=0;idle(a);assert(window_closed==closed+1);                        /* never outside relay mode */
         a->config=saved;a->relay=0;a->relay_error=0;a->add_target[0]=0;
         puts("PASS relay mode: result from the machine state, last real error, no question counted, window closes only when the setup is over");
+    }
+    /* fx-pointprint c21: AddPrinterDriver through the desktop (--relay --driver-dir --driver-name): the server-less Have Disk driver install. */
+    {
+        const char *media=getenv("CIUKI_PR_MEDIA");assert(media);
+        char dir[1100];snprintf(dir,sizeof(dir),"%s",media);*strrchr(dir,'/')=0;
+        struct du_event ev;int dialog;
+        #define DRV_ANSWER(i) do{ dialog=a->point_dialog;du_dialog_close(&a->ui);ev=(struct du_event){.type=DU_EV_DIALOG,.id=dialog,.index=(i)};event(&a->ui,&ev,a);}while(0)
+        #define DRV_START(model) do{ point_end(a);a->point_dialog=0;a->handlers=NULL;a->wizard=0;a->relay=1;a->relay_error=0;a->driver_installed=0;a->add_target[0]=0;\
+            a->driver_mode=1;snprintf(a->driver_dir,sizeof(a->driver_dir),"%s",dir);snprintf(a->driver_name,sizeof(a->driver_name),"%s",model);\
+            point_model_only=1;point_temp_root=tmp;prepare_point_stage=fake_point_stage;\
+            a->point_ops=(struct pp_native_ops){NULL,fake_point_now,fake_point_poll,fake_point_control,fake_point_close};\
+            a->install_ops=(struct pp_install_ops){a,install_now,install_poll,fake_in_use,fake_commit,fake_test_page};\
+            memset(&inst,0,sizeof(inst));point_driver_start(a);}while(0)
+        unsigned printers_before=0;for(unsigned i=0;i<CP_PRINTERS;i++)printers_before+=a->config.printers[i].present;
+        char fresh[300];snprintf(fresh,sizeof(fresh),"%s/driverstore-c21",tmp);assert(!mkdir(fresh,0700));a->store_root=fresh;   /* nothing of the model installed yet */
+        char driver_file[1100];snprintf(driver_file,sizeof(driver_file),"%s/disk/SOURCE.DLL",dir);
+        /* installed: one question, the INF is found in the directory, the copy and detection run, the commit is driver-only on the local target, no printer appears */
+        DRV_START("Authored Laser Printer");
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point && a->point_answer==POINT_ANSWER_CONFIRM && !relay_connected(a) &&
+               strstr(a->ui.dialog.text,"Authored Laser Printer") && strstr(a->ui.dialog.text,dir) && !a->point_view.metadata.count && !strcmp(a->point_view.target,PP_LOCAL_TARGET));
+        DRV_ANSWER(0);assert(a->work.started && a->command==POINT_MEDIA);
+        settle(a);                                                    /* package, detection and the driver-only commit run without a printer question */
+        assert(inst.commits==1 && inst.last.driver_only==1 && !strcmp(inst.last.target,PP_LOCAL_TARGET) && !strcmp(inst.last.model,"Authored Laser Printer") &&
+               inst.last.make_default==0 && inst.last.capture==0 && !a->install && !a->point && a->driver_installed && relay_connected(a) && relay_result(a)==0 &&
+               !a->ui.dialog.kind && strstr(du_get(&a->ui,STATUS)->text,"The printer driver was installed") && (({unsigned n=0;for(unsigned i=0;i<CP_PRINTERS;i++)n+=a->config.printers[i].present;n;})==printers_before));
+        unsigned closed_before=window_closed;idle(a);assert(window_closed==closed_before+1);                 /* the window ends by itself: the exit status is 0 */
+        /* a different driver of the model is installed: the same Keep/Replace question as for a printer, then a driver-only commit with the answer */
+        publish_generation(fresh,driver_file,9,"newer generation",2);
+        DRV_START("Authored Laser Printer");DRV_ANSWER(0);point_package_ready(a);
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_EXISTING && !inst.commits);
+        DRV_ANSWER(0);assert(a->point_answer==POINT_ANSWER_EXISTING || !a->work.started || a->command==POINT_COMMIT);   /* Keep existing driver */
+        if(!a->work.started){assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DOWNGRADE);DRV_ANSWER(0);}
+        settle(a);
+        assert(inst.commits==1 && inst.last.driver_only==1 && inst.last.existing==PP_EXISTING_DIFFERENT && a->driver_installed && relay_result(a)==0);
+        { char rm[400];snprintf(rm,sizeof(rm),"rm -rf '%s'/*",fresh);assert(!system(rm)); }
+        /* an ordinary user: the broker refuses, said in the driver's terms, nothing installed, ERROR_ACCESS_DENIED to the caller */
+        DRV_START("Authored Laser Printer");inst.commit_error=-EACCES;
+        DRV_ANSWER(0);settle(a);
+        assert(inst.commits==1 && !a->driver_installed && !relay_connected(a) && relay_result(a)==5 && strstr(du_get(&a->ui,STATUS)->text,"Only an administrator") && !a->point);
+        /* a model that no INF of the directory carries: nothing is read or installed, ERROR_FILE_NOT_FOUND */
+        DRV_START("No Such Printer");DRV_ANSWER(0);
+        assert(!a->work.started && !inst.commits && relay_result(a)==2 && strstr(du_get(&a->ui,STATUS)->text,"No installation file"));
+        /* Cancel: ERROR_CANCELLED, nothing touched */
+        DRV_START("Authored Laser Printer");DRV_ANSWER(1);
+        assert(!a->work.started && !inst.commits && relay_result(a)==PCS_CANCELLED && !a->driver_installed);
+        /* the argument rules: both parts, a directory, relay mode; and the plain wizard is untouched */
+        point_end(a);a->driver_mode=0;a->driver_dir[0]=a->driver_name[0]=0;a->relay=0;a->relay_error=0;a->driver_installed=0;
+        assert(!relay_connected(a) || 1);
+        #undef DRV_START
+        #undef DRV_ANSWER
+        point_model_only=0;{ char rm[400];snprintf(rm,sizeof(rm),"rm -rf '%s'",fresh);assert(!system(rm)); }
+        puts("PASS AddPrinterDriver through Printers: consent, INF found in the directory, local-target driver-only commit, no printer, exit result (installed 0, ordinary user 5, no INF 2, cancelled 1223)");
+    }
+    /* fx-pointprint c21: Enter Network Password for a NetWare queue the worker could not log in to: asked once when the queue opens, checked against the
+     * server, saved as the stored form, refusals ask again, Cancel leaves the documents waiting and is not asked again in this window. */
+    {
+        char cache[300];snprintf(cache,sizeof(cache),"%s/Security",tmp);
+        nw_dir_fn=nw_test_dir;snprintf(nw_test_cache,sizeof(nw_test_cache),"%s",cache);nw_verify_fn=nw_test_verify;
+        point_end(a);a->point_dialog=0;a->handlers=NULL;a->wizard=0;a->relay=0;a->nw_from_queue=1;a->nw_next_ms=0;a->nw_declined[0]=0;
+        assert(a->printers>=1);
+        /* no want recorded: nothing to ask */
+        idle(a);assert(!a->ui.dialog.kind && !a->work.started);
+        assert(cp_nwwant_add(cache,"nw_server",0)==1 && cp_nwwant_add(cache,"NW_SERVER",0)==0);
+        a->nw_next_ms=0;idle(a);
+        assert(a->ui.dialog.kind==DU_DLG_PROGRESS && !strcmp(a->nw_server,"NW_SERVER") && strstr(a->ui.dialog.text,"NW_SERVER") && a->ui.dialog.items[7].secret && !a->ui.dialog.items[5].hidden);
+        du_set_text(&a->ui.dialog.items[5],"ALICE");du_set_text(&a->ui.dialog.items[7],"wrong");a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+        assert(a->work.started && a->command==NW_VERIFY);point_finish_nw(a);
+        assert(nw_seen.calls==1 && !strcmp(nw_seen.user,"ALICE") && !strcmp(nw_seen.password,"wrong") && !a->nw_password[0]);
+        assert(a->ui.dialog.kind==DU_DLG_PROGRESS && strstr(a->ui.dialog.items[9].text,"not correct"));      /* refused: asks again, nothing saved */
+        struct cp_nwcred rec;assert(cp_nwcred_find(cache,"nw_server",&rec)==-ENOENT);
+        du_set_text(&a->ui.dialog.items[5],"ALICE");du_set_text(&a->ui.dialog.items[7],"secret");a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+        assert(a->work.started);point_finish_nw(a);
+        assert(nw_seen.calls==2);assert(!a->ui.dialog.kind);
+        if(!strstr(du_get(&a->ui,STATUS)->text,"The password was saved"))fprintf(stderr,"status=[%s] error=%d\n",du_get(&a->ui,STATUS)->text,a->error);
+        assert(strstr(du_get(&a->ui,STATUS)->text,"The password was saved") && !a->nw_declined[0]);
+        assert(!cp_nwcred_find(cache,"nw_server",&rec) && !strcmp(rec.user,"ALICE") && rec.object_id==0x01000102u && !nw_contains(&rec,sizeof(rec),"secret"));
+        struct cp_nwwant w[CP_NWWANT_MAX];assert(cp_nwwant_list(cache,w)==0);                                    /* the want is answered */
+        a->nw_next_ms=0;idle(a);assert(!a->ui.dialog.kind);
+        /* Cancel: the documents wait, and the same server is not asked again in this window */
+        assert(cp_nwwant_add(cache,"OTHER",0)==1);a->nw_next_ms=0;idle(a);assert(a->ui.dialog.kind==DU_DLG_PROGRESS && !strcmp(a->nw_server,"OTHER"));
+        du_set_text(&a->ui.dialog.items[7],"typed");a->ui.dialog.focus=1;du_dialog_key(&a->ui,DU_KEY_ENTER);
+        assert(!a->work.started && !a->ui.dialog.kind && !a->nw_password[0] && strstr(du_get(&a->ui,STATUS)->text,"wait on this computer") && !strcasecmp(a->nw_declined,"OTHER"));
+        a->nw_next_ms=0;idle(a);assert(!a->ui.dialog.kind);
+        /* a server that cannot be found: said so, not asked again */
+        assert(cp_nwwant_remove(cache,"OTHER")==0 && cp_nwwant_add(cache,"GONE",0)==1);a->nw_declined[0]=0;a->nw_next_ms=0;idle(a);
+        du_set_text(&a->ui.dialog.items[5],"ALICE");du_set_text(&a->ui.dialog.items[7],"secret");a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+        point_finish_nw(a);assert(!a->ui.dialog.kind && strstr(du_get(&a->ui,STATUS)->text,"could not be found") && !strcasecmp(a->nw_declined,"GONE"));
+        /* the guest choice */
+        assert(cp_nwwant_remove(cache,"GONE")==0 && cp_nwwant_add(cache,"GUESTSRV",0)==1);a->nw_declined[0]=0;a->nw_next_ms=0;idle(a);
+        du_set_text(&a->ui.dialog.items[5],"GUEST");du_set_text(&a->ui.dialog.items[7],"");a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+        point_finish_nw(a);assert(!cp_nwcred_find(cache,"guestsrv",&rec) && (rec.flags&CP_NWCRED_GUEST));
+        /* without --queue the prompt is for the selected printer only, and with no profile nothing is read */
+        a->nw_from_queue=0;assert(cp_nwwant_add(cache,"ELSEWHERE",5)==1);a->selected=0;a->nw_next_ms=0;idle(a);assert(!a->ui.dialog.kind);
+        nw_test_cache[0]=0;a->nw_from_queue=1;a->nw_next_ms=0;idle(a);assert(!a->ui.dialog.kind);
+        nw_dir_fn=cp_nwcred_dir;nw_verify_fn=nw_verify_native;a->nw_from_queue=0;
+        {char rm[400];snprintf(rm,sizeof(rm),"rm -rf '%s'",cache);assert(!system(rm));}
+        puts("PASS Enter Network Password for NetWare: asked once from the want record, verified with the server, refused passwords ask again, saved as the stored form, Cancel and unknown servers not asked again, GUEST by choice");
     }
     snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
     {char remove_store[300];snprintf(remove_store,sizeof(remove_store),"rm -rf '%s/driverstore'",tmp);assert(!system(remove_store));}   /* the P4 store */

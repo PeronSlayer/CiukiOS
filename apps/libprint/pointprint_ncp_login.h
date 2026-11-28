@@ -36,4 +36,8 @@ int pp_ncp_login_key_body(uint8_t *out, size_t cap);
 int pp_ncp_parse_login_key(const uint8_t *reply, size_t n, uint8_t key[8]);   /* -EMSGSIZE under 8 bytes */
 int pp_ncp_keyed_login_body(uint8_t *out, size_t cap, uint16_t type, const char *name, uint32_t object_id,
                             const uint8_t key[8], const char *password);
+/* The same body from the 16-byte stored form of the password (pp_nw_password_stored) instead of the password: what the per-user credential cache
+ * of continuation 21 keeps (apps/libprint/nwcred.h). */
+int pp_ncp_keyed_login_body_stored(uint8_t *out, size_t cap, uint16_t type, const char *name,
+                                   const uint8_t key[8], const uint8_t stored[16]);
 #endif

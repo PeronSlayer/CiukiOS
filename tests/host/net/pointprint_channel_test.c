@@ -351,6 +351,56 @@ int main(int argc, char **argv)
     inst_done(&x); assert(stage_leftovers(0) == 0);
     puts("P1/P2 install: consent, staged snapshot, broker re-read, store, driver key, user-side printer, references, journal PASS");
 
+    /* continuation 21: the server-less installation (Have Disk, AddPrinterDriver): the local target, an administrator's act, driver key and no printer. */
+    {
+        struct inst y; unsigned journal_before;
+        world_reset(); inst_prepare(&y, &a, 1, "", 0);
+        strcpy(y.q.target, PP_LOCAL_TARGET); y.q.driver_only = 1; y.q.printer_name[0] = 0; y.q.make_default = y.q.capture = 0;
+        assert(!ppc_consent(&y.c, y.q.target, y.q.manifest_digest, &y.q.consent_ticket) && y.q.consent_ticket);
+        e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, NULL, NULL, &y.result, &y.reply);
+        assert(!e && !y.reply.pending && !created && store_generations("Authored Laser") == 1);
+        expect_driver(&a);
+        assert(pps_refs(&server.pps, a.mf.digest) == 0 && pps_journal_phase(&server.pps, a.mf.digest) == PP_PHASE_DRIVER_INSTALLED);
+        for (unsigned i = 0; i < reg_log_n; i++) assert(!strstr(reg_log[i], "Printers\\"));                          /* no printer key anywhere */
+        { struct print_consent_env env = cenv(); struct print_consent_subject who1 = {1002, 10, 1};
+          assert(print_consent_check(&consents, &env, &who1, y.q.consent_ticket, PP_LOCAL_TARGET, a.mf.digest, false) == -ENOENT); }   /* spent */
+        unsigned settled = 99; assert(!pps_reconcile(&server.pps, 0, &settled) && settled == 0);                       /* complete: recovery leaves it */
+        expect_driver(&a); inst_done(&y);
+        /* a Standard user cannot: the broker refuses before anything is read or written; so does a driver-only request on a server's queue */
+        world_reset(); inst_prepare(&y, &a, 0, "", 0);
+        strcpy(y.q.target, PP_LOCAL_TARGET); y.q.driver_only = 1; y.q.printer_name[0] = 0; y.q.make_default = y.q.capture = 0;
+        assert(!ppc_consent(&y.c, y.q.target, y.q.manifest_digest, &y.q.consent_ticket));
+        e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, NULL, NULL, &y.result, &y.reply);
+        assert(e == -EACCES && !reg_writes && !created && !store_generations("Authored Laser") && pp_win32_error(e) == 5);
+        y.q.driver_only = 0; strcpy(y.q.port, "/dev/lpt0"); strcpy(y.q.printer_name, "Local"); e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, create_printer, NULL, &y.result, &y.reply);
+        assert(e == -EACCES && !created && !reg_writes);                                                               /* a local printer too */
+        inst_done(&y);
+        world_reset(); inst_prepare(&y, &a, 1, "", 1);                                                                 /* an administrator, a server's queue */
+        y.q.driver_only = 1; e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, NULL, NULL, &y.result, &y.reply);
+        assert(e == -EINVAL && !reg_writes && !store_generations("Authored Laser")); inst_done(&y);
+        /* Guest: no consent at all */
+        world_reset(); inst_prepare(&y, &a, 2, "", 0);
+        assert(ppc_consent(&y.c, PP_LOCAL_TARGET, y.q.manifest_digest, &y.q.consent_ticket) == -EACCES); inst_done(&y);
+        /* a different driver of the same model: the administrator's answer applies, nothing uses the old one, the key follows the replacement */
+        world_reset();
+        inst_prepare(&y, &a, 1, "", 0); strcpy(y.q.target, PP_LOCAL_TARGET); y.q.driver_only = 1; y.q.printer_name[0] = 0; y.q.make_default = y.q.capture = 0;
+        assert(!ppc_consent(&y.c, y.q.target, y.q.manifest_digest, &y.q.consent_ticket) && !ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, NULL, NULL, &y.result, &y.reply)); inst_done(&y);
+        inst_prepare(&y, &a2, 1, "", 0); strcpy(y.q.target, PP_LOCAL_TARGET); y.q.driver_only = 1; y.q.printer_name[0] = 0; y.q.make_default = y.q.capture = 0;
+        y.q.existing = PP_EXISTING_DIFFERENT; memcpy(y.q.existing_digest, a.mf.digest, 32);
+        assert(!ppc_consent(&y.c, y.q.target, y.q.manifest_digest, &y.q.consent_ticket));
+        e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, NULL, NULL, &y.result, &y.reply); assert(e == -EINVAL);   /* a different installed driver needs an answer */
+        y.q.answer = PP_ANSWER_REPLACE; e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, NULL, NULL, &y.result, &y.reply);
+        assert(!e && y.result.replaced && store_generations("Authored Laser") == 2); expect_driver(&a2); inst_done(&y);
+        journal_before = journal_lines(); (void)journal_before;
+        /* a local printer on a port, by an administrator: the driver is installed by the broker, the printer made by the user's own process with that port */
+        world_reset(); inst_prepare(&y, &a, 1, "Local Laser", 0); strcpy(y.q.target, PP_LOCAL_TARGET); strcpy(y.q.port, "/dev/lpt0");
+        assert(!ppc_consent(&y.c, y.q.target, y.q.manifest_digest, &y.q.consent_ticket));
+        e = ppc_install(&y.c, &y.q, &y.b->md, &y.stage, 0, create_printer, NULL, &y.result, &y.reply);
+        assert(!e && created == 1 && y.result.printer_index == 3 && pps_refs(&server.pps, a.mf.digest) == 1 && pps_journal_phase(&server.pps, a.mf.digest) == PP_PHASE_PRINTER_CREATED);
+        expect_driver(&a); inst_done(&y);
+        puts("PASS continuation 21 server-less install: local target, administrators only (Standard, Guest, wrong target refused before anything is written), driver key and no printer, consent spent, recovery leaves it, replace answer, local printer made by the user's process");
+    }
+
     /* The same package again: nothing to answer, nothing published twice, the printer is made once more. */
     inst_prepare(&x, &a, 0, "Laser 2", 1); inst_same(&x); e = inst_run(&x, 0); assert(!e && created == 2 && store_generations("Authored Laser") == 1);
     assert(pps_refs(&server.pps, a.mf.digest) == 2); inst_done(&x);

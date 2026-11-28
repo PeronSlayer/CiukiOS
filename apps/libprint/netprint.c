@@ -187,6 +187,7 @@ int cp_network_write(const struct cp_network_job *j, uint32_t offset, const void
     if (skip >= n) return (int)n;              /* acknowledged before */
     errno = 0;
     int w = backend->write(backend->ctx, s->handle, (const unsigned char *)data + skip, n - skip);
+    if (w == CP_NET_PENDING) return CP_NETWORK_PENDING;      /* the backend's thread is still on it: nothing was accepted, nothing is lost */
     if (w < 0 || (size_t)w > n - skip) {
         int e = w < 0 && errno ? errno : EIO;
         drop(s, e); errno = e; return -1;
@@ -204,9 +205,9 @@ int cp_network_finish(const struct cp_network_job *j)
         return CP_NETWORK_RESTART;
     }
     if (s->sent != j->bytes) { drop(s, 0); return CP_NETWORK_RESTART; }
-    int h = s->handle; s->handle = -1;
     errno = 0;
-    int e = backend->close(backend->ctx, h);
+    int e = backend->close(backend->ctx, s->handle);
+    if (e == CP_NET_PENDING) return CP_NETWORK_PENDING;      /* the close runs on the backend's thread: the same call asks again */
     int saved = errno ? errno : EIO;
     memset(s, 0, sizeof(*s)); s->handle = -1;
     /* A failed close may or may not have queued the file; the copy is

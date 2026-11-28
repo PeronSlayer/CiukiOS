@@ -23,6 +23,9 @@ class PrintingTests(unittest.TestCase):
                 sources += ["apps/libprint/pointprint_" + name + ".c" for name in
                             ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native", "store", "install", "client")]
                 sources += ["apps/logon/logon_proto.c"]   # continuation 17: the installer broker client
+                sources += ["apps/libprint/nwcred.c", "apps/libprint/netprint_netware.c", "apps/libprint/netprint_order.c",
+                            "apps/libprint/pointprint_ncp.c", "apps/libprint/pointprint_ncp_ipx.c", "apps/libprint/pointprint_ncp_login.c",
+                            "apps/libprint/pointprint_ncp_sign.c", "apps/libprint/pointprint_ipx_sock.c"]   # continuation 21: Enter Network Password for NetWare
                 sources += ["apps/libprint/pointprint_kwaj.c"] + ["sdk/win32/lz32/mspack/" + name + ".c" for name in
                             ("kwajd", "lzssd", "mszipd")]
                 sources += ["sdk/win32/lz32/mspack/lzxd.c"] + ["sdk/libzip/" + name + ".c" for name in
@@ -83,7 +86,8 @@ class PrintingTests(unittest.TestCase):
             # The target header's declarations; ciuki/abi.h itself collides with the host's signal.h.
             (shim / "channel.h").write_text("#include <stdint.h>\n"
                                             "struct ciuki_timespec { int64_t tv_sec; int32_t tv_nsec; uint32_t reserved; };\n"
-                                            "int ciuki_wait_word(uint32_t *,uint32_t,const struct ciuki_timespec *,int);\n")
+                                            "int ciuki_wait_word(uint32_t *,uint32_t,const struct ciuki_timespec *,int);\n"
+                                            "int ciuki_wake_word(uint32_t *,uint32_t);\n")
             binary = Path(scratch) / "spool-wait"
             root = Path(scratch) / "spool"
             subprocess.run(["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",

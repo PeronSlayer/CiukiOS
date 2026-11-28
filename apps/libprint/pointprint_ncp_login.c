@@ -123,10 +123,8 @@ int pp_ncp_parse_login_key(const uint8_t *reply, size_t n, uint8_t key[8])
     memcpy(key, reply, 8);
     return 0;
 }
-int pp_ncp_keyed_login_body(uint8_t *out, size_t cap, uint16_t type, const char *name, uint32_t object_id,
-                            const uint8_t key[8], const char *password)
+static int keyed_body(uint8_t *out, size_t cap, uint16_t type, const char *name, const uint8_t key[8], const uint8_t stored[16])
 {
-    if (!out || !name || !key || !password || !object_id) return -EINVAL;
     size_t n = strnlen(name, PP_NCP_LOGIN_NAME + 1);
     if (!n) return -EINVAL;
     if (n > PP_NCP_LOGIN_NAME) return -ENAMETOOLONG;
@@ -134,8 +132,7 @@ int pp_ncp_keyed_login_body(uint8_t *out, size_t cap, uint16_t type, const char 
     size_t body = 2 + 1 + 8 + 2 + 1 + n;
     if (cap < body) return -ENOSPC;
     uint8_t proof[8];
-    int e = pp_nw_login_proof(object_id, password, key, proof);
-    if (e) return e;
+    pp_nw_encrypt(key, stored, proof);                   /* what travels, keyed by the login key of this connection */
     size_t at = 0;
     out[at++] = (uint8_t)((body - 2) >> 8); out[at++] = (uint8_t)(body - 2); out[at++] = PP_NCP_SUB_KEYED_LOGIN;
     memcpy(out + at, proof, 8); at += 8;
@@ -143,4 +140,21 @@ int pp_ncp_keyed_login_body(uint8_t *out, size_t cap, uint16_t type, const char 
     out[at++] = (uint8_t)n; memcpy(out + at, name, n); at += n;
     wipe(proof, sizeof(proof));
     return (int)at;
+}
+int pp_ncp_keyed_login_body(uint8_t *out, size_t cap, uint16_t type, const char *name, uint32_t object_id,
+                            const uint8_t key[8], const char *password)
+{
+    if (!out || !name || !key || !password || !object_id) return -EINVAL;
+    uint8_t stored[16];
+    int e = pp_nw_password_stored(object_id, password, stored);
+    if (e) return e;
+    int r = keyed_body(out, cap, type, name, key, stored);
+    wipe(stored, sizeof(stored));
+    return r;
+}
+int pp_ncp_keyed_login_body_stored(uint8_t *out, size_t cap, uint16_t type, const char *name,
+                                   const uint8_t key[8], const uint8_t stored[16])
+{
+    if (!out || !name || !key || !stored) return -EINVAL;
+    return keyed_body(out, cap, type, name, key, stored);
 }

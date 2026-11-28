@@ -222,6 +222,9 @@ int cp_service_step(const char *root);
  * the background spooler turns it into a desktop notification. NULL: none. */
 extern void (*cp_job_outcome)(const struct cp_job *job, const char *printer, unsigned printer_index, int ok);
 int cp_service_next(const char *root, unsigned *offline);
+/* Continuation 21: the same pass, also counting in *pending (if not NULL) the jobs whose network provider is working on its own thread (provider.h
+ * CP_NETWORK_PENDING). Those jobs keep their state; 0 with *pending > 0 means "nothing to do until the provider rings the doorbell". */
+int cp_service_pass(const char *root, unsigned *offline, unsigned *pending);
 /* The worker sleeps until a producer rings its doorbell (Windows: AddJob ->
  * ScheduleJob hands the job to the spooler; it does not poll the folder).
  * After a job, control, pause/resume or configuration change is published,

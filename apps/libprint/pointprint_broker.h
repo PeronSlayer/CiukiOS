@@ -21,7 +21,9 @@ struct pp_broker_subject {
 /* Journal phases written (durably) before the next effect starts, so a crash is recoverable from the journal. */
 /* PP_PHASE_RECONCILED (continuation 18): written by the service's recovery pass (pointprint_service.h pps_reconcile) once an
  * abandoned registration (PUBLISHED or DRIVER_REGISTERED without a printer) has been settled. */
-enum pp_broker_phase { PP_PHASE_PUBLISHED = 1, PP_PHASE_DRIVER_REGISTERED = 2, PP_PHASE_PRINTER_CREATED = 3, PP_PHASE_RECONCILED = 4 };
+/* PP_PHASE_DRIVER_INSTALLED (continuation 21): the end of a driver-only installation (no printer exists or is to be created); recovery treats it as complete. */
+enum pp_broker_phase { PP_PHASE_PUBLISHED = 1, PP_PHASE_DRIVER_REGISTERED = 2, PP_PHASE_PRINTER_CREATED = 3, PP_PHASE_RECONCILED = 4,
+                       PP_PHASE_DRIVER_INSTALLED = 5 };
 struct pp_broker_ops {
     void *ctx;
     uint64_t (*now)(void *);                 /* monotonic milliseconds */
@@ -51,6 +53,8 @@ struct pp_broker_request {
     /* 1: the broker does not create the printer: the initiating user's own process does, in its own profile, and
      * answers with pp_broker_finish (continuation 17: the SYSTEM service never writes a user's profile). */
     unsigned defer_printer;
+    /* Continuation 21: the request's own driver_only and local target decide (struct pp_install_request); an administrator only. A driver-only commit registers the
+     * driver and ends: no printer is created or deferred (result.pending stays 0), the journal ends at PP_PHASE_DRIVER_INSTALLED. */
 };
 struct pp_broker_result {
     struct pp_install_result install;

@@ -1760,3 +1760,95 @@ Not verified against a real NetWare server (owner material 4).
 
 `docs/licenses/ncpfs-2.2.6-9-NOTICES.txt` (GPL-2.0-or-later files named, the DDJ permission and credit for the password routine), a row in `docs/credits.md` and `apps/desktop/credits.inc`, the notice in the image payload
 (`scripts/build_image.py`). The trust anchors of continuation 16 (`third_party/pointprint-roots`) were missing from the inventory (`tests/host/test_credits.py` listed them as a failure): added.
+
+## Continuation 21 (2026-11-28): server-less Have Disk, NetWare credentials, provider order, per-printer worker concurrency, window closing
+
+Decisions of the lead (directive "Continuation 21"); implementation and host tests only (no QEMU). No syscall, message, kernel record or SDK struct was added; one
+sub-operation constant is new: `W32R_PC_POLL = 7` of `W32R_PRINT_CONNECT` (29), the next free index of that operation (1..6 are CONNECT, DRIVER, STATUS, CANCEL, TAKE, DONE),
+in `abi_layout_test.c`.
+
+### 1. AddPrinterDriver: the server-less "Have Disk" install
+
+- **Behaviour followed.** In the Add Printer Wizard Have Disk copies the driver files of an INF and registers the driver as for a server's; `AddPrinterDriver` does the
+  driver half without a printer ([Microsoft Learn, AddPrinterDriver](https://learn.microsoft.com/en-us/windows/win32/printdocs/addprinterdriver)). The search found no statement on
+  the access it needs (the AddPrinter page requires SERVER_ACCESS_ADMINISTER, and KB5005652 made driver installation an administrator's act on current Windows); the rule here is the
+  owner's XP-class one already applied to Point and Print, whose complement it is: a Standard user installs through Point and Print *from a server* after the consent prompt;
+  installing from local media, or making a printer on a local port, is an administrator's act. Windows 98 itself had no such split (no accounts); the lead's decision 1 asks for
+  the Windows 98 files and registry, which are unchanged (`Environments\Windows 4.0\Drivers\<model>`), under the project's role model.
+- **Target.** `PP_LOCAL_TARGET` = `\\.\LOCAL` (`pointprint.h`): a valid kernel consent target (host part, queue part), never a server (`.` and `..` are refused as server names by
+  `pp_install_target_valid` and `pp_connect_open` alike), so no Point and Print connection can carry it and no Standard user can reach the administrator rule through a
+  "server" called `.`. Test: `pointprint_install_test.c` section 11.
+- **Library.** `pp_connect_open_local(model, ops)`: the controller starts in CONFIRM for the exact model (no discovery, ticket 1, `view.target` = the local target); `pp_connect_confirm`
+  then `pp_connect_local_media_disks` are the existing model-only Have Disk path (the Insert Disk flow, held no-symlink descriptors, two-pass copy); `discover`, `copy` and the
+  network media call are `-EINVAL` on it. `pp_local_find_inf(dir, model)`: AddPrinterDriver names a directory and a driver, so the INF is the first (case-insensitive name order)
+  `*.inf` of the directory whose models resolve the name through `pp_inf_resolve` with its optional LayoutFile (no recursion, 64 INFs at most); only a selection, the real read is the
+  held traversal. Test: `pointprint_local_test.c` fault `server-less`.
+- **Installer and broker.** `pp_install_request.driver_only`/`port`, `pp_install_set_driver_only`/`pp_install_set_port`; `PPW_FLAG_DRIVER_ONLY`; the service and `pp_broker_commit` refuse the
+  local target from every role but Administrator and `driver_only` anywhere but the local target; a driver-only commit stops after the driver key (journal phase
+  `PP_PHASE_DRIVER_INSTALLED` = 5, complete for recovery), builds no printer key, makes no FINISH, records no reference and spends the consent at once; the replace/keep answer, the
+  in-use rule and the signature policy apply unchanged. Test: `pointprint_channel_test.c` ("continuation 21 server-less install"): administrator installs (driver key, journal 5, no
+  Printers key, consent spent, recovery leaves it), a Standard user is refused (`EACCES`, nothing written, Win32 5) for both a driver and a local printer, a server's queue with
+  `driver_only` is `EINVAL`, Guest has no consent, a different installed driver needs the answer and replaces, a local printer on a port is made by the user's own process.
+  Amended: [user-security-kernel.md](user-security-kernel.md), "Server-less driver installation".
+- **Relay.** The desktop launches `printers --relay --driver-dir=<dir> --driver-name=<driver>` for a DRIVER request (`pcx_io.launch(kind, path, name)`); Printers asks once ("A program asks to
+  install the printer driver ... Continue?"), finds the INF, copies, detects (Keep/Replace as for a printer), commits driver-only and closes by itself when installed; the exit status
+  is the Win32 result (installed 0, ordinary user 5, no INF 2, cancelled 1223). The earlier answer "ERROR_NOT_SUPPORTED at once" is gone. Tests: `printers_test.c` ("AddPrinterDriver
+  through Printers"), `printconn_test.c`, `registry_test.c` (executor).
+- **Printing stays RAW-only** until the Win16 driver host (the binding is not written by a driver-only install; a printer created later on the driver is bound by the wizard as before).
+- **Not done:** the wizard's own *Local printer > Have Disk* page (a model list of the chosen INF and a port page) needs UI; the library and the broker already carry it
+  (`pp_connect_open_local`, `pp_install_set_port`, the local-port printer in the channel test). Listed in the report.
+
+### 2. NetWare credentials as Windows 98
+
+- **Sources.** Windows 98 Resource Kit chapter 17 (`wrkc17_17.htm`): Client for NetWare Networks "uses the credentials provided for preferred server authentication to access other NetWare
+  servers", asks for a password when the one used differs and "you can save the password in the cache by using 'attach as'"; the password list (PWL) is the per-user cache. The
+  kernel does not hand a user's logon password to a program, so the credential the print provider uses is the one entered at "Enter Network Password" and cached.
+- **Cache** (`nwcred.[ch]`): `<profile>/Settings/Security/netware.pwl`, owner-only, atomic. It keeps, per server, the user name, the object ID and the 16-byte stored form of the password
+  (`pp_nw_password_stored`: upper-cased, shuffled with the object ID), not the typed text: a password-equivalent for that one server and account (the NetWare proof and the packet-signature root
+  derive from it; the same trade as the LM hashes of the file-sharing list), useless elsewhere; a different object ID is refused (`pp_ncpc_login_stored` -ESTALE, nothing sent). GUEST only
+  when the user chose it (flag, no password). No profile, no cache (a machine-wide one would serve every user).
+- **Order of use** (`netprint_netware.c nw_login`): the environment's override (tests), the cache, else the user is asked: the open fails with EACCES, `need_password` records the server
+  (`netware.want`) and the worker sends the ordinary notification whose action ("Enter Password") opens the printer's queue; Printers shows "Enter Network Password" once
+  (user name defaulting to the logon name, password, GUEST by typing it without a password), checks it with the server (`cp_netware_verify`: SAP, connection, login, logout), saves the stored
+  form, answers the want and rings the spooler. A refused password asks again (no limit, as Windows); Cancel leaves the documents waiting and is not asked again in that window; an unknown server
+  is said so. The silent GUEST login of continuation 20 is gone. Tests: `netprint_netware_test.c` (cache, verify, refusal, stale object, signing, GUEST by choice),
+  `printers_test.c` ("Enter Network Password for NetWare"), channel of the password flow of the bindery.
+
+### 3. Provider order (Multiple Provider Router)
+
+- **Sources.** [Microsoft Q155857](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/155/857.HTM) (Windows 95 Multiple Provider Router): the router passes a call to each installed provider in a defined order,
+  lower values first, and stops at the first provider that resolves it; the order is a per-provider `CallOrder` under `HKLM\System\CurrentControlSet\Services` (defaults NetWare `00 00 00 20`,
+  Microsoft `00 00 00 40`, so NetWare first); changing it means editing the registry. Resource Kit appendix D names the Windows 98 provider services `MSNP32` and `NWNP32`.
+  [Microsoft Learn, Authentication Registry Keys](https://learn.microsoft.com/en-us/windows/win32/secauthn/authentication-registry-keys) and Wine 10.0 `dlls/mpr/wnet.c` read
+  `HKLM\System\CurrentControlSet\Control\NetworkProvider\Order\ProviderOrder`, a comma-separated REG_SZ in call order (NT family).
+- **Decision (the lead's key, with the Win9x one as the fallback).** `cp_provider_order_read`: `Control\NetworkProvider\Order\ProviderOrder` first (MSNP32/LanmanWorkstation = Microsoft Network,
+  NWNP32/NWCWorkstation = NetWare, unknown names skipped); a list naming neither falls to the two `CallOrder` values when both exist (lower first); else the lead's default, **Microsoft Network
+  first**. **Flag for the lead:** Q155857's Windows 95 defaults call NetWare first; no Windows 98 export was found, so the default stays the lead's. The chain asks the providers in that order and
+  only "no such server" (SMB: ENOENT/ENODEV/ENXIO/EHOSTUNREACH/ENETUNREACH/EADDRNOTAVAIL; NetWare: no IPX stack or no SAP answer) lets the next one try: a provider that knows the server and
+  refuses, is slow, or lacks the queue ends the open with its own reason (Q155857: "once a provider returns a successful resolution ... additional providers are not tried"). The order is read once at
+  the worker's start (a registry change needs a restart, as for MUP). Tests: `netprint_netware_test.c` (order and resolver), `pointprint_registry_broker_test.c` (read through the production registry).
+
+### 4. The worker no longer stalls every queue on a dead server
+
+- The spooler worker was one thread stepping through every job, and every provider open, write and close blocked it (SMB open, SAP lookup, up to 5 x 2 s per NCP call). The lead's rule is "one job or
+  connection per queue at a time, the others keep printing, as the Windows spooler does". Microsoft's published component chain (print router, local print provider, print processor, language
+  monitor, port monitor: [Language and Port Monitor Interaction](https://learn.microsoft.com/windows-hardware/drivers/print/language-and-port-monitor-interaction), [Basic Printing Architecture](https://techcommunity.microsoft.com/blog/askperf/basic-printing-architecture/372420))
+  does not state the threading, so that sentence is the directive's, not a cited fact.
+- **Design.** `netprint_async.[ch]` wraps the backend: each network connection gets a helper thread (128 KiB stack, at most 8); `open` returns a handle at once, `write`/`close` hand work to the
+  helper and return `CP_NET_PENDING`, the same call repeated returns the helper's result (accepted bytes or errno, as the synchronous backend would have); `abort` never waits. A failed open is the first write's
+  errno. `netprint.c` maps pending to `CP_NETWORK_PENDING` (`provider.h`), `cp_service_pass` (`print.c`) leaves such a job as it is, counts it, and **holds its printer for the rest of the pass** (one
+  job and one connection per printer; a network printer whose job failed is held too, so a queue of documents for a dead server costs one attempt per pass, not one per document); other printers
+  keep printing. The helper rings the worker's doorbell with a futex wake, the worker sleeps until then (`CP_PENDING_RESCAN_MS` is only a safety look). `spool_netware.c` (printspool only) wires
+  the chain in the registry order, the async wrapper and the password want; the stop signal ends the native waits (`cp_netware_native_stop`). The NetWare provider's slot table is locked for the
+  several threads. Tests: `netprint_async_test.c` (a blocked open holds only its connection, results equal the synchronous ones, errors, abort never waits and abandons the inner handle later,
+  bounded slots, shutdown joins; the spooler over it: the live printer prints while the dead server is still connecting, no second connection for a second document, offline retry, both delivered; ten
+  consecutive runs green).
+
+### 5. A caller that cancels closes the Printers window it opened
+
+`W32R_PC_POLL` (desktop only): the service answers whether the caller of a taken request still waits (LAUNCHED) or cancelled/exited (FINISHED; an unknown token, i.e. the caller already collected
+its result, means the same, 87). A cancel of a launched request and the exit of its client notify the desktop on the existing watch channel (`W32C_WATCH_PRINTCONN`); the worker polls on
+that event (and at its slow safety look), `pcx_check` marks the request abandoned and the frame thread (`pcx_abandon_tick`) asks the program's windows to close with the user's own Close
+(`desk_request_close`: a modal prompt is the target it picks, its Cancel), again every 120 frames, and ends the process after three requests; a request not yet started never launches. The
+Printers program's own close handling still applies (it waits for a running operation); the late DONE is refused (87) and dropped. Tests: `registry_test.c` (production service),
+`printconn_test.c` (desktop binding).

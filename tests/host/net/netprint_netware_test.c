@@ -6,11 +6,15 @@
 #include "pointprint_ncpipx_test.c"
 #include "../../../apps/libprint/netprint_netware.h"
 #include "../../../apps/libprint/provider.h"
+#include "../../../apps/libprint/nwcred.h"
+#include "../../../apps/libprint/pointprint_ncp_login.h"
+#include "../../../apps/libprint/netprint_order.h"
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-static unsigned ipx_opened, ipx_closed, credential_mode, credential_asked;
+static unsigned ipx_opened, ipx_closed, credential_mode, credential_asked, need_calls, cache_enabled;
+static char cache_dir[128], need_server[64], need_target[128];
 static int ipx_open_error;
 static int env_open(void *ctx, struct pp_ipx_ops *out, void **endpoint)
 {
@@ -26,13 +30,19 @@ static int env_credentials(void *ctx, const char *server, char *user, size_t uca
     case 1: strcpy(user, "ALICE"); strcpy(password, "secret"); return 0;
     case 2: strcpy(user, "ALICE"); strcpy(password, "wrong"); return 0;
     case 3: return -EACCES;
-    default: return -ENOENT;
+    case 4: strcpy(user, "GUEST"); password[0] = 0; return 0;             /* the environment names the guest account explicitly */
+    default: return -ENOENT;                                              /* no override: the user's cache decides */
     }
 }
-static const struct cp_netware_env env = { NULL, env_open, env_close, env_credentials, NULL, 0, 0, 0, 0 };
+static int env_cache(void *ctx, char *out, size_t cap)
+{ (void)ctx; if (!cache_enabled || strlen(cache_dir) >= cap) return -ENOENT; strcpy(out, cache_dir); return 0; }
+static void env_need(void *ctx, const char *server, const char *target)
+{ (void)ctx; need_calls++; snprintf(need_server, sizeof(need_server), "%s", server); snprintf(need_target, sizeof(need_target), "%s", target); }
+static const struct cp_netware_env env = { NULL, env_open, env_close, env_credentials, NULL, 0, 0, 0, 0, env_cache, env_need };
 static void reset(void)
 {
-    world_reset(); ipx_opened = ipx_closed = credential_mode = credential_asked = 0; ipx_open_error = 0; last_login_name[0] = 0;
+    world_reset(); ipx_opened = ipx_closed = credential_asked = need_calls = 0; credential_mode = 4; ipx_open_error = 0; last_login_name[0] = 0;
+    cache_enabled = 0; need_server[0] = need_target[0] = 0;
 }
 /* a fake canonical (SMB) provider for the chain */
 static unsigned smb_opens, smb_writes, smb_closes, smb_aborts; static int smb_result, smb_errno;
@@ -48,7 +58,7 @@ int main(void)
     const struct cp_net_backend *b = cp_netware_backend(&env);
     uint8_t data[1300]; for (unsigned i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 5 + 1);
     const char *target = "\\\\nw_server\\PQ_LASER";
-    /* guest (no credentials): GUEST logs in, the queue is found by name, the job is created, the data lands at sequential offsets, close starts it */
+    /* guest (the environment names it): GUEST logs in, the queue is found by name, the job is created, the data lands at sequential offsets, close starts it */
     reset();
     int h = b->open(b->ctx, target);
     assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "GUEST") && logins_attempted == 1 && credential_asked == 1 && job_created && !job_started && conn_open && sap_queries == 1);
@@ -61,7 +71,7 @@ int main(void)
     reset(); credential_mode = 1; h = b->open(b->ctx, target);
     assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "ALICE")); assert(!b->close(b->ctx, h) && job_started);
     reset(); credential_mode = 2; assert(b->open(b->ctx, target) == -1 && errno == EACCES && !job_created && !conn_open && ipx_closed == 1 && !login_state);   /* bad password */
-    reset(); credential_mode = 3; assert(b->open(b->ctx, target) == -1 && errno == EACCES && !logins_attempted && !conn_open && ipx_closed == 1);              /* no credential for it */
+    reset(); credential_mode = 3; assert(b->open(b->ctx, target) == -1 && errno == EACCES && !logins_attempted && !conn_open && ipx_closed == 1 && !need_calls);   /* the override's own refusal */
     puts("PASS NetWare provider credentials: the environment's user and password, refused logins and credentials end the open and release everything");
     /* refusals and bounds */
     reset(); assert(b->open(b->ctx, "\\\\OTHER_UNKNOWN\\PQ_LASER") == -1 && errno == ENOENT && sap_queries == 2 && ipx_closed == 1 && !conn_open);        /* SAP: two attempts, no answer */
@@ -149,6 +159,80 @@ int main(void)
     cancel_after_sends = sends + 1; assert(b->write(b->ctx, h, data, 1024) == 512 && b->write(b->ctx, h, data + 512, 512) == -1 && errno == ECANCELED); cancel_after_sends = 0;
     assert(b->write(b->ctx, h, data + 512, 788) == 788 && !b->close(b->ctx, h) && job_started && !memcmp(file, data, sizeof(data)) && !bad_signature && !unsigned_refused);
     puts("PASS NetWare provider signing: negotiated at connect, every request signed for guest and user logins, abort signed too");
+    /* continuation 21: credentials as Windows 98 keeps them: the user's cache (filled by Enter Network Password), asked once when missing, GUEST only by choice */
+    {
+        char dir[] = "/tmp/ciuki-nwcred-XXXXXX"; assert(mkdtemp(dir)); snprintf(cache_dir, sizeof(cache_dir), "%s/Security", dir);
+        struct cp_nwcred rec;
+        /* nothing cached, no override: nothing is sent to the server and the user is asked (once per open) */
+        reset(); credential_mode = 0; cache_enabled = 1;
+        assert(b->open(b->ctx, target) == -1 && errno == EACCES && !logins_attempted && !key_requests && !job_created && !conn_open && ipx_closed == 1 && !login_state);
+        assert(need_calls == 1 && !strcmp(need_server, "nw_server") && !strcmp(need_target, target));
+        reset(); credential_mode = 0; cache_enabled = 0;                                                    /* no profile, so no cache: asked as well, never guest */
+        assert(b->open(b->ctx, target) == -1 && errno == EACCES && !logins_attempted && need_calls == 1);
+        /* Enter Network Password: the credential is checked against the server and what the cache keeps is the stored form */
+        reset(); cache_enabled = 1;
+        assert(cp_netware_verify(&env, "nw_server", "ALICE", "secret", &rec) == 0 && rec.object_id == 0x01000102u && !rec.flags && !strcmp(rec.server, "nw_server") && !strcmp(rec.user, "ALICE"));
+        uint8_t want[16]; assert(!pp_nw_password_stored(0x01000102u, "secret", want) && !memcmp(rec.stored, want, 16));
+        assert(!conn_open && !login_state && logouts == 1 && ipx_closed == 1 && !job_created);             /* logged out, nothing queued */
+        struct cp_nwcred bad = rec; reset(); cache_enabled = 1;
+        assert(cp_netware_verify(&env, "nw_server", "ALICE", "wrong", &rec) == -EACCES && !rec.object_id && !conn_open && !login_state);
+        assert(cp_netware_verify(&env, "nw_server", "NOBODY", "secret", &rec) == -EACCES && !conn_open);   /* an unknown user is a refused credential */
+        assert(cp_netware_verify(&env, "OTHER_UNKNOWN", "ALICE", "secret", &rec) == -ENOENT && !conn_open && ipx_closed == 3);   /* no such server: nothing to sign in to */
+        assert(cp_netware_verify(&env, "nw_server", "GUEST", "", &rec) == 0 && (rec.flags & CP_NWCRED_GUEST) && !conn_open);
+        assert(cp_netware_verify(&env, NULL, "ALICE", "secret", &rec) == -EINVAL && cp_netware_verify(&env, "nw_server", "ALICE", "secret", NULL) == -EINVAL);
+        /* the cached credential logs in without a prompt; the proof is computed from the stored form */
+        assert(!cp_nwcred_save(cache_dir, &bad));
+        reset(); credential_mode = 0; cache_enabled = 1;
+        h = b->open(b->ctx, target); assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "ALICE") && job_created && !need_calls);
+        assert(b->write(b->ctx, h, data, 700) == 700 && !b->close(b->ctx, h) && job_started && logouts == 1);
+        /* with packet signing the root comes from the stored form too */
+        reset(); credential_mode = 0; cache_enabled = 1; sign_required = 1; h = b->open(b->ctx, target);
+        assert(h >= CP_NETWARE_BASE && sign_on && !strcmp(last_login_name, "ALICE") && !need_calls); b->abort(b->ctx, h, target, 0); assert(!bad_signature);
+        /* a refused cached credential (the password changed on the server) asks again and sends nothing more */
+        struct cp_nwcred wrong = bad; assert(!pp_nw_password_stored(bad.object_id, "changed", wrong.stored) && !cp_nwcred_save(cache_dir, &wrong));
+        reset(); credential_mode = 0; cache_enabled = 1;
+        assert(b->open(b->ctx, target) == -1 && errno == EACCES && need_calls == 1 && logins_attempted == 1 && !conn_open && !login_state && !job_created);
+        /* an entry for another object ID (a reinstalled server) is never sent */
+        struct cp_nwcred stale = bad; stale.object_id = 0x0badf00du; assert(!cp_nwcred_save(cache_dir, &stale));
+        reset(); credential_mode = 0; cache_enabled = 1;
+        assert(b->open(b->ctx, target) == -1 && errno == EACCES && need_calls == 1 && !logins_attempted && key_requests == 1 && !conn_open);
+        /* the GUEST choice is the user's: with it the guest account logs in; without it never */
+        struct cp_nwcred guest; memset(&guest, 0, sizeof(guest)); strcpy(guest.server, "NW_SERVER"); strcpy(guest.user, "GUEST"); guest.flags = CP_NWCRED_GUEST;
+        assert(!cp_nwcred_save(cache_dir, &guest));
+        reset(); credential_mode = 0; cache_enabled = 1; h = b->open(b->ctx, target);
+        assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "GUEST") && !need_calls); b->abort(b->ctx, h, target, 0);
+        assert(!cp_nwcred_forget(cache_dir, "nw_server") && cp_nwcred_forget(cache_dir, "nw_server") == -ENOENT);
+        reset(); credential_mode = 0; cache_enabled = 1; assert(b->open(b->ctx, target) == -1 && !logins_attempted && need_calls == 1);
+        /* an override of the environment still wins over the cache */
+        assert(!cp_nwcred_save(cache_dir, &bad)); reset(); credential_mode = 4; cache_enabled = 1; h = b->open(b->ctx, target);
+        assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "GUEST")); b->abort(b->ctx, h, target, 0);
+        char cmd[200]; snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir); assert(!system(cmd));
+    }
+    puts("PASS NetWare credentials: nothing cached asks the user (no traffic), Enter Network Password verifies and caches the stored form, the cache logs in (also signed), a refused or stale entry asks again, GUEST only by choice");
+    /* the provider order (Q155857): the first provider that knows the server resolves the call */
+    {
+        const struct cp_net_backend *chain = cp_netware_chain_ordered(&smb, &env, CP_PROVIDER_NETWARE);
+        reset(); smb_opens = 0; smb_result = 7; smb_errno = ENOENT;
+        h = chain->open(chain->ctx, target); assert(h >= CP_NETWARE_BASE && !smb_opens);                                  /* NetWare knows it: SMB is not asked */
+        assert(chain->write(chain->ctx, h, data, 10) == 10 && !chain->close(chain->ctx, h) && job_started);
+        reset(); smb_opens = 0; h = chain->open(chain->ctx, "\\\\OTHER_UNKNOWN\\q"); assert(h == 7 && smb_opens == 1 && sap_queries == 2);   /* no such NetWare server: SMB */
+        reset(); smb_opens = 0; assert(chain->open(chain->ctx, "\\\\NW_SERVER\\NO_QUEUE") == -1 && errno == ENOENT && !smb_opens);  /* NetWare's server, no queue: not retried */
+        reset(); smb_opens = 0; credential_mode = 3; assert(chain->open(chain->ctx, target) == -1 && errno == EACCES && !smb_opens);   /* refused here, SMB not asked */
+        reset(); smb_opens = 0; ipx_open_error = -EAFNOSUPPORT; h = chain->open(chain->ctx, target); assert(h == 7 && smb_opens == 1);   /* no IPX stack: SMB */
+        reset(); smb_opens = 0; ipx_open_error = -EAFNOSUPPORT; smb_result = -1; smb_errno = ENETUNREACH;
+        assert(chain->open(chain->ctx, target) == -1 && errno == EAFNOSUPPORT && smb_opens == 1);                          /* neither: the first reason (NetWare's) */
+        smb_result = 7;
+        /* the default order is untouched */
+        chain = cp_netware_chain_ordered(&smb, &env, CP_PROVIDER_SMB); reset(); smb_opens = 0; h = chain->open(chain->ctx, target); assert(h == 7 && smb_opens == 1 && !sap_queries);
+        /* the resolver: ProviderOrder, CallOrder (lower first, Q155857 defaults NetWare 0x20 < Microsoft 0x40), the default */
+        uint32_t ms = 0x40, nw = 0x20, eq = 0x40;
+        assert(cp_provider_order_resolve("NWNP32,MSNP32", NULL, NULL) == CP_PROVIDER_NETWARE && cp_provider_order_resolve("msnp32, nwnp32", NULL, NULL) == CP_PROVIDER_SMB);
+        assert(cp_provider_order_resolve("RDPNP,LanmanWorkstation,webclient", NULL, NULL) == CP_PROVIDER_SMB && cp_provider_order_resolve(" ,, NWCWorkstation", NULL, NULL) == CP_PROVIDER_NETWARE);
+        assert(cp_provider_order_resolve("RDPNP,webclient", &ms, &nw) == CP_PROVIDER_NETWARE && cp_provider_order_resolve("", &nw, &ms) == CP_PROVIDER_SMB);
+        assert(cp_provider_order_resolve(NULL, &ms, &nw) == CP_PROVIDER_NETWARE && cp_provider_order_resolve(NULL, &nw, &ms) == CP_PROVIDER_SMB && cp_provider_order_resolve(NULL, &ms, &eq) == CP_PROVIDER_SMB);
+        assert(cp_provider_order_resolve(NULL, &ms, NULL) == CP_PROVIDER_SMB && cp_provider_order_resolve(NULL, NULL, NULL) == CP_PROVIDER_SMB);
+    }
+    puts("PASS NetWare provider order: the first provider that knows the server resolves the call, only no-such-server lets the next try, ProviderOrder/CallOrder/default resolution");
     /* the production environment has no IPX stack on a host */
     {
         const struct cp_netware_env *native = cp_netware_native_env(); struct pp_ipx_ops o; void *ep = NULL;

@@ -67,7 +67,17 @@ static uint32_t pc_call(struct wr_server *s, uint32_t pid, const struct w32r_req
             return 0;
         }
         if (c->state == W32R_PC_QUEUED) memset(c, 0, sizeof(*c));
-        else if (c->state == W32R_PC_LAUNCHED) { c->state = W32R_PC_FINISHED; c->result = 1223; }
+        else if (c->state == W32R_PC_LAUNCHED) {
+            c->state = W32R_PC_FINISHED; c->result = 1223;
+            if (s->printconn_notify) s->printconn_notify();     /* the desktop looks again: the window it opened for this caller closes */
+        }
+        return 0;
+    case W32R_PC_POLL:
+        if (a->type || a->flags || *path || *name) return 87;
+        if (!desktop) return 5;
+        if (!(c = pc_find(s, a->key))) return 87;
+        /* The caller waits while the request is launched and its process is alive (pc_exit clears pid when the client exits). */
+        r->disposition = c->state == W32R_PC_LAUNCHED && c->pid ? W32R_PC_LAUNCHED : W32R_PC_FINISHED;
         return 0;
     case W32R_PC_TAKE: {
         if (a->key || a->type || a->flags || *path || *name) return 87;
@@ -106,7 +116,10 @@ static void pc_exit(struct wr_server *s, uint32_t pid)
             if (c->pid) { c->state = W32R_PC_FINISHED; c->result = 1223; } else memset(c, 0, sizeof(*c));
         }
         if (!c->token || c->pid != pid) continue;
-        if (c->state == W32R_PC_LAUNCHED) c->pid = 0;      /* DONE still finds it; no client can ask for it any more */
+        if (c->state == W32R_PC_LAUNCHED) {
+            c->pid = 0;      /* DONE still finds it; no client can ask for it any more */
+            if (s->printconn_notify) s->printconn_notify();     /* a caller that is gone closes the window it was waiting for */
+        }
         else memset(c, 0, sizeof(*c));
     }
 }

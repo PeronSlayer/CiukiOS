@@ -38,6 +38,12 @@ struct pp_connect_view {
  * AUTO tries NT, then RAP only for absent/unsupported service; never after
  * authentication, malformed-response, timeout or transport failures. */
 int pp_connect_open(const char *, enum pp_connect_protocol, const struct pp_native_ops *, struct pp_connect **);
+/* Continuation 21: the server-less preparation of the Add Printer Wizard's Have Disk and AddPrinterDriver. The controller starts in CONFIRM for the exact model
+ * (no discovery: view.target is PP_LOCAL_TARGET, metadata.model the model, no files, nonzero ticket); pp_connect_confirm(allow) moves to SOURCE, and the source is
+ * pp_connect_local_media_disks (an explicit INF, the Insert Disk flow) as for a model-only server. discover, copy and the network media call are -EINVAL on it.
+ * The model is 1..127 printable ASCII characters without a backslash (it names the driver key). No networking, no source touched, no authority: the
+ * user's consent and the administrator's install are the wizard's and the broker's. -EINVAL for a bad model or arguments. */
+int pp_connect_open_local(const char *model, const struct pp_native_ops *, struct pp_connect **);
 void pp_connect_close(struct pp_connect *);
 void pp_connect_cancel(struct pp_connect *);
 int pp_connect_view(const struct pp_connect *, struct pp_connect_view *);

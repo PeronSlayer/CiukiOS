@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/registry/broker.h"
 #include "../../../apps/printbroker/registry_w32r.h"
+#include "../../../apps/libprint/netprint_order.h"
 #include "../../../sdk/libreg/internal.h"
 #include "../../../sdk/libreg/transport.h"
 #include <assert.h>
@@ -193,6 +194,45 @@ int main(void)
     }
     assert(!ppb_reg_policy(&print, &policy) && policy == 2);
     puts("PASS print role: Driver Signing policy read through the broker (absent default, administrator's value)");
+
+    /* fx-pointprint c21: the print worker's provider order read through the production registry (HKLM\System\CurrentControlSet\Control\NetworkProvider\Order
+     * ProviderOrder, or the providers' CallOrder, Q155857): absent -> Microsoft Network first; the administrator's REG_SZ list or CallOrder values decide. */
+    {
+        struct reg_remote user = {.fd = (int)slot[PEER_STANDARD]};
+        struct cp_order_reader rd = cp_provider_order_over(&user); enum cp_provider first = CP_PROVIDER_NETWARE; int source = 9;
+        assert(!cp_provider_order_read(&rd, &first, &source) && first == CP_PROVIDER_SMB && source == 0);               /* nothing configured */
+        struct w32r_reply k = w32(slot[PEER_ADMIN], W32R_CREATE, W32R_HKLM, CP_ORDER_PATH, 0xf003f); assert(!k.error);
+        uint8_t wide[64] = {0}; const char *text = "NWNP32,MSNP32"; size_t tn = strlen(text) + 1; for (size_t i = 0; i < tn; i++) wide[2 * i] = (uint8_t)text[i];
+        {
+            uint8_t buf[sizeof(struct w32r_request) + 1 + 14 + 64], out[256]; memset(buf, 0, sizeof(buf));
+            struct w32r_request q = {.version = 1, .op = W32R_SET, .key = k.key, .type = 1, .path_bytes = 1, .name_bytes = 14, .data_bytes = (uint32_t)(2 * tn)};
+            memcpy(buf, &q, sizeof(q)); memcpy(buf + sizeof(q) + 1, CP_ORDER_VALUE, 14); memcpy(buf + sizeof(q) + 1 + 14, wide, 2 * tn);
+            size_t used = 0; assert(!rb_exchange(&broker, slot[PEER_ADMIN], RB_WIN32, buf, sizeof(q) + 1 + 14 + 2 * tn, out, sizeof(out), &used));
+            struct w32r_reply sr; memcpy(&sr, out, sizeof(sr)); assert(!sr.error);
+        }
+        assert(!cp_provider_order_read(&rd, &first, &source) && first == CP_PROVIDER_NETWARE && source == 1);           /* a standard user reads the administrator's list */
+        /* a list naming no known provider is absent; then the CallOrder values (lower first) decide */
+        text = "RDPNP,webclient"; tn = strlen(text) + 1; memset(wide, 0, sizeof(wide)); for (size_t i = 0; i < tn; i++) wide[2 * i] = (uint8_t)text[i];
+        {
+            uint8_t buf[sizeof(struct w32r_request) + 1 + 14 + 64], out[256]; memset(buf, 0, sizeof(buf));
+            struct w32r_request q = {.version = 1, .op = W32R_SET, .key = k.key, .type = 1, .path_bytes = 1, .name_bytes = 14, .data_bytes = (uint32_t)(2 * tn)};
+            memcpy(buf, &q, sizeof(q)); memcpy(buf + sizeof(q) + 1, CP_ORDER_VALUE, 14); memcpy(buf + sizeof(q) + 1 + 14, wide, 2 * tn);
+            size_t used = 0; assert(!rb_exchange(&broker, slot[PEER_ADMIN], RB_WIN32, buf, sizeof(q) + 1 + 14 + 2 * tn, out, sizeof(out), &used));
+        }
+        assert(!cp_provider_order_read(&rd, &first, &source) && first == CP_PROVIDER_SMB && source == 0);
+        const char *keys[2] = {CP_ORDER_MSNP32, CP_ORDER_NWNP32}; uint32_t call[2] = {0x40, 0x20};
+        for (unsigned i = 0; i < 2; i++) {
+            struct w32r_reply sk = w32(slot[PEER_ADMIN], W32R_CREATE, W32R_HKLM, keys[i], 0xf003f); assert(!sk.error);
+            uint8_t buf[sizeof(struct w32r_request) + 1 + 10 + 4], out[256]; memset(buf, 0, sizeof(buf));
+            struct w32r_request q = {.version = 1, .op = W32R_SET, .key = sk.key, .type = 4, .path_bytes = 1, .name_bytes = 10, .data_bytes = 4};
+            memcpy(buf, &q, sizeof(q)); memcpy(buf + sizeof(q) + 1, CP_ORDER_CALL_VALUE, 10); memcpy(buf + sizeof(buf) - 4, &call[i], 4);
+            size_t used = 0; assert(!rb_exchange(&broker, slot[PEER_ADMIN], RB_WIN32, buf, sizeof(buf), out, sizeof(out), &used));
+        }
+        assert(!cp_provider_order_read(&rd, &first, &source) && first == CP_PROVIDER_NETWARE && source == 2);           /* Q155857's defaults: NetWare 0x20 before Microsoft 0x40 */
+        struct reg_remote dead = {.fd = 77}; rd = cp_provider_order_over(&dead);                                   /* a link the broker does not know */
+        assert(!cp_provider_order_read(&rd, &first, &source) && first == CP_PROVIDER_SMB && source == 0);              /* an unreachable registry is the default, never a failure of the worker */
+    }
+    puts("PASS print worker provider order: read through the production registry (absent default, ProviderOrder list, unknown list falls to CallOrder, unreachable registry is the default)");
 
     /* 5. Nobody but SYSTEM/administrators writes the layout; every user reads it. */
     assert(!ppb_reg_put(&print, key));

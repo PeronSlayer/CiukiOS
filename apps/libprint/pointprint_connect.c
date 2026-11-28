@@ -13,7 +13,7 @@ struct pp_connect {
     enum pp_connect_protocol protocol;
     uint64_t last, end;
     unsigned cancelled;
-    int model_only, working;
+    int model_only, working, local;
 };
 static int normalized(int e) { return e > 0 ? -EPROTO : e; }
 static int target_valid(const char *s)
@@ -117,6 +117,19 @@ int pp_connect_open(const char *target,enum pp_connect_protocol protocol,
     c->source=*source; c->protocol=protocol; strcpy(c->view.target,target);
     c->view.state=PP_CONNECT_SELECTED; *out=c; return 0;
 }
+int pp_connect_open_local(const char *model, const struct pp_native_ops *source, struct pp_connect **out)
+{
+    if (!out) return -EINVAL; *out=NULL;
+    if (!source || !source->now || !source->poll || (!!source->control!=!!source->close)) return -EINVAL;
+    size_t n=model ? strnlen(model,sizeof(((struct pp_metadata *)0)->model)) : 0;
+    if (!n || n>=sizeof(((struct pp_metadata *)0)->model)) return -EINVAL;
+    for (size_t i=0;i<n;i++) { unsigned char ch=(unsigned char)model[i]; if (ch<32 || ch>=127 || ch=='\\') return -EINVAL; }
+    struct pp_connect *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
+    c->source=*source; c->protocol=PP_CONNECT_AUTO; c->local=1; c->model_only=1;
+    strcpy(c->view.target,PP_LOCAL_TARGET); memcpy(c->view.metadata.model,model,n+1);
+    c->view.metadata.peer=PP_LOCAL; c->view.ticket=1; c->view.state=PP_CONNECT_CONFIRM;
+    *out=c; return 0;
+}
 void pp_connect_cancel(struct pp_connect *c)
 { if (c) __atomic_store_n(&c->cancelled,1,__ATOMIC_RELEASE); }
 void pp_connect_close(struct pp_connect *c)
@@ -136,6 +149,7 @@ int pp_connect_discover(struct pp_connect *c)
 {
     if (!c) return -EINVAL;
     if (c->working) return -EBUSY;
+    if (c->local) return -EINVAL;                 /* nothing to discover: the model is the caller's and the source is its media */
     if (c->view.ticket==UINT64_MAX) return -EOVERFLOW;
     c->view.ticket++; c->model_only=0; memset(&c->view.need,0,sizeof(c->view.need));
     c->view.denied[0]=0; c->view.resume=PP_CONNECT_SELECTED; c->view.user_level=0;
@@ -177,7 +191,7 @@ int pp_connect_confirm(struct pp_connect *c,uint64_t ticket,int allow)
 int pp_connect_copy(struct pp_connect *c,uint64_t ticket,struct pp_stage *stage)
 {
     int e=expected(c,ticket); if (e) return e;
-    if (c->view.state!=PP_CONNECT_COPY) return -EINVAL;
+    if (c->view.state!=PP_CONNECT_COPY || c->local) return -EINVAL;
     c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
     if (!e) e=pp_native_package(&c->view.metadata,c->view.target,&ops,stage,&c->package);
     e=finish(c,e,PP_CONNECT_PACKAGE);
@@ -188,7 +202,7 @@ int pp_connect_media(struct pp_connect *c,uint64_t ticket,const struct pp_inf_in
                      const struct pp_inf_input *layout,const char *root,struct pp_stage *stage)
 {
     int e=expected(c,ticket); if (e) return e;
-    if (c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) return -EINVAL;
+    if ((c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) || c->local) return -EINVAL;
     c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
     if (!e) e=pp_native_media_package(inf,layout,c->view.metadata.model,c->view.metadata.peer,
                                      root,&ops,stage,&c->package);

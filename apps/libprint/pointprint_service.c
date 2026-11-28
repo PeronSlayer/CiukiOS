@@ -201,7 +201,7 @@ static int journal_groups(struct pps *p, struct jgroup *g, unsigned *count)
         unsigned phase, uid; char dt[80]; long long when = 0;
         int k = sscanf(line, "%u %64s %u %lld", &phase, dt, &uid, &when);
         uint8_t digest[32];
-        if (k >= 3 && phase >= 1 && phase <= 4 && strlen(dt) == 64 && !unhex32(dt, digest)) {
+        if (k >= 3 && phase >= 1 && phase <= PP_PHASE_DRIVER_INSTALLED && strlen(dt) == 64 && !unhex32(dt, digest)) {
             unsigned i = 0; while (i < *count && memcmp(g[i].digest, digest, 32)) i++;
             if (i == *count) {
                 if (*count == JOURNAL_GROUPS) { free(text); return -ENOSPC; }
@@ -430,9 +430,13 @@ static int do_commit(struct pps *p, struct pps_link *l, const struct ppw_commit 
         !terminated(q->config, sizeof(q->config)) || !terminated(q->help, sizeof(q->help)) ||
         !terminated(q->monitor, sizeof(q->monitor)) || !terminated(q->datatype, sizeof(q->datatype)) ||
         !terminated(q->source, sizeof(q->source)) || !terminated(q->stage, sizeof(q->stage)) || q->reserved ||
-        (q->flags & ~PPW_FLAG_ACK) || q->bound > 1 || q->existing > PP_EXISTING_DIFFERENT || q->answer > PP_ANSWER_REPLACE_DOWNGRADE ||
+        (q->flags & ~(PPW_FLAG_ACK | PPW_FLAG_DRIVER_ONLY)) || q->bound > 1 || q->existing > PP_EXISTING_DIFFERENT || q->answer > PP_ANSWER_REPLACE_DOWNGRADE ||
         q->peer > PP_LOCAL || q->make_default > 1 || q->capture > 3 || !q->ticket) { e = -EINVAL; goto out; }
     if ((e = pp_install_target_valid(q->target))) goto out;
+    /* Continuation 21: a local target (the computer's own media) is an administrator's, and a driver-only request names it; the broker core checks the same. */
+    int driver_only = (q->flags & PPW_FLAG_DRIVER_ONLY) ? 1 : 0;
+    if (driver_only && !pp_install_target_local(q->target)) { e = -EINVAL; goto out; }
+    if (pp_install_target_local(q->target) && peer.role != PP_ROLE_ADMIN) { e = -EACCES; goto out; }
     /* 1. The kernel's consent record for this very link, queue and manifest decides whether anything is read. */
     char profile[64];
     if ((e = p->env.consent(p->env.ctx, l->lease, q->ticket, q->target, q->manifest_digest, 0, profile))) goto out;
@@ -456,11 +460,15 @@ static int do_commit(struct pps *p, struct pps_link *l, const struct ppw_commit 
     memcpy(r->model, q->model, sizeof(r->model)); r->existing = (enum pp_existing)q->existing;
     r->answer = (enum pp_answer)q->answer; memcpy(r->existing_digest, q->existing_digest, 32);
     memcpy(r->printer_name, q->printer_name, sizeof(r->printer_name)); r->make_default = q->make_default; r->capture = q->capture;
-    w->req.acknowledged = (q->flags & PPW_FLAG_ACK) ? 1u : 0u; w->req.defer_printer = 1;
+    w->req.acknowledged = (q->flags & PPW_FLAG_ACK) ? 1u : 0u; w->req.defer_printer = driver_only ? 0u : 1u; r->driver_only = (unsigned)driver_only;
     struct pp_broker_ops ops; ops_of(&call, &ops);
     struct pp_broker_subject who = {peer.uid, peer.session, peer.role};
     e = pp_broker_commit(p->store_root, &who, pkg, &w->req, p->roots, p->root_count, &ops, &w->res);
     pp_package_close(pkg);
+    if (!e && driver_only) {
+        /* Nothing follows (no printer, no FINISH): the consent is spent now and no reference is recorded. */
+        char spent[64]; (void)p->env.consent(p->env.ctx, l->lease, q->ticket, q->target, q->manifest_digest, 1, spent);
+    }
     if (!e && w->res.pending) {
         l->has_pending = 1; l->pending = w->res; l->subject = peer; open_add(p, w->res.pending_manifest);
         snprintf(l->printer_name, sizeof(l->printer_name), "%s", q->printer_name); memcpy(l->manifest, w->res.pending_manifest, 32);   /* the kept generation under KEEP */

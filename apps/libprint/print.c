@@ -872,9 +872,15 @@ static void outcome(const struct cp_config *c,const struct cp_job *j,int ok)
     unsigned printer=j->printer<CP_PRINTERS?j->printer:0;
     cp_job_outcome(j,c->printers[printer].name,printer,ok);
 }
-int cp_service_next(const char *r,unsigned *offline)
+/* Continuation 21: a pass over the queue that never waits for a network provider. `pending` counts jobs whose provider is still working on its own thread
+ * (CP_NETWORK_PENDING): they are left as they are and their printer is held for the rest of the pass, so another job of the same printer does not open a
+ * second connection to the same queue; a network printer whose job failed in this pass is held too, so a queue of documents for a dead server costs one
+ * attempt per pass, not one per document (the Windows spooler's printer is one thread, one job at a time). Other printers keep printing. */
+int cp_service_pass(const char *r,unsigned *offline,unsigned *pending)
 {
     if(offline)*offline=0;
+    if(pending)*pending=0;
+    uint32_t held=0;
     unsigned ids[CP_JOBS];int count=cp_job_ids(r,ids);if(count<=0)return count;  /* idle: no slot reserved */
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;if(cp_config_load(r,c)){free(c);return -1;}
     for(int k=0;k<count;k++){
@@ -912,6 +918,7 @@ int cp_service_next(const char *r,unsigned *offline)
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
         }
         if(j.state==CP_PAUSED || j.state==CP_ERROR || c->printers[j.printer].paused || !c->printers[j.printer].present)continue;
+        if(held&(1u<<j.printer))continue;     /* one job per printer at a time: its server is busy or did not answer in this pass */
         int deferred=cp_printer_is_offline(r,j.printer);
         if(deferred<0){free(c);return -1;}
         if(deferred){
@@ -968,7 +975,7 @@ int cp_service_next(const char *r,unsigned *offline)
         if(path(p,sizeof(p),r,id,source)){free(c);return -1;}
         int in=open(p,O_RDONLY),out=-1;int e=0;unsigned char buf[1024];ssize_t n=-1;
         if(in>=0 && lseek(in,j.offset,SEEK_SET)>=0)n=read(in,buf,j.bytes-j.offset<sizeof(buf)?j.bytes-j.offset:sizeof(buf));
-        int network=cp_port_network(target),restart=0;
+        int network=cp_port_network(target),restart=0,pend=0;
         if(n>=0 && network){
             struct cp_network_job remote;
             if(!cp_network_provider){errno=ENETDOWN;e=-1;}
@@ -976,12 +983,13 @@ int cp_service_next(const char *r,unsigned *offline)
             else if(n>0){
                 int wrote=cp_network_write(&remote,j.offset,buf,(size_t)n);
                 if(wrote==CP_NETWORK_RESTART)restart=1;
+                else if(wrote==CP_NETWORK_PENDING)pend=1;
                 else if(wrote>0 && wrote<=n)j.offset+=(uint32_t)wrote;
                 else e=-1;
             }
-            if(!e && !restart && j.offset==j.bytes){
+            if(!e && !restart && !pend && j.offset==j.bytes){
                 int finished=cp_network_finish(&remote);
-                if(finished==CP_NETWORK_RESTART)restart=1;else if(finished)e=-1;
+                if(finished==CP_NETWORK_RESTART)restart=1;else if(finished==CP_NETWORK_PENDING)pend=1;else if(finished)e=-1;
             }
             /* The server discarded the unfinished remote copy (session or
              * worker lost): send this copy again from its first byte. */
@@ -996,17 +1004,21 @@ int cp_service_next(const char *r,unsigned *offline)
         if((!network && out<0) || n<0 || (n==0 && j.offset<j.bytes && !restart))e=-1;
         if(!network && !e && n>0){ssize_t wrote=write(out,buf,(size_t)n);if(wrote>0)j.offset+=(uint32_t)wrote;else e=-1;}
         if(in>=0)close(in);if(out>=0){if(strncmp(target,"/dev/",5) && fsync(out))e=-1;if(close(out))e=-1;}
-        if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){outcome(c,&j,1);release(r,id);free(c);return 1;}}
+        if(!e && !pend && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){outcome(c,&j,1);release(r,id);free(c);return 1;}}
         j.state=e?CP_OFFLINE:CP_PRINTING;if(e && offline)(*offline)++;
+        if(network && (e || pend))held|=1u<<j.printer;
+        if(pend && pending)(*pending)++;
         /* fx-netshare-io: a retry that delivered nothing to a port already
          * recorded offline changes no field: no rewrite, no fsync. */
         int unchanged=e && !memcmp(&j,&stored,sizeof(j));
         if(!unchanged && (path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j)))){free(c);return -1;}
-        /* An offline printer must not starve other printers in this pass. */
-        if(!e){free(c);return 1;}
+        /* An offline printer must not starve other printers in this pass. A provider still working (pend) has made no step the worker should hurry after. */
+        if(!e && !pend){free(c);return 1;}
     }
     free(c);return 0;
 }
+
+int cp_service_next(const char *r,unsigned *offline){return cp_service_pass(r,offline,NULL);}
 
 FILE *cp_tempfile(const char *r,char *out,size_t cap)
 {

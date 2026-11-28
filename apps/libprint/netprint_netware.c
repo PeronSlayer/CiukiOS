@@ -4,8 +4,11 @@
 #include "pointprint_ipx_sock.h"
 #include "pointprint_ncp_login.h"
 #include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 struct nw_slot {
     int used;
@@ -18,6 +21,7 @@ struct nw_slot {
     unsigned job_open, logged_in;
 };
 static struct nw_slot slots[CP_NETWARE_SLOTS];
+static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;     /* the async adapter opens connections from several threads */
 
 /* A negative transport error, or the NetWare completion code of a refused call, as an errno (netprint.c treats every failure as "keep the job
  * offline and retry", so the value is for the log and the Printers status). Completion codes: Novell's queue services (0xD0..0xDB) and
@@ -54,7 +58,9 @@ static void release(struct nw_slot *s, const struct cp_netware_env *env, int pol
     if (polite) pp_ncpc_close(&s->c);                        /* a lost connection has nothing to say to its server */
     else s->c.open = 0;
     if (s->endpoint && env->ipx_close) env->ipx_close(env->ctx, s->endpoint);
+    pthread_mutex_lock(&slot_lock);
     memset(s, 0, sizeof(*s));
+    pthread_mutex_unlock(&slot_lock);
 }
 static int parse_target(const char *target, char *server, char *queue)
 {
@@ -76,41 +82,70 @@ static struct nw_slot *by_handle(int h)
     struct nw_slot *s = &slots[h - CP_NETWARE_BASE];
     return s->used ? s : NULL;
 }
-static int nw_open(void *ctx, const char *target)
+static struct nw_slot *slot_take(void)
 {
-    const struct cp_netware_env *env = ctx;
-    char server[PP_NCP_LOGIN_NAME + 1], queue[PP_NCP_LOGIN_NAME + 1];
-    if (!env || !env->ipx_open || parse_target(target, server, queue)) { errno = EINVAL; return -1; }
     struct nw_slot *s = NULL;
-    for (unsigned i = 0; i < CP_NETWARE_SLOTS && !s; i++) if (!slots[i].used) s = &slots[i];
-    if (!s) { errno = EBUSY; return -1; }
-    memset(s, 0, sizeof(*s));
-    s->used = 1;
+    pthread_mutex_lock(&slot_lock);
+    for (unsigned i = 0; i < CP_NETWARE_SLOTS && !s; i++) if (!slots[i].used) { s = &slots[i]; memset(s, 0, sizeof(*s)); s->used = 1; }
+    pthread_mutex_unlock(&slot_lock);
+    return s;
+}
+/* IPX endpoint, SAP lookup of the server by name, NCP connection, negotiation. `no_server` is set when no NetWare server of that name is reachable
+ * (no IPX stack, no SAP answer): the provider chain then lets the other provider try. */
+static int nw_connect(struct nw_slot *s, const struct cp_netware_env *env, const char *server, int *no_server)
+{
     s->env = env;
     int e = env->ipx_open(env->ctx, &s->inner, &s->endpoint);
-    if (e) { memset(s, 0, sizeof(*s)); errno = -e; return -1; }
-    if (!s->inner.send || !s->inner.recv) { release(s, env, 0); errno = EINVAL; return -1; }
+    if (e) { if (no_server) *no_server = 1; return e; }
+    if (!s->inner.send || !s->inner.recv) return -EINVAL;
     s->ops = (struct pp_ipx_ops){ s, tr_poll, tr_send, tr_recv };
-    /* the server: its SAP answer (the name is the NetWare server's, upper-cased on the wire) */
     struct pp_sap_server found;
     e = pp_sap_find(&s->ops, PP_SAP_FILE_SERVER, server, env->sap_attempts ? env->sap_attempts : CP_NETWARE_SAP_ATTEMPTS,
                     env->sap_timeout_ms ? env->sap_timeout_ms : CP_NETWARE_SAP_TIMEOUT_MS, &found);
+    if (e == -ENOENT && no_server) *no_server = 1;
     if (!e) e = pp_ncpc_open(&s->c, &s->ops, &found.address, env->ncp_retries ? env->ncp_retries : CP_NETWARE_NCP_RETRIES,
                                   env->ncp_timeout_ms ? env->ncp_timeout_ms : CP_NETWARE_NCP_TIMEOUT_MS);
     if (!e) { int signing = 0; e = pp_ncpc_negotiate(&s->c, &signing); }
-    if (!e) {
-        char user[PP_NCP_LOGIN_NAME + 1], password[PP_NW_PASSWORD + 1];
-        memset(user, 0, sizeof(user)); memset(password, 0, sizeof(password));
-        int have = env->credentials ? env->credentials(env->ctx, server, user, sizeof(user), password, sizeof(password)) : -ENOENT;
-        if (have && have != -ENOENT) e = have;
+    return e;
+}
+/* The login of the user the open is for. The order is the one of the header comment; the result is 0 or an errno with `needed` set when only the user can
+ * supply the credential. */
+static int nw_login(struct nw_slot *s, const struct cp_netware_env *env, const char *server, int *needed)
+{
+    char user[PP_NCP_LOGIN_NAME + 1], password[PP_NW_PASSWORD + 1], dir[256];
+    memset(user, 0, sizeof(user)); memset(password, 0, sizeof(password));
+    int have = env->credentials ? env->credentials(env->ctx, server, user, sizeof(user), password, sizeof(password)) : -ENOENT;
+    int e = 0, expired = 0;
+    if (have == 0) {
+        e = pp_ncpc_login(&s->c, PP_NCP_USER, user, password, &expired);
+    } else if (have != -ENOENT) {
+        e = have;
+    } else {
+        struct cp_nwcred rec; memset(&rec, 0, sizeof(rec));
+        int c = env->cache_path && !env->cache_path(env->ctx, dir, sizeof(dir)) ? cp_nwcred_find(dir, server, &rec) : -ENOENT;
+        if (c) { *needed = 1; e = -EACCES; }                    /* nothing cached for this server (or a damaged list: the user types it again) */
+        else if (rec.flags & CP_NWCRED_GUEST) e = pp_ncpc_login(&s->c, PP_NCP_USER, CP_NETWARE_GUEST, "", &expired);
         else {
-            if (have) { strcpy(user, CP_NETWARE_GUEST); password[0] = 0; }
-            int expired = 0;
-            e = pp_ncpc_login(&s->c, PP_NCP_USER, user, password, &expired);
-            if (!e) s->logged_in = 1;
+            e = pp_ncpc_login_stored(&s->c, PP_NCP_USER, rec.user, rec.object_id, rec.stored, &expired);
+            if (e == -EACCES || e == -ESTALE || e == -ENOENT) { *needed = 1; e = -EACCES; }   /* refused or no longer this user: ask again */
         }
-        memset(password, 0, sizeof(password));
+        memset(&rec, 0, sizeof(rec));
     }
+    memset(password, 0, sizeof(password));
+    if (!e) s->logged_in = 1;
+    return e;
+}
+static int nw_open_ex(void *ctx, const char *target, int *no_server)
+{
+    const struct cp_netware_env *env = ctx;
+    char server[PP_NCP_LOGIN_NAME + 1], queue[PP_NCP_LOGIN_NAME + 1];
+    if (no_server) *no_server = 0;
+    if (!env || !env->ipx_open || parse_target(target, server, queue)) { errno = EINVAL; return -1; }
+    struct nw_slot *s = slot_take();
+    if (!s) { errno = EBUSY; return -1; }
+    int needed = 0;
+    int e = nw_connect(s, env, server, no_server);
+    if (!e) e = nw_login(s, env, server, &needed);
     uint8_t body[PP_NCPC_BODY], reply[PP_NCP_JOB_REPLY + 64];
     if (!e) {                                              /* the queue, by name */
         int len = pp_ncp_get_object_id(body, sizeof(body), PP_NCP_PQUEUE, queue);
@@ -129,11 +164,42 @@ static int nw_open(void *ctx, const char *target)
         if (!e) { s->job = jr.job_number; pp_ncp_job_handle(&jr, s->handle); s->job_open = 1; }
     }
     if (e) {
-        int err = nw_errno(e, s->c.completion);
+        int err = e == -EACCES && needed ? EACCES : nw_errno(e, s->c.completion);
         release(s, env, 1);
+        if (needed && env->need_password) env->need_password(env->ctx, server, target);
         errno = err; return -1;
     }
     return CP_NETWARE_BASE + (int)(s - slots);
+}
+static int nw_open(void *ctx, const char *target) { return nw_open_ex(ctx, target, NULL); }
+int cp_netware_verify(const struct cp_netware_env *env, const char *server, const char *user, const char *password, struct cp_nwcred *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!env || !env->ipx_open || !out || !server || !user || !password) return -EINVAL;
+    size_t sl = strnlen(server, PP_NCP_LOGIN_NAME + 1), ul = strnlen(user, PP_NCP_LOGIN_NAME + 1);
+    if (!sl || sl > PP_NCP_LOGIN_NAME || !ul || ul > PP_NCP_LOGIN_NAME) return -EINVAL;
+    struct nw_slot *s = slot_take();
+    if (!s) return -EBUSY;
+    int no_server = 0;
+    int e = nw_connect(s, env, server, &no_server);
+    struct pp_nw_login_result r; int expired = 0;
+    memset(&r, 0, sizeof(r));
+    if (!e) {
+        int guest = !strcasecmp(user, CP_NETWARE_GUEST) && !*password;
+        e = pp_ncpc_login_password(&s->c, PP_NCP_USER, user, password, &r, &expired);
+        if (!e) {
+            s->logged_in = 1;
+            snprintf(out->server, sizeof(out->server), "%s", server);
+            snprintf(out->user, sizeof(out->user), "%s", user);
+            out->object_id = r.object_id;
+            if (guest) out->flags = CP_NWCRED_GUEST; else memcpy(out->stored, r.stored, sizeof(out->stored));
+        }
+    }
+    memset(&r, 0, sizeof(r));
+    release(s, env, 1);
+    if (e == -ENOENT && !no_server) return -EACCES;        /* an unknown user name is a refused credential */
+    if (e) memset(out, 0, sizeof(*out));
+    return e == -EIO ? -EACCES : e;
 }
 static int nw_write(void *ctx, int h, const void *data, size_t n)
 {
@@ -190,6 +256,7 @@ const struct cp_net_backend *cp_netware_backend(const struct cp_netware_env *env
 static const struct cp_net_backend *chain_first;
 static const struct cp_netware_env *chain_env;
 static struct cp_net_backend chain_backend;
+static enum cp_provider chain_order = CP_PROVIDER_SMB;
 static int not_an_smb_server(int e)
 {
     switch (e) {
@@ -197,20 +264,36 @@ static int not_an_smb_server(int e)
     default: return 0;
     }
 }
+/* Windows' Multiple Provider Router: each provider in order, the first that resolves the call wins (Q155857). "Resolves" is "knows the server": a provider that
+ * knows it and fails (refused, slow, queue missing) ends the open with its own reason; only "no such server" lets the next provider try. */
 static int chain_open(void *ctx, const char *target)
 {
     (void)ctx;
-    int smb_errno = ENETDOWN;
-    if (chain_first) {
-        int h = chain_first->open(chain_first->ctx, target);
-        if (h >= 0) return h;
-        smb_errno = errno ? errno : EIO;
-        if (!not_an_smb_server(smb_errno)) { errno = smb_errno; return -1; }
+    int first_errno = ENETDOWN, tried = 0;
+    for (unsigned step = 0; step < 2; step++) {
+        int netware = (step == 0) == (chain_order == CP_PROVIDER_NETWARE);
+        if (netware) {
+            int no_server = 0;
+            int h = nw_open_ex((void *)chain_env, target, &no_server);
+            if (h >= 0) return h;
+            int e = errno ? errno : EIO;
+            if (!no_server) { errno = e; return -1; }
+            if (!tried) first_errno = e;
+            tried = 1;
+            /* neither provider has it: the reason of the first one that knew a server, else the last */
+            errno = chain_first ? first_errno : e;
+        } else if (chain_first) {
+            int h = chain_first->open(chain_first->ctx, target);
+            if (h >= 0) return h;
+            int e = errno ? errno : EIO;
+            if (!not_an_smb_server(e)) { errno = e; return -1; }
+            if (!tried) first_errno = e;
+            tried = 1;
+            errno = e;
+        }
     }
-    int h = nw_open((void *)chain_env, target);
-    if (h >= 0) return h;
-    /* neither provider has it: the reason of the first one that knew a server, else NetWare's */
-    if (chain_first && errno == ENOENT) errno = smb_errno;
+    if (tried && chain_order == CP_PROVIDER_SMB && chain_first && errno == ENOENT) errno = first_errno;
+    if (tried && chain_order == CP_PROVIDER_NETWARE) errno = first_errno;
     return -1;
 }
 static int chain_write(void *ctx, int h, const void *data, size_t n)
@@ -232,12 +315,14 @@ static void chain_abort(void *ctx, int h, const char *target, int lost)
     if (h >= CP_NETWARE_BASE) nw_abort((void *)chain_env, h, target, lost);
     else if (chain_first) chain_first->abort(chain_first->ctx, h, target, lost);
 }
-const struct cp_net_backend *cp_netware_chain(const struct cp_net_backend *first, const struct cp_netware_env *env)
+const struct cp_net_backend *cp_netware_chain_ordered(const struct cp_net_backend *first, const struct cp_netware_env *env, enum cp_provider order)
 {
-    chain_first = first; chain_env = env;
+    chain_first = first; chain_env = env; chain_order = order == CP_PROVIDER_NETWARE ? CP_PROVIDER_NETWARE : CP_PROVIDER_SMB;
     chain_backend = (struct cp_net_backend){ NULL, chain_open, chain_write, chain_close, chain_abort };
     return &chain_backend;
 }
+const struct cp_net_backend *cp_netware_chain(const struct cp_net_backend *first, const struct cp_netware_env *env)
+{ return cp_netware_chain_ordered(first, env, CP_PROVIDER_SMB); }
 
 /* ---- the production environment ---- */
 struct native_endpoint { struct pp_ipx_sock sock; };
@@ -259,10 +344,12 @@ static void native_close(void *ctx, void *endpoint)
     pp_ipx_sock_close(&p->sock);
     free(p);
 }
-static const struct cp_netware_env native_env = { NULL, native_open, native_close, NULL, NULL, 0, 0, 0, 0 };
+static volatile int native_stopping;
+void cp_netware_native_stop(void) { __atomic_store_n(&native_stopping, 1, __ATOMIC_SEQ_CST); }     /* async-signal-safe: the worker's SIGTERM handler */
+static int native_poll(void *ctx) { (void)ctx; return __atomic_load_n(&native_stopping, __ATOMIC_SEQ_CST) ? -ECANCELED : 0; }
+static int native_cache_path(void *ctx, char *out, size_t cap)
+{ (void)ctx; return cp_nwcred_dir(out, cap) ? 0 : -ENOENT; }
+static struct cp_netware_env native_env = { NULL, native_open, native_close, NULL, native_poll, 0, 0, 0, 0, native_cache_path, NULL };
 const struct cp_netware_env *cp_netware_native_env(void) { return &native_env; }
-int cp_netware_install(void)
-{
-    cp_network_backend(cp_netware_chain(cp_network_backend_current(), &native_env));
-    return 0;
-}
+void cp_netware_native_need_password(void (*need)(void *ctx, const char *server, const char *target), void *ctx)
+{ native_env.need_password = need; native_env.ctx = ctx; }

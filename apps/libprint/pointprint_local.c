@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -493,3 +494,55 @@ int pp_local_need_browse(const struct pp_local_need *need,const char *default_ro
 int pp_local_media_package(const char *inf_path,const char *model,const struct pp_native_ops *ops,
                             struct pp_stage *stage,struct pp_package **out)
 { return pp_local_media_package_disks(inf_path,model,NULL,0,ops,stage,out); }
+
+/* ---- continuation 21: which INF of a directory describes a model (AddPrinterDriver names a directory and a driver, not an INF) ---- */
+#define FIND_INF_MAX 64u
+static int find_read(const char *dir,const char *name,uint8_t **bytes,size_t *size)
+{
+    char path[PP_PATH+PP_NAME+2]; int n=snprintf(path,sizeof(path),"%s/%s",dir,name);
+    if (n<0 || (size_t)n>=sizeof(path)) return -ENAMETOOLONG;
+    struct stat st; if (stat(path,&st)) return -errno;
+    if (!S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>(off_t)PP_METADATA_BYTES) return -EINVAL;
+    uint8_t *data=malloc((size_t)st.st_size); if (!data) return -ENOMEM;
+    FILE *f=fopen(path,"rb"); size_t got=f ? fread(data,1,(size_t)st.st_size,f) : 0;
+    int e=!f ? -errno : got!=(size_t)st.st_size ? -EIO : 0;
+    if (f && fclose(f) && !e) e=-EIO;
+    if (e) { free(data); return e; }
+    *bytes=data; *size=got; return 0;
+}
+static int name_order(const void *a,const void *b) { return strcasecmp((const char *)a,(const char *)b); }
+int pp_local_find_inf(const char *dir,const char *model,char out[PP_PATH])
+{
+    if (out) out[0]=0;
+    if (!dir || !model || !out || dir[0]!='/' || strnlen(dir,PP_PATH)>=PP_PATH-PP_NAME-2 || !*model) return -EINVAL;
+    DIR *d=opendir(dir); if (!d) return -errno;
+    char (*names)[PP_NAME]=calloc(FIND_INF_MAX,sizeof(*names)); if (!names) { closedir(d); return -ENOMEM; }
+    unsigned count=0; struct dirent *entry;
+    while ((entry=readdir(d))) {
+        size_t n=strlen(entry->d_name);
+        if (n<5 || n>=PP_NAME || strcasecmp(entry->d_name+n-4,".inf")) continue;
+        if (count==FIND_INF_MAX) { closedir(d); free(names); return -E2BIG; }
+        strcpy(names[count++],entry->d_name);
+    }
+    closedir(d);
+    qsort(names,count,sizeof(*names),name_order);          /* the first in name order wins: deterministic */
+    struct pp_inf_plan *plan=malloc(sizeof(*plan)); if (!plan) { free(names); return -ENOMEM; }
+    int result=-ENOENT;
+    for (unsigned i=0;i<count && result==-ENOENT;i++) {
+        uint8_t *bytes=NULL,*layout_bytes=NULL; size_t size=0,layout_size=0;
+        if (find_read(dir,names[i],&bytes,&size)) continue;                        /* unreadable or oversized: not this one */
+        char canon[PP_NAME]; for (size_t k=0;k<=strlen(names[i]);k++) canon[k]=(char)((names[i][k]>='A' && names[i][k]<='Z') ? names[i][k]+32 : names[i][k]);   /* pp_inf_input.name is canonical */
+        struct pp_inf_input inf={bytes,size,canon},layout={0};
+        char lname[PP_NAME]; int e=pp_inf_layout_name(&inf,lname);
+        if (!e && lname[0]) {
+            unsigned k=0; while (k<count && strcasecmp(names[k],lname)) k++;
+            e=k==count ? -ENOENT : find_read(dir,names[k],&layout_bytes,&layout_size);
+            if (!e) { layout.bytes=layout_bytes; layout.size=layout_size; layout.name=lname; }
+        }
+        if (!e) e=pp_inf_resolve(&inf,layout.bytes ? &layout : NULL,model,plan);
+        free(bytes); free(layout_bytes);
+        if (!e) { int n=snprintf(out,PP_PATH,"%s/%s",dir,names[i]); result=n>0 && (size_t)n<PP_PATH ? 0 : -ENAMETOOLONG; }
+    }
+    free(plan); free(names);
+    return result;
+}

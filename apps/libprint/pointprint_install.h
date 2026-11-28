@@ -6,8 +6,12 @@
 #define CIUKI_POINTPRINT_INSTALL_H
 #include "pointprint_store.h"
 
-/* The canonical \\server\queue grammar of a target: 0 or -EINVAL. The broker applies the same rule. */
+/* The canonical \\server\queue grammar of a target: 0 or -EINVAL. The broker applies the same rule. Continuation 21: PP_LOCAL_TARGET is the one other
+ * target, "the installation media of this computer" (the Add Printer Wizard's Have Disk and AddPrinterDriver, no server): the kernel consent record, the broker
+ * and the wizard key such an installation on it. Its grammar (\\.\LOCAL) is a valid consent target (a Windows local-device prefix, never a server name) and
+ * cannot be a network printer, so it can never name a Point and Print connection. */
 int pp_install_target_valid(const char *target);
+int pp_install_target_local(const char *target);   /* 1 for PP_LOCAL_TARGET */
 enum pp_existing { PP_EXISTING_NONE = 0, PP_EXISTING_SAME, PP_EXISTING_DIFFERENT };
 /* The user's answer for a different installed driver ("Keep existing driver (recommended)" / "Replace existing
  * driver"). Replacing a driver whose revision is lower than the installed one is a downgrade and needs its own
@@ -27,6 +31,12 @@ struct pp_install_request {
     char printer_name[64];
     unsigned make_default;      /* 0 or 1 */
     unsigned capture;           /* 0: none, 1..3: LPT1..LPT3 */
+    /* Continuation 21. driver_only: install the driver (files, store, Environments\Windows 4.0\Drivers key) and create no printer: AddPrinterDriver, and the
+     * driver half of the wizard's Have Disk. Only for PP_LOCAL_TARGET and only an administrator may (Windows XP: installing a driver without Point and Print
+     * from a server is an administrator's act). port: the local printer's port or output file when the printer is created by the user's process after the
+     * commit (empty: the target, as for a network connection); it never crosses to the broker. */
+    unsigned driver_only;
+    char port[PP_PATH];
 };
 struct pp_install_result {
     unsigned printer_index;     /* the new printer's slot */
@@ -82,6 +92,10 @@ int pp_install_ready(struct pp_install *);
  * needs the user's Continue; nothing was applied) leaves the installation READY and is returned. */
 int pp_install_commit(struct pp_install *, const char *printer_name, unsigned make_default, unsigned capture,
                       struct pp_install_result *);
+/* Before commit, for a PP_LOCAL_TARGET installation only (-EINVAL otherwise, or after commit): a driver-only installation (printer name, default flag and
+ * capture are then ignored by commit; the name may be NULL) or the local port of the printer the user's process creates. */
+int pp_install_set_driver_only(struct pp_install *);
+int pp_install_set_port(struct pp_install *, const char *port);
 /* After COMMITTED: a test page. Its failure never undoes the installation. */
 int pp_install_test_page(struct pp_install *);
 /* Cancel: before the callback runs nothing was applied (state CANCELLED). After COMMITTED -> -EALREADY (use Remove). */

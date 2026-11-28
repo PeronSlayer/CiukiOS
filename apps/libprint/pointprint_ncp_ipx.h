@@ -94,6 +94,14 @@ int pp_ncpc_remove_job(struct pp_ncpc *, uint32_t queue_id, uint32_t job_number)
  * has expired, completion 0xDF), -ENOENT (unknown object), -EACCES (the server refused the proof), -EOPNOTSUPP (no encrypted login),
  * or the transport errors. The password is only read, the key and proof are wiped. */
 int pp_ncpc_login(struct pp_ncpc *, uint16_t type, const char *name, const char *password, int *expired);
+/* Continuation 21 (the credential cache, nwcred.h). What a successful login learned about the credential: the object ID and the 16-byte stored form of the
+ * password (a password-equivalent for this server: handle as a secret and wipe). */
+struct pp_nw_login_result { uint32_t object_id; uint8_t stored[16]; };
+/* pp_ncpc_login that also returns the object ID and the stored form (cleared on a failure). */
+int pp_ncpc_login_password(struct pp_ncpc *, uint16_t type, const char *name, const char *password, struct pp_nw_login_result *, int *expired);
+/* The login with a cached stored form instead of a password. expected_id (0: unchecked) must equal the server's object ID for the name: a different one is
+ * -ESTALE and nothing is sent (the cache entry belongs to another object, e.g. a reinstalled server). Otherwise as pp_ncpc_login. */
+int pp_ncpc_login_stored(struct pp_ncpc *, uint16_t type, const char *name, uint32_t expected_id, const uint8_t stored[16], int *expired);
 /* Size and signature negotiation (function 0x61; 0x21 for a server without it), ncpfs' signature level 1: asked without signatures first, and with
  * them when the server's answer says it requires them. Run it after pp_ncpc_open and before the login. *signing (may be NULL) is 1 when signatures
  * were negotiated: the login then starts them. 0, -EPROTO (the server's answer conflicts with its own request or the buffer is under 512 bytes), or the

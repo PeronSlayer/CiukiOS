@@ -1,5 +1,6 @@
 /* Point and Print installation sequencing. See pointprint_install.h. SPDX-License-Identifier: MIT */
 #include "pointprint_install.h"
+#include "port.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -32,8 +33,10 @@ static int session(struct pp_install *c)
     c->last = now;
     return e;
 }
+int pp_install_target_local(const char *s) { return s && !strcmp(s, PP_LOCAL_TARGET); }
 int pp_install_target_valid(const char *s)
 {
+    if (pp_install_target_local(s)) return 0;
     if (!s || strnlen(s, PP_PATH) == PP_PATH || s[0] != '\\' || s[1] != '\\') return -EINVAL;
     const char *queue = strchr(s + 2, '\\');
     if (!queue || queue == s + 2 || !queue[1] || strchr(queue + 1, '\\') || queue - (s + 2) > 127 || strlen(queue + 1) > 127) return -EINVAL;
@@ -42,6 +45,9 @@ int pp_install_target_valid(const char *s)
         if (p == queue) continue;
         if (c < 33 || c >= 127 || strchr("/:*?\"<>|%~", (int)c)) return -EINVAL;
     }
+    /* "." and ".." are not servers (pp_connect_open refuses them too): the local-device prefix is only PP_LOCAL_TARGET, never a way around its administrator rule. */
+    size_t host = (size_t)(queue - (s + 2));
+    if ((host == 1 && s[2] == '.') || (host == 2 && s[2] == '.' && s[3] == '.')) return -EINVAL;
     return 0;
 }
 int pp_install_open(const char *root, const struct pp_metadata *m, const struct pp_manifest *mf,
@@ -168,13 +174,29 @@ static int printer_name_valid(const char *s)
     if (s[0] == ' ' || s[n - 1] == ' ') return -EINVAL;
     return 0;
 }
+int pp_install_set_driver_only(struct pp_install *c)
+{
+    if (!c || !pp_install_target_local(c->request.target) || (c->view.state != PP_INSTALL_OPEN && c->view.state != PP_INSTALL_DETECTED && c->view.state != PP_INSTALL_READY)) return -EINVAL;
+    c->request.driver_only = 1; return 0;
+}
+int pp_install_set_port(struct pp_install *c, const char *port)
+{
+    if (!c || !port || !pp_install_target_local(c->request.target) || c->request.driver_only ||
+        (c->view.state != PP_INSTALL_OPEN && c->view.state != PP_INSTALL_DETECTED && c->view.state != PP_INSTALL_READY)) return -EINVAL;
+    size_t n = strnlen(port, PP_PATH);
+    if (!n || n >= PP_PATH || cp_port_is_network(port) || !cp_port_syntax(port, n)) return -EINVAL;   /* a local port, never a server's */
+    memcpy(c->request.port, port, n + 1); return 0;
+}
 int pp_install_commit(struct pp_install *c, const char *name, unsigned make_default, unsigned capture,
                       struct pp_install_result *out)
 {
     if (out) memset(out, 0, sizeof(*out));
     if (!c || !out) return -EINVAL;
     if (c->view.state != PP_INSTALL_READY) return -EINVAL;
-    int e = printer_name_valid(name);
+    if (c->request.driver_only) { name = ""; make_default = 0; capture = 0; }
+    /* A local printer needs the port its user chose; a driver-only installation has no printer. */
+    int e = c->request.driver_only ? 0 : printer_name_valid(name);
+    if (!e && pp_install_target_local(c->request.target) && !c->request.driver_only && !c->request.port[0]) e = -EINVAL;
     if (!e && (make_default > 1 || capture > 3)) e = -EINVAL;
     if (e) return e; /* bad input leaves READY: the user corrects the form */
     e = session(c);

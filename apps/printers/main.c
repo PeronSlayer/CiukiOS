@@ -9,6 +9,8 @@
 #include "../libprint/pointprint_install.h"
 #include "../libprint/pointprint_client.h"   /* continuation 17: the installer broker client */
 #include "../libprint/printconn_status.h"   /* continuation 20: the relay exit status */
+#include "../libprint/nwcred.h"            /* continuation 21: the NetWare password list */
+#include "../libprint/netprint_netware.h"
 #if defined(__i386__)
 #include "../logon/sys_ciuki.h"
 #endif
@@ -32,10 +34,10 @@
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
        KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD,POINT_DETECT,POINT_COMMIT,POINT_TESTPAGE,
-       DELETE_PRINTER };
+       DELETE_PRINTER,NW_VERIFY };
 static int point_command(int c){return c>=POINT_DISCOVER && c<=POINT_TESTPAGE;}
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
-enum { DELETE_DIALOG=33010,CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
+enum { DELETE_DIALOG=33010,NW_DIALOG=33011,CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
 enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE,POINT_ANSWER_EXISTING,POINT_ANSWER_DOWNGRADE,POINT_ANSWER_DEFAULT,POINT_ANSWER_TESTPAGE,POINT_ANSWER_SIGNATURE };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
@@ -131,6 +133,13 @@ struct printers {
     char requested_name[64], add_target[CP_PATH]; int requested_add;
     int relay,relay_error;   /* continuation 20: --relay (AddPrinterConnection through the desktop); the last real error of the setup */
     char delete_name[64];              /* the printer the Delete Printer confirmation was asked for */
+    /* Continuation 21: "Enter Network Password" for a NetWare queue the print worker could not log in to (nwcred.h) */
+    char nw_server[CP_NWCRED_NAME],nw_user[CP_NWCRED_NAME],nw_declined[CP_NWCRED_NAME],nw_password[128];
+    int nw_tried,nw_from_queue;
+    /* Continuation 21: --relay --driver-dir=<dir> --driver-name=<model> (AddPrinterDriver through the desktop): the server-less Have Disk driver install */
+    int driver_mode,driver_installed;
+    char driver_dir[PP_PATH],driver_name[128];
+    uint64_t nw_next_ms;               /* the want list is read at most once a second */
     unsigned delete_wait_ms;           /* how long the removal waits for its cancelled documents to leave the queue */
     char shortcut[FM_PATH];
     int (*dispatch)(struct printers *,const char *);
@@ -161,6 +170,7 @@ static int point_live(void *v)
  * cancelled it (ERROR_CANCELLED) or the setup failed with the error it showed. The exit status carries the result (printconn_status.h). */
 static int relay_connected(const struct printers *a)
 {
+    if(a->driver_mode)return a->driver_installed;      /* AddPrinterDriver: the driver is installed, no printer exists to look for */
     for(unsigned i=0;i<CP_PRINTERS;i++)
         if(a->config.printers[i].present && !strcasecmp(a->config.printers[i].port,a->add_target))return 1;
     return 0;
@@ -301,7 +311,8 @@ static int point_open(struct printers *a,const char *target)
 #endif
         a->point_ops=(struct pp_native_ops){a,point_now,point_live,NULL,NULL};
     }
-    int e=pp_connect_open(target,PP_CONNECT_AUTO,&a->point_ops,&a->point);
+    int e=pp_install_target_local(target) ? pp_connect_open_local(a->driver_name,&a->point_ops,&a->point)
+                                          : pp_connect_open(target,PP_CONNECT_AUTO,&a->point_ops,&a->point);
     if(!e){
         /* One attempt per printer across windows: another live window already running it keeps it. */
         e=pp_install_lock(a->root,target,a->install_lock);
@@ -432,6 +443,7 @@ static int print_file(struct printers *a,const char *path)
     }
     free(data);if(e)errno=e;return result<0?-1:0;
 }
+static int nw_verify_job(struct printers *);
 static void background(void *v)
 {
     struct printers *a=v;int e=0;
@@ -458,6 +470,7 @@ static void background(void *v)
     case RESTART:e=cp_job_control(a->root,a->id,CP_RESTART);break;
     case SAVE_PROPERTIES:e=cp_printer_update(a->root,a->selected,&a->edited);break;
     case DELETE_PRINTER:e=delete_printer(a);break;
+    case NW_VERIFY:e=nw_verify_job(a);break;
     case FINISH:{
         unsigned index=0;a->notice=0;e=(a->network ? cp_add_connection : cp_add_printer)(a->root,a->name,a->port,a->driver,&index);   /* a network printer is the user's own connection */
         if(!e && a->network){
@@ -644,6 +657,71 @@ static void printer_properties(struct printers *a)
         snprintf(a->requested_name,sizeof(a->requested_name),"%s",a->config.printers[a->selected].name);
     }else{a->property.root=a->root;cp_ui_properties(&a->property,&a->ui,a->selected);}
 }
+/* Continuation 21: "Enter Network Password" for NetWare. The print worker (apps/printers/spool.c) cannot ask: it records the server it could not log in to
+ * (cp_nwwant_add) and sends the "Open Printer" notification; the queue opens here and asks once. The answer is checked against the server (cp_netware_verify: SAP lookup,
+ * connection, bindery login, logout) and what the password list keeps is the stored form of the password (nwcred.h), after which the spooler is rung and the
+ * waiting documents print. A refused password asks again, as Windows keeps asking until the user cancels; Cancel leaves the documents waiting on this computer. */
+static int nw_verify_native(const char *server,const char *user,const char *password,struct cp_nwcred *out)
+{return cp_netware_verify(cp_netware_native_env(),server,user,password,out);}
+static int (*nw_verify_fn)(const char *,const char *,const char *,struct cp_nwcred *)=nw_verify_native;
+static const char *(*nw_dir_fn)(char *,size_t)=cp_nwcred_dir;
+static int nw_password_accept(struct du_ui *u,int button,void *v)
+{
+    struct printers *a=v;
+    const char *user=u->dialog.items[5].text,*password=u->dialog.items[7].text;
+    int ok=!button && *user && strlen(user)<sizeof(a->nw_user) && strlen(password)<sizeof(a->nw_password);
+    if(!button && !ok)return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Enter a user name and a password of at most 127 characters."));
+    if(ok){snprintf(a->nw_user,sizeof(a->nw_user),"%s",user);snprintf(a->nw_password,sizeof(a->nw_password),"%s",password);}
+    wipe(u->dialog.items[7].text,sizeof(u->dialog.items[7].text));
+    return 0;
+}
+static void nw_prompt(struct printers *a,const char *server)
+{
+    char prompt[CP_NWCRED_NAME+96];
+    if(server!=a->nw_server)snprintf(a->nw_server,sizeof(a->nw_server),"%s",server);   /* (a repeated question passes its own buffer) */
+    snprintf(prompt,sizeof(prompt),_("Enter the network password for %s"),server);
+    const char *buttons[]={_("OK"),_("Cancel")};
+    if(du_form_dialog(&a->ui,NW_DIALOG,_("Enter Network Password"),prompt,500,256,buttons,2,1))return;
+    struct du_ui *u=&a->ui;
+    u->dialog.accept=nw_password_accept;u->dialog.accept_ctx=a;
+    const char *who=getenv("USERNAME");
+    du_property_control(u,4,DU_LABEL,0,(struct du_rect){14,66,94,22},_("User name:"));
+    du_property_control(u,5,DU_EDIT,9601,(struct du_rect){112,66,370,23},who && strlen(who)<CP_NWCRED_NAME ? who : "");
+    du_property_control(u,6,DU_LABEL,0,(struct du_rect){14,98,94,22},_("Password:"));
+    du_property_control(u,7,DU_EDIT,9602,(struct du_rect){112,98,370,23},"")->secret=1;
+    du_property_control(u,8,DU_LABEL,0,(struct du_rect){14,132,468,36},_("The password is checked with the server and kept in your password list for the documents waiting for this printer. Type GUEST with no password to use the guest account."));
+    du_property_control(u,9,DU_LABEL,0,(struct du_rect){14,172,468,36},a->nw_tried ? _("The network password is not correct. Try again.") : "");
+    u->dialog.focus=7;
+}
+/* The question is asked for a printer whose server the worker recorded and that the user has not just declined. 1 when a dialog opened. */
+static int nw_check(struct printers *a)
+{
+    char dir[256];struct cp_nwwant want[CP_NWWANT_MAX];
+    uint64_t now=point_now(NULL);
+    if(now<a->nw_next_ms)return 0;
+    a->nw_next_ms=now+1000u;
+    if(a->work.started || a->handlers || a->wizard || a->point || a->point_dialog || a->ui.dialog.kind || !nw_dir_fn(dir,sizeof(dir)))return 0;
+    int n=cp_nwwant_list(dir,want);
+    for(int i=0;i<n;i++){
+        if(!a->nw_from_queue && !(a->selected<CP_PRINTERS && want[i].printer==a->selected))continue;
+        if(!strcasecmp(want[i].server,a->nw_declined))continue;
+        a->nw_tried=0;nw_prompt(a,want[i].server);return 1;
+    }
+    return 0;
+}
+static int nw_verify_job(struct printers *a)
+{
+    char dir[256];struct cp_nwcred rec;
+    if(!nw_dir_fn(dir,sizeof(dir))){wipe(a->nw_password,sizeof(a->nw_password));errno=ENOENT;return -1;}
+    int r=nw_verify_fn(a->nw_server,a->nw_user,a->nw_password,&rec);
+    wipe(a->nw_password,sizeof(a->nw_password));
+    if(r){wipe((char *)&rec,sizeof(rec));errno=-r;return -1;}
+    r=cp_nwcred_save(dir,&rec);wipe((char *)&rec,sizeof(rec));
+    if(r){errno=-r;return -1;}
+    (void)cp_nwwant_remove(dir,a->nw_server);
+    (void)cp_service_notify(a->root);        /* the waiting documents print now, not at the next retry */
+    return 0;
+}
 static int point_dialog_next(struct printers *a,int answer)
 {
     a->point_dialog=0;
@@ -767,6 +845,7 @@ static void point_have_disk(struct printers *a)
 static void point_stop(struct printers *,const char *);
 static void point_default_prompt(struct printers *);
 static void point_install_finish(struct printers *);
+static void point_after_answers(struct printers *);
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
@@ -777,7 +856,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
     if(e->type==DU_EV_DIALOG && a->point_dialog && e->id==a->point_dialog){
         if(a->work.started || !a->point)return;
         a->point_dialog=0; /* one answer, bound to this window's attempt */
-        if(!a->network || a->local_driver_selected || strcmp(a->point_view.target,du_get(u,PORT)->text)){
+        if(!a->driver_mode && (!a->network || a->local_driver_selected || strcmp(a->point_view.target,du_get(u,PORT)->text))){
             pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("The printer selection changed. Choose Finish to try again."));return;
         }
         if(a->point_answer==POINT_ANSWER_EXISTING){
@@ -793,14 +872,14 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
             }
             if(r==-EBUSY){point_stop(a,_("The installed driver is used by other printers. Remove them or keep the existing driver."));return;}
             if(r){char text[256];snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(-r));point_stop(a,text);return;}
-            point_default_prompt(a);return;
+            point_after_answers(a);return;
         }
         if(a->point_answer==POINT_ANSWER_DOWNGRADE){
             if(e->index!=0){a->install_cancel=1;point_stop(a,_("Printer setup cancelled."));return;}
             int r=pp_install_answer(a->install,PP_ANSWER_REPLACE_DOWNGRADE);
             if(r==-EBUSY){point_stop(a,_("The installed driver is used by other printers. Remove them or keep the existing driver."));return;}
             if(r){char text[256];snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(-r));point_stop(a,text);return;}
-            point_default_prompt(a);return;
+            point_after_answers(a);return;
         }
         if(a->point_answer==POINT_ANSWER_DEFAULT){
             if(e->index==2 || e->index<0){a->install_cancel=1;point_stop(a,_("Printer setup cancelled."));return;}
@@ -854,10 +933,26 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         }
         int r=pp_connect_confirm(a->point,a->point_view.ticket,e->index==0);
         if(r || e->index!=0){du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
+        if(a->driver_mode){
+            /* No INF is named by AddPrinterDriver: the directory's own INF that carries the driver. */
+            int f=pp_local_find_inf(a->driver_dir,a->driver_name,a->point_inf);
+            if(f){a->relay_error=-f;a->point_inf[0]=0;pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("No installation file in that folder describes the printer driver. Nothing was installed."));return;}
+            a->point_map_count=0;schedule(a,POINT_MEDIA);return;
+        }
         if(!a->point_view.metadata.count){
             du_set_text(du_get(u,STATUS),_("Select a driver for this printer from your installation media."));point_have_disk(a);return;
         }
         schedule(a,POINT_COPY);return;
+    }
+    if(e->type==DU_EV_DIALOG && e->id==NW_DIALOG){
+        /* accept already copied the form (nw_password_accept); Cancel keeps the documents waiting and is not asked again in this window. */
+        if(e->index!=0 || a->work.started || a->handlers){
+            wipe(a->nw_password,sizeof(a->nw_password));
+            if(e->index!=0){snprintf(a->nw_declined,sizeof(a->nw_declined),"%s",a->nw_server);
+                char text[160];snprintf(text,sizeof(text),_("No password was entered. Documents for %s wait on this computer."),a->nw_server);du_set_text(du_get(u,STATUS),text);}
+            return;
+        }
+        a->nw_tried=1;schedule(a,NW_VERIFY);return;
     }
     if(e->type==DU_EV_DIALOG && e->id==DELETE_DIALOG){
         /* Yes deletes the printer named when the question was asked; any other answer leaves it as it is. */
@@ -982,6 +1077,24 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
 }
 /* ---- P4 steps after a copied package: existing driver, default printer, commit, test page ---- */
 static void point_stop(struct printers *a,const char *status){du_set_text(du_get(&a->ui,STATUS),status);pp_install_cancel(a->install);}
+/* After the driver questions (Keep/Replace) a printer asks whether it is the default; a driver-only installation has no printer and goes straight to the commit. */
+static void point_after_answers(struct printers *a)
+{
+    if(!a->driver_mode){point_default_prompt(a);return;}
+    if(pp_install_set_driver_only(a->install)){point_stop(a,_("Printer driver setup cancelled."));return;}
+    a->install_default=0;a->install_capture=0;schedule(a,POINT_COMMIT);
+}
+/* AddPrinterDriver (continuation 21): the server-less Have Disk. The user is asked once; the INF of the named directory that carries the model is found
+ * (pp_local_find_inf), its media copied through the same consented local path and the driver installed by the broker (an administrator's act). */
+static void point_driver_start(struct printers *a)
+{
+    int e=point_open(a,PP_LOCAL_TARGET);
+    if(!e)e=pp_connect_view(a->point,&a->point_view);
+    if(e){a->relay_error=e<0 ? -e : e;du_set_text(du_get(&a->ui,STATUS),_("Cannot start the printer driver installation."));point_end(a);return;}
+    char text[PP_PATH+256];const char *buttons[]={_("Continue"),_("Cancel")};
+    snprintf(text,sizeof(text),_("A program asks to install the printer driver \"%s\" from %s. Continue?"),a->driver_name,a->driver_dir);
+    du_message(&a->ui,a->point_dialog,_("Add Printer Driver"),text,DU_DLG_ICON_QUESTION,buttons,2,1,1);
+}
 static void point_default_prompt(struct printers *a)
 {
     /* Windows 98 Add Printer: "Do you want your Windows-based programs to use this printer as the default printer?" */
@@ -1043,7 +1156,7 @@ static void point_install_done(struct printers *a,int command)
         if(pp_install_view(a->install,&v)){point_end(a);return;}
         if(v.existing==PP_EXISTING_DIFFERENT)point_existing_prompt(a);
         else if(pp_install_ready(a->install))point_end(a);
-        else point_default_prompt(a);
+        else point_after_answers(a);
         return;
     }
     if(command==POINT_COMMIT){
@@ -1053,11 +1166,13 @@ static void point_install_done(struct printers *a,int command)
             else if(a->error==EAGAIN){point_signature_prompt(a);return;}   /* nothing applied: the user decides, the install stays READY */
             else if(a->error==EPERM)du_set_text(du_get(&a->ui,STATUS),_("The driver software is not digitally signed by a publisher this computer trusts, and the system policy does not allow installing it. No printer was added."));
             else if(a->error==EBUSY)du_set_text(du_get(&a->ui,STATUS),_("The installed driver is used by other printers. Remove them or keep the existing driver. No printer was added."));
+            else if(a->error==EACCES && a->driver_mode)du_set_text(du_get(&a->ui,STATUS),_("Only an administrator can install a printer driver from this computer's disks. Nothing was installed."));
             else if(a->error==EACCES)du_set_text(du_get(&a->ui,STATUS),_("You do not have permission to install printer drivers. No printer was added."));
             else if(a->error==ESRCH)du_set_text(du_get(&a->ui,STATUS),_("The printer driver installation service is not running. No printer was added."));
             else{snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(a->error));du_set_text(du_get(&a->ui,STATUS),text);}
             point_end(a);return;
         }
+        if(a->driver_mode){a->driver_installed=1;du_set_text(du_get(&a->ui,STATUS),_("The printer driver was installed."));point_install_finish(a);return;}
         const char *buttons[]={_("Yes"),_("No")};
         if(point_dialog_next(a,POINT_ANSWER_TESTPAGE)){point_install_finish(a);return;}
         du_message(&a->ui,a->point_dialog,_("Add Printer"),_("The printer was installed. Do you want to print a test page?"),
@@ -1077,7 +1192,8 @@ static void idle(void *v)
             int command=a->command;du_job_finish(&a->work);relay_note(a);
             if(command==POINT_DETECT || command==POINT_COMMIT || command==POINT_TESTPAGE){
                 point_install_done(a,command);
-                a->command=0;controls_sync(a);
+                if(!a->work.started)a->command=0;      /* a driver-only installation starts its commit at once: that job keeps its command */
+                controls_sync(a);
                 if(a->close_pending){a->close_pending=0;du_window_close(&a->window);}
                 return;
             }
@@ -1136,7 +1252,15 @@ static void idle(void *v)
             du_set_text(du_get(&a->ui,STATUS),status);
         }
         if(a->command==FINISH)a->network=0;
+        if(a->command==NW_VERIFY){
+            char text[200];
+            if(!a->error){a->nw_declined[0]=0;snprintf(text,sizeof(text),_("The password was saved. Documents for %s print now."),a->nw_server);du_set_text(du_get(&a->ui,STATUS),text);}
+            else if(a->error==EACCES)nw_prompt(a,a->nw_server);
+            else if(a->error==ENOENT){snprintf(text,sizeof(text),_("The NetWare server %s could not be found. Documents wait on this computer."),a->nw_server);du_set_text(du_get(&a->ui,STATUS),text);snprintf(a->nw_declined,sizeof(a->nw_declined),"%s",a->nw_server);}
+            else{snprintf(text,sizeof(text),_("Cannot check the password: %s."),ciuki_strerror(a->error));du_set_text(du_get(&a->ui,STATUS),text);snprintf(a->nw_declined,sizeof(a->nw_declined),"%s",a->nw_server);}
+        }
     }
+    (void)nw_check(a);
     if(!a->work.started && a->handlers && !a->pending_serial){
         if(a->handler_next<a->handler_count){
             int e=a->dispatch(a,a->handlers[a->handler_next]);
@@ -1244,6 +1368,8 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"--test=printers"))continue;
         else if(!strcmp(argv[i],"--properties"))a->requested_properties=1;
         else if(!strcmp(argv[i],"--relay"))a->relay=1;
+        else if(!strncmp(argv[i],"--driver-dir=",13)){if(strlen(argv[i]+13)>=sizeof(a->driver_dir) || argv[i][13]!='/'){drop_free(a);free(a);return 2;}strcpy(a->driver_dir,argv[i]+13);}
+        else if(!strncmp(argv[i],"--driver-name=",14)){if(strlen(argv[i]+14)>=sizeof(a->driver_name) || !argv[i][14]){drop_free(a);free(a);return 2;}strcpy(a->driver_name,argv[i]+14);}
         else if(!strncmp(argv[i],"--printer=",10)){
             char *end;unsigned long n=strtoul(argv[i]+10,&end,10);
             if(a->requested || end==argv[i]+10 || *end!=':' || !end[1] || strlen(end+1)>=sizeof(a->requested_name) || n>=CP_PRINTERS){free(a);return 2;}
@@ -1253,7 +1379,7 @@ int main(int argc,char **argv)
              * printer's queue by index (it prints nothing, so no name check). */
             char *end;unsigned long n=strtoul(argv[i]+8,&end,10);
             if(a->requested || end==argv[i]+8 || *end || n>=CP_PRINTERS){free(a);return 2;}
-            a->requested=1;a->selected=(unsigned)n;a->requested_name[0]=0;
+            a->requested=1;a->selected=(unsigned)n;a->requested_name[0]=0;a->nw_from_queue=1;
         }else if(argv[i][0]=='-'){drop_free(a);free(a);return 2;}
         else {
             char path[FM_PATH];if(a->drop_count==128 || acc_native_path(argv[i],path,sizeof(path))<0){drop_free(a);free(a);return 2;}
@@ -1261,7 +1387,9 @@ int main(int argc,char **argv)
             a->drop_paths=paths;a->drop_paths[a->drop_count]=strdup(path);if(!a->drop_paths[a->drop_count]){drop_free(a);free(a);return 1;}a->drop_count++;
         }
     }
-    if(a->relay && !*a->add_target){drop_free(a);free(a);return pcs_encode(87);}   /* --relay needs the --network= target */
+    a->driver_mode=*a->driver_dir || *a->driver_name;
+    if(a->driver_mode && (!a->relay || !*a->driver_dir || !*a->driver_name || *a->add_target)){drop_free(a);free(a);return a->relay ? pcs_encode(87) : 2;}   /* both parts, with --relay, no printer */
+    if(a->relay && !a->driver_mode && !*a->add_target){drop_free(a);free(a);return pcs_encode(87);}   /* --relay needs the --network= target or a driver */
     extern uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
     fm_registry_exchange=files_registry_exchange;
     du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: Folder Options for the dialogs */
@@ -1271,7 +1399,7 @@ int main(int argc,char **argv)
     a->store_root="/System/PrintDrivers";
     a->install_ops=(struct pp_install_ops){a,install_now,install_poll,install_in_use,install_commit,install_test_page};
     du_window_accept_files(&a->window,1);
-    wizard(a,0); printer_add_requested(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
+    wizard(a,0); printer_add_requested(a);if(a->driver_mode)point_driver_start(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
     int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);point_end(a);
     int status=a->relay ? pcs_encode(relay_result(a)) : r<0;
     free(a->point_map);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return status;

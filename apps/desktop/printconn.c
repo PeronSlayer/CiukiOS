@@ -6,6 +6,7 @@
 #include "desktop.h"
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -27,17 +28,39 @@ static uint32_t exchange_cb(void *ctx, const void *in, uint32_t n, void *out, ui
 { (void)ctx; return desk_w32_exchange(in, n, out, cap, used); }
 static void record_cb(void *ctx, const char *event, uint32_t value)
 { (void)ctx; fprintf(stderr, "%s value=%u\n", event, value); }
-/* Frame thread: Printers on the requested target, through the launcher every program starts with. A launch the launcher defers
- * answers later (desk_launch_completed), as the task scheduler's does. */
-static int launch_cb(void *ctx, const char *target)
+/* Frame thread: Printers for the request, through the launcher every program starts with: `--relay --network=\\server\printer` for AddPrinterConnection and
+ * `--relay --driver-dir=<dir> --driver-name=<driver>` for AddPrinterDriver (continuation 21). A launch the launcher defers answers later (desk_launch_completed),
+ * as the task scheduler's does. */
+static int launch_cb(void *ctx, unsigned kind, const char *path, const char *name)
 {
     struct desktop *d = ctx;
-    char network[W32R_PC_PATH + 16];
-    if (snprintf(network, sizeof(network), "--network=%s", target) >= (int)sizeof(network)) return -ENAMETOOLONG;
-    const char *args[] = { "--relay", network };
+    char first[W32R_PC_PATH + 16], second[W32R_PC_NAME + 16];
+    const char *args[3] = { "--relay", first, second };
+    unsigned count = 2;
+    if (kind == 2) {
+        if (snprintf(first, sizeof(first), "--driver-dir=%s", path) >= (int)sizeof(first) ||
+            snprintf(second, sizeof(second), "--driver-name=%s", name) >= (int)sizeof(second)) return -ENAMETOOLONG;
+        count = 3;
+    } else {
+        if (snprintf(first, sizeof(first), "--network=%s", path) >= (int)sizeof(first)) return -ENAMETOOLONG;
+        args[1] = first;
+    }
     desk_launch_origin(d, DESK_LAUNCH_PRINTCONN, NULL);
-    int result = desk_task_launch_args(d, "printers", args, 2);
+    int result = desk_task_launch_args(d, "printers", args, count);
     return !result && !d->launch_deferred ? -EIO : result;
+}
+/* Frame thread: the caller of the running request is gone. Printers' windows get the user's own Close (a modal prompt of the program is the target
+ * desk_request_close picks, and closing it is its Cancel); when none is left, or the program did not end after the requests, it is terminated. */
+static int close_cb(void *ctx, int pid, int force)
+{
+    struct desktop *d = ctx;
+    unsigned windows = 0;
+    if (pid <= 0) return -EINVAL;
+    if (!force)
+        for (int i = 0; i < DESK_CLIENTS; i++)
+            if (d->clients[i].window && !d->clients[i].internal && d->clients[i].pid == (uint32_t)pid) { desk_request_close(d, i); windows++; }
+    if ((force || !windows) && d->terminate) return d->terminate((uint32_t)pid, SIGTERM) ? -errno : 0;
+    return 0;
 }
 static void poke(void)
 {
@@ -72,6 +95,7 @@ static void *worker(void *unused)
             if (r <= 0 && t <= 0) break;
             if (r < 0) break;                                /* unreachable service: the timed wait retries */
         }
+        if (pcx_check(&g.x) > 0 && g.desktop) desk_wake(g.desktop);   /* the caller left: the frame thread closes the program */
         pthread_mutex_lock(&g.lock);
     }
     pthread_mutex_unlock(&g.lock);
@@ -81,7 +105,7 @@ void desk_printconn_tick(struct desktop *d)
 {
     if (!d) return;
     if (!g.started && !g.failed) {
-        struct pcx_io io = { d, exchange_cb, launch_cb, record_cb };
+        struct pcx_io io = { d, exchange_cb, launch_cb, record_cb, close_cb };
         g.desktop = d;
         pcx_init(&g.x, &io);
         if (pthread_create(&g.thread, NULL, worker, NULL)) { pcx_destroy(&g.x); g.failed = 1; return; }
@@ -90,6 +114,7 @@ void desk_printconn_tick(struct desktop *d)
     if (!g.started) return;
     if (d->power.state) return;                              /* nothing new starts while the session ends */
     if (pcx_launch(&g.x) && pcx_state(&g.x) == PCX_FINISHED) poke();   /* refused before it ran: report it */
+    if (pcx_abandon_tick(&g.x) && pcx_state(&g.x) == PCX_FINISHED) poke();
     if (desk_w32_printconn_event()) poke();
 }
 void desk_printconn_completed(struct desktop *d, int result)

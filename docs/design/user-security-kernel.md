@@ -861,6 +861,20 @@ The broker of the exception above is now a kernel role and a service; implementa
   replies, and the broker keeps the journal and the reference table in `/System/Security/PrintDrivers` (SYSTEM only).
   It runs no vendor code.
 
+#### Server-less driver installation (fx-pointprint continuation 21, 2026-11-28)
+
+The same role and consent record carry the installation of a driver from the computer's own media (the Add Printer Wizard's Have Disk and `AddPrinterDriver`),
+which has no server: the target is the fixed `\\.\LOCAL` (`PP_LOCAL_TARGET`; a valid consent target because the grammar needs only a host part and a queue part,
+and never a network printer because `.` is refused as a server name everywhere else). Windows XP's own rule, which the owner's XP-class roles follow
+(user decision 2026-11-27 for Point and Print, here its complement): only Point and Print *from a server* lets a Standard user install a driver; installing one
+from local media, or creating a printer on a local port, is an administrator's act. So the service and the commit core refuse a request for `\\.\LOCAL`
+from any role but Administrator (`EACCES`, before the stage is read or anything is written; Guest has no consent at all), and a request that says
+`PPW_FLAG_DRIVER_ONLY` is accepted for that target only (`EINVAL` otherwise). A driver-only commit publishes the generation, registers
+`Environments\Windows 4.0\Drivers\<model>` and ends there: no printer, no FINISH, no reference, the consent is spent at once and the journal ends at
+`PP_PHASE_DRIVER_INSTALLED` (5), which recovery treats as complete. A local *printer* (not driver-only) still has the user's own process create it
+(machine list, which an administrator may write) after COMMIT/FINISH as for a connection; the port never crosses the wire. No new role, service, syscall
+or kernel record: the consent table already accepts the target.
+
 ## Devices, administration and authority migration
 
 No identity gains direct port I/O, MMIO, physical memory mapping, arbitrary

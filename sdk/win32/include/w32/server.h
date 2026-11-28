@@ -105,6 +105,9 @@ enum w32r_op {
      *   TAKE: the oldest queued request; reply key = token, type = 1 CONNECT / 2 DRIVER, disposition = the client PID,
      *     data = path NUL name NUL; it is LAUNCHED. 259 (ERROR_NO_MORE_ITEMS) when none waits.
      *   DONE: key = token, type = the Win32 result; a launched request finishes (87 otherwise).
+     *   POLL (continuation 21): key = token. Reply disposition = W32R_PC_LAUNCHED while the caller still waits for it, W32R_PC_FINISHED once the caller
+     *     cancelled it or exited (the desktop then closes the Printers window it opened); 87 when the service no longer has the token (the caller
+     *     collected its result or is gone: the same meaning). Not for a queued request (the desktop only polls what it took).
      * At most W32R_PC_MAX requests in all and W32R_PC_PER_CLIENT per client (170 ERROR_BUSY); a client's exit drops its
      * requests. */
 #define W32R_PC_CONNECT 1u
@@ -113,6 +116,7 @@ enum w32r_op {
 #define W32R_PC_CANCEL 4u
 #define W32R_PC_TAKE 5u
 #define W32R_PC_DONE 6u
+#define W32R_PC_POLL 7u      /* continuation 21: desktop only, is the caller of a taken request still waiting */
 #define W32R_PC_QUEUED 1u
 #define W32R_PC_LAUNCHED 2u
 #define W32R_PC_FINISHED 3u
