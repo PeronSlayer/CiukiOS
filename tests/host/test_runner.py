@@ -1578,9 +1578,10 @@ class F1RecordTests(unittest.TestCase):
                 **self.fat_fixtures(),
                 'ata-fault-blkdebug':ata+[
                     'event=ARM action=read_fault lba=1048575',
-                    'group=ata-fault-blkdebug lba=1048575 result=-5 issued=1 status=41 error=04 elapsed_ms=0 deadline_ms=30000',
-                    'group=ata-fault-blkdebug next_result=-200 subsequent_commands=0 quarantine_retained=1 bios_calls=0',
-                    'case=retained owner=ata0 generation=1 claims=3',
+                    'group=ata-fault-blkdebug lba=1048575 result=-5 issued=12 status=41 error=04 elapsed_ms=40 deadline_ms=180000',
+                    'case=sense class=device key=5 asc=21 ascq=04 lba_valid=1 lba=1048575 retries=5',
+                    'group=ata-fault-blkdebug next_result=0 subsequent_commands=1 channel_kept=1 bios_calls=0',
+                    'case=kept owner=ata0 generation=1 claims=3',
                     'group=ata-fault-blkdebug survivor_ticks=150 survivor_progress=300 survivor_alive=1 eio=1 deadline_met=1']}
 
     def fat_fixtures(self):
@@ -1610,8 +1611,8 @@ class F1RecordTests(unittest.TestCase):
                'case=trace id=3 barrier=1 action=flush',meta]
         for fault in ('write','flush'):
             cache.extend([f'case=error layer=block_driver fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1',
-                          f'case=ata_error fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1 quarantined=1',
-                          'case=ata_quarantine owner=synthetic_ata generation=0 further_commands=0 real_commands=0 next=-200'])
+                          f'case=ata_error fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1 quarantined=0',
+                          'case=ata_in_service owner=synthetic_ata generation=0 further_commands=1 real_commands=0 next=0 quarantined=0'])
         for name in ('cache','cache-unsupported-flush','cache-delayed-error','cache-flush-error'):result[name]=cache
         files=[f'case=file id={i} size={size} sha256='+'c'*64 for i,size in enumerate((0,512,4194304))]
         write=['case=workload workload=zero_patch_v1 seed=12689417 root=F109',

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/ata_chipset.h>
+#include <ciuki/ata_eh.h>
 #include "sata_controller.h"
 #include "../fs/fs_port.h"
 
@@ -136,7 +137,7 @@ static const unsigned sil_regs[4][9]={
 int sata_port_layout(struct sata_port *p, struct sata_host *h, unsigned n)
 {
     if(!p || !h || !h->id || n>=h->id->ports) return -FS_EINVAL;
-    *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=128};
+    *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=128,.spd_limit=UINT32_MAX};
     unsigned bar=0,base=0,stride=1;
     p->scr=(struct sata_reg){SATA_CONFIG,0};
     switch(h->id->kind) {
@@ -348,7 +349,12 @@ static int link_resume(struct sata_port *p,unsigned unit,bool hard)
         if(delay(h,vt6420 ? 200000 : 5000))return -FS_EIO;
         uint32_t s=pr(p,sts,4)&15;
         if(vt6420) {if(s!=1)return s==3 ? 0 : SATA_NO_DEVICE;}
-        else {stable=s==last ? stable+5 : 0;last=s;if(stable>=100 && s!=1)return s==3 ? 0 : SATA_NO_DEVICE;}
+        else {
+            stable=s==last ? stable+5 : 0;last=s;
+            /* fx-ataerr: the negotiated speed (libata link->sata_spd). */
+            if(stable>=100 && s==3)p->sata_spd=(uint8_t)((pr(p,sts,4)>>4)&15);
+            if(stable>=100 && s!=1)return s==3 ? 0 : SATA_NO_DEVICE;
+        }
     } while(h->io->now(h->ctx)<end);
     return SATA_TIMEOUT;
 }
@@ -683,6 +689,41 @@ static void ahci_command(struct sata_port *p,const struct sata_taskfile *tf,unsi
     (void)rd(p->host,5,0x138+0x80*p->number,4);
 }
 
+/* fx-ataerr: the libata class of a failed command, as the donor interrupt
+ * handlers record it (Linux v6.12): libahci.c ahci_error_intr (TF_ERR ->
+ * AC_ERR_DEV; UNK_FIS -> HSM, HBUS/HBUS_DATA -> HOST_BUS, IF_ERR -> ATA_BUS,
+ * each with ATA_EH_RESET; PORT_IRQ_FREEZE bits freeze), sata_promise.c
+ * pdc_error_intr, sata_sil.c sil_host_intr and libata-sff.c
+ * ata_bmdma_port_intr (BMDMA Error -> AC_ERR_HOST_BUS). A command deadline is
+ * AC_ERR_TIMEOUT and freezes the port (ata_scsi_timed_out -> EH); a lost
+ * device or PHY is a hotplug event. An error the device reported in its
+ * taskfile is left to ata_eh_analyze_tf (err_mask 0). */
+static void classify(struct sata_port *p,int e)
+{
+    uint32_t errors=p->errors;
+    p->err_mask=0;p->eh_reset=false;
+    if(!e || e==-FS_EINVAL)return;
+    if(e==SATA_TIMEOUT) {p->err_mask=ATA_AC_TIMEOUT;p->eh_reset=true;return;}
+    if(e==SATA_NO_DEVICE || p->gone) {p->err_mask=ATA_AC_HSM;p->eh_reset=true;return;}
+    if(kind(p)==SATA_AHCI && errors) {
+        if(errors&(1u<<30))p->err_mask|=ATA_AC_DEV;
+        if(errors&(1u<<4)) {p->err_mask|=ATA_AC_HSM;p->eh_reset=true;}
+        if(errors&((1u<<29)|(1u<<28))) {p->err_mask|=ATA_AC_HOST_BUS;p->eh_reset=true;}
+        if(errors&(1u<<27)) {p->err_mask|=ATA_AC_ATA_BUS;p->eh_reset=true;}
+        if(errors&((1u<<29)|(1u<<27)|(1u<<23)|(1u<<22)|(1u<<6)|(1u<<4)))p->eh_reset=true; /* PORT_IRQ_FREEZE */
+        return;
+    }
+    if(kind(p)==SATA_PDC && errors) {
+        if(errors&(1u<<21))p->err_mask|=ATA_AC_DEV;                       /* PDC_DRIVE_ERR */
+        if(errors&((1u<<19)|(1u<<20)))p->err_mask|=ATA_AC_OTHER;            /* OVERRUN/UNDERRUN */
+        if(errors&((1u<<13)|(1u<<14)))p->err_mask|=ATA_AC_ATA_BUS;          /* PDC2 HBA/DMA count */
+        if(errors&((1u<<8)|(1u<<9)|(1u<<10)|(1u<<12)|(1u<<22)|(1u<<23)))p->err_mask|=ATA_AC_HOST_BUS;
+        return;
+    }
+    if(errors&2) {p->err_mask=ATA_AC_HOST_BUS;return;}
+    if(p->status!=0xff && !(p->status&0x80) && (p->status&0x21))return;   /* device error */
+    p->err_mask=ATA_AC_HSM;p->eh_reset=true;
+}
 static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
                     void *buffer,unsigned bytes,unsigned timeout)
 {
@@ -735,7 +776,15 @@ static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
     if(!e && hardware) {
         for(;;) {
             (void)sata_port_irq(p);
-            if(p->gone || p->errors) {e=-FS_EIO;break;}
+            if(p->gone || p->errors) {
+                e=-FS_EIO;
+                /* libahci ahci_qc_fill_rtf: the result taskfile is PxTFD. */
+                if(kind(p)==SATA_AHCI) {
+                    uint32_t tfd=rd(h,5,0x120+0x80*p->number,4);
+                    p->status=(uint8_t)tfd;p->error=(uint8_t)(tfd>>8);
+                }
+                break;
+            }
             bool complete=kind(p)==SATA_AHCI ? !(rd(h,5,0x138+0x80*p->number,4)&1) : (p->irq_status&4)!=0;
             if(complete)break;
             if(h->io->now(h->ctx)>=command_deadline) {e=SATA_TIMEOUT;break;}
@@ -753,6 +802,7 @@ done:
     if(!e && hardware && bytes && !tf->write)memcpy(buffer,p->bounce,bytes);
     p->active=false;
     if(e && e!=SATA_NO_DEVICE)p->frozen=true;
+    classify(p,e);
     return e;
 }
 
@@ -801,7 +851,8 @@ int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
 {
     if(!p || !id)return -FS_EINVAL;
     if(!(fs_rd16(id+98)&0x100) || !(fs_rd16(id+106)&4))return -FS_EOPNOTSUPP;
-    unsigned mask=fs_rd16(id+176)&0x7f;
+    /* fx-ataerr: modes libata's speed-down took away (ata_down_xfermask_limit). */
+    unsigned mask=fs_rd16(id+176)&0x7f&~(unsigned)p->udma_off[unit&1];
     int mode=kind(p)==SATA_SIL ? 5 : 6;
     while(mode>=0 && !(mask&(1u<<mode)))mode--;
     if(mode<0)return -FS_EOPNOTSUPP;
@@ -904,4 +955,47 @@ int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
     if(e)p->frozen=true;
     else sata_port_interrupts(p,true);
     return e;
+}
+/* fx-ataerr: libahci.c ahci_error_handler for a port that is not frozen:
+ * "restart engine" (stop, then start, with PxSERR/PxIS acknowledged as
+ * ahci_error_intr and ahci_port_resume do), then ata_eh_thaw_port. Other
+ * controllers only need their latched status acknowledged; the failed
+ * command already stopped their bus master (execute). */
+int sata_thaw(struct sata_port *p)
+{
+    if(!p || !p->host || !p->table || p->active || p->stopped || p->gone)return -FS_EBUSY;
+    if(kind(p)==SATA_AHCI) {
+        struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
+        if(!sata_port_stop(p)) {p->stopped=true;return -FS_EIO;}
+        wr(h,5,b+0x30,4,rd(h,5,b+0x30,4));wr(h,5,b+0x10,4,rd(h,5,b+0x10,4));
+        wr(h,5,b+0x18,4,rd(h,5,b+0x18,4)|0x10);(void)rd(h,5,b+0x18,4);
+        wr(h,5,b+0x18,4,rd(h,5,b+0x18,4)|1);(void)rd(h,5,b+0x18,4);
+    }
+    (void)status(p,true);
+    (void)sata_port_irq(p);p->irq_status=p->errors=0;
+    p->frozen=false;
+    sata_port_interrupts(p,true);
+    return 0;
+}
+static unsigned fls32(uint32_t v) {unsigned n=0;while(v) {n++;v>>=1;}return n;}
+/* fx-ataerr: libata-sata.c sata_down_spd_limit (spd_limit 0) and
+ * sata_set_spd: mask off the highest allowed speed and every speed at or
+ * above the current one; the SControl SPD field takes the new limit now and
+ * the next hardreset (link_resume keeps that field) negotiates under it.
+ * No SCR access (ICH, PATA ports, VT6420 after its boot sequence): no link
+ * speed to lower, as sata_scr_valid fails in the donor. */
+int sata_down_spd_limit(struct sata_port *p,unsigned unit)
+{
+    if(!p || !p->host || !has_scr(p) || (kind(p)==SATA_VIA && p->host->pci->device==0x3149))return -FS_EOPNOTSUPP;
+    uint32_t sstatus=pr(p,scr_reg(p,0,unit),4),spd=(sstatus&15)==3 ? (sstatus>>4)&15 : p->sata_spd;
+    uint32_t mask=p->spd_limit;
+    if(mask<=1)return -FS_EINVAL;
+    mask&=~(1u<<(fls32(mask)-1));
+    if(spd>1)mask&=(1u<<(spd-1))-1;
+    else if(p->sata_spd)return -FS_EINVAL;
+    if(!mask)return -FS_EINVAL;
+    p->spd_limit=mask;
+    struct sata_reg ctl=scr_reg(p,2,unit);
+    pw(p,ctl,4,(pr(p,ctl,4)&~0xf0u)|((fls32(mask)&15)<<4));(void)pr(p,ctl,4);
+    return 0;
 }

@@ -168,6 +168,11 @@ is discarded, and how Windows 98 bounds the delivery of the failure to programs
 | Native SATA (`sata_native.c` 270-280) | a failed write quarantines the port and stops the channel | no |
 | Host fixtures (`fake.c`, `dos_file_api_test.c`, close-save backend) | per request | yes (host evidence below) |
 
+Note 2026-11-28: fx-ataerr ([design](../design/ata-error-handling.md),
+[validation](fx-ataerr.md)) replaces the ATA and native SATA rows: a failed
+data command now fails per request as Linux libata does, so the round-2 path
+is reachable on IDE/SATA disks too.
+
 ### Host evidence (round 2)
 
 "Before" = the same new tests compiled against HEAD `5e7e2869c` (round 1) sources exported read-only.
