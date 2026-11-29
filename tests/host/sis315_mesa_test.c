@@ -888,7 +888,7 @@ static void check_zs_orders(unsigned cls)
 /* The scenes run here exactly as the vendor-ICD harness runs them; each mark's digest (the comment
  * above lit_expect in lit_scenes.inc) is computed over the CiukiOS streams as lit_digest in
  * test_sis315_vendor.py computes it over the vendor's captures, and compared with the vendor's. */
-#define LIT_MARKS 640
+#define LIT_MARKS 720
 static struct {
     int on;
     unsigned cls;
@@ -969,21 +969,33 @@ static void lit_record(const uint32_t *w, unsigned n)
 #define LIT_MTC(u, s, t) glMultiTexCoord2fARB((GLenum)(u), (s), (t))
 #define LIT_ACT(u) glActiveTextureARB((GLenum)(u))
 #define LIT_EXPECT_ERROR(e) CHECK(glGetError() == (GLenum)(e))
+#define LIT_CALL GLAPIENTRY
+#define LIT_PROC(n) sis315_render_proc(n)
+#define PX_TEXIMAGE3D glTexImage3D
+#define PX_COPYTEXSUB3D glCopyTexSubImage3D
+#define PX_ERROR(vendor, ciukios) do {                                                                    \
+        GLenum got_ = glGetError();                                                                   \
+        if (got_ != (GLenum)(ciukios)) fprintf(stderr, "px_calls.inc:%d: error %x, expected %x\n", __LINE__, got_, (unsigned)(ciukios)); \
+        CHECK(got_ == (GLenum)(ciukios));                                                             \
+        (void)(vendor);                                                                               \
+    } while (0)
 #include "sis315_vendor/lit_scenes.inc"
 
 static void check_lighting(unsigned cls)
 {
     /* Round 11: zpkt, zpku (unlit) and zpkc, the packet boundaries (pkt_calls.inc). */
     static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm", "zlitva", "zlitcm2", "zpkt", "zpku", "zpkc", "zpka",
-                                   "zpkv"};
+                                   "zpkv", "zcap", "zsgis", "zpkm"};
     unsigned compared = 0, deviations = 0;
     uint32_t list_materials = 0, immediate_materials = 1;
     unsigned list_packets = 0, immediate_packets = 0;
     const char *dump = getenv("SIS315_LIT_DUMP");
     lit.detail = getenv("SIS315_LIT_DETAIL");
+    const char *only = getenv("SIS315_LIT_SCENE");   /* diagnostic: one scene, no gates on the table */
     for (unsigned sc = 0; sc < sizeof scenes / sizeof scenes[0]; ++sc) {
         unsigned long hw0, batches0;
-        int unlit = !strcmp(scenes[sc], "zpku");
+        if (only && strcmp(only, scenes[sc])) continue;
+        int unlit = !strcmp(scenes[sc], "zpku") || !strcmp(scenes[sc], "zsgis");
         with_accum = !strcmp(scenes[sc], "zpka");
         create(cls, 1, SIS315_Z16);
         with_accum = 0;
@@ -1002,11 +1014,17 @@ static void check_lighting(unsigned cls)
         CHECK(lit_scenes(0, scenes[sc]));
         glFinish();
         lit.on = 0;
-        if (glGetError() || render.error || refused || violations || render.lit_hw <= hw0 || render.lit_sw)
+        if (glGetError() || render.error || refused || violations || (!unlit && render.lit_hw <= hw0) || render.lit_sw)
             fprintf(stderr, "class 0x%x %s: error %d refused %lu violations %lu lit on the chip %lu, by Mesa %lu\n", cls,
                     scenes[sc], render.error, refused, violations, render.lit_hw - hw0, render.lit_sw);
         CHECK(!glGetError() && !render.error && !refused && !violations);
         CHECK(dump || ((unlit ? render.hw_batches > batches0 : render.lit_hw > hw0) && !render.lit_sw));
+        if (!strcmp(scenes[sc], "zcap")) {
+            /* Round 12 (spec 4, "Packet capacity"): the long draws closed packets at the full block. */
+            CHECK(render.block_closes >= 100);
+            printf("sis315 mesa class 0x%x packet capacity: %lu packets closed past the 32768-word block\n", cls,
+                   render.block_closes);
+        }
         for (int i = 0; i < lit.n; ++i) {
             const struct lit_expect *e = 0;
             if (dump) printf("LIT %s %s %08x %u\n", scenes[sc], lit.m[i].mark, lit.m[i].h, lit.m[i].packets);
@@ -1035,6 +1053,10 @@ static void check_lighting(unsigned cls)
             ++compared;
         }
         destroy();
+    }
+    if (only) {
+        printf("sis315 mesa class 0x%x %s: %u marks match, %u recorded deviations\n", cls, only, compared, deviations);
+        return;
     }
     if (!dump) CHECK(compared + deviations == sizeof lit_expect / sizeof lit_expect[0]);
     CHECK(list_materials == immediate_materials && list_packets == 8 && immediate_packets == 8);
@@ -1071,6 +1093,88 @@ static void check_bitmap_packets(unsigned cls)
     CHECK(lit.n && lit.m[lit.n - 1].packets == 3 && lit.regs[(0x9a10 - 0x8000) / 4] == 0x417f0000u);
     destroy();
     printf("sis315 mesa class 0x%x packet boundaries: a glBitmap splits the packet, the batch keeps its colour\n", cls);
+}
+
+/* Round 12 (lead decision R11-1, spec 9.1): the vendor's extensions Mesa 6.5.3 lacks. GL_EXTENSIONS
+ * (now answered by the stage's Driver.GetString, which Mesa 6.5.3 requires) lists every extension
+ * sisgl.dll lists but GL_EXT_swap_control; every entry point resolves; GL_KTX_buffer_region saves
+ * and restores colour and depth rectangles; glAddSwapHintRectWIN is accepted. GL_SGIS_multitexture
+ * is compared with the vendor through the zsgis digests (check_lighting). */
+static void check_extensions(unsigned cls)
+{
+    static const char *const procs[] = {"glSelectTextureSGIS", "glSelectTextureCoordSetSGIS", "glMultiTexCoordPointerSGIS",
+                                        "glMTexCoord2fSGIS", "glMultiTexCoord1dSGIS", "glMultiTexCoord4svSGIS",
+                                        "glAddSwapHintRectWIN", "glBufferRegionEnabled", "glNewBufferRegion",
+                                        "glDeleteBufferRegion", "glReadBufferRegion", "glDrawBufferRegion"};
+    static uint8_t before[W * H * 4], after[W * H * 4];
+    const char *ext;
+    GLuint (GLAPIENTRY *enabled)(void), (GLAPIENTRY *create_region)(GLenum);
+    void (GLAPIENTRY *read_region)(GLuint, GLint, GLint, GLsizei, GLsizei);
+    void (GLAPIENTRY *draw_region)(GLuint, GLint, GLint, GLsizei, GLsizei, GLint, GLint);
+    void (GLAPIENTRY *delete_region)(GLenum);
+    void (GLAPIENTRY *hint)(GLint, GLint, GLsizei, GLsizei);
+    GLuint colour, depth;
+    GLfloat z = 0;
+    unsigned listed = 0;
+    create(cls, 1, SIS315_Z16);
+    ext = (const char *)glGetString(GL_EXTENSIONS);
+    CHECK(ext != NULL);
+    for (unsigned i = 0; i < sizeof sgis_vendor_extensions / sizeof sgis_vendor_extensions[0]; ++i) {
+        const char *name = sgis_vendor_extensions[i], *p = ext;
+        size_t n = strlen(name);
+        int found = 0;
+        if (!strncmp(name, "WGL_", 4) || !strcmp(name, "GL_EXT_swap_control")) continue;
+        while ((p = strstr(p, name)) != NULL) {
+            if ((p == ext || p[-1] == ' ') && (p[n] == ' ' || !p[n])) { found = 1; break; }
+            p += n;
+        }
+        if (!found) fprintf(stderr, "class 0x%x: %s not in GL_EXTENSIONS\n", cls, name);
+        CHECK(found);
+        ++listed;
+    }
+    for (unsigned i = 0; i < sizeof procs / sizeof procs[0]; ++i) CHECK(sis315_render_proc(procs[i]) != NULL);
+    CHECK(!sis315_render_proc("glSelectTextureTransformSGIS") && !sis315_render_proc("glNewObjectBufferATI"));
+    enabled = (GLuint (GLAPIENTRY *)(void))sis315_render_proc("glBufferRegionEnabled");
+    create_region = (GLuint (GLAPIENTRY *)(GLenum))sis315_render_proc("glNewBufferRegion");
+    read_region = (void (GLAPIENTRY *)(GLuint, GLint, GLint, GLsizei, GLsizei))sis315_render_proc("glReadBufferRegion");
+    draw_region = (void (GLAPIENTRY *)(GLuint, GLint, GLint, GLsizei, GLsizei, GLint, GLint))sis315_render_proc("glDrawBufferRegion");
+    delete_region = (void (GLAPIENTRY *)(GLenum))sis315_render_proc("glDeleteBufferRegion");
+    hint = (void (GLAPIENTRY *)(GLint, GLint, GLsizei, GLsizei))sis315_render_proc("glAddSwapHintRectWIN");
+    CHECK(enabled() == 1 && create_region(4) == 0 && !glGetError());
+    /* colour (back buffer) and depth: draw, save, clear, restore, compare */
+    glClearColor(0.25f, 0.5f, 0.75f, 1.0f); glClearDepth(0.25);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glColor4f(1, 0, 0, 1);
+    glBegin(GL_TRIANGLES); glVertex2f(-0.75f, -0.75f); glVertex2f(0.75f, -0.75f); glVertex2f(0, 0.75f); glEnd();
+    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, before);
+    colour = create_region(1);
+    depth = create_region(2);
+    CHECK(colour && depth && colour != depth);
+    read_region(colour, 0, 0, W, H);
+    read_region(depth, 0, 0, W, H);
+    glClearColor(0, 0, 0, 1); glClearDepth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    draw_region(colour, 0, 0, W, H, 0, 0);
+    draw_region(depth, 0, 0, W, H, 0, 0);
+    read_region(77, 0, 0, 4, 4);   /* an unknown handle: nothing */
+    hint(0, 0, -1, 4);
+    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, after);
+    glReadPixels(1, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &z);
+    CHECK(!glGetError() && !render.error && !refused && !violations);
+    CHECK(!memcmp(before, after, sizeof before));
+    CHECK(z > 0.24f && z < 0.26f);
+    /* a part of the region to another place */
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_region(colour, W / 2, H / 2, W / 4, H / 4, 0, 0);
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, after);
+    CHECK(!memcmp(after, &before[4 * (W / 2 + (H / 2) * W)], 4));
+    delete_region(colour);
+    delete_region(depth);
+    draw_region(colour, 0, 0, 4, 4, 0, 0);   /* deleted: nothing */
+    CHECK(!glGetError());
+    destroy();
+    printf("sis315 mesa class 0x%x vendor extensions: %u of sisgl.dll's GL extensions listed, KTX regions restored\n",
+           cls, listed);
 }
 
 /* Round 10: lit triangles with glMaterial between glBegin and glEnd (Mesa lights them, the chip
@@ -1182,12 +1286,17 @@ static void run(unsigned cls, const struct scene *s)
 int main(void)
 {
     static const unsigned classes[2] = {0x400, 0x800};
+    if (getenv("SIS315_LIT_SCENE")) {   /* diagnostic */
+        for (unsigned c = 0; c < 2; ++c) check_lighting(classes[c]);
+        return 0;
+    }
     for (unsigned c = 0; c < 2; ++c)
         for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; ++i) run(classes[c], &scenes[i]);
     for (unsigned c = 0; c < 2; ++c) check_zs_orders(classes[c]);
     for (unsigned c = 0; c < 2; ++c) check_lighting(classes[c]);
     for (unsigned c = 0; c < 2; ++c) check_list_materials(classes[c]);
     for (unsigned c = 0; c < 2; ++c) check_bitmap_packets(classes[c]);
+    for (unsigned c = 0; c < 2; ++c) check_extensions(classes[c]);
     printf("sis315 mesa: all checks PASS\n");
     return 0;
 }

@@ -118,6 +118,14 @@ typedef void (WINAPI *v_i_ff_i_ff)(int, float, float, int, float, float);
 #define glPolygonOffset GLF(319, v_ff)
 #define glTexCoordPointer GLF(320, v_ptr)
 #define glCopyTexSubImage2D GLF(326, v_8i)
+/* round 12 (px_calls.inc) */
+typedef void (WINAPI *v_7i)(int, int, int, int, int, int, int);
+typedef void (WINAPI *v_6i)(int, int, int, int, int, int);
+typedef void (WINAPI *v_9i)(int, int, int, int, int, int, int, int, int);
+typedef void (WINAPI *v_tex3d)(int, int, int, int, int, int, int, int, int, const void *);
+#define glCopyTexImage1D GLF(323, v_7i)
+#define glCopyTexImage2D GLF(324, v_8i)
+#define glCopyTexSubImage1D GLF(325, v_6i)
 #define glDeleteTextures GLF(327, v_i_p)
 #define glPrioritizeTextures GLF(331, v_i_up_fp)
 #define glPopClientAttrib GLF(334, v_v)
@@ -157,6 +165,21 @@ typedef void (WINAPI *v_i_ff_i_ff)(int, float, float, int, float, float);
 #define LIT_MTC(u, s, t) ((void (WINAPI *)(int, float, float))ext("glMultiTexCoord2fARB"))((u), (s), (t))
 #define LIT_ACT(u) ((void (WINAPI *)(int))ext("glActiveTextureARB"))((u))
 #define LIT_EXPECT_ERROR(e) ((void)(e))
+/* Round 12 (ext_calls.inc): the extension entry points by name and their GL types. */
+#define LIT_CALL WINAPI
+#define LIT_PROC(n) ext(n)
+typedef unsigned GLenum;
+typedef float GLfloat;
+typedef int GLint;
+typedef int GLsizei;
+/* Round 12 (px_calls.inc): the GL 1.2 calls by the EXT names sisgl.dll resolves, the GL error read. */
+#define PX_TEXIMAGE3D ((v_tex3d)ext("glTexImage3DEXT"))
+#define PX_COPYTEXSUB3D ((v_9i)ext("glCopyTexSubImage3DEXT"))
+#define PX_ERROR(vendor, ciukios) do {                                                                \
+        unsigned got_ = ((unsigned (WINAPI *)(void))tbl[1 + 261])();                                    \
+        lg("PXERR %u vendor %x got %x\n", __LINE__, (unsigned)(vendor), got_);                            \
+        (void)(ciukios);                                                                              \
+    } while (0)
 #undef glTexEnvfv   /* the shared scenes pass the pointer (the scenes above pass it as an int) */
 #define glTexEnvfv GLF(185, v_ii_fv)
 #include "lit_scenes.inc"
@@ -205,6 +228,15 @@ static int run_pkb(DWORD *tbl, const char *scene)
     mark("b_bitmap"); va_plain_tri(tbl); glColor4fv(c1); glRasterPos2f(0.5f, 0.5f);
     glBitmap(8, 8, 0.0f, 0.0f, 0.0f, 0.0f, b8); glRasterPos2f(0.0f, 0.0f); va_plain_tri(tbl); glFinish();
     glDisable(0x0B57); glDisable(0x0B50);
+    return 1;
+}
+/* Round 12, zext (vendor only): sisgl.dll's GL_EXTENSIONS and GL_VERSION into the log (compared with
+ * sgis_vendor_extensions of ext_calls.inc by test_sis315_vendor.py test_extensions). */
+static int run_zext(DWORD *tbl, const char *scene)
+{
+    if (strcmp(scene, "zext")) return 0;
+    lg("EXT %s\n", glGetString(0x1F03));
+    lg("VER %s\n", glGetString(0x1F02));
     return 1;
 }
 /* Round 11, zpkx (vendor only): the state-setting entry points sisgl.dll implements and Mesa 6.5.3

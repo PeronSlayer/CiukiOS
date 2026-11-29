@@ -1898,17 +1898,21 @@ static void test_round9(unsigned cls)
         CHECK(sis315_3d_verify(&b, mut, n) == -EINVAL);
     }
 
-    /* 4. Lead decision 3: the largest packet sisgl.dll sends, 2988 eleven-word lit vertices (32868
-     * words, [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0], class 0x400), is admitted; one triangle more is
-     * refused. */
+    /* 4. Lead decision 3: the largest packet sisgl.dll sends in zbig, 2988 eleven-word lit vertices (32868
+     * words, [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0], class 0x400), is admitted. Round 12 (spec 4,
+     * "Packet capacity"): so is the largest the capacity rule allows (SIS315_3D_MAX_PACKET, the 32768-word
+     * block plus a chunk of 144 eleven-word triangles: 3408 vertices, 37488 words, are the most whole
+     * triangles in it); one triangle more is refused. */
     {
+        static const unsigned counts[3] = {2988, 3408, 3411};
         unsigned q, tail, m2 = 0;
         n = scene_lit(&t, 1, 2, l.texture, words, SIS315_3D_MAX_WORDS);
         q = first_packet(words, n);
         CHECK((words[q + 1] & 0xfffffu) == 66u);      /* six eleven-word vertices */
         tail = q + 2 + 66;
-        for (unsigned extra = 0; extra < 2; ++extra) {
-            unsigned verts = 2988 + 3 * extra, len = verts * 11;
+        CHECK(3408u * 11u <= SIS315_3D_MAX_PACKET && 3411u * 11u > SIS315_3D_MAX_PACKET);
+        for (unsigned extra = 0; extra < 3; ++extra) {
+            unsigned verts = counts[extra], len = verts * 11;
             m2 = 0;
             memcpy(big, words, q * 4u); m2 = q;
             big[m2++] = SIS315_PACKET3D;
@@ -1917,9 +1921,8 @@ static void test_round9(unsigned cls)
             /* the words after the first packet up to the next record (the end sequence) */
             for (unsigned k = tail; k < n && words[k] != SIS315_PACKET3D; ++k) big[m2++] = words[k];
             CHECK(m2 <= SIS315_3D_MAX_WORDS);
-            if (!extra) {
+            if (extra < 2) {
                 static struct sis315_model m;
-                CHECK(len == SIS315_3D_MAX_PACKET);
                 CHECK(!sis315_3d_verify(&b, big, m2));
                 sis315_model_init(&m, vram, VRAM, 0, cls);
                 m.allowed = binding_allows; m.allowed_ctx = (void *)&b;

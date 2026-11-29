@@ -1,9 +1,12 @@
 #define AGP_SIZE (4u << 20)
 static uint8_t *agp;
 static DWORD chip_ver = 6;
-static FILE *capf; static long cap_bytes; static const long cap_cap = 4L << 20;
+/* Round 12: SIS_CAPMAX (MiB, at most 32) raises the capture's bound for the zcap scene. */
+static FILE *capf; static long cap_bytes, cap_cap = 4L << 20;
 static void cap_put(DWORD tag, DWORD n, const DWORD *p)
 {
+    if (getenv("SIS_CAPMAX") && atoi(getenv("SIS_CAPMAX")) > 4 && atoi(getenv("SIS_CAPMAX")) <= 32)
+        cap_cap = (long)atoi(getenv("SIS_CAPMAX")) << 20;
     if (!capf || cap_bytes + 8 + 4L * n > cap_cap) return;
     fwrite(&tag, 4, 1, capf); fwrite(&n, 4, 1, capf); if (n) fwrite(p, 4, n, capf);
     cap_bytes += 8 + 4L * n; fflush(capf);

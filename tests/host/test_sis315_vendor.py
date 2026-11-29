@@ -42,8 +42,13 @@ SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'm
           'zlitva', 'zlitcm2', 'zlitcap',
           # round 11: the packet-boundary scenes of tests/host/sis315_vendor/pkt_calls.inc and, vendor
           # only, zpkb and zpkx (sisload_lit.inc)
-          'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv', 'zpkb', 'zpkx']
-LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm', 'zlitva', 'zlitcm2', 'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv')
+          'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv', 'zpkb', 'zpkx',
+          # round 12: the packet-capacity scene of tests/host/sis315_vendor/cap_calls.inc, the
+          # GL_SGIS_multitexture scene of ext_calls.inc, the copy-texture/pixel/colour-matrix probes of
+          # px_calls.inc and, vendor only, zext (the extension string, sisload_lit.inc)
+          'zcap', 'zsgis', 'zpkm', 'zext']
+LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm', 'zlitva', 'zlitcm2', 'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv', 'zcap',
+              'zsgis', 'zpkm')
 # Round 9, spec 5.1: the zlitcm probes after which sisgl.dll runs its lighting validation (it takes
 # the new glColorMaterial mode); the others leave its words as they were.
 LIT_TRIGGERS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 21, 22, 23, 28, 30, 31, 34, 35}
@@ -92,6 +97,10 @@ PK_COLOUR_400 = {0: [PK_C0], 1: [PK_C0], 2: [PK_C0], 3: [PK_C0], 4: [PK_C0, PK_C
 # Class 0x800 splits at the validations k8 (glShadeModel), k21, k22 (glLight), k31 (glBitmap), k38 (the
 # glPopAttrib of the accumulation group restores glClearAccum), keeping c0.
 PK_COLOUR_330 = {**PK_COLOUR_400, **{k: [PK_C0, PK_C0] for k in (8, 21, 22, 31, 38)}}
+# Round 12: marks whose vendor words differ from run to run of the same capture (a fan or polygon drawn
+# from vertex arrays in the four-word layout: sisgl.dll's extra triangles come from memory it did not
+# write, item R12-3); recorded deviations whose digests are not compared.
+LIT_UNSTABLE = {('zcap', 'c0_a6'), ('zcap', 'c0_a9')}
 PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6'),
              ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6'),
              # round 5: tests/host/sis315_vendor/zs_orders.inc
@@ -182,6 +191,34 @@ def packets3d(path):
                     i += 2 + (words[i + 1] & 0xFFFFF)
                 else:
                     i += 1
+    return out
+
+
+def capacity_blocks(path):
+    """Round 12: mark -> [(words before the packet in its submission, packet words)] for each
+    submission that holds one 3D vertex packet (the long draws of zcap)."""
+    out, current = {}, None
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = []
+        elif tag == TAG_CMDS and current is not None:
+            i, found = 0, []
+            while i + 1 < len(words):
+                h = words[i]
+                if h == 0x168F0000:
+                    i += 1
+                elif (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    i += 2
+                elif h >> 30 == 2:
+                    n = words[i + 1] & 0xFFFFF
+                    if (h & 0xFFFF0000) == 0xB68A0000:
+                        found.append((i, n))
+                    i += 2 + n
+                else:
+                    i += 1
+            if len(found) == 1:
+                out[current].append(found[0])
     return out
 
 
@@ -464,6 +501,8 @@ class SiS315Vendor(unittest.TestCase):
         if scene in ('formats', 'narrow'):
             (RUN / 'tex').mkdir(exist_ok=True)
             env['SIS_TEXDIR'] = str(RUN / 'tex')
+        if scene == 'zcap':
+            env['SIS_CAPMAX'] = '32'    # round 12: about 18 MiB of long primitives, bounded at 32 MiB
         if scene == 'zbm':
             # round 7: the bitmap cache's first 64 KiB after each mark, one directory per run
             (RUN / ('tex.' + name)).mkdir(exist_ok=True)
@@ -889,8 +928,10 @@ class SiS315Vendor(unittest.TestCase):
                         continue
                     row = expect.get((scene, mark))
                     self.assertIsNotNone(row, (scene, mark))
-                    self.assertEqual(digest, row[0 if cls == 0x400 else 1], (chip, scene, mark))
                     seen.add((scene, mark))
+                    if (scene, mark) in LIT_UNSTABLE:
+                        continue
+                    self.assertEqual(digest, row[0 if cls == 0x400 else 1], (chip, scene, mark))
         self.assertEqual(seen, set(expect))
         deviations = {k for k, v in expect.items() if v[2] == 'LIT_DEVIATES'}
         self.assertEqual(deviations, {('zlit', 'l_flat'), ('zlitcm', 'cm_probe21')} |
@@ -898,7 +939,13 @@ class SiS315Vendor(unittest.TestCase):
                          # round 10: packets merged across Mesa pipeline runs, the compile-and-execute
                          # list colour, a list's per-vertex materials (spec 5.1)
                          # round 11: the merged packets now match (pkt_calls.inc copies the boundaries)
-                         {('zlitva', m) for m in ('l_compile_execute', 'l_materials', 'l_replay')})
+                         {('zlitva', m) for m in ('l_compile_execute', 'l_materials', 'l_replay')} |
+                         # round 12: fans and polygons from vertex arrays (item R12-3), a long draw
+                         # after a glClear (item R12-1)
+                         {('zcap', m) for m in ('c0_a6', 'c0_a9', 'c8_a6', 'c8_a9', 'c0_clr')} |
+                         # round 12: a glBitmap at an invalid raster position (round 8), the colour
+                         # matrix mode sisgl.dll lacks (item R12-7)
+                         {('zpkm', m) for m in ('m_probe12', 'm_pk12', 'm_pk13', 'm_pk15', 'm_pk16')})
 
     def test_lighting_words(self):
         """Round 9, spec 5.1: the facts the specification cites from the lighting captures."""
@@ -1055,10 +1102,76 @@ class SiS315Vendor(unittest.TestCase):
             m = self.capture(f'zpkb.{chip}')
             self.assertEqual({v for r, v in m['b_bitmap'] if r == 0x9A10}, {PK_C0}, chip)
 
+    def test_packet_capacity(self):
+        """Round 12, spec 4 "Packet capacity": sisgl.dll closes a packet after the chunk that takes its
+        command buffer past 32768 words [C:zcap]. Every packet followed by another of the same draw
+        ends past the block, and one chunk earlier it was not (the chunk of the mark's path and
+        primitive, in vertices of the mark's layout); the next packet starts a new submission."""
+        words = {0: 4, 8: 11}
+        # vertices per chunk: glBegin/glEnd 36 inputs (strips, fans, polygons 34 triangles, line
+        # strips and loops 35 segments, quads 9, quad strips 17); arrays 144 (72 line-strip inputs,
+        # 36 for triangle and quad strips)
+        chunk = {'t': 36, 'm0': 36, 'm1': 36, 'm2': 70, 'm3': 70, 'm5': 102, 'm6': 102, 'm7': 54, 'm8': 102,
+                 'm9': 102, 'a0': 144, 'a1': 144, 'a2': 142, 'a3': 142, 'a5': 102, 'a7': 216, 'a8': 102, 'at': 144,
+                 'e': 144}
+        for chip in CHIPS:
+            checked = 0
+            for tag_mark, blocks in capacity_blocks(RUN / f'cap.zcap.{chip}').items():
+                lay, _, kind = tag_mark[1:].partition('_')
+                if tag_mark[0] != 'c' or not lay.isdigit() or int(lay) not in words or kind not in chunk:
+                    continue
+                vw = words[int(lay)]
+                for (head, n), _ in zip(blocks, blocks[1:]):   # every packet but the draw's last
+                    self.assertGreater(head + 2 + n, 32768, (chip, tag_mark))
+                    self.assertLessEqual(head + 2 + n - chunk[kind] * vw, 32768, (chip, tag_mark))
+                    checked += 1
+            self.assertEqual(checked, 70, chip)
+        largest = max(n for chip in CHIPS for blocks in capacity_blocks(RUN / f'cap.zcap.{chip}').values()
+                      for _, n in blocks)
+        verify = (ROOT / 'src/kernel/drivers/video/sis/sis315_3d_verify.h').read_text()
+        limit = int(re.search(r'#define SIS315_3D_MAX_PACKET (\d+)u', verify).group(1))
+        self.assertEqual(largest, 33792)             # c8_apre: 48 array triangles, then the long draw
+        self.assertEqual(limit, 32768 + 144 * 3 * 11)
+        self.assertGreaterEqual(limit, largest)
+
+    def test_extensions(self):
+        """Round 12 (lead decision R11-1, spec 9.1): sisgl.dll's GL_EXTENSIONS is the list of
+        ext_calls.inc (sgis_vendor_extensions), both classes; GL_VERSION 1.2.1 on class 0x400, 1.3.0 on
+        class 0x800 [C:zext]; the Mesa test
+        checks CiukiOS lists the same (all but GL_EXT_swap_control)."""
+        listed = re.findall(r'"((?:GL|WGL)_\w+)",', (HARNESS / 'ext_calls.inc').read_text())
+        for chip in CHIPS:
+            log = (RUN / f'log.zext.{chip}').read_text(errors='replace')
+            ext = re.search(r'^EXT (.*)$', log, re.M).group(1).split()
+            self.assertEqual(sorted(ext), sorted(listed), chip)
+            self.assertEqual(re.search(r'^VER (.*)$', log, re.M).group(1).strip(), {'7': '1.2.1', '16': '1.3.0'}[chip])
+        for name in ('GL_KTX_buffer_region', 'GL_SGIS_multitexture', 'GL_WIN_swap_hint'):
+            self.assertIn(name, listed)
+        for absent in ('GL_ARB_imaging', 'GL_ATI_vertex_array_object', 'GL_NV_vertex_array_range'):
+            self.assertNotIn(absent, listed)
+
+    def test_copy_and_pixel_probes(self):
+        """Round 12, spec 4 and 5.1: the copy-texture calls close the packet and end the colour-material
+        batch at every call, failing ones included; the pixel calls in error cases and at an invalid
+        raster position do neither; glMatrixMode(GL_COLOR) is GL_INVALID_ENUM (no GL_ARB_imaging); only
+        glBitmap validates [C:zpkm]. The errors are the ones sisgl.dll reported (PXERR lines)."""
+        for chip in CHIPS:
+            m = self.capture(f'zpkm.{chip}')
+            pk = packets3d(RUN / f'cap.zpkm.{chip}')
+            src = lambda mark: last(m[mark], 0x9A00) & ~0xE0000
+            self.assertEqual([k for k in range(17) if src(f'm_probe{k}') != src(f'm_base{k}')], [12], chip)
+            self.assertEqual([len(pk[f'm_pk{k}']) for k in range(17)],
+                             [2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 3, 2, 1, 2, 2], chip)
+            self.assertEqual([k for k in range(17) if pk[f'm_pk{k}'][-1] == PK_C1], [0, 1, 2, 3, 4, 5], chip)
+            errors = re.findall(r'^PXERR \d+ vendor (\w+) got (\w+)$', (RUN / f'log.zpkm.{chip}').read_text(errors='replace'), re.M)
+            self.assertGreaterEqual(len(errors), 2 * 17)
+            self.assertEqual([e for e in errors if e[0] != e[1]], [], chip)
+
     def test_largest_packet(self):
-        """Round 9, lead decision 3: the largest vertex packet sisgl.dll sends is 32868 words (2988
-        eleven-word lit vertices, class 0x400 [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0]); the
-        verifier's SIS315_3D_MAX_PACKET is that value and one copied stream holds it."""
+        """Round 9, lead decision 3: the largest vertex packet sisgl.dll sends in zbig and zbig2 is
+        32868 words (2988 eleven-word lit vertices, class 0x400 [C:zbig/b_lit_cm_tex2_11,
+        zbig2/g_l8_p0]); round 12: the verifier's SIS315_3D_MAX_PACKET is the capacity rule's bound
+        (test_packet_capacity) and one copied stream holds it."""
         verify = (ROOT / 'src/kernel/drivers/video/sis/sis315_3d_verify.h').read_text()
         limit = int(re.search(r'#define SIS315_3D_MAX_PACKET (\d+)u', verify).group(1))
         words = int(re.search(r'#define SIS315_3D_MAX_WORDS (\d+)u', verify).group(1))
@@ -1071,7 +1184,7 @@ class SiS315Vendor(unittest.TestCase):
                             largest[chip] = max(largest.get(chip, 0), n)
         self.assertEqual(largest['7'], 32868)
         self.assertLessEqual(largest['16'], 32868)
-        self.assertEqual(limit, 32868)
+        self.assertGreaterEqual(limit, 32868)
         self.assertGreaterEqual(words, limit + 1024)
 
     def test_clear_clip(self):

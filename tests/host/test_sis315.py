@@ -140,8 +140,18 @@ class SiS315(unittest.TestCase):
         # Round 11: pkt_calls.inc (zpkt, zpku, zpkc, zpka, zpkv: where sisgl.dll closes its vertex packet
         # and ends its colour-material batch, spec 4); the five merged-packet deviations of round 10
         # now match: 1545 marks, ten deviations.
-        self.assertEqual(result.count("lighting: 1545 marks match sisgl.dll's lighting words and lit vertices, "
-                                      "10 recorded deviations"), 2)
+        # Round 12: cap_calls.inc (zcap: long primitives and separate draws that fill sisgl.dll's vertex
+        # block, spec 4 "Packet capacity"; deviations: fans and polygons from vertex arrays, R12-3, and a
+        # long draw after a glClear, R12-1), ext_calls.inc (zsgis, GL_SGIS_multitexture as sisgl.dll
+        # implements it), px_calls.inc (zpkm: copy-texture calls, pixel calls in error cases and at an
+        # invalid raster position, the colour matrix mode; deviations: a glBitmap at an invalid raster
+        # position, round 8, and the colour matrix mode sisgl.dll lacks, R12-7).
+        self.assertEqual(result.count("lighting: 1657 marks match sisgl.dll's lighting words and lit vertices, "
+                                      "20 recorded deviations"), 2)
+        self.assertEqual(len(re.findall(r'packet capacity: \d{3,} packets closed past the 32768-word block', result)), 2)
+        # Round 12 (R11-1): the vendor's GL extensions advertised (all but GL_EXT_swap_control), KTX.
+        self.assertEqual(result.count("vendor extensions: 49 of sisgl.dll's GL extensions listed, KTX regions "
+                                      "restored"), 2)
         # Round 11: a glBitmap splits the packet and the batch keeps its colour (the vendor's zpkb).
         self.assertEqual(result.count('packet boundaries: a glBitmap splits the packet, the batch keeps its colour'), 2)
         # Round 10: per-vertex materials in display lists (the vbo_save_draw.c backport) draw as in
@@ -261,7 +271,7 @@ class SiS315(unittest.TestCase):
             self.assertTrue(covered, hex(reg))
         for literal in ('0x168F0000', '0x36800000', '0xB68A0000', '0x968A0005', '0x62100000'):
             self.assertIn(literal, spec)
-        for item in range(1, 18):   # exact-chip items E1-E17 (Section 10)
+        for item in range(1, 19):   # exact-chip items E1-E18 (Section 10)
             self.assertRegex(spec, r'(?m)^\| E%d \|' % item)
         for section in ('### 6.2 Depth, stencil', '### 6.4 Texture registers', '### 6.5 Texture environment',
                         '### 6.6 Fog', '### 7.2 The 3D clear', '## 11. The first-use functional test',

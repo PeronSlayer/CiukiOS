@@ -12,7 +12,9 @@ clip words of its 3D clear (7.2) and the other calls that validate its state (`g
 `glRasterPos` in `GL_FEEDBACK` (6.2); round 9 (2026-11-29, lead decisions) the chip's transform-and-lighting
 engine as the ICD programs it (Section 5.1), the largest vertex packet (Section 4) and colours clamped to [0, 1]
 before the packer (7.4); round 11 (2026-11-29, lead decision R10-2) where the ICD closes its vertex packet and
-ends its colour-material batch (Section 4, "Packet boundaries"). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+ends its colour-material batch (Section 4, "Packet boundaries"); round 12 (2026-11-29, lead decisions R11-1 to
+R11-3) how full the ICD fills a packet (Section 4, "Packet capacity"), the copy-texture, pixel and colour-matrix
+calls at the packet boundaries, and the extensions it advertises that Mesa 6.5.3 lacks (Section 9.1). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -123,11 +125,14 @@ coordinates instead: 0x8ADC = `0x48`, x and y in pixels (origin top-left), z the
 zero colour word, as a pre-transformed six-vertex quad with 0x8AE8 = `0x300000A8` (class 0x400) or
 `0x30000428` (class 0x800) [C:stencil/s_clear_zs, both classes].
 
-Packet size (round 9, lead decision 3). The ICD fills a packet up to its vertex block: the largest it sends is
-32868 words, 2988 eleven-word lit vertices (class 0x400 [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0]; the other
-layouts give 32544 to 32760 words, class 0x800 at most 32760). The verifier admits packets of up to that size
-(`SIS315_3D_MAX_PACKET` 32868, one copied stream `SIS315_3D_MAX_WORDS` 34816 words) with the bounds and
-ownership checks unchanged; the CiukiOS encoder itself sends at most 3072 words per packet.
+Packet size (round 9, lead decision 3; round 12, lead decision R11-3). The ICD fills a packet up to its vertex
+block, by the rule of "Packet capacity" below: the largest packet of zbig and zbig2 is 32868 words, 2988
+eleven-word lit vertices (class 0x400 [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0]), the largest of round 12's zcap
+33792 words [C:zcap/c8_apre], and the rule allows up to the 32768-word block plus one chunk of 144 eleven-word
+triangles (4752 words). The verifier admits packets of up to that bound (`SIS315_3D_MAX_PACKET` 37520, one copied
+stream `SIS315_3D_MAX_WORDS` 40960 words) with the bounds and ownership checks unchanged; CiukiOS fills its packets
+by the same rule (`SIS315_MAX_PACKET_WORDS`, render record `SIS315_RENDER_WORDS` 40960 words, staging for 9380
+vertices).
 
 Register 0x8AE8 selects primitive and shading [C:lines, blends]:
 
@@ -180,7 +185,18 @@ Calls that close the packet, both classes:
   `GL_SCISSOR_BIT` [C:l_c28, l_p86, l_p92, l_p94, l_p100, l_r24-l_r27, l_r35, zpkc/k34-k37];
 - `glClear`, `glBitmap`, `glReadPixels`, `glDrawPixels`, `glCopyPixels`, `glCopyTexSubImage2D` (also when it fails
   for want of a texture image), every `glAccum` operation (with the accumulation buffer every ICD pixel format has),
-  `glFlush`, `glFinish` [C:l_p156, l_p118, l_p158, l_p159, l_p66, l_p80-l_p82, zpkc/k30, zpka/a_pk0-a_pk6].
+  `glFlush`, `glFinish` [C:l_p156, l_p118, l_p158, l_p159, l_p66, l_p80-l_p82, zpkc/k30, zpka/a_pk0-a_pk6];
+- round 12: `glCopyTexImage1D`, `glCopyTexImage2D`, `glCopyTexSubImage1D` and `glCopyTexSubImage3DEXT` at every
+  call, also one that fails (level -1, a wrong target) [C:zpkm/m_pk0-m_pk5].
+
+Round 12, not closing on either class and not validating [C:zpkm/m_pk6-m_pk11, m_probe6-m_probe11]: the pixel
+calls in error cases (`glDrawPixels` with an invalid format or a negative width, `glReadPixels` with an invalid
+type, `glCopyPixels` with an invalid type: `GL_INVALID_ENUM`/`GL_INVALID_VALUE`, as the harness read them) and
+`glDrawPixels`/`glCopyPixels` at an invalid raster position. `glBitmap` at an invalid raster position validates and
+draws its quad (round 8: the quad is not copied) [C:m_probe12, m_pk12]. The ICD has no `GL_ARB_imaging`:
+`glMatrixMode(GL_COLOR)` is `GL_INVALID_ENUM`, so the matrix calls after it act on the model-view and close the
+packet as above [C:m_pk13-m_pk16]; CiukiOS keeps Mesa 6.5.3's colour matrix, which acts on no chip state and
+closes nothing (report item R12-7).
 
 Calls that close it on class 0x800 only: every call after which the ICD runs its lighting validation
 (Section 5.1, the value in force included where it validates), `glEnable`/`glDisable(GL_LINE_STIPPLE)` when it
@@ -198,8 +214,9 @@ arrays, `glGetProgramivARB`) and, vendor only, the entry points Mesa 6.5.3 lacks
 The colour-material batch (Section 5.1) is not the packet: a packet closed for a changed state, a matrix, a
 validation, `glClear` or `glBitmap` keeps the batch's material words, and only these calls end the batch, so the
 next packet takes the colour-material colour again: `glFlush`, `glFinish`, `glReadPixels`, `glDrawPixels`,
-`glCopyPixels`, `glCopyTexSubImage2D`, `glAccum`, a `glMaterial*` call that closes the packet, `glPopAttrib` with
-`GL_LIGHTING_BIT` and `glEnable(GL_COLOR_MATERIAL)` [C:zpkc/k4-k38, zpka/a_pk0-a_pk6, zpkb/b_bitmap].
+`glCopyPixels`, `glCopyTexSubImage2D`, the other copy-texture calls of round 12, `glAccum`, a `glMaterial*` call
+that closes the packet, `glPopAttrib` with `GL_LIGHTING_BIT` and `glEnable(GL_COLOR_MATERIAL)` [C:zpkc/k4-k38,
+zpka/a_pk0-a_pk6, zpkb/b_bitmap, zpkm/m_pk0-m_pk5].
 
 The ICD fills a packet up to its vertex block (above). A `glBitmap` inside an open packet makes the ICD dispatch
 that packet with its length word still 0, its vertices following unframed, before the bitmap block
@@ -211,10 +228,59 @@ vertices of a context stay open across Mesa pipeline runs with the state, target
 under; a run whose records (`sis315_emit_draw_state`, units marked fresh as already invalidated) equal them joins
 the packet, any other run or record closes it first, and the calls above close it through dispatch wrappers (after
 Mesa's own call: the vertices before the call are drawn first, an unchanged value making the wrapper flush vbo
-itself). The packet holds at most `SIS315_MAX_PACKET_WORDS` (3072) words, against the ICD's vertex block (report
-item R11-3). Host evidence: `tests/host/sis315_mesa_test.c` runs the shared scenes and compares every mark's digest
+itself). Round 12: the packet is filled as "Packet capacity" says. Host evidence: `tests/host/sis315_mesa_test.c` runs the shared scenes and compares every mark's digest
 with the ICD's (`lit_expect`), and `check_bitmap_packets` checks zpkb's structure; four mutations of the glue
 (no joining, no closing call, no class 0x800 validation close, no batch end) fail 661, 570, 294 and 30 marks.
+
+### Packet capacity (round 12)
+
+How full the ICD fills a packet was measured in the harness over every layout, primitive and drawing path (zcap,
+63 marks, both classes; an investigation scene varied the draws' sizes and the vertices already in the packet) and
+read in the code that sets the command buffer up:
+- The command buffer's limit is its start plus `0x20000` bytes, 32768 words [D:0x69019CE6-0x69019CF3]; the
+  registry value `GL_Vertex_Block_Size` sizes another mode's vertex buffer and changes nothing here (the harness
+  set it to 0x4000, 0x10000 and 0x20000).
+- Each new buffer starts with the state block (the records before the packet), then the vertex packet.
+- A draw's vertices are appended in chunks: glBegin/glEnd primitives and display lists in chunks of 36 input
+  vertices [D:0x6901F824, `cmp edx,0x24`]: 36 points, 18 lines, 35 segments of a line strip or loop (a loop's closing
+  segment belongs to its last chunk), 12 triangles, 9 quads, 34 triangles of a strip, fan or polygon, 17 quads of a
+  quad strip (a strip continues from the previous chunk's last two vertices). Vertex arrays (`glDrawArrays`,
+  `glDrawElements`) in chunks of 144 vertices [D:0x690201FB-0x69020209, 0x690202A3, `0x90`] for points, lines,
+  triangles and quads, of 72 for line strips and loops (71 segments), of 36 for triangle and quad strips, and for
+  fans and polygons a first chunk of 144 vertices (142 triangles), then 144 new vertices each (144 triangles) when
+  the draw starts a packet [C:zcap/c*_a*, c0_apre, c8_apre, c0_a2x].
+- After each chunk, and at the end of each draw, the packet is closed and the buffer submitted when the write
+  position is past the limit (`cmp eax,[esi+0x16158]; jbe` [D:0x6901AEC6]): a position of exactly 32768 words
+  keeps the packet open [C:zcap/c8_pts, class 0x400: 274 + 11 x 2954 = 32768]. The next packet starts a new buffer
+  with the state block again. Separate small draws merge (above) until the end-of-draw test closes the packet
+  [C:zcap/c0_sep, c0_sepl, c0_loops, c0_asep].
+- So a packet holds at most the block less the records before it plus one chunk: the measured packets are 32544 to
+  33792 words (8172 four-word, 2988 eleven-word vertices from glBegin/glEnd triangles on class 0x400; class 0x800,
+  whose state block is longer, 36 vertices fewer in some layouts) [C:zbig2, zcap].
+- Two quad-strip triangles per quad, (v0, v1, v2) and (v2, v1, v3) [C:zcap/c0_m8, c0_a8, c8_m8].
+- An incomplete primitive at a glEnd is padded with vertices from the ICD's vertex buffer (a seventh line vertex
+  is sent paired with a repeated vertex; seven or eight triangle vertices are sent as nine) [investigation scene];
+  GL drops incomplete primitives, and so do Mesa and CiukiOS (report item R12-4). A fan or polygon from vertex
+  arrays is sent with more triangles than it has (10670 for a 10080-vertex fan), in the four-word layout different
+  ones from run to run of the same program [C:zcap/c0_a6, c0_a9; `test_sis315_vendor.py` `LIT_UNSTABLE`]: not
+  copied, CiukiOS sends the fan's own triangles with the chunks above (report item R12-3).
+
+**CiukiOS** (`sdk/mesa-historical/sis315_render.c` `block_position`, `block_check`, `chunk_size`, `chunk_step`):
+the open packet stays open while its position is within the block; the position is the CiukiOS stream since its
+initialisation block (the ICD sets its context up once, CiukiOS at the head of each submission) plus the open
+packet's records, header and staged vertices, less the records CiukiOS adds to the state block the ICD sends again
+(0x8B18, 0x8B5C, 0x8B60, and without texturing 0x8D30, 0x8D34, 0x8D44; CiukiOS sends the complete state, the ICD
+those only where they change) [C:zcap, the first block of each mark]. Chunks are counted per GL draw (Mesa's
+`_mesa_prim` begin flag; the vbo wrap fix, PATCHES.md item 68, keeps the flag of a continued primitive clear) in
+the primitives CiukiOS stages, by the path (`glDrawArrays`, `glDrawElements` and `glDrawRangeElements` are marked
+by wrappers of vbo's entries); a full block closes the packet, submits the stream and opens the next packet with
+the same state. Host evidence: the zcap digests (`lit_expect`): 58 of 63 marks per class carry the ICD's words and
+packet boundaries; c0_a6, c0_a9, c8_a6, c8_a9 (R12-3) and c0_clr (the ICD's `glClear` opens its buffer with an
+87-register state block that CiukiOS's position does not count, report item R12-1) are recorded deviations. Seven
+mutations of the rule fail 104, 8, 8, 6, 6, 2 and 1 marks (build/codex/sis315-report.md, Round 12). Not measured:
+blending or the alpha test in the block (their words might then be in the ICD's block, R12-1), and the unlit
+blocks after lighting, in which the ICD sends the light-slot words of the slots set in 0x9A00 (CiukiOS sends them
+only lit; 30 words in light 0's directional slot, R12-2).
 
 ## 5. Transform and viewport
 
@@ -927,13 +993,53 @@ colour-material colour after each kind of close), zpka (`glAccum` and the accumu
 context with an accumulation buffer) and zpkv (the `GL_ARB_vertex_program` entry points); vendor only, zpkb (a
 `glBitmap` inside an open packet; its quad is in window coordinates of the harness's 256x256 window) and zpkx (the
 entry points Mesa 6.5.3 lacks). The harness log lists each pixel format's accumulation bits: formats 2, 6 and 10
-have 64. The DirectDraw stand-in returns from `Lock` the pixel
+have 64. Round 12 scenes (shared, digests in the same table): zcap (`cap_calls.inc`: long primitives in every layout,
+every primitive and path, separate draws, a draw after a clear, one-point draws; the capture bound is raised to 32
+MiB for it, `SIS_CAPMAX`), zsgis (`ext_calls.inc`: `GL_SGIS_multitexture`; the includer resolves the entry points,
+`LIT_PROC`) and zpkm (`px_calls.inc`: the copy-texture calls, the pixel calls in error cases and at an invalid
+raster position, the colour matrix mode; the GL errors are the harness's `glGetError` reads, `PX_ERROR`); vendor
+only, zext (the extension and version strings into the log). The DirectDraw stand-in returns from `Lock` the pixel
 format the ICD requested at creation (`DDPF_ZBUFFER`, 32 bits for the depth surface), as DirectDraw does.
 Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,
 flat, cull), fog, tex/texmodes (A8R8G8B8 and R5G6B5, nearest/linear, repeat/clamp, four environments),
 lines, points, scissor, viewport/depth range, perspective, window sizes 256x256 and 320x200, pitch 1024
 and 2048, display depth 32 and 16 bits.
+
+### 9.1 The vendor's extensions Mesa 6.5.3 lacks (round 12)
+
+`sisgl.dll`'s `GL_EXTENSIONS` (both classes; `GL_VERSION` 1.2.1 on class 0x400, 1.3.0 on class 0x800) [C:zext] lists
+three extensions Mesa 6.5.3 has no entry point for; CiukiOS implements them in software (none programs the chip in
+the ICD either: no stream record, no packet close, no lighting validation [C:zpkx]), `sis315_render_proc` resolves
+them for the module's `cm_get_proc`, the stage's `Driver.GetString` adds them to Mesa's string (Mesa 6.5.3 requires
+that hook; the module had none, so `glGetString` reached a NULL hook), and the WGL front-end returns them from
+`wglGetProcAddress` when the module resolves them and its string lists them (`sdk/mesa/generate_wgl_extensions.py`
+`FAMILY`):
+- `GL_SGIS_multitexture`, the earlier revision the ICD implements [C:zsgis, shared with the Mesa test; the round-12
+  probes zsgis2 and zsgis3]: `TEXTURE0_SGIS` = 0x835E, `TEXTURE1_SGIS` = 0x835F (the OpenGL registry's revision
+  1.20 has 0x83C7 and no `MultiTexCoordPointerSGIS`; the ICD refuses 0x83C7 with `GL_INVALID_ENUM`).
+  `glSelectTextureSGIS` selects the server-side unit as `glActiveTextureARB` (binding, enables); a third unit
+  (0x8360) is `GL_INVALID_OPERATION`, other values `GL_INVALID_ENUM`, inside glBegin/glEnd
+  `GL_INVALID_OPERATION`. `glMultiTexCoord<n><T>[v]SGIS` and the alias `glMTexCoord2fSGIS` set unit 0x835E + i's
+  coordinate; any other target, the ARB tokens included, is `GL_INVALID_ENUM`. `glSelectTextureCoordSetSGIS` is
+  validated like `glSelectTextureSGIS` and otherwise has no effect (`glTexCoord` and the client arrays stay on
+  unit 0), `glMultiTexCoordPointerSGIS` is accepted (a size outside 1-4 is `GL_INVALID_VALUE`) and no unit draws
+  from its array.
+- `GL_KTX_buffer_region` (Kinetix): `glBufferRegionEnabled` returns 1; `glNewBufferRegion` takes the front (0),
+  back (1), depth (2) or stencil (3) buffer and returns handles counted from 1 for the process, 0 for another
+  type without an error; `glReadBufferRegion` saves a rectangle, `glDrawBufferRegion` writes part of it back at
+  another place, `glDeleteBufferRegion` frees it; an unknown handle does nothing [C:zsgis3; D:0x69080D34,
+  0x69080DF0, 0x69080E4E, 0x69080F94]. CiukiOS copies through Mesa's renderbuffers (no fragment operations) after
+  the pending chip stream; the ICD reads with its open packet unsent (report item R12-5).
+- `GL_WIN_swap_hint`: `glAddSwapHintRectWIN` accepted, no error even for a negative size [C:zsgis3]; the CiukiOS
+  swap copies the whole back buffer, which Microsoft's reference allows ("some hardware configurations can ignore
+  the hint").
+
+`GL_EXT_swap_control` (listed by the ICD in `GL_EXTENSIONS` as well as its WGL string) is not added: the SiS 315
+swap is the kernel's present copy without an interval (`cm_swap_control` 0, report item R12-6). The ICD's other
+exports outside its string (`GL_ATI_vertex_array_object`, `GL_ATI_element_array`, `GL_NV_vertex_array_range`) are
+outside the scope (lead decision R11-1: the vendor's extension list), as are its `WGL_ARB_pbuffer`,
+`WGL_ARB_pixel_format` and `WGL_ARB_render_texture`, which belong to the WGL front-end.
 
 ## 10. Exact-chip items
 
@@ -955,6 +1061,7 @@ and 2048, display depth 32 and 16 bits.
 | E11 | that the transform engine clips primitives crossing the near and far planes (the ICD sends them unclipped, Section 5) and how it treats vertices with w <= 0 |
 | E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
 | E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |
+| E18 | round 12: vertex packets longer than any capture shows (33792 words) up to the capacity rule's bound (Section 4: the 32768-word block plus a chunk of 144 eleven-word triangles, `SIS315_3D_MAX_PACKET` 37520): the ICD's rule sends them for fans and polygons from vertex arrays in the eleven-word layout; that the chip accepts them as the shorter ones is the board check (one such packet, pixels read back) |
 | E15 | the hardware bitmap (Section 7.3): what 0x8B04 bit 28, the texture bits `0x1400` without bit 9, format `0x62` and 0x8BAC/0x8BB0 mean (the host model reads them as: unit 0 sampled nearest only to drop fragments whose texel alpha, the high byte, is zero; the colour is the vertex colour, no combiner); whether the quad's z is the window depth and is fogged; which pixels the quad covers at fractional raster positions (the model: pixel centres at integer coordinates, top-left rule). The first board check draws the zbm scene and reads the pixels back |
 
 ## 11. The first-use functional test (CiukiOS)

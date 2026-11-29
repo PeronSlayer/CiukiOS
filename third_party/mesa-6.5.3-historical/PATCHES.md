@@ -610,3 +610,50 @@ them) and one CiukiOS addition (item 67).
       validation trigger (`light_trigger`).
     - The colour-material batch spans packets (`batch_open` cleared only by the calls that end it, `run_open` for
       the once-per-run colour of a pending validation).
+
+## Round 28 (fx-sis315 round 12): packet capacity, the vendor's extensions, copy-texture calls
+
+Lead decisions of 2026-11-29 13:21 (directive fx-sis315, Round 12): R11-1 add the extension entry points the vendor
+ICD advertises and Mesa 6.5.3 lacks; R11-3 fill packets to the vendor's size with its per-layout capacity rule;
+probe and copy the copy-texture calls, the pixel calls in error cases and at an invalid raster position and the
+colour matrix mode. Three core build-copy changes (items 68-70, applied by `sdk/mesa-historical/build.py`
+`patch_sis315_core`; they reach every family that uses the shared core, and `tests/host/test_gpuhist.py` passes with
+them) and CiukiOS additions (items 71-74).
+
+68. `vbo/vbo_exec_api.c` `vbo_exec_wrap_buffers`: the continuation of a primitive that filled the vertex buffer
+    starts in `prim[0]` with `begin` and `end` reset to 0 before `last_begin` is taken, as upstream (Mesa commit
+    d79595bf0230, "vbo: fix GL_LINE_LOOP stray line bug", 2015; still so in mesa3d's `vbo_exec_api.c` of 2020,
+    2fe771f4e96, lines 114-115). Mesa 6.5.3 (and 7.11.2) left the flags of whatever primitive used `prim[0]`
+    before, so every piece of one long `glBegin`/`glEnd` primitive looked like a new GL primitive: Mesa's own
+    `render_line_loop` drew a stray segment from the loop's first vertex to the previous piece's last one at each
+    wrap, a line stipple restarted, and the SiS 315 stage restarted its packet chunks.
+69. `vbo/vbo_save_api.c` `_save_copy_vertices`: a display list's triangle strip that fills the save buffer with an
+    odd vertex count keeps an even number of triangles in the finished piece (the count is decremented), so the
+    piece's last triangle is not drawn twice (once at its end, once at the start of the continuation, which
+    starts from the last three vertices). Immediate mode already drops it (`vbo_exec_draw.c` "make sure the tri is
+    not drawn twice"); current Mesa shares one `vbo_copy_vertices` between immediate mode and display lists
+    (`vbo_exec.c`, `in_dlist`, `*pcount -= count % 2`; mesa3d main 224e91e39836, 2025). Mesa 7.11.2 has the
+    6.5.3 code. The SiS 315 zcap mark c0_list showed it: 17 triangles more than the GL draw.
+70. `main/drawpix.c` `_mesa_CopyPixels`: a type other than `GL_COLOR`, `GL_DEPTH`, `GL_STENCIL` or
+    `GL_DEPTH_STENCIL_EXT` is `GL_INVALID_ENUM` before the buffer checks (Mesa 6.5.3 reported a Mesa
+    "implementation error" from `_mesa_source_buffer_exists` and raised `GL_INVALID_OPERATION`; OpenGL 1.3 section
+    4.3.3). As Mesa 7.11.2's `drawpix.c`.
+71. `sdk/mesa-historical/sis315_render.c/.h`, `sis315_emit.h`, `sis315_wire.h` (CiukiOS addition): the ICD's packet
+    capacity (`docs/design/sis315-3d-commands.md` Section 4, "Packet capacity"): `block_position` (the stream since
+    CiukiOS's initialisation block plus the open packet, less the records the ICD's re-sent state block does not
+    carry, `block_extra`), `block_check` (past 32768 words after a chunk or at the end of a draw: drain, submit),
+    `chunk_size`/`chunk_step` (36-vertex chunks for glBegin/glEnd and lists, 144/72/36 for vertex arrays, a line
+    loop's closing segment in its last chunk, `chunk_defer`), wrappers of vbo's `DrawArrays`, `DrawElements` and
+    `DrawRangeElements` (`r->arrays`), staging for `SIS315_MAX_PACKET_WORDS / 4` vertices, `SIS315_RENDER_WORDS`
+    and `CM_SIS315_MAX_WORDS` 40960 (the kernel's `SIS315_3D_MAX_WORDS`; `SIS315_3D_MAX_PACKET` 37520). A line loop
+    Mesa continues after a wrap no longer draws the pair (first vertex, previous last vertex) as a segment.
+72. `sis315_render.c/.h`, `sis315_module.c` (CiukiOS addition): `GL_SGIS_multitexture`, `GL_KTX_buffer_region` and
+    `GL_WIN_swap_hint` as the ICD implements them (Section 9.1; `sis315_render_proc`, used by `cm_get_proc`), and
+    the stage's `Driver.GetString` (Mesa 6.5.3 asserts it; `_mesa_init_driver_functions` leaves it NULL), which
+    adds the three names to Mesa's `GL_EXTENSIONS`. The WGL front-end's generator lists their shapes
+    (`sdk/mesa/generate_wgl_extensions.py` `FAMILY`).
+73. `sis315_render.c` (CiukiOS addition): `glCopyTexImage1D`, `glCopyTexImage2D`, `glCopyTexSubImage1D` and
+    `glCopyTexSubImage3D` close the packet and end the colour-material batch at every call, as the ICD's
+    [C:zpkm/m_pk0-m_pk5].
+74. `sis315_render.c` (CiukiOS addition): a quad strip's quad as the ICD splits it, (v0, v1, v2) and (v2, v1, v3)
+    [C:zcap/c0_m8, c8_m8].

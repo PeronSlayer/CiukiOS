@@ -38,6 +38,7 @@
 #include "feedback.h"
 #include "hint.h"
 #include "points.h"
+#include "extensions.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter" /* an upstream inline stub in teximage.h */
 #include "teximage.h"
@@ -95,6 +96,7 @@ enum { SAVED_CLEAR, SAVED_FINISH, SAVED_FLUSH, SAVED_TEXIMAGE2D, SAVED_TEXSUBIMA
        SAVED_GL_STENCILFUNCSEP, SAVED_GL_STENCILOPSEP, SAVED_GL_STENCILMASKSEP, SAVED_READPIXELS,
        SAVED_GL_BITMAP, SAVED_GL_LIGHTFV, SAVED_GL_LIGHTIV, SAVED_GL_VIEWPORT, SAVED_GL_BEGIN,
        SAVED_GL_HINT, SAVED_GL_RENDERMODE, SAVED_GL_COLORMATERIAL, SAVED_GL_MATERIALI, SAVED_GL_MATERIALIV,
+       SAVED_GETSTRING,
        SIS315_TRIGGER_ENTRIES(SIS315_SAVED_SLOT)
        SAVED_COUNT };
 #undef SIS315_SAVED_SLOT
@@ -495,6 +497,25 @@ static void GLAPIENTRY gl_copy_tex_sub_image_2d(GLenum target, GLint level, GLin
     _mesa_CopyTexSubImage2D(target, level, xo, yo, x, y, w, h);
     if (r) call_close(ctx, r, 1);
 }
+/* Round 12: the other copy-texture calls do the same, each at every call, also one that fails (level
+ * -1, a wrong target) [C:zpkm/m_pk0-m_pk5, m_probe0-m_probe5: no lighting validation]. */
+#define SIS315_COPYTEX_ENTRIES(X)                                                                      \
+    X(CopyTexImage1D, (GLenum t, GLint l, GLenum f, GLint x, GLint y, GLsizei w, GLint b), (t, l, f, x, y, w, b)) \
+    X(CopyTexImage2D, (GLenum t, GLint l, GLenum f, GLint x, GLint y, GLsizei w, GLsizei h, GLint b),   \
+      (t, l, f, x, y, w, h, b))                                                                       \
+    X(CopyTexSubImage1D, (GLenum t, GLint l, GLint xo, GLint x, GLint y, GLsizei w), (t, l, xo, x, y, w)) \
+    X(CopyTexSubImage3D, (GLenum t, GLint l, GLint xo, GLint yo, GLint zo, GLint x, GLint y, GLsizei w, GLsizei h), \
+      (t, l, xo, yo, zo, x, y, w, h))
+#define SIS315_COPYTEX_WRAPPER(name, params, args)                                                    \
+    static void GLAPIENTRY ct_##name params                                                          \
+    {                                                                                                \
+        GLcontext *ctx;                                                                              \
+        struct sis315_render *r = wrapped(&ctx);                                                     \
+        _mesa_##name args;                                                                           \
+        if (r) call_close(ctx, r, 1);                                                                \
+    }
+SIS315_COPYTEX_ENTRIES(SIS315_COPYTEX_WRAPPER)
+#undef SIS315_COPYTEX_WRAPPER
 static void GLAPIENTRY gl_accum(GLenum op, GLfloat value)
 {
     GLcontext *ctx;
@@ -702,7 +723,45 @@ static void GLAPIENTRY gl_materialiv(GLenum face, GLenum pname, const GLint *v)
     ((void (GLAPIENTRY *)(GLenum, GLenum, const GLint *))r->saved[SAVED_GL_MATERIALIV])(face, pname, v);
     call_close(ctx, r, 1);
 }
+/* Round 12 (spec 4, "Packet capacity"): sisgl.dll appends a vertex-array draw in chunks of its own
+ * (chunk_size); r->arrays marks the pipeline runs of glDrawArrays, glDrawElements and
+ * glDrawRangeElements (glMultiDrawArraysEXT and glMultiDrawElementsEXT call them per draw). The
+ * vertices buffered before the call are drawn first, as glBegin/glEnd primitives. */
+static void (GLAPIENTRY *vbo_draw_arrays)(GLenum, GLint, GLsizei);
+static void (GLAPIENTRY *vbo_draw_elements)(GLenum, GLsizei, GLenum, const GLvoid *);
+static void (GLAPIENTRY *vbo_draw_range)(GLenum, GLuint, GLuint, GLsizei, GLenum, const GLvoid *);
+static struct sis315_render *arrays_begin(void)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (r && outside_begin_end(ctx)) {
+        if (ctx->Driver.NeedFlush) ctx->Driver.FlushVertices(ctx, FLUSH_STORED_VERTICES | FLUSH_UPDATE_CURRENT);
+        r->arrays = 1;
+    }
+    return r;
+}
+static void GLAPIENTRY gl_draw_arrays(GLenum mode, GLint first, GLsizei count)
+{
+    struct sis315_render *r = arrays_begin();
+    vbo_draw_arrays(mode, first, count);
+    if (r) r->arrays = 0;
+}
+static void GLAPIENTRY gl_draw_elements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
+{
+    struct sis315_render *r = arrays_begin();
+    vbo_draw_elements(mode, count, type, indices);
+    if (r) r->arrays = 0;
+}
+static void GLAPIENTRY gl_draw_range(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type,
+                                     const GLvoid *indices)
+{
+    struct sis315_render *r = arrays_begin();
+    vbo_draw_range(mode, start, end, count, type, indices);
+    if (r) r->arrays = 0;
+}
 #define SIS315_VTXFMT_HOOKS(X)                                                                        \
+    X(DrawArrays, vbo_draw_arrays, gl_draw_arrays) X(DrawElements, vbo_draw_elements, gl_draw_elements) \
+    X(DrawRangeElements, vbo_draw_range, gl_draw_range)                                              \
     X(Materialfv, vbo_materialfv, gl_materialfv)                                                     \
     X(Color3f, vbo_color3f, gl_color3f) X(Color3fv, vbo_color3fv, gl_color3fv)                       \
     X(Color4f, vbo_color4f, gl_color4f) X(Color4fv, vbo_color4fv, gl_color4fv)                       \
@@ -1510,8 +1569,9 @@ static int emit_batch(struct sis315_stream *s, void *arg)
     return sis315_emit_draw(s, b->t, b->st, b->prim, b->v, b->n);
 }
 
-#define BATCH 384u /* vertices: a multiple of 6 that fits one packet of eight-word vertices; lit
-                    * layouts (up to eleven words) are cut earlier (batch_limit) */
+/* Round 12 (spec 4, "Packet capacity"): the staged vertices of one packet, at most a full vertex
+ * block with its last chunk (SIS315_MAX_PACKET_WORDS) of the narrowest layout (four words). */
+#define STAGE_VERTICES (SIS315_MAX_PACKET_WORDS / 4u)
 #define PREFIX_WORDS 2048u /* the records before a vertex packet: at most about 900 words */
 /* Round 11 (spec 4, "Packet boundaries"): the open packet. sisgl.dll keeps one vertex block open
  * across draws and GL calls and closes it only where Section 4 lists; CiukiOS keeps the staged
@@ -1524,11 +1584,10 @@ struct stage_data {
     struct sis315_state st;
     struct sis315_target t;
     enum sis315_prim prim;
-    unsigned limit;                   /* vertices per packet for the state's layout */
     unsigned n;
     unsigned prefix_n;                /* the records of st, units marked fresh as not fresh */
     uint32_t prefix[PREFIX_WORDS];
-    struct sis315_vertex v[BATCH];
+    struct sis315_vertex v[STAGE_VERTICES];
 };
 static struct stage_data stage_data;
 static uint32_t prefix_words[PREFIX_WORDS];
@@ -1593,7 +1652,6 @@ struct walk {
     struct sis315_render *r;
     struct sis315_state *st;
     int flat, units, cull_all;
-    unsigned limit;               /* vertices per batch for the state's layout */
     const GLvector4f *normal, *colour; /* round 9: the object normals and incoming colours (lit) */
 };
 
@@ -1604,7 +1662,6 @@ static int open_packet(const struct walk *w)
     if (stage_data.r && stage_data.r != w->r) e = close_packet(stage_data.r); /* another context's */
     stage_data.r = w->r;
     stage_data.t = w->r->target;
-    stage_data.limit = w->limit;
     stage_data.n = 0;
     stage_data.prefix_n = state_prefix(&stage_data.t, &stage_data.st, stage_data.prefix);
     return e;
@@ -1648,13 +1705,95 @@ static void vertex(const struct walk *w, GLuint e, GLuint provoking, struct sis3
     }
 }
 
+/* Round 12 (spec 4, "Packet capacity"). sisgl.dll writes a draw's vertices into its command buffer
+ * in chunks and, after each chunk and at the end of each draw, closes the packet and submits the
+ * buffer once the buffer's write position is past 32768 words from its start [D:0x69019CEC (the
+ * block limit), 0x6901AEC6 (the test: position above the limit); C:zcap]. The position here is the
+ * one sisgl.dll's buffer would have: the CiukiOS stream since its initialisation block (the ICD sets
+ * its context up once, CiukiOS at the head of every submission) plus the open packet's records,
+ * header and staged vertices, less the records CiukiOS adds to the state block sisgl.dll sends
+ * (block_extra). */
+/* The words of a state block's records that sisgl.dll's re-sent block does not carry: the alpha and
+ * blend words 0x8B18, 0x8B5C, 0x8B60, and without texturing the combiner words 0x8D30, 0x8D34,
+ * 0x8D44 (CiukiOS sends the complete state; the ICD these only where they change) [C:zcap, the
+ * first block of every mark, both classes; blending and the alpha test not measured: report item
+ * R12-1]. */
+static unsigned block_extra(const uint32_t *w, unsigned n, unsigned textures)
+{
+    unsigned extra = 0;
+    for (unsigned i = 0; i + 1 < n;) {
+        uint32_t h = w[i];
+        if ((h & 0xffff0000u) == SIS315_W3D) {
+            unsigned reg = h & 0xffffu;
+            if (reg == 0x8b18 || reg == 0x8b5c || reg == 0x8b60 ||
+                (!textures && (reg == 0x8d30 || reg == 0x8d34 || reg == 0x8d44)))
+                extra += 2;
+            i += 2;
+        } else {
+            ++i;
+        }
+    }
+    return extra;
+}
+static unsigned block_position(const struct sis315_render *r)
+{
+    static struct sis315_state copy;
+    struct sis315_stream s = {prefix_words, 0, PREFIX_WORDS};
+    unsigned init = 0, rec;
+    if (r->count) {
+        if (sis315_emit_init(&s, &r->target)) return 0;
+        init = s.count;
+        s.count = 0;
+    }
+    copy = stage_data.st;
+    if (sis315_emit_draw_state(&s, &stage_data.t, &copy, stage_data.prim)) return 0;
+    rec = s.count - block_extra(prefix_words, s.count, stage_data.st.textures);
+    return (r->count > init ? r->count - init : 0u) + rec + 2u + stage_data.n * sis315_vertex_words(&stage_data.st);
+}
+static int block_check(struct sis315_render *r)
+{
+    int e;
+    if (stage_data.r != r || !stage_data.n || block_position(r) <= SIS315_BLOCK_WORDS) return 0;
+    e = drain();
+    if (!e) e = submit_stream(r);
+    r->block_closes++;
+    return e;
+}
+/* The primitives of one chunk [C:zcap, the c*_m*, c*_a*, c*_pre, c*_spre marks]: glBegin/glEnd and
+ * display lists 36 input vertices; vertex arrays 144 (points, lines, triangles, quads), 72 (line
+ * strips and loops), 36 (triangle and quad strips) and for fans and polygons a first chunk of 144
+ * vertices, then 144 new vertices each [D:0x690201FB-0x69020209, 0x690202A3: the 0x90 chunk]. In
+ * the primitives CiukiOS stages: points, lines, triangles (a quad is two). */
+static unsigned chunk_size(int arrays, GLenum mode, int first)
+{
+    switch (mode) {
+    case GL_POINTS: return arrays ? 144u : 36u;
+    case GL_LINES: return arrays ? 72u : 18u;
+    case GL_LINE_STRIP: case GL_LINE_LOOP: return arrays ? 71u : 35u;
+    case GL_TRIANGLES: return arrays ? 48u : 12u;
+    case GL_QUADS: return arrays ? 72u : 18u;
+    case GL_TRIANGLE_FAN: case GL_POLYGON: return arrays ? (first ? 142u : 144u) : 34u;
+    default: return 34u;   /* GL_TRIANGLE_STRIP, GL_QUAD_STRIP */
+    }
+}
+/* One primitive of the draw in progress staged (or culled); the chunk's last one checks the block. */
+static int chunk_step(const struct walk *w)
+{
+    struct sis315_render *r = w->r;
+    if (++r->chunk_units < r->chunk_size) return 0;
+    r->chunk_units = 0;
+    r->chunk_size = chunk_size(r->arrays, r->chunk_mode, 0);
+    return r->chunk_defer ? 0 : block_check(r);
+}
+
 static int add(const struct walk *w, enum sis315_prim prim, const GLuint *e, unsigned count, GLuint provoking)
 {
     if (stage_data.r != w->r) {
         int err = open_packet(w);
         if (err) return err;
     }
-    if (stage_data.n && (stage_data.prim != prim || stage_data.n + count > stage_data.limit)) {
+    if (stage_data.n && (stage_data.prim != prim ||
+                         (stage_data.n + count) * sis315_vertex_words(&stage_data.st) > SIS315_MAX_PACKET_WORDS)) {
         int err = drain();
         if (err) return err;
     }
@@ -1668,14 +1807,15 @@ static int triangle(const struct walk *w, GLuint a, GLuint b, GLuint c, GLuint p
     GLuint e[3] = {a, b, c};
     /* Front or back culling runs on the chip (0x8B00 bit 11, 0x8AE8 bit 31, spec 4 and 6.1, as
      * the ICD's "cull" captures); GL_FRONT_AND_BACK draws no triangle at all. */
-    if (w->cull_all) return 0;
-    return add(w, SIS315_TRIANGLES, e, 3, provoking);
+    int err = w->cull_all ? 0 : add(w, SIS315_TRIANGLES, e, 3, provoking);
+    return err ? err : chunk_step(w);
 }
 
 static int line(const struct walk *w, GLuint a, GLuint b)
 {
     GLuint e[2] = {a, b};
-    return add(w, SIS315_LINES, e, 2, b);
+    int err = add(w, SIS315_LINES, e, 2, b);
+    return err ? err : chunk_step(w);
 }
 
 /* Round 9: glMaterial between glBegin and glEnd on points. The ICD sends each point as its own draw
@@ -1711,6 +1851,12 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
     GLuint n = p->count, s = p->start;
     int e = 0;
 #define EL(i) (elts ? elts[s + (i)] : s + (i))
+    if (p->begin) {
+        /* Round 12: a GL draw starts its chunks (a primitive Mesa split continues them). */
+        w->r->chunk_mode = p->mode;
+        w->r->chunk_units = 0;
+        w->r->chunk_size = chunk_size(w->r->arrays, p->mode, 1);
+    }
     switch (p->mode) {
     case GL_POINTS:
         for (GLuint i = 0; i < n && !e; ++i) {
@@ -1726,6 +1872,7 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
                 continue;
             }
             e = add(w, SIS315_POINTS, &x, 1, x);
+            if (!e) e = chunk_step(w);
         }
         break;
     case GL_LINES:
@@ -1733,7 +1880,16 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
         break;
     case GL_LINE_STRIP:
     case GL_LINE_LOOP:
-        for (GLuint i = 0; i + 1 < n && !e; ++i) e = line(w, EL(i), EL(i + 1));
+        /* Round 12: a line loop Mesa split continues with its first vertex and the last one drawn
+         * (vbo_copy_vertices); that pair is no segment (t_vb_rendertmp.h render_line_loop draws it
+         * only at the loop's begin). */
+        for (GLuint i = p->mode == GL_LINE_LOOP && !p->begin ? 1u : 0u; i + 1 < n && !e; ++i) {
+            /* Round 12: a loop's closing segment belongs to its last chunk, so a chunk that ends
+             * with the loop's last vertex is checked after it (the end-of-draw check) [C:zcap/c0_loops]. */
+            w->r->chunk_defer = p->mode == GL_LINE_LOOP && p->end && i + 2 == n;
+            e = line(w, EL(i), EL(i + 1));
+        }
+        w->r->chunk_defer = 0;
         if (p->mode == GL_LINE_LOOP && p->end && n > 1 && !e) e = line(w, EL(n - 1), EL(0));
         break;
     case GL_TRIANGLES:
@@ -1754,9 +1910,11 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
         }
         break;
     case GL_QUAD_STRIP:
+        /* Round 12: each quad as sisgl.dll splits it, (v0, v1, v2) and (v2, v1, v3), the triangle
+         * strip of the same vertices [C:zcap/c0_m8, c0_a8, c8_m8]; GL's flat colour is v3's. */
         for (GLuint i = 0; i + 3 < n && !e; i += 2) {
-            e = triangle(w, EL(i), EL(i + 1), EL(i + 3), EL(i + 3));
-            if (!e) e = triangle(w, EL(i), EL(i + 3), EL(i + 2), EL(i + 3));
+            e = triangle(w, EL(i), EL(i + 1), EL(i + 2), EL(i + 3));
+            if (!e) e = triangle(w, EL(i + 2), EL(i + 1), EL(i + 3), EL(i + 3));
         }
         break;
     case GL_POLYGON:
@@ -1766,6 +1924,7 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
         return -EINVAL;
     }
 #undef EL
+    if (!e && p->end) e = block_check(w->r);   /* round 12: the end of a draw checks the block */
     return e;
 }
 
@@ -1808,7 +1967,6 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     static struct sis315_state st;
     struct walk w;
     int e = 0, placed = 1, lit;
-    unsigned vw;
     (void)stage;
     if (!r) return GL_TRUE;
     open_batch(ctx, r);   /* a draw without glBegin: the colour at the draw */
@@ -1831,10 +1989,8 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
         if (st.light.enabled) r->lit_hw++;
         else r->lit_sw++;
     }
-    vw = sis315_vertex_words(&st);
     w = (struct walk){ctx, vb, r, &stage_data.st, ctx->Light.ShadeModel == GL_FLAT, (int)st.textures,
                       ctx->Polygon.CullFlag && ctx->Polygon.CullFaceMode == GL_FRONT_AND_BACK,
-                      vw > 8u ? SIS315_MAX_PACKET_WORDS / vw / 6u * 6u : BATCH,
                       &tnl->tmp_inputs[_TNL_ATTRIB_NORMAL], &tnl->tmp_inputs[_TNL_ATTRIB_COLOR0]};
     /* Round 11 (spec 4): a run whose records equal the open packet's joins it, as sisgl.dll merges
      * separate draws (glMultiDrawArrays, arrays then immediate primitives, display lists, a glColor
@@ -2141,6 +2297,239 @@ static void delete_texture(GLcontext *ctx, struct gl_texture_object *obj)
     if (saved) saved(ctx, obj);
 }
 
+/* ---- round 12: the vendor's extensions Mesa 6.5.3 lacks ----------------------------------- */
+
+/* Lead decision R11-1: sisgl.dll advertises GL_KTX_buffer_region, GL_SGIS_multitexture and
+ * GL_WIN_swap_hint (its GL_EXTENSIONS string, both classes [C:zext]); Mesa 6.5.3 has no entry point
+ * for them. They are implemented here with the behaviour measured in the vendor harness [C:zsgis,
+ * zsgis2, zsgis3] (spec 9.1), in software: none of them programs the chip in sisgl.dll either (no
+ * stream record, no packet close, no lighting validation [C:zpkx]). sis315_render_proc answers
+ * the module's cm_get_proc; sis315_render_get_string adds the names to Mesa's GL_EXTENSIONS. */
+#define SIS315_TEXTURE0_SGIS 0x835Eu   /* the tokens sisgl.dll takes [C:zsgis]: an earlier revision of
+                                        * the SGIS specification than the registry's 0x83C7 */
+#define SIS315_SGIS_UNITS 2u
+
+/* SelectTextureSGIS and SelectTextureCoordSetSGIS: 0x835E + i selects unit i; a unit past the
+ * second is GL_INVALID_OPERATION, any other value GL_INVALID_ENUM, inside glBegin/glEnd
+ * GL_INVALID_OPERATION [C:zsgis3]. */
+static int sgis_unit(GLcontext *ctx, GLenum target, const char *what)
+{
+    if (!outside_begin_end(ctx)) { _mesa_error(ctx, GL_INVALID_OPERATION, "%s", what); return -1; }
+    if (target >= SIS315_TEXTURE0_SGIS && target < SIS315_TEXTURE0_SGIS + 32u) {
+        if (target - SIS315_TEXTURE0_SGIS < SIS315_SGIS_UNITS) return (int)(target - SIS315_TEXTURE0_SGIS);
+        _mesa_error(ctx, GL_INVALID_OPERATION, "%s", what);
+        return -1;
+    }
+    _mesa_error(ctx, GL_INVALID_ENUM, "%s", what);
+    return -1;
+}
+/* The server-side unit, as glActiveTextureARB: binding, enables, environment, matrix [C:zsgis]. */
+static void GLAPIENTRY sgis_select_texture(GLenum target)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    int u = ctx ? sgis_unit(ctx, target, "glSelectTextureSGIS") : -1;
+    if (u >= 0) CALL_ActiveTextureARB(ctx->Exec, ((GLenum)(GL_TEXTURE0_ARB + u)));
+}
+/* Accepted and validated; sisgl.dll leaves glTexCoord and the client arrays on unit 0 [C:zsgis2/q1,
+ * qb], so the call has no other effect. */
+static void GLAPIENTRY sgis_select_coord_set(GLenum target)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    if (ctx) (void)sgis_unit(ctx, target, "glSelectTextureCoordSetSGIS");
+}
+/* Accepted; sisgl.dll draws neither unit from the array it names [C:zsgis2/qa, qc, qd]. A size
+ * outside 1-4 is GL_INVALID_VALUE [C:zsgis3]. */
+static void GLAPIENTRY sgis_coord_pointer(GLenum target, GLint size, GLenum type, GLsizei stride, const GLvoid *p)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    (void)target; (void)type; (void)p;
+    if (ctx && (size < 1 || size > 4 || stride < 0)) _mesa_error(ctx, GL_INVALID_VALUE, "glMultiTexCoordPointerSGIS");
+}
+/* MultiTexCoord<n><T>[v]SGIS: the coordinate of unit 0x835E + i (i < 2), as glMultiTexCoord*ARB;
+ * any other target is GL_INVALID_ENUM, the ARB tokens included [C:zsgis2/q2-q5, zsgis3]. */
+static int sgis_coord_unit(GLenum target)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    if (target - SIS315_TEXTURE0_SGIS < SIS315_SGIS_UNITS) return (int)(target - SIS315_TEXTURE0_SGIS);
+    if (ctx) _mesa_error(ctx, GL_INVALID_ENUM, "glMultiTexCoordSGIS");
+    return -1;
+}
+#define SIS315_SGIS_COORDS(X)                                                                          \
+    X(1d, (GLenum t, GLdouble s), (u, s)) X(1f, (GLenum t, GLfloat s), (u, s))                          \
+    X(1i, (GLenum t, GLint s), (u, s)) X(1s, (GLenum t, GLshort s), (u, s))                             \
+    X(2d, (GLenum t, GLdouble s, GLdouble q), (u, s, q)) X(2f, (GLenum t, GLfloat s, GLfloat q), (u, s, q)) \
+    X(2i, (GLenum t, GLint s, GLint q), (u, s, q)) X(2s, (GLenum t, GLshort s, GLshort q), (u, s, q))   \
+    X(3d, (GLenum t, GLdouble s, GLdouble q, GLdouble r0), (u, s, q, r0))                               \
+    X(3f, (GLenum t, GLfloat s, GLfloat q, GLfloat r0), (u, s, q, r0))                                  \
+    X(3i, (GLenum t, GLint s, GLint q, GLint r0), (u, s, q, r0))                                        \
+    X(3s, (GLenum t, GLshort s, GLshort q, GLshort r0), (u, s, q, r0))                                  \
+    X(4d, (GLenum t, GLdouble s, GLdouble q, GLdouble r0, GLdouble w), (u, s, q, r0, w))                \
+    X(4f, (GLenum t, GLfloat s, GLfloat q, GLfloat r0, GLfloat w), (u, s, q, r0, w))                    \
+    X(4i, (GLenum t, GLint s, GLint q, GLint r0, GLint w), (u, s, q, r0, w))                            \
+    X(4s, (GLenum t, GLshort s, GLshort q, GLshort r0, GLshort w), (u, s, q, r0, w))                    \
+    X(1dv, (GLenum t, const GLdouble *v), (u, v)) X(1fv, (GLenum t, const GLfloat *v), (u, v))          \
+    X(1iv, (GLenum t, const GLint *v), (u, v)) X(1sv, (GLenum t, const GLshort *v), (u, v))             \
+    X(2dv, (GLenum t, const GLdouble *v), (u, v)) X(2fv, (GLenum t, const GLfloat *v), (u, v))          \
+    X(2iv, (GLenum t, const GLint *v), (u, v)) X(2sv, (GLenum t, const GLshort *v), (u, v))             \
+    X(3dv, (GLenum t, const GLdouble *v), (u, v)) X(3fv, (GLenum t, const GLfloat *v), (u, v))          \
+    X(3iv, (GLenum t, const GLint *v), (u, v)) X(3sv, (GLenum t, const GLshort *v), (u, v))             \
+    X(4dv, (GLenum t, const GLdouble *v), (u, v)) X(4fv, (GLenum t, const GLfloat *v), (u, v))          \
+    X(4iv, (GLenum t, const GLint *v), (u, v)) X(4sv, (GLenum t, const GLshort *v), (u, v))
+#define SIS315_SGIS_COORD(sfx, params, args)                                                           \
+    static void GLAPIENTRY sgis_coord_##sfx params                                                    \
+    {                                                                                                \
+        GET_CURRENT_CONTEXT(ctx);                                                                    \
+        int i = sgis_coord_unit(t);                                                                  \
+        GLenum u = (GLenum)(GL_TEXTURE0_ARB + i);                                                    \
+        if (ctx && i >= 0) CALL_MultiTexCoord##sfx##ARB(ctx->Exec, args);                            \
+    }
+SIS315_SGIS_COORDS(SIS315_SGIS_COORD)
+#undef SIS315_SGIS_COORD
+
+/* GL_WIN_swap_hint: the CiukiOS swap copies the whole back buffer, which Microsoft's
+ * glAddSwapHintRectWIN reference allows ("some hardware configurations can ignore the hint");
+ * sisgl.dll records nothing and raises no error, a negative size included [C:zpkx, zsgis3]. */
+static void GLAPIENTRY win_swap_hint(GLint x, GLint y, GLsizei w, GLsizei h) { (void)x; (void)y; (void)w; (void)h; }
+
+/* GL_KTX_buffer_region: saved rectangles of the front (0), back (1), depth (2) or stencil (3)
+ * buffer. glNewBufferRegion returns handles counted from 1 for the process, 0 for another type, no
+ * error; a read or draw of an unknown handle does nothing [C:zsgis2, zsgis3; D:0x69080D34 New,
+ * 0x69080DF0 Delete, 0x69080E4E Read, 0x69080F94 Draw]. The copy is the CPU's through Mesa's
+ * renderbuffers (no fragment operations), after the pending chip stream (unlike sisgl.dll, which
+ * reads its buffer with the open packet still unsent, report item R12-5). */
+#define KTX_REGIONS 32u
+static struct ktx_region { GLuint handle; GLenum type; GLint x, y; GLsizei w, h; GLubyte *data; } ktx[KTX_REGIONS];
+static GLuint ktx_next = 1;
+static struct ktx_region *ktx_find(GLuint handle)
+{
+    for (unsigned i = 0; handle && i < KTX_REGIONS; ++i)
+        if (ktx[i].handle == handle) return &ktx[i];
+    return 0;
+}
+static struct gl_renderbuffer *ktx_buffer(GLcontext *ctx, GLenum type, unsigned *bytes)
+{
+    static const unsigned attach[4] = {BUFFER_FRONT_LEFT, BUFFER_BACK_LEFT, BUFFER_DEPTH, BUFFER_STENCIL};
+    struct gl_renderbuffer *rb;
+    if (!ctx->DrawBuffer || type > 3) return 0;
+    rb = ctx->DrawBuffer->Attachment[attach[type]].Renderbuffer;
+    if (!rb || !rb->GetRow || !rb->PutRow) return 0;
+    *bytes = (type < 2 ? 4u : 1u) * (unsigned)_mesa_sizeof_type(rb->DataType);
+    return *bytes ? rb : 0;
+}
+/* The pending chip stream first: the region holds what was drawn so far. */
+static void ktx_sync(GLcontext *ctx)
+{
+    struct sis315_render *r = lookup(ctx);
+    if (ctx->Driver.NeedFlush) ctx->Driver.FlushVertices(ctx, FLUSH_STORED_VERTICES | FLUSH_UPDATE_CURRENT);
+    if (r) (void)sis315_render_flush(r);
+}
+static GLuint GLAPIENTRY ktx_enabled(void) { return 1; }
+static GLuint GLAPIENTRY ktx_new(GLenum type)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    if (!ctx || type > 3) return 0;
+    for (unsigned i = 0; i < KTX_REGIONS; ++i)
+        if (!ktx[i].handle) {
+            ktx[i] = (struct ktx_region){ktx_next++, type, 0, 0, 0, 0, 0};
+            if (!ktx_next) ktx_next = 1;
+            return ktx[i].handle;
+        }
+    return 0;
+}
+static void GLAPIENTRY ktx_delete(GLenum handle)
+{
+    struct ktx_region *g = ktx_find(handle);
+    if (!g) return;
+    _mesa_free(g->data);
+    *g = (struct ktx_region){0, 0, 0, 0, 0, 0, 0};
+}
+static void GLAPIENTRY ktx_read(GLuint handle, GLint x, GLint y, GLsizei w, GLsizei h)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    struct ktx_region *g = ktx_find(handle);
+    struct gl_renderbuffer *rb;
+    unsigned bytes = 0;
+    if (!ctx || !g || !(rb = ktx_buffer(ctx, g->type, &bytes)) || !outside_begin_end(ctx)) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (w > (GLsizei)rb->Width - x) w = (GLsizei)rb->Width - x;
+    if (h > (GLsizei)rb->Height - y) h = (GLsizei)rb->Height - y;
+    _mesa_free(g->data);
+    g->data = 0;
+    g->w = g->h = 0;
+    if (w <= 0 || h <= 0) return;
+    g->data = _mesa_malloc((size_t)w * (size_t)h * bytes);
+    if (!g->data) return;
+    ktx_sync(ctx);
+    g->x = x; g->y = y; g->w = w; g->h = h;
+    for (GLsizei row = 0; row < h; ++row)
+        rb->GetRow(ctx, rb, (GLuint)w, x, y + row, g->data + (size_t)row * (size_t)w * bytes);
+}
+/* The part (x, y, w, h) of the saved rectangle, in window coordinates, to (xd, yd). */
+static void GLAPIENTRY ktx_draw(GLuint handle, GLint x, GLint y, GLsizei w, GLsizei h, GLint xd, GLint yd)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    struct ktx_region *g = ktx_find(handle);
+    struct gl_renderbuffer *rb;
+    unsigned bytes = 0;
+    if (!ctx || !g || !g->data || !(rb = ktx_buffer(ctx, g->type, &bytes)) || !outside_begin_end(ctx)) return;
+    if (x < g->x) { w -= g->x - x; xd += g->x - x; x = g->x; }
+    if (y < g->y) { h -= g->y - y; yd += g->y - y; y = g->y; }
+    if (w > g->x + g->w - x) w = g->x + g->w - x;
+    if (h > g->y + g->h - y) h = g->y + g->h - y;
+    if (xd < 0) { w += xd; x -= xd; xd = 0; }
+    if (yd < 0) { h += yd; y -= yd; yd = 0; }
+    if (w > (GLsizei)rb->Width - xd) w = (GLsizei)rb->Width - xd;
+    if (h > (GLsizei)rb->Height - yd) h = (GLsizei)rb->Height - yd;
+    if (w <= 0 || h <= 0) return;
+    ktx_sync(ctx);
+    for (GLsizei row = 0; row < h; ++row)
+        rb->PutRow(ctx, rb, (GLuint)w, xd, yd + row,
+                   g->data + ((size_t)(y - g->y + row) * (size_t)g->w + (size_t)(x - g->x)) * bytes, NULL);
+}
+
+static const struct { const char *name; void *proc; } ext_procs[] = {
+#define SIS315_SGIS_ENTRY(sfx, params, args) {"glMultiTexCoord" #sfx "SGIS", (void *)sgis_coord_##sfx},
+    SIS315_SGIS_COORDS(SIS315_SGIS_ENTRY)
+#undef SIS315_SGIS_ENTRY
+    {"glMTexCoord2fSGIS", (void *)sgis_coord_2f},   /* an alias sisgl.dll exports */
+    {"glSelectTextureSGIS", (void *)sgis_select_texture},
+    {"glSelectTextureCoordSetSGIS", (void *)sgis_select_coord_set},
+    {"glMultiTexCoordPointerSGIS", (void *)sgis_coord_pointer},
+    {"glAddSwapHintRectWIN", (void *)win_swap_hint},
+    {"glBufferRegionEnabled", (void *)ktx_enabled},
+    {"glNewBufferRegion", (void *)ktx_new},
+    {"glDeleteBufferRegion", (void *)ktx_delete},
+    {"glReadBufferRegion", (void *)ktx_read},
+    {"glDrawBufferRegion", (void *)ktx_draw},
+};
+void *sis315_render_proc(const char *name)
+{
+    for (unsigned i = 0; name && i < sizeof ext_procs / sizeof ext_procs[0]; ++i)
+        if (!strcmp(name, ext_procs[i].name)) return ext_procs[i].proc;
+    return 0;
+}
+/* Driver.GetString, which Mesa 6.5.3 requires (getstring.c asserts it; _mesa_init_driver_functions
+ * leaves it NULL): GL_EXTENSIONS is Mesa's string with the three names above; everything else is
+ * Mesa's own answer. */
+#define SIS315_EXT_NAMES " GL_KTX_buffer_region GL_SGIS_multitexture GL_WIN_swap_hint"
+static const GLubyte *get_string(GLcontext *ctx, GLenum name)
+{
+    struct sis315_render *r = lookup(ctx);
+    if (!r || name != GL_EXTENSIONS) return 0;
+    if (!r->extensions) {
+        GLubyte *mesa = _mesa_make_extension_string(ctx);
+        size_t n = mesa ? strlen((const char *)mesa) : 0;
+        r->extensions = _mesa_malloc(n + sizeof SIS315_EXT_NAMES);
+        if (r->extensions) {
+            if (n) memcpy(r->extensions, mesa, n);
+            memcpy(r->extensions + n, &SIS315_EXT_NAMES[n ? 0 : 1], sizeof SIS315_EXT_NAMES - (n ? 0u : 1u));
+        }
+        _mesa_free(mesa);
+    }
+    return (const GLubyte *)r->extensions;
+}
+
 int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
 {
     static const struct tnl_pipeline_stage *pipeline[] = {
@@ -2220,6 +2609,11 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         r->batch_open = 0;
         r->run_open = 0;
         r->vmat_valid = 0;
+        r->arrays = 0;
+        r->chunk_defer = 0;
+        r->chunk_mode = GL_POINTS;
+        r->chunk_units = 0;
+        r->chunk_size = chunk_size(0, GL_POINTS, 1);
         SET_Enable(exec, gl_enable);
         SET_Disable(exec, gl_disable);
         SET_ClearStencil(exec, gl_clear_stencil);
@@ -2248,6 +2642,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
 #define SIS315_CLOSE_SET(name, params, args) SET_##name(exec, pt_##name);
         SIS315_POINT_ENTRIES(SIS315_CLOSE_SET)
 #undef SIS315_CLOSE_SET
+#define SIS315_CLOSE_SET(name, params, args) SET_##name(exec, ct_##name);
+        SIS315_COPYTEX_ENTRIES(SIS315_CLOSE_SET)
+#undef SIS315_CLOSE_SET
 #define SIS315_RASTER_SET(name, params, args) SET_##name(exec, rp_##name);
         SIS315_RASTER_ENTRIES(SIS315_RASTER_SET)
 #undef SIS315_RASTER_SET
@@ -2263,6 +2660,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     ctx->Driver.CopyPixels = copy_pixels;
     ctx->Driver.Bitmap = bitmap;
     ctx->Driver.ReadPixels = read_pixels;
+    r->saved[SAVED_GETSTRING] = (void *)ctx->Driver.GetString;
+    r->extensions = 0;
+    ctx->Driver.GetString = get_string;
     sw = _swrast_GetDeviceDriverReference(ctx);
     r->saved[SAVED_SPANSTART] = (void *)sw->SpanRenderStart;
     sw->SpanRenderStart = span_start;
@@ -2336,6 +2736,7 @@ void sis315_render_uninstall(GLcontext *ctx)
             SIS315_RASTER_ENTRIES(SIS315_RASTER_RESET)
             SIS315_MATRIX_ENTRIES(SIS315_RASTER_RESET)
             SIS315_POINT_ENTRIES(SIS315_RASTER_RESET)
+            SIS315_COPYTEX_ENTRIES(SIS315_RASTER_RESET)
 #undef SIS315_RASTER_RESET
             SET_DepthRange(ctx->Exec, _mesa_DepthRange);
             SET_PolygonStipple(ctx->Exec, _mesa_PolygonStipple);
@@ -2350,6 +2751,9 @@ void sis315_render_uninstall(GLcontext *ctx)
                                          r->saved[SAVED_READPIXELS];
             _swrast_GetDeviceDriverReference(ctx)->SpanRenderStart =
                 (void (*)(GLcontext *))r->saved[SAVED_SPANSTART];
+            ctx->Driver.GetString = (const GLubyte *(*)(GLcontext *, GLenum))r->saved[SAVED_GETSTRING];
+            _mesa_free(r->extensions);
+            r->extensions = 0;
             contexts[i].ctx = 0;
             contexts[i].r = 0;
         }

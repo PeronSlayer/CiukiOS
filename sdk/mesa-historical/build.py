@@ -367,7 +367,9 @@ def patch_sis315_core(mesa):
     matching core. DIFFERENT_SIGNS shifts a signed 1 into the sign bit (C undefined
     behaviour that nonrecovering UBSan stops on); the unsigned form keeps the
     original bit test. PATCHES.md item 38 (Round 18). Round 9: the immediate-mode
-    per-vertex material arrays (item 57)."""
+    per-vertex material arrays (item 57). Round 12: the begin/end flags of a wrapped
+    primitive (item 68), a display list's wrapped triangle strip (item 69), glCopyPixels' type
+    error (item 70)."""
     path = mesa / 'src/mesa/main/imports.h'
     data = path.read_text()
     old = '#define DIFFERENT_SIGNS(x,y) ((GET_FLOAT_BITS(x) ^ GET_FLOAT_BITS(y)) & (1<<31))'
@@ -533,6 +535,60 @@ def patch_sis315_core(mesa):
             raise ValueError(('Mesa imports.c source changed', old))
         data = data.replace(old, new)
     path.write_text(data)
+    # fx-sis315 round 12, PATCHES.md item 68: vbo_exec_wrap_buffers starts the continuation of a
+    # primitive that filled the vertex buffer in prim[0] without resetting its begin and end flags,
+    # so the continuation keeps the flags of whatever primitive used prim[0] last (for one long
+    # glBegin/glEnd that is the primitive's own begin): drivers then see every piece as a new GL
+    # primitive (Mesa's render_line_loop draws a stray segment from the loop's first vertex to the
+    # previous piece's last one, a stipple restarts; the SiS 315 stage restarted its packet chunks).
+    # Upstream sets both to 0 there before taking last_begin (Mesa commit d79595bf0230, "vbo: fix
+    # GL_LINE_LOOP stray line bug", 2015; still so in vbo_exec_api.c of 2020, mesa3d 2fe771f4e96);
+    # Mesa 7.11.2 has the 6.5.3 code. Backported as upstream has it.
+    path = mesa / 'src/mesa/vbo/vbo_exec_api.c'
+    data = path.read_text()
+    old = '\t exec->vtx.prim[0].start = 0;\n\t exec->vtx.prim[0].count = 0;\n'
+    if data.count(old) != 1:
+        raise ValueError('Mesa vbo_exec_wrap_buffers source changed')
+    path.write_text(data.replace(old, '\t exec->vtx.prim[0].begin = 0;\n\t exec->vtx.prim[0].end = 0;\n' + old))
+    # fx-sis315 round 12, PATCHES.md item 69: a display list's triangle strip that fills the save
+    # buffer continues in the next buffer from its last three vertices when its vertex count is odd,
+    # but _save_copy_vertices left the full count in the finished piece, so the piece's last
+    # triangle is drawn twice (once at its end, once at the start of the continuation): visible
+    # with blending and stencil, and one more triangle per wrap than the GL draw has. Immediate mode
+    # drops it (vbo_exec_draw.c vbo_copy_vertices: "make sure the tri is not drawn twice"); current
+    # Mesa shares that function between immediate mode and display lists (vbo_exec.c
+    # vbo_copy_vertices, in_dlist, "*pcount -= count % 2" for GL_TRIANGLE_STRIP; mesa3d main
+    # 224e91e39836, 2025). Mesa 7.11.2 has the 6.5.3 code. Backported for the save path.
+    path = mesa / 'src/mesa/vbo/vbo_save_api.c'
+    data = path.read_text()
+    old = '   case GL_TRIANGLE_STRIP:\n   case GL_QUAD_STRIP:\n'
+    if data.count(old) != 1:
+        raise ValueError('Mesa _save_copy_vertices source changed')
+    path.write_text(data.replace(old, '   case GL_TRIANGLE_STRIP:\n'
+                                 '      /* CiukiOS (PATCHES.md item 69): an even number of triangles stays here. */\n'
+                                 '      if (nr & 1) ((struct _mesa_prim *) prim)->count--;\n'
+                                 '      /* fallthrough */\n'
+                                 '   case GL_QUAD_STRIP:\n'))
+    # fx-sis315 round 12, PATCHES.md item 70: glCopyPixels with a type outside GL_COLOR, GL_DEPTH,
+    # GL_STENCIL (and GL_DEPTH_STENCIL_EXT) reached _mesa_source_buffer_exists, which reports a Mesa
+    # "implementation error" and makes it GL_INVALID_OPERATION; OpenGL 1.3 section 4.3.3 and the
+    # glCopyPixels reference make it GL_INVALID_ENUM. Mesa 7.11.2 drawpix.c checks the type first
+    # ("Note: more detailed 'type' checking is done by the _mesa_source/dest_buffer_exists() calls
+    # below"); backported as upstream has it.
+    path = mesa / 'src/mesa/main/drawpix.c'
+    data = path.read_text()
+    old = ('   if (!_mesa_source_buffer_exists(ctx, type) ||\n'
+           '       !_mesa_dest_buffer_exists(ctx, type)) {\n'
+           '      _mesa_error(ctx, GL_INVALID_OPERATION,\n'
+           '                  "glCopyPixels(missing source or dest buffer)");\n')
+    if data.count(old) != 1:
+        raise ValueError('Mesa _mesa_CopyPixels source changed')
+    path.write_text(data.replace(old, '   /* CiukiOS (PATCHES.md item 70): the type first, as Mesa 7.11.2. */\n'
+                                 '   if (type != GL_COLOR && type != GL_DEPTH && type != GL_STENCIL &&\n'
+                                 '       type != GL_DEPTH_STENCIL_EXT) {\n'
+                                 '      _mesa_error(ctx, GL_INVALID_ENUM, "glCopyPixels(type)");\n'
+                                 '      return;\n'
+                                 '   }\n' + old))
 
 
 def patch_trident_renderer(mesa):

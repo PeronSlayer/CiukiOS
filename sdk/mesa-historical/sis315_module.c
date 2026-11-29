@@ -17,6 +17,7 @@
 #include "imports.h"
 #include "glapi/glapi.h"
 #include "driver.h"
+#include "sis315_render.h"
 
 extern const struct cm_driver sis315_cm_driver;
 const struct cm_driver *const cm_drivers[] = {&sis315_cm_driver, 0};
@@ -55,8 +56,10 @@ int cm_wait_swap(struct cm_context *c) { (void)c; return -EOPNOTSUPP; }
 int cm_flipped(struct cm_context *c) { (void)c; return 0; }
 void *cm_get_proc(const char *name)
 {
+    void *ext;
     if (!name || name[0] != 'g' || name[1] != 'l' || strlen(name) > 250) return NULL;
-    return (void *)_glapi_get_proc_address(name);
+    ext = sis315_render_proc(name);   /* round 12: the vendor's extensions Mesa 6.5.3 lacks */
+    return ext ? ext : (void *)_glapi_get_proc_address(name);
 }
 int cm_share(struct cm_context *d, struct cm_context *s)
 { return d && s && d->driver == s->driver && d->driver->share(d->private, s->private); }

@@ -3581,3 +3581,57 @@ Host evidence:
 
 LANE COMPLETE on host evidence (round 11). No new hardware item; E1-E17 unchanged. The packet capacity
 (CiukiOS 3072 words, the ICD's vertex block about 32,700) is report item R11-3.
+
+## Round 28: packet capacity, the vendor's extensions, copy-texture and pixel calls (fx-sis315 round 12, 2026-11-29)
+
+Lead decisions of 2026-11-29 13:21 (directive fx-sis315, Round 12): R11-1 add the extension entry points
+`sisgl.dll` advertises and Mesa 6.5.3 lacks (its extension list is the scope; software where the chip has no
+path); R11-2 close an interrupted packet with its correct length (confirmed, unchanged); R11-3 fill packets to the
+vendor's size with its per-layout capacity rule, accepting the larger render record and staging; probe and copy
+`glCopyTexImage*`, the pixel calls in error cases and at an invalid raster position, and the colour matrix mode.
+
+1. **Packet capacity** (spec Section 4, "Packet capacity"). The ICD's command buffer limit is its start plus
+   `0x20000` bytes [D:0x69019CEC]; after each chunk of a draw and at the end of each draw it closes the packet and
+   submits once the write position is past that limit [D:0x6901AEC6]. The chunk sizes were measured per primitive
+   and path (36 input vertices for glBegin/glEnd and display lists [D:0x6901F824], 144/72/36 for vertex arrays
+   [D:0x690201FB, 0x690202A3]) by varying the draws and the vertices already in the packet; the registry value
+   `GL_Vertex_Block_Size` does not take part in this mode. CiukiOS copies the rule (PATCHES.md item 71): its
+   position is its stream since the initialisation block plus the open packet, less the records it adds to the
+   state block the ICD sends; the verifier admits packets up to the rule's bound (`SIS315_3D_MAX_PACKET` 37520, one
+   copied stream 40960 words; E18 is the board check of packets longer than the captures show).
+2. **The vendor's extensions** (spec 9.1; PATCHES.md item 72): `GL_SGIS_multitexture` (the ICD's earlier revision:
+   0x835E/0x835F, measured behaviour and errors), `GL_KTX_buffer_region` (CPU copies through Mesa's renderbuffers
+   after the pending stream) and `GL_WIN_swap_hint` (accepted). The stage now provides Mesa 6.5.3's required
+   `Driver.GetString`, adding the three names; the WGL front-end resolves them for `wglGetProcAddress` when the
+   module does and its string lists them. `GL_EXT_swap_control` is not added (no swap interval on this family).
+3. **Copy-texture, pixel and colour-matrix calls** (zpkm): the four other copy-texture calls close the packet and
+   end the batch at every call, failing ones included (item 73); the pixel calls in error cases and
+   `glDrawPixels`/`glCopyPixels` at an invalid raster position do neither (CiukiOS already, Mesa returns before the
+   driver hooks); the ICD has no `GL_ARB_imaging` (`glMatrixMode(GL_COLOR)` is `GL_INVALID_ENUM`), CiukiOS keeps
+   Mesa's colour matrix (report item R12-7).
+4. **Shared-core fixes found by the new scenes** (PATCHES.md items 68-70): the begin/end flags of a primitive
+   continued after a vbo wrap (upstream commit d79595bf0230), a display list's wrapped triangle strip drawing a
+   triangle twice (as current Mesa's shared `vbo_copy_vertices`), `glCopyPixels` with an invalid type (as Mesa
+   7.11.2).
+5. **Quad strips** are split as the ICD splits them (item 74).
+6. **Not copied**: the ICD pads an incomplete primitive at `glEnd` with vertices from its buffer (R12-4); its fans and
+   polygons from vertex arrays carry extra triangles, different from run to run in the four-word layout (R12-3);
+   its KTX region reads ignore the unsent packet (R12-5).
+
+Recorded deviations (`LIT_DEVIATES`, 20 of 1677 marks per class): the ten of rounds 9-10, four fan/polygon array
+marks (R12-3), a draw after a `glClear` (R12-1: the ICD's clear opens its buffer with an 87-register state block),
+a `glBitmap` at an invalid raster position (round 8, two marks) and three colour-matrix marks (R12-7).
+
+Host evidence:
+- `tests/host/test_sis315.py`: 1657 marks per class match the ICD's words and packets, plus 20 recorded deviations;
+  108 packets per class closed at the full block; the vendor's extension list, KTX save and restore; the verifier
+  admits the rule's largest packet and refuses one triangle more; the WGL module, session and PE module tests.
+- `tests/host/test_sis315_vendor.py`: `test_packet_capacity` (every full packet past the block, one chunk earlier
+  not), `test_extensions`, `test_copy_and_pixel_probes`, `test_lighting` over the new scenes.
+- `tests/host/mesa_wgl_lookup_test.c`: the family entry points resolve by their extension only.
+- Seven mutations of the capacity rule fail 104, 8, 8, 6, 6, 2 and 1 marks.
+- `tests/host/test_gpuhist.py`: the other families with items 68-70.
+
+### Status
+
+LANE COMPLETE on host evidence (round 12). New exact-chip item E18.

@@ -19,7 +19,13 @@
 #define SIS315_PACKET3D 0xB68A0000u
 #define SIS315_PACKET2D_FILL 0x968A0005u
 #define SIS315_PACKET_LEN 0x62100000u
-#define SIS315_MAX_PACKET_WORDS 3072u /* CiukiOS limit: 384 eight-word vertices */
+/* Round 12 (spec 4, "Packet capacity"): sisgl.dll closes its vertex packet after the chunk that
+ * takes the stream past its 32768-word vertex block [D:0x69019CEC, 0x6901AEC6], so a packet is at
+ * most the block plus its largest chunk: 144 triangles of eleven-word vertices (a fan or polygon
+ * drawn from vertex arrays). */
+#define SIS315_BLOCK_WORDS 32768u
+#define SIS315_MAX_CHUNK_WORDS (144u * 3u * 11u)
+#define SIS315_MAX_PACKET_WORDS (SIS315_BLOCK_WORDS + SIS315_MAX_CHUNK_WORDS)
 
 #define SIS315_UNITS 2u               /* texture units the ICD drives (spec Section 6.3) */
 #define SIS315_LEVELS 12u             /* mipmap level addresses per unit: 2048 down to 1 */

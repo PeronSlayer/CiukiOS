@@ -11,9 +11,14 @@
 #define SIS315_3D_CLASS_330 0x800u
 /* Round 9 (lead decision 3, driver rule 1): the largest vertex packet sisgl.dll sends, 32868 words
  * (2988 eleven-word lit vertices, docs/design/sis315-3d-commands.md Section 4, captures zbig and
- * zbig2); one copied stream holds such a packet with its state block (136 KiB). */
-#define SIS315_3D_MAX_WORDS 34816u   /* one copied stream */
-#define SIS315_3D_MAX_PACKET 32868u  /* vertex words in one packet */
+ * zbig2); one copied stream holds such a packet with its state block. Round 12: the stream holds
+ * the largest packet of the capacity rule below with its records and initialisation block (160 KiB). */
+#define SIS315_3D_MAX_WORDS 40960u   /* one copied stream */
+/* Vertex words in one packet. Round 12 (spec 4, "Packet capacity"): sisgl.dll closes a packet after
+ * the chunk that takes its stream past the 32768-word vertex block, so a packet is at most that
+ * block plus the largest chunk, 144 triangles of eleven-word vertices (4752 words); the largest the
+ * captures show is 33792 words [C:zcap/c8_apre]. */
+#define SIS315_3D_MAX_PACKET 37520u
 
 struct sis315_3d_surface {
     unsigned offset;   /* video-memory offset, bytes (VM base 0, spec Section 8) */

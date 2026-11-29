@@ -9554,11 +9554,433 @@ static const GLubyte * W32API mesa_glGetStringi(unsigned name, GLuint index) {
     }
     return entry(name,index);
 }
+static void W32API mesa_glSelectTextureSGIS(unsigned target) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target)=cm_get_proc("glSelectTextureSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target);
+}
+static void W32API mesa_glSelectTextureCoordSetSGIS(unsigned target) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target)=cm_get_proc("glSelectTextureCoordSetSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target);
+}
+static void W32API mesa_glMultiTexCoordPointerSGIS(unsigned target, GLint size, unsigned type, GLsizei stride, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint size, unsigned type, GLsizei stride, const void *pointer)=cm_get_proc("glMultiTexCoordPointerSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,size,type,stride,pointer);
+}
+static void W32API mesa_glMTexCoord2fSGIS(unsigned target, GLfloat s, GLfloat t) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLfloat s, GLfloat t)=cm_get_proc("glMTexCoord2fSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t);
+}
+static void W32API mesa_glAddSwapHintRectWIN(GLint x, GLint y, GLsizei width, GLsizei height) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y, GLsizei width, GLsizei height)=cm_get_proc("glAddSwapHintRectWIN");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,width,height);
+}
+static GLuint W32API mesa_glBufferRegionEnabled(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLuint (*entry)(void)=cm_get_proc("glBufferRegionEnabled");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry();
+}
+static GLuint W32API mesa_glNewBufferRegion(unsigned type) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLuint (*entry)(unsigned type)=cm_get_proc("glNewBufferRegion");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(type);
+}
+static void W32API mesa_glDeleteBufferRegion(unsigned region) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned region)=cm_get_proc("glDeleteBufferRegion");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(region);
+}
+static void W32API mesa_glReadBufferRegion(GLuint region, GLint x, GLint y, GLsizei width, GLsizei height) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint region, GLint x, GLint y, GLsizei width, GLsizei height)=cm_get_proc("glReadBufferRegion");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(region,x,y,width,height);
+}
+static void W32API mesa_glDrawBufferRegion(GLuint region, GLint x, GLint y, GLsizei width, GLsizei height, GLint xDest, GLint yDest) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint region, GLint x, GLint y, GLsizei width, GLsizei height, GLint xDest, GLint yDest)=cm_get_proc("glDrawBufferRegion");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(region,x,y,width,height,xDest,yDest);
+}
+static void W32API mesa_glMultiTexCoord1dSGIS(unsigned target, GLdouble s) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLdouble s)=cm_get_proc("glMultiTexCoord1dSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s);
+}
+static void W32API mesa_glMultiTexCoord1dvSGIS(unsigned target, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLdouble *v)=cm_get_proc("glMultiTexCoord1dvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord1fSGIS(unsigned target, GLfloat s) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLfloat s)=cm_get_proc("glMultiTexCoord1fSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s);
+}
+static void W32API mesa_glMultiTexCoord1fvSGIS(unsigned target, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLfloat *v)=cm_get_proc("glMultiTexCoord1fvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord1iSGIS(unsigned target, GLint s) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint s)=cm_get_proc("glMultiTexCoord1iSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s);
+}
+static void W32API mesa_glMultiTexCoord1ivSGIS(unsigned target, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLint *v)=cm_get_proc("glMultiTexCoord1ivSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord1sSGIS(unsigned target, GLshort s) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLshort s)=cm_get_proc("glMultiTexCoord1sSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s);
+}
+static void W32API mesa_glMultiTexCoord1svSGIS(unsigned target, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLshort *v)=cm_get_proc("glMultiTexCoord1svSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord2dSGIS(unsigned target, GLdouble s, GLdouble t) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLdouble s, GLdouble t)=cm_get_proc("glMultiTexCoord2dSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t);
+}
+static void W32API mesa_glMultiTexCoord2dvSGIS(unsigned target, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLdouble *v)=cm_get_proc("glMultiTexCoord2dvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord2fSGIS(unsigned target, GLfloat s, GLfloat t) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLfloat s, GLfloat t)=cm_get_proc("glMultiTexCoord2fSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t);
+}
+static void W32API mesa_glMultiTexCoord2fvSGIS(unsigned target, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLfloat *v)=cm_get_proc("glMultiTexCoord2fvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord2iSGIS(unsigned target, GLint s, GLint t) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint s, GLint t)=cm_get_proc("glMultiTexCoord2iSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t);
+}
+static void W32API mesa_glMultiTexCoord2ivSGIS(unsigned target, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLint *v)=cm_get_proc("glMultiTexCoord2ivSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord2sSGIS(unsigned target, GLshort s, GLshort t) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLshort s, GLshort t)=cm_get_proc("glMultiTexCoord2sSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t);
+}
+static void W32API mesa_glMultiTexCoord2svSGIS(unsigned target, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLshort *v)=cm_get_proc("glMultiTexCoord2svSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord3dSGIS(unsigned target, GLdouble s, GLdouble t, GLdouble r) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLdouble s, GLdouble t, GLdouble r)=cm_get_proc("glMultiTexCoord3dSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r);
+}
+static void W32API mesa_glMultiTexCoord3dvSGIS(unsigned target, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLdouble *v)=cm_get_proc("glMultiTexCoord3dvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord3fSGIS(unsigned target, GLfloat s, GLfloat t, GLfloat r) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLfloat s, GLfloat t, GLfloat r)=cm_get_proc("glMultiTexCoord3fSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r);
+}
+static void W32API mesa_glMultiTexCoord3fvSGIS(unsigned target, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLfloat *v)=cm_get_proc("glMultiTexCoord3fvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord3iSGIS(unsigned target, GLint s, GLint t, GLint r) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint s, GLint t, GLint r)=cm_get_proc("glMultiTexCoord3iSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r);
+}
+static void W32API mesa_glMultiTexCoord3ivSGIS(unsigned target, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLint *v)=cm_get_proc("glMultiTexCoord3ivSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord3sSGIS(unsigned target, GLshort s, GLshort t, GLshort r) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLshort s, GLshort t, GLshort r)=cm_get_proc("glMultiTexCoord3sSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r);
+}
+static void W32API mesa_glMultiTexCoord3svSGIS(unsigned target, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLshort *v)=cm_get_proc("glMultiTexCoord3svSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord4dSGIS(unsigned target, GLdouble s, GLdouble t, GLdouble r, GLdouble q) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLdouble s, GLdouble t, GLdouble r, GLdouble q)=cm_get_proc("glMultiTexCoord4dSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r,q);
+}
+static void W32API mesa_glMultiTexCoord4dvSGIS(unsigned target, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLdouble *v)=cm_get_proc("glMultiTexCoord4dvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord4fSGIS(unsigned target, GLfloat s, GLfloat t, GLfloat r, GLfloat q) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLfloat s, GLfloat t, GLfloat r, GLfloat q)=cm_get_proc("glMultiTexCoord4fSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r,q);
+}
+static void W32API mesa_glMultiTexCoord4fvSGIS(unsigned target, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLfloat *v)=cm_get_proc("glMultiTexCoord4fvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord4iSGIS(unsigned target, GLint s, GLint t, GLint r, GLint q) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint s, GLint t, GLint r, GLint q)=cm_get_proc("glMultiTexCoord4iSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r,q);
+}
+static void W32API mesa_glMultiTexCoord4ivSGIS(unsigned target, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLint *v)=cm_get_proc("glMultiTexCoord4ivSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
+static void W32API mesa_glMultiTexCoord4sSGIS(unsigned target, GLshort s, GLshort t, GLshort r, GLshort q) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLshort s, GLshort t, GLshort r, GLshort q)=cm_get_proc("glMultiTexCoord4sSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,s,t,r,q);
+}
+static void W32API mesa_glMultiTexCoord4svSGIS(unsigned target, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, const GLshort *v)=cm_get_proc("glMultiTexCoord4svSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,v);
+}
 static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glActiveProgramEXT","GL_EXT_separate_shader_objects"},
     {"glActiveStencilFaceEXT","GL_EXT_stencil_two_side"},
     {"glActiveTexture","1.3"},
     {"glActiveTextureARB","GL_ARB_multitexture"},
+    {"glAddSwapHintRectWIN","GL_WIN_swap_hint"},
     {"glAlphaFragmentOp1ATI","GL_ATI_fragment_shader"},
     {"glAlphaFragmentOp2ATI","GL_ATI_fragment_shader"},
     {"glAlphaFragmentOp3ATI","GL_ATI_fragment_shader"},
@@ -9620,6 +10042,7 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glBufferData","1.5"},
     {"glBufferDataARB","GL_ARB_vertex_buffer_object"},
     {"glBufferParameteriAPPLE","GL_APPLE_flush_buffer_range"},
+    {"glBufferRegionEnabled","GL_KTX_buffer_region"},
     {"glBufferSubData","1.5"},
     {"glBufferSubDataARB","GL_ARB_vertex_buffer_object"},
     {"glCheckFramebufferStatus","GL_ARB_framebuffer_object"},
@@ -9703,6 +10126,7 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glCreateShader","2.0"},
     {"glCreateShaderObjectARB","GL_ARB_shader_objects"},
     {"glCreateShaderProgramEXT","GL_EXT_separate_shader_objects"},
+    {"glDeleteBufferRegion","GL_KTX_buffer_region"},
     {"glDeleteBuffers","1.5"},
     {"glDeleteBuffersARB","GL_ARB_vertex_buffer_object"},
     {"glDeleteFencesNV","GL_NV_fence"},
@@ -9736,6 +10160,7 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glDrawArraysInstanced","3.1"},
     {"glDrawArraysInstancedARB","GL_ARB_draw_instanced"},
     {"glDrawArraysInstancedEXT","GL_EXT_draw_instanced"},
+    {"glDrawBufferRegion","GL_KTX_buffer_region"},
     {"glDrawBuffers","2.0"},
     {"glDrawBuffersARB","GL_ARB_draw_buffers"},
     {"glDrawBuffersATI","GL_ATI_draw_buffers"},
@@ -10003,6 +10428,7 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glLoadTransposeMatrixf","1.3"},
     {"glLoadTransposeMatrixfARB","GL_ARB_transpose_matrix"},
     {"glLockArraysEXT","GL_EXT_compiled_vertex_array"},
+    {"glMTexCoord2fSGIS","GL_SGIS_multitexture"},
     {"glMapBuffer","1.5"},
     {"glMapBufferARB","GL_ARB_vertex_buffer_object"},
     {"glMapBufferRange","GL_ARB_map_buffer_range"},
@@ -10021,68 +10447,102 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glMultiModeDrawElementsIBM","GL_IBM_multimode_draw_arrays"},
     {"glMultiTexCoord1d","1.3"},
     {"glMultiTexCoord1dARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1dSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1dv","1.3"},
     {"glMultiTexCoord1dvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1dvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1f","1.3"},
     {"glMultiTexCoord1fARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1fSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1fv","1.3"},
     {"glMultiTexCoord1fvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1fvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1i","1.3"},
     {"glMultiTexCoord1iARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1iSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1iv","1.3"},
     {"glMultiTexCoord1ivARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1ivSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1s","1.3"},
     {"glMultiTexCoord1sARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1sSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord1sv","1.3"},
     {"glMultiTexCoord1svARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord1svSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2d","1.3"},
     {"glMultiTexCoord2dARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2dSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2dv","1.3"},
     {"glMultiTexCoord2dvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2dvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2f","1.3"},
     {"glMultiTexCoord2fARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2fSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2fv","1.3"},
     {"glMultiTexCoord2fvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2fvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2i","1.3"},
     {"glMultiTexCoord2iARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2iSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2iv","1.3"},
     {"glMultiTexCoord2ivARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2ivSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2s","1.3"},
     {"glMultiTexCoord2sARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2sSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord2sv","1.3"},
     {"glMultiTexCoord2svARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord2svSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3d","1.3"},
     {"glMultiTexCoord3dARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3dSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3dv","1.3"},
     {"glMultiTexCoord3dvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3dvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3f","1.3"},
     {"glMultiTexCoord3fARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3fSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3fv","1.3"},
     {"glMultiTexCoord3fvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3fvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3i","1.3"},
     {"glMultiTexCoord3iARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3iSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3iv","1.3"},
     {"glMultiTexCoord3ivARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3ivSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3s","1.3"},
     {"glMultiTexCoord3sARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3sSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord3sv","1.3"},
     {"glMultiTexCoord3svARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord3svSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4d","1.3"},
     {"glMultiTexCoord4dARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4dSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4dv","1.3"},
     {"glMultiTexCoord4dvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4dvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4f","1.3"},
     {"glMultiTexCoord4fARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4fSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4fv","1.3"},
     {"glMultiTexCoord4fvARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4fvSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4i","1.3"},
     {"glMultiTexCoord4iARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4iSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4iv","1.3"},
     {"glMultiTexCoord4ivARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4ivSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4s","1.3"},
     {"glMultiTexCoord4sARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4sSGIS","GL_SGIS_multitexture"},
     {"glMultiTexCoord4sv","1.3"},
     {"glMultiTexCoord4svARB","GL_ARB_multitexture"},
+    {"glMultiTexCoord4svSGIS","GL_SGIS_multitexture"},
+    {"glMultiTexCoordPointerSGIS","GL_SGIS_multitexture"},
+    {"glNewBufferRegion","GL_KTX_buffer_region"},
     {"glNormalPointerEXT","GL_EXT_vertex_array"},
     {"glObjectPurgeableAPPLE","GL_APPLE_object_purgeable"},
     {"glObjectUnpurgeableAPPLE","GL_APPLE_object_purgeable"},
@@ -10134,6 +10594,7 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glProgramStringARB","GL_ARB_vertex_program"},
     {"glProvokingVertex","GL_ARB_provoking_vertex"},
     {"glProvokingVertexEXT","GL_EXT_provoking_vertex"},
+    {"glReadBufferRegion","GL_KTX_buffer_region"},
     {"glReadnPixelsARB","GL_ARB_robustness"},
     {"glReleaseShaderCompiler","GL_ARB_ES2_compatibility"},
     {"glRenderbufferStorage","GL_ARB_framebuffer_object"},
@@ -10194,6 +10655,8 @@ static const struct { const char *name, *requirements; } mesa_requirements[] = {
     {"glSecondaryColor3usvEXT","GL_EXT_secondary_color"},
     {"glSecondaryColorPointer","1.4"},
     {"glSecondaryColorPointerEXT","GL_EXT_secondary_color"},
+    {"glSelectTextureCoordSetSGIS","GL_SGIS_multitexture"},
+    {"glSelectTextureSGIS","GL_SGIS_multitexture"},
     {"glSeparableFilter2D","1.2"},
     {"glSeparableFilter2DEXT","GL_EXT_convolution"},
     {"glSetFenceNV","GL_NV_fence"},
@@ -11563,6 +12026,48 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glEGLImageTargetRenderbufferStorageOES"))return (void *)mesa_glEGLImageTargetRenderbufferStorageOES;
     if(!w32_strcmp(name,"glEGLImageTargetTexture2DOES"))return (void *)mesa_glEGLImageTargetTexture2DOES;
     if(!w32_strcmp(name,"glGetStringi"))return (void *)mesa_glGetStringi;
+    if(!w32_strcmp(name,"glSelectTextureSGIS"))return (void *)mesa_glSelectTextureSGIS;
+    if(!w32_strcmp(name,"glSelectTextureCoordSetSGIS"))return (void *)mesa_glSelectTextureCoordSetSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoordPointerSGIS"))return (void *)mesa_glMultiTexCoordPointerSGIS;
+    if(!w32_strcmp(name,"glMTexCoord2fSGIS"))return (void *)mesa_glMTexCoord2fSGIS;
+    if(!w32_strcmp(name,"glAddSwapHintRectWIN"))return (void *)mesa_glAddSwapHintRectWIN;
+    if(!w32_strcmp(name,"glBufferRegionEnabled"))return (void *)mesa_glBufferRegionEnabled;
+    if(!w32_strcmp(name,"glNewBufferRegion"))return (void *)mesa_glNewBufferRegion;
+    if(!w32_strcmp(name,"glDeleteBufferRegion"))return (void *)mesa_glDeleteBufferRegion;
+    if(!w32_strcmp(name,"glReadBufferRegion"))return (void *)mesa_glReadBufferRegion;
+    if(!w32_strcmp(name,"glDrawBufferRegion"))return (void *)mesa_glDrawBufferRegion;
+    if(!w32_strcmp(name,"glMultiTexCoord1dSGIS"))return (void *)mesa_glMultiTexCoord1dSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1dvSGIS"))return (void *)mesa_glMultiTexCoord1dvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1fSGIS"))return (void *)mesa_glMultiTexCoord1fSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1fvSGIS"))return (void *)mesa_glMultiTexCoord1fvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1iSGIS"))return (void *)mesa_glMultiTexCoord1iSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1ivSGIS"))return (void *)mesa_glMultiTexCoord1ivSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1sSGIS"))return (void *)mesa_glMultiTexCoord1sSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord1svSGIS"))return (void *)mesa_glMultiTexCoord1svSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2dSGIS"))return (void *)mesa_glMultiTexCoord2dSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2dvSGIS"))return (void *)mesa_glMultiTexCoord2dvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2fSGIS"))return (void *)mesa_glMultiTexCoord2fSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2fvSGIS"))return (void *)mesa_glMultiTexCoord2fvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2iSGIS"))return (void *)mesa_glMultiTexCoord2iSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2ivSGIS"))return (void *)mesa_glMultiTexCoord2ivSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2sSGIS"))return (void *)mesa_glMultiTexCoord2sSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord2svSGIS"))return (void *)mesa_glMultiTexCoord2svSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3dSGIS"))return (void *)mesa_glMultiTexCoord3dSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3dvSGIS"))return (void *)mesa_glMultiTexCoord3dvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3fSGIS"))return (void *)mesa_glMultiTexCoord3fSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3fvSGIS"))return (void *)mesa_glMultiTexCoord3fvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3iSGIS"))return (void *)mesa_glMultiTexCoord3iSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3ivSGIS"))return (void *)mesa_glMultiTexCoord3ivSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3sSGIS"))return (void *)mesa_glMultiTexCoord3sSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord3svSGIS"))return (void *)mesa_glMultiTexCoord3svSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4dSGIS"))return (void *)mesa_glMultiTexCoord4dSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4dvSGIS"))return (void *)mesa_glMultiTexCoord4dvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4fSGIS"))return (void *)mesa_glMultiTexCoord4fSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4fvSGIS"))return (void *)mesa_glMultiTexCoord4fvSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4iSGIS"))return (void *)mesa_glMultiTexCoord4iSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4ivSGIS"))return (void *)mesa_glMultiTexCoord4ivSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4sSGIS"))return (void *)mesa_glMultiTexCoord4sSGIS;
+    if(!w32_strcmp(name,"glMultiTexCoord4svSGIS"))return (void *)mesa_glMultiTexCoord4svSGIS;
     return 0;
 }
 #else

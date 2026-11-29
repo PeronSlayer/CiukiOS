@@ -27,7 +27,9 @@
 struct __GLcontextRec;
 struct gl_texture_image;
 
-#define SIS315_RENDER_WORDS 16384u /* one submission: at most the kernel's SIS315_3D_MAX_WORDS */
+/* One submission: the kernel's SIS315_3D_MAX_WORDS. Round 12: a full vertex block (a packet of up
+ * to SIS315_MAX_PACKET_WORDS) with its records and the initialisation block. */
+#define SIS315_RENDER_WORDS 40960u
 #define SIS315_RENDER_TEXTURES 64u
 #define SIS315_RENDER_TAGS 64u
 
@@ -112,6 +114,13 @@ struct sis315_render {
         int position_valid, direction_valid;
     } lights[SIS315_LIGHTS];
     unsigned long lit_hw, lit_sw;
+    /* Round 12 (spec 4, "Packet capacity"): the GL draw in progress (its mode, whether it came from
+     * vertex arrays, the primitives staged since its last chunk out of the chunk's size) and the
+     * packets closed at the full vertex block. */
+    int arrays, chunk_defer;
+    unsigned chunk_mode, chunk_units, chunk_size;
+    unsigned long block_closes;
+    char *extensions;                /* round 12: GL_EXTENSIONS with the vendor's extensions (get_string) */
     void *saved[64];
     uint32_t words[SIS315_RENDER_WORDS];
 };
@@ -124,6 +133,10 @@ void sis315_render_uninstall(struct __GLcontextRec *ctx);
 /* Submits the pending stream (also done by glFlush/glFinish, swrast span access and a full
  * buffer). */
 int sis315_render_flush(struct sis315_render *r);
+/* Round 12: the entry points of GL_KTX_buffer_region, GL_SGIS_multitexture and GL_WIN_swap_hint,
+ * which sisgl.dll advertises and Mesa 6.5.3 lacks (docs/design/sis315-3d-commands.md 9.1), by name;
+ * NULL for any other name. Their GL_EXTENSIONS entries come from the installed Driver.GetString. */
+void *sis315_render_proc(const char *name);
 /* The chip format the ICD uploads a GL image as (spec 6.4, the "formats" captures): GL_RGBA4
  * ARGB4444; GL_RGB5, GL_R3_G3_B2 and GL_RGB from a 5-6-5 type XRGB1555; other formats without
  * alpha (RGB, LUMINANCE) XRGB8888; everything else ARGB8888. */
