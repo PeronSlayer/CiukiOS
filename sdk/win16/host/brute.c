@@ -343,7 +343,7 @@ static uint32_t bitblt(struct w16_host *h, const uint32_t *v)
  * entries {width, offset} of two words, Windows 3.x (DFF_FIXED/DFF_PROPORTIONAL) {width word, offset dword};
  * dfLastChar - dfFirstChar + 2 entries; offsets from the start of the FONTINFO segment. A glyph is stored in 8-pixel
  * columns, each column its dfPixHeight rows top to bottom, bit 7 the leftmost pixel, 1 the character's ink. */
-struct font { uint32_t far; const uint8_t *head; int big; uint16_t height, ascent; uint8_t first, last, fallback; uint32_t bytes; };
+struct font { uint32_t far; const uint8_t *head; int big, engine; uint16_t height, ascent; uint8_t first, last, fallback; uint32_t bytes; };
 static int font_of(struct w16_host *h, uint32_t far, struct font *f)
 {
     int big = -1;
@@ -351,7 +351,9 @@ static int font_of(struct w16_host *h, uint32_t far, struct font *f)
         if (h->print_fonts[k].used && h->print_fonts[k].selector == (uint16_t)(far >> 16)) big = h->print_fonts[k].big;
     if (big < 0) return 0;                                        /* only fonts GDI realized: a device font is the driver's */
     f->far = far; f->big = big; f->head = w16_host_pointer(h, far, big ? 82 : 52, 0);
-    if (!f->head || (g16(f->head) & 0xffu)) return 0;             /* a raster font GDI realized */
+    /* a raster font GDI realized, or (c32) an engine font a driver realized: dfType 3, its widths and glyphs GDI's own */
+    f->engine = f->head && (g16(f->head) & 0xffu) == 3u && w16_tt_is_engine(h, (uint16_t)(far >> 16));
+    if (!f->head || ((g16(f->head) & 0xffu) && !f->engine)) return 0;
     f->height = g16(f->head + 22); f->ascent = g16(f->head + 8); f->first = f->head[29]; f->last = f->head[30];
     f->fallback = f->head[31];
     if (!f->height || f->last < f->first) return 0;
@@ -362,6 +364,7 @@ static int glyph(struct w16_host *h, const struct font *f, unsigned c, uint16_t 
 {
     if (c < f->first || c > f->last) c = (unsigned)f->first + f->fallback;
     if (c < f->first || c > f->last) return 0;
+    if (f->engine) { *bits = 0; return w16_tt_width(h, (uint16_t)(f->far >> 16), c, width); }   /* c32 */
     unsigned entry = f->big ? 6u : 4u, base = f->big ? 82u : 52u;
     const uint8_t *e = w16_host_pointer(h, f->far + base + (c - f->first) * entry, entry, 0);
     if (!e) return 0;
@@ -423,8 +426,12 @@ static uint32_t text(struct w16_host *h, const uint32_t *v, int extended)
         int advance = widths ? (int16_t)g16(widths + 2 * k) : w + extra;
         if (drawmode && g16(drawmode + 2) == 2) for (unsigned r = 0; r < f.height; r++) span(&b, &c, y + (int)r, x, x + advance, &back);
         unsigned columns = (w + 7u) / 8u;
+        /* fx-pointprint c32: an engine font keeps no glyphs in its FONTINFO: the engine rasterizes them. */
+        const uint8_t *cells = 0;
+        unsigned ch = string[k] < f.first || string[k] > f.last ? (unsigned)f.first + f.fallback : string[k];   /* as glyph() */
+        if (columns && w16_tt_columns(h, (uint16_t)(f.far >> 16), ch, w, f.height, f.ascent, &cells) && !cells) return 0x80000000u;
         for (unsigned col = 0; col < columns; col++) {
-            const uint8_t *g = w16_host_pointer(h, bits + col * f.height, f.height, 0);
+            const uint8_t *g = cells ? cells + col * f.height : w16_host_pointer(h, bits + col * f.height, f.height, 0);
             if (!g) return 0x80000000u;
             for (unsigned r = 0; r < f.height; r++) for (unsigned px = 0; px < 8 && col * 8 + px < w; px++)
                 if (g[r] >> (7 - px) & 1) {

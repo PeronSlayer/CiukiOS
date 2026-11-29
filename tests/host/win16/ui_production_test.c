@@ -45,8 +45,17 @@ static uint32_t invoke(unsigned ordinal,const uint32_t *arguments,unsigned count
     return invoke_module("USER",ordinal,0,arguments,count);
 }
 extern void *host_gdi_proc(const char *);
+/* fx-pointprint c32: MessageBoxIndirect reaches MessageBoxA; recorded here instead of a modal box. */
+static uintptr_t box_owner; static char box_text[64], box_caption[64]; static unsigned box_style, boxes;
+static int W32API record_box(HWND owner,const char *text,const char *caption,UINT style) {
+    box_owner=(uintptr_t)owner;snprintf(box_text,sizeof box_text,"%s",text?text:"(null)");
+    snprintf(box_caption,sizeof box_caption,"%s",caption?caption:"(null)");box_style=style;boxes++;return 6;
+}
 static uintptr_t resolve(void *opaque,const char *dll,const char *name) {
     (void)opaque;
+    if(!strcmp(name,"GetDlgItemInt"))return (uintptr_t)GetDlgItemInt;              /* c32 */
+    if(!strcmp(name,"SetForegroundWindow"))return (uintptr_t)SetForegroundWindow;
+    if(!strcmp(name,"MessageBoxA"))return (uintptr_t)record_box;
     if(!strcmp(dll,"gdi32.dll"))return (uintptr_t)host_gdi_proc(name);
     if(!strcmp(name,"GetWindowRect"))return (uintptr_t)GetWindowRect;
     if(!strcmp(name,"CreateWindowExA"))return (uintptr_t)CreateWindowExA;
@@ -109,6 +118,34 @@ void test_w16ui(void) {
     memcpy(&rect,memory+512,sizeof(rect));
     RECT native;assert(GetWindowRect((HWND)he,&native));
     assert(rect.left==native.left && rect.top==native.top && rect.right==native.right && rect.bottom==native.bottom);
+    /* fx-pointprint c32: USER.95 GetDlgItemInt (BOOL16 out, 16-bit ranges), USER.609 SetForegroundWindow, USER.827
+     * MessageBoxIndirect (MSGBOXPARAMS16: strings, owner, dwStyle without MB_USERICON; a resource-id text answers 0). */
+    {
+        uint32_t item[]={hp,77,0x870a00,0};
+        assert(SetWindowTextA((HWND)he,"1234"));memory[0xa00]=memory[0xa01]=0xee;
+        assert(invoke(95,item,4)==1234 && memory[0xa00]==1 && memory[0xa01]==0);
+        assert(SetWindowTextA((HWND)he,"-5"));item[3]=1;
+        assert(invoke(95,item,4)==0xfffbu && memory[0xa00]==1);
+        assert(SetWindowTextA((HWND)he,"70000"));item[3]=0;
+        assert(invoke(95,item,4)==0 && memory[0xa00]==0);
+        item[3]=1;assert(invoke(95,item,4)==0 && memory[0xa00]==0);
+        assert(SetWindowTextA((HWND)he,"not a number"));item[2]=0;
+        assert(invoke(95,item,4)==0);                                       /* lpTranslated NULL */
+        uint32_t foreground[]={hp};assert(invoke(609,foreground,1)==(uint32_t)SetForegroundWindow(parent));
+        uint8_t params[36]={36};params[4]=(uint8_t)hp;params[5]=(uint8_t)(hp>>8);
+        strcpy((char *)memory+0xb00,"Printer is offline");strcpy((char *)memory+0xb40,"HP LaserJet 4");
+        uint32_t text=0x870b00,caption=0x870b40,style=0x34|0x80;
+        memcpy(params+8,&text,4);memcpy(params+12,&caption,4);memcpy(params+16,&style,4);
+        memcpy(memory+0xc00,params,36);
+        uint32_t box[]={0x870c00};
+        assert(invoke(827,box,1)==6 && boxes==1 && box_owner==(uintptr_t)parent && box_style==0x34);
+        assert(!strcmp(box_text,"Printer is offline") && !strcmp(box_caption,"HP LaserJet 4"));
+        text=0x1234;memcpy(memory+0xc08,&text,4);
+        assert(invoke(827,box,1)==0 && boxes==1);                           /* a string resource id: not offered */
+        memory[0xc00]=20;text=0x870b00;memcpy(memory+0xc08,&text,4);
+        assert(invoke(827,box,1)==0 && boxes==1);                           /* cbSize too small */
+        puts("PASS c32 USER.95 GetDlgItemInt, USER.609 SetForegroundWindow, USER.827 MessageBoxIndirect");
+    }
     uint32_t close[]={edit};assert(invoke(53,close,1));
     assert(!w16ui_handle32(&context,W16UI_WINDOW,edit,&he));
     assert(DestroyWindow(parent));

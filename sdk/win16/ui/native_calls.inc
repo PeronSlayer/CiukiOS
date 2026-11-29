@@ -1270,3 +1270,9 @@ case 614: {
     break; }
 case 615: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 616: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 617: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 618: {
+    typedef int (W32API *function)(void *);
+    value = (uintptr_t)((function)address)((void *)args[0]);
+    break; }
+case 619: ok = w16ui_special(c,entry,original,&scope,&value); break;

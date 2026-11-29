@@ -11,6 +11,7 @@ static uint32_t thunks(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t win87em(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t spool(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t brute(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t dibeng(struct w16_host *,unsigned,const struct w16_export *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
 /* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
@@ -28,6 +29,9 @@ static uint32_t brute(struct w16_host *,unsigned,const struct w16_export *);
  * function of the same name (Windows 3.1 DDK, "Brute Functions": "the same parameters and return values as the
  * corresponding driver functions", lpDevice a BITMAP). */
 #define BRT(o,n,b,r) {"GDI",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)brute}
+/* fx-pointprint c32: the builtin DIBENG (dibeng.c): the names and ordinals Windows 98 SE's DIBENG.DLL exports (its resident
+ * names table) and the Windows 95 DDK gives, the argument bytes of the DDK prototypes (each equal to that DLL's RETF n). */
+#define DIB(o,n,b,r) {"DIBENG",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)dibeng}
 const struct w16_export w16_host_kernel_exports[]={
     /* fx-is5win16: KERNEL exports of the InstallShield 5 16-bit stub and
      * its _SETUP.DLL/_ISDEL.EXE (Wine 10.0 krnl386.exe16.spec ordinals and
@@ -154,7 +158,16 @@ const struct w16_export w16_host_kernel_exports[]={
     BRT(300,"EngineEnumerateFont",12,W16_RET_WORD),BRT(301,"EngineDeleteFont",4,W16_RET_WORD),BRT(302,"EngineRealizeFont",12,W16_RET_LONG),
     BRT(303,"EngineGetCharWidth",12,W16_RET_WORD),BRT(304,"EngineSetFontContext",6,W16_RET_WORD),BRT(305,"EngineGetGlyphBMP",22,W16_RET_WORD),
     BRT(311,"GetFontData",18,W16_RET_LONG),BRT(315,"EngineRealizeFontExt",16,W16_RET_LONG),BRT(316,"EngineGetCharWidthStr",14,W16_RET_WORD),
-    BRT(317,"EngineGetGlyphBmpExt",22,W16_RET_LONG)
+    BRT(317,"EngineGetGlyphBmpExt",22,W16_RET_LONG),
+    DIB(1,"DIB_BITBLT",32,W16_RET_WORD),DIB(2,"DIB_COLORINFO",12,W16_RET_LONG),DIB(4,"DIB_DISABLE",4,W16_RET_WORD),
+    DIB(5,"DIB_ENABLE",18,W16_RET_WORD),DIB(6,"DIB_ENUMDFONTS",16,W16_RET_WORD),DIB(7,"DIB_ENUMOBJ",14,W16_RET_WORD),
+    DIB(8,"DIB_OUTPUT",28,W16_RET_WORD),DIB(9,"DIB_PIXEL",16,W16_RET_LONG),DIB(10,"DIB_REALIZEOBJECT",18,W16_RET_LONG),
+    DIB(11,"DIB_STRBLT",30,W16_RET_LONG),DIB(12,"DIB_SCANLR",14,W16_RET_WORD),DIB(13,"DIB_DEVICEMODE",12,W16_RET_WORD),
+    DIB(14,"DIB_EXTTEXTOUT",40,W16_RET_LONG),DIB(15,"DIB_GETCHARWIDTH",24,W16_RET_WORD),DIB(16,"DIB_DEVICEBITMAP",14,W16_RET_WORD),
+    DIB(18,"DIB_SETATTRIBUTE",12,W16_RET_WORD),DIB(19,"DIB_DIBBLT",26,W16_RET_WORD),DIB(20,"DIB_CREATEDIBITMAP",0,W16_RET_WORD),
+    DIB(21,"DIB_DIBTODEVICE",32,W16_RET_WORD),DIB(27,"DIB_STRETCHBLT",40,W16_RET_WORD),DIB(28,"DIB_STRETCHDIBITS",50,W16_RET_WORD),
+    DIB(29,"DIB_SELECTBITMAP",16,W16_RET_WORD),DIB(30,"DIB_BITMAPBITS",16,W16_RET_LONG),DIB(300,"CREATEDIBPDEVICE",14,W16_RET_LONG),
+    DIB(400,"DIB_REALIZEOBJECTEXT",22,W16_RET_LONG),DIB(401,"DIB_DIBBLTEXT",28,W16_RET_WORD),DIB(402,"DIB_ENUMOBJEXT",18,W16_RET_WORD)
 };
 const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
 static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {
@@ -795,9 +808,27 @@ static uint32_t brute(struct w16_host *h,unsigned i,const struct w16_export *e) 
     if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(&h->tasks[i],f);return 0;
 }
+/* fx-pointprint c32: the builtin DIBENG (dibeng.c); StretchDIBits pops 50 argument bytes. */
+static uint32_t dibeng(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint8_t raw[64]={0};uint32_t value=0,error=e->arg_bytes>sizeof(raw)?87:e->arg_bytes?args(h,f,0,raw,e->arg_bytes):0;
+    if(error)return error;
+    if((error=w16_dibeng(h,i,e->ordinal,raw,e->arg_bytes,&value)))return error;
+    f=&h->state[i].frame;
+    if((error=return16(h,f,e->arg_bytes)))return error;
+    f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
 uint8_t *w16_host_pointer(struct w16_host *h,uint32_t far,uint32_t bytes,int write) {
     uint32_t linear;
     if(!h || !(far>>16) || !bytes || w16_linear32(&h->selectors,(struct w16_address32){far&65535u,(uint16_t)(far>>16),0},bytes,write!=0,&linear))return 0;
+    if(!h->ops.probe(h->cookie,linear,bytes,write))return 0;
+    return h->memory->pointer(h->memory_cookie,linear,bytes);
+}
+uint8_t *w16_host_pointer32(struct w16_host *h,uint16_t selector,uint32_t offset,uint32_t bytes,int write) {
+    uint32_t linear;
+    if(!h || !selector || !bytes || w16_linear32(&h->selectors,(struct w16_address32){offset,selector,0},bytes,write!=0,&linear))return 0;
     if(!h->ops.probe(h->cookie,linear,bytes,write))return 0;
     return h->memory->pointer(h->memory_cookie,linear,bytes);
 }
@@ -1304,6 +1335,19 @@ uint32_t w16_host_map_sl(struct w16_host *h,uint32_t segptr) {
     uint32_t result=segptr>>16?flat_pointer(h,segptr):segptr;w16_host_native_leave(h,acquired);return result;
 }
 static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result);
+/* fx-pointprint c32: the user's own DIBENG.DLL in the Windows system directory (the only place Windows 9x loads a
+ * Known16DLL from), found through the loader's open callback; 1 with its bytes, 0 when there is none. */
+static int user_dibeng(struct w16_host *h,unsigned i,const uint8_t **bytes,uint32_t *size,char *resolved,uint32_t cap) {
+    char windows[W16_MODULE_PATH],system[W16_MODULE_PATH],file[W16_MODULE_PATH];const char *application,*search;
+    if(!h->loader.open)return 0;
+    w16_host_search_context(h,i,windows,system,&application,&search);
+    unsigned n=0;while(system[n])n++;
+    if(!n || n+13>=sizeof(file))return 0;
+    w16_copy(file,system,n);if(file[n-1]!='\\' && file[n-1]!='/')file[n++]='\\';
+    w16_copy(file+n,"DIBENG.DLL",11);
+    if(h->loader.open(h->loader.open_cookie,file,bytes,size,resolved,cap))return 0;
+    return *size>=64 && (*bytes)[0]=='M' && (*bytes)[1]=='Z';
+}
 static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
     char command[512];
     uint32_t error=guest_string(h,name,command,sizeof(command));if(error)return error;
@@ -1351,6 +1395,12 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
         if(pshow && !dos_exec){uint16_t words[2];if((error=memory(h,pshow>>16,pshow&65535,words,4,0)))return error;show=words[1];}
     }
     int builtin=builtin_name(h,path);
+    const uint8_t *bytes;uint32_t size;uint32_t policy=h->load_policy;
+    /* fx-pointprint c32: DIBENG is the builtin DIB engine unless the user installed Windows' own DIBENG.DLL from their
+     * media into the Windows system directory: a Known16DLL, loaded from that directory only (MSBASE.INF
+     * HKLM\...\SessionManager\Known16DLLs DIBENG.DLL), with its 32-bit segments admitted for that module alone. */
+    if(!execute && builtin>=0 && same_text(h->builtins[builtin].name,"DIBENG") && user_dibeng(h,i,&bytes,&size,resolved,sizeof(resolved)))
+        {policy|=W16_LDR_ALLOW_USE32;goto library;}
     if(!execute && builtin>=0){*result=0xff00u+(unsigned)builtin;return 0;}
     if(execute) {
         int extension=0;
@@ -1360,7 +1410,6 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
         }
         if(!extension){if(n+4>=sizeof(path))return 87;w16_copy(path+n,".EXE",5);}
     }
-    const uint8_t *bytes;uint32_t size;
     if(!h->loader.open)return 126;
     error=h->loader.open(h->loader.open_cookie,path,&bytes,&size,resolved,sizeof(resolved));if(error){*result=error<32?error:2;return 0;}
     uint32_t pe=size>=64?((uint32_t)bytes[60]|((uint32_t)bytes[61]<<8)|((uint32_t)bytes[62]<<16)|((uint32_t)bytes[63]<<24)):size;
@@ -1396,8 +1445,9 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
          * when the child's window has not appeared. */
         if(!error)w16_host_yield(h,0);
     } else {
+library:;
         struct w16_load_error load_error;uint32_t slot;
-        error=w16_ldr_load(&h->loader,bytes,size,resolved,h->load_policy,&slot,&load_error);
+        error=w16_ldr_load(&h->loader,bytes,size,resolved,policy,&slot,&load_error);
         if(!error){error=initialize_module(h,i,slot);if(error && !h->dying)(void)w16_host_release_module(h,i,slot);}
         if(!error)h->state[i].library_uses[slot]++;
         *result=error?(error<32?error:11):h->loader.modules[slot].handle;
@@ -1562,9 +1612,18 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         if((error=args(h,f,0,&pointer,4)))return error;
         if(!(pointer>>16)){value=pointer?pointer:t->module;break;}
         char name[W16_MODULE_PATH];if((error=guest_string(h,pointer,name,sizeof(name))))return error;
-        int b=builtin_name(h,name);
-        if(b>=0)value=0xff00u+(unsigned)b;
-        else {uint32_t slot;if(!w16_ldr_find_loaded(&h->loader,name,&slot))value=h->loader.modules[slot].handle;}
+        int b=builtin_name(h,name);uint32_t slot;
+        /* fx-pointprint c32: DIBENG is resident in Windows 9x from boot (SUBASE.INF: system.ini [boot] dibeng.drv=dibeng.dll;
+         * UNIDRV.DLL asks GetModuleHandle before LoadLibrary). The first question makes it resident here: the user's own
+         * DIBENG.DLL from the system directory when they installed one (load_command), else the builtin engine. */
+        if(b>=0 && same_text(h->builtins[b].name,"DIBENG")) {
+            char known[16];w16_copy(known,"DIBENG.DLL",11);
+            if(!w16_ldr_find_loaded(&h->loader,"DIBENG",&slot))value=h->loader.modules[slot].handle;
+            else if((error=load_command(h,i,known,0,0,0,1,&value)))return error;
+            else if(value<32)value=0;
+        }
+        else if(b>=0)value=0xff00u+(unsigned)b;
+        else if(!w16_ldr_find_loaded(&h->loader,name,&slot))value=h->loader.modules[slot].handle;
         break;
     }
     case 50: {
@@ -2145,10 +2204,11 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         }
         if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
            e->implementation==(void *)thunks || e->implementation==(void *)win87em || e->implementation==(void *)spool ||
-           e->implementation==(void *)brute) {
+           e->implementation==(void *)brute || e->implementation==(void *)dibeng) {
             uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
                 e->implementation==(void *)thunks?thunks(h,i,e):e->implementation==(void *)win87em?win87em(h,i,e):
-                e->implementation==(void *)spool?spool(h,i,e):e->implementation==(void *)brute?brute(h,i,e):drivers(h,i,e);
+                e->implementation==(void *)spool?spool(h,i,e):e->implementation==(void *)brute?brute(h,i,e):
+                e->implementation==(void *)dibeng?dibeng(h,i,e):drivers(h,i,e);
             /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch. */
             if(!error && s->exiting && e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;

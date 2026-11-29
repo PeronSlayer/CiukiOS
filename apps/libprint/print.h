@@ -147,6 +147,15 @@ int cp_render_postscript_command(int argc, char **argv);
 #define CP_DEVMODE_MAX 8192u
 int cp_devmode_get(const char *root, unsigned printer, const char *name, void *out, size_t cap, size_t *bytes);
 int cp_devmode_set(const char *root, unsigned printer, const char *name, const void *devmode, size_t bytes, int *per_user);
+/* fx-pointprint c32 (round c32 decision 2): the drivers' private settings, the PrinterDriverData values a Windows 9x driver
+ * keeps with DrvSetPrinterData (GDI.281; Windows 98 keeps them under the printer's key, Printers\<name>\PrinterDriverData),
+ * persist per printer with the rules of the default DEVMODE above: the printer's side (prndata<slot>), and a user who may
+ * not change a machine printer keeps his own in <user folder>/prndata-m<slot>, read first. The data is the Win16 host's store
+ * as it writes it back (the W16PD1 record of sdk/win16/host/prndata.c, at most CP_PRNDATA_MAX bytes); the host checks every
+ * value when it reads it. Errors as cp_devmode_get/cp_devmode_set (EINVAL: not a W16PD1 store or too long). */
+#define CP_PRNDATA_MAX (12u + 64u * (2u + 64u + 8u) + 131072u)
+int cp_prndata_get(const char *root, unsigned printer, const char *name, void *out, size_t cap, size_t *bytes);
+int cp_prndata_set(const char *root, unsigned printer, const char *name, const void *data, size_t bytes, int *per_user);
 /* The public fields of a Windows 3.1 DEVMODE (dmOrientation, dmPaperSize or dmPaperLength/dmPaperWidth in tenths of a
  * millimetre, as dmFields marks them) applied to a page: 1 changed, 0 unchanged (the page stays valid). */
 int cp_devmode_page(const void *devmode, size_t bytes, struct cp_page *page);

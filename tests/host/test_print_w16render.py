@@ -39,7 +39,8 @@ class BoundRender(unittest.TestCase):
         self.assertEqual(run.returncode, 0, text[-4000:])
         for marker in ('PASS a bound printer', 'PASS a failed render', 'PASS a damaged driver generation',
                        'PASS a binding without its generation', 'PASS RAW data still passes', 'PASS PostScript drivers render',
-                       'PASS the PostScript answer is cached', "PASS the printer's default DEVMODE", "PASS the printer's Setup"):
+                       'PASS the PostScript answer is cached', "PASS the printer's default DEVMODE", "PASS the printer's Setup",
+                       "PASS c32 the drivers' PrinterDriverData persist per printer"):
             self.assertIn(marker, text)
 
 

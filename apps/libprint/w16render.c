@@ -136,6 +136,60 @@ static int write_devmode(const char *path, const struct cp_binding *b, const str
     if (e) { unlink(path); return -1; }
     return 0;
 }
+/* fx-pointprint c32 (decision 2): the drivers' PrinterDriverData of the printer (cp_prndata_get) for the host's /PRINTERDATA,
+ * and what the driver changed, kept with the per-printer rules of the default DEVMODE (cp_prndata_set: the printer's side,
+ * or a Standard user's own record). <data>.new is the host's store after the run; <data>.ddm the default DEVMODE a driver
+ * set when the printer had none for its model (Windows 98 drivers set it at their first Enable). Both are checked here (the
+ * W16PD1 header and bound; a DEVMODE for this model of the right length) and the host checks the values again on reading. */
+static int printer_name(const char *root, unsigned printer, char name[64])
+{
+    struct cp_config *c = malloc(sizeof(*c));
+    int r = -1;
+    if (c && !cp_config_load(root, c) && printer < CP_PRINTERS && c->printers[printer].present) { snprintf(name, 64, "%s", c->printers[printer].name); r = 0; }
+    free(c); return r;
+}
+static int write_prndata(const char *path, const char *root, unsigned printer)
+{
+    static unsigned char data[CP_PRNDATA_MAX];
+    char name[64]; size_t n = 0;
+    unlink(path);
+    if (printer_name(root, printer, name)) return 0;                     /* no configuration record: nothing stored */
+    if (cp_prndata_get(root, printer, name, data, sizeof(data), &n)) return errno == ENOENT || errno == EILSEQ ? 0 : -1;
+    FILE *f = fopen(path, "wb"); if (!f) return -1;
+    int bad = fwrite(data, 1, n, f) != n;
+    if (fclose(f)) bad = 1;
+    if (bad) { unlink(path); return -1; }
+    return 0;
+}
+static size_t read_bounded(const char *path, unsigned char *out, size_t cap)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    size_t n = fread(out, 1, cap, f); int bad = ferror(f) || n == cap;
+    fclose(f); return bad ? 0 : n;
+}
+static void commit_prndata(const char *root, unsigned printer, const char *path, const char *model, int default_devmode)
+{
+    static unsigned char data[CP_PRNDATA_MAX + 1];
+    char name[64], other[CP_PATH + 128];
+    if (!printer_name(root, printer, name)) {
+        snprintf(other, sizeof(other), "%s.new", path);
+        size_t n = read_bounded(other, data, sizeof(data));
+        if (n) (void)cp_prndata_set(root, printer, name, data, n, NULL);   /* EINVAL for a store that is not W16PD1: dropped */
+        snprintf(other, sizeof(other), "%s.ddm", path);
+        n = default_devmode ? read_bounded(other, data, CP_DEVMODE_MAX + 1) : 0;
+        unsigned k = 0;
+        while (n && k < 32 && data[k] && model[k] && data[k] == (unsigned char)model[k]) k++;
+        if (n && k < 32 && !data[k] && !model[k]) {                      /* a DEVMODE for this model, kept when none is */
+            static unsigned char stored[CP_DEVMODE_MAX]; size_t m = 0; unsigned j = 0;
+            int none = cp_devmode_get(root, printer, name, stored, sizeof(stored), &m) && errno == ENOENT;
+            if (!none) { while (j < 32 && stored[j] && model[j] && stored[j] == (unsigned char)model[j]) j++; none = j == 32 || stored[j] || model[j]; }
+            if (none) (void)cp_devmode_set(root, printer, name, data, n, NULL);
+        }
+    }
+    unlink(path);
+    snprintf(other, sizeof(other), "%s.new", path); unlink(other);
+    snprintf(other, sizeof(other), "%s.ddm", path); unlink(other);
+}
 int cp_bound_render(const char *root, unsigned printer, const struct cp_binding *b, const char *input, const char *output,
                     const char *title, const char *port)
 { return cp_bound_render_ex(root, printer, b, input, output, title, port, NULL, 0); }
@@ -149,7 +203,8 @@ int cp_bound_render_ex(const char *root, unsigned printer, const struct cp_bindi
     char driver[PP_NAME];
     if (driver_file(b, driver)) return -1;
     char hex[65]; for (unsigned i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", b->digest[i]);
-    char directory[CP_PATH + 96], path[CP_PATH + 160], safe_title[CP_TITLE], safe_port[CP_PATH], devmode[CP_PATH + 8], defaults[CP_PATH + 8];
+    char directory[CP_PATH + 96], path[CP_PATH + 160], safe_title[CP_TITLE], safe_port[CP_PATH], devmode[CP_PATH + 8], defaults[CP_PATH + 8],
+         prndata[CP_PATH + 8];
     snprintf(directory, sizeof(directory), "%s/p-%s/files", cp_driver_store, hex);
     if (snprintf(path, sizeof(path), "%s/%s", directory, driver) >= (int)sizeof(path)) { errno = ENAMETOOLONG; return -1; }
     /* The title and port only inform the driver (STARTDOC's document name, Enable's output); a quote is replaced. */
@@ -161,9 +216,11 @@ int cp_bound_render_ex(const char *root, unsigned printer, const struct cp_bindi
     if (!safe_port[0]) snprintf(safe_port, sizeof(safe_port), "LPT1:");
     snprintf(devmode, sizeof(devmode), "%s.dm", output);
     snprintf(defaults, sizeof(defaults), "%s.ddm", output);
+    snprintf(prndata, sizeof(prndata), "%s.dpd", output);
     unlink(output);
     int with_default = 0, with_devmode = write_devmode(devmode, b, page, root, printer, defaults, &with_default);
     if (with_devmode < 0) { unlink(defaults); return -1; }
+    if (write_prndata(prndata, root, printer)) { int saved = errno; unlink(devmode); unlink(defaults); errno = saved; return -1; }
     static char command[5 * CP_PATH + 512];
     int length = snprintf(command, sizeof(command), "\"%s\" /PRINTDRIVER \"%s\" \"%s\" \"%s\" \"%s\" \"%s\"", path, input, output, b->model,   /* l10n-ignore: Win16 host command line (sdk/win16/host/main.c) */
                           safe_port, safe_title);
@@ -171,22 +228,28 @@ int cp_bound_render_ex(const char *root, unsigned printer, const struct cp_bindi
         length += snprintf(command + length, sizeof(command) - (size_t)length, " /DEVMODE \"%s\"", devmode);   /* l10n-ignore: Win16 host command line */
     if (length > 0 && with_default && length < (int)sizeof(command))
         length += snprintf(command + length, sizeof(command) - (size_t)length, " /DEFAULTDEVMODE \"%s\"", defaults);   /* l10n-ignore: Win16 host command line */
+    if (length > 0 && length < (int)sizeof(command))
+        length += snprintf(command + length, sizeof(command) - (size_t)length, " /PRINTERDATA \"%s\"", prndata);   /* l10n-ignore: Win16 host command line */
     if (length > 0 && (flags & CP_RENDER_POSTSCRIPT) && length < (int)sizeof(command))
         length += snprintf(command + length, sizeof(command) - (size_t)length, " /POSTSCRIPT");   /* l10n-ignore: Win16 host command line */
-    if (length < 0 || length >= (int)sizeof(command)) { unlink(devmode); unlink(defaults); errno = E2BIG; return -1; }
+    if (length < 0 || length >= (int)sizeof(command)) { unlink(devmode); unlink(defaults); unlink(prndata); errno = E2BIG; return -1; }
     char *argv[] = {path, command, NULL};
     int pid = cp_render_spawn(path, argv, directory);
-    if (pid < 0) { int saved = errno; unlink(devmode); unlink(defaults); errno = saved; return -1; }
+    if (pid < 0) { int saved = errno; unlink(devmode); unlink(defaults); unlink(prndata); errno = saved; return -1; }
     uint64_t end = now_ms(NULL) + CP_RENDER_MS;
     int status = 0, done;
     while (!(done = waitpid(pid, &status, WNOHANG))) {
         if (now_ms(NULL) >= end) {
             kill(pid, SIGKILL); (void)waitpid(pid, &status, 0); unlink(output); unlink(devmode); unlink(defaults);
+            { char other[CP_PATH + 128]; unlink(prndata); snprintf(other, sizeof(other), "%s.new", prndata); unlink(other); snprintf(other, sizeof(other), "%s.ddm", prndata); unlink(other); }   /* a killed host's files are dropped */
             errno = ETIMEDOUT; return -1;
         }
         struct timespec pause; memset(&pause, 0, sizeof(pause)); pause.tv_nsec = 50 * 1000000L; nanosleep(&pause, NULL);
     }
     unlink(devmode); unlink(defaults);
+    /* c32: the driver's settings are kept whatever became of the job (Windows writes them when the driver sets them) */
+    if (done > 0 && WIFEXITED(status)) commit_prndata(root, printer, prndata, b->model, !with_default);
+    else { char other[CP_PATH + 128]; unlink(prndata); snprintf(other, sizeof(other), "%s.new", prndata); unlink(other); snprintf(other, sizeof(other), "%s.ddm", prndata); unlink(other); }
     struct stat st;
     /* Exit 3 of a /POSTSCRIPT render: the driver is not a PostScript driver; nothing was rendered. */
     if (done > 0 && (flags & CP_RENDER_POSTSCRIPT) && WIFEXITED(status) && WEXITSTATUS(status) == 3) { unlink(output); return 1; }
@@ -269,23 +332,29 @@ int cp_setup_start(const char *root, unsigned printer, struct cp_setup_run *run)
     if (fclose(f)) w = 1;
     snprintf(run->out, sizeof(run->out), "%s.out", run->in);
     if (w) { cp_temp_remove(run->in); errno = EIO; return -1; }
+    char prndata[CP_PATH + 112]; snprintf(prndata, sizeof(prndata), "%s.dpd", run->in);   /* c32: the drivers' settings */
+    if (write_prndata(prndata, root, printer)) { int saved = errno; cp_temp_remove(run->in); errno = saved; return -1; }
     char hex[65]; for (unsigned i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", b.digest[i]);
     char directory[CP_PATH + 96], path[CP_PATH + 160];
     snprintf(directory, sizeof(directory), "%s/p-%s/files", cp_driver_store, hex);
     static char command[4 * CP_PATH + 512];
     int length = snprintf(path, sizeof(path), "%s/%s", directory, driver) >= (int)sizeof(path) ? -1 :
-                 snprintf(command, sizeof(command), "\"%s\" /PRINTERSETUP \"%s\" \"%s\" \"%s\" \"%s\"", path, stored ? run->in : "-",   /* l10n-ignore: Win16 host command line (sdk/win16/host/main.c) */
-                          run->out, b.model, port);
-    if (length < 0 || length >= (int)sizeof(command)) { cp_temp_remove(run->in); errno = E2BIG; return -1; }
+                 snprintf(command, sizeof(command), "\"%s\" /PRINTERSETUP \"%s\" \"%s\" \"%s\" \"%s\" /PRINTERDATA \"%s\"", path, stored ? run->in : "-",   /* l10n-ignore: Win16 host command line (sdk/win16/host/main.c) */
+                          run->out, b.model, port, prndata);
+    if (length < 0 || length >= (int)sizeof(command)) { unlink(prndata); cp_temp_remove(run->in); errno = E2BIG; return -1; }
     unlink(run->out);
     char *argv[] = {path, command, NULL};
     int pid = cp_render_spawn(path, argv, directory);
-    if (pid < 0) { int saved = errno; cp_temp_remove(run->in); errno = saved; return -1; }
+    if (pid < 0) { int saved = errno; unlink(prndata); cp_temp_remove(run->in); errno = saved; return -1; }
     run->pid = pid; run->printer = printer; run->deadline = now_ms(NULL) + CP_SETUP_MS;
     return 0;
 }
 static void setup_clean(struct cp_setup_run *run)
 {
+    if (run->in[0]) {                                                       /* c32: the settings files */
+        char other[CP_PATH + 128]; const char *suffix[] = {".dpd", ".dpd.new", ".dpd.ddm"};
+        for (unsigned k = 0; k < 3; k++) { snprintf(other, sizeof(other), "%s%s", run->in, suffix[k]); unlink(other); }
+    }
     if (run->out[0]) unlink(run->out);
     if (run->in[0]) cp_temp_remove(run->in);
     run->in[0] = run->out[0] = 0; run->pid = -1;
@@ -306,6 +375,10 @@ int cp_setup_poll(const char *root, struct cp_setup_run *run)
     }
     run->pid = -1;
     int r = -1;
+    if (done > 0 && WIFEXITED(status) && run->in[0]) {                      /* c32: the driver's settings, OK or Cancel */
+        char prndata[CP_PATH + 112]; snprintf(prndata, sizeof(prndata), "%s.dpd", run->in);
+        commit_prndata(root, run->printer, prndata, run->model, 0);
+    }
     if (done < 0 || !WIFEXITED(status)) errno = EIO;
     else if (WEXITSTATUS(status) == 2) r = 2;                               /* the user cancelled the driver's dialog */
     else if (WEXITSTATUS(status)) errno = EIO;

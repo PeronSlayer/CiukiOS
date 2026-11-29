@@ -21,6 +21,35 @@ extern const char *cp_driver_store;
 extern int (*cp_render_spawn)(const char *path, char *const argv[], const char *cwd);
 static char root[256], store[256], port_file[300];
 static int spawns, child_fails, ps_driver, setup_mode, setup_expect_stored, setup_expect_density;
+/* fx-pointprint c32: the driver's PrinterDriverData: the stand-in host checks the stored "Installed Memory" (expect_memory, -1:
+ * none stored, -3: not checked) and writes it back plus one (<data>.new, the W16PD1 record of sdk/win16/host/prndata.c); with sets_default it
+ * also sets a first default DEVMODE (<data>.ddm, density 0x33) when no /DEFAULTDEVMODE was given. */
+static int expect_memory = -1, sets_default;
+static void w16pd(const char *path, uint32_t memory)
+{
+    unsigned char b[64] = {'W', '1', '6', 'P', 'D', '1', 0, 0, 1, 0, 0, 0}; unsigned at = 12;
+    b[at++] = 16; b[at++] = 0; memcpy(b + at, "Installed Memory", 16); at += 16;
+    b[at] = 4; b[at + 4] = 4; at += 8; memcpy(b + at, &memory, 4); at += 4;
+    FILE *f = fopen(path, "wb"); if (!f || fwrite(b, 1, at, f) != at || fclose(f)) _exit(31);
+}
+static int stored_memory(const char *path)
+{
+    unsigned char b[64]; FILE *f = fopen(path, "rb"); if (!f) return -1;
+    size_t n = fread(b, 1, sizeof(b), f); fclose(f);
+    if (n != 42 || memcmp(b, "W16PD1", 6) || memcmp(b + 14, "Installed Memory", 16)) return -2;
+    uint32_t v; memcpy(&v, b + 38, 4); return (int)v;
+}
+static void driver_data(const char *data, int with_default)
+{
+    if (!data[0]) _exit(32);
+    int now = stored_memory(data); if (expect_memory != -3 && now != expect_memory) { fprintf(stderr, "memory %d expected %d\n", now, expect_memory); _exit(33); }
+    char next[600]; snprintf(next, sizeof(next), "%s.new", data); w16pd(next, (uint32_t)(now < 0 ? 1 : now + 1));
+    if (sets_default && !with_default) {
+        unsigned char dm[72] = {0}; strcpy((char *)dm, "Authored Laser Printer");
+        dm[32] = 0x0a; dm[33] = 3; dm[36] = 68; dm[38] = 4; dm[40] = 3; dm[44] = 1; dm[46] = 1; dm[70] = 0x33;
+        snprintf(next, sizeof(next), "%s.ddm", data); FILE *f = fopen(next, "wb"); if (!f || fwrite(dm, 1, 72, f) != 72 || fclose(f)) _exit(34);
+    }
+}
 static char last_command[2048], last_cwd[512], last_path[512];
 static void drain(void) { for (unsigned i = 0; i < 2000; i++) { int r = cp_service_step(root); assert(r >= 0); if (!r) return; } assert(!"queue stuck"); }
 static char *argument(char *at, char *out, size_t capacity)
@@ -47,8 +76,11 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     if (at && !strncmp(at, " /PRINTERSETUP ", 15)) {
         char in[512], out[512], dev[128], prt[256];
         at += 14;
+        char data[512] = {0};
         if (!(at = argument(at, in, sizeof in)) || !(at = argument(at, out, sizeof out)) || !(at = argument(at, dev, sizeof dev)) ||
-            !(at = argument(at, prt, sizeof prt)) || *at || strcmp(image, path) || strcmp(dev, "Authored Laser Printer")) _exit(20);
+            !(at = argument(at, prt, sizeof prt)) || strncmp(at, " /PRINTERDATA ", 14) || !(at = argument(at + 13, data, sizeof data)) || *at ||
+            strcmp(image, path) || strcmp(dev, "Authored Laser Printer")) _exit(20);
+        driver_data(data, 1);                                             /* c32: a setup dialog changes the settings too */
         unsigned char got[128]; size_t n = 0;
         if (strcmp(in, "-")) { FILE *i = fopen(in, "rb"); if (!i) _exit(21); n = fread(got, 1, sizeof(got), i); fclose(i); }
         if (setup_expect_stored != (int)n || (n && got[70] != setup_expect_density)) _exit(22);
@@ -72,6 +104,9 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     /* fx-pointprint c31: /DEFAULTDEVMODE "<file>", the printer's stored default as it is (GDI.282's "Default DevMode") */
     char defaults[512] = {0};
     if (!strncmp(at, " /DEFAULTDEVMODE ", 17) && !(at = argument(at + 16, defaults, sizeof defaults))) _exit(9);
+    /* fx-pointprint c32: /PRINTERDATA "<file>", the printer's stored PrinterDriverData (always given) */
+    char data[512] = {0};
+    if (strncmp(at, " /PRINTERDATA ", 14) || !(at = argument(at + 13, data, sizeof data))) _exit(9);
     if (!strcmp(at, " /POSTSCRIPT")) { postscript = 1; at += 12; }
     if (*at) { fprintf(stderr, "host tail left: [%s]\n", at); _exit(4); }
     if (strcmp(image, path) || strcmp(device, "Authored Laser Printer")) _exit(5);
@@ -84,6 +119,7 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
         dm_ok = dm_bytes >= 68 && dm_bytes < sizeof(dm) && (size_t)(dm[36] | dm[37] << 8) + (size_t)(dm[38] | dm[39] << 8) == dm_bytes;
         if (!dm_ok || strcmp((char *)dm, "Authored Laser Printer") || dm[32] != 0x0a || dm[33] != 3 || dm[36] != 68) _exit(11);
     }
+    driver_data(data, defaults[0] != 0);           /* c32: the driver reads and sets its settings at Enable, before the job */
     if (postscript && !ps_driver) _exit(3);         /* GETTECHNOLOGY: not a PostScript driver */
     if (child_fails) _exit(1);                     /* the driver failed: the host deleted its output */
     FILE *f = fopen(output, "wb"); if (!f) _exit(7);
@@ -172,6 +208,12 @@ int main(int argc, char **argv)
     int id = cp_submit_emf(root, slot, "Quarterly", emf, sizeof(emf), NULL, NULL); assert(id > 0);
     drain();
     assert(spawns == 1);
+    /* c32: the first run had no stored settings; the driver's are kept for the printer's side (the machine record) */
+    {
+        static unsigned char pd[CP_PRNDATA_MAX]; size_t pn = 0;
+        assert(!cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) && pn == 42 && pd[38] == 1);
+        expect_memory = -3;                                               /* counted again at the end (c32 block) */
+    }
     char expected_dir[600]; char hex[65]; for (unsigned i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
     snprintf(expected_dir, sizeof(expected_dir), "%s/p-%s/files", store, hex);
     assert(!strcmp(last_cwd, expected_dir));
@@ -286,6 +328,48 @@ int main(int argc, char **argv)
         assert(cp_setup_start(root, plain_slot, &run) == -1 && errno == ENOENT);
         assert(!cp_remove_printer(root, plain_slot));
         printf("PASS the printer's Setup runs the driver's dialog over the stored DEVMODE and stores the result (OK, Cancel, failure, another model, a Windows 3.0 driver, abort)\n");
+        spawns = 1;   /* the cases below count the spooler's renders as before */
+    }
+
+    /* fx-pointprint c32: the drivers' PrinterDriverData persist per printer: each run gets the stored record and its change is
+     * kept, a failed job's too; Setup's driver changes them as well; a first default DEVMODE the driver sets is kept only when
+     * the printer has none for its model; a damaged record reaches no driver; the printer's removal removes it. */
+    {
+        static unsigned char pd[CP_PRNDATA_MAX]; size_t pn = 0;
+        assert(!cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) && pn == 42);
+        uint32_t v; memcpy(&v, pd + 38, 4);
+        expect_memory = (int)v; assert(!unlink(port_file));
+        id = cp_submit_emf(root, slot, "Settings", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
+        assert(!cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) && pd[38] == (unsigned char)(v + 1));
+        expect_memory = (int)v + 1; child_fails = 1;
+        id = cp_submit_emf(root, slot, "Settings fail", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
+        assert(job_state(id) == CP_ERROR && !cp_job_control(root, (unsigned)id, CP_CANCEL)); drain(); child_fails = 0;
+        assert(!cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) && pd[38] == (unsigned char)(v + 2));
+        struct cp_setup_run run; int r; expect_memory = (int)v + 2; setup_mode = 1; setup_expect_stored = 72; setup_expect_density = 8;
+        assert(!cp_setup_start(root, slot, &run) && strstr(last_command, " /PRINTERDATA \""));
+        for (unsigned k = 0; !(r = cp_setup_poll(root, &run)) && k < 2000; k++) usleep(5000);
+        assert(r == 2 && !cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) && pd[38] == (unsigned char)(v + 3));   /* Cancel keeps it */
+        /* a first default DEVMODE: kept when the printer has none for this model, not over an existing one */
+        unsigned char now[256]; size_t n = 0; sets_default = 1; expect_memory = -3;
+        assert(!cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && now[70] == 8);
+        id = cp_submit_emf(root, slot, "Keeps default", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
+        assert(!cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && now[70] == 8);
+        unsigned char base[72] = {0}; strcpy((char *)base, "Another Printer"); base[32] = 0x0a; base[33] = 3; base[36] = 68; base[38] = 4;
+        assert(!cp_devmode_set(root, slot, "Bound Laser", base, sizeof(base), NULL));
+        id = cp_submit_emf(root, slot, "First default", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
+        assert(!cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && !strcmp((char *)now, "Authored Laser Printer") && now[70] == 0x33);
+        sets_default = 0;
+        /* a damaged record is not given to the driver (it starts without settings) and is replaced by what it sets */
+        char record[600]; snprintf(record, sizeof(record), "%s/prndata%u", root, slot);
+        FILE *d = fopen(record, "r+b"); assert(d); assert(!fseek(d, 72, SEEK_SET)); assert(fputc('X', d) != EOF); assert(!fclose(d));
+        assert(cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) == -1 && errno == EILSEQ);
+        expect_memory = -1;
+        id = cp_submit_emf(root, slot, "Damaged settings", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
+        assert(!cp_prndata_get(root, slot, "Bound Laser", pd, sizeof(pd), &pn) && pd[38] == 1);
+        expect_memory = -3;
+        /* a record that is not a W16PD1 store is refused */
+        assert(cp_prndata_set(root, slot, "Bound Laser", "not a store", 12, NULL) == -1 && errno == EINVAL);
+        printf("PASS c32 the drivers' PrinterDriverData persist per printer: every run reads the stored record and keeps its change (a failed job's and Setup's too), a first default DEVMODE only where none is, a damaged record is not used\n");
         spawns = 1;   /* the cases below count the spooler's renders as before */
     }
 

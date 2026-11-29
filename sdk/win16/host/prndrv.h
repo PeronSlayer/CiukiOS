@@ -109,7 +109,7 @@ struct w16prn {
     struct w16prn_object font, pen, brush, xform;
     struct w16prn_font current_font; uint8_t font_valid;
     uint32_t text_color, back_color, pen_color, brush_color;
-    uint16_t back_mode, pen_style, pen_width, brush_style;
+    uint16_t back_mode, pen_style, pen_width, brush_style, brush_hatch;   /* c32: brush_hatch, LBRUSH lbHatch */
     uint8_t pen_valid, brush_valid, document, page_dirty;
     int16_t last_escape;              /* the driver's answer to the last job escape */
     volatile const int *cancel;       /* nonzero: abort the job at the next record */
@@ -159,6 +159,12 @@ struct w16_tt_mat2 { struct w16_tt_fixed m11, m12, m21, m22; };
 uint32_t w16_tt_realize(struct w16_host *, const uint8_t *lf16, uint32_t xform, uint32_t font, int big, uint32_t *answer);
 void w16_tt_release(struct w16_host *, uint16_t selector);
 int w16_tt_is_engine(struct w16_host *, uint16_t selector);
+/* fx-pointprint c32: an engine font a driver realized (GDI.302/315) is Windows 98's 211-byte FONTINFO without table or
+ * glyphs: w16_tt_width gives a character's advance and w16_tt_columns its glyph in the raster column layout (ttengine.c);
+ * both answer 0 for a font that keeps its own table and glyphs. */
+int w16_tt_width(struct w16_host *, uint16_t selector, unsigned c, uint16_t *width);
+int w16_tt_columns(struct w16_host *, uint16_t selector, unsigned c, uint16_t width, uint16_t height, uint16_t ascent,
+                   const uint8_t **columns);
 uint32_t w16_tt_engine(struct w16_host *, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value);
 /* fx-pointprint c31: the LOGFONT16 of the DC's current logical font (what GDI.311 GetFontData reads for that DC). */
 void w16prn_logfont16(const struct w16prn *, uint8_t lf[50]);

@@ -60,6 +60,40 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
         *result = 1;
         return write(c,a[0],fields,sizeof(fields));
     }
+    /* fx-pointprint c32: USER exports the original Windows 98 SE printer drivers import for their setup dialogs and
+     * messages (PSCRIPT.DRV and UNIDRV.DLL: GetDlgItemInt; HPPCL5MS.DRV: MessageBoxIndirect; Wine 10.0
+     * dlls/user.exe16/user.exe16.spec 95 "GetDlgItemInt(word s_word ptr word)", 827 "MessageBoxIndirect(ptr)"). */
+    if (e->ordinal == 95 && e->module[0] == 'U' && e->module[1] == 'S') {
+        /* UINT GetDlgItemInt(HWND, int, BOOL FAR *lpTranslated, BOOL bSigned) (Windows 3.1 SDK): 0 and *lpTranslated FALSE
+         * when the text is not a number or does not fit a 16-bit int (bSigned) or UINT; lpTranslated may be NULL. */
+        uintptr_t dialog; BOOL ok = 0; uint16_t translated = 0;
+        if (!get_handle(c,W16UI_WINDOW,a[0],&dialog)) return 0;
+        RESOLVE("GetDlgItemInt",UINT,(HWND,int,BOOL *,BOOL));
+        UINT value = call((HWND)dialog,(int)(int16_t)a[1],&ok,a[3] != 0);
+        if (ok && (a[3] ? (int)value < -32768 || (int)value > 32767 : value > 65535u)) ok = 0;
+        translated = ok ? 1 : 0;
+        if (a[2] && !write(c,a[2],&translated,2)) return 0;
+        *result = ok ? (uint16_t)value : 0; return 1;
+    }
+    if (e->ordinal == 827 && e->module[0] == 'U' && e->module[1] == 'S') {
+        /* int MessageBoxIndirect(const MSGBOXPARAMS FAR *) (Windows 95 SDK, 16-bit: cbSize DWORD, hwndOwner, hInstance,
+         * lpszText, lpszCaption, dwStyle, lpszIcon, dwContextHelpId, lpfnMsgBoxCallback, dwLanguageId; 36 bytes). The text
+         * and caption are strings; a resource-id text, a user icon or a help callback are not offered: the box shows the
+         * text with the standard icon of dwStyle (MB_USERICON 80h cleared). */
+        uint8_t p[36]; uintptr_t owner = 0;
+        if (!read(c,a[0],p,sizeof(p))) return 0;
+        uint32_t size = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        uint16_t window = (uint16_t)(p[4] | p[5] << 8);
+        uint32_t text = (uint32_t)p[8] | (uint32_t)p[9] << 8 | (uint32_t)p[10] << 16 | (uint32_t)p[11] << 24;
+        uint32_t caption = (uint32_t)p[12] | (uint32_t)p[13] << 8 | (uint32_t)p[14] << 16 | (uint32_t)p[15] << 24;
+        uint32_t style = (uint32_t)p[16] | (uint32_t)p[17] << 8 | (uint32_t)p[18] << 16 | (uint32_t)p[19] << 24;
+        if (size < sizeof(p) || (text && !(text >> 16)) || (caption && !(caption >> 16))) { *result = 0; return 1; }
+        if (window && !get_handle(c,W16UI_WINDOW,window,&owner)) return 0;
+        const char *t = text ? w16ui_scope_string(c,scope,text,1) : "", *k = caption ? w16ui_scope_string(c,scope,caption,1) : 0;
+        if (!t || (caption && !k)) return 0;
+        RESOLVE("MessageBoxA",int,(HWND,const char *,const char *,UINT));
+        *result = (uint16_t)call((HWND)owner,t,k,style & ~0x80u); return 1;
+    }
     switch (e->ordinal) {
     case 420:return w16ui_wsprintf(c,a,scope,result);
     case 181: {

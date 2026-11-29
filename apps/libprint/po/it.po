@@ -228,7 +228,7 @@ msgstr "PostScript: stampa a colori"
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"
 msgid "Set&up..."
-msgstr "I&mposta..."
+msgstr "&Imposta..."
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"

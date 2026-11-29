@@ -167,6 +167,26 @@ int main(void)
         if (standard) assert(!chmod(CP_ROOT, 0555));
         puts("PASS default DEVMODE: a Standard user's Setup is the user's own preference; an administrator's is the machine default");
     }
+    /* fx-pointprint c32 (decision 2): the drivers' PrinterDriverData follow the same rules (prndata<slot> / prndata-m<slot>). */
+    {
+        unsigned char pd[42] = {'W', '1', '6', 'P', 'D', '1', 0, 0, 1, 0, 0, 0, 16, 0}, got[128]; size_t n = 0; int per_user = -1; char mfile[300], ufile[300];
+        memcpy(pd + 14, "Installed Memory", 16); pd[30] = 4; pd[34] = 4; pd[38] = 5;
+        snprintf(mfile, sizeof(mfile), "%s/prndata%u", CP_ROOT, office); snprintf(ufile, sizeof(ufile), "%s/prndata-m%u", aqueue, office);
+        if (standard) {
+            assert(!cp_prndata_set(NULL, office, "Office Laser", pd, sizeof(pd), &per_user) && per_user == 1);
+            assert(file_size(ufile) > 0 && file_size(mfile) < 0);
+            assert(!cp_prndata_get(NULL, office, "Office Laser", got, sizeof(got), &n) && n == 42 && got[38] == 5);
+            profile(bob); assert(cp_prndata_get(NULL, office, "Office Laser", got, sizeof(got), &n) == -1 && errno == ENOENT); profile(alice);
+            assert(!chmod(CP_ROOT, 0755));
+        }
+        pd[38] = 6; per_user = -1;
+        assert(!cp_prndata_set(NULL, office, "Office Laser", pd, sizeof(pd), &per_user) && per_user == 0 && file_size(mfile) > 0);
+        assert(file_size(ufile) < 0);
+        profile(bob); assert(!cp_prndata_get(NULL, office, "Office Laser", got, sizeof(got), &n) && got[38] == 6); profile(alice);
+        assert(cp_prndata_set(NULL, office, "Office Laser", "W16PDX", 7, NULL) == -1 && errno == EINVAL);
+        if (standard) assert(!chmod(CP_ROOT, 0555));
+        puts("PASS c32 PrinterDriverData: a Standard user's driver settings are the user's own; an administrator's are the machine's");
+    }
 
     /* Every printer deleted: the readers and the print path live with an empty list. */
     if (standard) assert(!chmod(CP_ROOT, 0755));

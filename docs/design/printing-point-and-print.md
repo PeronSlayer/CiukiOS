@@ -2753,3 +2753,151 @@ qualification: remaining (report).
 Windows 98 PRINTER$ share: the job reaches `printspool --render-postscript`, host record `win16-print-driver-done`, the RAW output
 starts with `%!PS-Adobe-3.0`; the driver's `.WPX` files appear in the Windows directory the host's DOS service maps. (i) A Unidrv
 printer: host record `win16-print-driver-failed` with Enable refused (no DIBENG.DLL), until the lead's decision.
+
+## Round c32 (2026-11-29): DIBENG for Unidrv, driver settings kept per printer, Windows 98's engine fonts, setup dialogs
+
+Lead decisions of round c32: (1) DIBENG.DLL "both": a CiukiOS-written DIB engine shipped with the OS, and the user's own copy
+from their own Windows media when they install it; Microsoft's is never redistributed. (2) The drivers' private settings
+(GDI.281) persist per printer with the c30 per-user rules. (3) The media is the Italian Windows 98 build: its strings settle the
+pending Italian wording. (4) Settings requested while a job DC is open: recorded; production never does it. Then the font engine
+for PSCRIPT's outline download at every size, and the Win16 USER functions the original drivers' setup dialogs need.
+
+Sources added in this round (all read-only; nothing copied): the owner's Windows 98 SE media (`build/win98se/cabs`,
+`build/win98se/inf` of the main checkout) — GDI.EXE (segment 5: export 302 at 0E0Ah, export 315 at 0C6Bh; segment 13: 305, 311,
+317), PSCRIPT.DRV (segments 1, 6 and 11: the GDI.315 and GDI.317 call sites and the parser of the outline buffer), DIBENG.DLL
+(export RETF widths and behaviour observed through `--dibcompare`), NETDI.DLL, NWNDS.DLL, SHELL32.DLL, NDSCLI.INF, NETCLI.INF
+(Italian resources), all decoded with `objdump -m i8086` or read as resources in an ignored `build/` directory of this worktree,
+deleted afterwards; Microsoft Windows 95 DDK, Display Drivers, "DIB Engine" reference
+(https://techshelps.github.io/MSDN/WIN95DDK/HTML/, S2801-S288B; cited per entry in `sdk/win16/host/dibeng.c`); Microsoft KB
+Q141207; Windows 3.1 DDK DDAG (https://dos-help.soulsphere.org/ddag31qh.hlp/: FONTINFO, EngineRealizeFont, EngineGetGlyphBmp,
+RealizeObject, BitmapBits, StretchDIBits); Win32 SDK GetGlyphOutline GGO_NATIVE (TTPOLYGONHEADER, TTPOLYCURVE); the TrueType
+reference (Apple/Microsoft: `cmap` format 4, `head`, `maxp`, `loca`, `glyf`, `hhea`); Wine 10.0
+`dlls/user.exe16/user.exe16.spec` (95 GetDlgItemInt, 609 SetForegroundWindow, 827 MessageBoxIndirect; read through the
+wine-mirror GitHub copy) and `dlls/gdi.exe16/gdi.exe16.spec` as in c31.
+
+### 1. DIBENG: the builtin DIB engine and the user's own copy (decision 1)
+
+- **Builtin module `DIBENG`** (`sdk/win16/host/dibeng.c`, `run.c` export table `DIB(...)`, `tasks.c` builtin list): the DIB_*
+  DDI of the Windows 95 DDK at the ordinals and argument widths of Windows 98 SE's DIBENG.DLL (DIB_BitBlt 1 ... DIB_BitmapBits
+  30, CreateDIBPDevice 300, DIB_RealizeObjectExt 400, DIB_DibBltExt 401, DIB_EnumObjExt 402). Surfaces: DIBENGINE at 1, 4, 8,
+  16 (5-5-5, FIVE6FIVE), 24, 32 bpp (16:32 deBits, negative deDeltaScan for bottom-up) and monochrome PBITMAPs; cosmetic pens,
+  solid, hatched, dithered and pattern brushes, scan lines, polylines, StretchBlt, DibToDevice, StretchDIBits, Pixel, ScanLR,
+  ExtTextOut/StrBlt with GDI's raster fonts and (this round) engine fonts. Every UNIDRV.DLL band goes through it.
+- **The user's own DIBENG.DLL**: Windows 98 loads DIBENG.DLL only from the system directory (MSBASE.INF Known16DLLs; SUBASE.INF
+  `dibeng.drv=dibeng.dll` keeps it resident from boot). `GetModuleHandle("DIBENG")` (UNIDRV asks it before LoadLibrary) and
+  `LoadLibrary("DIBENG")` load `<system>\DIBENG.DLL` when the user installed one, with its 32-bit segments admitted for that
+  module only (`W16_LDR_ALLOW_USE32` for that load; the host's policy is otherwise unchanged); else the builtin engine answers.
+  The qualification's former test-only `CIUKI_W16_USE32` is no longer used.
+- **RealizeObject's lpTextXForm for brushes** (`prndrv.c realize`): for OBJ_BRUSH the DDK passes the brush origin POINT by
+  value (DIB_RealizeObjectExt; Windows 3.1 RealizeObject), (0, 0) here; it was the TEXTXFORM pointer (UNIDRV read its selector
+  as the origin and moved its HP-GL/2 fill anchor). The LBRUSH now carries lbHatch and the DC's background colour (lbBkColor,
+  DIB_Brush dpxBgColor), and a hatched brush is realized again when the background colour changes; the EMF brush record's lbHatch
+  ([MS-EMF] 2.2.12 LogBrushEx) reaches it.
+- Evidence: the ignored-input qualification runs every Unidrv job (HP LaserJet 4 and A4, LaserJet Plus, DeskJet Plus, Epson FX-80
+  and LQ-850, IBM Proprinter, Canon Bubble-Jet BJ-10e) twice, on Windows 98 SE's DIBENG.DLL from the system directory and on the
+  builtin engine (`CIUKI_W16_BUILTIN_DIBENG` hides the file): the spooled bytes are identical. `--dibcompare` calls both engines
+  with the same arguments: 653 cases, 0 differences, 61 recorded differences (the dash phase of styled polylines after their
+  first joint on a monochrome PBITMAP; dithered non-black/white solid colours, which Windows 98's engine draws solid with
+  R2_COPYPEN or with shifted pattern rows — UNIDRV gives the engine its own halftone brushes, so no Unidrv job draws them).
+
+### 2. The drivers' settings per printer (decision 2)
+
+`cp_prndata_get`/`cp_prndata_set` (`apps/libprint/print.[ch]`) keep the drivers' PrinterDriverData (what a Windows 9x driver
+writes with DrvSetPrinterData, Windows 98's `Printers\<name>\PrinterDriverData`) with the rules of c30's default DEVMODE: the
+printer's side (`prndata<slot>`), or, for a Standard user who may not change a machine printer, the user's own record
+(`<user folder>/prndata-m<slot>`), read first; an administrator's write replaces their own per-user record. The record is "CPD1",
+the length, the printer's name and the Win16 host's W16PD1 store (`sdk/win16/host/prndata.c`), at most `CP_PRNDATA_MAX`; removing
+the printer removes it. The spooler gives the store to the host (`/PRINTERDATA "<file>"` for `/PRINTDRIVER` and
+`/PRINTERSETUP`); the host writes what the driver changed to `<file>.new`, and a first default DEVMODE a driver set to
+`<file>.ddm`; the spooler validates both (W16PD1 header and bound; a DEVMODE of this model) and stores them whatever became of
+the job (Windows writes them when the driver sets them); a damaged record is not used (the driver starts without settings, as
+with an absent key); a killed host's files are dropped.
+
+### 3. The Italian wording from the media (decision 3)
+
+| Item (round) | English | Italian before | Windows 98 SE Italian (resource) |
+| --- | --- | --- | --- |
+| Printer Details, c30 | Set&up... | I&mposta... | **&Imposta...** — SHELL32.DLL, "Dettagli" dialog (beside Aggiungi po&rta..., &Elimina porta..., &Nuovo driver..., Imp&osta spooler..., I&mposta porta...) |
+| Client for NetWare, c26 | &Preferred server: | Server &preferito: | **&Server preferenziale:** — NETDI.DLL, "Generale" page |
+| | First network &drive: | Prima &unità di rete: | **&Prima unità di rete:** — NETDI.DLL |
+| | &Enable logon script processing | A&bilita l'elaborazione dello script di accesso | **&Abilita l'esecuzione degli script di accesso** — NETDI.DLL |
+| Service for NDS, c26 | Service for NetWare Directory Services | Servizio per NetWare Directory Services | **Servizi per NetWare Directory Services** — NDSCLI.INF `NWREDIR4.DeviceDesc`; NWNP32.NW4 |
+| | Preferred &tree: | &Albero preferito: | **&Struttura directory preferita:** — NWNDS.DLL, "Generale" page |
+| | &Workstation default context: | Contesto &predefinito della workstation: | **Contesto predefinito della &workstation:** — NWNDS.DLL |
+| | Client for NetWare Networks | Client per reti NetWare | unchanged: NETCLI.INF `NWREDIR.DeviceDesc` |
+| Network, c26 | NetWare or compatible network | Rete NetWare o compatibile | not found in NWNP32.DLL/.NW4, NETDI.DLL, NWNDS.DLL or the INFs searched: kept |
+
+The descriptive texts follow the names (the "server preferenziale"; "Servizi per NetWare Directory Services consente ...", the
+media's own singular construction in NDSCLI.INF). `&Imposta...` and the Paper page's `&Inferiore:` share the catalogue context of
+the Properties sheet but never show together (`config/l10n.json` `access_key_exclusive`, as Port/Portrait). The media can settle
+Italian terminology generally: its resources are the Windows 98 SE Italian UI (dialogs in the 16-bit and 32-bit binaries, INF
+`[Strings]`).
+
+### 4. Settings requested on an open job DC (decision 4)
+
+Recorded: Windows 98 SE's UNIDRV.DLL refuses the next STARTDOC after ExtDeviceMode runs on its open DC (observed in c31). The
+spooler never does this: the host asks ExtDeviceMode before Enable for the job's DEVMODE merge, and Printer Setup runs in its own
+host (`/PRINTERSETUP`); the qualification test asks it after the job.
+
+### 5. Windows 98's engine fonts, and the outline query PSCRIPT uses (item: large glyphs)
+
+c31 found PSCRIPT falling back to its device font at large sizes. The cause: Windows 98 SE's PSCRIPT.DRV allocates the size
+EngineRealizeFontExt answers from **AX alone** (GlobalReAlloc of 51714 bytes for c30's answer of 182786 at 400 pixels), so the
+engine's FONTINFO with every glyph bitmap overran the block. Windows 98 SE's GDI.EXE shows what an engine font is:
+
+- **EngineRealizeFontExt (GDI.315, 0C6Bh)**: the leading WORD is the hDC (looked up first); a LOGFONT with neither a face nor a
+  height is refused (0); a height of 0 becomes `MulDiv(12, dpLogPixelsY, 72)` — 12 points — and is **written back into the
+  caller's LOGFONT**; with lpFont NULL the answer is the constant **0D3h (211 bytes)** whatever the size; the realization ORs
+  dfType's low byte with **3** and answers flags (bit 0 always). The trailing WORD's bit 0 clears a font-mapping flag of the DC
+  for the call. **EngineRealizeFont (GDI.302, 0E0Ah)** is the same body with GDI's own DC and flags 0, answering 0D3h on success.
+- So an engine font holds no character table and no glyphs: drivers take widths from EngineGetCharWidth/EngineGetCharWidthStr and
+  glyphs from EngineGetGlyphBmp. `sdk/win16/host/ttengine.c` now does the same: a 211-byte FONTINFO (the Windows 3.x header,
+  dfType 3, the face after it), the widths kept in the engine's slot, glyphs rasterized on request; GDI's own text functions
+  (brute.c dmExtTextOut/dmStrBlt, dibeng.c DIB_ExtTextOut) recognize the engine font and draw it through the engine. The device
+  resolution fills dfPoints/dfVertRes/dfHorizRes. GDI's raster realization of TrueType for drivers without device fonts (c30) is
+  unchanged.
+- **FD_QUERY_OUTLINE (wQueryType 2)**: PSCRIPT's four GDI.317 call sites ask the outline (size with a NULL buffer, then the
+  data), with the BITMAPMETRICS filled by the same call; its parser (segment 11) reads TTPOLYGONHEADER (cb, then pfxStart's
+  integer parts at +0Ah/+0Eh) and TTPOLYCURVE records (wType 2 = TT_PRIM_QSPLINE) — GetGlyphOutline's GGO_NATIVE layout — and
+  moves to pfxStart − pfxOrigin after `sbw pfxOrigin pfxCharInc`. CiukiOS's gdi32 rasterizes and does not give GGO_NATIVE, so the
+  engine reads the outline from the font file through gdi32 GetFontData, as GDI's own TrueType engine reads its font: `cmap` format
+  4 (3,1; a symbol font (3,0) at U+F000 + code; the ANSI code through Windows-1252), `head` (unitsPerEm, indexToLocFormat),
+  `maxp`, `loca`, `glyf` (simple and composite glyphs, 2.14 scales, depth 4), unhinted, scaled to the realized pixels per em
+  (cell height less internal leading) in FIXED 16.16, rounded half up; contours from their first on-curve point (an all-off-curve
+  contour from the midpoint of its first two points), TT_PRIM_LINE runs and TT_PRIM_QSPLINE runs ending on the next on-curve
+  point, back to the start. Metrics: pfxOrigin (0, 0), pfxCharInc GDI's advance, sizlExtent the outline's box. Bounded: 2048
+  points, 256 contours, 64 KiB tables, 256 KiB output; a malformed table answers GDI_ERROR; a short buffer GDI_ERROR.
+- Result with the original PSCRIPT.DRV on the ignored-input fixture: at 20 pixels a Type 3 bitmap font as before; at 400 and
+  1000 pixels PSCRIPT now downloads Liberation Sans as a **Type 1 font** from these outlines (`Pscript_Win_Type1_Hdr`,
+  `%%DocumentSuppliedFonts: Liberation Sans`, charstrings matching the glyphs, e.g. 'H' advance 36 and height 34 at the 12-point
+  realization). **Open**: PSCRIPT's em-scale argument of `Type1Hdr` is 0 (`32 255 0 0 /MSTT31c000 Type1Hdr`), then its C runtime
+  raises a floating-point error (PostQuitMessage(0FFh), twice) and the text's advance correction is garbage (`-5319.333 0 (Hello,
+  Ciuki)A`). The value comes from data only Windows' GDI supplies: candidates are GDI-private fields of the 211-byte engine
+  FONTINFO (GDI.EXE tests its offset 4Ch against 100h and byte 33h to form the realization's answer bits) — not identified this
+  round. Changing the answer bits (3, 83h), pfxOrigin, the advance source or the resolution fields did not change it. The fixture's
+  stand-in rasterizer (fixed 6-7 pixel advances) is not the cause tested; a run on CiukiOS's real gdi32 is the next evidence.
+- Page 2 of the qualification job selects a stock font whose LOGFONT has neither face nor height; GDI.EXE refuses that LOGFONT
+  in the engine, so PSCRIPT now prints "Woof" with its Courier device font and an `ashow` correction, where c31's engine
+  realized it (the qualification marker follows).
+
+### 6. Win16 USER for the original drivers' setup dialogs
+
+The drivers' setup dialogs are ordinary Win16 dialogs (PSCRIPT.DRV, UNIDRV.DLL and the minidrivers import only KERNEL, GDI and
+USER; no 16-bit COMMCTRL property sheet). Of the USER ordinals they import, the Win16 subsystem lacked three, now typed adapters
+(`sdk/win16/ui/exports.json`, `special.c`): **USER.95 GetDlgItemInt** (PSCRIPT, UNIDRV; a BOOL16 out-pointer, 16-bit int/UINT
+ranges, 0 and FALSE otherwise), **USER.609 SetForegroundWindow** (UNIDRV), **USER.827 MessageBoxIndirect** (HPPCL5MS.DRV;
+MSGBOXPARAMS16 of 36 bytes, string text and caption, the owner, dwStyle without MB_USERICON; a resource-id text or a short
+cbSize answers 0). With them every USER import of the four drivers resolves. Running a driver's dialog needs the real USER32 and a
+window station, which the `--original` fixture does not have: the Printers "Setup" of an original driver is a QEMU item.
+
+### 7. Tests
+
+- `tests/host/win16/test_prndrv.py::test_win16_printer_driver` (authored): the DIBENG unit cases and the user's own DIBENG.DLL
+  (c32 markers), the engine font (`PASS c32 engine font`: 211 bytes, dfType 3, no bits, 12 points written back, an empty LOGFONT
+  refused, GDI's widths, EngineRealizeFont's 0D3h), and FD_QUERY_OUTLINE of 'H', 'o', 'e', 'Ä', 'é', '%', the space and the Euro
+  sign of Liberation Sans at 100 pixels per em, each compared with an independent Python reading of the same file
+  (`TrueTypeOracle`), a short buffer refused; the c30 engine report now expects `E size 211` and dfType 8003h.
+- `test_original_windows98_drivers` (ignored input): as in section 1, plus `--dibcompare`.
+- `tests/host/print_connections_test.c` and `test_print_w16render.py`: PrinterDriverData per printer and per user, the host's
+  `/PRINTERDATA` round trip, a first default DEVMODE kept only where none is, a damaged record not used.
+- `tests/host/win16/ui_production_test.c` (`test_ui`): USER.95/609/827 on the production USER32 model.

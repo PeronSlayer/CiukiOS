@@ -2681,3 +2681,16 @@ KERNEL.354 GetAppCompatFlags, USER.427 FindWindowEx, GDI.281/282 DrvSetPrinterDa
 GDI.315-317 EngineRealizeFontExt/EngineGetCharWidthStr/EngineGetGlyphBmpExt; GDI.305 EngineGetGlyphBMP pops 22 bytes (the Windows
 9x form). The executable host's load policy is unchanged: USE32 (needed by Windows 98's DIBENG.DLL) is opted into only by the
 ignored-input qualification test.
+
+### fx-pointprint c32 (2026-11-29): DIBENG, engine fonts, three USER exports (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c32". Additive changes to this contract's host and runtime: a new
+builtin module **DIBENG** (`sdk/win16/host/dibeng.c`; the DIB_* DDI of the Windows 95 DDK at Windows 98 SE's ordinals and
+argument widths), resident on the first `GetModuleHandle("DIBENG")` as Windows 9x keeps it from boot; when the user installed
+their own `DIBENG.DLL` in the Windows system directory, `GetModuleHandle`/`LoadLibrary("DIBENG")` load that file instead, with
+`W16_LDR_ALLOW_USE32` for that one load (the host's load policy is otherwise unchanged). `w16_host_pointer32` gives the host a
+16:32 view for the engine's 32-bit offsets. GDI.302/315 realize Windows 98's 211-byte engine FONTINFO (dfType 3; widths and glyphs
+kept by the host's engine; a zero lfHeight becomes 12 points and is written back) and GDI.305/317 answer wQueryType 2
+(FD_QUERY_OUTLINE) in GGO_NATIVE records. New USER typed adapters: USER.95 GetDlgItemInt, USER.609 SetForegroundWindow, USER.827
+MessageBoxIndirect (`exports.json`, generated tables regenerated). No kernel ABI, syscall, frozen `abi16.h` record or LDT rule
+changes.

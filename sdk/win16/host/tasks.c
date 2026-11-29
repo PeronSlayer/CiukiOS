@@ -119,8 +119,9 @@ static int queue_count(void *p,uint16_t task,uint32_t *count) {
 extern const struct w16_export w16_host_kernel_exports[];
 extern const uint32_t w16_host_kernel_count;
 /* fx-inst-win16: DDEML and WIN87EM are builtins too (Windows 3.1/9x SYSTEM
- * modules; Wine 10.0 ddeml.dll16, win87em.dll16). */
-static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD","DDEML","WIN87EM"};
+ * modules; Wine 10.0 ddeml.dll16, win87em.dll16). fx-pointprint c32: DIBENG,
+ * CiukiOS's DIB engine (dibeng.c), unless the user installed their own. */
+static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD","DDEML","WIN87EM","DIBENG"};
 static int equal(const char *a,const char *b){while(*a && *a==*b){a++;b++;}return !*a && !*b;}
 static uint32_t bios(struct w16_host *h) {
     uint32_t error=w16_global_alloc_ex(&h->globals,0,0x500,0,W16_GBLOCK_READONLY,&h->bios_ivt);

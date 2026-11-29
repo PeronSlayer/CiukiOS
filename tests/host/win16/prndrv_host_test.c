@@ -32,6 +32,7 @@ struct fixture {
 };
 
 static const char *probe_name;   /* the --probe mode's driver path */
+static const uint8_t *user_dib; static uint32_t user_dib_bytes;   /* c32: the user's DIBENG.DLL the host's system directory holds */
 static void *alloc(uint32_t n) { return calloc(1, n); }
 static uint32_t tid(void *p) { return ((struct fixture *)p)->tid; }
 static void wait_word(void *p, volatile uint32_t *v, uint32_t e) { (void)p; (void)v; (void)e; }
@@ -74,6 +75,7 @@ static uint32_t W32API fake_outline(uint32_t dc, unsigned c, unsigned format, st
 }
 /* fx-pointprint c31: the USER32 an original driver reaches in the --original mode (no windows exist in this host). */
 static const char *original_dir;
+static void W32API fake_post_quit(int code) { printf("USER32 PostQuitMessage(%#x)\n", (unsigned)code); }
 static void *W32API fake_find_window_ex(void *parent, void *after, const char *cls, const char *title)
 {
     (void)parent; (void)after; printf("USER32 FindWindowExA(%s, %s) -> 0\n", (uintptr_t)cls > 0xffff ? cls : "#atom", title ? title : "NULL"); return NULL;
@@ -231,6 +233,7 @@ static uintptr_t resolve(void *p, const char *m, const char *n)
 {
     (void)p;
     if ((original_dir || fake_gdi) && !strcmp(m, "gdi32.dll") && !strcmp(n, "GetFontData")) return (uintptr_t)fake_font_data;
+    if (user_dib && !strcmp(m, "kernel32.dll") && !strcmp(n, "GetSystemDirectoryA")) return (uintptr_t)fake_system_dir;   /* c32 */
     if (original_dir && !strcmp(m, "gdi32.dll")) {
         if (!strcmp(n, "GetObjectType")) return (uintptr_t)fake_object_type;
         if (!strcmp(n, "GetObjectA")) return (uintptr_t)fake_get_object;
@@ -262,6 +265,7 @@ static uintptr_t resolve(void *p, const char *m, const char *n)
     if (original_dir && !strcmp(m, "user32.dll")) {
         printf("RESOLVE %s!%s\n", m, n);
         if (!strcmp(n, "FindWindowExA")) return (uintptr_t)fake_find_window_ex;
+        if (!strcmp(n, "PostQuitMessage")) return (uintptr_t)fake_post_quit;   /* c32: a driver's C runtime ends a fatal error so */
         return 0;
     }
     if (original_dir) printf("RESOLVE %s!%s\n", m, n);
@@ -285,7 +289,10 @@ static int probe(void *p, uint32_t address, uint32_t bytes, int write)
 }
 static void fault(void *p, const struct ciuki_w32_win16_args *r, const char *name)
 {
-    (void)r; printf("NOTE guest fault %s\n", name); ((struct fixture *)p)->faults++;
+    printf("NOTE guest fault %s", name);
+    if (r) printf(" vector %u error %#x at %04x:%08x ss:esp %04x:%08x eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ds %04x es %04x fs %04x gs %04x",
+                  r->vector, r->error_code, r->cs, r->eip, r->ss, r->esp, r->eax, r->ebx, r->ecx, r->edx, r->esi, r->edi, r->ds, r->es, r->fs, r->gs);
+    printf("\n"); ((struct fixture *)p)->faults++;
 }
 /* fx-pointprint c31: --original serves every module of a directory of original Windows 98 files (the driver and what it
  * imports, e.g. UNIDRV.DLL), read once and kept for the run; names are matched without case as Windows' file system does. */
@@ -298,6 +305,8 @@ static int original_module(const char *name, const uint8_t **bytes, uint32_t *si
     if (!n || n >= sizeof(lower)) return 2;
     for (size_t k = 0; k <= n; k++) lower[k] = (char)(base[k] >= 'A' && base[k] <= 'Z' ? base[k] + 32 : base[k]);
     if (!strchr(lower, '.')) { if (n + 4 >= sizeof(lower)) return 2; strcat(lower, ".dll"); }
+    /* fx-pointprint c32: CIUKI_W16_BUILTIN_DIBENG hides the media's DIBENG.DLL, so UNIDRV gets CiukiOS's builtin engine. */
+    if (getenv("CIUKI_W16_BUILTIN_DIBENG") && !strcmp(lower, "dibeng.dll")) { printf("MODULE %s: hidden (builtin engine)\n", name); return 2; }
     unsigned k = 0;
     for (; k < ORIGINAL_MODULES && originals[k].bytes; k++) if (!strcmp(originals[k].name, lower)) break;
     if (k == ORIGINAL_MODULES) return 2;
@@ -466,6 +475,7 @@ static uint32_t open_module(void *p, const char *name, const uint8_t **bytes, ui
     struct fixture *f = p;
     assert(capacity > 32);
     if (original_dir) return (uint32_t)original_module(name, bytes, size, path, capacity);
+    if (user_dib && !strcmp(name, "C:\\WINDOWS\\SYSTEM\\DIBENG.DLL")) { *bytes = user_dib; *size = user_dib_bytes; strcpy(path, name); return 0; }   /* c32 */
     if (f->band && !strcmp(name, "C:\\WINDOWS\\SYSTEM\\TESTBAND.DRV")) { *bytes = f->band; *size = f->band_bytes; strcpy(path, name); return 0; }
     if (strcmp(name, "C:\\WINDOWS\\SYSTEM\\TESTPRN.DRV") && (!probe_name || strcmp(name, probe_name))) return 2;
     *bytes = f->driver; *size = f->driver_bytes; strcpy(path, name); return 0;
@@ -606,7 +616,6 @@ static struct w16_host *host_new(struct fixture *f, unsigned *task)
     static struct w16_run_ops runs; runs = x86run_ops;
     assert(!w16_host_init(h, ops_used, f, &w16_mock_memory_ops, &f->mock, &w16_ldt_mock_ops, &f->mock, &runs, &f->run, open_module, f));
     h->spool = &spool_ops; h->spool_cookie = f;
-    if (original_dir && getenv("CIUKI_W16_USE32")) h->load_policy |= W16_LDR_ALLOW_USE32;   /* c31 experiment: Windows 98's DIBENG.DLL */
     assert(!w16_host_service_task(h, 16384, task));
     assert(h->token == f->tid);
     return h;
@@ -646,6 +655,10 @@ static int probe_driver(const char *path, const char *device)
 /* fx-pointprint c31: --original <dir> <driver> <device>: an original Windows 98 printer driver and the modules it imports,
  * from the owner's media (ignored input). Enable, GDIINFO, a one-page job, Disable; prints what happened. */
 static int original_driver(const char *dir, const char *driver, const char *device);
+static int dibeng_compare(const char *dir);
+static void dibeng_unit(int with_user);
+static void engine_unit(const char *ttf_path);
+static const uint8_t *user_dib_image; static uint32_t user_dib_image_bytes;
 static uint8_t *slurp(const char *path, uint32_t *size)
 {
     FILE *file = fopen(path, "rb"); assert(file);
@@ -703,7 +716,11 @@ int main(int argc, char **argv)
     setvbuf(stdout, 0, _IONBF, 0);
     if (argc == 4 && !strcmp(argv[1], "--probe")) return probe_driver(argv[2], argv[3]);
     if (argc == 5 && !strcmp(argv[1], "--original")) return original_driver(argv[2], argv[3], argv[4]);
-    assert(argc == 4);
+    if (argc == 4 && !strcmp(argv[1], "--dibcompare")) {
+        char path[512]; snprintf(path, sizeof(path), "%s/CIUKIOS.CFN", argv[3]); faces[0].bytes = slurp(path, &faces[0].size);
+        return dibeng_compare(argv[2]);
+    }
+    assert(argc == 4 || argc == 5);
     FILE *file = fopen(argv[1], "rb"); assert(file);
     static uint8_t driver[65536]; size_t n = fread(driver, 1, sizeof(driver), file); fclose(file);
     assert(n > 64 && n < sizeof(driver));
@@ -824,6 +841,9 @@ int main(int argc, char **argv)
     w16_host_destroy(h, 1); free(h); x86run_done(); free(f->mock.space);
     free(p); free(f);
     band_tests(driver, (uint32_t)n, band, band_bytes);
+    engine_unit(getenv("CIUKI_W16_OUTLINE_TTF"));                       /* c32: Windows 98's engine font, FD_QUERY_OUTLINE */
+    dibeng_unit(0);                                                     /* c32: the builtin DIB engine */
+    if (argc == 5) { user_dib_image = slurp(argv[4], &user_dib_image_bytes); dibeng_unit(1); free((void *)user_dib_image); }
     free(band); for (unsigned k = 0; k < W16PRN_FACES; k++) free((void *)faces[k].bytes);
     return 0;
 }
@@ -1098,10 +1118,11 @@ static void band_tests(const uint8_t *driver, uint32_t driver_bytes, const uint8
      * EngineEnumerateFont (all faces, one face), EngineDeleteFont; the engine font prints through dmExtTextOut. */
     {
         assert(!band_run(f, h, task, p, "Engine", &tt, 0, 0, 1) && f->committed == 1 && assemble(f->spool) == 1);
-        const char *expected = "E size 4352 cw 1 7 6 gb 36 m 4 9 1 -9 7 b f000000090000000 small 0 en 1 3 A 16 one 1 1 C"
+        /* c32: the engine FONTINFO is Windows 98's 211 bytes, dfType 3 (with the driver's high byte 80h) */
+        const char *expected = "E size 211 cw 1 7 6 gb 36 m 4 9 1 -9 7 b f000000090000000 small 0 en 1 3 A 16 one 1 1 C"
                                " fd 12 000100000001 hd 4 deadbeef sz 4 no -1 cs 1 7 6\n";   /* c31: GetFontData, EngineGetCharWidthStr */
         if (!strstr(f->spool, expected)) printf("%s\n", f->spool);
-        assert(strstr(f->spool, expected) && strstr(f->spool, "W 6 type -32768 asc 9 pix 13 first 32 last 255 flags 2\n"));
+        assert(strstr(f->spool, expected) && strstr(f->spool, "W 6 type -32765 asc 9 pix 13 first 32 last 255 flags 2\n"));
         assert(fake_glyph_at(0, 10, 60, 'A', 13) && fake_glyph_at(0, 17, 60, 'B', 13));
         assert(!w16prn_close(p) && fake_objects == 0);
         for (unsigned k = 0; k < W16_PRINT_FONTS; k++) assert(!h->tt_fonts[k].used && !h->print_fonts[k].used);
@@ -1186,4 +1207,786 @@ static int original_driver(const char *dir, const char *driver, const char *devi
     for (unsigned k = 0; k < ORIGINAL_MODULES; k++) { free(originals[k].bytes); originals[k].bytes = NULL; }
     for (unsigned k = 0; k < W16_PD_VALUES; k++) if (data->values[k].used) printf("ORIGINAL printer data %s type %u bytes %u\n", data->values[k].name, data->values[k].type, data->values[k].bytes);
     free(ttf); ttf = NULL; free(data); free(p); free(f); return result;
+}
+
+/* ------------------------------------------------------------------ fx-pointprint c32: the builtin DIB engine */
+/* --dibcompare <dir>: Windows 98 SE's DIBENG.DLL from the owner's media (ignored input, loaded with its 32-bit segments) and
+ * CiukiOS's builtin engine (sdk/win16/host/dibeng.c) called with the same arguments on surfaces of the same format, each
+ * engine with its own physical colours (from its own ColorInfo) and objects (from its own RealizeObjectExt); the pixels
+ * are compared. Prints DIBCMP lines; the exit code counts the cases that differ (0: every case matches). */
+struct dibcmp { struct w16_host *h; unsigned task; uint32_t real[410], mine[410]; uint16_t sel; uint8_t *mem; };
+#define DC_INFO 0x0000u    /* BITMAPINFO of the surface */
+#define DC_DEV 0x0500u     /* the PDEVICE (DIBENGINE or PBITMAP), 0x40 apart per engine */
+#define DC_MODE 0x0600u    /* DRAWMODE, 0x40 apart */
+#define DC_PEN 0x0700u     /* pen, 0x20 apart */
+#define DC_BRUSH 0x0800u   /* brush, 0x200 apart */
+#define DC_POINTS 0x0c00u
+#define DC_LOGICAL 0x0d00u
+#define DC_OUT 0x0d40u
+#define DC_CLIP 0x0d60u
+#define DC_SINFO 0x0e00u   /* a source BITMAPINFO */
+#define DC_SDEV 0x1300u    /* a source PDEVICE, 0x40 apart */
+#define DC_BITS 0x2000u    /* the destination bits, 0x3000 apart per engine */
+#define DC_SBITS 0x8000u   /* the source bits */
+#define DC_FONT 0xa000u
+static void dc_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void dc_put32(uint8_t *p, uint32_t v) { dc_put16(p, v); dc_put16(p + 2, v >> 16); }
+static uint32_t dc_get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t dc_far(struct dibcmp *c, uint32_t offset) { return (uint32_t)c->sel << 16 | offset; }
+/* A Pascal call: widths 2 or 4 in declaration order; the block holds the last argument first. */
+static uint32_t dc_call(struct dibcmp *c, int real, unsigned ordinal, const uint8_t *widths, unsigned n, const uint32_t *values)
+{
+    uint8_t block[96]; unsigned at = 0;
+    for (unsigned k = n; k-- > 0;) { if (widths[k] == 4) dc_put32(block + at, values[k]); else dc_put16(block + at, values[k]); at += widths[k]; }
+    uint32_t target = real ? c->real[ordinal] : c->mine[ordinal], dx_ax = 0;
+    assert(target);
+    uint32_t e = w16_host_far_call(c->h, c->task, target, block, at, &dx_ax);
+    if (e) { printf("DIBCMP call %s %u failed %u\n", real ? "real" : "mine", ordinal, e); return 0xdeadbeefu; }
+    return dx_ax;
+}
+#define DC_CALL(c, real, ordinal, w, ...) dc_call(c, real, ordinal, w, sizeof(w), (const uint32_t[]){__VA_ARGS__})
+static const uint8_t dcw_create[] = {4, 4, 4, 2}, dcw_colorinfo[] = {4, 4, 4}, dcw_realize[] = {4, 2, 4, 4, 4, 4},
+    dcw_output[] = {4, 2, 2, 4, 4, 4, 4, 4}, dcw_bitblt[] = {4, 2, 2, 4, 2, 2, 2, 2, 4, 4, 4}, dcw_pixel[] = {4, 2, 2, 4, 4},
+    dcw_dibtodev[] = {4, 2, 2, 2, 2, 4, 4, 4, 4, 4}, dcw_stretchdib[] = {4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4},
+    dcw_exttext[] = {4, 2, 2, 4, 4, 2, 4, 4, 4, 4, 4, 2}, dcw_scanlr[] = {4, 2, 2, 4, 2}, dcw_stretchblt[] = {4, 2, 2, 2, 2, 4, 2, 2, 2, 2, 4, 4, 4, 4};
+/* A BITMAPINFO for w x h at bpp (bottom-up), the table a grey ramp (1 bit: black, white; 4 bits: the 16 VGA colours). */
+static void dc_info(struct dibcmp *c, uint32_t at, int32_t w, int32_t h, unsigned bpp)
+{
+    static const uint32_t vga[16] = {0, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
+        0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff};
+    uint8_t *bi = c->mem + at; memset(bi, 0, 40 + 1024);
+    dc_put32(bi, 40); dc_put32(bi + 4, (uint32_t)w); dc_put32(bi + 8, (uint32_t)h); dc_put16(bi + 12, 1); dc_put16(bi + 14, bpp);
+    unsigned n = bpp <= 8 ? 1u << bpp : 0;
+    for (unsigned k = 0; k < n; k++) {
+        uint32_t rgb = bpp == 1 ? (k ? 0xffffff : 0) : bpp == 4 ? vga[k] : (k * 0x010101u);   /* 0x00RRGGBB */
+        bi[40 + 4 * k] = (uint8_t)rgb; bi[41 + 4 * k] = (uint8_t)(rgb >> 8); bi[42 + 4 * k] = (uint8_t)(rgb >> 16);
+    }
+}
+static uint32_t dc_stride(int32_t w, unsigned bpp) { return ((uint32_t)w * bpp + 31u) / 32u * 4u; }
+/* Both engines' destination surfaces: DIBENGINEs at bpp (CreateDIBPDevice), bits filled with `fill`. */
+static void dc_surfaces(struct dibcmp *c, int32_t w, int32_t h, unsigned bpp, uint8_t fill)
+{
+    dc_info(c, DC_INFO, w, h, bpp);
+    uint8_t *clip = c->mem + DC_CLIP; dc_put16(clip, 0); dc_put16(clip + 2, 0); dc_put16(clip + 4, (uint32_t)w); dc_put16(clip + 6, (uint32_t)(h < 0 ? -h : h));
+    for (int e = 0; e < 2; e++) {
+        memset(c->mem + DC_BITS + 0x3000u * e, fill, dc_stride(w, bpp) * (uint32_t)(h < 0 ? -h : h));
+        memset(c->mem + DC_DEV + 0x40u * e, 0, 0x40);
+        /* deFlags: Windows 98's engine converts colours only for a colour DIBENGINE with some flag set (deFlags 0 is its
+         * monochrome-bitmap case); CTCHANGE (0x0400) changes nothing else in the calls compared */
+        uint32_t r = DC_CALL(c, !e, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40u * e), dc_far(c, DC_BITS + 0x3000u * e), bpp == 1 ? 0 : 0x0400);
+        assert(r == dc_stride(w, bpp) * (uint32_t)(h < 0 ? -h : h));
+    }
+}
+static int dc_failures, dc_cases, dc_known, dc_report_only;
+/* Both engines' destinations as monochrome PBITMAPs (bmType 0, the layout of UNIDRV's page bitmap; rows top-down, 16-bit
+ * aligned), filled with `fill`; the bytes compared are w16 * h. */
+static uint32_t dc_wbytes(int32_t w) { return ((uint32_t)w + 15u) / 16u * 2u; }
+static void dc_pbitmaps(struct dibcmp *c, int32_t w, int32_t h, uint8_t fill)
+{
+    uint8_t *clip = c->mem + DC_CLIP; dc_put16(clip, 0); dc_put16(clip + 2, 0); dc_put16(clip + 4, (uint32_t)w); dc_put16(clip + 6, (uint32_t)h);
+    for (int e = 0; e < 2; e++) {
+        uint8_t *b = c->mem + DC_DEV + 0x40u * e; memset(b, 0, 0x40);
+        dc_put16(b + 2, (uint32_t)w); dc_put16(b + 4, (uint32_t)h); dc_put16(b + 6, dc_wbytes(w)); b[8] = 1; b[9] = 1;
+        dc_put32(b + 10, dc_far(c, DC_BITS + 0x3000u * e)); dc_put32(b + 14, dc_wbytes(w) * (uint32_t)h);
+        memset(c->mem + DC_BITS + 0x3000u * e, fill, dc_wbytes(w) * (uint32_t)h);
+    }
+}
+static int dc_same_bytes(struct dibcmp *c, const char *what, uint32_t n)
+{
+    if (dc_report_only) {                                              /* a recorded difference: reported, not failed */
+        if (memcmp(c->mem + DC_BITS, c->mem + DC_BITS + 0x3000u, n)) { dc_known++; printf("DIBCMP known difference %s\n", what); }
+        return 1;
+    }
+    dc_cases++;
+    if (!memcmp(c->mem + DC_BITS, c->mem + DC_BITS + 0x3000u, n)) return 1;
+    uint32_t first = 0, count = 0; while (c->mem[DC_BITS + first] == c->mem[DC_BITS + 0x3000u + first]) first++;
+    for (uint32_t k = 0; k < n; k++) count += c->mem[DC_BITS + k] != c->mem[DC_BITS + 0x3000u + k];
+    printf("DIBCMP differs %s: %u bytes, first at byte %u: real %02x mine %02x\n", what, count, first, c->mem[DC_BITS + first], c->mem[DC_BITS + 0x3000u + first]);
+    const char *dump = getenv("CIUKI_DIBCMP_ROWS");
+    if (dump) { unsigned wb = (unsigned)atoi(dump); for (unsigned r = 0; r < 8 && wb; r++) { for (int en = 0; en < 2; en++) { printf("  %s %u:", en ? "mine" : "real", r);
+        for (unsigned k = 0; k < wb; k++) printf(" %02x", c->mem[DC_BITS + 0x3000u * en + r * wb + k]); } printf("\n"); } }
+    dc_failures++; return 0;
+}
+static uint32_t dc_phys(struct dibcmp *c, int e, uint32_t rgb)
+{
+    DC_CALL(c, !e, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40u * e), rgb, dc_far(c, DC_OUT + 8u * e));
+    return dc_get32(c->mem + DC_OUT + 8u * e);
+}
+/* DRAWMODE {Rop2, bkMode, bkColor, TextColor, ..., CharacterExtra 22, LbkColor 24, LTextColor 28}. */
+static void dc_mode(struct dibcmp *c, unsigned rop2, unsigned bkmode, uint32_t bk, uint32_t text)
+{
+    for (int e = 0; e < 2; e++) {
+        uint8_t *m = c->mem + DC_MODE + 0x40u * e; memset(m, 0, 0x40);
+        dc_put16(m, rop2); dc_put16(m + 2, bkmode); dc_put32(m + 4, dc_phys(c, e, bk)); dc_put32(m + 8, dc_phys(c, e, text));
+        dc_put32(m + 24, bk); dc_put32(m + 28, text);
+    }
+}
+/* lpDisplayDev of the Ext calls: as UNIDRV makes it, CreateDIBPDevice of a 0 x 0 1-bit DIB {black, white} (DC_DISPLAY). */
+#define DC_DISPLAY 0x1400u
+static uint32_t dc_display(struct dibcmp *c, int e)
+{
+    uint8_t *bi = c->mem + DC_DISPLAY + 0x80u; memset(bi, 0, 48);
+    dc_put32(bi, 40); dc_put16(bi + 12, 1); dc_put16(bi + 14, 1); dc_put32(bi + 44, 0xffffff);
+    DC_CALL(c, !e, 300, dcw_create, dc_far(c, DC_DISPLAY + 0x80u), dc_far(c, DC_DISPLAY + 0x40u * e), 0, 0);
+    return dc_far(c, DC_DISPLAY + 0x40u * e);
+}
+/* Realize a LOGPEN16 (style 1) or LOGBRUSH16 (style 2) on both engines; 0 when either refuses. */
+static int dc_object(struct dibcmp *c, unsigned style, const uint8_t *logical, unsigned bytes)
+{
+    for (int e = 0; e < 2; e++) {
+        memcpy(c->mem + DC_LOGICAL, logical, bytes);
+        uint32_t dev = dc_far(c, DC_DEV + 0x40u * e), out = style == 1 ? DC_PEN + 0x20u * e : DC_BRUSH + 0x200u * e;
+        uint32_t display = dc_display(c, e);
+        uint32_t size = DC_CALL(c, !e, 400, dcw_realize, dev, style, dc_far(c, DC_LOGICAL), 0, 0, display) & 0xffffu;
+        if (!size || size > (style == 1 ? 0x20u : 0x200u)) { printf("DIBCMP realize %s style %u size %u\n", e ? "mine" : "real", style, size); return 0; }
+        memcpy(c->mem + DC_LOGICAL, logical, bytes);
+        if (!(DC_CALL(c, !e, 400, dcw_realize, dev, style, dc_far(c, DC_LOGICAL), dc_far(c, out), 0, display) & 0xffffu)) return 0;
+    }
+    return 1;
+}
+static int dc_same(struct dibcmp *c, const char *what, int32_t w, int32_t h, unsigned bpp)
+{
+    uint32_t n = dc_stride(w, bpp) * (uint32_t)(h < 0 ? -h : h);
+    dc_cases++;
+    if (!memcmp(c->mem + DC_BITS, c->mem + DC_BITS + 0x3000u, n)) return 1;
+    uint32_t first = 0; while (c->mem[DC_BITS + first] == c->mem[DC_BITS + 0x3000u + first]) first++;
+    uint32_t row = first / dc_stride(w, bpp), count = 0;
+    for (uint32_t k = 0; k < n; k++) count += c->mem[DC_BITS + k] != c->mem[DC_BITS + 0x3000u + k];
+    printf("DIBCMP differs %s (%dx%d %u bpp): %u bytes, first at byte %u (DIB row %u from the bottom): real %02x mine %02x\n", what, w, h, bpp,
+           count, first, row, c->mem[DC_BITS + first], c->mem[DC_BITS + 0x3000u + first]);
+    if (getenv("CIUKI_DIBCMP_DUMP") && bpp == 1) for (int32_t y = 0; y < (h < 0 ? -h : h); y++) {
+        for (int en = 0; en < 2; en++) {
+            printf("%s %2d ", en ? " mine" : "real", y);
+            for (int32_t x = 0; x < w; x++) printf("%c", c->mem[DC_BITS + 0x3000u * en + dc_stride(w, 1) * (uint32_t)y + x / 8] >> (7 - x % 8) & 1 ? '.' : '#');
+        }
+        printf("\n");
+    }
+    dc_failures++; return 0;
+}
+static int dibeng_compare(const char *dir)
+{
+    original_dir = dir;
+    struct fixture *f = calloc(1, sizeof(*f)); assert(f);
+    f->tid = 0x2205;
+    struct dibcmp *c = calloc(1, sizeof(*c)); assert(c);
+    c->h = host_new(f, &c->task);
+    struct w16_host *h = c->h;
+    uint32_t slot, policy = h->load_policy;
+    h->load_policy |= W16_LDR_ALLOW_USE32;
+    uint32_t e = w16_host_load_library(h, c->task, "C:\\WINDOWS\\SYSTEM\\DIBENG.DLL", &slot);
+    h->load_policy = policy;
+    if (e) { printf("DIBCMP cannot load the media's DIBENG.DLL: %u\n", e); return 99; }
+    int builtin = -1;
+    for (unsigned b = 0; b < h->builtin_count; b++) if (!strcmp(h->builtins[b].name, "DIBENG")) builtin = (int)b;
+    assert(builtin >= 0);
+    static const uint16_t ordinals[] = {1, 2, 4, 5, 8, 9, 11, 12, 14, 15, 21, 27, 28, 29, 30, 300, 400, 401, 402};
+    for (unsigned k = 0; k < sizeof(ordinals) / sizeof(ordinals[0]); k++) {
+        unsigned o = ordinals[k];
+        assert(!w16_ldr_entry(&h->loader, slot, (uint16_t)o, &c->real[o]) && c->real[o]);
+        const struct w16_export *x = w16_exports_find(h->builtins[builtin].exports, h->builtins[builtin].count, (uint16_t)o, "", 0);
+        assert(x && !w16_stubs_bind(&h->stubs, (uint16_t)builtin, x, &c->mine[o]));
+    }
+    uint16_t handle; assert(!w16_global_alloc(&h->globals, 0, 0x10000, h->tasks[c->task].handle, &handle));
+    c->sel = W16_GLOBAL_SELECTOR_OF(handle); c->mem = w16_global_pointer(&h->globals, handle, 0); assert(c->mem);
+    /* DIB_Enable(GETGDIINFO) first, as UNIDRV calls it (Windows 98's engine sets up its globals there); both GDIINFOs */
+    static const uint8_t dcw_enable[] = {4, 2, 4, 4, 4};
+    for (int en = 0; en < 2; en++) {
+        uint32_t r = DC_CALL(c, !en, 5, dcw_enable, dc_far(c, DC_SBITS + 0x100u * en), 1, 0, 0, 0) & 0xffffu;
+        printf("DIBCMP Enable %s %u:", en ? "mine" : "real", r);
+        for (int k = 0; k < 55; k++) printf(" %d", (int16_t)(c->mem[DC_SBITS + 0x100u * en + 2 * k] | c->mem[DC_SBITS + 0x100u * en + 2 * k + 1] << 8));
+        printf("\n");
+    }
+    static const unsigned depths[] = {1, 4, 8, 16, 24, 32};
+    /* the default sections are those Windows 98's engine runs on this emulated CPU (on colour DIBENGINEs its scan-line,
+     * DIB, BitBlt and text paths stop on instructions or descriptors the test CPU does not give it) */
+    unsigned sections = getenv("CIUKI_DIBCMP") ? (unsigned)strtoul(getenv("CIUKI_DIBCMP"), 0, 0) : 0x0317u;
+    if (sections & 0x8000u) {                                         /* a probe: the styled lines of each engine */
+        for (unsigned style = 0; style < 5; style++) for (unsigned opaque = 0; opaque < 2; opaque++) {
+            dc_surfaces(c, 64, 2, 1, 0xff); dc_mode(c, 13, opaque ? 2 : 1, 0, 0);
+            uint8_t pen[10] = {0}; dc_put16(pen, style); dc_put16(pen + 2, 1);
+            if (!dc_object(c, 1, pen, sizeof(pen))) continue;
+            for (int en = 0; en < 2; en++) {
+                int x0 = getenv("CIUKI_DIBCMP_X") ? atoi(getenv("CIUKI_DIBCMP_X")) : 0, y0 = getenv("CIUKI_DIBCMP_Y") ? atoi(getenv("CIUKI_DIBCMP_Y")) : 1;
+                uint8_t *pt = c->mem + DC_POINTS; dc_put16(pt, (uint32_t)x0); dc_put16(pt + 2, (uint32_t)y0); dc_put16(pt + 4, 30); dc_put16(pt + 6, 1); dc_put16(pt + 8, 64); dc_put16(pt + 10, 1);
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 18, 3, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20u * en), 0, dc_far(c, DC_MODE + 0x40u * en), 0);
+                printf("DIBCMP style %u opaque %u %s ", style, opaque, en ? "mine" : "real");
+                for (int x = 0; x < 64; x++) printf("%c", c->mem[DC_BITS + 0x3000u * en + x / 8] >> (7 - x % 8) & 1 ? '.' : '#');
+                printf("\n");
+            }
+        }
+    }
+    if (sections & 0x4000u) {                                         /* a probe: one styled segment in each direction */
+        static const int dirs[12][2] = {{-37, 0}, {-38, 0}, {-39, 0}, {-40, 0}, {-41, 0}, {-44, 0}, {-33, 0}, {-36, 0}, {-20, 0}, {-40, 13}, {13, 40}, {13, -40}};
+        for (unsigned style = 1; style < 5; style += 2) for (unsigned d = 0; d < 12; d++) {
+            dc_surfaces(c, 96, 96, 1, 0xff); dc_mode(c, 13, 1, 0, 0);
+            uint8_t pen[10] = {0}; dc_put16(pen, style); dc_put16(pen + 2, 1);
+            if (!dc_object(c, 1, pen, sizeof(pen))) continue;
+            for (int en = 0; en < 2; en++) {
+                uint8_t *pt = c->mem + DC_POINTS; dc_put16(pt, 48); dc_put16(pt + 2, 48); dc_put16(pt + 4, (uint32_t)(48 + dirs[d][0])); dc_put16(pt + 6, (uint32_t)(48 + dirs[d][1]));
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 18, 2, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20u * en), 0, dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+                printf("DIBCMP dir style %u (%d,%d) %s ", style, dirs[d][0], dirs[d][1], en ? "mine" : "real");
+                int ax = dirs[d][0] < 0 ? -dirs[d][0] : dirs[d][0], ay = dirs[d][1] < 0 ? -dirs[d][1] : dirs[d][1], n = ax > ay ? ax : ay;
+                for (int k = 0; k < n; k++) {
+                    int x = 48 + (ax >= ay ? (dirs[d][0] < 0 ? -k : k) : dirs[d][0] * k / n), y = 48 + (ax >= ay ? dirs[d][1] * k / n : (dirs[d][1] < 0 ? -k : k));
+                    int any = 0; for (int yy = y - 1; yy <= y + 1; yy++) { if (yy < 0 || yy > 95) continue; unsigned row = 95u - (unsigned)yy;
+                        if (!(c->mem[DC_BITS + 0x3000u * en + 12u * row + (unsigned)x / 8] >> (7 - x % 8) & 1)) any = 1; }
+                    printf("%c", any ? '#' : '.');
+                }
+                printf("\n");
+            }
+        }
+    }
+    if (sections & 0x2000u) {                                         /* a probe: which styled radial lines differ */
+        unsigned style = getenv("CIUKI_DIBCMP_STYLE") ? (unsigned)atoi(getenv("CIUKI_DIBCMP_STYLE")) : 1;
+        for (int k = 0; k < 4 * 48; k++) {
+            int side = k / 48, t = k % 48 - 24, x = side == 0 ? t : side == 1 ? 24 : side == 2 ? -t : -24, y = side == 0 ? -24 : side == 1 ? t : side == 2 ? 24 : -t;
+            dc_surfaces(c, 64, 64, 1, 0xff); dc_mode(c, 13, 1, 0, 0);
+            uint8_t pen[10] = {0}; dc_put16(pen, style); dc_put16(pen + 2, 1);
+            if (!dc_object(c, 1, pen, sizeof(pen))) continue;
+            for (int en = 0; en < 2; en++) {
+                uint8_t *q = c->mem + DC_POINTS; dc_put16(q, 32); dc_put16(q + 2, 32); dc_put16(q + 4, (uint32_t)(32 + x)); dc_put16(q + 6, (uint32_t)(32 + y));
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 18, 2, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20u * en), 0, dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+            }
+            if (memcmp(c->mem + DC_BITS, c->mem + DC_BITS + 0x3000u, 8 * 64)) printf("DIBCMP radial (%d,%d) differs\n", x, y);
+        }
+    }
+    if (sections & 0x1000u) {                                         /* a probe: the solid brushes each engine realizes */
+        static uint32_t probe[40]; unsigned np = 0;
+        if (!getenv("CIUKI_DIBCMP_HATCH")) { for (unsigned g = 0; g < 256 && np < 40; g += 8) probe[np++] = g * 0x010101u;
+        probe[np++] = 0xffffff; probe[np++] = 0x000080; probe[np++] = 0x0000ff; }
+        else for (unsigned k = 0; k < 6; k++) probe[np++] = 0x02000000u | k;   /* hatches: style 2, index k */
+        for (int kind = 0; kind < 1; kind++) for (unsigned k = 0; k < np; k++) {
+            if (kind) dc_surfaces(c, 16, 16, 8, 0); else dc_pbitmaps(c, 16, 16, 0);
+            uint8_t brush[12] = {0}; dc_put32(brush + 2, probe[k]);
+            if (probe[k] >> 24 == 2) { dc_put16(brush, 2); dc_put32(brush + 2, 0x0000ff); dc_put16(brush + 6, probe[k] & 7u); dc_put32(brush + 8, 0x00ff00); }
+            if (!dc_object(c, 2, brush, sizeof(brush))) continue;
+            for (int en = 0; en < 2; en++) {
+                printf("DIBCMP brush %s %06x %s:", kind ? "8bpp" : "pbitmap", probe[k], en ? "mine" : "real");
+                for (int b = 0; b < (kind ? 14 + 64 + 64 : 14 + 96); b++) printf("%s%02x", b == 14 || b == 46 || b == 78 ? " | " : " ", c->mem[DC_BRUSH + 0x200u * en + b]);
+                printf("\n");
+            }
+        }
+    }
+    if (sections & 0x0800u) {                                         /* a probe: the pens each engine realizes */
+        static const uint32_t probe[] = {0, 0xffffff, 0x0000ff, 0x808080, 0xc0c0c0};
+        for (unsigned k = 0; k < 5; k++) for (unsigned style = 0; style < 6; style += 5) {
+            dc_pbitmaps(c, 16, 16, 0);
+            uint8_t pen[10] = {0}; dc_put16(pen, style); dc_put16(pen + 2, 3); dc_put32(pen + 6, probe[k]);
+            if (!dc_object(c, 1, pen, sizeof(pen))) continue;
+            for (int en = 0; en < 2; en++) { printf("DIBCMP pen %u %06x %s:", style, probe[k], en ? "mine" : "real");
+                for (int b = 0; b < 16; b++) printf(" %02x", c->mem[DC_PEN + 0x20u * en + b]); printf("\n"); }
+        }
+    }
+    /* 1. CreateDIBPDevice: the same DIBENGINE (deType ... deFlags, the bits pointer, the bitmap info) at every depth. */
+    if (sections & 1u) for (unsigned d = 0; d < 6; d++) for (int topdown = 0; topdown < 2; topdown++) {
+        dc_surfaces(c, 37, topdown ? -21 : 21, depths[d], 0);
+        dc_cases++;
+        if (memcmp(c->mem + DC_DEV, c->mem + DC_DEV + 0x40, 48)) {
+            uint8_t a[48], b[48]; memcpy(a, c->mem + DC_DEV, 48); memcpy(b, c->mem + DC_DEV + 0x40, 48);
+            dc_put32(b + 22, dc_get32(b + 22) - 0x3000u);                 /* the bits are 0x3000 apart */
+            if (memcmp(a, b, 48)) { dc_failures++; printf("DIBCMP differs CreateDIBPDevice %u bpp topdown %d:", depths[d], topdown);
+                for (int k = 0; k < 48; k++) printf(" %02x/%02x", a[k], b[k]); printf("\n"); }
+        }
+    }
+    /* 2. ColorInfo there and back: the logical colour each engine answers for a physical one it made. */
+    static const uint32_t colors[] = {0, 0xffffff, 0x0000ff, 0x00ff00, 0xff0000, 0x808080, 0x7f7f7f, 0xc0c0c0, 0x123456, 0x80ff40, 0xff000003, 0x01000005};
+    if (sections & 2u) for (unsigned d = 0; d < 6; d++) {
+        dc_surfaces(c, 8, 8, depths[d], 0);
+        for (unsigned k = 0; k < sizeof(colors) / sizeof(colors[0]); k++) {
+            uint32_t back[2], forward[2];
+            for (int en = 0; en < 2; en++) {
+                forward[en] = DC_CALL(c, !en, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40u * en), colors[k], dc_far(c, DC_OUT + 8u * en));
+                back[en] = DC_CALL(c, !en, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40u * en), dc_get32(c->mem + DC_OUT + 8u * en), 0);
+            }
+            if ((colors[k] >> 24) && depths[d] > 8) continue;           /* an index colour on a device without a table */
+            dc_cases++;
+            if ((back[0] & 0xffffff) != (back[1] & 0xffffff)) { dc_failures++;
+                printf("DIBCMP differs ColorInfo %u bpp %#x: real %#x->%#x mine %#x->%#x\n", depths[d], colors[k], dc_get32(c->mem + DC_OUT), back[0], dc_get32(c->mem + DC_OUT + 8), back[1]); }
+            (void)forward;
+        }
+    }
+    /* 3. Cosmetic lines from the centre of a 1-bpp and an 8-bpp surface to every point of a square, each style, R2_COPYPEN and
+     * R2_XORPEN, transparent and opaque background. */
+    static const unsigned line_depths[] = {1, 8, 24};
+    if (sections & 4u) for (unsigned d = 0; d < 3; d++) for (unsigned style = 0; style < 5; style++) for (unsigned mode = 0; mode < 2; mode++) {
+        unsigned bpp = line_depths[d]; char what[96];
+        dc_surfaces(c, 64, 64, bpp, 0xff);
+        dc_mode(c, mode ? 7 : 13, style && mode ? 2 : 1, 0x00ff00, 0x0000ff);
+        uint8_t pen[10] = {0}; dc_put16(pen, style); dc_put16(pen + 2, 1); dc_put32(pen + 6, 0x000000);
+        if (!dc_object(c, 1, pen, sizeof(pen))) { dc_failures++; continue; }
+        for (int k = 0; k < 4 * 48; k++) {
+            int side = k / 48, t = k % 48 - 24, x = side == 0 ? t : side == 1 ? 24 : side == 2 ? -t : -24, y = side == 0 ? -24 : side == 1 ? t : side == 2 ? 24 : -t;
+            for (int en = 0; en < 2; en++) {
+                uint8_t *p = c->mem + DC_POINTS; dc_put16(p, 32); dc_put16(p + 2, 32); dc_put16(p + 4, (uint32_t)(32 + x)); dc_put16(p + 6, (uint32_t)(32 + y));
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 18, 2, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20u * en), 0,
+                        dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+            }
+        }
+        snprintf(what, sizeof(what), "lines style %u rop %s", style, mode ? "xor" : "copy");
+        dc_same(c, what, 64, 64, bpp);
+    }
+    /* 3b. Solid lines between pseudo-random points, one per surface, each compared (the tie rules of the line algorithm). */
+    if (sections & 0x100u) {
+        uint32_t seed = 12345u; int shown = 0;
+        for (int k = 0; k < 400; k++) {
+            int pt[4]; for (int j = 0; j < 4; j++) { seed = seed * 1103515245u + 12345u; pt[j] = (int)((seed >> 16) % 30u) + 1; }
+            dc_surfaces(c, 32, 32, 1, 0xff); dc_mode(c, 13, 1, 0xffffff, 0);
+            uint8_t pen[10] = {0}; dc_put16(pen + 2, 1);
+            if (!dc_object(c, 1, pen, sizeof(pen))) { dc_failures++; continue; }
+            for (int en = 0; en < 2; en++) {
+                uint8_t *q = c->mem + DC_POINTS; for (int j = 0; j < 4; j++) dc_put16(q + 2 * j, (uint32_t)pt[j]);
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 18, 2, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20u * en), 0, dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+            }
+            char what[64]; snprintf(what, sizeof(what), "line (%d,%d)-(%d,%d)", pt[0], pt[1], pt[2], pt[3]);
+            if (!dc_same(c, what, 32, 32, 1) && shown++ < 12) {
+                for (int en = 0; en < 2; en++) { printf("   %s:", en ? "mine" : "real");
+                    for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) if (!(c->mem[DC_BITS + 0x3000u * en + 4u * (31u - (unsigned)y) + x / 8] >> (7 - x % 8) & 1)) printf(" %d,%d", x, y);
+                    printf("\n"); }
+            }
+        }
+    }
+    /* 4. Scan lines with brushes: solid colours, the six hatches (transparent and opaque), at 1, 4, 8, 24 bits. */
+    static const unsigned fill_depths[] = {1, 4, 8, 24};
+    if (sections & 8u) for (unsigned d = 0; d < 4; d++) for (unsigned b = 0; b < 10; b++) {
+        unsigned bpp = fill_depths[d]; char what[96];
+        dc_surfaces(c, 40, 24, bpp, 0x5a);
+        dc_mode(c, b == 9 ? 7 : 13, b >= 6 ? 2 : 1, 0xffffff, 0);
+        uint8_t brush[8] = {0};
+        if (b < 3) { dc_put16(brush, 0); dc_put32(brush + 2, b == 0 ? 0 : b == 1 ? 0xffffff : 0x0000ff); }
+        else { dc_put16(brush, 2); dc_put32(brush + 2, 0); dc_put16(brush + 6, b - 3 < 6 ? b - 3 : 5); }
+        if (!dc_object(c, 2, brush, sizeof(brush))) { dc_failures++; continue; }
+        for (int y = 0; y < 24; y++) for (int en = 0; en < 2; en++) {
+            uint8_t *p = c->mem + DC_POINTS; dc_put16(p, 0); dc_put16(p + 2, (uint32_t)y);
+            dc_put16(p + 4, (uint32_t)(y % 5)); dc_put16(p + 6, (uint32_t)(20 + y % 7)); dc_put16(p + 8, 25); dc_put16(p + 10, 38);
+            DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 4, 3, dc_far(c, DC_POINTS), 0, dc_far(c, DC_BRUSH + 0x200u * en),
+                    dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+        }
+        snprintf(what, sizeof(what), "scanlines brush %u", b);
+        dc_same(c, what, 40, 24, bpp);
+    }
+    /* 5. Pixel and ScanLR. */
+    if (sections & 16u) for (unsigned d = 0; d < 3; d++) {
+        unsigned bpp = line_depths[d]; dc_surfaces(c, 32, 8, bpp, 0);
+        dc_mode(c, 13, 1, 0xffffff, 0);
+        for (int en = 0; en < 2; en++) {
+            uint32_t white = dc_phys(c, en, 0xffffff);
+            for (int k = 0; k < 8; k++) DC_CALL(c, !en, 9, dcw_pixel, dc_far(c, DC_DEV + 0x40u * en), (uint32_t)(3 * k + 1), (uint32_t)k, white, dc_far(c, DC_MODE + 0x40u * en));
+        }
+        dc_same(c, "Pixel", 32, 8, bpp);
+        for (int k = 0; k < 8; k++) {
+            uint32_t r[2];
+            for (int en = 0; en < 2; en++) r[en] = DC_CALL(c, !en, 12, dcw_scanlr, dc_far(c, DC_DEV + 0x40u * en), 0, (uint32_t)k, dc_phys(c, en, 0xffffff), 1) & 0xffff;
+            dc_cases++;
+            if (r[0] != r[1]) { dc_failures++; printf("DIBCMP differs ScanLR %u bpp row %d: real %u mine %u\n", bpp, k, r[0], r[1]); }
+        }
+    }
+    /* 6. DibToDevice and StretchDIBits of 1/4/8/24-bit DIBs onto 1/8/24-bit surfaces. */
+    static const unsigned source_depths[] = {1, 4, 8, 24};
+    if (sections & 32u) for (unsigned d = 0; d < 3; d++) for (unsigned s = 0; s < 4; s++) for (int op = 0; op < 3; op++) {
+        unsigned bpp = line_depths[d], sbpp = source_depths[s]; char what[96];
+        dc_surfaces(c, 48, 40, bpp, 0x33);
+        dc_mode(c, 13, 2, 0xffffff, 0);
+        dc_info(c, DC_SINFO, 13, 11, sbpp);
+        for (uint32_t k = 0; k < dc_stride(13, sbpp) * 11; k++) c->mem[DC_SBITS + k] = (uint8_t)(k * 37u + 11u);
+        for (int en = 0; en < 2; en++) {
+            uint32_t dev = dc_far(c, DC_DEV + 0x40u * en);
+            if (op == 0) DC_CALL(c, !en, 21, dcw_dibtodev, dev, 3, 5, 0, 11, dc_far(c, DC_CLIP), dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_SBITS), dc_far(c, DC_SINFO), 0);
+            else DC_CALL(c, !en, 28, dcw_stretchdib, dev, 0, 2, 3, op == 1 ? 13 : 41, op == 1 ? 11 : 33, 0, 0, 13, 11, dc_far(c, DC_SBITS), dc_far(c, DC_SINFO), 0,
+                         0x00cc0020, 0, dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+        }
+        snprintf(what, sizeof(what), "%s of a %u-bit DIB", op == 0 ? "DibToDevice" : op == 1 ? "StretchDIBits 1:1" : "StretchDIBits x3", sbpp);
+        dc_same(c, what, 48, 40, bpp);
+    }
+    /* 7. BitBlt and StretchBlt between surfaces of the same depth and from a 1-bit surface, several ROP3s. */
+    static const uint32_t rops[] = {0x00cc0020, 0x00ee0086, 0x008800c6, 0x00660046, 0x00330008, 0x00f00021, 0x005a0049, 0x00b8074a, 0x00000042, 0x00ff0062};
+    if (sections & 64u) for (unsigned d = 0; d < 3; d++) for (int mono = 0; mono < 2; mono++) for (unsigned r = 0; r < sizeof(rops) / sizeof(rops[0]); r++) {
+        unsigned bpp = line_depths[d], sbpp = mono ? 1 : bpp; char what[96];
+        dc_surfaces(c, 40, 20, bpp, 0x96);
+        dc_mode(c, 13, 2, 0xffffff, 0x0000ff);
+        uint8_t brush[8] = {0}; dc_put16(brush, 2); dc_put16(brush + 6, 4); dc_put32(brush + 2, 0x00ff00);
+        if (!dc_object(c, 2, brush, sizeof(brush))) { dc_failures++; continue; }
+        dc_info(c, DC_SINFO, 23, 9, sbpp);
+        for (uint32_t k = 0; k < dc_stride(23, sbpp) * 9; k++) c->mem[DC_SBITS + k] = (uint8_t)(k * 53u + 7u);
+        for (int en = 0; en < 2; en++) {
+            memset(c->mem + DC_SDEV + 0x40u * en, 0, 0x40);
+            DC_CALL(c, !en, 300, dcw_create, dc_far(c, DC_SINFO), dc_far(c, DC_SDEV + 0x40u * en), dc_far(c, DC_SBITS), 0);
+            uint32_t dev = dc_far(c, DC_DEV + 0x40u * en), src = dc_far(c, DC_SDEV + 0x40u * en);
+            DC_CALL(c, !en, 1, dcw_bitblt, dev, 4, 3, src, 2, 1, 19, 7, rops[r], dc_far(c, DC_BRUSH + 0x200u * en), dc_far(c, DC_MODE + 0x40u * en));
+            DC_CALL(c, !en, 27, dcw_stretchblt, dev, 22, 6, 17, 13, src, 1, 1, 8, 6, rops[r], dc_far(c, DC_BRUSH + 0x200u * en), dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+        }
+        snprintf(what, sizeof(what), "BitBlt/StretchBlt rop %#x from %u bits", rops[r], sbpp);
+        dc_same(c, what, 40, 20, bpp);
+    }
+    /* 8. ExtTextOut with GDI's raster font (Windows 3.x FONTINFO), transparent and opaque, at 1 and 8 bits. */
+    if ((sections & 128u) && faces[0].bytes) {
+        uint32_t fbytes = 0;
+        assert(!w16_gdi_font_build(faces[0].bytes, faces[0].size, 0, 1, 1, 96, 96, 0x20, c->mem + DC_FONT, 0x6000, dc_far(c, DC_FONT), &fbytes) && fbytes <= 0x6000);
+        for (unsigned d = 0; d < 2; d++) for (int opaque = 0; opaque < 2; opaque++) {
+            unsigned bpp = d ? 8 : 1; char what[96];
+            dc_surfaces(c, 96, 24, bpp, 0xff);
+            dc_mode(c, 13, opaque ? 2 : 1, 0x00ff00, 0);
+            memcpy(c->mem + DC_LOGICAL, "Woof!", 5);
+            for (int en = 0; en < 2; en++)
+                DC_CALL(c, !en, 14, dcw_exttext, dc_far(c, DC_DEV + 0x40u * en), 3, 2, dc_far(c, DC_CLIP), dc_far(c, DC_LOGICAL), 5, dc_far(c, DC_FONT),
+                        dc_far(c, DC_MODE + 0x40u * en), 0, 0, 0, 0);
+            snprintf(what, sizeof(what), "ExtTextOut %s", opaque ? "opaque" : "transparent");
+            dc_same(c, what, 96, 24, bpp);
+        }
+    }
+    /* 9. On monochrome PBITMAPs (what UNIDRV draws its page into): scan lines with solid, hatched and pattern brushes (the
+     * pattern a monochrome PBITMAP, as UNIDRV's halftone brushes), opaque and transparent; lines; BitBlt between PBITMAPs. */
+    if (sections & 0x200u) {
+        static const uint8_t pattern[8] = {0x00, 0xf0, 0xe0, 0xe0, 0x00, 0x0f, 0x0e, 0x0e};
+        static const uint32_t solids[] = {0, 0xffffff, 0x0000ff, 0x404040, 0x808080, 0xc0c0c0, 0x123456, 0xe8e8e8, 0x00ff00, 0x010101};
+        for (unsigned b = 0; b < 12 + 6 + 10; b++) for (unsigned rop = 0; rop < 2; rop++) {
+            char what[96];
+            dc_pbitmaps(c, 40, 24, 0x5a);
+            dc_mode(c, rop ? 7 : 13, (b >= 3 && b < 9) ? 2 : 1, 0xffffff, 0);
+            uint8_t brush[12] = {0}; dc_put32(brush + 8, 0xffffff);                /* LBRUSH lbBkColor: white */
+            if (b < 3) { dc_put16(brush, 0); dc_put32(brush + 2, b == 0 ? 0 : b == 1 ? 0xffffff : 0x0000ff); }
+            else if (b < 9) { dc_put16(brush, 2); dc_put16(brush + 6, b - 3); }
+            else if (b >= 18) { dc_put16(brush, 0); dc_put32(brush + 2, solids[b - 18]); }
+            else if (b >= 12) { dc_put16(brush, 2); dc_put16(brush + 6, b - 12); dc_put32(brush + 2, 0xffffff); dc_put32(brush + 8, 0); }
+            else {                                                     /* BS_PATTERN: lbColor the far pointer of an 8x8 PBITMAP */
+                uint8_t *pb = c->mem + DC_SDEV; memset(pb, 0, 32);
+                dc_put16(pb + 2, 8); dc_put16(pb + 4, 8); dc_put16(pb + 6, 2); pb[8] = 1; pb[9] = 1; dc_put32(pb + 10, dc_far(c, DC_SBITS));
+                for (int r = 0; r < 8; r++) { c->mem[DC_SBITS + 2 * r] = (uint8_t)(pattern[r] ^ (b == 10 ? 0xff : 0)); c->mem[DC_SBITS + 2 * r + 1] = 0; }
+                dc_put16(brush, 3); dc_put32(brush + 2, dc_far(c, DC_SDEV));
+            }
+            if (!dc_object(c, 2, brush, sizeof(brush))) { dc_failures++; continue; }
+            /* a dithered solid colour (not black or white) drawn as Windows 98's engine draws it is a recorded difference:
+             * it draws some such colours solid with R2_COPYPEN and shifts other patterns' rows; UNIDRV gives the engine its
+             * own halftone pattern brushes instead */
+            uint32_t sc = b == 2 ? 0x0000ff : b >= 18 ? solids[b - 18] : 0;
+            dc_report_only = (b == 2 || b >= 18) && sc != 0 && sc != 0xffffff;
+            for (int y = 0; y < 24; y++) for (int en = 0; en < 2; en++) {
+                uint8_t *q = c->mem + DC_POINTS; dc_put16(q, 0); dc_put16(q + 2, (uint32_t)y);
+                dc_put16(q + 4, (uint32_t)(y % 5)); dc_put16(q + 6, (uint32_t)(20 + y % 7)); dc_put16(q + 8, 25); dc_put16(q + 10, 38);
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 4, 3, dc_far(c, DC_POINTS), 0, dc_far(c, DC_BRUSH + 0x200u * en),
+                        dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+            }
+            snprintf(what, sizeof(what), "PBITMAP scanlines brush %u rop %u", b, rop);
+            dc_same_bytes(c, what, dc_wbytes(40) * 24); dc_report_only = 0;
+        }
+        uint32_t seed = 777u;
+        for (int k = 0; k < 200; k++) {
+            int pt[10]; for (int j = 0; j < 10; j++) { seed = seed * 1103515245u + 12345u; pt[j] = (int)((seed >> 16) % 46u) + 1; }
+            unsigned style = (unsigned)(k % 5), npts = 2u + (unsigned)(k % 4);
+            dc_pbitmaps(c, 48, 48, 0xff); dc_mode(c, k & 8 ? 7 : 13, (k & 16) ? 2 : 1, 0xffffff, 0);
+            uint8_t pen[10] = {0}; dc_put16(pen, style); dc_put16(pen + 2, 1);
+            if (!dc_object(c, 1, pen, sizeof(pen))) { dc_failures++; continue; }
+            for (int en = 0; en < 2; en++) {
+                uint8_t *q = c->mem + DC_POINTS; for (unsigned j = 0; j < 2 * npts; j++) dc_put16(q + 2 * j, (uint32_t)pt[j]);
+                DC_CALL(c, !en, 8, dcw_output, dc_far(c, DC_DEV + 0x40u * en), 18, npts, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20u * en), 0, dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_CLIP));
+            }
+            char what[96]; snprintf(what, sizeof(what), "PBITMAP polyline %u points style %u (%d,%d)-(%d,%d)...", npts, style, pt[0], pt[1], pt[2], pt[3]);
+            dc_report_only = style && npts > 2;                            /* the style phase at later joins: recorded */
+            dc_same_bytes(c, what, dc_wbytes(48) * 48); dc_report_only = 0;
+        }
+    }
+    if ((sections & 0x400u) && faces[0].bytes) {                         /* 10. ExtTextOut on a PBITMAP */
+        uint32_t fbytes = 0;
+        assert(!w16_gdi_font_build(faces[0].bytes, faces[0].size, 0, 1, 1, 96, 96, 0x20, c->mem + DC_FONT, 0x6000, dc_far(c, DC_FONT), &fbytes) && fbytes <= 0x6000);
+        if (getenv("CIUKI_DIBCMP_DFF")) c->mem[DC_FONT + 52] |= (uint8_t)strtoul(getenv("CIUKI_DIBCMP_DFF"), 0, 0);
+        if (getenv("CIUKI_DIBCMP_DFTYPE")) c->mem[DC_FONT] = (uint8_t)strtoul(getenv("CIUKI_DIBCMP_DFTYPE"), 0, 0);
+        for (int opaque = 0; opaque < 2; opaque++) {
+            dc_pbitmaps(c, 96, 24, 0xff); dc_mode(c, 13, opaque ? 2 : 1, 0xffffff, 0);
+            memcpy(c->mem + DC_LOGICAL, "Woof!", 5);
+            uint8_t *xf = c->mem + DC_LOGICAL + 0x20; memset(xf, 0, 32); dc_put16(xf, 16); dc_put16(xf + 2, 8); dc_put16(xf + 8, 400);   /* TEXTXFORM */
+            uint32_t r[2];
+            for (int en = 0; en < 2; en++)
+                r[en] = DC_CALL(c, !en, 14, dcw_exttext, dc_far(c, DC_DEV + 0x40u * en), 3, 2, dc_far(c, DC_CLIP), dc_far(c, DC_LOGICAL), 5, dc_far(c, DC_FONT),
+                                dc_far(c, DC_MODE + 0x40u * en), dc_far(c, DC_LOGICAL + 0x20), 0, 0, 0);
+            printf("DIBCMP ExtTextOut answers real %#x mine %#x\n", r[0], r[1]);
+            dc_same_bytes(c, opaque ? "PBITMAP ExtTextOut opaque" : "PBITMAP ExtTextOut transparent", dc_wbytes(96) * 24);
+        }
+    }
+    printf("DIBCMP %d cases, %d differ, %d recorded differences\n", dc_cases, dc_failures, dc_known);
+    int result = dc_failures;
+    if (h->dying) { w16_host_destroy(h, 1); free(h); x86run_done(); free(f->mock.space); }
+    else host_free(f, h, c->task);
+    for (unsigned k = 0; k < ORIGINAL_MODULES; k++) { free(originals[k].bytes); originals[k].bytes = NULL; }
+    free(c); free(f); return result > 100 ? 100 : result;
+}
+
+/* fx-pointprint c32: the builtin DIB engine without the owner's media (the authored and arithmetic expectations below come
+ * from the Windows 95 DDK pages and the behaviour Windows 98's DIBENG.DLL showed in --dibcompare: CreateDIBPDevice's
+ * DIBENGINE, ColorInfo, the line tie rule, the dash phases, the dither and hatch records), then the module's resolution:
+ * GetModuleHandle/LoadLibrary("DIBENG") answer the builtin, or the user's own DIBENG.DLL from the Windows system directory
+ * with its 32-bit segments admitted for that module only. */
+static int dib_black(struct dibcmp *c, unsigned at, unsigned stride, unsigned height, int x, int y)
+{ return !(c->mem[at + stride * (height - 1u - (unsigned)y) + (unsigned)x / 8] >> (7 - x % 8) & 1); }   /* a bottom-up 1-bit DIB */
+static void dibeng_unit(int with_user)
+{
+    struct fixture *f = calloc(1, sizeof(*f)); assert(f);
+    f->tid = 0x2206;
+    user_dib = with_user ? user_dib_image : 0; user_dib_bytes = with_user ? user_dib_image_bytes : 0;
+    struct dibcmp *c = calloc(1, sizeof(*c)); assert(c);
+    c->h = host_new(f, &c->task);
+    struct w16_host *h = c->h;
+    uint16_t handle; assert(!w16_global_alloc(&h->globals, 0, 0x10000, h->tasks[c->task].handle, &handle));
+    c->sel = W16_GLOBAL_SELECTOR_OF(handle); c->mem = w16_global_pointer(&h->globals, handle, 0); assert(c->mem);
+    int dib = -1, kernel = -1;
+    for (unsigned b = 0; b < h->builtin_count; b++) { if (!strcmp(h->builtins[b].name, "DIBENG")) dib = (int)b; if (!strcmp(h->builtins[b].name, "KERNEL")) kernel = (int)b; }
+    assert(dib >= 0 && kernel >= 0);
+    uint32_t k47 = 0, k50 = 0, k95 = 0;
+    assert(!w16_stubs_bind(&h->stubs, (uint16_t)kernel, w16_exports_find(h->builtins[kernel].exports, h->builtins[kernel].count, 47, "", 0), &k47));
+    assert(!w16_stubs_bind(&h->stubs, (uint16_t)kernel, w16_exports_find(h->builtins[kernel].exports, h->builtins[kernel].count, 50, "", 0), &k50));
+    assert(!w16_stubs_bind(&h->stubs, (uint16_t)kernel, w16_exports_find(h->builtins[kernel].exports, h->builtins[kernel].count, 95, "", 0), &k95));
+    static const uint8_t w_far[] = {4}, w_proc[] = {2, 4};
+    memcpy(c->mem + 0xf000, "DIBENG", 7); memcpy(c->mem + 0xf010, "DIBENG.DLL", 11);
+    c->real[47] = k47; c->real[50] = k50; c->real[95] = k95;
+    uint32_t module = DC_CALL(c, 1, 47, w_far, dc_far(c, 0xf000)) & 0xffffu;
+    if (with_user) {
+        /* the user's DIBENG.DLL (here an authored stand-in): an NE module, admitted with USE32 for itself alone */
+        uint32_t slot; assert(!w16_ldr_find_loaded(&h->loader, "DIBENG", &slot) && module == h->loader.modules[slot].handle);
+        assert((h->loader.modules[slot].policy & NE_POLICY_USE32) && !(h->load_policy & W16_LDR_ALLOW_USE32));
+        assert((DC_CALL(c, 1, 95, w_far, dc_far(c, 0xf010)) & 0xffffu) == module);       /* LoadLibrary answers the same module */
+        uint32_t proc = DC_CALL(c, 1, 50, w_proc, module, 300);
+        assert(proc >> 16);
+        c->real[300] = proc;
+        assert(DC_CALL(c, 1, 300, dcw_create, 0, 0, 0, 0) == 0x5150u);                    /* the stand-in's CreateDIBPDevice */
+        printf("PASS c32 the user's own DIBENG.DLL: GetModuleHandle/LoadLibrary(\"DIBENG\") load it from the system directory, USE32 admitted for that module only, GetProcAddress reaches it\n");
+    } else {
+        assert(module == 0xff00u + (unsigned)dib);
+        assert((DC_CALL(c, 1, 95, w_far, dc_far(c, 0xf010)) & 0xffffu) == module);
+        static const uint16_t ordinals[] = {1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 27, 28, 29, 30, 300, 400, 401, 402};
+        for (unsigned k = 0; k < sizeof(ordinals) / sizeof(ordinals[0]); k++) {
+            uint32_t proc = DC_CALL(c, 1, 50, w_proc, module, ordinals[k]);
+            assert(proc >> 16);
+            c->real[ordinals[k]] = c->mine[ordinals[k]] = proc;
+        }
+        assert(!(DC_CALL(c, 1, 50, w_proc, module, 403)));                                 /* not provided (display-only entries) */
+        /* DIB_Enable: GDIINFO (110 bytes; DT_RASDISPLAY as KB Q141207; dpDEVICEsize 48; the engine's capabilities) */
+        static const uint8_t w_enable[] = {4, 2, 4, 4, 4};
+        assert((DC_CALL(c, 1, 5, w_enable, dc_far(c, 0x9000), 1, 0, 0, 0) & 0xffffu) == 110);
+        const uint8_t *gi = c->mem + 0x9000;
+        assert(gi[0] == 0 && gi[1] == 4 && gi[2] == 1 && gi[26] == 48 && (gi[38] | gi[39] << 8) == 0x6e99 && (gi[34] | gi[35] << 8) == 0x2004);
+        /* CreateDIBPDevice */
+        dc_info(c, DC_INFO, 37, 21, 1);
+        assert(DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0) == 168);
+        const uint8_t *de = c->mem + DC_DEV + 0x40;
+        assert((de[0] | de[1] << 8) == 0x5250 && de[2] == 37 && de[4] == 21 && de[6] == 6 && de[8] == 1 && de[9] == 1 && dc_get32(de + 14) == (uint32_t)-8);
+        assert(dc_get32(de + 22) == DC_BITS + 0x3000 + 160 && (de[26] | de[27] << 8) == c->sel && (de[28] | de[29] << 8) == 0x0800 && (de[30] | de[31] << 8) == 0x0400);
+        assert(dc_get32(de + 32) == dc_far(c, DC_INFO));
+        dc_info(c, DC_INFO, 37, -21, 1);
+        assert(DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0x0004) == 168);
+        assert(dc_get32(de + 14) == 8 && dc_get32(de + 22) == DC_BITS + 0x3000 && (de[28] | de[29] << 8) == 0x0804);
+        dc_info(c, DC_INFO, 4, 4, 16); dc_put32(c->mem + DC_INFO + 16, 3);
+        dc_put32(c->mem + DC_INFO + 40, 0xf800); dc_put32(c->mem + DC_INFO + 44, 0x07e0); dc_put32(c->mem + DC_INFO + 48, 0x1f);
+        assert(DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0) == 32 && (de[28] & 0x40));
+        dc_put32(c->mem + DC_INFO + 16, 1);                                                    /* RLE: refused */
+        assert(DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0) == 0);
+        printf("PASS c32 DIBENG CreateDIBPDevice and DIB_Enable: the DIBENGINE (16/32-bit line widths, negative deDeltaScan for bottom-up, MONO table flag, FIVE6FIVE), GDIINFO\n");
+        /* ColorInfo */
+        dc_info(c, DC_INFO, 8, 8, 1); DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0);
+        assert(DC_CALL(c, 1, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40), 0x808080, dc_far(c, DC_OUT)) == 0xffffff && dc_get32(c->mem + DC_OUT) == 1);
+        assert(DC_CALL(c, 1, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40), 0x7f7f7f, dc_far(c, DC_OUT)) == 0 && dc_get32(c->mem + DC_OUT) == 0);
+        dc_info(c, DC_INFO, 8, 8, 16); DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0x0400);
+        assert(DC_CALL(c, 1, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40), 0x808080, dc_far(c, DC_OUT)) == 0x808080 && dc_get32(c->mem + DC_OUT) == 0x3def);
+        dc_info(c, DC_INFO, 8, 8, 24); DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0x0400);
+        assert(DC_CALL(c, 1, 2, dcw_colorinfo, dc_far(c, DC_DEV + 0x40), 0x123456, dc_far(c, DC_OUT)) == 0x123456 && dc_get32(c->mem + DC_OUT) == 0x563412);
+        printf("PASS c32 DIBENG ColorInfo: nearest table entry at 1 bit, Windows 98's 5-5-5 rounding, 24-bit 0x00RRGGBB\n");
+        /* lines: Windows 98's tie rule and dash phases */
+        dc_surfaces(c, 32, 32, 1, 0xff); dc_mode(c, 13, 1, 0xffffff, 0);
+        uint8_t pen[10] = {0}; dc_put16(pen + 2, 1); assert(dc_object(c, 1, pen, sizeof(pen)));
+        static const int16_t segs[2][4] = {{18, 18, 22, 20}, {22, 12, 23, 4}};
+        static const int8_t expect[2][8][2] = {{{18, 18}, {19, 18}, {20, 19}, {21, 19}, {-1, -1}}, {{22, 12}, {22, 11}, {22, 10}, {22, 9}, {23, 8}, {23, 7}, {23, 6}, {23, 5}}};
+        for (unsigned k = 0; k < 2; k++) {
+            dc_surfaces(c, 32, 32, 1, 0xff);
+            uint8_t *q = c->mem + DC_POINTS; for (int j = 0; j < 4; j++) dc_put16(q + 2 * j, (uint32_t)segs[k][j]);
+            assert(DC_CALL(c, 1, 8, dcw_output, dc_far(c, DC_DEV + 0x40), 18, 2, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20), 0, dc_far(c, DC_MODE + 0x40), dc_far(c, DC_CLIP)) == 1);
+            unsigned black = 0; for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) black += (unsigned)dib_black(c, DC_BITS + 0x3000, 4, 32, x, y);
+            unsigned n = 0; for (; n < 8 && expect[k][n][0] >= 0; n++) assert(dib_black(c, DC_BITS + 0x3000, 4, 32, expect[k][n][0], expect[k][n][1]));
+            assert(black == n);
+        }
+        dc_put16(pen, 1); assert(dc_object(c, 1, pen, sizeof(pen)));
+        for (int dir = 0; dir < 2; dir++) {
+            dc_surfaces(c, 64, 2, 1, 0xff); dc_mode(c, 13, 1, 0xffffff, 0);
+            uint8_t *q = c->mem + DC_POINTS; dc_put16(q, dir ? 48 : 0); dc_put16(q + 2, 1); dc_put16(q + 4, dir ? 8 : 40); dc_put16(q + 6, 1);
+            DC_CALL(c, 1, 8, dcw_output, dc_far(c, DC_DEV + 0x40), 18, 2, dc_far(c, DC_POINTS), dc_far(c, DC_PEN + 0x20), 0, dc_far(c, DC_MODE + 0x40), dc_far(c, DC_CLIP));
+            char got[41] = {0}; for (int k = 0; k < 40; k++) got[k] = dib_black(c, DC_BITS + 0x3000, 8, 2, dir ? 48 - k : k, 1) ? '#' : '.';
+            assert(!strcmp(got, dir ? "########################........########" : "################........################"));
+        }
+        printf("PASS c32 DIBENG cosmetic lines: ties as Windows 98 draws them, dash phase 8 (right) and the left-going start\n");
+        /* brushes on a monochrome PBITMAP: the dither, black and white, a hatch, a pattern */
+        static const struct { uint32_t color; uint8_t flags, rows[4]; } solids[] = {
+            {0x808080, 0x80, {0xaa, 0x55, 0xaa, 0x55}}, {0x404040, 0x80, {0x88, 0x22, 0x88, 0x22}}, {0x202020, 0x80, {0x88, 0x00, 0x22, 0x00}},
+            {0xc0c0c0, 0x80, {0xdd, 0x77, 0xdd, 0x77}}, {0x000000, 0x81, {0, 0, 0, 0}}, {0xffffff, 0x81, {0xff, 0xff, 0xff, 0xff}}, {0x0000ff, 0x80, {0x88, 0x22, 0x88, 0x22}}};
+        for (unsigned k = 0; k < sizeof(solids) / sizeof(solids[0]); k++) {
+            dc_pbitmaps(c, 16, 4, 0);
+            uint8_t brush[12] = {0}; dc_put32(brush + 2, solids[k].color);
+            assert(dc_object(c, 2, brush, sizeof(brush)));
+            const uint8_t *b = c->mem + DC_BRUSH + 0x200;
+            assert(b[0] == solids[k].flags && b[1] == 1 && dc_get32(b + 4) == solids[k].color && dc_get32(b + 14) == solids[k].color);
+            for (unsigned r = 0; r < 4; r++) assert(b[78 + 4 * r] == solids[k].rows[r] && b[78 + 4 * r + 3] == solids[k].rows[r]);
+            for (int y = 0; y < 4; y++) {
+                uint8_t *q = c->mem + DC_POINTS; dc_put16(q, 0); dc_put16(q + 2, (uint32_t)y); dc_put16(q + 4, 0); dc_put16(q + 6, 16);
+                assert(DC_CALL(c, 1, 8, dcw_output, dc_far(c, DC_DEV + 0x40), 4, 2, dc_far(c, DC_POINTS), 0, dc_far(c, DC_BRUSH + 0x200), dc_far(c, DC_MODE + 0x40), dc_far(c, DC_CLIP)) == 1);
+                assert(c->mem[DC_BITS + 0x3000 + 2 * (unsigned)y] == solids[k].rows[y] && c->mem[DC_BITS + 0x3000 + 2 * (unsigned)y + 1] == solids[k].rows[y]);
+            }
+        }
+        uint8_t hatch[12] = {0}; dc_put16(hatch, 2); dc_put16(hatch + 6, 4); dc_put32(hatch + 8, 0x00ff00);
+        dc_pbitmaps(c, 16, 8, 0x55); assert(dc_object(c, 2, hatch, sizeof(hatch)));
+        const uint8_t *hb = c->mem + DC_BRUSH + 0x200;
+        assert(hb[0] == 0x90 && dc_get32(hb + 10) == 0x00ff00 && hb[46 + 16] == 0xff && hb[46 + 19] == 0xff && hb[46] == 0x08 && hb[46 + 3] == 0x08);
+        uint8_t *pb = c->mem + DC_SDEV; memset(pb, 0, 32);
+        dc_put16(pb + 2, 8); dc_put16(pb + 4, 8); dc_put16(pb + 6, 2); pb[8] = 1; pb[9] = 1; dc_put32(pb + 10, dc_far(c, DC_SBITS));
+        static const uint8_t pattern[8] = {0x00, 0xf0, 0xe0, 0xe0, 0x00, 0x0f, 0x0e, 0x0e};
+        for (int r = 0; r < 8; r++) { c->mem[DC_SBITS + 2 * r] = pattern[r]; c->mem[DC_SBITS + 2 * r + 1] = 0; }
+        uint8_t pat[12] = {0}; dc_put16(pat, 3); dc_put32(pat + 2, dc_far(c, DC_SDEV));
+        dc_pbitmaps(c, 16, 8, 0x55); assert(dc_object(c, 2, pat, sizeof(pat)));
+        assert(c->mem[DC_BRUSH + 0x200] == 0x8c && dc_get32(c->mem + DC_BRUSH + 0x200 + 4) == dc_far(c, DC_SDEV));
+        for (int y = 0; y < 8; y++) {
+            uint8_t *q = c->mem + DC_POINTS; dc_put16(q, 0); dc_put16(q + 2, (uint32_t)y); dc_put16(q + 4, 0); dc_put16(q + 6, 16);
+            DC_CALL(c, 1, 8, dcw_output, dc_far(c, DC_DEV + 0x40), 4, 2, dc_far(c, DC_POINTS), 0, dc_far(c, DC_BRUSH + 0x200), dc_far(c, DC_MODE + 0x40), dc_far(c, DC_CLIP));
+            assert(c->mem[DC_BITS + 0x3000 + 2 * (unsigned)y] == pattern[y] && c->mem[DC_BITS + 0x3000 + 2 * (unsigned)y + 1] == pattern[y]);
+        }
+        printf("PASS c32 DIBENG brushes on a monochrome bitmap: the 8x8 Bayer dither with the quarter/three-quarter patterns, solid black/white, a hatch with its lbBkColor, a monochrome pattern\n");
+        /* BitBlt monochrome -> 24 bits (text colour for 0, background for 1), StretchBlt x2, PATCOPY with a hatch */
+        dc_surfaces(c, 8, 4, 24, 0); dc_mode(c, 13, 2, 0x00ff00, 0x0000ff);
+        dc_info(c, DC_SINFO, 4, 2, 1); c->mem[DC_SBITS] = 0xa0; c->mem[DC_SBITS + 4] = 0x50;       /* rows bottom-up: 1010, 0101 */
+        DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_SINFO), dc_far(c, DC_SDEV + 0x40), dc_far(c, DC_SBITS), 0);
+        DC_CALL(c, 1, 27, dcw_stretchblt, dc_far(c, DC_DEV + 0x40), 0, 0, 8, 4, dc_far(c, DC_SDEV + 0x40), 0, 0, 4, 2, 0x00cc0020, 0, dc_far(c, DC_MODE + 0x40), dc_far(c, DC_CLIP));
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 8; x++) {
+            const uint8_t *px = c->mem + DC_BITS + 0x3000 + 24u * (3u - (unsigned)y) + 3u * (unsigned)x;
+            int srow = y / 2, scol = x / 2, bit = srow == 0 ? (0x50 >> (7 - scol)) & 1 : (0xa0 >> (7 - scol)) & 1;   /* top row = the DIB's last */
+            uint32_t rgb = (uint32_t)px[2] | (uint32_t)px[1] << 8 | (uint32_t)px[0] << 16;
+            assert(rgb == (bit ? 0x00ff00u : 0x0000ffu));
+        }
+        printf("PASS c32 DIBENG StretchBlt x2 of a monochrome surface onto 24 bits: 0 the text colour, 1 the background\n");
+        /* DibToDevice of a 4-bit DIB onto 24 bits; StretchDIBits of an 8-bit grey DIB onto 1 bit (the nearest of black/white) */
+        dc_surfaces(c, 8, 2, 24, 0); dc_mode(c, 13, 2, 0xffffff, 0);
+        dc_info(c, DC_SINFO, 2, 1, 4); c->mem[DC_SBITS] = 0x9c;                                    /* VGA 9 (red) and 12 (blue) */
+        assert(DC_CALL(c, 1, 21, dcw_dibtodev, dc_far(c, DC_DEV + 0x40), 3, 1, 0, 1, dc_far(c, DC_CLIP), dc_far(c, DC_MODE + 0x40), dc_far(c, DC_SBITS), dc_far(c, DC_SINFO), 0) == 1);
+        const uint8_t *row1 = c->mem + DC_BITS + 0x3000;                                           /* y = 1: the DIB's bottom line */
+        assert(row1[9] == 0 && row1[10] == 0 && row1[11] == 0xff && row1[12] == 0xff && row1[13] == 0 && row1[14] == 0);
+        dc_surfaces(c, 8, 1, 1, 0);
+        dc_info(c, DC_SINFO, 4, 1, 8); c->mem[DC_SBITS] = 0x00; c->mem[DC_SBITS + 1] = 0x7f; c->mem[DC_SBITS + 2] = 0x80; c->mem[DC_SBITS + 3] = 0xff;
+        assert(DC_CALL(c, 1, 28, dcw_stretchdib, dc_far(c, DC_DEV + 0x40), 0, 0, 0, 8, 1, 0, 0, 4, 1, dc_far(c, DC_SBITS), dc_far(c, DC_SINFO), 0, 0x00cc0020, 0, dc_far(c, DC_MODE + 0x40), dc_far(c, DC_CLIP)) == 1);
+        assert(c->mem[DC_BITS + 0x3000] == 0x0f);
+        printf("PASS c32 DIBENG DibToDevice (4-bit table onto 24 bits) and StretchDIBits (8-bit greys onto 1 bit)\n");
+        /* Pixel and ScanLR */
+        dc_surfaces(c, 32, 2, 1, 0); dc_mode(c, 13, 1, 0xffffff, 0);
+        assert(DC_CALL(c, 1, 9, dcw_pixel, dc_far(c, DC_DEV + 0x40), 9, 1, 1, dc_far(c, DC_MODE + 0x40)) == 1);
+        assert(DC_CALL(c, 1, 9, dcw_pixel, dc_far(c, DC_DEV + 0x40), 9, 1, 0, 0) == 1 && DC_CALL(c, 1, 9, dcw_pixel, dc_far(c, DC_DEV + 0x40), 8, 1, 0, 0) == 0);
+        assert((DC_CALL(c, 1, 12, dcw_scanlr, dc_far(c, DC_DEV + 0x40), 0, 1, 1, 1) & 0xffff) == 9 && (DC_CALL(c, 1, 12, dcw_scanlr, dc_far(c, DC_DEV + 0x40), 31, 1, 1, 3) & 0xffff) == 9);
+        printf("PASS c32 DIBENG Pixel and ScanLR\n");
+        /* ExtTextOut with GDI's raster font (Windows 3.x FONTINFO) on a 1-bit DIB, and its extent */
+        uint32_t fbytes = 0;
+        assert(!w16_gdi_font_build(faces[0].bytes, faces[0].size, 0, 1, 1, 96, 96, 0x20, c->mem + DC_FONT, 0x6000, dc_far(c, DC_FONT), &fbytes));
+        dc_surfaces(c, 96, 24, 1, 0xff); dc_mode(c, 13, 1, 0xffffff, 0);
+        memcpy(c->mem + DC_LOGICAL, "Woof", 4);
+        uint32_t extent = DC_CALL(c, 1, 14, dcw_exttext, dc_far(c, DC_DEV + 0x40), 0, 0, 0, dc_far(c, DC_LOGICAL), (uint32_t)(uint16_t)-4, dc_far(c, DC_FONT), dc_far(c, DC_MODE + 0x40), 0, 0, 0, 0);
+        assert(extent >> 16 == 16 && (extent & 0xffff) > 16);
+        assert(DC_CALL(c, 1, 14, dcw_exttext, dc_far(c, DC_DEV + 0x40), 3, 2, dc_far(c, DC_CLIP), dc_far(c, DC_LOGICAL), 4, dc_far(c, DC_FONT), dc_far(c, DC_MODE + 0x40), 0, 0, 0, 0) == extent);
+        unsigned ink = 0; for (int y = 0; y < 24; y++) for (int x = 0; x < 96; x++) ink += (unsigned)dib_black(c, DC_BITS + 0x3000, 12, 24, x, y);
+        assert(ink > 20); for (int y = 0; y < 24; y++) assert(!dib_black(c, DC_BITS + 0x3000, 12, 24, (int)(extent & 0xffff) + 4, y));
+        printf("PASS c32 DIBENG ExtTextOut with GDI's raster font: %u ink pixels, extent %ux%u\n", ink, extent & 0xffff, extent >> 16);
+        /* BitmapBits (get, set) and DibBltExt (get into a 24-bit DIB) */
+        static const uint8_t w_bits[] = {4, 4, 4, 4}, w_dibblt[] = {4, 2, 2, 2, 4, 4, 4, 4, 2};
+        dc_pbitmaps(c, 16, 2, 0); c->mem[DC_BITS + 0x3000] = 0xc3; c->mem[DC_BITS + 0x3001] = 0x3c;
+        assert(DC_CALL(c, 1, 30, w_bits, dc_far(c, DC_DEV + 0x40), 2, 4, dc_far(c, DC_SBITS)) == 4 && c->mem[DC_SBITS] == 0xc3 && c->mem[DC_SBITS + 1] == 0x3c);
+        c->mem[DC_SBITS + 2] = 0x81; assert(DC_CALL(c, 1, 30, w_bits, dc_far(c, DC_DEV + 0x40), 1, 4, dc_far(c, DC_SBITS)) == 4 && c->mem[DC_BITS + 0x3002] == 0x81);
+        dc_info(c, DC_SINFO, 16, 2, 24);
+        assert((DC_CALL(c, 1, 401, w_dibblt, dc_far(c, DC_DEV + 0x40), 1, 0, 2, dc_far(c, DC_SBITS + 0x100), dc_far(c, DC_SINFO), dc_far(c, DC_MODE + 0x40), 0, 0) & 0xffff) == 2);
+        const uint8_t *top = c->mem + DC_SBITS + 0x100 + 48;                                       /* DIB row 1 = the bitmap's top row */
+        assert(top[0] == 0xff && top[3] == 0xff && top[6] == 0 && top[12] == 0 && top[18] == 0xff && top[21] == 0xff);   /* 0xC3 */
+        printf("PASS c32 DIBENG BitmapBits and DibBltExt\n");
+    }
+    host_free(f, h, c->task);
+    free(c); free(f);
+}
+
+/* ------------------------------------------------------------------ fx-pointprint c32: the engine font, FD_QUERY_OUTLINE */
+/* GDI.302/315 as Windows 98 SE's GDI.EXE answers them (the 211-byte FONTINFO, dfType 3, a zero height made 12 points and
+ * written back, a LOGFONT without face or height refused), GDI's widths of an engine font, and GDI.317 query 2: the
+ * GGO_NATIVE records of characters of the TrueType file given (the fixture's GetFontData), printed as
+ *   OUTLINE <char> <bytes> [P <x> <y> | L <n> <x> <y>... | Q <n> <x> <y>...]...
+ * with the FIXED values in hex, for test_prndrv.py's independent reading of the same file. */
+static uint32_t engine_call(struct w16_host *h, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes)
+{
+    uint32_t value = 0; assert(!w16_tt_engine(h, task, ordinal, raw, bytes, &value)); return value;
+}
+static void realize_args(uint8_t raw[16], uint16_t lead, uint32_t lf, uint32_t xform, uint32_t font, uint16_t flags)
+{
+    raw[0] = (uint8_t)flags; raw[1] = (uint8_t)(flags >> 8);
+    memcpy(raw + 2, &font, 4); memcpy(raw + 6, &xform, 4); memcpy(raw + 10, &lf, 4); raw[14] = (uint8_t)lead; raw[15] = (uint8_t)(lead >> 8);
+}
+static void glyph_args(uint8_t raw[22], uint32_t font, uint16_t ch, uint16_t query, uint32_t bits, uint32_t size, uint32_t metrics)
+{
+    memcpy(raw, &metrics, 4); memcpy(raw + 4, &size, 4); memcpy(raw + 8, &bits, 4); raw[12] = (uint8_t)query; raw[13] = 0;
+    raw[14] = (uint8_t)ch; raw[15] = (uint8_t)(ch >> 8); memcpy(raw + 16, &font, 4); raw[20] = 0x37; raw[21] = 2;
+}
+static void engine_unit(const char *ttf_path)
+{
+    struct fixture *f = calloc(1, sizeof(*f)); assert(f);
+    f->tid = 0x2207;
+    unsigned task; struct w16_host *h = host_new(f, &task);
+    uint16_t handle; assert(!w16_global_alloc(&h->globals, 0, 0x10000, h->tasks[task].handle, &handle));
+    uint32_t sel = W16_GLOBAL_SELECTOR_OF(handle); uint8_t *mem = w16_global_pointer(&h->globals, handle, 0); assert(mem);
+    const uint32_t LF = sel << 16, XF = LF | 0x40, FONT = LF | 0x100, M = LF | 0x200, BITS = LF | 0x1000;
+    fake_gdi = 1; fake_objects = 0;
+    uint8_t raw[22];
+    /* 1. a LOGFONT with neither a face nor a height is refused; a zero height becomes 12 points (no printer: 96 dpi) */
+    memset(mem, 0, 0x300);
+    realize_args(raw, 0x237, LF, 0, 0, 0); assert(engine_call(h, task, 315, raw, 16) == 0);
+    memcpy(mem + 18, "Arial", 6);
+    assert(engine_call(h, task, 315, raw, 16) == 0xd3 && mem[0] == 16 && mem[1] == 0);
+    /* 2. the size answer is 211 for every height; the FONTINFO: dfType 3, no table, the face after the header */
+    mem[0] = 0x20; mem[1] = 0x03;                                                     /* 800 pixels */
+    assert(engine_call(h, task, 315, raw, 16) == 0xd3);
+    memset(mem + 0x100, 0xee, 0x100);
+    realize_args(raw, 0x237, LF, XF, FONT, 1); assert(engine_call(h, task, 315, raw, 16) == 1);
+    const uint8_t *fi = mem + 0x100;
+    assert(fi[0] == 3 && (fi[22] | fi[23] << 8) == 800 && fi[29] == 32 && fi[30] == 255 && !memcmp(fi + 82, "Arial", 6));
+    assert(!memcmp(fi + 43, "\0\0\0\0\0\0\0\0", 8) && fi[210] == 0 && fi[211] == 0xee);   /* no bits; 211 bytes written */
+    uint8_t cw[] = {0, 0, 0, 0, 'B', 0, 'A', 0, 0, 0, 0, 0}; uint32_t widths = LF | 0x80;
+    memcpy(cw, &widths, 4); memcpy(cw + 8, &(uint32_t){FONT}, 4);
+    assert(engine_call(h, task, 303, cw, 12) == 1 && mem[0x80] == 7 && mem[0x82] == 6);  /* the stand-in's advances */
+    /* 3. EngineRealizeFont answers 211 for the size and for the realization */
+    uint8_t r302[12]; memcpy(r302, &(uint32_t){LF | 0x300}, 4); memcpy(r302 + 4, &(uint32_t){0}, 4); memcpy(r302 + 8, &(uint32_t){LF}, 4);
+    uint32_t zero = 0; memcpy(r302, &zero, 4); assert(engine_call(h, task, 302, r302, 12) == 0xd3);
+    uint8_t d301[4]; memcpy(d301, &(uint32_t){FONT}, 4); assert(engine_call(h, task, 301, d301, 4) == 1);
+    printf("PASS c32 engine font: EngineRealizeFont(Ext) as Windows 98 SE GDI.EXE answers (211 bytes, dfType 3, no table or glyphs, 12 points for a zero height written back, empty LOGFONT refused), GDI's widths\n");
+    if (ttf_path) {
+        FILE *t = fopen(ttf_path, "rb"); assert(t);
+        ttf = malloc(1u << 21); assert(ttf); ttf_size = (uint32_t)fread(ttf, 1, 1u << 21, t); fclose(t); assert(ttf_size > 1000);
+        memset(mem, 0, 0x300); memcpy(mem + 18, "Liberation Sans", 16); mem[0] = 100;  /* 100 pixels per em (the stand-in has no leading) */
+        realize_args(raw, 0x237, LF, 0, 0, 0); assert(engine_call(h, task, 315, raw, 16) == 0xd3);
+        realize_args(raw, 0x237, LF, XF, FONT, 0); assert(engine_call(h, task, 315, raw, 16) == 1);
+        static const uint8_t chars[] = {'H', 'o', 'e', 0xc4, 0xe9, '%', ' ', 0x80};
+        for (unsigned k = 0; k < sizeof(chars); k++) {
+            glyph_args(raw, FONT, chars[k], 2, 0, 0, M);
+            uint32_t need = engine_call(h, task, 317, raw, 22);
+            assert(need != 0xffffffffu && need < 0x8000);
+            if (need) { glyph_args(raw, FONT, chars[k], 2, BITS, need - 1, M); assert(engine_call(h, task, 317, raw, 22) == 0xffffffffu); }
+            memset(mem + 0x1000, 0, need + 16);
+            glyph_args(raw, FONT, chars[k], 2, BITS, need, M); assert(engine_call(h, task, 317, raw, 22) == need);
+            uint32_t m[6]; memcpy(m, mem + 0x200, 24);
+            assert(m[2] == 0 && m[3] == 0 && m[4] == (uint32_t)(6 + (chars[k] & 1)) << 16 && m[5] == 0);   /* origin (0,0), GDI's advance */
+            printf("OUTLINE %u %u", chars[k], need);
+            const uint8_t *o = mem + 0x1000;
+            for (uint32_t at = 0; at < need;) {
+                uint32_t cb, type, x, y; memcpy(&cb, o + at, 4); memcpy(&type, o + at + 4, 4); memcpy(&x, o + at + 8, 4); memcpy(&y, o + at + 12, 4);
+                assert(type == 24 && cb >= 16 && at + cb <= need);
+                printf(" P %x %x", x, y);
+                for (uint32_t c = at + 16; c < at + cb;) {
+                    uint16_t kind = (uint16_t)(o[c] | o[c + 1] << 8), count = (uint16_t)(o[c + 2] | o[c + 3] << 8);
+                    assert((kind == 1 || kind == 2) && count && c + 4 + 8u * count <= at + cb);
+                    printf(" %c %u", kind == 1 ? 'L' : 'Q', count);
+                    for (unsigned j = 0; j < count; j++) { memcpy(&x, o + c + 4 + 8 * j, 4); memcpy(&y, o + c + 8 + 8 * j, 4); printf(" %x %x", x, y); }
+                    c += 4 + 8u * count;
+                }
+                at += cb;
+            }
+            printf("\n");
+        }
+        /* the bitmap queries are unchanged; another query, or an outline past the buffer, is refused */
+        glyph_args(raw, FONT, 'H', 8, BITS, 0x8000, M); assert(engine_call(h, task, 317, raw, 22) == 0);
+        free(ttf); ttf = 0; ttf_size = 0;
+        printf("PASS c32 FD_QUERY_OUTLINE: GGO_NATIVE records of the font file's glyphs (simple, composite, the space), the size, a short buffer refused\n");
+    }
+    fake_gdi = 0;
+    host_free(f, h, task); free(f);
 }

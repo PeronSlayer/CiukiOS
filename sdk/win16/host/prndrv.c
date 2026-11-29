@@ -357,14 +357,19 @@ static uint32_t realize(struct w16prn *p, uint16_t style, const void *logical, u
     uint32_t in, size, e;
     scratch_reset(p);
     if ((e = scratch_put(p, logical, bytes, &in))) return e;
-    struct pascal a = {0}; dword(&a, p->pdevice); word(&a, style); dword(&a, in); dword(&a, 0); dword(&a, p->xform.far);
+    /* fx-pointprint c32: for OBJ_BRUSH lpTextXForm "is a POINT structure containing the x- and y-coordinates ... on which to
+     * align the start of the brush's pattern" (Windows 95 DDK, DIB_RealizeObjectExt; Windows 3.1 DDK, RealizeObject): the
+     * brush origin by value, (0, 0) for the device origin as GDI's default. It was the TEXTXFORM's far pointer (UNIDRV read
+     * its selector as the origin's y and moved its HP-GL/2 fill anchor). */
+    uint32_t xform = style == 2 ? 0u : p->xform.far;
+    struct pascal a = {0}; dword(&a, p->pdevice); word(&a, style); dword(&a, in); dword(&a, 0); dword(&a, xform);
     if ((e = ddi(p, W16PRN_ORD_REALIZEOBJECT, &a, &size))) return e;
     /* fx-pointprint c31: the answer is AX. Windows 98 SE's PSCRIPT.DRV leaves DX undefined (its font size query answered
      * 0x026E00DA for a 218-byte font): a physical object is one segment, and GDI reads the size from AX. */
     size &= 0xffffu;
     if (!size) return W16PRN_E_UNSUPPORTED;
     if ((e = object_alloc(p, size, o))) return e;
-    a.count = 0; dword(&a, p->pdevice); word(&a, style); dword(&a, in); dword(&a, o->far); dword(&a, p->xform.far);
+    a.count = 0; dword(&a, p->pdevice); word(&a, style); dword(&a, in); dword(&a, o->far); dword(&a, xform);
     uint32_t done;
     if ((e = ddi(p, W16PRN_ORD_REALIZEOBJECT, &a, &done))) { object_free(p, o); return e; }
     if (!(done & 0xffffu)) { object_free(p, o); return W16PRN_E_UNSUPPORTED; }   /* AX, as above */
@@ -383,7 +388,7 @@ uint32_t w16prn_set_pen(struct w16prn *p, uint16_t style, uint16_t width, uint32
 uint32_t w16prn_set_brush(struct w16prn *p, uint16_t style, uint32_t color)
 {
     if (!p) return 87;
-    p->brush_style = style; p->brush_color = color; p->brush_valid = 0; return 0;
+    p->brush_style = style; p->brush_color = color; p->brush_hatch = 0; p->brush_valid = 0; return 0;
 }
 void w16prn_set_faces(struct w16prn *p, const struct w16prn_face faces[W16PRN_FACES])
 {
@@ -526,10 +531,13 @@ static uint32_t pen_ready(struct w16prn *p)
     if (!e) p->pen_valid = 1;
     return e;
 }
+/* fx-pointprint c32: the DDK's LBRUSH {lbStyle, lbColor, lbHatch, lbBkColor}: the hatch of the brush and the DC's background
+ * colour, which a hatched brush is realized with (Windows 95 DDK, DIB_Brush dpxBgColor; a hatched brush is realized again
+ * when the background colour changes). */
 static uint32_t brush_ready(struct w16prn *p)
 {
     if (p->brush_valid) return 0;
-    uint8_t lb[8] = {0}; put16(lb, p->brush_style); put32(lb + 2, p->brush_color);
+    uint8_t lb[12] = {0}; put16(lb, p->brush_style); put32(lb + 2, p->brush_color); put16(lb + 6, p->brush_hatch); put32(lb + 8, p->back_color);
     uint32_t e = realize(p, 2, lb, sizeof(lb), &p->brush);
     if (!e) p->brush_valid = 1;
     return e;
@@ -779,7 +787,7 @@ static uint32_t select_object(struct w16prn *p, struct emf_state *s, uint32_t in
     if (!index || index >= EMF_OBJECTS || !s->objects[index].kind) return W16PRN_E_FORMAT;
     const struct emf_object *o = &s->objects[index];
     if (o->kind == 1) return w16prn_set_pen(p, o->style, o->width, o->color);
-    if (o->kind == 2) return w16prn_set_brush(p, o->style, o->color);
+    if (o->kind == 2) { uint32_t e = w16prn_set_brush(p, o->style, o->color); p->brush_hatch = o->width; return e; }   /* c32: lbHatch */
     return w16prn_set_font(p, &o->font);
 }
 /* UTF-16 to the ANSI code page a Windows 98 driver receives (Windows-1252: Latin-1, the 0x80-0x9F extensions). */
@@ -847,7 +855,7 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
         case 18: NEED(12); p->back_mode = (uint16_t)get32(r + 8); break;
         case 22: NEED(12); p->align = (uint16_t)get32(r + 8); if (p->align & 1u) return W16PRN_E_FORMAT; break;   /* TA_UPDATECP */
         case 24: NEED(12); p->text_color = get32(r + 8) & 0xffffffu; break;
-        case 25: NEED(12); p->back_color = get32(r + 8) & 0xffffffu; break;
+        case 25: NEED(12); p->back_color = get32(r + 8) & 0xffffffu; if (p->brush_style == 2) p->brush_valid = 0; break;
         case 27: NEED(16); s->last_x = (int32_t)get32(r + 8); s->last_y = (int32_t)get32(r + 12); break;
         case 54: {
             NEED(16);
@@ -863,7 +871,7 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
             struct emf_object *o = &s->objects[index]; w16_zero(o, sizeof(*o));
             o->kind = type == 38 ? 1 : 2; o->style = (uint16_t)get32(r + 12);
             if (type == 38) { o->width = (uint16_t)sx(p, s, (int32_t)get32(r + 16)); o->color = get32(r + 24) & 0xffffffu; }
-            else o->color = get32(r + 16) & 0xffffffu;
+            else { o->color = get32(r + 16) & 0xffffffu; o->width = (uint16_t)get32(r + 20); }   /* c32: LOGBRUSH32 lbHatch ([MS-EMF] 2.2.12) */
             break;
         }
         case 40: { NEED(12); uint32_t index = get32(r + 8); if (index < EMF_OBJECTS) w16_zero(&s->objects[index], sizeof(s->objects[0])); break; }

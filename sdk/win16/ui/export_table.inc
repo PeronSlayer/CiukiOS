@@ -616,3 +616,6 @@
 {"USER","FindWindowEx","WWaa",427,12,'W',"user32.dll"},
 {"KERNEL","GlobalSmartPageLock","w",230,2,'w',"kernel32.dll"},
 {"KERNEL","GlobalSmartPageUnlock","w",231,2,'w',"kernel32.dll"},
+{"USER","GetDlgItemInt","Wspw",95,10,'w',"user32.dll"},
+{"USER","SetForegroundWindow","W",609,2,'b',"user32.dll"},
+{"USER","MessageBoxIndirect","p",827,4,'s',"user32.dll"},

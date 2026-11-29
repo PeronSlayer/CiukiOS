@@ -172,7 +172,8 @@ struct w16_host {
     struct {uint16_t selector;uint8_t used,big;} print_fonts[W16_PRINT_FONTS];
     /* fx-pointprint c30: TrueType fonts the engine realized (ttengine.c): the block's selector, the logical font and the
      * rotation of EngineSetFontContext. */
-    struct {uint16_t selector;int16_t rotation;uint8_t used,logfont[50];} tt_fonts[W16_PRINT_FONTS];
+    /* c32: engine (realized by a driver: a 211-byte FONTINFO, the widths of characters 32-255 kept here), font its address */
+    struct {uint16_t selector;int16_t rotation;uint8_t used,engine,logfont[50];uint32_t font;uint16_t widths[224];} tt_fonts[W16_PRINT_FONTS];
     uint8_t tt_last;                    /* c31: slot + 1 of the engine font realized last, 0 none (GetFontData without a known DC) */
     /* fx-pointprint c31: the printer data of GDI.281/282 (prndrv.h, prndata.c); null: every call answers
      * ERROR_INVALID_PRINTER_NAME. */
@@ -266,6 +267,12 @@ uint32_t w16_host_far_call(struct w16_host *,unsigned task,uint32_t target,const
 /* fx-pointprint c29 (run.c): the host view of `bytes` guest bytes at the 16:16 address `far` (through the LDT, the window and
  * the probe; a huge block's later tiles are reached by their own selectors), or 0. */
 uint8_t *w16_host_pointer(struct w16_host *,uint32_t far,uint32_t bytes,int write);
+/* fx-pointprint c32 (run.c): the same for a 16:32 address (a selector and a 32-bit offset, checked against the selector's
+ * limit: the first selector of a huge block spans the block), as the 32-bit code of Windows 9x's DIB engine addresses it. */
+uint8_t *w16_host_pointer32(struct w16_host *,uint16_t selector,uint32_t offset,uint32_t bytes,int write);
+/* fx-pointprint c32 (dibeng.c): the builtin DIBENG module, CiukiOS's DIB engine (DIB_BitBlt 1 ... CreateDIBPDevice 300,
+ * DIB_RealizeObjectExt 400 ...); raw holds the Pascal argument bytes, *value is DX:AX. */
+uint32_t w16_dibeng(struct w16_host *,unsigned task,unsigned ordinal,const uint8_t *raw,unsigned bytes,uint32_t *value);
 /* fx-pointprint c29 (brute.c): GDI's services to printer drivers, the brute functions dmBitBlt GDI.201 ... dmGetCharWidth 215
  * and QueryAbort 155. raw holds the Pascal argument bytes (the last argument first); *value is DX:AX. */
 uint32_t w16_brute(struct w16_host *,unsigned task,unsigned ordinal,const uint8_t *raw,unsigned bytes,uint32_t *value);

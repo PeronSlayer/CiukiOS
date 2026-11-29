@@ -531,7 +531,7 @@ static LONG W32API host_exception(struct w32_exception_pointers *p) {
  * ch. 11, "Enhanced Metafile Spooling"). The CiukiOS spooler (apps/libprint/w16render.c) starts the installed Win16
  * driver itself, as this host's image, with the command tail
  *   /PRINTDRIVER "<spooled EMF>" "<device output>" "<device name>" "<port>" "<document title>" [/DEVMODE "<file>"]
- *                [/DEFAULTDEVMODE "<file>"] [/POSTSCRIPT]
+ *                [/DEFAULTDEVMODE "<file>"] [/PRINTERDATA "<file>"] [/POSTSCRIPT]
  * The host gives the driver a service task, enables it for the device and port, plays the EMF through its DDI
  * (prndrv.c) and writes what the driver sends to GDI's Print Manager functions (OpenJob/WriteSpool...) to the device
  * output file, which the spooler then delivers as RAW data. DeleteJob (ABORTDOC, a failed page) removes the file; the
@@ -589,27 +589,57 @@ static uint8_t *read_whole(const char *path,uint32_t limit,uint32_t *size) {
  * driver that is not PostScript ends with W16PRN_E_NOT_POSTSCRIPT, exit code 3, and no output). GDI's raster fonts come
  * from the CiukiOS faces in /system/fonts (sans, serif, fixed pitch); a missing face leaves that family to the others. */
 /* fx-pointprint c31: the printer data of GDI.281/282 (prndata.c) for the device this host serves: /DEFAULTDEVMODE is the
- * printer's stored default DEVMODE (what Windows 98 keeps as the printer's "Default DevMode"), the model is the device name;
- * PrinterDriverData values a driver sets live for this run only (report: their persistence is a lead decision). */
-static struct w16_printer_data *printer_data_new(struct native_host *n,const char *device,const char *default_path) {
+ * printer's stored default DEVMODE (what Windows 98 keeps as the printer's "Default DevMode"), the model is the device name.
+ * fx-pointprint c32 (decision 2): /PRINTERDATA "<file>" is the printer's stored PrinterDriverData (the W16PD1 record the
+ * spooler keeps per printer, apps/libprint cp_prndata_get); a damaged record is not used (the driver starts without its
+ * settings, as with an absent key). When the driver changed its values the store is written back to "<file>.new"; when it
+ * set the default DEVMODE and the printer had none, that DEVMODE goes to "<file>.ddm" (Windows 98 keeps both in the
+ * printer's registry key as the driver writes them). The spooler validates and stores them (w16render.c). */
+static struct w16_printer_data *printer_data_new(struct native_host *n,const char *device,const char *default_path,const char *data_path) {
     struct w16_printer_data *d=VirtualAlloc(0,sizeof(*d),0x3000,4);if(!d)return 0;
     w16_pd_init(d,device,device);
     uint32_t bytes=0;uint8_t *dm=default_path && default_path[0]?read_whole(default_path,W16_PD_DEVMODE_MAX,&bytes):0;
     if(dm){(void)w16_pd_set_devmode(d,dm,bytes);VirtualFree(dm,0,0x8000);}
+    uint8_t *values=data_path && data_path[0]?read_whole(data_path,W16_PD_FILE_MAX,&bytes):0;
+    if(values){(void)w16_pd_load(d,values,bytes);VirtualFree(values,0,0x8000);}
+    d->changed=0;d->devmode_changed=0;
     n->host.printer_data=d;return d;
+}
+static int write_whole(const char *path,const uint8_t *data,uint32_t bytes) {
+    HANDLE file=CreateFileA(path,0x40000000u,0,0,2,0x80,0);DWORD done=0;
+    if(file==(HANDLE)(intptr_t)-1)return 0;
+    int ok=WriteFile(file,data,bytes,&done,0) && done==bytes && FlushFileBuffers(file);
+    if(!CloseHandle(file))ok=0;
+    if(!ok)DeleteFileA(path);
+    return ok;
+}
+/* c32: what the driver changed, for the spooler to keep: <data>.new (the values), <data>.ddm (a first default DEVMODE). */
+static void printer_data_commit(const struct w16_printer_data *d,const char *data_path,int had_default) {
+    char path[272];unsigned n=0;
+    if(!d || !data_path || !data_path[0])return;
+    while(data_path[n] && n+5<sizeof(path)){path[n]=data_path[n];n++;}
+    if(data_path[n])return;
+    if(d->changed) {
+        uint8_t *out=VirtualAlloc(0,W16_PD_FILE_MAX,0x3000,4);uint32_t bytes=0;
+        w16_copy(path+n,".new",5);
+        if(out && !w16_pd_save(d,out,W16_PD_FILE_MAX,&bytes))(void)write_whole(path,out,bytes);
+        if(out)VirtualFree(out,0,0x8000);
+    }
+    if(d->devmode_changed && !had_default && d->devmode_bytes){w16_copy(path+n,".ddm",5);(void)write_whole(path,d->devmode,d->devmode_bytes);}
 }
 static void printer_data_free(struct native_host *n,struct w16_printer_data *d){n->host.printer_data=0;if(d)VirtualFree(d,0,0x8000);}
 static uint32_t print_driver(struct native_host *n,const char *driver,const char *tail) {
-    static char input[260],output[260],device[128],port[128],title[128],option[260],devmode_path[260],default_path[260];static struct w16prn printer;
+    static char input[260],output[260],device[128],port[128],title[128],option[260],devmode_path[260],default_path[260],data_path[260];static struct w16prn printer;
     const char *at=tail;
     if(!(at=argument(at,input,sizeof input)) || !(at=argument(at,output,sizeof output)) ||
        !(at=argument(at,device,sizeof device)) || !(at=argument(at,port,sizeof port)))return 87;
     const char *rest=argument(at,title,sizeof title);if(!rest)title[0]=0;
-    int postscript=0;devmode_path[0]=0;default_path[0]=0;
+    int postscript=0;devmode_path[0]=0;default_path[0]=0;data_path[0]=0;
     while(rest && (rest=argument(rest,option,sizeof option))) {
         if(same_option(option,"/POSTSCRIPT"))postscript=1;
         else if(same_option(option,"/DEVMODE")){if(!(rest=argument(rest,devmode_path,sizeof devmode_path)))return 87;}
         else if(same_option(option,"/DEFAULTDEVMODE")){if(!(rest=argument(rest,default_path,sizeof default_path)))return 87;}
+        else if(same_option(option,"/PRINTERDATA")){if(!(rest=argument(rest,data_path,sizeof data_path)))return 87;}   /* c32 */
         else return 87;
     }
     uint32_t size=0,devmode_bytes=0;uint8_t *emf=read_whole(input,16u*1024u*1024u,&size),*devmode=0;
@@ -620,7 +650,7 @@ static uint32_t print_driver(struct native_host *n,const char *driver,const char
     for(unsigned k=0;k<W16PRN_FACES;k++){faces[k].size=0;faces[k].bytes=read_whole(face_files[k],65536u,&faces[k].size);}
     struct spool_file spool={.path=output};
     n->host.spool=&spool_file_ops;n->host.spool_cookie=&spool;
-    struct w16_printer_data *data=printer_data_new(n,device,default_path);
+    struct w16_printer_data *data=printer_data_new(n,device,default_path,data_path);
     unsigned task;uint32_t error=data?w16_host_service_task(&n->host,16384,&task):8;
     if(!error) {
         error=w16prn_open_ex(&printer,&n->host,task,driver,device,port,devmode,devmode_bytes);
@@ -634,6 +664,7 @@ static uint32_t print_driver(struct native_host *n,const char *driver,const char
     }
     if(spool.open){CloseHandle(spool.file);DeleteFileA(output);}   /* a job the driver left open (a fault) is not delivered */
     if(!error && !spool.committed)error=W16PRN_E_ESCAPE;
+    if(!n->host.dying)printer_data_commit(data,data_path,default_path[0]!=0);   /* c32: what the driver set, even for a failed job */
     n->host.spool=0;VirtualFree(emf,0,0x8000);if(devmode)VirtualFree(devmode,0,0x8000);printer_data_free(n,data);
     for(unsigned k=0;k<W16PRN_FACES;k++)if(faces[k].bytes)VirtualFree((void *)faces[k].bytes,0,0x8000);
     host_record(driver,error==W16PRN_E_NOT_POSTSCRIPT?"win16-print-driver-not-postscript":error?"win16-print-driver-failed":
@@ -643,19 +674,22 @@ static uint32_t print_driver(struct native_host *n,const char *driver,const char
 /* fx-pointprint c30: the printer's Setup, as the Windows 98 Printers folder offers it for a printer with a Windows 3.x driver
  * (the driver's own dialog through ExtDeviceMode with DM_PROMPT, prndrv.c w16prn_setup). The Printers program
  * (apps/libprint/w16render.c cp_setup_start) starts the installed driver as this host's image with
- *   /PRINTERSETUP "<stored DEVMODE file, or ->" "<new DEVMODE file>" "<device name>" "<port>"
+ *   /PRINTERSETUP "<stored DEVMODE file, or ->" "<new DEVMODE file>" "<device name>" "<port>" [/PRINTERDATA "<file>"]
  * Exit 0: OK, the new DEVMODE is in the output file (empty for a Windows 3.0 driver that keeps its own settings); 2: the user
  * cancelled, nothing written; 1: failure (the error is in the host record "win16-printer-setup-failed"). */
 static uint32_t printer_setup(struct native_host *n,const char *driver,const char *tail,int *cancelled) {
-    static char input[260],output[260],device[128],port[128];static struct w16prn printer;static uint8_t result[0x2000];
-    const char *at=tail;*cancelled=0;
+    static char input[260],output[260],device[128],port[128],option[32],data_path[260];static struct w16prn printer;static uint8_t result[0x2000];
+    const char *at=tail;*cancelled=0;data_path[0]=0;
     if(!(at=argument(at,input,sizeof input)) || !(at=argument(at,output,sizeof output)) ||
        !(at=argument(at,device,sizeof device)) || !(at=argument(at,port,sizeof port)))return 87;
+    while(*at==' ' || *at=='\t')at++;
+    /* c32: [/PRINTERDATA "<file>"], the printer's stored PrinterDriverData (a driver's setup dialog changes them too) */
+    if(*at){if(!(at=argument(at,option,sizeof option)) || !same_option(option,"/PRINTERDATA") || !(at=argument(at,data_path,sizeof data_path)))return 87;}
     while(*at==' ' || *at=='\t')at++;
     if(*at)return 87;
     uint32_t stored_bytes=0;uint8_t *stored=0;
     if(!(input[0]=='-' && !input[1]) && !(stored=read_whole(input,0x2000u,&stored_bytes)))return 13;
-    struct w16_printer_data *data=printer_data_new(n,device,input[0]=='-' && !input[1]?0:input);   /* c31 */
+    struct w16_printer_data *data=printer_data_new(n,device,input[0]=='-' && !input[1]?0:input,data_path);   /* c31, c32 */
     unsigned task;uint32_t error=data?w16_host_service_task(&n->host,16384,&task):8,bytes=0;int accepted=0;
     if(!error) {
         error=w16prn_load(&printer,&n->host,task,driver,device,port);
@@ -666,6 +700,7 @@ static uint32_t printer_setup(struct native_host *n,const char *driver,const cha
         if(!n->host.dying)w16_host_service_end(&n->host,task);
     }
     if(stored)VirtualFree(stored,0,0x8000);
+    if(!n->host.dying)printer_data_commit(data,data_path,1);            /* c32: the default DEVMODE is the dialog's result */
     printer_data_free(n,data);
     if(!error && accepted){
         HANDLE file=CreateFileA(output,0x40000000u,0,0,2,0x80,0);DWORD done=0;

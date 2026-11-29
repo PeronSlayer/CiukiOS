@@ -7628,7 +7628,7 @@ msgstr "Server NetWare o utente inesistente."
 
 #: apps/control/network_admin.inc
 msgid "Service for NetWare Directory Services is not set up for this server or tree."
-msgstr "Il servizio per NetWare Directory Services non è configurato per questo server o albero."
+msgstr "Servizi per NetWare Directory Services non è configurato per questo server o albero."
 
 #: apps/control/network_admin.inc
 msgid "The server does not accept encrypted passwords."
@@ -7694,7 +7694,7 @@ msgstr "Client per reti NetWare"
 
 #: apps/control/network_admin.inc
 msgid "Service for NetWare Directory Services"
-msgstr "Servizio per NetWare Directory Services"
+msgstr "Servizi per NetWare Directory Services"
 
 #: apps/control/network_admin.inc
 msgid "No network components are installed."
@@ -7722,7 +7722,7 @@ msgstr "Il client per reti NetWare consente di collegarsi ai server NetWare e di
 
 #: apps/control/network_admin.inc
 msgid "Service for NetWare Directory Services lets you log on to a NetWare Directory Services tree and use its objects by name."
-msgstr "Il servizio per NetWare Directory Services consente di accedere a un albero NetWare Directory Services e di usarne gli oggetti per nome."
+msgstr "Servizi per NetWare Directory Services consente di accedere a un albero NetWare Directory Services e di usarne gli oggetti per nome."
 
 #: apps/control/network_admin.inc
 msgid "File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers."
@@ -7820,31 +7820,31 @@ msgstr "Proprietà - Client per reti NetWare"
 
 #: apps/control/network_admin.inc
 msgid "&Preferred server:"
-msgstr "Server &preferito:"
+msgstr "&Server preferenziale:"
 
 #: apps/control/network_admin.inc
 msgid "First network &drive:"
-msgstr "Prima &unità di rete:"
+msgstr "&Prima unità di rete:"
 
 #: apps/control/network_admin.inc
 msgid "&Enable logon script processing"
-msgstr "A&bilita l'elaborazione dello script di accesso"
+msgstr "&Abilita l'esecuzione degli script di accesso"
 
 #: apps/control/network_admin.inc
 msgid "The preferred server is the NetWare server you are logged on to. The first network drive is the first letter a logon script maps."
-msgstr "Il server preferito è il server NetWare al quale si effettua l'accesso. La prima unità di rete è la prima lettera che uno script di accesso assegna."
+msgstr "Il server preferenziale è il server NetWare al quale si effettua l'accesso. La prima unità di rete è la prima lettera che uno script di accesso assegna."
 
 #: apps/control/network_admin.inc
 msgid "Service for NetWare Directory Services Properties"
-msgstr "Proprietà - Servizio per NetWare Directory Services"
+msgstr "Proprietà - Servizi per NetWare Directory Services"
 
 #: apps/control/network_admin.inc
 msgid "Preferred &tree:"
-msgstr "&Albero preferito:"
+msgstr "&Struttura directory preferita:"
 
 #: apps/control/network_admin.inc
 msgid "&Workstation default context:"
-msgstr "Contesto &predefinito della workstation:"
+msgstr "Contesto predefinito della &workstation:"
 
 #: apps/control/network_admin.inc
 msgid "Names you type are completed with the default context, for example OU=Sales.O=Acme. Leave the tree empty to reach NetWare servers through their bindery only."

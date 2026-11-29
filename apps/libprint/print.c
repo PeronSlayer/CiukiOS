@@ -429,9 +429,11 @@ static int slot_reset(const char *r,unsigned i)
         if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
     }
     if(bind_rewrite(r,i,NULL))e=-1;
-    /* fx-pointprint c30: the printer's default DEVMODE goes with it. */
+    /* fx-pointprint c30: the printer's default DEVMODE goes with it; c32: and its drivers' PrinterDriverData. */
     for(unsigned k=0;k<3;k++){
         char leaf[48],p[CP_PATH+96];snprintf(leaf,sizeof(leaf),"devmode%u%s",i,suffix[k]);
+        if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
+        snprintf(leaf,sizeof(leaf),"prndata%u%s",i,suffix[k]);
         if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
     }
     return e;
@@ -449,68 +451,78 @@ int cp_bound_check(const char *r,unsigned printer,const char *name)
 }
 /* ---- fx-pointprint c30: the printer's default DEVMODE (print.h cp_devmode_get) -------------------------------------------
  * A record is "CDM1", the DEVMODE's length (little-endian u32), the printer's name (64 bytes, NUL-padded), then the DEVMODE.
- * It is written with save_record (temporary file, backup, rename) under the lock of its side. */
+ * It is written with save_record (temporary file, backup, rename) under the lock of its side.
+ * fx-pointprint c32: the drivers' PrinterDriverData (cp_prndata_get) are kept the same way: a record "CPD1" of the Win16
+ * host's store (the W16PD1 format of sdk/win16/host/prndata.c), in prndata<slot> / the user's prndata-m<slot>. */
 #define CP_DM_HEAD 72u
+struct rec_kind{const char *magic,*leaf;size_t max;int (*valid)(const uint8_t *,size_t);};
 static uint16_t dm16(const uint8_t *d,unsigned at){return (uint16_t)(d[at]|d[at+1]<<8);}
 static int dm_valid(const uint8_t *d,size_t n)
 { return d && n>=68 && n<=CP_DEVMODE_MAX && (size_t)dm16(d,36)+dm16(d,38)==n && dm16(d,36)>=64; }
-static int dm_leaf(char *leaf,size_t n,unsigned slot,int override){return snprintf(leaf,n,override?"devmode-m%u":"devmode%u",slot)<(int)n ? 0 : -1;}
+static int pd_valid(const uint8_t *d,size_t n){return d && n>=12 && n<=CP_PRNDATA_MAX && !memcmp(d,"W16PD1",6);}
+static const struct rec_kind dm_kind={"CDM1","devmode",CP_DEVMODE_MAX,dm_valid},pd_kind={"CPD1","prndata",CP_PRNDATA_MAX,pd_valid};
+static int rec_leaf(const struct rec_kind *k,char *leaf,size_t n,unsigned slot,int override)
+{ return snprintf(leaf,n,override?"%s-m%u":"%s%u",k->leaf,slot)<(int)n ? 0 : -1; }
 /* One side's record for (slot, name): 0, 1 none (or another printer's), -1 damaged/error. */
-static int dm_read(const char *p,const char *name,uint8_t *out,size_t cap,size_t *bytes)
+static int rec_read(const struct rec_kind *kind,const char *p,const char *name,uint8_t *out,size_t cap,size_t *bytes)
 {
-    uint8_t *buf=malloc(CP_DM_HEAD+CP_DEVMODE_MAX+1);if(!buf)return -1;
+    uint8_t *buf=malloc(CP_DM_HEAD+kind->max+1);if(!buf)return -1;
     int r=1;
     for(unsigned pass=0;pass<2 && r==1;pass++){
         char q[CP_PATH+112];snprintf(q,sizeof(q),pass?"%s.bak":"%s",p);
         int fd=open(q,O_RDONLY);if(fd<0){if(errno!=ENOENT)r=-1;continue;}
         size_t at=0;int bad=0;
-        for(;;){ssize_t k=read(fd,buf+at,CP_DM_HEAD+CP_DEVMODE_MAX+1-at);if(k<0&&errno==EINTR)continue;if(k<0){bad=1;break;}if(!k)break;at+=(size_t)k;if(at>CP_DM_HEAD+CP_DEVMODE_MAX){bad=1;break;}}
+        for(;;){ssize_t k=read(fd,buf+at,CP_DM_HEAD+kind->max+1-at);if(k<0&&errno==EINTR)continue;if(k<0){bad=1;break;}if(!k)break;at+=(size_t)k;if(at>CP_DM_HEAD+kind->max){bad=1;break;}}
         close(fd);
         uint32_t n=at>=CP_DM_HEAD ? (uint32_t)buf[4]|(uint32_t)buf[5]<<8|(uint32_t)buf[6]<<16|(uint32_t)buf[7]<<24 : 0;
-        if(bad || at<CP_DM_HEAD || memcmp(buf,"CDM1",4) || n!=at-CP_DM_HEAD || !memchr(buf+8,0,64) || !dm_valid(buf+CP_DM_HEAD,n)){errno=EILSEQ;r=-1;break;}
+        if(bad || at<CP_DM_HEAD || memcmp(buf,kind->magic,4) || n!=at-CP_DM_HEAD || !memchr(buf+8,0,64) || !kind->valid(buf+CP_DM_HEAD,n)){errno=EILSEQ;r=-1;break;}
         if(strcmp((const char *)buf+8,name))break;                  /* another printer's: none for this one */
         if(n>cap){errno=ENOSPC;r=-1;break;}
         memcpy(out,buf+CP_DM_HEAD,n);*bytes=n;r=0;
     }
     free(buf);return r;
 }
-int cp_devmode_get(const char *r,unsigned slot,const char *name,void *out,size_t cap,size_t *bytes)
+static int rec_get(const struct rec_kind *kind,const char *r,unsigned slot,const char *name,void *out,size_t cap,size_t *bytes)
 {
     if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !out || !bytes){errno=EINVAL;return -1;}
     char leaf[24],p[CP_PATH+96];
     /* A user's own preferences for a machine printer come first (XP DevModePerUser), then the printer's default. */
     if(!cp_slot_is_user(slot)){
-        if(dm_leaf(leaf,sizeof(leaf),slot,1) || user_path(p,sizeof(p),r,leaf))return -1;
-        int k=dm_read(p,name,out,cap,bytes);if(k<=0)return k;
+        if(rec_leaf(kind,leaf,sizeof(leaf),slot,1) || user_path(p,sizeof(p),r,leaf))return -1;
+        int k=rec_read(kind,p,name,out,cap,bytes);if(k<=0)return k;
     }
-    if(dm_leaf(leaf,sizeof(leaf),slot,0) || slot_path(p,sizeof(p),r,slot,leaf))return -1;
-    int k=dm_read(p,name,out,cap,bytes);
+    if(rec_leaf(kind,leaf,sizeof(leaf),slot,0) || slot_path(p,sizeof(p),r,slot,leaf))return -1;
+    int k=rec_read(kind,p,name,out,cap,bytes);
     if(k>0){errno=ENOENT;return -1;}
     return k;
 }
-static int dm_write(const char *r,unsigned slot,int user,int override,const char *name,const uint8_t *d,size_t n)
+int cp_devmode_get(const char *r,unsigned slot,const char *name,void *out,size_t cap,size_t *bytes)
+{ return rec_get(&dm_kind,r,slot,name,out,cap,bytes); }
+int cp_prndata_get(const char *r,unsigned slot,const char *name,void *out,size_t cap,size_t *bytes)
+{ return rec_get(&pd_kind,r,slot,name,out,cap,bytes); }
+static int rec_write(const struct rec_kind *kind,const char *r,unsigned slot,int user,int override,const char *name,const uint8_t *d,size_t n)
 {
     char leaf[24],p[CP_PATH+96];
-    if(dm_leaf(leaf,sizeof(leaf),slot,override) || (user ? user_path(p,sizeof(p),r,leaf) : config_path(p,sizeof(p),r,leaf)))return -1;
+    if(rec_leaf(kind,leaf,sizeof(leaf),slot,override) || (user ? user_path(p,sizeof(p),r,leaf) : config_path(p,sizeof(p),r,leaf)))return -1;
     uint8_t *rec=malloc(CP_DM_HEAD+n);if(!rec)return -1;
-    memset(rec,0,CP_DM_HEAD);memcpy(rec,"CDM1",4);rec[4]=(uint8_t)n;rec[5]=(uint8_t)(n>>8);rec[6]=(uint8_t)(n>>16);rec[7]=(uint8_t)(n>>24);
+    memset(rec,0,CP_DM_HEAD);memcpy(rec,kind->magic,4);rec[4]=(uint8_t)n;rec[5]=(uint8_t)(n>>8);rec[6]=(uint8_t)(n>>16);rec[7]=(uint8_t)(n>>24);
     memcpy(rec+8,name,strlen(name));memcpy(rec+CP_DM_HEAD,d,n);
     int e;
     if(side_lock(r,user))e=-1;
     else{e=save_record(p,rec,CP_DM_HEAD+n);side_unlock(r,user);}
     int saved=errno;free(rec);errno=saved;return e;
 }
-int cp_devmode_set(const char *r,unsigned slot,const char *name,const void *devmode,size_t n,int *per_user)
+static int rec_set(const struct rec_kind *kind,const char *r,unsigned slot,const char *name,const void *data,size_t n,int *per_user)
 {
-    if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !dm_valid(devmode,n)){errno=EINVAL;return -1;}
+    if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !kind->valid(data,n)){errno=EINVAL;return -1;}
     int user=cp_slot_is_user(slot),local=0;
     if(!per_user)per_user=&local;
     *per_user=user;
-    if(user)return dm_write(r,slot,1,0,name,devmode,n);
-    if(!dm_write(r,slot,0,0,name,devmode,n)){
+    if(user)return rec_write(kind,r,slot,1,0,name,data,n);
+    if(!rec_write(kind,r,slot,0,0,name,data,n)){
         /* The administrator's new default replaces his own earlier preferences for this printer. */
         char leaf[24],p[CP_PATH+96];
-        if(!dm_leaf(leaf,sizeof(leaf),slot,1) && !user_path(p,sizeof(p),r,leaf) && !side_lock(r,1)){
+        if(!rec_leaf(kind,leaf,sizeof(leaf),slot,1) && !user_path(p,sizeof(p),r,leaf) && !side_lock(r,1)){
             const char *suffix[]={"",".tmp",".bak"};
             for(unsigned k=0;k<3;k++){char q[CP_PATH+104];snprintf(q,sizeof(q),"%s%s",p,suffix[k]);unlink(q);}
             side_unlock(r,1);
@@ -519,8 +531,12 @@ int cp_devmode_set(const char *r,unsigned slot,const char *name,const void *devm
     }
     if(errno!=EACCES && errno!=EPERM && errno!=EROFS)return -1;
     *per_user=1;
-    return dm_write(r,slot,1,1,name,devmode,n);
+    return rec_write(kind,r,slot,1,1,name,data,n);
 }
+int cp_devmode_set(const char *r,unsigned slot,const char *name,const void *devmode,size_t n,int *per_user)
+{ return rec_set(&dm_kind,r,slot,name,devmode,n,per_user); }
+int cp_prndata_set(const char *r,unsigned slot,const char *name,const void *data,size_t n,int *per_user)
+{ return rec_set(&pd_kind,r,slot,name,data,n,per_user); }
 int cp_devmode_page(const void *devmode,size_t n,struct cp_page *page)
 {
     const uint8_t *d=devmode;
