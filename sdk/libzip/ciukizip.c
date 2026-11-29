@@ -421,43 +421,63 @@ static uint32_t ef32(const unsigned char *p) { return ef16(p) | ef16(p + 2) << 1
  * otherwise the block is ignored.  The NTFS field 0x000a (EF_PKW32) is never read by UnZip
  * 6.0 (extract.c/zipinfo.c/win32.c only name it), so the DOS time applies to it. */
 #define EF_DOSTIME_2038_01_18 UINT32_C(0x74320000)
-int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found)
+/* Where UnZip reads it: extract.c (extract_or_test_entrylist) frees the central extra field it
+ * kept for the listing and reads the LOCAL header's extra field again (do_string EXTRA_FIELD,
+ * fileio.c) before extraction; win32.c getNTfiletime()/close_outfile() scan that local field
+ * with G.lrec.extra_field_length and the LOCAL header's DOS date/time (G.lrec.last_mod_dos_datetime).
+ * UnZip never falls back to the central field; when the local header cannot be read it does not
+ * extract the entry at all.  Same here: the local header is read through minizip's own opened
+ * entry (unzOpenCurrentFile checks its signature, method, CRC and sizes against the central
+ * record); if that fails nothing is found and the caller uses the DOS time. */
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found, uint32_t *local_dos)
 {
-    unz_file_info64 fi;
-    unsigned char *extra;
+    unsigned char *extra = NULL, hdr[4];
     size_t n, at = 0;
-    int have = 0, have_new = 0, rc;
+    int have = 0, have_new = 0, rc, opened = 0, err = CIUKIZIP_OK;
     int64_t mtime = 0;
     uint32_t dos;
+    unz_file_info64 fi;
+    uint64_t data_pos, hdr_pos;
+    int sz;
 
     if (!z || !seconds || !found)
         return CIUKIZIP_E_PARAM;
     *found = 0;
     *seconds = 0;
+    if (local_dos)
+        *local_dos = 0;
     if (!z->have_cur)
         return CIUKIZIP_E_END;
     rc = unzGetCurrentFileInfo64(z->uf, &fi, NULL, 0, NULL, 0, NULL, 0);
     if (rc != UNZ_OK)
         return map_unz(z, rc);
-    dos = (uint32_t)fi.dosDate;
-    n = (size_t)fi.size_file_extra;
+    if (unzOpenCurrentFile(z->uf) != UNZ_OK)
+        return CIUKIZIP_OK;                              /* local header unreadable: DOS time */
+    opened = 1;
+    sz = unzGetLocalExtrafield(z->uf, NULL, 0);
+    data_pos = (uint64_t)unzGetCurrentFileZStreamPos64(z->uf);
+    if (sz < 0 || data_pos < 30u + fi.size_filename + (uint64_t)sz)
+        goto done;
+    n = (size_t)sz;
+    hdr_pos = data_pos - 30u - fi.size_filename - n;     /* start of the local header (logical) */
+    if (z->src.read(z->src.ctx, z->base + hdr_pos + 10, hdr, 4) != 0)
+        { z->io_err = 1; goto done; }
+    dos = ef32(hdr);
+    if (local_dos)
+        *local_dos = dos;
     if (n < 4)
-        return CIUKIZIP_OK;
+        goto done;
     extra = (unsigned char *)malloc(n);
-    if (!extra)
-        return CIUKIZIP_E_NOMEM;
-    rc = unzGetCurrentFileInfo64(z->uf, NULL, NULL, 0, extra, (uLong)n, NULL, 0);
-    if (rc != UNZ_OK) {
-        free(extra);
-        return map_unz(z, rc);
-    }
+    if (!extra) { err = CIUKIZIP_E_NOMEM; goto done; }
+    if (unzGetLocalExtrafield(z->uf, extra, (unsigned)n) != (int)n)
+        goto done;
     while (n - at >= 4) {
         uint32_t id = ef16(extra + at), size = ef16(extra + at + 2), t;
         const unsigned char *d = extra + at + 4;
         if (size > n - at - 4)
             break;                                       /* inconsistent block: keep what was found */
         switch (id) {
-        case 0x5455:                                     /* EF_TIME: the central form carries only the mtime */
+        case 0x5455:                                     /* EF_TIME, local form: flags, mtime, atime, ctime */
             have = 0; have_new = 1;
             if (size >= 1 && (d[0] & 1)) {
                 if (size >= 5) {
@@ -484,9 +504,11 @@ int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found)
         }
         at += 4 + size;
     }
-    free(extra);
     if (have) { *seconds = mtime; *found = 1; }
-    return CIUKIZIP_OK;
+done:
+    free(extra);
+    if (opened) unzCloseCurrentFile(z->uf);
+    return err;
 }
 
 int ciukizip_first(ciukizip *z, ciukizip_entry *e)

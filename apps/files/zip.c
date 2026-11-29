@@ -44,12 +44,18 @@ static int zip_error(int code)
 /* Last-write time of a member (<=0: keep the extraction time). The Unix-time extra
  * fields give exact UTC with the precedence of Info-ZIP UnZip 6.0 (ciukizip_entry_mtime:
  * 0x5455, else 0x5855/0x000d; a found time is used even when it is 0, as UnZip does);
- * otherwise the DOS date and time are the zipper's local time (APPNOTE.TXT 4.4.6),
+ * otherwise the DOS date and time of the LOCAL header are the zipper's local time (APPNOTE.TXT 4.4.6),
  * converted in the system zone as UnZip does (dos_to_unix_time). */
 static int64_t zip_member_time(ciukizip *zip,const ciukizip_entry *e)
 {
-    int64_t seconds=0; int found=0;
-    if (!ciukizip_entry_mtime(zip,&seconds,&found) && found) return seconds;
+    int64_t seconds=0; int found=0; uint32_t ldos=0;
+    ciukizip_entry ent=*e;
+    if (!ciukizip_entry_mtime(zip,&seconds,&found,&ldos) && found) return seconds;
+    e=&ent;
+    if (ldos) {   /* UnZip converts the local header's DOS time (G.lrec.last_mod_dos_datetime) */
+        ent.year=1980+(int)(ldos>>25); ent.mon=(int)((ldos>>21)&15); ent.mday=(int)((ldos>>16)&31);
+        ent.hour=(int)((ldos>>11)&31); ent.min=(int)((ldos>>5)&63); ent.sec=(int)(ldos&31)*2;
+    }
     if (e->year<1980 || e->mon<1 || e->mon>12 || e->mday<1 || e->mday>31 || e->hour<0 || e->hour>23 ||
         e->min<0 || e->min>59 || e->sec<0 || e->sec>59) return 0;
 #if defined(__i386__)
