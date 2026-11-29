@@ -150,21 +150,22 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
 }
 
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
- * drawable's client (adapter.h present_window_bo): the object it recorded,
+ * drawable's client (adapter.h present_window_bo; round 25: `frame`, the
+ * object the adapter holds, never the record's handle): the object it recorded,
  * copied by the device into the window's visible boxes, one
  * BLIT_GMRFB_TO_SCREEN per box after one DEFINE_GMRFB (vmw_port_present_rects,
  * the clips of upstream vmw_kms_sou_do_bo_dirty), waited for before the
  * return. No box: nothing to copy, the device has nothing of this request
  * in flight (every present waits for its fence). */
-static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
-                             const struct ciuki_drm_info *lease, const struct fb_device *fb,
-                             const uint32_t (*rect)[6], unsigned count)
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                             const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count)
 {
     (void)ctx;
     if (!g.port || g.lost) return -ENODEV;
     if (!fb || record->cpp * 8u != g.host.bpp || fb->bpp != g.host.bpp || fb->width != g.host.width ||
         fb->height != g.host.height) return -EACCES;
-    if (record->width > lease->width || record->height > lease->height || count > VMW_PORT_PRESENT_RECTS)
+    if (!frame || record->width > lease->width || record->height > lease->height || count > VMW_PORT_PRESENT_RECTS)
         return -EINVAL;
     if (!count) return 0;
     struct vmw_port_rect r[VMW_PORT_PRESENT_RECTS];
@@ -174,7 +175,7 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct
     const struct vmw_port_present plane = { .handle = record->handle, .offset = record->offset,
                                             .pitch = record->pitch, .width = record->width,
                                             .height = record->height, .cpp = record->cpp };
-    int e = vmw_port_present_rects(file, &plane, r, count);
+    int e = vmw_port_present_rects(file, frame, &plane, r, count);
     if (!e) g.window_presents++;
     else {
         g.present_failures++;

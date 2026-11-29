@@ -168,6 +168,7 @@ class S3VModule(unittest.TestCase):
     def test_probe(self): self.run_scenario('probe')
     def test_render(self): self.run_scenario('render')
     def test_front(self): self.run_scenario('front')
+    def test_elements(self): self.run_scenario('elements')   # round 25, addendum 2: Mesa 6.5.3 glDrawElements under UBSan
     def test_window(self): self.run_scenario('window')
     def test_rebind(self): self.run_scenario('rebind')
 

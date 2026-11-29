@@ -77,6 +77,22 @@ struct drm_driver {
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                        const struct fb_device *,const struct render3d_window *);
+/* fx-gpuhist round 25 (lead decision 5, replacing round 24's refusal at OPEN): a family's 16-bit client
+ * (render3d_backend drm_window_x1r5g5b5: x1r5g5b5 for Riva 128 and ViRGE, r5g6b5 for every other family) presented
+ * on a 16 bpp desktop of the other layout (fb green_size 5 or 6; user32 reports a 5:5:5 desktop as 16 bpp, so only
+ * the kernel can tell) is converted as the X server's pixman composite does (drm.c, "fx-gpuhist round 25"). The
+ * family's engine copy runs unchanged; drm_present_convert then converts, in place, the screen pixels the copy
+ * wrote: the whole mode after PRESENT and PRESENT_PLANE, the visible boxes after PRESENT_WINDOW (a repaint too),
+ * never after the desktop's own client (it renders the screen's layout) nor a queued copy. It needs the engine
+ * idle (the copy completed in its request) and the scanout mapping (fb->mapped; -EOPNOTSUPP without or with a RAM
+ * shadow). The pure per-pixel functions are exported for the tests. */
+#define DRM_CONVERT_NONE 0u
+#define DRM_CONVERT_0565_TO_1555 1u
+#define DRM_CONVERT_1555_TO_0565 2u
+CKM_EXPORT uint16_t drm_pixel_0565_to_1555(uint16_t);
+CKM_EXPORT uint16_t drm_pixel_1555_to_0565(uint16_t);
+CKM_EXPORT unsigned drm_present_conversion(const struct render3d_service *,const struct fb_device *);
+CKM_EXPORT int drm_present_convert(const struct render3d_service *,const struct fb_device *,const struct render3d_window *);
 /* fx-gpuhist round 24 (lead decision 4): the admission every window present
  * of a family whose client planes have the window's size shares (the DRI1
  * swap of the classic drivers, one engine copy per cliprect: Linux v6.1
@@ -88,15 +104,6 @@ int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_rende
  * area of width x height starts at w->x,w->y; at most R3D_WINDOW_BOXES.
  * Count 0 (nothing visible, the desktop's finish) is admitted. A box's
  * source in the plane is (x1 - w->x, y1 - w->y). -EINVAL otherwise. */
-/* fx-gpuhist round 24: true when a window drawable's OPEN of colour depth
- * `format` cannot be presented on the desktop `fb` without a conversion: a
- * 16-bit client on a 16 bpp desktop whose green channel (fb green_size, 5
- * or 6; 0 = not reported, admitted) is not the family's 16-bit layout
- * (render3d_backend drm_window_x1r5g5b5, kept out of struct drm_driver so the
- * positional driver tables stay valid). user32 reports a 5:5:5 desktop as 16 bpp,
- * so only the kernel can tell; refused at OPEN, opengl32 keeps the window
- * on its software provider (core/display_drawable.c). */
-bool drm_window_format_refused(const struct render3d_service *,const struct fb_device *,uint32_t format);
 CKM_EXPORT int drm_window_boxes_check(const struct render3d_window *w,const struct fb_device *fb,uint32_t width,uint32_t height);
 /* fx-gpuhist round 24: the copies of admitted boxes (drm_window_boxes_check
  * returned 0): rect[i] = {source x, source y in the plane, destination x, y on

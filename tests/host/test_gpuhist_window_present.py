@@ -68,6 +68,8 @@ FAMILIES = {
                 '-I', str(ROOT / 'third_party/libdrm-headers')]),
     'rage128': ('tests/host/r128_window_present_test.c',
                 [VIDEO + 'rage128/mesa_drm.c', VIDEO + 'rage128/mesa_owner.c', VIDEO + 'drm/drm.c'], ['-D_GNU_SOURCE', '-D__user=']),
+    # fx-gpuhist round 25 (lead decision 5): the 16-bit layout conversion of the shared present path (drm.c)
+    'convert': ('tests/host/drm_present_convert_test.c', [VIDEO + 'drm/drm.c'], []),
     'radeon2d': ('tests/host/radeon_window_present_test.c',
                  [VIDEO + 'radeon2d/mesa_owner.c', VIDEO + 'drm/drm.c', VIDEO + 'drm/dri1_irq.c'], [], radeon_port),
 }
@@ -91,7 +93,7 @@ def main():
             continue
         flags = [*flags, *(prepare[0]() if prepare else [])]
         subprocess.run([str(build(name, source, extra, flags))], check=True, env=env, timeout=600)
-    print(f'fx-gpuhist round 24: window present of {len(FAMILIES)} families PASS')
+    print(f'fx-gpuhist round 24-25: window present of {len(FAMILIES) - 1} families and the 16-bit layout conversion PASS')
 
 
 if __name__ == '__main__':

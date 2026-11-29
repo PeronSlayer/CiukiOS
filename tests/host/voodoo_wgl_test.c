@@ -379,7 +379,7 @@ static void expect_board(const char *dll, int fullscreen)
      * primary adapter's stays unselected (no primary context). */
     assert(gl_module_voodoo_loaded() && !strcmp(gl_module_voodoo_name(), dll) && !gl_module_selected());
     assert(t.creates == 1 && t.destroys == 1 && !t.unloads && t.queries == 1 && !t.drm_opens);
-    assert(t.display.driver == 15u && t.display.chipset == t.board && t.display.width == 640 && t.display.height == 480);
+    assert(t.display.driver == 22u && t.display.chipset == t.board && t.display.width == 640 && t.display.height == 480);
     assert(t.display.color_bits == 32 && t.display.color_pitch == 640 * 4 && t.display.framebuffer &&
            t.display.framebuffer_bytes == 640 * 480 * 4 && t.display.ioctl && t.display.double_buffer == 1);
     assert(t.display.depth_bits == 16 && !t.display.stencil_bits && !t.display.read_only);

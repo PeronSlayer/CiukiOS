@@ -148,6 +148,17 @@ int nv61_smoke(struct nv61 *);
  * (no room below BAR1: the object stays), another -errno from the layer. */
 struct linuxdrm_file;
 int nv61_cpu_reach(struct nv61 *, struct linuxdrm_file *, uint32_t handle, void **pin);
+/* fx-gpuhist round 25 (lead decision 2): the same for an object the caller
+ * holds (linuxdrm_bo_hold: the window present's frame), never through a
+ * handle, preceded by the writers' wait the handle path asks with
+ * DRM_IOCTL_NOUVEAU_GEM_CPU_PREP, here its body on the object itself
+ * (nouveau_gem.c:949-979 nouveau_gem_ioctl_cpu_prep, flags 0:
+ * dma_resv_wait_timeout of the write fences, 30 s, then
+ * nouveau_bo_sync_for_cpu): 0 with *pin, -EINVAL (no object), -EBUSY (the
+ * writers did not finish, or try again), -ENOMEM, another -errno. The pin
+ * holds its own reference until nv61_cpu_release. */
+struct drm_gem_object;
+int nv61_cpu_reach_object(struct nv61 *, struct drm_gem_object *, void **pin);
 void nv61_cpu_release(struct nv61 *, void *pin);
 /* Name of the n-th excluded entry point reached (NULL past the end). */
 const char *nv61_excluded_name(const struct nv61 *, unsigned n);

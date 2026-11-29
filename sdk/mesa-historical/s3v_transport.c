@@ -169,6 +169,45 @@ int gpuhist_s3v_span_begin(s3vContextPtr ctx, struct gl_renderbuffer *rb)
     }
 }
 
+/* fx-gpuhist round 25: the 3D state at the head of every stream.
+ *
+ * The original client writes a state block (s3vStartPrimitive, s3v_render.c/s3v_tris.c: 3DTRI_Z_BASE or
+ * 3DLINE_Z_BASE, 12 registers ending with CMD_SET) only when the primitive kind changes or a state change cleared
+ * restore_primitive, and a command record (CMDCHANGE, s3v_macros.h: 3DTRI_CMDSET) when the command word changes.
+ * Its DMAOUT_CHECK flushes a full buffer in the middle of a primitive run and glFlush/glFinish flush whenever the
+ * application asks, both without clearing restore_primitive (only the swap does, s3v_xmesa.c), so the next buffer
+ * starts with triangle packets: upstream relied on the engine's 3D registers keeping their values between DMA
+ * buffers, which they do on the chip (DB019-B 15.4: the 3D registers are written only by 3D packets; the 2D fills
+ * and the kernel's swap BitBLT use the 2D register block). The kernel verifier judges each stream on its own
+ * (s3v_verify.c: a stream that draws begins with a state block), so a stream that began with a primitive was
+ * refused. The transport therefore repeats the last state block, and the command record written after it, in
+ * front of the first primitive of a stream that has none: the same register values the chip already holds, so
+ * the rendering is unchanged, and the verifier keeps judging complete streams. */
+enum { PACKET_OTHER, PACKET_STATE, PACKET_COMMAND, PACKET_PRIMITIVE };
+static unsigned packet_kind(unsigned reg, unsigned length)
+{
+    reg &= 0xfffcu;
+    if ((reg == 0xb4d4u || reg == 0xb0d4u) && length == 12) return PACKET_STATE;    /* 3DTRI_Z_BASE, 3DLINE_Z_BASE */
+    if (reg == 0xb500u && length == 1) return PACKET_COMMAND;                        /* 3DTRI_CMDSET */
+    if ((reg == 0xb53cu && length == 17) || (reg == 0xb504u && length == 31) ||       /* 3DTRI_GBX, 3DTRI_BASEV */
+        (reg == 0xb144u && length == 15)) return PACKET_PRIMITIVE;                    /* 3DLINE_GBD */
+    return PACKET_OTHER;
+}
+static void packet_done(s3vContextPtr ctx)
+{
+    const unsigned *at = ctx->packet_start;
+    if (ctx->packet_kind == PACKET_STATE) {
+        for (unsigned i = 0; i < 13; ++i) ctx->replay[i] = at[i];
+        ctx->replay_words = 13;
+        ctx->replay_command = 0;
+    } else if (ctx->packet_kind == PACKET_COMMAND && ctx->replay_words) {
+        ctx->replay[13] = at[0];
+        ctx->replay[14] = at[1];
+        ctx->replay_command = 2;
+    }
+    ctx->packet_kind = PACKET_OTHER;
+}
+
 int gpuhist_s3v_dma_init(s3vContextPtr ctx)
 {
     if (ctx->transport_error) return ctx->transport_error;
@@ -207,6 +246,10 @@ int gpuhist_s3v_dma_init(s3vContextPtr ctx)
     ctx->bufSize = S3V_DMA_BUF_SZ / sizeof(unsigned);
     ctx->bufCount = 0;
     ctx->packet_remaining = 0;
+    ctx->replay_words = ctx->replay_command = 0;
+    ctx->packet_start = NULL;
+    ctx->packet_kind = PACKET_OTHER;
+    ctx->stream_state = 0;
     return 0;
 }
 
@@ -218,7 +261,7 @@ void gpuhist_s3v_out(s3vContextPtr ctx, unsigned value)
         return;
     }
     *ctx->buf++ = value;
-    --ctx->packet_remaining;
+    if (!--ctx->packet_remaining && ctx->packet_kind != PACKET_OTHER) packet_done(ctx);
 }
 
 void gpuhist_s3v_flush(s3vContextPtr ctx)
@@ -244,6 +287,7 @@ void gpuhist_s3v_flush(s3vContextPtr ctx)
     ctx->_bufNum = !ctx->_bufNum;
     ctx->buf = ctx->_buf[ctx->_bufNum];
     ctx->bufCount = 0;
+    ctx->stream_state = 0;
 }
 
 void gpuhist_s3v_reserve(s3vContextPtr ctx, unsigned reg, unsigned length)
@@ -255,10 +299,25 @@ void gpuhist_s3v_reserve(s3vContextPtr ctx, unsigned reg, unsigned length)
         fail(ctx, -EINVAL);
         return;
     }
-    if (length + 1 > (unsigned)(ctx->bufSize - ctx->bufCount))
+    unsigned kind = packet_kind(reg, length);
+    unsigned replay = kind == PACKET_PRIMITIVE && ctx->replay_words ? ctx->replay_words + ctx->replay_command : 0;
+    if (replay + length + 1 > (unsigned)ctx->bufSize) {
+        fail(ctx, -EINVAL);
+        return;
+    }
+    if ((ctx->stream_state ? 0 : replay) + length + 1 > (unsigned)(ctx->bufSize - ctx->bufCount))
         gpuhist_s3v_flush(ctx);
     if (ctx->transport_error) return;
+    if (replay && !ctx->stream_state) {
+        /* the stream's first primitive and no state block in it yet: the state the chip holds, written again */
+        for (unsigned i = 0; i < replay; ++i) ctx->buf[i] = ctx->replay[i];
+        ctx->buf += replay;
+        ctx->bufCount += (int)replay;
+    }
+    if (kind == PACKET_STATE || kind == PACKET_PRIMITIVE) ctx->stream_state = 1;
     ctx->bufCount += length + 1;
     ctx->packet_remaining = length + 1;
+    ctx->packet_start = ctx->buf;
+    ctx->packet_kind = kind;
     gpuhist_s3v_out(ctx, (length & 0xffffu) | ((reg & 0xfffcu) << 14));
 }

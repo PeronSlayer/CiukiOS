@@ -29,4 +29,9 @@ void kernel_window(int on);
 const uint32_t *kernel_screen(void);
 int kernel_repaint(void);
 unsigned kernel_window_copies(void);
+/* fx-gpuhist round 25 (lead decision 2): the screen cleared to 0, and the
+ * layer's count of object references held (linuxdrm_stats.bo_holds_ciuki:
+ * the adapter's window frame). */
+void kernel_screen_clear(void);
+unsigned kernel_frame_holds(void);
 #endif

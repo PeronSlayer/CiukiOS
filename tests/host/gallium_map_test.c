@@ -271,16 +271,57 @@ static void window(void)
     struct cg_drm_present bad_pr = pr;
     bad_pr.width = 641; bad_pr.pitch = 641 * 4;
     CHECK(drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &bad_pr) == -1 && errno == EINVAL);
+    /* fx-gpuhist round 25 (lead decision 2): the record holds the object, as
+     * a Linux framebuffer holds its GEM objects. The client unmaps and closes
+     * its handle after the swap (GEM_CLOSE): the object stays alive, held by
+     * the adapter, and both the repaint (GEM_CLOSE does not refuse it) and
+     * the client's PRESENT_WINDOW copy its pixels; a record through the
+     * closed handle is refused (ENOENT, drm_gem_fb_init_with_funcs's answer)
+     * and keeps the frame. */
+    static uint32_t frame[160 * 120];
+    memcpy(frame, p, sizeof(frame));
+    CHECK(kernel_frame_holds() == 1);
+    unsigned destroyed0 = info().destroyed;
+    CHECK(!drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &pr) && kernel_frame_holds() == 1);   /* the record after the info request */
     CHECK(!cg_drm_munmap(p, 160 * 120 * 4) && !drmCloseBufferHandle(fd, h));
+    CHECK(kernel_frame_holds() == 1);
+    unsigned copies = kernel_window_copies();
+    for (int round = 0; round < 2; round++) {
+        kernel_screen_clear();
+        CHECK(!(round ? t_device_present_window(dev, T_FRONT) : kernel_repaint()) &&
+              kernel_window_copies() == copies + 1 + (unsigned)round);
+        bad = 0;
+        for (uint32_t y = 0; y < 768; y++)
+            for (uint32_t x = 0; x < 1024; x++) {
+                int in = (x >= 100 && x < 180 && y >= 50 && y < 170) || (x >= 180 && x < 260 && y >= 50 && y < 110);
+                bad += screen[y * 1024 + x] != (in ? frame[(y - 50) * 160 + (x - 100)] : 0u);
+            }
+        CHECK(!bad);
+    }
+    CHECK(drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &pr) == -1 && errno == ENOENT && kernel_frame_holds() == 1);
+    kernel_screen_clear();
+    CHECK(!kernel_repaint() && kernel_window_copies() == copies + 3 && screen[50 * 1024 + 100] == frame[0]);
+    CHECK(info().destroyed == destroyed0);                                  /* still alive */
+    /* A second frame drops the first: its last reference goes (destroyed). */
+    uint64_t off2;
+    uint32_t h2 = create(160 * 120 * 4, CIUKIMAP_TT, &off2);
+    struct cg_drm_present pr2 = pr;
+    pr2.handle = h2;
+    CHECK(!drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &pr2) && kernel_frame_holds() == 1);
+    CHECK(info().destroyed == destroyed0 + 1);
     cg_drm_close(fd);
     t_device_close(dev);
-    CHECK(kernel_files_open() == 0 && !kernel_client_open());
+    CHECK(kernel_files_open() == 0 && !kernel_client_open() && kernel_frame_holds() == 0);
     fd = lease_fd;
     kernel_window(0);
     printf("PASS fx-gpuhist round 24 window present (Gallium wire end to end): the module's cm_driver presents windows; "
            "a window drawable's PRESENT recorded (no lease present), cm_device_present_window copies it into two boxes "
            "of a window at 100,50 on 1024x768 (every pixel compared), BACK the same object, the repaint refused after a "
            "module request until the next record, a record beyond the drawable refused\n");
+    printf("PASS fx-gpuhist round 25 window frame held (Gallium wire end to end): after the record the client unmaps "
+           "and closes its handle; the object stays alive (held once), the repaint and PRESENT_WINDOW copy its pixels "
+           "(every screen pixel compared), a record through the closed handle ENOENT keeps it; a second frame frees the "
+           "first; the window's close drops the last reference\n");
 }
 
 int main(void)

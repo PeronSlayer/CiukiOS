@@ -638,7 +638,7 @@ static struct cm_context *open_context(int fullscreen)
 {
     static struct cm_display d;
     ram = calloc(W * H, 4);
-    d = (struct cm_display){.driver = 15, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
+    d = (struct cm_display){.driver = 22, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
                             .color_bits = 32, .depth_bits = 16, .double_buffer = 1, .color_pitch = W * 4u,
                             .framebuffer = (unsigned char *)ram, .framebuffer_bytes = W * H * 4u,
                             .ioctl = transport, .page_flip = fullscreen ? 1u : 0u};

@@ -158,9 +158,13 @@ static void window_model_accepted(const char *family, HDC dc, struct render3d_se
     extern int W32API GetDeviceCaps(HDC, int);
 #ifdef WINDOW_MODEL_CAPS
     unsigned caps_before = opens ? *opens : 0;
-    int deep = GetDeviceCaps(dc, 12 /* BITSPIXEL */) >= 24;
-    assert(window_model_caps(dc) == deep && (!opens || *opens == caps_before) && !s->drm);
-    const char *caps = deep ? "gl_caps_window 1; " : "gl_caps_window 0 (16 bpp DC); ";
+    int bits = GetDeviceCaps(dc, 12 /* BITSPIXEL */);
+    /* round 25 (lead decision 8): WineD3D's windowed rendering is reported on a 16 bpp desktop too, for a family
+     * whose hardware renders windows at the desktop's 16-bit depth (opengl32 gl_caps_window over
+     * gl_mesa_window_16bit_family, module.h gl_module_window16): every family that reaches this acceptance case. */
+    assert(bits >= 24 || bits == 16);
+    assert(window_model_caps(dc) == 1 && (!opens || *opens == caps_before) && !s->drm);
+    const char *caps = bits >= 24 ? "gl_caps_window 1; " : "gl_caps_window 1 (16 bpp DC); ";
 #else
     const char *caps = "";
 #endif

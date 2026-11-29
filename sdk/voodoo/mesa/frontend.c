@@ -18,7 +18,7 @@
  *     window's pixels.
  *
  * The cm_display opengl32 passes (sdk/win32/opengl32/mesa.c voodoo_bind):
- *   driver   GL_MODULE_FAMILY_VOODOO (15); chipset the board's PCI device
+ *   driver   GL_MODULE_FAMILY_VOODOO (22); chipset the board's PCI device
  *            (0x0001 or 0x0002, this module's: CIUKI_VOODOO_CHIP_DEVICE);
  *   width, height, depth/alpha/stencil bits, double_buffer: the drawable;
  *   framebuffer, color_pitch, framebuffer_bytes: the XRGB8888 RAM buffer
@@ -81,7 +81,7 @@ __declspec(dllimport) int __stdcall VirtualFree(void *, unsigned long, cmv_dword
 #ifndef CIUKI_VOODOO_CHIP_DEVICE
 #error "CIUKI_VOODOO_CHIP_DEVICE: 0x0001 (sst1) or 0x0002 (cvg), set by sdk/voodoo/mesa/build.py"
 #endif
-#define CMV_FAMILY 15u
+#define CMV_FAMILY 22u   /* GL_MODULE_FAMILY_VOODOO (fx-gpuhist round 25: 15 is the classic i915) */
 #define CMV_MAX_WIDTH 1024u     /* the largest Voodoo Graphics / Voodoo2 mode (voodoo_modes.inc) */
 
 struct cm_context {

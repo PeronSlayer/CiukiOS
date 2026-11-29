@@ -1182,8 +1182,14 @@ static void scenario_present(void)
     mark = M.nlog;
     struct vmw_port_present plane = {.handle = b, .offset = 0, .pitch = 2560, .width = 640, .height = 480, .cpp = 4};
     const struct vmw_port_rect boxes[2] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
+    /* fx-gpuhist round 25 (lead decision 2): the window's frame is the
+     * object the adapter holds (linuxdrm_bo_hold), never the handle. */
+    struct drm_gem_object *frame_b = NULL;
+    CHECK_EQ(linuxdrm_bo_hold(f, 0x7777, &frame_b), -ENOENT);
+    CHECK_EQ(linuxdrm_bo_hold(f, b, &frame_b), 0);
+    CHECK(frame_b && linuxdrm_bo_size(frame_b) == 300u * 4096u);
     unsigned blits0 = M.blits;
-    CHECK_EQ(vmw_port_present_rects(f, &plane, boxes, 2), 0);
+    CHECK_EQ(vmw_port_present_rects(f, frame_b, &plane, boxes, 2), 0);
     CHECK_EQ(count_cmd(mark, SVGA_CMD_DEFINE_GMRFB), 1);
     CHECK_EQ(count_cmd(mark, SVGA_CMD_BLIT_GMRFB_TO_SCREEN), 2);
     CHECK_EQ(M.blits, blits0 + 2);
@@ -1203,12 +1209,13 @@ static void scenario_present(void)
     mark = M.nlog;
     struct vmw_port_rect wrong[2] = {boxes[0], boxes[1]};
     wrong[1].src_x = 321;                                       /* 321 + 320 > 640 */
-    CHECK_EQ(vmw_port_present_rects(f, &plane, wrong, 2), -EINVAL);
+    CHECK_EQ(vmw_port_present_rects(f, frame_b, &plane, wrong, 2), -EINVAL);
     wrong[1] = boxes[1]; wrong[1].dst_x = 705;                  /* 705 + 320 > 1024 */
-    CHECK_EQ(vmw_port_present_rects(f, &plane, wrong, 2), -EINVAL);
+    CHECK_EQ(vmw_port_present_rects(f, frame_b, &plane, wrong, 2), -EINVAL);
     wrong[1] = boxes[1]; wrong[1].height = 0;
-    CHECK_EQ(vmw_port_present_rects(f, &plane, wrong, 2), -EINVAL);
-    CHECK_EQ(vmw_port_present_rects(f, &plane, boxes, 0), -EINVAL);
+    CHECK_EQ(vmw_port_present_rects(f, frame_b, &plane, wrong, 2), -EINVAL);
+    CHECK_EQ(vmw_port_present_rects(f, frame_b, &plane, boxes, 0), -EINVAL);
+    CHECK_EQ(vmw_port_present_rects(f, NULL, &plane, boxes, 2), -EINVAL);   /* round 25: no held object */
     CHECK_EQ(count_cmd(mark, SVGA_CMD_DEFINE_GMRFB), 0);
     CHECK_EQ(count_cmd(mark, SVGA_CMD_BLIT_GMRFB_TO_SCREEN), 0);
 
@@ -1235,6 +1242,22 @@ static void scenario_present(void)
     CHECK_EQ(s.presents, 4);                                    /* round 24: the window's present is one */
     gem_close(f, a);
     gem_close(f, b);
+    /* Round 25: b's handle is closed, the held reference keeps the object:
+     * the window's present still copies its pixels from the object (every
+     * screen pixel compared); the put releases it. */
+    memset(M.vram, 0, 1024u * 768u * 4u);
+    CHECK_EQ(vmw_port_present_rects(f, frame_b, &plane, boxes, 2), 0);
+    bad = 0;
+    for (uint32_t y = 0; y < 768; y++)
+        for (uint32_t x = 0; x < 1024; x++) {
+            bool in = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+            for (uint32_t k = 0; k < 4; k++) {
+                uint8_t want = in ? bo_byte((y - 50) * 2560u + (x - 100) * 4u + k, 0x77) : 0;
+                if (M.vram[y * 4096u + x * 4u + k] != want) bad++;
+            }
+        }
+    CHECK_EQ(bad, 0);
+    linuxdrm_bo_put(f, frame_b);
     CHECK_EQ(port_close(g), 0);
     CHECK_EQ(port_close(f), 0);
     settle();
@@ -1264,7 +1287,8 @@ static void scenario_present(void)
     common_healthy();
     destroy_ok();
     printf("PASS present: %u BLIT_GMRFB_TO_SCREEN from a VRAM object, a GMR object and an offset sub-rectangle, "
-           "screen 0 bytes equal the client's; 7 refusals send nothing; no screen objects -> -EOPNOTSUPP\n", blits);
+           "screen 0 bytes equal the client's; 7 refusals send nothing; no screen objects -> -EOPNOTSUPP; round 25: "
+           "the window's present from the held object, also after GEM_CLOSE of its handle\n", blits);
 }
 
 /* Round 3, decision S11.12: a client of a device that stops processing

@@ -14,6 +14,11 @@ const struct fb_device *fbdev_get(void) { return &uc_framebuffer; }
 static const struct render3d_family family={.status=R3D_UNQUALIFIED,.backend=uc3d_backend};
 static const struct display_driver driver={.render3d=&family};
 const struct display_driver *display_driver_bound(void) { return &driver; }
+/* fx-gpuhist round 25: render3d_native.c brackets every owner call with the display-driver
+ * entry (KM10.3); this harness binds the owner statically, so the entry is the identity token
+ * of tests/host/matrox3d_service_test.c (no module is being removed here). */
+bool display_driver_enter(struct display_binding_ref *ref) { *ref=(struct display_binding_ref){0}; return true; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }
 int uc3d_owner_attach(struct render3d_service *s,const struct render3d_host *h,uint32_t generation)
 {
     if (!uc3d_backend()->qualified(&uc_device,generation)) return -ENODEV;

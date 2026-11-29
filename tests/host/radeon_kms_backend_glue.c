@@ -301,13 +301,44 @@ int rkb_window_layout(unsigned width, unsigned height, struct rkb_info *out)
     service.window_open = false;
     return r;
 }
-int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
-                       unsigned cpp, const unsigned (*rect)[6], unsigned count)
+/* fx-gpuhist round 25 (lead decision 2): the adapter's record holds the
+ * object (adapter.c ld_present_bo: linuxdrm_bo_hold) and present_window_bo
+ * copies from it; rkb_present_window holds and drops it around the call,
+ * rkb_hold/rkb_put/rkb_present_window_frame let a test close the handle in
+ * between. */
+int rkb_hold(void *file, unsigned handle, void **frame)
+{
+    struct drm_gem_object *obj = NULL;
+    int e = linuxdrm_bo_hold(file, handle, &obj);
+    *frame = obj;
+    return e;
+}
+void rkb_put(void *file, void *frame) { linuxdrm_bo_put(file, frame); }
+unsigned rkb_holds(void)
+{
+    struct linuxdrm_stats st;
+    linuxdrm_get_stats(NULL, &st);
+    return st.bo_holds_ciuki;
+}
+int rkb_present_window_frame(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                             unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count)
 {
     const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
     const struct ciuki_drm_info lease = {.width = width, .height = height, .color_bits = cpp * 8u};
     if (!registered || !registered->present_window_bo) return -ENOTTY;
-    return registered->present_window_bo(registered->ctx, file, &r, &lease, &engine.fb, (const uint32_t (*)[6])rect, count);
+    return registered->present_window_bo(registered->ctx, file, frame, &r, &lease, &engine.fb,
+                                         (const uint32_t (*)[6])rect, count);
+}
+int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                       unsigned cpp, const unsigned (*rect)[6], unsigned count)
+{
+    void *frame;
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    int e = rkb_hold(file, handle, &frame);
+    if (e) return e;
+    e = rkb_present_window_frame(file, frame, handle, offset, pitch, width, height, cpp, rect, count);
+    rkb_put(file, frame);
+    return e;
 }
 unsigned rkb_window_presents(void)
 {

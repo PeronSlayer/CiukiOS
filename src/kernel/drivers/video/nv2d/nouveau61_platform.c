@@ -1071,20 +1071,49 @@ static int lease_layout(void *ctx, const struct render3d_service *s, const struc
  * plane, destination x, y on the scanout, width, height}, every rectangle
  * inside the plane (r) and the scanout (checked here again). The lease's
  * present is the one rectangle {0, 0, 0, 0, min(width), min(height)}. */
-static int present_rects(struct linuxdrm_file *file, const struct ciuki_drm_present *r, uint32_t generation,
-                         const uint32_t (*rect)[6], unsigned count)
+/* The lease's object, through the client's handle (present_bo). */
+static int reach_handle(struct linuxdrm_file *file, const struct ciuki_drm_present *r, void **out,
+                        struct linuxdrm_bo_view *view)
+{
+    struct { uint32_t handle, flags; } prep = { r->handle, 0 };
+    int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);
+    void *pin = NULL;
+    if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);
+    if (!e) e = linuxdrm_ciuki_present_view(file, r, view);
+    *out = pin;
+    return e;
+}
+
+/* fx-gpuhist round 25 (lead decision 2): the window's frame, the object the
+ * adapter holds (adapter.h present_window_bo), never the record's handle:
+ * GEM_CPU_PREP's writers' wait and the CPU access rule on the object itself
+ * (nv61_cpu_reach_object), then its kernel view (linuxdrm_bo_vmap_object),
+ * every row of the record inside it (as linuxdrm_ciuki_present_view). */
+static int reach_frame(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct ciuki_drm_present *r,
+                       void **out, struct linuxdrm_bo_view *view)
+{
+    void *pin = NULL;
+    int e = nv61_cpu_reach_object(nv.port, frame, &pin);
+    if (!e) e = linuxdrm_bo_vmap_object(file, frame, view);
+    if (!e && (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp > view->bytes) {
+        linuxdrm_bo_vunmap(file, view);
+        e = -EINVAL;
+    }
+    *out = pin;
+    return e;
+}
+
+static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct ciuki_drm_present *r,
+                         uint32_t generation, const uint32_t (*rect)[6], unsigned count)
 {
     const struct fb_device *fb = &nv.view.fb;
     for (unsigned i = 0; i < count; i++)
         if (rect[i][0] + (uint64_t)rect[i][4] > r->width || rect[i][1] + (uint64_t)rect[i][5] > r->height ||
             rect[i][2] + (uint64_t)rect[i][4] > fb->width || rect[i][3] + (uint64_t)rect[i][5] > fb->height)
             return -EINVAL;
-    struct { uint32_t handle, flags; } prep = { r->handle, 0 };
-    int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);
     void *pin = NULL;
-    if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);
     struct linuxdrm_bo_view view;
-    if (!e) e = linuxdrm_ciuki_present_view(file, r, &view);
+    int e = frame ? reach_frame(file, frame, r, &pin, &view) : reach_handle(file, r, &pin, &view);
     if (e) {
         if (pin) nv61_cpu_release(nv.port, pin);
         nv.r3.present_failures++;
@@ -1103,7 +1132,8 @@ static int present_rects(struct linuxdrm_file *file, const struct ciuki_drm_pres
         }
         fbdev_render3d_leave();
     }
-    linuxdrm_ciuki_present_view_end(file, &view);
+    if (frame) linuxdrm_bo_vunmap(file, &view);
+    else linuxdrm_ciuki_present_view_end(file, &view);
     nv61_cpu_release(nv.port, pin);
     if (e) nv.r3.present_failures++;
     else nv.r3.presents++;
@@ -1121,19 +1151,20 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         return -EINVAL;
     const uint32_t whole[1][6] = { { 0, 0, 0, 0, r->width < fb->width ? r->width : fb->width,
                                      r->height < fb->height ? r->height : fb->height } };
-    return present_rects(file, r, lease->generation, whole, 1);
+    return present_rects(file, NULL, r, lease->generation, whole, 1);
 }
 
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
- * drawable's client (adapter.h present_window_bo): the recorded object's
+ * drawable's client (adapter.h present_window_bo; round 25: `frame`, the
+ * object the adapter holds, never the record's handle): the recorded object's
  * rectangles into the window's visible boxes with present_bo's CPU copy
  * (the 2D engine is lent to the module; the CPU is the scanout's only writer
  * inside the presenter section), the same writers' wait and pin. The screen
  * the kernel names must be this owner's scanout. No box: nothing of this
  * owner is in flight (every copy completed inside its request). */
-static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
-                             const struct ciuki_drm_info *lease, const struct fb_device *screen,
-                             const uint32_t (*rect)[6], unsigned count)
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *r, const struct ciuki_drm_info *lease,
+                             const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
 {
     (void)ctx;
     const struct fb_device *fb = &nv.view.fb;
@@ -1143,8 +1174,9 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct
         screen->bpp != fb->bpp || r->cpp * 8u != fb->bpp) return -EACCES;
     if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > R3D_WINDOW_BOXES)
         return -EINVAL;
+    if (!frame) return -EINVAL;
     if (!count) return 0;
-    return present_rects(file, r, lease->generation, rect, count);
+    return present_rects(file, frame, r, lease->generation, rect, count);
 }
 
 static bool qualified(void *dev, uint32_t generation) { (void)dev; return r3_qualified(generation); }

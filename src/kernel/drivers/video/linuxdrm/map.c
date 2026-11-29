@@ -29,7 +29,10 @@
  *
  * linuxdrm_bo_vmap is a kernel view of a handle's object for PRESENT
  * (drm_gem_object_lookup + drm_gem_vmap, whose v6.1.100 callbacks take the
- * object's reservation themselves: amendment request 20). */
+ * object's reservation themselves: amendment request 20);
+ * linuxdrm_bo_vmap_object the same of an object a caller holds
+ * (linuxdrm_bo_hold, fx-gpuhist round 25: the reference a framebuffer holds,
+ * drm_gem_framebuffer_helper.c). */
 #include "port.h"
 #include <linux/list.h>
 #include <drm/drm_device.h>
@@ -240,7 +243,10 @@ struct ldrm_view {
 };
 _Static_assert(sizeof(struct ldrm_view) <= sizeof(((struct linuxdrm_bo_view *)0)->priv), "view state");
 
-int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdrm_bo_view *view)
+/* The view of `held` (round 25: a reference the caller holds, the view
+ * takes its own) or of the file's `handle` (the lookup's reference). */
+static int bo_vmap(struct linuxdrm_file *file, struct drm_gem_object *held, uint32_t handle,
+                   struct linuxdrm_bo_view *view)
 {
     struct ldrm_frame f;
     if (!file || !view) return -EINVAL;
@@ -251,7 +257,9 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(file->pid);
     struct drm_file *priv = file->file.private_data;
-    struct drm_gem_object *obj = priv ? drm_gem_object_lookup(priv, handle) : NULL;
+    struct drm_gem_object *obj = NULL;
+    if (held) { drm_gem_object_get(held); obj = held; }
+    else if (priv) obj = drm_gem_object_lookup(priv, handle);
     if (!obj) { ldrm_leave(&f); return -ENOENT; }
     struct ldrm_view *v = (struct ldrm_view *)view->priv;
     v->obj = obj;
@@ -272,6 +280,17 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
     return 0;
 }
 
+int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdrm_bo_view *view)
+{
+    return bo_vmap(file, NULL, handle, view);
+}
+
+int linuxdrm_bo_vmap_object(struct linuxdrm_file *file, struct drm_gem_object *obj, struct linuxdrm_bo_view *view)
+{
+    if (!obj) { if (view) memset(view, 0, sizeof(*view)); return -EINVAL; }
+    return bo_vmap(file, obj, 0, view);
+}
+
 void linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
 {
     struct ldrm_frame f;
@@ -285,3 +304,45 @@ void linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *vie
     memset(view, 0, sizeof(*view));
     ldrm_leave(&f);
 }
+
+/* ---- held objects (fx-gpuhist round 25, lead decision 2) -------------------
+ * linuxdrm.h: the reference a framebuffer holds (drm_gem_framebuffer_helper.c
+ * v6.1.100 drm_gem_fb_init_with_funcs: drm_gem_object_lookup at creation,
+ * -ENOENT for an unknown handle; drm_gem_fb_destroy: drm_gem_object_put).
+ * The lookup and the put run as layer operations of the file's device: the
+ * handle table's lock, and the module's free when the put is the last. */
+int linuxdrm_bo_hold(struct linuxdrm_file *file, uint32_t handle, struct drm_gem_object **out)
+{
+    struct ldrm_frame f;
+    if (!out) return -EINVAL;
+    *out = NULL;
+    if (!file) return -EINVAL;
+    if (file->device->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
+    int ret = ldrm_enter(&f, file->device);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ldrm_set_pid(file->pid);
+    struct drm_file *priv = file->file.private_data;
+    struct drm_gem_object *obj = priv ? drm_gem_object_lookup(priv, handle) : NULL;
+    if (obj) ldrm.stats.bo_holds_ciuki++;
+    ldrm_leave(&f);
+    if (!obj) return -ENOENT;
+    *out = obj;
+    return 0;
+}
+
+void linuxdrm_bo_put(struct linuxdrm_file *file, struct drm_gem_object *obj)
+{
+    struct ldrm_frame f;
+    if (!file || !obj) return;
+    /* A quarantined device enters nothing: the reference stays with the
+     * retained module (linuxdrm.h). A lost owner still releases. */
+    if (ldrm_enter(&f, file->device)) return;
+    if (__builtin_setjmp(f.jmp)) { (void)ldrm_unwound(&f); return; }
+    ldrm_set_pid(file->pid);
+    ldrm.stats.bo_holds_ciuki--;
+    drm_gem_object_put(obj);
+    ldrm_leave(&f);
+}
+
+linuxdrm_u64 linuxdrm_bo_size(const struct drm_gem_object *obj) { return obj ? obj->size : 0; }

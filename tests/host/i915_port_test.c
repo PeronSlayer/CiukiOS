@@ -1638,7 +1638,17 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     memset(M.scan, 0x5a, PITCH * H);
     const uint32_t boxes[2][6] = { { 0, 0, 40, 10, 80, 48 }, { 80, 0, 120, 10, 48, 24 } };
     loads0 = M.scanline_loads; waits0 = M.scanline_waits;
-    e = i915_port_present_blt_rects(f, lh, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 2);
+    /* fx-gpuhist round 25 (lead decision 2): the source is the object the
+     * adapter holds (linuxdrm_bo_hold), never a handle: here a copy of `img`
+     * in its own object whose handle is closed before the present (the
+     * held reference keeps it; the present client opens it from the object). */
+    uint32_t wh = bo_create(f, PITCH * H);
+    CHECK(!bo_pwrite(f, wh, 0, img, sizeof(img)));
+    struct drm_gem_object *frame = NULL;
+    CHECK(linuxdrm_bo_hold(f, 0x7777, &frame) == -ENOENT && !frame);
+    CHECK(!linuxdrm_bo_hold(f, wh, &frame) && frame && linuxdrm_bo_size(frame) >= PITCH * H);
+    bo_close(f, wh);
+    e = i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 2);
     if (e) fprintf(stderr, "window present %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
     CHECK(!e && !M.error);
     CHECK(M.scanline_loads == loads0 + 2 && M.scanline_waits == waits0 + 1 && M.scanline_window == ((10u << 16) | 57u));
@@ -1658,13 +1668,15 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
      * plane or the scanout, an empty box, no box. */
     unsigned batches0 = M.batches;
     uint32_t wrong[2][6] = { { 0, 0, 40, 10, 80, 48 }, { 80, 0, 120, 10, 49, 24 } };   /* 80 + 49 > 128 */
-    CHECK(i915_port_present_blt_rects(f, lh, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
     wrong[1][4] = 48; wrong[1][2] = 209;                                                  /* 209 + 48 > 256 */
-    CHECK(i915_port_present_blt_rects(f, lh, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
     wrong[1][2] = 120; wrong[1][5] = 0;
-    CHECK(i915_port_present_blt_rects(f, lh, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
-    CHECK(i915_port_present_blt_rects(f, lh, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 0) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 0) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, NULL, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 2) == -EINVAL);
     CHECK(M.batches == batches0 && !M.error);
+    linuxdrm_bo_put(f, frame);
     /* Taller than the plane: clipped to it (intel_uxa_copy); a width past
      * the source's pitch is refused. */
     uint32_t tall = bo_create(f, PITCH * (H + 64));

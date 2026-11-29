@@ -87,6 +87,30 @@ int linuxdrm_unmap(struct linuxdrm_mapping *m) { CHECK(m == (void *)&layer_mappi
 int linuxdrm_bo_vmap(struct linuxdrm_file *f, uint32_t handle, struct linuxdrm_bo_view *v)
 { (void)f; (void)handle; (void)v; CHECK(0); return -ENOENT; }
 void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); }
+/* fx-gpuhist round 25 (lead decision 2): the adapter holds the window's
+ * frame object (linuxdrm_bo_hold at the record, linuxdrm_bo_put on the next
+ * record or the close); two fake objects with their reference counts. */
+static struct fake_bo { uint32_t handle; int refs; } fake_bos[2] = { { 11, 0 }, { 12, 0 } };
+static unsigned bo_holds, bo_puts;
+int linuxdrm_bo_hold(struct linuxdrm_file *f, uint32_t handle, struct drm_gem_object **out)
+{
+    CHECK(f && out);
+    *out = NULL;
+    for (unsigned i = 0; i < 2; i++)
+        if (fake_bos[i].handle == handle) {
+            fake_bos[i].refs++; bo_holds++;
+            *out = (struct drm_gem_object *)&fake_bos[i];
+            return 0;
+        }
+    return -ENOENT;
+}
+void linuxdrm_bo_put(struct linuxdrm_file *f, struct drm_gem_object *o)
+{
+    struct fake_bo *b = (struct fake_bo *)o;
+    CHECK(f && (b == &fake_bos[0] || b == &fake_bos[1]) && b->refs > 0);
+    b->refs--; bo_puts++;
+}
+linuxdrm_u64 linuxdrm_bo_size(const struct drm_gem_object *o) { CHECK(o); return 4u << 20; }
 static int map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages, uint32_t prot, uint32_t *address,
                       void **cookie)
 {
@@ -157,11 +181,13 @@ static unsigned rect_presents, rect_count;
 static int rect_error;
 static struct vmw_port_present rect_plane;
 static struct vmw_port_rect rects_seen[VMW_PORT_PRESENT_RECTS];
-int vmw_port_present_rects(struct linuxdrm_file *f, const struct vmw_port_present *plane,
+static struct drm_gem_object *rect_frame;
+int vmw_port_present_rects(struct linuxdrm_file *f, struct drm_gem_object *frame, const struct vmw_port_present *plane,
                            const struct vmw_port_rect *rects, unsigned count)
 {
-    CHECK(f && count && count <= VMW_PORT_PRESENT_RECTS);
+    CHECK(f && frame && count && count <= VMW_PORT_PRESENT_RECTS);
     rect_presents++;
+    rect_frame = frame;
     rect_plane = *plane; rect_count = count;
     memcpy(rects_seen, rects, count * sizeof(*rects));
     return rect_error;
@@ -461,14 +487,27 @@ static void window(void)
     CHECK(rects_seen[1].src_x == 320 && rects_seen[1].src_y == 0 && rects_seen[1].dst_x == 420 && rects_seen[1].dst_y == 50 &&
           rects_seen[1].width == 320 && rects_seen[1].height == 240);
     CHECK(!present_window(s, CIUKI_DRM_BACK, &fb, &w) && rect_presents == 2 && stats().window_presents == 2);
+    /* Round 25: the record holds object 11 once and PRESENT_WINDOW passes
+     * that object (vmw_port_present_rects copies from it, not from the
+     * handle); a record of an unknown handle is refused (ENOENT) and keeps
+     * it; the next record (object 12) drops 11's reference. */
+    CHECK(rect_frame == (struct drm_gem_object *)&fake_bos[0] && fake_bos[0].refs == 1 && bo_holds == 1);
+    struct ciuki_drm_present unknown = p;
+    unknown.handle = 13;
+    CHECK(present(s, &unknown) == -ENOENT && fake_bos[0].refs == 1 && bo_holds == 1);
+    struct ciuki_drm_present next = p;
+    next.handle = 12;
+    CHECK(!present(s, &next) && !fake_bos[0].refs && fake_bos[1].refs == 1 && bo_puts == 1);
+    CHECK(!present_window(s, CIUKI_DRM_FRONT, &fb, &w) && rect_presents == 3 && rect_plane.handle == 12 &&
+          rect_frame == (struct drm_gem_object *)&fake_bos[1]);
     /* Another screen than the mode the owner set: refused, nothing sent. */
     struct fb_device other = fb;
     other.width = 800; other.height = 600;
     CHECK(present_window(s, CIUKI_DRM_FRONT, &other, &(struct render3d_window){ .x = 0, .y = 0, .count = 1,
-          .box = { { 0, 0, 64, 64 } } }) == -EACCES && rect_presents == 2);
+          .box = { { 0, 0, 64, 64 } } }) == -EACCES && rect_presents == 3);
     /* No box: nothing sent, the device has nothing in flight. */
     struct render3d_window none = { .x = 100, .y = 50 };
-    CHECK(!present_window(s, CIUKI_DRM_FRONT, &fb, &none) && rect_presents == 2);
+    CHECK(!present_window(s, CIUKI_DRM_FRONT, &fb, &none) && rect_presents == 3);
     /* The device's refusal fails that request alone. */
     rect_error = -EINVAL;
     CHECK(present_window(s, CIUKI_DRM_FRONT, &fb, &w) == -EINVAL && !stats().lost && !s->quarantined);
@@ -478,6 +517,8 @@ static void window(void)
           !strcmp(lost_why, "present_lost"));
     rect_error = 0;
     CHECK(!vmsvga_gallium_stop() && !lent && !vmsvga_gallium_live());
+    /* The client's close dropped the frame's reference exactly once. */
+    CHECK(!fake_bos[0].refs && !fake_bos[1].refs && bo_holds == 2 && bo_puts == 2);
     free(s);
 }
 

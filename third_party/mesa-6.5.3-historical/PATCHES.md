@@ -420,3 +420,47 @@ removed. Original archive/exposed source bytes remain unchanged.
     fill of the screen plane (the verifier admits it for a lease's own screen plane, never for a windowed client's). Host
     evidence: `tests/host/s3v_module_test.c front` (the whole plane, the last row too, the scissor and colour-mask cases
     on the CPU) and, over the real retained owner and a register-level chip, `tests/host/s3v_retained_test.c`.
+
+## Round 25: no null-base pointer arithmetic in the shared core's glDrawElements path
+
+43. `main/api_validate.c` and `tnl/t_draw.c` (build copy, shared core of every 6.5.3 family; `sdk/mesa-historical/build.py`
+    `patch_failure_paths`; fx-gpuhist round 25, addendum 2, reported by fx-tridentxp round 6). Both lines did arithmetic on a
+    null pointer (C99 6.5.6p8), which UBSan's pointer-overflow check stops under `glDrawElements`. (a)
+    `_mesa_validate_DrawElements` (api_validate.c:89) added the index byte count to `indices`, which is a buffer offset in
+    that branch (offset 0: NULL + bytes), and compared the result with the buffer's `Data + Size`; replaced by the integer
+    test of later Mesa, Mesa 7.11.2 `main/api_validate.c:236-242`: `index_bytes(type, count) >
+    ctx->Array.ElementArrayBufferObj->Size` (6.5.3 computes the same byte count in `indexBytes`). (b) `bind_indices`
+    (t_draw.c:289) added the client's index pointer to the null buffer object's NULL `Pointer` when no element buffer is
+    bound; now the mapping pointer is added only for a bound buffer object (`Name` nonzero) and a client pointer is used as
+    is, as later Mesa does: Mesa 21.3.9 `main/draw.c:1174-1176` (ADD_POINTERS on `IndexBufferObj`'s mapping only when an
+    index buffer object is bound) and `:1758-1764` (user indices passed as the pointer itself). The addresses Mesa reads
+    are unchanged in both cases (a draw whose index bytes exceed the bound buffer is now refused with upstream's own
+    warning, which the 6.5.3 pointer comparison against a heap address never did); no family needs a sanitizer exemption.
+
+## Round 25: the 3D state at the head of every ViRGE stream
+
+44. `s3v_transport.c` (CiukiOS glue, not upstream) and `s3v_context.h` (build copy: six private fields appended after
+    item 37's `transport_error`/`packet_remaining`). The original client writes a state block (`s3vStartPrimitive`:
+    `3DTRI_Z_BASE` or `3DLINE_Z_BASE`, 12 registers ending with `CMD_SET`) only when the primitive kind changes or a
+    state change cleared `restore_primitive`, and its `DMAOUT_CHECK` and `glFlush`/`glFinish` flush without clearing
+    it (only the swap does, `s3v_xmesa.c`): upstream relied on the chip's 3D registers keeping their values between
+    DMA buffers (they are written only by 3D packets; the 2D fills and the kernel's swap BitBLT use the 2D block). The
+    kernel verifier judges every stream on its own (`s3v_verify.c`: a stream that draws begins with a state block), so
+    a stream that began with a primitive (any frame flushed twice, any run longer than one 64 KiB buffer, every
+    `glDrawElements` after a draw) was refused. `gpuhist_s3v_reserve` now remembers the last state block and the
+    command record written after it, and repeats them in front of the first primitive packet of a stream that has no
+    state block; the values are those the chip already holds, so the rendering does not change. Host evidence:
+    `tests/host/s3v_module_test.c elements` (a second triangle after a flush, 2400 triangles across DMA buffers,
+    `glDrawElements` after a draw, every stream verified by the real verifier).
+
+## Round 25: what WineD3D needs from the ViRGE driver (build copy only, `sdk/mesa-historical/build.py`)
+
+45. `s3v_dd.c` `s3vInitExtensions` (was `/* None... */`) enables `GL_ARB_vertex_buffer_object` (`patch_s3v_extensions`):
+    Mesa 6.5.3's savage, mga and i915 drivers export it through `card_extensions`; the core's buffer objects serve it from
+    client memory and the context already creates the vbo module. WineD3D 9 calls `glBindBuffer` unconditionally
+    (`dlls/wined3d/texture.c wined3d_texture_gl_allocate_mutable_storage`) and crashed on the NULL entry point.
+46. `s3v_vb.c` `GET_VERTEX_SIZE()` is `1u << vertex_stride_shift` (`patch_s3v_vertex_stride`); it read `vertex_size`, which
+    nothing assigns (0), while the vertex store is indexed with `<< vertex_stride_shift` (64 bytes). Vertices created by the
+    clipper (`tnl/t_vb_cliptmp.h` -> `Render.Interp` -> `s3vRenderClippedPoly`) all landed on vertex 0 and the triangle read
+    zeros (edge registers 0x80000000). Other drivers keep the two equal: `mga/mgavb.c:93`, `mach64/mach64_vb.c:91`,
+    `i810/i810vb.c:109`. Test: `tests/host/test_gpuhist_r25_s3v_patches.py`; behaviour: the WineD3D harness (s3v).

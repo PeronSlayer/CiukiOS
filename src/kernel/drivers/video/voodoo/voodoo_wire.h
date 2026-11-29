@@ -12,9 +12,9 @@
 #ifndef CIUKI_VOODOO_WIRE_H
 #define CIUKI_VOODOO_WIRE_H
 #include <stdint.h>
-/* Family number in ciuki_drm_info.driver: the next free value after
- * sdk/gallium/ciuki_gallium.h CG_FAMILY_I915 (14). */
-#define CM_VOODOO_FAMILY 15u
+/* Family number in ciuki_drm_info.driver: fx-gpuhist round 25, 22, the next
+ * free id after 21 (15 is the classic i915's CM_I915_DRIVER_ID, older). */
+#define CM_VOODOO_FAMILY 22u
 enum {
     CM_VOODOO_QUERY = 0x50,    /* out: cm_voodoo_info (sst1InitGetDeviceInfo) */
     CM_VOODOO_OPEN,            /* in: cm_voodoo_open; out: cm_voodoo_info (MapBoard+Registers+VideoBuffers [+CmdFifo]) */

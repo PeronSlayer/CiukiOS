@@ -3684,7 +3684,7 @@ The other families, with what each needs to get the same window branch (all 16-b
 | R300 (11), NV30 (12), SVGA (13), i915 (14) (Gallium modules) | `sdk/gallium/frontend.c:137` (`visual_of`: 16-bit colour is `PIPE_FORMAT_B5G6R5_UNORM` for every Gallium family, NV30 included), `svga.c:183`, `i915.c:282`, `r300.c:248` ("16 is RGB565") | one kernel window present in the shared linuxdrm adapter: `linuxdrm_ciuki_driver.present_window` is NULL (`linuxdrm/adapter.c`), so the kernel refuses a window drawable's OPEN for all four (`drm.c drm_window_open_refused`). A present that copies the client's BO plane through the clip boxes onto a scanout of the same format (the model is Savage's `scanout_window_checked`, bpp-generic) serves the four at once; then `cm_driver.window_present = 1` in each module (the i915 module says 0) and the family in `gl_module_window16`. fx-gpuplat owns the adapter |
 | Savage (1) | done (round 22) | - |
 | MGA (2), SiS 300 (3), i810 (4), Unichrome (5), Rage 128 (6), Radeon R100/R200 (7), Mach64 (8), 3dfx Voodoo3-5 (9), nouveau classic (10) | `sdk/mesa/drivers/{radeon,nouveau,i810,i915}`'s configuration tables list RGB565 with Z16; the others by their Mesa classic driver's visual table (to be checked per family by its lane) | each family's kernel owner has `present_window = NULL` (`mach64`, `radeon2d`, `rage128`, `nv2d`, `sis`, `tdfx`, `unichrome` `mesa_owner.c`; `matrox` and `i810` omit the member in their designated initialiser): the copy through the clip of the client's colour plane onto the scanout, with the family's own engine or the CPU through its leased view, plus the module flag and the table entry. Per-family owners (fx-legacydrm families) |
-| Voodoo Graphics/Voodoo2 board (15) | board renders RGB565 whatever the desktop (`voodoo_board.c gl_board_format`) | full screen through the VGA pass-through relay by design (Windows 9x model); a windowed context stays on the primary adapter unless the user sets the board's window mode. Nothing to add |
+| Voodoo Graphics/Voodoo2 board (22; 15 until round 25, lead decision 4) | board renders RGB565 whatever the desktop (`voodoo_board.c gl_board_format`) | full screen through the VGA pass-through relay by design (Windows 9x model); a windowed context stays on the primary adapter unless the user sets the board's window mode. Nothing to add |
 | softpipe (0x8001) | software | none |
 
 ### Decision 4: a refused stream must not quarantine the device (shared core, every family)
@@ -3779,3 +3779,112 @@ family, the Gallium tests listed in the report; mutants per family in `build/cod
 Not done here (decisions for the lead): the Gallium adapter keeps the client's handle, not a GEM reference, between the record and the
 copy (repaints are refused with `-EAGAIN` after any later ioctl or MAP of the client); SiS 300 and Unichrome 3D owners at 16 bpp; the
 classic i915 adapter's driver id 15 equals `GL_MODULE_FAMILY_VOODOO`, so its 16-bit windows are not named in `gl_module_window16`.
+
+## fx-gpuhist round 25: the Gallium adapter holds the window's frame object (lead decision 2)
+**Upstream followed** (Linux v6.1.100, vendored under `third_party/linux-drm-6.1.100`):
+`drivers/gpu/drm/drm_gem_framebuffer_helper.c` `drm_gem_fb_init_with_funcs` looks each handle up once at framebuffer creation
+(`drm_gem_object_lookup`, which takes a reference; an unknown handle is `-ENOENT`, "Failed to lookup GEM object"), refuses an object
+smaller than `(height - 1) * pitch + width * cpp + offset` with `-EINVAL`, and stores the objects in `fb->obj[]`; `drm_gem_fb_destroy`
+drops them with `drm_gem_object_put`. A later `DRM_IOCTL_GEM_CLOSE` of the handle only removes the handle (`drm_gem.c`
+`drm_gem_handle_delete`), so the object lives until the framebuffer goes. The X server's Present copy reads the pixmap it holds
+(`present/present_execute.c` `present_execute_copy` -> `present/present.c` `present_copy_region`). The per-family copies follow the
+family's own lookup, with the object taken directly: vmwgfx `vmw_user_bo_ref` (`vmwgfx_drv.h:1576`, the reference
+`vmw_user_bo_lookup` would return), nouveau `nouveau_gem_ioctl_cpu_prep`'s body (`nouveau_gem.c:949-979`: `dma_resv_wait_timeout`
+of the write fences for 30 s, `nouveau_bo_sync_for_cpu`) before the existing CPU access rule, i915 `i915_gem_object_get(to_intel_bo())`
+where `i915_gem_object_lookup` stood, radeon `drm_gem_object_get` where `drm_gem_object_lookup` stood.
+
+**Layer** (`linuxdrm/linuxdrm.h`, `map.c`; minimal, documented in the seam): `linuxdrm_bo_hold(file, handle, &obj)`
+(`drm_gem_object_lookup` as one layer operation; `-ENOENT`, `-EIO` for a quarantined device or a lost owner),
+`linuxdrm_bo_put(file, obj)` (`drm_gem_object_put` as one operation of the file's device, before the file's release; on a quarantined
+device nothing is entered and the reference stays with the retained module, like every object of a quarantined module),
+`linuxdrm_bo_size(obj)` and `linuxdrm_bo_vmap_object(file, obj, view)` (the kernel view of a held object, its own reference, released by
+`linuxdrm_bo_vunmap`). The pointer is the Linux side's `struct drm_gem_object` (incomplete on the CiukiOS side, as `struct drm_file`
+already is). `linuxdrm_stats.bo_holds_ciuki` (appended) counts the references held.
+
+**Adapter.** PRESENT of a window client: shape and drawable checks as before, then `linuxdrm_bo_hold` and the `min_size` check of
+`drm_gem_fb_init_with_funcs` (rows beyond the object: `-EINVAL`, the reference dropped); a refused record keeps the previous picture.
+An accepted record drops the previous reference (`frame_drop`). The client's close (`ld_close`: CLOSE, the revoke's reap, the service's
+teardown and the accelerator stop all reach it) drops the last reference right before `linuxdrm_close`; `frame_drop` forgets the
+pointer first, so an unwound close that keeps the client cannot put it twice. `present_window_bo` gained a `struct drm_gem_object
+*frame` argument (the record's handle is never resolved again); the reference stays the adapter's.
+
+**The `-EAGAIN` repaint rule.** The desktop's exposure repaint (`R3D_WINDOW_REPAINT`) copies the last completed frame from the held
+object. The X server never repaints from a client's buffer (an exposure gets the window's own pixels or an Expose event), so that
+repaint is valid only while the object still holds the swapped frame. Kept: any request of the module after the record other than
+`DRM_IOCTL_GEM_CLOSE` refuses the repaint until the next record (a GPU write into the object always needs a request: CS, execbuffer,
+pwrite). Dropped: `DRM_IOCTL_GEM_CLOSE` (the object is held; the handle is no longer used) and MAP (a mapping changes nothing by
+itself, and CPU writes through any mapping, new or old, are the client's own rendering into its frame, which Linux's Present copy also
+shows as it finds it; the object cannot go away). Residual: a repaint may show CPU stores the client made after its swap without any
+request (an unsynchronized map), limited to the client's own window.
+
+**Ports** (object-based copy; the full-screen `present_bo` paths are unchanged):
+
+| Family | `present_window_bo` | Object path |
+| --- | --- | --- |
+| i915 gen3 | `intel2d/i915_platform.c` | `i915_port_present_blt_rects(file, frame, ...)` (`present.c` `open_fn` opens the held object in the present client); GTT fallback `i915_port_present_gtt_object` (`device.c` `present_fn`) |
+| NV30 | `nv2d/nouveau61_platform.c` | `reach_frame`: `nv61_cpu_reach_object` (GEM_CPU_PREP's wait and the pin on the object), `linuxdrm_bo_vmap_object`, rows checked against the view |
+| R300 | `radeon2d/kms_owner.c` | `radeon_kms_present_rects(file, frame, ...)` (`radeon_kms/device.c` `present_call`) |
+| SVGA | `vmwaresvga/vmwgfx_owner.c` | `vmw_port_present_rects(file, frame, ...)` (`vmwgfx/device.c` `do_present`) |
+
+Each object-based entry refuses a NULL object with `-EINVAL`.
+
+**Evidence** (host; measured in build/codex/r25/C-result.md): `linuxdrm_adapter_test.c` (real layer and test module behind `drm.c`: unknown handle `-ENOENT`, short object
+`-EINVAL`, neither recorded; after GEM_CLOSE of the handle PRESENT_WINDOW and the repaint get the held object, a record through the
+closed handle is refused and keeps it; a second frame frees the first; window close, revoke reap and a close with the handle open
+each drop the reference exactly once, `bo_holds_ciuki` 0 and every object freed); `gallium_map_test.c` (the Gallium wire end to end:
+the client unmaps and closes its handle after the swap, the repaint and PRESENT_WINDOW still copy its pixels, every screen pixel
+compared, the second frame destroys the first); per port: `i915_port_test.c` (blitter copy from a held object whose handle was closed,
+every byte compared), `gallium_i915_port_kernel.c` (GTT path of a held object), `vmwgfx_port_test.c` (BLIT_GMRFB_TO_SCREEN from the
+held object after GEM_CLOSE, every pixel compared), `radeon_kms_cp_test.c` (CPU copy from the held object after GEM_CLOSE),
+`nv2d_nv61_platform_test.c` and `vmwgfx_owner_test.c` (the owners pass the held object; references counted).
+
+**Reference accounting (checked in round 25).** One reference is taken per accepted PRESENT (`linuxdrm_bo_hold`, the lookup's
+reference, `bo_holds_ciuki` +1) and dropped once, by `frame_drop`, on the next accepted record or in `ld_close` (the close, the
+revoke's reap, the service teardown). A record refused after the lookup (rows beyond the object) drops its own reference at once.
+`linuxdrm_bo_put` on a quarantined device enters nothing, as for every object of a quarantined module. Each port takes its own
+reference for the duration of a copy (i915 `i915_gem_object_get`, NV30 `drm_gem_object_get` inside `reach`, radeon
+`drm_gem_object_get`, vmwgfx `vmw_user_bo_ref`) and releases it with the path it already had for the lookup's reference. The
+X server's Present pixmap reference (xserver `present/present.c`) is not vendored; the Linux citations above are.
+
+## fx-gpuhist round 25: the other lead decisions
+
+**Decision 3 (SiS 300 and Unichrome on 16 bpp desktops).** Both 3D owners now qualify on R5G6B5 desktops as well as
+XRGB8888, as Mesa 7.11.2 builds 16-bit visuals for them (`sis/sis_screen.c` `sisFillInModes(psp, bytesPerPixel * 8)`,
+`unichrome/via_screen.c` `viaFillInModes`), and openchrome `via_dri.c` builds GLX visuals for 16 and 32 bpp only, so a
+5:5:5 desktop stays refused. SiS colour pitch `ALIGNMENT(w * cpp, 4)` (`sis_alloc.c`), Unichrome colour pitch 32-byte
+aligned (Mesa `via_context.c` `buffer_align`); `sis3d_mesa_transfer` maps row by row onto the padded pitch. opengl32
+`gl_module_window16` lists families 3 and 5. Evidence and citations: `build/codex/r25/B-result.md` of the lane.
+
+**Decision 4 (driver id 15).** The classic Mesa 7.11.2 i915 driver keeps `CM_I915_DRIVER_ID` 15 (fx-i915 round 2, the
+older); the Voodoo Graphics/Voodoo2 board is family 22 (`voodoo_wire.h` `CM_VOODOO_FAMILY`, `sdk/voodoo/mesa/frontend.c`
+`CMV_FAMILY`, opengl32 `GL_MODULE_FAMILY_VOODOO`), and opengl32 names the classic i915 `GL_MODULE_FAMILY_I915_CLASSIC`
+15, which presents windows through the shared linuxdrm adapter (`gl_module_window16`).
+
+**Decision 5 (5:6:5 frames on 5:5:5 desktops and back).** The kernel converts after the family's own present, in the
+shared `drm.c` (`drm_present_convert`), with pixman 0.42.2's channel rule (`pixman-access.c` `convert_pixel`/
+`convert_channel`); the round 24 window refusal at OPEN is gone (`docs/validation/fx-gpuhist-r25-16bit-convert.md`).
+opengl32 no longer refuses a 5:5:5 full-screen lease for a 5:6:5 family (`present.c` `gl_mesa_lease`, the "format"
+refusal of q3gl16 and its round 17 exception `gl_mesa_lease_555_family` removed): the family's DRM OPEN decides
+whether its owner serves the mode, and the frame is converted after its present.
+
+**Decision 7 (Unichrome pitch).** The refusal of a pitch that is not a multiple of 8 stays: openchrome 0.6.0
+`via_exa_h2.c` `viaExaPrepareCopy_H2`/`viaExaPrepareSolid_H2` refuse `exaGetPixmapPitch() & 7`, and openchrome's screen
+pitch is `ALIGN_TO(width * cpp, 16)` (`via_memmgr.c`, `via_driver.c`), so it never meets one; it is now checked at
+qualification too (`uc3d_framebuffer_format`).
+
+**Decision 8 (WineD3D on 16 bpp desktops).** opengl32's private `gl_caps_window` (WineD3D's
+`WINED3DCAPS2_CANRENDERWINDOWED`) answers 1 on a 16 bpp DC for a family whose hardware renders windows at the desktop's
+depth (`gl_mesa_window_16bit_family`, the same answer the window branch of `gl_mesa_lease` gives a windowed context),
+as the Windows 98 drivers of these chips reported windowed rendering at 16 bpp.
+
+**Addendum 2 (Mesa 6.5.3 null-base pointer arithmetic).** `main/api_validate.c:89` and `tnl/t_draw.c:289` of the
+shared core are patched in the build copy as later Mesa does (Mesa 7.11.2 `api_validate.c:236-242`; Mesa 21.3.9
+`main/draw.c:1174-1176` and `:1758-1764`); `third_party/mesa-6.5.3-historical/PATCHES.md` item 43.
+
+**Found while testing addendum 2: the ViRGE state at the head of a stream.** The original s3v client writes its 3D
+state block only when the primitive kind changes and flushes full DMA buffers and `glFlush`/`glFinish` without
+re-emitting it, relying on the chip's 3D registers keeping their values; the kernel verifier judges each stream on its
+own and refused every stream that began with a primitive (a second draw after a flush, any run longer than one 64 KiB
+buffer, `glDrawElements` after a draw). The transport glue (`sdk/mesa-historical/s3v_transport.c`) now repeats the last
+state block and the command record written after it in front of the first primitive of such a stream: the values the
+chip holds, so rendering is unchanged and the verifier stays stateless (PATCHES.md item 44).

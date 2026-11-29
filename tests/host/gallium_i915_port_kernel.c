@@ -352,6 +352,20 @@ static int present(struct shim *s, const struct cg_drm_present_record *p)
                                      (uint64_t)(uintptr_t)rows, row, &USER));
         for (uint32_t y = 0; y < p->height; y++)
             CHECK(!memcmp(rows + (size_t)y * row, own.fb.mapped + (size_t)y * own.fb.pitch, row));
+        /* fx-gpuhist round 25 (lead decision 2): the window present's GTT
+         * path reads the object the adapter holds (linuxdrm_bo_hold), never
+         * the handle: the same rows. */
+        struct drm_gem_object *frame = NULL;
+        CHECK(!linuxdrm_bo_hold(s->file, p->handle, &frame) && frame);
+        unsigned char *again = malloc((size_t)row * p->height);
+        CHECK(again);
+        CHECK(!i915_port_present_gtt_object(s->file, frame, p->offset, p->pitch, row, p->height,
+                                            (uint64_t)(uintptr_t)again, row, &USER));
+        CHECK(!memcmp(again, rows, (size_t)row * p->height));
+        CHECK(i915_port_present_gtt_object(s->file, NULL, p->offset, p->pitch, row, p->height,
+                                           (uint64_t)(uintptr_t)again, row, &USER) == -EINVAL);
+        linuxdrm_bo_put(s->file, frame);
+        free(again);
         free(rows);
         s->presents++;
         return 0;

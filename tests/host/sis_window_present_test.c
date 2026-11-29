@@ -99,6 +99,71 @@ static void screen_is(const struct render3d_window *w, uint32_t plane)
         for (uint32_t x = 0; x < SCREEN_W; x++)
             assert(*pixel((y * SCREEN_W + x) * 4) == (inside(w, x, y) ? pattern(x - w->x, y - w->y, plane) : 0xaaaaaaaau));
 }
+/* fx-gpuhist round 25 (lead decision 3): the same window present on an R5G6B5 16 bpp desktop. The client renders RGB565
+ * (Mesa 7.11.2 sisFillInModes at 16 bpp) in planes of pitch ALIGNMENT(w * 2, 4) (sis_alloc.c); every box is one
+ * BLIT_DEPTH_16 blit (sisCopyBuffer, bytesPerPixel 2) to the 2048-byte scanout, executed here on 16-bit pixels. */
+static uint16_t pattern16(uint32_t x, uint32_t y, uint32_t plane) { return (uint16_t)((x * 7u + y * 13u + 1u) ^ (plane << 13)); }
+static uint16_t *pixel16(uint32_t at) { return (uint16_t *)(hw.vram + at); }
+#define PLANE16_W 637u
+static void fill16(const struct ciuki_drm_info *info)
+{
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) *pixel16(i * 2) = 0xaaaau;
+    for (uint32_t y = 0; y < PLANE_H; y++)
+        for (uint32_t x = 0; x < PLANE16_W; x++) {
+            *pixel16(info->front + y * info->color_pitch + x * 2) = pattern16(x, y, 1);
+            *pixel16(info->back + y * info->color_pitch + x * 2) = pattern16(x, y, 2);
+        }
+    hw.blits = 0;
+}
+static void screen16_is(const struct render3d_window *w, uint32_t plane)
+{
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++)
+            assert(*pixel16((y * SCREEN_W + x) * 2) == (inside(w, x, y) ? pattern16(x - w->x, y - w->y, plane) : 0xaaaau));
+}
+static void desktop16(void)
+{
+    struct sis_engine engine = {.generation = SIS_300, .active = true, .cpu_safe = true,
+        .io = {NULL, read_io, write_io, index_read, index_write, now, drain, NULL},
+        .fb = {.present = true, .mapped = hw.vram, .red_size = 5, .red_pos = 11, .green_size = 6, .green_pos = 5, .blue_size = 5,
+               .generation = 42, .width = SCREEN_W, .height = SCREEN_H, .bpp = 16, .pitch = SCREEN_W * 2, .size = SCREEN_W * SCREEN_H * 2}};
+    struct sis3d_device device = {.engine = &engine, .heap = {0x400000, 0xc00000}, .generation = 42,
+        .mode_width = SCREEN_W, .mode_height = SCREEN_H, .qualified = true, .minimum_passed = true, .fullsize_qualified = true,
+        .perspective_qualified = true, .memory = {NULL, memory_read, memory_write, enter, leave}};
+    struct render3d_service *s = calloc(1, sizeof(*s)); assert(s);
+    s->backend = sis3d_backend(); s->device = &device; s->generation = 42; s->admission = true;
+    s->heap_first = device.heap.first; s->heap_end = device.heap.first + device.heap.bytes;
+    s->host = (struct render3d_host){.alloc = allocate, .free = release};
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_OPEN, .token = 4, .generation = 42, .width = PLANE16_W, .height = PLANE_H,
+        .format = 16, .levels = 16, .bytes = sizeof(info)};
+    assert(!drm_dispatch(s, 10, &a, &info, sizeof(info), &engine.fb, true) && info.color_bits == 16 && info.color_pitch == 1276);
+    fill16(&info);
+    uint32_t saved[0x10000 / 4]; memcpy(saved, hw.regs, sizeof(saved));
+    struct render3d_window w = {.x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                .box = {{100, 50, 420, 530}, {420, 50, 737, 290}}};
+    struct ciuki_w32_render3d_args p = a; p.kind = CIUKI_DRM_PRESENT_WINDOW; p.bytes = 0; p.resource = CIUKI_DRM_FRONT;
+    assert(!drm_present_window(s, 10, &p, &engine.fb, &w));
+    assert(hw.blits == 2 && !hw.locks && hw.module == 0x40 && !memcmp(saved, hw.regs, sizeof(saved)));
+    screen16_is(&w, 1);
+    fill16(&info); p.resource = CIUKI_DRM_BACK;
+    assert(!drm_present_window(s, 10, &p, &engine.fb, &w) && hw.blits == 2);
+    screen16_is(&w, 2);
+    /* The full-screen present of the 16-bit plane. */
+    fill16(&info); a.kind = CIUKI_DRM_PRESENT; a.bytes = 0;
+    assert(!drm_dispatch(s, 10, &a, NULL, 0, &engine.fb, true) && hw.blits == 1);
+    struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE16_W, PLANE_H}}};
+    screen16_is(&whole, 1);
+    /* A 32 bpp screen for the 16-bit client: refused before any access. */
+    unsigned writes = hw.writes; p.resource = CIUKI_DRM_FRONT;
+    struct fb_device other = engine.fb; other.bpp = 32; other.pitch = SCREEN_W * 4;
+    assert(drm_present_window(s, 10, &p, &other, &w) == -EACCES && hw.writes == writes);
+    a.kind = CIUKI_DRM_CLOSE; assert(!drm_dispatch(s, 10, &a, NULL, 0, &engine.fb, true) && !s->drm);
+    free(s);
+    printf("SiS 300 window present on an R5G6B5 16 bpp desktop: two boxes of a 637-pixel-wide RGB565 window (plane pitch "
+           "1276) blitted as BLIT_DEPTH_16 from the front or back plane, the full-screen present, every other screen pixel "
+           "untouched, a 32 bpp screen refused PASS\n");
+}
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -194,6 +259,11 @@ int main(void)
     assert(drm_present_window(s, 10, &p, &engine.fb, &w) == -EACCES);
     printf("SiS 300 window present: an engine that never goes idle after the copy is the owner's fault: 3D lost, "
            "the next request refused PASS\n");
-    free(s); free(hw.vram);
+    free(s);
+    /* A fresh owner and heap on the 16 bpp desktop (the lost 300 above stays lost). */
+    hw.busy = false; hw.hang_after = 0; memset(hw.regs, 0, sizeof(hw.regs)); hw.module = 0x40;
+    memset(hw.vram, 0x7d, 0x1000000);
+    desktop16();
+    free(hw.vram);
     return 0;
 }
