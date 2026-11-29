@@ -207,3 +207,140 @@ game:
    (>= 20 ms) 0 in every play window (boot 93 n=24: 37655 us, 1).
 6. `group=vm_perf_sched ... wait_ms=sum/max`: max at most 10 (boot 93
    n=24: 41).
+
+## Round 2 (lead decisions 2026-11-29 14:58)
+
+Host only, same boundary as section 4. Evidence: `build/codex/boot93-duke3d-s1.log`
+and `-s2.log` (private, excerpt line numbers).
+
+### R2.1 Full-screen entry and return
+
+Boot 93 firmware timeline of the first entry (s1, mode 13h, `video-claim` at
+2074075 to the last `bios-return` at 2076554): PreInit and ScreenInit VBE
+initialisation 54 ms ("initializing int10" twice: PreInit's VBE info and mode
+pool, then ScreenInit's `VBEExtendedInit`; the "less strict filter" line is a
+second in-memory validation pass of the same pool, no BIOS call), 4F04h
+DL=00h/01h/01h 6+110+190 ms (ScreenInit's state save), 4F02h 118h 386 ms, a
+4F14h/0003h panel repair 382 ms, `VESALeaveVT`'s 4F04h DL=02h 30 ms and second
+4F02h 118h 448 ms, another panel repair 364 ms, then the client's own
+`INT 10h AX=0013h` 462 ms. A later entry (s2, mode 3, screen already
+initialised) ran only the `VESALeaveVT` restore (42+457 ms), a panel repair
+(416 ms) and the client's mode set (411 ms); the return ran `VESAEnterVT`'s
+4F02h (553 ms) and a panel repair (536 ms). Every one of the seven panel
+repairs of the boot answered `bios_ax=004f bios_error=-5` (4F14h/0003h
+succeeds, SR31 bit 4 stays clear) and was completed by the register.
+
+So the probe is already cached: PreInit's mode pool survives
+`vesa_ddx_forget` for the boot (`xddx_config_same`), and no later entry
+repeated it. The costs were the restore nobody needs and the BIOS panel
+call that never works on this machine. Changes (`biosvm.c`, `ddx.c`):
+
+1. A DOS full screen leaves the VESA screen as `xf86VTSwitch` does (vtSema
+   off, `vesa_ddx_release`) instead of `VESALeaveVT`, whose
+   `VESASaveRestore(MODE_RESTORE)` (xf86-video-vesa 2.3.0 `vesa.c`) restores
+   the desktop mode the client overwrites in its next call. Windows 98 does
+   not restore the desktop either: the display driver is disabled and the
+   DOS VM's own INT 10h sets its mode (Windows 3.1 DDK, Virtual Device
+   Adaptation Guide, VDD and display driver; section 2). The first entry of
+   a boot still runs `VESAScreenInit` (the snapshot suspend and
+   `VESACloseScreen` restore); the return still runs `VESAEnterVT`.
+2. The panel route is probed once per boot (and again after a resume): once
+   4F14h/0003h has answered 004Fh and left SR31 dark, later repairs use the
+   SR31 register at once (`[display] panel_route bios=dark`, then
+   `method=register bios_error=-95`), as Linux `savagefb_blank` lights the
+   panel (fx-panelbios sources).
+3. Records: `[biosvm] fullscreen_begin mode= screen=init|kept|away ms=
+   bios_calls= desktop_sets= panel_calls= client_sets= panel_bios=`,
+   `[biosvm] fullscreen_end ...`, and for a client call of 100 ms or more
+   `[biosvm] fullscreen_ports fn= distinct= dropped= top=` (the three most
+   trapped ports; VGA ports are lent and never trap), which names what the
+   BIOS waits on in its 400-1100 ms mode sets (633 traps in mode 13h's 462 ms,
+   558 in 4F02h 103h's 1111 ms, not named in boot 93).
+
+Host model (`tests/host/v86_test.c` `test_fullscreen_t23_timing`: production
+broker and VESA driver, the T23's per-call firmware times and panel
+behaviour from boot 93): first entry 2513 -> 1247 ms, return 860 -> 470 ms,
+later entry 1327 -> 451 ms (before: the same test against HEAD's `biosvm.c`,
+`ddx.c`, `ddx.h`; boot 93: 2604, 1095, 1495 ms). What remains is firmware
+time the BIOS itself spends: ScreenInit once per boot and the client's own
+mode set, which Windows 98 also runs through the BIOS in the VM.
+
+### R2.2 Steady timer exit cost
+
+Boot 93 in play (s2 n=12..48): timer exits 79.8-81.7 us each, against
+48.9-51.7 us before the game's protected-mode full screen (n=1..4);
+`vm_perf_phase cause=timer` entry 11.8-12.5 us (the kernel's tick handler),
+dispatch 2.5-2.7, handler 0, tail 61.0-64.7, return 3.2-3.3 us; the clock
+turn (`vm_perf_service timer_us/ticks`) 16.8-17.2 us a tick in play against
+6.6-7.0 before (the SB16 DMA timeline: `audio_us` 7.0 against 0.9). 86.5 %
+of the ticks run that turn inline in the timer exit's tail (`[dosvm] clock`
+inline 44620 -> 96535, signalled 15056 -> 23141 over 60 s).
+
+Host model (`tests/host/dosvm_exit_bench.c` `duketimer_bench`): a DOS/4GW
+client in protected mode with IF set, the virtual PIT at the game's 1443 Hz
+(vm_perf_irqlat 7214 IRQ 0 per 5 s), a PM IRQ 0 handler, the tick having
+interrupted the worker; production code throughout. Per exit 7563 host
+instructions (5.24 ns each on the T23 by the fx-claude-exitcost fit: 39.6 us),
+of which the PM IRQ 0 delivery is the largest step. Its own steps
+(`DPMI_DELIVER_PROBE`, compiled out in the kernel): the frame push
+(`handler_frame`) 1758, of which its three 4-byte `dosvm_write` calls 1336
+(each re-translates and re-checks a range `dpmi_ptr` has just validated);
+`dosvm_irq_release` 781; `dpmi_push_record` 219; descriptor checks 312+202+288.
+The clock turn adds 1172, including a second `dosvm_pit_sync` right after
+its own (only the BIOS clock between them).
+
+Windows 98 keeps the timer cheap by doing little per tick: VTD simulates the
+rate the VM programmed and VPICD builds the interrupt frame at the VM's next
+event processing; the frame is three words on the locked stack. Changes:
+
+1. `handler_frame` writes the frame as one store of its validated range
+   (`dpmi_dispatch.c`): same bytes and order, same EFAULT; exception frames
+   (eight words) included.
+2. `dosvm_clock_turn` releases owed IRQs without a second PIT sync
+   (`irq_release(v, synced)`, `dosvm_irq.inc`); the time between the two is
+   taken by the next sync because `wall_at` did not move.
+
+After: 6674 instructions per exit (-889, -11.8 %; 35.0 us by the same fit),
+clock turn 1018 (-154), PM IRQ frame push about 490 instead of 1336 (before:
+the same bench built against HEAD's sources, `build/host/r2-before`, removed
+after). The bench checks `<= 7100`. Not cut, with numbers: the kernel's tick
+handler (12.5 us of every timer exit, not in the model), the 768 preemptions
+a second (below), `fs_checkpoint_frame_check` 570, `emulate` 426,
+`d_services` 343, `if_clear_sync` 322 instructions. VME/PVI: Duke runs in
+protected mode, where VME does not apply and PVI is off
+(`vm_perf_pvi enabled=0`); its `pm_flags` exits cost 19 ms per 5 s. The
+virtual PIC/PIT ports (`pit_pic`) 11 ms per 5 s.
+
+Scheduler hand-off: `vm_perf_sched` (s2 1878, 60 buckets of at least 1 s)
+`pre=46091 wait_ms=11083/41`: the worker was preempted 768 times a second,
+waiting 240 us on average; `[cpu] switches=8082 wakeups=4275` per 2 s.
+Windows 98 lets a VM run at least its minimum time slice (`MinTimeSlice`,
+default 20 ms, KB Q83436; `Set_Time_Slice_Granularity`, Windows 3.1 DDK)
+and raises another thread only for device events (Windows 95 DDK, Execution
+Priority, `Adjust_Execution_Time`). This lane does not change scheduler
+policy (decision for the lead, see the report).
+
+### R2.3 What changes the watched ancestor during play
+
+In code: the shortcut roots are the user's and the common Programs, the
+Desktop, `/Games`, `/Programs` and the built-in entries'
+`<Settings>/Shell Links` (`links_watch_roots`). The last is created only when
+a built-in entry's properties are saved (`builtin_link.h`), so it is the
+root setup leaves missing; its nearest existing ancestor is the Settings
+folder (`/system/settings`, or the session's native Settings folder: the
+same `ciuki_settings_path` spelling), which holds `desktop.cfg`. Not the
+parent of `/Games`: `/Games` exists (the game runs from it).
+
+`desktop.cfg` is saved by `cfg_write_at`: `mkstemp` of a temporary file in
+that folder and `rename` over the file, two name events, then two fsyncs.
+After every links scan `desk_links_refresh` runs `icons_layout`, which with
+auto-arranged icons sets `want_save` without comparing positions. Before
+round 1 an ancestor signal rebuilt every watch and forced a scan, whose
+refresh saved `desktop.cfg`, which signalled the ancestor again. Boot 93
+shows that cycle: each `links-watch` job is followed by a `desktop#59`
+barrier (3072 bytes 853 ms, 2560 bytes 809 ms, 1536 bytes 19 ms, s2 1251/1257/1266; 3072 bytes
+814 ms, 2560 bytes 400 ms, 0 bytes, s2 3555/3564/3572), then the next signal.
+Round 1's probe rule already breaks it (a probe arms nothing and forces no
+scan). The `[desktop] links watch` record now ends `missing=` with the kinds
+of the roots watched through an ancestor (u, c, d, g, p, b; `b` = Shell
+Links), so the trial log confirms which root it is without printing a path.

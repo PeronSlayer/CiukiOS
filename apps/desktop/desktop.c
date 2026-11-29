@@ -4958,6 +4958,33 @@ static unsigned links_watch_roots(const char *programs, char out[][260], unsigne
     if (n<cap && links_builtin_path(programs,out[n],260)) subtree[n++]=0;
     return n;
 }
+/* fx-duke3dperf round 2: the kind of each root of links_watch_roots, in its
+ * order, for the record (no path: a profile path names its user): u the
+ * user's Programs, c common Programs, d Desktop, g /Games, p /Programs,
+ * b the built-in entries' Settings/Shell Links. */
+static unsigned links_watch_kinds(const char *programs, char *out, unsigned cap)
+{
+    unsigned n=0;
+    const char *common=profile_common_folder(36);
+    static const char kind[]={'c','d','g','p'};
+    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) out[n++]='u';
+    for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots) && n<cap;r++) {
+        const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
+        if (root) out[n++]=r<sizeof(kind) ? kind[r] : '?';
+    }
+    if (n<cap) out[n++]='b';
+    return n;
+}
+/* The kinds of the roots watched through an ancestor ("-": none). */
+static void links_watch_missing(const struct links_watch_set *w, const char *programs, char *out, size_t cap)
+{
+    char kinds[LINKS_WATCH_MAX+8]; unsigned n=links_watch_kinds(programs,kinds,sizeof(kinds)); size_t at=0;
+    unsigned mask=0;
+    for (unsigned k=0;k<w->count && k<LINKS_WATCH_MAX;k++) if (w->ancestor[k]) mask|=w->serves[k];
+    for (unsigned r=0;r<n && r<32 && at+1<cap;r++) if (mask&(1u<<r)) out[at++]=kinds[r];
+    if (!at && cap>1) out[at++]='-';
+    if (cap) out[at<cap ? at : cap-1]=0;
+}
 static int links_watch_open_dir(void *ctx, const char *path)
 {
     (void)ctx;
@@ -5004,10 +5031,12 @@ static void links_watch_turn(struct desktop *d)
         cp_job_finish(&j->job);
         links_watch=j->fresh; j->fresh=(struct links_watch_set){0};
         d->links_watched=links_watch.count && !links_watch.unwatched;
-        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u reason=%s kept=%u probed=%u armed=%u closed=%u ms=%llu\n",
+        char missing[16];
+        links_watch_missing(&links_watch,j->programs,missing,sizeof(missing));
+        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u reason=%s kept=%u probed=%u armed=%u closed=%u ms=%llu missing=%s\n",
                 links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors,
                 links_watch_why(links_watch.why),links_watch.kept,links_watch.probed,links_watch.armed,links_watch.closed,
-                (unsigned long long)j->ms);
+                (unsigned long long)j->ms,missing);
         /* A change between the last scan and the arming of a new watch is
          * not lost. Kept watches stayed armed, and a probe that found its
          * roots still missing armed nothing: no scan (fx-duke3dperf). */

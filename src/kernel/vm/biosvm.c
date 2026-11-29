@@ -1692,11 +1692,27 @@ static void ddx_leave(void)
     video_aperture(false);
     ddx_budget=0; ddx_logged=false; ddx_panel_phase=0; ddx_panel_resume=false;
 }
+/* fx-duke3dperf round 2: the firmware work of one DOS full-screen entry or
+ * return, for its summary record (biosvm_video_fullscreen_begin/_end):
+ * every video BIOS call, the mode sets among them (ciuki_panel_mode_call:
+ * 4F02h, AH=00h, 4F04h DL=02h) made for the desktop driver, the S3 panel
+ * calls (4F14h) and the client's own mode sets (fullscreen_call). */
+static struct { uint32_t calls, desktop_sets, panel, client_sets; } video_tx;
+static void video_tx_count(const struct biosvm_regs *r, bool client)
+{
+    uint16_t ax=(uint16_t)r->eax;
+    video_tx.calls++;
+    if (ax==CIUKI_PANEL_S3_EXTBIOS) video_tx.panel++;
+    else if (ciuki_panel_mode_call(r->interrupt,ax,(uint16_t)r->edx)) {
+        if (client) video_tx.client_sets++; else video_tx.desktop_sets++;
+    }
+}
 /* One BIOS call against the transaction budget. Negative errno. */
 static int video_call(struct biosvm_regs *r, bool durable)
 {
     int e=0;
     if (!video_active) return -V86_EIO;
+    video_tx_count(r,false);
     if (durable) {
         if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","in",r);
         e=display_fullscreen_checkpoint("bios-call",0);
@@ -1746,11 +1762,34 @@ static bool panel_guarded(unsigned interrupt, uint16_t ax, uint16_t dx)
  * sees a failed firmware call exactly as for the mode set itself (the VESA
  * driver's failed request and vesa_ddx_forget, the Savage DDX's borrowed
  * executed-error quarantine, video_finish's recovery/quarantine). */
+/* fx-duke3dperf round 2: the BIOS route is probed once and its answer kept.
+ * T23 boot 93 recorded it seven times out of seven (boot sync, two Savage
+ * DDX leases, three DOS full-screen entries, two returns): 4F14h/0003h
+ * returned 004Fh with the LCD already in the BIOS's device set (devices
+ * 02->02) and SR31 bit 4 was clear after it (bios_error=-5), so the SR31
+ * register lit the panel every time; and each try cost 360-540 ms of panel
+ * sequencing between the mode set's return and the transaction's next step
+ * (s1 2074842->2075224, s2 2148294->2148710 and 2380516->2381052). Linux
+ * savagefb_blank lights a panel by SR31 alone, no BIOS call (fx-panelbios
+ * sources). Once this boot's BIOS has answered 004Fh and left SR31 dark, the
+ * repairs that follow use the register at once (method=register,
+ * bios_error=-95: no firmware service asked). A resume asks the BIOS again
+ * (its panel state may differ after the power transition). */
+static bool panel_bios_dark;
+static void panel_bios_learn(const struct ciuki_panel_fix *f, const char *phase)
+{
+    if (panel_bios_dark || f->transport_error || f->bios_ax!=0x004F || f->bios_error!=-5) return;
+    panel_bios_dark=true;
+    klog("[display] panel_route bios=dark phase=%s sr31=%02x->%02x devices=%02x->%02x method=%s",
+         phase ? phase : "-",f->power.sr31,f->power.sr31_after,f->devices_old,f->devices_new,
+         ciuki_panel_method_name(f->method));
+}
 static int panel_restore(const struct ciuki_panel_guard *g, bool bios, const char *phase)
 {
     struct ciuki_panel_fix fix;
     const struct ciuki_panel_bios s3={0,panel_s3};
-    unsigned action=ciuki_panel_guard_end(&panel_io,bios ? &s3 : 0,g,&fix);
+    unsigned action=ciuki_panel_guard_end(&panel_io,bios && !panel_bios_dark ? &s3 : 0,g,&fix);
+    panel_bios_learn(&fix,phase);
     if (ciuki_panel_guard_changed(g,action)) display_panel_record(phase ? phase : "vbe",&fix);
     return fix.transport_error;
 }
@@ -2141,6 +2180,7 @@ int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
     ddx_enter(false,false); ddx_panel_phase="boot-bios";
     const struct ciuki_panel_bios s3={0,panel_s3};
     (void)ciuki_panel_savage_sync(&panel_io,&s3,stale,out);
+    panel_bios_learn(out,"boot-bios"); /* fx-duke3dperf round 2 */
     ddx_leave();
     ddx_hardware_changed(); /* the VESA driver re-reads the screen at its next use */
     /* fx-panelbios round 2: a 4F14h call that did not complete (fault,
@@ -2283,6 +2323,7 @@ int biosvm_video_power_state(bool restore)
         struct vesa_ddx_result result;
         uint16_t mode=ddx_desktop_mode ? ddx_desktop_mode : g_boot.vbe_mode;
         ddx_panel_resume=true; /* fx-panelbios round 2 (ddx_int10) */
+        panel_bios_dark=false; /* fx-duke3dperf round 2: ask the BIOS again after the power transition */
         e=ddx_desktop(mode,ddx_desktop_timed ? ddx_desktop_crtc : 0,0x77FF,&result);
         power_video_left=false;
     }
@@ -2302,8 +2343,9 @@ void biosvm_video_state_snapshot(struct biosvm_video_state *out)
 /* f3-20/fx-biosvm2: persistent display ownership for an exclusive client,
  * no guest forwarding. The VGA leases stay claimed between begin and end. */
 /* DOS inventory and mode setting are separate from the desktop driver's
- * filtered X screen. The DDX leaves/restores the desktop once per lease;
- * subsequent DOS modes retain that snapshot and the existing VGA claims. */
+ * filtered X screen. The DDX leaves the desktop once per lease (no restore:
+ * ddx_hand_over) and EnterVT sets it again at the end; DOS modes in between
+ * retain its snapshot and the existing VGA claims. */
 static bool fullscreen_known(uint16_t mode, bool *packed)
 {
     bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
@@ -2329,6 +2371,7 @@ static int fullscreen_call(struct biosvm_regs *r, bool vbe)
     uint64_t io=firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]+
         firmware.stats.insn[V86_INS]+firmware.stats.insn[V86_OUTS];
     unsigned function=(uint16_t)r->eax;
+    video_tx_count(r,true);
     e=submit(r,ddx_budget<DDX_CALL_MS ? ddx_budget : DDX_CALL_MS,0);
     uint64_t elapsed=deadline_after_ms(0)-begin;
     ddx_budget=elapsed>=ddx_budget ? 0 : ddx_budget-(uint32_t)elapsed;
@@ -2337,6 +2380,28 @@ static int fullscreen_call(struct biosvm_regs *r, bool vbe)
     klog("[biosvm] fullscreen_exec fn=%04x elapsed_ms=%llu io_traps=%llu result=%d",function,elapsed,
         firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]+
         firmware.stats.insn[V86_INS]+firmware.stats.insn[V86_OUTS]-io,e);
+    /* fx-duke3dperf round 2: which ports the BIOS trapped on (VGA ports are
+     * lent and never trap): virtual PIT/61h delay loops or other devices.
+     * Boot 93: 633 traps in mode 13h's 462 ms, 558 in 4F02h 103h's 1111 ms,
+     * not named. The three most trapped of the call's first VIDEO_PORTS
+     * distinct ports (port, r/w, count; 0000-0: none). */
+    if (elapsed>=100 && video_port_count) {
+        unsigned top[3]={VIDEO_PORTS,VIDEO_PORTS,VIDEO_PORTS};
+        for (unsigned i=0;i<video_port_count;i++)
+            for (unsigned k=0;k<3;k++)
+                if (top[k]==VIDEO_PORTS || video_ports[i].count>video_ports[top[k]].count) {
+                    for (unsigned j=2;j>k;j--) top[j]=top[j-1];
+                    top[k]=i; break;
+                }
+        uint16_t p[3]; char w[3]; uint32_t n[3];
+        for (unsigned k=0;k<3;k++) {
+            bool on=top[k]<VIDEO_PORTS;
+            p[k]=on ? video_ports[top[k]].port : 0; n[k]=on ? video_ports[top[k]].count : 0;
+            w[k]=!on ? '-' : video_ports[top[k]].write ? 'w' : 'r';
+        }
+        klog("[biosvm] fullscreen_ports fn=%04x distinct=%u dropped=%u top=%04x%c%u,%04x%c%u,%04x%c%u",function,
+             video_port_count,video_port_dropped,p[0],w[0],n[0],p[1],w[1],n[1],p[2],w[2],n[2]);
+    }
     int logged=retained ? display_fullscreen_record("bios-return",e) : display_fullscreen_checkpoint("bios-return",e);
     return e ? e : logged;
 }
@@ -2385,6 +2450,33 @@ static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59
     }
     return e;
 }
+/* fx-duke3dperf round 2: the desktop screen's part of a DOS full-screen
+ * entry. Windows 98 disables the display driver and lets the DOS VM's own
+ * INT 10h set its mode (Windows 3.1 DDK Virtual Device Adaptation Guide:
+ * the VDD saves the VM's video state and the display driver repaints at
+ * the return); the X server's VT switch (VESALeaveVT) instead restores the
+ * console state ScreenInit saved, here the desktop mode itself, with a
+ * 4F04h DL=02h and a second 4F02h of mode 118h that the client's mode set
+ * overwrites in the next call: T23 boot 93 s2, 42 + 457 ms of BIOS time
+ * and 416 ms of panel repair before mode 3. The screen now leaves without
+ * that restore (vesa_ddx_release, no hardware access); the return's
+ * EnterVT sets the desktop mode as before. A screen not initialized yet
+ * (the first entry of a boot: the loader set the boot mode, the boot's
+ * panel sync forgot the driver's screen) still runs ScreenInit, which
+ * takes the desktop snapshot that suspend (VESALeaveVT) and CloseScreen
+ * restore. Returns which: "init", "kept" or "away" (already released). */
+static int ddx_hand_over(const char **screen)
+{
+    struct vesa_ddx_status st;
+    *screen="-";
+    if (ddx_open()) return -V86_EIO;
+    vesa_ddx_status(&st);
+    if (st.state==VESA_DDX_AWAY) { *screen="away"; return 0; }
+    *screen=st.state==VESA_DDX_ACTIVE ? "kept" : "init";
+    int e=st.state==VESA_DDX_ACTIVE ? 0 : ddx_ensure();
+    if (!e && vesa_ddx_release()) e=-V86_EIO;
+    return e;
+}
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
 {
     bool packed;
@@ -2392,23 +2484,28 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     int e=biosvm_video_prepare();
     if (e) return e;
     kmutex_lock(&request_mutex);
+    const char *screen="-";
+    uint64_t began=g_ticks;
+    memset(&video_tx,0,sizeof(video_tx));
     if (fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)) { e=-EBUSY; goto done_fs; }
     if ((e=video_owner("fullscreen_begin"))) goto done_fs;
     if ((e=display_fullscreen_checkpoint("video-claim",0))) goto done_fs;
     if ((e=claim_video())) goto done_fs;
     ddx_enter(true,false); ddx_panel_phase="dos-fullscreen";
-    /* Save/leave the desktop for VGA and VBE clients alike. No guest mode
+    /* Leave the desktop for VGA and VBE clients alike. No guest mode
      * becomes a driver screen or overwrites its desktop snapshot. */
-    e=ddx_ensure();
-    if (!e) e=ddx_leave_vt();
+    e=ddx_hand_over(&screen);
     if (!e) {
         e=fullscreen_set_mode(mode,packed,NULL,info);
     }
-    /* Driver initialization/VT leave can touch hardware too. Retain the
-     * same claims for rollback after any recoverable entry failure. */
+    /* Driver initialization can touch hardware too. Retain the same
+     * claims for rollback after any recoverable entry failure. */
     fullscreen_video=!family_disabled(BIOS_VIDEO);
     ddx_leave();
     if (!fullscreen_video && !family_disabled(BIOS_VIDEO) && release_video()) e=-V86_EIO;
+    klog("[biosvm] fullscreen_begin mode=%x screen=%s ms=%llu bios_calls=%u desktop_sets=%u panel_calls=%u client_sets=%u panel_bios=%s result=%d",
+         mode,screen,g_ticks-began,video_tx.calls,video_tx.desktop_sets,video_tx.panel,video_tx.client_sets,
+         panel_bios_dark ? "dark" : "asked",e);
 done_fs:
     kmutex_unlock(&request_mutex);
     return e;
@@ -2659,12 +2756,17 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
     memset(&fullscreen_window,0,sizeof(fullscreen_window));
     bool recovery=video_recovering;
     struct vesa_ddx_result result;
+    uint64_t began=g_ticks;
+    memset(&video_tx,0,sizeof(video_tx));
     ddx_enter(true,true); ddx_panel_phase="dos-return";
     e=ddx_desktop(mode,ddx_desktop_timed && mode==ddx_desktop_mode ? ddx_desktop_crtc : 0,0x7FFF,&result);
     if (!e) memcpy(info,result.info,256);
     ddx_leave();
     fullscreen_video=false;
     e=video_finish(e,recovery);
+    /* fx-duke3dperf round 2: the return's firmware work (EnterVT: one 4F02h). */
+    klog("[biosvm] fullscreen_end mode=%x ms=%llu bios_calls=%u desktop_sets=%u panel_calls=%u panel_bios=%s result=%d",
+         mode,g_ticks-began,video_tx.calls,video_tx.desktop_sets,video_tx.panel,panel_bios_dark ? "dark" : "asked",e);
 done_restore:
     kmutex_unlock(&request_mutex);
     return e;

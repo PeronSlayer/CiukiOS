@@ -3419,7 +3419,7 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
     if (g_tsc_per_ms) dosvm_pit_sync(v);
     else if (elapsed) dosvm_pit_advance(v, elapsed);
     dosvm_bios_clock(v);
-    dosvm_irq_release(v);
+    irq_release(v, g_tsc_per_ms != 0); /* fx-duke3dperf round 2: synced just above */
     uint64_t audio = dosvm_perf_clock();
     bool pending = dosvm_audio_advance(v, elapsed);
     uint64_t end = dosvm_perf_clock();

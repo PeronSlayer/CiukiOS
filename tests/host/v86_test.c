@@ -107,8 +107,32 @@ static char panel_phase[32];
 static struct ciuki_panel_fix panel_fix;
 void display_panel_record(const char *phase,const struct ciuki_panel_fix *f)
 { CHECK(phase && f); panel_records++; snprintf(panel_phase,sizeof(panel_phase),"%s",phase); panel_fix=*f; }
+/* fx-duke3dperf round 2: the T23's video BIOS as boot 93 recorded it seven
+ * times: every mode set leaves SR31 bit 4 clear although its device set
+ * names the LCD, and 4F14h/0003h answers 004Fh and leaves it clear too
+ * (`panel_power ... sr31=00->10 ... method=register devices=02->02
+ * bios_ax=004f bios_error=-5`; at the boot sync sr31=10->10). */
+static bool panel_bios_darkens;
 static void panel_bios_mode_set(void)
-{ if (panel_model) panel_sr[0x31]=(uint8_t)(panel_lcd_on ? panel_sr[0x31]|0x10 : panel_sr[0x31]&~0x10); }
+{ if (panel_model) panel_sr[0x31]=(uint8_t)(panel_lcd_on && !panel_bios_darkens ? panel_sr[0x31]|0x10 : panel_sr[0x31]&~0x10); }
+/* fx-duke3dperf round 2: firmware time per video BIOS call on the T23,
+ * boot 93 (build/codex/boot93-duke3d-s1.log / -s2.log, fullscreen_step
+ * ticks between bios-call and bios-return, fullscreen_exec elapsed_ms):
+ * 4F02h 386/448/457/553 ms (s1 2074456-2074842, 2075259-2075707; s2
+ * 2147837-2148294, 2379963-2380516), INT 10h AH=00h 13h/3 462/411/672 ms,
+ * 4F04h DL=01h 110/190 ms, DL=02h 30/42 ms, DL=00h 6 ms; 4F14h/0003h: the
+ * 364-536 ms between a mode set's return and the next step, which held
+ * only the panel repair (s1 2074842-2075224, s2 2148294-2148710). The rest
+ * (4F00h, 4F01h, 4F03h, 0F00h) took 0-1 ms. In the model every call adds
+ * its time to the tick clock. */
+static bool t23_timing;
+static unsigned t23_call_ms(unsigned ax, unsigned bx, unsigned dx)
+{
+    if (ax==0x4F02 || ax<=0x13) return 450;
+    if (ax==0x4F04) return (dx&255)==1 ? 150 : (dx&255)==2 ? 36 : 6;
+    if (ax==0x4F14) return bx==0x0003 ? 380 : 5;
+    return 1;
+}
 int display_fullscreen_record(const char *step,int result)
 { (void)result;CHECK(step);video_records++;return 0; }
 int display_fullscreen_checkpoint(const char *step,int result)
@@ -435,6 +459,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
         CHECK(vm_memory(0, 0xA0000, 0x20000, true) == ram + 0xA0000);
         CHECK(video_call_count < ARRAY_SIZE(video_calls));
         if (video_call_count < ARRAY_SIZE(video_calls)) video_calls[video_call_count++] = (uint16_t)ax;
+        if (t23_timing) g_ticks += t23_call_ms(ax, initial->tf.ebx & 0xFFFF, initial->tf.edx & 0xFFFF);
         if (video_fault_ax && ax==video_fault_ax) execution_fault=2;
         live.tf.eax = ax == video_fail_ax ? 0x014F : 0x004F;
         /* fx-vesaddx: the driver's buffers are its real-mode pages; the
@@ -544,7 +569,8 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             else if (bx==0x0103) live.tf.ecx=0xA0|panel_devices;
             else {
                 panel_devices=initial->tf.ecx&0xF; panel_lcd_on=!!(initial->tf.ecx&2);
-                if (panel_lcd_on) panel_sr[0x31]|=0x10;
+                if (panel_lcd_on && !panel_bios_darkens) panel_sr[0x31]|=0x10;
+                else if (panel_bios_darkens) panel_sr[0x31]&=~0x10;
             }
         }
         else if (ax == 0x4F03) live.tf.ebx = video_readback ? video_readback :
@@ -1364,6 +1390,7 @@ static void boot_fixture(bool irq_reservations)
     memset(firmware_bitmap,255,sizeof(firmware_bitmap));video_records=video_native_io=0;
     ddx_opened=false; ddx_pages=0; ddx_desktop_mode=0; ddx_desktop_timed=false; power_video_left=false;
     ddx_panel_width=ddx_panel_height=0; memset(&video_state,0,sizeof(video_state));
+    panel_bios_dark=false; memset(&video_tx,0,sizeof(video_tx)); t23_timing=panel_bios_darkens=false; /* fx-duke3dperf */
     video_fail_sticky=video_dac8=false; video_dac_bits=6; video_vbe_version=0x300; video_readback=0;
     video_normalized_clock=0; memset(video_palette,0,sizeof(video_palette));
     video_bank=video_window_number=0;video_granularity=65536;video_window_start=0xA0000;
@@ -1936,15 +1963,16 @@ static void test_fullscreen_calls(void)
     video_checkpoint_error=0;
     unsigned checkpoints=video_checkpoints;
     /* Exclusive lease in a standard VGA mode: the desktop screen is
-     * initialized, VESALeaveVT restores its saved state, then the client's
-     * own AH=00h/0Fh requests. */
+     * initialized (its snapshot) and leaves without VESALeaveVT's restore
+     * (fx-duke3dperf round 2), then the client's own AH=00h/0Fh requests. */
     CHECK(!biosvm_video_fullscreen_begin(0x13,NULL));
     CHECK(video_checkpoints>checkpoints);
-    CHECK(ddx_ran(VESA_DDX_SCREENINIT) && ddx_ran(VESA_DDX_LEAVEVT));
+    CHECK(ddx_ran(VESA_DDX_SCREENINIT) && !ddx_ran(VESA_DDX_LEAVEVT));
     CHECK(fullscreen_video && video_claimed && video_lease_count==4);
     CHECK(!video_active && !firmware.io && !vm_memory(0,0xA0000,1,false));
     CHECK(video_current_mode==0x13 && video_calls[video_call_count-2]==0x13 && video_calls[video_call_count-1]==0x0F00);
-    CHECK(video_state.queries==1 && video_state.saves==2 && video_state.restores==1 && video_state.bytes==1024);
+    CHECK(video_state.queries==1 && video_state.saves==2 && !video_state.restores && video_state.bytes==1024);
+    CHECK(video_calls_of(0x4F02)==1 && logged("fullscreen_begin mode=13 screen=init"));
     CHECK(!video_state.query_result && !video_state.save_result && !video_state.restore_result);
     uint8_t info[256];
     CHECK(biosvm_video_switch(0x111,info)==-EBUSY);
@@ -1975,7 +2003,7 @@ static void test_fullscreen_calls(void)
     CHECK(biosvm_video_fullscreen_begin(0x1F0,info)==-EINVAL && !video_call_count);
     CHECK(!biosvm_video_fullscreen_begin(0x101,info) && fullscreen_video && video_current_mode==0x101);
     CHECK(video_set_bx==0x4101 && info[25]==8 && getword(info+18,2)==640);
-    CHECK(ddx_ran(VESA_DDX_SCREENINIT) && ddx_ran(VESA_DDX_LEAVEVT));
+    CHECK(ddx_ran(VESA_DDX_SCREENINIT) && !ddx_ran(VESA_DDX_LEAVEVT));
     unsigned saves=video_state.saves;
     vesa_ddx_trace_reset();
     CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_current_mode==0x118 && !video_claimed);
@@ -1987,8 +2015,9 @@ static void test_fullscreen_calls(void)
     vesa_ddx_trace_reset(); video_call_count=0;
     CHECK(!biosvm_video_fullscreen_begin(0x112,info) && video_set_bx==0x4112);
     CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_set_bx==0xC118);
-    CHECK(ddx_ran(VESA_DDX_LEAVEVT) && ddx_ran(VESA_DDX_ENTERVT) && !ddx_ran(VESA_DDX_SWITCHMODE));
-    puts("PASS biosvm full-screen: desktop LeaveVT/EnterVT, direct DOS VBE ID/depth, persistent snapshot/leases, oversized state and failed-set return");
+    CHECK(!ddx_ran(VESA_DDX_LEAVEVT) && ddx_ran(VESA_DDX_ENTERVT) && !ddx_ran(VESA_DDX_SWITCHMODE));
+    CHECK(logged("fullscreen_begin mode=112 screen=kept") && logged("bios_calls=3 desktop_sets=0 panel_calls=0 client_sets=1"));
+    puts("PASS biosvm full-screen: desktop leaves without its LeaveVT restore (ScreenInit snapshot once) and returns by EnterVT, direct DOS VBE ID/depth, persistent snapshot/leases, oversized state and failed-set return");
 }
 static void test_fullscreen_mode_chain(void)
 {
@@ -2075,14 +2104,18 @@ static void test_fullscreen_large_state(void)
         video_state_blocks=sizes[n];
         uint8_t info[256];
         CHECK(!biosvm_video_fullscreen_begin(0x13,info));
-        CHECK(video_state.bytes==sizes[n]*64 && video_state.saves==2 && video_state.restores==1 && fullscreen_video && video_claimed);
+        CHECK(video_state.bytes==sizes[n]*64 && video_state.saves==2 && !video_state.restores && fullscreen_video && video_claimed);
         CHECK(!biosvm_video_fullscreen_end(0x118,info));
         /* Intervening firmware may alter the real-mode pages: the driver
          * reloads every byte from its own copy (pstate) before a restore,
-         * which the BIOS model checks byte by byte. */
+         * which the BIOS model checks byte by byte. Since fx-duke3dperf
+         * round 2 a DOS full screen leaves without that restore; suspend
+         * (VESALeaveVT) still makes it. */
         memset(ram+BIOSVM_VIDEO_STATE+PAGE_SIZE,0xCC,BIOSVM_VIDEO_STATE_SIZE-PAGE_SIZE);
         memset(ram+BIOSVM_SCRATCH+0x800,0xDE,0x800);
-        CHECK(!biosvm_video_fullscreen_begin(0x13,info) && video_state.restores==2 && !video_state.restore_result);
+        CHECK(!biosvm_video_power_state(false) && video_state.restores==1 && !video_state.restore_result);
+        CHECK(!biosvm_video_power_state(true) && video_current_mode==0x118);
+        CHECK(!biosvm_video_fullscreen_begin(0x13,info) && video_state.restores==1 && !video_state.restore_result);
         CHECK(!biosvm_video_fullscreen_end(0x118,info));
         CHECK(video_current_mode==0x118 && !video_claimed && !fullscreen_video);
         for (unsigned i=0x500;i<0x800;i++) CHECK(ram[BIOSVM_SCRATCH+i]==0xA7);
@@ -2103,7 +2136,7 @@ static void test_fullscreen_large_state(void)
         boot_fixture(true); unreserved_page=BIOSVM_VIDEO_STATE+page*PAGE_SIZE;
         CHECK(biosvm_video_prepare()==-EFAULT && !initialized && !low_pt);
     }
-    puts("PASS fx-biosvm2 VBE: BX=0001/003B/007F state round trips from the driver's copy, isolated scratch/stack, zero/oversize state restored by mode, reservation refusal");
+    puts("PASS fx-biosvm2 VBE: BX=0001/003B/007F state round trips from the driver's copy (suspend's LeaveVT; a DOS full screen leaves without it), isolated scratch/stack, zero/oversize state restored by mode, reservation refusal");
 }
 
 static void test_apm_cmos(void)
@@ -2344,6 +2377,74 @@ static void test_video_panel_round2(void)
           panel_fix.method==CIUKI_PANEL_METHOD_BIOS);
     panel_model=false;g_boot.panel_source=0;
     puts("PASS fx-panelbios round 2 real BIOS VM: a dark panel stays dark across desktop mode sets after the BIOS was told (a DOS full screen still lights it, fx-dosblack); a 4F14h repair that does not complete fails the transaction (desktop recovery armed, boot sync error, borrowed Savage call quarantined) while a BIOS refusal stays non-fatal; a failed mode set gives the panel back by register; the resume restore keeps round-1 behaviour; read-back recorded apart");
+}
+/* fx-duke3dperf round 2: Duke Nukem 3D's DOS full-screen entries and
+ * returns of T23 boot 93 on the production broker and VESA driver, with
+ * the T23's firmware time per call (t23_call_ms) and its panel behaviour
+ * (panel_bios_darkens). Boot 93: first entry (s1, mode 13h) vm-park to
+ * fullscreen=1 2604 ms, VM parked 2637 ms; later entry (s2, mode 3)
+ * 1495 ms, parked 1544 ms; return (s2) firmware-restore to desktop-restored
+ * 1095 ms. Before this round the model gives 2.5 s, 1.3 s and 0.9 s of
+ * firmware time for the same calls (CIUKI_V86_T23_REPORT=1 prints them). */
+static void test_fullscreen_t23_timing(void)
+{
+    uint8_t info[256];
+    struct ciuki_panel_fix fix;
+    bool report=getenv("CIUKI_V86_T23_REPORT")!=0;
+    /* Boot: the loader's mode 118h lit by register (boot 93 line 343); the
+     * boot sync asks the BIOS once: 004Fh, SR31 dark, the register again
+     * (line 626). From then on the panel route is the register. */
+    panel_fixture(1,0x1c); panel_bios_darkens=true; t23_timing=true;
+    CHECK(!biosvm_video_panel_sync(true,&fix) && fix.method==CIUKI_PANEL_METHOD_REGISTER && fix.bios_ax==0x004F &&
+          fix.bios_error==-5 && (panel_sr[0x31]&0x10));
+    CHECK(panel_bios_dark && logged("[display] panel_route bios=dark phase=boot-bios"));
+    unsigned s3=video_calls_of(0x4F14), sets=video_calls_of(0x4F02);
+    /* First entry of the boot (s1): the driver's first screen takes the
+     * desktop snapshot (ScreenInit: one save pair, one 4F02h of 118h); no
+     * VESALeaveVT restore, no second 118h, the panel by register. */
+    uint64_t t0=g_ticks;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && fullscreen_video && video_current_mode==0x13);
+    uint64_t first=g_ticks-t0;
+    panel_sr[0x31]|=0x10; /* dosvm_fullscreen.c panel_guard (fx-dosblack) after the client's mode set */
+    CHECK(video_state.saves==2 && !video_state.restores && video_calls_of(0x4F02)==sets+1 && video_calls_of(0x4F14)==s3);
+    CHECK(logged("fullscreen_begin mode=13 screen=init") && logged("desktop_sets=1 panel_calls=0 client_sets=1 panel_bios=dark result=0"));
+    CHECK(panel_records>=1 && panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_fix.bios_error==-95 &&
+          !strcmp(panel_phase,"dos-fullscreen"));
+    CHECK(first<=1300);
+    /* Its return: EnterVT sets 118h, the register relights the panel. */
+    unsigned records=panel_records; t0=g_ticks;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    uint64_t back=g_ticks-t0;
+    CHECK(video_current_mode==0x118 && (panel_sr[0x31]&0x10));
+    CHECK(video_calls_of(0x4F02)==sets+2 && video_calls_of(0x4F14)==s3 && panel_records==records+1 &&
+          !strcmp(panel_phase,"dos-return") && panel_fix.bios_error==-95);
+    CHECK(logged("fullscreen_end mode=118") && logged("desktop_sets=1 panel_calls=0 panel_bios=dark result=0"));
+    CHECK(back<=500);
+    /* A later entry (s2, mode 3): the driver's screen leaves without a
+     * firmware call; the client's mode set is the entry's only one. */
+    unsigned calls=video_call_count; t0=g_ticks;
+    CHECK(!biosvm_video_fullscreen_begin(3,NULL) && video_current_mode==3);
+    uint64_t later=g_ticks-t0;
+    panel_sr[0x31]|=0x10; /* fx-dosblack, as above */
+    CHECK(video_call_count==calls+2 && video_calls[calls]==0x0003 && video_calls[calls+1]==0x0F00);
+    CHECK(video_state.saves==2 && !video_state.restores && logged("fullscreen_begin mode=3 screen=kept"));
+    CHECK(logged("bios_calls=2 desktop_sets=0 panel_calls=0 client_sets=1 panel_bios=dark result=0"));
+    CHECK(later<=460);
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_current_mode==0x118 && (panel_sr[0x31]&0x10));
+    if (report) printf("t23 model ms: first entry %llu, return %llu, later entry %llu\n",
+                       (unsigned long long)first,(unsigned long long)back,(unsigned long long)later);
+    /* Suspend still leaves through VESALeaveVT (the ScreenInit snapshot,
+     * restored from the driver's copy) and a resume asks the BIOS again. */
+    CHECK(!biosvm_video_power_state(false) && video_state.restores==1 && !video_state.restore_result && panel_bios_dark);
+    CHECK(video_calls_of(0x4F14)==s3);
+    CHECK(!biosvm_video_power_state(true) && video_current_mode==0x118 && (panel_sr[0x31]&0x10));
+    CHECK(video_calls_of(0x4F14)==s3+3 && panel_bios_dark && logged("[display] panel_route bios=dark phase=power"));
+    /* A BIOS that lights the panel keeps being asked (fx-panelbios round 1). */
+    panel_fixture(0,0x1c); t23_timing=true;
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info) && !panel_bios_dark && panel_fix.method==CIUKI_PANEL_METHOD_BIOS);
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && !panel_bios_dark);
+    panel_model=false; g_boot.panel_source=0; t23_timing=panel_bios_darkens=false;
+    puts("PASS fx-duke3dperf round 2 real BIOS VM on the T23 firmware model: a DOS full screen leaves the VESA screen without its LeaveVT restore (no 4F04h DL=02h, no second 4F02h of the desktop mode; the first entry of a boot still takes the ScreenInit snapshot), the panel route is probed once per boot and resume (004Fh with SR31 dark: register at once), entry/return summary records");
 }
 static void test_video_indexed(void)
 {
@@ -3259,7 +3360,7 @@ int main(int argc,char **argv)
     test_dpms();
     test_display_start();
     test_video_calls();
-    test_video_timing_limits();test_video_panel();test_video_panel_round2();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
+    test_video_timing_limits();test_video_panel();test_video_panel_round2();test_fullscreen_t23_timing();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();

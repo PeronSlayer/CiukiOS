@@ -65,6 +65,13 @@ int vesa_ddx_set_mode(const struct vesa_ddx_request *, struct vesa_ddx_result *)
 /* Exclusive lease and suspend: VESALeaveVT restores the state saved by
  * ScreenInit. -ENODEV without an initialized screen. */
 int vesa_ddx_leave_vt(void);
+/* fx-duke3dperf round 2: the hardware goes to a client that sets its own
+ * mode at once (a DOS full screen). The screen leaves the VT as
+ * xf86VTSwitch does (vtSema off) without VESALeaveVT's restore of the
+ * ScreenInit state, which that client's mode set overwrites in its next
+ * call. No hardware access; the next vesa_ddx_set_mode runs EnterVT.
+ * -ENODEV without an active screen. */
+int vesa_ddx_release(void);
 /* VESACloseScreen: restore the saved state and palette, release the screen. */
 int vesa_ddx_close_screen(void);
 /* The hardware state was changed behind the driver (reset, text console):

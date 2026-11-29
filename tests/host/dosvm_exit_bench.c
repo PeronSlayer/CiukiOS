@@ -5,6 +5,9 @@
  * DOSVM_EXIT_PROBE), recorded as host instructions and TSC cycles. */
 static void exit_probe(unsigned step);
 #define DOSVM_EXIT_PROBE(step) exit_probe(step)
+/* fx-duke3dperf round 2: the PM IRQ delivery's own steps (dpmi_dispatch.c). */
+static void deliver_probe(unsigned step);
+#define DPMI_DELIVER_PROBE(step) deliver_probe(step)
 #define main dosvm_tests_main
 #include "dosvm_test.c"
 #undef main
@@ -24,6 +27,15 @@ static void exit_probe(unsigned step)
         probe_cycles[step] += cycles - probe_last_cycles;
     } else probe_exits++;
     probe_last_insn = insn_count(); probe_last_cycles = (long long)__builtin_ia32_rdtsc();
+}
+#define DELIVER_PROBE_STEPS 17u
+static long long deliver_insn[DELIVER_PROBE_STEPS], deliver_last;
+static __attribute__((unused)) void deliver_probe(unsigned step)
+{
+    if (!probe_on) return;
+    long long insn = insn_count();
+    if (step) deliver_insn[step] += insn - deliver_last;
+    deliver_last = insn_count();
 }
 static uint64_t exit_ns(void)
 {
@@ -874,6 +886,94 @@ static void exit_probe_bench(void)
     perf_switch(0); destroy(v, true); empty();
     tsc_clock_hook = 0; g_tsc_per_ms = rate; g_cpu_vme = false; arch_vme_install(0, false);
 }
+/* fx-duke3dperf round 2: Duke Nukem 3D's host timer exit as T23 boot 93
+ * ran it (build/codex/boot93-duke3d-s2.log): a DOS/4GW client in
+ * protected mode with IF set, the virtual PIT at the game's rate (IRQ 0
+ * 7214 times per 5 s window, vm_perf_irqlat: 1443 Hz, divisor 827), a PM
+ * IRQ 0 handler (INT 31h/0205h), and the PIT top half (dosvm_tick) having
+ * interrupted the VM's own worker, so the exit's tail runs the clock turn
+ * inline (fx-t34-dos; boot 93: 86.5 % of ticks, `[dosvm] clock` inline
+ * 44620->96535, signalled 15056->23141). Each exit is one host tick later
+ * (1.13 GHz fake TSC). The handler's EOI and IRET run between exits,
+ * outside the measurement. Production code throughout; host instructions
+ * per exit by probe step, with and without the inline clock turn. T23:
+ * timer exits 82 us each (vm_perf_cost cause=timer 4159/339845 us),
+ * phases entry 12.5 / dispatch 2.7 / handler 0 / tail 61.0 / return
+ * 3.2 us (vm_perf_phase n=12). Returns the instructions per exit with the
+ * clock turn. */
+static long long duketimer_case(const char *name, bool clock, unsigned n)
+{
+    struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, true);
+    CHECK(in_pm());
+    perf_switch(v);
+    v->dpmi.cli_settled = true; v->dpmi.cli_miss_tick = 0; if (g_ticks < 5000) g_ticks = 5000;
+    uint16_t code = (uint16_t)cur.tf.cs;
+    cur.tf.ebx = 8; cur.tf.ecx = code; cur.tf.edx = 0x700; int31(v, 0x0205); CHECK(!cf());
+    uint32_t control = 0x36; CHECK(!dosvm_io(v, 0x43, 1, true, &control));
+    device_out(v, 0x40, 0x3B); device_out(v, 0x40, 0x03);   /* divisor 827: 1442.8 Hz */
+    v->monitor.pic[0].imr &= (uint8_t)~1u;
+    v->started = clock; v->ticks = g_ticks; /* dosvm_tick serves a started VM only */
+    const struct v86_frame game = cur;
+    uint64_t delivered = v->monitor.stats.delivered[0];
+    long long total = 0, insn_sum = 0;
+    unsigned measured = 0;
+    memset(probe_insn, 0, sizeof(probe_insn)); memset(probe_cycles, 0, sizeof(probe_cycles)); probe_exits = 0;
+    memset(deliver_insn, 0, sizeof(deliver_insn));
+    /* Pass 0: whole-exit totals with the marks off (their PMU reads are not
+     * in the figure); pass 1: the same exits marked, for the breakdown. */
+    for (unsigned pass = 0; pass < 2; pass++) for (unsigned i = 0; i < 64 + n; i++) {
+        cur = game; v->monitor.vif = true;
+        cost_tsc += 1130000u; g_ticks++;
+        if (clock) { struct task *was = g_current; g_current = v->task; dosvm_tick(); g_current = was; }
+        bool count = i >= 64;
+        probe_on = pass && count;
+        long long a = insn_count();
+        cost_step(v, 0x20, 0);
+        long long b = insn_count();
+        probe_on = false;
+        CHECK(!left);
+        if (count && !pass) { insn_sum += b - a; measured++; }
+        if (in_pm() && cur.tf.eip == 0x700 && (uint16_t)cur.tf.cs == code) {
+            cur.tf.eax = 0x20; static const uint8_t eoi[] = {0xE6, 0x20};
+            exec(v, eoi, sizeof(eoi), 13, 0);
+            pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
+        }
+    }
+    total = measured ? insn_sum / measured : -1;
+    unsigned irqs = (unsigned)(v->monitor.stats.delivered[0] - delivered);
+    printf("duketimer_bench case=%s exits=%u irq0=%u inline_turns=%u host_insn=%lld", name, measured, irqs,
+           v->clock_inline_ticks, total);
+    if (probe_exits == measured) for (unsigned s = 1; s < EXIT_PROBE_STEPS; s++)
+        if (probe_insn[s]) printf(" %s=%lld", probe_names[s], probe_insn[s] / (long long)measured);
+    printf("\n");
+    static const char *const deliver_names[DELIVER_PROBE_STEPS] = {"start", "irq_resync", "irq_release",
+        "return_resume", "armed_observe", "if_recovery", "flags_boundary", "pic_pending", "return_unstep",
+        "enter_pm_handler_end", "isr_ack", "handler_live", "push_record", "frame_end", "hf_nested_seg", "hf_ptr", "hf_writes"};
+    printf("duketimer_deliver case=%s", name);
+    for (unsigned s = 1; s < DELIVER_PROBE_STEPS; s++)
+        printf(" %s=%lld", deliver_names[s], measured ? deliver_insn[s] / (long long)measured : 0);
+    printf("\n");
+    CHECK(irqs >= 2 * n);       /* one IRQ 0 per exit at least: the game's rate is above the host tick */
+    if (clock) CHECK(v->clock_inline_ticks >= 2 * n);
+    v->started = false;
+    perf_switch(0); destroy(v, true); empty();
+    return total;
+}
+static void exit_duketimer_bench(void)
+{
+    const unsigned n = 4000;
+    uint64_t rate = g_tsc_per_ms, ticks = g_ticks;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    long long plain = duketimer_case("pm_irq0_delivery", false, n);
+    long long inlined = duketimer_case("pm_irq0_delivery_clock_turn", true, n);
+    if (plain > 0 && inlined > 0)
+        printf("duketimer_bench clock_turn_insn=%lld t23_est_us_at_5.24ns=%.1f\n", inlined - plain, inlined * 5.24 / 1000);
+    /* fx-duke3dperf round 2: 7563 before (three guarded copies for the PM
+     * IRQ frame, a second PIT sync in the clock turn), 6675 after, x86-64
+     * clang -O2. The bound sits between them. */
+    if (inlined > 0) CHECK(inlined <= 7100);
+    tsc_clock_hook = 0; g_tsc_per_ms = rate; g_ticks = ticks;
+}
 int main(void)
 {
     const unsigned n=20000;
@@ -885,12 +985,14 @@ int main(void)
     if (getenv("CIUKI_VM_EXIT_PROBE")) { exit_probe_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EMS_BENCH")) { exit_ems_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_MPUPOLL_BENCH")) { exit_mpupoll_bench(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_DUKETIMER_BENCH")) { exit_duketimer_bench(); free(ram); return 0; }
     exit_cost_bench();
     exit_ems_bench();
     exit_dpmichain_bench();
     exit_duke3c4_bench();
     exit_oplwrite_bench();
     exit_mpupoll_bench();
+    exit_duketimer_bench();
     exit_poll_bench();
     exit_time_bench();
     struct dosvm *v=exit_vm(false);
