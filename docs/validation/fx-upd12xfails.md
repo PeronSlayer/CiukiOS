@@ -169,3 +169,117 @@ once per frame under TCG at about a third of real time). The failure on
    QEMU calibration, or accept the documented intermittency.
 3. Logon and account service: same SIGPIPE class as w32srv (see the audit
    above).
+
+## Round 2 (lead decisions of 2026-11-29 18:36)
+
+Analysis and implementation after `date -Iseconds` 2026-11-29T18:55:45+01:00.
+No QEMU run, no image build.
+
+### Decision 1: the harness presses again a key the game never saw
+
+Implemented in the shared step engine of the DOS calibrations
+(`scripts/test/dos_calibrate.py` `Session`, used by the explorer and by every
+`acc-install-*` replay through `InstallSession`). The product's key delivery is
+unchanged (fx-dukekeys stands).
+
+A step is eligible only when its whole input is one plain key (one action, one
+key, no modifier, no text: `repress_code`), so a key pressed again never
+overtakes a later key of the same step. After the press the engine looks for
+that key's exposure record (`[dosvm] key vm= gen= seq= code=… why=…`,
+`src/kernel/vm/dosvm_kbd.c` `dosvm_kbd_report`): the first record of the
+calibration VM with the key's set-1 code after the press, with a sequence
+number above the last record already attributed (`KeyWatch`). It presses the
+key again when, and only when:
+
+- the record's `why` is `queued` (the guest read the make after the host had
+  released the key: `kbd_pop` `d->catchup`) or `no-foreground` (no foreground
+  execution of the game while the key was down): `dos_keys.NEVER_SEEN`;
+- the step's screen has not left the previous step's final states
+  (`Settle.changed` false, judged no earlier than two samples after the press,
+  `REPRESS_LOOK`). A game that latches the last make in its own handler sees
+  even a `queued` key (Wolf3D `IN_Ack` reads `LastScan`), and its screen then
+  moves: no second press. The first step of a run has no previous screen and
+  is never pressed again;
+- the step has had fewer than `REPRESS_MAX` (2) re-presses.
+
+A passing settle waits for the key's record, at most `REPRESS_RECORD_WAIT`
+(15 s of host time; the VM prints the record at its next report, one
+`DOSVM_SERIAL_INTERVAL` = 2 s of guest time, 3.1–6.3 s of host time at the
+measured guest/host rates 0.32–0.65). A VM that has printed no exposure record
+(an image before fx-dosreg, the runner's scripted fakes) never holds a settle.
+Each re-press is recorded in the step's row and state (`represses`: time, key,
+serial line, record `seq`, `why`, `us`) and in its stimuli (the second key).
+
+Applied to the failing runs: `1ca73a63` sound-setup-21 (`y`, seq 555,
+`why=queued us=106`, Confirm dialog unchanged) and `6c526b60` sound-setup-14
+(second `down`, seq 530, `why=queued us=110`) are both single-key steps after
+a captured previous screen, so both keys would have been pressed again.
+
+Set-1 codes (`dos_keys.SET1`): QEMU keycodemapdb `data/keymaps.csv`, columns
+"QEMU QKeyCode" and "AT set1 keycode" (0xe0XX = E0 prefix, recorded by the VM
+as bit 8), <https://raw.githubusercontent.com/qemu/keycodemapdb/master/data/keymaps.csv>,
+checked against the codes printed in `1ca73a63`/`6c526b60`. `pause` (E1
+sequence), `print` (keymaps.csv gives the Alt+SysRq code 0x54) and `menu`
+(keymaps.csv E0 1E, Linux KEY_MENU) have no unambiguous code and are never
+pressed again. Wolf3D's polling of `Keyboard[]` and latching of `LastScan`:
+id Software `WL_MENU.C` (`Confirm`, `HandleMenu`) and `ID_IN.C`:
+`INL_KeyService` sets `LastScan` and `Keyboard[k]` on a make and clears only
+`Keyboard[k]` on a break; `IN_CheckAck` (used by `IN_Ack`) returns true on
+`LastScan`, <https://raw.githubusercontent.com/id-Software/wolf3d/master/WOLFSRC/ID_IN.C>.
+
+The gameplay routes of the `acc-dos-*` cases (acceptance steps, not this
+engine) are not changed; Wacky Wheels is decision 2 (the lead's QEMU
+calibration of the speed-independent route), and its quit Escs were read
+live, so this rule would not have applied there.
+
+### Decision 3: the SIGPIPE class in every service
+
+Sources: POSIX `write()` and `send()` (EPIPE, "A SIGPIPE signal shall also be
+sent to the thread", MSG_NOSIGNAL),
+<https://pubs.opengroup.org/onlinepubs/9799919799/functions/send.html>;
+POSIX `exec`: "signals set to be ignored (SIG_IGN) by the calling process
+image shall be set to be ignored by the new process image",
+<https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html>;
+wineserver `server/main.c` `main`: `signal( SIGPIPE, SIG_IGN );`; Dropbear
+`src/svr-main.c` `commonsetup()`: `signal(SIGPIPE, SIG_IGN)`
+(<https://raw.githubusercontent.com/mkj/dropbear/master/src/svr-main.c>);
+this port's Dropbear restores `SIG_DFL` before it executes a session's
+program (`dbutil.c`, `apps/sshd/patches/0001-ciukios-port.patch`).
+
+Kernel facts (this tree): SIGPIPE is posted before EPIPE by `channel_send`
+(`src/kernel/proc/channel.c`, a peer whose side is closed), by
+`channel_pipe_rw` (a pipe without a reader) and by a socket send without
+`MSG_NOSIGNAL` (`src/kernel/net/lwip/sockets.c`). On a security service link
+a peer that exited or closed normally is revoked, and the send returns
+`-ESRCH` before that branch (`channel.c`, `c->service && c->revoked[peer]`);
+SIGPIPE there needs a closed but not revoked peer. PID 1 has no signal
+actions, so the services it starts begin with every signal at its default;
+`proc_prepare` (`src/kernel/proc/process.c`) passes ignored dispositions to a
+child, so programs the desktop starts already inherit its ignored SIGPIPE.
+
+| Process (started by) | SIGPIPE before | Sends that can meet a vanished peer, and their failure handling | Change |
+| --- | --- | --- | --- |
+| logon (PID 1) | default | `lgn_reply` (links.c): logs "reply failed", retires the link; `auth_send`: drops the AUTH link | ignored first in `apps/logon/main.c` |
+| logon-ui (PID 1) | default (libdeskui ignores it only in `du_window_open`, never called here) | `client_send` (logon_proto.c): closes the link, callers reconnect once | ignored first in `apps/logon/ui_main.c` |
+| accounts (PID 1) | default | `deliver_reply` (kernel_adapter.c; the service releases the peer), `frame_send` to LOGON (drops it), `refuse` (result ignored); blocking sends (flags 0) | ignored first in `apps/accounts/main.c`; new record `[accounts] reply-failed op= role= session= error=` |
+| registry (PID 1) | default | `answer` (server.c): the caller closes the client; ACCOUNTS client through libreg (`reg_remote_close`) | ignored first in `apps/registry/main.c`; new record `[registry] reply-failed op= endpoint= pid= error=` for a send failure (an `-ESRCH` liveness answer already had "reply dropped") |
+| desktop (logon) | ignored (`desk_ignore_sigpipe`) | — | none |
+| w32srv (logon) | ignored (round 1) | — | none |
+| printspool (desktop) | inherited ignored | `job_outcome` (spool_notify.c), a plain channel to the desktop: kept the descriptor and sent into it again for every job | ignored first in `apps/printers/spool.c`; an EPIPE (any failure but EAGAIN) closes the channel once with `[printspool] notify-failed error=`; EAGAIN still drops one notification |
+| netshare --serve (desktop) | inherited ignored | TCP `send` with `MSG_NOSIGNAL` (daemon.c `transmit`, browse_client.c), `disconnect` on failure; UDP `sendto` | ignored first in `apps/netshare/main.c` |
+| sshd (PID 1, only when enabled) | ignored by Dropbear `commonsetup()` (both the listener and each `-i` session copy); `SIG_DFL` restored before exec (dbutil.c, patch 0001) | socket `write()` | none (covered by `tests/host/sshd/signal_runtime_test.c` through `test_sshd.py`) |
+| ciuki-shell (sshd session) | ignored (`apps/sshd/shell/main.c`) after environment reads only | pipes to its commands | none; added to the host test |
+| ciuki-update | — | one-shot console command, prints to stdout, then exits; the update agent is in the kernel (`src/kernel/fs/update.c`) | none: not a service |
+| Setup (PID 1, setup mode) | default | receives only (hwreport) | none: no send |
+
+Children: logon starts the session desktop and w32srv through
+`SESSION_LAUNCH` (`proc_prepare` with logon as parent), so they now inherit an
+ignored SIGPIPE; both already ignore it themselves, so nothing changes for
+them or for the programs the desktop starts. The account service, the
+registry, logon-ui, printspool and netshare start no programs. A Win16/DOS or
+POSIX program that expects SIGPIPE's default action is started by the
+desktop, which already passed it an ignored SIGPIPE before this change
+(unchanged; not part of this directive).
+
+The new failure texts are in `apps/hwreport/log_schema.inc`
+(`scripts/gen_log_schema.py`).

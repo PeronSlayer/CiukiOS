@@ -5,10 +5,12 @@
  * (libprint cp_job_outcome) becomes one DESK_NOTIFY notification, which the
  * desktop shows with "Open Printer" (the printer's queue). Sending never
  * blocks the spooler: a full channel drops the notification. */
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
 #include "../libprint/print.h"
 #include "../desktop/protocol.h"
 #include <ciuki/channel.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "l10n.h"
@@ -39,7 +41,17 @@ static void job_outcome(const struct cp_job *job, const char *printer, unsigned 
         .action_count = 1, .action_key = {key}, .action_label = {_("Open Printer")}};
     struct ciuki_message m[DESK_NOTIFY_MESSAGES];
     int n = desk_notify_messages(&r, m);
-    for (int k = 0; k < n; k++) if (ciuki_channel_send(notify_fd, &m[k], DONTWAIT)) return;
+    for (int k = 0; k < n; k++) if (ciuki_channel_send(notify_fd, &m[k], DONTWAIT)) {
+        /* fx-upd12xfails round 2: a full channel (EAGAIN) drops this one
+         * notification; any other failure (EPIPE: the desktop's end has
+         * gone, the spooler ignores the SIGPIPE, spool.c) retires the
+         * channel once, with one record, instead of failing every later job. */
+        int e = errno;
+        if (e == EAGAIN) return;
+        fprintf(stderr, "[printspool] notify-failed error=%d\n", e);
+        close(notify_fd); notify_fd = -1;
+        return;
+    }
 }
 void spool_notify_init(void)
 {

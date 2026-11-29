@@ -16,6 +16,7 @@
 #include "server.h"
 #include <ciuki/abi.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -44,6 +45,12 @@ static void idle(const char *why, int code)
 
 int main(void)
 {
+    /* fx-upd12xfails round 2: the kernel posts SIGPIPE before EPIPE to a sender
+     * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
+     * action ends the process. A service treats a vanished client as an error
+     * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
+     * first in main / commonsetup): ignored before anything else runs. */
+    if (signal(SIGPIPE,SIG_IGN)==SIG_ERR) idle("start-failed stage=sigpipe",-errno);
     struct acct_store tables; memset(&tables,0,sizeof(tables));
     if (acct_tree_posix(&tree_io) || acct_owner_kernel(&owner_link,&tree_io,&tables.owner))
         idle("binding failed",-EINVAL);

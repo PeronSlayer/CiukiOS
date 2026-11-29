@@ -47,6 +47,12 @@ static void wait_ring(uint32_t seen,unsigned retry_ms)
 }
 int main(void)
 {
+    /* fx-upd12xfails round 2: the kernel posts SIGPIPE before EPIPE to a sender
+     * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
+     * action ends the process. A service treats a vanished client as an error
+     * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
+     * first in main / commonsetup): ignored before anything else runs. */
+    if(handle(SIGPIPE,SIG_IGN))return 1;
     /* Handlers before the lock: producers ring as soon as the owner exists. */
     if(handle(SIGTERM,stop) || handle(SIGINT,stop) || handle(SIGCHLD,wake))return 1;
     if(cp_init(NULL) || cp_service_lock(NULL))return 1;
