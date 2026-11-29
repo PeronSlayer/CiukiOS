@@ -49,6 +49,20 @@ static int pit_load_count(struct dosvm_pit_channel *c, uint16_t raw)
     c->running = true;
     return 0;
 }
+/* fx-dukeirq r2: OUT0 fell before INTA. In mode 0 OUT "goes high and
+ * remains high until a new count or a new Mode 0 Control Word is written",
+ * and a control word sets OUT to its initial state, low for mode 0 (Intel
+ * 82C54 data sheet, order 231244: MODE 0, PDF p. 9; Programming, p. 14).
+ * IR0 is edge-triggered through the 8259A's transparent request latch, so
+ * a request not yet acknowledged disappears with the line (8259A data
+ * sheet p. 18; docs/validation/fx-dukeirq.md). In modes 2 and 3 a new
+ * control word leaves OUT high and the request stands. */
+static void pit_out0_fell(struct dosvm *v)
+{
+    v->monitor.pic[0].irr &= (uint8_t)~1u;
+    v->monitor.pic[0].pulse &= (uint8_t)~1u;
+    v->pit.owed = 0; /* a terminal-count edge not yet raised falls too */
+}
 static void pit_gate(struct dosvm_pit_channel *c, bool gate)
 {
     bool rising = gate && !c->gate;
@@ -115,6 +129,7 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
         c->gate = gate; c->access = access; c->mode = b >> 1 & 7;
         if (c->mode >= 6) c->mode -= 4;
         c->bcd = b & 1; c->null_count = true; c->out = c->mode != 0;
+        if (!ch && !c->out) pit_out0_fell(v);
         return 0;
     }
     if (port < 0x40 || port > 0x42) return -ENOSYS;
@@ -128,6 +143,8 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
         else c->latched = false;
         return 0;
     }
+    if (c->mode == 0 && c == &v->pit.channel[0] && (c->access != 3 || !c->write_phase))
+        pit_out0_fell(v); /* a new mode 0 count sets OUT low */
     if (c->access == 1) return pit_load_count(c, b);
     if (c->access == 2) return pit_load_count(c, (uint16_t)b << 8);
     if (!c->write_phase) {

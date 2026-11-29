@@ -1096,6 +1096,7 @@ enum {
     DOSVM_IRQ_UART = 1u << 1,    /* 16550 INTR gated by OUT2 */
     DOSVM_IRQ_NE2000 = 1u << 2,  /* DP8390 INT: ISR & IMR */
     DOSVM_IRQ_KBD = 1u << 3,     /* 8042 OBF with the command byte's INT */
+    DOSVM_IRQ_FDC = 1u << 4,     /* 82077AA INT gated by DOR DMAGATE */
 };
 void dosvm_irq_line(struct dosvm *, unsigned irq, unsigned source, bool high);
 void dosvm_perf_report(struct dosvm *);

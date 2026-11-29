@@ -193,9 +193,8 @@ Item 3:
   at a time after IRET.
 - MPU-401: the virtual MPU has no MIDI input path, so it never raises a request and 82h
   bit 2 stays clear. CD audio (MSCDEX/INT 2Fh) has no virtual IRQ.
-- Floppy IRQ 6 stays a pulse source: the FDC's INT is a level output cleared by Sense
-  Interrupt Status, but the virtual FDC completes each command in one step and the BIOS-style
-  handlers only record completion; withdrawing it is not needed by any known title.
+- Floppy IRQ 6 stayed a pulse source in round 1; round 2 made it the 82077AA's level INT
+  pin (see "Round 2" below).
 
 `pic_eligible`'s special-mask reading was rechecked against the data sheet and QEMU and kept.
 
@@ -262,3 +261,146 @@ digital sound for 60 s, which exercises Apogee's PM handler (STI before EOI) at
 Host evidence only; no QEMU or hardware run. The replay models DOS/4GW's passup as the
 documented six-byte CALL FAR callback/IRET and the old vector as the host default PM handler;
 the real DOS/4GW code path under a DPMI host was not traced instruction by instruction.
+
+## Round 2 (2026-11-29)
+
+Lead decisions on round 1: guard cases and the slave withdrawal accepted; the SB16 default
+IRQ question goes to the owner. Round 2: floppy IRQ 6 as the hardware, the stale
+`tests/host/vm/run.sh` repaired and added to `scripts/test/host_kernel_tests.sh`, and an audit
+of every remaining pulse source.
+
+### Primary sources (round 2)
+
+- Intel 82077AA CHMOS Single-Chip Floppy Disk Controller, order 290166-007, May 1994
+  ([PDF](https://mirror.cs.msu.ru/oldlinux.org/Linux.old/study/hardware/Floppy/82077AA_FloppyControllerDatasheet.pdf)):
+  - p. 4, pin table: "INT ... INTERRUPT: Signals a data transfer in non-DMA mode and when
+    status is valid."
+  - p. 8, SRA: "The INT PENDING bit is used by software to monitor the state of the 82077AA
+    INTERRUPT pin ... The INT PENDING, STEP, HDSEL, and DIR bits will be low after reset."
+  - p. 9, DOR: "If DMAGATE is set low, the INT and DRQ outputs are tristated ... DMAGATE set
+    high will enable INT, DRQ, TC, and DACK to the system" (PC-AT and Model 30 modes); p. 40,
+    7.2.2: "If the DMAGATE bit is written to a '0' in the Digital Output Register (DOR), DRQ
+    and INT will tristate."
+  - p. 12, 2.2: "On entering the reset state, all operations are terminated and the 82077AA
+    enters an idle state ... On exiting the reset state ... Drive polling will start unless
+    disabled by a new CONFIGURE command"; p. 32, CONFIGURE POLL: "When enabled, a single
+    interrupt is generated after a RESET."
+  - p. 31, 5.2.4: INT is generated on entering the result phase of READ DATA, READ TRACK,
+    READ ID, READ DELETED DATA, WRITE DATA, FORMAT TRACK, WRITE DELETED DATA, VERIFY; at the
+    end of SEEK, RELATIVE SEEK and RECALIBRATE; and for non-DMA data transfers. "The SENSE
+    INTERRUPT STATUS command resets the interrupt signal"; with no active condition ST0 is 80h.
+  - p. 41, 8.2: after a reset with polling "the INT pin is only active until the first SENSE
+    INTERRUPT STATUS command is executed"; p. 42, 8.3: after a seek "A SENSE INTERRUPT STATUS
+    command should then be asserted to clear the interrupt".
+- NEC uPD765 data sheet, December 1978
+  ([PDF](https://bitsavers.mirrorservice.org/components/nec/_dataSheets/uPD765_Data_Sheet_Dec78.pdf)),
+  PDF p. 11: "After the Execution Phase has been completed (Terminal Count has occurred) then
+  an Interrupt will occur (INT = 1). This signifies the beginning of the Result Phase. When the
+  first byte of data is read during the Result Phase, the Interrupt is automatically reset
+  (INT = 0)"; PDF p. 16: Sense Interrupt Status "when issued resets the interrupt signal", and
+  "A Sense Interrupt Status Command must be sent after a Seek or Recalibrate Interrupt,
+  otherwise the FDC will consider the next command to be an Invalid Command."
+- Intel 82C54 CHMOS Programmable Interval Timer, order 231244
+  ([PDF](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/82C54.pdf)): Mode 0 (PDF
+  p. 9): "After the Control Word is written, OUT is initially low, and will remain low until
+  the Counter reaches zero. OUT then goes high and remains high until a new count or a new
+  Mode 0 Control Word is written into the Counter"; writing the first byte of a two-byte count
+  "OUT is set low immediately". Mode 2 (p. 11): "OUT will initially be high. When the initial
+  count has decremented to 1, OUT goes low for one CLK pulse. OUT then goes high again".
+  Mode 3 (p. 12): high for (N+1)/2 counts, low for (N-1)/2. Programming (p. 14): "When a
+  Control Word is written to a Counter, all Control Logic is immediately reset and OUT goes to
+  a known initial state".
+- Motorola MC146818A RTC data sheet
+  ([PDF](https://www.scs.stanford.edu/22wi-cs212/pintos/specs/mc146818a.pdf)), PDF p. 10:
+  "The IRQ output remains low as long as the status bit causing the interrupt is present and
+  the corresponding interrupt-enable bit is set. To clear the IRQ pin, the processor program
+  normally reads Register C"; p. 15: "Any time the IRQF bit is a '1', the IRQ pin is driven
+  low. All flag bits are cleared after Register C is read". A level source.
+- AT Attachment-3 (ATA-3), X3T13/2008D revision 7b
+  ([PDF](https://www.scs.stanford.edu/22wi-cs212/pintos/specs/ata-3-std.pdf)), 4.2.10, pp.
+  10-11: INTRQ "is asserted only when the device has a pending interrupt, the device is
+  selected, and the host has cleared the nIEN bit"; the pending interrupt is cleared by
+  RESET-, SRST, "the host writing the Command register; or the host reading the Status
+  register". A level source.
+- Intel 82091AA Advanced Integrated Peripheral, order 290486-003
+  ([PDF](https://mirror.csclub.uwaterloo.ca/NetBSD/arch/bebox/doc/29048603.pdf)), p. 89: "If
+  interrupts are enabled, a low-to-high transition on ACK# when the signal is negated
+  generates an interrupt"; p. 87, ECR SERVICEINTR: when an enabled service condition occurs
+  "the 82091AA sets SERVICEINTR to a 1 and generates an interrupt", which masks further
+  service interrupts until software writes it to 0. ECP cnfgA bit 7 reports the interrupt
+  type, 0 = "Interrupts are edge triggered (Pulses)" (Microsoft ECP ISA interface standard
+  1.14, as summarized in C. Peacock, *Interfacing the Extended Capabilities Port*,
+  [PDF](https://kldp.org/files/ecp.pdf), p. 9).
+- 8042 auxiliary interrupt: command-byte bit 1 "Send interrupt request IRQ12 when the mouse
+  output buffer is full" (A. Brouwer, *Keyboard scancodes*, section 11,
+  [HTML](https://aeb.win.tue.nl/linux/kbd/scancodes-11.html)); IBM's PS/2 controller added a
+  dedicated output for it ([OS/2 Museum, PS/2 Model 50 keyboard controller](https://www.os2museum.com/wp/?p=1403)).
+  The same output-buffer-full level as IRQ 1. Secondary sources; the auxiliary port is not
+  emulated (below).
+- Cross-check, not the model:
+  [Bochs floppy.cc](https://github.com/bochs-emu/Bochs/blob/master/bochs/iodev/floppy.cc)
+  keeps IRQ 6 raised (`pending_irq`) until `lower_interrupt()`, which `enter_result_phase()`
+  calls for Sense Interrupt Status and the 3F5h read handler calls for each result byte;
+  `reset()` lowers it. Bochs does not tristate INT with DOR DMAGATE (its DOR write only logs
+  the change), a point where it simplifies the data sheet.
+
+### Floppy IRQ 6 (changed)
+
+`floppy_model.c` now keeps the 82077AA's interrupt condition (`vfdc.interrupt`, the SRA
+INT PENDING state) and drives IRQ 6 as a level: pin = condition AND DOR DMAGATE. The pin's
+edges go through `dosvm_irq_line(v, 6, DOSVM_IRQ_FDC, high)`, the wired-OR level path of
+round 1. The condition rises at the same points as before (result phase of a read, write,
+format or READ ID; end of SEEK/RECALIBRATE; once on leaving reset). It falls when SENSE
+INTERRUPT STATUS executes (whatever senses remain queued), when the first result byte of a
+result phase that raised it is read, and on entering reset. DMAGATE low tristates the pin, so a
+request not yet taken is withdrawn, and setting DMAGATE again with the condition still pending
+is a new rising edge. Before, IRQ 6 was a pulse kept in IRR until INTA, and DMAGATE was
+sampled only at the moment of the event. `dosvm_floppy_close` drops the line.
+
+Not modelled, unchanged: non-DMA execution-phase interrupts (the virtual FDC has no non-DMA
+mode) and the "invalid command" that follows a seek without SENSE INTERRUPT STATUS (the
+virtual FDC executes it). A seek followed by a READ without SENSE leaves INT high, so the
+READ's result phase adds no new edge: on the 82077AA the READ would be refused as invalid,
+so no title can rely on that interrupt. INT 13h floppy services are served by the VMM
+provider without the virtual FDC and never raise IRQ 6.
+
+### Pulse-source audit (round 2, item 3)
+
+| Source | Hardware | CiukiDOS model | Change |
+| --- | --- | --- | --- |
+| PIT IRQ 0, modes 2/3 (the BIOS and every game timer) | OUT0 periodic; rising edge each period, high almost the whole period in mode 2, half of it in mode 3 (82C54 pp. 11-12) | pulse latched until INTA; edges arriving while IRQ 0 is pending or held are coalesced in `pit.owed` (at most four) | none. The mode-3 low half would withdraw a request not acknowledged within half a period on an 8259A; the VM delivers in virtual time with host scheduling latency, and the owed queue keeps the guest's tick count, the Windows 95/98 VTD's role for a DOS VM. Recorded as a deliberate difference, not a defect. |
+| PIT IRQ 0, mode 0 | OUT0 high from terminal count until a new count or mode 0 control word; a control word sets OUT to its initial state (pp. 9, 14) | was a pulse latched until INTA even after a reprogramming dropped OUT0 | `pit_out0_fell`: a mode 0 control word, or a new count in mode 0 (the first byte of a two-byte count, or the single byte), withdraws IRR0 and drops `pit.owed`. A mode 2/3/4/5 control word leaves OUT high and the request stands. |
+| PIT IRQ 0, modes 1/4/5 | mode 1 needs a GATE trigger (GATE0 is tied high on the PC); modes 4/5 strobe low for one CLK, then a rising edge | pulse | none |
+| Floppy IRQ 6 | level INT (above) | level line | changed (above) |
+| LPT1/LPT2 IRQ 7/5, ACK# | rising edge of ACK# when interrupts are enabled (82091AA p. 89): an event pulse | pulse latched until INTA (`dosvm_lpt.c`, `dosvm_print.c`) | none |
+| LPT ECP service interrupt | one interrupt per enabled service condition, masked by SERVICEINTR until software clears it (82091AA p. 87); the virtual cnfgA reports 10h, bit 7 = 0, "edge triggered (Pulses)" | pulse, SERVICEINTR set when raised | none |
+| RTC IRQ 8 | level, held until Register C is read (MC146818A pp. 10, 15) | not emulated: only the clock registers 00h-09h, 0Ah-0Dh and 32h are readable; Register B reads 02h ("no interrupts"), writes are ignored; nothing raises IRQ 8 | none. A future periodic/alarm/update interrupt must be a `dosvm_irq_line` level source withdrawn by the Register C read. |
+| PS/2 mouse IRQ 12 | 8042 auxiliary output-buffer-full level | not emulated: the 8042 ignores A7h/A8h and refuses D4h; the mouse is the INT 33h driver with event callbacks | none; an AUX port would follow the IRQ 1 level model. |
+| IDE IRQ 14/15 | ATA INTRQ level, cleared by the Status read, a Command write, SRST or RESET- (ATA-3 4.2.10) | not emulated: ATA ports read FFh; disks and CD-ROM are served by INT 13h and MSCDEX in the VMM | none |
+| CD audio (MSCDEX) | no interrupt (INT 2Fh device driver requests) | none | none |
+| MPU-401 | shares the SB16 line through mixer 82h bit 2 | no virtual MPU input, never raised (round 1) | none |
+| SB16, 16550, NE2000, 8042 IRQ 1 | levels | level lines since round 1 | none |
+| Probes (`f3_probes_*`) | test-only | pulse | none |
+
+### Host tests (round 2)
+
+Two new cases in `tests/host/dosvm_dukeirq_test.inc`, six delivery paths each (V86, native
+PM16/32, PM16/32 reflected to V86, DPMI-active V86):
+
+| Case | Covers | On the round 1 code |
+| --- | --- | --- |
+| floppy | reset polling interrupt withdrawn by the first SENSE; RECALIBRATE end withdrawn by DMAGATE = 0 and re-requested by DMAGATE = 1; withdrawn by a DOR reset and re-raised on leaving it; READ ID result phase withdrawn by the first result byte; nothing delivered after STI; a SEEK end delivered once, the next RECALIBRATE end in service waits for EOI and IRET and is then delivered once | fails (`IRR6 survives SENSE INTERRUPT STATUS`) |
+| pit0 | guard: a mode 2 control word keeps a pending IRQ 0; a mode 0 control word withdraws it; a new mode 0 count withdraws a terminal-count request; the next terminal count is delivered once at STI, and the one-shot raises nothing more | fails (`IRR0 survives a mode 0 control word`) |
+
+### `tests/host/vm/run.sh`
+
+Stale on the staging base since fx-bootmap (NIC records allocated per device:
+`devices[]` became `struct netif *`; `vfs_table_open` publishes a page-allocated table through
+a pointer), fx-folderids (NETID paths derived from `FOLDER_ID_SYSTEM`), fx-kfix-r7
+(`dosvm_user_buffer` seam) and the IPX ROM entry moving to `DOSVM_IPX_ENTRY`. Repairs, test
+code only: `tap_test.c`, `port_test.c`, `network_test.c`, `primary_test.c` use the fixture's
+`reset_netifs()` and pointer access; `primary_test.c` checks the table pointer
+`vfs_table_open` published; `identity_test.c` derives the two names with the adapter's own
+`identity_files()`; `network_test.c` stubs `dosvm_user_buffer` (unarmed VM: every buffer is an
+application buffer) and checks the ROM stub at `DOSVM_IPX_ENTRY & 4095`. The whole script
+passes and now runs from `scripts/test/host_kernel_tests.sh` after `tests/host/net/run.sh`.

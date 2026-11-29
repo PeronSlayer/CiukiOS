@@ -15,7 +15,7 @@ static int identity_write(void *arg,const uint8_t id[16])
 static int identity_random(void *arg,uint8_t id[16])
 { (void)arg; randoms++; memset(id,zero_id ? 0 : 0x42,16); return random_error; }
 static int mode(struct netif *d,bool enabled)
-{ CHECK(d==&devices[0]); modes+=enabled?1:10; return mode_error; }
+{ CHECK(d==devices[0]); modes+=enabled?1:10; return mode_error; }
 #ifndef PORT_TEST_MAIN
 #define PORT_TEST_MAIN main
 #endif
@@ -29,6 +29,7 @@ static void port_idle_host_tick(void *arg,bool up,uint64_t now)
 int PORT_TEST_MAIN(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
+    reset_netifs(); /* fx-bootmap: net.c holds NIC records by pointer */
     struct bridge_identity_ops identity={0,identity_read,identity_write,identity_random};
     uint8_t id[16],zero[16]={0};
     read_error=-2; CHECK(!net_bridge_identity_load(&identity,id));
@@ -42,7 +43,7 @@ int PORT_TEST_MAIN(void)
     CHECK(net_bridge_identity_load(&identity,id)==-EINVAL && writes==2); zero_id=false;
     CHECK(!net_bridge_identity_load(&identity,id));
     struct net_bridge_port port={0}; static struct bridge_pool pool;
-    struct netif *d=&devices[0]; d->generation=77; d->ready=d->running=true; d->link=NET_LINK_UP;
+    struct netif *d=devices[0]; d->generation=77; d->ready=d->running=true; d->link=NET_LINK_UP;
     kmutex_init(&registration_mutex);
     CHECK(!net_bridge_port_open(&port,&pool,d,1,id,0,0,mode));
     device_count=1; /* run the actual driver worker with no VM workers */
