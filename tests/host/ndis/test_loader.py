@@ -26,6 +26,7 @@ class LoaderTests(unittest.TestCase):
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS shared PE/kernel policy', result.stdout)
+        self.assertIn('PASS round 22 export drivers', result.stdout)
 
     def test_original_miniports_structural_load(self):
         """Round 18: the owner's pack miniports through the production user-host loader (read-only; skipped without the pack)."""

@@ -669,19 +669,15 @@ int sysvc_pack_config_store(const char *package, const uint8_t seal[32], const v
     store_close(st);
     return e;
 }
-int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *out, size_t cap, size_t *bytes)
+/* The valid record with the higher sequence of a package's two files, into
+ * out[cap] (store lock held); -ENOENT when neither is a valid record under
+ * seal. A file larger than cap cannot be a record of this cap. */
+static int config_select(struct store *st, const char *package, const uint8_t seal[32], void *out, size_t cap, size_t *bytes)
 {
-    if (!seal || !out || !bytes) return -EINVAL;
-    *bytes = 0;
-    struct store *st;
-    int e = config_open(package, &st);
-    if (!e) e = record_matches(st, package, seal);
     size_t a = 0, b = 0; uint32_t sa = 0, sb = 0; int va = 0, vb = 0;
-    if (!e) {
-        e = config_read(st, package, PACK_CONFIG, out, cap, &a);
-        if (!e) va = ndis_config_decode(out, a, seal, &sa, 0, 0);
-        if (e == -ENOENT || e == -EFBIG) e = 0;
-    }
+    int e = config_read(st, package, PACK_CONFIG, out, cap, &a);
+    if (!e) va = ndis_config_decode(out, a, seal, &sa, 0, 0);
+    if (e == -ENOENT || e == -EFBIG) e = 0;
     if (!e) {
         e = config_read(st, package, PACK_CONFIG_NEXT, out, cap, &b);
         if (!e) vb = ndis_config_decode(out, b, seal, &sb, 0, 0);
@@ -693,7 +689,53 @@ int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *ou
                  ndis_config_decode(out, a, seal, 0, 0, 0)) *bytes = a;
         else if (!e) e = -ENOENT;
     }
+    return e;
+}
+int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *out, size_t cap, size_t *bytes)
+{
+    if (!seal || !out || !bytes) return -EINVAL;
+    *bytes = 0;
+    struct store *st;
+    int e = config_open(package, &st);
+    if (!e) e = record_matches(st, package, seal);
+    if (!e) e = config_select(st, package, seal, out, cap, bytes);
     store_close(st);
+    return e;
+}
+/* fx-ndis round 22 (lead decision 4): an update keeps the values the driver
+ * wrote, as Windows keeps the adapter's instance key (and the values
+ * NdisWriteConfiguration put there) when a driver is updated. The previous
+ * package's newest valid record is bound to the new package's seal and
+ * staged as its config.ndp, so it is published, rolled back and recovered
+ * with the rest of the staged package (cleanup removes it with the stage; the
+ * previous package's own record stays until the update commits). The update
+ * needs the adapter disabled (no host writes during it). No valid record:
+ * nothing to carry; an unreadable store fails the update, so values that
+ * could not be read are never silently dropped. The buffer is the size of
+ * the larger file, at most NDIS_CONFIG_RECORD_MAX. */
+static int config_carry(struct store *st, const char *previous, const struct ndp_manifest *old, const struct ndp_manifest *m)
+{
+    if (!previous || !old) return 0;
+    size_t cap = 0;
+    static const char *const names[2] = { PACK_CONFIG, PACK_CONFIG_NEXT };
+    for (unsigned i = 0; i < 2; i++) {
+        struct fat_entry entry;
+        int e = entry_path(st, previous, names[i], st->path);
+        if (!e) e = sysvc_error(vfs_stat(&st->t, st->path, &entry));
+        if (e == -FS_ENOENT || e == -FS_ENOTDIR || e == -ENOENT || e == -ENOTDIR) continue;
+        if (e) return e;
+        if (entry.size > cap) cap = entry.size;
+    }
+    if (cap > NDIS_CONFIG_RECORD_MAX) cap = NDIS_CONFIG_RECORD_MAX;
+    if (cap < NDIS_CONFIG_HEADER + 32) return 0;
+    uint8_t *record = fs_contig_alloc(cap);
+    if (!record) return -ENOMEM;
+    size_t bytes = 0;
+    int e = config_select(st, previous, old->seal, record, cap, &bytes);
+    if (e == -ENOENT) e = 0;
+    else if (!e) e = ndis_config_reseal(record, bytes, old->seal, m->seal) ? write_new(st, st->stage, PACK_CONFIG, record, bytes) : -EILSEQ;
+    fs_contig_free(record, cap);
+    if (!e && bytes) pack_log("[sysvc] driver pack update package=%s: written configuration kept (%u bytes)", m->package, (unsigned)bytes);
     return e;
 }
 
@@ -1910,7 +1952,7 @@ static bool source_valid(const char *s)
 static bool pack_current(const struct ndp_manifest *m)
 { return m->version == NDP_VERSION && !m->origin.version; }
 static int stage_build(struct store *st, const struct sysvc_pack_ops *ops, const struct ndp_manifest *m,
-                       const char (*sources)[192])
+                       const char (*sources)[192], const char *previous, const struct ndp_manifest *old)
 {
     int e = write_new(st, st->stage, "transaction.ndp", m, m->size);
     for (unsigned i = 0; !e && i < m->file_count; i++) e = copy_in(st, ops, sources[i], &m->files[i]);
@@ -1919,6 +1961,8 @@ static int stage_build(struct store *st, const struct sysvc_pack_ops *ops, const
     if (!e) e = write_new(st, st->stage, "registry.ndp",ndp_registry_tail(m),ndp_registry_bytes(m));
     if (!e) e = write_new(st, st->stage, "manifest.ndp", m, m->size);
     if (!e) e = verify_directory(st, st->stage, m);
+    /* fx-ndis round 22: an update carries the written configuration. */
+    if (!e) e = config_carry(st, previous, old, m);
     return e ? e : pack_barrier(st, "stage-verified");
 }
 /* The final folder's place: absent, or an empty folder an interrupted
@@ -2005,7 +2049,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     if (!e && (e = stage_free(st, m))) { reason_set(reason, "An incomplete staging directory needs review before retry."); goto done; }
     if (!e) e = sysvc_error(vfs_mkdir(&st->t, st->stage_path, 0));
     if (e) { reason_set(reason, "Staging directory is unavailable; no installed package changed."); goto done; }
-    e = stage_build(st, ops, m, sources);
+    e = stage_build(st, ops, m, sources, replacing ? previous : NULL, replacing ? st->previous.m : NULL);
     if (e) {
         if (cleanup(st, st->stage, m)) reason_set(reason, "Install failed; staging cleanup needs retry. No manifest was committed.");
         else reason_set(reason, e == -EILSEQ || e == -EINVAL ? "A package file does not match its manifest; no installed package changed." :
@@ -2278,7 +2322,9 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
         if(!e) e=sysvc_error(vfs_mkdir(&st->t,st->stage_path,0));
         if(e) goto fail;
         p->staged=true;
-        e=stage_build(st,ops,m,sources);if(e) goto fail;
+        char previous[64]="";
+        if(found==FOUND_INSTALLED) { size_t old=strlen(st->found);if(old>=sizeof(previous)) { e=-ENAMETOOLONG;goto fail; }memcpy(previous,st->found,old+1); }
+        e=stage_build(st,ops,m,sources,found==FOUND_INSTALLED?previous:NULL,found==FOUND_INSTALLED?st->previous.m:NULL);if(e) goto fail;
         e=frozen_open(p,0,st->stage,m);if(e) goto fail;p->flags|=NDS_NEXT;
     }
     if(!snapshot_service(service) || !sysvc_admin(initiator) || ops->present(ops->ctx,d)!=1 ||

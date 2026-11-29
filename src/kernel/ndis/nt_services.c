@@ -63,6 +63,43 @@ static const uint8_t native_lookaside_delete[]={
     0x8d,0x4c,0x24,0x08,0x6a,0x00,0x5b,0xb8,0x09,0x00,0x44,0x4e,0xcd,0x80,           /* l: lea ecx,[esp+8];push byte op;pop ebx;mov eax,NDIS_USER_NT;int 80h */
     0x85,0xc0,0x74,0x05,0x50,0xff,0xd2,0xeb,0xe9,                                     /* test eax,eax;jz d;push eax;call edx;jmp l */
     0x5b,0xc2,0x04,0x00};                                                             /* d: pop ebx;ret 4 */
+/* fx-ndis round 22 natives (NASM 2.16 listing in docs/design/ndis-user-host.md
+ * "Round 22"). isdigit: the C locale's _DIGIT bit (4) for '0'-'9', 0 for
+ * every other value (EOF included), as the ntoskrnl CRT's ctype table.
+ * RtlCompareMemory: the number of leading bytes that match (ReactOS 0.4.15
+ * sdk/lib/rtl/mem.c). InterlockedIncrement/Decrement: the Windows x86
+ * kernel's fastcall LOCK XADD, returning the new value. */
+static const uint8_t native_isdigit[]={
+    0x8b,0x44,0x24,0x04,0x83,0xe8,0x30,0x83,0xf8,0x0a,0x19,0xc0,0x83,0xe0,0x04,0xc3}; /* mov eax,[esp+4];sub eax,48;cmp eax,10;sbb eax,eax;and eax,4;ret */
+static const uint8_t native_compare_memory[]={
+    0x56,0x57,0x8b,0x74,0x24,0x0c,0x8b,0x7c,0x24,0x10,0x8b,0x4c,0x24,0x14,           /* push esi;push edi;mov esi,[esp+12];mov edi,[esp+16];mov ecx,[esp+20] */
+    0x89,0xca,0x31,0xc0,0xe3,0x09,0xf3,0xa6,0x89,0xd0,0x74,0x03,0x29,0xc8,0x48,      /* mov edx,ecx;xor eax,eax;jecxz o;repe cmpsb;mov eax,edx;je o;sub eax,ecx;dec eax */
+    0x5f,0x5e,0xc2,0x0c,0x00};                                                        /* o: pop edi;pop esi;ret 12 */
+static const uint8_t native_increment[]={0xb8,0x01,0x00,0x00,0x00,0xf0,0x0f,0xc1,0x01,0x40,0xc3}; /* mov eax,1;lock xadd [ecx],eax;inc eax;ret */
+static const uint8_t native_decrement[]={0x83,0xc8,0xff,0xf0,0x0f,0xc1,0x01,0x48,0xc3};            /* or eax,-1;lock xadd [ecx],eax;dec eax;ret */
+/* InterlockedCompareExchange(Destination ECX, Exchange EDX, Comperand on the
+ * stack): the previous value, LOCK CMPXCHG, RET 4 (newer NVNRM.SYS). */
+static const uint8_t native_compare_exchange[]={0x8b,0x44,0x24,0x04,0xf0,0x0f,0xb1,0x11,0xc2,0x04,0x00}; /* mov eax,[esp+4];lock cmpxchg [ecx],edx;ret 4 */
+/* IofCallDriver (phase 0) and IofCompleteRequest (phase 2): the kernel walks
+ * the IRP's stack (ReactOS 0.4.15 ntoskrnl/io/iomgr/irp.c IofCompleteRequest)
+ * and, when a location's completion routine is due, returns EDX 1 with the
+ * call (routine, DeviceObject, Irp, Context) written above the three
+ * argument words; the veneer calls it in the driver's context and reports
+ * its status (phase 1) until EDX is 0, EAX then holding the result. The
+ * 28-byte frame: phase, the two fastcall arguments (or the routine's status
+ * and the IRP), then the call. The operation number is a 32-bit immediate
+ * (byte 22 patched): these entries lie above operation 127. */
+#define NATIVE_IRP_LOOP(phase) { \
+    0x53,0x83,0xec,0x1c,0xc7,0x04,0x24,phase,0x00,0x00,0x00,                          /* push ebx;sub esp,28;mov dword [esp],phase */ \
+    0x89,0x4c,0x24,0x04,0x89,0x54,0x24,0x08,                                          /* mov [esp+4],ecx;mov [esp+8],edx */ \
+    0x89,0xe1,0xbb,0x00,0x00,0x00,0x00,0xb8,0x09,0x00,0x44,0x4e,0xcd,0x80,            /* l: mov ecx,esp;mov ebx,op;mov eax,NDIS_USER_NT;int 80h */ \
+    0x85,0xd2,0x74,0x1d,                                                              /* test edx,edx;jz d */ \
+    0xff,0x74,0x24,0x18,0xff,0x74,0x24,0x18,0xff,0x74,0x24,0x18,0xff,0x54,0x24,0x18, /* push Context;push Irp;push DeviceObject;call routine */ \
+    0x89,0x44,0x24,0x04,0xc7,0x04,0x24,0x01,0x00,0x00,0x00,0xeb,0xd1,                /* mov [esp+4],eax;mov dword [esp],1;jmp l */ \
+    0x83,0xc4,0x1c,0x5b,0xc3}                                                         /* d: add esp,28;pop ebx;ret */
+static const uint8_t native_call_driver[]=NATIVE_IRP_LOOP(0x00);
+static const uint8_t native_complete_request[]=NATIVE_IRP_LOOP(0x02);
+#undef NATIVE_IRP_LOOP
 #define N(n,a,b,c) {"NTOSKRNL.EXE",n,a,b,c,0,0,0}
 #define H(n,a,b,c) {"HAL.DLL",n,a,b,c,0,0,0}
 #define NATIVE(m,n,a,b,c,code,patch) {m,n,a,b,c,code,sizeof(code),patch}
@@ -71,7 +108,7 @@ static const struct spec specs[]={
     N("InterlockedPopEntrySList",NDIS_ABI_FASTCALL,0,1),
     N("InterlockedPushEntrySList",NDIS_ABI_FASTCALL,0,2),
     N("IoFreeMdl",NDIS_ABI_STDCALL,4,1),
-    N("IofCompleteRequest",NDIS_ABI_FASTCALL,0,2),
+    FILLER, /* round 22: IofCompleteRequest moved to the completion loop (operation 146) */
     N("KeBugCheckEx",NDIS_ABI_STDCALL,20,5),
     N("KeInitializeSpinLock",NDIS_ABI_STDCALL,4,1),
     N("KeQueryTimeIncrement",NDIS_ABI_STDCALL,0,0),
@@ -174,7 +211,7 @@ static const struct spec specs[]={
     N("MmUnmapIoSpace",NDIS_ABI_STDCALL,8,2),
     /* fx-ndis round 20 (operations 100-101): the WDM IRP path. */
     N("IoBuildSynchronousFsdRequest",NDIS_ABI_STDCALL,28,7),
-    N("IofCallDriver",NDIS_ABI_FASTCALL,0,2),
+    FILLER, /* round 22: IofCallDriver moved to the completion loop (operation 143) */
     N("ZwOpenKey",NDIS_ABI_STDCALL,12,3),
     N("ZwQueryValueKey",NDIS_ABI_STDCALL,24,6),
     N("MmAllocateContiguousMemorySpecifyCache",NDIS_ABI_STDCALL,32,8),
@@ -197,7 +234,32 @@ static const struct spec specs[]={
     N("IoUnregisterPlugPlayNotification",NDIS_ABI_STDCALL,4,1),
     N("IoGetDeviceProperty",NDIS_ABI_STDCALL,20,5),
     N("IoAllocateErrorLogEntry",NDIS_ABI_STDCALL,8,2),
-    N("IoWriteErrorLogEntry",NDIS_ABI_STDCALL,4,1)
+    N("IoWriteErrorLogEntry",NDIS_ABI_STDCALL,4,1),
+    /* fx-ndis round 22 (operations 123-150): NVIDIA nForce export drivers'
+     * DPCs, timers, cancel lock and remove locks; CRT/RTL natives; the IRP
+     * completion loop. */
+    N("KeInitializeDpc",NDIS_ABI_STDCALL,12,3),
+    N("KeInsertQueueDpc",NDIS_ABI_STDCALL,12,3),
+    N("KeRemoveQueueDpc",NDIS_ABI_STDCALL,4,1),
+    N("KeInitializeTimer",NDIS_ABI_STDCALL,4,1),
+    N("KeInitializeTimerEx",NDIS_ABI_STDCALL,8,2),
+    N("KeSetTimer",NDIS_ABI_STDCALL,16,4),
+    N("KeSetTimerEx",NDIS_ABI_STDCALL,20,5),
+    N("KeCancelTimer",NDIS_ABI_STDCALL,4,1),
+    N("IoAcquireCancelSpinLock",NDIS_ABI_STDCALL,4,1),
+    N("IoInitializeRemoveLockEx",NDIS_ABI_STDCALL,20,5),
+    N("IoAcquireRemoveLockEx",NDIS_ABI_STDCALL,20,5),
+    N("IoReleaseRemoveLockEx",NDIS_ABI_STDCALL,12,3),
+    N("IoReleaseRemoveLockAndWaitEx",NDIS_ABI_STDCALL,12,3),
+    NATIVE("NTOSKRNL.EXE","isdigit",NDIS_ABI_CDECL,0,0,native_isdigit,0),
+    NATIVE("NTOSKRNL.EXE","memmove",NDIS_ABI_CDECL,0,0,native_memcpy,0), FILLER,
+    NATIVE("NTOSKRNL.EXE","RtlCompareMemory",NDIS_ABI_STDCALL,12,0,native_compare_memory,0), FILLER,
+    NATIVE("NTOSKRNL.EXE","InterlockedIncrement",NDIS_ABI_FASTCALL,0,0,native_increment,0),
+    NATIVE("NTOSKRNL.EXE","InterlockedDecrement",NDIS_ABI_FASTCALL,0,0,native_decrement,0),
+    NATIVE("NTOSKRNL.EXE","IofCallDriver",NDIS_ABI_FASTCALL,0,3,native_call_driver,23), FILLER, FILLER,
+    NATIVE("NTOSKRNL.EXE","IofCompleteRequest",NDIS_ABI_FASTCALL,0,3,native_complete_request,23), FILLER, FILLER,
+    N("KeQueryInterruptTime",NDIS_ABI_STDCALL,0,0),
+    NATIVE("NTOSKRNL.EXE","InterlockedCompareExchange",NDIS_ABI_FASTCALL,4,0,native_compare_exchange,0)
 };
 #undef N
 #undef H
@@ -218,11 +280,18 @@ enum {
     OP_WMI_REGISTRATION, OP_WMI_QUERY_TRACE, OP_WMI_TRACE_MESSAGE, OP_RELEASE_CANCEL_LOCK,
     OP_KE_CLEAR_EVENT, OP_IO_ALLOCATE_IRP, OP_IO_FREE_IRP, OP_IO_CANCEL_IRP, OP_IO_BUILD_IOCTL,
     OP_IO_RELATED_DEVICE, OP_OB_REFERENCE_BY_HANDLE, OP_IO_REGISTER_PNP, OP_IO_UNREGISTER_PNP,
-    OP_IO_DEVICE_PROPERTY, OP_IO_ALLOCATE_ERROR_LOG, OP_IO_WRITE_ERROR_LOG, OP_COUNT
+    OP_IO_DEVICE_PROPERTY, OP_IO_ALLOCATE_ERROR_LOG, OP_IO_WRITE_ERROR_LOG,
+    OP_KE_INITIALIZE_DPC, OP_KE_INSERT_DPC, OP_KE_REMOVE_DPC, OP_KE_INITIALIZE_TIMER, OP_KE_INITIALIZE_TIMER_EX,
+    OP_KE_SET_TIMER, OP_KE_SET_TIMER_EX, OP_KE_CANCEL_TIMER, OP_ACQUIRE_CANCEL_LOCK, OP_REMOVE_LOCK_INIT,
+    OP_REMOVE_LOCK_ACQUIRE, OP_REMOVE_LOCK_RELEASE, OP_REMOVE_LOCK_RELEASE_WAIT, OP_ISDIGIT, OP_MEMMOVE,
+    OP_MEMMOVE_FILLER, OP_COMPARE_MEMORY, OP_COMPARE_MEMORY_FILLER, OP_INTERLOCKED_INCREMENT,
+    OP_INTERLOCKED_DECREMENT, OP_IRP_CALL, OP_IRP_CALL_FILLER1, OP_IRP_CALL_FILLER2, OP_IRP_COMPLETE,
+    OP_IRP_COMPLETE_FILLER1, OP_IRP_COMPLETE_FILLER2, OP_KE_QUERY_INTERRUPT_TIME, OP_INTERLOCKED_COMPARE_EXCHANGE, OP_COUNT
 };
 _Static_assert(OP_COUNT==sizeof(specs)/sizeof(specs[0]),"round 19-20 operation numbers follow the spec table");
 _Static_assert(OP_IO_BUILD_SYNCHRONOUS==100,"round 20 operations are appended");
 _Static_assert(OP_KE_CLEAR_EVENT==111,"round 21 operations are appended");
+_Static_assert(OP_KE_INITIALIZE_DPC==123 && OP_IRP_CALL==143 && OP_IRP_COMPLETE==146 && OP_COUNT==151,"round 22 operations are appended");
 _Static_assert(NDIS_NT_EXPORTS==OP_COUNT+2,"one slot per spec entry plus KeTickCount and IoFileObjectType");
 int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
                      struct ndis_user_export *out,unsigned capacity,unsigned *count)
@@ -241,7 +310,9 @@ int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
         uint8_t *p=(uint8_t *)page+i*32;unsigned n=0;
         if(s->code) {
             unsigned slots=(s->code_bytes+31u)/32u;
-            if(!s->code_bytes || i+slots>functions || (s->patch && (s->patch>s->code_bytes || i>127))) return 0;
+            /* push imm8 sign-extends: above 127 only a 32-bit immediate (round 22). */
+            if(!s->code_bytes || i+slots>functions || (s->patch && (s->patch<2 || s->patch>s->code_bytes || i>255 ||
+               (i>127 && s->code[s->patch-2]==0x6a)))) return 0;
             for(unsigned k=1;k<slots;k++) if(specs[i+k].name) return 0;
             memcpy(p,s->code,s->code_bytes);
             if(s->patch) p[s->patch-1]=(uint8_t)i; /* push imm8: the entry's own operation */
@@ -1399,65 +1470,263 @@ static uint32_t pdo_dispatch(struct ndis_nt_services *s,const uint8_t *stack,uin
     default:return 1;
     }
 }
-/* IofCallDriver(DeviceObject in ECX, Irp in EDX), then IofCompleteRequest
- * as the PDO completes: Irp->IoStatus, the stack walked back up, the
- * synchronous IRP's UserIosb written, UserEvent set and the IRP freed (the
- * I/O manager's part for IoBuildSynchronousFsdRequest IRPs). */
-static uint64_t iof_call_driver(struct ndis_nt_services *s,uint32_t device,uint32_t irp)
+/* ---- fx-ndis round 22: IofCompleteRequest's walk with the driver's
+ * completion routines (ReactOS 0.4.15 ntoskrnl/io/iomgr/irp.c
+ * IofCompleteRequest, IopClearStackLocation; SL_* from xdk/iotypes.h).
+ * Starting at the completing driver's location, each location in turn:
+ * CurrentLocation/CurrentStackLocation advance past it, PendingReturned
+ * takes its SL_PENDING_RETURNED, a new error status is recorded in it and in
+ * the first location (SL_ERROR_RETURNED, Argument4); when its control asks
+ * for this outcome (SL_INVOKE_ON_SUCCESS/ERROR, SL_INVOKE_ON_CANCEL with
+ * Irp->Cancel) the location is cleared and its CompletionRoutine is called
+ * with the device object of the location above (NULL at the top), the IRP
+ * and its Context; STATUS_MORE_PROCESSING_REQUIRED ends the walk and leaves
+ * the IRP to the routine's driver. Otherwise IoMarkIrpPending propagates and
+ * the location is cleared. A completed walk leaves CurrentLocation at
+ * StackCount+2 (a second completion is MULTIPLE_IRP_COMPLETE_REQUESTS) and
+ * finishes the IRP as the I/O manager does for the IRPs this host builds. */
+#define NT_MORE_PROCESSING 0xc0000016u
+static void clear_location(uint8_t *stack)
+{ stack[1]=0;stack[2]=0;stack[3]&=2u;memset(stack+4,0,12);memset(stack+0x18,0,4); }
+static int completing_index(struct ndis_nt_services *s,uint32_t irp)
+{ for(unsigned i=0;i<NDIS_NT_COMPLETING;i++) if(s->completing[i].live && s->completing[i].irp==irp) return (int)i;return -1; }
+/* The I/O manager's part once the walk reaches the top (IopCompleteRequest
+ * for IoBuildSynchronousFsdRequest/IoBuildDeviceIoControlRequest IRPs):
+ * METHOD_BUFFERED output copied back (Information bytes, not on an error
+ * status), the system buffer and output MDL released, UserIosb written,
+ * UserEvent set, the IRP freed. An IoAllocateIrp IRP stays the driver's
+ * (IoFreeIrp). 0 after a contained fault. */
+static int irp_finish(struct ndis_nt_services *s,int b,uint32_t irp)
 {
     struct ndis_nt_runtime *r=s->runtime;
-    int b=built_index(s,irp);
-    if(b<0) return fault(s,"nt-irp-not-built");
-    /* Round 21: the file system's device (file objects) takes no IRP. */
-    if(!device || (device!=r->device_pdo && (!s->fs_device || device!=s->fs_device)) || r->host->irql>2)
-        return fault(s,"nt-irp-device");
     uint8_t head[NDIS_NT_IRP];
-    if(!rd(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-irp-read");
-    uint8_t count=head[0x22],location=head[0x23];
-    if(location<2 || location>count+1u || pe_u32(head+0x60)!=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION)
-        return fault(s,"nt-irp-stack"); /* NO_MORE_IRP_STACK_LOCATIONS on Windows */
-    location--;uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
-    uint8_t stack[NDIS_NT_STACK_LOCATION];
-    if(!rd(s,at,stack,sizeof(stack))) return fault(s,"nt-irp-read");
-    pe_put32(stack+0x14,device);
-    uint32_t status=pe_u32(head+0x18),information=pe_u32(head+0x1c);
-    if(device!=r->device_pdo) { status=0xc0000010u;information=0; }
-    else if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
-    /* IofCompleteRequest: a completion routine the sender set on this
-     * location (SL_INVOKE_ON_SUCCESS/ERROR/CANCEL with a routine) would be
-     * called back into the driver; not provided yet: a contained fault. */
-    if((stack[3]&0xe0u) && pe_u32(stack+0x1c)) return fault(s,"nt-irp-completion-routine");
-    uint32_t iosb[2]={status,information};
-    if(!wr(s,irp+0x18,iosb,8)) return fault(s,"nt-irp-status");
-    /* Round 21, IopCompleteRequest for IoBuildDeviceIoControlRequest:
-     * METHOD_BUFFERED output copied back (Information bytes, not on an
-     * error status), the system buffer and the output MDL released. */
+    if(!rd(s,irp,head,NDIS_NT_IRP)) return 0;
+    uint32_t iosb[2]={pe_u32(head+0x18),pe_u32(head+0x1c)};
     if(s->built[b].system) {
-        uint8_t chunk[256];uint32_t copy=information<s->built[b].system_bytes?information:s->built[b].system_bytes;
+        uint8_t chunk[256];uint32_t copy=iosb[1]<s->built[b].system_bytes?iosb[1]:s->built[b].system_bytes;
         uint32_t user=pe_u32(head+0x3c);
-        if(s->built[b].input && !nt_error(status)) for(uint32_t at=0;at<copy;) {
+        if(s->built[b].input && !nt_error(iosb[0])) for(uint32_t at=0;at<copy;) {
             uint32_t n=copy-at>sizeof(chunk)?(uint32_t)sizeof(chunk):copy-at;
-            if(!rd(s,s->built[b].system+at,chunk,n) || !wr(s,user+at,chunk,n)) return fault(s,"nt-irp-copy-back");
+            if(!rd(s,s->built[b].system+at,chunk,n) || !wr(s,user+at,chunk,n)) return 0;
             at+=n;
         }
-        if(!ndis_nt_free(r,s->built[b].system)) return fault(s,"nt-irp-free");
+        if(!ndis_nt_free(r,s->built[b].system)) return 0;
         s->built[b].system=0;
     }
-    if(s->built[b].mdl && !ndis_nt_free_mdl(r,s->built[b].mdl)) return fault(s,"nt-irp-free");
+    if(s->built[b].mdl && !ndis_nt_free_mdl(r,s->built[b].mdl)) return 0;
     s->built[b].mdl=0;
     uint32_t user_iosb=pe_u32(head+0x28),user_event=pe_u32(head+0x2c);
-    if(user_iosb && !wr(s,user_iosb,iosb,8)) return fault(s,"nt-irp-iosb");
+    if(user_iosb && !wr(s,user_iosb,iosb,8)) return 0;
     int32_t previous;
-    if(user_event && !ndis_nt_event_set(r,user_event,1,&previous)) return fault(s,"nt-irp-event");
-    if(s->built[b].allocated) {
-        /* An IoAllocateIrp IRP stays the driver's (IoFreeIrp), its stack
-         * unwound to the top as IofCompleteRequest leaves it. */
-        head[0x23]=count+1;pe_put32(head+0x60,irp+NDIS_NT_IRP+count*NDIS_NT_STACK_LOCATION);
-        return wr(s,irp+0x23,head+0x23,1) && wr(s,irp+0x60,head+0x60,4)?status:fault(s,"nt-irp-status");
-    }
+    if(user_event && !ndis_nt_event_set(r,user_event,1,&previous)) return 0;
+    if(s->built[b].allocated) return 1;
     s->built[b].live=false;
-    if(!ndis_nt_free(r,irp)) return fault(s,"nt-irp-free");
-    return status;
+    return ndis_nt_free(r,irp);
+}
+/* One walk of completing[w] up to the next completion routine call (1, the
+ * call in out[4]), to the top (0, the IRP finished), or a fault (-1). */
+static int irp_walk(struct ndis_nt_services *s,unsigned w,uint32_t out[4])
+{
+    const uint32_t irp=s->completing[w].irp;
+    for(;;) {
+        uint8_t head[NDIS_NT_IRP],stack[NDIS_NT_STACK_LOCATION],first[NDIS_NT_STACK_LOCATION];
+        if(!rd(s,irp,head,NDIS_NT_IRP)) return -1;
+        const uint8_t count=head[0x22],c=head[0x23];
+        if(!count || count>8 || c!=s->completing[w].location || c>count+1u ||
+           pe_u32(head+0x60)!=irp+NDIS_NT_IRP+(c-1u)*NDIS_NT_STACK_LOCATION) return -1;
+        if(c==count+1u) {
+            head[0x23]=(uint8_t)(count+2u);pe_put32(head+0x60,irp+NDIS_NT_IRP+(count+1u)*NDIS_NT_STACK_LOCATION);
+            if(!wr(s,irp+0x23,head+0x23,1) || !wr(s,irp+0x60,head+0x60,4)) return -1;
+            int b=built_index(s,irp);
+            return b>=0 && irp_finish(s,b,irp)?0:-1;
+        }
+        const uint32_t at=irp+NDIS_NT_IRP+(c-1u)*NDIS_NT_STACK_LOCATION;
+        if(!rd(s,at,stack,sizeof(stack)) || !rd(s,irp+NDIS_NT_IRP,first,sizeof(first))) return -1;
+        const uint32_t status=pe_u32(head+0x18);const bool success=(int32_t)status>=0,cancel=head[0x24]!=0;
+        head[0x23]=(uint8_t)(c+1u);pe_put32(head+0x60,at+NDIS_NT_STACK_LOCATION);head[0x21]=stack[3]&1u;
+        s->completing[w].location=(uint8_t)(c+1u);
+        if(!success && status!=s->completing[w].error) {
+            s->completing[w].error=status;stack[3]|=2u;
+            if(c==1) { pe_put32(stack+0x10,status); }
+            else { first[3]|=2u;pe_put32(first+0x10,status);if(!wr(s,irp+NDIS_NT_IRP,first,sizeof(first))) return -1; }
+        }
+        if(!wr(s,irp+0x21,head+0x21,3) || !wr(s,irp+0x60,head+0x60,4)) return -1;
+        const uint8_t control=stack[3];const uint32_t routine=pe_u32(stack+0x1c),context=pe_u32(stack+0x20);
+        clear_location(stack);
+        if(!wr(s,at,stack,sizeof(stack))) return -1;
+        if((success && (control&0x40u)) || (!success && (control&0x80u)) || (cancel && (control&0x20u))) {
+            uint32_t device=0;
+            if(c+1u<=count && !rd(s,at+NDIS_NT_STACK_LOCATION+0x14,&device,4)) return -1;
+            if(!routine) return -1;
+            out[0]=routine;out[1]=device;out[2]=irp;out[3]=context;
+            s->completing[w].call=true;return 1;
+        }
+        if(c+1u<=count && (control&1u)) {                               /* IoMarkIrpPending on the location above */
+            uint8_t above;
+            if(!rd(s,at+NDIS_NT_STACK_LOCATION+3,&above,1)) return -1;
+            above|=1u;if(!wr(s,at+NDIS_NT_STACK_LOCATION+3,&above,1)) return -1;
+        }
+    }
+}
+/* Begin a walk at the IRP's CurrentLocation: the completing driver's. */
+static int irp_walk_begin(struct ndis_nt_services *s,uint32_t irp,uint32_t result,uint8_t location)
+{
+    if(completing_index(s,irp)>=0) return -1;
+    unsigned w=0;while(w<NDIS_NT_COMPLETING && s->completing[w].live) w++;
+    if(w==NDIS_NT_COMPLETING) return -1;
+    uint8_t first[NDIS_NT_STACK_LOCATION];
+    if(!rd(s,irp+NDIS_NT_IRP,first,sizeof(first))) return -1;
+    s->completing[w].irp=irp;s->completing[w].status=result;s->completing[w].error=(first[3]&2u)?pe_u32(first+0x10):0;
+    s->completing[w].location=location;s->completing[w].live=true;s->completing[w].call=false;
+    return (int)w;
+}
+/* ---- fx-ndis round 22: KDPC/KTIMER, the cancel lock, remove locks ----
+ * ReactOS 0.4.15 ntoskrnl/ke/dpc.c KeInitializeDpc (Type DpcObject 0x13,
+ * MediumImportance, routine and context), ke/timerobj.c KeInitializeTimerEx
+ * (dispatcher header TimerNotificationObject 8 + Type, Size 10 ULONGs,
+ * WaitListHead empty, DueTime and Period 0) and KeSetTimerEx (Dpc and Period
+ * recorded in the object), io/iomgr/remlock.c. The runtime's DPC and timer
+ * engine (nt_runtime.c, the one NdisMInitializeTimer uses) runs them: the
+ * routine at DISPATCH_LEVEL with (Dpc, DeferredContext, SystemArgument1,
+ * SystemArgument2). A driver can wait on events, not on timer objects
+ * (no pack driver does). */
+static uint64_t ke_initialize_dpc(struct ndis_nt_services *s,const uint32_t *a)
+{
+    uint8_t dpc[32]={0};
+    pe_put16(dpc,0x13);dpc[3]=1;pe_put32(dpc+12,a[1]);pe_put32(dpc+16,a[2]);
+    if(!a[0] || !wr(s,a[0],dpc,sizeof(dpc))) return fault(s,"nt-dpc-object");
+    return ndis_nt_dpc_init(s->runtime,a[0],a[1],a[2])?0:fault(s,"nt-dpc-init");
+}
+static uint64_t ke_initialize_timer(struct ndis_nt_services *s,uint32_t timer,uint32_t type)
+{
+    uint8_t t[40]={0};
+    if(type>1 || !timer) return fault(s,"nt-timer-type");
+    t[0]=(uint8_t)(8u+type);t[2]=10;pe_put32(t+8,timer+8);pe_put32(t+12,timer+8);
+    if(!wr(s,timer,t,sizeof(t))) return fault(s,"nt-timer-object");
+    return ndis_nt_timer_init(s->runtime,timer)?0:fault(s,"nt-timer-init");
+}
+static uint64_t ke_set_timer(struct ndis_nt_services *s,uint32_t timer,uint32_t low,uint32_t high,uint32_t period,uint32_t dpc)
+{
+    bool previous=false;const int64_t due=(int64_t)((uint64_t)high<<32|low);
+    if((int32_t)period<0 || s->runtime->host->irql>2 || !ndis_nt_timer_set(s->runtime,timer,due,period,dpc,&previous))
+        return fault(s,"nt-timer-set");
+    uint32_t fields[2]={dpc,period};
+    if(!wr(s,timer+16,&low,4) || !wr(s,timer+20,&high,4) || !wr(s,timer+32,fields,8)) return fault(s,"nt-timer-object");
+    return previous;
+}
+#define REMOVE_LOCK_COMMON 24u          /* IO_REMOVE_LOCK in free builds */
+#define REMOVE_LOCK_CHECKED 88u         /* with IO_REMOVE_LOCK_DBG_BLOCK (checked builds) */
+#define NT_DELETE_PENDING 0xc0000056u
+static uint64_t remove_lock(struct ndis_nt_services *s,uint32_t op,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    uint8_t common[8];int32_t previous;
+    if(!a[0]) return op==OP_REMOVE_LOCK_INIT?0:fault(s,"nt-remove-lock");
+    if(op==OP_REMOVE_LOCK_INIT) {
+        /* Other sizes initialise nothing, as ReactOS's switch. The checked
+         * block keeps no tracking entries: its holders are counted only. */
+        if(a[4]!=REMOVE_LOCK_COMMON && a[4]!=REMOVE_LOCK_CHECKED) return 0;
+        if(r->host->irql) return fault(s,"nt-remove-lock-irql");
+        uint8_t init[8]={0,0,0,0,1,0,0,0};
+        if(!wr(s,a[0],init,8)) return fault(s,"nt-remove-lock");
+        if(a[4]==REMOVE_LOCK_CHECKED) {
+            uint8_t dbg[64]={0};uint64_t ticks=(uint64_t)a[2]*600000000ull*10000u; /* KeQueryTimeIncrement() 10000 */
+            pe_put32(dbg,0x434f4c52u);pe_put32(dbg+4,a[3]);pe_put32(dbg+8,(uint32_t)ticks);pe_put32(dbg+12,(uint32_t)(ticks>>32));
+            pe_put32(dbg+16,a[1]);
+            if(!wr(s,a[0]+REMOVE_LOCK_COMMON,dbg,sizeof(dbg))) return fault(s,"nt-remove-lock");
+        }
+        return ndis_nt_event_init(r,a[0]+8,false,0,1)?0:fault(s,"nt-remove-lock-event");
+    }
+    if(!rd(s,a[0],common,8)) return fault(s,"nt-remove-lock");
+    int32_t count=(int32_t)pe_u32(common+4);
+    if(op==OP_REMOVE_LOCK_ACQUIRE) {
+        if(count<0 || count==INT32_MAX) return fault(s,"nt-remove-lock-count");
+        if(!common[0]) { pe_put32(common+4,(uint32_t)(count+1));return wr(s,a[0]+4,common+4,4)?0:fault(s,"nt-remove-lock"); }
+        /* Removed: incremented and decremented again; back at zero the
+         * remove event is signalled (ReactOS IoAcquireRemoveLockEx). */
+        if(!count && !ndis_nt_event_set(r,a[0]+8,1,&previous)) return fault(s,"nt-remove-lock-event");
+        return NT_DELETE_PENDING;
+    }
+    if(op==OP_REMOVE_LOCK_RELEASE) {
+        if(count<=0) return fault(s,"nt-remove-lock-count");
+        pe_put32(common+4,(uint32_t)(count-1));
+        if(!wr(s,a[0]+4,common+4,4)) return fault(s,"nt-remove-lock");
+        return count==1 && !ndis_nt_event_set(r,a[0]+8,1,&previous)?fault(s,"nt-remove-lock-event"):0;
+    }
+    /* IoReleaseRemoveLockAndWaitEx: PASSIVE_LEVEL; the caller's hold and the
+     * initial count go, then it waits until every other holder released. */
+    if(r->host->irql || count<2) return fault(s,"nt-remove-lock-wait");
+    common[0]=1;pe_put32(common+4,(uint32_t)(count-2));
+    if(!wr(s,a[0],common,8)) return fault(s,"nt-remove-lock");
+    if(count==2) return 0;
+    uint32_t event=a[0]+8;
+    return ndis_nt_wait_begin(r,&event,1,false,0,false);
+}
+/* The loop operation: phase 0 IofCallDriver(device, irp), 2
+ * IofCompleteRequest(irp, boost), 1 the routine of the last call returned
+ * (status, irp). The next call goes to arguments+12. */
+static uint64_t irp_loop(struct ndis_nt_services *s,const uint32_t *a,uint32_t arguments)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    int w=-1;
+    if(a[0]==1) {
+        w=completing_index(s,a[2]);
+        if(w<0 || !s->completing[w].call) return fault(s,"nt-irp-completion-state");
+        s->completing[w].call=false;
+        if(a[1]==NT_MORE_PROCESSING) { s->completing[w].live=false;return s->completing[w].status; }
+        if(built_index(s,a[2])<0) return fault(s,"nt-irp-completion-freed");
+    } else if(a[0]==2) {
+        const uint32_t irp=a[1];
+        if(r->host->irql>2) return fault(s,"nt-irp-irql");
+        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->irp[i].live && s->irp[i].address==irp &&
+            s->irp[i].generation==r->host->generation) {
+            /* An upper-edge IRP the host produced (ndis_nt_irp_register). */
+            for(unsigned k=0;k<NDIS_NT_OBJECTS;k++) if(r->lock[k].held) return fault(s,"nt-irp-spinlock");
+            uint32_t status[2];
+            if(!rd(s,s->irp[i].status_address,status,8) || status[0]==0x103 ||
+               status[1]>s->irp[i].maximum_information) return fault(s,"nt-irp-status");
+            void (*complete)(void *,int32_t,uint32_t)=s->irp[i].complete;void *ctx=s->irp[i].context;
+            s->irp[i].live=false;complete(ctx,(int32_t)status[0],status[1]);return 0;
+        }
+        uint8_t head[NDIS_NT_IRP];
+        if(built_index(s,irp)<0) return fault(s,"nt-irp-not-owned");
+        if(!rd(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-irp-read");
+        if(head[0x23]>head[0x22]+1u || !head[0x23]) return fault(s,"nt-irp-multiple-complete");
+        w=irp_walk_begin(s,irp,0,head[0x23]);
+        if(w<0) return fault(s,"nt-irp-completion-reentry");
+    } else if(a[0]==0) {
+        const uint32_t device=a[1],irp=a[2];
+        int b=built_index(s,irp);
+        if(b<0) return fault(s,"nt-irp-not-built");
+        /* Round 21: the file system's device (file objects) takes no IRP. */
+        if(!device || (device!=r->device_pdo && (!s->fs_device || device!=s->fs_device)) || r->host->irql>2)
+            return fault(s,"nt-irp-device");
+        if(completing_index(s,irp)>=0) return fault(s,"nt-irp-completion-reentry");
+        uint8_t head[NDIS_NT_IRP];
+        if(!rd(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-irp-read");
+        uint8_t count=head[0x22],location=head[0x23];
+        if(location<2 || location>count+1u || pe_u32(head+0x60)!=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION)
+            return fault(s,"nt-irp-stack"); /* NO_MORE_IRP_STACK_LOCATIONS on Windows */
+        /* IofCallDriver: the next location becomes current, its DeviceObject set. */
+        location--;uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
+        uint8_t stack[NDIS_NT_STACK_LOCATION];
+        if(!rd(s,at,stack,sizeof(stack))) return fault(s,"nt-irp-read");
+        pe_put32(stack+0x14,device);head[0x23]=location;pe_put32(head+0x60,at);
+        if(!wr(s,at+0x14,stack+0x14,4) || !wr(s,irp+0x23,head+0x23,1) || !wr(s,irp+0x60,head+0x60,4)) return fault(s,"nt-irp-write");
+        uint32_t status=pe_u32(head+0x18),information=pe_u32(head+0x1c);
+        if(device!=r->device_pdo) { status=0xc0000010u;information=0; }
+        else if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
+        uint32_t iosb[2]={status,information};
+        if(!wr(s,irp+0x18,iosb,8)) return fault(s,"nt-irp-status");
+        /* The PDO completes it: IofCompleteRequest from its location. */
+        w=irp_walk_begin(s,irp,status,location);
+        if(w<0) return fault(s,"nt-irp-completion-reentry");
+    } else return fault(s,"nt-irp-loop-phase");
+    uint32_t call[4];
+    int step=irp_walk(s,(unsigned)w,call);
+    if(step<0) { s->completing[w].live=false;return fault(s,"nt-irp-completion"); }
+    if(step==1) return wr(s,arguments+12,call,16)?(uint64_t)1<<32:fault(s,"nt-irp-completion-call");
+    s->completing[w].live=false;return s->completing[w].status;
 }
 /* ---- fx-ndis round 20: ZwOpenKey / ZwQueryValueKey -------------------
  * The view the host contract scopes them to (ND11): the installed package's
@@ -1998,18 +2267,6 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     switch(op) {
     case 0:case 1:return slist(s,a[0],a[1],op==1,true);
     case 2:return ndis_nt_free_mdl(r,a[0])?0:NDIS_NT_INVALID;
-    case 3:
-        if(r->host->irql>2) return fault(s,"nt-irp-irql");
-        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->lock[i].held) return fault(s,"nt-irp-spinlock");
-        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->irp[i].live && s->irp[i].address==a[0] &&
-            s->irp[i].generation==r->host->generation) {
-            uint32_t status[2];
-            if(!rd(s,s->irp[i].status_address,status,8) || status[0]==0x103 ||
-               status[1]>s->irp[i].maximum_information) return fault(s,"nt-irp-status");
-            void (*complete)(void *,int32_t,uint32_t)=s->irp[i].complete;void *ctx=s->irp[i].context;
-            s->irp[i].live=false;complete(ctx,(int32_t)status[0],status[1]);return 0;
-        }
-        return fault(s,"nt-irp-not-owned");
     case 4:return fault(s,"driver-bugcheck");
     case 5:return ndis_nt_lock_init(r,a[0])?0:NDIS_NT_INVALID;
     case 6:return 10000; /* actual PIT service: 1 ms in 100 ns units */
@@ -2176,7 +2433,6 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     case OP_MAP_IO_SPACE:return map_io_space(s,a);
     case OP_UNMAP_IO_SPACE:return unmap_io_space(s,a);
     case OP_IO_BUILD_SYNCHRONOUS:return io_build_synchronous(s,a);
-    case OP_IOF_CALL_DRIVER:return iof_call_driver(s,a[0],a[1]);
     case OP_ZW_OPEN_KEY:return zw_open_key(s,a);
     case OP_ZW_QUERY_VALUE_KEY:return zw_query_value_key(s,a);
     /* fx-ndis round 20. IoWMIRegistrationControl (WMIREG_ACTION_REGISTER 1
@@ -2213,6 +2469,30 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     case OP_IO_DEVICE_PROPERTY:return io_device_property(s,a);
     case OP_IO_ALLOCATE_ERROR_LOG:return io_allocate_error_log(s,a);
     case OP_IO_WRITE_ERROR_LOG:return io_write_error_log(s,a[0]);
+    case OP_KE_INITIALIZE_DPC:return ke_initialize_dpc(s,a);
+    case OP_KE_INSERT_DPC:return ndis_nt_dpc_insert(r,a[0],a[1],a[2])?1:0;
+    case OP_KE_REMOVE_DPC:return ndis_nt_dpc_remove(r,a[0])?1:0;
+    case OP_KE_INITIALIZE_TIMER:return ke_initialize_timer(s,a[0],0);
+    case OP_KE_INITIALIZE_TIMER_EX:return ke_initialize_timer(s,a[0],a[1]);
+    case OP_KE_SET_TIMER:return ke_set_timer(s,a[0],a[1],a[2],0,a[3]);
+    case OP_KE_SET_TIMER_EX:return ke_set_timer(s,a[0],a[1],a[2],a[3],a[4]);
+    case OP_KE_CANCEL_TIMER: {
+        bool previous=false;
+        return ndis_nt_timer_cancel(r,a[0],&previous)?previous:fault(s,"nt-timer-cancel");
+    }
+    case OP_ACQUIRE_CANCEL_LOCK:
+        /* The I/O manager's cancel lock (ReactOS IoAcquireCancelSpinLock):
+         * DISPATCH_LEVEL, the previous IRQL returned; acquiring it twice
+         * would spin forever on a uniprocessor. */
+        if(s->cancel_lock || !ndis_nt_raise(r,2,&old)) return fault(s,"nt-cancel-lock-held");
+        if(!wr(s,a[0],&old,1)) { (void)ndis_nt_lower(r,old);return fault(s,"nt-cancel-lock-irql"); }
+        s->cancel_lock=true;return 0;
+    case OP_REMOVE_LOCK_INIT:case OP_REMOVE_LOCK_ACQUIRE:case OP_REMOVE_LOCK_RELEASE:case OP_REMOVE_LOCK_RELEASE_WAIT:
+        return remove_lock(s,op,a);
+    case OP_IRP_CALL:case OP_IRP_COMPLETE:return irp_loop(s,a,arguments);
+    /* KeQueryInterruptTime: 100 ns units since boot, the same monotonic
+     * clock as KeQueryPerformanceCounter (newer NVNRM.SYS). */
+    case OP_KE_QUERY_INTERRUPT_TIME:return r->ops.now(r->ops.context);
     case OP_CONTIGUOUS_ALLOCATE:return contiguous_allocate(s,a);
     case OP_CONTIGUOUS_FREE:return contiguous_free(s,a);
     case OP_PHYSICAL_ADDRESS: {
@@ -2247,6 +2527,7 @@ void ndis_nt_services_stop(struct ndis_nt_services *s)
     if(!s) return;
     for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) s->section[i].live=false;
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) s->built[i].live=s->key[i].live=false; /* pool records, freed with the pool */
+    for(unsigned i=0;i<NDIS_NT_COMPLETING;i++) s->completing[i].live=false;
     /* Views stay borrowed in the retained address space until it is
      * destroyed; nothing is freed through them, and a pool view keeps its
      * run's reference (the run is retained with the host). */

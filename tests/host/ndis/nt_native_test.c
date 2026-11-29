@@ -60,12 +60,19 @@ static uint64_t shift(void *fn,uint64_t value,unsigned count)
     return (uint64_t)hi<<32|lo;
 }
 static unsigned freed[8],freed_count;
+/* Round 22: a driver's completion routine, called by the IofCallDriver/IofCompleteRequest loop. */
+static unsigned completions;static uint32_t completion_seen[3],completion_result;
+static uint32_t __attribute__((stdcall)) completion(void *device,void *irp,void *context)
+{
+    completion_seen[0]=(uint32_t)(uintptr_t)device;completion_seen[1]=(uint32_t)(uintptr_t)irp;
+    completion_seen[2]=(uint32_t)(uintptr_t)context;completions++;return completion_result;
+}
 static void __attribute__((stdcall)) driver_free(void *p) { freed[freed_count++%8]=(uint32_t)(uintptr_t)p; }
 int main(void)
 {
     harness_service=service;assert(!harness_init());
     arena=harness_map(0x21000000,65536,0);
-    uint8_t *page=harness_map(0x22000000,8192,1);
+    uint8_t *page=harness_map(0x22000000,12288,1);
     assert(arena && page && !((uintptr_t)arena&4095));
     pin=(struct mm_pin){.generation=7,.first_pfn=128,.pages=16,.ticket=42};
     image=(struct ntimage){.loaded=true,.platform={.user_host=true},.pe={.base=0x100000,.size=4096,
@@ -76,12 +83,15 @@ int main(void)
     assert(ndis_nt_init(&r,&h,&ops,(uint32_t)(uintptr_t)arena,65536,&pin,0));h.nt=&r;
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
-    uint32_t base=(uint32_t)(uintptr_t)page,tick=base+4096;
-    assert(ndis_nt_veneers(page,4096,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==124);
-    assert(!strcmp(veneers[123].symbol->name,"IoFileObjectType") && veneers[123].address==tick+16); /* round 21 */
+    uint32_t base=(uint32_t)(uintptr_t)page,tick=base+8192;
+    assert(ndis_nt_veneers(page,8192,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==144);
+    assert(!strcmp(veneers[143].symbol->name,"IoFileObjectType") && veneers[143].address==tick+16); /* round 21 */
     unsigned patched=0;
-    for(unsigned i=0;i+1<4096;i++) if(page[i]==0xcd && page[i+1]==0x80) { page[i]=0x0f;page[i+1]=0x0b;patched++; }
-    assert(patched==114); /* 113 trap veneers (round 21: twelve more) and the lookaside delete loop */
+    for(unsigned i=0;i+1<8192;i++) if(page[i]==0xcd && page[i+1]==0x80) { page[i]=0x0f;page[i+1]=0x0b;patched++; }
+    /* 125 trap veneers (round 22: fourteen more; IofCallDriver and
+     * IofCompleteRequest became loops), the lookaside delete loop and the
+     * two IRP completion loops. */
+    assert(patched==128);
     services=(struct ndis_nt_services){.runtime=&r,.veneer_base=base};
 
     /* MSVC 64-bit shift helpers against C semantics, counts 0-80. */
@@ -149,7 +159,50 @@ int main(void)
     char out[64];assert(spf(out,"%s-%04x-%I64u","nic",0xbe,0x123456789ull)==19 && !strcmp(out,"nic-00be-4886718345"));
     /* Round 20: i386 cdecl passes a double as 8 bytes at 4-byte alignment. */
     assert(spf(out,"%d %.3f %e|%d",7,-2.5,1e-5,9)==24 && !strcmp(out,"7 -2.500 1.000000e-005|9"));
+    /* Round 22 natives: isdigit, memmove, RtlCompareMemory, InterlockedIncrement/Decrement. */
+    int (*digit)(int)=veneer("isdigit");
+    for(int c=-1;c<256;c++) assert(digit(c)==(c>='0' && c<='9'?4:0));
+    void *(*move)(void *,const void *,uint32_t)=veneer("memmove");
+    strcpy(b,"0123456789");assert(move(b+3,b,7)==b+3 && !memcmp(b,"0120123456",10));
+    uint32_t (__attribute__((stdcall)) *compare)(const void *,const void *,uint32_t)=veneer("RtlCompareMemory");
+    assert(compare("abcdef","abcdef",6)==6 && compare("abcdef","abcxef",6)==3 && compare("abcdef","xbcdef",6)==0 &&
+           compare("abcdef","abcdex",6)==5 && compare("a","b",0)==0);
+    int32_t (__attribute__((fastcall)) *inc)(int32_t *)=veneer("InterlockedIncrement");
+    int32_t (__attribute__((fastcall)) *dec)(int32_t *)=veneer("InterlockedDecrement");
+    target=0;assert(inc(&target)==1 && inc(&target)==2 && dec(&target)==1 && dec(&target)==0 && dec(&target)==-1 && target==-1);
+    target=INT32_MAX;assert(inc(&target)==INT32_MIN);
+    int32_t (__attribute__((fastcall)) *cmpxchg)(int32_t *,int32_t,int32_t)=veneer("InterlockedCompareExchange");
+    target=5;assert(cmpxchg(&target,9,4)==5 && target==5 && cmpxchg(&target,9,5)==5 && target==9);
+    uint64_t (__attribute__((stdcall)) *interrupt_time)(void)=veneer("KeQueryInterruptTime");assert(interrupt_time()==now);
+    __asm__ volatile("pushf; pop %0" : "=r"(df));assert(!(df&0x400));
+    /* Round 22: IofCallDriver to the PCI PDO with a completion routine run in
+     * the caller's context, STATUS_MORE_PROCESSING_REQUIRED, then
+     * IofCompleteRequest finishing the IRP (IOSB, event, freed). */
+    uint8_t pdo_record[NDIS_NT_DEVICE_OBJECT];uint32_t pdo=ndis_nt_pool(&r,0,NDIS_NT_DEVICE_OBJECT,1);
+    ndis_nt_device_object(pdo_record,1,4,0x1000,0);memcpy((void *)(uintptr_t)pdo,pdo_record,sizeof(pdo_record));r.device_pdo=pdo;
+    uint8_t *event=(uint8_t *)(uintptr_t)ndis_nt_pool(&r,0,16,2);uint32_t *iosb=(uint32_t *)(uintptr_t)ndis_nt_pool(&r,0,8,3);
+    void (__attribute__((stdcall)) *init_event)(void *,uint32_t,uint32_t)=veneer("KeInitializeEvent");init_event(event,0,0);
+    uint8_t *(__attribute__((stdcall)) *build)(uint32_t,uint32_t,void *,uint32_t,void *,void *,void *)=veneer("IoBuildSynchronousFsdRequest");
+    uint32_t (__attribute__((fastcall)) *call_driver)(uint32_t,void *)=veneer("IofCallDriver");
+    void (__attribute__((fastcall)) *complete_request)(void *,uint32_t)=veneer("IofCompleteRequest");
+    int context;
+    for(unsigned more=0;more<2;more++) {
+        uint8_t *irp=build(0x1b,pdo,0,0,0,event,iosb);assert(irp && irp[0x23]==2);
+        uint8_t *next=irp+0x70;next[1]=0x09;next[3]=0x40;            /* an unknown minor keeps STATUS_SUCCESS */
+        *(uint32_t *)(next+0x1c)=(uint32_t)(uintptr_t)completion;*(uint32_t *)(next+0x20)=(uint32_t)(uintptr_t)&context;
+        iosb[0]=iosb[1]=0xffffffffu;completions=0;completion_result=more?0xc0000016u:0;
+        assert(call_driver(pdo,irp)==0 && completions==1 && completion_seen[0]==0 &&
+               completion_seen[1]==(uint32_t)(uintptr_t)irp && completion_seen[2]==(uint32_t)(uintptr_t)&context);
+        if(more) {
+            assert(ndis_nt_allocation_at(&r,(uint32_t)(uintptr_t)irp) && iosb[0]==0xffffffffu && irp[0x23]==2);
+            complete_request(irp,0);assert(completions==1);
+        }
+        assert(!ndis_nt_allocation_at(&r,(uint32_t)(uintptr_t)irp) && iosb[0]==0 && iosb[1]==0);
+    }
+    __asm__ volatile("pushf; pop %0" : "=r"(df));assert(!(df&0x400));
     assert(ndis_host_live(&h) && harness_traps>0);
+    printf("PASS i386 round 22 natives (isdigit, memmove, RtlCompareMemory, InterlockedIncrement/Decrement/CompareExchange, KeQueryInterruptTime) and the IRP "
+           "completion loop (a completion routine called by IofCallDriver, more processing, IofCompleteRequest)\n");
     printf("PASS i386 NT veneers: shift helpers (486 cases), memcpy/memset/strlen, fastcall XCHG/ADD-ADC, stdcall 64-bit "
            "results, lookaside allocate/free/delete with ExFreePool and a driver Free, variadic sprintf with doubles; %u traps\n",harness_traps);
     return 0;

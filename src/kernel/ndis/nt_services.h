@@ -5,7 +5,11 @@
 #include <ciuki/abi.h>
 struct ndis_user_export;
 struct ndp_manifest;
-#define NDIS_NT_EXPORTS 125u /* 123 slots (122 functions and memcpy's second slot), KeTickCount and IoFileObjectType */
+/* 151 slots (142 functions; the second slots of memcpy, memmove and
+ * RtlCompareMemory; slots 3 and 101, which IofCompleteRequest and
+ * IofCallDriver left for their completion loops, each of three slots),
+ * KeTickCount and IoFileObjectType (fx-ndis round 22). */
+#define NDIS_NT_EXPORTS 153u
 /* DbgPrint: one bounded log line per call, at most this many per host. */
 #define NDIS_NT_DEBUG_TEXT 160u
 #define NDIS_NT_DEBUG_LINES 64u
@@ -44,6 +48,9 @@ uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *,uint32_t level,
  * read-only; the driver's own pool and common buffers (its pool runs),
  * write-back; its own device's memory BARs, with the BAR grant's cache
  * attributes. Every other range is refused and recorded (driver, range). */
+/* fx-ndis round 22: completion walks in progress at once (each a nesting
+ * level of the host's callbacks). */
+#define NDIS_NT_COMPLETING 4u
 #define NDIS_NT_SECTIONS 4u
 #define NDIS_NT_VIEWS 8u
 #define NDIS_NT_VIEW_BASE 0xb0000000u /* above BAR views, below the kernel */
@@ -108,6 +115,11 @@ struct ndis_nt_services {
     struct { uint32_t address,references,handle;bool live; } file_object[NDIS_NT_OBJECTS];
     struct { uint32_t entry,category,callback,context;bool live; } pnp[NDIS_NT_OBJECTS];
     struct { uint32_t address;bool live; } error_log[NDIS_NT_OBJECTS];
+    /* fx-ndis round 22: IRPs whose IofCompleteRequest walk is calling a
+     * driver completion routine (nested walks are other IRPs): the IRP, the
+     * status IofCallDriver returns, the CurrentLocation the walk resumes at
+     * and the error code it carries. */
+    struct { uint32_t irp,status,error;uint8_t location;bool live,call; } completing[NDIS_NT_COMPLETING];
 };
 /* WDM layouts (x86) the round 20 IRP model uses. */
 #define NDIS_NT_DEVICE_OBJECT 0xb8u

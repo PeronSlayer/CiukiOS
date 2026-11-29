@@ -1139,7 +1139,13 @@ static uint64_t nt_op(unsigned op,const uint32_t *args,unsigned count)
 { memcpy(memory+0xe800,args,count*4);return ndis_nt_service(&services,op,0x20e800); }
 #define OP_KE_INITIALIZE_EVENT 31u
 #define OP_IO_BUILD 100u
-#define OP_CALL_DRIVER 101u
+/* fx-ndis round 22: IofCallDriver is the completion loop's phase 0
+ * (operation 143: phase, DeviceObject, Irp; a routine call goes to the
+ * argument block +12). */
+#define OP_IRP_CALL 143u
+#define OP_IRP_COMPLETE 146u
+static uint64_t call_driver(const uint32_t *c)
+{ uint32_t a[3]={0,c[0],c[1]};return nt_op(OP_IRP_CALL,a,3); }
 static uint32_t irp_build(uint32_t device,uint32_t major,uint32_t event,uint32_t iosb)
 {
     uint32_t a[7]={major,device,0,0,0,event,iosb};
@@ -1181,30 +1187,30 @@ static void irp_services(void)
     /* IRP_MN_READ_CONFIG of the vendor/device words. */
     irp_next(irp,0x0f,0,buffer,0,4,0,0);uint32_t preset=0xc00000bbu;assert(wr(0,irp+0x18,&preset,4));
     uint32_t call[2]={next,irp},word,status[2];
-    assert(nt_op(OP_CALL_DRIVER,call,2)==0 && pdo_reads==1 && rd(0,buffer,&word,4) && word==0x03020100u);
+    assert(call_driver(call)==0 && pdo_reads==1 && rd(0,buffer,&word,4) && word==0x03020100u);
     assert(rd(0,iosb,status,8) && status[0]==0 && status[1]==4 && r.event[0].count==1);
     assert(!ndis_nt_allocation_at(&r,irp));                               /* the I/O manager freed it */
     /* IRP_MN_WRITE_CONFIG; a read past the 64-byte header: STATUS_UNSUCCESSFUL, Information 0. */
     uint32_t value=0xa5a5a5a5u;assert(wr(0,buffer,&value,4));
     irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x10,0,buffer,0x3c,4,0,0);call[1]=irp;
-    assert(nt_op(OP_CALL_DRIVER,call,2)==0 && pe_u32(pdo_config+0x3c)==0xa5a5a5a5u && pdo_writes==1);
+    assert(call_driver(call)==0 && pe_u32(pdo_config+0x3c)==0xa5a5a5a5u && pdo_writes==1);
     irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x0f,0,buffer,0x3e,4,0,0);call[1]=irp;
-    assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000001u && rd(0,iosb,status,8) && status[1]==0);
+    assert(call_driver(call)==0xc0000001u && rd(0,iosb,status,8) && status[1]==0);
     irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x0f,1,buffer,0,4,0,0);call[1]=irp;           /* attribute memory on PCI */
-    assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000001u);
+    assert(call_driver(call)==0xc0000001u);
     /* QUERY_INTERFACE for GUID_PCMCIA_INTERFACE_STANDARD (bcmwl5.sys): the PCI PDO does not know it. */
     static const uint8_t pcmcia[16]={0xdf,0xda,0xd5,0xbe,0xfb,0x38,0xd1,0x11,0x94,0x62,0x00,0xc0,0x4f,0xb9,0x60,0xee};
     uint32_t guid=ndis_nt_pool(&r,0,16,5),iface=ndis_nt_pool(&r,0,28,6);assert(wr(0,guid,pcmcia,16));
     irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x08,guid,0x1c,iface,0,0,0);call[1]=irp;
-    assert(wr(0,irp+0x18,&preset,4) && nt_op(OP_CALL_DRIVER,call,2)==0xc00000bbu);
+    assert(wr(0,irp+0x18,&preset,4) && call_driver(call)==0xc00000bbu);
     /* Another minor keeps the sender's status; another major is invalid. */
     uint32_t mine=0xc0000002u;irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x09,0,0,0,0,0,0);call[1]=irp;
-    assert(wr(0,irp+0x18,&mine,4) && nt_op(OP_CALL_DRIVER,call,2)==0xc0000002u);
+    assert(wr(0,irp+0x18,&mine,4) && call_driver(call)==0xc0000002u);
     uint32_t offset=ndis_nt_pool(&r,0,8,7);uint32_t start[2]={0x200,0};assert(wr(0,offset,start,8));
     uint32_t read[7]={3,next,buffer,16,offset,event,iosb};irp=(uint32_t)nt_op(OP_IO_BUILD,read,7);
     assert(irp && rd(0,irp,head,0x70) && pe_u32(head+0x3c)==buffer && rd(0,irp+0x70,stack,0x24) && stack[0]==3 &&
            pe_u32(stack+4)==16 && pe_u32(stack+0xc)==0x200);
-    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u);
+    call[1]=irp;assert(call_driver(call)==0xc0000010u);
     assert(ndis_host_live(&h));
     unsigned faults=0;
     for(unsigned bad=0;bad<6;bad++) {
@@ -1216,11 +1222,11 @@ static void irp_services(void)
         uint32_t c[2]={v[2],irp};
         if(bad==0) c[0]=v[1];                                     /* the FDO is NDIS's, not a target */
         if(bad==1) c[1]=out;                                      /* not an IRP this host built */
-        if(bad==2) irp_next(irp,0x0f,0,out,0,4,0xe0,0x100000);    /* a completion routine */
-        if(bad==3) { assert(nt_op(OP_CALL_DRIVER,c,2)==0);ndis_nt_pool(&r,0,8,9); } /* the IRP is gone after completion */
+        if(bad==2) irp_next(irp,0x0f,0,out,0,4,0xe0,0);           /* a completion routine at NULL (round 22) */
+        if(bad==3) { assert(call_driver(c)==0);ndis_nt_pool(&r,0,8,9); } /* the IRP is gone after completion */
         if(bad==4) { uint8_t two=1;assert(wr(0,irp+0x23,&two,1)); } /* no stack location left */
         if(bad==5) { uint32_t b[7]={0x1b,out,0,0,0,event,iosb};(void)nt_op(OP_IO_BUILD,b,7); } /* not a DEVICE_OBJECT */
-        else (void)nt_op(OP_CALL_DRIVER,c,2);
+        else (void)call_driver(c);
         assert(!ndis_host_live(&h));faults++;
     }
     printf("PASS NT round 20 WDM IRP path: NdisMGetDeviceProperty objects and raw/translated resources, "
@@ -1402,9 +1408,9 @@ static void round21_nt_services(void)
     uint32_t buffer=ndis_nt_pool(&r,0,64,4);irp_next(irp,0x0f,0,buffer,0,4,0,0);
     uint32_t major=0x1b;assert(wr(0,irp+0x70+0x24,&major,1));
     uint32_t call[2]={r21_pdo,irp},status[2],word;
-    assert(nt_op(OP_CALL_DRIVER,call,2)==0 && rd(0,buffer,&word,4) && word==0x813910ecu);
+    assert(call_driver(call)==0 && rd(0,buffer,&word,4) && word==0x813910ecu);
     assert(ndis_nt_allocation_at(&r,irp) && rd(0,irp,head,0x70) && pe_u32(head+0x18)==0 && pe_u32(head+0x1c)==4 &&
-           head[0x23]==3 && pe_u32(head+0x60)==irp+0x70+2*0x24);
+           head[0x23]==4 && pe_u32(head+0x60)==irp+0x70+3*0x24);   /* round 22: StackCount+2 after the walk, as ReactOS */
     assert(nt_op(OP_CANCEL_IRP,&irp,1)==0 && rd(0,irp,head,0x70) && head[0x24]==1);
     unsigned before=live_allocations();
     assert(nt_op(OP_FREE_IRP,&irp,1)==0 && live_allocations()==before-1 && !ndis_nt_allocation_at(&r,irp));
@@ -1417,17 +1423,17 @@ static void round21_nt_services(void)
            pe_u32(head+0x2c)==event && rd(0,pe_u32(head+0xc),copy,8) && !memcmp(copy,"abcdefgh",8));
     assert(rd(0,irp+0x70,stack,0x24) && stack[0]==0x0e && pe_u32(stack+4)==16 && pe_u32(stack+8)==8 && pe_u32(stack+0xc)==0x222000);
     assert(live_allocations()==before+2);                                  /* the IRP and the system buffer */
-    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u);        /* the PCI PDO has no device control */
+    call[1]=irp;assert(call_driver(call)==0xc0000010u);        /* the PCI PDO has no device control */
     assert(rd(0,iosb,status,8) && status[0]==0xc0000010u && !status[1] && r.event[0].count==1 && live_allocations()==before);
     /* METHOD_NEITHER and internal device control: the caller's pointers, IRP_MJ_INTERNAL_DEVICE_CONTROL. */
     io[0]=0x222003;io[6]=1;irp=(uint32_t)nt_op(OP_IOCTL,io,9);
     assert(irp && rd(0,irp,head,0x70) && !pe_u32(head+0xc) && !pe_u32(head+8) && pe_u32(head+0x3c)==outbuf);
     assert(rd(0,irp+0x70,stack,0x24) && stack[0]==0x0f && pe_u32(stack+0x10)==in);
-    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u && live_allocations()==before);
+    call[1]=irp;assert(call_driver(call)==0xc0000010u && live_allocations()==before);
     /* METHOD_OUT_DIRECT: an MDL of the pool output; memory the host cannot describe: NULL, nothing kept. */
     io[0]=0x222002;io[6]=0;irp=(uint32_t)nt_op(OP_IOCTL,io,9);
     assert(irp && rd(0,irp,head,0x70) && pe_u32(head+4) && !pe_u32(head+0x3c) && live_allocations()==before+3);
-    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u && live_allocations()==before);
+    call[1]=irp;assert(call_driver(call)==0xc0000010u && live_allocations()==before);
     io[4]=0x100000;assert(!nt_op(OP_IOCTL,io,9) && live_allocations()==before && ndis_host_live(&h));
     /* ObReferenceObjectByHandle on a ZwOpenFile handle: one FILE_OBJECT per handle, on the file system's device. */
     services.handle[0]=(__typeof__(services.handle[0])){.value=5,.access=0x120089,.live=true};
@@ -1440,7 +1446,7 @@ static void round21_nt_services(void)
     assert(device==pe_u32(file+4) && rd(0,device,dev,0xb8) && pe_u16(dev)==3 && pe_u32(dev+0x2c)==8 && dev[0x30]==1);
     ref[2]=0;uint32_t second=0;assert(nt_op(OP_OB_HANDLE,ref,6)==0 && rd(0,object_out,&second,4) && second==object);
     uint32_t io2[9]={0x222000,device,0,0,0,0,0,event,iosb};irp=(uint32_t)nt_op(OP_IOCTL,io2,9);
-    call[0]=device;call[1]=irp;assert(irp && nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u);
+    call[0]=device;call[1]=irp;assert(irp && call_driver(call)==0xc0000010u);
     assert(nt_op(46,&object,1)==1 && ndis_nt_allocation_at(&r,object) && nt_op(46,&object,1)==0 && !ndis_nt_allocation_at(&r,object));
     ref[0]=6;assert(nt_op(OP_OB_HANDLE,ref,6)==0xc0000008u && rd(0,object_out,&second,4) && !second);   /* unknown handle */
     ref[0]=5;ref[2]=0x5ff040;assert(nt_op(OP_OB_HANDLE,ref,6)==0xc0000024u);                        /* another type */
@@ -1624,10 +1630,161 @@ static void protocol_configuration(void)
     assert(ndis_host_live(&h));
     puts("PASS NDIS round 20 NdisOpenProtocolConfiguration: the service key absolute or below HKLM, its subkeys, other keys fail");
 }
+/* fx-ndis round 22: KDPC/KTIMER, the cancel lock, remove locks and the
+ * IofCompleteRequest walk calling completion routines (the loop's call
+ * requests and resumptions as the veneer makes them). */
+#define R22_DPC_INIT 123u
+#define R22_DPC_INSERT 124u
+#define R22_DPC_REMOVE 125u
+#define R22_TIMER_INIT 126u
+#define R22_TIMER_INIT_EX 127u
+#define R22_SET_TIMER 128u
+#define R22_SET_TIMER_EX 129u
+#define R22_CANCEL_TIMER 130u
+#define R22_CANCEL_LOCK 131u
+#define R22_RELEASE_CANCEL_LOCK 110u
+#define R22_LOCK_INIT 132u
+#define R22_LOCK_ACQUIRE 133u
+#define R22_LOCK_RELEASE 134u
+#define R22_LOCK_WAIT 135u
+static uint64_t r22_loop(unsigned op,uint32_t phase,uint32_t x,uint32_t y,uint32_t call[4])
+{
+    uint32_t a[3]={phase,x,y};uint64_t v=nt_op(op,a,3);
+    if(call) { memset(call,0,16);if(v>>32) memcpy(call,memory+0xe800+12,16); }
+    return v;
+}
+static unsigned r22_dpc_index(uint32_t object)
+{ for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r.dpc[i].live && r.dpc[i].address==object) return i;return NDIS_NT_OBJECTS; }
+static void round22_nt_services(void)
+{
+    unsigned faults=0;
+    r21_setup();
+    /* KeInitializeDpc writes the KDPC; insert/remove report whether it was queued. */
+    uint32_t dpc=ndis_nt_pool(&r,0,32,1),a[5]={dpc,0x100000+DPC,0x5150};uint8_t k[40];
+    assert(nt_op(R22_DPC_INIT,a,3)==0 && rd(0,dpc,k,32) && pe_u16(k)==0x13 && k[3]==1 && pe_u32(k+12)==0x100000+DPC &&
+           pe_u32(k+16)==0x5150 && r22_dpc_index(dpc)<NDIS_NT_OBJECTS);
+    a[1]=7;a[2]=8;assert(nt_op(R22_DPC_INSERT,a,3)==1 && r.dpc[r22_dpc_index(dpc)].queued);
+    assert(nt_op(R22_DPC_INSERT,a,3)==0);                                         /* already queued */
+    assert(nt_op(R22_DPC_REMOVE,a,1)==1 && !r.dpc[r22_dpc_index(dpc)].queued && nt_op(R22_DPC_REMOVE,a,1)==0);
+    /* KeInitializeTimerEx's dispatcher header; KeSetTimerEx/KeCancelTimer report the previous state. */
+    uint32_t timer=ndis_nt_pool(&r,0,40,2),t[5]={timer,1};
+    assert(nt_op(R22_TIMER_INIT_EX,t,2)==0 && rd(0,timer,k,40) && k[0]==9 && k[2]==10 && pe_u32(k+8)==timer+8 &&
+           pe_u32(k+12)==timer+8 && !pe_u32(k+32) && !pe_u32(k+36));
+    uint32_t set[5]={timer,(uint32_t)-10000,0xffffffffu,250,dpc};
+    assert(nt_op(R22_SET_TIMER_EX,set,5)==0 && rd(0,timer,k,40) && pe_u32(k+16)==(uint32_t)-10000 && pe_u32(k+32)==dpc && pe_u32(k+36)==250);
+    assert(nt_op(R22_SET_TIMER_EX,set,5)==1);
+    assert(nt_op(R22_CANCEL_TIMER,t,1)==1 && nt_op(R22_CANCEL_TIMER,t,1)==0);
+    /* A due timer queues its DPC (KeSetTimer: no period). */
+    uint32_t once[4]={timer,(uint32_t)-10000,0xffffffffu,dpc};
+    assert(nt_op(R22_SET_TIMER,once,4)==0);
+    uint64_t saved=now;now+=20000;ndis_nt_poll(&r);now=saved;
+    assert(r.dpc[r22_dpc_index(dpc)].queued && nt_op(R22_CANCEL_TIMER,t,1)==0);
+    assert(nt_op(R22_DPC_REMOVE,a,1)==1);
+    uint32_t plain=ndis_nt_pool(&r,0,40,3);assert(nt_op(R22_TIMER_INIT,&plain,1)==0 && rd(0,plain,k,40) && k[0]==8);
+    /* The I/O manager's cancel lock: DISPATCH_LEVEL, the old IRQL returned, released with it. */
+    uint32_t irql=ndis_nt_pool(&r,0,4,4);
+    assert(nt_op(R22_CANCEL_LOCK,&irql,1)==0 && h.irql==2 && services.cancel_lock && rd(0,irql,k,1) && k[0]==0);
+    uint32_t old=0;assert(nt_op(R22_RELEASE_CANCEL_LOCK,&old,1)==0 && h.irql==0 && !services.cancel_lock);
+    /* Remove locks (free-build IO_REMOVE_LOCK, 24 bytes): init, acquire, release, removal with waiters. */
+    uint32_t lock=ndis_nt_pool(&r,0,88,5),l[5]={lock,0x6b636f4c,0,0,24};
+    assert(nt_op(R22_LOCK_INIT,l,5)==0 && rd(0,lock,k,8) && !k[0] && pe_u32(k+4)==1);
+    assert(nt_op(R22_LOCK_ACQUIRE,l,5)==0 && nt_op(R22_LOCK_ACQUIRE,l,5)==0 && rd(0,lock+4,k,4) && pe_u32(k)==3);
+    uint32_t w[3]={lock,0,24};
+    /* The wait happens in a PASSIVE_LEVEL callback (the IRP_MN_REMOVE_DEVICE dispatch). */
+    uint32_t token;struct ndis_host_event he;
+    assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token) && ndis_host_take(&h,now/10,&he));
+    assert(nt_op(R22_LOCK_WAIT,w,3)==NDIS_NT_PENDING && rd(0,lock,k,8) && k[0]==1 && pe_u32(k+4)==1);  /* one holder left */
+    assert(nt_op(R22_LOCK_ACQUIRE,l,5)==0xc0000056u && rd(0,lock+4,k,4) && pe_u32(k)==1);             /* STATUS_DELETE_PENDING */
+    assert(r.wait[0].active && r.wait[0].object[0]==lock+8 && !r.wait[0].ready);
+    assert(nt_op(R22_LOCK_RELEASE,w,3)==0 && rd(0,lock+4,k,4) && pe_u32(k)==0 && r.wait[0].ready);
+    r.wait[0].active=false;
+    unsigned e=0;while(e<NDIS_NT_OBJECTS && !(r.event[e].live && r.event[e].address==lock+8)) e++;
+    assert(e<NDIS_NT_OBJECTS);
+    assert(nt_op(R22_LOCK_ACQUIRE,l,5)==0xc0000056u && rd(0,lock+4,k,4) && pe_u32(k)==0);
+    /* Without other holders the removal does not wait; the checked size
+     * records its debug block; another size initialises nothing. */
+    assert(nt_op(R22_LOCK_INIT,l,5)==0 && nt_op(R22_LOCK_ACQUIRE,l,5)==0 && nt_op(R22_LOCK_WAIT,w,3)==0 && rd(0,lock,k,8) && k[0]==1 && !pe_u32(k+4));
+    l[2]=2;l[3]=100;l[4]=88;assert(nt_op(R22_LOCK_INIT,l,5)==0 && rd(0,lock+24,k,24) && pe_u32(k)==0x434f4c52u && pe_u32(k+4)==100 &&
+                                   pe_u32(k+16)==0x6b636f4c);
+    uint32_t junk=0xa5a5a5a5u;assert(wr(0,lock,&junk,4));l[4]=30;assert(nt_op(R22_LOCK_INIT,l,5)==0 && rd(0,lock,k,4) && pe_u32(k)==junk);
+    l[0]=0;assert(nt_op(R22_LOCK_INIT,l,5)==0);
+    assert(ndis_host_live(&h));
+    /* The completion walk: a routine on the PDO's location (SL_INVOKE_ON_SUCCESS). */
+    r21_setup();
+    uint32_t event=ndis_nt_pool(&r,0,16,6),iosb=ndis_nt_pool(&r,0,8,7),buffer=ndis_nt_pool(&r,0,64,8),ev[3]={event,0,0};
+    assert(nt_op(OP_KE_INITIALIZE_EVENT,ev,3)==0);
+    uint32_t irp=irp_build(r21_pdo,0x1b,event,iosb);assert(irp);
+    irp_next(irp,0x0f,0,buffer,0,4,0x40,0x100000+DPC);
+    { uint8_t st[0x24];assert(rd(0,irp+0x70,st,0x24));pe_put32(st+0x20,0xc0ffee);pe_put32(st+0x18,0x1234);assert(wr(0,irp+0x70,st,0x24)); }
+    uint32_t call[4];uint8_t head[0x70],st[0x24];
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)==(uint64_t)1<<32 && call[0]==0x100000+DPC && call[1]==0 && call[2]==irp &&
+           call[3]==0xc0ffee);
+    assert(rd(0,irp,head,0x70) && head[0x23]==2 && pe_u32(head+0x60)==irp+0x70+0x24 && pe_u32(head+0x18)==0 && pe_u32(head+0x1c)==4);
+    assert(rd(0,irp+0x70,st,0x24) && st[0]==0x1b && !st[1] && !st[3] && !pe_u32(st+4) && !pe_u32(st+8) && !pe_u32(st+0xc) &&
+           !pe_u32(st+0x18) && pe_u32(st+0x1c)==0x100000+DPC && pe_u32(st+0x14)==r21_pdo);   /* IopClearStackLocation */
+    assert(r22_loop(OP_IRP_CALL,1,0,irp,call)==0 && !(call[0]|call[1]));               /* finished: freed, IOSB, event */
+    uint32_t status[2];assert(rd(0,iosb,status,8) && !status[0] && status[1]==4 && !ndis_nt_allocation_at(&r,irp));
+    /* STATUS_MORE_PROCESSING_REQUIRED keeps the IRP; IofCompleteRequest then finishes it. */
+    irp=irp_build(r21_pdo,0x1b,event,iosb);irp_next(irp,0x0f,0,buffer,0,4,0xe0,0x100000+DPC);
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)>>32);
+    assert(r22_loop(OP_IRP_CALL,1,0xc0000016u,irp,call)==0 && ndis_nt_allocation_at(&r,irp) && rd(0,irp,head,0x70) && head[0x23]==2);
+    status[0]=status[1]=0xffffffffu;assert(wr(0,iosb,status,8));
+    assert(r22_loop(OP_IRP_COMPLETE,2,irp,0,call)==0 && !ndis_nt_allocation_at(&r,irp) && rd(0,iosb,status,8) && !status[0]);
+    /* The error path: SL_INVOKE_ON_ERROR only; the error recorded (SL_ERROR_RETURNED, Argument4). */
+    static const uint8_t guid[16]={1};uint32_t g=ndis_nt_pool(&r,0,16,9);assert(wr(0,g,guid,16));
+    irp=irp_build(r21_pdo,0x1b,event,iosb);irp_next(irp,0x08,g,0x1c,buffer,0,0x40,0x100000+DPC);
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)==0xc00000bbu && !ndis_nt_allocation_at(&r,irp));  /* success-only: not called */
+    irp=irp_build(r21_pdo,0x1b,event,iosb);irp_next(irp,0x08,g,0x1c,buffer,0,0x80,0x100000+DPC);
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)>>32 && rd(0,irp+0x70,st,0x24) && st[3]==2 && pe_u32(st+0x10)==0xc00000bbu);
+    assert(r22_loop(OP_IRP_CALL,1,0xc00000bbu,irp,call)==0xc00000bbu);
+    /* Cancel with SL_INVOKE_ON_CANCEL on success. */
+    irp=irp_build(r21_pdo,0x1b,event,iosb);irp_next(irp,0x0f,0,buffer,0,4,0x20,0x100000+DPC);
+    uint8_t one=1;assert(wr(0,irp+0x24,&one,1) && r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)>>32);
+    assert(r22_loop(OP_IRP_CALL,1,0,irp,call)==0);
+    /* An IoAllocateIrp IRP of two locations: the routine is called with the
+     * device object of the location above; after a full walk CurrentLocation
+     * is StackCount+2 and a second completion is MULTIPLE_IRP_COMPLETE_REQUESTS. */
+    uint32_t sizes[2]={2,0};irp=(uint32_t)nt_op(112,sizes,2);assert(irp);
+    /* IoSetNextIrpStackLocation: the driver's own location (2) becomes
+     * current with its DeviceObject; the PDO's location (1) gets the routine. */
+    uint8_t two=2;uint32_t own=irp+0x70+0x24,mine=0x7777,major=0x1b;
+    assert(wr(0,irp+0x23,&two,1) && wr(0,irp+0x60,&own,4) && wr(0,own+0x14,&mine,4) && wr(0,irp+0x70,&major,1));
+    irp_next(irp,0x0f,0,buffer,0,4,0x40,0x100000+DPC);
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)>>32 && call[1]==0x7777 && call[2]==irp);
+    assert(rd(0,irp,head,0x70) && head[0x23]==2);
+    assert(r22_loop(OP_IRP_CALL,1,0,irp,call)==0 && rd(0,irp,head,0x70) && head[0x23]==4 &&
+           pe_u32(head+0x60)==irp+0x70+3*0x24 && ndis_nt_allocation_at(&r,irp));
+    unsigned before_faults=faults;
+    assert(r22_loop(OP_IRP_COMPLETE,2,irp,0,call)==NDIS_NT_INVALID && !ndis_host_live(&h));faults++;
+    /* Contained faults: a resumption without a call, an unknown phase, a
+     * routine at NULL, the IRP sent again while its routine runs, the
+     * location moved by the routine, the IRP freed by a routine that did not
+     * return STATUS_MORE_PROCESSING_REQUIRED. */
+    for(unsigned bad=0;bad<6;bad++) {
+        r21_setup();event=ndis_nt_pool(&r,0,16,6);iosb=ndis_nt_pool(&r,0,8,7);buffer=ndis_nt_pool(&r,0,64,8);ev[0]=event;
+        assert(nt_op(OP_KE_INITIALIZE_EVENT,ev,3)==0);
+        irp=irp_build(r21_pdo,0x1b,event,iosb);irp_next(irp,0x0f,0,buffer,0,4,0x40,bad==2?0:0x100000+DPC);
+        if(bad==0) { (void)r22_loop(OP_IRP_CALL,1,0,irp,call); }
+        else if(bad==1) { (void)r22_loop(OP_IRP_CALL,7,r21_pdo,irp,call); }
+        else if(bad==2) { (void)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call); }
+        else {
+            assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)>>32);
+            if(bad==3) (void)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call);
+            if(bad==4) { uint8_t moved=1;assert(wr(0,irp+0x23,&moved,1));(void)r22_loop(OP_IRP_CALL,1,0,irp,call); }
+            if(bad==5) { services.built[0].live=false;(void)r22_loop(OP_IRP_CALL,1,0,irp,call); }
+        }
+        assert(!ndis_host_live(&h));faults++;
+    }
+    (void)before_faults;
+    printf("PASS NT round 22: KeInitializeDpc/KeInsertQueueDpc/KeRemoveQueueDpc, KeInitializeTimer(Ex)/KeSetTimer(Ex)/KeCancelTimer "
+           "(header, previous state, DPC on expiry), cancel lock, remove locks (waiters, delete pending, checked block), "
+           "IofCompleteRequest walk with completion routines (success, more processing, error record, cancel, StackCount+2, "
+           "double completion); %u contained faults\n",faults);
+}
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

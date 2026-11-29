@@ -64,3 +64,14 @@ int ndis_config_decode(const uint8_t *in,size_t bytes,const uint8_t seal[32],uin
     if(sequence) *sequence=get32(in+8);
     return walk(in,bytes-32,count,each,ctx);
 }
+/* fx-ndis round 22 (lead decision 4): a driver update keeps the written
+ * values, as Windows keeps the adapter's instance key across an update. The
+ * record is validated whole under the previous package's seal, then bound to
+ * the new package's seal (header seal and digest rewritten in place); the
+ * sequence and every entry are kept byte for byte. */
+int ndis_config_reseal(uint8_t *record,size_t bytes,const uint8_t old_seal[32],const uint8_t new_seal[32])
+{
+    if(!record || !new_seal || !ndis_config_decode(record,bytes,old_seal,0,0,0)) return 0;
+    for(unsigned i=0;i<32;i++) record[20+i]=new_seal[i];
+    sha256(record,bytes-32,record+bytes-32);return 1;
+}

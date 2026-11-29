@@ -1430,6 +1430,86 @@ static void test_driver_pack_round21(void)
     printf("fx-ndis round 21 H16 driver pack written configuration: %u cases (durable replacement, cuts after the write, "
            "after and inside the replacement, torn temporary, other seal/package, transaction busy, removal) PASS\n",cases);
 }
+/* fx-ndis round 22 (lead decision 4): an update carries the written
+ * configuration to the new package, bound to its seal, inside the update
+ * transaction: every cut rolls back to the previous package's own record or
+ * forward to the new package's; same-name and renamed updates. */
+static bool r22_config_is(const char *package,const uint8_t seal[32],uint32_t sequence)
+{
+    uint8_t expected[1024],observed[1024];size_t n=0,count=0;char path[96];
+    CHECK(ndis_config_encode(expected,sizeof(expected),sequence,seal,r21_entries,0,&n));
+    snprintf(path,sizeof(path),"C:/System/drivers/%s/config.ndp",package);
+    return !kernel_read(path,observed,sizeof(observed),&count) && count==n && !memcmp(observed,expected,n);
+}
+static void test_driver_pack_round22(void)
+{
+    char reason[160];unsigned cases=0;uint8_t record[1024],old_seal[32];size_t n;
+    const char *steps[]={"stage-verified","begin-prepared","begin-durable","previous-detached",
+        "next-published","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    const unsigned count=(unsigned)(sizeof(steps)/sizeof(steps[0]));
+    for(unsigned renamed=0;renamed<2;renamed++) for(unsigned step=0;step<=count;step++) {
+        make_manifest(0);strcpy(manifest->name,"Previous package");ndp_seal(manifest);
+        CHECK(!install(&admin,"/Program Files/pack",reason));
+        memcpy(old_seal,manifest->seal,32);
+        n=r21_record(9,record,sizeof(record));
+        CHECK(!sysvc_pack_config_store("netpkg",old_seal,record,n));
+        strcpy(manifest->name,"Replacement package");if(renamed) strcpy(manifest->package,"replacement");
+        ndp_seal(manifest);CHECK(memcmp(old_seal,manifest->seal,32));
+        bool cut=step<count;
+        if(cut) {
+            pack_cut_step=steps[step];pack_cut_hit=false;
+            CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+            pack_cut_step=NULL;pack_cut_hit=false;
+            CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        } else CHECK(!install(&admin,"/Program Files/pack",reason) && strstr(reason,"Driver updated"));
+        bool committed=!cut || step>=6;
+        const char *selected=committed && renamed?"replacement":"netpkg";
+        CHECK(r22_config_is(selected,committed?manifest->seal:old_seal,9));
+        if(committed && renamed) CHECK(!kernel_exists("C:/System/drivers/netpkg"));
+        CHECK(!kernel_exists("C:/System/drivers/netpkg.stage") && !kernel_exists("C:/System/drivers/replacement.stage") &&
+              !kernel_exists("C:/System/drivers/netpkg.remove") && !kernel_exists("C:/System/drivers/_ndp.transaction"));
+        /* The carried record is read back under the installed package's seal. */
+        if(!committed) memcpy(manifest->seal,old_seal,32);
+        uint8_t out[1024];size_t got=0;uint32_t sequence=0;
+        CHECK(!sysvc_pack_config_load(selected,manifest->seal,out,sizeof(out),&got) &&
+              ndis_config_decode(out,got,manifest->seal,&sequence,0,0) && sequence==9);
+        if(!committed) { strcpy(manifest->name,"Previous package");strcpy(manifest->package,"netpkg");ndp_seal(manifest); }
+        char path[96];snprintf(path,sizeof(path),"C:/System/drivers/%s/config.ndp",selected);
+        CHECK(!uninstall(&admin,reason) && !kernel_exists(path));cases++;
+    }
+    /* No record: nothing carried. A newer valid config.tmp is the one carried;
+     * an invalid record is not carried and does not block the update. */
+    make_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason));
+    strcpy(manifest->name,"Replacement package");ndp_seal(manifest);
+    CHECK(!install(&admin,"/Program Files/pack",reason) && !kernel_exists(R21_CONFIG));
+    CHECK(!uninstall(&admin,reason));cases++;
+    make_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason));memcpy(old_seal,manifest->seal,32);
+    n=r21_record(3,record,sizeof(record));CHECK(!sysvc_pack_config_store("netpkg",old_seal,record,n));
+    n=r21_record(4,record,sizeof(record));kernel_file(R21_NEXT,record,n);
+    strcpy(manifest->name,"Replacement package");ndp_seal(manifest);
+    CHECK(!install(&admin,"/Program Files/pack",reason) && r22_config_is("netpkg",manifest->seal,4) && !kernel_exists(R21_NEXT));
+    CHECK(!uninstall(&admin,reason));cases++;
+    make_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason));
+    n=r21_record(5,record,sizeof(record));record[n-1]^=1;kernel_file(R21_CONFIG,record,n);
+    strcpy(manifest->name,"Replacement package");ndp_seal(manifest);
+    CHECK(!install(&admin,"/Program Files/pack",reason) && !kernel_exists(R21_CONFIG));
+    CHECK(!uninstall(&admin,reason));cases++;
+    /* The same package reinstalled (same seal) keeps its record. */
+    make_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason));
+    n=r21_record(6,record,sizeof(record));CHECK(!sysvc_pack_config_store("netpkg",manifest->seal,record,n));
+    CHECK(!install(&admin,"/Program Files/pack",reason) && r22_config_is("netpkg",manifest->seal,6));
+    CHECK(!uninstall(&admin,reason) && !kernel_exists(R21_CONFIG));cases++;
+    /* The reseal itself: an invalid record or a wrong previous seal changes nothing. */
+    n=r21_record(7,record,sizeof(record));uint8_t copy[1024];memcpy(copy,record,n);uint8_t other[32];
+    memcpy(other,manifest->seal,32);other[5]^=0x40;
+    CHECK(!ndis_config_reseal(record,n,other,other) && !memcmp(copy,record,n));
+    record[60]^=1;memcpy(copy,record,n);CHECK(!ndis_config_reseal(record,n,manifest->seal,other) && !memcmp(copy,record,n));
+    record[60]^=1;CHECK(ndis_config_reseal(record,n,manifest->seal,other) && ndis_config_decode(record,n,other,0,0,0) &&
+                        !ndis_config_decode(record,n,manifest->seal,0,0,0));cases++;
+    make_manifest(0);
+    printf("fx-ndis round 22 H16 driver update keeps the written configuration: %u cases (%u cuts x same-name/renamed with "
+           "double recovery, no record, newer config.tmp, invalid record, same seal, reseal refusals) PASS\n",cases,count);
+}
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1441,6 +1521,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_round18();
     test_driver_pack_round19();
     test_driver_pack_round21();
+    test_driver_pack_round22();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,

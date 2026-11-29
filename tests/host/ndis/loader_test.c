@@ -320,8 +320,141 @@ static void callbacks(void) {
         release(0,d.pe.image,d.pe.size);fence_ok=true;
     }
 }
+/* fx-ndis round 22 (lead decision 2): kernel export drivers. An exporter
+ * (DllInitialize, a decorated stdcall name, a gap, a forwarder), imports bound
+ * to it by name and ordinal through the host's module set, the refusals, the
+ * raw dependency walk and the dependency-first load plan (cycle, missing,
+ * limit, malformed). */
+static void exports_fixture(void) {
+    fixture();
+    dir(0,0x2200,0x100);
+    put(at(0x2200+12),0x22a0);put(at(0x2200+16),1);put(at(0x2200+20),4);put(at(0x2200+24),3);
+    put(at(0x2200+28),0x2240);put(at(0x2200+32),0x2250);put(at(0x2200+36),0x2260);
+    put(at(0x2240),0x1000);put(at(0x2244),0x1010);put(at(0x2248),0);put(at(0x224c),0x2280); /* ordinal 4: a forwarder */
+    put(at(0x2250),0x2270);put(at(0x2254),0x2290);put(at(0x2258),0x22b0);
+    pe_put16(raw+at(0x2260),0);pe_put16(raw+at(0x2262),1);pe_put16(raw+at(0x2264),3);
+    strcpy((char *)raw+at(0x2270),"DllInitialize");strcpy((char *)raw+at(0x2280),"OTHER.Thing");
+    strcpy((char *)raw+at(0x2290),"_Helper@4");strcpy((char *)raw+at(0x22a0),"EXPORT.SYS");
+    strcpy((char *)raw+at(0x22b0),"Forwarded");
+    put(O+28,0xc5000000u);   /* its own preferred base: no relocation directory */
+}
+static uint8_t *chain_file(const char *const *modules,unsigned count,uint32_t *bytes) {
+    fixture();
+    dir(1,0x2000,20u*(count+1u));
+    for(unsigned i=0;i<count;i++) {
+        uint32_t d=0x2000+20*i,name=0x2180+32*i;
+        put(at(d),0x2100);put(at(d+12),name);put(at(d+16),0x2120);
+        strcpy((char *)raw+at(name),modules[i]);
+    }
+    put(at(0x2100),0x2140);put(at(0x2120),0x2140);strcpy((char *)raw+at(0x2142),"Anything");
+    uint8_t *copy=malloc(sizeof(raw));assert(copy);memcpy(copy,raw,sizeof(raw));*bytes=sizeof(raw);return copy;
+}
+struct plan_files { const char *name[10]; uint8_t *file[10]; uint32_t bytes[10]; unsigned count,fetches; };
+static int plan_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes) {
+    struct plan_files *f=ctx;f->fetches++;
+    for(unsigned i=0;i<f->count;i++) if(!strcmp(f->name[i],module)) { *file=f->file[i];*bytes=f->bytes[i];return 1; }
+    return 0;
+}
+static void plan_add(struct plan_files *f,const char *name,const char *const *imports,unsigned count) {
+    f->name[f->count]=name;f->file[f->count]=chain_file(imports,count,&f->bytes[f->count]);f->count++;
+}
+static void plan_free(struct plan_files *f) { for(unsigned i=0;i<f->count;i++) free(f->file[i]);memset(f,0,sizeof(*f)); }
+static int collect(void *ctx,const char *module) {
+    char *out=ctx;strcat(out,module);strcat(out,";");return 1;
+}
+static void modules(void) {
+    char name[NDIS_MODULE_NAME];
+    assert(ndis_module_name("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\nvnrm.sys",name) && !strcmp(name,"NVNRM.SYS"));
+    assert(ndis_module_name("drivers/NvSnpu.Sys",name) && !strcmp(name,"NVSNPU.SYS"));
+    assert(!ndis_module_name("dir/",name) && !ndis_module_name("0123456789012345678901234567890123.sys",name));
+    /* The exporter. */
+    exports_fixture();mapped_base=0xc5000000u;
+    struct ntimage_platform p=platform();struct ntimage exporter={0};
+    assert(ntimage_load(&exporter,raw,sizeof(raw),"export.sys",&p));
+    uint32_t a=0;const char *why=0;
+    assert(ntimage_export(&exporter,"_Helper@4",0,&a,&why) && a==0xc5001010u && !why);
+    assert(ntimage_export(&exporter,0,1,&a,&why) && a==0xc5001000u);
+    assert(ntimage_export(&exporter,0,2,&a,&why) && a==0xc5001010u);
+    assert(!ntimage_export(&exporter,0,3,&a,&why) && !strcmp(why,"module-export-missing") && !a);   /* a gap */
+    assert(!ntimage_export(&exporter,0,5,&a,&why) && !strcmp(why,"module-export-missing"));
+    assert(!ntimage_export(&exporter,0,0,&a,&why) && !strcmp(why,"module-export-missing"));        /* below Base */
+    assert(!ntimage_export(&exporter,"Forwarded",0,&a,&why) && !strcmp(why,"module-export-forwarder"));
+    assert(!ntimage_export(&exporter,"dllinitialize",0,&a,&why) && !strcmp(why,"module-export-missing")); /* case-sensitive */
+    assert(!ntimage_export(&exporter,"Missing",0,&a,&why) && !strcmp(why,"module-export-missing"));
+    assert(ntimage_dll_initialize(&exporter)==0xc5001000u && !ntimage_dll_unload(&exporter));
+    struct ndis_module_set set={0};
+    assert(ndis_module_add(&set,&exporter,"C:\\drivers\\export.sys") && set.count==1 && !strcmp(set.module[0].name,"EXPORT.SYS"));
+    assert(!ndis_module_add(&set,&exporter,"EXPORT.SYS") && set.count==1);                         /* already present */
+    struct ntimage absent={0};assert(!ndis_module_add(&set,&absent,"OTHER.SYS"));                 /* not loaded */
+    /* Imports bound to it: by name, by ordinal, refused. */
+    const struct { const char *name; uint32_t ordinal,expect; const char *reason; } cases[]={
+        {"_Helper@4",0,0xc5001010u,0},{0,1,0xc5001000u,0},{"Missing",0,0,"module-export-missing"},
+        {0,3,0,"module-export-missing"},{"Forwarded",0,0,"module-export-forwarder"}};
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        fixture();import("export.sys",cases[i].name,cases[i].ordinal,false,false);
+        mapped_base=BASE;struct ntimage importer={0};struct ntimage_platform q=platform();q.modules=&set;
+        last_record[0]=0;int loaded=ntimage_load(&importer,raw,sizeof(raw),"importer.sys",&q);
+        if(cases[i].expect) {
+            assert(loaded && pe_u32(importer.pe.image+0x2120)==cases[i].expect);
+            /* The host's code: the importer's and the export driver's sections. */
+            assert(ntimage_executable(&importer,BASE+0x1000) && ntimage_executable(&importer,0xc5001010u) &&
+                   !ntimage_executable(&importer,0xc5002000u) && !ntimage_executable(&exporter,BASE+0x1000));
+            assert(ntimage_unload(&importer));
+        }
+        else assert(!loaded && strstr(last_record,cases[i].reason) && strstr(last_record,"import=export.sys!"));
+    }
+    /* Without the set, the module is unknown to the host. */
+    fixture();import("EXPORT.SYS","_Helper@4",0,false,false);
+    { struct ntimage importer={0};struct ntimage_platform q=platform();assert(!ntimage_load(&importer,raw,sizeof(raw),"importer.sys",&q)); }
+    mapped_base=BASE;assert(ntimage_unload(&exporter));
+    /* The raw dependency walk, in import-directory order. */
+    { const char *const list[]={"NTOSKRNL.EXE","nvnrm.sys","HAL.DLL"};uint32_t n=0;uint8_t *f=chain_file(list,3,&n);
+      char seen[128]="";assert(ntimage_dependencies(f,n,collect,seen) && !strcmp(seen,"NTOSKRNL.EXE;nvnrm.sys;HAL.DLL;"));
+      assert(!ntimage_dependencies(f,100,collect,seen));                                            /* truncated */
+      pe_put16(f+0x84,0x200);assert(!ntimage_dependencies(f,n,collect,seen));free(f); }               /* not i386 */
+    /* The plan: nvefd -> NVNRM -> NVSNPU, with NDIS/NT/HAL from the host. */
+    struct plan_files files={0};struct ndis_module_plan plan;
+    { const char *const root[]={"NDIS.SYS","NTOSKRNL.EXE","NVNRM.SYS"};
+      const char *const nrm[]={"HAL.DLL","NTOSKRNL.EXE","NVSNPU.SYS"};const char *const snpu[]={"NTOSKRNL.EXE"};
+      plan_add(&files,"NVNRM.SYS",nrm,3);plan_add(&files,"NVSNPU.SYS",snpu,1);plan_add(&files,"ROOT.SYS",root,3);
+      assert(ndis_module_plan("nvefd2k.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why));
+      assert(plan.count==2 && !strcmp(plan.name[0],"NVSNPU.SYS") && !strcmp(plan.name[1],"NVNRM.SYS") && files.fetches==2);
+      /* A module two images import is planned once. */
+      const char *const both[]={"NVSNPU.SYS","nvnrm.sys"};files.fetches=0;
+      plan_add(&files,"BOTH.SYS",both,2);
+      assert(ndis_module_plan("both.sys",files.file[3],files.bytes[3],plan_fetch,&files,&plan,&why) && plan.count==2 &&
+             !strcmp(plan.name[0],"NVSNPU.SYS") && !strcmp(plan.name[1],"NVNRM.SYS") && files.fetches==2);
+      /* No export driver needed. */
+      assert(ndis_module_plan("root.sys",files.file[1],files.bytes[1],plan_fetch,&files,&plan,&why) && !plan.count);
+      plan_free(&files); }
+    { const char *const a[]={"B.SYS"};const char *const b[]={"A.SYS"};const char *const root[]={"A.SYS"};
+      plan_add(&files,"A.SYS",a,1);plan_add(&files,"B.SYS",b,1);plan_add(&files,"R.SYS",root,1);
+      assert(!ndis_module_plan("r.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-import-cycle") &&
+             !strcmp(plan.failed,"A.SYS") && !plan.count);
+      plan_free(&files); }
+    { const char *const root[]={"NTOSKRNL.EXE","ABSENT.SYS"};plan_add(&files,"R.SYS",root,2);
+      assert(!ndis_module_plan("r.sys",files.file[0],files.bytes[0],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-not-found") &&
+             !strcmp(plan.failed,"ABSENT.SYS"));
+      const char *const self[]={"R.SYS"};plan_add(&files,"S.SYS",self,1);
+      assert(!ndis_module_plan("r.sys",files.file[1],files.bytes[1],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-import-cycle"));
+      const char *const folder[]={"..\\X.SYS"};plan_add(&files,"F.SYS",folder,1);
+      assert(!ndis_module_plan("f.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-name"));
+      plan_free(&files); }
+    { static const char *const names[]={"M0.SYS","M1.SYS","M2.SYS","M3.SYS","M4.SYS","M5.SYS","M6.SYS","M7.SYS","M8.SYS"};
+      for(unsigned i=0;i<9;i++) plan_add(&files,names[i],i<8?&names[i+1]:0,i<8);
+      const char *const root[]={"M1.SYS"};plan_add(&files,"R.SYS",root,1);
+      assert(!ndis_module_plan("m0.sys",files.file[0],files.bytes[0],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-limit"));
+      /* Seven export drivers (the set's eight slots less the root) fit. */
+      assert(ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && plan.count==6 &&
+             !strcmp(plan.name[0],"M8.SYS") && !strcmp(plan.name[5],"M3.SYS"));
+      files.bytes[3]=64;
+      assert(!ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-malformed") &&
+             !strcmp(plan.failed,"M3.SYS"));
+      plan_free(&files); }
+    puts("PASS round 22 export drivers: exports by name/ordinal (gap, forwarder, case), module-set binding and refusals, dependency walk, load plan (shared, cycle, missing, folder, limit, malformed)");
+}
 int main(void) {
-    policies();hostile();imports();modified_imports();relocations();user_policy();callbacks();
+    policies();hostile();imports();modified_imports();relocations();user_policy();callbacks();modules();
     assert(!live && allocations==frees && records && quarantines==6);
     puts("PASS shared PE/kernel policy imports ordinals data rollback fault nonreturn IRQL model");fflush(stdout);return 0;
 }

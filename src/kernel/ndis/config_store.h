@@ -32,4 +32,8 @@ int ndis_config_encode(uint8_t *out,size_t cap,uint32_t sequence,const uint8_t s
  * sequence. 0: invalid (no callback was made) or a callback returned 0. */
 int ndis_config_decode(const uint8_t *in,size_t bytes,const uint8_t seal[32],uint32_t *sequence,
                        int (*each)(void *,const struct ndis_config_entry *),void *ctx);
+/* fx-ndis round 22 (lead decision 4): validate the whole record under
+ * old_seal, then bind it to new_seal in place (sequence and entries kept).
+ * 0: invalid record (nothing changed). */
+int ndis_config_reseal(uint8_t *record,size_t bytes,const uint8_t old_seal[32],const uint8_t new_seal[32]);
 #endif

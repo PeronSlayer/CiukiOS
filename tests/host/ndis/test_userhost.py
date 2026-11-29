@@ -269,6 +269,7 @@ class UserHostTests(unittest.TestCase):
             self.skipTest('sandbox blocks i386 syscalls; compiled, no ring-3 runtime evidence')
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS i386 NT veneers', result.stdout)
+        self.assertIn('PASS i386 round 22 natives', result.stdout)
         print(result.stdout.strip())
 
 if __name__ == '__main__': unittest.main()

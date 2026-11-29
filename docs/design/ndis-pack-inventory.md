@@ -454,3 +454,18 @@ drivers (6: NdisRegisterProtocol, NdisOpenAdapter, NdisIMRegisterLayeredMiniport
 and the rest of the family), 3Com EL99XN5A/I not i386 (4), USB (2) and
 system DMA (2: `smcirda.sys`). Loader facts only; the full list is
 `build/codex/r21/originals-final.log` in the lane report.
+
+Round 22 (export drivers in the same host, loaded dependencies first from
+the importing driver's folder; the nForce exports of
+[the user host](ndis-user-host.md), "Round 22"): still 94 of 118 NDIS
+images load structurally. `NVSNPU.SYS` now loads in all ten NVIDIA hosts;
+the ten `nvefd2k`/`nvefdxp.sys` copies stop at `NVNRM.SYS`, which still
+needs `IoConnectInterrupt`/`IoDisconnectInterrupt`, `IoGetDmaAdapter`,
+`ZwCreateKey`/`ZwSetValueKey` and `RtlQueryRegistryValues` (newer copies
+also `KeQueryInterruptTime` and `InterlockedCompareExchange`, now provided).
+The bus driver `nvnetbus.sys` (no NDIS import, not in this census) needs
+the device-object/PnP/power/device-interface group. The IA-64 3Com images
+are reported as `machine-not-i386` again; USB `USBD.SYS` is reported as
+`module-not-found` (a host module, not in the pack). Loader facts only;
+the full list is `build/codex/r22/originals-census-*.log` in the lane
+report.

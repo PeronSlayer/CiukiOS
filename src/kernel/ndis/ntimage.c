@@ -2,10 +2,15 @@
 #include "ntimage.h"
 #include "scan.h"
 #include <ciuki/sha256.h>
+#if __STDC_HOSTED__ || defined(__CIUKIOS__)
+#include <string.h>
+#else
+#include <ciuki/kernel.h>
+#endif
 static int refuse(struct ntimage *d,const char *why) {
     pe_fail(&d->pe,why); return 0;
 }
-bool ntimage_executable(const struct ntimage *d,uint32_t address) {
+static bool own_executable(const struct ntimage *d,uint32_t address) {
     const struct pe_image *p=&d->pe;
     if(address<p->base || address-p->base>=p->size) return false;
     uint32_t rva=address-p->base;
@@ -15,10 +20,20 @@ bool ntimage_executable(const struct ntimage *d,uint32_t address) {
     }
     return false;
 }
+/* fx-ndis round 22: the host's code is the image and the export drivers
+ * loaded beside it (its module set): a callback, DPC or ISR may live in
+ * either, as one NT kernel address space holds them all. */
+bool ntimage_executable(const struct ntimage *d,uint32_t address) {
+    if(own_executable(d,address)) return true;
+    const struct ndis_module_set *m=d->platform.modules;
+    for(unsigned i=0;m && i<m->count && i<NDIS_HOST_MODULES;i++)
+        if(m->module[i].image && m->module[i].image!=d && own_executable(m->module[i].image,address)) return true;
+    return false;
+}
 static int policy(void *ctx,struct pe_image *p) {
     struct ntimage *d=ctx;
     if(p->subsystem!=1) return refuse(d,"kernel-requires-native-subsystem");
-    if(!p->entry || !ntimage_executable(d,p->base+p->entry)) return refuse(d,"driver-entry-not-executable");
+    if(!p->entry || !own_executable(d,p->base+p->entry)) return refuse(d,"driver-entry-not-executable");
     if(p->dirs[9].size) return refuse(d,"driver-tls-unsupported");
     if(p->dirs[13].size) return refuse(d,"driver-delay-imports-unsupported");
     if(!d->platform.image_budget || d->platform.image_budget>NDIS_IMAGE_LIMIT ||
@@ -52,8 +67,25 @@ static void release(void *ctx,void *v,uint32_t n) {
     struct ntimage *d=ctx; const struct pe_ops *m=&d->platform.memory;
     m->release(m->context,v,n);
 }
+static char upper(char c) { return c>='a' && c<='z'?(char)(c-32):c; }
+static bool same_name(const char *a,const char *b) {
+    for(;*a && *b;a++,b++) if(upper(*a)!=upper(*b)) return false;
+    return !*a && !*b;
+}
+static bool same_text(const char *a,const char *b) {
+    for(;*a && *a==*b;a++,b++) {}
+    return *a==*b;
+}
+static const struct ntimage *loaded_module(const struct ntimage *d,const char *name) {
+    const struct ndis_module_set *m=d->platform.modules;
+    if(!m || !name) return 0;
+    for(unsigned i=0;i<m->count && i<NDIS_HOST_MODULES;i++)
+        if(m->module[i].image && same_name(m->module[i].name,name)) return m->module[i].image;
+    return 0;
+}
 static int module(void *ctx,const struct pe_import *i) {
     struct ntimage *d=ctx;
+    if(loaded_module(d,i->module)) return 1;
     for(size_t n=0;n<d->platform.export_count;n++) {
         const struct ndis_export *e=&d->platform.exports[n];
         if(ndis_export_find(e,1,i->module,e->name,0)) return 1;
@@ -67,7 +99,13 @@ static int symbol(void *ctx,const struct pe_import *i) {
     const struct ndis_export *e=ndis_export_find(d->platform.exports,d->platform.export_count,
                                                i->module,i->name,i->ordinal);
     uint32_t address;
-    if(d->platform.user_host) {
+    const struct ntimage *exporter=loaded_module(d,i->module);
+    if(exporter) {
+        /* fx-ndis round 22: an export driver in this host; its code runs
+         * in the same process, so the thunk holds its own address. */
+        if(!ntimage_export(exporter,i->name,i->ordinal,&address,&why)) address=0;
+        else if(d->platform.user_host && (address<0x10000u || address>=0xc0000000u)) { address=0;why="module-export-not-user"; }
+    } else if(d->platform.user_host) {
         address=0; why="user-import-unavailable";
         /* Metadata is shared; no kernel export address crosses into the IAT.
          * The allocator policy proves the process-local function/data view. */
@@ -157,9 +195,176 @@ int ntimage_discard_init(struct ntimage *d) {
        !d->platform.discard_init(d->platform.memory.context,&d->pe)) return 0;
     struct ndis_flag_table *t=d->platform.flag_table;unsigned count=0;
     for(unsigned i=0;i<t->count;i++)
-        if(ntimage_executable(d,t->base+t->site[i].rva)) t->site[count++]=t->site[i];
+        if(own_executable(d,t->base+t->site[i].rva)) t->site[count++]=t->site[i];
     t->count=count;d->init_discarded=true;
     return ndis_flags_valid(d);
+}
+/* ---- fx-ndis round 22 (lead decision 2): kernel export drivers ---- */
+int ndis_module_name(const char *file,char out[NDIS_MODULE_NAME]) {
+    if(!file || !out) return 0;
+    const char *base=file;
+    for(const char *p=file;*p;p++) if(*p=='/' || *p=='\\' || *p==':') base=p+1;
+    size_t n=0;
+    while(base[n]) { if(n>=NDIS_MODULE_NAME-1) return 0;out[n]=upper(base[n]);n++; }
+    out[n]=0;return n>0;
+}
+/* Bounds of the loaded image buffer (size bytes from base); no side effect
+ * on the image's error record. */
+static const uint8_t *image_at(const struct pe_image *p,uint32_t rva,uint32_t n) {
+    return p->image && rva<=p->size && n<=p->size-rva?p->image+rva:0;
+}
+static const char *image_string(const struct pe_image *p,uint32_t rva) {
+    for(uint32_t i=0;i<256;i++) {
+        const uint8_t *c=image_at(p,rva+i,1);
+        if(!c || rva+i<rva) return 0;
+        if(!*c) return (const char *)p->image+rva;
+    }
+    return 0;
+}
+int ntimage_export(const struct ntimage *m,const char *name,uint16_t ordinal,uint32_t *address,const char **why) {
+    const char *reason=0;uint32_t rva=0;
+    *address=0;
+    const struct pe_image *p=m?&m->pe:0;
+    const struct pe_directory d=p?p->dirs[0]:(struct pe_directory){0,0};
+    const uint8_t *dir=p && m->loaded && d.size>=40?image_at(p,d.rva,40):0;
+    if(!dir) reason="module-exports-missing";
+    else {
+        uint32_t ordinal_base=pe_u32(dir+16),functions=pe_u32(dir+20),names=pe_u32(dir+24);
+        uint32_t function_rva=pe_u32(dir+28),name_rva=pe_u32(dir+32),ordinal_rva=pe_u32(dir+36);
+        const uint8_t *function_table=functions<=0x10000u?image_at(p,function_rva,functions*4u):0;
+        const uint8_t *name_table=names<=0x10000u?image_at(p,name_rva,names*4u):0;
+        const uint8_t *ordinal_table=names<=0x10000u?image_at(p,ordinal_rva,names*2u):0;
+        uint32_t index=UINT32_MAX;
+        if(!function_table || (names && (!name_table || !ordinal_table))) reason="module-exports-malformed";
+        else if(name) {
+            for(uint32_t i=0;i<names && index==UINT32_MAX;i++) {
+                const char *text=image_string(p,pe_u32(name_table+i*4u));
+                if(!text) { reason="module-exports-malformed";break; }
+                if(same_text(text,name)) index=pe_u16(ordinal_table+i*2u);
+            }
+        } else if(ordinal>=ordinal_base) index=(uint32_t)ordinal-ordinal_base;
+        if(!reason && index>=functions) reason="module-export-missing";
+        if(!reason) {
+            rva=pe_u32(function_table+index*4u);
+            if(!rva) reason="module-export-missing";
+            else if(rva>=d.rva && rva-d.rva<d.size) reason="module-export-forwarder";
+            else if(rva>=p->size) reason="module-export-bounds";
+        }
+    }
+    if(why) *why=reason;
+    if(reason) return 0;
+    *address=p->base+rva;return 1;
+}
+uint32_t ntimage_dll_initialize(const struct ntimage *m) {
+    uint32_t a=0;return ntimage_export(m,"DllInitialize",0,&a,0) && own_executable(m,a)?a:0;
+}
+uint32_t ntimage_dll_unload(const struct ntimage *m) {
+    uint32_t a=0;return ntimage_export(m,"DllUnload",0,&a,0) && own_executable(m,a)?a:0;
+}
+/* The raw PE headers the dependency walk needs, read directly from the file
+ * (no struct pe_image on the stack: the plan recurses per module). */
+struct raw_headers { const uint8_t *file; uint32_t bytes,sections,count,import_rva,import_size; };
+static int raw_headers(struct raw_headers *h,const void *file,uint32_t bytes) {
+    const uint8_t *f=file;
+    if(!f || bytes<64 || f[0]!='M' || f[1]!='Z') return 0;
+    uint32_t pe=pe_u32(f+60);
+    if(pe<64 || pe>bytes || bytes-pe<24 || pe_u32(f+pe)!=0x4550u || pe_u16(f+pe+4)!=0x14cu) return 0;
+    uint32_t count=pe_u16(f+pe+6),optional=pe_u16(f+pe+20),opt=pe+24;
+    if(!count || count>96 || optional<112 || optional>bytes-opt || pe_u16(f+opt)!=0x10bu ||
+       pe_u32(f+opt+92)<2 || (uint64_t)count*40u>bytes-opt-optional) return 0;
+    *h=(struct raw_headers){f,bytes,opt+optional,count,pe_u32(f+opt+104),pe_u32(f+opt+108)};
+    return 1;
+}
+/* The file bytes of an RVA inside a section's raw data (imports never live
+ * in zero fill), without loading the image. */
+static const uint8_t *raw_at(const struct raw_headers *h,uint32_t rva,uint32_t n) {
+    for(uint32_t i=0;i<h->count;i++) {
+        const uint8_t *s=h->file+h->sections+i*40u;
+        uint32_t va=pe_u32(s+12),raw=pe_u32(s+16),offset=pe_u32(s+20);
+        if(rva>=va && rva-va<raw && n<=raw-(rva-va) && offset<=h->bytes && raw<=h->bytes-offset)
+            return h->file+offset+(rva-va);
+    }
+    return 0;
+}
+int ntimage_dependencies(const void *file,uint32_t bytes,int (*each)(void *,const char *module),void *ctx) {
+    struct raw_headers p;
+    if(!each || !raw_headers(&p,file,bytes)) return 0;
+    for(uint32_t off=0;p.import_size>=20u && off<=p.import_size-20u && off/20u<4096u;off+=20u) {
+        const uint8_t *t=raw_at(&p,p.import_rva+off,20);
+        if(!t) return 0;
+        uint32_t any=0;for(unsigned j=0;j<20;j++) any|=t[j];
+        if(!any) return 1;
+        uint32_t name=pe_u32(t+12);char text[256];unsigned n=0;
+        for(;;n++) {
+            const uint8_t *c=n<sizeof(text)?raw_at(&p,name+n,1):0;
+            if(!c) return 0;
+            text[n]=(char)*c;
+            if(!*c) break;
+        }
+        if(!n || !each(ctx,text)) return 0;
+    }
+    return 1;
+}
+struct plan_state {
+    int (*fetch)(void *,const char *,const void **,uint32_t *);
+    void *ctx;
+    struct ndis_module_plan *out;
+    char visiting[NDIS_HOST_MODULES][NDIS_MODULE_NAME];
+    unsigned depth;
+    const char *why;
+};
+static bool host_module(const char *name) {
+    size_t n;const struct ndis_export *t=ndis_exports(&n);
+    for(size_t i=0;i<n;i++) if(same_name(t[i].module,name)) return true;
+    return false;
+}
+static int plan_fail(struct plan_state *s,const char *name,const char *why) {
+    if(!s->why) {
+        s->why=why;size_t n=0;
+        while(name && name[n] && n<NDIS_MODULE_NAME-1) { s->out->failed[n]=upper(name[n]);n++; }
+        s->out->failed[n]=0;
+    }
+    return 0;
+}
+static int plan_visit(struct plan_state *,const char *,const void *,uint32_t);
+static int plan_dependency(void *ctx,const char *module) {
+    struct plan_state *s=ctx;char name[NDIS_MODULE_NAME];
+    /* Import names are base names; one with a folder is not a module. */
+    if(!ndis_module_name(module,name) || !same_name(name,module)) return plan_fail(s,module,"module-name");
+    if(host_module(name)) return 1;
+    for(unsigned i=0;i<s->out->count;i++) if(same_text(s->out->name[i],name)) return 1;
+    for(unsigned i=0;i<s->depth;i++) if(same_text(s->visiting[i],name)) return plan_fail(s,name,"module-import-cycle");
+    if(s->out->count+s->depth>=NDIS_HOST_MODULES-1u) return plan_fail(s,name,"module-limit");
+    const void *file=0;uint32_t bytes=0;
+    if(!s->fetch || !s->fetch(s->ctx,name,&file,&bytes) || !file || !bytes) return plan_fail(s,name,"module-not-found");
+    if(!plan_visit(s,name,file,bytes)) return 0;
+    memcpy(s->out->name[s->out->count++],name,NDIS_MODULE_NAME);
+    return 1;
+}
+static int plan_visit(struct plan_state *s,const char *name,const void *file,uint32_t bytes) {
+    memcpy(s->visiting[s->depth++],name,NDIS_MODULE_NAME);
+    int ok=ntimage_dependencies(file,bytes,plan_dependency,s);
+    s->depth--;
+    return ok?1:plan_fail(s,name,"module-malformed");
+}
+int ndis_module_plan(const char *root,const void *file,uint32_t bytes,
+                     int (*fetch)(void *,const char *module,const void **file,uint32_t *bytes),void *ctx,
+                     struct ndis_module_plan *out,const char **why) {
+    if(!out) return 0;
+    memset(out,0,sizeof(*out));
+    struct plan_state s={.fetch=fetch,.ctx=ctx,.out=out};
+    char name[NDIS_MODULE_NAME];
+    int ok=ndis_module_name(root,name)?plan_visit(&s,name,file,bytes):plan_fail(&s,root,"module-name");
+    if(why) *why=ok?0:s.why;
+    if(!ok) out->count=0;
+    return ok;
+}
+int ndis_module_add(struct ndis_module_set *set,const struct ntimage *m,const char *name) {
+    char text[NDIS_MODULE_NAME];
+    if(!set || !m || !m->loaded || set->count>=NDIS_HOST_MODULES || !ndis_module_name(name,text)) return 0;
+    for(unsigned i=0;i<set->count;i++) if(same_text(set->module[i].name,text)) return 0;
+    set->module[set->count].image=m;memcpy(set->module[set->count].name,text,NDIS_MODULE_NAME);set->count++;
+    return 1;
 }
 bool ndis_execution_available(void) { return false; }
 int ntimage_enter(struct ntimage *d,uint32_t driver_object,uint32_t registry_path) {

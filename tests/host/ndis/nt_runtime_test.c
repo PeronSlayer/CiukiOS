@@ -23,11 +23,17 @@ int mm_unpin(struct mm_pin *p,uint32_t generation)
   for(unsigned i=0;i<64;i++) if(dma_live[i] && !memcmp(p,&dma_pins[i],sizeof(*p))) { dma_live[i]=false;return 0; }return -1; }
 static struct ndis_nt_services services;
 static struct ndis_user_export veneers[NDIS_NT_EXPORTS];
-static uint8_t veneer_page[4096];static unsigned veneer_count,irp_completions;
+static uint8_t veneer_page[8192];static unsigned veneer_count,irp_completions;
 static uint64_t call(const char *name,const uint32_t *args,unsigned count)
 {
     for(unsigned i=0;i<veneer_count;i++) if(!strcmp(veneers[i].symbol->name,name)) {
         uint32_t offset=veneers[i].address-0x500000;
+        /* Round 22: the IRP completion loops (IofCallDriver, IofCompleteRequest)
+         * pass their phase first and carry the operation at byte 22. */
+        if(veneer_page[offset]==0x53 && veneer_page[offset+1]==0x83 && veneer_page[offset+21]==0xbb) {
+            uint32_t phase=veneer_page[offset+7];memcpy(memory+0x6000,&phase,4);memcpy(memory+0x6004,args,count*4);
+            return ndis_nt_service(&services,pe_u32(veneer_page+offset+22),0x206000);
+        }
         memcpy(memory+0x6000,args,count*4);
         /* mov ebx,imm32 (trap veneers) or push imm8 (the native lookaside delete loop). */
         uint32_t op=veneer_page[offset+5]==0x6a?veneer_page[offset+6]:pe_u32(veneer_page+offset+6);
@@ -151,16 +157,17 @@ static void equality_tests(void)
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    /* Round 21: 122 functions (one native body spans two slots), KeTickCount and IoFileObjectType. */
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==124);
+    /* Round 22: 142 functions (native bodies spanning two or three slots), KeTickCount and IoFileObjectType. */
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x502000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==144);
     static const char *const natives[]={"_allshl","_allshr","_aullshr","memcpy","memset","strlen","InterlockedExchange",
-        "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList"};
+        "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList","isdigit","memmove","RtlCompareMemory",
+        "InterlockedIncrement","InterlockedDecrement","IofCallDriver","IofCompleteRequest","InterlockedCompareExchange"};
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
         bool native=false;for(unsigned k=0;k<sizeof(natives)/sizeof(natives[0]);k++) native|=!strcmp(natives[k],veneers[i].symbol->name);
-        if(veneers[i].symbol->kind==NDIS_DATA) assert((veneers[i].address==0x501000 && veneers[i].bytes==12) ||
-                                                      (veneers[i].address==0x501010 && veneers[i].bytes==4));
-        else if(native) assert(veneers[i].bytes>=5 && veneers[i].bytes<=64 && (veneers[i].address-0x500000)%32==0);
+        if(veneers[i].symbol->kind==NDIS_DATA) assert((veneers[i].address==0x502000 && veneers[i].bytes==12) ||
+                                                      (veneers[i].address==0x502010 && veneers[i].bytes==4));
+        else if(native) assert(veneers[i].bytes>=5 && veneers[i].bytes<=96 && (veneers[i].address-0x500000)%32==0);
         else assert(veneer_page[veneers[i].address-0x500000]==0x53);
         for(unsigned j=0;j<i;j++) assert(strcmp(veneers[i].symbol->name,veneers[j].symbol->name));
     }

@@ -1152,3 +1152,156 @@ structurally (68 before)**. The 24 refusals: 10 NVIDIA (`NVNRM.SYS`, above),
 6 Intel ANS (the IM/protocol family), 4 not i386 (3Com EL99XN5A/I, IA-64),
 2 USB (`USBD.SYS`), 2 system DMA (`smcirda.sys`). Loader facts only; no
 original DriverEntry ran.
+
+### Round 22: NdisReadConfiguration types, export drivers, nForce exports, completion routines
+
+Lead decisions of 2026-11-29 12:50 (directive fx-ndis, "Round 22").
+
+**NdisReadConfiguration types (decision 1; supersedes round 21 decision
+5).** The round 20 behaviour stays: the returned ParameterType matches the
+requested one, NdisParameterHexInteger is returned as NdisParameterInteger,
+and a REG_SZ whose characters are all digits of the requested base (10 or
+16) is converted (ReactOS 0.4.15 `drivers/network/ndis/ndis/config.c`).
+Citations: Microsoft
+[NdisReadConfiguration](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadconfiguration)
+says of ParameterType "This parameter is ignored in Windows NT and later
+versions"; its NDIS 5.1 version (the generation of every pack driver,
+linked from that page) says the returned structure's ParameterType
+"Matches the value at ParameterType if the call is successful";
+[NDIS_CONFIGURATION_PARAMETER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/configurationparameter/ns-configurationparameter-ndis_configuration_parameter):
+"For successful calls to the NdisReadConfiguration function, the
+ParameterType value matches the value at the ParameterType parameter.
+However, when the ParameterType parameter is NdisParameterHexInteger, the
+resulting ParameterType member value is NdisParameterInteger." The lead
+ruled for the NDIS 5.1 text. No code changed.
+
+**Kernel export drivers (decision 2, first part)** (`ntimage.c`,
+`ntimage.h`). NVIDIA's nForce miniports `nvefd2k`/`nvefdxp.sys` and the
+bus driver `nvnetbus.sys` import `NVNRM.SYS`, which imports `NVSNPU.SYS`;
+both export drivers carry `DllInitialize`/`DllUnload`/`DriverEntry` and are
+copied to DIRID 12 by `nvnetbus.inf`. Windows' loader (ReactOS 0.4.15
+`ntoskrnl/mm/ARM3/sysldr.c` `MiResolveImageReferences`,
+`MmCallDllInitialize`) loads a missing import once from System32 or
+System32\Drivers, resolves the importer's thunks against its export
+directory, and calls `DllInitialize(RegistryPath)` with
+`\Registry\Machine\System\CurrentControlSet\Services\<base name without
+extension>`; a failing DllInitialize unloads it and fails the importer; an
+export driver's DriverEntry is not called. In the loader:
+
+* `struct ndis_module_set` (at most `NDIS_HOST_MODULES` = 8 images per
+  host) lists the export drivers already loaded in the host
+  (`ntimage_platform.modules`); an import of a module named there binds to
+  its export, by name (case-sensitive, as the NT loader compares) or by
+  ordinal (biased by Base), before the host's own NDIS/NT/HAL table. A
+  forwarder, a missing export or an RVA outside the image refuses the
+  import with its reason (`module-export-forwarder`,
+  `module-export-missing`, `module-export-bounds`); in a user host the
+  address must be a user address. No pack export driver uses forwarders.
+* `ntimage_dependencies` walks a raw file's import directory without
+  loading it; `ndis_module_plan` computes the export drivers a root needs,
+  dependencies first (the order of loading and of DllInitialize), skipping
+  NDIS.SYS/NTOSKRNL.EXE/HAL.DLL; refusals: `module-not-found`,
+  `module-import-cycle`, `module-limit`, `module-name` (a folder in an
+  import name), `module-malformed`.
+* `ntimage_dll_initialize`/`ntimage_dll_unload` give the entry addresses.
+* `ntimage_executable` is now host-wide: the image or an export driver of
+  its set (a DPC, timer, callback or ISR in NVNRM code is the host's code);
+  entry-point, INIT-discard and DllInitialize checks stay per image.
+
+Not yet done (kernel integration, Remaining in the lane report): the
+installed host lays out one image today (`installed.c`/`native.c`); loading
+the plan's modules into the same user host needs one flag table per image
+with the flag/INS trap handler and mediated stores looking the faulting
+address up per image (`flags.c`, `userhost_kernel.c` `flag_write`), the
+module files fetched from the installed packages' DIRID 12 copies, the
+DllInitialize upcalls before DriverEntry, and the WDM bus-driver host for
+`nvnetbus.sys` (AddDevice, PnP/power IRPs to driver dispatch routines,
+child PDO enumeration, `nvenetfd.inf` matched on the child's
+`{1a3e09be-...}\NVNET_DEV008C` ID).
+
+**NT exports for the nForce set** (`nt_services.c` operations 123-150,
+`exports.c`). Ported from ReactOS 0.4.15 (`ntoskrnl/ke/dpc.c`,
+`ke/timerobj.c`, `io/iomgr/remlock.c`, `io/iomgr/irp.c`,
+`sdk/lib/rtl/mem.c`):
+
+| Export | Model |
+| --- | --- |
+| `KeInitializeDpc`, `KeInsertQueueDpc`, `KeRemoveQueueDpc` | KDPC record (Type 0x13, MediumImportance, routine, context); the runtime DPC engine NDIS timers use; insert/remove return whether it was queued |
+| `KeInitializeTimer`, `KeInitializeTimerEx`, `KeSetTimer`, `KeSetTimerEx`, `KeCancelTimer` | KTIMER dispatcher header (Type 8 + notification/synchronization, Size 10, empty wait list), DueTime/Dpc/Period recorded; relative or absolute due times, periods in ms; the previous state returned; the DPC queued at expiry. Waiting on a timer object is not modelled (no pack driver does) |
+| `IoAcquireCancelSpinLock` | DISPATCH_LEVEL, the old IRQL stored; a second acquisition (a uniprocessor deadlock) is a contained fault; `IoReleaseCancelSpinLock` releases it |
+| `IoInitializeRemoveLockEx`, `IoAcquireRemoveLockEx`, `IoReleaseRemoveLockEx`, `IoReleaseRemoveLockAndWaitEx` | IO_REMOVE_LOCK common block (Removed, IoCount 1, synchronization RemoveEvent); STATUS_DELETE_PENDING after removal (the count goes back down, zero signals the event); ReleaseAndWait at PASSIVE_LEVEL removes the caller's and the initial hold and waits while other holders remain. The checked-build size (88) records its debug fields (signature `COLR`, watermark, ticks, tag) without tracking blocks; other sizes initialise nothing, as ReactOS's switch |
+| `KeQueryInterruptTime` | the monotonic 100 ns clock (as KeQueryPerformanceCounter) |
+| `isdigit`, `memmove`, `RtlCompareMemory`, `InterlockedIncrement`, `InterlockedDecrement`, `InterlockedCompareExchange` | native user veneers (listing below) |
+
+Native listing (NASM 2.16):
+
+```
+isdigit:   8B442404 mov eax,[esp+4] / 83E830 sub eax,48 / 83F80A cmp eax,10 / 19C0 sbb eax,eax / 83E004 and eax,4 / C3 ret
+RtlCompareMemory: 56 57 8B74240C 8B7C2410 8B4C2414 89CA 31C0 E309 F3A6 89D0 7403 29C8 48 5F 5E C20C00
+           (push esi/edi; esi,edi,ecx = args; edx = length; eax 0; jecxz o; repe cmpsb; eax = length;
+            je o; eax -= ecx; dec eax; o: pop edi/esi; ret 12)
+InterlockedIncrement: B801000000 F00FC101 40 C3      InterlockedDecrement: 83C8FF F00FC101 48 C3
+InterlockedCompareExchange: 8B442404 F00FB111 C20400 (mov eax,[esp+4]; lock cmpxchg [ecx],edx; ret 4)
+memmove: the memcpy body (overlap-safe both ways, DF restored)
+```
+
+`isdigit` returns the C locale's `_DIGIT` bit (4) for '0'-'9' and 0 for any
+other value of -1..255, as the ntoskrnl CRT table.
+
+**Completion routines called back into the driver (the "Then" item).**
+`IofCallDriver` and `IofCompleteRequest` are native loops (operations 143
+and 146; slots 3 and 101 are left empty so later operation numbers stay):
+
+```
+53 83EC1C C70424 <phase> 00000000 894C2404 89542408     push ebx; sub esp,28; [esp]=phase; [esp+4]=ecx; [esp+8]=edx
+l: 89E1 BB <op> B80900444E CD80 85D2 741D               mov ecx,esp; mov ebx,op; mov eax,NDIS_USER_NT; int 80h; test edx,edx; jz d
+   FF742418 x3 FF542418                                 push Context, Irp, DeviceObject; call routine
+   89442404 C7042401000000 EBD1                         [esp+4]=status; [esp]=1; jmp l
+d: 83C41C 5B C3                                         add esp,28; pop ebx; ret
+```
+
+Phase 0 is IofCallDriver(DeviceObject, Irp), 2 IofCompleteRequest(Irp,
+boost), 1 a routine's return (status, Irp). The kernel step
+(`irp_loop`/`irp_walk`) follows ReactOS `IofCompleteRequest`: from the
+completing driver's location, CurrentLocation/CurrentStackLocation advance
+past each location, PendingReturned takes its SL_PENDING_RETURNED, a new
+error status is recorded (SL_ERROR_RETURNED in the location and the first
+one, Argument4), and when the location's control asks for the outcome
+(SL_INVOKE_ON_SUCCESS/ERROR, SL_INVOKE_ON_CANCEL with Irp->Cancel) it is
+cleared (`IopClearStackLocation`: minor, flags, control except
+SL_ERROR_RETURNED, Arguments 1-3, FileObject) and its routine is returned
+to the veneer with the device object of the location above (NULL at the
+top), which calls it in the driver's context. STATUS_MORE_PROCESSING_REQUIRED
+ends the walk and leaves the IRP to the driver; otherwise IoMarkIrpPending
+propagates and the walk continues. A completed walk leaves CurrentLocation
+at StackCount+2 (so a second completion is MULTIPLE_IRP_COMPLETE_REQUESTS,
+a contained fault) and finishes the host-built IRP as before (METHOD_BUFFERED
+copy-back, system buffer and MDL, UserIosb, UserEvent, free; IoAllocateIrp
+IRPs stay the driver's). IofCallDriver now writes the current location's
+DeviceObject and the decremented CurrentLocation into the IRP, as NT does.
+Up to `NDIS_NT_COMPLETING` (4) walks may be in progress (a routine may send
+other IRPs); re-sending an IRP whose walk is running, resuming without a
+call, a NULL routine, a routine that moves CurrentLocation, or one that
+frees the IRP without returning STATUS_MORE_PROCESSING_REQUIRED is a
+contained fault. Correction: round 21 left an IoAllocateIrp IRP at
+StackCount+1 after completion; ReactOS's loop leaves StackCount+2.
+Driver-created device objects (IoCreateDevice) and dispatch routines are
+not modelled yet; IofCallDriver still targets the PCI PDO and the file
+system device.
+
+Veneer area after the round: the NT table has 151 slots (142 functions;
+the second slots of memcpy, memmove and RtlCompareMemory; the two empty
+slots; the two loops' extra slots), KeTickCount and IoFileObjectType; NT
+veneers end at byte 5,152 and the 130 NDIS slots at 9,312 of the 12,288-byte
+area (93 slots remain). The emitter accepts operation numbers above 127
+only for a 32-bit immediate (a `push imm8` would sign-extend).
+
+Census (`originals_load_test.c`, each module from the importing driver's
+folder, each with its own flag table): `NVSNPU.SYS` loads structurally in
+all ten NVIDIA hosts; `NVNRM.SYS` still needs `IoConnectInterrupt`,
+`IoDisconnectInterrupt`, `IoGetDmaAdapter`, `ZwCreateKey`, `ZwSetValueKey`
+and `RtlQueryRegistryValues`, and `nvnetbus.sys` the device-object, PnP
+power and device-interface group, `MmProbeAndLockPages`/`MmUnlockPages`,
+`swprintf` and `_except_handler3` (lane report, Remaining). Loader facts
+only; no original DllInitialize, DriverEntry or completion routine ran on
+hardware.

@@ -2836,3 +2836,47 @@ lane report). Host evidence: `tests/host/security/system_services_test.c`
 `test_driver_pack_round21` (durable replacement, cuts after the write,
 after and inside the replacement, torn temporary, other seal or package,
 transaction busy, removal).
+
+## Round 22: written configuration kept across a driver update
+
+Lead decision 4 of 2026-11-29 12:50 (directive fx-ndis, "Round 22"): a
+driver update carries the written configuration to the new package, as
+Windows keeps the adapter's instance key, and with it the values
+`NdisWriteConfiguration` stored there, when the device's driver is updated.
+This replaces the round 21 behaviour (the record was removed with the old
+package).
+
+`stage_build` (`src/kernel/fs/sysvc_drivers.c`, both install paths: the
+direct SYSTEM transaction and the REGISTRY-participant snapshot) calls
+`config_carry` after the staged package is verified and before the
+`stage-verified` barrier:
+
+* the previous package's newest valid record (`config_select`: the valid
+  record with the higher sequence of `config.ndp` and `config.tmp`, the
+  same selection `sysvc_pack_config_load` makes) is read into a buffer
+  sized to the larger file (at most `NDIS_CONFIG_RECORD_MAX`);
+* `ndis_config_reseal` (`src/kernel/ndis/config_store.c`) validates it
+  whole under the previous manifest's seal and binds it to the new one
+  (header seal and SHA-256 rewritten; sequence and entries byte for byte);
+* it is staged as the new package's `config.ndp`, so it is published,
+  rolled back and recovered with the rest of the staged package: a cut
+  before COMMIT leaves the previous package with its own record, a cut
+  after leaves the new package with the carried record; the previous
+  package's files (its record included) go with its `.remove` folder only
+  after COMMIT.
+
+No valid record (none written, or only a torn one) carries nothing and does
+not block the update. A store that cannot be read fails the update ("Install
+failed and was rolled back"), so values that could not be read are never
+silently dropped. The update already requires the adapter disabled, so no
+driver host writes during it. Same-name and renamed updates are handled
+alike; reinstalling the same package (same seal) keeps its record.
+
+Host evidence (`tests/host/security/system_services_test.c`
+`test_driver_pack_round22`, files runner): 27 cases: the ten install cuts
+(`stage-verified` to `journal-cleared`) of a same-name and of a renamed
+update, each with double recovery, plus the completed updates (the record
+read back under the installed package's seal with its sequence; no
+`.stage`/`.remove` leftovers), no record, a newer valid `config.tmp`
+carried, an invalid record not carried, the same seal, and the reseal
+refusals (wrong previous seal or a corrupted record change nothing).
