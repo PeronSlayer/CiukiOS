@@ -511,7 +511,7 @@ static void scene_fallback(void)
 /* The scenes run here exactly as the vendor-ICD harness runs them; each mark's 0x8B0C words are
  * parsed as zs_summary in test_sis315_vendor.py parses the vendor's captures and compared with the
  * table of the vendor's words. */
-#define ZS_STEPS 32
+#define ZS_STEPS 32   /* marks per scene (zpx has 11) */
 struct zs_step { const char *mark; unsigned packets; uint32_t state, clear, last; unsigned bit11; int have_last, inclear, stated; };
 static struct zs_step zs_steps[ZS_STEPS];
 static int zs_nsteps, zs_on;
@@ -574,11 +574,34 @@ static void zs_log(const char *when, int i)
 #define ZS_TABLE void *tbl
 #define ZS_WORD(k, i) ((uint32_t *)(void *)plane_address(0, 2, (k) ? 100u + (unsigned)(i) : (unsigned)(i), (k) ? 100u : 0u))
 #define ZS_LOG(when, i) zs_log(when, i)
+/* Round 6: the pixel scenes' stored values, checked against zs_pix_expect as they are logged. */
+#define ZS_W W
+#define ZS_H H
+#define ZS_PIX(x, y) ((uint32_t *)(void *)plane_address(0, 2, (unsigned)(x), H - 1u - (unsigned)(y)))
+static unsigned zs_pix_checked;
+static void zs_plog_check(const char *scene, const char *tag, int i, uint32_t value);
+#define ZS_PLOG(scene, tag, i, value) zs_plog_check(scene, tag, i, value)
 #include "sis315_vendor/zs_orders.inc"
+static void zs_plog_check(const char *scene, const char *tag, int i, uint32_t value)
+{
+    for (unsigned k = 0; k < sizeof zs_pix_expect / sizeof zs_pix_expect[0]; ++k) {
+        const struct zs_pix *e = &zs_pix_expect[k];
+        if (strcmp(e->scene, scene) || strcmp(e->tag, tag) || e->i != i) continue;
+        if (e->value != value) {
+            fprintf(stderr, "%s/%s[%d]: stored %08x, sisgl.dll %08x\n", scene, tag, i, value, e->value);
+            exit(1);
+        }
+        ++zs_pix_checked;
+        return;
+    }
+    fprintf(stderr, "%s/%s[%d]: no vendor row\n", scene, tag, i);
+    exit(1);
+}
 
 static void check_zs_orders(unsigned cls)
 {
     unsigned compared = 0, vendor_only = 0;
+    zs_pix_checked = 0;
     for (unsigned sc = 0; sc < sizeof zs_scenes / sizeof zs_scenes[0]; ++sc) {
         create(cls, 1, SIS315_Z24S8);
         zs_nsteps = 0;
@@ -625,11 +648,14 @@ static void check_zs_orders(unsigned cls)
             CHECK(render.layout_switches == 1);
         }
         if (!strcmp(zs_scenes[sc], "zsel")) CHECK(!render.layout_switches && !planes.stencil_layout);
+        /* Round 6: glPopAttrib never switches; the non-zero glClearStencil at r_sclear does. */
+        if (!strcmp(zs_scenes[sc], "zpop")) CHECK(render.layout_switches == 1 && planes.stencil_layout);
         destroy();
     }
     CHECK(compared + vendor_only == sizeof zs_expect / sizeof zs_expect[0]);
-    printf("sis315 mesa class 0x%x zs call orders: %u marks match the vendor's 0x8B0C words, %u vendor-only\n", cls,
-           compared, vendor_only);
+    CHECK(zs_pix_checked == sizeof zs_pix_expect / sizeof zs_pix_expect[0]);
+    printf("sis315 mesa class 0x%x zs call orders: %u marks match the vendor's 0x8B0C words, %u vendor-only; "
+           "%u stored pixel values match\n", cls, compared, vendor_only, zs_pix_checked);
 }
 
 struct scene { const char *name; void (*draw)(void); int expect_hw; enum sis315_depth mode; };

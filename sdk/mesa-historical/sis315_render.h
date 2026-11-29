@@ -69,7 +69,7 @@ struct sis315_render {
      * last validation. */
     uint32_t zs_word;
     int zs_derive;
-    void *saved[15];
+    void *saved[21];
     uint32_t words[SIS315_RENDER_WORDS];
 };
 

@@ -73,6 +73,17 @@ typedef int (WINAPI *i_i)(int);
 typedef void (WINAPI *v_i_uip2)(int, unsigned *);
 #define glRenderMode GLF(196, i_i)
 #define glSelectBuffer GLF(195, v_i_uip2)
+/* Round 6: the pixel operations (GL 1.1 dispatch offsets). */
+typedef void (WINAPI *v_bitmap)(int, int, float, float, float, float, const unsigned char *);
+typedef void (WINAPI *v_drawpix)(int, int, int, int, const void *);
+typedef void (WINAPI *v_copypix)(int, int, int, int, int);
+typedef void (WINAPI *v_readpix)(int, int, int, int, int, int, void *);
+#define glBitmap GLF(8, v_bitmap)
+#define glRasterPos2f GLF(64, v_2f)
+#define glRasterPos3f GLF(72, v_3f)
+#define glCopyPixels GLF(255, v_copypix)
+#define glReadPixels GLF(256, v_readpix)
+#define glDrawPixels GLF(257, v_drawpix)
 
 #define ZS_DEPTH 0x1040000u   /* zslayout: the depth surface the ICD allocates for pixel format 6 */
 static volatile int scene_marker;
@@ -136,7 +147,54 @@ static void textri(DWORD *tbl)
 #define ZS_TABLE DWORD *tbl
 #define ZS_WORD(k, i) ((uint32_t *)(vram + ZS_DEPTH) + ((k) ? 256 * 200 + 200 + (i) : (i)))
 #define ZS_LOG(when, i) lg("ZSWORD " when " %d %08x %08x\n", (i), *ZS_WORD(0, (i)), *ZS_WORD(1, (i)))
+#define ZS_W win_w
+#define ZS_H win_h
+#define ZS_PIX(x, y) ((uint32_t *)(vram + ZS_DEPTH) + (255 - (y)) * 256 + (x))
+#define ZS_PLOG(scene, tag, i, value) lg("ZSPIX %s %s %d %08x\n", (scene), (tag), (i), (unsigned)(value))
 #include "zs_orders.inc"
+
+/* Round 6, vendor only. zgpa: the separate-stencil entry points DrvGetProcAddress resolves (none;
+ * glBlendColorEXT is the control). zpxdepth: what the CPU pixel path stores when it writes depth
+ * (planted 0x5C123456; raster z 0 and 0.5), before the switch with the default unpack alignment
+ * (4) and with alignment 1, after it, with and without the stencil operation (REPLACE 0x5A, write
+ * mask 0x0F); the report's decision item. */
+static int run_scene6(DWORD *tbl, const char *scene)
+{
+    if (!strcmp(scene, "zgpa")) {
+        static const char *const names[] = {"glStencilFuncSeparate", "glStencilOpSeparate", "glStencilMaskSeparate",
+                                            "glStencilFuncSeparateATI", "glStencilOpSeparateATI",
+                                            "glActiveStencilFaceEXT", "glBlendColorEXT", 0};
+        void *(WINAPI *gpa)(const char *) = export_of("DrvGetProcAddress");
+        for (int i = 0; names[i]; i++) lg("GPA %s %s\n", names[i], gpa(names[i]) ? "found" : "null");
+        return 1;
+    }
+    if (!strcmp(scene, "zpxdepth")) {
+        glEnable(0x0B71); glDepthFunc(0x0207);
+        mark("u_depth"); tri(tbl, 0, 0, 0); glFinish();
+        zs_plant(4, 8, 0); zs_plant(8, 8, 0);
+        mark("u_rgba32a4"); glRasterPos3f(2.0f * 4.25f / (float)win_w - 1.0f, 2.0f * 8.25f / (float)win_h - 1.0f, 0.0f);
+        glDrawPixels(2, 2, 0x1908, 0x1401, zs_rgba); glFinish();
+        zs_plog("zpxdepth", "rgba32a4", 4, 8);
+        glPixelStorei(0x0CF5, 1);
+        mark("u_rgba32"); glRasterPos3f(2.0f * 8.25f / (float)win_w - 1.0f, 2.0f * 8.25f / (float)win_h - 1.0f, 0.0f);
+        glDrawPixels(2, 2, 0x1908, 0x1401, zs_rgba); glFinish();
+        zs_plog("zpxdepth", "rgba32", 8, 8);
+        glEnable(0x0B90); glDisable(0x0B90);
+        zs_plant(12, 8, 0); zs_plant(16, 8, 0); zs_plant(20, 8, 0);
+        mark("u_rgba"); glRasterPos3f(2.0f * 12.25f / (float)win_w - 1.0f, 2.0f * 8.25f / (float)win_h - 1.0f, 0.0f);
+        glDrawPixels(2, 2, 0x1908, 0x1401, zs_rgba); glFinish();
+        zs_plog("zpxdepth", "rgba", 12, 8);
+        mark("u_rgba_z"); glRasterPos3f(2.0f * 16.25f / (float)win_w - 1.0f, 2.0f * 8.25f / (float)win_h - 1.0f, 0.5f);
+        glDrawPixels(2, 2, 0x1908, 0x1401, zs_rgba); glFinish();
+        zs_plog("zpxdepth", "rgba_z", 16, 8);
+        glEnable(0x0B90); glStencilFunc(0x0207, 0x5A, 0xFF); glStencilOp(0x1E01, 0x1E01, 0x1E01); glStencilMask(0x0F);
+        mark("u_rgba_s"); glRasterPos3f(2.0f * 20.25f / (float)win_w - 1.0f, 2.0f * 8.25f / (float)win_h - 1.0f, 0.0f);
+        glDrawPixels(2, 2, 0x1908, 0x1401, zs_rgba); glFinish();
+        zs_plog("zpxdepth", "rgba_s", 20, 8);
+        return 1;
+    }
+    return 0;
+}
 static uint32_t pattern(unsigned i, unsigned salt) { return 0x80000000u ^ (i * 0x01030507u) ^ (salt * 0x10204080u); }
 static int run_scene3(DWORD *tbl, const char *scene)
 {
@@ -216,6 +274,7 @@ static int run_scene3(DWORD *tbl, const char *scene)
         return 1;
     }
     if (zs_orders(tbl, scene)) return 1;
+    if (run_scene6(tbl, scene)) return 1;
     if (!strcmp(scene, "cull")) {
         glEnable(0x0B44);
         mark("c_back"); glCullFace(0x0405); tri(tbl, 0, 0, 0); glFinish();

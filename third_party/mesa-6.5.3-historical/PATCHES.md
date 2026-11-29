@@ -441,3 +441,22 @@ file; CiukiOS additions only (item 44's driver hooks are replaced):
     uninstall), because Mesa drops redundant calls before its driver hooks and the vendor acts on every call; the
     layout switch moves from `Driver.Enable`/`Driver.ClearStencil` to those entry points and happens nowhere else
     (no switch at a stencil draw, swrast span or clear); a stencil clear before the switch emits nothing.
+
+## Round 22 (fx-sis315 round 6): the select-mode stencil draw, the pixel operations
+
+Lead decisions of 2026-11-29 03:07 (directive fx-sis315, Round 6). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+49. `sdk/mesa-historical/sis315_emit.c` and `sis315_render.c`: a stencil draw is emitted in the 32-bit layout too
+    (before the first stencil use, the case `sisgl.dll` sends after a first stencil use in `GL_SELECT`); the state
+    check and the Mesa glue no longer send it to swrast (`src/kernel/drivers/video/sis/sis315_3d_verify.c` admits
+    the stencil-test bit on the binding's 32-bit depth surface in either layout).
+50. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.DrawPixels`, `Driver.CopyPixels` and `Driver.Bitmap` are
+    wrapped to validate the 0x8B0C shadow before Mesa's own (the ICD validates at those calls); `Bitmap` also
+    leaves the stencil derive pending, as the ICD does after its hardware bitmap; `glStencilFuncSeparate`,
+    `glStencilOpSeparate` and `glStencilMaskSeparate` are wrapped in the dispatch table to re-derive the shadow like
+    the one-face calls (the ICD does not export them); `saved[]` grows to 21 slots; the stencil clear before the
+    switch is withheld from Mesa on every path (also when the clear goes to Mesa as a whole).
+51. `sdk/mesa-historical/sis315_spans.c`: the stencil spans reach bits [31:24] in both layouts (before the switch
+    too, where the ICD's CPU pixel path stores stencil); the depth spans leave a word that reads back as the value
+    written (swrast writes back whole rows it read, also with the depth mask off).

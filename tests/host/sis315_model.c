@@ -424,7 +424,12 @@ static void pixel(struct sis315_model *m, int x, int y, double z, const float co
         } else {
             uint16_t v; memcpy(&v, zp, 2); old = v; scaled = floor(zc01 * 65535.0 + .5);
         }
-        if ((enable & 0x400000u) && s24) {
+        /* Round 6, the model's reading for E14: in the 32-bit layout (stencil test sent when the
+         * first stencil use happened in GL_SELECT) the stencil is bits 31:24 of the word, where
+         * sisgl.dll's own CPU pixel path keeps it in that layout; the depth field is bits 25:0,
+         * written first, then the stencil byte over bits 31:24. */
+        if ((enable & 0x400000u) && zbytes == 4 && !s24) st = (uint8_t)(word >> 24);
+        if ((enable & 0x400000u) && zbytes == 4) {
             uint32_t sf = R(m, 0x8b50), so = R(m, 0x8b54), ref = (sf >> 8) & 255u, mask = sf & 255u;
             uint8_t before = st;
             if (!compare((sf >> 24) & 7u, ref & mask, st & mask)) {
@@ -454,6 +459,7 @@ static void pixel(struct sis315_model *m, int x, int y, double z, const float co
             if (zbytes == 4) {
                 uint32_t nz = (depth_ok && zmask) ? (uint32_t)scaled : (uint32_t)old;
                 uint32_t nw = s24 ? (uint32_t)st << 24 | (nz & 0x00ffffffu) : (word & ~0x03ffffffu) | (nz & 0x03ffffffu);
+                if (!s24 && (enable & 0x400000u)) nw = (uint32_t)st << 24 | (nw & 0x00ffffffu);
                 memcpy(wp, &nw, 4);
             } else if (depth_ok && zmask) {
                 uint16_t v = (uint16_t)scaled;

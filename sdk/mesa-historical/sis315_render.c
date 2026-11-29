@@ -37,7 +37,8 @@ static struct sis315_render *lookup(GLcontext *ctx)
 enum { SAVED_CLEAR, SAVED_FINISH, SAVED_FLUSH, SAVED_TEXIMAGE2D, SAVED_TEXSUBIMAGE2D,
        SAVED_DELETETEXTURE, SAVED_SPANSTART, SAVED_COPYTEX, SAVED_GL_ENABLE, SAVED_GL_DISABLE,
        SAVED_GL_CLEARSTENCIL, SAVED_GL_STENCILFUNC, SAVED_GL_STENCILOP, SAVED_GL_STENCILMASK,
-       SAVED_GL_POPATTRIB, SAVED_COUNT };
+       SAVED_GL_POPATTRIB, SAVED_DRAWPIXELS, SAVED_COPYPIXELS, SAVED_BITMAP,
+       SAVED_GL_STENCILFUNCSEP, SAVED_GL_STENCILOPSEP, SAVED_GL_STENCILMASKSEP, SAVED_COUNT };
 typedef char saved_slots_fit[SAVED_COUNT <= sizeof ((struct sis315_render *)0)->saved /
                                              sizeof ((struct sis315_render *)0)->saved[0] ? 1 : -1];
 
@@ -193,6 +194,70 @@ static void GLAPIENTRY gl_pop_attrib(void)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(void))r->saved[SAVED_GL_POPATTRIB])();
     else _mesa_PopAttrib();
+}
+
+/* Round 6: sisgl.dll exports no separate-stencil entry point (DrvGetProcAddress returns NULL for
+ * glStencilFuncSeparate, glStencilOpSeparate, glStencilMaskSeparate, their ATI forms and
+ * glActiveStencilFaceEXT [C:zgpa]), so it has no behaviour to copy. Mesa 6.5.3 implements them and
+ * CiukiOS keeps them (owner rule: no feature gated); as a CiukiOS addition they re-derive the shadow
+ * as the one-face calls do, so its top byte follows the front write mask whichever entry set it. */
+static void GLAPIENTRY gl_stencil_func_separate(GLenum face, GLenum func, GLint ref, GLuint mask)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (r && outside_begin_end(ctx)) r->zs_derive = 1;
+    if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLint, GLuint))r->saved[SAVED_GL_STENCILFUNCSEP])(face, func, ref, mask);
+    else _mesa_StencilFuncSeparate(face, func, ref, mask);
+}
+static void GLAPIENTRY gl_stencil_op_separate(GLenum face, GLenum fail, GLenum zfail, GLenum zpass)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (r && outside_begin_end(ctx)) r->zs_derive = 1;
+    if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLenum, GLenum))r->saved[SAVED_GL_STENCILOPSEP])(face, fail, zfail, zpass);
+    else _mesa_StencilOpSeparate(face, fail, zfail, zpass);
+}
+static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (r && outside_begin_end(ctx)) r->zs_derive = 1;
+    if (r) ((void (GLAPIENTRY *)(GLenum, GLuint))r->saved[SAVED_GL_STENCILMASKSEP])(face, mask);
+    else _mesa_StencilMaskSeparate(face, mask);
+}
+
+/* Round 6, the pixel operations (vendor harness scenes zpx, zpx_copy, zpx_bitmap). sisgl.dll draws
+ * glDrawPixels and glCopyPixels on the CPU (no command; the depth and colour surfaces locked through
+ * DirectDraw) and validates its state first, so they move the 0x8B0C shadow as a draw does
+ * [C:zpx_draw/w_after, zpx_copy/w_after]; glBitmap goes through the 3D engine, validates, and leaves
+ * the stencil derive pending, so the next validation re-derives the top byte [C:zpx_bitmap/w_after].
+ * Mesa calls these hooks only in GL_RENDER with a valid raster position. */
+static void draw_pixels(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type,
+                        const struct gl_pixelstore_attrib *unpack, const GLvoid *pixels)
+{
+    struct sis315_render *r = lookup(ctx);
+    if (!r) return;
+    zs_validate(ctx, r);
+    ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const struct gl_pixelstore_attrib *,
+               const GLvoid *))r->saved[SAVED_DRAWPIXELS])(ctx, x, y, w, h, format, type, unpack, pixels);
+}
+static void copy_pixels(GLcontext *ctx, GLint sx, GLint sy, GLsizei w, GLsizei h, GLint dx, GLint dy, GLenum type)
+{
+    struct sis315_render *r = lookup(ctx);
+    if (!r) return;
+    zs_validate(ctx, r);
+    ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLint, GLint, GLenum))r->saved[SAVED_COPYPIXELS])(
+        ctx, sx, sy, w, h, dx, dy, type);
+}
+static void bitmap(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, const struct gl_pixelstore_attrib *unpack,
+                   const GLubyte *bits)
+{
+    struct sis315_render *r = lookup(ctx);
+    if (!r) return;
+    zs_validate(ctx, r);
+    ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, const struct gl_pixelstore_attrib *, const GLubyte *))
+         r->saved[SAVED_BITMAP])(ctx, x, y, w, h, unpack, bits);
+    r->zs_derive = 1;
 }
 
 /* ---- texture heap ------------------------------------------------------------------------ */
@@ -561,10 +626,10 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
     }
     if (ctx->Stencil.Enabled && ctx->Visual.stencilBits) {
         GLint ref = ctx->Stencil.Ref[0];
-        /* Before the first stencil use the ICD sends the stencil draw in the 32-bit layout [C:zsel/
-         * q_sdraw], a word the verifier refuses (spec 6.2): CiukiOS draws it on Mesa's path, where
-         * the unswitched surface has no stencil storage. */
-        if (ctx->Stencil._TestTwoSide || r->target.depth_mode != SIS315_Z24S8 || !r->target.stencil_layout ||
+        /* Round 6 (lead decision 1): when the first stencil use happened in GL_SELECT the ICD sends
+         * the stencil draw in the 32-bit layout [C:zsel/q_sdraw, zpop/r_pop]; CiukiOS sends the
+         * same words and the verifier admits them (what the chip does with them is E14). */
+        if (ctx->Stencil._TestTwoSide || r->target.depth_mode != SIS315_Z24S8 ||
             !stencil_op(ctx->Stencil.FailFunc[0], &st->stencil_fail) ||
             !stencil_op(ctx->Stencil.ZFailFunc[0], &st->stencil_zfail) ||
             !stencil_op(ctx->Stencil.ZPassFunc[0], &st->stencil_zpass))
@@ -883,16 +948,7 @@ static void clear(GLcontext *ctx, GLbitfield mask)
         GLclampd d = ctx->Depth.Clear < 0 ? 0 : ctx->Depth.Clear > 1 ? 1 : ctx->Depth.Clear;
         int depth = (mask & BUFFER_BIT_DEPTH) && ctx->Depth.Mask;
         int stencil = (mask & BUFFER_BIT_STENCIL) && ctx->Visual.stencilBits && r->target.depth_mode == SIS315_Z24S8;
-        if (stencil && !r->target.stencil_layout) {
-            /* Round 5: before the first stencil use the ICD emits nothing for the stencil
-             * [C:zstrigger/t_cs0, zstop/p_cs0, zsel/q_sclear], with a depth clear only the 2D fill
-             * of the 32-bit word [C:depthclr, zsel/q_zsclear]; it relies on bits 26-31 of the
-             * 32-bit depth words being zero, which the switch turns into stencil 0 (zstop: words
-             * with non-zero top bits keep them as stencil). The surface has no stencil storage
-             * until then, so there is nothing for Mesa to clear either. */
-            stencil = 0;
-            rest &= ~BUFFER_BIT_STENCIL;
-        }
+        if (stencil && !r->target.stencil_layout) stencil = 0; /* see below */
         if (r->target.depth_mode == SIS315_Z24S8 && r->target.stencil_layout && (depth || stencil)) {
             struct clear3d_args c = {&r->target, x, y, w, h, depth, (float)d, stencil,
                                      ctx->Stencil.Clear & 0xffu, ctx->Stencil.WriteMask[0] & 0xffu, r->zs_word};
@@ -908,6 +964,13 @@ static void clear(GLcontext *ctx, GLbitfield mask)
             if (!append(r, emit_fill, &f)) { rest &= ~BUFFER_BIT_DEPTH; r->clears_hw++; }
         }
     }
+    /* Round 5: before the first stencil use the ICD emits nothing for the stencil
+     * [C:zstrigger/t_cs0, zstop/p_cs0, zsel/q_sclear], with a depth clear only the 2D fill of the
+     * 32-bit word [C:depthclr, zsel/q_zsclear]; it relies on bits 26-31 of the 32-bit depth words
+     * being zero, which the switch turns into stencil 0 (zstop: words with non-zero top bits keep
+     * them as stencil). Mesa's path does not clear it either (round 6: its stencil spans reach bits
+     * 31:24 in that layout too, for the pixel operations), whichever path took the rest. */
+    if (r && r->target.depth_mode == SIS315_Z24S8 && !r->target.stencil_layout) rest &= ~BUFFER_BIT_STENCIL;
     if ((mask & BUFFER_BIT_DEPTH) && !ctx->Depth.Mask) rest &= ~BUFFER_BIT_DEPTH; /* GL: masked, no effect */
     if (rest && saved) {
         if (r) { (void)sis315_render_flush(r); r->clears_sw++; }
@@ -996,6 +1059,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     r->saved[SAVED_TEXSUBIMAGE2D] = (void *)ctx->Driver.TexSubImage2D;
     r->saved[SAVED_COPYTEX] = (void *)ctx->Driver.CopyTexSubImage2D;
     r->saved[SAVED_DELETETEXTURE] = (void *)ctx->Driver.DeleteTexture;
+    r->saved[SAVED_DRAWPIXELS] = (void *)ctx->Driver.DrawPixels;
+    r->saved[SAVED_COPYPIXELS] = (void *)ctx->Driver.CopyPixels;
+    r->saved[SAVED_BITMAP] = (void *)ctx->Driver.Bitmap;
     r->zs_word = SIS315_ZS_INIT;
     r->zs_derive = 0;
     {
@@ -1007,6 +1073,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         r->saved[SAVED_GL_STENCILOP] = (void *)GET_StencilOp(exec);
         r->saved[SAVED_GL_STENCILMASK] = (void *)GET_StencilMask(exec);
         r->saved[SAVED_GL_POPATTRIB] = (void *)GET_PopAttrib(exec);
+        r->saved[SAVED_GL_STENCILFUNCSEP] = (void *)GET_StencilFuncSeparate(exec);
+        r->saved[SAVED_GL_STENCILOPSEP] = (void *)GET_StencilOpSeparate(exec);
+        r->saved[SAVED_GL_STENCILMASKSEP] = (void *)GET_StencilMaskSeparate(exec);
         SET_Enable(exec, gl_enable);
         SET_Disable(exec, gl_disable);
         SET_ClearStencil(exec, gl_clear_stencil);
@@ -1014,6 +1083,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         SET_StencilOp(exec, gl_stencil_op);
         SET_StencilMask(exec, gl_stencil_mask);
         SET_PopAttrib(exec, gl_pop_attrib);
+        SET_StencilFuncSeparate(exec, gl_stencil_func_separate);
+        SET_StencilOpSeparate(exec, gl_stencil_op_separate);
+        SET_StencilMaskSeparate(exec, gl_stencil_mask_separate);
     }
     ctx->Driver.Clear = clear;
     ctx->Driver.Finish = finish;
@@ -1022,6 +1094,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     ctx->Driver.TexSubImage2D = tex_sub_image_2d;
     ctx->Driver.CopyTexSubImage2D = copy_tex_sub_image_2d;
     ctx->Driver.DeleteTexture = delete_texture;
+    ctx->Driver.DrawPixels = draw_pixels;
+    ctx->Driver.CopyPixels = copy_pixels;
+    ctx->Driver.Bitmap = bitmap;
     sw = _swrast_GetDeviceDriverReference(ctx);
     r->saved[SAVED_SPANSTART] = (void *)sw->SpanRenderStart;
     sw->SpanRenderStart = span_start;
@@ -1053,6 +1128,13 @@ void sis315_render_uninstall(GLcontext *ctx)
                                                       GLsizei, GLsizei))r->saved[SAVED_COPYTEX];
             ctx->Driver.DeleteTexture = (void (*)(GLcontext *, struct gl_texture_object *))
                                             r->saved[SAVED_DELETETEXTURE];
+            ctx->Driver.DrawPixels = (void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum,
+                                               const struct gl_pixelstore_attrib *, const GLvoid *))
+                                         r->saved[SAVED_DRAWPIXELS];
+            ctx->Driver.CopyPixels = (void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLint, GLint, GLenum))
+                                         r->saved[SAVED_COPYPIXELS];
+            ctx->Driver.Bitmap = (void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei,
+                                           const struct gl_pixelstore_attrib *, const GLubyte *))r->saved[SAVED_BITMAP];
             SET_Enable(ctx->Exec, (void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_ENABLE]);
             SET_Disable(ctx->Exec, (void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_DISABLE]);
             SET_ClearStencil(ctx->Exec, (void (GLAPIENTRY *)(GLint))r->saved[SAVED_GL_CLEARSTENCIL]);
@@ -1060,6 +1142,11 @@ void sis315_render_uninstall(GLcontext *ctx)
             SET_StencilOp(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLenum))r->saved[SAVED_GL_STENCILOP]);
             SET_StencilMask(ctx->Exec, (void (GLAPIENTRY *)(GLuint))r->saved[SAVED_GL_STENCILMASK]);
             SET_PopAttrib(ctx->Exec, (void (GLAPIENTRY *)(void))r->saved[SAVED_GL_POPATTRIB]);
+            SET_StencilFuncSeparate(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLint, GLuint))
+                                                   r->saved[SAVED_GL_STENCILFUNCSEP]);
+            SET_StencilOpSeparate(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLenum, GLenum))
+                                                 r->saved[SAVED_GL_STENCILOPSEP]);
+            SET_StencilMaskSeparate(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLuint))r->saved[SAVED_GL_STENCILMASKSEP]);
             _swrast_GetDeviceDriverReference(ctx)->SpanRenderStart =
                 (void (*)(GLcontext *))r->saved[SAVED_SPANSTART];
             contexts[i].ctx = 0;

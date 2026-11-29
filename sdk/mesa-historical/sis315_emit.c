@@ -340,7 +340,7 @@ static int state_ok(const struct sis315_target *t, const struct sis315_state *st
         (st->fog && ((unsigned)st->fog_mode > SIS315_FOG_EXP2 || !isfinite(st->fog_start) ||
                      !isfinite(st->fog_end) || !isfinite(st->fog_density) || st->fog_colour > 0xffffffu ||
                      (st->fog_mode == SIS315_FOG_LINEAR && st->fog_end == st->fog_start))) ||
-        (st->stencil && (t->depth_mode != SIS315_Z24S8 || !t->stencil_layout || st->stencil_func > 7 || st->stencil_ref > 255 ||
+        (st->stencil && (t->depth_mode != SIS315_Z24S8 || st->stencil_func > 7 || st->stencil_ref > 255 ||
                          st->stencil_mask > 255 || st->stencil_write > 255 || st->stencil_fail > 7 ||
                          st->stencil_zfail > 7 || st->stencil_zpass > 7)) ||
         !(st->depth_near >= 0 && st->depth_near <= 1 && st->depth_far >= 0 && st->depth_far <= 1) ||

@@ -507,7 +507,9 @@ FAMILIES = [
             "32-bit encoding shifted right by two) and its reading of the ICD's order-dependent 0x8B0C word (depth writes "
             "when bits 23:0 are zero with 0x8B04 bit 11 clear; stencil write mask from 0x8B0C or 0x8B54); E11 near/far clipping by the transform engine; E12 the first-use functional test's two pixels; "
             "E13 the unit +0x14 texture-invalidate word and the border colour register; E14 stencil test with the 32-bit "
-            "layout, which the ICD sends after a first stencil use in GL_SELECT (refused by the verifier). A 315PRO/650/661/741 (class 0x400) or "
+            "layout, which the ICD sends after a first stencil use in GL_SELECT (CiukiOS sends the same words, the verifier "
+            "admits them on the 32-bit depth surface; the model reads the stencil in bits 31:24 over the 26-bit depth "
+            "field; the first board check reads the words back). A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
       gpu("partial", "native 2D; no complete OpenChrome DDX",

@@ -385,13 +385,18 @@ static int combiners_ok(const struct walk *w, unsigned units)
 static int draw(const struct walk *w, const uint32_t *d, unsigned n)
 {
     const struct sis315_3d_vstate *s = &w->s;
+    const struct sis315_3d_binding *b = w->b;
     unsigned per, size, units = (s->enable & ENABLE_TEXMASK) == ENABLE_TEX2 ? 2u : (s->enable & ENABLE_TEXMASK) ? 1u : 0u;
     if ((s->seen & SEEN_DRAW) != SEEN_DRAW || w->matrix_seen != 0xffffu) return 0;
     if (s->cctl == 0x0c000000u || s->clip_y == 0x60000000u) return 0;
     if ((s->enable & (ENABLE_ZTEST | ENABLE_ZWRITE | ENABLE_STENCIL)) &&
         ((s->seen & (SEEN_ZCTL | SEEN_ZADDR)) != (SEEN_ZCTL | SEEN_ZADDR) || s->zctl == 0xf0030000u))
         return 0;
-    if ((s->enable & ENABLE_STENCIL) && (s->zctl & 0x00300000u) != 0x00300000u) return 0; /* Z24S8 only */
+    /* Stencil needs the 32-bit depth surface, in either of its layouts: the 24/8 stencil layout, or
+     * the 32-bit layout in which sisgl.dll sends it when the first stencil use happened in GL_SELECT
+     * (Section 6.2, round 6; the chip's handling of that case is E14). The binding's surface and
+     * the depth control word were checked above, so no write leaves the depth surface. */
+    if ((s->enable & ENABLE_STENCIL) && b->depth.bpp != 32) return 0;
     size = s->vsize >> 20;
     if (size != 4u + 2u * units || s->vmask != (1u << size) - 1u ||
         s->vformat != (units == 0 ? 0x00006210u : units == 1 ? 0x00986210u :

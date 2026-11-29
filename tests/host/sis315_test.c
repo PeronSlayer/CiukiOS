@@ -7,7 +7,7 @@
  * compared. Round 3: the first-use functional test, the features the vendor ICD drives (fog,
  * stencil, culling, mipmaps, two units, environments, formats, 32-bit depth, clipping) and the
  * diagnostic over every regenerated vendor capture. Output is bounded: one line per check group,
- * at most 80 diagnostic lines. */
+ * at most 120 diagnostic lines (96 coverage, 24 pixels; round 6). */
 #include "sis315_emit.h"
 #include "sis315_model.h"
 #include "../../src/kernel/drivers/video/sis/sis315_3d_owner.h"
@@ -894,9 +894,8 @@ static void test_zs_layout(unsigned cls)
     CHECK(!sis315_emit_fill(&s, &t, 0, 0, 0, 64, 64, 0xff000000u));
     CHECK(!sis315_emit_fill(&s, &t, 1, 0, 0, 64, 64, sis315_depth32_encode(1.0f)));
     CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 1.0f, 1, 0, 0xff, SIS315_ZS_INIT) == -EINVAL);
-    st.stencil = 1; st.stencil_func = 7; st.stencil_mask = 0xff; st.stencil_write = 0xff;
-    CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffffffffu)) == -EINVAL);
-    st.stencil = 0; st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;   /* LESS */
+    st.stencil_func = 7; st.stencil_mask = 0xff; st.stencil_write = 0xff;   /* stencil draws: test_e14 */
+    st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;   /* LESS */
     CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 0, 1, 0, 0xff00ff00u)));
     CHECK((last_write(words, s.count, 0x8b08) & 0xfff00000u) == z32);
     CHECK(!sis315_emit_pad(&s));
@@ -1116,7 +1115,7 @@ static void coverage(const char *dir, const char *file, unsigned cls, unsigned z
             snprintf(first[shown++], sizeof first[0], "%s@%08x=%08x", c.mark[i].name, w[at], at + 1 < n ? w[at + 1] : 0);
         }
     }
-    if (*lines < 80) {
+    if (*lines < 96) {
         printf("sis315 vendor coverage %-22s class 0x%x: marks with commands %u, verifier accepts %u, refuses %u%s%s %s %s "
                "(diagnostic)\n", file, cls, accepted + refused, accepted, refused, refused ? "; first: " : "",
                first[0], first[1], first[2]);
@@ -1208,7 +1207,7 @@ static void pixels(const char *dir, const char *scene, unsigned cls, unsigned *l
                 uint32_t a = read32(va, 0x1000000 + y * 1024 + x * 4), bb = read32(vb, 0x1000000 + y * 1024 + x * 4);
                 if (a == bb) ++same; else if (near8(a, bb, 2)) ++close; else ++differ;
             }
-        if (*lines < 80) {
+        if (*lines < 24) {
             printf("sis315 vendor pixels %-6s %-12s class 0x%x: vendor %u words (model: %s), CiukiOS %u words (model: %s); "
                    "identical %lu, within 2/255 %lu, different %lu (diagnostic)\n", scene, c.mark[i].name, cls,
                    c.mark[i].end - c.mark[i].first, ma.error ? ma.error : "ok", s.count, mb.error ? mb.error : "ok",
@@ -1238,10 +1237,75 @@ static void diagnostic(const char *dir)
         coverage(dir, n, cls, zbpp, &lines);
     }
     closedir(d);
+    lines = 0; /* round 6: the pixel comparisons have their own budget (coverage 96 lines, pixels 24) */
     for (unsigned k = 0; k < sizeof scenes / sizeof scenes[0]; ++k) {
         pixels(dir, scenes[k], 0x400, &lines);
         pixels(dir, scenes[k], 0x800, &lines);
     }
+}
+
+/* Round 6 (lead decision 1): the stencil draw sisgl.dll sends in the 32-bit layout when the first
+ * stencil use happened in GL_SELECT [C:zsel/q_sdraw, zpop/r_pop]. The encoder emits it, the verifier
+ * admits it on the 32-bit depth surface (either layout) and nowhere else, and the model draws it
+ * with its E14 reading (stencil in bits 31:24 over the 26-bit depth field, depth written first). */
+static void test_e14(unsigned cls)
+{
+    static uint8_t vram[VRAM];
+    struct sis315_3d_layout l;
+    struct sis315_3d_binding b;
+    struct sis315_target t;
+    struct sis315_model m;
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+    uint32_t z32 = cls == 0x400 ? 0xf0800000u : 0xf1800000u, e, enable_at = 0;
+    layout_z(cls, 64, 64, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z24S8, &t);
+    memset(vram, 0, sizeof vram);
+    base_state(&t, &st);
+    CHECK(!sis315_emit_init(&s, &t));
+    CHECK(!sis315_emit_fill(&s, &t, 0, 0, 0, 64, 64, 0xff000000u));
+    CHECK(!sis315_emit_fill(&s, &t, 1, 0, 0, 64, 64, sis315_depth32_encode(.75f)));
+    /* The vendor's q_sdraw state: depth test (LESS here) and writes, stencil ALWAYS, REPLACE 3. */
+    st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;
+    st.stencil = 1; st.stencil_func = 7; st.stencil_ref = 3; st.stencil_mask = 0xff; st.stencil_write = 0xff;
+    st.stencil_zpass = 2;
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 0, 1, 0, 0xff00ff00u)));
+    CHECK((last_write(words, s.count, 0x8b08) & 0xfff00000u) == z32);
+    e = last_write(words, s.count, 0x8b00);
+    CHECK(e & 0x400000u);
+    CHECK(!sis315_emit_pad(&s));
+    execute(&b, vram, words, s.count, &m);
+    CHECK(inside_binding(&b, &m));
+    CHECK(depthword(vram, &t, 10, 10) == (3u << 24 | (sis315_depth32_encode(.5f) & 0x00ffffffu)));
+    CHECK(depthword(vram, &t, 50, 10) == sis315_depth32_encode(.75f));   /* outside the quad */
+    CHECK(px(vram, &t, 10, 10) == 0xff00ff00u);
+    /* The same words against a 16-bit depth binding are refused (stencil needs the 32-bit word). */
+    {
+        struct sis315_3d_layout l16;
+        struct sis315_3d_binding b16;
+        struct sis315_target t16;
+        struct sis315_state s16;
+        layout_z(cls, 64, 64, 32, 16, &l16);
+        sis315_3d_binding_of(&l16, &b16);
+        target_mode(&l16, SIS315_Z16, &t16);
+        base_state(&t16, &s16);
+        s16.depth_test = 1; s16.depth_write = 1; s16.depth_func = 1;
+        s.count = 0;
+        CHECK(!sis315_emit_init(&s, &t16));
+        CHECK(!sis315_emit_draw(&s, &t16, &s16, SIS315_TRIANGLES, v, quad(v, -1, -1, 0, 1, 0, 0xff00ff00u)));
+        CHECK(!sis315_emit_pad(&s));
+        CHECK(!sis315_3d_verify(&b16, words, s.count));
+        /* The enable word in force at the draw packet. */
+        for (unsigned i = 0; i + 1 < s.count && (words[i] & 0xffff0000u) != 0xb68a0000u; ++i)
+            if (words[i] == (0x36800000u | 0x8b00u) && (words[i + 1] & 0x00180000u)) enable_at = i + 1;
+        CHECK(enable_at);
+        words[enable_at] |= 0x400000u;
+        CHECK(sis315_3d_verify(&b16, words, s.count) == -EINVAL);
+    }
+    printf("sis315 class 0x%x: E14 stencil draw in the 32-bit layout admitted on the 32-bit depth surface only PASS\n",
+           cls);
 }
 
 int main(void)
@@ -1257,6 +1321,7 @@ int main(void)
         test_round3(classes[i]);
         test_zs_layout(classes[i]);
         test_zs_shadow(classes[i]);
+        test_e14(classes[i]);
     }
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));
     printf("sis315: all host checks PASS\n");

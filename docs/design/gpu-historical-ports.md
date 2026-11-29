@@ -3337,3 +3337,41 @@ sequence):
 
 LANE COMPLETE on host evidence (round 5). Hardware items E1-E14 remain (E14 new).
 
+## Round 22: the select-mode stencil draw and the ICD's pixel operations (fx-sis315 round 6, 2026-11-29)
+
+Lead decisions of 2026-11-29 03:07 (directive fx-sis315, Round 6), under driver rules 1 and 2:
+
+1. Select-mode corner: the vendor sends the stencil draw that follows a first stencil use in `GL_SELECT` in the
+   32-bit layout. CiukiOS now sends the same words; the verifier admits the stencil-test bit on the binding's 32-bit
+   depth surface in either layout (bounds, ownership and the depth control word unchanged; a 16-bit depth surface
+   still refuses it). E14 records the first board check; the host model reads the stencil in bits [31:24] over the
+   26-bit depth field, where the ICD's own CPU pixel path stores it in that layout.
+2. Copying the vendor's word values, including those that look like vendor bugs: confirmed (the round 5 shadow).
+3. The model's reading of 0x8B0C (bit 11 makes bits [23:0] the depth write mask) stands as the documented
+   assumption under E10.
+
+The probes the round asked for, in the vendor harness (`zs_orders.inc` scenes zpop, zpx, zpx_draw, zpx_copy,
+zpx_bitmap; vendor-only zgpa and zpxdepth; both chip classes alike; `docs/design/sis315-3d-commands.md` 6.2):
+
+- `glDrawPixels` and `glCopyPixels` run on the CPU (no command) and validate the ICD's state first, so they move
+  the 0x8B0C shadow as a draw does. Stencil-index draws and copies replace bits [31:24] under the write mask and
+  keep bits [23:0] in both layouts, without the stencil test; `glReadPixels` returns bits [31:24] in both
+  layouts; a colour draw with the stencil test applies the stencil operation to bits [31:24]. Mesa 6.5.3 with the
+  CiukiOS renderer stores the same 28 values (`zs_pix_expect`), after two CiukiOS changes: the stencil spans reach
+  bits [31:24] before the switch too, and the depth spans no longer rewrite a word swrast writes back unchanged.
+- `glBitmap` is a 3D draw in the ICD (a pre-transformed quad with an alpha texture); it validates and leaves the
+  stencil derive pending. CiukiOS draws bitmaps on Mesa's path with the same shadow effect; the hardware bitmap is
+  not implemented.
+- `glStencilFuncSeparate`, `glStencilOpSeparate`, `glStencilMaskSeparate`, their ATI forms and
+  `glActiveStencilFaceEXT` are not exported (`DrvGetProcAddress` returns NULL); there is nothing to copy. CiukiOS
+  keeps Mesa's entry points (no feature gated) and has them re-derive the shadow.
+- `glPopAttrib` restoring a stencil test first enabled in `GL_SELECT` does not switch the layout; Mesa's
+  `glPopAttrib` does not either.
+- Not copied, a decision for the lead: when the ICD's CPU pixel path writes depth, it writes the whole word as a
+  32-bit unsigned depth (stencil byte included) in both layouts, and writes no depth at all in the 32-bit layout
+  with the default unpack alignment; CiukiOS writes depth in the 3D engine's encodings.
+
+### Status
+
+LANE COMPLETE on host evidence (round 6). Hardware items E1-E14 remain.
+

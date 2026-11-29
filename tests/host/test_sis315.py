@@ -1,4 +1,4 @@
-"""fx-sis315 rounds 2-4: SiS 315/330 3D renderer, verifier, owner, session unit and chip model (host only).
+"""fx-sis315 rounds 2-6: SiS 315/330 3D renderer, verifier, owner, session unit and chip model (host only).
 
 Grammar: docs/design/sis315-3d-commands.md. No QEMU, image, i386 execution or
 physical device. The optional vendor-capture diagnostic runs only when the ignored
@@ -49,6 +49,7 @@ class SiS315(unittest.TestCase):
             self.assertEqual(out.count('first-use functional test'), 4)
             self.assertEqual(out.count('round 3 scenes'), 2)
             self.assertEqual(out.count('24/8 depth layout (32-bit until the first stencil use'), 2)
+            self.assertEqual(out.count('E14 stencil draw in the 32-bit layout admitted'), 2)   # round 6
 
     @classmethod
     def setUpClass(cls):
@@ -119,6 +120,8 @@ class SiS315(unittest.TestCase):
                    SDK / 'sis315_emit.c', ROOT / 'tests/host/sis315_model.c', *KERNEL_UNITS]
         result = self.link_and_run('mesa', [(s, strict) for s in sources], strict)
         self.assertIn('sis315 mesa: all checks PASS', result)
+        # Round 6: every zs mark but the vendor's hardware glBitmap, and the 28 stored pixel values.
+        self.assertEqual(result.count('88 marks match the vendor\'s 0x8B0C words, 1 vendor-only; 28 stored pixel values match'), 2)
         # Nine hardware scenes per class (round 3: fog/clip, stencil/Z24S8, Z32, mipmaps/units/formats;
         # round 4: the 24/8 layout switch).
         self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 18)

@@ -115,6 +115,10 @@ static void zput(struct gl_renderbuffer *rb, unsigned char *p, GLuint v)
 {
     uint32_t w;
     float f;
+    /* Round 6: swrast writes back the whole row it read even where the depth test left it (depth
+     * mask off, failed fragments); a word that reads back as the same value is left as it is, so
+     * that this read-modify-write cannot requantise depth or touch other bits. */
+    if (zget(rb, p) == v) return;
     if (mode(rb) == SIS315_Z16) { st16(p, (uint16_t)v); return; }
     f = (float)((double)(v > DEPTH24_MAX ? DEPTH24_MAX : v) / DEPTH24_MAX);
     w = ld32(p);
@@ -171,12 +175,14 @@ static void z_put_mono_values(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint
 
 /* ---- stencil (Z24S8 bits 31:24) -------------------------------------------------------- */
 
-/* Before the first stencil use the 24/8 surface is in the 32-bit layout and has no stencil storage
- * (round 4: the ICD emits nothing for a stencil clear then, and the conversion leaves the stencil
- * byte zero for 2D-filled depth): stencil reads 0 and writes leave the 32-bit depth word alone. */
+/* Round 6: the stencil is bits 31:24 of the word in both layouts. Before the first stencil use (the
+ * 32-bit layout) sisgl.dll's CPU pixel path still reads and writes the stencil there: glDrawPixels
+ * and glCopyPixels of GL_STENCIL_INDEX replace the top byte under the write mask and keep bits
+ * 23:0, glReadPixels returns it [C:zpx/v_*]. The ICD's stencil clear emits nothing in that layout
+ * (round 5; sis315_render.c keeps it from Mesa). */
 static unsigned char *sat(struct gl_renderbuffer *rb, GLint x, GLint y)
 {
-    return ((struct sis315_rb *)rb)->planes->stencil_layout ? at(rb, x, y) : 0;
+    return at(rb, x, y);
 }
 
 static void s_get_row(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, void *values)

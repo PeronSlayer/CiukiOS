@@ -12,7 +12,7 @@ The driver pack is owner-supplied (third_party/, ignored by git, never committed
 the test skips when it is absent or when no i386 toolchain is installed. Legal basis: Directive
 2009/24/EC art. 6, Italian L. 633/1941 art. 64-quater (docs/design/gpu-historical-ports.md, Round 18).
 Bounded: one harness run at a time, 120 s each, the harness caps its log at 4 MiB, captures are
-files (never accumulated in memory beyond one file), and the diagnostic prints at most 80 lines."""
+files (never accumulated in memory beyond one file), and the diagnostic prints at most 120 lines."""
 from pathlib import Path
 import hashlib
 import math
@@ -38,7 +38,10 @@ PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil
              ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6'),
              # round 5: tests/host/sis315_vendor/zs_orders.inc
              ('zso_ds', '6'), ('zso_sd', '6'), ('zso_mask', '6'), ('zso_nodraw', '6'), ('zso_clr', '6'),
-             ('zso_clr0', '6'), ('zso_clrmask', '6'), ('zso_trig', '6'), ('zsel', '6'), ('zstop', '6')]
+             ('zso_clr0', '6'), ('zso_clrmask', '6'), ('zso_trig', '6'), ('zsel', '6'), ('zstop', '6'),
+             # round 6: zs_orders.inc (zpop, zpx*) and the vendor-only zgpa/zpxdepth (sisload_scene.inc)
+             ('zpop', '6'), ('zpx', '6'), ('zpx_draw', '6'), ('zpx_copy', '6'), ('zpx_bitmap', '6'), ('zgpa', '6'),
+             ('zpxdepth', '6')]
 PITCH_ALIGN = ('4', '8')     # round 4: DirectDraw pitch alignments the harness hands the ICD
 ZREAD = [('2', '16'), ('6', '32'), ('10', '32')]
 TAG_MARK, TAG_CMDS = 0x4D41524B, 0x434D4453
@@ -142,6 +145,23 @@ def zs_table():
     text = (HARNESS / 'zs_orders.inc').read_text()
     rows = re.findall(r'\{"(\w+)", "(\w+)", (\d+), (\w+), (\w+), (\d), (\w+)\}', text)
     return [(sc, mk, (int(p), st, cl, int(b)), fl) for sc, mk, p, st, cl, b, fl in rows]
+
+
+def pix_table():
+    """Round 6: the stored-value rows of tests/host/sis315_vendor/zs_orders.inc (zs_pix_expect)."""
+    text = (HARNESS / 'zs_orders.inc').read_text()
+    return [(sc, tag, int(i), int(v, 16)) for sc, tag, i, v in
+            re.findall(r'\{"(\w+)", "(\w+)", (\d), 0x([0-9a-f]{8})u\}', text)]
+
+
+def pix_log(path):
+    """(scene, tag, i) -> value of the harness's ZSPIX lines."""
+    out = {}
+    for line in path.read_text(errors='replace').splitlines():
+        if line.startswith('ZSPIX '):
+            _, sc, tag, i, v = line.split()
+            out[(sc, tag, int(i))] = int(v, 16)
+    return out
 
 
 def last(writes, reg):
@@ -322,7 +342,7 @@ class SiS315Vendor(unittest.TestCase):
         per-context shadow, 0x69017DC3/0x690778D0/0x69070E74). Every row of zs_orders.inc's table,
         which sis315_mesa_test.c also checks against the CiukiOS renderer, against both classes."""
         rows = zs_table()
-        self.assertEqual(len(rows), 64)
+        self.assertEqual(len(rows), 89)
         for chip in CHIPS:
             for scene in sorted({r[0] for r in rows}):
                 got = zs_summary(RUN / f'cap.{scene}.{chip}.pf6')
@@ -355,6 +375,54 @@ class SiS315Vendor(unittest.TestCase):
             self.assertTrue(last(m['q_sdraw'], 0x8B00) & 0x400000)
             for name in ('q_sclear', 'q_sclear2'):
                 self.assertFalse(any(r == 'packet' for r, _ in m[name]), (chip, name))
+
+    def test_select_mode_pop_attrib(self):
+        """Round 6, spec 6.2: glPopAttrib restoring a stencil test first enabled in GL_SELECT does
+        not switch the layout (pushed with GL_ENABLE_BIT or GL_STENCIL_BUFFER_BIT); the stencil draws
+        go out in the 32-bit layout with the stencil-test bit, as zsel/q_sdraw; a non-zero
+        glClearStencil in GL_RENDER then switches (zpop)."""
+        for chip, cls in CHIPS.items():
+            z32, zs = (0xF08, 0xF0B) if cls == 0x400 else (0xF18, 0xF1F)
+            m = self.capture(f'zpop.{chip}.pf6')
+            for name in ('r_sel', 'r_pop', 'r_pop2'):
+                self.assertEqual(last(m[name], 0x8B08) >> 20, z32, (chip, name))
+                self.assertTrue(last(m[name], 0x8B00) & 0x400000, (chip, name))
+            self.assertFalse(last(m['r_off'], 0x8B00) & 0x400000)
+            for name in ('r_sclear', 'r_after'):
+                self.assertEqual(last(m[name], 0x8B08) >> 20, zs, (chip, name))
+
+    def test_pixel_operations(self):
+        """Round 6, spec 6.2: sisgl.dll's glDrawPixels/glCopyPixels run on the CPU (no command) and
+        store stencil in bits 31:24 in both layouts, under the write mask and without the stencil
+        test for GL_STENCIL_INDEX, with the stencil operation for colour; glReadPixels returns that
+        byte (zpx, the zs_pix_expect rows the Mesa test also checks). They validate the 0x8B0C
+        shadow, glBitmap draws with the 3D engine and leaves the derive pending (zpx_draw/copy/
+        bitmap rows of test_zs_call_orders). The separate-stencil entry points are not exported
+        (zgpa). zpxdepth pins the CPU path's depth writes (the report's decision item): the whole
+        word written as a 32-bit unsigned depth (raster z 0 -> 0x80000000, 0.5 -> 0xC0000000) in
+        both layouts, then the stencil operation on bits 31:24; nothing written in the 32-bit layout
+        with the default unpack alignment of 4."""
+        rows = pix_table()
+        self.assertEqual(len(rows), 28)
+        depth = {'rgba32a4': 0x5C123456, 'rgba32': 0x80000000, 'rgba': 0x80000000, 'rgba_z': 0xC0000000,
+                 'rgba_s': 0x8A000000}
+        for chip in CHIPS:
+            got = pix_log(RUN / f'log.zpx.{chip}.pf6')
+            for sc, tag, i, value in rows:
+                self.assertEqual(got[(sc, tag, i)], value, (chip, sc, tag, i))
+            self.assertFalse(any(r == 'packet' for name in ('v_draw32', 'v_copy32', 'v_rgba', 'v_draw', 'v_copy')
+                                 for r, _ in self.capture(f'zpx.{chip}.pf6')[name]))
+            got = pix_log(RUN / f'log.zpxdepth.{chip}.pf6')
+            for tag, value in depth.items():
+                for i in range(4):
+                    self.assertEqual(got[('zpxdepth', tag, i)], value, (chip, tag, i))
+            b = self.capture(f'zpx_bitmap.{chip}.pf6')['w_op']
+            self.assertIn((0x8AE8, 0x300000A8 if CHIPS[chip] == 0x400 else 0x30000428), b)
+            log = (RUN / f'log.zgpa.{chip}.pf6').read_text(errors='replace')
+            for name in ('glStencilFuncSeparate', 'glStencilOpSeparate', 'glStencilMaskSeparate',
+                         'glStencilFuncSeparateATI', 'glStencilOpSeparateATI', 'glActiveStencilFaceEXT'):
+                self.assertIn(f'GPA {name} null', log)
+            self.assertIn('GPA glBlendColorEXT found', log)
 
     def test_texture_pitch_from_directdraw(self):
         """Round 4, spec 6.4: sisgl.dll programs log2 of the pitch DirectDraw returns, with no minimum
@@ -392,7 +460,7 @@ class SiS315Vendor(unittest.TestCase):
                            env=dict(os.environ, SIS315_CAPTURE_DIR=str(RUN)))
         text = log.read_text()[-200000:]
         lines = [line for line in text.splitlines() if 'vendor' in line]
-        print('\n'.join(lines[:80]), flush=True)
+        print('\n'.join(lines[:120]), flush=True)
         self.assertIn('sis315: all host checks PASS', text)
         self.assertTrue(any('vendor coverage' in line for line in lines))
         self.assertTrue(any('vendor pixels' in line for line in lines))
