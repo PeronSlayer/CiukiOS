@@ -298,7 +298,29 @@ struct ndp_manifest_v7 {
  * aligned and in record order with no gap (offset = the padded sizes of the
  * records before it); padding bytes are zero. registry.ndp of a v8/v9
  * package is the value records followed by the value pool. */
-struct ndp_tail { uint32_t value_pool, effect_pool, helper_phases; uint8_t reserved[20]; };
+struct ndp_tail { uint32_t value_pool, effect_pool, helper_phases, kind; uint8_t reserved[16]; };
+/* fx-ndis round 26 (lead decision 3): the package's kind (tail.kind; zero
+ * in every record written before, and in every converted v1-v8 record).
+ * NDP_KIND_MINIPORT: a Net-class INF whose miniport runs on the PCI
+ * function its hardware ID names. NDP_KIND_BUS: a System-class NT INF
+ * installing a WDM bus driver (nvnetbus.inf: an AddService kernel driver)
+ * on the PCI function; it starts the function's host and enumerates its
+ * children. NDP_KIND_CHILD: a Net-class INF installed on a child device a
+ * bus package's driver enumerated on that function (device names the
+ * function; hardware_id the child's ID the INF matched, as Windows records
+ * the MatchingDeviceId of the child's devnode). */
+/* A child's device ID as a bus driver reports it (IopValidateID's form):
+ * "<enumerator>\\<device>", printable, at most one separator, not PCI's. */
+static inline int ndp_child_id(const char *id)
+{
+    unsigned n=0,separators=0;
+    if(!id || !id[0] || ((id[0]|32)=='p' && (id[1]|32)=='c' && (id[2]|32)=='i' && id[3]=='\\')) return 0;
+    for(;id[n];n++) { unsigned char c=(unsigned char)id[n];if(c<0x20 || c>0x7e || c==',' || n>=199) return 0;if(c=='\\') separators++; }
+    return separators==1 && id[0]!='\\' && id[n-1]!='\\';
+}
+#define NDP_KIND_MINIPORT 0u
+#define NDP_KIND_BUS 1u
+#define NDP_KIND_CHILD 2u
 struct ndp_value { char key[128], name[64]; uint32_t type, bytes, offset, reserved; };
 struct ndp_effect { uint32_t root, operation, flags, line; char inf[64], section[96]; struct ndp_value value; };
 _Static_assert(sizeof(struct ndp_tail)==32 && sizeof(struct ndp_value)==208 && sizeof(struct ndp_effect)==384,"v8 tail layout");
@@ -640,6 +662,10 @@ int ndis_package_admit(const char *path, const uint8_t hash[32], const struct pc
 /* Installed catalogue, with no native takeover. *out: the manifest in a
  * kernel record of its own length (NDP v9), freed with ndis_package_release. */
 int ndis_package_find(const struct pci_func *,struct ndp_manifest **out,char path[240]);
+/* fx-ndis round 26: the installed package of one kind for the function
+ * (ndis_package_find: NDP_KIND_MINIPORT). Two packages of the kind for one
+ * function are contradictory: none is returned. */
+int ndis_package_find_kind(const struct pci_func *,uint32_t kind,struct ndp_manifest **out,char path[240]);
 void ndis_package_release(struct ndp_manifest *);
 int ndis_package_read_file(const struct ndp_manifest *,unsigned,void *,uint32_t);
 /* NdisOpenFile source: a file of the installed package (single component,

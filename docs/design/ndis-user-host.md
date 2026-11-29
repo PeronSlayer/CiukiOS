@@ -1852,3 +1852,137 @@ The child's resource queries (QUERY_RESOURCES and
 QUERY_RESOURCE_REQUIREMENTS) are not sent. NdisMGetDeviceProperty returns
 the PCI function's lists, and IoGetDeviceProperty on the child PDO is not
 answered.
+
+### Round 26: IopInvalidDeviceRequest, the child's resources, the bus package's host
+
+Lead decisions 2026-11-29 17:01.
+
+**Decision 1: unset dispatch entries.** IopInitializeDriverModule stores
+IopInvalidDeviceRequest in every MajorFunction entry before DriverEntry
+(ReactOS 0.4.15 `ntoskrnl/io/iomgr/driver.c`). The host now does the same
+with one more NT veneer slot (operation 198, `NDIS_NT_EXPORTS` 201), exported
+as `CiukiInvalidDeviceRequest` (no Windows module exports that name). The
+entries are set in the bus driver's DRIVER_OBJECT (`ndis_nt_driver_create`)
+and in the miniport's own object (`installed.c`,
+`ndis_nt_driver_dispatch_init`). The veneer is native code; it does exactly
+what the ReactOS routine does. NASM 2.16 listing (base 0x500000):
+
+```
+00000000 8B442408          mov eax,[esp+8]                  ; Irp
+00000004 C74018100000C0    mov dword [eax+0x18],0xC0000010  ; IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST
+0000000B 83601C00          and dword [eax+0x1c],0           ; IoStatus.Information = 0
+0000000F 89C1              mov ecx,eax                      ; IofCompleteRequest(Irp, IO_NO_INCREMENT)
+00000011 31D2              xor edx,edx
+00000013 E8(68F9FFFF)      call IofCompleteRequest          ; rel32 resolved at emission (operation 146)
+00000018 B8100000C0        mov eax,0xC0000010
+0000001D C20800            ret 8
+```
+
+`irp_send` and `ndis_nt_pnp_begin` accept the veneer's address as a dispatch
+routine besides the driver's code. A NULL entry a driver writes itself is
+still answered by the kernel as the same routine; Windows would call address
+0.
+
+**Decision 2: the child's resources** (`pnp_resources.c`, `bus.c`).
+
+* After the IDs, a child is asked, in PiInitializeDevNode's order:
+  - IRP_MN_QUERY_DEVICE_TEXT for the description, then the location, with
+    the LCID (default 0x0409);
+  - IRP_MN_QUERY_BUS_INFORMATION;
+  - IRP_MN_QUERY_RESOURCES, the boot configuration;
+  - IRP_MN_QUERY_RESOURCE_REQUIREMENTS.
+
+  Every returned block is copied (bounded) and freed as the PnP manager
+  frees it (`ndis_nt_pnp_take`).
+* `ndis_bus_child_start` runs IopAssignDeviceResources, then
+  PiIrpStartDevice (ReactOS 0.4.15 `pnpres.c`, `pnpirp.c`):
+  1. IRP_MN_FILTER_RESOURCE_REQUIREMENTS to the child's stack, with
+     IoStatus.Information preset to the list (IopSynchronousCall's special
+     case). NDIS, the child's function driver, forwards this IRP unchanged
+     (ReactOS `drivers/network/ndis/ndis/miniport.c` NdisIDispatchPnp). A
+     new list returned replaces the requirements; the driver freed the old
+     one (Microsoft IRP_MN_FILTER_RESOURCE_REQUIREMENTS, "Operation").
+  2. The assignment:
+     - the boot configuration is kept when it conflicts with nothing,
+       otherwise dropped;
+     - the requirements complete it as IopFixupResourceListWithRequirements
+       does (preferred, then IO_RESOURCE_ALTERNATIVE descriptors, then the
+       next alternative list; Start from MinimumAddress by Alignment; the
+       lowest free vector);
+     - the x86 translation: ports and memory unchanged, line L becomes
+       vector 0x30+L at IRQL 27-L.
+  3. IRP_MN_START_DEVICE with the raw and translated lists. NDIS forwards
+     START down before it initializes the miniport (NdisIForwardIrpAndWait,
+     NdisIPnPStartDevice).
+* The arbiter is the host's. A child can only be given the PCI function's
+  own resources, as a multifunction parent's children share the parent's
+  resources (Microsoft "Using the System-Supplied Multifunction Bus Driver":
+  mf.sys "arbitrates resources, such as I/O ports and IRQs, between the
+  functions"; "Creating Resource Maps for a Multifunction Device"). Anything
+  else is a conflict:
+  - DMA channels and bus numbers are never free;
+  - ConfigData is the list's priority, not a resource;
+  - device-private data is passed through. ReactOS reports it unsupported;
+    Windows passes it.
+* A conflict is CM_PROB_NORMAL_CONFLICT (12) and a failed START is
+  CM_PROB_FAILED_START (10). Neither is a fault.
+* Following ReactOS, a conflicting boot configuration without requirements
+  is dropped and the child starts with no resources.
+* NDIS then answers from START's lists (`ndis_services_child_resources`):
+  - NdisMQueryAdapterResources returns List[0]'s partial list;
+  - NdisMPciAssignResources returns &List[0].PartialResourceList;
+  - NdisMGetDeviceProperty returns the pair;
+  - with no resources, the queries fail (ReactOS `hardware.c`).
+* The child's lists are freed at its removal.
+* The function's own pair is built in one place
+  (`ndis_pnp_function_lists`), for the bus START and for
+  NdisMGetDeviceProperty.
+
+**Decision 3: the bus package's host** (`bus.c` `ndis_bus_host_*`,
+`installed.c`, `native_ndis.c`).
+
+* A host with a bus package loads three kinds of image:
+  - the bus driver (`nvnetbus.sys`) as a module, after its own export
+    drivers;
+  - the child package's export drivers not already loaded;
+  - the child's miniport as the driver image.
+* After DllInitialize, the sequence runs as the Windows PnP manager runs it:
+  1. the PCI PDO;
+  2. the bus driver's DRIVER_OBJECT, with RegistryPath
+     `\Registry\Machine\System\CurrentControlSet\Services\<bus service>`;
+  3. the function's lists in START;
+  4. enumeration;
+  5. the child whose IDs best score against the child package's matching ID
+     (Windows binds the installed driver to that devnode);
+  6. the child's assignment and START, its lists given to NDIS, the
+     miniport bound;
+  7. only then the miniport's DriverEntry and MiniportInitialize.
+* That order differs from Windows in one place: Windows runs the miniport's
+  DriverEntry before the child's START. The bus driver cannot observe the
+  difference.
+* The sequence is polled from the activation's `initialized()`; each driver
+  routine is bounded by `NDIS_BUS_CALL_US`.
+* A device problem (no matching child, a conflict, a failed START):
+  - closes the attempt record, since it is not a hang;
+  - shows `bus_device_problem_<code>:<reason>`;
+  - stops the host.
+
+  A fault keeps the attempt record (the next boot skips the adapter).
+* Orderly stop (`ndis_native_unload`): after the miniport's unload handler
+  and DllUnload walk:
+  1. the miniport leaves the child's stack;
+  2. the bus is removed, children first;
+  3. DriverUnload(DriverObject) is called if the bus driver has one; without
+     one the driver stays loaded (IopUnloadDriver).
+
+  A veto ends the removal and the host stops with its devices.
+
+Remaining for this model:
+
+* The bus driver's ZwOpenKey of its own service key reads the child
+  package's service view (one view per host).
+* The second post-start pass of PiStartDeviceFinal (QUERY_CAPABILITIES,
+  QUERY_PNP_DEVICE_STATE, BusRelations of the started child) is not sent.
+* Device Manager shows one row per PCI function (the network adapter). The
+  bus as a system device and the child as its own row need a device record
+  carrying the child's IDs (report, "Remaining").

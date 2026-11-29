@@ -159,13 +159,13 @@ static void equality_tests(void)
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    /* Round 23: 176 functions (native bodies spanning two or three slots), KeTickCount and IoFileObjectType. */
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x502000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==178);
+    /* Round 23: 176 functions (native bodies spanning two or three slots), KeTickCount and IoFileObjectType; round 26: 177. */
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x502000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==179);
     static const char *const natives[]={"_allshl","_allshr","_aullshr","memcpy","memset","strlen","InterlockedExchange",
         "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList","isdigit","memmove","RtlCompareMemory",
         "InterlockedIncrement","InterlockedDecrement","IofCallDriver","IofCompleteRequest","InterlockedCompareExchange",
         "CiukiAllocateAdapterChannel","CiukiGetScatterGatherList","RtlQueryRegistryValues","PoCallDriver","PoRequestPowerIrp",
-        "_except_handler3","IoCancelIrp"};
+        "_except_handler3","IoCancelIrp","CiukiInvalidDeviceRequest"};   /* round 26: IopInvalidDeviceRequest */
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
         bool native=false;for(unsigned k=0;k<sizeof(natives)/sizeof(natives[0]);k++) native|=!strcmp(natives[k],veneers[i].symbol->name);

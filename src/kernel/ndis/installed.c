@@ -9,6 +9,7 @@
 #include "netif.h"
 #include "fence.h"
 #include "config_store.h"
+#include "bus.h"
 #include "execution.h"
 #include "../../../sdk/private/system_ansi.h"
 #include <ciuki/kernel.h>
@@ -46,6 +47,15 @@ struct installed {
      * by a later start of this adapter while no image of theirs is loaded). */
     struct ndis_native_module *module[NDIS_HOST_MODULES];
     bool prepared,claimed,control_busy,fault_marked,config_blocked;
+    /* fx-ndis round 26 (lead decision 3): the WDM bus package installed on
+     * this function (package is then the NDIS package of its child), its
+     * PnP sequence (network-owned, kept with the adapter), and the
+     * miniport's DriverEntry arguments, held until the child is bound. */
+    struct ndp_manifest *bus_package;
+    char bus_path[240];
+    struct ndis_bus_host *bus_host;
+    uint32_t mp_driver,mp_path;
+    bool bus_ready;
 };
 static struct installed *installed[NDIS_HOST_MAX];
 static struct task *worker;
@@ -171,7 +181,7 @@ static void persist_config(struct installed *s,uint64_t now)
  * <Windows>\SYSTEM32\DRIVERS (ndis_package_driver_file, where the INF's
  * CopyFiles put it), read once and kept until the host's images are loaded. */
 struct module_files {
-    const struct ndp_manifest *package;unsigned count;
+    const struct ndp_manifest *package,*bus;unsigned count;           /* round 26: the bus package's files too */
     struct { char name[NDIS_MODULE_NAME];void *file;uint32_t bytes; } file[NDIS_HOST_MODULES*2];
 };
 static int module_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes)
@@ -182,29 +192,62 @@ static int module_fetch(void *ctx,const char *module,const void **file,uint32_t 
         *file=m->file[i].file;*bytes=m->file[i].bytes;return 1;
     }
     uint32_t size=0;
-    if(m->count==NDIS_HOST_MODULES*2 || ndis_package_driver_file(m->package,name,0,0,0,&size) || !size || size>NDIS_IMAGE_LIMIT) return 0;
+    const struct ndp_manifest *from=m->package;
+    if(m->count==NDIS_HOST_MODULES*2) return 0;
+    if(ndis_package_driver_file(from,name,0,0,0,&size) || !size) {
+        size=0;from=m->bus;
+        if(!from || ndis_package_driver_file(from,name,0,0,0,&size) || !size) return 0;
+    }
+    if(size>NDIS_IMAGE_LIMIT) return 0;
     void *data=desktop_buffer_alloc(size,MM_NET);
     if(!data) return 0;
     uint32_t got=0;
-    if(ndis_package_driver_file(m->package,name,0,data,size,&got) || got!=size) { desktop_buffer_free(data,size,MM_NET);return 0; }
+    if(ndis_package_driver_file(from,name,0,data,size,&got) || got!=size) { desktop_buffer_free(data,size,MM_NET);return 0; }
     memcpy(m->file[m->count].name,name,NDIS_MODULE_NAME);m->file[m->count].file=data;m->file[m->count].bytes=size;m->count++;
     *file=data;*bytes=size;return 1;
 }
 static void module_files_free(struct module_files *m)
 { for(unsigned i=0;i<m->count;i++) desktop_buffer_free(m->file[i].file,m->file[i].bytes,MM_NET);m->count=0; }
+/* Round 26: with a bus package, the bus driver loads first as a module
+ * (its own export drivers before it), then the miniport's export drivers
+ * not loaded already: one kernel address space holds them all. */
+static int bus_plan(struct installed *s,const void *bus_file,uint32_t bus_bytes,struct module_files *files,struct ndis_module_plan *plan)
+{
+    struct ndis_module_plan own;const char *why=0;
+    const char *bus_name=s->bus_package->files[s->bus_package->binary].name;
+    if(!ndis_module_plan(bus_name,bus_file,bus_bytes,module_fetch,files,&own,&why)) {
+        klog("[ndis] %s: bus driver import %s not loaded (%s)",s->owner,own.failed,why?why:"module-plan");return 0;
+    }
+    char name[NDIS_MODULE_NAME];
+    if(!ndis_module_name(bus_name,name) || own.count+1u+plan->count>NDIS_HOST_MODULES-1u) return 0;
+    struct ndis_module_plan merged=own;
+    memcpy(merged.name[merged.count++],name,NDIS_MODULE_NAME);
+    for(unsigned i=0;i<plan->count;i++) {
+        bool present=false;
+        for(unsigned j=0;j<merged.count;j++) if(!strncmp(merged.name[j],plan->name[i],NDIS_MODULE_NAME)) present=true;
+        if(present) continue;
+        if(merged.count>=NDIS_HOST_MODULES-1u) return 0;
+        memcpy(merged.name[merged.count++],plan->name[i],NDIS_MODULE_NAME);
+    }
+    *plan=merged;return 1;
+}
 static int modules_plan(struct installed *s,const void *file,uint32_t bytes,struct module_files *files,
-                        struct ndis_native_module_source *sources,unsigned *count)
+                        struct ndis_native_module_source *sources,unsigned *count,const void *bus_file,uint32_t bus_bytes)
 {
     struct ndis_module_plan plan;const char *why=0;*count=0;
     if(!ndis_module_plan(s->package->files[s->package->binary].name,file,bytes,module_fetch,files,&plan,&why)) {
         klog("[ndis] %s: export driver %s not loaded (%s)",s->owner,plan.failed,why?why:"module-plan");return 0;
     }
+    if(s->bus_package && !bus_plan(s,bus_file,bus_bytes,files,&plan)) return 0;
     for(unsigned i=0;i<plan.count;i++) {
         if(s->module[i] && s->module[i]->image.loaded) return 0;       /* still held by a retained host */
         if(!s->module[i] && !(s->module[i]=desktop_buffer_alloc(sizeof(*s->module[i]),MM_NET))) return 0;
         memset(s->module[i],0,sizeof(*s->module[i]));
         const void *data;uint32_t size;
-        if(!module_fetch(files,plan.name[i],&data,&size)) return 0;
+        char bus_name[NDIS_MODULE_NAME];
+        if(s->bus_package && ndis_module_name(s->bus_package->files[s->bus_package->binary].name,bus_name) &&
+           !strncmp(bus_name,plan.name[i],NDIS_MODULE_NAME)) { data=bus_file;size=bus_bytes; }
+        else if(!module_fetch(files,plan.name[i],&data,&size)) return 0;
         sources[i]=(struct ndis_native_module_source){plan.name[i],data,size,s->module[i]};
     }
     *count=plan.count;return 1;
@@ -248,6 +291,25 @@ static int modules_initialize(struct installed *s)
     }
     return 1;
 }
+/* fx-ndis round 26 (lead decision 3): the bus driver's PnP sequence in
+ * the host, before the child's miniport (bus.h ndis_bus_host_*): its image
+ * is the module the bus package names, the function's resources the list
+ * NdisMQueryAdapterResources would give a miniport of the function. */
+static int bus_begin(struct installed *s,uint32_t driver,uint32_t path)
+{
+    struct ndis_native *n=&s->native;const struct ntimage *image=0;char name[NDIS_MODULE_NAME];
+    if(!ndis_module_name(s->bus_package->files[s->bus_package->binary].name,name)) return 0;
+    for(unsigned i=0;i<n->module_count;i++) if(!strncmp(n->modules[i]->name,name,NDIS_MODULE_NAME)) image=&n->modules[i]->image;
+    uint8_t partial[128];
+    unsigned bytes=image?n->ndis.ops.resources(n->ndis.ops.context,partial,sizeof(partial)):0;
+    if(!bytes || bytes>sizeof(partial)) return 0;
+    if(!s->bus_host && !(s->bus_host=kpages_alloc_owner(sizeof(*s->bus_host),MM_NET))) return 0;
+    struct ndis_bus_ops ops;ndis_native_bus_ops(n,&ops);
+    if(!ndis_bus_host_begin(s->bus_host,&n->services,&n->ndis,&ops,image->pe.base,image->pe.size,image->pe.base+image->pe.entry,
+                            s->bus_package->service,partial,bytes,s->pci.bus)) return 0;
+    n->bus_host=s->bus_host;s->mp_driver=driver;s->mp_path=path;s->bus_ready=false;
+    reason(s,"starting_bus_driver");return 1;
+}
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
@@ -259,11 +321,16 @@ static int start(void *ctx)
     s->workspace.context=s;s->workspace.allocate=workspace_allocate;s->workspace.release=workspace_release;
     struct module_files *files=desktop_buffer_alloc(sizeof(*files),MM_NET);
     struct ndis_native_module_source sources[NDIS_HOST_MODULES];unsigned module_count=0;
-    if(files) { memset(files,0,sizeof(*files));files->package=s->package; }
-    int ok=files && ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
-        modules_plan(s,file,bytes,files,sources,&module_count) &&
+    if(files) { memset(files,0,sizeof(*files));files->package=s->package;files->bus=s->bus_package; }
+    /* Round 26: the bus driver's image, read from its own package. */
+    const uint32_t bus_bytes=s->bus_package?s->bus_package->files[s->bus_package->binary].bytes:0;
+    void *bus_file=bus_bytes?desktop_buffer_alloc(bus_bytes,MM_NET):0;
+    int ok=files && (!s->bus_package || (bus_file && ndis_package_read_file(s->bus_package,s->bus_package->binary,bus_file,bus_bytes))) &&
+        ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
+        modules_plan(s,file,bytes,files,sources,&module_count,bus_file,bus_bytes) &&
         ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE,sources,module_count);
     if(files) { module_files_free(files);desktop_buffer_free(files,sizeof(*files),MM_NET); }
+    if(bus_file) desktop_buffer_free(bus_file,bus_bytes,MM_NET);
     desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
     s->prepared=true;n->worker_context=s;n->wake_worker=wake;n->complete_tx=tx_done;
     /* Claims become active before any decode/port grant. Hardware is still
@@ -300,16 +367,36 @@ static int start(void *ctx)
     struct ndis_nt_string string={(uint16_t)(units-2),(uint16_t)units,path+8};
     uint8_t object[168]={0};pe_put16(object,4);pe_put16(object+2,sizeof(object));
     pe_put32(object+12,s->image.pe.base);pe_put32(object+16,s->image.pe.size);pe_put32(object+44,s->image.pe.base+s->image.pe.entry);
+    ndis_nt_driver_dispatch_init(&n->services,object);       /* round 26: IopInvalidDeviceRequest, as the I/O manager */
     if(!driver || !path || !n->nt.ops.write(n,driver,object,sizeof(object)) || !n->nt.ops.write(n,path,&string,8) ||
        !n->nt.ops.write(n,path+8,text,(uint32_t)units)) return 0;
     if(!restore_config(s)) return 0;
     if(!modules_initialize(s)) return 0;
+    if(s->bus_package) return bus_begin(s,driver,path);
     reason(s,"initializing");return ndis_native_miniport_start(n,driver,path);
 }
 static int initialized(void *ctx)
 {
     struct installed *s=ctx;ndis_native_poll(&s->native);
     if(!ndis_host_live(&s->native.host) || s->native.miniport.state==NDIS_MP_FAILED) return -1;
+    if(s->bus_package && !s->bus_ready) {
+        /* Round 26: enumeration, the child's assignment and START, then the
+         * miniport on the child (DriverEntry, MiniportInitialize). A device
+         * problem is not a hang: the attempt is closed so the next boot
+         * tries again, and the device shows the problem. */
+        int r=ndis_bus_host_poll(s->bus_host,ndis_execution_now(),s->package->hardware_id);
+        if(r==-EAGAIN) return 0;
+        if(!r) {
+            s->bus_ready=true;reason(s,"initializing");
+            return ndis_native_miniport_start(&s->native,s->mp_driver,s->mp_path)?0:-1;
+        }
+        if(r==-ENODEV) {
+            if(s->activation.attempt && clear(s)) s->activation.attempt=false;
+            ksnprintf(s->reason,sizeof(s->reason),"bus_device_problem_%u:%s",(unsigned)s->bus_host->problem,
+                      s->bus_host->reason?s->bus_host->reason:"unknown");
+        }
+        return -1;
+    }
     return s->native.miniport.state==NDIS_MP_RUNNING;
 }
 static int admin(void *ctx,bool enabled)
@@ -404,6 +491,27 @@ bool ndis_installed_replaceable(const struct pci_func *p)
 }
 static void rescan(void *arg) { (void)arg;ndis_installed_start(); }
 void ndis_installed_schedule(void) { (void)kmod_worker_queue(rescan,0); }
+/* The installed packages of one function (round 26): a miniport package
+ * on a wired Ethernet function, or a bus package (any class: it binds by
+ * its INF IDs) with the NDIS package installed on its child. Both kinds
+ * on one function are contradictory: neither starts. */
+static int lookup(struct installed *s,const struct pci_func *pci)
+{
+    struct ndp_manifest *bus=0;char bus_path[240];
+    const int miniport=pci->class_code==2 && !pci->subclass && ndis_package_find(pci,&s->package,s->path);
+    const int has_bus=ndis_package_find_kind(pci,NDP_KIND_BUS,&bus,bus_path);
+    if(miniport && has_bus) {
+        klog("[ndis] %u:%u.%u: a miniport and a bus package are both installed; neither starts",pci->bus,pci->dev,pci->fn);
+        ndis_package_release(s->package);ndis_package_release(bus);s->package=0;return 0;
+    }
+    if(miniport) return 1;
+    if(!has_bus) return 0;
+    if(!ndis_package_find_kind(pci,NDP_KIND_CHILD,&s->package,s->path)) {
+        klog("[ndis] %u:%u.%u: bus driver %s installed; no driver is installed for its child device",pci->bus,pci->dev,pci->fn,bus->service);
+        ndis_package_release(bus);s->package=0;return 0;
+    }
+    ndis_package_release(s->bus_package);s->bus_package=bus;memcpy(s->bus_path,bus_path,sizeof(s->bus_path));return 1;
+}
 void ndis_installed_start(void)
 {
     char recovery_reason[160];
@@ -416,9 +524,10 @@ void ndis_installed_start(void)
         const struct pci_func *pci=pci_get(p);bool present=false;unsigned slot=0;
         for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,pci)) present=true;
         while(slot<NDIS_HOST_MAX && installed[slot]) slot++;
-        if(present || slot==NDIS_HOST_MAX || !pci || pci->class_code!=2 || pci->subclass || !pci_irq_routed(pci)) continue;
+        if(present || slot==NDIS_HOST_MAX || !pci || !pci_irq_routed(pci)) continue;
         struct installed *s=kpages_alloc_owner(sizeof(*s),MM_NET);if(!s) return;
-        if(!ndis_package_find(pci,&s->package,s->path)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
+        memset(s,0,sizeof(*s));
+        if(!lookup(s,pci)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
         s->pci=*pci;s->native.pci=*pci;s->index=p;ksnprintf(s->owner,sizeof(s->owner),"ndis-%u:%u.%u",pci->bus,pci->dev,pci->fn);
         /* ID is BDF-specific, so identical NICs do not share failure history. */
         char key[16];ksnprintf(key,sizeof(key),"ndis-%02x%02x%u",pci->bus,pci->dev,pci->fn);
@@ -435,9 +544,9 @@ int ndis_installed_control(const struct pci_func *p,bool enabled)
         if(enabled && s->activation.state==NDIS_ACT_SKIPPED) {
             /* No host has run for this skipped instance. An update may have
              * replaced its manifest since boot; use the committed package. */
-            struct ndp_manifest *fresh;
-            if(!ndis_package_find(p,&fresh,s->path)) return -ENODEV;
-            ndis_package_release(s->package);s->package=fresh;
+            struct ndp_manifest *old=s->package;s->package=0;
+            if(!lookup(s,p)) { s->package=old;return -ENODEV; }
+            ndis_package_release(old);
             if(kattempt_retry(&s->attempt)) return -EIO;
             s->activation.state=NDIS_ACT_NEW;struct ndis_activation_ops ops={s,previous,begin,clear,start,initialized,admin,stop};
             return ndis_activation_start(&s->activation,&ops,ndis_execution_now())?0:-EIO;

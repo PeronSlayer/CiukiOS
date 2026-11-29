@@ -132,6 +132,11 @@ struct ndis_native {
     struct ndis_unload_walk unload_walk;
     uint32_t module_unload[NDIS_HOST_MODULES];
     uint32_t unload_token,unload_routine;uint64_t unload_due;uint8_t unload_phase;
+    /* fx-ndis round 26 (lead decision 3): the bus package's PnP sequence
+     * when this host holds a WDM bus driver below the miniport (owned by the
+     * installed adapter); the unload removes the bus after the miniport's
+     * own unload, then calls the bus driver's DriverUnload. */
+    struct ndis_bus_host *bus_host;
     /* fx-ndis round 21 (lead decision 1): the values persist in the
      * package's sealed SYSTEM-store record (config_store.h). sequence counts
      * successful writes (loaded from the record), persisted the sequence
@@ -214,7 +219,10 @@ int ndis_native_init_hold(struct ndis_native *,bool acquire);
  * a routine hung or could not be queued (the host is stopped as a fault,
  * with its attempt record). A DllUnload failure status keeps that module
  * loaded, as Windows does, and is not a fault; the host's address space goes
- * with the host afterwards in every case. */
+ * with the host afterwards in every case. Round 26: with a bus driver
+ * (bus_host), the miniport leaves the child's stack and the bus is removed
+ * (bus.h ndis_bus_host_remove), DriverUnload last; a vetoed removal ends the
+ * unload (the host still stops: the device goes with it). */
 #define NDIS_UNLOAD_BOUND_US 2000000u
 int ndis_native_unload(struct ndis_native *,uint64_t now);
 int ndis_native_miniport_start(struct ndis_native *,uint32_t driver,uint32_t path);

@@ -262,13 +262,74 @@ static void dll_initialize(void)
     card.native.host.state=NDIS_HOST_NEW;
     puts("PASS round 24 export drivers: DllInitialize in dependency order with the service RegistryPath, failure and hang stop the host");
 }
+/* fx-ndis round 26 (lead decision 3): the installed packages of a function by kind, and the bus package's
+ * sequence before the child's miniport (bus.c is the model's; here its result is scripted). */
+static struct ndp_manifest *r26_found[3];static unsigned r26_finds[3];
+static struct ndp_manifest *r26_package(uint32_t kind,const char *id)
+{
+    struct ndp_manifest *m=calloc(1,sizeof(*m));assert(m);m->version=NDP_VERSION;m->size=sizeof(*m);m->tail.kind=kind;
+    snprintf(m->hardware_id,sizeof(m->hardware_id),"%s",id);snprintf(m->service,sizeof(m->service),kind==NDP_KIND_BUS?"nvnetbus":"NVENETFD");
+    return m;
+}
+int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_manifest **out,char path[240])
+{
+    assert(p && kind<=NDP_KIND_CHILD && out && path);r26_finds[kind]++;
+    if(!r26_found[kind]) return 0;
+    *out=r26_package(kind,r26_found[kind]->hardware_id);snprintf(path,240,"/System/drivers/k%u/x.sys",(unsigned)kind);return 1;
+}
+int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240]) { return ndis_package_find_kind(p,NDP_KIND_MINIPORT,out,path); }
+void ndis_package_release(struct ndp_manifest *m) { free(m); }
+static int r26_poll[8];static unsigned r26_polls,r26_starts;static uint32_t r26_start_args[2];static const char *r26_id;
+int ndis_bus_host_poll(struct ndis_bus_host *b,uint64_t now,const char *matching_id)
+{ (void)now;assert(b==card.bus_host);r26_id=matching_id;return r26_poll[r26_polls++]; }
+int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
+{ assert(n==&card.native);r26_starts++;r26_start_args[0]=driver;r26_start_args[1]=path;return 1; }
+static void round26_bus(void)
+{
+    struct installed *s=calloc(1,sizeof(*s));assert(s);
+    struct pci_func ethernet={.class_code=2,.subclass=0,.dev=5},bridge={.class_code=6,.subclass=0x80,.dev=5};
+    static struct ndp_manifest mini,bus,child;
+    mini.tail.kind=0;strcpy(mini.hardware_id,"PCI\\VEN_10DE&DEV_0066");
+    strcpy(bus.hardware_id,"PCI\\VEN_10DE&DEV_00DF");strcpy(child.hardware_id,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF");
+    /* A miniport package on an Ethernet function. */
+    r26_found[0]=&mini;r26_found[1]=r26_found[2]=0;
+    assert(lookup(s,&ethernet) && s->package && !s->package->tail.kind && !s->bus_package);free(s->package);s->package=0;
+    /* A bridge-class function is never a miniport's; a bus package with its child's package is. */
+    memset(r26_finds,0,sizeof(r26_finds));r26_found[1]=&bus;r26_found[2]=&child;
+    assert(lookup(s,&bridge) && !r26_finds[0] && s->bus_package && s->bus_package->tail.kind==NDP_KIND_BUS &&
+           s->package->tail.kind==NDP_KIND_CHILD && !strcmp(s->package->hardware_id,child.hardware_id) && !strncmp(s->bus_path,"/System/drivers/k1/",19));
+    /* Both kinds on one function: contradictory, neither starts. */
+    unsigned before=logs;struct ndp_manifest *kept_bus=s->bus_package,*kept=s->package;s->package=0;
+    assert(!lookup(s,&ethernet) && !s->package && logs==before+1);
+    /* A bus package without its child's package: nothing to start, logged. */
+    r26_found[0]=0;r26_found[2]=0;assert(!lookup(s,&bridge) && !s->package && logs==before+2 && s->bus_package==kept_bus);
+    s->package=kept;
+    /* The bus sequence in initialized(): -EAGAIN waits; 0 starts the miniport with the saved DriverEntry arguments. */
+    card.bus_package=kept_bus;card.package=kept;struct ndis_bus_host host;memset(&host,0,sizeof(host));card.bus_host=&host;
+    card.bus_ready=false;card.mp_driver=0x20d000;card.mp_path=0x20e000;card.native.host.state=NDIS_HOST_LIVE;
+    card.native.miniport.state=NDIS_MP_NEW;r26_polls=0;r26_poll[0]=-EAGAIN;r26_poll[1]=0;
+    assert(initialized(&card)==0 && !r26_starts && !strcmp(r26_id,child.hardware_id));
+    assert(initialized(&card)==0 && r26_starts==1 && r26_start_args[0]==0x20d000 && r26_start_args[1]==0x20e000 && card.bus_ready &&
+           !strcmp(card.reason,"initializing"));
+    /* A device problem closes the attempt (not a hang) and names the problem. */
+    card.bus_ready=false;r26_polls=0;r26_poll[0]=-ENODEV;host.problem=12;host.reason="resource-conflict";
+    card.activation.attempt=true;unsigned cleared=clears;
+    assert(initialized(&card)==-1 && clears==cleared+1 && !card.activation.attempt && !strcmp(card.reason,"bus_device_problem_12:resource-conflict"));
+    /* A fault: -1 with the attempt kept (the next boot skips it). */
+    card.bus_ready=false;r26_polls=0;r26_poll[0]=-EIO;card.activation.attempt=true;cleared=clears;
+    assert(initialized(&card)==-1 && clears==cleared && card.activation.attempt);
+    card.bus_package=0;card.bus_host=0;card.activation.attempt=false;card.native.host.state=NDIS_HOST_NEW;free(kept_bus);free(kept);free(s);
+    puts("PASS round 26 bus packages: lookup by kind (miniport on Ethernet, bus with its child's package on any class, "
+         "contradictory installations, bus without child), the bus sequence before the miniport, device problem vs fault");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
      * length (with_value rebuilds it). */
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
-    names();persistence();devices();controls();service_stop();dll_initialize();free(card.package);
+    names();persistence();devices();controls();service_stop();dll_initialize();
+    struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt then the round 25 unload, unload past the halt deadline, unload hang, initializing, busy, halt timeout, unproved idle)");
 }

@@ -424,6 +424,17 @@ static void unload_sequence(void)
     unload_graph();n.module_unload[0]=0;
     assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101300);
     assert(!ndis_native_unload(&n,now) && n.unload_walk.unloaded[1] && n.unload_walk.kept[0] && !n.host.count);
+    /* Round 26: with a bus driver, its removal follows the miniport's unload; a bus that never
+     * enumerated (or failed already) has nothing to remove: done, host live. */
+    {
+        static struct ndis_bus_host bus;memset(&bus,0,sizeof(bus));bus.state=NDIS_BUS_HOST_FAILED;
+        unload_graph();n.module_unload[0]=0;n.bus_host=&bus;
+        assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101300);
+        assert(!ndis_native_unload(&n,now) && n.unload_phase==4 && ndis_host_live(&n.host));
+        unload_graph();n.miniport.halted=false;assert(!ndis_native_unload(&n,now) && !n.host.count);  /* shutdown: the bus phase only */
+        n.miniport.halted=true;n.bus_host=0;
+        puts("PASS round 26 unload: the bus phase after the miniport's unload (and alone after a shutdown)");
+    }
     /* Stopped by the shutdown handler: no unload. Not stopped: refused. */
     unload_graph();n.miniport.halted=false;assert(!ndis_native_unload(&n,now) && !n.host.count);
     unload_graph();n.miniport.state=NDIS_MP_RUNNING;assert(ndis_native_unload(&n,now)==-EIO && ndis_host_live(&n.host));

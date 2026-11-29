@@ -1,9 +1,11 @@
 /* fx-ndis round 25: the bus-driver host's PnP manager model (bus.h).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "bus.h"
+#include "ndis_services.h"
 #include <ciuki/kernel.h>
 #define NT_ERROR(status) ((int32_t)(status)<0)
-enum { MN_START=0x00,MN_QUERY_REMOVE=0x01,MN_REMOVE=0x02,MN_CANCEL_REMOVE=0x03,MN_RELATIONS=0x07,MN_CAPABILITIES=0x09,MN_QUERY_ID=0x13 };
+enum { MN_START=0x00,MN_QUERY_REMOVE=0x01,MN_REMOVE=0x02,MN_CANCEL_REMOVE=0x03,MN_RELATIONS=0x07,MN_CAPABILITIES=0x09,
+       MN_RESOURCES=0x0a,MN_REQUIREMENTS=0x0b,MN_TEXT=0x0c,MN_FILTER=0x0d,MN_QUERY_ID=0x13,MN_BUS_INFORMATION=0x15 };
 static int halt(struct ndis_bus *b,const char *why,uint32_t routine)
 {
     b->calling=b->irp_wait=false;b->reason=why;
@@ -25,15 +27,14 @@ static int routine_step(struct ndis_bus *b,uint64_t now,uint32_t routine,unsigne
     if(b->ops.result(b->ops.context,b->token,status)) { b->calling=false;return 1; }
     return now<b->due?-EAGAIN:halt(b,hang,b->routine);
 }
-/* One IopSynchronousCall IRP_MJ_PNP to device's stack: -EAGAIN, 1 with its
- * status and Information, -EIO. */
-static int irp_step(struct ndis_bus *b,uint64_t now,uint32_t device,uint8_t minor,uint32_t parameter,
+/* One IopSynchronousCall IRP_MJ_PNP to device's stack with the location's
+ * four Parameters words: -EAGAIN, 1 with its status and Information, -EIO. */
+static int irp_call(struct ndis_bus *b,uint64_t now,uint32_t device,uint8_t minor,const uint32_t parameters[4],
                     uint32_t *status,uint32_t *information)
 {
     struct ndis_nt_services *s=b->services;
     if(!b->calling && !b->irp_wait) {
-        uint32_t routine=0,args[2],parameters[4]={parameter,0,0,0};
-        if(minor==MN_START) { parameters[0]=b->resources_raw;parameters[1]=b->resources_translated; }
+        uint32_t routine=0,args[2];
         if(!ndis_nt_pnp_begin(s,device,0x1b,minor,parameters,&routine,args)) return halt(b,"bus-irp",0);
         if(!routine) {
             int r=ndis_nt_pnp_end(s,0,status,information);
@@ -56,6 +57,13 @@ static int irp_step(struct ndis_bus *b,uint64_t now,uint32_t device,uint8_t mino
     if(r==1) { b->irp_wait=false;return 1; }
     if(r<0) return halt(b,"bus-irp",b->routine);
     return now<b->due?-EAGAIN:halt(b,"bus-irp-completion-hang",b->routine);
+}
+static int irp_step(struct ndis_bus *b,uint64_t now,uint32_t device,uint8_t minor,uint32_t parameter,
+                    uint32_t *status,uint32_t *information)
+{
+    uint32_t parameters[4]={parameter,0,0,0};
+    if(minor==MN_START) { parameters[0]=b->resources_raw;parameters[1]=b->resources_translated; }
+    return irp_call(b,now,device,minor,parameters,status,information);
 }
 static int fail(struct ndis_bus *b,const char *why,uint32_t status)
 { b->phase=NDIS_BUS_FAILED;b->reason=why;b->failure=status;return -ENODEV; }
@@ -88,30 +96,138 @@ static bool capabilities_block(struct ndis_bus *b)
     uint8_t c[0x40]={0};c[0]=0x40;c[2]=1;memset(c+8,0xff,8);
     return wr(b,b->capabilities_block,c,sizeof(c));
 }
+/* A block the driver returned (driver pool): copied into out (at most
+ * capacity bytes; a larger one is dropped) and freed. 1, or -EIO. */
+static int take(struct ndis_bus *b,uint32_t information,void *out,uint32_t capacity,uint32_t *bytes)
+{
+    *bytes=0;
+    int r=ndis_nt_pnp_take(b->services,information,out,capacity,bytes);
+    if(!r || !b->ops.live(b->ops.context)) return -EIO;
+    if(r==2) *bytes=0;
+    return 1;
+}
+/* PiInitializeDevNode's order for one child (round 25: the IDs; round 26:
+ * the device texts, bus information, boot configuration, requirements). */
+enum { Q_DEVICE_ID,Q_CAPABILITIES,Q_INSTANCE_ID,Q_HARDWARE_IDS,Q_COMPATIBLE_IDS,Q_DESCRIPTION,Q_LOCATION,
+       Q_BUS_INFORMATION,Q_RESOURCES,Q_REQUIREMENTS,Q_STEPS };
 static int child_step(struct ndis_bus *b,uint64_t now)
 {
-    static const uint8_t order[5]={NDIS_NT_PNP_DEVICE_ID,0xff,NDIS_NT_PNP_INSTANCE_ID,NDIS_NT_PNP_HARDWARE_IDS,NDIS_NT_PNP_COMPATIBLE_IDS};
+    static const uint8_t ids[5]={NDIS_NT_PNP_DEVICE_ID,0,NDIS_NT_PNP_INSTANCE_ID,NDIS_NT_PNP_HARDWARE_IDS,NDIS_NT_PNP_COMPATIBLE_IDS};
     struct ndis_bus_child *c=&b->child[b->at];
-    uint8_t what=order[b->step];uint32_t status=0,information=0;
-    if(what==0xff && !b->calling && !b->irp_wait && !capabilities_block(b)) return halt(b,"bus-capabilities-pool",0);
-    int r=what==0xff?irp_step(b,now,c->pdo,MN_CAPABILITIES,b->capabilities_block,&status,&information):
-                     irp_step(b,now,c->pdo,MN_QUERY_ID,what,&status,&information);
-    if(r!=1) return r;
-    if(what==0xff) {
+    const unsigned step=b->step;uint32_t status=0,information=0;int r;
+    if(step==Q_CAPABILITIES) {
+        if(!b->calling && !b->irp_wait && !capabilities_block(b)) return halt(b,"bus-capabilities-pool",0);
+        if((r=irp_step(b,now,c->pdo,MN_CAPABILITIES,b->capabilities_block,&status,&information))!=1) return r;
         if(!NT_ERROR(status)) { c->capabilities_ok=rd(b,b->capabilities_block+4,&c->capabilities,4);if(!c->capabilities_ok) return halt(b,"bus-capabilities",0); }
-    } else if(!NT_ERROR(status) && information) {
-        char *out=what==NDIS_NT_PNP_DEVICE_ID?c->device_id:what==NDIS_NT_PNP_INSTANCE_ID?c->instance_id:
-                  what==NDIS_NT_PNP_HARDWARE_IDS?c->hardware_ids:c->compatible_ids;
-        int ok=ndis_nt_pnp_id(b->services,information,what,out,NDIS_BUS_ID_BYTES);
-        if(!b->ops.live(b->ops.context)) return -EIO;
-        if(!ok) out[0]=out[1]=0;
-        if(what==NDIS_NT_PNP_DEVICE_ID) c->device_ok=ok;
-        else if(what==NDIS_NT_PNP_INSTANCE_ID) c->instance_ok=ok;
-        else if(what==NDIS_NT_PNP_HARDWARE_IDS) c->hardware_ok=ok;
-        else c->compatible_ok=ok;
+    } else if(step<=Q_COMPATIBLE_IDS) {
+        const uint8_t what=ids[step];
+        if((r=irp_step(b,now,c->pdo,MN_QUERY_ID,what,&status,&information))!=1) return r;
+        if(!NT_ERROR(status) && information) {
+            char *out=what==NDIS_NT_PNP_DEVICE_ID?c->device_id:what==NDIS_NT_PNP_INSTANCE_ID?c->instance_id:
+                      what==NDIS_NT_PNP_HARDWARE_IDS?c->hardware_ids:c->compatible_ids;
+            int ok=ndis_nt_pnp_id(b->services,information,what,out,NDIS_BUS_ID_BYTES);
+            if(!b->ops.live(b->ops.context)) return -EIO;
+            if(!ok) out[0]=out[1]=0;
+            if(what==NDIS_NT_PNP_DEVICE_ID) c->device_ok=ok;
+            else if(what==NDIS_NT_PNP_INSTANCE_ID) c->instance_ok=ok;
+            else if(what==NDIS_NT_PNP_HARDWARE_IDS) c->hardware_ok=ok;
+            else c->compatible_ok=ok;
+        }
+    } else if(step==Q_DESCRIPTION || step==Q_LOCATION) {
+        /* IRP_MN_QUERY_DEVICE_TEXT: DeviceTextType, LocaleId. */
+        const uint32_t parameters[4]={step==Q_DESCRIPTION?0u:1u,b->locale?b->locale:NDIS_BUS_LOCALE,0,0};
+        if((r=irp_call(b,now,c->pdo,MN_TEXT,parameters,&status,&information))!=1) return r;
+        uint16_t *out=step==Q_DESCRIPTION?c->description:c->location;
+        out[0]=0;
+        if(!NT_ERROR(status) && information) {
+            uint16_t text[256];uint32_t bytes;
+            if(take(b,information,text,sizeof(text),&bytes)<0) return -EIO;
+            unsigned n=0;
+            while(n+1<NDIS_BUS_TEXT && 2u*(n+1u)<=bytes && text[n]) { out[n]=text[n];n++; }
+            out[n]=0;
+        }
+    } else if(step==Q_BUS_INFORMATION) {
+        if((r=irp_step(b,now,c->pdo,MN_BUS_INFORMATION,0,&status,&information))!=1) return r;
+        if(!NT_ERROR(status) && information) {
+            uint8_t info[64];uint32_t bytes;                            /* PNP_BUS_INFORMATION: GUID, LegacyBusType, BusNumber */
+            if(take(b,information,info,sizeof(info),&bytes)<0) return -EIO;
+            if(bytes>=24) { c->bus_info_ok=true;memcpy(&c->legacy_bus,info+16,4);memcpy(&c->bus_number,info+20,4); }
+        }
+    } else {
+        const bool boot=step==Q_RESOURCES;
+        if((r=irp_step(b,now,c->pdo,boot?MN_RESOURCES:MN_REQUIREMENTS,0,&status,&information))!=1) return r;
+        uint8_t *out=boot?c->boot:c->requirements;uint32_t *bytes=boot?&c->boot_bytes:&c->requirements_bytes;
+        *bytes=0;
+        if(!NT_ERROR(status) && information) {
+            if(take(b,information,out,NDIS_PNP_LIST_BYTES,bytes)<0) return -EIO;
+            /* A malformed list is the driver's error: no boot configuration
+             * (ReactOS checks the conflict, not the shape); requirements are
+             * validated at assignment, where a malformed list is a conflict. */
+            uint32_t size=0;                                            /* the list's own size, not the block's */
+            if(boot) *bytes=*bytes && ndis_pnp_cm_valid(out,*bytes,&size)?size:0;
+            else if(*bytes>=4) { memcpy(&size,out,4);if(size>=4 && size<=*bytes) *bytes=size; }
+        }
     }
-    if(++b->step==5) { b->step=0;b->at++; }
+    if(++b->step==Q_STEPS) { b->step=0;b->at++; }
     return 1;
+}
+/* The child's assignment lists into host pool (NULL when none). */
+static int child_lists(struct ndis_bus *b,struct ndis_bus_child *c,const uint8_t *raw,const uint8_t *translated,uint32_t bytes)
+{
+    c->raw=c->translated=0;c->resource_bytes=bytes;
+    if(!bytes) return 1;
+    c->raw=ndis_nt_pool(b->services->runtime,0,bytes,0x73657250u);                   /* 'Pres' */
+    c->translated=c->raw?ndis_nt_pool(b->services->runtime,0,bytes,0x73657250u):0;
+    if(!c->raw || !c->translated) return halt(b,"bus-resource-pool",0);
+    return wr(b,c->raw,raw,bytes) && wr(b,c->translated,translated,bytes)?1:halt(b,"bus-resource-pool",0);
+}
+static void child_free(struct ndis_bus *b,struct ndis_bus_child *c)
+{
+    if(c->raw) (void)ndis_nt_free(b->services->runtime,c->raw);
+    if(c->translated) (void)ndis_nt_free(b->services->runtime,c->translated);
+    c->raw=c->translated=0;
+}
+int ndis_bus_child_start(struct ndis_bus *b,unsigned index,const struct ndis_pnp_function *f)
+{
+    if(!b || !f || b->phase!=NDIS_BUS_ENUMERATED || index>=b->children || b->calling || b->irp_wait) return 0;
+    struct ndis_bus_child *c=&b->child[index];
+    if(!c->pdo || c->removed || c->started || c->raw) return 0;
+    b->function=*f;b->starting=index;b->filter_list=0;c->problem=0;c->problem_reason=0;
+    b->phase=NDIS_BUS_CHILD_FILTER;return 1;
+}
+/* IopFilterResourceRequirements then IopAssignDeviceResources. 1 when the
+ * child goes on to START, 0 with a problem recorded, -EAGAIN, -EIO. */
+static int child_filter(struct ndis_bus *b,uint64_t now)
+{
+    struct ndis_bus_child *c=&b->child[b->starting];
+    if(!b->calling && !b->irp_wait && c->requirements_bytes && !b->filter_list) {
+        b->filter_list=ndis_nt_pool(b->services->runtime,0,c->requirements_bytes,0x71655250u);   /* 'PReq' */
+        if(!b->filter_list || !wr(b,b->filter_list,c->requirements,c->requirements_bytes)) return halt(b,"bus-filter-pool",0);
+    }
+    uint32_t status=0,information=0,parameters[4]={b->filter_list,0,0,0};
+    int r=irp_call(b,now,c->pdo,MN_FILTER,parameters,&status,&information);
+    if(r!=1) return r;
+    if(!NT_ERROR(status) && information && information!=b->filter_list) {
+        /* A new list; the driver freed the one it was given (Microsoft
+         * IRP_MN_FILTER_RESOURCE_REQUIREMENTS, "Operation"). */
+        b->filter_list=0;
+        if(take(b,information,c->requirements,NDIS_PNP_LIST_BYTES,&c->requirements_bytes)<0) return -EIO;
+        uint32_t size=0;
+        if(c->requirements_bytes>=4) { memcpy(&size,c->requirements,4);if(size>=4 && size<=c->requirements_bytes) c->requirements_bytes=size; }
+    } else if(NT_ERROR(status) && status!=0xc00000bbu) {
+        c->problem=NDIS_PNP_PROBLEM_NORMAL_CONFLICT;c->problem_reason="filter-failed";
+    } else if(!NT_ERROR(status) && information==b->filter_list && b->filter_list &&
+              !rd(b,b->filter_list,c->requirements,c->requirements_bytes)) return halt(b,"bus-filter-read",0); /* modified in place */
+    if(b->filter_list && !ndis_nt_free(b->services->runtime,b->filter_list)) return halt(b,"bus-filter-free",0);
+    b->filter_list=0;
+    if(c->problem) return 0;
+    static uint8_t raw[NDIS_PNP_LIST_BYTES],translated[NDIS_PNP_LIST_BYTES];   /* the PnP worker assigns one device at a time */
+    uint32_t bytes=0;const char *why=0;
+    if(!ndis_pnp_assign(&b->function,c->boot_bytes?c->boot:0,c->boot_bytes,c->requirements_bytes?c->requirements:0,
+                        c->requirements_bytes,raw,translated,sizeof(raw),&bytes,&c->problem,&why)) {
+        c->problem_reason=why;return 0;
+    }
+    return child_lists(b,c,raw,translated,bytes)==1?1:-EIO;
 }
 int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
 {
@@ -154,6 +270,17 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
             if(b->at>=b->children) { b->phase=NDIS_BUS_ENUMERATED;break; }
             if((r=child_step(b,now))!=1) return r;
             break;
+        case NDIS_BUS_CHILD_FILTER:
+            if((r=child_filter(b,now))<0) return r;
+            b->phase=r?NDIS_BUS_CHILD_START:NDIS_BUS_ENUMERATED;break;
+        case NDIS_BUS_CHILD_START: {
+            struct ndis_bus_child *c=&b->child[b->starting];
+            const uint32_t parameters[4]={c->raw,c->translated,0,0};
+            if((r=irp_call(b,now,c->pdo,MN_START,parameters,&status,&information))!=1) return r;
+            if(NT_ERROR(status)) { c->problem=NDIS_PNP_PROBLEM_FAILED_START;c->problem_reason="start-failed";c->failure_status=status; }
+            else c->started=true;
+            b->phase=NDIS_BUS_ENUMERATED;break;
+        }
         case NDIS_BUS_QUERY_REMOVE:
             if(!next_device(b,b->children+1)) { b->phase=NDIS_BUS_REMOVE;b->at=0;break; }
             if((r=irp_step(b,now,device_at(b),MN_QUERY_REMOVE,0,&status,&information))!=1) return r;
@@ -170,7 +297,7 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
             const unsigned at=b->at;
             if((r=irp_step(b,now,device_at(b),MN_REMOVE,0,&status,&information))!=1) return r;
             if(at<b->children) {                                        /* the devnode's reference goes with it */
-                b->child[at].removed=true;
+                b->child[at].removed=true;b->child[at].started=false;child_free(b,&b->child[at]);
                 if(!ndis_nt_pnp_release(b->services,b->child[at].pdo)) return -EIO;
             }
             b->at++;break;
@@ -212,4 +339,112 @@ uint32_t ndis_bus_id_score(const char *hardware,const char *compatible,const cha
             if(score<best) best=score;
         }
     return best;
+}
+
+/* ---- fx-ndis round 26 (lead decision 3): the bus package's host (bus.h). */
+static int host_fault(struct ndis_bus_host *h,const char *why)
+{ h->state=NDIS_BUS_HOST_FAILED;h->reason=why;return halt(&h->bus,why,0); }
+static int host_problem(struct ndis_bus_host *h,const char *why,uint32_t problem)
+{ h->state=NDIS_BUS_HOST_PROBLEM;h->reason=why;h->problem=problem;return -ENODEV; }
+int ndis_bus_host_begin(struct ndis_bus_host *h,struct ndis_nt_services *s,struct ndis_services *ndis,const struct ndis_bus_ops *ops,
+                        uint32_t image_start,uint32_t image_size,uint32_t entry,const char *service,
+                        const uint8_t *partial,uint32_t partial_bytes,uint32_t bus_number)
+{
+    if(!h || !s || !s->runtime || !ndis || !ops || !service || !service[0] || strlen(service)>63) return 0;
+    memset(h,0,sizeof(*h));h->ndis=ndis;
+    struct ndis_nt_runtime *r=s->runtime;
+    struct ndis_pnp_function f;
+    static uint8_t raw[NDIS_PNP_LIST_BYTES],translated[NDIS_PNP_LIST_BYTES];   /* the PnP worker: one at a time */
+    uint32_t bytes=0;
+    if(!ndis_pnp_function_from_partial(&f,partial,partial_bytes,bus_number) ||
+       !ndis_pnp_function_lists(partial,partial_bytes,bus_number,raw,translated,sizeof(raw),&bytes)) return 0;
+    /* RegistryPath: the bus driver's service key, as the I/O manager passes it. */
+    static const char prefix[]="\\Registry\\Machine\\System\\CurrentControlSet\\Services\\";
+    const uint32_t units=(uint32_t)(sizeof(prefix)-1u+strlen(service));
+    uint16_t text[128];
+    for(uint32_t i=0;i<units;i++) text[i]=(uint8_t)(i<sizeof(prefix)-1u?prefix[i]:service[i-(sizeof(prefix)-1u)]);
+    text[units]=0;
+    h->pdo=ndis_nt_pci_pdo(s);
+    h->driver=h->pdo?ndis_nt_driver_create(s,image_start,image_size,entry,service):0;
+    h->path=h->driver?ndis_nt_pool(r,0,8+(units+1u)*2u,0x7375424eu):0;                         /* 'NBus' */
+    h->raw=h->path?ndis_nt_pool(r,0,bytes,0x7375424eu):0;
+    h->translated=h->raw?ndis_nt_pool(r,0,bytes,0x7375424eu):0;
+    if(!h->translated) return 0;
+    struct ndis_nt_string string={(uint16_t)(units*2u),(uint16_t)((units+1u)*2u),h->path+8};
+    if(!r->ops.write(r->ops.context,h->path,&string,8) || !r->ops.write(r->ops.context,h->path+8,text,(units+1u)*2u) ||
+       !r->ops.write(r->ops.context,h->raw,raw,bytes) || !r->ops.write(r->ops.context,h->translated,translated,bytes)) return 0;
+    if(!ndis_bus_start(&h->bus,s,ops,h->driver,h->path,h->pdo,h->raw,h->translated)) return 0;
+    h->bus.function=f;h->state=NDIS_BUS_HOST_ENUMERATING;return 1;
+}
+int ndis_bus_host_poll(struct ndis_bus_host *h,uint64_t now,const char *matching_id)
+{
+    if(!h) return -EIO;
+    struct ndis_bus *b=&h->bus;
+    for(;;) switch(h->state) {
+    case NDIS_BUS_HOST_READY: return 0;
+    case NDIS_BUS_HOST_PROBLEM: return -ENODEV;
+    case NDIS_BUS_HOST_ENUMERATING: {
+        int r=ndis_bus_poll(b,now);
+        if(r==-ENODEV) return host_problem(h,b->reason?b->reason:"bus-start-failed",NDIS_PNP_PROBLEM_FAILED_START);
+        if(r) { if(r==-EIO) h->state=NDIS_BUS_HOST_FAILED;return r; }
+        /* The child the installed package names: its matching ID among the
+         * child's hardware/compatible IDs, the best score winning. */
+        const char *model[1]={matching_id};uint32_t best=NDIS_BUS_NO_MATCH;unsigned at=b->children;
+        for(unsigned i=0;matching_id && matching_id[0] && i<b->children;i++) {
+            const struct ndis_bus_child *c=&b->child[i];
+            uint32_t score=ndis_bus_id_score(c->hardware_ok?c->hardware_ids:0,c->compatible_ok?c->compatible_ids:0,model,1);
+            if(score<best) { best=score;at=i; }
+        }
+        if(at==b->children) return host_problem(h,"no-matching-child",0);
+        h->child=at;
+        if(!ndis_bus_child_start(b,at,&b->function)) return host_fault(h,"bus-child-start");
+        h->state=NDIS_BUS_HOST_STARTING;break;
+    }
+    case NDIS_BUS_HOST_STARTING: {
+        int r=ndis_bus_poll(b,now);
+        if(r) { if(r==-EIO) h->state=NDIS_BUS_HOST_FAILED;return r==-ENODEV?-EIO:r; }
+        const struct ndis_bus_child *c=&b->child[h->child];
+        if(!c->started) return host_problem(h,c->problem_reason?c->problem_reason:"child-not-started",c->problem);
+        if(!ndis_services_child_resources(h->ndis,c->raw,c->translated,c->resource_bytes)) return host_fault(h,"bus-child-resources");
+        if(!ndis_nt_pnp_child_bind(b->services,c->pdo)) return b->ops.live(b->ops.context)?host_fault(h,"bus-child-bind"):-EIO;
+        h->state=NDIS_BUS_HOST_READY;return 0;
+    }
+    default: return -EIO;
+    }
+}
+int ndis_bus_host_remove(struct ndis_bus_host *h)
+{
+    if(!h || (h->state!=NDIS_BUS_HOST_READY && h->state!=NDIS_BUS_HOST_PROBLEM)) return 0;
+    if(h->state==NDIS_BUS_HOST_READY && !ndis_nt_pnp_child_bind(h->bus.services,0)) return 0;   /* NDIS leaves the child's stack */
+    if(!ndis_bus_remove(&h->bus)) return 0;
+    h->state=NDIS_BUS_HOST_REMOVING;return 1;
+}
+int ndis_bus_host_remove_poll(struct ndis_bus_host *h,uint64_t now)
+{
+    if(!h) return -EIO;
+    struct ndis_bus *b=&h->bus;
+    for(;;) switch(h->state) {
+    case NDIS_BUS_HOST_REMOVED: return 0;
+    case NDIS_BUS_HOST_REMOVING: {
+        int r=ndis_bus_poll(b,now);
+        if(r) { if(r==-EIO) h->state=NDIS_BUS_HOST_FAILED;return r==-ENODEV?-EIO:r; }
+        if(b->phase==NDIS_BUS_VETOED) { h->state=NDIS_BUS_HOST_PROBLEM;h->reason="query-remove-vetoed";return -EBUSY; }
+        h->state=NDIS_BUS_HOST_UNLOADING;break;
+    }
+    case NDIS_BUS_HOST_UNLOADING: {
+        uint32_t unload=0,status=0;
+        if(!h->unloading) {
+            if(!rd(b,h->driver+0x34,&unload,4)) return host_fault(h,"bus-driver-object");
+            if(!unload) { h->state=NDIS_BUS_HOST_REMOVED;break; }       /* no DriverUnload: it stays loaded */
+            if(!b->ops.call(b->ops.context,unload,1,&h->driver,&h->unload_token)) return host_fault(h,"bus-call-queue");
+            h->unloading=true;h->unload_due=now+NDIS_BUS_CALL_US;
+        }
+        if(!b->ops.result(b->ops.context,h->unload_token,&status)) {
+            if(!b->ops.live(b->ops.context)) { h->state=NDIS_BUS_HOST_FAILED;return -EIO; }
+            return now<h->unload_due?-EAGAIN:host_fault(h,"bus-driver-unload-hang");
+        }
+        h->unloading=false;h->state=NDIS_BUS_HOST_REMOVED;break;
+    }
+    default: return -EIO;
+    }
 }

@@ -216,6 +216,10 @@ static const struct ndis_export exports[] = {
     U("NTOSKRNL.EXE","MmUnlockPages",4,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","swprintf",0,NDIS_ABI_CDECL),
     U("NTOSKRNL.EXE","_except_handler3",0,NDIS_ABI_CDECL),
+    /* fx-ndis round 26 (operation 198): the I/O manager's
+     * IopInvalidDeviceRequest (ReactOS 0.4.15 ntoskrnl/io/iomgr/driver.c),
+     * which no Windows module exports; MajorFunction entries point at it. */
+    U("NTOSKRNL.EXE","CiukiInvalidDeviceRequest",8,NDIS_ABI_STDCALL),
 };
 #undef S
 #undef F

@@ -17,7 +17,9 @@ class AdmissionTests(unittest.TestCase):
                         # fx-ndis round 14: the v8 builder for its variable-length record case
                         'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
                         '-o', str(binary)], cwd=ROOT, check=True)
-        subprocess.run([binary], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS round 26 bus packages', result.stdout)
 
     def model(self, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)

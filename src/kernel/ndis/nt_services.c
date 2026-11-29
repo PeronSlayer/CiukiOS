@@ -16,6 +16,9 @@
 struct spec {
     const char *module,*name; enum ndis_abi abi; uint16_t bytes; unsigned args;
     const uint8_t *code; uint8_t code_bytes,patch;
+    /* fx-ndis round 26: offset+1 of a CALL rel32 to IofCompleteRequest's
+     * veneer (0: none), resolved at emission. */
+    uint8_t call;
 };
 /* fx-ndis round 19: native veneers, assembled with NASM 2.16 (listing in
  * docs/design/ndis-user-host.md). The 64-bit shift helpers are MSVC's
@@ -123,14 +126,29 @@ static const uint8_t native_loop_24[]={NATIVE_LOOP_BODY(0x00),0xc2,0x18,0x00};
  * NASM listing in docs/design/ndis-user-host.md "Round 24". */
 static const uint8_t native_continue_search[]={0xb8,0x01,0x00,0x00,0x00,0xc3,  /* mov eax,1;ret */
     0x89,0xc1,0xbb,0x45,0x53,0x00,0x00,0xb8,0x09,0x00,0x44,0x4e,0xcd,0x80,0x0f,0x0b}; /* mov ecx,eax;mov ebx,5345h;mov eax,NDIS_USER_NT;int 80h;ud2 */
+/* fx-ndis round 26 (lead decision 1): IopInvalidDeviceRequest (ReactOS
+ * 0.4.15 ntoskrnl/io/iomgr/driver.c), the routine IopInitializeDriverModule
+ * stores in every MajorFunction entry before DriverEntry: IoStatus.Status
+ * STATUS_INVALID_DEVICE_REQUEST, Information 0, IofCompleteRequest(Irp,
+ * IO_NO_INCREMENT), return STATUS_INVALID_DEVICE_REQUEST. Exported as
+ * CiukiInvalidDeviceRequest (no Windows export of that name exists; the
+ * address is what drivers see in MajorFunction). The CALL's rel32 (bytes
+ * 20-23) targets IofCompleteRequest's veneer (operation 146).
+ * NASM 2.16 listing in docs/design/ndis-user-host.md "Round 26". */
+static const uint8_t native_invalid_request[]={
+    0x8b,0x44,0x24,0x08,0xc7,0x40,0x18,0x10,0x00,0x00,0xc0,                         /* mov eax,[esp+8];mov dword [eax+18h],0C0000010h */
+    0x83,0x60,0x1c,0x00,0x89,0xc1,0x31,0xd2,                                          /* and dword [eax+1Ch],0;mov ecx,eax;xor edx,edx */
+    0xe8,0x00,0x00,0x00,0x00,0xb8,0x10,0x00,0x00,0xc0,0xc2,0x08,0x00};               /* call IofCompleteRequest;mov eax,0C0000010h;ret 8 */
+#define NATIVE_CALL_COMPLETE 21
 #undef NATIVE_LOOP_BODY
 #define NATIVE_LOOP_PATCH 24
 #define NATIVE_LOOP_FRAME 44u
 #define NATIVE_LOOP_STACK (NATIVE_LOOP_FRAME+12u)
-#define N(n,a,b,c) {"NTOSKRNL.EXE",n,a,b,c,0,0,0}
-#define H(n,a,b,c) {"HAL.DLL",n,a,b,c,0,0,0}
-#define NATIVE(m,n,a,b,c,code,patch) {m,n,a,b,c,code,sizeof(code),patch}
-#define FILLER {0,0,NDIS_ABI_STDCALL,0,0,0,0,0}
+#define N(n,a,b,c) {"NTOSKRNL.EXE",n,a,b,c,0,0,0,0}
+#define H(n,a,b,c) {"HAL.DLL",n,a,b,c,0,0,0,0}
+#define NATIVE(m,n,a,b,c,code,patch) {m,n,a,b,c,code,sizeof(code),patch,0}
+#define NATIVE_CALLING(m,n,a,b,c,code,call) {m,n,a,b,c,code,sizeof(code),0,call}
+#define FILLER {0,0,NDIS_ABI_STDCALL,0,0,0,0,0,0}
 static const struct spec specs[]={
     N("InterlockedPopEntrySList",NDIS_ABI_FASTCALL,0,1),
     N("InterlockedPushEntrySList",NDIS_ABI_FASTCALL,0,2),
@@ -329,11 +347,14 @@ static const struct spec specs[]={
     N("swprintf",NDIS_ABI_CDECL,0,2),
     NATIVE("NTOSKRNL.EXE","_except_handler3",NDIS_ABI_CDECL,0,0,native_continue_search,0),
     /* Round 23 (operation 195): IoCancelIrp calls the driver's cancel routine. */
-    NATIVE("NTOSKRNL.EXE","IoCancelIrp",NDIS_ABI_STDCALL,4,3,native_loop_4,NATIVE_LOOP_PATCH), FILLER, FILLER
+    NATIVE("NTOSKRNL.EXE","IoCancelIrp",NDIS_ABI_STDCALL,4,3,native_loop_4,NATIVE_LOOP_PATCH), FILLER, FILLER,
+    /* Round 26 (operation 198): the I/O manager's IopInvalidDeviceRequest. */
+    NATIVE_CALLING("NTOSKRNL.EXE","CiukiInvalidDeviceRequest",NDIS_ABI_STDCALL,8,2,native_invalid_request,NATIVE_CALL_COMPLETE)
 };
 #undef N
 #undef H
 #undef NATIVE
+#undef NATIVE_CALLING
 #undef FILLER
 /* Operation numbers of the round 19 entries (spec indices). */
 enum {
@@ -367,14 +388,15 @@ enum {
     OP_REGISTER_INTERFACE, OP_INTERFACE_STATE, OP_INVALIDATE_RELATIONS, OP_PO_CALL_DRIVER, OP_PO_CALL_DRIVER_FILLER1,
     OP_PO_CALL_DRIVER_FILLER2, OP_PO_START_NEXT, OP_PO_SET_STATE, OP_PO_REQUEST, OP_PO_REQUEST_FILLER1, OP_PO_REQUEST_FILLER2,
     OP_PROBE_AND_LOCK, OP_UNLOCK_PAGES, OP_SWPRINTF, OP_EXCEPT_HANDLER3, OP_IO_CANCEL_LOOP, OP_IO_CANCEL_LOOP_FILLER1,
-    OP_IO_CANCEL_LOOP_FILLER2, OP_COUNT
+    OP_IO_CANCEL_LOOP_FILLER2, OP_INVALID_REQUEST, OP_COUNT
 };
 _Static_assert(OP_COUNT==sizeof(specs)/sizeof(specs[0]),"round 19-20 operation numbers follow the spec table");
 _Static_assert(OP_IO_BUILD_SYNCHRONOUS==100,"round 20 operations are appended");
 _Static_assert(OP_KE_CLEAR_EVENT==111,"round 21 operations are appended");
 _Static_assert(OP_KE_INITIALIZE_DPC==123 && OP_IRP_CALL==143 && OP_IRP_COMPLETE==146,"round 22 operations are appended");
 _Static_assert(OP_CONNECT_INTERRUPT==151 && OP_QUERY_REGISTRY==172 && OP_CREATE_DEVICE==175 && OP_PO_CALL_DRIVER==183 &&
-               OP_PO_REQUEST==188 && OP_IO_CANCEL_LOOP==195 && OP_COUNT==198,"round 23 operations are appended");
+               OP_PO_REQUEST==188 && OP_IO_CANCEL_LOOP==195,"round 23 operations are appended");
+_Static_assert(OP_INVALID_REQUEST==198 && OP_COUNT==199,"round 26 operation is appended");
 _Static_assert(NDIS_NT_EXPORTS==OP_COUNT+2,"one slot per spec entry plus KeTickCount and IoFileObjectType");
 /* fx-ndis round 24: the veneer of _except_handler3 at a veneer base, and
  * whether an operation is a callback loop's (its veneer asks the kernel
@@ -410,6 +432,10 @@ int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
             for(unsigned k=1;k<slots;k++) if(specs[i+k].name) return 0;
             memcpy(p,s->code,s->code_bytes);
             if(s->patch) p[s->patch-1]=(uint8_t)i; /* push imm8: the entry's own operation */
+            if(s->call) {                          /* round 26: CALL rel32 to IofCompleteRequest's veneer */
+                if(s->call<2 || s->call+3u>s->code_bytes || s->code[s->call-2]!=0xe8) return 0;
+                pe_put32(p+s->call-1,(uint32_t)(OP_IRP_COMPLETE*32u)-(i*32u+s->call+3u));
+            }
             out[(*count)++]=(struct ndis_user_export){e,base+i*32,s->code_bytes};
             continue;
         }
@@ -1687,6 +1713,7 @@ static int irp_finish(struct ndis_nt_services *s,int b,uint32_t irp)
 }
 static int power_release(struct ndis_nt_services *s,int b);
 static uint64_t loop_call(struct ndis_nt_services *s,uint32_t arguments,uint32_t identity,uint32_t routine,unsigned n,const uint32_t *args);
+static bool dispatch_routine(struct ndis_nt_services *s,uint32_t routine);
 /* One walk of completing[w] up to the next call into the driver (its
  * argument count n, the routine and arguments in out[0..n]: a completion
  * routine, n 3; a PoRequestPowerIrp CompletionFunction, n 5), to the top (0,
@@ -1897,7 +1924,7 @@ static uint64_t irp_send(struct ndis_nt_services *s,uint32_t device,uint32_t irp
         if(k==NDIS_NT_COMPLETING || dispatching_index(s,irp)>=0) return fault(s,"nt-irp-dispatch-depth");
         s->dispatching[k].irp=irp;s->dispatching[k].live=true;s->dispatching[k].request=request;
         uint32_t frame[4]={irp,routine,device,irp};
-        if(!ntimage_executable(r->host->image,routine)) return fault(s,"nt-irp-dispatch-routine");
+        if(!dispatch_routine(s,routine)) return fault(s,"nt-irp-dispatch-routine");
         return wr(s,arguments+8,frame,sizeof(frame))?(uint64_t)2<<32:fault(s,"nt-irp-dispatch");
     }
     /* Round 25: a NULL dispatch entry is IopInvalidDeviceRequest (ReactOS
@@ -3913,6 +3940,17 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
 }
 
 /* ---- fx-ndis round 25: the PnP manager of a bus-driver host (nt_services.h). */
+uint32_t ndis_nt_invalid_request(const struct ndis_nt_services *s)
+{ return s && s->veneer_base?s->veneer_base+OP_INVALID_REQUEST*32u:0; }
+void ndis_nt_driver_dispatch_init(const struct ndis_nt_services *s,uint8_t object[NDIS_NT_DRIVER_OBJECT])
+{
+    const uint32_t routine=ndis_nt_invalid_request(s);
+    for(unsigned m=0;m<=0x1bu;m++) pe_put32(object+0x38+m*4u,routine);
+}
+/* A dispatch routine the host may run: the driver's code, or the I/O
+ * manager's IopInvalidDeviceRequest (round 26). */
+static bool dispatch_routine(struct ndis_nt_services *s,uint32_t routine)
+{ return routine==ndis_nt_invalid_request(s) || ntimage_executable(s->runtime->host->image,routine); }
 uint32_t ndis_nt_driver_create(struct ndis_nt_services *s,uint32_t start,uint32_t size,uint32_t init,const char *service)
 {
     if(!s || !s->runtime || !service || !service[0] || strlen(service)>63) return 0;
@@ -3927,6 +3965,7 @@ uint32_t ndis_nt_driver_create(struct ndis_nt_services *s,uint32_t start,uint32_
     uint8_t d[NDIS_NT_DRIVER_OBJECT+NDIS_NT_DRIVER_EXTENSION]={0};
     pe_put16(d,4);pe_put16(d+2,NDIS_NT_DRIVER_OBJECT);                    /* IO_TYPE_DRIVER, sizeof(DRIVER_OBJECT) */
     pe_put32(d+0x0c,start);pe_put32(d+0x10,size);pe_put32(d+0x18,object+NDIS_NT_DRIVER_OBJECT);pe_put32(d+0x2c,init);
+    ndis_nt_driver_dispatch_init(s,d);                                    /* round 26: IopInvalidDeviceRequest */
     uint8_t *x=d+NDIS_NT_DRIVER_OBJECT;                                   /* DRIVER_EXTENSION */
     pe_put32(x,object);pe_put16(x+0xc,(uint16_t)(units*2u));pe_put16(x+0xe,(uint16_t)buffer_bytes);pe_put32(x+0x10,name);
     uint16_t text[64];
@@ -3969,6 +4008,9 @@ int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,u
     uint8_t head[NDIS_NT_IRP],stack[NDIS_NT_STACK_LOCATION]={0};
     if(!rd(s,irp,head,NDIS_NT_IRP)) { (void)fault(s,"nt-pnp-irp");return 0; }
     pe_put32(head+0x18,0xc00000bbu);pe_put32(head+0x1c,0);
+    /* Round 26: IRP_MN_FILTER_RESOURCE_REQUIREMENTS carries the list in
+     * IoStatus.Information too (IopSynchronousCall's special case). */
+    if(major==0x1b && minor==0x0d) pe_put32(head+0x1c,parameters[0]);
     const uint8_t location=stacks;const uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
     head[0x23]=location;pe_put32(head+0x60,at);
     stack[0]=major;stack[1]=minor;
@@ -3981,7 +4023,7 @@ int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,u
         if(device_index(s,top)<0 || !rd(s,top+8,&driver,4) || !driver_known(s,driver) || !rd(s,driver+0x38+major*4u,&dispatch,4)) {
             (void)fault(s,"nt-pnp-dispatch");return 0;
         }
-        if(dispatch && !ntimage_executable(r->host->image,dispatch)) { (void)fault(s,"nt-pnp-dispatch-routine");return 0; }
+        if(dispatch && !dispatch_routine(s,dispatch)) { (void)fault(s,"nt-pnp-dispatch-routine");return 0; }
     }
     if(dispatch) { *routine=dispatch;args[0]=top;args[1]=irp;return 1; }
     uint32_t status=0xc0000010u,information=0;                           /* IopInvalidDeviceRequest */
@@ -4051,6 +4093,19 @@ int ndis_nt_pnp_id(struct ndis_nt_services *s,uint32_t information,unsigned type
     if(ok && at<capacity) out[at++]=0; else ok=false;
     if(!ndis_nt_free(s->runtime,information)) { (void)fault(s,"nt-pnp-id-free");return 0; }
     return ok;
+}
+int ndis_nt_pnp_take(struct ndis_nt_services *s,uint32_t information,void *out,uint32_t capacity,uint32_t *bytes)
+{
+    if(!s || !s->runtime || !out || !bytes) return 0;
+    *bytes=0;
+    const struct ndis_nt_allocation *a=ndis_nt_allocation_at(s->runtime,information);
+    if(!a || a->host) { (void)fault(s,"nt-pnp-buffer");return 0; }
+    const uint32_t n=a->bytes;
+    const int fits=n<=capacity;
+    if(fits && !rd(s,information,out,n)) { (void)fault(s,"nt-pnp-buffer-read");return 0; }
+    if(!ndis_nt_free(s->runtime,information)) { (void)fault(s,"nt-pnp-buffer-free");return 0; }
+    if(!fits) return 2;
+    *bytes=n;return 1;
 }
 int ndis_nt_pnp_release(struct ndis_nt_services *s,uint32_t device)
 {

@@ -413,6 +413,8 @@ static int tail_valid(const struct ndp_manifest *m)
 {
     struct ndp_tail_layout l;
     if(!ndp_tail_layout(m,&l) || !zero(l.head->reserved,sizeof(l.head->reserved))) return 0;
+    /* Round 26: a known kind; a converted v1-v8 record is a miniport's. */
+    if(l.head->kind>NDP_KIND_CHILD || (m->origin.version && l.head->kind)) return 0;
     for(unsigned pass=0;pass<2;pass++) {
         unsigned count=pass?m->effect_count:m->parameter_count;uint32_t at=0,pool=pass?l.head->effect_pool:l.head->value_pool;
         const uint8_t *data=pass?l.effect_pool:l.value_pool;
@@ -461,6 +463,8 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
     CHECK(hardware_id); CHECK(name); CHECK(provider); CHECK(driver_version); CHECK(reason);
 #undef CHECK
+    /* Round 26: a child package names its child's device ID. */
+    if(m->tail.kind==NDP_KIND_CHILD && !ndp_child_id(m->hardware_id)) return 0;
     /* Round 17: DIRID 1's folder; a converted v1-v8 record has none. */
     if(!ndp_media_valid(m->media) || (m->origin.version && m->media[0])) return 0;
     if(!ndp_component(m->package) || !ndp_component(m->service) || !ndp_component(m->inf) ||

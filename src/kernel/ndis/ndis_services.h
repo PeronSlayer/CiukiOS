@@ -64,8 +64,21 @@ struct ndis_services {
     /* fx-ndis round 20: NdisMGetDeviceProperty's CM_RESOURCE_LISTs (pool,
      * built once) and the adapter's PCI bus number (the binding's). */
     uint32_t resources_raw,resources_translated,bus_number;
+    /* fx-ndis round 26 (lead decision 2): below a bus driver, the child's
+     * assigned lists (START's AllocatedResources[Translated], host pool,
+     * owned by the bus model) replace the PCI function's; child_bytes 0:
+     * the child was given no resources (AllocatedResources NULL). */
+    bool child_resources;
+    uint32_t child_bytes;
 };
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);
 int ndis_services_init(struct ndis_services *,struct ndis_miniport *,const struct ndis_service_ops *,uint32_t veneer_base);
 uint32_t ndis_service(struct ndis_services *,uint32_t operation,uint32_t arguments);
+/* Round 26: NdisMGetDeviceProperty, NdisMQueryAdapterResources and
+ * NdisMPciAssignResources answer from the child's START lists, as NDIS
+ * stores Parameters.StartDevice.AllocatedResources (ReactOS 0.4.15
+ * drivers/network/ndis/ndis/miniport.c NdisIPnPStartDevice, hardware.c):
+ * with none, the queries fail with NDIS_STATUS_FAILURE and the property's
+ * lists are NULL. 0 when the lists are invalid. */
+int ndis_services_child_resources(struct ndis_services *,uint32_t raw,uint32_t translated,uint32_t bytes);
 #endif

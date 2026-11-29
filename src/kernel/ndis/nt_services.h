@@ -6,11 +6,12 @@
 struct ndis_user_export;
 struct ndp_manifest;
 struct ndp_value_view;
-/* 198 slots (176 functions; the second slots of memcpy, memmove and
+/* 199 slots (177 functions; the second slots of memcpy, memmove and
  * RtlCompareMemory; slots 3, 101 and 114, which IofCompleteRequest,
  * IofCallDriver and IoCancelIrp left for their loops; eight callback loops
- * of three slots each), KeTickCount and IoFileObjectType (round 23). */
-#define NDIS_NT_EXPORTS 200u
+ * of three slots each; round 26: IopInvalidDeviceRequest), KeTickCount and
+ * IoFileObjectType (round 23). */
+#define NDIS_NT_EXPORTS 201u
 /* DbgPrint: one bounded log line per call, at most this many per host. */
 #define NDIS_NT_DEBUG_TEXT 160u
 #define NDIS_NT_DEBUG_LINES 64u
@@ -219,10 +220,13 @@ struct ndis_nt_services {
  * ndis_nt_driver_create: a DRIVER_OBJECT (Type 4, Size 0xA8) followed by its
  * DRIVER_EXTENSION in pool: DriverStart/DriverSize/DriverInit of the image,
  * DriverExtension->DriverObject, ServiceKeyName (UTF-16, NUL-terminated in a
- * buffer one unit longer), registered as one of the host's drivers. Every
- * MajorFunction entry is NULL, which the host's I/O manager dispatches as
- * IopInvalidDeviceRequest (STATUS_INVALID_DEVICE_REQUEST, completed). 0 when
- * the pool or the driver table is full.
+ * buffer one unit longer), registered as one of the host's drivers. Round
+ * 26 (lead decision 1): every MajorFunction entry is the address of the
+ * host's IopInvalidDeviceRequest veneer (ndis_nt_invalid_request), as
+ * IopInitializeDriverModule stores IopInvalidDeviceRequest; a NULL entry a
+ * driver writes itself is still dispatched as that routine by the kernel
+ * (Windows would call address 0; here the IRP fails instead). 0 when the
+ * pool or the driver table is full.
  *
  * ndis_nt_pnp_begin: IopSynchronousCall's first half for device's stack:
  * IoGetAttachedDeviceReference, an IRP of the top's StackSize with IoStatus
@@ -261,11 +265,23 @@ struct ndis_nt_services {
 #define NDIS_NT_DRIVER_OBJECT 0xa8u
 #define NDIS_NT_DRIVER_EXTENSION 0x14u
 uint32_t ndis_nt_driver_create(struct ndis_nt_services *,uint32_t start,uint32_t size,uint32_t init,const char *service);
+/* Round 26: the user address of the IopInvalidDeviceRequest veneer (0
+ * without a veneer table), and a DRIVER_OBJECT image's 28 MajorFunction
+ * entries set to it (the miniport's own object, which the host builds). */
+uint32_t ndis_nt_invalid_request(const struct ndis_nt_services *);
+void ndis_nt_driver_dispatch_init(const struct ndis_nt_services *,uint8_t object[NDIS_NT_DRIVER_OBJECT]);
 int ndis_nt_pnp_begin(struct ndis_nt_services *,uint32_t device,uint8_t major,uint8_t minor,const uint32_t parameters[4],
                       uint32_t *routine,uint32_t args[2]);
 int ndis_nt_pnp_end(struct ndis_nt_services *,uint32_t returned,uint32_t *status,uint32_t *information);
 int ndis_nt_pnp_relations(struct ndis_nt_services *,uint32_t information,uint32_t *out,unsigned capacity,unsigned *count);
 int ndis_nt_pnp_id(struct ndis_nt_services *,uint32_t information,unsigned type,char *out,unsigned capacity);
+/* Round 26: a block a driver returned in IoStatus.Information (a device
+ * text, PNP_BUS_INFORMATION, CM_RESOURCE_LIST or IO_RESOURCE_REQUIREMENTS_
+ * LIST, all from the driver's pool, which the PnP manager frees): 1 with
+ * the allocation's bytes copied to out (*bytes); 2 when larger than
+ * capacity (freed, nothing copied); 0 on a contained fault (not the start
+ * of a driver pool allocation). The block is freed in cases 1 and 2. */
+int ndis_nt_pnp_take(struct ndis_nt_services *,uint32_t information,void *out,uint32_t capacity,uint32_t *bytes);
 /* The devnode's reference on a child PDO dropped at its removal
  * (ObDereferenceObject; a deletion the bus driver deferred completes). */
 int ndis_nt_pnp_release(struct ndis_nt_services *,uint32_t device);

@@ -8,6 +8,7 @@
 #include "../../../sdk/private/system_ansi.h"
 #include "../../../sdk/private/ndis_names.h"
 #include "nt_services.h"
+#include "pnp_resources.h"
 #ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
 static bool dma_enable(struct ndis_services *s)
@@ -548,18 +549,17 @@ static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
         ndis_nt_device_object(object,2,0x17,0,0);if(!wr(s,fdo,object,sizeof(object))) return NDIS_FAILURE;
         r->device_pdo=pdo;r->device_fdo=fdo;
     }
-    if(!s->resources_raw) {
-        uint8_t partial[128],list[140];
+    if(!s->resources_raw && !s->child_resources) {
+        /* Round 26: one builder for the function's pair (pnp_resources.c),
+         * shared with the bus driver's START. */
+        uint8_t partial[128],raw_list[160],translated_list[160];uint32_t bytes=0;
         unsigned n=s->ops.resources(s->ops.context,partial,sizeof(partial));
-        if(n<8 || n>sizeof(partial) || (n-8)%16) return fault(s,"ndis-resource-list");
-        pe_put32(list,1);pe_put32(list+4,5);pe_put32(list+8,s->bus_number);memcpy(list+12,partial,n);
-        uint32_t raw=pool_alloc(s,12+n),translated=pool_alloc(s,12+n);
-        if(!raw || !translated || !wr(s,raw,list,12+n)) return fault(s,"ndis-device-property-pool");
-        for(unsigned i=0;i+16<=n-8;i+=16) {
-            uint8_t *d=list+12+8+i;
-            if(d[0]==2) { uint32_t line=pe_u32(d+4);pe_put32(d+4,line<=27?27-line:0);pe_put32(d+8,0x30+line); }
-        }
-        if(!wr(s,translated,list,12+n)) return NDIS_FAILURE;
+        if(n<8 || n>sizeof(partial) || (n-8)%16 ||
+           !ndis_pnp_function_lists(partial,n,s->bus_number,raw_list,translated_list,sizeof(raw_list),&bytes))
+            return fault(s,"ndis-resource-list");
+        uint32_t raw=pool_alloc(s,bytes),translated=pool_alloc(s,bytes);
+        if(!raw || !translated || !wr(s,raw,raw_list,bytes)) return fault(s,"ndis-device-property-pool");
+        if(!wr(s,translated,translated_list,bytes)) return NDIS_FAILURE;
         s->resources_raw=raw;s->resources_translated=translated;
     }
     const uint32_t pdo=r->device_child?r->device_child:r->device_pdo;
@@ -669,6 +669,16 @@ static uint32_t open_file(struct ndis_services *s,const uint32_t *a)
     }
     if(output(s,a[1],handle) || output(s,a[2],status?0:size)) return NDIS_FAILURE;
     return output(s,a[0],status);
+}
+int ndis_services_child_resources(struct ndis_services *s,uint32_t raw,uint32_t translated,uint32_t bytes)
+{
+    if(!s || bytes>NDIS_PNP_LIST_BYTES || (bytes && (!raw || !translated))) return 0;
+    if(bytes) {
+        uint8_t list[NDIS_PNP_LIST_BYTES];uint32_t size=0;
+        if(!rd(s,raw,list,bytes) || !ndis_pnp_cm_valid(list,bytes,&size) || size!=bytes) return 0;
+    }
+    s->child_resources=true;s->child_bytes=bytes;
+    s->resources_raw=bytes?raw:0;s->resources_translated=bytes?translated:0;return 1;
 }
 uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
 {
@@ -1038,13 +1048,23 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     }
     case NDIS_OP_NdisMUnmapIoSpace:return a[0]==m->adapter && s->ops.mmio(s->ops.context,a[1],a[2],true)?0:fault(s,"ndis-mmio-release");
     case NDIS_OP_NdisMQueryAdapterResources: {
-        uint8_t data[128];uint32_t capacity;if(a[1]!=m->adapter || !rd(s,a[3],&capacity,4)) return fault(s,"ndis-resource-handle");
-        unsigned n=s->ops.resources(s->ops.context,data,sizeof(data));
+        uint8_t data[NDIS_PNP_LIST_BYTES];uint32_t capacity;if(a[1]!=m->adapter || !rd(s,a[3],&capacity,4)) return fault(s,"ndis-resource-handle");
+        unsigned n;
+        if(s->child_resources) {                                     /* round 26: List[0]'s partial list of START's list */
+            uint32_t offset=0,size=0;
+            if(!s->child_bytes) return output(s,a[0],NDIS_FAILURE);
+            if(!rd(s,s->resources_raw,data,s->child_bytes) || !ndis_pnp_partial_of(data,s->child_bytes,&offset,&size))
+                return fault(s,"ndis-resource-list");
+            memmove(data,data+offset,size);n=size;
+        } else n=s->ops.resources(s->ops.context,data,sizeof(data));
         if(!n || n>sizeof(data)) return fault(s,"ndis-resource-list");
         output(s,a[3],n);if(capacity<n) return output(s,a[0],NDIS_INVALID_LENGTH);
         wr(s,a[2],data,n);return output(s,a[0],NDIS_SUCCESS);
     }
     case NDIS_OP_NdisMPciAssignResources:
+        if(s->child_resources && a[0]==m->adapter) {                 /* round 26: &AllocatedResources->List[0].PartialResourceList */
+            output(s,a[2],s->child_bytes?s->resources_raw+12u:0);return s->child_bytes?NDIS_SUCCESS:NDIS_FAILURE;
+        }
         output(s,a[2],a[0]==m->adapter?s->resource_list:0);return a[0]==m->adapter && !a[1]?NDIS_SUCCESS:NDIS_FAILURE;
     case NDIS_OP_NdisOpenConfiguration: {
         if(r->host->irql) return fault(s,"ndis-configuration-irql");

@@ -4891,6 +4891,10 @@ msgid "Model metadata too long."
 msgstr "Metadati del modello troppo lunghi."
 
 #: apps/control/driver_pack.c
+msgid "No model matches the child device's IDs."
+msgstr "Nessun modello corrisponde agli ID del dispositivo figlio."
+
+#: apps/control/driver_pack.c
 msgid "No exact PCI hardware ID and NT 5.x x86 model match."
 msgstr "Nessuna corrispondenza esatta tra ID hardware PCI e modello NT 5.x x86."
 

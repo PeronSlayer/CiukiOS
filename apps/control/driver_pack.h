@@ -50,6 +50,16 @@ int dp_parse_language(struct dp_plan *,const char *,const struct ndp_device *,un
 #define DP_PARSE_NT_ONLY 1u
 int dp_parse_media(struct dp_plan *,const char *,const struct ndp_device *,unsigned nt_minor,uint32_t language,
                    const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
+/* fx-ndis round 26 (lead decision 3): a Net-class INF for a child device a
+ * WDM bus driver enumerated on `device` (the PCI function its bus package
+ * is installed on): hardware and compatible are the child's ID lists
+ * (multi-sz, as IRP_MN_QUERY_ID returned them; compatible may be NULL);
+ * the models are ranked by Microsoft's identifier score and the package is
+ * NDP_KIND_CHILD with the matched child ID as its hardware_id. A non-Net
+ * INF is refused. dp_parse_media installs a System-class (or INF-defined
+ * class with [ClassInstall32]) NT INF as NDP_KIND_BUS. */
+int dp_parse_child_media(struct dp_plan *,const char *inf,const struct ndp_device *,const char *hardware,const char *compatible,
+                         unsigned nt_minor,uint32_t language,const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
 /* Machine settings only. Missing file uses English; other I/O errors refuse.
  * The explicit path also permits host fixtures without touching host settings. */
 int dp_machine_language(const char *path,uint32_t *language);

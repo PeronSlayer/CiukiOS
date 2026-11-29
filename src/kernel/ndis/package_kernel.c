@@ -43,9 +43,14 @@ static int read_package(void *arg,const char *name,uint32_t offset,void *out,siz
  * deleted this package's service (deleted.ndp, sysvc_drivers.c). */
 static int service_deleted(struct package_reader *r)
 { uint8_t byte;size_t got=0;return !read_package(r,"deleted.ndp",0,&byte,1,&got) && got==1; }
-static int match_device(const struct ndp_device *d,const struct pci_func *p)
+/* fx-ndis round 26 (lead decision 3): a bus package (and the child package
+ * installed below it) binds by its INF hardware ID whatever the function's
+ * class, as Windows matches IDs (NVIDIA's MCP2A/CK8 networking functions
+ * report class 06/80, other bridge); a miniport package keeps the wired
+ * Ethernet class this lane has always required. */
+static int match_device(const struct ndp_device *d,const struct pci_func *p,uint32_t kind)
 {
-    if(!p || p->class_code!=2 || p->subclass!=0 || d->bus!=p->bus || d->slot!=p->dev || d->function!=p->fn ||
+    if(!p || (kind==NDP_KIND_MINIPORT && (p->class_code!=2 || p->subclass!=0)) || d->bus!=p->bus || d->slot!=p->dev || d->function!=p->fn ||
        d->vendor!=p->vendor || d->device!=p->device || d->revision!=p->revision || d->sub_vendor!=p->sub_vendor || d->sub_device!=p->sub_device) return 0;
     if(net_native_preferred && net_native_preferred(p)) return 0;
     /* An installed package never steals an active, stopped or quarantined
@@ -101,11 +106,13 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     if(m->effect_count) {
         uint8_t zero[32]={0};if(!memcmp(m->ownership_hash,zero,32)) goto close;
     }
-    if(!ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
-    int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p) : 0;
+    /* A child package's hardware ID is its child's (matched at run time
+     * against the IDs the bus driver reports), not a PCI ID. */
+    if(m->tail.kind==NDP_KIND_CHILD?!ndp_child_id(m->hardware_id):!ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
+    int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p,m->tail.kind) : 0;
     if(!p) for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *candidate=pci_get(i);
-        if(system_admit(system_pci_id(candidate->bus,candidate->dev,candidate->fn),m->service) && match_device(&m->device,candidate)) { present=1; break; }
+        if(system_admit(system_pci_id(candidate->bus,candidate->dev,candidate->fn),m->service) && match_device(&m->device,candidate,m->tail.kind)) { present=1; break; }
     }
     if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;
  close: vfs_table_destroy(&r->table);
@@ -120,6 +127,8 @@ static struct ndp_manifest *package_load(struct package_reader *r)
     return ndp_load("manifest.ndp",read_package,r,&net_allocator,&m)?0:m;
 }
 int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240])
+{ return ndis_package_find_kind(p,NDP_KIND_MINIPORT,out,path); }
+int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_manifest **out,char path[240])
 {
     struct storage *s=storage_get();
     if(!p || !out || !path || !s || !s->ready || s->stopped) return 0;
@@ -141,8 +150,8 @@ int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char pa
            !(n>=6 && !strncmp(name+n-6,".stage",7)) && !(n>=7 && !strncmp(name+n-7,".remove",8)) &&
            folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
            (m=package_load(&q->reader)) &&
-           ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package)) &&
-           match_device(&m->device,p) && ndp_id_rank(m->hardware_id,&m->device,0)) {
+           ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package)) && m->tail.kind==kind &&
+           match_device(&m->device,p,kind) && (kind==NDP_KIND_CHILD?ndp_child_id(m->hardware_id):ndp_id_rank(m->hardware_id,&m->device,0)!=0)) {
             if(service_deleted(&q->reader)) {
                 klog("[ndis] package %s not loaded: its driver service was deleted by another driver installation",name);
                 e=vfs_find_next(&q->reader.table,&q->find,&q->entry);continue;

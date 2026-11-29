@@ -63,6 +63,12 @@ struct parser {
     int win4,win9x,force_nt,nt_alternative;
     /* Round 17: the first DIRID without a CiukiOS folder, -1 when none. */
     long dirid_refused;
+    /* fx-ndis round 26 (lead decision 3): a child device's ID lists
+     * (multi-sz, as the bus driver's IRP_MN_QUERY_ID returned them): the
+     * models are ranked by Microsoft's identifier score against them and
+     * the package is NDP_KIND_CHILD. bus: a bus driver's INF. */
+    const char *child_hardware,*child_compatible;
+    int bus;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -562,6 +568,27 @@ static int os_rank(const char *s,unsigned minor)
     unsigned m=(unsigned)(*s++-'0'); if(*s || m>minor) return -1;
     return 4+(int)m*2+arch;
 }
+/* fx-ndis round 26: Microsoft's identifier score ("Identifier Score
+ * (Windows Vista and later)"; Windows 2000/XP Setup ranks in the same
+ * order) of one INF model ID (entry position k: 1 its hardware ID, 2.. its
+ * compatible IDs) against a child's lists: device hardware ID = INF
+ * hardware ID 0x0000+j, = INF compatible ID 0x1000+j; device compatible ID
+ * = INF hardware ID 0x2000+j, = INF compatible ID 0x3000+j+(k-2)*0x100.
+ * Returned as a rank (higher is better, 0 none) like ndp_id_rank's. */
+static unsigned id_position(const char *list,const char *id)
+{
+    unsigned j=0;
+    for(const char *at=list;at && *at && j<0x100;j++) { if(equal(at,id)) return j+1;at+=strlen(at)+1; }
+    return 0;
+}
+static unsigned child_rank(const struct parser *p,const char *id,unsigned k)
+{
+    unsigned j=id_position(p->child_hardware,id),score;
+    if(j) score=(k==1?0u:0x1000u)+j-1;
+    else if((j=id_position(p->child_compatible,id))) score=k==1?0x2000u+j-1:0x3000u+j-1+(k-2u)*0x100u;
+    else return 0;
+    return 0x10000u-score;
+}
 static int select_model(struct parser *p,struct document *d,unsigned minor)
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
@@ -594,7 +621,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
             if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) return -EINVAL;
             int n=fields(d,line,expanded,parts,16); if(n<2) return fail(p,_("Malformed model hardware IDs."));
             for(int k=1;k<n;k++) {
-                int r=(int)ndp_id_rank(parts[k],&m->device,k>1); if(!r) continue;
+                int r=(int)(p->child_hardware?child_rank(p,parts[k],(unsigned)k):ndp_id_rank(parts[k],&m->device,k>1)); if(!r) continue;
                 if(r>best_id || (r==best_id && rank>best_os)) {
                     if(copy(m->models,sizeof(m->models),section) || copy(m->install,sizeof(m->install),parts[0]) ||
                        copy(m->hardware_id,sizeof(m->hardware_id),parts[k])) return fail(p,_("Model metadata too long."));
@@ -603,7 +630,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
             }
         }
     }
-    if(!best_id) return fail(p,_("No exact PCI hardware ID and NT 5.x x86 model match."));
+    if(!best_id) return fail(p,p->child_hardware?_("No model matches the child device's IDs."):_("No exact PCI hardware ID and NT 5.x x86 model match."));
     if(ambiguous) return fail(p,_("Ambiguous model selection; select an unambiguous INF."));
     /* Other devices and lower-ranked matches do not supply the selected
      * description. Decode that one label after ranking is complete. */
@@ -1264,8 +1291,13 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
         } else if(mode==2 && (equal(key,"ServiceBinary") || equal(key,"ServiceType") || equal(key,"StartType") || equal(key,"ErrorControl") || equal(key,"DisplayName") || equal(key,"LoadOrderGroup"))) {
             /* Metadata only; it never controls the host's lifecycle. */
         } else if(mode==0 && (equal(key,"Characteristics") || equal(key,"BusType"))) { /* l10n-ignore: INF keywords */
+            /* Round 26 (lead decision 3): below a bus driver the adapter is its
+             * child: NVIDIA's nvenetfd.inf declares NCF_VIRTUAL|NCF_HAS_UI and
+             * BusType 1, which Windows' network class installer accepts
+             * (NCF_* from netcfgx.h; BusType an INTERFACE_TYPE, 0-15). */
             uint32_t number_value; if(n!=1 || number(v[0],&number_value) ||
-                (equal(key,"Characteristics") ? (number_value!=4 && number_value!=0x84) : number_value!=5)) return fail(p,_("Only physical PCI Ethernet adapters are eligible.")); /* l10n-ignore: INF keywords */
+                (p->child_hardware?(equal(key,"Characteristics")?((number_value&~0x80u)!=1 && (number_value&~0x80u)!=4):number_value>15): /* l10n-ignore: INF keywords */
+                 (equal(key,"Characteristics") ? (number_value!=4 && number_value!=0x84) : number_value!=5))) return fail(p,_("Only physical PCI Ethernet adapters are eligible.")); /* l10n-ignore: INF keywords */
         } else if(mode==0 && equal(key,"DriverVer")) { /* l10n-ignore: INF keywords */
             /* Microsoft INF DriverVer: "DriverVer directives in the DDInstall
              * sections are more specific and take precedence over the global
@@ -1443,12 +1475,14 @@ static int helpers(struct parser *p)
     return 0;
 }
 static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
-                      uint32_t language,const char *media,int force_nt,dp_fetch fetch,void *ctx,char reason[160])
+                      uint32_t language,const char *media,int force_nt,const char *child_hardware,const char *child_compatible,
+                      dp_fetch fetch,void *ctx,char reason[160])
 {
     if(!plan || !device || !fetch || !reason || minor>2) return -EINVAL;
     memset(plan,0,offsetof(struct dp_plan,tail_room)); reason[0]=0; /* the tail room is written by ndp_build_finish_into */
     struct parser *p=calloc(1,sizeof(*p)); if(!p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser.")); return -ENOMEM; }
     p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;p->force_nt=force_nt;p->dirid_refused=-1;
+    p->child_hardware=child_hardware;p->child_compatible=child_compatible;
     struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;m->language=language;
     int result=-EINVAL; struct document *d=NULL;
     /* Round 17 (lead decision 1): the media folder, recorded for DIRID 1. */
@@ -1470,8 +1504,19 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
      * bcmwl5a.inf: "$Windows 95$ ; Combined Win9x/Win2k inf"). The model
      * and install selection below still requires the NT install section. */
     char class_name[64],signature[64];
-    if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || !equal(class_name,"Net") || /* l10n-ignore: INF keywords */
+    /* fx-ndis round 26 (lead decision 3): besides Net-class packages, the
+     * WDM bus driver below a network device: a System-class INF, or one
+     * that installs its own setup class ([ClassInstall32]; NVIDIA's
+     * nvnetbus.inf, class "NVIDIA Network Bus Enumerator"), NT install
+     * only. A child device's package is always Net-class. */
+    int net=0;
+    if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
+    net=equal(class_name,"Net"); /* l10n-ignore: INF keywords */
+    if(!net && (child_hardware || (!equal(class_name,"System") && !has_section(d,"ClassInstall32")))) { /* l10n-ignore: INF keywords */
+        fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));goto done;
+    }
+    if(!net) { p->bus=1;p->force_nt=1; }
     p->win4=!equal(signature,"$Windows NT$"); /* l10n-ignore: INF keywords */
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
@@ -1489,6 +1534,9 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
         int e=ndp_build_finish_into(&p->build,m,DP_MANIFEST_CAPACITY);
         if(e) { build_failed(p,e);result=e==-ENOMEM?-ENOMEM:-EINVAL;goto done; }
     }
+    /* Round 26: the package's kind (the tail header ndp_build_finish_into wrote). */
+    m->tail.kind=child_hardware?NDP_KIND_CHILD:p->bus?NDP_KIND_BUS:NDP_KIND_MINIPORT;
+    if(m->tail.kind==NDP_KIND_CHILD && !ndp_child_id(m->hardware_id)) { fail(p,_("No model matches the child device's IDs."));goto done; }
     result=0;
  done:
     /* Optional INF lookups use the same missing-value return as an allocation
@@ -1511,15 +1559,41 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
  * undecorated model or install for the device, ...) the NT selection, as
  * CiukiOS loads both. The reason of a failed NT retry that has no NT
  * install at all is the Windows 98 selection's, which says more. */
-static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
-                          uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
+static int parse_child(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                       uint32_t language,const char *media,unsigned flags,const char *hardware,const char *compatible,
+                       dp_fetch fetch,void *ctx,char reason[160])
 {
-    int e=parse_once(plan,inf,device,minor,language,media,(flags&DP_PARSE_NT_ONLY)!=0,fetch,ctx,reason);
+    int e=parse_once(plan,inf,device,minor,language,media,(flags&DP_PARSE_NT_ONLY)!=0,hardware,compatible,fetch,ctx,reason);
     if(e!=-EINVAL || !plan->win4 || (flags&DP_PARSE_NT_ONLY)) return e;
     char first[160];snprintf(first,sizeof(first),"%s",reason);
-    e=parse_once(plan,inf,device,minor,language,media,1,fetch,ctx,reason);
+    e=parse_once(plan,inf,device,minor,language,media,1,hardware,compatible,fetch,ctx,reason);
     if(e==-EINVAL && !plan->nt_alternative) snprintf(reason,160,"%s",first);
     return e;
+}
+static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                          uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
+{ return parse_child(plan,inf,device,minor,language,media,flags,NULL,NULL,fetch,ctx,reason); }
+/* A child's ID list is a non-empty multi-sz of valid device IDs, at most
+ * NDIS_BUS_ID_BYTES-like bounds (4 KiB). */
+static int child_list_valid(const char *list,int required)
+{
+    if(!list) return !required;
+    size_t total=0;unsigned count=0;
+    for(const char *at=list;*at;at+=strlen(at)+1,count++) { size_t n=strlen(at);total+=n+1;if(total>4096 || !ndp_child_id(at)) return 0; }
+    return count || !required;
+}
+int dp_parse_child_media(struct dp_plan *plan,const char *inf,const struct ndp_device *device,const char *hardware,const char *compatible,
+                         unsigned minor,uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
+{
+    if(!ciuki_ansi_locale_page(language)) {
+        if(reason) snprintf(reason,160,"%s",_("Unsupported system locale for INF installation."));
+        return -EINVAL;
+    }
+    if(!child_list_valid(hardware,1) || !child_list_valid(compatible,0)) {
+        if(reason) snprintf(reason,160,"%s",_("No model matches the child device's IDs."));
+        return -EINVAL;
+    }
+    return parse_child(plan,inf,device,minor,language,media,flags,hardware,compatible,fetch,ctx,reason);
 }
 int dp_parse_media(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                    uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
@@ -1776,9 +1850,13 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
      * preview made: the Windows 98 install of a Windows 4 INF unless its
      * files are not all staged (the preview found them missing on the
      * media and used the NT install; the staged set is the preview's). */
-    int e=parse_language(parsed,m->inf,&m->device,2,m->language,m->media,0,fetch_staged_inf,&source,reason);
+    /* Round 26: a child package is reparsed against the child ID it matched
+     * (its hardware_id, the MatchingDeviceId). */
+    char child[sizeof(m->hardware_id)+1]={0};const char *hardware=NULL;
+    if(m->tail.kind==NDP_KIND_CHILD) { memcpy(child,m->hardware_id,sizeof(m->hardware_id));hardware=child; }
+    int e=parse_child(parsed,m->inf,&m->device,2,m->language,m->media,0,hardware,NULL,fetch_staged_inf,&source,reason);
     if(!e && parsed->win98 && !all_staged(&parsed->manifest,m))
-        e=parse_language(parsed,m->inf,&m->device,2,m->language,m->media,DP_PARSE_NT_ONLY,fetch_staged_inf,&source,reason);
+        e=parse_child(parsed,m->inf,&m->device,2,m->language,m->media,DP_PARSE_NT_ONLY,hardware,NULL,fetch_staged_inf,&source,reason);
     if(e) goto done;
     struct ndp_manifest *expected=&parsed->manifest;
     if(expected->file_count!=m->file_count) { e=-EILSEQ;goto mismatch; }

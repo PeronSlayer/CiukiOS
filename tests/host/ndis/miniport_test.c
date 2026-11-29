@@ -2269,15 +2269,24 @@ static void round23_bus(unsigned *faults)
  * creates and references the child PDO; the child answers QUERY_ID and
  * QUERY_CAPABILITIES as nvnetbus's PDO does; REMOVE detaches and deletes. */
 #define R25_ROUTINE (0x100000u+DPC)
+#define OP_POOL_FREE_R26 60u                                        /* ExFreePool */
 #define R25_GUID "{1a3e09be-1e45-494b-9174-d7385b45bbf5}"
-static struct { uint32_t routine,args[2],token,status;bool queued,done,refuse; } bq;
+static struct { uint32_t routine,args[2],token,status;unsigned argc;bool queued,done,refuse; } bq;
 static struct ndis_bus bus;
+static struct ndis_bus *rb=&bus;                                 /* round 26: the bus the emulated driver serves */
+#define R26_UNLOAD (0x100000u+DPC+0x10u)
 static struct { uint32_t driver,path,fdo,child,pended,raw,translated;unsigned starts,query_removes,removes,cancels,ids,caps;
-                bool entry_fail,no_add,start_fail,pend,veto,hang,not_complete,bad_relations,bad_id,null_dispatch,never_complete; } dv;
+                bool entry_fail,no_add,start_fail,pend,veto,hang,not_complete,bad_relations,bad_id,null_dispatch,never_complete;
+                /* round 26: the child's answers (templates copied into fresh pool blocks per query), its START,
+                 * FILTER replacing the list, the veneer left in MajorFunction[IRP_MJ_PNP]. */
+                const uint8_t *boot,*requirements,*replacement;uint32_t boot_bytes,requirements_bytes,replacement_bytes;
+                unsigned texts,bus_infos,resource_queries,filters,child_starts,invalid_calls;uint32_t child_start[2];
+                bool child_start_fail,unset_dispatch,describe,unload,hang_unload;unsigned unloads; } dv;
 static int r25_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)
 {
     (void)c;if(bq.refuse) return 0;
-    assert(!bq.queued && argc==2);bq.routine=routine;memcpy(bq.args,args,8);bq.queued=true;bq.done=false;*token=++bq.token;return 1;
+    assert(!bq.queued && argc>=1 && argc<=2);bq.routine=routine;memcpy(bq.args,args,argc*4);bq.argc=argc;bq.queued=true;bq.done=false;
+    *token=++bq.token;return 1;
 }
 static int r25_result(void *c,uint32_t token,uint32_t *status)
 { (void)c;if(!bq.done || token!=bq.token) return 0;bq.done=bq.queued=false;*status=bq.status;return 1; }
@@ -2299,15 +2308,25 @@ static void r25_run(void)
 {
     if(!bq.queued || bq.done || dv.hang) return;
     uint32_t status=0;
-    if(bus.phase==NDIS_BUS_ENTRY) {
+    if(bq.routine==R26_UNLOAD) {                                    /* round 26: the bus driver's DriverUnload */
+        if(bq.argc) { assert(bq.argc==1 && bq.args[0]==dv.driver);dv.unloads++;bq.argc=0; }   /* counted once */
+        if(dv.hang_unload) return;
+        bq.status=0;bq.done=true;return;
+    }
+    if(bq.routine==ndis_nt_invalid_request(&services)) {           /* round 26: the I/O manager's IopInvalidDeviceRequest */
+        dv.invalid_calls++;r25_complete(bq.args[1],0xc0000010u,0);bq.status=0xc0000010u;bq.done=true;return;
+    }
+    if(rb->phase==NDIS_BUS_ENTRY) {
         assert(bq.routine==R25_ROUTINE && bq.args[0]==dv.driver && bq.args[1]==dv.path);
         if(dv.entry_fail) status=0xc0000001u;
         else {
             uint32_t dispatch=dv.null_dispatch?0:R25_ROUTINE,extension;
-            assert(wr(0,dv.driver+0x38+0x1b*4,&dispatch,4) && rd(0,dv.driver+0x18,&extension,4));
+            if(!dv.unset_dispatch) assert(wr(0,dv.driver+0x38+0x1b*4,&dispatch,4));
+            assert(rd(0,dv.driver+0x18,&extension,4));
             uint32_t add=dv.no_add?0:R25_ROUTINE;assert(wr(0,extension+4,&add,4));
+            if(dv.unload) { uint32_t u=R26_UNLOAD;assert(wr(0,dv.driver+0x34,&u,4)); }
         }
-    } else if(bus.phase==NDIS_BUS_ADD) {
+    } else if(rb->phase==NDIS_BUS_ADD) {
         assert(bq.args[0]==dv.driver && bq.args[1]==r21_pdo);
         dv.fdo=r23_device(dv.driver,0x40,0,0x2a,0);
         uint32_t a2[2]={dv.fdo,r21_pdo},flags;assert(nt_op(R23_ATTACH,a2,2)==r21_pdo);
@@ -2355,7 +2374,27 @@ static void r25_run(void)
             } else if(minor==0x01) { dv.query_removes++;r25_complete(irp,0,0); }
             else if(minor==0x03) { dv.cancels++;r25_complete(irp,0,0); }
             else if(minor==0x02) { dv.removes++;r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.child,1)==0); }
-            else assert(0);
+            else if(minor==0x0c) {                                       /* round 26: DeviceText; LocaleId 0x409 */
+                dv.texts++;assert(pe_u32(st+8)==0x409 && p0<=1);
+                if(!p0 && dv.describe) { status=0;r25_complete(irp,0,r25_multi("NVIDIA nForce Networking Controller",0)); }
+                else { status=preset;r25_complete(irp,preset,0); }
+            } else if(minor==0x15) { dv.bus_infos++;status=preset;r25_complete(irp,preset,0); }
+            else if(minor==0x0a || minor==0x0b) {
+                dv.resource_queries++;
+                const uint8_t *t=minor==0x0a?dv.boot:dv.requirements;uint32_t n=minor==0x0a?dv.boot_bytes:dv.requirements_bytes;
+                if(t) { uint32_t at=ndis_nt_pool(&r,0,n,0x59);assert(at && wr(0,at,t,n));status=0;r25_complete(irp,0,at); }
+                else { status=preset;r25_complete(irp,preset,0); }
+            } else if(minor==0x0d) {                                     /* FILTER: Information preset to the list */
+                dv.filters++;uint32_t info;assert(rd(0,irp+0x1c,&info,4) && info==p0);
+                if(dv.replacement) {                                     /* a function driver's new list; the old one freed */
+                    if(info) assert(nt_op(OP_POOL_FREE_R26,&info,1)==0);
+                    uint32_t at=ndis_nt_pool(&r,0,dv.replacement_bytes,0x5a);assert(at && wr(0,at,dv.replacement,dv.replacement_bytes));
+                    status=0;r25_complete(irp,0,at);
+                } else { status=preset;r25_complete(irp,preset,info); } /* the bus driver leaves IoStatus as is */
+            } else if(minor==0x00) {
+                dv.child_starts++;dv.child_start[0]=p0;dv.child_start[1]=pe_u32(st+8);
+                status=dv.child_start_fail?0xc0000182u:0;r25_complete(irp,status,0);
+            } else assert(0);
         }
     }
     bq.status=status;bq.done=true;
@@ -2383,11 +2422,13 @@ static void round25_bus(unsigned *faults)
     assert(pe_u16(d)==4 && pe_u16(d+2)==0xa8 && pe_u32(d+0xc)==0x100000 && pe_u32(d+0x10)==0x10000 && pe_u32(d+0x18)==dv.driver+0xa8 &&
            pe_u32(d+0x2c)==R25_ROUTINE && pe_u32(d+0xa8)==dv.driver && !pe_u32(d+0xac) && pe_u16(d+0xb4)==16 && pe_u16(d+0xb6)==18 &&
            r23_wide_at(pe_u32(d+0xb8),"nvnetbus"));
-    for(unsigned m=0;m<28;m++) assert(!pe_u32(d+0x38+m*4));
+    for(unsigned m=0;m<28;m++) assert(pe_u32(d+0x38+m*4)==0x500000u+198u*32u);   /* round 26: IopInvalidDeviceRequest */
     /* Bring-up: DriverEntry, AddDevice, START (down to the PCI PDO), BusRelations, then the child's
      * DeviceID, capabilities, InstanceID, HardwareIDs and CompatibleIDs (not handled). */
     assert(r25_drive(0)==0 && bus.phase==NDIS_BUS_ENUMERATED && ndis_host_live(&h));
     assert(dv.starts==1 && bus.children==1 && bus.child[0].pdo==dv.child && dv.ids==4 && dv.caps==1);
+    assert(dv.texts==2 && dv.bus_infos==1 && dv.resource_queries==2 && !bus.child[0].description[0] && !bus.child[0].bus_info_ok &&
+           !bus.child[0].boot_bytes && !bus.child[0].requirements_bytes);   /* round 26: nothing answered */
     uint32_t flags,count;assert(rd(0,dv.child+0x1c,&flags,4) && (flags&0x1000u) && rd(0,dv.child+4,&count,4) && count==1);
     assert(rd(0,r21_pdo+0x10,&count,4) && count==dv.fdo && rd(0,dv.fdo+4,&count,4) && count==0 && !services.pnp_call.live);
     const struct ndis_bus_child *c=&bus.child[0];
@@ -2453,6 +2494,184 @@ static void round25_bus(unsigned *faults)
            "(DO_BUS_ENUMERATED_DEVICE), child DeviceID/capabilities/InstanceID/HardwareIDs/CompatibleIDs as IopValidateID, a pended "
            "IRP, IopInvalidDeviceRequest, the miniport bound to the child (NdisMGetDeviceProperty), orderly and vetoed removal, three driver refusals, identifier scores, 6 contained faults\n");
 }
+/* fx-ndis round 26. Decision 1: MajorFunction entries left by DriverEntry are the host's
+ * IopInvalidDeviceRequest veneer; the PnP manager calls it like any dispatch routine. Decision 2:
+ * the child's DeviceText, bus information, boot configuration and requirements; FILTER; the
+ * assignment from the PCI function (port 0x3000-0x301f, line 11); START with the lists; NDIS
+ * answering from them; conflicts and failed STARTs as device problems; the lists freed at removal. */
+static void r26_le16(uint8_t *p,uint16_t v) { p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8); }
+static void r26_le32(uint8_t *p,uint32_t v) { r26_le16(p,(uint16_t)v);r26_le16(p+2,(uint16_t)(v>>16)); }
+static uint32_t r26_requirement(uint8_t *list,unsigned index,uint8_t option,uint8_t type,uint32_t length,uint32_t alignment,
+                                uint32_t min,uint32_t max)
+{
+    uint8_t *d=list+0x28+index*32;memset(d,0,32);d[0]=option;d[1]=type;d[2]=type==2?3:1;r26_le16(d+4,type==1?1:0);
+    if(type==2) { r26_le32(d+8,min);r26_le32(d+12,max); }
+    else { r26_le32(d+8,length);r26_le32(d+12,alignment);r26_le32(d+16,min);r26_le32(d+24,max); }
+    uint32_t count=index+1,bytes=0x28+count*32;
+    r26_le32(list,bytes);r26_le32(list+4,5);r26_le32(list+0x1c,1);r26_le16(list+0x20,1);r26_le16(list+0x22,1);r26_le32(list+0x24,count);
+    return bytes;
+}
+static void round26_bus(unsigned *faults)
+{
+    (void)faults;
+    /* Decision 1: DriverEntry leaves MajorFunction[IRP_MJ_PNP] as the I/O manager set it: START reaches the
+     * IopInvalidDeviceRequest veneer, which fails it with STATUS_INVALID_DEVICE_REQUEST; not a fault. */
+    r25_setup();dv.unset_dispatch=true;
+    assert(r25_drive(0)==-ENODEV && !strcmp(bus.reason,"start-failed") && bus.failure==0xc0000010u && dv.invalid_calls==1 && ndis_host_live(&h));
+    /* The miniport's own DRIVER_OBJECT image gets the same entries (installed.c). */
+    uint8_t object[NDIS_NT_DRIVER_OBJECT]={0};ndis_nt_driver_dispatch_init(&services,object);
+    for(unsigned m=0;m<28;m++) assert(pe_u32(object+0x38+m*4)==ndis_nt_invalid_request(&services));
+    struct ndis_nt_services none={0};assert(!ndis_nt_invalid_request(&none));
+    /* A routine outside the image and the veneer is still refused (round 23's check kept). */
+    /* Decision 2: the enumeration's new queries; a description, nothing else. */
+    r25_setup();dv.describe=true;assert(r25_drive(0)==0 && dv.texts==2 && dv.bus_infos==1 && dv.resource_queries==2);
+    const struct ndis_bus_child *c=&bus.child[0];
+    const char *want="NVIDIA nForce Networking Controller";
+    for(unsigned i=0;;i++) { assert(c->description[i]==(uint8_t)want[i]);if(!want[i]) break; }
+    assert(!c->location[0] && !c->boot_bytes && !c->requirements_bytes);
+    struct ndis_pnp_function f;uint8_t partial[64];unsigned pn=irp_resources(0,partial,sizeof(partial));
+    assert(ndis_pnp_function_from_partial(&f,partial,pn,0) && f.count==1 && f.irq==11);
+    /* No boot configuration, no requirements: FILTER (Information the NULL list), START with NULL lists. */
+    unsigned allocations=r.allocation_count;
+    assert(ndis_bus_child_start(&bus,0,&f) && !ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && bus.phase==NDIS_BUS_ENUMERATED);
+    assert(c->started && !c->problem && !c->raw && dv.filters==1 && dv.child_starts==1 && !dv.child_start[0] && !dv.child_start[1]);
+    assert(r.allocation_count==allocations && !ndis_bus_child_start(&bus,0,&f));
+    assert(ndis_services_child_resources(&ns,0,0,0));
+    uint32_t out=ndis_nt_pool(&r,0,256,0x5b),qa[4]={out,mp.adapter,out+16,out+8},size=200;assert(wr(0,out+8,&size,4));
+    assert(!svc(NDIS_OP_NdisMQueryAdapterResources,qa,4) && rd(0,out,&size,4) && size==NDIS_FAILURE);
+    uint32_t pa[3]={mp.adapter,0,out+4};assert(svc(NDIS_OP_NdisMPciAssignResources,pa,3)==NDIS_FAILURE && rd(0,out+4,&size,4) && !size);
+    /* A boot configuration inside the function (port 0x3000-0x301f, line 11): kept as it is. */
+    static uint8_t boot[52];memset(boot,0,sizeof(boot));
+    r26_le32(boot,1);r26_le32(boot+4,5);r26_le16(boot+12,1);r26_le16(boot+14,1);r26_le32(boot+16,2);
+    boot[20]=1;boot[21]=1;r26_le16(boot+22,1);r26_le32(boot+24,0x3000);r26_le32(boot+32,0x20);
+    boot[36]=2;boot[37]=3;r26_le32(boot+40,11);r26_le32(boot+44,11);r26_le32(boot+48,0xffffffffu);
+    r25_setup();dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r25_drive(0)==0 && c->boot_bytes==sizeof(boot) && !memcmp(c->boot,boot,sizeof(boot)));
+    assert(ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && c->started && c->resource_bytes==sizeof(boot) && c->raw && c->translated);
+    assert(dv.child_start[0]==c->raw && dv.child_start[1]==c->translated);
+    uint8_t list[64];assert(rd(0,c->raw,list,sizeof(boot)) && !memcmp(list,boot,sizeof(boot)));
+    assert(rd(0,c->translated,list,sizeof(boot)) && pe_u32(list+24)==0x3000 && pe_u32(list+40)==16 && pe_u32(list+44)==0x3b);
+    /* NDIS answers from START's lists: NdisMQueryAdapterResources the partial list, NdisMPciAssignResources
+     * &List[0].PartialResourceList, NdisMGetDeviceProperty the pair. */
+    assert(ndis_services_child_resources(&ns,c->raw,c->translated,c->resource_bytes));
+    size=200;assert(wr(0,out+8,&size,4) && !svc(NDIS_OP_NdisMQueryAdapterResources,qa,4) && rd(0,out,&size,4) && size==NDIS_SUCCESS);
+    assert(rd(0,out+8,&size,4) && size==40 && rd(0,out+16,list,40) && !memcmp(list,boot+12,40));
+    size=8;assert(wr(0,out+8,&size,4) && !svc(NDIS_OP_NdisMQueryAdapterResources,qa,4) && rd(0,out,&size,4) && size==NDIS_INVALID_LENGTH);
+    assert(svc(NDIS_OP_NdisMPciAssignResources,pa,3)==NDIS_SUCCESS && rd(0,out+4,&size,4) && size==c->raw+12);
+    assert(ndis_nt_pnp_child_bind(&services,dv.child));
+    uint32_t gp[6]={mp.adapter,out+32,0,0,out+40,out+44},v[2];
+    assert(!svc(NDIS_OP_NdisMGetDeviceProperty,gp,6) && rd(0,out+40,v,8) && v[0]==c->raw && v[1]==c->translated);
+    assert(ndis_nt_pnp_child_bind(&services,0));
+    assert(!ndis_services_child_resources(&ns,c->raw,c->translated,c->resource_bytes-1));    /* not a whole list */
+    /* Removal frees the child's lists with it. */
+    uint32_t raw=c->raw,translated=c->translated;
+    assert(ndis_bus_remove(&bus) && r25_drive(0)==0 && bus.phase==NDIS_BUS_REMOVED && !c->raw &&
+           !ndis_nt_allocation_at(&r,raw) && !ndis_nt_allocation_at(&r,translated) && ndis_host_live(&h));
+    /* Requirements only: the required port (16 bytes at 0x3000), a preferred line 5 the function lacks,
+     * then its alternative 10-11 (line 11). */
+    static uint8_t req[0x28+3*32];memset(req,0,sizeof(req));
+    r26_requirement(req,0,0,1,0x10,0x10,0x3000,0x301f);r26_requirement(req,1,NDIS_PNP_PREFERRED,2,0,0,5,5);
+    uint32_t req_bytes=r26_requirement(req,2,NDIS_PNP_ALTERNATIVE,2,0,0,10,11);
+    r25_setup();dv.requirements=req;dv.requirements_bytes=req_bytes;assert(r25_drive(0)==0 && c->requirements_bytes==req_bytes);
+    assert(ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && c->started && c->resource_bytes==52);
+    assert(rd(0,c->raw,list,52) && pe_u32(list+16)==2 && list[20]==1 && pe_u32(list+24)==0x3000 && pe_u32(list+32)==0x10 &&
+           list[36]==2 && pe_u32(list+40)==11 && pe_u32(list+44)==11 && pe_u32(list+48)==0xffffffffu);
+    /* FILTER returning a new list (the driver frees the one it was given): the new list is assigned. */
+    static uint8_t other[0x28+32];memset(other,0,sizeof(other));
+    uint32_t other_bytes=r26_requirement(other,0,0,1,0x8,0x8,0x3010,0x301f);
+    r25_setup();dv.requirements=req;dv.requirements_bytes=req_bytes;dv.replacement=other;dv.replacement_bytes=other_bytes;
+    assert(r25_drive(0)==0);allocations=r.allocation_count;
+    assert(ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && c->started && c->resource_bytes==36 &&
+           rd(0,c->raw,list,36) && pe_u32(list+24)==0x3010 && pe_u32(list+32)==8 && c->requirements_bytes==other_bytes);
+    assert(r.allocation_count==allocations+2);                       /* only the two START lists stay */
+    /* A requirement outside the function: CM_PROB_NORMAL_CONFLICT, no START, the host live. */
+    static uint8_t far[0x28+32];memset(far,0,sizeof(far));uint32_t far_bytes=r26_requirement(far,0,0,1,0x10,1,0x4000,0x40ff);
+    r25_setup();dv.requirements=far;dv.requirements_bytes=far_bytes;
+    assert(r25_drive(0)==0 && ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && !c->started && c->problem==12 &&
+           !strcmp(c->problem_reason,"resource-conflict") && !dv.child_starts && !c->raw && ndis_host_live(&h));
+    /* A boot configuration outside the function with no requirements is dropped (IopAssignDeviceResources):
+     * the child starts with no resources. */
+    static uint8_t outside[52];memcpy(outside,boot,sizeof(outside));r26_le32(outside+24,0x5000);
+    r25_setup();dv.boot=outside;dv.boot_bytes=sizeof(outside);
+    assert(r25_drive(0)==0 && ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && c->started && !c->resource_bytes && !dv.child_start[0]);
+    /* A failed START: CM_PROB_FAILED_START with the status; the lists stay until removal. */
+    r25_setup();dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.child_start_fail=true;
+    assert(r25_drive(0)==0 && ndis_bus_child_start(&bus,0,&f) && r25_drive(0)==0 && !c->started && c->problem==10 &&
+           c->failure_status==0xc0000182u && c->raw && ndis_host_live(&h));
+    raw=c->raw;assert(ndis_bus_remove(&bus) && r25_drive(0)==0 && !ndis_nt_allocation_at(&r,raw));
+    /* A malformed boot list is ignored at enumeration (no boot configuration). */
+    static uint8_t bad[52];memcpy(bad,boot,sizeof(bad));r26_le32(bad+16,9);
+    r25_setup();dv.boot=bad;dv.boot_bytes=sizeof(bad);assert(r25_drive(0)==0 && !c->boot_bytes);
+    printf("PASS NT round 26 bus-driver host: IopInvalidDeviceRequest veneer in every MajorFunction entry (bus and miniport "
+           "objects), DeviceText/bus information/boot configuration/requirements queries, FILTER (kept and replaced), "
+           "assignment from the PCI function, START with raw and translated lists, NDIS answering from them, conflict "
+           "and failed START as device problems, lists freed at removal\n");
+}
+/* fx-ndis round 26 (lead decision 3): the bus package's host sequence (bus.c ndis_bus_host_*). */
+static struct ndis_bus_host host;
+static void r26_host_setup(const char *service)
+{
+    r21_setup();r.device_pdo=r.device_fdo=0;memset(&bq,0,sizeof(bq));memset(&dv,0,sizeof(dv));rb=&host.bus;
+    uint8_t partial[64];unsigned n=irp_resources(0,partial,sizeof(partial));
+    assert(ndis_bus_host_begin(&host,&services,&ns,&r25_ops,0x100000,0x10000,R25_ROUTINE,service,partial,n,0));
+    dv.driver=host.driver;dv.path=host.path;dv.raw=host.raw;dv.translated=host.translated;r21_pdo=host.pdo;
+}
+static int r26_host_drive(uint64_t now,const char *id)
+{
+    for(unsigned i=0;i<512;i++) { int v=ndis_bus_host_poll(&host,now,id);if(v!=-EAGAIN) return v;if(!bq.queued || dv.hang) return v;r25_run(); }
+    return -EAGAIN;
+}
+static int r26_remove_drive(uint64_t now)
+{
+    for(unsigned i=0;i<512;i++) { int v=ndis_bus_host_remove_poll(&host,now);if(v!=-EAGAIN) return v;if(!bq.queued || bq.done) return v;r25_run(); }
+    return -EAGAIN;
+}
+static void round26_host(unsigned *faults)
+{
+    static uint8_t boot[52];memset(boot,0,sizeof(boot));
+    r26_le32(boot,1);r26_le32(boot+4,5);r26_le16(boot+12,1);r26_le16(boot+14,1);r26_le32(boot+16,2);
+    boot[20]=1;boot[21]=1;r26_le16(boot+22,1);r26_le32(boot+24,0x3000);r26_le32(boot+32,0x20);
+    boot[36]=2;boot[37]=3;r26_le32(boot+40,11);r26_le32(boot+44,11);r26_le32(boot+48,0xffffffffu);
+    const char *id="{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF";
+    /* The bring-up: DriverEntry's RegistryPath names the bus service; START carries the function's lists;
+     * the child the package names is started from its boot configuration and the miniport bound to it. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.unload=true;
+    struct ndis_nt_string path;assert(rd(0,host.path,&path,8) && r23_wide_at(path.buffer,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\nvnetbus"));
+    uint8_t list[64];assert(rd(0,host.raw,list,52) && pe_u32(list)==1 && pe_u32(list+4)==5 && pe_u32(list+16)==2 && pe_u32(list+24)==0x3000);
+    assert(rd(0,host.translated,list,52) && pe_u32(list+40)==16 && pe_u32(list+44)==0x3b);
+    assert(r26_host_drive(0,id)==0 && host.state==NDIS_BUS_HOST_READY && dv.starts==1 && dv.child_starts==1);
+    assert(r.device_child==dv.child && ns.child_resources && ns.child_bytes==sizeof(boot) && ns.resources_raw==host.bus.child[0].raw);
+    /* Removal after the miniport's halt: unbound, the bus removed, DriverUnload(DriverObject) called. */
+    assert(ndis_bus_host_remove(&host) && !r.device_child && r26_remove_drive(0)==0 && host.state==NDIS_BUS_HOST_REMOVED);
+    assert(dv.removes==2 && dv.unloads==1 && ndis_host_live(&h));
+    /* Without DriverUnload the driver stays loaded. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);
+    assert(r26_host_drive(0,id)==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && !dv.unloads);
+    /* No child carries the package's matching ID: a device problem; the bus is still removed in order. */
+    r26_host_setup("nvnetbus");
+    assert(r26_host_drive(0,"PCI\\VEN_10DE&DEV_00DF")==-ENODEV && !strcmp(host.reason,"no-matching-child") && ndis_host_live(&h) && !r.device_child);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && dv.removes==2);
+    /* A child requirement outside the function: CM_PROB_NORMAL_CONFLICT. */
+    static uint8_t far[0x28+32];memset(far,0,sizeof(far));uint32_t far_bytes=r26_requirement(far,0,0,1,0x10,1,0x4000,0x40ff);
+    r26_host_setup("nvnetbus");dv.requirements=far;dv.requirements_bytes=far_bytes;
+    assert(r26_host_drive(0,id)==-ENODEV && host.problem==12 && !strcmp(host.reason,"resource-conflict") && ndis_host_live(&h));
+    /* The bus driver fails START: CM_PROB_FAILED_START. */
+    r26_host_setup("nvnetbus");dv.start_fail=true;assert(r26_host_drive(0,id)==-ENODEV && host.problem==10 && ndis_host_live(&h));
+    /* A vetoed removal: -EBUSY (the caller still stops the host). */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);
+    assert(r26_host_drive(0,id)==0);dv.veto=true;assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EBUSY);
+    /* A DriverUnload that does not return: a contained fault after NDIS_BUS_CALL_US. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.unload=true;dv.hang_unload=true;
+    assert(r26_host_drive(0,id)==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EAGAIN && dv.unloads==1);
+    assert(r26_remove_drive(NDIS_BUS_CALL_US)==-EIO && !ndis_host_live(&h) && host.state==NDIS_BUS_HOST_FAILED);(*faults)++;
+    /* Arguments: no service, a malformed function list. */
+    r21_setup();r.device_pdo=r.device_fdo=0;uint8_t partial[64];unsigned n=irp_resources(0,partial,sizeof(partial));
+    assert(!ndis_bus_host_begin(&host,&services,&ns,&r25_ops,0x100000,0x10000,R25_ROUTINE,"",partial,n,0));
+    assert(!ndis_bus_host_begin(&host,&services,&ns,&r25_ops,0x100000,0x10000,R25_ROUTINE,"nvnetbus",partial,n-1,0));
+    rb=&bus;
+    printf("PASS NT round 26 bus package host: RegistryPath of the bus service, the PCI function's lists in START, the child "
+           "named by the package's matching ID started and bound with its lists, removal with and without DriverUnload, "
+           "no matching child, conflict, failed START, veto, DriverUnload hang contained\n");
+}
 static void round23_nt_services(void)
 {
     unsigned faults=0;
@@ -2461,6 +2680,8 @@ static void round23_nt_services(void)
     round24_registry();
     round23_bus(&faults);
     round25_bus(&faults);
+    round26_bus(&faults);
+    round26_host(&faults);
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
            "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "

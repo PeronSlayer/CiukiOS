@@ -53,6 +53,35 @@ class PackageTests(unittest.TestCase):
                         'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
         subprocess.run([binary], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
 
+    def bus_inf_binary(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'bus-inf'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'tests/host/ndis/bus_inf_test.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
+        return binary
+
+    def test_bus_packages(self):
+        """Round 26 (lead decision 3): WDM bus packages and the NDIS package of a bus driver's child device."""
+        result = subprocess.run([self.bus_inf_binary()], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
+        self.assertIn('PASS fx-ndis round 26 bus packages', result.stdout)
+
+    def test_pack_bus_packages(self):
+        """Round 26: the owner's pack nvnetbus.inf / nvenetfd.inf (read-only, skipped without it)."""
+        pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+        if not (pack / 'UIU' / 'nvnetbus.inf').is_file():
+            self.skipTest('owner driver pack not present')
+        result = subprocess.run([self.bus_inf_binary(), str(pack / 'UIU')], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
+        self.assertIn('PASS fx-ndis round 26 pack bus packages', result.stdout)
+        print(result.stdout.strip())
+
     def test_pack_windows98_selection(self):
         """Round 17: Windows 98 install preference and NT fallback on the owner's pack INFs (read-only, skipped without it)."""
         pack = Path(os.environ.get('CIUKI_DRIVER_PACK',

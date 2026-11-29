@@ -2880,3 +2880,56 @@ read back under the installed package's seal with its sequence; no
 `.stage`/`.remove` leftovers), no record, a newer valid `config.tmp`
 carried, an invalid record not carried, the same seal, and the reseal
 refusals (wrong previous seal or a corrupted record change nothing).
+
+## Round 26: WDM bus packages and the child device's NDIS package
+
+Lead decision 3 of 2026-11-29 17:01.
+
+The record's kind is `tail.kind`, carved from the v9 tail header's
+reserved bytes. It is zero in every earlier and every converted record, and
+the validator refuses any other value for converted records.
+
+| Kind | INF | Device | hardware_id |
+| --- | --- | --- | --- |
+| `NDP_KIND_MINIPORT` (0) | Net class | the wired Ethernet PCI function | its PCI ID |
+| `NDP_KIND_BUS` (1) | System class, or an INF-defined setup class (`[ClassInstall32]`); NT install only | the PCI function, any class | its PCI ID |
+| `NDP_KIND_CHILD` (2) | Net class | the PCI function the bus package is on | the child's ID the INF matched (`ndp_child_id`: `<enumerator>\<device>`) |
+
+* NVIDIA's `nvnetbus.inf` declares its own class, "NVIDIA Network Bus
+  Enumerator" with ClassGuid {1a3e09be-1e45-494b-9174-d7385b45bbf5}, through
+  `[ClassInstall32]`; it is not System.
+* NVIDIA's MCP2A/CK8 networking functions report PCI class 06/80 (other
+  bridge). The kernel's admission therefore binds bus and child packages by
+  their INF IDs whatever the class.
+* `dp_parse_child_media(plan, inf, device, hardware, compatible, ...)` takes
+  the child's ID lists (multi-sz, as IRP_MN_QUERY_ID returned them). It
+  ranks the models by Microsoft's identifier score:
+  - device hardware ID = INF hardware ID: 0x0000+j;
+  - device hardware ID = INF compatible ID: 0x1000+j;
+  - device compatible ID = INF hardware ID: 0x2000+j;
+  - device compatible ID = INF compatible ID: 0x3000+j+k·0x100.
+* A child package's INF may declare NCF_VIRTUAL (0x1) or NCF_PHYSICAL
+  (0x4), with or without NCF_HAS_UI, and any INTERFACE_TYPE bus type. NVIDIA's
+  `nvenetfd.inf` installs NCF_VIRTUAL|NCF_HAS_UI with BusType 1. A miniport
+  package keeps the physical-PCI rule.
+* `dp_verify_staged` reparses a child package against its matching ID.
+
+Kernel side:
+
+* `ndis_package_find_kind` returns one package of a kind for a function.
+* At start (`installed.c` `lookup`):
+  - a miniport package on an Ethernet function, or
+  - a bus package together with the child package on the same function.
+
+  Both kinds on one function are contradictory, and neither starts. A bus
+  package without a child package is logged and not started; see the
+  report's "Remaining" for the child-device interface the installer needs.
+
+Owner pack check (ignored input, read only):
+
+* `UIU/nvnetbus.inf` parses as a bus package: service nvnetbus, PCI
+  `VEN_10DE&DEV_00DF`, install `nvnetBus_Device.NT`, its two co-installers.
+  It needs its media folder, because `%1%` is used.
+* `UIU/nvenetfd.inf` parses as a child package for
+  `{1a3e09be-…}\NVNET_DEV00DF`: install `NVENET_XP.NDI.NT`, service
+  NVENETFD, binary NVENETFD.sys copied from `nvefdxp.sys`.

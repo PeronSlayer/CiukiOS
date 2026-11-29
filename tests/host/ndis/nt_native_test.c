@@ -104,8 +104,8 @@ int main(void)
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
     uint32_t base=(uint32_t)(uintptr_t)page,tick=base+8192;
-    assert(ndis_nt_veneers(page,8192,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==178);
-    assert(!strcmp(veneers[177].symbol->name,"IoFileObjectType") && veneers[177].address==tick+16); /* round 21 */
+    assert(ndis_nt_veneers(page,8192,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==179);
+    assert(!strcmp(veneers[178].symbol->name,"IoFileObjectType") && veneers[178].address==tick+16); /* round 21; round 26: one more function */
     unsigned patched=0;
     for(unsigned i=0;i+1<8192;i++) if(page[i]==0xcd && page[i+1]==0x80) { page[i]=0x0f;page[i+1]=0x0b;patched++; }
     /* 152 trap veneers (round 23: twenty-eight more, IoCancelIrp's moved to
@@ -235,6 +235,28 @@ int main(void)
         assert(completions==1 && completion_seen[0]==0 && completion_seen[1]==(uint32_t)(uintptr_t)irp && irp[0x23]==3);
         free_irp(irp);
     }
+    /* Round 26 (lead decision 1): IopInvalidDeviceRequest's veneer, the address every MajorFunction
+     * entry holds before DriverEntry: called as a dispatch routine (stdcall DeviceObject, Irp) it sets
+     * IoStatus {STATUS_INVALID_DEVICE_REQUEST, 0}, completes the IRP through IofCompleteRequest's loop
+     * (the location's completion routine runs) and returns STATUS_INVALID_DEVICE_REQUEST. The bytes
+     * are the NASM listing's, the CALL's rel32 resolved to IofCompleteRequest's slot. */
+    {
+        uint32_t (__attribute__((stdcall)) *invalid)(uint32_t,void *)=veneer("CiukiInvalidDeviceRequest");
+        assert((uint32_t)(uintptr_t)invalid==ndis_nt_invalid_request(&services) && (uint32_t)(uintptr_t)invalid==base+198u*32u);
+        static const uint8_t listing[32]={0x8b,0x44,0x24,0x08,0xc7,0x40,0x18,0x10,0x00,0x00,0xc0,0x83,0x60,0x1c,0x00,0x89,
+                                          0xc1,0x31,0xd2,0xe8,0x68,0xf9,0xff,0xff,0xb8,0x10,0x00,0x00,0xc0,0xc2,0x08,0x00};
+        assert(!memcmp((const void *)invalid,listing,32) && (uintptr_t)invalid+24u-1688u==(uintptr_t)complete_request);
+        uint8_t *(__attribute__((stdcall)) *allocate_irp)(uint32_t,uint32_t)=veneer("IoAllocateIrp");
+        void (__attribute__((stdcall)) *free_irp)(void *)=veneer("IoFreeIrp");
+        uint8_t *irp=allocate_irp(1,0);assert(irp);
+        irp[0x23]=1;*(uint32_t *)(irp+0x60)=(uint32_t)(uintptr_t)(irp+0x70);
+        uint8_t *own=irp+0x70;own[0]=0x0e;own[3]=0xe0;*(uint32_t *)(own+0x14)=pdo;
+        *(uint32_t *)(own+0x1c)=(uint32_t)(uintptr_t)completion;*(uint32_t *)(own+0x20)=(uint32_t)(uintptr_t)&context;
+        *(uint32_t *)(irp+0x18)=0xc00000bbu;*(uint32_t *)(irp+0x1c)=0x1234;completions=0;completion_result=0;
+        assert(invalid(pdo,irp)==0xc0000010u && *(uint32_t *)(irp+0x18)==0xc0000010u && !*(uint32_t *)(irp+0x1c));
+        assert(completions==1 && completion_seen[1]==(uint32_t)(uintptr_t)irp && irp[0x23]==3);
+        free_irp(irp);
+    }
     /* Round 23: the stdcall callback loops executed: RtlQueryRegistryValues
      * (a DIRECT default, then a NOVALUE QueryRoutine call with six arguments)
      * and GetScatterGatherList (an ExecutionRoutine with four). */
@@ -281,6 +303,7 @@ int main(void)
     }
     __asm__ volatile("pushf; pop %0" : "=r"(df));assert(!(df&0x400));
     assert(ndis_host_live(&h) && harness_traps>0);
+    printf("PASS i386 round 26 IopInvalidDeviceRequest veneer (NASM listing, rel32 to IofCompleteRequest, IoStatus, completion routine, return)\n");
     printf("PASS i386 round 23 callback loops (IofCompleteRequest calling a completion routine; RtlQueryRegistryValues with a "
            "DIRECT default and a six-argument QueryRoutine; GetScatterGatherList with a four-argument ExecutionRoutine)\n");
     printf("PASS i386 round 22 natives (isdigit, memmove, RtlCompareMemory, InterlockedIncrement/Decrement/CompareExchange, KeQueryInterruptTime) and the IRP "

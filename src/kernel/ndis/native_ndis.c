@@ -246,7 +246,7 @@ int ndis_native_miniport_init(struct ndis_native *n)
 int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
 { return n && ndis_host_live(&n->host) && n->ndis.miniport && ndis_mp_start(&n->miniport,driver,path); }
 /* fx-ndis round 25: the orderly unload (native.h). */
-enum { UNLOAD_IDLE,UNLOAD_HANDLER,UNLOAD_WALK,UNLOAD_DLL,UNLOAD_DONE };
+enum { UNLOAD_IDLE,UNLOAD_HANDLER,UNLOAD_WALK,UNLOAD_DLL,UNLOAD_DONE,UNLOAD_BUS };
 static bool unload_exported(void *ctx,unsigned m)
 { const struct ndis_native *n=ctx;return m<n->module_count && n->module_unload[m]; }
 static int unload_call(struct ndis_native *n,uint32_t routine,unsigned argc,const uint32_t *args,uint64_t now,uint8_t phase)
@@ -264,7 +264,7 @@ int ndis_native_unload(struct ndis_native *n,uint64_t now)
     if(!ndis_host_live(&n->host) || n->miniport.state!=NDIS_MP_STOPPED) return -EIO;
     for(;;) switch(n->unload_phase) {
     case UNLOAD_IDLE:
-        if(!n->miniport.halted) { n->unload_phase=UNLOAD_DONE;return 0; }
+        if(!n->miniport.halted) { n->unload_phase=n->bus_host?UNLOAD_BUS:UNLOAD_DONE;break; }
         if(n->miniport.unload && n->miniport.driver_object) {
             uint32_t object=n->miniport.driver_object;
             return unload_call(n,n->miniport.unload,1,&object,now,UNLOAD_HANDLER);
@@ -287,8 +287,24 @@ int ndis_native_unload(struct ndis_native *n,uint64_t now)
     }
     case UNLOAD_WALK: {
         int m=ndis_unload_walk_next(&n->unload_walk,unload_exported,n);
-        if(m<0) { n->unload_phase=UNLOAD_DONE;return 0; }
+        if(m<0) { n->unload_phase=n->bus_host?UNLOAD_BUS:UNLOAD_DONE;break; }
         return unload_call(n,n->module_unload[m],0,0,now,UNLOAD_DLL);
+    }
+    case UNLOAD_DONE: return 0;
+    case UNLOAD_BUS: {
+        /* Round 26: the bus after the miniport (bus.h). */
+        struct ndis_bus_host *b=n->bus_host;
+        if(b->state==NDIS_BUS_HOST_READY || b->state==NDIS_BUS_HOST_PROBLEM) {
+            if(!ndis_bus_host_remove(b)) { ndis_host_stop(&n->host,"bus-remove",0,0,now);return -EIO; }
+        }
+        if(b->state!=NDIS_BUS_HOST_REMOVING && b->state!=NDIS_BUS_HOST_UNLOADING && b->state!=NDIS_BUS_HOST_REMOVED) {
+            n->unload_phase=UNLOAD_DONE;return 0;                          /* never enumerated, or failed already */
+        }
+        int r=ndis_bus_host_remove_poll(b,now);
+        if(r==-EAGAIN) return -EAGAIN;
+        if(r==-EIO) return -EIO;
+        if(r==-EBUSY) klog("[ndis] %s: bus removal vetoed; the host stops with its devices",n->host.image?n->host.image->file:"bus");
+        n->unload_phase=UNLOAD_DONE;return 0;
     }
     default: return -EIO;
     }
