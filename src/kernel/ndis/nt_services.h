@@ -62,6 +62,7 @@ enum ndis_nt_view_kind { NDIS_NT_VIEW_NONE=0, NDIS_NT_VIEW_FIRMWARE=1, NDIS_NT_V
 #define NDIS_NT_DMA_ADAPTERS 4u
 #define NDIS_NT_CREATED_KEYS 8u
 #define NDIS_NT_QUERIES 2u
+enum { NDIS_CONFIG_KEY_EXISTS=0, NDIS_CONFIG_KEY_TRANSIENT=1, NDIS_CONFIG_KEY_MARK=2 };
 /* nvnetbus.sys (round 23): driver and device objects, device interfaces. */
 #define NDIS_NT_DRIVERS 4u
 #define NDIS_NT_DEVICES 8u
@@ -71,6 +72,7 @@ enum ndis_nt_view_kind { NDIS_NT_VIEW_NONE=0, NDIS_NT_VIEW_FIRMWARE=1, NDIS_NT_V
 /* KINTERRUPT (x86, NT 5: ReactOS sdk/include/ndk/ketypes.h with
  * DISPATCH_LENGTH 106) and the DMA records. */
 #define NDIS_NT_KINTERRUPT 0x1e4u
+#define NDIS_NT_INTERRUPTS 4u
 #define NDIS_NT_DMA_ADAPTER 16u
 #define NDIS_NT_DMA_OPERATIONS 0x34u
 struct ndis_nt_services {
@@ -141,14 +143,17 @@ struct ndis_nt_services {
      * status IofCallDriver returns, the CurrentLocation the walk resumes at
      * and the error code it carries. */
     struct { uint32_t irp,status,error;uint8_t location;bool live,call,power_call,request; } completing[NDIS_NT_COMPLETING];
-    /* fx-ndis round 23. connect: bind (install) or release the host's
-     * interrupt line to a KSERVICE_ROUTINE: Routine(Interrupt, Context) at
-     * DIRQL, its BOOLEAN result the recognition; nonzero on success (absent:
-     * IoConnectInterrupt fails). irq_line: the adapter's line (the HAL
-     * translates it to vector 0x30+line at IRQL 27-line). */
-    int (*connect)(void *,bool install,uint32_t routine,uint32_t context,uint32_t object);
+    /* fx-ndis round 23. connect: bind (install) or release a KSERVICE_ROUTINE
+     * on the host's interrupt line: Routine(Interrupt, Context) at DIRQL,
+     * its BOOLEAN result the recognition; ShareVector and Mode (latched)
+     * decide whether it may chain with routines already connected; nonzero
+     * on success (absent: IoConnectInterrupt fails). irq_line: the adapter's
+     * line (the HAL translates it to vector 0x30+line at IRQL 27-line).
+     * Round 24 (lead decision 2): up to NDIS_NT_INTERRUPTS objects, chained
+     * by the native owner as Windows chains them. */
+    int (*connect)(void *,bool install,uint32_t routine,uint32_t context,uint32_t object,bool shared,bool latched);
     uint8_t irq_line;
-    struct { uint32_t address;bool live; } interrupt;
+    struct { uint32_t address;bool live; } interrupt[NDIS_NT_INTERRUPTS];
     /* DMA adapters: the DMA_ADAPTER record, map registers per channel, the
      * device description's Master/ScatterGather, an adapter channel held by
      * an ExecutionRoutine that returned KeepObject. One DMA_OPERATIONS table
@@ -171,6 +176,12 @@ struct ndis_nt_services {
     uint32_t (*config_write)(void *,const char *key,const char *name,uint32_t type,uint32_t bytes,
                              int (*fill)(void *,uint8_t *,uint32_t),void *fill_context);
     int (*config_value)(void *,unsigned index,struct ndp_value_view *out);
+    /* fx-ndis round 24 (lead decision 1): volatile keys of the store (key
+     * "service/<path>"), optional: NDIS_CONFIG_KEY_EXISTS (a volatile key is
+     * this key or lies below it), NDIS_CONFIG_KEY_TRANSIENT (the key or an
+     * ancestor is volatile), NDIS_CONFIG_KEY_MARK (record a volatile key; 0
+     * when the store is full). */
+    int (*config_key)(void *,const char *key,unsigned op);
     struct { char path[128];bool live; } created[NDIS_NT_CREATED_KEYS];
     /* nvnetbus.sys: the DRIVER_OBJECTs the host made for its images
      * (ndis_nt_driver_object), the DEVICE_OBJECTs drivers created (host pool:
@@ -184,6 +195,13 @@ struct ndis_nt_services {
     struct ndis_nt_device { uint32_t address,driver;uint32_t power[2];bool live,delete_pending; } device[NDIS_NT_DEVICES];
     uint32_t pdo_power[2];
     struct { uint32_t pdo,link;uint8_t guid[16];bool live,enabled; } interface[NDIS_NT_INTERFACES];
+    /* fx-ndis round 24 (lead decision 4): the PCI PDO's place in the PnP
+     * tree for its device instance path, optional: the parent devnode's
+     * instance path (ANSI, the root PCI bus or the bridge above), its Level,
+     * and the PCI bus driver's BusQueryInstanceID; 0 when unknown (then the
+     * root PCI bus of an ACPI machine, ACPI\PNP0A03\0 at level 3, and the
+     * device's own device/function). */
+    int (*pnp_instance)(void *,char *parent,unsigned parent_cap,uint8_t *level,char *instance,unsigned instance_cap);
     uint32_t relations;
     void (*invalidate)(void *,uint32_t device,uint32_t type);
     struct { uint32_t irp;bool live,request; } dispatching[NDIS_NT_COMPLETING];
@@ -193,6 +211,8 @@ struct ndis_nt_services {
 /* Round 23: a DRIVER_OBJECT the host made (pool) joins the host's drivers:
  * its devices may be created, attached and called. 0 when full or invalid. */
 int ndis_nt_driver_object(struct ndis_nt_services *,uint32_t address);
+/* Round 24: RtlComputeCrc32(0, the UTF-16LE form of an ASCII instance path). */
+uint32_t ndis_nt_pnp_crc32(const char *text);
 /* WDM layouts (x86) the round 20 IRP model uses. */
 #define NDIS_NT_DEVICE_OBJECT 0xb8u
 #define NDIS_NT_IRP 0x70u
@@ -205,6 +225,9 @@ void ndis_nt_device_object(uint8_t out[NDIS_NT_DEVICE_OBJECT],uint8_t stack_size
 int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick_address,
                      struct ndis_user_export *,unsigned capacity,unsigned *count);
 uint64_t ndis_nt_service(struct ndis_nt_services *,uint32_t operation,uint32_t arguments);
+/* fx-ndis round 24: _except_handler3's veneer at a veneer base; callback-loop operations. */
+uint32_t ndis_nt_seh_handler(uint32_t base);
+bool ndis_nt_loop_operation(uint32_t operation);
 /* Upper-edge producer only: already resident IRP/IoStatus view with no
  * lower-device stack or completion-routine chain. Arbitrary driver IRPs refuse. */
 int ndis_nt_irp_register(struct ndis_nt_services *,uint32_t address,uint32_t status_address,

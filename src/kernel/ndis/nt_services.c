@@ -113,10 +113,16 @@ static const uint8_t native_loop_32[]={NATIVE_LOOP_BODY(0x00),0xc2,0x20,0x00};
 static const uint8_t native_loop_4[]={NATIVE_LOOP_BODY(0x00),0xc2,0x04,0x00};
 static const uint8_t native_loop_8[]={NATIVE_LOOP_BODY(0x00),0xc2,0x08,0x00};
 static const uint8_t native_loop_24[]={NATIVE_LOOP_BODY(0x00),0xc2,0x18,0x00};
-/* _except_handler3 (the MSVC SEH frame handler): ExceptionContinueSearch.
- * The isolated host never dispatches an exception to a driver's handlers
- * (a fault is contained), so a handler only ever declines. */
-static const uint8_t native_continue_search[]={0xb8,0x01,0x00,0x00,0x00,0xc3}; /* mov eax,1;ret */
+/* _except_handler3 (the MSVC SEH frame handler). Round 24 (lead decision
+ * 3): the kernel dispatches exceptions to the driver's frames and performs
+ * _except_handler3's work itself (seh.c), recognising the frames by this
+ * entry's address; called directly it declines (ExceptionContinueSearch).
+ * At +6 (NDIS_SEH_STUB) the return stub of the routines the dispatch runs:
+ * their EAX to operation 0x5345 (NDIS_SEH_OPERATION, outside the export
+ * slots), which never returns here.
+ * NASM listing in docs/design/ndis-user-host.md "Round 24". */
+static const uint8_t native_continue_search[]={0xb8,0x01,0x00,0x00,0x00,0xc3,  /* mov eax,1;ret */
+    0x89,0xc1,0xbb,0x45,0x53,0x00,0x00,0xb8,0x09,0x00,0x44,0x4e,0xcd,0x80,0x0f,0x0b}; /* mov ecx,eax;mov ebx,5345h;mov eax,NDIS_USER_NT;int 80h;ud2 */
 #undef NATIVE_LOOP_BODY
 #define NATIVE_LOOP_PATCH 24
 #define NATIVE_LOOP_FRAME 44u
@@ -370,6 +376,17 @@ _Static_assert(OP_KE_INITIALIZE_DPC==123 && OP_IRP_CALL==143 && OP_IRP_COMPLETE=
 _Static_assert(OP_CONNECT_INTERRUPT==151 && OP_QUERY_REGISTRY==172 && OP_CREATE_DEVICE==175 && OP_PO_CALL_DRIVER==183 &&
                OP_PO_REQUEST==188 && OP_IO_CANCEL_LOOP==195 && OP_COUNT==198,"round 23 operations are appended");
 _Static_assert(NDIS_NT_EXPORTS==OP_COUNT+2,"one slot per spec entry plus KeTickCount and IoFileObjectType");
+/* fx-ndis round 24: the veneer of _except_handler3 at a veneer base, and
+ * whether an operation is a callback loop's (its veneer asks the kernel
+ * for driver calls on the caller's stack: seh.c keeps unwinding below it). */
+uint32_t ndis_nt_seh_handler(uint32_t base)
+{
+    for(unsigned i=0;i<sizeof(specs)/sizeof(specs[0]);i++)
+        if(specs[i].name && !strncmp(specs[i].name,"_except_handler3",17)) return base+i*32u;
+    return 0;
+}
+bool ndis_nt_loop_operation(uint32_t operation)
+{ return operation<sizeof(specs)/sizeof(specs[0]) && specs[operation].code && specs[operation].patch==NATIVE_LOOP_PATCH; }
 int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
                      struct ndis_user_export *out,unsigned capacity,unsigned *count)
 {
@@ -1990,11 +2007,22 @@ static int created_index(struct ndis_nt_services *s,const char *path)
     for(unsigned i=0;i<NDIS_NT_CREATED_KEYS;i++) if(s->created[i].live && ciuki_ndis_ansi_compare(s->created[i].path,path,0)) return (int)i;
     return -1;
 }
+/* The store's key of a view path ("service/<path>"); false when too long. */
+static bool store_key(const char *path,char key[NDIS_CONFIG_KEY])
+{
+    size_t base=strlen(path);
+    if(base+9>NDIS_CONFIG_KEY) return false;
+    memcpy(key,"service/",8);memcpy(key+8,path,base+1);return true;
+}
+static bool key_volatile(struct ndis_nt_services *s,const char *path,unsigned op)
+{ char key[NDIS_CONFIG_KEY];return s->config_key && store_key(path,key) && s->config_key(s->context,key,op); }
 /* A key of the view: the package's, one holding a written value (or below
- * it), or one ZwCreateKey created this host lifetime. */
+ * it), one ZwCreateKey created this host lifetime, or a volatile key (the
+ * boot lifetime, round 24). */
 static bool key_exists(struct ndis_nt_services *s,const char *path)
 {
-    if(service_key(s->parameters,path) || written_key(s,path,true) || created_index(s,path)>=0) return true;
+    if(service_key(s->parameters,path) || written_key(s,path,true) || created_index(s,path)>=0 ||
+       key_volatile(s,path,NDIS_CONFIG_KEY_EXISTS)) return true;
     size_t n=strlen(path);
     for(unsigned i=0;i<NDIS_NT_CREATED_KEYS;i++) if(s->created[i].live && strlen(s->created[i].path)>n && s->created[i].path[n]=='\\') {
         char head[128];memcpy(head,s->created[i].path,n);head[n]=0;
@@ -2073,8 +2101,12 @@ static uint64_t zw_open_key(struct ndis_nt_services *s,const uint32_t *a)
  * existing parent (REG_CREATED_NEW_KEY 1; a missing parent is
  * STATUS_OBJECT_NAME_NOT_FOUND). Keys lie in the service-key view; a created
  * key persists with the first value written in it (the store keeps values).
- * REG_OPTION_VOLATILE keys are kept like the others (no pack driver asks for
- * one). PASSIVE_LEVEL. */
+ * fx-ndis round 24 (lead decision 1): REG_OPTION_VOLATILE (1) creates a
+ * volatile key, kept in memory for the boot with every value written below
+ * it and cleared at the next boot, as the Windows registry keeps volatile
+ * storage (cmparse.c CmpDoCreateChild); a non-volatile key below a volatile
+ * parent is STATUS_CHILD_MUST_BE_VOLATILE (cmparse.c CmpDoCreate); the
+ * option is ignored when the key exists. PASSIVE_LEVEL. */
 static uint64_t zw_create_key(struct ndis_nt_services *s,const uint32_t *a)
 {
     struct ndis_nt_runtime *r=s->runtime;char path[128];bool faulted;
@@ -2087,8 +2119,11 @@ static uint64_t zw_create_key(struct ndis_nt_services *s,const uint32_t *a)
         while(n && path[n-1]!='\\') n--;
         memcpy(parent,path,n?n-1:0);parent[n?n-1:0]=0;
         unsigned slot=0;while(slot<NDIS_NT_CREATED_KEYS && s->created[slot].live) slot++;
+        bool volatile_key=(a[5]&1u)!=0;
         if(!path[0] || !key_exists(s,parent)) status=NT_NAME_NOT_FOUND;
+        else if(!volatile_key && key_volatile(s,parent,NDIS_CONFIG_KEY_TRANSIENT)) status=0xc0000181u; /* STATUS_CHILD_MUST_BE_VOLATILE */
         else if(slot==NDIS_NT_CREATED_KEYS) status=0xc000009au;              /* STATUS_INSUFFICIENT_RESOURCES */
+        else if(volatile_key && !key_volatile(s,path,NDIS_CONFIG_KEY_MARK)) status=0xc000009au;
         else { memcpy(s->created[slot].path,path,strlen(path)+1);s->created[slot].live=true;disposition=1; }
     }
     if(!status) status=key_handle(s,path,&handle);
@@ -2199,8 +2234,10 @@ static uint64_t zw_query_value_key(struct ndis_nt_services *s,const uint32_t *a)
  * (STATUS_INVALID_PARAMETER), as Windows 98's ANSI registry refuses it
  * (round 16 decision 1); REG_SZ and REG_MULTI_SZ gain the terminators they
  * lack. A value larger than the registry's limit is STATUS_INSUFFICIENT_
- * RESOURCES. The default (unnamed) value cannot be written: the store names
- * every value. PASSIVE_LEVEL. */
+ * RESOURCES. fx-ndis round 24 (lead decision 1): an empty name (trailing
+ * NUL units dropped first, as NtSetValueKey drops them) writes the key's
+ * unnamed default value; a value below a volatile key lasts the boot.
+ * PASSIVE_LEVEL. */
 struct set_source { struct ndis_nt_services *s;uint32_t data,units,bytes;bool wide; };
 static int set_fill(void *ctx,uint8_t *out,uint32_t bytes)
 {
@@ -2226,8 +2263,10 @@ static uint64_t zw_set_value_key(struct ndis_nt_services *s,const uint32_t *a)
     struct ndis_nt_string name;uint16_t text[256];char ansi[NDIS_CONFIG_NAME];size_t produced,required;
     if(!rd(s,a[1],&name,8) || (name.length&1) || name.length>sizeof(text) ||
        (name.length && !rd(s,name.buffer,text,name.length))) return fault(s,"nt-registry-arguments");
-    if(!name.length || ciuki_ansi_from_utf16(ciuki_system_ansi_page(),text,name.length/2,ansi,sizeof(ansi)-1,
-                                             &produced,&required)!=CIUKI_ANSI_OK) return NDIS_NT_INVALID;
+    uint32_t units=name.length/2u;
+    while(units && !text[units-1]) units--;
+    if(ciuki_ansi_from_utf16(ciuki_system_ansi_page(),text,units,ansi,sizeof(ansi)-1,&produced,&required)!=CIUKI_ANSI_OK)
+        return NDIS_NT_INVALID;
     ansi[produced]=0;
     const uint32_t type=a[3],size=a[5];
     struct set_source source={s,a[4],0,size,false};uint32_t bytes=size;
@@ -2243,9 +2282,8 @@ static uint64_t zw_set_value_key(struct ndis_nt_services *s,const uint32_t *a)
     }
     if(bytes>NDP_VALUE_MAX) return 0xc000009au;
     if(!s->config_write) return 0xc000009au;
-    char key[NDIS_CONFIG_KEY];size_t base=strlen(s->key[k].path);
-    if(base+9>sizeof(key)) return NDIS_NT_INVALID;
-    memcpy(key,"service/",8);memcpy(key+8,s->key[k].path,base+1);
+    char key[NDIS_CONFIG_KEY];
+    if(!store_key(s->key[k].path,key)) return NDIS_NT_INVALID;
     uint32_t status=s->config_write(s->context,key,ansi,type,bytes,set_fill,&source);
     if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
     if(status==0) { int c=created_index(s,s->key[k].path);if(c>=0) s->created[c].live=false; } /* the value now holds the key */
@@ -2679,9 +2717,12 @@ static uint64_t loop_call(struct ndis_nt_services *s,uint32_t arguments,uint32_t
  * interrupt, so DispatchCode is not used. The host's line is the only one it
  * can connect (driver isolation: the vector and IRQL the x86 HAL translates
  * its line to, 0x30+L and 27-L, as the CM_RESOURCE_LIST reports); another
- * vector, or a second connection while the host's line is connected, fails
- * like an unconnectable vector (STATUS_INVALID_PARAMETER). Latched and
- * level-sensitive requests share the line's delivery. PASSIVE_LEVEL. */
+ * vector fails like an unconnectable vector (STATUS_INVALID_PARAMETER).
+ * Round 24 (lead decision 2): several objects may connect to the line; they
+ * chain as KeConnectInterrupt chains them (ShareVector on every one and the
+ * same Mode, else STATUS_INVALID_PARAMETER; the native owner applies the
+ * rule across the NDIS MiniportISR too), at most NDIS_NT_INTERRUPTS per host
+ * (STATUS_INSUFFICIENT_RESOURCES past it). PASSIVE_LEVEL. */
 static uint64_t connect_interrupt(struct ndis_nt_services *s,const uint32_t *a)
 {
     struct ndis_nt_runtime *r=s->runtime;
@@ -2689,11 +2730,13 @@ static uint64_t connect_interrupt(struct ndis_nt_services *s,const uint32_t *a)
     if(!wr(s,a[0],&(uint32_t){0},4)) return fault(s,"nt-interrupt-output");
     const uint8_t irql=(uint8_t)a[5],sync=(uint8_t)a[6];
     if(!(a[9]&1u) || irql>31 || sync<irql || (a[10]&0xffu) || a[7]>1) return NDIS_NT_INVALID;
-    if(!s->irq_line || a[4]!=0x30u+s->irq_line || irql!=27u-s->irq_line || s->interrupt.live || !s->connect) {
-        if(s->debug) s->debug(s->context,"IoConnectInterrupt: not the host's interrupt line, or already connected");
+    if(!s->irq_line || a[4]!=0x30u+s->irq_line || irql!=27u-s->irq_line || !s->connect) {
+        if(s->debug) s->debug(s->context,"IoConnectInterrupt: not the host's interrupt line");
         return NDIS_NT_INVALID;
     }
     if(!ntimage_executable(r->host->image,a[1])) return fault(s,"nt-interrupt-routine");
+    unsigned slot=0;while(slot<NDIS_NT_INTERRUPTS && s->interrupt[slot].live) slot++;
+    if(slot==NDIS_NT_INTERRUPTS) return 0xc000009au;
     uint32_t object=ndis_nt_host_pool(r,NDIS_NT_KINTERRUPT,0x746e4b49u);   /* 'IKnt' */
     if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
     if(!object) return 0xc000009au;
@@ -2708,21 +2751,23 @@ static uint64_t connect_interrupt(struct ndis_nt_services *s,const uint32_t *a)
         if(!wr(s,object+at,zero,n)) return fault(s,"nt-interrupt-object");
     }
     if(!wr(s,object,k,sizeof(k))) return fault(s,"nt-interrupt-object");
-    if(!s->connect(s->context,true,a[1],a[2],object)) {
+    if(!s->connect(s->context,true,a[1],a[2],object,a[8]!=0,a[7]==1)) {
         ndis_nt_host_free(r,object);
+        if(s->debug && ndis_host_live(r->host)) s->debug(s->context,"IoConnectInterrupt: the line's routines do not share it in this mode");
         return ndis_host_live(r->host)?NDIS_NT_INVALID:NDIS_NT_CANCELLED;
     }
-    s->interrupt.address=object;s->interrupt.live=true;
+    s->interrupt[slot].address=object;s->interrupt[slot].live=true;
     return wr(s,a[0],&object,4)?0:fault(s,"nt-interrupt-output");
 }
 /* IoDisconnectInterrupt: the routine is not called again once it returns
  * (the line is masked and drained first); the object is freed. */
 static uint64_t disconnect_interrupt(struct ndis_nt_services *s,uint32_t object)
 {
-    struct ndis_nt_runtime *r=s->runtime;
-    if(r->host->irql || !s->interrupt.live || object!=s->interrupt.address) return fault(s,"nt-interrupt-disconnect");
-    if(!s->connect(s->context,false,0,0,object)) return fault(s,"nt-interrupt-drain");
-    s->interrupt.live=false;ndis_nt_host_free(r,object);return 0;
+    struct ndis_nt_runtime *r=s->runtime;unsigned slot=0;
+    while(slot<NDIS_NT_INTERRUPTS && !(s->interrupt[slot].live && s->interrupt[slot].address==object)) slot++;
+    if(r->host->irql || slot==NDIS_NT_INTERRUPTS) return fault(s,"nt-interrupt-disconnect");
+    if(!s->connect(s->context,false,0,0,object,false,false)) return fault(s,"nt-interrupt-drain");
+    s->interrupt[slot].live=false;ndis_nt_host_free(r,object);return 0;
 }
 /* IoGetDmaAdapter(PhysicalDeviceObject, DeviceDescription, NumberOfMap
  * Registers) (ReactOS 0.4.15 hal/halx86/generic/dma.c HalGetAdapter): the
@@ -3344,7 +3389,40 @@ static uint64_t io_attached_reference(struct ndis_nt_services *s,uint32_t device
  * "\??\<instance path with '#'>#{guid}[\reference]" in pool (the caller
  * frees it with RtlFreeUnicodeString); registering again returns the same
  * name. The interface starts disabled. No other driver of the host can open
- * it; its state is kept for the PnP model. */
+ * it; its state is kept for the PnP model.
+ * fx-ndis round 24 (lead decision 4): the instance part is the device
+ * instance id the Windows NT PnP manager gives a PCI function, whose bus
+ * driver reports no UniqueID: ReactOS 0.4.15 ntoskrnl/io/pnpmgr/devaction.c
+ * IopCreateDeviceInstancePath prepends the parent's ParentIdPrefix and '&'
+ * to the bus driver's BusQueryInstanceID; pnpmgr.c IopGetParentIdPrefix
+ * makes the prefix "%lx&%lx" of the parent devnode's Level and
+ * RtlComputeCrc32(0, its UTF-16 instance path) (sdk/lib/rtl/crc32.c); the
+ * PCI bus driver's instance id is "%02X" of (device << 3 | function), then
+ * the same for every bridge up to the root bus (drivers/bus/pcix/pci/id.c
+ * PciQueryId). */
+uint32_t ndis_nt_pnp_crc32(const char *text)
+{
+    uint32_t crc=~0u;
+    for(;*text;text++) for(unsigned half=0;half<2;half++) {
+        crc^=half?0u:(uint8_t)*text;                       /* UTF-16LE: the unit, then its zero high byte */
+        for(unsigned bit=0;bit<8;bit++) crc=(crc>>1)^(0xedb88320u&(0u-(crc&1u)));
+    }
+    return ~crc;
+}
+static void tx_lx(struct nt_text *t,uint32_t value)
+{ unsigned digits=1;while(digits<8 && value>>(digits*4)) digits++;char c[9];
+  for(unsigned i=0;i<digits;i++) { unsigned d=(value>>((digits-1-i)*4))&15u;c[i]=(char)(d<10?'0'+d:'a'+d-10); }
+  c[digits]=0;tx_s(t,c); }
+static bool pnp_instance_id(struct ndis_nt_services *s,struct nt_text *t)
+{
+    char parent[160]="ACPI\\PNP0A03\\0",instance[40];uint8_t level=3;
+    struct nt_text own={instance,sizeof(instance),0};instance[0]=0;
+    tx_x(&own,(uint32_t)(s->pci_slot<<3|s->pci_function),2);
+    if(s->pnp_instance && !s->pnp_instance(s->context,parent,sizeof(parent),&level,instance,sizeof(instance))) return false;
+    parent[sizeof(parent)-1]=instance[sizeof(instance)-1]=0;
+    tx_lx(t,level);tx_s(t,"&");tx_lx(t,ndis_nt_pnp_crc32(parent));tx_s(t,"&");tx_s(t,instance);
+    return t->at+1<t->cap;
+}
 static unsigned guid_text(char *out,const uint8_t *g)
 {
     static const char hex[]="0123456789abcdef";unsigned n=0;
@@ -3368,7 +3446,7 @@ static uint64_t io_register_interface(struct ndis_nt_services *s,const uint32_t 
     if(s->pci) (void)s->pci(s->context,false,0,config,sizeof(config));
     tx_s(&t,"\\??\\PCI#VEN_");tx_x(&t,pe_u16(config),4);tx_s(&t,"&DEV_");tx_x(&t,pe_u16(config+2),4);
     tx_s(&t,"&SUBSYS_");tx_x(&t,pe_u32(config+0x2c),8);tx_s(&t,"&REV_");tx_x(&t,config[8],2);
-    tx_s(&t,"#3&ciuki&0&");tx_x(&t,(uint32_t)(s->pci_slot<<3|s->pci_function),2);tx_s(&t,"#");
+    tx_s(&t,"#");if(!pnp_instance_id(s,&t)) return 0xc000009au;tx_s(&t,"#");
     char g[40];guid_text(g,guid);tx_s(&t,g);
     if(a[2]) {
         struct ndis_nt_string ref;uint16_t units[64];
@@ -3851,7 +3929,8 @@ void ndis_nt_services_stop(struct ndis_nt_services *s)
     /* Round 23: the interrupt object, DMA adapters, scatter/gather lists and
      * query blocks are host pool, released with it; the native owner drains
      * and unbinds the line when the host stops. Created keys hold no value. */
-    s->interrupt.live=false;s->dma_operations=0;
+    for(unsigned i=0;i<NDIS_NT_INTERRUPTS;i++) s->interrupt[i].live=false;
+    s->dma_operations=0;
     for(unsigned i=0;i<NDIS_NT_DMA_ADAPTERS;i++) s->dma[i].live=false;
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) s->sg[i].live=false;
     for(unsigned i=0;i<NDIS_NT_QUERIES;i++) s->query[i].live=false;

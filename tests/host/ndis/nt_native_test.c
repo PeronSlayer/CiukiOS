@@ -8,6 +8,7 @@
  * reads the caller's real stack and buffers.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
+#include "src/kernel/ndis/seh.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,8 +112,9 @@ int main(void)
      * its loop), the lookaside delete loop and eight callback loops
      * (IofCallDriver, IofCompleteRequest, AllocateAdapterChannel,
      * GetScatterGatherList, RtlQueryRegistryValues, PoCallDriver,
-     * PoRequestPowerIrp, IoCancelIrp). */
-    assert(patched==161);
+     * PoRequestPowerIrp, IoCancelIrp); round 24: the SEH return stub in
+     * _except_handler3's slot. */
+    assert(patched==162);
     services=(struct ndis_nt_services){.runtime=&r,.veneer_base=base};
 
     /* MSVC 64-bit shift helpers against C semantics, counts 0-80. */
@@ -264,6 +266,15 @@ int main(void)
         assert(!ndis_nt_allocation_at(&r,(uint32_t)(uintptr_t)adapter));
         /* _except_handler3 declines (ExceptionContinueSearch); swprintf writes UTF-16. */
         uint32_t (*except3)(void *,void *,void *,void *)=veneer("_except_handler3");assert(except3(0,0,0,0)==1);
+        /* Round 24: the SEH return stub follows it (mov ecx,eax; mov ebx,5345h; mov eax,NDIS_USER_NT; int 80h; ud2),
+         * at the veneer address the kernel derives. */
+        static const uint8_t stub[16]={0x89,0xc1,0xbb,0x45,0x53,0,0,0xb8,0x09,0x00,0x44,0x4e,0x0f,0x0b,0x0f,0x0b}; /* int 80h patched above */
+        assert(!memcmp((uint8_t *)(uintptr_t)except3+NDIS_SEH_STUB,stub,sizeof(stub)) && NDIS_SEH_STUB+14==NDIS_SEH_STUB_TRAP &&
+               ndis_nt_seh_handler(base)==(uint32_t)(uintptr_t)except3 && stub[3]==(NDIS_SEH_OPERATION&0xff) && stub[4]==NDIS_SEH_OPERATION>>8);
+        uint32_t call_slot=(uint32_t)((uintptr_t)veneer("IofCallDriver")-base)/32u,query_slot=(uint32_t)((uintptr_t)veneer("RtlQueryRegistryValues")-base)/32u;
+        uint32_t time_slot=(uint32_t)((uintptr_t)veneer("KeQueryInterruptTime")-base)/32u;
+        assert(ndis_nt_loop_operation(call_slot) && ndis_nt_loop_operation(query_slot) && !ndis_nt_loop_operation(time_slot) &&
+               !ndis_nt_loop_operation(call_slot+1) && !ndis_nt_loop_operation(NDIS_SEH_OPERATION));
         int (*wsprint)(uint16_t *,const uint16_t *,...)=veneer("swprintf");
         static const uint16_t format[]={'%','s','-','%','0','4','x',0},abc[]={'a','b','c',0};uint16_t out[16];
         assert(wsprint(out,format,abc,0x1f)==8 && out[0]=='a' && out[3]=='-' && out[4]=='0' && out[7]=='f' && !out[8]);

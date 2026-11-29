@@ -65,6 +65,11 @@ struct ndis_flag_access {
 /* A failed emulation has no virtual-state change. Caller quarantines. */
 int ndis_flags_breakpoint(struct ndis_user_host *,struct trap_frame *,const struct ndis_flag_access *);
 int ndis_flags_valid(const struct ntimage *);
+/* fx-ndis round 24: the host image (its driver or an export driver of its
+ * module set) holding address, or NULL; every image's sites intact. */
+struct ndis_user_host;
+struct ntimage *ndis_host_image_at(const struct ndis_user_host *,uint32_t address);
+int ndis_host_flags_valid(const struct ndis_user_host *);
 int ndis_flags_store(struct ndis_user_host *,uint32_t,const void *,uint32_t);
 int ndis_flags_writable(struct ndis_user_host *,uint32_t,uint32_t);
 /* One bounded element of a restartable CPL3 protection-write fault. */

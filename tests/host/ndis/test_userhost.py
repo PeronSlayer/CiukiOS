@@ -164,6 +164,14 @@ class UserHostTests(unittest.TestCase):
     def test_native_undefined(self): self.native_binding("undefined")
     def test_native_sanitizers(self): self.native_binding("address,undefined")
 
+    # fx-ndis round 24 (lead decision 3): SEH dispatch into the driver's frames.
+    def seh(self, sanitizer):
+        self.native("seh-"+sanitizer.replace(",", "-"),
+                    ["src/kernel/ndis/seh.c", "tests/host/ndis/seh_test.c"], sanitizer)
+
+    def test_seh_undefined(self): self.seh("undefined")
+    def test_seh_sanitizers(self): self.seh("address,undefined")
+
     def channel(self, sanitizer):
         self.native("channel-"+sanitizer.replace(",", "-"),
                     ["src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",

@@ -3,6 +3,7 @@
 #ifndef CIUKI_NDIS_USERHOST_H
 #define CIUKI_NDIS_USERHOST_H
 #include "ntimage.h"
+#include "seh.h"
 #include <ciuki/arch.h>
 #include "../arch/io_permissions.h"
 #define NDIS_HOST_MAX 2u /* existing NETIF_MAX, no new network tasks */
@@ -75,6 +76,11 @@ struct ndis_user_host {
     struct ndis_channel *channel;
     bool admitted;
     struct ndis_nt_runtime *nt;
+    /* fx-ndis round 24 (lead decision 3): the per-thread block FS names in
+     * the host (NT_TIB, its ExceptionList the driver's SEH frames; 0: none)
+     * and the exception dispatch into the driver's handlers (seh.h). */
+    uint32_t tib;
+    struct ndis_seh seh;
 };
 /* Production LIVE requires the native binding and checked resource ownership.
  * Installed packages require functional bring-up before netif publication. */

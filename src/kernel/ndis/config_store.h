@@ -2,10 +2,14 @@
  * across reboots, as Windows keeps them in the adapter's registry key. One
  * sealed record per installed package (config.ndp in its SYSTEM-store
  * directory, fs/sysvc_drivers.c sysvc_pack_config_store/load):
- *   magic "NDCF", version 1, sequence, entry count, body bytes (u32 LE),
+ *   magic "NDCF", version 2 (1 is read too), sequence, entry count, body bytes (u32 LE),
  *   the package manifest's seal (32 bytes), the entries
  *   (u32 type, u32 data bytes, u16 key bytes, u16 name bytes, key, name,
  *   data; key and name without terminator), then SHA-256 of all before.
+ * fx-ndis round 24 (lead decision 1): version 2 admits an empty name, the
+ * key's unnamed default value, which ZwSetValueKey may write; version 1
+ * records (no empty name) stay readable. Values of volatile keys never
+ * enter the record (native_ndis.c), so a reboot clears them.
  * A record whose digest, bounds, seal or values fail is ignored as a whole,
  * never applied in part. Pure functions over caller memory, no allocation.
  * SPDX-License-Identifier: GPL-2.0-only */

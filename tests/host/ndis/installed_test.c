@@ -204,13 +204,50 @@ static void controls(void)
     card.native.miniport.control.live=false;fail_oid=true;assert(!admin(&card,true));
     card.native.netif=NULL;
 }
+/* fx-ndis round 24: DllInitialize of the export drivers before DriverEntry
+ * (MmCallDllInitialize): dependencies first, RegistryPath the service key of
+ * the base name, a failure status or no answer fails the start. */
+static struct ndis_native_module modules_r24[2];static unsigned logs;
+void klog(const char *format,...) { (void)format;logs++; }
+static uint32_t dll_routines[8],dll_paths[8],dll_status[2];static unsigned dll_calls,dll_answer_after;
+static uint8_t path_text[256];
+uint32_t ntimage_dll_initialize(const struct ntimage *d)
+{ return d==&modules_r24[0].image?0x401000u:d==&modules_r24[1].image?0x501000u:0; }
+int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,unsigned argc,const uint32_t *args,uint64_t now,uint32_t *token)
+{ (void)now;assert(n==&card.native && kind==NDIS_HOST_LIFECYCLE && argc==1);dll_routines[dll_calls]=address;dll_paths[dll_calls]=args[0];*token=++dll_calls;return 1; }
+int ndis_native_take_result(struct ndis_native *n,uint32_t generation,uint32_t token,uint32_t *result)
+{ (void)generation;assert(n==&card.native);if(polls<dll_answer_after) return 0;*result=dll_status[token-1];return 1; }
+static int write_path(void *ctx,uint32_t at,const void *data,uint32_t bytes)
+{ assert(ctx==&card.native && at>=0x10000 && at-0x10000+bytes<=sizeof(path_text));memcpy(path_text+(at-0x10000),data,bytes);return 1; }
+static void dll_initialize(void)
+{
+    card.native.host.state=NDIS_HOST_LIVE;card.native.nt.ops.write=write_path;
+    strcpy(modules_r24[0].name,"NVSNPU.SYS");strcpy(modules_r24[1].name,"NVNRM.SYS");
+    card.native.modules[0]=&modules_r24[0];card.native.modules[1]=&modules_r24[1];card.native.module_count=2;
+    dll_calls=0;dll_status[0]=dll_status[1]=0;polls=0;dll_answer_after=3;unsigned before=freed;
+    assert(modules_initialize(&card) && dll_calls==2 && dll_routines[0]==0x401000 && dll_routines[1]==0x501000 && freed==before+2);
+    /* The last RegistryPath: a counted UTF-16 string after its UNICODE_STRING. */
+    static const char want[]="\\Registry\\Machine\\System\\CurrentControlSet\\Services\\NVNRM";
+    assert(dll_paths[1]==0x10000 && path_text[0]==(sizeof(want)-1)*2 && path_text[2]==sizeof(want)*2);
+    for(unsigned i=0;i<sizeof(want);i++) assert(path_text[8+2*i]==(uint8_t)want[i] && !path_text[9+2*i]);
+    /* A failure status stops the host and fails the start. */
+    dll_calls=0;dll_status[1]=0xc0000001u;unsigned stops=host_stops;
+    assert(!modules_initialize(&card) && dll_calls==2 && host_stops==stops+1 && card.native.host.state!=NDIS_HOST_LIVE && logs);
+    /* No answer within 2 s: a hang. */
+    card.native.host.state=NDIS_HOST_LIVE;dll_calls=0;dll_status[1]=0;dll_answer_after=UINT32_MAX;stops=host_stops;
+    uint64_t started=clock_us;
+    assert(!modules_initialize(&card) && dll_calls==1 && host_stops==stops+1 && clock_us-started>=2000000);
+    card.native.module_count=0;card.native.modules[0]=card.native.modules[1]=0;card.native.nt.ops.write=0;
+    card.native.host.state=NDIS_HOST_NEW;
+    puts("PASS round 24 export drivers: DllInitialize in dependency order with the service RegistryPath, failure and hang stop the host");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
      * length (with_value rebuilds it). */
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
-    names();persistence();devices();controls();service_stop();free(card.package);
+    names();persistence();devices();controls();service_stop();dll_initialize();free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt, initializing, busy, halt timeout, unproved idle)");
 }

@@ -77,6 +77,11 @@ static void *nt_store(void *ctx,void *old,uint32_t old_bytes,uint32_t bytes)
     if(!bytes) { kpages_free_owner(old,old_bytes,MM_NET);return NULL; }
     return net_budget((bytes+4095)/4096)?kpages_alloc_owner(bytes,MM_NET):NULL;
 }
+void ndis_native_retain_memory(struct ndis_native *n)
+{
+    n->retained=n->memory.retained=true;
+    for(unsigned i=0;i<n->module_count;i++) n->modules[i]->memory.retained=true;
+}
 static bool owned(void *ctx,uint32_t generation)
 {
     struct ndis_native *n=ctx;
@@ -92,6 +97,7 @@ static bool owned(void *ctx,uint32_t generation)
     for(unsigned i=0;valid && i<NDIS_HOST_MAPS;i++) if(n->memory.grant[i].admitted)
         valid=ndis_user_mapping_owned(&n->memory,&n->memory.grant[i].view);
     if(valid && n->memory.physical) valid=ndis_user_image_owned(&n->memory);
+    for(unsigned i=0;valid && i<n->module_count;i++) valid=ndis_user_image_owned(&n->modules[i]->memory);
     if(valid && n->runtime_pin.ticket) valid=mm_pin_valid && mm_pin_valid(&n->runtime_pin,generation);
     return valid;
 }
@@ -124,6 +130,7 @@ static bool interrupt(unsigned irq,const char *owner);
 static void detach(void *ctx,uint32_t old)
 {
     (void)old;struct ndis_native *n=ctx;
+    for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) n->isrs[i].live=false;
     if(n->irq_attached) {
         if(!irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) n->irq_attached=false;
         else n->detach_pending=true; /* registry drops quarantined members, worker retries */
@@ -137,7 +144,7 @@ static void detach(void *ctx,uint32_t old)
 }
 static void retain(void *ctx)
 {
-    struct ndis_native *n=ctx;n->retained=n->memory.retained=true;
+    struct ndis_native *n=ctx;ndis_native_retain_memory(n);
     ndis_nt_services_stop(&n->services);
     if(n->host.nt) ndis_nt_stop(n->host.nt);
     ndis_channel_stop(&n->channel,-1); /* accepted TX tokens complete once */
@@ -244,12 +251,29 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
     ndis_native_tick(n);
     return 1; /* DriverEntry can precede MiniportISR registration. */
 }
-int ndis_native_irq_bind(struct ndis_native *n,uint32_t isr,uint32_t dpc)
+/* fx-ndis round 24 (lead decision 2): the chain of routines on the host's
+ * line. The first connection attaches the line to the kernel's IRQ chain
+ * and rearms it; later ones join the list in connection order, as
+ * KeConnectInterrupt inserts a shared object at the tail of the vector's
+ * list. A routine outside the host's executable images is refused. */
+int ndis_native_irq_connect(struct ndis_native *n,const struct ndis_native_isr *e)
 {
-    if(!n || !ndis_host_live(&n->host) || !n->hardware->shared_mask || n->irq_attached || !ntimage_executable(n->host.image,isr) ||
-       (!n->service_isr && !ntimage_executable(n->host.image,dpc))) return 0;
-    n->isr=isr;n->dpc=dpc;
+    if(!n || !e || !ndis_host_live(&n->host) || !n->hardware->shared_mask || !ntimage_executable(n->host.image,e->isr) ||
+       (!e->service && !ntimage_executable(n->host.image,e->dpc)) || (e->service && e->dpc)) return 0;
+    unsigned slot=NDIS_NATIVE_ISRS;bool any=false;
+    for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) {
+        const struct ndis_native_isr *c=&n->isrs[i];
+        if(!c->live) { if(slot==NDIS_NATIVE_ISRS) slot=i;continue; }
+        any=true;
+        /* KeConnectInterrupt: chaining needs ShareVector on both and the same Mode. */
+        if(!c->shared || !e->shared || c->latched!=e->latched) return 0;
+        if(e->service?(c->service && c->object==e->object):(!c->service)) return 0; /* one NDIS entry; objects once */
+    }
+    if(slot==NDIS_NATIVE_ISRS || (any && !n->irq_attached)) return 0;
+    n->isrs[slot]=*e;n->isrs[slot].live=true;
+    if(any) return 1;
     if(irq_chain_add(n->pci.irq_line,interrupt,n->owner)) {
+        n->isrs[slot].live=false;
         ndis_host_stop(&n->host,"irq-registration-failed",0,0,ndis_execution_now());return 0;
     }
     n->irq_attached=true;
@@ -265,6 +289,12 @@ int ndis_native_irq_bind(struct ndis_native *n,uint32_t isr,uint32_t dpc)
     }
     return 1;
 }
+int ndis_native_irq_bind(struct ndis_native *n,uint32_t isr,uint32_t dpc)
+{
+    if(!n) return 0;
+    struct ndis_native_isr e={.isr=isr,.dpc=dpc,.context=n->adapter_context,.shared=true};
+    return ndis_native_irq_connect(n,&e);
+}
 int ndis_native_take_result(struct ndis_native *n,uint32_t generation,uint32_t token,uint32_t *result)
 {
     if(!n || !result || !ndis_host_live(&n->host) || generation!=n->host.generation || !token) return 0;
@@ -274,12 +304,21 @@ int ndis_native_take_result(struct ndis_native *n,uint32_t generation,uint32_t t
     }
     irq_restore(flags);return 0;
 }
-int ndis_native_irq_unbind(struct ndis_native *n)
+int ndis_native_irq_disconnect(struct ndis_native *n,bool service,uint32_t key)
 {
-    if(!n || !ndis_host_live(&n->host) || !n->irq_attached || n->isr_callback || n->dpc_callback || n->host.irq_pending ||
-       !n->hardware->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) return 0;
-    n->irq_attached=false;n->isr=n->dpc=0;n->service_isr=false;n->service_object=0;return 1;
+    if(!n || !ndis_host_live(&n->host) || !n->irq_attached || n->isr_callback || n->dpc_callback || n->host.irq_pending) return 0;
+    unsigned found=NDIS_NATIVE_ISRS,live=0;
+    for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) if(n->isrs[i].live) {
+        live++;
+        if(n->isrs[i].service==service && (service?n->isrs[i].object==key:n->isrs[i].isr==key || !key)) found=i;
+    }
+    if(found==NDIS_NATIVE_ISRS) return 0;
+    if(live==1 && (!n->hardware->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner))) return 0;
+    n->isrs[found].live=false;
+    if(live==1) n->irq_attached=false;
+    return 1;
 }
+int ndis_native_irq_unbind(struct ndis_native *n) { return ndis_native_irq_disconnect(n,false,0); }
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,
                          unsigned argc,const uint32_t *args,uint64_t now,uint32_t *token)
 {
@@ -294,6 +333,35 @@ int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t 
         offsetof(struct ndis_channel_shared,callback)+slot*7*4,now,&id);
     if(ok) { n->callback_token[slot]=id;if(token) *token=id; }
     irq_restore(flags);return ok;
+}
+/* fx-ndis round 24: a delivery starts at the first connected routine. */
+static bool isr_begin(struct ndis_native *n)
+{
+    n->isr_at=0;n->dpc_owed=0;n->isr_any=n->isr_pass=false;
+    while(n->isr_at<NDIS_NATIVE_ISRS && !n->isrs[n->isr_at].live) n->isr_at++;
+    return n->isr_at<NDIS_NATIVE_ISRS;
+}
+static int isr_enqueue(struct ndis_native *n,uint64_t now)
+{
+    const struct ndis_native_isr *e=&n->isrs[n->isr_at];
+    n->channel.shared->irq_result[0]=n->channel.shared->irq_result[1]=0;
+    uint32_t args[3]={n->shared_address+offsetof(struct ndis_channel_shared,irq_result),
+        n->shared_address+offsetof(struct ndis_channel_shared,irq_result)+4,e->context};
+    /* Round 23: a KSERVICE_ROUTINE takes (Interrupt, ServiceContext). */
+    if(e->service) { args[0]=e->object;args[1]=e->context; }
+    return ndis_native_enqueue(n,NDIS_HOST_ISR,e->isr,e->service?2:3,args,now,&n->isr_callback);
+}
+static int dpc_next(struct ndis_native *n,uint64_t now)
+{
+    unsigned i=0;while(!(n->dpc_owed&(1u<<i))) i++;
+    n->dpc_owed&=(uint8_t)~(1u<<i);
+    uint32_t args[1]={n->isrs[i].context};
+    /* The 5 ms ISR phase has completed; the separate DPC phase owns its
+     * 50 ms budget. The outer callback's deadline is unchanged. */
+    if(!n->dpc_phase) {
+        n->dpc_phase=true;n->host.irq_deadline=now>UINT64_MAX-50000?UINT64_MAX:now+50000;
+    }
+    return ndis_native_enqueue(n,NDIS_HOST_DPC,n->isrs[i].dpc,1,args,now,&n->dpc_callback);
 }
 void ndis_native_poll(struct ndis_native *n)
 {
@@ -310,33 +378,37 @@ void ndis_native_poll(struct ndis_native *n)
     if(n->irq_delivery!=n->host.irq_token) {
         n->irq_delivery=n->host.irq_token;n->irq_accounted=true;n->dpc_phase=false;
     }
-    n->channel.shared->irq_result[0]=n->channel.shared->irq_result[1]=0;
-    uint32_t args[3]={n->shared_address+offsetof(struct ndis_channel_shared,irq_result),
-        n->shared_address+offsetof(struct ndis_channel_shared,irq_result)+4,n->adapter_context};
-    /* Round 23: a KSERVICE_ROUTINE takes (Interrupt, ServiceContext). */
-    if(n->service_isr) { args[0]=n->service_object;args[1]=n->adapter_context; }
-    if(!ndis_native_enqueue(n,NDIS_HOST_ISR,n->isr,n->service_isr?2:3,args,ndis_execution_now(),&n->isr_callback))
-        ndis_host_stop(&n->host,"isr-queue-full",0,0,ndis_execution_now());
+    if(!isr_begin(n) || !isr_enqueue(n,ndis_execution_now())) ndis_host_stop(&n->host,"isr-queue-full",0,0,ndis_execution_now());
     irq_restore(flags);
 }
+/* One routine's result advances the chain (ReactOS KiChainedDispatch):
+ * level-sensitive ends at the first recognition; latched walks on and passes
+ * again while a pass recognised. At the end the kernel's shared-line
+ * accounting learns whether any routine recognised it, the owed DPCs run,
+ * then the line is rearmed. A DPC request without recognition, or from a
+ * KSERVICE routine, is invalid. */
 int ndis_native_isr_result(struct ndis_native *n,uint32_t generation,uint32_t delivery,
                             bool recognized,bool queue_dpc,uint64_t now)
 {
     if(!n || !ndis_host_live(&n->host) || generation!=n->host.generation ||
-       delivery!=n->irq_delivery || !n->host.irq_pending || !n->isr_callback) return 0;
-    if(!n->irq_accounted && !irq_chain_resolve_pending(n->pci.irq_line,n->irq_claim,n->irq_generation,delivery,recognized)) return 0;
-    n->irq_accounted=true;
+       delivery!=n->irq_delivery || !n->host.irq_pending || !n->isr_callback || n->isr_at>=NDIS_NATIVE_ISRS) return 0;
+    const struct ndis_native_isr *e=&n->isrs[n->isr_at];
+    if(!e->live || (queue_dpc && (!recognized || e->service))) return 0;
     n->isr_callback=0;
-    if(queue_dpc && !recognized) return 0;
-    if(queue_dpc) {
-        uint32_t args[1]={n->adapter_context};
-        /* The 5 ms ISR phase has completed; the separate DPC phase owns its
-         * 50 ms budget. The outer callback's deadline is unchanged. */
-        if(!n->dpc_phase) {
-            n->dpc_phase=true;n->host.irq_deadline=now>UINT64_MAX-50000?UINT64_MAX:now+50000;
-        }
-        return ndis_native_enqueue(n,NDIS_HOST_DPC,n->dpc,1,args,now,&n->dpc_callback);
+    if(recognized) n->isr_any=n->isr_pass=true;
+    if(queue_dpc) n->dpc_owed|=(uint8_t)(1u<<n->isr_at);
+    bool done=recognized && !e->latched;
+    if(!done) {
+        unsigned next=n->isr_at+1u;
+        while(next<NDIS_NATIVE_ISRS && !n->isrs[next].live) next++;
+        if(next<NDIS_NATIVE_ISRS) n->isr_at=(uint8_t)next;
+        else if(!e->latched || !n->isr_pass) done=true;
+        else { bool any=n->isr_any;uint8_t owed=n->dpc_owed;(void)isr_begin(n);n->isr_any=any;n->dpc_owed=owed; }
     }
+    if(!done) return isr_enqueue(n,now);
+    if(!n->irq_accounted && !irq_chain_resolve_pending(n->pci.irq_line,n->irq_claim,n->irq_generation,delivery,n->isr_any)) return 0;
+    n->irq_accounted=true;
+    if(n->dpc_owed) return dpc_next(n,now);
     return ndis_host_rearm(&n->host,generation,delivery,now);
 }
 void ndis_native_callback_result(struct ndis_native *n,const struct ndis_host_event *e,uint32_t result)
@@ -352,13 +424,13 @@ void ndis_native_callback_result(struct ndis_native *n,const struct ndis_host_ev
         uint32_t recognized=__atomic_load_n(&n->channel.shared->irq_result[0],__ATOMIC_ACQUIRE);
         uint32_t queue=__atomic_load_n(&n->channel.shared->irq_result[1],__ATOMIC_ACQUIRE);
         /* Round 23: a KSERVICE_ROUTINE returns its BOOLEAN in AL. */
-        if(n->service_isr) { recognized=(result&0xffu)!=0;queue=0; }
+        if(n->isr_at<NDIS_NATIVE_ISRS && n->isrs[n->isr_at].service) { recognized=(result&0xffu)!=0;queue=0; }
         if(recognized>1 || queue>1 || !ndis_native_isr_result(n,e->generation,n->irq_delivery,
               recognized!=0,queue!=0,ndis_execution_now()))
             ndis_host_stop(&n->host,"invalid-isr-result",0,e->address,ndis_execution_now());
     } else if(e->token==n->dpc_callback) {
         n->dpc_callback=0;
-        if(!ndis_host_rearm(&n->host,e->generation,n->irq_delivery,ndis_execution_now()))
+        if(n->dpc_owed?!dpc_next(n,ndis_execution_now()):!ndis_host_rearm(&n->host,e->generation,n->irq_delivery,ndis_execution_now()))
             ndis_host_stop(&n->host,"invalid-dpc-rearm",0,e->address,ndis_execution_now());
     } else { n->result_token[slot]=e->token;n->result[slot]=result;wake_worker(n); }
 }
@@ -398,12 +470,19 @@ int ndis_native_discard(struct ndis_native *n)
     for(uint32_t at=0;at<n->runtime_bytes;at+=4096) mm_free(n->runtime_physical+at,MM_NET);
     n->runtime_physical=n->runtime_bytes=0;
     if(n->host.image && !ntimage_unload(n->host.image)) return 0;
+    while(n->module_count) {                       /* round 24: export drivers, importers first */
+        struct ndis_native_module *m=n->modules[n->module_count-1];
+        if(m->image.loaded && !ntimage_unload(&m->image)) return 0;
+        n->modules[--n->module_count]=0;
+    }
+    n->module_set=(struct ndis_module_set){0};
     if(n->task) { task_kill(n->task,-1);n->task=0; }
     return 1;
 }
 int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *file,uint32_t bytes,
                          const char *name,uint32_t generation,uint32_t reserved_bytes,
-                         uint32_t image_base,uint32_t runtime_base)
+                         uint32_t image_base,uint32_t runtime_base,
+                         const struct ndis_native_module_source *modules,unsigned module_count)
 {
     extern const uint8_t ndis_dispatch_start[],ndis_dispatch_end[];
     uint32_t dispatch_bytes=(uint32_t)(ndis_dispatch_end-ndis_dispatch_start);
@@ -416,7 +495,9 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
        n->task || n->runtime_physical || n->memory.physical || !mm_pin || !mm_unpin || !mm_pin_valid ||
        !reserved_bytes || reserved_bytes>NDIS_IMAGE_LIMIT || reserved_bytes<=runtime_bytes+metadata_bytes ||
        (runtime_base&4095) || runtime_base<0x10000 || runtime_base>=0xc0000000 ||
-       runtime_bytes>0xc0000000-runtime_base || dispatch_bytes>256) return 0;
+       runtime_bytes>0xc0000000-runtime_base || dispatch_bytes>256 || module_count>=NDIS_HOST_MODULES ||
+       (module_count && !modules) || n->module_count ||
+       image_base+NDIS_MODULE_OFFSET+module_count*NDIS_MODULE_STRIDE>runtime_base) return 0;
     uint8_t source_hash[32]; sha256(file,bytes,source_hash);
     if(!ndis_package_admit(name,source_hash,0,0)) return 0;
     struct task *t=task_create_user(name,P_DEVICE,runtime_base,runtime_base+NDIS_RUNTIME_FIXED+stacks,0,0,0);
@@ -449,7 +530,25 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
        as_seal_borrowed(&t->as,runtime_base+4096,n->runtime_physical+4096) ||
        as_seal_borrowed(&t->as,runtime_base+8192,n->runtime_physical+8192) ||
        as_seal_borrowed(&t->as,runtime_base+NDIS_TICK_PAGE,n->runtime_physical+NDIS_TICK_PAGE)) goto failed;
+    /* fx-ndis round 24: the export drivers first, dependencies first (the
+     * order the plan gives), each against the modules already loaded; the
+     * driver's pages are what the modules leave of the reservation. */
+    n->module_set=(struct ndis_module_set){0};
+    for(unsigned i=0;i<module_count;i++) {
+        struct ndis_native_module *m=modules[i].module;
+        if(!m || !modules[i].file || !modules[i].bytes || !ndis_module_name(modules[i].name,m->name)) goto failed;
+        m->memory=(struct ndis_user_memory){.as=&t->as,.exports=n->nt_exports,.export_count=n->memory.export_count,
+            .generation=generation,.execution_base=image_base+NDIS_MODULE_OFFSET+i*NDIS_MODULE_STRIDE,
+            .reserved_bytes=n->memory.reserved_bytes,.quiescent=quiescent,.context=n,
+            .flag_table=&m->flags,.flag_workspace=n->memory.flag_workspace};
+        struct ntimage_platform mp;ntimage_user_platform(&mp,&m->memory);mp.modules=&n->module_set;
+        n->modules[n->module_count++]=m;
+        if(!ntimage_load(&m->image,modules[i].file,modules[i].bytes,m->name,&mp) ||
+           !ndis_module_add(&n->module_set,&m->image,m->name) || m->memory.bytes>n->memory.reserved_bytes) goto failed;
+        n->memory.reserved_bytes-=m->memory.bytes;
+    }
     struct ntimage_platform platform;ntimage_user_platform(&platform,&n->memory);
+    if(module_count) platform.modules=&n->module_set;
     if(!ntimage_load(image,file,bytes,name,&platform)) goto failed;
     if(image_base<runtime_base+runtime_bytes && runtime_base<image_base+image->pe.size) goto failed;
     n->host.dispatcher=runtime_base;n->host.stack_bytes=4096;
@@ -477,8 +576,7 @@ static int nt_read(void *ctx,uint32_t address,void *out,uint32_t bytes)
 static int nt_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
 {
     struct ndis_native *n=ctx;
-    if(n->task && ndis_host_live(&n->host) && address>=n->host.image->pe.base &&
-       address-n->host.image->pe.base<n->host.image->pe.size &&
+    if(n->task && ndis_host_live(&n->host) && ndis_host_image_at(&n->host,address) &&
        as_range_ok(&n->task->as,address,bytes,false))
         return ndis_flags_store(&n->host,address,in,bytes);
     if(!n->task || !as_range_ok(&n->task->as,address,bytes,true)) return 0;
@@ -687,20 +785,106 @@ static void nt_debug(void *ctx,const char *text)
 /* fx-ndis round 20: the PCI PDO's IRP_MN_READ_CONFIG/WRITE_CONFIG. */
 static unsigned nt_pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
 { return write?ndis_native_pci_write(ctx,offset,data,bytes):ndis_native_pci_read(ctx,offset,data,bytes); }
-/* fx-ndis round 23: IoConnectInterrupt/IoDisconnectInterrupt. The line is
- * the adapter's own (the registry claim); one binding per host, NDIS or NT. */
-static int nt_connect(void *ctx,bool install,uint32_t routine,uint32_t context,uint32_t object)
+/* fx-ndis round 24 (lead decision 4): the function's place in the NT PnP
+ * tree (nt_services.c pnp_instance_id). Bus 0 hangs below the root PCI bus
+ * devnode, ACPI\PNP0A03\0 at Level 3 under the ACPI HAL (Root\ACPI_HAL\0000,
+ * ACPI_HAL\PNP0C08\0) or PCI_HAL\PNP0A03\0 at Level 2 under the standard PC
+ * HAL (Root\PCI_HAL\0000); another bus below the PCI-to-PCI or CardBus
+ * bridge whose secondary bus it is, whose own instance path is built the
+ * same way (bounded depth). */
+static uint32_t config_address(const struct pci_func *p,unsigned offset);
+static bool bridge_config(const struct pci_func *p,unsigned offset,uint32_t *word)
+{
+    uint32_t flags=irq_save();outl(0xcf8,config_address(p,0));
+    bool same=inl(0xcfc)==((uint32_t)p->device<<16|p->vendor);
+    if(same) { outl(0xcf8,config_address(p,offset));*word=inl(0xcfc); }
+    irq_restore(flags);return same;
+}
+static const struct pci_func *bridge_above(uint8_t bus)
+{
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);uint32_t buses;
+        if(p && ((p->header_type&0x7fu)==1 || (p->header_type&0x7fu)==2) && p->bus!=bus &&
+           bridge_config(p,0x18,&buses) && ((buses>>8)&0xffu)==bus) return p;
+    }
+    return 0;
+}
+static void pnp_put(char *out,unsigned cap,unsigned *at,const char *text)
+{ while(*text && *at+1<cap) out[(*at)++]=*text++;out[*at]=0; }
+static void pnp_hex(char *out,unsigned cap,unsigned *at,uint32_t value,unsigned digits,bool lower)
+{
+    char c[9];if(!digits) { digits=1;while(digits<8 && value>>(digits*4)) digits++; }
+    for(unsigned i=0;i<digits;i++) { unsigned d=(value>>((digits-1-i)*4))&15u;c[i]=(char)(d<10?'0'+d:(lower?'a':'A')+d-10); }
+    c[digits]=0;pnp_put(out,cap,at,c);
+}
+/* The parent devnode of p (path, Level) and p's BusQueryInstanceID. */
+static bool pnp_place(const struct pci_func *p,bool acpi,unsigned depth,char *parent,unsigned pcap,uint8_t *level,
+                      char *instance,unsigned icap)
+{
+    unsigned at=0;instance[0]=0;pnp_hex(instance,icap,&at,(uint32_t)(p->dev<<3|p->fn),2,false);
+    const struct pci_func *b=p;
+    for(unsigned up=0;b->bus;up++) {                     /* every bridge's device/function up to the root bus */
+        if(up==8 || !(b=bridge_above(b->bus))) return false;
+        pnp_hex(instance,icap,&at,(uint32_t)(b->dev<<3|b->fn),2,false);
+    }
+    if(!p->bus) {
+        unsigned n=0;parent[0]=0;pnp_put(parent,pcap,&n,acpi?"ACPI\\PNP0A03\\0":"PCI_HAL\\PNP0A03\\0");
+        *level=acpi?3:2;return true;
+    }
+    const struct pci_func *bridge=bridge_above(p->bus);
+    char grand[160],own[40];uint8_t above;
+    if(!bridge || depth==8 || !pnp_place(bridge,acpi,depth+1,grand,sizeof(grand),&above,own,sizeof(own))) return false;
+    unsigned n=0;parent[0]=0;
+    pnp_put(parent,pcap,&n,"PCI\\VEN_");pnp_hex(parent,pcap,&n,bridge->vendor,4,false);
+    pnp_put(parent,pcap,&n,"&DEV_");pnp_hex(parent,pcap,&n,bridge->device,4,false);
+    pnp_put(parent,pcap,&n,"&SUBSYS_");pnp_hex(parent,pcap,&n,(uint32_t)bridge->sub_device<<16|bridge->sub_vendor,8,false);
+    pnp_put(parent,pcap,&n,"&REV_");pnp_hex(parent,pcap,&n,bridge->revision,2,false);
+    pnp_put(parent,pcap,&n,"\\");pnp_hex(parent,pcap,&n,above,0,true);pnp_put(parent,pcap,&n,"&");
+    pnp_hex(parent,pcap,&n,ndis_nt_pnp_crc32(grand),0,true);pnp_put(parent,pcap,&n,"&");pnp_put(parent,pcap,&n,own);
+    *level=(uint8_t)(above+1u);return n+1<pcap;
+}
+static int nt_pnp_instance(void *ctx,char *parent,unsigned pcap,uint8_t *level,char *instance,unsigned icap)
+{
+    struct ndis_native *n=ctx;struct ndis_nt_power_facts facts;
+    bool acpi=nt_power(n,&facts) && facts.acpi;
+    return pnp_place(&n->pci,acpi,0,parent,pcap,level,instance,icap);
+}
+/* fx-ndis round 23: IoConnectInterrupt/IoDisconnectInterrupt on the
+ * adapter's own line (the registry claim). Round 24 (lead decision 2): the
+ * routine joins the host's chain beside other KSERVICE routines and the
+ * NDIS MiniportISR, as Windows chains them. */
+static int nt_connect(void *ctx,bool install,uint32_t routine,uint32_t context,uint32_t object,bool shared,bool latched)
 {
     struct ndis_native *n=ctx;
     if(install) {
-        if(n->irq_attached) return 0;
-        n->service_isr=true;n->service_object=object;n->adapter_context=context;
-        if(ndis_native_irq_bind(n,routine,0)) return 1;
-        n->service_isr=false;n->service_object=0;return 0;
+        struct ndis_native_isr e={.isr=routine,.context=context,.object=object,.service=true,.shared=shared,.latched=latched};
+        return ndis_native_irq_connect(n,&e);
     }
-    if(!n->service_isr || n->service_object!=object || !n->hardware->mask(n,true) || n->isr_callback ||
-       n->host.irq_pending) return 0;
-    return ndis_native_irq_unbind(n);
+    if(!n->hardware->mask(n,true)) return 0;
+    int ok=ndis_native_irq_disconnect(n,true,object);
+    if(n->irq_attached) (void)n->hardware->mask(n,false);
+    return ok;
+}
+/* fx-ndis round 24 (lead decision 3): the host's per-thread block and its
+ * exception dispatch. 8 KiB of host pool (the FS segment limit
+ * arch_w32_fs_encode gives) whose first bytes are the NT_TIB the driver's
+ * SEH prologues read and write through FS (ExceptionList
+ * EXCEPTION_CHAIN_END, StackBase/StackLimit the dispatch stacks' extent,
+ * Self), the rest zero; FS selects it whenever the host runs
+ * (userhost_kernel.c ndis_user_tib, ndis_user_return). */
+static bool seh_executable(void *ctx,uint32_t address)
+{ struct ndis_native *n=ctx;return ntimage_executable(n->host.image,address); }
+static bool seh_start(struct ndis_native *n)
+{
+    uint32_t tib=ndis_nt_pool_aligned(&n->nt,0,8192,0x4249544bu,4096);   /* 'KTIB': the FS limit is 8 KiB */
+    if(!tib) return false;
+    uint32_t low=n->host.dispatch_stack[NDIS_HOST_DEPTH-1]-n->host.stack_bytes;
+    uint32_t block[7]={NDIS_SEH_END,n->host.dispatch_stack[0],low,0,0,0,tib};
+    if(!nt_write(n,tib,block,sizeof(block))) return false;
+    n->host.tib=tib;
+    n->host.seh=(struct ndis_seh){.context=n,.read=nt_read,.write=nt_write,.executable=seh_executable,
+                                  .tib=tib,.eh3=ndis_nt_seh_handler(n->runtime_base+256)};
+    return n->host.seh.eh3!=0;
 }
 static int nt_start(struct ndis_native *n)
 {
@@ -714,10 +898,11 @@ static int nt_start(struct ndis_native *n)
        !ndis_nt_pool_window(&n->nt,n->runtime_base+NDIS_NT_POOL_WINDOW_OFFSET,NDIS_NT_POOL_WINDOW_LIMIT) ||
        !ndis_nt_namespace_join(&n->nt)) return 0; /* the global \\Callback namespace */
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
-        .connect=nt_connect,.irq_line=n->pci.irq_line,.config_write=ndis_native_config_write,.config_value=ndis_native_config_value,
+        .connect=nt_connect,.irq_line=n->pci.irq_line,.config_write=ndis_native_config_write,.config_value=ndis_native_config_value,.config_key=ndis_native_config_key,.pnp_instance=nt_pnp_instance,
         .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
         .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+NDIS_TICK_PAGE,
-        .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci};return 1;
+        .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci};
+    return seh_start(n);
 }
 /* PO_CB_AC_STATUS on a change of the provider's cached AC line state
  * (Microsoft: TRUE on A/C power, FALSE on battery). Unknown is no change. */

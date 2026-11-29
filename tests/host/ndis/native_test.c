@@ -51,7 +51,10 @@ static const struct ndis_hardware q={.name="synthetic",
     .shared_mask=true,.config_write={[2]=1},.bar_bytes={[1]=32},.mask=masker,.cause=source,.stop=stop};
 const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *i,const struct pci_func *p)
 { return qualified && i && p && !i->quarantined?&q:0; }
-const struct pci_func *pci_get(unsigned i) { assert(i==0);return &pci; }
+static struct pci_func bridge={.vendor=0x8086,.device=0x100e,.dev=0x1e,.header_type=0x81,.revision=0x81};
+static unsigned pci_functions=1;
+unsigned pci_count(void) { return pci_functions; }
+const struct pci_func *pci_get(unsigned i) { assert(i<pci_functions);return i?&bridge:&pci; }
 bool pci_irq_routed(const struct pci_func *p) { return p==&pci; }
 bool registry_valid(int h,gen_t g) { return claim_live && h==2 && g==3; }
 const struct resource *registry_get(unsigned i) { assert(i==2);return &irq; }
@@ -60,8 +63,9 @@ int irq_chain_add(unsigned i,irq_chain_handler_t fn,const char *o) { assert(i==1
 int irq_chain_remove(unsigned i,irq_chain_handler_t fn,const char *o)
 { assert(i==11 && o==owner && fn==irq_handler);detached++;irq_handler=0;return 0; }
 bool irq_chain_pending(unsigned i,int h,gen_t g,uint32_t t) { assert(i==11 && h==2 && g==3 && t && masks);return true; }
+static unsigned resolved;static bool resolved_recognized;
 bool irq_chain_resolve_pending(unsigned i,int h,gen_t g,uint32_t t,bool recognized)
-{ assert(i==11 && h==2 && g==3 && t);(void)recognized;return true; }
+{ assert(i==11 && h==2 && g==3 && t);resolved++;resolved_recognized=recognized;return true; }
 bool ndis_pci_disable(const struct pci_func *p,uint16_t *a,uint16_t *b)
 { assert(p==&n.pci || p==&n2.pci);*a=7;*b=0x400;return true; }
 bool ndis_user_image_owned(const struct ndis_user_memory *m) { return m && !m->retained; }
@@ -131,8 +135,9 @@ int ndis_package_driver_file(const struct ndp_manifest *m,const char *r,uint32_t
 /* Round 20: NdisWriteConfiguration's store pages (native_ndis.c). */
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
+static bool power_acpi;
 void power_source_snapshot(struct power_source_snapshot *s)
-{ memset(s,0,sizeof(*s));s->active=true;s->provider=POWER_SOURCE_APM;s->status.ac=1; }
+{ memset(s,0,sizeof(*s));s->active=true;s->provider=power_acpi?POWER_SOURCE_ACPI:POWER_SOURCE_APM;s->status.ac=1; }
 void power_source_status(struct ciuki_power_status *s)
 { memset(s,0,sizeof(*s));s->lid_open=1;s->battery_count=1;s->batteries[0].present=1;s->batteries[0].unit=2;s->batteries[0].remaining=80; }
 uint32_t power_source_standby_reason(void) { return CIUKI_POWER_STANDBY_AVAILABLE; }
@@ -209,8 +214,46 @@ static int check_speed(void *ctx,const struct ndis_config_entry *e)
 }
 static int one_entry(void *ctx,unsigned i,struct ndis_config_entry *e)
 { const struct ndis_config_entry *list=ctx;if(i>=2) return 0;*e=list[i];return 1; }
+static int single_entry(void *ctx,unsigned i,struct ndis_config_entry *e)
+{ const struct ndis_config_entry *list=ctx;if(i>=1) return 0;*e=list[0];return 1; }
 static int three_entries(void *ctx,unsigned i,struct ndis_config_entry *e)
 { const struct ndis_config_entry *list=ctx;if(i>=3) return 0;*e=list[i];return 1; }
+/* fx-ndis round 24 (lead decision 1): volatile keys are cleared at boot and
+ * the unnamed default value is writable, as the Windows registry does. */
+static struct ndis_native boot1,boot2;
+static int copy_fill(void *ctx,uint8_t *out,uint32_t bytes) { memcpy(out,ctx,bytes);return 1; }
+static char seen_name[NDIS_CONFIG_NAME];static bool seen_any;
+static int name_entry(void *ctx,const struct ndis_config_entry *e) { (void)ctx;snprintf(seen_name,sizeof(seen_name),"%s",e->name);seen_any=true;entries_seen++;return 1; }
+static void config_volatile_default(void)
+{
+    const uint8_t seal[32]={4,5,6};uint8_t record[2048];size_t bytes=0;
+    assert(!ndis_native_config_key(&boot1,"service/Vol",NDIS_CONFIG_KEY_TRANSIENT));
+    assert(!ndis_native_config_key(&boot1,"service/",NDIS_CONFIG_KEY_EXISTS));
+    assert(ndis_native_config_key(&boot1,"service/Vol",NDIS_CONFIG_KEY_MARK) && boot1.config_write_bytes);
+    assert(ndis_native_config_key(&boot1,"service/vol\\Child",NDIS_CONFIG_KEY_TRANSIENT));        /* below a volatile key */
+    assert(!ndis_native_config_key(&boot1,"service/Volume",NDIS_CONFIG_KEY_TRANSIENT));           /* a sibling name */
+    assert(ndis_native_config_key(&boot1,"service/",NDIS_CONFIG_KEY_EXISTS) &&
+           ndis_native_config_key(&boot1,"service/VOL",NDIS_CONFIG_KEY_EXISTS) &&
+           !ndis_native_config_key(&boot1,"service/Vol\\Child",NDIS_CONFIG_KEY_EXISTS));
+    assert(ndis_native_config_write(&boot1,"service/Vol\\Child","T",NDP_DWORD,4,copy_fill,"\1\0\0\0")==0 && !boot1.config_sequence);
+    assert(ndis_native_config_write(&boot1,"service/","",NDP_STRING,2,copy_fill,"d")==0 && boot1.config_sequence==1);
+    struct ndp_value_view v;unsigned values=0;while(ndis_native_config_value(&boot1,values,&v)) values++;
+    assert(values==2);                                                                           /* this boot reads both */
+    assert(ndis_native_config_record(&boot1,seal,record,sizeof(record),&bytes));
+    entries_seen=0;seen_any=false;seen_name[0]='x';assert(ndis_config_decode(record,bytes,seal,0,name_entry,0) && entries_seen==1 && seen_any && !seen_name[0]);
+    /* The next boot: the default value comes back, the volatile key and its value do not. */
+    assert(ndis_native_config_restore(&boot2,seal,record,bytes) && ndis_native_config_value(&boot2,0,&v) && !v.name[0] &&
+           v.type==NDP_STRING && !ndis_native_config_value(&boot2,1,&v));
+    assert(!ndis_native_config_key(&boot2,"service/Vol",NDIS_CONFIG_KEY_EXISTS));
+    /* Version 2 admits the empty name; a version 1 record holding one is refused whole. */
+    assert(record[4]==2);record[4]=1;sha256(record,bytes-32,record+bytes-32);
+    assert(!ndis_config_decode(record,bytes,seal,0,0,0));
+    const struct ndis_config_entry named[2]={{"adapter/","Speed",NDP_DWORD,4,(const uint8_t *)"\x64\0\0\0"}};
+    assert(ndis_config_encode(record,sizeof(record),3,seal,single_entry,(void *)named,&bytes) && record[4]==2);
+    record[4]=1;sha256(record,bytes-32,record+bytes-32);
+    uint32_t sequence=0;entries_seen=0;assert(ndis_config_decode(record,bytes,seal,&sequence,count_entry,0) && sequence==3 && entries_seen==1);
+    puts("PASS round 24 registry: volatile keys last the boot (outside the sealed record), the default value persists (record v2, v1 read)");
+}
 static void config_persistence(void)
 {
     const uint8_t seal[32]={1,2,3},other[32]={9};
@@ -243,17 +286,88 @@ static void config_persistence(void)
     assert(speed_seen==1 && entries_seen==4);                      /* SPEED 7 kept, Extra, plus the record's other two */
     /* Encoding refuses entries Windows' registry cannot hold. */
     const struct ndis_config_entry bad[][2]={
-        {{"adapter/","",NDP_DWORD,4,(const uint8_t *)"abcd"}},                      /* empty name */
+        {{"adapter/","S",NDP_STRING,0,0}},                                          /* REG_SZ without its terminator */
         {{"adapter/","S",NDP_STRING,2,(const uint8_t *)"ab"}},                      /* unterminated string */
         {{"adapter/","S",NDP_DWORD,8,(const uint8_t *)"abcdefgh"}},                 /* DWORD of 8 bytes */
         {{0,"S",NDP_DWORD,4,(const uint8_t *)"abcd"}}};
-    for(unsigned i=0;i<4;i++) assert(!ndis_config_encode(first,sizeof(first),1,seal,one_entry,(void *)bad[i],&first_bytes));
+    for(unsigned i=0;i<4;i++) assert(!ndis_config_encode(first,sizeof(first),1,seal,single_entry,(void *)bad[i],&first_bytes));
     char long_name[NDIS_CONFIG_NAME+1];memset(long_name,'n',sizeof(long_name)-1);long_name[NDIS_CONFIG_NAME]=0;
     const struct ndis_config_entry too_long[2]={{"adapter/",long_name,NDP_DWORD,4,(const uint8_t *)"abcd"}};
-    assert(!ndis_config_encode(first,sizeof(first),1,seal,one_entry,(void *)too_long,&first_bytes));
+    assert(!ndis_config_encode(first,sizeof(first),1,seal,single_entry,(void *)too_long,&first_bytes));
     puts("PASS round 21 NdisWriteConfiguration persistence: sealed record of the written values with its sequence, "
          "restore after a simulated reboot byte-identical, seal/flip/truncation/trailing refusals change nothing, this boot's value kept, "
          "registry-invalid entries refused");
+    config_volatile_default();
+}
+/* fx-ndis round 24 (lead decision 4): the PnP tree place of the function
+ * (ReactOS IopGetParentIdPrefix, pcix PciQueryId). */
+static void pnp_tree(void)
+{
+    char parent[160],instance[40];uint8_t level=0;
+    struct pci_func saved=n.pci;n.pci=pci;n.pci.dev=3;
+    assert(nt_pnp_instance(&n,parent,sizeof(parent),&level,instance,sizeof(instance)) &&
+           !strcmp(parent,"PCI_HAL\\PNP0A03\\0") && level==2 && !strcmp(instance,"18"));       /* standard PC HAL */
+    power_acpi=true;
+    assert(nt_pnp_instance(&n,parent,sizeof(parent),&level,instance,sizeof(instance)) &&
+           !strcmp(parent,"ACPI\\PNP0A03\\0") && level==3 && !strcmp(instance,"18"));          /* ACPI HAL */
+    /* Behind the bridge 00:1e.0 (secondary bus 2): its devnode is the parent. */
+    n.pci.bus=2;n.pci.dev=0;assert(!nt_pnp_instance(&n,parent,sizeof(parent),&level,instance,sizeof(instance))); /* no bridge */
+    pci_functions=2;uint8_t kept=config[0x19];config[0x19]=2;
+    assert(nt_pnp_instance(&n,parent,sizeof(parent),&level,instance,sizeof(instance)));
+    assert(!strcmp(parent,"PCI\\VEN_8086&DEV_100E&SUBSYS_00000000&REV_81\\3&609b8881&F0") && level==4 && !strcmp(instance,"00F0"));
+    assert(ndis_nt_pnp_crc32("ACPI\\PNP0A03\\0")==0x609b8881u && ndis_nt_pnp_crc32(parent)==0x2098e60cu);
+    config[0x19]=kept;pci_functions=1;power_acpi=false;n.pci=saved;
+    puts("PASS round 24 PnP instance ids: root PCI bus under the ACPI or standard HAL, bridge devnode parents, CRC-32 prefixes");
+}
+/* fx-ndis round 24 (lead decision 2): the host's routines chain on its line
+ * as Windows chains interrupt objects (ReactOS KiChainedDispatch). */
+static struct ndis_host_event chain_step(uint32_t address,enum ndis_host_kind kind,uint32_t result,uint32_t recognized,uint32_t queue)
+{
+    struct ndis_host_event e;assert(ndis_host_take(&n.host,0,&e) && e.kind==kind && e.address==address);
+    shared.irq_result[0]=recognized;shared.irq_result[1]=queue;
+    ndis_native_callback_result(&n,&e,result);assert(ndis_host_complete(&n.host,7,e.token,0));return e;
+}
+static void interrupt_chain(void)
+{
+    struct ndis_native_isr k={.isr=0x101020,.context=0x77,.object=0x5000,.service=true,.shared=true};
+    unsigned attached=detached;
+    struct ndis_native_isr bad=k;bad.latched=true;assert(!ndis_native_irq_connect(&n,&bad));        /* another Mode */
+    bad=k;bad.shared=false;assert(!ndis_native_irq_connect(&n,&bad));                            /* not ShareVector */
+    bad=k;bad.isr=0x7000;assert(!ndis_native_irq_connect(&n,&bad));                              /* outside the image */
+    bad=k;bad.dpc=0x101010;assert(!ndis_native_irq_connect(&n,&bad));                            /* a KSERVICE has no DPC */
+    bad=k;bad.service=false;assert(!ndis_native_irq_connect(&n,&bad));                           /* a second MiniportISR */
+    assert(ndis_native_irq_connect(&n,&k) && !ndis_native_irq_connect(&n,&k) && n.irq_attached); /* the object once */
+    /* Level-sensitive: MiniportISR declines, the KSERVICE routine recognises (AL); one resolution, recognised. */
+    resolved=0;assert(!irq_handler(11,owner) && n.host.irq_pending);ndis_native_poll(&n);
+    chain_step(0x101000,NDIS_HOST_ISR,0,0,0);assert(n.isr_callback && n.host.irq_pending && !resolved);
+    struct ndis_host_event e;assert(ndis_host_take(&n.host,0,&e) && e.kind==NDIS_HOST_ISR && e.address==0x101020);
+    ndis_native_callback_result(&n,&e,0xffffff01u);assert(ndis_host_complete(&n.host,7,e.token,0));
+    assert(!n.host.irq_pending && resolved==1 && resolved_recognized);
+    /* The first routine recognising ends the walk: its DPC runs, the KSERVICE routine is not called. */
+    resolved=0;assert(!irq_handler(11,owner));ndis_native_poll(&n);
+    chain_step(0x101000,NDIS_HOST_ISR,0,1,1);assert(n.dpc_callback && resolved==1 && resolved_recognized);
+    chain_step(0x101010,NDIS_HOST_DPC,0,0,0);assert(!n.host.irq_pending && !n.host.count);
+    /* Nobody recognises: the walk ends after the last routine, not recognised. */
+    resolved=0;assert(!irq_handler(11,owner));ndis_native_poll(&n);
+    chain_step(0x101000,NDIS_HOST_ISR,0,0,0);chain_step(0x101020,NDIS_HOST_ISR,0x100,0,0);  /* AL 0 */
+    assert(!n.host.irq_pending && resolved==1 && !resolved_recognized);
+    /* A KSERVICE routine cannot ask for a DPC; disconnection keeps the line while a routine remains. */
+    assert(!ndis_native_irq_disconnect(&n,true,0x5001) && ndis_native_irq_disconnect(&n,true,0x5000));
+    assert(n.irq_attached && detached==attached && irq_handler);
+    /* Latched: every routine runs, and the walk passes again while a pass recognised. */
+    assert(ndis_native_irq_unbind(&n) && !n.irq_attached && detached==attached+1 && !irq_handler);
+    struct ndis_native_isr l1={.isr=0x101020,.context=1,.object=0x5000,.service=true,.shared=true,.latched=true},l2=l1;
+    l2.isr=0x101030;l2.context=2;l2.object=0x5100;
+    assert(ndis_native_irq_connect(&n,&l1) && ndis_native_irq_connect(&n,&l2) && irq_handler);
+    struct ndis_native_isr level={.isr=0x101000,.dpc=0x101010,.shared=true};assert(!ndis_native_irq_connect(&n,&level));
+    resolved=0;assert(!irq_handler(11,owner));ndis_native_poll(&n);
+    chain_step(0x101020,NDIS_HOST_ISR,1,0,0);chain_step(0x101030,NDIS_HOST_ISR,0,0,0);  /* pass 1: the first recognised */
+    chain_step(0x101020,NDIS_HOST_ISR,0,0,0);assert(n.host.irq_pending);
+    chain_step(0x101030,NDIS_HOST_ISR,0,0,0);                                          /* pass 2: nobody */
+    assert(!n.host.irq_pending && resolved==1 && resolved_recognized);
+    assert(ndis_native_irq_disconnect(&n,true,0x5000) && ndis_native_irq_disconnect(&n,true,0x5100) && !n.irq_attached);
+    assert(ndis_native_irq_bind(&n,0x101000,0x101010) && n.irq_attached && irq_handler);
+    puts("PASS round 24 interrupt chain: level stops at the first recognition, latched passes again, DPCs owed, sharing rule");
 }
 int main(void)
 {
@@ -270,6 +384,7 @@ int main(void)
     assert(!ndis_native_bind(&n,&task,&image,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true) && !masks);
     installed=true;assert(ndis_native_bind(&n,&task,&image,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
     config_persistence();
+    pnp_tree();
     assert(n.host.state==NDIS_HOST_LIVE && n.irq_attached && irq_handler && masks);
     task.state=T_READY;assert(!ndis_native_init_hold(&n,true));
     task.state=T_BLOCKED;assert(ndis_native_init_hold(&n,true) && n.host.init_retiring);
@@ -304,6 +419,7 @@ int main(void)
     assert(ndis_host_take(&n.host,0,&event) && event.kind==NDIS_HOST_DPC);
     ndis_native_callback_result(&n,&event,0);assert(!n.host.irq_pending);
     assert(ndis_host_complete(&n.host,7,event.token,0));
+    interrupt_chain();
     uint8_t frame[60]={0};uint32_t token;assert(ndis_channel_send(&n.channel,frame,60,&token)==1);
     ndis_host_stop(&n.host,"synthetic",14,0x101000,0);
     assert(n.retained && n.memory.retained && detached && quarantines && fences && tx_done==1 && worker_wakes && wakes);

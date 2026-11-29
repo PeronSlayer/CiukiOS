@@ -1505,7 +1505,8 @@ the stdcall entries end in `ret n`):
   `deviface.c`): a PDO (DO_BUS_ENUMERATED_DEVICE) or
   STATUS_INVALID_DEVICE_REQUEST; the symbolic link name
   `\??\PCI#VEN_v&DEV_d&SUBSYS_s&REV_r#3&ciuki&0&<devfn>#{guid}[\ref]` in
-  pool (the caller frees it); the state is kept for the PnP model.
+  pool (the caller frees it; the instance part follows the NT PnP manager
+  since round 24); the state is kept for the PnP model.
   `IoInvalidateDeviceRelations` records the relation type for it.
 * `MmProbeAndLockPages`/`MmUnlockPages` (ReactOS `mdlsup.c`): the PFN
   array filled and MDL_PAGES_LOCKED set for pages of the host's pinned
@@ -1517,7 +1518,7 @@ the stdcall entries end in `ret n`):
   `%ls`/`%ws` explicit (Microsoft's wide format rules).
 * `_except_handler3`: ExceptionContinueSearch. The host dispatches no
   exception to a driver's handlers (a fault is contained), so a frame
-  handler only ever declines. The `fs:[0]` exception list nvnetbus.sys's
+  handler only ever declines (superseded by round 24: dispatch). The `fs:[0]` exception list nvnetbus.sys's
   SEH prologues need is part of the multi-image kernel host (lane report,
   Remaining).
 * `IoCancelIrp` (operation 195; slot 114 left empty) calls the driver's
@@ -1547,3 +1548,173 @@ driver loaded), and all five `nvnetbus.sys` copies (no NDIS import, counted
 apart) with the same export drivers. Loader facts only; no original
 DllInitialize, DriverEntry, interrupt service routine, DMA transfer or
 completion routine ran on QEMU or hardware.
+
+### Round 24: volatile keys and the default value, chained interrupts, SEH dispatch, PnP instance ids
+
+Lead decisions of 2026-11-29 14:20 (directive fx-ndis, "Round 24"), all
+"as Windows does", ported from ReactOS 0.4.15 (`0.4.15-release`, read-only
+copies in the lane's `build/codex/r24/reactos/`) where it has the code.
+
+**Volatile keys and the unnamed default value (decision 1).**
+`ZwCreateKey` with `REG_OPTION_VOLATILE` creates a volatile key
+(`ntoskrnl/config/cmparse.c` CmpDoCreateChild: Volatile storage); a
+non-volatile key below a volatile parent is `STATUS_CHILD_MUST_BE_VOLATILE`
+(CmpDoCreate); the option is ignored for an existing key. The written-value
+store (`native_ndis.c`) keeps the volatile keys for the boot, across host
+restarts as Windows keeps volatile storage until shutdown; every value
+whose key is or lies below one is transient: readable this boot, never in
+the sealed `config.ndp` record, so the next boot starts without it. The
+key exists for `ZwOpenKey`/`ZwCreateKey` while it lasts. `ZwSetValueKey`
+with an empty name (trailing NUL units dropped first, as NtSetValueKey in
+`ntoskrnl/config/ntapi.c` drops them) writes the key's unnamed default
+value; `ZwQueryValueKey` with an empty name reads it. The record format
+moves to version 2, which admits the empty name; version 1 records (no
+empty name) stay readable, and a version 1 record holding one is refused
+whole.
+
+**Chained interrupts (decision 2).** Up to four routines per host chain
+on its line (`native.h` `isrs[]`), in connection order, as
+`KeConnectInterrupt` (`ntoskrnl/ke/i386/irqobj.c`) inserts a shared object
+at the tail of the vector's list: the NDIS MiniportISR (shared,
+level-sensitive, as `ndis_mp_irq` admits it) and `IoConnectInterrupt`
+KSERVICE_ROUTINEs (up to `NDIS_NT_INTERRUPTS` = 4 objects). A second
+routine needs ShareVector on every connected one and on the new one, in
+the same Mode (else STATUS_INVALID_PARAMETER). A delivery walks the chain as
+`KiChainedDispatch`: level-sensitive stops at the first routine that
+recognises the interrupt; latched calls every routine and passes again
+while a pass recognised. The kernel's shared-line accounting then learns
+whether any routine recognised it, the DPCs of recognising MiniportISRs run
+in order, and the line is rearmed. Disconnecting one routine keeps the line
+armed while another remains; the last one detaches it.
+
+**SEH dispatch (decision 3)** (`seh.c`, `seh.h`). Sources: ReactOS
+`sdk/lib/rtl/i386/except.c` RtlDispatchException, `sdk/lib/rtl/
+exception.c` and `i386/except_asm.s` RtlUnwind, `ntoskrnl/ke/i386/
+traphdlr.c`, `ntoskrnl/ke/i386/exp.c` KiDispatchException, and
+`sdk/lib/crt/wine/except_i386.c` `_except_handler3` (the MSVC frame handler
+the pack's drivers import from NTOSKRNL.EXE).
+
+* The per-thread block: 8 KiB of host pool (the FS segment limit
+  `arch_w32_fs_encode` gives) whose NT_TIB holds ExceptionList
+  (EXCEPTION_CHAIN_END at start), StackBase/StackLimit (the dispatch
+  stacks' extent) and Self. `proc_task_switch` loads FS with it for a host
+  task (weak `ndis_user_tib`; a host task has no proc_thread, so the only
+  change there is the fallback when `t` is NULL), and `ndis_user_return`
+  gives the host's trap frame `CIUKI_W32_FS_SELECTOR`. The drivers' SEH
+  prologues (`push handler; push fs:[0]; mov fs:[0],esp`) work unchanged.
+* Which traps dispatch: those ReactOS dispatches in kernel mode: #DE
+  (STATUS_INTEGER_DIVIDE_BY_ZERO), #BP (STATUS_BREAKPOINT, address and
+  context Eip on the int3, three zero parameters), #OF
+  (STATUS_INTEGER_OVERFLOW), #UD (STATUS_ILLEGAL_INSTRUCTION), #GP on
+  RDMSR/WRMSR (STATUS_ACCESS_VIOLATION) and #PF (STATUS_ACCESS_VIOLATION,
+  parameters write flag and address), each only after every emulation (flag
+  sites, mediated stores, port and debug emulation) declined. The traps
+  ReactOS makes fatal (bound check, other #GP, alignment, segment, stack,
+  TSS, NMI) still quarantine.
+* The dispatch: the CONTEXT (CONTEXT_FULL) and EXCEPTION_RECORD go on the
+  faulting stack below its ESP, as KiDispatchException puts them on the
+  stack, with the EXCEPTION_POINTERS below. The kernel walks the chain from
+  the TIB; every record must lie on the faulting callback's own dispatch
+  stack, above the exception data, 4-aligned, above the previous one, and
+  below any NT callback-loop veneer frame still in progress on that stack
+  (the kernel tracks the loops, `ndis_seh_loop`), so unwinding never
+  abandons kernel-side loop state. A frame whose handler is the
+  `_except_handler3` veneer is searched natively (scope entries {previous
+  level, filter, handler}; enclosing levels must be outer ones); a filter
+  runs with the frame's EBP and the EXCEPTION_POINTERS as its argument, the
+  pointers also stored at [ebp-0x14]. Other handlers run as
+  `handler(ExceptionRecord, EstablisherFrame, ContextRecord,
+  DispatcherContext)`. EXCEPTION_CONTINUE_EXECUTION or
+  ExceptionContinueExecution resumes from the CONTEXT (as a filter may
+  have changed it); EXECUTE_HANDLER unwinds: each newer record is unwound
+  (EH3 frames by the local unwind, running `__finally` blocks with the try
+  level set to the enclosing one first; other handlers called once with
+  EXCEPTION_UNWINDING) and removed from the chain, then the target's own
+  inner `__finally` blocks run, its try level becomes the enclosing one and
+  the host continues in the `__except` block with the frame's EBP and its
+  saved ESP ([ebp-0x18]).
+* Driver routines run on the host's stack below the exception data
+  (at least 1 KiB of headroom, else the exception is unhandled), returning
+  into a stub in `_except_handler3`'s veneer slot that hands EAX to the
+  kernel (operation 0x5345, outside the export slots, accepted only from
+  the stub's address while a dispatch runs):
+
+  ```
+       1                                  BITS 32
+       2                                  handler3:
+       3 00000000 B801000000                  mov eax, 1
+       4 00000005 C3                          ret
+       5                                  stub:
+       6 00000006 89C1                        mov ecx, eax
+       7 00000008 BB45530000                  mov ebx, 0x5345
+       8 0000000D B80900444E                  mov eax, 0x4e440009
+       9 00000012 CD80                        int 0x80
+      10 00000014 0F0B                        ud2
+  ```
+
+  (NASM 3.02 listing; the veneer bytes are identical.)
+* Containment kept: no frame takes the exception, an invalid chain or
+  scope table, a handler outside the host's executable images,
+  ExceptionNestedException or a collided unwind, a fault inside a routine
+  the dispatch runs (no nested dispatch), more than 256 driver calls or
+  4,096 chain steps, or too little stack: the host is quarantined as
+  before, with the attempt record. A handled exception continues the
+  driver; the watchdog still bounds a filter that keeps returning
+  EXCEPTION_CONTINUE_EXECUTION on a faulting instruction.
+
+**PnP instance ids (decision 4).** The device-interface symbolic link's
+instance part is the device instance id the NT PnP manager gives a PCI
+function whose bus driver reports no UniqueID: `ntoskrnl/io/pnpmgr/
+devaction.c` IopCreateDeviceInstancePath prepends the parent devnode's
+ParentIdPrefix and `&` to the bus driver's BusQueryInstanceID;
+`pnpmgr.c` IopGetParentIdPrefix makes the prefix `"%lx&%lx"` of the
+parent's Level and `RtlComputeCrc32(0, its UTF-16 instance path)`
+(`sdk/lib/rtl/crc32.c`); the PCI bus driver's instance id is `"%02X"` of
+(device << 3 | function), followed by the same for every bridge up to the
+root bus (`drivers/bus/pcix/pci/id.c` PciQueryId). The parent of a bus-0
+function is the root PCI bus devnode, `ACPI\PNP0A03\0` at Level 3 under the
+ACPI HAL (Root\ACPI_HAL\0000, ACPI_HAL\PNP0C08\0) or `PCI_HAL\PNP0A03\0` at
+Level 2 under the standard PC HAL, chosen by whether the power provider is
+ACPI; a function on another bus hangs below the PCI-to-PCI or CardBus
+bridge whose secondary bus it is (read from the bridge's configuration
+space), whose own instance path is built the same way (depth at most 8).
+Example: an nForce MCP NIC at 00:04.0 on an ACPI machine registers
+`\??\PCI#VEN_10DE&DEV_0066&SUBSYS_...&REV_A1#3&609b8881&20#{guid}`.
+Note: Windows XP's own prefixes have a third field (`3&267a616a&0&20`)
+whose hash Microsoft does not document; ReactOS's two-field form is the one
+with published code and is the one used.
+
+**Several driver images in the real kernel host (first part of the
+remaining item).** The production host now carries the export drivers its
+driver imports (NVIDIA's NVNRM.SYS and NVSNPU.SYS for nvefd), as Windows'
+MiResolveImageReferences loads them (ReactOS `ntoskrnl/mm/ARM3/sysldr.c`):
+
+* `installed.c` plans them with `ndis_module_plan` (dependencies first),
+  each file from the installed package, else `<Windows>\SYSTEM32\DRIVERS`
+  (`ndis_package_driver_file`, where the INF's CopyFiles put it), read once
+  and released after the images are loaded. A missing export driver fails
+  the start, as it fails the importer's load on Windows.
+* `ndis_native_prepare` loads each one before the driver, against the
+  modules already loaded, at its own base (16 MiB above the driver's, 8 MiB
+  apart, below the runtime), with its own user-memory record (the host's
+  address space, its own pages and pins) and its own flag table; the shared
+  relocation workspace is reused load after load. The driver's pages are
+  what the modules leave of the reservation. Pre-entry discard unloads them
+  importers first; quarantine retains them with the driver
+  (`ndis_native_retain_memory`); the host's ownership check covers them.
+* Flag sites, mediated stores, the INS preflight, the write probe and the
+  flag-validity check select the image an address lies in
+  (`ndis_host_image_at`, `ndis_host_flags_valid`); `ntimage_executable`
+  already admitted the module set's code.
+* `DllInitialize(RegistryPath)` of each export driver that exports one runs
+  in the host at PASSIVE_LEVEL, dependencies first, before the driver's
+  DriverEntry, with RegistryPath
+  `\Registry\Machine\System\CurrentControlSet\Services\<base name without
+  extension>`, freed after the call, as MmCallDllInitialize does; a failure
+  status fails the start and stops the host; no answer within 2 s is a
+  hang.
+* The export drivers' INIT sections are discarded with the driver's, after
+  MiniportInitialize returns.
+
+Not yet: DllUnload at an orderly stop (the host is released as a whole),
+and the nvnetbus bus-driver host (the next item).

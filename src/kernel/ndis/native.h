@@ -7,6 +7,24 @@
 #include "nt_services.h"
 #include "ndis_services.h"
 struct ndis_native;
+/* fx-ndis round 24: an export driver loaded into the host before the driver
+ * that imports it (ntimage.h module set, Windows' MiResolveImageReferences):
+ * its image, its own user-memory record (the host's address space, its own
+ * execution base and pages) and its own flag table. Boot-pinned storage the
+ * caller owns; retained with the host when the host is retained. */
+struct ndis_native_module {
+    struct ntimage image;
+    struct ndis_user_memory memory;
+    struct ndis_flag_table flags;
+    char name[NDIS_MODULE_NAME];
+};
+struct ndis_native_module_source { const char *name;const void *file;uint32_t bytes;struct ndis_native_module *module; };
+/* Export drivers sit 16 MiB above the driver's base, 8 MiB apart (each
+ * image at most NDIS_IMAGE_LIMIT), below the runtime. */
+#define NDIS_MODULE_OFFSET 0x01000000u
+#define NDIS_MODULE_STRIDE 0x00800000u
+/* fx-ndis round 24: routines one host may chain on its interrupt line. */
+#define NDIS_NATIVE_ISRS 4u
 /* The F6 network promise (docs/design/ndis-admission.md): every MM_NET page,
  * the lwIP region included, stays within 1024 pages (4 MiB). The driver host's
  * expansion pool and its bookkeeping are charged against it page by page. */
@@ -52,15 +70,25 @@ struct ndis_native {
     int port_claim[6];gen_t port_generation[6];
     unsigned port_count;
     gen_t irq_generation;
+    /* isr/dpc: a MiniportISR registration made before ndis_native_bind
+     * (connected at bind); the live routines are the chain below. */
     uint32_t isr, dpc, irq_delivery, isr_callback,dpc_callback;
     uint32_t shared_address,adapter_context,callback_token[NDIS_RING_SLOTS];
     uint32_t result_token[NDIS_RING_SLOTS],result[NDIS_RING_SLOTS];
     bool irq_attached,detach_pending,retained,irq_accounted,dpc_phase;
-    /* fx-ndis round 23: the line is bound to an IoConnectInterrupt
-     * KSERVICE_ROUTINE: isr is Routine(service_object, adapter_context), its
-     * BOOLEAN result the recognition; no DPC phase (the routine queues its
-     * own KDPC). */
-    bool service_isr;uint32_t service_object;
+    /* fx-ndis round 24 (lead decision 2): the routines connected to the
+     * host's line, chained as Windows chains interrupt objects on one vector
+     * (ReactOS 0.4.15 ntoskrnl/ke/i386/irqobj.c KeConnectInterrupt,
+     * KiChainedDispatch): in connection order; NDIS MiniportISR entries
+     * (isr(&recognized, &queue_dpc, context), then dpc(context)) and
+     * IoConnectInterrupt KSERVICE_ROUTINEs (isr(object, context), BOOLEAN in
+     * AL, no DPC phase: the routine queues its own KDPC). A delivery walks
+     * isr_at: level-sensitive stops at the first routine that recognises it;
+     * latched walks every routine and passes again while one recognised
+     * (isr_pass). Recognising routines that asked for a DPC (dpc_owed, bit
+     * per entry) run their DPCs in order before the line is rearmed. */
+    struct ndis_native_isr { uint32_t isr,dpc,context,object;bool live,service,shared,latched; } isrs[NDIS_NATIVE_ISRS];
+    uint8_t isr_at,dpc_owed;bool isr_any,isr_pass;
     bool bringup_passed;
     void *worker_context;
     void (*wake_worker)(void *);
@@ -82,6 +110,12 @@ struct ndis_native {
      * for the adapter's boot lifetime across host restarts. */
     struct ndis_config_write *config_writes;
     uint32_t config_write_bytes;
+    /* fx-ndis round 24: volatile keys (boot lifetime, charged to the bytes above). */
+    struct ndis_config_volatile *config_volatile;
+    /* fx-ndis round 24: the export drivers of this host, dependencies first. */
+    struct ndis_native_module *modules[NDIS_HOST_MODULES];
+    unsigned module_count;
+    struct ndis_module_set module_set;
     /* fx-ndis round 21 (lead decision 1): the values persist in the
      * package's sealed SYSTEM-store record (config_store.h). sequence counts
      * successful writes (loaded from the record), persisted the sequence
@@ -101,8 +135,17 @@ void ndis_native_poll(struct ndis_native *);
 void ndis_native_tick(struct ndis_native *);
 int ndis_native_enqueue(struct ndis_native *,enum ndis_host_kind,uint32_t address,
                          unsigned argc,const uint32_t *arguments,uint64_t now,uint32_t *token);
+/* NDIS MiniportISR registration (context n->adapter_context), shared and
+ * level-sensitive as ndis_mp_irq admits it, and its removal. */
 int ndis_native_irq_bind(struct ndis_native *,uint32_t isr,uint32_t dpc);
 int ndis_native_irq_unbind(struct ndis_native *);
+/* fx-ndis round 24: connect a routine to the chain (KeConnectInterrupt's
+ * rule: a second routine only when every connected one and the new one
+ * share the vector in the same mode), or disconnect the entry whose
+ * service object (KSERVICE) or isr (NDIS, object 0) matches. Disconnection
+ * needs no delivery in progress; the last one detaches the line. */
+int ndis_native_irq_connect(struct ndis_native *,const struct ndis_native_isr *);
+int ndis_native_irq_disconnect(struct ndis_native *,bool service,uint32_t key);
 int ndis_native_miniport_init(struct ndis_native *);
 int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t token,uint32_t *result);
 /* fx-ndis round 23: the written-value store (native_ndis.c) for the NT
@@ -110,6 +153,8 @@ int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t to
 uint32_t ndis_native_config_write(void *,const char *key,const char *name,uint32_t type,uint32_t bytes,
                                   int (*fill)(void *,uint8_t *,uint32_t),void *fill_context);
 int ndis_native_config_value(void *,unsigned index,struct ndp_value_view *out);
+/* fx-ndis round 24: volatile keys (nt_services.h config_key's operations). */
+int ndis_native_config_key(void *,const char *key,unsigned op);
 /* \\Callback\\PowerState producer (task context, bounded): every live host's
  * registrations are called with (PO_CB_SYSTEM_STATE_LOCK, entering_s0) before
  * CiukiOS leaves S0 (standby, shutdown, restart) and after it re-enters S0. */
@@ -129,7 +174,11 @@ void ndis_native_callback_result(struct ndis_native *,const struct ndis_host_eve
 /* Bounded resident payload copy; uses the same original live ledger pin. */
 int ndis_native_prepare(struct ndis_native *,struct ntimage *,const void *file,uint32_t bytes,
                          const char *name,uint32_t generation,uint32_t reserved_bytes,
-                         uint32_t image_base,uint32_t runtime_base);
+                         uint32_t image_base,uint32_t runtime_base,
+                         const struct ndis_native_module_source *modules,unsigned module_count);
+/* fx-ndis round 24: every image of the host (the driver's and its export
+ * drivers') kept as quarantine keeps it. */
+void ndis_native_retain_memory(struct ndis_native *);
 /* Pre-entry rollback only; quarantined/entered memory is retained. */
 int ndis_native_discard(struct ndis_native *);
 int ndis_native_init_hold(struct ndis_native *,bool acquire);

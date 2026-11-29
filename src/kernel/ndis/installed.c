@@ -42,6 +42,9 @@ struct installed {
     uint32_t probe_token;
     uint64_t fault_retry,config_retry;
     uint8_t peer_mac[6],peer_ip[4],frame[NDIS_RING_FRAME];
+    /* fx-ndis round 24: export-driver records (network-owned pages, reused
+     * by a later start of this adapter while no image of theirs is loaded). */
+    struct ndis_native_module *module[NDIS_HOST_MODULES];
     bool prepared,claimed,control_busy,fault_marked,config_blocked;
 };
 static struct installed *installed[NDIS_HOST_MAX];
@@ -69,7 +72,7 @@ static void stop(void *ctx,const char *why)
     else if(s->claimed) {
         uint16_t before,after;(void)ndis_pci_disable(&s->pci,&before,&after);
         for(unsigned i=0;i<s->claim_count;i++) (void)registry_quarantine(s->claims[i],s->generations[i]);
-        n->retained=n->memory.retained=true;
+        ndis_native_retain_memory(n);
     } else if(s->prepared) (void)ndis_native_discard(n);
     if(n->netif) { n->netif->running=n->netif->ready=false;n->netif->quarantined=true;n->netif->reason=s->reason;net_state_changed(); }
 }
@@ -161,6 +164,90 @@ static void persist_config(struct installed *s,uint64_t now)
     if(!e) n->config_persisted=sequence;
     else if(e==-ESTALE || e==-EINVAL) { s->config_blocked=true;klog("[ndis] %s: written configuration not kept (%d)",s->owner,e); }
 }
+/* fx-ndis round 24: the export drivers the driver imports (NVIDIA's
+ * NVNRM.SYS, NVSNPU.SYS), loaded into the same host first as Windows'
+ * MiResolveImageReferences loads them (ReactOS 0.4.15 ntoskrnl/mm/ARM3/
+ * sysldr.c): each file from the installed package, else
+ * <Windows>\SYSTEM32\DRIVERS (ndis_package_driver_file, where the INF's
+ * CopyFiles put it), read once and kept until the host's images are loaded. */
+struct module_files {
+    const struct ndp_manifest *package;unsigned count;
+    struct { char name[NDIS_MODULE_NAME];void *file;uint32_t bytes; } file[NDIS_HOST_MODULES*2];
+};
+static int module_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes)
+{
+    struct module_files *m=ctx;char name[NDIS_MODULE_NAME];
+    if(!ndis_module_name(module,name)) return 0;
+    for(unsigned i=0;i<m->count;i++) if(!strncmp(m->file[i].name,name,NDIS_MODULE_NAME)) {
+        *file=m->file[i].file;*bytes=m->file[i].bytes;return 1;
+    }
+    uint32_t size=0;
+    if(m->count==NDIS_HOST_MODULES*2 || ndis_package_driver_file(m->package,name,0,0,0,&size) || !size || size>NDIS_IMAGE_LIMIT) return 0;
+    void *data=desktop_buffer_alloc(size,MM_NET);
+    if(!data) return 0;
+    uint32_t got=0;
+    if(ndis_package_driver_file(m->package,name,0,data,size,&got) || got!=size) { desktop_buffer_free(data,size,MM_NET);return 0; }
+    memcpy(m->file[m->count].name,name,NDIS_MODULE_NAME);m->file[m->count].file=data;m->file[m->count].bytes=size;m->count++;
+    *file=data;*bytes=size;return 1;
+}
+static void module_files_free(struct module_files *m)
+{ for(unsigned i=0;i<m->count;i++) desktop_buffer_free(m->file[i].file,m->file[i].bytes,MM_NET);m->count=0; }
+static int modules_plan(struct installed *s,const void *file,uint32_t bytes,struct module_files *files,
+                        struct ndis_native_module_source *sources,unsigned *count)
+{
+    struct ndis_module_plan plan;const char *why=0;*count=0;
+    if(!ndis_module_plan(s->package->files[s->package->binary].name,file,bytes,module_fetch,files,&plan,&why)) {
+        klog("[ndis] %s: export driver %s not loaded (%s)",s->owner,plan.failed,why?why:"module-plan");return 0;
+    }
+    for(unsigned i=0;i<plan.count;i++) {
+        if(s->module[i] && s->module[i]->image.loaded) return 0;       /* still held by a retained host */
+        if(!s->module[i] && !(s->module[i]=desktop_buffer_alloc(sizeof(*s->module[i]),MM_NET))) return 0;
+        memset(s->module[i],0,sizeof(*s->module[i]));
+        const void *data;uint32_t size;
+        if(!module_fetch(files,plan.name[i],&data,&size)) return 0;
+        sources[i]=(struct ndis_native_module_source){plan.name[i],data,size,s->module[i]};
+    }
+    *count=plan.count;return 1;
+}
+/* MmCallDllInitialize: DllInitialize(RegistryPath) of each export driver
+ * that exports one, dependencies first, at PASSIVE_LEVEL in the host before
+ * the driver's DriverEntry, RegistryPath "\Registry\Machine\System\
+ * CurrentControlSet\Services\<base name without extension>" (freed after
+ * the call, as the loader frees it). A failure status fails the start, as
+ * it fails the importer's load on Windows; no answer within 2 s is a hang. */
+static int modules_initialize(struct installed *s)
+{
+    struct ndis_native *n=&s->native;
+    for(unsigned i=0;i<n->module_count;i++) {
+        const struct ntimage *image=&n->modules[i]->image;
+        uint32_t routine=ntimage_dll_initialize(image);
+        if(!routine) continue;
+        char key[128],base[NDIS_MODULE_NAME];uint16_t text[128];size_t units,required;
+        memcpy(base,n->modules[i]->name,NDIS_MODULE_NAME);
+        for(char *c=base;*c;c++) if(*c=='.') { *c=0;break; }
+        ksnprintf(key,sizeof(key),"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\%s",base);
+        if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),key,strlen(key)+1,text,sizeof(text),&units,&required)!=CIUKI_ANSI_OK) return 0;
+        uint32_t path=ndis_nt_pool(&n->nt,0,8+(uint32_t)units,0x7273644cu),token=0,status=0;   /* 'Ldsr' */
+        struct ndis_nt_string string={(uint16_t)(units-2),(uint16_t)units,path+8};
+        if(!path || !n->nt.ops.write(n,path,&string,8) || !n->nt.ops.write(n,path+8,text,(uint32_t)units) ||
+           !ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,routine,1,&path,ndis_execution_now(),&token)) return 0;
+        uint64_t end=ndis_execution_now()+2000000;bool done=false;
+        while(!done && ndis_host_live(&n->host) && ndis_execution_now()<end) {
+            ndis_native_poll(n);done=ndis_native_take_result(n,n->host.generation,token,&status);
+            if(!done) task_sleep_ms(1);
+        }
+        if(!done) {
+            if(ndis_host_live(&n->host)) ndis_host_stop(&n->host,"dll-initialize-hang",0,routine,ndis_execution_now());
+            return 0;
+        }
+        (void)ndis_nt_free(&n->nt,path);
+        if(status&0x80000000u) {
+            klog("[ndis] %s: %s DllInitialize failed (%x)",s->owner,n->modules[i]->name,status);
+            ndis_host_stop(&n->host,"dll-initialize-failed",0,routine,ndis_execution_now());return 0;
+        }
+    }
+    return 1;
+}
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
@@ -170,8 +257,13 @@ static int start(void *ctx)
     uint32_t remaining=used<NDIS_NET_BUDGET_PAGES?(NDIS_NET_BUDGET_PAGES-used)*4096u:0;
     n->memory.flag_table=&s->flags;n->memory.flag_workspace=&s->workspace;
     s->workspace.context=s;s->workspace.allocate=workspace_allocate;s->workspace.release=workspace_release;
-    int ok=ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
-        ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE);
+    struct module_files *files=desktop_buffer_alloc(sizeof(*files),MM_NET);
+    struct ndis_native_module_source sources[NDIS_HOST_MODULES];unsigned module_count=0;
+    if(files) { memset(files,0,sizeof(*files));files->package=s->package; }
+    int ok=files && ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
+        modules_plan(s,file,bytes,files,sources,&module_count) &&
+        ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE,sources,module_count);
+    if(files) { module_files_free(files);desktop_buffer_free(files,sizeof(*files),MM_NET); }
     desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
     s->prepared=true;n->worker_context=s;n->wake_worker=wake;n->complete_tx=tx_done;
     /* Claims become active before any decode/port grant. Hardware is still
@@ -211,6 +303,7 @@ static int start(void *ctx)
     if(!driver || !path || !n->nt.ops.write(n,driver,object,sizeof(object)) || !n->nt.ops.write(n,path,&string,8) ||
        !n->nt.ops.write(n,path+8,text,(uint32_t)units)) return 0;
     if(!restore_config(s)) return 0;
+    if(!modules_initialize(s)) return 0;
     reason(s,"initializing");return ndis_native_miniport_start(n,driver,path);
 }
 static int initialized(void *ctx)

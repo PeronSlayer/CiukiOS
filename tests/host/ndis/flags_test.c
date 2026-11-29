@@ -976,9 +976,58 @@ static void code_debug_and_block(void)
            "(branch into it, entry inside, IAT elsewhere refused) or by reachability (PUSH/MOV-store/MOV-then-store roots, "
            "table bases no roots, data roots shrink the block, no allocator no block)\n");
 }
+/* fx-ndis round 24: a host holding its driver and an export driver
+ * (module set): sites, stores and validity follow the image an address is in. */
+static uint8_t module_memory[8192];
+static struct ndis_flag_table module_table;
+static struct ntimage module_image;
+static struct ndis_module_set module_set;
+static int read_both(void *c,uint32_t at,void *out,uint32_t n)
+{
+    if(at>=0x200000 && at-0x200000<=sizeof(module_memory) && n<=sizeof(module_memory)-(at-0x200000)) {
+        memcpy(out,module_memory+(at-0x200000),n);return 1;
+    }
+    return read_mem(c,at,out,n);
+}
+static void module_images(void)
+{
+    setup();memory[0]=0x9c;patch();
+    memset(module_memory,0x90,sizeof(module_memory));memset(&module_table,0,sizeof(module_table));
+    module_image=(struct ntimage){.loaded=true,.hash={43},.platform={.user_host=true,.flag_table=&module_table},
+        .pe={.image=module_memory,.base=0x200000,.size=sizeof(module_memory),.section_count=2,
+        .sections={{.rva=0,.span=128,.flags=0x60000000},{.rva=4096,.span=128,.flags=0xc0000000}}}};
+    module_memory[0]=0x9c;module_memory[8]=0x9d;
+    assert(ndis_flags_patch(&module_image.pe,&module_table,&workspace,module_image.hash) && module_table.count==2);
+    module_set=(struct ndis_module_set){0};assert(ndis_module_add(&module_set,&module_image,"NVNRM.SYS"));
+    image.platform.modules=&module_set;
+    assert(ndis_host_image_at(&host,0x100010)==&image && ndis_host_image_at(&host,0x200010)==&module_image &&
+           !ndis_host_image_at(&host,0x180000) && !ndis_host_image_at(&host,0x202000));
+    assert(ndis_host_flags_valid(&host));
+    /* The export driver's PUSHFD/POPFD sites, found in its own table. */
+    const struct ndis_flag_access both={0,read_both,write_mem,probe_mem,0};
+    struct trap_frame tf={.cs=0x1b,.eflags=0x246,.user_esp=0x104000,.vector=3,.eip=0x200001};
+    assert(ndis_flags_breakpoint(&host,&tf,&both) && tf.user_esp==0x103ffc && pe_u32(memory+0x3ffc)==0x246);
+    tf.vector=3;tf.eip=0x200009;assert(ndis_flags_breakpoint(&host,&tf,&both) && tf.user_esp==0x104000);
+    tf.vector=3;tf.eip=0x200011;assert(!ndis_flags_breakpoint(&host,&tf,&both));   /* no site there */
+    /* Stores into its writable section; its sites protected; outside every image refused. */
+    uint8_t data[4]={1,2,3,4};
+    assert(ndis_flags_store(&host,0x201000,data,4) && !memcmp(module_memory+4096,data,4));
+    assert(!ndis_flags_store(&host,0x200010,data,1));                              /* read-only code */
+    module_image.pe.sections[0].flags|=0x80000000u;
+    data[0]=0x9c;assert(!ndis_flags_store(&host,0x200000,data,1) && module_memory[0]==0xcc); /* its own site */
+    data[0]=0x90;assert(ndis_flags_store(&host,0x200001,data,1));
+    module_image.pe.sections[0].flags&=~0x80000000u;
+    assert(!ndis_flags_writable(&host,0x180000,4));
+    /* A changed site in either image invalidates the host. */
+    module_memory[8]=0x9d;assert(!ndis_host_flags_valid(&host));module_memory[8]=0xcc;assert(ndis_host_flags_valid(&host));
+    memory[0]=0x9c;assert(!ndis_host_flags_valid(&host));memory[0]=0xcc;
+    image.platform.modules=0;
+    puts("PASS round 24 multi-image host: sites, stores and validity by image (driver and export driver flag tables)");
+}
 int main(void)
 {
     padding_and_rollback();
+    module_images();
     relocation_growth();
     code_strings_rule();
     code_debug_and_block();

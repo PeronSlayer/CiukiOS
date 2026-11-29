@@ -1787,12 +1787,14 @@ static void round22_nt_services(void)
 enum { R23_CONNECT=151,R23_DISCONNECT,R23_GET_DMA,R23_PUT_DMA,R23_ALLOC_COMMON,R23_FREE_COMMON,R23_ALLOC_CHANNEL,
        R23_FLUSH=160,R23_FREE_CHANNEL,R23_FREE_MAP,R23_MAP_TRANSFER,R23_ALIGNMENT,R23_COUNTER,R23_GET_SG,R23_PUT_SG=169,
        R23_CREATE_KEY,R23_SET_VALUE,R23_QUERY };
-static unsigned r23_connects,r23_disconnects;static bool r23_refuse;static uint32_t r23_routine,r23_context,r23_object;
-static int r23_connect(void *ctx,bool install,uint32_t routine,uint32_t context,uint32_t object)
+static unsigned r23_connects,r23_disconnects;static bool r23_refuse,r23_shared,r23_latched;
+static uint32_t r23_routine,r23_context,r23_object,r23_released;
+static int r23_connect(void *ctx,bool install,uint32_t routine,uint32_t context,uint32_t object,bool shared,bool latched)
 {
     (void)ctx;
-    if(install) { if(r23_refuse) return 0;r23_connects++;r23_routine=routine;r23_context=context;r23_object=object;return 1; }
-    assert(object==r23_object);r23_disconnects++;return 1;
+    if(install) { if(r23_refuse) return 0;r23_connects++;r23_routine=routine;r23_context=context;r23_object=object;
+                  r23_shared=shared;r23_latched=latched;return 1; }
+    r23_released=object;r23_disconnects++;return 1;
 }
 /* A callback loop's phase 0 (a stdcall entry's arguments at frame+56) and phase 1. */
 static uint64_t r23_loop0(unsigned op,const uint32_t *p,unsigned n)
@@ -1858,10 +1860,26 @@ static void round23_interrupt_dma(unsigned *faults)
     assert(rd(0,object,k,0x40) && pe_u16(k)==22 && pe_u16(k+2)==0x1e4 && pe_u32(k+4)==object+4 && pe_u32(k+0xc)==0x100000+DPC &&
            pe_u32(k+0x10)==0x5150 && pe_u32(k+0x18)==UINT32_MAX && pe_u32(k+0x1c)==object+0x14 && pe_u32(k+0x24)==0x3b &&
            k[0x28]==16 && k[0x29]==16 && k[0x2b]==1 && k[0x2d]==1 && !pe_u32(k+0x30) && pe_u32(k+0x38)==UINT32_MAX);
-    /* A second connection, another vector, one processor, IRQL rules, FloatingSave. */
-    uint32_t again=0x77;assert(wr(0,out,&again,4) && nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID && rd(0,out,&again,4) && !again);
-    assert(nt_op(R23_DISCONNECT,&object,1)==0 && r23_disconnects==1 && !services.interrupt.live && !ndis_nt_allocation_at(&r,object));
-    uint32_t bad[6][2]={{4,0x3a},{9,0},{6,15},{10,1},{5,32},{7,2}};
+    assert(r23_shared && !r23_latched);
+    /* Round 24 (lead decision 2): further connections chain on the line (the
+     * native owner decides sharing; four objects per host); a refused
+     * chaining (ShareVector or Mode differ) is STATUS_INVALID_PARAMETER. */
+    uint32_t chained[3];
+    for(unsigned i=0;i<3;i++) {
+        c[2]=0x5151+i;assert(nt_op(R23_CONNECT,c,11)==0 && rd(0,out,&chained[i],4) && chained[i] && chained[i]!=object && r23_object==chained[i]);
+    }
+    uint32_t again=0x77;assert(wr(0,out,&again,4) && nt_op(R23_CONNECT,c,11)==0xc000009au && rd(0,out,&again,4) && !again);
+    assert(nt_op(R23_DISCONNECT,&chained[1],1)==0 && r23_released==chained[1] && !ndis_nt_allocation_at(&r,chained[1]));
+    c[7]=1;c[8]=0;assert(nt_op(R23_CONNECT,c,11)==0 && r23_latched && !r23_shared);   /* Mode and ShareVector reach the owner */
+    assert(rd(0,out,&chained[1],4) && nt_op(R23_DISCONNECT,&chained[1],1)==0);
+    r23_refuse=true;assert(nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID && rd(0,out,&again,4) && !again);r23_refuse=false;
+    c[7]=0;c[8]=1;c[2]=0x5150;
+    assert(nt_op(R23_DISCONNECT,&chained[0],1)==0 && nt_op(R23_DISCONNECT,&chained[2],1)==0);
+    r23_disconnects=0;
+    assert(nt_op(R23_DISCONNECT,&object,1)==0 && r23_disconnects==1 && r23_released==object && !ndis_nt_allocation_at(&r,object));
+    for(unsigned i=0;i<NDIS_NT_INTERRUPTS;i++) assert(!services.interrupt[i].live);
+    /* Another vector, one processor, IRQL rules, FloatingSave. */
+    uint32_t bad[6][2]={{4,0x3a},{9,0},{6,15},{10,1},{5,32},{7,2}};r23_connects=1;
     for(unsigned i=0;i<6;i++) {
         uint32_t x[11];memcpy(x,c,sizeof(x));x[bad[i][0]]=bad[i][1];if(bad[i][0]==5 && bad[i][1]==32) x[6]=32;
         assert(nt_op(R23_CONNECT,x,11)==NDIS_NT_INVALID && r23_connects==1);
@@ -1970,7 +1988,7 @@ static void round23_registry(unsigned *faults)
     unsigned w=0;while(!(written[w].live && !strcmp(written[w].name,"Names"))) w++;
     assert(written[w].bytes==5 && !memcmp(written[w].data,"a\0b\0\0",5));
     uint16_t outside[2]={0x0100,0};assert(r23_set(buf,root,"Wide",NDP_STRING,outside,4)==NDIS_NT_INVALID);
-    assert(r23_set(buf,root,"Odd",NDP_STRING,hello,3)==NDIS_NT_INVALID && r23_set(buf,root,"",NDP_DWORD,&five,4)==NDIS_NT_INVALID);
+    assert(r23_set(buf,root,"Odd",NDP_STRING,hello,3)==NDIS_NT_INVALID);
     uint32_t sv[6]={0x7777,buf+592,0,4,buf+800,4};assert(nt_op(R23_SET_VALUE,sv,6)==0xc0000008u);
     /* RtlQueryRegistryValues, DIRECT entries (NVNRM.SYS's form) relative to SERVICES. */
     uint32_t table=ndis_nt_pool(&r,0,28*8,2),dw=ndis_nt_pool(&r,0,16,3),ustr=ndis_nt_pool(&r,0,8,4),def=ndis_nt_pool(&r,0,4,5);
@@ -2029,6 +2047,56 @@ static void round23_registry(unsigned *faults)
     }
     written_reset();
 }
+/* fx-ndis round 24 (lead decision 1): volatile keys and the default value
+ * through ZwCreateKey/ZwSetValueKey; the store's volatile set modelled as
+ * native_ndis.c keeps it (boot lifetime). */
+static char r24_volatile[4][136];static unsigned r24_volatiles;static bool r24_full;
+static bool ciuki_ndis_ansi_prefix_r24(const char *a,const char *b,size_t n)
+{ char x[136];if(n>=sizeof(x)) return false;memcpy(x,a,n);x[n]=0;return ciuki_ndis_ansi_compare(x,b,0); }
+static bool r24_under(const char *key,const char *base)
+{ size_t n=strlen(base);return strlen(key)>=n && ciuki_ndis_ansi_prefix_r24(key,base,n) && (!key[n] || key[n]=='\\'); }
+static int r24_config_key(void *ctx,const char *key,unsigned op)
+{
+    (void)ctx;
+    for(unsigned i=0;i<r24_volatiles;i++) {
+        if(op==NDIS_CONFIG_KEY_EXISTS && r24_under(r24_volatile[i],key)) return 1;
+        if(op!=NDIS_CONFIG_KEY_EXISTS && r24_under(key,r24_volatile[i])) return 1;
+    }
+    if(op!=NDIS_CONFIG_KEY_MARK || r24_full || r24_volatiles==4) return 0;
+    strcpy(r24_volatile[r24_volatiles++],key);return 1;
+}
+static void round24_registry(void)
+{
+    r23_registry_setup();services.config_key=r24_config_key;r24_volatiles=0;r24_full=false;
+    uint32_t buf=ndis_nt_pool(&r,0,2048,1),root,vol,child,again,disposition,result,v[8];assert(buf);
+    assert(r23_create(buf,0,r23_root,0,&root,&disposition)==0);
+    /* REG_OPTION_VOLATILE: the store records the key; children must be volatile too. */
+    assert(r23_create(buf,root,"Vol",1,&vol,&disposition)==0 && disposition==1 && r24_volatiles==1 && !strcmp(r24_volatile[0],"service/Vol"));
+    assert(r23_create(buf,root,"Vol\\Child",0,&again,&disposition)==0xc0000181u && !again);    /* STATUS_CHILD_MUST_BE_VOLATILE */
+    assert(r23_create(buf,root,"Vol\\Child",1,&child,&disposition)==0 && disposition==1 && r24_volatiles==1); /* covered by its parent */
+    assert(r23_create(buf,root,"Vol",0,&again,&disposition)==0 && disposition==2 && r24_volatiles==1); /* existing: the option is ignored */
+    assert(r23_create(buf,root,"Durable",1,&again,&disposition)==0);r24_volatiles--;          /* (forget it again) */
+    uint32_t seven=7;assert(r23_set(buf,child,"Live",NDP_DWORD,&seven,4)==0 && !strcmp(written[0].key,"service/Vol\\Child"));
+    /* A host restart in the same boot: created keys are gone, volatile keys remain (boot lifetime). */
+    for(unsigned i=0;i<NDIS_NT_CREATED_KEYS;i++) services.created[i].live=false;
+    assert(reg_open(buf,root,"VOL",&again)==0 && again);
+    r24_full=true;assert(r23_create(buf,root,"Vol2",1,&again,&disposition)==0xc000009au && !again);r24_full=false;
+    /* The unnamed default value: an empty name, or one of NUL units only, written and read back. */
+    uint32_t five=5;assert(r23_set(buf,root,"",NDP_DWORD,&five,4)==0);
+    unsigned w=0;while(!(written[w].live && !strcmp(written[w].key,"service/") && !written[w].name[0])) w++;
+    assert(reg_query(buf,root,"",2,64,&result)==0 && rd(0,buf+700,v,16) && v[1]==4 && v[2]==4 && v[3]==5);
+    uint16_t nul_name[3]={'X',0,0};struct ndis_nt_string name={6,6,buf+600};
+    assert(wr(0,buf+592,&name,8) && wr(0,buf+600,nul_name,6) && wr(0,buf+800,&seven,4));
+    uint32_t sv[6]={root,buf+592,0,NDP_DWORD,buf+800,4};assert(nt_op(R23_SET_VALUE,sv,6)==0);
+    assert(reg_query(buf,root,"X",2,64,&result)==0 && rd(0,buf+700,v,16) && v[3]==7);         /* trailing NULs dropped */
+    uint16_t zero_name[2]={0,0};name.length=name.maximum=4;assert(wr(0,buf+592,&name,8) && wr(0,buf+600,zero_name,4));
+    five=6;assert(wr(0,buf+800,&five,4) && nt_op(R23_SET_VALUE,sv,6)==0);
+    assert(reg_query(buf,root,"",2,64,&result)==0 && rd(0,buf+700,v,16) && v[3]==6);         /* the default again */
+    /* Without the optional store hook a volatile key cannot be kept: STATUS_INSUFFICIENT_RESOURCES. */
+    services.config_key=0;assert(r23_create(buf,root,"Plain",1,&again,&disposition)==0xc000009au);
+    assert(ndis_host_live(&h));written_reset();
+    puts("PASS NT round 24 registry: REG_OPTION_VOLATILE keys (boot lifetime, CHILD_MUST_BE_VOLATILE, existing keys), default value (empty or NUL-only names)");
+}
 /* fx-ndis round 23: nvnetbus.sys's group, operations 175-194. */
 enum { R23_CREATE_DEVICE=175,R23_DELETE_DEVICE,R23_ATTACH,R23_DETACH,R23_ATTACHED_REF,R23_REGISTER_IF,R23_IF_STATE,
        R23_INVALIDATE,R23_PO_CALL,R23_PO_START=186,R23_PO_SET,R23_PO_REQUEST,R23_PROBE=191,R23_UNLOCK,R23_SWPRINTF };
@@ -2045,6 +2113,13 @@ static uint32_t r23_device(uint32_t driver,uint32_t extension,uint32_t name,uint
 {
     uint32_t out=ndis_nt_pool(&r,0,4,0x45),a[7]={driver,extension,name,type,0,exclusive,out},device;
     assert(nt_op(R23_CREATE_DEVICE,a,7)==0 && rd(0,out,&device,4) && device);return device;
+}
+static bool r24_pnp_fail;
+static int r24_pnp(void *ctx,char *parent,unsigned pcap,uint8_t *level,char *instance,unsigned icap)
+{
+    (void)ctx;if(r24_pnp_fail) return 0;
+    snprintf(parent,pcap,"PCI\\VEN_8086&DEV_244E&SUBSYS_00000000&REV_81\\3&609b8881&F0");*level=4;
+    snprintf(instance,icap,"00F0");return 1;
 }
 static void round23_bus(unsigned *faults)
 {
@@ -2118,9 +2193,17 @@ static void round23_bus(unsigned *faults)
     uint32_t g=ndis_nt_pool(&r,0,16,0x4a),str=ndis_nt_pool(&r,0,8,0x4b);assert(wr(0,g,guid,16));
     uint32_t ri[4]={r21_pdo,g,0,str};assert(nt_op(R23_REGISTER_IF,ri,4)==0);
     struct ndis_nt_string link;assert(rd(0,str,&link,8) &&
-        r23_wide_at(link.buffer,"\\??\\PCI#VEN_10EC&DEV_8139&SUBSYS_813910EC&REV_10#3&ciuki&0&19#{1a3e09be-1e45-494b-9174-d7385b45bbf5}"));
+        r23_wide_at(link.buffer,"\\??\\PCI#VEN_10EC&DEV_8139&SUBSYS_813910EC&REV_10#3&609b8881&19#{1a3e09be-1e45-494b-9174-d7385b45bbf5}")); /* round 24: Level&crc32(ACPI\PNP0A03\0)&devfn */
     uint32_t again=ndis_nt_pool(&r,0,8,0x4c);ri[3]=again;assert(nt_op(R23_REGISTER_IF,ri,4)==0);
     struct ndis_nt_string link2;assert(rd(0,again,&link2,8) && link2.length==link.length && link2.buffer!=link.buffer);
+    /* Round 24 (lead decision 4): below a bridge, the parent is the bridge's devnode and the instance id
+     * carries every device/function up to the root bus (ReactOS pcix PciQueryId, IopGetParentIdPrefix). */
+    static const uint8_t guid2[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    assert(wr(0,g,guid2,16));services.pnp_instance=r24_pnp;ri[3]=again;assert(nt_op(R23_REGISTER_IF,ri,4)==0);
+    assert(rd(0,again,&link2,8) && r23_wide_at(link2.buffer,
+        "\\??\\PCI#VEN_10EC&DEV_8139&SUBSYS_813910EC&REV_10#4&90bbf7c0&00F0#{04030201-0605-0807-090a-0b0c0d0e0f10}"));
+    r24_pnp_fail=true;assert(nt_op(R23_REGISTER_IF,ri,4)==0xc000009au);r24_pnp_fail=false;
+    services.pnp_instance=0;assert(wr(0,g,guid,16));
     ri[0]=fdo;assert(nt_op(R23_REGISTER_IF,ri,4)==0xc0000010u);
     uint32_t st[2]={str,1};assert(nt_op(R23_IF_STATE,st,2)==0 && services.interface[0].enabled);
     st[1]=0;assert(nt_op(R23_IF_STATE,st,2)==0 && !services.interface[0].enabled);
@@ -2183,6 +2266,7 @@ static void round23_nt_services(void)
     unsigned faults=0;
     round23_interrupt_dma(&faults);
     round23_registry(&faults);
+    round24_registry();
     round23_bus(&faults);
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"

@@ -20,7 +20,11 @@ static int result(void *ctx,uint32_t token,uint32_t *value)
         return 0;
     }
     if(initializing) {
-        if(!ntimage_discard_init(n->host.image)) {
+        bool discarded=ntimage_discard_init(n->host.image);
+        /* Round 24: the export drivers' INIT sections go with the driver's. */
+        for(unsigned i=0;discarded && i<n->module_count;i++)
+            discarded=n->modules[i]->image.init_discarded || ntimage_discard_init(&n->modules[i]->image);
+        if(!discarded) {
             ndis_host_stop(&n->host,"ndis-init-discard",0,0,ndis_execution_now());*value=NDIS_FAILURE;
         }
         (void)ndis_native_init_hold(n,false);
@@ -32,8 +36,11 @@ static int interrupt(void *ctx,bool install,uint32_t isr,uint32_t dpc)
     struct ndis_native *n=ctx;
     if(install) { n->adapter_context=n->miniport.context;return ndis_native_irq_bind(n,isr,dpc); }
     if(!n->hardware->mask(n,true) || n->isr_callback || n->dpc_callback || n->host.irq_pending) return 0;
-    /* The native registry owns synchronization and pending accounting. */
-    return ndis_native_irq_unbind(n);
+    /* The native registry owns synchronization and pending accounting. A
+     * routine still chained on the line (round 24) keeps it armed. */
+    int ok=ndis_native_irq_unbind(n);
+    if(n->irq_attached) (void)n->hardware->mask(n,false);
+    return ok;
 }
 static void link(void *ctx,bool carrier)
 {
@@ -105,7 +112,44 @@ static int driver_file(void *ctx,const char *name,uint32_t offset,void *out,uint
  * advances config_sequence; the installed worker makes the set durable in
  * the package's sealed SYSTEM-store record, read back at the next host start
  * (ndis_native_config_restore), as Windows' registry keeps the value. */
-struct ndis_config_write { struct ndis_config_write *next;uint32_t size,type,bytes;char key[NDIS_CONFIG_KEY],name[NDIS_CONFIG_NAME];uint8_t data[]; };
+struct ndis_config_write { struct ndis_config_write *next;uint32_t size,type,bytes;bool transient;
+                           char key[NDIS_CONFIG_KEY],name[NDIS_CONFIG_NAME];uint8_t data[]; };
+/* fx-ndis round 24 (lead decision 1): keys ZwCreateKey created with
+ * REG_OPTION_VOLATILE, kept for the boot (across host restarts) as Windows
+ * keeps volatile keys in memory until shutdown. A value whose key is one of
+ * them or lies below one is transient: readable this boot, never in the
+ * sealed record, so the next boot starts without it (ReactOS 0.4.15
+ * ntoskrnl/config/cmparse.c CmpDoCreateChild: Volatile storage). */
+struct ndis_config_volatile { struct ndis_config_volatile *next;uint32_t size;char key[NDIS_CONFIG_KEY]; };
+static bool volatile_under(const char *key,const char *base)
+{
+    size_t n=strlen(base),k=strlen(key);char head[NDIS_CONFIG_KEY];
+    if(k<n || (k>n && key[n]!='\\' && (!n || base[n-1]!='/')) || n>=sizeof(head)) return false; /* "service/": the root */
+    memcpy(head,key,n);head[n]=0;return ciuki_ndis_ansi_compare(head,base,0);
+}
+static bool key_transient(const struct ndis_native *n,const char *key)
+{
+    for(const struct ndis_config_volatile *v=n->config_volatile;v;v=v->next) if(volatile_under(key,v->key)) return true;
+    return false;
+}
+int ndis_native_config_key(void *ctx,const char *key,unsigned op)
+{
+    struct ndis_native *n=ctx;
+    if(strlen(key)>=NDIS_CONFIG_KEY) return 0;
+    if(op==NDIS_CONFIG_KEY_TRANSIENT) return key_transient(n,key);
+    if(op==NDIS_CONFIG_KEY_EXISTS) {
+        for(const struct ndis_config_volatile *v=n->config_volatile;v;v=v->next) if(volatile_under(v->key,key)) return 1;
+        return 0;
+    }
+    if(op!=NDIS_CONFIG_KEY_MARK) return 0;
+    if(key_transient(n,key)) return 1;
+    uint32_t size=(uint32_t)sizeof(struct ndis_config_volatile);
+    if(n->config_write_bytes>NDIS_CONFIG_WRITE_LIMIT-size) return 0;
+    struct ndis_config_volatile *v=desktop_buffer_alloc(size,MM_NET);
+    if(!v) return 0;
+    memset(v,0,sizeof(*v));v->size=size;memcpy(v->key,key,strlen(key)+1);
+    v->next=n->config_volatile;n->config_volatile=v;n->config_write_bytes+=size;return 1;
+}
 static bool config_same(const struct ndis_config_write *w,const char *key,const char *name)
 { return ciuki_ndis_ansi_compare(w->key,key,0) && ciuki_ndis_ansi_compare(w->name,name,0); }
 static uint32_t config_insert(struct ndis_native *n,const char *key,const char *name,uint32_t type,uint32_t bytes,
@@ -115,7 +159,7 @@ static uint32_t config_write(void *ctx,const char *key,const char *name,uint32_t
 {
     struct ndis_native *n=ctx;
     uint32_t status=config_insert(n,key,name,type,bytes,fill,fill_context);
-    if(status==NDIS_SUCCESS) n->config_sequence++;
+    if(status==NDIS_SUCCESS && !key_transient(n,key)) n->config_sequence++; /* a volatile value needs no record */
     return status;
 }
 static uint32_t config_insert(struct ndis_native *n,const char *key,const char *name,uint32_t type,uint32_t bytes,
@@ -130,7 +174,7 @@ static uint32_t config_insert(struct ndis_native *n,const char *key,const char *
     if(n->config_write_bytes-released>NDIS_CONFIG_WRITE_LIMIT-size) return NDIS_RESOURCES;
     struct ndis_config_write *w=desktop_buffer_alloc(size,MM_NET);
     if(!w) return NDIS_RESOURCES;
-    memset(w,0,sizeof(*w));w->size=size;w->type=type;w->bytes=bytes;
+    memset(w,0,sizeof(*w));w->size=size;w->type=type;w->bytes=bytes;w->transient=key_transient(n,key);
     memcpy(w->key,key,strlen(key)+1);memcpy(w->name,name,strlen(name)+1);
     if(!fill(fill_context,w->data,bytes) || !ndp_value_valid(type,w->data,bytes)) {
         desktop_buffer_free(w,size,MM_NET);return NDIS_FAILURE;
@@ -148,11 +192,13 @@ static int config_value(void *ctx,unsigned index,struct ndp_value_view *out)
     if(!w) return 0;
     *out=(struct ndp_value_view){w->key,w->name,w->type,w->bytes,w->data};return 1;
 }
+/* The sealed record's entries: the durable values only. */
 static int config_next(void *ctx,unsigned index,struct ndis_config_entry *e)
 {
-    struct ndp_value_view v;
-    if(!config_value(ctx,index,&v)) return 0;
-    *e=(struct ndis_config_entry){v.key,v.name,v.type,v.bytes,v.data};return 1;
+    struct ndis_native *n=ctx;struct ndis_config_write *w=n->config_writes;
+    for(;w;w=w->next) if(!w->transient && !index--) break;
+    if(!w) return 0;
+    *e=(struct ndis_config_entry){w->key,w->name,w->type,w->bytes,w->data};return 1;
 }
 uint32_t ndis_native_config_write(void *ctx,const char *key,const char *name,uint32_t type,uint32_t bytes,
                                   int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)

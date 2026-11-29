@@ -46,6 +46,34 @@ int ndis_user_attach(struct task *t,struct ndis_user_host *h)
     }
     irq_restore(f); return 0;
 }
+/* fx-ndis round 24 (lead decision 3): the per-thread block FS selects while
+ * a live host runs (process.c proc_task_switch; a host task has no
+ * proc_thread, so no TEB of its own). */
+uint32_t ndis_user_tib(const struct task *t)
+{
+    if(!t || !t->ndis_user_host || !ndis_host_live(t->ndis_user_host)) return 0;
+    return t->ndis_user_host->tib;
+}
+/* Trap frame <-> the dispatcher's registers. */
+static void seh_regs(const struct trap_frame *tf,struct ndis_seh_regs *r)
+{ *r=(struct ndis_seh_regs){tf->eax,tf->ecx,tf->edx,tf->ebx,tf->user_esp,tf->ebp,tf->esi,tf->edi,tf->eip,tf->eflags}; }
+static void seh_apply(struct trap_frame *tf,const struct ndis_seh_regs *r)
+{
+    tf->eax=r->eax;tf->ecx=r->ecx;tf->edx=r->edx;tf->ebx=r->ebx;tf->user_esp=r->esp;tf->ebp=r->ebp;
+    tf->esi=r->esi;tf->edi=r->edi;tf->eip=r->eip;tf->eflags=r->eflags; /* ndis_user_return sanitises EFLAGS */
+}
+/* A trap no emulation took: dispatched to the driver's handlers when it is
+ * one Windows dispatches in kernel mode and a callback runs; 1 handled. */
+static int seh_trap(struct ndis_user_host *h,struct trap_frame *tf,uint32_t cr2,const uint8_t opcode[2])
+{
+    uint32_t code=0,params[2]={0,0};
+    unsigned count=ndis_seh_code(tf->vector,tf->err,cr2,opcode,&code,params);
+    if(!count || !ndis_host_live(h) || !h->tib || !h->depth) return 0;
+    uint32_t high=h->dispatch_stack[h->depth-1],low=high-h->stack_bytes;
+    struct ndis_seh_regs r;seh_regs(tf,&r);
+    if(!ndis_seh_raise(&h->seh,&r,code,count-1u,params,low,high,(uint8_t)h->depth)) return 0;
+    seh_apply(tf,&r);return 1;
+}
 void ndis_user_switch(const struct task *t)
 {
     if(!t || !t->ndis_user_host) return; /* default deny/VGA installed by task.c */
@@ -91,7 +119,7 @@ void ndis_user_return(struct trap_frame *tf)
     for(;;) {
         ndis_host_watchdog(h,now_us());
         if(h->init_retiring && ndis_host_live(h)) { g_current->state=T_BLOCKED;schedule();continue; }
-        if(ndis_host_live(h) && !ndis_flags_valid(h->image))
+        if(ndis_host_live(h) && !ndis_host_flags_valid(h))
             ndis_host_stop(h,"flag-site-changed",tf->vector,tf->eip,now_us());
         if(!ndis_host_live(h)) { arch_io_install(0,0); task_exit(-1); }
         if(h->nt) (void)ndis_nt_wait_resume(h->nt,tf);
@@ -105,6 +133,7 @@ void ndis_user_return(struct trap_frame *tf)
         schedule();
     }
     tf->eflags=(tf->eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
+    if(h->tib) tf->fs=CIUKI_W32_FS_SELECTOR; /* round 24: FS names the host's NT_TIB */
 }
 static void user_call(struct ndis_user_host *h,struct trap_frame *tf)
 {
@@ -149,7 +178,15 @@ static void user_call(struct ndis_user_host *h,struct trap_frame *tf)
         if(!tf->eax) ndis_host_stop(h,"invalid-packet-completion",0,tf->eip,now);
         break;
     case NDIS_USER_NT: {
+        if(tf->ebx==NDIS_SEH_OPERATION) {                 /* round 24: a routine the SEH dispatch ran returned */
+            struct ndis_seh_regs r;seh_regs(tf,&r);
+            if(!ndis_seh_return(&h->seh,&r,tf->ecx)) ndis_host_stop(h,"host-exception-unhandled",0,tf->eip,now);
+            else seh_apply(tf,&r);
+            break;
+        }
         uint64_t result=h->native?ndis_nt_service(&h->native->services,tf->ebx,tf->ecx):NDIS_NT_CANCELLED;
+        /* Round 24: a callback loop calling into the driver on this stack. */
+        if(ndis_nt_loop_operation(tf->ebx)) ndis_seh_loop(&h->seh,tf->ecx,(uint8_t)h->depth,(result>>32)!=0);
         tf->eax=(uint32_t)result;tf->edx=(uint32_t)(result>>32);
         if(h->nt) (void)ndis_nt_wait_park(h->nt,tf);
         break;
@@ -172,22 +209,21 @@ static int flag_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
 {
     struct task *t=ctx;
     struct ndis_user_host *h=t->ndis_user_host;
-    if(h && address>=h->image->pe.base && address-h->image->pe.base<h->image->pe.size)
-        return ndis_flags_store(h,address,in,bytes);
+    if(h && ndis_host_image_at(h,address)) return ndis_flags_store(h,address,in,bytes);
     return user_resident(t,address,bytes,true) && !copy_user((void *)(uintptr_t)address,in,bytes);
 }
 static int flag_probe_write(void *ctx,uint32_t address,uint32_t bytes)
 {
     struct task *t=ctx;struct ndis_user_host *h=t->ndis_user_host;
     if(!h || !ndis_host_live(h) || !bytes || address>=0xc0000000u || bytes>0xc0000000u-address) return 0;
-    const struct pe_image *p=&h->image->pe;
     while(bytes) {
-        uint32_t take=bytes;
-        if(address>=p->base && address-p->base<p->size) {
+        uint32_t take=bytes;const struct ntimage *d=ndis_host_image_at(h,address);
+        if(d) {
+            const struct pe_image *p=&d->pe;
             if(take>p->size-(address-p->base)) take=p->size-(address-p->base);
             if(!user_resident(t,address,take,false) || !ndis_flags_writable(h,address,take)) return 0;
-        } else {
-            if(address<p->base && take>p->base-address) take=p->base-address;
+        } else {                                      /* round 24: up to the next host image */
+            for(uint32_t at=address+1;at-address<take;at=(at|4095u)+1u) if(ndis_host_image_at(h,at)) { take=at-address;break; }
             if(!user_resident(t,address,take,true)) return 0;
         }
         address+=take;bytes-=take;
@@ -212,14 +248,14 @@ bool ndis_user_trap(struct trap_frame *tf)
     struct ndis_user_host *h=g_current->ndis_user_host;
     if(tf->vector==0x80 && ndis_host_live(h)) { ndis_host_retired(h,tf);user_call(h,tf); }
     else {
-        uint8_t opcode=0;
+        uint8_t opcode=0,bytes[2]={0,0};uint32_t cr2=tf->vector==14?read_cr2():0;
         /* No pager/native signal handler. Raw host memory is resident and the
          * kernel copy fixup is the only allowed fault inside this read. */
         int emulated=0;
         if(tf->vector==1) emulated=ndis_host_debug(h,tf);
         if(tf->vector==14) {
             struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input};
-            emulated=ndis_flags_page_fault(h,tf,read_cr2(),&access);
+            emulated=ndis_flags_page_fault(h,tf,cr2,&access);
         }
         if(tf->vector==3) {
             struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input};
@@ -228,6 +264,13 @@ bool ndis_user_trap(struct trap_frame *tf)
         if(tf->vector==13 && as_range_ok(&g_current->as,tf->eip,1,false) &&
            !copy_user(&opcode,(const void *)(uintptr_t)tf->eip,1))
             emulated=ndis_host_gp(h,tf,opcode);
+        /* Round 24 (lead decision 3): a handled exception continues the
+         * driver; an unhandled one, or one raised while a dispatch runs,
+         * quarantines it as before. */
+        if(!emulated && tf->vector==13 && as_range_ok(&g_current->as,tf->eip,2,false))
+            (void)copy_user(bytes,(const void *)(uintptr_t)tf->eip,2);
+        if(!emulated && h->seh.active) ndis_seh_reset(&h->seh);
+        else if(!emulated) emulated=seh_trap(h,tf,cr2,bytes);
         if(!emulated) ndis_host_stop(h,"host-fault",tf->vector,tf->eip,now_us());
         if(emulated==2) g_need_resched=true;
     }

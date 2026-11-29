@@ -603,22 +603,46 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
     ndis_flags_workspace_release(w);
     t->sealed=true;return 1;
 }
-static int input_breakpoint(struct ndis_user_host *,struct trap_frame *,
+static int input_breakpoint(struct ndis_user_host *,struct ntimage *,struct trap_frame *,
                             const struct ndis_flag_access *,const struct ndis_flag_site *);
+/* fx-ndis round 24: a host holds its driver and the export drivers of its
+ * module set (ntimage.h), each with its own flag table; the image a site,
+ * store or fault address lies in is the one whose table applies. */
+struct ntimage *ndis_host_image_at(const struct ndis_user_host *h,uint32_t address)
+{
+    if(!h || !h->image) return 0;
+    const struct ntimage *d=h->image;
+    if(address>=d->pe.base && address-d->pe.base<d->pe.size) return h->image;
+    const struct ndis_module_set *m=d->platform.modules;
+    for(unsigned i=0;m && i<m->count && i<NDIS_HOST_MODULES;i++) {
+        const struct ntimage *e=m->module[i].image;
+        if(e && e->loaded && address>=e->pe.base && address-e->pe.base<e->pe.size) return (struct ntimage *)e; /* owned by the host */
+    }
+    return 0;
+}
+int ndis_host_flags_valid(const struct ndis_user_host *h)
+{
+    if(!h || !ndis_flags_valid(h->image)) return 0;
+    const struct ndis_module_set *m=h->image->platform.modules;
+    for(unsigned i=0;m && i<m->count && i<NDIS_HOST_MODULES;i++) if(!ndis_flags_valid(m->module[i].image)) return 0;
+    return 1;
+}
 int ndis_flags_breakpoint(struct ndis_user_host *h,struct trap_frame *tf,const struct ndis_flag_access *a)
 {
     if(!ndis_host_live(h) || !tf || tf->vector!=3 || (tf->cs&3)!=3 ||
        !a || !a->read || !a->write || !tf->eip) return 0;
-    const struct ndis_flag_table *t=h->image->platform.flag_table;
-    if(!t || !t->sealed || t->base!=h->image->pe.base || t->size!=h->image->pe.size ||
-       memcmp(t->image_hash,h->image->hash,32) || tf->eip-1<t->base || !ndis_flags_valid(h->image)) return 0;
+    struct ntimage *d=ndis_host_image_at(h,tf->eip-1);
+    if(!d) return 0;
+    const struct ndis_flag_table *t=d->platform.flag_table;
+    if(!t || !t->sealed || t->base!=d->pe.base || t->size!=d->pe.size ||
+       memcmp(t->image_hash,d->hash,32) || tf->eip-1<t->base || !ndis_flags_valid(d)) return 0;
     uint32_t rva=tf->eip-1-t->base;
     const struct ndis_flag_site *s=0;
     for(unsigned i=0;i<t->count;i++) if(t->site[i].rva==rva) { s=&t->site[i];break; }
     if(!s) return 0;
-    if(s->opcode==0x6c || s->opcode==0x6d) return input_breakpoint(h,tf,a,s);
-    if(rva>=t->size || h->image->pe.image[rva]!=0xcc ||
-       (s->prefix && (!rva || h->image->pe.image[rva-1]!=0x66))) return 0;
+    if(s->opcode==0x6c || s->opcode==0x6d) return input_breakpoint(h,d,tf,a,s);
+    if(rva>=t->size || d->pe.image[rva]!=0xcc ||
+       (s->prefix && (!rva || d->pe.image[rva-1]!=0x66))) return 0;
     uint8_t code[2];
     if(!a->read(a->context,tf->eip-1-s->prefix,code,1+s->prefix) ||
        code[s->prefix]!=0xcc || (s->prefix && code[0]!=0x66)) return 0;
@@ -685,8 +709,9 @@ int ndis_flags_valid(const struct ntimage *d)
 }
 int ndis_flags_writable(struct ndis_user_host *h,uint32_t address,uint32_t bytes)
 {
-    if(!ndis_host_live(h) || !bytes || !ndis_flags_valid(h->image)) return 0;
-    struct pe_image *p=&h->image->pe;
+    struct ntimage *d=ndis_host_image_at(h,address);
+    if(!ndis_host_live(h) || !bytes || !d || !ndis_flags_valid(d)) return 0;
+    struct pe_image *p=&d->pe;
     if(address<p->base || address-p->base>p->size || bytes>p->size-(address-p->base)) return 0;
     uint32_t at=address-p->base;
     while(bytes) {
@@ -706,9 +731,10 @@ int ndis_flags_writable(struct ndis_user_host *h,uint32_t address,uint32_t bytes
 int ndis_flags_store(struct ndis_user_host *h,uint32_t address,const void *data,uint32_t bytes)
 {
     if(!data || !ndis_flags_writable(h,address,bytes)) return 0;
-    struct pe_image *p=&h->image->pe;
+    struct ntimage *d=ndis_host_image_at(h,address);
+    struct pe_image *p=&d->pe;
     uint32_t rva=address-p->base;
-    const uint8_t *in=data;const struct ndis_flag_table *t=h->image->platform.flag_table;
+    const uint8_t *in=data;const struct ndis_flag_table *t=d->platform.flag_table;
     for(unsigned i=0;i<t->count;i++) {
         const struct ndis_flag_site *s=&t->site[i];
         for(unsigned k=0;k<=s->prefix;k++) {
@@ -716,16 +742,16 @@ int ndis_flags_store(struct ndis_user_host *h,uint32_t address,const void *data,
             if(at>=rva && at-rva<bytes && in[at-rva]!=p->image[at]) return 0;
         }
     }
-    return pe_store(p,rva,data,bytes) && ndis_flags_valid(h->image);
+    return pe_store(p,rva,data,bytes) && ndis_flags_valid(d);
 }
 /* No destination or port side effect precedes the complete preflight. These
  * sites trap BEFORE the original INS, unlike a protection fault which Intel
  * permits to occur after the device value was already consumed. */
-static int input_breakpoint(struct ndis_user_host *h,struct trap_frame *tf,
+static int input_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct trap_frame *tf,
                             const struct ndis_flag_access *a,const struct ndis_flag_site *s)
 {
     if(tf->eflags&0x20000u) return 0;
-    struct pe_image *p=&h->image->pe;
+    struct pe_image *p=&d->pe;
     uint8_t code[5];unsigned length=s->prefix+1,width=s->width;
     uint32_t start=p->base+s->rva;
     if(!a->read(a->context,start,code,length) || code[0]!=0xcc) return 0;
@@ -740,10 +766,12 @@ static int input_breakpoint(struct ndis_user_host *h,struct trap_frame *tf,
            !a->probe_write(a->context,address,width)) return 0;
         /* The existing PE write boundary requires the entire store inside
          * the image. Refuse a mixed ordinary/image span before consuming I/O. */
-        if(address<p->base ? width>p->base-address : address-p->base<p->size) {
+        struct ntimage *e=ndis_host_image_at(h,address);
+        if(!e) e=ndis_host_image_at(h,address+width-1u);
+        if(e) {                                       /* round 24: whichever host image the store touches */
             if(!ndis_flags_writable(h,address,width)) return 0;
-            const struct ndis_flag_table *t=h->image->platform.flag_table;
-            uint32_t rva=address-p->base;
+            const struct ndis_flag_table *t=e->platform.flag_table;
+            uint32_t rva=address-e->pe.base;
             for(unsigned i=0;i<t->count;i++) {
                 const struct ndis_flag_site *v=&t->site[i];
                 uint32_t first=(v->opcode==0x6c || v->opcode==0x6d)?v->rva:v->rva-v->prefix;
@@ -909,9 +937,10 @@ int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_
                           const struct ndis_flag_access *a)
 {
     if(!ndis_host_live(h) || !tf || tf->vector!=14 || (tf->err&31)!=7 ||
-       (tf->cs&3)!=3 || (tf->eflags&0x20000) || !a || !a->read ||
-       !ndis_flags_valid(h->image)) return 0;
-    struct pe_image *p=&h->image->pe;
+       (tf->cs&3)!=3 || (tf->eflags&0x20000) || !a || !a->read) return 0;
+    struct ntimage *d=ndis_host_image_at(h,fault);
+    if(!d || !ndis_flags_valid(d)) return 0;
+    struct pe_image *p=&d->pe;
     /* A formerly executable INIT boundary page can contain only live writable
      * data after retirement. It stays protected, and still needs mediation.
      * PF error bits prove protection; pe_store enforces current section writes. */

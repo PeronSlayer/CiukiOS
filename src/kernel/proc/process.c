@@ -633,11 +633,15 @@ int proc_waitpid(int32_t pid, uint32_t status_va, uint32_t options)
 }
 
 extern void arch_w32_fs_switch(uint32_t base) __attribute__((weak));
+/* fx-ndis round 24: an NDIS driver host task (no proc_thread) has its own
+ * per-thread block for the drivers' SEH frames (ndis/userhost_kernel.c). */
+extern uint32_t ndis_user_tib(const struct task *) __attribute__((weak));
 void proc_task_switch(struct task *next)
 {
     struct proc_thread *t = proc_thread_for(next);
     arch_tls_switch(t ? t->tls : 0, t && t->process->personality == PROC_NATIVE);
-    if (arch_w32_fs_switch) arch_w32_fs_switch(t ? t->teb : 0);
+    if (arch_w32_fs_switch)
+        arch_w32_fs_switch(t ? t->teb : (ndis_user_tib ? ndis_user_tib(next) : 0));
 }
 
 /* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35: Shut Down
