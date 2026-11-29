@@ -3323,3 +3323,24 @@ Lead decisions of 2026-11-29 01:56:
    asserted D3D8 CANRENDERWINDOWED on every family).
 4. **`test_presenter_display`'s window-family map** is fx-gpuhist round 24's; not touched.
 
+
+## Round 24: the shared leaks of the sanitized Direct3D tier (fx-i740 round 8, 2026-11-29)
+
+Lead decision of 2026-11-29 02:59: fix the leaks the `--sanitize` tier of
+`tests/host/win32/d3d9/build.py` reported identically for the i740 and SiS 300 (round 23), so
+that tier passes with LeakSanitizer on for every family. The three shared leaks were in upstream
+Wine 9.0 and are still in Wine master (`6a4bd25bb98d`, Release 11.23), so they are fixed in the
+zero-fuzz `third_party/wine9-d3d/ciuki-platform.patch` (README section "fx-i740 round 8"). With
+them gone, a fourth, Unichrome-only leak showed (last row):
+
+| Leak (per run: D3D7 / D3D8 / D3D9) | Cause | Fix |
+| --- | --- | --- |
+| `wined3d_depth_stencil_state_create`, `wined3d_rasterizer_state_create` (14 / 6 / 8 objects) | `state_unbind_resources` drops the context's blend-state reference but never the rasterizer and depth/stencil ones; the device caches drop only their own | released there as the blend state |
+| `d3d9_device_get_swapchains` (D3D9: 4 arrays) | `d3d9_device_reset` fetches the swapchain array before and after `wined3d_device_reset`, overwriting the first without freeing it | the helper replaces and frees the previous array |
+| `d3d8/d3d9_surface_create` (D3D8: 2, D3D9: 3 surfaces) | Reset wraps each back buffer (and the auto depth/stencil) in a new surface; with an unchanged mode wined3d keeps the texture, so the old surface is no longer its parent and nothing frees it | `surface_create` frees an unreferenced previous parent; `surface_Release` frees a referenced one (D3D9Ex ResetEx) at its last reference |
+| Unichrome only: `_mesa_store_teximage3d` (7 / 3 / 4 images, 4 B each) | Mesa 7.11.2 `unichrome/via_tex.c` `viaFreeTextureImageData` frees only the driver's `texMem` and nulls `Data`, so an image the core stored (WineD3D's 1x1x1 dummy 3D texture) leaks | an image without `texMem` is freed by the core's `_mesa_free_texture_image_data` (in place, listed in `docs/validation/fx-mesaunichrome.md`; the driver has no later upstream release) |
+
+Regression `r8_reset_surfaces` in `backport.c` (`--backport`, D3D8/D3D9, including a back
+buffer held across ResetEx). Each Wine fix reverted alone brings its leak back; the Unichrome
+leak shows on the unchanged driver and is gone with the change. No module, kernel, SDK header or
+ABI change.

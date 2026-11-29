@@ -1131,3 +1131,54 @@ Patch `20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1` ->
 `wined3d.dll`, `d3d8.dll`, `d3d9.dll` and the bases unchanged; recipe
 `2eb267c1f036bfbaceada33c81007b51b3e8e570593d62c7ce944d889dffebb5` ->
 `e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b`.
+
+## fx-i740 round 8 changes (2026-11-29): leaks the sanitized D3D tier reports
+
+The host harness's AddressSanitizer tier (`tests/host/win32/d3d9/build.py
+--sanitize`, LeakSanitizer on) reported the same leaks on every family
+(D3D7 1512 B / 14 allocations, D3D8 856 B / 8, D3D9 1208 B / 15). All three
+are in upstream Wine 9.0 and still in Wine master (checked against
+`gitlab.winehq.org/wine/wine` `master` on 2026-11-29, commit
+`6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987`, "Release 11.23.": `wined3d/stateblock.c`
+`state_unbind_resources`, `d3d9/device.c` `d3d9_device_reset`,
+`d3d8/device.c` `d3d8_device_Reset`), so there is no upstream commit to
+backport; the same zero-fuzz patch fixes them:
+
+- `wined3d/stateblock.c` `state_unbind_resources()`: drop the context
+  state's references to the bound rasterizer and depth/stencil states, as
+  it does for the blend state. `wined3d_device_context_set_rasterizer_state`
+  and `_set_depth_stencil_state` take a reference on the bound object; the
+  device caches (`device_free_rasterizer_state`,
+  `device_free_depth_stencil_state`) drop only their own, so the bound pair
+  leaked at every Reset and device teardown (`wined3d_depth_stencil_state_create`,
+  `wined3d_rasterizer_state_create`: 120 + 96 B per device).
+- `d3d9/device.c` `d3d9_device_get_swapchains()`: `d3d9_device_reset()`
+  calls it before and after `wined3d_device_reset()`; it overwrote the
+  array without freeing it (one array per Reset). The new array now
+  replaces the previous one (kept if the allocation fails), and the
+  explicit `free()` after the reset is gone.
+- `d3d9/surface.c`, `d3d8/surface.c`: a Reset wraps each back buffer and
+  the auto depth/stencil buffer in a new surface, but
+  `wined3d_swapchain_resize_buffers()` keeps those textures when the size,
+  format and multisampling are unchanged, so the previous surface stopped
+  being the sub-resource parent and nothing freed it (104 B per surface).
+  `d3dN_surface_create()` frees a previous parent that has no reference, no
+  container texture and no render target view (a 2D sub-resource parent is
+  always a surface: the device parent leaves it NULL); a referenced one
+  (Direct3D 9Ex keeps back buffers a program holds across ResetEx, with the
+  device as container) is freed by `d3dN_surface_Release()` at its last
+  reference, unless a render target view another owner holds can still call
+  back into it (then it stays allocated, as before).
+
+Regression: `tests/host/win32/d3d9/backport.c` `r8_reset_surfaces`
+(`--backport`, D3D8 and D3D9): same-mode Resets with the back buffer and
+depth surface taken and released each time; D3D9Ex: a back buffer held
+across ResetEx stays usable (GetDesc, GetContainer gives the device) and is
+released last. The `--sanitize` tier checks the frees and every later use.
+Each fix was reverted alone and the leak came back (report
+`build/codex/i740-report.md`, round 8).
+
+Patch `4a6ebb2188791709f30637d18c91a4de1765de8ef62ffcd0694b4ee2361f60bc` ->
+`026fd3063dc7cfb7fa63b02eb399db729c4c3cc5073e122ad8471bad2d57d334` (the
+committed record `config/wine9-d3d.json` was already stale since fx-i740
+round 6; the PE rebuild and requalification are the lead's).

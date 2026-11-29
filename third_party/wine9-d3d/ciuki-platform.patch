@@ -70,7 +70,31 @@
  	buffer.c \
 --- a/dlls/d3d9/device.c
 +++ b/dlls/d3d9/device.c
-@@ -1076,6 +1076,28 @@
+@@ -1029,14 +1029,21 @@
+ static HRESULT d3d9_device_get_swapchains(struct d3d9_device *device)
+ {
+     UINT i, new_swapchain_count = wined3d_device_get_swapchain_count(device->wined3d_device);
++    struct wined3d_swapchain **swapchains;
+
+-    if (!(device->implicit_swapchains = malloc(new_swapchain_count * sizeof(*device->implicit_swapchains))))
++    /* CiukiOS (fx-i740 round 8): d3d9_device_reset() calls this before and
++     * after wined3d_device_reset(); upstream overwrote the array without
++     * freeing it (one array leaked per Reset). The new array replaces the
++     * previous one, which stays valid if the allocation fails. */
++    if (!(swapchains = malloc(new_swapchain_count * sizeof(*swapchains))))
+         return E_OUTOFMEMORY;
+
+     for (i = 0; i < new_swapchain_count; ++i)
+     {
+-        device->implicit_swapchains[i] = wined3d_device_get_swapchain(device->wined3d_device, i);
++        swapchains[i] = wined3d_device_get_swapchain(device->wined3d_device, i);
+     }
++    free(device->implicit_swapchains);
++    device->implicit_swapchains = swapchains;
+     device->implicit_swapchain_count = new_swapchain_count;
+
+     return D3D_OK;
+@@ -1076,6 +1083,28 @@
          return D3DERR_INVALIDCALL;
      swapchain_desc.flags |= WINED3D_SWAPCHAIN_IMPLICIT;
 
@@ -99,7 +123,16 @@
      wined3d_mutex_lock();
 
      wined3d_streaming_buffer_cleanup(&device->vertex_buffer);
-@@ -1185,6 +1207,7 @@
+@@ -1137,8 +1166,6 @@
+     {
+         struct d3d9_surface *surface;
+
+-        free(device->implicit_swapchains);
+-
+         if (!extended)
+         {
+             device->auto_mipmaps = 0;
+@@ -1185,6 +1212,7 @@
                      surface->parent_device = &device->IDirect3DDevice9Ex_iface;
              }
 
@@ -107,7 +140,7 @@
              device->device_state = D3D9_DEVICE_STATE_OK;
 
              if (extended)
-@@ -1271,6 +1294,13 @@
+@@ -1271,6 +1299,13 @@
          if (FAILED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain,
                  src_rect, dst_rect, dst_window_override, swapchain->swap_interval, 0)))
          {
@@ -121,7 +154,7 @@
              wined3d_mutex_unlock();
              return hr;
          }
-@@ -1800,6 +1830,13 @@
+@@ -1800,6 +1835,13 @@
          return D3DERR_INVALIDCALL;
      }
 
@@ -135,7 +168,7 @@
      if (src_rect)
          wined3d_box_set(&src_box, src_rect->left, src_rect->top, src_rect->right, src_rect->bottom, 0, 1);
      else
-@@ -3176,7 +3213,7 @@
+@@ -3176,7 +3218,7 @@
              wined3d_primitive_type_from_d3d(primitive_type), 0);
 
      /* Instancing is ignored for non-indexed draws. */
@@ -144,7 +177,7 @@
 
      d3d9_rts_flag_auto_gen_mipmap(device);
      wined3d_mutex_unlock();
-@@ -3274,7 +3311,7 @@
+@@ -3274,7 +3316,7 @@
      wined3d_device_apply_stateblock(device->wined3d_device, device->state);
 
      /* Instancing is ignored for non-indexed draws. */
@@ -1776,7 +1809,41 @@
  SOURCES = \
 --- a/dlls/wined3d/stateblock.c
 +++ b/dlls/wined3d/stateblock.c
-@@ -2640,7 +2640,7 @@
+@@ -428,6 +428,8 @@
+     struct wined3d_unordered_access_view *uav;
+     struct wined3d_shader_resource_view *srv;
+     struct wined3d_vertex_declaration *decl;
++    struct wined3d_depth_stencil_state *depth_stencil_state;
++    struct wined3d_rasterizer_state *rasterizer_state;
+     struct wined3d_blend_state *blend_state;
+     struct wined3d_rendertarget_view *rtv;
+     struct wined3d_sampler *sampler;
+@@ -520,6 +522,24 @@
+         wined3d_blend_state_decref(blend_state);
+     }
+
++    /* CiukiOS (fx-i740 round 8): wined3d_device_context_set_rasterizer_state()
++     * and wined3d_device_context_set_depth_stencil_state() take a reference
++     * on the bound object, as the blend state above. Upstream Wine 9.0 (and
++     * master) never drops it, so the bound pair outlives the device caches
++     * (device_free_rasterizer_state, device_free_depth_stencil_state drop
++     * only the cache's reference) and leaks at every reset and teardown. */
++    if ((rasterizer_state = state->rasterizer_state))
++    {
++        state->rasterizer_state = NULL;
++        wined3d_rasterizer_state_decref(rasterizer_state);
++    }
++
++    if ((depth_stencil_state = state->depth_stencil_state))
++    {
++        state->depth_stencil_state = NULL;
++        wined3d_depth_stencil_state_decref(depth_stencil_state);
++    }
++
+     for (i = 0; i < ARRAY_SIZE(state->fb.render_targets); ++i)
+     {
+         if ((rtv = state->fb.render_targets[i]))
+@@ -2640,7 +2660,7 @@
          desc->mip_base_level = min(max(sampler_states[WINED3D_SAMP_MAX_MIP_LEVEL], texture->lod), texture->level_count - 1);
 
      desc->max_anisotropy = sampler_states[WINED3D_SAMP_MAX_ANISOTROPY];
@@ -5495,6 +5562,72 @@
  };
 
  BOOL d3d8_init(struct d3d8 *d3d8);
+--- a/dlls/d3d8/surface.c
++++ b/dlls/d3d8/surface.c
+@@ -76,6 +76,9 @@
+     return refcount;
+ }
+
++/* CiukiOS (fx-i740 round 8): see d3d8_surface_create(). */
++static void STDMETHODCALLTYPE surface_wined3d_object_destroyed(void *parent);
++
+ static ULONG WINAPI d3d8_surface_Release(IDirect3DSurface8 *iface)
+ {
+     struct d3d8_surface *surface = impl_from_IDirect3DSurface8(iface);
+@@ -101,14 +104,24 @@
+     if (!refcount)
+     {
+         IDirect3DDevice8 *parent_device = surface->parent_device;
++        BOOL orphan;
+
+         if (surface->wined3d_rtv)
+             wined3d_rendertarget_view_decref(surface->wined3d_rtv);
+         if (surface->swapchain)
+            wined3d_swapchain_decref(surface->swapchain);
++        /* CiukiOS (fx-i740 round 8): a surface that is no longer its
++         * texture's sub-resource parent (a Reset wrapped the unchanged back
++         * buffer in a new surface while this one was referenced) is not freed
++         * by the texture; free it here unless a render target view another
++         * owner still holds can call back into it. */
++        orphan = wined3d_texture_get_sub_resource_parent(surface->wined3d_texture,
++                surface->sub_resource_idx) != surface && !surface->wined3d_rtv;
+         /* Releasing the texture may free the d3d8 object, so do not access it
+          * after releasing the texture. */
+         wined3d_texture_decref(surface->wined3d_texture);
++        if (orphan)
++            surface_wined3d_object_destroyed(surface);
+
+         if (parent_device)
+             IDirect3DDevice8_Release(parent_device);
+@@ -319,7 +332,7 @@
+         unsigned int sub_resource_idx, IUnknown *container)
+ {
+     IDirect3DBaseTexture8 *texture;
+-    struct d3d8_surface *surface;
++    struct d3d8_surface *surface, *old;
+
+     if (!(surface = calloc(1, sizeof(*surface))))
+         return NULL;
+@@ -340,8 +353,19 @@
+         IDirect3DBaseTexture8_Release(texture);
+     }
+
++    /* CiukiOS (fx-i740 round 8): Reset wraps every back buffer (and the
++     * auto depth/stencil buffer) in a new surface, but wined3d keeps those
++     * textures when the size, format and multisampling are unchanged
++     * (wined3d_swapchain_resize_buffers()); upstream then replaced the
++     * previous surface as the sub-resource parent and nothing freed it. A
++     * 2D sub-resource parent is always a d3d8_surface (the device parent
++     * leaves it NULL). An unreferenced previous surface is freed here; a
++     * referenced one by d3d8_surface_Release(). */
++    old = wined3d_texture_get_sub_resource_parent(wined3d_texture, sub_resource_idx);
+     wined3d_texture_set_sub_resource_parent(wined3d_texture, sub_resource_idx,
+             surface, &d3d8_surface_wined3d_parent_ops);
++    if (old && !old->resource.refcount && !old->texture && !old->wined3d_rtv)
++        surface_wined3d_object_destroyed(old);
+
+     TRACE("Created surface %p.\n", surface);
+     return surface;
 --- a/dlls/d3d9/directx.c
 +++ b/dlls/d3d9/directx.c
 @@ -260,6 +260,9 @@
@@ -5626,6 +5759,72 @@
  };
 
  void d3d9_caps_from_wined3dcaps(const struct d3d9 *d3d9, unsigned int adapter_ordinal,
+--- a/dlls/d3d9/surface.c
++++ b/dlls/d3d9/surface.c
+@@ -77,6 +77,9 @@
+     return refcount;
+ }
+
++/* CiukiOS (fx-i740 round 8): see d3d9_surface_create(). */
++static void STDMETHODCALLTYPE surface_wined3d_object_destroyed(void *parent);
++
+ static ULONG WINAPI d3d9_surface_Release(IDirect3DSurface9 *iface)
+ {
+     struct d3d9_surface *surface = impl_from_IDirect3DSurface9(iface);
+@@ -102,14 +105,24 @@
+     if (!refcount)
+     {
+         IDirect3DDevice9Ex *parent_device = surface->parent_device;
++        BOOL orphan;
+
+         if (surface->wined3d_rtv)
+             wined3d_rendertarget_view_decref(surface->wined3d_rtv);
+         if (surface->swapchain)
+             wined3d_swapchain_decref(surface->swapchain);
++        /* CiukiOS (fx-i740 round 8): a surface that is no longer its
++         * texture's sub-resource parent (a Reset wrapped the unchanged back
++         * buffer in a new surface while this one was referenced) is not freed
++         * by the texture; free it here unless a render target view another
++         * owner still holds can call back into it. */
++        orphan = wined3d_texture_get_sub_resource_parent(surface->wined3d_texture,
++                surface->sub_resource_idx) != surface && !surface->wined3d_rtv;
+         /* Releasing the texture may free the d3d9 object, so do not access it
+          * after releasing the texture. */
+         wined3d_texture_decref(surface->wined3d_texture);
++        if (orphan)
++            surface_wined3d_object_destroyed(surface);
+
+         /* Release the device last, as it may cause the device to be destroyed. */
+         if (parent_device)
+@@ -357,7 +370,7 @@
+         unsigned int sub_resource_idx, IUnknown *container)
+ {
+     IDirect3DBaseTexture9 *texture;
+-    struct d3d9_surface *surface;
++    struct d3d9_surface *surface, *old;
+
+     if (!(surface = calloc(1, sizeof(*surface))))
+         return NULL;
+@@ -378,8 +391,19 @@
+         IDirect3DBaseTexture9_Release(texture);
+     }
+
++    /* CiukiOS (fx-i740 round 8): Reset wraps every back buffer (and the
++     * auto depth/stencil buffer) in a new surface, but wined3d keeps those
++     * textures when the size, format and multisampling are unchanged
++     * (wined3d_swapchain_resize_buffers()); upstream then replaced the
++     * previous surface as the sub-resource parent and nothing freed it. A
++     * 2D sub-resource parent is always a d3d9_surface (the device parent
++     * leaves it NULL). An unreferenced previous surface is freed here; a
++     * referenced one by d3d9_surface_Release(). */
++    old = wined3d_texture_get_sub_resource_parent(wined3d_texture, sub_resource_idx);
+     wined3d_texture_set_sub_resource_parent(wined3d_texture, sub_resource_idx,
+             surface, &d3d9_surface_wined3d_parent_ops);
++    if (old && !old->resource.refcount && !old->texture && !old->wined3d_rtv)
++        surface_wined3d_object_destroyed(old);
+
+     TRACE("Created surface %p.\n", surface);
+     return surface;
 --- a/dlls/d3d8/tests/device.c
 +++ b/dlls/d3d8/tests/device.c
 @@ -2174,6 +2174,19 @@
