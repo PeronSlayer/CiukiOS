@@ -42,9 +42,13 @@ extern DriverRec RADEON;
  * (24 at 32 bpp). KMS scanout on R300-R4xx is linear (no color tiling on a
  * 1.7.7 server: radeon_kms.c PreInit_KMS without EXA_MIXED_PIXMAPS), whose
  * pitch alignment drmmode_get_pitch_align gives as 64 pixels
- * (drmmode_display.c:1210-1216); the request must already be aligned, so
- * the server's layout is exactly the displayWidth PreInit_KMS computes. The
- * mode itself is validated by the connector's probed list (find_mode). */
+ * (drmmode_display.c:1210-1216). fx-r300 c25 (design 21.45): the screen is
+ * the mode's size (no Display Virtual line: xf86InitialConfiguration sizes
+ * virtualX from the mode, kms_virtual_from_mode below) and PreInit_KMS
+ * computes displayWidth = RADEON_ALIGN(virtualX, 64) (radeon_kms.c:803-805);
+ * the layout's pitch must be exactly that displayWidth, so an 800-pixel
+ * mode is an 800-pixel screen on an 832-pixel pitch. The mode itself is
+ * validated by the connector's probed list (find_mode). */
 static int kms_mode_valid(uint16_t device, const struct xddx_layout *l, const struct xddx_mode *m, unsigned vram_kb)
 {
     (void)device; (void)vram_kb;
@@ -52,9 +56,12 @@ static int kms_mode_valid(uint16_t device, const struct xddx_layout *l, const st
     if (!((l->bpp == 32 && l->depth == 24) || (l->bpp == 16 && (l->depth == 16 || l->depth == 15)) ||
           (l->bpp == 8 && l->depth == 8)))
         return -22;
-    if (l->pitch_pixels < m->width || l->pitch_pixels > 4096 || l->pitch_pixels % 64) return -22;
+    if (l->pitch_pixels != CIUKI_RADEON_KMS_PITCH(m->width)) return -22;
     return 0;
 }
+/* fx-r300 c25: ATI KMS has no Virtual line in its Display subsection; the
+ * screen is sized from the mode as X.Org 1.7.7 does without one. */
+static bool kms_virtual_from_mode(void) { return true; }
 /* XAA's screen clip, unused by EXA: the visible screen's last row. */
 static int kms_last_row(ScrnInfoPtr scrn) { return scrn ? scrn->virtualY - 1 : -1; }
 /* xf86DeleteScreen (common/xf86Helper.c): the driver's FreeScreen. */
@@ -77,6 +84,7 @@ static const struct xddx_hooks kms_hooks = {
     .dri2_master = drmIsMaster,
     .dri2_auth = drmAuthMagic,
     .event_ready = ciuki_radeon_drm_event_ready,
+    .virtual_from_mode = kms_virtual_from_mode,
 };
 const struct xddx_driver ciuki_radeon_kms_driver = {
     .driver = &RADEON,

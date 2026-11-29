@@ -1347,3 +1347,17 @@ inputs and documenting the change in PATCHES.md. The online
 [DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
 is contextual (1.9.3), not the pinned ABI. Shared service resolution grants
 no Radeon/OpenChrome owner or DRM/KMS admission.
+
+**Screens without a Display `Virtual` line (fx-r300 c25, design
+f7-family-radeon-r300.md 21.45).** `struct xddx_hooks` gains the optional
+last member `virtual_from_mode` (`xddx_virtual_from_mode()`, default false).
+Every port so far gets `Virtual = layout.pitch_pixels`, as before. A port
+that sets the hook (ATI KMS) gets no `Virtual` line: `xddx_enter` leaves
+`DispPtr->virtualX/Y` at 0 and `crtc.c` `xf86InitialConfiguration` takes
+X.Org 1.7.7's branch for that case (xf86Crtc.c 2425-2466 with
+`xf86DefaultScreenLimits` 1028-1081: the enabled CRTC's desired mode, here
+the requested one, plus the probed modes when the driver cannot grow the
+screen, clamped to the size range; the screen's size range narrowed to it
+when the driver cannot grow). The driver then computes `displayWidth`
+itself, so the layout's `pitch_pixels` is that pitch and the screen keeps
+the mode's width.

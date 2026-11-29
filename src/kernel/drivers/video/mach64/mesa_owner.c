@@ -231,4 +231,6 @@ static int poll(void *ctx) {
     struct client *c=ctx;
     return c && c->owner->poll?c->owner->poll(c->owner->ctx):0;
 }
-const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,poll,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
+const struct drm_driver mach64_mesa_drm_driver={.id = MACH64_MESA_DRIVER_ID, .open = open_device,
+    .close = close_device, .control = control, .transfer = transfer, .present = present, .poll = poll,
+    .present_window = present_window, .wait_vblank = wait_vblank};

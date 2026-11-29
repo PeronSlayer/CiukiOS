@@ -604,3 +604,17 @@ the compat output's probed mode of that size on the CRTC (`xf86CrtcSetMode`).
 No root window, panning or RandR event. A refused resize changes nothing; a
 mode refused after the resize puts the old size and mode back. No upstream
 byte changes.
+
+## fx-r300 continuation c25: the KMS screen is the mode's width; the pitch alone is aligned
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue,
+f7-family-radeon-r300.md 21.45): the KMS port's server hooks set the shared
+server's `virtual_from_mode`, so the screen has no Display `Virtual` line and
+X.Org 1.7.7 `xf86InitialConfiguration` (xf86Crtc.c 2311-2460, the shared
+server's `xddx/crtc.c`) sizes `virtualX/Y` from the mode; the unchanged
+`RADEONPreInit_KMS` then computes `displayWidth = RADEON_ALIGN(virtualX, 64)`
+(radeon_kms.c 803-805). `CIUKI_RADEON_KMS_PITCH(width)` names that
+alignment, and `kms_mode_valid` requires the layout's pitch to equal it (it
+previously admitted any 64-aligned pitch not below the width, which the
+server then used as the screen width: an 800x600 mode became an 832x600
+screen). No upstream byte changes.

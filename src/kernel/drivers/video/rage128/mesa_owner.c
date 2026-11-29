@@ -275,5 +275,7 @@ static int poll(void *ctx) {
     struct client *c=ctx;
     return c && c->owner->poll ? c->owner->poll(c->owner->transport.ctx) : 0;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,present_window /* fx-glwindow; fx-gpuhist round 24 */,
-    control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
+/* No control_out: results travel in the arguments, no record reply. */
+const struct drm_driver r128_mesa_drm_driver={.id = 6, .open = open_device, .close = close_device,
+    .control = control, .transfer = transfer, .present = present, .poll = poll, .present_window = present_window,
+    .control_ref = control_ref, .wait_vblank = wait_vblank};

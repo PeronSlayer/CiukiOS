@@ -10,6 +10,13 @@
  * event worker, and FreeScreen at screen disposal (xf86DeleteScreen). */
 extern const struct xddx_driver ciuki_radeon_kms_driver;
 
+/* fx-r300 c25 (docs/design/f7-family-radeon-r300.md 21.45): the
+ * displayWidth ATI's KMS PreInit computes for a screen `width` pixels wide,
+ * RADEON_ALIGN(virtualX, drmmode_get_pitch_align(...)) with the R300-R4xx
+ * linear scanout's 64 pixels (radeon_kms.c:803-805, drmmode_display.c:
+ * 1210-1216). The pitch only: the screen stays `width` pixels wide. */
+#define CIUKI_RADEON_KMS_PITCH(width) (((unsigned)(width) + 63u) & ~63u)
+
 /* Xorg's InitOutput for one Radeon on the bound KMS module (Linux
  * radeon.ko port): Probe (radeon_pci_probe selects KMS through
  * drmCheckModesettingSupported on the device's own bus id), PreInit_KMS,

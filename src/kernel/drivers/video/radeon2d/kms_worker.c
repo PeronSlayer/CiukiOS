@@ -32,12 +32,14 @@ int radeon_kms_worker_layout(const struct fb_device *f, struct xddx_layout *layo
     else if (f->bpp == 16 && f->green_size == 6) depth = 16;
     else if (f->bpp == 16 && f->green_size == 5) depth = 15;
     else return -EINVAL;
-    if (f->pitch % (f->bpp / 8u)) return -EINVAL;
-    unsigned pitch = f->pitch / (f->bpp / 8u);
-    /* kms_mode_valid (radeon_kms_activation.c): pitch a multiple of 64
-     * pixels, at most 4096, at least the width. */
-    if (pitch < f->width || pitch > 4096u || pitch % 64u || f->width > 4096u || f->height > 4096u) return -EINVAL;
-    *layout = (struct xddx_layout){.bpp = f->bpp, .depth = depth, .pitch_pixels = pitch};
+    if (f->pitch % (f->bpp / 8u) || f->pitch / (f->bpp / 8u) < f->width) return -EINVAL;
+    if (f->width > 4096u || f->height > 4096u) return -EINVAL;
+    /* fx-r300 c25 (design 21.45): the firmware frame gives the mode, not the
+     * server's pitch. ATI's KMS server gets a screen of the mode's size and
+     * its own displayWidth, the width aligned to 64 pixels (radeon_kms.c:
+     * 803-805; CIUKI_RADEON_KMS_PITCH): an 800x600 firmware desktop with a
+     * 3200-byte VBE pitch becomes an 800x600 screen on an 832-pixel pitch. */
+    *layout = (struct xddx_layout){.bpp = f->bpp, .depth = depth, .pitch_pixels = CIUKI_RADEON_KMS_PITCH(f->width)};
     *mode = (struct xddx_mode){.width = f->width, .height = f->height, .refresh = 0};
     return 0;
 }

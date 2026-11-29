@@ -473,6 +473,8 @@ __attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, ui
 { bool (*h)(unsigned long, unsigned, uint32_t) = XDDX_HOOK(wait_keep); return h ? h(port, width, value) : false; }
 __attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m)
 { char **(*h)(const struct xddx_layout *, const struct xddx_mode *) = XDDX_HOOK(display_modes); return h ? h(l, m) : NULL; }
+__attribute__((weak)) bool xddx_virtual_from_mode(void)
+{ bool (*h)(void) = XDDX_HOOK(virtual_from_mode); return h ? h() : false; }
 __attribute__((weak)) bool xddx_individual_modes(void)
 { bool (*h)(void) = XDDX_HOOK(individual_modes); return h ? h() : false; }
 __attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)

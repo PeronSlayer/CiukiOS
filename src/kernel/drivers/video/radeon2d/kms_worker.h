@@ -108,7 +108,9 @@ struct radeon_kms_worker {
 };
 
 /* Firmware layouts ATI's KMS driver accepts (kms_mode_valid) and fbdev can
- * attach (16/32 bpp): 0 or -EINVAL. */
+ * attach (16/32 bpp): 0 or -EINVAL. c25 (design 21.45): the server's
+ * layout pitch is ATI's own displayWidth for the mode's width
+ * (CIUKI_RADEON_KMS_PITCH), not the firmware's pitch. */
 int radeon_kms_worker_layout(const struct fb_device *firmware, struct xddx_layout *layout, struct xddx_mode *mode);
 /* Registers the worker with the display (display_kms_register). The record
  * and env are retained until radeon_kms_worker_unregister. */

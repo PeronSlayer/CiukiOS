@@ -125,8 +125,9 @@ static void triangle(void) {
  * by the QUERY) and the full-screen lease are hardware RGB565 contexts whose streams the copied verifier admits. */
 static int desktop16(void) {
     model.token=11;model.generation=12;model.qualified=1;model.bpp=16;
-    const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,present_window,
-        command_ref,uc_mesa_reply_bytes,NULL,NULL, NULL /* fx-r300 c24 buffers */};
+    const struct drm_driver driver={.id = 5, .open = open_device, .close = close_device, .control = command,
+        .transfer = transfer, .present = present, .present_window = present_window, .control_ref = command_ref,
+        .control_out = uc_mesa_reply_bytes};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -171,8 +172,9 @@ int main(int argc,char **argv) {
     if(argc>1 && !strcmp(argv[1],"desktop16")) return desktop16();
     model.bpp=32;
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,
-        command_ref,uc_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
+    const struct drm_driver driver={.id = 5, .open = open_device, .close = close_device, .control = command,
+        .transfer = transfer, .present = present, .present_window = present_window, .control_ref = command_ref,
+        .control_out = uc_mesa_reply_bytes};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

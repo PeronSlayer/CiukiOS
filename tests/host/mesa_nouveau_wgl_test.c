@@ -88,7 +88,9 @@ static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,co
     assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,model.gpu_width,model.gpu_height));
     window_copies+=w->count;return 0;
 }
-static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
+static const struct drm_driver nouveau_test_driver={.id = CM_NOUVEAU_DRIVER_ID, .open = open_device,
+    .close = close_device, .control = control, .transfer = transfer, .present = present,
+    .present_plane = present_plane, .present_window = present_window};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */

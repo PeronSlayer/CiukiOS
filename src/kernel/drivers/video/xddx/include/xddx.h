@@ -203,6 +203,12 @@ struct xddx_hooks {
      * (render.c: fbPictureInit creates the screen's PictureScreenRec and
      * exaComposite reaches the EXA Composite hooks), false. */
     bool (*driver_render)(void);
+    /* fx-r300 c25 (f7-family-radeon-r300.md 21.45): the port's Display
+     * subsection has no Virtual line, so X.Org 1.7.7 xf86InitialConfiguration
+     * (hw/xfree86/modes/xf86Crtc.c 2311-2460) sizes the screen from the
+     * configured mode (xf86DefaultScreenLimits) and the driver aligns
+     * displayWidth itself (xddx_virtual_from_mode), false. */
+    bool (*virtual_from_mode)(void);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -392,6 +398,15 @@ int xddx_fbman_hold(struct xddx *, const void *identity);
 int xddx_fbman_release(struct xddx *, const void *identity);
 bool xddx_driver_offscreen(void);
 bool xddx_driver_render(void); /* render.c, fx-r300 continuation 20 */
+/* fx-r300 c25: true when the running port has no Display Virtual line
+ * (struct xddx_hooks virtual_from_mode): xddx_enter leaves
+ * DispPtr->virtualX/Y at 0 instead of the layout's pitch, and the screen's
+ * virtualX/Y become the configured mode's size (crtc.c
+ * xf86InitialConfiguration, as xf86DefaultScreenLimits). The layout's
+ * pitch_pixels is then the displayWidth the driver computes from that
+ * width, never the visible width. Default false: every earlier port's
+ * screen is pitch_pixels wide, as before. */
+bool xddx_virtual_from_mode(void);
 int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
 /* After an owner idle proof, restore the native cache's borrowed bytes.
  * Failure retains the snapshot and reservation. No register programming. */

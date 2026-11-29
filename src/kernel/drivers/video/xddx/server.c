@@ -472,7 +472,12 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         s->conf.defaultfbbpp = (int)l->bpp;
         s->display.depth = (int)l->depth;
         s->display.fbbpp = (int)l->bpp;
-        s->display.virtualX = (int)l->pitch_pixels;
+        /* The Display subsection's Virtual line: the layout's pitch for
+         * every port that sizes its screen by it; none for a port whose
+         * driver computes displayWidth from the mode's width (fx-r300 c25,
+         * xddx_virtual_from_mode: ATI KMS, radeon_kms.c:803-805), whose
+         * screen is then the mode's size (crtc.c xf86InitialConfiguration). */
+        s->display.virtualX = xddx_virtual_from_mode() ? 0 : (int)l->pitch_pixels;
         s->display.virtualY = 0;
         s->display.defaultVisual = -1;
         /* The Display subsection's Modes line, when the port gives one

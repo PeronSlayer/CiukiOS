@@ -116,6 +116,16 @@ int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *c
     /* Requests the worker refuses before any server exists. */
     const struct xddx_layout unaligned = {.bpp = 32, .depth = 24, .pitch_pixels = 650};
     ACT_CHECK(ciuki_radeon_kms_activate(&pci, &services, NULL, 0, 7001, 41, &unaligned, &mode, &p) == -22 && !p);
+    /* c25 (design 21.45): the layout's pitch is exactly the displayWidth
+     * PreInit_KMS computes from the mode's width (RADEON_ALIGN(800, 64) =
+     * 832); a wider aligned pitch or the unaligned width is refused. */
+    const struct xddx_mode mode800 = {.width = 800, .height = 600, .refresh = 60};
+    const struct xddx_layout wide = {.bpp = 32, .depth = 24, .pitch_pixels = 896};
+    const struct xddx_layout narrow = {.bpp = 32, .depth = 24, .pitch_pixels = 800};
+    ACT_CHECK(CIUKI_RADEON_KMS_PITCH(800) == 832 && CIUKI_RADEON_KMS_PITCH(1024) == 1024 &&
+              CIUKI_RADEON_KMS_PITCH(1152) == 1152 && CIUKI_RADEON_KMS_PITCH(1400) == 1408);
+    ACT_CHECK(ciuki_radeon_kms_activate(&pci, &services, NULL, 0, 7001, 41, &wide, &mode800, &p) == -22 && !p);
+    ACT_CHECK(ciuki_radeon_kms_activate(&pci, &services, NULL, 0, 7001, 41, &narrow, &mode800, &p) == -22 && !p);
     struct xddx_pci other = pci; other.vendor = 0x10de;
     ACT_CHECK(ciuki_radeon_kms_activate(&other, &services, NULL, 0, 7001, 41, &layout, &mode, &p) == -22);
     ACT_CHECK(ciuki_radeon_kms_activate(&pci, &services, NULL, 0, 7001, 0, &layout, &mode, &p) == -22);

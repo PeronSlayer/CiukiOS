@@ -60,6 +60,7 @@ void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
 void rkb_detach(void);
 void rkb_reset_boot(void);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
+void rk_ddc_monitor(int wide);     /* c25 (radeon_kms_cp_test.c): the four-width monitor */
 int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device);
 int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
 int rkb_reserve(void);
@@ -504,10 +505,20 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     WCHECK(radeon_kms_worker_register(&w, &bad) == -EINVAL && !f.registered);
     WCHECK(!radeon_kms_worker_register(&w, &env) && f.registered == &w.scanout);
     WCHECK(!strcmp(f.registered->id, "radeon-kms"));
-    /* Layouts ATI's KMS driver refuses touch nothing. */
-    struct fb_device odd = fw; odd.pitch = 650u * 4u;
+    /* Layouts ATI's KMS driver refuses touch nothing. c25 (design 21.45):
+     * the firmware's pitch is not the server's (a 650-pixel VBE pitch on a
+     * 640-pixel mode is a 640-pixel screen on ATI's own 640-pixel pitch);
+     * a firmware frame whose pitch is below its width is malformed. */
+    struct fb_device odd = fw; odd.pitch = 600u * 4u;
     bool owed = true;
     WCHECK(f.registered->handover(&w, &odd, &owed) == -EINVAL && !owed && !host_builds && !f.takes);
+    {
+        struct xddx_layout l; struct xddx_mode m;
+        odd = fw; odd.pitch = 650u * 4u; odd.size = odd.pitch * odd.height;
+        WCHECK(!radeon_kms_worker_layout(&odd, &l, &m) && l.pitch_pixels == 640 && m.width == 640);
+        odd = fw; odd.width = 4100; odd.pitch = 4160u * 4u;
+        WCHECK(radeon_kms_worker_layout(&odd, &l, &m) == -EINVAL);
+    }
     odd = fw; odd.bpp = 24;
     WCHECK(f.registered->handover(&w, &odd, &owed) == -EINVAL && !host_builds);
     /* No register window: nothing else taken. */
@@ -788,6 +799,81 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         WCHECK(!e && s->release(s->ctx) == 0 && s->restore(s->ctx, &desk) == 0 && w.stage == RADEON_KMS_WORKER_IDLE);
         f.draw_x = 5; f.draw_y = 7;
     }
+    /* fx-r300 c25 (design 21.45, lead decision of 2026-11-29 13:03): a
+     * desktop shows a frame of its mode's size; ATI's 64-pixel alignment is
+     * the pitch only (radeon_kms.c:803-805 displayWidth = RADEON_ALIGN(
+     * virtualX, 64), virtualX the mode's width as xf86InitialConfiguration
+     * sizes it without a Display Virtual line). The firmware's pitch is the
+     * mode's width, as a VBE BIOS reports LinBytesPerScanLine, so it is not
+     * a multiple of 64 pixels at 800 and 1400. The monitor offers the four
+     * widths (rk_ddc_monitor's second EDID). */
+    {
+        const struct display_kms_scanout *s = f.registered;
+        static const struct { unsigned width, height, bpp; uint16_t mode_id; } desktops[] = {
+            {800, 600, 32, 0x115}, {1024, 768, 32, 0x118}, {1152, 864, 32, 0x160}, {1400, 1050, 32, 0x161},
+            {800, 600, 16, 0x114}};
+        rk_ddc_monitor(1);
+        for (unsigned i = 0; i < sizeof(desktops) / sizeof(desktops[0]); i++) {
+            const unsigned wd = desktops[i].width, ht = desktops[i].height, cpp = desktops[i].bpp / 8u;
+            const unsigned aligned = (wd + 63u) & ~63u, pitch = aligned * cpp;
+            struct fb_device desk = fw;
+            desk.width = wd; desk.height = ht; desk.pitch = wd * cpp; desk.size = desk.pitch * ht;
+            desk.mode_id = desktops[i].mode_id;
+            if (cpp == 2) {
+                desk.bpp = 16; desk.red_size = 5; desk.red_pos = 11; desk.green_size = 6; desk.green_pos = 5;
+                desk.blue_size = 5; desk.rsvd_size = 0; desk.rsvd_pos = 0;
+            }
+            struct xddx_layout layout;
+            struct xddx_mode mode;
+            WCHECK(!radeon_kms_worker_layout(&desk, &layout, &mode) && layout.pitch_pixels == aligned &&
+                   mode.width == wd && mode.height == ht);
+            const uint32_t colour = cpp == 2 ? 0x0000f81fu : 0x00a1b2c3u, fill = cpp == 2 ? 0x000007e0u : 0x00d4e5f6u;
+            /* The fixture's draw is a 32-bit store (mapped): at 16 bpp it
+             * stays at the top-left, where it cannot leave the front. */
+            f.draw_x = cpp == 4 ? wd - 1 : 5; f.draw_y = cpp == 4 ? ht - 1 : 7; f.draw_colour = colour;
+            bool owed = true;
+            int e = s->handover(s->ctx, &desk, &owed);
+            if (e) fprintf(stderr, "worker (%04x): %ux%ux%u handover %d reason=%s\n", wdevice, wd, ht, desktops[i].bpp, e,
+                           w.reason);
+            WCHECK(!e && !owed && w.stage == RADEON_KMS_WORKER_ATTACHED && f.attached);
+            if (f.frame.width != wd || f.frame.pitch != pitch)
+                fprintf(stderr, "worker (%04x): %ux%u desktop: frame %ux%u pitch %u\n", wdevice, wd, ht, f.frame.width,
+                        f.frame.height, f.frame.pitch);
+            /* The display's frame, the pinned front and the server's screen:
+             * the mode's size on the aligned pitch. */
+            WCHECK(f.frame.width == wd && f.frame.height == ht && f.frame.pitch == pitch && f.frame.size == pitch * ht &&
+                   f.frame.bpp == desktops[i].bpp && f.frame.mode_id == desk.mode_id);
+            WCHECK(w.front.bo.width == wd && w.front.bo.height == ht && w.front.bo.pitch == pitch &&
+                   !w.front.view_width && !w.front.view_height);
+            struct ciuki_radeon_kms_scanout sc;
+            WCHECK(!ciuki_radeon_kms_scanout(w.server, &sc) && sc.width == wd && sc.height == ht && sc.pitch == pitch);
+            WCHECK(w.layout.pitch_pixels == aligned && w.mode.width == wd);
+            /* The CRTC shows the mode's width; the desktop's last pixel,
+             * written through the attached front, is what it scans out. */
+            WCHECK(rk_scanout_width() == wd);
+            if (cpp == 4) WCHECK(shows(scanout, ctx, wd - 1, ht - 1, colour));
+            /* The owner's engine on the front up to the last visible column;
+             * the pitch's padding (800: columns 800-831) is not the frame's. */
+            const struct accel_ops *ops = f.ops;
+            const struct fb_rect edge = {(int)wd - 16, 0, 16, 16};
+            WCHECK(!ops->fill_rect(ops->ctx, &edge, fill));
+            if (cpp == 4) {
+                WCHECK(shows(scanout, ctx, wd - 1, 0, fill) && shows(scanout, ctx, wd - 16, 15, fill) &&
+                       !shows(scanout, ctx, wd - 17, 0, fill));
+                if (aligned != wd) WCHECK(!shows(scanout, ctx, wd, 0, fill));
+            }
+            /* The 3D provider record has the screen's size. */
+            WCHECK(w.provided && !w.provider.away && w.provider.width == wd && w.provider.height == ht &&
+                   w.provider.bpp == desktops[i].bpp);
+            /* The cycle's end: the hand-back, the release, the restore. */
+            WCHECK(!change_begin());
+            e = s->handback(s->ctx);
+            WCHECK(!e && s->release(s->ctx) == 0 && s->restore(s->ctx, &desk) == 0 &&
+                   w.stage == RADEON_KMS_WORKER_IDLE);
+        }
+        rk_ddc_monitor(0);
+        f.draw_x = 5; f.draw_y = 7;
+    }
     /* Publication refused after the module and the server started: every
      * step undone, the lease left quiesced for the firmware (owed). */
     f.publish_error = -5;
@@ -823,7 +909,9 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
            "the module kept (LeaveVT, freeze, DMA proof), a client kept open and waiting (EAGAIN), resume (thaw, "
            "EnterVT, same server and back, the client's next frame at the scanout), restart for another layout "
            "(new epoch, dead back), the c19 fallback, release, two released cycles, c23 game mode through the "
-           "server (1024x768 screen, 640x480 CRTC window, 3D present, refused withdrawal, return), refusals PASS\n",
+           "server (1024x768 screen, 640x480 CRTC window, 3D present, refused withdrawal, return), c25 desktops of 800, "
+           "1024, 1152 and 1400 pixels (and 800 at 16 bpp) shown at their mode's width on ATI's 64-pixel pitch, "
+           "refusals PASS\n",
            device);
     printf("worker %04x: live Mesa r300 through the provider backend in one run: %u (skipped %u: no live module in "
            "this tier)\n", device, live_runs, live_skips);

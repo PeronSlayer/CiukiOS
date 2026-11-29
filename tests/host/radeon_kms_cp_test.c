@@ -247,6 +247,32 @@ static const uint8_t *ddc_crt(void)
     ddc_crt_edid[127] = (uint8_t)(0x100 - sum);
     return ddc_crt_edid;
 }
+/* fx-r300 c25 (design 21.45): the same CRT with two more standard timings
+ * (E-EDID A2 3.9: byte 1 = width / 8 - 31, byte 2 = aspect << 6 | refresh
+ * - 60): 1152x864@75 (0x71 0x4f, DMT 0x15: 108 MHz, 67.5 kHz) and
+ * 1400x1050@60 (0x90 0x40, DMT 0x2a: 121.75 MHz, 65.3 kHz), and its
+ * range-limit descriptor's maximum pixel clock raised to 130 MHz so both
+ * are inside the monitor's range. Test input, not a monitor qualification. */
+static uint8_t ddc_wide_edid[128];
+static const uint8_t *ddc_wide(void)
+{
+    memcpy(ddc_wide_edid, ddc_crt(), sizeof(ddc_wide_edid));
+    static const uint8_t std[] = {0x71, 0x4f, 0x90, 0x40};
+    memcpy(ddc_wide_edid + 38, std, sizeof(std));
+    ddc_wide_edid[72 + 9] = 13;                                    /* max pixel clock / 10 MHz */
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < 127; i++) sum = (uint8_t)(sum + ddc_wide_edid[i]);
+    ddc_wide_edid[127] = (uint8_t)(0x100 - sum);
+    return ddc_wide_edid;
+}
+/* c25: the worker test (radeon_kms_worker_test.c) switches the monitor on
+ * the VGA DDC line between the two fixtures. */
+void rk_ddc_monitor(int wide);
+void rk_ddc_monitor(int wide)
+{
+    ddc_reset();
+    ddc_edid = wide ? ddc_wide() : ddc_crt();
+}
 static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes);
 static const struct r3d_mem r3d_mem = {NULL, mem_ptr};
 

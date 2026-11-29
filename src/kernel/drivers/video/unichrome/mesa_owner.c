@@ -93,5 +93,6 @@ static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,co
     return uc3d_mesa_present_rects(m->device,&m->config,fb,plane==CIUKI_DRM_BACK?m->config.back:m->config.front,
                                    rect,drm_window_rects(w,rect));
 }
-const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,
-    control_ref,uc_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
+const struct drm_driver unichrome_mesa_drm_driver={.id = 5, .open = open_device, .close = close_device,
+    .control = control, .transfer = transfer, .present = present, .present_plane = present_plane,
+    .present_window = present_window, .control_ref = control_ref, .control_out = uc_mesa_reply_bytes};

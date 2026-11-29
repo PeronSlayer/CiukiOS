@@ -5132,3 +5132,101 @@ panning is not supported (the native server never pans). A desktop whose
 width is not a multiple of 64 pixels gets an ATI front of the aligned width
 at the hand-over (seen with an 800x600 firmware desktop: an 832x600 frame);
 this predates c24 and is listed for the lead.
+
+### 21.45 Continuation c25: a desktop's frame has its mode's width; ATI's 64-pixel alignment is the pitch only (lead decision of 2026-11-29 13:03)
+
+Lead decision: "an 800x600 desktop must show an 800x600 frame; keep ATI's
+64-pixel pitch alignment as the pitch only (as the upstream ATI driver
+does), not as the visible width; host tests at 800, 1024, 1152 and 1400
+widths." This replaces the listed difference at the end of 21.44.
+
+**Cause.** The shared server (`xddx/server.c` `xddx_enter`) wrote the
+layout's pitch into the screen's Display subsection as its `Virtual`
+line, and `xddx/crtc.c` `xf86InitialConfiguration` copied it into
+`virtualX`. Every UMS port sizes its screen that way on purpose. For ATI
+KMS it made the screen 832 pixels wide for an 800x600 mode, so the front
+(`drmModeAddFB(virtualX, ...)`), the published frame and the 3D provider
+record were 832x600. Separately, the worker took the firmware's VBE pitch
+as the server's pitch and refused any frame whose pitch was not a multiple
+of 64 pixels, so a BIOS 800x600 or 1400x1050 desktop with
+`LinBytesPerScanLine = width * cpp` never reached the KMS owner at all
+(`kms_host.c` `pw.reason = "layout"`).
+
+**Upstream.**
+- X.Org 1.7.7 `hw/xfree86/modes/xf86Crtc.c` 2311-2460
+  `xf86InitialConfiguration`: with no `Virtual` line
+  (`scrn->display->virtualX == 0`) the virtual size is
+  `xf86DefaultScreenLimits` (1028-1081): every enabled CRTC's desired mode,
+  plus every probed mode of a CRTC-capable output when the driver cannot
+  grow the screen (both orientations, as upstream compares them), clamped to
+  the configuration's size range; the result becomes the Display's and the
+  screen's `virtualX/Y`; a configuration below the minimum fails; a screen
+  that cannot grow keeps that size as its maximum.
+- xf86-video-ati 6.14.6 `drmmode_display.c` 1516: `drmmode_pre_init` calls
+  `xf86InitialConfiguration(pScrn, TRUE)`; `radeon_kms.c` 803-805:
+  `pScrn->displayWidth = RADEON_ALIGN(pScrn->virtualX,
+  drmmode_get_pitch_align(pScrn, cpp, tiling))`; `drmmode_display.c`
+  1181-1217: 64 pixels for a linear R300-R4xx surface (`256 / bpe` only when
+  tiled; the 1.7.7 server keeps the scanout linear, 21.23). The front object
+  is `displayWidth * cpp` bytes per row and `drmModeAddFB` gets `virtualX`
+  as the framebuffer's width (`drmmode_display.c` 1789-1800,
+  `radeon_kms.c` 1253-1368). The screen is the mode's width; the pitch is
+  aligned.
+
+**Contract.**
+- **Shared server (core change, listed):** `struct xddx_hooks` gains the
+  optional `virtual_from_mode` (last member; `xddx_virtual_from_mode()`,
+  default false). When a port sets it, `xddx_enter` leaves the Display's
+  `virtualX/Y` at 0, and `crtc.c` `xf86InitialConfiguration` follows
+  upstream's no-`Virtual` branch above, with the requested mode as the
+  enabled CRTC's desired mode. Every other port keeps `Virtual =
+  pitch_pixels` (default unchanged, no other port's behaviour changes).
+- **ATI glue** (`radeon_kms_activation.c/.h`, listed in ATI `PATCHES.md`):
+  `kms_hooks.virtual_from_mode` returns true; `CIUKI_RADEON_KMS_PITCH(w)`
+  is `RADEON_ALIGN(w, 64)`; `kms_mode_valid` requires the layout's
+  `pitch_pixels` to be exactly that for the mode's width (the server's
+  layout is the `displayWidth` PreInit_KMS computes).
+- **Worker** (`kms_worker.c` `radeon_kms_worker_layout`): the firmware frame
+  gives the mode, depth and bpp; the server's pitch is
+  `CIUKI_RADEON_KMS_PITCH(width)`. The firmware pitch is only checked as a
+  well-formed frame (a whole number of pixels, not below the width). The
+  RandR paths (21.38, 21.44) are unchanged: `drmmode_xf86crtc_resize`
+  already set `virtualX` to the requested width and aligned only the pitch.
+
+**Host proof** (`radeon_kms_worker_test.c`, 7 boards, ILP32 ASan/UBSan and
+LP64): `rk_ddc_monitor(1)` puts a second fixture monitor on the VGA DDC line
+(the 21.23 CRT plus the standard timings 1152x864@75 and 1400x1050@60 and a
+130 MHz pixel-clock limit). For desktops of 800x600, 1024x768, 1152x864 and
+1400x1050 at 32 bpp and 800x600 at 16 bpp, each with the VBE pitch
+`width * cpp`: the worker's layout pitch is the aligned width; the hand-over
+attaches; the display's frame, the pinned front and the server's scanout
+are the mode's width and height on the aligned pitch (800: 3328 bytes,
+1400: 5632 bytes); the CRTC's displayed width (`CRTC_H_TOTAL_DISP`) is the
+mode's; the fixture's last visible pixel and an EXA fill ending at the last
+visible column are at the CRTC scanout, the pitch padding (800: column 800)
+is not filled; the 3D provider record has the mode's size; the cycle ends
+with the hand-back, release and restore. `radeon_kms_activation_test.c`:
+`CIUKI_RADEON_KMS_PITCH` of 800/1024/1152/1400 is 832/1024/1152/1408, and a
+layout of 896 or 800 pixels for an 800-pixel mode is refused before any
+server exists. The earlier refusal of a 650-pixel firmware pitch is now a
+640-pixel screen on ATI's 640-pixel pitch; a firmware pitch below the width
+and a width above 4096 are refused. Deliberate controls
+(`build/codex/c25/negative.py`): the Display `Virtual` kept at the pitch,
+the worker passing the firmware pitch, `kms_mode_valid`'s old rule, and the
+screen sized to the aligned width each fail the focused test.
+
+### 21.46 Continuation c25: `struct drm_driver` tables use designated initializers (lead decision 3 of 2026-11-29 13:03)
+
+Lead decision 3 accepted the trailing `buffers` member of 21.42 and asked
+to convert the seven classic positional tables to designated initializers.
+Done for `rage128`, `radeon2d`, `nv2d`, `sis`, `mach64`, `tdfx` and
+`unichrome` `mesa_owner.c` (the field each value had by position, NULL and 0
+entries dropped since a designated initializer zeroes them; Rage 128's note
+that it has no `control_out` kept as a comment), and for the eleven
+positional test tables (`mesa_wgl_test.c`, `mesa_unichrome_wgl_test.c` x2,
+`mesa_sis_wgl_test.c` x2, `mesa_nouveau_wgl_test.c`, `mesa_mga_wgl_test.c`,
+`drm_framework_test.c` x4). No `struct drm_driver` table in the tree is
+positional any more (`mach64_window_present_test.c`'s `{0}` aside), so a
+future member appended to `struct drm_driver` needs no edit of the families.
+21.42's "the positional tables of the classic families are unchanged" is
+superseded: c24 appended a `NULL`, c25 removes positional initialization.

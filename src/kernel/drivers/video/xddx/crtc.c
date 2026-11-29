@@ -390,7 +390,6 @@ void xf86PruneInvalidModes(ScrnInfoPtr s, DisplayModePtr *head, Bool verbose)
  * upstream possible_crtcs permits. No invented second screen or rotation. */
 Bool xf86InitialConfiguration(ScrnInfoPtr s, Bool canGrow)
 {
-    (void)canGrow;
     xf86CrtcConfigPtr c=config_for(s);
     if (!c || !c->num_crtc || !c->num_output) return FALSE;
     DisplayModePtr modes=NULL;
@@ -409,8 +408,44 @@ Bool xf86InitialConfiguration(ScrnInfoPtr s, Bool canGrow)
     /* Server selects the requested geometry later (xddx_enter find_mode).
      * Preserve the requested pitch established by xf86SetDepthBpp. */
     s->modes=modes;
+    int width=(int)xddx_current->requested.width, height=(int)xddx_current->requested.height;
+    if (!s->display->virtualX) {
+        /* fx-r300 c25 (design 21.45): no Display Virtual line. X.Org 1.7.7
+         * xf86Crtc.c 2425-2440 expands the virtual size with
+         * xf86DefaultScreenLimits (1028-1081): every enabled CRTC's desired
+         * mode (the requested one here), and when the driver cannot grow the
+         * screen later also every probed mode of an output a CRTC can drive
+         * (either orientation, as upstream), clamped to the size range. */
+        int w=0, h=0;
+        for (int j=0;j<c->num_crtc;j++) {
+            int cw=c->crtc[j]->enabled ? width : 0, ch=c->crtc[j]->enabled ? height : 0;
+            for (int i=0;!canGrow && i<c->num_output;i++) {
+                xf86OutputPtr o=c->output[i];
+                for (int k=0;k<c->num_crtc;k++) if (o->possible_crtcs & (1u<<k))
+                    for (DisplayModePtr m=o->probed_modes;m;m=m->next) {
+                        if (m->HDisplay>cw) cw=m->HDisplay;
+                        if (m->VDisplay>cw) cw=m->VDisplay;
+                        if (m->VDisplay>ch) ch=m->VDisplay;
+                        if (m->HDisplay>ch) ch=m->HDisplay;
+                    }
+            }
+            if (cw>w) w=cw;
+            if (ch>h) h=ch;
+        }
+        if (c->maxWidth && w>c->maxWidth) w=c->maxWidth;
+        if (c->maxHeight && h>c->maxHeight) h=c->maxHeight;
+        if (c->minWidth && w<c->minWidth) w=c->minWidth;
+        if (c->minHeight && h<c->minHeight) h=c->minHeight;
+        s->display->virtualX=w; s->display->virtualY=h;
+        s->virtualX=w; s->virtualY=h;
+        /* xf86Crtc.c 2452-2456: a configuration below the size range fails;
+         * 2462-2466: a screen that cannot grow keeps that size as its range. */
+        if (w<c->minWidth || h<c->minHeight || width>w || height>h) return FALSE;
+        if (!canGrow) xf86CrtcSetSizeRange(s, c->minWidth, c->minHeight, w, h);
+        return TRUE;
+    }
     s->virtualX=s->display->virtualX;
-    s->virtualY=(int)xddx_current->requested.height;
+    s->virtualY=height;
     return TRUE;
 }
 Bool xf86SetSingleMode(ScrnInfoPtr s, DisplayModePtr mode, Rotation rotation)
