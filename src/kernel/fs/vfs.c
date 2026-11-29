@@ -1209,6 +1209,53 @@ static struct vfs_watch *watch_new(uint64_t dir, bool subtree, uint32_t filter, 
     w->subtree=subtree; w->dirs[0]=w->dir; w->ndirs=1; w->signal=signal; w->context=context;
     return w;
 }
+/* fx-duke3dperf: the arming walk of a subtree watch reads up to
+ * VFS_WATCH_DIRS directories in its caller's system call. Every
+ * VFS_WATCH_SCAN_SERVICE entries it offers a preemption point with nothing
+ * held, as warm_sector's bounded-section yield does (f1-93b: a holder
+ * preempted inside its section keeps the guard; fs_service under the
+ * namespace defers its yield for 2 ms after every retake, i.e. after every
+ * step): namespace and drive reservation released, a lifetime pin keeps the
+ * volume attached, the caller's admission set readmitted after. A task the
+ * walk kept waiting (the full-screen DOS VM reading C:, the audio refill)
+ * runs there. The caller then checks its volume and the directory it walks:
+ * a directory removed meanwhile left the set (its slot may hold another),
+ * a directory created meanwhile was added by its own event. */
+struct watch_scan { uint32_t entries, services, run, run_max; };
+static bool watch_scan_step(struct watch_scan *s) {
+    s->entries++;
+    if (++s->run>s->run_max) s->run_max=s->run;
+    if (s->run<VFS_WATCH_SCAN_SERVICE) return false;
+    s->run=0; s->services++;
+    return true;
+}
+static void watch_scan_yield(struct vfs *v, unsigned drive) {
+    uint32_t active=v->active; unsigned default_drive=v->default_drive;
+    struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
+    struct vfs_lifetime pin; lifetime_begin(v,drive,&pin);
+    vfs_unlock(v);
+    fs_service();
+    vfs_lock(v,0); vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
+    vfs_reserve_locked(v,active);
+    lifetime_end(v,&pin); fs_event_wake(&v->volume_changed);
+    v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
+}
+/* After a yield: 1 to stop the walk (the watch was detached or widened), 0
+ * to go on, -1 when the directory key left the set (the walk restarts at
+ * the same slot). */
+static int watch_scan_resume(struct vfs *v, const struct vfs_watch *w, uint64_t key) {
+    fs_lock_take(&v->identity_lock);
+    int r=(!w->volume && !w->ro) || w->wide ? 1 : watch_has(w,key) ? 0 : -1;
+    fs_lock_drop(&v->identity_lock);
+    return r;
+}
+static void watch_scan_publish(struct vfs *v, struct vfs_watch *w, const struct watch_scan *s) {
+    fs_lock_take(&v->identity_lock);
+    w->scan_entries=s->entries; w->scan_services=s->services;
+    v->watch_scan_entries+=s->entries; v->watch_scan_services+=s->services;
+    if (s->run_max>v->watch_scan_run_max) v->watch_scan_run_max=s->run_max;
+    fs_lock_drop(&v->identity_lock);
+}
 int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bool subtree, uint32_t filter,
                          uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
     if (!vol || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
@@ -1218,19 +1265,30 @@ int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bo
     int e=watch_insert(v,w); if (e) { watch_free(w); return e; }
     /* Registered first: a directory created while the tree is read is added by
      * its own event. The scan walks the set as it grows. */
-    for (unsigned i=0;subtree && i<VFS_WATCH_DIRS;i++) {
+    struct watch_scan scan={0};
+    unsigned drive=w->drive;
+    for (unsigned i=0;subtree && i<VFS_WATCH_DIRS;) {
         fs_lock_take(&v->identity_lock);
         bool more=i<w->ndirs && !w->wide; uint32_t cluster=more ? (uint32_t)w->dirs[i] : 0;
         fs_lock_drop(&v->identity_lock);
         if (!more) break;
-        uint32_t cursor=0; struct fat_entry e;
+        uint32_t cursor=0; struct fat_entry e; int resume=0;
         while (!vfs_dir_step_locked(v,vol,cluster ? cluster : vol->root,0,&cursor,&e,false)) {
+            if (watch_scan_step(&scan) && drive<26) {
+                watch_scan_yield(v,drive);
+                if (!(v->active&(1u<<drive)) || v->volumes[drive]!=vol) resume=1;
+                else resume=watch_scan_resume(v,w,cluster);
+                if (resume) break;
+            }
             if (!(e.attr&FAT_ATTR_DIR) || !e.first || (e.name[0]=='.' && (!e.name[1] || (e.name[1]=='.' && !e.name[2])))) continue;
             fs_lock_take(&v->identity_lock);
             watch_dir_added(v,vol,cluster,e.first,true);
             fs_lock_drop(&v->identity_lock);
         }
+        if (resume>0) break;
+        if (!resume) i++;
     }
+    if (subtree) watch_scan_publish(v,w,&scan);
     *out=w;
     return 0;
 }
@@ -1242,19 +1300,28 @@ int vfs_watch_add_ro_locked(struct vfs *v, unsigned drive, struct fs_ro_volume *
     int e=watch_insert(v,w); if (e) { watch_free(w); return e; }
     /* Only a writable volume changes its tree; a CD's watch waits for media events. */
     bool scan=subtree && ro->writable && ro->ops && ro->ops->write;
-    for (unsigned i=0;scan && i<VFS_WATCH_DIRS;i++) {
+    struct watch_scan walk={0};
+    for (unsigned i=0;scan && i<VFS_WATCH_DIRS;) {
         fs_lock_take(&v->identity_lock);
         bool more=i<w->ndirs && !w->wide; uint64_t id=more ? w->dirs[i] : 0;
         fs_lock_drop(&v->identity_lock);
         if (!more) break;
-        uint32_t cursor=0; struct fs_ro_node n;
+        uint32_t cursor=0; struct fs_ro_node n; int resume=0;
         while (!VFS_IO(v,fs_ro_next(ro,id,&cursor,&n))) {
+            if (watch_scan_step(&walk)) {   /* fx-duke3dperf: as the FAT walk */
+                watch_scan_yield(v,drive);
+                resume=!(v->active&(1u<<drive)) ? 1 : watch_scan_resume(v,w,id);
+                if (resume) break;
+            }
             if (!(n.attr&FS_RO_DIRECTORY) || n.status) continue;
             fs_lock_take(&v->identity_lock);
             watch_added_key(v,0,ro,id,n.id,true);
             fs_lock_drop(&v->identity_lock);
         }
+        if (resume>0) break;
+        if (!resume) i++;
     }
+    if (scan) watch_scan_publish(v,w,&walk);
     *out=w;
     return 0;
 }

@@ -1891,6 +1891,13 @@ READ right is required; device-provider directories answer EOPNOTSUPP, a
 non-directory ENOTDIR, no watch left ENOSPC. Once armed, the directory
 description is readable only while a change is pending (an unarmed one
 stays always readable). The watch ends at the description's final close.
+Arming a subtree watch reads the tree (at most `VFS_WATCH_DIRS`
+directories) inside the call; every `VFS_WATCH_SCAN_SERVICE` (16) entries
+the walk offers a preemption point with the namespace and the drive
+released, so other tasks and other users of the drive run during a long
+arming (fx-duke3dperf, `docs/validation/fx-duke3dperf.md`). A large walk
+is recorded as `[storage] vfs_watch_arm`. Two threads arming the same
+description at once keep one watch.
 
 ### F4-08 amendment: hardware observations
 

@@ -138,6 +138,121 @@ static void notify_tests(struct fake *f) {
     unmounted(); groups++;
     printf("PASS FAT%u fsnotify create/delete/rename/write/attr/subtree/rearm/limits\n", vol.type);
 }
+
+/* fx-duke3dperf: arming a subtree watch reads the whole tree inside the
+ * caller's system call, and the kernel is not preemptible between its
+ * preemption points. Trial machine, boot 93 (upd12x), Duke Nukem 3D in full
+ * screen: every re-arm of the desktop's shortcut-folder watches (C:/Games is
+ * one of them, watched as a subtree) came with `[audio] transport error-halt
+ * ... task=desktop stretch_ms=39-40` (6 of 6 halts of the boot), a VM IRQ 0
+ * latency of 37-50 ms and a 41 ms scheduler wait of the foreground VM: one
+ * 40 ms run of a priority-7 desktop thread ahead of the priority-9 VM and the
+ * audio refill (transport lead 8 x 5.33 ms). A cached directory step and a
+ * FAT walk already reach fs_service (the filesystem's preemption point,
+ * fs_port.c) within a bounded amount of work; the arming walk must too.
+ * Modelled tree: a Games folder of 24 titles, each with its files and a Data
+ * folder (49 directories, within VFS_WATCH_DIRS), read once beforehand as the
+ * desktop's shortcut scan does, so the walk runs from the cache as on the
+ * trial machine. */
+static unsigned service_calls;
+/* During the arming walk only: what the walking thread holds at each
+ * checkpoint, and another reader of C: (the full-screen DOS VM reading its
+ * game data) served there; at the first checkpoint a directory of the tree
+ * is removed and another created, as an installer or the game could. */
+static bool arm_probe;
+static unsigned free_points, served_reads, mutations;
+void fs_host_service(void) {
+    if (!arm_probe) return;   /* the walk's own checkpoints only, not the probe reader's */
+    service_calls++;
+    /* Free: no reservation, no drive inside a step's I/O window (its guard),
+     * the namespace not held. */
+    bool free = !vfs.active && !vfs.mutating && !pthread_mutex_trylock(&vfs.lock);
+    if (free) pthread_mutex_unlock(&vfs.lock);
+    if (!free) return;
+    free_points++;
+    arm_probe = false;   /* no nested probe inside the reader's own calls */
+    struct fat_entry e;
+    if (!vfs_stat(&table, "C:/Games/Game 05/FILE0001.DAT", &e)) served_reads++;
+    if (!mutations++) {
+        OK(vfs_rmdir(&table, "C:/Games/Empty A"));
+        OK(vfs_mkdir(&table, "C:/Games/Game 05/New dir", 0));
+    }
+    arm_probe = true;
+}
+static unsigned list_dir(const char *pattern) {
+    struct vfs_find find; struct fat_entry e; unsigned n = 0;
+    int err = vfs_find_first(&table, pattern, FAT_ATTR_DIR, &find, &e);
+    while (!err) { n++; err = vfs_find_next(&table, &find, &e); }
+    CHECK(err == -FS_ENOENT);
+    return n;
+}
+static bool watch_has_dir(const struct vfs_watch *w, uint32_t cluster) {
+    for (unsigned i = 0; i < w->ndirs; i++) if (w->dirs[i] == cluster) return true;
+    return false;
+}
+static void arm_cost_tests(struct fake *f) {
+    mounted(f, true);
+    enum { GAMES = 24, FILES = 40, DATA_FILES = 12, BIG = 300 };
+    char path[FS_PATH_BYTES];
+    OK(vfs_mkdir(&table, "C:/Games", 0));
+    OK(vfs_mkdir(&table, "C:/Games/Empty A", 0)); OK(vfs_mkdir(&table, "C:/Games/Empty B", 0));
+    unsigned entries = 2;
+    for (unsigned g = 0; g < GAMES; g++) {
+        snprintf(path, sizeof(path), "C:/Games/Game %02u", g); OK(vfs_mkdir(&table, path, 0));
+        snprintf(path, sizeof(path), "C:/Games/Game %02u/Data", g); OK(vfs_mkdir(&table, path, 0));
+        /* One title with a large folder: the bound holds inside a directory too. */
+        unsigned files = g == 0 ? BIG : FILES;
+        for (unsigned k = 0; k < files; k++) {
+            snprintf(path, sizeof(path), "C:/Games/Game %02u/FILE%04u.DAT", g, k); touch(path);
+        }
+        for (unsigned k = 0; k < DATA_FILES; k++) {
+            snprintf(path, sizeof(path), "C:/Games/Game %02u/Data/Level %02u.map", g, k); touch(path);
+        }
+        entries += 1 + files + 1 + DATA_FILES;   /* the title in Games, its files, Data, Data's files */
+    }
+    /* The desktop's shortcut scan read these folders just before. */
+    unsigned listed = list_dir("C:/Games/*.*");
+    for (unsigned g = 0; g < GAMES; g++) {
+        snprintf(path, sizeof(path), "C:/Games/Game %02u/*.*", g); listed += list_dir(path);
+        snprintf(path, sizeof(path), "C:/Games/Game %02u/Data/*.*", g); listed += list_dir(path);
+    }
+    CHECK(listed >= entries);
+    unsigned before = service_calls;
+    free_points = served_reads = mutations = 0;
+    const uint32_t filter = VFS_NOTIFY_FILE_NAME | VFS_NOTIFY_DIR_NAME | VFS_NOTIFY_LAST_WRITE;
+    uint32_t games_dir = cluster_of("C:/Games");
+    arm_probe = true;
+    struct vfs_watch *games = watch_dir(games_dir, true, filter, 3, &hit[4]);
+    arm_probe = false;
+    unsigned services = service_calls - before;
+    printf("fx-duke3dperf FAT%u subtree arm: dirs=%u entries=%u checkpoints=%u entries_per_checkpoint=%u "
+           "nothing_held=%u reads_served=%u\n", vol.type, games->ndirs, entries, services,
+           services ? entries / services : entries, free_points, served_reads);
+    /* At least one checkpoint per 32 entries walked (the T23 walks about
+     * 1 entry per 10 us cached: 32 entries is well under a millisecond). */
+    CHECK(services * 32u >= entries);
+    /* Each one with the namespace and every drive released, so a C: reader
+     * is served there instead of waiting for the whole walk. */
+    CHECK(free_points * 32u >= entries && served_reads == free_points && mutations >= 1);
+#ifdef VFS_WATCH_SCAN_SERVICE
+    CHECK(vfs.watch_scan_run_max <= VFS_WATCH_SCAN_SERVICE);
+    CHECK(vfs.watch_scan_entries >= entries - 2);
+#endif
+    /* Exactly the tree as it is now: Empty A removed during the walk, New
+     * dir created during it (Games, 24 titles, 24 Data, Empty B, New dir). */
+    CHECK(games->ndirs == 1 + 2 * GAMES + 2 && !games->wide);
+    CHECK(watch_has_dir(games, cluster_of("C:/Games/Empty B")) && watch_has_dir(games, cluster_of("C:/Games/Game 05/New dir")));
+    /* The watch is complete: files in the large folder, a Data folder, the
+     * remaining empty folder and the folder created during the walk signal it. */
+    hit[4] = 0;
+    touch("C:/Games/Game 00/NEW.DAT"); touch("C:/Games/Game 23/Data/New.map");
+    touch("C:/Games/Empty B/b.txt"); touch("C:/Games/Game 05/New dir/n.txt");
+    CHECK(hit[4] == 4);
+    vfs_watch_remove(&vfs, games);
+    for (unsigned i = 0; i < VFS_WATCHES; i++) CHECK(!vfs.watches[i]);
+    unmounted(); groups++;
+    printf("PASS FAT%u fx-duke3dperf subtree watch arming reaches a preemption checkpoint every <=32 entries\n", vol.type);
+}
 /* ---- fx-gap61 w32r4: fs_ro volumes (NTFS-like writable, CD-like read-only) ----
  * An in-memory fs_ro driver with the fx-bc-ntfsw write operations, mounted
  * through fs_ro_mount/vfs_attach_ro and changed through the production legacy
@@ -296,6 +411,26 @@ static void ro_tests(struct fake *disk) {
     wr("E:/Watched/a.txt", 100);
     CHECK(size_hits > s0 && !osize_hits);              /* the open's lookup named the directory: no volume-wide signal */
     vfs_watch_remove(&vfs, osize);
+    /* fx-duke3dperf: the fs_ro arming walk offers the same preemption points
+     * with nothing held, a C: reader served at each (Big: 40 files, 2 folders). */
+    OK(vfs_mkdir(&table, "E:/Other/Big", 0)); OK(vfs_mkdir(&table, "E:/Other/Big/One", 0)); OK(vfs_mkdir(&table, "E:/Other/Big/Two", 0));
+    for (unsigned k = 0; k < 40; k++) { char name[64]; snprintf(name, sizeof(name), "E:/Other/Big/f%02u.txt", k); touch(name); }
+    unsigned big_hits = 0; uint64_t big_id = ro_id(ro_id(MEM_ROOT, "Other"), "Big");
+    service_calls = free_points = served_reads = 0; mutations = 1;   /* a reader only, no mutation */
+    arm_probe = true;
+    struct vfs_watch *big = watch_ro(big_id, true, names, 26, &big_hits);
+    arm_probe = false;
+    CHECK(big->ndirs == 3 && !big->wide);
+#ifdef VFS_WATCH_SCAN_SERVICE
+    CHECK(big->scan_entries >= 42 && big->scan_services >= 2);
+#endif
+    printf("fx-duke3dperf fs_ro subtree arm: dirs=%u checkpoints=%u nothing_held=%u reads_served=%u\n",
+           big->ndirs, service_calls, free_points, served_reads);
+    /* The provider's own steps call fs_service inside their I/O windows too
+     * (drive guard held); the walk's checkpoints are the free ones: 42/16. */
+    CHECK(free_points >= 2 && served_reads == free_points);
+    touch("E:/Other/Big/Two/new.txt"); CHECK(big_hits == 1);
+    vfs_watch_remove(&vfs, big);
     /* media: eject (detach) and insert (attach) signal every watch of the letter */
     unsigned f0 = flat_hits;
     vfs_table_destroy(&table); OK(vfs_detach(&vfs, 4)); OK(vfs_table_init(&vfs, &table, 2));
@@ -324,7 +459,8 @@ static void ro_tests(struct fake *disk) {
     vfs_watch_remove(&vfs, cd); vfs_watch_remove(&vfs, early);
     for (unsigned i = 0; i < VFS_WATCHES; i++) CHECK(!vfs.watches[i]);
     groups++;
-    printf("PASS fs_ro fsnotify NTFS-class create/write/attr/times/subtree/rename/parent-cache, CD insert/swap/eject\n");
+    printf("PASS fs_ro fsnotify NTFS-class create/write/attr/times/subtree/rename/parent-cache, CD insert/swap/eject, arming nothing_held=%u\n",
+           free_points);
 }
 
 /* ---- fx-gap61 w32r4: network shares ----
@@ -488,6 +624,7 @@ int main(int argc, char **argv) {
         struct fake f; OK(fake_open(&f, argv[i]));
         for (unsigned k = 0; k < sizeof(big); k++) big[k] = seed(k);
         notify_tests(&f);
+        arm_cost_tests(&f);
         if (i == 1) {
             /* fx-gap61 w32r4: fs_ro and network providers, once (the FAT image only hosts C:). */
             struct fake cd; OK(fake_open(&cd, argv[i]));

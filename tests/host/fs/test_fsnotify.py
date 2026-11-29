@@ -28,6 +28,7 @@ class FsNotifyTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         for bits in (12,16,32):
             self.assertIn('PASS FAT%d fsnotify'%bits,result.stdout)
+            self.assertIn('PASS FAT%d fx-duke3dperf subtree watch arming'%bits,result.stdout)   # fx-duke3dperf
         self.assertIn('PASS fs_ro fsnotify',result.stdout)     # fx-gap61 w32r4
         self.assertIn('PASS network fsnotify',result.stdout)
         print(result.stdout,end='')

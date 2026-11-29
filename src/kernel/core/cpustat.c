@@ -26,6 +26,15 @@ static uint64_t stretch_max, resched_start, resched_max, paths[CPU_PATHS];
 static uint32_t stretch_eip, switches, overruns, boost_base;
 static char stretch_name[16] = "none", resched_name[16] = "none";
 static uint32_t stretch_id;
+/* fx-duke3dperf: windows are emitted at most once a minute (automatic), so
+ * the longest stretch of the windows in between was lost: boot 93 on the
+ * trial machine had six 39-40 ms desktop stretches, each an audio transport
+ * error-halt, and no [kernel] record of any of them. The longest stretch of
+ * every window since the last emitted one (task, EIP), the windows folded
+ * and those with a stretch over 20 ms reach the next emitted window. */
+static uint64_t stretch_peak;
+static uint32_t stretch_peak_eip, stretch_peak_id, stretch_peak_windows, stretch_peak_over;
+static char stretch_peak_name[16] = "none";
 /* consumed_us: the largest own device-window consumption at a demotion. */
 struct overrun_event { char name[16]; uint32_t id, count, consumed_us; };
 static struct overrun_event overrun_events[16], audio_events[4];
@@ -531,6 +540,21 @@ static void cpu_emit(void)
     uint32_t site = stretch_eip, sid = stretch_id;
     char name[16], late[16];
     name_copy(name, stretch_name); name_copy(late, resched_name);
+    stretch_peak_windows++;
+    if (stretch_max > 20 * per_ms()) stretch_peak_over++;
+    if (stretch_max > stretch_peak) {
+        stretch_peak = stretch_max; stretch_peak_eip = stretch_eip; stretch_peak_id = stretch_id;
+        name_copy(stretch_peak_name, stretch_name);
+    }
+    uint64_t peak_time = stretch_peak;
+    uint32_t peak_site = stretch_peak_eip, peak_id = stretch_peak_id;
+    uint32_t peak_windows = stretch_peak_windows, peak_over = stretch_peak_over;
+    char peak_name[16];
+    name_copy(peak_name, stretch_peak_name);
+    if (emit) {
+        stretch_peak = 0; stretch_peak_eip = stretch_peak_id = stretch_peak_windows = stretch_peak_over = 0;
+        name_copy(stretch_peak_name, "none");
+    }
     unsigned event_count = overrun_used, lost = overrun_lost;
     memcpy(events, overrun_events, event_count * sizeof(*events));
     overrun_used = overrun_lost = 0;
@@ -664,6 +688,9 @@ static void cpu_emit(void)
         (unsigned long long)(device_top.cycles * 1000 / per_ms()));
     klog_periodic("[kernel] stretch_max_ms=%u task=%s#%u eip=%08x resched_lat_max_ms=%u resched_task=%s irqoff_max_us=%u timer_gaps=%u/%u work_us=%u",
         stretch, name, sid, site, latency, late, timing.critical_us, timing.gaps_software, timing.gaps_unclassified, timing.critical_work_us);
+    /* fx-duke3dperf: the longest stretch since the previous emitted window. */
+    klog_periodic("[kernel] stretch_peak ms=%u task=%s#%u eip=%08x windows=%u over20=%u",
+        ms(peak_time), peak_name, peak_id, peak_site, peak_windows, peak_over);
     klog_periodic("[kernel] irqoff_section=%s site=%08x irqoff_max_us=%u violations=%u work_us=%u firmware_us=%u unclassified=%u owner=%s",
         timing.critical_section ? timing.critical_section : "none", timing.critical_site,
         timing.critical_us, timing.budget_violations, timing.raw_work_us,

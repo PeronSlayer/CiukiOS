@@ -138,6 +138,13 @@ struct vfs_startup_hint {
 #define VFS_WATCHES 64u
 #define VFS_WATCH_OWNER 16u
 #define VFS_WATCH_DIRS 64u
+/* fx-duke3dperf: arming a subtree watch reads the tree inside the caller's
+ * system call; the walk reaches fs_service (the filesystem's preemption
+ * point) at least every VFS_WATCH_SCAN_SERVICE directory entries, as cached
+ * directory steps and FAT walks do. Trial machine boot 93: one 39-40 ms
+ * desktop stretch per shortcut-watch re-arm (C:/Games as a subtree) ran
+ * ahead of the full-screen DOS VM and the audio refill. */
+#define VFS_WATCH_SCAN_SERVICE 16u
 #define VFS_NOTIFY_FILE_NAME 0x001u
 #define VFS_NOTIFY_DIR_NAME 0x002u
 #define VFS_NOTIFY_ATTRIBUTES 0x004u
@@ -170,6 +177,7 @@ struct vfs_watch {
     uint64_t dir;
     uint32_t filter, owner, ndirs, drive; /* drive: letter index, 26 for none (network) */
     uint64_t dirs[VFS_WATCH_DIRS]; /* subtree: FAT clusters (root = 0) or fs_ro ids, dirs[0] = dir */
+    uint32_t scan_entries, scan_services; /* fx-duke3dperf: the arming walk (entries read, checkpoints) */
     bool subtree, pending, wide;
     void (*signal)(void *);
     void *context;
@@ -389,6 +397,11 @@ struct vfs {
     struct vfs_watch *watches[VFS_WATCHES]; /* identity_lock; fx-gap61 w32r3 */
     fs_lock watch_poll_lock; /* fx-gap61 w32r4: one network watch listing at a time; before the router lock */
     uint64_t next_watch_serial; /* identity_lock */
+    /* fx-duke3dperf (identity_lock): every subtree arming walk's directory
+     * entries, preemption checkpoints, and the longest run of entries read
+     * without a checkpoint (bounded by VFS_WATCH_SCAN_SERVICE). */
+    uint64_t watch_scan_entries;
+    uint32_t watch_scan_services, watch_scan_run_max;
     unsigned watch_poll_cursor; /* identity_lock */
     struct vfs_change changes[VFS_CHANGES];
     /* G29d start queue (identity_lock): ring of `startup_count` hints from

@@ -295,6 +295,7 @@ static struct links_pace links_pace;
 static int links_starting;   /* the shell thread's desk_launch_starting, read by a running scan */
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
+#include "links_watch.h"            /* fx-duke3dperf: what a folder signal re-arms */
 static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
 static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
@@ -4919,27 +4920,28 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
  * folders (FindFirstChangeNotification, SHChangeNotify), not by rescanning.
  * Every root links_list walks gets a CIUKI_DIR_WATCH (subtree where the walk
  * descends); a root that does not exist yet is watched through its nearest
- * existing ancestor (names only) and the set is armed again when it fires.
+ * existing ancestor (names only); when it fires, the missing roots it serves
+ * are probed and only a root that now exists is armed (links_watch.h).
  * A change is re-armed at once and its burst scanned once (links_pace.h,
  * fx-deskspin: an installer or the Start menu seed writes many files); the
  * 60 s rescan remains only while a root
  * could not be watched (links_request). Opening and arming do directory
  * I/O, so they run in a job, never on the input thread; the job also
- * closes the previous set, which the input thread stops polling first. */
+ * closes what the previous set no longer needs, which the input thread
+ * stops polling first. */
 #define LINKS_WATCH_FILTER (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME|CIUKI_DIR_NOTIFY_LAST_WRITE)
 #define LINKS_WATCH_NAMES (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME)
-struct links_watch_set {
-    int fd[LINKS_WATCH_MAX];
-    unsigned char ancestor[LINKS_WATCH_MAX];
-    unsigned count, roots, unwatched, wide, ancestors;
-};
+/* fx-duke3dperf: the set and its rules are links_watch.h's. */
 static struct links_watch_set links_watch;
 static struct links_watch_job {
     struct cp_job job;
     char programs[USERS_PATH];
     struct links_watch_set old, fresh;
+    unsigned probe, ended; int full;
+    uint64_t ms;
 } links_watch_job;
 static int links_watch_stale=1;
+static unsigned links_watch_probe, links_watch_ended;   /* roots the next job probes / arms again */
 static char links_watch_programs[USERS_PATH];
 static unsigned links_watch_scans;
 /* The roots links_list walks, in its order; subtree where it descends. */
@@ -4956,44 +4958,43 @@ static unsigned links_watch_roots(const char *programs, char out[][260], unsigne
     if (n<cap && links_builtin_path(programs,out[n],260)) subtree[n++]=0;
     return n;
 }
+static int links_watch_open_dir(void *ctx, const char *path)
+{
+    (void)ctx;
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    return fd>=0 ? fd : -errno;
+}
+static int links_watch_arm(void *ctx, int fd, int ancestor, int subtree, int *wide)
+{
+    (void)ctx;
+    struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+        .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=subtree ? 1u : 0u};
+    if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) return errno ? -errno : -EIO;
+    *wide=!!(w.flags&CIUKI_DIR_WATCH_WIDE);
+    return 0;
+}
+static void links_watch_close(void *ctx, int fd) { (void)ctx; close(fd); }
 __attribute__((noinline)) static void links_watch_work(void *ctx)
 {
     struct links_watch_job *j=ctx; desk_worker_role("links-watch");
-    for (unsigned k=0;k<j->old.count;k++) if (j->old.fd[k]>=0) close(j->old.fd[k]);
-    j->old=(struct links_watch_set){0};
-    static char roots[LINKS_WATCH_MAX][260], opened[LINKS_WATCH_MAX][260];
+    static char roots[LINKS_WATCH_MAX][260];
     unsigned char subtree[LINKS_WATCH_MAX];
-    struct links_watch_set *set=&j->fresh; *set=(struct links_watch_set){0};
-    set->roots=links_watch_roots(j->programs,roots,subtree,LINKS_WATCH_MAX);
-    for (unsigned i=0;i<set->roots;i++) {
-        char *at=opened[set->count]; snprintf(at,260,"%s",roots[i]);
-        int ancestor=0, fd=open(at,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-        while (fd<0 && errno==ENOENT && strcmp(at,"/")) {
-            char *slash=strrchr(at,'/');
-            if (!slash) break;
-            if (slash==at) slash[1]=0; else *slash=0;
-            ancestor=1; fd=open(at,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-        }
-        if (fd<0) { set->unwatched++; continue; }
-        int duplicate=0;
-        for (unsigned k=0;k<set->count;k++) if (!strcmp(opened[k],at) && set->ancestor[k]==ancestor) duplicate=1;
-        if (duplicate) { close(fd); continue; }
-        struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
-            .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=ancestor ? 0u : subtree[i]};
-        if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) { close(fd); set->unwatched++; continue; }
-        set->wide+=!!(w.flags&CIUKI_DIR_WATCH_WIDE); set->ancestors+=ancestor;
-        set->ancestor[set->count]=(unsigned char)ancestor; set->fd[set->count++]=fd;
-    }
+    uint64_t start=monotonic();
+    unsigned n=links_watch_roots(j->programs,roots,subtree,LINKS_WATCH_MAX);
+    const struct links_watch_io io={links_watch_open_dir,links_watch_arm,links_watch_close,NULL};
+    links_watch_build(&io,roots,subtree,n,&j->old,j->probe,j->ended,j->full,&j->fresh);
+    j->ms=(monotonic()-start)/1000000ull;
 }
-static void links_watch_submit(struct desktop *d)
+static void links_watch_submit(struct desktop *d, int full)
 {
     struct links_watch_job *j=&links_watch_job;
     if (j->job.started) return;
     snprintf(j->programs,sizeof(j->programs),"%s",d->sh.profile.programs);
+    j->full=full; j->probe=links_watch_probe; j->ended=links_watch_ended;
     j->old=links_watch; links_watch=(struct links_watch_set){0};   /* no longer polled */
     d->links_watched=0;
     if (cp_job_start(&j->job,links_watch_work,j,d->wake,d->wake_ctx)) { links_watch=j->old; j->old=(struct links_watch_set){0}; return; }
-    links_watch_stale=0;
+    links_watch_stale=0; links_watch_probe=links_watch_ended=0;
     snprintf(links_watch_programs,sizeof(links_watch_programs),"%s",d->sh.profile.programs);
 }
 static void links_watch_turn(struct desktop *d)
@@ -5003,13 +5004,19 @@ static void links_watch_turn(struct desktop *d)
         cp_job_finish(&j->job);
         links_watch=j->fresh; j->fresh=(struct links_watch_set){0};
         d->links_watched=links_watch.count && !links_watch.unwatched;
-        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u\n",
-                links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors);
-        /* A change between the last scan and the arming is not lost. */
-        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u reason=%s kept=%u probed=%u armed=%u closed=%u ms=%llu\n",
+                links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors,
+                links_watch_why(links_watch.why),links_watch.kept,links_watch.probed,links_watch.armed,links_watch.closed,
+                (unsigned long long)j->ms);
+        /* A change between the last scan and the arming of a new watch is
+         * not lost. Kept watches stayed armed, and a probe that found its
+         * roots still missing armed nothing: no scan (fx-duke3dperf). */
+        if (links_watch.armed) { d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; }
     }
-    if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker &&
-        (links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs))) links_watch_submit(d);
+    if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker) {
+        int full=links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs);
+        if (full || links_watch_probe || links_watch_ended) links_watch_submit(d,full);
+    }
     int starting=desk_launch_starting && desk_launch_starting(d);
     __atomic_store_n(&links_starting,starting,__ATOMIC_RELEASE);   /* a running scan pauses (links_scan_pause) */
     if (links_pace_due(&links_pace,d->now_ns,starting || links_seeding(d))) {
@@ -5033,14 +5040,20 @@ static unsigned links_watch_poll_set(const struct desktop *d, struct pollfd *out
 static void links_watch_result(struct desktop *d, const struct pollfd *p, unsigned n)
 {
     for (unsigned k=0;k<n && k<links_watch.count;k++) {
-        if (p[k].revents&(POLLNVAL|POLLERR|POLLHUP)) { links_watch_stale=1; d->links_watched=0; continue; }
-        if (!(p[k].revents&POLLIN)) continue;
-        /* FindNextChangeNotification before the scan: a change during it signals again. */
-        struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
-            .filter=links_watch.ancestor[k] ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER};
-        if (ciuki_devctl(links_watch.fd[k],CIUKI_DIR_WATCH,&w,sizeof(w))) { links_watch_stale=1; d->links_watched=0; }
-        if (links_watch.ancestor[k]) links_watch_stale=1;   /* the missing root may exist now */
-        links_pace_signal(&links_pace,d->now_ns);
+        int rearm=0;
+        if ((p[k].revents&POLLIN) && !(p[k].revents&(POLLNVAL|POLLERR|POLLHUP))) {
+            /* FindNextChangeNotification before the scan: a change during it signals again. */
+            struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+                .filter=links_watch.ancestor[k] ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER};
+            rearm=ciuki_devctl(links_watch.fd[k],CIUKI_DIR_WATCH,&w,sizeof(w)) ? -1 : 0;
+        }
+        unsigned ended=links_watch_ended;
+        /* fx-duke3dperf: an ancestor's signal probes its missing roots in
+         * the next job; an ended watch arms its own roots again; the other
+         * watches stay. Only a root's own watch paces a scan. */
+        if (links_watch_event(&links_watch,k,p[k].revents,rearm,&links_watch_probe,&links_watch_ended))
+            links_pace_signal(&links_pace,d->now_ns);
+        if (links_watch_ended!=ended) d->links_watched=0;
     }
 }
 static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsigned cap)
