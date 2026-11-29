@@ -1678,6 +1678,7 @@ static int irp_finish(struct ndis_nt_services *s,int b,uint32_t irp)
     s->built[b].mdl=0;
     uint32_t user_iosb=pe_u32(head+0x28),user_event=pe_u32(head+0x2c);
     if(user_iosb && !wr(s,user_iosb,iosb,8)) return 0;
+    if(s->built[b].pnp) { s->pnp_call.status=iosb[0];s->pnp_call.information=iosb[1];s->pnp_call.done=true; }   /* round 25 */
     int32_t previous;
     if(user_event && !ndis_nt_event_set(r,user_event,1,&previous)) return 0;
     if(s->built[b].allocated) return 1;
@@ -1885,10 +1886,13 @@ static uint64_t irp_send(struct ndis_nt_services *s,uint32_t device,uint32_t irp
     if(!rd(s,at,stack,sizeof(stack))) return fault(s,"nt-irp-read");
     pe_put32(stack+0x14,device);head[0x23]=location;pe_put32(head+0x60,at);
     if(!wr(s,at+0x14,stack+0x14,4) || !wr(s,irp+0x23,head+0x23,1) || !wr(s,irp+0x60,head+0x60,4)) return fault(s,"nt-irp-write");
+    uint32_t routine=0;
     if(d>=0) {
-        uint32_t driver=0,routine=0;
+        uint32_t driver=0;
         if(!rd(s,device+8,&driver,4) || !driver || stack[0]>0x1b || !rd(s,driver+0x38+stack[0]*4u,&routine,4))
             return fault(s,"nt-irp-dispatch");
+    }
+    if(d>=0 && routine) {
         unsigned k=0;while(k<NDIS_NT_COMPLETING && s->dispatching[k].live) k++;
         if(k==NDIS_NT_COMPLETING || dispatching_index(s,irp)>=0) return fault(s,"nt-irp-dispatch-depth");
         s->dispatching[k].irp=irp;s->dispatching[k].live=true;s->dispatching[k].request=request;
@@ -1896,6 +1900,8 @@ static uint64_t irp_send(struct ndis_nt_services *s,uint32_t device,uint32_t irp
         if(!ntimage_executable(r->host->image,routine)) return fault(s,"nt-irp-dispatch-routine");
         return wr(s,arguments+8,frame,sizeof(frame))?(uint64_t)2<<32:fault(s,"nt-irp-dispatch");
     }
+    /* Round 25: a NULL dispatch entry is IopInvalidDeviceRequest (ReactOS
+     * 0.4.15 io/iomgr/driver.c): STATUS_INVALID_DEVICE_REQUEST, completed. */
     uint32_t status=pe_u32(head+0x18),information=pe_u32(head+0x1c);
     if(device!=r->device_pdo) { status=0xc0000010u;information=0; }
     else if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
@@ -3906,6 +3912,180 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     }
 }
 
+/* ---- fx-ndis round 25: the PnP manager of a bus-driver host (nt_services.h). */
+uint32_t ndis_nt_driver_create(struct ndis_nt_services *s,uint32_t start,uint32_t size,uint32_t init,const char *service)
+{
+    if(!s || !s->runtime || !service || !service[0] || strlen(service)>63) return 0;
+    struct ndis_nt_runtime *r=s->runtime;
+    const uint32_t units=(uint32_t)strlen(service),buffer_bytes=(units+1u)*2u;
+    unsigned free_slot=NDIS_NT_DRIVERS;
+    for(unsigned i=0;i<NDIS_NT_DRIVERS;i++) if(!s->driver[i]) { free_slot=i;break; }
+    if(free_slot==NDIS_NT_DRIVERS) return 0;
+    uint32_t object=ndis_nt_pool(r,0,NDIS_NT_DRIVER_OBJECT+NDIS_NT_DRIVER_EXTENSION,0x76697244u);   /* 'Driv' */
+    uint32_t name=object?ndis_nt_pool(r,0,buffer_bytes,0x76697244u):0;
+    if(!object || !name) { if(object) (void)ndis_nt_free(r,object);return 0; }
+    uint8_t d[NDIS_NT_DRIVER_OBJECT+NDIS_NT_DRIVER_EXTENSION]={0};
+    pe_put16(d,4);pe_put16(d+2,NDIS_NT_DRIVER_OBJECT);                    /* IO_TYPE_DRIVER, sizeof(DRIVER_OBJECT) */
+    pe_put32(d+0x0c,start);pe_put32(d+0x10,size);pe_put32(d+0x18,object+NDIS_NT_DRIVER_OBJECT);pe_put32(d+0x2c,init);
+    uint8_t *x=d+NDIS_NT_DRIVER_OBJECT;                                   /* DRIVER_EXTENSION */
+    pe_put32(x,object);pe_put16(x+0xc,(uint16_t)(units*2u));pe_put16(x+0xe,(uint16_t)buffer_bytes);pe_put32(x+0x10,name);
+    uint16_t text[64];
+    for(uint32_t i=0;i<=units;i++) text[i]=(uint8_t)service[i];
+    if(!wr(s,object,d,sizeof(d)) || !wr(s,name,text,buffer_bytes)) { (void)fault(s,"nt-driver-object");return 0; }
+    s->driver[free_slot]=object;return object;
+}
+/* The kernel's half of IopInvalidDeviceRequest or the PCI PDO's answer: the
+ * IRP completed from its current location (no routine of the host's drivers
+ * lies below a kernel-built IRP's top location). */
+static int pnp_complete_here(struct ndis_nt_services *s,uint32_t irp,uint8_t location,uint32_t status,uint32_t information)
+{
+    uint32_t iosb[2]={status,information},call[6];
+    if(!wr(s,irp+0x18,iosb,8)) return 0;
+    int w=irp_walk_begin(s,irp,status,location);
+    if(w<0) return 0;
+    int step=irp_walk(s,(unsigned)w,call);
+    s->completing[w].live=false;
+    return !step && s->pnp_call.done;
+}
+int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,uint8_t minor,const uint32_t parameters[4],
+                      uint32_t *routine,uint32_t args[2])
+{
+    if(!s || !s->runtime || !routine || !args || !parameters) return 0;
+    struct ndis_nt_runtime *r=s->runtime;
+    *routine=0;args[0]=args[1]=0;
+    if(s->pnp_call.live || major>0x1b || r->host->irql) { (void)fault(s,"nt-pnp-call");return 0; }
+    uint32_t top=attached_top(s,device),count;
+    if(!top || device_reference(s,top,true,&count)!=1) { (void)fault(s,"nt-pnp-device");return 0; }
+    s->pnp_call=(__typeof__(s->pnp_call)){.top=top,.live=true};
+    uint8_t stacks=0;
+    if(!rd(s,top+0x30,&stacks,1) || !stacks || stacks>8) { (void)fault(s,"nt-pnp-stack-size");return 0; }
+    unsigned b=0;
+    uint32_t irp=irp_new(s,stacks,&b);
+    if(!ndis_host_live(r->host)) return 0;
+    if(!irp) { s->pnp_call.done=true;s->pnp_call.status=0xc000009au;return 1; }   /* STATUS_INSUFFICIENT_RESOURCES */
+    s->built[b].pnp=true;s->pnp_call.irp=irp;
+    /* IoStatus STATUS_NOT_SUPPORTED/0, the next location copied in, then
+     * IoCallDriver: CurrentLocation--, the location's DeviceObject the top. */
+    uint8_t head[NDIS_NT_IRP],stack[NDIS_NT_STACK_LOCATION]={0};
+    if(!rd(s,irp,head,NDIS_NT_IRP)) { (void)fault(s,"nt-pnp-irp");return 0; }
+    pe_put32(head+0x18,0xc00000bbu);pe_put32(head+0x1c,0);
+    const uint8_t location=stacks;const uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
+    head[0x23]=location;pe_put32(head+0x60,at);
+    stack[0]=major;stack[1]=minor;
+    for(unsigned i=0;i<4;i++) pe_put32(stack+4+i*4,parameters[i]);
+    pe_put32(stack+0x14,top);
+    if(!wr(s,irp,head,NDIS_NT_IRP) || !wr(s,at,stack,sizeof(stack))) { (void)fault(s,"nt-pnp-irp");return 0; }
+    uint32_t dispatch=0;
+    if(top!=r->device_pdo) {
+        uint32_t driver=0;
+        if(device_index(s,top)<0 || !rd(s,top+8,&driver,4) || !driver_known(s,driver) || !rd(s,driver+0x38+major*4u,&dispatch,4)) {
+            (void)fault(s,"nt-pnp-dispatch");return 0;
+        }
+        if(dispatch && !ntimage_executable(r->host->image,dispatch)) { (void)fault(s,"nt-pnp-dispatch-routine");return 0; }
+    }
+    if(dispatch) { *routine=dispatch;args[0]=top;args[1]=irp;return 1; }
+    uint32_t status=0xc0000010u,information=0;                           /* IopInvalidDeviceRequest */
+    if(top==r->device_pdo) {
+        status=0xc00000bbu;
+        if(!pdo_dispatch(s,stack,&status,&information)) { (void)fault(s,"nt-pnp-pdo");return 0; }
+    }
+    if(!pnp_complete_here(s,irp,location,status,information)) { (void)fault(s,"nt-pnp-complete");return 0; }
+    s->pnp_call.irp=0;return 1;                                               /* answered: the IoStatusBlock is the result */
+}
+int ndis_nt_pnp_end(struct ndis_nt_services *s,uint32_t returned,uint32_t *status,uint32_t *information)
+{
+    if(!s || !s->runtime || !s->pnp_call.live || !status || !information) { if(s) (void)fault(s,"nt-pnp-end");return -1; }
+    if(!s->pnp_call.done) {
+        if(returned==NDIS_NT_PENDING) return 0;
+        (void)fault(s,"nt-pnp-irp-not-completed");return -1;
+    }
+    *status=(returned!=NDIS_NT_PENDING && s->pnp_call.irp)?returned:s->pnp_call.status;
+    *information=s->pnp_call.information;
+    uint32_t count;s->pnp_call.live=false;
+    if(device_reference(s,s->pnp_call.top,false,&count)!=1) { (void)fault(s,"nt-pnp-dereference");return -1; }
+    return 1;
+}
+int ndis_nt_pnp_relations(struct ndis_nt_services *s,uint32_t information,uint32_t *out,unsigned capacity,unsigned *count)
+{
+    if(!s || !s->runtime || !count || (capacity && !out)) return 0;
+    *count=0;
+    if(!information) return 1;
+    uint32_t n=0;
+    if(!rd(s,information,&n,4) || n>NDIS_NT_DEVICES || n>capacity) { (void)fault(s,"nt-pnp-relations");return 0; }
+    for(uint32_t i=0;i<n;i++) {
+        uint32_t child=0,flags=0;
+        if(!rd(s,information+4+i*4,&child,4) || device_index(s,child)<0) { (void)fault(s,"nt-pnp-relations-object");return 0; }
+        for(uint32_t j=0;j<i;j++) if(out[j]==child) { (void)fault(s,"nt-pnp-relations-repeated");return 0; }
+        if(!rd(s,child+0x1c,&flags,4)) { (void)fault(s,"nt-pnp-relations-object");return 0; }
+        flags|=0x1000u;                                                  /* DO_BUS_ENUMERATED_DEVICE */
+        if(!wr(s,child+0x1c,&flags,4)) { (void)fault(s,"nt-pnp-relations-object");return 0; }
+        out[i]=child;
+    }
+    if(!ndis_nt_free(s->runtime,information)) { (void)fault(s,"nt-pnp-relations-free");return 0; }
+    *count=n;return 1;
+}
+int ndis_nt_pnp_id(struct ndis_nt_services *s,uint32_t information,unsigned type,char *out,unsigned capacity)
+{
+    if(!s || !s->runtime || !out || !capacity || type>3) return 0;
+    const bool multi=type==NDIS_NT_PNP_HARDWARE_IDS || type==NDIS_NT_PNP_COMPATIBLE_IDS;
+    const unsigned separators=type==NDIS_NT_PNP_INSTANCE_ID?0u:1u;
+    if(!information) return 0;
+    unsigned at=0,length=0,seen=0,strings=0;bool ok=false;
+    for(uint32_t unit=0;unit<4096u;unit++) {
+        uint16_t c;
+        if(!rd(s,information+unit*2u,&c,2)) { (void)fault(s,"nt-pnp-id-read");return 0; }
+        if(!c) {
+            if(!multi || !length) {
+                ok=multi?strings>0 || !unit:(seen==separators && length);
+                if(type==NDIS_NT_PNP_DEVICE_ID && seen!=1) ok=false;
+                break;
+            }
+            if(at>=capacity) break;
+            out[at++]=0;length=0;seen=0;strings++;continue;
+        }
+        if(c<0x20 || c>0x7f || c==',' || length>=199u) break;     /* MAX_DEVICE_ID_LEN 200 with the NUL */
+        if(c=='\\' && ++seen>separators) break;
+        if(at+1>=capacity) break;
+        out[at++]=c==' '?'_':(char)c;length++;
+    }
+    if(ok && at<capacity) out[at++]=0; else ok=false;
+    if(!ndis_nt_free(s->runtime,information)) { (void)fault(s,"nt-pnp-id-free");return 0; }
+    return ok;
+}
+int ndis_nt_pnp_release(struct ndis_nt_services *s,uint32_t device)
+{
+    uint32_t count;
+    if(!s || !s->runtime || device_index(s,device)<0 || device_reference(s,device,false,&count)!=1) { if(s) (void)fault(s,"nt-pnp-release");return 0; }
+    return 1;
+}
+uint32_t ndis_nt_pci_pdo(struct ndis_nt_services *s)
+{
+    if(!s || !s->runtime) return 0;
+    struct ndis_nt_runtime *r=s->runtime;
+    if(r->device_pdo) return r->device_pdo;
+    uint32_t pdo=ndis_nt_pool(r,0,NDIS_NT_DEVICE_OBJECT,0x7369644e);
+    if(!pdo) return 0;
+    uint8_t object[NDIS_NT_DEVICE_OBJECT];
+    ndis_nt_device_object(object,1,0x04,0x1000,0);
+    if(!wr(s,pdo,object,sizeof(object))) { (void)fault(s,"nt-pci-pdo");return 0; }
+    r->device_pdo=pdo;return pdo;
+}
+int ndis_nt_pnp_child_bind(struct ndis_nt_services *s,uint32_t child)
+{
+    if(!s || !s->runtime) return 0;
+    struct ndis_nt_runtime *r=s->runtime;
+    if(!child) {
+        uint32_t above=0;
+        if(r->device_child && r->device_fdo) {
+            if(!rd(s,r->device_child+0x10,&above,4)) { (void)fault(s,"nt-pnp-child");return 0; }
+            if(above==r->device_fdo && !wr(s,r->device_child+0x10,&(uint32_t){0},4)) { (void)fault(s,"nt-pnp-child");return 0; }
+        }
+        r->device_child=0;return 1;
+    }
+    uint32_t flags=0;
+    if(r->device_child || device_index(s,child)<0 || !rd(s,child+0x1c,&flags,4) || !(flags&0x1000u)) return 0;
+    r->device_child=child;return 1;
+}
 int ndis_nt_irp_register(struct ndis_nt_services *s,uint32_t address,uint32_t status_address,
                          uint32_t maximum,void *ctx,void (*complete)(void *,int32_t,uint32_t))
 {
@@ -3926,6 +4106,7 @@ void ndis_nt_services_stop(struct ndis_nt_services *s)
     for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) s->section[i].live=false;
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) s->built[i].live=s->key[i].live=false; /* pool records, freed with the pool */
     for(unsigned i=0;i<NDIS_NT_COMPLETING;i++) s->completing[i].live=s->dma_call[i].live=false;
+    s->pnp_call.live=false;                                              /* round 25: the PnP IRP is pool */
     /* Round 23: the interrupt object, DMA adapters, scatter/gather lists and
      * query blocks are host pool, released with it; the native owner drains
      * and unbinds the line when the host stops. Created keys hold no value. */

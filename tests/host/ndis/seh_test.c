@@ -9,7 +9,8 @@
 #include "src/kernel/ndis/seh.h"
 #define BASE 0x100000u
 #define STACK_LOW 0x108000u
-#define STACK_HIGH 0x10a000u           /* 8 KiB here; the host's dispatch stacks are 4 KiB */
+#define STACK_HIGH 0x10a000u           /* 8 KiB here; the host's dispatch stacks are 12 KiB (round 25) */
+#define KERNEL_STACK 12288u            /* KERNEL_STACK_SIZE, native.h NDIS_DISPATCH_STACK_BYTES */
 #define TIB 0x101000u
 #define EH3 0x7f0000u                  /* the _except_handler3 veneer */
 #define CODE 0x400000u
@@ -178,11 +179,29 @@ static void refusals(unsigned *cases)
     assert(!step && calls<=NDIS_SEH_CALLS);(*cases)++;
     reset();seh.tib=0;r=fault_at(0x109b00,CODE);assert(!ndis_seh_raise(&seh,&r,NDIS_SEH_DIVIDE,0,0,STACK_LOW,STACK_HIGH,1));(*cases)++;
 }
+/* fx-ndis round 25 (lead decision 3): on a KERNEL_STACK_SIZE dispatch stack
+ * a fault 10 KiB deep (a driver within the NT kernel stack, NDIS's own
+ * frames included) still has room for the CONTEXT, the record and the filter
+ * headroom and reaches its handler; the 4 KiB stacks of round 24 had no room
+ * for it 3 KiB deep. */
+static void kernel_stack_depth(void)
+{
+    _Static_assert(KERNEL_STACK-10240u-16u>=NDIS_SEH_AREA+NDIS_SEH_HEADROOM,"a 10 KiB-deep fault fits a 12 KiB stack");
+    const uint32_t low=STACK_HIGH-KERNEL_STACK,esp=STACK_HIGH-10240u;
+    reset();const uint32_t scope[1][3]={{NDIS_SEH_END,CODE+0x100,CODE+0x200}};
+    uint32_t ebp=esp+0x60;eh3_frame(ebp,0x102000,scope,1,0,ebp-0x40);
+    struct ndis_seh_regs r=fault_at(esp,CODE+0x50);
+    assert(ndis_seh_raise(&seh,&r,NDIS_SEH_DIVIDE,0,0,low,STACK_HIGH,1) && seh.active && r.eip==CODE+0x100);
+    assert(seh.context_record>=low+NDIS_SEH_HEADROOM && seh.area>=low+NDIS_SEH_HEADROOM && r.esp<esp);
+    assert(give(&r,1)==1 && !seh.active && r.eip==CODE+0x200 && r.ebp==ebp && r.esp==ebp-0x40);
+    reset();eh3_frame(ebp,0x102000,scope,1,0,ebp-0x40);r=fault_at(esp,CODE+0x50);
+    assert(!ndis_seh_raise(&seh,&r,NDIS_SEH_DIVIDE,0,0,STACK_HIGH-4096u-0x400u,STACK_HIGH,1)); /* round 24's room: none */
+}
 int main(void)
 {
     unsigned cases=0;
-    codes();simple_except();nested_unwind();target_local_unwind();continue_execution();refusals(&cases);
-    printf("PASS round 24 SEH dispatch: kernel-mode trap codes, _except_handler3 frames (filters, __finally in the global and local unwind, "
+    codes();simple_except();kernel_stack_depth();nested_unwind();target_local_unwind();continue_execution();refusals(&cases);
+    printf("PASS round 25 SEH on 12 KiB dispatch stacks (a fault 10 KiB deep handled); PASS round 24 SEH dispatch: kernel-mode trap codes, _except_handler3 frames (filters, __finally in the global and local unwind, "
            "__except entry), generic handlers, CONTINUE_EXECUTION from the CONTEXT, %u unhandled/invalid cases quarantined\n",cases);
     return 0;
 }

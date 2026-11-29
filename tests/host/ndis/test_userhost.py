@@ -172,6 +172,23 @@ class UserHostTests(unittest.TestCase):
     def test_seh_undefined(self): self.seh("undefined")
     def test_seh_sanitizers(self): self.seh("address,undefined")
 
+    # fx-ndis round 25: ndis_native_prepare with export drivers in the
+    # production address space (core/vmm.c's user address spaces,
+    # user_memory.c, the loader and flag tables) over fake physical RAM.
+    def prepare(self, sanitizer):
+        self.vmm_user()
+        self.native("prepare-"+sanitizer.replace(",", "-"),
+                    ["tests/host/ndis/native_prepare_test.c",
+                     "src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",
+                     "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
+                     "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
+                     "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
+                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/netif.c",
+                     "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c"], sanitizer)
+
+    def test_prepare_undefined(self): self.prepare("undefined")
+    def test_prepare_sanitizers(self): self.prepare("address,undefined")
+
     def channel(self, sanitizer):
         self.native("channel-"+sanitizer.replace(",", "-"),
                     ["src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",
@@ -206,7 +223,7 @@ class UserHostTests(unittest.TestCase):
         self.native('ring-'+sanitizer.replace(',', '-'),
                     ['src/kernel/ndis/packet_ring.c', 'tests/host/ndis/packet_ring_test.c'], sanitizer)
 
-    def memory(self, sanitizer):
+    def vmm_user(self):
         OUT.mkdir(parents=True, exist_ok=True)
         # Extract production loops, following the existing bounded-memory
         # fixture pattern. Fake only the physical/CPU/registry backend.
@@ -222,6 +239,9 @@ class UserHostTests(unittest.TestCase):
         alias = source[first:end]
         address = source.split('/* ---- user address spaces ---- */', 1)[1]
         (OUT/'vmm_user.inc').write_text(alias+'\n'+address)
+
+    def memory(self, sanitizer):
+        self.vmm_user()
         self.native('memory-'+sanitizer.replace(',', '-'), ['tests/host/ndis/user_memory_test.c'], sanitizer)
 
     def test_host_undefined(self): self.host('undefined')

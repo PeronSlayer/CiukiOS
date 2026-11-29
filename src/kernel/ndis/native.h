@@ -43,6 +43,15 @@ uint32_t ndis_net_resident_pages(void);
 #define NDIS_VENEER_END 12288u
 #define NDIS_TICK_PAGE NDIS_VENEER_END
 #define NDIS_RUNTIME_FIXED (NDIS_TICK_PAGE+4096u)
+/* fx-ndis round 25 (lead decision 3): one dispatch stack per callback depth
+ * (NDIS_HOST_DEPTH of them, below the runtime's fixed part), each
+ * KERNEL_STACK_SIZE bytes, the x86 NT kernel stack a driver routine runs on
+ * (12,288: ReactOS 0.4.15 sdk/include/xdk/x86/ke.h; the WDK's wdm.h). The
+ * exception data (CONTEXT, EXCEPTION_RECORD, EXCEPTION_POINTERS) goes on the
+ * faulting stack as KiDispatchException puts it on the NT kernel stack, so a
+ * driver that stays within the stack Windows gives it leaves room for it. */
+#define NDIS_DISPATCH_STACK_BYTES 12288u
+#define NDIS_DISPATCH_STACKS (NDIS_HOST_DEPTH*NDIS_DISPATCH_STACK_BYTES)
 /* Kernel-owned resources measured at enumeration, never binary evidence. */
 struct ndis_hardware {
     const char *name;
@@ -116,6 +125,13 @@ struct ndis_native {
     struct ndis_native_module *modules[NDIS_HOST_MODULES];
     unsigned module_count;
     struct ndis_module_set module_set;
+    /* fx-ndis round 25: the driver's unload (ndis_native_unload). The
+     * import graph between the host's images and each export driver's
+     * DllUnload are recorded when the images load; the rest is the unload's
+     * progress (phase, the routine running, its token and deadline). */
+    struct ndis_unload_walk unload_walk;
+    uint32_t module_unload[NDIS_HOST_MODULES];
+    uint32_t unload_token,unload_routine;uint64_t unload_due;uint8_t unload_phase;
     /* fx-ndis round 21 (lead decision 1): the values persist in the
      * package's sealed SYSTEM-store record (config_store.h). sequence counts
      * successful writes (loaded from the record), persisted the sequence
@@ -182,7 +198,31 @@ void ndis_native_retain_memory(struct ndis_native *);
 /* Pre-entry rollback only; quarantined/entered memory is retained. */
 int ndis_native_discard(struct ndis_native *);
 int ndis_native_init_hold(struct ndis_native *,bool acquire);
+/* fx-ndis round 25: the orderly unload of the host's images after
+ * MiniportHalt, as Windows unloads an NDIS miniport driver once its last
+ * adapter is halted (ReactOS 0.4.15 ntoskrnl/io/iomgr/driver.c
+ * IopUnloadDriver: DriverUnload, then MmUnloadSystemImage; NDIS calls the
+ * handler NdisMRegisterUnloadHandler registered, ReactOS 0.4.15
+ * drivers/network/ndis/ndis/miniport.c; Microsoft's NdisMRegisterUnloadHandler
+ * page: it runs after the miniport instances are halted). First the
+ * registered unload handler with the DRIVER_OBJECT, then the export drivers'
+ * DllUnload in MiDereferenceImports order (ntimage.h ndis_unload_walk); each
+ * routine runs in the host at PASSIVE_LEVEL and must return within
+ * NDIS_UNLOAD_BOUND_US. Polled: -EAGAIN while a routine runs; 0 when done
+ * (also when the miniport stopped through its shutdown handler: Windows
+ * does not unload drivers at power-off); -EIO when the host is not live or
+ * a routine hung or could not be queued (the host is stopped as a fault,
+ * with its attempt record). A DllUnload failure status keeps that module
+ * loaded, as Windows does, and is not a fault; the host's address space goes
+ * with the host afterwards in every case. */
+#define NDIS_UNLOAD_BOUND_US 2000000u
+int ndis_native_unload(struct ndis_native *,uint64_t now);
 int ndis_native_miniport_start(struct ndis_native *,uint32_t driver,uint32_t path);
+/* fx-ndis round 25: the host operations a bus-driver PnP model (bus.h)
+ * runs on: driver routines as PASSIVE lifecycle calls, their results, the
+ * host's liveness, and a fault stop with the attempt record. */
+struct ndis_bus_ops;
+void ndis_native_bus_ops(struct ndis_native *,struct ndis_bus_ops *);
 /* fx-ndis round 21: the written values as a sealed record bound to the
  * package seal (out[cap], *bytes), and a record read back at host start
  * (before MiniportInitialize; a value written this boot is kept). Both 0

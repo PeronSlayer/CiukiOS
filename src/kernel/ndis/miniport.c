@@ -97,7 +97,7 @@ int ndis_mp_init(struct ndis_miniport *m,struct ndis_nt_runtime *nt,struct ndis_
 int ndis_mp_start(struct ndis_miniport *m,uint32_t driver,uint32_t path)
 {
     if(!live(m) || m->state!=NDIS_MP_NEW || !driver || !path) return 0;
-    uint32_t a[2]={driver,path};m->state=NDIS_MP_ENTRY;
+    uint32_t a[2]={driver,path};m->state=NDIS_MP_ENTRY;m->driver_object=driver;
     if(!enqueue(m,NDIS_HOST_LIFECYCLE,m->nt->host->image->pe.base+m->nt->host->image->pe.entry,2,a,&m->lifecycle)) {
         ndis_mp_fault(m,"ndis-entry-queue");return 0;
     }
@@ -614,7 +614,7 @@ void ndis_mp_poll(struct ndis_miniport *m)
             }
         } else if(m->state==NDIS_MP_HALTING || m->state==NDIS_MP_SHUTTING) {
             bool shutdown=m->state==NDIS_MP_SHUTTING;
-            m->state=NDIS_MP_STOPPED;m->carrier=false;m->ops.link(m->ops.context,false);
+            m->state=NDIS_MP_STOPPED;m->halted=!shutdown;m->carrier=false;m->ops.link(m->ops.context,false);
             record(m,shutdown?"shutdown-retained":"halted-retained");return; /* Neither is an idle proof. */
         } else { ndis_mp_fault(m,"ndis-entry-without-registration");return; }
     }

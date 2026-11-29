@@ -7,6 +7,7 @@
 #include "sdk/private/ndis_names.h"
 #include <stddef.h>
 #include "src/kernel/ndis/activation.h"
+#include "src/kernel/ndis/bus.h"
 #include <ciuki/abi.h>
 static struct ndis_activation *admission;
 static bool defer_start,fail_initialize,attempt_marker;
@@ -906,7 +907,7 @@ static void legacy_registration(void)
         assert(ndis_mp_reset(&mp));tick();until_running();
         uint32_t shutdown[3]={mp.adapter,mp.context,0x100000+SHUTDOWN};
         assert(!svc(NDIS_OP_NdisMRegisterAdapterShutdownHandler,shutdown,3));
-        assert(ndis_mp_shutdown(&mp));tick();assert(mp.state==NDIS_MP_STOPPED);
+        assert(ndis_mp_shutdown(&mp));tick();assert(mp.state==NDIS_MP_STOPPED && !mp.halted && mp.driver_object==0x20d000); /* round 25: no unload at shutdown */
     }
     /* Wrong versions, wrong record sizes and non-executable callback addresses
      * never publish a registration. */
@@ -2261,6 +2262,197 @@ static void round23_bus(unsigned *faults)
         assert(!ndis_host_live(&h));(*faults)++;
     }
 }
+/* fx-ndis round 25: the bus-driver host's PnP manager (bus.c) against a
+ * driver emulated here through the host's own services: DriverEntry fills
+ * MajorFunction[IRP_MJ_PNP] and AddDevice; AddDevice creates the FDO and
+ * attaches it to the PCI PDO; START is passed down to the PDO; BusRelations
+ * creates and references the child PDO; the child answers QUERY_ID and
+ * QUERY_CAPABILITIES as nvnetbus's PDO does; REMOVE detaches and deletes. */
+#define R25_ROUTINE (0x100000u+DPC)
+#define R25_GUID "{1a3e09be-1e45-494b-9174-d7385b45bbf5}"
+static struct { uint32_t routine,args[2],token,status;bool queued,done,refuse; } bq;
+static struct ndis_bus bus;
+static struct { uint32_t driver,path,fdo,child,pended,raw,translated;unsigned starts,query_removes,removes,cancels,ids,caps;
+                bool entry_fail,no_add,start_fail,pend,veto,hang,not_complete,bad_relations,bad_id,null_dispatch,never_complete; } dv;
+static int r25_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)
+{
+    (void)c;if(bq.refuse) return 0;
+    assert(!bq.queued && argc==2);bq.routine=routine;memcpy(bq.args,args,8);bq.queued=true;bq.done=false;*token=++bq.token;return 1;
+}
+static int r25_result(void *c,uint32_t token,uint32_t *status)
+{ (void)c;if(!bq.done || token!=bq.token) return 0;bq.done=bq.queued=false;*status=bq.status;return 1; }
+static bool r25_live(void *c) { (void)c;return ndis_host_live(&h); }
+static void r25_stop(void *c,const char *why,uint32_t routine) { (void)c;ndis_host_stop(&h,why,0,routine,0); }
+static const struct ndis_bus_ops r25_ops={0,r25_call,r25_result,r25_live,r25_stop};
+static void r25_complete(uint32_t irp,uint32_t status,uint32_t information)
+{ uint32_t io[2]={status,information},call[4];assert(wr(0,irp+0x18,io,8) && r22_loop(OP_IRP_COMPLETE,2,irp,0,call)==0); }
+static uint32_t r25_multi(const char *a,const char *b)
+{
+    size_t la=strlen(a),lb=b?strlen(b):0;uint32_t units=(uint32_t)(la+1+(b?lb+1:0)+1),at=ndis_nt_pool(&r,0,units*2,0x52);assert(at);
+    uint32_t k=0;uint16_t u;
+    for(size_t i=0;i<=la;i++) { u=(uint8_t)a[i];assert(wr(0,at+2*k++,&u,2)); }
+    for(size_t i=0;b && i<=lb;i++) { u=(uint8_t)b[i];assert(wr(0,at+2*k++,&u,2)); }
+    u=0;assert(wr(0,at+2*k,&u,2));return at;
+}
+/* Run the queued routine as the emulated driver would. */
+static void r25_run(void)
+{
+    if(!bq.queued || bq.done || dv.hang) return;
+    uint32_t status=0;
+    if(bus.phase==NDIS_BUS_ENTRY) {
+        assert(bq.routine==R25_ROUTINE && bq.args[0]==dv.driver && bq.args[1]==dv.path);
+        if(dv.entry_fail) status=0xc0000001u;
+        else {
+            uint32_t dispatch=dv.null_dispatch?0:R25_ROUTINE,extension;
+            assert(wr(0,dv.driver+0x38+0x1b*4,&dispatch,4) && rd(0,dv.driver+0x18,&extension,4));
+            uint32_t add=dv.no_add?0:R25_ROUTINE;assert(wr(0,extension+4,&add,4));
+        }
+    } else if(bus.phase==NDIS_BUS_ADD) {
+        assert(bq.args[0]==dv.driver && bq.args[1]==r21_pdo);
+        dv.fdo=r23_device(dv.driver,0x40,0,0x2a,0);
+        uint32_t a2[2]={dv.fdo,r21_pdo},flags;assert(nt_op(R23_ATTACH,a2,2)==r21_pdo);
+        assert(rd(0,dv.fdo+0x1c,&flags,4));flags&=~0x80u;assert(wr(0,dv.fdo+0x1c,&flags,4));
+    } else {
+        const uint32_t device=bq.args[0],irp=bq.args[1];uint32_t cur;uint8_t st[0x24];
+        assert(rd(0,irp+0x60,&cur,4) && rd(0,cur,st,0x24) && st[0]==0x1b && pe_u32(st+0x14)==device);
+        const uint8_t minor=st[1];const uint32_t p0=pe_u32(st+4);
+        uint32_t preset;assert(rd(0,irp+0x18,&preset,4));
+        if(device==dv.fdo) {
+            if(minor==0x00) {
+                dv.starts++;assert(p0==dv.raw && pe_u32(st+8)==dv.translated && preset==0xc00000bbu);
+                if(dv.start_fail) { status=0xc0000182u;r25_complete(irp,status,0); }
+                else {                                                   /* IoSkipCurrentIrpStackLocation + IoCallDriver(PDO) */
+                    uint8_t loc;assert(rd(0,irp+0x23,&loc,1));loc++;cur+=0x24;assert(wr(0,irp+0x23,&loc,1) && wr(0,irp+0x60,&cur,4));
+                    uint32_t call[4];status=(uint32_t)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call);
+                }
+            } else if(minor==0x07) {
+                assert(p0==0);                                           /* BusRelations */
+                dv.child=r23_device(dv.driver,0x10,r23_wide("\\Device\\NVNET_DEV0000"),0x17,0);
+                uint32_t flags;assert(rd(0,dv.child+0x1c,&flags,4));flags&=~0x80u;assert(wr(0,dv.child+0x1c,&flags,4));
+                assert(nt_op(45,&dv.child,1)==1);                        /* ObReferenceObject for the PnP manager */
+                uint32_t rel=ndis_nt_pool(&r,0,8,0x53),body[2]={1,dv.bad_relations?0x7777u:dv.child};assert(wr(0,rel,body,8));
+                if(dv.pend) { st[3]|=1;assert(wr(0,cur+3,&st[3],1));dv.pended=irp;status=0x103;
+                              assert(wr(0,irp+0x1c,&rel,4)); }           /* IoMarkIrpPending; completed later */
+                else if(dv.not_complete) status=0;
+                else { r25_complete(irp,0,rel);status=0; }
+            } else if(minor==0x01) { dv.query_removes++;status=dv.veto?0xc0000001u:0;r25_complete(irp,status,0); }
+            else if(minor==0x03) { dv.cancels++;r25_complete(irp,0,0); }
+            else if(minor==0x02) {
+                dv.removes++;assert(nt_op(R23_DETACH,&r21_pdo,1)==0);r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.fdo,1)==0);
+            } else assert(0);
+        } else {
+            assert(device==dv.child);
+            if(minor==0x13) {
+                dv.ids++;uint32_t id=0;
+                if(p0==0) id=r25_multi(dv.bad_id?R25_GUID "\\NVNET,DEV00DF":R25_GUID "\\NVNET_DEV00DF",0);
+                else if(p0==1) id=r25_multi(R25_GUID "\\NVNET_DEV00DF",R25_GUID "\\NVNET dev");
+                else if(p0==3) id=r25_multi("00",0);
+                if(id) { status=0;r25_complete(irp,0,id); } else { status=preset;r25_complete(irp,preset,0); }  /* not handled: the status stays */
+            } else if(minor==0x09) {
+                dv.caps++;uint8_t c[0x40];assert(rd(0,p0,c,0x40) && pe_u16(c)==0x40 && pe_u16(c+2)==1 && pe_u32(c+8)==0xffffffffu &&
+                                                pe_u32(c+0xc)==0xffffffffu);
+                pe_put32(c+4,0x10u|0x40u);assert(wr(0,p0,c,0x40));r25_complete(irp,0,0);   /* Removable, SilentInstall */
+            } else if(minor==0x01) { dv.query_removes++;r25_complete(irp,0,0); }
+            else if(minor==0x03) { dv.cancels++;r25_complete(irp,0,0); }
+            else if(minor==0x02) { dv.removes++;r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.child,1)==0); }
+            else assert(0);
+        }
+    }
+    bq.status=status;bq.done=true;
+}
+static int r25_drive(uint64_t now)
+{
+    for(unsigned i=0;i<256;i++) { int v=ndis_bus_poll(&bus,now);if(v!=-EAGAIN) return v;if(!bq.queued || dv.hang) return v;r25_run(); }
+    return -EAGAIN;
+}
+static void r25_setup(void)
+{
+    /* A bus-driver host: the PCI PDO made before AddDevice, nothing attached, no NDIS FDO yet. */
+    r21_setup();r.device_pdo=r.device_fdo=0;r21_pdo=ndis_nt_pci_pdo(&services);
+    uint8_t o[0xb8];assert(r21_pdo && ndis_nt_pci_pdo(&services)==r21_pdo && rd(0,r21_pdo,o,0xb8) && pe_u16(o)==3 && o[0x30]==1 &&
+                           pe_u32(o+0x1c)==0x1000 && pe_u32(o+0x2c)==4 && !pe_u32(o+0x10));
+    memset(&bq,0,sizeof(bq));memset(&dv,0,sizeof(dv));
+    dv.driver=ndis_nt_driver_create(&services,0x100000,0x10000,R25_ROUTINE,"nvnetbus");assert(dv.driver);
+    dv.path=ndis_nt_pool(&r,0,8,0x54);dv.raw=ndis_nt_pool(&r,0,40,0x55);dv.translated=ndis_nt_pool(&r,0,40,0x56);
+    assert(ndis_bus_start(&bus,&services,&r25_ops,dv.driver,dv.path,r21_pdo,dv.raw,dv.translated));
+}
+static void round25_bus(unsigned *faults)
+{
+    /* The DRIVER_OBJECT and DRIVER_EXTENSION as IopInitializeDriverModule leaves them before DriverEntry. */
+    r25_setup();uint8_t d[0xa8+0x14];assert(rd(0,dv.driver,d,sizeof(d)));
+    assert(pe_u16(d)==4 && pe_u16(d+2)==0xa8 && pe_u32(d+0xc)==0x100000 && pe_u32(d+0x10)==0x10000 && pe_u32(d+0x18)==dv.driver+0xa8 &&
+           pe_u32(d+0x2c)==R25_ROUTINE && pe_u32(d+0xa8)==dv.driver && !pe_u32(d+0xac) && pe_u16(d+0xb4)==16 && pe_u16(d+0xb6)==18 &&
+           r23_wide_at(pe_u32(d+0xb8),"nvnetbus"));
+    for(unsigned m=0;m<28;m++) assert(!pe_u32(d+0x38+m*4));
+    /* Bring-up: DriverEntry, AddDevice, START (down to the PCI PDO), BusRelations, then the child's
+     * DeviceID, capabilities, InstanceID, HardwareIDs and CompatibleIDs (not handled). */
+    assert(r25_drive(0)==0 && bus.phase==NDIS_BUS_ENUMERATED && ndis_host_live(&h));
+    assert(dv.starts==1 && bus.children==1 && bus.child[0].pdo==dv.child && dv.ids==4 && dv.caps==1);
+    uint32_t flags,count;assert(rd(0,dv.child+0x1c,&flags,4) && (flags&0x1000u) && rd(0,dv.child+4,&count,4) && count==1);
+    assert(rd(0,r21_pdo+0x10,&count,4) && count==dv.fdo && rd(0,dv.fdo+4,&count,4) && count==0 && !services.pnp_call.live);
+    const struct ndis_bus_child *c=&bus.child[0];
+    assert(c->device_ok && !strcmp(c->device_id,R25_GUID "\\NVNET_DEV00DF") && c->instance_ok && !strcmp(c->instance_id,"00"));
+    assert(c->hardware_ok && !strcmp(c->hardware_ids,R25_GUID "\\NVNET_DEV00DF") &&
+           !strcmp(c->hardware_ids+strlen(c->hardware_ids)+1,R25_GUID "\\NVNET_dev"));    /* ' ' read as '_' */
+    assert(!c->compatible_ok && c->capabilities_ok && c->capabilities==0x50u);
+    /* nvenetfd.inf's Models entry for the child: a hardware ID match at position 0. */
+    const char *model[1]={"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF"};
+    assert(ndis_bus_id_score(c->hardware_ids,c->compatible_ids,model,1)==0);
+    const char *other[1]={R25_GUID "\\NVNET_DEV008C"};assert(ndis_bus_id_score(c->hardware_ids,c->compatible_ids,other,1)==NDIS_BUS_NO_MATCH);
+    /* The miniport binds to the child: NdisMGetDeviceProperty returns it as PDO and next device, NDIS's
+     * FDO attached above it (StackSize 2); unbinding detaches the FDO again. */
+    assert(!ndis_nt_pnp_child_bind(&services,dv.fdo) && ndis_nt_pnp_child_bind(&services,dv.child) && !ndis_nt_pnp_child_bind(&services,dv.child));
+    uint32_t out=ndis_nt_pool(&r,0,20,0x57),gp[6]={mp.adapter,out,out+4,out+8,0,0},v[3];uint8_t f[0xb8];
+    assert(!svc(NDIS_OP_NdisMGetDeviceProperty,gp,6) && rd(0,out,v,12) && v[0]==dv.child && v[2]==dv.child && v[1]==r.device_fdo && v[1]);
+    assert(rd(0,v[1],f,0xb8) && f[0x30]==2 && pe_u32(f+0x2c)==0x17 && rd(0,dv.child+0x10,&count,4) && count==v[1]);
+    assert(!svc(NDIS_OP_NdisMGetDeviceProperty,gp,6) && rd(0,out+4,&count,4) && count==v[1]);
+    assert(ndis_nt_pnp_child_bind(&services,0) && rd(0,dv.child+0x10,&count,4) && !count && !r.device_child && ndis_host_live(&h));
+    /* Removal: QUERY_REMOVE child then bus device, REMOVE child (its devnode reference dropped: the
+     * deletion the driver asked for completes) then the bus device (detached, deleted). */
+    assert(ndis_bus_remove(&bus) && r25_drive(0)==0 && bus.phase==NDIS_BUS_REMOVED && dv.query_removes==2 && dv.removes==2 && !dv.cancels);
+    assert(!ndis_nt_allocation_at(&r,dv.child) && !ndis_nt_allocation_at(&r,dv.fdo) && rd(0,r21_pdo+0x10,&count,4) && !count && ndis_host_live(&h));
+    /* A vetoed removal: QUERY_REMOVE fails at the bus device; CANCEL_REMOVE to the child and the bus
+     * device; nothing removed; a later removal proceeds. */
+    r25_setup();assert(r25_drive(0)==0);dv.veto=true;
+    assert(ndis_bus_remove(&bus) && r25_drive(0)==0 && bus.phase==NDIS_BUS_VETOED && bus.failure==0xc0000001u && dv.cancels==2 && !dv.removes);
+    assert(ndis_nt_allocation_at(&r,dv.child) && ndis_nt_allocation_at(&r,dv.fdo));
+    dv.veto=false;assert(ndis_bus_remove(&bus) && r25_drive(0)==0 && bus.phase==NDIS_BUS_REMOVED && dv.removes==2);
+    /* BusRelations pended: the PnP manager waits for the completion (IoStatusBlock's status). */
+    r25_setup();dv.pend=true;assert(r25_drive(0)==-EAGAIN && bus.phase==NDIS_BUS_RELATIONS && bus.irp_wait);
+    assert(r25_drive(NDIS_BUS_CALL_US-1)==-EAGAIN);
+    uint32_t rel;assert(rd(0,dv.pended+0x1c,&rel,4));r25_complete(dv.pended,0,rel);dv.pend=false;
+    assert(r25_drive(NDIS_BUS_CALL_US-1)==0 && bus.children==1 && bus.child[0].device_ok);
+    /* A NULL dispatch entry is IopInvalidDeviceRequest: START fails with STATUS_INVALID_DEVICE_REQUEST. */
+    r25_setup();dv.null_dispatch=true;assert(r25_drive(0)==-ENODEV && !strcmp(bus.reason,"start-failed") && bus.failure==0xc0000010u);
+    /* Driver refusals: no device, the host stays live for an orderly stop; a failed START is removed. */
+    r25_setup();dv.entry_fail=true;assert(r25_drive(0)==-ENODEV && !strcmp(bus.reason,"driver-entry-failed") && ndis_host_live(&h));
+    r25_setup();dv.no_add=true;assert(r25_drive(0)==-ENODEV && !strcmp(bus.reason,"no-add-device"));
+    r25_setup();dv.start_fail=true;assert(r25_drive(0)==-ENODEV && bus.failure==0xc0000182u && dv.starts==1);
+    assert(ndis_bus_remove(&bus) && r25_drive(0)==0 && bus.phase==NDIS_BUS_REMOVED && dv.query_removes==1 && dv.removes==1);
+    /* An invalid device ID (a comma) is not recorded; not a fault. */
+    r25_setup();dv.bad_id=true;assert(r25_drive(0)==0 && !bus.child[0].device_ok && !bus.child[0].device_id[0] && bus.child[0].hardware_ok);
+    /* Contained faults: a routine that never returns, a pended IRP never completed, a dispatch that
+     * returns without completing or pending, a relation naming an unknown object, a refused queue. */
+    r25_setup();dv.hang=true;assert(r25_drive(0)==-EAGAIN);assert(r25_drive(NDIS_BUS_CALL_US)==-EIO && !ndis_host_live(&h) &&
+        !strcmp(bus.reason,"bus-driver-entry-hang"));(*faults)++;
+    r25_setup();dv.pend=true;assert(r25_drive(0)==-EAGAIN);assert(r25_drive(NDIS_BUS_CALL_US)==-EIO && !ndis_host_live(&h) &&
+        !strcmp(bus.reason,"bus-irp-completion-hang"));(*faults)++;
+    r25_setup();dv.not_complete=true;assert(r25_drive(0)==-EIO && !ndis_host_live(&h));(*faults)++;
+    r25_setup();dv.bad_relations=true;assert(r25_drive(0)==-EIO && !ndis_host_live(&h));(*faults)++;
+    r25_setup();bq.refuse=true;assert(r25_drive(0)==-EIO && !ndis_host_live(&h) && !strcmp(bus.reason,"bus-call-queue"));(*faults)++;
+    {   /* NdisMGetDeviceProperty in a bus host with no child bound. */
+        r25_setup();uint32_t o2=ndis_nt_pool(&r,0,8,0x58),g2[6]={mp.adapter,o2,0,0,0,0};
+        (void)svc(NDIS_OP_NdisMGetDeviceProperty,g2,6);assert(!ndis_host_live(&h));(*faults)++;
+    }
+    /* The identifier score's four match types (Microsoft "Identifier Score"). */
+    const char hw[]="A\\X\0A\\Y\0",cid[]="C\\P\0C\\Q\0";
+    const char *m1[2]={"a\\y","Z"},*m2[3]={"Z","Z2","A\\Y"},*m3[1]={"C\\Q"},*m4[3]={"Z","N","C\\Q"},*m5[2]={"Z","N"};
+    assert(ndis_bus_id_score(hw,cid,m1,2)==1 && ndis_bus_id_score(hw,cid,m2,3)==0x1001 && ndis_bus_id_score(hw,cid,m3,1)==0x2001 &&
+           ndis_bus_id_score(hw,cid,m4,3)==0x3101 && ndis_bus_id_score(hw,cid,m5,2)==NDIS_BUS_NO_MATCH);
+    printf("PASS NT round 25 bus-driver host: DRIVER_OBJECT/EXTENSION, DriverEntry, AddDevice, START to the PCI PDO, BusRelations "
+           "(DO_BUS_ENUMERATED_DEVICE), child DeviceID/capabilities/InstanceID/HardwareIDs/CompatibleIDs as IopValidateID, a pended "
+           "IRP, IopInvalidDeviceRequest, the miniport bound to the child (NdisMGetDeviceProperty), orderly and vetoed removal, three driver refusals, identifier scores, 6 contained faults\n");
+}
 static void round23_nt_services(void)
 {
     unsigned faults=0;
@@ -2268,6 +2460,7 @@ static void round23_nt_services(void)
     round23_registry(&faults);
     round24_registry();
     round23_bus(&faults);
+    round25_bus(&faults);
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
            "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "
@@ -2290,7 +2483,7 @@ int main(void)
     assert(ndis_mp_reset(&mp));tick();until_running();
     reset_async=true;assert(ndis_mp_reset(&mp));tick();assert(mp.state==NDIS_MP_RESETTING);
     assert(ndis_mp_reset_complete(&mp,NDIS_SUCCESS,false));tick();assert(mp.state==NDIS_MP_RUNNING);
-    assert(ndis_mp_halt(&mp));tick();assert(mp.state==NDIS_MP_STOPPED);
+    assert(ndis_mp_halt(&mp));tick();assert(mp.state==NDIS_MP_STOPPED && mp.halted && mp.driver_object==0x20d000); /* round 25: unload follows */
     mp_setup(true);send_status=NDIS_RESOURCES;
     assert(ndis_channel_send(&channel,frame,60,&token)==1);tick();assert(completed==0 && mp.tx[0].live && !mp.tx_blocked);
     uint32_t packet=mp.tx[0].packet;assert(ndis_mp_send_complete(&mp,packet,NDIS_SUCCESS));

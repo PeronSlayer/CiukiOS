@@ -18,6 +18,11 @@ static int stop(struct netif *d)
         return -EAGAIN;
     }
     if(n->miniport.state!=NDIS_MP_STOPPED) return -EAGAIN;
+    /* fx-ndis round 25: the driver unloads after its halt (unload handler,
+     * export drivers' DllUnload), each routine bounded; a hang is a fault. */
+    int unloaded=ndis_native_unload(n,ndis_execution_now());
+    if(unloaded==-EAGAIN) return -EAGAIN;
+    if(unloaded) return -5;
     /* Halt alone is no idle proof. The independent stop and PCI fence run
      * before user mappings or tasks can be reaped. Pins remain boot-owned. */
     ndis_host_stop(&n->host,"miniport-halted",0,0,ndis_execution_now());

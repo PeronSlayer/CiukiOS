@@ -525,7 +525,22 @@ static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
 {
     struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;
     if(a[0]!=m->adapter || r->host->irql) return fault(s,"ndis-device-property");
-    if(!r->device_pdo) {
+    /* fx-ndis round 25: below a bus driver, the child PDO it enumerated is
+     * the miniport's PDO and next device; NDIS's FDO is attached above it
+     * (StackSize one more), as NDIS's AddDevice attaches it on Windows. */
+    if(r->device_child) {
+        uint8_t object[NDIS_NT_DEVICE_OBJECT],stack=0;uint32_t above=0;
+        if(!r->device_fdo) {
+            uint32_t fdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT);
+            if(!fdo) return fault(s,"ndis-device-property-pool");
+            if(!rd(s,r->device_child+0x30,&stack,1) || !stack || stack>7) return fault(s,"ndis-device-property-child");
+            ndis_nt_device_object(object,(uint8_t)(stack+1),0x17,0,0);if(!wr(s,fdo,object,sizeof(object))) return NDIS_FAILURE;
+            r->device_fdo=fdo;
+        }
+        if(!rd(s,r->device_child+0x10,&above,4) || (above && above!=r->device_fdo)) return fault(s,"ndis-device-property-child");
+        if(!above && !wr(s,r->device_child+0x10,&r->device_fdo,4)) return NDIS_FAILURE;
+    } else if(r->device_pdo && !r->device_fdo) return fault(s,"ndis-device-property-bus");   /* a bus host before its child */
+    if(!r->device_pdo && !r->device_child) {
         uint8_t object[NDIS_NT_DEVICE_OBJECT];
         uint32_t pdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT),fdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT);
         if(!pdo || !fdo) return fault(s,"ndis-device-property-pool");
@@ -547,7 +562,8 @@ static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
         if(!wr(s,translated,list,12+n)) return NDIS_FAILURE;
         s->resources_raw=raw;s->resources_translated=translated;
     }
-    const uint32_t values[5]={r->device_pdo,r->device_fdo,r->device_pdo,s->resources_raw,s->resources_translated};
+    const uint32_t pdo=r->device_child?r->device_child:r->device_pdo;
+    const uint32_t values[5]={pdo,r->device_fdo,pdo,s->resources_raw,s->resources_translated};
     for(unsigned i=0;i<5;i++) if(a[1+i] && output(s,a[1+i],values[i])) return NDIS_FAILURE;
     return 0;
 }

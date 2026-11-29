@@ -156,6 +156,12 @@ struct ndis_nt_runtime {
      * returned (pool records): the PCI bus driver's PDO, which is also the
      * next device object below NDIS's FDO. 0 until first requested. */
     uint32_t device_pdo,device_fdo;
+    /* fx-ndis round 25: in a bus-driver host, the bus driver's child PDO the
+     * miniport binds to (ndis_nt_pnp_child_bind): NdisMGetDeviceProperty
+     * then returns it as the PDO and the next device, with NDIS's FDO
+     * attached above it; device_pdo is the PCI PDO the bus driver's FDO is
+     * attached to (ndis_nt_pci_pdo). */
+    uint32_t device_child;
 };
 int ndis_nt_init(struct ndis_nt_runtime *,struct ndis_user_host *,const struct ndis_nt_ops *,
                   uint32_t arena,uint32_t bytes,const struct mm_pin *,uint32_t pin_offset);

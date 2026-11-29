@@ -83,6 +83,11 @@ struct ndis_miniport {
     uint32_t generation,wrapper,adapter,config,context,scratch,control_buffer;
     uint32_t lifecycle,hang_token,hang_seconds,attributes,interrupt_object;
     uint32_t shutdown,shutdown_context,unload;
+    /* fx-ndis round 25: the DRIVER_OBJECT DriverEntry received (the unload
+     * handler's argument) and whether the stop came from MiniportHalt (an
+     * unload follows) rather than the shutdown handler (Windows powers off
+     * without unloading drivers). */
+    uint32_t driver_object;bool halted;
     unsigned raw_irq;
     uint64_t hang_due,request_due;
     uint32_t tx_consumed,rx_published,rx_credit[NDIS_RING_SLOTS];

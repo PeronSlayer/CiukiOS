@@ -58,6 +58,16 @@ int netif_stop(struct netif *d)
 int ndis_mp_halt(struct ndis_miniport *m) { assert(m==&card.native.miniport && m->state==NDIS_MP_RUNNING);halts++;m->state=NDIS_MP_HALTING;return 1; }
 void ndis_host_stop(struct ndis_user_host *h,const char *why,uint32_t vector,uint32_t eip,uint64_t now)
 { (void)why;(void)vector;(void)eip;(void)now;assert(h==&card.native.host);host_stops++;h->state=NDIS_HOST_QUARANTINED;h->idle_proved=!unproved; }
+/* fx-ndis round 25: the orderly unload after the halt (native_ndis.c); here
+ * it answers -EAGAIN unload_pending times, then unload_result. */
+static unsigned unloads,unload_pending;static int unload_result;
+int ndis_native_unload(struct ndis_native *n,uint64_t now)
+{
+    (void)now;assert(n==&card.native && n->miniport.state==NDIS_MP_STOPPED && ndis_host_live(&n->host));unloads++;
+    if(unload_pending) { unload_pending--;return -EAGAIN; }
+    if(unload_result) { n->host.state=NDIS_HOST_QUARANTINED;return unload_result; }   /* a hang stops the host */
+    return 0;
+}
 void ndis_activation_fault(struct ndis_activation *a,const char *why) { (void)why;assert(a==&card.activation);faults++;a->state=NDIS_ACT_FAILED; }
 int kattempt_clear(const struct kattempt_key *k,bool defer) { assert(k==&card.attempt && !defer);clears++;return 0; }
 static void service_stop(void)
@@ -73,8 +83,10 @@ static void service_stop(void)
     /* Not published: MiniportHalt here, then the host stop; an open probe attempt closes. */
     card.native.netif=NULL;card.native.host.state=NDIS_HOST_LIVE;card.native.host.idle_proved=false;
     card.activation.state=NDIS_ACT_TESTING;card.activation.attempt=true;card.native.miniport.state=NDIS_MP_RUNNING;
+    unload_pending=3;
     assert(!ndis_installed_service_stop(&card.pci) && halts==1 && host_stops==1 && clears==1 && !card.activation.attempt);
     assert(card.activation.state==NDIS_ACT_SKIPPED && card.native.miniport.state==NDIS_MP_STOPPED);
+    assert(unloads==4 && !unload_pending);   /* round 25: the unload ran to its end before the host stop */
     /* Initializing: no halt (NDIS halts only initialized adapters), host stopped. */
     card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_STARTING;card.activation.attempt=false;
     assert(!ndis_installed_service_stop(&card.pci) && halts==1 && host_stops==2);
@@ -84,9 +96,18 @@ static void service_stop(void)
     card.native.miniport.state=NDIS_MP_RUNNING;halt_hangs=true;clock_us=0;
     assert(ndis_installed_service_stop(&card.pci)==-ETIMEDOUT && faults==1 && card.activation.state==NDIS_ACT_FAILED);
     assert(clock_us>=2000000 && !card.control_busy);halt_hangs=false;
+    /* Round 25: unload routines past the halt deadline keep the stop going
+     * (each carries its own bound); a hung one is a contained fault. */
+    card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_DISABLED;card.native.miniport.state=NDIS_MP_RUNNING;
+    clock_us=0;unload_pending=2500;unloads=0;unsigned stops=host_stops;
+    assert(!ndis_installed_service_stop(&card.pci) && unloads==2501 && clock_us>=2500000 && host_stops==stops+1);
+    card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_DISABLED;card.native.miniport.state=NDIS_MP_RUNNING;
+    unload_result=-EIO;stops=host_stops;
+    assert(ndis_installed_service_stop(&card.pci)==-EIO && faults==2 && card.activation.state==NDIS_ACT_FAILED && host_stops==stops);
+    unload_result=0;
     /* A stop without an idle proof is a fault too. */
     card.native.netif=&netif;card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_READY;unproved=true;
-    assert(ndis_installed_service_stop(&card.pci)==-5 && faults==2);unproved=false;card.native.netif=NULL;
+    assert(ndis_installed_service_stop(&card.pci)==-5 && faults==3);unproved=false;card.native.netif=NULL;
 }
 /* card.package rebuilt as a v9 record with `copies` adapter values (the
  * first named name, the others Value1..), all of one type and data. */
@@ -249,5 +270,5 @@ int main(void)
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
     names();persistence();devices();controls();service_stop();dll_initialize();free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
-         "service stop (netif, halt, initializing, busy, halt timeout, unproved idle)");
+         "service stop (netif, halt then the round 25 unload, unload past the halt deadline, unload hang, initializing, busy, halt timeout, unproved idle)");
 }

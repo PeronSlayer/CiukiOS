@@ -129,6 +129,40 @@ int ndis_module_plan(const char *root,const void *file,uint32_t bytes,
 /* Add a loaded image under its module name; 0 when full, not loaded, or the
  * name is already present. */
 int ndis_module_add(struct ndis_module_set *,const struct ntimage *,const char *name);
+/* fx-ndis round 25: the export drivers' DllUnload when the driver unloads,
+ * as Windows unloads a driver image (ReactOS 0.4.15 ntoskrnl/mm/ARM3/
+ * sysldr.c MmUnloadSystemImage -> MiDereferenceImports ->
+ * MiCallDllUnloadAndUnloadDll). Each image's imports are the host's export
+ * drivers it imports, in import-directory order; a module's load count is
+ * the number of loaded images importing it. When an image unloads, each of
+ * its imports in order loses a reference; one reaching zero has its
+ * DllUnload called (none exported: it stays loaded); on success it unloads
+ * and its own imports are dereferenced the same way, depth first, before the
+ * walk continues; a failure status keeps it loaded with its references.
+ * Images are numbered 0..count-1 (the export drivers, as the host's module
+ * set) and count (the driver, the walk's root). Pure bookkeeping: the caller
+ * runs each DllUnload and reports its status. */
+struct ndis_unload_walk {
+    unsigned count,depth;
+    uint8_t imports[NDIS_HOST_MODULES+1],import[NDIS_HOST_MODULES+1][NDIS_HOST_MODULES];
+    uint8_t load_count[NDIS_HOST_MODULES];
+    struct { uint8_t image,next; } frame[NDIS_HOST_MODULES+1];
+    int pending;
+    bool started,unloaded[NDIS_HOST_MODULES],kept[NDIS_HOST_MODULES];
+};
+/* An empty walk over count export drivers (0 when count is over the host's
+ * module limit). */
+int ndis_unload_walk_init(struct ndis_unload_walk *,unsigned count);
+/* Record that image imports module (0 when out of range, a self-import or
+ * full; a repeated import is counted once). */
+int ndis_unload_walk_import(struct ndis_unload_walk *,unsigned image,unsigned module);
+/* The next export driver whose DllUnload must run (the root unloads on the
+ * first call), or -1 when the walk is complete. exported(module) says
+ * whether the module exports DllUnload. Not called again while one is
+ * pending. */
+int ndis_unload_walk_next(struct ndis_unload_walk *,bool (*exported)(void *,unsigned),void *);
+/* The pending module's DllUnload status: success unloads it. */
+int ndis_unload_walk_result(struct ndis_unload_walk *,bool success);
 /* Production gate is deliberately closed until ND12 independent exception,
  * nonreturn watchdog and per-profile fence evidence are cross-reviewed. */
 bool ndis_execution_available(void);

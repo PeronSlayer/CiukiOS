@@ -289,7 +289,7 @@ static int start(void *ctx)
     if(!ndis_native_pci_decode(n,false) || !ndis_native_pci_intx_mask(n,true)) return 0;
     struct ndis_channel_shared *shared=P2V(n->runtime_physical+n->shared_address-n->runtime_base);
     if(!ndis_native_bind(n,n->task,&s->image,s->index,irq,s->generations[0],s->owner,n->memory.generation,
-        n->host.dispatcher,n->host.dispatch_stack[NDIS_HOST_DEPTH-1],4096,shared,true) || !parameters(s) || !instance_name(s)) return 0;
+        n->host.dispatcher,n->host.dispatch_stack[NDIS_HOST_DEPTH-1],NDIS_DISPATCH_STACK_BYTES,shared,true) || !parameters(s) || !instance_name(s)) return 0;
     /* DriverEntry's RegistryPath names the driver's service key, as the NT
      * I/O manager passes it (fx-ndis round 20; ZwOpenKey serves that view). */
     char key[160];uint16_t text[160];size_t units,required;
@@ -494,7 +494,8 @@ int ndis_installed_service_stop(const struct pci_func *p)
         if(n->netif) {
             while(e==-EAGAIN) {
                 e=netif_stop(n->netif);
-                if(e==-EAGAIN) { if(ndis_execution_now()>=end) { e=-ETIMEDOUT;break; } task_sleep_ms(1); }
+                /* Round 25: the unload routines after the halt carry their own bound. */
+                if(e==-EAGAIN) { if(ndis_execution_now()>=end && n->miniport.state!=NDIS_MP_STOPPED) { e=-ETIMEDOUT;break; } task_sleep_ms(1); }
             }
         } else if(state==NDIS_ACT_STARTING) {
             ndis_host_stop(&n->host,"service-stopped",0,0,ndis_execution_now());e=0;
@@ -502,7 +503,13 @@ int ndis_installed_service_stop(const struct pci_func *p)
             while(e==-EAGAIN && ndis_host_live(&n->host)) {
                 ndis_native_poll(n);
                 if(n->miniport.state==NDIS_MP_RUNNING) (void)ndis_mp_halt(&n->miniport);
-                if(n->miniport.state==NDIS_MP_STOPPED) { ndis_host_stop(&n->host,"service-stopped",0,0,ndis_execution_now());e=0; }
+                if(n->miniport.state==NDIS_MP_STOPPED) {
+                    /* Round 25: unload handler and DllUnload first (each bounded). */
+                    int unloaded=ndis_native_unload(n,ndis_execution_now());
+                    if(unloaded==-EAGAIN) { task_sleep_ms(1);continue; }
+                    if(unloaded) { e=-EIO;break; }
+                    ndis_host_stop(&n->host,"service-stopped",0,0,ndis_execution_now());e=0;
+                }
                 else if(ndis_execution_now()>=end) e=-ETIMEDOUT;
                 else task_sleep_ms(1);
             }

@@ -476,7 +476,20 @@ int ndis_native_discard(struct ndis_native *n)
         n->modules[--n->module_count]=0;
     }
     n->module_set=(struct ndis_module_set){0};
+    memset(n->module_unload,0,sizeof(n->module_unload));(void)ndis_unload_walk_init(&n->unload_walk,0);n->unload_phase=0;
     if(n->task) { task_kill(n->task,-1);n->task=0; }
+    return 1;
+}
+/* fx-ndis round 25: one import edge of the unload walk (an image importing
+ * one of the host's export drivers; modules the host's export table
+ * provides are not part of it). */
+struct import_edge { struct ndis_native *n;unsigned image; };
+static int import_edge(void *ctx,const char *module)
+{
+    struct import_edge *e=ctx;char name[NDIS_MODULE_NAME];
+    if(!ndis_module_name(module,name)) return 0;
+    for(unsigned j=0;j<e->n->module_count;j++)
+        if(!strncmp(e->n->modules[j]->name,name,NDIS_MODULE_NAME)) return ndis_unload_walk_import(&e->n->unload_walk,e->image,j);
     return 1;
 }
 int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *file,uint32_t bytes,
@@ -486,7 +499,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
 {
     extern const uint8_t ndis_dispatch_start[],ndis_dispatch_end[];
     uint32_t dispatch_bytes=(uint32_t)(ndis_dispatch_end-ndis_dispatch_start);
-    const uint32_t stacks=NDIS_HOST_DEPTH*4096;
+    const uint32_t stacks=NDIS_DISPATCH_STACKS;
     const uint32_t runtime_bytes=NDIS_RUNTIME_FIXED+stacks+PAGE_ALIGN_UP(sizeof(struct ndis_channel_shared))+NT_POOL_BYTES;
     const uint32_t metadata_bytes=PAGE_ALIGN_UP(sizeof(*n)+sizeof(struct ndis_flag_table)+sizeof(struct ndis_flag_workspace));
     /* Validate the installed package before task/image allocation. Reservation
@@ -551,8 +564,18 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
     if(module_count) platform.modules=&n->module_set;
     if(!ntimage_load(image,file,bytes,name,&platform)) goto failed;
     if(image_base<runtime_base+runtime_bytes && runtime_base<image_base+image->pe.size) goto failed;
-    n->host.dispatcher=runtime_base;n->host.stack_bytes=4096;
-    for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) n->host.dispatch_stack[i]=runtime_base+NDIS_RUNTIME_FIXED+(i+1)*4096;
+    /* fx-ndis round 25: the unload walk's import graph (the driver is image
+     * module_count) and each export driver's DllUnload. */
+    if(!ndis_unload_walk_init(&n->unload_walk,module_count)) goto failed;
+    for(unsigned i=0;i<=module_count;i++) {
+        struct import_edge e={n,i};
+        if(i<module_count) n->module_unload[i]=ntimage_dll_unload(&n->modules[i]->image);
+        if(!ntimage_dependencies(i<module_count?modules[i].file:file,i<module_count?modules[i].bytes:bytes,import_edge,&e)) goto failed;
+    }
+    n->unload_phase=0;
+    n->host.dispatcher=runtime_base;n->host.stack_bytes=NDIS_DISPATCH_STACK_BYTES;
+    for(unsigned i=0;i<NDIS_HOST_DEPTH;i++)
+        n->host.dispatch_stack[i]=runtime_base+NDIS_RUNTIME_FIXED+(i+1)*NDIS_DISPATCH_STACK_BYTES;
     n->shared_address=runtime_base+NDIS_RUNTIME_FIXED+stacks;
     return 1;
 failed:

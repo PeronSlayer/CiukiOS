@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include "src/kernel/ndis/native.h"
+#include "src/kernel/ndis/bus.h"
 #include <ciuki/clock.h>
 #define CIUKI_CPU_H
 static uint32_t config_selected;
@@ -369,6 +370,83 @@ static void interrupt_chain(void)
     assert(ndis_native_irq_bind(&n,0x101000,0x101010) && n.irq_attached && irq_handler);
     puts("PASS round 24 interrupt chain: level stops at the first recognition, latched passes again, DPCs owed, sharing rule");
 }
+/* fx-ndis round 25: the orderly unload after MiniportHalt: the registered
+ * unload handler with the DRIVER_OBJECT, then the export drivers' DllUnload
+ * in MiDereferenceImports order (the driver imports A then B, A imports B),
+ * each a PASSIVE lifecycle call in the host; a failure status keeps the
+ * module and its imports loaded; a stop through the shutdown handler unloads
+ * nothing. The hang case is the host's final stop in main(). */
+static struct ndis_native_module unload_modules[2];
+static const uint32_t *unload_args(const struct ndis_host_event *e)
+{
+    uint32_t slot=(e->argument-n.shared_address-(uint32_t)offsetof(struct ndis_channel_shared,callback))/28u;
+    assert(slot<NDIS_RING_SLOTS);return shared.callback[slot];
+}
+static uint32_t unload_answer(uint32_t status,unsigned argc)
+{
+    struct ndis_host_event e;assert(ndis_host_take(&n.host,0,&e) && e.kind==NDIS_HOST_LIFECYCLE);
+    const uint32_t *a=unload_args(&e);assert(a[0]==argc);uint32_t routine=e.address,object=argc?a[1]:0;
+    ndis_native_callback_result(&n,&e,status);assert(ndis_host_complete(&n.host,7,e.token,0));
+    return argc?object^routine:routine;
+}
+static void unload_graph(void)
+{
+    assert(ndis_unload_walk_init(&n.unload_walk,2) && ndis_unload_walk_import(&n.unload_walk,2,1) &&
+           ndis_unload_walk_import(&n.unload_walk,2,0) && ndis_unload_walk_import(&n.unload_walk,1,0) &&
+           ndis_unload_walk_import(&n.unload_walk,2,1));                    /* a repeated import counts once */
+    assert(!ndis_unload_walk_import(&n.unload_walk,1,1) && !ndis_unload_walk_import(&n.unload_walk,3,0) &&
+           !ndis_unload_walk_import(&n.unload_walk,0,2));                   /* self, no such image or module */
+    assert(n.unload_walk.load_count[0]==2 && n.unload_walk.load_count[1]==1);
+    strcpy(unload_modules[0].name,"B.SYS");strcpy(unload_modules[1].name,"A.SYS");
+    n.modules[0]=&unload_modules[0];n.modules[1]=&unload_modules[1];n.module_count=2;
+    n.module_unload[0]=0x101400;n.module_unload[1]=0x101300;   /* (queued routines must be the host's code) */n.unload_phase=0;
+}
+static void unload_sequence(void)
+{
+    struct ndis_miniport saved=n.miniport;
+    n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;n.miniport.unload=0x101200;n.miniport.driver_object=0x55000;
+    /* Handler, then A's DllUnload (the driver's first import reaches zero), then B's (A's import, then the driver's). */
+    unload_graph();now=1000;
+    assert(ndis_native_unload(&n,now)==-EAGAIN && n.host.count==1);
+    assert(ndis_native_unload(&n,now)==-EAGAIN);                            /* still running */
+    assert(unload_answer(0,1)==(0x55000u^0x101200u));
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101300);
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101400);
+    assert(!ndis_native_unload(&n,now) && n.unload_walk.unloaded[0] && n.unload_walk.unloaded[1] && !n.host.count);
+    assert(!ndis_native_unload(&n,now) && ndis_host_live(&n.host));        /* done stays done */
+    /* A's DllUnload fails: A stays loaded with its reference on B, so B's
+     * DllUnload is not called; not a fault. No handler registered. */
+    unload_graph();n.miniport.unload=0;
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0xc0000001u,0)==0x101300);
+    assert(!ndis_native_unload(&n,now) && n.unload_walk.kept[1] && !n.unload_walk.unloaded[0] && !n.unload_walk.kept[0]);
+    assert(strstr(last_log,"A.SYS: DllUnload failed (c0000001)") && ndis_host_live(&n.host));
+    /* B exports no DllUnload: it stays loaded (MiCallDllUnloadAndUnloadDll). */
+    unload_graph();n.module_unload[0]=0;
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101300);
+    assert(!ndis_native_unload(&n,now) && n.unload_walk.unloaded[1] && n.unload_walk.kept[0] && !n.host.count);
+    /* Stopped by the shutdown handler: no unload. Not stopped: refused. */
+    unload_graph();n.miniport.halted=false;assert(!ndis_native_unload(&n,now) && !n.host.count);
+    unload_graph();n.miniport.state=NDIS_MP_RUNNING;assert(ndis_native_unload(&n,now)==-EIO && ndis_host_live(&n.host));
+    n.miniport=saved;
+    puts("PASS round 25 unload: the unload handler with the DRIVER_OBJECT, then DllUnload in MiDereferenceImports order; "
+         "a failure status or no DllUnload keeps the module and its imports; nothing at shutdown");
+}
+/* fx-ndis round 25: the bus model's host operations: a driver routine as a
+ * PASSIVE lifecycle call with its arguments, its result by token, liveness,
+ * and the fault stop. */
+static void bus_ops(void)
+{
+    struct ndis_bus_ops ops;ndis_native_bus_ops(&n,&ops);
+    assert(ops.context==&n && ops.live(ops.context));
+    uint32_t args[2]={0x55000,0x66000},token=0,status=7;
+    assert(ops.call(ops.context,0x101200,2,args,&token) && token && !ops.result(ops.context,token,&status) && status==7);
+    struct ndis_host_event e;assert(ndis_host_take(&n.host,0,&e) && e.kind==NDIS_HOST_LIFECYCLE && e.address==0x101200 && e.token==token);
+    const uint32_t *a=unload_args(&e);assert(a[0]==2 && a[1]==0x55000 && a[2]==0x66000);
+    ndis_native_callback_result(&n,&e,0xc0000182u);assert(ndis_host_complete(&n.host,7,e.token,0));
+    assert(ops.result(ops.context,token,&status) && status==0xc0000182u && !ops.result(ops.context,token,&status));
+    assert(!ops.call(ops.context,0x7000,0,0,&token));                                 /* not the host's code */
+    puts("PASS round 25 bus operations: driver routines as PASSIVE lifecycle calls, results by token");
+}
 int main(void)
 {
     round10_glue();
@@ -420,7 +498,16 @@ int main(void)
     ndis_native_callback_result(&n,&event,0);assert(!n.host.irq_pending);
     assert(ndis_host_complete(&n.host,7,event.token,0));
     interrupt_chain();
+    unload_sequence();
+    bus_ops();
     uint8_t frame[60]={0};uint32_t token;assert(ndis_channel_send(&n.channel,frame,60,&token)==1);
+    /* Round 25: the network stack's stop of a halted adapter (netif.c) runs
+     * the unload; an unload handler that never returns within 2 s stops the
+     * host as a fault and the stop fails. */
+    unload_graph();n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;n.miniport.unload=0x101200;n.miniport.driver_object=0x55000;
+    struct netif ndis_if={.driver_context=&n};
+    assert(net_ndis.stop(&ndis_if)==-EAGAIN && n.unload_phase);now+=NDIS_UNLOAD_BOUND_US-1;assert(net_ndis.stop(&ndis_if)==-EAGAIN);
+    now++;assert(net_ndis.stop(&ndis_if)==-5 && !ndis_host_live(&n.host) && strstr(last_log,"reason=driver-unload-hang"));
     ndis_host_stop(&n.host,"synthetic",14,0x101000,0);
     assert(n.retained && n.memory.retained && detached && quarantines && fences && tx_done==1 && worker_wakes && wakes);
     assert(!ndis_host_live(&n.host) && !irq_handler && image.quarantined && !n.channel.live);

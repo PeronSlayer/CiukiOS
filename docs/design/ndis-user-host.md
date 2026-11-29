@@ -1717,4 +1717,138 @@ MiResolveImageReferences loads them (ReactOS `ntoskrnl/mm/ARM3/sysldr.c`):
   MiniportInitialize returns.
 
 Not yet: DllUnload at an orderly stop (the host is released as a whole),
-and the nvnetbus bus-driver host (the next item).
+and the nvnetbus bus-driver host (the next item). Superseded by Round 25 for DllUnload and the bus-driver PnP model.
+
+### Round 25: 12 KiB dispatch stacks, the prepare fixture, DllUnload, the bus-driver PnP model
+
+Lead decisions of 2026-11-29 15:09 (directive fx-ndis, "Round 25"): page
+faults inside `__try` reach the driver's handler as ReactOS dispatches them,
+and the ReactOS instance-id form stays (both accepted as implemented in
+Round 24; no change). ReactOS 0.4.15 copies are in the lane's
+`build/codex/r25/reactos/`; Microsoft pages in `build/codex/r25/msdocs/`.
+
+**Dispatch stacks (decision 3).** Each of the NDIS_HOST_DEPTH callback
+stacks is `KERNEL_STACK_SIZE`, 12,288 bytes, the x86 NT kernel stack a
+driver routine runs on (ReactOS `sdk/include/xdk/x86/ke.h`; the WDK's
+`wdm.h`): `NDIS_DISPATCH_STACK_BYTES` in `native.h`, used by
+`ndis_native_prepare`, the binding in `installed.c`, the TIB's
+StackBase/StackLimit and the SEH room check. A driver that stays within the
+stack Windows gives it leaves room for the CONTEXT, the EXCEPTION_RECORD,
+the EXCEPTION_POINTERS and the filter headroom: a fault 10 KiB deep is
+dispatched (`seh_test.c`). The runtime grows by 32 KiB per host.
+
+**The prepare fixture.** `tests/host/ndis/native_prepare_test.c` runs
+`ndis_native_prepare` with two export drivers against the production
+address-space code (core/vmm.c's user address spaces, `user_memory.c`, the
+loader and the flag tables) over fake physical RAM: the images at their
+bases, imports bound across them (driver -> A, driver -> B, A -> B; NDIS.SYS
+to a host veneer), per-image flag tables and `ndis_host_image_at`, read-only
+code pages, the 12 KiB stacks resident, pinned and writable, the unload graph
+and DllUnload routines recorded, and discard plus four failed starts (a
+missing export, a missing export driver, too small a reservation, an
+unadmitted image) giving every frame, pin and the task back.
+
+**DllUnload at an orderly stop.** After MiniportHalt (not after the
+shutdown handler: Windows powers off without unloading drivers) the host
+unloads its images as Windows unloads an NDIS miniport driver once its last
+adapter is halted (`io/iomgr/driver.c` IopUnloadDriver: DriverUnload, then
+MmUnloadSystemImage; NDIS calls the handler NdisMRegisterUnloadHandler
+registered, `drivers/network/ndis/ndis/miniport.c` and Microsoft's
+NdisMRegisterUnloadHandler page): first the unload handler with the
+DRIVER_OBJECT DriverEntry received, then the export drivers' DllUnload in
+MiDereferenceImports order (`mm/ARM3/sysldr.c`): each image's imports lose a
+reference in import-directory order; one reaching zero has its DllUnload
+called (none exported: it stays loaded, MiCallDllUnloadAndUnloadDll); on
+success its own imports are dereferenced depth first; a failure status keeps
+it and its references loaded and is not a fault. Each routine runs in the
+host at PASSIVE_LEVEL with a 2 s bound (`NDIS_UNLOAD_BOUND_US`); a hang stops
+the host as a fault with its attempt record. `ndis_native_unload` is polled
+by the network stack's stop (`netif.c`) and by the service stop
+(`installed.c`), whose halt deadline no longer cuts an unload in progress
+(each routine carries its own bound). The host's address space is released
+whole afterwards in every case.
+
+**The bus-driver PnP model** (`bus.c`, `bus.h`; the PnP manager's side in
+`nt_services.c`). It runs the Windows NT PnP manager's sequence for a WDM
+bus driver in the isolated host (nvnetbus.sys on its PCI function):
+
+* `ndis_nt_driver_create`: the DRIVER_OBJECT and DRIVER_EXTENSION as
+  IopInitializeDriverModule leaves them before DriverEntry (Type 4, Size
+  0xA8, DriverStart/DriverSize/DriverInit, DriverExtension->DriverObject,
+  ServiceKeyName NUL-terminated), registered as a host driver.
+  MajorFunction entries are NULL and the host's I/O manager dispatches a
+  NULL entry as IopInvalidDeviceRequest (STATUS_INVALID_DEVICE_REQUEST,
+  completed), in `irp_send` and in the PnP manager's own sends. This is the
+  one difference from Windows, which stores the address of
+  IopInvalidDeviceRequest: a driver that called another driver's NULL entry
+  directly would fault, and the fault is contained.
+* `ndis_nt_pci_pdo`: the PCI PDO made before AddDevice, nothing attached
+  (as `drivers/bus/pci/fdo.c` makes it).
+* `ndis_nt_pnp_begin`/`ndis_nt_pnp_end`: IopSynchronousCall
+  (`io/pnpmgr/pnpirp.c`). IoGetAttachedDeviceReference; an IRP of the top's
+  StackSize, IoStatus STATUS_NOT_SUPPORTED/0; the next location copied in
+  and made current. The top's dispatch routine runs as a PASSIVE lifecycle
+  call. The routine's status is the result unless it is STATUS_PENDING,
+  when the IoStatusBlock written at completion is. Completion goes through
+  the existing IofCompleteRequest walk, so the completion routines of the
+  drivers below run as for any IRP. A routine that returns neither
+  STATUS_PENDING nor a completed IRP is a contained fault.
+* `ndis_bus_poll` steps:
+  1. DriverEntry(DriverObject, RegistryPath);
+  2. DriverExtension->AddDevice(DriverObject, PCI PDO);
+  3. IRP_MN_START_DEVICE with the raw and translated CM_RESOURCE_LISTs;
+  4. IRP_MN_QUERY_DEVICE_RELATIONS(BusRelations). The children get
+     DO_BUS_ENUMERATED_DEVICE and keep the bus driver's reference as their
+     devnode's; the DEVICE_RELATIONS block is freed; a failed query means
+     no children (`PiEnumerateDevice`);
+  5. for each child, as PiInitializeDevNode orders them: BusQueryDeviceID,
+     IRP_MN_QUERY_CAPABILITIES (Size 0x40, Version 1, Address and UINumber
+     -1, as IopQueryDeviceCapabilities prepares it), BusQueryInstanceID,
+     BusQueryHardwareIDs, BusQueryCompatibleIDs. Each string is validated as
+     IopValidateID validates it: 199 characters per string, 0x20-0x7F
+     without ',', ' ' read as '_', one '\' in device IDs, none in instance
+     IDs, multi-sz lists. The string is freed afterwards. An invalid ID is
+     not recorded; it is not a fault.
+* A DriverEntry, AddDevice or START failure ends the bring-up (-ENODEV).
+  The host stays live for an orderly stop.
+* Removal, as Microsoft's IRP_MN_REMOVE_DEVICE page describes an orderly
+  removal:
+  1. QUERY_REMOVE to the children, then to the bus device;
+  2. a veto sends CANCEL_REMOVE to every device already queried, the
+     vetoing one included, and ends the removal;
+  3. otherwise REMOVE to the children, dropping the devnode's reference (a
+     deletion the bus driver asked for completes), then to the bus device.
+* Every routine and every pended IRP has a 2 s bound (`NDIS_BUS_CALL_US`).
+  A hang stops the host as a fault.
+* `ndis_bus_id_score`: Microsoft's identifier score ("Identifier Score",
+  the order Windows 2000/XP Setup also uses). 0x0HHH: a device hardware ID
+  equals the INF hardware ID. 0x1HHH: a device hardware ID equals an INF
+  compatible ID. 0x2HHH: a device compatible ID equals the INF hardware ID.
+  0x3HHH, j + k*0x100: a device compatible ID equals an INF compatible ID.
+  Comparison is case-insensitive and the lower score wins. The child
+  `{1a3e09be-1e45-494b-9174-d7385b45bbf5}\NVNET_DEV00DF` scores 0 against
+  `nvenetfd.inf`'s Models entry.
+* `ndis_nt_pnp_child_bind`: the miniport bound to a bus-enumerated child.
+  NdisMGetDeviceProperty returns the child as the PDO and as the next device,
+  with NDIS's FDO attached above it (StackSize one more). The miniport's
+  IRPs to its next device therefore reach the bus driver's dispatch through
+  the existing loop. Unbinding detaches NDIS's FDO before the child's
+  REMOVE.
+* `ndis_native_bus_ops` gives the model the real host's operations:
+  lifecycle calls, results by token, liveness, and the fault stop.
+
+Not yet wired: the installed-package side. Today `installed.c` starts one
+NDIS package on the PCI function. For an nForce MCP it must instead:
+
+1. start the bus INF's package (nvnetbus.sys, class
+   {1a3e09be-1e45-494b-9174-d7385b45bbf5});
+2. run the model;
+3. pick the child's INF (`nvenetfd.inf`) by identifier score;
+4. load nvefd as the driver image in the same host (nvnetbus.sys and its
+   NVNRM.SYS/NVSNPU.SYS imports as modules, nvnetbus's DriverEntry instead
+   of a DllInitialize).
+
+The child's resource queries (QUERY_RESOURCES and
+QUERY_RESOURCE_REQUIREMENTS) are not sent. NdisMGetDeviceProperty returns
+the PCI function's lists, and IoGetDeviceProperty on the child PDO is not
+answered.

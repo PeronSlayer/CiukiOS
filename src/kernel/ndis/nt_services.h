@@ -116,7 +116,7 @@ struct ndis_nt_services {
      * record of its location n+1 (DeviceObject, MinorFunction, PowerState,
      * Context), the top device referenced, the location of the top driver. */
     struct { uint32_t address,event,iosb,system,system_bytes,mdl;bool live,allocated,input;
-             uint32_t power_routine,power_top;uint8_t power_location;bool power; } built[NDIS_NT_OBJECTS];
+             uint32_t power_routine,power_top;uint8_t power_location;bool power,pnp; } built[NDIS_NT_OBJECTS];
     /* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey serve the installed
      * package's service view (HKLM\System\CurrentControlSet\Services\
      * <service>, the "service/" values; docs/design/ndis-miniport-host-
@@ -207,7 +207,77 @@ struct ndis_nt_services {
     struct { uint32_t irp;bool live,request; } dispatching[NDIS_NT_COMPLETING];
     /* IoCancelIrp calls in progress (the driver's cancel routine runs). */
     struct { uint32_t irp;bool live; } cancel_call[NDIS_NT_COMPLETING];
+    /* fx-ndis round 25: the PnP manager's synchronous IRP in progress
+     * (ndis_nt_pnp_begin): its IRP, the referenced top of the stack, and the
+     * IoStatusBlock the completion wrote (done). */
+    struct { uint32_t irp,top,status,information;bool live,done; } pnp_call;
 };
+/* fx-ndis round 25: the PnP manager of a bus-driver host (ReactOS 0.4.15
+ * ntoskrnl/io/iomgr/driver.c IopInitializeDriverModule, io/pnpmgr/pnpirp.c
+ * IopSynchronousCall, devaction.c PiEnumerateDevice/IopValidateID).
+ *
+ * ndis_nt_driver_create: a DRIVER_OBJECT (Type 4, Size 0xA8) followed by its
+ * DRIVER_EXTENSION in pool: DriverStart/DriverSize/DriverInit of the image,
+ * DriverExtension->DriverObject, ServiceKeyName (UTF-16, NUL-terminated in a
+ * buffer one unit longer), registered as one of the host's drivers. Every
+ * MajorFunction entry is NULL, which the host's I/O manager dispatches as
+ * IopInvalidDeviceRequest (STATUS_INVALID_DEVICE_REQUEST, completed). 0 when
+ * the pool or the driver table is full.
+ *
+ * ndis_nt_pnp_begin: IopSynchronousCall's first half for device's stack:
+ * IoGetAttachedDeviceReference, an IRP of the top's StackSize with IoStatus
+ * STATUS_NOT_SUPPORTED/0, the next location {major, minor, parameters}
+ * made current for the top device as IoCallDriver makes it. The top's
+ * MajorFunction[major] is returned in *routine with args {top, irp} for the
+ * caller to run in the host at PASSIVE_LEVEL; *routine 0 when the kernel
+ * answered (the PCI PDO at the top, or a NULL dispatch entry): the IRP is
+ * then complete. 0 on a contained fault or when a call is in progress.
+ *
+ * ndis_nt_pnp_end: the second half once the routine returned `returned`
+ * (or with *routine 0, any value): 1 with the result (the routine's status
+ * unless STATUS_PENDING, then the IoStatusBlock's; Information always the
+ * IoStatusBlock's) and the top dereferenced; 0 while a pending IRP has not
+ * completed (the caller waits, bounded); -1 when the routine returned
+ * without completing the IRP and without STATUS_PENDING (a driver error
+ * Windows leaves undetected; here a contained fault).
+ *
+ * ndis_nt_pnp_relations: a DEVICE_RELATIONS block a bus driver returned in
+ * Information: each object must be a device the host's drivers created
+ * (not repeated); it gets DO_BUS_ENUMERATED_DEVICE and keeps the reference
+ * the bus driver took (the devnode's); the block is freed (ExFreePool). An
+ * Information of 0 is no children. 0 on a contained fault.
+ *
+ * ndis_nt_pnp_id: an IRP_MN_QUERY_ID string the driver returned (pool,
+ * freed here) validated as IopValidateID validates it (at most 200 units
+ * per string, characters 0x20-0x7F without ',', ' ' read as '_', at most
+ * one '\' in device and hardware/compatible IDs, none in an instance ID,
+ * exactly one in a device ID; multi-sz for hardware/compatible IDs) and
+ * copied as ASCII (NUL-separated, double-NUL-terminated for multi-sz). 1 on
+ * success; 0 when invalid or larger than cap (the buffer is still freed). */
+#define NDIS_NT_PNP_DEVICE_ID 0u
+#define NDIS_NT_PNP_HARDWARE_IDS 1u
+#define NDIS_NT_PNP_COMPATIBLE_IDS 2u
+#define NDIS_NT_PNP_INSTANCE_ID 3u
+#define NDIS_NT_DRIVER_OBJECT 0xa8u
+#define NDIS_NT_DRIVER_EXTENSION 0x14u
+uint32_t ndis_nt_driver_create(struct ndis_nt_services *,uint32_t start,uint32_t size,uint32_t init,const char *service);
+int ndis_nt_pnp_begin(struct ndis_nt_services *,uint32_t device,uint8_t major,uint8_t minor,const uint32_t parameters[4],
+                      uint32_t *routine,uint32_t args[2]);
+int ndis_nt_pnp_end(struct ndis_nt_services *,uint32_t returned,uint32_t *status,uint32_t *information);
+int ndis_nt_pnp_relations(struct ndis_nt_services *,uint32_t information,uint32_t *out,unsigned capacity,unsigned *count);
+int ndis_nt_pnp_id(struct ndis_nt_services *,uint32_t information,unsigned type,char *out,unsigned capacity);
+/* The devnode's reference on a child PDO dropped at its removal
+ * (ObDereferenceObject; a deletion the bus driver deferred completes). */
+int ndis_nt_pnp_release(struct ndis_nt_services *,uint32_t device);
+/* The PCI PDO of a bus-driver host, made before the bus driver's AddDevice
+ * (as ReactOS drivers/bus/pci/fdo.c makes it: StackSize 1,
+ * FILE_DEVICE_BUS_EXTENDER, DO_BUS_ENUMERATED_DEVICE), nothing attached; the
+ * existing one when made already. 0 when the pool is full. */
+uint32_t ndis_nt_pci_pdo(struct ndis_nt_services *);
+/* Bind the miniport to child (a bus-enumerated PDO a host driver created),
+ * or with 0 unbind it: NDIS's FDO leaves the child's stack, as NDIS detaches
+ * at IRP_MN_REMOVE_DEVICE after halting the miniport. 0 when invalid. */
+int ndis_nt_pnp_child_bind(struct ndis_nt_services *,uint32_t child);
 /* Round 23: a DRIVER_OBJECT the host made (pool) joins the host's drivers:
  * its devices may be created, attached and called. 0 when full or invalid. */
 int ndis_nt_driver_object(struct ndis_nt_services *,uint32_t address);

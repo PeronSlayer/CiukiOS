@@ -4,6 +4,7 @@
 #include "execution.h"
 #include "package.h"
 #include "config_store.h"
+#include "bus.h"
 #include <ciuki/kernel.h>
 #include <ciuki/net.h>
 #include <ciuki/desktop.h>
@@ -244,3 +245,61 @@ int ndis_native_miniport_init(struct ndis_native *n)
 }
 int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
 { return n && ndis_host_live(&n->host) && n->ndis.miniport && ndis_mp_start(&n->miniport,driver,path); }
+/* fx-ndis round 25: the orderly unload (native.h). */
+enum { UNLOAD_IDLE,UNLOAD_HANDLER,UNLOAD_WALK,UNLOAD_DLL,UNLOAD_DONE };
+static bool unload_exported(void *ctx,unsigned m)
+{ const struct ndis_native *n=ctx;return m<n->module_count && n->module_unload[m]; }
+static int unload_call(struct ndis_native *n,uint32_t routine,unsigned argc,const uint32_t *args,uint64_t now,uint8_t phase)
+{
+    n->unload_routine=routine;
+    if(!ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,routine,argc,args,now,&n->unload_token)) {
+        ndis_host_stop(&n->host,"driver-unload-queue",0,routine,now);return -EIO;
+    }
+    n->unload_due=now+NDIS_UNLOAD_BOUND_US;n->unload_phase=phase;return -EAGAIN;
+}
+int ndis_native_unload(struct ndis_native *n,uint64_t now)
+{
+    if(!n) return -EIO;
+    if(n->unload_phase==UNLOAD_DONE) return 0;
+    if(!ndis_host_live(&n->host) || n->miniport.state!=NDIS_MP_STOPPED) return -EIO;
+    for(;;) switch(n->unload_phase) {
+    case UNLOAD_IDLE:
+        if(!n->miniport.halted) { n->unload_phase=UNLOAD_DONE;return 0; }
+        if(n->miniport.unload && n->miniport.driver_object) {
+            uint32_t object=n->miniport.driver_object;
+            return unload_call(n,n->miniport.unload,1,&object,now,UNLOAD_HANDLER);
+        }
+        n->unload_phase=UNLOAD_WALK;break;
+    case UNLOAD_HANDLER:
+    case UNLOAD_DLL: {
+        uint32_t status=0;
+        if(!ndis_native_take_result(n,n->host.generation,n->unload_token,&status)) {
+            if(now<n->unload_due) return -EAGAIN;
+            ndis_host_stop(&n->host,n->unload_phase==UNLOAD_HANDLER?"driver-unload-hang":"dll-unload-hang",0,n->unload_routine,now);
+            return -EIO;
+        }
+        if(n->unload_phase==UNLOAD_DLL) {
+            int m=n->unload_walk.pending;bool ok=!(status&0x80000000u);
+            if(!ok && m>=0) klog("[ndis] %s: DllUnload failed (%x), kept loaded",n->modules[m]->name,status);
+            if(!ndis_unload_walk_result(&n->unload_walk,ok)) { ndis_host_stop(&n->host,"dll-unload-walk",0,0,now);return -EIO; }
+        }
+        n->unload_phase=UNLOAD_WALK;break;
+    }
+    case UNLOAD_WALK: {
+        int m=ndis_unload_walk_next(&n->unload_walk,unload_exported,n);
+        if(m<0) { n->unload_phase=UNLOAD_DONE;return 0; }
+        return unload_call(n,n->module_unload[m],0,0,now,UNLOAD_DLL);
+    }
+    default: return -EIO;
+    }
+}
+/* fx-ndis round 25: the bus-driver PnP model's host operations (native.h). */
+static int bus_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)
+{ struct ndis_native *n=c;return ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,routine,argc,args,ndis_execution_now(),token); }
+static int bus_result(void *c,uint32_t token,uint32_t *status)
+{ struct ndis_native *n=c;return ndis_native_take_result(n,n->host.generation,token,status); }
+static bool bus_live(void *c) { struct ndis_native *n=c;return ndis_host_live(&n->host); }
+static void bus_stop(void *c,const char *why,uint32_t routine)
+{ struct ndis_native *n=c;ndis_host_stop(&n->host,why,0,routine,ndis_execution_now()); }
+void ndis_native_bus_ops(struct ndis_native *n,struct ndis_bus_ops *ops)
+{ if(ops) *ops=(struct ndis_bus_ops){n,bus_call,bus_result,bus_live,bus_stop}; }

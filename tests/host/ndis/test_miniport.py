@@ -12,7 +12,7 @@ class MiniportTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / ('model-' + sanitizers.replace(',', '-'))
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
-                   'miniport', 'ndis_services', 'channel', 'packet_ring', 'activation']
+                   'miniport', 'ndis_services', 'channel', 'packet_ring', 'activation', 'bus']
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',

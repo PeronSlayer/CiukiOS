@@ -359,6 +359,35 @@ int ndis_module_plan(const char *root,const void *file,uint32_t bytes,
     if(!ok) out->count=0;
     return ok;
 }
+int ndis_unload_walk_init(struct ndis_unload_walk *w,unsigned count) {
+    if(!w || count>NDIS_HOST_MODULES-1u) return 0;
+    memset(w,0,sizeof(*w));w->count=count;w->pending=-1;return 1;
+}
+int ndis_unload_walk_import(struct ndis_unload_walk *w,unsigned image,unsigned module) {
+    if(!w || w->started || w->count>NDIS_HOST_MODULES-1u || image>w->count || module>=w->count || image==module) return 0;
+    for(unsigned i=0;i<w->imports[image];i++) if(w->import[image][i]==module) return 1;
+    if(w->imports[image]>=NDIS_HOST_MODULES || w->load_count[module]>=NDIS_HOST_MODULES) return 0;
+    w->import[image][w->imports[image]++]=(uint8_t)module;w->load_count[module]++;return 1;
+}
+int ndis_unload_walk_next(struct ndis_unload_walk *w,bool (*exported)(void *,unsigned),void *ctx) {
+    if(!w || !exported || w->pending>=0 || w->count>NDIS_HOST_MODULES-1u) return -1;
+    if(!w->started) { w->started=true;w->depth=1;w->frame[0].image=(uint8_t)w->count;w->frame[0].next=0; }
+    while(w->depth) {
+        unsigned image=w->frame[w->depth-1].image;
+        if(w->frame[w->depth-1].next>=w->imports[image]) { w->depth--;continue; }
+        unsigned m=w->import[image][w->frame[w->depth-1].next++];
+        if(!w->load_count[m] || --w->load_count[m]) continue;
+        if(exported(ctx,m)) { w->pending=(int)m;return (int)m; }
+        w->kept[m]=true;       /* MiCallDllUnloadAndUnloadDll: no DllUnload, stays loaded */
+    }
+    return -1;
+}
+int ndis_unload_walk_result(struct ndis_unload_walk *w,bool success) {
+    if(!w || w->pending<0 || w->depth>NDIS_HOST_MODULES) return 0;
+    unsigned m=(unsigned)w->pending;w->pending=-1;
+    if(!success) { w->kept[m]=true;return 1; }
+    w->unloaded[m]=true;w->frame[w->depth].image=(uint8_t)m;w->frame[w->depth].next=0;w->depth++;return 1;
+}
 int ndis_module_add(struct ndis_module_set *set,const struct ntimage *m,const char *name) {
     char text[NDIS_MODULE_NAME];
     if(!set || !m || !m->loaded || set->count>=NDIS_HOST_MODULES || !ndis_module_name(name,text)) return 0;
