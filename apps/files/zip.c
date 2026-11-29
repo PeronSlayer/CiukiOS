@@ -41,11 +41,11 @@ static int zip_error(int code)
     default: return -EILSEQ;
     }
 }
-/* Last-write time of a member (0: keep the extraction time). The extended
- * timestamp (0x5455) or NTFS (0x000a) extra field gives exact UTC; otherwise
- * the DOS date and time are the zipper's local time (APPNOTE.TXT 4.4.6),
- * converted in the system zone as Windows Compressed Folders and Info-ZIP do.
- * A malformed extra field is ignored by ciukizip_entry_mtime: DOS time then. */
+/* Last-write time of a member (<=0: keep the extraction time). The Unix-time extra
+ * fields give exact UTC with the precedence of Info-ZIP UnZip 6.0 (ciukizip_entry_mtime:
+ * 0x5455, else 0x5855/0x000d; a found time is used even when it is 0, as UnZip does);
+ * otherwise the DOS date and time are the zipper's local time (APPNOTE.TXT 4.4.6),
+ * converted in the system zone as UnZip does (dos_to_unix_time). */
 static int64_t zip_member_time(ciukizip *zip,const ciukizip_entry *e)
 {
     int64_t seconds=0; int found=0;
