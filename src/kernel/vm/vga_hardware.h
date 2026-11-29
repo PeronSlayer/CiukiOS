@@ -32,6 +32,19 @@ uint16_t vga_hardware_capture_service(cvga_state *, const struct vga_hardware_bu
  * indexes, attribute address/flip-flop and DAC cursor from the adapter),
  * reading the 256 DAC entries only when `dac` (the service returns them). */
 uint16_t vga_hardware_capture_owner(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette, bool dac);
+/* fx-egavideo: the registers alone (read_registers: no plane page, no
+ * latch-loading read, the guest's latches stay in the adapter), for a
+ * full-screen BIOS service that touches no video memory. shadow and dac as
+ * capture_shadow/capture_owner. */
+void vga_hardware_capture_registers(cvga_state *, const struct vga_hardware_bus *, bool palette, bool shadow, bool dac);
+/* fx-egavideo: the selected plane pages alone (as capture_pages reads them,
+ * without the registers or the latch-loading read), under the model's
+ * registers, which are restored afterwards with the indexes. */
+void vga_hardware_read_pages(cvga_state *, const struct vga_hardware_bus *, uint16_t pages);
+/* fx-egavideo: DAC entries first..first+count-1 from the adapter into the
+ * model (six or eight bits as the model's dac_bits), then the indexes and
+ * the DAC cursor as the model holds them. */
+void vga_hardware_read_dac(cvga_state *, const struct vga_hardware_bus *, unsigned first, unsigned count);
 /* The DOS owner traps AC/status and DAC transactions: its model holds the
  * exact unreadable flip-flop and component cursor. Never infer them from
  * destructive hardware reads. Native providers use the unshadowed API. */
@@ -87,6 +100,12 @@ struct vga_hardware_regs {
     uint8_t dac_mask, dac[256][3], latch[4];
 };
 void vga_hardware_regs_save(struct vga_hardware_regs *, const cvga_state *);
+/* fx-egavideo: the mode registers a firmware mode set left (Miscellaneous,
+ * feature, SR00-SR04, GR00-GR08, CR00-CR18, AR10h-AR14h read with the
+ * Palette Address Source set, DAC mask); the internal palette and the DAC
+ * are not read (attr[0..15] are zero). The attribute flip-flop is left in
+ * its index state with the source set. Diagnostics before a load. */
+void vga_hardware_read_mode(struct vga_hardware_regs *, const struct vga_hardware_bus *);
 /* What a synthetic VGA BIOS service changed since `was`, written as the
  * service writes it on a real VGA: only changed registers, each attribute
  * register behind its own Palette Address Source gap, and only the plane

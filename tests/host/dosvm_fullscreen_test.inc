@@ -589,12 +589,12 @@ static void test_fullscreen_snapshot(void)
     CHECK(!dosvm_fullscreen_enter(key));hardware=qemu_bus;vga_hardware_load(&v->vga,&hardware);
     for (unsigned p=0;p<4;p++) for (unsigned a=0;a<0x1000;a+=4) fs_card.plane[p][a]=(uint8_t)(0xC0+p);
     fs_card.dac[0xC2][0]=63;fs_card.dac[0xC2][1]=0;fs_card.dac[0xC2][2]=31;
-    fullscreen_dirty=0x1;   /* plane pages 0 and 8 */
+    fullscreen_dirty=0x1;   /* plane page 0 (fx-egavideo: A0000h-A0FFFh decodes no B8000h alias page) */
     (void)inb(0x3DA);outb(0x3C0,0x32);   /* index 12h, flip-flop in its data state */
     snapshot_indexes(before);CHECK(before[4]);
     CHECK(!dosvm_fullscreen_vga_snapshot(shot,&width,&height) && width==320 && height==200);
     snapshot_expect(shot,width,height);
-    CHECK(snapshot_read_bytes==2u*1024u*4u);
+    CHECK(snapshot_read_bytes==1u*1024u*4u);
     snapshot_indexes(after);CHECK(!memcmp(before,after,sizeof(before)));
     hardware=card_bus;
     {uint32_t row[320];CHECK(!dosvm_vga_snapshot_row(shot,0,row) && row[2]==0xff007du);}

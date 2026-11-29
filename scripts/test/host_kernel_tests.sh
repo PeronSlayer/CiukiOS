@@ -1084,6 +1084,16 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 }
 host_run_group virtual-vga group_virtual_vga
+group_ega_reference() {
+# fx-egavideo: the VGA model's 16-colour planar pipeline (write modes 0-3,
+# read modes, fast paths, scanout with start/offset/pel and byte pan/split,
+# CRTC latch) against the independent IBM-reference model ega_reference.h.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/vm" "$root/tests/host/test_ega_reference.c" \
+    "$root/src/kernel/vm/virtual_vga.c" -o "$out/test_ega_reference"
+"$out/test_ega_reference"
+}
+host_run_group ega-reference group_ega_reference
 group_guest_step() {
 # Host CPU instruction stepping and synthetic EXEC models. The canonical
 # unified guest's production boot/IFS tests are H56/H57 below.

@@ -67,9 +67,16 @@ static void cpu_planes_end(const cvga_state *v, const struct vga_hardware_bus *b
     indexed(b,0x3C4,2,v->seq[2]); indexed(b,0x3C4,4,v->seq[4]);
     for (unsigned i=0;i<sizeof(gc);i++) indexed(b,0x3CE,gc[i],v->gc[gc[i]]);
 }
-static void planar(const struct vga_hardware_bus *b)
+/* fx-egavideo: the screen is off during the transfer (SR01 bit 5) with the
+ * model's clocking otherwise kept. SR01 bits 0 and 3 (8/9-dot clock, dot
+ * clock divided by two) change only under a synchronous reset (IBM VGA
+ * Technical Reference 2-48, 2-100), which registers() applies; the former
+ * fixed 21h cleared bit 3 of mode 0Dh and the 40-column text modes (SR01
+ * 09h) in the middle of every load, a dot clock change with the sequencer
+ * running. */
+static void planar(const cvga_state *v, const struct vga_hardware_bus *b)
 {
-    indexed(b,0x3C4,1,0x21); /* blank during transfer */
+    indexed(b,0x3C4,1,v->seq[1]|0x20); /* blank during transfer */
     indexed(b,0x3C4,4,6); /* extended, sequential, chain-4 off */
     indexed(b,0x3CE,0,0); indexed(b,0x3CE,1,0); indexed(b,0x3CE,3,0);
     indexed(b,0x3CE,5,0); indexed(b,0x3CE,6,5); indexed(b,0x3CE,8,0xFF);
@@ -192,7 +199,7 @@ void vga_hardware_read_registers(cvga_state *v, const struct vga_hardware_bus *b
 { read_registers(v,b,dac8,true,false,true); }
 void vga_hardware_capture_planes(cvga_state *v, const struct vga_hardware_bus *b)
 {
-    planar(b);
+    planar(v,b);
     for (unsigned p=0;p<4;p++) {
         indexed(b,0x3CE,4,p);
         for (unsigned a=0;a<CVGA_PLANE_SIZE;a++) {
@@ -214,12 +221,11 @@ void vga_hardware_capture(cvga_state *v, const struct vga_hardware_bus *b)
  * offsets n*4096..n*4096+4095 of all four planes), page by page so that an
  * expiry leaves whole pages. The final read of offset FFFFh loads the
  * latches as the full capture does; the model keeps that byte's value. */
-static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
-                        bool (*expired)(void *), void *ctx, bool palette, bool shadow, bool dac)
+/* The selected pages, under cpu_planes() addressing (the caller brackets). */
+static uint16_t read_pages(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
+                           bool (*expired)(void *), void *ctx)
 {
-    read_registers(v,b,false,palette,shadow,dac);
-    cpu_planes(v,b);
-    /* fx-fstext: the adapter's own CRTC addressing, just read. */
+    /* fx-fstext: the adapter's own CRTC addressing (the model's copy). */
     bool cells=cells_odd_even(v,v->crtc[0x14],v->crtc[0x17]);
     uint16_t done=0;
     for (unsigned page=0;page<CVGA_PLANE_SIZE/4096u;page++) {
@@ -242,6 +248,14 @@ static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_
         }
         done|=(uint16_t)(1u<<page);
     }
+    return done;
+}
+static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
+                        bool (*expired)(void *), void *ctx, bool palette, bool shadow, bool dac)
+{
+    read_registers(v,b,false,palette,shadow,dac);
+    cpu_planes(v,b);
+    uint16_t done=read_pages(v,b,pages,expired,ctx);
     indexed(b,0x3CE,4,3); (void)b->read(b->arg,CVGA_PLANE_SIZE-1);
     for (unsigned p=0;p<4;p++) v->latch[p]=v->plane[p][CVGA_PLANE_SIZE-1];
     v->changes++; v->display_changes++; /* the registers may differ even without pages */
@@ -261,6 +275,43 @@ uint16_t vga_hardware_capture_owner(cvga_state *v, const struct vga_hardware_bus
 uint16_t vga_hardware_capture_shadow(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
                                     bool (*expired)(void *), void *ctx, bool palette)
 { return capture(v,b,pages,expired,ctx,palette,true,true); }
+void vga_hardware_capture_registers(cvga_state *v, const struct vga_hardware_bus *b, bool palette, bool shadow, bool dac)
+{
+    read_registers(v,b,false,palette,shadow,dac);
+    v->changes++; v->display_changes++;
+}
+void vga_hardware_read_pages(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages)
+{
+    if (!pages) return;
+    cpu_planes(v,b);
+    (void)read_pages(v,b,pages,0,0);
+    v->changes++;
+    cpu_planes_end(v,b); indexes(v,b);
+}
+void vga_hardware_read_dac(cvga_state *v, const struct vga_hardware_bus *b, unsigned first, unsigned count)
+{
+    if (first>255) return;
+    if (count>256-first) count=256-first;
+    if (!count) return;
+    uint8_t mask=v->dac_bits==8 ? 255 : 63;
+    hw_wr(b,0x3C7,(uint8_t)first);
+    for (unsigned i=0;i<count;i++) for (unsigned k=0;k<3;k++) v->dac[first+i][k]=hw_rd(b,0x3C9)&mask;
+    indexes(v,b); /* the DAC cursor (and every index) as the capture left them */
+}
+void vga_hardware_read_mode(struct vga_hardware_regs *r, const struct vga_hardware_bus *b)
+{
+    uint16_t c;
+    r->misc=hw_rd(b,0x3CC); r->feature=hw_rd(b,0x3CA);
+    c=r->misc&1 ? 0x3D4 : 0x3B4;
+    for (unsigned i=0;i<5;i++) { hw_wr(b,0x3C4,i); r->seq[i]=hw_rd(b,0x3C5); }
+    for (unsigned i=0;i<9;i++) { hw_wr(b,0x3CE,i); r->gc[i]=hw_rd(b,0x3CF); }
+    for (unsigned i=0;i<25;i++) { hw_wr(b,c,i); r->crtc[i]=hw_rd(b,c+1); }
+    for (unsigned i=0;i<16;i++) r->attr[i]=0;
+    /* 10h-14h with the Palette Address Source set: the display stays on. */
+    for (unsigned i=16;i<21;i++) { hw_rd(b,c+6); hw_wr(b,0x3C0,(uint8_t)(i|0x20)); r->attr[i]=hw_rd(b,0x3C1); }
+    hw_rd(b,c+6); hw_wr(b,0x3C0,0x20); hw_rd(b,c+6);
+    r->dac_mask=hw_rd(b,0x3C6);
+}
 /* fx-gamesquit round 4: a screen snapshot of a full-screen owner. */
 void vga_hardware_snapshot_registers(cvga_state *v, const struct vga_hardware_bus *b, bool shadow, bool dac8,
                                      bool palette)
@@ -324,7 +375,7 @@ static void latch_load(const cvga_state *v, const struct vga_hardware_bus *b, bo
 }
 static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blank, bool cells)
 {
-    registers(v,b,1); planar(b);
+    registers(v,b,1); planar(v,b);
     bool dw=(v->crtc[0x14]&0x40)!=0;    /* registers() loaded the model's CRTC */
     for (unsigned p=0;p<4;p++) {
         indexed(b,0x3C4,2,1u<<p);
@@ -338,7 +389,7 @@ static void load(const cvga_state *v, const struct vga_hardware_bus *b, int blan
          * an adapter that keeps cells apart from plane offsets. */
         odd_even(v,b);
         for (unsigned p=0,n=0;p<2;p++) n=cells_store(v,b,p,0,CVGA_PLANE_SIZE,n);
-        planar(b);
+        planar(v,b);
     }
     latch_load(v,b,dw);
     registers(v,b,blank); indexes(v,b);

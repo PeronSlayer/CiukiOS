@@ -229,6 +229,42 @@ static void sr_guard_save(struct dosvm_key key, const char *phase)
     hardware.out(hardware.arg,0x3C4,index);
     irq_restore(flags);
     fs_sr_armed=true;
+    /* fx-egavideo: the S3 clock and flat-panel state the video BIOS left
+     * for this mode (SR15h/SR30h, the expansion registers SR54h-SR57h and
+     * SR5Bh that X.Org's SavageSave keeps, the panel size SR61h/SR66h/
+     * SR69h/SR6Eh), the evidence for how the panel shows a low-resolution
+     * mode such as 0Dh. Row numbers: fs_sr_guard. */
+    klog("[dosvm] fullscreen_s3_mode vm=%u generation=%u phase=%s sr15=%02x sr30=%02x sr54=%02x sr55=%02x sr56=%02x sr57=%02x sr5b=%02x sr61=%02x sr66=%02x sr69=%02x sr6e=%02x",
+        key.id,key.generation,phase,fs_sr_saved[6],fs_sr_saved[10],fs_sr_saved[11],fs_sr_saved[12],
+        fs_sr_saved[13],fs_sr_saved[14],fs_sr_saved[15],fs_sr_saved[19],fs_sr_saved[20],fs_sr_saved[21],fs_sr_saved[22]);
+}
+/* fx-egavideo: what the firmware's mode set left in the standard registers
+ * against the model the entry loads over it (vga_hardware_load). A bit set
+ * in a d_* mask (bit n: SRn, GRn, CRn, AR10h+n) is a register whose
+ * firmware value the load replaces:
+ * the guest's own programming, or a firmware value that differs from the
+ * IBM parameter table of the synthetic BIOS (virtual_vga.c modes[]). The
+ * firmware's CRTC follows (regs=) as 25 hex bytes when any differs. */
+static struct vga_hardware_regs firmware_regs;
+static void firmware_mode_record(const struct dosvm *v, uint16_t mode)
+{
+    const cvga_state *m=&v->vga;
+    unsigned seq=0,gc=0,attr=0,crtc=0;
+    char hex[2*25+1];
+    vga_hardware_read_mode(&firmware_regs,&hardware);
+    for (unsigned i=0;i<5;i++) if (firmware_regs.seq[i]!=m->seq[i]) seq|=1u<<i;
+    for (unsigned i=0;i<9;i++) if (firmware_regs.gc[i]!=m->gc[i]) gc|=1u<<i;
+    for (unsigned i=0;i<25;i++) if (firmware_regs.crtc[i]!=m->crtc[i]) crtc|=1u<<i;
+    for (unsigned i=16;i<21;i++) if (firmware_regs.attr[i]!=m->attr[i]) attr|=1u<<(i-16);
+    for (unsigned i=0;i<25;i++) {
+        static const char digits[]="0123456789abcdef";
+        hex[2*i]=digits[firmware_regs.crtc[i]>>4]; hex[2*i+1]=digits[firmware_regs.crtc[i]&15];
+    }
+    hex[50]=0;
+    /* At most about 190 bytes: the ordinary log line holds 256. */
+    klog("[dosvm] fullscreen_firmware vm=%u generation=%u mode=%u misc=%02x/%02x sr=%02x%02x%02x%02x%02x d_sr=%02x d_gr=%03x d_cr=%07x d_ar=%02x regs=%s",
+        v->info.key.id,v->info.key.generation,mode,firmware_regs.misc,m->misc,firmware_regs.seq[0],firmware_regs.seq[1],
+        firmware_regs.seq[2],firmware_regs.seq[3],firmware_regs.seq[4],seq,gc,crtc,attr,crtc ? hex : "same");
 }
 /* At the revocation, before the provider's 4F04h restore: what the guest
  * changed goes back, the BIOS's lock last; the record names the rows (bit
@@ -483,12 +519,41 @@ static uint32_t collect_dirty(struct dosvm *v, bool clear)
 }
 /* Guest page g holds plane offsets (g*4096)&FFFFh for the A0000h maps and
  * ((g-8)*4096)&FFFFh for the B8000h map (GC06 may change while the guest
- * owns the ports); chain-4 and odd/even keep the offset's page. */
+ * owns the ports); chain-4 and odd/even keep the offset's page.
+ * fx-egavideo: only B8000h-BFFFFh (g >= 24) is decoded by two maps (the
+ * 128 KiB map at offset g*4096, the B8000h map at (g-24)*4096); A0000h-
+ * AFFFFh (the A0000h maps) and B0000h-B7FFFh (the 128 KiB and B0000h maps)
+ * both give page g & 15 (IBM VGA Technical Reference 2-86, GR06 bits 2-3).
+ * The former alias for every page doubled each capture of a mode 0Dh page. */
 static uint16_t dirty_planes(uint32_t pages)
 {
     uint16_t planes=0;
-    for (unsigned g=0;g<32;g++) if (pages&(1u<<g)) planes|=(uint16_t)((1u<<(g&15))|(1u<<((g+8)&15)));
+    for (unsigned g=0;g<32;g++) if (pages&(1u<<g)) {
+        planes|=(uint16_t)(1u<<(g&15));
+        if (g>=24) planes|=(uint16_t)(1u<<((g+8)&15));
+    }
     return planes;
+}
+/* fx-egavideo (owner report 2026-11-29, Duke Nukem 1/2 in full-screen mode
+ * 0Dh: boot 90 `vector=10 ax=1000 calls=53 vector_us=381422`, 3-7 ms per
+ * call). INT 10h services the synthetic BIOS runs without reading or
+ * writing video memory: cursor shape, position and read (AH=01h-03h),
+ * light pen (04h), page select (05h: CRTC 0Ch/0Dh, the BIOS data area),
+ * CGA palette (0Bh), mode read (0Fh), palette registers and DAC (10h),
+ * alternate select (12h) and display combination (1Ah); virtual_vga_bios.c
+ * cvbios_int10. Their transfer reads the adapter's registers only: no
+ * plane page, no latch-loading read, so the guest's latches stay in the
+ * adapter and a page flip (Duke Nukem II's SetDisplayPage every frame,
+ * Cosmore SelectActivePage) or a palette register no longer reads back
+ * every page the guest drew. The pages it wrote stay recorded until a
+ * service that needs the planes, or the return, reads them. */
+static bool service_memory_free(uint16_t ax)
+{
+    switch (ax>>8) {
+    case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x0B: case 0x0F:
+    case 0x10: case 0x12: case 0x1A: return true;
+    default: return false;
+    }
 }
 /* fx-egablank (Cosmo, mode 0Dh, Beta image f3fbac42): each guest INT 10h
  * in full screen (a page flip AH=05h, a palette register AX=1000h) reloaded
@@ -510,6 +575,7 @@ static struct vga_hardware_regs transfer_regs;
 static uint8_t transfer_damage[4][CVGA_DIRTY_BYTES];
 static uint8_t transfer_palette[16];
 static struct dosvm *transfer_model;
+static bool transfer_memory; /* fx-egavideo: the transfer read the dirty pages */
 static void transfer_restore(struct dosvm *v)
 {
     if (transfer_model!=v) return;
@@ -534,8 +600,21 @@ void dosvm_fullscreen_model_begin(struct dosvm *v)
      * (vga_hardware_update compares with the model it started from), so a
      * model DAC the guest bypassed costs nothing there (review 3). */
     bool dac=v->fullscreen_transfer_ax==0x1015 || v->fullscreen_transfer_ax==0x1017 || v->fullscreen_transfer_ax==0x101B;
-    if (fullscreen_direct) (void)vga_hardware_capture_owner(&v->vga,&hardware,dirty_planes(pages),palette,dac);
+    transfer_memory=!service_memory_free(v->fullscreen_transfer_ax);
+    if (!transfer_memory) vga_hardware_capture_registers(&v->vga,&hardware,palette,!fullscreen_direct,dac);
+    else if (fullscreen_direct) (void)vga_hardware_capture_owner(&v->vga,&hardware,dirty_planes(pages),palette,dac);
     else (void)vga_hardware_capture_shadow(&v->vga,&hardware,dirty_planes(pages),0,0,palette);
+    /* fx-egavideo: a DAC store (AX=1010h one entry BX, 1012h CX entries
+     * from BX) compares with the entries it replaces. A direct owner loads
+     * the DAC through its own ports (arch/vga_io.h), so the model's copy
+     * may lag: an entry set back to the model's stale value was skipped
+     * and the adapter kept the guest's (a palette restored by the BIOS
+     * after the guest's own fade). Those entries are read back first. */
+    if (fullscreen_direct && !dac && (v->fullscreen_transfer_ax==0x1010 || v->fullscreen_transfer_ax==0x1012)) {
+        unsigned first=v->fullscreen_transfer_bx, count=v->fullscreen_transfer_ax==0x1010 ? 1u : v->fullscreen_transfer_cx;
+        if (v->fullscreen_transfer_ax==0x1010) first&=255u;
+        vga_hardware_read_dac(&v->vga,&hardware,first,count);
+    }
     for (unsigned i=0;i<16;i++) {
         transfer_palette[i]=v->vga.attr[i];
         if (!palette) v->vga.attr[i]=PALETTE_UNKNOWN;
@@ -557,11 +636,19 @@ void dosvm_fullscreen_model_end(struct dosvm *v)
         uint16_t unknown=0;
         for (unsigned i=0;i<16;i++) if (v->vga.attr[i]==PALETTE_UNKNOWN) unknown|=(uint16_t)(1u<<i);
         if (unknown) vga_hardware_read_palette(&v->vga,&transfer_regs,unknown,&hardware);
+        /* fx-egavideo: and the planes a registers-only transfer left on
+         * the adapter alone, before the load rewrites every page. */
+        if (!transfer_memory) {
+            uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
+            vga_hardware_read_pages(&v->vga,&hardware,dirty_planes(pages));
+        }
     }
     transfer_restore(v);
     if (!updated) vga_hardware_load(&v->vga,&hardware);
-    if (!fullscreen_revoked) {
-        /* Model and adapter agree again: restart the dirty record. */
+    /* Model and adapter agree again: restart the dirty record. fx-egavideo:
+     * not after a registers-only transfer whose update wrote no plane: the
+     * model still lacks what the guest drew since the last read. */
+    if (!fullscreen_revoked && (transfer_memory || !updated)) {
         uint32_t flags=irq_save(); (void)collect_dirty(v,true); fullscreen_dirty=0; irq_restore(flags);
     }
     v->fullscreen_model=false;
@@ -1353,6 +1440,7 @@ static void fullscreen_changed(struct dosvm *v,bool set_mode)
         if (!fullscreen_mapping) e=-ENOMEM;
         else {
             fullscreen_status_virtual=status_toggles(&hardware)==FS_STATUS_READS-1;
+            if (set_mode) firmware_mode_record(v,mode); /* fx-egavideo */
             vga_hardware_load(&v->vga,&hardware);
             unsigned bad=vga_hardware_verify(&v->vga,&hardware);
             if (vga_hardware_verify_decide(bad,&v->vga,&hardware)) e=-EIO;
@@ -1501,6 +1589,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
          * guest's attribute flip-flop that these reads reset. */
         unsigned toggles=status_toggles(&hardware);
         fullscreen_status_virtual=toggles==FS_STATUS_READS-1;
+        firmware_mode_record(v,mode); /* fx-egavideo: before the load replaces it */
         vga_hardware_load(&v->vga,&hardware);
         bad=vga_hardware_verify(&v->vga,&hardware);
         /* fx-trust-hw: a readback difference is diagnostics; a floating
@@ -1683,6 +1772,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     fullscreen_dirty=0;
     v->fullscreen_model=false; transfer_restore(v);
     v->video_presented=false; v->video_lut_valid=false; v->video_read_window=false;
+    v->video_latch_us=0; /* fx-egavideo: the window starts from the live scanout */
     /* fx-acc4 (acc-dos-games war2, e66ad0a4): the window states its layout
      * again after every return, as after a mode change, even when it equals
      * the record before the switch: the full screen may have changed it (the

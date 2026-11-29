@@ -161,6 +161,24 @@ unsigned cvga_text_chunk(const cvga_state *, unsigned row, unsigned column,
  */
 unsigned CVGA_CALL cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
                                    unsigned capacity, unsigned frame_flags);
+/* fx-egavideo: the per-frame scanout values a VGA CRTC latches. The start
+ * address (CR0Ch/CR0Dh) and the byte pan (CR08h bits 5-6) are latched at
+ * the start of vertical retrace and the pel pan (AR13h) at its end, so a
+ * guest that writes the start, waits for retrace and then writes the pel
+ * pan (Commander Keen's VW_SetScreen) never shows a new start with the
+ * old pan (DOSBox Staging v0.82.2 vga_draw.cpp VGA_DisplayStartLatch at
+ * vrstart, VGA_PanningLatch at vrend). cvga_scan_latch fills one from the
+ * live registers. The *_at forms render, address or check damage with
+ * the given latch; a NULL latch means the live registers, exactly the
+ * forms without the suffix. */
+typedef struct cvga_latch { uint16_t start; uint8_t pel_pan, byte_pan; } cvga_latch;
+void cvga_scan_latch(const cvga_state *v, cvga_latch *latch);
+unsigned cvga_render_row8_at(const cvga_state *v, const cvga_latch *latch, unsigned y, uint8_t *dest,
+                             unsigned capacity, unsigned frame_flags);
+int cvga_row_reads_dirty_at(const cvga_state *v, const cvga_latch *latch, unsigned y,
+                            const uint8_t dirty[4][CVGA_DIRTY_BYTES]);
+int cvga_chain4_row_at(const cvga_state *v, const cvga_latch *latch, unsigned y, unsigned *base, unsigned *pan);
+int cvga_modex_row_at(const cvga_state *v, const cvga_latch *latch, unsigned y, unsigned *base, unsigned *pan);
 /* 1 when geometry row y (as used by cvga_render_row8) reads a plane byte in a
  * granule set in dirty[][], else 0. Text-mode font (plane 2) dependencies are
  * NOT included: a presenter must redraw all text rows when plane 2 changes.
