@@ -24,6 +24,7 @@ static unsigned drop_replies, noise, blackout, queue_full, write_fail_completion
 #define USER_ID 0x01000102u
 static const uint8_t LOGIN_KEY[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
 static const uint8_t ALICE_PROOF[8] = {0x5d, 0x0a, 0xa8, 0xf3, 0x24, 0x85, 0x6b, 0x5d};
+static unsigned change_calls __attribute__((unused)), password_changed __attribute__((unused));   /* round c26: Keyed Change Password */
 static unsigned no_encrypted_login, key_requests, login_state, password_expired, jobs_removed, remove_refused, logouts, logins_attempted;
 static uint32_t removed_queue, removed_job;
 static unsigned blackout_after_create;
@@ -39,6 +40,8 @@ static unsigned sign_required, sign_conflict, legacy_only, no_negotiation, neg_s
                 bad_signature, forge_reply, unsigned_replies, neg_options_seen[4], neg_sizes_seen[4];
 static struct pp_ncp_sign srv_sign; static uint8_t last_sig[8]; static char last_login_name[64];
 static uint8_t last_seq; static unsigned last_valid; static struct dg last_reply;
+/* round c26: a second server that answers NCP (servers[1]); a destination that is no server is dropped (a dead or unreachable one). cur_server is the server of the open connection. */
+static unsigned cur_server, allow_servers = 1, drop_unknown, create_server __attribute__((unused)) = 99, conns_to_server[3] __attribute__((unused));
 static unsigned conn_open, job_started, job_created; static uint8_t file[4096]; static size_t file_len; static uint8_t last_request[600];
 static uint8_t first_request[600]; static size_t first_request_len; static uint8_t captured_alloc[16]; static size_t captured_alloc_len;
 static void push(const void *d, size_t n) { assert(n <= sizeof(replies[0].d) && reply_count < 32); struct dg *r = &replies[(reply_head + reply_count++) % 32]; memcpy(r->d, d, n); r->n = n; }
@@ -97,6 +100,16 @@ static void function23(const uint8_t *req, size_t n)
         login_root = !strcmp(who, "ALICE") ? ALICE_SIGN_ROOT : GUEST_SIGN_ROOT;
         login_state = 1; reply_ncp(req, password_expired ? 0xdf : 0, NULL, 0);
         if (sign_agreed) { pp_ncp_sign_start(&srv_sign, login_root); sign_on = 1; }     /* the reply to the login is the last unsigned one */
+    } else if (sub == 75) {      /* round c26: Keyed Change Password: the old password's proof, type BE, Pascal name, the length byte, the new password in two newpassencrypt blocks. The only accepted
+                                  * request is the golden one: ALICE, old "secret", new "Newpass1" under LOGIN_KEY, computed by the independent Python port of ncp_change_login_passwd
+                                  * (test_pointprint_ncp_change.py); the proof is the known answer for "secret" (ALICE_PROOF). */
+        static const uint8_t golden[36] = {0x00, 0x22, 0x4b, 0x5d, 0x0a, 0xa8, 0xf3, 0x24, 0x85, 0x6b, 0x5d, 0x00, 0x01, 0x05, 0x41, 0x4c, 0x49, 0x43, 0x45, 0x66, 0x6e, 0x98, 0x48, 0xda,
+                                           0x86, 0x5d, 0xf3, 0xbf, 0xa3, 0xe0, 0xe6, 0x29, 0xfb, 0x3d, 0xda, 0xbc};
+        change_calls++;
+        for (size_t i = 3; i + 8 <= bn; i++) assert(memcmp(b + i, "Newpass1", 8) && memcmp(b + i, "NEWPASS1", 8) && memcmp(b + i, "secret", 6) && memcmp(b + i, "SECRET", 6));
+        if (bn == sizeof(golden) && !memcmp(b, golden, bn)) { password_changed++; reply_ncp(req, 0, NULL, 0); }
+        else if (bn >= 11 && memcmp(b + 3, ALICE_PROOF, 8)) reply_ncp(req, 0xde, NULL, 0);          /* the old password is wrong */
+        else reply_ncp(req, 0xff, NULL, 0);                                                           /* anything else is a refusal */
     } else if (sub == 128) {     /* Remove Job From Queue: queue ID BE, job number LE */
         assert(len == 9 && b[3] == 0x00 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56);
         removed_queue = (uint32_t)b[3] << 24 | (uint32_t)b[4] << 16 | (uint32_t)b[5] << 8 | b[6];
@@ -115,7 +128,7 @@ static void function23(const uint8_t *req, size_t n)
         const uint8_t *entry = b + 7; for (unsigned i = 0x16; i < 0x1a; i++) assert(entry[i] == 0xff);   /* target server: any */
         uint8_t r[78]; memset(r, 0, sizeof(r)); r[0x26] = 7; r[0x3e] = 0x40;                              /* job 7, file handle 0x40 (little endian) */
         memcpy(r + 0x30, "00000007.Q01", 13); reply_ncp(req, 0, r, sizeof(r));
-        job_created = 1; file_len = 0; job_started = 0;
+        job_created = 1; file_len = 0; job_started = 0; create_server = cur_server;
         if (blackout_after_create) blackout = 1;                                                 /* the server vanishes right after creating the job */
     } else if (sub == 127) {     /* Close File And Start Queue Job */
         assert(len == 9 && b[3] == 0x00 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56 && b[7] == 7 && !b[8] && !b[9] && !b[10]);
@@ -222,7 +235,15 @@ static int t_send(void *v, const struct pp_ipx_addr *to, uint8_t ptype, const vo
 {
     (void)v; sends++;
     if (ptype == PP_IPX_PTYPE_SAP) { assert(to->socket == 0x0452 && to->node[0] == 0xff && !to->network[0]); sap_request(data, n); }
-    else { assert(ptype == PP_IPX_PTYPE_NCP && to->socket == 0x0451 && !memcmp(to->node, servers[0].node, 6)); ncp_request(data, n); }
+    else {
+        assert(ptype == PP_IPX_PTYPE_NCP && to->socket == 0x0451);
+        int idx = !memcmp(to->node, servers[0].node, 6) ? 0 : !memcmp(to->node, servers[1].node, 6) ? 1 : -1;
+        if (idx < 0) { assert(drop_unknown); conns_to_server[2]++; return 0; }          /* nobody there: the datagram is lost */
+        if (idx >= (int)allow_servers) { conns_to_server[2]++; return 0; }              /* a server that is down */
+        if (n >= 2 && ((const uint8_t *)data)[0] == 0x11 && ((const uint8_t *)data)[1] == 0x11) { cur_server = (unsigned)idx; conns_to_server[idx]++; }   /* a new connection */
+        else assert((unsigned)idx == cur_server);
+        ncp_request(data, n);
+    }
     return 0;
 }
 static int t_recv(void *v, struct pp_ipx_addr *from, void *buf, size_t cap, unsigned timeout_ms)
@@ -235,6 +256,8 @@ static int t_recv(void *v, struct pp_ipx_addr *from, void *buf, size_t cap, unsi
 static const struct pp_ipx_ops ops = {NULL, t_poll, t_send, t_recv};
 static void world_reset(void)
 {
+    change_calls = password_changed = 0;
+    cur_server = 0; allow_servers = 1; drop_unknown = 0; create_server = 99; memset(conns_to_server, 0, sizeof(conns_to_server));
     reply_head = reply_count = 0; virtual_ms = sends = sap_queries = duplicates = cancel_after_sends = 0; drop_replies = noise = blackout = queue_full = write_fail_completion = 0;
     last_valid = 0; conn_open = job_started = job_created = 0; bindery_lookups = tree_sap_queries_seen = 0; file_len = 0; first_request_len = captured_alloc_len = 0;
     no_encrypted_login = key_requests = login_state = password_expired = jobs_removed = remove_refused = logouts = logins_attempted = 0; removed_queue = removed_job = 0; blackout_after_create = 0;

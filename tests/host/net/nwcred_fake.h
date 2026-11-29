@@ -12,6 +12,8 @@
 struct nwfake_entry { int used, session; char resource[260], user[128], password[128]; };
 static struct nwfake_entry nwfake_list[NWFAKE_MAX];
 static int nwfake_fail;                          /* when non-zero, every call returns -nwfake_fail */
+static int nwfake_fail_after;                    /* round c26: when non-zero, the call after this many successful SETs fails with -EIO (a partial write) */
+static int nwfake_sets;
 static unsigned nwfake_calls;
 static int nwfake_same(const char *a, const char *b)
 {
@@ -27,6 +29,7 @@ static int nwfake_control(unsigned op, const char *resource, unsigned flags, cha
 {
     nwfake_calls++;
     if (nwfake_fail) return -nwfake_fail;
+    if (op == CP_NWC_SET && nwfake_fail_after && nwfake_sets >= nwfake_fail_after) return -EIO;
     struct nwfake_entry *hit = NULL, *free_slot = NULL;
     for (int i = 0; i < NWFAKE_MAX; i++) {
         if (nwfake_list[i].used && nwfake_same(nwfake_list[i].resource, resource)) hit = &nwfake_list[i];
@@ -36,12 +39,13 @@ static int nwfake_control(unsigned op, const char *resource, unsigned flags, cha
     if (op == CP_NWC_REMOVE) { if (!hit) return -ENOENT; memset(hit, 0, sizeof(*hit)); return 0; }
     if (op != CP_NWC_SET || strlen(resource) >= sizeof(hit->resource) || memchr(user, 0, 128) == NULL || memchr(password, 0, 128) == NULL) return -EINVAL;
     if (!hit) { hit = free_slot; if (!hit) return -ENOSPC; }
+    nwfake_sets++;
     memset(hit, 0, sizeof(*hit));
     hit->used = 1; hit->session = (flags & CP_NWCRED_SESSION) != 0;
     strcpy(hit->resource, resource); strcpy(hit->user, user); strcpy(hit->password, password);
     return 0;
 }
-static void nwfake_reset(void) { memset(nwfake_list, 0, sizeof(nwfake_list)); nwfake_fail = 0; nwfake_calls = 0; cp_nwcred_backend(nwfake_control); }
+static void nwfake_reset(void) { memset(nwfake_list, 0, sizeof(nwfake_list)); nwfake_fail = 0; nwfake_fail_after = 0; nwfake_sets = 0; nwfake_calls = 0; cp_nwcred_backend(nwfake_control); }
 static int nwfake_stored(void) { int n = 0; for (int i = 0; i < NWFAKE_MAX; i++) n += nwfake_list[i].used && !nwfake_list[i].session; return n; }
 static int nwfake_count(void) { int n = 0; for (int i = 0; i < NWFAKE_MAX; i++) n += nwfake_list[i].used; return n; }
 /* Does any entry hold this text anywhere (the typed password must never be kept)? */

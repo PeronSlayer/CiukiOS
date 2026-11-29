@@ -55,7 +55,7 @@ class NdsConn(unittest.TestCase):
         fixture = OUT / 'provider-keys.txt'
         write_keys(fixture)
         binary = OUT / 'netprint-nds-test'
-        build(binary, 'netprint_nds_test.c', ('netprint_netware.c', 'netprint_nds.c', 'nwcred.c', 'netprint_order.c', 'netprint.c', 'pointprint_ipx_sock.c'))
+        build(binary, 'netprint_nds_test.c', ('netprint_netware.c', 'netprint_nds.c', 'netware_config.c', 'nwcred.c', 'netprint_order.c', 'netprint.c', 'pointprint_ipx_sock.c'))
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
         run = subprocess.run([binary, str(fixture)], timeout=300, capture_output=True, text=True, env=env)
         print(run.stdout, end='')

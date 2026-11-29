@@ -172,3 +172,99 @@ int pp_nds_resolve(struct pp_ncpc *c, const char *name, struct pp_nds_entry *out
     if (e) return e;
     return pp_nds_parse_resolve(reply, got, out);
 }
+
+/* ---- round c26: the full resolve reply (referrals, remote entries, aliases) ---- */
+struct rd { const uint8_t *p; size_t n, at; int bad; };
+static uint32_t rd_le(struct rd *r) { if (r->bad || r->n - r->at < 4) { r->bad = 1; return 0; } uint32_t v = rd32(r->p + r->at); r->at += 4; return v; }
+static uint32_t rd_be(struct rd *r) { if (r->bad || r->n - r->at < 4) { r->bad = 1; return 0; } const uint8_t *q = r->p + r->at; r->at += 4; return (uint32_t)q[0] << 24 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 8 | q[3]; }
+static const uint8_t *rd_bytes(struct rd *r, size_t len)         /* `len` bytes, the position moves on to the next multiple of four (ROUNDPKT) */
+{
+    size_t padded = (len + 3) & ~(size_t)3;
+    if (r->bad || len > r->n - r->at || padded < len) { r->bad = 1; return NULL; }
+    const uint8_t *q = r->p + r->at;
+    r->at += padded > r->n - r->at ? r->n - r->at : padded;       /* the last item may omit its padding */
+    return q;
+}
+/* One address list entry set: `count` addresses (type, length, data); the first IPX one is kept in `*first` (when `first_ok` is not yet set). */
+static void rd_addresses(struct rd *r, uint32_t count, struct pp_ipx_addr *first, int *first_ok)
+{
+    for (uint32_t i = 0; i < count && !r->bad; i++) {
+        uint32_t type = rd_le(r), len = rd_le(r);
+        const uint8_t *d = rd_bytes(r, len);
+        if (r->bad) return;
+        if (type == PP_NDS_TRANSPORT_IPX && len == 12 && !*first_ok) {
+            memcpy(first->network, d, 4); memcpy(first->node, d + 4, 6); first->socket = (uint16_t)(d[10] << 8 | d[11]); *first_ok = 1;
+        }
+    }
+}
+static void rd_servers(struct rd *r, uint32_t listed, struct pp_nds_resolved *out)
+{
+    if (listed > PP_NDS_REFERRAL_MAX_LISTED) listed = PP_NDS_REFERRAL_MAX_LISTED;
+    for (uint32_t i = 0; i < listed && !r->bad; i++) {
+        uint32_t count = rd_le(r);
+        if (r->bad || count > 64) { r->bad = 1; return; }
+        struct pp_ipx_addr a; int ok = 0; memset(&a, 0, sizeof(a));
+        rd_addresses(r, count, &a, &ok);
+        if (ok && out->servers < PP_NDS_REFERRAL_SERVERS) out->server[out->servers++] = a;
+    }
+}
+int pp_nds_parse_resolve_full(const uint8_t *reply, size_t n, struct pp_nds_resolved *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!reply || !out) return -EPROTO;
+    struct rd r = { reply, n, 0, 0 };
+    uint32_t kind = rd_le(&r);
+    switch (kind) {
+    case PP_NDS_REPLY_LOCAL_ENTRY:
+        out->id = rd_be(&r); out->have_id = 1; break;
+    case PP_NDS_REPLY_REMOTE_ENTRY: {
+        out->id = rd_be(&r); (void)rd_le(&r);
+        uint32_t count = rd_le(&r);
+        if (r.bad || count > 64) { r.bad = 1; break; }
+        struct pp_ipx_addr a; int ok = 0; memset(&a, 0, sizeof(a));
+        for (uint32_t i = 0; i < count && !r.bad; i++) {                   /* every IPX address of the one server that holds the entry, in order */
+            uint32_t type = rd_le(&r), len = rd_le(&r); const uint8_t *d = rd_bytes(&r, len);
+            if (r.bad) break;
+            if (type == PP_NDS_TRANSPORT_IPX && len == 12 && out->servers < PP_NDS_REFERRAL_SERVERS) {
+                memcpy(a.network, d, 4); memcpy(a.node, d + 4, 6); a.socket = (uint16_t)(d[10] << 8 | d[11]); out->server[out->servers++] = a; ok = 1;
+            }
+        }
+        (void)ok; out->remote = 1; break;
+    }
+    case PP_NDS_REPLY_ALIAS: {
+        uint32_t bytes = rd_le(&r); const uint8_t *d = rd_bytes(&r, bytes);
+        if (r.bad || !bytes || (bytes & 1) || bytes / 2 >= PP_NDS_NAME_MAX) { r.bad = 1; break; }
+        if (d[bytes - 2] || d[bytes - 1]) { r.bad = 1; break; }
+        for (uint32_t i = 0; i + 1 < bytes / 2; i++) {
+            if (d[2 * i + 1] || d[2 * i] < 32 || d[2 * i] >= 127) { r.bad = 1; break; }
+            out->alias[i] = (char)d[2 * i];
+        }
+        if (!r.bad && !out->alias[0]) r.bad = 1;
+        break;
+    }
+    case PP_NDS_REPLY_REFERRAL:
+        (void)rd_le(&r);                                                   /* the depth */
+        rd_servers(&r, rd_le(&r), out); break;
+    case PP_NDS_REPLY_REFERRAL_AND_ENTRY: {
+        (void)rd_le(&r);
+        uint32_t id = rd_be(&r);
+        if (r.bad) break;
+        if (id != 0xffffffffu) { out->id = id; out->have_id = 1; break; }
+        rd_servers(&r, rd_le(&r), out); break;
+    }
+    default: r.bad = 1; break;
+    }
+    if (r.bad) { memset(out, 0, sizeof(*out)); return -EPROTO; }
+    out->kind = kind;
+    return 0;
+}
+int pp_nds_resolve_full(struct pp_ncpc *c, const char *name, struct pp_nds_resolved *out, int32_t *nds_code)
+{
+    uint8_t msg[640], reply[1536]; size_t got = 0;
+    if (out) memset(out, 0, sizeof(*out));
+    int n = pp_nds_resolve_message(msg, sizeof(msg), name, PP_NDS_RESOLVE_CREATE_ID | PP_NDS_RESOLVE_ENTRY_ID);
+    if (n < 0) return n;
+    int e = pp_nds_request(c, PP_NDS_VERB_RESOLVE_NAME, msg, (size_t)n, reply, sizeof(reply), &got, nds_code);
+    if (e) return e;
+    return pp_nds_parse_resolve_full(reply, got, out);
+}

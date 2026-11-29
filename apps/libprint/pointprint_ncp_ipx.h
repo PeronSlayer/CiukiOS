@@ -102,6 +102,11 @@ int pp_ncpc_login_password(struct pp_ncpc *, uint16_t type, const char *name, co
 /* The login with a cached stored form instead of a password. expected_id (0: unchecked) must equal the server's object ID for the name: a different one is
  * -ESTALE and nothing is sent (the cache entry belongs to another object, e.g. a reinstalled server). Otherwise as pp_ncpc_login. */
 int pp_ncpc_login_stored(struct pp_ncpc *, uint16_t type, const char *name, uint32_t expected_id, const uint8_t stored[16], int *expired);
+/* Round c26: Keyed Change Password (ncpfs ncp_change_login_passwd) on a connection that need not be logged in: the old password proves itself. The order is the login's: login key,
+ * object ID, the change (pointprint_ncp_login.h). 0 and the object ID of the user (for the credential cache), -EOPNOTSUPP for a server without encrypted passwords (never sent in the
+ * clear), -ENOENT for an unknown user, -EACCES when the server refuses (a wrong old password, a password it does not accept: too short, not unique, restricted), -EINVAL, -ENAMETOOLONG,
+ * the transport's errors. The caller's passwords are the caller's to wipe. */
+int pp_ncpc_change_password(struct pp_ncpc *, uint16_t type, const char *name, const char *old_password, const char *new_password, uint32_t *object_id);
 /* Size and signature negotiation (function 0x61; 0x21 for a server without it), ncpfs' signature level 1: asked without signatures first, and with
  * them when the server's answer says it requires them. Run it after pp_ncpc_open and before the login. *signing (may be NULL) is 1 when signatures
  * were negotiated: the login then starts them. 0, -EPROTO (the server's answer conflicts with its own request or the buffer is under 512 bytes), or the

@@ -103,6 +103,15 @@ static int nds_configured(const struct cp_netware_env *env, struct pp_nds_config
     memset(cfg, 0, sizeof(*cfg));
     return env->random && env->nds_config && !env->nds_config(env->ctx, cfg) && *cfg->tree;
 }
+/* The NCP connection to `to`: allocation and size / signature negotiation. */
+static int nw_ncp_open(struct nw_slot *s, const struct cp_netware_env *env, const struct pp_ipx_addr *to)
+{
+    memset(&s->c, 0, sizeof(s->c));
+    int e = pp_ncpc_open(&s->c, &s->ops, to, env->ncp_retries ? env->ncp_retries : CP_NETWARE_NCP_RETRIES, env->ncp_timeout_ms ? env->ncp_timeout_ms : CP_NETWARE_NCP_TIMEOUT_MS);
+    if (!e) { int signing = 0; e = pp_ncpc_negotiate(&s->c, &signing); }
+    if (e && s->c.open) pp_ncpc_close(&s->c);
+    return e;
+}
 /* IPX endpoint, SAP lookup of the server by name, NCP connection, negotiation. `no_server` is set when no NetWare server of that name is reachable
  * (no IPX stack, no SAP answer): the provider chain then lets the other provider try. */
 static int nw_connect(struct nw_slot *s, const struct cp_netware_env *env, const char *server, int *no_server)
@@ -113,19 +122,24 @@ static int nw_connect(struct nw_slot *s, const struct cp_netware_env *env, const
     if (!s->inner.send || !s->inner.recv) return -EINVAL;
     s->ops = (struct pp_ipx_ops){ s, tr_poll, tr_send, tr_recv };
     struct pp_sap_server found;
-    e = pp_sap_find(&s->ops, PP_SAP_FILE_SERVER, server, env->sap_attempts ? env->sap_attempts : CP_NETWARE_SAP_ATTEMPTS,
-                    env->sap_timeout_ms ? env->sap_timeout_ms : CP_NETWARE_SAP_TIMEOUT_MS, &found);
+    unsigned attempts = env->sap_attempts ? env->sap_attempts : CP_NETWARE_SAP_ATTEMPTS, timeout = env->sap_timeout_ms ? env->sap_timeout_ms : CP_NETWARE_SAP_TIMEOUT_MS;
+    int opened = 0;
+    e = pp_sap_find(&s->ops, PP_SAP_FILE_SERVER, server, attempts, timeout, &found);
     if (e == -ENOENT) {
-        /* Service for NDS: a name that is the preferred tree is found by the SAP type 0x0278 of the tree's directory servers (the nearest one answers) */
+        /* Service for NDS: a name that is the preferred tree is reached through the preferred server when it belongs to that tree (round c26: Windows 98's "Preferred server" is the server the client
+         * connects to first), else found by the SAP type 0x0278 of the tree's directory servers (the nearest one answers) */
         struct pp_nds_config cfg;
-        if (nds_configured(env, &cfg) && !strcasecmp(cfg.tree, server))
-            e = pp_sap_find_tree(&s->ops, cfg.tree, env->sap_attempts ? env->sap_attempts : CP_NETWARE_SAP_ATTEMPTS,
-                                 env->sap_timeout_ms ? env->sap_timeout_ms : CP_NETWARE_SAP_TIMEOUT_MS, &found);
+        if (nds_configured(env, &cfg) && !strcasecmp(cfg.tree, server)) {
+            if (*cfg.server && !pp_sap_find(&s->ops, PP_SAP_FILE_SERVER, cfg.server, attempts, timeout, &found) && !nw_ncp_open(s, env, &found.address)) {
+                char tree[PP_NDS_TREE_MAX + 1];
+                if (!pp_nds_ping(&s->c, tree) && !strcasecmp(tree, cfg.tree)) { opened = 1; e = 0; }
+                else pp_ncpc_close(&s->c);                                             /* not a server of that tree: the tree's own directory server then */
+            }
+            if (!opened) e = pp_sap_find_tree(&s->ops, cfg.tree, attempts, timeout, &found);
+        }
     }
     if (e == -ENOENT && no_server) *no_server = 1;
-    if (!e) e = pp_ncpc_open(&s->c, &s->ops, &found.address, env->ncp_retries ? env->ncp_retries : CP_NETWARE_NCP_RETRIES,
-                                  env->ncp_timeout_ms ? env->ncp_timeout_ms : CP_NETWARE_NCP_TIMEOUT_MS);
-    if (!e) { int signing = 0; e = pp_ncpc_negotiate(&s->c, &signing); }
+    if (!e && !opened) e = nw_ncp_open(s, env, &found.address);
     return e;
 }
 /* Round c25: the NDS logon of the user the open is for, when Service for NDS is in use and the server is a directory server of the preferred tree. *used is 1 when this decided the login
@@ -188,6 +202,54 @@ static int nw_login(struct nw_slot *s, const struct cp_netware_env *env, const c
     if (!e) s->logged_in = 1;
     return e;
 }
+/* Round c26 (lead decision 3): moves the slot's connection to another directory server of the tree, as Windows 98's NDS client follows a referral (ncpfs NWDSFindConnection2 opens the
+ * connection and authenticates it): the old connection is logged out and closed (the endpoint stays), the new one is negotiated and logged in with the user's NDS credential. 0, or the
+ * reason this server did not do (the caller tries the next candidate); *needed is set when the tree refused the credential. */
+static int nw_hop(struct nw_slot *s, const struct cp_netware_env *env, const struct pp_ipx_addr *to, int *needed)
+{
+    if (s->c.open) {
+        s->c.retries = 2;
+        if (s->logged_in) (void)pp_ncpc_logout(&s->c);
+        pp_ncpc_close(&s->c);
+    }
+    s->logged_in = 0; s->nds = 0;
+    int e = nw_ncp_open(s, env, to);
+    if (e) return e;
+    int used = 0;
+    e = nw_login_nds(s, env, needed, &used);
+    if (!e && !(used && s->nds)) e = -ENOTSUP;                    /* a server of another tree, or one the credential does not open */
+    if (e && s->c.open) { s->c.retries = 2; if (s->logged_in) (void)pp_ncpc_logout(&s->c); pp_ncpc_close(&s->c); s->logged_in = 0; s->nds = 0; }
+    return e;
+}
+/* The queue as an NDS object on the authenticated connection, following aliases, remote entries and referrals as ncpfs' NWDSResolveName does (pointprint_nds.h): 0 with s->queue_id set (and
+ * s->c possibly moved to the server that holds the entry), 1 when the directory does not know the queue (the caller looks in the bindery on the connection it has), a negative errno
+ * otherwise (-EDEADLK: more alias levels or servers than the bounds; the last candidate's reason when no referred server could be used). */
+static int nw_nds_queue(struct nw_slot *s, const struct cp_netware_env *env, const char *queue, int *needed)
+{
+    char name[PP_NDS_NAME_MAX];
+    if (pp_nds_name_complete(s->nds_cfg.context, queue, name)) return 1;
+    unsigned alias_levels = 0, hops = 0;
+    for (;;) {
+        struct pp_nds_resolved r; int32_t code = 0;
+        int e = pp_nds_resolve_full(&s->c, name, &r, &code);
+        if (e) return 1;                                           /* not an object (or the directory could not tell): the bindery decides */
+        if (r.have_id) { s->queue_id = r.id; return 0; }
+        if (r.kind == PP_NDS_REPLY_ALIAS) {
+            if (++alias_levels >= PP_NDS_ALIAS_LIMIT) return -EDEADLK;   /* ncpfs: ERR_ALIAS_OF_AN_ALIAS */
+            memcpy(name, r.alias, strlen(r.alias) + 1);
+            continue;
+        }
+        if (!r.servers) return 1;                                  /* a referral with no usable address (not IPX): nothing to follow */
+        if (++hops > PP_NDS_REFERRAL_HOPS) return -EDEADLK;
+        int last = -EHOSTUNREACH, moved = 0;
+        for (unsigned i = 0; i < r.servers && !moved; i++) {
+            int h = nw_hop(s, env, &r.server[i], needed);
+            if (!h) moved = 1; else last = h;
+        }
+        if (!moved) return last;
+        if (r.remote) { s->queue_id = r.id; return 0; }            /* the ID is the queue's entry on the server we are now connected to */
+    }
+}
 static int nw_open_ex(void *ctx, const char *target, int *no_server)
 {
     const struct cp_netware_env *env = ctx;
@@ -201,11 +263,9 @@ static int nw_open_ex(void *ctx, const char *target, int *no_server)
     if (!e) e = nw_login(s, env, server, &needed);
     uint8_t body[PP_NCPC_BODY], reply[PP_NCP_JOB_REPLY + 64];
     int queue_known = 0;
-    if (!e && s->nds) {                                    /* round c25: an NDS connection names the queue as an NDS object in the name context first */
-        char complete[PP_NDS_NAME_MAX]; struct pp_nds_entry entry; int32_t code = 0;
-        if (!pp_nds_name_complete(s->nds_cfg.context, queue, complete) && !pp_nds_resolve(&s->c, complete, &entry, &code) && entry.kind == PP_NDS_REPLY_LOCAL_ENTRY) {
-            s->queue_id = entry.id; queue_known = 1;
-        }
+    if (!e && s->nds) {                                    /* round c25: an NDS connection names the queue as an NDS object in the name context first (round c26: following aliases, remote entries, referrals) */
+        int q = nw_nds_queue(s, env, queue, &needed);
+        if (q < 0) e = q; else if (!q) queue_known = 1;
     }
     if (!e && !queue_known) {                              /* the queue, by name (bindery) */
         int len = pp_ncp_get_object_id(body, sizeof(body), PP_NCP_PQUEUE, queue);
@@ -293,6 +353,59 @@ int cp_netware_verify_nds(const struct cp_netware_env *env, const char *server, 
     if (e == -ENOENT && !no_server) e = -EACCES;                             /* an unknown user is a refused credential */
     if (e) memset(out, 0, sizeof(*out));
     return e == -EIO ? -EACCES : e;
+}
+/* The user's cached credential for `server` (or the tree), when it names `user`, becomes the new password (best effort). */
+static void nw_cache_refresh(const struct cp_netware_env *env, int nds, const char *server, const char *tree, const char *user, uint32_t object_id, const char *new_password)
+{
+    char dir[256];
+    if (!env->cache_path || env->cache_path(env->ctx, dir, sizeof(dir))) return;
+    if (nds) {
+        struct cp_ndscred *c = calloc(1, sizeof(*c));
+        if (!c) return;
+        if (!cp_nwcred_find_nds(dir, tree, c) && !strcasecmp(c->user, user) && strlen(new_password) < sizeof(c->password)) {
+            snprintf(c->password, sizeof(c->password), "%s", new_password);
+            (void)cp_nwcred_save_nds(dir, c);
+        }
+        memset(c, 0, sizeof(*c)); free(c);
+    } else {
+        struct cp_nwcred rec;
+        if (!cp_nwcred_find(dir, server, &rec) && !(rec.flags & CP_NWCRED_GUEST) && !strcasecmp(rec.user, user) && !pp_nw_password_stored(object_id, new_password, rec.stored)) {
+            rec.object_id = object_id; (void)cp_nwcred_save(dir, &rec);
+        }
+        memset(&rec, 0, sizeof(rec));
+    }
+}
+int cp_netware_change_password(const struct cp_netware_env *env, int nds, const char *server, const char *user, const char *old_password, const char *new_password)
+{
+    if (!env || !env->ipx_open || !server || !user || !old_password || !new_password) return -EINVAL;
+    size_t sl = strnlen(server, PP_NCP_LOGIN_NAME + 1), ul = strnlen(user, 128), ol = strnlen(old_password, PP_NW_PASSWORD + 1), nl = strnlen(new_password, PP_NW_PASSWORD + 1);
+    if (!sl || sl > PP_NCP_LOGIN_NAME || !ul || ul > (nds ? 127u : PP_NCP_LOGIN_NAME) || ol > PP_NW_PASSWORD || !nl || nl > PP_NW_PASSWORD) return -EINVAL;
+    struct pp_nds_config cfg; memset(&cfg, 0, sizeof(cfg));
+    if (nds && !nds_configured(env, &cfg)) return -ENOTSUP;                                      /* nothing is sent: Service for NDS is not set up */
+    struct nw_slot *s = slot_take();
+    if (!s) return -EBUSY;
+    int no_server = 0;
+    int e = nw_connect(s, env, server, &no_server);
+    uint32_t object_id = 0; int hard = 0;                                                       /* hard: a failure of ours (no entropy, no memory), never read as a refusal */
+    if (!e && !nds) e = pp_ncpc_change_password(&s->c, PP_NCP_USER, user, old_password, new_password, &object_id);
+    if (!e && nds) {
+        char tree[PP_NDS_TREE_MAX + 1];
+        uint8_t *ent = NULL; struct pp_nds_logon_result *res = NULL;
+        if (pp_nds_ping(&s->c, tree) || strcasecmp(tree, cfg.tree)) e = -ENOTSUP;                  /* a bindery-only server, or another tree */
+        if (!e) { ent = malloc(PP_NDS_LOGON_ENTROPY + PP_NDS_CHANGE_ENTROPY); res = calloc(1, sizeof(*res)); if (!ent || !res) e = -ENOMEM; }
+        if (!e) e = env->random(env->ctx, ent, PP_NDS_LOGON_ENTROPY + PP_NDS_CHANGE_ENTROPY);
+        if (e && e != -ENOTSUP) hard = 1;
+        int32_t code = 0; int grace = 0;
+        if (!e) e = pp_nds_logon(&s->c, &cfg, user, old_password, ent, PP_NDS_LOGON_ENTROPY, res, &code);   /* the old password proves itself, and the entries are found */
+        if (!e) { s->logged_in = 1; e = pp_nds_change_password(&s->c, res->user_entry, res->server_entry, old_password, new_password, ent + PP_NDS_LOGON_ENTROPY, PP_NDS_CHANGE_ENTROPY, &grace, &code); }
+        if (ent) { memset(ent, 0, PP_NDS_LOGON_ENTROPY + PP_NDS_CHANGE_ENTROPY); free(ent); }
+        if (res) { memset(res, 0, sizeof(*res)); free(res); }
+    }
+    release(s, env, 1);
+    if (e == -ENOENT && !no_server && nds) e = -EACCES;                                          /* an unknown directory user is a refused credential, as at logon */
+    if (e == -EIO && !hard) e = -EACCES;                                                         /* the directory's refusal of the new password (its own codes) */
+    if (!e) nw_cache_refresh(env, nds, server, nds ? cfg.tree : NULL, user, object_id, new_password);
+    return e;
 }
 static int nw_write(void *ctx, int h, const void *data, size_t n)
 {

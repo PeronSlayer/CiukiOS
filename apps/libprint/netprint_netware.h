@@ -67,6 +67,14 @@ int cp_netware_verify(const struct cp_netware_env *, const char *server, const c
  * Service for NDS is not set up or the server is not a directory server of the preferred tree (the caller uses cp_netware_verify); -EACCES for a refused user or password (an unknown user
  * included); -ENOENT: no such server; the transport's errors. On 0 *out holds the entry the password list keeps (tree, the user name as typed, the password); cleared on a failure. */
 int cp_netware_verify_nds(const struct cp_netware_env *, const char *server, const char *user, const char *password, struct cp_ndscred *out);
+/* Round c26 (Windows 98's Passwords control panel, "Change Other Passwords" for "NetWare or compatible network" and for Service for NDS): changes the password of `user` on a NetWare server
+ * (nds 0: the bindery's Keyed Change Password, ncpfs ncp_change_login_passwd; `server` is the server's name) or in the directory (nds 1: `server` is a server of the preferred tree or the tree's
+ * name; the user is logged in with the old password, which proves it, and the directory's change verb of ncpfs NWDSChangeObjectPassword follows). Neither password is kept; on success the
+ * user's cached credential for that server or tree, when it names the same user, is replaced by the new one (a cache that cannot be written leaves the stale one: the next use asks again).
+ * 0, -EINVAL (empty or over-long names and passwords: names 47 characters (bindery) or 127 (NDS), passwords 127, the new one not empty), -ENOENT (no such server or user), -EACCES (the old password
+ * was refused, or the new one is not accepted), -ENOTSUP (nds 1 without Service for NDS, or a server that is no directory server of the tree), -EOPNOTSUPP (a bindery server without encrypted
+ * passwords), the transport's errors. The caller's buffers are the caller's to wipe. */
+int cp_netware_change_password(const struct cp_netware_env *, int nds, const char *server, const char *user, const char *old_password, const char *new_password);
 /* The NetWare half alone. The environment must outlive the backend. */
 const struct cp_net_backend *cp_netware_backend(const struct cp_netware_env *);
 /* The chain described above; `first` may be NULL (host builds without an SMB redirector: NetWare only). */

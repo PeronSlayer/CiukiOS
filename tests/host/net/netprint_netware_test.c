@@ -258,6 +258,43 @@ int main(void)
         assert(cp_provider_order_resolve(NULL, &ms, NULL) == CP_PROVIDER_SMB && cp_provider_order_resolve(NULL, NULL, NULL) == CP_PROVIDER_SMB);
     }
     puts("PASS NetWare provider order: the first provider that knows the server resolves the call, only no-such-server lets the next try, ProviderOrder/CallOrder/default resolution");
+    /* round c26: Change Other Passwords for a NetWare bindery server: the keyed change, the cache replaced, every refusal */
+    {
+        snprintf(cache_dir, sizeof(cache_dir), "/ciuki-nwcred-test/Security"); nwfake_reset();
+        struct cp_nwcred rec, saved; memset(&saved, 0, sizeof(saved)); strcpy(saved.server, "NW_SERVER"); strcpy(saved.user, "ALICE"); saved.object_id = 0x01000102u;
+        assert(!pp_nw_password_stored(saved.object_id, "secret", saved.stored) && !cp_nwcred_save(cache_dir, &saved));
+        reset(); cache_enabled = 1;
+        assert(!cp_netware_change_password(&env, 0, "nw_server", "ALICE", "secret", "Newpass1") && change_calls == 1 && password_changed == 1 && key_requests == 1 && !conn_open && ipx_closed == 1 && !logins_attempted);
+        uint8_t fresh[16]; assert(!pp_nw_password_stored(0x01000102u, "Newpass1", fresh) && !cp_nwcred_find(cache_dir, "nw_server", &rec) && !memcmp(rec.stored, fresh, 16) && rec.object_id == 0x01000102u);   /* the cached credential follows */
+        assert(!nwfake_holds("Newpass1") && !nwfake_holds("NEWPASS1"));                                                                                    /* and holds no password */
+        /* the case of the cached user name does not matter; another user's entry is left alone */
+        strcpy(saved.user, "alice"); assert(!pp_nw_password_stored(saved.object_id, "secret", saved.stored) && !cp_nwcred_save(cache_dir, &saved));
+        reset(); cache_enabled = 1; assert(!cp_netware_change_password(&env, 0, "NW_SERVER", "ALICE", "secret", "Newpass1") && password_changed == 1);
+        assert(!cp_nwcred_find(cache_dir, "nw_server", &rec) && !memcmp(rec.stored, fresh, 16));
+        strcpy(saved.user, "BOB"); saved.stored[0] ^= 0x55; assert(!cp_nwcred_save(cache_dir, &saved));
+        reset(); cache_enabled = 1; assert(!cp_netware_change_password(&env, 0, "NW_SERVER", "ALICE", "secret", "Newpass1") && password_changed == 1);
+        assert(!cp_nwcred_find(cache_dir, "nw_server", &rec) && !strcmp(rec.user, "BOB") && !memcmp(rec.stored, saved.stored, 16));
+        /* a wrong old password, a refusal and an unknown user */
+        reset(); cache_enabled = 1; assert(cp_netware_change_password(&env, 0, "nw_server", "ALICE", "wrong", "Newpass1") == -EACCES && change_calls == 1 && !password_changed && !conn_open);
+        reset(); assert(cp_netware_change_password(&env, 0, "nw_server", "ALICE", "secret", "Other123") == -EACCES && change_calls == 1 && !password_changed);   /* the server's refusal of the new password */
+        reset(); assert(cp_netware_change_password(&env, 0, "nw_server", "NOBODY", "secret", "Newpass1") == -ENOENT && !change_calls && !conn_open);
+        reset(); assert(cp_netware_change_password(&env, 0, "OTHER_UNKNOWN", "ALICE", "secret", "Newpass1") == -ENOENT && !conn_open && ipx_closed == 1);
+        reset(); no_encrypted_login = 1; assert(cp_netware_change_password(&env, 0, "nw_server", "ALICE", "secret", "Newpass1") == -EOPNOTSUPP && !change_calls && !conn_open);   /* never in clear text */
+        /* arguments: nothing is sent */
+        reset(); unsigned long before = sends;
+        assert(cp_netware_change_password(&env, 0, "nw_server", "ALICE", "secret", "") == -EINVAL && cp_netware_change_password(&env, 0, "nw_server", "", "secret", "x") == -EINVAL &&
+               cp_netware_change_password(&env, 0, "", "ALICE", "secret", "x") == -EINVAL && cp_netware_change_password(NULL, 0, "nw_server", "ALICE", "secret", "x") == -EINVAL &&
+               cp_netware_change_password(&env, 0, "nw_server", "ALICE", NULL, "x") == -EINVAL && sends == before);
+        char longpw[200]; memset(longpw, 'p', 128); longpw[128] = 0; char longuser[64]; memset(longuser, 'u', 48); longuser[48] = 0;
+        assert(cp_netware_change_password(&env, 0, "nw_server", "ALICE", "secret", longpw) == -EINVAL && cp_netware_change_password(&env, 0, "nw_server", "ALICE", longpw, "x") == -EINVAL &&
+               cp_netware_change_password(&env, 0, "nw_server", longuser, "secret", "x") == -EINVAL && sends == before);
+        assert(cp_netware_change_password(&env, 1, "nw_server", "ALICE", "secret", "Newpass1") == -ENOTSUP && sends == before);                           /* NDS without Service for NDS */
+        /* a cache that cannot be written leaves the change itself done */
+        reset(); cache_enabled = 1; nwfake_reset(); strcpy(saved.user, "ALICE"); assert(!pp_nw_password_stored(saved.object_id, "secret", saved.stored) && !cp_nwcred_save(cache_dir, &saved)); nwfake_fail_after = nwfake_sets;
+        assert(!cp_netware_change_password(&env, 0, "nw_server", "ALICE", "secret", "Newpass1") && password_changed == 1); nwfake_fail_after = 0;
+        cp_nwcred_backend(NULL);
+    }
+    puts("PASS NetWare change password (bindery): the keyed change of ncpfs (verified against the independent port), the cache replaced for the same user only, wrong old password, refused new one, unknown user or server, encryption required, argument bounds");
     /* the production environment has no IPX stack on a host */
     {
         const struct cp_netware_env *native = cp_netware_native_env(); struct pp_ipx_ops o; void *ep = NULL;

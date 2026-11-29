@@ -100,7 +100,7 @@ static int native_control(unsigned op, const char *resource, unsigned flags, cha
 #endif
 static int control_at(const char *prefix, unsigned op, const char *server, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
 {
-    char resource[sizeof(CP_NWCRED_NDS_PREFIX) + CP_NWCRED_NAME], up[CP_NWCRED_NAME];
+    char resource[sizeof(CP_NWCRED_NDSUSER_PREFIX) + CP_NWCRED_NAME], up[CP_NWCRED_NAME];
     upper(up, server);
     snprintf(resource, sizeof(resource), "%s%s", prefix, up);
     int e = (control_fn ? control_fn : native_control)(op, resource, flags, user, password);
@@ -173,40 +173,56 @@ static int nds_text_ok(const char *s, size_t cap)
     for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 32 || (unsigned char)s[i] == 127) return 0;
     return 1;
 }
+/* Round c26 (lead decision 5, the 126-character bound): one list entry holds one 127-character field. The user name and the password of a tree are two entries of the list, each in the password
+ * field of its own (the kernel's get returns that field only): "NWNP32\\NDS\\<TREE>" holds the password and "NWNP32\\NDSUSER\\<TREE>" the user name; both carry the user name in their user field
+ * too. The c25 form (user, a line feed and the password in one field, 126 characters between them) is still read when no user entry exists, and is replaced by the two entries at the next save.
+ * Windows 98's own password list documents no such bound (the Password Cache Services of the Windows 95 DDK, and the Resource Kit, name none; the WNetCachePassword lengths are 16-bit),
+ * so the only bound left is the 127 characters of each field of the kernel's entry, which is also the longest NetWare password (PP_NW_PASSWORD). */
 int cp_nwcred_find_nds(const char *dir, const char *tree, struct cp_ndscred *out)
 {
     if (!out) return -EINVAL;
     memset(out, 0, sizeof(*out));
     if (!dir || *dir != '/' || !name_ok(tree)) return -EINVAL;
-    char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD];
-    memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw));
+    char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD], who[CP_NWCRED_KERNEL_FIELD];
+    memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw)); memset(who, 0, sizeof(who));
     int e = control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_GET, tree, 0, user, pw);
     if (!e) {
-        /* the kernel's get returns the password field only: the entry keeps the user name in front of the password, separated by a NUL-free '\n' (a name has none) */
         size_t n = strnlen(pw, sizeof(pw));
-        char *nl = memchr(pw, '\n', n);                       /* (bytes after the terminator are not the entry's) */
-        if (!nl || n >= sizeof(pw) || nl == pw || (size_t)(nl - pw) >= sizeof(out->user)) e = -EIO;
-        else {
-            *nl = 0;
-            if (!nds_text_ok(pw, sizeof(out->user)) || strlen(nl + 1) >= sizeof(out->password)) e = -EIO;
-            else { snprintf(out->user, sizeof(out->user), "%s", pw); snprintf(out->password, sizeof(out->password), "%s", nl + 1); upper(out->tree, tree); }
-        }
+        int u = control_at(CP_NWCRED_NDSUSER_PREFIX, CP_NWC_GET, tree, 0, user, who);
+        if (n >= sizeof(pw)) e = -EIO;
+        else if (!u) {
+            size_t un = strnlen(who, sizeof(who));
+            if (!un || un >= sizeof(who) || un >= sizeof(out->user) || !nds_text_ok(who, sizeof(out->user)) || !nds_text_ok(pw, sizeof(out->password))) e = -EIO;
+            else { memcpy(out->user, who, un + 1); memcpy(out->password, pw, n + 1); upper(out->tree, tree); }
+        } else if (u == -ENOENT) {
+            /* the c25 form */
+            char *nl = memchr(pw, '\n', n);
+            if (!nl || nl == pw || (size_t)(nl - pw) >= sizeof(out->user)) e = -EIO;
+            else {
+                *nl = 0;
+                if (!nds_text_ok(pw, sizeof(out->user)) || strlen(nl + 1) >= sizeof(out->password)) e = -EIO;
+                else { snprintf(out->user, sizeof(out->user), "%s", pw); snprintf(out->password, sizeof(out->password), "%s", nl + 1); upper(out->tree, tree); }
+            }
+        } else e = u;
     }
     if (e) memset(out, 0, sizeof(*out));
-    wipe(pw, sizeof(pw)); wipe(user, sizeof(user));
+    wipe(pw, sizeof(pw)); wipe(user, sizeof(user)); wipe(who, sizeof(who));
     return e;
 }
 int cp_nwcred_save_nds(const char *dir, const struct cp_ndscred *in)
 {
     if (!dir || *dir != '/' || !in || !name_ok(in->tree) || (in->flags & ~CP_NWCRED_SESSION)) return -EINVAL;
-    if (!nds_text_ok(in->user, sizeof(in->user)) || !*in->user || strchr(in->user, '\n') || !nds_text_ok(in->password, sizeof(in->password))) return -EINVAL;
+    if (!nds_text_ok(in->user, sizeof(in->user)) || !*in->user || !nds_text_ok(in->password, sizeof(in->password))) return -EINVAL;
     char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD];
     memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw));
-    /* user + '\n' + password in the password field (127 characters at most between them); the user field repeats the user name */
-    if (strlen(in->user) + 1 + strlen(in->password) >= sizeof(pw)) return -ENAMETOOLONG;
-    snprintf(pw, sizeof(pw), "%s\n%s", in->user, in->password);
     snprintf(user, sizeof(user), "%s", in->user);
-    int e = control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_SET, in->tree, in->flags, user, pw);
+    snprintf(pw, sizeof(pw), "%s", in->user);
+    int e = control_at(CP_NWCRED_NDSUSER_PREFIX, CP_NWC_SET, in->tree, in->flags, user, pw);       /* the user first: an entry with a password but no user is a damaged one */
+    if (!e) {
+        memset(pw, 0, sizeof(pw)); snprintf(pw, sizeof(pw), "%s", in->password);
+        e = control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_SET, in->tree, in->flags, user, pw);
+        if (e) { char u2[CP_NWCRED_KERNEL_FIELD] = "", p2[CP_NWCRED_KERNEL_FIELD] = ""; (void)control_at(CP_NWCRED_NDSUSER_PREFIX, CP_NWC_REMOVE, in->tree, 0, u2, p2); }   /* never a new user with the old password */
+    }
     wipe(pw, sizeof(pw)); wipe(user, sizeof(user));
     return e;
 }
@@ -214,7 +230,9 @@ int cp_nwcred_forget_nds(const char *dir, const char *tree)
 {
     if (!dir || *dir != '/' || !name_ok(tree)) return -EINVAL;
     char user[CP_NWCRED_KERNEL_FIELD] = "", pw[CP_NWCRED_KERNEL_FIELD] = "";
-    return control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_REMOVE, tree, 0, user, pw);
+    int e = control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_REMOVE, tree, 0, user, pw);
+    int u = control_at(CP_NWCRED_NDSUSER_PREFIX, CP_NWC_REMOVE, tree, 0, user, pw);
+    return e == -ENOENT && !u ? 0 : e;                                                              /* a lone user entry of a damaged pair is removed too */
 }
 static int load_want(const char *dir, struct want_file *f)
 {

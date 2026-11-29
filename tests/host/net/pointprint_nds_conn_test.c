@@ -9,18 +9,67 @@
 
 static const char sap_expected_tree[] = "CIUKI_TREE______________________";
 static int c_queue_in_nds = 1; static unsigned c_queue_resolves;
+/* round c26: how the directory answers for the print queue: 0 the entry is local; 1 a referral (a dead server, then servers[1]); 2 a remote entry on servers[1]; 3 an alias; 4 an alias that never ends;
+ * 5 referral-and-entry with an ID; 6 referral-and-entry without one (then servers[1]); 7 a referral to dead servers only; 8 servers[0] and servers[1] refer to each other; 9 a remote entry on a non-IPX address. */
+static unsigned c_queue_mode, c_resolves_on[2];
 static unsigned c_server_addrs, c_changes, c_verifies, c_auth_complete, c_resolves, c_resolve_fallback;
 static int c_server_dn_form;                     /* 0 normal, 1 odd length, 2 no terminator, 3 non-ASCII, 4 truncated */
 static uint8_t c_sign_root[8]; static unsigned c_sign_seen;
 static uint8_t c_last_change[2048]; static size_t c_last_change_n; static uint8_t c_last_verify[2048]; static size_t c_last_verify_n;
 static const char c_server[] = "CN=SRV1.O=ACME";
 static void c_sign_start(void) { pp_ncp_sign_start(&srv_sign, c_sign_root); sign_on = 1; }
+static void put_ipx_addr(uint8_t *p, const uint8_t net[4], const uint8_t node[6], unsigned socket) { memcpy(p, net, 4); memcpy(p + 4, node, 6); p[10] = (uint8_t)(socket >> 8); p[11] = (uint8_t)socket; }
+static size_t put_server_entry(uint8_t *out, int index)          /* one server: one IPX address; index -1 is a server nobody answers for */
+{
+    static const uint8_t dead_net[4] = {0, 0, 0, 9}, dead_node[6] = {0, 0, 0, 0, 0, 9};
+    wr(out, 1); wr(out + 4, 0); wr(out + 8, 12);
+    if (index < 0) put_ipx_addr(out + 12, dead_net, dead_node, 0x0451); else put_ipx_addr(out + 12, servers[index].net, servers[index].node, 0x0451);
+    return 24;
+}
+static size_t put_servers(uint8_t *out, const int *list, unsigned count)
+{
+    wr(out, count); size_t at = 4;
+    for (unsigned i = 0; i < count; i++) at += put_server_entry(out + at, list[i]);
+    return at;
+}
+static size_t put_alias(uint8_t *out, const char *name)
+{
+    size_t chars = strlen(name) + 1, bytes = 2 * chars, padded = (bytes + 3) & ~(size_t)3;
+    wr(out, (uint32_t)bytes); memset(out + 4, 0, padded);
+    for (size_t i = 0; i < chars; i++) out[4 + 2 * i] = (uint8_t)name[i];
+    return 4 + padded;
+}
+/* The answer for the queue in the modes above (returns 1 when it answered). */
+static int queue_modes(const char *name, uint8_t *out, size_t *out_len, int32_t *code)
+{
+    if (!strncasecmp(name, "PQ_", 3)) c_resolves_on[cur_server < 2 ? cur_server : 0]++;
+    static const int dead_then_b[2] = {-1, 1}, dead_only[2] = {-1, -1}, to_b[1] = {1}, to_a[1] = {0};
+    *code = 0;
+    if (!strcasecmp(name, "PQ_REAL.OU=OPS.O=ACME") && c_queue_mode == 3) { wr(out, 1); out[4] = 0; out[5] = 0x12; out[6] = 0x34; out[7] = 0x56; *out_len = 8; c_queue_resolves++; return 1; }
+    if (strcasecmp(name, "PQ_LASER.OU=SALES.O=ACME") || !c_queue_mode) return 0;
+    size_t at = 0;
+    switch (c_queue_mode) {
+    case 1: if (cur_server == 1) return 0; wr(out, 4); wr(out + 4, 0); at = 8 + put_servers(out + 8, dead_then_b, 2); break;
+    case 2: if (cur_server == 1) return 0;
+            wr(out, 2); out[4] = 0; out[5] = 0x12; out[6] = 0x34; out[7] = 0x56; wr(out + 8, 0); wr(out + 12, 1); wr(out + 16, 0); wr(out + 20, 12); put_ipx_addr(out + 24, servers[1].net, servers[1].node, 0x0451); at = 36; break;
+    case 3: wr(out, 3); at = 4 + put_alias(out + 4, "PQ_REAL.OU=OPS.O=ACME"); break;
+    case 4: wr(out, 3); at = 4 + put_alias(out + 4, "PQ_LASER.OU=SALES.O=ACME"); break;
+    case 5: wr(out, 6); wr(out + 4, 0); out[8] = 0; out[9] = 0x12; out[10] = 0x34; out[11] = 0x56; at = 12; break;
+    case 6: if (cur_server == 1) return 0; wr(out, 6); wr(out + 4, 0); memset(out + 8, 0xff, 4); at = 12 + put_servers(out + 12, to_b, 1); break;
+    case 7: wr(out, 4); wr(out + 4, 0); at = 8 + put_servers(out + 8, dead_only, 2); break;
+    case 8: wr(out, 4); wr(out + 4, 0); at = 8 + put_servers(out + 8, cur_server == 0 ? to_b : to_a, 1); break;
+    case 9: wr(out, 2); out[4] = 0; out[5] = 0x12; out[6] = 0x34; out[7] = 0x56; wr(out + 8, 0); wr(out + 12, 1); wr(out + 16, 1); wr(out + 20, 4); memset(out + 24, 7, 4); at = 28; break;   /* a UDP address */
+    default: return 0;
+    }
+    *out_len = at; return 1;
+}
 static void model_resolve(const uint8_t *m, size_t n, uint8_t *out, size_t *out_len, int32_t *code)
 {
     assert(n >= 12 + 4 + 8 + 8 && rd(m) == 0 && rd(m + 4) == 0x11 && rd(m + 8) == 0);
     uint32_t bytes = rd(m + 12); char name[300]; assert(bytes >= 2 && bytes % 2 == 0 && bytes / 2 < sizeof(name));
     for (uint32_t i = 0; i < bytes / 2; i++) { assert(m[16 + 2 * i + 1] == 0); name[i] = (char)m[16 + 2 * i]; }
     c_resolves++;
+    if (queue_modes(name, out, out_len, code)) return;
     uint32_t id = 0;
     if (!strcasecmp(name, c_server)) id = l_server;
     else if (!strcasecmp(name, "ALICE.O=ACME") || !strcasecmp(name, "CN=ALICE.O=ACME")) { id = l_user; c_resolve_fallback++; }
@@ -90,7 +139,7 @@ static int conn_verb(uint32_t verb, const uint8_t *m, size_t n, uint8_t *out, si
 static void c_reset(void)
 {
     world_reset(); nds_reset(); nds_extra_verb = conn_verb;
-    c_server_addrs = c_changes = c_verifies = c_auth_complete = c_resolves = c_resolve_fallback = c_queue_resolves = 0; c_queue_in_nds = 1; c_server_dn_form = 0; c_sign_seen = 0;
+    c_server_addrs = c_changes = c_verifies = c_auth_complete = c_resolves = c_resolve_fallback = c_queue_resolves = 0; c_queue_in_nds = 1; c_server_dn_form = 0; c_sign_seen = 0; c_queue_mode = 0; c_resolves_on[0] = c_resolves_on[1] = 0;
     l_begins = l_finishes = l_reads = l_dn_reads = l_expired = l_tamper = l_wrong_server_key = 0; m_begins = m_finishes = m_tamper_begin = m_wrong_user_key = 0;
     memset(c_last_change, 0, sizeof(c_last_change)); c_last_change_n = c_last_verify_n = 0;
     assert(!pp_nds_password_hash(l_pseudo, "SECR3T!", 0, l_stored));

@@ -378,12 +378,17 @@ def build():
                             "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c",
                             "../../src/kernel/lib/sha256.c"]
     # fx-pointprint c25: Microsoft Service for NetWare Directory Services (NDS login and authentication, ncpfs-derived, BearSSL's i31 arithmetic) behind the NetWare provider.
-    NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
+    NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/netware_config.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
                    *["../../third_party/bearssl/src/"+n for n in (
                        "int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c", "int/i31_iszero.c",
                        "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c", "int/i31_sub.c",
                        "int/i31_tmont.c", "int/i32_div32.c", "int/i31_moddiv.c", "codec/dec32be.c", "codec/enc32be.c", "codec/ccopy.c")]]
     sources["printers"] += NDS_SOURCES
+    # fx-pointprint c26: Change Other Passwords for a NetWare server or tree and the Network pages of the NetWare client run the NetWare client in the Control Panel too
+    # (cp_netware_change_password; the registry settings are netware_config.c). BearSSL's integer core is already among its certificate sources, so each file is linked once.
+    sources["control"] += [f for f in ["../libprint/nwcred.c", "../libprint/netprint_netware.c", "../libprint/netprint_order.c",
+                                       "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c",
+                                       "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", *NDS_SOURCES] if f not in sources["control"]]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../libprint/netprint_netware.c", "../libprint/netprint_async.c", "../libprint/netprint_order.c", "../libprint/nwcred.c", "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c", "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", "../printers/spool_notify.c", "../printers/spool_netware.c", "protocol.c"]   # fx-notify: print notifications
     sources["printspool"] += NDS_SOURCES
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]

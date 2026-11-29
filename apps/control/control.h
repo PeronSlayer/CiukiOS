@@ -11,6 +11,7 @@
 #include "multimedia.h"
 #include "midisf.h"
 #include "network_admin.h"
+#include "netware_ui.h"   /* fx-pointprint round c26: NetWare client pages and password changes */
 #include "certificates.h"
 #include "default_programs.h"
 #include "board_page.h"   /* fx-voodoo12 round 3, fx-integfix6: add-in board pages (DM12) */
@@ -249,6 +250,10 @@ struct cp_host {
     int (*sf_poll)(void *,struct cp_sf_view *);
     int (*np_begin)(void *,const struct ciuki_network_admin2 *);
     int (*np_poll)(void *,struct cp_np_result *);
+    /* fx-pointprint round c26: Change Other Passwords for a NetWare server or tree. nw_begin starts one change away from the UI thread (-EBUSY while one runs; the host wipes
+     * the request); nw_poll returns 1 with the result once. Both NULL hide the NetWare entries of the page. */
+    int (*nw_begin)(void *,const struct cp_nw_password_request *);
+    int (*nw_poll)(void *,struct cp_nw_password_result *);
     int (*dun_begin)(void *,const struct cp_dun_request *);
     int (*dun_poll)(void *,struct cp_dun_view *);
     /* fx-notify: a desktop notification from the Control Panel's window
@@ -364,6 +369,10 @@ struct cp_app {
     char np_names[12][80];
     unsigned np_kinds[12],np_count;
     char np_confirm[16];
+    /* fx-pointprint round c26: the NetWare client settings (nw_saved is what the registry held when the page read it; Apply writes the difference) and the NetWare password edits */
+    struct cp_nw_config nw_config,nw_saved;
+    unsigned nw_loaded,np_provider,nw_busy;
+    char nw_old[128],nw_new[128],nw_confirm[128];
     struct cp_mm_view mm;
     unsigned mm_active,mm_selected,mm_busy;
     struct du_item mm_items[CP_MM_CODECS];

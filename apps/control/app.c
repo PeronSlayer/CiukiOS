@@ -142,6 +142,7 @@ static void list_style(struct du_widget *w, const char *title);
 
 #include "network.inc"
 #include "provider.inc"
+#include "netware_settings.inc"   /* fx-pointprint round c26: the NetWare client settings over the registry exchange */
 #include "network_admin.inc"
 #include "midicustom.inc"
 static void setup_issue(struct cp_app *,int,const char *);

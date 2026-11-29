@@ -87,6 +87,17 @@ mechanically):
                      connection with the signing key, the change and verify password verbs.
                      Same authors. CiukiOS file: apps/libprint/pointprint_nds_conn.c (code
                      rewritten; every server length bounded).
+  lib/nwnet.c (NWDSResolveName99, __NWDSResolveName2, NWDSFindConnection2, NWDSBufGetPtr,
+                     NWDSBufUnicodeString), lib/nwnet_i.h (DS_RESOLVE_REPLY_*)
+                     (round c26) the full reply of the directory's resolve-name verb: local and
+                     remote entries, aliases (the 64-level limit), referrals and
+                     referral-and-entry, the address and string encodings. CiukiOS file:
+                     apps/libprint/pointprint_nds.c (code rewritten, every length bounded).
+  lib/ncplib.c (ncp_change_login_passwd), lib/nwcrypt.c (newpassencrypt and its table "newshuffle")
+                     (round c26) the bindery's Keyed Change Password (NCP 23/75) for Change Other
+                     Passwords; the 272-entry table was extracted mechanically, the control flow
+                     rewritten. Same provenance as nwcrypt.c above. CiukiOS files:
+                     apps/libprint/pointprint_ncp_login.c, pointprint_ncp_ipx.c.
 CiukiOS files: apps/libprint/pointprint_ncp.c, pointprint_ncp_ipx.c,
 pointprint_ncp_login.c, pointprint_ncp_sign.c, pointprint_ipx_sock.c, netprint_netware.c,
 pointprint_nds.c, pointprint_nds_auth.c, pointprint_nds_login.c, pointprint_nds_conn.c.

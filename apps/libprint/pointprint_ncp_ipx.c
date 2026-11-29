@@ -262,6 +262,32 @@ int pp_ncpc_login_password(struct pp_ncpc *c, uint16_t type, const char *name, c
 { return login_core(c, type, name, password, NULL, 0, result, expired); }
 int pp_ncpc_login_stored(struct pp_ncpc *c, uint16_t type, const char *name, uint32_t expected_id, const uint8_t stored[16], int *expired)
 { if (!stored) return -EINVAL; return login_core(c, type, name, NULL, stored, expected_id, NULL, expired); }
+int pp_ncpc_change_password(struct pp_ncpc *c, uint16_t type, const char *name, const char *old_password, const char *new_password, uint32_t *object_id)
+{
+    if (object_id) *object_id = 0;
+    if (!c || !c->open || !name || !old_password || !new_password) return -EINVAL;
+    uint8_t body[PP_NCPC_BODY], reply[PP_NCP_BODY], key[8];
+    struct pp_ncp_object user;
+    int len = pp_ncp_login_key_body(body, sizeof(body));
+    int got = len < 0 ? len : pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    if (got < 0) return got == -EIO ? -EOPNOTSUPP : got;
+    int e = pp_ncp_parse_login_key(reply, (size_t)got, key);
+    if (e) return e;
+    len = pp_ncp_get_object_id(body, sizeof(body), type, name);
+    got = len < 0 ? len : pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    if (got < 0) { memset(key, 0, sizeof(key)); return got == -EIO ? -ENOENT : got; }
+    e = pp_ncp_parse_object_id(reply, (size_t)got, &user);
+    if (e) { memset(key, 0, sizeof(key)); return e; }
+    len = pp_ncp_change_password_body(body, sizeof(body), type, name, user.id, key, old_password, new_password);
+    memset(key, 0, sizeof(key));
+    if (len < 0) { memset(body, 0, sizeof(body)); return len; }
+    got = pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    memset(body, 0, sizeof(body));
+    if (got == -EIO) return c->completion == 0xfc ? -ENOENT : -EACCES;
+    if (got < 0) return got;
+    if (object_id) *object_id = user.id;
+    return 0;
+}
 int pp_ncpc_negotiate(struct pp_ncpc *c, int *signing)
 {
     if (signing) *signing = 0;

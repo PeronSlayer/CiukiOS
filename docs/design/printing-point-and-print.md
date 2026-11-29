@@ -2143,3 +2143,110 @@ by SAP, the Enter Network Password check) against the models of the earlier NDS 
 big integers: the wrapped signing root (unwrapped with the server's private exponent), the change request (old and new hashes, the re-sealed key) and the verify request. The earlier models gained: a signature key in
 FinishAuthentication, a settable signed-block size (56 bytes for the 448-bit server key), an after-reply hook (signing starts after the reply), and a type 0x0278 SAP answer. `test_pointprint.py`,
 `test_printing.py` and `test_fx_bc_w32b.py` link the new sources and BearSSL's integer core.
+
+## Round c26 (2026-11-29): the real registry keys, the NetWare Network pages, referrals, Change Other Passwords
+
+Lead decisions of 2026-11-29 01:19 (`docs/directives/fx-pointprint.md`, "Round c26"): (1) find the real keys of the preferred tree and name context in a primary source (Resource Kit text, the INF and
+policy files of the owner's Resource Kit media, `third_party/mswin98rskt`, read-only, never copied) before keeping the assumption; (2) build the Network pages Windows 98 has for Client for NetWare Networks
+and Service for NDS, Italian and English, with host tests; (3) follow a queue that lives on another server of the tree as Windows 98's NDS client follows referrals; (4) NDS passwords in the sealed list:
+accepted; (5) keep the 126-character user+password bound only if Windows 98's PWL has it, else match Windows 98; (6) the shared SDK refresh is the lead's; then the UI for the password-change verbs as
+Windows 98's Passwords control panel ("Change Other Passwords" for NetWare/NDS). No new operation, syscall, message, devctl or ABI record in this round (`abi.h` is untouched); the Control Panel's host
+interface (`cp_host.nw_begin/nw_poll`, `struct cp_nw_password_request`) is private to the application.
+
+### 1. The registry keys (supersedes the c25 assumption)
+
+**Primary source.** The Resource Kit CD's system policy template `NETADMIN\POLEDIT\WINDOWS.ADM` (the file Policy Editor reads: every `KEYNAME`/`VALUENAME` pair is where Windows 98 itself reads the
+setting), categories "Microsoft Client for NetWare Networks" and "NetWare Directory Services" (strings `PrefServer`, `PrefTree`, `DefaultNameContext`, `DefaultLogonType` in the template's `[strings]`):
+
+| Setting (policy text) | Key under `HKLM` | Value | Limit in the template |
+| --- | --- | --- | --- |
+| Preferred server | `System\CurrentControlSet\Services\NWNP32\NetworkProvider` | `AuthenticatingAgent` (string) | `MAXLEN 48` |
+| Preferred Tree | `System\CurrentControlSet\Services\VxD\NWREDIR` | `PreferredNDSTree` (string) | `MAXLEN 32` |
+| Default Name Context | `System\CurrentControlSet\Services\VxD\NWREDIR` | `DefaultNameContext` (string) | `MAXLEN 250` |
+| Default type of NetWare login | `...\NWNP32\NetworkProvider` | `LogonType` (0 bindery, 1 tree) | (not used here) |
+
+The other documents agree: Resource Kit appendix D, `[NWRedir]` (`FirstNetDrive`, default `F:`; `PreferredServer`; `ProcessLoginScript`, 0/1, default 1) and `[NWRedir4]` (`PreferredTree`,
+`NameContext`) are Msbatch.inf **setup parameter** names, not registry names (the preferred server's setup name is `PreferredServer`, its registry value `AuthenticatingAgent`); chapter 17 puts
+`SupportLFN`, `MaxLIP`, `SupportBurst`, `ShellVersion` under `VxD\Nwredir` and `DisableDefaultPassword` under `NWNP32\NetworkProvider`; chapter 17's troubleshooting: "Make sure the correct preferred
+server is set and that Enable logon script processing is checked in the properties for Client for NetWare Networks". The c25 values `PreferredTree` / `NameContext` under `NWNP32\NetworkProvider`
+were the setup names in the wrong key and are gone; only `apps/libprint/netware_config.h` knows the locations.
+
+**Still an assumption, one place.** No source this lane can read (the Resource Kit text, its media, Microsoft's public TechNet pages found by search, the Windows 95 DDK) names the registry values
+behind "First network drive" and "Enable logon script processing". They are kept in the `VxD\NWREDIR` key under the setup names `FirstNetDrive` (string `"F:"`) and `ProcessLoginScript` (DWORD 0/1);
+nothing but the Network page reads them. Owner material (below, report): a Windows 98 registry export with Client for NetWare Networks installed.
+
+**Code.** `apps/libprint/netware_config.[ch]` (MIT; weak declarations for the Control Panel's many fixtures): `struct cp_nw_config` (server, drive, script flag, tree, context), Windows 98's defaults,
+`cp_nw_config_validate` (server 1-47 characters without blanks or `\ / : * ? " < > | , ; = + [ ]`, tree 1-32 printable without blanks, context a complete NDS name of at most 250, drive `A`-`Z`, flag 0/1),
+`cp_nw_config_read` (the print worker reads it through the registry broker's reader; a value that is absent, invalid, over-long or of the wrong type is the default), `cp_nw_config_write` over a
+`struct cp_order_writer` (only what differs, an empty server/tree/context removes its value, nothing written for an invalid configuration). `cp_nds_config_read` (`netprint_nds.[ch]`) is now a view of it and
+carries the preferred server (`struct pp_nds_config.server`).
+
+**The preferred server in the provider.** When the name in `\\name\queue` is the preferred tree and no file server of that name answers, the connection goes to the preferred server if it advertises and
+is a directory server of that tree (ping), else to the nearest directory server by SAP type 0x0278 as in c25 (the server the client connects to first, as the Resource Kit describes the preferred server).
+
+### 2. The Network pages (`apps/control/network_admin.inc`, `netware_settings.inc`, `netware_ui.h`)
+
+Windows 98 lists "Client for NetWare Networks" and "Service for NetWare Directory Services" among the installed clients and services (Resource Kit chapter 17, "Setting Up Microsoft Service for NetWare
+Directory Services"); the Network > Configuration page of the Control Panel now lists both (when the registry exchange is there, `cp_host.w32_registry`) with their description. Properties opens:
+- **Client for NetWare Networks Properties**, General: Preferred server (edit), First network drive (A: to Z:), Enable logon script processing (check box).
+- **Service for NetWare Directory Services Properties**, General: Preferred tree, Workstation default context.
+Values are validated in the dialog (the warning stays on top of the sheet, the sheet keeps what was typed), kept in `a->nw_config` and written by **Apply** before the provider settings; a write the
+registry service refuses (a non-administrator) says so and sends nothing further; a standard user's machine-locked page does not open the property pages at all (as for Client for Microsoft Networks). The
+registry transport is the W32R exchange the panel already uses (`desk_w32_exchange`), as `voodoo_settings.inc` does; its fixture can refuse a write. English and Italian (`apps/control/po/it.po`:
+"Client per reti NetWare", "Servizio per NetWare Directory Services", "Server preferito", "Prima unità di rete", "Albero preferito", "Contesto predefinito della workstation"; the Italian Windows 98 wording is
+Wine's/Microsoft's terminology where known, otherwise a direct rendering to be checked against Windows 98 Italian media).
+
+### 3. Referrals, remote entries and aliases (`pointprint_nds.[ch]`, `netprint_netware.c`)
+
+Sources (ncpfs 2.2.6-9 `lib/nwnet.c`, GPL-2.0-or-later, fetched from `sources.debian.org`): `NWDSResolveName99` (the reply kinds), `__NWDSResolveName2` (the loop: alias -> resolve the aliased name, up to 64 levels,
+`ERR_ALIAS_OF_AN_ALIAS`; referral -> ask each referred server in turn), `NWDSFindConnection2` and `NWDSBufGetPtr`/`NWDSBufUnicodeString` (the address and string encodings, padding to four bytes),
+`lib/nwnet_i.h` (`DS_RESOLVE_REPLY_*`).
+- **Parser.** `pp_nds_parse_resolve_full` decodes LOCAL (ID), REMOTE (ID, reserved, the addresses of the server that holds it), ALIAS (counted UTF-16 name, printable ASCII, terminated), REFERRAL (depth, server count,
+  per server an address count) and REFERRAL_AND_ENTRY (an ID, or `0xffffffff` and the servers); only IPX addresses (type 0, 12 bytes) are used, at most 8 candidates kept, at most 1024 listed servers read,
+  at most 64 addresses per server; every other shape is `EPROTO`, every truncation tested.
+- **Provider.** `nw_nds_queue` resolves the queue's name on the authenticated connection and follows the answer: an alias on the same connection; a remote entry or a referral by moving the slot's connection
+  to a referred server (`nw_hop`: logout and close the old one, the endpoint stays, open, negotiate, NDS-log in with the user's credential: a server of another tree or one that refuses the credential is
+  skipped, the next candidate is tried); the queue ID is the entry ID on the server that holds it. Bounds (the lane's, ncpfs has none beyond the alias limit): 64 alias levels, 8 servers followed per name;
+  more is `EDEADLK` (CiukiOS has no `ELOOP`). When no candidate can be used the open fails with the last reason (`ETIMEDOUT` for a dead server, `EACCES` with the "Enter Network Password" want for a refused
+  credential); the first connection is gone by then (a failed referral has no bindery fallback: a name the directory refers elsewhere is not in this server's bindery context either). A reply without a usable
+  address leaves the decision to the bindery of the current connection, as before.
+- **Not done.** The queue's "Host Server" attribute (a queue object can live in a partition of one server while its queue volume is on another) is not read: the queue calls go to the server that holds the
+  entry, which is where ncpfs sends them too. Named in the report as the next live-capture item.
+
+### 4. The password list: no pair bound (decision 5)
+
+Windows 98's own password cache documents none: the Password Cache Services of the Windows 95 DDK (`WIN95DDK/HTML/S2DD3.HTM`) name no limit, the Resource Kit none, and `WNetCachePassword`'s length parameters
+are 16-bit (Wine `dlls/mpr/pwcache.c`, ReactOS `dll/win32/mpr/pwcache.c`, derived from the Windows for Workgroups SDK); the only limit found is Windows for Workgroups' 255 entries per PWL (Microsoft
+Q90271). The 126-character user+password bound of c25 came from packing both into one 128-byte field and is gone: a tree's credential is two entries of the sealed list, `NWNP32\NDS\<TREE>` (the password)
+and `NWNP32\NDSUSER\<TREE>` (the user name), each in the password field of its own; the c25 form is still read when no user entry exists and is replaced at the next save; a failure between the two writes
+removes the new user entry (never a new user with the old password). What remains is the kernel entry's 127 characters per field, which is also the longest NetWare password (`PP_NW_PASSWORD`). NDS
+passwords stay in the sealed per-logon list (decision 4: accepted; the NDS login hash needs the password at every login).
+
+### 5. Change Other Passwords for NetWare and NDS
+
+Windows 98's Passwords control panel > Change Other Passwords asks which provider ("Microsoft Networking", "NetWare or compatible network") and then the old, new and confirmed password. The page now
+carries a **Network provider** list (Microsoft Networking always; NetWare or compatible network when the host can change one; Service for NetWare Directory Services when a preferred tree is set), the
+server (or tree) and user fields follow the choice (NetWare: the preferred server prefilled; NDS: the tree prefilled), passwords up to 127 characters, shown as stars, wiped on every exit.
+- **Bindery** (`pp_ncpc_change_password`, `pp_ncp_change_password_body`, `pp_nw_new_password_block`): ncpfs `ncp_change_login_passwd` (NCP 23/75 "Keyed Change Password": the old stored form encrypted with the
+  connection's login key, the object type and name, a length byte `((min(len,63) ^ old[0] ^ old[1]) & 0x7f) | 0x40`, the new stored form through `newpassencrypt` in two blocks keyed by the old one) and
+  `lib/nwcrypt.c` `newpassencrypt` with its 272-entry table extracted mechanically from the file. No login is needed (the old password proves itself, as `nwpasswd` does); a server without encrypted
+  login is `EOPNOTSUPP` and nothing is sent in clear. Verified against an independent Python port (`test_pointprint_ncp_change.py`, 75 cases of every length) and against the model server, which accepts
+  one golden request only.
+- **NDS** (`cp_netware_change_password` with `nds` = 1): the logon with the old password (it proves the password and finds the user's and the server's entries), then `pp_nds_change_password` (c25). ncpfs'
+  rule is kept: the change verbs hash the password as typed, the login upper-cases, so an old password typed in lower case is refused by the verb's own login (the Control Panel says "refused").
+- **Cache.** On success the user's cached credential for that server or tree is replaced by the new password when it names the same user (case-insensitively); another user's entry is left alone; a cache
+  that cannot be written leaves the change done and the stale entry (the next use asks again).
+- **Host.** `cp_host.nw_begin/nw_poll` run `cp_netware_change_password(cp_netware_native_env(), ...)` on a job thread (`apps/control/main.c`), the request is wiped when the work ends, the UI shows
+  "Changing the NetWare password..." with every control disabled and the result in plain words (refused, no such server or user, no answer, no encryption, no directory service, other). The Control
+  Panel's sources now include the NetWare client (`apps/desktop/build_desktop.py`; BearSSL's integer core is already among its certificate sources, each file linked once).
+- **Error codes** (CiukiOS errno set): refusal `EACCES` (the server's refusal of the old or of the new password: a completion code other than "no such object" is read as a refusal), unknown user
+  `ENOENT`, `ENOTSUP` for NDS without the service or a server that is no directory server of the tree and for a bindery server without encrypted login (`EOPNOTSUPP` is `ENOTSUP`; the page words it by
+  the provider chosen), `EDEADLK` too many aliases or servers, `EIO` for our own failures (no entropy). The completion codes of a real NetWare server for a refused keyed change are not documented in
+  anything readable here (the model uses 0xde for a wrong old password and 0xff otherwise): to be confirmed against a live server.
+
+### 6. Tests
+
+`test_netware_config.py` (the settings: locations, defaults, read, validate, write, round trip), `test_pointprint_nds_conn.py` (provider test: configuration reader on the new keys, the two-entry credential
+with the c25 form, referrals and the preferred server on a two-server model with dead servers, NDS change password), `test_pointprint.py` (the full resolve-reply parser with every truncation; bindery change
+password; all earlier tests), `test_pointprint_ncp_change.py` (the independent port), `test_control_netware.py` (the production Control Panel: components, both property sheets, Apply writing and removing
+the registry values, refusals, non-administrators, the provider list and the three password flows; six frames pinned in `control-completion-goldens.json`).

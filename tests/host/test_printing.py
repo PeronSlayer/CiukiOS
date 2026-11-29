@@ -26,7 +26,7 @@ class PrintingTests(unittest.TestCase):
                 sources += ["apps/libprint/nwcred.c", "apps/libprint/netprint_netware.c", "apps/libprint/netprint_order.c",
                             "apps/libprint/pointprint_ncp.c", "apps/libprint/pointprint_ncp_ipx.c", "apps/libprint/pointprint_ncp_login.c",
                             "apps/libprint/pointprint_ncp_sign.c", "apps/libprint/pointprint_ipx_sock.c"]   # continuation 21: Enter Network Password for NetWare
-                sources += ["apps/libprint/netprint_nds.c", "apps/libprint/pointprint_nds.c", "apps/libprint/pointprint_nds_conn.c", "apps/libprint/pointprint_nds_login.c",
+                sources += ["apps/libprint/netprint_nds.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds.c", "apps/libprint/pointprint_nds_conn.c", "apps/libprint/pointprint_nds_login.c",
                             "apps/libprint/pointprint_nds_auth.c"]   # fx-pointprint c25: Service for NDS behind the NetWare provider
                 sources += ["third_party/bearssl/src/" + n for n in ("int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c",
                     "int/i31_iszero.c", "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c",

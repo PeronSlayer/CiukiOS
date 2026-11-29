@@ -26,8 +26,9 @@
 #define PP_NDS_CHANGE_ENTROPY (PP_NDS_LOGIN_ENTROPY + PP_NDS_WRAP_ENTROPY)
 #define PP_NDS_VERIFY_ENTROPY PP_NDS_WRAP_ENTROPY
 
-/* Service for NDS configuration ([NWRedir4] PreferredTree, NameContext of Msbatch.inf; the "Preferred Tree" and "Default Name Context" policies). Empty strings: not set. */
-struct pp_nds_config { char tree[PP_NDS_TREE_MAX + 1]; char context[PP_NDS_NAME_MAX]; };
+/* Service for NDS configuration: the "Preferred Tree" (HKLM\System\CurrentControlSet\Services\VxD\NWREDIR\PreferredNDSTree), the "Default Name Context" (DefaultNameContext, same key)
+ * and the preferred server (the Client for NetWare Networks "Preferred server", NWNP32\NetworkProvider\AuthenticatingAgent): netware_config.h. Empty strings: not set. */
+struct pp_nds_config { char tree[PP_NDS_TREE_MAX + 1]; char context[PP_NDS_NAME_MAX]; char server[48]; };
 
 /* DSV_GET_SERVER_ADDRESS: the request (version 0, name form 0) and the server's own distinguished name from its reply (counted UTF-16LE with its terminator, then the address list,
  * which is not read). dn is ASCII; a name with any other character, an odd or unterminated length or one over PP_NDS_NAME_MAX is -EPROTO. */

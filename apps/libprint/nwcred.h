@@ -58,9 +58,9 @@ int cp_nwcred_save(const char *dir, const struct cp_nwcred *);
 int cp_nwcred_forget(const char *dir, const char *server);          /* 0 or -ENOENT */
 /* Round c25 (Microsoft Service for NetWare Directory Services): the credential of an NDS tree. An NDS password cannot be kept in the bindery's stored form (the NDS login hash is shuffled with a
  * pseudo object ID the server draws for every login), so the list keeps what Windows 98's password list keeps for any network password: the user name and the password, in the same
- * sealed list (the kernel's per-logon list of the user: nothing readable without that logon, wiped at logoff). One entry per tree, resource "NWNP32\\NDS\\<TREE>", the NDS user name
- * (complete or relative to the name context) in the user field and the password in the password field. CP_NWCRED_SESSION keeps the entry for this logon only, as above. */
+ * sealed list (the kernel's per-logon list of the user: nothing readable without that logon, wiped at logoff). Two entries per tree (round c26: "NWNP32\\NDS\\<TREE>" holds the password, "NWNP32\\NDSUSER\\<TREE>" the NDS user name, complete or relative to the name context; 127 characters each, no bound on their sum). CP_NWCRED_SESSION keeps the entry for this logon only, as above. */
 #define CP_NWCRED_NDS_PREFIX "NWNP32\\NDS\\"
+#define CP_NWCRED_NDSUSER_PREFIX "NWNP32\\NDSUSER\\"      /* round c26: the user name of the tree's credential (nwcred.c) */
 struct cp_ndscred {
     char tree[CP_NWCRED_NAME];                 /* upper-case */
     char user[CP_NWCRED_KERNEL_FIELD];

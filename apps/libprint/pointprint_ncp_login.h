@@ -15,6 +15,7 @@
 
 #define PP_NCP_SUB_LOGIN_KEY 23u
 #define PP_NCP_SUB_KEYED_LOGIN 24u
+#define PP_NCP_SUB_KEYED_CHANGE_PASSWORD 75u   /* round c26: "Keyed Change Password" (23/75) */
 #define PP_NW_PASSWORD 127u        /* the longest NetWare password */
 #define PP_NCP_LOGIN_NAME 47u      /* the longest object name (a bindery name field is 48 bytes with its NUL) */
 #define PP_NCP_PASSWORD_EXPIRED 0xdfu
@@ -40,4 +41,12 @@ int pp_ncp_keyed_login_body(uint8_t *out, size_t cap, uint16_t type, const char 
  * of continuation 21 keeps (apps/libprint/nwcred.h). */
 int pp_ncp_keyed_login_body_stored(uint8_t *out, size_t cap, uint16_t type, const char *name,
                                    const uint8_t key[8], const uint8_t stored[16]);
+/* Round c26 (Change Other Passwords for a NetWare bindery server): ncpfs 2.2.6-9 lib/ncplib.c ncp_change_login_passwd and lib/nwcrypt.c newpassencrypt (GPL-2.0-or-later; owner decision 2026-10-22).
+ * The body of "Keyed Change Password" (the bytes after function code 23): the old stored form encrypted with the connection's login key (8 bytes), the object type (big-endian) and name
+ * (Pascal string), a length byte (min(len(new), 63) xor the first two bytes of the old stored form, & 0x7f, | 0x40) and the 16-byte new stored form run through newpassencrypt
+ * with the old stored form as the key (two blocks of 8). Neither password travels in the clear and the old one is not recoverable from the body without the login key. Passwords are
+ * upper-cased as pp_nw_password_stored does. -EINVAL, -ENAMETOOLONG, -ENOSPC. */
+int pp_ncp_change_password_body(uint8_t *out, size_t cap, uint16_t type, const char *name, uint32_t object_id, const uint8_t key[8], const char *old_password, const char *new_password);
+/* newpassencrypt of one 8-byte block: `old` (8 bytes, rotated in place and restored by the sixteenth round), `block` (8 bytes) and the result in `out` (may be `block`). */
+void pp_nw_new_password_block(uint8_t old[8], const uint8_t block[8], uint8_t out[8]);
 #endif
