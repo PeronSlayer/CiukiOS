@@ -307,19 +307,53 @@ int desk_dos_pif_target(const char *pif_native,const char *arguments,const char 
  * folder is given as the DOS VM sees it (FAT alias per component, guest drive);
  * any other word, and a word that cannot be mapped, stays as the caller wrote it.
  * A tail that would pass 125 characters (the PSP command tail) is left alone. */
+/* Round 4: a word is quote-aware (blanks inside a pair of quotes belong to it) and may carry a switch glued to
+ * the path ("/f:C:\\x", "-o=C:\\x", "/f:\"C:\\a b\\c\""): the prefix is an optional quote and an optional
+ * "/" or "-" switch name ending in ':' or '='; a path found after it is replaced by its DOS spelling, and the
+ * quotes around it go (the alias never holds blanks and a DOS program does not strip quotes). */
+static int dos_map_word(const char *p,size_t n,char *out,size_t cap,size_t *used)
+{
+    size_t i=0;int quoted=0;
+    if(i<n && p[i]=='"'){quoted=1;i++;}
+    if(i<n && (p[i]=='/' || p[i]=='-')){
+        size_t j=i+1;
+        while(j<n && p[j]!=':' && p[j]!='=' && p[j]!='"' && p[j]!='\\' && p[j]!='/' && p[j]!=' ' && p[j]!='\t')j++;
+        if(j<n && (p[j]==':' || p[j]=='=')){i=j+1;if(i<n && p[i]=='"'){quoted=1;i++;}}
+    }
+    if(!(i+2<n && ((p[i]>='A' && p[i]<='Z') || (p[i]>='a' && p[i]<='z')) && p[i+1]==':' && (p[i+2]=='\\' || p[i+2]=='/')))return 0;
+    size_t end=i;
+    if(quoted){while(end<n && p[end]!='"')end++;}
+    else end=n;
+    size_t len=end-i;
+    if(quoted && (end>=n || end+1!=n))return 0;       /* unterminated, or text after the closing quote: left as written */
+    if(!quoted && memchr(p+i,'"',len))return 0;
+    if(len>=260)return 0;
+    char word[260],native[260],alias[260];
+    memcpy(word,p+i,len);word[len]=0;
+    if(desk_w32_native_path(word,native,sizeof(native)) || desk_w32_dos_path(native,alias,sizeof(alias),0))return 0;
+    size_t head=0;                                    /* the switch text up to the path, without quotes */
+    for(size_t k=0;k<i;k++)if(p[k]!='"')head++;
+    size_t al=strlen(alias);
+    if(*used+head+al>=cap)return -1;
+    for(size_t k=0;k<i;k++)if(p[k]!='"')out[(*used)++]=p[k];
+    memcpy(out+*used,alias,al);*used+=al;
+    return 1;
+}
 static void dos_map_tail(const char *in,char *out,size_t cap)
 {
     size_t at=0;const char *p=in;
     while(*p){
         if(*p==' ' || *p=='\t'){ if(at+1>=cap){out[0]=0;return;} out[at++]=*p++; continue; }
-        const char *end=p;while(*end && *end!=' ' && *end!='\t')end++;
-        size_t n=(size_t)(end-p);char word[262];char native[260],alias[260];const char *give=p;size_t give_n=n;
-        if(n>=3 && n<sizeof(word) && ((p[0]>='A' && p[0]<='Z') || (p[0]>='a' && p[0]<='z')) && p[1]==':' && (p[2]=='\\' || p[2]=='/')){
-            memcpy(word,p,n);word[n]=0;
-            if(!desk_w32_native_path(word,native,sizeof(native)) && !desk_w32_dos_path(native,alias,sizeof(alias),0)){give=alias;give_n=strlen(alias);}
+        const char *end=p;int q=0;
+        while(*end && (q || (*end!=' ' && *end!='\t'))){if(*end=='"')q=!q;end++;}
+        size_t n=(size_t)(end-p);
+        int r=dos_map_word(p,n,out,cap,&at);
+        if(r<0){out[0]=0;return;}
+        if(!r){
+            if(at+n>=cap){out[0]=0;return;}
+            memcpy(out+at,p,n);at+=n;
         }
-        if(at+give_n>=cap){out[0]=0;return;}
-        memcpy(out+at,give,give_n);at+=give_n;p=end;
+        p=end;
     }
     out[at]=0;
 }

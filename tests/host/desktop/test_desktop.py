@@ -814,8 +814,8 @@ class DesktopTests(unittest.TestCase):
         self.dosbox_loading_replay((63, 64, 65), False)
 
     def test_dosbox_parameters_prompt(self):
-        """fx-openwith round 3: the "?" prompt of a program set to MS-DOS mode (66 OK, 67 Escape) and of a waited program (68)."""
-        self.dosbox_loading_replay((66, 67, 68), False)
+        """fx-openwith round 3: the "?" prompt of a program set to MS-DOS mode (66 OK, 67 Escape) and of a waited program (68); round 4: the CiukiDOS-mode suggestion is answered over the VM (69)."""
+        self.dosbox_loading_replay((66, 67, 68, 69), False)
 
     def test_dos_launch_descriptors(self):
         """fx-instexit: the handed DOS_PIPE/DOS_RUN descriptors are made inheritable for the DOS Box's spawn mapping."""
@@ -847,7 +847,7 @@ class DesktopTests(unittest.TestCase):
             shutil.copy2(ROOT / "apps/desktop/protocol.h", inc / "desktop.h")
             binary = folder / "loading-test"
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            '-DDOSBOX_SETTINGS_DIR="'+str(folder/"prefs")+'"', "-I", str(folder / "include"), "-I", str(ROOT / "src/kernel/include"),
+                            '-DDOSBOX_SETTINGS_DIR="'+str(folder/"prefs")+'"', '-DDOSBOX_PIF_ROOT="'+str(folder/"c")+'"', "-I", str(folder / "include"), "-I", str(ROOT / "src/kernel/include"),
                             str(ROOT / "tests/host/desktop/dosbox_loading_test.c"), str(ROOT / "apps/desktop/protocol.c"),
                             "-o", str(binary)], check=True)
             for scenario in scenarios:
@@ -864,6 +864,9 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(result.stderr.count(record), 0 if scenario == 65 else 1, result.stderr)
                     if scenario != 65:
                         self.assertIn("dosbox: pipe ended status=-%d" % errno.ENOTDIR, result.stderr)
+                    continue
+                if scenario == 69:
+                    self.assertIn("PASS fx-openwith round 4 suggestion scenario=69 ", result.stdout)
                     continue
                 if scenario in (66, 67, 68):
                     self.assertIn("PASS fx-openwith round 3 \"?\" scenario=%d " % scenario, result.stdout)

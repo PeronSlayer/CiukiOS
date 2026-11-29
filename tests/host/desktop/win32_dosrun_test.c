@@ -108,9 +108,17 @@ int main(int argc,char **argv)
     /* fx-openwith round 3: the files a Win32 caller names are given as the DOS VM sees them (host C: is D:, the removable
      * volume E:, FAT aliases); other words and unreachable paths stay as written. */
     assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","C:\\Docs\\LETTER~1.TXT /p d:/x/y.txt other C:\\missing\\f.txt /c:C:\\Docs\\a.txt","")==777);
-    assert(has("--arguments","D:\\DOCS\\LETTER~1.TXT /p E:\\X\\Y.TXT other C:\\missing\\f.txt /c:C:\\Docs\\a.txt"));
+    assert(has("--arguments","D:\\DOCS\\LETTER~1.TXT /p E:\\X\\Y.TXT other C:\\missing\\f.txt /c:D:\\DOCS\\A.TXT"));
     assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","C:\\Documenti\\Cartella lunga\\Lettera.txt","")==777);   /* a blank splits the word: no guess */
     assert(has("--arguments","D:\\DOCUMENT\\CARTELLA lunga\\Lettera.txt"));
+    /* Round 4: a switch glued to a path, quoted paths with blanks, and quoted switches. */
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","/f:C:\\Docs\\a.txt -o=d:/x/y.txt","")==777 && has("--arguments","/f:D:\\DOCS\\A.TXT -o=E:\\X\\Y.TXT"));
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","\"C:\\Documenti\\Cartella lunga\\Lettera.txt\" /p","")==777 && has("--arguments","D:\\DOCUMENT\\CARTELLA\\LETTERA.TXT /p"));
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","/f:\"C:\\Documenti\\Cartella lunga\\Lettera.txt\" x","")==777 && has("--arguments","/f:D:\\DOCUMENT\\CARTELLA\\LETTERA.TXT x"));
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","\"/f:C:\\a b\\c.txt\"","")==777 && has("--arguments","/f:D:\\AB\\C.TXT"));
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","\"C:\\missing\\a b.txt\" /q","")==777 && has("--arguments","\"C:\\missing\\a b.txt\" /q"));      /* unmappable: as written, quotes kept */
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","\"C:\\Docs\\a b.txt","")==777 && has("--arguments","\"C:\\Docs\\a b.txt"));          /* unterminated quote */
+    assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","/s \"x y\" /f:Z","")==777 && has("--arguments","/s \"x y\" /f:Z"));
     assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","C:\\Docs","")==777 && has("--arguments","D:\\DOCS"));
     assert(desk_dos_run_launch(&d,0,0,"C:\\Tools\\EDIT.COM","-warp 1","")==777 && has("--arguments","-warp 1") && !has("--ask-parameters",0));
     /* The batch file's /C line carries the mapped words, the interpreter's line is the caller's own. */

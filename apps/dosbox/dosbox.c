@@ -904,9 +904,9 @@ int main(int argc, char **argv)
                               {0, 0, CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT}};
     const char *icon = dosbox_launch_icon(typed);
     uint64_t started = now_ms(), panel_at = 0, launch_at = 0;
-    /* fx-openwith round 3: while the "?" prompt is open nothing is typed, so the "Loading" cover (which ignores every key
+    /* fx-openwith round 3: while the "?" prompt or the CiukiDOS-mode suggestion is open nothing is typed, so the "Loading" cover (which ignores every key
      * until the program draws) would hide the prompt for ever: the window shows the VM and the prompt over it. */
-    int loading = !!typed_length && !properties_requested && !window.ask, shown = !loading;
+    int loading = !!typed_length && !properties_requested && !window.ask && !window.offer, shown = !loading;
     int failure_painted = 0;
     int panel_sent = 0, panel_redraw = 0, notice_painted = 0, redraw = 1, save_full_seen=0;
     unsigned precise_rows = 1;
@@ -1249,7 +1249,7 @@ int main(int argc, char **argv)
         }
         if (!running) break;
         dos_clip_policy(window.profile.fast_paste);
-        dos_clip_tick(focused && !window.properties && !window.ask && !window.font_menu && !window.marking &&
+        dos_clip_tick(focused && !window.properties && !window.ask && !window.offer && !window.font_menu && !window.marking &&
                       autorun_next>=autorun_count);
         /* G5 draws selection into the intact guest surface. G17 maps those
          * changed pixels through the same viewport as ordinary VGA damage. */
@@ -1388,7 +1388,7 @@ int main(int argc, char **argv)
         if (!fullscreen && !failure && configured && focused && c.state==CIUKI_DOSVM_RUNNING && !returned_seen && !pipe_mode &&
             window.profile.screen!=DOSBOX_SCREEN_WINDOW && (full_start_pending || (!loading && fs_graphics)) &&
             (full_start_pending || ((!typed_length || autorun_launch_sent) && autorun_next>=autorun_count)) &&
-            !window.properties && !window.ask && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
+            !window.properties && !window.ask && !window.offer && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             !fs_auto.refused && !fs_auto.stopped && !fs_auto.watchdog && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
             fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETRY_MS;
             int entered=fullscreen_enter(id,generation);
@@ -1441,7 +1441,7 @@ int main(int argc, char **argv)
             /* Full-screen usage starts before the command, so its launcher
              * continues here while the window renderer is bypassed. */
             if (c.state==CIUKI_DOSVM_RUNNING && autorun_next<autorun_count && focused &&
-                !window.properties && !window.ask && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
+                !window.properties && !window.ask && !window.offer && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
                 if (!autorun_at) autorun_at=now_ms();
                 if (autorun_step(id,generation,focused,!!(c.changed&CIUKI_DOSVM_SHELL_READY))) goto done;
                 if (autorun_launch_sent && !launch_at) {
@@ -1507,7 +1507,7 @@ int main(int argc, char **argv)
             result = 1;
             goto panel;
         }
-        if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.ask && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
+        if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.ask && !window.offer && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             (!full_start_pending || fs_auto.refused || fs_auto.stopped || fs_auto.watchdog || fs_auto.entries>=DOSBOX_AUTO_ENTRIES)) {
             if (!autorun_at) autorun_at = now_ms();
             if (autorun_step(id, generation, focused, !!(c.changed&CIUKI_DOSVM_SHELL_READY))) {

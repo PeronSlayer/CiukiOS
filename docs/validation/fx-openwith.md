@@ -173,3 +173,15 @@ Tests: `tests/host/desktop/win32_launcher_test.c` (hand-off encoder/decoder pair
 18/19 refusals), `file_operations_test.c` (`fm_link_decode` source rule), `win32_dosrun_test.c` (drive mapping,
 `--ask-parameters`), `dosbox_properties_test.c` (`ask_tests`: dialog shape), `dosbox_loading_test.c` scenarios 66-68
 (MS-DOS mode OK/Escape, waited cancel). Evidence and commands: `build/codex/openwith-report.md`.
+
+## Round 4 (2026-11-29)
+
+- CiukiDOS-mode suggestion panel: same rule as the "?" prompt. While `window.offer` is open the "Loading" cover
+  starts cleared (it ignores every key until the program draws, so the panel was unreachable), and the full-screen
+  auto-entry, clipboard tick and autorun steps wait for it like for `window.ask` (`apps/dosbox/dosbox.c`).
+  Test: `dosbox_loading_test.c` scenario 69 (a stored profile, a copied Apps.inf marking the program; Escape runs it
+  in a window; the program is typed only afterwards); it fails when the rule is reverted.
+- `dos_map_tail` (`apps/desktop/win32_launch.c`) is quote-aware: a word may be `/f:C:\x`, `-o=C:\x`,
+  `"C:\a b\c"` or `/f:"C:\a b\c"`; the path becomes the DOS VM's spelling and the quotes around it go (the alias has no
+  blanks, DOS programs do not strip quotes). Unmappable, unterminated or trailing-text words stay as written.
+  Test: `win32_dosrun_test.c`.

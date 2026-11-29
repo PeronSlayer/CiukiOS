@@ -79,7 +79,7 @@ static int waited_case; static unsigned pipe_exits; static int32_t pipe_exit_sta
 /* fx-openwith round 3 (66-68): the "?" prompt. The script is what the user does in it: 'x' types a character, 'E' presses Enter,
  * 'Q' Escape. 66/67 a program set to MS-DOS mode (the prompt is shown alone in a window with no VM, before the request),
  * 68 a program a Win32 caller waits for whose PIF parameters end in "?". */
-static int ask_case; static const char *ask_script=""; static unsigned ask_sent;
+static int ask_case, ask_early; static const char *ask_script=""; static unsigned ask_sent;
 /* fx-instexit: 63-65 run as 59/60 with a guest that is not in the requested
  * working directory when the DOS Box reads it before typing the command:
  * 1 never (Close on exit on), 2 never (off), 3 only for its first 300 ms
@@ -254,7 +254,7 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
         phase++;
     } else if (phase == 1) {
         desk_message(m, DESK_FOCUS, 8); desk_put32(m->data + 4, 1); phase++;
-    } else if (ask_case && ask_sent<strlen(ask_script) && (scenario>=66 || presents)) {   /* with a VM, once its window is shown (keys are ignored while loading) */
+    } else if (ask_case && ask_sent<strlen(ask_script) && (scenario>=66 || presents || (ask_early && vm_created))) {   /* with a VM, once its window is shown (keys are ignored while loading) */
         char c=ask_script[ask_sent++];
         desk_message(m,DESK_KEY,44);
         desk_put32(m->data+16,c=='x' ? CIUKI_INPUT_TEXT : CIUKI_INPUT_KEY);
@@ -278,7 +278,7 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
     } else if (scenario==22 || scenario==26) { errno = EAGAIN; return -1; }
     else if (scenario==43) { errno = EAGAIN; return -1; }   /* EXIT closes the MS-DOS mode session */
     else if ((scenario==31 || scenario==44) && clock_ms < enter_ms+20000) { errno = EAGAIN; return -1; } /* the program's return closes it */
-    else if ((presents && clock_ms > (scenario==8 ? fs_until+3300 : scenario==32 ? enter_ms+2650 : scenario>=33 ? enter_ms+5000 : enter_ms+650)) ||
+    else if ((presents && (!ask_early || entered) && clock_ms > (scenario==8 ? fs_until+3300 : scenario==32 ? enter_ms+2650 : scenario>=33 ? enter_ms+5000 : enter_ms+650)) ||
              (error_seen && clock_ms > 5000)) {
         desk_message(m, DESK_CLOSE_REQUEST, 4); phase++; close_requests++;
     } else { errno = EAGAIN; return -1; }
@@ -322,7 +322,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     }
     if (op == CIUKI_DOSVM_CREATE) {
         assert(c->surface_fd == 8);
-        assert(c->launch.game==(scenario==6 || scenario==43 || network_custom || waited_case ? 0u : 2u));
+        assert(c->launch.game==(scenario==6 || scenario==43 || network_custom || waited_case || ask_early ? 0u : 2u));
         assert(dosvm_launch_network(c)==network_expected);
         assert(c->launch.kernel==CIUKI_DOSVM_UNIFIED);
         assert(c->launch.memory==CIUKI_DOSVM_MEMORY_PAGED);
@@ -454,7 +454,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         return 0;
     case CIUKI_DOSVM_SESSION:
         /* The explicit startup checks the guest's directory before typing the command. */
-        assert(waited_case && !armed && !entered);
+        assert((waited_case || ask_early) && !armed && !entered);
         if (!session_reads++) session_first_ms=clock_ms;
         session_last_ms=clock_ms;
         snprintf(startup_guest_directory,sizeof(startup_guest_directory),
@@ -522,7 +522,7 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=68);
+    assert(scenario>=0 && scenario<=69);
     if (scenario>=63 && scenario<=65) { directory_case=scenario-62; scenario=directory_case==2 ? 60 : 59; }
     if (scenario==61 || scenario==62) {
         /* fx-gap61 DOS-9: the area self-test's CiukiDOS drive check exports
@@ -555,6 +555,33 @@ int main(int argc, char **argv)
                scenario==66 ? "OK requests CiukiDOS mode with the answer" : "Escape requests nothing");
         return 0;
     }
+    int suggest_case=0;
+    if (scenario==69) {
+        /* fx-openwith round 4: the CiukiDOS-mode suggestion of a program Apps.inf marks (windowed launch) is answered while the VM
+         * shows (no "Loading" cover over it, as for the "?" prompt): Escape runs it in a window, so the command is typed after
+         * the panel closes. Fixture: DOSBOX_PIF_ROOT is the scenario's folder with a copied Apps.inf. */
+        suggest_case=1; ask_case=1; ask_early=1; ask_script="Q"; scenario=23;
+        char inf[300],dir[300];
+        snprintf(dir,sizeof(dir),"%s/Windows",DOSBOX_PIF_ROOT); (void)mkdir(DOSBOX_PIF_ROOT,0700); assert(!mkdir(dir,0700) || errno==EEXIST);
+        snprintf(dir,sizeof(dir),"%s/Windows/Inf",DOSBOX_PIF_ROOT); assert(!mkdir(dir,0700) || errno==EEXIST);
+        snprintf(inf,sizeof(inf),"%s/Apps.inf",dir);
+        FILE *f=fopen(inf,"wb"); assert(f);
+        static const char text[]="[PIF95]\r\ndoom.exe=%x%,,0,0,doom\r\n[doom]\r\nEnable=dos\r\n";
+        assert(fwrite(text,1,sizeof(text)-1,f)==sizeof(text)-1 && !fclose(f));
+        struct dosbox_profile p; char path[192];
+        assert(!dosbox_profile_default_key(&p,"C:\\DOOM\\DOOM.EXE")); assert(!dosbox_profile_save(&p));   /* a stored profile: Apps.inf is not adopted, only suggested */
+        char *offer[]={"dosbox","--name=DOOM","--executable","D:\\DOOM\\DOOM.EXE","--arguments","-config",
+                       "--directory","D:\\DOOM","--profile-key","C:\\DOOM\\DOOM.EXE"};
+        int result=dosbox_main(10,offer);
+        assert(!result && ask_sent==1 && armed && presents && !dos_mode_requests && !error_seen);
+        if (!dosbox_profile_path(p.key,path,sizeof(path))) (void)unlink(path);
+        assert(!unlink(inf)); snprintf(dir,sizeof(dir),"%s/Windows/Inf",DOSBOX_PIF_ROOT); (void)rmdir(dir);
+        snprintf(dir,sizeof(dir),"%s/Windows",DOSBOX_PIF_ROOT); (void)rmdir(dir); (void)rmdir(DOSBOX_PIF_ROOT);
+        (void)rmdir(DOSBOX_SETTINGS_DIR);
+        printf("PASS fx-openwith round 4 suggestion scenario=69 CiukiDOS-mode suggestion answered over the VM (no Loading cover), Escape runs in a window\n");
+        return 0;
+    }
+    (void)suggest_case;
     int ask_waited=0;
     if (scenario==68) { ask_waited=1; ask_case=1; ask_script="Q"; scenario=59; }
     if (scenario==58) { shipped_full=1; scenario=33; }
