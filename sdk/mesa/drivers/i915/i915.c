@@ -551,7 +551,10 @@ static int swap(void *opaque) {
 /* Every swap and single-buffer flush shows its frame itself (the PRESENT
  * request above), so opengl32 sends no dispatcher PRESENT after it (the
  * cm_driver.flipped contract: the kernel's adapter has no present hook for
- * this family). */
+ * this family). fx-gpuhist round 24 (window_present below): for a window
+ * drawable that PRESENT names the window's picture (the kernel's linuxdrm
+ * adapter records it) and opengl32's PRESENT_WINDOW shows it in the window's
+ * visible boxes (linuxdrm/adapter.h). */
 static int flipped(void *opaque) { return opaque!=NULL; }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->device->cost;
@@ -569,4 +572,4 @@ extern int cm_i915_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* No rebound: GEM objects live in the kernel client. */
 const struct cm_driver cm_i915_driver={.id=CM_I915_DRIVER_ID,.create=create,.destroy=destroy,.make_current=make_current,
     .swap=swap,.finish=finish,.cost=cost,.wire_control=cm_i915_wire_control,.share=share,
-    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=0,.flipped=flipped};
+    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=1,.flipped=flipped};

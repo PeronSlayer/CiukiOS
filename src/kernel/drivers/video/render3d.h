@@ -219,6 +219,12 @@ struct render3d_window {
 #define R3D_WINDOW_ASYNC 1u
 #define R3D_WINDOW_FINISH 2u
 #define R3D_WINDOW_RELEASE 4u
+/* fx-gpuhist round 22: set by the desktop's exposure repaint (display_drawable_repaint) and by nothing else: the copy shows the
+ * LAST COMPLETED frame again. A family whose windowed session has one picture, the back plane (Riva 128, ViRGE), skips it
+ * (-EAGAIN) while that plane holds a frame the client has started to overwrite; the client's own swap follows and shows the
+ * next frame whole, as the render3d path always did ("a frame the client already started to overwrite has no completed-copy
+ * receipt and is skipped"). The client's swap never has this flag. */
+#define R3D_WINDOW_REPAINT 8u
 struct render3d_backend {
     const struct drm_driver *drm;
     uint32_t features;
@@ -296,6 +302,10 @@ struct render3d_backend {
      * family's verifier enforces them for that request; an error refuses it. Absent: the family's CONTROL
      * is not clip-bound. */
     int (*drm_window_clip)(void *, const struct render3d_window *);
+    /* fx-gpuhist round 24, optional: the family's 16-bit DRM window client renders X1R5G5B5 (Riva 128, ViRGE);
+     * false: R5G6B5 (every other family). Its present_window copies without conversion, so a window drawable's
+     * 16-bit OPEN on a 16 bpp desktop of the other layout is refused (drm.c drm_window_format_refused). */
+    bool drm_window_x1r5g5b5;
 };
 struct render3d_host {
     void *ctx;

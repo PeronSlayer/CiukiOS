@@ -46,6 +46,36 @@
  * ViRGE too (its kernel session is the XRGB1555 screen: s3v_gl.c's 5:5:5 span routines, ledger item). */
 int gl_module_family_555(uint32_t family);
 
+/* fx-gpuhist round 22 (lead decision 3): the Savage, the kernel's classic DRM driver 1 (sdk/mesa/drivers/savage/savage.c
+ * cm_savage_driver, id 1). */
+#define GL_MODULE_FAMILY_SAVAGE 1u
+/* fx-gpuhist round 22 (lead decision 3, docs/design/gpu-historical-ports.md "Round 22"): nonzero for a family whose
+ * hardware renders a window's frame at the 16-bit desktop's own depth AND format, and whose kernel presents windows
+ * (cm_driver.window_present): the window branch of present.c gl_mesa_lease then takes a 16-bit context on a 16-bit
+ * desktop for it, as Windows 98's ICDs of these chips drew windows at the desktop depth. The display's own driver sets
+ * the desktop's 16-bit format, so the family the kernel names (a QUERY at the desktop's size) is the evidence:
+ *   Riva 128, ViRGE  X1R5G5B5 (their kernel sessions admit no other 16-bit mode: gl_module_family_555);
+ *   Savage           R5G6B5: s3savage/platform.c programs every 16 bpp mode as 5:6:5 (red 5@11, green 6@5, blue 5@0),
+ *                    Mesa 7.11's savage_xmesa.c has no 5:5:5 visual, and the kernel's scanout (savage3d.c scanout_valid)
+ *                    refuses a 2-byte source on any other framebuffer layout.
+ * Round 24 (lead decision 4): every family whose kernel now presents windows and whose 16-bit colour buffer is the
+ * desktop's R5G6B5 (per-family evidence: docs/design/gpu-historical-ports.md "Round 24"): the classic DRI1 families
+ * MGA (2), i810 (4), Rage 128 (6), Radeon (7), Mach64 (8), 3dfx (9), nouveau (10), each through its owner's
+ * present_window (SiS 300 (3) and Unichrome (5) present windows too, but their 3D owners qualify on 32 bpp desktops
+ * only, so they are not listed here), and the Gallium families R300, NV30, SVGA, i915 (11-14) through the shared
+ * linuxdrm adapter's present_window. Not listed: the Voodoo board (15, full screen through its pass-through by
+ * design), softpipe, and the other lanes' Trident (17), SiS 315 (18), i740 (19). */
+#define GL_MODULE_FAMILY_MGA 2u
+#define GL_MODULE_FAMILY_SIS 3u
+#define GL_MODULE_FAMILY_I810 4u
+#define GL_MODULE_FAMILY_UNICHROME 5u
+#define GL_MODULE_FAMILY_R128 6u
+#define GL_MODULE_FAMILY_RADEON 7u
+#define GL_MODULE_FAMILY_MACH64 8u
+#define GL_MODULE_FAMILY_TDFX 9u
+#define GL_MODULE_FAMILY_NOUVEAU 10u
+int gl_module_window16(uint32_t family);
+
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
  * the classic families and unknown numbers. */
 const char *gl_module_dll(uint32_t family);

@@ -428,7 +428,8 @@ GL_BLEND, encoded for the screen depth: 16 bpp A8 R5 G6 B5 in bytes 3..0, 32 bpp
 round(c x max) ((0.1, 0.9, 0.33, 0.6) -> `0x9903390a` / `0x991ae654`). BLEND combiner words: `0x04d01214` (4444, 1555,
 format word bit 21) and `0x04d01212` (565, A8, L8, A8L8, I8, bit 28). Admitted: RGBA (4444, 1555), RGB (565) and
 LUMINANCE (L8); the A8, A8L8 and I8 words keep the fragment alpha (selector 0x12) where OpenGL 1.1 table 3.18 takes
-A_f A_t or the intensity blend, so Mesa draws those. The chip model reads bits 23-16 = 0xd0 as the GL BLEND colour
+A_f A_t or the intensity blend, so Mesa draws those (superseded by "Round 7 admissions": ALPHA as MODULATE, A8L8/I8
+with the vendor's words where the alpha is unobservable). The chip model reads bits 23-16 = 0xd0 as the GL BLEND colour
 C_f (1 - C_t) + C_c C_t with C_c from 0x2d2c (exact-chip item 19).
 
 ### XP GL_CLAMP
@@ -437,7 +438,8 @@ Correction of round 4/5 ("the vendor programs no wrap field"): those captures al
 the ICD sets 0x2d00 bit 1 (s) and bit 4 (t) of block 1's low byte (`0x09` -> `0x0b`, `0x19`, `0x1b`) and, when the
 minification filter is linear within a level (GL_LINEAR, LINEAR_MIPMAP_*), 0x2d10 bit 15 (s) / bit 14 (t) in both
 blocks (`0xc0008000`, `0xc0004000`, `0xc000c000`); the magnification filter does not matter. GL_CLAMP_TO_EDGE and
-GL_MIRRORED_REPEAT (unknown to this OpenGL 1.1 ICD) change no register, so Mesa draws them. Builder, verifier and glue
+GL_MIRRORED_REPEAT change no register, so Mesa draws them (round 7: the XP ICD reports OpenGL 1.2.1 but refuses both with
+GL_INVALID_ENUM, "Round 7 admissions"). Builder, verifier and glue
 admit GL_CLAMP; the chip model clamps to the edge texels (whether the engine blends a border under linear filtering
 is exact-chip item 20).
 
@@ -485,6 +487,61 @@ The render-stage hook now also takes textured Blade strips (the TEX0 vertex, the
 Blade fog stays untextured) and the element table: `gpuhist_trident_hook_strips(trident_render_tab_verts,
 trident_render_tab_elts)` (build-time edit, PATCHES.md "Round 17f"), so glDrawElements strips and fans reach both
 engines as strip records.
+
+## Round 7 admissions (fx-tridentxp round 7, 2026-11-29)
+
+Harness changes (`tests/host/trident_vendor/capture.c`): scenes `strings` (GL_VENDOR/RENDERER/VERSION/EXTENSIONS),
+`geterror`, `gettexparam:pname` and `lightmodel:pname:value`. New capture sets in `test_trident_vendor.py`: `SCENES_R7`
+(both ICDs) and `SCENES_R7_XP` (textured lines and points with Z, fog, perspective W, stipple and width; 20 wide-point
+scenes `ps:N,point:x:y` and a textured wide point; wide lines `lw:2..6` in both majors).
+
+### What the ICDs offer (lead decisions: "where the vendor drives them")
+
+| Feature | Evidence (`SCENES_R7`) | Consequence |
+| --- | --- | --- |
+| Versions | Blade ICD `1.1.0` "Blade 3D", XP ICD `1.2.1` "Blade XP/AGP"; extensions `GL_EXT_abgr GL_EXT_bgra GL_EXT_compiled_vertex_array GL_EXT_packed_pixels GL_EXT_paletted_texture GL_EXT_vertex_array GL_WIN_swap_hint` (the XP ICD also `GL_ARB_multitexture`) | no edge-clamp, mirrored-repeat or separate-specular extension |
+| GL_CLAMP_TO_EDGE (0x812F), GL_MIRRORED_REPEAT (0x8370) | both ICDs: `glGetError` = GL_INVALID_ENUM after `glTexParameteri`, `GL_TEXTURE_WRAP_S` still GL_REPEAT | never programmed by the vendor (the XP ICD reports OpenGL 1.2.1 yet refuses GL 1.2's GL_CLAMP_TO_EDGE): Mesa draws them |
+| GL_SEPARATE_SPECULAR_COLOR (GL_LIGHT_MODEL_COLOR_CONTROL 0x81F8 = 0x81FA) | both ICDs: GL_INVALID_ENUM; the lit colour stays in the primary colour (round 4) | Mesa draws it (`_TriangleCaps` DD_SEPARATE_SPECULAR keeps the software path) |
+| 32-bit Z on the Blade (lead decision 1) | the Blade ICD exports no `DrvDescribePixelFormat`; its pixel formats are the Windows 2000 display driver's (`trid3d.dll` `DrvDescribePixelFormat`, DRVFN index 0x37 at RVA 0x41e40): 16 bpp table at VA 0x57658, 32 bpp at 0x576f8, four formats each (single/double buffered, Z 0 or 16, stencil 8, accumulation 64) | the vendor exposes no 24- or 32-bit Z Blade visual: no 32-bit Z visual in CiukiOS (the `-z=32` builder path stays unused) |
+
+### XP textured lines and points
+
+`tline:`, `tpoint:` on `tridicdf.dll`: the textured triangle's vertex layout X Y [Z] W ARGB [fog] U V (format `0xffc36c10`
+for a line, `0xffc36c00` for a point; Z adds 0x8000), W = 1 / clip w (C:persp), U/V = s, t unscaled, the positions as the
+untextured line and point (x and height - 1 - y of the truncated window position: `tline:4.5:4.25:..:60.75:40.5` ->
+(4, 59), (60, 23)). A stippled textured line (`enable:0x0B24` with `tline:`) sets 0x2c04 bits 11, 8 and 10 and the draw
+word's restart bit 20; a wide textured line is the untextured wide line's records with the texture words. The texture
+blocks are the triangles' (once per state and submission). Builder `gpuhist_trident_xp_tex_prim_words`; the kernel
+verifier admits texture on lines (stippled too) and points; the chip model samples a line's s, t perspective-correct per
+stepped pixel and a point with the magnification filter (exact-chip item 23).
+
+### XP wide points
+
+`ps:N,point:` (N = 2, 3, 4, 5, 8 at integer, half and near-half positions) and `ps:3,tpoint:`: the ICD writes the state
+once and then N x N one-pixel points, each its own format word, draw word `0xffe08081` and vertex, rows top to bottom
+(vendor y ascending) and each row left to right, from the top-left pixel of OpenGL 1.1's square (section 3.3; the
+rule `gpuhist_trident_blade_point_origin` already computes for the Blade): `ps:3` at (20, 30) -> x 19..21, vendor y 32..34;
+`ps:2` at (20, 30) -> x 19, 20, y 33, 34; every point carries the same Z, colour, fog and W/U/V. Builder
+`gpuhist_trident_xp_point_grid_words` (sizes 1..8); the verifier admits up to 64 points after the record's state, each with
+the record's own format word.
+
+### XP wide lines (correction of round 4)
+
+`lw:1..6` x four directions on both ICDs: the XP ICD's minor offsets, in its own coordinates, run from -(w >> 1) on an
+x-major line (along height - 1 - y: w = 2 rows 58, 59 for a line at vendor row 59) and from -((w + 1) >> 1) on a y-major
+line (along x: w = 3 columns 2..4 for a line at x 4); the Blade ICD's from -((w - 1) >> 1) on both (round 4). Round 4's
+glue used the Blade rule for the XP, one row or column off for even widths (x-major) and odd widths (y-major); the glue
+now follows each ICD.
+
+### XP BLEND on ALPHA, LUMINANCE_ALPHA and INTENSITY
+
+The vendor's words for these formats are `0x04d01212` with 0x2d00 bit 28 (round 6). OpenGL 1.1 table 3.18 gives BLEND on
+ALPHA as C = Cf, A = Af At, which is MODULATE on ALPHA: CiukiOS sends the vendor's own MODULATE A8 record (`0x00204000`,
+`0x04001114`) and the builder refuses the vendor's A8 BLEND word (its colour would read an A8 texel's colour). On
+LUMINANCE_ALPHA and INTENSITY the vendor's words give GL's colour and keep the fragment alpha where the table takes Af At
+or the intensity blend; the builder and verifier admit them, and the glue sends them only where nothing reads the alpha
+result (no alpha test, no SRC_ALPHA/ONE_MINUS_SRC_ALPHA/SRC_ALPHA_SATURATE factor, a drawable without alpha bits), so the
+image equals GL's; Mesa draws the other cases (exact-chip item 26).
 
 ## Execution in CiukiOS
 
@@ -546,5 +603,12 @@ engines as strip records.
     RE's sampling step for textured lines (u = U / W at walked step i).
 22. Round 6, Blade -z=32 against -z=24 on the same 0x21d8: at most one compare reading is the silicon's.
 
+23. Round 7, XP textured lines and points: the engine's sampling step along a line and its LOD for lines and points
+    (the chip model: perspective-correct s, t per stepped pixel, LOD from one step; points magnified).
+24. Round 7, XP wide points: the coverage of each one-pixel point command (the round-4 point rule).
+25. Round 7, XP wide lines: the vendor's asymmetric offsets on y-major lines, copied as sent.
+26. Round 7, XP BLEND on A8L8/I8: the fragment-alpha reading of the vendor's word (sent only where no alpha is read).
+
 Documents only the owner could provide: Trident's CyberBlade XP/XP4/Blade3D programming manuals; a register
-trace of the vendor driver on a real 9880/8500/9910.
+trace of the vendor driver on a real 9880/8500/9910; the Windows 9x Blade display drivers (their pixel-format lists,
+for a 24- or 32-bit Z Blade visual).

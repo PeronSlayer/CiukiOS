@@ -147,6 +147,9 @@ class TridentModule(unittest.TestCase):
     def test_round6_blade_32(self): self.run_scenario('r6-blade32')
     def test_round6_xp_32(self): self.run_scenario('r6-xp32')
     def test_round6_xp_16(self): self.run_scenario('r6-xp16')
+    # round 7: XP textured lines/points, wide points (the vendor's grid), wide lines, BLEND on ALPHA/LUMINANCE_ALPHA
+    def test_round7_xp_32(self): self.run_scenario('r7-xp32')
+    def test_round7_xp_16(self): self.run_scenario('r7-xp16')
     def test_window(self): self.run_scenario('window')
     def test_refusals(self): self.run_scenario('refuse')
     def test_probe(self): self.run_scenario('probe')

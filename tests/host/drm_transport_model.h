@@ -17,6 +17,12 @@
  *  - the rest (OPEN, CLOSE, PRESENT, transfers): a lease's request goes
  *    through drm_dispatch_lease, as display_present_drm_control's does
  *    (round 5: an OPEN of the leased mode may be laid out for a page flip).
+ *  - fx-gpuhist round 23: a request under a 3D add-in board's token (CIUKI_DRM_VOODOO_TOKEN, opengl32's board probe
+ *    sdk/win32/opengl32/voodoo_board.c) never reaches the display service in the production transport:
+ *    w32_render3d_call hands it to display_addin_route first (src/kernel/drivers/video/addin.c), which answers ENODEV
+ *    while no board module is bound ("Tokens stay recognized while the optional module is absent: clients get ENODEV
+ *    rather than sending a private protocol to the primary display"). The model does the same and counts it apart
+ *    (addin_probes), so `controls` keeps counting the family's own CONTROL copies, which the wire tests assert on.
  * One address space here: a user address is the pointer itself (only a
  * 32-bit build sends CONTROL_REF). DRM_MODEL_NO_REPLY=1 in the environment
  * skips the copy back, as the transport did before round 5, so a test can
@@ -29,7 +35,7 @@
 #include <string.h>
 #include "src/kernel/drivers/video/drm/drm.h"
 static struct {
-    unsigned controls, refs, ioctl_refs, replies, vblank_waits, ages;
+    unsigned controls, refs, ioctl_refs, replies, vblank_waits, ages, addin_probes;
     uint64_t copied, replied, data_read, data_written;
 } drm_model;
 static int drm_model_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
@@ -59,6 +65,11 @@ static int drm_model_no_reply(void)
 static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct ciuki_w32_render3d_args *a, void *data,
                               const struct fb_device *fb, bool lease)
 {
+    if (a->action == CIUKI_R3D_DRM && a->token == CIUKI_DRM_VOODOO_TOKEN) {
+        drm_model.addin_probes++;
+        a->result = 0; a->error = 19;   /* ENODEV, addin.c display_addin_route with no bound board */
+        return -19;
+    }
     if (a->kind == CIUKI_DRM_CONTROL && a->bytes && data) {
         void *k = malloc(a->bytes);
         assert(k);

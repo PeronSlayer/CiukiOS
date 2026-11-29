@@ -219,7 +219,10 @@ static int pin_resources(void *ctx, unsigned owner, unsigned generation, const u
 static int unpin_resources(void *ctx, void *pin)
 {
     (void)ctx;
-    assert(device.resource_callback && pin == &m.pinned_target && m.resources_pinned && m.revokes);
+    /* a reuse of the slot (device.preparing) or, since fx-gpuhist round 23, the release of a REFUSED stream's pin
+     * (also inside the preparation) comes after an idle proof; every other unpin follows the owner's revoke */
+    assert(device.resource_callback && pin == &m.pinned_target && m.resources_pinned &&
+           ((device.preparing && m.idles) || m.revokes));
     m.resources_pinned = false; ++m.resource_unpins;
     return 0;
 }
@@ -426,22 +429,31 @@ static void reserved_resources(unsigned chip)
             memcpy(device.buffers[0].staging, m.expected, sizeof(m.expected));
         }
         struct gpuhist_trident_surface *s = depth ? &m.target.depth : &m.target.colour;
+        const unsigned good_bytes = s->bytes;
         s->bytes = m.target.framebuffer_bytes - 4096 - s->offset + 1;
         assert(submit() == -EINVAL && m.verifies == 1 && !m.publications && !m.nwrites);
         assert(!device.buffers[0].pending && !device.dma->this_buffer);
-        assert(m.resources_pinned && m.resource_pins == 1 && !m.resource_unpins);
+        /* fx-gpuhist round 23 (lead decision 4): the refused stream's pin is let go (after an idle proof) and the device is
+         * NOT quarantined; the next, valid stream of the same file is served and its pin is the one the retention
+         * checks below hold. */
+        assert(!m.resources_pinned && m.resource_pins == 1 && m.resource_unpins == 1 && !device.quarantined &&
+               !device.error && !device.buffers[0].resource_pin);
+        s->bytes = good_bytes;
+        m.verifies = m.publications = m.copies = 0; /* the model counts one stream */
+        assert(!submit() && m.nwrites == m.pairs && !device.quarantined);
+        assert(m.resources_pinned && m.resource_pins == 2 && m.resource_unpins == 1);
         m.revoke_error = -EIO;
         assert(dri1_server_preclose(&server) == -EIO);
-        assert(device.platform && server.device && m.resources_pinned && !m.resource_unpins);
+        assert(device.platform && server.device && m.resources_pinned && m.resource_unpins == 1);
         /* Loss prevents new submissions, but cannot discard the pin or
          * keep retained cleanup from retrying without any allocations. */
         m.alive = false;
         m.alloc_fault = m.alloc_calls + 1;
         unsigned allocations = m.alloc_calls;
         finish();
-        assert(m.alloc_calls == allocations && m.resource_unpins == 1);
+        assert(m.alloc_calls == allocations && m.resource_unpins == 2);
     }
-    puts("Trident reserved-tail submission: independent colour/depth bounds, no publication/MMIO, failed revoke retention and allocation-free cleanup after loss PASS");
+    puts("Trident reserved-tail submission: independent colour/depth bounds, no publication/MMIO, refused stream releases its pin without quarantine, failed revoke retention and allocation-free cleanup after loss PASS");
 }
 
 static void failures(unsigned chip)

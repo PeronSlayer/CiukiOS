@@ -664,6 +664,35 @@ static void gl3d_window_drm(void)
     struct ciuki_w32_render3d_args rd=up;rd.kind=CIUKI_DRM_READ;assert(drm_call(&rd,row,50,true)==-EPERM);
     up.format=CIUKI_DRM_BACK;assert(!drm_call(&up,row,50,true) && !memcmp(chip.frame+info.back,row,sizeof(row)));
     up.format=CIUKI_DRM_TEXTURE;assert(!drm_call(&up,row,50,true));
+    /* round 22: the desktop's exposure repaint (R3D_WINDOW_REPAINT) shows the last completed frame from the back plane, the one
+     * picture of this family: it copies only while the client has not begun the next frame (a stream ran, or the CPU painted the
+     * plane, since its last swap); the client's own swap, which never carries the flag, completes the frame */
+    {
+        struct render3d_window rp=w,swap_w=w;
+        const unsigned copy=6u+10u+H;
+        rp.flags=R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT;swap_w.flags=R3D_WINDOW_RELEASE;
+        pa.resource=CIUKI_DRM_FRONT;
+        assert(drm_present_window(&svc,50,&pa,&fake.fb,&rp)==-EAGAIN);                    /* the upload above painted the plane since the last swap */
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&swap_w));                       /* the client's swap completes that frame */
+        before=chip.writes;                                                              /* a whole frame: repaint copies it */
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&rp) && chip.writes==before+copy);
+        n=g3_stream(pairs,&v);c.bytes=n*8u;assert(!drm_call(&c,pairs,50,true));          /* the client begins the next frame */
+        before=chip.writes;
+        assert(drm_present_window(&svc,50,&pa,&fake.fb,&rp)==-EAGAIN && chip.writes==before);   /* a partial frame: nothing is written */
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&swap_w) && chip.writes==before+copy);   /* its own swap shows the frame whole */
+        before=chip.writes;
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&rp) && chip.writes==before+copy);       /* complete again: repaint copies */
+        up.format=CIUKI_DRM_BACK;before=chip.writes;                                     /* the CPU paints the back plane (a software fallback) */
+        assert(!drm_call(&up,row,50,true));
+        assert(drm_present_window(&svc,50,&pa,&fake.fb,&rp)==-EAGAIN);
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&swap_w) && !drm_present_window(&svc,50,&pa,&fake.fb,&rp));
+        up.format=CIUKI_DRM_DEPTH;assert(!drm_call(&up,row,50,true));                    /* depth is not a picture: no dirt */
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&rp));
+        up.format=CIUKI_DRM_BACK;assert(drm_call(&rd,row,50,true)==-EPERM);              /* (the screen plane read stays refused) */
+        rd.format=CIUKI_DRM_BACK;assert(!drm_call(&rd,row,50,true));                     /* a read of the back plane is no dirt either */
+        assert(!drm_present_window(&svc,50,&pa,&fake.fb,&rp));
+        rd.format=CIUKI_DRM_FRONT;
+    }
     /* the desktop keeps drawing: its own 2D operations do not end a windowed session, and use the objects given back */
     struct fb_rect r={10,10,8,8};
     exclusive=true;int fe=o->fill_rect(o->ctx,&r,0x7fff);exclusive=false;
@@ -809,10 +838,16 @@ static void gl3d_utah_window(void)
     win_desktop.count=0;++win_stamp;before=chip.writes;
     assert(!ciuki_riva_drm_present_window(CIUKI_DRM_BACK,out) && out[0]==0 && chip.writes>before);   /* only the hand-back */
     win_desktop=(struct render3d_window){.x=100,.y=50,.count=2,.box={{100,50,300,250},{300,50,420,150}}};
-    /* CPU access: the client's back plane is readable and writable through the library, the screen plane is not (and is never marked dirty) */
+    /* CPU access: the client's back plane is readable and writable through the library; round 22: the window's FRONT plane IS that plane
+     * (riva_wire.c layout_of names the back plane for it), so plane 0 is the same access, and the screen plane is never asked of the kernel
+     * (it would be -EPERM) nor marked dirty */
     assert(!cfg.transport.cpu_plane(cfg.transport.ctx,1,10) && !cfg.transport.cpu_plane(cfg.transport.ctx,2,10));
-    assert(cfg.transport.cpu_plane(cfg.transport.ctx,0,10)==-EPERM);
-    ciuki_riva_client_stats(&st);assert(st.errors>=1);
+    ciuki_riva_client_stats(&st);
+    {
+        const unsigned errors=st.errors;
+        assert(!cfg.transport.cpu_plane(cfg.transport.ctx,0,10));
+        ciuki_riva_client_stats(&st);assert(st.errors==errors);
+    }
     /* a lease client of the same adapter is no window: the window's session ended first */
     /* the transport's reap ends the session; the next grant of the window (a new generation of the drawable) is opened with the request again */
     drm_reap(&svc,rb_gone);

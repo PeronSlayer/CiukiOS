@@ -221,6 +221,19 @@ int i915_port_present_gtt(struct linuxdrm_file *, uint32_t handle, uint64_t offs
  * errors. */
 int i915_port_present_blt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
                           uint32_t height, uint32_t cpp);
+/* fx-gpuhist round 24 (lead decision 4): a window's present, the same X
+ * server copy through the window's clip (I830DRI2CopyRegion with the
+ * region's extents for the scan-line wait, CopyArea through the clip: one
+ * XY_SRC_COPY_BLT per box, as UXA's uxa_copy_n_to_n runs intel_uxa_copy per
+ * box), one batch, the copy awaited. The client's plane is width x height
+ * pixels from byte `offset` of `handle`; rect[i] = {source x, y in that
+ * plane, destination x, y on the initial plane object, width, height}, each
+ * inside both. 1..I915_PORT_PRESENT_RECTS rectangles; the errors of
+ * i915_port_present_blt (-ENODEV: no initial plane object, use
+ * i915_port_present_gtt per rectangle). */
+#define I915_PORT_PRESENT_RECTS 32u
+int i915_port_present_blt_rects(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch,
+                                uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

@@ -74,11 +74,21 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+/* fx-gpuhist round 24: the kernel's windowed swap (unichrome/mesa_owner.c present_window ->
+ * unichrome3d_backend.c uc3d_mesa_present_rects, one 2D copy per box): the client's front plane into the drawable's
+ * boxes, admitted against the window and the screen. */
+static unsigned window_copies;
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    (void)p;
+    assert(fb->generation==model.generation && fb->bpp==32 && fb->width==1024 && plane==CIUKI_DRM_FRONT);
+    assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,640,480));
+    window_copies+=w->count;return 0;
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a,&fb,&window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     return drm_model_dispatch(model.service,10,a,data,&fb,lease);
 }
 static void triangle(void) {
@@ -92,7 +102,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,
+    const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,
         command_ref,uc_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
@@ -105,6 +115,10 @@ int main(int argc,char **argv) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("Unichrome", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: the window case opened and closed one hardware client; its two swaps were two copies of
+     * two boxes each, no full-screen PRESENT. The counters below start after it. */
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents);
+    model.opens=model.closes=0;model.gpu.triangles=model.gpu.blits=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];

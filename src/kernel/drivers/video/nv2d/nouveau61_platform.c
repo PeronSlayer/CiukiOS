@@ -1066,15 +1066,19 @@ static int lease_layout(void *ctx, const struct render3d_service *s, const struc
  * an io_map of its heap range) and the rows copied in one presenter
  * section; the 2D engine is lent to this port, so the CPU is the scanout's
  * only writer meanwhile. */
-static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
-                      const struct ciuki_drm_info *lease)
+/* fx-gpuhist round 24: the copy of present_bo generalised to rectangles
+ * (adapter.h present_window_bo): rect[i] = {source x, y in the object's
+ * plane, destination x, y on the scanout, width, height}, every rectangle
+ * inside the plane (r) and the scanout (checked here again). The lease's
+ * present is the one rectangle {0, 0, 0, 0, min(width), min(height)}. */
+static int present_rects(struct linuxdrm_file *file, const struct ciuki_drm_present *r, uint32_t generation,
+                         const uint32_t (*rect)[6], unsigned count)
 {
-    (void)ctx;
     const struct fb_device *fb = &nv.view.fb;
-    if (!nv.loaded || nv.lost || !nv.port || !fb->mapped || fb->windowed || fb->generation != lease->generation)
-        return -ENODEV;
-    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->cpp * 8u != fb->bpp)
-        return -EINVAL;
+    for (unsigned i = 0; i < count; i++)
+        if (rect[i][0] + (uint64_t)rect[i][4] > r->width || rect[i][1] + (uint64_t)rect[i][5] > r->height ||
+            rect[i][2] + (uint64_t)rect[i][4] > fb->width || rect[i][3] + (uint64_t)rect[i][5] > fb->height)
+            return -EINVAL;
     struct { uint32_t handle, flags; } prep = { r->handle, 0 };
     int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);
     void *pin = NULL;
@@ -1087,13 +1091,16 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         if (e == -EIO || e == -ETIMEDOUT) { nv.r3.last_error = e; lose(); }
         return e;
     }
-    e = fbdev_render3d_enter(lease->generation);
+    e = fbdev_render3d_enter(generation);
     if (!e) {
-        uint32_t rows = r->height < fb->height ? r->height : fb->height;
-        uint32_t bytes = (r->width < fb->width ? r->width : fb->width) * r->cpp;
         const uint8_t *src = (const uint8_t *)view.pixels + r->offset;
-        for (uint32_t y = 0; y < rows; y++)
-            memcpy(fb->mapped + (size_t)y * fb->pitch, src + (size_t)y * r->pitch, bytes);
+        for (unsigned i = 0; i < count; i++) {
+            size_t bytes = (size_t)rect[i][4] * r->cpp;
+            const uint8_t *from = src + (size_t)rect[i][1] * r->pitch + (size_t)rect[i][0] * r->cpp;
+            uint8_t *to = fb->mapped + (size_t)rect[i][3] * fb->pitch + (size_t)rect[i][2] * r->cpp;
+            for (uint32_t y = 0; y < rect[i][5]; y++)
+                memcpy(to + (size_t)y * fb->pitch, from + (size_t)y * r->pitch, bytes);
+        }
         fbdev_render3d_leave();
     }
     linuxdrm_ciuki_present_view_end(file, &view);
@@ -1101,6 +1108,43 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     if (e) nv.r3.present_failures++;
     else nv.r3.presents++;
     return e;
+}
+
+static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
+                      const struct ciuki_drm_info *lease)
+{
+    (void)ctx;
+    const struct fb_device *fb = &nv.view.fb;
+    if (!nv.loaded || nv.lost || !nv.port || !fb->mapped || fb->windowed || fb->generation != lease->generation)
+        return -ENODEV;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->cpp * 8u != fb->bpp)
+        return -EINVAL;
+    const uint32_t whole[1][6] = { { 0, 0, 0, 0, r->width < fb->width ? r->width : fb->width,
+                                     r->height < fb->height ? r->height : fb->height } };
+    return present_rects(file, r, lease->generation, whole, 1);
+}
+
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (adapter.h present_window_bo): the recorded object's
+ * rectangles into the window's visible boxes with present_bo's CPU copy
+ * (the 2D engine is lent to the module; the CPU is the scanout's only writer
+ * inside the presenter section), the same writers' wait and pin. The screen
+ * the kernel names must be this owner's scanout. No box: nothing of this
+ * owner is in flight (every copy completed inside its request). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
+                             const struct ciuki_drm_info *lease, const struct fb_device *screen,
+                             const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    const struct fb_device *fb = &nv.view.fb;
+    if (!nv.loaded || nv.lost || !nv.port || !fb->mapped || fb->windowed || fb->generation != lease->generation)
+        return -ENODEV;
+    if (!screen || screen->generation != fb->generation || screen->width != fb->width || screen->height != fb->height ||
+        screen->bpp != fb->bpp || r->cpp * 8u != fb->bpp) return -EACCES;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > R3D_WINDOW_BOXES)
+        return -EINVAL;
+    if (!count) return 0;
+    return present_rects(file, r, lease->generation, rect, count);
 }
 
 static bool qualified(void *dev, uint32_t generation) { (void)dev; return r3_qualified(generation); }
@@ -1131,7 +1175,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     if (nv.consumer) return -EBUSY;
     render3d_init(s, host, generation, backend(), &nv, (struct render3d_extent){0, 0});
     nv.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = nv61_device(nv.port), .ctx = NULL,
-                                              .layout = lease_layout, .present_bo = present_bo };
+                                              .layout = lease_layout, .present_bo = present_bo,
+                                              .present_window_bo = present_window_bo };   /* fx-gpuhist round 24 */
     /* The clients' MAP/UNMAP of the module's buffer objects (libdrm
      * nouveau_bo_map: drm_mmap of the GEM fake offset) as device areas of
      * the calling process (linuxdrm/kernel.c, lead decision D2 as amended):

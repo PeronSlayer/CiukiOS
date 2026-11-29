@@ -70,5 +70,22 @@ static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=c
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     struct uc_client *m=ctx;return uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
-const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named private plane copied by the 2D engine
+ * into the window's visible boxes (Mesa 7.11.2 via_ioctl.c viaDoSwapBuffers,
+ * one copy per cliprect), under the owner section and guard proof of
+ * present_plane. No box: the guard proof and idle drain alone. The copy is
+ * synchronous (R3D_WINDOW_RELEASE / R3D_WINDOW_ASYNC complete on return) and
+ * FRONT stays intact for R3D_WINDOW_REPAINT. A refused box set touches
+ * nothing; engine faults are the owner's (unichrome3d_backend.c quarantine). */
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct uc_client *m=ctx;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height)) return -EINVAL;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    return uc3d_mesa_present_rects(m->device,&m->config,fb,plane==CIUKI_DRM_BACK?m->config.back:m->config.front,
+                                   rect,drm_window_rects(w,rect));
+}
+const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,
     control_ref,uc_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};

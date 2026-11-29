@@ -98,6 +98,12 @@ struct dri1_dma_platform {
      * execution, selected from these SAME immutable kernel snapshots.
      * Never retain either input pointer. A nonnull output is retained even
      * on failure (partial acquisition); NULL on success is an error.
+     * fx-gpuhist round 23: a REFUSAL (-EINVAL, -EPERM, -ERANGE, -EOVERFLOW,
+     * -ENOSPC, -EOPNOTSUPP) of the client's stream, here or from verify, fails
+     * only that request: the core proves idle, unpins the buffer's token and
+     * returns the refusal; the device is not quarantined. Any other failure
+     * with a token attached (an unknown or positive code: a fault) still
+     * quarantines with the token retained.
      * Tokens own independent references and outlive submission/completion.
      * Paired callbacks are optional only for independent core users; the
      * historical physical owner requires both. No callback grants authority
@@ -160,6 +166,8 @@ int dri1_dma_quiesce(drm_device_t *);
 int dri1_dma_idle(drm_device_t *);
 int dri1_dma_revoke(drm_device_t *, unsigned owner);
 int dri1_dma_reclaim(drm_device_t *, unsigned owner);
+/* Round 22: full idle proof, then the resource pins of the owner's buffers are released (the grants stay). */
+int dri1_dma_unpin(drm_device_t *, unsigned owner);
 int dri1_dma_begin(drm_device_t *, unsigned owner);
 /* Family wrappers pair these on EVERY exit after successful begin. The
  * shared server's lock is required while copying/verifying/executing, not

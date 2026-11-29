@@ -22,8 +22,10 @@ full-screen lease:
   plane (source = box - window origin) through the hardware clip into the screen, then hands the 2D objects back.
   The module's own swap (`cm_swap`) is flush + drain only (no `RivaSwapBuffers` blit: its blit would write the screen
   plane at drawable-relative coordinates).
-- Only double-buffered contexts exist for windows (`cm_device_context` and `ciuki_utah_context_create` both refuse the
-  others), because the front plane is the screen. `cm_device_window_present` answers 1 for a rendering device.
+- Round 22: single-buffered window contexts exist too, and `glDrawBuffer(GL_FRONT)` works: a window's FRONT plane is the screen, which
+  the client may neither draw on nor read, so the module's layout of a windowed session names the back plane for the front plane as well
+  (`riva_wire.c layout_of`; `riva_client.c` keeps one shadow for the two names), and opengl32 presents a front-buffer flush through the
+  same PRESENT_WINDOW. (Rounds 20-21 refused single-buffered window contexts.) `cm_device_window_present` answers 1 for a rendering device.
 - The kernel forgets the surfaces, the triangle object's state and the clip after each windowed request (its
   hand-back resets the verifier). `riva_glue.c` keeps the last of each and replays them at the head of every stream
   after the first of a windowed session (11 pairs, 13 with a clip the driver had set). The driver's own caches stay
@@ -81,11 +83,13 @@ See `build/codex/gpuhist-riva-windowed-report.md` (commands, exit codes, mutatio
 
 - Closed in round 21 (see `build/codex/gpuhist-riva-windowed-report.md`): opengl32 reaches the module from a process whose FIRST context is a
   window (a metadata QUERY names family 16; `riva_wgl_test.c window-first`), a 15/16-bit desktop takes the window branch for this family
-  (`window`), and a single-buffered window context is refused by the module and gives its GPU region back to USER (`window`: region released 1).
-- The desktop's exposure repaint copies the back plane, which holds a partly drawn frame while the client draws the next
-  one (the family has no private front plane in a windowed session); a visible flicker is possible (report, gap 3).
-- Front-buffer drawing in a window context (`glDrawBuffer(GL_FRONT)`) is refused (the verifier, the CPU transfer): the
-  stream is dropped and the error is recorded.
+  (`window`), and (round 21 only, superseded by round 22 below) a single-buffered window context was refused by the module and gave its GPU region back to USER.
+- Closed in round 22 (docs/design/gpu-historical-ports.md "Round 22"): the exposure repaint no longer copies a partly drawn frame (the desktop's
+  repaint carries `R3D_WINDOW_REPAINT`; the frontend refuses it with `-EAGAIN` while the back plane holds a frame the client has begun, and the
+  client's own swap follows), and front-buffer drawing in a window context draws and shows the window's picture.
+- What stays: a double-buffered window that draws the front buffer after a swap draws onto the plane its next frame clears; between the repaint
+  being skipped and the client's next swap the exposed part shows what the screen held (no private front plane: a fourth screen-sized plane does
+  not fit 4 MiB boards at 800x600 and above).
 - Exact chip: the per-request 2D hand-back sharing the engine with the desktop's accelerator (round 19 ledger item), the
   blit's source/destination offset rule on silicon, hardware clip behaviour at box edges, `rivaSyncPix` behaviour after the
   hand-back.

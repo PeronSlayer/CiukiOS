@@ -196,7 +196,8 @@ enum {
     o_ColorMask = 210, o_DepthMask = 211, o_Disable = 214, o_Enable = 215, o_Finish = 216, o_Flush = 217,
     o_AlphaFunc = 240, o_BlendFunc = 241, o_DepthFunc = 245, o_PixelStorei = 250, o_ReadPixels = 256,
     o_Frustum = 289, o_LoadIdentity = 290, o_MatrixMode = 293, o_Ortho = 296, o_Viewport = 305,
-    o_BindTexture = 307, o_DeleteTextures = 327, o_GenTextures = 328
+    o_BindTexture = 307, o_DeleteTextures = 327, o_GenTextures = 328,
+    o_GetError = 261, o_GetString = 275, o_GetTexParameteriv = 283   /* round 7 */
 };
 
 #define GL_TRIANGLES 4
@@ -635,6 +636,33 @@ static void run_scene(const char *s)
         /* round 6: "wrap:s:t" wrap modes of the bound texture */
         GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLint)strtol(s + 5, NULL, 0));
         GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLint)strtol(strchr(s + 5, ':') + 1, NULL, 0));
+    } else if (!strcmp(s, "strings")) {
+        /* round 7: what the ICD offers (GL_VENDOR, GL_RENDERER, GL_VERSION, GL_EXTENSIONS) */
+        static const unsigned names[4] = { 0x1F00, 0x1F01, 0x1F02, 0x1F03 };
+        for (int k = 0; k < 4; k++) {
+            const char *v = ((const char *(W32 *)(GLenum))dispatch[o_GetString])(names[k]);
+            char line[2048];
+            snprintf(line, sizeof line, "%#x=%s", names[k], v ? v : "(null)");
+            capture_note("string", line);
+        }
+    } else if (!strcmp(s, "geterror")) {
+        /* round 7: glGetError after the preceding scenes (an enum the ICD does not know is GL_INVALID_ENUM) */
+        char line[64];
+        snprintf(line, sizeof line, "%#x", ((unsigned (W32 *)(void))dispatch[o_GetError])());
+        capture_note("error", line);
+    } else if (!strncmp(s, "gettexparam:", 12)) {
+        /* round 7: "gettexparam:pname" glGetTexParameteriv of the bound 2D texture */
+        GLint v[4] = { -1, -1, -1, -1 };
+        ((void (W32 *)(GLenum, GLenum, GLint *))dispatch[o_GetTexParameteriv])(GL_TEXTURE_2D,
+            (GLenum)strtoul(s + 12, NULL, 0), v);
+        char line[64];
+        snprintf(line, sizeof line, "%s=%#x", s + 12, (unsigned)v[0]);
+        capture_note("texparam", line);
+    } else if (!strncmp(s, "lightmodel:", 11)) {
+        /* round 7: "lightmodel:pname:value" glLightModeli (GL 1.2 GL_LIGHT_MODEL_COLOR_CONTROL 0x81F8 with
+         * GL_SEPARATE_SPECULAR_COLOR 0x81FA) */
+        ((void (W32 *)(GLenum, GLint))dispatch[165])((GLenum)strtoul(s + 11, NULL, 0),
+                                                    (GLint)strtol(strchr(s + 11, ':') + 1, NULL, 0));
     } else if (!strncmp(s, "texenv:", 7)) {
         GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)strtol(s + 7, NULL, 0));
     } else if (!strncmp(s, "texquad:", 8)) {

@@ -78,18 +78,23 @@ static uint32_t xp_env_word(unsigned env, unsigned f)
     case TRIDENT_XP_ENV_REPLACE:
         return f == TRIDENT_XP_TEX_A8 ? 0 : xp_format_alpha(f) ? 0x04002224u : 0x04002212u;
     case TRIDENT_XP_ENV_BLEND:   /* round 6, texenvcolor: x tex: captures */
+        /* round 7: also the vendor's own A8L8 and I8 words (bit 28, fragment alpha: the glue uses them only where the
+         * alpha result is not observable); A8 stays refused (its colour reads an A8 texel's undefined colour, and
+         * GL's BLEND on ALPHA equals MODULATE, which the glue sends instead) */
         return f == TRIDENT_XP_TEX_ARGB4444 || f == TRIDENT_XP_TEX_ARGB1555 ? 0x04d01214u :
-               f == TRIDENT_XP_TEX_RGB565 || f == TRIDENT_XP_TEX_L8 ? 0x04d01212u : 0;
+               f == TRIDENT_XP_TEX_RGB565 || f == TRIDENT_XP_TEX_L8 || f == TRIDENT_XP_TEX_AL88 ||
+               f == TRIDENT_XP_TEX_I8 ? 0x04d01212u : 0;
     default: return 0;
     }
 }
-/* 0x2d00 bits 31-8: bit 21 for MODULATE (round 6: and BLEND) with a format that has alpha, bit 28 otherwise; the
- * format byte. */
+/* 0x2d00 bits 31-8: bit 21 for MODULATE with a format that has alpha and for BLEND on 4444/1555 (round 6), bit 28
+ * otherwise (round 7: the vendor's BLEND on A8L8 and I8 sets bit 28); the format byte. */
 static uint32_t xp_format_word(const struct gpuhist_trident_xp_texture *x)
 {
-    return ((x->env == TRIDENT_XP_ENV_MODULATE || x->env == TRIDENT_XP_ENV_BLEND) && xp_format_alpha(x->format) ?
-            0x00200000u : 0x10000000u) |
-           xp_format_byte[x->format] << 8;
+    const int alpha21 = x->env == TRIDENT_XP_ENV_MODULATE ? xp_format_alpha(x->format) :
+                        x->env == TRIDENT_XP_ENV_BLEND &&
+                        (x->format == TRIDENT_XP_TEX_ARGB4444 || x->format == TRIDENT_XP_TEX_ARGB1555);
+    return (alpha21 ? 0x00200000u : 0x10000000u) | xp_format_byte[x->format] << 8;
 }
 /* A level's size field in a 16-bit half of 0x2d98.. / 0x2db0..: log2 << 12 | size (16 -> 0x4010, 1 -> 0x0001). */
 static uint32_t xp_size_field(unsigned log2) { return log2 << 12 | 1u << log2; }
@@ -190,6 +195,15 @@ int gpuhist_trident_xp_tex_words(const struct gpuhist_trident_target *t, const s
     return xp_record(t, st, TRIDENT_XP_TRIANGLE, v, tc, fog, out, capacity);
 }
 
+int gpuhist_trident_xp_tex_prim_words(const struct gpuhist_trident_target *t, const struct gpuhist_trident_xp_state *st,
+                                      unsigned primitive, const struct gpuhist_trident_vertex *v,
+                                      const struct gpuhist_trident_xp_texcoord *tc, const uint8_t *fog, uint32_t *out,
+                                      unsigned capacity)
+{
+    if (!st || !st->texture || !tc) return -EINVAL;
+    return xp_record(t, st, primitive, v, tc, fog, out, capacity);
+}
+
 static int xp_texcoord_ok(const struct gpuhist_trident_xp_texcoord *c)
 {
     return isfinite(c->w) && isfinite(c->u) && isfinite(c->v) && c->w > 0 && fabsf(c->u) < 32768.f &&
@@ -205,8 +219,8 @@ static int xp_record(const struct gpuhist_trident_target *t, const struct gpuhis
     unsigned n = 0;
     if (!t || !st || !v || !out || primitive > TRIDENT_XP_POINT || st->fog > 1 || (st->fog && !fog))
         return -EINVAL;
-    if (st->texture > 1 || st->texture_resident > 1 || (st->texture && (primitive != TRIDENT_XP_TRIANGLE || !tc)))
-        return -EINVAL;
+    /* round 7 (tline:, tpoint: on tridicdf.dll): textured lines and points too, the triangle's vertex layout */
+    if (st->texture > 1 || st->texture_resident > 1 || (st->texture && !tc)) return -EINVAL;
     if (st->line_stipple > 1 || st->stipple_reset > 1 || st->polygon_stipple > 1 ||
         (st->line_stipple && (primitive != TRIDENT_XP_LINE || st->stipple_factor < 1 || st->stipple_factor > 256)) ||
         (st->polygon_stipple && primitive != TRIDENT_XP_TRIANGLE))
@@ -316,6 +330,39 @@ static int xp_record(const struct gpuhist_trident_target *t, const struct gpuhis
     if (n != words) return -EINVAL;
     memcpy(out, w, n * sizeof(*w));
     return (int)n;
+}
+
+/* ---- fx-tridentxp round 7: points wider than one pixel ------------------------------------------------------ */
+int gpuhist_trident_xp_point_grid_words(const struct gpuhist_trident_target *t,
+                                        const struct gpuhist_trident_xp_state *st,
+                                        const struct gpuhist_trident_vertex *v,
+                                        const struct gpuhist_trident_xp_texcoord *tc, const uint8_t *fog,
+                                        unsigned size, uint32_t *out, unsigned capacity)
+{
+    if (!t || !st || !v || !out || !size || size > GPUHIST_TRIDENT_XP_POINT_SIZE_MAX || (st->texture && !tc) ||
+        (!st->texture && tc) || !isfinite(v->x) || !isfinite(v->y) || v->x < 0 || v->y < 0 ||
+        v->x + (float)(size - 1) > (float)t->width || v->y + (float)(size - 1) > (float)t->height + .125f)
+        return -EINVAL;
+    uint32_t head[GPUHIST_TRIDENT_XP_TEX_RECORD_MAX];
+    int n = xp_record(t, st, TRIDENT_XP_POINT, v, tc, fog, head, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+    if (n <= 0) return n ? n : -EINVAL;
+    /* the point record ends with the format word, the draw word and the vertex */
+    const unsigned per = 3 + (st->z_test ? 1 : 0) + (st->fog ? 1 : 0) + (tc ? 3 : 0), group = 2 + per;
+    const unsigned total = (unsigned)n + (size * size - 1) * group;
+    if ((unsigned)n < group || capacity < total) return -ENOSPC;
+    memcpy(out, head, (size_t)n * sizeof(*head));
+    const uint32_t *tmpl = head + n - group;
+    unsigned at = (unsigned)n;
+    /* ps:N,point: on tridicdf.dll: the rows of the square top to bottom (vendor y ascending), each row left to
+     * right; every point carries the same Z, colour, fog and W/U/V (ps:3,tpoint:) */
+    for (unsigned k = 1; k < size * size; ++k) {
+        const float x = v->x + (float)(k % size), y = v->y + (float)(k / size);
+        memcpy(out + at, tmpl, group * sizeof(*tmpl));
+        memcpy(out + at + 2, &x, 4);
+        memcpy(out + at + 3, &y, 4);
+        at += group;
+    }
+    return (int)at;
 }
 
 /* ---- fx-tridentxp round 4 -------------------------------------------------------------------------- */

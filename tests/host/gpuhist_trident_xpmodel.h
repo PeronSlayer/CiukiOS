@@ -302,6 +302,9 @@ static void xpm_point(struct xpm *m, const uint32_t *vw)
     ++m->points;
     double S[4];
     for (unsigned q = 0; q < 4; ++q) S[q] = p[0].c >> (24 - 8 * q) & 255;
+    /* round 7 (tpoint:): a textured point samples the vertex's s, t (GL 1.1 3.3: every fragment of a point takes the
+     * vertex's coordinates; no derivative, so the magnification filter) */
+    if ((m->fmt & 0x4c00) == 0x4c00) xpm_texture(m, p[0].u, p[0].v, -100, S);
     if (p[0].x >= 0 && p[0].y >= 0) xpm_pixel(m, (unsigned)floor(p[0].x), (unsigned)floor(p[0].y), S, p[0].z, p[0].f);
 }
 static void xpm_line(struct xpm *m, const uint32_t *vw)
@@ -323,6 +326,19 @@ static void xpm_line(struct xpm *m, const uint32_t *vw)
         double S[4];
         for (unsigned q = 0; q < 4; ++q)
             S[q] = floor((1 - t) * (p[0].c >> (24 - 8 * q) & 255) + t * (p[1].c >> (24 - 8 * q) & 255) + .5);
+        if ((m->fmt & 0x4c00) == 0x4c00) {
+            /* round 7 (tline:, exact-chip convention): s, t perspective-correct along the line (weights (1 - t) W0
+             * and t W1); the LOD from the change of the texel position over one stepped pixel */
+            double uv[2][2];
+            for (unsigned j = 0; j < 2; ++j) {
+                const double tt = (double)(k + j) / n, d = (1 - tt) * p[0].w + tt * p[1].w;
+                uv[j][0] = ((1 - tt) * p[0].w * p[0].u + tt * p[1].w * p[1].u) / d;
+                uv[j][1] = ((1 - tt) * p[0].w * p[0].v + tt * p[1].w * p[1].v) / d;
+            }
+            const double tw = xpm_half(m, 0x2d98, 0) & 0xfff, th = xpm_half(m, 0x2db0, 0) & 0xfff;
+            const double du = (uv[1][0] - uv[0][0]) * tw, dv = (uv[1][1] - uv[0][1]) * th, rho = sqrt(du * du + dv * dv);
+            xpm_texture(m, uv[0][0], uv[0][1], rho > 0 ? log2(rho) : -100, S);
+        }
         if (x >= 0 && y >= 0)
             xpm_pixel(m, (unsigned)floor(x), (unsigned)floor(y), S, (1 - t) * p[0].z + t * p[1].z,
                       (1 - t) * p[0].f + t * p[1].f);
@@ -380,8 +396,9 @@ static void xpm_execute(struct xpm *m, const uint32_t *w, unsigned n)
                 !!(m->fmt & 0x2000) + !!(m->fmt & 0x1000) + ((m->fmt & 0xc00) ? 2 : 0);
             const unsigned nv = (t & 0x8000) ? (prim == 0x20 ? 3 : prim == 0x10 ? 2 : 1) : 1;
             const uint32_t want = prim == 0x10 ? 0xffe88081u : 0xffe08081u;
-            if ((t & ~(prim == 0x10 ? 1u << 20 : 0)) != want || ((m->fmt & 0x4c00) && (prim != 0x20 ||
-                (m->fmt & 0x4c00) != 0x4c00 || (m->r[0xc04 / 4] & 0x500) != 0x500)) || !(m->fmt & 0x2000)) {
+            /* round 7: lines and points may be textured too (tline:, tpoint:) */
+            if ((t & ~(prim == 0x10 ? 1u << 20 : 0)) != want || ((m->fmt & 0x4c00) &&
+                ((m->fmt & 0x4c00) != 0x4c00 || (m->r[0xc04 / 4] & 0x500) != 0x500)) || !(m->fmt & 0x2000)) {
                 ++m->unsupported;
                 i += 1 + nv * per;
                 continue;

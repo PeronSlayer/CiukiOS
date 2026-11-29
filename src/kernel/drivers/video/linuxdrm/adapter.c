@@ -29,6 +29,11 @@ struct ldrm_client {
     struct render3d_service *service;
     struct linuxdrm_file *file;
     struct ciuki_drm_info lease;        /* the owner's layout of this OPEN (present_bo) */
+    /* fx-gpuhist round 24: a window drawable's client (adapter.h
+     * PRESENT_WINDOW): its last PRESENT record is the window's picture;
+     * dirty once a module request or a MAP followed it. */
+    bool window, recorded, dirty;
+    struct ciuki_drm_present front;
 };
 
 /* ---- round 4: client mappings (doc 13.1) ---------------------------------
@@ -191,6 +196,7 @@ static int ld_map(struct ldrm_client *c, struct ciuki_drm_map *r)
     struct render3d_service *s = c->service;
     if (r->pad || (r->prot != PROT_READ && r->prot != (PROT_READ | PROT_WRITE))) return r->prot & PROT_EXEC ? -EACCES : -EINVAL;
     if (!o->map_client) return -EOPNOTSUPP;
+    c->dirty = true;   /* round 24: a writable view may change the recorded frame */
     struct linuxdrm_mapping *mapping;
     const void *space;
     int e = linuxdrm_map(c->file, r->offset, r->bytes, (r->prot & PROT_WRITE) != 0, &mapping, &space);
@@ -256,10 +262,36 @@ static int ld_unmap(struct ldrm_client *c, const struct ciuki_drm_unmap *r)
 static int ld_present_bo(struct ldrm_client *c, const struct ciuki_drm_present *r)
 {
     const struct linuxdrm_ciuki_owner *o = c->owner;
-    if (!o->present_bo) return -ENOTTY;
+    if (!(c->window ? o->present_window_bo != NULL : o->present_bo != NULL)) return -ENOTTY;
     if ((r->cpp != 2 && r->cpp != 4) || !r->width || !r->height || r->width > 8192 || r->height > 8192 ||
         (uint64_t)r->pitch < (uint64_t)r->width * r->cpp) return -EINVAL;
-    return o->present_bo(o->ctx, c->file, r, &c->lease);
+    if (!c->window) return o->present_bo(o->ctx, c->file, r, &c->lease);
+    /* fx-gpuhist round 24: a window drawable's client names its finished
+     * frame (adapter.h PRESENT_WINDOW): inside the drawable's size, of the
+     * OPEN's colour depth; PRESENT_WINDOW shows it. */
+    if (r->width > c->lease.width || r->height > c->lease.height || r->cpp * 8u != c->lease.color_bits) return -EINVAL;
+    c->front = *r;
+    c->recorded = true;
+    c->dirty = false;
+    return 0;
+}
+
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window; the boxes placed and clipped
+ * to the screen by core/display_drawable.c): the recorded object copied into
+ * the window's visible boxes by the owner (adapter.h). */
+static int ld_present_window(void *priv, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct ldrm_client *c = priv;
+    const struct linuxdrm_ciuki_owner *o = c->owner;
+    if (!c->window || !o->present_window_bo) return -EOPNOTSUPP;
+    if ((plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) || !w || !c->recorded) return -EINVAL;
+    if (!fb || c->front.cpp * 8u != fb->bpp) return -EACCES;
+    if (drm_window_boxes_check(w, fb, c->front.width, c->front.height)) return -EINVAL;
+    if ((w->flags & R3D_WINDOW_REPAINT) && c->dirty) return -EAGAIN;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned n = drm_window_rects(w, rect);
+    return o->present_window_bo(o->ctx, c->file, &c->front, &c->lease, fb, (const uint32_t (*)[6])rect, n);
 }
 
 int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_present *r,
@@ -307,6 +339,9 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     if (!o || o->service != s) return -ENODEV;
     int e = o->layout(o->ctx, s, a, info);
     if (e || a->kind == CIUKI_DRM_QUERY) return e;
+    /* fx-gpuhist round 24: a window drawable's client needs the owner's
+     * window present (display_drawable's answer for a family without). */
+    if (s->window_open && !o->present_window_bo) return -EOPNOTSUPP;
     /* The module is bound by the owner's reserve (adapter.h). */
     if (!o->device) return -ENODEV;
     struct ldrm_client *c = s->host.alloc(s->host.ctx, sizeof(*c));
@@ -315,6 +350,7 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     c->owner = o;
     c->service = s;
     c->lease = *info;
+    c->window = s->window_open;
     /* Render clients are authenticated by the render node. linuxdrm_open
      * falls back to primary only for drivers without DRIVER_RENDER. */
     e = linuxdrm_open(o->device, 0, 1, &c->file);
@@ -382,6 +418,7 @@ static int ld_control_ref(void *priv, struct ciuki_w32_render3d_args *a, const s
         r->ioctl.data_address || r->ioctl.data_bytes) return -EINVAL;
     if (((a->resource >> 8) & 0xFFu) == CIUKI_DRM_IOCTL_TYPE)
         return ld_private(c, a->resource, r->argument, r->argument_bytes);
+    c->dirty = true;   /* round 24: any module request may change or free the recorded frame */
     const struct linuxdrm_user user = { (void *)r->user, ld_user_read, ld_user_write };
     return linuxdrm_ioctl(c->file, a->resource, r->argument, r->argument_bytes, r->ioctl.argument_address, &user);
 }
@@ -437,7 +474,7 @@ const struct drm_driver linuxdrm_ciuki_driver = {
     .present = ld_present,
     .present_plane = ld_present_plane,
     .poll = ld_poll,
-    .present_window = NULL,
+    .present_window = ld_present_window,   /* fx-gpuhist round 24 */
     .control_ref = ld_control_ref,
     .control_out = ld_control_out,
 };

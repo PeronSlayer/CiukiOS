@@ -215,6 +215,74 @@ static void present(void)
            "refused PASS\n");
 }
 
+/* fx-gpuhist round 24 (lead decision 4): the Gallium module's windowed
+ * swap end to end. A window drawable's client of the R300 family (the
+ * module's cm_driver says window_present) names its finished frame with
+ * PRESENT, which the kernel's adapter records for the window instead of
+ * showing it on a lease; cm_device_present_window (opengl32's windowed swap)
+ * then has the owner copy the recorded object into the window's visible
+ * boxes. Scaled plane (160x120) of a window at 100,50 on a 1024x768 screen,
+ * every screen pixel compared; the exposure repaint is refused after a
+ * module request until the next record. */
+#define T_FRONT 2u   /* abi.h CIUKI_DRM_FRONT (abi.h shares no unit with <unistd.h>: gallium_libdrm_device.c) */
+#define T_BACK 3u    /* abi.h CIUKI_DRM_BACK */
+static void window(void)
+{
+    kernel_window(1);
+    struct cm_device *dev = t_device_open(0);
+    CHECK(dev && kernel_files_open() == 1 && t_device_window_present(dev) == 1);
+    const struct cm_display *d = t_device_context(dev, 1, 8, 8);
+    CHECK(d);
+    int lease_fd = fd;
+    fd = cg_drm_open(d);
+    CHECK(fd >= 0);
+    uint64_t off;
+    uint32_t h = create(160 * 120 * 4, CIUKIMAP_TT, &off);
+    uint32_t *p = cg_drm_mmap(NULL, 160 * 120 * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off);
+    CHECK(p != MAP_FAILED);
+    for (uint32_t i = 0; i < 160 * 120; i++) p[i] = 0xFF000000u | (i * 2654435761u >> 8);
+    unsigned lease_presents = counters().presents;
+    /* Nothing recorded yet: the window present is refused. */
+    CHECK(t_device_present_window(dev, T_FRONT) == -EINVAL && !kernel_window_copies());
+    struct cg_drm_present pr = { .handle = h, .offset = 0, .pitch = 160 * 4, .width = 160, .height = 120, .cpp = 4 };
+    CHECK(!drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &pr));
+    CHECK(counters().presents == lease_presents && !kernel_window_copies());   /* recorded, not shown on a lease */
+    CHECK(!t_device_present_window(dev, T_FRONT) && kernel_window_copies() == 1);
+    const uint32_t *screen = kernel_screen();
+    unsigned bad = 0;
+    for (uint32_t y = 0; y < 768; y++)
+        for (uint32_t x = 0; x < 1024; x++) {
+            int in = (x >= 100 && x < 180 && y >= 50 && y < 170) || (x >= 180 && x < 260 && y >= 50 && y < 110);
+            bad += screen[y * 1024 + x] != (in ? p[(y - 50) * 160 + (x - 100)] : 0u);
+        }
+    CHECK(!bad);
+    /* BACK names the same object; the repaint shows the last frame while the
+     * client sent nothing after its record... */
+    CHECK(!t_device_present_window(dev, T_BACK) && kernel_window_copies() == 2);
+    CHECK(!kernel_repaint() && kernel_window_copies() == 3);
+    /* ...and is refused once a module request followed it, until the next
+     * record (the client's own swap still copies). */
+    (void)peek(h, 0);
+    CHECK(kernel_repaint() == -EAGAIN && kernel_window_copies() == 3);
+    CHECK(!t_device_present_window(dev, T_FRONT) && kernel_window_copies() == 4);
+    CHECK(!drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &pr));
+    CHECK(!kernel_repaint() && kernel_window_copies() == 5);
+    /* A record beyond the drawable is refused (the window's OPEN was 640x480). */
+    struct cg_drm_present bad_pr = pr;
+    bad_pr.width = 641; bad_pr.pitch = 641 * 4;
+    CHECK(drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &bad_pr) == -1 && errno == EINVAL);
+    CHECK(!cg_drm_munmap(p, 160 * 120 * 4) && !drmCloseBufferHandle(fd, h));
+    cg_drm_close(fd);
+    t_device_close(dev);
+    CHECK(kernel_files_open() == 0 && !kernel_client_open());
+    fd = lease_fd;
+    kernel_window(0);
+    printf("PASS fx-gpuhist round 24 window present (Gallium wire end to end): the module's cm_driver presents windows; "
+           "a window drawable's PRESENT recorded (no lease present), cm_device_present_window copies it into two boxes "
+           "of a window at 100,50 on 1024x768 (every pixel compared), BACK the same object, the repaint refused after a "
+           "module request until the next record, a record beyond the drawable refused\n");
+}
+
 int main(void)
 {
     kernel_up();
@@ -250,6 +318,7 @@ int main(void)
     kernel_process_exit();
     CHECK(counters().records == 0 && counters().slots == 0);
     (void)destroyed;
+    window();
     printf("client close with a live mapping: pages revoked, the vma closed before the file's release, accesses "
            "refused until the process exits; the record goes with the process's mapping PASS\n");
     kernel_down();

@@ -266,7 +266,8 @@ static void failures(void)
         case 7: m.publish_error = -EIO; break;
         }
         assert(prepare(0) < 0 && m.publications == (kind == 7 ? 1u : 0u));
-        assert(m.pins == (kind >= 2 ? 1u : 0u));
+        /* round 23: a verifier refusal (-EINVAL, kind 5) lets its pin go; every other failure keeps it */
+        assert(m.pins == (kind >= 2 && kind != 5 ? 1u : 0u));
         assert(m.verifies == (kind >= 5 ? 1u : 0u));
         cleanup();
     }
@@ -288,6 +289,57 @@ static void failures(void)
         cleanup();
     }
 }
+/* fx-gpuhist round 23 (lead decision 4): a refused stream fails that request and nothing else. */
+static void refused(void)
+{
+    static const int codes[] = {-EINVAL, -EPERM, -ERANGE, -EOVERFLOW, -ENOSPC, -EOPNOTSUPP};
+    for (unsigned c = 0; c < sizeof(codes) / sizeof(codes[0]); ++c) {
+        for (unsigned stage = 0; stage < 2; ++stage) {   /* 0: refused by the pin provider (token retained), 1: by the verifier */
+            setup();
+            assert(!prepare(1));                                   /* another file's earlier stream: its pin is untouched */
+            void *other = device.buffers[1].resource_pin;
+            unsigned idles = m.idles;
+            if (stage == 0) { m.pin_error = codes[c]; m.partial_pin = true; } else m.verify_error = codes[c];
+            assert(prepare(0) == codes[c]);
+            assert(!device.quarantined && !device.error && !device.closing && !device.drained);
+            assert(!device.buffers[0].resource_pin && m.pins == 1 && m.unpins == 1 && m.publications == 1);
+            assert(m.idles == idles + 1);                           /* the unpin contract's idle proof, nothing more */
+            assert(device.buffers[1].resource_pin == other && !device.buffers[0].pending);
+            assert(m.verifies == (stage ? 2u : 1u));
+            /* the very next request from the same file is served */
+            m.pin_error = m.verify_error = 0; m.partial_pin = false;
+            assert(!prepare(0) && m.pins == 2 && m.publications == 2 && !device.quarantined);
+            cleanup();
+        }
+    }
+    /* A real fault still ends the device: an unknown error code at the pin stage keeps the token and quarantines */
+    setup(); m.pin_error = -EIO; m.partial_pin = true;
+    assert(prepare(0) == -EIO && device.quarantined && m.pins == 1 && !m.unpins);
+    assert(prepare(0) == -EIO);   /* every later request fails */
+    cleanup();
+    setup(); m.pin_error = 1; m.partial_pin = true;
+    assert(prepare(0) < 0 && device.quarantined && m.pins == 1);
+    cleanup();
+    /* a non-refusal verifier error keeps the pin attached as before (and does not quarantine on its own) */
+    setup(); m.verify_error = -EIO;
+    assert(prepare(0) == -EIO && m.pins == 1 && !m.unpins && device.buffers[0].resource_pin);
+    cleanup();
+    /* the release of a refused stream's pin proves idle first: a failing proof or unpin is a real fault */
+    for (unsigned stage = 0; stage < 2; ++stage) {
+        setup(); m.verify_error = -EINVAL;
+        m.idle_error = -EBUSY;
+        assert(prepare(0) == -EBUSY && device.quarantined && m.pins == 1 && !m.unpins && device.buffers[0].resource_pin);
+        cleanup();
+        setup(); m.verify_error = -EINVAL;
+        m.unpin_error = stage ? 1 : -EBUSY;
+        assert(prepare(0) < 0 && device.quarantined && m.pins == 1 && m.unpins == 1 && device.buffers[0].resource_pin);
+        cleanup();
+    }
+    /* authority lost while the refusal is handled: the loss, not the refusal, is reported and the pin stays */
+    setup(); m.verify_error = -EINVAL; m.lose_verify = true;
+    assert(prepare(0) == -EACCES && m.pins == 1 && !m.unpins);
+    cleanup();
+}
 int main(void)
 {
     assert(dri1_dma_idle(NULL) == -EINVAL && dri1_dma_idle(&device) == -EINVAL);
@@ -296,6 +348,6 @@ int main(void)
     assert(dri1_dma_open(&device, &bad, &config) == -EINVAL);
     bad = platform; bad.unpin_resources = NULL;
     assert(dri1_dma_open(&device, &bad, &config) == -EINVAL);
-    retention(); reuse(); failures();
-    puts("DRI1 resource pins: immutable inputs, backing references, per-file retention, full idle/revoke/unpin retry, callback exclusion and allocation-free cleanup PASS");
+    retention(); reuse(); failures(); refused();
+    puts("DRI1 resource pins: immutable inputs, backing references, per-file retention, full idle/revoke/unpin retry, callback exclusion, allocation-free cleanup and refused streams failing only their own request PASS");
 }

@@ -32,7 +32,7 @@
 static struct {
     unsigned steps, fail_at, enters, leaves, sessions, session_closes, views, view_ends, files, file_closes, scopes,
              submits, swaps, idles, transfers, handbacks, faults, windowed_on, staging_uploads, grants, contexts,
-             boxes_set;
+             boxes_set, locks, locked, ctx_destroys;
     int in_section, owner_live, available, query_error;
     int enter_error;
     unsigned char vram[VRAM];
@@ -145,7 +145,12 @@ int gpuhist_dri_transport_enter(struct gpuhist_dri_transport *t, const void *ide
 { (void)t; (void)identity; (void)process; int e = step(); if (e) return e; ++m.scopes; m.user = *u; return 0; }
 int gpuhist_dri_transport_leave(struct gpuhist_dri_transport *t) { (void)t; assert(m.scopes); --m.scopes; return 0; }
 int dri1_server_auth(struct dri1_server *s, uint32_t magic) { (void)s; assert(magic == 9); return step(); }
-int dri1_server_context_create(struct dri1_server *s, uint32_t owner, uint32_t *context)
+int dri1_server_lock(struct dri1_server *s, uint32_t id, unsigned flags)
+{ (void)s; assert(id == 1 && !flags && m.scopes == 0 && !m.locked); int e = step(); if (!e) { m.locked = 1; ++m.locks; } return e; }
+int dri1_server_unlock(struct dri1_server *s, uint32_t id) { (void)s; assert(id == 1 && m.locked); m.locked = 0; return 0; }
+int dri1_server_context_destroy(struct dri1_server *s, uint32_t id)
+{ (void)s; assert(id == 1 && m.contexts > m.ctx_destroys); ++m.ctx_destroys; return 0; }
+int dri1_server_context_create_kernel(struct dri1_server *s, uint32_t owner, uint32_t *context)
 { (void)s; assert(owner == 5); int e = step(); if (!e) { *context = 1; ++m.contexts; } return e; }
 int dri1_dma_begin(drm_device_t *d, unsigned owner) { (void)d; assert(owner == 5); return step(); }
 int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
@@ -162,6 +167,8 @@ int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
     return 0;
 }
 int dri1_dma_idle(drm_device_t *d) { (void)d; ++m.idles; return step(); }
+int gpuhist_s3v_dma_settle(drm_device_t *d) { return dri1_dma_idle(d); }
+int dri1_dma_unpin(drm_device_t *d, unsigned owner) { (void)d; assert(owner == 5); return 0; }
 void *dri1_dma_staging(drm_device_t *d, unsigned owner, unsigned index)
 { (void)d; assert(owner == 5); return index == m.indices[0] ? m.staging[0] : index == m.indices[1] ? m.staging[1] : NULL; }
 int gpuhist_dri_transport_upload(struct gpuhist_dri_transport *t, int context, unsigned index, unsigned offset,

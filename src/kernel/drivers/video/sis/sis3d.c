@@ -1029,15 +1029,61 @@ int sis3d_mesa_transfer(struct sis3d_device *d,const struct sis_mesa_config *c,u
     }
     d->engine->io.drain(d->engine->io.ctx);if(e) quarantine(d);leave(d);return e;
 }
+/* fx-gpuhist round 24 (lead decision 4): the owner's 2D copy of a client
+ * plane to the scanout, one blit per rectangle rect[i] = {source x, y in the
+ * plane, destination x, y on the screen, width, height}. The register form
+ * is Mesa 7.11.2 sis_screen.c sisCopyBuffer's per-cliprect loop (REG_SRC_ADDR,
+ * REG_SRC_PITCH with BLIT_DEPTH_16/32, REG_SRC_X_Y and REG_DST_X_Y as
+ * x << 16 | y, REG_DST_ADDR, REG_DST_PITCH_HEIGHT, REG_WIDTH_HEIGHT as
+ * h << 16 | w, REG_BLIT_CMD X/Y increment with ROP_SRC, REG_CommandQueue -1;
+ * the same fields as xf86-video-sis 0.12.0 sis300_accel.h SiSSetupSRCXY /
+ * SiSSetupDSTXY / SiSSetupRect). Here the destination is the scanout at
+ * offset 0 (DRI1's front buffer), so the source carries the window offset
+ * and the destination the screen position. The whole-surface present is the
+ * single rectangle at 0,0. count 0 is the idle and guard proof alone. */
+static int present_rects(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(count>R3D_WINDOW_BOXES || (count && !rect)) return -EINVAL;
+    if(fb->pitch>65535u || fb->height>2048u || fb->width>2048u) return -EOPNOTSUPP;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3]) return -EOPNOTSUPP;
+    }
+    int e=sis3d_mesa_memory(d,c,false,false);if(e || !count) return e;
+    /* Only this authenticated present builds a visible framebuffer address. */
+    struct cm_sis_pair p[R3D_WINDOW_BOXES*9];unsigned n=0;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        p[n++]=(struct cm_sis_pair){0x8200,offset};
+        p[n++]=(struct cm_sis_pair){0x8204,c->color_pitch|(c->color_bits==32?0xc0000000u:0x80000000u)};
+        p[n++]=(struct cm_sis_pair){0x8208,(r[0]<<16)|r[1]};
+        p[n++]=(struct cm_sis_pair){0x820c,(r[2]<<16)|r[3]};
+        p[n++]=(struct cm_sis_pair){0x8210,0};
+        p[n++]=(struct cm_sis_pair){0x8214,(fb->height<<16)|fb->pitch};
+        p[n++]=(struct cm_sis_pair){0x8218,(r[5]<<16)|r[4]};
+        p[n++]=(struct cm_sis_pair){0x823c,0x3cc00};
+        p[n++]=(struct cm_sis_pair){0x8240,UINT32_MAX};
+    }
+    return sis3d_mesa_submit(d,p,n);
+}
 int sis3d_mesa_present(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb)
 {
     if(!d || !fb || fb->generation!=d->generation || fb->bpp!=c->color_bits ||
         fb->width<c->width || fb->height<c->height) return -EINVAL;
-    int e=sis3d_mesa_memory(d,c,false,false);if(e) return e;
-    /* Only this authenticated present builds a visible framebuffer address. */
-    struct cm_sis_pair p[]={
-        {0x8200,c->front},{0x8204,c->color_pitch|(c->color_bits==32?0xc0000000u:0x80000000u)},
-        {0x8208,0},{0x820c,0},{0x8210,0},{0x8214,(fb->height<<16)|fb->pitch},
-        {0x8218,(c->height<<16)|c->width},{0x823c,0x3cc00},{0x8240,UINT32_MAX}};
-    return sis3d_mesa_submit(d,p,ARRAY_SIZE(p));
+    const uint32_t rect[1][6]={{0,0,0,0,c->width,c->height}};
+    return present_rects(d,c,fb,c->front,rect,1);
+}
+/* fx-gpuhist round 24: the windowed swap's copy (mesa_owner.c present_window
+ * admits the boxes, drm_window_boxes_check, and translates them,
+ * drm_window_rects). A screen of another generation or format is refused
+ * before any access (-EACCES), an offset that is not the client's front or
+ * back plane too (-EINVAL). */
+int sis3d_mesa_present_rects(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(!d || !c || !fb || fb->generation!=d->generation || fb->bpp!=c->color_bits) return -EACCES;
+    if(offset!=c->front && offset!=c->back) return -EINVAL;
+    return present_rects(d,c,fb,offset,rect,count);
 }

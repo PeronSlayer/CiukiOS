@@ -24,7 +24,7 @@
  *                size), the module's plain OPEN is refused for want of the windowed request and repeated as that one, a
  *                double-buffered context on the drawable's own box, the swap as CIUKI_DRM_PRESENT_WINDOW (no blit of
  *                the module, no PRESENT), the desktop's boxes verified by the real owner under the model, the picture in
- *                the boxes only; a single-buffered window context stays off the hardware
+ *                the boxes only; a single-buffered window context is served (round 22: its front buffer is the window's picture)
  *   window-first round 21 (lead decision 2): the same for a process whose FIRST context is a window: the classic adapter's
  *                OPEN is refused, a metadata QUERY of the display names family 16, the OPEN is repeated through the module
  *   window-other-family  a window on a 16-bit desktop whose family renders RGB565 (the QUERY names family 1): no region is asked
@@ -428,7 +428,7 @@ int main(int argc, char **argv)
         }
         t.window_bits = !strcmp(s, "window32") ? 32 : 16;
         t.no_mode = !strcmp(s, "window-no-mode");
-        if (!strcmp(s, "window-other-family")) kernel.family = 1;   /* a classic family whose 16-bit buffers are RGB565 */
+        if (!strcmp(s, "window-other-family")) kernel.family = 3; /* round 24: a classic family (the SiS 300, driver 3) that gets no 16-bit window (its 3D owner qualifies on 32 bpp desktops only; module.h gl_module_window16): i810 (4) presents windows since round 24 */
         HDC dc = window_surface(1);
         HGLRC rc = wglCreateContext(dc);
         assert(rc && wglMakeCurrent(dc, rc));
@@ -499,15 +499,50 @@ int main(int argc, char **argv)
                 assert(t.window_calls == calls);
             }
             assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.open && kernel.closes == 1 && DeleteDC(dc));
-            /* a single-buffered window context: the front plane is the screen, so the module refuses it and the window keeps the
-             * software provider (the session it opened to find out is closed again) */
-            dc = window_surface(0);
-            rc = wglCreateContext(dc);
-            assert(rc && wglMakeCurrent(dc, rc));
-            assert(!gl_current()->mesa_private && !kernel.open && kernel.opens == 2 && kernel.closes == 2);
-            printf("wgl: single-buffered window context kept off the hardware (region released: %u)\n", t.window_releases);
-            assert(t.window_releases == 1);   /* its GPU region went back (a refused context, as a refused OPEN) */
-            assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
+            /* round 22: a single-buffered window context is served by the module: its front buffer is the window's picture (the
+             * layout the module's session holds names the back plane for it), drawn and read there, and the flush that shows a
+             * front-buffer frame is the same PRESENT_WINDOW the swap is; the desktop's pixels around are never written */
+            {
+                unsigned releases = t.window_releases, calls = t.window_calls;
+                dc = window_surface(0);
+                rc = wglCreateContext(dc);
+                assert(rc && wglMakeCurrent(dc, rc));
+                assert(gl_current()->mesa_private && gl_current()->mesa_window && !gl_current()->doublebuffer);
+                assert(kernel.open && kernel.windowed && kernel.opens == 2 && t.window_releases == releases);
+                memset(vram + layout.back, 0, layout.texture - layout.back);
+                for (unsigned y = 0; y < HEIGHT; ++y)
+                    for (unsigned x = 0; x < WIDTH; ++x) *(unsigned short *)(vram + FRONT + (size_t)y * layout.pitch + x * 2u) = 0x2d6bu;
+                window_picture();
+                assert(w32_glGetError() == GL_NO_ERROR);
+                assert(t.window_calls == calls);                            /* a draw alone shows nothing */
+                w32_glFlush();                                              /* the front-buffer frame */
+                assert(w32_glGetError() == GL_NO_ERROR && rejected_streams == 0);
+                assert(t.window_calls == calls + 1 && t.window_swapping >= 1);
+                {
+                    /* the boxes and the origin of the moment: the desktop moved the window above (one box, at 300,100) */
+                    unsigned shown = 0, inside = 0, expected = 0;
+                    for (unsigned i = 0; i < kernel.win.count; ++i)
+                        expected += (unsigned)(kernel.win.box[i][2] - kernel.win.box[i][0]) * (unsigned)(kernel.win.box[i][3] - kernel.win.box[i][1]);
+                    for (unsigned y = 0; y < HEIGHT; ++y)
+                        for (unsigned x = 0; x < WIDTH; ++x) {
+                            unsigned short f = *(unsigned short *)(vram + FRONT + (size_t)y * layout.pitch + x * 2u);
+                            int in_box = 0;
+                            for (unsigned i = 0; i < kernel.win.count; ++i)
+                                in_box |= (int)x >= kernel.win.box[i][0] && (int)y >= kernel.win.box[i][1] &&
+                                          (int)x < kernel.win.box[i][2] && (int)y < kernel.win.box[i][3];
+                            if (*(unsigned short *)(vram + BACK + (size_t)y * layout.pitch + x * 2u) && x < WIN_W && y < WIN_H) ++inside;
+                            if (in_box) {
+                                assert(f == *(unsigned short *)(vram + BACK + (size_t)(y - (unsigned)kernel.win.y) * layout.pitch +
+                                                                (x - (unsigned)kernel.win.x) * 2u));
+                                ++shown;
+                            } else assert(f == 0x2d6bu);
+                        }
+                    printf("wgl: single-buffered window context: front-buffer picture %u pixels, %u shown in %u box(es) by the flush\n",
+                           inside, shown, kernel.win.count);
+                    assert(inside >= WIN_W * WIN_H - 64u && shown == expected && shown);
+                }
+                assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.open && kernel.closes == 2 && DeleteDC(dc));
+            }
         }
     } else if (!strcmp(s, "capability")) {
         HDC dc = surface(1);

@@ -3652,9 +3652,258 @@ The release inventory still lists Expat as shipped in the DLL (conservative); se
 
 ### Not done, recorded
 
-- No test runs the ViRGE frontend (`s3v_3d_drm.c`) over the real retained DRI1 owner with a register-level chip model: the owner's fixtures (`gpuhist_dri_owner_test.c`,
-  `gpuhist_physical_owner_test.c`) need the X.Org DRI module build, the physical driver and a DMA-executing ViRGE model, none of which exists as one fixture.
+- (Closed in round 22: `tests/host/s3v_retained_test.c`, see "Round 22".) No test ran the ViRGE frontend (`s3v_3d_drm.c`) over the real retained DRI1 owner with a register-level chip model.
 - Exact-chip: ledger `display.s3.virge` items 1-9, `display.nvidia.riva128` items 1-9.
+
+## Round 22 (2026-11-28 18:50, lead decisions of 17:50)
+
+Decisions: (1) the ViRGE frontend over the real retained owner with a register-level, DMA-executing chip model; (2) drop Expat from the ViRGE module build, inventory and
+staged notice; (3) the 15/16-bit window branch for Savage and the Gallium families where the colour format shows the hardware renders at the desktop depth; (4) the
+front-buffer clear of the ViRGE driver; then the Riva windowed repaint flicker and front-buffer drawing in a window context.
+
+### Decision 1: `tests/host/s3v_retained_test.c` (+ `s3v_chip_model.h`, `s3v_retained_screen.c`, `test_gpuhist_s3v_retained.py`)
+
+What is real: the frontend (`s3v_3d_drm.c`), the session glue that builds the owner configuration (`dri_session.c`), the shared transport (`drm/drm.c`, `render3d.c`), the
+ViRGE 3D owner with the D5 verifier and the swap composer, the retained DRI1 owner (`dri_owner.c`: pool, server, transport, DMA core), the ORIGINAL `s3v_dma.c` module and,
+behind it, the original native X.Org DRI module and ViRGE DDX (the same objects `test_gpuhist.py test_native_dri_device_binding` builds). Modelled: what `driver.c` owns in
+production (the physical snapshot, the owner's hardware services, the presenter section, the kernel's view of VRAM, the 2D hand-back, mirrored from `driver.c` line for
+line), the page allocator behind the owner's pool (its runs are the bus addresses the chip fetches from) and the chip.
+
+The chip model (`s3v_chip_model.h`) is written from DB019-B (15.4.3, 15.4.4.1, 15.4.4.2, 15.4.5.2, 15.6, 19.4) and from the registers `s3v_dma.c` touches: 0x8504 status (free
+FIFO slots, engine idle), 0x850C (reset pulse, FIFO-empty bit), 0x8590 base | size code 2, 0x8594 write pointer with the UPDATE bit, 0x8598 read pointer, 0x859C enable, VGA
+CR66. A transfer is fetched from system memory when the engine gets to it (after `latency` polls, 0 and 5 are run), not when the pointer is written, so a buffer the kernel
+recycled early shows as wrong pixels. Command DMA is decoded as Mesa's `DMAOUT_CHECK` writes it (register dword index in bits 29-16, count in bits 15-0, successive registers);
+the 2D Rectangle Fill and BitBLT run at 0xa50c, the Gouraud colour triangle at 0xb57c and the 3D line at 0xb17c, 16 bits per pixel; every write must land inside VRAM and the
+first protocol violation is kept; Z-buffered, textured and other commands only count (`unmodelled`, zero in every scenario). It reads no verifier table. Its assumptions (edge
+rule: integer interior, left inclusive, right exclusive, as `gpuhist_s3v_model.h`; fetch timing; FIFO depth; the idle status bits) are exact-chip items (ledger item 10).
+
+Scenarios: a lease frame at two latencies (clear + depth clear by fills, a triangle, the kernel's swap, a partial fill, four refused streams that never reach the engine, close),
+a single-buffered lease (the screen plane cleared by the fill, whole plane, the upstream h-1 variant leaves the last row), a window session (the back plane drawn, one BitBLT per
+visible box with the origin, nothing outside the boxes, the exposure repaint), a first fill that names no surface of the session (the pin stage), a stuck engine. Staging buffers
+alternate as Mesa's `_bufNum` does.
+
+**What it found in the production frontend (all fixed here; each is killed by a mutant, see the report):**
+
+| # | Defect (round 20/21, against the real owner) | Fix |
+| --- | --- | --- |
+| F1 | SUBMIT was refused `-EACCES` before the verifier: the core admits a copied submission only for the context that holds the server's kernel lock (`dri1_server_context_locked`) and the native DRI module leaves the server's own context locked; the frontend never took the lock | `dispatch()` releases the server's context, locks the client's, dispatches, unlocks and gives the server its context back (the retained-owner backend fixture does the same dance) |
+| F2 | with the lock taken, `dri1_server_lock` refused `-EINVAL`: the installed DRI swap handler (`DRISwapContext`) needs a DRI-module tag the kernel-made context lacks | new `dri1_server_context_create_kernel` (shared core: a `kernel` flag; such a context is lockable without a tag and never passed to the swap handler). **Decision needed**, see the report |
+| F3 | a sent buffer stayed `pending` for good (the original module clears it in a timer task, `s3v_dma_check`; the platform has no timer queue), so the next UPLOAD of that buffer was `-EINVAL` | `gpuhist_s3v_dma_settle` (full idle proof, then what `s3v_dma_check` does: pending, this/next buffer, `_check`, the gfx semaphore) in `stream_idle` |
+| F4 | the core keeps a dispatched buffer's resource pin until slot reuse; the session's swap mode, clip and origin change only with none outstanding, so the first SWAP after a SUBMIT (and every windowed request after the first) was `-EBUSY` | new `dri1_dma_unpin` (full idle proof, then the owner's pins are released), called by `stream_idle` |
+| F5 | the frontend never destroyed its server context, so the real server's close (`dri1_server_close`: no live context) was `-EBUSY` and a session that opened a client could not be closed (retained for the boot) | `end_client` destroys the context after the file close |
+| F6 | an engine that never drains returned `-ETIMEDOUT`, which the frontend did not treat as the engine's error: no fault, the device stayed qualified | `-ETIMEDOUT` of the idle proof is `-EIO` (device lost for the boot), as for any failure that leaves the engine in an unknown state |
+
+Also recorded, not changed: a refusal at the owner's pin stage (a first fill that names an address that is no surface of the session) leaves a pin token attached, and the
+shared core's contract (`dri1_dma.c prepare_owned`) then quarantines the device: that one request is `-EINVAL`, every later one fails closed. A client's bad first stream costs
+the 3D for the boot (`pin_refusal` in the test shows it). The Riva 128's frontend over the real owner and the chip model is `riva128_adapter_test.c` (rounds 16-21), which has none
+of these paths (no DRI1 server).
+
+### Decision 2: Expat is not in the ViRGE module
+
+`sdk/mesa-historical/target.py` no longer compiles or links Expat (and `pe_runtime.c` no longer has its `getentropy`; `pe_getentropy_test.c` is gone). The whole s3v archive is
+linked, and `xmlconfig.o` names `XML_*`; `link_pe(dead_undefined=('XML_',))` repeats a link whose only undefined symbols are those with `/force:unresolved`, and `build_module`
+refuses the build unless the link map shows no live reference to the option parser (PATCHES.md item 39). The image SHA-256 is unchanged
+(`091277f873a3452b9df1fbf125d9da3642d23dce9a03f6f5394e5c2ddea92a13` before the Mesa patch of decision 4; see the report for the new one). `release-sources.json` lists Expat only
+for NetSurf, `glmodules.py` stages no `expat-2.9.0-NOTICE.txt` (the file is deleted) and the module's inputs keep only the pin of the declarations.
+
+### Decision 3: the 15/16-bit window branch per family
+
+`gl_module_window16(family)` (opengl32 `module.h`) replaces the 555-only test of the window branch: the answer of a metadata QUERY names the family that owns the display, and that
+family's own display driver sets the desktop's 16-bit format, so the family is the evidence. Table (source of each fact):
+
+| Family | 16-bit format of its buffers and of its desktop mode | Kernel window present | Branch |
+| --- | --- | --- | --- |
+| Riva 128 (16) | X1R5G5B5; the kernel session admits no other 16-bit mode (`nv3_3d_owner.c nv3_3d_plan`: bpp 15) | yes (`nv3_3d_drm.c`) | yes (round 21) |
+| ViRGE (20) | X1R5G5B5; `s3virge_3d_query` admits bpp 15/16 as the 5:5:5 mode, Mesa's `S3VIRGEPACKCOLOR555` | yes (`s3v_3d_drm.c`) | yes (round 21) |
+| Savage (1) | R5G6B5: `s3savage/platform.c:230` programs every 16 bpp mode as red 5@11, green 6@5, blue 5@0; Mesa 7.11.2 `savage_xmesa.c` has no 5:5:5 visual (`redBits` 5, `greenBits` 6); the kernel's scanout (`savage3d.c scanout_valid`) refuses a 2-byte source on any other framebuffer layout; the windowed copy is bpp-generic (`scanout_window_checked`: `fb->bpp`, `pixel_bytes`) | yes (`savage3d_owner.c mesa_present_window`, `cm_savage_driver.window_present = 1`) | **yes (round 22)** |
+| R300 (11), NV30 (12), SVGA (13), i915 (14) | not asked: none of them has a kernel window present (`cm_driver.window_present` 0 for the i915, no flag for the others; the kernel refuses a window drawable's OPEN for a backend without `present_window`, `drm.c drm_window_open_refused`), so a 16-bit window context could not reach them whatever their buffer format | no | no |
+| softpipe (0x8001) | software provider, no hardware window | no | no |
+| Trident (17), SiS 315 (18), i740 (19) | other lanes (fx-tridentxp, fx-sis315, fx-i740) | their lanes | not listed |
+
+Two more changes make the branch correct (a defect of round 21 found while writing this): opengl32's `gl_screen_mode` read `w32_user_display_mode`, which is only the full-screen mode THIS
+process set with ChangeDisplaySettings (user32 answers 0 for an ordinary window process), so on a real desktop the round 21 branch never opened; it now asks `w32_user_display_caps` (the
+physical desktop's width, height and bits per pixel, what GetDeviceCaps answers) first. And a context's depth must be the desktop's: a 32-bit context on a 16 bpp desktop keeps the
+software provider (its XRGB8888 plane cannot be copied onto a 16 bpp screen, the kernel refuses that swap), and a 16-bit one on a 32 bpp desktop already did. Host evidence:
+`mesa_wgl_test.c` (`savage_window16`: a 16-bit window context on a 16 bpp desktop is hardware, both other pairings stay software, the table), killed mutants: Savage not in the table, the
+32-bit pairing allowed, the caps query ignored.
+
+### Decision 4: the front-buffer clear (PATCHES.md item 42)
+
+The front branch of `s3vUpdateClipping` programmed a rectangle of `h - 1` lines (`ScissorWH = (x1 << 16) | y1`, absolute coordinates) and started it at the screen corner; it now programs
+`((w - 1) << 16) | h` and the window's corner (DB019-B 15.4.4.2: W-1, H), and `s3vHardwareClearBits` names the buffer the context draws to, so a single-buffered lease context's glClear is the
+engine's fill of the screen plane, which the verifier admits for a lease's own screen plane and never for a windowed client's. Evidence: `s3v_module_test.c front` (killed by the h-1 mutant)
+and, with the real owner and chip, `s3v_retained_test.c front_frame`.
+
+### Riva 128 windowed contexts: the exposure repaint and the front buffer
+
+**Repaint.** The desktop's exposure repaint (`display_drawable_repaint`) copies the last completed frame, and this family has one picture per window, the back plane, which holds a frame the
+client has started once it draws again, so a repaint could show a partly drawn frame. The repaint now carries its own flag (`R3D_WINDOW_REPAINT`, set by `display_drawable_repaint` and by nothing
+else: the client's swap is plane FRONT too, as opengl32 names it); the Riva 128 and ViRGE frontends keep `frame_dirty` (a stream ran, or the CPU wrote the back plane, since the client's last swap)
+and refuse the repaint with `-EAGAIN` while it is set; the client's own swap shows the next frame whole and clears it. This is the render3d path's old rule ("a frame the client already started to
+overwrite has no completed-copy receipt and is skipped; its own swap follows") and the DRI1 model's (the client redraws after Expose). A private front plane (a copy at every swap) would also remove the
+hole, but a fourth screen-sized plane does not fit the 4 MiB boards at 800x600 and above; not built. Evidence: `riva128_adapter_test.c` (a clean frame is repainted, a begun one is not, the swap
+completes it, CPU writes to the back plane count, depth writes and reads do not; three mutants killed), `s3v_retained_test.c window_frame` (BitBLTs counted, the screen keeps the last frame,
+one mutant killed), `display_drawable_test.c` (the repaint carries the flag, the client's swap does not).
+
+**Front-buffer drawing.** A window's front plane is the screen, which the client may neither draw on (those pixels are the desktop's) nor read; round 20 therefore refused single-buffered window
+contexts and a `glDrawBuffer(GL_FRONT)` stream was refused whole by the kernel. The module's layout of a windowed session now names the back plane for the FRONT plane too (`riva_wire.c layout_of`;
+`riva_client.c` keeps one shadow and one set of dirty rows for the two names), so a front-buffer draw, read or software fallback works on the picture that the next present shows, and opengl32's own
+rule presents a front-buffer flush through the same PRESENT_WINDOW (`gl_mesa_dispatch` after glFlush/glFinish with GL_FRONT, `gl_mesa_present`). Single-buffered window contexts are served
+(`riva_module.c`, `riva_gl.c`). The kernel is unchanged: the colour surface is the client's own back plane. What this is not: a double-buffered window that draws the front buffer after a swap draws onto
+the plane its next frame will clear (a real front buffer would survive until the next swap); and a Windows 98 ICD drew the window's real front buffer directly, with the cliprects, which needs the
+client to know the window's screen position, which round 20 decision 1 keeps from it. Evidence: `riva_module_test.c` (window scenario: glDrawBuffer(GL_FRONT) accepted, nothing on the screen before
+the present, the picture in the boxes after it; a single-buffered context; the software fallback on the front buffer asks no screen-plane transfer; two mutants killed), `riva_wgl_test.c window*`
+(a single-buffered window context through opengl32: glFlush is the frame).
+
+## Round 23 (2026-11-29, lead decisions of 00:35)
+
+### Decision 1: `dri1_server_context_create_kernel` in the shared DRI1 core
+
+Accepted on the condition that every fx-legacydrm host suite and every family on the DRI1 core stay green with the same counts. The change itself (round 22) touches `dri1_server.c`/`.h` only: a context
+made by the kernel's own frontend (`.kernel = true`) is lockable without a DRI-module tag and never reaches the module's `DRISwapContext`. What links `dri1_server.c` and `dri1_dma.c` is the historical
+ViRGE/Trident module set alone (`test_gpuhist.py`, `test_gpuhist_s3v_retained.py`); the fx-legacydrm families (MGA, Mach64, Rage 128, Radeon, i740/i810, nouveau classic) link `dri1_irq.c`/`dri1_irq_kernel.c`,
+which this lane never changed (`git diff HEAD -- src/kernel/drivers/video/drm/dri1_irq*.c` is empty). Both groups were run on the tree with the round 23 change; the counts (lines ending in ` PASS`, or the
+unittest summary where there is one) against the round 22 logs `build/codex/gpuhist-r22c-v-*.log` where those exist:
+
+| Suite | Round 22 | Round 23 |
+| --- | --- | --- |
+| `test_mesa_{i810,mach64,mga,nouveau,nouveau_wgl_kernel,r128,radeon,sis,tdfx,unichrome}_wgl.py` (PASS lines) | 3, 5, 2, 4+17, 6, 10, 2, 5, 2 | identical |
+| `test_mesa_i915_wgl_kernel.py` | 3 then failed (decision 2) | 4, exit 0 |
+| `test_dri1_irq.py`, `test_linuxdrm_kernel.py`, `test_mesa_mga.py`, `test_mesa_mach64.py`, `test_mesa_r128.py`, `test_mesa_radeon.py`, `test_mesa_lock.py`, `test_i740_ddx.py` | not in the round 22 table | 3, 12, 43, 13, 21, 40, 5 tests, 8 tests: all exit 0 |
+| `test_mesa_ref_wire.py` | not in the round 22 table | 4 tests, exit 0 (after decision 2; 3 failed before it for the same reason) |
+| `test_radeon_ddx.py` | not in the round 22 table | 20 tests, exit 0 after a test-side fix (below); 3 failed before it |
+| `test_linuxdrm.py --no-personality` | not in the round 22 table | 86 PASS lines, exit 0 |
+| `test_linuxdrm.py` (i386 personality tier) | not run | **exit 1**, `gallium_libdrm_test.c:113 drmSetClientCap(...) == -1 && errno == EOPNOTSUPP (errno 13)`; none of the files that tier compiles (linuxdrm layer, `drm.c`, `adapter.c`, `sdk/gallium/libdrm.c`, the test) is touched by this lane's tree changes: the failure is not from this lane (owner: fx-gpuplat / the linuxdrm layer) |
+
+`test_radeon_ddx.py` found a stale expectation caused by this lane's own round 12 work: `xddx/glx.c` defines the real `GlxSetVisualConfigs` in the unified server, so `radeon_dri1_test.c`'s second definition
+was a link error and the "missing imports" set listed a symbol that resolves. The test now captures the DDX's call with `-Wl,--wrap=GlxSetVisualConfigs` and the set no longer lists it.
+
+### Decision 2: `mesa_i915_wgl_kernel` and the Voodoo board probe: the root cause
+
+opengl32 asks for a 3D add-in board at every context (`mesa.c board_bind` → `gl_board_query`, `voodoo_board.c`): an inline `CIUKI_DRM_CONTROL` under `CIUKI_DRM_VOODOO_TOKEN`. In the production transport that
+request never reaches the display service: `w32_render3d_call` hands it to `display_addin_route` first (`drivers/video/addin.c`), which answers `ENODEV` while no board module is bound ("Tokens stay
+recognized while the optional module is absent: clients get ENODEV rather than sending a private protocol to the primary display"). The WGL host models share `tests/host/drm_transport_model.h`, a copy of
+the production transport (`direct_control` and friends), which had no such route: the probe went into `drm_dispatch` (refused `-EACCES`, a token that is nobody's lease) and was counted in `drm_model.controls`,
+the counter that `mesa_i915_wgl_kernel_test.c`, `mesa_radeon_wgl_test.c`, `mesa_unichrome_wgl_test.c`, `mesa_nouveau_wgl_kernel_test.c` and `mesa_r128_wgl_test.c` use to assert that on a 32-bit build every
+data transfer goes by reference (`CIUKI_DRM_CONTROL_REF`) and none is copied through an inline CONTROL. So it was neither a probe defect nor a window-first QUERY: the model lacked a production step. Fixed where it
+belongs, the model: a request under an add-in token answers `ENODEV` as `display_addin_route` does and is counted apart (`drm_model.addin_probes`); `controls` still counts the family's own CONTROL copies, so
+what the tests protect is untouched, and `mesa_i915_wgl_kernel_test.c` now also asserts that the probe is exercised (`addin_probes != 0`). The same fix turned `test_mesa_ref_wire.py` (nouveau, radeon, unichrome) green.
+
+### Decision 3: windowed 3D on a 16-bit desktop, per family
+
+Owned by this lane (opengl32 `gl_module_window16`, `module.c`): Riva 128 and ViRGE (X1R5G5B5, rounds 21-22) and Savage (R5G6B5, round 22); their tests are unchanged and green (`riva_wgl_test.c window*`,
+`s3v_wgl_test.c window*`, `mesa_wgl_test.c savage_window16`). **Trident (17), the owner as merged:** the i1 owner already plans a 16 bpp desktop (`gpuhist_trident_3d_plan`, `bpp` 16 or 32, planner extents
+for both) and the verifier admits `cpp` 2 and 4 for the i1 engine; the colour format is R5G6B5 (Mesa 6.5.3 `trident_state.c tridentPackColor`: `case 2: TRIDENTPACKCOLOR565`), which is also what a 16-bit
+desktop is. New host evidence ties the two together (`gpuhist_trident_verify_test.c owner_window16`, compiled against the real owner): the binding the owner builds for a 16 bpp desktop with the desktop's boxes is
+the authority for the clip the client's packets program (inside one box accepted; straddling, outside, one pixel past any edge, whole screen, empty box set refused), and the client's own back plane keeps the
+whole-surface rule; one mutant (the owner dropping the boxes from its binding) is killed. What Trident still lacks is the consumer, which the lead gave to fx-tridentxp (round 19 decision 3): the kernel DRM
+frontend with a window present, the client library and the `cm_*` module; when they land, `GL_MODULE_FAMILY_TRIDENT` joins `gl_module_window16` (one line, plus a `savage_window16`-style case).
+**Found while doing this (for that lane):** the owner's platform `verify` provider returns `-EOPNOTSUPP` ("the pair stream is verified by the submission itself"), but `gpuhist_trident_dma_submit` goes through
+`dri1_dma_prepare`, which calls that provider for every submission; with the production providers every Trident submission would be refused. The host tests of the submission use a modelled provider that accepts,
+so this was invisible. The frontend must either install a provider that decides the pair copy against the submission's binding, or the core needs a "the caller verifies" mode; not changed here.
+
+The other families, with what each needs to get the same window branch (all 16-bit colour formats below are R5G6B5; the evidence is each module's own configuration table):
+
+| Family | 16-bit evidence | What is missing |
+| --- | --- | --- |
+| R300 (11), NV30 (12), SVGA (13), i915 (14) (Gallium modules) | `sdk/gallium/frontend.c:137` (`visual_of`: 16-bit colour is `PIPE_FORMAT_B5G6R5_UNORM` for every Gallium family, NV30 included), `svga.c:183`, `i915.c:282`, `r300.c:248` ("16 is RGB565") | one kernel window present in the shared linuxdrm adapter: `linuxdrm_ciuki_driver.present_window` is NULL (`linuxdrm/adapter.c`), so the kernel refuses a window drawable's OPEN for all four (`drm.c drm_window_open_refused`). A present that copies the client's BO plane through the clip boxes onto a scanout of the same format (the model is Savage's `scanout_window_checked`, bpp-generic) serves the four at once; then `cm_driver.window_present = 1` in each module (the i915 module says 0) and the family in `gl_module_window16`. fx-gpuplat owns the adapter |
+| Savage (1) | done (round 22) | - |
+| MGA (2), SiS 300 (3), i810 (4), Unichrome (5), Rage 128 (6), Radeon R100/R200 (7), Mach64 (8), 3dfx Voodoo3-5 (9), nouveau classic (10) | `sdk/mesa/drivers/{radeon,nouveau,i810,i915}`'s configuration tables list RGB565 with Z16; the others by their Mesa classic driver's visual table (to be checked per family by its lane) | each family's kernel owner has `present_window = NULL` (`mach64`, `radeon2d`, `rage128`, `nv2d`, `sis`, `tdfx`, `unichrome` `mesa_owner.c`; `matrox` and `i810` omit the member in their designated initialiser): the copy through the clip of the client's colour plane onto the scanout, with the family's own engine or the CPU through its leased view, plus the module flag and the table entry. Per-family owners (fx-legacydrm families) |
+| Voodoo Graphics/Voodoo2 board (15) | board renders RGB565 whatever the desktop (`voodoo_board.c gl_board_format`) | full screen through the VGA pass-through relay by design (Windows 9x model); a windowed context stays on the primary adapter unless the user sets the board's window mode. Nothing to add |
+| softpipe (0x8001) | software | none |
+
+### Decision 4: a refused stream must not quarantine the device (shared core, every family)
+
+**Before.** `dri1_dma.c prepare_owned` pins the stream's resources, verifies it, then publishes. A pin provider that refuses with its token attached (the provider contract keeps the token so cleanup can still release it)
+set `d->quarantined`: `-EINVAL` for that request, then `dri1_dma_live` answered `-EIO` to everything and the frontend ended the device for the boot (`s3v_3d_drm.c settle`). The ViRGE test of round 22 recorded exactly
+that ("a bad client costs the 3D until reboot"). A verifier refusal did not quarantine but left its pin attached, so the session could not change its swap mode, clip or origin, and the next stream on the other buffer got `-EBUSY`
+from the provider while one was outstanding.
+
+**Now.** A refusal is the class `-EINVAL, -EPERM, -ERANGE, -EOVERFLOW, -ENOSPC, -EOPNOTSUPP` (the codes a family's verifier or pin provider answers for a stream that breaks its grammar or names something the client does not
+own: `s3v_verify.c` and `trident_verify.c` return only `-EINVAL` and `-EOPNOTSUPP`, the ViRGE pin provider `-EINVAL` for a first fill outside the session's surfaces). The lifecycle codes (`-EACCES` for an
+owner or generation that is not the session's, `-EBUSY`, `-ENOMEM`) are not in the class: they keep the earlier behaviour. A refused stream was never published, so nothing of it reached the hardware: the core makes the idle proof every unpin carries
+(`unpin_resources` asserts it in the host models), releases the pins of that buffer and returns the refusal to the client; the device keeps its state and the next request is served. Quarantine stays where it was for real faults:
+an unknown error code or a positive one from the pin provider (token attached), a failing idle proof or unpin during the release (those *are* faults and quarantine as `idle_callback`/`unpin` always did), authority lost while the refusal
+is handled (the loss is reported), and everything after publication (hang, timeout, bus/DMA error, `dri1_dma_fault`). A non-refusal verifier error (`-EIO`, ...) keeps its pin as before. Linux reference: `drm_ioctl` returns the driver's
+error to the caller and leaves the device and the file as they were (v6.1 `drivers/gpu/drm/drm_ioctl.c`; a failed command-stream submission is an ordinary ioctl failure, a hung engine is a reset or a wedged device).
+The Riva 128 owner needed nothing (`nv3_3d_owner.h`: `-EINVAL` refused whole, state untouched; engine stalls are the quarantining `-EBUSY`/`-EIO`).
+
+**Evidence.** `gpuhist_resource_pins_test.c refused()` (the core with modelled providers): every refusal code at the pin stage and at the verifier stage leaves no quarantine, no error, no pending buffer, the other file's pin untouched,
+exactly one extra idle proof, and the next request of the same file is served and published; `-EIO` and positive codes at the pin stage quarantine; a non-refusal verifier error keeps the pin; a failing idle proof and a failing unpin
+during the release quarantine; authority lost during the refusal keeps the pin. `s3v_retained_test.c pin_refusal` (the real frontend, owner, core, original module and chip model) repeats a refused first stream three times (the first
+fill names the texture heap), then draws a valid frame: `-EINVAL` each time, `qualified` stays true, no fault, the chip is untouched until the valid stream, whose pixels are read back. Two older assertions of the shared tests
+encoded the old behaviour and were rewritten (`gpuhist_dma_test.c reserved_cursor_submission`, `gpuhist_trident_submit_test.c reserved_resources`: after the refusal the pin is gone and the stream that follows is served; the
+retention checks that followed now run on that second stream's pin). Six mutants of the core are killed (`build/codex/gpuhist-r23-mut-core.txt`: the class empty, `-EIO` in the class, no idle proof in the release, the verifier-stage
+release off, the pin-stage release off, a failing release not reported).
+
+### Decision 5: the i386 PE module under the Wine strict gate
+
+Not run. `build/lead-scratch/w32gate-run.sh` is bound to the integration tree (`../CiukiOS-wt-beta-img53L`, which is not on this host), starts its steps in `systemd-run` scopes (not allowed for this lane) and builds the
+Wine upper tree into `build/win32/upper` under a 4 GiB cap. What the gate runs is the 31 units of comctl32, comdlg32 and riched20 (`tests/host/win32/wine/test_w32a_controls.py`, `UNITS`): it does not load a GL module, so it
+could not execute `ciukigl-s3v.dll` or `ciukigl-riva128.dll` even where it runs. The i386 PE builds of the modules stay link-level evidence (`sdk/mesa-historical/target.py --profile module`, imports `msvcrt.dll` only).
+
+## Round 24 (2026-11-29, lead decisions of 01:13)
+
+### Decision 2: `drmSetClientCap` in the i386 personality tier
+
+The layer was already Linux's answer; the test was stale. Since fx-r300 round 9 (`ac68ab24d`) the adapter opens every client of a
+`DRIVER_RENDER` module on the render minor (`linuxdrm/adapter.c ld_open`, `linuxdrm_open(..., 1, ...)`), and Linux v6.1
+`drivers/gpu/drm/drm_ioctl.c` declares `DRM_IOCTL_DEF(DRM_IOCTL_SET_CLIENT_CAP, drm_setclientcap, 0)`: no `DRM_RENDER_ALLOW`, so
+`drm_ioctl_permit` answers `-EACCES` to a render client before `drm_setclientcap` runs (confirmed in gdb: the unmodified
+`drm_ioctl` returned -13, `drm_setclientcap` was never entered). The personality tier (`gallium_libdrm_test.c`) still expected the
+primary-node answer (`-EOPNOTSUPP`, a non-modeset driver) and a master client; it was skipped in the sandbox, so it was never
+updated. No layer change (changing the answer would diverge from Linux). The tests now cover every cap with Linux's error:
+
+| File | Node / driver | Answer for each cap (STEREO_3D, UNIVERSAL_PLANES, ATOMIC, ASPECT_RATIO, WRITEBACK_CONNECTORS, unknown) |
+| --- | --- | --- |
+| `gallium_libdrm_test.c` (i386 personality) | render minor | `-EACCES` (drm_ioctl_permit); the client is a render client, not master, not authenticated; DRM_MASTER ioctls `-EACCES` |
+| `linuxdrm_test.c` | primary files of a non-modeset driver, values 0-3 | `-EOPNOTSUPP` (the first test of drm_setclientcap); render minor `-EACCES` |
+| `linuxdrm_kms_test.c` | primary file of a MODESET + ATOMIC driver | value > 1 `-EINVAL` (ATOMIC > 2), 0/1 accepted, WRITEBACK `-EINVAL` before ATOMIC and accepted after, unknown cap `-EINVAL` |
+| `linuxdrm_kms_test.c` | primary file of a MODESET driver without ATOMIC | ATOMIC `-EOPNOTSUPP`, UNIVERSAL_PLANES accepted, WRITEBACK `-EINVAL` |
+
+### Decision 3: `test_window_present_families`
+
+The kernel set now holds the CiukiOS dispatcher tables only: `intel2d` (`ciuki_i915_drm_driver`) and `vmwaresvga`
+(`vmw_placeholder_driver`) are Linux `struct drm_driver` tables of whole Linux modules (they name `driver_features`, `name`,
+`fops`), not `V/drm/drm.h` tables, and are skipped. The 13 tables (`i810, mach64, matrox, nv2d, radeon2d, rage128, s3savage, sis,
+tdfx, unichrome, riva128, s3virge, linuxdrm`) must all have `present_window`, and each must be exercised: its copy in a host test
+(`test_gpuhist_window_present.py` for the nine classic owners, the Savage/Riva/ViRGE window tests, `linuxdrm_adapter_test.c`) and
+its WGL test on the acceptance case (`window_model_request`, `window_model_lease`, the header's `window_model_accepted`). Every Mesa
+adapter (positional or designated initialiser) reports `window_present`.
+
+### Decision 4: a window present for every family
+
+Shared pieces (`drm.h`/`drm.c`): `drm_window_boxes_check` (every box non-empty, inside the screen and inside the window's client area
+of the plane's size; at most `R3D_WINDOW_BOXES`; no box admitted) and `drm_window_rects` ({source x, y in the plane, destination
+x, y, width, height}); `drm_window_format_refused` with the backend flag `render3d_backend.drm_window_x1r5g5b5` (Riva 128 and ViRGE):
+user32 reports a 5:5:5 desktop as 16 bpp and the copies do not convert, so a 16-bit window OPEN on a desktop of the other green
+width is refused at the drawable (`display_drawable_drm_control`, like a family without a window present) and opengl32 keeps the
+software provider. Each classic owner's present follows its upstream DRI1 swap (one engine copy per cliprect); the client plane has the
+window's size, so the source is the box minus the window origin, where upstream copied back to front at equal coordinates. The
+whole-surface present became the one-rectangle case of the same routine. A refusal before the copy (`-EINVAL`, `-EACCES`,
+`-EOPNOTSUPP`) fails that request alone (round 23 decision 4); engine faults quarantine as `present` does. Count 0 is the idle proof.
+
+| Family | Copy | Upstream followed | 16-bit window |
+| --- | --- | --- | --- |
+| Mach64 (8) | `engine.c m64_present_rects`, one GUI blit per box | Linux `mach64_state.c mach64_dma_dispatch_swap`, xf86-video-mach64 `atimach64exa.c Mach64Copy` | yes (R5G6B5) |
+| MGA (2) | `matrox3d.c matrox3d_mesa_present_rects`, one BITBLT per box | Linux `mga_state.c mga_dma_dispatch_swap` | yes |
+| Rage 128 (6) | `rage128/mesa_drm.c r128_mesa_present_rects`, CCE `CNTL_BITBLT_MULTI` per box | Linux `r128_state.c r128_cce_dispatch_swap` | yes |
+| Radeon R100/R200 (7) | `radeon2d/mesa/verifier.c radeon_mesa_present_rects`, CP 2D copy per box | Linux v4.4 `radeon_state.c radeon_cp_dispatch_swap` | yes |
+| i810 (4) | `i810/mesa_drm.c`, `0x50c00004` blit per box | Linux `i810_dma.c i810_dma_dispatch_swap` | RGB565 desktop only (the client is always 565) |
+| SiS 300 (3) | `sis3d.c sis3d_mesa_present_rects` | Mesa 7.11.2 `sis_screen.c sisCopyBuffer`, xf86-video-sis `sis300_accel.h` | no: the 3D owner qualifies on 32 bpp only (decision needed) |
+| Unichrome (5) | `unichrome3d_backend.c uc3d_mesa_present_rects` | Mesa 7.11.2 `via_ioctl.c viaDoSwapBuffers`, openchrome `via_exa_h2.c viaExaCopy_H2` | no: same as SiS |
+| 3dfx (9) | `tdfx/mesa_owner.c blit_rects`, packet-4 2D group per box (FRONT linear, BACK Glide-tiled) | Glide 3 `gglide.c grDRIBufferSwap`, xf86-video-tdfx `TDFXSubsequentScreenToScreenCopy` | yes |
+| nouveau classic (10) | `nv2d/mesa/device.c nv_mesa_present_window`, IMAGE_BLIT per box (14 per push window), `GEM_CPU_PREP` fence wait | xf86-video-nouveau `nouveau_dri2.c nouveau_dri2_copy_region`, `nv04_exa.c NV04EXACopy` | yes; 5:5:5 desktops refused |
+| R300, NV30, SVGA, i915 (11-14) | one `linuxdrm_ciuki_driver.present_window`: a window client's `CIUKI_DRM_IOCTL_PRESENT` records its buffer object as the window's picture; PRESENT_WINDOW copies it per box through the owner's new `present_window_bo` hook (SVGA `vmw_port_present_rects` BLIT_GMRFB_TO_SCREEN per box; i915 `i915_port_present_blt_rects` XY_SRC_COPY_BLT per box; R300 and NV30 the CPU copy their `present_bo` already used) | xserver Present `present_execute_copy`/`present_copy_region`, vmwgfx `vmw_sou_bo_clip`, xf86-video-intel `I830DRI2CopyRegion` | yes (B5G6R5 visuals, `frontend.c visual_of`) |
+
+opengl32 `gl_module_window16` names every family above that renders a 16-bit window (not SiS 300 and Unichrome). Evidence:
+`test_gpuhist_window_present.py` (nine classic families, register level or the family's chip model, every screen pixel of two boxes of a
+window at 100,50 on 1024x768 compared, refusals before any hardware access, count 0, faults), the WGL acceptance case of every
+family, the Gallium tests listed in the report; mutants per family in `build/codex/gpuhist-r24-*mut*`.
+
+Not done here (decisions for the lead): the Gallium adapter keeps the client's handle, not a GEM reference, between the record and the
+copy (repaints are refused with `-EAGAIN` after any later ioctl or MAP of the client); SiS 300 and Unichrome 3D owners at 16 bpp; the
+classic i915 adapter's driver id 15 equals `GL_MODULE_FAMILY_VOODOO`, so its 16-bit windows are not named in `gl_module_window16`.
 
 ## Round 17c: one Trident owner, the XP DMA on the DRI1 core, the Trident frontend and GL module (fx-tridentxp round 3, 2026-11-28)
 
@@ -3802,3 +4051,29 @@ Lead decisions of round 6 (directive `fx-tridentxp`, "Round 6"); evidence in `do
 - **Also**: XP GL_BLEND (RGBA, RGB, LUMINANCE) with the environment colour and GL_CLAMP, both programmed by the ICD;
   Blade textured RE lines and points and points up to 8 pixels from the ICD's records; textured Blade strips and
   glDrawElements strips/fans through the render-stage hook on both engines.
+
+## Round 17g: XP textured lines/points, wide points and lines, BLEND on A/LA/I; the gpuhist round-24 merge (fx-tridentxp round 7, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 7" (lead decisions 1-4 and the remaining items). Grammar evidence:
+`docs/design/trident-blade-3d-commands.md` "Round 7 admissions"; Mesa changes: `PATCHES.md` "Round 17g".
+
+- **Merge (wt/gpuhist round 24, 34097bc51)**: the conflict markers in `config/release-sources.json`,
+  `scripts/win32/glmodules.py`, `sdk/mesa-historical/target.py`, this file and `PATCHES.md` resolved keeping both sides.
+  `ciukigl-trident.dll` now links no Expat code, as gpuhist round 22 made `ciukigl-s3v.dll` (the trident driver calls no
+  `driParse*` function either; the same link-map proof runs for both modules; `release-sources.json` lists Expat for
+  NetSurf only). `test_gpuhist.py test_trident_kernel_verifier` (gpuhist round 23) now links `trident_xp_verify.c`, which
+  the unified owner's production verify provider calls.
+- **Decision 1 (32-bit Z on the Blade)**: the vendor's Windows 2000 display driver `trid3d.dll` supplies the Blade ICD's
+  pixel formats and offers 16-bit Z only (16 and 32 bpp): no 32-bit Z Blade visual. CiukiOS's 24-bit Z visual at 32 bpp
+  uses the ICD's own `-z=24` path but is not in that driver's list (report §4).
+- **Decisions 2-4**: no change (the module test's narrow pointer-overflow exemption stays; Blade wide points and XP
+  GL_CLAMP with linear filtering stay as the vendor sends them; ledger items 30 and 28).
+- **Admitted from the XP ICD's own records**: textured lines (stippled, wide, fogged, with Z and perspective W) and
+  points; points up to 8 pixels as its grid of one-pixel points; BLEND on ALPHA as its MODULATE A8 record and on
+  LUMINANCE_ALPHA/INTENSITY with its words where the alpha result is unobservable.
+- **Corrected**: XP wide lines used the Blade ICD's offsets; they now follow the XP ICD's (x-major -(w >> 1), y-major
+  -((w + 1) >> 1)).
+- **Not programmed by either ICD (GL_INVALID_ENUM)**: GL_CLAMP_TO_EDGE, GL_MIRRORED_REPEAT, GL_SEPARATE_SPECULAR_COLOR;
+  Mesa's software path draws them.
+- Kernel: `trident_xp_verify.c` admits texture on lines and points, the point grid (up to 64 points, the record's own
+  format word) and the A8L8/I8 BLEND pairs. Ledger items 32-35.

@@ -71,7 +71,9 @@ FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
 FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
 FORBID(xf86ForceHWCursor); FORBID(RADEONCPReleaseIndirect);
 FORBID(RADEONChangeSurfaces); FORBID(RADEONOUTMC); FORBID(RADEONMinBits);
-void GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
+/* fx-gpuhist round 23: the unified server defines the real GlxSetVisualConfigs now (xddx/glx.c, round 12), so the capture is a
+ * linker wrap of the DDX's call (-Wl,--wrap=GlxSetVisualConfigs in test_radeon_ddx.py), no longer a second definition. */
+void __wrap_GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
 {
     assert(count > 0 && configs && privates && !visual_private);
     visuals = configs; visual_private = privates; visual_count = (unsigned)count; visual_calls++;

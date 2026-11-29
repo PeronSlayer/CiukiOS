@@ -266,6 +266,23 @@ static int present(void *ctx,const struct mach64_mesa_config *c,const struct fb_
      * after the shared dispatcher's lease check. */
     return m64_present_offscreen(platform.engine,c->front,c->pitch,c->width,c->height);
 }
+/* fx-gpuhist round 24 (lead decision 4): the windowed swap, the named
+ * private plane (front or back, `offset`) copied box by box into the
+ * window's visible boxes on the scanout, as Linux v6.1 mach64_state.c
+ * mach64_dma_dispatch_swap copies back to front per cliprect. The client's
+ * plane has the window's size; the boxes are admitted against it and the
+ * screen (drm_window_boxes_check). Same format rule as present. */
+static int present_window(void *ctx,const struct mach64_mesa_config *c,const struct fb_device *fb,uint32_t offset,
+                          const struct render3d_window *w)
+{
+    (void)ctx;
+    if (!fb || !w || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits || !valid()) return -EACCES;
+    if (offset!=c->front && offset!=c->back) return -EINVAL;
+    int e=drm_window_boxes_check(w,fb,c->width,c->height);
+    if (e) return e;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    return m64_present_rects(platform.engine,offset,c->pitch,rect,drm_window_rects(w,rect));
+}
 /* fx-legacydrm round 6 (L.12.4): pinned, physically contiguous DMA memory
  * below 4 GiB at an align-aligned bus address (the 16 KiB descriptor ring is
  * size-aligned, as the DRM's _DRM_CONSISTENT map). The run is taken with
@@ -481,7 +498,7 @@ static int prepare(uint32_t generation)
     const struct pci_func *pci=display_driver_owner();
     platform.owner=(struct mach64_mesa_owner){.chipset=pci ? pci->device : 0,.generation=generation,.ready=1,
         .read=read_register,.write=write_register,.delay=delay_us,.memory=memory,.restore=restore,
-        .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.lost=lost,
+        .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.present_window=present_window,.lost=lost,
         .enter=section_enter,.leave=section_leave,.release=release_irq,.wait_vblank=wait_vblank,
         .dma_alloc=dma_alloc,.dma_free=dma_free,.master=master,.retain=retain,.drop=drop,.poll=poll};
     platform.device=(struct mach64_mesa_device){.owner=&platform.owner,.heap_first=first,.heap_bytes=end-first};

@@ -392,7 +392,12 @@ int dri1_server_resource_begin(struct dri1_server *s, uint32_t id, uint32_t draw
     if (e) (void)dri1_server_resource_end(s);
     return e;
 }
+static int context_create(struct dri1_server *s, uint32_t owner, uint32_t *id, bool kernel);
 int dri1_server_context_create(struct dri1_server *s, uint32_t owner, uint32_t *id)
+{ return context_create(s, owner, id, false); }
+int dri1_server_context_create_kernel(struct dri1_server *s, uint32_t owner, uint32_t *id)
+{ return context_create(s, owner, id, true); }
+static int context_create(struct dri1_server *s, uint32_t owner, uint32_t *id, bool kernel)
 {
     int e = active(s);
     if (e) return e;
@@ -404,7 +409,7 @@ int dri1_server_context_create(struct dri1_server *s, uint32_t owner, uint32_t *
     if (s->next_context == 0x3fffffffu) return -EOVERFLOW; /* DRM_LOCK_CONTEXT mask */
     for (unsigned i = 1; i < DRI1_SERVER_CONTEXTS; ++i) if (!s->contexts[i].live && !s->contexts[i].tag) {
         *id = ++s->next_context; /* no reuse/ABA within this binding */
-        s->contexts[i] = (struct dri1_server_context){.id = *id, .owner = owner, .live = true};
+        s->contexts[i] = (struct dri1_server_context){.id = *id, .owner = owner, .live = true, .kernel = kernel};
         return 0;
     }
     return -ENOMEM;
@@ -513,7 +518,7 @@ int dri1_server_lock(struct dri1_server *s, uint32_t id, unsigned flags)
     if (!c || !c->live || !id || flags & ~15u) return -EINVAL;
     e = dri1_server_owner_live(s, c->owner);
     if (e) return e;
-    if (s->swap && !c->tag) return -EINVAL; /* original DRISwapContext needs a new-context tag */
+    if (s->swap && !c->tag && !c->kernel) return -EINVAL; /* original DRISwapContext needs a new-context tag */
     if (s->locked && s->locked != id) return -EBUSY;
     if (flags) { e = idle(s); if (e) return e; }
     volatile uint32_t *word = &((dri1_hw_lock *)s->device->maps[0].handle)->lock;
@@ -522,7 +527,7 @@ int dri1_server_lock(struct dri1_server *s, uint32_t id, unsigned flags)
         return -EBUSY; /* bounded refusal: never steal a client lock */
     if (s->locked && (__atomic_load_n(word, __ATOMIC_RELAXED) & 0xbfffffffu) != value) return -EACCES;
     s->locked = id;
-    if (s->current != id && s->swap) {
+    if (s->current != id && s->swap && !c->kernel) {   /* a kernel client's context never reaches the DRI module's swap */
         s->dispatch = true;
         struct dri1_server_context *old = context(s, s->current);
         s->swap((int)s->fd, old ? old->tag : NULL, c->tag);

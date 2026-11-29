@@ -185,7 +185,7 @@
     "libjpeg-turbo-3.1.4.1": {"file": "build/downloads/libjpeg-turbo/libjpeg-turbo-3.1.4.1.tar.gz", "pin": "config/netsurf.json", "key": "libjpeg.sha256", "licence": "IJG, BSD-3-Clause, Zlib",
                               "shipped": "binary", "in": ["/Programs/netsurf"], "source": "LIBJPEG.TGZ", "installed_notices": ["/system/licenses/libjpeg-turbo.txt"]},
     "expat-2.9.0": {"file": "build/downloads/expat/expat-2.9.0.tar.xz", "pin": "config/netsurf.json", "key": "expat.sha256", "licence": "MIT",
-                    "shipped": "binary", "in": ["/Programs/netsurf", "ciukigl-s3v.dll (the original driver's option parser; sdk/mesa-historical/target.py)", "ciukigl-trident.dll (linked with the same pin; sdk/mesa-historical/target.py)"], "source": "EXPAT290.TXZ", "installed_notices": ["/system/licenses/expat.txt", "/system/licenses/expat-2.9.0-NOTICE.txt"]},
+                    "shipped": "binary", "in": ["/Programs/netsurf"], "source": "EXPAT290.TXZ", "installed_notices": ["/system/licenses/expat.txt"]},
     "libwebp-1.6.0": {"file": "build/downloads/libwebp/libwebp-1.6.0.tar.gz", "pin": "config/netsurf.json", "key": "libwebp.sha256", "licence": "BSD-3-Clause with WebM patent grant",
                       "shipped": "binary", "in": ["/Programs/netsurf"], "source": "LIBWEBP.TGZ", "installed_notices": ["/system/licenses/libwebp.txt", "/system/licenses/libwebp-PATENTS.txt"]},
     "newlib-4.5.0": {"file": "build/downloads/newlib/newlib-4.5.0.20241231.tar.gz", "pin": "config/sdk-pins.json", "key": "newlib.sha256", "licence": "newlib (BSD-style and other permissive notices, COPYING.NEWLIB)",

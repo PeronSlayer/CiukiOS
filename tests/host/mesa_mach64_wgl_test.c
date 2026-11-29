@@ -55,12 +55,24 @@ static int present(void *ctx, const struct mach64_mesa_config *c, const struct f
     (void)ctx; assert(fb->generation == model.generation && fb->bpp == 16 && c->width == 640);
     model.presents++; return 0;
 }
+/* fx-gpuhist round 24: the owner's windowed swap (mesa_platform.c present_window): the front plane into the
+ * drawable's boxes, already admitted by the real mesa_owner.c against the window and the screen. */
+static unsigned window_copies;
+static int present_window(void *ctx, const struct mach64_mesa_config *c, const struct fb_device *fb, uint32_t offset,
+                          const struct render3d_window *w)
+{
+    (void)ctx;
+    assert(fb->generation == model.generation && fb->bpp == 16 && c->color_bits == 16 && c->width == 640 && c->height == 480);
+    assert(offset == c->front && w->x == 100 && w->y == 50 && w->count == 2 && !drm_window_boxes_check(w, fb, c->width, c->height));
+    window_copies += w->count; return 0;
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 16, .pitch = 1280, .size = 640 * 480 * 2, .generation = model.generation};
-    int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, a->token == model.token && a->generation == model.generation);
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a, &fb, &window_result)) return window_result;
+    int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb,
+                         (a->token == model.token && a->generation == model.generation) || window_model_lease(a));
     if (e && a->kind != CIUKI_DRM_QUERY) fprintf(stderr, "DRM kind=%u command=%u bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
     return e;
 }
@@ -125,7 +137,8 @@ int main(void)
     m->vram = calloc(1, MOCK_VRAM); assert(m->vram);
     model.owner = (struct mach64_mesa_owner){.ctx = m, .chipset = 0x4c4d, .generation = 12, .ready = 1, .read = mock_read,
         .write = mock_write, .delay = mock_delay, .memory = mock_memory, .restore = mock_restore, .log = mock_log,
-        .idle = owner_idle, .initialize = initialize, .guards = guards, .present = present};
+        .idle = owner_idle, .initialize = initialize, .guards = guards, .present = present,
+        .present_window = present_window};
     model.device = (struct mach64_mesa_device){.owner = &model.owner, .heap_first = 0x96000, .heap_bytes = 0x7fe000 - 0x96000};
     const struct render3d_backend backend = {.drm = &mach64_mesa_drm_driver, .qualified = qualified};
     model.service = calloc(1, sizeof(*model.service)); assert(model.service);
@@ -145,6 +158,10 @@ int main(void)
     assert(SetPixelFormat(model.dc, format, &pfd));
     capability_release(); /* fx-d3dsav round 7 */
     window_model_case("Mach64", model.dc, model.service, &model.initializes, 1); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: two swaps, two boxes each, through the real mesa_owner.c; the window's two frames were
+     * drawn and swapped by the real module on the mock chip, then the counters below start from the full-screen case. */
+    assert(window_copies == 4 && m->swaps == 2 && m->draws == 2 && !m->multitextured && model.presents == 0);
+    m->swaps = m->draws = m->clears = m->depth_clears = m->textured = 0;
     HGLRC rc = wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc, rc) && gl_current()->mesa_private);
     printf("Mesa vendor=%s renderer=%s\n", w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
     GLint viewport[4] = {0}; w32_glGetIntegerv(GL_VIEWPORT, viewport); assert(viewport[2] == 640 && viewport[3] == 480);
@@ -195,7 +212,7 @@ int main(void)
     assert(wglMakeCurrent(model.dc, peer) && w32_glIsTexture(textures[0]));
     w32_glViewport(0, 0, 640, 480); w32_glBindTexture(GL_TEXTURE_2D, textures[0]); w32_glEnable(GL_TEXTURE_2D);
     triangle(); assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc));
-    assert(m->draws == 11 && model.initializes == 2);
+    assert(m->draws == 11 && model.initializes == 3); /* fx-gpuhist round 24: the window case opened one client too */
     assert(wglMakeCurrent(model.dc, rc) && wglDeleteContext(peer));
     w32_glDeleteTextures(2, textures); assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm);
     /* Single-buffered: draws go to the private front; flush presents it. */

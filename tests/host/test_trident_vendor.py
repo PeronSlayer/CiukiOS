@@ -95,6 +95,23 @@ SCENES_R6_XP += ['texenvcolor:0.25:0.5:0.75:1,tex:0x1908:16x16:0x2600:0x2600:0x2
                  'tex:0x1907:16x16:0x2600:0x2600:0x2900:0x2901:0x2100:0:1',
                  'tex:0x1907:16x16:0x2601:0x2601:0x2901:0x2900:0x1E01:0:1',
                  'tex:0x1908:16x16:0x2600:0x2600:0x2900:0x2900:0x0BE2:0:1']
+# fx-tridentxp round 7: what each ICD offers (strings:, the GL 1.2 wraps and GL_SEPARATE_SPECULAR_COLOR with glGetError),
+# and on the XP ICD textured lines and points (tline:, tpoint:, stippled, wide, fog, Z, 32 bpp), wide points (ps:N, the
+# vendor's grid), wide lines (lw:2..5) and the textured wide point. (The harness's -bpp=32 mode keeps a 16 bpp-sized
+# surface pitch, which no CiukiOS target has; line and point words do not depend on the colour depth.)
+SCENES_R7 = ['strings',
+             'boundtex:0x2100,wrap:0x812F:0x812F,geterror,gettexparam:0x2802,wrap:0x8370:0x8370,geterror,gettexparam:0x2802',
+             'lightmodel:0x81F8:0x81FA,geterror,specular']
+TL7 = 'tline:4:4:0:0:1:60:40:2:1:1'
+SCENES_R7_XP = [TL + TL7, TL + 'tline:4:4:0:0:0.5:60:40:2:1:2', 'enable:0x0B71,' + TL + 'tline:4:4:0:0:1:60:40:2:1:0.5',
+                TL + 'tline:4.5:4.25:0.5:0.25:1:60.75:40.5:2:1:1',
+                'boundtex:0x2101,enable:0x0DE1,tline:4:4:0:0:1:60:40:2:1:1:ff102030:80405060',
+                'enable:0x0B60,' + TL + TL7, TL + 'enable:0x0B24,' + TL7, TL + 'tpoint:20:30:0.5:0.25:0.5',
+                TL + 'tpoint:20.75:30.25:0.5:0.25:1:80402010', TL + 'ps:3,tpoint:20:30:0.5:0.25:0.5',
+                TL + 'lw:2,' + TL7, TL + 'lw:3,' + TL7, TL + 'lw:2,tline:4:4:0:0:1:40:60:2:1:1']
+SCENES_R7_XP += ['ps:%d,point:%s:ff00ff00' % (n, p) for n in (2, 3, 4, 5, 8)
+                 for p in ('20:30', '20.5:30.5', '20.49:30.49', '20.51:30.51')]
+SCENES_R7_XP += ['lw:%d,line:4:4:%s:ffffffff:ffffffff' % (w, e) for w in (2, 3, 4, 5, 6) for e in ('60:40', '40:60')]
 OUTPUT_CAP = 8 << 20   # bytes of capture text kept per scene
 
 
@@ -217,6 +234,7 @@ class TridentVendorGrammar(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='trident-vendor-', dir=ROOT / 'build/host')
         cls.out = Path(cls.temp.name)
         cls.captures = None
+        cls.notes = {}   # round 7: (icd, scene) -> the capture's string/error/texparam notes (a few lines)
 
     @classmethod
     def tearDownClass(cls):
@@ -258,7 +276,8 @@ class TridentVendorGrammar(unittest.TestCase):
         import decode
         caps = {}
         for icd in ('tridicdp.dll', 'tridicdf.dll'):
-            for scene in SCENES + SCENES_R4 + DEPTH_R5 + (TEX_R5 + SCENES_R6_XP if icd == 'tridicdf.dll' else SCENES_R6_BLADE):
+            for scene in SCENES + SCENES_R4 + DEPTH_R5 + SCENES_R7 + \
+                    (TEX_R5 + SCENES_R6_XP + SCENES_R7_XP if icd == 'tridicdf.dll' else SCENES_R6_BLADE):
                 name, _, opts = scene.partition('|')
                 path = self.out / ('%s-%s.txt' % (icd[:8], hashlib.sha256(scene.encode()).hexdigest()[:16]))
                 r = subprocess.run([str(harness), str(vendor), icd, str(path), name + ',finish', *opts.split()],
@@ -266,6 +285,9 @@ class TridentVendorGrammar(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, '%s %s: %s' % (icd, scene, r.stderr[-400:]))
                 self.assertLess(path.stat().st_size, OUTPUT_CAP)
                 caps[(icd, scene)] = decode.decode_file(path)   # refuses any unplaced word
+                with open(path) as fh:
+                    type(self).notes[(icd, scene)] = [l.rstrip('\n').split(None, 2)[1:] for l in fh
+                                                      if l.startswith(('note string', 'note error', 'note texparam'))][:16]
         type(self).captures = caps
         return caps
 
@@ -1094,18 +1116,170 @@ class TridentVendorGrammar(unittest.TestCase):
                 self.assertEqual(vend[0x2d08], q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2], scene)
             out = (ctypes.c_uint32 * 104)()
             n = lib.gpuhist_trident_xp_texture_block(ctypes.byref(x), out, 104)
-            if env == '0x0BE2' and ifmt in ('0x1906', '0x190A', '0x8049'):
-                self.assertEqual(n, -22, scene)                 # A8, A8L8, I8: the vendor keeps the fragment alpha
+            if env == '0x0BE2' and ifmt == '0x1906':
+                self.assertEqual(n, -22, scene)                 # A8: GL's BLEND is MODULATE (the glue sends that)
                 self.assertEqual(vend[0x2d04], 0x04d01212, scene)
                 continue
+            if env == '0x0BE2' and ifmt in ('0x190A', '0x8049'):   # round 7: A8L8, I8 with the vendor's own words
+                self.assertEqual(vend[0x2d04], 0x04d01212, scene)
+                self.assertEqual(vend[0x2d00] >> 28, 1, scene)
             self.assertEqual(n, 104, scene)
             mine = [(0x2000 + ((out[2 * i] >> 4) & 0xfff) * 4, out[2 * i + 1]) for i in range(52)]
             self.assertEqual(mine, blk, scene)
             compared += 1
         self.assertGreaterEqual(compared, 12)
         print('XP round 6 vs vendor ICD: one texture load for three triangles, block 1 reloaded on a state change, '
-              'the -0.5 / 2^-11 placement, %d BLEND/GL_CLAMP/environment-colour blocks identical, A8/A8L8/I8 BLEND '
-              'left to Mesa PASS' % compared, flush=True)
+              'the -0.5 / 2^-11 placement, %d BLEND/GL_CLAMP/environment-colour blocks identical (round 7: A8L8/I8 BLEND '
+              'included), A8 BLEND refused (sent as GL\'s equal MODULATE) PASS' % compared, flush=True)
+
+    # ------------------------------------------------------------------ round 7
+    def test_round7_offers(self):
+        """Round 7: what each ICD drives. Blade "1.1.0", Blade XP "1.2.1"; neither offers an edge-clamp, mirrored-repeat
+        or separate-specular extension, and both answer GL_INVALID_ENUM to GL_CLAMP_TO_EDGE (0x812F), GL_MIRRORED_REPEAT
+        (0x8370) and GL_LIGHT_MODEL_COLOR_CONTROL / GL_SEPARATE_SPECULAR_COLOR, the wrap staying GL_REPEAT: the vendor
+        never programs them, so Mesa draws them."""
+        self._capture_all()
+        notes = type(self).notes
+        for icd, version in (('tridicdp.dll', '1.1.0'), ('tridicdf.dll', '1.2.1')):
+            strings = dict(n[1].split('=', 1) for n in notes[(icd, 'strings')])
+            self.assertEqual(strings['0x1f02'], version, icd)
+            for absent in ('edge_clamp', 'mirrored', 'separate_specular'):
+                self.assertNotIn(absent, strings['0x1f03'], icd)
+            self.assertEqual(notes[(icd, SCENES_R7[1])], [['error', '0x500'], ['texparam', '0x2802=0x2901'],
+                                                          ['error', '0x500'], ['texparam', '0x2802=0x2901']], icd)
+            self.assertEqual(notes[(icd, SCENES_R7[2])], [['error', '0x500']], icd)
+        print('ICD offers: Blade 1.1.0, Blade XP 1.2.1; GL_CLAMP_TO_EDGE, GL_MIRRORED_REPEAT and GL_SEPARATE_SPECULAR_COLOR '
+              'refused with GL_INVALID_ENUM by both (never programmed) PASS', flush=True)
+
+    def test_round7_xp_match_vendor(self):
+        """Round 7: Trident's Blade XP ICD draws textured lines (stippled, wide, fogged, with Z, perspective W, 16 and
+        32 bpp) and points with the textured triangle's vertex layout, a point wider than one pixel as a grid of
+        one-pixel points over OpenGL 1.1's square, and wide lines from the minor offset -(w >> 1). The CiukiOS
+        builder reproduces each record from the decoded state: registers, texture blocks, format, draw and vertex
+        words."""
+        lib = self._lib()
+        caps = self._capture_all()
+        compared = grids = 0
+        for scene in SCENES_R7_XP:
+            name, _, opts = scene.partition('|')
+            if not ('tline:' in name or 'tpoint:' in name or ',point:' in name or name.startswith('ps:')):
+                continue
+            seq = [it for kind, head, items in caps[('tridicdf.dll', scene)] for it in items]
+            st, tex, groups = {}, [], []
+            for it in seq:
+                if it[0] == 'reg':
+                    st[it[1]] = it[2]
+                    if 0x2d00 <= it[1] <= 0x2dfc:
+                        tex.append((it[1], it[2]))
+                elif it[0] == 'fmt':
+                    groups.append([it[1]])
+                elif it[0] == 'draw':
+                    groups[-1] += [it[1]] + list(it[2])
+            en, cpp = st[0x2c04], 4 if '-bpp=32' in opts else 2
+            textured = en >> 8 & 1
+            fmt = groups[0][0]
+            prim = {0x10: 1, 0x00: 2}[fmt & 0xf0]
+            z, fog = en >> 20 & 1, en >> 2 & 1
+            per = 3 + z + fog + (3 if textured else 0)
+            t = Target(device=0x9910, width=64, height=64, pitch_pixels=(st[0x2c54] & 0xffff) // cpp, cpp=cpp,
+                       offset=st[0x2c50], depth_offset=st.get(0x2c24, 0), depth_pitch_pixels=64, depth_cpp=2,
+                       framebuffer_bytes=8 << 20, x1=st[0x2c84] >> 16, x2=st[0x2c84] & 0xfff,
+                       y1=st[0x2c80] >> 16 & 0xfff, y2=st[0x2c80] & 0xfff)
+            x = XPState(z_test=z, z_write=en >> 19 & 1, z_function=st.get(0x2c28, 0) >> 29, fog=fog,
+                        fog_colour=st.get(0x2c0c, 0), fog_start=st.get(0x2c10, 0), fog_scale=st.get(0x2c14, 0),
+                        line_stipple=en >> 11 & 1, stipple_reset=groups[0][1] >> 20 & 1,
+                        stipple_factor=st.get(0x2c8c, 0) & 0xffff, stipple_pattern=st.get(0x2c8c, 0) >> 16,
+                        texture=textured)
+            if textured:
+                vend = dict(tex[-52:][:42])   # the record's blocks: the last texture writes
+                fcode = {0x8c: 0, 0x84: 1, 0x88: 2, 0x40: 3, 0x20: 4, 0x28: 5, 0x30: 6}[vend[0x2d00] >> 8 & 0xff]
+                ecode = {0x00101204: 0, 0x00101212: 0, 0x0ca82112: 1, 0x04002212: 2 if 'boundtex:0x1E01' in name else 1,
+                         0x04002224: 2}[vend[0x2d04]]
+                x.tex = XPTexture(format=fcode, env=ecode, log2_width=4, log2_height=4, levels=1,
+                                  env_colour=vend[0x2d08])
+                x.tex.base[0] = vend[0x2d50]
+                blk = (ctypes.c_uint32 * 104)()
+                self.assertEqual(lib.gpuhist_trident_xp_texture_block(ctypes.byref(x.tex), blk, 104), 104, scene)
+                self.assertEqual([(0x2000 + ((blk[2 * i] >> 4) & 0xfff) * 4, blk[2 * i + 1]) for i in range(52)],
+                                 tex[-52:], scene)
+            for g in groups:
+                self.assertEqual(g[0], fmt, scene)
+            words = (ctypes.c_uint32 * 1024)()
+            if prim == 2 and len(groups) > 1:
+                # the grid: n x n points, rows then columns, from the top-left pixel of GL's square
+                size = math.isqrt(len(groups))
+                self.assertEqual(size * size, len(groups), scene)
+                pos = [(f32(g[2]), f32(g[3])) for g in groups]
+                gl = name.split('point:')[1].split(':')
+                ox, oy = self._point_origin(float(gl[0]), float(gl[1]), size)
+                self.assertEqual(pos, [(float(ox + k % size), float(oy + k // size)) for k in range(size * size)], scene)
+                v = Vertex(x=f32(groups[0][2]), y=f32(groups[0][3]), argb=groups[0][2 + 2 + z + textured])
+                tc = TexCoord(w=f32(groups[0][4 + z]), u=f32(groups[0][2 + per - 2]), v=f32(groups[0][2 + per - 1])) \
+                    if textured else None
+                n = lib.gpuhist_trident_xp_point_grid_words(ctypes.byref(t), ctypes.byref(x), ctypes.byref(v),
+                                                            ctypes.byref(tc) if tc else None, None, size, words, 1024)
+                self.assertGreater(n, 0, scene)
+                self.assertEqual(list(words[n - len(groups) * (2 + per):n]), [w for g in groups for w in g], scene)
+                grids += 1
+                continue
+            for g in groups:
+                nv = 2 if prim == 1 else 1
+                vs, tcs = (Vertex * 2)(), (TexCoord * 2)()
+                fogb = (ctypes.c_uint8 * 2)()
+                for k in range(nv):
+                    q = g[2 + k * per:2 + (k + 1) * per]
+                    vs[k].x, vs[k].y = f32(q[0]), f32(q[1])
+                    if z:
+                        vs[k].z = f32(q[2])
+                    vs[k].argb = q[2 + z + textured]
+                    if fog:
+                        fogb[k] = q[3 + z + textured] >> 24
+                    if textured:
+                        tcs[k].w, tcs[k].u, tcs[k].v = f32(q[2 + z]), f32(q[per - 2]), f32(q[per - 1])
+                if textured:
+                    n = lib.gpuhist_trident_xp_tex_prim_words(ctypes.byref(t), ctypes.byref(x), prim, vs, tcs,
+                                                              fogb if fog else None, words, 1024)
+                else:
+                    n = lib.gpuhist_trident_xp_prim_words(ctypes.byref(t), ctypes.byref(x), prim, vs,
+                                                          fogb if fog else None, words, 1024)
+                self.assertGreater(n, 0, scene)
+                w = list(words[:n])
+                self.assertEqual(w[n - len(g):], g, scene)
+                regs = {0x2000 + ((w[i] >> 4) & 0xfff) * 4: w[i + 1] for i in range(0, n - len(g), 2)}
+                for reg, value in regs.items():
+                    if reg in (0x2c28, 0x2c24) or 0x2d00 <= reg <= 0x2dfc:
+                        continue   # Z layout follows the target; texture blocks compared above
+                    self.assertEqual(value, st[reg] & ~1 if reg == 0x2c04 else st[reg], '%s %#x' % (scene, reg))
+                compared += 1
+        # the line placement of a non-integer textured line: the truncated window position (round 4's rule)
+        d = [it for kind, head, items in caps[('tridicdf.dll', TL + 'tline:4.5:4.25:0.5:0.25:1:60.75:40.5:2:1:1')]
+             for it in items if it[0] == 'draw'][0]
+        self.assertEqual([f32(d[2][0]), f32(d[2][1]), f32(d[2][6]), f32(d[2][7])], [4.0, 59.0, 60.0, 23.0])
+        # wide lines: XP minor offsets in the vendor's coordinates from -(w >> 1) on an x-major line (along
+        # height - 1 - y) and from -((w + 1) >> 1) on a y-major line (along x), textured or not; the Blade ICD's from
+        # -((w - 1) >> 1) on both (round 4)
+        offsets = 0
+        for scene in [sc for sc in SCENES_R7_XP if 'lw:' in sc]:
+            w = int(scene.split('lw:')[1].split(',')[0])
+            ds = [it for kind, head, items in caps[('tridicdf.dll', scene)] for it in items if it[0] == 'draw']
+            per = 6 if 'tline' in scene else 3
+            xmajor = ':60:40' in scene
+            base0 = 59.0 if xmajor else 4.0
+            got = [f32(dd[2][1 if xmajor else 0]) - base0 for dd in ds]
+            first = -(w >> 1) if xmajor else -((w + 1) >> 1)
+            want = [float(k) for k in range(first, first + w)]
+            self.assertEqual(sorted(got), want, scene)
+            self.assertEqual(len(ds[0][2]), 2 * per, scene)
+            offsets += 1
+        for w in (2, 3):
+            rs = self._rprims('lw:%d,line:4:4:60:40:ffffffff:ffffffff' % w)
+            minors = sorted((r[2][0] & 0xffff) / 16 - 59 for r in rs)
+            self.assertEqual(minors, [float(k) for k in range(-((w - 1) >> 1), w - ((w - 1) >> 1))])
+        self.assertGreaterEqual(compared, 16)
+        self.assertEqual(grids, 21)
+        print('XP round 7 vs vendor ICD: %d textured line/point records (stippled, fog, Z, perspective) and %d '
+              'wide-point grids identical to the builder; %d wide lines from -(w >> 1) x-major / -((w + 1) >> 1) '
+              'y-major (the Blade ICD: -((w - 1) >> 1)) PASS' % (compared, grids, offsets), flush=True)
 
     def test_xp_builder_matches_vendor(self):
         lib = self._lib()

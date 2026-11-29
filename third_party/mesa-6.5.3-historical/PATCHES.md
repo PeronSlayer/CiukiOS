@@ -428,26 +428,28 @@ The builders' records equal the vendor ICD's records field by field for the same
     FIXME) by the kernel's own verified BitBLT: a CiukiOS addition, upstream code unchanged.
 39. PE module build (`sdk/mesa-historical/target.py build_module`, CiukiOS recipe, no upstream line changed):
     the family archive of item 38, the module unit, `sdk/mesa-historical/pe_runtime.c` (the two MSVC compiler
-    contracts `__chkstk`/`_fltused`), `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
-    renamed so the module's own `cm_platform_*` call them) and Expat 2.9.0 (the project's pin, `config/netsurf.json`,
-    sources byte for byte, `XML_STATIC`, the configure defaults of `sdk/netsurf/build.py`) are linked by the Gallium
-    modules' `link_pe` into `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry
-    is renamed into the `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 21 (lead decision 5)
-    replaced round 20's `XML_POOR_ENTROPY` (clock and process id for the hash salt): Expat's own high quality
-    provider `getentropy` (`HAVE_GETENTROPY`, `lib/random_getentropy.c`, unmodified) is compiled, and
-    `sdk/mesa-historical/pe_runtime.c` (CiukiOS glue) answers it over msvcrt's `rand_s`, which is Wine 10.0 msvcrt
-    `rand_s` -> `RtlGenRandom` -> advapi32 `SystemFunction036` -> the kernel's strong entropy service
-    `CIUKI_SYS_GETENTROPY` (`sdk/win32/advapi32/security.c`), the source the CryptoAPI provider and the HTTPS stack use.
-    Fact found while doing it: lld's `/opt:ref` removes the whole of Expat from the image (the original s3v driver
-    calls no `driParse*` function, so nothing reaches Expat; the link map has no Expat symbol and the DLL no Expat
-    string; `manifest.json` records `expat_in_image`), so no hash salt is drawn there today.
+    contracts `__chkstk`/`_fltused`) and `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
+    renamed so the module's own `cm_platform_*` call them) are linked by the Gallium modules' `link_pe` into
+    `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry is renamed into the
+    `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 22 (lead decision 2): **no Expat code is
+    compiled or linked.** The original `xmlconfig.c` is in the archive (the whole archive is linked) and includes the
+    pinned Expat declarations (`expat.h`, `expat_external.h`: compile-time only), but the s3v driver calls no `driParse*`
+    function, so lld's `/opt:ref` removes everything that names Expat's `XML_*` functions. Round 20-21 had compiled and
+    linked the pinned Expat 2.9.0 (with a `getentropy` shim for its hash salt) only to satisfy the link; round 22 links
+    without it: `sdk/gallium/profiles.py link_pe(dead_undefined=('XML_',))` repeats a link whose only undefined symbols
+    are `XML_*` with `/force:unresolved` (any other undefined symbol still fails), and `build_module` then proves from
+    the link map that no live code reaches the option parser (`driParseConfigFiles`, `driParseOptionInfo`, the hash-salt
+    functions) and that the forced symbols are the only map lines that name Expat; a live reference refuses the build.
+    The image, its imports and its SHA-256 do not change (the dropped code was dead), and the release inventory, the
+    staged notices and the module's build inputs no longer name Expat for this module (NetSurf's own Expat is unchanged).
 40. `s3v_state.c` (build copy; round 21, lead decision 4: the hardware clear): `s3vDDClear`'s own hardware branch (`#if 1 /*
     soft (0)/hw (1)*/`, a 2D Rectangle Fill packet 0xa4d4..0xa50c, ROP 0xF0, DB019-B 15.4.4.2) is selected again where
     round 20 had selected the software branch, with these changes to what upstream shipped: (a) a new function
     `s3vHardwareClearBits` (a CiukiOS addition) names the buffers of `mask` the fill may clear (the whole drawable: no
     scissor box, which the shipped code ignored by its own FIXME; the colour planes' three colour channels writable; the
-    back buffer only, because the front-buffer branch of `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1`
-    lines; a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
+    buffer the context draws to (round 22: the back buffer of a double-buffered context and, with the correction of item 42,
+    the screen plane of a single-buffered one; round 21 kept the front buffer on the CPU because the front branch of
+    `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1` lines); a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
     asked), and every other bit of `mask` goes to `_swrast_Clear` (the shipped code left them uncleared); (b)
     `s3vDDClearColor` converted nothing: it passed the float colour to `s3vPackColor`'s `GLubyte` parameters (0 or 1 for any
     colour) and now converts with `UNCLAMPED_FLOAT_TO_UBYTE`; (c) the depth fill's clip was `(0, cw)` x `(0, ch)`, one
@@ -460,6 +462,16 @@ The builders' records equal the vendor ICD's records field by field for the same
     module's Mesa 7 makes that free; Mesa 6.5.3's `_mesa_make_current` runs `_mesa_resizebuffers`, which raises
     `GL_INVALID_OPERATION` inside `glBegin`/`glEnd`, so every Begin/End block through opengl32 failed (found by the WGL-level
     test `tests/host/s3v_wgl_test.c`).
+42. `s3v_state.c` (build copy; round 22, lead decision 4: the front-buffer clear): the front branch of `s3vUpdateClipping`
+    programmed `ScissorWH = (x1 << 16) | y1` with `x1 = x0 + w - 1` and `y1 = y0 + h - 1` (absolute coordinates: a rectangle of
+    `h - 1` lines, and for a window not at the origin a width field of `x0 + w - 1`) and `DestXY = 0`, so a fill began at the
+    screen's corner while the clip was the window's. It now programs `((w - 1) << 16) | h` (DB019-B 15.4.4.2: RWIDTH is W - 1,
+    RHEIGHT is H, the line count) and `DestXY = (x0 << 16) | y0` (the window's corner). `s3vDDClear` reads these two
+    registers only on the front branch (the back branch and the swap keep theirs), and `s3vHardwareClearBits` now names the
+    buffer the context draws to, `BUFFER_BIT_FRONT_LEFT` for a single-buffered context, so its glClear is the engine's
+    fill of the screen plane (the verifier admits it for a lease's own screen plane, never for a windowed client's). Host
+    evidence: `tests/host/s3v_module_test.c front` (the whole plane, the last row too, the scissor and colour-mask cases
+    on the CPU) and, over the real retained owner and a register-level chip, `tests/host/s3v_retained_test.c`.
 
 ## Round 17c: the Trident GL module (fx-tridentxp round 3)
 
@@ -481,7 +493,9 @@ The archive and every exposed upstream file stay byte-identical; all changes are
   answer, `tridentScreen->cpp` set after `tridentCreateScreen`, which does not copy it); outside the archive
   `trident_module.c` (cm_* boundary of `ciukigl-trident.dll`); `trident_wire.h`, `trident_client.h`, `trident_gl.h`.
 - `build.py`: the trident family's CiukiOS sources list the three new archive units (built `-Werror`); `target.py`:
-  `build_module(out, family)` builds `ciukigl-trident.dll` as it builds `ciukigl-s3v.dll`.
+  `build_module(out, family)` builds `ciukigl-trident.dll` as it builds `ciukigl-s3v.dll`. Round 7 (merge of fx-gpuhist
+  round 22): like s3v, the trident driver calls no `driParse*` function, so `ciukigl-trident.dll` links no Expat code
+  either; the same link-map proof refuses the build if a live reference appears (the round-3 Expat link is gone).
 
 Round 3 admissions (resumed 2026-11-29; grammar evidence in `docs/design/trident-blade-3d-commands.md` "Round 3
 admissions"). Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
@@ -582,3 +596,21 @@ plus the GL offset also without a buffer object (`main/api_validate.c:89`, `tnl/
 the GL 1.5 buffer-offset idiom and works on the i686 build; `tests/host/test_trident_module.py` exempts only the
 sanitizer's pointer-overflow check in the core objects. A build-time edit of the shared core would touch every
 historical family and is the lead's decision.
+
+## Round 17g: XP textured lines/points, wide points and wide lines; BLEND on ALPHA/LUMINANCE_ALPHA/INTENSITY (fx-tridentxp round 7)
+
+The archive and every exposed upstream file stay byte-identical; no build-time edit of the extracted upstream copy
+changed this round. Grammar evidence: `docs/design/trident-blade-3d-commands.md` "Round 7 admissions". CiukiOS code:
+- `trident_xp.[ch]`: `gpuhist_trident_xp_tex_prim_words` (textured lines, stippled too, and points with the triangle's
+  vertex layout); `gpuhist_trident_xp_point_grid_words` (a point of 1..8 pixels as the ICD's grid of one-pixel points,
+  `GPUHIST_TRIDENT_XP_POINT_SIZE_MAX`, `GPUHIST_TRIDENT_XP_POINT_GRID_MAX`); the vendor's BLEND words on A8L8 and I8
+  (`0x04d01212`, 0x2d00 bit 28); BLEND on A8 refused.
+- `trident_span.c`: `xp_texture_state` maps GL_BLEND on GL_ALPHA to the vendor's MODULATE A8 record (GL 1.1 table 3.18
+  gives the same result) and admits GL_BLEND on GL_LUMINANCE_ALPHA/GL_INTENSITY only where nothing reads the alpha result;
+  `gpuhist_trident_select_pipeline` admits textured XP lines and points and XP points up to 8 pixels.
+- `trident_probe.c`: one all-or-nothing path for every XP record that may carry texture blocks (textured triangles and
+  quads, textured and wide or stippled lines, textured and wide points: `gpuhist_trident_blade_point_origin` gives the
+  grid's origin); the XP wide-line offsets follow the XP ICD (x-major from -(w >> 1), y-major from -((w + 1) >> 1))
+  instead of the Blade ICD's -((w - 1) >> 1), which round 4 had applied to both engines.
+Merge of fx-gpuhist round 24 (lead's `git merge`, this round): `target.py` keeps gpuhist round 22's no-Expat module
+link for both modules (the Round 17c note above records it for `ciukigl-trident.dll`).

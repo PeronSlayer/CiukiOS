@@ -5,7 +5,8 @@
  * fixes; everything else (texture unit, stipple, 2D engine, partial
  * vertices/strips, DMA engine registers) is refused. Round 3 admits the
  * vendor's one-pixel lines and points and per-vertex fog (C:lines, C:points,
- * C:fog, C:fog2, C:fogexp2). */
+ * C:fog, C:fog2, C:fogexp2). Round 7: textured lines (stippled too) and
+ * points, the one-pixel point grid of a wide point, BLEND on A8L8/I8. */
 #include "trident_xp_verify.h"
 #include <ciuki/abi.h>
 
@@ -20,6 +21,7 @@
 #define EN_PSTIP (1u << 12)   /* round 4: polygon stipple (C:stipple, pstip:) */
 #define EN_TEX   0x00000500u  /* round 5: texture unit (bits 8 and 10, tex:) */
 #define STRIP_MAX 256u        /* = GPUHIST_TRIDENT_XP_STRIP_MAX of the builder */
+#define GRID_MAX  64u         /* round 7: 8 x 8 one-pixel points of a wide point (= the builder's size limit) */
 
 /* Round 5: surfaces anywhere in the card's 16 MiB (lead decision 2: the 2D fill trusts the hardware); the 3D
  * registers 0x2c50/0x2c24 keep bases below 8 MiB (XP_3D_LIMIT, exact-chip item 6). */
@@ -105,8 +107,9 @@ static int reg(const uint32_t *w, uint32_t r) { return w[0] == TAG(r); }
  * environment, a plain colour), and the GL_CLAMP bits 1 (s) and 4 (t) of the 0x2d00 low byte. */
 #define XP_TEX_WORDS 104u
 static const uint32_t xp_tex_pairs[][2] = {
-    /* BLEND (round 6, texenvcolor: captures): 4444, 1555, 565, L8 */
+    /* BLEND (round 6, texenvcolor: captures): 4444, 1555, 565, L8; round 7: the vendor's A8L8 and I8 words */
     {0x00208c00u, 0x04d01214u}, {0x00208800u, 0x04d01214u}, {0x10008400u, 0x04d01212u}, {0x10002000u, 0x04d01212u},
+    {0x10002800u, 0x04d01212u}, {0x10003000u, 0x04d01212u},
     /* MODULATE: 4444, 565, 1555, A8, L8, A8L8, I8 */
     {0x00208c00u, 0x00101204u}, {0x10008400u, 0x00101212u}, {0x00208800u, 0x00101204u}, {0x00204000u, 0x04001114u},
     {0x10002000u, 0x00101212u}, {0x00202800u, 0x00101204u}, {0x00203000u, 0x00101204u},
@@ -232,7 +235,7 @@ static int xp_record_words(const struct gpuhist_trident_binding *b, const uint32
         return -EINVAL;
     const uint32_t en = w[11];
     if ((en & ~(EN_ZTEST | EN_ZMASK | EN_ATEST | EN_BLEND | EN_FOG | EN_LSTIP | EN_PSTIP | EN_TEX)) != EN_BASE ||
-        ((en & EN_TEX) && (en & EN_TEX) != EN_TEX) || ((en & EN_TEX) && (en & EN_LSTIP)) ||
+        ((en & EN_TEX) && (en & EN_TEX) != EN_TEX) ||
         ((en & EN_ZMASK) && !(en & EN_ZTEST)) || ((en & EN_LSTIP) && (en & EN_PSTIP))) return -EINVAL;
     const unsigned z = !!(en & EN_ZTEST);
     unsigned at = 12;
@@ -282,9 +285,10 @@ static int xp_record_words(const struct gpuhist_trident_binding *b, const uint32
     const uint32_t format = 0xffc32000u | (z ? 0x8000u : 0) | (fog ? 0x1000u : 0) | (tex ? 0x4c00u : 0);
     unsigned vertices;
     if (w[at] == (format | 0x20u) && w[at + 1] == 0xffe08081u && !lstip) vertices = 3;   /* triangle */
-    else if (w[at] == (format | 0x10u) && !(en & EN_PSTIP) && !tex &&
+    /* round 7 (tline:, tpoint:, enable:0x0B24 with tline:): lines (stippled too) and points may be textured */
+    else if (w[at] == (format | 0x10u) && !(en & EN_PSTIP) &&
              (w[at + 1] == 0xffe88081u || (lstip && w[at + 1] == 0xfff88081u))) vertices = 2;   /* line */
-    else if (w[at] == format && w[at + 1] == 0xffe08081u && !lstip && !(en & EN_PSTIP) && !tex) vertices = 1;  /* point */
+    else if (w[at] == format && w[at + 1] == 0xffe08081u && !lstip && !(en & EN_PSTIP)) vertices = 1;  /* point */
     else return -EINVAL;
     if (left < at + 2 + vertices * per) return -EINVAL;
     at += 2;
@@ -296,6 +300,15 @@ static int xp_record_words(const struct gpuhist_trident_binding *b, const uint32
             (z && !value_in(w[at + 2], 0x3f800000u)) ||
             (fog && (w[at + per - 1 - 2 * tex] & 0x00ffffffu)) ||   /* fog factor only, no specular */
             (tex && !xp_texcoords(w + at, z, fog))) return -EINVAL;
+    }
+    /* round 7 (ps:N,point:, ps:3,tpoint:): the further one-pixel points of a wide point, each the record's own
+     * format word, a full draw word and one vertex, at most GRID_MAX points in the record */
+    for (unsigned k = 1; vertices == 1 && k < GRID_MAX && left > at && w[at] == format; ++k) {
+        if (left < at + 2 + per || w[at + 1] != 0xffe08081u) return -EINVAL;
+        const uint32_t *q = w + at + 2;
+        if (!value_in(q[0], xmax) || !value_in(q[1], ymax) || (z && !value_in(q[2], 0x3f800000u)) ||
+            (fog && (q[per - 1 - 2 * tex] & 0x00ffffffu)) || (tex && !xp_texcoords(q, z, fog))) return -EINVAL;
+        at += 2 + per;
     }
     /* round 4: strip/fan continuations after a triangle (stripn:, fann:), each one draw word and one vertex */
     for (unsigned k = 3; vertices == 3 && k < STRIP_MAX && left > at &&

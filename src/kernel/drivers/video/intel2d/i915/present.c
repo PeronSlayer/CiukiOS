@@ -208,16 +208,28 @@ static int open_fn(void *arg)
     return e;
 }
 
-/* I830DRI2CopyRegion + intel_uxa_copy for a copy of w x h at (0,0) from
- * (sx, sy) (header 2). Returns the dword count; *dst_reloc and *src_reloc
- * the dwords the relocations patch. */
-static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, u32 w, u32 h, u32 sx, u32 sy, u32 src_pitch,
-                          unsigned *dst_reloc, unsigned *src_reloc, bool *waited)
+/* I830DRI2CopyRegion + intel_uxa_copy (header 2), fx-gpuhist round 24 per
+ * box: the scan-line wait of the region's extents on the plane's pipe
+ * (intel_dri.c: box = REGION_EXTENTS of the GC's composite clip, y1/y2
+ * clipped to the covering CRTC, full height on gen < 4 two lines early),
+ * then CopyArea through the clip, which UXA runs as one XY_SRC_COPY_BLT per
+ * clip box (uxa_copy_n_to_n -> intel_uxa_copy). q[i] = {source x, y in the
+ * client's plane, destination x, y on the plane object, width, height};
+ * the plane's pixel (0,0) is (sx, sy) of the client object. Returns the
+ * dword count; reloc[2i] and reloc[2i+1] the dwords box i's destination
+ * and source relocations patch. */
+static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, const u32 (*q)[6], unsigned count, u32 sx, u32 sy,
+                          u32 src_pitch, unsigned *reloc, bool *waited)
 {
     unsigned n = 0;
     *waited = false;
     /* The covering CRTC is the plane's pipe (crtcbox = 0,0 .. width,height). */
-    u32 y1 = 0, y2 = h <= c->scan_height ? h : c->scan_height;
+    u32 y1 = c->scan_height, y2 = 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (q[i][3] < y1) y1 = q[i][3];
+        if (q[i][3] + q[i][5] > y2) y2 = q[i][3] + q[i][5];
+    }
+    if (y2 > c->scan_height) y2 = c->scan_height;
     if (y1 == 0 && y2 == c->scan_height) y2 -= 2;         /* full height, gen < 4: two lines early */
     if (y2 > y1) {
         u32 pipe = c->scan_pipe ? UXA_MI_LOAD_SCAN_LINES_DISPLAY_PIPEB : 0;
@@ -232,21 +244,31 @@ static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, u32 w, u32 h
     u32 cmd = UXA_XY_SRC_COPY_BLT_CMD, br13 = UXA_ROP_S << 16;
     if (c->scan_cpp == 4) { cmd |= UXA_XY_SRC_COPY_BLT_WRITE_ALPHA | UXA_XY_SRC_COPY_BLT_WRITE_RGB; br13 |= (1u << 25) | (1u << 24); }
     else br13 |= 1u << 24;
-    b[n++] = cmd;
-    b[n++] = br13 | c->scan_pitch;
-    b[n++] = 0;                                           /* dst (0,0) */
-    b[n++] = (h << 16) | (w & 0xffff);
-    *dst_reloc = n; b[n++] = 0;                           /* the front object */
-    b[n++] = (sy << 16) | (sx & 0xffff);
-    b[n++] = src_pitch;
-    *src_reloc = n; b[n++] = 0;                           /* the client's object */
+    for (unsigned i = 0; i < count; i++) {
+        u32 dx = q[i][2], dy = q[i][3], w = q[i][4], h = q[i][5];
+        b[n++] = cmd;
+        b[n++] = br13 | c->scan_pitch;
+        b[n++] = (dy << 16) | dx;                         /* dst x1,y1 */
+        b[n++] = ((dy + h) << 16) | ((dx + w) & 0xffff);  /* dst x2,y2 */
+        reloc[2 * i] = n; b[n++] = 0;                     /* the front object */
+        b[n++] = ((sy + q[i][1]) << 16) | ((sx + q[i][0]) & 0xffff);
+        b[n++] = src_pitch;
+        reloc[2 * i + 1] = n; b[n++] = 0;                 /* the client's object */
+    }
     b[n++] = UXA_MI_BATCH_BUFFER_END;
     if (n & 1) b[n++] = 0;                                /* MI_NOOP */
     return n;
 }
 
-int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
-                          uint32_t height, uint32_t cpp)
+/* The batch of one present: PRESENT runs inside the platform's presenter
+ * section (i915_platform.c section_enter), one at a time, so one static
+ * batch image serves every call (5 + 8 per box + 2 dwords, inside the one
+ * page batch object). */
+static u32 batch_words[5 + 8 * I915_PORT_PRESENT_RECTS + 2];
+static struct drm_i915_gem_relocation_entry batch_relocs[2 * I915_PORT_PRESENT_RECTS];
+
+static int present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
+                       uint32_t height, uint32_t cpp, const uint32_t (*q)[6], unsigned count)
 {
     struct i915_port *p = ciuki_i915_current;
     if (!p || !p->ldev || p->abandoned) return -ENODEV;
@@ -254,33 +276,38 @@ int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t off
     if (!p->front) return -ENODEV;
     const struct i915_port_config *c = &p->cfg;
     if (!f || !width || !height || cpp != c->scan_cpp || !pitch || pitch > 0x7fff || (u64)width * cpp > pitch ||
-        offset % cpp || offset > 0xffffffffull) return -EINVAL;
+        offset % cpp || offset > 0xffffffffull || !count || count > I915_PORT_PRESENT_RECTS) return -EINVAL;
     u32 sy = (u32)(offset / pitch), sx = (u32)(offset % pitch) / cpp;
-    /* intel_uxa_copy's clip to the destination drawable. */
-    u32 w = width < c->scan_width ? width : c->scan_width, h = height < c->scan_height ? height : c->scan_height;
-    if (sx + w > 0x7fff || sy + h > 0x7fff) return -EINVAL;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = q[i];
+        if (!r[4] || !r[5] || r[0] > width || r[4] > width - r[0] || r[1] > height || r[5] > height - r[1] ||
+            r[2] > c->scan_width || r[4] > c->scan_width - r[2] || r[3] > c->scan_height ||
+            r[5] > c->scan_height - r[3] || sx + r[0] + r[4] > 0x7fff || sy + r[1] + r[5] > 0x7fff)
+            return -EINVAL;
+    }
     int e = present_open(p);
     if (e) return e;
     struct open_args oa = { .client = f, .handle = handle };
     e = linuxdrm_call(open_fn, &oa);
     if (e) return e == -ETIMEDOUT ? -EIO : e;
-    u32 words[24];
-    unsigned dst_at, src_at;
+    unsigned at[2 * I915_PORT_PRESENT_RECTS];
     bool waited;
-    unsigned n = uxa_batch(c, words, w, h, sx, sy, pitch, &dst_at, &src_at, &waited);
-    struct drm_i915_gem_pwrite pw = { .handle = p->batch_handle, .size = n * 4u, .data_ptr = (uintptr_t)words };
+    unsigned n = uxa_batch(c, batch_words, q, count, sx, sy, pitch, at, &waited);
+    struct drm_i915_gem_pwrite pw = { .handle = p->batch_handle, .size = n * 4u, .data_ptr = (uintptr_t)batch_words };
     e = ioc(p->present_file, DRM_IOCTL_I915_GEM_PWRITE, &pw);
-    struct drm_i915_gem_relocation_entry relocs[2] = {
-        { .target_handle = p->front_handle, .offset = dst_at * 4u, .presumed_offset = (u64)-1,
-          .read_domains = I915_GEM_DOMAIN_RENDER, .write_domain = I915_GEM_DOMAIN_RENDER },
-        { .target_handle = oa.opened, .offset = src_at * 4u, .presumed_offset = (u64)-1,
-          .read_domains = I915_GEM_DOMAIN_RENDER, .write_domain = 0 },
-    };
+    for (unsigned i = 0; i < count; i++) {
+        batch_relocs[2 * i] = (struct drm_i915_gem_relocation_entry){
+            .target_handle = p->front_handle, .offset = at[2 * i] * 4u, .presumed_offset = (u64)-1,
+            .read_domains = I915_GEM_DOMAIN_RENDER, .write_domain = I915_GEM_DOMAIN_RENDER };
+        batch_relocs[2 * i + 1] = (struct drm_i915_gem_relocation_entry){
+            .target_handle = oa.opened, .offset = at[2 * i + 1] * 4u, .presumed_offset = (u64)-1,
+            .read_domains = I915_GEM_DOMAIN_RENDER, .write_domain = 0 };
+    }
     /* drm_intel_bo_emit_reloc_fence: a tiled operand needs its fence. */
     struct drm_i915_gem_exec_object2 objs[3] = {
         { .handle = oa.opened, .flags = oa.tiling != I915_TILING_NONE ? EXEC_OBJECT_NEEDS_FENCE : 0 },
         { .handle = p->front_handle },
-        { .handle = p->batch_handle, .relocation_count = 2, .relocs_ptr = (uintptr_t)relocs },
+        { .handle = p->batch_handle, .relocation_count = 2 * count, .relocs_ptr = (uintptr_t)batch_relocs },
     };
     struct drm_i915_gem_execbuffer2 eb = {
         .buffers_ptr = (uintptr_t)objs, .buffer_count = 3, .batch_len = n * 4u, .flags = I915_EXEC_DEFAULT,
@@ -298,4 +325,25 @@ int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t off
         if (oa.tiling != I915_TILING_NONE) p->stats.fenced_presents++;
     }
     return e;
+}
+
+int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
+                          uint32_t height, uint32_t cpp)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!p || !p->ldev || p->abandoned) return -ENODEV;
+    if (linuxdrm_quarantined(p->ldev)) return -EIO;
+    if (!p->front) return -ENODEV;
+    const struct i915_port_config *c = &p->cfg;
+    if (!width || !height) return -EINVAL;
+    /* intel_uxa_copy's clip to the destination drawable. */
+    const uint32_t whole[1][6] = { { 0, 0, 0, 0, width < c->scan_width ? width : c->scan_width,
+                                     height < c->scan_height ? height : c->scan_height } };
+    return present_blt(f, handle, offset, pitch, width, height, cpp, whole, 1);
+}
+
+int i915_port_present_blt_rects(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch,
+                                uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count)
+{
+    return present_blt(f, handle, offset, pitch, width, height, cpp, rect, count);
 }

@@ -8,6 +8,7 @@
 #include <string.h>
 #include "../../sdk/mesa-historical/trident_render.h"
 #include "../../src/kernel/drivers/video/historical/trident_verify.h"
+#include "../../src/kernel/drivers/video/historical/trident_3d_owner.h"
 
 static struct gpuhist_trident_binding binding(unsigned device, unsigned cpp)
 {
@@ -308,9 +309,51 @@ static void window_clip(void)
     puts("Trident windowed clip authority PASS");
 }
 
+/* fx-gpuhist round 23 (lead decision 3): windowed hardware 3D on a 16-bit desktop for the Trident owner as merged. The binding
+ * is the one the REAL owner builds for a 16 bpp desktop (Mesa 6.5.3 trident_state.c tridentPackColor: cpp 2 is
+ * TRIDENTPACKCOLOR565, the chip renders R5G6B5 at the desktop's own depth) with the desktop's boxes, and the real verifier
+ * decides the client's packets (the clip it programs must lie inside one box; the back plane is not the screen). */
+static void owner_window16(void)
+{
+    static const int32_t boxes[2][4] = {{100, 50, 300, 250}, {300, 50, 420, 150}};
+    struct gpuhist_trident_3d s;
+    memset(&s, 0, sizeof(s));
+    const struct gpuhist_dri_physical phys = {.generation = 7, .registers = 0xe1000000u, .register_bytes = 0x20000,
+        .framebuffer = 0xe0000000u, .framebuffer_bytes = 0x800000u, .visible_bytes = 640 * 2 * 480,
+        .width = 640, .height = 480, .pitch = 1280, .bpp = 16, .device = 0x8500};
+    assert(!gpuhist_trident_3d_plan(&s, &phys) && s.layout.cpp == 2);
+    assert(!gpuhist_trident_3d_set_window(&s, boxes, 2));
+    struct gpuhist_trident_binding b;
+    assert(!gpuhist_trident_3d_binding(&s, 9, 7, false, &b) && b.colour.cpp == 2 && b.colour.offset == 0 && b.clip.active);
+    struct gpuhist_trident_pair p[23];
+    const struct { unsigned x1, y1, x2, y2; int ok; } cases[] = {
+        {110, 60, 290, 240, 1}, {100, 50, 300, 250, 1}, {300, 50, 420, 150, 1}, {310, 60, 410, 140, 1},
+        {290, 60, 310, 100, 0}, {0, 0, 640, 480, 0}, {99, 50, 300, 250, 0}, {100, 50, 301, 250, 0}, {100, 49, 300, 250, 0},
+        {100, 50, 300, 251, 0}, {300, 50, 421, 150, 0}, {420, 150, 430, 160, 0},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        struct gpuhist_trident_binding t = b;
+        t.x1 = cases[i].x1; t.y1 = cases[i].y1; t.x2 = cases[i].x2; t.y2 = cases[i].y2;
+        unsigned n = encode(&t, p);
+        assert((gpuhist_trident_verify(&b, p, n) == 0) == cases[i].ok);
+    }
+    /* no visible box (window fully covered): every screen write is refused */
+    struct gpuhist_trident_binding none;
+    assert(!gpuhist_trident_3d_set_window(&s, NULL, 0) && !gpuhist_trident_3d_binding(&s, 9, 7, false, &none));
+    struct gpuhist_trident_binding t = b;
+    t.x1 = 110; t.y1 = 60; t.x2 = 290; t.y2 = 240;
+    assert(gpuhist_trident_verify(&none, p, encode(&t, p)) == -EINVAL);
+    /* the client's own back plane (16 bpp, planner's extents): the whole-surface rule, the boxes are not read */
+    assert(!gpuhist_trident_3d_set_window(&s, boxes, 2) && !gpuhist_trident_3d_binding(&s, 9, 7, true, &b));
+    assert(b.colour.cpp == 2 && b.colour.offset == s.layout.back && b.colour.bytes == s.layout.buffer_bytes);
+    assert(gpuhist_trident_verify(&b, p, encode(&b, p)) == 0);
+    puts("Trident owner on a 16 bpp desktop: windowed binding, clip authority through the real verifier, back plane PASS");
+}
+
 int main(void)
 {
     window_clip();
+    owner_window16();
     packet_tests(0x8500, 2); packet_tests(0x8500, 4); packet_tests(0x9910, 4);
     i1_limits();
     surface_boundaries();

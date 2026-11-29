@@ -491,6 +491,46 @@ static int blit(struct uc3d_device *d,const struct uc3d_surface *to,const struct
     for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (io->read(io->ctx,regs[i])!=saved[i]) { quarantine(d); return -EIO; }
     return err;
 }
+/* fx-gpuhist round 24 (lead decision 4): blit's copy generalised to one
+ * 2D copy per rectangle rect[i] = {source x, y in `from`, destination x, y
+ * in `to`, width, height}: the DRI1 swap of Mesa 7.11.2 via_ioctl.c
+ * viaDoSwapBuffers (one viaBlit VIA_BLIT_COPY per cliprect, the source at the
+ * box minus the drawable's origin) in the register form of xf86-video-
+ * openchrome 0.6.0 via_exa_h2.c viaExaCopy_H2 (VIA_REG_SRCPOS / DSTPOS as
+ * y << 16 | x on the surface bases, DIMENSION (h - 1) << 16 | (w - 1)). The
+ * 2D bank is saved once, restored and read back once after the last copy, as
+ * blit does; a rectangle at 0,0 of the surface's size writes exactly blit's
+ * sequence. */
+static int copy_rects(struct uc3d_device *d,const struct uc3d_surface *to,const struct uc3d_surface *from,
+                      const uint32_t (*rect)[6],unsigned count,bool depth)
+{
+    struct uc_io *io=&d->engine->io;
+    static const unsigned regs[]={UC_MODE,UC_SRC,UC_DST,UC_DIM,UC_FG,UC_SRCBASE,UC_DSTBASE,UC_PITCH};
+    uint32_t saved[ARRAY_SIZE(regs)];
+    int err=drain(d); if (err) return err;
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) saved[i]=io->read(io->ctx,regs[i]);
+    for (unsigned i=0;!err && i<count;i++) {
+        const uint32_t *r=rect[i];
+        io->write(io->ctx,UC_MODE,(saved[0]&0xfffffcfcu)|(depth ? 0x100u : 0x300u));
+        io->write(io->ctx,UC_SRC,(r[1]<<16)|r[0]); io->write(io->ctx,UC_DST,(r[3]<<16)|r[2]);
+        io->write(io->ctx,UC_DIM,(r[4]-1)|((r[5]-1)<<16));
+        io->write(io->ctx,UC_FG,0);
+        io->write(io->ctx,UC_SRCBASE,from->first>>3);
+        io->write(io->ctx,UC_DSTBASE,to->first>>3);
+        io->write(io->ctx,UC_PITCH,0x80000000u|(from->pitch>>3)|(to->pitch<<13));
+        io->drain(io->ctx); d->engine->cpu_safe=false;
+        io->write(io->ctx,UC_CMD,UC_COPY);
+        err=drain(d);
+    }
+    if (err) {
+        restoration(d);
+        if (drain(d)) { quarantine(d); return err; }
+    }
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) io->write(io->ctx,regs[i],saved[i]);
+    io->drain(io->ctx);
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (io->read(io->ctx,regs[i])!=saved[i]) { quarantine(d); return -EIO; }
+    return err;
+}
 int uc3d_selfcheck(struct uc3d_device *d)
 {
     const struct uc3d_surface *c=&d->baseline_bindings.color;
@@ -764,24 +804,52 @@ int uc3d_mesa_transfer(struct uc3d_device *d,const struct uc_mesa_config *c,unsi
     }
     d->transfer_until=0;leave(d);return e;
 }
+/* fx-gpuhist round 24: the client plane's copies to the scanout, under the
+ * owner section with the guard proof first, as the full-screen present always
+ * did. count 0 is the section's guard proof and idle drain alone. Rectangles
+ * outside the plane or the screen, or a pitch the PITCH register cannot hold,
+ * are refused before the section (-EOPNOTSUPP). */
+static int present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb,
+    uint32_t source,const uint32_t (*rect)[6],unsigned count)
+{
+    if(count>R3D_WINDOW_BOXES || (count && !rect)) return -EINVAL;
+    if((fb->pitch&7u) || fb->pitch>0xfff8u || (c->color_pitch&7u) || fb->width>2048u || fb->height>2048u) return -EOPNOTSUPP;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3]) return -EOPNOTSUPP;
+    }
+    struct uc3d_surface from={source,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
+    struct uc3d_surface to={0,fb->size,fb->width,fb->height,fb->pitch};
+    int e=enter(d);if(e) return e;
+    d->execution_until=d->restore_until=0;
+    e=mesa_guards(d,c,false,true);
+    d->execution_until=now(d)+wait_bound(d);
+    if(!e && count) e=copy_rects(d,&to,&from,rect,count,c->color_bits==16);
+    if(!e) e=drain(d);
+    d->execution_until=d->restore_until=0;leave(d);return e;
+}
 int uc3d_mesa_present_plane(struct uc3d_device *d,const struct uc_mesa_config *c,
     const struct fb_device *fb,uint32_t plane)
 {
     if(!d || !c || !fb || fb->bpp!=c->color_bits || fb->generation!=d->generation ||
        c->width>fb->width || c->height>fb->height || !qualified(d,d->generation)) return -EINVAL;
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
-    uint32_t source=plane==CIUKI_DRM_BACK?c->back:c->front;
-    struct uc3d_surface from={source,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
-    struct uc3d_surface to={0,fb->size,c->width,c->height,fb->pitch};
-    int e=enter(d);if(e) return e;
-    d->execution_until=d->restore_until=0;
-    e=mesa_guards(d,c,false,true);
-    d->execution_until=now(d)+wait_bound(d);
-    if(!e) e=blit(d,&to,&from,0,c->color_bits==16);
-    if(!e) e=drain(d);
-    d->execution_until=d->restore_until=0;leave(d);return e;
+    const uint32_t rect[1][6]={{0,0,0,0,c->width,c->height}};
+    return present_rects(d,c,fb,plane==CIUKI_DRM_BACK?c->back:c->front,rect,1);
 }
 int uc3d_mesa_present(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb)
 {
     return uc3d_mesa_present_plane(d,c,fb,CIUKI_DRM_FRONT);
+}
+/* fx-gpuhist round 24: the windowed swap's copies (mesa_owner.c present_window
+ * admits and translates the boxes). A screen of another generation or format
+ * is refused before any access (-EACCES), an offset that is not the client's
+ * front or back plane too (-EINVAL). */
+int uc3d_mesa_present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(!d || !c || !fb || fb->bpp!=c->color_bits || fb->generation!=d->generation || !qualified(d,d->generation)) return -EACCES;
+    if(offset!=c->front && offset!=c->back) return -EINVAL;
+    return present_rects(d,c,fb,offset,rect,count);
 }

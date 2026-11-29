@@ -195,7 +195,9 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
     struct drawable *d=find(r->token);
     int e=!d || d->owner!=pid ? -EACCES : d->generation!=r->generation ? -ENODEV : 0;
     if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=d->width || r->height!=d->height)) e=-EOPNOTSUPP;
-    bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN && drm_window_open_refused(service);
+    /* fx-gpuhist round 24: also a 16-bit window whose colour layout is not the desktop's (5:6:5 vs 5:5:5). */
+    bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN &&
+        (drm_window_open_refused(service) || drm_window_format_refused(service,fbdev_get(),r->format));
     if (no_window_present) { e=-EOPNOTSUPP; d->refused++; }
     /* fx-gpuhist round 19 (lead decision 1): a CONTROL of a family whose verifier enforces the window's boxes
      * (render3d_backend drm_window_clip: ViRGE, Trident, Riva 128) runs under this lock, after the boxes of this very
@@ -275,7 +277,7 @@ void display_drawable_repaint(void *service)
             /* The intact front plane holds the last swapped frame. */
             struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_WINDOW,
                 .context=d->context,.resource=CIUKI_DRM_FRONT,.generation=d->frame_generation,.token=d->handle};
-            w.flags=R3D_WINDOW_RELEASE;   /* fx-anim3d round 4: as the client's own swap */
+            w.flags=R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT;   /* fx-anim3d round 4: as the client's own swap; round 22: and named a repaint */
             if (!drm_present_window(service,d->owner,&a,&f,&w)) d->repaints++;
             continue;
         }

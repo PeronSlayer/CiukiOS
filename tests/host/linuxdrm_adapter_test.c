@@ -55,6 +55,32 @@ static int present_bo(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm
     return present_answer;
 }
 static bool gone(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return false; }
+/* fx-gpuhist round 24: the owner's window present, recording its call. */
+static unsigned window_calls;
+static int window_answer;
+static struct ciuki_drm_present window_seen;
+static struct linuxdrm_file *window_file;
+static const struct fb_device *window_fb;
+static uint32_t window_rect[R3D_WINDOW_BOXES][6];
+static unsigned window_count;
+static int present_window_bo(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm_present *p,
+                             const struct ciuki_drm_info *lease, const struct fb_device *fb,
+                             const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    CHECK(lease->width == 640 && lease->height == 480 && count <= R3D_WINDOW_BOXES);
+    window_calls++;
+    window_seen = *p; window_file = f; window_fb = fb; window_count = count;
+    memcpy(window_rect, rect, count * sizeof(rect[0]));
+    return window_answer;
+}
+static int window_present(struct render3d_service *s, struct ciuki_w32_render3d_args *a, uint32_t plane,
+                          const struct fb_device *fb, const struct render3d_window *w)
+{
+    struct ciuki_w32_render3d_args p = *a;
+    p.kind = CIUKI_DRM_PRESENT_WINDOW; p.resource = plane; p.bytes = 0;
+    return drm_present_window(s, 10, &p, fb, w);
+}
 
 /* The transport's CONTROL_REF (render3d_transport.c direct_control). */
 static int control_ref(struct render3d_service *s, struct ciuki_w32_render3d_args *a, uint32_t cmd, uint32_t uaddr,
@@ -102,10 +128,11 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(st0.files_open == 0);
     struct ciuki_w32_render3d_args a = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = 4, .generation = 7,
                                          .width = 640, .height = 480, .bytes = sizeof(info) };
-    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && a.context == 1 && s->drm);
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && a.context == 1 && s->drm);
     linuxdrm_get_stats(dev, &st0);
     CHECK(st0.files_open == 1 && layouts == 2);
-    CHECK(drm_window_open_refused(s));
+    /* fx-gpuhist round 24: the adapter presents windows (present_window). */
+    CHECK(!drm_window_open_refused(s));
 
     /* VERSION through the framework. */
     uint32_t va = 0x100f0000u, name = va + 0x100;
@@ -148,7 +175,7 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm && ciuki_test_objects == 0);
     /* A revoked lease: the reap closes the client. */
     a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
-    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm);
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm);
     c.size = 8192; c.handle = 0;
     CHECK(!ciuki_u_write(NULL, ca, &c, sizeof(c)));
     CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0 && ciuki_test_objects == 1);
@@ -162,7 +189,7 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
      * ioctl type, -ENOTTY, nothing copied back (the client's CPU path). */
     CHECK(CIUKI_DRM_IOCTL_PRESENT == _IOW('C', 3, struct ciuki_drm_present));
     a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.width = 320; a.height = 200;
-    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm && info.width == 320);
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm && info.width == 320);
     uint32_t pa = 0x100f2000u;
     struct ciuki_drm_present pr = { .handle = 5, .offset = 64, .pitch = 1280, .width = 320, .height = 200, .cpp = 4 };
     CHECK(!ciuki_u_write(NULL, pa, &pr, sizeof(pr)));
@@ -187,6 +214,112 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(drm_dispatch(s, 10, &a, &rp, sizeof(rp.ioctl), &fb, true) == -EINVAL && presents == 2);
     a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+
+    /* fx-gpuhist round 24 (lead decision 4): a window drawable's client
+     * (drm_dispatch's OPEN outside the present lease: drm.c window_open).
+     * Without the owner's present_window_bo the OPEN is refused and opens no
+     * file. */
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.width = 640; a.height = 480; a.token = 21;
+    CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -EOPNOTSUPP && !s->drm);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    owner.present_window_bo = present_window_bo;
+    presents = 0;
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm && info.width == 640);
+    /* A 1024x768 XRGB8888 screen; the window's client area at 100,50, its
+     * lower right part covered (two boxes). */
+    struct fb_device screen = { .width = 1024, .height = 768, .bpp = 32, .pitch = 4096, .generation = 7 };
+    struct render3d_window w = { .x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                 .box = { { 100, 50, 420, 530 }, { 420, 50, 740, 290 } } };
+    /* Nothing recorded yet: refused, the owner not asked. */
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &w) == -EINVAL && !window_calls);
+    /* PRESENT records the frame (never the lease's present_bo). */
+    struct ciuki_drm_present wp = { .handle = 9, .offset = 128, .pitch = 2560, .width = 640, .height = 480, .cpp = 4 };
+    CHECK(!ciuki_u_write(NULL, pa, &wp, sizeof(wp)));
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == 0 && out == 0 && !presents && !window_calls);
+    /* A record larger than the drawable or of another depth: refused. */
+    struct ciuki_drm_present bad = wp;
+    bad.width = 641; bad.pitch = 2564;
+    CHECK(!ciuki_u_write(NULL, pa, &bad, sizeof(bad)));
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == -EINVAL);
+    bad = wp; bad.cpp = 2;
+    CHECK(!ciuki_u_write(NULL, pa, &bad, sizeof(bad)));
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == -EINVAL);
+    /* PRESENT_WINDOW: the recorded object (the refused records did not
+     * replace it), one rectangle per box: {source x, y, destination x, y,
+     * width, height}. */
+    CHECK(!window_present(s, &a, CIUKI_DRM_FRONT, &screen, &w) && window_calls == 1 && window_count == 2);
+    CHECK(!memcmp(&window_seen, &wp, sizeof(wp)) && window_file && window_fb == &screen);
+    static const uint32_t want[2][6] = { { 0, 0, 100, 50, 320, 480 }, { 320, 0, 420, 50, 320, 240 } };
+    CHECK(!memcmp(window_rect, want, sizeof(want)));
+    /* BACK names the same object (no private front plane). */
+    CHECK(!window_present(s, &a, CIUKI_DRM_BACK, &screen, &w) && window_calls == 2 && window_count == 2);
+    CHECK(!memcmp(window_rect, want, sizeof(want)) && window_seen.handle == 9);
+    /* Refused before the owner: another plane, a screen of another depth,
+     * a box outside the screen, outside the window or beyond the recorded
+     * object, an empty box. */
+    CHECK(window_present(s, &a, 7, &screen, &w) == -EINVAL);
+    struct fb_device deep16 = screen;
+    deep16.bpp = 16; deep16.pitch = 2048;
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &deep16, &w) == -EACCES);
+    struct render3d_window wb = w;
+    wb.box[1].x2 = 1025;
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &wb) == -EINVAL);
+    wb = w; wb.box[0].x1 = 99;
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &wb) == -EINVAL);
+    wb = w; wb.box[0].y2 = 531;
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &wb) == -EINVAL);
+    wb = w; wb.box[1].x2 = 420;
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &wb) == -EINVAL);
+    CHECK(window_calls == 2);
+    /* The owner's refusal is the request's answer. */
+    window_answer = -ENOENT;
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &w) == -ENOENT && window_calls == 3);
+    window_answer = 0;
+    /* No box: the owner's idle proof alone. */
+    struct render3d_window none = { .x = 100, .y = 50, .count = 0, .flags = R3D_WINDOW_RELEASE };
+    CHECK(!window_present(s, &a, CIUKI_DRM_FRONT, &screen, &none) && window_calls == 4 && !window_count);
+    /* The desktop's exposure repaint copies the last completed frame while
+     * the client sent nothing since its record... */
+    struct render3d_window repaint = w;
+    repaint.flags = R3D_WINDOW_RELEASE | R3D_WINDOW_REPAINT;
+    CHECK(!window_present(s, &a, CIUKI_DRM_FRONT, &screen, &repaint) && window_calls == 5 && window_count == 2);
+    /* ...and is refused once a module request followed it (the object may
+     * hold a frame being drawn), while the client's own swap still copies;
+     * the next record makes the frame repaintable again. */
+    uint32_t cb = 0x100f3000u;
+    struct drm_ciukitest_create cw = { .size = 4096 };
+    CHECK(!ciuki_u_write(NULL, cb, &cw, sizeof(cw)));
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_CREATE, cb, &fb, &out) == 0);
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &repaint) == -EAGAIN && window_calls == 5);
+    CHECK(!window_present(s, &a, CIUKI_DRM_FRONT, &screen, &w) && window_calls == 6);
+    CHECK(!ciuki_u_write(NULL, pa, &wp, sizeof(wp)));
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == 0);
+    CHECK(!window_present(s, &a, CIUKI_DRM_FRONT, &screen, &repaint) && window_calls == 7);
+    /* Another client's request: drm.c refuses it before the adapter. */
+    struct ciuki_w32_render3d_args other_client = a;
+    other_client.token = 22;
+    CHECK(window_present(s, &other_client, CIUKI_DRM_FRONT, &screen, &w) == -EACCES && window_calls == 7);
+    /* The lease's PRESENT hook was never used for the window's client. */
+    CHECK(!presents);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    /* A full-screen lease client keeps present_bo and has no window present. */
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.token = 4;
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm);
+    CHECK(!ciuki_u_write(NULL, pa, &wp, sizeof(wp)));
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == 0 && presents == 1);
+    CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &w) == -EOPNOTSUPP && window_calls == 7);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    owner.present_window_bo = NULL;
+    puts("PASS fx-gpuhist round 24 adapter window present: a window drawable's OPEN needs the owner's present_window_bo; "
+         "its PRESENT records the object (refused beyond the drawable or of another depth); PRESENT_WINDOW FRONT and BACK "
+         "copy the record through the owner, one rectangle per box; no record, another depth, boxes outside screen, window "
+         "or object refused before the owner; count 0 the owner's idle proof; the repaint refused (EAGAIN) after a module "
+         "request until the next record; a lease client keeps present_bo");
     linuxdrm_ciuki_unregister(&owner);
     /* An owner registered before its module is bound (device NULL): QUERY
      * plans the layout, OPEN answers ENODEV and publishes no client. */
@@ -195,7 +328,7 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     q.width = 320; q.height = 200;
     CHECK(!drm_dispatch(s, 11, &q, &info, sizeof(info), &fb, false) && info.width == 320 && !s->drm);
     a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
-    CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -ENODEV && !s->drm);
+    CHECK(drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) == -ENODEV && !s->drm);
     linuxdrm_get_stats(dev, &st0);
     CHECK(st0.files_open == 0);
     /* fx-kmod K2: the display binding's end forgets a record left registered,

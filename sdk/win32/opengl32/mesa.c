@@ -110,7 +110,8 @@ int gl_mesa_lease_555_family(unsigned width,unsigned height) {
     return !query_family(width,height,16,16,&family) && gl_module_family_555(family);
 }
 /* fx-gpuhist round 21 (lead decision 1): may a window of a 15/16-bit desktop take the GPU window region? Only a family
- * that renders at the desktop's own depth and format (the kernel admits no other 16-bit mode for it). The answer of a
+ * that renders at the desktop's own depth and format (module.h gl_module_window16: the Riva 128 and the ViRGE, whose kernel
+ * sessions admit no other 16-bit mode, and, round 22, the Savage, whose 16 bpp mode is always R5G6B5). The answer of a
  * definitive QUERY is kept per desktop size (a hardware context asks again at every present); a refusal that may be
  * transient (EBUSY, ETIMEDOUT, EAGAIN) is not kept. */
 static int open_transient(int e);
@@ -122,7 +123,7 @@ int gl_mesa_window_16bit_family(struct gl_context *c) {
     if(!gl_screen_mode(mode) || mode[2]!=16 || !mode[0] || !mode[1]) return 0;
     if(window16.answer && window16.width==mode[0] && window16.height==mode[1]) return window16.answer>0;
     int e=query_family(mode[0],mode[1],16,16,&family);
-    int ok=!e && gl_module_family_555(family);
+    int ok=!e && gl_module_window16(family);
     if(!e || !open_transient(e)) { window16.width=mode[0]; window16.height=mode[1]; window16.answer=ok?1:-1; }
     return ok;
 }

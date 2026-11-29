@@ -479,10 +479,12 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
                          WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, own.device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
+    /* fx-gpuhist round 24: declared before its first use (a compile error of
+     * the committed file: `backend` was used one statement too early). */
+    const struct render3d_backend *backend = render3d_intel_i915_backend();
     int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "gallium e2e platform %04x: probe %d %s / %s\n", s->pci, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
-    const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(backend->drm == &linuxdrm_ciuki_driver && backend->qualified(NULL, own.fb.generation));
     own.svc = calloc(1, sizeof(*own.svc));
     CHECK(own.svc);

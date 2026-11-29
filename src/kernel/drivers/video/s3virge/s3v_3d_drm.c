@@ -35,6 +35,7 @@ struct s3v_client {
     int context;                         /* the DRI1 server context of this client */
     unsigned buffer[S3V_DRM_BUFFERS];    /* granted staging buffers */
     bool open, file, windowed;
+    bool frame_dirty;                    /* round 22: the back plane holds a frame the client has started (see riva_client) */
     const uint8_t *scope;                /* the transport's copy of the request, valid inside one request */
     unsigned scope_bytes;
 };
@@ -88,7 +89,8 @@ static int dri_open_client(struct s3v_client *c, struct gpuhist_dri_owner *o)
     if (e || left) return e ? e : left;
     e = gpuhist_dri_transport_enter(&o->transport, c, c->token, &user);
     if (e) return e;
-    e = dri1_server_context_create(&o->server, c->owner, &context);
+    /* round 22: a kernel client's context (no DRI module tag, never passed to its context swap): see dispatch() */
+    e = dri1_server_context_create_kernel(&o->server, c->owner, &context);
     if (!e) {
         c->context = (int)context;
         e = dri1_dma_begin(&o->device, c->owner);
@@ -118,6 +120,14 @@ static int end_client(struct s3v_client *c)
         int e = gpuhist_dri_file_close(&o->transport, c, c->token);
         if (e) return e;
         c->file = false;
+    }
+    /* round 22 (found by tests/host/s3v_retained_test.c): the context this file made. The server closes (the owner's native
+     * detach, its DRICloseScreen) only with no live context left (dri1_server_close), as the X server destroys a client's
+     * contexts when it goes; without this the real owner's close was -EBUSY for every session that opened a client. */
+    if (o && c->context > 0) {
+        int e = dri1_server_context_destroy(&o->server, (uint32_t)c->context);
+        if (e) return e;
+        c->context = 0;
     }
     return s3virge_3d_session_close();
 }
@@ -223,10 +233,16 @@ static int request_end(struct s3v_client *c, int e)
     s3virge_3d_leave();
     return settle(e);
 }
-static int stream_idle(struct gpuhist_dri_owner *o)
+static int stream_idle(struct s3v_client *c, struct gpuhist_dri_owner *o)
 {
-    int e = dri1_dma_idle(&o->device);
-    return e > 0 ? -EIO : e;
+    /* round 22: the full idle proof, then the buffers the module left pending are free again (gpuhist_s3v_dma_settle), and
+     * the pins of the finished streams are dropped: the session's swap mode, clip and origin change only with no pin
+     * outstanding, and the core keeps a dispatched buffer's pin until its slot is reused */
+    int e = gpuhist_s3v_dma_settle(&o->device);
+    if (!e) e = dri1_dma_unpin(&o->device, c->owner);
+    /* an engine that does not drain inside the bounded wait is wedged, not busy: the engine's error (-EIO) ends the device for
+     * this boot, as for any failure that leaves it in an unknown state (settle) */
+    return e > 0 || e == -ETIMEDOUT ? -EIO : e;
 }
 
 /* One verified dispatch of a staged buffer (the original module's DMA through the owner's pins and verifier),
@@ -234,16 +250,40 @@ static int stream_idle(struct gpuhist_dri_owner *o)
 static int dispatch(struct s3v_client *c, struct gpuhist_dri_owner *o, struct gpuhist_s3v_submission *sub)
 {
     const struct drm_user_copy user = {.ctx = c, .read = scope_read, .write = scope_write};
-    int e = gpuhist_dri_transport_enter(&o->transport, c, c->token, &user);
+    /* Round 22 (found by tests/host/s3v_retained_test.c over the real owner): the DRI1 hardware lock. The original
+     * module's dispatch, through the shared core, admits a copied submission only for the context that holds the
+     * server's kernel lock and current-context record (dri1_server_context_locked: Linux DRM_IOCTL_LOCK, the DRI1
+     * client's LOCK_HARDWARE around its batch). The client here has no SAREA lock word of its own, and the native X.Org
+     * DRI module leaves the server's own hardware context locked once its screen is up (as an idle X server holds it
+     * between requests): the kernel plays the arbiter under the display reservation, which no other X server
+     * contends. It releases the server's context, takes the client's for the batch, dispatches under it, releases it and
+     * gives the server its context back, in the order Linux drm_lock/drm_unlock and the DRI module's DRISwapContext see
+     * (the retained-owner backend fixture does the same dance). Round 20's model of the owner admitted a submission
+     * without any of it. */
+    const uint32_t ctx = (uint32_t)c->context;
+    const uint32_t server_ctx = o->server.locked && o->server.locked != ctx ? o->server.locked : 0;
+    int e = server_ctx ? dri1_server_unlock(&o->server, server_ctx) : 0;
     if (e) return e;
-    c->scope = (const uint8_t *)sub;
-    c->scope_bytes = sizeof(*sub);
-    e = gpuhist_s3v_dma_submit(&o->device, c->owner, (const struct gpuhist_s3v_submission *)(uintptr_t)SCOPE_BASE);
-    c->scope = 0;
-    c->scope_bytes = 0;
-    int left = gpuhist_dri_transport_leave(&o->transport);
-    if (!e) e = left;
-    if (!e) e = stream_idle(o);
+    e = dri1_server_lock(&o->server, ctx, 0);
+    if (!e) {
+        e = gpuhist_dri_transport_enter(&o->transport, c, c->token, &user);
+        if (!e) {
+            c->scope = (const uint8_t *)sub;
+            c->scope_bytes = sizeof(*sub);
+            e = gpuhist_s3v_dma_submit(&o->device, c->owner, (const struct gpuhist_s3v_submission *)(uintptr_t)SCOPE_BASE);
+            c->scope = 0;
+            c->scope_bytes = 0;
+            int left = gpuhist_dri_transport_leave(&o->transport);
+            if (!e) e = left;
+            if (!e) e = stream_idle(c, o);
+        }
+        int unlocked = dri1_server_unlock(&o->server, ctx);
+        if (!e) e = unlocked;
+    }
+    if (server_ctx) {
+        int back = dri1_server_lock(&o->server, server_ctx, 0);
+        if (!e) e = back;
+    }
     return e;
 }
 
@@ -263,6 +303,7 @@ static int submit(struct s3v_client *c, struct gpuhist_dri_owner *o, const void 
     sub.dirty = w->dirty;
     sub.vertex_prim = w->vertex_prim;
     memcpy(&sub.sarea, w->sarea, sizeof(sub.sarea));
+    c->frame_dirty = true;               /* the stream is about to reach the back plane */
     return dispatch(c, o, &sub);
 }
 
@@ -309,7 +350,7 @@ static int drm_control(void *private, struct ciuki_w32_render3d_args *a, void *d
         if (bytes) return -EINVAL;
         e = request_begin(c, &o);
         if (e) return e;
-        e = stream_idle(o);
+        e = stream_idle(c, o);
         return request_end(c, e);
     case S3V_DRM_CMD_SWAP:
         if (bytes) return -EINVAL;
@@ -348,7 +389,10 @@ static int drm_transfer(void *private, uint32_t region, uint32_t offset, void *d
             int left = gpuhist_dri_transport_leave(&o->transport);
             if (!e) e = left;
         }
-    } else e = s3virge_3d_transfer(region, offset, data, bytes, write);
+    } else {
+        e = s3virge_3d_transfer(region, offset, data, bytes, write);
+        if (!e && write && region == CIUKI_DRM_BACK) c->frame_dirty = true;   /* the CPU painted the back plane */
+    }
     s3virge_3d_leave();
     return e == -EIO ? settle(e) : e;
 }
@@ -377,12 +421,15 @@ static int s3v_present_window(void *private, const struct fb_device *fb, uint32_
     (void)fb;
     if (c != &rec || !c->open || !c->windowed) return -EOPNOTSUPP;
     if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    /* round 22: the desktop's exposure repaint must not show a back plane the client has begun to overwrite (R3D_WINDOW_REPAINT) */
+    if ((w->flags & R3D_WINDOW_REPAINT) && c->frame_dirty) return -EAGAIN;
     window_boxes(w, boxes, &count);
     e = request_begin(c, &o);
     if (e) return e;
     e = s3virge_3d_window(boxes, count);
     if (!e) e = s3virge_3d_origin(w->x, w->y);
     if (!e) e = swap(c, o);
+    if (!e && !(w->flags & R3D_WINDOW_REPAINT)) c->frame_dirty = false;   /* the client's swap completed its frame */
     return request_end(c, e);
 }
 /* render3d_backend drm_window_clip: before every CONTROL of a windowed client, under the drawable lock. */
@@ -429,7 +476,8 @@ const struct render3d_backend *s3virge_3d_backend(void)
     static const struct render3d_backend backend = {
         .drm = &s3virge_drm_driver, .features = 0, .qualified = backend_qualified,
         .quarantine = backend_quarantine, .attach = backend_attach, .detach = backend_detach,
-        .drm_window_clip = backend_window_clip};
+        .drm_window_clip = backend_window_clip,
+        .drm_window_x1r5g5b5 = true /* fx-gpuhist round 24: 16-bit windows are X1R5G5B5 */};
     return &backend;
 }
 

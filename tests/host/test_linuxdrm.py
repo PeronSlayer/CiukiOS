@@ -170,7 +170,11 @@ def kernel_object():
             'linuxdrm__drm_add_modes_noedid', 'linuxdrm__drm_kms_helper_hotplug_event'} <= set(k4_refs), k4_refs[:20]
     linked = out / 'linked.o'
     run(['ld.lld', '-m', 'elf_i386', '-r', '-o', linked, lib, module, r3_module, r4_module, k4_module, adapter])
-    leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
+    # fx-gpuhist round 24: the adapter's window present uses the DRM framework's shared box admission and
+    # translation (V/drm/drm.c drm_window_boxes_check, drm_window_rects, CKM_EXPORT), built into the kernel
+    # beside adapter.c as the framework that calls linuxdrm_ciuki_driver; nothing of the kernel platform.
+    framework = {'drm_window_boxes_check', 'drm_window_rects'}
+    leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - framework - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,
                                                check=True).stdout.splitlines()[1].split()[:3])

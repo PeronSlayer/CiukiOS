@@ -63,6 +63,8 @@ int gpuhist_s3v_dma_submit_shared(drm_device_t *, unsigned owner,
                                  const struct gpuhist_s3v_shared_submission *client_record);
 int gpuhist_s3v_dma_close(drm_device_t *);
 int gpuhist_s3v_dma_reclaim(drm_device_t *, unsigned owner);
+/* Round 22: full idle proof, then the completion the module's deferred task would have recorded (s3v_dma.c). */
+int gpuhist_s3v_dma_settle(drm_device_t *);
 /* Native DDX INIT/CLEANUP handshake against this already initialized owner;
  * never a client ioctl, DMA reinitialization or buffer free. */
 int gpuhist_s3v_dma_server_command(drm_device_t *, unsigned, const void *, size_t);

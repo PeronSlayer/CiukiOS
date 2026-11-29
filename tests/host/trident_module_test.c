@@ -686,6 +686,153 @@ static void scenario_round6(unsigned chip, unsigned bpp)
     CHECK(k.closes == 1 && !k.open);
 }
 
+/* ---- fx-tridentxp round 7: XP textured lines and points, wide points (the vendor's grid), wide lines on the vendor's
+ * offsets, BLEND on ALPHA (as MODULATE) and on LUMINANCE_ALPHA (the vendor's word where the alpha is unobservable) */
+typedef void (*fn_uip)(unsigned, int *);
+#define GL_ALPHA 0x1906u
+#define GL_LUMINANCE_ALPHA 0x190Au
+#define GL_ALPHA_TEST 0x0BC0u
+#define GL_GREATER 0x0204u
+#define GL_ALPHA_BITS 0x0D55u
+static void plain_texture(unsigned format, unsigned w, unsigned h)
+{
+    unsigned char texels[16 * 16 * 2];
+    const unsigned bpt = format == GL_LUMINANCE_ALPHA ? 2 : 1;
+    for (unsigned ty = 0; ty < h; ++ty) for (unsigned tx = 0; tx < w; ++tx) {
+        texels[(ty * w + tx) * bpt] = (unsigned char)(format == GL_ALPHA ? 63 + 64 * tx : tx * 80);
+        if (bpt == 2) texels[(ty * w + tx) * bpt + 1] = 255;
+    }
+    unsigned name = 0;
+    GLP(fn_gen, "glGenTextures")(1, &name);
+    GLP(fn_ii, "glBindTexture")(GL_TEXTURE_2D, name);
+    GLP(fn_teximage, "glTexImage2D")(GL_TEXTURE_2D, 0, (int)format, (int)w, (int)h, 0, format, GL_UNSIGNED_BYTE, texels);
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+}
+static void scenario_round7(unsigned chip, unsigned bpp)
+{
+    setup(chip, bpp, 320, 240);
+    struct ciuki_w32_render3d_args r = request(320, 240);
+    struct cm_device *d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    struct cm_context *c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    GLP(fn_ffff, "glClearColor")(0, 0, 0, 1);
+    /* 1. a textured line, s 0..1 over 160 pixels (40 per texel), and a textured point (s 0.6: texel 2) (tline:, tpoint:) */
+    rgb_texture(4, 1);
+    GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    const unsigned lines0 = k.xp.lines, points0 = k.xp.points, texels0 = k.xp.texels;
+    GLP(fn_u, "glBegin")(GL_LINES);
+    GLP(fn_fff, "glColor3f")(1, 1, 1);
+    GLP(fn_ff, "glTexCoord2f")(0, 0); GLP(fn_ff, "glVertex2f")(nx(40), ny(50));
+    GLP(fn_ff, "glTexCoord2f")(1, 0); GLP(fn_ff, "glVertex2f")(nx(200), ny(50));
+    GLP(fn_v, "glEnd")();
+    GLP(fn_u, "glBegin")(GL_POINTS);
+    GLP(fn_ff, "glTexCoord2f")(0.6f, 0); GLP(fn_ff, "glVertex2f")(nx(20.5f), ny(20.5f));
+    GLP(fn_v, "glEnd")();
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(!cm_swap(c));
+    CHECK(!k.refused && k.xp.lines == lines0 + 1 && k.xp.points == points0 + 1 && k.xp.texels >= texels0 + 161 &&
+          !k.xp.unsupported);
+    for (unsigned t = 0; t < 4; ++t) CHECK(near_texel(front_pixel(40 + 40 * t + 20, 239 - 50), t, 0));
+    CHECK(near_texel(front_pixel(20, 239 - 20), 2, 0));
+    /* 2. a size-3 point at (100.5, 60.5): 9 one-pixel points over GL's 3 x 3 square; a textured size-2 point at
+     *    (150, 100): GL's 2 x 2 square around the corner, every pixel texel 2 (ps:N,point:, ps:3,tpoint:) */
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    const unsigned points1 = k.xp.points;
+    GLP(fn_f, GL_POINT_SIZE_FN)(2.f);
+    GLP(fn_u, "glBegin")(GL_POINTS);
+    GLP(fn_ff, "glTexCoord2f")(0.6f, 0); GLP(fn_ff, "glVertex2f")(nx(150), ny(100));
+    GLP(fn_v, "glEnd")();
+    GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+    GLP(fn_f, GL_POINT_SIZE_FN)(3.f);
+    GLP(fn_u, "glBegin")(GL_POINTS);
+    GLP(fn_fff, "glColor3f")(0, 1, 0); GLP(fn_ff, "glVertex2f")(nx(100.5f), ny(60.5f));
+    GLP(fn_v, "glEnd")();
+    GLP(fn_f, GL_POINT_SIZE_FN)(1.f);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(!cm_swap(c));
+    CHECK(!k.refused && k.xp.points == points1 + 4 + 9 && !k.xp.unsupported);
+    for (unsigned y = 59; y <= 61; ++y) for (unsigned x = 99; x <= 101; ++x) CHECK(green_of(front_pixel(x, 239 - y)) > 200);
+    CHECK(green_of(front_pixel(98, 239 - 60)) < 40 && green_of(front_pixel(102, 239 - 60)) < 40 &&
+          green_of(front_pixel(100, 239 - 62)) < 40 && green_of(front_pixel(100, 239 - 58)) < 40);
+    for (unsigned y = 99; y <= 100; ++y) for (unsigned x = 149; x <= 150; ++x) CHECK(near_texel(front_pixel(x, 239 - y), 2, 0));
+    CHECK(blue_of(front_pixel(148, 239 - 100)) < 40 && blue_of(front_pixel(151, 239 - 100)) < 40 &&
+          blue_of(front_pixel(150, 239 - 98)) < 40 && blue_of(front_pixel(150, 239 - 101)) < 40);
+    /* 3. wide lines on the XP ICD's offsets (lw:): width 2 x-major at y 80 -> vendor rows 158, 159; width 3 y-major
+     *    at x 250 -> columns 248..250 */
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    GLP(fn_f, "glLineWidth")(2.f);
+    GLP(fn_u, "glBegin")(GL_LINES);
+    GLP(fn_fff, "glColor3f")(1, 0, 0);
+    GLP(fn_ff, "glVertex2f")(nx(40), ny(80)); GLP(fn_ff, "glVertex2f")(nx(200), ny(80));
+    GLP(fn_v, "glEnd")();
+    GLP(fn_f, "glLineWidth")(3.f);
+    GLP(fn_u, "glBegin")(GL_LINES);
+    GLP(fn_fff, "glColor3f")(0, 1, 0);
+    GLP(fn_ff, "glVertex2f")(nx(250), ny(20)); GLP(fn_ff, "glVertex2f")(nx(250), ny(200));
+    GLP(fn_v, "glEnd")();
+    GLP(fn_f, "glLineWidth")(1.f);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(!cm_swap(c) && !k.refused);
+    CHECK(red_of(front_pixel(100, 158)) > 200 && red_of(front_pixel(100, 159)) > 200 &&
+          red_of(front_pixel(100, 157)) < 40 && red_of(front_pixel(100, 160)) < 40);
+    CHECK(green_of(front_pixel(248, 139)) > 200 && green_of(front_pixel(249, 139)) > 200 &&
+          green_of(front_pixel(250, 139)) > 200 && green_of(front_pixel(247, 139)) < 40 &&
+          green_of(front_pixel(251, 139)) < 40);
+    /* 4. BLEND on ALPHA: OpenGL 1.1 table 3.18 gives C = Cf, A = Af At, the vendor's MODULATE A8 record */
+    plain_texture(GL_ALPHA, 4, 4);
+    GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+    GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_BLEND_ENV);
+    const float env[4] = {0.25f, 0.5f, 0.75f, 1.f};
+    GLP(fn_uufp, "glTexEnvfv")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, env);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    unsigned loads = xp_tex_loads;
+    GLP(fn_u, "glBegin")(GL_QUADS);
+    GLP(fn_fff, "glColor3f")(1, 0, 0);
+    GLP(fn_ff, "glTexCoord2f")(0, 0); GLP(fn_ff, "glVertex2f")(nx(0), ny(0));
+    GLP(fn_ff, "glTexCoord2f")(1, 0); GLP(fn_ff, "glVertex2f")(nx(320), ny(0));
+    GLP(fn_ff, "glTexCoord2f")(1, 1); GLP(fn_ff, "glVertex2f")(nx(320), ny(240));
+    GLP(fn_ff, "glTexCoord2f")(0, 1); GLP(fn_ff, "glVertex2f")(nx(0), ny(240));
+    GLP(fn_v, "glEnd")();
+    CHECK(!cm_swap(c) && !k.refused && xp_tex_loads == loads + 2 && k.xp.r[0xd04 / 4] == 0x04001114u &&
+          (k.xp.r[0xd00 / 4] & 0xffffff00u) == 0x00204000u);
+    CHECK(red_of(front_pixel(100, 100)) > 200 && green_of(front_pixel(100, 100)) < 40);
+    /* 5. BLEND on LUMINANCE_ALPHA: the vendor's word (fragment alpha) only where nothing reads the alpha */
+    int alpha_bits = -1;
+    GLP(fn_uip, "glGetIntegerv")(GL_ALPHA_BITS, &alpha_bits);
+    plain_texture(GL_LUMINANCE_ALPHA, 4, 4);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        if (pass) {   /* an alpha test reads the alpha result: Mesa draws */
+            GLP(fn_u, "glEnable")(GL_ALPHA_TEST);
+            GLP(fn_uf, "glAlphaFunc")(GL_GREATER, 0.f);
+        }
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        loads = xp_tex_loads;
+        textured_quad(0, 0, 320, 240, 1, 1);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c) && !k.refused);
+        const int hardware = !pass && alpha_bits == 0;
+        CHECK(xp_tex_loads == loads + (hardware ? 2u : 0u));
+        if (hardware) CHECK(k.xp.r[0xd04 / 4] == 0x04d01212u && (k.xp.r[0xd00 / 4] & 0xffffff00u) == 0x10002800u);
+        const uint32_t p = front_pixel(100, 239 - 130);                         /* texel 1: L = 80 */
+        const double want[3] = {255 - 80 + .25 * 80, 255 - 80 + .5 * 80, 255 - 80 + .75 * 80};
+        CHECK(fabs(red_of(p) - want[0]) < 14 && fabs(green_of(p) - want[1]) < 14 && fabs(blue_of(p) - want[2]) < 14);
+    }
+    GLP(fn_u, "glDisable")(GL_ALPHA_TEST);
+    GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+    printf("module: %04x/%u round 7: textured line and point, wide points (%u one-pixel points), wide lines on the "
+           "vendor's offsets, BLEND on ALPHA as MODULATE, BLEND on LUMINANCE_ALPHA (alpha bits %d): %u verified "
+           "streams\n", chip, bpp, k.xp.points - points1, alpha_bits, k.submits);
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closes == 1 && !k.open);
+}
+
 static void scenario_window(void)
 {
     setup(0x8500, 16, 320, 240);
@@ -769,6 +916,8 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "r6-blade32")) scenario_round6(0x9880, 32);
     else if (!strcmp(name, "r6-xp32")) scenario_round6(0x9910, 32);
     else if (!strcmp(name, "r6-xp16")) scenario_round6(0x8820, 16);
+    else if (!strcmp(name, "r7-xp32")) scenario_round7(0x9910, 32);   /* round 7 */
+    else if (!strcmp(name, "r7-xp16")) scenario_round7(0x8820, 16);
     else if (!strcmp(name, "window")) scenario_window();
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "probe")) scenario_probe();

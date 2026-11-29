@@ -327,6 +327,31 @@ int gpuhist_s3v_dma_close(drm_device_t *d)
     return e;
 }
 
+/* fx-gpuhist round 22 (found by tests/host/s3v_retained_test.c): the engine's completion, as the original module's own
+ * deferred task decides it. s3v_dma.c leaves a sent buffer `pending` and `this_buffer` set until its timer task
+ * (s3v_dma_check, queue_task(..., &tq_timer)) sees the read pointer reach the write pointer; Linux ran that task on the
+ * next tick. Here the platform has no timer queue (dri1_dma_sleep runs the task only inside a send that has to wait),
+ * so after a dispatch into an idle engine the buffer stayed `pending` for good and its UPLOAD or next SUBMIT was refused
+ * -EINVAL. The caller proves FULL idle (the platform's idle sample: both FIFOs, the engine and the DMA pointers, this
+ * function repeats it), and then does exactly what s3v_dma_check does when wp == rp for every buffer in flight: clears
+ * pending and this/next_buffer, resets _check and releases the gfx semaphore; the queued task, if any, is dropped as
+ * dri1_dma_reclaim drops it. 0, or the idle error (nothing changes). */
+int gpuhist_s3v_dma_settle(drm_device_t *d)
+{
+    if (!d || d != gpuhist_s3v_active_dma || !d->dev_private) return -EINVAL;
+    int e = dri1_dma_idle(d);
+    if (e) return e;
+    d->task.routine = NULL;
+    d->task.data = NULL;
+    dri1_dma_complete(d);
+    d->dma->this_buffer = NULL;
+    d->dma->next_buffer = NULL;
+    for (unsigned i = 0; i < d->buffer_count; ++i) d->buffers[i].pending = 0;
+    gpuhist_s3v_sem_up(&s3v_gfx_sem);
+    _check = 0;
+    return 0;
+}
+
 int gpuhist_s3v_dma_reclaim(drm_device_t *d, unsigned owner)
 {
     if (!d || d != gpuhist_s3v_active_dma) return -EINVAL;

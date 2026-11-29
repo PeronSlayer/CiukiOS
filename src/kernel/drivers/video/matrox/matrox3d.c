@@ -1423,32 +1423,70 @@ int matrox3d_mesa_guards(struct matrox3d_device *d,const struct mga_mesa_config 
     }
     if(!retirement) leave(d);return e;
 }
-int matrox3d_mesa_present(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb)
+/* fx-gpuhist round 24 (lead decision 4): the client's plane at `source`
+ * copied into screen rectangles, rect[i] = {sx, sy in the plane, dx, dy on
+ * the scanout, width, height}, one BITBLT each. The register form per box is
+ * Linux v6.1 drivers/gpu/drm/mga/mga_state.c mga_dma_dispatch_swap's
+ * (third_party/linux-dri1-drm/mga/mga_state.c): DSTORG/MACCESS/SRCORG/AR5,
+ * PLNWT and DWGCTL once, then for every cliprect AR0 = source line start +
+ * x2 - 1, AR3 = source line start + x1, FXBNDRY = (x2 - 1) << 16 | x1 and
+ * YDSTLEN|EXEC = y1 << 16 | height. Upstream's back and front share pitch
+ * and coordinates; here the source is the client's private plane, so its
+ * line start is sy * AR5 + sx and the destination is dx, dy. The clipper is
+ * the rectangles' bounding box on the scanout. The whole-surface present is
+ * the single rectangle at 0,0 (register trace unchanged). count 0 is the
+ * engine's idle proof alone. -EINVAL before the claim for a rectangle
+ * outside the plane, the scanout or AR3's 24 bits. */
+int matrox3d_mesa_present_rects(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb,
+    uint32_t source,const uint32_t (*rect)[6],unsigned count)
 {
-    if(!d || !c || !fb || fb->generation!=d->generation || c->color_bits!=fb->bpp || c->width>fb->width || c->height>fb->height) return -EINVAL;
+    if(!d || !c || !fb || (!rect && count) || count>R3D_WINDOW_BOXES || fb->generation!=d->generation || c->color_bits!=fb->bpp ||
+       (fb->bpp!=16 && fb->bpp!=32) || !fb->pitch || (source!=c->front && source!=c->back)) return -EINVAL;
+    uint32_t cpp=fb->bpp/8u,pitch=c->color_pitch/cpp,screen=fb->pitch/cpp;
+    uint32_t left=UINT32_MAX,top=UINT32_MAX,right=0,bottom=0;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3] ||
+           (uint64_t)(r[1]+r[5]-1u)*pitch+r[0]+r[4]-1u>0xffffffu || r[2]+r[4]-1u>0xffffu || r[3]>0xffffu || r[5]>0xffffu) return -EINVAL;
+        if(r[2]<left) left=r[2];
+        if(r[3]<top) top=r[3];
+        if(r[2]+r[4]-1u>right) right=r[2]+r[4]-1u;
+        if(r[3]+r[5]-1u>bottom) bottom=r[3]+r[5]-1u;
+    }
     int e=enter(d);if(e) return e;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
     e=matrox_engine_sync(d->engine);
-    if(!e) { d->dirty|=MATROX3D_DIRTY_STATE;e=emit(d,M_DSTORG,0); }
-    if(!e) e=emit(d,M_SRCORG,c->front);
-    if(!e) e=emit(d,M_MACCESS,d->engine->maccess);
-    if(!e) e=emit(d,M_PITCH,fb->pitch/(fb->bpp/8));
-    if(!e) e=emit(d,M3D_AR5,c->color_pitch/(fb->bpp/8));
-    if(!e) e=emit(d,M_YDSTORG,0);
-    if(!e) e=emit(d,M_YTOP,0);
-    if(!e) e=emit(d,M_YBOT,(c->height-1)*(fb->pitch/(fb->bpp/8)));
-    if(!e) e=emit(d,M_CXBNDRY,(c->width-1)<<16);
-    if(!e) e=emit(d,M_PLNWT,UINT32_MAX);
-    if(!e) e=emit(d,M_DWGCTL,M_DWG_BITBLT|M_DWG_SGNZERO|M_DWG_SHIFTZERO|M_DWG_BFCOL|M_DWG_REPLACE);
-    if(!e) e=emit(d,M_AR0,c->width-1);
-    if(!e) e=emit(d,M_AR3,0);
-    if(!e) e=emit(d,M_FXBNDRY,(c->width-1)<<16);
-    if(!e) e=launch(d,M_YDSTLEN,c->height);
-    if(!e) e=sync(d);
+    if(!e && count) { d->dirty|=MATROX3D_DIRTY_STATE;e=emit(d,M_DSTORG,0); }
+    if(!e && count) e=emit(d,M_SRCORG,source);
+    if(!e && count) e=emit(d,M_MACCESS,d->engine->maccess);
+    if(!e && count) e=emit(d,M_PITCH,screen);
+    if(!e && count) e=emit(d,M3D_AR5,pitch);
+    if(!e && count) e=emit(d,M_YDSTORG,0);
+    if(!e && count) e=emit(d,M_YTOP,top*screen);
+    if(!e && count) e=emit(d,M_YBOT,bottom*screen);
+    if(!e && count) e=emit(d,M_CXBNDRY,(right<<16)|left);
+    if(!e && count) e=emit(d,M_PLNWT,UINT32_MAX);
+    if(!e && count) e=emit(d,M_DWGCTL,M_DWG_BITBLT|M_DWG_SGNZERO|M_DWG_SHIFTZERO|M_DWG_BFCOL|M_DWG_REPLACE);
+    for(unsigned i=0;!e && i<count;i++) {
+        const uint32_t *r=rect[i];
+        uint32_t start=r[1]*pitch+r[0];
+        e=emit(d,M_AR0,start+r[4]-1u);
+        if(!e) e=emit(d,M_AR3,start);
+        if(!e) e=emit(d,M_FXBNDRY,((r[2]+r[4]-1u)<<16)|r[2]);
+        if(!e) e=launch(d,M_YDSTLEN,(r[3]<<16)|r[5]);
+    }
+    if(!e && count) e=sync(d);
     if(d->dirty && d->engine->cpu_safe && !d->engine->quarantined) {
         pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
         int restored=restore_state(d);if(!restored) d->dirty=0;else e=restored;
     }
     if(e && (d->dirty || !d->engine->cpu_safe)) fault(d,true);
     leave(d);return e;
+}
+int matrox3d_mesa_present(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb)
+{
+    if(!d || !c || !fb || fb->generation!=d->generation || c->color_bits!=fb->bpp || c->width>fb->width || c->height>fb->height) return -EINVAL;
+    const uint32_t rect[1][6]={{0,0,0,0,c->width,c->height}};
+    return matrox3d_mesa_present_rects(d,c,fb,c->front,rect,1);
 }

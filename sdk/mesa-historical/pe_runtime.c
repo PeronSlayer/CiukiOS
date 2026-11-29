@@ -29,26 +29,3 @@ __asm__(".text\n"
 
 /* The MSVC marker that floating-point code was compiled (decorated __fltused). */
 int _fltused = 1;
-
-/* Round 21 (lead decision 5): the system random source for the Expat inside this module. Expat's high quality provider is
- * getentropy() (HAVE_GETENTROPY, lib/random_getentropy.c); Windows 98's msvcrt has none, but the msvcrt of the image has
- * `rand_s` (Wine 10.0 dlls/msvcrt/rand.c: RtlGenRandom, i.e. advapi32 SystemFunction036), which reads the kernel's strong
- * entropy service CIUKI_SYS_GETENTROPY (sdk/win32/advapi32/security.c): the same bytes the CryptoAPI provider and the HTTPS
- * stack get, never a clock or a process id. getentropy's contract (POSIX 2024; Linux getentropy(3)): at most 256 bytes,
- * 0 on success, -1 with errno set otherwise. A failing rand_s fails the call, so Expat falls back exactly as it would
- * for any provider that fails (random_getentropy.c: the caller then uses its own time-based salt). */
-extern int __cdecl rand_s(unsigned int *);
-extern int *__cdecl _errno(void);
-int getentropy(void *buffer, unsigned int count)
-{
-    unsigned char *p = buffer;
-    if (!buffer || count > 256u) { *_errno() = 22; return -1; }   /* EINVAL */
-    while (count) {
-        unsigned int word = 0, n = count < 4u ? count : 4u;
-        if (rand_s(&word)) { *_errno() = 5; return -1; }          /* EIO */
-        for (unsigned int i = 0; i < n; ++i) p[i] = (unsigned char)(word >> (8u * i));
-        p += n;
-        count -= n;
-    }
-    return 0;
-}

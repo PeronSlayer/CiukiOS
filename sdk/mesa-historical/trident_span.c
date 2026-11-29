@@ -525,7 +525,11 @@ static int xp_factor(GLenum f, unsigned *out)
  * chain. The texel format follows the vendor's choice per internal format (tex: captures): RGBA 4444 (RGB5_A1:
  * 1555), RGB 565, ALPHA A8, LUMINANCE L8, LUMINANCE_ALPHA A8L8, INTENSITY I8. Round 6: GL_CLAMP on either axis
  * (0x2d00 bits 1 and 4, which the vendor programs; GL_CLAMP_TO_EDGE and GL_MIRRORED_REPEAT it does not know) and
- * BLEND on RGBA, RGB and LUMINANCE with the environment colour in the vendor's encoding for the screen depth. */
+ * BLEND on RGBA, RGB and LUMINANCE with the environment colour in the vendor's encoding for the screen depth.
+ * Round 7 (strings, wrap:, geterror captures): the XP ICD reports OpenGL 1.2.1 yet answers GL_INVALID_ENUM to
+ * GL_CLAMP_TO_EDGE and GL_MIRRORED_REPEAT (its wrap stays GL_REPEAT), so the vendor never programs them: Mesa draws
+ * them. BLEND on ALPHA as MODULATE (the same GL result), on LUMINANCE_ALPHA and INTENSITY with the vendor's words
+ * where the alpha result is unobservable. */
 static int xp_wrap(GLenum w, unsigned *clamp)
 {
     *clamp = w == GL_CLAMP;
@@ -573,8 +577,21 @@ static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x
         if (img->_BaseFormat == GL_ALPHA) return -EOPNOTSUPP;   /* the vendor word keeps the fragment alpha */
         x->env = TRIDENT_XP_ENV_REPLACE; break;
     case GL_BLEND:
-        /* round 6: the vendor's ALPHA, LUMINANCE_ALPHA and INTENSITY words keep the fragment alpha */
-        if (img->_BaseFormat != GL_RGBA && img->_BaseFormat != GL_RGB && img->_BaseFormat != GL_LUMINANCE)
+        if (img->_BaseFormat == GL_ALPHA) {
+            /* round 7: OpenGL 1.1 table 3.18 gives BLEND on ALPHA as C = Cf, A = Af At, which is MODULATE on ALPHA:
+             * the vendor's own MODULATE A8 record (its A8 BLEND word reads the A8 texel's undefined colour) */
+            x->env = TRIDENT_XP_ENV_MODULATE; break;
+        }
+        if (img->_BaseFormat == GL_LUMINANCE_ALPHA || img->_BaseFormat == GL_INTENSITY) {
+            /* round 7: the vendor's A8L8 and I8 BLEND words give GL's colour but keep the fragment alpha where table
+             * 3.18 takes Af At (LUMINANCE_ALPHA) or the intensity blend (INTENSITY): sent only where nothing reads
+             * the alpha result (no alpha test, no source-alpha blend factor, no stored alpha); Mesa otherwise */
+            const GLenum f[2] = {ctx->Color.BlendSrcRGB, ctx->Color.BlendDstRGB};
+            int reads = ctx->Color.AlphaEnabled || !ctx->DrawBuffer || ctx->DrawBuffer->Visual.alphaBits;
+            for (unsigned i = 0; ctx->Color.BlendEnabled && i < 2; ++i)
+                reads |= f[i] == GL_SRC_ALPHA || f[i] == GL_ONE_MINUS_SRC_ALPHA || f[i] == GL_SRC_ALPHA_SATURATE;
+            if (reads) return -EOPNOTSUPP;
+        } else if (img->_BaseFormat != GL_RGBA && img->_BaseFormat != GL_RGB && img->_BaseFormat != GL_LUMINANCE)
             return -EOPNOTSUPP;
         x->env = TRIDENT_XP_ENV_BLEND; break;
     default: return -EOPNOTSUPP;
@@ -795,14 +812,15 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
     const unsigned line_width = (unsigned)(ctx->Line._Width + .5f);
     /* round 5: textured lines and points stay Mesa's on the XP engine (its texture unit is admitted on triangles).
      * Round 6 (tline:, tpoint:, ps: captures): the Blade engine's RE draws them textured, and points up to
-     * GPUHIST_TRIDENT_LINE_WIDTH_MAX pixels wide (one record per column); XP points stay one pixel. */
-    const int engine_prims = (xp_dma && !ctx->Texture._EnabledUnits) || i1;
+     * GPUHIST_TRIDENT_LINE_WIDTH_MAX pixels wide (one record per column). Round 7 (tline:, tpoint:, ps:N,point: on
+     * tridicdf.dll): the XP engine too, textured, and points up to 8 pixels as the vendor's grid of one-pixel points. */
+    const int engine_prims = xp_dma || i1;
     const unsigned point_size = (unsigned)(ctx->Point._Size + .5f);
     const int xp_lines = engine_prims && line_width >= 1 && line_width <= GPUHIST_TRIDENT_LINE_WIDTH_MAX &&
         !ctx->Line.SmoothFlag;
     const int xp_points = engine_prims && !ctx->Point.SmoothFlag && !ctx->Point._Attenuated &&
-        !ctx->Point.PointSprite && (i1 ? point_size >= 1 && point_size <= GPUHIST_TRIDENT_LINE_WIDTH_MAX
-                                       : ctx->Point._Size == 1.0f);
+        !ctx->Point.PointSprite && point_size >= 1 &&
+        point_size <= (i1 ? GPUHIST_TRIDENT_LINE_WIDTH_MAX : GPUHIST_TRIDENT_XP_POINT_SIZE_MAX);
     for (unsigned i = 0; i < vb->PrimitiveCount; ++i)
         if (((vb->Primitive[i].mode & PRIM_MODE_MASK) == GL_POINTS && !xp_points) ||
             ((vb->Primitive[i].mode & PRIM_MODE_MASK) >= GL_LINES &&

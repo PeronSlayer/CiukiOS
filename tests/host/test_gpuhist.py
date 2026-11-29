@@ -534,7 +534,13 @@ class HistoricalGPU(unittest.TestCase):
                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                      '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
             binary = out / 'verifier'
+            historical = ROOT / 'src/kernel/drivers/video/historical'
             subprocess.run(['clang', *flags, str(source),
+                            str(historical / 'trident_3d_owner.c'), str(historical / 'trident_layout.c'),
+                            str(historical / 'dri_alias.c'),
+                            # fx-tridentxp round 7 (merge of gpuhist round 23): the unified owner's verify provider
+                            # also calls the XP verifier
+                            str(historical / 'trident_xp_verify.c'),
                             str(ROOT / 'sdk/mesa-historical/trident_render.c'),
                             str(ROOT / 'tests/host/gpuhist_trident_verify_test.c'),
                             '-lm', '-o', str(binary)], check=True)

@@ -50,8 +50,11 @@ enum { TRIDENT_XP_TEX_ARGB4444, TRIDENT_XP_TEX_RGB565, TRIDENT_XP_TEX_ARGB1555, 
 /* GL texture environments with a vendor combiner word (0x2d04) per format: MODULATE (all formats), DECAL (RGB and
  * RGBA formats: 565, 4444, 1555, as OpenGL 1.1 table 3.18 defines it), REPLACE (all but A8, whose vendor word keeps
  * the fragment alpha where GL takes the texel's; Mesa draws that case). Round 6 (texenvcolor: captures): BLEND with
- * the vendor's words 0x04d01214 (4444, 1555) and 0x04d01212 (565, L8) and the environment colour in 0x2d08/0x2d2c;
- * the vendor's A8, A8L8 and I8 BLEND words keep the fragment alpha where table 3.18 does not (Mesa draws those). */
+ * the vendor's words 0x04d01214 (4444, 1555) and 0x04d01212 (565, L8) and the environment colour in 0x2d08/0x2d2c.
+ * Round 7: BLEND also on A8L8 and I8 with the vendor's own word 0x04d01212 and format bit 28, which keep the fragment
+ * alpha where table 3.18 takes A_f A_t (A8L8) or the intensity blend (I8): the glue sends them only where no alpha
+ * test, no blend factor and no stored alpha can observe the alpha result. BLEND on A8 is refused here: GL's result
+ * equals MODULATE on ALPHA, which the glue sends instead (the vendor's own A8 BLEND word reads an A8 texel's colour). */
 enum { TRIDENT_XP_ENV_MODULATE, TRIDENT_XP_ENV_DECAL, TRIDENT_XP_ENV_REPLACE, TRIDENT_XP_ENV_BLEND };
 enum { TRIDENT_XP_MIP_NONE, TRIDENT_XP_MIP_NEAREST, TRIDENT_XP_MIP_LINEAR };
 #define GPUHIST_TRIDENT_XP_TEX_LEVELS 12u   /* base registers 0x2d50..0x2d7c */
@@ -97,7 +100,8 @@ struct gpuhist_trident_xp_state {
     /* round 4 (pstip: captures): polygon stipple, 0x2c04 bit 12, triangles only, with the table that
      * gpuhist_trident_xp_stipple_words loads. */
     unsigned polygon_stipple;
-    /* round 5: texture unit 0 on triangles (and strips/fans); the primitive then needs texture coordinates */
+    /* round 5: texture unit 0 on triangles (and strips/fans); the primitive then needs texture coordinates.
+     * Round 7: also on lines (stippled too) and points (gpuhist_trident_xp_tex_prim_words, _point_grid_words). */
     unsigned texture;
     struct gpuhist_trident_xp_texture tex;
     /* round 6 (lead decision 3; C:texture, texquad: captures): the ICD loads the texture blocks once per texture
@@ -133,6 +137,27 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
 int gpuhist_trident_xp_tex_words(const struct gpuhist_trident_target *t, const struct gpuhist_trident_xp_state *st,
                                  const struct gpuhist_trident_vertex v[3], const struct gpuhist_trident_xp_texcoord tc[3],
                                  const uint8_t *fog, uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 7 (tline:, tpoint: captures on tridicdf.dll): any textured primitive (TRIDENT_XP_TRIANGLE,
+ * _LINE, _POINT; lines may be stippled), the vertex layout X Y [Z] W ARGB [fog] U V of the textured triangle, lines and
+ * points placed as the untextured ones (x and height - 1 - y of the truncated window position). */
+int gpuhist_trident_xp_tex_prim_words(const struct gpuhist_trident_target *t, const struct gpuhist_trident_xp_state *st,
+                                      unsigned primitive, const struct gpuhist_trident_vertex *v,
+                                      const struct gpuhist_trident_xp_texcoord *tc, const uint8_t *fog, uint32_t *out,
+                                      unsigned capacity);
+/* fx-tridentxp round 7 (ps:N,point: and ps:3,tpoint: on tridicdf.dll): a point of `size` pixels (1..8) as the XP ICD
+ * draws it, the state once and then size x size one-pixel points, each its own format word, draw word and vertex,
+ * rows top to bottom (vendor y ascending), each row left to right, every point with the same Z, colour, fog and
+ * texture words. `v` holds the square's top-left pixel in the vendor's point coordinates (the square of OpenGL 1.1
+ * section 3.3, as gpuhist_trident_blade_point_origin computes it). `tc` (one) exactly when st->texture. Capacity
+ * GPUHIST_TRIDENT_XP_POINT_GRID_MAX words. */
+#define GPUHIST_TRIDENT_XP_POINT_SIZE_MAX 8u
+#define GPUHIST_TRIDENT_XP_POINT_GRID_MAX \
+    (GPUHIST_TRIDENT_XP_TEX_RECORD_MAX + (GPUHIST_TRIDENT_XP_POINT_SIZE_MAX * GPUHIST_TRIDENT_XP_POINT_SIZE_MAX - 1u) * 10u)
+int gpuhist_trident_xp_point_grid_words(const struct gpuhist_trident_target *t,
+                                        const struct gpuhist_trident_xp_state *st,
+                                        const struct gpuhist_trident_vertex *v,
+                                        const struct gpuhist_trident_xp_texcoord *tc, const uint8_t *fog,
+                                        unsigned size, uint32_t *out, unsigned capacity);
 /* fx-tridentxp round 5: the two texture blocks alone (104 words), as the ICD writes them; for tests and the
  * kernel-side comparison. -EINVAL for a texture the vendor grammar cannot express. */
 /* Round 6 (lead decision 4; C:triangle, texquad:: GL (8, 8) -> (7.5, 55.5 - 2^-11) in a 64-row window): triangle,

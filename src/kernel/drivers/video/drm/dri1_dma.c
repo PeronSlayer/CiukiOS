@@ -157,6 +157,19 @@ static int unpin_owner(drm_device_t *d, unsigned owner)
     return 0;
 }
 
+/* fx-gpuhist round 22: the resource pins of a request that is over. A dispatched buffer keeps its pin until the slot is reused or
+ * reclaimed (the engine may still read what the pin names); a frontend that needs the owner free of pins between requests
+ * (the ViRGE session changes its swap mode, clip and origin only with none outstanding) proves FULL idle here first, and then
+ * every pin of the owner's buffers is released, a failing token staying attached as in every other unpin. */
+int dri1_dma_unpin(drm_device_t *d, unsigned owner)
+{
+    if (!d || !d->platform || !owner) return -EINVAL;
+    if (d->submitting || d->resource_callback || d->preparing) return -EBUSY;
+    int e = idle_callback(d);
+    if (e) return e;
+    return unpin_owner(d, owner);
+}
+
 int dri1_dma_quiesce(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;
@@ -295,6 +308,28 @@ int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
     return 0;
 }
 
+/* fx-gpuhist round 23 (lead decision 4): a REFUSED stream is not a device fault. The platform's pin and verify providers
+ * answer a stream that breaks the family's grammar (or names something the client does not own) with a plain refusal; Linux
+ * DRM fails that ioctl with -EINVAL and the device stays usable for the next one (drm_ioctl returns the driver's error,
+ * the file and the hardware keep their state; v6.1 drivers/gpu/drm/drm_ioctl.c). Only an unknown engine state (a hang, a
+ * timeout, a bus or DMA error: -EIO, -ETIMEDOUT, a positive code) quarantines (driver rule 1). The codes below are the
+ * refusal class; anything else keeps the earlier fail-closed behaviour. */
+static bool refusal(int e)
+{
+    return e == -EINVAL || e == -EPERM || e == -ERANGE || e == -EOVERFLOW || e == -ENOSPC || e == -EOPNOTSUPP;
+}
+
+/* The pins of a stream that was refused before publication: nothing reached the hardware, but the unpin provider's contract
+ * is a full idle proof first (as every other unpin here), so the proof is made; a failing proof or unpin is a real fault
+ * and quarantines, exactly as unpin() and idle_callback() do. */
+static int release_refused(drm_device_t *d, drm_buf_t *b, int refused)
+{
+    int e = idle_callback(d);
+    if (!e) e = dri1_dma_live(d);
+    if (!e) e = unpin(d, b);
+    return e ? e : refused;
+}
+
 static int prepare_owned(drm_device_t *d, unsigned index, unsigned bytes,
                    const void *kernel_sarea)
 {
@@ -337,11 +372,27 @@ static int prepare_owned(drm_device_t *d, unsigned index, unsigned bytes,
         d->resource_callback = false;
         if (e > 0) e = -EIO;
         if (!e && !b->resource_pin) e = -EIO;
-        if (e && b->resource_pin) d->quarantined = true;
+        if (e && b->resource_pin) {
+            if (refusal(e)) {   /* round 23: the pinned resources of a refused stream are let go; the client gets the refusal */
+                int r = release_refused(d, b, e);
+                p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
+                return r;
+            }
+            d->quarantined = true;
+        }
         if (!e) e = dri1_dma_live(d);
         if (!e) e = owner_live(d);
     }
-    if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
+    if (!e) {
+        e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
+        if (e && refusal(e) && b->resource_pin) {
+            /* the stream never reached the hardware: drop its pins now (a refused request leaves the session as it was) */
+            int live = dri1_dma_live(d);
+            int r = live ? live : release_refused(d, b, e);
+            p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
+            return r;
+        }
+    }
     if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
     if (!e) e = owner_live(d);
     if (!e) {

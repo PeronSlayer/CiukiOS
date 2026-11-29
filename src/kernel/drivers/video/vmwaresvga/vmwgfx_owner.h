@@ -20,7 +20,10 @@
  *                           device back (host->end: vmsvga_ddx_reclaim) and
  *                           closes the family's admission for this start
  *   CIUKI_DRM_IOCTL_PRESENT vmw_port_present at the lease's origin (0,0),
- *                           at most the lease's width x height
+ *                           at most the lease's width x height; a window
+ *                           drawable's client: recorded by the adapter
+ *   PRESENT_WINDOW          (fx-gpuhist round 24) vmw_port_present_rects of
+ *                           the recorded object into the window's boxes
  *   last client's CLOSE     render3d unreserve: vmw_port_destroy
  *                           (linuxdrm_unbind), host->end
  *   2D owner's stop         vmsvga_gallium_stop before vmsvga_ddx_stop:
@@ -83,6 +86,7 @@ struct vmsvga_gallium_stats {
     int preflight, last_error;
     const char *reason, *refusal;
     uint32_t attaches, creates, create_failures, destroys, presents, present_failures, layouts;
+    uint32_t window_presents;   /* fx-gpuhist round 24: PRESENT_WINDOW copies */
 };
 void vmsvga_gallium_get_stats(struct vmsvga_gallium_stats *);
 #endif

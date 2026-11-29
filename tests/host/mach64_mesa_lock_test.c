@@ -96,6 +96,10 @@ int m64_dri_restore(struct m64_engine *s,uint32_t bus_cntl) {
     write_model(NULL,0x800u+DP_SRC,0x2d2d0001u);
     s->cpu_safe=true;return 0;
 }
+/* fx-gpuhist round 24: mesa_platform.c's window present links the per-box copy; not exercised by this lock model. */
+int m64_present_rects(struct m64_engine *s,uint32_t offset,uint32_t pitch,const uint32_t (*rect)[6],unsigned count) {
+    (void)s;(void)offset;(void)pitch;(void)rect;(void)count;return -95;
+}
 int m64_present_offscreen(struct m64_engine *s,uint32_t offset,uint32_t pitch,uint32_t width,uint32_t height) {
     (void)pitch;(void)width;(void)height;assert(s==&engine_model);
     write_model(NULL,0x800u+DST_OFF_PITCH,offset);

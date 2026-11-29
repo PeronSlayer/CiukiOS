@@ -223,6 +223,42 @@ static int present(void *ctx,const struct fb_device *fb) {
     if(e)quarantine(c);
     unsection(c->owner);return e;
 }
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window; boxes placed and clipped by
+ * core/display_drawable.c): as present, inside one section, the engine
+ * proven idle and the guards checked, then the owner's leased scanout and
+ * one original-swap BITBLT_MULTI per visible box of the named plane
+ * (r128_mesa_present_rects, Linux v6.1 r128_state.c r128_cce_dispatch_swap
+ * per cliprect); on the asynchronous transport PRESENT_WINDOW also ends when
+ * the copies have written the scanout (R3D_WINDOW_RELEASE: the desktop draws
+ * with the CPU next; ASYNC and REPAINT need nothing else, FRONT is intact).
+ * No box: the idle proof alone. A refusal before the copy (plane, boxes, the
+ * screen's format or generation, a rectangle the packet cannot address)
+ * touched nothing and fails that request alone (round 23 decision 4);
+ * everything else quarantines as present does. A flipping client shows its
+ * frames by flipping; an owner without the scanout hook has no window path. */
+_Static_assert(R128_MESA_WINDOW_RECTS>=R3D_WINDOW_BOXES,"one packet per box");
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct client *c=ctx;
+    if(!c->owner->scanout) return -EOPNOTSUPP;
+    if(r128_mesa_flipping(c->verifier) || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK)) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,c->config.width,c->config.height)) return -EINVAL;
+    if(fb->generation!=c->owner->generation || fb->bpp!=c->config.color_bits) return -EACCES;
+    int e=section(c->owner);if(e) return e;
+    e=c->owner->transport.idle(c->owner->transport.ctx);
+    if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
+    if(e) { quarantine(c);unsection(c->owner);return e; }
+    uint32_t at=0,pitch=0,rect[R3D_WINDOW_BOXES][6];
+    unsigned count=drm_window_rects(w,rect);
+    if(count) {
+        /* The owner's lease check: -EACCES for another mode, touched nothing. */
+        e=c->owner->scanout(c->owner->transport.ctx,&c->config,fb,&at,&pitch);
+        if(!e) e=r128_mesa_present_rects(c->verifier,at,pitch,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,rect,count);
+        if(!e && asynchronous(c->owner)) e=c->owner->transport.idle(c->owner->transport.ctx);
+    }
+    if(e && e!=-EINVAL && e!=-EACCES) quarantine(c);
+    unsection(c->owner);return e;
+}
 /* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank) on the module's
  * installed interrupt, in the calling thread without the reservation. */
 static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w) {
@@ -239,5 +275,5 @@ static int poll(void *ctx) {
     struct client *c=ctx;
     return c && c->owner->poll ? c->owner->poll(c->owner->transport.ctx) : 0;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,NULL /* fx-glwindow present_window */,
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,present_window /* fx-glwindow; fx-gpuhist round 24 */,
     control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

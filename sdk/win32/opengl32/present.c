@@ -26,6 +26,7 @@ static struct {
   void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
   int32_t(W32API *gl_window)(DWORD, DWORD, DWORD *); /* fx-glwindow, optional */
   BOOL(W32API *display_mode)(DWORD *);               /* fx-gpuhist round 21: width, height, bpp of the desktop, optional */
+  BOOL(W32API *display_caps)(DWORD *);               /* round 22: the same of the physical desktop (user32 w32_user_display_caps), optional */
 } user;
 static struct {
   DWORD(W32API *presenter)(BOOL);
@@ -64,8 +65,10 @@ static void bind_user(void) {
   extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
   extern int32_t w32_user_gl_window(DWORD, DWORD, DWORD *) __attribute__((weak));
   extern BOOL w32_user_display_mode(DWORD *) __attribute__((weak));
+  extern BOOL w32_user_display_caps(DWORD *) __attribute__((weak));
   user.gl_window = w32_user_gl_window;
   user.display_mode = w32_user_display_mode;
+  user.display_caps = w32_user_display_caps;
   user.target = w32_user_gl_target;
   user.damage = w32_user_gl_damage;
   user.lease = w32_user_display_lease;
@@ -82,12 +85,17 @@ static void bind_user(void) {
   user.presented = GetProcAddress(m, "w32_user_display_presented");
   user.gl_window = GetProcAddress(m, "w32_user_gl_window");
   user.display_mode = GetProcAddress(m, "w32_user_display_mode");
+  user.display_caps = GetProcAddress(m, "w32_user_display_caps");
 #endif
 }
-/* fx-gpuhist round 21: the desktop's mode (width, height, bits per pixel) as USER reports it; 0 when USER has none. */
+/* fx-gpuhist round 21: the desktop's mode (width, height, bits per pixel) as USER reports it; 0 when USER has none.
+ * Round 22 (a defect of round 21, found while writing decision 3): user32's w32_user_display_mode is only the full-screen
+ * mode THIS process set with ChangeDisplaySettings (it answers 0 for an ordinary window process), so the desktop's own
+ * mode is the physical one programs see, w32_user_display_caps (what GetDeviceCaps answers: width, height, bpp with 24
+ * and 32 as 32); the process's own mode is the fallback for a host seam that has no caps export. */
 int gl_screen_mode(DWORD *out) {
   bind_user();
-  return user.display_mode && user.display_mode(out);
+  return (user.display_caps && user.display_caps(out)) || (user.display_mode && user.display_mode(out));
 }
 int gl_target(HDC dc, unsigned *w, unsigned *h, unsigned *window) {
   DWORD dw = 0, dh = 0;
@@ -225,6 +233,15 @@ void gl_mesa_gamma_lease(struct gl_context *c, uint32_t token, uint32_t generati
  * the one record of a permanent software-provider choice (mesa.c). */
 const char *gl_mesa_lease_refusal;
 int gl_mesa_lease_error;
+/* Round 22: a window's hardware frame is copied into the desktop's boxes at the desktop's own depth (no conversion), so a
+ * 16-bit context needs a 16-bit desktop whose family renders it (gl_mesa_window_16bit_family), and a 32-bit one must not
+ * meet a 16-bit desktop (its XRGB8888 plane cannot be copied onto a 16 bpp screen: the kernel refuses that swap). A desktop
+ * whose mode USER does not report keeps the 32-bit window branch as before. */
+static int gl_mesa_window_depth_ok(struct gl_context *c) {
+  DWORD mode[4]={0,0,0,0};
+  if(c->sw.rgb565) return gl_mesa_window_16bit_family(c);
+  return !(gl_screen_mode(mode) && mode[2]==16);
+}
 int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   bind_user(); DWORD values[4]={0,0,0,0};
   struct ciuki_w32_render3d_args *args_out=out;
@@ -241,7 +258,7 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
      * gl_module_family_555, as Windows 98's ViRGE and Riva 128 ICDs drew windows at the desktop depth). The
      * request names the context's format, 16 there. A family that does not say so keeps the software provider. */
     if(user.gl_window && values[0]==c->sw.width && values[1]==c->sw.height &&
-       (!c->sw.rgb565 || gl_mesa_window_16bit_family(c)) &&
+       gl_mesa_window_depth_ok(c) &&
        !user.gl_window(c->dc,1,out) && out[0] && out[2]==c->sw.width && out[3]==c->sw.height) {
       gl_mesa_lease_refusal=0; c->mesa_window=1;
       *args_out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=out[0],

@@ -77,6 +77,14 @@ int rkb_attempt_retained(void);
 void rkb_reset_boot(void);   /* host only: a new boot of the backend (D23's per-boot state) */
 int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
                    unsigned cpp);
+/* fx-gpuhist round 24: a window drawable's OPEN layout (render3d_service
+ * window_open set, as drm.c sets it) and the adapter's present_window_bo call
+ * (the recorded object of a width x height window plane, the scanout as the
+ * screen, rect[i] = {source x, y, destination x, y, width, height}). */
+int rkb_window_layout(unsigned width, unsigned height, struct rkb_info *out);
+int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                       unsigned cpp, const unsigned (*rect)[6], unsigned count);
+unsigned rkb_window_presents(void);
 int rkb_service_lost(void);
 int rkb_engine_quarantined(void);
 void rkb_engine_invalidate(void);

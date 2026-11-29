@@ -882,10 +882,17 @@ def patch_s3v_clear(mesa):
         currently ignored!") and the colour write mask, and left the other bits of `mask` uncleared: a new function
         s3vHardwareClearBits names the buffers the hardware may clear (the whole drawable, every colour channel writable, the
         back buffer when that is the driver's draw buffer, a writable depth buffer), and what it does not name goes to
-        _swrast_Clear as before (a front buffer stays on the CPU: its fill programs a height of y1 = h - 1 lines);
+        _swrast_Clear as before. Round 22 (lead decision 4): a single-buffered context's front plane is hardware-cleared
+        too, after the front branch of s3vUpdateClipping is corrected (below);
       - s3vDDClearColor passed the float colour to s3vPackColor's GLubyte parameters (0 or 1 for any colour);
       - the depth fill's clip was (0, cw) x (0, ch), one pixel and one row past the inclusive bounds the other packets use
         (the verifier bounds the fill by the plane), and its height field was ch - 1 (DB019-B 15.4.4.2: H, the line count);
+      - round 22: the front branch of s3vUpdateClipping programmed ScissorWH = (x1 << 16) | y1 with x1 = x0 + w - 1 and
+        y1 = y0 + h - 1 (absolute coordinates: a rectangle of h - 1 lines, and for a window not at the origin a width
+        field of x0 + w - 1) and DestXY = 0 (the fill's rectangle started at the screen's corner while the clip was the
+        window's). It now programs W - 1 (DB019-B 15.4.4.2: RWIDTH, "W-1") and H = h, with the window's own corner as
+        RDEST_XY, so the fill covers exactly the window's rectangle (the hardware clip is the same rectangle). Only
+        s3vDDClear reads these two registers on the front branch (the back branch and the swap are unchanged);
       - the fill's rectangle width field is W - 1 (DB019-B): the colour fill's ScissorWH already is w, one more than the
         window, and the hardware clip cuts it, as before.
     No function is removed."""
@@ -903,7 +910,7 @@ def patch_s3v_clear(mesa):
     block = once(block, '#if 1 /* soft (0)/hw (1)*/\n\n\tDEBUG(("*** s3vDDClear ***\\n"));\n\n\tDMAOUT_CHECK(BITBLT_SRC_BASE, 15);\n\t\tDMAOUT(vmesa->SrcBase);',
                  '#if 1 /* soft (0)/hw (1): fx-gpuhist round 21 selects the hardware branch where DB019-B 15.4.4.2 describes it */\n'
                  '\t{\n\tGLbitfield hw = s3vHardwareClearBits( ctx, mask );\n\n\tDEBUG(("*** s3vDDClear ***\\n"));\n\n'
-                 '\tif (hw & BUFFER_BIT_BACK_LEFT) {\n'
+                 '\tif (hw & (BUFFER_BIT_BACK_LEFT | BUFFER_BIT_FRONT_LEFT)) {\n'
                  '\tDMAOUT_CHECK(BITBLT_SRC_BASE, 15);\n\t\tDMAOUT(vmesa->SrcBase);')
     block = once(block, '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\n\tif (mask & BUFFER_BIT_DEPTH) { /* depth */',
                  '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\t}\n\n\tif (hw & BUFFER_BIT_DEPTH) { /* depth */')
@@ -920,21 +927,29 @@ def patch_s3v_clear(mesa):
                  '#endif\n      if ( mask ) _swrast_Clear( ctx, mask );')
     data = data[:start] + block + data[end:]
     # the function deciding which buffers the hardware may clear, placed ahead of its caller
+    # round 22 (lead decision 4): the front branch of the clip state programs the fill's rectangle (W - 1, H, the window's corner)
+    old = ('\t\tvmesa->ScissorWH = ( (x1 << 16) | y1 );\n\t\tvmesa->SrcXY = 0;\n\t\tvmesa->DestXY = ( (0 << 16) | 0 );\n'
+           '/*\t\tvmesa->DestXY = ( (dPriv->x << 16) | dPriv->y ); */')
+    new = ('\t\t/* fx-gpuhist round 22: RWIDTH_HEIGHT is W - 1 and H (DB019-B 15.4.4.2), RDEST_XY the window corner; upstream\n'
+           '\t\t * wrote (x1 << 16) | y1, one line short, and started the fill at the screen corner */\n'
+           '\t\tvmesa->ScissorWH = ( ((dPriv->w - 1) << 16) | dPriv->h );\n\t\tvmesa->SrcXY = 0;\n'
+           '\t\tvmesa->DestXY = ( (x0 << 16) | y0 );')
+    data = once(data, old, new)
     marker = 'static void s3vDDClear( GLcontext *ctx, GLbitfield mask )\n{'
     function = (
         '/* fx-gpuhist round 21 (CiukiOS addition): the buffers of `mask` the 2D Rectangle Fill may clear. The fill is one rectangle of\n'
         ' * the driver\'s own draw plane or of its depth plane, painted with one colour: the whole drawable only (no scissor box),\n'
-        ' * every colour channel writable (the colour mask is not applied), the back buffer only (the front-buffer branch of\n'
-        ' * s3vUpdateClipping programs a rectangle height of y1 = h - 1 lines), and a\n'
+        ' * every colour channel writable (the colour mask is not applied), the buffer the context draws to (the back plane of a\n'
+        ' * double-buffered one, the screen plane of a single-buffered one: round 22), and a\n'
         ' * writable depth buffer. Whatever is not named here is cleared by _swrast_Clear. */\n'
         'static GLbitfield s3vHardwareClearBits( GLcontext *ctx, GLbitfield mask )\n{\n'
         '\ts3vContextPtr vmesa = S3V_CONTEXT(ctx);\n'
         '\tconst struct gl_framebuffer *fb = ctx->DrawBuffer;\n'
-        '\tconst GLbitfield colour = BUFFER_BIT_BACK_LEFT;\n'
+        '\tconst GLbitfield colour = (vmesa->EnabledFlags & S3V_BACK_BUFFER) ? BUFFER_BIT_BACK_LEFT : BUFFER_BIT_FRONT_LEFT;\n'
         '\tGLbitfield bits = 0;\n\n'
         '\tif ( fb->_Xmin != 0 || fb->_Ymin != 0 || fb->_Xmax != (GLint) fb->Width || fb->_Ymax != (GLint) fb->Height )\n'
         '\t\treturn 0;\n'
-        '\tif ( (vmesa->EnabledFlags & S3V_BACK_BUFFER) && (mask & fb->_ColorDrawBufferMask[0]) &&\n'
+        '\tif ( (mask & fb->_ColorDrawBufferMask[0]) &&\n'
         '\t     fb->_ColorDrawBufferMask[0] == colour &&\n'
         '\t     ctx->Color.ColorMask[RCOMP] && ctx->Color.ColorMask[GCOMP] && ctx->Color.ColorMask[BCOMP] )\n'
         '\t\tbits |= colour;\n'
