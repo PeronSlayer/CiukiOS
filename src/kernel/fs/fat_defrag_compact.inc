@@ -183,7 +183,7 @@ static int defrag_compact_file(struct fat_volume *v,struct fat_entry *file,uint3
         if(e)break;
         v->free_clusters--;
         if(previous)e=df_link(v,&log,previous,old,dest,next);
-        else {uint32_t was=file->first;file->first=dest;e=update(v,file);if(!e)defrag_relocated(v,was,dest);}
+        else {file->first=dest;e=update(v,file);}
         if(e)break;
         *moved=true;
         e=set_cluster(v,old,0);if(!e)e=barrier(v);

@@ -62,10 +62,14 @@ static int defrag_directory_step(struct fat_volume *v,uint32_t ordinal,uint64_t 
     }
     /* fx-resizeowner: a tree holding a directory whose first cluster is a
      * durable identity (OWNER proofs) stays where it is. The drive is
-     * reserved for this step, so no proof is taken of it meanwhile. */
+     * reserved for this step, so no proof is taken of it meanwhile.
+     * fx-inuse round 3: so does a tree holding a restart-pinned folder or
+     * the folder of a restart-pinned entry (no pin is marked meanwhile:
+     * the check that marks one reserves the drive first). */
     bool pinned=false;
-    for(struct defrag_dir_page *p=pages;!e && !pinned && v->pinned_dir && p;p=p->next)
-        for(unsigned i=0;i<p->used && !pinned;i++) pinned=v->pinned_dir(v->pinned_ctx,v,p->dirs[i].old);
+    for(struct defrag_dir_page *p=pages;!e && !pinned && (v->pinned_dir || v->pin_slots) && p;p=p->next)
+        for(unsigned i=0;i<p->used && !pinned;i++)
+            pinned=(v->pinned_dir && v->pinned_dir(v->pinned_ctx,v,p->dirs[i].old)) || defrag_pinned_dir(v,p->dirs[i].old);
     if(pinned) {
         while(pages){struct defrag_dir_page *next=pages->next;fs_page_free(pages);pages=next;}
         return 0;
@@ -103,9 +107,6 @@ static int defrag_directory_step(struct fat_volume *v,uint32_t ordinal,uint64_t 
         }
         if(!e)e=barrier(v);
         if(!e) {selected.first=defrag_dir_find(pages,selected.first)->fresh;e=update(v,&selected);}
-        /* fx-inuse round 2: the subtree's directories are published at their
-         * fresh chains (the restart pins follow them) */
-        for(struct defrag_dir_page *p=pages;!e && p;p=p->next)for(unsigned i=0;i<p->used;i++)defrag_relocated(v,p->dirs[i].old,p->dirs[i].fresh);
         if(!e) {
             *moved=true;
             for(struct defrag_dir_page *p=pages;!e && p;p=p->next)for(unsigned i=0;!e && i<p->used;i++)e=release_chain(v,p->dirs[i].old);

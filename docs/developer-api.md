@@ -1833,7 +1833,9 @@ pin is keyed on the object: its namespace slot while that slot still
 names the object the pin recorded (first cluster, creation stamp and
 directory bit, as folded into the identity); a slot that now holds
 another entry is not fenced, and any allowed change of it drops the stale
-pin; a defragmentation move carries the pin to the object's new clusters.
+pin. fx-inuse round 3: defragmentation leaves a pinned object, and every
+directory tree holding it or its folder, in place; the native layout
+migration carries the pin to the slot it relocates the object to.
 state tells whether the object was pinned before the call (OBJECT_PINNED:
 that object, not just its slot) and whether its slot was removed or
 renamed since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING

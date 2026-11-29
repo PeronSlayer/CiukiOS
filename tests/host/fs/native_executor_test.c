@@ -70,6 +70,33 @@ int native_layout_rebind(struct vfs_table *t,const struct nl_plan_account *rows,
     if(inverse) unbinds++; else rebinds++;
     return 0;
 }
+/* fx-inuse round 3: the restart pins' record as proc/posixpath.c makes it
+ * around each migration turn (vfs_relocation_locked). NLX_PIN names one
+ * pinned object (physical path); start() checks that the executor carried
+ * it to NLX_PIN_TO. A second record of the same slot with another first
+ * cluster (a stale pin of a reused slot) is never carried. */
+static struct fat_entry pin_object; static bool pin_on; static unsigned pin_turns,pin_moves;
+static struct fat_pin_slot pin_record(const struct fat_entry *e,uint32_t first)
+{
+    return (struct fat_pin_slot){.parent=e->parent,.index=e->index,.first=first,.create_date=e->times.create_date,
+        .create_time=e->times.create_time,.create_tenths=e->times.create_tenths,.dir=(e->attr&FAT_ATTR_DIR)!=0};
+}
+bool px_volume_relocating(struct vfs *v,struct fat_volume *vol,bool begin)
+{
+    (void)v;
+    if(vol->pin_slots) {   /* the end of a turn (and a begin never inherits a record) */
+        CHECK(vol->pin_slot_count==2 && !vol->pin_slots[1].moved);
+        if(vol->pin_slots[0].moved) { pin_object.parent=vol->pin_slots[0].moved_parent; pin_object.index=vol->pin_slots[0].moved_index; pin_moves++; }
+        free(vol->pin_slots); vol->pin_slots=0; vol->pin_slot_count=0;
+    }
+    if(!begin || !pin_on) return true;
+    pin_turns++;
+    vol->pin_slots=calloc(2,sizeof(*vol->pin_slots)); CHECK(vol->pin_slots);
+    vol->pin_slots[0]=pin_record(&pin_object,pin_object.first);
+    vol->pin_slots[1]=pin_record(&pin_object,pin_object.first+1);
+    vol->pin_slot_count=2;
+    return true;
+}
 static void load_accounts(const char *path)
 {
     FILE *in=fopen(path,"r"); CHECK(in); char line[512];
@@ -132,6 +159,11 @@ static int start(const char *image,bool print,uint8_t digest[32],unsigned cut)
     int e=up(image,cut);
     unsigned result=0,layout=9; bool user=false; int probe=-1;
     uint32_t began=fs_now_ms();
+    pin_on=false; pin_turns=pin_moves=0;
+    if(!e && getenv("NLX_PIN")) {
+        static struct vfs_table pins; char full[FS_PATH_BYTES]; snprintf(full,sizeof(full),"C:%s",getenv("NLX_PIN"));
+        CHECK(!vfs_table_init(&vfs,&pins,2)); CHECK(!vfs_stat(&pins,full,&pin_object)); vfs_table_destroy(&pins); pin_on=true;
+    }
     if(!e) e=nl_exec_boot(&vfs,2,identity(),&result,&user);
     uint32_t executor_ms=fs_now_ms()-began;
     if(cut) _exit(0); /* the power is gone: nothing is flushed, nothing torn down */
@@ -141,6 +173,13 @@ static int start(const char *image,bool print,uint8_t digest[32],unsigned cut)
     native_layout_release(&vfs);
     bool withheld=volume.layout_recovery; volume.layout_recovery=false;
     static struct vfs_table table; CHECK(!vfs_table_init(&vfs,&table,2));
+    if(pin_on && getenv("NLX_PIN_TO")) {
+        char full[FS_PATH_BYTES]; struct fat_entry to; snprintf(full,sizeof(full),"C:%s",getenv("NLX_PIN_TO"));
+        CHECK(!vfs_stat(&table,full,&to));
+        bool carried=to.parent==pin_object.parent && to.index==pin_object.index && to.first==pin_object.first;
+        printf("PIN\t%s\tmoves=%u\tturns=%u\tslot=%u/%u\ttarget=%u/%u\n",carried ? "carried" : "lost",pin_moves,pin_turns,
+               pin_object.parent,pin_object.index,to.parent,to.index);
+    }
     line_count=0; list(&table,"/"); vfs_table_destroy(&table);
     qsort(lines,line_count,sizeof(*lines),by_text);
     struct sha256_ctx sha; sha256_init(&sha);

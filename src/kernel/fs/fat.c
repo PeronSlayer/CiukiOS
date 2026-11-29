@@ -3095,13 +3095,43 @@ int fat_scan(struct fat_volume *v) {
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
     return e;
 }
-/* fx-inuse round 2: a chain published at a new first cluster by this
- * defragmentation step; the followed clusters (struct fat_volume follow)
- * that named it now name the new one. */
-static void defrag_relocated(struct fat_volume *v,uint32_t old,uint32_t fresh)
+/* fx-inuse round 3: the restart pins (struct fat_volume pin_slots). A slot
+ * record names its object while the entry there has the recorded first
+ * cluster, creation stamp and directory bit. */
+static bool pin_names(const struct fat_pin_slot *p,const struct fat_entry *e)
 {
-    if(old==fresh || !v->follow) return;
-    for(unsigned i=0;i<v->follow_count;i++) if(v->follow[i].now==old) v->follow[i].now=fresh;
+    return p->parent==e->parent && p->index==e->index && p->first==e->first && p->dir==((e->attr&FAT_ATTR_DIR)!=0) &&
+           p->create_date==e->times.create_date && p->create_time==e->times.create_time &&
+           p->create_tenths==e->times.create_tenths;
+}
+/* A pinned file stays where it is: moving its chain changes the first
+ * cluster its restart identity binds. */
+static bool defrag_pinned_file(const struct fat_volume *v,const struct fat_entry *file)
+{
+    for(unsigned i=0;v->pin_slots && i<v->pin_slot_count;i++) if(pin_names(&v->pin_slots[i],file)) return true;
+    return false;
+}
+/* A directory relocation gives the directory a new first cluster: a pinned
+ * folder's identity, and the parent half of every pinned entry's slot in it. */
+static bool defrag_pinned_dir(const struct fat_volume *v,uint32_t first)
+{
+    for(unsigned i=0;v->pin_slots && i<v->pin_slot_count;i++) {
+        const struct fat_pin_slot *p=&v->pin_slots[i];
+        if(p->parent==first || (p->dir && p->first==first)) return true;
+    }
+    return false;
+}
+void fat_pin_moved(struct fat_volume *v,const struct fat_entry *before,const struct fat_entry *after)
+{
+    if(!v || !before || !after || !v->pin_slots) return;
+    for(unsigned i=0;i<v->pin_slot_count;i++) {
+        struct fat_pin_slot *p=&v->pin_slots[i];
+        if(p->moved ? p->moved_parent!=before->parent || p->moved_index!=before->index : !pin_names(p,before)) continue;
+        /* the object itself moved: first cluster, stamp and kind are unchanged */
+        if(after->first!=p->first || ((after->attr&FAT_ATTR_DIR)!=0)!=p->dir || after->times.create_date!=p->create_date ||
+           after->times.create_time!=p->create_time || after->times.create_tenths!=p->create_tenths) continue;
+        p->moved_parent=after->parent; p->moved_index=after->index; p->moved=true;
+    }
 }
 #include "fat_defrag_compact.inc"
 
@@ -4379,6 +4409,7 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
     if (selected) file=*selected;
     else { e=defrag_walk(v,0,ordinal,&file,NULL); if (e) return e; }
     if (!file.size || !file.first) return 0;
+    if (defrag_pinned_file(v,&file)) return 0;   /* fx-inuse round 3: a pending restart job binds it */
     uint32_t count; bool fragmented;
     if ((e=defrag_chain(v,file.first,&count,&fragmented,0,0))) return e;
     if (path_equal(file.alias,START_LOG) || path_equal(file.alias,DF_LOG)) return 0;
@@ -4415,7 +4446,6 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
     v->free_clusters-=count;
     file.first=defrag_cluster(targets,target_count,startup_offset(profile,0));
     if ((e=update(v,&file))) return e;
-    defrag_relocated(v,old,file.first);
     /* Directory publication has completed. Reclaim cannot damage its data. */
     if ((e=release_chain(v,old)) || (e=hints(v))) return e;
     if (placement) *placement=first+count;

@@ -6,8 +6,9 @@
  * next marking pass of the same boot (result=unpinned) instead of applying
  * it to the replacement. The original object stays fenced while it is in
  * place. Each case runs in its own process and C: tree and prints
- * "CASE <id> PASS|FAIL <title>". The kernel half (a reused slot, the pins
- * after defragmentation) is H04 file_enforcement_test.c test_pin_identity.
+ * "CASE <id> PASS|FAIL <title>". The kernel half (a reused slot, pinned
+ * objects left in place by defragmentation, pins carried by the layout
+ * migration's relocation) is H04 file_enforcement_test.c test_pin_identity.
  * SPDX-License-Identifier: MIT */
 #include "restart_fixture.inc"
 #include <sys/wait.h>

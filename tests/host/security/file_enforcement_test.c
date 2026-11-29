@@ -1034,14 +1034,22 @@ static void test_path_check(void)
 /* fx-inuse round 2: the restart pins are keyed on the object. A pin left on
  * a slot that now holds another entry (a slot rewritten outside the
  * namespace's transactions) blocks nothing and goes with the next allowed
- * change; a defragmentation step that relocates a pinned file and the
- * directory holding it carries the pins along, so the object stays fenced;
- * the step without pins to follow allocates nothing. The path check
- * walks C: (the namespace root volume); a pinned_dir hook keeps every other
- * directory tree of C: in place, so only the test's directory relocates. */
-static uint32_t pin_test_dir;
+ * change.
+ * fx-inuse round 3 (lead decisions 2026-11-29): defragmentation leaves a
+ * pinned file and the directory trees holding a pinned folder or the folder
+ * of a pinned entry where they are (their identities, which a pending
+ * restart job binds, are unchanged), while unpinned files and folders
+ * beside them still move; once the pins are released the same objects
+ * move. The native layout migration's relocation (an entry published at
+ * another slot outside the namespace's transactions) carries the pins of
+ * the relocated folder: the folder and the file in it keep their
+ * identities and stay fenced at the new place, and a stale pin on the slot
+ * the folder now occupies goes. The path check walks C: (the namespace
+ * root volume); a pinned_dir hook keeps every other directory tree of C: in
+ * place, so only the test's directories can relocate. */
+static uint32_t pin_test_dirs[2];
 static bool pin_test_keep(void *ctx,const struct fat_volume *v,uint32_t first)
-{ (void)ctx; (void)v; return first!=pin_test_dir; }
+{ (void)ctx; (void)v; return first!=pin_test_dirs[0] && first!=pin_test_dirs[1]; }
 static struct fat_entry d_stat(const char *path)
 {
     struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e; memset(&e,0,sizeof(e));
@@ -1050,6 +1058,36 @@ static struct fat_entry d_stat(const char *path)
 static uint32_t pins_held(void) { uint32_t n=0; CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&n)); return n; }
 static void pins_clear(void)
 { uint32_t n=0; CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&n)); CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&n) && !n); }
+/* One whole defragmentation pass as storage_defrag runs it, a step at a
+ * time; recorded: the most pins one step's record held. */
+static unsigned defrag_pass(unsigned *recorded)
+{
+    unsigned moves=0; *recorded=0;
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));
+    /* storage_defrag's preconditions */
+    CHECK(!px_volume_busy(&vfs,&volumes[0]) && !vfs_identity_busy(&vfs,&volumes[0]) && !vfs_chains_pinned_locked(&vfs,&volumes[0]));
+    for(unsigned i=0;i<VFS_TABLES;i++) CHECK(!vfs.tables[i] || !vfs.tables[i]->cwd_cluster[2]);
+    for(uint32_t ordinal=0;ordinal<4096;ordinal++) {
+        bool moved=false; CHECK(vfs_relocation_locked(&vfs,&volumes[0],true));
+        if(volumes[0].pin_slots && volumes[0].pin_slot_count>*recorded) *recorded=volumes[0].pin_slot_count;
+        int e=VFS_IO(&vfs,fat_defrag_step(&volumes[0],ordinal,volumes[0].mutation_sequence,&moved));
+        if(moved) vfs_chains_moved_locked(&vfs,&volumes[0]);
+        CHECK(vfs_relocation_locked(&vfs,&volumes[0],false) && !volumes[0].pin_slots);
+        if(e==1) break;
+        CHECK(!e);
+        moves+=moved;
+    }
+    vfs_unlock(&vfs);
+    return moves;
+}
+static void file_is(const char *path,unsigned clusters,char base)
+{
+    uint32_t cluster=(uint32_t)volumes[0].spc*512u; char *chunk=malloc(cluster); CHECK(chunk);
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); int fd=vfs_open(&t,path,VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+    for(unsigned i=0;i<clusters;i++) { size_t n=0; CHECK(!vfs_read(&t,fd,chunk,cluster,&n) && n==cluster);
+        for(uint32_t k=0;k<cluster;k++) if(chunk[k]!=base+(int)i) { CHECK(0); break; } }
+    CHECK(!vfs_close(&t,fd)); vfs_table_destroy(&t); free(chunk);
+}
 static void test_pin_identity(void)
 {
     uint32_t saved=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
@@ -1080,83 +1118,134 @@ static void test_pin_identity(void)
     printf("pins: rename of the entry a stale pin's slot holds result=%d, pins %u -> %u\n",renamed,before,after);
     CHECK(!renamed && before==1 && after==0);                            /* allowed; the stale pin went with it */
     CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/MOVED.DAT",0,0));
-    /* 2. a pinned object is still protected after defragmentation moved it and its directory */
-    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/DIR",0777,0));
+    /* 2. defragmentation leaves the pinned file and its pinned folder in place (identities unchanged, still
+     * fenced) and moves the unpinned file beside them and an unpinned folder */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/DIR",0777,0) && !sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/DIR2",0777,0));
     uint32_t cluster=(uint32_t)volumes[0].spc*512u; char *chunk=malloc(cluster); CHECK(chunk);
     struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
     int keep=vfs_open(&t,"C:/Documents/PINS/DIR/KEEP.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
-    int fill=vfs_open(&t,"C:/Documents/FILL.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0); CHECK(keep>=0 && fill>=0);
+    int other=vfs_open(&t,"C:/Documents/PINS/DIR/OTHER.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
+    int fill=vfs_open(&t,"C:/Documents/FILL.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0); CHECK(keep>=0 && other>=0 && fill>=0);
     size_t n;
-    for(unsigned i=0;i<6;i++) {                                         /* interleaved: KEEP.DAT is fragmented */
+    for(unsigned i=0;i<6;i++) {                                         /* interleaved: KEEP.DAT and OTHER.DAT are fragmented */
         memset(chunk,'A'+(int)i,cluster); CHECK(!vfs_write(&t,keep,chunk,cluster,&n) && n==cluster);
+        memset(chunk,'a'+(int)i,cluster); CHECK(!vfs_write(&t,other,chunk,cluster,&n) && n==cluster);
         memset(chunk,'f',cluster); CHECK(!vfs_write(&t,fill,chunk,cluster,&n) && n==cluster);
     }
     unsigned per_cluster=cluster/32u;
-    for(unsigned i=0;i<per_cluster+8;i++) {                             /* the directory grows past one cluster, fragmented */
-        char name[32]; snprintf(name,sizeof(name),"C:/Documents/PINS/DIR/F%03u.DAT",i); kernel_file(name,"");
+    for(unsigned i=0;i<per_cluster+8;i++) {                             /* both directories grow past one cluster, fragmented */
+        char name[40]; snprintf(name,sizeof(name),"C:/Documents/PINS/DIR/F%03u.DAT",i); kernel_file(name,"");
+        CHECK(!vfs_write(&t,fill,chunk,cluster,&n) && n==cluster);
+        snprintf(name,sizeof(name),"C:/Documents/PINS/DIR2/G%03u.DAT",i); kernel_file(name,"");
         CHECK(!vfs_write(&t,fill,chunk,cluster,&n) && n==cluster);
     }
-    CHECK(!vfs_close(&t,keep) && !vfs_close(&t,fill)); vfs_table_destroy(&t);
+    CHECK(!vfs_close(&t,keep) && !vfs_close(&t,other) && !vfs_close(&t,fill)); vfs_table_destroy(&t);
     CHECK(!path_ask(adm,"/Documents/PINS/DIR",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
     CHECK(!path_ask(adm,"/Documents/PINS/DIR/KEEP.DAT",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT).result);
     CHECK(pins_held()==2);
-    struct fat_entry dir0=d_stat("C:/Documents/PINS/DIR"),keep0=d_stat("C:/Documents/PINS/DIR/KEEP.DAT");
-    pin_test_dir=dir0.first; volumes[0].pinned_dir=pin_test_keep; volumes[0].pinned_ctx=0;
-    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));
-    /* storage_defrag's preconditions */
-    CHECK(!px_volume_busy(&vfs,&volumes[0]) && !vfs_identity_busy(&vfs,&volumes[0]) && !vfs_chains_pinned_locked(&vfs,&volumes[0]));
-    for(unsigned i=0;i<VFS_TABLES;i++) CHECK(!vfs.tables[i] || !vfs.tables[i]->cwd_cluster[2]);
-    unsigned moves=0,followed=0;
-    for(uint32_t ordinal=0;ordinal<4096;ordinal++) {   /* as storage_defrag runs one step */
-        bool moved=false; CHECK(vfs_defrag_step_locked(&vfs,&volumes[0],true));
-        CHECK(volumes[0].follow && volumes[0].follow_count<=4); followed=volumes[0].follow_count;
-        int e=VFS_IO(&vfs,fat_defrag_step(&volumes[0],ordinal,volumes[0].mutation_sequence,&moved));
-        if(moved) vfs_chains_moved_locked(&vfs,&volumes[0]);
-        CHECK(vfs_defrag_step_locked(&vfs,&volumes[0],false) && !volumes[0].follow);
-        if(e==1) break;
-        CHECK(!e);
-        moves+=moved;
-    }
-    vfs_unlock(&vfs);
-    volumes[0].pinned_dir=0;
-    struct fat_entry dir1=d_stat("C:/Documents/PINS/DIR"),keep1=d_stat("C:/Documents/PINS/DIR/KEEP.DAT");
-    printf("pins: defragmentation followed clusters=%u moves=%u DIR first %u -> %u, KEEP.DAT first %u -> %u parent %u -> %u\n",
-           followed,moves,dir0.first,dir1.first,keep0.first,keep1.first,keep0.parent,keep1.parent);
-    CHECK(dir1.first!=dir0.first && keep1.first!=keep0.first && keep1.parent==dir1.first && keep1.size==6*cluster);
+    struct ciuki_security_path_check id_dir=path_ask(adm,"/Documents/PINS/DIR",0,0,0),id_keep=path_ask(adm,"/Documents/PINS/DIR/KEEP.DAT",0,0,0);
+    struct fat_entry dir0=d_stat("C:/Documents/PINS/DIR"),keep0=d_stat("C:/Documents/PINS/DIR/KEEP.DAT"),
+                     other0=d_stat("C:/Documents/PINS/DIR/OTHER.DAT"),dir20=d_stat("C:/Documents/PINS/DIR2");
+    pin_test_dirs[0]=dir0.first; pin_test_dirs[1]=dir20.first; volumes[0].pinned_dir=pin_test_keep; volumes[0].pinned_ctx=0;
+    unsigned recorded=0,moves=defrag_pass(&recorded);
+    struct fat_entry dir1=d_stat("C:/Documents/PINS/DIR"),keep1=d_stat("C:/Documents/PINS/DIR/KEEP.DAT"),
+                     other1=d_stat("C:/Documents/PINS/DIR/OTHER.DAT"),dir21=d_stat("C:/Documents/PINS/DIR2");
+    printf("pins: defragmentation with pins recorded=%u moves=%u DIR first %u -> %u, KEEP.DAT first %u -> %u, "
+           "OTHER.DAT first %u -> %u, DIR2 first %u -> %u\n",recorded,moves,dir0.first,dir1.first,keep0.first,keep1.first,
+           other0.first,other1.first,dir20.first,dir21.first);
+    CHECK(recorded==2 && moves>=2);
+    CHECK(dir1.first==dir0.first && keep1.first==keep0.first && keep1.parent==keep0.parent && keep1.index==keep0.index);
+    CHECK(other1.first!=other0.first && dir21.first!=dir20.first);   /* the unpinned neighbours did move */
     st=path_ask(adm,"/Documents/PINS/DIR",0,0,0);
-    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && !memcmp(st.object,id_dir.object,32));
     st=path_ask(adm,"/Documents/PINS/DIR/KEEP.DAT",0,0,0);
     CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && (st.state&CIUKI_PATH_STATE_PARENT_PINNED));
+    CHECK(!memcmp(st.object,id_keep.object,32) && !memcmp(st.parent,id_keep.parent,32));   /* the bound identity survives */
     int32_t gone=sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/KEEP.DAT",0,0);
-    int32_t away=sys_rename(&admin,"/Documents/PINS/DIR","/Documents/PINS/DIR2");
+    int32_t away=sys_rename(&admin,"/Documents/PINS/DIR","/Documents/PINS/DIR3");
     printf("pins: after defragmentation unlink KEEP.DAT=%d rename DIR=%d\n",gone,away);
     CHECK(gone==-EBUSY && away==-EBUSY);
     CHECK(sys_rename(&admin,"/Documents/PINS/DIR/KEEP.DAT","/Documents/PINS/DIR/K2.DAT")==-EBUSY);
     as(&admin); CHECK(!vfs_table_init(&vfs,&t,2)); CHECK(vfs_delete(&t,"C:/Documents/PINS/DIR/KEEP.DAT")!=0); vfs_table_destroy(&t);
+    memset(&h,0,sizeof(h));
     CHECK(!sys_holder(&admin,"/Documents/PINS/DIR/KEEP.DAT",&h) && h.kind==CIUKI_HOLDER_PIN);
-    {   /* the content followed too */
-        CHECK(!vfs_table_init(&vfs,&t,2)); int fd=vfs_open(&t,"C:/Documents/PINS/DIR/KEEP.DAT",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
-        for(unsigned i=0;i<6;i++) { CHECK(!vfs_read(&t,fd,chunk,cluster,&n) && n==cluster);
-            for(uint32_t k=0;k<cluster;k++) if(chunk[k]!='A'+(int)i) { CHECK(0); break; } }
-        CHECK(!vfs_close(&t,fd)); vfs_table_destroy(&t);
-    }
-    /* 3. the pins of the moved objects are not dropped; once released, a step follows nothing */
+    file_is("C:/Documents/PINS/DIR/KEEP.DAT",6,'A'); file_is("C:/Documents/PINS/DIR/OTHER.DAT",6,'a');
+    /* 3. released, the same objects move: the pins alone kept them in place */
     CHECK(pins_held()==2); pins_clear();
-    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));
-    CHECK(vfs_defrag_step_locked(&vfs,&volumes[0],true) && !volumes[0].follow && vfs_defrag_step_locked(&vfs,&volumes[0],false));
-    vfs_unlock(&vfs);
-    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/KEEP.DAT",0,0));
+    moves=defrag_pass(&recorded);
+    struct fat_entry dir2=d_stat("C:/Documents/PINS/DIR"),keep2=d_stat("C:/Documents/PINS/DIR/KEEP.DAT");
+    printf("pins: defragmentation without pins recorded=%u moves=%u DIR first %u -> %u, KEEP.DAT first %u -> %u parent %u -> %u\n",
+           recorded,moves,dir1.first,dir2.first,keep1.first,keep2.first,keep1.parent,keep2.parent);
+    CHECK(!recorded && dir2.first!=dir1.first && keep2.first!=keep1.first && keep2.parent==dir2.first);
+    file_is("C:/Documents/PINS/DIR/KEEP.DAT",6,'A');
+    volumes[0].pinned_dir=0;
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/KEEP.DAT",0,0) && !sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/OTHER.DAT",0,0));
     for(unsigned i=0;i<per_cluster+8;i++) {
         char name[48]; snprintf(name,sizeof(name),"/Documents/PINS/DIR/F%03u.DAT",i); CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,name,0,0));
+        snprintf(name,sizeof(name),"/Documents/PINS/DIR2/G%03u.DAT",i); CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,name,0,0));
     }
     CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/FILL.DAT",0,0));
-    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/DIR",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS",0,0));
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/DIR",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/DIR2",0,0));
+    /* 4. the layout migration's relocation carries the pins of the folder it moves */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/MIG",0777,0) && !sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/TO",0777,0));
+    kernel_file("C:/Documents/PINS/MIG/F.DAT","bound by a restart job");
+    kernel_file("C:/Documents/PINS/Z.DAT","unpinned, relocated too");
+    struct fat_entry to=d_stat("C:/Documents/PINS/TO"),q;
+    /* a folder renamed into TO under the destination's name: the relocated entry takes the same slot (a
+     * folder: the namespace caches a node per slot and keeps its kind, see the round 3 record) */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/MIGNEW",0777,0)); q=d_stat("C:/Documents/PINS/MIGNEW");
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));
+    CHECK(!VFS_IO(&vfs,fat_rename(&volumes[0],&q,to.first,"MIGNEW")) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    vfs_chains_moved_locked(&vfs,&volumes[0]); vfs_lookup_changed_locked(&vfs);
+    vfs_unlock(&vfs);
+    CHECK(!path_ask(adm,"/Documents/PINS/TO/MIGNEW",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));   /* it goes outside the transactions: its pin is stale */
+    CHECK(!VFS_IO(&vfs,fat_remove(&volumes[0],&q,true)) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    vfs_chains_moved_locked(&vfs,&volumes[0]);
+    vfs_unlock(&vfs);
+    CHECK(!path_ask(adm,"/Documents/PINS/MIG",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(!path_ask(adm,"/Documents/PINS/MIG/F.DAT",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT).result);
+    CHECK(pins_held()==3);
+    struct ciuki_security_path_check id_mig=path_ask(adm,"/Documents/PINS/MIG",0,0,0),id_f=path_ask(adm,"/Documents/PINS/MIG/F.DAT",0,0,0);
+    struct fat_entry mig=d_stat("C:/Documents/PINS/MIG"),z=d_stat("C:/Documents/PINS/Z.DAT");
+    struct fat_entry mig_before=mig,z_before=z;
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));   /* as native_executor.c locked_run and relocate */
+    CHECK(vfs_relocation_locked(&vfs,&volumes[0],true) && volumes[0].pin_slots && volumes[0].pin_slot_count==3);
+    CHECK(!VFS_IO(&vfs,fat_rename(&volumes[0],&mig,to.first,"MIGNEW")) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    fat_pin_moved(&volumes[0],&mig_before,&mig);
+    CHECK(!VFS_IO(&vfs,fat_rename(&volumes[0],&z,to.first,"Z.DAT")) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    fat_pin_moved(&volumes[0],&z_before,&z);
+    vfs_chains_moved_locked(&vfs,&volumes[0]); vfs_lookup_changed_locked(&vfs);
+    CHECK(vfs_relocation_locked(&vfs,&volumes[0],false) && !volumes[0].pin_slots);
+    vfs_unlock(&vfs);
+    printf("pins: migration relocation MIG slot %u/%u -> %u/%u first %u -> %u (stale pin slot %u/%u), pins held %u\n",
+           mig_before.parent,mig_before.index,mig.parent,mig.index,mig_before.first,mig.first,q.parent,q.index,pins_held());
+    CHECK(mig.first==mig_before.first && mig.parent==q.parent && mig.index==q.index);   /* it took the stale pin's slot */
+    CHECK(pins_held()==2);                                                          /* carried; the stale pin went; Z.DAT none */
+    st=path_ask(adm,"/Documents/PINS/TO/MIGNEW",0,0,0);
+    printf("pins: MIGNEW result=%d state=%#x identity %s\n",(int)st.result,(unsigned)st.state,memcmp(st.object,id_mig.object,32)?"changed":"kept");
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && !memcmp(st.object,id_mig.object,32));
+    st=path_ask(adm,"/Documents/PINS/TO/MIGNEW/F.DAT",0,0,0);
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && (st.state&CIUKI_PATH_STATE_PARENT_PINNED));
+    CHECK(!memcmp(st.object,id_f.object,32) && !memcmp(st.parent,id_f.parent,32));   /* a job bound to F.DAT stays valid */
+    st=path_ask(adm,"/Documents/PINS/TO/Z.DAT",0,0,0); CHECK(!st.result && !(st.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    gone=sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/TO/MIGNEW/F.DAT",0,0);
+    away=sys_rename(&admin,"/Documents/PINS/TO/MIGNEW","/Documents/PINS/MIG2");
+    printf("pins: after the relocation unlink F.DAT=%d rename MIGNEW=%d\n",gone,away);
+    CHECK(gone==-EBUSY && away==-EBUSY);
+    CHECK(!sys_holder(&admin,"/Documents/PINS/TO/MIGNEW",&h) && h.kind==CIUKI_HOLDER_PIN);
+    pins_clear();
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/TO/MIGNEW/F.DAT",0,0) && !sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/TO/Z.DAT",0,0));
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/TO/MIGNEW",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/TO",0,0));
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS",0,0));
     pins_clear();
     free(chunk); kfree(adm);
     systemp.p->subject->role=saved;
-    puts("H04 fx-inuse round 2 restart pins: a stale pin on a reused slot blocks nothing and goes with the allowed change, "
-         "a pinned file and its directory stay fenced after defragmentation moved both (content intact, only the pinned "
-         "clusters followed), a step without pins follows nothing PASS");
+    puts("H04 fx-inuse round 2 restart pins: a stale pin on a reused slot blocks nothing and goes with the allowed change PASS");
+    puts("H04 fx-inuse round 3 restart pins: defragmentation leaves a pinned file and its pinned folder in place (identities "
+         "unchanged, still fenced, content intact) while the unpinned file beside them and an unpinned folder move, and moves "
+         "them once released; the layout migration's relocation carries the pins of the folder it moves (folder and file keep "
+         "their identities and stay fenced, the stale pin of the slot it took goes, an unpinned neighbour gets none) PASS");
 }
 int main(int argc,char **argv)
 {

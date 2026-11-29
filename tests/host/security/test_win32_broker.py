@@ -144,7 +144,8 @@ class Win32BrokerTests(unittest.TestCase):
         """fx-inuse round 2: the kernel keys a restart pin on the object (the slot while it still names the object the
         pin recorded). A bound object replaced in place outside the namespace is not fenced and the broker cancels its
         job as unpinned in the same boot; objects in place stay pinned and are applied. The kernel half (a reused slot,
-        defragmentation) is H04 test_pin_identity."""
+        defragmentation leaving pinned objects in place, the migration carrying a relocated object's pin) is H04
+        test_pin_identity."""
         out=run_restart_work(self,None,'fx-inuse restart pins keyed on the object: 2/2 PASS',
                              test='tests/host/security/restart_inuse_test.c')
         for case in ('INUSE-P1','INUSE-P2'):

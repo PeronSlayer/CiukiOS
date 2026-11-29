@@ -204,3 +204,81 @@ acceleration itself stays covered by `desktop_test.c` `test_motion_profiles`.
   - INUSE-P2: objects in place stay pinned and are applied.
 - **REN.** `terminal_test.c` `ren_rules`: template unit cases, wildcard source over files only,
   collision with ERRORLEVEL 1, case-only renames of files and directories.
+
+## Round 3 (2026-11-29, lead decisions)
+
+### Decisions applied
+
+1. **Defragmentation skips pinned objects.** A restart-pinned file is never moved
+   (`fat.c` `defrag_move` → `defrag_pinned_file`; this also covers whole-chain compaction and the
+   startup placement step, which go through `defrag_move`). A directory relocation
+   (`fat_defrag_dirs.inc`) is skipped when its subtree holds a pinned folder or the folder of a
+   pinned entry (`defrag_pinned_dir`), the same way it already skips trees holding an OWNER-proof
+   folder (`pinned_dir`). A relocation gives a folder a new first cluster: that cluster is the
+   folder's identity and the parent half of every slot in it. So the identity the REGISTRY broker
+   bound (`px_identity_locked`, OWNER object proof: a folder's first cluster, a file's slot) stays
+   the same, and a pending restart job survives a defragmentation. Unpinned files beside a pinned
+   file still move. Round 2's following of moved clusters is removed: with the skip, nothing it
+   followed can move.
+2. **The native layout migration carries the pins.** `native_executor.c` `locked_run` opens the
+   record of the volume's pins under the namespace lock before each turn
+   (`vfs_relocation_locked` → `px_volume_relocating`) and applies it after the turn under the same
+   lock. Each journalled relocation (`relocate`: plan moves, parked source folders, the inverse,
+   rollback leftovers) reports the object's new slot (`fat_pin_moved`). The entry keeps its first
+   cluster and creation stamp, so the pin is re-keyed to the new slot with its marking generation.
+   Any pin left on that slot is stale by definition and is dropped. If the record cannot be
+   allocated, the turn still runs and logs `[layout] migration: restart pins not carried`; the
+   pins of relocated objects then name old slots and the broker cancels those jobs
+   (fail-closed).
+
+The record (`struct fat_volume pin_slots`) is a snapshot taken under the namespace lock. No pin
+can be added while a defrag step or migration turn holds the drive: `px_path_check` resolves its
+path through `node_available` → `px_ro_check_locked`, which reserves the drive first.
+
+### Sources
+
+- Microsoft, Disk Defragmenter window (Windows XP/Server 2003 generation): files that cannot be
+  moved stay in place and are shown as unmovable (paging file, NTFS change journal).
+  https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc786151(v=ws.10)
+- The Windows 98 Resource Kit (`build/rskt`, wrkc10_3.htm, wrkc10_5.htm "Defragmenting Disks")
+  describes Disk Defragmenter and the Applog placement. It has no statement on unmovable files. The
+  Windows 98 legend wording ("Data that will not be moved") was not found in a primary source.
+
+### Facts found while doing it
+
+- **Boot-time migration.** The migration runs in `core/init.c` (`native_migrate_boot`) before any
+  process, so the in-memory pin table is empty in a normal boot. The carry matters for a run while
+  pins exist. Across a restart, the broker re-pins by path (`pin_sync`, "previous boot" rule:
+  untouched since mount). A job on a file inside a relocated folder keeps its identity (same slot,
+  same folder first cluster).
+- **Identity of a relocated file.** A job whose object is a file that the migration itself
+  relocates gets a new identity: the OWNER proof of a file is its slot. The broker answers
+  `result=replaced` and cancels it (fail-closed). Carrying the pin cannot change that; only a
+  folder's identity survives a relocation.
+- **Pre-existing namespace cache behaviour.** `node_find` matches a cached px node by slot alone,
+  and `node_refresh` keeps the node's kind. A slot rewritten outside transactions with an entry of
+  the other kind (file ↔ folder) is seen with the old kind until the node is dropped. This does not
+  occur in the boot-time migration (no nodes yet) or in defragmentation (no kind changes).
+  Recorded, not changed.
+- **Online resize.** Online resize of a data volume (`storage_resize.c`) detaches the volume and
+  renumbers clusters, which leaves pins on it stale (fail-closed). The system volume is resized at
+  boot, before any pin. Not in this round's decisions.
+
+### Host evidence (round 3)
+
+- **H04 `test_pin_identity`:**
+  - With 2 pins recorded, 20 moves: DIR 507 -> 507 and KEEP.DAT 509 -> 509 stay. Their identities
+    are unchanged, unlink/rename answer -16, the holder is `CIUKI_HOLDER_PIN` and the content is
+    intact. The unpinned OTHER.DAT (510 -> 172) and DIR2 (508 -> 179) move.
+  - Once the pins are released (none recorded, 3 moves): DIR 507 -> 249 and KEEP.DAT 509 -> 260
+    (parent 507 -> 249) move.
+  - Migration relocation: MIG slot 505/3 -> 254/2, first 253 kept. It took the slot of a stale
+    pin, which went. Pins held 2. MIGNEW is pinned with its identity kept, F.DAT is pinned with
+    its object and parent identities kept, unlink/rename answer -16, and the unpinned Z.DAT gets
+    no pin.
+- **Executor `test_restart_pins_go_with_the_relocated_folder`** (production executor on the
+  installed-system fixture):
+  - The pin of `/Windows/Desktop` is carried to `/CiukiOS/Shared/Desktop` by the migration and
+    back by the rollback (`PIN carried moves=1 turns=2 slot=43/23 target=43/23`).
+  - A stale record of the same slot is never carried.
+  - Negative control: with the `fat_pin_moved` call removed, the test fails (no `carried`).
