@@ -84,7 +84,7 @@ adds original installer automation and capture/verify modes, described below.
 | `executable`, `args` | Executable in target directory and argument array; command length at most 126 ASCII bytes, no shell metacharacters |
 | `checkpoints` | Ordered boot/menu/gameplay: `{name, at_ms, deadline_ms, kind, value}`; `value=null` means pending calibration |
 | `input` | Up to 128 ordered `{phase, at_ms, code, down}` entries; balanced set-1 edges, with an exit script |
-| `audio` | `{expectation, base:544, irq:5, dma8:1, dma16:5}`; explicit IRQ 7 also supported for a lead-approved profile |
+| `audio` | `{expectation, base:544, irq:5, dma8:1, dma16:5}`; IRQ 5 is the VM's factory setting (fx-sbirq5, docs/design/sb16-irq5.md); an explicit IRQ 7 stays accepted for a lead-approved profile that moves the card through mixer 80h |
 | `memory` | `{conventional_kib, ems_kib, xms_kib, dpmi}`; DPMI is `none`, `dos4gw`, `cwsdpmi` or `native`; optional `dpmi_fallback` is `none` or `cwsdpmi`; informational, no VM limits changed |
 
 The tracked scripts, setup notes and memory estimates are proposals awaiting
@@ -220,9 +220,10 @@ assigns IRQ 5 to bit 1 of 80h and DMA 1/5 to bits 1/5 of 81h. The repository
 already implements those writes in `dosvm_sb16.c::sb_mixer_write`. The title
 controller programs that existing interface for its VM before boot and sets
 `BLASTER=A220 I5 D1 H5 T6` after the shell starts; the setup key sequences select
-IRQ 5. This confines the amended wiring to the title battery and leaves other
-committed profiles at their existing defaults. Cadence verification still
-requires the actual selected IRQ to match.
+IRQ 5. Since fx-sbirq5 (2026-11-29) IRQ 5 is also the VM's own default, so every
+committed profile plans IRQ 5 and the mixer write is a no-op; a plan for IRQ 7
+would move the card. Cadence verification still requires the actual selected IRQ
+to match.
 
 ### Calibration and verification
 

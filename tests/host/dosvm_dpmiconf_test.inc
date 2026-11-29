@@ -20,11 +20,11 @@ static void dpmiconf_audio_sequence(bool bits32)
     struct dosvm *v = dpmi_vm(true);
     v86_start(); enter(v, bits32);
     uint16_t code = cur.tf.cs, data = cur.tf.ds;
-    device_pic_reset(v, 1); device_out(v, 0x21, 0x7F); device_out(v, 0xA1, 0xFF);
+    device_pic_reset(v, 1); device_out(v, 0x21, 0xDF); device_out(v, 0xA1, 0xFF);
     v->monitor.pic[0].irr = 0;
-    cur.tf.ebx = 15; int31(v, 0x0204); CHECK(!cf());
+    cur.tf.ebx = 13; int31(v, 0x0204); CHECK(!cf());
     uint16_t old_cs = cur.tf.ecx; uint32_t old_ip = cur.tf.edx;
-    cur.tf.ebx = 15; int31(v, 0x0200); CHECK(!cf());
+    cur.tf.ebx = 13; int31(v, 0x0200); CHECK(!cf());
     uint16_t rm_cs = cur.tf.ecx, rm_ip = cur.tf.edx;
     lock_region_call(v, 0x0600, CODE_SEG * 16 + 0x700, 0x100); CHECK(!cf());
     cur.tf.ds = code; cur.tf.esi = 0x740; cur.tf.es = data; cur.tf.edi = 0x200;
@@ -33,23 +33,23 @@ static void dpmiconf_audio_sequence(bool bits32)
     /* Independently encoded Apogee protocol: CALL FAR callback; IRET. */
     uint8_t trampoline[] = {0x9A, (uint8_t)callback, (uint8_t)(callback >> 8), 0, 0xF0, 0xCF};
     CHECK(!dosvm_write(v, (CODE_SEG << 4) + 0x900, trampoline, sizeof(trampoline)));
-    cur.tf.ebx = 15; cur.tf.ecx = CODE_SEG; cur.tf.edx = 0x900;
+    cur.tf.ebx = 13; cur.tf.ecx = CODE_SEG; cur.tf.edx = 0x900;
     int31(v, 0x0201); CHECK(!cf());
     cur.tf.ds = data;
-    cur.tf.ebx = 15; cur.tf.ecx = code; cur.tf.edx = 0x700;
+    cur.tf.ebx = 13; cur.tf.ecx = code; cur.tf.edx = 0x700;
     int31(v, 0x0205); CHECK(!cf());
     rottirq_start(v, false, true); /* one 256-byte DSP/DMA block */
     v->started = true; v->ticks = g_ticks;
     v->monitor.vif = true;
     ms(30); step(v, 0x20, 0);
     CHECK(in_pm() && cur.tf.cs == code && cur.tf.eip == 0x700);
-    CHECK(v->dpmi.depth == 1 && v->monitor.stats.delivered[7] == 1);
+    CHECK(v->dpmi.depth == 1 && v->monitor.stats.delivered[5] == 1);
     (void)a_in(v, SB + 0xE);
     cur.tf.eax = 0x20; const uint8_t out20[] = {0xE6, 0x20};
     exec(v, out20, sizeof(out20), 13, 0);
-    CHECK(!(v->monitor.pic[0].isr & 0x80));
+    CHECK(!(v->monitor.pic[0].isr & 0x20));
     pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-    CHECK(!v->dpmi.depth && !v->irq.owed && !dosvm_irq_held(v, 7));
+    CHECK(!v->dpmi.depth && !v->irq.owed && !dosvm_irq_held(v, 5));
 
     /* Cleanup calls observed in the titles. Selector 0 must fail without
      * touching the output. Allocate through 0000h, including index 0247h,
@@ -73,16 +73,16 @@ static void dpmiconf_audio_sequence(bool bits32)
     }
     /* Restore only the PM default first. Reflection must reach exactly
      * one callback through the still-installed real-mode trampoline. */
-    cur.tf.ebx = 15; cur.tf.ecx = old_cs; cur.tf.edx = old_ip;
+    cur.tf.ebx = 13; cur.tf.ecx = old_cs; cur.tf.edx = old_ip;
     int31(v, 0x0205); CHECK(!cf());
     v->monitor.vif = true;
-    CHECK(dosvm_irq_raise(dosvm_key(v), 7)); step(v, 0x20, 0);
+    CHECK(dosvm_irq_raise(dosvm_key(v), 5)); step(v, 0x20, 0);
     CHECK(!in_pm() && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x900 && v->dpmi.depth == 1);
     rm_push16(v, CODE_SEG); rm_push16(v, 0x905); /* CPU executes CALL FAR */
     cur.tf.cs = 0xF000; cur.tf.eip = callback;
     step(v, 13, 0);
     CHECK(in_pm() && cur.tf.cs == code && cur.tf.eip == 0x740 && v->dpmi.depth == 2);
-    CHECK(v->dpmi.stats.callbacks == 1 && v->monitor.stats.delivered[7] == 2);
+    CHECK(v->dpmi.stats.callbacks == 1 && v->monitor.stats.delivered[5] == 2);
     uint32_t rm_stack = seg_base(v, cur.tf.ds) + r16(cur.tf.esi);
     uint16_t ret[2]; CHECK(!dosvm_read(v, rm_stack, ret, sizeof(ret)));
     uint8_t regs[0x32]; CHECK(!dosvm_read(v, rmcs(), regs, sizeof(regs)));
@@ -98,19 +98,19 @@ static void dpmiconf_audio_sequence(bool bits32)
     CHECK(in_pm() && !v->dpmi.depth && !v->monitor.pic[0].isr);
     /* Restore both vectors via their APIs. A later hardware request must
      * reach the BIOS once, with its own EOI and a balanced continuation. */
-    cur.tf.ebx = 15; cur.tf.ecx = old_cs; cur.tf.edx = old_ip;
+    cur.tf.ebx = 13; cur.tf.ecx = old_cs; cur.tf.edx = old_ip;
     int31(v, 0x0205); CHECK(!cf());
-    cur.tf.ebx = 15; cur.tf.ecx = rm_cs; cur.tf.edx = rm_ip;
+    cur.tf.ebx = 13; cur.tf.ecx = rm_cs; cur.tf.edx = rm_ip;
     int31(v, 0x0201); CHECK(!cf());
     cur.tf.ecx = 0xF000; cur.tf.edx = callback;
     int31(v, 0x0304); CHECK(!cf());
     lock_region_call(v, 0x0601, CODE_SEG * 16 + 0x700, 0x100); CHECK(!cf());
     v->monitor.vif = true;
-    CHECK(dosvm_irq_raise(dosvm_key(v), 7)); step(v, 0x20, 0);
-    CHECK(!in_pm() && v->monitor.pic[0].isr == 0x80 && v->dpmi.depth == 1);
-    dpmiconf_bios_return(v, 15, true);
+    CHECK(dosvm_irq_raise(dosvm_key(v), 5)); step(v, 0x20, 0);
+    CHECK(!in_pm() && v->monitor.pic[0].isr == 0x20 && v->dpmi.depth == 1);
+    dpmiconf_bios_return(v, 13, true);
     CHECK(in_pm() && !v->monitor.pic[0].isr && !v->dpmi.depth && !v->irq.owed);
-    CHECK(v->monitor.stats.delivered[7] == 3 && v->monitor.vif);
+    CHECK(v->monitor.stats.delivered[5] == 3 && v->monitor.vif);
     dsp_reset(v); destroy(v, true); empty();
 }
 

@@ -22,8 +22,8 @@ static void test_fx16_dmx_service_cli(void)
         uint16_t code = (uint16_t)cur.tf.cs;
         uint32_t base = seg_base(v, code);
         v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-        v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
-        device_out(v, 0x21, 0x7E);                         /* IRQ0 and IRQ7 */
+        v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
+        device_out(v, 0x21, 0xDE);                         /* IRQ0 and IRQ5 */
         const uint8_t service[] = {0x53, 0x52, 0x9C, 0x58, 0xFA, 0x50, 0x9D, 0x90};
         CHECK(!dosvm_write(v, base + 0x400, service, sizeof(service)));
         CHECK(dosvm_irq_raise(v->info.key, 0)); step(v, 0x20, 0);
@@ -40,12 +40,12 @@ static void test_fx16_dmx_service_cli(void)
         CHECK(!left && !v->monitor.vif && cur.tf.eip == 0x405);
         CHECK(v->dpmi.if_armed && cur.tf.eax == (image | V86_TF));
         /* An SB16 block boundary while the service runs waits for its POPFD. */
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
-        CHECK(!left && cur.tf.eip == 0x405 && !v->monitor.stats.delivered[7]);
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
+        CHECK(!left && cur.tf.eip == 0x405 && !v->monitor.stats.delivered[5]);
         /* PUSH EAX; POPFD loads TF: BS one instruction later restores IF and
          * the SB16 IRQ nests inside the timer handler, as on the card. */
         cur.tf.eip = 0x407; debug_dr6 = 0xFFFF0FF0u | (1u << 14); step(v, 1, 0);
-        CHECK(!left && cur.tf.eip == 0x720 && v->dpmi.depth == 2 && v->monitor.stats.delivered[7] == 1);
+        CHECK(!left && cur.tf.eip == 0x720 && v->dpmi.depth == 2 && v->monitor.stats.delivered[5] == 1);
         destroy(v, true); empty();
     }
     puts("fx-16 DMX timer service: PUSHFD/POP EAX/CLI behind a stack switch armed, POPFD restores IF, SB16 IRQ nests in the timer handler PASS");
@@ -61,7 +61,7 @@ static void test_fx16_dmx_service_cli(void)
 static void test_fx16_pit_reinject(void)
 {
     struct dosvm *v = audio_vm_create();
-    device_out(v, 0x21, 0x7E);
+    device_out(v, 0x21, 0xDE);
     device_out(v, 0x43, 0x34); device_out(v, 0x40, 8523 & 255); device_out(v, 0x40, 8523 >> 8);
     v->monitor.pic[0].irr = 0;
     uint8_t vector0 = v->monitor.pic[0].base;
@@ -93,7 +93,7 @@ static void test_fx16_pit_reinject(void)
     /* Reprogramming clears old debt; masked PIT edges stay in its paced queue. */
     v->pit.owed = 3; device_out(v, 0x43, 0x34); CHECK(!v->pit.owed);
     device_out(v, 0x40, 8523 & 255); device_out(v, 0x40, 8523 >> 8);
-    device_out(v, 0x21, 0x7F); v->monitor.pic[0].irr = 0;
+    device_out(v, 0x21, 0xDF); v->monitor.pic[0].irr = 0;
     g_ticks += 20; host_clock_tick();
     CHECK(v->pit.owed == 2 && !(v->monitor.pic[0].irr & 1) && !(v->irq.owed & 1));
 #endif
@@ -116,7 +116,7 @@ static void test_fx16_parked_switch(void)
     dsp(v, 0x48); dsp(v, 127); dsp(v, 0);                  /* 128-byte blocks */
     dsp(v, 0x1C);                                          /* 8-bit auto-init */
     v->monitor.vif = true;
-    uint8_t vector7 = (uint8_t)(v->monitor.pic[0].base + 7);
+    uint8_t vector_sb = (uint8_t)(v->monitor.pic[0].base + DOSVM_SB_IRQ);   /* fx-sbirq5 */
     ms(20);
     uint32_t boundaries = v->audio.sb.boundaries, parked_blocks = 0;
     uint32_t merged0 = v->audio.sb.irq_merged, late0 = v->audio.cadence_late_acks;
@@ -129,8 +129,8 @@ static void test_fx16_parked_switch(void)
         uint32_t before = v->audio.sb.boundaries;
         ms(1);
         if (parked) parked_blocks += v->audio.sb.boundaries - before;
-        if (!parked && (v->monitor.pic[0].irr & 0x80)) {
-            CHECK(dosvm_pic_ack(&v->monitor) == vector7);
+        if (!parked && (v->monitor.pic[0].irr & (1u << DOSVM_SB_IRQ))) {
+            CHECK(dosvm_pic_ack(&v->monitor) == vector_sb);
             (void)a_in(v, SB + 0xE); device_out(v, 0x20, 0x20);
         }
     }

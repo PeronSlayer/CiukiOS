@@ -9,7 +9,7 @@ def installed_fixture(root, count=1):
         ident = "fixture" + str(i)
         tree = root / "build/downloads/dos-titles" / (ident + "-installed")
         tree.mkdir(parents=True, exist_ok=True)
-        files = {"GAME.EXE": b"MZ synthetic DOS fixture\n", "SOUND.CFG": b"port=220 irq=7\n",
+        files = {"GAME.EXE": b"MZ synthetic DOS fixture\n", "SOUND.CFG": b"port=220 irq=5\n",
                  "LICENSE.TXT": b"Synthetic fixture licence: freely redistributable.\n"}
         rows = []
         for name, data in files.items():

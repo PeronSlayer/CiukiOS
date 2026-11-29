@@ -3729,7 +3729,7 @@
               "speaker": "ff00",
               "base": "220",
               "irq": {
-                "eq": 7
+                "eq": 5
               },
               "dma": {
                 "eq": 1
@@ -3752,7 +3752,7 @@
               "ok": {
                 "eq": 1
               },
-              "irq_bits": "04",
+              "irq_bits": "02",
               "dma_bits": "22",
               "status": "20",
               "master": "a8",
@@ -4150,7 +4150,7 @@
               "speaker": "ff00",
               "base": "220",
               "irq": {
-                "eq": 7
+                "eq": 5
               },
               "dma": {
                 "eq": 1
@@ -4173,7 +4173,7 @@
               "ok": {
                 "eq": 1
               },
-              "irq_bits": "04",
+              "irq_bits": "02",
               "dma_bits": "22",
               "status": "20",
               "master": "a8",
@@ -4571,7 +4571,7 @@
               "speaker": "ff00",
               "base": "220",
               "irq": {
-                "eq": 7
+                "eq": 5
               },
               "dma": {
                 "eq": 1
@@ -4594,7 +4594,7 @@
               "ok": {
                 "eq": 1
               },
-              "irq_bits": "04",
+              "irq_bits": "02",
               "dma_bits": "22",
               "status": "20",
               "master": "a8",

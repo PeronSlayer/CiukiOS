@@ -39,7 +39,7 @@ Sources and decisions:
   stereo auto-init), and polls the DMA position while acknowledging 16-bit completions at
   base+0x0F. The existing dosvm_sb16.c
   B0..CF path decodes this format and selects DMA5; dosvm_dma.c implements
-  the second 8237 controller. Retain `BLASTER=A220 I7 D1 H5 T6`.
+  the second 8237 controller. Retain the VM's `BLASTER=A220 I5 D1 H5 T6` (IRQ 7 until fx-sbirq5, docs/design/sb16-irq5.md).
 
 - [FAT directory format](https://elm-chan.org/docs/fat_e.html) (FatFs upstream):
   extend the host FAT16 writer to approved nested directories; dot points to

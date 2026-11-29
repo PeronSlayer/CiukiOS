@@ -150,11 +150,25 @@ to use the new drive. Terminal `FDISK` follows the same restrictions, and
 `FORMAT d:` can format an eligible unmounted fixed FAT data partition. Back up
 data before destructive changes.
 
-The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D. The larger Windows 3D demo installer is no longer included. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
+The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D. The larger Windows 3D demo installer is no longer included. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, `A220 I5 D1 H5 T6` (see *Upgrading: DOS Sound Blaster on IRQ 5*).
 
 The desktop includes Files, Control Panel, WordPad, Paint, Music, Classic Games, Clock, Task Manager, CiukIDE and System Information. Application launch feedback, executable and shortcut icons, persistent empty-drive letters, display preference recovery and ACPI soft-off fallback are improved. Tango remains the official icon family and the approved Ciuki portrait remains the system identity.
 
 A commercial game's original installer, main menu and first map run in the host runtime harness through the Win32 libraries with software and OpenGL renderers. This is host evidence; it does not certify the release image on hardware. **Commercial game data is not included.**
+
+### Upgrading: DOS Sound Blaster on IRQ 5
+
+The virtual Sound Blaster 16 of the DOS VM now uses **IRQ 5**, Creative's factory setting and the one Windows assigns to a Sound Blaster 16 (before this update it used IRQ 7). The DOS environment variable is `BLASTER=A220 I5 D1 H5 T6`, and the new image installs it in the DOS session's `FDAUTO.BAT`. Nothing of yours is rewritten.
+
+- Games that read `BLASTER`, and the generated sound files that CiukiOS provides (DOOM, Warcraft II, Duke Nukem 3D), work without changes.
+- A game that you configured for **IRQ 7** (its Setup, a `.CFG` or `.INI` file, or a `SET BLASTER=` line you added to `FDAUTO.BAT` or to a program's AUTOEXEC lines) now hears no interrupt from the card, as on a real Sound Blaster 16 set to IRQ 5: you get silence, a failed sound test or a game that waits for the sound. Run that game's Setup again and choose Sound Blaster 16, port 220, **IRQ 5**, DMA 1 (high DMA 5), or change the file to 5. Setup programs that list the IRQs (DOOM, Heretic, Hexen and similar) highlight their own default: pick 5.
+- LPT2 of the DOS VM has no interrupt line any more (IRQ 5 belongs to the sound card). Printing from DOS is unchanged.
+
+**Aggiornamento: Sound Blaster del DOS su IRQ 5 (italiano).** La Sound Blaster 16 virtuale della VM DOS usa ora l'**IRQ 5**, l'impostazione di fabbrica di Creative e quella che Windows assegna a una Sound Blaster 16 (prima di questo aggiornamento usava l'IRQ 7). La variabile d'ambiente DOS è `BLASTER=A220 I5 D1 H5 T6` e la nuova immagine la installa nel `FDAUTO.BAT` della sessione DOS. Nessun file dell'utente viene riscritto.
+
+- I giochi che leggono `BLASTER` e i file audio generati da CiukiOS (DOOM, Warcraft II, Duke Nukem 3D) funzionano senza modifiche.
+- Un gioco che hai configurato per l'**IRQ 7** (dal suo Setup, da un file `.CFG` o `.INI`, o da una riga `SET BLASTER=` aggiunta a `FDAUTO.BAT` o alle righe AUTOEXEC di un programma) non riceve più l'interrupt dalla scheda, come su una vera Sound Blaster 16 impostata sull'IRQ 5: si sente silenzio, il test audio fallisce o il gioco resta in attesa del suono. Esegui di nuovo il Setup del gioco e scegli Sound Blaster 16, porta 220, **IRQ 5**, DMA 1 (DMA alto 5), oppure porta il valore del file a 5. I Setup che elencano gli IRQ (DOOM, Heretic, Hexen e simili) evidenziano il proprio valore predefinito: scegli 5.
+- La LPT2 della VM DOS non ha più una linea di interrupt (l'IRQ 5 appartiene alla scheda audio). La stampa da DOS non cambia.
 
 ## Installation and VM packages
 
