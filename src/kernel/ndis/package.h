@@ -169,10 +169,14 @@ static inline const char *ndp_dirid_win32(uint32_t dirid)
     }
 }
 /* DestinationDirs DIRID -1: an absolute path (Microsoft "Using Dirids").
- * The manifest stores it with the path below the system volume's root as
- * its subdirectory (the importer accepts "C:\..." only: one volume holds
- * the driver store and every file the transaction renames). */
+ * On the system volume the manifest stores the path below its root as the
+ * subdirectory ("Tools" for C:\Tools, round 18). fx-ndis round 19 (lead
+ * decision 2): on another volume the subdirectory is the drive and path
+ * ("D:" or "D:\Tools"); the SYSTEM transaction keeps that volume's
+ * originals by copy (a rename cannot cross volumes). */
 #define NDP_DIRID_ABSOLUTE 0xffffffffu
+/* fx-ndis round 19: "X:" or "X:\path" with Windows long-name components. */
+static inline int ndp_drive_form(const char *s) { char d=(char)(s[0]&~32);return d>='A' && d<='Z' && s[1]==':' && (!s[2] || s[2]=='\\'); }
 /* fx-ndis round 18 (lead decision 3): the destination folders. Every DIRID
  * with a CiukiOS folder, including those outside the Windows folder (the
  * drive root, Program Files, the shared folders), as SetupAPI and SetupX
@@ -375,6 +379,43 @@ _Static_assert(offsetof(struct ndp_manifest,tail)==NDP_V9_HEADER_BYTES-sizeof(st
 #define NDP_TAIL_MUT(m) ((uint8_t *)(m)+sizeof(struct ndp_manifest))
 /* The version whose rules a record follows: its origin's, else 9. */
 static inline uint32_t ndp_rules(const struct ndp_manifest *m) { return m->origin.version?m->origin.version:m->version; }
+/* fx-ndis round 19 (lead decisions 1 and 2): a destination's full Win32
+ * path "X:\\folder\\subdir\\name" in the manifest's code page: a mapped
+ * DIRID on the system volume (C:), DIRID 1 the media folder the manifest
+ * records (v9; any volume), DIRID -1 its absolute path (any volume). name
+ * may be empty (the directory). 0, or -2 (ENOENT: no such folder), -22
+ * (EINVAL), -36 (ENAMETOOLONG). Inline and libc-free: the kernel, the
+ * installer and the Files dialog share it. */
+static inline int ndp_destination_win32(const struct ndp_manifest *m,uint32_t dirid,const char *subdir,const char *name,
+                                        char *out,size_t capacity)
+{
+    if(!m || !subdir || !name || !out || capacity<4) return -22;
+    char base[NDP_MEDIA+4];const char *rest=subdir;size_t n=0;
+    if(dirid==1) {
+        /* The folder the INF was installed from, as SetupAPI and SetupX
+         * resolve DIRID 1 (v9 media field). */
+        if(ndp_rules(m)<9 || !m->media[0] || !ndp_media_valid(m->media)) return -2;
+        while(m->media[n]) { base[n]=m->media[n];n++; }
+        base[n]=0;
+        while(n>3 && base[n-1]=='\\') base[--n]=0;
+    } else if(dirid==NDP_DIRID_ABSOLUTE && ndp_drive_form(subdir)) {
+        base[0]=(char)(subdir[0]&~32);base[1]=':';base[2]='\\';base[3]=0;
+        rest=subdir[2]?subdir+3:"";
+    } else {
+        const char *folder=ndp_dirid_folder(dirid);
+        if(!folder) return -2;
+        base[0]='C';base[1]=':';base[2]='\\';n=3;
+        for(;*folder;folder++) { if(n+1>=sizeof(base)) return -36;base[n++]=*folder; }
+        base[n]=0;
+    }
+    if(*rest=='\\' || *rest=='/') rest++;
+    const char *parts[3]={base,rest,name};size_t at=0;
+    for(unsigned i=0;i<3;i++) if(*parts[i]) {
+        if(at && out[at-1]!='\\') { if(at+1>=capacity) return -36;out[at++]='\\'; }
+        for(const char *c=parts[i];*c;c++) { if(at+1>=capacity) return -36;out[at++]=*c=='/'?'\\':*c; }
+    }
+    out[at]=0;return 0;
+}
 /* Read-only views of a value or effect. Valid while the manifest is. */
 struct ndp_value_view { const char *key, *name; uint32_t type, bytes; const uint8_t *data; };
 struct ndp_effect_view { uint32_t root, operation, flags, line; const char *inf, *section; struct ndp_value_view value; };
@@ -501,6 +542,7 @@ int ndp_relative(const char *);
  * At most 63 bytes per component (the record fields). */
 int ndp_long_name(const char *);
 int ndp_long_relative(const char *);
+int ndp_source_relative(const char *);
 /* The destination name of files[i]: destination_names[i] when set (v6),
  * else files[i].name. NULL for an index past file_count. */
 /* Inline (fx-ndis round 14): Device Manager's UI unit uses it without

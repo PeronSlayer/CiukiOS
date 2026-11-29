@@ -710,3 +710,98 @@ table (`flag-relocation-operands-invalid`, Intel PRO/Wireless w29n51 and
 w70n5 family), 4 non-i386 images (EL99XN5A/I, Itanium/AMD64) and 2 more
 undecodable instructions. DriverEntry, MiniportInitialize, IRQ/DMA and
 packets remain the lead's QEMU/hardware runs.
+
+### Round 19: the exports the pack's miniports import
+
+Lead decision 5 (2026-11-29): implement the NDIS and kernel exports the
+owner's pack imports, Realtek `Rtnic.sys`'s seven first, then by how many
+drivers each unlocks, ported from ReactOS where it implements them.
+Census tool: `build/codex/r19/census.py` (every unimplemented import of
+each pack `.sys` importing NDIS.SYS, greedy unlock order); before 16 of 118
+images had no missing import, after 47.
+
+NT/HAL (`nt_services.c` operations 53-99, `exports.c`):
+
+| Export | Model | Source |
+| --- | --- | --- |
+| `_allrem`, `_aulldiv`, `_aullrem` | trap, stdcall 16, EDX:EAX result; remainder takes the dividend's sign; zero divisor: contained fault (#DE on Windows) | ReactOS 0.4.15 `sdk/lib/crt/math/i386/allrem_asm.s`, `aulldiv_asm.s`, `aullrem_asm.s` |
+| `_allshl`, `_allshr`, `_aullshr` | native veneer, MSVC register convention (EDX:EAX, CL) | ReactOS `allshl_asm.s`, `allshr_asm.s`, `aullshr_asm.s` |
+| `ExAllocatePoolWithTag`, `ExFreePool` | trap; `POOL_TYPE` masks (1 paged, 4 cache-aligned: 64 bytes, 16 raise: contained fault); zero bytes gives a minimal block | wdm.h `POOL_TYPE`; ReactOS `ntoskrnl/mm/ARM3/expool.c` masks |
+| `ExInitializeNPagedLookasideList` | trap; x86 `GENERAL_LOOKASIDE` (no cache alignment for drivers), Depth 4, MaximumDepth 256, Type NonPagedPool\|Flags, default Allocate/Free = the two pool veneers; ListEntry an empty head (the balancer list is kernel-private) | ReactOS `ntoskrnl/ex/lookas.c`, `sdk/include/xdk/extypes.h` |
+| `ExDeleteNPagedLookasideList` | native loop: the kernel step pops one entry (EAX) and returns the list's Free (EDX); the veneer calls Free in the driver's context | ReactOS `lookas.c` |
+| `ExInterlockedPopEntrySList`, `ExInterlockedPushEntrySList` | trap, fastcall (push: lock on the stack, `ret 4`); any alignment, lock unused | ReactOS `ntoskrnl/ex` (lock ignored) |
+| `KeQuerySystemTime`, `KeQueryTickCount`, `KeQueryPerformanceCounter` | time of day; the KeTickCount KSYSTEM_TIME page (High1/High2 retry), else the monotonic clock / 1 ms; the monotonic 100 ns clock at 10 MHz | ReactOS `ntoskrnl/ke/clock.c` |
+| `KeRaiseIrqlToDpcLevel`, `KeLowerIrql` | the host's IRQL stack | HAL |
+| `memcpy` (overlap-safe as the MSVC i386 CRT), `memset`, `strlen` | native veneers (string instructions; DF restored) | MSVC CRT semantics |
+| `strrchr`, `strstr`, `wcscpy`, `wcsstr`, `atoi`, `strncat`, `_wcsupr` | trap, bounded (65,536 units; searches at most 32 Mi comparisons); `_wcsupr` the shared Unicode simple uppercase | MSVC CRT semantics |
+| `sprintf`, `_snprintf`, `_vsnprintf`, `DbgPrint` | trap; MSVC printf: flags, `*` width/precision, `h l L ll I I32 I64 w`, `d i u o x X c C s S Z p n`; `_snprintf` NUL only when shorter, -1 when cut; floating point is a contained fault naming it; DbgPrint logs one sanitised line (160 bytes, 64 per host) | MSVC CRT documentation |
+| `InterlockedExchange`, `ExInterlockedAddLargeStatistic` | native veneers (XCHG; LOCK ADD/ADC) | Windows x86 kernel |
+| `RtlInitAnsiString`, `RtlAnsiStringToUnicodeString`, `RtlUnicodeStringToAnsiString`, `RtlFreeUnicodeString`, `RtlUnicodeStringToInteger` | shared counted-string helpers (`nt_runtime.c`); Windows-1252; an unmappable unit becomes `?` as the single-byte RtlUnicodeToMultiByteN does; partial copy with STATUS_BUFFER_OVERFLOW | ReactOS `sdk/lib/rtl/unicode.c` |
+| `READ/WRITE_PORT_BUFFER_UCHAR/USHORT/ULONG` | trap; each transfer through the port grant check; buffer moved in 256-byte chunks | HAL |
+| `MmMapIoSpace`, `MmUnmapIoSpace` | the `\Device\PhysicalMemory` view classes (own BARs read-write, firmware read-only, own pool), IRQL <= DISPATCH; NULL for refused (recorded) or above-4 GiB ranges | Microsoft wdm |
+
+NDIS (`ndis_exports.def`, appended): `NdisInitUnicodeString`,
+`NdisInitAnsiString`, `NdisInitializeString`,
+`NdisAnsiStringToUnicodeString` (ReactOS `drivers/network/ndis/ndis/string.c`);
+`NdisAllocatePacketPoolEx` (count + overflow, clamped to 0xffff),
+`NdisPacketPoolUsage`, `NdisGetPoolFromPacket`,
+`NdisGetFirstBufferFromPacket(Safe)`, `NdisBufferVirtualAddress`,
+`NdisGetBufferPhysicalArraySize`, `NdisUnchainBufferAtBack`,
+`NdisCopyFromPacketToPacket(Safe)` (ReactOS `buffer.c`; chains bounded by
+the host's buffer table, a longer chain is a cycle and a contained fault);
+`NdisGetSystemUpTime` (ReactOS `misc.c`: milliseconds); `NdisMRemoveMiniport`
+(Microsoft NDIS 5.1; not in ReactOS): the request is recorded and the
+installed-adapter worker halts the adapter through the service-stop path,
+then Device Manager shows `removed_by_driver`; not a fault, the next boot
+starts it again. Packet and buffer pools now accept up to 0xffff
+descriptors (formerly 64) and an empty pool (ReactOS); descriptors are
+still allocated on demand and the live-object table (64 objects, 32 MDLs
+per host) bounds how many exist at once.
+
+Native veneers: the veneer table gains filler slots for bodies longer than
+32 bytes (`memcpy`, 39 bytes, spans two); a native body that traps carries
+its own operation number (`push imm8`, patched at emission). The NT table is
+100 slots plus KeTickCount (`NDIS_NT_EXPORTS` 101); with the 122 NDIS slots
+the veneers end at byte 7,360 of the two veneer pages (8,192). NASM 2.16
+listing of the native bodies (bytes in `nt_services.c`):
+
+```
+_allshl:  cmp cl,64 / jae z / cmp cl,32 / jae m / shld edx,eax,cl / shl eax,cl / ret
+          m: mov edx,eax / xor eax,eax / and cl,31 / shl edx,cl / ret ; z: xor eax,eax / xor edx,edx / ret
+_allshr:  cmp cl,64 / jae s / cmp cl,32 / jae m / shrd eax,edx,cl / sar edx,cl / ret
+          s: mov cl,63 ; m: mov eax,edx / sar edx,31 / and cl,31 / sar eax,cl / ret
+_aullshr: as _allshl with shrd/shr and the halves exchanged
+memcpy:   push esi/edi; edi,esi,ecx from the stack; eax=edi; edi>esi: std, copy from the ends, cld; else rep movsb
+ExDeleteNPagedLookasideList: push ebx; l: lea ecx,[esp+8]; push op; pop ebx; mov eax,NDIS_USER_NT; int 80h;
+          test eax,eax; jz d; push eax; call edx; jmp l; d: pop ebx; ret 4
+```
+
+Host evidence: `nt_runtime_test.c` round 19 services and nine contained
+faults (divide by zero, unreadable SList, `%f`, unowned port, port buffer
+outside the user range, unterminated string, lookaside at IRQL 3 or without
+the veneer table, ExFreePool of a foreign address); `nt_native_test.c`
+(`-m32`, `test_userhost.py`) executes the production veneer page as i386
+code: 486 shift cases against C, overlapping `memcpy` both ways (DF clear
+afterwards), `memset`/`strlen`, fastcall XCHG/ADD-ADC, stdcall 64-bit
+results, a driver-style lookaside allocate/free/delete with the
+ExFreePool veneer and with a driver Free routine, variadic `sprintf`
+reading the caller's real stack; traps are UD2 instructions emulated by a
+SIGILL handler that calls `ndis_nt_service` as `userhost_kernel.c` does.
+`miniport_test.c` round 19 NDIS services and five contained faults.
+
+Structural census after the round (`originals_load_test.c`, the owner's
+pack read-only): 33 of 118 NDIS images load (16 before), every Realtek
+`Rtnic.sys`/`Rtlnic.sys`/`Rtlnicxp.sys` copy among them (asserted), with
+the SiS `SiSGbe2K/XP`, Intel `E1000325/E1000NT5/E1e5x32`, Cisco
+`PCX504.sys` and `Express.sys` images. The import resolutions exposed two
+flag-sweep refusals not seen before: `instruction-invalid-group` (8: the
+Atheros/Cisco `ar5211.sys`/`csco21.sys` family, RVA 0x438, data in the
+code section) and `instruction-outside-i686-policy` (6: Broadcom
+`bcm4sbe5.sys`, Intel `ixgb325.sys`, MSVC switch byte-index tables after
+a jump table, e.g. `0f 0f 0f ...` at RVA 0x42fe). The next exports by
+unlock count: `NdisMAllocateSharedMemoryAsync` (4 3Com images),
+`NdisWriteConfiguration` (9 images; 39 import it), `NdisOpenProtocolConfiguration`,
+`IoReleaseCancelSpinLock`, the PC Card attribute-memory pair (fx-cardbus),
+`ZwOpenKey`/`ZwQueryValueKey` (4 Intel), the contiguous-memory trio, and the
+WDM IRP path (`NdisMGetDeviceProperty`, `IoBuildSynchronousFsdRequest`,
+`IofCallDriver`: 10 Broadcom `bcmwl5.sys`).

@@ -87,9 +87,15 @@ int ndis_services_init(struct ndis_services *s,struct ndis_miniport *m,const str
     s->resource_list=pool_alloc(s,count);
     return s->resource_list && wr(s,s->resource_list,resources,count);
 }
+/* Packet and buffer pools: a descriptor count of at most 0xffff (ReactOS
+ * 0.4.15 drivers/network/ndis/ndis/buffer.c NdisAllocatePacketPoolEx; the
+ * Ex form adds the overflow descriptors and clamps the sum to 0xffff), an
+ * empty pool included. Descriptors are allocated on demand from the host
+ * pool; the live-object table bounds how many exist at once. */
 static uint32_t pool_create(struct ndis_services *s,const uint32_t *a,bool packet)
 {
-    if(!a[2] || a[2]>64 || (packet && a[3]>128)) { output(s,a[0],NDIS_RESOURCES);return 0; }
+    if(output(s,a[1],0)) return NDIS_FAILURE;
+    if(a[2]>0xffffu || (packet && a[3]>128)) { output(s,a[0],NDIS_RESOURCES);return 0; }
     unsigned i=0;while(i<16 && s->pool[i].live) i++;
     uint32_t handle=i<16?pool_alloc(s,8):0;
     if(handle) {
@@ -109,6 +115,83 @@ static uint32_t object_create(struct ndis_services *s,const uint32_t *a,bool pac
         }
     }
     output(s,a[1],at);output(s,a[0],at?NDIS_SUCCESS:NDIS_RESOURCES);return 0;
+}
+/* fx-ndis round 19: a buffer (MDL) the host tracks, read and bounds-checked
+ * as the NdisQueryBuffer family does. */
+static int buffer_view(struct ndis_services *s,uint32_t address,struct ndis_nt_mdl32 *b)
+{
+    struct ndis_nt_runtime *r=s->miniport->nt;
+    unsigned i=0;while(i<NDIS_NT_OBJECTS && (!r->mdl[i].live || r->mdl[i].address!=address)) i++;
+    if(i==NDIS_NT_OBJECTS || !rd(s,address,b,sizeof(*b))) { fault(s,"ndis-buffer-owned");return 0; }
+    if(b->bytes>r->mdl[i].bytes || b->mapped!=r->mdl[i].buffer) { fault(s,"ndis-buffer-bounds");return 0; }
+    return 1;
+}
+/* NdisGetFirstBufferFromPacket(Safe): the first buffer, its address and
+ * length, and the chain's total (ReactOS buffer.c). The chain is at most
+ * as long as the host's buffer table; a longer one is a cycle. */
+static uint32_t first_buffer(struct ndis_services *s,const uint32_t *a)
+{
+    struct ndis_packet32 p;struct ndis_nt_mdl32 b;
+    if(!rd(s,a[0],&p,56)) return NDIS_FAILURE;
+    uint32_t first=p.head,va=0,length=0,total=0,next=p.head;
+    for(unsigned n=0;next;n++) {
+        if(n>NDIS_NT_OBJECTS) return fault(s,"ndis-buffer-chain");
+        if(!buffer_view(s,next,&b)) return NDIS_FAILURE;
+        if(next==first) { va=b.mapped;length=b.bytes; }
+        if(total>UINT32_MAX-b.bytes) return fault(s,"ndis-buffer-chain");
+        total+=b.bytes;next=b.next;
+    }
+    if(output(s,a[1],first) || output(s,a[2],va) || output(s,a[3],length)) return NDIS_FAILURE;
+    return output(s,a[4],total);
+}
+/* NdisCopyFromPacketToPacket(Safe) (ReactOS buffer.c): skip each offset
+ * through its chain, then copy min(remaining, source buffer, destination
+ * buffer) at a time; *BytesCopied is 0 when an offset lies beyond a chain. */
+static uint32_t packet_copy(struct ndis_services *s,const uint32_t *a)
+{
+    struct ndis_packet32 dp,sp;struct ndis_nt_mdl32 db,sb;
+    if(output(s,a[5],0) || !rd(s,a[0],&dp,56) || !rd(s,a[3],&sp,56)) return NDIS_FAILURE;
+    uint32_t dbuf=dp.head,sbuf=sp.head,doff=a[1],soff=a[4],left=a[2],total=0;
+    unsigned steps=0;
+    for(;;) { /* skip to the destination offset */
+        if(!dbuf) return 0;
+        if(++steps>NDIS_NT_OBJECTS+1 || !buffer_view(s,dbuf,&db)) return steps>NDIS_NT_OBJECTS+1?fault(s,"ndis-buffer-chain"):NDIS_FAILURE;
+        if(doff<db.bytes) break;
+        doff-=db.bytes;dbuf=db.next;
+    }
+    steps=0;
+    for(;;) {
+        if(!sbuf) return 0;
+        if(++steps>NDIS_NT_OBJECTS+1 || !buffer_view(s,sbuf,&sb)) return steps>NDIS_NT_OBJECTS+1?fault(s,"ndis-buffer-chain"):NDIS_FAILURE;
+        if(soff<sb.bytes) break;
+        soff-=sb.bytes;sbuf=sb.next;
+    }
+    uint32_t dsize=db.bytes-doff,ssize=sb.bytes-soff,dat=db.mapped+doff,sat=sb.mapped+soff;
+    unsigned guard=0;
+    while(left) {
+        uint32_t count=left<ssize?left:ssize;if(dsize<count) count=dsize;
+        for(uint32_t done=0;done<count;) {
+            uint8_t chunk[256];uint32_t take=count-done>sizeof(chunk)?(uint32_t)sizeof(chunk):count-done;
+            if(!rd(s,sat+done,chunk,take) || !wr(s,dat+done,chunk,take)) return NDIS_FAILURE;
+            done+=take;
+        }
+        total+=count;left-=count;
+        if(!left) break;
+        if(++guard>2*NDIS_NT_OBJECTS+2) return fault(s,"ndis-buffer-chain");
+        dsize-=count;dat+=count;
+        if(!dsize) {
+            if(!db.next) break;
+            dbuf=db.next;if(!buffer_view(s,dbuf,&db)) return NDIS_FAILURE;
+            dat=db.mapped;dsize=db.bytes;
+        }
+        ssize-=count;sat+=count;
+        if(!ssize) {
+            if(!sb.next) break;
+            sbuf=sb.next;if(!buffer_view(s,sbuf,&sb)) return NDIS_FAILURE;
+            sat=sb.mapped;ssize=sb.bytes;
+        }
+    }
+    return output(s,a[5],total);
 }
 static uint32_t object_free(struct ndis_services *s,uint32_t address,bool packet)
 {
@@ -417,6 +500,57 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     }
     case NDIS_OP_NdisFreeMemory:return ndis_nt_free(r,a[0])?0:fault(s,"ndis-memory-free");
     case NDIS_OP_NdisAllocatePacketPool:return pool_create(s,a,true);
+    case NDIS_OP_NdisAllocatePacketPoolEx: {
+        uint32_t ex[4]={a[0],a[1],a[2],a[4]};
+        if(a[2]<=0xffffu) ex[2]=a[3]>0xffffu-a[2]?0xffffu:a[2]+a[3];
+        return pool_create(s,ex,true);
+    }
+    case NDIS_OP_NdisPacketPoolUsage: {
+        int p=pool_index(s,a[0],true);
+        return p<0?fault(s,"ndis-pool-usage"):s->pool[p].used;
+    }
+    case NDIS_OP_NdisGetPoolFromPacket: {
+        struct ndis_packet32 p;return rd(s,a[0],&p,56)?p.pool:NDIS_FAILURE;
+    }
+    case NDIS_OP_NdisInitUnicodeString:return ndis_nt_unicode_init(r,a[0],a[1])?0:NDIS_FAILURE;
+    case NDIS_OP_NdisInitAnsiString:return ndis_nt_ansi_init(r,a[0],a[1])?0:NDIS_FAILURE;
+    case NDIS_OP_NdisInitializeString:case NDIS_OP_NdisAnsiStringToUnicodeString: {
+        bool ok;uint32_t status=op==NDIS_OP_NdisInitializeString?ndis_nt_initialize_string(r,a[0],a[1],&ok):
+            ndis_nt_ansi_to_unicode(r,a[0],a[1],false,&ok);
+        return ok?status:NDIS_FAILURE;
+    }
+    case NDIS_OP_NdisGetSystemUpTime:return output(s,a[0],ndis_nt_uptime_ms(r));
+    case NDIS_OP_NdisMRemoveMiniport:
+        return a[0]==m->adapter && ndis_mp_remove(m)?NDIS_SUCCESS:fault(s,"ndis-remove-miniport");
+    case NDIS_OP_NdisGetBufferPhysicalArraySize:
+    case NDIS_OP_NdisBufferVirtualAddress: {
+        struct ndis_nt_mdl32 b;if(!buffer_view(s,a[0],&b)) return NDIS_FAILURE;
+        if(op==NDIS_OP_NdisBufferVirtualAddress) return b.mapped;
+        return output(s,a[1],b.bytes?((b.offset&4095u)+b.bytes+4095u)/4096u:1u); /* NDIS_BUFFER_TO_SPAN_PAGES */
+    }
+    case NDIS_OP_NdisGetFirstBufferFromPacket:case NDIS_OP_NdisGetFirstBufferFromPacketSafe:return first_buffer(s,a);
+    case NDIS_OP_NdisCopyFromPacketToPacket:case NDIS_OP_NdisCopyFromPacketToPacketSafe:return packet_copy(s,a);
+    case NDIS_OP_NdisUnchainBufferAtBack: {
+        /* ReactOS buffer.c: the last buffer leaves the chain; Tail becomes
+         * the previous one (or both ends NULL); ValidCounts is cleared. */
+        struct ndis_packet32 p;struct ndis_nt_mdl32 b;uint32_t last=0,previous=0;unsigned n=0;
+        if(!rd(s,a[0],&p,56)) return NDIS_FAILURE;
+        for(uint32_t next=p.head;next;n++) {
+            if(n>NDIS_NT_OBJECTS) return fault(s,"ndis-buffer-chain");
+            if(!buffer_view(s,next,&b)) return NDIS_FAILURE;
+            previous=last;last=next;next=b.next;
+        }
+        if(last) {
+            if(previous) {
+                if(!buffer_view(s,previous,&b)) return NDIS_FAILURE;
+                b.next=0;if(!wr(s,previous,&b,sizeof(b))) return NDIS_FAILURE;
+                p.tail=previous;
+            } else p.head=p.tail=0;
+            p.valid=0;
+            if(!wr(s,a[0],&p,56)) return NDIS_FAILURE;
+        }
+        return output(s,a[1],last);
+    }
     case NDIS_OP_NdisAllocateBufferPool:return pool_create(s,a,false);
     case NDIS_OP_NdisAllocatePacket:return object_create(s,a,true);
     case NDIS_OP_NdisAllocateBuffer:return object_create(s,a,false);

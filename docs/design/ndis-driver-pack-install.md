@@ -2747,3 +2747,69 @@ rollback, restart replacement of an in-use Program Files file, a foreign
 change kept, four store-target refusals), `setup_files_test.c` (the leaf of
 every new DIRID), `inf_operations_test.c` (24 DestinationDirs forms and the
 by-path duplicate check), `package_test.c` (13 accepted, 14 refused).
+
+## Round 19: DIRID 1 and other volumes as destinations, long source folders
+
+Lead decisions of 2026-11-29 (follow Windows; nothing refused that Windows
+allows).
+
+### Decision 1: DIRID 1 as a destination
+
+SetupAPI and SetupX resolve DIRID 1 to the directory the INF was installed
+from and copy to it like any other DIRID (Microsoft "Using Dirids": 01,
+"SourceDrive:\pathname (the directory from which the INF file was
+installed)"). The parser accepts it when the v9 `media` field holds the
+folder's Windows name (round 17); without one it refuses ("The INF copies
+files to directory ID 1, but its folder has no Windows name."). The path
+is `ndp_destination_win32` (package.c): the media folder, the
+subdirectory and the name. On the system volume the SYSTEM transaction
+records and renames as round 18; on another volume decision 2 applies; on a
+read-only CD the copy fails and the transaction rolls back.
+
+### Decision 2: DIRID -1 on other volumes
+
+`-1,D:\Tools` is stored as subdirectory `D:\Tools` (the C: form keeps the
+round 18 relative spelling, one canonical image; `ndp_drive_form`). The
+SYSTEM record path of a target on another volume is `X:/...` (FAT names
+never hold `:`, so no system-volume path has that form; records stay
+version 3, no earlier record was ever on an image). Same-volume transfers
+keep the round 12 renames. A transfer between the store (system volume) and
+another volume is an exact copy (`file_copy`: size and SHA-256 checked,
+exclusive create) and, for a move, the source is removed only after the copy
+is committed: keeping a replaced target (aside rename beside it, copy into
+the store, aside removed), restoring a previous original (copy; the
+`.remove` source stays until COMMIT), recovery's restore (store copy beside
+the target, renamed over it, store copy removed last), and the restart
+keep (target copied into the owner's `oNN.ndp`, an incomplete copy from an
+interrupted boot written again). Recovery trusts an aside copy on another
+volume only when its size and hash match the step's before-image while the
+store still holds the bytes, so an interrupted restore cannot leave a torn
+file. Every barrier flushes the other volumes the plan touches as well as
+the store's.
+
+### Decision 3: an LE VxD without a prompt
+
+Confirmed (no VxD loader yet). No change.
+
+### Decision 4: prompted folders with spaces or non-ASCII names
+
+Package source paths (the plan's sources, the broker/SYSTEM request's
+source names, `[SourceDisksNames]` directories and SourceDisksFiles
+subdirectories) accept Windows long-name components: `ndp_source_relative`
+(package.c), the long-name rule of round 12 with no leading separator, so
+`.` and `..` never form a component and a source never leaves the root.
+The strict 8.3-style names remain for the package's internal file names. A
+relative source longer than the request's 192-byte field still refuses
+("copy them into one folder").
+
+Host evidence: `package_test.c` Insert Disk cases (a folder with a space,
+a UTF-8 accented folder, a 3x61-byte path refused); `inf_operations_test.c`
+DestinationDirs forms (`-1,D:\Tools`, `-1,e:`, a long-name D: folder,
+`1`, `1,Sub Dir` accepted; `-1,D:\..\x` and `-1,D:Tools` refused), DIRID 1
+without media refused, resolved paths, the C: drive form invalid,
+media removed invalid; `system_services_test.c` `test_driver_pack_round19`
+(files runner): DIRID -1 and DIRID 1 on D: with originals copied into the
+store, update, removal, 11 install and 10 removal cuts with double recovery,
+an interrupted rollback, 16 interrupted renames across install, removal and
+rollback, restart replacement of an in-use D: target, a foreign change
+kept, DIRID 1 on C:, and no `~nd` file left beside any D: target.

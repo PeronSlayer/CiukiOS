@@ -591,11 +591,14 @@ static void dirids(struct dp_plan *p)
         {"30",NULL,30,""},{"24,Vendor\\Tools",NULL,24,"Vendor\\Tools"},{"16422,Intel PRO",NULL,16422,"Intel PRO"},
         {"16427",NULL,16427,""},{"13",NULL,13,""},{"51",NULL,51,""},{"16409",NULL,16409,""},
         {"-1,C:\\Tools\\Net",NULL,NDP_DIRID_ABSOLUTE,"Tools\\Net"},{"-1,c:",NULL,NDP_DIRID_ABSOLUTE,""},
-        {"-1,D:\\Tools","The INF copies files to drive D:, outside the system volume driver packages install into.",0,NULL},
+        /* Round 19 (lead decisions 1 and 2): another volume and DIRID 1. */
+        {"-1,D:\\Tools",NULL,NDP_DIRID_ABSOLUTE,"D:\\Tools"},{"-1,e:",NULL,NDP_DIRID_ABSOLUTE,"E:"},
+        {"-1,D:\\Vendor Tools\\\xe8",NULL,NDP_DIRID_ABSOLUTE,"D:\\Vendor Tools\\\xe8"},
+        {"1",NULL,1,""},{"1,Sub Dir",NULL,1,"Sub Dir"},
+        {"-1,D:\\..\\x","Unsafe destination subdirectory.",0,NULL},{"-1,D:Tools","Malformed DestinationDirs entry.",0,NULL},
         {"-1","Malformed DestinationDirs entry.",0,NULL},{"-1,Tools","Malformed DestinationDirs entry.",0,NULL},
         {"-1,C:\\..\\x","Unsafe destination subdirectory.",0,NULL},
         {"4294967295","The INF uses directory ID 4294967295, which has no CiukiOS folder.",0,NULL},
-        {"1","The INF copies files to directory ID 1, the installation media.",0,NULL},
         {"0","The INF uses directory ID 0, which has no CiukiOS folder.",0,NULL},
         {"14","The INF uses directory ID 14, which has no CiukiOS folder.",0,NULL},
         {"16424","The INF uses directory ID 16424, which has no CiukiOS folder.",0,NULL}};
@@ -606,7 +609,11 @@ static void dirids(struct dp_plan *p)
         if(!dests[i].why) {
             if(r) fprintf(stderr,"destination %s: %s\n",dests[i].dirid,reason);
             assert(!r);unsigned k=0;while(strcmp(p->manifest.files[k].name,"helper.dat")) k++;
-            assert(p->manifest.destinations[k].dirid==dests[i].want && ndp_dirid_known(dests[i].want));
+            char where[300];
+            assert(p->manifest.destinations[k].dirid==dests[i].want &&
+                   !ndp_destination_win32(&p->manifest,dests[i].want,p->manifest.destinations[k].subdir,"helper.dat",where,sizeof(where)));
+            if(dests[i].want==1) assert(!strncmp(where,"D:\\NET\\",7));
+            if(dests[i].want==NDP_DIRID_ABSOLUTE && dests[i].subdir[0] && dests[i].subdir[1]==':') assert(where[0]==dests[i].subdir[0] && where[1]==':');
             for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
             ndp_seal(&p->manifest);
             assert(!strcmp(p->manifest.destinations[k].subdir,dests[i].subdir) && ndp_manifest_valid(&p->manifest));
@@ -621,6 +628,30 @@ static void dirids(struct dp_plan *p)
            !strcmp(ndp_dirid_folder(16409),"WINDOWS\\Desktop") && !strcmp(ndp_dirid_folder(NDP_DIRID_ABSOLUTE),"") &&
            !ndp_dirid_folder(1) && !ndp_dirid_folder(0) && !ndp_dirid_folder(65535) && !ndp_dirid_folder(14) &&
            !ndp_dirid_folder(16424) && !ndp_dirid_folder(16424+40));
+    /* Round 19: DIRID 1 needs the folder's Windows name; resolved paths. */
+    {
+        const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+        snprintf(input,sizeof(input),"%s[Operations]\nCharacteristics=4\nCopyFiles=extra\n[extra]\nhelper.dat\n[DestinationDirs]\nextra=1\n",header);
+        assert(dp_parse_media(p,"model.inf",&d,2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL &&
+               !strcmp(reason,"The INF copies files to directory ID 1, but its folder has no Windows name."));checks++;
+        assert(!dp_parse_media(p,"model.inf",&d,2,0x0409u,"C:\\Drivers\\",0,fetch,NULL,reason));
+        char where[300];
+        assert(!ndp_destination_win32(&p->manifest,1,"Sub","x.dat",where,sizeof(where)) && !strcmp(where,"C:\\Drivers\\Sub\\x.dat"));
+        assert(!ndp_destination_win32(&p->manifest,NDP_DIRID_ABSOLUTE,"D:","x.dat",where,sizeof(where)) && !strcmp(where,"D:\\x.dat"));
+        assert(!ndp_destination_win32(&p->manifest,NDP_DIRID_ABSOLUTE,"Tools","x.dat",where,sizeof(where)) && !strcmp(where,"C:\\Tools\\x.dat"));
+        assert(!ndp_destination_win32(&p->manifest,24,"","x.dat",where,sizeof(where)) && !strcmp(where,"C:\\x.dat"));
+        assert(!ndp_destination_win32(&p->manifest,11,"","",where,sizeof(where)) && !strcmp(where,"C:\\WINDOWS\\SYSTEM"));
+        assert(ndp_destination_win32(&p->manifest,14,"","x",where,sizeof(where))==-ENOENT);
+        /* The system volume keeps one spelling: a drive-qualified C: subdirectory is invalid. */
+        unsigned k=0;while(strcmp(p->manifest.files[k].name,"helper.dat")) k++;
+        for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+        p->manifest.destinations[k].dirid=NDP_DIRID_ABSOLUTE;strcpy(p->manifest.destinations[k].subdir,"C:\\Tools");
+        ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+        strcpy(p->manifest.destinations[k].subdir,"D:\\Tools");ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+        p->manifest.destinations[k].dirid=1;p->manifest.destinations[k].subdir[0]=0;ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+        memset(p->manifest.media,0,sizeof(p->manifest.media));ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest)); /* no media folder */
+        checks+=8;
+    }
     /* One target named through two DIRIDs is one target (same_target by
      * path): a copy to %10% and to %24%\WINDOWS refuses as a duplicate. */
     {

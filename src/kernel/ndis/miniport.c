@@ -538,6 +538,19 @@ int ndis_mp_halt(struct ndis_miniport *m)
     m->state=NDIS_MP_HALTING;uint32_t a[1]={m->context};
     return enqueue(m,NDIS_HOST_LIFECYCLE,m->chars.halt,1,a,&m->lifecycle);
 }
+/* NdisMRemoveMiniport (NDIS 5.1; Microsoft "NdisMRemoveMiniport"): the
+ * miniport reports an unrecoverable hardware failure; NDIS halts the adapter
+ * (MiniportHalt) and Windows reports the device as failed. The request is
+ * recorded here; installed.c's worker halts the adapter through the same
+ * clean stop as a service stop (never inside the miniport's call) and
+ * reports it in Device Manager. Not a fault: the next boot starts the
+ * adapter again, as Windows does. */
+int ndis_mp_remove(struct ndis_miniport *m)
+{
+    if(!live(m)) return 0;
+    if(!m->remove_requested) { m->remove_requested=true;record(m,"remove-requested"); }
+    return 1;
+}
 int ndis_mp_shutdown(struct ndis_miniport *m)
 {
     if(!live(m) || m->state!=NDIS_MP_RUNNING || m->lifecycle || m->control.live) return 0;

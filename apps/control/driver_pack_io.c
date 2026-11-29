@@ -49,7 +49,7 @@ static int root_ok(const char *root)
 }
 static int source_open(const char *root,const char *relative)
 {
-    if(!ndp_relative(relative)) { errno=EINVAL; return -1; }
+    if(!ndp_source_relative(relative)) { errno=EINVAL; return -1; }
     if(root_ok(root)) return -1;
 #ifndef DP_NATIVE_VFS
     /* Pin every component, including root's ancestors, against symlink swaps. */
@@ -218,14 +218,14 @@ static const char *below(const char *path,const char *folder)
 static int rebase(char out[192],const char *base,const char *name)
 {
     int n=snprintf(out,192,"%s%s%s",base,*base?"/":"",name);
-    return n<0 || n>=192 || !ndp_relative(out)?-ENAMETOOLONG:0;
+    return n<0 || n>=192 || !ndp_source_relative(out)?-ENAMETOOLONG:0;
 }
 int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,char reason[160])
 { return dp_preview_media(plan,root,inf,dev,NULL,DP_MEDIA_CANCELLED,reason); }
 int dp_preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,const char *disk,
                      unsigned media_flags,char reason[160])
 {
-    if(root_ok(root) || !ndp_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
+    if(root_ok(root) || !ndp_source_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
     char folder[DP_PATH]; if(strlen(root)>=sizeof(folder)) return -ENAMETOOLONG; strcpy(folder,root);
     const char *name=strrchr(inf,'/'); char prefix[192]="";
     if(name) { size_t n=(size_t)(name-inf); if(n>=sizeof(prefix)) return -ENAMETOOLONG; memcpy(prefix,inf,n); prefix[n]=0; if(join(folder,root,prefix)) return -errno; name++; }
@@ -401,7 +401,7 @@ static int copy_file(const char *source,const char *relative,const char *stage,c
 int dp_extract_verified(const struct dp_plan *plan,unsigned i,const char *root,const char *dir,const char *name)
 {
     if(!plan || i>=plan->manifest.file_count || !name || !ndp_long_name(name) ||
-       !memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_relative(plan->source[i]) || root_ok(root)) return -EINVAL;
+       !memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_source_relative(plan->source[i]) || root_ok(root)) return -EINVAL;
     char path[DP_PATH];if(join(path,dir,name)) return -ENAMETOOLONG;
     errno=0;
     if(!copy_named(root,plan->source[i],dir,name,&plan->manifest.files[i],1)) return 0;
@@ -533,7 +533,7 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     /* fx-ndis round 11: INF-named destination files, DelFiles and DelService
      * are applied only by the SYSTEM driver-pack transaction. */
     if(ndp_manifest_file_effects(m)) { snprintf(reason,160,_("Destination files require the SYSTEM driver package transaction.")); return -EOPNOTSUPP; }
-    for(unsigned i=0;i<m->file_count;i++) if(!memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_relative(plan->source[i])) {
+    for(unsigned i=0;i<m->file_count;i++) if(!memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_source_relative(plan->source[i])) {
         snprintf(reason,160,_("Unsafe source path in package plan.")); return -EINVAL;
     }
     int exists=dp_installed(&m->device,store);

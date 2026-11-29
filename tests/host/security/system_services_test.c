@@ -1209,6 +1209,157 @@ static void test_driver_pack_round18(void)
            "foreign change, driver store refused as a target) PASS\n",cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),
            (unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])));
 }
+/* fx-ndis round 19 (lead decisions 1 and 2): DIRID -1 on another volume
+ * (D:) and DIRID 1, the folder the INF was installed from, on that volume:
+ * the originals are kept by copy into the store (a rename cannot cross
+ * volumes), restored and rolled back alike; every cut recovers; DIRID 1 on
+ * the system volume keeps rename semantics. */
+#define R19_TOOL "D:/Vendor Tools/Prounstl.exe"
+#define R19_MEDIA "D:/Media/Net/EL99XRUN.OUT"
+#define R19_DELETED "D:/Old Tools/Read Me.txt"
+static void kernel_mkdir(const char *path)
+{
+    struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));
+    int e=vfs_mkdir(&t,path,0);CHECK(!e || e==-FS_EEXIST);vfs_table_destroy(&t);
+}
+static void make_volume_manifest(void)
+{
+    make_dest_manifest(0);
+    memset(manifest->media,0,sizeof(manifest->media));strcpy(manifest->media,"D:\\Media\\Net");
+    manifest->destinations[2].dirid=NDP_DIRID_ABSOLUTE;strcpy(manifest->destinations[2].subdir,"D:\\Vendor Tools");
+    manifest->destinations[3].dirid=1;
+    manifest->deletes[0].dirid=NDP_DIRID_ABSOLUTE;strcpy(manifest->deletes[0].subdir,"D:\\Old Tools");strcpy(manifest->deletes[0].name,"Read Me.txt");
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest) && ndp_manifest_file_effects(manifest));
+}
+static bool volume_original(void)
+{
+    return same_file(R19_TOOL,helper_old,sizeof(helper_old)-1) && same_file(R19_DELETED,"note",4) &&
+           !kernel_exists(R19_MEDIA) && !kernel_exists(DEST_DRIVER) && !kernel_exists("C:/System/drivers/netpkg") &&
+           !kernel_exists("C:/System/drivers/_ndp.transaction") && !kernel_exists("C:/System/drivers/netpkg.stage");
+}
+static bool volume_installed(void)
+{
+    return same_file(R19_TOOL,helper_new,sizeof(helper_new)-1) && !kernel_exists(R19_DELETED) &&
+           same_file(R19_MEDIA,typhoon,sizeof(typhoon)-1) && same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1) &&
+           kernel_exists("C:/System/drivers/netpkg/files.ndp") && installed_valid() &&
+           !kernel_exists("C:/System/drivers/_ndp.transaction");
+}
+/* No ~nd aside or temporary file is left beside a D: target. */
+static bool volume_clean(void)
+{
+    struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));
+    static const char *const dirs[]={"D:/Vendor Tools/~nd*","D:/Media/Net/~nd*","D:/Old Tools/~nd*"};
+    bool clean=true;
+    for(unsigned i=0;i<3;i++) { struct vfs_find f;struct fat_entry e;if(!vfs_find_first(&t,dirs[i],FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&f,&e)) clean=false; }
+    vfs_table_destroy(&t);return clean;
+}
+static void test_driver_pack_round19(void)
+{
+    char reason[160];unsigned cases=0;
+    kernel_mkdir("D:/Vendor Tools");kernel_mkdir("D:/Media");kernel_mkdir("D:/Media/Net");kernel_mkdir("D:/Old Tools");
+    kernel_file(R19_TOOL,helper_old,sizeof(helper_old)-1);
+    kernel_file(R19_DELETED,"note",4);
+    CHECK(volume_original());
+    make_volume_manifest();
+    int r=install(&admin,"/Program Files/pack",reason);
+    if(r) printf("round 19 volume install: %d %s\n",r,reason);
+    CHECK(!r && volume_installed() && volume_clean());
+    /* The D: originals are copies in the store (o01 the replaced tool, o03
+     * the deleted file), as the system volume's are renamed there. */
+    CHECK(same_file("C:/System/drivers/netpkg/o01.ndp",helper_old,sizeof(helper_old)-1) &&
+          same_file("C:/System/drivers/netpkg/o03.ndp","note",4) && !kernel_exists("C:/System/drivers/netpkg/o02.ndp"));
+    CHECK(!install(&admin,"/Program Files/pack",reason) && volume_installed() && volume_clean());     /* same-name update */
+    CHECK(!uninstall(&admin,reason) && volume_original() && volume_clean());cases+=3;
+    const char *steps[]={"stage-verified","files-prepared","begin-prepared","begin-durable","next-published",
+        "files-applied","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(steps)/sizeof(steps[0]);step++) {
+        make_volume_manifest();pack_cut_step=steps[step];pack_cut_hit=false;
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        if(step>=7) { CHECK(volume_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(volume_original() && volume_clean());cases++;
+    }
+    const char *remove_steps[]={"files-prepared","begin-prepared","begin-durable","previous-detached","files-applied",
+        "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(remove_steps)/sizeof(remove_steps[0]);step++) {
+        make_volume_manifest();CHECK(!install(&admin,"/Program Files/pack",reason) && volume_installed());
+        pack_cut_step=remove_steps[step];pack_cut_hit=false;
+        CHECK(uninstall(&admin,reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        if(step<6) { CHECK(volume_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(volume_original() && volume_clean());cases++;
+    }
+    /* Rollback after the files were applied, itself interrupted once. */
+    make_volume_manifest();pack_cut_step="files-applied";pack_cut_hit=false;
+    CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+    pack_cut_step="files-restored";pack_cut_hit=false;
+    CHECK(sysvc_pack_recover(reason)==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;
+    CHECK(!sysvc_pack_recover(reason) && volume_original() && volume_clean());cases++;
+    /* Every rename of an install and of a removal, and of the rollback after
+     * a files-applied cut, interrupted in turn: on D: the store transfers are
+     * copies, and an interrupted restore leaves the complete copy beside the
+     * target, which the next recovery renames over it. */
+    unsigned cuts=0;
+    for(unsigned op=0;op<2;op++) {
+        for(unsigned k=1;;k++) {
+            if(op) { make_volume_manifest();CHECK(!install(&admin,"/Program Files/pack",reason)); }
+            make_volume_manifest();
+            move_count=0;move_fail_at=k;
+            int cut=op?uninstall(&admin,reason):install(&admin,"/Program Files/pack",reason);
+            unsigned total=move_count;move_fail_at=0;
+            CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+            bool done=!cut;
+            if(!op) CHECK(done?volume_installed():volume_original());
+            else CHECK(done?volume_original():volume_installed());
+            if(op?!done:done) { make_volume_manifest();CHECK(!uninstall(&admin,reason)); }
+            CHECK(volume_original() && volume_clean());cuts++;
+            if(done) break;
+            CHECK(cut==-EIO && k<=total);
+        }
+    }
+    for(unsigned k=1;;k++) {
+        make_volume_manifest();pack_cut_step="files-applied";pack_cut_hit=false;
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        move_count=0;move_fail_at=k;int cut=sysvc_pack_recover(reason);move_fail_at=0;
+        CHECK(!sysvc_pack_recover(reason) && volume_original() && volume_clean());cuts++;
+        if(!cut) break;
+    }
+    cases++;
+    /* An in-use D: target is replaced at the next restart; its original is
+     * copied into the store then. */
+    make_volume_manifest();
+    struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));
+    int busy=vfs_open(&t,R19_TOOL,VFS_READ,VFS_DENY_NONE,0);CHECK(busy>=0);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(same_file(R19_TOOL,helper_old,sizeof(helper_old)-1) && kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(!vfs_close(&t,busy));vfs_table_destroy(&t);
+    sysvc_pack_test_reboot();CHECK(!sysvc_pack_recover(reason));
+    CHECK(same_file(R19_TOOL,helper_new,sizeof(helper_new)-1) && !kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(same_file("C:/System/drivers/netpkg/o01.ndp",helper_old,sizeof(helper_old)-1));
+    CHECK(!uninstall(&admin,reason) && volume_original() && volume_clean());cases++;
+    /* A foreign change to a D: target after installation is kept. */
+    make_volume_manifest();CHECK(!install(&admin,"/Program Files/pack",reason) && volume_installed());
+    kernel_file(R19_MEDIA,"other",5);
+    CHECK(!uninstall(&admin,reason) && same_file(R19_MEDIA,"other",5));
+    { struct vfs_table v;CHECK(!vfs_table_init(&vfs,&v,2));CHECK(!vfs_delete(&v,R19_MEDIA));vfs_table_destroy(&v); }
+    CHECK(volume_original());cases++;
+    /* DIRID 1 on the system volume: the media folder below C:\, renamed
+     * originals as round 18. */
+    kernel_mkdir("C:/Media");kernel_mkdir("C:/Media/Net");
+    make_volume_manifest();memset(manifest->media,0,sizeof(manifest->media));strcpy(manifest->media,"C:\\Media\\Net");ndp_seal(manifest);
+    CHECK(ndp_manifest_valid(manifest));
+    CHECK(!install(&admin,"/Program Files/pack",reason) && same_file("C:/Media/Net/EL99XRUN.OUT",typhoon,sizeof(typhoon)-1));
+    CHECK(!uninstall(&admin,reason) && !kernel_exists("C:/Media/Net/EL99XRUN.OUT") && volume_original());cases++;
+    make_manifest(0);
+    printf("fx-ndis round 19 H16 driver pack files on another volume: %u cases (DIRID -1 and DIRID 1 on D:, originals kept by "
+           "copy, %u install and %u removal cuts with double recovery, interrupted rollback, %u interrupted renames, restart "
+           "replacement, foreign change, DIRID 1 on C:) PASS\n",cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),
+           (unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])),cuts);
+}
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1218,6 +1369,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_files();
     test_driver_pack_round12();
     test_driver_pack_round18();
+    test_driver_pack_round19();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,

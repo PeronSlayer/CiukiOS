@@ -87,6 +87,7 @@ static int record_set(struct pack_record *r, const struct ndp_manifest *src)
 struct store {
     struct vfs_table t;
     unsigned drive;
+    uint32_t drives; /* round 19: other volumes holding targets, flushed at every barrier */
     bool table;
     int lock;
     char root[FS_PATH_BYTES], path[FS_PATH_BYTES], pattern[FS_PATH_BYTES];
@@ -316,6 +317,7 @@ static int remove_entry(struct store *st, const char *directory, const char *nam
 static int pack_barrier(struct store *st, const char *step)
 {
     int e = sysvc_error(vfs_flush_drive(&st->t, st->drive));
+    for (unsigned d = 0; !e && d < 26; d++) if ((st->drives >> d) & 1) e = sysvc_error(vfs_flush_drive(&st->t, d));
 #ifdef FS_HOST
     extern int sysvc_pack_test_barrier(const char *) __attribute__((weak));
     if (!e && sysvc_pack_test_barrier) e = sysvc_pack_test_barrier(step);
@@ -806,9 +808,22 @@ static void hex8(char *out, const uint8_t *seal, unsigned extra)
 }
 static void index_name(char name[16], char kind, unsigned i)
 { memcpy(name, "x00.ndp", 8); name[0] = kind; name[1] = (char)('0' + i / 10); name[2] = (char)('0' + i % 10); }
-/* Round 18: the target's logical path on the store's volume. */
-static int target_path(const struct store *st, const char *rel, char out[FS_PATH_BYTES])
-{ return sysvc_path(out, st->drive, rel, 0, 0); }
+/* Round 18: the target's logical path on the store's volume. Round 19 (lead
+ * decisions 1 and 2): a record path "X:/..." names a target on another
+ * volume (DIRID -1 on another drive, DIRID 1 on the media's drive); FAT
+ * names never contain ':', so no system-volume path has that form. */
+static unsigned rel_drive(const struct store *st, const char *rel, const char **below)
+{
+    if (rel[0] >= 'A' && rel[0] <= 'Z' && rel[1] == ':' && (rel[2] == '/' || !rel[2])) { *below = rel[2] ? rel + 3 : ""; return (unsigned)(rel[0] - 'A'); }
+    *below = rel; return st->drive;
+}
+static bool rel_remote(const struct store *st, const char *rel) { const char *below; return rel_drive(st, rel, &below) != st->drive; }
+static int target_path(struct store *st, const char *rel, char out[FS_PATH_BYTES])
+{
+    const char *below; unsigned d = rel_drive(st, rel, &below);
+    if (d != st->drive) st->drives |= 1u << d;
+    return sysvc_path(out, d, below, 0, 0);
+}
 /* rel begins with folder (a machine folder path, leading '/' ignored) as
  * complete components, ASCII case folded (the FAT namespace folds case). */
 static bool rel_below(const char *rel, const char *folder)
@@ -829,13 +844,21 @@ static bool rel_below(const char *rel, const char *folder)
  * no INF can rewrite another package's records through DIRID 24 or -1. */
 static int dest_rel(const struct ndp_manifest *m, uint32_t dirid, const char *subdir, const char *name, char rel[PACK_REL])
 {
-    char leaf[PACK_REL];
-    int e = ndp_dirid_leaf(dirid, subdir, name, leaf, sizeof(leaf));
-    if (!e) e = ndp_ansi_utf8(ciuki_ansi_locale_page(m->language), leaf, rel, PACK_REL);
-    if (e) return e;
+    /* Round 19: the destination's full Win32 path (package.c
+     * ndp_destination_win32: a mapped DIRID on C:, DIRID 1 the media folder,
+     * DIRID -1 on any volume); C: targets keep the round 18 form below the
+     * system volume's root, another volume's are "X:/...". */
+    char win32[PACK_REL + 4], utf8[PACK_REL + 4];
+    int e = ndp_destination_win32(m, dirid, subdir, name, win32, sizeof(win32));
+    if (!e) e = ndp_ansi_utf8(ciuki_ansi_locale_page(m->language), win32, utf8, sizeof(utf8));
+    if (e) return e == -2 ? -ENOENT : e;
+    if (utf8[1] != ':' || utf8[2] != '\\') return -EINVAL;
+    const char *below = utf8 + 3; size_t n = strlen(below);
+    if (utf8[0] == 'C') { if (n >= PACK_REL) return -ENAMETOOLONG; memcpy(rel, below, n + 1); }
+    else { if (n + 3 >= PACK_REL) return -ENAMETOOLONG; rel[0] = utf8[0]; rel[1] = ':'; rel[2] = '/'; memcpy(rel + 3, below, n + 1); }
     for (char *c = rel; *c; c++) if (*c == '\\') *c = '/';
-    if (rel_below(rel, NDP_ROOT) || rel_below(rel, nl_name_machine_path(FOLDER_ID_DRIVERS, false)) ||
-        rel_below(rel, nl_name_machine_path(FOLDER_ID_DRIVERS, true))) return -EACCES;
+    if (utf8[0] == 'C' && (rel_below(rel, NDP_ROOT) || rel_below(rel, nl_name_machine_path(FOLDER_ID_DRIVERS, false)) ||
+        rel_below(rel, nl_name_machine_path(FOLDER_ID_DRIVERS, true)))) return -EACCES;
     return 0;
 }
 /* A name beside a target: ~nd<plan seal 8 hex><step><ext> (ext ".tmp": the
@@ -1408,7 +1431,13 @@ static int keep_target(struct store *st, struct pack_work *w, const struct pack_
     if (!e && !target_is(&t, s->before_bytes, s->before_hash)) e = -ESTALE; /* changed since preparation */
     if (!e) e = file_move(&w->bound, w->path, w->hold);
     if (!e) e = keep_path(st, s, n, w->keep);
-    if (!e) e = file_move(&st->t, w->hold, w->keep);
+    /* Round 19: from another volume, an exact copy into the store; the
+     * aside copy goes only once that copy is committed (recovery restores
+     * from whichever complete copy remains). */
+    if (!e && rel_remote(st, s->path)) {
+        e = file_copy(&st->t, w->hold, VFS_DENY_WRITE, &st->t, w->keep, s->before_bytes, s->before_hash, st->buffer);
+        if (!e) e = file_remove(&st->t, w->hold);
+    } else if (!e) e = file_move(&st->t, w->hold, w->keep);
     return e;
 }
 /* After the namespace switch, before COMMIT (BEGIN supplies the package
@@ -1442,10 +1471,13 @@ static int pack_files_apply(struct store *st)
             if (!e) e = file_remove(&w->bound, w->temp);
             if (!e) e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &w->bound, w->temp, s->after_bytes, s->after_hash, st->buffer);
         } else if (!e && write) {
-            /* A previous original moves back: no copy (round 12). */
+            /* A previous original moves back: no copy (round 12); to another
+             * volume (round 19) a copy, the source staying until COMMIT. */
             e = old_source(st, s, w->from);
             if (!e) e = directory_writable(&w->bound, w->temp);
-            if (!e) e = file_move(&st->t, w->from, w->temp);
+            if (!e && rel_remote(st, s->path))
+                e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &w->bound, w->temp, s->after_bytes, s->after_hash, st->buffer);
+            else if (!e) e = file_move(&st->t, w->from, w->temp);
         }
         if (!e && (s->action == STEP_WRITE || s->action == STEP_DELETE) && s->keep) e = keep_target(st, w, s, i);
         /* The rename refuses a target created since preparation (EEXIST). */
@@ -1495,7 +1527,10 @@ static int undo_ours(struct store *st, struct pack_work *w, const struct pack_st
     int e = old_source(st, s, w->from);
     int there = e ? e : file_present(&st->t, w->from);
     if (there < 0) return there;
-    return there ? file_remove(&st->t, path) : file_move(&st->t, path, w->from);
+    if (there) return file_remove(&st->t, path);
+    if (!rel_remote(st, s->path)) return file_move(&st->t, path, w->from);
+    e = file_copy(&st->t, path, VFS_DENY_WRITE, &st->t, w->from, s->after_bytes, s->after_hash, st->buffer);
+    return e ? e : file_remove(&st->t, path);
 }
 /* Recovery. Before COMMIT every step is reversed (last first), each by
  * renames it can repeat after an interruption: the new bytes leave the
@@ -1539,6 +1574,20 @@ static int pack_files_recover(struct store *st, bool commit, const struct ndp_ma
         /* Where the target's previous bytes are now, if anywhere. */
         int held = s->keep ? file_present(&st->t, w->hold) : 0, kept = 0;
         if (held < 0) { e = held; break; }
+        /* Round 19: on another volume the aside copy may be one an
+         * interrupted restore was writing; only a complete one counts while
+         * the store still holds the bytes. */
+        if (held && rel_remote(st, s->path)) {
+            struct pack_target h;
+            e = file_observe(&st->t, w->hold, st->buffer, &h, false);
+            if (!e && !target_is(&h, s->before_bytes, s->before_hash)) {
+                e = keep_path(st, s, n, w->keep);
+                int k = e ? e : file_present(&st->t, w->keep);
+                if (k < 0) e = k;
+                else if (k) { e = file_remove(&st->t, w->hold); held = 0; }
+            }
+            if (e) break;
+        }
         if (!held && s->keep) {
             e = keep_path(st, s, n, w->keep);
             kept = e ? e : file_present(&st->t, w->keep);
@@ -1551,7 +1600,13 @@ static int pack_files_recover(struct store *st, bool commit, const struct ndp_ma
         if (!held && !kept) { if (ours) e = undo_ours(st, w, s, w->path); continue; }
         if (t.exists && !ours) { if (held) e = file_remove(&st->t, w->hold); continue; } /* a foreign change wins */
         if (ours) e = undo_ours(st, w, s, w->path);
-        if (!e) e = file_move(&st->t, held ? w->hold : w->keep, w->path);
+        if (!e && !held && rel_remote(st, s->path)) {
+            /* Round 19: the store's copy goes back beside the target first
+             * (same volume), then renamed over it; the store copy last. */
+            e = file_copy(&st->t, w->keep, VFS_DENY_WRITE, &st->t, w->hold, s->before_bytes, s->before_hash, st->buffer);
+            if (!e) e = file_move(&st->t, w->hold, w->path);
+            if (!e) e = file_remove(&st->t, w->keep);
+        } else if (!e) e = file_move(&st->t, held ? w->hold : w->keep, w->path);
     }
     for (unsigned i = p->services; !e && i--;) {
         const struct pack_service *v = &p->service[i];
@@ -1596,6 +1651,19 @@ static int pending_keep(struct store *st, struct pack_work *w, const struct pack
         e = entry_path(st, q->owner, name, w->keep);
         int there = e ? e : file_present(&st->t, w->keep);
         if (there < 0) return there;
+        const struct pack_owned *o = &w->other.item[q->item];
+        if (rel_remote(st, q->path)) {
+            /* Round 19: another volume's original is copied into the store
+             * (the restart then replaces the target); an incomplete copy an
+             * interrupted boot left is written again. */
+            if (there) {
+                struct pack_target k;
+                e = file_observe(&st->t, w->keep, st->buffer, &k, false);
+                if (e || target_is(&k, o->original_bytes, o->original_hash)) return e;
+                if ((e = file_remove(&st->t, w->keep))) return e;
+            }
+            return file_copy(&st->t, w->path, VFS_DENY_WRITE, &st->t, w->keep, o->original_bytes, o->original_hash, st->buffer);
+        }
         if (!there) return file_move(&st->t, w->path, w->keep);
     }
     if (!e) pack_log("[sysvc] driver pack restart path=%s: the target changed since installation; replaced without keeping it", q->path);
@@ -1737,7 +1805,7 @@ static bool source_valid(const char *s)
 {
     size_t n = 0;
     while (n < CIUKI_DRIVER_PACK_SOURCE_BYTES && s[n]) n++;
-    return n < CIUKI_DRIVER_PACK_SOURCE_BYTES && ndp_relative(s);
+    return n < CIUKI_DRIVER_PACK_SOURCE_BYTES && ndp_source_relative(s); /* round 19: Windows long names */
 }
 /* fx-ndis round 15 (lead decision 3): a new installation is a native record
  * of the current format; installed records of older versions stay readable

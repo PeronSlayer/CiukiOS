@@ -450,7 +450,7 @@ static int fields(const struct document *d,const char *raw,char *out,char **v,un
 static int add_file(struct parser *p,const char *source,const char *dest,int any_type)
 {
     struct dp_plan *plan=p->plan; struct ndp_manifest *m=&plan->manifest;
-    if(!ndp_relative(source) || strlen(source)>=sizeof(plan->source[0]) || !ndp_component(dest)) return fail(p,_("Unsafe dependency path."));
+    if(!ndp_source_relative(source) || strlen(source)>=sizeof(plan->source[0]) || !ndp_component(dest)) return fail(p,_("Unsafe dependency path."));
     const char *ext=strrchr(dest,'.');
     if(!any_type && (!ext || !(equal(ext,".inf") || equal(ext,".sys") || equal(ext,".bin") || equal(ext,".dat") || equal(ext,".fw"))))
         return fail(p,_("Unsupported dependency type; helper installation is not implemented."));
@@ -950,29 +950,36 @@ static int destination(struct parser *p,struct document *d,const char *section,u
         char *v[4];int n=fields(d,raw,scratch->a,v,4);
         if(n<1 || n>2 || !*v[0]) return fail(p,_("Malformed DestinationDirs entry."));
         /* Round 18: DIRID -1, an absolute path (Microsoft "Using Dirids"),
-         * on the system volume (C:): stored as the path below its root. */
+         * on the system volume (C:): stored as the path below its root.
+         * Round 19 (lead decision 2): on any other volume too, stored with
+         * its drive ("D:\\Tools"); the SYSTEM transaction keeps that
+         * volume's originals by copy. */
         if(!strcmp(trim(v[0]),"-1")) {
             const char *path=n>1?v[1]:"";
             char drive=(char)(path[0]&~32);
-            if(drive<'A' || drive>'Z' || path[1]!=':') return fail(p,_("Malformed DestinationDirs entry."));
-            if(drive!='C' || (path[2] && path[2]!='\\')) {
-                snprintf(p->reason,160,_("The INF copies files to drive %c:, outside the system volume driver packages install into."),drive);
-                return -EINVAL;
-            }
+            if(drive<'A' || drive>'Z' || path[1]!=':' || (path[2] && path[2]!='\\')) return fail(p,_("Malformed DestinationDirs entry."));
             const char *dir=path[2]?path+3:"";
             *dirid=NDP_DIRID_ABSOLUTE;
-            if(*dir && (!ndp_long_relative(dir) || copy(subdir,64,dir))) return fail(p,_("Unsafe destination subdirectory."));
-            return 0;
+            if(*dir && !ndp_long_relative(dir)) return fail(p,_("Unsafe destination subdirectory."));
+            if(drive=='C') { if(*dir && copy(subdir,64,dir)) return fail(p,_("Unsafe destination subdirectory."));return 0; }
+            char form[64];
+            if(snprintf(form,sizeof(form),"%c:%s%s",drive,*dir?"\\":"",dir)>=(int)sizeof(form)) return fail(p,_("Unsafe destination subdirectory."));
+            copy(subdir,64,form);return 0;
         }
         if(number(v[0],dirid)) return fail(p,_("Malformed DestinationDirs entry."));
         /* Round 18 (lead decision 3): every DIRID with a CiukiOS folder is a
          * destination, inside the Windows folder or not (the drive root,
          * Program Files, the shared folders), as SetupAPI and SetupX copy
-         * to any DIRID. DIRID 1 is the source media, not a destination; a
+         * to any DIRID. Round 19 (lead decision 1): DIRID 1, the folder the
+         * INF is installed from, is a destination as SetupAPI/SetupX allow
+         * (on a read-only CD the copy fails and the install rolls back). A
          * DIRID with no folder refuses with the DIRID named. */
-        if(*dirid==NDP_DIRID_ABSOLUTE || !ndp_dirid_known(*dirid)) {
-            if(*dirid==1) snprintf(p->reason,160,"%s",_("The INF copies files to directory ID 1, the installation media."));
-            else snprintf(p->reason,160,_("The INF uses directory ID %ld, which has no CiukiOS folder."),(long)*dirid);
+        if(*dirid==1 && !p->plan->manifest.media[0]) {
+            snprintf(p->reason,160,"%s",_("The INF copies files to directory ID 1, but its folder has no Windows name."));
+            return -EINVAL;
+        }
+        if(*dirid!=1 && (*dirid==NDP_DIRID_ABSOLUTE || !ndp_dirid_known(*dirid))) {
+            snprintf(p->reason,160,_("The INF uses directory ID %ld, which has no CiukiOS folder."),(long)*dirid);
             return -EINVAL;
         }
         if(n>1 && *v[1]) {
@@ -1007,7 +1014,7 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
             if(*parts[0] && expand(d,parts[0],desc,sizeof(desc))) desc[0]=0;
             if(count>3 && *parts[3]) {
                 const char *dir=parts[3];if(*dir=='\\') dir++;
-                if(*dir && (!ndp_relative(dir) || copy(subdir,sizeof(subdir),dir))) return fail(p,_("Unsafe source directory."));
+                if(*dir && (!ndp_source_relative(dir) || copy(subdir,sizeof(subdir),dir))) return fail(p,_("Unsafe source directory."));
             }
             if(count>1 && *parts[1]) {
                 if(!ndp_component(parts[1])) return fail(p,_("Unsafe source tag or cabinet name."));
@@ -1019,7 +1026,7 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
                 return fail(p,_("Unsupported source tag file."));
         }
         const char *relative=n>1?v[1]:"";if(*relative=='\\') relative++;
-        if(*relative && !ndp_relative(relative)) return fail(p,_("Unsafe source subdirectory."));
+        if(*relative && !ndp_source_relative(relative)) return fail(p,_("Unsafe source subdirectory."));
         if(snprintf(path,sizeof(path),"%s%s%s%s%s",subdir,*subdir?"/":"",relative,*relative?"/":"",source)>=(int)sizeof(path) ||
            (*cab && snprintf(cabinet,sizeof(cabinet),"%s%s%s/%s",subdir,*subdir?"/":"",cab,source)>=(int)sizeof(cabinet)))
             return fail(p,_("Source path too long."));

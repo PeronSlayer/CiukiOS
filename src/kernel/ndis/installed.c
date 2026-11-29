@@ -228,6 +228,12 @@ static void service(void *arg)
                s->activation.state==NDIS_ACT_READY || s->activation.state==NDIS_ACT_DISABLED) {
                 ndis_native_poll(&s->native);
                 if(!ndis_host_live(&s->native.host)) { ndis_activation_fault(&s->activation,"ndis-host-quarantined");continue; }
+                if(s->native.miniport.remove_requested && !s->control_busy && s->activation.state!=NDIS_ACT_STARTING) {
+                    /* NdisMRemoveMiniport: halt as a service stop does, then
+                     * report the device stopped by its driver. */
+                    if(!ndis_installed_service_stop(&s->pci)) reason(s,"removed_by_driver");
+                    continue;
+                }
                 if(s->activation.state==NDIS_ACT_TESTING) { reason(s,"waiting_for_arp_check");probe(s); }
                 ndis_activation_poll(&s->activation,ndis_execution_now());
                 if(s->activation.state==NDIS_ACT_READY && !s->native.netif) {

@@ -5,6 +5,7 @@
 #include <ciuki/kernel.h>
 #include <stddef.h>
 #include "../../shared/unicode_upper.inc"
+#include "../../../sdk/private/system_ansi.h"
 _Static_assert(sizeof(struct ndis_nt_string)==8,"NT32 UNICODE_STRING");
 _Static_assert(sizeof(struct ndis_nt_mdl32)==28,"NT32 MDL");
 _Static_assert(offsetof(struct ndis_nt_mdl32,offset)==24,"NT32 MDL ByteOffset");
@@ -239,13 +240,16 @@ static void remove_record(struct ndis_nt_runtime *r,unsigned i)
     if(u<r->run_count && r->run[u].live) { r->run[u].live--;release_run(r,u); }
 }
 uint32_t ndis_nt_pool(struct ndis_nt_runtime *r,uint32_t type,uint32_t bytes,uint32_t tag)
+{ return ndis_nt_pool_aligned(r,type,bytes,tag,8); }
+uint32_t ndis_nt_pool_aligned(struct ndis_nt_runtime *r,uint32_t type,uint32_t bytes,uint32_t tag,uint32_t minimum)
 {
     if(!live(r)) return 0;
-    if(type>1 || (type==1 && r->host->irql>1) || r->host->irql>2 || !bytes)
+    if(type>1 || (type==1 && r->host->irql>1) || r->host->irql>2 || !bytes ||
+       minimum<8 || minimum>4096 || (minimum&(minimum-1)))
         { bad(r,"nt-pool-type-or-irql");return 0; }
     if(bytes>UINT32_MAX-4095) return 0;
-    bytes=(bytes+7)&~7u;
-    uint32_t alignment=bytes>=4096?4096:8,at=0;bool small=bytes<4096;
+    bytes=(bytes+minimum-1)&~(minimum-1);
+    uint32_t alignment=bytes>=4096?4096:minimum,at=0;bool small=bytes<4096;
     if(!reserve_record(r)) return 0;
     int u=-1;
     for(unsigned i=0;i<r->run_count && u<0;i++) if(r->run[i].used && !r->run[i].retained &&
@@ -1146,4 +1150,132 @@ bool ndis_nt_void_done(struct ndis_nt_runtime *r,uint32_t token)
         return true;
     }
     return false;
+}
+
+/* fx-ndis round 19: counted-string services shared by the NT Rtl* and the
+ * NDIS Ndis*String exports. Ported from ReactOS 0.4.15 sdk/lib/rtl/unicode.c
+ * (RtlInitAnsiString, RtlInitUnicodeString, RtlAnsiStringToUnicodeString,
+ * RtlUnicodeStringToAnsiString, RtlFreeUnicodeString) and
+ * drivers/network/ndis/ndis/string.c, with the system ANSI code page of
+ * sdk/private/system_ansi.h (Windows-1252, the code page of every supported
+ * system locale). Strings are read through the host's memory callbacks; an
+ * unreadable string is a contained fault. */
+uint16_t ndis_nt_upcase(uint16_t c) { return cu_unicode_upper(c); }
+static int string_units(struct ndis_nt_runtime *r,uint32_t at,unsigned unit,uint32_t limit,uint32_t *count)
+{
+    for(uint32_t n=0;;n++) {
+        uint16_t c=0;
+        if(n==limit) { *count=n;return 1; }
+        if(at>UINT32_MAX-n*unit || !read_mem(r,at+n*unit,&c,unit)) return bad(r,"nt-string-read");
+        if(!c) { *count=n;return 1; }
+    }
+}
+int ndis_nt_ansi_init(struct ndis_nt_runtime *r,uint32_t dest,uint32_t source)
+{
+    /* RtlInitAnsiString/RtlInitString: Length = strlen, at most MAXUSHORT-1;
+     * MaximumLength = Length+1; a NULL source gives an empty string. */
+    uint32_t n=0;
+    if(!live(r) || (source && !string_units(r,source,1,0xfffeu,&n))) return 0;
+    struct ndis_nt_string str={(uint16_t)n,source?(uint16_t)(n+1):0,source};
+    return write_mem(r,dest,&str,8)?1:bad(r,"nt-string-write");
+}
+int ndis_nt_unicode_init(struct ndis_nt_runtime *r,uint32_t dest,uint32_t source)
+{
+    /* RtlInitUnicodeString: Length = wcslen*2, at most (MAXUSHORT & ~1) - 2. */
+    uint32_t n=0;
+    if(!live(r) || (source && !string_units(r,source,2,0x7ffeu,&n))) return 0;
+    struct ndis_nt_string str={(uint16_t)(n*2),source?(uint16_t)(n*2+2):0,source};
+    return write_mem(r,dest,&str,8)?1:bad(r,"nt-string-write");
+}
+#define NT_STATUS_BUFFER_OVERFLOW 0x80000005u
+#define NT_STATUS_NO_MEMORY 0xc0000017u
+#define NT_STATUS_INVALID_PARAMETER_2 0xc00000f0u
+static uint32_t ansi_to_unicode(struct ndis_nt_runtime *r,uint32_t dest,struct ndis_nt_string a,bool allocate,bool *ok)
+{
+    struct ndis_nt_string u;*ok=false;
+    if(!live(r) || !read_mem(r,dest,&u,8)) { bad(r,"nt-ansi-unicode-descriptor");return 0; }
+    uint32_t length=((uint32_t)a.length+1)*2;
+    if(length>0xffffu) { *ok=true;return NT_STATUS_INVALID_PARAMETER_2; }
+    u.length=(uint16_t)(length-2);
+    if(allocate) {
+        u.buffer=ndis_nt_pool(r,1,length,0x72747355u);u.maximum=(uint16_t)length;
+        if(!live(r)) return 0;
+        if(!u.buffer) { *ok=write_mem(r,dest,&u,8)!=0;if(!*ok) bad(r,"nt-ansi-unicode-output");return NT_STATUS_NO_MEMORY; }
+    } else if(u.length>=u.maximum) {
+        *ok=write_mem(r,dest,&u,8)!=0;if(!*ok) bad(r,"nt-ansi-unicode-output");return NT_STATUS_BUFFER_OVERFLOW;
+    }
+    uint8_t bytes[128],wide[256];
+    for(uint32_t at=0;at<a.length;) {
+        uint32_t take=a.length-at>sizeof(bytes)?(uint32_t)sizeof(bytes):a.length-at;size_t produced,required;
+        if(!read_mem(r,a.buffer+at,bytes,take) ||
+           ciuki_ansi_to_utf16(ciuki_system_ansi_page(),bytes,take,wide,sizeof(wide),&produced,&required)!=CIUKI_ANSI_OK ||
+           produced!=take*2 || !write_mem(r,u.buffer+at*2,wide,take*2)) { bad(r,"nt-ansi-unicode-copy");return 0; }
+        at+=take;
+    }
+    uint16_t nul=0;
+    if(!write_mem(r,u.buffer+u.length,&nul,2) || !write_mem(r,dest,&u,8)) { bad(r,"nt-ansi-unicode-output");return 0; }
+    *ok=true;return 0;
+}
+uint32_t ndis_nt_ansi_to_unicode(struct ndis_nt_runtime *r,uint32_t dest,uint32_t source,bool allocate,bool *ok)
+{
+    struct ndis_nt_string a;*ok=false;
+    if(!live(r) || !read_mem(r,source,&a,8)) { bad(r,"nt-ansi-unicode-descriptor");return 0; }
+    return ansi_to_unicode(r,dest,a,allocate,ok);
+}
+uint32_t ndis_nt_initialize_string(struct ndis_nt_runtime *r,uint32_t dest,uint32_t source,bool *ok)
+{
+    /* NdisInitializeString: RtlInitAnsiString on the source, then
+     * RtlAnsiStringToUnicodeString allocating the destination. */
+    uint32_t n=0;*ok=false;
+    if(!live(r) || (source && !string_units(r,source,1,0xfffeu,&n))) return 0;
+    struct ndis_nt_string a={(uint16_t)n,source?(uint16_t)(n+1):0,source};
+    return ansi_to_unicode(r,dest,a,true,ok);
+}
+uint32_t ndis_nt_uptime_ms(struct ndis_nt_runtime *r)
+{
+    /* KeQueryTickCount x KeQueryTimeIncrement / 10,000 (ReactOS
+     * NdisGetSystemUpTime): milliseconds of the monotonic clock. */
+    uint64_t t=r && r->ops.now?r->ops.now(r->ops.context):0,q=0,rem=0;
+    for(unsigned bit=64;bit--;) { rem=(rem<<1)|((t>>bit)&1);if(rem>=10000) { rem-=10000;q|=1ull<<bit; } }
+    return (uint32_t)q;
+}
+uint32_t ndis_nt_unicode_to_ansi(struct ndis_nt_runtime *r,uint32_t dest,uint32_t source,bool allocate,bool *ok)
+{
+    /* Unit by unit through the code page table, as the single-byte
+     * RtlUnicodeToMultiByteN does: a unit the ACP cannot represent (or a
+     * surrogate) becomes the code page's default character '?'. */
+    struct ndis_nt_string u,a;*ok=false;uint32_t status=0;
+    if(!live(r) || !read_mem(r,source,&u,8) || !read_mem(r,dest,&a,8)) { bad(r,"nt-unicode-ansi-descriptor");return 0; }
+    uint32_t units=u.length/2u,length=units+1;
+    a.length=(uint16_t)(length-1);
+    if(allocate) {
+        a.buffer=ndis_nt_pool(r,1,length,0x72747341u);a.maximum=(uint16_t)length;
+        if(!live(r)) return 0;
+        if(!a.buffer) { *ok=true;return NT_STATUS_NO_MEMORY; }
+    } else if(a.length>=a.maximum) {
+        if(!a.maximum) { *ok=write_mem(r,dest,&a,8)!=0;if(!*ok) bad(r,"nt-unicode-ansi-output");return NT_STATUS_BUFFER_OVERFLOW; }
+        status=NT_STATUS_BUFFER_OVERFLOW;a.length=(uint16_t)(a.maximum-1);
+    }
+    uint8_t wide[256],bytes[128];
+    for(uint32_t at=0;at<a.length;) {
+        uint32_t take=a.length-at>sizeof(bytes)?(uint32_t)sizeof(bytes):a.length-at;
+        if(!read_mem(r,u.buffer+at*2,wide,take*2)) { bad(r,"nt-unicode-ansi-copy");return 0; }
+        for(uint32_t i=0;i<take;i++) {
+            int b=ciuki_ansi_byte(ciuki_system_ansi_page(),(uint32_t)wide[i*2]|((uint32_t)wide[i*2+1]<<8));
+            bytes[i]=b<0?(uint8_t)'?':(uint8_t)b;
+        }
+        if(!write_mem(r,a.buffer+at,bytes,take)) { bad(r,"nt-unicode-ansi-copy");return 0; }
+        at+=take;
+    }
+    uint8_t nul=0;
+    if(!write_mem(r,a.buffer+a.length,&nul,1) || !write_mem(r,dest,&a,8)) { bad(r,"nt-unicode-ansi-output");return 0; }
+    *ok=true;return status;
+}
+int ndis_nt_unicode_free(struct ndis_nt_runtime *r,uint32_t string)
+{
+    struct ndis_nt_string u;
+    if(!live(r) || !read_mem(r,string,&u,8)) return bad(r,"nt-unicode-free");
+    if(!u.buffer) return 1;
+    static const uint8_t zero[8];
+    return ndis_nt_free(r,u.buffer) && (write_mem(r,string,zero,8) || bad(r,"nt-unicode-free"));
 }

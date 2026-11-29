@@ -98,6 +98,7 @@ struct ndis_miniport {
     uint8_t address[6],permanent[6];
     bool attributes_set,serialized,tx_blocked,carrier,status_pending,status_carrier;
     bool admin_disabled,admin_transition;
+    bool remove_requested; /* NdisMRemoveMiniport (fx-ndis round 19) */
     bool reset_pending,reset_completed,addressing_reset,sg;
     uint32_t reset_result;
     uint64_t counter_due,counters[5];
@@ -127,6 +128,9 @@ int ndis_mp_transfer_complete(struct ndis_miniport *,uint32_t packet,uint32_t st
 int ndis_mp_reset(struct ndis_miniport *);
 int ndis_mp_reset_complete(struct ndis_miniport *,uint32_t status,bool addressing_reset);
 int ndis_mp_halt(struct ndis_miniport *);
+/* NdisMRemoveMiniport: record the request; the installed-adapter worker
+ * halts the adapter outside the miniport's own call. */
+int ndis_mp_remove(struct ndis_miniport *);
 int ndis_mp_shutdown(struct ndis_miniport *);
 void ndis_mp_fault(struct ndis_miniport *,const char *);
 void ndis_mp_status(struct ndis_miniport *,uint32_t status,bool complete);

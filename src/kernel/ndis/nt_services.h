@@ -4,7 +4,10 @@
 #include "nt_runtime.h"
 #include <ciuki/abi.h>
 struct ndis_user_export;
-#define NDIS_NT_EXPORTS 54u /* 53 functions and KeTickCount */
+#define NDIS_NT_EXPORTS 101u /* 100 slots (99 functions and memcpy's second slot) and KeTickCount */
+/* DbgPrint: one bounded log line per call, at most this many per host. */
+#define NDIS_NT_DEBUG_TEXT 160u
+#define NDIS_NT_DEBUG_LINES 64u
 struct ndis_nt_file { uint16_t name[256]; uint16_t bytes; bool present; };
 struct ndis_nt_irp {
     uint32_t address,status_address,generation,maximum_information;
@@ -68,6 +71,13 @@ struct ndis_nt_services {
     struct { uint32_t value,share;unsigned file;bool live; } handle[NDIS_NT_OBJECTS];
     struct ndis_nt_irp irp[NDIS_NT_OBJECTS];
     uint32_t next_handle;
+    /* fx-ndis round 19: the user address of the NT veneer table (lookaside
+     * lists default to its ExAllocatePoolWithTag/ExFreePool entries), the
+     * KeTickCount KSYSTEM_TIME (0: the monotonic clock), and the optional
+     * DbgPrint sink (one sanitised line). */
+    uint32_t veneer_base,tick_address;
+    void (*debug)(void *,const char *text);
+    unsigned debug_lines;
 };
 /* Emit exact x86 calling-convention veneers, never kernel function addresses.
  * Page is sealed by the allocator after emission. */

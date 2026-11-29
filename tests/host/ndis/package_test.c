@@ -708,9 +708,28 @@ static void insert_disk_cases(struct dp_plan *plan,const char *top,const char *s
      * folder and the disk location is still media98. */
     assert(!dp_preview_media(plan,w98,"net.inf",&device,disk,0,reason) && !strcmp(plan->root,root));
     sources_verified(plan,scratch);cases++;
-    /* A location whose name the store's strict source paths cannot carry. */
+    /* Round 19 (lead decision 4): folders with spaces and non-ASCII names,
+     * as Windows accepts them; only a path longer than a source holds still
+     * refuses. */
     put(spaced,"rtnic.sys",pe,bytes);
-    assert(dp_preview_media(plan,root,"w98/net.inf",&device,spaced,0,reason)==-ENAMETOOLONG && strstr(reason,"too far apart"));cases++;
+    assert(!dp_preview_media(plan,root,"w98/net.inf",&device,spaced,0,reason) && plan->win98 && !strcmp(plan->root,root));
+    sys_at=-1;for(unsigned i=0;i<plan->manifest.file_count;i++) if(!strcmp(plan->source[i],"disk 98/rtnic.sys")) sys_at=(int)i;
+    assert(sys_at>=0);sources_verified(plan,scratch);cases++;
+    char accented[512];path(accented,root,"Driver \xc3\xa8 Rete");assert(!mkdir(accented,0700));put(accented,"rtnic.sys",pe,bytes);
+    assert(!dp_preview_media(plan,root,"w98/net.inf",&device,accented,0,reason) && plan->win98);
+    sys_at=-1;for(unsigned i=0;i<plan->manifest.file_count;i++) if(!strcmp(plan->source[i],"Driver \xc3\xa8 Rete/rtnic.sys")) sys_at=(int)i;
+    assert(sys_at>=0);sources_verified(plan,scratch);cases++;
+    char deep[512];snprintf(deep,sizeof(deep),"%s",root);
+    for(unsigned level=0;level<3;level++) { /* a source of 3x61+10 bytes: more than 192 */
+        size_t at=strlen(deep);snprintf(deep+at,sizeof(deep)-at,"/%060u",level);assert(!mkdir(deep,0700));
+    }
+    put(deep,"rtnic.sys",pe,bytes);
+    /* A location the 256-byte local path cannot name is no location (asked
+     * again); a shorter one whose source exceeds 192 bytes refuses. */
+    int deep_result=dp_preview_media(plan,root,"w98/net.inf",&device,deep,0,reason);
+    if(strlen(deep)+strlen("/rtnic.sys")>=DP_PATH) assert(deep_result==DP_NEED_MEDIA);
+    else assert(deep_result==-ENAMETOOLONG && strstr(reason,"too far apart"));
+    cases++;
     /* Cancel: the NT install, as dp_preview (non-interactive) selects it. */
     assert(!dp_preview_media(plan,root,"w98/net.inf",&device,NULL,DP_MEDIA_CANCELLED,reason));
     assert(!plan->win98 && !strcmp(plan->manifest.files[plan->manifest.binary].name,"mini.sys") && !strcmp(plan->root,root));

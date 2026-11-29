@@ -10,7 +10,10 @@
  * importing NDIS.SYS is loaded, one at a time, at most NDIS_IMAGE_LIMIT
  * bytes held; the log keeps the totals, each refusal reason with its count
  * and at most three files per reason. The Marvell/SysKonnect yk51x86.sys
- * must load (Round 10: 76 imports, 0 missing). */
+ * must load (Round 10: 76 imports, 0 missing). Round 19: every Realtek
+ * RTL8139/810x miniport of the pack (Rtnic.sys, the Windows 98/ME driver
+ * round 17 selects, and Rtlnic.sys/Rtlnicxp.sys) must load; the log lists
+ * every loaded image and the RVA of each instruction refusal. */
 #define _XOPEN_SOURCE 700
 #include <assert.h>
 #include <ftw.h>
@@ -40,21 +43,26 @@ static void record(void *ctx,const char *file,const char *module,const char *nam
 }
 #define REASONS 64u
 static struct { char reason[200]; unsigned count; char files[3][160]; } reasons[REASONS];
-static unsigned ndis_files, loaded, refused, skipped, yukon_loaded, yukon_seen;
+static unsigned ndis_files, loaded, refused, skipped, yukon_loaded, yukon_seen, realtek_loaded, realtek_seen;
+#define LOADED_LINES 128u
+static char loaded_names[LOADED_LINES][160];
 static FILE *log_file;
 static int imports_ndis(const uint8_t *bytes,size_t n)
 {
     for(size_t i=0;i+8<=n;i++) if(!strncasecmp((const char *)bytes+i,"NDIS.SYS",8)) return 1;
     return 0;
 }
-static void note(const char *reason,const char *path)
+static void note(const char *reason,const char *path,uint32_t rva)
 {
     unsigned i=0;
     while(i<REASONS && reasons[i].count && strcmp(reasons[i].reason,reason)) i++;
     if(i==REASONS) i=REASONS-1;
     if(!reasons[i].count) snprintf(reasons[i].reason,sizeof(reasons[i].reason),"%s",reason);
     const char *leaf=strstr(path,"third_party/");leaf=leaf?leaf:path;
-    if(reasons[i].count<3) snprintf(reasons[i].files[reasons[i].count],sizeof(reasons[i].files[0]),"%.159s",leaf);
+    if(reasons[i].count<3) {
+        if(rva) snprintf(reasons[i].files[reasons[i].count],sizeof(reasons[i].files[0]),"%.140s RVA 0x%x",leaf,(unsigned)rva);
+        else snprintf(reasons[i].files[reasons[i].count],sizeof(reasons[i].files[0]),"%.159s",leaf);
+    }
     reasons[i].count++;
 }
 static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw)
@@ -71,19 +79,23 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     ndis_files++;
     const char *leaf=strrchr(path,'/');leaf=leaf?leaf+1:path;
     int yukon=!strcasecmp(leaf,"yk51x86.sys");yukon_seen+=yukon;
+    int realtek=!strcasecmp(leaf,"Rtnic.sys") || !strcasecmp(leaf,"Rtlnic.sys") || !strcasecmp(leaf,"Rtlnicxp.sys");realtek_seen+=realtek;
     struct ntimage d={0};
     struct ntimage_platform p={.memory={.allocate=allocate,.release=release},.resident=resident,.record=record,
         .image_budget=NDIS_IMAGE_LIMIT,.user_host=true,.user_import=user_import,.flag_table=&flag_table,
         .flag_workspace=&flag_workspace,.seal_code=seal_code};
     refused_import[0]=0;
     if(ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
-        loaded++;yukon_loaded+=yukon;
+        if(loaded<LOADED_LINES) { const char *rel=strstr(path,"third_party/");rel=rel?rel:path;
+            const char *pack_rel=strchr(rel,')');snprintf(loaded_names[loaded],sizeof(loaded_names[0]),"%.159s",pack_rel?pack_rel+2:rel); }
+        loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;
         assert(ntimage_unload(&d));
     } else {
         refused++;
         char why[200];
         snprintf(why,sizeof(why),"%s%s%s",d.error.reason?d.error.reason:"load-refused",refused_import[0]?": ":"",refused_import);
-        note(why,path);
+        note(why,path,!strncmp(why,"instruction-",12)?(uint32_t)d.scan_rva:0);
+        if(realtek) fprintf(log_file,"Realtek miniport refused: %s (%s)\n",why,path);
         if(yukon) fprintf(log_file,"yk51x86.sys refused: %s at RVA 0x%x (%s)\n",why,(unsigned)d.scan_rva,path);
     }
     free(bytes);
@@ -100,10 +112,12 @@ int main(int argc,char **argv)
         fprintf(log_file,"%4u  %s\n",reasons[i].count,reasons[i].reason);
         for(unsigned k=0;k<reasons[i].count && k<3;k++) fprintf(log_file,"        %s\n",reasons[i].files[k]);
     }
+    for(unsigned i=0;i<loaded && i<LOADED_LINES;i++) fprintf(log_file,"loaded: %s\n",loaded_names[i]);
     assert(!fclose(log_file));
-    printf("original miniports: %u NDIS images, %u loaded, %u refused; yk51x86.sys %u of %u loaded\n",
-           ndis_files,loaded,refused,yukon_loaded,yukon_seen);
+    printf("original miniports: %u NDIS images, %u loaded, %u refused; yk51x86.sys %u of %u loaded; Realtek Rtnic/Rtlnic/Rtlnicxp %u of %u loaded\n",
+           ndis_files,loaded,refused,yukon_loaded,yukon_seen,realtek_loaded,realtek_seen);
     assert(yukon_seen && yukon_loaded==yukon_seen);
+    assert(realtek_seen>=5 && realtek_loaded==realtek_seen);
     printf("PASS original miniports structural load\n");
     return 0;
 }

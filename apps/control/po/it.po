@@ -5039,17 +5039,12 @@ msgid "Malformed DestinationDirs entry."
 msgstr "Voce DestinationDirs non valida."
 
 #: apps/control/driver_pack.c
-#, c-format
-msgid "The INF copies files to drive %c:, outside the system volume driver packages install into."
-msgstr "Il file INF copia file nell'unità %c:, esterna al volume di sistema in cui vengono installati i pacchetti di driver."
-
-#: apps/control/driver_pack.c
 msgid "Unsafe destination subdirectory."
 msgstr "Sottocartella di destinazione non sicura."
 
 #: apps/control/driver_pack.c
-msgid "The INF copies files to directory ID 1, the installation media."
-msgstr "Il file INF copia file nella directory con ID 1, il supporto di installazione."
+msgid "The INF copies files to directory ID 1, but its folder has no Windows name."
+msgstr "Il file INF copia file nell'ID di cartella 1, ma la sua cartella non ha un nome Windows."
 
 #: apps/control/driver_pack.c
 #, c-format

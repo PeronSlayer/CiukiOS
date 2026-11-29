@@ -81,6 +81,14 @@ int ndp_long_relative(const char *p)
         p+=n+1;
     }
 }
+/* fx-ndis round 19 (lead decision 4): a package source path below the
+ * installation root, as Windows names a file on its media: Windows long-name
+ * components (spaces and code-page or UTF-8 letters included, the reserved
+ * characters and device names excluded), '/' or '\\' separated, no leading
+ * separator; "." and ".." are no component (a trailing period is invalid),
+ * so a source never leaves the root. */
+int ndp_source_relative(const char *p)
+{ return p && *p!='/' && *p!='\\' && ndp_long_relative(p); }
 static int same_id(const char *a,const char *b)
 {
     while(*a && *b && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++;b++; }
@@ -243,6 +251,14 @@ static int optional_relative(const char *s,size_t n) { return terminated(s,n) &&
  * v5 reader keeps the strict v5 rule its records were written under. */
 static int destination_relative(const struct ndp_manifest *m,const char *s,size_t n)
 { return ndp_rules(m)>=6?terminated(s,n) && (!*s || ndp_long_relative(s)):optional_relative(s,n); }
+/* Round 19 (lead decision 2): DIRID -1 on another volume carries its drive
+ * ("D:" or "D:\\path", long-name components); v9 only. */
+static int destination_dir(const struct ndp_manifest *m,uint32_t dirid,const char *s,size_t n)
+{
+    if(dirid==NDP_DIRID_ABSOLUTE && terminated(s,n) && ndp_drive_form(s) && ndp_rules(m)>=9)
+        return (s[0]&~32)!='C' && (!s[2] || ndp_long_relative(s+3));
+    return destination_relative(m,s,n);
+}
 static int destination_leaf(const struct ndp_manifest *m,const char *s,size_t n)
 { return terminated(s,n) && (ndp_rules(m)>=6?ndp_long_name(s):ndp_component(s)); }
 /* Target identity of a destination: its path below the volume root
@@ -250,22 +266,20 @@ static int destination_leaf(const struct ndp_manifest *m,const char *s,size_t n)
  * case-insensitively with either separator (the FAT namespace folds case).
  * fx-ndis round 18: by path, not DIRID, as several DIRIDs name one folder
  * (10 and 25, 24 and -1 with "WINDOWS", 16422 and 24 with "Program Files"). */
-static size_t target_path(uint32_t dirid,const char *subdir,const char *name,char out[200])
+/* A destination resolvable for this manifest (round 19: DIRID 1 with the
+ * recorded media folder, DIRID -1 on any volume). */
+static int destination_known(const struct ndp_manifest *m,uint32_t dirid,const char *subdir)
+{ char path[300];return !ndp_destination_win32(m,dirid,subdir,"",path,sizeof(path)); }
+static size_t target_path(const struct ndp_manifest *m,uint32_t dirid,const char *subdir,const char *name,char out[300])
 {
-    const char *folder=ndp_dirid_folder(dirid);
-    if(!folder) return 0;
-    if(*subdir=='\\' || *subdir=='/') subdir++;
-    const char *parts[3]={folder,subdir,name};size_t at=0;
-    for(unsigned i=0;i<3;i++) if(*parts[i]) {
-        if(at) out[at++]='\\';
-        for(const char *c=parts[i];*c;c++) { if(at>=198) return 0; out[at++]=*c=='/'?'\\':(char)lower((unsigned char)*c); }
-    }
-    out[at]=0;return at;
+    if(ndp_destination_win32(m,dirid,subdir,name,out,300)) return 0;
+    size_t n=0;for(;out[n];n++) out[n]=(char)lower((unsigned char)out[n]);
+    return n;
 }
-static int same_target(uint32_t da,const char *sa,const char *na,uint32_t db,const char *sb,const char *nb)
+static int same_target(const struct ndp_manifest *m,uint32_t da,const char *sa,const char *na,uint32_t db,const char *sb,const char *nb)
 {
-    char a[200],b[200];size_t n=target_path(da,sa,na,a);
-    if(!n || n!=target_path(db,sb,nb,b)) return 0;
+    char a[300],b[300];size_t n=target_path(m,da,sa,na,a);
+    if(!n || n!=target_path(m,db,sb,nb,b)) return 0;
     for(size_t i=0;i<n;i++) if(a[i]!=b[i]) return 0;
     return 1;
 }
@@ -280,17 +294,17 @@ static int file_effects_valid(const struct ndp_manifest *m)
     for(unsigned i=0;i<NDP_FILES;i++) {
         const struct ndp_destination *d=&m->destinations[i];
         if(i>=m->file_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
-        if(!destination_relative(m,d->subdir,sizeof(d->subdir))) return 0;
+        if(!destination_dir(m,d->dirid,d->subdir,sizeof(d->subdir))) return 0;
         /* v6: a long destination name only for a destination, never spelling
          * the store name itself (that is the empty form). */
         const char *long_name=m->destination_names[i];
         if(long_name[0] && (!d->dirid || !destination_leaf(m,long_name,64) || same_id(long_name,m->files[i].name))) return 0;
         if(!d->dirid) { if(d->flags || d->subdir[0]) return 0;continue; }
         if(rules>=6 && !ndp_long_name(ndp_destination_name(m,i))) return 0; /* CON.dat: a device to Windows */
-        if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_COPYFLG_KNOWN) || (d->flags&NDP_COPYFLG_NODECOMP) ||
+        if(!destination_known(m,d->dirid,d->subdir) || (d->flags&~NDP_COPYFLG_KNOWN) || (d->flags&NDP_COPYFLG_NODECOMP) ||
            ((d->flags&NDP_COPYFLG_NO_OVERWRITE) && d->flags!=NDP_COPYFLG_NO_OVERWRITE)) return 0;
         for(unsigned j=0;j<i;j++)
-            if(m->destinations[j].dirid && same_target(d->dirid,d->subdir,ndp_destination_name(m,i),
+            if(m->destinations[j].dirid && same_target(m,d->dirid,d->subdir,ndp_destination_name(m,i),
                     m->destinations[j].dirid,m->destinations[j].subdir,ndp_destination_name(m,j))) return 0;
     }
     for(unsigned i=m->file_count;i<NDP_FILES;i++)
@@ -298,10 +312,10 @@ static int file_effects_valid(const struct ndp_manifest *m)
     for(unsigned i=0;i<NDP_DELETES;i++) {
         const struct ndp_delete *d=&m->deletes[i];
         if(i>=m->delete_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
-        if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_DELFLG_KNOWN) || !destination_relative(m,d->subdir,sizeof(d->subdir)) ||
+        if(!destination_known(m,d->dirid,d->subdir) || (d->flags&~NDP_DELFLG_KNOWN) || !destination_dir(m,d->dirid,d->subdir,sizeof(d->subdir)) ||
            !destination_leaf(m,d->name,sizeof(d->name))) return 0;
         for(unsigned j=0;j<i;j++)
-            if(same_target(d->dirid,d->subdir,d->name,m->deletes[j].dirid,m->deletes[j].subdir,m->deletes[j].name)) return 0;
+            if(same_target(m,d->dirid,d->subdir,d->name,m->deletes[j].dirid,m->deletes[j].subdir,m->deletes[j].name)) return 0;
     }
     for(unsigned i=0;i<NDP_SERVICE_DELETES;i++) {
         const struct ndp_service_delete *d=&m->service_deletes[i];

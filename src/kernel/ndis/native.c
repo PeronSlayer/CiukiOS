@@ -670,6 +670,12 @@ static void nt_refused(void *ctx,uint32_t physical,uint32_t bytes,bool write)
     klog("[ndis] physical view refused driver=%s range=0x%08x-0x%08x access=%s",
          n->host.image?n->host.image->file:"?",physical,physical+bytes-1,write?"read-write":"read");
 }
+/* DbgPrint (fx-ndis round 19): the driver's sanitised, bounded line. */
+static void nt_debug(void *ctx,const char *text)
+{
+    struct ndis_native *n=ctx;
+    klog("[ndis] DbgPrint driver=%s: %s",n->host.image?n->host.image->file:"?",text);
+}
 static int nt_start(struct ndis_native *n)
 {
     kwait_init(&n->nt_wait);
@@ -682,7 +688,8 @@ static int nt_start(struct ndis_native *n)
        !ndis_nt_pool_window(&n->nt,n->runtime_base+NDIS_NT_POOL_WINDOW_OFFSET,NDIS_NT_POOL_WINDOW_LIMIT) ||
        !ndis_nt_namespace_join(&n->nt)) return 0; /* the global \\Callback namespace */
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
-        .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused};return 1;
+        .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
+        .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+8192,.debug=nt_debug};return 1;
 }
 /* PO_CB_AC_STATUS on a change of the provider's cached AC line state
  * (Microsoft: TRUE on A/C power, FALSE on battery). Unknown is no change. */

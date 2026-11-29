@@ -400,3 +400,19 @@ EL99XN5A/I); 2 more have undecodable bytes. The full reason list (counts,
 three files per reason) is in the lane report. These are loader facts, not
 runtime results; the Windows 98 miniports round 17 selects (Realtek
 `Rtnic.sys`) need the 64-bit helper exports before their first run.
+
+Round 19 (same census, after the exports of lead decision 5): 33 of 118
+NDIS images load structurally (16 before). Loaded: Realtek `Rtnic.sys`
+(98/ME, the Windows 98 miniport round 17 selects), `Rtlnic.sys` and
+`Rtlnicxp.sys` (both copies each), SiS `SiSGbe2K.sys`/`SiSGbeXP.sys`, Intel
+`E1000325.sys`, `E1000NT5.SYS`, `E1e5032.SYS`, `E1e5132.sys`,
+`e100b325.sys`/`e100bnt5.sys`, `N100VTN5.sys`, Broadcom `b57w2k.sys`/
+`b57xp32.sys`, Accton `atnicm50/51.sys`, Cisco `PCX504.sys`, `Express.sys`
+and both `yk51x86.sys` (the census log lists every loaded path). By import
+census (`build/codex/r19/census.py`) 47 images have no missing import; the
+14 others among them stop in the flag sweep on data inside code sections
+(Atheros/Cisco `ar5211.sys`/`csco21.sys`: `instruction-invalid-group` at
+RVA 0x438; Broadcom `bcm4sbe5.sys` and Intel `ixgb325.sys`: MSVC switch
+byte-index tables, `instruction-outside-i686-policy`) or in the relocation
+operand table (Intel PRO/Wireless). These are loader facts; no original
+DriverEntry ran.

@@ -229,4 +229,22 @@ class UserHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS ', result.stdout)
 
+    def test_i386_nt_veneers_execute(self):
+        """fx-ndis round 19: the production NT veneers run as i386 code (native helpers, every calling convention, traps emulated)."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['clang', '-m32', '-march=pentiumpro', '-std=c17', '-O1', '-g',
+                        '-DCIUKI_NDIS_HOST_MODEL', '-fno-pie', '-no-pie',
+                        '-mno-sse', '-mno-sse2', '-mno-mmx', '-Wall', '-Wextra', '-Werror',
+                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-I.', '-Isrc/kernel/include', 'src/kernel/ndis/userhost.c',
+                        'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/nt_runtime.c', 'src/kernel/ndis/nt_services.c',
+                        'src/kernel/ndis/exports.c', 'src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c', 'sdk/pe/pe.c',
+                        'tests/host/ndis/nt_native_test.c', 'tests/host/ndis/nt_native_harness.c', '-o', str(OUT/'nt-native-i386')], cwd=ROOT, check=True)
+        result = subprocess.run([OUT/'nt-native-i386'], cwd=ROOT, text=True, capture_output=True, timeout=30)
+        if result.returncode == -signal.SIGSYS:
+            self.skipTest('sandbox blocks i386 syscalls; compiled, no ring-3 runtime evidence')
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertIn('PASS i386 NT veneers', result.stdout)
+        print(result.stdout.strip())
+
 if __name__ == '__main__': unittest.main()

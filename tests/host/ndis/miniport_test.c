@@ -695,6 +695,110 @@ static void file_and_packet_stack_services(void)
     }
     puts("PASS NDIS file/packet-stack faults: IRQL, foreign handles, freeing host contents, foreign packet, double close");
 }
+/* fx-ndis round 19: the NDIS exports the pack's miniports import (ReactOS
+ * 0.4.15 drivers/network/ndis semantics). */
+static uint32_t r19_buffer(uint32_t pool,uint32_t data,uint32_t bytes)
+{
+    uint32_t out=ndis_nt_pool(&r,0,8,1),a[5]={out,out+4,pool,data,bytes},b,status;
+    assert(!svc(NDIS_OP_NdisAllocateBuffer,a,5) && rd(0,out,&status,4) && !status && rd(0,out+4,&b,4) && b);
+    return b;
+}
+static void r19_chain(uint32_t packet,const uint32_t *buffers,unsigned n)
+{
+    struct ndis_packet32 p;assert(rd(0,packet,&p,56));
+    p.head=n?buffers[0]:0;p.tail=n?buffers[n-1]:0;p.valid=1;
+    for(unsigned i=0;i<n;i++) { struct ndis_nt_mdl32 m;assert(rd(0,buffers[i],&m,sizeof(m)));m.next=i+1<n?buffers[i+1]:0;assert(wr(0,buffers[i],&m,sizeof(m))); }
+    assert(wr(0,packet,&p,56));
+}
+static void round19_services(void)
+{
+    mp_setup(false);uint32_t out=ndis_nt_pool(&r,0,32,1),status,pool,packet;
+    /* Packet pools: Ex adds the overflow descriptors (clamped to 0xffff);
+     * more than 64 descriptors and an empty pool are accepted. */
+    uint32_t ex[5]={out,out+4,200,100,16};
+    assert(!svc(NDIS_OP_NdisAllocatePacketPoolEx,ex,5) && rd(0,out,&status,4) && !status && rd(0,out+4,&pool,4) && pool);
+    int p=-1;for(unsigned i=0;i<16;i++) if(ns.pool[i].live && ns.pool[i].handle==pool) p=(int)i;
+    assert(p>=0 && ns.pool[p].maximum==300 && ns.pool[p].protocol==16);
+    uint32_t alloc[3]={out,out+4,pool};assert(!svc(NDIS_OP_NdisAllocatePacket,alloc,3) && rd(0,out+4,&packet,4) && packet);
+    assert(svc(NDIS_OP_NdisPacketPoolUsage,&pool,1)==1 && svc(NDIS_OP_NdisGetPoolFromPacket,&packet,1)==pool);
+    uint32_t big[5]={out,out+4,0x10000,0,0};assert(!svc(NDIS_OP_NdisAllocatePacketPoolEx,big,5) && rd(0,out,&status,4) && status==NDIS_RESOURCES);
+    uint32_t clamp[5]={out,out+4,0xff00,0x200,0},clamped;
+    assert(!svc(NDIS_OP_NdisAllocatePacketPoolEx,clamp,5) && rd(0,out,&status,4) && !status && rd(0,out+4,&clamped,4));
+    for(unsigned i=0;i<16;i++) if(ns.pool[i].live && ns.pool[i].handle==clamped) assert(ns.pool[i].maximum==0xffff);
+    uint32_t wide[4]={out,out+4,256,16};assert(!svc(NDIS_OP_NdisAllocatePacketPool,wide,4) && rd(0,out,&status,4) && !status);
+    uint32_t none[5]={out,out+4,0,0,0},empty;
+    assert(!svc(NDIS_OP_NdisAllocatePacketPoolEx,none,5) && rd(0,out,&status,4) && !status && rd(0,out+4,&empty,4) && empty);
+    uint32_t from_empty[3]={out,out+4,empty};assert(!svc(NDIS_OP_NdisAllocatePacket,from_empty,3) && rd(0,out,&status,4) && status==NDIS_RESOURCES);
+    /* Buffers and chains. */
+    uint32_t bp[3]={out,out+4,8},bpool;assert(!svc(NDIS_OP_NdisAllocateBufferPool,bp,3) && rd(0,out+4,&bpool,4));
+    uint32_t data=ndis_nt_pool(&r,0,8192,2);
+    uint8_t bytes[64];for(unsigned i=0;i<64;i++) bytes[i]=(uint8_t)i;assert(wr(0,data,bytes,64));
+    uint32_t b[3]={r19_buffer(bpool,data,10),r19_buffer(bpool,data+10,20),r19_buffer(bpool,data+4090,30)};
+    r19_chain(packet,b,3);
+    uint32_t first[5]={packet,out,out+4,out+8,out+12},v[4];
+    assert(!svc(NDIS_OP_NdisGetFirstBufferFromPacket,first,5) && rd(0,out,v,16) && v[0]==b[0] && v[1]==data && v[2]==10 && v[3]==60);
+    uint32_t safe[6]={packet,out,out+4,out+8,out+12,32};
+    assert(!svc(NDIS_OP_NdisGetFirstBufferFromPacketSafe,safe,6) && rd(0,out,v,16) && v[0]==b[0] && v[3]==60);
+    assert(svc(NDIS_OP_NdisBufferVirtualAddress,&b[1],1)==data+10);
+    uint32_t span[2]={b[2],out};assert(!svc(NDIS_OP_NdisGetBufferPhysicalArraySize,span,2) && rd(0,out,v,4) && v[0]==2); /* crosses a page */
+    span[0]=b[0];assert(!svc(NDIS_OP_NdisGetBufferPhysicalArraySize,span,2) && rd(0,out,v,4) && v[0]==1);
+    /* Copy 25 bytes from offset 5 of the 10+20+30 chain into a packet of two
+     * 16-byte buffers at offset 3: both chains are crossed. */
+    uint32_t packet2;assert(!svc(NDIS_OP_NdisAllocatePacket,alloc,3) && rd(0,out+4,&packet2,4));
+    uint32_t target=ndis_nt_pool(&r,0,64,3);uint8_t fill[64];memset(fill,0xee,64);assert(wr(0,target,fill,64));
+    uint32_t c[2]={r19_buffer(bpool,target,16),r19_buffer(bpool,target+32,16)};r19_chain(packet2,c,2);
+    uint32_t copy[6]={packet2,3,25,packet,5,out};
+    assert(!svc(NDIS_OP_NdisCopyFromPacketToPacket,copy,6) && rd(0,out,v,4) && v[0]==25);
+    uint8_t got[64];assert(rd(0,target,got,64));
+    assert(got[2]==0xee && got[3]==5 && got[7]==9 && got[8]==10 && got[15]==17 && got[16]==0xee && got[32]==18 && got[43]==29 && got[44]==0xee);
+    uint32_t copy_safe[7]={packet2,0,100,packet,58,out,32};
+    assert(!svc(NDIS_OP_NdisCopyFromPacketToPacketSafe,copy_safe,7) && rd(0,out,v,4) && v[0]==2); /* the source's last two bytes */
+    copy_safe[4]=60;assert(!svc(NDIS_OP_NdisCopyFromPacketToPacketSafe,copy_safe,7) && rd(0,out,v,4) && v[0]==0); /* offset past the chain */
+    /* NdisUnchainBufferAtBack: tail moves back, the last buffer leaves. */
+    uint32_t unchain[2]={packet,out};struct ndis_packet32 pk;
+    assert(!svc(NDIS_OP_NdisUnchainBufferAtBack,unchain,2) && rd(0,out,v,4) && v[0]==b[2]);
+    assert(rd(0,packet,&pk,56) && pk.head==b[0] && pk.tail==b[1] && !pk.valid);
+    struct ndis_nt_mdl32 m;assert(rd(0,b[1],&m,sizeof(m)) && !m.next);
+    assert(!svc(NDIS_OP_NdisUnchainBufferAtBack,unchain,2) && rd(0,out,v,4) && v[0]==b[1]);
+    assert(!svc(NDIS_OP_NdisUnchainBufferAtBack,unchain,2) && rd(0,out,v,4) && v[0]==b[0] && rd(0,packet,&pk,56) && !pk.head && !pk.tail);
+    assert(!svc(NDIS_OP_NdisUnchainBufferAtBack,unchain,2) && rd(0,out,v,4) && !v[0]);
+    /* Strings. */
+    uint32_t text=ndis_nt_pool(&r,0,16,4),str=ndis_nt_pool(&r,0,8,5),ustr=ndis_nt_pool(&r,0,8,6);
+    assert(wr(0,text,"Net\xe9",5));
+    uint32_t ia[2]={str,text};assert(!svc(NDIS_OP_NdisInitAnsiString,ia,2));
+    struct ndis_nt_string s8;assert(rd(0,str,&s8,8) && s8.length==4 && s8.maximum==5 && s8.buffer==text);
+    uint32_t is[2]={ustr,text};assert(!svc(NDIS_OP_NdisInitializeString,is,2));
+    struct ndis_nt_string su;assert(rd(0,ustr,&su,8) && su.length==8 && su.maximum==10 && su.buffer);
+    uint16_t w[5];assert(rd(0,su.buffer,w,10) && w[0]=='N' && w[3]==0xe9 && !w[4]);
+    uint32_t fixed=ndis_nt_pool(&r,0,8,7);struct ndis_nt_string sf={0,4,ndis_nt_pool(&r,0,4,8)};assert(wr(0,fixed,&sf,8));
+    uint32_t a2u[2]={fixed,str};assert(svc(NDIS_OP_NdisAnsiStringToUnicodeString,a2u,2)==0x80000005u); /* too small */
+    sf.maximum=10;sf.buffer=ndis_nt_pool(&r,0,10,9);assert(wr(0,fixed,&sf,8));
+    assert(!svc(NDIS_OP_NdisAnsiStringToUnicodeString,a2u,2) && rd(0,fixed,&sf,8) && sf.length==8);
+    uint32_t iu[2]={str,su.buffer};assert(!svc(NDIS_OP_NdisInitUnicodeString,iu,2));
+    assert(rd(0,str,&s8,8) && s8.length==8 && s8.maximum==10 && s8.buffer==su.buffer);
+    /* Up time in milliseconds of the monotonic clock. */
+    uint64_t saved=now;now=987654321ull;assert(!svc(NDIS_OP_NdisGetSystemUpTime,&out,1) && rd(0,out,v,4) && v[0]==98765);now=saved;
+    /* NdisMRemoveMiniport records the request (installed.c halts). */
+    unsigned before=records;assert(svc(NDIS_OP_NdisMRemoveMiniport,&mp.adapter,1)==NDIS_SUCCESS && mp.remove_requested && records==before+1);
+    assert(svc(NDIS_OP_NdisMRemoveMiniport,&mp.adapter,1)==NDIS_SUCCESS && records==before+1 && h.state==NDIS_HOST_LIVE);
+    puts("PASS NDIS round 19: PacketPoolEx/usage/pool-of-packet, wide and empty pools, first buffer, virtual address, span, "
+         "copy across chains, unchain at back, ANSI/Unicode init and conversion, up time, NdisMRemoveMiniport");
+    for(unsigned fault=0;fault<5;fault++) {
+        mp_setup(false);out=ndis_nt_pool(&r,0,32,1);
+        if(fault==0) { uint32_t foreign=0x20f000;assert(svc(NDIS_OP_NdisPacketPoolUsage,&foreign,1)==NDIS_FAILURE); }
+        if(fault==1) { uint32_t forged=ndis_nt_pool(&r,0,28,1);assert(svc(NDIS_OP_NdisBufferVirtualAddress,&forged,1)==NDIS_FAILURE); }
+        if(fault==2) { uint32_t a[4]={out,out+4,4,16},pl,pk2;assert(!svc(NDIS_OP_NdisAllocatePacketPool,a,4) && rd(0,out+4,&pl,4));
+                       uint32_t al[3]={out,out+4,pl};assert(!svc(NDIS_OP_NdisAllocatePacket,al,3) && rd(0,out+4,&pk2,4));
+                       uint32_t bpa[3]={out,out+4,4},bpl;assert(!svc(NDIS_OP_NdisAllocateBufferPool,bpa,3) && rd(0,out+4,&bpl,4));
+                       uint32_t d=ndis_nt_pool(&r,0,16,1),x=r19_buffer(bpl,d,16),y=r19_buffer(bpl,d,8),chain[2]={x,y};
+                       r19_chain(pk2,chain,2);struct ndis_nt_mdl32 my;assert(rd(0,y,&my,sizeof(my)));my.next=x;assert(wr(0,y,&my,sizeof(my))); /* cycle */
+                       uint32_t f[5]={pk2,out,out+4,out+8,out+12};assert(svc(NDIS_OP_NdisGetFirstBufferFromPacket,f,5)==NDIS_FAILURE); }
+        if(fault==3) { uint32_t wrong=mp.adapter+4;assert(svc(NDIS_OP_NdisMRemoveMiniport,&wrong,1)==NDIS_FAILURE); }
+        if(fault==4) { uint32_t a[2]={out,0xbffffff0};assert(svc(NDIS_OP_NdisInitAnsiString,a,2)==NDIS_FAILURE); }
+        assert(h.state==NDIS_HOST_QUARANTINED);
+    }
+    puts("PASS NDIS round 19 faults: foreign pool, untracked buffer, buffer cycle, foreign adapter handle, unreadable string");
+}
 static void power_sleep_test(void)
 {
     mp_setup(false);
@@ -866,7 +970,7 @@ static void legacy_registration(void)
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

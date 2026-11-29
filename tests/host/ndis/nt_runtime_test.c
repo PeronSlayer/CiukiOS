@@ -29,7 +29,9 @@ static uint64_t call(const char *name,const uint32_t *args,unsigned count)
     for(unsigned i=0;i<veneer_count;i++) if(!strcmp(veneers[i].symbol->name,name)) {
         uint32_t offset=veneers[i].address-0x500000;
         memcpy(memory+0x6000,args,count*4);
-        return ndis_nt_service(&services,pe_u32(veneer_page+offset+6),0x206000);
+        /* mov ebx,imm32 (trap veneers) or push imm8 (the native lookaside delete loop). */
+        uint32_t op=veneer_page[offset+5]==0x6a?veneer_page[offset+6]:pe_u32(veneer_page+offset+6);
+        return ndis_nt_service(&services,op,0x206000);
     }
     assert(0);return 0;
 }
@@ -149,10 +151,15 @@ static void equality_tests(void)
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==54);
+    /* Round 19: 99 functions (one native body spans two slots) and KeTickCount. */
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==100);
+    static const char *const natives[]={"_allshl","_allshr","_aullshr","memcpy","memset","strlen","InterlockedExchange",
+        "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList"};
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
+        bool native=false;for(unsigned k=0;k<sizeof(natives)/sizeof(natives[0]);k++) native|=!strcmp(natives[k],veneers[i].symbol->name);
         if(veneers[i].symbol->kind==NDIS_DATA) assert(veneers[i].address==0x501000 && veneers[i].bytes==12);
+        else if(native) assert(veneers[i].bytes>=5 && veneers[i].bytes<=64 && (veneers[i].address-0x500000)%32==0);
         else assert(veneer_page[veneers[i].address-0x500000]==0x53);
         for(unsigned j=0;j<i;j++) assert(strcmp(veneers[i].symbol->name,veneers[j].symbol->name));
     }
@@ -873,6 +880,201 @@ static void pool_growth_tests(void)
     puts("PASS NT expansion pool: Yukon 147,652-byte context, initial arena then expansion pages, records grown, "
          "run-local MDL/DMA physical, quota NULL, runs returned, views keep runs, retained uncertain runs");
 }
+/* ---- fx-ndis round 19 services -------------------------------------- */
+static uint32_t put_bytes(const void *data,uint32_t bytes)
+{ uint32_t at=ndis_nt_pool(&r,0,bytes,0x31397231);assert(at && wr(0,at,data,bytes));return at; }
+static uint32_t put_text(const char *text) { return put_bytes(text,(uint32_t)strlen(text)+1); }
+static uint32_t put_wide(const char *text)
+{
+    uint16_t w[128];unsigned n=0;
+    for(;text[n];n++) w[n]=(uint8_t)text[n];
+    w[n]=0;return put_bytes(w,(n+1)*2);
+}
+static char debug_text[NDIS_NT_DEBUG_TEXT];static unsigned debug_count;
+static void debug_sink(void *c,const char *text) { (void)c;snprintf(debug_text,sizeof(debug_text),"%s",text);debug_count++; }
+static uint32_t port_words[8];static unsigned port_reads,port_writes;
+static uint32_t buffer_port(void *ctx,uint32_t address,unsigned width,bool write,uint32_t value,bool *ok)
+{
+    (void)ctx;*ok=address==0x3000 && width==2;
+    if(!*ok) return 0;
+    if(write) { port_words[port_writes++%8]=value;return 0; }
+    return 0x1100+port_reads++;
+}
+static uint64_t printf_call(const char *name,const uint32_t *args,unsigned count,char *out,unsigned capacity,uint32_t buffer)
+{
+    memset(memory+(buffer-0x200000),'#',capacity);
+    uint64_t result=call(name,args,count);
+    memcpy(out,memory+(buffer-0x200000),capacity);return result;
+}
+static void round19_tests(void)
+{
+    setup();debug_count=0;port_reads=port_writes=0;
+    services=(struct ndis_nt_services){.runtime=&r,.port=buffer_port,.mmio=mmio,.stall=stall,.classify=fake_classify,
+        .install=fake_install,.refused=fake_refused,.veneer_base=0x500000,.tick_address=0,.debug=debug_sink};
+    memset(firmware_views,0,sizeof(firmware_views));view_refusals=0;
+    uint32_t args[12];
+    /* 64-bit helpers: _allrem takes the dividend's sign; unsigned forms. */
+    args[0]=(uint32_t)-23;args[1]=UINT32_MAX;args[2]=5;args[3]=0;assert((int64_t)call("_allrem",args,4)==-3);
+    args[0]=23;args[1]=0;args[2]=(uint32_t)-5;args[3]=UINT32_MAX;assert(call("_allrem",args,4)==3);
+    args[0]=0;args[1]=0x80000000u;args[2]=UINT32_MAX;args[3]=UINT32_MAX;assert(call("_allrem",args,4)==0); /* INT64_MIN % -1 */
+    args[0]=0x89abcdefu;args[1]=0x01234567u;args[2]=1000000007u;args[3]=0;
+    assert(call("_aulldiv",args,4)==0x0123456789abcdefull/1000000007ull);
+    assert(call("_aullrem",args,4)==0x0123456789abcdefull%1000000007ull);
+    args[0]=UINT32_MAX;args[1]=UINT32_MAX;args[2]=0;args[3]=1;assert(call("_aulldiv",args,4)==UINT32_MAX && call("_aullrem",args,4)==UINT32_MAX);
+    /* Pool: tags, cache alignment, zero bytes, ExFreePool. */
+    args[0]=4;args[1]=40;args[2]=0x6b6f6f4c;uint32_t aligned=(uint32_t)call("ExAllocatePoolWithTag",args,3);
+    assert(aligned && !(aligned&63) && ndis_nt_allocation_at(&r,aligned)->tag==0x6b6f6f4c);
+    args[0]=0;args[1]=0;uint32_t tiny=(uint32_t)call("ExAllocatePoolWithTag",args,3);assert(tiny && ndis_nt_allocation_at(&r,tiny));
+    args[0]=tiny;assert(call("ExFreePool",args,1)==0 && !ndis_nt_allocation_at(&r,tiny));
+    args[0]=aligned;assert(call("ExFreePool",args,1)==0);
+    /* Lookaside list: the x86 NPAGED_LOOKASIDE_LIST header, defaults to the
+     * pool veneers; the delete step pops one entry with Free in EDX. */
+    uint32_t list=ndis_nt_pool(&r,0,80,9);memset(memory+(list-0x200000),0xa5,80);
+    args[0]=list;args[1]=0;args[2]=0;args[3]=0;args[4]=96;args[5]=0x6c6e7452;args[6]=32;
+    assert(call("ExInitializeNPagedLookasideList",args,7)==0);
+    uint8_t l[80];assert(rd(0,list,l,80));
+    assert(!pe_u32(l) && !pe_u32(l+4) && pe_u16(l+8)==4 && pe_u16(l+10)==256 && !pe_u32(l+12) && !pe_u32(l+16) && !pe_u32(l+20) && !pe_u32(l+24));
+    assert(pe_u32(l+28)==0 && pe_u32(l+32)==0x6c6e7452 && pe_u32(l+36)==96);
+    uint32_t allocate=0,free_routine=0;
+    for(unsigned i=0;i<veneer_count;i++) {
+        if(!strcmp(veneers[i].symbol->name,"ExAllocatePoolWithTag")) allocate=veneers[i].address;
+        if(!strcmp(veneers[i].symbol->name,"ExFreePool")) free_routine=veneers[i].address;
+    }
+    assert(pe_u32(l+40)==allocate && pe_u32(l+44)==free_routine && pe_u32(l+48)==list+48 && pe_u32(l+52)==list+48);
+    assert(pe_u32(l+64)==0xa5a5a5a5u && pe_u32(l+72)==0xa5a5a5a5u); /* Future and the obsolete lock untouched */
+    uint32_t e1=ndis_nt_pool(&r,0,96,1),e2=ndis_nt_pool(&r,0,96,1);
+    args[0]=list;args[1]=e1;assert(call("ExInterlockedPushEntrySList",args,2)==0);
+    args[1]=e2;assert(call("ExInterlockedPushEntrySList",args,2)==e1);
+    args[0]=list;uint64_t step=call("ExDeleteNPagedLookasideList",args,1);
+    assert((uint32_t)step==e2 && (uint32_t)(step>>32)==free_routine);
+    step=call("ExDeleteNPagedLookasideList",args,1);assert((uint32_t)step==e1);
+    assert(call("ExDeleteNPagedLookasideList",args,1)==0);
+    args[0]=list;args[1]=0x401111;args[2]=0x402222;args[3]=0x10;assert(call("ExInitializeNPagedLookasideList",args,7)==0);
+    assert(rd(0,list,l,80) && pe_u32(l+40)==0x401111 && pe_u32(l+44)==0x402222 && pe_u32(l+28)==0x10);
+    /* ExInterlocked SList at an address only 4-aligned (the Ex forms take any). */
+    uint32_t head=ndis_nt_pool(&r,0,16,2)+4;uint8_t zero8[8]={0};assert(wr(0,head,zero8,8));
+    args[0]=head;args[1]=e1;assert(call("ExInterlockedPushEntrySList",args,2)==0);
+    args[1]=0;assert(call("ExInterlockedPopEntrySList",args,2)==e1 && call("ExInterlockedPopEntrySList",args,2)==0);
+    /* Time: KeQuerySystemTime (time of day), KeQueryTickCount (clock, then the
+     * tick page), KeQueryPerformanceCounter (100 ns, 10 MHz). */
+    uint32_t t=ndis_nt_pool(&r,0,16,3),value[3];
+    args[0]=t;assert(call("KeQuerySystemTime",args,1)==0 && rd(0,t,value,8) && ((uint64_t)value[1]<<32|value[0])==wall+5);
+    now=123456789ull;assert(call("KeQueryTickCount",args,1)==0 && rd(0,t,value,8) && value[0]==12345 && !value[1]);
+    uint32_t tick=ndis_nt_pool(&r,0,12,4),tick_data[3]={777,1,1};assert(wr(0,tick,tick_data,12));services.tick_address=tick;
+    assert(call("KeQueryTickCount",args,1)==0 && rd(0,t,value,8) && value[0]==777 && value[1]==1);
+    assert(call("KeQueryPerformanceCounter",args,1)==now && rd(0,t,value,8) && value[0]==10000000u && !value[1]);
+    args[0]=0;assert(call("KeQueryPerformanceCounter",args,1)==now);
+    /* IRQL: KeRaiseIrqlToDpcLevel returns the previous level. */
+    assert(call("KeRaiseIrqlToDpcLevel",args,0)==0 && h.irql==2);
+    args[0]=0;assert(call("KeLowerIrql",args,1)==0 && h.irql==0);
+    /* CRT. */
+    uint32_t text=put_text("a/b/c.sys"),ab=put_text("xxabcabd"),needle=put_text("abd"),empty=put_text("");
+    args[0]=text;args[1]='/';assert(call("strrchr",args,2)==text+3);
+    args[1]=0;assert(call("strrchr",args,2)==text+9);args[1]='z';assert(call("strrchr",args,2)==0);
+    args[1]=0x12f;assert(call("strrchr",args,2)==text+3); /* (char)c */
+    args[0]=ab;args[1]=needle;assert(call("strstr",args,2)==ab+5);
+    args[1]=empty;assert(call("strstr",args,2)==ab);args[1]=text;assert(call("strstr",args,2)==0);
+    uint32_t wsrc=put_wide("Ab\xe9z"),wdst=ndis_nt_pool(&r,0,16,5);
+    args[0]=wdst;args[1]=wsrc;assert(call("wcscpy",args,2)==wdst && !memcmp(memory+(wdst-0x200000),memory+(wsrc-0x200000),10));
+    args[0]=wdst;assert(call("_wcsupr",args,1)==wdst);
+    uint16_t up[5];assert(rd(0,wdst,up,10) && up[0]=='A' && up[1]=='B' && up[2]==0xc9 && up[3]=='Z' && !up[4]);
+    uint32_t wn=put_wide("B\xc9");args[0]=wdst;args[1]=wn;assert(call("wcsstr",args,2)==wdst+2);
+    args[0]=put_text(" \t-123x");assert(call("atoi",args,1)==(uint32_t)-123);
+    args[0]=put_text("+42");assert(call("atoi",args,1)==42);
+    args[0]=put_text("4294967297");assert(call("atoi",args,1)==1); /* wraps like MSVC's accumulation */
+    uint32_t cat=ndis_nt_pool(&r,0,16,6);assert(wr(0,cat,"ab",3));
+    args[0]=cat;args[1]=put_text("cdef");args[2]=2;assert(call("strncat",args,3)==cat && !strcmp((char *)memory+(cat-0x200000),"abcd"));
+    args[2]=100;assert(call("strncat",args,3)==cat && !strcmp((char *)memory+(cat-0x200000),"abcdcdef"));
+    /* printf family. */
+    char out[64];uint32_t buf=ndis_nt_pool(&r,0,64,7);
+    struct ndis_nt_string ustr={6,8,put_wide("NIC")},astr={4,5,put_text("Card")};
+    uint32_t us=put_bytes(&ustr,8),as=put_bytes(&astr,8);
+    uint32_t pa[12]={buf,put_text("%d|%5u|%-4x|%04X|%+d|% d"),(uint32_t)-42,7,0xab,0xbe,5,9};
+    assert(printf_call("sprintf",pa,8,out,40,buf)==25 && !memcmp(out,"-42|    7|ab  |00BE|+5| 9",26));
+    uint32_t pb[12]={buf,put_text("%s,%.2s,%ls,%S,%Z,%wZ,%c,%C"),put_text("hello"),put_text("xyz"),put_wide("wide"),put_wide("W"),as,us,'k','Q'};
+    assert(printf_call("sprintf",pb,10,out,40,buf)==28 && !memcmp(out,"hello,xy,wide,W,Card,NIC,k,Q",29));
+    uint32_t pc[12]={buf,put_text("%I64d %llx %#x %#o %p %.0d|%s|%%"),0xfffffffeu,UINT32_MAX,0x10,0,8,0x1234,0,0,0};
+    assert(printf_call("sprintf",pc,11,out,48,buf)==35 && !memcmp(out,"-2 10 0x8 011064 00000000 |(null)|%",36));
+    uint32_t pd[12]={buf,put_text("%*d|%-*d|%.*s"),4,7,3,8,2,put_text("abc")};
+    assert(printf_call("sprintf",pd,8,out,20,buf)==11 && !memcmp(out,"   7|8  |ab",12));
+    uint32_t pn[12]={buf,put_text("ab%ncd"),ndis_nt_pool(&r,0,4,8)};
+    assert(printf_call("sprintf",pn,3,out,8,buf)==4 && pe_u32(memory+(pn[2]-0x200000))==2);
+    uint32_t ps[12]={buf,5,put_text("%s"),put_text("1234")};
+    assert(printf_call("_snprintf",ps,4,out,8,buf)==4 && !memcmp(out,"1234",5)); /* shorter: NUL */
+    ps[3]=put_text("12345");assert(printf_call("_snprintf",ps,4,out,8,buf)==5 && !memcmp(out,"12345#",6)); /* exact: no NUL */
+    ps[3]=put_text("123456");assert(printf_call("_snprintf",ps,4,out,8,buf)==UINT32_MAX && !memcmp(out,"12345#",6)); /* cut: -1 */
+    uint32_t va=put_bytes((uint32_t[]){17,put_text("x")},8);
+    uint32_t pv[12]={buf,16,put_text("%u-%s"),va};
+    assert(printf_call("_vsnprintf",pv,4,out,8,buf)==4 && !memcmp(out,"17-x",5));
+    uint32_t pq[12]={put_text("adapter %s link %u\r\n"),put_text("rtl"),100};
+    assert(call("DbgPrint",pq,3)==0 && debug_count==1 && !strcmp(debug_text,"adapter rtl link 100"));
+    /* Counted strings. */
+    uint32_t ansi=ndis_nt_pool(&r,0,8,10),uni=ndis_nt_pool(&r,0,8,11);
+    args[0]=ansi;args[1]=put_text("Caf\xe9");assert(call("RtlInitAnsiString",args,2)==0);
+    struct ndis_nt_string got;assert(rd(0,ansi,&got,8) && got.length==4 && got.maximum==5 && got.buffer==args[1]);
+    args[1]=0;assert(call("RtlInitAnsiString",args,2)==0 && rd(0,ansi,&got,8) && !got.length && !got.maximum && !got.buffer);
+    args[1]=put_text("Caf\xe9");assert(call("RtlInitAnsiString",args,2)==0);
+    uint8_t zero[8]={0};assert(wr(0,uni,zero,8));
+    args[0]=uni;args[1]=ansi;args[2]=1;assert(call("RtlAnsiStringToUnicodeString",args,3)==0);
+    assert(rd(0,uni,&got,8) && got.length==8 && got.maximum==10 && got.buffer && ndis_nt_allocation_at(&r,got.buffer));
+    uint16_t wide[5];assert(rd(0,got.buffer,wide,10) && wide[0]=='C' && wide[3]==0xe9 && !wide[4]);
+    struct ndis_nt_string small={0,6,ndis_nt_pool(&r,0,6,12)};
+    uint32_t uni2=put_bytes(&small,8);args[0]=uni2;args[2]=0;assert(call("RtlAnsiStringToUnicodeString",args,3)==0x80000005u);
+    assert(rd(0,uni2,&got,8) && got.length==8 && got.maximum==6); /* Length written, nothing copied (ReactOS) */
+    args[0]=uni;args[1]=ansi;args[2]=1;assert(call("RtlAnsiStringToUnicodeString",args,3)==0);
+    uint16_t odd[3]={'a',0x3a9,'b'};struct ndis_nt_string ow={6,6,put_bytes(odd,6)};uint32_t owd=put_bytes(&ow,8);
+    struct ndis_nt_string ad={0,0,0};uint32_t adst=put_bytes(&ad,8);
+    args[0]=adst;args[1]=owd;args[2]=1;assert(call("RtlUnicodeStringToAnsiString",args,3)==0);
+    assert(rd(0,adst,&got,8) && got.length==3 && got.maximum==4 && !memcmp(memory+(got.buffer-0x200000),"a?b",4)); /* default char */
+    struct ndis_nt_string ap={0,3,ndis_nt_pool(&r,0,3,13)};uint32_t apd=put_bytes(&ap,8);
+    args[0]=apd;args[2]=0;assert(call("RtlUnicodeStringToAnsiString",args,3)==0x80000005u);
+    assert(rd(0,apd,&got,8) && got.length==2 && !memcmp(memory+(ap.buffer-0x200000),"a?",3)); /* partial copy */
+    args[0]=uni;assert(call("RtlFreeUnicodeString",args,1)==0 && rd(0,uni,&got,8) && !got.length && !got.buffer);
+    assert(call("RtlFreeUnicodeString",args,1)==0); /* NULL buffer: nothing */
+    struct ndis_nt_string num={10,10,put_wide(" -0x1F")};uint32_t nd=put_bytes(&num,8),nv=ndis_nt_pool(&r,0,4,14);
+    args[0]=nd;args[1]=16;args[2]=nv;assert(call("RtlUnicodeStringToInteger",args,3)==0 && pe_u32(memory+(nv-0x200000))==0);
+    num.buffer=put_wide(" -0x1F");num.length=12;assert(wr(0,nd,&num,8));
+    args[1]=0;assert(call("RtlUnicodeStringToInteger",args,3)==0 && pe_u32(memory+(nv-0x200000))==(uint32_t)-31);
+    args[1]=7;assert(call("RtlUnicodeStringToInteger",args,3)==0xc000000du);
+    args[1]=10;args[2]=0;assert(call("RtlUnicodeStringToInteger",args,3)==0xc0000005u);
+    /* Port buffers through the port grant check. */
+    uint16_t words[3]={0x11,0x22,0x33};uint32_t pbuf=put_bytes(words,6);
+    args[0]=0x3000;args[1]=pbuf;args[2]=3;assert(call("WRITE_PORT_BUFFER_USHORT",args,3)==0 && port_writes==3 && port_words[2]==0x33);
+    assert(call("READ_PORT_BUFFER_USHORT",args,3)==0 && rd(0,pbuf,words,6) && words[0]==0x1100 && words[2]==0x1102);
+    /* MmMapIoSpace: own BAR read-write, firmware read-only, other RAM refused. */
+    args[0]=0xfe000010;args[1]=0;args[2]=0x100;args[3]=0;uint32_t bar=(uint32_t)call("MmMapIoSpace",args,4);
+    assert(bar==NDIS_NT_VIEW_BASE+0x10 && firmware_views[0].live && firmware_views[0].kind==NDIS_NT_VIEW_BAR && firmware_views[0].write);
+    args[0]=0xf0000;args[2]=0x10;uint32_t bios=(uint32_t)call("MmMapIoSpace",args,4);
+    assert(bios && firmware_views[1].kind==NDIS_NT_VIEW_FIRMWARE && !firmware_views[1].write);
+    args[0]=0x100000;assert(call("MmMapIoSpace",args,4)==0 && view_refusals==1);
+    args[0]=0;args[1]=1;assert(call("MmMapIoSpace",args,4)==0); /* above 4 GiB */
+    args[0]=bar;args[1]=0x100;assert(call("MmUnmapIoSpace",args,2)==0 && !firmware_views[0].live);
+    args[0]=bios;args[1]=0x10;assert(call("MmUnmapIoSpace",args,2)==0 && !firmware_views[1].live);
+    assert(ndis_host_live(&h));
+    puts("PASS NT round 19 services: 64-bit helpers, pool types, lookaside header/delete steps, Ex SLists, time/tick/counter, "
+         "IRQL, CRT strings, printf family, DbgPrint, counted strings, port buffers, MmMapIoSpace");
+    /* Contained faults. */
+    for(unsigned bad=0;bad<9;bad++) {
+        setup();services=(struct ndis_nt_services){.runtime=&r,.port=buffer_port,.veneer_base=0x500000};
+        uint32_t x[8]={0};uint64_t result=0;
+        switch(bad) {
+        case 0:x[0]=1;result=call("_aullrem",x,4);break;                                   /* divide by zero */
+        case 1:x[0]=0xbffffff0;result=call("ExInterlockedPopEntrySList",x,2);break;       /* unreadable header */
+        case 2:x[0]=0x500000;x[1]=put_text("%f");result=call("sprintf",x,2);break;          /* floating point */
+        case 3:x[0]=0x3001;x[1]=ndis_nt_pool(&r,0,8,1);x[2]=1;result=call("READ_PORT_BUFFER_USHORT",x,3);break; /* no grant */
+        case 4:x[0]=0x3000;x[1]=0xbffffff0;x[2]=64;result=call("READ_PORT_BUFFER_USHORT",x,3);break; /* buffer */
+        case 5:{ uint8_t big[64];memset(big,'a',sizeof(big));
+                 for(unsigned k=0x8000;k<sizeof(memory);k+=64) memcpy(memory+k,big,64); /* unterminated to the end */
+                 x[0]=0x208000;result=call("strrchr",x,2);break; }
+        case 6:x[0]=ndis_nt_pool(&r,0,80,1);h.irql=3;result=call("ExInitializeNPagedLookasideList",x,7);break;
+        case 7:services.veneer_base=0;x[0]=ndis_nt_pool(&r,0,80,1);result=call("ExInitializeNPagedLookasideList",x,7);break;
+        case 8:x[0]=0xdead0;result=call("ExFreePool",x,1);break;                           /* not an allocation */
+        }
+        (void)result;assert(!ndis_host_live(&h) && h.state==NDIS_HOST_QUARANTINED);
+    }
+    puts("PASS NT round 19 faults: divide by zero, unreadable SList, %f, unowned port, port buffer, unterminated string, "
+         "lookaside IRQL/veneer table, foreign ExFreePool quarantine the host");
+}
 int main(int argc,char **argv)
 {
     equality_tests();
@@ -928,6 +1130,7 @@ int main(int argc,char **argv)
     setup();assert(ndis_nt_raise(&r,2,&old));assert(!ndis_nt_pool(&r,1,8,1) && image.quarantined);
     setup();assert(ndis_nt_raise(&r,2,&old));assert(ndis_nt_wait(&r,0x200100,0)==NDIS_NT_INVALID && image.quarantined);
     service_tests();
+    round19_tests();
     power_tests();
     section_tests();
     callback_object_tests();

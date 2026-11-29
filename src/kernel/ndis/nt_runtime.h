@@ -162,6 +162,9 @@ int ndis_nt_lock_init(struct ndis_nt_runtime *,uint32_t address);
 int ndis_nt_lock(struct ndis_nt_runtime *,uint32_t address,bool at_dpc,uint8_t *old);
 int ndis_nt_unlock(struct ndis_nt_runtime *,uint32_t address,bool at_dpc,uint8_t old);
 uint32_t ndis_nt_pool(struct ndis_nt_runtime *,uint32_t type,uint32_t bytes,uint32_t tag);
+/* fx-ndis round 19: the same pool with a minimum alignment (a power of two
+ * from 8 to 4096; ExAllocatePoolWithTag's cache-aligned pool types). */
+uint32_t ndis_nt_pool_aligned(struct ndis_nt_runtime *,uint32_t type,uint32_t bytes,uint32_t tag,uint32_t alignment);
 int ndis_nt_free(struct ndis_nt_runtime *,uint32_t address);
 /* Enable expansion at [window, window+bytes): page aligned, outside the
  * initial arena, at most NDIS_NT_POOL_WINDOW_LIMIT. Requires ops.grow/shrink. */
@@ -244,4 +247,16 @@ uint32_t ndis_nt_host_pool(struct ndis_nt_runtime *,uint32_t bytes,uint32_t tag)
 void ndis_nt_host_free(struct ndis_nt_runtime *,uint32_t address);
 /* A void foreign call (NT DPC, work item, notification) returned. */
 bool ndis_nt_void_done(struct ndis_nt_runtime *,uint32_t token);
+/* fx-ndis round 19: counted strings (ReactOS sdk/lib/rtl/unicode.c
+ * semantics, the system ANSI code page). Init: 1, or 0 after a contained
+ * fault. Conversions return the NTSTATUS with *ok, or 0 with !*ok after a
+ * contained fault. */
+uint16_t ndis_nt_upcase(uint16_t);
+int ndis_nt_ansi_init(struct ndis_nt_runtime *,uint32_t dest,uint32_t source);
+int ndis_nt_unicode_init(struct ndis_nt_runtime *,uint32_t dest,uint32_t source);
+uint32_t ndis_nt_ansi_to_unicode(struct ndis_nt_runtime *,uint32_t dest,uint32_t source,bool allocate,bool *ok);
+uint32_t ndis_nt_unicode_to_ansi(struct ndis_nt_runtime *,uint32_t dest,uint32_t source,bool allocate,bool *ok);
+uint32_t ndis_nt_initialize_string(struct ndis_nt_runtime *,uint32_t dest,uint32_t ansi_text,bool *ok);
+uint32_t ndis_nt_uptime_ms(struct ndis_nt_runtime *);
+int ndis_nt_unicode_free(struct ndis_nt_runtime *,uint32_t string);
 #endif
