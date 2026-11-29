@@ -160,7 +160,41 @@ uint32_t w16_tt_realize(struct w16_host *, const uint8_t *lf16, uint32_t xform, 
 void w16_tt_release(struct w16_host *, uint16_t selector);
 int w16_tt_is_engine(struct w16_host *, uint16_t selector);
 uint32_t w16_tt_engine(struct w16_host *, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value);
+/* fx-pointprint c31: the LOGFONT16 of the DC's current logical font (what GDI.311 GetFontData reads for that DC). */
+void w16prn_logfont16(const struct w16prn *, uint8_t lf[50]);
 uint32_t w16prn_close(struct w16prn *);
+/* fx-pointprint c31 (prndata.c): the printer data of GDI.281 DrvSetPrinterData / GDI.282 DrvGetPrinterData for the printer
+ * this host serves: "Default DevMode", "Printer Driver" (the model) and the driver's PrinterDriverData values (the names
+ * Windows 98 SE's GDI.EXE uses). The embedder owns the store and sets w16_host.printer_data; bounded as below. */
+#define W16_PD_DEFAULT_DEVMODE 1u       /* INT_PD_DEFAULT_DEVMODE (Wine include/wine/wingdi16.h) */
+#define W16_PD_DEFAULT_MODEL 2u         /* INT_PD_DEFAULT_MODEL */
+#define W16_PD_VALUES 64u
+#define W16_PD_NAME 64u
+#define W16_PD_DATA_MAX 16384u
+#define W16_PD_POOL 131072u
+#define W16_PD_DEVMODE_MAX 8192u
+#define W16_PD_FILE_MAX (12u + W16_PD_VALUES * (2u + W16_PD_NAME + 8u) + W16_PD_POOL)
+struct w16_printer_data {
+    char printer[128], model[32];
+    uint8_t devmode[W16_PD_DEVMODE_MAX];
+    uint32_t devmode_bytes;
+    struct { char name[W16_PD_NAME]; uint32_t type, offset, bytes; uint8_t used; } values[W16_PD_VALUES];
+    uint8_t pool[W16_PD_POOL];
+    uint32_t pool_used;
+    uint8_t changed, devmode_changed;   /* a driver set a named value / the default DEVMODE during this run */
+    /* optional: told of every GDI.281/282 call (set, the integer profile or the name, the Win32 result); host tests */
+    void (*observe)(void *, int set, uint16_t id, const char *profile, uint32_t result);
+    void *observe_cookie;
+};
+void w16_pd_init(struct w16_printer_data *, const char *printer, const char *model);
+uint32_t w16_pd_set_devmode(struct w16_printer_data *, const uint8_t *, uint32_t);
+uint32_t w16_pd_put(struct w16_printer_data *, const char *name, uint32_t type, const uint8_t *data, uint32_t n);
+uint32_t w16_pd_get(const struct w16_printer_data *, const char *printer, uint16_t profile_id, const char *profile,
+                    uint32_t *type, uint8_t *data, uint32_t capacity, uint32_t *needed);
+uint32_t w16_pd_set(struct w16_printer_data *, const char *printer, uint16_t profile_id, const char *profile, uint32_t type,
+                    const uint8_t *data, uint32_t n);
+uint32_t w16_pd_load(struct w16_printer_data *, const uint8_t *, uint32_t);
+uint32_t w16_pd_save(const struct w16_printer_data *, uint8_t *, uint32_t, uint32_t *);
 /* fx-pointprint c30: the printer's Setup (prndrv.c): w16prn_load loads the driver without Enable; w16prn_setup shows the
  * driver's dialog through ExtDeviceMode(DM_COPY | DM_PROMPT [| DM_MODIFY with `in`, the stored default DEVMODE]) or, for a
  * Windows 3.0 driver, DeviceMode; *accepted 1 on OK with the new DEVMODE in out (*out_bytes; 0 from DeviceMode), 0 on

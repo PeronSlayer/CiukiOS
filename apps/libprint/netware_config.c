@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * fx-pointprint round c26: see netware_config.h. */
+ * fx-pointprint round c26 (registry values of the drive and the script settled in round c31): see netware_config.h. */
 #include "netware_config.h"
 #include <errno.h>
 #include <stdio.h>
@@ -71,13 +71,10 @@ int cp_nw_config_read(const struct cp_order_reader *r, struct cp_nw_config *out)
     if (!r || !r->read) return -EINVAL;
     struct cp_nw_config c; cp_nw_config_defaults(&c);
     if (!read_text(r, CP_NW_PROVIDER_KEY, CP_NW_SERVER_VALUE, c.preferred_server, sizeof(c.preferred_server)) && server_ok(c.preferred_server)) memcpy(out->preferred_server, c.preferred_server, sizeof(c.preferred_server));
-    char drive[8] = "";
-    if (!read_text(r, CP_NW_REDIR_KEY, CP_NW_DRIVE_VALUE, drive, sizeof(drive))) {
-        char d = drive[0]; if (d >= 'a' && d <= 'z') d = (char)(d - 32);
-        if (d >= 'A' && d <= 'Z' && (!drive[1] || (drive[1] == ':' && !drive[2]))) out->first_drive = d;
-    }
+    unsigned char drive = 0;                                                                     /* NWREDIR.VXD's one byte, A = 1; 0 or past Z is "not set" (the default) */
+    if (r->read(r->ctx, CP_NW_REDIR_KEY, CP_NW_DRIVE_VALUE, 3, &drive, 1) == 0 && drive >= 1 && drive <= 26) out->first_drive = (char)('A' + drive - 1);
     uint32_t script = 0;
-    if (r->read(r->ctx, CP_NW_REDIR_KEY, CP_NW_SCRIPT_VALUE, 2, &script, sizeof(script)) == 0 && script <= 1) out->login_script = script;
+    if (r->read(r->ctx, CP_NW_SCRIPT_KEY, CP_NW_SCRIPT_VALUE, 2, &script, sizeof(script)) == 0 && script <= 1) out->login_script = script;
     if (!read_text(r, CP_NW_REDIR_KEY, CP_NDS_TREE_VALUE, c.tree, sizeof(c.tree)) && tree_ok(c.tree)) memcpy(out->tree, c.tree, sizeof(c.tree));
     if (!read_text(r, CP_NW_REDIR_KEY, CP_NDS_CONTEXT_VALUE, c.context, sizeof(c.context)) && context_ok(c.context)) {
         char complete[PP_NDS_NAME_MAX];
@@ -97,12 +94,12 @@ int cp_nw_config_write(const struct cp_order_writer *w, const struct cp_nw_confi
     int e;
     if (!old || strcmp(old->preferred_server, now->preferred_server)) { e = put_text(w, CP_NW_PROVIDER_KEY, CP_NW_SERVER_VALUE, now->preferred_server); if (e) return e; }
     if (!old || old->first_drive != now->first_drive) {
-        char d[3] = { now->first_drive, ':', 0 };
-        e = w->write(w->ctx, CP_NW_REDIR_KEY, CP_NW_DRIVE_VALUE, 1, d, sizeof(d)); if (e) return e;
+        unsigned char d = (unsigned char)(now->first_drive - 'A' + 1);
+        e = w->write(w->ctx, CP_NW_REDIR_KEY, CP_NW_DRIVE_VALUE, 3, &d, 1); if (e) return e;
     }
     if (!old || old->login_script != now->login_script) {
         uint32_t v = now->login_script;
-        e = w->write(w->ctx, CP_NW_REDIR_KEY, CP_NW_SCRIPT_VALUE, 2, &v, sizeof(v)); if (e) return e;
+        e = w->write(w->ctx, CP_NW_SCRIPT_KEY, CP_NW_SCRIPT_VALUE, 2, &v, sizeof(v)); if (e) return e;
     }
     if (!old || strcmp(old->tree, now->tree)) { e = put_text(w, CP_NW_REDIR_KEY, CP_NDS_TREE_VALUE, now->tree); if (e) return e; }
     if (!old || strcmp(old->context, now->context)) {

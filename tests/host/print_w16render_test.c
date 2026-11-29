@@ -69,6 +69,9 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     /* fx-pointprint c29: the options /DEVMODE "<file>" (a Windows 3.1 DEVMODE of 68 bytes) and /POSTSCRIPT. */
     char devmode[512] = {0}; int postscript = 0;
     if (!strncmp(at, " /DEVMODE ", 10) && !(at = argument(at + 9, devmode, sizeof devmode))) _exit(9);
+    /* fx-pointprint c31: /DEFAULTDEVMODE "<file>", the printer's stored default as it is (GDI.282's "Default DevMode") */
+    char defaults[512] = {0};
+    if (!strncmp(at, " /DEFAULTDEVMODE ", 17) && !(at = argument(at + 16, defaults, sizeof defaults))) _exit(9);
     if (!strcmp(at, " /POSTSCRIPT")) { postscript = 1; at += 12; }
     if (*at) { fprintf(stderr, "host tail left: [%s]\n", at); _exit(4); }
     if (strcmp(image, path) || strcmp(device, "Authored Laser Printer")) _exit(5);
@@ -88,6 +91,12 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     else fprintf(f, "DEVICE %s %ld bytes of EMF on %s", title, (long)st.st_size, port);
     if (!postscript && dm_ok) fprintf(f, " dm %u %u %u", dm[40], dm[44], dm[46]);
     if (!postscript && dm_bytes > 68) fprintf(f, " extra %u density %u", (unsigned)(dm_bytes - 68), dm[70]);
+    if (!postscript && defaults[0]) {
+        unsigned char dd[256] = {0}; FILE *d = fopen(defaults, "rb"); if (!d) _exit(12);
+        size_t n = fread(dd, 1, sizeof(dd), d); fclose(d);
+        if (strcmp((char *)dd, "Authored Laser Printer")) _exit(13);
+        fprintf(f, " default %zu %u %u", n, dd[44], dd[46]);
+    }
     if (!postscript) fputc('\n', f);
     _exit(fclose(f) ? 8 : 0);
 }
@@ -228,7 +237,7 @@ int main(int argc, char **argv)
         id = cp_submit_emf(root, slot, "Defaults", emf, sizeof(emf), NULL, NULL); assert(id > 0);
         drain(); assert(spawns == before + 1);
         f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
-        snprintf(want, sizeof(want), "DEVICE Defaults %zu bytes of EMF on %s dm 3 1 1 extra 4 density 7\n", sizeof(emf), port_file);
+        snprintf(want, sizeof(want), "DEVICE Defaults %zu bytes of EMF on %s dm 3 1 1 extra 4 density 7 default 72 2 9\n", sizeof(emf), port_file);   /* c31: the stored default as it is */
         if (strcmp(text, want)) fprintf(stderr, "got [%s]\n", text);
         assert(!strcmp(text, want));                                       /* the job's portrait Letter over the stored landscape A4 */
         /* Another model's stored DEVMODE (a rebinding to another driver) is not given to this driver. */
@@ -236,7 +245,7 @@ int main(int argc, char **argv)
         assert(!unlink(port_file));
         id = cp_submit_emf(root, slot, "Other model", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
         f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
-        assert(strstr(text, " dm 3 1 1\n") && !strstr(text, "extra"));
+        assert(strstr(text, " dm 3 1 1\n") && !strstr(text, "extra") && !strstr(text, "default"));
         printf("PASS the printer's default DEVMODE reaches the driver under each job's page (another model's is not used)\n");
 
         /* The printer's Setup: the driver's dialog over the stored DEVMODE (/PRINTERSETUP), polled; OK stores the result. */

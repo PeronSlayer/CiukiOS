@@ -613,3 +613,6 @@
 {"GDI","GetRasterizerCaps","pw",313,6,'w',"gdi32.dll"},
 {"USER","SetSysColors","spp",181,10,'v',"user32.dll"},
 {"USER","GetSysColorBrush","s",281,2,'G',"user32.dll"},
+{"USER","FindWindowEx","WWaa",427,12,'W',"user32.dll"},
+{"KERNEL","GlobalSmartPageLock","w",230,2,'w',"kernel32.dll"},
+{"KERNEL","GlobalSmartPageUnlock","w",231,2,'w',"kernel32.dll"},

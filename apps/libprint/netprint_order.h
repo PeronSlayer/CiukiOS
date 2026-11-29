@@ -31,7 +31,8 @@ enum cp_provider cp_provider_order_resolve(const char *provider_order, const uin
  * host builds call the reader installed with cp_provider_order_reader. */
 struct cp_order_reader {
     void *ctx;
-    /* A REG_SZ (kind 1) or REG_DWORD (kind 2) value of HKLM: 0 (value in out, at most cap bytes with a NUL for text, 4 bytes for a DWORD), -ENOENT, or -errno. */
+    /* A REG_SZ (kind 1), a 4-byte number (kind 2: REG_DWORD, or a 4-byte REG_BINARY as Windows 9x's RegEntry::GetNumber accepts) or a REG_BINARY of exactly cap bytes (kind 3, fx-pointprint
+     * c31: NWREDIR.VXD's one-byte FirstNetworkDrive) value of HKLM: 0 (value in out, at most cap bytes with a NUL for text, 4 bytes for a number, cap bytes for binary), -ENOENT, or -errno. */
     int (*read)(void *ctx, const char *key, const char *value, int kind, void *out, size_t cap);
 };
 int cp_provider_order_read(const struct cp_order_reader *, enum cp_provider *first, int *source);

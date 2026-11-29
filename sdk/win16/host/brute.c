@@ -481,6 +481,51 @@ static uint32_t enum_objects(struct w16_host *h, unsigned task, const uint32_t *
     return answer;
 }
 
+/* ------------------------------------------------------------------ fx-pointprint c31: GDI.281/282 */
+/* A guest string of at most cap - 1 characters; the integer form (a selector of 0) gives *id and an empty string. */
+static int guest_text(struct w16_host *h, uint32_t far, char *out, unsigned cap, uint16_t *id)
+{
+    *id = 0; out[0] = 0;
+    if (!far) return 0;
+    if (!(far >> 16)) { *id = (uint16_t)far; return 1; }
+    for (unsigned k = 0; k < cap; k++) {
+        const uint8_t *c = w16_host_pointer(h, far + k, 1, 0);
+        if (!c || (far & 0xffffu) + k > 0xffffu) return 0;
+        out[k] = (char)*c;
+        if (!*c) return 1;
+    }
+    return 0;                                                       /* too long */
+}
+/* DrvSetPrinterData(lpPrinter, lpProfile, dwType, lpData, dwSize), DrvGetPrinterData(lpPrinter, lpProfile, lpType, lpData,
+ * cbData, lpNeeded): the store is the embedder's (prndata.c). Guest buffers are checked through their selectors. */
+static uint32_t printer_data(struct w16_host *h, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value)
+{
+    static const uint8_t w_set[] = {4, 4, 4, 4, 4}, w_get[] = {4, 4, 4, 4, 4, 4};
+    uint32_t v[6] = {0};
+    if (bytes != (ordinal == 281 ? 20u : 24u)) return 87;
+    unpack(raw, bytes, ordinal == 281 ? w_set : w_get, ordinal == 281 ? 5 : 6, v);
+    char printer[128], profile[W16_PD_NAME]; uint16_t printer_id, id;
+    if (!v[0] || !v[1] || !guest_text(h, v[0], printer, sizeof(printer), &printer_id) || printer_id ||
+        !guest_text(h, v[1], profile, sizeof(profile), &id)) { *value = 87; return 0; }
+    if (!h->printer_data) { *value = 1801; return 0; }               /* ERROR_INVALID_PRINTER_NAME: no printer is served */
+    if (ordinal == 281) {
+        const uint8_t *data = 0;
+        if (v[3]) { if (v[4] > W16_PD_DATA_MAX + W16_PD_DEVMODE_MAX || !(data = w16_host_pointer(h, v[3], v[4] ? v[4] : 1, 0))) { *value = 87; return 0; } }
+        *value = w16_pd_set(h->printer_data, printer, id, id ? 0 : profile, v[2], data, v[4]);
+        if (h->printer_data->observe) h->printer_data->observe(h->printer_data->observe_cookie, 1, id, profile, *value);
+        return 0;
+    }
+    uint8_t *type = v[2] ? w16_host_pointer(h, v[2], 4, 1) : 0, *needed = w16_host_pointer(h, v[5], 4, 1), *data = 0;
+    if ((v[2] && !type) || !needed || (v[3] && v[4] > 0xffffu)) { *value = 87; return 0; }
+    if (v[3] && v[4] && !(data = w16_host_pointer(h, v[3], v[4], 1))) { *value = 87; return 0; }
+    uint8_t empty; uint32_t kind = 0, size = 0;
+    *value = w16_pd_get(h->printer_data, printer, id, id ? 0 : profile, &kind, v[3] ? (data ? data : &empty) : 0, v[3] ? v[4] : 0, &size);
+    p32(needed, size);
+    if (type && (!*value || *value == 234u)) p32(type, kind);
+    if (h->printer_data->observe) h->printer_data->observe(h->printer_data->observe_cookie, 0, id, profile, *value);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ the entry */
 uint32_t w16_brute(struct w16_host *h, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value)
 {
@@ -531,7 +576,8 @@ uint32_t w16_brute(struct w16_host *h, unsigned task, unsigned ordinal, const ui
     }
     case 214: ARGS(w_exttextout); *value = text(h, v, 1); return 0;
     case 215: ARGS(w_charwidth); *value = char_widths(h, v); return 0;
-    case 300: case 301: case 302: case 303: case 304: case 305: return w16_tt_engine(h, task, ordinal, raw, bytes, value);   /* c30 */
+    case 300: case 301: case 302: case 303: case 304: case 305: case 311: case 315: case 316: case 317: return w16_tt_engine(h, task, ordinal, raw, bytes, value);   /* c30, c31 */
+    case 281: case 282: return printer_data(h, ordinal, raw, bytes, value);                                                   /* c31 */
     default: return 127;
     }
 #undef ARGS

@@ -18,11 +18,12 @@
  *   GDI.303 WORD EngineGetCharWidth(LPFONTINFO, WORD wFirstChar, WORD wLastChar, LPINT lpWidths): 1, or 0 on error.
  *   GDI.304 void EngineSetFontContext(LPFONTINFO, WORD wCharRot): rotation in tenths of a degree counterclockwise, before
  *           EngineGetGlyphBmp.
- *   GDI.305 WORD EngineGetGlyphBmp(LPFONTINFO, WORD ch, WORD wQueryType, LPSTR lpBits, DWORD dwSizeBmp, LPBITMAPMETRICS):
+ *   GDI.305 WORD EngineGetGlyphBmp(WORD, LPFONTINFO, WORD ch, WORD wQueryType, LPSTR lpBits, DWORD dwSizeBmp, LPBITMAPMETRICS):
  *           FD_QUERY_CHARIMAGE 1 copies a monochrome bitmap with scanlines on 32-bit boundaries, FD_QUERY_BITMAPMETRICS 4 the
  *           metrics (BITMAPMETRICS { SIZEL sizlExtent; POINTFX pfxOrigin; POINTFX pfxCharInc; }, FIXED 16.16); the bytes
- *           copied, 0 on error or a small buffer. The DDAG prototype (six arguments, 20 bytes) is used; Wine's spec lists a
- *           seventh leading WORD, which only a real driver's import can settle (report: owner material).
+ *           copied, 0 on error or a small buffer. fx-pointprint c31: the Windows 9x form with a leading WORD (22 bytes, Wine
+ *           10.0's spec), as every call site of Windows 98 SE's UNIDRV.DLL and PSCRIPT.DRV pushes it; the DDAG's six-argument
+ *           form (20 bytes) is Windows 3.1's. The leading WORD is not used.
  * There is no outline query in the engine interface: a driver that downloads outlines (PSCRIPT's Type 1 conversion, the
  * universal driver's outline soft fonts, DEVMODE dmTTOption DMTT_DOWNLOAD_OUTLINE) reads them through GetGlyphOutline and
  * GetFontData, which are application GDI functions.
@@ -56,12 +57,15 @@ static void p32(uint8_t *p, uint32_t v) { p16(p, v); p16(p + 2, v >> 16); }
 #define TT_FONT_MAX 0x100000u               /* as GDI's raster fonts (prndrv.c gdi_font) */
 #define tt_glyphmetrics w16_tt_glyphmetrics
 #define tt_mat2 w16_tt_mat2
-typedef uintptr_t (W32API *tt_create_dc)(uintptr_t);
-typedef uintptr_t (W32API *tt_create_font)(const struct ui_logfont *);
-typedef uintptr_t (W32API *tt_select)(uintptr_t, uintptr_t);
-typedef int (W32API *tt_delete)(uintptr_t);
-typedef int (W32API *tt_metrics)(uintptr_t, struct ui_textmetric *);
-typedef uint32_t (W32API *tt_outline)(uintptr_t, unsigned, unsigned, struct tt_glyphmetrics *, uint32_t, void *, const struct tt_mat2 *);
+/* fx-pointprint c31: GDI32 handles as the generated GDI adapters type them (sdk/win16/ui/native_calls.inc, gdi.c: uint32_t,
+ * the width of a handle on CiukiOS's i686), so one native function has one prototype in this host. */
+typedef uint32_t (W32API *tt_create_dc)(uint32_t);
+typedef uint32_t (W32API *tt_create_font)(const struct ui_logfont *);
+typedef uint32_t (W32API *tt_select)(uint32_t, uint32_t);
+typedef int (W32API *tt_delete)(uint32_t);
+typedef int (W32API *tt_metrics)(uint32_t, struct ui_textmetric *);
+typedef uint32_t (W32API *tt_outline)(uint32_t, unsigned, unsigned, struct tt_glyphmetrics *, uint32_t, void *, const struct tt_mat2 *);
+typedef uint32_t (W32API *tt_font_data)(uint32_t, uint32_t, uint32_t, void *, uint32_t);
 struct tt_api { tt_create_dc create_dc; tt_create_font create_font; tt_select select; tt_delete delete_object, delete_dc; tt_metrics metrics; tt_outline outline; };
 static int api_of(struct w16_host *h, struct tt_api *a)
 {
@@ -79,7 +83,7 @@ static const struct tt_mat2 identity = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
 static uint8_t glyph_buffer[TT_GLYPH_MAX];
 
 /* A native DC with the logical font (LOGFONT16, device units) selected, rotated by `rotation` tenths of a degree. */
-struct tt_native { uintptr_t dc, font, old; struct ui_textmetric tm; };
+struct tt_native { uint32_t dc, font, old; struct ui_textmetric tm; };
 static uint32_t native_open(struct w16_host *h, const struct tt_api *a, const uint8_t *lf16, int16_t rotation, struct tt_native *n)
 {
     struct w16_logfont g; w16_copy(&g, lf16, sizeof(g));
@@ -224,6 +228,7 @@ uint32_t w16_tt_realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform,
     native_close(&a, &n);
     h->tt_fonts[slot].used = 1; h->tt_fonts[slot].selector = (uint16_t)(font >> 16); h->tt_fonts[slot].rotation = 0;
     w16_copy(h->tt_fonts[slot].logfont, lf16, sizeof(h->tt_fonts[slot].logfont));
+    h->tt_last = (uint8_t)(slot + 1);
     h->print_fonts[fslot].used = 1; h->print_fonts[fslot].selector = (uint16_t)(font >> 16); h->print_fonts[fslot].big = (uint8_t)(big != 0);
     *answer = 1; return 0;
 }
@@ -232,6 +237,7 @@ void w16_tt_release(struct w16_host *h, uint16_t selector)
     int k = engine_slot(h, selector);
     if (k < 0) return;
     h->tt_fonts[k].used = 0;
+    if (h->tt_last == k + 1) h->tt_last = 0;
     for (unsigned j = 0; j < W16_PRINT_FONTS; j++) if (h->print_fonts[j].used && h->print_fonts[j].selector == selector) h->print_fonts[j].used = 0;
 }
 int w16_tt_is_engine(struct w16_host *h, uint16_t selector) { return engine_slot(h, selector) >= 0; }
@@ -308,23 +314,80 @@ static uint32_t glyph_bmp(struct w16_host *h, uint32_t font, uint16_t ch, uint16
     native_close(&a, &n);
     return answer > 0xffffu ? 0 : answer;
 }
-static uint32_t char_width(struct w16_host *h, uint32_t font, uint16_t first, uint16_t last, uint32_t out)
+/* The advance of character c in an engine font (its FONTINFO character table), 0 when it is not an engine font. */
+static int advance(struct w16_host *h, uint32_t font, unsigned c, uint16_t *width)
 {
     const uint8_t *head = w16_host_pointer(h, font, TT_HEAD, 0);
-    if (!head || last < first || last > 255 || !out || (g16(head) & 0xffu)) return 0;
+    if (!head || c > 255 || (g16(head) & 0xffu)) return 0;
     int big = 0;
     for (unsigned k = 0; k < W16_PRINT_FONTS; k++) if (h->print_fonts[k].used && h->print_fonts[k].selector == (uint16_t)(font >> 16)) big = h->print_fonts[k].big + 1;
     if (!big) return 0;
     unsigned entry = big == 2 ? 6u : 4u, base = big == 2 ? 82u : 52u, f = head[29], l = head[30];
+    unsigned index = c >= f && c <= l ? c - f : head[31];
+    const uint8_t *e = w16_host_pointer(h, font + base + index * entry, 2, 0);
+    if (!e) return 0;
+    *width = g16(e); return 1;
+}
+static uint32_t char_width(struct w16_host *h, uint32_t font, uint16_t first, uint16_t last, uint32_t out)
+{
+    if (last < first || last > 255 || !out) return 0;
     uint8_t *widths = w16_host_pointer(h, out, (uint32_t)(last - first + 1u) * 2u, 1);
     if (!widths) return 0;
     for (unsigned c = first; c <= last; c++) {
-        unsigned index = c >= f && c <= l ? c - f : head[31];
-        const uint8_t *e = w16_host_pointer(h, font + base + index * entry, 2, 0);
-        if (!e) return 0;
-        p16(widths + 2 * (c - first), g16(e));
+        uint16_t w; if (!advance(h, font, c, &w)) return 0;
+        p16(widths + 2 * (c - first), w);
     }
     return 1;
+}
+/* fx-pointprint c31: GDI.316 EngineGetCharWidthStr(LPFONTINFO, LPSTR, WORD count, LPINT widths): the advance of each
+ * character of the string, in order (the call sites of Windows 98 SE's PSCRIPT.DRV and UNIDRV.DLL push 14 bytes in this
+ * order; Wine 10.0 only stubs the ordinal). 1, or 0 on error. */
+static uint32_t char_width_str(struct w16_host *h, uint32_t font, uint32_t string, uint16_t count, uint32_t out)
+{
+    if (!count) return 1;
+    const uint8_t *s = w16_host_pointer(h, string, count, 0);
+    uint8_t *widths = out ? w16_host_pointer(h, out, (uint32_t)count * 2u, 1) : 0;
+    if (!s || !widths) return 0;
+    for (unsigned k = 0; k < count; k++) { uint16_t w; if (!advance(h, font, s[k], &w)) return 0; p16(widths + 2 * k, w); }
+    return 1;
+}
+/* fx-pointprint c31: GDI.311 GetFontData(HDC, DWORD dwTable, DWORD dwOffset, LPVOID lpvBuffer, DWORD cbData), the TrueType
+ * data GDI gives printer drivers that download outlines. Windows 98 SE's PSCRIPT.DRV and UNIDRV.DLL import no GetGlyphOutline:
+ * they read the font's tables through GetFontData (PSCRIPT first reads the 12-byte offset table of the DC's font, then the
+ * tables it converts) and build the printer's outline font themselves (Type 1/42, PCL TrueType). The arguments are those of
+ * Wine 10.0 gdi.exe16.spec 311 ("word long long ptr long", 18 bytes, as every call site of both drivers pushes). The DC is the
+ * printer DC whose current logical font GDI realizes through gdi32 (sdk/win32/gdi32/font.c GetFontData answers); a DC GDI
+ * does not know reads the engine font realized last. The answer is gdi32's: the bytes copied (or the size, with a NULL
+ * buffer or a zero count), GDI_ERROR (0xFFFFFFFF) otherwise. A buffer past one segment is a huge pointer (__AHINCR tiles). */
+static uint32_t font_data(struct w16_host *h, uint16_t hdc, uint32_t table, uint32_t offset, uint32_t buffer, uint32_t count)
+{
+    struct tt_api a; tt_font_data data = h->ops.resolve ? (tt_font_data)h->ops.resolve(h->cookie, "gdi32.dll", "GetFontData") : 0;
+    if (!data || !api_of(h, &a)) return 0xffffffffu;
+    uint8_t lf[50]; int known = 0;
+    for (unsigned k = 0; k < W16_PRINT_DCS && !known; k++)
+        if (h->print_dcs[k].used && h->print_dcs[k].dc == hdc && h->print_dcs[k].printer) { w16prn_logfont16(h->print_dcs[k].printer, lf); known = 1; }
+    if (!known && h->tt_last && h->tt_fonts[h->tt_last - 1].used) { w16_copy(lf, h->tt_fonts[h->tt_last - 1].logfont, sizeof(lf)); known = 1; }
+    if (!known) return 0xffffffffu;
+    struct tt_native n;
+    if (native_open(h, &a, lf, 0, &n)) return 0xffffffffu;
+    uint32_t answer;
+    if (!buffer || !count) answer = data(n.dc, table, offset, 0, 0);
+    else {
+        answer = 0;
+        uint16_t selector = (uint16_t)(buffer >> 16); uint32_t at = buffer & 0xffffu;
+        while (answer < count) {
+            uint32_t chunk = count - answer; if (chunk > 0x10000u - at) chunk = 0x10000u - at;
+            uint8_t *out = w16_host_pointer(h, (uint32_t)selector << 16 | at, chunk, 1);
+            if (!out) { answer = 0xffffffffu; break; }
+            uint32_t got = data(n.dc, table, offset + answer, out, chunk);
+            if (got == 0xffffffffu) { answer = answer ? answer : got; break; }
+            answer += got;
+            if (got < chunk) break;                              /* the end of the table or file */
+            at = 0; selector = (uint16_t)(selector + W16_HUGE_INCREMENT);
+        }
+    }
+    native_close(&a, &n);
+    return answer;
 }
 uint32_t w16_tt_engine(struct w16_host *h, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value)
 {
@@ -347,7 +410,29 @@ uint32_t w16_tt_engine(struct w16_host *h, unsigned task, unsigned ordinal, cons
         if (k >= 0) h->tt_fonts[k].rotation = (int16_t)(g16(raw) % 3600u);
         return 0;
     }
-    case 305: if (bytes != 20) return 87; *value = glyph_bmp(h, g32(raw + 16), g16(raw + 14), g16(raw + 12), g32(raw + 8), g32(raw + 4), g32(raw)); return 0;
+    /* fx-pointprint c31: GDI.315 EngineRealizeFontExt, Windows 9x. Wine 10.0's spec lists four longs (16 bytes); the call
+     * sites of Windows 98 SE's PSCRIPT.DRV (7) and UNIDRV.DLL (2) push 16 bytes as a WORD (the same leading word as
+     * EngineGetGlyphBmp's), the LOGFONT, the TEXTXFORM and the FONTINFO far pointers, and a trailing WORD; PSCRIPT asks
+     * for the size first with a NULL FONTINFO, as with EngineRealizeFont. It is EngineRealizeFont here; the two words are
+     * not used. */
+    case 315: {
+        if (bytes != 16) return 87;
+        uint32_t lf = g32(raw + 10), xform = g32(raw + 6), font = g32(raw + 2);
+        const uint8_t *l = lf ? w16_host_pointer(h, lf, 50, 0) : 0;
+        if (!l) return 0;
+        uint8_t copy[50]; w16_copy(copy, l, sizeof(copy));
+        return w16_tt_realize(h, copy, xform, font, 1, value);
+    }
+    /* fx-pointprint c31 (decision 1 of c30): the Windows 9x form, 22 bytes with a leading WORD (Wine 10.0 gdi.exe16.spec
+     * "word ptr word word ptr long ptr"). Every call site of Windows 98 SE's UNIDRV.DLL (3) and PSCRIPT.DRV (4) pushes 22
+     * bytes; the DDK 3.1 six-argument form (20) is not what the original drivers call. The leading WORD (a word the drivers
+     * take from their own device data) is not used by the engine. */
+    case 305: if (bytes != 22) return 87; *value = glyph_bmp(h, g32(raw + 16), g16(raw + 14), g16(raw + 12), g32(raw + 8), g32(raw + 4), g32(raw)); return 0;
+    /* fx-pointprint c31: GDI.316 (above) and GDI.317 EngineGetGlyphBmpExt, whose call sites in PSCRIPT.DRV (4) and UNIDRV.DLL
+     * (2) push the 22 bytes of EngineGetGlyphBmp and read DX:AX: the same query, the byte count in a DWORD. */
+    case 311: if (bytes != 18) return 87; *value = font_data(h, g16(raw + 16), g32(raw + 12), g32(raw + 8), g32(raw + 4), g32(raw)); return 0;
+    case 316: if (bytes != 14) return 87; *value = char_width_str(h, g32(raw + 10), g32(raw + 6), g16(raw + 4), g32(raw)); return 0;
+    case 317: if (bytes != 22) return 87; *value = glyph_bmp(h, g32(raw + 16), g16(raw + 14), g16(raw + 12), g32(raw + 8), g32(raw + 4), g32(raw)); return 0;
     default: return 127;
     }
 }

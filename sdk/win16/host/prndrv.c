@@ -85,10 +85,10 @@ static void dc_register(struct w16prn *p)
 {
     struct w16_host *h = p->host; int free_slot = -1;
     for (unsigned k = 0; k < W16_PRINT_DCS; k++) {
-        if (h->print_dcs[k].used && h->print_dcs[k].dc == p->dc) { h->print_dcs[k].cancel = p->cancel; return; }
+        if (h->print_dcs[k].used && h->print_dcs[k].dc == p->dc) { h->print_dcs[k].cancel = p->cancel; h->print_dcs[k].printer = p; return; }
         if (!h->print_dcs[k].used && free_slot < 0) free_slot = (int)k;
     }
-    if (free_slot >= 0) { h->print_dcs[free_slot].used = 1; h->print_dcs[free_slot].dc = p->dc; h->print_dcs[free_slot].cancel = p->cancel; }
+    if (free_slot >= 0) { h->print_dcs[free_slot].used = 1; h->print_dcs[free_slot].dc = p->dc; h->print_dcs[free_slot].cancel = p->cancel; h->print_dcs[free_slot].printer = p; }
 }
 static void dc_unregister(struct w16prn *p)
 {
@@ -359,12 +359,15 @@ static uint32_t realize(struct w16prn *p, uint16_t style, const void *logical, u
     if ((e = scratch_put(p, logical, bytes, &in))) return e;
     struct pascal a = {0}; dword(&a, p->pdevice); word(&a, style); dword(&a, in); dword(&a, 0); dword(&a, p->xform.far);
     if ((e = ddi(p, W16PRN_ORD_REALIZEOBJECT, &a, &size))) return e;
-    if (!size || size == 0x80000000u) return W16PRN_E_UNSUPPORTED;
+    /* fx-pointprint c31: the answer is AX. Windows 98 SE's PSCRIPT.DRV leaves DX undefined (its font size query answered
+     * 0x026E00DA for a 218-byte font): a physical object is one segment, and GDI reads the size from AX. */
+    size &= 0xffffu;
+    if (!size) return W16PRN_E_UNSUPPORTED;
     if ((e = object_alloc(p, size, o))) return e;
     a.count = 0; dword(&a, p->pdevice); word(&a, style); dword(&a, in); dword(&a, o->far); dword(&a, p->xform.far);
     uint32_t done;
     if ((e = ddi(p, W16PRN_ORD_REALIZEOBJECT, &a, &done))) { object_free(p, o); return e; }
-    if (!done || done == 0x80000000u) { object_free(p, o); return W16PRN_E_UNSUPPORTED; }
+    if (!(done & 0xffffu)) { object_free(p, o); return W16PRN_E_UNSUPPORTED; }   /* AX, as above */
     return 0;
 }
 uint32_t w16prn_set_font(struct w16prn *p, const struct w16prn_font *f)
@@ -489,14 +492,19 @@ static uint32_t gdi_font(struct w16prn *p)
  * out/clip precision, quality, pitch and family, face name[32]. The driver realizes it as a device font, or answers 0 and
  * GDI provides its raster font (gdi_font), which the driver's ExtTextOut then receives ("whether realized by the device
  * or provided by GDI", DDK GDIINFO dpText). */
+void w16prn_logfont16(const struct w16prn *p, uint8_t lf[50])
+{
+    const struct w16prn_font *f = &p->current_font;
+    w16_zero(lf, 50);
+    put16(lf, (uint16_t)f->height); put16(lf + 2, (uint16_t)f->width); put16(lf + 8, (uint16_t)f->weight);
+    lf[10] = f->italic; lf[11] = f->underline; lf[12] = f->strikeout; lf[13] = f->charset; lf[17] = f->pitch;
+    for (unsigned k = 0; k < 31 && f->face[k]; k++) lf[18 + k] = (uint8_t)f->face[k];
+}
 static uint32_t font_ready(struct w16prn *p)
 {
     if (p->font_valid) return 0;
     gdi_font_free(p);
-    uint8_t lf[50] = {0}; const struct w16prn_font *f = &p->current_font;
-    put16(lf, (uint16_t)f->height); put16(lf + 2, (uint16_t)f->width); put16(lf + 8, (uint16_t)f->weight);
-    lf[10] = f->italic; lf[11] = f->underline; lf[12] = f->strikeout; lf[13] = f->charset; lf[17] = f->pitch;
-    for (unsigned k = 0; k < 31 && f->face[k]; k++) lf[18 + k] = (uint8_t)f->face[k];
+    uint8_t lf[50]; w16prn_logfont16(p, lf);
     uint32_t e = realize(p, 3, lf, sizeof(lf), &p->font);
     if (e == W16PRN_E_UNSUPPORTED) e = gdi_font(p);
     if (!e) p->font_valid = 1;

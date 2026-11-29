@@ -306,7 +306,7 @@ struct w16_module {
     uint16_t *bindings;                         /* per import module: 0x8000|builtin or module slot + 1 */
     uint32_t policy;                            /* NE_POLICY_* the module was admitted with */
     uint16_t instance[W16_TASKS_MAX];           /* DGROUP handles of live instances; [0] the segment's */
-    uint16_t res_handle[NE_MAX_RESOURCES], res_usage[NE_MAX_RESOURCES];
+    uint16_t *res_handle, *res_usage;           /* per resource (image->resource_count, at least one); fx-pointprint c31: sized by the module */
     /* fx-inst-win16: offsets of the Windows module database tables (Wine
      * 10.0 build_module), kept here so a guest edit of the database header
      * never moves what the loader reads; the self-loaded DGROUP handed to

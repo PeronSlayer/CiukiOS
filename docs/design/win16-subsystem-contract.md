@@ -2670,3 +2670,14 @@ Additive host surface (design and sources: `docs/design/printing-point-and-print
   faces. `brute.c` text: the italic shear (one pixel per two rows from the bottom). `main.c /PRINTERSETUP` (exit 0 OK, 2 Cancel,
   1 failure).
 No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.
+
+### fx-pointprint c31 (2026-11-29): original Windows 98 printer drivers (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c31". Additive changes to this contract's host and runtime:
+`NE_MAX_RESOURCES` is 1024 (Windows 98 SE's HPPCL.DRV has 393 resources) and the loader's per-module resource handle and usage
+arrays are allocated by the module's resource count (`struct w16_module` `res_handle`/`res_usage` are pointers; the frozen
+`abi16.h` records are unchanged); new builtin exports KERNEL.167 GetExpWinVer, KERNEL.230/231 GlobalSmartPageLock/Unlock,
+KERNEL.354 GetAppCompatFlags, USER.427 FindWindowEx, GDI.281/282 DrvSetPrinterData/DrvGetPrinterData, GDI.311 GetFontData,
+GDI.315-317 EngineRealizeFontExt/EngineGetCharWidthStr/EngineGetGlyphBmpExt; GDI.305 EngineGetGlyphBMP pops 22 bytes (the Windows
+9x form). The executable host's load policy is unchanged: USE32 (needed by Windows 98's DIBENG.DLL) is opted into only by the
+ignored-input qualification test.

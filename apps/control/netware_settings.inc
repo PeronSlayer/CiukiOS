@@ -19,7 +19,7 @@ static int cpn_error(uint32_t e)
     default: return -EIO;
     }
 }
-/* One request: path for OPEN/CREATE, a value name, data with its type (UTF-16LE text or a DWORD). */
+/* One request: path for OPEN/CREATE, a value name, data with its type (UTF-16LE text, a DWORD or binary). */
 static int cpn_call(cpn_exchange_fn x, unsigned op, uint32_t key, const char *path, const char *name, uint32_t type, const void *data, unsigned bytes, struct cpn_reply *out)
 {
     uint8_t wire[sizeof(struct w32r_request) + 112 + 32 + 640];
@@ -38,7 +38,7 @@ static int cpn_call(cpn_exchange_fn x, unsigned op, uint32_t key, const char *pa
     if (used < sizeof(out->r) || out->r.version != 1 || out->r.data_bytes > sizeof(out->bytes) || used != sizeof(out->r) + out->r.data_bytes) return -EIO;
     return cpn_error(out->r.error);
 }
-/* cp_order_reader's read: a REG_SZ (kind 1: at most cap - 1 characters and a NUL, non-ASCII as '?') or REG_DWORD (kind 2) of HKLM. */
+/* cp_order_reader's read: a REG_SZ (kind 1: at most cap - 1 characters and a NUL, non-ASCII as '?'), a 4-byte number (kind 2) or a REG_BINARY of exactly cap bytes (kind 3) of HKLM. */
 static int cpn_read(void *ctx, const char *key, const char *value, int kind, void *out, size_t cap)
 {
     struct cpn_link *l = ctx; struct cpn_reply r;
@@ -47,7 +47,8 @@ static int cpn_read(void *ctx, const char *key, const char *value, int kind, voi
     uint32_t handle = r.r.key;
     e = cpn_call(l->x, W32R_QUERY, handle, NULL, value, 0, NULL, 0, &r);
     if (!e) {
-        if (kind == 2 && r.r.type == 4u && r.r.data_bytes == 4u && cap >= 4) memcpy(out, r.bytes, 4);
+        if (kind == 2 && (r.r.type == 4u || r.r.type == 3u) && r.r.data_bytes == 4u && cap >= 4) memcpy(out, r.bytes, 4);
+        else if (kind == 3 && r.r.type == 3u && r.r.data_bytes == cap) memcpy(out, r.bytes, cap);
         else if (kind == 1 && (r.r.type == 1u || r.r.type == 2u) && !(r.r.data_bytes % 2u) && cap) {
             size_t at = 0;
             for (unsigned i = 0; i + 1 < r.r.data_bytes && at + 1 < cap; i += 2) {
@@ -69,6 +70,7 @@ static int cpn_write(void *ctx, const char *key, const char *value, int kind, co
     if (e) return e;
     uint32_t handle = r.r.key;
     if (kind == 2) e = n == 4 ? cpn_call(l->x, W32R_SET, handle, NULL, value, 4u, data, 4u, &r) : -EINVAL;
+    else if (kind == 3) e = n && n <= sizeof(wide) ? cpn_call(l->x, W32R_SET, handle, NULL, value, 3u, data, (unsigned)n, &r) : -EINVAL;
     else if (n < 1 || 2 * n > sizeof(wide) || ((const char *)data)[n - 1]) e = -EINVAL;
     else {
         for (size_t i = 0; i < n; i++) { wide[2 * i] = (uint8_t)((const char *)data)[i]; wide[2 * i + 1] = 0; }

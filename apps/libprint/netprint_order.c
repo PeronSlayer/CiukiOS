@@ -95,7 +95,8 @@ static int native_read(void *ctx, const char *key, const char *value, int kind, 
         e = order_call(link, r, W32R_QUERY, handle, NULL, value);
         if (!e) {
             size_t count = r->header.data_bytes;
-            if (kind == 2 && r->header.type == 4 && count == 4 && cap >= 4) { memcpy(out, r->bytes, 4); result = 0; }
+            if (kind == 2 && (r->header.type == 4 || r->header.type == 3) && count == 4 && cap >= 4) { memcpy(out, r->bytes, 4); result = 0; }   /* a 4-byte REG_BINARY too, as Windows 9x's RegEntry::GetNumber reads it */
+            else if (kind == 3 && r->header.type == 3 && count == cap) { memcpy(out, r->bytes, cap); result = 0; }
             else if (kind == 1 && (r->header.type == 1 || r->header.type == 2) && !(count % 2)) {
                 size_t at = 0;
                 for (size_t i = 0; i + 1 < count && at + 1 < cap; i += 2) {

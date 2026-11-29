@@ -80,6 +80,10 @@ const struct w16_export w16_host_kernel_exports[]={
     K(110,"PatchCodeHandle",W16_CC_PASCAL,2,W16_RET_LONG),
     K(64,"AccessResource",W16_CC_PASCAL,4,W16_RET_WORD),
     K(152,"GetNumTasks",W16_CC_PASCAL,0,W16_RET_WORD),
+    /* fx-pointprint c31: what Windows 98's PSCRIPT.DRV and UNIDRV.DLL import from KERNEL (Wine 10.0 krnl386.exe16.spec:
+     * 167 GetExpWinVer(word), 354 GetAppCompatFlags(word) -> long). */
+    K(167,"GetExpWinVer",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(354,"GetAppCompatFlags",W16_CC_PASCAL,2,W16_RET_LONG),
     /* fx-inst-win16 round 3: what the Visual Basic 4.0 (16-bit) runtime, OC25.DLL and the OLE 2 DLLs import
      * from KERNEL (Wine 10.0 krnl386.exe16.spec: 320 IsTask, 334-337 IsBad*Ptr, 346/347 IsBadHuge*Ptr). */
     K(320,"IsTask",W16_CC_PASCAL,2,W16_RET_WORD),
@@ -137,14 +141,20 @@ const struct w16_export w16_host_kernel_exports[]={
     SPL(243,"CloseJob",2,W16_RET_WORD),SPL(244,"DeleteJob",4,W16_RET_WORD),SPL(245,"GetSpoolJob",6,W16_RET_LONG),
     SPL(246,"StartSpoolPage",2,W16_RET_WORD),SPL(247,"EndSpoolPage",2,W16_RET_WORD),
     BRT(155,"QueryAbort",4,W16_RET_WORD),
+    /* fx-pointprint c31: the printer data (prndata.c; Wine 10.0 gdi.exe16.spec 281/282, the widths every call site of
+     * Windows 98 SE's UNIDRV.DLL and PSCRIPT.DRV pushes). */
+    BRT(281,"DrvSetPrinterData",20,W16_RET_LONG),BRT(282,"DrvGetPrinterData",24,W16_RET_LONG),
     BRT(201,"DMBITBLT",32,W16_RET_WORD),BRT(202,"DMCOLORINFO",12,W16_RET_LONG),BRT(206,"dmEnumDFonts",16,W16_RET_WORD),
     BRT(207,"DMENUMOBJ",14,W16_RET_WORD),BRT(208,"DMOUTPUT",28,W16_RET_WORD),BRT(209,"DMPIXEL",16,W16_RET_LONG),
     BRT(210,"dmRealizeObject",18,W16_RET_LONG),BRT(211,"DMSTRBLT",30,W16_RET_LONG),BRT(212,"DMSCANLR",14,W16_RET_WORD),
     BRT(214,"DMEXTTEXTOUT",40,W16_RET_LONG),BRT(215,"DMGETCHARWIDTH",24,W16_RET_WORD),
     /* fx-pointprint c30: the TrueType engine (ttengine.c; Windows 3.1 DDK prototypes, Wine 10.0 gdi.exe16.spec names and
-     * ordinals; EngineGetGlyphBMP with the DDK's six arguments). */
+     * ordinals; EngineGetGlyphBMP with the seven arguments of Windows 9x, c31: what Windows 98 SE's UNIDRV.DLL and
+     * PSCRIPT.DRV push). */
     BRT(300,"EngineEnumerateFont",12,W16_RET_WORD),BRT(301,"EngineDeleteFont",4,W16_RET_WORD),BRT(302,"EngineRealizeFont",12,W16_RET_LONG),
-    BRT(303,"EngineGetCharWidth",12,W16_RET_WORD),BRT(304,"EngineSetFontContext",6,W16_RET_WORD),BRT(305,"EngineGetGlyphBMP",20,W16_RET_WORD)
+    BRT(303,"EngineGetCharWidth",12,W16_RET_WORD),BRT(304,"EngineSetFontContext",6,W16_RET_WORD),BRT(305,"EngineGetGlyphBMP",22,W16_RET_WORD),
+    BRT(311,"GetFontData",18,W16_RET_LONG),BRT(315,"EngineRealizeFontExt",16,W16_RET_LONG),BRT(316,"EngineGetCharWidthStr",14,W16_RET_WORD),
+    BRT(317,"EngineGetGlyphBmpExt",22,W16_RET_LONG)
 };
 const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
 static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {
@@ -1757,6 +1767,24 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
                !h->ops.probe(h->cookie,linear,probe,write))value=1;
             length-=probe;offset=0;tile++;
             if(e->ordinal!=346 && e->ordinal!=347)break;
+        }
+        break;
+    }
+    /* fx-pointprint c31: KERNEL.354 GetAppCompatFlags (Wine 10.0 krnl386.exe16/task.c GetAppCompatFlags16: the task's
+     * compatibility flags, read from WIN.INI [Compatibility] when the task is made; 0 = the calling task; 0 for no task)
+     * and KERNEL.167 GetExpWinVer (Wine 10.0 krnl386.exe16/ne_module.c GetExpWinVer16: the NE header's expected Windows
+     * version of the module, 0 for no module). */
+    case 354: {
+        for(unsigned j=0;j<W16_TASKS_MAX;j++)
+            if((h->tasks[j].flags&W16_TASK_LIVE) && (word?h->tasks[j].handle==word:j==i)){value=h->tasks[j].compat;break;}
+        break;
+    }
+    case 167: {
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
+            const struct w16_module *m=&h->loader.modules[slot];
+            int match=m->state && m->image && word && m->handle==word;                 /* GetExePtr: an instance names its module */
+            for(unsigned k=0;m->state && m->image && word && !match && k<W16_TASKS_MAX;k++)match=m->instance[k]==word;
+            if(match){value=m->image->expected_version;break;}
         }
         break;
     }

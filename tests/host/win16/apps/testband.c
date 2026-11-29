@@ -42,7 +42,9 @@ extern WORD FAR PASCAL EngineDeleteFont(LP font);
 extern DWORD FAR PASCAL EngineRealizeFont(LP logfont, LP xform, LP font);
 extern WORD FAR PASCAL EngineGetCharWidth(LP font, WORD first, WORD last, short FAR *widths);
 extern WORD FAR PASCAL EngineSetFontContext(LP font, WORD rotation);
-extern WORD FAR PASCAL EngineGetGlyphBmp(LP font, WORD ch, WORD query, LP bits, DWORD size, LP metrics);
+extern WORD FAR PASCAL EngineGetGlyphBmp(WORD hdc, LP font, WORD ch, WORD query, LP bits, DWORD size, LP metrics);   /* c31: the Windows 9x form */
+extern DWORD FAR PASCAL GetFontData(WORD hdc, DWORD table, DWORD offset, LP buffer, DWORD count);                    /* c31: GDI.311 */
+extern WORD FAR PASCAL EngineGetCharWidthStr(LP font, LP string, WORD count, LP widths);                             /* c31: GDI.316 */
 
 #define WIDTH 256
 #define HEIGHT 96
@@ -302,15 +304,24 @@ static void engine_report(struct pdevice FAR *d, LP font, DWORD size)
     widths[0] = widths[1] = 0;
     put(" cw "); num((long)EngineGetCharWidth(font, 'A', 'B', widths)); sp(); num(widths[0]); sp(); num(widths[1]);
     EngineSetFontContext(font, 0);
-    got = EngineGetGlyphBmp(font, 'A', 5, glyph, sizeof(glyph), metrics);
+    got = EngineGetGlyphBmp(0, font, 'A', 5, glyph, sizeof(glyph), metrics);
     put(" gb "); num((long)got); put(" m "); num(*(long FAR *)metrics); sp(); num(*(long FAR *)(metrics + 4)); sp();
     num((long)*(short FAR *)(metrics + 10)); sp(); num((long)*(short FAR *)(metrics + 14)); sp(); num((long)*(short FAR *)(metrics + 18));
     put(" b ");
     for (k = 0; k < 8 && k < got; k++) { line[used++] = hex[glyph[k] >> 4]; line[used++] = hex[glyph[k] & 15]; }
-    put(" small "); num((long)EngineGetGlyphBmp(font, 'A', 1, glyph, 2, 0));
+    put(" small "); num((long)EngineGetGlyphBmp(0, font, 'A', 1, glyph, 2, 0));
     faces_seen = 0;
     put(" en "); num((long)EngineEnumerateFont(0, (LP)EnumFace, 0)); sp(); num(faces_seen); sp(); line[used++] = first_face; sp(); num(first_height);
     faces_seen = 0; put(" one "); num((long)EngineEnumerateFont("courier new", (LP)EnumFace, 0)); sp(); num(faces_seen); sp(); line[used++] = first_face;
+    /* c31: the outline data GDI gives drivers that download TrueType (GetFontData of the DC's font) */
+    put(" fd "); num((long)GetFontData(d->dc, 0, 0, glyph, 12)); sp();
+    for (k = 0; k < 6; k++) { line[used++] = hex[glyph[k] >> 4]; line[used++] = hex[glyph[k] & 15]; }
+    put(" hd "); num((long)GetFontData(d->dc, 0x64616568L, 0, glyph, 4)); sp();     /* 'head', first character in the low byte */
+    for (k = 0; k < 4; k++) { line[used++] = hex[glyph[k] >> 4]; line[used++] = hex[glyph[k] & 15]; }
+    put(" sz "); num((long)GetFontData(d->dc, 0x64616568L, 0, 0, 0));
+    put(" no "); num((long)GetFontData(d->dc, 0x66796c67L, 0, glyph, 4));            /* 'glyf': absent here, GDI_ERROR */
+    widths[0] = widths[1] = 0;
+    put(" cs "); num((long)EngineGetCharWidthStr(font, (LP)"AB", 2, (LP)widths)); sp(); num(widths[0]); sp(); num(widths[1]);
     flush(d);
 }
 DWORD FAR PASCAL EXPORT RealizeObject(struct pdevice FAR *d, short style, LP in, LP out, LP xform)

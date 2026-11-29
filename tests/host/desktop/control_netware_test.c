@@ -118,9 +118,11 @@ int main(int argc,char **argv)
     du_set_text(&ui.dialog.items[7],".OU=SALES.O=ACME");assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx));du_dialog_close(&ui);
     assert(!strcmp(app.nw_config.tree,"CIUKI_TREE") && !strcmp(app.nw_config.context,".OU=SALES.O=ACME"));
     at_click_widget(&ui,CP_NP_APPLY);ready();
-    assert(np_sets==1 && app.nw_saved.first_drive=='G' && !strcmp(reg_text(CP_NW_PROVIDER_KEY,CP_NW_SERVER_VALUE,t),"NW_SERVER1") && !strcmp(reg_text(CP_NW_REDIR_KEY,CP_NW_DRIVE_VALUE,t),"G:") &&
+    assert(np_sets==1 && app.nw_saved.first_drive=='G' && !strcmp(reg_text(CP_NW_PROVIDER_KEY,CP_NW_SERVER_VALUE,t),"NW_SERVER1") &&
            !strcmp(reg_text(CP_NW_REDIR_KEY,CP_NDS_TREE_VALUE,t),"CIUKI_TREE") && !strcmp(reg_text(CP_NW_REDIR_KEY,CP_NDS_CONTEXT_VALUE,t),"OU=SALES.O=ACME"));       /* the context is stored complete, without the leading period */
-    const struct value *script=reg_value(CP_NW_REDIR_KEY,CP_NW_SCRIPT_VALUE);assert(script && script->type==4 && script->bytes==4 && !script->data[0] && flushes>=3);
+    const struct value *drive=reg_value(CP_NW_REDIR_KEY,CP_NW_DRIVE_VALUE);assert(drive && drive->type==3 && drive->bytes==1 && drive->data[0]==7);                /* c31: NWREDIR.VXD's one byte, G = 7 */
+    const struct value *script=reg_value(CP_NW_SCRIPT_KEY,CP_NW_SCRIPT_VALUE);assert(script && script->type==4 && script->bytes==4 && !script->data[0] && flushes>=3);    /* c31: HKLM\Network\Logon, as NWNP32.DLL reads it */
+    assert(!reg_value(CP_NW_REDIR_KEY,CP_NW_SCRIPT_VALUE));
     /* Apply again with nothing changed writes nothing */
     unsigned before=exchanges;at_click_widget(&ui,CP_NP_APPLY);ready();assert(np_sets==2 && exchanges==before);
     /* the page reads the registry again on a new visit: the dialogs show what was saved */

@@ -2634,3 +2634,122 @@ with `/PRINTERSETUP`, the driver's dialog on screen through the Win16 USER bridg
 (f) a document to a non-PostScript bound printer twice: `pointprint.tech` written by the first `printspool --render-postscript`, no
 second spawn; (g) the TrueType path: a document in Arial to a bound raster driver without device fonts: `GetGlyphOutlineA` reached
 from win16host.exe (gdi32 loaded by the resolver), glyphs from Liberation Sans in the device output.
+
+## Round c31 (2026-11-29): the Windows 98 SE media — the real NetWare keys, original drivers on the Win16 host, outline data
+
+Sources: the owner's Windows 98 SE media (third_party/mswin98se/Win98SE.iso, CABs extracted by the lead to
+`build/win98se/cabs` and INFs to `build/win98se/inf` of the main checkout; ignored, read-only, never copied into tracked files,
+never committed or redistributed). Binaries were read in an ignored `build/` directory of this worktree and deleted afterwards. The
+media is the **Italian** build despite the "English" label (PSCRIPT.DRV "versione 4.0", NWREDIR.VXD "Periferica virtuale NWREDIR",
+Italian dialog strings): it can serve the Italian wording questions of c26/c30 (left to the lead). Wine 10.0
+`dlls/gdi.exe16/gdi.exe16.spec`, `dlls/krnl386.exe16/krnl386.exe16.spec`, `dlls/user.exe16/user.exe16.spec`,
+`dlls/gdi.exe16/printdrv.c` and `include/wine/wingdi16.h` were read (nothing copied).
+
+### 1. The NetWare / NDS registry values (decision 1)
+
+| Setting | Key (HKLM) | Value, type | Evidence |
+| --- | --- | --- | --- |
+| Preferred server | `System\CurrentControlSet\Services\NWNP32\NetworkProvider` | `AuthenticatingAgent`, REG_SZ | NETDI.DLL, NWNP32.DLL and NWREDIR.VXD strings (BASE4.CAB); c26's WINDOWS.ADM |
+| Preferred tree | `System\CurrentControlSet\Services\VxD\NWREDIR` | `PreferredNDSTree`, REG_SZ | NDSCLI.INF lines 76-79 (`[NWREDIR4.ndi.reg.obsolete]`, location `System\CurrentControlSet\Services\Vxd\NWRedir`); NWREDIR.VXD strings |
+| Workstation default context | same | `DefaultNameContext`, REG_SZ | NDSCLI.INF lines 71-74; NWREDIR.VXD strings |
+| First network drive | same | `FirstNetworkDrive`, **REG_BINARY, 1 byte, A = 1** | NWREDIR.VXD (BASE4.CAB): the name sits in its parameter block (`ShellVersion`, `MaxConnections`, ... `FirstNetworkDrive`, `SearchMode`, ...); its init code calls VMM `_RegQueryValueEx` (service 0x10151) with `cbData = 1` into a byte, and the redirector decrements it to a drive index (0 = not set). NETDI.DLL maps NET.CFG's `First Network Drive` to the same name |
+| Logon script processing | `Network\Logon` | `ProcessLoginScript`, 4-byte number (written REG_DWORD) | NWNP32.DLL (BASE4.CAB) opens HKEY_LOCAL_MACHINE `Network\Logon` and reads `ProcessLoginScript` with RegQueryValueExA, `cbData = 4`, type not checked (Windows 9x RegEntry::GetNumber: REG_DWORD or a 4-byte REG_BINARY), absent = 0; NDSCLI.INF lines 81-86 (`location "Network\Logon"`, int 0..1) |
+
+No INF of the media names a value for First network drive or logon scripts (the msbatch names `FirstNetDrive` /
+`ProcessLoginScript` of the Resource Kit appendix D are setup parameters). The c26 assumption (`FirstNetDrive` REG_SZ and
+`ProcessLoginScript` under `VxD\NWREDIR`) is replaced; no published image carried it, so it is not read back. The readers accept a
+4-byte REG_BINARY where a number is read (`cp_order_reader` kind 2), as Windows 9x does, and gain kind 3 (a REG_BINARY of an exact
+length); the Control Panel's exchange writes REG_BINARY. The defaults stay the Resource Kit's (F:, scripts on).
+
+### 2. Original Windows 98 printer drivers on the Win16 host (decisions 1 and 2)
+
+**Qualification set.** From BASE4.CAB: PSCRIPT.DRV (with PSCRIPT.INI, APPLE380.SPD, HP4M_V4.SPD, FONTS.MFM, ICONLIB.DLL), the
+Unidrv minidrivers HPPCL5MS.DRV (LaserJet 4, PCL 5e), HPPCL.DRV (LaserJet Plus, PCL 4), HPDSKJET.DRV (DeskJet Plus) with
+UNIDRV.DLL, and DIBENG.DLL. `tests/host/win16/test_prndrv.py` `test_original_windows98_drivers` extracts them into
+`build/host/win16/prndrv/original` (ignored), runs them and deletes the copy; it is skipped without the media.
+
+**What the drivers needed from CiukiOS's Win16 GDI/KERNEL/USER** (each found by running them; ordinals and widths from Wine 10.0's
+specs, checked against the drivers' own call sites):
+
+- NE: up to 393 resources per module (HPPCL.DRV; 10 of 190 printer drivers on the media exceed 256): `NE_MAX_RESOURCES` 1024; the
+  parser keeps raw ids in the resource records instead of two stack arrays, and the loader's per-module resource handles are
+  allocated by the module's resource count (no fixed array per module slot).
+- KERNEL.167 GetExpWinVer, KERNEL.354 GetAppCompatFlags (the task's WIN.INI [Compatibility] flags), KERNEL.230/231
+  GlobalSmartPageLock/Unlock (DIBENG.DLL); USER.427 FindWindowEx (typed adapter; both drivers look for the "Windows 32-bit VxD
+  Message Server" window, which does not exist here).
+- GDI.281 DrvSetPrinterData / GDI.282 DrvGetPrinterData (`sdk/win16/host/prndata.c`): see 3.
+- The TrueType engine of Windows 9x: GDI.305 EngineGetGlyphBmp takes **22 bytes** (a leading WORD, then the DDK's six arguments):
+  every call site of UNIDRV.DLL (3) and PSCRIPT.DRV (4) pushes 22, so the c30 six-argument form was wrong (decision 1 of c30, settled;
+  TESTBAND.DRV now calls the 9x form). The leading WORD is the hDC GDI gave the driver (567 in the run, `ORIGINAL hDC 567`).
+  GDI.315 EngineRealizeFontExt (16 bytes: hDC, LOGFONT, TEXTXFORM, FONTINFO, a trailing WORD that was 0 in every call: EngineRealizeFont
+  of the engine), GDI.316 EngineGetCharWidthStr (FONTINFO, string, count, widths: 14 bytes), GDI.317 EngineGetGlyphBmpExt (the 22 bytes
+  of 305, DWORD answer). Wine only stubs 299 and 314-317; their shapes come from the call sites (`DEMAND` log of the run).
+- RealizeObject answers in AX: PSCRIPT's size query left DX undefined (0x026E00DA for a 218-byte font); a physical object is one
+  segment, so `prndrv.c` reads AX for the size and the result.
+- The test host's stand-ins (not production code): KERNEL32/USER32/GDI32 functions the drivers reach through the adapters
+  (profiles, directories, atoms, rectangles, stock objects), a read-only INT 21h file service over the media set with a bounded
+  writable work directory (PSCRIPT builds its `.WPX` cache and `wpxindex.lst`/`ppdindex.lst` in C:\WINDOWS; UNIDRV writes its
+  `HPPCL5MS.X06` font cache there), a fixed DOS date for `%%CreationDate`.
+
+**Results** (the authored two-page EMF job of c28: Courier text, pens, brushes, rectangle, ellipse, polyline, a 1-bpp DIB; spool
+captured; `ORIGINAL ...` lines of the run):
+
+| Driver / device | Enable | Job | Output |
+| --- | --- | --- | --- |
+| PSCRIPT.DRV, Apple LaserWriter Plus | 2391x3233, GETTECHNOLOGY "PostScript" | committed, 2/2 pages, 19.7 KB, no fault | DSC PostScript 3.0, Courier as a device font (`%%IncludeFont: Courier`), `(Hello, Ciuki)S`, `rr`, `ellp`, the DIB as `image` hex rows, `%%Pages: 2`, `%%EOF` |
+| PSCRIPT.DRV, HP LaserJet 4/4M PostScript | 4883x6391 | committed | `ESC%-12345X@PJL JOB ... ENTER LANGUAGE = POSTSCRIPT`, then PostScript |
+| HPPCL5MS.DRV + UNIDRV.DLL + DIBENG.DLL, HP LaserJet 4 | 4800x6324 (600 dpi) | committed | PJL, `ESC E`, `ESC*t600R`, HP-GL/2 for the vectors, PCL device fonts for the text, delta-row raster for the DIB, two form feeds |
+| HPPCL.DRV, HP LaserJet Plus | 2334x3167 | committed | PCL 4, 300 dpi, device fonts, raster |
+| HPDSKJET.DRV, HP DeskJet Plus | 2400x3075 | committed | DeskJet PCL raster |
+
+The c29 job DEVMODE merge works with the originals: a Windows 3.1 DEVMODE asking for A4 (as `w16render.c` writes it) gives
+`%%BeginFeature: *PageSize A4` (PSCRIPT) and `ESC&l26A` (LaserJet 4). ExtDeviceMode returns the **Windows 95 DEVMODE** (dmSpecVersion
+0x400, dmSize 148, dmDriverExtra 696 for PSCRIPT and 64 for Unidrv); the c30 Setup validation (name, dmSize + dmDriverExtra = length)
+accepts it. Observed: ExtDeviceMode (DM_COPY) on the open DC makes UNIDRV refuse the next STARTDOC; production calls it before Enable
+(job merge) or without Enable (Setup), so the test asks after the job.
+
+**DIBENG.DLL.** UNIDRV.DLL loads `DIBENG.DLL` (Windows 9x's DIB engine, part of the OS, not of the printer driver set; it has 32-bit
+code segments) at Enable and draws its bands through it (`DIB_*` ordinals, CreateDIBPDevice 300). Without it Enable fails
+(`W16PRN_E_ENABLE`). The qualification loads the media's DIBENG.DLL with the host's explicit USE32 opt-in (`CIUKI_W16_USE32`, test
+only); production does not change its load policy. Every Unidrv minidriver (90 of 190 printer drivers on the media import UNIDRV)
+therefore needs a DIB engine on CiukiOS: a decision for the lead (report).
+
+### 3. The printer data of Windows 9x drivers and the default DEVMODE name (decision 2)
+
+Windows 98 SE's GDI.EXE contains `System\CurrentControlSet\Control\Print\Printers\`, `Default DevMode`, `Printer Driver` and
+`\PrinterDriverData` (SPOOLSS.DLL the same three names); no setup INF names a DEVMODE value. So the 9x name of the stored default
+DEVMODE is **`Default DevMode`** (REG_BINARY in the printer's key), the same as NT and Wine; the model is `Printer Driver` (Wine's
+`Printer Model` is not in Windows 98's GDI.EXE). `prndata.c` is GDI's store for GDI.281/282 (Wine `printdrv.c` behaviour; integer
+profiles INT_PD_DEFAULT_DEVMODE 1 and INT_PD_DEFAULT_MODEL 2; ERROR_MORE_DATA, ERROR_INVALID_PRINTER_NAME, a missing value
+ERROR_FILE_NOT_FOUND; bounded: 64 values, 16 KiB each, 128 KiB in all, an 8 KiB DEVMODE). Both originals call it at Enable
+(PSCRIPT: the model, the default DEVMODE, then sets it; Unidrv: the default DEVMODE, `Installed Memory`, and sets the DEVMODE).
+Production: `win16host /PRINTDRIVER ... /DEFAULTDEVMODE "<file>"` (the printer's stored default, written by `w16render.c` beside the
+job DEVMODE when it is this model's) and `/PRINTERSETUP` (the stored input) fill it. The PrinterDriverData values a driver sets live
+for the run only; their persistence (a record per printer, with the DEVMODE's per-user rules) waits for the lead's decision.
+
+### 4. Outline download (item 3)
+
+What Windows 98 GDI gives drivers that download TrueType outlines is **GDI.311 GetFontData**: neither PSCRIPT.DRV nor UNIDRV.DLL
+imports GetGlyphOutline; both import GetFontData (18-byte call sites: hDC, table, offset, buffer, count) and convert the TrueType
+tables themselves (PSCRIPT reads the 12-byte offset table first). `ttengine.c` serves it: the DC's current logical font (found
+through the printer DC GDI registered; else the engine font realized last) is selected into a gdi32 DC and gdi32's GetFontData
+(sdk/win32/gdi32/font.c) answers; a buffer beyond one segment is filled tile by tile (__AHINCR). With the original PSCRIPT and a face
+it cannot substitute ("Liberation Sans"), the text is downloaded as a **Type 3 bitmap font** (`Pscript_Win_Type3_Hdr`,
+`%%DocumentSuppliedFonts: Liberation Sans`) at 20 px. At 808 px the engine's size answer is 182786 bytes but the FONTINFO fill
+fails, and PSCRIPT falls back to its device font, so its outline path (where it would call GetFontData) is not reached in this
+qualification: remaining (report).
+
+### 5. Tests
+
+- `tests/host/net/netware_config_test.c`, `tests/host/desktop/control_netware_test.c`: the new names, locations and types (one-byte
+  drive number, `Network\Logon`), old location not read, string where a byte is expected refused.
+- `tests/host/win16/prndrv_host_test.c` (`test_prndrv.py`): printer-data unit cases; TESTBAND.DRV calls the 9x EngineGetGlyphBmp,
+  GetFontData (offset table, a table, its size, an absent table) and EngineGetCharWidthStr; `--original` mode and
+  `test_original_windows98_drivers` (eight runs, markers above).
+- `scripts/win16/ui.py --check` (the FindWindowEx, GlobalSmartPageLock/Unlock rows); `tests/host/win16` suites for the NE and loader
+  changes.
+
+**Needs a QEMU boot (for the lead).** (h) A bound PostScript printer with the original PSCRIPT.DRV installed by Point and Print from a
+Windows 98 PRINTER$ share: the job reaches `printspool --render-postscript`, host record `win16-print-driver-done`, the RAW output
+starts with `%!PS-Adobe-3.0`; the driver's `.WPX` files appear in the Windows directory the host's DOS service maps. (i) A Unidrv
+printer: host record `win16-print-driver-failed` with Enable refused (no DIBENG.DLL), until the lead's decision.
