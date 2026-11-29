@@ -1560,6 +1560,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_dukeirq_test.inc"   /* fx-dukeirq: device lines withdraw requests; DOS/4GW passup replay */
 #include "dosvm_sbirq5_test.inc"    /* fx-sbirq5: the SB16 on IRQ 5, mixer 80h lines, a title configured for 7 */
+#include "dosvm_irq5fix_test.inc"   /* fx-irq5fix: Apogee IRQ 5/7 sound test in PM, guest IN/OUT 21h, IR5 masked only by the guest */
 #include "dosvm_keyhold_test.inc"
 #include "dosvm_dukekeys_test.inc"
 #include "dosvm_livekey_test.inc"
@@ -1698,6 +1699,7 @@ int main(void)
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_SBIRQ5")) { test_sbirq5(getenv("CIUKI_VM_SBIRQ5")); printf("fx-sbirq5 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_IRQ5FIX")) { test_irq5fix(getenv("CIUKI_VM_IRQ5FIX")); printf("fx-irq5fix checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DUKEIRQ")) { test_dukeirq(getenv("CIUKI_VM_DUKEIRQ")); printf("fx-dukeirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
@@ -1826,6 +1828,7 @@ int main(void)
     test_rottirq();
     test_dukeirq("all");
     test_sbirq5("all");
+    test_irq5fix("all");
     test_menu();
     test_irq_stall();
     test_isr_recovery_boundary(); test_isr_nested_hardware();

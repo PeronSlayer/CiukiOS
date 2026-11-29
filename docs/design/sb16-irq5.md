@@ -129,6 +129,18 @@ text is in the release notes (English and Italian).
 - Existing `dosvm`, audio, LPT, title, calibration and games-disk suites updated to the new
   default (list in `build/codex/sbirq5-report.md`).
 
+## Pinned installed trees of the DOS title battery (fx-irq5fix)
+
+The `acc-dos-*`, `acc-ipx-*` and DOS VESA cases do not install their games: they stage the
+pinned installed trees of `tests/dos-titles/games20.json`, measured while the card was on
+IRQ 7. Ten of them saved IRQ 7 in their own SETUP output (duke3d, shadowwarrior, doom,
+heretic, hexen, rott, descent, descent2, raptor, terminal), so on the IRQ 5 card they behave
+as item 3 above (upd12y `acc-dos-duke3d`: Duke opened IR7, the card's request waited masked
+on IR5, exit code 1). `scripts/test/dos_games.py factory_sb_irq` gives the private staged
+copy `DOSVM_SB_IRQ` in each SETUP's own field, the edit item 3 tells users to make; the pins
+stay as measured. Root cause, the per-title fields and sources, the IR5 audit and the
+protected-mode host tests: `docs/validation/fx-irq5fix.md`.
+
 ## QEMU acceptance cases for the lead
 
 Re-run, on the image with this change, every title with Sound Blaster audio (the 15 promoted

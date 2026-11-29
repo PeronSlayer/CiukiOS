@@ -153,6 +153,12 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     dosvm_exceptions=1
     set -- --dosvm
 fi
+# fx-irq5fix: Apogee/DOS/4GW sound test on IRQ 5 and 7 in protected mode only.
+dosvm_irq5fix=0
+if [[ ${1:-} == --dosvm-irq5fix ]]; then
+    dosvm_irq5fix=1
+    set -- --dosvm
+fi
 if [[ ${1:-} != --dosvm ]]; then
 host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
 host_run_group native-layout group_native_layout
@@ -401,6 +407,8 @@ python3 "$root/tests/host/test_lpt.py"
 
 # fx-sbirq5: one SB16 IRQ (5) across the model, BLASTER, generated game files and title plans.
 python3 -B "$root/tests/host/test_sbirq5.py"
+# fx-irq5fix: staged installed trees carry the VM card's IRQ in each SETUP's own field.
+python3 -B "$root/tests/host/test_irq5fix.py"
 
 # f2-41: exact production snapshot and read-only user marshalling.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
@@ -861,6 +869,8 @@ elif ((dosvm_dosvga)); then
     CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
 elif ((dosvm_exceptions)); then
     CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
+elif ((dosvm_irq5fix)); then
+    CIUKI_VM_IRQ5FIX=all "$out/dosvm_test"
 else
     "$out/dosvm_test"
 fi
@@ -934,6 +944,11 @@ fi
 if ((dosvm_doswinlag)); then
     host_run_group dosvm-doswinlag group_dosvm_default
     host_summary dosvm-doswinlag
+    exit
+fi
+if ((dosvm_irq5fix)); then
+    host_run_group dosvm-irq5fix group_dosvm_default
+    host_summary dosvm-irq5fix
     exit
 fi
 host_run_group dosvm-default group_dosvm_default

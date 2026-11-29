@@ -512,6 +512,99 @@ def svga_config(source, mode):
     return text[:section.start(1)] + block + text[section.end(1):]
 
 
+# fx-irq5fix: the installed trees were measured (fx-games20) while the DOS VM's Sound
+# Blaster 16 was on IRQ 7 (BLASTER=A220 I7 ...), so every SETUP that stores the IRQ
+# saved 7. Since fx-sbirq5 the card is on its factory IRQ 5; a game still configured
+# for 7 opens IR7, the card's request waits masked on IR5 and the sound test fails,
+# exactly as on an SB16 at 5 (upd12y acc-dos-duke3d: irq_wait irq=5 imr=ff78, DPMI
+# exit 4c01). The private staged copy gets the value the same SETUP writes on the
+# current image, in that SETUP's own field only; the measured pins stay as they are
+# and an already re-measured tree (value 5) passes unchanged.
+# docs/validation/fx-irq5fix.md lists the sources of each field.
+def sb_factory_irq():
+    """DOSVM_SB_IRQ of the VM model (this source tree, whatever data root a caller
+    stages from), the IRQ CiukiDOS's BLASTER names."""
+    text = (ROOT / 'src/kernel/vm/dosvm_audio_state.h').read_text()
+    found = re.findall(r'(?m)^#define DOSVM_SB_IRQ (\d+)u\b', text)
+    require(len(found) == 1, 'DOSVM_SB_IRQ not found once in dosvm_audio_state.h')
+    return int(found[0])
+
+
+def _text_irq(key, separator, count, sections=None):
+    return {'kind': 'text', 'count': count, 'sections': sections,
+            'pattern': rb'(?m)^(' + key + separator + rb')([0-9]+)(?=[ \t]*\r?$)'}
+
+
+SAVED_SB_IRQ = {
+    # Build CONFIG.C/config.c: SCRIPT_GetNumber("Sound Setup", "BlasterInterrupt").
+    'duke3d': {'DUKE3D.CFG': _text_irq(rb'BlasterInterrupt', rb'[ \t]*=[ \t]*', 1, (b'Sound Setup',))},
+    'shadowwarrior': {'SW.CFG': _text_irq(rb'BlasterInterrupt', rb'[ \t]*=[ \t]*', 1, (b'Sound Setup',))},
+    # DMX defaults table (Heretic/Hexen M_MISC.C {"snd_sbirq", &snd_SBirq}); DOOM's is the same.
+    'doom': {'DEFAULT.CFG': _text_irq(rb'snd_sbirq', rb'[ \t]+', 1)},
+    'heretic': {'HERETIC.CFG': _text_irq(rb'snd_sbirq', rb'[ \t]+', 1)},
+    'hexen': {'HEXEN.CFG': _text_irq(rb'snd_sbirq', rb'[ \t]+', 1)},
+    # RT_CFG.C ReadUnsigned("SBIrq", &SBSettings.Interrupt) from SOUND.ROT.
+    'rott': {'SOUND.ROT': _text_irq(rb'SBIrq', rb'[ \t]+', 1)},
+    # MAIN/CONFIG.C "DigiIrq" (decimal) from descent.cfg -> HMI SOS wIRQ.
+    'descent': {'DESCENT.CFG': _text_irq(rb'DigiIrq', rb'=', 1)},
+    'descent2': {'DESCENT.CFG': _text_irq(rb'DigiIrq', rb'=', 1)},
+    # SETUP.INI: the [Music] and [SoundFX] cards share the SB16 line.
+    'raptor': {'SETUP.INI': _text_irq(rb'Irq', rb'=', 2, (b'Music', b'SoundFX'))},
+    # DIGPAK (DIGPKAPI.DOC): file offset 108h is the IRQ word a setup program pokes;
+    # SETUP copies SB16.COM (FFFFh there) to SOUNDRV.COM and writes the detected IRQ.
+    'terminal': {'SOUNDRV.COM': {'kind': 'word', 'offset': 0x108, 'pristine': 'SB16.COM'}},
+}
+
+
+def _section_of(text, offset):
+    heads = list(re.finditer(rb'(?m)^\[([^\]\r\n]+)\]', text[:offset]))
+    return heads[-1].group(1) if heads else None
+
+
+def factory_sb_irq(title_id, files):
+    """{path: bytes} for the staged files whose saved Sound Blaster IRQ must follow the
+    VM's factory line; {} when the title or its tree stores none (no saved file: the
+    game asks BLASTER or its defaults) or the tree already says so. The old VM line
+    (7) is the only value rewritten; any other value refuses."""
+    spec = SAVED_SB_IRQ.get(title_id)
+    if not spec:
+        return {}
+    want, old = sb_factory_irq(), 7
+    changed = {}
+    for path, rule in spec.items():
+        if path not in files:
+            continue
+        source = files[path]
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        if rule['kind'] == 'word':
+            off = rule['offset']
+            require(len(data) >= off + 2, title_id + ': ' + path + ' too short for its IRQ word')
+            pristine = files.get(rule['pristine'])
+            if pristine is not None:
+                base = pristine if isinstance(pristine, bytes) else Path(pristine).read_bytes()
+                require(len(base) == len(data) and base[:off] == data[:off] and base[off + 2:] == data[off + 2:],
+                        title_id + ': ' + path + ' differs from ' + rule['pristine'] + ' outside the IRQ word')
+            value = struct.unpack_from('<H', data, off)[0]
+            require(value in (old, want), title_id + ': ' + path + ' IRQ word %04Xh' % value)
+            if value == old:
+                changed[path] = data[:off] + struct.pack('<H', want) + data[off + 2:]
+            continue
+        matches = list(re.finditer(rule['pattern'], data))
+        require(len(matches) == rule['count'], title_id + ': ' + path + ' IRQ entries: %d' % len(matches))
+        if rule['sections'] is not None:
+            require(sorted(_section_of(data, m.start()) or b'' for m in matches) == sorted(rule['sections']),
+                    title_id + ': ' + path + ' IRQ entries outside their sections')
+        values = {int(m.group(2)) for m in matches}
+        require(values <= {old, want} and len(values) == 1, title_id + ': ' + path + ' IRQ values %s' % sorted(values))
+        if values == {old}:
+            out, last = [], 0
+            for m in matches:
+                out += [data[last:m.start(2)], str(want).encode('ascii')]
+                last = m.end(2)
+            changed[path] = b''.join(out) + data[last:]
+    return changed
+
+
 def precheck(spec, root=ROOT, image_sha256=None):
     video_mode(spec)
     require(spec['role'] in ('single', 'host', 'join'), 'fixture role')
@@ -996,6 +1089,7 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
     require('G20RUN.BAT' not in files, 'reserved fixture batch name')
     folder = MEDIA + title['target']
     files = {**files, **network_setup(title, spec['role'], files)}
+    files.update(factory_sb_irq(title['id'], files))   # fx-irq5fix
     mode = video_mode(spec)
     if mode is not None:
         require('DUKE3D.CFG' in files, 'Duke3D installed configuration absent')
