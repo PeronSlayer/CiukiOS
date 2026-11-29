@@ -59,7 +59,7 @@ class ZipCrypto:
 class Entry:
     def __init__(self, name, data=b"", method=8, flags=0, zip64=False, descriptor=False,
                  password=None, payload=None, crc=None, csize=None, usize=None,
-                 date=None, attr=0, utf8=None, is_dir=False, extra=b""):
+                 date=None, attr=0, utf8=None, is_dir=False, extra=b"", local_extra=None, central_extra=None, local_date=None):
         self.name = name if isinstance(name, bytes) else name.encode("utf-8")
         self.data = data
         self.method = method
@@ -76,6 +76,9 @@ class Entry:
         self.utf8 = utf8
         self.is_dir = is_dir
         self.extra = extra          # appended to the local and the central extra field (fx-extractprogress)
+        self.local_extra = local_extra      # when not None replaces `extra` in the local header only
+        self.central_extra = central_extra  # when not None replaces `extra` in the central record only
+        self.local_date = local_date        # (time, date) written in the local header only
 
 
 def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_gap=b""):
@@ -121,8 +124,9 @@ def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_
         else:
             l_extra = b""
             l_crc, l_cs, l_us = (0, 0, 0) if e.descriptor else (crc, csize, usize)
-        l_extra += e.extra
-        body.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, ver, flags, e.method, tm, dt,
+        l_extra += e.extra if e.local_extra is None else e.local_extra
+        ltm, ldt = e.local_date or (tm, dt)
+        body.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, ver, flags, e.method, ltm, ldt,
                                l_crc, l_cs & 0xFFFFFFFF, l_us & 0xFFFFFFFF, len(name), len(l_extra)))
         body.write(name)
         body.write(l_extra)
@@ -138,7 +142,7 @@ def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_
         if e.zip64:
             c_extra = struct.pack("<HHQQQ", 1, 24, usize, csize, offset)
             c_cs = c_us = c_off = 0xFFFFFFFF
-        c_extra += e.extra
+        c_extra += e.extra if e.central_extra is None else e.central_extra
         cd.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 0x031E, ver, flags, e.method, tm, dt,
                              crc, c_cs & 0xFFFFFFFF, c_us & 0xFFFFFFFF, len(name), len(c_extra), 0, 0, 0,
                              e.attr, c_off & 0xFFFFFFFF))

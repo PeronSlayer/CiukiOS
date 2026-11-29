@@ -135,3 +135,17 @@ UT without mtime then NTFS (DOS), NTFS only (DOS), short/overrun blocks before a
 than 8 bytes, UX after UT (ignored), UT after UX (UT), UT without mtime after UX (DOS), UX after Ux (ignored), two UT
 blocks (last wins), a second UT without mtime (DOS), bit 31 with a 1996 DOS time (ignored) and a 2038 one (trusted),
 zero (extraction time stays).
+
+## Round 4 (lead decision of 2026-11-29 01:13): the local header, as UnZip reads it
+
+UnZip 6.0 (Debian source package 6.0-28, <https://sources.debian.org/src/unzip/6.0-28/>): `extract.c`
+`extract_or_test_entrylist` frees the central extra field kept for the listing (lines 1371-1373) and reads the local
+header's extra field again (`do_string(..., G.lrec.extra_field_length, EXTRA_FIELD)`, `fileio.c` case `EXTRA_FIELD`);
+`win32/win32.c` `getNTfiletime` (lines 951-957) scans that `G.extra_field` with the local `G.lrec.extra_field_length`
+and the local `G.lrec.last_mod_dos_datetime`. There is no fallback to the central field (an unreadable local header
+means the entry is not extracted). `ciukizip_entry_mtime` now opens the entry through minizip (which validates the local
+header against the central record), reads the local extra field and the local DOS date/time, applies the Round 3 scan,
+and returns the local DOS time (`local_dos`) so `apps/files/zip.c` converts it when no extra field gives a time. If the
+local header is unreadable nothing is found and the central DOS time is used (the extraction fails anyway).
+Tests: five entries with disagreeing local/central fields or dates (`LOC_UT`, `LOC_ONLY`, `CEN_ONLY`, `LOC_DOS`,
+`LOC_DOS2`) in `test_files_extract_progress`; fixture builder `zipfixtures.Entry` gained `local_extra`, `central_extra`, `local_date`.

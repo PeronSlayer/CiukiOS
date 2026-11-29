@@ -178,6 +178,11 @@ static void test_dates(void)
     assert(sink_time("/dated/HIGH2038.TXT")==0x90000000LL); /* bit 31 with a DOS time >= 2038-01-18: trusted, read as unsigned */
     assert(sink_time("/dated/ZERO.TXT")==0);              /* UnZip uses a found zero (1970): FAT cannot hold it, so the extraction time stays */
     assert(sink_time("/dated/BADDATE.TXT")==0);           /* month 0: no usable time, the extraction time stays */
+    assert(sink_time("/dated/LOC_UT.TXT")==1000000000);   /* local and central 0x5455 disagree: UnZip reads the local header's field */
+    assert(sink_time("/dated/LOC_ONLY.TXT")==1000000000); /* the time exists only in the local header: used */
+    assert(sink_time("/dated/CEN_ONLY.TXT")==829863000);  /* only in the central record: UnZip never reads it, DOS time */
+    assert(sink_time("/dated/LOC_DOS.TXT")==829863000);  /* bit 31 with a 1996 LOCAL DOS time: ignored; UnZip then converts the LOCAL DOS time (1996), not the central one (2001) */
+    assert(sink_time("/dated/LOC_DOS2.TXT")==0x90000000LL); /* bit 31 with a LOCAL DOS time >= 2038: trusted */
     assert(sink_time("/dated/OLD")==802512550);           /* a folder entry's time, applied after its child was written */
     assert(sink_time("/dated/OLD/IN.TXT")==1104635046);
     assert(sink_time("/dated")==0);                       /* the root has no entry of its own */

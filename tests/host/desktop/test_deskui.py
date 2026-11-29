@@ -541,6 +541,12 @@ class DeskuiTests(unittest.TestCase):
                 zf.Entry("HIGH2038.TXT", b"x", date=zf.dos_datetime(2038, 1, 19, 0, 0, 0), extra=zf.extra_timestamp(0x90000000)),   # bit 31 set with a DOS time >= 2038-01-18: trusted (unsigned)
                 zf.Entry("ZERO.TXT", b"h", date=zf.dos_datetime(2003, 3, 3, 3, 3, 2), extra=zf.extra_timestamp(0)),
                 zf.Entry("BADDATE.TXT", b"i", date=(0, ((2000 - 1980) << 9) | 1)),
+                # Round 4: UnZip reads the LOCAL header's extra field and DOS time (close_outfile), never the central one
+                zf.Entry("LOC_UT.TXT", b"y", date=old, local_extra=zf.extra_timestamp(1000000000), central_extra=zf.extra_timestamp(1100000000)),   # fields disagree: the local one
+                zf.Entry("LOC_ONLY.TXT", b"z", date=old, local_extra=zf.extra_timestamp(1000000000), central_extra=b""),   # time only in the local header
+                zf.Entry("CEN_ONLY.TXT", b"A", date=old, local_extra=b"", central_extra=zf.extra_timestamp(1100000000)),   # time only in the central record: DOS time (no central fallback)
+                zf.Entry("LOC_DOS.TXT", b"B", date=zf.dos_datetime(2001, 2, 3, 4, 5, 6), local_date=zf.dos_datetime(1996, 4, 18, 21, 30, 0), local_extra=zf.extra_timestamp(0x90000000), central_extra=b""),   # bit 31 judged against the LOCAL DOS time (1996): ignored
+                zf.Entry("LOC_DOS2.TXT", b"C", date=zf.dos_datetime(1996, 4, 18, 21, 30, 0), local_date=zf.dos_datetime(2038, 1, 19, 0, 0, 0), local_extra=zf.extra_timestamp(0x90000000), central_extra=b""),   # local DOS time >= 2038: trusted
                 zf.Entry("OLD/", b"", method=0, date=zf.dos_datetime(1995, 6, 7, 8, 9, 10)),
                 zf.Entry("OLD/IN.TXT", b"j", date=zf.dos_datetime(2005, 1, 2, 3, 4, 6)),
             ]
