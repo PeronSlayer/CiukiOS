@@ -31,6 +31,13 @@ int ciuki_device_children(struct ciuki_device_children *children);
  * size=sizeof(*page), the function and first; page with first += count
  * until first >= total. Same call 76; 0, or -1 with errno. */
 int ciuki_device_children_page(struct ciuki_device_children_page *page);
+/* fx-ndis round 31: call 108, an NDIS driver's control device
+ * (NdisMRegisterDevice; abi.h struct ciuki_ndis_device): set
+ * version=CIUKI_NDIS_DEVICE_VERSION, size=sizeof(*request), the operation
+ * (OPEN by its \\.\ name, IOCTL, CLOSE) and its fields. Administrators and
+ * SYSTEM. 0 when the request reached the driver (its NTSTATUS in status),
+ * or -1 with errno. */
+int ciuki_ndis_device(struct ciuki_ndis_device *request);
 /* Call 106: a driver control request (administrators and SYSTEM). Set
  * version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
  * when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the

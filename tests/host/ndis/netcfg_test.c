@@ -1,0 +1,462 @@
+/* fx-ndis round 31 (lead decision 3): the network configuration subsystem
+ * (apps/ndhelper/netcfg.c) against a model notify object shaped as an
+ * intermediate driver's (Microsoft "Intermediate Driver Notify Object": it
+ * installs virtual miniports and keeps their names in the protocol's
+ * per-adapter UpperBindings), with a model registry.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "apps/ndhelper/netcfg.h"
+#include "apps/ndhelper/netcfg_list.h"
+#include "apps/ndhelper/command.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+static unsigned checks;
+/* --- environment ------------------------------------------------------- */
+struct env {
+    unsigned allocs, frees, opened, reconfigs, installs, deinstalls;
+    char keys[16][NCX_TEXT];
+    int refuse_install;
+    char reconfig_upper[NCX_TEXT], reconfig_lower[NCX_TEXT];
+};
+static struct env *current;
+static void *e_alloc(void *ctx,size_t n) { ((struct env *)ctx)->allocs++;return malloc(n); }
+static void e_free(void *ctx,void *p) { if(p) ((struct env *)ctx)->frees++;free(p); }
+/* A string a method returned (CoTaskMemFree). */
+static void wfree(void *p) { e_free(current,p); }
+static uint32_t e_open(void *ctx,const char *path,void **key)
+{
+    struct env *e=ctx;
+    if(e->opened>=16) return 8;
+    snprintf(e->keys[e->opened],NCX_TEXT,"%s",path);*key=e->keys[e->opened++];return 0;
+}
+static unsigned e_widen(void *ctx,const char *t,ncx_wchar *out,unsigned cap)
+{ (void)ctx;unsigned i=0;for(;t[i];i++) { if(i+1>=cap) return 0;out[i]=(unsigned char)t[i]; }out[i]=0;return i+1; }
+static unsigned e_narrow(void *ctx,const ncx_wchar *w,char *out,unsigned cap)
+{ (void)ctx;unsigned i=0;for(;w[i];i++) { if(i+1>=cap || w[i]>127) return 0;out[i]=(char)w[i]; }out[i]=0;return i+1; }
+static ncx_hresult e_install(void *ctx,unsigned cls,const char *id,struct ncx_component_desc *d)
+{
+    struct env *e=ctx;
+    if(e->refuse_install || cls!=NCX_CLASS_NET || strcasecmp(id,"iansminiport")) return NCX_NETCFG_E_ADAPTER_NOT_FOUND;
+    e->installs++;
+    snprintf(d->id,sizeof(d->id),"iansminiport");snprintf(d->display,sizeof(d->display),"Intel(R) Advanced Network Services Virtual Adapter");
+    ncx_guid_parse("{2B3C4D5E-0000-8000-8000-00000000000A}",&d->instance);d->instance.data4[7]=(uint8_t)(0x0a+e->installs);
+    ncx_guid_format(&d->instance,d->bind_name);
+    snprintf(d->devnode,sizeof(d->devnode),"ROOT\\NET\\%04u",e->installs-1);
+    snprintf(d->param_key,sizeof(d->param_key),"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\%04u",10+e->installs);
+    snprintf(d->upper,sizeof(d->upper),"ndis5");snprintf(d->lower,sizeof(d->lower),"nolower");
+    d->characteristics=NCX_NCF_VIRTUAL;
+    return NCX_S_OK;
+}
+static ncx_hresult e_deinstall(void *ctx,const struct ncx_component_desc *d) { (void)d;((struct env *)ctx)->deinstalls++;return NCX_S_OK; }
+static ncx_hresult e_reconfig(void *ctx,uint32_t layer,const char *u,const char *l,const void *data,uint32_t bytes)
+{
+    struct env *e=ctx;(void)data;
+    assert(layer==1 && bytes==4);
+    e->reconfigs++;snprintf(e->reconfig_upper,NCX_TEXT,"%s",u);snprintf(e->reconfig_lower,NCX_TEXT,"%s",l);return NCX_S_OK;
+}
+/* --- the model notify object ------------------------------------------- */
+typedef ncx_hresult (W32API *qi_fn)(void *,const struct ncx_guid *,void **);
+typedef uint32_t (W32API *ref_fn)(void *);
+#define VT(o) (*(void *const *const *)(o))
+#define QI(o,iid,out) ((qi_fn)VT(o)[0])(o,iid,out)
+#define ADDREF(o) ((ref_fn)VT(o)[1])(o)
+#define RELEASE(o) ((ref_fn)VT(o)[2])(o)
+struct model {
+    const void *control_vtbl, *setup_vtbl, *binding_vtbl, *global_vtbl;
+    unsigned refs;
+    void *component, *netcfg;
+    int installing, initialized;
+    char log[512];
+    unsigned virtuals;                 /* virtual miniports created */
+    void *virtual_component[4];
+    char adapter_guid[4][39];          /* UpperBindings keys */
+    unsigned adapters;
+    int fail_install, fail_registry, disable_self, global;
+    int enabled_paths, disabled_paths;
+    struct env *env;
+};
+#define FROM(p,field) ((struct model *)((char *)(p)-offsetof(struct model,field)))
+static void say(struct model *m,const char *t) { strncat(m->log,t,sizeof(m->log)-strlen(m->log)-1); }
+static ncx_hresult W32API m_qi(struct model *m,const struct ncx_guid *iid,void **out)
+{
+    *out=0;
+    if(ncx_guid_equal(iid,&NCX_IID_IUnknown) || ncx_guid_equal(iid,&NCX_IID_INetCfgComponentControl)) *out=&m->control_vtbl;
+    else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentSetup)) *out=&m->setup_vtbl;
+    else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentNotifyBinding)) *out=&m->binding_vtbl;
+    else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentNotifyGlobal) && m->global) *out=&m->global_vtbl;
+    else return NCX_E_NOINTERFACE;
+    m->refs++;return NCX_S_OK;
+}
+#define FORWARD(field) \
+    static ncx_hresult W32API field##_qi(void *s,const struct ncx_guid *i,void **o) { return m_qi(FROM(s,field##_vtbl),i,o); } \
+    static uint32_t W32API field##_addref(void *s) { return ++FROM(s,field##_vtbl)->refs; } \
+    static uint32_t W32API field##_release(void *s) { return --FROM(s,field##_vtbl)->refs; }
+FORWARD(control) FORWARD(setup) FORWARD(binding) FORWARD(global)
+static ncx_hresult W32API control_initialize(void *s,void *component,void *netcfg,int32_t installing)
+{
+    struct model *m=FROM(s,control_vtbl);
+    assert(!m->initialized);m->initialized=1;
+    ADDREF(component);ADDREF(netcfg);m->component=component;m->netcfg=netcfg;m->installing=installing;
+    say(m,installing?"init(1) ":"init(0) ");return NCX_S_OK;
+}
+/* GetId / GetBindName through the component, as the object reads its own identity. */
+static void text_of(void *component,unsigned slot,char *out,size_t cap)
+{
+    ncx_wchar *w=0;
+    assert(((ncx_hresult (W32API *)(void *,ncx_wchar **))VT(component)[slot])(component,&w)==NCX_S_OK);
+    size_t i=0;for(;w[i] && i+1<cap;i++) out[i]=(char)w[i];out[i]=0;wfree(w);
+}
+static ncx_hresult W32API control_apply_registry(void *s)
+{
+    struct model *m=FROM(s,control_vtbl);
+    say(m,"registry ");
+    if(m->fail_registry) return NCX_E_FAIL;
+    /* The protocol's parameter key, then each adapter's UpperBindings as a
+     * MUX notify object keeps them (OpenParamKey on its own component). */
+    void *key=0;
+    assert(((ncx_hresult (W32API *)(void *,void **))VT(m->component)[13])(m->component,&key)==NCX_S_OK && key);
+    assert(!strcmp(key,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters"));
+    for(unsigned v=0;v<m->virtuals;v++) {
+        assert(((ncx_hresult (W32API *)(void *,void **))VT(m->virtual_component[v])[13])(m->virtual_component[v],&key)==NCX_S_OK);
+        assert(strstr(key,"Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\001"));
+    }
+    return NCX_S_OK;
+}
+static ncx_hresult W32API control_apply_pnp(void *s,void *callback)
+{
+    struct model *m=FROM(s,control_vtbl);
+    say(m,"pnp ");
+    /* NdisReconfigure-style notification to the protocol for one adapter. */
+    static const ncx_wchar upper[]={'i','A','N','S','P','r','o','t','o','c','o','l',0};
+    ncx_wchar lower[40];for(unsigned i=0;i<39;i++) lower[i]=(unsigned char)m->adapter_guid[0][i];
+    uint32_t data=1;
+    return ((ncx_hresult (W32API *)(void *,uint32_t,const ncx_wchar *,const ncx_wchar *,const void *,uint32_t))VT(callback)[3])
+           (callback,1,upper,lower,&data,4);
+}
+static ncx_hresult W32API control_cancel(void *s) { say(FROM(s,control_vtbl),"cancel ");return NCX_S_OK; }
+static ncx_hresult W32API setup_install(void *s,uint32_t flags)
+{
+    struct model *m=FROM(s,setup_vtbl);
+    assert(flags==NCX_NSF_POSTSYSINSTALL);
+    say(m,"install ");
+    if(m->fail_install) return NCX_E_FAIL;
+    /* Its identity, then one virtual miniport (INetCfgClassSetup::Install). */
+    char id[64],bind[64];text_of(m->component,6,id,sizeof(id));text_of(m->component,11,bind,sizeof(bind));
+    assert(!strcmp(id,"iansprotocol") && !strcmp(bind,"iANSProtocol"));
+    void *setup=0;
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,const struct ncx_guid *,void **))VT(m->netcfg)[9])
+           (m->netcfg,&ncx_class_guid[NCX_CLASS_NET],&NCX_IID_INetCfgClassSetup,&setup)==NCX_S_OK);
+    static const ncx_wchar mini[]={'i','A','N','S','M','i','n','i','p','o','r','t',0};
+    void *component=0;
+    ncx_hresult r=((ncx_hresult (W32API *)(void *,const ncx_wchar *,void *,uint32_t,uint32_t,const ncx_wchar *,const ncx_wchar *,void **))
+                   VT(setup)[4])(setup,mini,0,0,0,0,0,&component);
+    RELEASE(setup);
+    if(r<0) return r;
+    m->virtual_component[m->virtuals++]=component;
+    return NCX_S_OK;
+}
+static ncx_hresult W32API setup_upgrade(void *s,uint32_t a,uint32_t b) { (void)s;(void)a;(void)b;return NCX_S_OK; }
+static ncx_hresult W32API setup_answer(void *s,const ncx_wchar *a,const ncx_wchar *b) { (void)s;(void)a;(void)b;return NCX_S_OK; }
+static ncx_hresult W32API setup_removing(void *s) { say(FROM(s,setup_vtbl),"removing ");return NCX_S_OK; }
+/* A path to its own virtual miniport is refused (the IM never binds its
+ * protocol edge to itself); each physical adapter's GUID is kept. */
+static ncx_hresult W32API binding_query(void *s,uint32_t flags,void *path)
+{
+    struct model *m=FROM(s,binding_vtbl);
+    assert(flags==(NCX_NCN_ADD|NCX_NCN_ENABLE));
+    void *e=0,*bi=0,*lower=0;uint32_t got=0,depth=0;
+    assert(((ncx_hresult (W32API *)(void *,uint32_t *))VT(path)[9])(path,&depth)==NCX_S_OK && depth==1);
+    assert(((ncx_hresult (W32API *)(void *,void **))VT(path)[10])(path,&e)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,void **,uint32_t *))VT(e)[3])(e,1,&bi,&got)==NCX_S_OK && got==1);
+    RELEASE(e);
+    char name[16];text_of(bi,3,name,sizeof(name));assert(!strcmp(name,"ndis5"));
+    assert(((ncx_hresult (W32API *)(void *,void **))VT(bi)[5])(bi,&lower)==NCX_S_OK);RELEASE(bi);
+    uint32_t chars=0;assert(((ncx_hresult (W32API *)(void *,uint32_t *))VT(lower)[7])(lower,&chars)==NCX_S_OK);
+    ncx_hresult r=NCX_S_OK;
+    if(chars&NCX_NCF_VIRTUAL) r=NCX_NETCFG_S_DISABLE_QUERY;
+    else if(m->adapters<4) {
+        struct ncx_guid g;assert(((ncx_hresult (W32API *)(void *,struct ncx_guid *))VT(lower)[8])(lower,&g)==NCX_S_OK);
+        ncx_guid_format(&g,m->adapter_guid[m->adapters++]);
+    }
+    RELEASE(lower);
+    return r;
+}
+static ncx_hresult W32API binding_notify(void *s,uint32_t flags,void *path)
+{
+    struct model *m=FROM(s,binding_vtbl);(void)path;
+    if(flags&NCX_NCN_DISABLE) m->disabled_paths++;
+    if(flags&NCX_NCN_ENABLE) m->enabled_paths++;
+    if(flags&NCX_NCN_REMOVE) say(m,"path-removed ");
+    return NCX_S_OK;
+}
+/* Asked only after Initialize ("No other notify object interface methods
+ * are called until Initialize returns"). */
+static ncx_hresult W32API global_supported(void *s,uint32_t *mask) { assert(FROM(s,global_vtbl)->initialized);*mask=NCX_NCN_NET|NCX_NCN_BINDING_PATH;return NCX_S_OK; }
+static ncx_hresult W32API global_query(void *s,uint32_t f,void *p) { (void)s;(void)f;(void)p;return NCX_S_OK; }
+static ncx_hresult W32API global_notify_path(void *s,uint32_t f,void *p) { (void)s;(void)f;(void)p;say(FROM(s,global_vtbl),"syspath ");return NCX_S_OK; }
+static ncx_hresult W32API global_component(void *s,uint32_t f,void *c)
+{ (void)c;assert(f==(NCX_NCN_ADD|NCX_NCN_NET));say(FROM(s,global_vtbl),"syscomponent ");return NCX_S_OK; }
+static void *const control_vt[]={(void *)control_qi,(void *)control_addref,(void *)control_release,(void *)control_initialize,
+                                 (void *)control_apply_registry,(void *)control_apply_pnp,(void *)control_cancel};
+static void *const setup_vt[]={(void *)setup_qi,(void *)setup_addref,(void *)setup_release,(void *)setup_install,(void *)setup_upgrade,
+                               (void *)setup_answer,(void *)setup_removing};
+static void *const binding_vt[]={(void *)binding_qi,(void *)binding_addref,(void *)binding_release,(void *)binding_query,(void *)binding_notify};
+static void *const global_vt[]={(void *)global_qi,(void *)global_addref,(void *)global_release,(void *)global_supported,(void *)global_query,
+                                (void *)global_notify_path,(void *)global_component};
+static void model_init(struct model *m,struct env *e)
+{
+    memset(m,0,sizeof(*m));m->control_vtbl=control_vt;m->setup_vtbl=setup_vt;m->binding_vtbl=binding_vt;m->global_vtbl=global_vt;
+    m->refs=1;m->env=e;
+}
+static void model_done(struct model *m)
+{
+    if(m->component) RELEASE(m->component);
+    if(m->netcfg) RELEASE(m->netcfg);
+    for(unsigned v=0;v<m->virtuals;v++) RELEASE(m->virtual_component[v]);
+    assert(m->refs==1);
+}
+/* --- components ---------------------------------------------------------- */
+static void components(struct ncx_component_desc d[3])
+{
+    memset(d,0,3*sizeof(*d));
+    d[0].cls=NCX_CLASS_NETTRANS;strcpy(d[0].id,"iansprotocol");strcpy(d[0].display,"Intel(R) Advanced Network Services Protocol");
+    strcpy(d[0].bind_name,"iANSProtocol");strcpy(d[0].param_key,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters");
+    strcpy(d[0].upper,"tdi");strcpy(d[0].lower,"ndis5,ndisatm");
+    ncx_guid_parse("{11111111-2222-8333-8444-555555555555}",&d[0].instance);
+    for(unsigned i=1;i<3;i++) {
+        d[i].cls=NCX_CLASS_NET;snprintf(d[i].id,NCX_TEXT,"pci\\ven_8086&dev_100e");
+        snprintf(d[i].display,NCX_TEXT,"Intel(R) PRO/1000 MT Network Connection #%u",i);
+        snprintf(d[i].devnode,NCX_TEXT,"PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_02\\00000%u",i);
+        snprintf(d[i].param_key,NCX_TEXT,"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\000%u",i);
+        strcpy(d[i].upper,"ndis5");strcpy(d[i].lower,"ethernet");d[i].characteristics=NCX_NCF_PHYSICAL;
+        ncx_guid_parse(i==1?"{A0000000-0000-8000-8000-000000000001}":"{A0000000-0000-8000-8000-000000000002}",&d[i].instance);
+        ncx_guid_format(&d[i].instance,d[i].bind_name);
+    }
+}
+static struct ncx_ops ops_of(struct env *e)
+{ return (struct ncx_ops){e,e_alloc,e_free,e_open,e_widen,e_narrow,e_install,e_deinstall,e_reconfig}; }
+static void guids(void)
+{
+    struct ncx_guid g;char t[39];
+    assert(ncx_guid_parse("{4D36E975-E325-11CE-BFC1-08002BE10318}",&g) && ncx_guid_equal(&g,&ncx_class_guid[NCX_CLASS_NETTRANS]));
+    ncx_guid_format(&g,t);assert(!strcmp(t,"{4D36E975-E325-11CE-BFC1-08002BE10318}"));
+    assert(!ncx_guid_parse("4D36E975-E325-11CE-BFC1-08002BE10318",&g) && !ncx_guid_parse("{4D36E975-E325-11CE-BFC1-08002BE1031G}",&g));
+    /* IIDs from netcfgx.idl / netcfgn.idl. */
+    ncx_guid_format(&NCX_IID_INetCfg,t);assert(!strcmp(t,"{C0E8AE93-306E-11D1-AACF-00805FC1270E}"));
+    ncx_guid_format(&NCX_IID_INetCfgComponentControl,t);assert(!strcmp(t,"{932238DF-BEA1-11D0-9298-00C04FC99DCF}"));
+    ncx_guid_format(&NCX_IID_INetCfgComponentSetup,t);assert(!strcmp(t,"{932238E3-BEA1-11D0-9298-00C04FC99DCF}"));
+    ncx_guid_format(&NCX_IID_INetCfgClassSetup,t);assert(!strcmp(t,"{C0E8AE9D-306E-11D1-AACF-00805FC1270E}"));
+    checks++;
+}
+static void install_run(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_of(&e);struct ncx_component_desc d[3];components(d);
+    struct ncx_session *s=calloc(1,sizeof(*s));assert(s && !ncx_session_init(s,&ops,d,3));
+    assert(s->path_count==2);                     /* protocol -> each adapter (ndis5) */
+    struct model m;model_init(&m,&e);m.global=1;
+    struct ncx_trace t;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&t)==NCX_S_OK);
+    assert(!strcmp(m.log,"init(1) install syscomponent registry pnp "));
+    assert(t.failed==0 && t.installed==1 && e.installs==1);
+    /* Three paths queried: two adapters and its own virtual miniport, which
+     * it disabled. */
+    assert(s->path_count==3 && t.queried==3 && t.notified==3 && t.disabled==1);
+    assert(m.enabled_paths==2 && m.disabled_paths==1 && m.adapters==2);
+    assert(!strcmp(m.adapter_guid[0],"{A0000000-0000-8000-8000-000000000001}"));
+    assert(s->paths[2].enabled==0 && s->paths[0].enabled && s->paths[1].enabled);
+    assert(e.reconfigs==1 && !strcmp(e.reconfig_upper,"iANSProtocol") && !strcmp(e.reconfig_lower,m.adapter_guid[0]));
+    assert(e.opened==2);                          /* its own key, the virtual miniport's driver key */
+    model_done(&m);
+    assert(e.allocs==e.frees && !s->live_enumerators);
+    free(s);checks++;
+}
+static void failures(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_of(&e);struct ncx_component_desc d[3];components(d);
+    struct ncx_session *s=calloc(1,sizeof(*s));
+    /* Install fails: CancelChanges, no registry or PnP step. */
+    assert(!ncx_session_init(s,&ops,d,3));
+    struct model m;model_init(&m,&e);m.fail_install=1;struct ncx_trace t;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&t)==NCX_E_FAIL);
+    assert(t.failed==3 && !strcmp(m.log,"init(1) install cancel "));model_done(&m);checks++;
+    /* ApplyRegistryChanges fails: CancelChanges, no PnP step. */
+    assert(!ncx_session_init(s,&ops,d,3));
+    model_init(&m,&e);m.fail_registry=1;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&t)==NCX_E_FAIL);
+    assert(t.failed==4 && !strcmp(m.log,"init(1) install registry cancel "));model_done(&m);checks++;
+    /* The virtual package is not installed: the object's Install fails. */
+    assert(!ncx_session_init(s,&ops,d,3));
+    e.refuse_install=1;model_init(&m,&e);
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&t)==NCX_NETCFG_E_ADAPTER_NOT_FOUND);
+    assert(t.failed==3 && s->count==3);model_done(&m);e.refuse_install=0;checks++;
+    /* An object without INetCfgComponentControl is no notify object. */
+    assert(!ncx_session_init(s,&ops,d,3));
+    assert(ncx_run_install(s,0,NCX_NSF_POSTSYSINSTALL,&t)==NCX_E_POINTER && t.failed==1);checks++;
+    assert(e.allocs==e.frees);free(s);
+}
+static void removal(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_of(&e);struct ncx_component_desc d[3];components(d);
+    struct ncx_session *s=calloc(1,sizeof(*s));assert(!ncx_session_init(s,&ops,d,3));
+    struct model m;model_init(&m,&e);struct ncx_trace t;
+    assert(ncx_run_remove(s,&m.control_vtbl,&t)==NCX_S_OK);
+    assert(!strcmp(m.log,"init(0) removing path-removed path-removed registry pnp "));
+    model_done(&m);free(s);checks++;
+}
+/* The subsystem objects as a client sees them. */
+static void objects(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_of(&e);struct ncx_component_desc d[3];components(d);
+    struct ncx_session *s=calloc(1,sizeof(*s));assert(!ncx_session_init(s,&ops,d,3));
+    void *netcfg=ncx_netcfg(s),*x=0;
+    /* QueryInterface: INetCfg <-> INetCfgLock; unknown refused. */
+    assert(QI(netcfg,&NCX_IID_INetCfgLock,&x)==NCX_S_OK && x==&s->lock);RELEASE(x);
+    assert(QI(netcfg,&NCX_IID_INetCfgComponent,&x)==NCX_E_NOINTERFACE && !x);
+    ncx_wchar *holder=0;
+    assert(((ncx_hresult (W32API *)(void *,ncx_wchar **))VT(&s->lock)[5])(&s->lock,&holder)==NCX_S_OK && holder && holder[0]=='C');wfree(holder);
+    /* Initialize/Apply on the subsystem's object are not the object's. */
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(netcfg)[3])(netcfg,0)==NCX_NETCFG_E_ALREADY_INITIALIZED);
+    assert(((ncx_hresult (W32API *)(void *))VT(netcfg)[5])(netcfg)==NCX_NETCFG_E_IN_USE);
+    /* EnumComponents(Net): the two adapters; FindComponent by INF ID, case-insensitive. */
+    void *en=0,*items[4]={0};uint32_t got=0;
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,void **))VT(netcfg)[7])(netcfg,&ncx_class_guid[NCX_CLASS_NET],&en)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,void **,uint32_t *))VT(en)[3])(en,4,items,&got)==NCX_S_FALSE && got==2);
+    assert(items[0]==&s->component[1] && items[1]==&s->component[2]);RELEASE(items[0]);RELEASE(items[1]);
+    void *clone=0;assert(((ncx_hresult (W32API *)(void *,void **))VT(en)[6])(en,&clone)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *))VT(clone)[5])(clone)==NCX_S_OK);  /* Reset */
+    assert(((ncx_hresult (W32API *)(void *,uint32_t))VT(clone)[4])(clone,3)==NCX_S_FALSE);
+    RELEASE(clone);RELEASE(en);
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,void **))VT(netcfg)[7])(netcfg,&NCX_IID_INetCfg,&en)==NCX_E_INVALIDARG);
+    static const ncx_wchar want[]={'I','A','N','S','P','R','O','T','O','C','O','L',0},absent[]={'m','s','_','t','c','p','i','p',0};
+    assert(((ncx_hresult (W32API *)(void *,const ncx_wchar *,void **))VT(netcfg)[8])(netcfg,want,&x)==NCX_S_OK && x==&s->component[0]);RELEASE(x);
+    assert(((ncx_hresult (W32API *)(void *,const ncx_wchar *,void **))VT(netcfg)[8])(netcfg,absent,&x)==NCX_S_FALSE && !x);
+    /* Component: bindings view, binding paths below the protocol, Unbind/Bind. */
+    void *protocol=ncx_component(s,0),*bindings=0;
+    assert(QI(protocol,&NCX_IID_INetCfgComponentBindings,&bindings)==NCX_S_OK);
+    void *paths=0;assert(((ncx_hresult (W32API *)(void *,uint32_t,void **))VT(bindings)[8])(bindings,NCX_EBP_BELOW,&paths)==NCX_S_OK);
+    void *p[3]={0};got=0;assert(((ncx_hresult (W32API *)(void *,uint32_t,void **,uint32_t *))VT(paths)[3])(paths,3,p,&got)==NCX_S_FALSE && got==2);
+    ncx_wchar *token=0;assert(((ncx_hresult (W32API *)(void *,ncx_wchar **))VT(p[0])[7])(p[0],&token)==NCX_S_OK);
+    char tok[96];size_t i=0;for(;token[i];i++) tok[i]=(char)token[i];tok[i]=0;wfree(token);
+    assert(!strcmp(tok,"iANSProtocol->{A0000000-0000-8000-8000-000000000001}"));
+    RELEASE(p[0]);RELEASE(p[1]);RELEASE(paths);
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(bindings)[6])(bindings,ncx_component(s,1))==NCX_S_OK);   /* IsBoundTo */
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(bindings)[4])(bindings,ncx_component(s,1))==NCX_S_OK);   /* UnbindFrom */
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(bindings)[6])(bindings,ncx_component(s,1))==NCX_S_FALSE);
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(bindings)[3])(bindings,ncx_component(s,1))==NCX_S_OK);   /* BindTo */
+    static const ncx_wchar ndis5[]={'N','D','I','S','5',0},tdi[]={'t','d','i',0};
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,const ncx_wchar *))VT(bindings)[5])(bindings,NCX_NCF_LOWER,ndis5)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,const ncx_wchar *))VT(bindings)[5])(bindings,NCX_NCF_LOWER,tdi)==NCX_S_FALSE);
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,const ncx_wchar *))VT(bindings)[5])(bindings,NCX_NCF_UPPER,tdi)==NCX_S_OK);
+    /* Adapters cannot bind to each other ("ethernet" below, "ndis5" above). */
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(bindings)[7])(bindings,protocol)==NCX_S_FALSE);   /* not to itself */
+    void *adapter_bindings=0;assert(QI(ncx_component(s,1),&NCX_IID_INetCfgComponentBindings,&adapter_bindings)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,void *))VT(adapter_bindings)[7])(adapter_bindings,ncx_component(s,2))==NCX_S_FALSE);
+    /* EBP_ABOVE an adapter: the protocol's path. */
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,void **))VT(adapter_bindings)[8])(adapter_bindings,NCX_EBP_ABOVE,&paths)==NCX_S_OK);
+    got=0;assert(((ncx_hresult (W32API *)(void *,uint32_t,void **,uint32_t *))VT(paths)[3])(paths,1,p,&got)==NCX_S_OK && got==1 && p[0]==&s->path[0]);
+    RELEASE(p[0]);RELEASE(paths);RELEASE(adapter_bindings);
+    /* MoveBefore: the second adapter's path first. */
+    assert(((ncx_hresult (W32API *)(void *,void *,void *))VT(bindings)[9])(bindings,&s->path[1],&s->path[0])==NCX_S_OK);
+    assert(s->paths[0].lower==2 && s->paths[1].lower==1);
+    RELEASE(bindings);
+    /* Devnode and status only for adapters; OpenParamKey of an adapter is its driver key. */
+    ncx_wchar *dn=0;
+    assert(((ncx_hresult (W32API *)(void *,ncx_wchar **))VT(protocol)[9])(protocol,&dn)==NCX_E_UNEXPECTED && !dn);
+    assert(((ncx_hresult (W32API *)(void *,ncx_wchar **))VT(ncx_component(s,1))[9])(ncx_component(s,1),&dn)==NCX_S_OK && dn[0]=='P');wfree(dn);
+    void *key=0;assert(((ncx_hresult (W32API *)(void *,void **))VT(ncx_component(s,2))[13])(ncx_component(s,2),&key)==NCX_S_OK);
+    assert(!strcmp(key,"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\0002"));
+    /* QueryNetCfgClass: NetTrans class finds the protocol, SelectAndInstall is not offered. */
+    void *cls=0;
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,const struct ncx_guid *,void **))VT(netcfg)[9])
+           (netcfg,&ncx_class_guid[NCX_CLASS_NETTRANS],&NCX_IID_INetCfgClass,&cls)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,const ncx_wchar *,void **))VT(cls)[3])(cls,want,&x)==NCX_S_OK && x==protocol);RELEASE(x);
+    void *setup=0;assert(QI(cls,&NCX_IID_INetCfgClassSetup,&setup)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,void *,void *,void **))VT(setup)[3])(setup,0,0,&x)==NCX_E_NOTIMPL);
+    /* DeInstall of an installed component (not this session's): still referenced. */
+    assert(((ncx_hresult (W32API *)(void *,void *,void *,ncx_wchar **))VT(setup)[5])(setup,protocol,0,0)==NCX_NETCFG_S_STILL_REFERENCED);
+    RELEASE(setup);RELEASE(cls);
+    /* A component installed by this session can be removed again. */
+    void *net=0;
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,const struct ncx_guid *,void **))VT(netcfg)[9])
+           (netcfg,&ncx_class_guid[NCX_CLASS_NET],&NCX_IID_INetCfgClassSetup,&net)==NCX_S_OK);
+    static const ncx_wchar mini[]={'i','a','n','s','m','i','n','i','p','o','r','t',0};
+    void *added=0;
+    assert(((ncx_hresult (W32API *)(void *,const ncx_wchar *,void *,uint32_t,uint32_t,const ncx_wchar *,const ncx_wchar *,void **))
+            VT(net)[4])(net,mini,0,0,0,0,0,&added)==NCX_S_OK && added==&s->component[3]);
+    assert(((ncx_hresult (W32API *)(void *,void *,void *,ncx_wchar **))VT(net)[5])(net,added,0,0)==NCX_S_OK && s->removed[3] && e.deinstalls==1);
+    RELEASE(added);RELEASE(net);
+    assert(e.allocs==e.frees && !s->live_enumerators);
+    free(s);checks++;
+}
+/* The component list: written, read back exactly, slots taken once; malformed refused. */
+static void list(void)
+{
+    struct ncx_component_desc d[3];components(d);
+    static char text[NCX_LIST_MAX];size_t at=0;
+    for(unsigned i=0;i<3;i++) { at=ncx_list_line(text,at,sizeof(text),'C',&d[i]);assert(at); }
+    struct ncx_component_desc v;memset(&v,0,sizeof(v));v.cls=NCX_CLASS_NET;strcpy(v.id,"iansminiport");
+    ncx_guid_parse("{2B3C4D5E-0000-8000-8000-00000000000B}",&v.instance);ncx_guid_format(&v.instance,v.bind_name);
+    strcpy(v.devnode,"ROOT\\NET\\0000");strcpy(v.param_key,"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\0100");
+    strcpy(v.upper,"ndis5");strcpy(v.lower,"nolower");v.characteristics=NCX_NCF_VIRTUAL;strcpy(v.display,"Intel(R) ANS virtual adapter");
+    for(unsigned i=0;i<2;i++) { v.instance.data4[7]=(uint8_t)(0x0b+i);at=ncx_list_line(text,at,sizeof(text),'I',&v);assert(at); }
+    assert(!strncmp(text,"CiukiOS-NetCfg 1\nC\tnettrans\t{11111111-2222-8333-8444-555555555555}\tiansprotocol\tiANSProtocol\t-\t",70));
+    struct ncx_list *l=calloc(1,sizeof(*l));
+    assert(!ncx_list_parse(text,at,l) && l->count==3 && l->slots==2);
+    assert(!memcmp(&l->component[0],&d[0],sizeof(d[0])) && !memcmp(&l->component[2],&d[2],sizeof(d[2])));
+    assert(l->slot[1].instance.data4[7]==0x0c && !strcmp(l->slot[0].lower,"nolower") && l->slot[0].characteristics==1);
+    assert(ncx_list_take(l,NCX_CLASS_NET,"IANSMiniport")==0 && ncx_list_take(l,NCX_CLASS_NET,"iansminiport")==1);
+    assert(ncx_list_take(l,NCX_CLASS_NET,"iansminiport")==-1 && ncx_list_take(l,NCX_CLASS_NETTRANS,"iansminiport")==-1);
+    /* CR LF lines are read as LF. */
+    static char crlf[NCX_LIST_MAX];size_t n=0;
+    for(size_t i=0;i<at;i++) { if(text[i]=='\n') crlf[n++]='\r';crlf[n++]=text[i]; }
+    assert(!ncx_list_parse(crlf,n,l) && l->count==3);
+    /* Refused: no magic, missing LF at the end, a field short, a bad class or GUID, no component line. */
+    assert(ncx_list_parse(text+17,at-17,l)<0 && ncx_list_parse(text,at-1,l)<0);
+    char bad[512];snprintf(bad,sizeof(bad),"CiukiOS-NetCfg 1\nC\tnet\t{11111111-2222-8333-8444-555555555555}\tx\t-\t-\t-\t-\t-\t0\n");
+    assert(ncx_list_parse(bad,strlen(bad),l)<0);
+    snprintf(bad,sizeof(bad),"CiukiOS-NetCfg 1\nC\tnetx\t{11111111-2222-8333-8444-555555555555}\tx\t-\t-\t-\t-\t-\t0\t-\n");
+    assert(ncx_list_parse(bad,strlen(bad),l)<0);
+    snprintf(bad,sizeof(bad),"CiukiOS-NetCfg 1\nC\tnet\t{11111111-2222-8333-8444-55555555555}\tx\t-\t-\t-\t-\t-\t0\t-\n");
+    assert(ncx_list_parse(bad,strlen(bad),l)<0);
+    snprintf(bad,sizeof(bad),"CiukiOS-NetCfg 1\nI\tnet\t{11111111-2222-8333-8444-555555555555}\tx\t-\t-\t-\t-\t-\t0\t-\n");
+    assert(ncx_list_parse(bad,strlen(bad),l)<0);
+    snprintf(bad,sizeof(bad),"CiukiOS-NetCfg 1\nC\tnet\t{11111111-2222-8333-8444-555555555555}\tx\t-\t-\t-\t-\t-\t0\t-\n");
+    assert(!ncx_list_parse(bad,strlen(bad),l) && !l->component[0].bind_name[0]);
+    /* A field holding a tab cannot be written. */
+    strcpy(v.display,"a\tb");assert(!ncx_list_line(text,0,sizeof(text),'I',&v));
+    free(l);checks++;
+}
+/* ndhelper.exe notify / unnotify command lines (command.h). */
+static void command_line(void)
+{
+    struct ndh_command c;memset(&c,0,sizeof(c));
+    for(unsigned i=0;i<NDH_TOKEN;i++) c.token[i]=(uint8_t)(0xa0+i);
+    c.notify=1;c.count=1;strcpy(c.dll[0],"C:\\WINDOWS\\SYSTEM32\\PRONtObj.dll");strcpy(c.clsid,"{B9849E51-3495-11D3-883A-0004AC066F24}");
+    strcpy(c.list,"C:\\WINDOWS\\TEMP\\ndh 1\\netcfg.lst");
+    char line[NDH_COMMAND];
+    size_t n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line));assert(n);
+    assert(strstr(line," notify a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\WINDOWS\\SYSTEM32\\PRONtObj.dll {B9849E51-3495-11D3-883A-0004AC066F24} \"C:\\WINDOWS\\TEMP\\ndh 1\\netcfg.lst\""));
+    struct ndh_command back;
+    assert(ndh_parse(line,&back)==NDH_OK && back.notify==1 && !back.removal && back.count==1 && !memcmp(back.token,c.token,NDH_TOKEN));
+    assert(!strcmp(back.dll[0],c.dll[0]) && !strcmp(back.clsid,c.clsid) && !strcmp(back.list,c.list));
+    c.notify=2;n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line));assert(n && strstr(line," unnotify "));
+    assert(ndh_parse(line,&back)==NDH_OK && back.notify==2 && back.removal);
+    /* A bad CLSID, a missing list, an extra argument. */
+    assert(ndh_parse("x notify a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F2} C:\\l",&back)==NDH_BAD_ARGUMENT);
+    assert(ndh_parse("x notify a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24}",&back)==NDH_BAD_ARGUMENT);
+    assert(ndh_parse("x notify a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24} C:\\l C:\\m",&back)==NDH_BAD_COUNT);
+    assert(ndh_parse("x notify a0a1 C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24} C:\\l",&back)==NDH_BAD_TOKEN);
+    checks++;
+}
+int main(void)
+{
+    guids();install_run();failures();removal();objects();list();command_line();
+    printf("PASS fx-ndis round 31 netcfg notify object (%u checks)\n",checks);
+    return 0;
+}

@@ -153,6 +153,9 @@ int ndis_native_config_key(void *ctx,const char *key,unsigned op)
     memset(v,0,sizeof(*v));v->size=size;memcpy(v->key,key,strlen(key)+1);
     v->next=n->config_volatile;n->config_volatile=v;n->config_write_bytes+=size;return 1;
 }
+/* fx-ndis round 31: the component a written key belongs to ("#<c>/..."), or -1. */
+static int config_component(const char *key)
+{ return key[0]=='#' && key[1]>='0' && key[1]<(char)('0'+NDIS_BIND_PROTOCOLS) && key[2]=='/'?key[1]-'0':-1; }
 static bool config_same(const struct ndis_config_write *w,const char *key,const char *name)
 { return ciuki_ndis_ansi_compare(w->key,key,0) && ciuki_ndis_ansi_compare(w->name,name,0); }
 static uint32_t config_insert(struct ndis_native *n,const char *key,const char *name,uint32_t type,uint32_t bytes,
@@ -163,7 +166,9 @@ static uint32_t config_write(void *ctx,const char *key,const char *name,uint32_t
     struct ndis_native *n=ctx;
     uint32_t status=config_insert(n,key,name,type,bytes,fill,fill_context);
     if(status==NDIS_SUCCESS && !key_transient(n,key)) {                 /* a volatile value needs no record */
+        int c=config_component(key);
         if(!strncmp(key,"bus/",4)) n->config_bus_sequence++;             /* round 28: the bus package's record */
+        else if(c>=0) n->config_component_sequence[c]++;                /* round 31: the protocol's record */
         else n->config_sequence++;
     }
     return status;
@@ -204,9 +209,15 @@ struct config_part { struct ndis_native *n;unsigned part;char key[NDIS_CONFIG_KE
 static int config_next(void *ctx,unsigned index,struct ndis_config_entry *e)
 {
     struct config_part *p=ctx;struct ndis_config_write *w=p->n->config_writes;
-    for(;w;w=w->next) if(!w->transient && !strncmp(w->key,"bus/",4)==(p->part==NDIS_CONFIG_PART_BUS) && !index--) break;
+    for(;w;w=w->next) {
+        if(w->transient) continue;
+        const int c=config_component(w->key);
+        const unsigned part=c>=0?NDIS_CONFIG_PART_COMPONENT((unsigned)c):!strncmp(w->key,"bus/",4)?NDIS_CONFIG_PART_BUS:NDIS_CONFIG_PART_OWN;
+        if(part==p->part && !index--) break;
+    }
     if(!w) return 0;
     const char *key=w->key;
+    if(p->part>=NDIS_CONFIG_PART_COMPONENT(0)) key+=3;                  /* round 31: "<view>/<path>" in the protocol's record */
     if(p->part==NDIS_CONFIG_PART_BUS) {
         size_t n=strlen(w->key+4);
         if(8+n>=sizeof(p->key)) return 0;   /* store_key keeps both views within the service view's bound */
@@ -218,15 +229,29 @@ uint32_t ndis_native_config_write(void *ctx,const char *key,const char *name,uin
                                   int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
 { return config_write(ctx,key,name,type,bytes,fill,fill_context); }
 int ndis_native_config_value(void *ctx,unsigned index,struct ndp_value_view *out) { return config_value(ctx,index,out); }
+/* The sequence (persisted: the persisted one) of a record part. */
+static uint32_t *config_part_sequence(struct ndis_native *n,unsigned part,bool persisted)
+{
+    if(part>=NDIS_CONFIG_PART_COMPONENT(0))
+        return persisted?&n->config_component_persisted[part-NDIS_CONFIG_PART_COMPONENT(0)]:&n->config_component_sequence[part-NDIS_CONFIG_PART_COMPONENT(0)];
+    if(part==NDIS_CONFIG_PART_BUS) return persisted?&n->config_bus_persisted:&n->config_bus_sequence;
+    return persisted?&n->config_persisted:&n->config_sequence;
+}
+uint32_t ndis_native_config_part_sequence(struct ndis_native *n,unsigned part,bool persisted)
+{ return n && part<NDIS_CONFIG_PARTS?*config_part_sequence(n,part,persisted):0; }
+void ndis_native_config_part_persisted(struct ndis_native *n,unsigned part,uint32_t sequence)
+{ if(n && part<NDIS_CONFIG_PARTS) *config_part_sequence(n,part,true)=sequence; }
 int ndis_native_config_record_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
 {
-    if(!n || part>NDIS_CONFIG_PART_BUS) return 0;
+    if(!n || part>=NDIS_CONFIG_PARTS) return 0;
     struct config_part p={n,part,{0}};
-    return ndis_config_encode(out,cap,part==NDIS_CONFIG_PART_BUS?n->config_bus_sequence:n->config_sequence,seal,config_next,&p,bytes);
+    return ndis_config_encode(out,cap,*config_part_sequence(n,part,false),seal,config_next,&p,bytes);
 }
 int ndis_native_config_record(struct ndis_native *n,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
 { return ndis_native_config_record_part(n,NDIS_CONFIG_PART_OWN,seal,out,cap,bytes); }
-struct config_restore { struct ndis_native *n;const uint8_t *data;unsigned part;bool migrated; };
+struct config_restore { struct ndis_native *n;const uint8_t *data;unsigned part;bool migrated,moved; };
+static bool config_separate_protocol(const struct ndis_native *n)
+{ return n->ndis.component_count && n->ndis.component[0].protocol && n->ndis.component[0].protocol!=n->ndis.parameters; }
 static int restore_fill(void *ctx,uint8_t *out,uint32_t bytes)
 { const struct config_restore *r=ctx;memcpy(out,r->data,bytes);return 1; }
 static int restore_one(void *ctx,const struct ndis_config_entry *e)
@@ -236,6 +261,17 @@ static int restore_one(void *ctx,const struct ndis_config_entry *e)
         if(strncmp(key,"service/",8)) return 1;
         size_t n=strlen(key+8);if(4+n>=sizeof(bus)) return 1;
         memcpy(bus,"bus/",4);memcpy(bus+4,key+8,n+1);key=bus;
+    } else if(r->part>=NDIS_CONFIG_PART_COMPONENT(0)) {                 /* round 31: the protocol's own views, "#<c>/" here */
+        if(strncmp(key,"binding/",8) && strncmp(key,"service/",8) && strncmp(key,NDP_VIEW_INSTANCE,9)) return 1;
+        size_t n=strlen(key);if(3+n>=sizeof(bus)) return 1;
+        bus[0]='#';bus[1]=(char)('0'+(r->part-NDIS_CONFIG_PART_COMPONENT(0)));bus[2]='/';memcpy(bus+3,key,n+1);key=bus;
+    } else if(!strncmp(key,"protsvc/",8) || (!strncmp(key,"binding/",8) && config_separate_protocol(r->n))) {
+        /* Round 31 (decision 5): a round-30 record kept a separate
+         * protocol's written values in the adapter's record ("protsvc/" its
+         * service key, "binding/" its per-binding keys); they move to that
+         * protocol's own record (component 0, the only protocol then). */
+        size_t n=strlen(key+8);if(3+8+n>=sizeof(bus)) return 1;
+        memcpy(bus,"#0/",3);memcpy(bus+3,key[0]=='p'?"service/":"binding/",8);memcpy(bus+11,key+8,n+1);key=bus;r->moved=true;
     }
     struct ndis_config_write *w=r->n->config_writes;
     while(w && !config_same(w,key,e->name)) w=w->next;
@@ -247,13 +283,18 @@ static int restore_one(void *ctx,const struct ndis_config_entry *e)
 }
 int ndis_native_config_restore_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes)
 {
-    uint32_t sequence=0;struct config_restore r={n,0,part,false};
-    if(!n || part>NDIS_CONFIG_PART_BUS || !ndis_config_decode(record,bytes,seal,&sequence,0,0)) return 0;
+    uint32_t sequence=0;struct config_restore r={n,0,part,false,false};
+    if(!n || part>=NDIS_CONFIG_PARTS || !ndis_config_decode(record,bytes,seal,&sequence,0,0)) return 0;
     if(!ndis_config_decode(record,bytes,seal,&sequence,restore_one,&r)) return 0;
-    uint32_t *current=part==NDIS_CONFIG_PART_BUS?&n->config_bus_sequence:&n->config_sequence;
-    uint32_t *persisted=part==NDIS_CONFIG_PART_BUS?&n->config_bus_persisted:&n->config_persisted;
+    uint32_t *current=config_part_sequence(n,part,false),*persisted=config_part_sequence(n,part,true);
     if(sequence>*current) *current=sequence;
     if(sequence>*persisted) *persisted=sequence;
+    /* Round 31: moved values leave the adapter's record and enter the
+     * protocol's at the next stores. */
+    if(r.moved) {
+        if(n->config_sequence==n->config_persisted) n->config_sequence++;
+        if(n->config_component_sequence[0]==n->config_component_persisted[0]) n->config_component_sequence[0]++;
+    }
     /* Round 28: "bus/" values read from a child record move to the bus
      * package's record at the next store. */
     if(r.migrated && n->config_bus_sequence==n->config_bus_persisted) n->config_bus_sequence++;
@@ -290,10 +331,22 @@ static int bind_instance_halt(void *ctx,unsigned i) { struct ndis_native *n=ctx;
 static void *upper_alloc(void *ctx,unsigned bytes)
 { (void)ctx;void *p=desktop_buffer_alloc(bytes,MM_NET);if(p) memset(p,0,bytes);return p; }
 static void upper_free(void *ctx,void *p,unsigned bytes) { (void)ctx;desktop_buffer_free(p,bytes,MM_NET); }
+/* fx-ndis round 31 (lead decision 4): NdisMRegisterDevice's control device
+ * in this host's NT services (nt_services.h). */
+static uint32_t register_device(void *ctx,uint32_t driver,uint32_t name,uint32_t link,uint32_t majors,uint32_t *device,uint32_t *handle)
+{
+    struct ndis_native *n=ctx;
+    uint32_t status=ndis_nt_control_register(&n->services,driver,name,link,majors,device,handle);
+    klog("[ndis] %s: NdisMRegisterDevice %s (%x)",n->owner?n->owner:"ndis",status?"failed":"created",status);
+    return status;
+}
+static uint32_t deregister_device(void *ctx,uint32_t handle)
+{ struct ndis_native *n=ctx;return ndis_nt_control_deregister(&n->services,handle); }
 int ndis_native_miniport_init(struct ndis_native *n)
 {
     struct ndis_mp_ops ops={n,queue,result,interrupt,link,record};
-    struct ndis_service_ops services={n,pci,ports,mmio,resources,log_event,refuse_device,driver_file,config_write,config_value,0};
+    struct ndis_service_ops services={n,pci,ports,mmio,resources,log_event,refuse_device,driver_file,config_write,config_value,0,
+                                      register_device,deregister_device};
     if(!ndis_mp_init(&n->miniport,&n->nt,&n->channel,&ops)) return 0;
     n->miniport.raw_irq=n->pci.irq_line;
     if(!ndis_services_init(&n->ndis,&n->miniport,&services,n->runtime_base+256+NDIS_NT_EXPORTS*32)) return 0;
@@ -313,6 +366,8 @@ int ndis_native_miniport_init(struct ndis_native *n)
         ksnprintf(identity,sizeof(identity),"ciukios-netcfg:%02x:%02x.%x:%04x:%04x:%04x:%04x",n->pci.bus,n->pci.dev,
                   n->pci.fn,n->pci.vendor,n->pci.device,n->pci.sub_vendor,n->pci.sub_device);
         sha256(identity,strlen(identity),digest);ndis_upper_device_name(name,digest);
+        /* Round 31: package.c ndp_adapter_guid computes the same name for
+         * Device Manager's INetCfg (host test netcfg_ids). */
         struct ndis_upper_ops u={n,upper_alloc,upper_free};
         if(n->upper.live) ndis_upper_release(&n->upper);
         if(!ndis_upper_init(&n->upper,&n->binding,&n->ndis,&n->miniport,&ops,&u,name)) return 0;
@@ -328,7 +383,7 @@ int ndis_native_miniport_init(struct ndis_native *n)
 int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
 { return n && ndis_host_live(&n->host) && n->ndis.miniport && ndis_mp_start(&n->miniport,driver,path); }
 /* fx-ndis round 25: the orderly unload (native.h). */
-enum { UNLOAD_IDLE,UNLOAD_HANDLER,UNLOAD_WALK,UNLOAD_DLL,UNLOAD_DONE,UNLOAD_BUS };
+enum { UNLOAD_IDLE,UNLOAD_HANDLER,UNLOAD_WALK,UNLOAD_DLL,UNLOAD_DONE,UNLOAD_BUS,UNLOAD_COMPONENTS,UNLOAD_COMPONENT };
 static bool unload_exported(void *ctx,unsigned m)
 { const struct ndis_native *n=ctx;return m<n->module_count && n->module_unload[m]; }
 static int unload_call(struct ndis_native *n,uint32_t routine,unsigned argc,const uint32_t *args,uint64_t now,uint8_t phase)
@@ -355,19 +410,38 @@ int ndis_native_unload(struct ndis_native *n,uint64_t now)
          * 0.4.15 io/iomgr/driver.c IopUnloadDriver). A failed DriverEntry
          * is never followed by an unload. */
         if(!n->miniport.halted && !(n->bus_host && n->miniport.entry_done)) { n->unload_phase=n->bus_host?UNLOAD_BUS:UNLOAD_DONE;break; }
+        /* fx-ndis round 31: the component drivers above the adapter first
+         * (the halt unbound them), each DriverUnload its NdisMRegister-
+         * UnloadHandler named, called with its DRIVER_OBJECT as the I/O
+         * manager calls DriverUnload (ReactOS 0.4.15 io/iomgr/driver.c
+         * IopUnloadDriver; ndis miniport.c NdisMRegisterUnloadHandler stores
+         * it as DriverObject->DriverUnload); only after a successful
+         * DriverEntry; bounded as every unload step. */
+        n->unload_component=0;n->unload_phase=UNLOAD_COMPONENTS;break;
+    case UNLOAD_COMPONENTS:
+        while(n->unload_component<n->ndis.component_count && n->unload_component<NDIS_BIND_PROTOCOLS) {
+            const struct ndis_component *k=&n->ndis.component[n->unload_component++];
+            if(k->entered && k->unload && k->driver && bind_executable(n,k->unload)) {
+                uint32_t object=k->driver;
+                return unload_call(n,k->unload,1,&object,now,UNLOAD_COMPONENT);
+            }
+        }
         if(n->miniport.unload && n->miniport.driver_object) {
             uint32_t object=n->miniport.driver_object;
             return unload_call(n,n->miniport.unload,1,&object,now,UNLOAD_HANDLER);
         }
         n->unload_phase=UNLOAD_WALK;break;
+    case UNLOAD_COMPONENT:
     case UNLOAD_HANDLER:
     case UNLOAD_DLL: {
         uint32_t status=0;
         if(!ndis_native_take_result(n,n->host.generation,n->unload_token,&status)) {
             if(now<n->unload_due) return -EAGAIN;
-            ndis_host_stop(&n->host,n->unload_phase==UNLOAD_HANDLER?"driver-unload-hang":"dll-unload-hang",0,n->unload_routine,now);
+            ndis_host_stop(&n->host,n->unload_phase==UNLOAD_HANDLER?"driver-unload-hang":
+                                    n->unload_phase==UNLOAD_COMPONENT?"component-unload-hang":"dll-unload-hang",0,n->unload_routine,now);
             return -EIO;
         }
+        if(n->unload_phase==UNLOAD_COMPONENT) { n->unload_phase=UNLOAD_COMPONENTS;break; }
         if(n->unload_phase==UNLOAD_DLL) {
             int m=n->unload_walk.pending;bool ok=!(status&0x80000000u);
             if(!ok && m>=0) klog("[ndis] %s: DllUnload failed (%x), kept loaded",n->modules[m]->name,status);

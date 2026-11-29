@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "apps/control/driver_pack.h"
 #include "apps/ndhelper/command.h"
+#include "apps/ndhelper/netcfg_list.h"
 #include "sdk/private/registry_protocol.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
@@ -152,7 +153,7 @@ static void orchestration(void)
     struct ndp_manifest *m=&plan->manifest;
     for(unsigned i=0;i<m->file_count;i++) { const char *p=payload(m->files[i].name);m->files[i].bytes=(uint32_t)strlen(p);sha256(p,strlen(p),m->files[i].hash); }
     ndp_seal(m);assert(ndp_manifest_valid(m) && m->helper_count==3);
-    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child};
+    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,NULL,NULL};
 #define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32); } while(0)
     /* Success: capture, files once each, helper, END; no ABORT. */
     RESET();
@@ -221,6 +222,150 @@ static void orchestration(void)
     free(plain);free(plan);
 #undef RESET
 }
+/* ---- fx-ndis round 31: a protocol's notify object ---- */
+static const char protocol_text[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=NetTrans\nClassGUID={4d36e975-e325-11ce-bfc1-08002be10318}\n"
+    "Provider=Intel\nDriverVer=11/11/2004,8.01.05.0000\n"
+    "[Manufacturer]\nIntel=Intel,NT.5.1\n[Intel.NT.5.1]\n\"ANS Protocol\"=P.ndi.NT.5.1,iANSProtocol\n"
+    "[P.ndi.NT.5.1]\nAddReg=P.reg\nCharacteristics=0x00\nCopyFiles=P.files%s\n[P.files]\nianswxp.sys,,,2\n[N.files]\nPRONtObj.dll,,,2\n"
+    "[P.reg]\nHKR,Ndi,ClsId,,{B9849E51-3495-11D3-883A-0004AC066F24}\nHKR,Ndi,ComponentDll,,\"%s\"\n"
+    "HKR,Ndi,Service,,\"iANSProtocol\"\nHKR,Ndi\\Interfaces,UpperRange,,\"tdi\"\nHKR,Ndi\\Interfaces,LowerRange,,\"ndis5,ndisatm\"\n"
+    "[P.ndi.NT.5.1.Services]\nAddService=iANSProtocol,0,P.svc\n"
+    "[P.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%%12%%\\ianswxp.sys\nLoadOrderGroup=NDIS\n"
+    "[DestinationDirs]\nDefaultDestDir=11\nP.files=12\nN.files=11\n[SourceDisksNames]\n1=Disk,,,\n[SourceDisksFiles]\nianswxp.sys=1\nPRONtObj.dll=1\n";
+static char protocol_input[4096];
+static int protocol_fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{
+    (void)ctx;if(strcmp(name,"ansp.inf")) return -ENOENT;
+    *bytes=strlen(protocol_input);*out=malloc(*bytes);assert(*out);memcpy(*out,protocol_input,*bytes);return 0;
+}
+static struct ndp_manifest *record(uint32_t kind,const struct ndp_device *dev,const char *id,const char *name,const char *upper,const char *lower)
+{
+    struct ndp_build b={0};
+    assert(!ndp_build_put(&b,0,"adapter/Ndi\\Interfaces","UpperRange",NDP_STRING,(const uint8_t *)upper,(uint32_t)strlen(upper)+1));
+    assert(!ndp_build_put(&b,1,"adapter/Ndi\\Interfaces","LowerRange",NDP_STRING,(const uint8_t *)lower,(uint32_t)strlen(lower)+1));
+    struct ndp_manifest header={0};header.version=NDP_VERSION;header.size=sizeof(header);
+    if(dev) header.device=*dev;
+    snprintf(header.hardware_id,sizeof(header.hardware_id),"%s",id);snprintf(header.name,sizeof(header.name),"%s",name);
+    struct ndp_manifest *m=NULL;assert(!ndp_build_finish(&b,&header,&m) && m);ndp_build_free(&b);
+    m->tail.kind=kind;return m;
+}
+struct notify_env { struct ndp_manifest *records[3];unsigned count;char list[NCX_LIST_MAX];size_t list_bytes;char path[256];int fail_write; };
+static struct notify_env notify;
+static int n_installed(void *ctx,struct ndp_manifest ***out)
+{
+    (void)ctx;*out=malloc(notify.count*sizeof(**out));assert(*out);
+    for(unsigned i=0;i<notify.count;i++) { (*out)[i]=malloc(notify.records[i]->size);memcpy((*out)[i],notify.records[i],notify.records[i]->size); }
+    return (int)notify.count;
+}
+static int n_write(void *ctx,const char *path,const void *data,size_t bytes)
+{
+    struct script *s=ctx;note(s,"L ");
+    if(notify.fail_write) return -ENOSPC;
+    assert(bytes<=sizeof(notify.list));memcpy(notify.list,data,bytes);notify.list_bytes=bytes;snprintf(notify.path,sizeof(notify.path),"%s",path);
+    return 0;
+}
+static void notify_object(void)
+{
+    struct dp_plan *plan=calloc(1,sizeof(*plan));assert(plan);char reason[160];
+    /* The INF copies the DLL to the system directory as Microsoft requires. */
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,",N.files","PRONtObj.dll");
+    int e=dp_parse_component_media(plan,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason);
+    if(e) fprintf(stderr,"protocol: %d %s\n",e,reason);
+    struct ndp_manifest *m=&plan->manifest;
+    assert(!e && m->tail.kind==NDP_KIND_PROTOCOL && m->helper_count==1 && !strcmp(m->helpers[0].entry,NDP_NOTIFY_ENTRY));
+    assert(ndp_notify_helper(m)==0 && !strcmp(ndp_destination_name(m,m->helpers[0].file),"PRONtObj.dll"));
+    for(unsigned i=0;i<m->file_count;i++) { const char *p=m->files[i].name;m->files[i].bytes=(uint32_t)strlen(p);sha256(p,strlen(p),m->files[i].hash); }
+    ndp_seal(m);assert(ndp_manifest_valid(m));
+    char clsid[39];assert(ndp_notify_clsid(m,clsid) && !strcmp(clsid,"{B9849E51-3495-11D3-883A-0004AC066F24}"));checks++;
+    /* An INF that leaves the DLL to the vendor's setup: taken from the INF's folder, to DIRID 11. */
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,"","PRONtObj.dll");
+    struct dp_plan *companion=calloc(1,sizeof(*companion));assert(companion);
+    assert(!dp_parse_component_media(companion,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason));
+    int h=-1;for(unsigned i=0;i<companion->manifest.helper_count;i++) if(!strcmp(companion->manifest.helpers[i].entry,NDP_NOTIFY_ENTRY)) h=(int)i;
+    assert(h==0);unsigned f=companion->manifest.helpers[0].file;
+    assert(companion->manifest.destinations[f].dirid==11 && !strcmp(companion->source[f],"PRONtObj.dll"));
+    /* A full path in the system directory is accepted; elsewhere, a missing ClsID, a bad GUID: refused. */
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,",N.files","%11%\\PRONtObj.dll");
+    e=dp_parse_component_media(companion,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason);
+    if(e) fprintf(stderr,"system path: %d %s\n",e,reason);
+    assert(!e && companion->manifest.helper_count==1);
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,",N.files","C:\\Program Files\\Intel\\PRONtObj.dll");
+    assert(dp_parse_component_media(companion,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason)==-EINVAL && strstr(reason,"outside the system directory"));
+    char broken[4096];snprintf(broken,sizeof(broken),protocol_text,",N.files","PRONtObj.dll");
+    char *at=strstr(broken,"{B9849E51");at[3]='X';snprintf(protocol_input,sizeof(protocol_input),"%s",broken);
+    assert(dp_parse_component_media(companion,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason)==-EINVAL && strstr(reason,"not a GUID"));
+    snprintf(broken,sizeof(broken),protocol_text,",N.files","PRONtObj.dll");at=strstr(broken,"HKR,Ndi,ClsId");memcpy(at,"HKR,Ndi,ClsXx",13);
+    snprintf(protocol_input,sizeof(protocol_input),"%s",broken);
+    assert(dp_parse_component_media(companion,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason)==-EINVAL && strstr(reason,"both Ndi ClsID"));
+    free(companion);checks++;
+    /* The component list: the protocol, two adapters (one binds nothing), a virtual package's slots. */
+    const struct ndp_device a1={.bus=2,.slot=3,.vendor=0x8086,.device=0x100e,.sub_vendor=0x8086,.sub_device=0x001e,.revision=2};
+    const struct ndp_device a2={.bus=2,.slot=4,.vendor=0x8086,.device=0x1076};
+    notify.records[0]=record(NDP_KIND_MINIPORT,&a1,"PCI\\VEN_8086&DEV_100E","Intel(R) PRO/1000 MT","ndis5","ethernet");
+    notify.records[1]=record(NDP_KIND_VIRTUAL,NULL,"iANSMiniport","Intel(R) ANS virtual adapter","ndis5","nolower");
+    notify.records[2]=record(NDP_KIND_MINIPORT,&a2,"PCI\\VEN_8086&DEV_1076","Intel(R) PRO/1000 CT","ndis5","ethernet");
+    notify.count=3;
+    static char text[NCX_LIST_MAX];
+    int n=dp_netcfg_list(m,notify.records,3,text,sizeof(text));assert(n>0);
+    struct ncx_list *l=calloc(1,sizeof(*l));assert(l && !ncx_list_parse(text,(size_t)n,l));
+    assert(l->count==3 && l->slots==NDP_VIRTUAL_SLOTS);
+    char guid[39],ref[39];
+    ndp_component_guid(m->package,ref);ncx_guid_format(&l->component[0].instance,guid);assert(!strcmp(guid,ref));
+    assert(l->component[0].cls==NCX_CLASS_NETTRANS && !strcmp(l->component[0].id,"iansprotocol") && !strcmp(l->component[0].bind_name,"iANSProtocol"));
+    assert(!strcmp(l->component[0].param_key,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters"));
+    assert(!strcmp(l->component[0].lower,"ndis5,ndisatm") && !strcmp(l->component[0].upper,"tdi"));
+    ndp_adapter_guid(&a1,ref);ncx_guid_format(&l->component[1].instance,guid);assert(!strcmp(guid,ref) && !strcmp(l->component[1].bind_name,ref));
+    char devnode[96];dp_instance_id(&a1,devnode);assert(!strcmp(l->component[1].devnode,devnode) && l->component[1].characteristics==NCX_NCF_PHYSICAL);
+    assert(strstr(l->component[2].param_key,"\\0001") && !strcmp(l->component[2].id,"pci\\ven_8086&dev_1076"));
+    char number[5];ndp_virtual_slot(m->package,3,ref,number);ncx_guid_format(&l->slot[3].instance,guid);
+    assert(!strcmp(guid,ref) && !strcmp(number,"0103") && strstr(l->slot[3].param_key,"\\0103") && !strcmp(l->slot[3].id,"iansminiport"));
+    assert(l->slot[3].characteristics==NCX_NCF_VIRTUAL && !strcmp(l->slot[3].devnode,"ROOT\\NET\\0003"));
+    /* The same identity the adapter's NDIS host publishes (native_ndis.c). */
+    char identity[96];uint8_t digest[32];
+    snprintf(identity,sizeof(identity),"ciukios-netcfg:%02x:%02x.%x:%04x:%04x:%04x:%04x",a1.bus,a1.slot,a1.function,a1.vendor,a1.device,a1.sub_vendor,a1.sub_device);
+    sha256(identity,strlen(identity),digest);digest[6]=(uint8_t)((digest[6]&0x0f)|0x80);digest[8]=(uint8_t)((digest[8]&0x3f)|0x80);
+    char expect[39];snprintf(expect,sizeof(expect),"{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}",digest[0],digest[1],digest[2],
+                              digest[3],digest[4],digest[5],digest[6],digest[7],digest[8],digest[9],digest[10],digest[11],digest[12],digest[13],digest[14],digest[15]);
+    ndp_adapter_guid(&a1,ref);assert(!strcmp(ref,expect));
+    /* Not a protocol, too small a buffer. */
+    assert(dp_netcfg_list(notify.records[0],notify.records,3,text,sizeof(text))==-EINVAL);
+    assert(dp_netcfg_list(m,notify.records,3,text,64)==-E2BIG);
+    free(l);checks++;
+    /* The run: capture, private folder, list, the DLL, ndhelper notify, END; cleanup removes both files. */
+    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,n_installed,n_write};
+#define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32);notify.fail_write=0; } while(0)
+    RESET();
+    e=dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason);
+    if(e) fprintf(stderr,"notify run: %d %s log=%s\n",e,reason,s.log);
+    assert(!e && !strcmp(s.log,"R57+ M L XPRONtObj.dll S W R58 U U D "));
+    assert(!strcmp(notify.path,"/Users/Ann/Temp/ndh10111213/netcfg.lst"));
+    struct ndh_command c;assert(!ndh_parse(s.command,&c) && c.notify==1 && !c.removal);
+    assert(!strcmp(c.dll[0],"C:\\Users\\Ann\\Temp\\ndh10111213\\PRONtObj.dll") && !strcmp(c.clsid,"{B9849E51-3495-11D3-883A-0004AC066F24}"));
+    assert(!strcmp(c.list,"C:\\Users\\Ann\\Temp\\ndh10111213\\netcfg.lst"));
+    l=calloc(1,sizeof(*l));assert(!ncx_list_parse(notify.list,notify.list_bytes,l) && l->count==3);free(l);checks++;
+    /* The list cannot be written / the helper fails: aborted, folder removed. */
+    RESET();notify.fail_write=1;
+    assert(dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason)==-ENOSPC && strstr(reason,"notify object could not be prepared"));
+    assert(!strcmp(s.log,"R57+ M L U D R59 "));
+    RESET();s.status=1;assert(dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason)==-EIO);
+    assert(!strcmp(s.log,"R57+ M L XPRONtObj.dll S W U U D R59 "));checks++;
+    /* Without the seams (an older caller), nothing runs. */
+    struct dp_coinst_ops bare=o;bare.installed=NULL;
+    RESET();assert(dp_coinstall(&bare,plan,"/media/pack","/Users/Ann/Temp",reason)==-EINVAL && !strcmp(s.log,"R57+ M U D R59 "));checks++;
+    /* Removal: the installed DIRID 11 copy, unnotify, the list in a private folder. */
+    RESET();
+    e=dp_notify_remove(&o,m,"/Users/Ann/Temp",reason);
+    if(e) fprintf(stderr,"notify remove: %d %s log=%s\n",e,reason,s.log);
+    assert(!e && !strcmp(s.log,"R57+ M L S W R58 U D "));
+    assert(!ndh_parse(s.command,&c) && c.notify==2 && c.removal && !strcmp(c.dll[0],"C:\\WINDOWS\\SYSTEM\\PRONtObj.dll"));
+    RESET();s.wait=-ECANCELED;assert(dp_notify_remove(&o,m,"/Users/Ann/Temp",reason)==-ECANCELED && strstr(reason,"removal was cancelled"));
+    assert(!strcmp(s.log,"R57+ M L S W K w U D R59 "));
+    RESET();assert(dp_notify_remove(&o,notify.records[0],"/Users/Ann/Temp",reason)==-EINVAL && !s.at);checks++;
+#undef RESET
+    for(unsigned i=0;i<3;i++) free(notify.records[i]);
+    free(plan);
+}
 /* ---- verified extraction on the host file system ---- */
 static void write_file(const char *path,const char *text)
 { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);assert(write(fd,text,strlen(text))==(ssize_t)strlen(text));close(fd); }
@@ -257,7 +402,8 @@ static void extraction(const char *temp)
 int main(int argc,char **argv)
 {
     assert(argc==2);
-    command_line();orchestration();extraction(argv[1]);
+    command_line();orchestration();notify_object();extraction(argv[1]);
+    printf("PASS fx-ndis round 31 notify object run: importer, component list, notify/unnotify\n");
     printf("PASS fx-ndis round 13 co-installer run: command line, Win32 paths, capture/helper/END order and every abort, verified extraction checks=%u\n",checks);
     return 0;
 }

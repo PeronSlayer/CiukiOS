@@ -119,6 +119,23 @@ static void pack(struct dp_plan *p)
             m->service,m->hardware_id,m->install,e?"":m->files[m->binary].name);
     assert(!e && m->tail.kind==NDP_KIND_PROTOCOL && !strcmp(m->service,"iANSProtocol") && !strcmp(m->files[m->binary].name,"ianswxp.sys"));
     assert(!strcmp(m->class_name,NDP_NETTRANS_CLASS) && ndp_interface_range(m,0,range,sizeof(range)) && ndp_ranges_bind("ndis5",range));
+    /* Round 31 (lead decision 3): its notify object, PRONtObj.dll (Ndi\ClsID
+     * {B9849E51-...}); the INF does not copy it: taken from its folder to DIRID 11. */
+    {
+        int h=ndp_notify_helper(m);
+        fprintf(stderr,"pack ANSP2KXP.INF notify: helper=%d file=%s dirid=%u\n",h,h>=0?m->files[m->helpers[h].file].name:"-",
+                h>=0?m->destinations[m->helpers[h].file].dirid:0u);
+        assert(h==0 && !strcmp(m->files[m->helpers[0].file].name,"PRONtObj.dll") && m->destinations[m->helpers[0].file].dirid==11);
+        assert(!strcmp(m->helpers[0].entry,NDP_NOTIFY_ENTRY));
+        /* The Network panel's model list of each INF for its class. */
+        struct dp_model models[8];
+        int n=dp_component_models("ANSP2KXP.INF","NetTrans",2,fetch_pack,NULL,models,8,reason);
+        assert(n==1 && !strcmp(models[0].id,"iANSProtocol") && models[0].name[0]);
+        assert(!dp_component_models("ANSP2KXP.INF","Net",2,fetch_pack,NULL,models,8,reason));
+        n=dp_component_models("ANSM2KXP.INF","Net",2,fetch_pack,NULL,models,8,reason);
+        assert(n==1 && !strcmp(models[0].id,"iANSMiniport"));
+        fprintf(stderr,"pack models: ANSP2KXP.INF NetTrans iANSProtocol, ANSM2KXP.INF Net iANSMiniport \"%s\"\n",models[0].name);
+    }
     e=dp_parse_component_media(p,"ANSM2KXP.INF","iANSMiniport",2,0x0409u,"D:\\UIU",0,fetch_pack,NULL,reason);
     fprintf(stderr,"pack ANSM2KXP.INF: %d %s kind=%u service=%s id=%s install=%s binary=%s helpers=%u\n",e,e?reason:"",(unsigned)m->tail.kind,
             m->service,m->hardware_id,m->install,e?"":m->files[m->binary].name,m->helper_count);
@@ -203,6 +220,14 @@ static void round30_components(struct dp_plan *p)
     memcpy(copy,m,m->size);strcpy(copy->hardware_id,"iANSOther");ndp_seal(copy);
     assert(ndp_manifest_valid(copy) && dp_verify_staged(copy,staged_read,copy,reason));checks++;
     free(copy);
+    /* Round 31: the model list the Network panel shows for the INF's class only. */
+    {
+        struct dp_model models[4];
+        assert(dp_component_models("model.inf","NetTrans",2,fetch,NULL,models,4,reason)==1 && !strcmp(models[0].id,"iANSProtocol") &&
+               !strcmp(models[0].name,"ANS Protocol"));
+        assert(!dp_component_models("model.inf","Net",2,fetch,NULL,models,4,reason));
+        assert(dp_component_models("missing.inf","NetTrans",2,fetch,NULL,models,4,reason)<0);checks++;
+    }
     /* No such component; a component's Ndi Service that is not its service; an INF of another class. */
     assert(parse_component(p,"iANSMiniport",reason)==-EINVAL && strstr(reason,"component ID"));
     assert(snprintf(input,sizeof(input),protocol_inf,"Other","0")<(int)sizeof(input));

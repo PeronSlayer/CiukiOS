@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include "src/kernel/ndis/activation.h"
 #include "src/kernel/ndis/bus.h"
+#include "src/kernel/ndis/upper.h"   /* round 31: a virtual instance in round31_services */
 #include <ciuki/abi.h>
 static struct ndis_activation *admission;
 static bool defer_start,fail_initialize,attempt_marker;
@@ -195,7 +196,7 @@ static void mp_setup(bool deserialized)
     memset(cq,0,sizeof(cq));memset(&ns,0,sizeof(ns));completed=returned=records=irqs=transferred=0;
     deserialize=deserialized;pending_oid=true;reset_async=inline_complete=false;send_status=NDIS_PENDING;
     struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
-    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0};
+    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0,0,0};   /* round 31: no control-device services by default */
     assert(ndis_channel_init(&channel,&shared,7,0,simple,simple,done));
     assert(ndis_mp_init(&mp,&r,&channel,&ops));mp.raw_irq=11;
     assert(ndis_services_init(&ns,&mp,&so,0x500000));
@@ -1673,7 +1674,7 @@ static void round30_component_views(void)
     protocol->version=NDP_VERSION;protocol->size=(uint32_t)total;protocol->parameter_count=1;protocol->tail.value_pool=4;
     protocol->tail.kind=NDP_KIND_PROTOCOL;strcpy(protocol->service,"iANSProtocol");
     struct ndp_value *pv=(struct ndp_value *)NDP_TAIL_MUT(protocol);strcpy(pv->key,"service/");strcpy(pv->name,"Mode");
-    pv->type=NDP_DWORD;pv->bytes=4;((uint8_t *)(pv+1))[0]=7;ns.protocol_parameters=protocol;
+    pv->type=NDP_DWORD;pv->bytes=4;((uint8_t *)(pv+1))[0]=7;ns.component[0].protocol=protocol;ns.component_count=1;
     uint32_t buf=ndis_nt_pool(&r,0,512,1),handle,v[3];assert(buf);
     assert(protocol_open(buf,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\iansprotocol",&handle)==NDIS_SUCCESS);
     assert(config_read_as(buf,handle,"Mode",0,v)==NDIS_SUCCESS && v[1]==7);
@@ -1683,16 +1684,90 @@ static void round30_component_views(void)
     assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
     /* The component's DriverEntry: NdisMInitializeWrapper gives it a wrapper of its own (the miniport's is
      * untouched), its unload handler is recorded once, NdisTerminateWrapper on it is accepted. */
-    ns.component_entry=true;
+    ns.component_entry=1;
     uint32_t w[4]={buf+32,0x20d000,0x20d100,0};assert(!svc(NDIS_OP_NdisInitializeWrapper,w,4));
-    uint32_t wrapper=0;assert(rd(0,buf+32,&wrapper,4));assert(wrapper && wrapper==ns.component_wrapper && wrapper!=mp.wrapper);
-    uint32_t u[2]={wrapper,0x401000};assert(!svc(NDIS_OP_NdisMRegisterUnloadHandler,u,2) && ns.component_unload==0x401000);
-    uint32_t t[2]={wrapper,0};assert(!svc(NDIS_OP_NdisTerminateWrapper,t,2) && ns.component_wrapper_closed);
+    uint32_t wrapper=0;assert(rd(0,buf+32,&wrapper,4));assert(wrapper && wrapper==ns.component[0].wrapper && wrapper!=mp.wrapper);
+    uint32_t u[2]={wrapper,0x401000};assert(!svc(NDIS_OP_NdisMRegisterUnloadHandler,u,2) && ns.component[0].unload==0x401000);
+    uint32_t t[2]={wrapper,0};assert(!svc(NDIS_OP_NdisTerminateWrapper,t,2) && ns.component[0].wrapper_closed);
     assert(ndis_host_live(&h));
     (void)svc(NDIS_OP_NdisMRegisterUnloadHandler,u,2);assert(!ndis_host_live(&h));            /* a second unload handler */
-    ns.component_entry=false;ns.component_wrapper=ns.component_unload=0;ns.component_wrapper_closed=false;
-    ns.protocol_parameters=NULL;free(protocol);
+    ns.component_entry=0;memset(ns.component,0,sizeof(ns.component));ns.component_count=0;free(protocol);
     puts("PASS NDIS round 30 component views: a protocol package's own service key, the adapter's kept, the component wrapper and unload handler");
+}
+/* fx-ndis round 31 (lead decisions 2 and 5, stage (c)): two protocols in one host: NdisOpenProtocolConfiguration
+ * routes by the protocol the path names (its service key, its per-binding key); a virtual miniport instance reads
+ * its own instance key (the protocol's "instance/{GUID}") before the virtual package's defaults; writes are kept
+ * under the component ("#<c>/<view>/..."). */
+struct r31_value { const char *key,*name;uint32_t value; };
+static struct ndp_manifest *r31_record(const char *service,uint32_t kind,const struct r31_value *v,unsigned n)
+{
+    size_t total=sizeof(struct ndp_manifest)+n*sizeof(struct ndp_value)+n*4;
+    struct ndp_manifest *m=calloc(1,total);assert(m);
+    m->version=NDP_VERSION;m->size=(uint32_t)total;m->parameter_count=n;m->tail.value_pool=n*4;m->tail.kind=kind;strcpy(m->service,service);
+    struct ndp_value *pv=(struct ndp_value *)NDP_TAIL_MUT(m);uint8_t *pool=(uint8_t *)(pv+n);
+    for(unsigned i=0;i<n;i++) {
+        strcpy(pv[i].key,v[i].key);strcpy(pv[i].name,v[i].name);pv[i].type=NDP_DWORD;pv[i].bytes=4;pv[i].offset=i*4;memcpy(pool+i*4,&v[i].value,4);
+    }
+    return m;
+}
+static void round31_services(void)
+{
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=1;
+    struct ndp_parameter *own=ndp_parameter_mut(&configuration,0);strcpy(own->key,"service/");strcpy(own->name,"Mode");
+    own->type=NDP_DWORD;own->bytes=4;own->data[0]=20;strcpy(configuration.service,"E1000");ns.parameters=CONFIG;config_sync();
+    const struct r31_value p0[]={{"service/","Mode",7},{"binding/{AAAA}","Speed",1},{"instance/{V1}","VlanID",5},{"instance/{V1}\\Team","Size",2}};
+    const struct r31_value p1[]={{"service/","Mode",9},{"binding/{AAAA}","Speed",2}};
+    const struct r31_value vp[]={{"adapter/","VlanID",1},{"adapter/","Mtu",1500}};
+    struct ndp_manifest *proto0=r31_record("iANSProtocol",NDP_KIND_PROTOCOL,p0,4),*proto1=r31_record("Other",NDP_KIND_PROTOCOL,p1,2);
+    struct ndp_manifest *virt=r31_record("iANSMiniport",NDP_KIND_VIRTUAL,vp,2);
+    ns.component[0].protocol=proto0;ns.component[0].virtual_package=virt;ns.component[1].protocol=proto1;ns.component_count=2;
+    static struct ndis_binding engine;memset(&engine,0,sizeof(engine));
+    engine.adapter[0].live=true;strcpy(engine.adapter[0].name,"\\Device\\{AAAA}");strcpy(engine.instance[0].name,"\\Device\\{V1}");
+    ns.binding=&engine;
+    uint32_t buf=ndis_nt_pool(&r,0,512,1),handle,v[3];assert(buf);
+    /* Each protocol's own service key. */
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\Other",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"Mode",0,v)==NDIS_SUCCESS && v[1]==9);assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\iANSProtocol",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"Mode",0,v)==NDIS_SUCCESS && v[1]==7);assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    /* The per-binding key of each: its own record's values; a write is kept under its component. */
+    ns.ops.config_write=test_config_write;ns.ops.config_value=test_config_value;written_reset();
+    assert(protocol_open(buf,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Other\\Parameters\\Adapters\\{AAAA}",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"Speed",0,v)==NDIS_SUCCESS && v[1]==2);
+    assert(config_write_call(buf,handle,"Speed",0,3,0,0)==NDIS_SUCCESS && written_count==1 && !strcmp(written[0].key,"#1/binding/{AAAA}"));
+    assert(config_read_as(buf,handle,"Speed",0,v)==NDIS_SUCCESS && v[1]==3);              /* the written value wins */
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters\\Adapters\\{AAAA}",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"Speed",0,v)==NDIS_SUCCESS && v[1]==1);               /* not the other protocol's write */
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\Third\\Parameters\\Adapters\\{AAAA}",&handle)==NDIS_FAILURE);
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\Other\\Parameters\\Adapters\\{BBBB}",&handle)==NDIS_FAILURE);
+    /* A protocol's service-key write. */
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\iANSProtocol",&handle)==NDIS_SUCCESS);
+    assert(config_write_call(buf,handle,"Team",0,1,0,0)==NDIS_SUCCESS && !strcmp(written[1].key,"#0/service/"));
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    /* The virtual instance \Device\{V1}: its instance key first, the virtual package's defaults after; its
+     * subkey; its write under "#0/instance/{V1}". */
+    static struct ndis_upper upper;memset(&upper,0,sizeof(upper));upper.instance[0]=&mp;ns.upper=&upper;mp.virtual_adapter=true;
+    uint32_t root=config_root(buf);
+    assert(config_read_as(buf,root,"VlanID",0,v)==NDIS_SUCCESS && v[1]==5);
+    assert(config_read_as(buf,root,"Mtu",0,v)==NDIS_SUCCESS && v[1]==1500);
+    assert(config_read_as(buf,root,"Mode",0,v)==NDIS_FAILURE);
+    uint32_t team=config_child(buf,root,"team",NDIS_SUCCESS);assert(config_read_as(buf,team,"Size",0,v)==NDIS_SUCCESS && v[1]==2);
+    assert(config_write_call(buf,team,"Size",0,4,0,0)==NDIS_SUCCESS && !strcmp(written[2].key,"#0/instance/{V1}\\Team"));
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&team,1));assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1));
+    /* An instance its notify object wrote nothing for: the virtual package's defaults; its writes still go to its
+     * own instance key, as each Windows virtual adapter has its own driver key. */
+    strcpy(engine.instance[0].name,"\\Device\\{V2}");root=config_root(buf);
+    assert(config_read_as(buf,root,"VlanID",0,v)==NDIS_SUCCESS && v[1]==1);
+    assert(config_write_call(buf,root,"Mtu",0,9000,0,0)==NDIS_SUCCESS && !strcmp(written[3].key,"#0/instance/{V2}"));
+    assert(config_read_as(buf,root,"Mtu",0,v)==NDIS_SUCCESS && v[1]==9000);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1));
+    assert(ndis_host_live(&h));
+    mp.virtual_adapter=false;ns.upper=0;ns.binding=0;written_reset();ns.ops.config_write=0;ns.ops.config_value=0;
+    memset(ns.component,0,sizeof(ns.component));ns.component_count=0;free(proto0);free(proto1);free(virt);
+    puts("PASS NDIS round 31 component configuration: each protocol's service and per-binding keys by the path's protocol, "
+         "writes under their component, a virtual instance's own key before its package's defaults");
 }
 /* fx-ndis round 22: KDPC/KTIMER, the cancel lock, remove locks and the
  * IofCompleteRequest walk calling completion routines (the loop's call
@@ -3443,11 +3518,14 @@ static void round30_containment(void)
     ndis_upper_release(&r30u);
     puts("PASS NDIS round 30 upper-edge containment: failed virtual MiniportInitialize kept to the instance, protocol filter merged with the netif's, unanswered protocol send quarantines the host");
 }
+/* fx-ndis round 31 (lead decision 4): NdisMRegisterDevice and call 108. */
+#include "tests/host/ndis/r31_control_device.inc"
 int main(void)
 {
     round30_upper_edge();round30_containment();
+    round31_register_device();round31_control_containment();
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();round31_services();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

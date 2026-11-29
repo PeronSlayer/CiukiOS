@@ -1626,7 +1626,7 @@ msgstr "Digitare un nome per il collegamento:"
 msgid "Choose a shorter name without slashes."
 msgstr "Scegliere un nome più breve e senza barre."
 
-#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/dialup.inc apps/control/driver_pack_ui.c apps/control/midisf.inc apps/control/network_admin.inc apps/control/ratings_ui.inc
+#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/dialup.inc apps/control/driver_pack_ui.c apps/control/midisf.inc apps/control/network.inc apps/control/network_admin.inc apps/control/ratings_ui.inc
 msgid "Remove"
 msgstr "Rimuovi"
 
@@ -1870,7 +1870,7 @@ msgstr "Impossibile salvare l'impostazione di accelerazione."
 msgid "The font settings could not be saved."
 msgstr "Impossibile salvare le impostazioni dei caratteri."
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/driver_pack_ui.c
 msgid "Adapter"
 msgstr "Scheda"
 
@@ -2445,6 +2445,10 @@ msgid " (removed)"
 msgstr " (rimossa)"
 
 #: apps/control/app.c
+msgid " (not bound)"
+msgstr " (non associata)"
+
+#: apps/control/app.c
 msgid "Other devices"
 msgstr "Altre periferiche"
 
@@ -2527,7 +2531,7 @@ msgstr "Inventario incompleto o troncato; i dati non elencati sono sconosciuti."
 msgid "Previous"
 msgstr "Precedente"
 
-#: apps/control/app.c apps/control/joystick.inc apps/control/setup_ui.inc
+#: apps/control/app.c apps/control/driver_pack_ui.c apps/control/joystick.inc apps/control/setup_ui.inc
 msgid "Next"
 msgstr "Successivo"
 
@@ -2569,6 +2573,19 @@ msgstr "0x%llX - 0x%llX"
 #, c-format
 msgid "%.180s Properties"
 msgstr "Proprietà - %.180s"
+
+#: apps/control/app.c
+#, c-format
+msgid "Device type: Network adapters\nIntermediate driver: %.160s\nComponent ID: %s\nLocation: Virtual\nInstance: %s\n\n%s"
+msgstr "Tipo di periferica: Schede di rete\nDriver intermedio: %.160s\nID componente: %s\nPosizione: Virtuale\nIstanza: %s\n\n%s"
+
+#: apps/control/app.c
+msgid "This device is working properly. It starts with the network adapter its driver binds to."
+msgstr "La periferica funziona correttamente. Viene avviata con la scheda di rete a cui il driver è associato."
+
+#: apps/control/app.c
+msgid "No network adapter lists this virtual adapter in its bindings; it does not start."
+msgstr "Nessuna scheda di rete elenca questa scheda virtuale tra le proprie associazioni; la scheda non viene avviata."
 
 #: apps/control/app.c
 #, c-format
@@ -3447,7 +3464,7 @@ msgstr "Mostra Avvio veloce"
 msgid "Customize the Programs menu:"
 msgstr "Personalizza il menu Programmi:"
 
-#: apps/control/app.c apps/control/network_admin.inc
+#: apps/control/app.c apps/control/network.inc apps/control/network_admin.inc
 msgid "Add..."
 msgstr "Aggiungi..."
 
@@ -4937,6 +4954,10 @@ msgid "Model metadata too long."
 msgstr "Metadati del modello troppo lunghi."
 
 #: apps/control/driver_pack.c apps/control/driver_pack_io.c
+msgid "No model of the INF has that component ID."
+msgstr "Nessun modello del file INF ha questo ID componente."
+
+#: apps/control/driver_pack.c apps/control/driver_pack_io.c
 msgid "No model matches the child device's IDs."
 msgstr "Nessun modello corrisponde agli ID del dispositivo figlio."
 
@@ -5170,6 +5191,30 @@ msgid "Too many DelFiles entries."
 msgstr "Troppe voci DelFiles."
 
 #: apps/control/driver_pack.c
+msgid "Malformed INI file name."
+msgstr "Nome di file INI non valido."
+
+#: apps/control/driver_pack.c
+msgid "Malformed RenFiles entry."
+msgstr "Voce RenFiles non valida."
+
+#: apps/control/driver_pack.c
+msgid "Malformed UpdateInis entry."
+msgstr "Voce UpdateInis non valida."
+
+#: apps/control/driver_pack.c
+msgid "Malformed UpdateIniFields entry."
+msgstr "Voce UpdateIniFields non valida."
+
+#: apps/control/driver_pack.c
+msgid "Malformed Ini2Reg entry."
+msgstr "Voce Ini2Reg non valida."
+
+#: apps/control/driver_pack.c
+msgid "The INI file of an Ini2Reg entry could not be read."
+msgstr "Impossibile leggere il file INI di una voce Ini2Reg."
+
+#: apps/control/driver_pack.c
 msgid "Invalid BitReg flags, mask or byte index."
 msgstr "Flag, maschera o indice di byte BitReg non validi."
 
@@ -5330,21 +5375,45 @@ msgid "Unsupported Ndi default type."
 msgstr "Tipo di valore predefinito Ndi non supportato."
 
 #: apps/control/driver_pack.c
-msgid "A co-installer DLL is not copied to the system directory by the package."
-msgstr "Il pacchetto non copia una DLL di co-installer nella cartella di sistema."
+msgid "The protocol's notify object needs both Ndi ClsID and ComponentDll."
+msgstr "L'oggetto di notifica del protocollo richiede sia Ndi ClsID sia ComponentDll."
 
 #: apps/control/driver_pack.c
-msgid "Only Net-class packages with an explicit NT installation are eligible."
-msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
+msgid "The protocol's notify object ClsID is not a GUID."
+msgstr "Il valore ClsID dell'oggetto di notifica del protocollo non è un GUID."
+
+#: apps/control/driver_pack.c
+msgid "The protocol's notify object is outside the system directory."
+msgstr "L'oggetto di notifica del protocollo si trova fuori dalla cartella di sistema."
+
+#: apps/control/driver_pack.c
+msgid "A co-installer DLL is not copied to the system directory by the package."
+msgstr "Il pacchetto non copia una DLL di co-installer nella cartella di sistema."
 
 #: apps/control/driver_pack.c
 msgid "Invalid setup class name or GUID."
 msgstr "Nome o GUID della classe di installazione non valido."
 
 #: apps/control/driver_pack.c
+msgid "Only Net-class packages with an explicit NT installation are eligible."
+msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
+
+#: apps/control/driver_pack.c
 #, c-format
 msgid "The INF's class installation uses %s, which CiukiOS does not apply."
 msgstr "L'installazione della classe dell'INF usa %s, che CiukiOS non applica."
+
+#: apps/control/driver_pack.c
+msgid "A Net component without a device must be virtual (NCF_VIRTUAL)."
+msgstr "Un componente Net senza periferica deve essere virtuale (NCF_VIRTUAL)."
+
+#: apps/control/driver_pack.c
+msgid "The component does not name its binding interfaces."
+msgstr "Il componente non indica le proprie interfacce di associazione."
+
+#: apps/control/driver_pack.c
+msgid "The protocol's Ndi Service is not the service its INF adds."
+msgstr "Il valore Ndi Service del protocollo non corrisponde al servizio aggiunto dal suo file INF."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe or oversized source folder path."
@@ -5353,6 +5422,10 @@ msgstr "Percorso della cartella di origine non sicuro o troppo lungo."
 #: apps/control/driver_pack.c
 msgid "Unsafe package directory."
 msgstr "Cartella del pacchetto non sicura."
+
+#: apps/control/driver_pack.c
+msgid "Only NetTrans protocols and virtual Net adapters install without a device."
+msgstr "Senza periferica si possono installare solo protocolli NetTrans e schede Net virtuali."
 
 #: apps/control/driver_pack.c
 msgid "DelService would delete the package's own miniport service."
@@ -5406,6 +5479,18 @@ msgstr "Il co-installer della periferica non ha completato la rimozione. Non è 
 msgid "The device co-installer did not complete the installation. No change was made."
 msgstr "Il co-installer della periferica non ha completato l'installazione. Non è stata apportata alcuna modifica."
 
+#: apps/control/driver_pack_coinst.c
+msgid "The protocol's notify object cannot be run. No change was made."
+msgstr "Impossibile eseguire l'oggetto di notifica del protocollo. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The protocol's notify object could not be prepared. No change was made."
+msgstr "Impossibile preparare l'oggetto di notifica del protocollo. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The package location cannot be passed to the co-installer."
+msgstr "Impossibile passare il percorso del pacchetto al co-installer."
+
 #: apps/control/driver_pack_coinst.c apps/control/main.c
 msgid "Invalid driver package location or selection."
 msgstr "Percorso o selezione del pacchetto di driver non validi."
@@ -5429,10 +5514,6 @@ msgstr "Memoria insufficiente per installare il pacchetto."
 #: apps/control/driver_pack_coinst.c
 msgid "The co-installer files could not be read from the package location. No change was made."
 msgstr "Impossibile leggere i file dei co-installer dal percorso del pacchetto. Non è stata apportata alcuna modifica."
-
-#: apps/control/driver_pack_coinst.c
-msgid "The package location cannot be passed to the co-installer."
-msgstr "Impossibile passare il percorso del pacchetto al co-installer."
 
 #: apps/control/driver_pack_io.c
 msgid "Select a local folder or mounted CD with safe INF paths."
@@ -5612,6 +5693,15 @@ msgstr "Impossibile installare il pacchetto."
 
 #: apps/control/driver_pack_ui.c
 #, c-format
+msgid "%.96s is installed. It starts with the network adapters it binds to."
+msgstr "%.96s è installato. Viene avviato con le schede di rete a cui è associato."
+
+#: apps/control/driver_pack_ui.c
+msgid "Network component installed"
+msgstr "Componente di rete installato"
+
+#: apps/control/driver_pack_ui.c
+#, c-format
 msgid "The driver for %.64s is installed. Device Manager shows its state."
 msgstr "Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."
 
@@ -5644,6 +5734,80 @@ msgid "Installing the driver. A device co-installer may ask questions in its own
 msgstr "Installazione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere l'installazione; non verrà apportata alcuna modifica."
 
 #: apps/control/driver_pack_ui.c
+msgid "Select Network Component"
+msgstr "Selezione componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Protocol"
+msgstr "Protocollo"
+
+#: apps/control/driver_pack_ui.c
+msgid "Service"
+msgstr "Servizio"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select Network Component Type"
+msgstr "Selezione tipo di componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Click the type of network component you want to install:\n\nAdapter: a virtual network adapter of an intermediate driver.\nProtocol: a network protocol, such as an intermediate driver's protocol.\nService: a network service."
+msgstr "Fare clic sul tipo di componente di rete da installare:\n\nScheda: una scheda di rete virtuale di un driver intermedio.\nProtocollo: un protocollo di rete, ad esempio il protocollo di un driver intermedio.\nServizio: un servizio di rete."
+
+#: apps/control/driver_pack_ui.c
+msgid "No more network components of this type in this location."
+msgstr "In questo percorso non ci sono altri componenti di rete di questo tipo."
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "INF: %s\nComponent: %s\n\nCannot install: %s"
+msgstr "INF: %s\nComponente: %s\n\nImpossibile installare: %s"
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "Component: %s\nProvider: %s\nVersion: %s\nComponent ID: %s\nService: %s\nFiles:\n"
+msgstr "Componente: %s\nFornitore: %s\nVersione: %s\nID componente: %s\nServizio: %s\nFile:\n"
+
+#: apps/control/driver_pack_ui.c
+msgid "\nIts notify object runs during the installation and may ask questions in its own window."
+msgstr "\nIl relativo oggetto di notifica viene eseguito durante l'installazione e potrebbe porre domande in una propria finestra."
+
+#: apps/control/driver_pack_ui.c
+msgid "No readable INF packages found, or the folder exceeds the bounded scan limit."
+msgstr "Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."
+
+#: apps/control/driver_pack_ui.c
+msgid "This location has no network component of the selected type."
+msgstr "In questo percorso non è presente alcun componente di rete del tipo selezionato."
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove Network Component"
+msgstr "Rimozione componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "No network protocol or virtual adapter is installed from a driver pack."
+msgstr "Nessun protocollo di rete o scheda virtuale è stato installato da un pacchetto di driver."
+
+#: apps/control/driver_pack_ui.c
+msgid "Select the network component to remove:"
+msgstr "Selezionare il componente di rete da rimuovere:"
+
+#: apps/control/driver_pack_ui.c
+msgid "Install From Disk"
+msgstr "Installazione da disco"
+
+#: apps/control/driver_pack_ui.c
+msgid "Copy manufacturer's files from:"
+msgstr "Copia file del produttore da:"
+
+#: apps/control/driver_pack_ui.c
+msgid "The location is too long."
+msgstr "Il percorso è troppo lungo."
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove this network component? Its driver stops binding to the network adapters when they next start."
+msgstr "Rimuovere questo componente di rete? Il relativo driver non verrà più associato alle schede di rete al loro prossimo avvio."
+
+#: apps/control/driver_pack_ui.c
 msgid "No installed driver package is available."
 msgstr "Nessun pacchetto di driver installato disponibile."
 
@@ -5666,14 +5830,6 @@ msgstr "Rimuovere il driver di questa periferica? La periferica verrà prima arr
 #: apps/control/driver_pack_ui.c
 msgid "Remove this adapter's imported package? The native driver remains the default."
 msgstr "Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."
-
-#: apps/control/driver_pack_ui.c
-msgid "The location is too long."
-msgstr "Il percorso è troppo lungo."
-
-#: apps/control/driver_pack_ui.c
-msgid "No readable INF packages found, or the folder exceeds the bounded scan limit."
-msgstr "Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."
 
 #: apps/control/fonts.c
 #, c-format

@@ -27,15 +27,26 @@ class CoinstallerTests(unittest.TestCase):
                        cwd=ROOT, check=True)
         self.assertIn('PASS fx-ndis round 13 DIF sequence', self.run_binary(binary))
 
+    def test_netcfg_notify(self):
+        # fx-ndis round 31: the INetCfg object model, the notify object's run,
+        # the component list and the notify command lines.
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'netcfg'
+        subprocess.run([*FLAGS, 'apps/ndhelper/netcfg.c', 'apps/ndhelper/netcfg_list.c', 'apps/ndhelper/command.c',
+                        'tests/host/ndis/netcfg_test.c', '-o', str(binary)], cwd=ROOT, check=True)
+        self.assertIn('PASS fx-ndis round 31 netcfg notify object', self.run_binary(binary))
+
     def test_device_manager_run(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / 'run'
         subprocess.run([*FLAGS, 'apps/control/driver_pack.c', 'apps/control/driver_pack_io.c',
                         'apps/control/driver_pack_coinst.c', 'apps/control/registry_bytes.c',
-                        'apps/ndhelper/command.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
+                        'apps/ndhelper/command.c', 'apps/ndhelper/netcfg.c', 'apps/ndhelper/netcfg_list.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
                         'tests/host/ndis/coinstall_run_test.c', '-o', str(binary)], cwd=ROOT, check=True)
         with tempfile.TemporaryDirectory(dir=OUT) as temp:
-            self.assertIn('PASS fx-ndis round 13 co-installer run', self.run_binary(binary, temp))
+            output = self.run_binary(binary, temp)
+            self.assertIn('PASS fx-ndis round 13 co-installer run', output)
+            self.assertIn('PASS fx-ndis round 31 notify object run', output)
 
 
 if __name__ == '__main__':

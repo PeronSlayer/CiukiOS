@@ -12,7 +12,8 @@ class MiniportTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / ('model-' + sanitizers.replace(',', '-'))
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
-                   'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources']
+                   'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources',
+                   'control_device']   # fx-ndis round 31: call 108's request sequence
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
@@ -29,6 +30,10 @@ class MiniportTests(unittest.TestCase):
         self.assertIn('PASS NDIS round 30 upper-edge containment', result.stdout)
         # Round 30 (ANS stage (b)): a protocol package's own configuration views and wrapper.
         self.assertIn('PASS NDIS round 30 component views', result.stdout)
+        self.assertIn('PASS NDIS round 31 component configuration', result.stdout)
+        # fx-ndis round 31 (lead decision 4): NdisMRegisterDevice and call 108's requests.
+        self.assertIn('PASS NDIS round 31 NdisMRegisterDevice', result.stdout)
+        self.assertIn('PASS NDIS round 31 control-device containment', result.stdout)
 
     def test_undefined(self): self.run_model('undefined')
     def test_sanitizers(self): self.run_model('address,undefined')

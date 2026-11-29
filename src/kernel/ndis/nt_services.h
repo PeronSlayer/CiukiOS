@@ -82,6 +82,15 @@ enum { NDIS_CONFIG_KEY_EXISTS=0, NDIS_CONFIG_KEY_TRANSIENT=1, NDIS_CONFIG_KEY_MA
 #define NDIS_NT_INTERRUPTS 4u
 #define NDIS_NT_DMA_ADAPTER 16u
 #define NDIS_NT_DMA_OPERATIONS 0x34u
+/* fx-ndis round 31 (lead decision 4): NdisMRegisterDevice control devices
+ * per host, their open FILE_OBJECTs, the device-name bytes kept (ASCII, NUL
+ * included), IRP_MJ_MAXIMUM_FUNCTION+1 dispatch entries, and the largest
+ * input or output buffer of one I/O control request. */
+#define NDIS_NT_CONTROLS 4u
+#define NDIS_NT_CONTROL_OPENS 16u
+#define NDIS_NT_CONTROL_NAME 64u
+#define NDIS_NT_CONTROL_MAJORS 28u
+#define NDIS_NT_CONTROL_BUFFER 65536u
 /* fx-ndis round 27: UTF-16 units of a child's device text (bus.h NDIS_BUS_TEXT). */
 #define NDIS_NT_CHILD_TEXT 128u
 struct ndis_nt_services {
@@ -125,7 +134,7 @@ struct ndis_nt_services {
      * record of its location n+1 (DeviceObject, MinorFunction, PowerState,
      * Context), the top device referenced, the location of the top driver. */
     struct { uint32_t address,event,iosb,system,system_bytes,mdl;bool live,allocated,input;
-             uint32_t power_routine,power_top;uint8_t power_location;bool power,pnp; } built[NDIS_NT_OBJECTS];
+             uint32_t power_routine,power_top;uint8_t power_location;bool power,pnp,control; } built[NDIS_NT_OBJECTS];
     /* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey serve the installed
      * package's service view (HKLM\System\CurrentControlSet\Services\
      * <service>, the "service/" values; docs/design/ndis-miniport-host-
@@ -240,6 +249,24 @@ struct ndis_nt_services {
      * (ndis_nt_pnp_begin): its IRP, the referenced top of the stack, and the
      * IoStatusBlock the completion wrote (done). */
     struct { uint32_t irp,top,status,information;bool live,done; } pnp_call;
+    /* fx-ndis round 31 (lead decision 4): NdisMRegisterDevice's stand-alone
+     * control devices (ndis_nt_control_register below), the FILE_OBJECTs of
+     * their opens and the one I/O request in progress per host. */
+    struct ndis_nt_control {
+        uint32_t device,block,driver,symbolic;
+        uint32_t major[NDIS_NT_CONTROL_MAJORS];          /* the kernel's copy of MajorFunctions[] */
+        char device_name[NDIS_NT_CONTROL_NAME],link[NDIS_NT_CONTROL_NAME];
+        bool live,reachable,deleted;   /* deleted: deregistered, the device waits for its last close */
+    } control[NDIS_NT_CONTROLS];
+    struct { uint32_t file,security;uint8_t control;bool live; } control_open[NDIS_NT_CONTROL_OPENS];
+    struct {
+        uint32_t irp,status,information,system,stage,mdl,input_bytes,output_bytes;
+        unsigned open;uint8_t control,major,method;
+        bool live,done,dispatched;
+    } control_call;
+    /* Optional: another host already holds this \\.\ name (the kernel's
+     * global namespace of control devices; installed hosts). */
+    bool (*link_taken)(void *,const char *leaf);
 };
 /* fx-ndis round 25: the PnP manager of a bus-driver host (ReactOS 0.4.15
  * ntoskrnl/io/iomgr/driver.c IopInitializeDriverModule, io/pnpmgr/pnpirp.c
@@ -354,4 +381,78 @@ bool ndis_nt_loop_operation(uint32_t operation);
 int ndis_nt_irp_register(struct ndis_nt_services *,uint32_t address,uint32_t status_address,
                          uint32_t maximum_information,void *,void (*complete)(void *,int32_t,uint32_t));
 void ndis_nt_services_stop(struct ndis_nt_services *);
+/* ---- fx-ndis round 31 (lead decision 4): NdisMRegisterDevice ----------
+ * ReactOS 0.4.15 drivers/network/ndis/ndis/miniport.c NdisMRegisterDevice /
+ * NdisMDeregisterDevice / NdisGenericIrpHandler; Microsoft
+ * "NdisMRegisterDevice", "NdisMDeregisterDevice", "IRP_MJ_CREATE",
+ * "IRP_MJ_DEVICE_CONTROL", "IRP_MJ_CLEANUP", "IRP_MJ_CLOSE", "Buffer
+ * Descriptions for I/O Control Codes" (docs/design/ndis-user-host.md,
+ * "Round 31: NdisMRegisterDevice").
+ *
+ * ndis_nt_control_register: IoCreateDevice(driver, sizeof(NDIS_M_DEVICE_
+ * BLOCK), DeviceName, FILE_DEVICE_NETWORK, 0, FALSE), then
+ * IoCreateSymbolicLink(SymbolicName, DeviceName); the extension is the
+ * NDIS_M_DEVICE_BLOCK {DeviceObject, SymbolicName, MajorFunction[28]} and
+ * the kernel keeps its own copy of the 28 entries, which dispatch IRPs as
+ * NdisGenericIrpHandler does (a NULL entry: STATUS_INVALID_DEVICE_REQUEST).
+ * DO_DEVICE_INITIALIZING is cleared. driver: the DRIVER_OBJECT the host
+ * made for the caller's wrapper (joins the host's drivers). A symbolic name
+ * \DosDevices\X, \??\X, \GLOBAL??\X or \DosDevices\Global\X (X printable
+ * ASCII without '\', at most 63 bytes) is reachable from user space as
+ * \\.\X; any other name is recorded, not reachable (no Win32 path names
+ * it). A device or link name the host (or, through link_taken, another
+ * host) already holds: STATUS_OBJECT_NAME_COLLISION; table or pool full:
+ * STATUS_INSUFFICIENT_RESOURCES. Returns the NTSTATUS; on success *device
+ * and *handle (the block). A contained fault returns NDIS_NT_INVALID.
+ *
+ * ndis_nt_control_deregister: IoDeleteDevice and IoDeleteSymbolicLink; the
+ * link goes at once, the device when its last open is closed (IoDeleteDevice
+ * with references). NDIS_STATUS_FAILURE (0xc0000001) for an unknown handle.
+ *
+ * ndis_nt_control_find: the control index of a reachable name (case-
+ * insensitive), -1 when none.
+ *
+ * ndis_nt_control_begin / _end: one I/O request on control device
+ * request->control, as the I/O manager sends it for CreateFile (IRP_MJ_CREATE
+ * with a new FILE_OBJECT and IO_SECURITY_CONTEXT, Options FILE_OPEN with
+ * FILE_NON_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT), DeviceIoControl
+ * (IRP_MJ_DEVICE_CONTROL by the code's TransferType: METHOD_BUFFERED one
+ * SystemBuffer of the larger length holding the input, output copied back
+ * for Information bytes unless NT_ERROR; METHOD_IN_DIRECT / OUT_DIRECT the
+ * input in SystemBuffer and the output buffer described by an MDL, written
+ * back whole for OUT_DIRECT; METHOD_NEITHER Type3InputBuffer and UserBuffer,
+ * the output written back whole) and CloseHandle (IRP_MJ_CLEANUP, then
+ * IRP_MJ_CLOSE, after which the FILE_OBJECT and the device reference go).
+ * The caller's buffers are staged in host pool (the host is another address
+ * space; Windows maps the caller's pages), at most NDIS_NT_CONTROL_BUFFER
+ * bytes each. begin returns 1 with *routine (the dispatch routine, args
+ * {DeviceObject, Irp}, run in the host at PASSIVE_LEVEL) or *routine 0 when
+ * the kernel answered (NULL entry, pool exhausted); *open is the new open's
+ * index for IRP_MJ_CREATE. 0: a contained fault, or a request in progress
+ * (control_call.live). end: 1 done (status, Information, output bytes copied
+ * to output[0..output_bytes)), 0 while a pending IRP is not complete, -1
+ * when the routine returned without STATUS_PENDING and without completing
+ * the IRP (a contained fault). */
+struct ndis_nt_control_request {
+    uint8_t major;                 /* IRP_MJ_CREATE (0), CLOSE (2), DEVICE_CONTROL (0x0e), CLEANUP (0x12) */
+    unsigned control,open;         /* control: for CREATE; open: for the others */
+    uint32_t access,share,code;
+    const void *input;uint32_t input_bytes;
+    const void *output;uint32_t output_bytes;   /* the caller's output buffer as it is now (direct, neither) */
+};
+#define NDIS_NT_IRP_MJ_CREATE 0x00u
+#define NDIS_NT_IRP_MJ_CLOSE 0x02u
+#define NDIS_NT_IRP_MJ_DEVICE_CONTROL 0x0eu
+#define NDIS_NT_IRP_MJ_CLEANUP 0x12u
+#define NDIS_NT_DEVICE_BLOCK (8u+NDIS_NT_CONTROL_MAJORS*4u)
+uint32_t ndis_nt_control_register(struct ndis_nt_services *,uint32_t driver,uint32_t device_name,uint32_t symbolic_name,
+                                  uint32_t majors,uint32_t *device,uint32_t *handle);
+uint32_t ndis_nt_control_deregister(struct ndis_nt_services *,uint32_t handle);
+int ndis_nt_control_find(const struct ndis_nt_services *,const char *leaf);
+int ndis_nt_control_begin(struct ndis_nt_services *,const struct ndis_nt_control_request *,unsigned *open,
+                          uint32_t *routine,uint32_t args[2]);
+int ndis_nt_control_end(struct ndis_nt_services *,uint32_t returned,uint32_t *status,uint32_t *information,
+                        void *output,uint32_t output_capacity,uint32_t *output_bytes);
+/* The opens still live on control (for its device's teardown accounting). */
+unsigned ndis_nt_control_opens(const struct ndis_nt_services *,unsigned control);
 #endif

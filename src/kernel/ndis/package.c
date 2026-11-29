@@ -561,7 +561,10 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
             const char *path=!strncmp(p.key,"adapter/",8)?p.key+8:
                              !strncmp(p.key,"service/",8)?p.key+8:
                              !strncmp(p.key,"eventlog/",9)?p.key+9:
-                             rules>=7 && !strncmp(p.key,"device/",7)?p.key+7:NULL;
+                             rules>=7 && !strncmp(p.key,"device/",7)?p.key+7:
+                             /* round 31: a protocol's per-binding and virtual-slot views */
+                             rules>=11 && !strncmp(p.key,NDP_VIEW_BINDING,8)?p.key+8:
+                             rules>=11 && !strncmp(p.key,NDP_VIEW_INSTANCE,9)?p.key+9:NULL;
             if(!path || !ndp_registry_path(path)) return 0;
             if(rules==1 || !*path || p.name[0] || p.bytes) return 0;
         } else if((rules<4 && !ndp_legacy_type(p.type)) ||
@@ -593,6 +596,68 @@ int ndp_interface_range(const struct ndp_manifest *m,int upper,char *out,size_t 
         memcpy(out,v.data,v.bytes);return 1;
     }
     return 0;
+}
+/* fx-ndis round 31: notify objects and NetCfg identities (package.h). */
+int ndp_notify_helper(const struct ndp_manifest *m)
+{
+    if(!m || m->version!=NDP_VERSION || m->tail.kind!=NDP_KIND_PROTOCOL) return -1;
+    static const char entry[]=NDP_NOTIFY_ENTRY;
+    for(unsigned i=0;i<m->helper_count && i<NDP_HELPERS;i++) if(!memcmp(m->helpers[i].entry,entry,sizeof(entry))) return (int)i;
+    return -1;
+}
+int ndp_notify_clsid(const struct ndp_manifest *m,char out[39])
+{
+    if(!out || ndp_notify_helper(m)<0) return 0;
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(m,i,&v)) return 0;
+        if(v.type!=NDP_STRING || !ciuki_ndis_ansi_compare(v.key,"adapter/Ndi",0) || !ciuki_ndis_ansi_compare(v.name,"ClsID",0)) continue;
+        if(v.bytes!=39 || v.data[38] || v.data[0]!='{' || v.data[37]!='}') return 0;
+        memcpy(out,v.data,39);return 1;
+    }
+    return 0;
+}
+static void netcfg_guid(const char *identity,char out[39])
+{
+    static const char hex[]="0123456789ABCDEF";
+    uint8_t b[32];sha256(identity,strlen(identity),b);
+    b[6]=(uint8_t)((b[6]&0x0f)|0x80);    /* version 8 */
+    b[8]=(uint8_t)((b[8]&0x3f)|0x80);    /* variant 10 */
+    char *p=out;*p++='{';
+    for(unsigned i=0;i<16;i++) { if(i==4 || i==6 || i==8 || i==10) *p++='-';*p++=hex[b[i]>>4];*p++=hex[b[i]&15]; }
+    *p++='}';*p=0;
+}
+static size_t put_text(char *out,size_t at,size_t cap,const char *text)
+{ while(*text && at+1<cap) out[at++]=*text++;out[at]=0;return at; }
+static size_t put_hex(char *out,size_t at,size_t cap,uint32_t v,unsigned digits)
+{
+    static const char hex[]="0123456789abcdef";
+    for(unsigned i=digits;i-- && at+1<cap;) out[at++]=hex[(v>>(4*i))&15];
+    out[at]=0;return at;
+}
+void ndp_adapter_guid(const struct ndp_device *d,char out[39])
+{
+    /* "ciukios-netcfg:BB:SS.F:VVVV:DDDD:SVSV:SDSD", the identity the
+     * adapter's host has named itself by since round 30. */
+    char id[64];size_t at=put_text(id,0,sizeof(id),"ciukios-netcfg:");
+    at=put_hex(id,at,sizeof(id),d->bus,2);at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),d->slot,2);
+    at=put_text(id,at,sizeof(id),".");at=put_hex(id,at,sizeof(id),d->function,1);
+    const uint32_t ids[4]={d->vendor,d->device,d->sub_vendor,d->sub_device};
+    for(unsigned i=0;i<4;i++) { at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),ids[i],4); }
+    netcfg_guid(id,out);
+}
+void ndp_component_guid(const char *package,char out[39])
+{
+    char id[96];size_t at=put_text(id,0,sizeof(id),"ciukios-netcfg-component:");put_text(id,at,sizeof(id),package?package:"");
+    netcfg_guid(id,out);
+}
+void ndp_virtual_slot(const char *protocol_package,unsigned n,char guid[39],char driver_key[5])
+{
+    char id[112];size_t at=put_text(id,0,sizeof(id),"ciukios-netcfg-virtual:");at=put_text(id,at,sizeof(id),protocol_package?protocol_package:"");
+    at=put_text(id,at,sizeof(id),":");put_hex(id,at,sizeof(id),n,2);
+    netcfg_guid(id,guid);
+    unsigned k=100+n;
+    driver_key[0]=(char)('0'+k/1000%10);driver_key[1]=(char)('0'+k/100%10);driver_key[2]=(char)('0'+k/10%10);driver_key[3]=(char)('0'+k%10);driver_key[4]=0;
 }
 /* The next comma-separated name of list from *at, blanks trimmed. */
 static int range_next(const char **at,const char **name,size_t *n)

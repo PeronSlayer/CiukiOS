@@ -219,10 +219,25 @@ static const char class_model[]=
     "[BusDev.NTx86]\nCopyFiles=@mini.sys\nAddReg=Global\n"
     "[BusDev.NTx86.Services]\nAddService=Model,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
     "[Global]\nHKLM,Software\\ClassModel,Machine,0,declared\n";
-static int staged_capture,staged_class;
+/* fx-ndis round 31 (lead decision 3): a protocol with a notify object. */
+static const char component_model[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=NetTrans\nClassGUID={4d36e975-e325-11ce-bfc1-08002be10318}\n"
+    "Provider=Intel\nDriverVer=11/11/2004,8.01.05.0000\n"
+    "[Manufacturer]\nIntel=Intel,NT.5.1\n[Intel.NT.5.1]\n\"ANS Protocol\"=P.ndi,iANSProtocol\n"
+    "[P.ndi]\nAddReg=P.reg\nCharacteristics=0x00\nCopyFiles=P.files,N.files\n[P.files]\nianswxp.sys,,,2\n[N.files]\nPRONtObj.dll,,,2\n"
+    "[P.reg]\nHKR,Ndi,ClsId,,{B9849E51-3495-11D3-883A-0004AC066F24}\nHKR,Ndi,ComponentDll,,\"PRONtObj.dll\"\n"
+    "HKR,Ndi,Service,,\"iANSProtocol\"\nHKR,Ndi\\Interfaces,UpperRange,,\"tdi\"\nHKR,Ndi\\Interfaces,LowerRange,,\"ndis5\"\n"
+    "[P.ndi.Services]\nAddService=iANSProtocol,0,P.svc\n"
+    "[P.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%12%\\ianswxp.sys\nLoadOrderGroup=NDIS\n"
+    "[DestinationDirs]\nDefaultDestDir=11\nP.files=12\nN.files=11\n";
+static const uint8_t component_binary[]={0x4d,0x5a,7,7,7},component_notify[]={0x4d,0x5a,8,8};
+static int staged_capture,staged_class,staged_component;
 static int staged_bytes(const char *name,const uint8_t **data,size_t *n)
 {
-    if(staged_capture && !strcmp(name,"model.inf")) { *data=(const uint8_t *)capture_model;*n=sizeof(capture_model)-1; }
+    if(staged_component && !strcmp(name,"ansp.inf")) { *data=(const uint8_t *)component_model;*n=sizeof(component_model)-1; }
+    else if(staged_component && !strcmp(name,"ianswxp.sys")) { *data=component_binary;*n=sizeof(component_binary); }
+    else if(staged_component && !strcmp(name,"PRONtObj.dll")) { *data=component_notify;*n=sizeof(component_notify); }
+    else if(staged_capture && !strcmp(name,"model.inf")) { *data=(const uint8_t *)capture_model;*n=sizeof(capture_model)-1; }
     else if(staged_capture && !strcmp(name,"coinst.dll")) { *data=capture_dll;*n=sizeof(capture_dll); }
     else if(staged_class && !strcmp(name,"model.inf")) { *data=(const uint8_t *)class_model;*n=sizeof(class_model)-1; }
     else if(!strcmp(name,"model.inf")) { *data=(const uint8_t *)staged_model;*n=sizeof(staged_model)-1; }
@@ -1372,6 +1387,93 @@ static void coinstaller_capture(void)
     free(input);free(captured);free(s);staged_capture=0;
     puts("PASS fx-ndis round 13 co-installer capture: detached view, token join, SetupAPI default-handler order, net changes, EXECUTE applies the record; round 14 DIF_REMOVE capture applied unowned");
 }
+/* fx-ndis round 31 (lead decision 3): a protocol package's notify-object
+ * capture. Its HKR is the component's instance key (Control\\Class\\
+ * {NetTrans}\\0000, NetCfgInstanceId), it has no devnode; the per-binding keys below
+ * Services\\<service>\\Parameters\\Adapters become "binding/<adapter>"
+ * private values and a virtual adapter slot's driver key "instance/<GUID>". */
+static void component_capture(void)
+{
+    staged_component=1;
+    struct staged_package *s=calloc(1,sizeof(*s));struct dp_plan *parsed=malloc(sizeof(*parsed));
+    struct ndp_manifest *captured=calloc(1,NDP_MANIFEST_MAX);assert(s && parsed && captured);char reason[160];
+    int pe=dp_parse_component_media(parsed,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,staged_fetch,NULL,reason);
+    if(pe) fprintf(stderr,"component parse: %d %s\n",pe,reason);
+    assert(!pe);memcpy(&s->manifest,&parsed->manifest,parsed->manifest.size);free(parsed);
+    for(unsigned i=0;i<s->manifest.file_count;i++) {
+        const uint8_t *data;size_t n;assert(!staged_bytes(s->manifest.files[i].name,&data,&n));
+        s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
+    }
+    ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest) && ndp_notify_helper(&s->manifest)==0);
+    struct ndp_manifest *base=ndp_manifest_clone(&s->manifest);assert(base);
+    start();unsigned helper;assert(!rb_connect(&broker,3,&helper));
+    struct rb_ndp_store binding={NULL,wire_store,fixed_entropy};broker.ndp=&binding;wire_next=s;wire_old=NULL;
+    const char root[]="/media/driver";
+    size_t n=32+s->manifest.size+s->manifest.file_count*192+sizeof(root);
+    uint8_t *input=calloc(1,n),out[64];assert(input);
+    rb_put32(input,1);rb_put32(input+8,s->manifest.size);rb_put32(input+12,s->manifest.file_count*192);
+    memcpy(input+32,&s->manifest,s->manifest.size);
+    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+s->manifest.size+i*192,s->manifest.files[i].name);
+    memcpy(input+n-sizeof(root),root,sizeof(root));
+    assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out) && rb_get32(out+8)==1);
+    uint8_t token[16];memcpy(token,out+16,16);
+    struct w32_answer a;assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a));
+    /* The class installer's part: no CoInstallers32 (the notify object is no co-installer), the component key. */
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a));
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a));
+    char instance[39],component[200];ndp_component_guid(s->manifest.package,instance);
+    snprintf(component,sizeof(component),"System\\CurrentControlSet\\Control\\Class\\{4D36E975-E325-11CE-BFC1-08002BE10318}\\0000");
+    uint32_t hkr=open_key(helper,W32R_HKLM,component,0);
+    if(!hkr) {
+        uint32_t net=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Control\\Network",0);
+        fprintf(stderr,"component key missing: %s (network key %u)\n",component,net);
+        for(unsigned i=0;net && i<8;i++) { if(w32(helper,W32R_ENUM_KEY,net,i,0,0,"","",NULL,0,&a)) break;fprintf(stderr,"  sub %s\n",(const char *)a.tail); }
+    }
+    assert(hkr);
+    assert(has_text(helper,hkr,"ComponentId","iansprotocol") && has_text(helper,hkr,"Description","ANS Protocol") &&
+           has_text(helper,hkr,"NetCfgInstanceId",instance));
+    assert(w32(helper,W32R_QUERY,hkr,0,0,0,"","CoInstallers32",NULL,0,&a)==2 && w32(helper,W32R_QUERY,hkr,0,0,0,"","MatchingDeviceId",NULL,0,&a)==2);
+    char ndi[240];snprintf(ndi,sizeof(ndi),"%s\\Ndi",component);uint32_t ndi_key=open_key(helper,W32R_HKLM,ndi,0);
+    assert(ndi_key && has_text(helper,ndi_key,"Service","iANSProtocol"));
+    /* The notify object: a virtual adapter in slot 0 (ndhelper's
+     * INetCfgClassSetup::Install values), its name in an adapter's
+     * UpperBindings, a protocol parameter and a global value. */
+    char slot_guid[39],number[5],slot_key[160],upper[64];ndp_virtual_slot(s->manifest.package,0,slot_guid,number);
+    snprintf(slot_key,sizeof(slot_key),"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\%s",number);
+    uint32_t vk=open_key(helper,W32R_HKLM,slot_key,1);assert(vk);
+    set_text(helper,vk,"ComponentId","iansminiport");set_text(helper,vk,"NetCfgInstanceId",slot_guid);set_text(helper,vk,"VlanID","5");
+    const struct ndp_device adapter={.bus=2,.slot=3,.vendor=0x8086,.device=0x100e};char adapter_guid[39],per[220];
+    ndp_adapter_guid(&adapter,adapter_guid);
+    snprintf(per,sizeof(per),"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters\\Adapters\\%s",adapter_guid);
+    uint32_t pk=open_key(helper,W32R_HKLM,per,1);assert(pk);
+    snprintf(upper,sizeof(upper),"\\Device\\%s",slot_guid);set_text(helper,pk,"UpperBindings",upper);
+    uint32_t params=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters",1);assert(params);
+    set_text(helper,params,"TeamMode","1");
+    uint32_t tool=open_key(helper,W32R_HKLM,"Software\\Intel\\ANS",1);assert(tool);set_text(helper,tool,"Installed","1");
+    int ended=upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out);
+    if(ended) fprintf(stderr,"component END: %d\n",ended);
+    assert(!ended);
+    const struct ndp_capture *c=rb_ndp_capture_take(&broker,slots[0],base);assert(c);
+    char key[128];snprintf(key,sizeof(key),"binding/%s",adapter_guid);
+    assert(find_private(c,NDC_KEY,key,"") && find_private(c,NDC_SET,key,"UpperBindings"));
+    snprintf(key,sizeof(key),"instance/%s",slot_guid);
+    assert(find_private(c,NDC_KEY,key,"") && find_private(c,NDC_SET,key,"ComponentId") && find_private(c,NDC_SET,key,"VlanID"));
+    assert(find_private(c,NDC_SET,"service/Parameters","TeamMode"));
+    assert(find_effect(c,NDP_HKLM,NDP_REG_SET,"Software\\Intel\\ANS","Installed"));
+    /* The record applies: the new private views are valid v11 keys. */
+    int ae=dp_capture_apply(captured,NDP_MANIFEST_MAX,base,c,reason);
+    if(ae) fprintf(stderr,"component apply: %d %s\n",ae,reason);
+    assert(!ae && ndp_manifest_valid(captured));
+    unsigned bound=0;
+    for(unsigned i=0;i<captured->parameter_count;i++) {
+        struct ndp_value_view v;assert(ndp_value_at(captured,i,&v));
+        if(!strncmp(v.key,"binding/",8) && !strcmp(v.name,"UpperBindings") && v.bytes==strlen(upper)+1 && !memcmp(v.data,upper,v.bytes)) bound++;
+    }
+    assert(bound==1);
+    broker.ndp=NULL;rb_disconnect(&broker,helper);stop();
+    free(base);free(input);free(captured);free(s);staged_component=0;
+    puts("PASS fx-ndis round 31 notify-object capture: network component key, per-binding and virtual-slot private views, global effects");
+}
 int main(void)
 {
     for(unsigned i=0;i<2;i++) {
@@ -1478,7 +1580,7 @@ int main(void)
     rb_ndp_close(&p);stop();
     names_and_types();numeric_type_recovery();
     root_transactions();
-    coinstaller_capture();
+    coinstaller_capture();component_capture();
     for(unsigned i=0;i<FILES;i++) free(files[i].data);
     free(next);free(plan);assert(!live_allocations);
     puts("PASS SYSTEM registry participant: live hives, bounded refusal and no retained allocations");return 0;

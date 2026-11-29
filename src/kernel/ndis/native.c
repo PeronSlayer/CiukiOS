@@ -911,6 +911,8 @@ static bool seh_start(struct ndis_native *n)
                                   .tib=tib,.eh3=ndis_nt_seh_handler(n->runtime_base+256)};
     return n->host.seh.eh3!=0;
 }
+/* fx-ndis round 31: control-device names are global across hosts (control_syscall.c). */
+bool ndis_control_link_owned(void *,const char *) __attribute__((weak));   /* host harnesses link no call 108 */
 static int nt_start(struct ndis_native *n)
 {
     kwait_init(&n->nt_wait);
@@ -925,7 +927,7 @@ static int nt_start(struct ndis_native *n)
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
         .connect=nt_connect,.irq_line=n->pci.irq_line,.config_write=ndis_native_config_write,.config_value=ndis_native_config_value,.config_key=ndis_native_config_key,.pnp_instance=nt_pnp_instance,
         .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
-        .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+NDIS_TICK_PAGE,
+        .link_taken=ndis_control_link_owned,.veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+NDIS_TICK_PAGE,
         .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci};
     return seh_start(n);
 }

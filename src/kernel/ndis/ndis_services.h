@@ -41,6 +41,15 @@ struct ndis_service_ops {
      * not a 16-bit PC Card, and NdisRead/WritePcmciaAttributeMemory transfer
      * nothing (0), as Windows' PCI bus driver answers. */
     unsigned (*attribute)(void *,bool write,uint32_t offset,void *,unsigned bytes);
+    /* fx-ndis round 31 (lead decision 4): NdisMRegisterDevice and
+     * NdisMDeregisterDevice through the host's NT services (nt_services.h
+     * ndis_nt_control_register/_deregister): driver is the DRIVER_OBJECT of
+     * the caller's wrapper; the NTSTATUS is returned, *device and *handle
+     * set on success. Absent: the honest NDIS_STATUS_NOT_SUPPORTED refusal
+     * (refuse) and NDIS_STATUS_FAILURE for any handle. */
+    uint32_t (*register_device)(void *,uint32_t driver,uint32_t device_name,uint32_t symbolic_name,uint32_t majors,
+                                uint32_t *device,uint32_t *handle);
+    uint32_t (*deregister_device)(void *,uint32_t handle);
 };
 #define NDIS_FILES 4u
 #define NDIS_FILE_LIMIT 32768u /* contents live in the bounded NT pool */
@@ -64,7 +73,14 @@ struct ndis_services {
     /* 3 (round 30, lead decision 1): a protocol's per-binding key,
      * Services\<protocol>\Parameters\Adapters\<adapter> ("binding/<adapter>"
      * values of the protocol package's record); binding: that adapter key. */
-    struct { uint32_t handle;uint16_t index,length;uint8_t view;char binding[NDIS_BIND_NAME]; } configuration[16];
+    /* Round 31: a handle names its key by its path below the view's root
+     * (path, at most NDIS_CONFIG_PATH-1 bytes; "" the root itself) and, for
+     * the component views 2-4, the component; binding is view 3's adapter
+     * ("{GUID}") and view 2's virtual instance ("{GUID}", empty for the
+     * host package's "virtual/" values). View 4: the component protocol's
+     * own service key. */
+#define NDIS_CONFIG_PATH 120u
+    struct { uint32_t handle;uint8_t view,component;char path[NDIS_CONFIG_PATH];char binding[NDIS_BIND_NAME]; } configuration[16];
     struct { uint32_t address,handle; } config_value[32];
     uint32_t resource_list,instance_string;
     struct { uint32_t handle,buffer,bytes;bool mapped; } file[NDIS_FILES];
@@ -85,23 +101,25 @@ struct ndis_services {
     /* fx-ndis round 30: the host's miniports (upper.h); NdisM* calls are
      * routed to the one their adapter handle names. NULL: only miniport. */
     struct ndis_upper *upper;
-    /* Round 30: the protocol package's record ("binding/" values); NULL:
-     * the host's own package (a protocol and its adapter's miniport in one
-     * package, or no protocol). */
-    const struct ndp_manifest *protocol_parameters;
-    /* Round 30 (stage (b)): the virtual-miniport package's record (an IM's
-     * NDP_KIND_VIRTUAL package): view 2 reads its "adapter/" values (the
-     * virtual adapter's driver key); NULL: the host package's "virtual/"
-     * values. With protocol_parameters a separate NDP_KIND_PROTOCOL record,
-     * NdisOpenProtocolConfiguration on Services\<its service> opens view 4,
-     * that record's "service/" values. */
-    const struct ndp_manifest *virtual_parameters;
-    /* Round 30 (stage (b)): component_entry is set while a component
-     * driver's DriverEntry runs (installed.c); its NdisMInitializeWrapper
-     * then returns component_wrapper (pool), a wrapper of its own, and
-     * NdisMRegisterUnloadHandler on it records component_unload. */
-    bool component_entry,component_wrapper_closed;
-    uint32_t component_wrapper,component_unload;
+    /* Round 30 (stage (b)) and round 31 (lead decision 2): the component
+     * drivers loaded into the host beside the adapter's miniport: up to
+     * NDIS_BIND_PROTOCOLS protocols (NDP_KIND_PROTOCOL records) that bind
+     * the adapter, each with the virtual-miniport package (NDP_KIND_VIRTUAL)
+     * of its intermediate driver, NULL when it has none. Each DriverEntry
+     * gets a wrapper of its own (NdisMInitializeWrapper while component_entry
+     * names it), its DRIVER_OBJECT (driver, for NdisMRegisterDevice) and its
+     * NdisMRegisterUnloadHandler routine (unload, run by the orderly unload
+     * after the miniport halted, native_ndis.c); entered: its DriverEntry
+     * succeeded. A NULL protocol with component_count 0 is a host without
+     * components: a protocol in the adapter's own package reads that
+     * package (round 29). */
+    struct ndis_component {
+        const struct ndp_manifest *protocol,*virtual_package;
+        uint32_t wrapper,unload,driver;
+        bool wrapper_closed,entered;
+    } component[NDIS_BIND_PROTOCOLS];
+    unsigned component_count;
+    unsigned component_entry;              /* 1 + the component whose DriverEntry runs; 0 none */
 };
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);
 int ndis_services_init(struct ndis_services *,struct ndis_miniport *,const struct ndis_service_ops *,uint32_t veneer_base);

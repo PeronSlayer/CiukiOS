@@ -186,21 +186,26 @@ static int component_usable(struct package_reader *r,const struct ndp_manifest *
     if(!read_package(r,"remove.ndp",0,&removed,1,&removed_bytes)) return 0;   /* a removal is pending (ndis_package_admit) */
     return !service_deleted(r) && ndp_verify(m,&m->device,read_package,r);
 }
-int ndis_package_protocol_for(const struct ndp_manifest *adapter,struct ndp_manifest **protocol,char path[240],
-                              struct ndp_manifest **virtual_package)
+/* fx-ndis round 31 (lead decision 2): every installed protocol package that
+ * binds the adapter (native.h), as NetCfg binds every protocol whose
+ * LowerRange matches (Microsoft "Specifying Binding Interfaces"), up to the
+ * binding engine's limit, in package-name order (stable across boots), each
+ * with the virtual-miniport package of the same driver image. */
+unsigned ndis_package_protocols_for(const struct ndp_manifest *adapter,struct ndis_protocol_package *out,unsigned cap)
 {
     struct storage *s=storage_get();
-    if(!adapter || !protocol || !path || !virtual_package || !s || !s->ready || s->stopped) return 0;
-    *protocol=0;*virtual_package=0;
+    if(!adapter || !out || !cap || !s || !s->ready || s->stopped) return 0;
+    if(cap>NDIS_BIND_PROTOCOLS) cap=NDIS_BIND_PROTOCOLS;
+    for(unsigned i=0;i<cap;i++) out[i].protocol=out[i].virtual_package=0;
     struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry; };
     struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);
     if(!q) return 0;
-    memset(q,0,sizeof(*q));int found=0;struct ndp_manifest *m=0;
+    memset(q,0,sizeof(*q));unsigned found=0;bool failed=false;struct ndp_manifest *m=0;
     if(vfs_table_init(&s->vfs,&q->reader.table,2)) goto done;
-    for(unsigned pass=0;pass<2 && (!pass || found);pass++) {
-        if(!catalog_idle(&q->reader,true)) { found=0;break; }
+    for(unsigned pass=0;pass<2 && (!pass || found) && !failed;pass++) {
+        if(!catalog_idle(&q->reader,true)) { failed=true;break; }
         char pattern[180];
-        if(!folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) { found=0;break; }
+        if(!folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) { failed=true;break; }
         int e=vfs_find_first(&q->reader.table,pattern,FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&q->find,&q->entry);
         unsigned scanned=0;
         while(!e && scanned++<4096) {
@@ -211,24 +216,47 @@ int ndis_package_protocol_for(const struct ndp_manifest *adapter,struct ndp_mani
                folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
                (m=package_load(&q->reader)) && ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package))) {
                 if(!pass && m->tail.kind==NDP_KIND_PROTOCOL && ndp_binds(adapter,m) && component_usable(&q->reader,m)) {
-                    if(found) klog("[ndis] protocol %s also binds %s; one protocol per host: not loaded",name,adapter->package);
+                    /* Insert in package-name order; past the limit the last is not loaded. */
+                    unsigned at=found;
+                    while(at && strncmp(out[at-1].protocol->package,m->package,sizeof(m->package))>0) at--;
+                    if(at>=cap) klog("[ndis] protocol %s also binds %s; the host's binding engine holds %u: not loaded",name,adapter->package,cap);
                     else {
-                        ksnprintf(path,240,NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
-                        *protocol=m;m=0;found=1;
+                        if(found==cap) { klog("[ndis] protocol %s also binds %s; the host's binding engine holds %u: not loaded",
+                                              out[cap-1].protocol->package,adapter->package,cap);ndis_package_release(out[cap-1].protocol);found--; }
+                        for(unsigned k=found;k>at;k--) out[k]=out[k-1];
+                        out[at].protocol=m;out[at].virtual_package=0;
+                        ksnprintf(out[at].path,sizeof(out[at].path),NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
+                        m=0;found++;
                     }
-                } else if(pass && m->tail.kind==NDP_KIND_VIRTUAL && !*virtual_package &&
-                          !memcmp(m->files[m->binary].hash,(*protocol)->files[(*protocol)->binary].hash,32) &&
-                          component_usable(&q->reader,m)) { *virtual_package=m;m=0; }
+                } else if(pass && m->tail.kind==NDP_KIND_VIRTUAL && component_usable(&q->reader,m)) {
+                    for(unsigned k=0;k<found;k++) if(!out[k].virtual_package &&
+                        !memcmp(m->files[m->binary].hash,out[k].protocol->files[out[k].protocol->binary].hash,32)) { out[k].virtual_package=m;m=0;break; }
+                }
             }
             e=vfs_find_next(&q->reader.table,&q->find,&q->entry);
         }
-        if(e && e!=-FS_ENOENT && e!=-FS_ENOTDIR) found=0;
-        if(!catalog_idle(&q->reader,false)) found=0;
+        if(e && e!=-FS_ENOENT && e!=-FS_ENOTDIR) failed=true;
+        if(!catalog_idle(&q->reader,false)) failed=true;
     }
     vfs_table_destroy(&q->reader.table);
  done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);ndis_package_release(m);
-    if(!found) { ndis_package_release(*protocol);ndis_package_release(*virtual_package);*protocol=*virtual_package=0; }
+    if(failed) {
+        for(unsigned k=0;k<found;k++) { ndis_package_release(out[k].protocol);ndis_package_release(out[k].virtual_package);out[k].protocol=out[k].virtual_package=0; }
+        found=0;
+    }
     return found;
+}
+/* Round 30: the first of them (package.h). */
+int ndis_package_protocol_for(const struct ndp_manifest *adapter,struct ndp_manifest **protocol,char path[240],
+                              struct ndp_manifest **virtual_package)
+{
+    if(!protocol || !path || !virtual_package) return 0;
+    *protocol=*virtual_package=0;
+    struct ndis_protocol_package list[NDIS_BIND_PROTOCOLS];
+    unsigned n=ndis_package_protocols_for(adapter,list,NDIS_BIND_PROTOCOLS);
+    for(unsigned k=1;k<n;k++) { ndis_package_release(list[k].protocol);ndis_package_release(list[k].virtual_package); }
+    if(!n) return 0;
+    *protocol=list[0].protocol;*virtual_package=list[0].virtual_package;memcpy(path,list[0].path,240);return 1;
 }
 int ndis_package_read_file(const struct ndp_manifest *m,unsigned index,void *out,uint32_t bytes)
 {

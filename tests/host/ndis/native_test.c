@@ -286,7 +286,7 @@ static void config_bus_part(void)
     part_count=0;
     assert(ndis_config_decode(bus,bus_bytes,bus_seal,&sequence,part_entry,0) && sequence==2 && part_count==2 &&
            !strcmp(part_keys[0],"service/Parameters|Mode") && !strcmp(part_keys[1],"service/|Start"));
-    assert(!ndis_native_config_record_part(&bus1,2,bus_seal,bus,sizeof(bus),&bus_bytes));
+    assert(!ndis_native_config_record_part(&bus1,NDIS_CONFIG_PARTS,bus_seal,bus,sizeof(bus),&bus_bytes));   /* round 31: parts 2.. are the components' */
     /* A reboot with the child bound: the bus record, then the child's. */
     assert(ndis_native_config_restore_part(&bus2,NDIS_CONFIG_PART_BUS,bus_seal,bus,bus_bytes) &&
            ndis_native_config_restore_part(&bus2,NDIS_CONFIG_PART_OWN,child_seal,own,own_bytes));
@@ -315,6 +315,62 @@ static void config_bus_part(void)
     puts("PASS round 28 bus driver values: its own record (re-keyed as its service view, its own sequence), the child's "
          "record without them, both read back after a reboot, the same record when the bus runs alone, a round-27 child "
          "record's values moved to the bus record");
+}
+/* fx-ndis round 31 (lead decision 5): each component protocol's written values in its own record. */
+static struct ndis_native comp1,comp2,comp_old,comp_plain;
+static void config_component_part(void)
+{
+    const uint8_t own_seal[32]={9},p0_seal[32]={10},p1_seal[32]={11};uint8_t own[1024],p0[1024],p1[1024];
+    size_t own_bytes=0,p0_bytes=0,p1_bytes=0;
+    assert(!ndis_native_config_write(&comp1,"#0/binding/{AAAA}","UpperBindings",NDP_STRING,13,copy_fill,"\\Device\\{V1}"));
+    assert(!ndis_native_config_write(&comp1,"#1/service/","Mode",NDP_DWORD,4,copy_fill,"\2\0\0\0"));
+    assert(!ndis_native_config_write(&comp1,"#0/instance/{V1}","VlanID",NDP_DWORD,4,copy_fill,"\5\0\0\0"));
+    assert(!ndis_native_config_write(&comp1,"adapter/","Speed",NDP_DWORD,4,copy_fill,"d\0\0\0"));
+    assert(comp1.config_sequence==1 && comp1.config_component_sequence[0]==2 && comp1.config_component_sequence[1]==1);
+    assert(ndis_native_config_part_sequence(&comp1,NDIS_CONFIG_PART_COMPONENT(0),false)==2);
+    assert(ndis_native_config_record_part(&comp1,NDIS_CONFIG_PART_OWN,own_seal,own,sizeof(own),&own_bytes));
+    assert(ndis_native_config_record_part(&comp1,NDIS_CONFIG_PART_COMPONENT(0),p0_seal,p0,sizeof(p0),&p0_bytes));
+    assert(ndis_native_config_record_part(&comp1,NDIS_CONFIG_PART_COMPONENT(1),p1_seal,p1,sizeof(p1),&p1_bytes));
+    assert(!ndis_native_config_record_part(&comp1,NDIS_CONFIG_PARTS,p1_seal,p1,sizeof(p1),&p1_bytes));
+    uint32_t sequence=0;part_count=0;
+    assert(ndis_config_decode(own,own_bytes,own_seal,&sequence,part_entry,0) && part_count==1 && !strcmp(part_keys[0],"adapter/|Speed"));
+    part_count=0;assert(ndis_config_decode(p0,p0_bytes,p0_seal,&sequence,part_entry,0) && sequence==2 && part_count==2);
+    assert(!strcmp(part_keys[0],"binding/{AAAA}|UpperBindings") && !strcmp(part_keys[1],"instance/{V1}|VlanID"));
+    part_count=0;assert(ndis_config_decode(p1,p1_bytes,p1_seal,&sequence,part_entry,0) && part_count==1 && !strcmp(part_keys[0],"service/|Mode"));
+    /* After a reboot, each protocol's record restores its values under its component. */
+    assert(ndis_native_config_restore_part(&comp2,NDIS_CONFIG_PART_COMPONENT(0),p0_seal,p0,p0_bytes) &&
+           ndis_native_config_restore_part(&comp2,NDIS_CONFIG_PART_COMPONENT(1),p1_seal,p1,p1_bytes) &&
+           ndis_native_config_restore_part(&comp2,NDIS_CONFIG_PART_OWN,own_seal,own,own_bytes));
+    assert(has_value(&comp2,"#0/binding/{AAAA}","UpperBindings") && has_value(&comp2,"#0/instance/{V1}","VlanID") &&
+           has_value(&comp2,"#1/service/","Mode") && has_value(&comp2,"adapter/","Speed"));
+    assert(comp2.config_component_sequence[0]==2 && comp2.config_component_persisted[0]==2 && comp2.config_component_sequence[1]==1);
+    /* The protocols' records: another seal refused; another view's entries are not the protocol's. */
+    assert(!ndis_native_config_restore_part(&comp2,NDIS_CONFIG_PART_COMPONENT(0),p1_seal,p0,p0_bytes));
+    const struct ndis_config_entry stray[1]={{"adapter/","Stray",NDP_DWORD,4,(const uint8_t *)"\1\0\0\0"}};
+    uint8_t odd[512];size_t odd_bytes=0;
+    assert(ndis_config_encode(odd,sizeof(odd),4,p1_seal,single_entry,(void *)stray,&odd_bytes));
+    assert(ndis_native_config_restore_part(&comp_plain,NDIS_CONFIG_PART_COMPONENT(1),p1_seal,odd,odd_bytes) && !comp_plain.config_writes);
+    /* A round-30 adapter record with a separate protocol's values ("protsvc/", "binding/"): moved to component 0. */
+    static struct ndp_manifest separate;comp_old.ndis.component_count=1;comp_old.ndis.component[0].protocol=&separate;
+    const struct ndis_config_entry legacy[3]={{"protsvc/Parameters","Team",NDP_DWORD,4,(const uint8_t *)"\1\0\0\0"},
+                                               {"binding/{AAAA}","UpperBindings",NDP_STRING,13,(const uint8_t *)"\\Device\\{V9}"},
+                                               {"adapter/","Speed",NDP_DWORD,4,(const uint8_t *)"d\0\0\0"}};
+    assert(ndis_config_encode(odd,sizeof(odd),6,own_seal,three_entries,(void *)legacy,&odd_bytes));
+    assert(ndis_native_config_restore_part(&comp_old,NDIS_CONFIG_PART_OWN,own_seal,odd,odd_bytes));
+    assert(has_value(&comp_old,"#0/service/Parameters","Team") && has_value(&comp_old,"#0/binding/{AAAA}","UpperBindings") &&
+           has_value(&comp_old,"adapter/","Speed") && !has_value(&comp_old,"protsvc/Parameters","Team"));
+    assert(comp_old.config_sequence!=comp_old.config_persisted && comp_old.config_component_sequence[0]!=comp_old.config_component_persisted[0]);
+    assert(ndis_native_config_record_part(&comp_old,NDIS_CONFIG_PART_OWN,own_seal,own,sizeof(own),&own_bytes));
+    part_count=0;assert(ndis_config_decode(own,own_bytes,own_seal,0,part_entry,0) && part_count==1 && !strcmp(part_keys[0],"adapter/|Speed"));
+    assert(ndis_native_config_record_part(&comp_old,NDIS_CONFIG_PART_COMPONENT(0),p0_seal,p0,sizeof(p0),&p0_bytes));
+    part_count=0;assert(ndis_config_decode(p0,p0_bytes,p0_seal,0,part_entry,0) && part_count==2 &&
+                        !strcmp(part_keys[0],"service/Parameters|Team") && !strcmp(part_keys[1],"binding/{AAAA}|UpperBindings"));
+    /* Without a separate protocol package (a protocol in the adapter's own package) "binding/" stays the adapter's. */
+    struct ndis_native *plain=&comp_plain;
+    assert(ndis_native_config_restore_part(plain,NDIS_CONFIG_PART_OWN,own_seal,odd,odd_bytes));
+    assert(has_value(plain,"binding/{AAAA}","UpperBindings") && has_value(plain,"#0/service/Parameters","Team"));
+    puts("PASS round 31 component values: each protocol's \"#<c>/\" values in its own record (its own views, its own sequence), "
+         "restored after a reboot, stray views ignored, a round-30 adapter record's protocol values moved to the protocol's record");
 }
 static void config_persistence(void)
 {
@@ -361,6 +417,7 @@ static void config_persistence(void)
          "registry-invalid entries refused");
     config_volatile_default();
     config_bus_part();
+    config_component_part();
 }
 /* fx-ndis round 24 (lead decision 4): the PnP tree place of the function
  * (ReactOS IopGetParentIdPrefix, pcix PciQueryId). */
@@ -497,6 +554,17 @@ static void unload_sequence(void)
         n.miniport.halted=true;n.bus_host=0;
         puts("PASS round 26 unload: the bus phase after the miniport's unload (and alone after a shutdown)");
     }
+    /* fx-ndis round 31: a component driver's unload handler (its DRIVER_OBJECT) before the miniport's;
+     * a component whose DriverEntry did not succeed is never unloaded. */
+    unload_graph();n.miniport.unload=0x101200;n.module_unload[0]=n.module_unload[1]=0;
+    n.ndis.component_count=2;n.ndis.component[0].entered=true;n.ndis.component[0].unload=0x101500;n.ndis.component[0].driver=0x56000;
+    n.ndis.component[1].unload=0x101600;n.ndis.component[1].driver=0x57000;
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,1)==(0x56000u^0x101500u));
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,1)==(0x55000u^0x101200u));
+    assert(!ndis_native_unload(&n,now) && !n.host.count && ndis_host_live(&n.host));
+    memset(n.ndis.component,0,sizeof(n.ndis.component));n.ndis.component_count=0;
+    puts("PASS round 31 component unload: the component's DriverUnload (NdisMRegisterUnloadHandler) with its DRIVER_OBJECT, "
+         "then the miniport's, then DllUnload; none for a component whose DriverEntry failed");
     /* Stopped by the shutdown handler: no unload. Not stopped: refused. */
     unload_graph();n.miniport.halted=false;assert(!ndis_native_unload(&n,now) && !n.host.count);
     unload_graph();n.miniport.state=NDIS_MP_RUNNING;assert(ndis_native_unload(&n,now)==-EIO && ndis_host_live(&n.host));

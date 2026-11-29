@@ -20,6 +20,18 @@
  * points exclude it), so no escape is needed or accepted. ANSI (the system
  * code page), as GetCommandLineA returns it. Freestanding: used by the
  * Win32 helper and by Device Manager (apps/control) and host tests.
+ *
+ * fx-ndis round 31 (lead decision 3): a network component's notify object
+ * (Microsoft "Adding Registry Values for a Notify Object": Ndi\ClsID and
+ * Ndi\ComponentDll) runs in the same process:
+ *
+ *   ndhelper.exe notify TOKEN DLL CLSID LIST
+ *   ndhelper.exe unnotify TOKEN DLL CLSID LIST
+ *
+ * DLL: the Win32 path of the notify object's DLL; CLSID: its class
+ * ("{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"); LIST: the Win32 path of the
+ * component list (netcfg_list.h). notify runs the installation sequence,
+ * unnotify the removal (netcfg.h).
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_NDHELPER_COMMAND_H
 #define CIUKI_NDHELPER_COMMAND_H
@@ -37,6 +49,9 @@ struct ndh_command {
     unsigned count, removal;
     char dll[NDH_HELPERS][NDH_PATH], entry[NDH_HELPERS][NDH_ENTRY];
     uint32_t phase[NDH_HELPERS];                  /* NDP_HELPER_* bits, 1-3 */
+    /* Round 31: 1 notify, 2 unnotify (dll[0], count 1); 0 a co-installer run. */
+    unsigned notify;
+    char clsid[40], list[NDH_PATH];
 };
 /* Parse a whole command line (its first argument is the program). 0, or a
  * nonzero NDH_BAD_* reason; the record is complete only on 0. */

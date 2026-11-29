@@ -5,6 +5,7 @@
 #include "control.h"
 #include "../libdeskui/internal.h"
 #include "l10n.h"                  /* fx-l10n: the control text domain */
+#include "../../sdk/private/system_ansi.h"   /* fx-ndis round 31: ANSI driver labels */
 #include "../desktop/profile.h"
 #include "../desktop/saver.h"
 #include "../desktop/pointer_image.h"
@@ -89,6 +90,7 @@ static unsigned power_read(struct cp_app *a);
 static void refresh(struct cp_app *a);
 static void properties(struct cp_app *a, int resources);
 static void child_properties(struct cp_app *a, unsigned code);   /* fx-ndis round 27 */
+static void virtual_properties(struct cp_app *a, unsigned index);   /* fx-ndis round 31 */
 static void details(struct cp_app *a);
 static void firmware_show(struct cp_app *a, uint32_t index);
 static const uint32_t swatches[6] = {0x375564u, 0x2f6f6bu, 0x3a3f6bu, 0x6b4f3au, 0x808080u, 0x101820u};
@@ -2073,7 +2075,8 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
             int index = a->tree_device[e->index];
             a->selected_device_id = index >= 0 ? a->devices.devices[index].id : 0;
             a->selected_child = 0;
-            if (index <= CP_TREE_CHILD) {                               /* round 27: a bus driver's child */
+            if (index <= CP_TREE_VIRTUAL) { /* round 31: a virtual adapter has no PCI function or package of its own here */ }
+            else if (index <= CP_TREE_CHILD) {                          /* round 27: a bus driver's child */
                 const struct ciuki_device_children *parent = NULL;
                 unsigned code = (unsigned)(CP_TREE_CHILD - index);
                 if (cp_bus_child(a, code, &parent)) {
@@ -2085,13 +2088,14 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
                     }
                 }
             }
-            du_get(u, C_PROPERTIES)->disabled = !a->devices_ok || (index < 0 && !a->selected_child);
+            du_get(u, C_PROPERTIES)->disabled = !a->devices_ok || (index < 0 && !a->selected_child && index > CP_TREE_VIRTUAL);
             dm_buttons(a);
             cp_pack_buttons(a);
         }
         if (e->type == DU_EV_OPEN && e->index >= 0 && (unsigned)e->index < a->tree_count) {
             int device = a->tree_device[e->index];
-            if (device <= CP_TREE_CHILD) child_properties(a, (unsigned)(CP_TREE_CHILD - device));
+            if (device <= CP_TREE_VIRTUAL) virtual_properties(a, (unsigned)(CP_TREE_VIRTUAL - device));
+            else if (device <= CP_TREE_CHILD) child_properties(a, (unsigned)(CP_TREE_CHILD - device));
             else if (device < 0) { a->collapsed ^= 1u << (unsigned)(-device - 1); cp_tree_build(a); }
             else { a->properties_device = device; properties(a, 0); }
         }
@@ -2099,7 +2103,9 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     case C_PROPERTIES:
         if (e->type == DU_EV_ACTIVATE) {
             struct du_widget *tree = du_get(u, C_TREE);
-            if (tree && tree->active < a->tree_count && a->tree_device[tree->active] <= CP_TREE_CHILD)
+            if (tree && tree->active < a->tree_count && a->tree_device[tree->active] <= CP_TREE_VIRTUAL)
+                virtual_properties(a, (unsigned)(CP_TREE_VIRTUAL - a->tree_device[tree->active]));
+            else if (tree && tree->active < a->tree_count && a->tree_device[tree->active] <= CP_TREE_CHILD)
                 child_properties(a, (unsigned)(CP_TREE_CHILD - a->tree_device[tree->active]));
             else if (tree && tree->active < a->tree_count && a->tree_device[tree->active] >= 0) {
                 a->properties_device = a->tree_device[tree->active]; properties(a, 0);
@@ -2650,6 +2656,18 @@ void cp_tree_build(struct cp_app *a)
         }
         /* Round 27: a bus driver's children with a driver installed are network adapters. */
         if (cls == CIUKI_DEVICE_NETWORK) child_rows(a, it, 1);
+        /* Round 31: the virtual adapters of intermediate drivers, as Windows lists them there. */
+        if (cls == CIUKI_DEVICE_NETWORK) for (unsigned v = 0; v < a->virtual_count; v++) {
+            it->children = 1;
+            if (!it->expanded || a->tree_count >= CP_TREE_MAX) continue;
+            unsigned n = a->tree_count++;
+            char name[384];
+            ciuki_ansi_label_utf8(a->virtual_adapters[v].name, sizeof(a->virtual_adapters[v].name), name, sizeof(name));
+            snprintf(a->virtual_names[v], sizeof(a->virtual_names[v]), "%.140s%s", name, a->virtual_adapters[v].bound ? "" : _(" (not bound)"));
+            a->tree_items[n].text[0] = a->virtual_names[v]; a->tree_items[n].depth = 2;
+            a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(CIUKI_DEVICE_NETWORK)), 16);
+            a->tree_device[n] = CP_TREE_VIRTUAL - (int)v;
+        }
     }
     /* Round 27: children without a driver, under "Other devices" (shown only when there are any). */
     if (!(a->collapsed & 1) && child_rows(a, NULL, 0)) {
@@ -2721,6 +2739,9 @@ static void refresh(struct cp_app *a)
                 q->count <= CIUKI_DEVICE_CHILDREN_MAX && !bus_child_pages(a, a->bus_children_count, q))
                 a->bus_children_count++;
         }
+    /* fx-ndis round 31: the virtual adapters of installed protocol packages. */
+    int virtuals = a->host.pack_virtual_adapters ? a->host.pack_virtual_adapters(a->host.ctx, a->virtual_adapters, CP_VIRTUAL_ROWS) : 0;
+    a->virtual_count = virtuals > 0 ? (unsigned)virtuals : 0;
     a->snapshot_time = a->host.monotonic ? a->host.monotonic(a->host.ctx) : a->ui->now;
     snprintf(a->status, sizeof(a->status), "%s", !a->devices_ok ? _("Device information is unavailable.") :
              a->devices.flags & CIUKI_DEVICES_TRUNCATED ? _("Inventory limit reached; some devices are omitted.") : _("Read-only device inventory."));
@@ -2788,6 +2809,23 @@ static void range(char *text, size_t cap, unsigned type, uint64_t start, uint64_
 /* fx-ndis round 27: a bus driver's child, as Windows' General page shows a
  * devnode (its description, location, driver, problem code) with the IDs
  * the bus driver reported (Details). */
+/* fx-ndis round 31 (lead decision 3): a virtual adapter's General page, as
+ * Windows 98 shows a virtual network adapter (device type, manufacturer by
+ * its intermediate driver, location "Virtual", status). */
+static void virtual_properties(struct cp_app *a, unsigned index)
+{
+    if (index >= a->virtual_count) return;
+    const struct cp_virtual_adapter *v = &a->virtual_adapters[index];
+    char name[384], protocol[384], title[220], body[DU_DIALOG_TEXT];
+    ciuki_ansi_label_utf8(v->name, sizeof(v->name), name, sizeof(name));
+    ciuki_ansi_label_utf8(v->protocol, sizeof(v->protocol), protocol, sizeof(protocol));
+    snprintf(title, sizeof(title), _("%.180s Properties"), name);
+    snprintf(body, sizeof(body), _("Device type: Network adapters\nIntermediate driver: %.160s\nComponent ID: %s\nLocation: Virtual\nInstance: %s\n\n%s"),
+             protocol, v->component, v->guid,
+             v->bound ? _("This device is working properly. It starts with the network adapter its driver binds to.") :
+                        _("No network adapter lists this virtual adapter in its bindings; it does not start."));
+    hw_message(a, title, body, DU_DLG_ICON_INFO);
+}
 static void child_properties(struct cp_app *a, unsigned code)
 {
     const struct ciuki_device_children *parent = NULL;

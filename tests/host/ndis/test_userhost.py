@@ -84,6 +84,7 @@ class UserHostTests(unittest.TestCase):
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS ', result.stdout)
+        return result.stdout
 
     def nt_runtime(self, sanitizer):
         self.native("nt-"+sanitizer.replace(",", "-"),
@@ -152,7 +153,7 @@ class UserHostTests(unittest.TestCase):
         self.assertRegex(asm, r'ret[l]?\s*\n')  # cdecl/fastcall do not pop stdcall arguments
 
     def native_binding(self, sanitizer):
-        self.native("native-"+sanitizer.replace(",", "-"),
+        out = self.native("native-"+sanitizer.replace(",", "-"),
                     ["src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
@@ -161,6 +162,9 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c",
                      "tests/host/ndis/native_test.c"], sanitizer)
+        # fx-ndis round 31 (lead decision 5, protocol unload).
+        self.assertIn('PASS round 31 component values', out)
+        self.assertIn('PASS round 31 component unload', out)
 
     def test_native_undefined(self): self.native_binding("undefined")
     def test_native_sanitizers(self): self.native_binding("address,undefined")

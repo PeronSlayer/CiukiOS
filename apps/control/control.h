@@ -58,6 +58,14 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_PACK_DETAILS 1456
 #define CP_PACK_PROGRESS 1457   /* fx-ndis round 14: installation progress with Cancel */
 #define CP_PACK_DISK 1458       /* fx-ndis round 18: Windows 98 "Insert Disk" prompt */
+/* fx-ndis round 31 (lead decision 3): Network control panel Add/Remove of
+ * network components (driver_pack_ui.c). */
+#define CP_NETC_TYPE 1459       /* "Select Network Component Type" */
+#define CP_NETC_DISK 1460       /* "Install From Disk" */
+#define CP_NETC_PREVIEW 1461
+#define CP_NETC_REMOVE 1462     /* which installed component */
+#define CP_NETC_CONFIRM 1463
+#define CP_NETC_LAST CP_NETC_CONFIRM
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -119,7 +127,14 @@ struct cp_font_entry {
 #define CP_BUS_HOSTS 4u
 #define CP_CHILD_ROWS 128u
 #define CP_TREE_CHILD (-1000)
-#define CP_TREE_MAX (2 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX + CP_CHILD_ROWS)
+/* fx-ndis round 31 (lead decision 3): the virtual adapters protocols'
+ * notify objects created (each installed protocol package's "instance/
+ * {GUID}" records), as rows under Network adapters; a row's tree_device is
+ * CP_TREE_VIRTUAL - index. */
+#define CP_VIRTUAL_ROWS 16u
+#define CP_TREE_VIRTUAL (-1000000)
+#define CP_TREE_MAX (2 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX + CP_CHILD_ROWS + CP_VIRTUAL_ROWS)
+struct cp_virtual_adapter { char guid[39], name[128], protocol[128], component[96]; uint32_t bound; };
 #define CP_BOOT_MAX 128
 enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE_NOTE,
        CP_REFRESH, CP_SUMMARY, CP_CONFIRM, CP_MODE_TIMER };
@@ -155,6 +170,10 @@ struct cp_game_result {
 enum { CP_TASKBAR_TABS=1970, CP_START_ADD, CP_START_REMOVE, CP_START_ADVANCED, CP_START_CLEAR, CP_START_LIST,
        CP_ADD_TARGET=2000, CP_ADD_ARGS, CP_ADD_FOLDER, CP_ADD_NAME, CP_REMOVE_CONFIRM };
 struct cp_menu_result { struct sh_folder_item entries[CP_MENU_MAX]; unsigned count; int error,operation; };
+/* fx-ndis round 31: an installed network component (protocol or virtual
+ * adapter package) as the Network control panel lists it. */
+#define CP_COMPONENTS 8u
+struct cp_netc_component { uint32_t kind; char id[96], name[128]; };
 struct cp_host {
     int (*user_begin)(void *,const struct users_request *);
     int (*user_poll)(void *,struct users_view *,int *);
@@ -219,6 +238,18 @@ struct cp_host {
      * adapter's driver service (by: that package). Optional. */
     int (*pack_service_deleted)(void *,const struct ndp_device *,char by[64]);
     int (*network_adapter_name)(void *,const struct ciuki_net_control *,char *,size_t);
+    /* fx-ndis round 31 (lead decision 3): the Network control panel's Add
+     * and Remove of network components (optional). component_models: the
+     * models of class ("Net", "NetTrans", "NetService") one INF of the
+     * folder offers (count or -errno); preview_component: dp_preview_component;
+     * components: the installed protocols and virtual adapters (count or
+     * -errno). pack_install/pack_remove install and remove them (remove:
+     * child = NDP_KIND_PROTOCOL or NDP_KIND_VIRTUAL, the all-zero device). */
+    int (*pack_component_models)(void *,const char *root,const char *inf,const char *class_name,struct dp_model *out,unsigned cap,char reason[160]);
+    int (*pack_preview_component)(void *,struct dp_plan *,const char *root,const char *inf,const char *component,char reason[160]);
+    int (*pack_components)(void *,struct cp_netc_component *out,unsigned cap);
+    /* The virtual adapters (count or -errno), at most cap. */
+    int (*pack_virtual_adapters)(void *,struct cp_virtual_adapter *out,unsigned cap);
     int (*pack_control)(void *,const struct ciuki_device_record *,int enabled);
     int (*load)(void *, char *text, size_t size, size_t *length); /* complete desktop.cfg; -1/errno on failure */
     int (*save)(void *, const char *text, size_t length);
@@ -539,6 +570,15 @@ struct cp_app {
      * IDs (copied at the click) select its Net INF (pack_preview_child). */
     struct ciuki_bus_child pack_child;
     int pack_for_child;
+    /* fx-ndis round 31 (lead decision 3): the Network panel's component
+     * selection (Add > type > Have Disk: the folder's models of that class)
+     * and the installed components offered for removal. */
+    int pack_component;              /* the plan is a network component's */
+    const char *netc_class;          /* "Net", "NetTrans" or "NetService" */
+    struct cp_netc_model { unsigned inf; struct dp_model model; } *netc_models;
+    unsigned netc_count, netc_index;
+    struct cp_netc_component netc_installed[CP_COMPONENTS];
+    unsigned netc_installed_count, netc_remove;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];
     unsigned uninstall_count, uninstall_selected;
@@ -690,6 +730,9 @@ struct cp_app {
     unsigned bus_children_count;
     int selected_child;
     struct ciuki_bus_child *bus_child[CP_BUS_HOSTS];
+    struct cp_virtual_adapter virtual_adapters[CP_VIRTUAL_ROWS];   /* fx-ndis round 31 */
+    unsigned virtual_count;
+    char virtual_names[CP_VIRTUAL_ROWS][160];
     char (*bus_child_name[CP_BUS_HOSTS])[200];
     unsigned bus_child_count[CP_BUS_HOSTS],bus_child_capacity[CP_BUS_HOSTS];
     char driver_bound[CIUKI_DRIVERS_MAX][16], lease_range[CIUKI_LEASES_MAX][48], lease_gen[CIUKI_LEASES_MAX][16];
@@ -851,4 +894,10 @@ int cp_pack_event(struct cp_app *, const struct du_event *);
 void cp_pack_buttons(struct cp_app *);
 /* fx-ndis round 14: adopt a finished installation worker (cp_jobs_poll). */
 void cp_pack_poll(struct cp_app *);
+/* fx-ndis round 31 (lead decision 3): Network control panel Add... and
+ * Remove (Windows 98's Network dialog: Add > Select Network Component Type
+ * > Have Disk; Remove of an installed component). */
+void cp_netc_add(struct cp_app *);
+void cp_netc_remove(struct cp_app *);
+int cp_netc_available(const struct cp_app *);
 #endif

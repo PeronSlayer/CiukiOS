@@ -139,6 +139,7 @@ struct ndis_native {
     struct ndis_unload_walk unload_walk;
     uint32_t module_unload[NDIS_HOST_MODULES];
     uint32_t unload_token,unload_routine;uint64_t unload_due;uint8_t unload_phase;
+    uint8_t unload_component;              /* round 31: the next component whose unload handler runs */
     /* fx-ndis round 26 (lead decision 3): the bus package's PnP sequence
      * when this host holds a WDM bus driver below the miniport (owned by the
      * installed adapter); the unload removes the bus after the miniport's
@@ -153,6 +154,10 @@ struct ndis_native {
      * values ("bus/" keys, its service-key view below a child) persist in
      * the bus package's record, with their own sequence. */
     uint32_t config_bus_sequence,config_bus_persisted;
+    /* fx-ndis round 31 (lead decision 5): each component protocol's written
+     * values ("#<c>/" keys: its per-binding keys, its service key, its
+     * virtual instances' keys) persist in that protocol package's own record. */
+    uint32_t config_component_sequence[NDIS_BIND_PROTOCOLS],config_component_persisted[NDIS_BIND_PROTOCOLS];
 };
 /* n and its metadata have boot-pinned lifetime (never stack storage). Caller
  * reserves all image, payload, stacks, rings and metadata in F6 budget,
@@ -258,6 +263,26 @@ int ndis_native_config_restore(struct ndis_native *,const uint8_t seal[32],const
  * read back the same way ("service/" entries only). */
 #define NDIS_CONFIG_PART_OWN 0u
 #define NDIS_CONFIG_PART_BUS 1u
+/* fx-ndis round 31 (lead decision 5): component protocol c's own record
+ * (ndis_services.h component[c].protocol): its "#<c>/<view>/<path>" values
+ * stored as "<view>/<path>" ("binding/<adapter>...", "service/...",
+ * "instance/{GUID}..."), the protocol's own private views, as Windows keeps
+ * them under the protocol's service key. Restoring the host's own record
+ * moves a round-30 record's "protsvc/" values and, with a separate
+ * protocol package, its "binding/" values to component 0's record. */
+#define NDIS_CONFIG_PART_COMPONENT(c) (2u+(c))
+#define NDIS_CONFIG_PARTS (2u+NDIS_BIND_PROTOCOLS)
 int ndis_native_config_record_part(struct ndis_native *,unsigned part,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes);
 int ndis_native_config_restore_part(struct ndis_native *,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes);
+/* fx-ndis round 31: a part's current (persisted false) or persisted sequence,
+ * and recording a part made durable at sequence. */
+uint32_t ndis_native_config_part_sequence(struct ndis_native *,unsigned part,bool persisted);
+/* fx-ndis round 31 (lead decision 2): the installed protocol packages that
+ * bind adapter (package_kernel.c), in package-name order, at most cap
+ * (bounded by NDIS_BIND_PROTOCOLS), each with its virtual-miniport package
+ * (NULL none) and the installed path of its image; the count. The caller
+ * releases each record (ndis_package_release). */
+struct ndis_protocol_package { struct ndp_manifest *protocol,*virtual_package; char path[240]; };
+unsigned ndis_package_protocols_for(const struct ndp_manifest *adapter,struct ndis_protocol_package *out,unsigned cap);
+void ndis_native_config_part_persisted(struct ndis_native *,unsigned part,uint32_t sequence);
 #endif

@@ -436,6 +436,7 @@ void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
 void voodoo_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12 */
+void ndis_device_process_exit(struct process *) __attribute__((weak));  /* fx-ndis round 31: call 108 handles */
 static void close_resources(struct process *p)
 {
     /* Display ownership is process scoped for native and Win32 clients.
@@ -451,6 +452,7 @@ static void close_resources(struct process *p)
     if (usb_force_process_exit) usb_force_process_exit(p);
     if (disk_process_exit) disk_process_exit(p);
     if (net_resolve_process_exit) net_resolve_process_exit(p);
+    if (ndis_device_process_exit) ndis_device_process_exit(p);
     if (p->fds) {
         for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
             struct proc_object *o = p->fds[i].object;

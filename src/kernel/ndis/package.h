@@ -772,6 +772,33 @@ int ndp_ranges_bind(const char *lower_upper_range,const char *upper_lower_range)
 /* The two records bind: lower an adapter (miniport, child or virtual
  * package), upper a protocol package. */
 int ndp_binds(const struct ndp_manifest *lower,const struct ndp_manifest *upper);
+/* fx-ndis round 31 (lead decision 3, Intel ANS stage (c)): a NetTrans
+ * package's notify object is the helper whose entry is DllGetClassObject
+ * (Ndi\\ComponentDll; its class is the record's "adapter/Ndi" ClsID).
+ * Returns its helper index, or -1. */
+#define NDP_NOTIFY_ENTRY "DllGetClassObject"
+int ndp_notify_helper(const struct ndp_manifest *);
+/* The CLSID string of the notify object ("{8-4-4-4-12}", 39 bytes with
+ * the terminator); 0 when the record has none. */
+int ndp_notify_clsid(const struct ndp_manifest *, char out[39]);
+/* The NetCfg identities Windows assigns at install (NetCfgInstanceId),
+ * stable across boots: RFC 9562 version 8 (SHA-256, name-based) UUIDs in
+ * StringFromGUID2's form "{...}". An NDIS adapter's from its PCI function
+ * (the "\Device\{GUID}" its host publishes, native_ndis.c); a network
+ * component's from its package; virtual adapter slot n of a protocol
+ * package (a notify object's INetCfgClassSetup::Install takes the next
+ * one) from that package, with its driver key number (Control\Class\
+ * {4D36E972-...}\NNNN, 0100 + n: above the keys of PCI adapters). */
+#define NDP_VIRTUAL_SLOTS 8u
+void ndp_adapter_guid(const struct ndp_device *, char out[39]);
+void ndp_component_guid(const char *package, char out[39]);
+void ndp_virtual_slot(const char *protocol_package, unsigned n, char guid[39], char driver_key[5]);
+/* The private views a protocol package's notify object fills (v11 rules):
+ * "binding/<adapter GUID>" = Services\<service>\Parameters\Adapters\
+ * <adapter GUID> (the per-binding key, round 30 decision 1) and
+ * "instance/<virtual GUID>" = a virtual adapter slot's driver key. */
+#define NDP_VIEW_BINDING "binding/"
+#define NDP_VIEW_INSTANCE "instance/"
 /* v5: the package declares an INF-named destination file, a DelFiles entry or
  * a DelService entry: the SYSTEM transaction applies file/service effects.
  * v11: also a RenFiles, UpdateInis or UpdateIniFields entry. */

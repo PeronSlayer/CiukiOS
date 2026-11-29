@@ -3085,3 +3085,93 @@ Not done: no user interface installs a component yet (Windows' Network control p
 notify object's Add of a virtual adapter: stage (c)); the direct removal call (CIUKI_DRIVER_PACK_REMOVE, by
 device) cannot name a component.
 
+
+## Round 31: notify objects, network components from the Network control panel (Intel ANS stage (c))
+
+Lead decisions of 2026-11-29 22:15 (round 31, decision 3: PRONtObj.dll in the co-installer helper, INetCfg
+ported from ReactOS netcfgx, the same capture model, the Windows 98-style UI to add network components and
+Device Manager rows for virtual adapters). Sources: Microsoft "Notify Objects for Network Components", "About
+Notify Objects", "Adding Registry Values for a Notify Object", "Loading the Notify Object DLL and Class
+Object", "Creating and Initializing an Instance of a Notify Object", "Defining a Notify Class", "Applying
+Component Changes to the Registry", "Intermediate Driver Notify Object", "Changing Bindings for a Component",
+"Dynamic Binding in an Intermediate Driver" (MicrosoftDocs/windows-driver-docs, copies in the lane's
+`build/codex/r31/msdocs/`); interface layouts, IIDs and HRESULTs from mingw-w64 `netcfgx.idl` and
+`netcfgn.idl` (public domain; `build/codex/r31/src/`); ReactOS 0.4.15 `dll/win32/netcfgx` (`netcfg_iface.c`
+EnumClientServiceProtocol, `inetcfgcomp_iface.c` INetCfgComponent_fnOpenParamKey and CreateNotificationObject;
+`build/codex/r29/reactos/`); Intel's ANSP2KXP.INF / ANSM2KXP.INF and PRONtObj.dll's import and export tables
+in the owner's pack (read only).
+
+**The notify object in the package.** A NetTrans component whose INF writes `HKR,Ndi,ClsID` and
+`HKR,Ndi,ComponentDll` has a notify object (Net components have none: they use co-installers). The importer
+(`driver_pack.c notify_object`) makes the DLL the package's helper with the entry `DllGetClassObject`
+(`NDP_NOTIFY_ENTRY`, `ndp_notify_helper`, `ndp_notify_clsid`): no manifest format change, the helper record
+and its DIRID 11 copy are the co-installers'. ComponentDll is a bare name or a path in the system directory
+(`%11%\name`); a path elsewhere is refused with a clear reason. Microsoft requires the INF to copy the DLL;
+Intel's ANSP2KXP.INF leaves it to the PROSet setup program, so a DLL the INF does not copy is taken from the
+INF's own folder and copied to DIRID 11, as that program copies it (owner's pack: `Driver/D/PRONtObj.dll`
+beside ANSP2KXP.INF; see the report's decision 1).
+
+**The run (ndhelper.exe notify).** Inside the same capture session as co-installers (round 13): Device
+Manager (`driver_pack_coinst.c`) writes the component list (`apps/ndhelper/netcfg_list.h`, a tab-separated
+text file in the helper's private folder): the protocol (its NetCfg instance GUID, service, Parameters key,
+binding ranges), every installed adapter package (its NetCfgInstanceId as its NDIS host names its
+`\Device\{GUID}`, devnode, driver key, ranges) and `NDP_VIRTUAL_SLOTS` (8) pre-assigned virtual adapter
+slots of the installed virtual packages (`ndp_virtual_slot`: GUID and driver key `Class\{4D36E972-...}\01NN`
+from the protocol package). `ndhelper.exe notify TOKEN DLL CLSID LIST` joins the capture, sends
+DIF_REGISTER_COINSTALLERS and DIF_INSTALLDEVICE (the class installer's own registry), loads the DLL and
+creates the object as CoCreateInstance creates an in-process server (LoadLibrary, DllGetClassObject,
+IClassFactory::CreateInstance), and runs `apps/ndhelper/netcfg.c`:
+
+* the network configuration subsystem's objects: INetCfg (already initialized and write-locked for the
+  notify object: Initialize answers NETCFG_E_ALREADY_INITIALIZED, Apply/Cancel/Uninitialize NETCFG_E_IN_USE),
+  INetCfgLock, INetCfgClass, INetCfgClassSetup, INetCfgComponent, INetCfgComponentBindings,
+  INetCfgBindingPath, INetCfgBindingInterface, their enumerators, INetCfgPnpReconfigCallback;
+* binding paths by NetCfg's rule (an upper component's LowerRange sharing a name with a lower component's
+  UpperRange, "noupper"/"nolower" never; package.c `ndp_ranges_bind`), depth 1;
+* OpenParamKey: an adapter's driver key; a protocol's `Services\<service>\Parameters` (ReactOS);
+* INetCfgClassSetup::Install takes the next pre-assigned slot of that component ID and writes the values the
+  network class installer gives a new adapter's driver key (ComponentId, NetCfgInstanceId, Characteristics,
+  DriverDesc); without an installed virtual package of that ID it fails (NETCFG_E_ADAPTER_NOT_FOUND);
+  DeInstall removes only what the session installed; SelectAndInstall (a selection dialog) is not offered;
+* the sequence: QueryInterface for INetCfgComponentControl (required), Setup, NotifyBinding, NotifyGlobal;
+  Initialize(component, INetCfg, TRUE); Install(NSF_POSTSYSINSTALL); for every new binding path of the
+  component QueryBindingPath(NCN_ADD|NCN_ENABLE) then NotifyBindingPath (NCN_DISABLE when the query answered
+  NETCFG_S_DISABLE_QUERY); SysNotifyComponent / SysQuery/SysNotifyBindingPath to an object that asked for
+  them; ApplyRegistryChanges; ApplyPnpChanges(callback). A failed Install or ApplyRegistryChanges calls
+  CancelChanges and fails the installation (rolled back). A removal (`unnotify`) runs Initialize(FALSE),
+  Removing, NCN_REMOVE for its paths, ApplyRegistryChanges, ApplyPnpChanges, then DIF_REMOVE removes the
+  component's key.
+
+**The capture of a protocol package** (`apps/registry/driver_pack_capture.c`). Its HKR is the component's
+instance key below its class key, `Control\Class\{4D36E975-...}\0000` with ComponentId, Description and
+NetCfgInstanceId (Windows 2000/XP's layout for NetTrans components; ReactOS 0.4.15 reads
+`Control\Network\{class}\{instance}`, whose `Ndi\Interfaces` path exceeds the 128-byte key paths of the
+package formats). It has no devnode and no CoInstallers32 (the notify object is no co-installer). The view's
+net changes below `Services\<service>\Parameters\Adapters\<adapter>` become the protocol package's
+`binding/<adapter>` private values (the per-binding key the kernel reads, round 30 decision 1; UpperBindings
+names the virtual miniports it starts) and those below a virtual slot's driver key `instance/<GUID>` values
+(package.c accepts both as private keys under the v11 rules). Global changes are the package's declared
+effects, as co-installers'. `dp_capture_apply` keeps the package's kind (it was reset to 0 by
+`ndp_build_finish`, which made a bus package's or a protocol's capture invalid).
+
+**The Network control panel.** Add... opens Windows 98's "Select Network Component Type" (Adapter, Protocol,
+Service), then "Install From Disk" ("Copy manufacturer's files from:"); every INF of the folder of that class
+offers its models (`dp_component_models`: the NT model rows of the best decoration, description and first
+ID); each is previewed (`dp_preview_component`: files hashed from the folder) and installed through the same
+SYSTEM transaction and worker as Device Manager's installs (Cancel ends the notify object). Remove lists the
+installed protocols and virtual adapters and removes the selected one (removal kind 3 or 4, the all-zero
+device; `dp_installed_manifest_kind`; a protocol's notify object runs first, `dp_notify_remove`).
+**Device Manager** shows each virtual adapter a protocol's notify object created (its `instance/{GUID}`
+record, named by DriverDesc or its virtual package) under Network adapters, "(not bound)" when no adapter's
+UpperBindings lists it, with a General page (device type, intermediate driver, component ID, location
+Virtual, instance).
+
+Tests: `tests/host/ndis/netcfg_test.c` (object model, a model MUX-style notify object installing a virtual
+adapter and disabling the path to it, failures with CancelChanges, removal, every interface a client uses,
+the component list and the notify command lines; 10 checks), `coinstall_run_test.c` round 31 (importer:
+notify helper, companion DLL, system-directory path, refusals; the component list's identities;
+dp_coinstall's notify run and its aborts; dp_notify_remove), `registry_participant_test.c`
+`component_capture` (the component key, no CoInstallers32, binding/ and instance/ private values, global
+effect, the capture applies), `bus_inf_test.c` (models of an authored INF; on the owner's pack ANSP2KXP.INF's
+notify helper PRONtObj.dll at DIRID 11 and the model lists of ANSP2KXP.INF and ANSM2KXP.INF). The Win32 run
+of PRONtObj.dll itself (an MFC DLL with property pages) is the lead's runtime step.

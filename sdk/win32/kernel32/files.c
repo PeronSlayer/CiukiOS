@@ -150,10 +150,20 @@ int k32_file(struct ciuki_w32_file_args *a) {
   return 1;
 }
 #include "network_file.inc"
+/* fx-ndis round 31 (lead decision 4): NDIS control devices (ndisdev.c). */
+extern int k32_ndisdev_name(const char *) __attribute__((weak));
+extern HANDLE k32_ndisdev_open(const char *, DWORD, DWORD) __attribute__((weak));
+extern int k32_ndisdev_handle(HANDLE) __attribute__((weak));
+extern BOOL k32_ndisdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
   (void)template;
+  /* A \\.\ name an NDIS driver registered; any other falls through. */
+  if (k32_ndisdev_name && k32_ndisdev_name(name)) {
+    HANDLE device = k32_ndisdev_open(name, access, share);
+    if (device != K32_INVALID || GetLastError() != 2) return device;
+  }
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
   char captured[778];
@@ -922,7 +932,8 @@ static BOOL fsctl_compression(HANDLE h, DWORD code, void *in, DWORD in_size, voi
 BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
                             void *out, DWORD out_size, DWORD *done,
                             OVERLAPPED *ov) {
-  (void)ov;
+  if (k32_ndisdev_handle && k32_ndisdev_handle(h))   /* fx-ndis round 31 */
+    return k32_ndisdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
   if (done)
     *done = 0;
   if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)

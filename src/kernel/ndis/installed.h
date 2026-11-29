@@ -23,4 +23,7 @@ int ndis_installed_children(struct ciuki_device_children *);
 int ndis_installed_children_page(struct ciuki_device_children_page *);
 /* fx-ndis round 30: a protocol package is loaded in a live NDIS host. */
 bool ndis_installed_components_busy(void);
+/* fx-ndis round 31: host i's native record (i < NDIS_HOST_MAX), or NULL. */
+struct ndis_native;
+struct ndis_native *ndis_installed_native(unsigned i);
 #endif

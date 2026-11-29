@@ -2293,3 +2293,179 @@ unload handler a fault), the H16 program (protocol and virtual packages beside t
 and component ID). Not done: teams (one host per adapter cannot hold two physical members), the notify object
 that writes UpperBindings and creates the virtual adapters (stage (c)), the component's own unload, Device
 Manager rows for virtual adapters and the Network control panel's protocol list.
+
+### Round 31: NdisMRegisterDevice
+
+Lead decision 4 of round 31 (2026-11-29 22:15): the stand-alone control device an NDIS miniport or
+intermediate driver creates with `NdisMRegisterDevice`, reached from user space through a kernel-mediated
+I/O path, call 108 (107 is reserved by fx-cardbus), METHOD_BUFFERED first and the other transfer types as
+Windows supports them. All four transfer types are implemented.
+
+Sources:
+
+* ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c`: `NdisMRegisterDevice` (IoCreateDevice with
+  `sizeof(NDIS_M_DEVICE_BLOCK)`, `FILE_DEVICE_NETWORK`, characteristics 0, not exclusive; then
+  IoCreateSymbolicLink; the block records DeviceObject, SymbolicName and the MajorFunction[] array),
+  `NdisMDeregisterDevice` (IoDeleteDevice, IoDeleteSymbolicLink), `NdisGenericIrpHandler` (an IRP on a
+  `FILE_DEVICE_NETWORK` device goes to the block's `MajorFunction[major]`; a NULL entry completes it with
+  STATUS_INVALID_DEVICE_REQUEST); `drivers/network/ndis/include/miniport.h` (`NDIS_M_DEVICE_BLOCK`). Copies in
+  `build/codex/r29/reactos/`.
+* Microsoft "NdisMRegisterDevice" (windows-driver-docs-ddi `nf-ndis-ndismregisterdevice.md`, copy in
+  `build/codex/r30/msdocs/`): DeviceName a full path such as `\Device\DeviceName`, SymbolicName typically
+  `\DosDevices\SymbolicName`; NDIS_STATUS_NOT_SUPPORTED "if the caller is not an NDIS miniport driver"; the
+  extension "is reserved for use by NDIS"; no Plug and Play or power IRPs reach the device; a driver whose
+  control device has an open handle cannot be unloaded. "NdisMDeregisterDevice" (`nf-ndis-ndismderegisterdevice.md`,
+  copy in `build/codex/r31/msdocs/`): NDIS_STATUS_SUCCESS once the device and its link are deleted, called
+  from Halt or Unload.
+* Microsoft "Buffer Descriptions for I/O Control Codes", "IRP_MJ_DEVICE_CONTROL", "IRP_MJ_CREATE",
+  "IRP_MJ_CLEANUP", "IRP_MJ_CLOSE", "Defining I/O Control Codes" (windows-driver-docs `kernel/`, copies in
+  `build/codex/r31/msdocs/`): METHOD_BUFFERED one SystemBuffer of the larger length; IN_DIRECT/OUT_DIRECT the
+  first buffer in SystemBuffer and the second described by `Irp->MdlAddress` with OutputBufferLength;
+  METHOD_NEITHER `Type3InputBuffer` and `Irp->UserBuffer`, not mapped or validated; CLEANUP when the last
+  handle of a file object closes, CLOSE when the file object goes.
+* The I/O manager's side as ReactOS 0.4.15 implements it: `ntoskrnl/io/iomgr/file.c` IopParseDevice (the
+  FILE_OBJECT, the IO_SECURITY_CONTEXT, the reference on the device), IopCloseFile/IopDeleteFile,
+  `iofunc.c` IopDeviceFsIoControl and IopCompleteRequest's copy of `Information` bytes back to the caller for
+  METHOD_BUFFERED unless the status is an error.
+
+Implementation:
+
+* **Registration** (`nt_services.c` `ndis_nt_control_register`): the wrapper's DRIVER_OBJECT (the
+  miniport's `m->driver_object`, or the round-30 component's own, `ndis_services.component_driver`, which
+  `installed.c` records with `component_entry`) joins the host's drivers; the device is created by the same
+  body as IoCreateDevice (`device_create`, now shared) with a 120-byte extension holding the
+  `NDIS_M_DEVICE_BLOCK`; DO_DEVICE_HAS_NAME set and DO_DEVICE_INITIALIZING cleared (NdisMRegisterDevice may be
+  called outside DriverEntry, as passthru's MiniportInitialize does). The kernel keeps its own copy of the
+  28 dispatch entries and dispatches from it. A symbolic name under `\DosDevices\`, `\??\`, `\GLOBAL??\`
+  or `\DosDevices\Global\` (printable ASCII, at most 63 bytes) is reachable as `\\.\X`; any other is
+  recorded and not reachable (no Win32 path names it). A device name or `\\.\` name already held in the
+  host or, through `link_taken`, by another host answers STATUS_OBJECT_NAME_COLLISION; an empty name
+  STATUS_OBJECT_NAME_INVALID; at most `NDIS_NT_CONTROLS` (4) control devices per host
+  (STATUS_INSUFFICIENT_RESOURCES beyond).
+* **NDIS entry** (`ndis_services.c`): `NdisMRegisterDevice` resolves the wrapper handle to its driver (a
+  handle that is neither wrapper, or a terminated component wrapper: NDIS_STATUS_NOT_SUPPORTED), calls the
+  new `register_device` service op and writes `*pDeviceObject`/`*NdisDeviceHandle` only on success.
+  `NdisMDeregisterDevice` goes through `deregister_device` (unknown handle: NDIS_STATUS_FAILURE). Without
+  the ops (host tests of earlier rounds) the round 1-30 refusal stays.
+* **Deregistration**: the link goes at once (no new open), the device as IoDeleteDevice deletes it: now, or
+  at the close of its last open (ReferenceCount), its record with it.
+* **Requests** (`nt_services.c` `ndis_nt_control_begin/_end`, `control_device.c`): OPEN builds
+  IRP_MJ_CREATE with a new FILE_OBJECT (Type 5, Size 0x70, the device, Read/Write/DeleteAccess from the
+  DesiredAccess including the GENERIC_* bits, SharedRead/Write/Delete, FO_SYNCHRONOUS_IO, the Lock and
+  Event KEVENTs), an IO_SECURITY_CONTEXT with the DesiredAccess, Options FILE_OPEN with
+  FILE_NON_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT, a reference on the device; IOCTL builds
+  IRP_MJ_DEVICE_CONTROL by the code's TransferType; CLOSE sends IRP_MJ_CLEANUP then IRP_MJ_CLOSE and
+  releases the FILE_OBJECT and the reference whatever the driver answers. RequestorMode is UserMode,
+  `Tail.Overlay.OriginalFileObject` the FILE_OBJECT. The host is another address space, so the caller's
+  buffers are staged in host pool (Windows maps the caller's pages): the input is copied in; for
+  IN_DIRECT/OUT_DIRECT/NEITHER the output buffer's current contents too; on completion METHOD_BUFFERED copies
+  `min(Information, OutputBufferLength)` back unless NT_ERROR, OUT_DIRECT and NEITHER the whole output buffer
+  (the driver wrote the caller's pages directly), IN_DIRECT nothing. The status returned is the dispatch
+  routine's, or the IoStatusBlock's after STATUS_PENDING (NtDeviceIoControlFile on a synchronous file
+  object). A request the host pool cannot stage is answered STATUS_INSUFFICIENT_RESOURCES without reaching
+  the driver.
+* **Containment**: one request per host at a time; each IRP is bounded by `NDIS_CONTROL_CALL_US`, the 2 s
+  bound every host IRP has (`NDIS_BUS_CALL_US`): a dispatch routine that does not return
+  (`control-device-dispatch-hang`), or an IRP pended and not completed (`control-device-irp-pending`), stops
+  the host as a fault with its attempt record; a routine that returns without STATUS_PENDING and without
+  completing its IRP is a contained fault (`nt-control-irp-not-completed`). A host that stops takes its
+  devices, opens and request with it (host pool); handles naming it then answer EIO/EBADF.
+* **Call 108** (`control_syscall.c`, `abi.h` `struct ciuki_ndis_device`, 120 bytes, version 1): administrators
+  and SYSTEM only (`sysvc_admin`, as call 106); OPEN by name, IOCTL, CLOSE; handles are process-local
+  (another process's handle is EBADF); buffers at most 64 KiB each (E2BIG), staged in network-owned pages;
+  one request at a time system-wide (`ndis.control` mutex). A process's handles are closed when it exits
+  (`process.c close_resources` → `ndis_device_process_exit`; CLEANUP/CLOSE are sent from the module worker).
+  SDK: `ciuki_ndis_device()` in `<ciuki/devices.h>`.
+
+Not done in this round (recorded as gaps): the Win32 path (`CreateFile("\\\\.\\X")`, `DeviceIoControl`,
+`CloseHandle` in kernel32 reaching call 108: the facade refuses `\\.\` names today, see the report's
+interface), overlapped (asynchronous) DeviceIoControl, IoCancelIrp of a pending IRP at close, and a pended
+IOCTL that legitimately waits longer than 2 s (event-notification IOCTLs) is treated as a hang under the
+directive's bound.
+
+### Round 31: protocols, written values, virtual instances, unload
+
+Lead decisions of 2026-11-29 22:15 (round 31, decisions 2 and 5, and the follow-on items "teams, the protocol
+unload routine"). Sources: Microsoft "Specifying Binding Interfaces" (every protocol whose LowerRange matches an
+adapter's UpperRange binds it), "Intermediate Driver Notify Object" (each virtual miniport's name in the
+protocol's UpperBindings; the notify object keeps per-instance values), NdisOpenProtocolConfiguration and
+NdisMRegisterUnloadHandler (copies in the lane's `build/codex/r30/msdocs/`, `build/codex/r31/msdocs/`); ReactOS
+0.4.15 `drivers/network/ndis/ndis/miniport.c` (NdisInitializeWrapper: one NDIS_M_DRIVER_BLOCK per DriverObject;
+NdisMRegisterUnloadHandler stores the routine as `DriverObject->DriverUnload`), `ntoskrnl/io/iomgr/driver.c`
+(IopUnloadDriver calls DriverUnload with the DRIVER_OBJECT, only for a loaded driver).
+
+**Several protocols per host (decision 2).** `package_kernel.c ndis_package_protocols_for` returns every
+installed, enabled, usable NDP_KIND_PROTOCOL package that binds the adapter (`ndp_binds`), in package-name order
+(stable across boots), at most `NDIS_BIND_PROTOCOLS` (4, the binding engine's limit; a fifth is logged and not
+loaded), each with the NDP_KIND_VIRTUAL package of the same driver image. `ndis_package_protocol_for` (round 30)
+returns the first. `installed.c` keeps one `struct installed_component` per protocol: its image is planned as its
+own module after the adapter's export drivers (a protocol whose image cannot be planned is not loaded, the others
+are), and the DriverEntries run one at a time in that order once the adapter is published (`protocol_step`), each
+with its own DRIVER_OBJECT and `Services\<service>` registry path. `ndis_services.h` holds the components
+(`component[i]`: protocol, virtual package, wrapper, unload routine, DRIVER_OBJECT, `entered`), and
+`component_entry` (1 + the index whose DriverEntry runs) selects the component NdisMInitializeWrapper answers
+with a wrapper of its own. A failed DriverEntry leaves that protocol unloaded (its unload routine dropped: no
+unload follows a failed DriverEntry) and the adapter and the other protocols running; a DriverEntry that does not
+answer within 5 s stops the host, as in round 30. Each protocol's UpperBindings instances start from its own
+record (`root_instances(s, c)`). `ndis_installed_components_busy` covers every component.
+
+**Configuration views per component.** A configuration handle now names its key by a path below its view's root
+and, for the component views, the component (`configuration[i].component`) and the adapter or instance
+(`binding`); its sources and the key its writes are kept under come from one function (`config_view_of`),
+generalizing the round-20/30 fixed 8-byte prefixes. NdisOpenProtocolConfiguration on
+`Services\<service>` opens view 4 of the component whose protocol has that service; on
+`Services\<protocol>\Parameters\Adapters\<adapter>` view 3 of the protocol the path names (round 29's protocol
+in the adapter's own package when there are no components); an unknown protocol or adapter fails.
+
+**Virtual instances (Intel ANS stage (c), kernel side).** NdisOpenConfiguration of a virtual miniport resolves
+its instance (`\Device\{G}` of its binding-engine instance) and the component it belongs to (the protocol whose
+record holds `instance/{G}` keys, else the one with a virtual package). View 2 then reads that protocol's
+`instance/{G}` values (the instance's own driver key, which its notify object filled through the REGISTRY
+broker's capture) first, then the virtual package's `adapter/` values (the INF defaults); subkeys are enumerated
+across both, without duplicates. Writes from the instance go to `#<c>/instance/{G}` even when the notify object
+wrote nothing for it: Windows gives each virtual adapter instance its own driver key. A virtual miniport without
+components keeps round 30's views (the virtual package's `adapter/`, or the host package's `virtual/`).
+
+**A protocol's written values in its own record (decision 5).** Values written on a component's views are kept as
+`#<c>/<view>/<path>` (`binding/<adapter>`, `service/`, `instance/{G}`) and persisted in that protocol package's
+own sealed record (`config.ndp` of its SYSTEM-store directory) without the prefix, under their own sequence
+(`NDIS_CONFIG_PART_COMPONENT(c)`, `config_component_sequence[c]`), as Windows keeps them under the protocol's
+service key; the adapter's record no longer carries them. At the next host start each protocol's record is
+restored (before the adapter's) under its component; entries of other views in a protocol record are ignored.
+Migration: restoring an adapter record written by round 30 moves its `protsvc/` values (always a separate
+protocol's service key) and, when the host has a separate protocol package, its `binding/` values to component
+0's record (round 30 loaded one protocol), bumping both sequences so the next stores rewrite both records. An
+unreadable protocol record blocks only that protocol's persistence, as round 28 does for the bus package.
+
+**The protocol's unload routine.** The orderly unload (`ndis_native_unload`, round 25) now runs, after the
+miniport halted (the halt unbound the protocols, round 30), each component's NdisMRegisterUnloadHandler routine
+with its DRIVER_OBJECT, in component order, only for a component whose DriverEntry succeeded and whose routine is
+host code, then the miniport's unload handler, then the export drivers' DllUnload; each call is bounded by
+`NDIS_UNLOAD_BOUND_US`, and one that does not return stops the host (`component-unload-hang`).
+
+Tests: `tests/host/ndis/miniport_test.c` `round31_services` (two protocols: each service key and per-binding key
+by the path's protocol, writes under their component, an unknown protocol or adapter refused, a virtual instance's
+own key before its package's defaults, its subkey, writes to its own key); round 30's component-view and
+NdisMRegisterDevice cases moved to `component[0]`; `tests/host/ndis/native_test.c` `config_component_part`
+(records per protocol, restore after a reboot, stray views ignored, the round-30 migration with and without a
+separate protocol) and the component unload in `unload_sequence`; `tests/host/ndis/installed_test.c`
+`round31_protocols` (two components in order, DriverEntries one at a time, a failed one kept apart, busy while
+entered, each protocol's record restored and stored on its own sequence, an unreadable one blocked alone) and
+round 30's case on the component array.
+
+Not done: teams across adapters (one IM instance over two physical NICs in one host, lead decision 1) and a bus
+child's own children; the protocols' NDIS ProtocolUnload handler (NDIS 4/5 characteristics) is not called (the
+driver's DriverUnload is); a protocol installed while its adapter runs binds at the adapter's next start.
+
+### Round 31: the Win32 path of call 108
+
+`sdk/win32/kernel32/ndisdev.c` serves an NDIS control device to Win32 programs as Windows' I/O manager does
+(Microsoft "NdisMRegisterDevice", "Introduction to I/O Control Codes", "Buffer Descriptions for I/O Control
+Codes"; Wine 10.0 kernelbase DeviceIoControl). `CreateFileA/W` on `\\.\X` (one name; not a drive, DOS device,
+PhysicalDriveN, PIPE\ or MAILSLOT\) tries call 108 OPEN first; a name no NDIS driver registered (ENOENT) falls
+through to the existing path. The handle is a kernel32-private value 3 modulo 4 (0x7FFFE003 + 4n, n < 64, never a
+kernel object or native standard handle) mapped to the kernel's process-bound handle. `DeviceIoControl` → IOCTL:
+the bytes written, an NT_ERROR status as RtlNtStatusToDosError's error (STATUS_BUFFER_OVERFLOW: FALSE with
+ERROR_MORE_DATA and the partial data); with an OVERLAPPED the result is stored in it and its event set (the
+request completed synchronously; ERROR_IO_PENDING is never returned). `CloseHandle` → CLOSE (the handle goes
+whatever the driver answers). Test: `tests/host/ndis/ndisdev_test.c` (`test_ndisdev.py`, -m32 host model).

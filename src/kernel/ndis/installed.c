@@ -71,10 +71,20 @@ struct installed {
      * protocol_phase: 0 none, 1 loaded, 2 DriverEntry running, 3 entered,
      * 4 failed (the adapter keeps running, as a protocol whose DriverEntry
      * fails does not load on Windows). */
-    struct ndp_manifest *protocol_package,*virtual_package;
-    char protocol_path[240];
-    uint32_t protocol_token;uint64_t protocol_due;
-    uint8_t protocol_phase;
+    /* Round 31 (lead decision 2): every protocol that binds, up to the
+     * binding engine's limit (package_kernel.c ndis_package_protocols_for),
+     * each a component of its own (ndis_services.h component[i]): its own
+     * module, DriverEntry, DRIVER_OBJECT, wrapper, service key, virtual
+     * package and written-value record (config_blocked). DriverEntries run
+     * one at a time, in that order. */
+    struct installed_component {
+        struct ndp_manifest *package,*virtual_package;
+        char path[240];
+        uint32_t token;uint64_t due;
+        uint8_t phase;
+        bool config_blocked;
+    } component[NDIS_BIND_PROTOCOLS];
+    unsigned component_count;
 };
 static struct installed *installed[NDIS_HOST_MAX];
 static struct task *worker;
@@ -136,6 +146,11 @@ static int parameters(struct installed *s)
         (void)ndis_config_measure(&p,&type,&bytes);
     }
     out->parameters=s->package;s->native.services.parameters=s->package;
+    /* Round 31 (lead decision 2): the components, known before the written
+     * values are restored (each protocol's own record, restore_config). */
+    for(unsigned c=0;c<NDIS_BIND_PROTOCOLS;c++)
+        out->component[c]=(struct ndis_component){c<s->component_count?s->component[c].package:0,c<s->component_count?s->component[c].virtual_package:0,0,0,0,false,false};
+    out->component_count=s->component_count;out->component_entry=0;
     s->native.services.bus_parameters=s->bus_package;                  /* round 27: the bus driver's own service key */
     return 1;
 }
@@ -179,10 +194,19 @@ static int restore_part(struct installed *s,const struct ndp_manifest *m,unsigne
 }
 static int restore_config(struct installed *s)
 {
-    if(!sysvc_pack_config_load) { s->config_blocked=s->bus_config_blocked=true;return 1; }
+    if(!sysvc_pack_config_load) {
+        s->config_blocked=s->bus_config_blocked=true;
+        for(unsigned c=0;c<s->component_count;c++) s->component[c].config_blocked=true;
+        return 1;
+    }
     void *record=desktop_buffer_alloc(NDIS_CONFIG_RECORD_MAX,MM_NET);
     if(!record) return 0;
     int ok=!s->bus_package || restore_part(s,s->bus_package,NDIS_CONFIG_PART_BUS,record,&s->bus_config_blocked);
+    /* Round 31 (lead decision 5): each protocol's own record before the
+     * adapter's, so a round-30 adapter record's moved values fill only what
+     * the protocol's lacks. */
+    for(unsigned c=0;ok && c<s->component_count;c++)
+        if(s->component[c].package) ok=restore_part(s,s->component[c].package,NDIS_CONFIG_PART_COMPONENT(c),record,&s->component[c].config_blocked);
     if(ok) ok=restore_part(s,s->package,NDIS_CONFIG_PART_OWN,record,&s->config_blocked);
     desktop_buffer_free(record,NDIS_CONFIG_RECORD_MAX,MM_NET);
     return ok;
@@ -193,30 +217,35 @@ static int restore_config(struct installed *s)
 static void persist_part(struct installed *s,const struct ndp_manifest *m,unsigned part,bool *blocked)
 {
     struct ndis_native *n=&s->native;
-    uint32_t *persisted=part==NDIS_CONFIG_PART_BUS?&n->config_bus_persisted:&n->config_persisted;
-    const uint32_t sequence=part==NDIS_CONFIG_PART_BUS?n->config_bus_sequence:n->config_sequence;
-    if(*blocked || sequence==*persisted) return;
+    const uint32_t sequence=ndis_native_config_part_sequence(n,part,false);
+    if(*blocked || sequence==ndis_native_config_part_sequence(n,part,true)) return;
     /* Re-keying adds at most 4 bytes per bus value; each value costs more
      * than that in config_write_bytes, so twice the bound holds the record. */
-    size_t cap=NDIS_CONFIG_HEADER+32+(size_t)n->config_write_bytes*(part==NDIS_CONFIG_PART_BUS?2u:1u),bytes=0;
+    size_t cap=NDIS_CONFIG_HEADER+32+(size_t)n->config_write_bytes*(part==NDIS_CONFIG_PART_BUS?2u:1u),bytes=0;   /* a component's keys shrink */
     if(cap>NDIS_CONFIG_RECORD_MAX) cap=NDIS_CONFIG_RECORD_MAX;
     uint8_t *record=desktop_buffer_alloc((uint32_t)cap,MM_NET);
     if(!record) return;
     int e=ndis_native_config_record_part(n,part,m->seal,record,cap,&bytes)?
         sysvc_pack_config_store(m->package,m->seal,record,bytes):-EINVAL;
     desktop_buffer_free(record,(uint32_t)cap,MM_NET);
-    if(!e) *persisted=sequence;
+    if(!e) ndis_native_config_part_persisted(n,part,sequence);
     else if(e==-ESTALE || e==-EINVAL) { *blocked=true;klog("[ndis] %s: written configuration of %s not kept (%d)",s->owner,m->package,e); }
 }
 static void persist_config(struct installed *s,uint64_t now)
 {
     struct ndis_native *n=&s->native;
     const bool own=n->config_sequence!=n->config_persisted,bus=s->bus_package && n->config_bus_sequence!=n->config_bus_persisted;
-    if(!sysvc_pack_config_store || (!own && !bus) || now<s->config_retry) return;
+    bool component=false;
+    for(unsigned c=0;c<s->component_count;c++)
+        component|=s->component[c].package && n->config_component_sequence[c]!=n->config_component_persisted[c];
+    if(!sysvc_pack_config_store || (!own && !bus && !component) || now<s->config_retry) return;
     s->config_retry=now>UINT64_MAX-1000000?UINT64_MAX:now+1000000;
     /* Round 28 (lead decision 5): the bus driver's values in the bus
      * package's record, the rest in the host package's. */
     if(bus) persist_part(s,s->bus_package,NDIS_CONFIG_PART_BUS,&s->bus_config_blocked);
+    /* Round 31 (lead decision 5): each protocol's values in its own record. */
+    for(unsigned c=0;c<s->component_count;c++)
+        if(s->component[c].package) persist_part(s,s->component[c].package,NDIS_CONFIG_PART_COMPONENT(c),&s->component[c].config_blocked);
     if(own) persist_part(s,s->package,NDIS_CONFIG_PART_OWN,&s->config_blocked);
 }
 /* fx-ndis round 24: the export drivers the driver imports (NVIDIA's
@@ -226,7 +255,8 @@ static void persist_config(struct installed *s,uint64_t now)
  * <Windows>\SYSTEM32\DRIVERS (ndis_package_driver_file, where the INF's
  * CopyFiles put it), read once and kept until the host's images are loaded. */
 struct module_files {
-    const struct ndp_manifest *package,*bus,*protocol;unsigned count; /* round 26: the bus package's files too; round 30: the protocol's */
+    const struct ndp_manifest *package,*bus;unsigned count; /* round 26: the bus package's files too */
+    const struct ndp_manifest *protocol[NDIS_BIND_PROTOCOLS];unsigned protocols;   /* round 30/31: the protocols' */
     struct { char name[NDIS_MODULE_NAME];void *file;uint32_t bytes; } file[NDIS_HOST_MODULES*2];
 };
 static int module_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes)
@@ -242,8 +272,12 @@ static int module_fetch(void *ctx,const char *module,const void **file,uint32_t 
     if(ndis_package_driver_file(from,name,0,0,0,&size) || !size) {
         size=0;from=m->bus;
         if(!from || ndis_package_driver_file(from,name,0,0,0,&size) || !size) {
-            size=0;from=m->protocol;
-            if(!from || ndis_package_driver_file(from,name,0,0,0,&size) || !size) return 0;
+            from=0;
+            for(unsigned k=0;k<m->protocols && !from;k++) {
+                size=0;
+                if(m->protocol[k] && !ndis_package_driver_file(m->protocol[k],name,0,0,0,&size) && size) from=m->protocol[k];
+            }
+            if(!from) return 0;
         }
     }
     if(size>NDIS_IMAGE_LIMIT) return 0;
@@ -282,10 +316,11 @@ static int bus_plan(struct installed *s,const void *bus_file,uint32_t bus_bytes,
 /* Round 30 (stage (b)): the protocol driver's image after every other
  * module, its own export drivers not loaded already before it. A protocol
  * whose image cannot be planned is not loaded; the adapter still starts. */
-static int protocol_plan(struct installed *s,const void *file,uint32_t bytes,struct module_files *files,struct ndis_module_plan *plan)
+static int protocol_plan(struct installed *s,unsigned c,const void *file,uint32_t bytes,struct module_files *files,struct ndis_module_plan *plan)
 {
     struct ndis_module_plan own,merged=*plan;const char *why=0;char name[NDIS_MODULE_NAME],primary[NDIS_MODULE_NAME];
-    const char *protocol_name=s->protocol_package->files[s->protocol_package->binary].name;
+    const struct ndp_manifest *pm=s->component[c].package;
+    const char *protocol_name=pm->files[pm->binary].name;
     if(!ndis_module_name(protocol_name,name) || !ndis_module_name(s->package->files[s->package->binary].name,primary) ||
        !strncmp(name,primary,NDIS_MODULE_NAME)) return 0;
     for(unsigned i=0;i<plan->count;i++) if(!strncmp(plan->name[i],name,NDIS_MODULE_NAME)) return 0;
@@ -305,28 +340,34 @@ static int protocol_plan(struct installed *s,const void *file,uint32_t bytes,str
 }
 static int modules_plan(struct installed *s,const void *file,uint32_t bytes,struct module_files *files,
                         struct ndis_native_module_source *sources,unsigned *count,const void *bus_file,uint32_t bus_bytes,
-                        const void *protocol_file,uint32_t protocol_bytes)
+                        void *const *protocol_file,const uint32_t *protocol_bytes)
 {
     struct ndis_module_plan plan;const char *why=0;*count=0;
     if(!ndis_module_plan(s->package->files[s->package->binary].name,file,bytes,module_fetch,files,&plan,&why)) {
         klog("[ndis] %s: export driver %s not loaded (%s)",s->owner,plan.failed,why?why:"module-plan");return 0;
     }
     if(s->bus_package && !bus_plan(s,bus_file,bus_bytes,files,&plan)) return 0;
-    if(s->protocol_package && protocol_file) {
+    for(unsigned c=0;c<s->component_count;c++) {
+        struct installed_component *k=&s->component[c];
+        if(!k->package) continue;
         struct ndis_module_plan saved=plan;
-        if(protocol_plan(s,protocol_file,protocol_bytes,files,&plan)) s->protocol_phase=1;
-        else { plan=saved;s->protocol_phase=4;klog("[ndis] %s: protocol %s not loaded",s->owner,s->protocol_package->service); }
+        if(protocol_file[c] && protocol_plan(s,c,protocol_file[c],protocol_bytes[c],files,&plan)) k->phase=1;
+        else { plan=saved;k->phase=4;klog("[ndis] %s: protocol %s not loaded",s->owner,k->package->service); }
     }
     for(unsigned i=0;i<plan.count;i++) {
         if(s->module[i] && s->module[i]->image.loaded) return 0;       /* still held by a retained host */
         if(!s->module[i] && !(s->module[i]=desktop_buffer_alloc(sizeof(*s->module[i]),MM_NET))) return 0;
         memset(s->module[i],0,sizeof(*s->module[i]));
         const void *data;uint32_t size;
-        char bus_name[NDIS_MODULE_NAME],protocol_name[NDIS_MODULE_NAME];
+        char bus_name[NDIS_MODULE_NAME],protocol_name[NDIS_MODULE_NAME];int from=-1;
+        for(unsigned c=0;c<s->component_count && from<0;c++) {
+            const struct ndp_manifest *pm=s->component[c].package;
+            if(s->component[c].phase==1 && ndis_module_name(pm->files[pm->binary].name,protocol_name) &&
+               !strncmp(protocol_name,plan.name[i],NDIS_MODULE_NAME)) from=(int)c;
+        }
         if(s->bus_package && ndis_module_name(s->bus_package->files[s->bus_package->binary].name,bus_name) &&
            !strncmp(bus_name,plan.name[i],NDIS_MODULE_NAME)) { data=bus_file;size=bus_bytes; }
-        else if(s->protocol_phase==1 && ndis_module_name(s->protocol_package->files[s->protocol_package->binary].name,protocol_name) &&
-                !strncmp(protocol_name,plan.name[i],NDIS_MODULE_NAME)) { data=protocol_file;size=protocol_bytes; }
+        else if(from>=0) { data=protocol_file[from];size=protocol_bytes[from]; }
         else if(!module_fetch(files,plan.name[i],&data,&size)) return 0;
         sources[i]=(struct ndis_native_module_source){plan.name[i],data,size,s->module[i]};
     }
@@ -424,13 +465,20 @@ static int start(void *ctx)
     s->workspace.context=s;s->workspace.allocate=workspace_allocate;s->workspace.release=workspace_release;
     struct module_files *files=desktop_buffer_alloc(sizeof(*files),MM_NET);
     struct ndis_native_module_source sources[NDIS_HOST_MODULES];unsigned module_count=0;
-    if(files) { memset(files,0,sizeof(*files));files->package=s->package;files->bus=s->bus_package;files->protocol=s->protocol_package; }
-    /* Round 30: the protocol driver's image, read from its own package. */
-    s->protocol_phase=0;
-    const uint32_t protocol_bytes=s->protocol_package?s->protocol_package->files[s->protocol_package->binary].bytes:0;
-    void *protocol_file=protocol_bytes?desktop_buffer_alloc(protocol_bytes,MM_NET):0;
-    if(protocol_file && !ndis_package_read_file(s->protocol_package,s->protocol_package->binary,protocol_file,protocol_bytes)) {
-        desktop_buffer_free(protocol_file,protocol_bytes,MM_NET);protocol_file=0;
+    if(files) {
+        memset(files,0,sizeof(*files));files->package=s->package;files->bus=s->bus_package;
+        for(unsigned c=0;c<s->component_count;c++) files->protocol[c]=s->component[c].package;
+        files->protocols=s->component_count;
+    }
+    /* Round 30: each protocol driver's image, read from its own package. */
+    void *protocol_file[NDIS_BIND_PROTOCOLS]={0};uint32_t protocol_bytes[NDIS_BIND_PROTOCOLS]={0};
+    for(unsigned c=0;c<s->component_count;c++) {
+        struct installed_component *k=&s->component[c];k->phase=0;
+        protocol_bytes[c]=k->package?k->package->files[k->package->binary].bytes:0;
+        protocol_file[c]=protocol_bytes[c]?desktop_buffer_alloc(protocol_bytes[c],MM_NET):0;
+        if(protocol_file[c] && !ndis_package_read_file(k->package,k->package->binary,protocol_file[c],protocol_bytes[c])) {
+            desktop_buffer_free(protocol_file[c],protocol_bytes[c],MM_NET);protocol_file[c]=0;
+        }
     }
     /* Round 26: the bus driver's image, read from its own package. */
     const uint32_t bus_bytes=s->bus_package?s->bus_package->files[s->bus_package->binary].bytes:0;
@@ -441,7 +489,7 @@ static int start(void *ctx)
         ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE,sources,module_count);
     if(files) { module_files_free(files);desktop_buffer_free(files,sizeof(*files),MM_NET); }
     if(bus_file) desktop_buffer_free(bus_file,bus_bytes,MM_NET);
-    if(protocol_file) desktop_buffer_free(protocol_file,protocol_bytes,MM_NET);
+    for(unsigned c=0;c<s->component_count;c++) if(protocol_file[c]) desktop_buffer_free(protocol_file[c],protocol_bytes[c],MM_NET);
     desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
     s->prepared=true;n->worker_context=s;n->wake_worker=wake;n->complete_tx=tx_done;
     /* Claims become active before any decode/port grant. Hardware is still
@@ -611,7 +659,7 @@ static int bus_service(struct installed *s)
  * DRIVER_OBJECT and service key (Services\<its service>), its
  * NdisMInitializeWrapper answered with a wrapper of its own; its
  * configuration views are its package's (ndis_services.h
- * protocol_parameters, virtual_parameters). A failure status leaves the
+ * component[i].protocol, .virtual_package). A failure status leaves the
  * adapter running without it; no answer within NDIS_PROTOCOL_ENTRY_US is a
  * hang, contained as every host fault (the host stops; the attempt record
  * applies). The binding engine then binds it (binding.c). */
@@ -626,10 +674,10 @@ static int bus_service(struct installed *s)
  * starts: the engine runs its MiniportInitialize once the driver asks for
  * it (NdisIMInitializeDeviceInstanceEx). Without an installed virtual
  * package no devnode has a driver and none starts. Returns the count. */
-static unsigned root_instances(struct installed *s)
+static unsigned root_instances(struct installed *s,unsigned c)
 {
-    struct ndis_native *n=&s->native;const struct ndp_manifest *m=s->protocol_package;unsigned started=0;
-    if(!s->virtual_package || strncmp(n->upper.name,"\\Device\\",8) || !n->upper.name[8]) return 0;
+    struct ndis_native *n=&s->native;const struct ndp_manifest *m=s->component[c].package;unsigned started=0;
+    if(!m || !s->component[c].virtual_package || strncmp(n->upper.name,"\\Device\\",8) || !n->upper.name[8]) return 0;
     char key[8+NDIS_BIND_NAME];ksnprintf(key,sizeof(key),"binding/%s",n->upper.name+8);
     for(unsigned i=0;i<m->parameter_count;i++) {
         struct ndp_value_view v;
@@ -645,33 +693,51 @@ static unsigned root_instances(struct installed *s)
     }
     return started;
 }
-static void protocol_step(struct installed *s)
+/* Round 31 (lead decision 2): the components' DriverEntries one at a time,
+ * in their order (the wrapper NdisMInitializeWrapper hands out is the
+ * running component's): the one entering is polled, else the next loaded
+ * one starts. Returns whether a component still has to enter. */
+static bool protocol_step(struct installed *s)
 {
-    struct ndis_native *n=&s->native;const struct ndp_manifest *m=s->protocol_package;
-    if(s->protocol_phase==1) {
+    struct ndis_native *n=&s->native;
+    int c=-1;
+    for(unsigned i=0;i<s->component_count && c<0;i++) if(s->component[i].phase==2) c=(int)i;
+    for(unsigned i=0;i<s->component_count && c<0;i++) if(s->component[i].phase==1) c=(int)i;
+    if(c<0) return false;
+    struct installed_component *k=&s->component[c];const struct ndp_manifest *m=k->package;
+    struct ndis_component *nc=&n->ndis.component[c];
+    if(k->phase==1) {
         const struct ntimage *image=0;char name[NDIS_MODULE_NAME];uint32_t driver=0,path=0,args[2];
         if(ndis_module_name(m->files[m->binary].name,name))
             for(unsigned i=0;i<n->module_count;i++) if(!strncmp(n->modules[i]->name,name,NDIS_MODULE_NAME)) image=&n->modules[i]->image;
-        n->ndis.protocol_parameters=m;n->ndis.virtual_parameters=s->virtual_package;
-        if(!image || !driver_arguments(s,image,m->service,&driver,&path)) { s->protocol_phase=4;klog("[ndis] %s: protocol %s not started",s->owner,m->service);return; }
-        args[0]=driver;args[1]=path;n->ndis.component_entry=true;
-        if(!ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,image->pe.base+image->pe.entry,2,args,ndis_execution_now(),&s->protocol_token)) {
-            n->ndis.component_entry=false;s->protocol_phase=4;return;
+        if(!image || !driver_arguments(s,image,m->service,&driver,&path)) { k->phase=4;klog("[ndis] %s: protocol %s not started",s->owner,m->service);return true; }
+        args[0]=driver;args[1]=path;n->ndis.component_entry=(unsigned)c+1;nc->driver=driver;   /* round 31: NdisMRegisterDevice, DriverUnload */
+        if(!ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,image->pe.base+image->pe.entry,2,args,ndis_execution_now(),&k->token)) {
+            n->ndis.component_entry=0;k->phase=4;return true;
         }
-        s->protocol_due=ndis_execution_now()+NDIS_PROTOCOL_ENTRY_US;s->protocol_phase=2;return;
+        k->due=ndis_execution_now()+NDIS_PROTOCOL_ENTRY_US;k->phase=2;return true;
     }
-    if(s->protocol_phase!=2) return;
     uint32_t status=0;
-    if(ndis_native_take_result(n,n->host.generation,s->protocol_token,&status)) {
-        n->ndis.component_entry=false;
-        if(status&0x80000000u) { s->protocol_phase=4;klog("[ndis] %s: protocol %s DriverEntry failed (%x)",s->owner,m->service,status);return; }
-        s->protocol_phase=3;
-        klog("[ndis] %s: protocol %s started, %u virtual miniport(s)",s->owner,m->service,root_instances(s));return;
+    if(ndis_native_take_result(n,n->host.generation,k->token,&status)) {
+        n->ndis.component_entry=0;
+        if(status&0x80000000u) {
+            /* No unload follows a failed DriverEntry (the I/O manager unloads
+             * only a loaded driver). */
+            k->phase=4;nc->unload=0;klog("[ndis] %s: protocol %s DriverEntry failed (%x)",s->owner,m->service,status);return true;
+        }
+        k->phase=3;nc->entered=true;
+        klog("[ndis] %s: protocol %s started, %u virtual miniport(s)",s->owner,m->service,root_instances(s,(unsigned)c));return true;
     }
-    if(ndis_execution_now()>=s->protocol_due && ndis_host_live(&n->host)) {
-        n->ndis.component_entry=false;s->protocol_phase=4;
+    if(ndis_execution_now()>=k->due && ndis_host_live(&n->host)) {
+        n->ndis.component_entry=0;k->phase=4;
         ndis_host_stop(&n->host,"protocol-driver-entry-hang",0,0,ndis_execution_now());
     }
+    return true;
+}
+static bool protocols_pending(const struct installed *s)
+{
+    for(unsigned c=0;c<s->component_count;c++) if(s->component[c].phase==1 || s->component[c].phase==2) return true;
+    return false;
 }
 static void service(void *arg)
 {
@@ -704,7 +770,7 @@ static void service(void *arg)
                     if(!ndis_netif_publish(&s->native)) ndis_activation_fault(&s->activation,"ndis-netif-publish");
                     else reason(s,"running");
                 }
-                if(s->activation.state==NDIS_ACT_READY && s->native.netif && (s->protocol_phase==1 || s->protocol_phase==2)) protocol_step(s);
+                if(s->activation.state==NDIS_ACT_READY && s->native.netif && protocols_pending(s)) (void)protocol_step(s);
                 if(s->activation.state==NDIS_ACT_DISABLED) { unsigned bytes; (void)ndis_channel_receive(&s->native.channel,s->frame,&bytes); }
             }
         }
@@ -771,11 +837,23 @@ void ndis_installed_schedule(void) { (void)kmod_worker_queue(rescan,0); }
 /* Round 30 (stage (b)): the protocol that binds the adapter's package. */
 static void components(struct installed *s)
 {
-    ndis_package_release(s->protocol_package);ndis_package_release(s->virtual_package);
-    s->protocol_package=s->virtual_package=0;s->protocol_phase=0;
-    if(s->bus_only || !ndis_package_protocol_for(s->package,&s->protocol_package,s->protocol_path,&s->virtual_package)) return;
-    klog("[ndis] %s: protocol %s binds %s%s",s->protocol_package->package,s->protocol_package->service,s->package->package,
-         s->virtual_package?" (with its virtual miniport package)":"");
+    for(unsigned c=0;c<NDIS_BIND_PROTOCOLS;c++) {
+        ndis_package_release(s->component[c].package);ndis_package_release(s->component[c].virtual_package);
+        memset(&s->component[c],0,sizeof(s->component[c]));
+    }
+    s->component_count=0;
+    if(s->bus_only) return;
+    /* Round 31 (lead decision 2): every protocol that binds, up to the
+     * binding engine's limit. */
+    struct ndis_protocol_package list[NDIS_BIND_PROTOCOLS];
+    unsigned n=ndis_package_protocols_for(s->package,list,NDIS_BIND_PROTOCOLS);
+    for(unsigned c=0;c<n;c++) {
+        s->component[c].package=list[c].protocol;s->component[c].virtual_package=list[c].virtual_package;
+        memcpy(s->component[c].path,list[c].path,sizeof(s->component[c].path));
+        klog("[ndis] %s: protocol %s binds %s%s",list[c].protocol->package,list[c].protocol->service,s->package->package,
+             list[c].virtual_package?" (with its virtual miniport package)":"");
+    }
+    s->component_count=n;
 }
 static int lookup(struct installed *s,const struct pci_func *pci)
 {
@@ -857,7 +935,8 @@ bool ndis_installed_components_busy(void)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         const struct installed *s=installed[i];
-        if(s && s->protocol_package && s->protocol_phase>=1 && s->protocol_phase<=3 && s->native.host.state==NDIS_HOST_LIVE) return true;
+        if(!s || s->native.host.state!=NDIS_HOST_LIVE) continue;
+        for(unsigned c=0;c<s->component_count;c++) if(s->component[c].package && s->component[c].phase>=1 && s->component[c].phase<=3) return true;
     }
     return false;
 }
@@ -1093,3 +1172,7 @@ int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
     }
     return -ENODEV;
 }
+/* fx-ndis round 31 (lead decision 4): host i's native record for call 108
+ * (control_syscall.c), NULL when no adapter is installed there. */
+struct ndis_native *ndis_installed_native(unsigned i)
+{ return i<NDIS_HOST_MAX && installed[i]?&installed[i]->native:0; }

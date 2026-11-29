@@ -22,6 +22,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn('PASS round 26 bus packages', result.stdout)
         # fx-ndis round 30 (Intel ANS stage (b)): the protocol driver in its adapter's host.
         self.assertIn('PASS round 30 protocol in the adapter', result.stdout)
+        self.assertIn('PASS round 31 protocols per host', result.stdout)
 
     def model(self, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)

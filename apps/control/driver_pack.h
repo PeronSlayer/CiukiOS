@@ -77,6 +77,12 @@ int dp_parse_component_media(struct dp_plan *,const char *inf,const char *compon
 /* Machine settings only. Missing file uses English; other I/O errors refuse.
  * The explicit path also permits host fixtures without touching host settings. */
 int dp_machine_language(const char *path,uint32_t *language);
+/* fx-ndis round 31 (lead decision 3): the models a component INF of class
+ * class_name ("NetTrans", "Net", "NetService", "NetClient") offers, as the
+ * Network control panel's selection lists them (NT decoration, first ID). */
+struct dp_model { char id[96], name[128]; };
+int dp_component_models(const char *inf,const char *class_name,unsigned minor,dp_fetch,void *,
+                        struct dp_model *out,unsigned cap,char reason[160]);
 /* Trusted installer participant: read only an immutable, completely staged
  * package by installed basename. Reparse its actual INFs at the installer's
  * NT 5.2 target and compare every declaration/selection/private value, not
@@ -128,7 +134,24 @@ struct dp_coinst_ops {
      * SetupAPI has none; a co-installer waiting on its own dialog shows it. */
     int (*wait)(void *,intptr_t child,int cancellable,int *status);
     void (*kill)(void *,intptr_t child);
+    /* fx-ndis round 31 (lead decision 3): a protocol's notify object. The
+     * installed packages INetCfg shows it (dp_installed_all; NULL: none;
+     * the caller frees each record and the array), and the component list
+     * written as a file of the private folder. */
+    int (*installed)(void *,struct ndp_manifest ***out);
+    int (*write_file)(void *,const char *path,const void *data,size_t bytes);
 };
+/* fx-ndis round 31: the component list (apps/ndhelper/netcfg_list.h) of a
+ * protocol package's notify-object run: the protocol (its NetCfg instance,
+ * service, Parameters key and binding ranges), every installed adapter
+ * package (miniport or bus child: its NetCfgInstanceId as its host names
+ * it, devnode, ranges), and NDP_VIRTUAL_SLOTS pre-assigned slots of the
+ * installed virtual-miniport packages (slot n of virtuals[n mod count]).
+ * Returns the length written to out (cap bytes), or -E2BIG / -EINVAL. */
+int dp_netcfg_list(const struct ndp_manifest *protocol,struct ndp_manifest *const *installed,unsigned count,char *out,size_t cap);
+/* Every installed package record of the store (malloc'ed array of
+ * malloc'ed records); the count, or -errno. */
+int dp_installed_all(const char *store,struct ndp_manifest ***out);
 /* 0: the broker holds the ended capture for this link's next EXECUTE.
  * Otherwise the capture is aborted, reason says why, nothing changed;
  * -ECANCELED: the user cancelled (the helper was ended). */
@@ -138,12 +161,19 @@ int dp_coinstall(const struct dp_coinst_ops *,const struct dp_plan *,const char 
  * removal). 0 when they ran (or the package has none); otherwise the
  * capture is aborted and nothing changed (-ECANCELED: the user cancelled). */
 int dp_coinstall_remove(const struct dp_coinst_ops *,const struct ndp_manifest *installed,char reason[160]);
+/* fx-ndis round 31: an installed protocol's notify object for its removal
+ * (ndp_notify_helper >= 0), with its component list in a private folder of
+ * temp. 0 when it ran; otherwise the capture is aborted, nothing changed. */
+int dp_notify_remove(const struct dp_coinst_ops *,const struct ndp_manifest *installed,const char *temp,char reason[160]);
 /* The installed manifest of dev, malloc'ed at its own length (NULL and
  * *error on refusal). */
 struct ndp_manifest *dp_installed_manifest(const struct ndp_device *,const char *store,int *error);
 /* fx-ndis round 28: child non-zero selects the package installed on the
  * function's bus child device (NDP_KIND_CHILD), zero the function's own. */
 struct ndp_manifest *dp_installed_manifest_child(const struct ndp_device *,int child,const char *store,int *error);
+/* fx-ndis round 31: the installed package of a removal's devnode (device
+ * and NDP_KIND_*: a component kind names the all-zero device). */
+struct ndp_manifest *dp_installed_manifest_kind(const struct ndp_device *,uint32_t kind,const char *store,int *error);
 /* A native VFS path as a Win32 path, ANSI, at most MAX_PATH: /mnt/<letter>/...
  * is that drive ("D:\\..."; the native namespace's drive mounts), any other
  * path is below C:. (driver_pack.c; round 17: also the media of DIRID 1.) */
@@ -179,6 +209,11 @@ int dp_preview_media(struct dp_plan *,const char *root,const char *inf,const str
  * (hardware/compatible: its ID lists, multi-sz; dp_parse_child_media). */
 int dp_preview_child_media(struct dp_plan *,const char *root,const char *inf,const struct ndp_device *,const char *hardware,
                            const char *compatible,const char *disk,unsigned flags,char reason[160]);
+/* fx-ndis round 31 (lead decision 3): a component INF's model by component
+ * ID, previewed as dp_preview_media previews a device's (files hashed from
+ * the folder); and the models of class class_name one INF of the folder offers. */
+int dp_preview_component(struct dp_plan *,const char *root,const char *inf,const char *component,char reason[160]);
+int dp_folder_component_models(const char *root,const char *inf,const char *class_name,struct dp_model *out,unsigned cap,char reason[160]);
 int dp_install(const struct dp_plan *,const char *root,const char *store,char reason[160]);
 int dp_uninstall(const struct ndp_device *,const char *store,char reason[160]);
 typedef int (*dp_busy_check)(void *,const struct ndp_device *);

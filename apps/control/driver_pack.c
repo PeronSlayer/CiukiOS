@@ -82,6 +82,7 @@ struct parser {
     const char *component;
     uint32_t characteristics;
     int nettrans;
+    int notify_companion;   /* round 31: the notify DLL came from the INF's folder */
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -1705,6 +1706,66 @@ static int coinstallers(struct parser *p,struct document *d)
     p->coinstallers=1;int e=walk(p,d,section,"adapter/",0);p->coinstallers=0;
     return e;
 }
+/* fx-ndis round 31 (lead decision 3, Intel ANS stage (c)): a NetTrans
+ * component's notify object. "If a component has a notify object, the INF
+ * file for that component must add ... ClsID ... ComponentDll" to its Ndi
+ * key, and ComponentDll "must specify the complete path to the DLL if the
+ * DLL is not in the Windows\System32 directory" (Microsoft "Adding Registry
+ * Values for a Notify Object"); Net components have none (they use
+ * co-installers). The DLL becomes the package's helper with the entry
+ * DllGetClassObject (the in-process server's class object, Microsoft
+ * "Loading the Notify Object DLL and Class Object"), run by ndhelper.exe's
+ * notify verb inside the install capture, as co-installers are. The same
+ * page requires the INF to copy the DLL; an INF that leaves it to the
+ * vendor's own setup program (Intel's ANSP2KXP.INF: PRONtObj.dll, copied by
+ * the PROSet installer) gets it from the INF's folder, copied to the system
+ * directory as that program copies it. */
+static int notify_object(struct parser *p)
+{
+    struct dp_plan *plan=p->plan;struct ndp_manifest *m=&plan->manifest;
+    if(!p->component || !p->nettrans) return 0;
+    const struct ndp_entry *clsid=NULL,*dll=NULL;
+    for(unsigned i=0;i<p->build.count;i++) {
+        const struct ndp_entry *e=&p->build.values[i];
+        if(e->type!=NDP_STRING || !equal(e->key,"adapter/Ndi")) continue; /* l10n-ignore: INF keywords */
+        if(equal(e->name,"ClsID")) clsid=e; /* l10n-ignore: INF keywords */
+        else if(equal(e->name,"ComponentDll")) dll=e; /* l10n-ignore: INF keywords */
+    }
+    if(!clsid && !dll) return 0;
+    if(!clsid || !dll || !dll->bytes || dll->data[dll->bytes-1] || clsid->bytes!=39 || clsid->data[38])
+        return fail(p,_("The protocol's notify object needs both Ndi ClsID and ComponentDll."));
+    const char *text=(const char *)clsid->data;
+    for(unsigned i=0;i<38;i++) {
+        char c=text[i];int dash=i==9 || i==14 || i==19 || i==24;
+        if(i==0?c!='{':i==37?c!='}':dash?c!='-':!((c>='0' && c<='9') || (c>='a' && c<='f') || (c>='A' && c<='F')))
+            return fail(p,_("The protocol's notify object ClsID is not a GUID."));
+    }
+    /* The system directory's own name or a bare file name (%11%\name
+     * expands to the former). */
+    const char *name=(const char *)dll->data,*slash=strrchr(name,'\\');
+    if(slash) {
+        char system[DP_PATH];
+        if(ndp_destination_win32(m,11,"",slash+1,system,sizeof(system)) || !equal(system,name))
+            return fail(p,_("The protocol's notify object is outside the system directory."));
+        name=slash+1;
+    }
+    if(!ndp_long_name(name) || !ndp_component(name)) return fail(p,_("Unsafe destination file name."));
+    int found=-1;
+    for(unsigned i=0;i<m->file_count;i++)
+        if(m->destinations[i].dirid==11 && !m->destinations[i].subdir[0] && equal(ndp_destination_name(m,i),name)) found=(int)i;
+    if(found<0) {
+        found=add_file(p,name,name,1);
+        if(found<0) return -EINVAL;
+        if(m->destinations[found].dirid) return fail(p,_("A file is copied to two destinations or with conflicting flags."));
+        m->destinations[found].dirid=11;m->destinations[found].flags=0;m->destinations[found].subdir[0]=0;
+        p->notify_companion=1;
+    }
+    for(unsigned k=0;k<p->helper_count;k++) if(equal(p->helper_file[k],name)) return fail(p,_("Dependency basename collision."));
+    if(p->helper_count==NDP_HELPERS) return fail(p,_("Too many device co-installers."));
+    copy(p->helper_file[p->helper_count],64,name);copy(p->helper_entry[p->helper_count],64,NDP_NOTIFY_ENTRY);
+    p->helper_phase[p->helper_count++]=NDP_HELPER_REGISTERED;
+    return 0;
+}
 /* Each CoInstallers32 entry names a file the package copies to the system
  * directory (DIRID 11): "All co-installer files must be copied into the
  * %SystemRoot%\system32 directory" (Microsoft INF DDInstall.CoInstallers
@@ -1937,7 +1998,7 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
     if(select_model(p,d,minor) || coinstallers(p,d) || walk(p,d,m->install,"adapter/",0) ||
-       (p->win9x?(ndi_install(p,d) || win9x_miniport(p)):walk(p,d,m->services,"service/",1)) || !m->service[0] || defaults(p) || helpers(p)) goto done;
+       (p->win9x?(ndi_install(p,d) || win9x_miniport(p)):walk(p,d,m->services,"service/",1)) || !m->service[0] || defaults(p) || notify_object(p) || helpers(p)) goto done;
     for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],m->service)) {
         fail(p,_("DelService would delete the package's own miniport service."));goto done;
     }
@@ -1973,6 +2034,64 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     for(unsigned i=0;i<p->count;i++) { free(p->docs[i].text);free(p->docs[i].rows); }
     ndp_build_free(&p->build);free(p->value);free(p->combined);
     free(p); return result;
+}
+/* fx-ndis round 31 (lead decision 3): the models of a component INF of
+ * class class_name, as the Network control panel's "Select Network
+ * Protocol" / "Select Network adapters" list shows them after Have Disk:
+ * each NT model row of the best decoration (the selection
+ * dp_parse_component_media makes), its description and first ID (the
+ * component ID). Returns the count (at most cap), or -errno with reason. */
+int dp_component_models(const char *inf,const char *class_name,unsigned minor,dp_fetch fetch,void *ctx,
+                        struct dp_model *out,unsigned cap,char reason[160])
+{
+    if(!inf || !class_name || !fetch || !reason || (cap && !out) || minor>2) return -EINVAL;
+    reason[0]=0;
+    /* Only the manifest header is read (load: language, media); the tail
+     * room stays untouched zero pages. */
+    struct dp_plan *plan=calloc(1,sizeof(*plan));
+    struct parser *p=calloc(1,sizeof(*p));
+    int result=-EINVAL;unsigned count=0;
+    if(!plan || !p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser."));free(plan);free(p);return -ENOMEM; }
+    p->plan=plan;p->fetch=fetch;p->ctx=ctx;p->reason=reason;p->force_nt=1;p->dirid_refused=-1;
+    plan->manifest.language=0x0409u;
+    struct document *d=load(p,inf);
+    char cls[64],signature[64];
+    if(!d) goto done;
+    if(expanded_value(d,"Version","Class",cls,sizeof(cls)) || !equal(cls,class_name) || /* l10n-ignore: INF keywords */
+       expanded_value(d,"Version","Signature",signature,sizeof(signature)) || /* l10n-ignore: INF keywords */
+       (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { result=0;goto done; }
+    {
+        INF_SCRATCH();if(!scratch) { fail(p,_("Not enough memory for INF parser."));goto done; }
+        for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
+            char *line=scratch->a,*expanded=scratch->b,*parts[16];
+            const char *entry=strchr(d->rows[i].text,'=');
+            if(!entry || oversized(d,entry+1) || ansi_text(d,entry+1,line,d->line)) continue;
+            int n=fields(d,line,expanded,parts,16);if(n<1) continue;
+            int rank=-1;char section[96]="";
+            if(n==1) { rank=0;copy(section,sizeof(section),parts[0]); }
+            for(int j=1;j<n;j++) { int r=os_rank(parts[j],minor);if(r>rank) { rank=r;snprintf(section,sizeof(section),"%s.%s",parts[0],parts[j]); } }
+            if(rank<0) continue;
+            for(unsigned j=0;j<d->count && count<cap;j++) if(equal(d->rows[j].section,section)) {
+                char *eq=strchr(d->rows[j].text,'=');
+                if(!eq || oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) continue;
+                int k=fields(d,line,expanded,parts,16);if(k<2 || !ndp_component_id(parts[1])) continue;
+                int seen=0;for(unsigned q=0;q<count;q++) if(equal(out[q].id,parts[1])) seen=1;
+                if(seen || strlen(parts[1])>=sizeof(out[count].id)) continue;
+                copy(out[count].id,sizeof(out[count].id),parts[1]);
+                *eq=0;int bad=ansi_text(d,d->rows[j].text,scratch->a,d->line);*eq='=';
+                char *label=bad?NULL:trim(scratch->a);
+                if(label) unquote(label);
+                if(!label || expand(d,label,out[count].name,sizeof(out[count].name))) copy(out[count].name,sizeof(out[count].name),parts[1]);
+                count++;
+            }
+        }
+    }
+    result=(int)count;
+ done:
+    if(p->oom) { fail(p,_("Not enough memory for INF parser."));result=-ENOMEM; }
+    for(unsigned i=0;i<p->count;i++) { free(p->docs[i].text);free(p->docs[i].rows); }
+    free(p);free(plan);
+    return result;
 }
 /* Round 17 (lead decision 3): the Windows 98 selection of a Windows 4 INF
  * first; when it fails (an LE VxD miniport, no DevLoader *ndis, no
@@ -2221,6 +2340,10 @@ static int capture_apply(struct ndp_manifest **result,const struct ndp_manifest 
     }
     struct ndp_manifest *m=NULL;
     if(!e) e=ndp_build_finish(&b,base,&m);
+    /* fx-ndis round 31: ndp_build_finish writes a fresh tail header; the
+     * package keeps its kind (a protocol's notify-object capture, a bus
+     * package's co-installers). */
+    if(!e) m->tail.kind=base->tail.kind;
     if(!e) { memcpy(m->capture_seal,dp_capture_seal_of(c),32);ndp_seal(m);if(!ndp_manifest_valid(m)) e=-EILSEQ; }
     if(e==-E2BIG) snprintf(reason,160,"%s",_("The co-installers changed more registry values than a driver package can record."));
     ndp_build_free(&b);

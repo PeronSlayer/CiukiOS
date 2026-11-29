@@ -34,6 +34,7 @@
 #include <w32/server.h>
 #include "command.h"
 #include "dif.h"
+#include "netcfg_list.h"
 typedef uint32_t DWORD;
 typedef int32_t BOOL;
 typedef void *HANDLE;
@@ -135,9 +136,127 @@ static void select_driver(void)
      * devinst.c SetupDiSelectBestCompatDrv; the list itself is unsorted). */
     if(!SetupDiSelectBestCompatDrv(run.set,&run.device)) w32_diag("ndhelper","driver-select","failed");
 }
+/* --- fx-ndis round 31 (lead decision 3): a network component's notify
+ * object (netcfg.h). The component list comes from the installer
+ * (netcfg_list.h); the object is created as CoCreateInstance creates an
+ * in-process server (LoadLibrary, DllGetClassObject, IClassFactory::
+ * CreateInstance), from the verified copy of Ndi\ComponentDll. */
+typedef void *HKEY;
+#define HKEY_LOCAL_MACHINE ((HKEY)(uintptr_t)0x80000002u)
+#define KEY_READ_WRITE 0x0002001fu      /* KEY_READ|KEY_WRITE, as ReactOS OpenParamKey opens it */
+#define GENERIC_READ 0x80000000u
+#define FILE_SHARE_READ 1u
+#define OPEN_EXISTING 3u
+#define REG_SZ 1u
+#define REG_DWORD 4u
+extern void *W32API CoTaskMemAlloc(size_t);
+extern void W32API CoTaskMemFree(void *);
+extern int32_t W32API CoInitialize(void *);
+extern void W32API CoUninitialize(void);
+extern int32_t W32API RegCreateKeyExA(HKEY,const char *,DWORD,char *,DWORD,DWORD,void *,HKEY *,DWORD *);
+extern int32_t W32API RegSetValueExA(HKEY,const char *,DWORD,DWORD,const void *,DWORD);
+extern int32_t W32API RegDeleteKeyA(HKEY,const char *);
+extern int32_t W32API RegCloseKey(HKEY);
+extern int W32API MultiByteToWideChar(uint32_t,DWORD,const char *,int,uint16_t *,int);
+extern int W32API WideCharToMultiByte(uint32_t,DWORD,const uint16_t *,int,char *,int,const char *,BOOL *);
+extern HANDLE W32API CreateFileA(const char *,DWORD,DWORD,void *,DWORD,DWORD,HANDLE);
+extern BOOL W32API ReadFile(HANDLE,void *,DWORD,DWORD *,void *);
+extern BOOL W32API CloseHandle(HANDLE);
+static struct ncx_list notify_list;
+static struct ncx_session notify_session;
+static char list_text[NCX_LIST_MAX+1];
+static void *n_alloc(void *ctx,size_t n) { (void)ctx;return CoTaskMemAlloc(n); }
+static void n_free(void *ctx,void *p) { (void)ctx;CoTaskMemFree(p); }
+static uint32_t n_open(void *ctx,const char *path,void **key)
+{
+    (void)ctx;HKEY k=0;DWORD disposition=0;
+    int32_t e=RegCreateKeyExA(HKEY_LOCAL_MACHINE,path,0,0,0,KEY_READ_WRITE,0,&k,&disposition);
+    *key=e?0:k;return (uint32_t)e;
+}
+static unsigned n_widen(void *ctx,const char *t,ncx_wchar *out,unsigned cap)
+{ (void)ctx;int n=MultiByteToWideChar(0,0,t,-1,out,(int)cap);return n>0?(unsigned)n:0; }
+static unsigned n_narrow(void *ctx,const ncx_wchar *w,char *out,unsigned cap)
+{
+    (void)ctx;BOOL lost=0;
+    /* No replacement character: a name outside the system code page is refused (round 16 decision 1). */
+    int n=WideCharToMultiByte(0,0x400u /* WC_NO_BEST_FIT_CHARS */,w,-1,out,(int)cap,0,&lost);
+    return n>0 && !lost?(unsigned)n:0;
+}
+/* INetCfgClassSetup::Install: the next pre-assigned instance of that
+ * component, with the values the network class installer writes to a new
+ * adapter's driver key (ComponentId, NetCfgInstanceId, Characteristics,
+ * DriverDesc; Windows XP's netcfgx). The registry writes are the capture's. */
+static ncx_hresult n_install(void *ctx,unsigned cls,const char *id,struct ncx_component_desc *out)
+{
+    (void)ctx;
+    int i=ncx_list_take(&notify_list,cls,id);
+    if(i<0) return NCX_NETCFG_E_ADAPTER_NOT_FOUND;
+    put(out,&notify_list.slot[i],sizeof(*out));
+    HKEY k=0;
+    if(n_open(0,out->param_key,&k)) return NCX_E_FAIL;
+    char guid[39];ncx_guid_format(&out->instance,guid);
+    size_t idn=0,gn=38,dn=0;while(out->id[idn]) idn++;while(out->display[dn]) dn++;
+    int32_t e=RegSetValueExA(k,"ComponentId",0,REG_SZ,out->id,(DWORD)idn+1);
+    if(!e) e=RegSetValueExA(k,"NetCfgInstanceId",0,REG_SZ,guid,(DWORD)gn+1);
+    if(!e) e=RegSetValueExA(k,"Characteristics",0,REG_DWORD,&out->characteristics,4);
+    if(!e && dn) e=RegSetValueExA(k,"DriverDesc",0,REG_SZ,out->display,(DWORD)dn+1);
+    RegCloseKey(k);
+    w32_diag("ndhelper","notify-install",e?"failed":"ended");
+    return e?NCX_E_FAIL:NCX_S_OK;
+}
+static ncx_hresult n_deinstall(void *ctx,const struct ncx_component_desc *d)
+{ (void)ctx;return RegDeleteKeyA(HKEY_LOCAL_MACHINE,d->param_key)?NCX_E_FAIL:NCX_S_OK; }
+/* The driver is not running during its installation: the reconfiguration
+ * is recorded; the protocol reads the new values when it binds. */
+static ncx_hresult n_reconfig(void *ctx,uint32_t layer,const char *upper,const char *lower,const void *data,uint32_t bytes)
+{ (void)ctx;(void)layer;(void)upper;(void)lower;(void)data;(void)bytes;w32_diag("ndhelper","notify-reconfig","ended");return NCX_S_OK; }
+typedef int32_t (W32API *class_object_fn)(const GUID *,const GUID *,void **);
+typedef int32_t (W32API *create_fn)(void *,void *,const GUID *,void **);
+typedef uint32_t (W32API *release_fn)(void *);
+static void notify_finish(const char *what,uint32_t status,HMODULE module,int com)
+{
+    w32_diag("ndhelper",what,status?"failed":"ended");
+    if(module) FreeLibrary(module);
+    if(com) CoUninitialize();
+    ExitProcess(status);
+}
+static void notify_run(void)
+{
+    HANDLE f=CreateFileA(run.command.list,GENERIC_READ,FILE_SHARE_READ,0,OPEN_EXISTING,0,0);
+    if(!f || f==INVALID_HANDLE_VALUE) notify_finish("notify-list",3,0,0);
+    DWORD got=0;BOOL ok=ReadFile(f,list_text,NCX_LIST_MAX+1,&got,0);CloseHandle(f);
+    if(!ok || got>NCX_LIST_MAX || ncx_list_parse(list_text,got,&notify_list)) notify_finish("notify-list",3,0,0);
+    struct ncx_ops ops={0,n_alloc,n_free,n_open,n_widen,n_narrow,n_install,n_deinstall,n_reconfig};
+    if(ncx_session_init(&notify_session,&ops,notify_list.component,notify_list.count)) notify_finish("notify-list",3,0,0);
+    if(capture(W32R_CAPTURE_JOIN,0,run.command.token,NDH_TOKEN)) notify_finish("join",2,0,0);
+    /* The class installer's own part first (the INF's registry), then the
+     * notify object (Windows XP netcfgx: the component's INF sections, then
+     * INetCfgComponentSetup::Install). A removal runs the object first and
+     * then removes the component's keys. */
+    if(!run.command.removal && (capture(W32R_CAPTURE_PHASE,DIF_REGISTER_COINSTALLERS,0,0) || capture(W32R_CAPTURE_PHASE,DIF_INSTALLDEVICE,0,0)))
+        notify_finish("notify-registry",1,0,0);
+    int com=CoInitialize(0)>=0;
+    HMODULE module=LoadLibraryA(run.command.dll[0]);
+    if(!module) notify_finish("load-dll",2,0,com);
+    class_object_fn get=(class_object_fn)GetProcAddress(module,"DllGetClassObject");
+    if(!get) notify_finish("entry-point",2,module,com);
+    struct ncx_guid clsid;void *factory=0,*object=0;
+    if(!ncx_guid_parse(run.command.clsid,&clsid) || get((const GUID *)(const void *)&clsid,(const GUID *)(const void *)&NCX_IID_IClassFactory,&factory)<0 || !factory)
+        notify_finish("class-object",2,module,com);
+    int32_t made=((create_fn)(*(void *const *const *)factory)[3])(factory,0,(const GUID *)(const void *)&NCX_IID_IUnknown,&object);
+    ((release_fn)(*(void *const *const *)factory)[2])(factory);
+    if(made<0 || !object) notify_finish("create-instance",2,module,com);
+    struct ncx_trace trace;
+    ncx_hresult outcome=run.command.removal?ncx_run_remove(&notify_session,object,&trace):
+                                            ncx_run_install(&notify_session,object,NCX_NSF_POSTSYSINSTALL,&trace);
+    ((release_fn)(*(void *const *const *)object)[2])(object);
+    if(outcome>=0 && run.command.removal && capture(W32R_CAPTURE_PHASE,DIF_REMOVE,0,0)) outcome=NCX_E_FAIL;
+    notify_finish(run.command.removal?"unnotify":"notify",outcome<0?1:0,module,com);
+}
 void W32API entry(void)
 {
     if(ndh_parse(GetCommandLineA(),&run.command)) finish("command-line",2);
+    if(run.command.notify) notify_run();
     /* The view first: every registry request from here on is the capture's. */
     if(capture(W32R_CAPTURE_JOIN,0,run.command.token,NDH_TOKEN)) finish("join",2);
     /* Each DLL as SetupAPI loads it (Wine call_coinstallers: LoadLibrary,

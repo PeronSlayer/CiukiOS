@@ -44,6 +44,38 @@ static int next(const char **at,char *out,size_t cap)
     out[n]=0;*at=p;return 1;
 }
 static void copy(char *to,const char *from) { size_t i=0;for(;from[i];i++) to[i]=from[i];to[i]=0; }
+static int same(const char *a,const char *b) { size_t i=0;while(a[i] && a[i]==b[i]) i++;return !a[i] && !b[i]; }
+static int token_parse(const char **at,uint8_t token[NDH_TOKEN])
+{
+    char word[2*NDH_TOKEN+2];
+    if(next(at,word,sizeof(word))!=1 || length(word)!=2*NDH_TOKEN) return 0;
+    for(unsigned i=0;i<NDH_TOKEN;i++) {
+        int h=hex(word[2*i]),l=hex(word[2*i+1]);if(h<0 || l<0) return 0;
+        token[i]=(uint8_t)(h<<4|l);
+    }
+    return 1;
+}
+/* "{8-4-4-4-12}" hex digits, either case (StringFromGUID2 writes upper case). */
+static int clsid_ok(const char *s)
+{
+    if(length(s)!=38 || s[0]!='{' || s[37]!='}') return 0;
+    for(unsigned i=1;i<37;i++) {
+        if(i==9 || i==14 || i==19 || i==24) { if(s[i]!='-') return 0;continue; }
+        char c=s[i];if(hex(c)<0 && !(c>='A' && c<='F')) return 0;
+    }
+    return 1;
+}
+static int parse_notify(const char *at,unsigned verb,struct ndh_command *out)
+{
+    char word[NDH_PATH];
+    out->notify=verb;out->removal=verb==2;
+    if(!token_parse(&at,out->token)) return NDH_BAD_TOKEN;
+    if(next(&at,out->dll[0],sizeof(out->dll[0]))!=1 || !path_ok(out->dll[0])) return NDH_BAD_ARGUMENT;
+    if(next(&at,out->clsid,sizeof(out->clsid))!=1 || !clsid_ok(out->clsid)) return NDH_BAD_ARGUMENT;
+    if(next(&at,out->list,sizeof(out->list))!=1 || !path_ok(out->list)) return NDH_BAD_ARGUMENT;
+    if(next(&at,word,sizeof(word))) return NDH_BAD_COUNT;
+    out->count=1;return NDH_OK;
+}
 int ndh_parse(const char *line,struct ndh_command *out)
 {
     if(!line || !out) return NDH_BAD_SYNTAX;
@@ -52,6 +84,8 @@ int ndh_parse(const char *line,struct ndh_command *out)
     const char *at=line;char word[NDH_PATH];
     if(next(&at,word,sizeof(word))!=1) return NDH_BAD_SYNTAX;              /* the program */
     if(next(&at,word,sizeof(word))!=1) return NDH_BAD_SYNTAX;
+    /* Round 31: the notify-object verbs. */
+    if(same(word,"notify") || same(word,"unnotify")) return parse_notify(at,word[0]=='u'?2u:1u,out);
     const char *install="install",*remove="remove";size_t i=0,k=0;
     while(install[i] && word[i]==install[i]) i++;
     while(remove[k] && word[k]==remove[k]) k++;
@@ -93,6 +127,16 @@ size_t ndh_format(const char *program,const struct ndh_command *c,char *out,size
 {
     if(!program || !c || !out || !cap || cap>NDH_COMMAND) return 0;
     out[0]=0;
+    if(c->notify) {
+        char token[2*NDH_TOKEN+1];static const char hexd[]="0123456789abcdef";
+        for(unsigned i=0;i<NDH_TOKEN;i++) { token[2*i]=hexd[c->token[i]>>4];token[2*i+1]=hexd[c->token[i]&15]; }
+        token[2*NDH_TOKEN]=0;
+        size_t at=0;
+        if(c->notify>2 || !path_ok(program) || !path_ok(c->dll[0]) || !clsid_ok(c->clsid) || !path_ok(c->list) ||
+           !put(out,cap,&at,program) || !put(out,cap,&at,c->notify==2?"unnotify":"notify") || !put(out,cap,&at,token) ||
+           !put(out,cap,&at,c->dll[0]) || !put(out,cap,&at,c->clsid) || !put(out,cap,&at,c->list)) { out[0]=0;return 0; }
+        return at;
+    }
     if(!path_ok(program) || !instance_ok(c->instance) || c->removal>1 || (!c->removal && !path_ok(c->inf)) ||
        !c->count || c->count>NDH_HELPERS) return 0;
     char token[2*NDH_TOKEN+1];static const char digits[]="0123456789abcdef";

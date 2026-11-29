@@ -259,6 +259,10 @@ MAP = {
         'CIUKI_SYS_MAILSLOT': ('live process; global mailslot names; own ends only', 'tests/host/proc/mailslot_test.c::mailslot_security'),
         # fx-kmod K1 (KM13): the driver control request; the kernel owns the request after submission.
         'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
+        # fx-ndis round 31 (lead decision 4): an NDIS driver's NdisMRegisterDevice control device;
+        # handles are bound to the opening process (EBADF for any other) and closed at its exit.
+        'CIUKI_SYS_NDIS_DEVICE': ('administrator or SYSTEM (as call 106); handles bound to the opening process',
+                                  'tests/host/ndis/r31_control_device.inc::r31_ioctl(k,8,buffered,in,2,out,2,&io)==-EBADF'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),

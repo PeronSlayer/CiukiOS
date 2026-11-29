@@ -53,6 +53,14 @@ struct rb_ndp_capture {
     struct ndp_reg_io view_io,reference_io;
     char instance[96],device[128],service[128],eventlog[128];
     char class_key[96],driver_key[104],driver_value[48];
+    /* fx-ndis round 31 (lead decision 3): a protocol package's session. Its
+     * HKR is the network component key (Control\\Network\\{NetTrans}\\
+     * {instance}; see names()), it has no devnode (device empty); binding is its
+     * per-binding parent (Services\\<service>\\Parameters\\Adapters) and
+     * slot[] the virtual adapter slots its notify object may install. */
+    int component;
+    char binding[160];
+    char slot_guid[NDP_VIRTUAL_SLOTS][39],slot_key[NDP_VIRTUAL_SLOTS][112];
     uint32_t difs[NDC_DIF_MAX];
     struct ndp_capture *record;
 };
@@ -166,12 +174,27 @@ static void names(struct rb_ndp_capture *s)
     snprintf(s->class_key,sizeof(s->class_key),"System\\CurrentControlSet\\Control\\Class\\%s",guid);
     snprintf(s->driver_key,sizeof(s->driver_key),"%s\\0000",s->class_key);
     snprintf(s->driver_value,sizeof(s->driver_value),"%s\\0000",guid);
+    if(s->base->tail.kind==NDP_KIND_PROTOCOL) {
+        /* The component's instance key below its class key, as Windows
+         * 2000/XP's network class installer creates it for a NetTrans
+         * component (NetCfgInstanceId names its instance GUID); ReactOS
+         * 0.4.15 netcfgx reads Control\\Network\\{class}\\{instance},
+         * whose subkeys (Ndi\\Interfaces) exceed the 128-byte key paths of
+         * the package formats. */
+        s->component=1;s->instance[0]=s->device[0]=s->driver_value[0]=0;
+        snprintf(s->binding,sizeof(s->binding),"%s\\Parameters\\Adapters",s->service);
+        for(unsigned n=0;n<NDP_VIRTUAL_SLOTS;n++) {
+            char number[5];ndp_virtual_slot(s->base->package,n,s->slot_guid[n],number);
+            snprintf(s->slot_key[n],sizeof(s->slot_key[n]),"System\\CurrentControlSet\\Control\\Class\\%s\\%s",NET_GUID,number);
+        }
+    }
 }
 /* The device before its driver is installed: Wine's SetupDiOpenDeviceInfoW
  * needs the instance key with ClassGUID; create_device writes ClassGUID and
  * Class (SetupDiClassNameFromGuidW reads the class key's Class value). */
 static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
+    if(s->component) return 0;      /* round 31: a network component has no devnode */
     const struct ndp_manifest *m=s->base;const struct ndp_device *d=&m->device;
     uint8_t hw[NDP_DATA],cp[NDP_DATA];uint32_t hn,cn;char location[64];
     int e=pci_ids(d,hw,&hn,cp,&cn);
@@ -198,7 +221,7 @@ static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *
 static uint32_t coinstallers_value(const struct ndp_manifest *m,uint32_t phase,uint8_t value[COINSTALLERS_BYTES],unsigned *count)
 {
     char entry[NDP_HELPERS][136];const char *list[NDP_HELPERS];unsigned n=0;
-    for(unsigned i=0;i<m->helper_count;i++) if(ndp_helper_phases(m,i)&phase) {
+    for(unsigned i=0;i<m->helper_count;i++) if((ndp_helper_phases(m,i)&phase) && (int)i!=ndp_notify_helper(m)) {
         snprintf(entry[n],sizeof(entry[n]),"%s,%s",ndp_destination_name(m,m->helpers[i].file),m->helpers[i].entry);list[n]=entry[n];n++;
     }
     *count=n;
@@ -212,11 +235,23 @@ static int synth_register(const struct rb_ndp_capture *s,const struct ndp_reg_io
     uint32_t n=coinstallers_value(m,NDP_HELPER_REGISTERED,value,&count);
     int e=0;
     if(count) { if(!n) return -E2BIG;e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n); }
-    if(!e) e=put_string(io,s->device,"Driver",s->driver_value);
+    if(!e && !s->component) e=put_string(io,s->device,"Driver",s->driver_value);
     return e;
 }
 static int private_target(const struct rb_ndp_capture *s,const char *key,char out[128])
 {
+    /* Round 31: a protocol's per-binding values and its virtual slots. */
+    if(s->component && !strncmp(key,NDP_VIEW_BINDING,8)) {
+        int n=snprintf(out,128,"%s%s%s",s->binding,key[8]?"\\":"",key+8);
+        return n<0 || n>=128?-E2BIG:0;
+    }
+    if(s->component && !strncmp(key,NDP_VIEW_INSTANCE,9)) {
+        for(unsigned i=0;i<NDP_VIRTUAL_SLOTS;i++) if(!strncmp(key+9,s->slot_guid[i],38) && (!key[47] || key[47]=='\\')) {
+            int n=snprintf(out,128,"%s%s",s->slot_key[i],key+47);
+            return n<0 || n>=128?-E2BIG:0;
+        }
+        return -EINVAL;
+    }
     const char *base=!strncmp(key,"adapter/",8)?DRIVER_KEY:!strncmp(key,"service/",8)?s->service:
                      !strncmp(key,"eventlog/",9)?s->eventlog:!strncmp(key,"device/",7)?s->device:NULL;
     if(!base) return -EINVAL;
@@ -253,15 +288,26 @@ static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_i
     uint8_t h[32];sha256(m->seal,32,h);
     snprintf(instance_id,sizeof(instance_id),"{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
              h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],h[9],h[10],h[11],h[12],h[13],h[14],h[15]);
+    /* Round 31: a network component's key holds ComponentId, Description
+     * and NetCfgInstanceId where an adapter's driver key holds
+     * MatchingDeviceId and DriverDesc (ReactOS 0.4.15 netcfgx
+     * EnumClientServiceProtocol reads ComponentId, Description,
+     * Characteristics and Ndi\\Service there); it has no devnode. */
+    if(s->component) {
+        char guid[39];ndp_component_guid(m->package,guid);
+        if(!e) e=put_string(io,DRIVER_KEY,"ComponentId",match);
+        if(!e) e=put_string(io,DRIVER_KEY,"Description",m->name);
+        if(!e) e=put_string(io,DRIVER_KEY,"NetCfgInstanceId",guid);
+    } else
     if(!e) e=put_string(io,DRIVER_KEY,"DriverDesc",m->name);
     if(!e) e=put_string(io,DRIVER_KEY,"ProviderName",m->provider);
     if(!e) e=put_string(io,DRIVER_KEY,"DriverDate",date);
     if(!e && version[0]) e=put_string(io,DRIVER_KEY,"DriverVersion",version);
-    if(!e) e=put_string(io,DRIVER_KEY,"MatchingDeviceId",match);
+    if(!e && !s->component) e=put_string(io,DRIVER_KEY,"MatchingDeviceId",match);
     if(!e) e=put_string(io,DRIVER_KEY,"InfPath",m->inf);
     if(!e) e=put_string(io,DRIVER_KEY,"InfSection",m->install);
-    if(!e) e=put_string(io,DRIVER_KEY,"NetCfgInstanceId",instance_id);
-    if(!e) e=put_string(io,s->device,"Service",m->service);
+    if(!e && !s->component) e=put_string(io,DRIVER_KEY,"NetCfgInstanceId",instance_id);
+    if(!e && !s->component) e=put_string(io,s->device,"Service",m->service);
     if(!e) e=put_dword(io,s->service,"Type",1);
     if(!e) e=put_dword(io,s->service,"Start",3);
     if(!e) e=put_dword(io,s->service,"ErrorControl",1);
@@ -282,7 +328,7 @@ static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_i
         uint32_t n=coinstallers_value(m,NDP_HELPER_INSTALLED,value,&count),r=coinstallers_value(m,NDP_HELPER_REGISTERED,registered,&before);
         if(count && !n) e=-E2BIG;
         else if(count && (removal || n!=r || memcmp(value,registered,n))) e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n);
-        if(!e && removal) e=put_string(io,s->device,"Driver",s->driver_value);
+        if(!e && removal && !s->component) e=put_string(io,s->device,"Driver",s->driver_value);
     }
     return e;
 }
@@ -312,7 +358,8 @@ static int remove_tree(const struct ndp_reg_io *io,const char *key)
  * "removes the device from the system"): the instance and driver keys. */
 static int synth_remove(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
-    int e=remove_tree(io,s->device);
+    int e=s->component?0:remove_tree(io,s->device);
+    /* Round 31: a component's key; its notify object removed its own values. */
     return e?e:remove_tree(io,DRIVER_KEY);
 }
 static void shadow_subject(struct rb_broker *b,struct wr_ndp_batch *batch,const struct rb_identity *c)
@@ -457,11 +504,20 @@ static int emit(void *ctx,const struct wr_ndp_delta *d)
 {
     struct emitter *x=ctx;struct rb_ndp_capture *s=x->s;struct dp_capture_builder *r=x->r;
     const char *rest=NULL,*view=NULL;
+    char slot_rest[128];
     if(d->root==NDP_HKLM) {
-        if(below(d->key,s->device,&rest)) view="device/";
+        if(s->device[0] && below(d->key,s->device,&rest)) view="device/";
         else if(below(d->key,DRIVER_KEY,&rest)) view="adapter/";
-        else if(below(d->key,s->eventlog,&rest)) view="eventlog/";
-        else if(below(d->key,s->service,&rest)) view="service/";
+        /* Round 31: the per-binding keys and the virtual slots a notify
+         * object filled (instance/<GUID>[\\<path>]). */
+        else if(s->component && below(d->key,s->binding,&rest) && *rest) view=NDP_VIEW_BINDING;
+        else if(s->component) for(unsigned i=0;i<NDP_VIRTUAL_SLOTS && !view;i++) if(below(d->key,s->slot_key[i],&rest)) {
+            int n=snprintf(slot_rest,sizeof(slot_rest),"%s%s%s",s->slot_guid[i],*rest?"\\":"",rest);
+            if(n<0 || (size_t)n>=sizeof(slot_rest)) return -E2BIG;
+            rest=slot_rest;view=NDP_VIEW_INSTANCE;
+        }
+        if(!view && below(d->key,s->eventlog,&rest)) view="eventlog/";
+        else if(!view && below(d->key,s->service,&rest)) view="service/";
     }
     /* A removal keeps only global changes: the device keys and the package's
      * private views go away with it (round 14, lead decision 5). */

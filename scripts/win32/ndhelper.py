@@ -5,7 +5,9 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCES = ('apps/ndhelper/main.c', 'apps/ndhelper/command.c', 'apps/ndhelper/dif.c')
+SOURCES = ('apps/ndhelper/main.c', 'apps/ndhelper/command.c', 'apps/ndhelper/dif.c',
+           # fx-ndis round 31: the notify-object run (INetCfg) and its component list.
+           'apps/ndhelper/netcfg.c', 'apps/ndhelper/netcfg_list.c')
 # The NTDLL cdecl exports the helper uses (sdk/win32/ntdll/ntdll.def).
 NTDLL = {'_w32_diag': 'w32_diag', '_w32_server_exchange': 'w32_server_exchange'}
 # Each stdcall import and its DLL: kernel32 (the authored builtin) and Wine's
@@ -15,7 +17,13 @@ DLLS = {'GetCommandLineA': 'kernel32', 'ExitProcess': 'kernel32', 'LoadLibraryA'
         'SetupDiCreateDeviceInfoList': 'setupapi', 'SetupDiOpenDeviceInfoA': 'setupapi',
         'SetupDiDestroyDeviceInfoList': 'setupapi', 'SetupDiGetDeviceInstallParamsA': 'setupapi',
         'SetupDiSetDeviceInstallParamsA': 'setupapi', 'SetupDiBuildDriverInfoList': 'setupapi',
-        'SetupDiSelectBestCompatDrv': 'setupapi'}
+        'SetupDiSelectBestCompatDrv': 'setupapi',
+        # fx-ndis round 31: the notify object's process (ole32 and advapi32
+        # are reused/authored builtins; kernel32 the authored one).
+        'CoTaskMemAlloc': 'ole32', 'CoTaskMemFree': 'ole32', 'CoInitialize': 'ole32', 'CoUninitialize': 'ole32',
+        'RegCreateKeyExA': 'advapi32', 'RegSetValueExA': 'advapi32', 'RegDeleteKeyA': 'advapi32',
+        'RegCloseKey': 'advapi32', 'MultiByteToWideChar': 'kernel32', 'WideCharToMultiByte': 'kernel32',
+        'CreateFileA': 'kernel32', 'ReadFile': 'kernel32', 'CloseHandle': 'kernel32'}
 
 
 def build(out):

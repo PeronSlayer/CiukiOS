@@ -1159,6 +1159,11 @@ enum ciuki_syscall {
      * number was free on `main` (ends at 101) and on every local branch
      * (the integration head ends at 105) when K1 landed. */
     CIUKI_SYS_DRIVER_CONTROL = 106,
+    /* fx-ndis round 31 (lead decision 4): an NDIS driver's control device
+     * (NdisMRegisterDevice). ebx = struct ciuki_ndis_device *, ecx = its
+     * size. 107 is reserved by fx-cardbus (CIUKI_SYS_PCCARD); 108 was the
+     * next free number on `main` and on the package line wt/beta-img53L. */
+    CIUKI_SYS_NDIS_DEVICE = 108,
 };
 /* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
  * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
@@ -1810,6 +1815,57 @@ struct ciuki_driver_control {
     char reason[48];       /* out: the KM10.8 reason */
 };
 _Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI");
+
+/* fx-ndis round 31 (lead decision 4; docs/design/ndis-user-host.md "Round
+ * 31: NdisMRegisterDevice"): call 108, the stand-alone control device an
+ * NDIS miniport or intermediate driver creates with NdisMRegisterDevice
+ * (\DosDevices\X, reached as \\.\X), as the Windows I/O manager serves
+ * CreateFile, DeviceIoControl and CloseHandle on it. Administrators and
+ * SYSTEM only (EPERM). The caller sets version, size, operation and:
+ *   OPEN: name (X, NUL-terminated, case-insensitive), access (the
+ *     DesiredAccess, e.g. GENERIC_READ|GENERIC_WRITE) and share
+ *     (FILE_SHARE_*); out: handle (process-local, nonzero) on success;
+ *   IOCTL: handle, code (the CTL_CODE; its TransferType selects METHOD_
+ *     BUFFERED, METHOD_IN_DIRECT, METHOD_OUT_DIRECT or METHOD_NEITHER, all
+ *     four as Windows defines them), input/input_bytes and output/
+ *     output_bytes (user addresses, each at most CIUKI_NDIS_DEVICE_BUFFER_MAX
+ *     bytes); out: output_written (the bytes written to output);
+ *   CLOSE: handle (IRP_MJ_CLEANUP then IRP_MJ_CLOSE; the handle goes even
+ *     when the driver fails them).
+ * Out for every operation: status (the NTSTATUS the driver returned, or the
+ * IoStatusBlock's after a pending request) and information (IoStatus.
+ * Information). Returns 0 when the request reached the driver (check
+ * status), or -1 with errno: ENOENT no such name, EBADF a handle that is not
+ * the caller's, EINVAL a malformed record, E2BIG a buffer over the maximum,
+ * EFAULT, EBUSY, EIO (the driver's host failed or was quarantined; a
+ * dispatch routine that does not return, or an IRP not completed, within
+ * CIUKI_NDIS_DEVICE_WAIT_MS stops the host as a fault). A process's handles
+ * are closed when it exits. */
+#define CIUKI_NDIS_DEVICE_VERSION 1u
+#define CIUKI_NDIS_DEVICE_OPEN 1u
+#define CIUKI_NDIS_DEVICE_IOCTL 2u
+#define CIUKI_NDIS_DEVICE_CLOSE 3u
+#define CIUKI_NDIS_DEVICE_NAME 64u
+#define CIUKI_NDIS_DEVICE_BUFFER_MAX 65536u
+#define CIUKI_NDIS_DEVICE_WAIT_MS 2000u
+struct ciuki_ndis_device {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;          /* CIUKI_NDIS_DEVICE_OPEN / IOCTL / CLOSE */
+    uint32_t handle;             /* out of OPEN; in for IOCTL and CLOSE */
+    char name[64];               /* OPEN: the \\.\ name, NUL-terminated */
+    uint32_t access;             /* OPEN: DesiredAccess */
+    uint32_t share;              /* OPEN: ShareAccess (FILE_SHARE_*) */
+    uint32_t code;               /* IOCTL: the I/O control code */
+    uint32_t input;              /* IOCTL: user address of the input buffer */
+    uint32_t input_bytes;
+    uint32_t output;             /* IOCTL: user address of the output buffer */
+    uint32_t output_bytes;
+    uint32_t status;             /* out: NTSTATUS */
+    uint32_t information;        /* out: IoStatus.Information */
+    uint32_t output_written;     /* out: bytes written to output */
+};
+_Static_assert(sizeof(struct ciuki_ndis_device) == 120, "NDIS control device ABI");
 
 /* fx-ndis round 27 (docs/design/ndis-user-host.md "Round 27"): the child
  * devices a WDM bus driver (an NDIS bus package, nvnetbus.sys) enumerated on
