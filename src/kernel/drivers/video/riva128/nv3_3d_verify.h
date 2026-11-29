@@ -6,6 +6,7 @@
 #ifndef CIUKI_NV3_3D_VERIFY_H
 #define CIUKI_NV3_3D_VERIFY_H
 #include <stdint.h>
+#include "../historical/dri_clip.h"
 
 #define NV3_3D_MAX_PAIRS 4096u
 /* FIFO byte offsets (riva_hw.h object layouts; sub-channel bases as riva_hw.c
@@ -43,6 +44,13 @@ struct nv3_3d_binding {
     unsigned ram_bytes;
     struct nv3_3d_surface front, back, depth;
     unsigned texture_offset, texture_bytes;
+    /* Round 19 (decision 1): the window clip authority of a windowed client (historical/dri_clip.h). Inactive: the
+     * leased full screen, exactly the earlier grammar. Active: whatever a triangle or a blit writes on the FRONT
+     * (screen) surface, bounding box or destination rectangle clipped by the hardware clip, has to lie inside ONE
+     * of the desktop's boxes (the hardware clip is re-judged at every draw, so a clip the stream set before the
+     * window moved cannot outlive its boxes); the client's own back buffer is not affected (the swap copies it
+     * through the clip into the screen). */
+    struct gpuhist_clip_set clip;
 };
 /* Hardware state the verifier tracks across streams of ONE binding. Start
  * zeroed; updated only when a whole stream verifies. */

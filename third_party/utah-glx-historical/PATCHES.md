@@ -88,9 +88,30 @@ One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_build_c
    `ciuki_riva_pixel` now serves planes 0-2 only, rows below the height only, and calls the
    client's plane refresh first.
 
+## Round 17 (2026-11-28)
+
+No further edit of the Utah sources (the build-copy patch count stayed at five in this round; round 18 adds two). Platform glue, listed
+here because decision 2 of round 15 asked for it to be named as glue and not as a change to Utah:
+
+- `sdk/utah-historical/riva_gl.{h,c}`: the module-private emulation of the XFree86 3.3 server for WGL
+  (owner decision of round 17: CiukiOS has no X11 GLX clients, no embedding server, no xddx bridge).
+  It fills the records the unmodified GLX layer reads (screen, depth, visual, window with one clip
+  rectangle, client, colormap, pixmaps, scratch GCs with the four GC operations the XSMesa layer calls,
+  and the `GlxDriverSyms` services), runs the original `GlxExtensionInit` chipset selection per session,
+  and creates visuals as `GLFinalizeVisuals` does (`ximage_flag` true: the XImage back buffer that
+  `RivaCreateImage` serves from the leased plane). A software fallback (Mesa's rasterizer with a stencil
+  test, stippling) therefore reaches the plane through `GetPixel/PutPixel` (back) and the GC operations
+  (front), both through the checked `ciuki_riva_pixel`.
+- `sdk/utah-historical/riva_module.c`: the `cm_*` boundary of `ciukigl-riva128.dll` (opengl32's module
+  contract) over `riva_gl.c` and the DRM client of round 16; `build.py` generates `riva_procs.c`, the
+  table behind `cm_get_proc`, from the functions the Mesa 3.2 core defines (`gl[A-Z]*`).
+- `riva_glue.c` counts FIFO pairs, triangle triggers and CPU pixel accesses (`ciuki_riva_glue_stats`)
+  for `cm_get_cost`; `riva_client.c` completes the CPU-written planes and texels at `idle`.
+
 ## Files of the port that are CiukiOS code
 
-- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`
+- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`,
+  since round 17 `riva_gl.{h,c}` and `riva_module.c` (the module's server emulation and `cm_*` boundary),
   and, since round 16, the client frontend `riva_client.{h,c}` (shadow coherence), `riva_wire.{h,c}` and
   `riva_drm.h` (the CiukiOS render3d DRM exchange; `riva_wire.h` repeats the kernel's numbers, a host test compares);
 - `src/kernel/drivers/video/riva128/nv3_3d_drm.{h,c}` (render3d backend and DRM driver, `RIVA128.CKM`);
@@ -98,7 +119,8 @@ One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_build_c
   `nv3_3d_exec.{h,c}` and `nv3_3d_owner.{h,c}` + `gl3d.h` (D5 verifier, ordered
   executor and the retained 3D session; packaged in `RIVA128.CKM`);
 - `tests/host/gpuhist_utah_test.c`, `nv3_3d_verify_test.c`,
-  `test_gpuhist_utah.py`.
+  `test_gpuhist_utah.py`, and since round 17 `riva_chip_model.h`, `riva_kernel_model.h`,
+  `riva_module_test.c`, `riva_wgl_test.c`, `test_riva_module.py`.
 
 ## XFree86 4.1.0 hardware layer (vendored, byte-identical)
 
@@ -113,3 +135,39 @@ PGRAPH tables (compared entry by entry: identical, including the 3D objects
 0x80000005, 0x80000006 and 0x80000013) but dropped the `Tri03` FIFO pointer and
 `SetSurfaces3D`, which `riva_glue.c` and the verifier now reconstruct from the
 4.1.0 originals.
+
+## Round 18 (2026-11-28)
+
+Two more counted build-copy edits (`sdk/utah-historical/build.py`, `patch_server_layer`), lead decision 6
+of round 18 (a GL driver must not install process signal handlers under WGL):
+
+6. `serverglx/glxmesa.c` `glxInitLogs`: `OldSignalHandler = signal(SIGSEGV,glxSignalHandler);` becomes
+   `OldSignalHandler = SIG_DFL;`. Upstream hooked SIGSEGV of the X server to flush a debug log (stolen
+   from the mga driver, as its own comment says) and chained to the previous handler; the module's
+   `log_*` macros are empty (`GLX_LOG` undefined), so the handler was never useful and, inside a game
+   process, it replaced the game's own handler for SIGSEGV. `glxSignalHandler` stays defined and unused.
+7. `serverglx/glx_config.c` `glx_readconf`: the `Cannot open /etc/glx.conf: ...` message on stderr is
+   removed; the return value (`CONFIG_NOTREAD`) and every other message are unchanged. The file does not
+   exist on CiukiOS and the message was printed at each session start.
+
+The build-copy patch count is now seven (the five of rounds 14-16 and these). `signal` leaves the list of
+libc externals the closure may reference (`build.py` `LIBC`), so the native and PE target builds and the
+host build refuse any later reference to it.
+
+## Round 20 (2026-11-28)
+
+One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_point_clip`), found by the windowed host test of the
+Riva 128 module under AddressSanitizer:
+
+8. `nv/riva_prim.c`, `RivaPoints3D03`, `RivaAAPoints3D03`, `RivaPoints3D05`, `RivaAAPoints3D05`: `pclipRect++` sits inside
+   the per-POINT loop, so with one clip rectangle every point after the first intersects with the memory behind the
+   window's clip list (a garbage rectangle: wrong clipping, and a heap over-read once the window record is its own
+   allocation). The clip rectangle has to advance once per rectangle: the increment is removed from the four per-point
+   bodies and the four outer loops (`while (nclipRects--)`, the ones that read "Iterate throught all points") become
+   `for (; nclipRects > 0; --nclipRects, ++pclipRect)`. The line and triangle functions of the same file already advance per
+   rectangle and are unchanged. The build-copy patch count is now eight.
+
+CiukiOS code of the round: `riva_glue.c` replays the surfaces, the triangle object's state and the clip at the head of every
+stream of a windowed session (the kernel forgets them after each request) and never ends a stream between the two
+triangles of a point or line quad; `riva_gl.c` gives each window context a server window record that is the drawable's own
+box; `riva_wire.c`/`riva_module.c` open, present and rebind windowed sessions.

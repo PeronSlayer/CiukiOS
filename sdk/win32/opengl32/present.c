@@ -25,6 +25,7 @@ static struct {
   void(W32API *release)(uintptr_t);
   void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
   int32_t(W32API *gl_window)(DWORD, DWORD, DWORD *); /* fx-glwindow, optional */
+  BOOL(W32API *display_mode)(DWORD *);               /* fx-gpuhist round 21: width, height, bpp of the desktop, optional */
 } user;
 static struct {
   DWORD(W32API *presenter)(BOOL);
@@ -62,7 +63,9 @@ static void bind_user(void) {
   extern void w32_user_display_release(uintptr_t);
   extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
   extern int32_t w32_user_gl_window(DWORD, DWORD, DWORD *) __attribute__((weak));
+  extern BOOL w32_user_display_mode(DWORD *) __attribute__((weak));
   user.gl_window = w32_user_gl_window;
+  user.display_mode = w32_user_display_mode;
   user.target = w32_user_gl_target;
   user.damage = w32_user_gl_damage;
   user.lease = w32_user_display_lease;
@@ -78,7 +81,13 @@ static void bind_user(void) {
   user.release = GetProcAddress(m, "w32_user_display_release");
   user.presented = GetProcAddress(m, "w32_user_display_presented");
   user.gl_window = GetProcAddress(m, "w32_user_gl_window");
+  user.display_mode = GetProcAddress(m, "w32_user_display_mode");
 #endif
+}
+/* fx-gpuhist round 21: the desktop's mode (width, height, bits per pixel) as USER reports it; 0 when USER has none. */
+int gl_screen_mode(DWORD *out) {
+  bind_user();
+  return user.display_mode && user.display_mode(out);
 }
 int gl_target(HDC dc, unsigned *w, unsigned *h, unsigned *window) {
   DWORD dw = 0, dh = 0;
@@ -227,11 +236,16 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
     /* fx-glwindow: a window's GPU region authorises the DRM client instead
      * of a lease (the X.Org DRI1 drawable); its region is the GL target. */
     DWORD out[4]={0,0,0,0};
-    if(user.gl_window && !c->sw.rgb565 && values[0]==c->sw.width && values[1]==c->sw.height &&
+    /* fx-gpuhist round 21 (lead decision 1): a 15/16-bit desktop takes the window branch for a family whose
+     * hardware renders at the desktop's own depth and format (the kernel admits no other 16-bit mode for it:
+     * gl_module_family_555, as Windows 98's ViRGE and Riva 128 ICDs drew windows at the desktop depth). The
+     * request names the context's format, 16 there. A family that does not say so keeps the software provider. */
+    if(user.gl_window && values[0]==c->sw.width && values[1]==c->sw.height &&
+       (!c->sw.rgb565 || gl_mesa_window_16bit_family(c)) &&
        !user.gl_window(c->dc,1,out) && out[0] && out[2]==c->sw.width && out[3]==c->sw.height) {
       gl_mesa_lease_refusal=0; c->mesa_window=1;
       *args_out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=out[0],
-          .generation=out[1],.width=out[2],.height=out[3],.format=32,.levels=c->depth_bits};
+          .generation=out[1],.width=out[2],.height=out[3],.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
       return 1;
     }
     gl_mesa_lease_refusal="window"; return 0;
@@ -245,7 +259,17 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
    * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual);
    * scanning it out on a x1r5g5b5 mode would show wrong colours. Such a
    * mode keeps the CPU provider, whose present packs 5:5:5. */
-  if(dd_lease_555(&lease)) { gl_mesa_lease_refusal="format"; return 0; }
+  /* fx-gpuhist round 17: except for a family whose own buffers are 5:5:5 (the Riva 128, mesa.c). The
+   * plain host model of the older tests has no adapter (mesa.c is empty there): the refusal stands. */
+#ifdef W32_HOST_MODEL
+  extern int gl_mesa_lease_555_family(unsigned,unsigned) __attribute__((weak));
+  if(dd_lease_555(&lease) && (!gl_mesa_lease_555_family || !gl_mesa_lease_555_family(lease.width,lease.height))) {
+#else
+  extern int gl_mesa_lease_555_family(unsigned,unsigned);
+  if(dd_lease_555(&lease) && !gl_mesa_lease_555_family(lease.width,lease.height)) {
+#endif
+    gl_mesa_lease_refusal="format"; return 0;
+  }
   gl_mesa_lease_refusal=0;
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,

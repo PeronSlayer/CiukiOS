@@ -7,15 +7,6 @@
 #include <ciuki/kernel.h>
 
 #define POOL_PAGE 4096u
-struct gpuhist_dma_allocation {
-    struct gpuhist_dma_allocation *next;
-    void *raw;
-    void *address;
-    size_t bytes;
-    size_t charge;
-    uint32_t raw_bus, bus, pages;
-    bool dma;
-};
 
 int gpuhist_dma_pool_bind_platform(struct gpuhist_dma_pool *pool,
                                   const struct linuxdrm_platform *p, size_t budget)

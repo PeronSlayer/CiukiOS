@@ -277,3 +277,10 @@ requirements from cpp, alongside the existing depth-16/16-bpp path. The
 shared GLX binding distinguishes alpha bits from X visual depth, following
 the original shared server. This does not supply missing physical D5,
 resource authority, XP flow control or client runtime admission.
+
+Round 18 (2026-11-28, lead decision 4): `trident_dri.c` `TRIDENTDRIScreenInit` places the back buffer at
+`videoRam*1024 - 2*B - 4096` and the depth buffer at `videoRam*1024 - B - 4096` (B = displayWidth * bpp/8 * virtualY).
+The arithmetic keeps the last page free and never overlaps back with depth, but it does not check against the
+front buffer: when 2*B + 4096 exceeds the memory that is left above the visible plane the back buffer overlaps it.
+The upstream bytes are unchanged; `src/kernel/drivers/video/historical/trident_layout.c` evaluates the same
+formulas on the live mode with 64-bit intermediates and refuses (no 3D context) where back < the visible bytes.

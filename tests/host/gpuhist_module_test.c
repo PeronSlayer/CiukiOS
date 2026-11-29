@@ -583,10 +583,15 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
     }
     unsigned before_controls = controls, before_sends = sends;
     if (!scenario || (scenario >= 34 && scenario <= 36)) {
-        /* The three original formulas determine where y=0 lands after flip. */
-        unsigned pitch = depth ? draw.w * 2u :
-            (back ? ((draw.w + 31u) & ~31u) : (unsigned)screen->fbWidth) * rb.cpp;
-        unsigned first = rb.offset + (draw.h - 1u) * pitch;
+        /* The three original formulas determine where y=0 lands after flip. Round 20: the back plane has the
+         * screen's pitch (one geometry for the engine, the kernel's planes and these spans; the original
+         * ((w + 31) & ~31) window pitch is patched out, PATCHES.md), so back and front rows share it. */
+        (void)back;
+        unsigned pitch = depth ? draw.w * 2u : (unsigned)screen->fbWidth * rb.cpp;
+        /* round 20: the 16 bit depth spans index rows by the renderbuffer's own pitch (the original
+         * `_y*dPriv->w*2` is patched to the plane pitch, `pitch` of LOCAL_DEPTH_VARS); the transport's bound
+         * below stays the original conservative w*2 row */
+        unsigned first = rb.offset + (draw.h - 1u) * (depth ? (unsigned)rb.pitch : pitch);
         if (!depth && !back) first += draw.x * rb.cpp + draw.y * pitch;
         screen->fbSize = rb.offset + (draw.h - 1u) * pitch + draw.w * rb.cpp + 1024;
         if (!depth && !back) screen->fbSize += draw.x * rb.cpp + draw.y * pitch;
@@ -1041,11 +1046,18 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
             zcopy[i] = (struct gpuhist_trident_pair){pairs[i].reg, pairs[i].value, pairs[i].width};
         assert(!gpuhist_trident_verify(&zb, zcopy, sink.count));
         assert(pairs[3].reg == 0x2144 && (pairs[3].value & (1u << 26)) && pairs[4].reg == 0x21d8);
-        /* Fog is outside the documented grammar: Mesa's software path, whose
-         * CPU access has no bound owner in this fixture. */
+        /* fx-tridentxp round 3: fog is the vendor ICD's CPU fog of the vertex
+         * colours (untextured), so a fogged Z triangle is still one record. */
+        sink.count = 0;
         glEnable(GL_FOG);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_FOG);
+        assert(glGetError() == GL_NO_ERROR && !sink.error && sink.count == 20);
+        /* A colour logic op is outside the documented grammar: Mesa's software
+         * path, whose CPU access has no bound owner in this fixture. */
+        glEnable(GL_COLOR_LOGIC_OP);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_COLOR_LOGIC_OP);
     } else
         glDrawArrays(GL_TRIANGLES, 0, 3);
     assert(glGetError() == GL_INVALID_OPERATION);

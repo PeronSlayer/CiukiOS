@@ -435,6 +435,18 @@ static void run_scene(const char *s)
         GLF(o_TexCoord2f, pf_ff)(0, 1); GLF(o_Vertex3f, pf_fff)(0, 1, -8);
         GLF(o_End, pf_v)();
         GLF(o_Disable, pf_e)(GL_DEPTH_TEST);
+    } else if (!strcmp(s, "fog2") || !strcmp(s, "fogexp2")) {
+        /* round 3: what register 0x2c14 carries (linear start/end, exp density) and the fog colour */
+        ortho_setup();
+        GLF(o_Enable, pf_e)(GL_FOG);
+        GLF(o_Fogi, pf_ei)(GL_FOG_MODE, s[3] == '2' ? GL_LINEAR : GL_EXP);
+        GLF(o_Fogf, pf_ef)(GL_FOG_START, 0.25f);
+        GLF(o_Fogf, pf_ef)(GL_FOG_END, 2.0f);
+        GLF(o_Fogf, pf_ef)(GL_FOG_DENSITY, 0.75f);
+        float col[4] = { 0.125f, 0.75f, 1.0f, 0.5f };
+        ((void (W32 *)(GLenum, const GLfloat *))dispatch[o_Fogfv])(GL_FOG_COLOR, col);
+        tri(-0.5f, 0.0f, 0.5f);
+        GLF(o_Disable, pf_e)(GL_FOG);
     } else if (!strcmp(s, "fogexp")) {
         ortho_setup();
         GLF(o_Enable, pf_e)(GL_FOG);

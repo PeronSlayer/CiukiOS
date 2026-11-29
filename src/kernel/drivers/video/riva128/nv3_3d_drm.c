@@ -14,9 +14,15 @@
  *             VRAM through the kernel's own view: the client has no mapping of VRAM
  *             (the same rule as Savage's CIUKI_DRM_UPLOAD/READ).
  *   CLOSE/stop   revoke, idle proof, 2D hand-back, claim release, then the marker.
- * Windowed drawables are refused (no present_window): the swap of this module is the
- * original Utah blit through the verified stream into the leased full-screen front
- * buffer. Docs: docs/design/gpu-historical-ports.md, "Round 16". */
+ * A lease client's swap is the original Utah blit through the verified stream into the leased
+ * full-screen front buffer. Round 19 (lead decision 1): a window drawable's OPEN that asks for it
+ * (RIVA128_DRM_OPEN_WINDOWED in `resource`) is a windowed session: the desktop's boxes of the window
+ * reach the verifier (render3d_backend drm_window_clip, called under the drawable lock before every
+ * CONTROL), the client's swap is PRESENT_WINDOW (the kernel composes the back-plane copy into each
+ * box), every windowed request ends by giving the 2D objects back to the desktop, and the screen plane
+ * is not transferable. An OPEN of a window without the request stays refused (EOPNOTSUPP), so a client
+ * that does not know windows (the module of rounds 16-18) keeps the software provider for them.
+ * Docs: docs/design/gpu-historical-ports.md, "Round 16" and "Round 19". */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/fbdev.h>
@@ -28,7 +34,7 @@
 struct riva_client {
     struct render3d_service *service;
     unsigned token, generation; /* the owner's client token (the display lease) and session generation */
-    bool open, marker;
+    bool open, marker, windowed;
     const uint8_t *scope;       /* the transport's copy of the request, valid inside one control */
     unsigned scope_bytes;
 };
@@ -52,6 +58,7 @@ static int scope_copy(void *ctx, void *kernel, const void *client, unsigned byte
 /* The client has no mapping of the leased VRAM: nothing to revoke before the idle proof. */
 static int no_client_view(void *ctx) { (void)ctx; return 0; }
 
+static int drm_close(void *private);
 static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
                     struct ciuki_drm_info *info, void **private)
 {
@@ -64,8 +71,14 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (a->token == CIUKI_DRM_DESKTOP_TOKEN) return -EOPNOTSUPP;
     e = riva128_3d_query(&l);
     if (e) return e;
-    /* The 3D surfaces are the whole screen: a context of another size is the software's. */
-    if (a->width != l.width || a->height != l.height) return -EOPNOTSUPP;
+    /* The 3D surfaces are the whole screen: a context of another size is the software's. A window drawable's
+     * client (round 19) asks for the windowed session explicitly and may be smaller than the screen. */
+    /* Round 21: a QUERY naming the windowed session plans it (a window drawable's size, the metadata a client asks
+     * before it opens one); a plain QUERY keeps the whole-screen rule of a lease. */
+    if (s->window_open || (a->kind == CIUKI_DRM_QUERY && a->resource == RIVA128_DRM_OPEN_WINDOWED)) {
+        if (a->resource != RIVA128_DRM_OPEN_WINDOWED || !a->width || !a->height ||
+            a->width > l.width || a->height > l.height) return -EOPNOTSUPP;
+    } else if (a->width != l.width || a->height != l.height) return -EOPNOTSUPP;
     *info = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = RIVA128_DRM_DRIVER_ID,
         .chipset = RIVA128_DRM_CHIPSET, .generation = s->generation, .width = l.width, .height = l.height,
         .color_bits = 16, .depth_bits = 16,
@@ -93,6 +106,15 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     }
     rec.generation = lease.generation;
     rec.open = rec.marker = true;
+    if (s->window_open) {
+        /* windowed from the first stream: nothing of the window is visible until the desktop's boxes arrive */
+        rec.windowed = true;
+        e = riva128_3d_window_clip(a->token, rec.generation, 0, 0);
+        if (e) {
+            if (!drm_close(&rec)) rec = (struct riva_client){0};
+            return e;
+        }
+    }
     *private = &rec;
     return 0;
 }
@@ -144,6 +166,11 @@ static int drm_control(void *private, struct ciuki_w32_render3d_args *a, void *d
         c->scope = data; c->scope_bytes = bytes;
         e = riva128_3d_submit(c->token, c->generation, data, bytes / 8u);
         c->scope = 0; c->scope_bytes = 0;
+        /* a windowed request shares the engine with the desktop's 2D accelerator: its objects go back */
+        if (c->windowed && e != -EINVAL && e != -EFAULT) { /* a refused or uncopied stream wrote nothing */
+            int h = riva128_3d_handback2d(c->token, c->generation);
+            if (!e) e = h;
+        }
         riva128_3d_leave();
         return settle(e);
     case RIVA128_DRM_CMD_IDLE:
@@ -170,13 +197,55 @@ static int drm_transfer(void *private, uint32_t region, uint32_t offset, void *d
     return e;
 }
 
-/* No CPU presentation of a plane (the client's swap is its own verified blit), no
- * windowed swap, no page flip, no interrupt: the answers of a family without them. */
+/* No CPU presentation of a plane (a lease client's swap is its own verified blit), no
+ * page flip, no interrupt: the answers of a family without them. */
 static int drm_present(void *private, const struct fb_device *fb) { (void)private; (void)fb; return -EOPNOTSUPP; }
+
+/* The window's boxes as the verifier's 4-tuples; the same boxes are the clip authority and the present's. */
+static void window_boxes(const struct render3d_window *w, int32_t out[R3D_WINDOW_BOXES][4], unsigned *count)
+{
+    *count = w->count > R3D_WINDOW_BOXES ? R3D_WINDOW_BOXES : w->count;
+    for (unsigned i = 0; i < *count; ++i) {
+        out[i][0] = w->box[i].x1; out[i][1] = w->box[i].y1; out[i][2] = w->box[i].x2; out[i][3] = w->box[i].y2;
+    }
+}
+/* PRESENT_WINDOW: the back plane into each visible box (FRONT, the desktop's repaint of the last frame, names
+ * the same plane: the screen plane is not the client's own and the back plane keeps the last swapped frame),
+ * composed by the kernel, then the 2D objects back to the desktop. Returns 0; the boxes copied are the
+ * window's count. */
+static int riva_present_window(void *private, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct riva_client *c = private;
+    int32_t boxes[R3D_WINDOW_BOXES][4];
+    unsigned count;
+    int e, h;
+    (void)fb;
+    if (c != &rec || !c->open || !c->windowed) return -EOPNOTSUPP;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    window_boxes(w, boxes, &count);
+    e = riva128_3d_enter(c->service->generation);
+    if (e) return settle(e);
+    e = riva128_3d_window_clip(c->token, c->generation, boxes, count);
+    if (!e) e = riva128_3d_present_window(c->token, c->generation, boxes, count, w->x, w->y);
+    h = riva128_3d_handback2d(c->token, c->generation);
+    if (!e) e = h;
+    riva128_3d_leave();
+    return settle(e);
+}
+/* render3d_backend drm_window_clip: before every CONTROL of a windowed client, under the drawable lock. */
+static int backend_window_clip(void *device, const struct render3d_window *w)
+{
+    int32_t boxes[R3D_WINDOW_BOXES][4];
+    unsigned count;
+    (void)device;
+    if (!rec.open || !rec.windowed) return -EACCES;
+    window_boxes(w, boxes, &count);
+    return riva128_3d_window_clip(rec.token, rec.generation, boxes, count);
+}
 
 const struct drm_driver riva128_drm_driver = {
     .id = RIVA128_DRM_DRIVER_ID, .open = drm_open, .close = drm_close, .control = drm_control,
-    .transfer = drm_transfer, .present = drm_present,
+    .transfer = drm_transfer, .present = drm_present, .present_window = riva_present_window,
 };
 
 /* ---- the render3d backend (DRM only, like nouveau's) ------------------- */
@@ -206,7 +275,8 @@ const struct render3d_backend *riva128_3d_backend(void)
 {
     static const struct render3d_backend backend = {
         .drm = &riva128_drm_driver, .features = 0, .qualified = backend_qualified,
-        .quarantine = backend_quarantine, .attach = backend_attach, .detach = backend_detach};
+        .quarantine = backend_quarantine, .attach = backend_attach, .detach = backend_detach,
+        .drm_window_clip = backend_window_clip};
     return &backend;
 }
 

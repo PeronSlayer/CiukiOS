@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
+#include <math.h>
 #include "../../src/kernel/drivers/video/riva128/nv3_3d_verify.h"
 #include "../../src/kernel/drivers/video/riva128/nv3_3d_exec.h"
 
@@ -219,6 +220,135 @@ int main(void)
             }
         printf("coordinate classes: %u accepted, %lu surface violations\n", accepted, violations);
         CHECK(violations == 0);
+    }
+
+    /* Round 19 (decision 1): a windowed client. Everything a triangle or a blit writes on the screen plane (the
+     * front surface) is clipped by the hardware clip and has to lie inside one of the desktop's boxes. */
+    {
+        static const int32_t boxes[2][4] = {{100, 50, 300, 250}, {300, 50, 420, 150}};
+        struct nv3_3d_binding wb = bind;
+        CHECK(!gpuhist_clip_load(&wb.clip, boxes, 2, W, H));
+        struct stream t;
+        struct nv3_3d_state z;
+#define WV(st) (memset(&z, 0, sizeof z), nv3_3d_verify(&wb, &z, (st).p, (st).n))
+        /* front surface, clip inside box 0, triangle partly outside the clip: only the clip counts */
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u); clip(&t, 110, 60, 180, 150);
+        triangle(&t, 50.0f, 50.0f, 350.0f, 60.0f, 90.0f, 400.0f);
+        CHECK(WV(t) == 0);
+        /* the same draw under a clip that leaves the box, under a clip across both boxes, and under the unknown one */
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u); clip(&t, 110, 60, 400, 150);
+        triangle(&t, 50.0f, 50.0f, 350.0f, 60.0f, 90.0f, 400.0f);
+        CHECK(WV(t) != 0);
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u);
+        triangle(&t, 150.0f, 100.0f, 350.0f, 110.0f, 190.0f, 190.0f);
+        CHECK(WV(t) != 0);                                   /* no clip programmed: the widest one lets the box edge through */
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u);
+        triangle(&t, 150.0f, 100.0f, 250.0f, 110.0f, 190.0f, 190.0f);
+        CHECK(WV(t) == 0);                                   /* ... but a triangle wholly inside a box needs none */
+        /* a triangle whose clipped box is empty reaches nothing, whatever the clip */
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u); clip(&t, 0, 0, 40, 40);
+        triangle(&t, 150.0f, 100.0f, 250.0f, 110.0f, 190.0f, 190.0f);
+        CHECK(WV(t) == 0);
+        /* a pixel centre at 300.5 touches pixel 300, which is not in box 0 (x2 = 300): the box is rounded outwards */
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u);
+        triangle(&t, 150.0f, 100.0f, 300.5f, 110.0f, 190.0f, 190.0f);
+        CHECK(WV(t) != 0);
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u);
+        triangle(&t, 150.0f, 100.0f, 299.5f, 110.0f, 190.0f, 190.0f);
+        CHECK(WV(t) == 0);
+        /* the client's back buffer is not the screen: the boxes are not read */
+        t.n = 0; surf3d(&t, 0x100000, 0x200000); state(&t, 0x300000, 0x22300000u);
+        triangle(&t, 10.0f, 10.0f, 600.0f, 20.0f, 90.0f, 400.0f);
+        CHECK(WV(t) == 0);
+        /* blits: screen destination through the clip */
+        t.n = 0; surf2d(&t, 0, 0x100000); clip(&t, 110, 60, 180, 150); blt(&t, 0, 0, 110, 60, 180, 150);
+        CHECK(WV(t) == 0);
+        t.n = 0; surf2d(&t, 0, 0x100000); clip(&t, 110, 60, 180, 150); blt(&t, 0, 0, 90, 60, 180, 150);
+        CHECK(WV(t) == 0);                                   /* destination wider than the clip: the clip bounds it */
+        t.n = 0; surf2d(&t, 0, 0x100000); clip(&t, 110, 60, 180, 150); blt(&t, 0, 0, 110, 60, 180, 400);
+        CHECK(WV(t) == 0);                                   /* tall destination: the clip bounds the rows too */
+        t.n = 0; surf2d(&t, 0, 0x100000); clip(&t, 110, 60, 300, 150); blt(&t, 0, 0, 110, 60, 300, 150);
+        CHECK(WV(t) != 0);                                   /* the clip itself leaves the box */
+        t.n = 0; surf2d(&t, 0, 0x100000); blt(&t, 0, 0, 110, 60, 300, 100);
+        CHECK(WV(t) != 0);                                   /* the unknown clip: the destination itself leaves the box */
+        t.n = 0; surf2d(&t, 0x100000, 0); blt(&t, 0, 0, 0, 0, W, H);
+        CHECK(WV(t) == 0);                                   /* into the back buffer: not the screen */
+        /* a window with nothing visible refuses every screen write and keeps the back buffer */
+        struct nv3_3d_binding nb = bind;
+        CHECK(!gpuhist_clip_load(&nb.clip, NULL, 0, W, H));
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u); clip(&t, 110, 60, 180, 150);
+        triangle(&t, 150.0f, 100.0f, 250.0f, 110.0f, 190.0f, 190.0f);
+        memset(&z, 0, sizeof z); CHECK(nv3_3d_verify(&nb, &z, t.p, t.n) != 0);
+        /* the state is judged against the boxes of THIS call: a clip set before the window moved is refused at the draw */
+        t.n = 0; surf3d(&t, 0, 0x200000); state(&t, 0x300000, 0x22300000u); clip(&t, 110, 60, 180, 150);
+        memset(&z, 0, sizeof z); CHECK(nv3_3d_verify(&wb, &z, t.p, t.n) == 0 && z.clip_known);
+        t.n = 0; triangle(&t, 150.0f, 100.0f, 250.0f, 110.0f, 190.0f, 190.0f);
+        CHECK(nv3_3d_verify(&wb, &z, t.p, t.n) == 0);
+        static const int32_t moved[1][4] = {{300, 50, 420, 150}};
+        CHECK(!gpuhist_clip_load(&wb.clip, moved, 1, W, H));
+        CHECK(nv3_3d_verify(&wb, &z, t.p, t.n) != 0);
+        CHECK(!gpuhist_clip_load(&wb.clip, boxes, 2, W, H));
+        /* mutation sweep: every accepted single-bit mutant keeps the oracle's clipped writes inside one box */
+        struct stream base;
+        base.n = 0; surf3d(&base, 0, 0x200000); state(&base, 0x300000, 0x22300000u); clip(&base, 110, 60, 180, 150);
+        triangle(&base, 120.0f, 70.0f, 270.0f, 80.0f, 160.0f, 190.0f);
+        surf2d(&base, 0, 0x100000); blt(&base, 0, 0, 110, 60, 180, 150);
+        CHECK(WV(base) == 0);
+        unsigned accepted = 0, refused = 0, bad = 0;
+        for (unsigned i = 0; i < base.n; ++i)
+            for (unsigned bit = 0; bit < 64; ++bit) {
+                struct stream mm = base;
+                if (bit < 32) mm.p[i].value ^= 1u << bit; else mm.p[i].offset ^= 1u << (bit - 32);
+                if (WV(mm) != 0) { ++refused; continue; }
+                ++accepted;
+                /* the oracle: the clipped destination of every draw and blit on surface offset 0 is inside a box */
+                long cx1 = 0, cy1 = 0, cx2 = 0x7fff, cy2 = 0x7fff;
+                unsigned colour = 0, dst = 0;
+                float vx[16] = {0}, vy[16] = {0};
+                for (unsigned k = 0; k < mm.n; ++k) {
+                    uint32_t o = mm.p[k].offset, val = mm.p[k].value;
+                    if (o == NV3_3D_CLIP_TOPLEFT) { cx1 = val & 0xffff; cy1 = val >> 16; }
+                    if (o == NV3_3D_CLIP_WIDTHHEIGHT) { cx2 = cx1 + (val & 0xffff); cy2 = cy1 + (val >> 16); }
+                    if (o == NV3_3D_SET_OBJECT && val == NV3_3D_OBJ_SURF3D_COLOUR) colour = mm.p[k + 1].value;
+                    if (o == NV3_3D_SET_OBJECT && val == NV3_3D_OBJ_SURF2D_DST) dst = mm.p[k + 1].value;
+                    long x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                    int hit = 0;
+                    if (o == NV3_3D_VERTEX) {
+                        unsigned sl = val & 0xf;
+                        union { float f; uint32_t u; } u;
+                        u.u = mm.p[k + 2].value; vx[sl] = u.f; u.u = mm.p[k + 3].value; vy[sl] = u.f;
+                        if ((val & 0xff0) && colour == 0) {
+                            unsigned id[3] = {val & 0xf, (val >> 4) & 0xf, (val >> 8) & 0xf};
+                            float xl = 1e9f, xh = -1e9f, yl = 1e9f, yh = -1e9f;
+                            for (int q = 0; q < 3; ++q) {
+                                if (vx[id[q]] < xl) xl = vx[id[q]];
+                                if (vx[id[q]] > xh) xh = vx[id[q]];
+                                if (vy[id[q]] < yl) yl = vy[id[q]];
+                                if (vy[id[q]] > yh) yh = vy[id[q]];
+                            }
+                            x1 = (long)floorf(xl) > cx1 ? (long)floorf(xl) : cx1; y1 = (long)floorf(yl) > cy1 ? (long)floorf(yl) : cy1;
+                            x2 = (long)ceilf(xh) < cx2 ? (long)ceilf(xh) : cx2; y2 = (long)ceilf(yh) < cy2 ? (long)ceilf(yh) : cy2;
+                            hit = 1;
+                        }
+                    }
+                    if (o == NV3_3D_BLT_SIZE && dst == 0) {
+                        long dx = mm.p[k - 1].value & 0xffff, dy = mm.p[k - 1].value >> 16, w = val & 0xffff, h = val >> 16;
+                        x1 = dx > cx1 ? dx : cx1; y1 = dy > cy1 ? dy : cy1;
+                        x2 = dx + w < cx2 ? dx + w : cx2; y2 = dy + h < cy2 ? dy + h : cy2;
+                        hit = 1;
+                    }
+                    if (hit && x1 < x2 && y1 < y2) {
+                        int inside = 0;
+                        for (unsigned q = 0; q < 2; ++q)
+                            if (x1 >= boxes[q][0] && y1 >= boxes[q][1] && x2 <= boxes[q][2] && y2 <= boxes[q][3]) inside = 1;
+                        if (!inside) ++bad;
+                    }
+                }
+            }
+        printf("window sweep: %u single-bit mutants, %u accepted, %u refused, %u writes outside the boxes\n",
+               base.n * 64u, accepted, refused, bad);
+        CHECK(accepted > 50 && refused > accepted && bad == 0);
+#undef WV
     }
 
     /* Executor: whole-stream precheck, flow control and write order. */

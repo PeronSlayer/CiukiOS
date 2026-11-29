@@ -356,6 +356,7 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
         raise ValueError('Trident byte MMIO helper source changed')
     path.write_text(data.replace(original8, replacement8))
     patch_s3v_transport(mesa)
+    patch_s3v_clear(mesa)
     patch_failure_paths(mesa)
     patch_drawable_lifetime(mesa)
     patch_trident_renderer(mesa)
@@ -386,7 +387,19 @@ def patch_trident_renderer(mesa):
         ' const tridentVertex *, const tridentVertex *, const tridentVertex *);\n'
         'static void gpuhist_trident_application_quad(tridentContextPtr,\n'
         ' const tridentVertex *, const tridentVertex *, const tridentVertex *,\n'
-        ' const tridentVertex *);')
+        ' const tridentVertex *);\n'
+        'static void gpuhist_trident_application_point(tridentContextPtr, const tridentVertex *);\n'
+        'static void gpuhist_trident_application_line(tridentContextPtr,\n'
+        ' const tridentVertex *, const tridentVertex *);')
+    # fx-tridentxp round 3: upstream's empty point and line slots carry the XP engine's vendor words
+    for name, args, call in (('point', '\t\t\t     const tridentVertex *v0 )',
+                              'gpuhist_trident_application_point(tmesa, v0);'),
+                             ('line', '\t\t\t     const tridentVertex *v1 )',
+                              'gpuhist_trident_application_line(tmesa, v0, v1);')):
+        marker = (args + '\n{\n   unsigned char *MMIO = tmesa->tridentScreen->mmio.map;\n'
+                  '   (void) MMIO;\n}')
+        assert data.count(marker) == 1, 'original empty Trident %s changed' % name
+        data = data.replace(marker, args + '\n{\n   ' + call + '\n}')
     marker = ('\t\t\t\t const tridentVertex *v2 )\n{\n}')
     assert data.count(marker) == 1, 'original empty Trident triangle changed'
     data = data.replace(marker, marker[:-1] +
@@ -417,6 +430,11 @@ def patch_trident_renderer(mesa):
         '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker))
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.h'
     data = path.read_text()
+    # fx-tridentxp round 3 (PATCHES.md "Round 17c"): tridentChooseVertexState reads ctx->Fog.Enabled (the fog
+    # emit format), but upstream never re-runs it on a fog change; invalidate on _NEW_FOG as well.
+    old = '#define _TRIDENT_NEW_VERTEX (_NEW_TEXTURE |\t\t\\\n'
+    assert data.count(old) == 1
+    data = data.replace(old, '#define _TRIDENT_NEW_VERTEX (_NEW_TEXTURE | _NEW_FOG |\t\\\n')
     marker = 'struct trident_context {'
     assert data.count(marker) == 1
     path.write_text(data.replace(marker, '#include "trident_span.h"\n' + marker +
@@ -827,6 +845,114 @@ void _mesa_free_eval_data''')
         path.write_text(data)
 
 
+def patch_s3v_clear(mesa):
+    """fx-gpuhist round 21 (lead decision 4): the driver's hardware clear, where DB019-B 15.4.4.2 describes it.
+
+    s3vDDClear's `#if 1 /* soft (0)/hw (1)*/` branch emits a 2D Rectangle Fill (BitBLT packet 0xa4d4..0xa50c, ROP 0xF0,
+    pattern foreground = the colour) per buffer. The kernel's D5 verifier now admits exactly that packet for the client's
+    own colour and depth planes (s3v_verify.c s3v_fill), so the hardware branch is selected again (round 20 had selected
+    the `#else _swrast_Clear` branch). The branch as shipped needs these CiukiOS changes, each listed in PATCHES.md:
+      - it cleared the colour buffer whatever `mask` named, ignored the scissor box ("XXX FIX ME: the cx,cy,cw,ch vars are
+        currently ignored!") and the colour write mask, and left the other bits of `mask` uncleared: a new function
+        s3vHardwareClearBits names the buffers the hardware may clear (the whole drawable, every colour channel writable, the
+        back buffer when that is the driver's draw buffer, a writable depth buffer), and what it does not name goes to
+        _swrast_Clear as before (a front buffer stays on the CPU: its fill programs a height of y1 = h - 1 lines);
+      - s3vDDClearColor passed the float colour to s3vPackColor's GLubyte parameters (0 or 1 for any colour);
+      - the depth fill's clip was (0, cw) x (0, ch), one pixel and one row past the inclusive bounds the other packets use
+        (the verifier bounds the fill by the plane), and its height field was ch - 1 (DB019-B 15.4.4.2: H, the line count);
+      - the fill's rectangle width field is W - 1 (DB019-B): the colour fill's ScissorWH already is w, one more than the
+        window, and the hardware clip cuts it, as before.
+    No function is removed."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_state.c'
+    data = path.read_text()
+
+    def once(text, old, new):
+        if text.count(old) != 1:
+            raise ValueError(('s3v clear source changed', old[:60]))
+        return text.replace(old, new)
+
+    start = data.index('#if 1 /* soft (0)/hw (1)*/')
+    end = data.index('#endif', start) + len('#endif')
+    block = data[start:end]
+    block = once(block, '#if 1 /* soft (0)/hw (1)*/\n\n\tDEBUG(("*** s3vDDClear ***\\n"));\n\n\tDMAOUT_CHECK(BITBLT_SRC_BASE, 15);\n\t\tDMAOUT(vmesa->SrcBase);',
+                 '#if 1 /* soft (0)/hw (1): fx-gpuhist round 21 selects the hardware branch where DB019-B 15.4.4.2 describes it */\n'
+                 '\t{\n\tGLbitfield hw = s3vHardwareClearBits( ctx, mask );\n\n\tDEBUG(("*** s3vDDClear ***\\n"));\n\n'
+                 '\tif (hw & BUFFER_BIT_BACK_LEFT) {\n'
+                 '\tDMAOUT_CHECK(BITBLT_SRC_BASE, 15);\n\t\tDMAOUT(vmesa->SrcBase);')
+    block = once(block, '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\n\tif (mask & BUFFER_BIT_DEPTH) { /* depth */',
+                 '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\t}\n\n\tif (hw & BUFFER_BIT_DEPTH) { /* depth */')
+    block = once(block, '\t\t\tDMAOUT( (0 << 16) | cw );\n                \tDMAOUT( (0 << 16) | ch );',
+                 '\t\t\tDMAOUT( (0 << 16) | (cw-1) );   /* round 21: inclusive bounds */\n                \tDMAOUT( (0 << 16) | (ch-1) );')
+    block = once(block, '\t\t        DMAOUT( ((cw-1) << 16) | (ch-1) );',
+                 '\t\t        DMAOUT( ((cw-1) << 16) | ch );   /* W-1, H (DB019-B 15.4.4.2) */')
+    block = once(block, '\t\tmask &= ~BUFFER_BIT_DEPTH;\n\t}\n\n\tif (!vmesa->NotClipped) {',
+                 '\t}\n\n\tif (!vmesa->NotClipped) {')
+    block = once(block, '\tif (!(vmesa->EnabledFlags & S3V_BACK_BUFFER)) {\n\t\tDEBUG(("!S3V_BACK_BUFFER -> flush\\n"));\n\t\tDMAFLUSH();\n\t}',
+                 '\tif (hw && !(vmesa->EnabledFlags & S3V_BACK_BUFFER)) {\n\t\tDEBUG(("!S3V_BACK_BUFFER -> flush\\n"));\n\t\tDMAFLUSH();\n\t}\n'
+                 '\tmask &= ~hw;\n\t}')
+    block = once(block, '#else\n      _swrast_Clear( ctx, mask );\n#endif',
+                 '#endif\n      if ( mask ) _swrast_Clear( ctx, mask );')
+    data = data[:start] + block + data[end:]
+    # the function deciding which buffers the hardware may clear, placed ahead of its caller
+    marker = 'static void s3vDDClear( GLcontext *ctx, GLbitfield mask )\n{'
+    function = (
+        '/* fx-gpuhist round 21 (CiukiOS addition): the buffers of `mask` the 2D Rectangle Fill may clear. The fill is one rectangle of\n'
+        ' * the driver\'s own draw plane or of its depth plane, painted with one colour: the whole drawable only (no scissor box),\n'
+        ' * every colour channel writable (the colour mask is not applied), the back buffer only (the front-buffer branch of\n'
+        ' * s3vUpdateClipping programs a rectangle height of y1 = h - 1 lines), and a\n'
+        ' * writable depth buffer. Whatever is not named here is cleared by _swrast_Clear. */\n'
+        'static GLbitfield s3vHardwareClearBits( GLcontext *ctx, GLbitfield mask )\n{\n'
+        '\ts3vContextPtr vmesa = S3V_CONTEXT(ctx);\n'
+        '\tconst struct gl_framebuffer *fb = ctx->DrawBuffer;\n'
+        '\tconst GLbitfield colour = BUFFER_BIT_BACK_LEFT;\n'
+        '\tGLbitfield bits = 0;\n\n'
+        '\tif ( fb->_Xmin != 0 || fb->_Ymin != 0 || fb->_Xmax != (GLint) fb->Width || fb->_Ymax != (GLint) fb->Height )\n'
+        '\t\treturn 0;\n'
+        '\tif ( (vmesa->EnabledFlags & S3V_BACK_BUFFER) && (mask & fb->_ColorDrawBufferMask[0]) &&\n'
+        '\t     fb->_ColorDrawBufferMask[0] == colour &&\n'
+        '\t     ctx->Color.ColorMask[RCOMP] && ctx->Color.ColorMask[GCOMP] && ctx->Color.ColorMask[BCOMP] )\n'
+        '\t\tbits |= colour;\n'
+        '\tif ( (mask & BUFFER_BIT_DEPTH) && ctx->Depth.Mask && fb->_DepthBuffer && vmesa->s3vScreen->depthOffset )\n'
+        '\t\tbits |= BUFFER_BIT_DEPTH;\n'
+        '\treturn bits;\n}\n\n')
+    if data.count(marker) != 1:
+        raise ValueError('s3v clear function source changed')
+    data = data.replace(marker, function + marker)
+    # s3vDDClearColor handed the float colour to GLubyte parameters
+    old = ('   vmesa->ClearColor = s3vPackColor( 2, /* vmesa->s3vScreen->cpp, */\n'
+           '\t\t\t\t      color[0], color[1], color[2], color[3] );')
+    new = ('   {\n      GLubyte r, g, b, a;\n      UNCLAMPED_FLOAT_TO_UBYTE( r, color[0] );\n      UNCLAMPED_FLOAT_TO_UBYTE( g, color[1] );\n'
+           '      UNCLAMPED_FLOAT_TO_UBYTE( b, color[2] );\n      UNCLAMPED_FLOAT_TO_UBYTE( a, color[3] );\n'
+           '      /* fx-gpuhist round 21: the float colour was passed as GLubyte (0 or 1 for any colour) */\n'
+           '      vmesa->ClearColor = s3vPackColor( 2, /* vmesa->s3vScreen->cpp, */ r, g, b, a );\n   }')
+    data = once(data, old, new)
+    path.write_text(data)
+    # The back buffer's stride: s3vUpdateClipping gives it the WINDOW pitch ((w + 31) & ~31) * cpp, which the 3D
+    # state block, the clear and the swap source use, while the CPU span routines (driNewRenderbuffer's pitch =
+    # screen->backPitch = the screen pitch) and the planes the kernel pins and swaps use the screen pitch. The
+    # two agree only for a full-screen drawable whose width is a multiple of 32. One geometry: the plane pitch.
+    old = 'vmesa->SrcStride = ( ((dPriv->w+31)&~31) * vmesa->s3vScreen->cpp );'
+    if data.count(old) != 1:
+        raise ValueError('s3v back buffer stride source changed')
+    data = data.replace(old, 'vmesa->SrcStride = vmesa->driScreen->fbWidth * vmesa->s3vScreen->cpp;')
+    path.write_text(data)
+    # s3v_span.c: the colour spans of the back buffer use the window pitch as well (the depth spans already use
+    # the plane pitch, drb->pitch): the same single geometry.
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_span.c'
+    data = path.read_text()
+    data, spans = re.subn(r'\(\(dPriv->w\+31\)&~31\) \* cpp(\s*\\\s*): sPriv->fbWidth \* cpp\)',
+                          r'sPriv->fbWidth * cpp\1: sPriv->fbWidth * cpp)', data)
+    if spans != 1:
+        raise ValueError('s3v back buffer span pitch source changed')
+    # The 16 bit depth spans index rows by the window's packed width (_y*dPriv->w*2) while the hardware Z stride
+    # (Z_STRIDE = SrcStride, 19.4) and the plane the kernel pins are one pitch; the unit's own (disabled) 32 bit and
+    # 24/8 variants already index by `pitch` (drb->pitch, LOCAL_DEPTH_VARS).
+    data, depth = re.subn(r'_y\*dPriv->w\*2\b', '_y*pitch', data)
+    if depth != 2:
+        raise ValueError('s3v depth span pitch source changed')
+    path.write_text(data)
+
+
 def patch_s3v_transport(mesa):
     """Bound the original client's protocol; keep hardware authority external."""
     directory = mesa / 'src/mesa/drivers/dri/s3v'
@@ -876,13 +1002,26 @@ def build(out, mesa, family, *, cflags=None, objcopy='objcopy', decoration='', e
     symbols = {}
     directory = mesa / 'src/mesa/drivers/dri' / family
     originals = driver_sources(mesa, family)
-    sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c']
-                           if family == 's3v' else [HERE / 'trident_render.c', HERE / 'trident_span.c'])
+    sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c', HERE / 's3v_session.c',
+                            HERE / 's3v_gl.c']
+                           if family == 's3v' else [HERE / 'trident_render.c', HERE / 'trident_span.c',
+                                                    # fx-tridentxp round 3: the XP builder, the client library
+                                                    # and the X-less loader of the production module
+                                                    HERE / 'trident_xp.c', HERE / 'trident_client.c',
+                                                    HERE / 'trident_gl.c'])
     for source in sources:
         original = source
         extra = ['-I', str(directory)]
-        if source.name in ('trident_render.c', 'trident_span.c'):
+        if source.name in ('trident_render.c', 'trident_span.c', 'trident_xp.c'):
             extra += ['-Wall', '-Wextra', '-Werror']
+        if source.name in ('trident_client.c', 'trident_gl.c'):
+            # fx-tridentxp round 3: the client library and the X-less loader (CiukiOS glue, built -Werror)
+            extra += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+                      '-Wno-missing-field-initializers', '-idirafter', str(ROOT / 'src/kernel/include')]
+        if source.name in ('s3v_session.c', 's3v_gl.c'):
+            # fx-gpuhist round 20: the client library and the X-less loader (CiukiOS glue, built -Werror)
+            extra += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+                      '-Wno-missing-field-initializers', '-idirafter', str(ROOT / 'src/kernel/include')]
         if source.name == family + '_tris.c':
             source = HERE / (family + '_probe.c')
             extra += ['-I', str(directory)]

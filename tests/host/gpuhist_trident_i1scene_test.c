@@ -180,6 +180,19 @@ static void texture_tests(void)
     for (unsigned i = 0; i < 3; ++i) v[i].argb = 0xff808080u;
     assert(draw(&s, &st, v) > 0);
     assert(near_to(pixel(&s, 12, 5), 0xff000000u | ((tex[1] >> 16 & 255) * 128 / 255 << 16) | (tex[1] >> 8 & 255) * 128 / 255 << 8 | (tex[1] & 255) * 128 / 255, 2));
+    /* round 3: DECAL (colour function 3, alpha function SOURCE, the vendor ICD's GL_DECAL): texel over the
+     * fragment by the texel's alpha; a half-transparent texel over a green fragment, alpha from the fragment. */
+    uint32_t half = 0x80ff0000u;
+    put_texels(&s, TOFF + 0x800, 1, 1, 4, &half);
+    struct gpuhist_trident_i1_state ds = st;
+    ds.tex.log2_width = ds.tex.log2_height = 0; ds.tex.base[0] = TOFF + 0x800;
+    ds.tex.colour_function = TRIDENT_TEXFN_DECAL; ds.tex.alpha_function = TRIDENT_TEXFN_SOURCE;
+    struct gpuhist_trident_scene_vertex dv[3] = {v[0], v[1], v[2]};
+    for (unsigned i = 0; i < 3; ++i) { dv[i].argb = 0x4000ff00u; dv[i].u = dv[i].v = 0.5f; }
+    clear_colour(&s, 0xff000000u);
+    assert(draw(&s, &ds, dv) > 0);
+    assert(near_to(pixel(&s, 12, 5) | 0xff000000u, 0xff807f00u, 2));   /* the model stores alpha 0xff */
+    clear_colour(&s, 0xff000000u);
     /* Colour key removes the matching texel's pixels. */
     clear_colour(&s, 0xff112233u);
     st.tex.colour_function = TRIDENT_TEXFN_TEXEL;
@@ -205,7 +218,7 @@ static void texture_tests(void)
     clear_colour(&s, 0xff000000u);
     assert(draw(&s, &st, pv) > 0);
     free(s.vram);
-    printf("i1 texture unit: nearest/bilinear/clamp/wrap/colour key/modulate/565/perspective: model decode PASS\n");
+    printf("i1 texture unit: nearest/bilinear/clamp/wrap/colour key/modulate/decal/565/perspective: model decode PASS\n");
 }
 
 static void builder_refusals(void)
@@ -218,8 +231,8 @@ static void builder_refusals(void)
     struct gpuhist_trident_scene_vertex v[3] = {V(2, 2, 0, 0xffffffff), V(30, 2, 0, 0xffffffff), V(2, 30, 0, 0xffffffff)};
     struct gpuhist_pair p[64];
     assert(gpuhist_trident_i1_scene_packet(&t, &st, v, p, 64) > 0);
-    v[1].u = 200; /* U delta beyond the setup engine's 128 limit: software */
-    assert(gpuhist_trident_i1_scene_packet(&t, &st, v, p, 64) == -EOPNOTSUPP);
+    v[1].u = 200; /* U delta beyond the manual's 128: sent, as the vendor ICD (round 3) */
+    assert(gpuhist_trident_i1_scene_packet(&t, &st, v, p, 64) > 0);
     v[1].u = 0;
     st.tex.base[0] = TOFF - 8; assert(gpuhist_trident_i1_scene_packet(&t, &st, v, p, 64) == -EINVAL);
     st.tex.base[0] = TOFF + TBYTES - 8; assert(gpuhist_trident_i1_scene_packet(&t, &st, v, p, 64) == -EINVAL);
@@ -248,7 +261,7 @@ static void builder_refusals(void)
     v[1] = v[0];
     assert(gpuhist_trident_i1_scene_packet(&t, &zs, v, p, 64) == 0);
     free(s.vram);
-    puts("i1 scene builder refusals: setup limits, texture extent, capacity, depth format, chip PASS");
+    puts("i1 scene builder refusals: no setup-limit gate, texture extent, capacity, depth format, chip PASS");
 }
 
 /* Every accepted mutation must decode and then write only inside the owned

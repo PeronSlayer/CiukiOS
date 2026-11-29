@@ -287,6 +287,15 @@ struct render3d_backend {
      * the Savage3D/MX and Savage4-family chips for the upstream Mesa/Linux
      * stack only, not for its native encoder. NULL: qualified serves both. */
     bool (*drm_qualified)(void *, uint32_t);
+    /* fx-gpuhist round 19 (decision 1), optional: the windowed DRM client's clip authority, as DRI1 took
+     * cliprects from the X server's SAREA. Called before every CONTROL/CONTROL_REF request of a window
+     * drawable's client (never of the lease's or the desktop's) with the drawable's visible boxes in screen
+     * pixels (core/display_drawable.c place(): boxes already clipped to the screen; count 0 when nothing of
+     * the window is visible or the desktop may not draw) and with the drawable lock held until the request
+     * returned, so the stream the family verifies and executes meets the boxes the desktop published. The
+     * family's verifier enforces them for that request; an error refuses it. Absent: the family's CONTROL
+     * is not clip-bound. */
+    int (*drm_window_clip)(void *, const struct render3d_window *);
 };
 struct render3d_host {
     void *ctx;
@@ -319,6 +328,13 @@ struct render3d_service {
      * open may lay the client out for its module's page flip
      * (CIUKI_DRM_INFO_PAGE_FLIP). false otherwise. */
     bool flip_lease;
+    /* fx-gpuhist round 19 (decision 1): during a DRM OPEN only, true when it
+     * came through a window drawable (core/display_drawable.c: not the
+     * present lease, not the desktop's own token). a->token is then the
+     * drawable handle and a->width/height the drawable's size, and the
+     * family lays out a client whose screen writes are bounded by the
+     * desktop's boxes (drm_driver window_clip). false otherwise. */
+    bool window_open;
     uint64_t sequence;
     bool admission, quarantined, busy;
     /* fx-q3exit: the DRM lifetime exclusion and the client's users.

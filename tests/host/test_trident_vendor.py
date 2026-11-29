@@ -34,7 +34,7 @@ MEMBERS = {
 }
 SCENES = ['clear', 'cleardepth', 'triangle', 'flat', 'depth', 'blend', 'alphatest', 'fog', 'fogexp', 'texture',
           'persp', 'strip', 'blendall', 'funcs', 'monofuncs', 'lines', 'points', 'cull', 'scissor', 'stipple',
-          'colormask', 'dither', 'linestipple']
+          'colormask', 'dither', 'linestipple', 'fog2', 'fogexp2']
 OUTPUT_CAP = 8 << 20   # bytes of capture text kept per scene
 
 
@@ -115,7 +115,8 @@ class I1State(ctypes.Structure):
 class XPState(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint) for n in ('z_test', 'z_write', 'z_function', 'blend', 'src_factor',
                                              'dst_factor', 'alpha_test', 'alpha_function')] + \
-               [('alpha_reference', ctypes.c_uint8)]
+               [('alpha_reference', ctypes.c_uint8), ('fog', ctypes.c_uint), ('fog_colour', ctypes.c_uint32),
+                ('fog_start', ctypes.c_uint32), ('fog_scale', ctypes.c_uint32)]
 
 
 class Pair(ctypes.Structure):
@@ -238,12 +239,11 @@ class TridentVendorGrammar(unittest.TestCase):
 
     def test_blade_builder_matches_vendor(self):
         lib = self._lib()
-        compared = refused = 0
+        compared = refused = decal = 0
         for scene in ('triangle', 'blend', 'texture', 'monofuncs', 'depth', 'alphatest', 'funcs'):
             for st, typ, v in self._blade_triangles(scene):
                 cmd, attr = st[0x44], st[0x30]
-                if cmd >> 24 & 1 and (st[0x50] & 3) == 3:
-                    continue   # vendor DECAL (texture colour function 3): not admitted, Mesa's software path
+                decal += bool(cmd >> 24 & 1 and (st[0x50] & 3) == 3)   # round 3: the vendor's DECAL admitted
                 dst = st[0xc0]
                 z, atest, tex, blend = cmd >> 26 & 1, cmd >> 25 & 1, cmd >> 24 & 1, cmd >> 23 & 1
                 persp = attr >> 29 & 1
@@ -285,9 +285,7 @@ class TridentVendorGrammar(unittest.TestCase):
                     verts[k].x, verts[k].y = f32(q[i]), f32(q[i + 1])
                 pairs = (Pair * 64)()
                 n = lib.gpuhist_trident_i1_scene_packet(ctypes.byref(t), ctypes.byref(s), verts, pairs, 64)
-                if n == -95:   # -EOPNOTSUPP: beyond the manual's setup limits, Mesa's software path
-                    refused += 1
-                    continue
+                # round 3, lead decision 1: no setup-limit gate, every vendor triangle is built
                 self.assertGreater(n, 0, scene)
                 head = next(i for i in range(n) if pairs[i].reg == 0x213c)
                 mine = {pairs[i].reg: pairs[i].value for i in range(head + 1)}   # state; vertices alias 0x2140+
@@ -305,8 +303,37 @@ class TridentVendorGrammar(unittest.TestCase):
                 self.assertEqual(words, list(v), scene)   # identical vertex dwords, Z in buffer units
                 compared += 1
         self.assertGreater(compared, 10)
-        print('Blade builder vs vendor ICD: %d triangle records identical field by field, %d beyond the setup '
-              'limits left to Mesa PASS' % (compared, refused), flush=True)
+        self.assertEqual(refused, 0)
+        self.assertGreater(decal, 0)
+        print('Blade builder vs vendor ICD: %d triangle records identical field by field (no setup-limit gate; '
+              '%d DECAL) PASS' % (compared, decal), flush=True)
+
+    def test_blade_cpu_fog(self):
+        """Round 3: the Blade ICD fogs on the CPU. For the same GL scene its vertex colours equal the vertex colour
+        blended toward the fog colour by the per-vertex factor the XP ICD sends in its fog dword (+-1): the rule
+        trident_probe.c blade_fogged applies with Mesa's tnl factor."""
+        caps = self._capture_all()
+        checked = 0
+        for scene in ('fog', 'fog2', 'fogexp', 'fogexp2'):
+            st, factors = {}, None
+            for kind, head, items in caps[('tridicdf.dll', scene)]:
+                for it in items:
+                    if it[0] == 'reg':
+                        st[it[1]] = it[2]
+                    elif it[0] == 'draw' and factors is None:
+                        factors = [it[2][k * 4 + 3] >> 24 for k in range(3)]   # X Y ARGB fog
+            fog_colour = st[0x2c0c]
+            gl = [0xffff0000, 0xff00ff00, 0xff0000ff]                         # capture.c tri(): red, green, blue
+            colours = [v[k * 3] for st_, typ, v in self._blade_triangles(scene)[:1] for k in range(3)]
+            self.assertEqual(len(colours), 3, scene)
+            for c, g, f in zip(colours, gl, factors):
+                self.assertEqual(c >> 24, g >> 24, scene)                     # alpha unchanged
+                for shift in (16, 8, 0):
+                    want = (f / 255) * (g >> shift & 255) + (1 - f / 255) * (fog_colour >> shift & 255)
+                    self.assertLessEqual(abs((c >> shift & 255) - want), 1.0, '%s %08x' % (scene, c))
+                checked += 1
+        print('Blade CPU fog (vendor ICD): %d vertex colours = colour blended toward the fog colour by the XP '
+              'factor (+-1) PASS' % checked, flush=True)
 
     # --------------------------------------------------------------------- XP
     def test_xp_builder_matches_vendor(self):
@@ -316,7 +343,10 @@ class TridentVendorGrammar(unittest.TestCase):
         codes = {0x0000: 0, 0x4100: 1, 0x0420: 2, 0x4520: 3, 0x0820: 4, 0x4920: 5, 0x0c40: 6, 0x4d40: 7,
                  0x1040: 8, 0x5140: 9, 0x1500: 10}
         compared = 0
-        for scene in ('triangle', 'depth', 'blend', 'alphatest', 'funcs', 'monofuncs', 'scissor', 'blendall', 'flat'):
+        prims = {0x20: (0, 3), 0x10: (1, 2), 0x00: (2, 1)}   # format low byte -> (TRIDENT_XP_*, vertices)
+        kinds = set()
+        for scene in ('triangle', 'depth', 'blend', 'alphatest', 'funcs', 'monofuncs', 'scissor', 'blendall', 'flat',
+                      'lines', 'points', 'fog', 'fog2', 'fogexp', 'fogexp2'):
             st, fmt = {}, None
             for kind, head, items in self._capture_all()[('tridicdf.dll', scene)]:
                 for it in items:
@@ -340,26 +370,38 @@ class TridentVendorGrammar(unittest.TestCase):
                         if z:
                             t.depth_offset, t.depth_cpp = st[0x2c24], 2
                             t.depth_pitch_pixels = (st[0x2c28] & 0xffff) // 2
+                        fog = en >> 2 & 1
+                        if fog:   # round 3: per-vertex fog (C:fog, C:fog2, C:fogexp2)
+                            s.fog, s.fog_colour = 1, st[0x2c0c]
+                            s.fog_start, s.fog_scale = st.get(0x2c10, 0), st.get(0x2c14, 0)
+                        prim, nv = prims[fmt & 0xf0]
+                        kinds.add((prim, fog))
                         per = decode.xp_words_per_vertex(fmt)
-                        verts = (Vertex * 3)()
-                        for k in range(3):
+                        verts, fogs = (Vertex * 3)(), (ctypes.c_uint8 * 3)()
+                        for k in range(nv):
                             q = it[2][k * per:(k + 1) * per]
                             verts[k].x, verts[k].y = f32(q[0]), f32(q[1])
                             verts[k].z = f32(q[2]) if z else 0
-                            verts[k].argb = q[-1]
-                        words = (ctypes.c_uint32 * 34)()
-                        n = lib.gpuhist_trident_xp_scene_words(ctypes.byref(t), ctypes.byref(s), verts, words, 34)
+                            verts[k].argb = q[2 + z]
+                            if fog:
+                                self.assertEqual(q[3 + z] & 0xffffff, 0, scene)   # factor only
+                                fogs[k] = q[3 + z] >> 24
+                        words = (ctypes.c_uint32 * 44)()
+                        n = lib.gpuhist_trident_xp_prim_words(ctypes.byref(t), ctypes.byref(s), prim, verts,
+                                                              fogs if fog else None, words, 44)
                         self.assertGreater(n, 0, scene)
                         w = list(words[:n])
-                        regs = {0x2000 + ((w[i] >> 4) & 0xfff) * 4: w[i + 1] for i in range(0, n - 2 - 3 * per, 2)}
+                        regs = {0x2000 + ((w[i] >> 4) & 0xfff) * 4: w[i + 1] for i in range(0, n - 2 - nv * per, 2)}
                         for reg, value in regs.items():
                             expect = st[reg] & ~1 if reg == 0x2c04 else st[reg]   # dither stays off
                             self.assertEqual(value, expect, '%s %#x' % (scene, reg))
-                        self.assertEqual(w[n - 2 - 3 * per:], [fmt, it[1]] + list(it[2]), scene)
+                        self.assertEqual(w[n - 2 - nv * per:], [fmt, it[1]] + list(it[2]), scene)
                         compared += 1
         self.assertGreater(compared, 20)
-        print('XP builder vs vendor ICD: %d triangle records identical (state registers, format, draw, vertices) '
-              'PASS' % compared, flush=True)
+        # triangles, lines and points without fog, triangles with fog
+        self.assertEqual(kinds, {(0, 0), (1, 0), (2, 0), (0, 1)})
+        print('XP builder vs vendor ICD: %d records identical (state registers incl. fog, format, draw, vertices; '
+              'triangles, lines, points, fogged triangles) PASS' % compared, flush=True)
 
 
 if __name__ == '__main__':

@@ -16,6 +16,9 @@ struct gpuhist_trident_xp_io {
     int (*read32)(void *ctx, unsigned offset, uint32_t *value);
     int (*write32)(void *ctx, unsigned offset, uint32_t value);
     uint64_t (*now_us)(void *ctx);
+    /* Optional (round 3): publish the CPU stores of the padded stream to the device before the doorbell
+     * (the DRI1 core's publish provider); 0 or a negative errno. */
+    int (*publish)(void *ctx, const void *cpu, uint32_t bus, unsigned bytes);
 };
 struct gpuhist_trident_xp_dma {
     uint32_t *cpu;            /* kernel view of the bus-master buffer */
@@ -31,6 +34,8 @@ struct gpuhist_trident_xp_dma {
 int gpuhist_trident_xp_idle(const struct gpuhist_trident_xp_io *, uint64_t budget_us);
 /* Verify the whole stream, prove idle, copy it with the driver's 16-byte
  * padding into the buffer, start the engine on it and prove idle again.
+ * `words` may be the buffer itself (the DRI1 core's immutable copy: the
+ * stream is then padded in place).
  * -EINVAL/-EOPNOTSUPP: refused (nothing written); -ENOSPC: does not fit;
  * -ETIMEDOUT/-EIO: after the kick (the caller quarantines). */
 int gpuhist_trident_xp_submit(const struct gpuhist_trident_xp_io *, const struct gpuhist_trident_xp_dma *,

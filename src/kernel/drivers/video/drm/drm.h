@@ -82,6 +82,13 @@ int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_rende
  * swaps could never reach the screen): core/display_drawable.c. False with
  * no DRM driver at all (drm_dispatch refuses that OPEN itself). */
 bool drm_window_open_refused(const struct render3d_service *);
+/* fx-gpuhist round 19 (decision 1): true when the bound family's backend takes the window's
+ * boxes before a CONTROL (render3d_backend drm_window_clip, kept out of struct drm_driver so the many
+ * positional driver tables stay valid); and the hand-over itself, with the
+ * same client checks as drm_present_window (the caller's client, the drawable
+ * token, the generation). -EACCES, -EOPNOTSUPP without the hook. */
+bool drm_window_clip_wanted(const struct render3d_service *);
+int drm_window_clip(struct render3d_service *,uint32_t,const struct ciuki_w32_render3d_args *,const struct render3d_window *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
 /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): drm_dispatch for a
  * caller whose authority is the present lease itself (display_present.c

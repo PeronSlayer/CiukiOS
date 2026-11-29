@@ -7,6 +7,9 @@
 #include "xddx_legacy.h"
 #include "dri_physical.h"
 #include "dri_screen.h"
+/* Round 18: the DMA core is opened BEFORE the original DDX runs, with the module-private SAREA right after the
+ * X server's own record, exactly where S3VDRIScreenInit later puts it (sarea.h of the pinned XFree86 DRI). */
+unsigned gpuhist_s3v_sarea_offset(void) { return sizeof(XF86DRISAREARec); }
 static struct gpuhist_s3v_native physical_native;
 static bool physical_native_reserved;
 static unsigned long physical_native_generation;

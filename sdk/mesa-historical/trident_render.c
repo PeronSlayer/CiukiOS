@@ -8,6 +8,12 @@
 #include <errno.h>
 #include <math.h>
 #include <string.h>
+/* fx-tridentxp round 3: msvcrt (the PE module's CRT) has no fmaxf; the inputs are finite and positive here. */
+static float max3f(float a, float b, float c)
+{
+    float m = a > b ? a : b;
+    return m > c ? m : c;
+}
 
 static int extent(unsigned offset, unsigned pitch, unsigned height,
                   unsigned bytes)
@@ -113,27 +119,8 @@ int gpuhist_trident_i1_packet(const struct gpuhist_trident_target *t,
             v[i].x < 0 || v[i].x > t->width ||
             v[i].y < 0 || v[i].y > t->height + .125f || v[i].z < 0 || v[i].z > 1)
             return -EINVAL;
-    /* VT8601A p.110: the setup engine accepts only small primitives and
-     * attribute deltas below 128. Larger/steeper primitives use Mesa swrast;
-     * never send them and hope that the chip's overflow status is harmless. */
-    float xmin = v[0].x, xmax = xmin, ymin = v[0].y, ymax = ymin;
-    for (unsigned i = 1; i < 3; ++i) {
-        if (v[i].x < xmin) xmin = v[i].x;
-        if (v[i].x > xmax) xmax = v[i].x;
-        if (v[i].y < ymin) ymin = v[i].y;
-        if (v[i].y > ymax) ymax = v[i].y;
-    }
-    if (!((xmax - xmin < 64 && ymax - ymin < 128) ||
-          (xmax - xmin < 128 && ymax - ymin < 64))) return -EOPNOTSUPP;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        unsigned low = 255, high = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned c = (v[i].argb >> shift) & 255;
-            if (c < low) low = c;
-            if (c > high) high = c;
-        }
-        if (high - low >= 128) return -EOPNOTSUPP;
-    }
+    /* fx-tridentxp round 3, lead decision 1: the VT8601A p.110 setup limits
+     * are not a gate; Trident's Blade 3D ICD sends larger triangles. */
     if (capacity < WORDS) return -ENOSPC;
     double area = ((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) -
                   ((double)v[1].y - v[0].y) * ((double)v[2].x - v[0].x);
@@ -184,10 +171,11 @@ static int i1_texture_ok(const struct gpuhist_trident_target *t,
     if (x->log2_width > 8 || x->log2_height > 8 || x->levels > 8 ||
         x->texel_format < TRIDENT_TEXEL_565 || x->texel_format > TRIDENT_TEXEL_8888 ||
         x->wrap_u > TRIDENT_CLAMP || x->wrap_v > TRIDENT_CLAMP ||
-        x->colour_function > TRIDENT_TEXFN_MODULATE || x->alpha_function > TRIDENT_TEXFN_MODULATE ||
+        x->colour_function > TRIDENT_TEXFN_DECAL || x->alpha_function > TRIDENT_TEXFN_MODULATE ||
         (x->colour_key & 0xff000000u) || x->colour_key_enable > 1 ||
         x->magnify_bilinear > 1 || x->minify_bilinear > 1 || x->mip_interpolate > 1 ||
-        (!x->levels && (x->minify_bilinear || x->mip_interpolate)) ||
+        /* round 3: minify bilinear without mipmaps is what the vendor ICD sends for GL_LINEAR (C:texture) */
+        (!x->levels && x->mip_interpolate) ||
         (x->levels && x->levels > (x->log2_width > x->log2_height ? x->log2_width : x->log2_height)))
         return -EINVAL;
     for (unsigned l = 0; l <= x->levels; ++l) {
@@ -248,36 +236,11 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
                     fabsf(v[i].v) >= 32768.f)) return -EINVAL;
         if (persp && (!isfinite(v[i].w) || v[i].w <= 0)) return -EINVAL;
     }
-    float xmin = v[0].x, xmax = xmin, ymin = v[0].y, ymax = ymin;
-    for (unsigned i = 1; i < 3; ++i) {
-        if (v[i].x < xmin) xmin = v[i].x;
-        if (v[i].x > xmax) xmax = v[i].x;
-        if (v[i].y < ymin) ymin = v[i].y;
-        if (v[i].y > ymax) ymax = v[i].y;
-    }
-    if (!((xmax - xmin < 64 && ymax - ymin < 128) ||
-          (xmax - xmin < 128 && ymax - ymin < 64))) return -EOPNOTSUPP;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        unsigned low = 255, high = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned c = (v[i].argb >> shift) & 255;
-            if (c < low) low = c;
-            if (c > high) high = c;
-        }
-        if (high - low >= 128) return -EOPNOTSUPP;
-    }
+    /* round 3, lead decision 1: no setup-limit gate (vendor ICD behaviour). */
     float wscale = 1;
     if (tex) {
-        float umin = v[0].u, umax = umin, vmin = v[0].v, vmax = vmin;
-        for (unsigned i = 1; i < 3; ++i) {
-            if (v[i].u < umin) umin = v[i].u;
-            if (v[i].u > umax) umax = v[i].u;
-            if (v[i].v < vmin) vmin = v[i].v;
-            if (v[i].v > vmax) vmax = v[i].v;
-        }
-        if (umax - umin >= 128 || vmax - vmin >= 128) return -EOPNOTSUPP;
         if (persp) { /* the engine accepts W in (0,1]; only ratios matter */
-            float wmax = fmaxf(v[0].w, fmaxf(v[1].w, v[2].w));
+            float wmax = max3f(v[0].w, v[1].w, v[2].w);
             if (wmax > 1) wscale = 1.f / wmax;
             for (unsigned i = 0; i < 3; ++i)
                 if (v[i].w * wscale < 1.1754944e-38f) return -EOPNOTSUPP;

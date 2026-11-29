@@ -36,7 +36,9 @@ class HistoricalTargets(unittest.TestCase):
             for family, original_count in (('s3v', 14), ('trident', 5)):
                 info = result['families'][family]
                 self.assertEqual(info['original_driver_units'], original_count)
-                self.assertEqual(info['archive_members'], original_count + 193 + (profile == 'pe'))
+                # round 20: the s3v archive also holds the client library (s3v_session.c) and the X-less DRI loader (s3v_gl.c)
+                self.assertEqual(info['archive_members'],
+                                 original_count + 193 + 2 * (family == 's3v') + (profile == 'pe'))
                 library = folder / info['library']
                 current = TARGET['external_definitions'](library)
                 self.assertFalse(definitions & current)

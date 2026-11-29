@@ -1,0 +1,396 @@
+/* SPDX-License-Identifier: MIT
+ * fx-gpuhist round 20: the ViRGE GL module (sdk/mesa-historical/s3v_module.c) with the ORIGINAL Mesa 6.5.3 s3v
+ * client behind it (X-less loader s3v_gl.c, client library s3v_session.c, the whole matching core), driven through
+ * the cm_* boundary opengl32 uses, against a model of the kernel's DRM frontend (src/kernel/drivers/video/
+ * s3virge/s3v_3d_drm.c) built from the REAL kernel owner of the ViRGE session: the partition planner, the pins,
+ * the D5 verifier (DB019-B grammar) and the kernel's own swap stream. Every SUBMIT is verified by the real
+ * verifier on exactly the staged copy the client uploaded; a refused stream fails the scenario. The "chip" is a
+ * VRAM array: UPLOAD/READ move bytes, the swap executes the BitBLT the real swap composer made (back plane to
+ * the screen plane inside the boxes). Triangle rasterization is not modelled (the host model cannot show exact
+ * chip pixels): the CPU-written planes (glClear through the original span routines, which run on the RAM shadow)
+ * and the textures are the pixel evidence, the stream grammar the hardware-path evidence.
+ * One scenario per process: argv[1]. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include "device.h"
+#include "../../src/kernel/drivers/video/historical/s3v_3d_owner.h"
+
+#include "s3v_kernel_model.h"
+
+/* ---- GL through opengl32's own door: cm_get_proc -------------------------------------------------------------- */
+typedef void (*fn_u)(unsigned);
+typedef void (*fn_ffff)(float, float, float, float);
+typedef void (*fn_fff)(float, float, float);
+typedef void (*fn_ff)(float, float);
+typedef void (*fn_v)(void);
+typedef void (*fn_tex)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+typedef void (*fn_i)(unsigned, unsigned);
+typedef void (*fn_iii)(unsigned, unsigned, int);
+typedef void (*fn_gen)(int, unsigned *);
+typedef unsigned (*fn_err)(void);
+typedef void (*fn_d)(double);
+typedef void (*fn_b)(unsigned char);
+typedef void (*fn_iiii)(int, int, int, int);
+typedef void (*fn_read)(int, int, int, int, unsigned, unsigned, void *);
+typedef void (*fn_mask)(unsigned char, unsigned char, unsigned char, unsigned char);
+#define GLP(type, name) ((type)cm_get_proc(name))
+#define GL_COLOR_BUFFER_BIT 0x4000u
+#define GL_DEPTH_BUFFER_BIT 0x100u
+#define GL_TRIANGLES 4u
+#define GL_TEXTURE_2D 0x0DE1u
+#define GL_RGB 0x1907u
+#define GL_UNSIGNED_BYTE 0x1401u
+#define GL_DEPTH_TEST 0x0B71u
+#define GL_TEXTURE_MIN_FILTER 0x2801u
+#define GL_TEXTURE_MAG_FILTER 0x2800u
+#define GL_LINEAR 0x2601u
+#define GL_NEAREST 0x2600u
+#define GL_SCISSOR_TEST 0x0C11u
+
+static struct cm_context *open_context(const struct ciuki_w32_render3d_args *r, struct cm_device **dev, int dbl)
+{
+    struct cm_context *c;
+    *dev = cm_device_open(exchange, NULL, r);
+    if (!*dev) return NULL;
+    c = cm_device_context(*dev, NULL, dbl, 0, 0);
+    if (!c) return NULL;
+    CHECK(cm_make_current(c));
+    return c;
+}
+
+static void triangle(float x0, float y0, float x1, float y1, float x2, float y2)
+{
+    GLP(fn_u, "glBegin")(GL_TRIANGLES);
+    GLP(fn_fff, "glColor3f")(1, 0, 0); GLP(fn_ff, "glVertex2f")(x0, y0);
+    GLP(fn_fff, "glColor3f")(0, 1, 0); GLP(fn_ff, "glVertex2f")(x1, y1);
+    GLP(fn_fff, "glColor3f")(0, 0, 1); GLP(fn_ff, "glVertex2f")(x2, y2);
+    GLP(fn_v, "glEnd")();
+}
+
+static void scenario_proc(void)
+{
+    static const char *names[] = {"glClear", "glClearColor", "glBegin", "glEnd", "glVertex2f", "glColor3f",
+        "glTexImage2D", "glBindTexture", "glGenTextures", "glEnable", "glFinish", "glFlush", "glGetError",
+        "glViewport", "glTexParameteri", "glDrawArrays", "glReadPixels", "glMatrixMode", "glLoadIdentity"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) CHECK(cm_get_proc(names[i]) != NULL);
+    CHECK(cm_get_proc("wglFoo") == NULL && cm_get_proc(NULL) == NULL && cm_get_proc("g") == NULL);
+    printf("module: proc table resolved through the original glapi\n");
+}
+
+static void scenario_render(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    struct cm_cost cost;
+    unsigned short back_clear, front;
+    model_reset(0);
+    c = open_context(&r, &d, 1);
+    CHECK(d && c);
+    if (!c) return;
+    CHECK(!cm_device_window_present(d) && !cm_flipped(NULL));
+    CHECK(cm_flipped(c));                                   /* the kernel's swap showed the frame: no PRESENT */
+    CHECK(cm_device_present(d) == 0);
+    GLP(fn_ffff, "glClearColor")(1.0f, 0.0f, 0.0f, 0.0f);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    /* round 21 (lead decision 4): glClear of the back and depth planes is the engine's 2D Rectangle Fill (DB019-B 15.4.4.2),
+     * verified by the real D5 verifier and executed by the model's fill: both planes are painted by the hardware, and the CPU
+     * read of a pixel flushes the stream and refreshes the plane (the shadow was stale) */
+    CHECK(cm_finish(c) == 0);
+    CHECK(k.fills == 2 && k.refused == 0 && k.fill_pixels == 2u * SCREEN_W * SCREEN_H);
+    CHECK(pixel(k.owner.layout.back, 0, 0) == 0x7c00 && pixel(k.owner.layout.back, SCREEN_W - 1, SCREEN_H - 1) == 0x7c00 &&
+          pixel(k.owner.layout.depth, 0, 0) == 0xffff && pixel(k.owner.layout.depth, SCREEN_W - 1, SCREEN_H - 1) == 0xffff);
+    CHECK(pixel(0, 5, 5) == 0xa5a5);                         /* the screen plane is nobody's until the swap */
+    {
+        unsigned char rgb[3] = {0, 0, 0};
+        GLP(fn_read, "glReadPixels")(5, 5, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        CHECK(rgb[0] == 248 && rgb[1] == 0 && rgb[2] == 0);   /* the CPU sees what the engine wrote (5 bits of red: the 555 span's 0xf8) */
+    }
+    /* what the fill cannot describe stays on the CPU path: a scissor box, a colour mask; a depth-only clear is the depth fill alone */
+    {
+        const unsigned fills = k.fills;
+        GLP(fn_ffff, "glClearColor")(0.0f, 1.0f, 0.0f, 0.0f);
+        GLP(fn_u, "glEnable")(GL_SCISSOR_TEST);
+        GLP(fn_iiii, "glScissor")(10, 10, 20, 20);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills && k.refused == 0);
+        CHECK(pixel(k.owner.layout.back, 15, SCREEN_H - 1 - 15) == 0x03e0 && pixel(k.owner.layout.back, 35, SCREEN_H - 1 - 15) == 0x7c00 &&
+              pixel(k.owner.layout.back, 15, SCREEN_H - 1 - 35) == 0x7c00);
+        GLP(fn_u, "glDisable")(GL_SCISSOR_TEST);
+        GLP(fn_mask, "glColorMask")(1, 1, 0, 1);
+        GLP(fn_ffff, "glClearColor")(1.0f, 1.0f, 1.0f, 0.0f);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills);          /* a masked channel: the CPU's write mask, not the fill */
+        GLP(fn_mask, "glColorMask")(1, 1, 1, 1);
+        GLP(fn_d, "glClearDepth")(0.5);
+        GLP(fn_u, "glClear")(GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 1 && pixel(k.owner.layout.depth, 3, 3) == 0x7fff &&
+              pixel(k.owner.layout.back, 3, 3) != 0xa5a5);     /* the depth fill alone: the colour plane is not repainted */
+        GLP(fn_b, "glDepthMask")(0);                              /* a read-only depth buffer: Mesa's _mesa_Clear drops the depth bit itself (buffers.c), so no fill and no write */
+        GLP(fn_d, "glClearDepth")(0.25);
+        GLP(fn_u, "glClear")(GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 1 && pixel(k.owner.layout.depth, 3, 3) == 0x7fff);
+        GLP(fn_b, "glDepthMask")(1);
+        /* back to the full clear the rest of the scenario expects */
+        GLP(fn_d, "glClearDepth")(1.0);
+        GLP(fn_ffff, "glClearColor")(1.0f, 0.0f, 0.0f, 0.0f);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 3 && pixel(k.owner.layout.back, 15, SCREEN_H - 1 - 15) == 0x7c00 &&
+              pixel(k.owner.layout.depth, 3, 3) == 0xffff);
+    }
+    /* round 21: opengl32 makes the context current before every GL call, also between glBegin and glEnd (Mesa 6.5.3's
+     * _mesa_make_current resizes the buffers and raises GL_INVALID_OPERATION there): the current context stays bound */
+    GLP(fn_u, "glBegin")(GL_TRIANGLES);
+    CHECK(cm_make_current(c) && cm_make_current(c));
+    GLP(fn_v, "glEnd")();
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    /* hardware path: Gouraud triangles through the original DMA emitters, verified by the real D5 verifier */
+    GLP(fn_u, "glEnable")(GL_DEPTH_TEST);
+    triangle(-0.8f, -0.8f, 0.8f, -0.8f, 0.0f, 0.8f);
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0);
+    CHECK(k.submits >= 1 && k.refused == 0 && k.packets >= 2 && k.bad_index == 0);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(cm_swap(c) == 0);                                 /* CONTROL SWAP: the kernel's BitBLT */
+    CHECK(k.swaps == 1);
+    back_clear = pixel(k.owner.layout.back, 5, 5);
+    front = pixel(0, 5, 5);
+    CHECK(back_clear != 0xa5a5 && back_clear == front);     /* the CPU-cleared back plane reached the card and the screen */
+    CHECK(pixel(0, SCREEN_W - 1, SCREEN_H - 1) == pixel(k.owner.layout.back, SCREEN_W - 1, SCREEN_H - 1));
+    if (getenv("S3V_TRACE")) {
+        int bits = -1;
+        typedef void (*fn_geti)(unsigned, int *);
+        GLP(fn_geti, "glGetIntegerv")(0x0D56 /* GL_DEPTH_BITS */, &bits);
+        printf("depth bits %d, depth(7,7)=%04x back(5,5)=%04x\n", bits, pixel(k.owner.layout.depth, 7, 7), back_clear);
+    }
+    CHECK(pixel(k.owner.layout.depth, 7, 7) != 0xa5a5);     /* the depth clear reached the card too */
+    cm_get_cost(c, &cost);
+    CHECK(cost.submissions == k.submits && cost.error == 0 && cost.upload_bytes > 0);
+    /* textured triangle: the original uploader writes the heap shadow; the diff reaches the kernel's heap */
+    {
+        unsigned char texels[64 * 64 * 3];
+        unsigned name = 0, before = k.uploads;
+        for (unsigned i = 0; i < sizeof texels; ++i) texels[i] = (unsigned char)(i * 7u + 3u);
+        GLP(fn_gen, "glGenTextures")(1, &name);
+        GLP(fn_i, "glBindTexture")(GL_TEXTURE_2D, name);
+        GLP(fn_tex, "glTexImage2D")(GL_TEXTURE_2D, 0, GL_RGB, 64, 64, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+        GLP(fn_iii, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLP(fn_iii, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+        triangle(-0.9f, -0.9f, 0.9f, -0.9f, 0.0f, 0.9f);
+        CHECK(cm_finish(c) == 0);
+        CHECK(k.refused == 0 && k.uploads > before);
+        {
+            unsigned nonzero = 0, first = 0;
+            for (unsigned i = 0; i < k.owner.layout.texture_bytes; ++i)
+                if (k.vram[k.owner.layout.texture + i] != 0xa5 && !nonzero++) first = i;
+            if (getenv("S3V_TRACE")) printf("texture heap at %x size %x: %u bytes changed, first at %x; depth(7,7)=%04x\n",
+                k.owner.layout.texture, k.owner.layout.texture_bytes, nonzero, first, pixel(k.owner.layout.depth, 7, 7));
+            CHECK(nonzero > 0);
+        }
+    }
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closed_count == 1 && !k.open);
+    printf("module: ViRGE hardware frame verified (%u streams, %u packets), kernel swap executed, planes coherent\n",
+           k.submits, k.packets);
+}
+
+static void scenario_window(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(WINDOW_TOKEN, 200, 150, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    unsigned out[4] = {0, 0, 0, 0};
+    model_reset(1);
+    /* the plain OPEN is refused (a window drawable's client asks for the windowed session) and repeated */
+    d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    CHECK(cm_device_window_present(d) == 1);
+    CHECK(cm_device_context(d, NULL, 0, 0, 0) == NULL);      /* single buffered: the front plane is the desktop's */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL && cm_make_current(c));
+    if (!c) return;
+    CHECK(!cm_flipped(c));
+    CHECK(cm_device_present(d) == E_OPNOTSUPP);
+    GLP(fn_ffff, "glClearColor")(0.0f, 1.0f, 0.0f, 0.0f);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    {
+        int e = cm_swap(c);
+        if (e) printf("window cm_swap=%d submits=%u refused=%u\n", e, k.submits, k.refused);
+        CHECK(e == 0);                                       /* flush and drain only: the present is the desktop's */
+    }
+    CHECK(k.swaps == 0 && k.refused == 0 && k.submits >= 1);
+    /* round 21: the windowed client's glClear is the hardware's fill of its OWN planes, the window's size and no more (the
+     * plane's other pixels are another window's or nobody's); the screen plane is untouched until the kernel's swap */
+    CHECK(k.fills == 2 && k.fill_pixels == 2u * 200u * 150u);
+    CHECK(pixel(k.owner.layout.back, 0, 0) == 0x03e0 && pixel(k.owner.layout.back, 199, 149) == 0x03e0 &&
+          pixel(k.owner.layout.back, 200, 0) == 0xa5a5 && pixel(k.owner.layout.back, 0, 150) == 0xa5a5 &&
+          pixel(k.owner.layout.depth, 199, 149) == 0xffff && pixel(k.owner.layout.depth, 200, 149) == 0xa5a5);
+    CHECK(pixel(0, 100, 100) == 0xa5a5);
+    /* the desktop's two boxes of the window; the sentinel everywhere else is the other windows' content */
+    k.box_count = 2;
+    k.boxes[0][0] = 100; k.boxes[0][1] = 100; k.boxes[0][2] = 160; k.boxes[0][3] = 130;
+    k.boxes[1][0] = 100; k.boxes[1][1] = 130; k.boxes[1][2] = 140; k.boxes[1][3] = 150;
+    memset(k.vram, 0xa5, (size_t)PITCH * SCREEN_H);
+    CHECK(cm_device_present_window(d, CIUKI_DRM_BACK, out) == 0);
+    CHECK(out[0] == 2 && k.swaps == 1);
+    {
+        unsigned short clear = pixel(k.owner.layout.back, 3, 3);
+        if (getenv("S3V_TRACE")) printf("window clear=%04x p(100,100)=%04x p(159,129)=%04x p(100,149)=%04x p(139,149)=%04x\n",
+            clear, pixel(0, 100, 100), pixel(0, 159, 129), pixel(0, 100, 149), pixel(0, 139, 149));
+        if (getenv("S3V_TRACE")) printf("back p(3,3)=%04x p(100,100)=%04x p(199,149)=%04x p(200,150)=%04x row1 p(0,1)=%04x\n",
+            pixel(k.owner.layout.back, 3, 3), pixel(k.owner.layout.back, 100, 100), pixel(k.owner.layout.back, 199, 149),
+            pixel(k.owner.layout.back, 200, 150), pixel(k.owner.layout.back, 0, 1));
+        CHECK(clear != 0xa5a5);
+        CHECK(pixel(0, 100, 100) == clear && pixel(0, 159, 129) == clear && pixel(0, 100, 149) == clear &&
+              pixel(0, 139, 149) == clear);
+        CHECK(pixel(0, 99, 100) == 0xa5a5 && pixel(0, 160, 100) == 0xa5a5 && pixel(0, 140, 140) == 0xa5a5 &&
+              pixel(0, 100, 150) == 0xa5a5 && pixel(0, 0, 0) == 0xa5a5);
+    }
+    CHECK(cm_device_present_window(d, 99, out) != 0);
+    /* a kernel refusal of the screen plane to the CPU is the family's rule, not an error of the client */
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closed_count == 1);
+    printf("module: ViRGE windowed session: back plane drawn, swap composed by the kernel into the desktop's boxes only\n");
+}
+
+static void scenario_rebind(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16), next;
+    struct cm_device *d;
+    struct cm_context *c;
+    struct cm_device_status st;
+    unsigned before;
+    model_reset(0);
+    c = open_context(&r, &d, 1);
+    CHECK(d && c);
+    if (!c) return;
+    {
+        unsigned char texels[64 * 64 * 3];
+        unsigned name = 0;
+        memset(texels, 0x5c, sizeof texels);
+        GLP(fn_gen, "glGenTextures")(1, &name);
+        GLP(fn_i, "glBindTexture")(GL_TEXTURE_2D, name);
+        GLP(fn_tex, "glTexImage2D")(GL_TEXTURE_2D, 0, GL_RGB, 64, 64, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+        GLP(fn_iii, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLP(fn_iii, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+        triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+        CHECK(cm_finish(c) == 0 && k.refused == 0);
+    }
+    CHECK(cm_device_follow(d, &r) == 1);
+    /* the kernel revokes the lease: the first lease-bound request is refused and the session is lost */
+    k.revoked = 1;
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_swap(c) == 0);                                  /* discarded, the program keeps running */
+    cm_device_state(d, &st);
+    CHECK(st.lost == 1);
+    CHECK(cm_device_follow(d, &r) == 0);
+    /* a new lease of the same mode */
+    k.revoked = 0;
+    k.closed_count = 0;
+    k.open = 0;                                              /* the revoke ended the kernel's session */
+    k.generation = 8;
+    next = r;
+    next.generation = 8;
+    before = k.uploads;
+    memset(k.vram + k.owner.layout.texture, 0xa5, 4096);
+    {
+        struct gpuhist_dri_physical p = physical();
+        (void)p;
+    }
+    CHECK(cm_device_follow(d, &next) == 2);
+    CHECK(k.uploads > before);                                /* the heap was replayed */
+    cm_device_state(d, &st);
+    CHECK(st.lost == 0 && st.rebinds == 1 && st.replayed_bytes >= k.owner.layout.texture_bytes);
+    {
+        unsigned nonzero = 0;
+        for (unsigned i = 0; i < 65536; ++i) nonzero += k.vram[k.owner.layout.texture + i] != 0xa5;
+        CHECK(nonzero > 0);                                  /* the texels of the old session are the new one's */
+    }
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0 && k.refused == 0);
+    CHECK(cm_swap(c) == 0 && k.swaps == 1);
+    cm_destroy(c);
+    cm_device_close(d);
+    printf("module: ViRGE lease revoked and followed: session lost, new session replayed, drawing resumed\n");
+}
+
+static void scenario_probe(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    model_reset(0);
+    d = cm_device_probe(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    CHECK(!k.open && !cm_device_can_follow(d));
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL && cm_make_current(c));
+    if (!c) return;
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0);
+    CHECK(cm_swap(c) != 0 && cm_device_present(d) != 0);
+    CHECK(k.submits == 0 && k.uploads == 0 && !k.open);
+    CHECK(cm_device_open(exchange, NULL, &r) == NULL);        /* a capability context excludes a rendering device */
+    cm_destroy(c);
+    cm_device_close(d);
+    printf("module: capability context rendered nothing and sent nothing\n");
+}
+
+static void scenario_refuse(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16), bad;
+    struct cm_device *d;
+    struct cm_context *c;
+    model_reset(0);
+    bad = r; bad.format = 32;               CHECK(cm_device_open(exchange, NULL, &bad) == NULL);
+    bad = r; bad.levels = 24;               CHECK(cm_device_open(exchange, NULL, &bad) == NULL);
+    bad = r; bad.width = 1601;              CHECK(cm_device_open(exchange, NULL, &bad) == NULL);
+    bad = r; bad.width = 320;               CHECK(cm_device_open(exchange, NULL, &bad) == NULL);   /* the kernel: not the leased size */
+    bad = r; bad.token = 9;                 CHECK(cm_device_open(exchange, NULL, &bad) == NULL);
+    CHECK(!k.open && k.closed_count == 0);
+    d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    CHECK(cm_device_open(exchange, NULL, &r) == NULL);        /* one session per process */
+    CHECK(cm_device_context(d, NULL, 1, 8, 0) == NULL);       /* no alpha buffer */
+    CHECK(cm_device_context(d, NULL, 1, 0, 8) == NULL);       /* no stencil buffer */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    CHECK(cm_device_context(d, NULL, 1, 0, 0) == NULL);       /* the staging buffers belong to the first context */
+    cm_destroy(c);
+    c = cm_device_context(d, NULL, 0, 0, 0);                  /* a single buffered context draws on the screen plane */
+    CHECK(c != NULL && cm_make_current(c));
+    CHECK(cm_device_context(NULL, NULL, 1, 0, 0) == NULL);
+    cm_destroy(c);
+    CHECK(cm_device_follow(d, &(struct ciuki_w32_render3d_args){.width = 320, .height = 200}) == -1);
+    cm_device_close(d);
+    cm_device_close(d);                                        /* a stale handle is ignored */
+    CHECK(k.closed_count == 1);
+    printf("module: ViRGE refusals (format, depth, size, alpha, stencil, second context, second session)\n");
+}
+
+int main(int argc, char **argv)
+{
+    const char *name = argc > 1 ? argv[1] : "";
+    cm_platform_initialize();
+    if (!strcmp(name, "proc")) scenario_proc();
+    else if (!strcmp(name, "render")) scenario_render();
+    else if (!strcmp(name, "window")) scenario_window();
+    else if (!strcmp(name, "rebind")) scenario_rebind();
+    else if (!strcmp(name, "probe")) scenario_probe();
+    else if (!strcmp(name, "refuse")) scenario_refuse();
+    else { printf("unknown scenario\n"); return 2; }
+    cm_platform_shutdown();
+    if (failures) { printf("s3v-module %s: FAIL (%d)\n", name, failures); return 1; }
+    printf("s3v-module %s: PASS\n", name);
+    return 0;
+}

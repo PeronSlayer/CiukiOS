@@ -14,6 +14,10 @@
 #define RIVA128_DRM_CHIPSET 0x0018u
 #define RIVA128_DRM_CMD_SUBMIT 1u
 #define RIVA128_DRM_CMD_IDLE 2u
+/* Round 19: ciuki_w32_render3d_args.resource of an OPEN through a window drawable: the client draws into its
+ * back plane and the kernel copies it into the window's boxes (PRESENT_WINDOW), the screen plane is not its
+ * own. Without it a window drawable's OPEN is refused (EOPNOTSUPP), as before round 19. */
+#define RIVA128_DRM_OPEN_WINDOWED 1u
 
 struct render3d_backend;
 const struct render3d_backend *riva128_3d_backend(void);

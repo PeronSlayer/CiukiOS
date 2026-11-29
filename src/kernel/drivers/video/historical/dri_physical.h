@@ -30,5 +30,6 @@ struct gpuhist_dri_physical {
     unsigned bus;
     unsigned slot;
     unsigned function;
+    unsigned revision;   /* PCI revision ID (fx-tridentxp round 3: the Blade XP DMA length shift) */
 };
 #endif

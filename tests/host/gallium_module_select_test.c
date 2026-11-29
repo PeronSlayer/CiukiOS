@@ -10,6 +10,10 @@
  *   gallium   family 11 loads "ciukigl-r300.dll" through the hooks, resolves
  *             the whole boundary, calls its platform_initialize once and routes
  *             every renamed call to it; other modules are then refused
+ *   riva128   fx-gpuhist round 17: family 16 loads "ciukigl-riva128.dll" (the
+ *             Utah-GLX NV03 module) and cm_flipped is routed to it
+ *   s3v       fx-gpuhist round 20: family 20 loads "ciukigl-s3v.dll" (the ViRGE's Mesa 6.5.3 client module) and cm_flipped is routed to it
+ *   no-flipped  the optional cm_flipped export may be absent: selected, 0
  *   missing   a DLL without one boundary function is refused (0), unloaded,
  *             recorded once; nothing is selected, the classic module answers
  *   absent    a DLL that does not load is refused (0) and recorded once
@@ -80,6 +84,7 @@ int cm_device_window_present(const struct cm_device *d) { (void)d; classic_calls
 int cm_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *a) { (void)d; (void)a; classic_calls++; return 7; }
 void cm_device_state(const struct cm_device *d, struct cm_device_status *s) { (void)d; (void)s; classic_calls++; }
 int cm_device_can_follow(const struct cm_device *d) { (void)d; classic_calls++; return 7; }
+int cm_flipped(struct cm_context *c) { (void)c; classic_calls++; return 7; }
 
 /* ---- a fake Gallium DLL: every boundary function, typed as the boundary
  * declares it (module.c calls them through its table), answers 11 ------- */
@@ -113,6 +118,7 @@ static int g_device_window_present(const struct cm_device *d) { (void)d; gallium
 static int g_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *a) { (void)d; (void)a; gallium_calls++; return 11; }
 static void g_device_state(const struct cm_device *d, struct cm_device_status *s) { (void)d; (void)s; gallium_calls++; }
 static int g_device_can_follow(const struct cm_device *d) { (void)d; gallium_calls++; return 11; }
+static int g_flipped(struct cm_context *c) { (void)c; gallium_calls++; return 11; }
 #undef G_VOID
 static const struct { const char *name; void *function; } fake_exports[] = {
 #define G(name) {"cm_" #name, (void *)g_##name}
@@ -121,6 +127,7 @@ static const struct { const char *name; void *function; } fake_exports[] = {
     G(device_open), G(device_probe), G(device_close), G(device_context), G(device_present),
     G(device_present_plane), G(device_present_window), G(device_lease_gamma), G(device_window_present),
     G(device_follow), G(device_state), G(device_can_follow),
+    G(flipped),    /* fx-gpuhist round 17: the one optional export */
 #undef G
 };
 static void *fake_symbol(const char *name) {
@@ -138,7 +145,8 @@ void *gl_test_module_load(const char *name) {
         assert(!strcmp(name, "ciukigl-softpipe.dll"));
         return dlopen(real_path, RTLD_NOW | RTLD_LOCAL);
     }
-    if (!strcmp(name, "ciukigl-r300.dll") && !getenv("FAKE_ABSENT")) return &fake_handle;
+    if ((!strcmp(name, "ciukigl-r300.dll") || !strcmp(name, "ciukigl-riva128.dll") || !strcmp(name, "ciukigl-s3v.dll")) && !getenv("FAKE_ABSENT"))
+        return &fake_handle;
     return 0;
 }
 void *gl_test_module_symbol(void *m, const char *name) {
@@ -168,7 +176,7 @@ static void scenario_classic(void) {
     for (uint32_t f = 11; f <= 14; f++) assert(gl_module_select(f) == -1);
     assert(gl_module_select(GL_MODULE_FAMILY_SOFTPIPE) == -1);
     assert(loads == 0);
-    assert(gl_module_swap(0) == 7 && gl_module_device_present(0) == 7);
+    assert(gl_module_swap(0) == 7 && gl_module_device_present(0) == 7 && gl_module_flipped(0) == 7);
     puts("PASS classic: families 0-10 select the static core; Gallium families refused afterwards (-1)");
 }
 
@@ -176,7 +184,8 @@ static void scenario_gallium(void) {
     assert(!strcmp(gl_module_dll(11), "ciukigl-r300.dll") && !strcmp(gl_module_dll(12), "ciukigl-nv30.dll") &&
            !strcmp(gl_module_dll(13), "ciukigl-svga.dll") && !strcmp(gl_module_dll(14), "ciukigl-i915.dll") &&
            !strcmp(gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "ciukigl-softpipe.dll") && !gl_module_dll(10) &&
-           !gl_module_dll(15));
+           !gl_module_dll(15) && !strcmp(gl_module_dll(16), "ciukigl-riva128.dll") && !gl_module_dll(17) &&
+           !gl_module_dll(18) && !gl_module_dll(19) && !strcmp(gl_module_dll(20), "ciukigl-s3v.dll") && !gl_module_dll(21));
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;
@@ -210,6 +219,50 @@ static void scenario_absent(void) {
     assert(gl_module_select(11) == 0 && gl_module_select(11) == 0);
     assert(loads == 2 && unloads == 0 && records == 1 && !gl_module_selected());
     puts("PASS absent DLL: refused (0), recorded once, nothing selected");
+}
+
+/* fx-gpuhist round 17: family 16, the Riva 128's Utah-GLX module: selected by the kernel's family
+ * number like a Gallium family, the optional cm_flipped routed to it. */
+static void scenario_riva128(void) {
+    assert(!strcmp(GL_MODULE_FAMILY_RIVA128 == 16u ? gl_module_dll(GL_MODULE_FAMILY_RIVA128) : "", "ciukigl-riva128.dll"));
+    /* only the Riva 128's buffers are X1R5G5B5 (present.c lets its 15-bit lease through) */
+    for (uint32_t f = 0; f < 24; f++) assert(gl_module_family_555(f) == (f == 16 || f == 20));
+    assert(!gl_module_family_555(GL_MODULE_FAMILY_SOFTPIPE));
+    assert(gl_module_select(16) == 1 && loads == 1 && gallium_initialized == 1);
+    assert(!strcmp(gl_module_name(), "ciukigl-riva128.dll"));
+    unsigned before = classic_calls;
+    assert(gl_module_flipped(0) == 11 && gl_module_swap(0) == 11 && gl_module_device_open(0, 0, 0) == G_DEVICE);
+    assert(classic_calls == before && gallium_calls == 4);   /* initialize, flipped, swap, device_open */
+    assert(gl_module_select(16) == 1 && loads == 1);
+    assert(gl_module_select(11) == -1 && gl_module_select(0) == -1);   /* one module per process */
+    puts("PASS riva128: family 16 loads ciukigl-riva128.dll once, routes every call and cm_flipped to it");
+}
+
+/* fx-gpuhist round 20: family 20, the ViRGE's Mesa 6.5.3 client module: selected by the kernel's family number like
+ * the Riva 128 (private DRM id 20), the optional cm_flipped routed to it. */
+static void scenario_s3v(void) {
+    assert(GL_MODULE_FAMILY_S3V == 20u && !strcmp(gl_module_dll(GL_MODULE_FAMILY_S3V), "ciukigl-s3v.dll"));
+    assert(gl_module_family_555(GL_MODULE_FAMILY_S3V) && !gl_module_family_555(17) && !gl_module_family_555(18));
+    /* fx-tridentxp round 3: the Trident family, DRM driver 21, RGB565/XRGB8888 */
+    assert(GL_MODULE_FAMILY_TRIDENT == 21u && !strcmp(gl_module_dll(GL_MODULE_FAMILY_TRIDENT), "ciukigl-trident.dll"));
+    assert(!gl_module_family_555(GL_MODULE_FAMILY_TRIDENT));
+    assert(gl_module_select(20) == 1 && loads == 1 && gallium_initialized == 1);
+    assert(!strcmp(gl_module_name(), "ciukigl-s3v.dll"));
+    unsigned before = classic_calls;
+    assert(gl_module_flipped(0) == 11 && gl_module_swap(0) == 11 && gl_module_device_open(0, 0, 0) == G_DEVICE);
+    assert(classic_calls == before && gallium_calls == 4);
+    assert(gl_module_select(20) == 1 && loads == 1);
+    assert(gl_module_select(16) == -1 && gl_module_select(11) == -1 && gl_module_select(0) == -1);
+    puts("PASS s3v: family 20 loads ciukigl-s3v.dll once, routes every call and cm_flipped to it");
+}
+
+/* The optional export may be absent: the module is selected and cm_flipped answers 0 (not the classic
+ * module's answer for a context of another module). */
+static void scenario_no_flipped(void) {
+    missing_export = "cm_flipped";
+    assert(gl_module_select(16) == 1 && loads == 1 && unloads == 0 && records == 0);
+    assert(gl_module_flipped(0) == 0 && classic_calls == 0 && gallium_calls == 1);   /* only platform_initialize */
+    puts("PASS optional cm_flipped absent: module selected, nothing refused, the answer is 0");
 }
 
 static void scenario_option(const char *value, int expected) {
@@ -305,6 +358,9 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "classic")) scenario_classic();
     else if (!strcmp(argv[1], "gallium")) scenario_gallium();
+    else if (!strcmp(argv[1], "riva128")) scenario_riva128();
+    else if (!strcmp(argv[1], "s3v")) scenario_s3v();
+    else if (!strcmp(argv[1], "no-flipped")) scenario_no_flipped();
     else if (!strcmp(argv[1], "missing")) scenario_missing();
     else if (!strcmp(argv[1], "absent")) scenario_absent();
     else if (!strcmp(argv[1], "option-softpipe")) scenario_option("softpipe", 1);

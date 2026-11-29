@@ -402,3 +402,102 @@ and every exposed upstream file stay byte-identical; all changes are CiukiOS cod
 The builders' records equal the vendor ICD's records field by field for the same GL state (`tests/host/test_trident_vendor.py`:
 11 Blade triangle records, 40 XP triangle records).
 
+## Round 20: the ViRGE client on the shared DRM transport
+
+36. `s3v_state.c` (build copy): `s3vDDClear`'s own preprocessor switch `#if 1 /* soft (0)/hw (1)*/` selects the
+    software branch (`_swrast_Clear`, already in the unit). The default branch is a 2D rectangle-fill BitBLT
+    whose stride is the window pitch (`s3vUpdateClipping` SrcStride) while the 3D primitives use the screen
+    pitch, and the kernel's verified 3D grammar admits no 2D command; the clear then runs on the RAM shadow of
+    the planes (`sdk/mesa-historical/s3v_session.c`) and reaches the card as dirty rows. Hardware clear needs a
+    DB019-B 2D Rectangle Fill grammar in the verifier first (recorded in the ledger, not written).
+36b. `s3v_state.c` (build copy): the back buffer's `SrcStride` is the plane pitch (`fbWidth * cpp`) instead of the
+    window pitch `((w + 31) & ~31) * cpp`. Upstream gives the 3D state block, the clear and the swap source the
+    window pitch while its CPU span routines use the screen pitch (`driNewRenderbuffer`), so the hardware and the
+    CPU disagree on the back plane of any drawable that is not a full-screen multiple of 32 pixels wide; the
+    kernel pins and swaps planes of the screen pitch. One line, the arithmetic of the unit's own front-buffer
+    branch. `s3v_span.c` (build copy): the colour spans of the back buffer use the same plane pitch
+    (`sPriv->fbWidth * cpp`) instead of the window pitch, as the unit's own front-buffer spans do, and the two
+    16 bit depth accessors index rows by `pitch` (`drb->pitch`) instead of the window's packed width
+    (`_y*dPriv->w*2`), as the unit's own disabled 32 bit and 24/8 variants do.
+37. `s3v_transport.c` (CiukiOS glue, not upstream): the texture extent check arms the heap diff and the span
+    begin records the plane rows the original span routines are about to touch (`s3v_session.h`).
+38. New CiukiOS units compiled into the family archive, no upstream line changed: `s3v_session.c` (the DRM client
+    library), `s3v_gl.c` (the X-less DRI loader: `__DRIinterfaceMethods`, the screen record the DDX would fill,
+    the SAREA, one drawable rectangle) and, outside the archive, `s3v_module.c` (the cm_* boundary of
+    ciukigl-s3v.dll). The module's swap replaces `s3vSwapBuffers` (a 2D BitBLT without cliprects, upstream
+    FIXME) by the kernel's own verified BitBLT: a CiukiOS addition, upstream code unchanged.
+39. PE module build (`sdk/mesa-historical/target.py build_module`, CiukiOS recipe, no upstream line changed):
+    the family archive of item 38, the module unit, `sdk/mesa-historical/pe_runtime.c` (the two MSVC compiler
+    contracts `__chkstk`/`_fltused`), `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
+    renamed so the module's own `cm_platform_*` call them) and Expat 2.9.0 (the project's pin, `config/netsurf.json`,
+    sources byte for byte, `XML_STATIC`, the configure defaults of `sdk/netsurf/build.py`) are linked by the Gallium
+    modules' `link_pe` into `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry
+    is renamed into the `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 21 (lead decision 5)
+    replaced round 20's `XML_POOR_ENTROPY` (clock and process id for the hash salt): Expat's own high quality
+    provider `getentropy` (`HAVE_GETENTROPY`, `lib/random_getentropy.c`, unmodified) is compiled, and
+    `sdk/mesa-historical/pe_runtime.c` (CiukiOS glue) answers it over msvcrt's `rand_s`, which is Wine 10.0 msvcrt
+    `rand_s` -> `RtlGenRandom` -> advapi32 `SystemFunction036` -> the kernel's strong entropy service
+    `CIUKI_SYS_GETENTROPY` (`sdk/win32/advapi32/security.c`), the source the CryptoAPI provider and the HTTPS stack use.
+    Fact found while doing it: lld's `/opt:ref` removes the whole of Expat from the image (the original s3v driver
+    calls no `driParse*` function, so nothing reaches Expat; the link map has no Expat symbol and the DLL no Expat
+    string; `manifest.json` records `expat_in_image`), so no hash salt is drawn there today.
+40. `s3v_state.c` (build copy; round 21, lead decision 4: the hardware clear): `s3vDDClear`'s own hardware branch (`#if 1 /*
+    soft (0)/hw (1)*/`, a 2D Rectangle Fill packet 0xa4d4..0xa50c, ROP 0xF0, DB019-B 15.4.4.2) is selected again where
+    round 20 had selected the software branch, with these changes to what upstream shipped: (a) a new function
+    `s3vHardwareClearBits` (a CiukiOS addition) names the buffers of `mask` the fill may clear (the whole drawable: no
+    scissor box, which the shipped code ignored by its own FIXME; the colour planes' three colour channels writable; the
+    back buffer only, because the front-buffer branch of `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1`
+    lines; a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
+    asked), and every other bit of `mask` goes to `_swrast_Clear` (the shipped code left them uncleared); (b)
+    `s3vDDClearColor` converted nothing: it passed the float colour to `s3vPackColor`'s `GLubyte` parameters (0 or 1 for any
+    colour) and now converts with `UNCLAMPED_FLOAT_TO_UBYTE`; (c) the depth fill's clip was `(0, cw)` x `(0, ch)`, one
+    pixel and one row past the inclusive bounds every other packet uses (and past the plane for a full-size drawable),
+    now `cw - 1` and `ch - 1`, and its height field was `ch - 1` where DB019-B 15.4.4.2 says `H` (the line count), now `ch`.
+    The kernel's D5 verifier admits exactly this packet for the client's own colour and depth planes
+    (`s3v_verify.c s3v_fill`).
+41. `s3v_gl.c` (CiukiOS glue, not upstream; round 21): `gpuhist_s3v_gl_make_current` returns at once for the context that is
+    already current. opengl32 makes the context current before every GL call (`mesa.c gl_mesa_dispatch`), where the classic
+    module's Mesa 7 makes that free; Mesa 6.5.3's `_mesa_make_current` runs `_mesa_resizebuffers`, which raises
+    `GL_INVALID_OPERATION` inside `glBegin`/`glEnd`, so every Begin/End block through opengl32 failed (found by the WGL-level
+    test `tests/host/s3v_wgl_test.c`).
+
+## Round 17c: the Trident GL module (fx-tridentxp round 3)
+
+The archive and every exposed upstream file stay byte-identical; all changes are CiukiOS code in `sdk/mesa-historical/`.
+
+- `trident_render.c`: lead decision 2026-11-28 (vendor behaviour): the VT8601A p.110 setup limits (extent, colour and
+  U/V deltas) no longer send a primitive to Mesa's software path; `max3f` replaces `fmaxf` (msvcrt has none).
+- `probe.h`: `struct gpuhist_trident_capture` gains `words`/`word_count`/`word_capacity` (the XP command-DMA words),
+  `flush` (a production sink sends what it holds before a record that does not fit) and `dropped`.
+- `trident_probe.c`: `application_primitive` builds XP records with `trident_xp.c` when the sink carries words (Z,
+  blending, alpha test from `gpuhist_trident_xp_scene_state`, Z normalised as for the Blade), sends a full sink through
+  its `flush`, admits a window drawable that is one rectangle at the origin (records keep the plane's whole clip);
+  `gpuhist_trident_write`/`_write8`/`_read`/`_read8`: a production sink drops the upstream driver's own register
+  writes (its 2D clear/copy blits and `tridentUploadHwStateLocked`: not the verified grammar) and reads no register.
+- `trident_span.c`: new `xp_factor` and `gpuhist_trident_xp_scene_state`; `gpuhist_trident_select_pipeline` admits the XP
+  scene state when the sink carries words, and a window drawable at the origin. `trident_span.h` declares it.
+- New CiukiOS units in the trident archive (no upstream line changed): `trident_xp.c` (round 2's builder, now linked),
+  `trident_client.c` (DRM client library), `trident_gl.c` (X-less DRI loader: TRIDENTDRIRec from the kernel's OPEN
+  answer, `tridentScreen->cpp` set after `tridentCreateScreen`, which does not copy it); outside the archive
+  `trident_module.c` (cm_* boundary of `ciukigl-trident.dll`); `trident_wire.h`, `trident_client.h`, `trident_gl.h`.
+- `build.py`: the trident family's CiukiOS sources list the three new archive units (built `-Werror`); `target.py`:
+  `build_module(out, family)` builds `ciukigl-trident.dll` as it builds `ciukigl-s3v.dll`.
+
+Round 3 admissions (resumed 2026-11-29; grammar evidence in `docs/design/trident-blade-3d-commands.md` "Round 3
+admissions"). Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
+- `trident_tris.c`: upstream's empty `trident_draw_point` and `trident_draw_line` bodies call the CiukiOS
+  `gpuhist_trident_application_point`/`_line` (declared beside the triangle/quad slots), as the empty triangle does.
+- `trident_context.h`: `_TRIDENT_NEW_VERTEX` gains `_NEW_FOG`. Upstream defect: `tridentChooseVertexState`
+  (`trident_vb.c`) selects the fog emit format from `ctx->Fog.Enabled`, but nothing re-ran it on a fog change, so the
+  vertex carried no fog factor after `glEnable(GL_FOG)` unless a software fallback toggled.
+CiukiOS code:
+- `trident_xp.[ch]`: `gpuhist_trident_xp_prim_words` (triangles, one-pixel lines and points, per-vertex fog: 0x2c0c,
+  0x2c10, 0x2c14 and the fog dword); `gpuhist_trident_xp_scene_words` is that call for one unfogged triangle; the
+  record maximum is 44 words.
+- `trident_render.[ch]`: `TRIDENT_TEXFN_DECAL` (colour function 3); minify bilinear allowed without mipmaps.
+- `trident_span.c`: `gpuhist_trident_xp_scene_state` admits fog (tnl vertex fog, finite linear scale) and fills the
+  vendor fog registers; `gpuhist_trident_select_pipeline` keeps one-pixel lines and points and XP fog on the hardware
+  path, and Blade fog for untextured primitives; the Blade scene state maps `GL_DECAL` (RGB/RGBA only) and sets
+  minify bilinear for `GL_LINEAR`.
+- `trident_probe.c`: `application_primitive_kind` (points and lines in the vendor's coordinates, the fog factor from
+  the vertex's specular alpha, the Blade CPU fog `blade_fogged`), the point and line entry points, `fallback_kind`.

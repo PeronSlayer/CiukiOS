@@ -61,4 +61,16 @@ int riva128_3d_transfer(unsigned process, unsigned generation, unsigned region, 
                         void *buffer, unsigned bytes, bool write);
 /* Inside a section: the engine idle proof for the client's glFinish. */
 int riva128_3d_idle(unsigned process, unsigned generation);
+/* Round 19 (decision 1): a windowed client (a window drawable's OPEN that asked for it). window_clip: the
+ * desktop's visible boxes of its window, 4-tuples x1,y1,x2,y2 in screen pixels, which the verifier enforces on
+ * everything that reaches the screen plane (count 0: nothing visible); not inside a section (it changes a
+ * record only). present_window, inside a section: the back plane copied through the clip into the boxes
+ * (composed by the kernel). handback2d, inside a section: the 2D objects returned to the desktop with the
+ * session open (every windowed request ends with it). Errors as riva128_3d_submit's. A windowed session refuses
+ * transfers of the FRONT region (the screen plane belongs to the desktop and to the boxes' pixels only). */
+int riva128_3d_window_clip(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count);
+/* origin: the window's screen position (the back plane's own origin is the window's: source = box - origin). */
+int riva128_3d_present_window(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count,
+                              int32_t origin_x, int32_t origin_y);
+int riva128_3d_handback2d(unsigned process, unsigned generation);
 #endif

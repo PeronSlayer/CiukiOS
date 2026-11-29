@@ -142,7 +142,9 @@ static void i1m_draw(struct i1m *m)
                 double src[4] = {a, r, g, b};
                 a = afn == 0 ? t[0] : afn == 1 ? a : floor(t[0] * src[0] / 255 + .5);
                 for (unsigned q = 1; q < 4; ++q) {
-                    double s = src[q], nv = cf == 0 ? t[q] : cf == 1 ? s : floor(t[q] * s / 255 + .5);
+                    /* cf 3 (round 3, the vendor's GL_DECAL; exact-chip item): texel over fragment by texel alpha */
+                    double s = src[q], nv = cf == 0 ? t[q] : cf == 1 ? s : cf == 3 ?
+                        floor((t[q] * t[0] + s * (255 - t[0])) / 255 + .5) : floor(t[q] * s / 255 + .5);
                     if (q == 1) r = nv; else if (q == 2) g = nv; else b = nv;
                 }
             }

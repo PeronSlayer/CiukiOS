@@ -2,8 +2,10 @@
  * CiukiOS addition (fx-tridentxp round 2). Independent of the client
  * encoder (sdk/mesa-historical/trident_xp.c) and free of FP. Every field is
  * the one the record grammar of docs/design/trident-blade-3d-commands.md
- * fixes; everything else (texture unit, fog, stipple, 2D engine, partial
- * vertices, lines, points, DMA engine registers) is refused. */
+ * fixes; everything else (texture unit, stipple, 2D engine, partial
+ * vertices/strips, DMA engine registers) is refused. Round 3 admits the
+ * vendor's one-pixel lines and points and per-vertex fog (C:lines, C:points,
+ * C:fog, C:fog2, C:fogexp2). */
 #include "trident_xp_verify.h"
 #include <ciuki/abi.h>
 
@@ -13,6 +15,7 @@
 #define EN_ZMASK (1u << 19)
 #define EN_ATEST (1u << 15)
 #define EN_BLEND (1u << 1)
+#define EN_FOG   (1u << 2)
 
 static int owned(const struct gpuhist_trident_binding *b, const struct gpuhist_trident_surface *s)
 {
@@ -88,7 +91,7 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
         !reg(w + 8, 0x2c94) || w[9] != mask || !reg(w + 10, 0x2c04))
         return -EINVAL;
     const uint32_t en = w[11];
-    if ((en & ~(EN_ZTEST | EN_ZMASK | EN_ATEST | EN_BLEND)) != EN_BASE ||
+    if ((en & ~(EN_ZTEST | EN_ZMASK | EN_ATEST | EN_BLEND | EN_FOG)) != EN_BASE ||
         ((en & EN_ZMASK) && !(en & EN_ZTEST))) return -EINVAL;
     const unsigned z = !!(en & EN_ZTEST);
     unsigned at = 12;
@@ -109,14 +112,30 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
             !factor(w[at + 1] >> 16, 1) || !factor(w[at + 1] & 0xffffu, 0)) return -EINVAL;
         at += 2;
     }
-    const unsigned per = z ? 4 : 3;
-    if (left < at + 2 + 3 * per || w[at] != (0xffc32020u | (z ? 0x8000u : 0)) ||
-        w[at + 1] != 0xffe08081u) return -EINVAL;
+    const unsigned fog = !!(en & EN_FOG);
+    if (fog) {
+        /* colour, start, linear scale: plain values with no addressing side effect; start and scale must be
+         * finite (exponent field not all ones) as the vendor's floats are */
+        if (left < at + 6 || !reg(w + at, 0x2c0c) || !reg(w + at + 2, 0x2c10) || !reg(w + at + 4, 0x2c14) ||
+            (w[at + 3] & 0x7f800000u) == 0x7f800000u || (w[at + 5] & 0x7f800000u) == 0x7f800000u)
+            return -EINVAL;
+        at += 6;
+    }
+    const unsigned per = 3 + z + fog;
+    if (left < at + 2) return -EINVAL;
+    const uint32_t format = 0xffc32000u | (z ? 0x8000u : 0) | (fog ? 0x1000u : 0);
+    unsigned vertices;
+    if (w[at] == (format | 0x20u) && w[at + 1] == 0xffe08081u) vertices = 3;       /* triangle */
+    else if (w[at] == (format | 0x10u) && w[at + 1] == 0xffe88081u) vertices = 2;  /* line (C:lines) */
+    else if (w[at] == format && w[at + 1] == 0xffe08081u) vertices = 1;            /* point (C:points) */
+    else return -EINVAL;
+    if (left < at + 2 + vertices * per) return -EINVAL;
     at += 2;
     const uint32_t xmax = bound(b->width * 8), ymax = bound(b->height * 8);
-    for (unsigned i = 0; i < 3; ++i, at += per) {
+    for (unsigned i = 0; i < vertices; ++i, at += per) {
         if (!value_in(w[at], xmax) || !value_in(w[at + 1], ymax) ||
-            (z && !value_in(w[at + 2], 0x3f800000u))) return -EINVAL;
+            (z && !value_in(w[at + 2], 0x3f800000u)) ||
+            (fog && (w[at + per - 1] & 0x00ffffffu))) return -EINVAL;   /* fog factor only, no specular */
     }
     return (int)at;
 }

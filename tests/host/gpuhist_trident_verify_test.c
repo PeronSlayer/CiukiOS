@@ -65,19 +65,9 @@ static void accepted(const struct gpuhist_trident_binding *b,
             assert(isfinite(z) && z >= 0 && z <= 1);
         }
     }
-    if (b->device == 0x9910) return;
-    double dx = fmax(x[0], fmax(x[1], x[2])) - (double)fmin(x[0], fmin(x[1], x[2]));
-    double dy = fmax(y[0], fmax(y[1], y[2])) - (double)fmin(y[0], fmin(y[1], y[2]));
-    assert((dx < 64 && dy < 128) || (dx < 128 && dy < 64));
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        unsigned low = 255, high = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned a = (c[i] >> shift) & 255;
-            if (a < low) low = a;
-            if (a > high) high = a;
-        }
-        assert(high - low < 128);
-    }
+    /* fx-tridentxp round 3, lead decision 1: no setup-limit gate on the
+     * Blade engine; the coordinates above stay inside the surface. */
+    (void)c;
 }
 
 static void packet_tests(unsigned device, unsigned cpp)
@@ -242,31 +232,85 @@ static void i1_limits(void)
     b.framebuffer_bytes = b.colour.bytes + 4096;
     struct gpuhist_trident_pair p[23];
     unsigned n = encode(&b, p);
+    /* Round 3, lead decision 1 (vendor ICD): the VT8601A p.110 extent and
+     * colour-delta limits are not a gate; a full-surface triangle with full
+     * colour swings verifies, coordinates beyond the surface still refuse. */
     p[7].value = p[8].value = bits(0);
-    p[10].value = bits(64); p[11].value = bits(0);
-    p[13].value = bits(0); p[14].value = bits(128);
-    assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    p[10].value = bits(63.99); p[14].value = bits(127.99);
+    p[10].value = bits(256); p[11].value = bits(0);
+    p[13].value = bits(0); p[14].value = bits(256);
+    p[6].value = 0; p[9].value = 0xffffffffu; p[12].value = 0x80808080u;
     assert(!gpuhist_trident_verify(&b, p, n));
-    p[10].value = bits(128); p[14].value = bits(64);
+    p[10].value = bits(256.125);
     assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    p[10].value = bits(127.99); p[14].value = bits(63.99);
-    assert(!gpuhist_trident_verify(&b, p, n));
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        p[6].value = p[9].value = 0; p[12].value = 127u << shift;
-        assert(!gpuhist_trident_verify(&b, p, n));
-        p[12].value = 128u << shift;
-        assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    }
+    p[10].value = bits(256);
     /* Huge forged surfaces must not overflow extent arithmetic. */
     b.colour.pitch = UINT32_MAX - 3;
     b.colour.bytes = b.framebuffer_bytes = UINT32_MAX;
     assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    puts("Trident i1 setup extent/colour delta boundaries, overflow refusal PASS");
+    puts("Trident i1 setup limits not gated (vendor ICD), surface bounds and overflow refusal PASS");
+}
+
+/* Round 19 (decision 1): the screen plane of a windowed client. The client packet encoder programs the clip the
+ * target names (x1,y1,x2,y2: its window, in screen pixels); the verifier admits it when it lies inside one of the
+ * desktop's boxes and refuses everything else, before any hardware write. */
+static void window_clip(void)
+{
+    static const int32_t boxes[2][4] = {{4, 2, 20, 30}, {20, 2, 30, 12}};
+    struct gpuhist_trident_pair p[23];
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2) {
+        struct gpuhist_trident_binding b = binding(0x8500, cpp);
+        assert(!gpuhist_clip_load(&b.clip, boxes, 2, 32, 32));
+        /* the clip the packet programs: inside box 0, the box itself, inside box 1, straddling, outside, whole screen */
+        const struct { unsigned x1, y1, x2, y2; int ok; } cases[] = {
+            {6, 4, 18, 28, 1}, {4, 2, 20, 30, 1}, {22, 4, 30, 12, 1}, {18, 4, 22, 10, 0}, {0, 0, 32, 32, 0},
+            {3, 2, 20, 30, 0}, {4, 2, 21, 30, 0}, {4, 1, 20, 30, 0}, {4, 2, 20, 31, 0}, {20, 2, 31, 12, 0},
+        };
+        for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+            struct gpuhist_trident_binding t = b;
+            t.x1 = cases[i].x1; t.y1 = cases[i].y1; t.x2 = cases[i].x2; t.y2 = cases[i].y2;
+            unsigned n = encode(&t, p);
+            /* the vertices sit inside the window of the case, so only the clip can refuse the stream */
+            assert((gpuhist_trident_verify(&b, p, n) == 0) == cases[i].ok);
+        }
+        /* inactive set: exactly the binding's own clip, a smaller window clip is refused */
+        struct gpuhist_trident_binding whole = binding(0x8500, cpp), small = whole;
+        small.x1 = 6; small.y1 = 4; small.x2 = 18; small.y2 = 28;
+        unsigned n = encode(&small, p);
+        assert(gpuhist_trident_verify(&whole, p, n) == -EINVAL);
+        /* a window with nothing visible: every screen write is refused */
+        struct gpuhist_trident_binding none = b;
+        assert(!gpuhist_clip_load(&none.clip, NULL, 0, 32, 32));
+        n = encode(&b, p);
+        assert(gpuhist_trident_verify(&none, p, n) == -EINVAL);
+        /* the client's own back buffer is not the screen: the whole-surface rule stays, the boxes are not read */
+        struct gpuhist_trident_binding back = b;
+        back.colour.offset = 8192 / 2 * 0 + 8192; back.framebuffer_bytes = 65536;
+        back.depth.offset = 16384;
+        n = encode(&back, p);
+        assert(!gpuhist_trident_verify(&back, p, n));
+        /* reserved bits and an inverted or off-surface clip in the registers */
+        struct gpuhist_trident_binding w = b;
+        w.x1 = 6; w.y1 = 4; w.x2 = 18; w.y2 = 28;
+        n = encode(&w, p);
+        assert(!gpuhist_trident_verify(&b, p, n));
+        uint32_t lo = p[1].value, hi = p[2].value;
+        p[1].value = hi; p[2].value = lo; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[1].value = lo | 0x8000u; p[2].value = hi; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[1].value = lo; p[2].value = hi | 0x10000000u; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[2].value = hi; p[1].width = 16; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[1].width = 32; assert(!gpuhist_trident_verify(&b, p, n));
+    }
+    /* XP has no clip registers: a windowed screen-plane client is not admitted */
+    struct gpuhist_trident_binding xp = binding(0x9910, 4);
+    assert(!gpuhist_clip_load(&xp.clip, boxes, 2, 32, 32));
+    unsigned n = encode(&xp, p);
+    assert(gpuhist_trident_verify(&xp, p, n) == -EOPNOTSUPP);
+    puts("Trident windowed clip authority PASS");
 }
 
 int main(void)
 {
+    window_clip();
     packet_tests(0x8500, 2); packet_tests(0x8500, 4); packet_tests(0x9910, 4);
     i1_limits();
     surface_boundaries();

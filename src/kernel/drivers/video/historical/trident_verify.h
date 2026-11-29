@@ -6,6 +6,7 @@
 #ifndef CIUKI_HISTORICAL_TRIDENT_VERIFY_H
 #define CIUKI_HISTORICAL_TRIDENT_VERIFY_H
 #include <stdint.h>
+#include "dri_clip.h"
 
 #define GPUHIST_TRIDENT_MAX_PAIRS 4096u
 
@@ -54,6 +55,13 @@ struct gpuhist_trident_binding {
      * `colour` (the back buffer). bytes == 0: none. A record may draw to
      * either; the destination register must equal one of the two. */
     struct gpuhist_trident_surface back;
+    /* Round 19 (decision 1): the window clip authority of a windowed client (dri_clip.h). Inactive: the
+     * binding's x1..y2 is the one clip every operation programs, exactly as before. Active, with the colour
+     * surface being the screen plane (offset 0): an i1 operation's clip registers (0x2154/0x2158, absolute
+     * screen pixels, inclusive corners) may select any rectangle inside ONE of the desktop's boxes. The XP
+     * grammar has no clip registers and refuses a windowed screen-plane client (fx-tridentxp). A client's own
+     * back buffer (offset != 0) is not affected: the kernel's copy into the boxes is its swap. */
+    struct gpuhist_clip_set clip;
 };
 /* copy is immutable kernel storage, never a live client mapping. Success
  * grants no lease or execution authority. No pointer is retained, and an

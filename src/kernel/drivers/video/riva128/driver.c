@@ -416,6 +416,9 @@ int riva128_3d_transfer(unsigned process,unsigned generation,unsigned region,uns
     if (process!=gl3d_rec->client || generation!=gl3d_rec->generation) return -EPERM;
     if (engine.quarantined || !engine.active || gl3d_rec->quarantined) return -EIO;
     l=&gl3d_rec->layout;
+    /* a windowed session never reads or writes the screen plane through the CPU view: those pixels are the
+     * desktop's and other windows' (Round 19) */
+    if (region==2 && gl3d_rec->binding.clip.active) return -EPERM;
     switch (region) {
     case 1: base=l->texture; extent=l->texture_bytes; break;            /* CIUKI_DRM_TEXTURE */
     case 2: base=l->front; extent=l->pitch*l->height; break;            /* CIUKI_DRM_FRONT */
@@ -430,6 +433,24 @@ int riva128_3d_transfer(unsigned process,unsigned generation,unsigned region,uns
     if (write) { for (unsigned i=0;i<bytes;i++) view[i]=data[i]; framebuffer_write_drain(); }
     else for (unsigned i=0;i<bytes;i++) data[i]=view[i];
     return 0;
+}
+/* Round 19: windowed client entries (gl3d.h). */
+int riva128_3d_window_clip(unsigned process,unsigned generation,const int32_t (*boxes)[4],unsigned count)
+{
+    if (gl3d_state()!=NV3_3D_OPEN) return -ESTALE;
+    if (process!=gl3d_rec->client || generation!=gl3d_rec->generation) return -EPERM;
+    return nv3_3d_owner_set_window(gl3d_rec,boxes,count);
+}
+int riva128_3d_present_window(unsigned process,unsigned generation,const int32_t (*boxes)[4],unsigned count,
+                              int32_t origin_x,int32_t origin_y)
+{
+    if (gl3d_state()!=NV3_3D_OPEN || engine.quarantined || !engine.active) return gl3d_state()==NV3_3D_OPEN ? -EIO : -ESTALE;
+    return nv3_3d_owner_present_window(gl3d_rec,process,generation,boxes,count,origin_x,origin_y);
+}
+int riva128_3d_handback2d(unsigned process,unsigned generation)
+{
+    if (gl3d_state()!=NV3_3D_OPEN || engine.quarantined || !engine.active) return gl3d_state()==NV3_3D_OPEN ? -EIO : -ESTALE;
+    return nv3_3d_owner_handback2d(gl3d_rec,process,generation);
 }
 /* A proof that everything the client submitted completed (its own streams already end in
  * an idle proof; this is the explicit barrier of the client's glFinish). */
@@ -448,8 +469,13 @@ static int riva128_attempt_retire(struct vfs *vfs)
     if (engine.quarantined || blocked) return 0;
     return riva128_3d_attempt_end(vfs);
 }
-/* 2D entry: a 3D session never overlaps the 2D engine. */
+/* 2D entry: a 3D session never overlaps the 2D engine. The owner's stop ends any session (gl3d_yield); a
+ * windowed session (round 19: the desktop keeps drawing around its window) is not ended by the desktop's own 2D
+ * operations: every one of its requests ended by giving the 2D objects back (nv3_3d_owner_handback2d) and
+ * left the engine idle, and the verifier assumes nothing about the hardware between requests. */
+static bool gl3d_windowed(void){return gl3d_state()==NV3_3D_OPEN && gl3d_rec->binding.clip.active;}
 static int gl3d_yield(void){return gl3d_state()==NV3_3D_CLOSED ? 0 : gl3d_end();}
+static int gl3d_yield_2d(void){return gl3d_windowed() ? 0 : gl3d_yield();}
 static int adapter_stop(void *ctx)
 {
     struct nv3_engine *s=ctx;
@@ -472,18 +498,18 @@ static int adapter_stop(void *ctx)
 }
 static int adapter_sync(void *ctx)
 {
-    int y=gl3d_entering && gl3d_entering==task_current() ? 0 : gl3d_yield();
+    int y=gl3d_entering && gl3d_entering==task_current() ? 0 : gl3d_yield_2d();
     if (y) return y;
     return engine.touched ? engine.ops.sync(ctx) : engine.cpu_safe ? 0 : -EIO;
 }
 static int adapter_fill(void *ctx,const struct fb_rect *r,uint32_t c)
-{ int y=gl3d_yield(); return y ? y : engine.ops.fill_rect(ctx,r,c); }
+{ int y=gl3d_yield_2d(); return y ? y : engine.ops.fill_rect(ctx,r,c); }
 static int adapter_copy(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
-{ int y=gl3d_yield(); return y ? y : engine.ops.copy_rect(ctx,r,dx,dy); }
+{ int y=gl3d_yield_2d(); return y ? y : engine.ops.copy_rect(ctx,r,dx,dy); }
 static int adapter_pattern(void *ctx,const struct fb_rect *r,const uint8_t *p,uint32_t fg,uint32_t bg)
-{ int y=gl3d_yield(); return y ? y : engine.ops.pattern_rect(ctx,r,p,fg,bg); }
+{ int y=gl3d_yield_2d(); return y ? y : engine.ops.pattern_rect(ctx,r,p,fg,bg); }
 static bool adapter_cpu_ready(void *ctx)
-{ return gl3d_state()==NV3_3D_CLOSED && (!engine.ops.cpu_ready || engine.ops.cpu_ready(ctx)); }
+{ return (gl3d_state()==NV3_3D_CLOSED || gl3d_windowed()) && (!engine.ops.cpu_ready || engine.ops.cpu_ready(ctx)); }
 static int adapter_cursor_show(void *ctx,bool visible)
 { return engine.touched ? engine.ops.cursor_show(ctx,visible) : visible ? -EIO : 0; }
 static const struct accel_ops *fallback(void)

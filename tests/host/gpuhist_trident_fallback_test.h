@@ -338,15 +338,16 @@ static void trident_fallback_tests(const struct __DriverAPIRec *api,
         trident_sample(4, 4, 255, 255, 0, 0); glReadBuffer(GL_BACK);
         assert(!sink.count && !sink.error && !owner.held && owner.begins == owner.ends);
         record->deviceID = 0x8500; /* i1 again: hardware primitives from here */
-        /* A gradient outside the i1 setup slope limit renders through Mesa's
-         * original per-primitive fallback. The output remains real GL. */
+        /* fx-tridentxp round 3, lead decision 1: a gradient outside the VT8601A
+         * p.110 setup limits is a hardware record, as Trident's Blade 3D ICD
+         * sends it (no software fallback for the size or colour deltas). */
         glBegin(GL_TRIANGLES);
         glColor3ub(255, 0, 0); glVertex3f(-1, -1, -1);
         glColor3ub(0, 255, 0); glVertex3f(1, -1, -1);
         glColor3ub(0, 0, 255); glVertex3f(-1, 1, -1);
         glEnd(); glFlush();
-        assert(!sink.count && !sink.error);
-        trident_sample(4, 4, 183, 36, 36, cpp == 2 ? 7 : 1);
+        assert(!t->Fallback && sink.count == 15 && !sink.error);
+        sink.count = 0;
         if (cpp == 4) {
             glBegin(GL_TRIANGLES); glColor3ub(0, 0, 255);
             glVertex3f(-.75, -.75, -1); glVertex3f(.75, -.75, -1);
@@ -553,18 +554,20 @@ static void trident_i1_scene_gl_tests(const struct __DriverAPIRec *api, __DRIscr
         const GLubyte grey[4] = {128, 128, 128, 255};
         trident_scene_triangle(0, grey, 1);
         trident_sample(4, 4, 0, 0, 128, cpp == 2 ? 6 : 3);
-        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL); /* not expressible: software */
+        /* fx-tridentxp round 3: GL_DECAL is the vendor ICD's colour function 3, a hardware record now; an opaque
+         * texel shows the texel colour */
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
         glClear(GL_COLOR_BUFFER_BIT);
         unsigned replayed = owner.replayed;
         trident_scene_triangle(0, grey, 1);
         glFlush(); trident_sample(4, 4, 0, 0, 255, 0);
-        assert(owner.replayed == replayed);
+        assert(owner.replayed > replayed);
         glDisable(GL_TEXTURE_2D); glDeleteTextures(1, &texture);
         assert(!sink.error && !owner.held && owner.begins == owner.ends);
         assert(api->MakeCurrent(NULL, NULL, NULL));
         api->DestroyBuffer(&draw); api->DestroyContext(&context);
         assert(live == baseline);
-        printf("Trident i1 scene GL %u-bpp Z%u: Z test/write, blending, alpha test, texture residency/upload/replace/modulate, software for GL_DECAL PASS\n", cpp * 8, depth);
+        printf("Trident i1 scene GL %u-bpp Z%u: Z test/write, blending, alpha test, texture residency/upload/replace/modulate/decal (hardware) PASS\n", cpp * 8, depth);
     }
     printf("Trident i1 scene vs Mesa software: %u differing pixels (> 8 levels) over all scenes, worst delta %u -- diagnostic, not a gate\n",
            total_diff, worst);

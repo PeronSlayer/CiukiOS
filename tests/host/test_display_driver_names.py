@@ -57,6 +57,13 @@ FAMILY_FILES=(
     'sdk/mesa-historical/trident_render.h',
     'sdk/mesa-historical/trident_xp.c',     # fx-tridentxp round 2: Blade XP scene records
     'sdk/mesa-historical/trident_xp.h',
+    # fx-tridentxp round 3: the Trident GL module (client library, X-less loader, cm_* boundary, wire numbers)
+    'sdk/mesa-historical/trident_client.c',
+    'sdk/mesa-historical/trident_client.h',
+    'sdk/mesa-historical/trident_gl.c',
+    'sdk/mesa-historical/trident_gl.h',
+    'sdk/mesa-historical/trident_module.c',
+    'sdk/mesa-historical/trident_wire.h',
     'sdk/mesa-historical/trident_span.c',
     'sdk/mesa-historical/trident_span.h',
     'sdk/mesa-historical/s3v_loader.c',
@@ -70,10 +77,20 @@ FAMILY_FILES=(
     'src/kernel/drivers/video/historical/s3v_dma.c',
     'src/kernel/drivers/video/historical/s3v_dma.h',
     'src/kernel/drivers/video/historical/s3v_dma_port.h',
+    'src/kernel/drivers/video/historical/s3v_3d_owner.c',
+    'src/kernel/drivers/video/historical/s3v_3d_owner.h',
+    'src/kernel/drivers/video/historical/trident_3d_owner.c',
+    'src/kernel/drivers/video/historical/trident_3d_owner.h',
+    'src/kernel/drivers/video/s3virge/dri_session.c',
+    'src/kernel/drivers/video/trident/dri_session.c',
+    'src/kernel/drivers/video/historical/s3v_layout.c',
+    'src/kernel/drivers/video/historical/s3v_layout.h',
     'src/kernel/drivers/video/historical/s3v_verify.c',
     'src/kernel/drivers/video/historical/s3v_verify.h',
     'src/kernel/drivers/video/historical/trident_ddx.c',
     'src/kernel/drivers/video/historical/trident_ddx.h',
+    'src/kernel/drivers/video/historical/trident_layout.c',
+    'src/kernel/drivers/video/historical/trident_layout.h',
     'src/kernel/drivers/video/historical/trident_submit.c',
     'src/kernel/drivers/video/historical/trident_submit.h',
     'src/kernel/drivers/video/historical/trident_verify.c',
@@ -83,6 +100,19 @@ FAMILY_FILES=(
     'src/kernel/drivers/video/historical/trident_xp_verify.h',
     'src/kernel/drivers/video/historical/trident_xp_dma.c',
     'src/kernel/drivers/video/historical/trident_xp_dma.h',
+    # fx-gpuhist rounds 14-17: the Riva 128 client of the Utah-GLX module (exact family adapter: the module's glue,
+    # its DRM client library, its GL half and its cm_* boundary; the generic opengl32 side is module.c, below)
+    'sdk/utah-historical/riva_capture.h',
+    'sdk/utah-historical/riva_client.c',
+    'sdk/utah-historical/riva_client.h',
+    'sdk/utah-historical/riva_drm.h',
+    'sdk/utah-historical/riva_gl.c',
+    'sdk/utah-historical/riva_gl.h',
+    'sdk/utah-historical/riva_glue.c',
+    'sdk/utah-historical/riva_glue.h',
+    'sdk/utah-historical/riva_module.c',
+    'sdk/utah-historical/riva_wire.c',
+    'sdk/utah-historical/riva_wire.h',
 )
 # Scope (lead decision, 2026-10-23): DM12 covers generic DISPLAY code only.
 # Audio (AC97 and PCI audio backends), ACPI/APM power (the Control Panel Power
@@ -109,6 +139,12 @@ EXACT={
         '{"mach64"}, {"rage128"}, {"radeon2d"}, {"cirrus"}, {"trident"}, {"matrox"}, {"chipshiqv"},',
         '{"sis300"}, {"sis315"}, {"neomagic"}, {"nv2d"}, {"unichrome"}, {"tdfx"}, {"riva128"},',
         '{"vmwaresvga"}, {"s3savage"}, {"s3trio64"}, {"s3virge"}, {"i740"}, {"i810"}, {"intel2d"},',
+    },
+    # fx-gpuhist round 17: opengl32's declarative module table names the DLL of family 16
+    'sdk/win32/opengl32/module.c': {
+        'case GL_MODULE_FAMILY_RIVA128: return "ciukigl-riva128.dll";',
+        # fx-tridentxp round 3: the Trident family's module, declarative (family number -> DLL name)
+        'case GL_MODULE_FAMILY_TRIDENT: return "ciukigl-trident.dll";',
     },
     # fx-integfix6: the 3D add-in boards' declarative table (ciuki/display_addin.h)
     'src/kernel/drivers/video/addin.c': {

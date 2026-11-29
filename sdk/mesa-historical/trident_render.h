@@ -66,7 +66,9 @@ enum { /* blend factors, p.130; the source and destination tables differ */
 };
 enum { TRIDENT_TEXEL_565 = 4, TRIDENT_TEXEL_1555 = 5, TRIDENT_TEXEL_4444 = 6, TRIDENT_TEXEL_8888 = 7 };
 enum { TRIDENT_WRAP = 0, TRIDENT_MIRROR = 1, TRIDENT_CLAMP = 2 };
-enum { TRIDENT_TEXFN_TEXEL = 0, TRIDENT_TEXFN_SOURCE = 1, TRIDENT_TEXFN_MODULATE = 2 };
+/* Colour function 3 (reserved in VT8601A) is GL_DECAL in Trident's Blade 3D ICD (C:texture, second primitive:
+ * texture function 0x...07 = colour 3, alpha 1); fx-tridentxp round 3. Colour only: the alpha function never uses it. */
+enum { TRIDENT_TEXFN_TEXEL = 0, TRIDENT_TEXFN_SOURCE = 1, TRIDENT_TEXFN_MODULATE = 2, TRIDENT_TEXFN_DECAL = 3 };
 struct gpuhist_trident_i1_texture {
     unsigned log2_width, log2_height;   /* TRX, TRY: 0..8 of the 1:1 map */
     unsigned texel_format;              /* TRIDENT_TEXEL_* */

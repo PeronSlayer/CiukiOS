@@ -260,6 +260,18 @@ python3 -B "$root/tests/host/test_s3virge_ddx.py"
 # Trident colour decoding/shared-core submission and matching Mesa fallback.
 python3 -B "$root/tests/host/test_gpuhist.py"
 python3 -B "$root/tests/host/test_gpuhist_utah.py"
+# fx-gpuhist round 17: ciukigl-riva128.dll behind opengl32's module selection (cm_* boundary, family 16,
+# 5:5:5 lease admission, optional cm_flipped, production WGL front end, i686)
+python3 -B "$root/tests/host/test_riva_module.py"
+python3 -B "$root/tests/host/test_glmodules_image.py"
+python3 -B "$root/tests/host/test_gpuhist_s3v3d.py"
+# fx-gpuhist round 20: the ViRGE GL module (ciukigl-s3v) over the original Mesa 6.5.3 s3v client: cm_* boundary,
+# client library, X-less DRI loader, kernel wire numbers and frontend compile (family 20); the PE link is test_glmodules_image.py
+python3 -B "$root/tests/host/test_gpuhist_s3v_module.py"
+# fx-tridentxp round 3: one Trident DRM frontend (private id 21) for the Blade and XP engines on the real transport,
+# the ciukigl-trident module (cm_* boundary, client library, X-less loader) against the real owner/verifiers with the
+# Blade and XP chip models; the PE link and staging are test_glmodules_image.py
+nice -n 19 python3 -B "$root/tests/host/test_trident_module.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"

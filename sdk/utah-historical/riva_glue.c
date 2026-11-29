@@ -27,6 +27,11 @@ static unsigned int captured;
 static int capture_error;
 static unsigned int pending_vertices; /* loaded without a draw trigger yet */
 static struct ciuki_riva_transport transport;
+static int windowed;                  /* fx-gpuhist round 20: the kernel forgets the 3D state after every request */
+
+/* fx-gpuhist round 17: the module's cost record (riva_module.c cm_get_cost). */
+static struct ciuki_riva_glue_stats totals;
+void ciuki_riva_glue_stats(struct ciuki_riva_glue_stats *out) { *out = totals; }
 
 unsigned int ciuki_riva_capture_count(void) { return captured; }
 int ciuki_riva_capture_error(void) { return capture_error; }
@@ -56,14 +61,77 @@ static int boundary(unsigned int offset)
            offset == CIUKI_RIVA_BASE_BLT + 0x300u;
 }
 
-void ciuki_riva_put(unsigned int offset, unsigned int value)
+/* fx-gpuhist round 20 (windowed sessions). The kernel hands the 2D objects back to the desktop after every request of a
+ * windowed client and its verifier forgets the surfaces, the triangle object's state and the clip (src/kernel/drivers/
+ * video/riva128/nv3_3d_owner.c nv3_3d_owner_handback2d): a stream has to establish them itself. The driver's own caches
+ * (rivaContext.bufRender, rivaReload3D) would only re-emit them at its next primitive, and this glue may end a stream in
+ * the middle of a primitive list (a capture that is nearly full), so the glue keeps the last surfaces, state block and
+ * clip it saw and puts them at the head of every stream after the first. What a stream ends with is what the next one
+ * starts from, exactly as in a lease session whose verifier remembers. Nothing else of the hardware is cached by the
+ * driver across a request (vertex slots are reloaded per triangle; the quad's second triangle, which reuses two slots,
+ * is never split from the first: ciuki_riva_put). */
+#define STATE_FIRST CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, TextureOffset)
+#define STATE_WORDS 6u
+#define CLIP_TL CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_CLIP, RivaClip, TopLeft)
+#define CLIP_WH CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_CLIP, RivaClip, WidthHeight)
+#define FOG_AND_INDEX (CIUKI_RIVA_BASE_3D + 0x1000u)
+static struct {
+    int have_surf, have_state, have_clip;
+    unsigned surf[2];
+    unsigned state[STATE_WORDS], state_run;
+    unsigned clip[2], clip_run;
+} shadow;
+
+static void shadow_track(unsigned int offset, unsigned int value)
 {
-    if (captured + 64u >= CIUKI_RIVA_CAPTURE_PAIRS && boundary(offset) && !pending_vertices)
-        ciuki_riva_flush();
-    if (captured >= CIUKI_RIVA_CAPTURE_PAIRS) { capture_error = -28; return; }
+    if (offset == STATE_FIRST) { shadow.state[0] = value; shadow.state_run = 1; }
+    else if (shadow.state_run && shadow.state_run < STATE_WORDS && offset == STATE_FIRST + 4u * shadow.state_run) {
+        shadow.state[shadow.state_run++] = value;
+        if (shadow.state_run == STATE_WORDS) { shadow.have_state = 1; shadow.state_run = 0; }
+    } else shadow.state_run = 0;
+    if (offset == CLIP_TL) { shadow.clip[0] = value; shadow.clip_run = 1; }
+    else if (shadow.clip_run == 1 && offset == CLIP_WH) { shadow.clip[1] = value; shadow.have_clip = 1; shadow.clip_run = 0; }
+    else shadow.clip_run = 0;
+}
+static void raw_put(unsigned int offset, unsigned int value)
+{
     capture[captured].offset = offset;
     capture[captured].value = value;
     ++captured;
+    ++totals.replayed_pairs;
+}
+/* The head of a stream in a windowed session: set_surfaces' five pairs, the six state words, the clip. */
+static void replay_head(void)
+{
+    const unsigned int offset = CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaSurface, Offset);
+    unsigned int i;
+    raw_put(CIUKI_RIVA_BASE_3D + CIUKI_RIVA_SET_OBJECT, 0x80000005u);
+    raw_put(offset, shadow.surf[0]);
+    raw_put(CIUKI_RIVA_BASE_3D + CIUKI_RIVA_SET_OBJECT, 0x80000006u);
+    raw_put(offset, shadow.surf[1]);
+    raw_put(CIUKI_RIVA_BASE_3D + CIUKI_RIVA_SET_OBJECT, 0x80000013u);
+    for (i = 0; i < STATE_WORDS; ++i) raw_put(STATE_FIRST + 4u * i, shadow.state[i]);
+    /* a clip the driver never set is the widest one, which is also what the hand-back leaves */
+    if (shadow.have_clip) {
+        raw_put(CLIP_TL, shadow.clip[0]);
+        raw_put(CLIP_WH, shadow.clip[1]);
+    }
+}
+
+void ciuki_riva_put(unsigned int offset, unsigned int value)
+{
+    /* the quad's second triangle (slot 3 with triangle 3,2,0) reuses the slots 0 and 2 the first one loaded */
+    int continuation = offset == FOG_AND_INDEX && (value & 0xfffu) == 0x203u;
+    if (captured + 64u >= CIUKI_RIVA_CAPTURE_PAIRS && boundary(offset) && !pending_vertices && !continuation)
+        ciuki_riva_flush();
+    if (captured >= CIUKI_RIVA_CAPTURE_PAIRS) { capture_error = -28; return; }
+    if (windowed && !captured && shadow.have_surf && shadow.have_state) replay_head();
+    shadow_track(offset, value);
+    capture[captured].offset = offset;
+    capture[captured].value = value;
+    ++captured;
+    ++totals.pairs;
+    if (offset == CIUKI_RIVA_BASE_3D + 0x1000u && (value & 0xff0u)) ++totals.draws;
     /* FogAndIndex of the textured triangle: bits 4..11 select the triangle to
      * draw (riva_prim.c); nonzero means this vertex completes a triangle. */
     if (offset == CIUKI_RIVA_BASE_3D + 0x1000u)
@@ -124,6 +192,9 @@ static void set_surfaces_3d(RIVA_HW_INST *chip, unsigned int s0, unsigned int s1
 {
     (void)chip;
     set_surfaces(0x80000005u, s0, 0x80000006u, s1);
+    shadow.surf[0] = s0;
+    shadow.surf[1] = s1;
+    shadow.have_surf = 1;
 }
 
 /* riva_xaa.c (xf86-video-nv): RivaSetRopSolid(GXcopy) and
@@ -153,6 +224,7 @@ static void accel_copy(int x1, int y1, int x2, int y2, int w, int h)
 void *ciuki_riva_pixel(unsigned int which, unsigned int pitch, int x, int y, unsigned int bytes)
 {
     unsigned long long end;
+    ++totals.cpu_pixels;
     if (x >= 0 && y >= 0 && which <= 2 && pitch && linear_base && (unsigned int)y < cfg.height) {
         end = (unsigned long long)buffer_offset[which] + (unsigned long long)pitch * (unsigned)y +
               ((unsigned long long)x + 1u) * bytes;
@@ -188,6 +260,8 @@ static int configure(const struct ciuki_riva_config *c)
     for (i = 0; i < 5; ++i)
         if (c->buffer_offset[i] >= c->linear_size) return 0;
     cfg = *c;
+    windowed = c->windowed != 0;
+    memset(&shadow, 0, sizeof(shadow));
     memcpy(buffer_offset, c->buffer_offset, sizeof(buffer_offset));
     transport = c->transport;
     bits_pp = (int)c->bpp;

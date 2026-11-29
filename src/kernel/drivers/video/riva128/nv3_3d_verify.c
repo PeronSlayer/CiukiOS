@@ -95,6 +95,10 @@ static int draw(const struct nv3_3d_binding *b, struct nv3_3d_state *s, uint32_t
         int64_t x2 = xmax > (int64_t)s->clip_x2 * 65536 ? (int64_t)s->clip_x2 * 65536 : xmax;
         int64_t y2 = ymax > (int64_t)s->clip_y2 * 65536 ? (int64_t)s->clip_y2 * 65536 : ymax;
         if (x1 >= x2 || y1 >= y2) return 0; /* nothing reaches the surface */
+        /* the screen plane of a windowed client: floor/ceil of the clipped box inside one of the desktop's boxes */
+        if (b->clip.active && s->colour_offset == b->front.offset &&
+            !gpuhist_clip_contains(&b->clip, x1 >> 16, y1 >> 16, (x2 + 65535) >> 16, (y2 + 65535) >> 16))
+            return -EINVAL;
         /* Pixel centres sit on half-integers; allow one pixel of guard. */
         if (x1 < -(int64_t)65536 || y1 < -(int64_t)65536 ||
             x2 > ((int64_t)b->width + 1) * 65536 || y2 > ((int64_t)b->height + 1) * 65536)
@@ -172,6 +176,13 @@ int nv3_3d_verify(const struct nv3_3d_binding *b, struct nv3_3d_state *state,
                 !s.surf2d || s.dst_offset == s.src_offset) return -EINVAL;
             if (!rect_ok(b, q[0].value, q[2].value) ||
                 !rect_ok(b, q[1].value, q[2].value)) return -EINVAL;
+            if (b->clip.active && s.dst_offset == b->front.offset) {
+                /* the blit goes through the clip object: the destination rectangle clipped by it */
+                int64_t dx = q[1].value & 0xffffu, dy = q[1].value >> 16, dw = q[2].value & 0xffffu, dh = q[2].value >> 16;
+                int64_t x1 = dx > (int64_t)s.clip_x1 ? dx : s.clip_x1, y1 = dy > (int64_t)s.clip_y1 ? dy : s.clip_y1;
+                int64_t x2 = dx + dw < (int64_t)s.clip_x2 ? dx + dw : s.clip_x2, y2 = dy + dh < (int64_t)s.clip_y2 ? dy + dh : s.clip_y2;
+                if (!gpuhist_clip_contains(&b->clip, x1, y1, x2, y2)) return -EINVAL;
+            }
             at += 3;
         } else return -EINVAL;
     }

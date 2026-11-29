@@ -49,6 +49,10 @@ int gpuhist_trident_scene_state(struct trident_context *, struct gpuhist_trident
 /* Makes the object's level 0 resident in the owner's texture heap (storing
  * ARGB8888 texels through the owner's CPU access) and fills the texture
  * block of the state. -EOPNOTSUPP: no heap, too large, or no CPU access. */
+/* fx-tridentxp round 3: XP engine (9910/8820). The GL state as the Blade XP record expresses it (Z, blending,
+ * alpha test); -EOPNOTSUPP: Mesa's software path must draw. Never touches the device. */
+struct gpuhist_trident_xp_state;
+int gpuhist_trident_xp_scene_state(struct trident_context *, struct gpuhist_trident_xp_state *);
 int gpuhist_trident_scene_texture(struct trident_context *, struct gl_texture_object *,
                                   struct gpuhist_trident_i1_state *);
 #endif

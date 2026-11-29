@@ -144,3 +144,16 @@ objects. Native creation uses the preallocated DIX tickets, context-first
 private allocation and retained rollback list documented in the matching
 Trident PATCHES.md. Original source bytes remain unchanged. Packaging does
 not grant physical 3D admission; full D5/client/SAREA/2D integration remains.
+
+Round 18 (2026-11-28, lead decision 4): the original off-screen arithmetic of `s3v_driver.c` (lines 1630-1688,
+`S3V_BUFFER_ALIGN` 0xfff) is an upstream bug that this port does not carry into the runtime. Each of texture heap,
+depth buffer and back buffer is placed at `(previous - size + 0xfff) & ~0xfff`, which rounds UP: on a 4 MiB board at
+800x600x16 with the default 640 KiB heap it gives back 0x18c000, depth 0x276000, texture 0x360000, so the depth
+and back buffers overlap by 0x600 bytes and the heap covers the hardware cursor at `videoRambytes - 1024` (the
+source's own comment is `FIXME: alignment`). The upstream bytes are unchanged; the physical owner computes the
+layout with the CiukiOS planner `src/kernel/drivers/video/historical/s3v_layout.c` instead and passes it to
+`s3virge_dri_open_native` (and the DDX's `texOffset/depthOffset/backOffset` are taken from that same result):
+every size is rounded UP to a page and every offset is placed by subtracting from the previous one, so all are exact
+page multiples, nothing overlaps, and the heap ends at the last page that contains no cursor byte. The defaults
+(248 KiB on 2 MiB, 640 KiB on 4 MiB) shrink to what fits (at least 64 KiB); an explicit size that does not fit is
+refused. 3D is offered only at 16 bits per pixel and at most 1024 wide (the verifier's range).

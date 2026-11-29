@@ -56,9 +56,11 @@ int gpuhist_trident_xp_submit(const struct gpuhist_trident_xp_io *io, const stru
     if ((uint64_t)(qwords - 1) << d->length_shift > 0xffffffffull) return -ENOSPC;
     e = gpuhist_trident_xp_idle(io, budget_us);
     if (e) return e;
-    for (unsigned i = 0; i < count; ++i) d->cpu[i] = words[i];
+    if (words != d->cpu) for (unsigned i = 0; i < count; ++i) d->cpu[i] = words[i];
     for (unsigned i = count; i < padded; ++i) d->cpu[i] = 0xff800000u;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* buffer before the doorbell */
+    if (io->publish) e = io->publish(io->ctx, d->cpu, d->bus, padded * 4u);
+    if (e) return e < 0 ? e : -EIO;
     if (!e) e = io->write32(io->ctx, 0x236c, 0x10000000u);
     if (!e) e = io->write32(io->ctx, 0x234c, (qwords - 1) << d->length_shift);
     if (!e) e = io->write32(io->ctx, 0x2350, d->bus);

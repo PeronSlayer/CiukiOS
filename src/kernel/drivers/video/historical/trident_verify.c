@@ -46,7 +46,6 @@ static int vertices(const struct gpuhist_trident_binding *b,
                     const struct gpuhist_trident_pair *p, unsigned xp)
 {
     int64_t x[3], y[3];
-    uint32_t colour[3];
     for (unsigned i = 0; i < 3; ++i) {
         const struct gpuhist_trident_pair *v = p + (xp ? 11 + i * 4 : 6 + i * 3);
         if (coordinate(v[xp ? 0 : 1].value, b->width * 8, &x[i]) ||
@@ -54,30 +53,6 @@ static int vertices(const struct gpuhist_trident_binding *b,
             return -EINVAL;
         if (xp && v[2].value != 0x80000000u && v[2].value > 0x3f800000u)
             return -EINVAL; /* Z in [0,1], including IEEE -0 */
-        colour[i] = v[xp ? 3 : 0].value;
-    }
-    if (xp) return 0;
-    int64_t xmin = x[0], xmax = x[0], ymin = y[0], ymax = y[0];
-    for (unsigned i = 1; i < 3; ++i) {
-        if (x[i] < xmin) xmin = x[i];
-        if (x[i] > xmax) xmax = x[i];
-        if (y[i] < ymin) ymin = y[i];
-        if (y[i] > ymax) ymax = y[i];
-    }
-    /* Floor differences can differ from exact deltas by less than one
-     * fixed unit. Strict integer bounds therefore never admit overflow;
-     * a sub-unit interval just below the limit may conservatively refuse. */
-    if (!((xmax - xmin < 64 * 65536 && ymax - ymin < 128 * 65536) ||
-          (xmax - xmin < 128 * 65536 && ymax - ymin < 64 * 65536)))
-        return -EINVAL;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        unsigned low = 255, high = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned c = (colour[i] >> shift) & 255;
-            if (c < low) low = c;
-            if (c > high) high = c;
-        }
-        if (high - low >= 128) return -EINVAL;
     }
     return 0;
 }
@@ -169,7 +144,7 @@ static int i1_texture_block(const struct gpuhist_trident_binding *b,
     const uint32_t umax = ((1u << trx) - 1u) << 22, vmax = ((1u << try_) - 1u) << 22;
     if (p[1].reg != 0x21a4 || p[1].width != 32 || !pair(p + 2, 0x21ac, vmax | 0x20u) ||
         !pair(p + 3, 0x2150, p[3].value) || (p[3].value & 0xffc00000u) != umax ||
-        (p[3].value & 0x003ffff0u) || (p[3].value >> 2 & 3) > 2 || (p[3].value & 3) > 2)
+        (p[3].value & 0x003ffff0u) || (p[3].value >> 2 & 3) > 2)   /* colour function 3: the vendor's DECAL */
         return -EINVAL;
     const unsigned levels = tml + 1;
     if (left < 4 + levels) return -EINVAL;
@@ -194,12 +169,10 @@ static int i1_vertex_values(const struct gpuhist_trident_binding *b,
     const uint32_t zmax = b->depth.cpp == 4 ? 0x4b000000u : 0x4b7fff00u;
     const unsigned z = attr >> 31, tex = attr >> 30 & 1, persp = attr >> 29 & 1, col = attr >> 28 & 1;
     const unsigned words = col + persp + 2 * tex + z + 2;
-    int64_t x[3], y[3];
-    uint32_t colour[3] = {0};
+    int64_t x, y;
     for (unsigned i = 0; i < 3; ++i) {
         const struct gpuhist_trident_pair *q = v + i * words;
-        unsigned k = 0;
-        if (col) colour[i] = q[k++].value;
+        unsigned k = col;
         if (persp) { uint32_t m = q[k++].value;
             if (m < 0x00800000u || m > 0x3f800000u) return -EINVAL; }
         if (tex) {
@@ -209,41 +182,13 @@ static int i1_vertex_values(const struct gpuhist_trident_binding *b,
         }
         if (z) { uint32_t m = q[k++].value;
             if (m != 0x80000000u && m > zmax) return -EINVAL; }
-        if (coordinate(q[k].value, b->width * 8, &x[i]) ||
-            coordinate(q[k + 1].value, b->height * 8 + 1, &y[i])) return -EINVAL;
+        if (coordinate(q[k].value, b->width * 8, &x) ||
+            coordinate(q[k + 1].value, b->height * 8 + 1, &y)) return -EINVAL;
     }
-    int64_t xmin = x[0], xmax = x[0], ymin = y[0], ymax = y[0];
-    for (unsigned i = 1; i < 3; ++i) {
-        if (x[i] < xmin) xmin = x[i];
-        if (x[i] > xmax) xmax = x[i];
-        if (y[i] < ymin) ymin = y[i];
-        if (y[i] > ymax) ymax = y[i];
-    }
-    if (!((xmax - xmin < 64 * 65536 && ymax - ymin < 128 * 65536) ||
-          (xmax - xmin < 128 * 65536 && ymax - ymin < 64 * 65536))) return -EINVAL;
-    if (col)
-        for (unsigned shift = 0; shift < 32; shift += 8) {
-            unsigned low = 255, high = 0;
-            for (unsigned i = 0; i < 3; ++i) {
-                unsigned c = (colour[i] >> shift) & 255;
-                if (c < low) low = c;
-                if (c > high) high = c;
-            }
-            if (high - low >= 128) return -EINVAL;
-        }
-    if (tex) { /* delta of U and of V across the triangle below 128 (p.110) */
-        for (unsigned axis = 0; axis < 2; ++axis) {
-            int64_t lo = INT64_MAX, hi = INT64_MIN;
-            for (unsigned i = 0; i < 3; ++i) {
-                const struct gpuhist_trident_pair *q = v + i * words;
-                int64_t t0;
-                i1_fixed(q[col + persp + axis].value, &t0);
-                if (t0 < lo) lo = t0;
-                if (t0 > hi) hi = t0;
-            }
-            if (hi - lo >= 128 * 65536) return -EINVAL;
-        }
-    }
+    /* fx-tridentxp round 3, lead decision 1: the VT8601A p.110 setup limits
+     * (64x128 extent, colour and U/V deltas below 128) are not a gate. Trident's
+     * Blade 3D ICD sends larger triangles (17 of its captured records); a real
+     * engine fault is a stalled idle proof, which quarantines the device. */
     return 0;
 }
 
@@ -268,10 +213,22 @@ static int i1_record(const struct gpuhist_trident_binding *b,
              (uint64_t)t->offset < (uint64_t)b->back.offset + b->back.bytes)) return -EINVAL;
         s = &b->back;
     }
+    /* Round 19 (fx-gpuhist): the screen plane of a windowed client may clip
+     * to any rectangle inside one of the desktop's boxes; otherwise the
+     * binding's x1..y2 is the one clip. A back buffer is never windowed. */
+    bool window = b->clip.active && !s->offset;
+    if (window) {
+        uint32_t lo = p[1].value, hi = p[2].value;
+        if (p[1].reg != 0x2154 || p[2].reg != 0x2158 || p[1].width != 32 || p[2].width != 32 ||
+            (lo & 0xf000f000u) || (hi & 0xf000f000u) || (lo & 0xffffu) > (hi & 0xffffu) || (lo >> 16) > (hi >> 16) ||
+            (hi & 0xffffu) >= b->width || (hi >> 16) >= b->height ||
+            !gpuhist_clip_contains(&b->clip, lo & 0xffffu, lo >> 16, (int64_t)(hi & 0xffffu) + 1, (int64_t)(hi >> 16) + 1))
+            return -EINVAL;
+    }
     if (!pair(p, 0x21b8, ((s->cpp == 4 ? 2u : 1u) << 29) |
                           ((s->pitch / s->cpp / 8) << 20) | s->offset / 8) ||
-        !pair(p + 1, 0x2154, (b->y1 << 16) | b->x1) ||
-        !pair(p + 2, 0x2158, ((b->y2 - 1) << 16) | (b->x2 - 1)) ||
+        (!window && (!pair(p + 1, 0x2154, (b->y1 << 16) | b->x1) ||
+                     !pair(p + 2, 0x2158, ((b->y2 - 1) << 16) | (b->x2 - 1)))) ||
         p[3].reg != 0x2144 || p[3].width != 32) return -EINVAL;
     const uint32_t cmd = p[3].value;
     const uint32_t flags = I1_CMD_Z | I1_CMD_ATEST | I1_CMD_TEX | I1_CMD_BLEND;
@@ -349,6 +306,8 @@ static int check_binding(const struct gpuhist_trident_binding *b)
         b->x1 >= b->x2 || b->y1 >= b->y2 ||
         b->x2 > b->width || b->y2 > b->height || !surface(b, &b->colour))
         return -EINVAL;
+    if (b->clip.active && !b->colour.offset && !gpuhist_trident_blade_engine(b->device))
+        return -EOPNOTSUPP;   /* the XP grammar has no clip registers */
     if (gpuhist_trident_blade_engine(b->device)) {
         if (b->colour.offset >= 0x800000 || (b->colour.offset & 7) ||
             (b->colour.pitch / b->colour.cpp & 7) ||

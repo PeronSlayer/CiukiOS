@@ -31,7 +31,7 @@ static const struct ckm_provider providers[] = {
 };
 
 CKM_PROVIDER(trident_blade_driver, .index = 0, .class_id = CKM_DISPLAY, .framebuffer_bar = 0,
-    .id = "trident", .name = "Trident Blade / CyberBlade", .attempt_files = {"trident.cfg", "accel-trident.cfg"}, .attempt_3d_mask = 0);
+    .id = "trident", .name = "Trident Blade / CyberBlade", .attempt_files = {"trident.cfg", "accel-trident.cfg", "accel-3d-trident-1023-%04x.cfg"}, .attempt_3d_mask = 1u<<2);
 CKM_PCI_IDS(trident_blade_driver,
     CKM_PCI_ID(0, 0x1023, 0x9880, 3, 255),
     CKM_PCI_ID(0, 0x1023, 0x9540, 3, 255),

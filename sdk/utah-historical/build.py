@@ -33,7 +33,7 @@ EXCLUDED = ('serverglx/glx_log.c',)
 # Externals the closure may leave: libc/libm only.
 LIBC = set('''__assert_fail __ctype_b_loc __ctype_toupper_loc __errno_location __isoc99_sscanf abort bcmp
 calloc close cos exp fclose fopen fprintf fputc fputs free frexp fstat fwrite
-getc getenv log malloc memcpy memmove memset open pow printf puts qsort read realloc signal sin sprintf
+getc getenv log malloc memcpy memmove memset open pow printf puts qsort read realloc sin sprintf
 sqrt sqrtf stderr strcasecmp strcat strcmp strcpy strdup strerror strlen strncmp strncpy strtok strtol
 ungetc'''.split())
 
@@ -146,12 +146,43 @@ ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, Textu
     if n != 6:
         raise ValueError(('CPU index patch count', n))
     glx.write_text(text)
+    patch_point_clip(nv / 'riva_prim.c')
+
+
+def patch_point_clip(prim):
+    """Round 20 (found by the windowed host test under AddressSanitizer): the four point functions
+    (RivaPoints3D03, RivaAAPoints3D03, RivaPoints3D05, RivaAAPoints3D05) advance the clip rectangle pointer
+    once per POINT inside the per-point loop, so with one clip rectangle every point after the first reads the
+    memory behind the window's clip list (a garbage rectangle: wrong clipping in the lease session's static
+    window, a heap over-read in a per-context window record). The clip rectangle has to advance once per
+    rectangle: the outer loop does it, the inner increment goes. The line and triangle functions already do
+    it that way."""
+    text = prim.read_text()
+    text, n = re.subn(r'(y \+ pointSize\);\n            /\*\n             \* Intersect (?:point|line) bounds with clip rect\.\n'
+                      r'             \*/\n(?:            intersectRect\.[xy][12] = m(?:ax|in)\(pclipRect->[xy][12], boundRect\.[xy][12]\);\n){4})'
+                      r'            pclipRect\+\+;\n', r'\1', text)
+    if n != 4:
+        raise ValueError(('point clip anchor count', n))
+    old_loop = '    while (nclipRects--)\n    {\n        /*\n         * Iterate throught all points.'
+    if text.count(old_loop) != 4:
+        raise ValueError(('point loop anchor count', text.count(old_loop)))
+    text = text.replace(old_loop, old_loop.replace('while (nclipRects--)', 'for (; nclipRects > 0; --nclipRects, ++pclipRect)'))
+    prim.write_text(text)
 
 
 def patch_server_layer(tree):
     # glx_clients.c clears GLX_MAX_CLIENTS + 1 entries of a GLX_MAX_CLIENTS array
     # (found by UBSan in the host harness): bound the loop to the array.
     replace(tree / 'servGL/serverglx/glx_clients.c', 'i < (GLX_MAX_CLIENTS + 1); i++', 'i < GLX_MAX_CLIENTS; i++')
+    # Round 18 (decision 6): a GL driver under WGL runs inside the game process and must not install
+    # a process signal handler (glxInitLogs hooks SIGSEGV to flush a log the module never writes, then
+    # chains to the previous handler) nor write the missing /etc/glx.conf to the game's stderr (the
+    # file does not exist on CiukiOS and every session start printed the message).
+    replace(tree / 'servGL/serverglx/glxmesa.c', 'OldSignalHandler = signal(SIGSEGV,glxSignalHandler);',
+            'OldSignalHandler = SIG_DFL; /* CiukiOS: no process signal handler under WGL */')
+    replace(tree / 'servGL/serverglx/glx_config.c',
+            '    fprintf(stderr,"Cannot open %s: %s\\n",filename,strerror(errno));\n    return CONFIG_NOTREAD;',
+            '    return CONFIG_NOTREAD; /* CiukiOS: no /etc/glx.conf is the normal case; no message */')
 
 
 GENERATED = HERE / 'generated'
@@ -200,7 +231,10 @@ def includes(tree, out, gen):
              xf / 'xaa', xf, xs / 'include', tree / 'xc-headers/include/fonts', tree / 'xc-headers/include',
              tree / 'servGL/hwglx/common', tree / 'mesa/src', out / 'shim',
              # pinned xorgproto/libX11 client headers (round 15, decision 1), never the host's
-             XHEADERS / 'xorgproto-2024.1/include', XHEADERS / 'libX11-1.8.12/include']
+             XHEADERS / 'xorgproto-2024.1/include', XHEADERS / 'libX11-1.8.12/include',
+             # the nv driver's own headers for the module's GL half (round 17: riva_gl.c); last, so
+             # that no earlier resolution changes
+             tree / 'servGL/hwglx/nv']
     flags = []
     for path in paths:
         flags += ['-I', str(path)]
@@ -224,12 +258,64 @@ def unit_jobs(tree, gen):
     jobs.append(('ciuki_riva_glue', HERE / 'riva_glue.c'))
     jobs.append(('ciuki_riva_client', HERE / 'riva_client.c'))
     jobs.append(('ciuki_riva_wire', HERE / 'riva_wire.c'))
+    # round 17: the module's GL half (the module-private XFree86 3.3 server emulation around the
+    # unmodified GLX layer) and its cm_* boundary; the proc table is generated from the Mesa units
+    jobs.append(('ciuki_riva_gl', HERE / 'riva_gl.c'))
+    jobs.append(('ciuki_riva_module', HERE / 'riva_module.c'))
     return jobs
 
 
 # Units that need more than the shared include set: the DRM exchange adapter reads the kernel's
 # abi.h (the private -I keeps the kernel's include root away from the 2001 sources).
-UNIT_FLAGS = {'ciuki_riva_wire': ['-I', str(ROOT / 'src/kernel/include')]}
+UNIT_FLAGS = {'ciuki_riva_wire': ['-I', str(ROOT / 'src/kernel/include')],
+              'ciuki_riva_module': ['-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/mesa')]}
+
+# Public Mesa 3.2 entry points: every GL function the core defines (gl followed by an upper case
+# letter; glX* belongs to the GLX layer). cm_get_proc's table is generated from the compiled units,
+# so it lists exactly what the core has, extension entries included.
+PROC_NAME = re.compile(r'gl(?!X)[A-Z][A-Za-z0-9]*')
+
+
+def proc_names(defined, decoration=''):
+    names = set()
+    for symbol in defined:
+        if decoration and not symbol.startswith(decoration):
+            continue
+        name = symbol[len(decoration):]
+        if PROC_NAME.fullmatch(name):
+            names.add(name)
+    return sorted(names)
+
+
+def proc_table_source(names):
+    """C source of ciuki_utah_proc(): a sorted table searched by bisection (no libc beyond strcmp)."""
+    lines = ['/* Generated by sdk/utah-historical/build.py proc_table_source: the Mesa 3.2 GL entry points. */',
+             '#include <string.h>',
+             'struct ciuki_utah_proc_entry { const char *name; void *address; };']
+    lines += ['extern void %s();' % n for n in names]
+    lines.append('static const struct ciuki_utah_proc_entry table[] = {')
+    lines += ['    {"%s", (void *)%s},' % (n, n) for n in names]
+    lines += ['};',
+              'void *ciuki_utah_proc(const char *name)',
+              '{',
+              '    unsigned low = 0, high = sizeof(table) / sizeof(table[0]);',
+              '    while (low < high) {',
+              '        unsigned mid = low + (high - low) / 2;',
+              '        int order = strcmp(name, table[mid].name);',
+              '        if (!order) return table[mid].address;',
+              '        if (order < 0) high = mid; else low = mid + 1;',
+              '    }',
+              '    return 0;',
+              '}', '']
+    return '\n'.join(lines)
+
+
+def write_proc_table(gen, defined, decoration=''):
+    """Writes gen/riva_procs.c for the symbols the compiled units define; returns (path, names)."""
+    names = proc_names(defined, decoration)
+    path = gen / 'riva_procs.c'
+    path.write_text(proc_table_source(names))
+    return path, names
 
 
 def compile_all(out, tree, *, extra_flags=(), cc='clang'):
@@ -244,7 +330,24 @@ def compile_all(out, tree, *, extra_flags=(), cc='clang'):
         obj = obj_dir / (name + '.o')
         subprocess.run([cc, *flags, *UNIT_FLAGS.get(name, []), '-c', str(source), '-o', str(obj)], check=True)
         objects[name] = obj
+    defined = set()
+    for obj in objects.values():
+        defined |= functions(obj)
+    source, _ = write_proc_table(gen, defined)
+    obj = obj_dir / 'ciuki_riva_procs.o'
+    subprocess.run([cc, *flags, '-c', str(source), '-o', str(obj)], check=True)
+    objects['ciuki_riva_procs'] = obj
     return objects
+
+
+def functions(obj):
+    """Global functions (text symbols) an object defines; data such as glContexts stays out."""
+    out = set()
+    for line in subprocess.check_output(['nm', str(obj)], text=True).splitlines():
+        field = line.split()
+        if len(field) == 3 and field[1] in 'TW':
+            out.add(field[2])
+    return out
 
 
 def symbols(obj):

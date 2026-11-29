@@ -6,6 +6,8 @@
 #include "trident_context.h"
 #include "trident_dri.h"
 #include "trident_span.h"
+#include "trident_xp.h"
+#include "probe.h"
 #include "trident_render.h"
 #include "context.h"
 #include "swrast/swrast.h"
@@ -377,7 +379,7 @@ int gpuhist_trident_scene_state(tridentContextPtr t, struct gpuhist_trident_i1_s
         struct gl_texture_image *img = o ? o->Image[0][0] : NULL;
         unsigned lw, lh;
         if (ctx->Texture._EnabledUnits != 1 || u->_ReallyEnabled != TEXTURE_2D_BIT ||
-            (u->EnvMode != GL_REPLACE && u->EnvMode != GL_MODULATE) || !o || !img ||
+            (u->EnvMode != GL_REPLACE && u->EnvMode != GL_MODULATE && u->EnvMode != GL_DECAL) || !o || !img ||
             o->Target != GL_TEXTURE_2D || !o->Complete || o->BaseLevel || img->Border ||
             img->IsCompressed || !img->Data || !pow2_size(img->Width, &lw) ||
             !pow2_size(img->Height, &lh) ||
@@ -388,17 +390,22 @@ int gpuhist_trident_scene_state(tridentContextPtr t, struct gpuhist_trident_i1_s
              img->_BaseFormat != GL_LUMINANCE && img->_BaseFormat != GL_LUMINANCE_ALPHA))
             return -EOPNOTSUPP;
         const int alpha = img->_BaseFormat == GL_RGBA || img->_BaseFormat == GL_LUMINANCE_ALPHA;
+        /* OpenGL 1.1 table 3.18 defines GL_DECAL for RGB and RGBA only (round 3) */
+        if (u->EnvMode == GL_DECAL && img->_BaseFormat != GL_RGB && img->_BaseFormat != GL_RGBA)
+            return -EOPNOTSUPP;
         st->texture = 1;
         st->tex.log2_width = lw; st->tex.log2_height = lh;
         st->tex.texel_format = TRIDENT_TEXEL_8888;
         st->tex.wrap_u = wrap_mode(o->WrapS); st->tex.wrap_v = wrap_mode(o->WrapT);
         st->tex.magnify_bilinear = o->MagFilter == GL_LINEAR;
+        st->tex.minify_bilinear = o->MinFilter == GL_LINEAR;   /* round 3: as the vendor ICD (C:texture) */
         st->tex.constant_alpha = 255;
         /* GL_MODULATE multiplies colour (and alpha when the format has it);
          * GL_REPLACE takes texel colour, with the fragment alpha kept for
          * formats without alpha (OpenGL 1.5 table 3.21). */
-        st->tex.colour_function = u->EnvMode == GL_MODULATE ? TRIDENT_TEXFN_MODULATE : TRIDENT_TEXFN_TEXEL;
-        st->tex.alpha_function = !alpha ? TRIDENT_TEXFN_SOURCE :
+        st->tex.colour_function = u->EnvMode == GL_MODULATE ? TRIDENT_TEXFN_MODULATE :
+            u->EnvMode == GL_DECAL ? TRIDENT_TEXFN_DECAL : TRIDENT_TEXFN_TEXEL;
+        st->tex.alpha_function = !alpha || u->EnvMode == GL_DECAL ? TRIDENT_TEXFN_SOURCE :
             u->EnvMode == GL_MODULATE ? TRIDENT_TEXFN_MODULATE : TRIDENT_TEXFN_TEXEL;
         if (texture) *texture = o;
     }
@@ -479,6 +486,69 @@ void gpuhist_trident_span_init(GLcontext *ctx)
     ctx->Driver.Accum = _swrast_Accum;
 }
 
+/* fx-tridentxp round 3: the GL state the Blade XP record expresses (trident_xp.h): Z test/write/function,
+ * blending with one factor pair for colour and alpha and the ADD equation, alpha test, per-vertex fog (tnl
+ * blend factors, C:fog/C:fog2/C:fogexp2). Anything else (textures, stencil, logic op, stipple, per-fragment
+ * fog) is -EOPNOTSUPP: Mesa's software path draws. */
+static uint32_t float_bits(GLfloat f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+static int xp_factor(GLenum f, unsigned *out)
+{
+    static const GLenum gl[11] = {GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA,
+        GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
+        GL_SRC_ALPHA_SATURATE};
+    for (unsigned i = 0; i < 11; ++i) if (gl[i] == f) { *out = i; return 0; }
+    return -EOPNOTSUPP;
+}
+int gpuhist_trident_xp_scene_state(struct trident_context *t, struct gpuhist_trident_xp_state *st)
+{
+    GLcontext *ctx = t ? t->glCtx : NULL;
+    if (!ctx || !st) return -EINVAL;
+    memset(st, 0, sizeof(*st));
+    if (ctx->Texture._EnabledUnits || ctx->Stencil.Enabled ||
+        ctx->Color.ColorLogicOpEnabled || ctx->Polygon.StippleFlag) return -EOPNOTSUPP;
+    if (ctx->Fog.Enabled) {
+        /* the vertex carries the factor only when tnl computes blend factors; GL_LINEAR with End == Start has
+         * no finite vendor scale */
+        if (!TNL_CONTEXT(ctx)->_DoVertexFog || ctx->VertexProgram._Current || ctx->FragmentProgram._Current ||
+            (ctx->Fog.Mode == GL_LINEAR && ctx->Fog.End == ctx->Fog.Start)) return -EOPNOTSUPP;
+        uint32_t argb = 0;
+        static const unsigned shift[4] = {16, 8, 0, 24};   /* R, G, B, A of Fog.Color into ARGB (C:fog2) */
+        for (unsigned q = 0; q < 4; ++q) {
+            GLfloat c = ctx->Fog.Color[q];
+            c = c < 0 ? 0 : c > 1 ? 1 : c;
+            argb |= (uint32_t)(c * 255.f + .5f) << shift[q];
+        }
+        st->fog = 1;
+        st->fog_colour = argb;
+        st->fog_start = float_bits(ctx->Fog.Start);
+        st->fog_scale = ctx->Fog.Mode == GL_LINEAR ? float_bits(1.f / (ctx->Fog.End - ctx->Fog.Start)) : 0;
+    }
+    if (ctx->Depth.Test) {
+        if (!ctx->DrawBuffer || !ctx->DrawBuffer->Visual.depthBits) return -EOPNOTSUPP;
+        st->z_test = 1;
+        st->z_write = ctx->Depth.Mask ? 1 : 0;
+        st->z_function = ctx->Depth.Func - GL_NEVER;
+    }
+    if (ctx->Color.BlendEnabled) {
+        if (ctx->Color.BlendSrcRGB != ctx->Color.BlendSrcA || ctx->Color.BlendDstRGB != ctx->Color.BlendDstA ||
+            ctx->Color.BlendEquationRGB != GL_FUNC_ADD || ctx->Color.BlendEquationA != GL_FUNC_ADD ||
+            xp_factor(ctx->Color.BlendSrcRGB, &st->src_factor) || xp_factor(ctx->Color.BlendDstRGB, &st->dst_factor))
+            return -EOPNOTSUPP;
+        /* GL 1.1 source/destination factor rules, as the builder (and the kernel verifier) enforce them */
+        if (st->src_factor == TRIDENT_XP_BF_SRC_COLOR || st->src_factor == TRIDENT_XP_BF_ONE_MINUS_SRC_COLOR ||
+            st->dst_factor == TRIDENT_XP_BF_DST_COLOR || st->dst_factor == TRIDENT_XP_BF_ONE_MINUS_DST_COLOR ||
+            st->dst_factor == TRIDENT_XP_BF_SRC_ALPHA_SATURATE) return -EOPNOTSUPP;
+        st->blend = 1;
+    }
+    if (ctx->Color.AlphaEnabled) {
+        GLfloat ref = ctx->Color.AlphaRef < 0 ? 0 : ctx->Color.AlphaRef > 1 ? 1 : ctx->Color.AlphaRef;
+        st->alpha_test = 1;
+        st->alpha_function = ctx->Color.AlphaFunc - GL_NEVER;
+        st->alpha_reference = (uint8_t)(ref * 255.f + .5f);
+    }
+    return 0;
+}
+
 void gpuhist_trident_select_pipeline(GLcontext *ctx)
 {
     tridentContextPtr t = TRIDENT_CONTEXT(ctx);
@@ -490,13 +560,24 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
     /* i1 expresses Z, alpha test, blending and texture unit 0 in its documented
      * scene grammar; every other state, and XP, keeps Mesa's software path. */
     int i1 = device && gpuhist_trident_blade_device(device->deviceID);
+    /* fx-tridentxp round 3: the XP engine's scene records go to a production sink that carries command-DMA
+     * words (trident_gl.c); the host probes' MMIO record keeps plain colour only. */
+    const struct gpuhist_trident_capture *sink = t->tridentScreen ? (const void *)t->tridentScreen->mmio.map : NULL;
+    int xp_dma = device && gpuhist_trident_xp_device(device->deviceID) && sink && sink->words;
     struct gpuhist_trident_i1_state scene;
+    struct gpuhist_trident_xp_state xp_st;
     int software = i1 ? gpuhist_trident_scene_state(t, &scene, NULL, NULL) != 0 :
+        xp_dma ? gpuhist_trident_xp_scene_state(t, &xp_st) != 0 :
         (ctx->Texture._EnabledUnits || ctx->Depth.Test ||
          ctx->Color.BlendEnabled || ctx->Color.AlphaEnabled);
+    /* round 3: fog on the XP engine (vendor fog dword, checked by gpuhist_trident_xp_scene_state) and on the
+     * Blade engine untextured (the vendor ICD's CPU fog of the vertex colours) */
+    const int fog_ok = !ctx->Fog.Enabled || xp_dma ||
+        (i1 && !ctx->Texture._EnabledUnits && TNL_CONTEXT(ctx)->_DoVertexFog && !ctx->VertexProgram._Current &&
+         !ctx->FragmentProgram._Current);
     software = software ||
         ctx->Stencil.Enabled ||
-        ctx->Fog.Enabled || ctx->Color.ColorLogicOpEnabled ||
+        !fog_ok || ctx->Color.ColorLogicOpEnabled ||
         ctx->Polygon.StippleFlag || ctx->Polygon.CullFlag || ctx->Scissor.Enabled ||
         ctx->RenderMode != GL_RENDER ||
         (ctx->_TriangleCaps & ~(DD_FLATSHADE | DD_TRI_TWOSTENCIL)) ||
@@ -506,13 +587,22 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
     __DRIdrawablePrivate *d = t->driDrawable;
     tridentScreenPtr s = t->tridentScreen;
     TRIDENTDRIPtr record = t->driScreen->pDevPriv;
-    if (!record || (!gpuhist_trident_blade_device(record->deviceID) && record->deviceID != 0x9910)) software = 1;
-    if (!d || d->x || d->y || d->w != (int)s->width || d->h != (int)s->height ||
+    if (!record || (!gpuhist_trident_blade_device(record->deviceID) && record->deviceID != 0x9910 && !xp_dma))
+        software = 1;
+    /* round 3: a window drawable of the production loader is one rectangle at the origin of its planes */
+    if (!d || d->x || d->y || d->w <= 0 || d->h <= 0 || d->w > (int)s->width || d->h > (int)s->height ||
         d->numClipRects != 1 || !d->pClipRects || d->pClipRects[0].x1 ||
-        d->pClipRects[0].y1 || d->pClipRects[0].x2 != s->width ||
-        d->pClipRects[0].y2 != s->height) software = 1;
+        d->pClipRects[0].y1 || d->pClipRects[0].x2 != d->w ||
+        d->pClipRects[0].y2 != d->h) software = 1;
+    /* round 3: one-pixel lines and points are the XP engine's vendor words (C:lines, C:points); wide, smooth,
+     * stippled, attenuated and sprite variants stay on Mesa's software path */
+    const int xp_lines = xp_dma && ctx->Line._Width == 1.0f && !ctx->Line.SmoothFlag && !ctx->Line.StippleFlag;
+    const int xp_points = xp_dma && ctx->Point._Size == 1.0f && !ctx->Point.SmoothFlag && !ctx->Point._Attenuated &&
+        !ctx->Point.PointSprite;
     for (unsigned i = 0; i < vb->PrimitiveCount; ++i)
-        if ((vb->Primitive[i].mode & PRIM_MODE_MASK) <= GL_LINE_STRIP ||
+        if (((vb->Primitive[i].mode & PRIM_MODE_MASK) == GL_POINTS && !xp_points) ||
+            ((vb->Primitive[i].mode & PRIM_MODE_MASK) >= GL_LINES &&
+             (vb->Primitive[i].mode & PRIM_MODE_MASK) <= GL_LINE_STRIP && !xp_lines) ||
             ((vb->Primitive[i].mode & PRIM_MODE_MASK) == GL_POLYGON &&
              ctx->Light.ShadeModel == GL_FLAT)) software = 1;
     if (!!(t->Fallback & CPU_FALLBACK) != !!software)

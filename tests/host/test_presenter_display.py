@@ -46,6 +46,7 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-glwindow drawable',result.stdout)
         self.assertIn('fx-d3dsav round 5: OPEN refused on a family without window presents',result.stdout)
+        self.assertIn('fx-gpuhist round 19: CONTROL of a clip-bound family under the lock',result.stdout)
         print(result.stdout,end='')
     def test_window_present_families(self):
         # fx-d3dsav round 5 (lead decision 2026-11-23 02:20 item 1): the
@@ -74,12 +75,16 @@ class PresenterTests(unittest.TestCase):
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
             for name,presents in tables(path):
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
-        self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage'},kernel)
+        # fx-gpuhist round 19: the Riva 128 family presents windows too (nv3_3d_drm.c: the kernel composes the copy of its
+        # back plane into the window's boxes); its OPEN still needs the explicit RIVA128_DRM_OPEN_WINDOWED request.
+        self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage','riva128'},kernel)
         tests={'i810':['mesa_i810_wgl_test.c'],'mach64':['mesa_mach64_wgl_test.c'],'matrox':['mesa_mga_wgl_test.c'],
                'nv2d':['mesa_nouveau_wgl_test.c','mesa_nouveau_wgl_kernel_test.c'],'radeon2d':['mesa_radeon_wgl_test.c'],
                'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
                'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c']}
-        self.assertEqual(set(kernel),set(tests))
+        # riva128 (fx-gpuhist) has no classic Mesa adapter: its WGL path is the Utah module (tests/host/test_riva_module.py,
+        # riva128_adapter_test.c drive the kernel table), so it has no mirrored table to compare
+        self.assertEqual(set(kernel)-{'riva128'},set(tests))
         for family,files in tests.items():
             for name in files:
                 source=ROOT/'tests/host'/name

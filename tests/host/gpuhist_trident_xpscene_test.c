@@ -269,6 +269,82 @@ static void mutation_sweep(void)
            "outside the owned surfaces PASS\n", refused, accepted);
 }
 
+/* fx-tridentxp round 3: the vendor's one-pixel lines and points (C:lines, C:points) and per-vertex fog
+ * (C:fog, C:fog2, C:fogexp2) through builder -> verifier -> command DMA -> chip model, builder refusals, and a
+ * single-bit sweep over the new records (bounded: counters only). */
+static void lines_points_fog(void)
+{
+    unsigned refused = 0, accepted = 0;
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2) {
+        struct gpuhist_trident_target t = target(cpp, 2);
+        struct gpuhist_trident_binding b = binding(cpp, 2);
+        uint32_t s[4 * GPUHIST_TRIDENT_XP_RECORD_MAX];
+        unsigned n = 0;
+        struct gpuhist_trident_xp_state st = {0};
+        /* a point at GL (10, 10) and a line (4, 4)-(60, 40), in the vendor's coordinates (x, H - 1 - y) */
+        const struct gpuhist_trident_vertex pt[1] = {{10, 53, 0, 0xffff00ffu}};
+        const struct gpuhist_trident_vertex ln[2] = {{4, 59, 0, 0xffffff00u}, {60, 23, 0, 0xffffff00u}};
+        int k = gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_POINT, pt, NULL, s + n, GPUHIST_TRIDENT_XP_RECORD_MAX);
+        assert(k == 12 + 2 + 3); n += (unsigned)k;
+        assert(s[n - 5] == 0xffc32000u && s[n - 4] == 0xffe08081u);
+        const unsigned point_words = n;
+        k = gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_LINE, ln, NULL, s + n, GPUHIST_TRIDENT_XP_RECORD_MAX);
+        assert(k == 12 + 2 + 6); n += (unsigned)k;
+        assert(s[n - 8] == 0xffc32010u && s[n - 7] == 0xffe88081u);
+        /* fog: linear start 0.25 end 2.0, colour (A 0x80, R 0x20, G 0xbf, B 0xff) as C:fog2 */
+        struct gpuhist_trident_xp_state fs = {.fog = 1, .fog_colour = 0x8020bfffu, .fog_start = 0x3e800000u,
+                                              .fog_scale = 0x3f124925u};
+        const uint8_t fog[3] = {0, 0, 0};       /* factor 0: the fog colour alone */
+        k = gpuhist_trident_xp_prim_words(&t, &fs, TRIDENT_XP_TRIANGLE, tri, fog, s + n, GPUHIST_TRIDENT_XP_RECORD_MAX);
+        assert(k == 12 + 6 + 2 + 3 * 4); n += (unsigned)k;
+        assert(!gpuhist_trident_xp_verify(&b, s, n));
+        reset_model();
+        assert(!submit(&b, s, n));
+        assert(model.points == 1 && model.lines == 1 && model.triangles == 1 && !model.unsupported);
+        assert(model.write_lo >= FRONT && model.write_hi <= FRONT + W * cpp * H);
+        uint32_t pp = pixel(cpp, FRONT, 10, 53), lp = pixel(cpp, FRONT, 4, 59), fp = pixel(cpp, FRONT, 32, 30);
+        if (cpp == 4) assert(pp == 0xffff00ffu && lp == 0xffffff00u && (fp & 0xffffff) == 0x20bfffu);
+        else assert(pp == 0xf81fu && lp == 0xffe0u && fp == (uint16_t)((0x20 * 31 + 127) / 255 << 11 |
+                                                                      (0xbf * 63 + 127) / 255 << 5 | 31));
+        /* the line's last vertex pixel is excluded (one pixel per step of the major axis) */
+        assert(!pixel(cpp, FRONT, 60, 23));
+        /* builder refusals, output untouched */
+        uint32_t v[GPUHIST_TRIDENT_XP_RECORD_MAX], canary[GPUHIST_TRIDENT_XP_RECORD_MAX];
+        memset(v, 0x5a, sizeof(v)); memcpy(canary, v, sizeof(v));
+        assert(gpuhist_trident_xp_prim_words(&t, &fs, TRIDENT_XP_TRIANGLE, tri, NULL, v, 44) == -EINVAL);
+        assert(gpuhist_trident_xp_prim_words(&t, &st, 3, tri, NULL, v, 44) == -EINVAL);
+        struct gpuhist_trident_xp_state bad = fs; bad.fog_scale = 0x7f800000u;
+        assert(gpuhist_trident_xp_prim_words(&t, &bad, TRIDENT_XP_TRIANGLE, tri, fog, v, 44) == -EINVAL);
+        bad = fs; bad.fog = 2;
+        assert(gpuhist_trident_xp_prim_words(&t, &bad, TRIDENT_XP_TRIANGLE, tri, fog, v, 44) == -EINVAL);
+        struct gpuhist_trident_vertex far[1] = {{65, 3, 0, 0}};
+        assert(gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_POINT, far, NULL, v, 44) == -EINVAL);
+        assert(gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_LINE, ln, NULL, v, 19) == -ENOSPC);
+        assert(!memcmp(v, canary, sizeof(v)));
+        /* the verifier refuses specular bits in a fog dword, a point drawn with the line word, Inf fog scale */
+        uint32_t m[4 * GPUHIST_TRIDENT_XP_RECORD_MAX];
+        memcpy(m, s, n * 4); m[n - 1] |= 1;
+        assert(gpuhist_trident_xp_verify(&b, m, n) == -EINVAL);
+        memcpy(m, s, n * 4); m[point_words - 4] = 0xffe88081u;
+        assert(gpuhist_trident_xp_verify(&b, m, n) == -EINVAL);
+        memcpy(m, s, n * 4); m[point_words + 20 + 17] = 0xff800000u;   /* fog scale of the third record */
+        assert(m[point_words + 20 + 16] == GPUHIST_TRIDENT_XP_TAG(0x2c14) && gpuhist_trident_xp_verify(&b, m, n) == -EINVAL);
+        /* single-bit sweep over the three records: refused, or replayed without a write outside the planes */
+        for (unsigned i = 0; i < n; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
+            memcpy(m, s, n * 4);
+            m[i] ^= 1u << bit;
+            int e = gpuhist_trident_xp_verify(&b, m, n);
+            if (e) { assert(e == -EINVAL); ++refused; continue; }
+            ++accepted;
+            reset_model();
+            assert(!submit(&b, m, n) && !model.unsupported);
+            assert(outside_clean(cpp, 2));
+        }
+    }
+    printf("XP lines, points, fog (vendor words): first pixels, fog colour, refusals; sweep %u refused / %u accepted "
+           "and replayed inside the owned planes PASS\n", refused, accepted);
+}
+
 int main(void)
 {
     model.vram = calloc(1, VRAM);
@@ -278,6 +354,7 @@ int main(void)
     executor_faults();
     binding_and_builder_faults();
     mutation_sweep();
+    lines_points_fog();
     free(model.vram);
     return 0;
 }

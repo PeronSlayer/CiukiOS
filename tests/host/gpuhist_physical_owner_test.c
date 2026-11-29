@@ -6,8 +6,20 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifdef GPUHIST_PHYSICAL_S3V
 #include "../../src/kernel/drivers/video/s3virge/driver.c"
+#include "../../src/kernel/drivers/video/historical/dri_alias.c"
+#include "../../src/kernel/drivers/video/historical/s3v_layout.c"
+#include "../../src/kernel/drivers/video/historical/s3v_verify.c"
+#include "../../src/kernel/drivers/video/historical/s3v_3d_owner.c"
+#include "../../src/kernel/drivers/video/s3virge/dri_session.c"
+unsigned gpuhist_s3v_sarea_offset(void) { return 2200; } /* sizeof(XF86DRISAREARec): 2 locks, 256 drawables, frame, context */
+/* round 20: the ViRGE DRM frontend (s3v_3d_drm.c) is a consumer of this owner with its own gates
+ * (tests/host/s3v_adapter_test.c, run by test_gpuhist_s3v_module.py); the owner's entry/retirement boundaries here
+ * need only the two symbols driver.c names: no service attached, no client. */
+int s3virge_3d_drm_stop(void) { return 0; }
+const struct render3d_backend *s3virge_3d_backend(void) { return 0; }
 #define OPEN s3virge_dri_open
 #define OPEN_NATIVE(c) s3virge_dri_open_native(c, &native_layout)
 #define NATIVE_PREPARE gpuhist_s3v_native_prepare
@@ -33,6 +45,12 @@
 #define VENDOR 0x5333u
 #else
 #include "../../src/kernel/drivers/video/trident/driver.c"
+#include "../../src/kernel/drivers/video/historical/dri_alias.c"
+#include "../../src/kernel/drivers/video/historical/trident_layout.c"
+#include "../../src/kernel/drivers/video/historical/trident_3d_owner.c"
+#include "../../src/kernel/drivers/video/trident/dri_session.c"
+unsigned gpuhist_trident_sarea_offset(void) { return 2200; }
+unsigned gpuhist_trident_sarea_bytes(void) { return 12; }
 #define OPEN trident_dri_open
 #define OPEN_NATIVE(c) trident_dri_open_native(c)
 #define NATIVE_PREPARE gpuhist_trident_native_prepare
@@ -133,7 +151,7 @@ int NATIVE_PREPARE(const struct gpuhist_dri_physical *p,
         p->generation == state.generations[C_REGISTERS] && p->device == gpu.device &&
         p->register_token == (void *)state.mapped[C_REGISTERS]);
 #ifdef GPUHIST_PHYSICAL_S3V
-    assert(layout == &native_layout);
+    assert(layout == &native_layout || layout == &session.layout);   /* round 18: the production session's plan */
 #endif
     ++native_prepares;
     if (native_prepare_error) return native_prepare_error;
@@ -234,11 +252,29 @@ void vmm_revoke_mmio(void *w, uint32_t bytes)
 { assert(w && bytes && !dri_gen() && !dri_op()); ++revokes; }
 void vmm_release_mmio(void *w, uint32_t bytes) { assert(w && bytes); ++releases; }
 #ifndef GPUHIST_PHYSICAL_S3V
-/* fx-tridentxp: the retained i1 3D session and its DRM frontend are separate units with their own
- * gates (trident_i1_3d_owner_test, the module packaging test). This boundary test never opens a
- * session, so every service only the session reaches is an unexpected call. */
-#include "../../src/kernel/drivers/video/trident/i1_3d.c"
+/* fx-tridentxp round 3: the DRM frontend (trident_3d_drm.c) has its own gates (gpuhist_trident_unified_test,
+ * trident_adapter_test). This boundary test never opens a frontend request, so every service only the frontend
+ * reaches is an unexpected call. */
 #include "../../src/kernel/drivers/video/historical/trident_verify.c"
+#include "../../src/kernel/drivers/video/historical/trident_xp_verify.c"
+#include "../../src/kernel/drivers/video/historical/trident_xp_dma.c"
+/* The 3D attempt marker's file I/O (round 3) runs only from the DRM frontend, which this test never calls. */
+int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned d) { (void)v; (void)t; (void)d; unexpected(); }
+void vfs_table_destroy(struct vfs_table *t) { (void)t; unexpected(); }
+int vfs_open(struct vfs_table *t, const char *p, unsigned f, enum vfs_share s, uint8_t a)
+{ (void)t; (void)p; (void)f; (void)s; (void)a; unexpected(); }
+int vfs_close(struct vfs_table *t, int h) { (void)t; (void)h; unexpected(); }
+int vfs_write(struct vfs_table *t, int h, const void *b, size_t n, size_t *d) { (void)t; (void)h; (void)b; (void)n; (void)d; unexpected(); }
+int vfs_truncate(struct vfs_table *t, int h, uint64_t n) { (void)t; (void)h; (void)n; unexpected(); }
+int vfs_commit(struct vfs_table *t, int h) { (void)t; (void)h; unexpected(); }
+int vfs_stat(struct vfs_table *t, const char *p, struct fat_entry *e) { (void)t; (void)p; (void)e; unexpected(); }
+/* XP sessions only (round 3): bus mastering through the retained server's trusted scope, after open */
+static unsigned xp_server_scopes, xp_bus_masters;
+static int xp_bus_master_error;
+int gpuhist_dri_transport_enter_server(struct gpuhist_dri_transport *t)
+{ assert(t && state.pci.device == 0x9910 && !xp_server_scopes); ++xp_server_scopes; return 0; }
+int gpuhist_dri_transport_leave(struct gpuhist_dri_transport *t) { assert(t && xp_server_scopes == 1); xp_server_scopes = 0; return 0; }
+int dri1_server_bus_master(struct dri1_server *s) { assert(s && xp_server_scopes == 1); ++xp_bus_masters; return xp_bus_master_error; }
 struct task *g_current;
 int trident_3d_drm_stop(void) { return 0; }
 const struct render3d_backend *trident_3d_backend(void) { return NULL; }
@@ -351,6 +387,9 @@ int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
 static void reset(void)
 {
     memset(&state, 0, sizeof(state));
+#ifdef GPUHIST_PHYSICAL_S3V
+    state.view_claim = -1;   /* the boot value (round 20: no CPU view claim of the DRM frontend yet) */
+#endif
     memset(resources, 0, sizeof(resources));
     for (unsigned i = 0; i <= NCLAIMS; ++i)
         resources[i] = (struct resource){.generation = 100u + i, .state = RS_ACTIVE};
@@ -550,6 +589,141 @@ static void native_setup(void)
     native_release_error = 0;
     assert(!CLOSE() && !state.dri_native && cpu_ready(&state.native));
 }
+#ifdef GPUHIST_PHYSICAL_S3V
+/* Round 18: the production caller of s3virge_dri_open_native. */
+static void mode(unsigned vram, unsigned w, unsigned h, unsigned pitch, unsigned bpp)
+{
+    state.vram = vram;
+    frame.width = w; frame.height = h; frame.pitch = pitch; frame.bpp = bpp; frame.size = pitch * h;
+    state.native.fb = frame;
+}
+static void session_flow(void)
+{
+    reset(); mode(4u << 20, 640, 480, 1280, 16);
+    assert(!s3virge_3d_session() && !s3virge_3d_session_close());
+    assert(!s3virge_3d_session_open(0));
+    const struct gpuhist_s3v_3d *s = s3virge_3d_session();
+    assert(s && s == &session && s->planned && opens == 1 && state.dri_native && dri_gen() == 100u + C_REGISTERS);
+    struct gpuhist_dri_owner_config *c = &captured;
+    struct dri1_dma_platform providers = {0};
+    struct gpuhist_s3v_3d probe = {0};
+    gpuhist_s3v_3d_providers(&probe, &providers);
+    assert(c->storage == NULL && c->hardware.ctx == &session && c->hardware.live == LIVE &&
+        c->hardware.verify == providers.verify && c->hardware.revoke == providers.revoke &&
+        c->hardware.pin_resources == providers.pin_resources && c->hardware.unpin_resources == providers.unpin_resources);
+    /* measured budget, DMA and server records from the plan, never from a client */
+    assert(c->budget == gpuhist_s3v_3d_budget(S3V_DMA_BUF_NR, S3V_DMA_BUF_SZ, sizeof(drm_s3v_sarea_t), GPUHIST_S3V_3D_FAMILY_BYTES));
+    assert(c->dma.generation == s->generation && c->dma.buffers == 16 && c->dma.bytes == 65536 &&
+        c->dma.sarea_offset == 2200 && c->dma.sarea_bytes == sizeof(drm_s3v_sarea_t) &&
+        c->dma.register_token == (void *)mmio && c->dma.register_bytes == REGISTER_BYTES && c->dma.register_handle == 0x1000);
+    assert(c->server.generation == s->generation && c->server.owner == 0x53330001u && c->server.framebuffer == gpu.bar[0] &&
+        c->server.framebuffer_bytes == 4u << 20 && c->server.registers == gpu.bar[0] + 0x1000000u &&
+        !strcmp(c->server.driver, "s3v") && !strcmp(c->server.busid, "PCI:2:3:1") && c->server.version->major == 2);
+    const drm_s3v_init_t *i = c->init;
+    assert(i && i->func == S3V_INIT_DMA && i->pcimode == 1 && i->mmio_offset == 0x1000 && i->sarea_priv_offset == 2200 &&
+        i->front_offset == 0 && i->front_width == 640 && i->front_height == 480 && i->front_pitch == 1280 &&
+        i->back_offset == s->layout.back && i->depth_offset == s->layout.depth && i->texture_offset == s->layout.texture &&
+        i->back_pitch == 1280 && i->depth_pitch == 1280 && i->back_width == 640 && i->depth_height == 480);
+    assert(s->layout.texture_bytes == 640u * 1024 && !(s->layout.back & 4095) && s->layout.back >= 614400);
+    /* a second session, a close that fails, then the proof */
+    assert(s3virge_3d_session_open(0) == -EBUSY && opens == 1);
+    close_error = -ETIMEDOUT;
+    assert(s3virge_3d_session_close() == -ETIMEDOUT && s3virge_3d_session() && state.dri_native);
+    close_error = 0;
+    assert(!s3virge_3d_session_close() && !s3virge_3d_session() && !state.dri_native && !session.planned);
+    /* refusals before the owner is entered: not the exact chip's 16 bit 2/4 MiB board, or no room */
+    for (unsigned k = 0; k < 4; ++k) {
+        reset();
+        if (k == 0) mode(8u << 20, 640, 480, 1280, 16);
+        if (k == 1) mode(4u << 20, 640, 480, 2560, 32);
+        if (k == 2) mode(4u << 20, 1024, 768, 2048, 16);
+        if (k == 3) { mode(4u << 20, 640, 480, 1280, 16); gpu.device = 0x8a01; }
+        unsigned before = opens;
+        assert(s3virge_3d_session_open(0) && opens == before && !s3virge_3d_session() && !state.dri_native);
+        assert(!s3virge_3d_session_close());
+    }
+    /* an open the owner refuses and rolled back leaves nothing, and may be retried */
+    reset(); mode(4u << 20, 640, 480, 1280, 16); open_error = -ENOMEM;
+    assert(s3virge_3d_session_open(0) == -ENOMEM && !s3virge_3d_session() && !state.dri_native && native_releases == 1);
+    open_error = 0;
+    assert(!s3virge_3d_session_open(0) && !s3virge_3d_session_close());
+    /* a retained owner whose close also fails keeps the session record (its providers live in it) until the close
+     * is proved; an owner whose first close succeeds leaves nothing */
+    reset(); mode(4u << 20, 640, 480, 1280, 16); open_error = -ENOMEM; retain_open = true;
+    assert(s3virge_3d_session_open(0) == -ENOMEM && !state.dri_native && !dri_gen() && !session.planned && !open_pending);
+    reset(); mode(4u << 20, 640, 480, 1280, 16); open_error = -ENOMEM; retain_open = true; close_error = -EBUSY;
+    assert(s3virge_3d_session_open(0) == -ENOMEM && state.dri_native && dri_gen() && session.planned && open_pending);
+    assert(s3virge_3d_session_open(0) == -EBUSY && s3virge_3d_session());
+    assert(s3virge_3d_session_close() == -EBUSY && session.planned);
+    close_error = 0;
+    assert(!s3virge_3d_session_close() && !session.planned && !state.dri_native && !open_pending);
+    reset();
+}
+#else
+static void mode(unsigned vram, unsigned w, unsigned h, unsigned pitch, unsigned bpp)
+{
+    state.vram = vram;
+    frame.width = w; frame.height = h; frame.pitch = pitch; frame.bpp = bpp; frame.size = pitch * h;
+    state.native.fb = frame;
+}
+static void session_flow(void)
+{
+    reset(); mode(8u << 20, 640, 480, 1280, 16);
+    assert(!trident_3d_session() && !trident_3d_session_close());
+    assert(!trident_3d_session_open());
+    const struct gpuhist_trident_3d *s = trident_3d_session();
+    assert(s && s == &session && s->planned && opens == 1 && state.dri_native && dri_gen() == 100u + C_REGISTERS);
+    const struct gpuhist_dri_owner_config *c = &captured;
+    struct dri1_dma_platform providers = {0};
+    struct gpuhist_trident_3d probe = {0};
+    gpuhist_trident_3d_providers(&probe, &providers);
+    assert(c->storage == NULL && c->hardware.ctx == &session && c->hardware.live == LIVE &&
+        c->hardware.verify == providers.verify && c->hardware.revoke == providers.revoke &&
+        c->hardware.pin_resources == providers.pin_resources && c->hardware.unpin_resources == providers.unpin_resources);
+    assert(c->budget == gpuhist_trident_3d_budget(TRIDENT_3D_BUFFERS, TRIDENT_3D_BUFFER_BYTES) && !c->init);
+    assert(c->dma.generation == s->generation && c->dma.buffers == TRIDENT_3D_BUFFERS && c->dma.bytes == TRIDENT_3D_BUFFER_BYTES &&
+        c->dma.sarea_offset == 2200 && c->dma.sarea_bytes == 12 && c->dma.register_token == (void *)mmio &&
+        c->dma.register_bytes == REGISTER_BYTES && c->dma.register_handle == 0x1000);
+    assert(c->server.generation == s->generation && c->server.owner == 0x54520001u && c->server.framebuffer == gpu.bar[0] &&
+        c->server.framebuffer_bytes == 8u << 20 && c->server.registers == gpu.bar[1] &&
+        c->server.register_bytes == REGISTER_BYTES && !strcmp(c->server.driver, "trident_dri") &&
+        !strcmp(c->server.busid, "PCI:2:3:1") && c->server.version->major == 1);
+    assert(s->layout.back == (8u << 20) - 4096 - 2 * 614400u && s->layout.depth == (8u << 20) - 4096 - 614400u);
+    assert(trident_3d_session_open() == -EBUSY && opens == 1);
+    close_error = -ETIMEDOUT;
+    assert(trident_3d_session_close() == -ETIMEDOUT && trident_3d_session() && state.dri_native);
+    close_error = 0;
+    assert(!trident_3d_session_close() && !trident_3d_session() && !state.dri_native && !session.planned);
+    /* fx-tridentxp round 3: the XP engine opens on the same owner and is made a bus master through the server */
+    reset(); mode(8u << 20, 640, 480, 1280, 16); gpu.device = 0x9910; state.pci.device = 0x9910;
+    assert(!trident_3d_session_open() && trident_3d_session() && trident_3d_session()->xp && xp_bus_masters == 1);
+    assert(!trident_3d_session_close() && !trident_3d_session());
+    reset(); mode(8u << 20, 640, 480, 1280, 16); gpu.device = 0x9910; state.pci.device = 0x9910;
+    xp_bus_master_error = -ENODEV;   /* no bus mastering: the session is closed again, nothing retained */
+    assert(trident_3d_session_open() == -ENODEV && !trident_3d_session() && !state.dri_native && xp_bus_masters == 2);
+    xp_bus_master_error = 0;
+    for (unsigned k = 1; k < 4; ++k) {
+        reset();
+        if (k == 1) mode(8u << 20, 640, 480, 1920, 24);
+        if (k == 2) mode(1u << 20, 640, 480, 1280, 16);
+        if (k == 3) mode(8u << 20, 640, 480, 1281, 16);
+        unsigned before = opens;
+        assert(trident_3d_session_open() && opens == before && !trident_3d_session() && !state.dri_native);
+        assert(!trident_3d_session_close());
+    }
+    reset(); mode(8u << 20, 640, 480, 1280, 16); open_error = -ENOMEM;
+    assert(trident_3d_session_open() == -ENOMEM && !trident_3d_session() && !state.dri_native && native_releases == 1);
+    open_error = 0;
+    assert(!trident_3d_session_open() && !trident_3d_session_close());
+    reset(); mode(8u << 20, 640, 480, 1280, 16); open_error = -ENOMEM; retain_open = true; close_error = -EBUSY;
+    assert(trident_3d_session_open() == -ENOMEM && state.dri_native && dri_gen() && session.planned && open_pending);
+    assert(trident_3d_session_open() == -EBUSY && trident_3d_session());
+    assert(trident_3d_session_close() == -EBUSY && session.planned);
+    close_error = 0;
+    assert(!trident_3d_session_close() && !session.planned && !state.dri_native && !open_pending);
+    reset();
+}
+#endif
 static void physical_io(void)
 {
     reset();
@@ -810,8 +984,10 @@ static void physical_completion(void)
 #ifndef GPUHIST_PHYSICAL_S3V
     reset(); gpu.device = state.pci.device = 0x9910;
     c = config(); c.hardware.idle = full_idle;
-    assert(!OPEN(&c) && captured.hardware.idle == full_idle);
-    assert(dri_idle(NULL) == -EOPNOTSUPP); /* no i1 status encoding for XP */
+    /* fx-tridentxp round 3: the driver binds the XP vendor DMA idle (tridxp.dll) and the bus-master service */
+    assert(!OPEN(&c) && captured.hardware.idle == dri_idle && captured.server.bus_master == dri_bus_master);
+    bool complete = false;
+    assert(dri_idle_sample(NULL, &complete) == -EOPNOTSUPP); /* no i1 status encoding for XP */
     assert(!CLOSE());
 #endif
 }
@@ -845,6 +1021,7 @@ static void retention(void)
 }
 int main(void)
 {
+    session_flow();
     admission(); native_setup(); physical_io(); upstream_restore(); physical_completion(); retention();
     puts("Historical physical owner: exact registry/screen admission, bounded ordered MMIO/time, retained cleanup, same-owner OOM/reentry/retirement, 2D/mode guards PASS");
     return 0;
