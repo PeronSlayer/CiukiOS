@@ -33,7 +33,14 @@ PACK_NAME = 'Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'
 ICD = ('Driver/D/A0400/sisgl.dll', '2480ce94628389c6a484e81dd025b5f87326e5e07ef6eb7ac0a21be55b32fe15')
 CHIPS = {'7': 0x400, '16': 0x800}       # SIS_CHIPVER -> ICD class (spec Section 2)
 SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'mtenv', 'multitex', 'mv',
-          'narrow', 'texenv', 'wrap']
+          'narrow', 'texenv', 'wrap',
+          # round 9: the lighting scenes shared with the Mesa test (tests/host/sis315_vendor/lit_scenes.inc)
+          # and, vendor only, the largest packets (sisload_lit.inc)
+          'zlit', 'zlit2', 'zlitv', 'zlitcm', 'zbig', 'zbig2']
+LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm')
+# Round 9, spec 5.1: the zlitcm probes after which sisgl.dll runs its lighting validation (it takes
+# the new glColorMaterial mode); the others leave its words as they were.
+LIT_TRIGGERS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 21, 22, 23, 28, 30, 31, 34, 35}
 PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6'),
              ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6'),
              # round 5: tests/host/sis315_vendor/zs_orders.inc
@@ -280,6 +287,63 @@ def vertex_colours(path):
                         tags = [layout >> 4 * k & 15 for k in range(size)]
                         at = tags.index(6) if 6 in tags else None
                         out[current] += [None if at is None else words[i + 2 + k + at] for k in range(0, n, size)]
+                    i += 2 + n
+                else:
+                    i += 1
+    return out
+
+
+LIT_SET = ([0x8AAC, 0x8AB0, 0x8AB4, 0x8ADC, 0x8AE0, 0x8B00, 0x8B04, 0x9400] + list(range(0x9610, 0x9634, 4)) +
+           [0x9A00, 0x9A04] + list(range(0x9A10, 0x9A54, 4)) + [0x9AA4, 0x9AA8, 0x9AAC])
+LIT_MASK = {0x8B00: ~0x200 & 0xFFFFFFFF, 0x9A00: ~0x000E0000 & 0xFFFFFFFF}
+
+
+def lit_digest(path, cls, detail=None):
+    """Round 9, spec 5.1: mark -> the digest of tests/host/sis315_vendor/lit_scenes.inc (the comment
+    above lit_expect), computed exactly as sis315_mesa_test.c computes it over CiukiOS's streams: per
+    3D vertex packet of the mark, the lighting and layout registers in force, then the packet. With
+    detail (a dict), detail[mark] receives the fed (register, value) pairs and packets, for a report."""
+    out, current, regs = {}, None, {}
+
+    def feed(h, words):
+        for w in words:
+            for b in struct.pack('<I', w & 0xFFFFFFFF):
+                h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+        return h
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = 0x811C9DC5
+            if detail is not None:
+                detail[current] = []
+        elif tag == TAG_CMDS and current is not None:
+            i = 0
+            while i < len(words):
+                h = words[i]
+                if h == 0x168F0000 or i + 1 >= len(words):
+                    i += 1
+                elif (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    regs[h & 0xFFFF] = words[i + 1]
+                    i += 2
+                elif h >> 30 == 2:
+                    n = words[i + 1] & 0xFFFFF
+                    if (h & 0xFFFF0000) == 0xB68A0000:
+                        sel = list(LIT_SET)
+                        if regs.get(0x9400, 0) & 9 == 9:
+                            sel += list(range(0x9A60, 0x9AA4, 4))
+                        if regs.get(0x8ADC) == 1:
+                            stride, count = (0x80, 32) if cls == 0x400 else (0x60, 24)
+                            for slot in range(8):
+                                if regs.get(0x9A00, 0) >> slot & 1:
+                                    sel += [0x9B00 + stride * slot + 4 * k for k in range(count)]
+                        fed = [(r, regs[r] & LIT_MASK.get(r, 0xFFFFFFFF)) for r in sorted(sel) if r in regs]
+                        h2 = out[current]
+                        for r, v in fed:
+                            h2 = feed(h2, [r, v])
+                        h2 = feed(h2, [n] + words[i + 2:i + 2 + n])
+                        out[current] = h2
+                        if detail is not None:
+                            detail[current].append((fed, words[i + 2:i + 2 + n]))
                     i += 2 + n
                 else:
                     i += 1
@@ -728,6 +792,104 @@ class SiS315Vendor(unittest.TestCase):
             self.assertEqual(c['v_range'][0], 0xFF000000)                     # -1: alpha sum negative
             self.assertEqual(c['v_range'][9], 0xFFFFFFFF)                     # -1.5: every sum negative
             self.assertTrue(c['v_lit'] and all(word is None for word in c['v_lit']), chip)
+
+    def lit_expect(self):
+        text = (HARNESS / 'lit_scenes.inc').read_text()
+        rows = re.findall(r'\{"(\w+)", "(\w+)", \{0x([0-9a-f]{8})u, 0x([0-9a-f]{8})u\}, (\w+)\}', text)
+        self.assertGreater(len(rows), 200)
+        return {(sc, mk): (int(a, 16), int(b, 16), flags) for sc, mk, a, b, flags in rows}
+
+    def test_lighting(self):
+        """Round 9, spec 5.1: the digest of every mark of the shared lighting scenes, computed from the
+        fresh captures, equals the table lit_expect in lit_scenes.inc, which the Mesa test compares
+        with CiukiOS's streams (tests/host/sis315_mesa_test.c check_lighting): sisgl.dll's lighting
+        words and lit vertices are what the table says, both classes, every mark."""
+        expect = self.lit_expect()
+        seen = set()
+        for chip, cls in CHIPS.items():
+            for scene in LIT_SCENES:
+                digests = lit_digest(RUN / f'cap.{scene}.{chip}', cls)
+                for mark, digest in digests.items():
+                    if mark in ('begin', 'clear'):
+                        continue
+                    row = expect.get((scene, mark))
+                    self.assertIsNotNone(row, (scene, mark))
+                    self.assertEqual(digest, row[0 if cls == 0x400 else 1], (chip, scene, mark))
+                    seen.add((scene, mark))
+        self.assertEqual(seen, set(expect))
+        deviations = {k for k, v in expect.items() if v[2] == 'LIT_DEVIATES'}
+        self.assertEqual(deviations, {('zlit', 'l_flat'), ('zlitcm', 'cm_probe21')} |
+                         {('zlit2', f'm_mv2_{i}') for i in range(5)})
+
+    def test_lighting_words(self):
+        """Round 9, spec 5.1: the facts the specification cites from the lighting captures."""
+        for chip, cls in CHIPS.items():
+            c325 = cls == 0x400
+            m = self.capture(f'zlit.{chip}')
+            # one directional light (layout 0x00543210, six-word vertex, 0x8ADC = 1)
+            self.assertEqual(last(m['l_dir0'], 0x9400), (0x20 if c325 else 0) | 0x86)
+            self.assertEqual(last(m['l_dir0'], 0x9A00) & ~0xE0000, 0xAAA00401)
+            self.assertEqual(last(m['l_dir0'], 0x9A04), 0x80000000 | (0 if c325 else 0x2AA))
+            self.assertEqual([last(m['l_dir0'], r) for r in (0x8ADC, 0x8AE0, 0x8AB0)], [1, 0x00600000, 0x00543210])
+            # eight lights: slot bits 7:0, types two bits per slot from bit 31 (odd lights positional);
+            # light 0 is directional with l_spot's cutoff of 45 still set: its slot has no enable bit
+            self.assertEqual(last(m['l_all8'], 0x9A00) & 0xFF, 0xFE)
+            self.assertEqual(last(m['l_all8'], 0x9A04) & 0xFFFF0000, 0x88880000)
+            # two-sided (0x09 | 0x10 with counter-clockwise front faces) and the second material block
+            self.assertEqual(last(m['l_two'], 0x9400) & 0x1F, 0x1F)   # 0x04 of 0x84, 0x02, 0x09, 0x10
+            self.assertIsNotNone(last(m['l_two'], 0x9A60))
+            # the separate-specular bits stay on after GL_SINGLE_COLOR until an unlit validation
+            self.assertTrue(last(m['l_sep'], 0x8B04) & 0x40000)
+            self.assertTrue(last(m['l_cm_ad'], 0x8B04) & 0x40000)
+            self.assertFalse(last(m['l_off'], 0x8B04) & 0x40000)
+            if not c325:
+                self.assertTrue(last(m['l_cm_ad'], 0x8B00) & 0x10)
+            # glColorMaterial alone does not validate: the sources stay those of GL_AMBIENT_AND_DIFFUSE
+            for mark in ('l_cm_d', 'l_cm_a', 'l_cm_s', 'l_cm_e'):
+                self.assertEqual(last(m[mark], 0x9A00) >> 20, 0x288, (chip, mark))
+            # the fog words and 0x9A00's fog bits stay after glDisable(GL_FOG) (item R9-4, not copied)
+            self.assertEqual(last(m['l_tex'], 0x9A00) & 0xE0000, 0xE0000)
+            # flat shading: each vertex keeps its own normal (item R9-2, not copied)
+            m2 = self.capture(f'zlit2.{chip}')
+            # GL_RESCALE_NORMAL with the identity model-view: the stale factor 0 [m_rescale_id]
+            self.assertEqual({last(m2['m_rescale_id'], 0x9610 + 4 * i) for i in range(9)}, {0})
+            self.assertEqual(last(m2['m_rescale_s2'], 0x9610), 0x3F800000)
+            self.assertEqual(last(m2['m_norescale_s2'], 0x9610), 0x3F000000)
+            # the lit layouts with textures and colour material (0x8AB4 holds the components after the eighth)
+            for mark, words in (('m_cm_tex', (0x00900000, 0x1FF, 0x86543210, 0x9)),
+                                ('m_tex2', (0x00A00000, 0x3FF, 0x98543210, 0xBA if c325 else 0xDC)),
+                                ('m_cm_tex2', (0x00B00000, 0x7FF, 0x86543210, 0xBA9 if c325 else 0xDC9))):
+                self.assertEqual(tuple(last(m2[mark], r) for r in (0x8AE0, 0x8AAC, 0x8AB0, 0x8AB4)), words, (chip, mark))
+            # a directional light with a cutoff of 90 has no enable bit; glLightf(GL_SPOT_CUTOFF, 90.5)
+            # leaves the cutoff at 90 (GL_INVALID_VALUE, as in GL): still none
+            self.assertEqual(last(m2['m_dir_cut90'], 0x9A00) & 0xFF, 0)
+            self.assertEqual(last(m2['m_dir_cut905'], 0x9A00) & 0xFF, 0)
+            # the validation triggers [C:zlitcm]
+            mc = self.capture(f'zlitcm.{chip}')
+            took = {k for k in range(36) if last(mc[f'cm_probe{k}'], 0x9A00) & ~0xE0000 != last(mc[f'cm_base{k}'], 0x9A00) & ~0xE0000}
+            self.assertEqual(took, LIT_TRIGGERS, chip)
+            # per-point materials: each point its own draw
+            mv = marks(RUN / f'cap.zlitv.{chip}')
+            self.assertEqual(sum(1 for r, _ in mv['v_lit'] if r == 'packet'), 26)
+
+    def test_largest_packet(self):
+        """Round 9, lead decision 3: the largest vertex packet sisgl.dll sends is 32868 words (2988
+        eleven-word lit vertices, class 0x400 [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0]); the
+        verifier's SIS315_3D_MAX_PACKET is that value and one copied stream holds it."""
+        verify = (ROOT / 'src/kernel/drivers/video/sis/sis315_3d_verify.h').read_text()
+        limit = int(re.search(r'#define SIS315_3D_MAX_PACKET (\d+)u', verify).group(1))
+        words = int(re.search(r'#define SIS315_3D_MAX_WORDS (\d+)u', verify).group(1))
+        largest = {}
+        for chip in CHIPS:
+            for scene in ('zbig', 'zbig2'):
+                for mark, writes in marks(RUN / f'cap.{scene}.{chip}').items():
+                    for r, n in writes:
+                        if r == 'packet':
+                            largest[chip] = max(largest.get(chip, 0), n)
+        self.assertEqual(largest['7'], 32868)
+        self.assertLessEqual(largest['16'], 32868)
+        self.assertEqual(limit, 32868)
+        self.assertGreaterEqual(words, limit + 1024)
 
     def test_clear_clip(self):
         """Round 7, spec 7.2: the clip words of sisgl.dll's 3D clear name the cleared rectangle's end,

@@ -81,6 +81,68 @@ struct sis315_texture {
                                    * after an upload (spec 6.4, E13); 0 otherwise */
 };
 
+/* Round 9 (spec 5.1): the chip's transform-and-lighting engine, programmed as sisgl.dll programs
+ * it. The glue fills this from the GL state; the encoder derives every register word with the
+ * ICD's own arithmetic (sis315_light_*). */
+#define SIS315_LIGHTS 8u
+enum sis315_cm { SIS315_CM_NONE, SIS315_CM_AMBIENT, SIS315_CM_DIFFUSE, SIS315_CM_SPECULAR, SIS315_CM_EMISSION,
+                 SIS315_CM_AMBIENT_DIFFUSE };
+struct sis315_light {
+    float ambient[4], diffuse[4], specular[4]; /* GL values */
+    float position[4];            /* eye coordinates as sisgl.dll keeps them (sis315_light_eye_position) */
+    float direction[3];           /* eye spot direction after the ICD's first normalisation
+                                   * (sis315_light_eye_direction) */
+    float exponent, cutoff;       /* GL values; cutoff in degrees (180: not a spot light) */
+    float attenuation[3];         /* constant, linear, quadratic */
+};
+struct sis315_material { float ambient[4], diffuse[4], specular[4], emission[4], shininess; };
+struct sis315_lighting {
+    unsigned enabled;             /* GL_LIGHTING on the chip: vertices carry their normal */
+    unsigned lights;              /* enabled GL lights, in GL order (the ICD's slots) */
+    struct sis315_light light[SIS315_LIGHTS];
+    struct sis315_material front, back;
+    float model_ambient[4];
+    unsigned two_side, local_viewer, separate_specular, normalize;
+    enum sis315_cm colour_material; /* GL_COLOR_MATERIAL's mode, NONE when disabled: vertices carry a colour */
+    unsigned front_cw;            /* glFrontFace(GL_CW) */
+};
+/* The lighting words sisgl.dll keeps per context (spec 5.1): [0] 0x9A00 without the fog bits, [1]
+ * 0x9A04, [2] SIS315_LIGHT_SPECULAR when its separate-specular bits (0x8B04 bit 18, class 0x800 also
+ * 0x8B00 bit 4) are on: a lit validation with GL_SEPARATE_SPECULAR_COLOR sets them and only an unlit
+ * validation clears them (0x690231D1, 0x690232D7; 0x69023414, 0x690233F9), [3] 0x9400. The lit
+ * validation rewrites [0], [1] and [3], an unlit one keeps most bits of [0] and all of [1].
+ * SIS315_LIGHT_INIT_* at context creation. sis315_light_validate is the ICD's lighting validation
+ * (0x69023146) for a draw of the given state; the ICD runs it only after the calls listed in spec
+ * 5.1 (the Mesa glue keeps that rule), and the words stay as they are between two validations. */
+#define SIS315_LIGHT_WORDS 4u
+#define SIS315_LIGHT_INIT_9A00 0x00004000u
+#define SIS315_LIGHT_INIT_9A04 0xfffff000u
+#define SIS315_LIGHT_SPECULAR 0x1u
+void sis315_light_init(uint32_t shadow[SIS315_LIGHT_WORDS]);
+void sis315_light_validate(unsigned chip_class, const struct sis315_lighting *, uint32_t shadow[SIS315_LIGHT_WORDS]);
+/* GL's initial material and light model, lighting off (what a fresh context sends). */
+void sis315_default_lighting(struct sis315_lighting *);
+/* 0x9400 of a draw (spec 5.1). */
+uint32_t sis315_light_9400(unsigned chip_class, const struct sis315_lighting *);
+/* The ICD's matrix arithmetic, applied to a model-view (column-major): the inverse transpose of an
+ * affine matrix (sisgl.dll 0x690821EE), 16 floats in the ICD's row-vector layout; 0 when the matrix
+ * is not affine (bottom row 0 0 0 1) or singular (the ICD then keeps its previous inverse). */
+int sis315_icd_inverse(const float mv[16], float inv[16]);
+/* The rescale factor sisgl.dll computes from that inverse, 1 / |third column| (0x6908C99E; 1 for a
+ * zero column), and the normal-matrix words 0x9610-0x9630: the inverse, multiplied by the factor
+ * under GL_RESCALE_NORMAL. The ICD recomputes the factor only when it validates a changed model-view
+ * that is not the identity while GL_RESCALE_NORMAL is on, and keeps it otherwise (0 at context
+ * creation; spec 5.1). */
+float sis315_rescale_factor(const float inv[16]);
+void sis315_normal_words(const float inv[16], int rescale, float factor, float out[9]);
+/* A light's eye position (glLightfv(GL_POSITION) under the model-view mv): the model-view's rows
+ * dotted with the position on the x87, rounded once (spec 5.1). */
+void sis315_light_eye_position(const float mv[16], const float object[4], float eye[4]);
+/* A light's eye spot direction: the direction through the inverse (sis315_icd_inverse), then the
+ * ICD's approximate normalisation (0x69082038, reciprocal square root by 0x5F375A00 and two Newton
+ * steps). */
+void sis315_light_eye_direction(const float inv[16], const float object[3], float eye[3]);
+
 struct sis315_state {
     float matrix[16];             /* object -> clip (P * MV), column-major */
     float modelview[16];          /* object -> eye (MV), column-major: fog distance (spec 5) */
@@ -111,13 +173,22 @@ struct sis315_state {
      * a fresh context sends for this state. Bits [23:0] are 0 or 0xFFFFFF. */
     unsigned zs_tracked;
     uint32_t zs_word;
+    /* Round 9 (spec 5.1): lighting. light_tracked = 1: light_shadow holds the context's words after
+     * sis315_light_validate (the Mesa glue keeps them), 0: a fresh context's words for this state. */
+    struct sis315_lighting light;
+    unsigned light_tracked;
+    uint32_t light_shadow[SIS315_LIGHT_WORDS];
 };
 
 struct sis315_vertex {
     float x, y, z;                /* object coordinates */
-    uint32_t argb;
+    uint32_t argb;                /* unlit, or lit with colour material */
     float s[SIS315_UNITS], t[SIS315_UNITS];
+    float nx, ny, nz;             /* object normal (lit draws, spec 5.1) */
 };
+/* Words per vertex of a state's layout (spec 4, 5.1): 4 + 2 per unit unlit; lit 6 (position,
+ * normal) + 1 with colour material + 2 per unit. */
+unsigned sis315_vertex_words(const struct sis315_state *);
 
 struct sis315_stream {
     uint32_t *words;

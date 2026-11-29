@@ -29,6 +29,8 @@
 #include "sis315_model.h"
 #include "../../src/kernel/drivers/video/sis/sis315_3d_owner.h"
 #include <errno.h>
+#include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +47,7 @@ static struct sis315_model model;
 static unsigned long submitted, refused, violations;
 static struct sis315_render render;
 static void zs_record(const uint32_t *words, unsigned count);
+static void lit_record(const uint32_t *words, unsigned count);
 static float bitmap_corner[16][2];
 static unsigned bitmap_quads;
 /* Round 8: the colour word of every untextured vertex (four-word vertices, spec 6.3) while set. */
@@ -68,7 +71,14 @@ static int submit(void *ctx, const uint32_t *words, unsigned count)
     unsigned at = 0;
     (void)ctx;
     if (sis315_3d_verify_at(&binding, words, count, &at)) {
+        static const unsigned show[] = {0x8adc, 0x8ae0, 0x8aac, 0x8ab0, 0x8ab4, 0x8b00, 0x8b04, 0x9400, 0x9a00, 0x9a04};
         fprintf(stderr, "refused word %u of %u: %08x %08x\n", at, count, words[at], at + 1 < count ? words[at + 1] : 0);
+        for (unsigned k = 0; k < sizeof show / sizeof show[0]; ++k)
+            for (unsigned i = at; i-- > 0;)
+                if (words[i] == (SIS315_W3D | show[k]) && i + 1 < at) {
+                    fprintf(stderr, "  %04x = %08x\n", show[k], words[i + 1]);
+                    break;
+                }
         ++refused;
         return -EINVAL;
     }
@@ -79,6 +89,7 @@ static int submit(void *ctx, const uint32_t *words, unsigned count)
     model.violations = 0;
     ++submitted;
     zs_record(words, count);
+    lit_record(words, count);
     /* Round 8: the colour words of untextured vertices (0x8AE0 = 4 << 20, colour the fourth word). */
     if (vc_capture) {
         unsigned vw = 0;
@@ -592,14 +603,15 @@ static void scene_bitmap_stencil(void)
 /* Round 8 (spec 7.4): the vertex colour words follow sisgl.dll's packer, through Mesa's colour
  * path. Vertex i has the colour (v[i], v[i+1], v[i+2], v[i+3]) of the values below: the steps
  * 0.25/0.5/0.75, one ulp below 0.25 and above 0.5, 0.75 plus 2^-13 and 2^-12 steps, 0.5 minus
- * 2^-16 and 2^-15 steps, 0, 1, -1.5 (a negative sum: 255), 2, 1/255 and 254/255 (as single
- * floats, by bit pattern). The expected words are the vendor's for those values
- * (test_sis315_vendor.py vertex_colour, pinned to the zvc captures). */
+ * 2^-16 and 2^-15 steps, 0, 1, -1.5, 2, 1/255 and 254/255 (as single floats, by bit pattern). The
+ * expected words are the vendor's for those values (test_sis315_vendor.py vertex_colour, pinned to
+ * the zvc captures) after GL's clamp to [0, 1] (round 9, lead decision 1: -1.5 packs as 0, where the
+ * vendor's packer alone would give 255 for the negative sum). */
 static const uint32_t vc_bits[15] = {0x3e800000u, 0x3f000000u, 0x3f400000u, 0x3e7fffffu, 0x3f000001u, 0x3f400008u,
                                      0x3f400010u, 0x3efffffeu, 0x3efffffcu, 0x00000000u, 0x3f800000u, 0xbfc00000u,
                                      0x40000000u, 0x3b808081u, 0x3f7efeffu};
 static const uint32_t vc_expect[15] = {0x3f4080c0u, 0x7f80c040u, 0xbfc04080u, 0xc04080c0u, 0x7f80c0c0u, 0x7fc0c080u,
-                                       0x00c0807fu, 0xff807f00u, 0xff7f00ffu, 0xff00ffffu, 0x01ffffffu, 0xfeffff01u,
+                                       0x00c0807fu, 0xff807f00u, 0x007f00ffu, 0xff00ff00u, 0x01ff00ffu, 0xfe00ff01u,
                                        0x3fff01feu, 0x7f01fe40u, 0xbffe4080u};
 static void scene_vertex_colours(void)
 {
@@ -625,6 +637,61 @@ static void scene_vertex_colours(void)
             CHECK(vc_words[i] == vc_expect[i]);
         }
     }
+}
+
+/* Round 9 (spec 5.1): lighting on the chip. A tessellated cap lit by a directional light with a
+ * specular term and an attenuated positional spot light, then a colour-material patch: the stage
+ * lights on the chip (lit_hw), the model evaluates the chip's lighting words (spec 5.1 model reading,
+ * E16), compared with Mesa's own lighting as a diagnostic. */
+static void scene_lighting(void)
+{
+    static const GLfloat pos0[4] = {0.3f, 0.5f, 1.0f, 0.0f}, spec[4] = {1, 1, 1, 1}, pos1[4] = {-0.5f, 0.2f, 0.8f, 1.0f};
+    static const GLfloat dir1[3] = {0.4f, -0.1f, -1.0f}, dif1[4] = {0.2f, 0.4f, 1.0f, 1.0f};
+    unsigned long hw0 = render.lit_hw;
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glLightfv(GL_LIGHT0, GL_POSITION, pos0);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, spec);
+    glEnable(GL_LIGHT1);
+    glLightfv(GL_LIGHT1, GL_POSITION, pos1);
+    glLightfv(GL_LIGHT1, GL_SPOT_DIRECTION, dir1);
+    glLightf(GL_LIGHT1, GL_SPOT_CUTOFF, 40.0f);
+    glLightf(GL_LIGHT1, GL_SPOT_EXPONENT, 2.0f);
+    glLightfv(GL_LIGHT1, GL_DIFFUSE, dif1);
+    glLightf(GL_LIGHT1, GL_LINEAR_ATTENUATION, 0.3f);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, spec);
+    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 20.0f);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glRotatef(20.0f, 1.0f, 0.0f, 0.0f);
+    glBegin(GL_TRIANGLES);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            float u[2] = {-0.8f + 0.2f * (float)i, -0.6f + 0.2f * (float)i}, v[2] = {-0.8f + 0.2f * (float)j, -0.6f + 0.2f * (float)j};
+            static const int k[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
+            for (int c = 0; c < 6; ++c) {
+                float x = u[k[c][0]], y = v[k[c][1]], z = sqrtf(fmaxf(0.0f, 1.0f - x * x - y * y));
+                glNormal3f(x, y, z);
+                glVertex3f(x * 0.9f, y * 0.9f, z * 0.1f - 0.05f);
+            }
+        }
+    glEnd();
+    glEnable(GL_COLOR_MATERIAL);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0, 0); glNormal3f(0, 0, 1); glVertex3f(0.5f, 0.5f, 0.1f);
+    glColor3f(0, 1, 0); glNormal3f(0.3f, 0, 0.95f); glVertex3f(0.95f, 0.5f, 0.1f);
+    glColor3f(0, 0, 1); glNormal3f(0, 0.3f, 0.95f); glVertex3f(0.5f, 0.95f, 0.1f);
+    glEnd();
+    glFinish();
+    glDisable(GL_COLOR_MATERIAL);
+    glDisable(GL_LIGHT1);
+    glDisable(GL_LIGHT0);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_DEPTH_TEST);
+    if (!render.force_software) CHECK(render.lit_hw > hw0 && !render.lit_sw);
 }
 
 static void scene_fallback(void)
@@ -665,8 +732,11 @@ static struct zs_step zs_steps[ZS_STEPS];
 static int zs_nsteps, zs_on;
 static uint32_t zs_logged[3][4][2];
 
+static void lit_mark(const char *what);
 static void mark(const char *what)
 {
+    lit_mark(what);
+    if (!zs_on) return;
     CHECK(zs_nsteps < ZS_STEPS);
     zs_steps[zs_nsteps++] = (struct zs_step){what, 0, 0x1u, 0x2u, 0, 0, 0, 0, 0};
 }
@@ -807,6 +877,142 @@ static void check_zs_orders(unsigned cls)
            "%u stored pixel values match\n", cls, compared, vendor_only, zs_pix_checked);
 }
 
+/* ---- round 9: the lighting scenes of tests/host/sis315_vendor/lit_scenes.inc ------------------- */
+
+/* The scenes run here exactly as the vendor-ICD harness runs them; each mark's digest (the comment
+ * above lit_expect in lit_scenes.inc) is computed over the CiukiOS streams as lit_digest in
+ * test_sis315_vendor.py computes it over the vendor's captures, and compared with the vendor's. */
+#define LIT_MARKS 160
+static struct {
+    int on;
+    unsigned cls;
+    uint32_t regs[0x2000 / 4];
+    uint8_t set[0x2000 / 4];
+    int n;
+    struct { char mark[32]; uint32_t h; unsigned packets; } m[LIT_MARKS];
+    const char *detail;   /* SIS315_LIT_DETAIL: a mark whose fed words are printed */
+} lit;
+static void lit_mark(const char *what)
+{
+    if (!lit.on) return;
+    CHECK(lit.n < LIT_MARKS);
+    snprintf(lit.m[lit.n].mark, sizeof lit.m[lit.n].mark, "%s", what);
+    lit.m[lit.n].h = 0x811c9dc5u;
+    lit.m[lit.n++].packets = 0;
+}
+static uint32_t lit_feed(uint32_t h, uint32_t w)
+{
+    for (unsigned b = 0; b < 4; ++b) h = (h ^ ((w >> (8 * b)) & 0xffu)) * 0x01000193u;
+    return h;
+}
+static int lit_in_set(unsigned reg)
+{
+    static const unsigned fixed[] = {0x8aac, 0x8ab0, 0x8ab4, 0x8adc, 0x8ae0, 0x8b00, 0x8b04, 0x9400, 0x9a00, 0x9a04,
+                                     0x9aa4, 0x9aa8, 0x9aac};
+    unsigned slot_bytes = lit.cls == 0x400 ? 0x80u : 0x60u;
+    for (unsigned i = 0; i < sizeof fixed / sizeof fixed[0]; ++i)
+        if (reg == fixed[i]) return 1;
+    if ((reg >= 0x9610 && reg <= 0x9630) || (reg >= 0x9a10 && reg <= 0x9a50)) return 1;
+    if (reg >= 0x9a60 && reg <= 0x9aa0) return (lit.regs[(0x9400 - 0x8000) / 4] & 9u) == 9u;
+    if (reg >= 0x9b00 && reg < 0x9b00 + 8 * slot_bytes && lit.regs[(0x8adc - 0x8000) / 4] == 1u)
+        return (lit.regs[(0x9a00 - 0x8000) / 4] >> ((reg - 0x9b00) / slot_bytes)) & 1u;
+    return 0;
+}
+static void lit_record(const uint32_t *w, unsigned n)
+{
+    for (unsigned i = 0; lit.on && i < n;) {
+        uint32_t h = w[i];
+        if (h == SIS315_NIL || i + 1 >= n) {
+            ++i;
+        } else if ((h & 0x1ff00000u) == 0x16800000u && !(h >> 30)) {
+            unsigned reg = h & 0xffffu;
+            if (reg >= 0x8000 && reg < 0xa000) { lit.regs[(reg - 0x8000) / 4] = w[i + 1]; lit.set[(reg - 0x8000) / 4] = 1; }
+            i += 2;
+        } else if (h >> 30 == 2) {
+            unsigned len = w[i + 1] & 0xfffffu;
+            if ((h & 0xffff0000u) == SIS315_PACKET3D && lit.n) {
+                uint32_t d = lit.m[lit.n - 1].h;
+                int show = lit.detail && !strcmp(lit.detail, lit.m[lit.n - 1].mark);
+                for (unsigned reg = 0x95e0; show && reg < 0x9610; reg += 4)
+                    fprintf(stderr, "  mv %04x = %08x\n", reg, lit.regs[(reg - 0x8000) / 4]);
+                for (unsigned reg = 0x8000; reg < 0xa000; reg += 4)
+                    if (lit.set[(reg - 0x8000) / 4] && lit_in_set(reg)) {
+                        uint32_t v = lit.regs[(reg - 0x8000) / 4] & (reg == 0x8b00 ? ~0x200u : reg == 0x9a00 ? ~0xe0000u : ~0u);
+                        d = lit_feed(lit_feed(d, reg), v);
+                        if (show) fprintf(stderr, "  %04x = %08x\n", reg, v);
+                    }
+                d = lit_feed(d, len);
+                for (unsigned k = 0; k < len && i + 2 + k < n; ++k) {
+                    d = lit_feed(d, w[i + 2 + k]);
+                    if (show) fprintf(stderr, "  v%u %08x\n", k, w[i + 2 + k]);
+                }
+                lit.m[lit.n - 1].h = d;
+                lit.m[lit.n - 1].packets++;
+            }
+            i += 2 + len;
+        } else {
+            ++i;
+        }
+    }
+}
+#define LIT_TABLE void *tbl
+#define LIT_MTC(u, s, t) glMultiTexCoord2fARB((GLenum)(u), (s), (t))
+#define LIT_ACT(u) glActiveTextureARB((GLenum)(u))
+#define LIT_EXPECT_ERROR(e) CHECK(glGetError() == (GLenum)(e))
+#include "sis315_vendor/lit_scenes.inc"
+
+static void check_lighting(unsigned cls)
+{
+    static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm"};
+    unsigned compared = 0, deviations = 0;
+    const char *dump = getenv("SIS315_LIT_DUMP");
+    lit.detail = getenv("SIS315_LIT_DETAIL");
+    for (unsigned sc = 0; sc < sizeof scenes / sizeof scenes[0]; ++sc) {
+        unsigned long hw0;
+        create(cls, 1, SIS315_Z16);
+        memset(&lit, 0, offsetof(__typeof__(lit), detail));
+        lit.cls = cls;
+        lit.on = 1;
+        mark("begin");
+        glMatrixMode(GL_PROJECTION); glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+        mark("clear");
+        glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+        hw0 = render.lit_hw;
+        CHECK(lit_scenes(0, scenes[sc]));
+        glFinish();
+        lit.on = 0;
+        if (glGetError() || render.error || refused || violations || render.lit_hw <= hw0 || render.lit_sw)
+            fprintf(stderr, "class 0x%x %s: error %d refused %lu violations %lu lit on the chip %lu, by Mesa %lu\n", cls,
+                    scenes[sc], render.error, refused, violations, render.lit_hw - hw0, render.lit_sw);
+        CHECK(!glGetError() && !render.error && !refused && !violations);
+        CHECK(render.lit_hw > hw0 && !render.lit_sw);
+        for (int i = 0; i < lit.n; ++i) {
+            const struct lit_expect *e = 0;
+            if (dump) printf("LIT %s %s %08x %u\n", scenes[sc], lit.m[i].mark, lit.m[i].h, lit.m[i].packets);
+            for (unsigned r = 0; r < sizeof lit_expect / sizeof lit_expect[0]; ++r)
+                if (!strcmp(lit_expect[r].scene, scenes[sc]) && !strcmp(lit_expect[r].mark, lit.m[i].mark)) e = &lit_expect[r];
+            if (!strcmp(lit.m[i].mark, "begin") || !strcmp(lit.m[i].mark, "clear")) continue;
+            CHECK(e || dump);
+            if (!e) continue;
+            if (e->flags & LIT_DEVIATES) { ++deviations; continue; }
+            if (lit.m[i].h != e->digest[cls == 0x800]) {
+                fprintf(stderr, "class 0x%x %s/%s: digest %08x, sisgl.dll %08x\n", cls, scenes[sc], lit.m[i].mark,
+                        lit.m[i].h, e->digest[cls == 0x800]);
+                if (!dump) exit(1);
+                continue;
+            }
+            ++compared;
+        }
+        destroy();
+    }
+    if (!dump) CHECK(compared + deviations == sizeof lit_expect / sizeof lit_expect[0]);
+    printf("sis315 mesa class 0x%x lighting: %u marks match sisgl.dll's lighting words and lit vertices, %u recorded "
+           "deviations\n", cls, compared, deviations);
+}
+
 /* exact (round 7): the chip model must match Mesa's software path pixel for pixel (a gate). */
 struct scene { const char *name; void (*draw)(void); int expect_hw; enum sis315_depth mode; int exact; };
 static const struct scene scenes[] = {
@@ -818,6 +1024,7 @@ static const struct scene scenes[] = {
     {"bitmaps (round 7)", scene_bitmap, 1, SIS315_Z16, 1},
     {"bitmaps/stencil/Z24S8 (round 7)", scene_bitmap_stencil, 1, SIS315_Z24S8, 1},
     {"vertex colours (round 8)", scene_vertex_colours, 1, SIS315_Z16, 0},
+    {"lighting (round 9)", scene_lighting, 1, SIS315_Z16, 0},
 };
 
 static uint8_t image[2][W * H * 4];
@@ -860,6 +1067,7 @@ int main(void)
     for (unsigned c = 0; c < 2; ++c)
         for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; ++i) run(classes[c], &scenes[i]);
     for (unsigned c = 0; c < 2; ++c) check_zs_orders(classes[c]);
+    for (unsigned c = 0; c < 2; ++c) check_lighting(classes[c]);
     printf("sis315 mesa: all checks PASS\n");
     return 0;
 }

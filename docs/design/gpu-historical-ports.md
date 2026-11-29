@@ -3441,3 +3441,40 @@ scene whose 15 vertex colour words equal the vendor's; 116 zs marks), `tests/hos
 
 LANE COMPLETE on host evidence (round 8). Hardware items E1-E15 remain; no new item (the packer is fully
 determined by the ICD; the chip only receives the words).
+
+## Round 25: on-chip transform and lighting, the largest packet, clamped colours (fx-sis315 round 9, 2026-11-29)
+
+Lead decisions of 2026-11-29 04:57 (directive fx-sis315, Round 9). Done, with the specification
+(`docs/design/sis315-3d-commands.md` 4, 5, 5.1, 6.7, 7.4, 9, 10):
+
+1. Colours are clamped to [0, 1] before the ICD's packer (decision 1); the packer is unchanged.
+2. Flat shading keeps the GL provoking (last) vertex; for lit primitives that includes the normal (decision 2).
+   The chip's provoking vertex is ledger item E17.
+3. The verifier admits the largest packet the ICD sends, 32868 words (decision 3; measured on the vendor scenes
+   zbig and zbig2, every layout and primitive, both classes). One copied stream now holds 34816 words (136 KiB,
+   the owner record's staging copy, in pages allocated per 3D attempt). Bounds and ownership checks are unchanged.
+4. On-chip lighting as `sisgl.dll` programs it (decision 4).
+   - The verifier admits the transform-and-lighting words in the forms the ICD sends: 0x9400, 0x9A00, 0x9A04,
+     the material blocks, the light-model ambient, and the slots (class 0x400: only the words the ICD writes).
+     It also admits the lit layouts with 0x8AB4 and 0x8ADC = 1. A lit draw must match its words; the
+     separate-specular bit only appears on lit draws.
+   - The Mesa glue drives the engine from GL state with the ICD's arithmetic and its validation rule (Section 5.1).
+   - Evidence: the shared lighting scenes give 234 marks per class. 227 match the ICD's lighting words and lit
+     vertices by digest; 7 are recorded deviations (flat shading, and the model-view of an oblique-axis
+     `glRotatef`).
+   - The host model evaluates the lighting (E16). It matches Mesa's own lighting within 8/255 except at 19 of
+     16384 pixels (a diagnostic, not a gate).
+   - Found on the way: Mesa 6.5.3's immediate-mode per-vertex material arrays were broken upstream. The build copy
+     takes upstream's later computation (PATCHES.md item 57); this affects every family that uses the core.
+
+Host evidence:
+- `tests/host/test_sis315.py`: the encoder and verifier lit layouts; the ICD's arithmetic against its own words;
+  the refusal probes; the 32868-word packet accepted and one triangle more refused; a lit mutation sweep; the Mesa
+  lighting digests and the lit pixel scene.
+- `tests/host/test_sis315_vendor.py`: `test_lighting`, `test_lighting_words` and `test_largest_packet` over fresh
+  captures; the coverage diagnostic now verifies the big marks one submission at a time.
+
+### Status
+
+LANE COMPLETE on host evidence (round 9). Hardware items: E1-E15, plus E16 (the chip's lighting) and E17 (its
+provoking vertex).

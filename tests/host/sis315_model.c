@@ -90,9 +90,147 @@ static int fill(struct sis315_model *m, const uint32_t *d)
 
 /* A vertex after the transform: clip coordinates, eye distance, colour (a r g b) and the units'
  * texture coordinates. */
-struct cv { double c[4]; double eye; float col[4]; float s[UNITS], t[UNITS]; };
-/* A projected vertex. */
-struct vtx { double x, y, z, inv_w; float col[4]; float fog; float s[UNITS], t[UNITS]; };
+struct cv { double c[4]; double eye; float col[4]; float s[UNITS], t[UNITS]; float col2[4]; };
+/* A projected vertex. col2: a lit two-sided vertex's colour for counter-clockwise faces (col is the
+ * clockwise faces' colour then, spec 5.1). */
+struct vtx { double x, y, z, inv_w; float col[4]; float fog; float s[UNITS], t[UNITS]; float col2[4]; };
+
+/* ---- spec 5.1: the transform-and-lighting engine (round 9) ------------------------------------
+ * Model reading (exact-chip item E16): GL's per-vertex lighting equation (OpenGL 1.3, 2.13.1) in
+ * eye space, evaluated from the registers as sisgl.dll programs them: the model-view 0x95E0 for the
+ * position, the normal matrix 0x9610 for the normal (0x9A00 bit 13 normalises it); materials at
+ * 0x9A10 (and 0x9A60 for the counter-clockwise faces of a two-sided model) as diffuse, ambient,
+ * specular, emission (three floats scaled by 255, then an alpha byte for the diffuse) and the
+ * shininess at +0x40; the light-model ambient 0x9AA4 in [0, 1]; per slot (enable bits 0x9A00 7:0,
+ * type in 0x9A04 two bits per slot from bit 31: 2 directional, 1 spot, 0 point) the position or
+ * the normalised direction to a directional light, the negated normalised spot direction, the
+ * colours (ambient, specular, diffuse in [0, 1]), the attenuation and the spot exponent and cosine.
+ * The colour-material sources are 0x9A00 bits 31 (diffuse), 25 (ambient), 29 (specular) and 27
+ * (emission): a clear bit takes the vertex colour. 0x9A00 bit 12 is the local viewer. The separate
+ * specular colour is added to the primary colour before texturing (a model simplification). */
+struct slot { double pos[3], dir[3], spot_dir[3], amb[3], spec[3], diff[3], att[3], exponent, cutoff; unsigned type; };
+
+static void read_slot(struct sis315_model *m, unsigned i, struct slot *l)
+{
+    unsigned type = (R(m, 0x9a04) >> (30 - 2 * i)) & 3u, k;
+    l->type = type;
+    if (m->chip_class == 0x400) {
+        unsigned b = 0x9b00 + 0x80 * i;
+        for (k = 0; k < 3; ++k) {
+            l->pos[k] = fl(R(m, b + 8 * k));
+            l->dir[k] = l->spot_dir[k] = fl(R(m, b + 0x18 + 8 * k));
+            l->amb[k] = fl(R(m, b + 0x30 + 4 * k));
+            l->spec[k] = fl(R(m, b + 0x3c + 4 * k));
+            l->diff[k] = fl(R(m, b + 0x48 + 4 * k));
+            l->att[k] = fl(R(m, b + 0x58 + 4 * k));
+        }
+        l->exponent = fl(R(m, b + 0x64));
+        l->cutoff = fl(R(m, b + 0x68));
+    } else {
+        unsigned b = 0x9b00 + 0x60 * i;
+        for (k = 0; k < 3; ++k) {
+            l->pos[k] = fl(R(m, b + 4 * k));
+            l->dir[k] = fl(R(m, b + 4 * k));
+            l->spot_dir[k] = fl(R(m, b + 0xc + 4 * k));
+            l->amb[k] = fl(R(m, b + 0x18 + 4 * k));
+            l->spec[k] = fl(R(m, b + 0x24 + 4 * k));
+            l->diff[k] = fl(R(m, b + 0x30 + 4 * k));
+            l->att[k] = fl(R(m, b + 0x40 + 4 * k));
+        }
+        l->exponent = fl(R(m, b + 0x4c));
+        l->cutoff = fl(R(m, b + 0x50));
+    }
+}
+
+static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void norm3(double *v)
+{
+    double l = sqrt(dot3(v, v));
+    if (l > 0) for (unsigned k = 0; k < 3; ++k) v[k] /= l;
+}
+
+/* One side's colour (a r g b in [0, 1]); vc the vertex colour (a r g b), or 0. */
+static void light_side(struct sis315_model *m, unsigned block, const double eye[3], const double n[3], const float *vc,
+                       float out[4])
+{
+    uint32_t a00 = R(m, 0x9a00);
+    double mat[4][3], alpha = (double)(R(m, block + 0xc) & 0xffu) / 255.0, shin = fl(R(m, block + 0x40)), c[3];
+    /* 0: diffuse, 1: ambient, 2: specular, 3: emission (scaled by 255) */
+    static const uint32_t from_vertex[4] = {0x80000000u, 0x02000000u, 0x20000000u, 0x08000000u};
+    for (unsigned k = 0; k < 4; ++k)
+        for (unsigned ch = 0; ch < 3; ++ch) {
+            mat[k][ch] = fl(R(m, block + 0x10 * k + 4 * ch));
+            if (vc && !(a00 & from_vertex[k])) mat[k][ch] = vc[1 + ch] * 255.0;
+        }
+    if (vc && !(a00 & from_vertex[0])) alpha = vc[0];
+    for (unsigned ch = 0; ch < 3; ++ch) c[ch] = mat[3][ch] + fl(R(m, 0x9aa4 + 4 * ch)) * mat[1][ch];
+    for (unsigned i = 0; i < 8; ++i) {
+        struct slot l;
+        double L[3], att = 1, spot = 1, nl, h[3];
+        if (!(a00 & (1u << i))) continue;
+        read_slot(m, i, &l);
+        if (l.type == 2) {
+            memcpy(L, l.dir, sizeof L);
+        } else {
+            double d;
+            for (unsigned k = 0; k < 3; ++k) L[k] = l.pos[k] - eye[k];
+            d = sqrt(dot3(L, L));
+            norm3(L);
+            att = l.att[0] + l.att[1] * d + l.att[2] * d * d;
+            att = att > 0 ? 1 / att : 0;
+            if (l.type == 1) {
+                /* GL's (-L) . d, with the slot holding -d normalised: L . slot. */
+                double s = dot3(L, l.spot_dir);
+                spot = s < l.cutoff || s <= 0 ? 0 : pow(s, l.exponent);
+            }
+        }
+        nl = dot3(n, L);
+        for (unsigned ch = 0; ch < 3; ++ch) c[ch] += att * spot * l.amb[ch] * mat[1][ch];
+        if (nl <= 0) continue;
+        if (a00 & 0x1000u) {
+            double v[3] = {-eye[0], -eye[1], -eye[2]};
+            norm3(v);
+            for (unsigned k = 0; k < 3; ++k) h[k] = L[k] + v[k];
+        } else {
+            h[0] = L[0]; h[1] = L[1]; h[2] = L[2] + 1;
+        }
+        norm3(h);
+        {
+            double nh = dot3(n, h), sp = nh > 0 ? pow(nh, shin) : 0;
+            for (unsigned ch = 0; ch < 3; ++ch)
+                c[ch] += att * spot * (nl * l.diff[ch] * mat[0][ch] + sp * l.spec[ch] * mat[2][ch]);
+        }
+    }
+    out[0] = (float)(alpha < 0 ? 0 : alpha > 1 ? 1 : alpha);
+    for (unsigned ch = 0; ch < 3; ++ch) {
+        double v = c[ch] / 255.0;
+        out[1 + ch] = (float)(v < 0 ? 0 : v > 1 ? 1 : v);
+    }
+}
+
+static void light_vertex(struct sis315_model *m, const uint32_t *w, const float *vc, struct cv *o)
+{
+    double in[4] = {fl(w[0]), fl(w[1]), fl(w[2]), 1}, eye[3], n[3], nb[3];
+    unsigned two = (R(m, 0x9400) & 0x9u) == 0x9u, front_ccw = (R(m, 0x9400) & 0x10u) != 0;
+    for (unsigned r = 0; r < 3; ++r) {
+        eye[r] = 0;
+        for (unsigned k = 0; k < 4; ++k) eye[r] += (double)fl(R(m, 0x95e0 + 4 * (k * 3 + r))) * in[k];
+        /* 0x9610: the inverse in the ICD's row-vector layout, so the normal is n * N. */
+        n[r] = 0;
+        for (unsigned k = 0; k < 3; ++k) n[r] += (double)fl(R(m, 0x9610 + 4 * (k * 3 + r))) * fl(w[3 + k]);
+    }
+    if (R(m, 0x9a00) & 0x2000u) norm3(n);
+    if (!two) {
+        light_side(m, 0x9a10, eye, n, vc, o->col);
+        memcpy(o->col2, o->col, sizeof o->col);
+        return;
+    }
+    /* Two-sided: 0x9A10 holds the clockwise faces' material, 0x9A60 the counter-clockwise faces';
+     * the back faces' normal is negated. */
+    for (unsigned k = 0; k < 3; ++k) nb[k] = -n[k];
+    light_side(m, 0x9a10, eye, front_ccw ? nb : n, vc, o->col);
+    light_side(m, 0x9a60, eye, front_ccw ? n : nb, vc, o->col2);
+}
 
 static unsigned units(struct sis315_model *m)
 {
@@ -103,6 +241,10 @@ static unsigned units(struct sis315_model *m)
 static void fetch(struct sis315_model *m, const uint32_t *w, unsigned words, struct cv *o)
 {
     double in[4] = {fl(w[0]), fl(w[1]), fl(w[2]), 1};
+    /* Spec 5.1: a lit vertex is position, normal, the colour with colour material, then the
+     * units' coordinates. */
+    unsigned lit = R(m, 0x8adc) == 1u, cw = lit ? (R(m, 0x9a00) & 0x4000u ? 6u : 0u) : 3u,
+             tex = lit ? (cw ? 7u : 6u) : 4u;
     for (unsigned r = 0; r < 4; ++r) {
         o->c[r] = 0;
         for (unsigned k = 0; k < 4; ++k) o->c[r] += (double)fl(R(m, 0x95a0 + 4 * (k * 4 + r))) * in[k];
@@ -110,13 +252,22 @@ static void fetch(struct sis315_model *m, const uint32_t *w, unsigned words, str
     /* Spec 5: the model-view's third row (0x95E0 + 4 * (column * 3 + 2)) gives the eye z. */
     o->eye = 0;
     for (unsigned k = 0; k < 4; ++k) o->eye += (double)fl(R(m, 0x95e0 + 4 * (k * 3 + 2))) * in[k];
-    o->col[0] = (float)(w[3] >> 24) / 255.0f;
-    o->col[1] = (float)((w[3] >> 16) & 255u) / 255.0f;
-    o->col[2] = (float)((w[3] >> 8) & 255u) / 255.0f;
-    o->col[3] = (float)(w[3] & 255u) / 255.0f;
+    if (cw) {
+        o->col[0] = (float)(w[cw] >> 24) / 255.0f;
+        o->col[1] = (float)((w[cw] >> 16) & 255u) / 255.0f;
+        o->col[2] = (float)((w[cw] >> 8) & 255u) / 255.0f;
+        o->col[3] = (float)(w[cw] & 255u) / 255.0f;
+    }
+    if (lit) {
+        float vc[4];
+        memcpy(vc, o->col, sizeof vc);
+        light_vertex(m, w, cw ? vc : 0, o);
+    } else {
+        memcpy(o->col2, o->col, sizeof o->col);
+    }
     for (unsigned u = 0; u < UNITS; ++u) {
-        o->s[u] = 4 + 2 * u < words ? fl(w[4 + 2 * u]) : 0;
-        o->t[u] = 5 + 2 * u < words ? fl(w[5 + 2 * u]) : 0;
+        o->s[u] = tex + 2 * u < words ? fl(w[tex + 2 * u]) : 0;
+        o->t[u] = tex + 1 + 2 * u < words ? fl(w[tex + 1 + 2 * u]) : 0;
     }
 }
 
@@ -145,6 +296,7 @@ static int project(struct sis315_model *m, const struct cv *c, struct vtx *o)
     /* Outside +-2^20 pixels (or non-finite) the model drops the primitive (spec E5). */
     if (!(fabs(o->x) < 1048576.0 && fabs(o->y) < 1048576.0 && isfinite(o->z))) return 1;
     memcpy(o->col, c->col, sizeof o->col);
+    memcpy(o->col2, c->col2, sizeof o->col2);
     memcpy(o->s, c->s, sizeof o->s);
     memcpy(o->t, c->t, sizeof o->t);
     o->fog = fog_factor(m, c->eye);
@@ -609,10 +761,17 @@ static int shade(struct sis315_model *m, const struct vtx *v, double area, doubl
 static void triangle(struct sis315_model *m, const struct vtx *v)
 {
     double area = edge(&v[0], &v[1], v[2].x, v[2].y);
+    struct vtx ccw[3];
     if (area == 0 || !isfinite(area)) return;
+    /* Spec 5.1: a lit two-sided triangle takes the colours of its orientation (window y grows
+     * downward: a GL counter-clockwise triangle has a negative area here). */
+    if (R(m, 0x8adc) == 1u && (R(m, 0x9400) & 0x9u) == 0x9u && area < 0) {
+        for (unsigned k = 0; k < 3; ++k) { ccw[k] = v[k]; memcpy(ccw[k].col, v[k].col2, sizeof ccw[k].col); }
+        v = ccw;
+    }
     /* Spec 4 / 6.1: 0x8B00 bit 11 culls; 0x8AE8 bit 31 selects the culled GL orientation (window
      * y grows downward, so a GL counter-clockwise triangle has a negative area here). */
-    if ((R(m, 0x8b00) & 0x800u) && !R(m, 0x8adc)) {
+    if ((R(m, 0x8b00) & 0x800u) && R(m, 0x8adc) != 0x48u) {
         int ccw = area < 0, cull_ccw = (R(m, 0x8ae8) >> 31) != 0;
         if (ccw == cull_ccw) { m->culled++; return; }
     }
@@ -694,7 +853,10 @@ static unsigned clip_poly(const struct cv *in, unsigned n, struct cv *out)
                 struct cv *c = &dst[k++];
                 for (unsigned r = 0; r < 4; ++r) c->c[r] = a->c[r] + (b->c[r] - a->c[r]) * f;
                 c->eye = a->eye + (b->eye - a->eye) * f;
-                for (unsigned ch = 0; ch < 4; ++ch) c->col[ch] = (float)(a->col[ch] + (b->col[ch] - a->col[ch]) * f);
+                for (unsigned ch = 0; ch < 4; ++ch) {
+                    c->col[ch] = (float)(a->col[ch] + (b->col[ch] - a->col[ch]) * f);
+                    c->col2[ch] = (float)(a->col2[ch] + (b->col2[ch] - a->col2[ch]) * f);
+                }
                 for (unsigned u = 0; u < UNITS; ++u) {
                     c->s[u] = (float)(a->s[u] + (b->s[u] - a->s[u]) * f);
                     c->t[u] = (float)(a->t[u] + (b->t[u] - a->t[u]) * f);
@@ -714,7 +876,8 @@ static int packet(struct sis315_model *m, const uint32_t *d, unsigned n)
     int pre = R(m, 0x8adc) == 0x48u;
     /* Spec 7.3: the quad primitive with seven-word vertices and no 0x8ADC is the bitmap quad. */
     int bitmap = (prim == 0xa8 || prim == 0x28) && size == 7 && !R(m, 0x8adc);
-    if (size != 4 && size != 6 && size != 8 && !bitmap) return fail(m, "vertex size");
+    int lit = R(m, 0x8adc) == 1u;
+    if (lit ? size < 6 || size > 11 : size != 4 && size != 6 && size != 8 && !bitmap) return fail(m, "vertex size");
     if (prim == 0x88 || prim == 0x08 || prim == 0xa8 || prim == 0x28) per = 3;
     else if (prim == 0xa4 || prim == 0x24) per = 2;
     else if (prim == 0xa0 || prim == 0x20) per = 1;

@@ -472,6 +472,7 @@ static int run_scene7(DWORD *tbl, const char *scene)
 #undef BM
     return 1;
 }
+#include "sisload_lit.inc"
 static int run_scene3(DWORD *tbl, const char *scene)
 {
     if (!strcmp(scene, "fog2")) {
@@ -552,6 +553,9 @@ static int run_scene3(DWORD *tbl, const char *scene)
     if (zs_orders(tbl, scene)) return 1;
     if (run_scene6(tbl, scene)) return 1;
     if (run_scene7(tbl, scene)) return 1;
+    if (lit_scenes(tbl, scene)) return 1;
+    if (run_big(tbl, scene)) return 1;
+    if (run_big2(tbl, scene)) return 1;
     if (!strcmp(scene, "cull")) {
         glEnable(0x0B44);
         mark("c_back"); glCullFace(0x0405); tri(tbl, 0, 0, 0); glFinish();

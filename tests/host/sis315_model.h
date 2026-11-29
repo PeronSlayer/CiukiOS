@@ -3,7 +3,8 @@
  * in the grammar of docs/design/sis315-3d-commands.md against a simulated video memory. It is the
  * reference for the host tests, not a hardware oracle: where the specification leaves a detail
  * open (exact-chip items E3, E5, E7, E10, E11, rasterisation and level-of-detail rules) the model
- * makes the plain assumption written next to the code. */
+ * makes the plain assumption written next to the code. Round 9: lit vertices (0x8ADC = 1) are lit
+ * from the transform-and-lighting words with GL's per-vertex equation (spec 5.1, item E16). */
 #ifndef CIUKI_SIS315_MODEL_H
 #define CIUKI_SIS315_MODEL_H
 #include <stdint.h>

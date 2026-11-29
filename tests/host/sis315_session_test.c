@@ -259,8 +259,9 @@ static unsigned client_stream(const struct ciuki_drm_info *info, uint16_t device
         .depth_pitch = info->depth_pitch, .vram_bytes = VRAM};
     struct sis315_stream s = {stream, 0, SIS315_3D_MAX_WORDS};
     struct sis315_state st;
-    struct sis315_vertex v[3] = {{-1, -1, 0, colour, {0}, {0}}, {0, -1, 0, colour, {0}, {0}}, {-1, 1, 0, colour, {0}, {0}}};
+    struct sis315_vertex v[3] = {{-1, -1, 0, colour, {0}, {0}, 0, 0, 0}, {0, -1, 0, colour, {0}, {0}, 0, 0, 0}, {-1, 1, 0, colour, {0}, {0}, 0, 0, 0}};
     memset(&st, 0, sizeof st);
+    sis315_default_lighting(&st.light);
     for (unsigned i = 0; i < 4; ++i) st.matrix[i * 5] = st.modelview[i * 5] = 1;
     for (unsigned i = 0; i < 3; ++i) st.normal[i * 4] = 1;
     st.vp_w = info->width; st.vp_h = info->height; st.depth_far = 1; st.colour_mask = 0xffffffffu;

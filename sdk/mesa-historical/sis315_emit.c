@@ -258,6 +258,323 @@ static void multiply(float out[16], const float a[16], const float b[16])
         }
 }
 
+/* ---- spec 5.1: the transform-and-lighting engine (round 9) --------------------------------- */
+
+/* sisgl.dll computes every lighting word on the x87 with its 64-bit significand and rounds only
+ * where it stores a float (fst/fstp DWORD). CiukiOS repeats that with long double (the x87's
+ * extended format on i686 and on the x86-64 host) and an explicit store at each of the ICD's
+ * stores. The square roots are the x87's fsqrt, as the ICD's. */
+typedef long double xf;
+static float rnd(xf v)
+{
+    volatile float f = (float)v;
+    return f;
+}
+static xf xsqrt(xf v)
+{
+    __asm__("fsqrt" : "+t"(v));
+    return v;
+}
+static float ffrom(uint32_t u)
+{
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+#define INV255 0x3b808081u /* 1.0f / 255: the ICD's inverse colour scale of an 8-bit channel */
+
+/* The ICD keeps light colours, the light-model ambient and the emission scaled by the colour
+ * buffer's scale (255) and multiplies them back by 1 / 255 (0x6908F8E2) when it programs them:
+ * two roundings to single precision. */
+static float unscaled(float c) { return rnd((xf)rnd((xf)c * 255) * (xf)ffrom(INV255)); }
+/* _ftol on the x87 (truncation to a 64-bit integer; the indefinite value outside it), low byte. */
+static uint32_t ftol_byte(xf v)
+{
+    if (!(v > -9.2e18L && v < 9.2e18L)) return 0;
+    return (uint32_t)(int64_t)v & 0xffu;
+}
+
+int sis315_icd_inverse(const float mv[16], float d[16])
+{
+    /* sisgl.dll 0x690821EE, the path of a matrix whose bottom row is 0 0 0 1 (0x69082207-
+     * 0x6908237B): 2x2 cofactors rounded to single precision, the determinant on the x87 and
+     * its reciprocal unrounded, each element rounded once; the translation column last. The
+     * matrix is GL's column-major array, which is the ICD's row-vector matrix[4][4]. */
+    xf m[16], det, r, t0, t1, t2;
+    float A, B, C;
+    for (unsigned i = 0; i < 16; ++i) m[i] = mv[i];
+    if (mv[3] != 0 || mv[7] != 0 || mv[11] != 0 || mv[15] != 1) return 0;
+    A = rnd(m[1] * m[6] - m[5] * m[2]);
+    B = rnd(m[2] * m[9] - m[10] * m[1]);
+    C = rnd(m[10] * m[5] - m[9] * m[6]);
+    det = ((xf)A * m[8] + (xf)B * m[4]) + (xf)C * m[0];
+    if (det == 0 || det != det) return 0;
+    r = 1 / det;
+    d[0] = rnd((xf)C * r);
+    d[1] = rnd((m[8] * m[6] - m[10] * m[4]) * r);
+    d[2] = rnd((m[9] * m[4] - m[8] * m[5]) * r);
+    d[4] = rnd((xf)B * r);
+    d[5] = rnd((m[10] * m[0] - m[8] * m[2]) * r);
+    d[6] = rnd((m[8] * m[1] - m[9] * m[0]) * r);
+    d[8] = rnd((xf)A * r);
+    d[9] = rnd((m[4] * m[2] - m[6] * m[0]) * r);
+    d[10] = rnd((m[5] * m[0] - m[4] * m[1]) * r);
+    t0 = -m[12];
+    t1 = -m[13];
+    t2 = -m[14];
+    d[3] = rnd(((xf)d[2] * t2 + (xf)d[1] * t1) + (xf)d[0] * t0);
+    d[7] = rnd(((xf)d[4] * t0 + t1 * (xf)d[5]) + t2 * (xf)d[6]);
+    d[11] = rnd(((xf)d[8] * t0 + t1 * (xf)d[9]) + t2 * (xf)d[10]);
+    d[12] = d[13] = d[14] = 0;
+    d[15] = 1;
+    for (unsigned i = 0; i < 16; ++i)
+        if (!isfinite(d[i])) return 0;
+    return 1;
+}
+
+float sis315_rescale_factor(const float inv[16])
+{
+    /* 0x6908C9B9-0x6908CA05: 1 / sqrt((a*a + b*b) + c*c) of the third column, rounded. */
+    xf a = inv[2], b = inv[6], c = inv[10], len = xsqrt((a * a + b * b) + c * c);
+    return len == 0 ? 1.0f : rnd(1 / len);
+}
+
+void sis315_normal_words(const float inv[16], int rescale, float f, float out[9])
+{
+    static const uint8_t k[9] = {0, 1, 2, 4, 5, 6, 8, 9, 10};
+    for (unsigned i = 0; i < 9; ++i) out[i] = rescale ? rnd((xf)f * inv[k[i]]) : inv[k[i]];
+}
+
+void sis315_light_eye_position(const float m[16], const float p[4], float eye[4])
+{
+    for (unsigned r = 0; r < 4; ++r)
+        eye[r] = rnd((((xf)m[r] * p[0] + (xf)m[4 + r] * p[1]) + (xf)m[8 + r] * p[2]) + (xf)m[12 + r] * p[3]);
+}
+
+void sis315_light_eye_direction(const float inv[16], const float d[3], float eye[3])
+{
+    /* glLightfv(GL_SPOT_DIRECTION) at 0x69101058: the direction as a plane through the light,
+     * transformed by the inverse; its xyz go through 0x69082038. */
+    float e[3];
+    xf s, t, a, r;
+    float y0;
+    uint32_t sb;
+    for (unsigned i = 0; i < 3; ++i)
+        e[i] = rnd(((xf)inv[i] * d[0] + (xf)inv[4 + i] * d[1]) + (xf)inv[8 + i] * d[2]);
+    s = ((xf)e[0] * e[0] + (xf)e[1] * e[1]) + (xf)e[2] * e[2];
+    if (!(s > 0) && s == s) { eye[0] = eye[1] = eye[2] = 0; return; }
+    if (s == 1) { memcpy(eye, e, sizeof e); return; }
+    sb = fbits(rnd(s));
+    y0 = ffrom(0x5f375a00u - (sb >> 1));
+    t = ((xf)y0 * y0) * s;
+    a = 3 - t;
+    r = ((12 - (a * a) * t) * a) * (xf)y0 * (xf)0.0625;
+    for (unsigned i = 0; i < 3; ++i) eye[i] = rnd(r * e[i]);
+}
+
+/* Light types of 0x9A04 (two bits per slot from bit 31): 2 directional, 1 spot, 0 point. */
+static unsigned light_type(const struct sis315_light *l)
+{
+    return l->position[3] == 0 ? 2u : l->cutoff != 180.0f ? 1u : 0u;
+}
+/* 0x69022E86-0x69022F13: a directional light whose cutoff is in [0, 90] gets no enable bit. */
+static int light_dropped(const struct sis315_light *l)
+{
+    return light_type(l) == 2 && l->cutoff >= 0 && l->cutoff <= 90.0f;
+}
+
+uint32_t sis315_light_9400(unsigned c, const struct sis315_lighting *L)
+{
+    /* 0x69023146: 0x20 on class 0x400, 0 on 0x800; lit: 0x84, 0x02 for the single-colour model;
+     * two-sided: 0x09 and 0x10 unless the front faces are clockwise. */
+    uint32_t v = c == SIS315_CLASS_325 ? 0x20u : 0u;
+    if (!L->enabled) return v;
+    v |= 0x84u | (L->separate_specular ? 0u : 0x2u);
+    if (L->two_side) v |= 0x9u | (L->front_cw ? 0u : 0x10u);
+    return v;
+}
+
+void sis315_light_init(uint32_t sh[SIS315_LIGHT_WORDS])
+{
+    sh[0] = SIS315_LIGHT_INIT_9A00;
+    sh[1] = SIS315_LIGHT_INIT_9A04;
+    sh[2] = 0;
+    sh[3] = 0;
+}
+
+void sis315_light_validate(unsigned c, const struct sis315_lighting *L, uint32_t sh[SIS315_LIGHT_WORDS])
+{
+    uint32_t a = sh[0] & ~0x000e0000u, b;
+    sh[3] = sis315_light_9400(c, L);
+    if (!L->enabled) {
+        /* 0x690233F2-0x6902341B: bits 13, 12 and 10 off, 14 on; the rest (the material sources
+         * of bits 31:20, the slot bits) stays, and so does 0x9A04; the separate-specular bits off. */
+        sh[0] = (a & 0xffffcbffu) | 0x4000u;
+        sh[2] &= ~SIS315_LIGHT_SPECULAR;
+        return;
+    }
+    /* 0x690231A7-0x690231D1, 0x690232CF-0x690232D7: set with a separate specular colour, never
+     * cleared here. */
+    if (L->separate_specular) sh[2] |= SIS315_LIGHT_SPECULAR;
+    a |= 0x400u;
+    a = L->local_viewer ? a | 0x1000u : a & ~0x1000u;
+    a = L->normalize ? a | 0x2000u : a & ~0x2000u;
+    a |= 0xaaa00000u;
+    b = c == SIS315_CLASS_330 ? 0x2aau : 0u;
+    if (L->colour_material != SIS315_CM_NONE) {
+        /* 0x69023270-0x690232AF (class 0x400) and 0x690232EC-0x69023334 (0x800). */
+        static const uint32_t clear[6] = {0, 0x02000000u, 0x80200000u, 0x20800000u, 0x08000000u, 0x82200000u};
+        static const uint32_t c330[6] = {0x2aa, 0x2a2, 0xa8, 0x22a, 0x28a, 0xa0};
+        a = (a & ~clear[L->colour_material]) | 0x4000u;
+        if (c == SIS315_CLASS_330) b = c330[L->colour_material];
+    } else {
+        a &= ~0x4000u;
+    }
+    a &= ~0x3ffu;
+    for (unsigned i = 0; i < L->lights && i < SIS315_LIGHTS; ++i) {
+        b |= (uint32_t)light_type(&L->light[i]) << (30 - 2 * i);
+        if (!light_dropped(&L->light[i])) a |= 1u << i;
+    }
+    sh[0] = a;
+    sh[1] = b;
+}
+
+/* The cosine of a spot cutoff as the ICD stores it: cos of cutoff * (float)(pi / 180) in double,
+ * rounded (round 9 captures zlit2/m_cut*, 20 angles, both classes). */
+static float cos_cutoff(float cutoff)
+{
+    return (float)cos((double)cutoff * (double)ffrom(0x3c8efa35u));
+}
+
+/* -1 or 1 / |v| on the x87, the sum in the given grouping (0: (xx + yy) + zz, 1: (xx + zz) + yy),
+ * each component rounded once. */
+static void normalise(const float v[3], xf sign, int grouping, float out[3])
+{
+    xf x = v[0], y = v[1], z = v[2];
+    xf s = grouping ? (x * x + z * z) + y * y : (x * x + y * y) + z * z;
+    xf inv = sign / xsqrt(s);
+    for (unsigned i = 0; i < 3; ++i) out[i] = rnd(inv * (xf)v[i]);
+}
+
+static void material_block(struct sis315_stream *s, unsigned base, const struct sis315_material *m)
+{
+    /* 0x690240F6/0x690241CA through 0x69023E08 (diffuse, ambient, specular: v * 255 rounded,
+     * alpha _ftol(a * 255) unrounded) and 0x69023FD6 (emission: kept scaled, back to [0, 1], then
+     * * 255; its alpha rounded before _ftol); shininess as given. */
+    const float *c[3] = {m->diffuse, m->ambient, m->specular};
+    for (unsigned k = 0; k < 3; ++k) {
+        for (unsigned i = 0; i < 3; ++i) w3d(s, base + 0x10 * k + 4 * i, fbits(rnd((xf)c[k][i] * 255)));
+        w3d(s, base + 0x10 * k + 0xc, ftol_byte((xf)c[k][3] * 255));
+    }
+    for (unsigned i = 0; i < 3; ++i) w3d(s, base + 0x30 + 4 * i, fbits(rnd((xf)unscaled(m->emission[i]) * 255)));
+    w3d(s, base + 0x3c, ftol_byte((xf)rnd((xf)unscaled(m->emission[3]) * 255)));
+    w3d(s, base + 0x40, fbits(m->shininess));
+}
+
+static void light_colours(struct sis315_stream *s, unsigned base, const struct sis315_light *l)
+{
+    const float *c[3] = {l->ambient, l->specular, l->diffuse};
+    for (unsigned k = 0; k < 3; ++k)
+        for (unsigned i = 0; i < 3; ++i) w3d(s, base + 0xc * k + 4 * i, fbits(unscaled(c[k][i])));
+}
+
+/* One light slot (0x69023420 class 0x400, 0x69023914 class 0x800). */
+static void light_slot(struct sis315_stream *s, unsigned c, unsigned slot, const struct sis315_light *l)
+{
+    unsigned type = light_type(l), i;
+    float d[3];
+    if (c == SIS315_CLASS_325) {
+        unsigned b = 0x9b00 + 0x80 * slot;
+        if (type == 2) {
+            normalise(l->position, 1, 0, d);
+            for (i = 0; i < 3; ++i) w3d(s, b + 0x18 + 8 * i, fbits(d[i]));
+        }
+        for (i = 0; i < 3; ++i) w3d(s, b + 8 * i, fbits(l->position[i]));
+        if (type == 1) {
+            normalise(l->direction, -1, 1, d);
+            for (i = 0; i < 3; ++i) w3d(s, b + 0x18 + 8 * i, fbits(d[i]));
+            w3d(s, b + 0x68, fbits(cos_cutoff(l->cutoff)));
+            w3d(s, b + 0x64, fbits(l->exponent));
+            w3d(s, b + 0x6c, 0);
+            w3d(s, b + 0x70, 0x3f800000u);
+        }
+        if (type != 2) {
+            w3d(s, b + 0x54, 0x7f7fffffu);
+            for (i = 0; i < 3; ++i) w3d(s, b + 0x58 + 4 * i, fbits(l->attenuation[i]));
+        }
+        light_colours(s, b + 0x30, l);
+        return;
+    }
+    {
+        unsigned b = 0x9b00 + 0x60 * slot;
+        if (type == 2) {
+            normalise(l->position, 1, 1, d);
+            for (i = 0; i < 3; ++i) w3d(s, b + 4 * i, fbits(d[i]));
+            for (i = 0; i < 3; ++i) w3d(s, b + 0xc + 4 * i, fbits(d[i]));
+        } else {
+            for (i = 0; i < 3; ++i) w3d(s, b + 4 * i, fbits(l->position[i]));
+            if (type == 1) {
+                normalise(l->direction, -1, 1, d);
+                for (i = 0; i < 3; ++i) w3d(s, b + 0xc + 4 * i, fbits(d[i]));
+                w3d(s, b + 0x50, fbits(cos_cutoff(l->cutoff)));
+                w3d(s, b + 0x4c, fbits(l->exponent));
+                w3d(s, b + 0x54, 0);
+                w3d(s, b + 0x58, 0x3f800000u);
+            }
+            w3d(s, b + 0x3c, 0x7f7fffffu);
+            for (i = 0; i < 3; ++i) w3d(s, b + 0x40 + 4 * i, fbits(l->attenuation[i]));
+            w3d(s, b + 0x5c, fbits(rnd(xsqrt((xf)3.4028234663852886e38))));
+        }
+        light_colours(s, b + 0x18, l);
+    }
+}
+
+static int light_ok(const struct sis315_lighting *L)
+{
+    const struct sis315_material *m[2] = {&L->front, &L->back};
+    if (L->lights > SIS315_LIGHTS || (unsigned)L->colour_material > SIS315_CM_AMBIENT_DIFFUSE) return 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        const float *v = &m[k]->ambient[0];
+        for (unsigned i = 0; i < 16; ++i)
+            if (!isfinite(v[i])) return 0;
+        if (!isfinite(m[k]->shininess)) return 0;
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        if (!isfinite(L->model_ambient[i])) return 0;
+    for (unsigned j = 0; j < L->lights; ++j) {
+        const struct sis315_light *l = &L->light[j];
+        const float *v = &l->ambient[0];
+        for (unsigned i = 0; i < 24; ++i)
+            if (!isfinite(v[i])) return 0;
+        if (l->position[3] != 0 && l->cutoff != 180.0f && !(l->cutoff >= 0 && l->cutoff <= 90.0f)) return 0;
+    }
+    return 1;
+}
+
+/* Spec 5.1: the component tags of a lit vertex, four bits each from 0x8AB0 bit 0 on into 0x8AB4:
+ * position 0-2, normal 3-5, colour 6, unit 0 8-9, unit 1 a-b (class 0x400) or c-d (0x800)
+ * [C:zlit2/m_cm_tex, m_tex2, m_cm_tex2; zlit/l_tex, l_cm_ad]. */
+static void layout_words(unsigned c, const struct sis315_state *st, uint64_t *out)
+{
+    static const uint8_t base[6] = {0, 1, 2, 3, 4, 5};
+    uint64_t v = 0;
+    unsigned n = 0;
+    for (unsigned i = 0; i < 6; ++i) v |= (uint64_t)base[i] << (4 * n++);
+    if (st->light.colour_material != SIS315_CM_NONE) v |= (uint64_t)6 << (4 * n++);
+    if (st->textures >= 1) { v |= (uint64_t)8 << (4 * n++); v |= (uint64_t)9 << (4 * n++); }
+    if (st->textures == 2) {
+        v |= (uint64_t)(c == SIS315_CLASS_325 ? 0xa : 0xc) << (4 * n++);
+        v |= (uint64_t)(c == SIS315_CLASS_325 ? 0xb : 0xd) << (4 * n++);
+    }
+    *out = v;
+}
+
+unsigned sis315_vertex_words(const struct sis315_state *st)
+{
+    if (!st->light.enabled) return 4u + 2u * st->textures;
+    return 6u + (st->light.colour_material != SIS315_CM_NONE ? 1u : 0u) + 2u * st->textures;
+}
+
 /* ---- spec 6.5: combiner words ------------------------------------------------------------ */
 
 /* Class 0x400: one colour and one alpha word per unit (unit 0: 0x8D34/0x8D44, unit 1:
@@ -350,6 +667,7 @@ static int state_ok(const struct sis315_target *t, const struct sis315_state *st
         if (!isfinite(st->matrix[i]) || !isfinite(st->modelview[i])) return 0;
     for (unsigned i = 0; i < 9; ++i)
         if (!isfinite(st->normal[i])) return 0;
+    if (!light_ok(&st->light)) return 0;
     for (unsigned u = 0; u < st->textures; ++u)
         if (!texture_ok(t, &st->tex[u], u)) return 0;
     /* Class 0x400 has one environment colour for both units (spec 6.5). */
@@ -440,9 +758,22 @@ static void combiners(struct sis315_stream *s, unsigned c, const struct sis315_s
 static unsigned vertex_words(unsigned textures) { return 4u + 2u * textures; }
 
 /* The per-draw enable (0x8B00) and state (0x8B04) words of spec 6.1. */
+/* The context's lighting words for a draw of st (spec 5.1): the tracked ones, or a fresh context's
+ * validated for this state. */
+static void light_words(unsigned c, const struct sis315_state *st, uint32_t sh[SIS315_LIGHT_WORDS])
+{
+    if (st->light_tracked) {
+        memcpy(sh, st->light_shadow, SIS315_LIGHT_WORDS * sizeof sh[0]);
+        return;
+    }
+    sis315_light_init(sh);
+    sis315_light_validate(c, &st->light, sh);
+}
+
 static void words(const struct sis315_target *t, const struct sis315_state *st, uint32_t *enable,
                   uint32_t *state)
 {
+    uint32_t sh[SIS315_LIGHT_WORDS];
     unsigned c = t->chip_class;
     uint32_t e = c == SIS315_CLASS_325 ? 0x000000a0u : 0x20210084u, v;
     if (st->blend) e |= 0x2u;
@@ -457,6 +788,12 @@ static void words(const struct sis315_target *t, const struct sis315_state *st, 
     if (st->textures) v |= 0x20000u;
     if (st->colour_mask != 0xffffffffu) v |= 0x4000u;
     if (st->stencil && !(st->depth_test && st->depth_write)) v |= 0x800u;
+    /* Spec 5.1: the separate-specular bits as the context keeps them (0x690231D1, 0x690232D7). */
+    light_words(c, st, sh);
+    if (sh[2] & SIS315_LIGHT_SPECULAR) {
+        v |= 0x40000u;
+        if (c == SIS315_CLASS_330) e |= 0x10u;
+    }
     *enable = e;
     *state = v;
 }
@@ -467,12 +804,8 @@ static void state_block(struct sis315_stream *s, const struct sis315_target *t, 
 {
     static const float s325[16] = {.5f, 0, 0, 0, 0, .5f, 0, 0, 0, 0, .5f, 0, .5f, .5f, .5f, 1};
     static const float s330[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, .5f, 0, 0, 0, .5f, 1};
-    static const struct reg light[] = {
-        {0x9a10, 0x434c0000}, {0x9a14, 0x434c0000}, {0x9a18, 0x434c0000}, {0x9a1c, 0x000000ff},
-        {0x9a20, 0x424c0000}, {0x9a24, 0x424c0000}, {0x9a28, 0x424c0000}, {0x9a2c, 0x000000ff},
-        {0x9a30, 0}, {0x9a34, 0}, {0x9a38, 0}, {0x9a3c, 0x000000ff},
-        {0x9a40, 0}, {0x9a44, 0}, {0x9a48, 0}, {0x9a4c, 0x000000ff}, {0x9a50, 0},
-    };
+    const struct sis315_lighting *L = &st->light;
+    uint32_t shadow[SIS315_LIGHT_WORDS];
     unsigned c = t->chip_class, i;
     uint32_t zc, cc, fogmode = 0;
     float m[16], sx, ox, sy, oy, fe = 0, fs = 0, fd = 0;
@@ -562,17 +895,26 @@ static void state_block(struct sis315_stream *s, const struct sis315_target *t, 
     /* Spec 5: the model-view's upper three rows (12 words, column-major), then the normal matrix. */
     for (i = 0; i < 12; ++i) w3d(s, 0x95e0 + 4 * i, fbits(st->modelview[(i / 3) * 4 + i % 3]));
     for (i = 0; i < 9; ++i) w3d(s, 0x9610 + 4 * i, fbits(st->normal[i]));
-    table(s, light, sizeof light / sizeof light[0]);
-    w3d(s, 0x9400, c == SIS315_CLASS_325 ? 0x20u : 0u);
+    /* Spec 5.1 (round 9): the materials (two-sided: 0x9A10 the clockwise faces' and 0x9A60 the
+     * counter-clockwise faces', 0x6902429E), 0x9400, 0x9A00/0x9A04 from the context's pair, the
+     * light-model ambient, then the slots of the enabled lights when lit. */
+    if (!L->two_side) {
+        material_block(s, 0x9a10, &L->front);
+    } else {
+        material_block(s, 0x9a10, L->front_cw ? &L->front : &L->back);
+        material_block(s, 0x9a60, L->front_cw ? &L->back : &L->front);
+    }
+    light_words(c, st, shadow);
+    w3d(s, 0x9400, shadow[3]);
     w3d(s, 0x9404, (c == SIS315_CLASS_325 ? 0x0002a808u : 0x00135008u) & ~(st->cull ? 0x8u : 0u));
-    w3d(s, 0x9a00, 0x00004000 | fogmode);
-    w3d(s, 0x9a04, 0xfffff000);
+    w3d(s, 0x9a00, (shadow[0] & ~0x000e0000u) | fogmode);
+    w3d(s, 0x9a04, shadow[1]);
     w3d(s, 0x9a54, fbits(fe));
     w3d(s, 0x9a58, fbits(fs));
     w3d(s, 0x9a5c, fbits(fd));
-    w3d(s, 0x9aa4, 0x3e4cccce);
-    w3d(s, 0x9aa8, 0x3e4cccce);
-    w3d(s, 0x9aac, 0x3e4cccce);
+    for (i = 0; i < 3; ++i) w3d(s, 0x9aa4 + 4 * i, fbits(unscaled(L->model_ambient[i])));
+    if (L->enabled)
+        for (i = 0; i < L->lights; ++i) light_slot(s, c, i, &L->light[i]);
 }
 
 static const struct sis315_state *identity_state(const struct sis315_target *t, struct sis315_state *st)
@@ -587,7 +929,19 @@ static const struct sis315_state *identity_state(const struct sis315_target *t, 
     st->vp_h = t->height;
     st->depth_far = 1;
     st->colour_mask = 0xffffffffu;
+    sis315_default_lighting(&st->light);
     return st;
+}
+
+void sis315_default_lighting(struct sis315_lighting *L)
+{
+    /* GL's initial material and light model (OpenGL 1.3, Table 6.10). */
+    static const struct sis315_material m = {
+        {0.2f, 0.2f, 0.2f, 1.0f}, {0.8f, 0.8f, 0.8f, 1.0f}, {0, 0, 0, 1.0f}, {0, 0, 0, 1.0f}, 0};
+    memset(L, 0, sizeof *L);
+    L->front = L->back = m;
+    L->model_ambient[0] = L->model_ambient[1] = L->model_ambient[2] = 0.2f;
+    L->model_ambient[3] = 1.0f;
 }
 
 int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, unsigned x, unsigned y,
@@ -734,8 +1088,24 @@ uint32_t sis315_vertex_colour(const float rgba[4])
            vertex_channel(rgba[1], 0x3f800000u) << 8 | vertex_channel(rgba[2], 0x3f800000u);
 }
 
+static int emit_bitmap_unlit(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
+                             const struct sis315_bitmap *b);
 int sis315_emit_bitmap(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
                        const struct sis315_bitmap *b)
+{
+    /* Round 9: the bitmap quad is not lit; its draw words are those of the state without
+     * lighting (an unlit validation of the context's pair, spec 5.1). */
+    struct sis315_state un;
+    if (!t || !st || !class_ok(t->chip_class)) return -EINVAL;
+    if (!st->light.enabled) return emit_bitmap_unlit(s, t, st, b);
+    un = *st;
+    un.light.enabled = 0;
+    if (un.light_tracked) sis315_light_validate(t->chip_class, &un.light, un.light_shadow);
+    return emit_bitmap_unlit(s, t, &un, b);
+}
+
+static int emit_bitmap_unlit(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
+                             const struct sis315_bitmap *b)
 {
     static const uint32_t format[3] = {0x00006210u, 0x00986210u, 0xba986210u};
     unsigned c, vw, start, x0, y0, x1, y1, tw, th;
@@ -851,10 +1221,11 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         return -EINVAL;
     c = t->chip_class;
     per = prim == SIS315_TRIANGLES ? 3u : prim == SIS315_LINES ? 2u : 1u;
-    vw = vertex_words(st->textures);
+    vw = sis315_vertex_words(st);
     if (count % per || count > SIS315_MAX_PACKET_WORDS / vw) return -EINVAL;
     for (i = 0; i < count; ++i) {
         if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z)) return -EINVAL;
+        if (st->light.enabled && (!isfinite(v[i].nx) || !isfinite(v[i].ny) || !isfinite(v[i].nz))) return -EINVAL;
         for (unsigned u = 0; u < st->textures; ++u)
             if (!isfinite(v[i].s[u]) || !isfinite(v[i].t[u])) return -EINVAL;
     }
@@ -873,11 +1244,21 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
     if (c == SIS315_CLASS_330) w3d(s, 0x8a84, 0x84060000);
     w3d(s, 0x8ae8, prim_word);
     if (c == SIS315_CLASS_330) w3d(s, 0x8aa8, 0);
-    w3d(s, 0x8adc, 0);
-    w3d(s, 0x8ae0, vw << 20);
-    w3d(s, 0x8aac, (1u << vw) - 1u);
-    w3d(s, 0x8ab0, st->textures == 2 && c == SIS315_CLASS_330 ? 0xdc986210u : format[st->textures]);
-    w3d(s, 0x8ab4, 0);
+    if (st->light.enabled) {
+        uint64_t layout = 0;
+        layout_words(c, st, &layout);
+        w3d(s, 0x8adc, 1);
+        w3d(s, 0x8ae0, vw << 20);
+        w3d(s, 0x8aac, (1u << vw) - 1u);
+        w3d(s, 0x8ab0, (uint32_t)layout);
+        w3d(s, 0x8ab4, (uint32_t)(layout >> 32));
+    } else {
+        w3d(s, 0x8adc, 0);
+        w3d(s, 0x8ae0, vw << 20);
+        w3d(s, 0x8aac, (1u << vw) - 1u);
+        w3d(s, 0x8ab0, st->textures == 2 && c == SIS315_CLASS_330 ? 0xdc986210u : format[st->textures]);
+        w3d(s, 0x8ab4, 0);
+    }
     flush(s, c, enable, state);
     put(s, SIS315_PACKET3D);
     put(s, SIS315_PACKET_LEN | (count * vw));
@@ -885,7 +1266,14 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         put(s, fbits(v[i].x));
         put(s, fbits(v[i].y));
         put(s, fbits(v[i].z));
-        put(s, v[i].argb);
+        if (st->light.enabled) {
+            put(s, fbits(v[i].nx));
+            put(s, fbits(v[i].ny));
+            put(s, fbits(v[i].nz));
+            if (st->light.colour_material != SIS315_CM_NONE) put(s, v[i].argb);
+        } else {
+            put(s, v[i].argb);
+        }
         for (unsigned u = 0; u < st->textures; ++u) {
             put(s, fbits(v[i].s[u]));
             put(s, fbits(v[i].t[u]));

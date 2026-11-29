@@ -70,6 +70,7 @@ static void base_state(const struct sis315_target *t, struct sis315_state *st)
     st->vp_h = t->height;
     st->depth_far = 1;
     st->colour_mask = 0xffffffffu;
+    sis315_default_lighting(&st->light); /* round 9: GL's initial material and light model */
 }
 
 static uint32_t read32(const uint8_t *vram, unsigned offset) { uint32_t v; memcpy(&v, vram + offset, 4); return v; }
@@ -140,8 +141,8 @@ static unsigned scene_triangle(const struct sis315_target *t, uint32_t *buf, uns
 {
     struct sis315_stream s = {buf, 0, cap};
     struct sis315_state st;
-    struct sis315_vertex v[3] = {{-.5f, -.5f, 0, 0xffff0000u, {0, 0}, {0, 0}}, {.5f, -.5f, 0, 0xff00ff00u, {0, 0}, {0, 0}},
-                                 {0, .5f, 0, 0xff0000ffu, {0, 0}, {0, 0}}};
+    struct sis315_vertex v[3] = {{-.5f, -.5f, 0, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0}, {.5f, -.5f, 0, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0},
+                                 {0, .5f, 0, 0xff0000ffu, {0, 0}, {0, 0}, 0, 0, 0}};
     base_state(t, &st);
     CHECK(!sis315_emit_init(&s, t));
     CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff404040u));
@@ -170,11 +171,11 @@ static unsigned scene_features(const struct sis315_target *t, unsigned tex_offse
     /* 1. depth: a far green quad, then a nearer red triangle drawn first must still win. */
     st.depth_test = 1; st.depth_write = 1; st.depth_func = 1; /* GL_LESS */
     {
-        struct sis315_vertex red[3] = {{-.9f, -.9f, -.5f, 0xffff0000u, {0, 0}, {0, 0}}, {.1f, -.9f, -.5f, 0xffff0000u, {0, 0}, {0, 0}},
-                                       {-.9f, .1f, -.5f, 0xffff0000u, {0, 0}, {0, 0}}};
-        struct sis315_vertex green[6] = {{-.9f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}, {.1f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}},
-                                         {.1f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}, {-.9f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}},
-                                         {.1f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}, {-.9f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}};
+        struct sis315_vertex red[3] = {{-.9f, -.9f, -.5f, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0}, {.1f, -.9f, -.5f, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0},
+                                       {-.9f, .1f, -.5f, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0}};
+        struct sis315_vertex green[6] = {{-.9f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0}, {.1f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0},
+                                         {.1f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0}, {-.9f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0},
+                                         {.1f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0}, {-.9f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}, 0, 0, 0}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, red, 3));
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, green, 6));
     }
@@ -183,9 +184,9 @@ static unsigned scene_features(const struct sis315_target *t, unsigned tex_offse
     st.textures = 1;
     st.tex[0] = tex_simple(tex_offset, 16, 16, SIS315_TEX_ARGB8888, SIS315_C_MODULATE, SIS315_A_MODULATE);
     {
-        struct sis315_vertex q[6] = {{.2f, .2f, 0, 0xffffffffu, {0, 0}, {0, 0}}, {.9f, .2f, 0, 0xffffffffu, {1, 0}, {0, 0}},
-                                     {.9f, .9f, 0, 0xffffffffu, {1, 0}, {1, 0}}, {.2f, .2f, 0, 0xffffffffu, {0, 0}, {0, 0}},
-                                     {.9f, .9f, 0, 0xffffffffu, {1, 0}, {1, 0}}, {.2f, .9f, 0, 0xffffffffu, {0, 0}, {1, 0}}};
+        struct sis315_vertex q[6] = {{.2f, .2f, 0, 0xffffffffu, {0, 0}, {0, 0}, 0, 0, 0}, {.9f, .2f, 0, 0xffffffffu, {1, 0}, {0, 0}, 0, 0, 0},
+                                     {.9f, .9f, 0, 0xffffffffu, {1, 0}, {1, 0}, 0, 0, 0}, {.2f, .2f, 0, 0xffffffffu, {0, 0}, {0, 0}, 0, 0, 0},
+                                     {.9f, .9f, 0, 0xffffffffu, {1, 0}, {1, 0}, 0, 0, 0}, {.2f, .9f, 0, 0xffffffffu, {0, 0}, {1, 0}, 0, 0, 0}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, q, 6));
     }
     st.textures = 0;
@@ -193,10 +194,10 @@ static unsigned scene_features(const struct sis315_target *t, unsigned tex_offse
     st.blend = 1; st.blend_src = 4; st.blend_dst = 5;
     st.alpha_test = 1; st.alpha_func = 6; st.alpha_ref = 64; /* GL_GEQUAL */
     {
-        struct sis315_vertex b[6] = {{.2f, -.9f, 0, 0x800000ffu, {0, 0}, {0, 0}}, {.9f, -.9f, 0, 0x800000ffu, {0, 0}, {0, 0}},
-                                     {.9f, -.2f, 0, 0x800000ffu, {0, 0}, {0, 0}},
-                                     {.2f, -.8f, 0, 0x100000ffu, {0, 0}, {0, 0}}, {.8f, -.2f, 0, 0x100000ffu, {0, 0}, {0, 0}},
-                                     {.2f, -.2f, 0, 0x100000ffu, {0, 0}, {0, 0}}};
+        struct sis315_vertex b[6] = {{.2f, -.9f, 0, 0x800000ffu, {0, 0}, {0, 0}, 0, 0, 0}, {.9f, -.9f, 0, 0x800000ffu, {0, 0}, {0, 0}, 0, 0, 0},
+                                     {.9f, -.2f, 0, 0x800000ffu, {0, 0}, {0, 0}, 0, 0, 0},
+                                     {.2f, -.8f, 0, 0x100000ffu, {0, 0}, {0, 0}, 0, 0, 0}, {.8f, -.2f, 0, 0x100000ffu, {0, 0}, {0, 0}, 0, 0, 0},
+                                     {.2f, -.2f, 0, 0x100000ffu, {0, 0}, {0, 0}, 0, 0, 0}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, b, 6));
     }
     st.blend = 0; st.alpha_test = 0;
@@ -204,9 +205,9 @@ static unsigned scene_features(const struct sis315_target *t, unsigned tex_offse
     st.scissor = 1; st.sc_x = 0; st.sc_y = (int)t->height / 2; st.sc_w = t->width / 4; st.sc_h = t->height / 2;
     st.colour_mask = 0xff00ffffu;
     {
-        struct sis315_vertex l[4] = {{-1, .52f, 0, 0xffffff00u, {0, 0}, {0, 0}}, {1, .52f, 0, 0xffffff00u, {0, 0}, {0, 0}},
-                                     {-.8f, .3f, 0, 0xffffff00u, {0, 0}, {0, 0}}, {-.8f, .9f, 0, 0xffffff00u, {0, 0}, {0, 0}}};
-        struct sis315_vertex p[2] = {{-.6f, .8f, 0, 0xffffffffu, {0, 0}, {0, 0}}, {.6f, .8f, 0, 0xffffffffu, {0, 0}, {0, 0}}};
+        struct sis315_vertex l[4] = {{-1, .52f, 0, 0xffffff00u, {0, 0}, {0, 0}, 0, 0, 0}, {1, .52f, 0, 0xffffff00u, {0, 0}, {0, 0}, 0, 0, 0},
+                                     {-.8f, .3f, 0, 0xffffff00u, {0, 0}, {0, 0}, 0, 0, 0}, {-.8f, .9f, 0, 0xffffff00u, {0, 0}, {0, 0}, 0, 0, 0}};
+        struct sis315_vertex p[2] = {{-.6f, .8f, 0, 0xffffffffu, {0, 0}, {0, 0}, 0, 0, 0}, {.6f, .8f, 0, 0xffffffffu, {0, 0}, {0, 0}, 0, 0, 0}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_LINES, l, 4));
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_POINTS, p, 2));
     }
@@ -481,7 +482,7 @@ static void test_encoder(unsigned cls)
     struct sis315_state st;
     uint32_t small[64];
     struct sis315_stream s = {small, 0, 64};
-    struct sis315_vertex v[3] = {{0, 0, 0, 0, {0, 0}, {0, 0}}, {1, 0, 0, 0, {0, 0}, {0, 0}}, {0, 1, 0, 0, {0, 0}, {0, 0}}};
+    struct sis315_vertex v[3] = {{0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0}, {1, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0}, {0, 1, 0, 0, {0, 0}, {0, 0}, 0, 0, 0}};
     layout(cls, 64, 64, 32, &l);
     target_of(&l, &t);
     base_state(&t, &st);
@@ -535,8 +536,8 @@ static void test_selftest(unsigned cls, unsigned bpp)
     struct sis315_target t;
     struct sis315_state st;
     struct sis315_stream s = {enc, 0, SIS315_3D_MAX_WORDS};
-    struct sis315_vertex v[3] = {{-1, -1, 0, 0xffff0000u, {0, 0}, {0, 0}}, {1, -1, 0, 0xffff0000u, {0, 0}, {0, 0}},
-                                 {-1, 1, 0, 0xffff0000u, {0, 0}, {0, 0}}};
+    struct sis315_vertex v[3] = {{-1, -1, 0, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0}, {1, -1, 0, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0},
+                                 {-1, 1, 0, 0xffff0000u, {0, 0}, {0, 0}, 0, 0, 0}};
     unsigned gen = 0, n;
     layout(cls, 128, 96, bpp, &l);
     target_of(&l, &t);
@@ -604,7 +605,7 @@ static void fill_texels(uint8_t *vram, unsigned offset, unsigned pitch, unsigned
 }
 static struct sis315_vertex V(float x, float y, float z, uint32_t c, float s0, float t0, float s1, float t1)
 {
-    struct sis315_vertex v = {x, y, z, c, {s0, s1}, {t0, t1}};
+    struct sis315_vertex v = {x, y, z, c, {s0, s1}, {t0, t1}, 0, 0, 0};
     return v;
 }
 static unsigned quad(struct sis315_vertex *v, float x0, float y0, float x1, float y1, float z, uint32_t c)
@@ -1058,7 +1059,11 @@ static void test_zs_shadow(unsigned cls)
 #define VENDOR_VM 0x30000000u
 #define VENDOR_VRAM (64u << 20)
 
-struct capture { uint32_t *w; unsigned n; struct { char name[24]; unsigned first, end; } mark[256]; unsigned marks; };
+/* rec: where each command record (one submission of the ICD) starts, for the marks larger than one
+ * copied stream (round 9: the largest packets). */
+#define CAPTURE_RECORDS 4096u
+struct capture { uint32_t *w; unsigned n; struct { char name[24]; unsigned first, end; } mark[256]; unsigned marks;
+                 unsigned rec[CAPTURE_RECORDS], recs; };
 
 static int load(const char *path, struct capture *c)
 {
@@ -1078,6 +1083,7 @@ static int load(const char *path, struct capture *c)
             c->mark[c->marks].first = c->n;
             c->marks++;
         } else if (hdr[0] == TAG_CMDS && hdr[1] <= cap - c->n) {
+            if (c->recs < CAPTURE_RECORDS) c->rec[c->recs++] = c->n;
             memcpy(c->w + c->n, data, hdr[1] * 4u);
             c->n += hdr[1];
         }
@@ -1113,6 +1119,23 @@ static void coverage(const char *dir, const char *file, unsigned cls, unsigned z
     for (unsigned i = 0; i < c.marks; ++i) {
         unsigned at = 0, n = c.mark[i].end - c.mark[i].first;
         if (!n) continue;
+        if (n > SIS315_3D_MAX_WORDS) {
+            /* each submission on its own, as the ICD hands them to its display driver */
+            int ok = c.recs < CAPTURE_RECORDS;
+            unsigned start = c.mark[i].first;
+            for (unsigned r = 0; r < c.recs && ok; ++r) {
+                unsigned end = r + 1 < c.recs ? c.rec[r + 1] : c.n;
+                if (c.rec[r] < c.mark[i].first || c.rec[r] >= c.mark[i].end) continue;
+                if (end > c.mark[i].end) end = c.mark[i].end;
+                if (sis315_3d_verify_at(&b, c.w + c.rec[r], end - c.rec[r], &at)) { start = c.rec[r]; ok = 0; }
+            }
+            if (ok) { ++accepted; continue; }
+            ++refused;
+            if (shown < 3)
+                snprintf(first[shown++], sizeof first[0], "%s@%08x=%08x", c.mark[i].name, c.w[start + at],
+                         start + at + 1 < c.n ? c.w[start + at + 1] : 0);
+            continue;
+        }
         if (!sis315_3d_verify_at(&b, c.w + c.mark[i].first, n, &at)) { ++accepted; continue; }
         ++refused;
         if (shown < 3) {
@@ -1613,6 +1636,305 @@ static void test_round8(void)
     }
 }
 
+/* ---- round 9: on-chip transform and lighting (spec 5.1) --------------------------------------- */
+
+/* A lit state: light 0 directional, light 1 a positional spot light, GL's material, colour material
+ * when cm, units textures; vertex normals vary across the triangles. */
+static void lit_state(const struct sis315_target *t, struct sis315_state *st, int cm, unsigned units, unsigned tex_offset)
+{
+    struct sis315_light *l;
+    base_state(t, st);
+    st->light.enabled = 1;
+    st->light.lights = 2;
+    l = &st->light.light[0];
+    *l = (struct sis315_light){{0.1f, 0.1f, 0.1f, 1}, {0.9f, 0.8f, 0.7f, 1}, {0.5f, 0.5f, 0.5f, 1}, {0.0f, 0.0f, 1.0f, 0.0f},
+                               {0, 0, -1}, 0, 180, {1, 0, 0}};
+    l = &st->light.light[1];
+    *l = (struct sis315_light){{0, 0, 0, 1}, {0.2f, 0.3f, 0.9f, 1}, {0, 0, 0, 1}, {0.5f, 0.5f, 2.0f, 1.0f},
+                               {-0.24253563f, -0.24253563f, -0.9701425f}, 4, 45, {1, 0.1f, 0}};
+    st->light.front.shininess = st->light.back.shininess = 16;
+    st->light.colour_material = cm ? SIS315_CM_AMBIENT_DIFFUSE : SIS315_CM_NONE;
+    st->textures = units;
+    for (unsigned u = 0; u < units; ++u)
+        st->tex[u] = tex_simple(tex_offset, 16, 16, SIS315_TEX_ARGB8888, SIS315_C_MODULATE, SIS315_A_MODULATE);
+}
+static unsigned scene_lit(const struct sis315_target *t, int cm, unsigned units, unsigned tex_offset, uint32_t *buf,
+                          unsigned cap)
+{
+    struct sis315_stream s = {buf, 0, cap};
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    lit_state(t, &st, cm, units, tex_offset);
+    for (unsigned i = 0; i < 6; ++i) {
+        float x = i < 3 ? -0.9f : 0.1f, a = (float)i * 0.4f;
+        v[i] = V(x + (i % 3 == 1 ? 0.8f : 0), i % 3 == 2 ? 0.8f : -0.8f, 0, 0xffc08040u, 0.1f * (float)i, 0.5f, 0.5f, 0.2f);
+        v[i].nx = i < 3 ? 0 : sinf(a); v[i].ny = 0; v[i].nz = i < 3 ? 1 : cosf(a);
+    }
+    CHECK(!sis315_emit_init(&s, t));
+    CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff000000u));
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, 6));
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_LINES, v, 2));
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_POINTS, v + 3, 1));
+    return s.count;
+}
+/* The value of the last write of reg before word end (the register's state at a packet). */
+static int reg_at(const uint32_t *w, unsigned end, unsigned reg, uint32_t *value)
+{
+    int found = 0;
+    for (unsigned i = 0; i + 1 < end; ++i)
+        if (w[i] == (SIS315_W3D | reg)) { *value = w[i + 1]; found = 1; ++i; }
+        else if ((w[i] & 0xffff0000u) == SIS315_PACKET3D || w[i] == 0x968a0005u) i += 1 + (w[i + 1] & 0xfffffu);
+        else if (w[i] != SIS315_NIL && (w[i] >> 30) == 0) ++i;
+    return found;
+}
+static unsigned first_packet(const uint32_t *w, unsigned n)
+{
+    for (unsigned i = 0; i + 1 < n; ++i)
+        if (w[i] == SIS315_PACKET3D) return i;
+        else if (w[i] == 0x968a0005u) i += 1 + (w[i + 1] & 0xfffffu);
+        else if (w[i] != SIS315_NIL && (w[i] >> 30) == 0) ++i;
+    return n;
+}
+/* The stream with the last write of reg before the first vertex packet set to value. */
+static unsigned patched(const uint32_t *w, unsigned n, unsigned reg, uint32_t value, uint32_t *out)
+{
+    unsigned p = first_packet(w, n), at = n;
+    for (unsigned i = 0; i + 1 < p; ++i)
+        if (w[i] == (SIS315_W3D | reg)) at = i + 1;
+    memcpy(out, w, n * 4u);
+    CHECK(at < n);
+    out[at] = value;
+    return n;
+}
+
+static void test_round9(unsigned cls)
+{
+    static uint8_t vram[VRAM];
+    static uint32_t big[SIS315_3D_MAX_WORDS], mut[SIS315_3D_MAX_WORDS];
+    struct sis315_3d_layout l;
+    struct sis315_3d_binding b;
+    struct sis315_target t;
+    unsigned n, p;
+    uint32_t v;
+    layout(cls, 64, 64, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_of(&l, &t);
+    put_texture(vram, l.texture, 16, 16);
+
+    /* 1. Every lit layout: verified, executed, the vertex words and the lighting registers. */
+    for (unsigned cm = 0; cm < 2; ++cm)
+        for (unsigned units = 0; units < 3; ++units) {
+            static const uint32_t c325[2][3] = {{0x00543210u, 0x98543210u, 0x98543210u}, {0x06543210u, 0x86543210u, 0x86543210u}};
+            unsigned size = 6 + cm + 2 * units;
+            uint32_t hi = units == 2 ? (cm ? (cls == 0x400 ? 0xba9u : 0xdc9u) : (cls == 0x400 ? 0xbau : 0xdcu))
+                                     : units == 1 && cm ? 9u : 0u;
+            n = scene_lit(&t, (int)cm, units, l.texture, words, SIS315_3D_MAX_WORDS);
+            CHECK(!sis315_3d_verify(&b, words, n));
+            p = first_packet(words, n);
+            CHECK(reg_at(words, p, 0x8adc, &v) && v == 1u);
+            CHECK(reg_at(words, p, 0x8ae0, &v) && v == size << 20);
+            CHECK(reg_at(words, p, 0x8aac, &v) && v == (1u << size) - 1u);
+            CHECK(reg_at(words, p, 0x8ab0, &v) && v == c325[cm][units]);
+            CHECK(reg_at(words, p, 0x8ab4, &v) && v == hi);
+            CHECK(words[p + 1] == (SIS315_PACKET_LEN | 6u * size));
+            /* sources: AMBIENT_AND_DIFFUSE from the vertex (0x9A00 bits 31, 25, 21 clear) */
+            CHECK(reg_at(words, p, 0x9a00, &v) && (v & 0xfff07fffu) == (cm ? 0x28804403u : 0xaaa00403u));
+            CHECK(reg_at(words, p, 0x9a04, &v) && v == ((2u << 30) | (1u << 28) | (cls == 0x800 ? (cm ? 0xa0u : 0x2aau) : 0)));
+            CHECK(reg_at(words, p, 0x9400, &v) && v == ((cls == 0x400 ? 0x20u : 0u) | 0x86u));
+            {
+                static struct sis315_model m;
+                sis315_model_init(&m, vram, VRAM, 0, cls);
+                m.allowed = binding_allows; m.allowed_ctx = (void *)&b;
+                CHECK(!sis315_model_run(&m, words, n) && inside_binding(&b, &m) && m.primitives >= 3);
+                /* the triangle facing light 0 is lit (not the black fill), and brighter than the
+                 * tilted one at the same height */
+                if (!units) {
+                    uint32_t a = px(vram, &t, wx(&t, -0.5f), wy(&t, -0.5f)), c = px(vram, &t, wx(&t, 0.5f), wy(&t, -0.5f));
+                    CHECK((a & 0xffffffu) != 0 && ((a >> 16) & 255u) > ((c >> 16) & 255u));
+                }
+            }
+        }
+    /* two-sided, separate specular, local viewer, normalisation: the words of spec 5.1 */
+    {
+        struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+        struct sis315_state st;
+        struct sis315_vertex tri[3] = {V(-1, -1, 0, 0, 0, 0, 0, 0), V(1, -1, 0, 0, 0, 0, 0, 0), V(-1, 1, 0, 0, 0, 0, 0, 0)};
+        for (unsigned i = 0; i < 3; ++i) tri[i].nz = 1;
+        lit_state(&t, &st, 0, 0, 0);
+        st.light.two_side = 1; st.light.separate_specular = 1; st.light.local_viewer = 1; st.light.normalize = 1;
+        CHECK(!sis315_emit_init(&s, &t));
+        CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, tri, 3));
+        CHECK(!sis315_3d_verify(&b, words, s.count));
+        p = first_packet(words, s.count);
+        CHECK(reg_at(words, p, 0x9400, &v) && v == ((cls == 0x400 ? 0x20u : 0u) | 0x84u | 0x19u));
+        CHECK(reg_at(words, p, 0x9a00, &v) && (v & 0x3400u) == 0x3400u);
+        CHECK(reg_at(words, p, 0x8b04, &v) && (v & 0x40000u));
+        CHECK(reg_at(words, p, 0x8b00, &v) && !!(v & 0x10u) == (cls == 0x800));
+        CHECK(reg_at(words, p, 0x9a60, &v));          /* the second material block */
+        /* the vendor's sticky separate-specular bits: set by a lit validation, cleared only by an
+         * unlit one (0x690231D1, 0x69023414) */
+        {
+            uint32_t sh[SIS315_LIGHT_WORDS];
+            sis315_light_init(sh);
+            sis315_light_validate(cls, &st.light, sh);
+            CHECK(sh[2] & SIS315_LIGHT_SPECULAR);
+            st.light.separate_specular = 0;
+            sis315_light_validate(cls, &st.light, sh);
+            CHECK(sh[2] & SIS315_LIGHT_SPECULAR);
+            st.light.enabled = 0;
+            sis315_light_validate(cls, &st.light, sh);
+            CHECK(!(sh[2] & SIS315_LIGHT_SPECULAR) && (sh[0] & 0x3400u) == 0 && (sh[0] & 0x4000u));
+            CHECK(sh[3] == (cls == 0x400 ? 0x20u : 0u));
+        }
+    }
+    /* A directional light with a cutoff in [0, 90] keeps its slot but no enable bit (0x69022E86). */
+    {
+        struct sis315_lighting L;
+        uint32_t sh[SIS315_LIGHT_WORDS];
+        sis315_default_lighting(&L);
+        L.enabled = 1; L.lights = 2;
+        L.light[0].position[3] = 0; L.light[0].cutoff = 90;
+        L.light[1].position[3] = 1; L.light[1].cutoff = 180;
+        sis315_light_init(sh);
+        sis315_light_validate(cls, &L, sh);
+        CHECK((sh[0] & 0xffu) == 2u && (sh[1] >> 28) == 0x8u);
+    }
+
+    /* 2. The ICD's arithmetic against sisgl.dll's words [C:zlit2/m_mv2_0, m_mv2_1, m_mv1_1]: the
+     * vendor's model-view words in, its normal-matrix, eye-position, spot-direction and cutoff words
+     * out (the model-view is the vendor's own: m_mv2's differ from Mesa's glRotatef, item R9-3). */
+    {
+        static const uint32_t mv[2][12] = {
+            {0x3fb86187u, 0x3eba97afu, 0xbe52623eu, 0xbe3051dcu, 0x3f39c02cu, 0x3da37c72u, 0x3ea22bcau, 0xbe10ee49u,
+             0x3ffc1e7cu, 0x3c6f02d1u, 0x3e6565f6u, 0xbf1871a3u},
+            {0x3f5db3d7u, 0x3f000000u, 0x00000000u, 0xbf000000u, 0x3f5db3d7u, 0x00000000u, 0x00000000u, 0x00000000u,
+             0x3f800000u, 0x3e800000u, 0xbe000000u, 0xbf000000u}};
+        static const uint32_t nm[2][9] = {
+            {0x3f23e4f2u, 0x3e25dc33u, 0xbdbb0208u, 0xbe9cba92u, 0x3fa51ca1u, 0x3e115235u, 0x3da22bd3u, 0xbd10ee4fu, 0x3efc1e8au},
+            {0x3f5db3d7u, 0x3f000000u, 0x80000000u, 0xbf000000u, 0x3f5db3d7u, 0x00000000u, 0x00000000u, 0x80000000u, 0x3f800000u}};
+        static const struct { unsigned m; float pos[4], dir[3]; uint32_t eye[3], spot[3]; } c[3] = {
+            {0, {1, 2, 3, 1}, {0, 0, -1}, {0x4003e5f7u, 0x3fceb97bu, 0x40a8917au}, {0x3e222bceu, 0xbd90ee4bu, 0x3f7c1e83u}},
+            {0, {0.3f, -0.7f, 0.11f, 1}, {0.3f, 0.4f, -0.5f}, {0x3f1a2375u, 0xbe42b0c2u, 0xbefe1f7fu},
+             {0xbd45b778u, 0xbf6f9fd8u, 0x3eb279f3u}},
+            {1, {0.3f, -0.7f, 0.11f, 1}, {0.3f, 0.4f, -0.5f}, {0x3f5c1c5au, 0xbf14cab0u, 0xbec7ae14u},
+             {0xbdad38adu, 0xbf33b83du, 0x3f3504f3u}}};
+        for (unsigned k = 0; k < 3; ++k) {
+            float m16[16] = {0}, inv[16], words9[9];
+            struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+            struct sis315_state st;
+            struct sis315_vertex tri[3] = {V(-1, -1, 0, 0, 0, 0, 0, 0), V(1, -1, 0, 0, 0, 0, 0, 0), V(-1, 1, 0, 0, 0, 0, 0, 0)};
+            for (unsigned i = 0; i < 12; ++i) memcpy(&m16[(i / 3) * 4 + i % 3], &mv[c[k].m][i], 4);
+            m16[15] = 1;
+            CHECK(sis315_icd_inverse(m16, inv));
+            sis315_normal_words(inv, 0, 1, words9);
+            for (unsigned i = 0; i < 9; ++i) CHECK(!memcmp(&words9[i], &nm[c[k].m][i], 4));
+            base_state(&t, &st);
+            st.light.enabled = 1; st.light.lights = 1;
+            st.light.light[0] = (struct sis315_light){{0, 0, 0, 1}, {1, 1, 1, 1}, {0, 0, 0, 1}, {0}, {0}, 0, 30, {1, 0, 0}};
+            sis315_light_eye_position(m16, c[k].pos, st.light.light[0].position);
+            sis315_light_eye_direction(inv, c[k].dir, st.light.light[0].direction);
+            CHECK(!sis315_emit_init(&s, &t));
+            CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, tri, 3));
+            p = first_packet(words, s.count);
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned pos = cls == 0x400 ? 0x9b00 + 8 * i : 0x9b00 + 4 * i, dir = cls == 0x400 ? 0x9b18 + 8 * i : 0x9b0c + 4 * i;
+                CHECK(reg_at(words, p, pos, &v) && v == c[k].eye[i]);
+                CHECK(reg_at(words, p, dir, &v) && v == c[k].spot[i]);
+            }
+            CHECK(reg_at(words, p, cls == 0x400 ? 0x9b68u : 0x9b50u, &v) && v == 0x3f5db3d7u); /* cos 30 degrees */
+        }
+        /* GL_RESCALE_NORMAL: the factor of a uniform scale 2 makes the words the identity
+         * [C:zlit2/m_rescale_s2]; without it they are the inverse (0.5) [m_norescale_s2]; the ICD's
+         * stale factor 0 gives zero words [m_rescale_id, zlit/l_rescale]. */
+        {
+            float m16[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1}, inv[16], w9[9];
+            CHECK(sis315_icd_inverse(m16, inv));
+            CHECK(sis315_rescale_factor(inv) == 2.0f);
+            sis315_normal_words(inv, 1, 2.0f, w9);
+            CHECK(w9[0] == 1 && w9[4] == 1 && w9[8] == 1 && w9[1] == 0);
+            sis315_normal_words(inv, 0, 2.0f, w9);
+            CHECK(w9[0] == 0.5f && w9[4] == 0.5f && w9[8] == 0.5f);
+            sis315_normal_words(inv, 1, 0.0f, w9);
+            for (unsigned i = 0; i < 9; ++i) CHECK(w9[i] == 0);
+        }
+    }
+
+    /* 3. Refusals: each lighting word outside the forms sisgl.dll sends, and lit draws that do not
+     * match their words. */
+    n = scene_lit(&t, 1, 2, l.texture, words, SIS315_3D_MAX_WORDS);
+    CHECK(!sis315_3d_verify(&b, words, n));
+    {
+        static const struct { unsigned reg; uint32_t value; } bad[] = {
+            {0x9400, 0x85u}, {0x9400, 0x01u}, {0x9a00, 0x00000003u},    /* lit draw without bit 10 / 0x84 */
+            {0x9a00, 0x28800503u}, {0x9a00, 0x28824403u},               /* bit 8; fog field 1 */
+            {0x9a04, 0xc0000000u | 0xa0u}, {0x8adc, 2u}, {0x8ae0, 12u << 20}, {0x8ae0, 5u << 20},
+            {0x8aac, 0x3fffu}, {0x8ab0, 0x86543211u}, {0x8ab4, 0x123u}, {0x9a10, 0x7fc00000u}, {0x9a1c, 0x100u},
+            {0x9aa4, 0x7f800000u}, {0x9b00, 0x7fc00000u},
+        };
+        for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+            patched(words, n, bad[i].reg, bad[i].value, mut);
+            if (sis315_3d_verify(&b, mut, n) != -EINVAL) {
+                fprintf(stderr, "class 0x%x lighting probe %u (%04x = %08x) accepted\n", cls, i, bad[i].reg, bad[i].value);
+                exit(1);
+            }
+        }
+        if (cls == 0x800) {
+            patched(words, n, 0x9a04, 0x80000000u | 0x2abu, mut);
+            CHECK(sis315_3d_verify(&b, mut, n) == -EINVAL);
+        }
+        {
+            /* class 0x400 slots: the words between the ones the ICD writes are refused */
+            uint32_t s2[2] = {SIS315_W3D | 0x9b04u, 0x3f800000u}, s3[2] = {SIS315_W3D | 0x9b74u, 0};
+            CHECK((sis315_3d_verify(&b, s2, 2) == -EINVAL) == (cls == 0x400));
+            CHECK(sis315_3d_verify(&b, s3, 2) == -EINVAL || cls == 0x800);
+            s3[0] = SIS315_W3D | (cls == 0x400 ? 0x9f00u : 0x9e00u);
+            CHECK(sis315_3d_verify(&b, s3, 2) == -EINVAL);
+        }
+        /* the separate-specular bit on an unlit draw */
+        n = scene_triangle(&t, words, SIS315_3D_MAX_WORDS);
+        p = first_packet(words, n);
+        CHECK(reg_at(words, p, 0x8b04, &v));
+        patched(words, n, 0x8b04, v | 0x40000u, mut);
+        CHECK(sis315_3d_verify(&b, mut, n) == -EINVAL);
+    }
+
+    /* 4. Lead decision 3: the largest packet sisgl.dll sends, 2988 eleven-word lit vertices (32868
+     * words, [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0], class 0x400), is admitted; one triangle more is
+     * refused. */
+    {
+        unsigned q, tail, m2 = 0;
+        n = scene_lit(&t, 1, 2, l.texture, words, SIS315_3D_MAX_WORDS);
+        q = first_packet(words, n);
+        CHECK((words[q + 1] & 0xfffffu) == 66u);      /* six eleven-word vertices */
+        tail = q + 2 + 66;
+        for (unsigned extra = 0; extra < 2; ++extra) {
+            unsigned verts = 2988 + 3 * extra, len = verts * 11;
+            m2 = 0;
+            memcpy(big, words, q * 4u); m2 = q;
+            big[m2++] = SIS315_PACKET3D;
+            big[m2++] = SIS315_PACKET_LEN | len;
+            for (unsigned k = 0; k < verts; ++k) { memcpy(&big[m2], &words[q + 2 + (k % 3) * 11], 44); m2 += 11; }
+            /* the words after the first packet up to the next record (the end sequence) */
+            for (unsigned k = tail; k < n && words[k] != SIS315_PACKET3D; ++k) big[m2++] = words[k];
+            CHECK(m2 <= SIS315_3D_MAX_WORDS);
+            if (!extra) {
+                static struct sis315_model m;
+                CHECK(len == SIS315_3D_MAX_PACKET);
+                CHECK(!sis315_3d_verify(&b, big, m2));
+                sis315_model_init(&m, vram, VRAM, 0, cls);
+                m.allowed = binding_allows; m.allowed_ctx = (void *)&b;
+                CHECK(!sis315_model_run(&m, big, m2) && inside_binding(&b, &m));
+            } else {
+                CHECK(sis315_3d_verify(&b, big, m2) == -EINVAL);
+            }
+        }
+    }
+    printf("sis315 class 0x%x: round 9 on-chip lighting (layouts, words, the ICD's arithmetic against its words, "
+           "refusals, the 32868-word packet) PASS\n", cls);
+    n = scene_lit(&t, 1, 1, l.texture, words, SIS315_3D_MAX_WORDS);
+    sweep(&b, vram, words, n, cls, "round 9 lit scene");
+}
+
 int main(void)
 {
     static const unsigned classes[2] = {0x400, 0x800};
@@ -1628,6 +1950,7 @@ int main(void)
         test_zs_shadow(classes[i]);
         test_e14(classes[i]);
         test_round7(classes[i]);
+        test_round9(classes[i]);
     }
     test_round8();
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));

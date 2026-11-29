@@ -483,7 +483,8 @@ FAMILIES = [
           "partial", "R3D_UNQUALIFIED (fx-sis315 round 3, lead decision 2026-11-28): grammar derived from SiS's own Windows "
           "ICD under the owner's interoperability decision of 2026-11-28 (docs/design/sis315-3d-commands.md); the CiukiOS "
           "renderer inside Mesa 6.5.3 (sdk/mesa-historical/sis315_*.c: fog, stencil, culling, mipmaps, two units, every "
-          "environment, the ICD's upload formats, 32-bit depth, chip-clipped primitives), the kernel verifier, executor and "
+          "environment, the ICD's upload formats, 32-bit depth, chip-clipped primitives, on-chip transform and lighting as "
+          "the ICD programs it), the kernel verifier, executor and "
           "owner in SIS.CKM with the first-use functional test (a hang quarantines the provider, wrong pixels lose only the 3D "
           "path), the DRM frontend (private id 17) with the kernel-side swap, and CIUKIGL-SIS315.DLL, which opengl32 loads for "
           "family 17; classes 0x400 and 0x800 only (0310/0315 refused, E1); host-model evidence only, no exact-chip evidence",
@@ -514,7 +515,12 @@ FAMILIES = [
             "field; the first board check reads the words back); E15 the hardware glBitmap the ICD sends (copied): 0x8B04 bit 28, "
             "0x8B00 texture bits 0x1400 without bit 9, the 16-bit texel format 0x62 (0xFFFF set, 0 clear), 0x8BAC/0x8BB0, "
             "the seven-word window-coordinate vertex (depth, 1/w), and the chip's coverage of the quad at fractional raster "
-            "positions (the model reads bit 28 as dropping texels of alpha 0 and colour from the vertex). A 315PRO/650/661/741 (class 0x400) or "
+            "positions (the model reads bit 28 as dropping texels of alpha 0 and colour from the vertex); E16 the chip's "
+            "transform-and-lighting engine as the ICD programs it (copied, round 9): the model evaluates GL's per-vertex "
+            "lighting from the material, light-model and slot words and adds the separate specular colour before texturing; "
+            "the per-vertex/per-pixel rules and clamp points are the board check (draw zlit, compare pixels); E17 the chip's "
+            "provoking vertex for flat shading (CiukiOS sends the GL provoking vertex's colour and normal for every vertex). "
+            "A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
       gpu("partial", "native 2D; no complete OpenChrome DDX",

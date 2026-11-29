@@ -492,3 +492,34 @@ file; CiukiOS additions only:
     instead of rounding v * 255 (fog, environment and clear colours unchanged).
 56. `sdk/mesa-historical/sis315_render.c`: the `RasterPos`/`WindowPos` wrappers validate in `GL_FEEDBACK` as in
     `GL_SELECT` (derive left pending), as the ICD (6.2).
+
+## Round 25 (fx-sis315 round 9): on-chip transform and lighting
+
+Lead decisions of 2026-11-29 04:57 (directive fx-sis315, Round 9). One core build-copy fix (item 57); the rest
+are CiukiOS additions:
+
+57. Core build copy, `vbo/vbo_exec_draw.c` `vbo_exec_bind_arrays` (applied by `sdk/mesa-historical/build.py`
+    `patch_sis315_core`). The data pointer was advanced by the destination slot's size, `attrsz[attr]`. The
+    per-vertex material arrays (`glMaterial` between `glBegin` and `glEnd`) map source slots 32-43 to arrays
+    16-27, whose `attrsz` is 0, so every material array pointed at the first material's data. Each array now
+    starts at its own source's offset in the vertex, `attrptr[src] - vertex`, as upstream Mesa computes it
+    (Mesa 7.11.2 `src/mesa/vbo/vbo_exec_draw.c`, `vbo_exec_bind_arrays`). The display-list path
+    (`vbo_save_draw.c`) is unchanged; see the fx-sis315 round 9 report.
+58. `sdk/mesa-historical/sis315_emit.c/.h`: the transform-and-lighting engine
+    (`docs/design/sis315-3d-commands.md` 5.1).
+    - The words: `struct sis315_lighting`, `sis315_light_validate` (the ICD's validation, including its sticky
+      separate-specular bits and 0x9400), the material and light-model blocks, and the slots of both classes.
+    - The ICD's arithmetic: `sis315_icd_inverse`, `sis315_normal_words` with `sis315_rescale_factor`,
+      `sis315_light_eye_position` and `sis315_light_eye_direction`, the cutoff cosine and the colour scalings.
+    - The lit layouts: `sis315_vertex_words`, the 0x8ADC/0x8AB4 words and normals in the vertex packet.
+    - The class 0x800 two-unit lit layout's tag order is c then d, as the ICD's.
+59. `sdk/mesa-historical/sis315_render.c/.h`: the GL lighting state mapped to the engine.
+    - Dispatch wrappers mark the ICD's validation pending after each call that triggers it: `glLight*`,
+      `glLightModel*`, `glEnable`/`glDisable` of the lighting capabilities, `glShadeModel`, `glColorMask`,
+      `glViewport` and `glPopAttrib`.
+    - The light positions and spot directions are computed with the ICD's arithmetic when specified.
+    - The colour at each `glBegin` is recorded through vbo's `GLvertexformat`; the colour-material words use it
+      and keep untracked components as the ICD does.
+    - The ICD's rescale factor, and per-point material draws.
+    - Colours are clamped to [0, 1] before the packer (lead decision 1).
+    - A batch whose model-view the ICD would not invert is lit by Mesa and drawn unlit.

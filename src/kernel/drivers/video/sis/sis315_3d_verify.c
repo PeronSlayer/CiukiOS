@@ -9,7 +9,8 @@ enum {
     SEEN_ENABLE = 1u << 0, SEEN_STATE = 1u << 1, SEEN_ZCTL = 1u << 2, SEEN_ZADDR = 1u << 3,
     SEEN_CCTL = 1u << 4, SEEN_CADDR = 1u << 5, SEEN_CLIPY = 1u << 6, SEEN_CLIPX = 1u << 7,
     SEEN_PRIM = 1u << 8, SEEN_VSIZE = 1u << 9, SEEN_VMASK = 1u << 10, SEEN_VFMT = 1u << 11,
-    SEEN_CMASK = 1u << 12, SEEN_PRE = 1u << 13,
+    SEEN_CMASK = 1u << 12, SEEN_PRE = 1u << 13, SEEN_VFMT_HI = 1u << 14,
+    SEEN_9400 = 1u << 15, SEEN_9A00 = 1u << 16, SEEN_9A04 = 1u << 17,
     SEEN_VIEW0 = 1u << 20, /* six bits: 0x9408..0x941C */
 };
 #define SEEN_DRAW (SEEN_ENABLE | SEEN_STATE | SEEN_CCTL | SEEN_CADDR | SEEN_CLIPY | SEEN_CLIPX | \
@@ -31,6 +32,8 @@ enum {
 #define ENABLE_ZTEST 0x80000u
 #define ENABLE_ZWRITE 0x100000u
 #define ENABLE_STENCIL 0x400000u
+#define ENABLE_SPECULAR330 0x10u /* round 9: class 0x800's separate specular colour (spec 5.1) */
+#define STATE_SPECULAR 0x40000u  /* round 9: the separate specular colour, 0x8B04 bit 18 */
 
 struct walk {
     const struct sis315_3d_binding *b;
@@ -82,25 +85,17 @@ static int fixed(const struct walk *w, unsigned reg, uint32_t v)
     switch (reg) {
     case 0x8a88: case 0x9940: case 0x994c: return v == 0x3f800000u && (reg == 0x8a88 || !c325);
     case 0x8b38: return v == 0x00008000u;
-    case 0x8b60: case 0x8ae4: case 0x8ab4: case 0x8b40: case 0x8b44: case 0x8b48:
+    case 0x8b60: case 0x8ae4: case 0x8b40: case 0x8b44: case 0x8b48:
     case 0x8c64: case 0x8c68: case 0x8cc4: case 0x8cc8:
-    case 0x9a30: case 0x9a34: case 0x9a38: case 0x9a40: case 0x9a44: case 0x9a48: case 0x9a50:
         return v == 0;
     case 0x8c60: case 0x8cc0: return v == 0x00030000u;
     case 0x8d3c: case 0x8d40: return v == 0x14515400u;
     case 0x8d4c: case 0x8d50: return v == 0x18c6a000u;
-    case 0x9a04: return v == 0xfffff000u;
     case 0x8b94: return v == 0x0000f0f0u;
     case 0x8b98: return v == 0xf1111f1fu;
-    case 0x9aa4: case 0x9aa8: case 0x9aac: return v == 0x3e4cccceu;
-    case 0x9a10: case 0x9a14: case 0x9a18: return v == 0x434c0000u;
-    case 0x9a20: case 0x9a24: case 0x9a28: return v == 0x424c0000u;
-    case 0x9a1c: case 0x9a2c: case 0x9a3c: case 0x9a4c: return v == 0x000000ffu;
     case 0x8a84: return v == (c325 ? 0x04000000u : 0x84060000u);
     case 0x8b90: return v == (c325 ? 0x00f0f0f0u : 0xfe000000u);
-    case 0x9400: return c325 ? v == 0 || v == 0x20u : v == 0;
     case 0x9404: { uint32_t base = c325 ? 0x0002a808u : 0x00135008u; return v == base || v == (base & ~8u); }
-    case 0x9a00: return v == 0x00004000u || v == 0x000e4000u || v == 0x00064000u || v == 0x000a4000u;
     case 0x8d60: return v == (c325 ? 2u : 3u);
     /* class 0x800 only */
     case 0x8b9c: return !c325 && v == 0xfe000031u;
@@ -252,12 +247,66 @@ static int texture(struct walk *w, unsigned unit, unsigned off, uint32_t v)
     return -1;
 }
 
+/* Round 9, spec 5.1: the transform-and-lighting words as sisgl.dll programs them. None of them
+ * addresses memory; the rules keep each word to the forms the ICD sends. */
+static int lighting(struct walk *w, unsigned reg, uint32_t v)
+{
+    int c325 = class325(w);
+    if (reg == 0x9400) { /* 0 (initialisation), 0x20 (class 0x400) or 0 unlit; lit: + 0x84, 0x02
+                          * for the single-colour model, two-sided 0x09 or 0x19 */
+        uint32_t base = c325 ? 0x20u : 0u, model = v & ~(base | 0x84u);
+        if (v != 0 && v != base &&
+            ((v & (base | 0x84u)) != (base | 0x84u) || (model & ~0x1bu) || ((model & 0x19u) != 0 &&
+                                                                           (model & 0x19u) != 0x9u &&
+                                                                           (model & 0x19u) != 0x19u)))
+            return 0;
+        w->s.light9400 = v; w->s.seen |= SEEN_9400; return 1;
+    }
+    if (reg == 0x9a00) { /* material sources 31:20 (a subset of 0xAAA), fog 19:17, model bits
+                          * 14:12, lighting 10, slot enables 7:0 */
+        uint32_t fog = (v >> 17) & 7u;
+        if ((v & ~(0xaaa00000u | 0x000e0000u | 0x00007400u | 0xffu)) || (fog != 0 && fog != 7 && fog != 3 && fog != 5))
+            return 0;
+        w->s.light9a00 = v; w->s.seen |= SEEN_9A00; return 1;
+    }
+    if (reg == 0x9a04) { /* the initial value, or two bits per slot (2, 1, 0) and, class 0x800,
+                          * the colour-material sources in 9:0 */
+        static const uint32_t c330[] = {0x2aa, 0x2a2, 0xa8, 0x22a, 0x28a, 0xa0};
+        if (v != 0xfffff000u) {
+            for (unsigned i = 0; i < 8; ++i)
+                if (((v >> (30 - 2 * i)) & 3u) == 3u) return 0;
+            if (c325 ? (v & 0xffffu) != 0 : (v & 0xfc00u) || !LISTED(c330, v & 0x3ffu)) return 0;
+        }
+        w->s.light9a04 = v; w->s.seen |= SEEN_9A04; return 1;
+    }
+    /* 0x9A10-0x9A50 and the second block 0x9A60-0x9AA0: per colour three floats and an alpha
+     * byte, then the shininess; 0x9AA4-0x9AAC the light-model ambient. */
+    if ((reg >= 0x9a10 && reg <= 0x9a50) || (reg >= 0x9a60 && reg <= 0x9aa0)) {
+        unsigned off = (reg - (reg >= 0x9a60 ? 0x9a60u : 0x9a10u));
+        if (off == 0x40) return finite32(v);
+        return (off & 0xfu) == 0xcu ? v <= 0xffu : finite32(v);
+    }
+    if (reg >= 0x9aa4 && reg <= 0x9aac) return finite32(v);
+    /* The eight light slots: class 0x400 0x80 bytes from 0x9B00 (the words the ICD writes:
+     * position x/y/z at +0/+8/+0x10, direction at +0x18/+0x20/+0x28, colours 0x30-0x50,
+     * range and attenuation 0x54-0x60, spot 0x64-0x70); class 0x800 0x60 bytes, every word. */
+    if (c325 && reg >= 0x9b00 && reg < 0x9b00 + 8u * 0x80u) {
+        unsigned off = (reg - 0x9b00u) & 0x7fu;
+        if (off > 0x70 || (off < 0x30 && (off & 4u))) return 0;
+        return finite32(v);
+    }
+    if (!c325 && reg >= 0x9b00 && reg < 0x9b00 + 8u * 0x60u) return finite32(v);
+    return -1;
+}
+
 static int write3d(struct walk *w, unsigned reg, uint32_t v)
 {
     const struct sis315_3d_binding *b = w->b;
     int r = fixed(w, reg, v);
     if (r >= 0) return r;
     r = combiner(w, reg, v);
+    if (r >= 0) return r;
+    r = lighting(w, reg, v);
     if (r >= 0) return r;
     if (reg >= 0x8ba0 && reg < 0x8c00) {
         r = texture(w, 0, reg - 0x8ba0, v);
@@ -285,14 +334,15 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
                     * Class 0x800: flush bits 0x00200040 (bit 21 is also part of its base
                     * 0x20210084) and the flat-shading bits 0x8020. */
         uint32_t flags = ENABLE_BLEND | ENABLE_FOG | ENABLE_CULL | ENABLE_TEXMASK | ENABLE_ALPHA | ENABLE_ZTEST |
-                         ENABLE_ZWRITE | ENABLE_STENCIL | (class325(w) ? 0x40200040u : 0x00200040u | 0x00008020u);
+                         ENABLE_ZWRITE | ENABLE_STENCIL |
+                         (class325(w) ? 0x40200040u : 0x00200040u | 0x00008020u | ENABLE_SPECULAR330);
         uint32_t base = v & ~flags, tex = v & ENABLE_TEXMASK;
         if (base != 0 && base != (class325(w) ? 0x000000a0u : 0x20010084u)) return 0;
         if (tex && tex != ENABLE_TEX1 && tex != ENABLE_TEX2 && tex != ENABLE_BITMAP1 && tex != ENABLE_BITMAP2) return 0;
         w->s.enable = v; w->s.seen |= SEEN_ENABLE; return 1;
     }
     case 0x8b04: {
-        uint32_t base = v & ~(0x20000u | 0x4000u | 0x800u | STATE_BITMAP | (class325(w) ? 0x00208000u : 0u));
+        uint32_t base = v & ~(0x20000u | 0x4000u | 0x800u | STATE_BITMAP | STATE_SPECULAR | (class325(w) ? 0x00208000u : 0u));
         if (class325(w) ? base != 0x02592140u && base != 0x00592140u && base != 0
                         : base != 0x06802040u && base != 0x06002040u && base != 0)
             return 0;
@@ -348,20 +398,24 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
         if (!(class325(w) ? LISTED(c325, v) : LISTED(c330, v))) return 0;
         w->s.prim = v; w->s.seen |= SEEN_PRIM; return 1;
     }
-    case 0x8adc:
-        if (v != 0 && v != 0x48u) return 0;
+    case 0x8adc: /* 0 object coordinates, 1 lit (spec 5.1), 0x48 the 7.2 clear quad */
+        if (v != 0 && v != 1u && v != 0x48u) return 0;
         w->s.pretransformed = v; w->s.seen |= SEEN_PRE; return 1;
-    case 0x8ae0: /* 0x00700000: the bitmap quad's seven-word vertex (spec 7.3) */
-        if (v != 0x00400000u && v != 0x00600000u && v != 0x00700000u && v != 0x00800000u) return 0;
+    case 0x8ae0: /* vertex words 4..11 (the bitmap quad's seven, spec 7.3; lit 6..11, spec 5.1) */
+        if ((v & 0xff0fffffu) || (v >> 20) < 4u || (v >> 20) > 11u || (v >> 20) == 5u) return 0;
         w->s.vsize = v; w->s.seen |= SEEN_VSIZE; return 1;
     case 0x8aac:
-        if (v != 0xfu && v != 0x3fu && v != 0x7fu && v != 0xffu) return 0;
+        if (v != 0xfu && v != 0x3fu && v != 0x7fu && v != 0xffu && v != 0x1ffu && v != 0x3ffu && v != 0x7ffu) return 0;
         w->s.vmask = v; w->s.seen |= SEEN_VMASK; return 1;
     case 0x8ab0:
         if (v != 0x00006210u && v != 0x00986210u && v != 0x09863210u &&
-            v != (class325(w) ? 0xba986210u : 0xdc986210u))
+            v != (class325(w) ? 0xba986210u : 0xdc986210u) && v != 0x00543210u && v != 0x06543210u &&
+            v != 0x98543210u && v != 0x86543210u)
             return 0;
         w->s.vformat = v; w->s.seen |= SEEN_VFMT; return 1;
+    case 0x8ab4: /* the components after the eighth (spec 5.1) */
+        if (v != 0 && v != 9u && v != (class325(w) ? 0xbau : 0xdcu) && v != (class325(w) ? 0xba9u : 0xdc9u)) return 0;
+        w->s.vformat_hi = v; w->s.seen |= SEEN_VFMT_HI; return 1;
     default:
         return 0;
     }
@@ -429,7 +483,9 @@ static int draw(const struct walk *w, const uint32_t *d, unsigned n)
     /* Spec 7.3: the bitmap quad is the quad primitive in window coordinates without 0x8ADC, its
      * enable word (unit 0 without bit 9) and 0x8B04 bit 28; each of them only with the others. */
     int bitmap = quad && !s->pretransformed;
+    /* (the clear quad: 0x8ADC = 0x48; a lit quad does not exist) */
     unsigned per, size, colour_word, units = tex == ENABLE_TEX2 || tex == ENABLE_BITMAP2 ? 2u : tex ? 1u : 0u;
+    int lit;
     if ((s->seen & SEEN_DRAW) != SEEN_DRAW || w->matrix_seen != 0xffffu) return 0;
     if (bitmap != (tex == ENABLE_BITMAP1 || tex == ENABLE_BITMAP2) || bitmap != !!(s->state & STATE_BITMAP) ||
         (bitmap && (s->enable & ENABLE_CULL)))
@@ -449,13 +505,38 @@ static int draw(const struct walk *w, const uint32_t *d, unsigned n)
      * the depth control word were checked above, so no write leaves the depth surface. */
     if ((s->enable & ENABLE_STENCIL) && b->depth.bpp != 32) return 0;
     size = s->vsize >> 20;
-    if (bitmap ? size != 7u || s->vmask != 0x7fu || s->vformat != 0x09863210u
-               : size != 4u + 2u * units || s->vmask != (1u << size) - 1u ||
-                     s->vformat != (units == 0 ? 0x00006210u : units == 1 ? 0x00986210u :
-                                    class325(w) ? 0xba986210u : 0xdc986210u))
+    /* Round 9 (spec 5.1): 0x8ADC = 1 is a lit draw: the lighting word 0x9A00 bit 10 and 0x9400's
+     * 0x84 on; any other draw has them off. The lit vertex is position, normal, the colour with
+     * colour material, then the units' coordinates. */
+    lit = s->pretransformed == 1u;
+    if ((s->seen & (SEEN_9400 | SEEN_9A00 | SEEN_9A04)) != (SEEN_9400 | SEEN_9A00 | SEEN_9A04) ||
+        !!(s->light9a00 & 0x400u) != lit || ((s->light9400 & 0x84u) == 0x84u) != lit)
         return 0;
+    if (lit) {
+        int cm = !!(s->light9a00 & 0x4000u);
+        uint64_t want = 0x543210u;
+        unsigned n = 6;
+        if (cm) want |= (uint64_t)6 << (4 * n++);
+        if (units) { want |= (uint64_t)0x98 << (4 * n); n += 2; }
+        if (units == 2) { want |= (uint64_t)(class325(w) ? 0xba : 0xdc) << (4 * n); n += 2; }
+        if (quad || size != n || s->vmask != (1u << size) - 1u || !(s->seen & SEEN_VFMT_HI) ||
+            s->vformat != (uint32_t)want || s->vformat_hi != (uint32_t)(want >> 32) ||
+            (s->enable & ENABLE_TEXMASK && tex != ENABLE_TEX1 && tex != ENABLE_TEX2))
+            return 0;
+        colour_word = cm ? 6u : size; /* no colour word without colour material */
+    } else {
+        if (s->seen & SEEN_VFMT_HI && s->vformat_hi) return 0;
+        if (bitmap ? size != 7u || s->vmask != 0x7fu || s->vformat != 0x09863210u
+                   : size != 4u + 2u * units || s->vmask != (1u << size) - 1u ||
+                         s->vformat != (units == 0 ? 0x00006210u : units == 1 ? 0x00986210u :
+                                        class325(w) ? 0xba986210u : 0xdc986210u))
+            return 0;
+        colour_word = bitmap ? 4u : 3u;
+    }
+    if (s->state & STATE_SPECULAR && !lit) return 0;
     /* The quad with 0x8ADC = 0x48 is the 7.2 depth/stencil clear only: no colour writes. */
-    if (s->pretransformed && (!quad || s->cmask || units)) return 0;
+    if (s->pretransformed == 0x48u && (!quad || s->cmask || units)) return 0;
+    if (quad && s->pretransformed == 1u) return 0;
     for (unsigned u = 0; u < units; ++u)
         if (!unit_ok(w, u, bitmap)) return 0;
     /* The bitmap quad leaves the combiners as they are (the ICD writes none for it). */
@@ -466,7 +547,6 @@ static int draw(const struct walk *w, const uint32_t *d, unsigned n)
     default: per = 1; break;
     }
     if (!n || n > SIS315_3D_MAX_PACKET || n % (size * per)) return 0;
-    colour_word = bitmap ? 4u : 3u;
     for (unsigned i = 0; i < n; i += size)
         for (unsigned k = 0; k < size; ++k)
             if (k != colour_word && !finite32(d[i + k])) return 0;

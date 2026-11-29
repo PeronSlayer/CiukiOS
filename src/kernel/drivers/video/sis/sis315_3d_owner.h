@@ -47,7 +47,7 @@ struct sis315_3d_owner_ops {
 
 enum sis315_3d_state_kind { SIS315_3D_CLOSED, SIS315_3D_OPEN, SIS315_3D_REVOKED, SIS315_3D_HANDED_BACK };
 
-/* Immovable and zeroed before open (it carries the 64 KiB staging copy: never a stack variable). */
+/* Immovable and zeroed before open (it carries the 136 KiB staging copy: never a stack variable). */
 struct sis315_3d_owner {
     enum sis315_3d_state_kind state;
     unsigned generation, last_generation;

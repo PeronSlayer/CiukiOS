@@ -9,7 +9,9 @@ dependency on the GL call order, the words of its 3D clears, and what it emits a
 (Sections 6.2, 7.2); round 7 (2026-11-29, lead decisions) the ICD's hardware `glBitmap` (Section 7.3), the
 clip words of its 3D clear (7.2) and the other calls that validate its state (`glReadPixels`, `glRasterPos`,
 `glWindowPos`, 6.2); round 8 (2026-11-29, lead decisions) the ICD's vertex colour packer (Section 7.4) and
-`glRasterPos` in `GL_FEEDBACK` (6.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+`glRasterPos` in `GL_FEEDBACK` (6.2); round 9 (2026-11-29, lead decisions) the chip's transform-and-lighting
+engine as the ICD programs it (Section 5.1), the largest vertex packet (Section 4) and colours clamped to [0, 1]
+before the packer (7.4). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -113,10 +115,18 @@ to group the packet data]. Every vertex is (all [C], scenes `tri`, `tex`, `texmo
 
 0x8AAC is the component-enable mask and 0x8AB0 the component-format word [C:multitex/mt_modulate, both
 classes for the eight-word layout]. Primitives are independent lists: a quad was sent as two triangles (six
-vertices) [C:tex]. 0x8ADC is `0` for object coordinates. The ICD's 3D clear (Section 7.2) sends window
+vertices) [C:tex]. 0x8ADC is `0` for object coordinates and `1` for lit vertices (Section 5.1: position, normal, the colour with
+colour material, then the units' coordinates, in layouts of six to eleven words, 0x8AB4 holding the components
+after the eighth). The ICD's 3D clear (Section 7.2) sends window
 coordinates instead: 0x8ADC = `0x48`, x and y in pixels (origin top-left), z the depth value itself and a
 zero colour word, as a pre-transformed six-vertex quad with 0x8AE8 = `0x300000A8` (class 0x400) or
 `0x30000428` (class 0x800) [C:stencil/s_clear_zs, both classes].
+
+Packet size (round 9, lead decision 3). The ICD fills a packet up to its vertex block: the largest it sends is
+32868 words, 2988 eleven-word lit vertices (class 0x400 [C:zbig/b_lit_cm_tex2_11, zbig2/g_l8_p0]; the other
+layouts give 32544 to 32760 words, class 0x800 at most 32760). The verifier admits packets of up to that size
+(`SIS315_3D_MAX_PACKET` 32868, one copied stream `SIS315_3D_MAX_WORDS` 34816 words) with the bounds and
+ownership checks unchanged; the CiukiOS encoder itself sends at most 3072 words per packet.
 
 Register 0x8AE8 selects primitive and shading [C:lines, blends]:
 
@@ -140,8 +150,9 @@ The engine transforms vertices itself. Registers 0x95A0-0x95DC hold a 4x4 matrix
 (binary32) [C:tri, persp]. 0x95E0-0x960C hold the upper three rows of the model-view matrix (twelve
 words, column by column) and 0x9610-0x9630 the 3x3 normal matrix: both are identity in round 2's captures,
 and follow `glTranslatef` in [C:mv/mv_translate, fog2/f_mv]; the fog distance (Section 6.6) is computed from
-the model-view. CiukiOS sends Mesa's model-view and the inverse transpose of its upper 3x3; the chip's
-lighting is not used (Mesa lights the vertices), so the normal matrix only has to be finite. 0x9408-0x941C hold the viewport mapping, and 0x8B64/0x8B68 the clip rectangle. The ICD computes them
+the model-view. CiukiOS sends Mesa's model-view, and as the normal matrix the ICD's own inverse of it (Section
+5.1; the cofactor matrix for a model-view whose bottom row is not 0 0 0 1, which the ICD does not invert and
+whose lit batches Mesa lights). 0x9408-0x941C hold the viewport mapping, and 0x8B64/0x8B68 the clip rectangle. The ICD computes them
 from the GL state as follows (window of height H; GL viewport x0, y0, w, h; depth range n, f):
 
 | Register | Class 0x400 | Class 0x800 |
@@ -158,9 +169,9 @@ from the GL state as follows (window of height H; GL viewport x0, y0, w, h; dept
 offsets are binary32 values above 2^19 (an ulp of 1/16). Clip register format: bits [25:13] minimum,
 bits [12:0] maximum, both inclusive, pixel coordinates with the origin at the top-left; 0x8B64 is y, 0x8B68
 is x [C:scissor, viewport]. The ICD sets the clip to the viewport intersected with the scissor box. The
-context initialisation writes `0x60000000` to 0x8B64 before any clip is known [C]. Lighting registers
-0x9A10-0x9AAC are written with constants by every draw (materials and the light-model ambient, unused when
-the vertex colour is supplied) [C].
+context initialisation writes `0x60000000` to 0x8B64 before any clip is known [C]. The lighting registers
+0x9400, 0x9A00-0x9AAC are written by every draw (Section 5.1; unlit, the material and light-model words are
+GL's, unused by an unlit vertex) [C].
 
 Clipping. The ICD sends triangles that cross the near plane or lie partly outside the view volume as they
 are, in one packet, without splitting them [C:clip/k_near and the other `k_` marks, both classes]: the
@@ -168,6 +179,88 @@ transform engine clips. CiukiOS does the same (its renderer no longer falls back
 primitives). The host model clips against the near and far planes of the 0x95A0 output and bounds x and y by
 the clip rectangle; that the hardware clips this way, and that no pixel leaves 0x8B64/0x8B68 in doing so,
 is exact-chip items E11 and E5.
+
+### 5.1 Transform and lighting (round 9)
+
+Lead decision 4 of round 9 (driver rule 2): the SiS 315 lights on the chip and `sisgl.dll` uses it; CiukiOS
+programs it as the ICD does. Evidence: the shared scenes `tests/host/sis315_vendor/lit_scenes.inc` (zlit, zlit2,
+zlitv, zlitcm), run by the vendor harness and by Mesa 6.5.3 with the CiukiOS renderer; every mark's lighting words
+and lit vertices are compared by digest (the table `lit_expect`, both classes, 234 marks), and the vendor test
+pins the facts below [C:scene/mark]; the ICD's validation is 0x69023146 [D].
+
+**Registers.**
+
+| Register | Content |
+| --- | --- |
+| 0x8ADC | `1`: lit vertices (Section 4) |
+| 0x8AE0, 0x8AAC, 0x8AB0, 0x8AB4 | the lit layout: tags 0-2 position, 3-5 normal, 6 colour (with colour material), 8-9 unit 0, a-b (class 0x400) or c-d (class 0x800) unit 1, four bits each from 0x8AB0 bit 0 into 0x8AB4; e.g. `0x00543210` (six words), `0x86543210`/`0x9` (colour and one unit), `0x86543210`/`0xBA9` or `0xDC9` (eleven words) [C:zlit/l_dir0, zlit2/m_cm_tex, m_tex2, m_cm_tex2] |
+| 0x9400 | `0x20` (class 0x400) or `0`, unlit; lit adds `0x84`, `0x02` with `GL_SINGLE_COLOR`, `0x09` two-sided and `0x10` with counter-clockwise front faces [D:0x69023146-0x6902320A; C:zlit/l_dir0, l_two, l_sep] |
+| 0x9A00 | bits 31:20 the material sources (pairs `10` = the material word; colour material clears bit 25 ambient, 31 and 21 diffuse, 29 and 23 specular, 27 emission; `0xAAA` without), 19:17 the fog mode (6.6), 14 colour material (unlit: set), 13 `GL_NORMALIZE`, 12 local viewer, 10 lighting, 7:0 the enabled slots; a directional light whose cutoff is in [0, 90] keeps its slot without the enable bit [D:0x69022E86-0x69022F13; C:zlit2/m_dir_cut90, zlit/l_all8] |
+| 0x9A04 | two bits per slot from bit 31: 2 directional, 1 spot, 0 point; class 0x800 bits 9:0 the colour-material sources (`0x2AA` without, `0x2A2` ambient, `0xA8` diffuse, `0x22A` specular, `0x28A` emission, `0xA0` ambient and diffuse); `0xFFFFF000` at context creation [D:0x690232CF-0x69023334] |
+| 0x9A10-0x9A50 | the material: diffuse, ambient, specular, emission (three floats scaled by 255, then an alpha byte), shininess; two-sided, 0x9A10 holds the clockwise faces' material and 0x9A60-0x9AA0 the counter-clockwise faces' [D:0x6902429E; C:zlit/l_two, zlit2/m_two_cw] |
+| 0x9AA4-0x9AAC | the light-model ambient (red, green, blue) |
+| 0x9B00 + 0x80 * slot (class 0x400) | +0/+8/+0x10 position (eye), +0x18/+0x20/+0x28 the normalised direction to a directional light or the negated normalised spot direction, +0x30-0x50 ambient, specular, diffuse (three floats each), +0x54 `0x7F7FFFFF`, +0x58-0x60 constant, linear, quadratic attenuation, +0x64 spot exponent, +0x68 cosine of the cutoff, +0x6C `0`, +0x70 `1.0` [D:0x69023420] |
+| 0x9B00 + 0x60 * slot (class 0x800) | +0 position (directional: the normalised direction, also at +0xC), +0xC spot direction, +0x18-0x38 colours, +0x3C `0x7F7FFFFF`, +0x40-0x48 attenuation, +0x4C exponent, +0x50 cosine, +0x54 `0`, +0x58 `1.0`, +0x5C sqrt(FLT_MAX) [D:0x69023914] |
+
+**Arithmetic.** The ICD computes on the x87 with its 64-bit significand and rounds where it stores a float;
+CiukiOS repeats each step with `long double` and an explicit single-precision store (`sis315_emit.c`):
+- the inverse of an affine model-view gives the normal-matrix words 0x9610-0x9630: 2x2 cofactors rounded, the
+  determinant and its reciprocal unrounded, each element rounded once [D:0x690821EE];
+- a light's eye position is the model-view applied when `glLightfv(GL_POSITION)` is called, rounded once;
+- the spot direction goes through the inverse and an approximate normalisation: a reciprocal square root from
+  `0x5F375A00` and Newton steps [D:0x69082038];
+- the slot directions are normalised again with `fsqrt`: class 0x400 sums (xx + yy) + zz for a directional light,
+  and both classes sum (xx + zz) + yy for the spot direction;
+- the cutoff cosine is `cos` of cutoff * (float)(pi / 180) in double, rounded;
+- material colours are v * 255 rounded and alphas `_ftol(a * 255)`; light colours, the light-model ambient and
+  the emission go through the ICD's 255-scaled copies and back (two roundings).
+
+Every value of the 64 colour marks and of the model-view marks matches [C:zlit2/m_col*, m_mv0_*, m_mv1_*, m_mv3_*].
+
+**When the ICD validates** [C:zlitcm, 36 probes, both classes]. Its lighting words (0x9400, 0x9A00, 0x9A04 and the
+separate-specular bits) are recomputed at the next draw after any of these calls:
+- `glLight*` and `glLightModel*`;
+- `glEnable`/`glDisable` of `GL_LIGHTING`, `GL_LIGHTi`, `GL_COLOR_MATERIAL`, `GL_NORMALIZE` and
+  `GL_RESCALE_NORMAL`;
+- `glShadeModel`, `glColorMask`, `glViewport` and `glPopAttrib`.
+
+They stay as they were after `glMaterial*`, `glColorMaterial`, `glFrontFace`, matrix calls, fog, culling, blending
+and the depth test. The dirty bits 0x01 and 0x20 of context word 0x38F4 gate the validation [D:0x690973F6], and
+`glColorMaterial` sets neither [D:0x691005DE]. Consequences:
+- A `glColorMaterial` mode change alone keeps the sources of the earlier mode [C:zlit/l_cm_d, l_cm_a, l_cm_s,
+  l_cm_e].
+- The separate-specular bits (0x8B04 bit 18, class 0x800 also 0x8B00 bit 4) are set by a lit validation with
+  `GL_SEPARATE_SPECULAR_COLOR` and cleared only by an unlit one [D:0x690231D1, 0x690232D7, 0x69023414, 0x690233F9;
+  C:zlit/l_cm_ad].
+- The colour-material components of the material words are the current colour at the primitive's `glBegin`, for
+  the components the mode tracks then; a component it stops tracking keeps that value [C:zlit2/m_cm_tex, m_tex2,
+  zlitcm/cm_probe0].
+- The rescale factor (1 / |third column of the inverse|) is recomputed only when a changed model-view that is not
+  the identity is validated with `GL_RESCALE_NORMAL` on; it is 0 until then [D:0x6908C99E; C:zlit2/m_rescale_id,
+  m_rescale_s2, zlit/l_rescale].
+- Per-point materials between `glBegin` and `glEnd` send each point as its own draw [C:zlitv/v_lit, zvc/v_lit].
+
+**CiukiOS** (`sis315_emit.c` `sis315_light_validate`, `sis315_render.c`):
+- the same words, derived from Mesa's GL state;
+- the validation runs only after the calls listed above: dispatch wrappers set the pending flag after Mesa's own
+  call, which draws the earlier vertices first;
+- the colour at each `glBegin` is recorded through vbo's vertex format;
+- the ICD's rescale factor and eye-space values, and per-point material draws.
+
+A batch whose model-view is not affine or not invertible is lit by Mesa and drawn unlit. Mesa 6.5.3's
+immediate-mode per-vertex material arrays were broken upstream (all of them aliased the first material); the build
+copy carries upstream's later computation (`third_party/mesa-6.5.3-historical/PATCHES.md` item 57).
+
+**Recorded deviations** (rows `LIT_DEVIATES`):
+- Flat shading: the ICD sends each vertex its own normal and colour; CiukiOS sends the provoking (last) vertex's for
+  every vertex (lead decision 2 of round 9; the chip's provoking vertex is E17) [C:zlit/l_flat, zlitcm/cm_probe21].
+- `glRotatef` about an oblique axis: its model-view words differ from Mesa's by a few ulps. Derived from the
+  vendor's own model-view words, the lighting words are the vendor's (`tests/host/sis315_test.c`, round 9)
+  [C:zlit2/m_mv2_*].
+
+Not copied, and left out of the digest: the ICD keeps the fog words 0x9A54-0x9A5C of other modes, 0x9A00's fog
+bits after `glDisable(GL_FOG)` and 0x8B00 bit 9 after texturing, also without lighting [C:fog2/f_off,
+multitex/mt_unit1_only, zbm/bm_qc, zlit/l_tex]. The verifier refuses that 0x8B00 value.
 
 ## 6. State registers
 
@@ -466,7 +559,8 @@ values and the verifier refuses any other:
 | 0x8A84 | `0x04000000` | `0x84060000` | initialisation and every draw |
 | 0x8A88 | `0x3F800000` | `0x3F800000` | every draw |
 | 0x8A8C, 0x8AA4, 0x8AA8, 0x8AD4, 0x8AD8 | - | `0x40000000`, `0x0000FFFF`, `0`, `0`, `0` | class 0x800 draws |
-| 0x8AE4, 0x8AB4 | `0` | `0` | every draw |
+| 0x8AE4 | `0` | `0` | every draw |
+| 0x8AB4 | `0` | `0` | every unlit draw (lit layouts: Section 5.1) |
 | 0x8B38 | `0x00008000` | `0x00008000` | initialisation |
 | 0x8B90, 0x8B94, 0x8B98 | `0x00F0F0F0`, `0x0000F0F0`, `0xF1111F1F` | `0xFE000000`, `0x0000F0F0`, `0xF1111F1F` | every draw |
 | 0x8B9C, 0x8D78, 0x8D7C, 0x8D80, 0x8E90, 0x9900 | - | `0xFE000031`, `0x3F800000`, `0x42800000`, `0x3F800000`, `0xF8000018`, `0` | class 0x800 draws |
@@ -476,15 +570,10 @@ values and the verifier refuses any other:
 | 0x8D4C, 0x8D50 | `0x18C6A000` | `0x18C6A000` | initialisation |
 | 0x8D60 | `2` | `3` | end and flush sequences |
 | 0x8D98-0x8DAC | - | `0` | class 0x800 texture state |
-| 0x9400 | `0` (initialisation), `0x20` (draws) | `0` | |
+| 0x9400 | `0` (initialisation), `0x20` (unlit draws) | `0` | lit draws: Section 5.1 |
 | 0x9404 | `0x0002A808` (bit 3 clear while culling) | `0x00135008` (same) | every draw |
 | 0x9940, 0x994C, 0x9944, 0x9948 | - | `0x3F800000`, `0x3F800000`, `0`, `0` | class 0x800 initialisation |
-| 0x9A04 | `0xFFFFF000` | same | every draw |
-| 0x9A10, 0x9A14, 0x9A18 | `0x434C0000` (204.0) | same | lighting constants |
-| 0x9A20, 0x9A24, 0x9A28 | `0x424C0000` (51.0) | same | |
-| 0x9A1C, 0x9A2C, 0x9A3C, 0x9A4C | `0x000000FF` | same | |
-| 0x9A30, 0x9A34, 0x9A38, 0x9A40, 0x9A44, 0x9A48, 0x9A50 | `0` | same | |
-| 0x9AA4, 0x9AA8, 0x9AAC | `0x3E4CCCCE` (0.2) | same | light-model ambient |
+| 0x9A04, 0x9A10-0x9AAC | GL's initial lighting state until a program changes it | same | round 9: no longer fixed (Section 5.1); the earlier constants were GL's initial material and light-model ambient, `0x434C0000` = 0.8 * 255 |
 
 The context initialisation block (first dispatch of every context) is a fixed list of 56 (class 0x400)
 and 60 (class 0x800, without 0x8AC0) writes; CiukiOS emits it at the start of every submission from its own table in
@@ -633,15 +722,15 @@ above each, n / 255, bands (n ± 2^-j) / 256 for j = 1..24 around 13 values of n
 values (-3, -1.5, -1, -0.5, -1e-30, -0, 1 + 2^-23, 1.5, 2, 255, 1e30), and the entry paths `glColor4f`,
 `glColor4d`, `glColor4fv`, `glColor3f` (alpha 255), `glColor4ub`/`glColor3ub` (n gives n), points, smooth and
 flat triangles (each vertex keeps its own word), lines and vertex arrays of floats and of unsigned bytes. With
-`GL_LIGHTING` the ICD sends no colour component: it programs the chip's lighting registers (0x9400-0x9AAC,
-0x8B90) and a six-word layout `0x00543210` [C:zvc/v_lit]; CiukiOS lights in Mesa and packs the lit colour with
-the same rule (the verifier does not admit the ICD's lighting registers).
+`GL_LIGHTING` the ICD sends no colour component: it lights on the chip (Section 5.1) with a six-word layout
+`0x00543210` [C:zvc/v_lit]; since round 9 CiukiOS does the same, and packs the vertex colour of a lit vertex only
+with colour material (its seven-word and longer layouts).
 
 CiukiOS (`sis315_vertex_colour`, used by `sis315_render.c` for every vertex): the same constants, the same
 single-precision sum (a volatile float store) and the same unsigned comparisons, on the colour Mesa hands to the
-driver (a three-component colour has alpha 1, which packs to 255). Because Mesa 6.5.3 passes the current colour
-unclamped when lighting is off, a colour below -1 gives 255 as on the ICD; GL would clamp it to 0 (copied as a
-register word value under driver rule 2 and round 6 decision 2; report item). The fog, environment and clear
+driver (a three-component colour has alpha 1, which packs to 255). Round 9, lead decision 1: the colour is first
+clamped to [0, 1] as GL requires (the ICD's own pipeline hands its packer GL-clamped colours; Mesa 6.5.3 passes the
+current colour unclamped when lighting is off), so a colour below -1 packs to 0, not to the packer's 255. The fog, environment and clear
 colours keep their own rules (Sections 6.5, 6.6, 7).
 
 ## 8. Addresses and the VM base
@@ -682,7 +771,15 @@ colours, unpack state, depth, fog, blend, scissor, colour mask, culling, front b
 same batch, a mipmapped and a two-unit state, an invalid raster position, the 1021-value colour sweep bm_qc and the
 same values as vertex colours, vc_points;
 the bitmap cache's first 64 KiB is written after each mark) and zclip (the 3D clear's clip words). Round 8 scenes: zpx_rpos_fb and its control zpx_fb_none (in
-`zs_orders.inc`), and, vendor only, zvc (the vertex colour packer, Section 7.4). The DirectDraw stand-in returns from `Lock` the pixel
+`zs_orders.inc`), and, vendor only, zvc (the vertex colour packer, Section 7.4). Round 9 scenes
+(`tests/host/sis315_vendor/lit_scenes.inc`, shared with the Mesa test, digests in its table `lit_expect`): zlit
+(one lit triangle per lighting state change: lights, attenuation, spots, eight lights, materials, shininess, the
+light-model words, two-sided, separate specular, every colour-material mode, model-views, normalisation and
+rescaling, flat shading, lines, points, fog, a texture, lighting off), zlit2 (20 cutoffs, positions and spot
+directions under four model-views, 64 colour-conversion marks, two-sided with clockwise front faces, rescaling,
+the textured and colour-material layouts, the unlit words after lighting), zlitv (per-point materials) and
+zlitcm (36 probes of the calls that make the ICD validate its lighting words); vendor only, zbig and zbig2 (long
+primitives in every layout: the largest packet). The DirectDraw stand-in returns from `Lock` the pixel
 format the ICD requested at creation (`DDPF_ZBUFFER`, 32 bits for the depth surface), as DirectDraw does.
 Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,
@@ -705,6 +802,8 @@ and 2048, display depth 32 and 16 bits.
 | E9 | the texture pitch: only the base-two logarithm is carried (Section 6.4); CiukiOS uses the vendor display driver's pitch (row bytes rounded up to 16, so at least 16 bytes); that the chip samples pitches of 16 and 32 bytes as the vendor driver programs them is the board check (the harness used 64-byte pitches for every pixel comparison) |
 | E10 | the 24/8 depth field in the stencil layout: the ICD converts the depth buffer to the 32-bit encoding shifted right by two in bits [23:0] at the first stencil use and keeps the layout (Section 6.2), CiukiOS does the same; that the chip compares and writes that field and leaves bits [31:24] to the stencil (the ICD's own read-back decodes [25:0]) is the board check. Round 5 adds the 0x8B0C questions: whether depth is written when 0x8B0C [23:0] is zero and 0x8B04 bit 11 is clear (the ICD's order-dependent shadow sends that after stencil-then-depth enables), and whether the stencil write mask comes from 0x8B0C [31:24] or 0x8B54 [31:24] when they differ (0xFF and 0x33 in `zso_mask/c_don`); the board run draws the zso scenes and reads depth and stencil back |
 | E14 | stencil test with the 32-bit layout (0x8B00 bit 22 with 0x8B08 `0xF08`/`0xF18`), which the ICD sends when the first stencil use happened in `GL_SELECT` [C:zsel/q_sdraw, zpop/r_pop]. Round 6 (lead decision 1): CiukiOS sends the same words and the verifier admits them on the 32-bit depth surface; the host model's reading is that the stencil then lives in bits [31:24] (where the ICD's own CPU pixel path stores it in that layout) over the 26-bit depth field, depth written first. The first board check draws zsel and zpop and reads the depth words back: which bits the chip tests and writes, and whether depth bits 24-25 survive |
+| E16 | the chip's lighting (Section 5.1): the host model evaluates GL's per-vertex lighting equation from the registers as the ICD programs them (eye space from 0x95E0 and 0x9610, materials scaled by 255, light colours in [0, 1], the slots' attenuation and spot words, the source bits of 0x9A00, two-sided selection by orientation) and adds the separate specular colour before texturing; which of these the chip does exactly (per-vertex or per-pixel specular, the clamp points, what 0x8B04 bit 18 and 0x9400 bit 1 select, the use of the +0x54/+0x5C words) is the board check: the first run draws zlit and compares pixels |
+| E17 | the provoking vertex of the chip's flat shading (0x8AE8 bits 30:28 = 3) for unlit and lit primitives: the ICD sends every vertex its own colour and normal, CiukiOS the GL provoking (last) vertex's for every vertex (lead decision 2 of round 9), which gives GL's result whichever vertex the chip takes |
 | E11 | that the transform engine clips primitives crossing the near and far planes (the ICD sends them unclipped, Section 5) and how it treats vertices with w <= 0 |
 | E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
 | E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |

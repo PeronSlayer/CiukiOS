@@ -45,12 +45,14 @@ class SiS315(unittest.TestCase):
                                  capture_output=True, text=True).stdout
             print(out[-6000:], flush=True)
             self.assertIn('sis315: all host checks PASS', out)
-            self.assertEqual(out.count('mutation sweep'), 12)   # round 7: bitmap, textured bitmap, one-past clear
+            self.assertEqual(out.count('mutation sweep'), 14)   # round 7: bitmap, textured bitmap, one-past clear; round 9: lit
             self.assertEqual(out.count('first-use functional test'), 4)
             self.assertEqual(out.count('round 3 scenes'), 2)
             self.assertEqual(out.count('24/8 depth layout (32-bit until the first stencil use'), 2)
             self.assertEqual(out.count('E14 stencil draw in the 32-bit layout admitted'), 2)   # round 6
             self.assertEqual(out.count('round 7 hardware glBitmap (vendor words, verifier, model)'), 2)
+            # round 9: on-chip lighting, its words against the vendor's, the 32868-word packet
+            self.assertEqual(out.count('round 9 on-chip lighting'), 2)
 
     @classmethod
     def setUpClass(cls):
@@ -128,7 +130,13 @@ class SiS315(unittest.TestCase):
         # Nine hardware scenes per class (round 3: fog/clip, stencil/Z24S8, Z32, mipmaps/units/formats;
         # round 4: the 24/8 layout switch; round 7: two bitmap scenes; round 8: the vertex colours,
         # whose colour words the binary checks against the vendor's).
-        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 24)
+        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 26)   # round 9: the lit scene
+        # Round 9: every mark of the shared lighting scenes (tests/host/sis315_vendor/lit_scenes.inc)
+        # carries sisgl.dll's lighting words and lit vertices; the seven recorded deviations are
+        # flat shading (lead decision 2) and the model-view of glRotatef about an oblique axis.
+        self.assertEqual(result.count("lighting: 227 marks match sisgl.dll's lighting words and lit vertices, "
+                                      "7 recorded deviations"), 2)
+        self.assertEqual(len(re.findall(r'lighting \(round 9\) +hw batches +2,', result)), 2)
         self.assertEqual(len(re.findall(r'vertex colours \(round 8\) +hw batches +1,', result)), 2)
         self.assertEqual(len(re.findall(r'hw batches +0, sw batches +[1-9]', result)), 2)
 
@@ -240,10 +248,11 @@ class SiS315(unittest.TestCase):
             self.assertTrue(covered, hex(reg))
         for literal in ('0x168F0000', '0x36800000', '0xB68A0000', '0x968A0005', '0x62100000'):
             self.assertIn(literal, spec)
-        for item in range(1, 15):   # exact-chip items E1-E14 (Section 10)
+        for item in range(1, 18):   # exact-chip items E1-E17 (Section 10)
             self.assertRegex(spec, r'(?m)^\| E%d \|' % item)
         for section in ('### 6.2 Depth, stencil', '### 6.4 Texture registers', '### 6.5 Texture environment',
-                        '### 6.6 Fog', '### 7.2 The 3D clear', '## 11. The first-use functional test'):
+                        '### 6.6 Fog', '### 7.2 The 3D clear', '## 11. The first-use functional test',
+                        '### 5.1 Transform and lighting'):
             self.assertIn(section, spec)
 
 

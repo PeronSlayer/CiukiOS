@@ -9,8 +9,11 @@
 
 #define SIS315_3D_CLASS_325 0x400u
 #define SIS315_3D_CLASS_330 0x800u
-#define SIS315_3D_MAX_WORDS 16384u   /* one copied stream, 64 KiB */
-#define SIS315_3D_MAX_PACKET 3072u   /* vertex words in one packet */
+/* Round 9 (lead decision 3, driver rule 1): the largest vertex packet sisgl.dll sends, 32868 words
+ * (2988 eleven-word lit vertices, docs/design/sis315-3d-commands.md Section 4, captures zbig and
+ * zbig2); one copied stream holds such a packet with its state block (136 KiB). */
+#define SIS315_3D_MAX_WORDS 34816u   /* one copied stream */
+#define SIS315_3D_MAX_PACKET 32868u  /* vertex words in one packet */
 
 struct sis315_3d_surface {
     unsigned offset;   /* video-memory offset, bytes (VM base 0, spec Section 8) */
@@ -37,7 +40,8 @@ struct sis315_3d_vtex {
 };
 struct sis315_3d_vstate {
     uint32_t enable, state, zctl, zaddr, cctl, caddr, clip_y, clip_x, cmask;
-    uint32_t prim, vsize, vmask, vformat, pretransformed;
+    uint32_t prim, vsize, vmask, vformat, vformat_hi, pretransformed;
+    uint32_t light9400, light9a00, light9a04;  /* round 9: spec 5.1 */
     uint32_t comb[2][4];               /* per unit: class 0x400 colour, alpha; class 0x800 two words each */
     uint32_t comb_seen;                /* bit 4*unit + word */
     struct sis315_3d_vtex tex[SIS315_3D_UNITS];

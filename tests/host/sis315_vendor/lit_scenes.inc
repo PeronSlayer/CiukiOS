@@ -1,0 +1,664 @@
+/* SPDX-License-Identifier: MIT
+ * fx-sis315 round 9: the GL lighting scenes, written once and run twice: by the vendor-ICD harness
+ * (sisload_lit.inc; captures pinned by tests/host/test_sis315_vendor.py test_lighting) and by the
+ * CiukiOS renderer inside Mesa 6.5.3 (tests/host/sis315_mesa_test.c). Each scene is one context.
+ * Scene zlit: one lit triangle per mark after a GL lighting state change, so each mark shows the
+ * registers the chip's transform-and-lighting engine receives for that state (every GL value is
+ * distinct, so a register word names the GL parameter it came from); zlit2: the arithmetic of those
+ * words (cutoff cosine, eye-space position and spot direction under model-views, the colour
+ * conversions at their boundaries, two-sided lighting with clockwise front faces, GL_RESCALE_NORMAL,
+ * the lit layouts with textures and colour material, the words an unlit draw keeps after lighting);
+ * zlitv: per-point materials between glBegin and glEnd (the vendor sends each point as its own
+ * draw, as in zvc/v_lit). docs/design/sis315-3d-commands.md Section 5.1.
+ *
+ * The includer provides the GL entry points by their GL names, mark(const char *), LIT_TABLE (the
+ * first parameter of every function here, named tbl), LIT_MTC(unit, s, t) (glMultiTexCoord2fARB)
+ * LIT_ACT(unit) (glActiveTextureARB) and LIT_EXPECT_ERROR(error) (the GL error the previous call
+ * raises; the Mesa test checks it, the vendor harness cannot read it). GL constants are written as numbers because the harness
+ * has no GL headers. CiukiOS-written; it contains no vendor code or data.
+ *
+ * lit_expect: the digest of what sisgl.dll sends in each mark, per class (0x400, 0x800), computed by
+ * lit_digest in test_sis315_vendor.py from the captures and by the Mesa test from CiukiOS's
+ * streams: FNV-1a (32-bit) over, for every 3D vertex packet of the mark in order, the register
+ * words in force (register, value; ascending) of 0x8AAC, 0x8AB0, 0x8AB4, 0x8ADC, 0x8AE0, 0x8B00
+ * (without bit 9), 0x8B04, 0x9400, 0x9610-0x9630, 0x9A00 (without the fog bits 19:17), 0x9A04,
+ * 0x9A10-0x9A50, 0x9AA4-0x9AAC, then 0x9A60-0x9AA0 when two-sided (0x9400 & 9 == 9), then, when lit
+ * (0x8ADC = 1), every word of each slot enabled in 0x9A00 [7:0] (class 0x400: 32 words from 0x9B00 +
+ * 0x80 * slot, class 0x800: 24 words from 0x9B00 + 0x60 * slot), a register never written in the
+ * context being left out, and then the packet's length and words. Words are fed as four
+ * little-endian bytes. Left out: the fog words 0x9A54-0x9A5C, the fog bits of 0x9A00 and 0x8B00
+ * bit 9, which sisgl.dll leaves as earlier draws set them (fog parameters of other modes, the fog
+ * mode after glDisable(GL_FOG), bit 9 after texturing) also without lighting [C:fog2/f_off,
+ * multitex/mt_unit1_only, zbm/bm_qc]; CiukiOS does not copy that (report item R9-4). */
+#define LIT_DEVIATES 1u /* the vendor's words differ from CiukiOS's by a recorded decision */
+struct lit_expect { const char *scene, *mark; uint32_t digest[2]; unsigned flags; };
+static const struct lit_expect lit_expect[] = {
+    {"zlit", "l_none", {0x580dc9edu, 0x52e400bau}, 0},
+    {"zlit", "l_dir0_default", {0x8de22b61u, 0x4361d30au}, 0},
+    {"zlit", "l_dir0", {0xd4f7eb77u, 0x0e6bc33cu}, 0},
+    {"zlit", "l_pos0", {0x1a59cc36u, 0xe4d3dff8u}, 0},
+    {"zlit", "l_att", {0xee7e3064u, 0x5cdd0512u}, 0},
+    {"zlit", "l_spot", {0x067f8ebdu, 0x041cedc3u}, 0},
+    {"zlit", "l_spot_dir", {0xcfc8cc6du, 0xb86d413au}, 0},
+    {"zlit", "l_only0", {0xcfc8cc6du, 0xb86d413au}, 0},
+    {"zlit", "l_only1", {0xb6baa255u, 0x37c617e7u}, 0},
+    {"zlit", "l_only2", {0x3ebae0eeu, 0xc7164b08u}, 0},
+    {"zlit", "l_only3", {0xb674fc4au, 0x3d3cb220u}, 0},
+    {"zlit", "l_only4", {0xbef4ae86u, 0x9eeab8a7u}, 0},
+    {"zlit", "l_only5", {0xd6a79555u, 0x9df04c27u}, 0},
+    {"zlit", "l_only6", {0x449d7b2cu, 0x3da6dfafu}, 0},
+    {"zlit", "l_only7", {0x3c2cbb0cu, 0x7e073666u}, 0},
+    {"zlit", "l_all8", {0x1f3afc8fu, 0x692a3cdbu}, 0},
+    {"zlit", "l_mat", {0x26a187a2u, 0x34321bc1u}, 0},
+    {"zlit", "l_shin0", {0xc919a07du, 0xdfcbd486u}, 0},
+    {"zlit", "l_shin1", {0x09e25af8u, 0x1728b03fu}, 0},
+    {"zlit", "l_shin2", {0xbed69478u, 0x110bc5bfu}, 0},
+    {"zlit", "l_shin3", {0xbd81bf1du, 0x6c2bffe6u}, 0},
+    {"zlit", "l_shin4", {0xb3bb6c1fu, 0x33ad1758u}, 0},
+    {"zlit", "l_shin5", {0xacee8174u, 0x9f914003u}, 0},
+    {"zlit", "l_scene_amb", {0xc085b34bu, 0x6fd4bd74u}, 0},
+    {"zlit", "l_local", {0xdb787e1bu, 0xe4ae1dc4u}, 0},
+    {"zlit", "l_two", {0x3cd4a51du, 0x5b7bcbb6u}, 0},
+    {"zlit", "l_sep", {0x84a54a0du, 0x41dd8472u}, 0},
+    {"zlit", "l_cm_ad", {0x1cdc7370u, 0x45f029aau}, 0},
+    {"zlit", "l_cm_d", {0x1cdc7370u, 0x45f029aau}, 0},
+    {"zlit", "l_cm_a", {0x1cdc7370u, 0x45f029aau}, 0},
+    {"zlit", "l_cm_s", {0x4d98b2deu, 0x8708109cu}, 0},
+    {"zlit", "l_cm_e", {0x0b839dedu, 0x75bff767u}, 0},
+    {"zlit", "l_cm_front", {0x0b839dedu, 0x75bff767u}, 0},
+    {"zlit", "l_mv", {0xfd80d001u, 0x22239127u}, 0},
+    {"zlit", "l_scale", {0x5775cbbdu, 0x92a0ff0fu}, 0},
+    {"zlit", "l_normalize", {0x4c013d1du, 0x5a6c776fu}, 0},
+    {"zlit", "l_rescale", {0x92ca0c14u, 0x8c49fa7au}, 0},
+    {"zlit", "l_flat", {0x54e70459u, 0x53f4ebe6u}, LIT_DEVIATES},
+    {"zlit", "l_lines", {0x990fe317u, 0x0c1521a4u}, 0},
+    {"zlit", "l_points", {0x56b01334u, 0x1e4ac693u}, 0},
+    {"zlit", "l_fog", {0xe694faf1u, 0x10f49dfeu}, 0},
+    {"zlit", "l_tex", {0xf780a525u, 0xd4336002u}, 0},
+    {"zlit", "l_off", {0x909bcbacu, 0xa347256bu}, 0},
+    {"zlit2", "m_cut0", {0xefa109b2u, 0x57ce7274u}, 0},
+    {"zlit2", "m_cut1", {0xeacd72feu, 0xc665cbccu}, 0},
+    {"zlit2", "m_cut2", {0xff7dc767u, 0x55a8ee9du}, 0},
+    {"zlit2", "m_cut3", {0x9c32358eu, 0x9889cab8u}, 0},
+    {"zlit2", "m_cut4", {0xd4150d4du, 0x72753073u}, 0},
+    {"zlit2", "m_cut5", {0xcb3fee65u, 0x6a579cc3u}, 0},
+    {"zlit2", "m_cut6", {0x66cc4423u, 0x5d2c4c81u}, 0},
+    {"zlit2", "m_cut7", {0x3b4cf910u, 0x84f9df8au}, 0},
+    {"zlit2", "m_cut8", {0x28907032u, 0x48e972f4u}, 0},
+    {"zlit2", "m_cut9", {0xb2f1ce68u, 0xa2e66ae6u}, 0},
+    {"zlit2", "m_cut10", {0x3da00639u, 0x9eff7a9fu}, 0},
+    {"zlit2", "m_cut11", {0xfd402b76u, 0x13383374u}, 0},
+    {"zlit2", "m_cut12", {0x57235f83u, 0xdd1e8f01u}, 0},
+    {"zlit2", "m_cut13", {0x3e51970au, 0xa2f82a08u}, 0},
+    {"zlit2", "m_cut14", {0xc2d45739u, 0x38d36fffu}, 0},
+    {"zlit2", "m_cut15", {0x89de20c1u, 0x78973b13u}, 0},
+    {"zlit2", "m_cut16", {0xd8709986u, 0x2636d21cu}, 0},
+    {"zlit2", "m_cut17", {0x27ef2305u, 0x8b618777u}, 0},
+    {"zlit2", "m_cut18", {0xab1b5dcdu, 0x2b38d90bu}, 0},
+    {"zlit2", "m_cut19", {0x812702adu, 0x4cab1cefu}, 0},
+    {"zlit2", "m_dir_cut90", {0xcfc8cc6du, 0xb86d413au}, 0},
+    {"zlit2", "m_dir_cut905", {0xcfc8cc6du, 0xb86d413au}, 0},
+    {"zlit2", "m_mv0_0", {0x976195e5u, 0x5a7c6b6bu}, 0},
+    {"zlit2", "m_mv0_1", {0x87a6103bu, 0x004db3a5u}, 0},
+    {"zlit2", "m_mv0_2", {0x23f110fdu, 0xef20f973u}, 0},
+    {"zlit2", "m_mv0_3", {0x5cf18199u, 0xf4d91d13u}, 0},
+    {"zlit2", "m_mv0_4", {0x3915a1e3u, 0x414b94e1u}, 0},
+    {"zlit2", "m_mv1_0", {0x0e029d0du, 0x03583153u}, 0},
+    {"zlit2", "m_mv1_1", {0x5fab1a05u, 0x2a5062d7u}, 0},
+    {"zlit2", "m_mv1_2", {0x3c978d4bu, 0x6dd83f63u}, 0},
+    {"zlit2", "m_mv1_3", {0xd4e0f60eu, 0x8964373bu}, 0},
+    {"zlit2", "m_mv1_4", {0xf0d52205u, 0x768051cbu}, 0},
+    {"zlit2", "m_mv2_0", {0x07318a56u, 0xa436da94u}, LIT_DEVIATES},
+    {"zlit2", "m_mv2_1", {0xc76caa75u, 0xade565f7u}, LIT_DEVIATES},
+    {"zlit2", "m_mv2_2", {0x01ad63fau, 0xf905d64cu}, LIT_DEVIATES},
+    {"zlit2", "m_mv2_3", {0x1aefec66u, 0x5a85b8e0u}, LIT_DEVIATES},
+    {"zlit2", "m_mv2_4", {0x78178365u, 0x247538dfu}, LIT_DEVIATES},
+    {"zlit2", "m_mv3_0", {0xeef18e9bu, 0xf9428a95u}, 0},
+    {"zlit2", "m_mv3_1", {0x0052e102u, 0xa229a0b4u}, 0},
+    {"zlit2", "m_mv3_2", {0xd58509f7u, 0xc02218a3u}, 0},
+    {"zlit2", "m_mv3_3", {0x159262f6u, 0xadb2f263u}, 0},
+    {"zlit2", "m_mv3_4", {0xe8e22f9au, 0xc32ffbf4u}, 0},
+    {"zlit2", "m_col0", {0x70ddc4f3u, 0x6224eeb0u}, 0},
+    {"zlit2", "m_col1", {0x7af22cc5u, 0xa812b1b6u}, 0},
+    {"zlit2", "m_col2", {0x4abb47fbu, 0x3c79772cu}, 0},
+    {"zlit2", "m_col3", {0x5a1d503cu, 0x3763e8b7u}, 0},
+    {"zlit2", "m_col4", {0x7d1b6288u, 0x08971a33u}, 0},
+    {"zlit2", "m_col5", {0xe80aa2f3u, 0x757a1d6cu}, 0},
+    {"zlit2", "m_col6", {0xe3a71cc6u, 0x9362a369u}, 0},
+    {"zlit2", "m_col7", {0x3ebfbcfbu, 0xed147a7cu}, 0},
+    {"zlit2", "m_col8", {0x0ce384e7u, 0x5851a27cu}, 0},
+    {"zlit2", "m_col9", {0x1d5c83bau, 0x9f650591u}, 0},
+    {"zlit2", "m_col10", {0x75d707a2u, 0x3481469du}, 0},
+    {"zlit2", "m_col11", {0xa8c8ae23u, 0x74c1fe1cu}, 0},
+    {"zlit2", "m_col12", {0x249bdb38u, 0xed8cc823u}, 0},
+    {"zlit2", "m_col13", {0xc7963a1fu, 0x403cc518u}, 0},
+    {"zlit2", "m_col14", {0xb1953284u, 0x7c8262afu}, 0},
+    {"zlit2", "m_col15", {0x30ed6290u, 0x9cbdc0fbu}, 0},
+    {"zlit2", "m_col16", {0xbf6dbf4au, 0xceef7c81u}, 0},
+    {"zlit2", "m_col17", {0x03cd7603u, 0xb2333facu}, 0},
+    {"zlit2", "m_col18", {0x559833f9u, 0xdbd90412u}, 0},
+    {"zlit2", "m_col19", {0xc9f05094u, 0x04cdcfefu}, 0},
+    {"zlit2", "m_col20", {0x6286989fu, 0x4b5532f4u}, 0},
+    {"zlit2", "m_col21", {0xde48ae03u, 0xab34fbe8u}, 0},
+    {"zlit2", "m_col22", {0x47bda409u, 0xce7b7812u}, 0},
+    {"zlit2", "m_col23", {0x3d317c84u, 0x64984e23u}, 0},
+    {"zlit2", "m_col24", {0xf2d09ce3u, 0xf9b6e814u}, 0},
+    {"zlit2", "m_col25", {0x30d4c869u, 0x3d8657beu}, 0},
+    {"zlit2", "m_col26", {0x829a348fu, 0x1f359aa8u}, 0},
+    {"zlit2", "m_col27", {0x66706766u, 0x5612d9adu}, 0},
+    {"zlit2", "m_col28", {0x1bbc0a49u, 0x74f8f9dau}, 0},
+    {"zlit2", "m_col29", {0x20ffedb2u, 0x289351b9u}, 0},
+    {"zlit2", "m_col30", {0x295ce90du, 0x86f0c6cau}, 0},
+    {"zlit2", "m_col31", {0x94e94e26u, 0xa43cdf3du}, 0},
+    {"zlit2", "m_col32", {0xd85bd428u, 0x67cd824bu}, 0},
+    {"zlit2", "m_col33", {0x5a37195eu, 0xda72be7du}, 0},
+    {"zlit2", "m_col34", {0x77134b98u, 0x48936c8bu}, 0},
+    {"zlit2", "m_col35", {0xe3abeaacu, 0x6797f38bu}, 0},
+    {"zlit2", "m_col36", {0x26cf9407u, 0x94174ac8u}, 0},
+    {"zlit2", "m_col37", {0xa889c924u, 0x198b9b63u}, 0},
+    {"zlit2", "m_col38", {0x6394ff5bu, 0x7797d158u}, 0},
+    {"zlit2", "m_col39", {0xcd6b52a1u, 0x4c68f346u}, 0},
+    {"zlit2", "m_col40", {0xe0ae4ac5u, 0x3e8cca8eu}, 0},
+    {"zlit2", "m_col41", {0x4a005e08u, 0x566f0503u}, 0},
+    {"zlit2", "m_col42", {0xa6e5f237u, 0x0422cb48u}, 0},
+    {"zlit2", "m_col43", {0x74d84ba4u, 0x70605857u}, 0},
+    {"zlit2", "m_col44", {0xc3dcb583u, 0x96043df8u}, 0},
+    {"zlit2", "m_col45", {0x02bcc844u, 0xae74465bu}, 0},
+    {"zlit2", "m_col46", {0x59ca3dbfu, 0x3ec56324u}, 0},
+    {"zlit2", "m_col47", {0xb51972a7u, 0xedced5e4u}, 0},
+    {"zlit2", "m_col48", {0x24cd930bu, 0x04af3468u}, 0},
+    {"zlit2", "m_col49", {0x57ef2d66u, 0x481d693du}, 0},
+    {"zlit2", "m_col50", {0xb7e03cc1u, 0xb1fd1f42u}, 0},
+    {"zlit2", "m_col51", {0xa9b0e91eu, 0xcdb9f7a5u}, 0},
+    {"zlit2", "m_col52", {0x9c1e5826u, 0xbe213a9du}, 0},
+    {"zlit2", "m_col53", {0x2ca50759u, 0x25c93886u}, 0},
+    {"zlit2", "m_col54", {0x3edd342au, 0xa0eb17f1u}, 0},
+    {"zlit2", "m_col55", {0x11640148u, 0x77d0ae63u}, 0},
+    {"zlit2", "m_col56", {0x4152e4acu, 0x09b0a723u}, 0},
+    {"zlit2", "m_col57", {0x839d1c9cu, 0x652b8a17u}, 0},
+    {"zlit2", "m_col58", {0xb3220cb7u, 0xacb7552cu}, 0},
+    {"zlit2", "m_col59", {0xfb4650d5u, 0x79ee218au}, 0},
+    {"zlit2", "m_col60", {0x28fd0e35u, 0xe7fc754au}, 0},
+    {"zlit2", "m_col61", {0xb0167dfdu, 0xcf4a77b6u}, 0},
+    {"zlit2", "m_col62", {0x111b9f66u, 0x4282cd69u}, 0},
+    {"zlit2", "m_col63", {0xb80de97au, 0x8be07c61u}, 0},
+    {"zlit2", "m_two_cw", {0xbfe14e4bu, 0x1f1d0441u}, 0},
+    {"zlit2", "m_rescale_id", {0x57855b4du, 0x423c6da7u}, 0},
+    {"zlit2", "m_rescale_s2", {0xde2de488u, 0xa2cee96au}, 0},
+    {"zlit2", "m_norescale_s2", {0x98e83208u, 0x34c5a2eau}, 0},
+    {"zlit2", "m_cm_tex", {0xdad5e70au, 0x180a59d4u}, 0},
+    {"zlit2", "m_tex2", {0xcf15e5ccu, 0x15675624u}, 0},
+    {"zlit2", "m_cm_tex2", {0x149c7448u, 0xe7f33520u}, 0},
+    {"zlit2", "m_lit_before_off", {0x97618aecu, 0x0df3b382u}, 0},
+    {"zlit2", "m_off_after", {0x91369f02u, 0x58ad6735u}, 0},
+    {"zlit2", "m_cm_d_fresh", {0x59e7b277u, 0x0aaa7ea9u}, 0},
+    {"zlit2", "m_off_after_cm", {0x12ab8405u, 0x97547946u}, 0},
+    {"zlitv", "v_lit", {0xb5832be3u, 0xbdcb8913u}, 0},
+    {"zlitv", "v_lit_pos", {0xcdf750cfu, 0x303e8aebu}, 0},
+    {"zlitcm", "cm_base0", {0xf879c56du, 0x16e24e43u}, 0},
+    {"zlitcm", "cm_probe0", {0x0b48f035u, 0x8495e8fbu}, 0},
+    {"zlitcm", "cm_base1", {0x796b6ac5u, 0xa3c7498bu}, 0},
+    {"zlitcm", "cm_probe1", {0xee95a058u, 0x186d6b92u}, 0},
+    {"zlitcm", "cm_base2", {0x0d84ad10u, 0x38319deau}, 0},
+    {"zlitcm", "cm_probe2", {0xff1f34a7u, 0xe555a059u}, 0},
+    {"zlitcm", "cm_base3", {0xd1719620u, 0xe80048bau}, 0},
+    {"zlitcm", "cm_probe3", {0x388cb6afu, 0x47344e91u}, 0},
+    {"zlitcm", "cm_base4", {0xd1719620u, 0xe80048bau}, 0},
+    {"zlitcm", "cm_probe4", {0x85215207u, 0xebff9a41u}, 0},
+    {"zlitcm", "cm_base5", {0xd1d0cbb8u, 0xe740b02au}, 0},
+    {"zlitcm", "cm_probe5", {0xef36a2e6u, 0x590de7ccu}, 0},
+    {"zlitcm", "cm_base6", {0xd1d0cbb8u, 0xe740b02au}, 0},
+    {"zlitcm", "cm_probe6", {0xef36a2e6u, 0x590de7ccu}, 0},
+    {"zlitcm", "cm_base7", {0xd1d0cbb8u, 0xe740b02au}, 0},
+    {"zlitcm", "cm_probe7", {0xb868aaaeu, 0x1b8b8638u}, 0},
+    {"zlitcm", "cm_base8", {0xd9c4e5ecu, 0xcf9a316au}, 0},
+    {"zlitcm", "cm_probe8", {0x34644787u, 0xcb2b8f35u}, 0},
+    {"zlitcm", "cm_base9", {0xd9c4e5ecu, 0xcf9a316au}, 0},
+    {"zlitcm", "cm_probe9", {0xae92604du, 0x33b77697u}, 0},
+    {"zlitcm", "cm_base10", {0xd9c4e5ecu, 0xcf9a316au}, 0},
+    {"zlitcm", "cm_probe10", {0x2626eb5du, 0x83e52f4bu}, 0},
+    {"zlitcm", "cm_base11", {0xd9c4e5ecu, 0xcf9a316au}, 0},
+    {"zlitcm", "cm_probe11", {0x57b5245eu, 0x0fcca708u}, 0},
+    {"zlitcm", "cm_base12", {0xd9c4e5ecu, 0xcf9a316au}, 0},
+    {"zlitcm", "cm_probe12", {0xcb255aacu, 0x9b7d73eeu}, 0},
+    {"zlitcm", "cm_base13", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe13", {0x429e2e5bu, 0xfc4ca02du}, 0},
+    {"zlitcm", "cm_base14", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe14", {0xd3a8cbb6u, 0x4fc28110u}, 0},
+    {"zlitcm", "cm_base15", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe15", {0xdfd3ff6cu, 0x6a702cc2u}, 0},
+    {"zlitcm", "cm_base16", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe16", {0x7bdb5d7cu, 0x1ac4e832u}, 0},
+    {"zlitcm", "cm_base17", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe17", {0xc555d5d3u, 0xdb577871u}, 0},
+    {"zlitcm", "cm_base18", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe18", {0x92b02322u, 0x4477fe14u}, 0},
+    {"zlitcm", "cm_base19", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe19", {0x2d591a47u, 0x80d822b5u}, 0},
+    {"zlitcm", "cm_base20", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe20", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_base21", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe21", {0xbbeb1642u, 0xb3bee394u}, LIT_DEVIATES},
+    {"zlitcm", "cm_base22", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe22", {0xbbeb1642u, 0x7850f874u}, 0},
+    {"zlitcm", "cm_base23", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe23", {0xbbeb1642u, 0x7850f874u}, 0},
+    {"zlitcm", "cm_base24", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe24", {0xf3a40318u, 0xbba7f60eu}, 0},
+    {"zlitcm", "cm_base25", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe25", {0x255b9348u, 0x6c86806eu}, 0},
+    {"zlitcm", "cm_base26", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe26", {0x56693a06u, 0x963c9ca0u}, 0},
+    {"zlitcm", "cm_base27", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe27", {0xd3462bc8u, 0x1fe400feu}, 0},
+    {"zlitcm", "cm_base28", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe28", {0xbbeb1642u, 0x7850f874u}, 0},
+    {"zlitcm", "cm_base29", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe29", {0x072ba6b0u, 0xaf73ca2eu}, 0},
+    {"zlitcm", "cm_base30", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe30", {0x9e480a82u, 0x65b08934u}, 0},
+    {"zlitcm", "cm_base31", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe31", {0xbbeb1642u, 0x7850f874u}, 0},
+    {"zlitcm", "cm_base32", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe32", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_base33", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe33", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_base34", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe34", {0xbbeb1642u, 0x7850f874u}, 0},
+    {"zlitcm", "cm_base35", {0x43349d80u, 0x5f1e3066u}, 0},
+    {"zlitcm", "cm_probe35", {0xbbeb1642u, 0x7850f874u}, 0},
+};
+
+/* Every computed GL value is rounded to single precision after each operation, so the i386 harness
+ * (x87, which evaluates float expressions in extended precision) and the host Mesa test (SSE) pass
+ * the drivers the same floats. */
+static float lit_r(float x)
+{
+    volatile float v = x;
+    return v;
+}
+static void lit_tri(LIT_TABLE)
+{
+    (void)tbl;
+    glBegin(4);
+    glColor4f(0.75f, 0.5f, 0.25f, 0.625f); glNormal3f(0.6f, 0.0f, 0.8f); glVertex3f(-0.5f, -0.5f, 0.25f);
+    glColor4f(0.25f, 0.75f, 0.5f, 0.375f); glNormal3f(0.0f, 0.6f, 0.8f); glVertex3f(0.5f, -0.5f, 0.0f);
+    glColor4f(0.5f, 0.25f, 0.75f, 0.875f); glNormal3f(0.0f, 0.0f, 1.0f); glVertex3f(0.0f, 0.5f, -0.25f);
+    glEnd();
+}
+static void lit_v4(LIT_TABLE, int light, int pname, float a, float b, float c, float d)
+{
+    (void)tbl;
+    float v[4] = {a, b, c, d};
+    glLightfv(0x4000 + light, pname, v);
+}
+static void mat_v4(LIT_TABLE, int face, int pname, float a, float b, float c, float d)
+{
+    (void)tbl;
+    float v[4] = {a, b, c, d};
+    glMaterialfv(face, pname, v);
+}
+/* Light l with parameters derived from l, so the per-light register block can be located. */
+static void lit_light(LIT_TABLE, int l, int positional)
+{
+    (void)tbl;
+    float k = (float)(l + 1) / 16.0f;
+    lit_v4(tbl, l, 0x1200, 0.0625f + k, 0.125f + k, 0.1875f + k, 0.25f + k);   /* ambient */
+    lit_v4(tbl, l, 0x1201, 0.3125f + k, 0.375f + k, 0.4375f + k, 0.5f + k);    /* diffuse */
+    lit_v4(tbl, l, 0x1202, 0.5625f + k, 0.625f + k, 0.6875f + k, 0.75f + k);   /* specular */
+    lit_v4(tbl, l, 0x1203, 1.0f + k, 2.0f + k, 3.0f + k, positional ? 1.0f : 0.0f); /* position */
+    glEnable(0x4000 + l);
+}
+static void lit_reset(LIT_TABLE)
+{
+    (void)tbl;
+    static const float amb[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+    for (int l = 0; l < 8; l++) glDisable(0x4000 + l);
+    glLightModelfv(0x0B53, amb);
+    glLightModeli(0x0B51, 0); glLightModeli(0x0B52, 0); glLightModeli(0x81F8, 0x81F9);
+    mat_v4(tbl, 0x0408, 0x1200, 0.2f, 0.2f, 0.2f, 1.0f);
+    mat_v4(tbl, 0x0408, 0x1201, 0.8f, 0.8f, 0.8f, 1.0f);
+    mat_v4(tbl, 0x0408, 0x1202, 0.0f, 0.0f, 0.0f, 1.0f);
+    mat_v4(tbl, 0x0408, 0x1600, 0.0f, 0.0f, 0.0f, 1.0f);
+    glMaterialf(0x0408, 0x1601, 0.0f);
+    glDisable(0x0B57); glDisable(0x0BA1); glDisable(0x803A);
+    glMatrixMode(0x1700); glLoadIdentity();
+}
+static int run_lit(LIT_TABLE, const char *scene)
+{
+    (void)tbl;
+    if (strcmp(scene, "zlit")) return 0;
+    glEnable(0x0B50);
+    mark("l_none"); lit_tri(tbl); glFinish();
+    mark("l_dir0_default"); glEnable(0x4000); lit_tri(tbl); glFinish();
+    glDisable(0x4000);
+    mark("l_dir0"); lit_light(tbl, 0, 0); lit_tri(tbl); glFinish();
+    mark("l_pos0"); lit_light(tbl, 0, 1); lit_tri(tbl); glFinish();
+    mark("l_att"); glLightf(0x4000, 0x1207, 2.0f); glLightf(0x4000, 0x1208, 0.5f); glLightf(0x4000, 0x1209, 0.25f);
+    lit_tri(tbl); glFinish();
+    mark("l_spot"); lit_v4(tbl, 0, 0x1204, 0.0f, 0.0f, -1.0f, 0.0f); glLightf(0x4000, 0x1206, 45.0f);
+    glLightf(0x4000, 0x1205, 8.0f); lit_tri(tbl); glFinish();
+    mark("l_spot_dir"); lit_light(tbl, 0, 0); lit_tri(tbl); glFinish();
+    lit_reset(tbl);
+    for (int l = 0; l < 8; l++) {
+        char name[32]; snprintf(name, sizeof name, "l_only%d", l);
+        lit_reset(tbl);
+        mark(name); lit_light(tbl, l, l & 1); lit_tri(tbl); glFinish();
+    }
+    lit_reset(tbl);
+    mark("l_all8"); for (int l = 0; l < 8; l++) lit_light(tbl, l, l & 1); lit_tri(tbl); glFinish();
+    lit_reset(tbl);
+    lit_light(tbl, 0, 0);
+    mark("l_mat");
+    mat_v4(tbl, 0x0408, 0x1200, 0.03125f, 0.0625f, 0.09375f, 0.125f);
+    mat_v4(tbl, 0x0408, 0x1201, 0.15625f, 0.1875f, 0.21875f, 0.25f);
+    mat_v4(tbl, 0x0408, 0x1202, 0.28125f, 0.3125f, 0.34375f, 0.375f);
+    mat_v4(tbl, 0x0408, 0x1600, 0.40625f, 0.4375f, 0.46875f, 0.5f);
+    glMaterialf(0x0408, 0x1601, 10.0f);
+    lit_tri(tbl); glFinish();
+    {
+        static const float shin[] = {0.0f, 1.0f, 0.5f, 5.0f, 64.0f, 128.0f};
+        for (unsigned i = 0; i < sizeof shin / sizeof shin[0]; i++) {
+            char name[32]; snprintf(name, sizeof name, "l_shin%u", i);
+            mark(name); glMaterialf(0x0408, 0x1601, shin[i]); lit_tri(tbl); glFinish();
+        }
+    }
+    {
+        static const float amb[4] = {0.3f, 0.4f, 0.5f, 0.6f};
+        mark("l_scene_amb"); glLightModelfv(0x0B53, amb); lit_tri(tbl); glFinish();
+    }
+    mark("l_local"); glLightModeli(0x0B51, 1); lit_tri(tbl); glFinish();
+    glLightModeli(0x0B51, 0);
+    mark("l_two"); glLightModeli(0x0B52, 1);
+    mat_v4(tbl, 0x0405, 0x1201, 0.9f, 0.1f, 0.2f, 0.3f); lit_tri(tbl); glFinish();
+    glLightModeli(0x0B52, 0);
+    mark("l_sep"); glLightModeli(0x81F8, 0x81FA); lit_tri(tbl); glFinish();
+    glLightModeli(0x81F8, 0x81F9);
+    lit_reset(tbl);
+    lit_light(tbl, 0, 1);
+    {
+        static const int modes[] = {0x1602, 0x1201, 0x1200, 0x1202, 0x1600};
+        static const char *names[] = {"l_cm_ad", "l_cm_d", "l_cm_a", "l_cm_s", "l_cm_e"};
+        glEnable(0x0B57);
+        for (unsigned i = 0; i < 5; i++) {
+            mark(names[i]); glColorMaterial(0x0408, modes[i]); lit_tri(tbl); glFinish();
+        }
+        mark("l_cm_front"); glColorMaterial(0x0404, 0x1602); lit_tri(tbl); glFinish();
+        glDisable(0x0B57); glColorMaterial(0x0408, 0x1602);
+    }
+    lit_reset(tbl);
+    mark("l_mv"); glMatrixMode(0x1700); glLoadIdentity(); glTranslatef(0.25f, -0.125f, -0.5f);
+    glRotatef(30.0f, 0.0f, 0.0f, 1.0f); lit_light(tbl, 0, 1); lit_tri(tbl); glFinish();
+    mark("l_scale"); glScalef(2.0f, 0.5f, 1.5f); lit_tri(tbl); glFinish();
+    mark("l_normalize"); glEnable(0x0BA1); lit_tri(tbl); glFinish();
+    glDisable(0x0BA1);
+    mark("l_rescale"); glEnable(0x803A); lit_tri(tbl); glFinish();
+    lit_reset(tbl);
+    lit_light(tbl, 0, 0);
+    mark("l_flat"); glShadeModel(0x1D00); lit_tri(tbl); glFinish();
+    glShadeModel(0x1D01);
+    mark("l_lines"); glBegin(1);
+    glNormal3f(0.6f, 0.0f, 0.8f); glVertex3f(-0.5f, 0.0f, 0.0f); glNormal3f(0.0f, 0.0f, 1.0f); glVertex3f(0.5f, 0.0f, 0.0f);
+    glEnd(); glFinish();
+    mark("l_points"); glBegin(0); glNormal3f(0.0f, 0.6f, 0.8f); glVertex3f(0.0f, 0.0f, 0.0f); glEnd(); glFinish();
+    {
+        float c[4] = {0.25f, 0.5f, 0.75f, 1};
+        glEnable(0x0B60); glFogfv(0x0B66, c); glFogi(0x0B65, 0x2601); glFogf(0x0B63, 1.0f); glFogf(0x0B64, 5.0f);
+        mark("l_fog"); lit_tri(tbl); glFinish();
+        glDisable(0x0B60);
+    }
+    {
+        static uint32_t texels[16];
+        unsigned t;
+        for (int i = 0; i < 16; i++) texels[i] = 0xFF000000u | (uint32_t)i * 0x00101010u;
+        glGenTextures(1, &t); glBindTexture(0x0DE1, (int)t);
+        glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+        glTexImage2D(0x0DE1, 0, 4, 4, 4, 0, 0x1908, 0x1401, texels);
+        glEnable(0x0DE1);
+        mark("l_tex"); glBegin(4);
+        glTexCoord2f(0, 0); glNormal3f(0.6f, 0.0f, 0.8f); glVertex3f(-0.5f, -0.5f, 0);
+        glTexCoord2f(1, 0); glNormal3f(0.0f, 0.6f, 0.8f); glVertex3f(0.5f, -0.5f, 0);
+        glTexCoord2f(0, 1); glNormal3f(0.0f, 0.0f, 1.0f); glVertex3f(0, 0.5f, 0);
+        glEnd(); glFinish();
+        glDisable(0x0DE1);
+    }
+    mark("l_off"); glDisable(0x0B50); lit_tri(tbl); glFinish();
+    return 1;
+}
+/* Round 9, zlit2: the arithmetic of the words zlit located (cutoff cosine, eye-space position and
+ * spot direction under a model-view, colour conversions at their boundaries, the lit layouts with
+ * textures and colour material, GL_RESCALE_NORMAL). */
+static int run_lit2(LIT_TABLE, const char *scene)
+{
+    (void)tbl;
+    static const float cut[] = {0.0f, 1.0f, 7.5f, 10.0f, 22.5f, 30.0f, 33.3f, 45.0f, 60.0f, 72.0f, 89.0f, 89.99f,
+                                90.0f, 0.1f, 5.0f, 12.345f, 37.0f, 53.0f, 66.6f, 81.0f};
+    char name[48];
+    if (strcmp(scene, "zlit2")) return 0;
+    glEnable(0x0B50);
+    lit_reset(tbl);
+    for (unsigned i = 0; i < sizeof cut / sizeof cut[0]; i++) {
+        snprintf(name, sizeof name, "m_cut%u", i);
+        lit_light(tbl, 0, 1); glLightf(0x4000, 0x1206, cut[i]);
+        mark(name); lit_tri(tbl); glFinish();
+    }
+    /* a directional light with a cutoff of 90 (dropped), then 90.5 (refused: the cutoff stays 90) */
+    glLightf(0x4000, 0x1206, 90.0f); lit_light(tbl, 0, 0);
+    mark("m_dir_cut90"); lit_tri(tbl); glFinish();
+    glLightf(0x4000, 0x1206, 90.5f);
+    LIT_EXPECT_ERROR(0x0501); /* GL_INVALID_VALUE: the ICD too keeps the cutoff of 90 (no enable bit) */
+    mark("m_dir_cut905"); lit_tri(tbl); glFinish();
+    glLightf(0x4000, 0x1206, 180.0f);
+    /* positions and spot directions under model-views; the light is specified under each */
+    {
+        static const float pos[][4] = {{1.0f, 2.0f, 3.0f, 1.0f}, {0.3f, -0.7f, 0.11f, 1.0f}, {-2.5f, 0.125f, 9.0f, 0.0f},
+                                       {0.1f, 0.2f, 0.3f, 0.0f}, {5.0f, -3.0f, 1.0f, 2.0f}};
+        static const float dir[][3] = {{0.0f, 0.0f, -1.0f}, {0.3f, 0.4f, -0.5f}, {1.0f, -2.0f, 0.25f}, {-0.1f, 0.0f, 0.7f},
+                                       {0.6f, 0.6f, 0.6f}};
+        for (unsigned m = 0; m < 4; m++) {
+            for (unsigned i = 0; i < 5; i++) {
+                glMatrixMode(0x1700); glLoadIdentity();
+                if (m == 1) { glTranslatef(0.25f, -0.125f, -0.5f); glRotatef(30.0f, 0.0f, 0.0f, 1.0f); }
+                if (m == 2) { glRotatef(17.0f, 0.3f, 0.5f, 0.8f); glScalef(1.5f, 0.75f, 2.0f); glTranslatef(0.1f, 0.2f, -0.3f); }
+                if (m == 3) { glScalef(2.0f, 2.0f, 2.0f); glRotatef(-41.0f, 1.0f, 0.0f, 0.0f); }
+                lit_v4(tbl, 0, 0x1203, pos[i][0], pos[i][1], pos[i][2], pos[i][3]);
+                lit_v4(tbl, 0, 0x1204, dir[i][0], dir[i][1], dir[i][2], 0.0f);
+                glLightf(0x4000, 0x1206, pos[i][3] != 0.0f ? 30.0f : 180.0f);
+                snprintf(name, sizeof name, "m_mv%u_%u", m, i);
+                mark(name); lit_tri(tbl); glFinish();
+            }
+        }
+        glMatrixMode(0x1700); glLoadIdentity();
+    }
+    /* colour conversions: light colours (any range), scene ambient, materials and their alphas */
+    lit_reset(tbl);
+    lit_light(tbl, 0, 0);
+    for (unsigned k = 0; k < 64; k++) {
+        float a = lit_r((float)(k * 4 + 1) / 255.0f), b = lit_r(lit_r((float)k * 0.0377f) - 0.6f);
+        float c = nextafterf(lit_r((float)(k * 4) / 255.0f), 2.0f), d = lit_r(lit_r((float)k / 7.0f) - 2.0f);
+        float e = nextafterf(lit_r((float)(k * 4 + 3) / 255.0f), -1.0f);
+        lit_v4(tbl, 0, 0x1200, b, c, d, a);
+        lit_v4(tbl, 0, 0x1201, a, e, b, d);
+        lit_v4(tbl, 0, 0x1202, d, a, e, c);
+        { float amb[4] = {e, b, a, c}; glLightModelfv(0x0B53, amb); }
+        mat_v4(tbl, 0x0408, 0x1200, c, d, a, e);
+        mat_v4(tbl, 0x0408, 0x1201, e, a, b, a);
+        mat_v4(tbl, 0x0408, 0x1202, a, b, c, e);
+        mat_v4(tbl, 0x0408, 0x1600, b, e, d, c);
+        glMaterialf(0x0408, 0x1601, (float)k * 2.03f);
+        snprintf(name, sizeof name, "m_col%u", k);
+        mark(name); lit_tri(tbl); glFinish();
+    }
+    lit_reset(tbl);
+    lit_light(tbl, 0, 1);
+    /* two-sided with GL_CW front faces */
+    glLightModeli(0x0B52, 1); glFrontFace(0x0900);
+    mat_v4(tbl, 0x0404, 0x1201, 0.1f, 0.2f, 0.3f, 0.4f); mat_v4(tbl, 0x0405, 0x1201, 0.9f, 0.8f, 0.7f, 0.6f);
+    mark("m_two_cw"); lit_tri(tbl); glFinish();
+    glFrontFace(0x0901); glLightModeli(0x0B52, 0);
+    lit_reset(tbl);
+    lit_light(tbl, 0, 1);
+    /* rescale: identity, uniform scale, non-uniform scale */
+    glEnable(0x803A);
+    mark("m_rescale_id"); lit_tri(tbl); glFinish();
+    glScalef(2.0f, 2.0f, 2.0f);
+    mark("m_rescale_s2"); lit_tri(tbl); glFinish();
+    glDisable(0x803A);
+    mark("m_norescale_s2"); lit_tri(tbl); glFinish();
+    glLoadIdentity();
+    /* layouts: colour material with a texture, two textures, two textures with colour material */
+    {
+        static uint32_t texels[16];
+        unsigned t[2];
+        for (int i = 0; i < 16; i++) texels[i] = 0xFF000000u | (uint32_t)i * 0x00101010u;
+        glGenTextures(2, t);
+        for (int u = 0; u < 2; u++) {
+            LIT_ACT(0x84C0 + u);
+            glBindTexture(0x0DE1, (int)t[u]);
+            glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+            glTexImage2D(0x0DE1, 0, 4, 4, 4, 0, 0x1908, 0x1401, texels);
+        }
+        LIT_ACT(0x84C0); glEnable(0x0DE1);
+        glEnable(0x0B57);
+        mark("m_cm_tex"); glBegin(4);
+        for (int k = 0; k < 3; k++) {
+            glColor4f(0.25f * k, 0.5f, 0.75f, 1.0f); glTexCoord2f((float)k, 0.5f); glNormal3f(0.0f, 0.6f, 0.8f);
+            glVertex3f(k == 1 ? 0.5f : -0.5f, k == 2 ? 0.5f : -0.5f, 0);
+        }
+        glEnd(); glFinish();
+        glDisable(0x0B57);
+        LIT_ACT(0x84C1); glEnable(0x0DE1);
+        mark("m_tex2"); glBegin(4);
+        for (int k = 0; k < 3; k++) {
+            LIT_MTC(0x84C0, (float)k, 0.25f); LIT_MTC(0x84C1, 0.5f, (float)k); glNormal3f(0.6f, 0.0f, 0.8f);
+            glVertex3f(k == 1 ? 0.5f : -0.5f, k == 2 ? 0.5f : -0.5f, 0);
+        }
+        glEnd(); glFinish();
+        glEnable(0x0B57);
+        mark("m_cm_tex2"); glBegin(4);
+        for (int k = 0; k < 3; k++) {
+            glColor4f(0.5f, 0.25f * k, 0.75f, 0.5f); LIT_MTC(0x84C0, (float)k, 0.25f); LIT_MTC(0x84C1, 0.5f, (float)k);
+            glNormal3f(0.6f, 0.0f, 0.8f); glVertex3f(k == 1 ? 0.5f : -0.5f, k == 2 ? 0.5f : -0.5f, 0);
+        }
+        glEnd(); glFinish();
+        glDisable(0x0B57);
+        glDisable(0x0DE1); LIT_ACT(0x84C0); glDisable(0x0DE1);
+    }
+    /* unlit draws after lighting: the words the ICD leaves in 0x9400/0x9A00/0x9A04 */
+    lit_reset(tbl);
+    lit_light(tbl, 0, 0); lit_light(tbl, 2, 1);
+    glLightModeli(0x0B51, 1); glEnable(0x0BA1);
+    mark("m_lit_before_off"); lit_tri(tbl); glFinish();
+    glDisable(0x0B50);
+    mark("m_off_after"); lit_tri(tbl); glFinish();
+    glEnable(0x0B57); glEnable(0x0B50); glColorMaterial(0x0408, 0x1201);
+    mark("m_cm_d_fresh"); lit_tri(tbl); glFinish();
+    glDisable(0x0B50);
+    mark("m_off_after_cm"); lit_tri(tbl); glFinish();
+    return 1;
+}
+/* zlitv: glMaterialfv between glBegin and glEnd on points, as zvc/v_lit (emission (v, v, v, 1) and
+ * diffuse (0, 0, 0, v) per point, the default normal), with GL's initial light 0 and with a
+ * positional light; the values are the steps k / 16, values around 0.25/0.5/0.75 and out of range. */
+static int run_litv(LIT_TABLE, const char *scene)
+{
+    static const float vals[] = {0.0f, 0.0625f, 0.125f, 0.1875f, 0.25f, 0.3125f, 0.375f, 0.4375f, 0.5f, 0.5625f,
+                                 0.625f, 0.6875f, 0.75f, 0.8125f, 0.875f, 0.9375f, 1.0f, 0.24999999f, 0.50000006f,
+                                 0.7500005f, 0.0039215689f, 0.99607843f, -0.5f, -1.5f, 1.5f, 2.0f};
+    if (strcmp(scene, "zlitv")) return 0;
+    glEnable(0x0B50);
+    for (unsigned pass = 0; pass < 2; pass++) {
+        lit_reset(tbl);
+        if (pass) lit_light(tbl, 0, 1);
+        else glEnable(0x4000);
+        mark(pass ? "v_lit_pos" : "v_lit");
+        glBegin(0);
+        for (unsigned i = 0; i < sizeof vals / sizeof vals[0]; i++) {
+            float v = vals[i], e[4] = {v, v, v, 1}, d[4] = {0, 0, 0, v};
+            glMaterialfv(0x0408, 0x1600, e); glMaterialfv(0x0408, 0x1201, d);
+            glVertex3f(lit_r(lit_r((float)i / 32.0f) - 0.4f), 0.1f * (float)pass, 0);
+        }
+        glEnd(); glFinish();
+    }
+    glDisable(0x0B50);
+    return 1;
+}
+/* zlitcm: which GL calls between glColorMaterial and a draw make sisgl.dll take the new mode (it
+ * keeps the colour-material sources of its last lighting validation, Section 5.1). Each probe k: a
+ * draw with GL_AMBIENT_AND_DIFFUSE after a light-colour change (which validates), glColorMaterial
+ * (GL_DIFFUSE), the probed call (a real state change), a draw; then the change is undone. */
+static void cm_probe(LIT_TABLE, unsigned k, int undo)
+{
+    float a[4] = {0.5f, 0.25f, 0.125f, 1.0f}, z[4] = {0.0f, 0.0f, 0.0f, 1.0f}, d[4] = {0.3125f, 0.375f, 0.4375f, 0.5f};
+    float p0[4] = {1.0f, 2.0f, 3.0f, 1.0f}, p1[4] = {-1.0f, 0.5f, 2.0f, 1.0f}, sd[4] = {0.0f, 0.0f, -1.0f, 0.0f};
+    float sd1[4] = {0.0f, -1.0f, 0.0f, 0.0f}, sp[4] = {0.5625f, 0.625f, 0.6875f, 0.75f}, am[4] = {0.0625f, 0.125f, 0.1875f, 0.25f};
+    float ma[4] = {0.2f, 0.2f, 0.2f, 1.0f}, ms[4] = {0.0f, 0.0f, 0.0f, 1.0f}, mam[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+    switch (k) {
+    case 0: break;
+    case 1: lit_v4(tbl, 0, 0x1200, undo ? am[0] : 0.5f, am[1], am[2], am[3]); break;      /* light ambient */
+    case 2: lit_v4(tbl, 0, 0x1202, undo ? sp[0] : 0.1f, sp[1], sp[2], sp[3]); break;      /* light specular */
+    case 3: lit_v4(tbl, 0, 0x1201, undo ? d[0] : 0.9f, d[1], d[2], d[3]); break;          /* light diffuse */
+    case 4: glLightfv(0x4000, 0x1203, undo ? p0 : p1); break;                             /* position */
+    case 5: glLightfv(0x4000, 0x1204, undo ? sd : sd1); break;                            /* spot direction */
+    case 6: glLightf(0x4000, 0x1205, undo ? 0.0f : 4.0f); break;                          /* spot exponent */
+    case 7: glLightf(0x4000, 0x1206, undo ? 180.0f : 40.0f); break;                       /* spot cutoff */
+    case 8: glLightf(0x4000, 0x1207, undo ? 1.0f : 2.0f); break;                          /* attenuation */
+    case 9: if (undo) glDisable(0x4001); else glEnable(0x4001); break;                    /* a second light */
+    case 10: glLightModeli(0x0B52, undo ? 0 : 1); break;                                  /* two-sided */
+    case 11: glLightModeli(0x0B51, undo ? 0 : 1); break;                                  /* local viewer */
+    case 12: glLightModeli(0x81F8, undo ? 0x81F9 : 0x81FA); break;                        /* colour control */
+    case 13: glLightModelfv(0x0B53, undo ? mam : a); break;                               /* model ambient */
+    case 14: glMaterialfv(0x0408, 0x1200, undo ? ma : a); break;                          /* material ambient */
+    case 15: glMaterialfv(0x0408, 0x1202, undo ? ms : a); break;                          /* material specular */
+    case 16: glMaterialfv(0x0408, 0x1600, undo ? z : a); break;                           /* material emission */
+    case 17: glMaterialf(0x0408, 0x1601, undo ? 0.0f : 9.0f); break;                      /* shininess */
+    case 18: if (undo) glDisable(0x0BA1); else glEnable(0x0BA1); break;                   /* normalize */
+    case 19: if (undo) glDisable(0x803A); else glEnable(0x803A); break;                   /* rescale normal */
+    case 20: glFrontFace(undo ? 0x0901 : 0x0900); break;
+    case 21: glShadeModel(undo ? 0x1D01 : 0x1D00); break;
+    case 22: if (!undo) { glDisable(0x0B50); glEnable(0x0B50); } break;                   /* lighting off, on */
+    case 23: if (!undo) { glDisable(0x0B57); glEnable(0x0B57); } break;                   /* colour material off, on */
+    case 24: if (undo) glDisable(0x0B60); else glEnable(0x0B60); break;                   /* fog */
+    case 25: if (undo) glDisable(0x0B44); else glEnable(0x0B44); break;                   /* culling (back faces) */
+    case 26: if (undo) glDisable(0x0BE2); else glEnable(0x0BE2); break;                   /* blend */
+    case 27: if (undo) glDisable(0x0B71); else glEnable(0x0B71); break;                   /* depth test */
+    case 28: if (!undo) { glPushAttrib(0x40); glPopAttrib(); } break;                     /* GL_LIGHTING_BIT */
+    case 29: glMatrixMode(0x1700); glLoadIdentity(); if (!undo) glRotatef(10.0f, 0.0f, 0.0f, 1.0f); break;
+    case 30: glColorMask(1, 1, 1, undo ? 1 : 0); break;
+    case 31: lit_v4(tbl, 1, 0x1201, undo ? 0.0f : 0.7f, 0.5f, 0.5f, 1.0f); break;         /* light 1 (off) diffuse */
+    case 32: glMaterialfv(0x0404, 0x1201, undo ? d : a); break;                           /* front diffuse */
+    case 33: glColorMaterial(undo ? 0x0408 : 0x0404, 0x1201); break;                      /* face */
+    case 34: if (undo) glDisable(0x4000); else { glDisable(0x4000); glEnable(0x4000); } break;
+    case 35: glViewport(0, 0, undo ? 256 : 128, undo ? 256 : 128); break;
+    }
+}
+#define LIT_CM_PROBES 36u
+static int run_litcm(LIT_TABLE, const char *scene)
+{
+    char name[32];
+    if (strcmp(scene, "zlitcm")) return 0;
+    glEnable(0x0B50);
+    lit_reset(tbl);
+    lit_light(tbl, 0, 1);
+    glEnable(0x0B57);
+    for (unsigned k = 0; k < LIT_CM_PROBES; k++) {
+        glColorMaterial(0x0408, 0x1602);
+        lit_v4(tbl, 0, 0x1201, 0.9f, 0.375f, 0.4375f, 0.5f);       /* validates */
+        lit_v4(tbl, 0, 0x1201, 0.3125f, 0.375f, 0.4375f, 0.5f);
+        snprintf(name, sizeof name, "cm_base%u", k);
+        mark(name); lit_tri(tbl); glFinish();
+        glColorMaterial(0x0408, 0x1201);
+        cm_probe(tbl, k, 0);
+        snprintf(name, sizeof name, "cm_probe%u", k);
+        mark(name); lit_tri(tbl); glFinish();
+        cm_probe(tbl, k, 1);
+        if (k == 34) glEnable(0x4000);
+    }
+    glDisable(0x0B57);
+    glDisable(0x0B50);
+    return 1;
+}
+static int lit_scenes(LIT_TABLE, const char *scene)
+{
+    return run_lit(tbl, scene) || run_lit2(tbl, scene) || run_litv(tbl, scene) || run_litcm(tbl, scene);
+}

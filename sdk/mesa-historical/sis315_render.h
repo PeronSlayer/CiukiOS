@@ -27,9 +27,10 @@
 struct __GLcontextRec;
 struct gl_texture_image;
 
-#define SIS315_RENDER_WORDS 16384u /* one submission: the kernel's SIS315_3D_MAX_WORDS */
+#define SIS315_RENDER_WORDS 16384u /* one submission: at most the kernel's SIS315_3D_MAX_WORDS */
 #define SIS315_RENDER_TEXTURES 64u
 #define SIS315_RENDER_TAGS 64u
+#define SIS315_RENDER_BEGINS 16u
 
 struct sis315_render_hooks {
     void *ctx;
@@ -76,7 +77,33 @@ struct sis315_render {
      * position, the ICD uses the exact one). */
     float bm_xorig, bm_yorig;
     int bm_orig;
-    void *saved[23];
+    /* Round 9 (spec 5.1): sisgl.dll's lighting words for this context (sis315_light_validate), and each light's eye
+     * position and spot direction computed with the ICD's arithmetic at glLightfv/glLightiv time,
+     * with the Mesa values they stand for (a change through another path, glPopAttrib for one,
+     * falls back to Mesa's). Statistics: batches lit on the chip, lit by Mesa. */
+    uint32_t light_shadow[SIS315_LIGHT_WORDS];
+    /* light_pending: one of the calls after which sisgl.dll runs its lighting validation happened
+     * since the last validation (spec 5.1). rescale: the ICD's rescale factor, mv: the model-view
+     * it was last validated for (mv_valid). */
+    int light_pending, mv_valid;
+    float rescale, mv[16];
+    /* The current colour at each glBegin since the last draw (spec 5.1: the ICD's colour-material
+     * words are the material as the primitive begins); begins > SIS315_RENDER_BEGINS: overflowed. */
+    float begin_colour[SIS315_RENDER_BEGINS][4];
+    unsigned begins;
+    /* The ICD's colour-material components [side][ambient, diffuse, specular, emission]: the
+     * colour at the last glBegin that tracked them (vmat, valid bit 4 * side + component), and the
+     * value Mesa's material had after that batch (vmat_mesa: Mesa's later value differs only after
+     * a glMaterial call, which the ICD takes too). */
+    float vmat[2][4][4], vmat_mesa[2][4][4];
+    unsigned vmat_valid;
+    struct sis315_render_light {
+        float position[4], direction[3];
+        float mesa_position[4], mesa_direction[3];
+        int position_valid, direction_valid;
+    } lights[SIS315_LIGHTS];
+    unsigned long lit_hw, lit_sw;
+    void *saved[37];
     uint32_t words[SIS315_RENDER_WORDS];
 };
 

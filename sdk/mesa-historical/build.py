@@ -366,7 +366,8 @@ def patch_sis315_core(mesa):
     """fx-sis315: the SiS 315/330 renderer's software fallback clips through the
     matching core. DIFFERENT_SIGNS shifts a signed 1 into the sign bit (C undefined
     behaviour that nonrecovering UBSan stops on); the unsigned form keeps the
-    original bit test. PATCHES.md item 38 (Round 18)."""
+    original bit test. PATCHES.md item 38 (Round 18). Round 9: the immediate-mode
+    per-vertex material arrays (item 57)."""
     path = mesa / 'src/mesa/main/imports.h'
     data = path.read_text()
     old = '#define DIFFERENT_SIGNS(x,y) ((GET_FLOAT_BITS(x) ^ GET_FLOAT_BITS(y)) & (1<<31))'
@@ -374,6 +375,21 @@ def patch_sis315_core(mesa):
         raise ValueError('Mesa DIFFERENT_SIGNS source changed')
     path.write_text(data.replace(old, '#define DIFFERENT_SIGNS(x,y) '
                                  '(((unsigned)GET_FLOAT_BITS(x) ^ (unsigned)GET_FLOAT_BITS(y)) & (1u<<31))'))
+    # fx-sis315 round 9, PATCHES.md item 57: vbo_exec_bind_arrays advanced its data pointer by
+    # the size of the *destination* slot (attrsz[attr]); per-vertex materials (glMaterial between
+    # glBegin and glEnd: source slots 32-43 mapped to arrays 16-27, whose attrsz is 0) therefore
+    # all pointed at the first material's data. Each array now starts at its own source's offset
+    # in the vertex, as upstream Mesa computes it (Mesa 7.11.2 src/mesa/vbo/vbo_exec_draw.c,
+    # vbo_exec_bind_arrays: offset = attrptr[src] - vertex).
+    path = mesa / 'src/mesa/vbo/vbo_exec_draw.c'
+    data = path.read_text()
+    old_ptr = '\t arrays[attr].Ptr = (void *)data;\n'
+    old_inc = '\n\t data += exec->vtx.attrsz[attr] * sizeof(GLfloat);\n'
+    if data.count(old_ptr) != 1 or data.count(old_inc) != 1:
+        raise ValueError('Mesa vbo_exec_bind_arrays source changed')
+    data = data.replace(old_ptr, '\t arrays[attr].Ptr = (void *)(data + ((GLubyte *)exec->vtx.attrptr[src] -\n'
+                                 '\t                                     (GLubyte *)exec->vtx.vertex));\n')
+    path.write_text(data.replace(old_inc, '\n'))
 
 
 def patch_trident_renderer(mesa):
