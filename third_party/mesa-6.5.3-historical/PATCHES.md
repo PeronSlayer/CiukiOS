@@ -350,6 +350,58 @@ The `s3v_state.c` build copy replaces its private Xlib include with the only
 declaration it uses: `CARD32` as `uint32_t`. No function or state logic is
 removed. Original archive/exposed source bytes remain unchanged.
 
+## Round 17: owner-authorized CiukiOS i1 scene renderer (fx-tridentxp)
+
+The archive and every exposed upstream file stay byte-identical (the five Trident units are also identical in Mesa 7.5.2,
+the last release before the 2009 removal; no upstream code fills the empty triangle slot). All additions are CiukiOS code in
+`sdk/mesa-historical/`; the two build-copy edits are in `sdk/mesa-historical/build.py`. Register source for everything below:
+VIA VT8601A rev. 1.82 (CyberBlade i1, 1023:8500) pp.105-133; OpenGL 1.5 sections 3.8 and 4.1.5-4.1.8 for the GL semantics.
+Only the i1 gains a scene grammar: XP (1023:9910) keeps the Round 10/11 colour quad and Z vertex word; no other Blade ID is admitted.
+
+- `trident_render.c`: new `texel_bytes`, `i1_texture_ok` and `gpuhist_trident_i1_scene_packet` (one stateless command record per
+  triangle: Z test/write/function, alpha test, blending, texture unit 0 with optional perspective; the setup-engine limits of p.110
+  extended to U/V deltas; `-EOPNOTSUPP` sends the primitive to Mesa's original software path). `trident_render.h`: the
+  `gpuhist_trident_scene_vertex`, `gpuhist_trident_i1_state`/`_texture` records, the hardware encodings, and `depth_cpp`,
+  `texture_offset`, `texture_bytes` appended to the target record.
+- `trident_span.c`: new `tex_changed`, `hook_teximage2d`, `hook_texsubimage2d`, `hook_copyteximage2d`,
+  `hook_copytexsubimage2d`, `hook_deletetexture`, `install_texture_hooks` (Mesa's own store runs first; the hooks only mark texture
+  residency stale; the originals are file-static because a hook can run while the context is being destroyed),
+  `gl_compare`, `source_factor`, `destination_factor`, `wrap_mode`, `pow2_size`, `gpuhist_trident_scene_state` (GL state to scene
+  state; anything the grammar cannot express returns `-EOPNOTSUPP`) and `gpuhist_trident_scene_texture` (level 0 converted to ARGB8888
+  through the core's `FetchTexelc`, stored through the owner's CPU access, bump allocation in the owner's heap, whole-heap flush).
+  `gpuhist_trident_select_pipeline` asks `gpuhist_trident_scene_state` for 1023:8500 instead of treating every texture/depth/blend/alpha
+  state as software. `trident_span.h`: `texture_offset/texture_bytes` in `gpuhist_trident_cpu_access` and the new
+  `gpuhist_trident_textures` residency record (all CiukiOS, none client-visible).
+- `trident_probe.c`: `application_primitive` builds scene records for 1023:8500 when the state is expressible (and still the legacy
+  15-pair colour record otherwise): per-vertex colour index by emitted format, texel coordinates and 1/w from the TEX0 emitter,
+  Z normalised by the ratio of the driver's two viewport matrices and the buffer maximum (upstream's `depth_scale` and its
+  viewport matrix disagree after context creation), perspective only when 1/w varies, texture residency before encoding, a
+  failed residency or a setup-limit refusal falls back per primitive. A quad stays atomic.
+- `build.py`: the copy of `trident_context.h` gains `struct gpuhist_trident_textures gpuhist_tex;` next to the Round 11 `gpuhist_cpu`.
+
+## Round 17b: Blade-engine and XP grammars from Trident's own ICDs (fx-tridentxp round 2)
+
+Owner decision 2026-11-28: grammars without a public reference are derived from the vendor's Windows OpenGL driver for
+interoperability (EU Directive 2009/24/EC art. 6, Italian Law 633/1941 art. 64-quater). Evidence and method:
+`docs/design/trident-blade-3d-commands.md` (captures of Trident's Windows 2000 Blade 3D and Blade XP ICDs in
+`tests/host/trident_vendor/`, disassembly of their display drivers). No vendor code, table or string is in the tree. The archive
+and every exposed upstream file stay byte-identical; all changes are CiukiOS code in `sdk/mesa-historical/`.
+
+- `trident_render.h`: `gpuhist_trident_blade_device` (9880, 8400/8420, 8500/8520, 8600/8620: one Blade engine).
+- `trident_render.c`: both Blade builders admit every Blade-engine ID; the Round 17 encodings that differ from the vendor ICD are
+  replaced by the vendor's: polygon opcode 0101 (`0x50080001`; the manual's 1110 is X.Org's blit opcode), setup attribute bit 3
+  (sub-pixel) on and bit 6 (Z normalisation) off with Z sent in buffer units (x 0xffff00 for 16-bit Z, x 2^23 in a 32-bit slot),
+  the Z-write mode of 0x214c bits 6-5 (00 write, 01 no write, 10 write where alpha passed), the blend unit on (ONE, ZERO) whenever
+  alpha testing, the alpha reference masked to bits 7-3 and the function 0 without alpha testing, Max U/Max V in the texture
+  function/boundary registers with map shift on and the texture cache off.
+- `trident_probe.c`, `trident_span.c`: `deviceID == 0x8500` checks become `gpuhist_trident_blade_device(deviceID)`.
+- New `trident_xp.c`/`trident_xp.h` (not yet linked into the module; the XP client transport carries words, not pairs): the Blade XP
+  (9910, 8820) scene record in the command-DMA grammar of Trident's Blade XP ICD (register tags, format word, draw word, vertices
+  X Y [Z] ARGB; Z test/write/function, alpha test, blending, colour/back target, 565/8888, Z16/Z32).
+
+The builders' records equal the vendor ICD's records field by field for the same GL state (`tests/host/test_trident_vendor.py`:
+11 Blade triangle records, 40 XP triangle records).
+
 ## Round 20: the ViRGE client on the shared DRM transport
 
 36. `s3v_state.c` (build copy): `s3vDDClear`'s own preprocessor switch `#if 1 /* soft (0)/hw (1)*/` selects the
@@ -420,6 +472,166 @@ removed. Original archive/exposed source bytes remain unchanged.
     fill of the screen plane (the verifier admits it for a lease's own screen plane, never for a windowed client's). Host
     evidence: `tests/host/s3v_module_test.c front` (the whole plane, the last row too, the scissor and colour-mask cases
     on the CPU) and, over the real retained owner and a register-level chip, `tests/host/s3v_retained_test.c`.
+
+## Round 17c: the Trident GL module (fx-tridentxp round 3)
+
+The archive and every exposed upstream file stay byte-identical; all changes are CiukiOS code in `sdk/mesa-historical/`.
+
+- `trident_render.c`: lead decision 2026-11-28 (vendor behaviour): the VT8601A p.110 setup limits (extent, colour and
+  U/V deltas) no longer send a primitive to Mesa's software path; `max3f` replaces `fmaxf` (msvcrt has none).
+- `probe.h`: `struct gpuhist_trident_capture` gains `words`/`word_count`/`word_capacity` (the XP command-DMA words),
+  `flush` (a production sink sends what it holds before a record that does not fit) and `dropped`.
+- `trident_probe.c`: `application_primitive` builds XP records with `trident_xp.c` when the sink carries words (Z,
+  blending, alpha test from `gpuhist_trident_xp_scene_state`, Z normalised as for the Blade), sends a full sink through
+  its `flush`, admits a window drawable that is one rectangle at the origin (records keep the plane's whole clip);
+  `gpuhist_trident_write`/`_write8`/`_read`/`_read8`: a production sink drops the upstream driver's own register
+  writes (its 2D clear/copy blits and `tridentUploadHwStateLocked`: not the verified grammar) and reads no register.
+- `trident_span.c`: new `xp_factor` and `gpuhist_trident_xp_scene_state`; `gpuhist_trident_select_pipeline` admits the XP
+  scene state when the sink carries words, and a window drawable at the origin. `trident_span.h` declares it.
+- New CiukiOS units in the trident archive (no upstream line changed): `trident_xp.c` (round 2's builder, now linked),
+  `trident_client.c` (DRM client library), `trident_gl.c` (X-less DRI loader: TRIDENTDRIRec from the kernel's OPEN
+  answer, `tridentScreen->cpp` set after `tridentCreateScreen`, which does not copy it); outside the archive
+  `trident_module.c` (cm_* boundary of `ciukigl-trident.dll`); `trident_wire.h`, `trident_client.h`, `trident_gl.h`.
+- `build.py`: the trident family's CiukiOS sources list the three new archive units (built `-Werror`); `target.py`:
+  `build_module(out, family)` builds `ciukigl-trident.dll` as it builds `ciukigl-s3v.dll`. Round 7 (merge of fx-gpuhist
+  round 22): like s3v, the trident driver calls no `driParse*` function, so `ciukigl-trident.dll` links no Expat code
+  either; the same link-map proof refuses the build if a live reference appears (the round-3 Expat link is gone).
+
+Round 3 admissions (resumed 2026-11-29; grammar evidence in `docs/design/trident-blade-3d-commands.md` "Round 3
+admissions"). Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
+- `trident_tris.c`: upstream's empty `trident_draw_point` and `trident_draw_line` bodies call the CiukiOS
+  `gpuhist_trident_application_point`/`_line` (declared beside the triangle/quad slots), as the empty triangle does.
+- `trident_context.h`: `_TRIDENT_NEW_VERTEX` gains `_NEW_FOG`. Upstream defect: `tridentChooseVertexState`
+  (`trident_vb.c`) selects the fog emit format from `ctx->Fog.Enabled`, but nothing re-ran it on a fog change, so the
+  vertex carried no fog factor after `glEnable(GL_FOG)` unless a software fallback toggled.
+CiukiOS code:
+- `trident_xp.[ch]`: `gpuhist_trident_xp_prim_words` (triangles, one-pixel lines and points, per-vertex fog: 0x2c0c,
+  0x2c10, 0x2c14 and the fog dword); `gpuhist_trident_xp_scene_words` is that call for one unfogged triangle; the
+  record maximum is 44 words.
+- `trident_render.[ch]`: `TRIDENT_TEXFN_DECAL` (colour function 3); minify bilinear allowed without mipmaps.
+- `trident_span.c`: `gpuhist_trident_xp_scene_state` admits fog (tnl vertex fog, finite linear scale) and fills the
+  vendor fog registers; `gpuhist_trident_select_pipeline` keeps one-pixel lines and points and XP fog on the hardware
+  path, and Blade fog for untextured primitives; the Blade scene state maps `GL_DECAL` (RGB/RGBA only) and sets
+  minify bilinear for `GL_LINEAR`.
+- `trident_probe.c`: `application_primitive_kind` (points and lines in the vendor's coordinates, the fog factor from
+  the vertex's specular alpha, the Blade CPU fog `blade_fogged`), the point and line entry points, `fallback_kind`.
+
+## Round 17d: Blade lines/points, stipple, strips, glClear (fx-tridentxp round 4)
+
+The archive and every exposed upstream file stay byte-identical. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 4 admissions". Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
+- `trident_tris.c`: `LINE_FALLBACK` loses `DD_LINE_STIPPLE` (both engines draw stippled lines: the Blade style line,
+  the XP 0x2c8c pattern), so a stippled line reaches the CiukiOS line slot; upstream's empty `tridentResetLineStipple`
+  ("Reset the hardware stipple counter.") clears `gpuhist_line_continue`, so the next stippled line restarts the pattern
+  where GL restarts it (`t_vb_rendertmp.h` RESET_STIPPLE).
+- `trident_context.h`: `struct trident_context` gains `gpuhist_line_continue`, `gpuhist_stipple_valid`,
+  `gpuhist_stipple_flushes` and `gpuhist_stipple_rows[32]` (CiukiOS state, after the round-17c members).
+CiukiOS code:
+- `trident_render.[ch]`: `gpuhist_trident_i1_prim_packet` (Blade RE lines and points: Bresenham edge, colour and Z
+  parameters, style, wide lines as one record per minor offset), `gpuhist_trident_i1_strip_packet` (strip/fan
+  continuation records), `gpuhist_trident_i1_fill_packet` (the glClear fill); the scene record writes the drawing
+  command after its state blocks (VT8601A p.126: the command latches them; the vendor's order).
+- `trident_xp.[ch]`: line stipple (0x2c04 bit 11, 0x2c8c, draw bit 20), polygon stipple (bit 12) and
+  `gpuhist_trident_xp_stipple_words` (table 3), `gpuhist_trident_xp_strip_words`, `gpuhist_trident_xp_fill_words` (2D
+  solid fill, bases below 4 MiB).
+- `trident_probe.c`: Blade lines and points through the RE records (untextured), straight into the sink; both
+  engines place a line or point at the truncated window position (vendor); stippled and wide lines on both engines;
+  the XP polygon-stipple table loaded once per submission and pattern (`probe.h`: `flushes`, counted by
+  `trident_gl.c`); `gpuhist_trident_clear` replaces `_swrast_Clear` for the colour planes and a 16-bit Z (the rest stays
+  `_swrast_Clear`).
+- `trident_span.c`: `gpuhist_trident_span_init` binds `gpuhist_trident_clear`; `gpuhist_trident_select_pipeline` admits
+  Blade lines/points (untextured), line widths up to 8, stippled lines, and XP polygon stipple (`DD_TRI_STIPPLE`);
+  `gpuhist_trident_xp_scene_state` no longer refuses polygon stipple (triangles carry it).
+
+## Round 17e: 24-bit Z encodings, XP texture unit, XP 2D range, strips through the render stage (fx-tridentxp round 5)
+
+The archive and every exposed upstream file stay byte-identical. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 5 admissions". Build-time edit of the extracted upstream copy (`build.py`, asserted to match exactly once):
+- `trident_tris.c` `tridentChooseRenderState`: before `tnl->Driver.Render.PrimTabVerts = trident_render_tab_verts;`
+  (the hardware render table, RenderIndex 0) the call `gpuhist_trident_hook_strips(trident_render_tab_verts)` replaces
+  the table's `GL_TRIANGLE_STRIP` and `GL_TRIANGLE_FAN` entries with CiukiOS wrappers (declared with the other CiukiOS
+  slots after `#include "trident_context.h"`). The wrappers send each run of up to 32 vertices as one engine strip
+  record and otherwise call upstream's `trident_draw_triangle` in upstream's own order (`tnl/t_vb_rendertmp.h`
+  `render_tri_strip`/`render_tri_fan`). The element table (`trident_render_tab_elts`) is unchanged.
+CiukiOS code:
+- `trident_render.c`: the Blade 24-bit Z in a 32-bit slot as the vendor's 24-bit pixel format sends it (vertices and RE
+  Z (1 - z) x 0xffffff / 2; `blade_zunit`).
+- `trident_xp.[ch]`: the XP texture unit (`gpuhist_trident_xp_texture_block`, `gpuhist_trident_xp_tex_words`,
+  `gpuhist_trident_xp_tex_strip_words`: the ICD's two texture blocks, W and U/V vertex words); the 2D fill admits bases
+  below 16 MiB (`GPUHIST_TRIDENT_XP_FILL_LIMIT`); triangle y up to height + 1/8 (upstream's top row).
+- `trident_span.[ch]`: the depth spans store Mesa's 24-bit value as the engines do (Blade 0xffffff - d in bits 23-0,
+  XP d x 0xffffffff / 0xffffff); `xp_texture_state` and `gpuhist_trident_xp_texture_resident` (the XP texture state and
+  its residency in the owner's heap, every level at width x bytes per texel per row); textured lines and points stay
+  Mesa's on both engines.
+- `trident_probe.c`: the hardware glClear of the 24-bit Z (Blade (1 - z) x 0xffffff | 0x80000000, XP z x 0xffffffff);
+  XP textured triangles straight into the sink; the strip/fan wrappers (`application_strip`,
+  `gpuhist_trident_render_strip`, `gpuhist_trident_hook_strips`).
+
+## Round 17f: XP texture load once, placement, BLEND and GL_CLAMP; Blade textured lines/points, wide points; indexed strips (fx-tridentxp round 6)
+
+The archive and every exposed upstream file stay byte-identical. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 6 admissions". Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
+- `trident_tris.c` `tridentChooseRenderState`: the round-5 call becomes
+  `gpuhist_trident_hook_strips(trident_render_tab_verts, trident_render_tab_elts)`, so the element table's
+  `GL_TRIANGLE_STRIP` and `GL_TRIANGLE_FAN` entries (glDrawElements, `ELT(x) = elt[x]`) get the same CiukiOS wrappers as
+  the vertex table; the declaration after `#include "trident_context.h"` takes both tables.
+- `trident_context.h`: `struct trident_context` gains `gpuhist_xptex_valid`, `gpuhist_xptex_flushes` and
+  `gpuhist_xptex_words[104]` (the XP texture blocks last sent and the submission they were sent in).
+CiukiOS code:
+- `trident_xp.[ch]`: `texture_resident` (a textured record without the blocks), BLEND words and the environment colour
+  (0x2d08, 0x2d2c), GL_CLAMP (0x2d00 bits 1/4; 0x2d10 bits 15/14 with linear minification), triangle coordinates down
+  to -0.5 - 2^-11 (`GPUHIST_TRIDENT_XP_TRI_MIN`).
+- `trident_render.[ch]`: textured RE lines and points (texture block, attribute bits 30-29, command bit 24, U/V/W words
+  with the vendor's normalisation), points of 2..8 pixels (one record per column, `gpuhist_trident_blade_point_origin`),
+  `target.depth_bits` for the -z=32 path, the texture block factored into `i1_texture_pairs`.
+- `trident_span.c`: `xp_texture_state` admits GL_CLAMP and BLEND (RGBA, RGB, LUMINANCE) with the environment colour in
+  the vendor's encoding for the screen depth; `gpuhist_trident_select_pipeline` admits textured Blade lines and points
+  and Blade points up to 8 pixels.
+- `trident_probe.c`: XP triangles, strips and fans at the vendor's placement (upstream's window position less
+  (SUBPIXEL_X + 0.5, SUBPIXEL_Y + 0.5 + 2^-11)); `xp_texture_mark`/`xp_texture_sent` (the blocks once per state and
+  submission); Blade textured lines and points and wide points; textured Blade strips in `application_strip`;
+  `gpuhist_trident_render_strip` reads the element table (`STRIP_VERT`).
+Finding (not changed): upstream Mesa 6.5.3 core computes glDrawElements' index address as the element buffer's pointer
+plus the GL offset also without a buffer object (`main/api_validate.c:89`, `tnl/t_draw.c:289`: NULL + offset). It is
+the GL 1.5 buffer-offset idiom and works on the i686 build; `tests/host/test_trident_module.py` exempts only the
+sanitizer's pointer-overflow check in the core objects. A build-time edit of the shared core would touch every
+historical family and is the lead's decision.
+
+## Round 17g: XP textured lines/points, wide points and wide lines; BLEND on ALPHA/LUMINANCE_ALPHA/INTENSITY (fx-tridentxp round 7)
+
+The archive and every exposed upstream file stay byte-identical; no build-time edit of the extracted upstream copy
+changed this round. Grammar evidence: `docs/design/trident-blade-3d-commands.md` "Round 7 admissions". CiukiOS code:
+- `trident_xp.[ch]`: `gpuhist_trident_xp_tex_prim_words` (textured lines, stippled too, and points with the triangle's
+  vertex layout); `gpuhist_trident_xp_point_grid_words` (a point of 1..8 pixels as the ICD's grid of one-pixel points,
+  `GPUHIST_TRIDENT_XP_POINT_SIZE_MAX`, `GPUHIST_TRIDENT_XP_POINT_GRID_MAX`); the vendor's BLEND words on A8L8 and I8
+  (`0x04d01212`, 0x2d00 bit 28); BLEND on A8 refused.
+- `trident_span.c`: `xp_texture_state` maps GL_BLEND on GL_ALPHA to the vendor's MODULATE A8 record (GL 1.1 table 3.18
+  gives the same result) and admits GL_BLEND on GL_LUMINANCE_ALPHA/GL_INTENSITY only where nothing reads the alpha result;
+  `gpuhist_trident_select_pipeline` admits textured XP lines and points and XP points up to 8 pixels.
+- `trident_probe.c`: one all-or-nothing path for every XP record that may carry texture blocks (textured triangles and
+  quads, textured and wide or stippled lines, textured and wide points: `gpuhist_trident_blade_point_origin` gives the
+  grid's origin); the XP wide-line offsets follow the XP ICD (x-major from -(w >> 1), y-major from -((w + 1) >> 1))
+  instead of the Blade ICD's -((w - 1) >> 1), which round 4 had applied to both engines.
+Merge of fx-gpuhist round 24 (lead's `git merge`, this round): `target.py` keeps gpuhist round 22's no-Expat module
+link for both modules (the Round 17c note above records it for `ciukigl-trident.dll`).
+
+## Round 17h: GL_ARB_multitexture on the XP engine (fx-tridentxp round 8)
+
+The archive and every exposed upstream file stay byte-identical; no build-time edit of the extracted upstream copy
+changed this round. Grammar evidence: `docs/design/trident-blade-3d-commands.md` "Round 8 admissions". CiukiOS code:
+- `trident_span.c`: `gpuhist_trident_span_init` enables `ARB_multitexture` and sets `Const.MaxTextureUnits = 2` on the
+  XP engine only (upstream's `tridentDDInitExtensions` enables nothing and its constructor sets one unit, "Permedia 3"),
+  and sets `tmu_source[1] = 1` (upstream's TEX1 vertex emitter reads it; its constructor leaves it 0, unit 0's
+  coordinates). `xp_texture_state` takes a unit: unit 1 BLEND only with unit 0's environment colour, unit 1's
+  GL_NEAREST/GL_LINEAR filter pair refused (`gpuhist_trident_xp_filter_quirk`). `gpuhist_trident_xp_scene_state` admits
+  units 0 and 0+1 (unit 1 alone and units 2-7 stay on Mesa's software path). `gpuhist_trident_xp_texture_resident`
+  places both units' textures in the owner's heap (unit 0 again if placing unit 1 emptied the heap; Mesa draws when the
+  two do not fit). `xp_env_colour` rounds ties to even, as the ICD does.
+- `trident_probe.c`: the XP paths take upstream's TEX1 vertex (`vertex_format` 4: .. u0, v0, u1, v1) when unit 1 is on;
+  the texture-load marking covers both units' blocks; strip room for 10-word vertices.
+- `trident_xp.[ch]`: `gpuhist_trident_xp_texture_blocks`, `gpuhist_trident_xp_unit_slots`,
+  `gpuhist_trident_xp_filter_quirk`; `gpuhist_trident_xp_state.texture1`/`tex1`; `gpuhist_trident_xp_texcoord.u1`/`v1`;
+  records, strips, lines, points and the point grid with the second U/V pair.
 
 ## Round 25: no null-base pointer arithmetic in the shared core's glDrawElements path
 
@@ -535,3 +747,46 @@ CiukiOS code:
 - Kernel (`src/kernel/drivers/video/historical/s3v_verify.c`, not a Mesa file): a stream holding a whole state block and no
   primitive is admitted (it draws nothing: the grammar requires AE in CMD_SET, DB019-B 15.4.3 and 19.4), because upstream's
   `s3vStartPrimitive` writes the state block before the triangle function, which may drop every triangle after it.
+
+## Round 17i: unit 1 alone, the unit-1 filter pair, 5:5:5 desktops (fx-tridentxp round 9)
+
+The archive and every exposed upstream file stay byte-identical. One build-time edit of the extracted copy:
+- `trident_vb.c` (build copy, `sdk/mesa-historical/build.py patch_trident_renderer`): `tridentChooseVertexState` set
+  the TEX0 vertex bit only when unit 0 was on, so unit 1 enabled alone had no coordinates. It now also sets it when
+  unit 1 alone is on, with `tmu_source[0] = 1` (and `tmu_source[1] = 1` otherwise as before), as Mesa 6.5.3's mga
+  driver does (`mgavb.c mgaChooseVertexState`, `mga_texstate.c mgaUpdateTextureState`: "If only OpenGL TEXTURE1 is
+  enabled, then the hardware TEXTURE0 must be used"); the XP ICD programs unit 1 alone as its first stage
+  (`docs/design/trident-blade-3d-commands.md` "Round 9 admissions").
+
+CiukiOS code:
+- `trident_span.c`: `xp_texture_state` takes the stage (unit 1 alone is stage 0 with its own environment colour, as the
+  ICD writes it) and no longer refuses unit 1's GL_NEAREST-minify / GL_LINEAR-magnify pair (lead decision 2: the
+  vendor's words); `gpuhist_trident_xp_scene_state` admits units 0, 0+1 and 1 alone; `gpuhist_trident_xp_texture_resident`
+  places unit 1's texture for unit 1 alone. 5:5:5 desktops (lead decision 1): `gpuhist_trident_span_front_x1r5g5b5`
+  (set by the loader from the kernel's `TRIDENT_DRM_INFO_FRONT_X1R5G5B5`): the front view stores and loads X1R5G5B5
+  (pixman's channel rule), a draw buffer that includes the front plane selects Mesa's software path, and the CPU swap
+  converts R5G6B5 to X1R5G5B5.
+- `trident_probe.c`: `gpuhist_trident_clear` leaves the 5:5:5 front plane to `_swrast_Clear`.
+- `trident_gl.c`: passes the reply's flag to the span glue. `trident_client.[ch]`, `trident_wire.h`: the reply's
+  aperture_pitch bit 16 (`GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5`; other high bits refused; a rebind must keep it).
+
+## Round 17j: successive contexts and the window's front buffer (fx-tridentxp round 10)
+
+The archive, every exposed upstream file and the build copy's edits are unchanged. CiukiOS code only:
+- `trident_gl.c` (the X-less loader): `if_window_exists` answers no while the device's context is destroyed
+  (`gpuhist_trident_gl_destroy` sets `closing` around `destroyContext`), so upstream's `driDestroyContext` ->
+  `__driGarbageCollectDrawables` frees the drawable and its framebuffer with the context, and the next context's first
+  bind creates them with its own modes. Mesa 6.5.3 keeps the visual and the draw/read buffers in that framebuffer and
+  `_mesa_make_current` re-applies neither (Mesa 7.11.2's `_mesa_update_draw_buffers` re-applies the draw buffers only).
+- `trident_gl.c`: a windowed session's `TRIDENTDRIRec.frontOffset` is the back plane's offset (the window's one
+  picture, which PRESENT_WINDOW shows), as the Riva 128's `riva_wire.c layout_of` does since gpuhist round 22; the
+  single-buffered window refusal is removed; the X1R5G5B5 front rule of round 9 is set for a lease only.
+
+## Round 17k: 32 bpp requests with a 16-bit depth buffer (fx-tridentxp round 11)
+
+The archive, every exposed upstream file and the build copy's edits are unchanged. CiukiOS code only:
+- `trident_gl.c` (the X-less loader), `gpuhist_trident_gl_create`: a request for a 16-bit depth buffer on a 32 bpp
+  layout (whose depth buffer is 24-bit, `trident_3d_drm.c`) is served with that 24-bit buffer, and the context's
+  `__GLcontextModes.depthBits` is 24, so the upstream driver (`trident_context.c tridentCreateBuffer`,
+  `trident_state.c`) and the CiukiOS renderer program the 24-bit path the layout has. Any other mismatch is still
+  refused. The ViRGE loader (`s3v_gl.c`) is unchanged.

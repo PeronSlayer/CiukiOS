@@ -55,7 +55,7 @@ def opengl32_families():
 class Coverage(unittest.TestCase):
     def test_every_family_has_a_module_or_a_recorded_fallback(self):
         families = opengl32_families()
-        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 20, 0x8001])
+        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 20, 21, 0x8001])
         staged = {number: source for _, (_f, number, source) in glm.MODULES.items()}
         for number, dll in families.items():
             with self.subTest(family=number, dll=dll):
@@ -87,8 +87,15 @@ class Coverage(unittest.TestCase):
         self.assertEqual(s3v, 20)
         self.assertEqual(families[s3v], 'ciukigl-s3v.dll')
         self.assertIn(s3v, {n for _f, n, _s in glm.MODULES.values()})
+        # fx-tridentxp round 3: the Trident family's private DRM driver id (21) is the family of its module
+        tri_kernel = (ROOT / 'src/kernel/drivers/video/trident/trident_3d_drm.h').read_text()
+        tri = int(re.search(r'#define TRIDENT_DRM_DRIVER_ID (\d+)u', tri_kernel).group(1))
+        self.assertEqual(tri, 21)
+        self.assertEqual(families[tri], 'ciukigl-trident.dll')
+        self.assertIn(tri, {n for _f, n, _s in glm.MODULES.values()})
         # The recipe's Gallium families are the staged Gallium modules (one module per family, decision D1).
-        staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items() if family not in ('riva128', 's3v')}
+        staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items()
+                          if family not in ('riva128', 's3v', 'trident')}
         self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES))
         for name, (family, number, source) in glm.MODULES.items():
             self.assertEqual(name.lower(), source)
@@ -203,12 +210,12 @@ class Recipe(unittest.TestCase):
                 self.assertEqual((entry['source'], entry['family'], entry['opengl32_family']), (source, family, number))
                 # Gallium modules: msvcrt + kernel32 (threads, TLS, VirtualAlloc); the Utah module is
                 # single-threaded and imports msvcrt only.
-                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v')
+                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v', 'trident')
                                  else ['kernel32.dll', 'msvcrt.dll'])
                 functions = glm.imported_functions(self.out / 'pe' / name)
                 self.assertEqual([n for n in functions['msvcrt.dll'] if n not in crt], [])
                 self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
-                if family not in ('riva128', 's3v'):                    # the reviewed list of the Gallium PE profile
+                if family not in ('riva128', 's3v', 'trident'):         # the reviewed list of the Gallium PE profile
                     self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
                     self.assertEqual(set(entry['exports']), boundary)
                 else:

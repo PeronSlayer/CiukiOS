@@ -30,7 +30,11 @@ int main(void)
     CHECK(gpuhist_trident_3d_plan(&s, &p) == -EINVAL);
     CHECK(!gpuhist_trident_3d_release(&s));
     struct gpuhist_dri_physical bad = p;
-    bad.device = 0x9910; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EOPNOTSUPP);        /* XP: the fx-tridentxp lane */
+    /* fx-tridentxp round 3: one owner for every Trident 3D chip; the XP engine is admitted, XP4/XP5 are not */
+    /* round 5: the XP texture unit is admitted, so the XP gets the texture heap too */
+    bad.device = 0x9910; CHECK(!gpuhist_trident_3d_plan(&s, &bad) && s.xp && s.xp_shift == 13 && s.layout.texture_bytes);
+    CHECK(!gpuhist_trident_3d_release(&s));
+    bad.device = 0x2100; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EOPNOTSUPP);
     bad = p; bad.bpp = 24; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);
     bad = p; bad.generation = 0; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);
     bad = p; bad.pitch = 1281; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);
@@ -93,7 +97,15 @@ int main(void)
     CHECK(hw.pin_resources(&s, 0, 7, NULL, 0, NULL, 0, &pin) == -EACCES && pin && !hw.unpin_resources(&s, pin));
     CHECK(hw.pin_resources(&s, 9, 6, NULL, 0, NULL, 0, &pin) == -EACCES && pin && !hw.unpin_resources(&s, pin));
     CHECK(hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, NULL) == -EINVAL && hw.unpin_resources(&s, (void *)&hw) == -EINVAL);
-    CHECK(hw.verify(&s, 9, 7, NULL, 0, NULL, 0) == -EOPNOTSUPP);                           /* the pair stream is not a word copy */
+    /* round 3: the provider is the full grammar over the core's copy (a null or empty copy is refused) */
+    CHECK(hw.verify(&s, 9, 7, NULL, 0, NULL, 0) == -EINVAL);
+    {
+        const uint32_t two[2] = {0x21b8, 0};
+        CHECK(hw.verify(&s, 9, 7, two, 2, NULL, 0) == -EINVAL && s.refused == 1);   /* not whole pairs */
+        const uint32_t pair3[3] = {0x21b8, 0, 32};
+        CHECK(hw.verify(&s, 9, 7, pair3, 3, NULL, 0) == -EINVAL && s.refused == 2);  /* an incomplete record */
+        CHECK(hw.verify(&s, 9, 6, pair3, 3, NULL, 0) == -EACCES);                    /* another generation */
+    }
     /* aliases */
     CHECK(!hw.revoke(&s, 9) && !gpuhist_trident_3d_alias_add(&s, 9) && hw.revoke(&s, 9) == -EBUSY &&
           gpuhist_trident_3d_release(&s) == -EBUSY);

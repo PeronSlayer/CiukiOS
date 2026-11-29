@@ -2,24 +2,50 @@
  * Trident 3D owner (round 18): partition, kernel binding, providers, pool budget. See trident_3d_owner.h. */
 #include "trident_3d_owner.h"
 #include "dma_pool.h"
+#include "trident_xp_verify.h"
 #include <ciuki/abi.h>
 #include <ciuki/kernel.h>
+
+int gpuhist_trident_3d_layout(const struct gpuhist_dri_physical *p, struct gpuhist_trident_layout *out, bool *xp_out)
+{
+    if (!p || !out || !xp_out) return -EINVAL;
+    const bool blade = gpuhist_trident_blade_engine(p->device), xp = gpuhist_trident_xp_engine(p->device);
+    if (!blade && !xp) return -EOPNOTSUPP;
+    if ((p->bpp != 16 && p->bpp != 32) || !p->width || !p->pitch || p->pitch % (p->bpp / 8u) || !p->generation)
+        return -EINVAL;
+    /* The engines' grammars: Blade destination pitch in eight-pixel groups below 4096 pixels, bases in
+     * eight-byte units; XP pitch in 16-byte units up to 8192 bytes, bases 16-byte aligned, 2047 x 2047. */
+    const unsigned cpp = p->bpp / 8u, pixels = p->pitch / cpp;
+    if (blade && ((pixels & 7u) || pixels > 4088)) return -EOPNOTSUPP;
+    if (xp && ((p->pitch & 15u) || p->pitch > 8192 || p->width > 2047 || p->height > 2047)) return -EOPNOTSUPP;
+    unsigned range = p->framebuffer_bytes < GPUHIST_TRIDENT_3D_RANGE ? p->framebuffer_bytes : GPUHIST_TRIDENT_3D_RANGE;
+    struct gpuhist_trident_plan_request r = {.vram_bytes = range,
+        .display_width = pixels, .virtual_y = p->height, .bpp = p->bpp, .visible_bytes = p->visible_bytes};
+    struct gpuhist_trident_layout l;
+    int e = gpuhist_trident_layout_plan(&r, &l);
+    if (e) return e;
+    const unsigned align = xp ? 16u : 8u;
+    if ((l.back & (align - 1u)) || (l.depth & (align - 1u))) return -EOPNOTSUPP;
+    /* fx-tridentxp round 5: the XP texture unit is admitted (trident_xp_verify.c); both engines get the heap */
+    *out = l;
+    *xp_out = xp;
+    return 0;
+}
 
 int gpuhist_trident_3d_plan(struct gpuhist_trident_3d *s, const struct gpuhist_dri_physical *p)
 {
     if (!s || !p || s->planned || s->pinned != s->unpinned) return -EINVAL;
-    if (p->device != 0x8500) return -EOPNOTSUPP;           /* i1 only; XP is the fx-tridentxp lane */
-    if ((p->bpp != 16 && p->bpp != 32) || !p->width || !p->pitch || p->pitch % (p->bpp / 8u) || !p->generation)
-        return -EINVAL;
-    struct gpuhist_trident_plan_request r = {.vram_bytes = p->framebuffer_bytes,
-        .display_width = p->pitch / (p->bpp / 8u), .virtual_y = p->height, .bpp = p->bpp, .visible_bytes = p->visible_bytes};
     struct gpuhist_trident_layout l;
-    int e = gpuhist_trident_layout_plan(&r, &l);
+    bool xp = false;
+    int e = gpuhist_trident_3d_layout(p, &l, &xp);
     if (e) return e;
     memset(s, 0, sizeof(*s));
     s->physical = *p;
     s->layout = l;
     s->generation = p->generation;
+    s->xp = xp;
+    s->xp_shift = p->revision < 0x10 ? 13u : 10u;
+    s->xp_agp = 0;
     s->planned = true;
     return 0;
 }
@@ -31,14 +57,21 @@ int gpuhist_trident_3d_binding(struct gpuhist_trident_3d *s, unsigned owner, uns
     if (!s->planned || !owner || !generation) return -EINVAL;
     if (generation != s->generation) return -EACCES;
     const struct gpuhist_dri_physical *p = &s->physical;
-    struct gpuhist_trident_surface colour = {.owner = owner, .generation = generation,
-        .offset = back ? s->layout.back : 0, .bytes = back ? s->layout.buffer_bytes : p->pitch * p->height,
-        .pitch = s->layout.pitch, .cpp = s->layout.cpp};
+    const unsigned plane = s->layout.buffer_bytes;
+    struct gpuhist_trident_surface front = {.owner = owner, .generation = generation, .offset = 0,
+        .bytes = p->pitch * p->height, .pitch = s->layout.pitch, .cpp = s->layout.cpp};
+    struct gpuhist_trident_surface back_plane = {.owner = owner, .generation = generation,
+        .offset = s->layout.back, .bytes = plane, .pitch = s->layout.pitch, .cpp = s->layout.cpp};
     struct gpuhist_trident_surface depth = {.owner = owner, .generation = generation, .offset = s->layout.depth,
-        .bytes = s->layout.buffer_bytes, .pitch = s->layout.pitch, .cpp = s->layout.cpp};
+        .bytes = plane, .pitch = s->layout.pitch, .cpp = s->layout.cpp};
+    struct gpuhist_trident_surface texture = {0};
+    if (s->layout.texture_bytes)   /* round 5: Blade and XP texture units */
+        texture = (struct gpuhist_trident_surface){.owner = owner, .generation = generation,
+            .offset = s->layout.texture, .bytes = s->layout.texture_bytes, .pitch = 0, .cpp = 0};
     *out = (struct gpuhist_trident_binding){.owner = owner, .generation = generation, .device = p->device,
         .width = p->width, .height = p->height, .framebuffer_bytes = p->framebuffer_bytes,
-        .x1 = 0, .y1 = 0, .x2 = p->width, .y2 = p->height, .colour = colour, .depth = depth, .clip = s->clip};
+        .x1 = 0, .y1 = 0, .x2 = p->width, .y2 = p->height, .colour = back ? back_plane : front, .depth = depth,
+        .texture = texture, .back = back ? (struct gpuhist_trident_surface){0} : back_plane, .clip = s->clip};
     ++s->bindings;
     return 0;
 }
@@ -73,13 +106,22 @@ static int unpin_resources(void *ctx, void *pin)
     return -EINVAL;
 }
 
-/* The pair stream is verified inside gpuhist_trident_dma_submit against the kernel binding; a command copy that
- * reaches the platform callback is not a Trident submission. */
+/* The full grammar over the core's immutable copy (dri1_dma_prepare), against the kernel's binding of the
+ * authenticated owner/generation; the submission verifies the same copy again before its first write. Blade
+ * engine: whole (register, value, width) pairs; XP engine: command-DMA words. */
 static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t *words, unsigned count,
                   const void *sarea, unsigned bytes)
 {
-    (void)ctx; (void)owner; (void)generation; (void)words; (void)count; (void)sarea; (void)bytes;
-    return -EOPNOTSUPP;
+    struct gpuhist_trident_3d *s = ctx;
+    struct gpuhist_trident_binding b;
+    (void)sarea; (void)bytes;
+    if (!s || !words || !count) return -EINVAL;
+    int e = gpuhist_trident_3d_binding(s, owner, generation, false, &b);
+    if (e) return e;
+    if (s->xp) e = gpuhist_trident_xp_verify(&b, words, count);
+    else e = count % 3u ? -EINVAL : gpuhist_trident_verify(&b, (const struct gpuhist_trident_pair *)words, count / 3u);
+    if (e) ++s->refused; else ++s->verified;
+    return e;
 }
 
 static int revoke(void *ctx, unsigned owner)

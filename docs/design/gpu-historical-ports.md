@@ -3039,6 +3039,131 @@ opengl32 (the context is the Utah GLX path, which needs the decision-2 records o
 context); decision 2; the i740 and SiS 315/330 renderers; Trident XP; the ViRGE/Trident runtime
 integration; exact-chip evidence.
 
+## Round 17: Trident CyberBlade i1 scene renderer (fx-tridentxp, 2026-11-28)
+
+Research clock: `date -Is` → `2026-11-28T10:25:43+01:00`. Directive `docs/directives/fx-tridentxp.md`; owner
+decisions 2026-11-26 (renderer completed inside Mesa 6.5.3 where no complete source exists, CiukiOS additions listed
+as changes to upstream) and the driver rules 2 and 3.
+
+### Source search (wider than Round 9/10)
+
+| Source | Result |
+| --- | --- |
+| [DRI Trident status](https://dri.freedesktop.org/wiki/Trident/) | Alan Hourihane's unfinished 3D driver; Mesa component in CVS, DRM and DDX on the `trident-0-0-2` branch; complete i1 specifications (2D, 3D, overlay, MC/IDCT, capture, dual head) were published through a VIA download page. No Blade3D/Ai1/XP document is named. |
+| Mesa 6.5.3 `drivers/dri/trident` (pinned, [archive](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)) | The five-unit experiment of Round 9/10. |
+| [Mesa 7.5.2](https://archive.mesa3d.org/older-versions/7.x/7.5.2/MesaLib-7.5.2.tar.gz) (SHA-256 `4130f9b6209d81133dc04ce84d4bbcb9ad01a72ef3cd84adf1218237c342fbbc`), the last release before the October 2009 "Kill off trident" removal | `trident_tris.c`, `trident_dri.h`, `trident_lock.h` are byte-identical to 6.5.3; the other four units differ only in include paths/`inline` spelling and the later `_mesa_reference_framebuffer` API. **No later code fills the empty `trident_draw_triangle`**; the earlier finding stands and is now checked against the final upstream state. |
+| [X.Org trident(4)](https://xorg.freedesktop.org/archive/current/doc/man/man4/trident.4.xhtml), XFree86 4.2/4.3 man pages | The DDX is 2D only: "XP series ... not hardware accelerated due to the specifications of the chip not being released". Blade3D/i1/Ai1 accel is 2D (XAA/EXA). `xp_xaa.c`, `xp4_xaa.c`, `blade_xaa.c` carry no 3D register definitions. |
+| Linux [tridentfb](https://docs.kernel.org/6.1/fb/tridentfb.html), cyblafb (`whycyblafb`) | 2D only; the kernel notes say documentation for most of these devices is not available. |
+| [Trident Blade 3D product brief](https://vgamuseum.info/images/doc/trident/blade3d_specs.pdf) (Nov. 2001, SHA-256 `1ed131d04badc91a5935a5a5c7f095237179f10b024af7177a7208c38025ec44`) | Feature list only (Gouraud/flat, bilinear/trilinear, mipmaps, perspective correction, 16-bit Z, fog, colour key, DXT); no registers. Used to bound what the family does, not how it is programmed. |
+| DirectFB, BSD trackers, Utah-GLX (no Trident hardware directory in any snapshot), Debian/NetBSD/OpenBSD DDX copies, web searches for the XP/XP4/Blade3D manuals and for `initRegData`/`Init3D` | No open renderer, no manual. |
+| **[VIA VT8601A (Apollo PLE133) rev. 1.82](https://web.archive.org/web/2020/https://www.bitsavers.org/components/viaTechnologies/VT8601A_Apollo_PLE133_North_Bridge_200110.pdf)**, bitsavers PDF through the Internet Archive (SHA-256 `fc68d3f44f8703db377111df6c8e166f00a7beeca9e68fe3e4878edb0bc36976`, 143 pages; the direct bitsavers and device.report endpoints answered HTTP 403 today) | The one complete public programming reference of a Trident 3D engine: pp.105-133 document the setup/rasterization/pixel/texture/memory-interface registers of the CyberBlade i1 (1023:8500). |
+
+**Conclusion.** There is no complete open GL renderer for any Blade. For the XP the only public register material is the
+recovered Mesa experiment (colour quad plus Z vertex word). For the **i1** the register grammar is documented in full, so the
+renderer is completed inside Mesa 6.5.3 from that grammar (rule 3, 2026-11-26 decision). Blade3D (9880), the Ai1 (8600/8620)
+and the XP family (9910, 8820, 2100, 2200) have no documented 3D command grammar and stay as before (XP: the recovered colour
+grammar; the others: Mesa's software path); the VT8601A is not evidence for them.
+
+### What the manual defines and what CiukiOS builds on it
+
+pp.105-110 (loading mechanism, vertex order **RGBA, specular, W, U, V, Z, X, Y**, triangle size/delta limits: below 64x128 or
+128x64, deltas of RGBAUVZ below 128), pp.116-117 (setup attribute 0x2130 bits 31-26 and 6, type 0x213c), pp.126-133 (drawing
+command 0x2144 with Z/alpha-test/texture/blend enables, Z function 0x214c, texture function 0x2150, alpha 0x217c and alpha
+function 0x2180 with the source/destination factor tables, texture control/colour/boundary 0x21a0/a4/ac, destination 0x21b8,
+Z depth and base 0x21d8, texture base levels 0x21dc..0x21fc). The grammar is encoded as **variable-length command records**:
+destination, clip, command word, optional Z block (2 pairs), optional alpha block (2), optional texture block (3 + 1 + one per
+level), attribute, type, then three vertices of 2..7 words. The legacy 15-pair colour record is the smallest record, unchanged.
+Specular, fog, dither, line style, culling, partial vertices, tiling, palettes, compressed and system-memory textures, texture
+windows, Z bias and every other environment register are refused.
+
+| Part | File | Content |
+| --- | --- | --- |
+| Builder | `sdk/mesa-historical/trident_render.c` `gpuhist_trident_i1_scene_packet` | One stateless record per triangle; checks the setup limits (the caller falls back to Mesa's software path with `-EOPNOTSUPP`), the surfaces, the texture extent, scales W into (0,1] per triangle. |
+| Verifier | `src/kernel/drivers/video/historical/trident_verify.c` | Independent decoder, no FP: strict order and value masks per block, vertex ranges (finite, bounded, fixed-point U/V deltas), the binding's colour/back/Z/texture surfaces (owner, generation, offsets in the 8 MiB base range, disjoint, cursor page reserved, texture level extents with 64-bit scanline alignment). `gpuhist_trident_record_pairs` gives the record boundary the executor uses. A stream is verified whole; any invalid suffix refuses everything. |
+| Executor | `historical/trident_submit.c`; `trident/i1_3d.c` | Record by record: drain, then per word the VT8601A p.113 buffer-full/PCI-write-buffer poll, never the setup-engine busy bit inside a vertex stream. |
+| Mesa glue | `trident_span.c`, `trident_probe.c` (build copy, PATCHES.md "Round 17") | GL state to scene state (Z test/write/function, alpha test, blending with the manual's two factor tables, texture unit 0 2D REPLACE/MODULATE, nearest/linear, wrap/clamp/mirror), texture residency, upload and invalidation hooks. |
+| Chip model | `tests/host/gpuhist_trident_i1model.h` | Independent model of the documented pipeline (interior samples only). |
+
+**Texture residency.** The owner grants a texture heap (framebuffer offset and size, `gpuhist_trident_cpu_access`). Level 0 of
+the bound 2D object is converted to ARGB8888 through Mesa's `FetchTexelc` and stored through the owner's CPU access (`begin`
+proves every earlier command complete first, so recycling heap space cannot race the engine). Residency is keyed by Mesa object
+identity plus a version bumped by `TexImage2D/TexSubImage2D/CopyTexImage2D/CopyTexSubImage2D/DeleteTexture`; a full heap is
+flushed whole. Mipmap minification filters, `GL_DECAL`/`BLEND`/`ADD`/`COMBINE`, `GL_CLAMP` (border), borders, compressed,
+non-power-of-two or >256 textures, multitexture, fog, stencil, colour masks, logic ops, scissor, stipple, culling and lines/points
+stay on Mesa's complete software path (diagnostic-compared, never a gate).
+
+### Kernel side
+
+`trident/i1_3d.c` is the retained session of the TRIDENT provider (the Riva 128 `nv3_3d_owner` pattern): `tri1_plan` partitions
+the VRAM (front where the DDX put it, back, Z24 or Z16 if the heap still fits, 256 KiB minimum texture heap, all plane bases
+below the engine's 8 MiB base range, last page reserved for the cursor), `tri1_open` builds the binding from the owner's numbers
+only (never a client record), `tri1_submit` copies once, verifies whole, executes, proves idle; `tri1_transfer` bounds plane
+copies; `tri1_revoke`/`tri1_restore2d`/`tri1_close` stop admission, prove idle, re-arm the 2D engine and release. A failure
+after the first write quarantines. `trident/driver.c` wires it (`trident_3d_*`): the DRI register whitelist now admits exactly the
+scene registers, the I/O guards, idle sampling and the upstream `trident_port_restore2d` re-arm are shared with the DRI
+transaction, a VRAM claim and the kernel's own view of the leased VRAM exist only while a session is open, and every 2D entry
+(`trident_dri_close`) ends the session first. `trident/i1_3d_drm.c` is the DRM frontend on the shared transport (render3d
+backend, private DRM id **17**, QUERY/OPEN/SUBMIT/IDLE/UPLOAD/READ/CLOSE) as `nv3_3d_drm.c` is for the Riva 128.
+
+### Exact-chip items (hardware-support ledger)
+
+The manual defines registers, not these semantics; each is recorded in `config/hardware-support.json` (generated from
+`scripts/hwledger.py`) as unverified on silicon: units of the setup engine's U/V/W words; Z normalisation by attribute bit 6;
+the texture cache through boundary bit 6; destination alpha of a 565 target; U/V delta limit in texel units; mip LOD selection
+(verified, never emitted); ARGB8888 texture residency; and, for the kernel entries, the write-combined or uncached alias of the
+leased VRAM. Documents only the owner could provide: the Trident CyberBladeXP/XP4/Blade3D programming manuals, and a silicon
+trace of a textured, Z-buffered triangle on a 1023:8500.
+
+### Status
+
+Done and host-tested: builder, verifier, executor record walk, chip model, Mesa glue, owner session, kernel wiring and DRM
+frontend (compiled with the kernel flags), ledger. Open: the client library that speaks the DRM exchange from the Mesa module
+and the `cm_driver` registration in opengl32/WGL for private DRM id 17; the durable 3D attempt marker (the session uses the 2D
+owner's existing fault record); exact-chip evidence on a 1023:8500; XP/Blade3D/Ai1 grammars (no public source).
+
+## Round 17b: Blade-engine and XP grammars from Trident's own ICDs (fx-tridentxp round 2, 2026-11-28)
+
+Owner decision 2026-11-28 (directive `fx-tridentxp`, Round 2): families without a public 3D grammar take it from the
+vendor's Windows OpenGL driver for interoperability (EU Directive 2009/24/EC art. 6, Italian Law 633/1941 art. 64-quater).
+The specification, every item with its capture or disassembly evidence, the input hashes and the method are in
+`trident-blade-3d-commands.md`; the harness is `tests/host/trident_vendor/` and the evidence test `test_trident_vendor.py`.
+
+### Decision 1: one Blade engine
+
+Trident's Blade 3D package (miniport IDs 9880, 8400, 8500) has one ICD with one grammar, and the captured grammar is the
+VT8601A register set. CiukiOS admits the Round 17 records for every chip X.Org drives through the Blade engine: 9880,
+8400/8420, 8500/8520, 8600/8620 (`gpuhist_trident_blade_engine`, `gpuhist_trident_blade_device`). The kernel binding
+carries the PCI device; the owner session (`tri1_layout.device`), the DRI register whitelist, the executor's per-word poll
+and the DRM entries are gated on the engine, not on 8500. Idle for the non-i1 chips is the vendor's test
+(`0x2120 & 0xf8800000`); the i1 keeps its stricter VT8601A test.
+
+### Decision 2: the vendor encodings replace the manual's where they differ
+
+Polygon opcode 0101 (the manual's 1110 is X.Org's blit opcode), sub-pixel on and Z normalisation off with Z in buffer
+units, the Z-write mode of 0x214c bits 6-5 (the manual's bit-5 polarity is the opposite of the shipped driver's), the blend
+unit with alpha testing, the alpha reference precision, the texture U/V ranges, map shift and cache bits. The builder's
+records equal the vendor's field by field for every vendor triangle within the setup limits (11 records). The vendor exceeds
+the manual's colour-delta setup limit (17 records); CiukiOS keeps the limit (software path) until a decision or a trace.
+
+### Decision 3: the XP engine gets its own grammar and executor
+
+BladeXP 9910 and XPAi1 8820 draw only through a command DMA engine. CiukiOS has the builder
+(`sdk/mesa-historical/trident_xp.c`), an independent kernel verifier (`historical/trident_xp_verify.c`) and the executor with
+the vendor's padding, kick and idle sequences (`historical/trident_xp_dma.c`), both in TRIDENT.CKM, and an independent
+chip model (`tests/host/gpuhist_trident_xpmodel.h`): first triangle, feature scene (Z always/less, blending, alpha test,
+565/8888 x Z16/Z32), executor faults, 2698 refused / 1398 accepted single-bit mutants with no write outside the owned
+surfaces. All 40 vendor XP triangle records of the colour, Z, alpha, blend and scissor scenes are reproduced word for word.
+The old 23-pair MMIO record of Round 10/11 is unchanged. XP4/XP5 (2100/2200) have no 3D evidence and are not admitted.
+
+### Status
+
+Done and host-tested: Blade-engine admission with the vendor encodings (builder, verifier, chip model, owner, driver gates;
+the whole Mesa 6.5.3 GL comparison still shows 0 differing pixels), the XP grammar, verifier, executor and chip model, the
+evidence harness and test, ledger. Open (after the fx-gpuhist round 18 merge, one Trident owner): wiring the XP executor to
+a live owner (bus-master buffer, revision-derived length shift), the Trident client library and DRM frontend for every
+Trident 3D chip, the `cm_*` module, the opengl32 family number and image staging; the XP Mesa glue (word transport);
+exact-chip evidence.
+
 ## Round 17: the Riva 128 module in opengl32, and the ViRGE/Trident runtime audit (2026-11-28)
 
 Lead decisions of round 17: (1) the Utah module enters opengl32 as a separate module like the Gallium
@@ -3780,6 +3905,205 @@ Not done here (decisions for the lead): the Gallium adapter keeps the client's h
 copy (repaints are refused with `-EAGAIN` after any later ioctl or MAP of the client); SiS 300 and Unichrome 3D owners at 16 bpp; the
 classic i915 adapter's driver id 15 equals `GL_MODULE_FAMILY_VOODOO`, so its 16-bit windows are not named in `gl_module_window16`.
 
+## Round 17c: one Trident owner, the XP DMA on the DRI1 core, the Trident frontend and GL module (fx-tridentxp round 3, 2026-11-28)
+
+Clock: `date -Is` → `2026-11-28T21:05:13+01:00`. Directive `docs/directives/fx-tridentxp.md` "Round 3" (lead decisions
+1-4) and the lead's note of 20:42 on the DRM ids. The branch now carries fx-gpuhist rounds 18-21 (merged by the lead;
+the conflict markers were resolved here, keeping both lanes' code: gpuhist's owner, windowed clip and records, this
+lane's Blade/XP grammar, verifier and chip models).
+
+**Numbers.** Private DRM driver id and opengl32 module family **21**. The round-19 plan gave Trident 17, but the
+in-flight lanes took 17 (SiS 315, `wt/sis315` `SIS315_DRM_DRIVER_ID`) and 19 (i740, `wt/i740`); main's highest is 15
+(Voodoo), this branch has 16 (Riva 128) and 20 (ViRGE). 21 is the first number free above all of them. The lead
+resolves any clash at merge.
+
+**Lead decision 1 (setup limits).** The VT8601A p.110 limits (64x128 extent, colour and U/V deltas below 128) are no
+longer a gate in the builder (`sdk/mesa-historical/trident_render.c`) or the kernel verifier
+(`historical/trident_verify.c`); the coordinates must still lie inside the surface. The vendor test now compares every
+captured Blade triangle (none left to Mesa). A real fault is a stalled idle proof: the DRI1 core quarantines and the
+frontend reports the device lost (rule 1). Decisions 2 and 3 confirm round 2 (vendor Z-write polarity and opcode for
+every Blade-engine chip; DSTN and Ai1 parts on the Blade grammar). Decision 4: the duplicated PE/DirectDraw harness
+stays until both merges.
+
+**One owner.** The round-1 i1 session (`trident/i1_3d.c`, `i1_3d_drm.c`, `gl3d.h`) is retired; the retained DRI1 owner
+of fx-gpuhist round 18 serves every Trident 3D chip:
+- `historical/trident_3d_owner.c`: the planner admits the Blade engine and the XP engine (XP4/XP5 refused). Both engines
+  address surfaces below 8 MiB (VT8601A destination base; the XP ICD's base range), so the DDX formulas
+  (`trident_dri.c TRIDENTDRIScreenInit`) are evaluated on min(VRAM, 8 MiB) (a CiukiOS change to the DDX arithmetic);
+  bases must be 8-byte (Blade) or 16-byte (XP) aligned; the Blade pitch is whole eight-pixel groups, the XP pitch 16-byte
+  units up to 8192 bytes and 2047 x 2047. `trident_layout.c` adds the Blade texture heap (CiukiOS addition): the whole
+  pages between the front buffer and the back buffer, 256 KiB to 4 MiB. The binding names front, back, depth and the
+  texture heap. The verify provider is now the full grammar over the core's immutable copy (round 18's provider
+  refused every copy, so `gpuhist_trident_dma_submit` could never pass `dri1_dma_prepare`).
+- `historical/trident_submit.c`: `gpuhist_trident_xp_dma_submit` runs an XP stream from the granted DRI1 buffer: the
+  core snapshots the client's staging into the DMA storage only the kernel writes, the provider and the submission
+  verify that copy against the kernel binding, the vendor padding is written in place, the extent is published
+  (`publish` hook added to `trident_xp_dma.c`) and the vendor kick runs on the buffer's bus address with the length
+  shift from the PCI revision (13 below 0x10, else 10: `tridxp.dll` D:0x86510 reads device-extension +0x130, taken to be
+  the revision) and 0x2368 bit 0 clear (PCI memory, not an AGP aperture). A failure after the kick quarantines the core.
+- `trident/driver.c`: the XP register whitelist is the vendor kick/idle registers (plus the 9910's recovered MMIO
+  record), the XP idle is the vendor sequence, the XP engine is made a PCI bus master through the shared service
+  (`ciuki_agp_pci_master`, as the ViRGE owner does) after the session opened; `gpuhist_dri_physical` carries the PCI
+  revision. The frontend's platform entries: the kernel's CPU view of texture heap, back and depth (one claim, one
+  write-combined or uncached alias), bounded transfers, the swap (a bounded CPU copy of the back plane into the screen
+  or each visible box with the window's origin: the DDX's ScreenToScreenCopy cannot address the DDX back offset, which
+  is not a whole number of rows), the windowed 2D hand-back (idle, `trident_port_restore2d`, idle), the fault, and the
+  durable 3D attempt marker (SETTINGS `accel-3d-trident-1023-<device>.cfg`, declared in `attempt_files` with the
+  3D-only bit `attempt_3d_mask = 1u<<2` like the other 3D families' keyed markers, written before the first open outside the presenter, cleared
+  after close, owed to `attempt_retire` when a stop closed the session; a marker of an earlier boot blocks 3D for the
+  boot), the round-1 carry-over, as the Riva 128's.
+- `trident/trident_3d_drm.c` (new): the frontend, structured as the ViRGE's (fx-gpuhist round 20): OPEN is the DRI1
+  choreography (file, magic, authentication, context, DMA begin, two 64 KiB grants); UPLOAD to staging or a plane;
+  CONTROL SUBMIT (`struct trident_drm_submit` {index, bytes}: Blade bytes/12 pairs, XP bytes/4 words), IDLE, SWAP;
+  READ; windowed OPEN, `drm_window_clip` and PRESENT_WINDOW.
+
+**Client and WGL.** `sdk/mesa-historical/trident_wire.h` (numbers), `trident_client.[ch]` (client library: RAM shadow of
+`[0, vram_end)`, two staging buffers, CPU access by 4 KiB page hashes: the planes a stream wrote are read back at the
+driver's CPU lock and the changed pages uploaded at its unlock), `trident_gl.[ch]` (X-less DRI loader: the TRIDENTDRIRec
+from the OPEN answer, `drmMap` of the regs handle is the copied sink, the Blade pairs or XP words flushed into staging,
+the kernel's swap) and `trident_module.c` (the cm_* boundary). The XP Mesa glue now uses the new builder
+(`trident_xp.c` linked into the archive; `gpuhist_trident_xp_scene_state` in `trident_span.c` and the pipeline selector
+admit Z, blending and alpha test when the sink carries command-DMA words). Windowed drawables are one rectangle at the
+origin of the planes; their records keep the back plane's whole clip. opengl32: `GL_MODULE_FAMILY_TRIDENT 21` →
+`ciukigl-trident.dll`; `scripts/win32/glmodules.py` builds and stages it (imports msvcrt.dll only;
+`sdk/mesa-historical/target.py build_module(out, 'trident')`); `config/cd-components.json`, `config/release-sources.json`
+list it.
+
+**Evidence (host only).** `tests/host/gpuhist_trident_unified_test.c` (real owner, real DRI1 core, XP chip model:
+planner for 9 IDs, XP stream padded and kicked from the granted buffer, 613/347 refused/accepted single-bit mutants with
+no write outside the owned planes, stall quarantines; Blade records through the provider), `tests/host/
+trident_adapter_test.c` (the real frontend on the real transport: four chips, OPEN failing at every step, marker,
+window), `tests/host/trident_module_test.c` (the module with the whole Mesa 6.5.3 client against a kernel model of the
+real owner and the Blade/XP chip models: hardware triangle, Z test and blending checked on front-plane pixels after the
+kernel swap, for 8500/16, 9880/32, 9910/32, 8820/16 and a 160x120 window). Not modelled: the real engines' timing,
+the CPU-copy swap's cost on a real bus, the XP texture unit.
+
+**Admitted grammar (resumed session, 2026-11-29).** From the vendor ICDs' own sequences (driver rules 1 and 2), each
+in builder, kernel verifier, chip model and Mesa glue, compared with the captures (`docs/design/
+trident-blade-3d-commands.md` "Round 3 admissions"): XP one-pixel lines and points (upstream's empty point/line slots),
+XP per-vertex fog (0x2c0c colour, 0x2c10 start, 0x2c14 1/(end - start), factor in the fog dword; the upstream
+`_TRIDENT_NEW_VERTEX` lacked `_NEW_FOG`, PATCHES.md), Blade fog as the vendor's CPU blend of vertex colours (untextured),
+Blade `GL_DECAL` (colour function 3) and minify bilinear without mipmaps. The 3D attempt marker is now the keyed
+`accel-3d-trident-1023-%04x.cfg` declared with `attempt_3d_mask = 1u<<2` (the display-driver model test requires every
+marker a driver reads to be declared; the other 3D families use the same form). Evidence: `test_trident_vendor.py`
+(29 Blade records incl. DECAL, 47 XP records incl. lines, points and fog, 12 Blade CPU-fog colours), the XP scene test's
+new sweep (3170 refused / 1246 accepted and replayed inside the owned planes), the i1 DECAL pixel, and
+`test_trident_module.py` "prims" scenarios on 8500/16, 9880/32, 9910/32, 8820/16 (points, lines and linear fog
+through the whole Mesa 6.5.3 client, the real owner's verifier and the chip models, front-plane pixels after the
+swap). Not admitted: Blade lines/points (rasterization-engine records not decoded) and specular, stipple on both
+engines, the XP texture unit, strip continuation words, packed 24-bit Z.
+
+## Round 17d: Blade lines and points, stipple, strips and glClear from the vendor ICDs (fx-tridentxp round 4, 2026-11-29)
+
+Specification and evidence: `docs/design/trident-blade-3d-commands.md` "Round 4 admissions" (new capture scenes of
+Trident's Blade 3D and Blade XP ICDs; the VIA VT8601A rev. 1.82 pp.117-128 field definitions). Upstream changes:
+`third_party/mesa-6.5.3-historical/PATCHES.md` "Round 17d". Decisions taken from the lead's round-4 directive: placement
+conventions from the ICDs' own code and new captures (non-integer positions are truncated by both ICDs; ledger items only
+for what neither shows).
+
+- **Blade RE lines and points** (`trident_render.c gpuhist_trident_i1_prim_packet`, `trident_verify.c i1_re_data`,
+  chip model `gpuhist_trident_i1model.h i1m_re`): Bresenham edge (p.120), colour and Z parameters (p.121), the RE type
+  (p.119), style (p.128), wide lines as the vendors draw them (one record per minor offset). The Mesa glue routes
+  untextured lines and points there; textured lines stay on Mesa's software path.
+- **Stipple**: Blade style lines (0x216c written only where GL restarts the pattern; the vendor rewrites it for every
+  strip segment); XP line stipple (0x2c8c, draw bit 20) and polygon stipple (table 3, loaded once per submission).
+- **Strips and fans**: continuation records on both engines in the builders, verifiers and chip models (a strip record
+  draws exactly the independent triangles, pixel for pixel, in the host tests). The Mesa glue still sends Mesa's
+  strips as independent triangles (the render stage decomposes them).
+- **glClear**: the Blade fill and the XP 2D fill (the vendor's sequence, which upstream's `tridentDDClear` also uses) for
+  the colour planes and a 16-bit Z; the XP fill only for planes below 4 MiB (the 2D destination's base/pitch fields).
+- **Command order** (finding): the Blade drawing command now follows the state blocks it latches (p.126), as every
+  vendor record does; the verifier accepts only that order.
+- **Kernel**: the Blade register whitelist of `trident/driver.c` gains the fill corners 0x2108/0x210c; no other kernel
+  interface changed.
+- **Depth formats**: both ICDs invert a 24-bit Z (1 - z) and the XP ICD clears a 32-bit Z to z x 0xffffffff; CiukiOS
+  keeps its Mesa visual's 24-bit encoding pending a lead decision (report).
+
+## Round 17e: 24-bit Z encodings, XP texture unit, XP 2D range and strips (fx-tridentxp round 5, 2026-11-29)
+
+Lead decisions of round 5 (directive `fx-tridentxp`, "Round 5"); evidence in `docs/design/trident-blade-3d-commands.md`
+"Round 5 admissions"; upstream edits in `third_party/mesa-6.5.3-historical/PATCHES.md` "Round 17e".
+- **Depth (decision 1)**: the Blade 24-bit Z in a 32-bit slot follows the vendor's 24-bit pixel format (1 - z, compare
+  codes unchanged); the XP 32-bit Z (0x2c28 bit 17) holds z x 0xffffffff. Mesa keeps its 24-bit depth visual; the span
+  glue stores it in the engines' encodings, and the hardware glClear covers 16-bit and 24-bit Z on both engines. The
+  XP "packed 24-bit Z" is not admitted: the captures show the 16-bit Z unit at a 3 x width pitch (decision requested).
+- **XP 2D range (decision 2)**: fills at any base below the card's 16 MiB; 3D register bases stay below 8 MiB.
+- **XP texture unit**: admitted from the ICD's records (both texture blocks reproduced word for word for 35 captured
+  records), residency in the owner's heap (`trident_3d_owner.c` now grants the heap to the XP too), kernel verifier of
+  the texture blocks against the heap, XP chip model with a texture unit.
+- **Strips**: the render-stage hook sends Mesa's strips and fans as the engines' strip records.
+- **Fix**: the XP builder and verifier refused triangles touching the window's top row (upstream's viewport puts it at
+  height + 1/8), so those fell back to Mesa's software path silently; both now admit y up to height + 1/8, as the
+  Blade grammar already did.
+
+## Round 17f: XP texture load once, placement, BLEND, GL_CLAMP; Blade textured lines/points, wide points; indexed strips (fx-tridentxp round 6, 2026-11-29)
+
+Lead decisions of round 6 (directive `fx-tridentxp`, "Round 6"); evidence in `docs/design/trident-blade-3d-commands.md`
+"Round 6 admissions"; upstream edits in `third_party/mesa-6.5.3-historical/PATCHES.md` "Round 17f".
+- **XP packed 24-bit Z (decision 1)**: not admitted, as accepted.
+- **Blade 24-bit Z (decision 2)**: each pixel format uses the vendor's own path: the 24-bit visual CiukiOS exposes the
+  -z=24 path (round 5), a 32-bit visual the -z=32 path (builder `target.depth_bits = 32`: z x 0xffffff / 2, clear
+  z x 0x7fffff80; no such visual is exposed today); the compare rule is an exact-chip item.
+- **XP texture load (decision 3)**: the blocks once per texture state and submission, as the ICD sends them; the kernel
+  verifier admits a block-less textured record only after a verified load in the same stream.
+- **XP placement (decision 4)**: triangles at GL - 0.5 (y also - 2^-11), as the ICD; the XP chip model samples at
+  integer positions.
+- **Also**: XP GL_BLEND (RGBA, RGB, LUMINANCE) with the environment colour and GL_CLAMP, both programmed by the ICD;
+  Blade textured RE lines and points and points up to 8 pixels from the ICD's records; textured Blade strips and
+  glDrawElements strips/fans through the render-stage hook on both engines.
+
+## Round 17g: XP textured lines/points, wide points and lines, BLEND on A/LA/I; the gpuhist round-24 merge (fx-tridentxp round 7, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 7" (lead decisions 1-4 and the remaining items). Grammar evidence:
+`docs/design/trident-blade-3d-commands.md` "Round 7 admissions"; Mesa changes: `PATCHES.md` "Round 17g".
+
+- **Merge (wt/gpuhist round 24, 34097bc51)**: the conflict markers in `config/release-sources.json`,
+  `scripts/win32/glmodules.py`, `sdk/mesa-historical/target.py`, this file and `PATCHES.md` resolved keeping both sides.
+  `ciukigl-trident.dll` now links no Expat code, as gpuhist round 22 made `ciukigl-s3v.dll` (the trident driver calls no
+  `driParse*` function either; the same link-map proof runs for both modules; `release-sources.json` lists Expat for
+  NetSurf only). `test_gpuhist.py test_trident_kernel_verifier` (gpuhist round 23) now links `trident_xp_verify.c`, which
+  the unified owner's production verify provider calls.
+- **Decision 1 (32-bit Z on the Blade)**: the vendor's Windows 2000 display driver `trid3d.dll` supplies the Blade ICD's
+  pixel formats and offers 16-bit Z only (16 and 32 bpp): no 32-bit Z Blade visual. CiukiOS's 24-bit Z visual at 32 bpp
+  uses the ICD's own `-z=24` path but is not in that driver's list (report §4).
+- **Decisions 2-4**: no change (the module test's narrow pointer-overflow exemption stays; Blade wide points and XP
+  GL_CLAMP with linear filtering stay as the vendor sends them; ledger items 30 and 28).
+- **Admitted from the XP ICD's own records**: textured lines (stippled, wide, fogged, with Z and perspective W) and
+  points; points up to 8 pixels as its grid of one-pixel points; BLEND on ALPHA as its MODULATE A8 record and on
+  LUMINANCE_ALPHA/INTENSITY with its words where the alpha result is unobservable.
+- **Corrected**: XP wide lines used the Blade ICD's offsets; they now follow the XP ICD's (x-major -(w >> 1), y-major
+  -((w + 1) >> 1)).
+- **Not programmed by either ICD (GL_INVALID_ENUM)**: GL_CLAMP_TO_EDGE, GL_MIRRORED_REPEAT, GL_SEPARATE_SPECULAR_COLOR;
+  Mesa's software path draws them.
+- Kernel: `trident_xp_verify.c` admits texture on lines and points, the point grid (up to 64 points, the record's own
+  format word) and the A8L8/I8 BLEND pairs. Ledger items 32-35.
+
+## Round 17h: Trident on opengl32's 16-bit window list; the XP's second texture unit (fx-tridentxp round 8, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 8". Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 8 admissions"; Mesa changes: `PATCHES.md` "Round 17h".
+
+- **Decision 1 (16-bit windows)**: `gl_module_window16` (`sdk/win32/opengl32/module.c`) names family 21. The Trident
+  owner presents windows (`trident_3d_drm.c tri_present_window`) and its 16-bit buffers are R5G6B5 (upstream's
+  `trident_dri.c` and `trident_context.c`). Until fx-gpuhist round 25's 5:6:5 -> 5:5:5 conversion is merged, the
+  Trident `drm_open` refuses a 5:5:5 desktop for the lease and the window alike, QUERY included, before any marker,
+  section or session: `trident_3d_query` now carries the desktop's green bits (`trident_dri_green_bits`, the native
+  `fb_device.green_size`). `module.h`'s stale "Trident (17)" comment now says 21. Host evidence:
+  `trident_adapter_test.c desktop_555_refused` (8500 and 9910, lease and window) and `mesa_q3gl16.inc` (family 21 on
+  the list, 17-19 still off).
+- **Decision 2 (GL_ARB_multitexture on the XP)**: the XP ICD's second texture unit, decoded from its own records
+  (`mexts`, `texdef:`, `mtri`, `mprim:` captures): both units' blocks in one load, unit 1's combiner/format/filter/
+  wrap/slot fields, the shared level slots, the second U/V pair (format bits 9-8, draw word bit 4), on triangles,
+  strips, fans, lines (stippled, wide), points and the point grid. Builder `trident_xp.c`
+  (`gpuhist_trident_xp_texture_blocks`, `gpuhist_trident_xp_unit_slots`), kernel verifier `trident_xp_verify.c`
+  (the enables name exactly the units the stream's verified load set up), chip model (two GL stages), glue (two units on
+  the XP only, both textures resident in the owner's heap). Mesa draws: unit 1 alone, units 2-7, DECAL on A/L/LA/I,
+  REPLACE/BLEND on A8, unit 1 BLEND with a colour other than unit 0's (the ICD writes only unit 0's), and unit 1's
+  GL_NEAREST-minify / GL_LINEAR-magnify pair (the ICD then sets minify-linear in both units). The Blade engine keeps one
+  unit (its ICD offers no multitexture).
+- **Correction**: the XP environment-colour encoding rounds ties to even as the ICD does (round 6 rounded them up).
+- Ledger items 36-38.
+
 ## fx-gpuhist round 25: the Gallium adapter holds the window's frame object (lead decision 2)
 **Upstream followed** (Linux v6.1.100, vendored under `third_party/linux-drm-6.1.100`):
 `drivers/gpu/drm/drm_gem_framebuffer_helper.c` `drm_gem_fb_init_with_funcs` looks each handle up once at framebuffer creation
@@ -4095,3 +4419,122 @@ client memory and into a pack buffer).
   `DllMain` entries alive; `-Wl,--no-export-dynamic` on that link. Wine's `LIST_FOR_EACH_ENTRY` forms the container of the list
   head, misaligned on i386 under Wine's MSVC 8-byte alignment of 64-bit types: `-fno-sanitize=alignment` for the Wine objects
   of the i386 tier only (opengl32, gdi32, the module and the kernel units keep the check).
+
+## Round 17i: Trident on 5:5:5 desktops, unit 1's filter pair and unit 1 alone (fx-tridentxp round 9, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 9". The branch carries fx-gpuhist round 25 (5872aace1, merged by the
+lead; the conflicts in this file, `PATCHES.md`, `sdk/win32/opengl32/module.[ch]` and `tests/host/mesa_q3gl16.inc` were
+resolved keeping both sides: gpuhist's families 3, 5 and 15 and the Voodoo's renumbering to 22, and the Trident's 21).
+Grammar evidence: `docs/design/trident-blade-3d-commands.md` "Round 9 admissions"; Mesa changes: `PATCHES.md` "Round 17i".
+
+- **Decision 1 (5:5:5 desktops)**: round 8's refusal in `trident_3d_drm.c drm_open` is gone (a 16-bit layout other
+  than 5:6:5 or 5:5:5 is still refused; the Trident DDX sets no other). The 3D planes stay R5G6B5 (upstream
+  `trident_dri.c`, `trident_context.c`). The kernel converts what it copies onto the screen with fx-gpuhist round
+  25's shared rule (`drm.c drm_present_convert`, pixman 0.42.2 `convert_pixel`): a window's PRESENT_WINDOW through
+  drm.c (`drm_present_window`, the boxes after `tri_present_window`), and the lease's CONTROL SWAP (which drm.c does not
+  see) in the Trident frontend's `swap()` right after the back-plane copy, refused with -EOPNOTSUPP if the desktop is
+  no longer the 5:5:5 mode the session opened on. The QUERY/OPEN reply sets `TRIDENT_DRM_INFO_FRONT_X1R5G5B5`
+  (aperture_pitch bit 16, above the two staging indices; `trident_3d_drm.h`, client `trident_wire.h`), so the client
+  knows its screen plane holds 5:5:5 pixels: `trident_span.c` stores and loads the front plane as X1R5G5B5 with the
+  same channel rule, front-buffer draws (`glDrawBuffer(GL_FRONT)`, single-buffered lease contexts) go to Mesa's
+  software path, the engines' clear leaves the front plane to `_swrast_Clear`, and the CPU swap converts as the kernel
+  does. The engine never writes the 5:5:5 plane. opengl32 already admits the lease (fx-gpuhist round 25 removed
+  `gl_mesa_lease`'s "format" refusal) and `gl_module_window16` keeps family 21. Host evidence:
+  `trident_adapter_test.c desktop_555` (8500, 9910: QUERY/OPEN flag; the lease swap converts every pixel of a 640x480
+  pattern exactly as pixman, the 5:6:5 lease copies only, a layout change under the lease is refused; a window's two
+  boxes at odd x and width are converted through `drm_present_window` and nothing outside them),
+  `trident_module_test.c` `x555-blade`, `x555-xp`, `x555-xp9910`, `x555-window-blade`, `x555-window-xp` (the Mesa
+  client end to end at 15 bpp: hardware frames, a 6-bit green that keeps its top five bits, GL_FRONT draws and clears
+  with no stream, glReadPixels of the front, a single-buffered context, the window present).
+- **Decision 2 (unit 1's GL_NEAREST/GL_LINEAR pair)**: sent with the vendor's words (minify-linear in both units),
+  exact-chip item 28 / ledger 37. Module test: the pair now loads both units' blocks (`r8-xp32`, `r8-xp16`).
+- **Decision 3 (unit 1 alone)**: the XP ICD's first stage with unit 1's texture, coordinates and own environment
+  colour (new captures, 17 loads and 15 records identical to the builder). Upstream's `tridentChooseVertexState`
+  emitted no coordinates for it; the build copy follows Mesa 6.5.3's mga driver (TEX0 slot, `tmu_source[0] = 1`).
+  Module test: unit 1 alone MODULATE (quad) and BLEND with a colour other than unit 0's (strip) on the hardware,
+  0x2c04 bits 10-8 = 0x5.
+- **Decision 4 (sanitizer exemption)**: `test_trident_module.py` builds the shared core with the full sanitizers;
+  gpuhist's `PATCHES.md` item 43 removed the NULL + offset arithmetic that round 6 had exempted.
+- Ledger items 39 and 40; design record exact-chip items 30 and 31.
+- Found while testing (not changed): the X-less loader keeps one DRI drawable per device, and Mesa 6.5.3 keeps the
+  draw-buffer mask in the framebuffer, so a context made current after another context on the same device inherits
+  that context's last `glDrawBuffer` (a single-buffered context after a double-buffered one draws into the back plane).
+
+## Round 17j: successive contexts on one Trident device, and the front buffer of a window (fx-tridentxp round 10, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 10". Decision 1 (conversion timing) keeps the shared
+`drm_present_convert` (no change). Mesa changes: `PATCHES.md` "Round 17j" (CiukiOS loader code only, no upstream edit).
+
+- **The loader's drawable (decision 2).** Round 9's finding, verified in the sources: Mesa 6.5.3 keeps the visual and
+  the draw/read buffer state (`ColorDrawBuffer`, `_ColorDrawBufferMask`, `ColorReadBuffer`) in the framebuffer
+  (`main/buffers.c set_color_output`, `_mesa_ReadBuffer`), which the driver's `CreateBuffer` makes with the modes of the
+  first context bound to the drawable (`drivers/dri/common/dri_util.c DoBindContext`), and `main/context.c
+  _mesa_make_current` re-applies neither on a later bind. The X-less loader (`trident_gl.c`) has one drawable per
+  device that outlived its context, so: (a) a context made current after another on the same device drew where the
+  earlier one had left `glDrawBuffer` (a single-buffered context after a double-buffered one drew into the back plane;
+  a double-buffered one after a `glDrawBuffer(GL_FRONT)` drew on the front); (b) a double-buffered context after a
+  single-buffered one met a single-buffered framebuffer, which `check_compatible` refuses (`_mesa_make_current`
+  returns with a warning and no context current). Mesa 7 fixed (a) in the core (Mesa 7.11.2 `main/context.c:1458-1465`
+  calls `_mesa_update_draw_buffers`, in this tree under `third_party/mesa-7.11.2`), which leaves (b). The fix follows
+  the X model instead, which settles both: a GL window has one visual, and a new window is a new drawable. The loader's
+  `windowExists` answers no while the device's context is destroyed, so upstream's own collection of destroyed
+  windows' drawables (`driDestroyContext` -> `__driGarbageCollectDrawables` -> `driDestroyDrawable` ->
+  `tridentDestroyBuffer`) frees the drawable with its context, and the next context's first bind creates it with that
+  context's modes (`DoBindContext` -> `driCreateNewDrawable`). One context per device exists at a time
+  (`gpuhist_trident_gl_create`), so a re-bind of the same context finds its own state. Host evidence:
+  `trident_module_test.c` `ctx-{blade,xp}{15,16,32}` (double, single, double and double buffered contexts on one
+  device: the single-buffered picture on the front plane without a swap, `GL_DRAW_BUFFER`/`GL_READ_BUFFER` GL_FRONT;
+  the double-buffered one after it bound and swapping; the last one on GL_BACK after one that left GL_FRONT). Before the
+  change every one of them failed at the single-buffered context. Round 9's 5:5:5 single-buffered case no longer needs
+  a device of its own (`x555-*`).
+- **Front-buffer drawing in a window (lead request).** As the Riva 128 (gpuhist round 22, "Riva 128 windowed contexts"):
+  a window's front plane is the screen, which the client may neither draw on nor read, and the session has one picture
+  per window, its back plane, which `tri_present_window` copies into the desktop's boxes. The loader now gives the
+  driver the back plane's offset as its front offset in a windowed session (`trident_gl.c`, `TRIDENTDRIRec.frontOffset`),
+  so a single-buffered window context, `glDrawBuffer(GL_FRONT)` and `glReadBuffer(GL_FRONT)` work on the picture the
+  next present shows, on the engine; opengl32 presents a front-buffer `glFlush`/`glFinish` and a single-buffered
+  SwapBuffers through the same PRESENT_WINDOW (`mesa.c gl_mesa_dispatch`, `gl_mesa_present`; unchanged). The
+  single-buffered window refusal of `gpuhist_trident_gl_create` is gone, and on a 5:5:5 desktop the window's front buffer
+  is the R5G6B5 back plane, so round 9's X1R5G5B5 front rule applies to a lease only (the present converts the window's
+  boxes as it converts every frame). The kernel is unchanged: the colour surface is the client's own back plane, which
+  the verifier already admits, and the client library still never transfers the screen plane of a window. What this is
+  not (as for the Riva 128): a double-buffered window that draws the front buffer after a swap draws onto the plane its
+  next frame will clear, and a Windows 98 ICD drew the window's real front buffer with the cliprects, which needs the
+  window's screen position that round 20 decision 1 keeps from the client. Host evidence: `trident_module_test.c`
+  `ctxw-{blade,xp}{15,16,32}` (in a window: nothing on the screen before the present, the front picture in the box after
+  it, `glReadPixels` of the front reads it, the engine draws it at 15 bpp too, nothing outside the box) and `window`,
+  `x555-window-*` (single-buffered window contexts served); `trident_wgl_test.c` (new, opengl32's own sources over the
+  module and the kernel model, now shared as `tests/host/trident_kernel_model.h`): `window-blade16`, `window-xp15`,
+  `window-xp32` (a double-buffered window's `glDrawBuffer(GL_FRONT)` + `glFlush` shown in the box by PRESENT_WINDOW; at
+  16 and 15 bpp a single-buffered window context on the hardware, its `glFlush` and SwapBuffers shown).
+- **Found while testing (not changed).** gdi32's system pixel formats (`sdk/win32/gdi32/pixelformat.c`) offer single
+  buffering with a 16-bit Z only, and `gpuhist_trident_gl_create` refuses a Z depth other than the layout's (24 at
+  32 bpp), so a 32-bit single-buffered WGL context (and a 32-bit format 1, Z16) stays on the software provider; the
+  module-level 32-bit cases pass the layout's depth. The ViRGE loader (`s3v_gl.c`, fx-gpuhist) has the same one
+  drawable per device as the Trident's had before this round.
+
+## Round 17k: 32 bpp WGL requests with a 16-bit depth buffer (fx-tridentxp round 11, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 11". Decision 1 (the ViRGE loader's one-drawable pattern) goes to
+fx-gpuhist; `s3v_gl.c` is untouched. Mesa changes: `PATCHES.md` "Round 17k" (CiukiOS loader code only).
+
+- **Decision 2.** gdi32's system pixel formats (`sdk/win32/gdi32/pixelformat.c`) pair XRGB8888 with Z16 in format 1
+  (double buffered) and format 3 (single buffered, the only 32-bit single-buffered format); the Trident 32 bpp layout
+  has a 24-bit depth buffer (`trident_3d_drm.c`: depth bits follow the colour depth), and `gpuhist_trident_gl_create`
+  refused any other depth, so such contexts went to the software provider (round 17j, "Found while testing"). In the
+  Trident module only, a 16-bit depth request on a 32 bpp layout now gets the 24-bit buffer: the Mesa visual says 24
+  (`GL_DEPTH_BITS` 24, the driver's 24-bit path), at least the precision asked. GLX treats a depth size as a minimum
+  (GLX 1.3 specification, sec. 3.3.3, Table 3.4, `GLX_DEPTH_SIZE` "Minimum"), and gdi32's `ChoosePixelFormat` already
+  ranks sufficient precision first. The pixel format still describes Z16 (`DescribePixelFormat`), and opengl32's
+  shared code is unchanged: `w32_gl_caps_format` (Wine's capability query) still compares the format's depth with the
+  kernel's and so does not report format 1/3 as accelerated at 32 bpp (a shared opengl32 decision, not taken here).
+  For reference, the vendor's own Blade formats at 32 bpp name Z16 (`trid3d.dll DrvDescribePixelFormat`, the "Round 7
+  admissions" table in `trident-blade-3d-commands.md`); CiukiOS's layout has no 16-bit Z plane at 32 bpp, so the 24-bit path is the
+  one the hardware session offers. A 24-bit request on a 16 bpp layout and a 32-bit request on a 32 bpp layout stay
+  refused. Host evidence: `trident_module_test.c` `z16-{blade,xp}32` (lease) and `z16w-{blade,xp}32` (window): on the
+  device's own Z16 request (`cm_device_context`) double then single buffered, and on a display naming Z16
+  (`cm_create`) single then double buffered, each with `GL_DEPTH_BITS` 24 and a Z test whose nearer triangle wins in
+  both drawing orders, on the engine; `trident_wgl_test.c` `window-xp32` and the new `window-blade32`: through
+  opengl32's own sources a double-buffered format-1 window context and the single-buffered format-3 one are served by
+  the hardware (no software provider, no module refusal), with `GL_DEPTH_BITS` 24 and the Z test shown in the window's
+  box. Two mutants of the change (mapping removed; Z16 accepted with a 16-bit visual) are killed by these scenarios.

@@ -66,19 +66,9 @@ static void accepted(const struct gpuhist_trident_binding *b,
             assert(isfinite(z) && z >= 0 && z <= 1);
         }
     }
-    if (b->device == 0x9910) return;
-    double dx = fmax(x[0], fmax(x[1], x[2])) - (double)fmin(x[0], fmin(x[1], x[2]));
-    double dy = fmax(y[0], fmax(y[1], y[2])) - (double)fmin(y[0], fmin(y[1], y[2]));
-    assert((dx < 64 && dy < 128) || (dx < 128 && dy < 64));
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        unsigned low = 255, high = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned a = (c[i] >> shift) & 255;
-            if (a < low) low = a;
-            if (a > high) high = a;
-        }
-        assert(high - low < 128);
-    }
+    /* fx-tridentxp round 3, lead decision 1: no setup-limit gate on the
+     * Blade engine; the coordinates above stay inside the surface. */
+    (void)c;
 }
 
 static void packet_tests(unsigned device, unsigned cpp)
@@ -111,7 +101,11 @@ static void packet_tests(unsigned device, unsigned cpp)
 #define BAD(field, val) do { b = saved; b.field = (val); \
     assert(gpuhist_trident_verify(&b, p, n) < 0); ++refused; } while (0)
     BAD(owner, 0); BAD(owner, 18); BAD(generation, 0); BAD(generation, 8);
-    BAD(device, 0x8400); BAD(device, 0x9880);
+    /* Chips without an admitted grammar; the other engine's grammar. Blade-
+     * engine IDs (9880, 8400/8420, 8500/8520, 8600/8620) share the i1 grammar
+     * (round 2) and are checked to accept below. */
+    BAD(device, 0x2100); BAD(device, 0x2200); BAD(device, 0x9540); BAD(device, 0x8820);
+    BAD(device, device == 0x8500 ? 0x9910u : 0x9880u);
     BAD(width, 0); BAD(width, 4096); BAD(height, 0); BAD(height, 4096);
     BAD(framebuffer_bytes, 1); BAD(x1, 32); BAD(y1, 32); BAD(x2, 33); BAD(y2, 33);
     BAD(colour.owner, 0); BAD(colour.owner, 18); BAD(colour.generation, 8);
@@ -127,6 +121,14 @@ static void packet_tests(unsigned device, unsigned cpp)
         BAD(colour.cpp, 2);
     }
 #undef BAD
+    if (device == 0x8500) {
+        /* Same engine, same grammar (round 2): the identical stream verifies. */
+        const unsigned blade[] = {0x9880, 0x8400, 0x8420, 0x8520, 0x8600, 0x8620};
+        for (unsigned i = 0; i < sizeof(blade) / sizeof(*blade); ++i) {
+            b = saved; b.device = blade[i];
+            assert(!gpuhist_trident_verify(&b, p, n));
+        }
+    }
     b = saved;
     const uint32_t malformed[] = {0x7f800000, 0xff800000, 0x7fffffff, 0x7f800001,
         0xbf800000, 0xffffffff, 0x80000001, bits(4096)};
@@ -231,27 +233,22 @@ static void i1_limits(void)
     b.framebuffer_bytes = b.colour.bytes + 4096;
     struct gpuhist_trident_pair p[23];
     unsigned n = encode(&b, p);
+    /* Round 3, lead decision 1 (vendor ICD): the VT8601A p.110 extent and
+     * colour-delta limits are not a gate; a full-surface triangle with full
+     * colour swings verifies, coordinates beyond the surface still refuse. */
     p[7].value = p[8].value = bits(0);
-    p[10].value = bits(64); p[11].value = bits(0);
-    p[13].value = bits(0); p[14].value = bits(128);
-    assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    p[10].value = bits(63.99); p[14].value = bits(127.99);
+    p[10].value = bits(256); p[11].value = bits(0);
+    p[13].value = bits(0); p[14].value = bits(256);
+    p[6].value = 0; p[9].value = 0xffffffffu; p[12].value = 0x80808080u;
     assert(!gpuhist_trident_verify(&b, p, n));
-    p[10].value = bits(128); p[14].value = bits(64);
+    p[10].value = bits(256.125);
     assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    p[10].value = bits(127.99); p[14].value = bits(63.99);
-    assert(!gpuhist_trident_verify(&b, p, n));
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        p[6].value = p[9].value = 0; p[12].value = 127u << shift;
-        assert(!gpuhist_trident_verify(&b, p, n));
-        p[12].value = 128u << shift;
-        assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    }
+    p[10].value = bits(256);
     /* Huge forged surfaces must not overflow extent arithmetic. */
     b.colour.pitch = UINT32_MAX - 3;
     b.colour.bytes = b.framebuffer_bytes = UINT32_MAX;
     assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
-    puts("Trident i1 setup extent/colour delta boundaries, overflow refusal PASS");
+    puts("Trident i1 setup limits not gated (vendor ICD), surface bounds and overflow refusal PASS");
 }
 
 /* Round 19 (decision 1): the screen plane of a windowed client. The client packet encoder programs the clip the

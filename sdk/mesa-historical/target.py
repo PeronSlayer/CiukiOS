@@ -209,9 +209,18 @@ def build(out, *, profile, sdk=None):
 # checked to contain no Expat symbol (a refused build otherwise), so the notice and the inventory do not name Expat.
 MODULE_NAME = 'ciukigl-s3v'
 MODULE_FAMILY = 's3v'
+# fx-tridentxp round 3: the Trident GL module, ciukigl-trident.dll, built the same way from the trident archive
+# (the recovered Mesa 6.5.3 driver, the CiukiOS renderer, the client library and the X-less loader) and its cm_*
+# boundary, trident_module.c. family -> (DLL name, boundary unit). Round 7 (merge of fx-gpuhist round 22): the trident
+# driver calls no driParse* function either (trident_context.c), so the Trident module links no Expat code, checked
+# by the same link-map proof as s3v.
+MODULES = {'s3v': ('ciukigl-s3v', 's3v_module.c'), 'trident': ('ciukigl-trident', 'trident_module.c')}
 
 
-def build_module(out):
+def build_module(out, family=MODULE_FAMILY):
+    if family not in MODULES:
+        raise ValueError(('no GL module recipe for the family', family))
+    module_name, module_unit = MODULES[family]
     """The PE image of the ViRGE module. Returns the manifest (also written to out/manifest.json)."""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -241,25 +250,26 @@ def build_module(out):
     subprocess.run(['clang', *flags, '-Dcm_platform_initialize=cm_pe_runtime_initialize',
                     '-Dcm_platform_shutdown=cm_pe_runtime_shutdown', '-c', str(ROOT / 'sdk/mesa/pe_runtime.c'),
                     '-o', str(runtime)], check=True, env=env)
-    folder = out / MODULE_FAMILY
+    folder = out / family
     folder.mkdir()
-    driver, units = RECIPE['build'](folder, mesa, MODULE_FAMILY, cflags=flags, objcopy='llvm-objcopy',
+    driver, units = RECIPE['build'](folder, mesa, family, cflags=flags, objcopy='llvm-objcopy',
                                     decoration='_', env=env)
-    module_obj = folder / 's3v_module.o'
+    module_obj = folder / (Path(module_unit).stem + '.o')
     subprocess.run(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-I', str(ROOT / 'sdk/mesa'), '-idirafter', str(ROOT / 'src/kernel/include'),
-                    '-c', str(HERE / 's3v_module.c'), '-o', str(module_obj)], check=True, env=env)
+                    '-c', str(HERE / module_unit), '-o', str(module_obj)], check=True, env=env)
     compiler_runtime = folder / 'pe-compiler-runtime.o'
     subprocess.run(['clang', *flags, '-c', str(HERE / 'pe_runtime.c'), '-o', str(compiler_runtime)], check=True, env=env)
     # the module's boundary: its own cm_* definitions and the link's entry, never the Mesa platform's
     boundary = {s for s in external_definitions(module_obj) if s.startswith(('_cm_', '_CgDllMain'))}
     library, definitions, unresolved, members = package(
-        folder, MODULE_FAMILY, driver, core, platform, utilities, 'pe', runtime,
+        folder, family, driver, core, platform, utilities, 'pe', runtime,
         extra=[module_obj, compiler_runtime], keep=lambda s: s in boundary)
-    image = gallium['link_pe'](folder, library, [], MODULE_NAME, dead_undefined=('XML_',))
-    # the module links no Expat: xmlconfig.o (whole archive) names XML_* only from the option parser, which s3v never
-    # calls, so lld's /opt:ref must have removed every function that could reach one; proven from the link map
-    link_map = (folder / (MODULE_NAME + '.map')).read_text(errors='replace')
+    image = gallium['link_pe'](folder, library, [], module_name, dead_undefined=('XML_',))
+    # the module links no Expat: xmlconfig.o (whole archive) names XML_* only from the option parser, which neither s3v
+    # nor trident ever calls, so lld's /opt:ref must have removed every function that could reach one; proven from the
+    # link map
+    link_map = (folder / (module_name + '.map')).read_text(errors='replace')
     # (the forced symbols are listed as <absolute> zeros: they must be the only map lines that name Expat)
     live = [line.strip() for line in link_map.splitlines()
             if any(name in line for name in ('driParseConfigFiles', 'driParseOptionInfo', 'generate_hash_secret_salt',
@@ -279,7 +289,7 @@ def build_module(out):
         match = re.match(r'^\s*Symbol: (\S+)', line)
         if match and current:
             imports[current].append(match.group(1))
-    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_header_sha256': expat_hash, 'family': MODULE_FAMILY, 'original_driver_units': units,
+    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_header_sha256': expat_hash, 'family': family, 'original_driver_units': units,
               'archive_members': members, 'external_definitions': len(definitions),
               'runtime_dependencies': unresolved, 'runtime_admitted': False,
               'module': {'file': str(image.relative_to(out)), 'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
@@ -294,8 +304,9 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--profile', choices=('native', 'pe', 'module'), required=True)
     parser.add_argument('--sdk', type=Path)
+    parser.add_argument('--family', choices=sorted(MODULES), default=MODULE_FAMILY)
     args = parser.parse_args()
     if args.profile == 'module':
-        print(json.dumps(build_module(args.out), indent=2))
+        print(json.dumps(build_module(args.out, args.family), indent=2))
     else:
         print(json.dumps(build(args.out, profile=args.profile, sdk=args.sdk), indent=2))

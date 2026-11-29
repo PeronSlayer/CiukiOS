@@ -41,7 +41,8 @@ class Retained(unittest.TestCase):
                      '-I', str(ROOT / 'src/kernel/include'), *xddx['includes']([], False)]
             sources = [view / name for name in ('dri.c', 'xf86dri.c', 'drimodule.c')]
             sources += [HIST / 'dri_frontend.c', HIST / 'dri_transport.c', HIST / 'dri_owner.c', HIST / 'dma_pool.c',
-                        HIST / 'trident_submit.c', HIST / 'trident_verify.c', HIST / 'dri_backend.c',
+                        HIST / 'trident_submit.c', HIST / 'trident_verify.c', HIST / 'trident_xp_verify.c', HIST / 'trident_xp_dma.c',
+                        HIST / 'dri_backend.c',  # fx-tridentxp round 3: trident_submit.c dispatches the XP engine
                         VIDEO / 'drm/dri1_server.c', VIDEO / 'drm/dri1_dma.c', VIDEO / 'drm/dri1_irq.c',
                         trident_ddx, HIST / 'trident_ddx.c', s3v_ddx, HIST / 's3v_ddx.c']
             objects, symbols = [], set()

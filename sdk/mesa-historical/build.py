@@ -400,7 +400,21 @@ def patch_trident_renderer(mesa):
         ' const tridentVertex *, const tridentVertex *, const tridentVertex *);\n'
         'static void gpuhist_trident_application_quad(tridentContextPtr,\n'
         ' const tridentVertex *, const tridentVertex *, const tridentVertex *,\n'
-        ' const tridentVertex *);')
+        ' const tridentVertex *);\n'
+        'static void gpuhist_trident_application_point(tridentContextPtr, const tridentVertex *);\n'
+        'static void gpuhist_trident_application_line(tridentContextPtr,\n'
+        ' const tridentVertex *, const tridentVertex *);\n'
+        'static void gpuhist_trident_hook_strips(void (**)(GLcontext *, GLuint, GLuint, GLuint),\n'
+        ' void (**)(GLcontext *, GLuint, GLuint, GLuint));')
+    # fx-tridentxp round 3: upstream's empty point and line slots carry the XP engine's vendor words
+    for name, args, call in (('point', '\t\t\t     const tridentVertex *v0 )',
+                              'gpuhist_trident_application_point(tmesa, v0);'),
+                             ('line', '\t\t\t     const tridentVertex *v1 )',
+                              'gpuhist_trident_application_line(tmesa, v0, v1);')):
+        marker = (args + '\n{\n   unsigned char *MMIO = tmesa->tridentScreen->mmio.map;\n'
+                  '   (void) MMIO;\n}')
+        assert data.count(marker) == 1, 'original empty Trident %s changed' % name
+        data = data.replace(marker, args + '\n{\n   ' + call + '\n}')
     marker = ('\t\t\t\t const tridentVertex *v2 )\n{\n}')
     assert data.count(marker) == 1, 'original empty Trident triangle changed'
     data = data.replace(marker, marker[:-1] +
@@ -414,6 +428,25 @@ def patch_trident_renderer(mesa):
     marker = '   if ( tmesa->new_state )'
     assert data.count(marker) == 1
     data = data.replace(marker, '   gpuhist_trident_select_pipeline(ctx);\n\n' + marker)
+    # fx-tridentxp round 5 (PATCHES.md "Round 17e"): Mesa's render stage breaks strips and fans into triangles before
+    # the CiukiOS slots; the hardware render table's strip and fan entries become CiukiOS wrappers that send them as the
+    # engines' strip records (trident_probe.c gpuhist_trident_render_strip), upstream's per-triangle path otherwise.
+    old = ('         tnl->Driver.Render.PrimTabVerts = trident_render_tab_verts;\n')
+    assert data.count(old) == 1
+    # fx-tridentxp round 6 (PATCHES.md "Round 17f"): the element table's strip and fan entries too (glDrawElements).
+    data = data.replace(old, '         gpuhist_trident_hook_strips(trident_render_tab_verts, trident_render_tab_elts);\n' + old)
+    # fx-tridentxp round 4 (PATCHES.md "Round 17d"): stippled lines are drawn by the engines (Blade style line,
+    # XP 0x2c8c), so DD_LINE_STIPPLE no longer forces upstream's software line slot; upstream's empty
+    # tridentResetLineStipple records the GL pattern restart that the next stippled line programs.
+    old = '#define LINE_FALLBACK (DD_LINE_STIPPLE|DD_LINE_SMOOTH)'
+    assert data.count(old) == 1
+    data = data.replace(old, '#define LINE_FALLBACK (DD_LINE_SMOOTH)')
+    old = ('   tridentContextPtr tmesa = TRIDENT_CONTEXT(ctx);\n   (void) tmesa;\n\n'
+           '   /* Reset the hardware stipple counter.\n    */\n}')
+    assert data.count(old) == 1
+    data = data.replace(old, '   tridentContextPtr tmesa = TRIDENT_CONTEXT(ctx);\n\n'
+                        '   /* Reset the hardware stipple counter: the next stippled line restarts it. */\n'
+                        '   tmesa->gpuhist_line_continue = 0;\n}')
     path.write_text(data)
     # The shared template initializes format/size, never stride. Its tiny
     # emitter packs four DWORDs contiguously (and ignores its stride arg).
@@ -426,15 +459,44 @@ def patch_trident_renderer(mesa):
     data = data.replace(old, '')
     marker = '   if (setup_tab[ind].vertex_format != tmesa->vertex_format) {'
     assert data.count(marker) == 1
-    path.write_text(data.replace(marker,
+    data = data.replace(marker,
         '   tmesa->vertex_size = setup_tab[ind].vertex_size;\n'
-        '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker))
+        '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker)
+    # fx-tridentxp round 9 (lead decision 3, PATCHES.md "Round 17i"): texture unit 1 enabled alone is the engine's
+    # first stage, as the XP ICD programs it (T0,disable,T1 captures) and as Mesa 6.5.3's own mga driver does it
+    # (mgavb.c mgaChooseVertexState: TEX0 bit when unit 1 alone is on; mga_texstate.c mgaUpdateTextureState:
+    # tmu_source[0] = 1, "If only OpenGL TEXTURE1 is enabled, then the hardware TEXTURE0 must be used"). Upstream
+    # Trident emitted no coordinates for unit 1 alone (TEX0 only with unit 0 on).
+    old = ('   if (ctx->Texture.Unit[0]._ReallyEnabled) {\n'
+           '      ind |= TRIDENT_TEX0_BIT;\n'
+           '      if (ctx->Texture.Unit[1]._ReallyEnabled) {\n'
+           '\t ind |= TRIDENT_TEX1_BIT;\n'
+           '      }\n'
+           '   }\n')
+    assert data.count(old) == 1
+    data = data.replace(old, old[:-1] +
+        '\n   else if (ctx->Texture.Unit[1]._ReallyEnabled)\n'
+        '      ind |= TRIDENT_TEX0_BIT;\n'
+        '   tmesa->tmu_source[0] = !ctx->Texture.Unit[0]._ReallyEnabled && ctx->Texture.Unit[1]._ReallyEnabled;\n'
+        '   tmesa->tmu_source[1] = 1;\n')
+    path.write_text(data)
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.h'
     data = path.read_text()
+    # fx-tridentxp round 3 (PATCHES.md "Round 17c"): tridentChooseVertexState reads ctx->Fog.Enabled (the fog
+    # emit format), but upstream never re-runs it on a fog change; invalidate on _NEW_FOG as well.
+    old = '#define _TRIDENT_NEW_VERTEX (_NEW_TEXTURE |\t\t\\\n'
+    assert data.count(old) == 1
+    data = data.replace(old, '#define _TRIDENT_NEW_VERTEX (_NEW_TEXTURE | _NEW_FOG |\t\\\n')
     marker = 'struct trident_context {'
     assert data.count(marker) == 1
     path.write_text(data.replace(marker, '#include "trident_span.h"\n' + marker +
-        '\n    struct gpuhist_trident_cpu_access gpuhist_cpu;'))
+        '\n    struct gpuhist_trident_cpu_access gpuhist_cpu;'
+        '\n    struct gpuhist_trident_textures gpuhist_tex;'
+        '\n    unsigned gpuhist_line_continue;      /* round 4: 0 = the next stippled line restarts the pattern */'
+        '\n    unsigned gpuhist_stipple_valid, gpuhist_stipple_flushes; /* round 4: XP table loaded in this submission */'
+        '\n    GLuint gpuhist_stipple_rows[32];'
+        '\n    unsigned gpuhist_xptex_valid, gpuhist_xptex_flushes; /* round 6: XP texture blocks sent in this submission */'
+        '\n    unsigned gpuhist_xptex_words[104];'))
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.c'
     data = path.read_text()
     # The four upstream attachment sites are still allocated by Mesa, with
@@ -1224,12 +1286,20 @@ def build(out, mesa, family, *, cflags=None, objcopy='objcopy', decoration='', e
     originals = driver_sources(mesa, family)
     sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c', HERE / 's3v_session.c',
                             HERE / 's3v_gl.c']
-                           if family == 's3v' else [HERE / 'trident_render.c', HERE / 'trident_span.c'])
+                           if family == 's3v' else [HERE / 'trident_render.c', HERE / 'trident_span.c',
+                                                    # fx-tridentxp round 3: the XP builder, the client library
+                                                    # and the X-less loader of the production module
+                                                    HERE / 'trident_xp.c', HERE / 'trident_client.c',
+                                                    HERE / 'trident_gl.c'])
     for source in sources:
         original = source
         extra = ['-I', str(directory)]
-        if source.name in ('trident_render.c', 'trident_span.c'):
+        if source.name in ('trident_render.c', 'trident_span.c', 'trident_xp.c'):
             extra += ['-Wall', '-Wextra', '-Werror']
+        if source.name in ('trident_client.c', 'trident_gl.c'):
+            # fx-tridentxp round 3: the client library and the X-less loader (CiukiOS glue, built -Werror)
+            extra += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+                      '-Wno-missing-field-initializers', '-idirafter', str(ROOT / 'src/kernel/include')]
         if source.name in ('s3v_session.c', 's3v_gl.c'):
             # fx-gpuhist round 20: the client library and the X-less loader (CiukiOS glue, built -Werror)
             extra += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',

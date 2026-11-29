@@ -18,5 +18,10 @@ int gpuhist_trident_layout_plan(const struct gpuhist_trident_plan_request *r, st
     out->back = (unsigned)(top - 2 * b);
     out->pitch = r->display_width * (unsigned)cpp;
     out->cpp = (unsigned)cpp;
+    uint64_t texture = ((uint64_t)r->visible_bytes + 4095u) & ~4095ull;
+    uint64_t heap = texture < out->back ? (out->back - texture) & ~4095ull : 0;
+    if (heap > GPUHIST_TRIDENT_TEXTURE_MAX) heap = GPUHIST_TRIDENT_TEXTURE_MAX;
+    out->texture = heap >= GPUHIST_TRIDENT_TEXTURE_MIN ? (unsigned)texture : 0;
+    out->texture_bytes = heap >= GPUHIST_TRIDENT_TEXTURE_MIN ? (unsigned)heap : 0;
     return 0;
 }

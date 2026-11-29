@@ -227,11 +227,17 @@ static int present_plane(void *ctx, const struct fb_device *fb, uint32_t plane)
  * scanout by the server's 2D channel, as the X server's DRI2 copy region
  * (nv_mesa_present_window). Same checks as present; a refusal (-EINVAL,
  * -EACCES, -EOPNOTSUPP, or a refused section) touched nothing and fails that
- * request alone; any other failure of the copy or its fence quarantines. */
+ * request alone; any other failure of the copy or its fence quarantines.
+ * fx-gpumerge round 2 (lead decision 1): like the full-screen present, the
+ * window present waits for the client's provisional check
+ * (CM_NOUVEAU_ADMISSION, fx-nvvieux); the client sends it from its device
+ * bootstrap before its first application context (sdk/mesa/device.c
+ * cm_device_context, nouveau.c bootstrap), windowed or not. */
 static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
 {
     struct client *c = ctx;
     const struct nv_mesa_config *k = &c->config;
+    if (!c->admitted) return -EACCES;
     if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
     if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -EINVAL;
     if (fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->pitch != k->scanout_pitch) return -EACCES;

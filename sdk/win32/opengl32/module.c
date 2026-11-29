@@ -94,6 +94,7 @@ const char *gl_module_dll(uint32_t family) {
     case GL_MODULE_FAMILY_SOFTPIPE: return "ciukigl-softpipe.dll";
     case GL_MODULE_FAMILY_RIVA128: return "ciukigl-riva128.dll";
     case GL_MODULE_FAMILY_S3V: return "ciukigl-s3v.dll";
+    case GL_MODULE_FAMILY_TRIDENT: return "ciukigl-trident.dll";
     default: return 0;
     }
 }
@@ -105,7 +106,11 @@ int gl_module_window16(uint32_t family) {
             * on 16 bpp R5G6B5 desktops, as upstream Mesa 7.11.2 builds their 16-bit visuals) */
            (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU) ||
            (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915) ||       /* round 24: linuxdrm adapter */
-           family == GL_MODULE_FAMILY_I915_CLASSIC;                                       /* round 25: gen2, same adapter */
+           family == GL_MODULE_FAMILY_I915_CLASSIC ||                                     /* round 25: gen2, same adapter */
+           /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
+            * 16-bit buffers are R5G6B5; round 9: on a 5:5:5 desktop too, the kernel converts the presented boxes
+            * (drm.c drm_present_convert, fx-gpuhist round 25) */
+           family == GL_MODULE_FAMILY_TRIDENT;
 }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).

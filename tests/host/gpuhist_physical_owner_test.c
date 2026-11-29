@@ -251,6 +251,38 @@ void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 void vmm_revoke_mmio(void *w, uint32_t bytes)
 { assert(w && bytes && !dri_gen() && !dri_op()); ++revokes; }
 void vmm_release_mmio(void *w, uint32_t bytes) { assert(w && bytes); ++releases; }
+#ifndef GPUHIST_PHYSICAL_S3V
+/* fx-tridentxp round 3: the DRM frontend (trident_3d_drm.c) has its own gates (gpuhist_trident_unified_test,
+ * trident_adapter_test). This boundary test never opens a frontend request, so every service only the frontend
+ * reaches is an unexpected call. */
+#include "../../src/kernel/drivers/video/historical/trident_verify.c"
+#include "../../src/kernel/drivers/video/historical/trident_xp_verify.c"
+#include "../../src/kernel/drivers/video/historical/trident_xp_dma.c"
+/* The 3D attempt marker's file I/O (round 3) runs only from the DRM frontend, which this test never calls. */
+int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned d) { (void)v; (void)t; (void)d; unexpected(); }
+void vfs_table_destroy(struct vfs_table *t) { (void)t; unexpected(); }
+int vfs_open(struct vfs_table *t, const char *p, unsigned f, enum vfs_share s, uint8_t a)
+{ (void)t; (void)p; (void)f; (void)s; (void)a; unexpected(); }
+int vfs_close(struct vfs_table *t, int h) { (void)t; (void)h; unexpected(); }
+int vfs_write(struct vfs_table *t, int h, const void *b, size_t n, size_t *d) { (void)t; (void)h; (void)b; (void)n; (void)d; unexpected(); }
+int vfs_truncate(struct vfs_table *t, int h, uint64_t n) { (void)t; (void)h; (void)n; unexpected(); }
+int vfs_commit(struct vfs_table *t, int h) { (void)t; (void)h; unexpected(); }
+int vfs_stat(struct vfs_table *t, const char *p, struct fat_entry *e) { (void)t; (void)p; (void)e; unexpected(); }
+/* XP sessions only (round 3): bus mastering through the retained server's trusted scope, after open */
+static unsigned xp_server_scopes, xp_bus_masters;
+static int xp_bus_master_error;
+int gpuhist_dri_transport_enter_server(struct gpuhist_dri_transport *t)
+{ assert(t && state.pci.device == 0x9910 && !xp_server_scopes); ++xp_server_scopes; return 0; }
+int gpuhist_dri_transport_leave(struct gpuhist_dri_transport *t) { assert(t && xp_server_scopes == 1); xp_server_scopes = 0; return 0; }
+int dri1_server_bus_master(struct dri1_server *s) { assert(s && xp_server_scopes == 1); ++xp_bus_masters; return xp_bus_master_error; }
+struct task *g_current;
+int trident_3d_drm_stop(void) { return 0; }
+const struct render3d_backend *trident_3d_backend(void) { return NULL; }
+int fbdev_render3d_enter(uint32_t generation) { (void)generation; unexpected(); }
+void fbdev_render3d_leave(void) { unexpected(); }
+void *vmm_alias_write_combined(void *w, uint32_t cap, uint32_t phys, uint32_t bytes) { (void)w; (void)cap; (void)phys; (void)bytes; unexpected(); }
+void framebuffer_write_drain(void) { unexpected(); }
+#endif
 bool video_cpu_ready(void *ctx) { return ((struct video_native *)ctx)->cpu_safe; }
 int video_sync(void *ctx) { (void)ctx; ++touches; return 0; }
 int video_stop(void *ctx) { (void)ctx; ++touches; return 0; }
@@ -648,8 +680,8 @@ static void session_flow(void)
     assert(c->storage == NULL && c->hardware.ctx == &session && c->hardware.live == LIVE &&
         c->hardware.verify == providers.verify && c->hardware.revoke == providers.revoke &&
         c->hardware.pin_resources == providers.pin_resources && c->hardware.unpin_resources == providers.unpin_resources);
-    assert(c->budget == gpuhist_trident_3d_budget(4, 4096) && !c->init);
-    assert(c->dma.generation == s->generation && c->dma.buffers == 4 && c->dma.bytes == 4096 &&
+    assert(c->budget == gpuhist_trident_3d_budget(TRIDENT_3D_BUFFERS, TRIDENT_3D_BUFFER_BYTES) && !c->init);
+    assert(c->dma.generation == s->generation && c->dma.buffers == TRIDENT_3D_BUFFERS && c->dma.bytes == TRIDENT_3D_BUFFER_BYTES &&
         c->dma.sarea_offset == 2200 && c->dma.sarea_bytes == 12 && c->dma.register_token == (void *)mmio &&
         c->dma.register_bytes == REGISTER_BYTES && c->dma.register_handle == 0x1000);
     assert(c->server.generation == s->generation && c->server.owner == 0x54520001u && c->server.framebuffer == gpu.bar[0] &&
@@ -662,9 +694,16 @@ static void session_flow(void)
     assert(trident_3d_session_close() == -ETIMEDOUT && trident_3d_session() && state.dri_native);
     close_error = 0;
     assert(!trident_3d_session_close() && !trident_3d_session() && !state.dri_native && !session.planned);
-    for (unsigned k = 0; k < 4; ++k) {
+    /* fx-tridentxp round 3: the XP engine opens on the same owner and is made a bus master through the server */
+    reset(); mode(8u << 20, 640, 480, 1280, 16); gpu.device = 0x9910; state.pci.device = 0x9910;
+    assert(!trident_3d_session_open() && trident_3d_session() && trident_3d_session()->xp && xp_bus_masters == 1);
+    assert(!trident_3d_session_close() && !trident_3d_session());
+    reset(); mode(8u << 20, 640, 480, 1280, 16); gpu.device = 0x9910; state.pci.device = 0x9910;
+    xp_bus_master_error = -ENODEV;   /* no bus mastering: the session is closed again, nothing retained */
+    assert(trident_3d_session_open() == -ENODEV && !trident_3d_session() && !state.dri_native && xp_bus_masters == 2);
+    xp_bus_master_error = 0;
+    for (unsigned k = 1; k < 4; ++k) {
         reset();
-        if (k == 0) { mode(8u << 20, 640, 480, 1280, 16); gpu.device = 0x9910; state.pci.device = 0x9910; }   /* XP: fx-tridentxp */
         if (k == 1) mode(8u << 20, 640, 480, 1920, 24);
         if (k == 2) mode(1u << 20, 640, 480, 1280, 16);
         if (k == 3) mode(8u << 20, 640, 480, 1281, 16);
@@ -945,8 +984,10 @@ static void physical_completion(void)
 #ifndef GPUHIST_PHYSICAL_S3V
     reset(); gpu.device = state.pci.device = 0x9910;
     c = config(); c.hardware.idle = full_idle;
-    assert(!OPEN(&c) && captured.hardware.idle == full_idle);
-    assert(dri_idle(NULL) == -EOPNOTSUPP); /* no i1 status encoding for XP */
+    /* fx-tridentxp round 3: the driver binds the XP vendor DMA idle (tridxp.dll) and the bus-master service */
+    assert(!OPEN(&c) && captured.hardware.idle == dri_idle && captured.server.bus_master == dri_bus_master);
+    bool complete = false;
+    assert(dri_idle_sample(NULL, &complete) == -EOPNOTSUPP); /* no i1 status encoding for XP */
     assert(!CLOSE());
 #endif
 }

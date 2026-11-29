@@ -33,8 +33,17 @@
 #include "tests/host/win32/gdi32/support.h"
 #include "sdk/mesa/ciuki_mesa.h"
 /* fx-gpuhist round 24: the desktop is 1024x768 XRGB8888 (3 MiB of firmware
- * scanout), the screen of mesa_window_refusal.h's window acceptance case. */
-#define SCAN_PAGES 0x300u
+ * scanout), the screen of mesa_window_refusal.h's window acceptance case.
+ * fx-gpumerge round 2: the firmware's stolen range (SCAN_PAGES, the whole
+ * range the module's stolen region covers) is 4 MiB, so it holds the 3 MiB
+ * initial plane object and, after it, the ring and the scratch page, as
+ * the installed line's 640x480 model did (round 10, contract 21: 2 MiB of
+ * stolen memory, a 1.2 MiB plane). With a range exactly the plane's size,
+ * Linux v6.1.100 correctly puts both in internal memory instead
+ * (gt/intel_ring.c 119-122 and gt/intel_gt.c 423-426: stolen when the GGTT
+ * has an aperture and there is no LLC, else i915_gem_object_create_internal),
+ * which the round-10 assertion below does not describe. */
+#define SCAN_PAGES 0x400u
 #include "i915_gpu_model.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"

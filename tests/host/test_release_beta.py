@@ -392,7 +392,11 @@ class RepositoryInventoryTests(unittest.TestCase):
         # Protocol headers ship; the matching Mesa client/core still does
         # not. Do not turn kernel-family packaging into a GL client claim.
         self.assertIn("protocol headers only", " ".join(vendored["mesa-6.5.3-historical"]["in"]))
-        self.assertIn("host modules", vendored["mesa-6.5.3-historical"]["reason"])
+        # fx-tridentxp round 3: the trident client ships in its GL module like the s3v one (it was "host modules"
+        # before); both remain host-model evidence, no silicon claim.
+        reason = vendored["mesa-6.5.3-historical"]["reason"]
+        self.assertIn("ciukigl-trident.dll", reason)
+        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 2)
 
     def test_intel_sources_and_installed_notices(self):
         import build_image

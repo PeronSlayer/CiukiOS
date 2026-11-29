@@ -1,0 +1,342 @@
+/* SPDX-License-Identifier: MIT
+ * CiukiOS (fx-tridentxp round 3): the cm_* boundary (sdk/mesa/ciuki_mesa.h, device.h) of the Trident 3D GL module,
+ * ciukigl-trident.dll: the Mesa 6.5.3 trident DRI driver with the CiukiOS renderer (trident_gl.c is its X-less DRI
+ * loader, trident_client.c its DRM client library) behind opengl32's module selection, as the ViRGE's
+ * ciukigl-s3v.dll and the Riva 128's ciukigl-riva128.dll stand behind it (sdk/win32/opengl32/module.c; Microsoft,
+ * "Loading an OpenGL Installable Client Driver"). The module serves the display's DRM family 21 (the kernel's
+ * Trident 3D session, src/kernel/drivers/video/trident/trident_3d_drm.c) for EVERY Trident 3D chip: the Blade
+ * engine (9880, 8400/8420, 8500/8520, 8600/8620) and the XP engine (9910, 8820); the OPEN reply's chipset tells the
+ * driver which record grammar it builds. opengl32's classic adapter refuses family 21, gl_module_dll(21) names
+ * this DLL and the OPEN is repeated through cm_device_open below.
+ *
+ *   device  = one DRM session (a leased full screen, or a window drawable's windowed session) plus the DRI screen.
+ *             One per process: the client library is a singleton.
+ *   context = the driver's DRI context on that screen (one per device), the screen's colour format (RGB565 or
+ *             XRGB8888), a depth buffer of the kernel's depth format or none, no stencil.
+ *   swap    = the kernel's (CONTROL SWAP on a leased screen; PRESENT_WINDOW per visible box of a window).
+ * Capability contexts (cm_device_probe) get a context of the same driver on a client library whose transport
+ * accepts no stream. */
+#include <stdlib.h>
+#include <string.h>
+#ifdef CIUKI_MESA_PE
+/* the msvcrt prelude's <fcntl.h> (target_pe.h) and the kernel ABI header both define the O_* flags */
+#undef O_ACCMODE
+#undef O_APPEND
+#undef O_CREAT
+#undef O_EXCL
+#undef O_RDONLY
+#undef O_RDWR
+#undef O_TRUNC
+#undef O_WRONLY
+#endif
+#include "device.h"
+#include "trident_wire.h"
+#include "trident_client.h"
+#include "trident_gl.h"
+
+#define E_NOMEM (-12)
+#define E_ACCES (-13)
+#define E_BUSY (-16)
+#define E_NODEV (-19)
+#define E_INVAL (-22)
+#define E_OPNOTSUPP (-95)
+
+struct cm_device {
+    struct cm_device *next;
+    struct ciuki_w32_render3d_args request;
+    struct gpuhist_trident_layout layout;
+    int probe, begun, windowed, error;
+    unsigned rebinds;
+    unsigned long long replayed;
+    int follow_error;
+    unsigned refused_token, refused_generation;
+};
+struct cm_context {
+    struct cm_device *device;
+    struct gpuhist_trident_ctx *driver;
+    int read_only, double_buffer;
+};
+static struct cm_device *devices;
+
+static struct cm_device *known(const struct cm_device *d)
+{
+    struct cm_device *x;
+    for (x = devices; x; x = x->next)
+        if (x == d) return x;
+    return NULL;
+}
+static int session_taken(void)
+{
+    struct cm_device *x;
+    for (x = devices; x; x = x->next)
+        if (x->begun) return 1;
+    return 0;
+}
+/* The modes the session supports: 16 or 32 bit colour, a 16 or 24 bit depth buffer or none, no larger than the
+ * XP's 2047 x 2047 and the Blade's 4088-pixel pitch (the kernel's planner decides the rest). */
+static int acceptable(const struct ciuki_w32_render3d_args *r)
+{
+    return r && (r->format == 16 || r->format == 32) && (r->levels == 0 || r->levels == 16 || r->levels == 24) &&
+           r->width && r->height && r->width <= 2047 && r->height <= 2047;
+}
+static void link_device(struct cm_device *d)
+{
+    d->next = devices;
+    devices = d;
+}
+
+#ifdef CIUKI_MESA_PE
+/* sdk/mesa/pe_runtime.c, compiled by sdk/mesa-historical/target.py with its two platform entries renamed: the
+ * Windows 98 CRT adapters (static constructors, atexit) the shared runtime unit provides to every PE module. */
+void cm_pe_runtime_initialize(void);
+void cm_pe_runtime_shutdown(void);
+#endif
+void cm_platform_initialize(void)
+{
+#ifdef CIUKI_MESA_PE
+    cm_pe_runtime_initialize();
+#endif
+}
+/* Process shutdown (opengl32's gl_mesa_shutdown): whatever is still open goes back to the kernel. */
+void cm_platform_shutdown(void)
+{
+    while (devices) cm_device_close(devices);
+#ifdef CIUKI_MESA_PE
+    cm_pe_runtime_shutdown();
+#endif
+}
+
+struct cm_device *cm_device_open(cm_exchange call, void *opaque, const struct ciuki_w32_render3d_args *request)
+{
+    struct cm_device *d;
+    if (!call || !acceptable(request) || session_taken()) return NULL;
+    d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+    d->request = *request;
+    /* windowed 2: a plain OPEN first, repeated as the explicit windowed one when the kernel refuses it (the
+     * request does not say whether its token is a lease's or a window drawable's) */
+    if (gpuhist_trident_wire_open(call, opaque, request->token, request->generation, request->width, request->height,
+                                  request->format, 2, &d->layout)) {
+        free(d);
+        return NULL;
+    }
+    d->windowed = gpuhist_trident_wire_windowed();
+    if (gpuhist_trident_gl_begin(request->width, request->height)) {
+        (void)gpuhist_trident_wire_close();
+        free(d);
+        return NULL;
+    }
+    d->begun = 1;
+    link_device(d);
+    return d;
+}
+
+struct cm_device *cm_device_probe(cm_exchange call, void *opaque, const struct ciuki_w32_render3d_args *request)
+{
+    struct cm_device *d;
+    int e;
+    if (!call || !acceptable(request)) return NULL;
+    d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+    d->request = *request;
+    d->probe = 1;
+    e = gpuhist_trident_wire_query(call, opaque, request->width, request->height, request->format, 0, &d->layout);
+    if (e == E_OPNOTSUPP) {                /* a window drawable's QUERY names the windowed session */
+        e = gpuhist_trident_wire_query(call, opaque, request->width, request->height, request->format, 1,
+                                       &d->layout);
+        d->windowed = e == 0;
+    }
+    if (e) {
+        free(d);
+        return NULL;
+    }
+    link_device(d);
+    return d;
+}
+
+void cm_device_close(struct cm_device *d)
+{
+    struct cm_device **link;
+    if (!d || !known(d)) return;
+    for (link = &devices; *link != d; link = &(*link)->next) {}
+    *link = d->next;
+    if (d->begun) {
+        gpuhist_trident_gl_end();
+        (void)gpuhist_trident_wire_close();       /* a probe's session has no kernel client: nothing is sent */
+    }
+    free(d);
+}
+
+static int probe_begin(struct cm_device *d)
+{
+    if (session_taken()) return E_BUSY;
+    if (gpuhist_trident_wire_probe(&d->layout)) return E_NOMEM;
+    if (gpuhist_trident_gl_begin(d->request.width, d->request.height)) {
+        (void)gpuhist_trident_wire_close();
+        return E_NODEV;
+    }
+    d->begun = 1;
+    return 0;
+}
+
+static struct cm_context *make_context(struct cm_device *d, struct cm_context *share, int double_buffer,
+                                       unsigned depth, unsigned alpha, unsigned stencil)
+{
+    struct cm_context *c;
+    if (!d || !known(d) || (share && share->device != d)) return NULL;
+    if (d->probe && !d->begun && probe_begin(d)) return NULL;
+    c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->driver = gpuhist_trident_gl_create(double_buffer != 0, depth, alpha, stencil, share ? share->driver : NULL);
+    if (!c->driver) {
+        free(c);
+        return NULL;
+    }
+    c->device = d;
+    c->read_only = d->probe;
+    c->double_buffer = double_buffer != 0;
+    return c;
+}
+struct cm_context *cm_device_context(struct cm_device *d, struct cm_context *share, int double_buffer, unsigned alpha,
+                                     unsigned stencil)
+{
+    return d ? make_context(d, share, double_buffer, d->request.levels, alpha, stencil) : NULL;
+}
+/* The display opengl32 hands over names the device it came from (display.opaque): the module only creates
+ * contexts of its own devices. */
+struct cm_context *cm_create(const struct cm_display *display, struct cm_context *share)
+{
+    struct cm_device *d;
+    if (!display || display->driver != GPUHIST_TRIDENT_DRIVER_ID) return NULL;
+    d = known(display->opaque);
+    if (!d || display->width != d->request.width || display->height != d->request.height) return NULL;
+    return make_context(d, share, display->double_buffer, display->depth_bits, display->alpha_bits,
+                        display->stencil_bits);
+}
+void cm_destroy(struct cm_context *c)
+{
+    if (!c) return;
+    gpuhist_trident_gl_destroy(c->driver);
+    free(c);
+}
+int cm_make_current(struct cm_context *c)
+{
+    return gpuhist_trident_gl_make_current(c ? c->driver : NULL);
+}
+int cm_finish(struct cm_context *c)
+{
+    int e;
+    if (!c) return E_INVAL;
+    if (c->read_only) return 0;
+    e = gpuhist_trident_gl_finish(c->driver);
+    if (e) c->device->error = e;
+    return e;
+}
+int cm_swap(struct cm_context *c)
+{
+    int e;
+    if (!c) return E_INVAL;
+    if (c->read_only) return E_ACCES;
+    e = gpuhist_trident_gl_swap(c->driver);
+    if (e) c->device->error = e;
+    return e;
+}
+/* No swap control: the Trident kernel swap is a copy after the drain (no interrupt, no wait). */
+int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
+int cm_set_swap_interval(struct cm_context *c, int interval) { (void)c; (void)interval; return E_OPNOTSUPP; }
+int cm_wait_swap(struct cm_context *c) { (void)c; return E_OPNOTSUPP; }
+/* A leased screen's swap showed its frame (the kernel copies into the shown plane): no PRESENT follows. A
+ * window's frame is shown by PRESENT_WINDOW. */
+int cm_flipped(struct cm_context *c) { return c && !c->read_only && !c->device->windowed; }
+void *cm_get_proc(const char *name) { return gpuhist_trident_gl_proc(name); }
+/* Mesa 6.5.3 shares display lists and texture objects only when the context is created. */
+int cm_share(struct cm_context *dst, struct cm_context *src) { (void)dst; (void)src; return 0; }
+void cm_error(unsigned error) { gpuhist_trident_gl_error(error); }
+void cm_get_cost(struct cm_context *c, struct cm_cost *out)
+{
+    struct gpuhist_trident_cost cost;
+    gpuhist_trident_gl_cost(c ? c->driver : NULL, &cost);
+    memset(out, 0, sizeof(*out));
+    out->submissions = cost.submissions;
+    out->command_bytes = cost.command_bytes;
+    out->draws = cost.draws;
+    out->upload_bytes = cost.upload_bytes;
+    out->software_spans = cost.software_spans;
+    out->error = gpuhist_trident_wire_error() != 0 || (c && gpuhist_trident_gl_failed(c->driver) != 0);
+}
+
+/* A leased screen shows its frame in the swap (cm_flipped). */
+int cm_device_present(struct cm_device *d)
+{
+    if (!d || !known(d)) return E_INVAL;
+    return d->probe ? E_ACCES : d->windowed ? E_OPNOTSUPP : 0;
+}
+int cm_device_present_plane(struct cm_device *d, unsigned plane)
+{
+    if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
+    if (d->probe) return E_ACCES;
+    return !d->windowed && plane == CIUKI_DRM_FRONT ? 0 : E_OPNOTSUPP;
+}
+/* The windowed swap: the kernel copies the back plane into the window's visible boxes (the boxes being the
+ * desktop's, never the client's). */
+int cm_device_present_window(struct cm_device *d, unsigned plane, unsigned out[4])
+{
+    if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
+    if (d->probe) return E_ACCES;
+    if (!d->windowed) return E_OPNOTSUPP;
+    return gpuhist_trident_wire_present_window(plane, out);
+}
+int cm_device_lease_gamma(const struct cm_device *d) { (void)d; return 0; }
+int cm_device_window_present(const struct cm_device *d) { return d && known(d) && d->windowed; }
+/* The classic device's follow (sdk/mesa/device.c cm_device_follow): 1 the lease the device is on, 0 it is lost
+ * and the new one is not there yet, 2 moved to a new lease of the same layout, -1 refused. A revoke ends the
+ * kernel session; the next grant of the same mode opens a new one, the client library replays the texture heap
+ * and the driver's records are stateless (every record restates its registers), so the HGLRC survives a deactivation as a Windows ICD's context
+ * does. The planes are the new session's (the program redraws). */
+int cm_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *a)
+{
+    unsigned long long replayed = 0;
+    int e;
+    if (!d || !a || !known(d) || d->probe) return -1;
+    if (d->request.width != a->width || d->request.height != a->height || d->request.format != a->format ||
+        d->request.levels != a->levels)
+        return -1;
+    if (d->request.token == a->token && d->request.generation == a->generation)
+        return gpuhist_trident_wire_lost() ? 0 : 1;
+    if (d->refused_token == a->token && d->refused_generation == a->generation) return -1;
+    e = gpuhist_trident_wire_rebind(a->token, a->generation, &replayed);
+    d->follow_error = e;
+    if (e == E_NODEV) {                /* another layout: this lease is not for this device */
+        d->refused_token = a->token;
+        d->refused_generation = a->generation;
+        return -1;
+    }
+    if (e) return gpuhist_trident_wire_lost() ? 0 : 1;   /* still activating, or already gone: ask again */
+    d->request.token = a->token;
+    d->request.generation = a->generation;
+    d->replayed += replayed;
+    ++d->rebinds;
+    return 2;
+}
+void cm_device_state(const struct cm_device *d, struct cm_device_status *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!d || !known(d)) return;
+    out->error = d->follow_error ? d->follow_error : d->error;
+    out->token = d->request.token;
+    out->generation = d->request.generation;
+    out->lost = d->probe ? 0 : gpuhist_trident_wire_lost();
+    out->rebinds = d->rebinds;
+    out->replayed_bytes = d->replayed;
+}
+int cm_device_can_follow(const struct cm_device *d) { return d && known(d) && !d->probe; }
+
+#ifdef CIUKI_MESA_PE
+/* The link's entry (sdk/gallium/profiles.py link_pe: /entry:CgDllMain@12): nothing to do per process or
+ * thread; the module's state is created by the first cm_device_open. */
+int __stdcall CgDllMain(void *module, unsigned long reason, void *reserved)
+{
+    (void)module; (void)reason; (void)reserved;
+    return 1;
+}
+#endif

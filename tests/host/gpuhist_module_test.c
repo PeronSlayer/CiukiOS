@@ -21,6 +21,7 @@
 #include "../../sdk/mesa-historical/trident_render.h"
 #include "../../src/kernel/drivers/video/historical/trident_verify.h"
 #include "gpuhist_trident_model.h"
+#include "gpuhist_trident_i1model.h"
 #define RECORD TRIDENTDRIRec
 #define API gpuhist_trident_api
 #define INIT_VB tridentInitVB
@@ -1029,9 +1030,40 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     assert(sink.error == -ENOSPC && !sink.count);
     sink.error = 0; sink.capacity = 46;
     glEnable(GL_DEPTH_TEST);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (chip == 0x8500) {
+        /* i1 expresses Z in its documented scene record: one 20-pair record
+         * with the Z block, verified against the 16-bit Z surface of this
+         * fixture's visual. XP keeps Mesa's software path below. */
+        sink.count = 0; sink.capacity = 46;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        assert(glGetError() == GL_NO_ERROR && !sink.error && sink.count == 20);
+        struct gpuhist_trident_binding zb = {.owner = 17, .generation = 7, .device = chip,
+            .width = 32, .height = 32, .framebuffer_bytes = 12288, .x2 = 32, .y2 = 32,
+            .colour = {.owner = 17, .generation = 7, .pitch = 128, .cpp = 4, .bytes = 4096},
+            .depth = {.owner = 17, .generation = 7, .offset = 4096, .pitch = 64, .cpp = 2, .bytes = 2048}};
+        struct gpuhist_trident_pair zcopy[46];
+        for (unsigned i = 0; i < sink.count; ++i)
+            zcopy[i] = (struct gpuhist_trident_pair){pairs[i].reg, pairs[i].value, pairs[i].width};
+        assert(!gpuhist_trident_verify(&zb, zcopy, sink.count));
+        /* fx-tridentxp round 4: the command follows the state it uses (VT8601A p.126, the vendor's order) */
+        assert(pairs[3].reg == 0x21d8 && pairs[5].reg == 0x2144 && (pairs[5].value & (1u << 26)));
+        /* fx-tridentxp round 3: fog is the vendor ICD's CPU fog of the vertex
+         * colours (untextured), so a fogged Z triangle is still one record. */
+        sink.count = 0;
+        glEnable(GL_FOG);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_FOG);
+        assert(glGetError() == GL_NO_ERROR && !sink.error && sink.count == 20);
+        /* A colour logic op is outside the documented grammar: Mesa's software
+         * path, whose CPU access has no bound owner in this fixture. */
+        glEnable(GL_COLOR_LOGIC_OP);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_COLOR_LOGIC_OP);
+    } else
+        glDrawArrays(GL_TRIANGLES, 0, 3);
     assert(glGetError() == GL_INVALID_OPERATION);
-    assert(driver->gpuhist_cpu.error == -ENODEV && !sink.count);
+    assert(driver->gpuhist_cpu.error == -ENODEV);
+    if (chip != 0x8500) assert(!sink.count);
     driver->gpuhist_cpu.error = 0;
     glDisable(GL_DEPTH_TEST);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -1381,6 +1413,7 @@ int main(int argc, char **argv)
     current_test(api, &screen, &visual, screen_live);
 #ifdef GPUHIST_TRIDENT
     trident_fallback_tests(api, &screen, &visual);
+    trident_i1_scene_gl_tests(api, &screen, &visual);
 #endif
     if (inject_helpers) dispatch_oom_test(api, &screen, &visual, screen_live);
     shared_close_order_test(api, &screen, &visual, screen_live);

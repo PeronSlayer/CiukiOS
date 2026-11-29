@@ -115,11 +115,15 @@ static void plane_fill(void *client, uint32_t name, uint32_t salt)
     struct drm_gem_close cl = {.handle = op.handle};
     assert(!wire(client, CM_NOUVEAU_GEM_CLOSE, &cl, sizeof(cl)));
 }
-/* fx-nvvieux (HEAD): the full-screen present (present, present_plane) waits for the client's provisional check,
- * CM_NOUVEAU_ADMISSION 0, which the kernel accepts only on its own evidence since the open: the two original
- * channels alone, at least two submissions (here the window copies on the server's channel) and two buffer reads. */
+/* fx-nvvieux (HEAD): the full-screen present (present, present_plane) and, since fx-gpumerge round 2 (lead
+ * decision 1), the window present wait for the client's provisional check, CM_NOUVEAU_ADMISSION 0, which the kernel
+ * accepts only on its own evidence since the open: the two original channels alone, at least two submissions (here
+ * two CM_NOUVEAU_SWAP server copies on the server's channel, back to front) and two buffer reads. The swaps copied the
+ * back buffer into the front, so the front gets its own pattern again. */
 static void admit(void *client)
 {
+    struct cm_nouveau_bo_range swap = {CM_NOUVEAU_NAME_BACK, 0, 0, 0};
+    for (unsigned i = 0; i < 2; i++) assert(!wire(client, CM_NOUVEAU_SWAP, &swap, sizeof(swap)));
     struct drm_gem_open op = {.name = CM_NOUVEAU_NAME_FRONT};
     assert(!wire(client, CM_NOUVEAU_GEM_OPEN, &op, sizeof(op)));
     static struct { struct cm_nouveau_bo_range r; uint8_t data[256]; } m;
@@ -131,6 +135,7 @@ static void admit(void *client)
     assert(!wire(client, CM_NOUVEAU_GEM_CLOSE, &cl, sizeof(cl)));
     int32_t result = 0;
     assert(!wire(client, CM_NOUVEAU_ADMISSION, &result, sizeof(result)));
+    plane_fill(client, CM_NOUVEAU_NAME_FRONT, 1);
 }
 static const uint32_t BACKGROUND = 0xaaaaaaaau;
 /* fx-gpuhist round 26: 1 = the 5:5:5 desktop, the inside holds the converted source (drm_pixel_0565_to_1555). */
@@ -193,7 +198,16 @@ int main(void)
     struct session s;
 
     session_open(&s, 32);
-    unsigned blits = gpu.blits;
+    unsigned blits = gpu.blits, methods = gpu.methods;
+    /* Before the provisional check the window present is refused, touching nothing (fx-gpumerge round 2, lead
+     * decision 1: as the full-screen present since fx-nvvieux). */
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) == -EACCES);
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_BACK, &w) == -EACCES);
+    assert(gpu.blits == blits && gpu.methods == methods && !quarantines && !s.service.quarantined);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H * cpp; i++) assert(gpu.vram[i] == 0xaa);
+    admit(s.client);
+    screen_fill();
+    blits = gpu.blits;
     assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w));
     assert(gpu.blits == blits + 2 && !gpu.pusher_errors && !gpu.dma_faults && !quarantines && !s.service.quarantined);
     screen_check(&w, 1);
@@ -222,7 +236,7 @@ int main(void)
            "the left edge copied at their buffer offsets PASS\n");
 
     /* Refusals before the channel: no method reaches the GPU, no quarantine. */
-    unsigned methods = gpu.methods;
+    methods = gpu.methods;
     blits = gpu.blits;
     struct render3d_window bad = w;
     bad.box[1].x2 = 741;
@@ -252,6 +266,13 @@ int main(void)
     /* RGB565 (the 16 bpp desktop the nv2d owner sets, nouveau_get_configs' RGB565 visual). */
     session_open(&s, 16);
     screen.bpp = 16; screen.pitch = SCREEN_W * 2; screen.size = SCREEN_W * SCREEN_H * 2;
+    struct fb_device desktop = {.width = PLANE_W, .height = PLANE_H, .bpp = 16, .pitch = SCREEN_W * 2, .generation = 12};
+    /* Before the provisional check the full-screen and the window present are refused, touching nothing. */
+    blits = gpu.blits;
+    assert(nv_mesa_drm_driver.present(s.client, &desktop) == -EACCES && gpu.blits == blits);
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) == -EACCES && gpu.blits == blits);
+    admit(s.client);
+    screen_fill();
     blits = gpu.blits;
     /* An X1R5G5B5 desktop (the 2D owner admits it) cannot take the client's R5G6B5 buffer: refused. */
     /* (round 26: it is converted now, tested below; a layout that is neither 5:6:5 nor 5:5:5 is still refused) */
@@ -262,13 +283,6 @@ int main(void)
     assert(gpu.blits == blits + 2);
     screen_check(&w, 1);
     /* The whole-surface present is the single rectangle at 0,0. */
-    screen_fill();
-    struct fb_device desktop = {.width = PLANE_W, .height = PLANE_H, .bpp = 16, .pitch = SCREEN_W * 2, .generation = 12};
-    /* Before the provisional check the full-screen present is refused, touching nothing (fx-nvvieux). */
-    assert(nv_mesa_drm_driver.present(s.client, &desktop) == -EACCES && gpu.blits == blits + 2);
-    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) && gpu.blits == blits + 4);
-    admit(s.client);
-    blits += 2;
     screen_fill();
     assert(!nv_mesa_drm_driver.present(s.client, &desktop) && gpu.blits == blits + 3);
     struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
@@ -343,6 +357,7 @@ int main(void)
      * the close ends lost, keeps the client and no later instance loads (as mesa_nouveau_kernel_test.c's AGP hang). */
     session_open(&s, 32);
     screen.bpp = 32; screen.pitch = SCREEN_W * 4; screen.size = SCREEN_W * SCREEN_H * 4;
+    admit(s.client);
     unsigned before_quarantines = quarantines;
     hung = 1;
     int e = nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w);

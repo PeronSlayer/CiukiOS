@@ -7,6 +7,7 @@
 #include "xddx_legacy.h"
 #include "dri_physical.h"
 #include "dri_screen.h"
+#include "trident_verify.h"
 /* Round 18: where the DMA core puts the module-private SAREA (right after the X server's own record) and its
  * size, as TRIDENTDRIScreenInit lays them out (sarea.h, trident_dri.h of the pinned XFree86 DRI). */
 unsigned gpuhist_trident_sarea_offset(void) { return sizeof(XF86DRISAREARec); }
@@ -21,7 +22,7 @@ int gpuhist_trident_native_prepare(const struct gpuhist_dri_physical *p, void **
     if (!out) return -22;
     if (physical_native_reserved) return -16;
     if (!p) return -22;
-    if (p->device != 0x8500 && p->device != 0x9910) return -95;
+    if (!gpuhist_trident_blade_engine(p->device) && p->device != 0x9910) return -95;
     struct gpuhist_dri_screen_config c;
     int e = gpuhist_dri_native_screen(&c, p, true);
     if (e) return e;

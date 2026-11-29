@@ -23,8 +23,19 @@
 #include "../historical/dri_idle.h"
 #include "dri.h"
 #include "../historical/trident_submit.h"
+#include <ciuki/fbdev.h>
+#include <ciuki/mtrr.h>
+#include <ciuki/task.h>
+#include "../render3d.h"
+#include <ciuki/agp.h>
+#include <ciuki/system_settings.h>
+#include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
+#include "../historical/trident_3d_owner.h"
+#include "../historical/trident_xp_dma.h"
+#include "trident_3d_drm.h"
 
-enum { C_COLOUR, C_MONO, C_REGISTERS, C_CURSOR, C_VGA, NCLAIMS };
+enum { C_COLOUR, C_MONO, C_REGISTERS, C_CURSOR, C_VGA, C_VRAM, NCLAIMS };
 #define REGISTER_BYTES 0x20000u
 #define VGA_BYTES 0x10000u
 static struct trident {
@@ -43,10 +54,18 @@ static struct trident {
     bool acquired, cursor_page, vga_window;
     bool dri_restoring;
     int dri_restore_error; /* upstream void I/O/delay services latch failure */
+    /* fx-tridentxp round 3: the DRM frontend's CPU view of the session's off-screen VRAM (texture heap, back and
+     * depth planes) and its exclusive claim (trident_3d_view_begin), and the windowed-session flag. */
+    int view_claim;            /* valid while view_claimed */
+    gen_t view_generation;
+    void *view_window;
+    volatile uint8_t *view;
+    uint32_t view_base, view_bytes;
+    bool windowed3d, view_claimed;
 } state = {
     .native = {.id = "trident", .name = "Trident Blade / CyberBlade", .marker = "trident.cfg",
                .reason = "pending", .cpu_safe = true},
-    .claims = {-1, -1, -1, -1, -1},
+    .claims = {-1, -1, -1, -1, -1, -1},
 };
 static inline unsigned dri_gen(void) { return state.dri ? state.dri->generation : 0; }
 static inline bool dri_op(void) { return state.dri && state.dri->operating; }
@@ -93,15 +112,18 @@ int trident_dri_describe(struct gpuhist_dri_physical *out)
         .framebuffer = (uint32_t)state.pci.bar0, .framebuffer_bytes = state.vram,
         .visible_bytes = state.native.fb.size, .width = state.native.fb.width, .height = state.native.fb.height,
         .pitch = state.native.fb.pitch, .bpp = state.native.fb.bpp,
-        .device = p->device, .bus = p->bus, .slot = p->dev, .function = p->fn};
+        .device = p->device, .bus = p->bus, .slot = p->dev, .function = p->fn, .revision = p->revision};
     return 0;
 }
+unsigned trident_dri_green_bits(void) { return state.native.fb.green_size; }
 /* Original module access uses the SAME retained physical mapping. During
  * cleanup admission is closed, but the outer owner still retains its UC map
  * and leases even after registry generation loss. No new work is admitted
  * by this cleanup authority. These callbacks never call outer stop/close. */
 static uint64_t sv_now(void *ctx);
 static void sv_log(void *ctx, const char *format, va_list args);
+static void quarantine(const char *why);
+static int claim(unsigned which, enum res_type type, uint32_t base, uint32_t bytes);
 static int dri_io_ready(void)
 {
     if (!dri_gen() || !state.acquired || !state.mapped[C_REGISTERS] ||
@@ -123,25 +145,44 @@ static int dri_delay(void *ctx, unsigned us)
 }
 static bool dri_register(unsigned offset, bool write)
 {
-    /* Exact colour packet registers from the independent D5 decoders;
-     * status is read-only. Other 2D-supported IDs have no admitted grammar. */
-    if (state.pci.device != 0x8500 && state.pci.device != 0x9910) return false;
+    /* Exact packet registers from the independent D5 decoders; status is
+     * read-only. Blade-engine IDs share the i1 grammar (fx-tridentxp round 2);
+     * the XP engine (9910, 8820) runs its command-DMA grammar from a granted
+     * bus-master buffer (round 3): only the vendor's kick and idle registers
+     * (tridxp.dll D:0x86510, D:0x862f0) plus the recovered MMIO record of the
+     * 9910. XP4/XP5 have no admitted grammar. */
+    const bool blade = gpuhist_trident_blade_engine(state.pci.device);
+    const bool xp = gpuhist_trident_xp_engine(state.pci.device);
+    if (!blade && !xp) return false;
     if (!write) {
+        if (xp) return offset == 0x2370 || offset == 0x2800;
         if (offset == 0x2120) return true;
-        /* VT8601A i1 only. Read-only completion/mode observations; none
-         * of these registers is exposed as a submission control. */
+        /* VT8601A i1 only (northbridge command list/AGP channels). Read-only
+         * completion/mode observations; none of these registers is exposed
+         * as a submission control. */
         return state.pci.device == 0x8500 && (offset == 0x2300 || offset == 0x2368 ||
             offset == 0x236c || offset == 0x2370 || offset == 0x23b0);
     }
-    if (state.pci.device == 0x8500) {
-        if (offset >= 0x2140 && offset <= 0x2160 && !(offset & 3u)) return true;
-        return offset == 0x21b8 || offset == 0x2130 || offset == 0x213c;
+    if (blade) {
+        /* The sequential vertex window (0x2140 up, three vertices of at most
+         * seven words) plus exactly the scene-grammar state registers of the
+         * independent decoder (trident_verify.c): setup attribute/type,
+         * destination, Z, texture control/colour/boundary and level bases. */
+        if (offset >= 0x2140 && offset <= 0x2194 && !(offset & 3u)) return true;
+        if (offset >= 0x21dc && offset <= 0x21fc && !(offset & 3u)) return true;
+        /* fx-tridentxp round 4: the fill's corners (0x2108/0x210c, X.Org blade_xaa.c) for glClear; the
+         * foreground 0x2160 and the style 0x216c lie inside the window above. */
+        return offset == 0x21b8 || offset == 0x2130 || offset == 0x213c ||
+               offset == 0x21d8 || offset == 0x21a0 || offset == 0x21a4 || offset == 0x21ac ||
+               offset == 0x2108 || offset == 0x210c;
     }
     switch (offset) {
+    case 0x236c: case 0x234c: case 0x2350: case 0x2354: case 0x2368:   /* the vendor's DMA kick */
+        return true;
     case 0x2c00: case 0x2c04: case 0x2c24: case 0x2c28:
     case 0x2c50: case 0x2c54: case 0x2c80: case 0x2c84: case 0x2c94:
     case 0x2818: case 0x281c: case 0x2820: case 0x2824: case 0x2828: case 0x282c:
-        return true;
+        return state.pci.device == 0x9910;
     default: return false;
     }
 }
@@ -164,8 +205,18 @@ static int dri_idle_sample(void *ctx, bool *complete)
     /* VT8601A pp.59,62-64,113. Direct CPU submission supports no command
      * lists/AGP channel. Never disable/reset an enabled queue to fake idle.
      * Include block-write busy (bit 26), absent from upstream BLADEBUSY. */
-    if (state.pci.device != 0x8500) return -EOPNOTSUPP;
+    if (gpuhist_trident_xp_engine(state.pci.device)) return -EOPNOTSUPP; /* XP: dri_idle, vendor sequence */
+    if (!gpuhist_trident_blade_engine(state.pci.device)) return -EOPNOTSUPP;
     uint32_t list, channels, channel2, pci, agp, engine;
+    if (state.pci.device != 0x8500) {
+        /* The other Blade-engine chips carry no VT8601A northbridge queue.
+         * Idle is Trident's own test (trid3d.dll 0x51bd0, fx-tridentxp
+         * round 2): engine status bits 31-27 and 23 clear. */
+        int e = dri_read32(ctx, 0x2120, &engine);
+        if (!e) e = dri_io_ready();
+        if (!e) *complete = !(engine & 0xf8800000u);
+        return e;
+    }
     int e = dri_read32(ctx, 0x23b0, &list);
     if (!e) e = dri_read32(ctx, 0x2368, &channels);
     if (!e) e = dri_read32(ctx, 0x236c, &channel2);
@@ -179,9 +230,41 @@ static int dri_idle_sample(void *ctx, bool *complete)
     if (!e) *complete = !(pci & 6u) && !(agp & 0x00010101u) && !(engine & 0xfe800000u);
     return e;
 }
+static int xp_read(void *ctx, unsigned offset, uint32_t *value)
+{
+    int e = dri_read32(ctx, offset, value);
+    return e ? e : dri_io_ready();
+}
+static uint64_t xp_now(void *ctx) { return sv_now(ctx); }
 static int dri_idle(void *ctx)
 {
+    if (gpuhist_trident_xp_engine(state.pci.device)) {
+        /* tridxp.dll D:0x862f0/0x863c0 (fx-tridentxp round 3): DMA engine not busy and five idle engine
+         * reads, then the FIFO drained; bounded by the DRI wait. */
+        const struct gpuhist_trident_xp_io io = {.ctx = ctx, .read32 = xp_read, .now_us = xp_now};
+        int e = gpuhist_trident_xp_idle(&io, DRI1_DMA_WAIT_US);
+        return e == -ETIMEDOUT ? -EBUSY : e;
+    }
     return gpuhist_dri_idle_wait(ctx, dri_idle_sample, sv_now, dri_delay);
+}
+/* XP command DMA (round 3): the engine reads the granted DRI1 buffers as a PCI bus master. The shared AGP/PCI
+ * service enables bus mastering on the requester, as the S3 ViRGE owner does. */
+static int dri_bus_master(void *ctx)
+{
+    (void)ctx;
+    if (dri_cl()) return -EACCES;
+    int e = dri_io_ready();
+    if (e) return e;
+    if (!gpuhist_trident_xp_engine(state.pci.device)) return -EOPNOTSUPP;
+    if (!ciuki_agp_pci_master) return -ENODEV;
+    const struct pci_func *p = state.dri_adapter;
+    struct ciuki_agp_pci requester = {.bus=p->bus, .dev=p->dev, .fn=p->fn,
+        .header_type=p->header_type, .vendor=p->vendor, .device=p->device,
+        .sub_vendor=p->sub_vendor, .sub_device=p->sub_device, .class_code=p->class_code,
+        .subclass=p->subclass, .prog_if=p->prog_if, .revision=p->revision};
+    for (unsigned i = 0; i < 6; ++i) requester.bar[i] = p->bar[i];
+    e = ciuki_agp_pci_master(&requester);
+    return e ? (e < 0 ? e : -EIO) : dri_io_ready();
 }
 static int dri_restore2d(void *ctx)
 {
@@ -210,6 +293,269 @@ static int dri_restore2d(void *ctx)
     return e > 0 ? -EIO : e;
 }
 
+/* ---- fx-tridentxp round 3: the platform entries of the DRM frontend (dri.h, trident_3d_drm.c) -----------------
+ * One Trident owner for every 3D chip: the retained DRI1 transaction of fx-gpuhist round 18 (dri_session.c,
+ * historical/trident_3d_owner.c). The frontend runs its requests inside the presenter section; these entries
+ * give it the kernel's CPU view of the off-screen planes (the client has no mapping of the VRAM), the swap
+ * (a bounded CPU copy of the back plane into the screen or the window's boxes), the 2D hand-back of a windowed
+ * request and the fault. The separate i1 session of round 1 (i1_3d.c) is retired. */
+#define VIEW_WINDOW_BYTES (8u << 20)
+static bool extent(uint32_t base, uint32_t bytes);
+static bool view_idle_proof(int handle, gen_t generation)
+{ (void)handle; (void)generation; return !state.dri_native && !dri_gen() && !dri_op(); }
+static int view_end(void)
+{
+    if (state.view) {
+        vmm_revoke_mmio((void *)state.view, VIEW_WINDOW_BYTES);
+        state.view = 0;
+        state.view_bytes = 0;
+    }
+    if (state.view_claimed) {
+        const struct resource *r = registry_get(state.view_claim);
+        int c = r && r->generation == state.view_generation && r->state == RS_CLAIMED ? 0 :
+            registry_quiesce(state.view_claim, state.view_generation, view_idle_proof);
+        if (!c) c = registry_release(state.view_claim, state.view_generation);
+        if (c) return c < 0 ? c : -EIO;
+        state.view_claimed = false;
+    }
+    return 0;
+}
+int trident_3d_view_begin(void)
+{
+    const struct gpuhist_trident_3d *s = trident_3d_session();
+    if (!s || !dri_gen() || dri_cl()) return -ESTALE;
+    if (state.view || state.view_claimed) return -EBUSY;
+    const struct gpuhist_trident_layout *l = &s->layout;
+    const uint32_t bar = (uint32_t)state.pci.bar0;
+    const uint32_t visible = (state.native.fb.size + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
+    const uint32_t start = l->texture_bytes ? l->texture : (l->back & ~(PAGE_SIZE - 1u));
+    const uint32_t end = l->depth + l->buffer_bytes;   /* = range - 4096: the last page is never lent */
+    const uint32_t first = start > visible ? start : visible;
+    if (end <= start || end - start > VIEW_WINDOW_BYTES || end > state.vram - PAGE_SIZE || first >= end ||
+        !extent(bar + first, end - first)) return -EINVAL;
+    int h = registry_claim(RES_MMIO, bar + first, bar + end, "trident-3d-vram", false);
+    if (h < 0) return h;
+    state.view_claim = h;
+    state.view_claimed = true;
+    state.view_generation = registry_get((unsigned)h)->generation;
+    int e = registry_activate(h, state.view_generation);
+    if (!e) {
+        if (!state.view_window) state.view_window = vmm_reserve_mmio(VIEW_WINDOW_BYTES);
+        e = state.view_window ? 0 : -ENOMEM;
+    }
+    if (!e) {
+        /* write-combined like the scanout alias, else one uniform uncached alias when no mixed-type alias of
+         * those pages exists; otherwise refused (hardware item in the ledger, as the Riva 128's) */
+        uint32_t span = (end - start + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
+        void *p = vmm_alias_write_combined(state.view_window, VIEW_WINDOW_BYTES, bar + start, span);
+        if (!p && vmm_cache_alias_ok(bar + start, span, PTE_PCD | PTE_PWT))
+            p = vmm_replace_mmio(state.view_window, VIEW_WINDOW_BYTES, bar + start, span);
+        if (p) { state.view = p; state.view_base = start; state.view_bytes = end - start; }
+        else e = -EOPNOTSUPP;
+    }
+    if (e) (void)view_end();
+    return e;
+}
+/* The kernel's CPU access to a region of the session: 1 texture heap, 2 front (the display's own mapping),
+ * 3 back, 4 depth (CIUKI_DRM_*); offsets relative to the region, bounded copies. */
+static volatile uint8_t *region_view(const struct gpuhist_trident_3d *s, unsigned region, unsigned *bytes)
+{
+    const struct gpuhist_trident_layout *l = &s->layout;
+    unsigned base;
+    switch (region) {
+    case 1: base = l->texture; *bytes = l->texture_bytes; break;
+    case 2:
+        *bytes = s->physical.pitch * s->physical.height;
+        return state.native.fb.mapped && *bytes <= state.native.fb.size ? state.native.fb.mapped : 0;
+    case 3: base = l->back; *bytes = l->buffer_bytes; break;
+    case 4: base = l->depth; *bytes = l->buffer_bytes; break;
+    default: return 0;
+    }
+    if (!*bytes || !state.view || base < state.view_base || base - state.view_base > state.view_bytes ||
+        *bytes > state.view_bytes - (base - state.view_base)) return 0;
+    return state.view + (base - state.view_base);
+}
+int trident_3d_transfer(unsigned region, unsigned offset, void *buffer, unsigned bytes, bool write)
+{
+    const struct gpuhist_trident_3d *s = trident_3d_session();
+    if (!s || !dri_gen() || dri_cl() || !state.view) return -ESTALE;
+    if (state.native.quarantined || state.ddx.lease) return -EIO;
+    /* a windowed session never reads or writes the screen plane through the CPU: those pixels are the
+     * desktop's and other windows' */
+    if (region == 2 && s->clip.active) return -EPERM;
+    unsigned extent_bytes = 0;
+    volatile uint8_t *view = region_view(s, region, &extent_bytes);
+    if (!view) return region >= 1 && region <= 4 ? -EIO : -EINVAL;
+    if (!buffer || !bytes || offset > extent_bytes || bytes > extent_bytes - offset) return -EINVAL;
+    view += offset;
+    uint8_t *data = buffer;
+    /* fx-gpumerge round 2: 32-bit accesses where both sides and the length are aligned, as trident_3d_swap copies
+     * (the converted swap reads every back-plane row through here, trident_3d_drm.c swap_converted) */
+    if (!(((uintptr_t)view | (uintptr_t)data | bytes) & 3u)) {
+        if (write) {
+            for (unsigned i = 0; i < bytes; i += 4) { uint32_t v; memcpy(&v, data + i, 4); *(volatile uint32_t *)(view + i) = v; }
+            framebuffer_write_drain();
+        } else
+            for (unsigned i = 0; i < bytes; i += 4) { uint32_t v = *(volatile const uint32_t *)(view + i); memcpy(data + i, &v, 4); }
+        return 0;
+    }
+    if (write) { for (unsigned i = 0; i < bytes; i++) view[i] = data[i]; framebuffer_write_drain(); }
+    else for (unsigned i = 0; i < bytes; i++) data[i] = view[i];
+    return 0;
+}
+/* The swap: the back plane's pixels into the screen, through the kernel's two views, after the engine drained
+ * (the caller proved idle). Full screen: the whole plane (count 0). A window: each visible box, the back plane
+ * holding the drawable at its origin (ox, oy are the window's screen position). Rows are copied as 32-bit words
+ * where aligned. The screen is the display owner's own mapping; nothing outside the boxes is written. */
+int trident_3d_swap(const int32_t (*boxes)[4], unsigned count, int32_t ox, int32_t oy)
+{
+    const struct gpuhist_trident_3d *s = trident_3d_session();
+    if (!s || !dri_gen() || dri_cl() || !state.view) return -ESTALE;
+    if (state.native.quarantined || state.ddx.lease) return -EIO;
+    unsigned front_bytes = 0, back_bytes = 0;
+    volatile uint8_t *front = region_view(s, 2, &front_bytes), *back = region_view(s, 3, &back_bytes);
+    if (!front || !back) return -EIO;
+    const unsigned pitch = s->layout.pitch, cpp = s->layout.cpp, w = s->physical.width, h = s->physical.height;
+    const int32_t whole[1][4] = {{0, 0, (int32_t)w, (int32_t)h}};
+    if (!boxes) { boxes = whole; count = 1; ox = oy = 0; }
+    for (unsigned i = 0; i < count; ++i) {
+        int32_t x1 = boxes[i][0], y1 = boxes[i][1], x2 = boxes[i][2], y2 = boxes[i][3];
+        if (x1 < 0 || y1 < 0 || x2 > (int32_t)w || y2 > (int32_t)h || x1 >= x2 || y1 >= y2 ||
+            x1 < ox || y1 < oy) return -EINVAL;
+        for (int32_t y = y1; y < y2; ++y) {
+            volatile uint8_t *dst = front + (size_t)y * pitch + (size_t)x1 * cpp;
+            volatile uint8_t *src = back + (size_t)(y - oy) * pitch + (size_t)(x1 - ox) * cpp;
+            unsigned bytes = (unsigned)(x2 - x1) * cpp;
+            if (!(((uintptr_t)dst | (uintptr_t)src | bytes) & 3u))
+                for (unsigned k = 0; k < bytes; k += 4)
+                    *(volatile uint32_t *)(dst + k) = *(volatile const uint32_t *)(src + k);
+            else for (unsigned k = 0; k < bytes; ++k) dst[k] = src[k];
+        }
+    }
+    framebuffer_write_drain();
+    return 0;
+}
+bool trident_3d_available(unsigned generation)
+{
+    const struct video_native *n = &state.native;
+    return generation && generation == n->fb.generation && n->ready && n->touched && !n->quarantined && !n->pause &&
+        !state.ddx.lease && !display_dos_fullscreen_active() && (n->fb.bpp == 16 || n->fb.bpp == 32) &&
+        state.dri_adapter && (gpuhist_trident_blade_engine(state.dri_adapter->device) ||
+                              gpuhist_trident_xp_engine(state.dri_adapter->device));
+}
+int trident_3d_enter(unsigned generation)
+{
+    int e = fbdev_render3d_enter(generation);
+    if (!e && state.windowed3d && dri_gen()) state.native.cpu_safe = false; /* the engine is the 3D owner's now */
+    return e;
+}
+void trident_3d_leave(void) { fbdev_render3d_leave(); }
+void trident_3d_set_windowed(bool on) { state.windowed3d = on; }
+/* A windowed request is over: idle, the upstream 2D re-arm (trident_port_restore2d, as the owner's close ends
+ * with), idle again, and the 2D accelerator is the desktop's until the next request. */
+int trident_3d_handback2d(void)
+{
+    if (!state.dri || !dri_gen() || dri_cl() || dri_op()) return -ESTALE;
+    if (!state.ddx.screen || state.ddx.lease || !state.ddx.port || !state.dri->hardware.idle) return -EBUSY;
+    int e = state.dri->hardware.idle(state.dri->hardware.ctx);
+    if (!e) e = dri_io_ready();
+    if (!e) {
+        state.dri_restore_error = 0;
+        state.dri_restoring = true;
+        e = trident_port_restore2d(state.ddx.port);
+        state.dri_restoring = false;
+        if (state.dri_restore_error) e = state.dri_restore_error;
+    }
+    if (!e) e = state.dri->hardware.idle(state.dri->hardware.ctx);
+    if (!e) e = dri_io_ready();
+    if (!e) state.native.cpu_safe = true;
+    return e > 0 ? -EIO : e;
+}
+void trident_3d_fault(int error) { (void)video_fault(&state.native, "gl3d_stream_failed", error < 0 ? error : -EIO); }
+/* A windowed session survives the desktop's own 2D operations; a full-screen lease does not. */
+static int yield_3d(void) { return state.windowed3d ? 0 : trident_dri_close(); }
+
+/* ---- the durable 3D attempt marker (fx-tridentxp round 3, round-1 carry-over) ---------------------------------
+ * As the Riva 128's (riva128/driver.c): a hang of the chip inside a 3D stream must not be retried by the next
+ * boot. The marker is its own keyed file in the SETTINGS folder (accel-3d-trident-1023-<device>.cfg, declared in
+ * attempt_files with the 3D-only mask bit as every other 3D family's; the 2D owner's trident.cfg is separate),
+ * written before the first 3D open and cleared after the session was handed back. File I/O never runs under the
+ * display reservation: the frontend calls these outside the presenter section, and a marker a close could not
+ * clear (the presenter was held) is owed to attempt_retire. A marker left by an earlier boot blocks 3D for this
+ * boot (previous_attempt); 2D keeps running. */
+#define GL3D_MARKER_LEAF "accel-3d-trident-1023-%04x.cfg"
+static struct vfs *gl3d_vfs;
+static bool gl3d_marker, gl3d_blocked;
+static const char *gl3d_reason = "none";
+static int gl3d_marker_io(struct vfs *vfs, bool clear, bool *previous)
+{
+    if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char leaf[40], marker_file[80];
+    if (ksnprintf(leaf, sizeof(leaf), GL3D_MARKER_LEAF, state.pci.device) >= (int)sizeof(leaf) ||
+        !system_settings_path(marker_file, sizeof(marker_file), "C:", leaf)) return -EINVAL;
+    static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h); worker-only */
+    int e = vfs_table_open(vfs, &table, 2);
+    if (e) return e;
+    struct fat_entry entry;
+    if (!clear) {
+        e = vfs_stat(table, marker_file, &entry);
+        if (!e && entry.size) { *previous = true; goto done; }
+        if (e && e != -FS_ENOENT) goto done;
+        e = 0;
+    }
+    if (vfs->volumes[2]->readonly) { e = -FS_EROFS; goto done; }
+    int fd = vfs_open(table, marker_file, VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
+    if (fd < 0) { e = fd; goto done; }
+    if (clear) e = vfs_truncate(table, fd, 0);
+    else {
+        char data[48] = "driver=trident\npci=1023:0000\nstate=3d\n";
+        static const char hex[] = "0123456789abcdef";
+        for (unsigned i = 0; i < 4; ++i) data[24 + i] = hex[(state.pci.device >> (12 - 4 * i)) & 15u];
+        size_t length = strlen(data), written = 0;
+        e = vfs_write(table, fd, data, length, &written);
+        if (!e && written != length) e = -FS_EIO;
+    }
+    if (!e) e = vfs_commit(table, fd);
+    int closed = vfs_close(table, fd);
+    if (!e) e = closed;
+done:
+    vfs_table_close(&table);
+    return e;
+}
+int trident_3d_attempt_begin(void)
+{
+    if (gl3d_marker) return 0;                          /* still owed from an earlier session: it stays armed */
+    if (gl3d_blocked) return -EOPNOTSUPP;
+    if (!gl3d_vfs) return -ENODEV;
+    bool previous = false;
+    int e = gl3d_marker_io(gl3d_vfs, false, &previous);
+    if (e || previous) {
+        gl3d_blocked = true;
+        gl3d_reason = previous ? "previous_attempt" : "marker_unavailable";
+        klog("[gl3d] driver=trident result=blocked reason=%s", gl3d_reason);
+        return e ? e : -EIO;
+    }
+    gl3d_marker = true;
+    return 0;
+}
+int trident_3d_attempt_end(void)
+{
+    if (!gl3d_marker) return 0;
+    if (dri_gen() || state.native.quarantined) return -EBUSY;   /* a live or quarantined session keeps it */
+    bool previous = false;
+    int e = gl3d_marker_io(gl3d_vfs, true, &previous);
+    if (!e) gl3d_marker = false;
+    return e;
+}
+/* attempt_retire (display_driver.h): the owed marker of a session a mode change or a client's death closed while
+ * the presenter was held. A quarantined engine keeps it (a cold retained attempt). */
+static int trident_attempt_retire(struct vfs *vfs)
+{
+    (void)vfs;
+    if (!gl3d_marker || dri_gen() || state.native.quarantined) return 0;
+    return trident_3d_attempt_end();
+}
+
 static int dri_open(const struct gpuhist_dri_owner_config *input)
 {
     if (!input) return -EINVAL;
@@ -218,7 +564,7 @@ static int dri_open(const struct gpuhist_dri_owner_config *input)
     int e = trident_dri_live(NULL, c.dma.generation);
     if (e) return e;
     const struct pci_func *p = state.dri_adapter;
-    if (p->device != 0x8500 && p->device != 0x9910) return -EOPNOTSUPP;
+    if (!gpuhist_trident_blade_engine(p->device) && !gpuhist_trident_xp_engine(p->device)) return -EOPNOTSUPP;
     if (!state.native.cpu_safe || c.storage || !c.budget ||
         !c.hardware.pin_resources || !c.hardware.unpin_resources ||
         c.hardware.live != trident_dri_live || c.server.generation != c.dma.generation ||
@@ -235,11 +581,12 @@ static int dri_open(const struct gpuhist_dri_owner_config *input)
     c.hardware.delay_us = dri_delay;
     c.hardware.read32 = dri_read32;
     c.hardware.write32 = dri_write32;
-    if (p->device == 0x8500) c.hardware.idle = dri_idle;
+    c.hardware.idle = dri_idle; /* Blade: VT8601A/vendor status; XP: the vendor's DMA idle (round 3) */
     c.hardware.log = sv_log;
     c.hardware.port_read8 = NULL;
     c.hardware.port_write8 = NULL;
-    c.server.bus_master = NULL; /* current CPU-register renderer needs no DMA master */
+    /* Blade: CPU-register submission, no DMA master; XP: the engine reads the granted buffers (round 3) */
+    c.server.bus_master = gpuhist_trident_xp_engine(p->device) ? dri_bus_master : NULL;
     c.native.restore2d = dri_restore2d;
     c.family = gpuhist_trident_owner_family; /* no caller-selected DMA implementation */
     state.native.cpu_safe = false; /* before the first provider/hardware entry */
@@ -293,7 +640,11 @@ int trident_dri_close(void)
         if (!e) state.dri_native = NULL;
         else e = e < 0 ? e : -EIO;
     }
-    if (!e && retained) state.native.cpu_safe = true; /* restore2d AND native retirement completed */
+    if (!e && retained) {
+        state.native.cpu_safe = true; /* restore2d AND native retirement completed */
+        state.windowed3d = false;
+    }
+    if (!e) e = view_end(); /* round 3: the frontend's CPU view and claim go with the session */
     return e;
 }
 struct gpuhist_dri_owner *trident_dri_current(void)
@@ -303,11 +654,12 @@ struct gpuhist_dri_owner *trident_dri_current(void)
 }
 static bool cpu_ready(void *ctx)
 {
+    if (state.windowed3d && dri_gen() && !dri_op()) return video_cpu_ready(ctx);
     return !state.dri_native && !dri_gen() && !dri_op() && video_cpu_ready(ctx);
 }
 static int sync_2d(void *ctx)
 {
-    int e = trident_dri_close();
+    int e = yield_3d();
     return e ? e : video_sync(ctx);
 }
 
@@ -338,7 +690,7 @@ static int release(void)
      * and all aliases/leases until reboot rather than lend an unsafe engine. */
     if ((state.ddx.port && trident_port_fault(state.ddx.port)) ||
         (state.native.touched && !state.native.cpu_safe)) return -EIO;
-    static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
+    static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES, 0};
     int e = 0;
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.mapped[i]) vmm_revoke_mmio((void *)state.mapped[i], sizes[i]);
@@ -547,7 +899,7 @@ static int outcome(struct video_native *s, int e, const char *what)
 }
 static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 {
-    int closed = trident_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -556,7 +908,7 @@ static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 }
 static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
-    int closed = trident_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -565,7 +917,7 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 }
 static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
 {
-    int closed = trident_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -574,7 +926,7 @@ static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], ui
 }
 static int cursor_set(void *ctx, const struct accel_cursor *c)
 {
-    int closed = trident_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -586,7 +938,7 @@ static int cursor_set(void *ctx, const struct accel_cursor *c)
 }
 static int cursor_move(void *ctx, int32_t x, int32_t y)
 {
-    int closed = trident_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -596,7 +948,7 @@ static int cursor_move(void *ctx, int32_t x, int32_t y)
 }
 static int cursor_show(void *ctx, bool show)
 {
-    int closed = trident_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -644,6 +996,8 @@ static int restore(struct video_native *s)
 }
 static int stop(void *ctx)
 {
+    int drm = trident_3d_drm_stop();
+    if (drm) { quarantine("gl3d_drm_stop_failed"); return drm; }
     int closed = trident_dri_close();
     if (closed) return closed;
 
@@ -706,7 +1060,7 @@ static int probe_pixels(void *ctx)
 }
 static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
 {
-    (void)vfs;
+    gl3d_vfs = vfs; /* the volume the 3D session's attempt marker uses (outside the presenter) */
     struct video_native *s = &state.native;
     const struct pci_func *p = display_driver_owner(), *proved = 0;
     const struct display_driver *table[] = {&trident_blade_driver};
@@ -974,7 +1328,7 @@ static const struct display_mode_provider modes = {
  * exit, and the guard below keeps the windows then. */
 void trident_module_exit(void)
 {
-    static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
+    static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES, 0};
     if (state.dri_native || dri_gen() || dri_op() || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
@@ -984,15 +1338,22 @@ void trident_module_exit(void)
     linear_window = 0;
 }
 #include "../render3d.h"
-static const struct render3d_family render_family = {.status=R3D_NOT_IMPLEMENTED};
+/* fx-tridentxp round 3: every Trident 3D chip (Blade and XP engines) reaches the one Trident owner through the
+ * CiukiOS DRM transport (trident_3d_drm.c, private id 21); the family stays unqualified with its backend, like
+ * the other DRM-only families. */
+static const struct render3d_family render_family = {
+    .status=R3D_UNQUALIFIED, .potential_units=1, .potential_texture_size=256,
+    .backend=trident_3d_backend
+};
 const struct display_driver trident_blade_driver = {
     .render3d=&render_family,
     .id = "trident", .name = "Trident Blade / CyberBlade",
-    .attempt_files = {"trident.cfg", "accel-trident.cfg"},
+    .attempt_files = {"trident.cfg", "accel-trident.cfg", GL3D_MARKER_LEAF}, .attempt_3d_mask = 1u<<2,
     .matches = matches, .match_count = ARRAY_SIZE(matches), .framebuffer_bar = 0,
     .probe = probe, .eligible = eligible, .start = start, .fallback = fallback,
     .attempt_begin = begin, .attempt_end = end, .attempt_failed = failed, .record = record,
     .quarantine = quarantine, .summary = summary, .snapshot = snapshot,
     .modes = &modes, .mode_adapter = mode_adapter, .cursor_test = video_cursor_test,
+    .attempt_retire = trident_attempt_retire,
 
 };

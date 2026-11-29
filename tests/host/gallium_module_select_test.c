@@ -185,7 +185,8 @@ static void scenario_gallium(void) {
            !strcmp(gl_module_dll(13), "ciukigl-svga.dll") && !strcmp(gl_module_dll(14), "ciukigl-i915.dll") &&
            !strcmp(gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "ciukigl-softpipe.dll") && !gl_module_dll(10) &&
            !gl_module_dll(15) && !strcmp(gl_module_dll(16), "ciukigl-riva128.dll") && !gl_module_dll(17) &&
-           !gl_module_dll(18) && !gl_module_dll(19) && !strcmp(gl_module_dll(20), "ciukigl-s3v.dll") && !gl_module_dll(21));
+           !gl_module_dll(18) && !gl_module_dll(19) && !strcmp(gl_module_dll(20), "ciukigl-s3v.dll") &&
+           !strcmp(gl_module_dll(21), "ciukigl-trident.dll") && !gl_module_dll(22));   /* fx-tridentxp round 3: 21 Trident */
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;
@@ -243,6 +244,9 @@ static void scenario_riva128(void) {
 static void scenario_s3v(void) {
     assert(GL_MODULE_FAMILY_S3V == 20u && !strcmp(gl_module_dll(GL_MODULE_FAMILY_S3V), "ciukigl-s3v.dll"));
     assert(gl_module_family_555(GL_MODULE_FAMILY_S3V) && !gl_module_family_555(17) && !gl_module_family_555(18));
+    /* fx-tridentxp round 3: the Trident family, DRM driver 21, RGB565/XRGB8888 */
+    assert(GL_MODULE_FAMILY_TRIDENT == 21u && !strcmp(gl_module_dll(GL_MODULE_FAMILY_TRIDENT), "ciukigl-trident.dll"));
+    assert(!gl_module_family_555(GL_MODULE_FAMILY_TRIDENT));
     assert(gl_module_select(20) == 1 && loads == 1 && gallium_initialized == 1);
     assert(!strcmp(gl_module_name(), "ciukigl-s3v.dll"));
     unsigned before = classic_calls;

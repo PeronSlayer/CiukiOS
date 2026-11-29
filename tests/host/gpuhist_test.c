@@ -257,7 +257,7 @@ static void trident_i1_packets(void)
     assert(((packet[0].value >> 20) & 511) * 8 == 32);
     assert((packet[0].value & 0xfffff) * 8 == 0);
     assert(packet[3].reg == 0x2144 && !(packet[3].value & 0x07e00000));
-    assert(packet[4].reg == 0x2130 && packet[4].value == (1u << 28));
+    assert(packet[4].reg == 0x2130 && packet[4].value == ((1u << 28) | 8u)); /* colour, sub-pixel (round 2) */
     assert(packet[5].reg == 0x213c && (packet[5].value >> 30) == 1);
     assert(packet[5].value & (1u << 28)); /* A last primitive ends the draw. */
     struct debug_vertex decoded[3];
@@ -302,23 +302,24 @@ static void trident_i1_packets(void)
         assert(gpuhist_trident_i1_packet(&bad, input, packet, capacity) < 0);
         assert(!memcmp(packet, canary, sizeof(packet)));
     }
-    /* p.110: strict setup extent and colour-delta bounds. Refusal never
-     * modifies the caller's stream, even at the exact boundary. */
+    /* fx-tridentxp round 3, lead decision 1: the VT8601A p.110 setup extent and
+     * colour-delta limits are not a gate (Trident's Blade 3D ICD sends larger
+     * triangles): a full colour swing and a 255-pixel extent are records. */
     struct gpuhist_trident_vertex steep[3]; memcpy(steep, v, sizeof(steep));
-    steep[0].argb = 0xff800000; /* red delta exactly 128 */
-    assert(gpuhist_trident_i1_packet(&t, steep, packet, 15) == -EOPNOTSUPP);
-    assert(!memcmp(packet, canary, sizeof(packet)));
+    steep[0].argb = 0xff800000; /* red delta 128 */
+    assert(gpuhist_trident_i1_packet(&t, steep, packet, 15) == 15);
     struct gpuhist_trident_target large = t;
     large.width = large.height = large.pitch_pixels = large.x2 = large.y2 = 256;
     large.framebuffer_bytes = 256 * 256 * 2 + 4096;
     for (unsigned i = 0; i < 3; ++i) steep[i].argb = 0xff7f3f1f;
     steep[0].x = steep[0].y = 0;
-    steep[1].x = 64; steep[1].y = 0;
-    steep[2].x = 0; steep[2].y = 128;
-    assert(gpuhist_trident_i1_packet(&large, steep, packet, 15) == -EOPNOTSUPP);
-    assert(!memcmp(packet, canary, sizeof(packet)));
-    steep[1].x = 63; steep[2].y = 127;
+    steep[1].x = 255; steep[1].y = 0;
+    steep[2].x = 0; steep[2].y = 255;
     assert(gpuhist_trident_i1_packet(&large, steep, packet, 15) == 15);
+    steep[1].x = 256.5f;                 /* outside the surface: still refused, the stream untouched */
+    memcpy(packet, canary, sizeof(packet));
+    assert(gpuhist_trident_i1_packet(&large, steep, packet, 15) == -EINVAL);
+    assert(!memcmp(packet, canary, sizeof(packet)));
     puts("CiukiOS documented i1 sequential packet: 276 independent interior pixels, 565/8888 target, stream order and atomic malformed-input refusal PASS");
 }
 

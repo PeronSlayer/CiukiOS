@@ -56,7 +56,8 @@ class S3V3D(unittest.TestCase):
         self.assertIn('gpuhist_s3v_3d_owner_test PASS', run.stdout)
 
     def test_trident_owner(self):
-        run = build_run('gpuhist_trident_3d_owner_test', ['trident_layout.c', 'trident_3d_owner.c', 'dri_alias.c'])
+        run = build_run('gpuhist_trident_3d_owner_test', ['trident_layout.c', 'trident_3d_owner.c', 'dri_alias.c',
+                                                          'trident_verify.c', 'trident_xp_verify.c'])
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('gpuhist_trident_3d_owner_test PASS', run.stdout)
 

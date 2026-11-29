@@ -16,6 +16,9 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
   CIUKIGL-RIVA128.DLL    the Utah-GLX NV03 driver (Mesa 3.2 core), family 16 (fx-gpuhist round 17);
   CIUKIGL-S3V.DLL        the original Mesa 6.5.3 s3v DRI client (S3 ViRGE/Trio3D), its X-less loader and the client
                          library, family 20 (fx-gpuhist round 20; no Expat code is linked, round 22).
+  CIUKIGL-TRIDENT.DLL    the Mesa 6.5.3 trident DRI client with the CiukiOS renderer (every Trident 3D chip: Blade
+                         engine and XP engine), its X-less loader and client library, family 21 (fx-tridentxp round 3;
+                         no Expat code is linked, round 7).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
@@ -58,6 +61,7 @@ MODULES = {
     'CIUKIGL-NV30.DLL': ('nv30', 12, 'ciukigl-nv30.dll'),
     'CIUKIGL-RIVA128.DLL': ('riva128', 16, 'ciukigl-riva128.dll'),
     'CIUKIGL-S3V.DLL': ('s3v', 20, 'ciukigl-s3v.dll'),
+    'CIUKIGL-TRIDENT.DLL': ('trident', 21, 'ciukigl-trident.dll'),
 }
 # opengl32 families whose module is not staged, with the reason (the software provider serves them).
 FALLBACK = {
@@ -103,7 +107,7 @@ def _files(folder, suffixes=None):
 
 
 def inputs():
-    """The files the six DLLs are built from, relative to ROOT."""
+    """The files the seven DLLs are built from, relative to ROOT."""
     files = [Path(__file__).resolve()]
     for folder in ('sdk/gallium', 'sdk/utah-historical', 'sdk/mesa-historical'):
         files += _files(ROOT / folder)
@@ -111,6 +115,7 @@ def inputs():
     files += [ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json']
     files += _files(ROOT / 'src/kernel/include/ciuki', {'.h'})
     files += _files(ROOT / 'src/kernel/drivers/video/riva128', {'.h'})
+    files += _files(ROOT / 'src/kernel/drivers/video/trident', {'.h'})   # the Trident wire numbers (round 3)
     files += [ROOT / 'config/netsurf.json']   # the pin of the Expat declarations xmlconfig.c includes (no Expat code is linked)
     for tree in TREES:
         files += _files(ROOT / tree)
@@ -160,7 +165,7 @@ def manifest_ok(out=OUT, key=None):
 
 
 def build(out=OUT, jobs=4, log=print):
-    """Build the six DLLs (or accept the cached build of the same inputs); returns the manifest."""
+    """Build the seven DLLs (or accept the cached build of the same inputs); returns the manifest."""
     out = Path(out)
     key = inputs_key()
     if manifest_ok(out, key):
@@ -177,9 +182,9 @@ def build(out=OUT, jobs=4, log=print):
         if family == 'riva128':
             result = riva.build(work / 'riva128', profile='pe')
             built[source] = work / 'riva128' / result['module']['file']
-        elif family == 's3v':
-            result = s3v.build_module(work / 's3v')
-            built[source] = work / 's3v' / result['module']['file']
+        elif family in ('s3v', 'trident'):
+            result = s3v.build_module(work / family, family)
+            built[source] = work / family / result['module']['file']
         else:
             built[source] = Path(gallium.build_profile(work / family, 'pe', jobs, family))
         log(f'[glmodules] {name}: {built[source].stat().st_size} bytes')
@@ -208,7 +213,7 @@ def build(out=OUT, jobs=4, log=print):
 
 
 def stage(out=OUT):
-    """The image paths of the six DLLs, verified against the manifest (build_image.py
+    """The image paths of the seven DLLs, verified against the manifest (build_image.py
     win32_payloads); never builds."""
     out = Path(out)
     if not manifest_ok(out):

@@ -21,7 +21,14 @@ struct gpuhist_trident_layout {
     unsigned back, depth;     /* byte offsets (the DDX's backOffset/depthOffset) */
     unsigned pitch;           /* bytes per row of both */
     unsigned cpp;
+    /* fx-tridentxp round 3 (CiukiOS addition, not in the DDX): the Blade engine's texture heap, the whole
+     * pages between the end of the front buffer and the back buffer, at most GPUHIST_TRIDENT_TEXTURE_MAX
+     * bytes; texture_bytes 0 when fewer than GPUHIST_TRIDENT_TEXTURE_MIN bytes remain (textured draws then
+     * use Mesa's software path). Never overlaps the front, back or depth buffer. */
+    unsigned texture, texture_bytes;
 };
+#define GPUHIST_TRIDENT_TEXTURE_MIN 262144u
+#define GPUHIST_TRIDENT_TEXTURE_MAX 0x400000u
 /* 0 and *out filled; -22 impossible facts; -28 the three buffers do not fit below the last page, or
  * the back buffer would overlap the front buffer. back >= visible_bytes, depth >= back + B and
  * depth + B == vram - 4096 always hold on success. */
