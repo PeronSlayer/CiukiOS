@@ -87,6 +87,14 @@ msgid "Cannot save properties."
 msgstr "Impossibile salvare le proprietà."
 
 #: apps/dosbox/dosbox.c
+msgid "The parameters are too long."
+msgstr "I parametri sono troppo lunghi."
+
+#: apps/dosbox/dosbox.c
+msgid "Launch cancelled."
+msgstr "Avvio annullato."
+
+#: apps/dosbox/dosbox.c
 msgid "Check the settings before writing the .PIF file."
 msgstr "Controllare le impostazioni prima di scrivere il file .PIF."
 
@@ -975,6 +983,10 @@ msgid "This program is known to run best in CiukiDOS mode, which restarts the co
 msgstr "Questo programma funziona meglio in modalità CiukiDOS, che riavvia il computer in CiukiDOS con CONFIG.SYS e AUTOEXEC.BAT propri. Impostare ora la modalità CiukiDOS per il programma?"
 
 #: apps/dosbox/window.h
+msgid "Parameters:"
+msgstr "Parametri:"
+
+#: apps/dosbox/window.h
 msgid "DOS Program Properties"
 msgstr "Proprietà del programma DOS"
 
@@ -1009,15 +1021,3 @@ msgstr "Le porte fisiche vengono riservate in esclusiva al prossimo avvio. Confi
 #: apps/dosbox/window.h
 msgid "Apply"
 msgstr "Applica"
-
-#: apps/dosbox/window.h
-msgid "Type the optional parameters for this program, then press OK."
-msgstr "Digitare i parametri facoltativi per questo programma, poi premere OK."
-
-#: apps/dosbox/dosbox.c
-msgid "The parameters are too long."
-msgstr "I parametri sono troppo lunghi."
-
-#: apps/dosbox/dosbox.c
-msgid "Launch cancelled."
-msgstr "Avvio annullato."

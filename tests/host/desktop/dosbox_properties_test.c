@@ -1377,7 +1377,7 @@ static void ask_tests(void)
     /* a desktop launch: the question mark is not typed, the panel waits, OK types the text after the arguments */
     memset(&window,0,sizeof(window)); dosbox_profile_default(&window.profile,"D:\\GAME\\EDIT.EXE");
     startup=(struct dosbox_startup){.executable="D:\\GAME\\EDIT.EXE",.arguments="",.directory="D:\\GAME"};
-    ask_kind=1; snprintf(ask_base,sizeof(ask_base),"/s"); startup.arguments=ask_base; autorun_next=autorun_count=0; autorun_cancelled=0;
+    ask_kind=1; snprintf(ask_base,sizeof(ask_base),"/s"); startup.arguments=ask_base; autorun_next=autorun_count=0; autorun_cancelled=ask_aborted=0;
     assert(!autorun_build(0) && autorun_count);
     struct dosbox_key before[DOSBOX_PROFILE_KEYS]; unsigned before_count=autorun_count; memcpy(before,autorun,sizeof(before));
     db_ask_open(&window,"EDIT.EXE",dosbox_params_room(startup.executable,ask_base));
@@ -1385,27 +1385,30 @@ static void ask_tests(void)
     autorun_launch_armed=0; assert(!autorun_step(1,1,1,1) && !autorun_next);               /* nothing is typed while the panel is open */
     text("a;b%c>"); assert(!strcmp(window.ask_text,"abc"));                                 /* shell operators are not accepted */
     key(CIUKI_KEY_BACKSPACE); assert(!strcmp(window.ask_text,"ab")); text(" /q");
-    key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_OK); key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_CANCEL);
-    key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_EDIT);
+    /* Windows 98's dialog (WINOA386.MOD dialog 1): the edit line and one default button; the close box is not a tab stop */
+    key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_OK); key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_EDIT);
     int action=event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0); assert(action==DB_ASK_DONE && !window.ask);
-    assert(!window_action(action,0,0,0) && !strcmp(startup.arguments,"/s ab /q") && !autorun_cancelled && !autorun_next);
+    assert(!window_action(action,0,0,0) && !strcmp(startup.arguments,"/s ab /q") && !autorun_cancelled && !ask_aborted && !autorun_next);
     struct dosbox_startup reference=startup; reference.arguments="/s ab /q"; struct dosbox_key expected[DOSBOX_PROFILE_KEYS]; unsigned prefix=0;
     int n=dosbox_startup_profile_keys(&reference,&window.profile,expected,DOSBOX_PROFILE_KEYS,&prefix); assert(n>0 && (unsigned)n==autorun_count);
     assert(!memcmp(expected,autorun,(unsigned)n*sizeof(*expected)) && (unsigned)n>before_count);
     (void)before;
-    /* Cancel starts nothing */
+    /* The close box (Escape) starts nothing; it is the user's own, not a failed launch ("did not start" panel) */
     startup.arguments=ask_base; assert(!autorun_build(0)); db_ask_open(&window,"EDIT.EXE",122); text("x");
     action=event(CIUKI_INPUT_KEY,CIUKI_KEY_ESCAPE,1,0); assert(action==DB_ASK_ABORT && !window.ask);
-    assert(!window_action(action,0,0,0) && autorun_next==autorun_count && autorun_cancelled); autorun_cancelled=0;
+    assert(!window_action(action,0,0,0) && autorun_next==autorun_count && ask_aborted && !autorun_cancelled); ask_aborted=0;
     /* the clicks go to the buttons, not to the DOS window */
-    db_ask_open(&window,"EDIT.EXE",122); struct du_rect ok=db_ask_rect(DB_ASK_OK),cancel=db_ask_rect(DB_ASK_CANCEL);
-    assert(ok.x+ok.w<cancel.x && cancel.x+cancel.w<=DB_OFFER_X+DB_OFFER_W);
-    event(CIUKI_INPUT_MOTION,0,cancel.x+3,cancel.y+3); action=event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(action==DB_ASK_ABORT);
+    db_ask_open(&window,"EDIT.EXE",122); struct du_rect ok=db_ask_rect(DB_ASK_OK),close_box=db_ask_rect(DB_ASK_CLOSE);
+    assert(ok.x+ok.w<=DB_OFFER_X+DB_OFFER_W && close_box.x+close_box.w<=DB_OFFER_X+DB_OFFER_W && close_box.y<DB_OFFER_Y+22);
+    event(CIUKI_INPUT_MOTION,0,close_box.x+3,close_box.y+3); action=event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(action==DB_ASK_ABORT);
+    /* Enter in the edit line is the default button; Tab to OK and Space also press it */
+    db_ask_open(&window,"EDIT.EXE",122); text("z"); assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_ASK_DONE && !strcmp(window.ask_text,"z"));
+    db_ask_open(&window,"EDIT.EXE",122); key(CIUKI_KEY_TAB); assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_SPACE,1,0)==DB_ASK_DONE);
     db_ask_open(&window,"EDIT.EXE",122); event(CIUKI_INPUT_MOTION,0,ok.x+3,ok.y+3); action=event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(action==DB_ASK_DONE);
     /* a too long answer is refused at the keyboard (the room of a 125-character tail) and OK with nothing typed starts the bare arguments */
     startup.arguments=ask_base; db_ask_open(&window,"EDIT.EXE",5); text("123456789"); assert(strlen(window.ask_text)==5);
     window.ask=0; window.ask_text[0]=0; assert(!ask_apply() && !strcmp(startup.arguments,"/s"));
-    /* the panel paints (title, prompt, edit, two buttons) without leaving its rectangle */
+    /* the panel paints (title, label, edit, OK, close box) without leaving its rectangle */
     static uint32_t pixels[640*480]; struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
     db_ask_open(&window,"EDIT.EXE",122); text("hi"); db_paint_ask(&window,&canvas);
     unsigned painted=0; for (unsigned i=0;i<640*480;i++) painted+=pixels[i]!=0; assert(painted>1000 && !pixels[0] && !pixels[640*479+639]);

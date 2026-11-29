@@ -813,6 +813,10 @@ class DesktopTests(unittest.TestCase):
         wait with ENOTDIR (63 Close on exit on, 64 off) and one that enters it a moment late still runs (65)."""
         self.dosbox_loading_replay((63, 64, 65), False)
 
+    def test_dosbox_parameters_prompt(self):
+        """fx-openwith round 3: the "?" prompt of a program set to MS-DOS mode (66 OK, 67 Escape) and of a waited program (68)."""
+        self.dosbox_loading_replay((66, 67, 68), False)
+
     def test_dos_launch_descriptors(self):
         """fx-instexit: the handed DOS_PIPE/DOS_RUN descriptors are made inheritable for the DOS Box's spawn mapping."""
         parent = ROOT / "build/host"
@@ -860,6 +864,9 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(result.stderr.count(record), 0 if scenario == 65 else 1, result.stderr)
                     if scenario != 65:
                         self.assertIn("dosbox: pipe ended status=-%d" % errno.ENOTDIR, result.stderr)
+                    continue
+                if scenario in (66, 67, 68):
+                    self.assertIn("PASS fx-openwith round 3 \"?\" scenario=%d " % scenario, result.stdout)
                     continue
                 if 50 <= scenario <= 57:
                     self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)

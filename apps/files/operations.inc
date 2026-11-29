@@ -948,7 +948,9 @@ static int op_relative(const char *base,const char *relative,char *out,unsigned 
 int fm_link_decode(const uint8_t *p,unsigned n,const char *source,struct desk_launch_record *r)
 {
     if (!p || !r || !source) return -EINVAL;
-    if (desk_link_decode(p,n,r)) return 0;
+    /* fx-openwith round 3: only the session's transient hand-off file (open-<pid>-<n>.lnk, written by Files for
+     * the desktop) may carry the document list; every stored shortcut is read by the plain decoder. */
+    if (desk_session_handoff(source,"open-") ? desk_link_decode_handoff(p,n,r) : desk_link_decode(p,n,r)) return 0;
     static const uint8_t clsid[16]={1,0x14,2,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46};
     if (n<76 || n>DESK_LINK_BYTES || desk_link_get32(p)!=76 || memcmp(p+4,clsid,16)) return -EINVAL;
     memset(r,0,sizeof(*r)); r->show=desk_link_get32(p+60); r->icon_index=(int32_t)desk_link_get32(p+56);

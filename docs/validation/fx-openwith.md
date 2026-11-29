@@ -118,3 +118,58 @@ validation), `file_operations_ui_test.c` (Open With template), `win32_launcher_t
 shell_test.c` (`open_with_paths`, ShellExecute with real PE/MZ/NE headers),
 `dosbox_properties_test.c` (`ask_tests`, the panel, key typing), evidence in
 `build/codex/openwith-report.md`.
+
+## Round 3 (2026-11-29)
+
+Lead decisions: the wording of the `?` prompt comes from the Italian Windows 98 SE media, the hand-off
+document list never reaches a `.lnk` on disk, `?` also for CiukiDOS (MS-DOS) mode and for Win32-started DOS
+windows where Windows 98 asks, ShellExecute passes a DOS program the path the DOS VM sees, PIF `%1` as the PIF
+manager handles it if a source shows it.
+
+1. **Prompt wording and shape (primary resource).** Italian Windows 98 SE, `BASE4.CAB` `winoa386.new`
+   (WINOA386.MOD, the Windows 98 PIF launcher, an NE image): dialog resource 1, template size 224 x 48 dialog
+   units, style `WS_POPUP|WS_VISIBLE|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_SETFONT` (0x90C800C4), an empty caption
+   (the program's name is set at run time), three controls: a static `&Parametri:` (id 200), an edit control
+   (id 100, `ES_AUTOHSCROLL`) and a default push button `Ok` (id 1). There is no Cancel button; the close box of
+   the caption leaves it. English: the label "Parameters:" and "OK". The same media's PIFMGR.DLL (the Properties
+   sheet) and SHELL32.DLL carry no prompt text. The panel (`apps/dosbox/window.h` `db_paint_ask`) is that dialog:
+   title = program name, label, edit line, OK, a close box; Enter presses OK, Escape and the close box
+   leave; the former Cancel button and the explanatory sentence are gone. Italian string: "Parametri:" (same resource).
+   Terms only; nothing of the media is copied into the tree.
+2. **Hand-off bit 18 never on disk.** `desk_link_encode` (the encoder of every stored `.lnk`: shortcuts,
+   Properties, Send To, Add Favorite, drag objects, installers) returns 0 for a record that names documents;
+   `desk_link_decode` refuses a flags word with bit 18. The pair `desk_link_encode_handoff` /
+   `desk_link_decode_handoff` carries the list and is used by exactly two places: `shell_record` (Files writes the
+   transient `open-<pid>-<n>.lnk`) and `fm_link_decode`, which uses the hand-off decoder only when the source
+   path is a session hand-off (`desk_session_handoff(path,"open-")`: the machine Settings folder or a
+   profile's Settings folder, no sub-folder). The desktop removes that file after resolving it. Every other `.lnk`
+   Files or the desktop reads (including one named `open-N.lnk` anywhere else) goes through the decoder that refuses bit 18.
+3. **`?` and MS-DOS (CiukiDOS) mode.** The wording resource above is WINOA386's, the Windows part of the PIF
+   launch: it resolves the Cmd line before the computer restarts in MS-DOS mode (inference, no text says
+   otherwise; the KB's own example, `command.com ?`, is an interactive MS-DOS prompt). A program whose
+   arguments (or a command typed at the prompt, profile Cmd line) end in `?` and that is set to MS-DOS mode now
+   shows the prompt alone in a window with no VM (`dosbox_ask_alone`), then requests CiukiDOS mode with the
+   answer after the arguments; Escape or the close box requests nothing. Inside the restarted MS-DOS-mode
+   session the command is already resolved (never asked twice).
+4. **`?` for Win32-started DOS windows.** KB Q84668: a PIF's parameters apply only when the caller gave none.
+   A `.PIF` started by CreateProcess/ShellExecute (DOS_RUN) whose parameters end in `?` and with an empty caller
+   command line shows the prompt in the DOS Box (`--ask-parameters`, waited mode). Cancel ends the wait at once
+   with a negative "did not run" status (ECANCELED). A caller's own command line is literal, as
+   Windows passes it; a pipe (DOS_PIPE, DOS_RUN with the caller's descriptors) never asks, nobody reads its window.
+   The "Loading" cover no longer hides the prompt (it ignored every key until the program drew; the prompt
+   of round 2 was unreachable behind it).
+5. **ShellExecute/CreateProcess to a DOS program.** Windows 98 hands a DOS program the short path
+   (`C:\GAMES\X~1.TXT`). The DOS VM's `C:` is its private managed drive (DFV2: host C: is D:, the removable volume
+   E:, `dos_guest_drive`), so the DOS agent (`desk_dos_run_launch`, `dos_map_tail`) now gives each blank-separated
+   word of the caller's tail that begins with an absolute Win32 path of an existing file or folder in the
+   DOS VM's drive and FAT alias spelling; any other word, a path that cannot be mapped and the interpreter's own
+   line (`--shell`) stay as written. The same applies to the arguments a PIF supplies and to a batch file's `/C` line.
+6. **PIF `%1`.** No source shows a replaceable parameter in Windows 98's PIF manager: PIFMGR.DLL and
+   WINOA386.MOD strings and dialogs (Italian media), the Windows 98 Help (`windows.chm`) and the Resource Kit
+   mention only `?` (Resource Kit, Windows 3.x PIF chapter: "type ? in the Optional Parameters box"). `%` in a DOS
+   command tail stays refused.
+
+Tests: `tests/host/desktop/win32_launcher_test.c` (hand-off encoder/decoder pair, stored encoder refusal, bit
+18/19 refusals), `file_operations_test.c` (`fm_link_decode` source rule), `win32_dosrun_test.c` (drive mapping,
+`--ask-parameters`), `dosbox_properties_test.c` (`ask_tests`: dialog shape), `dosbox_loading_test.c` scenarios 66-68
+(MS-DOS mode OK/Escape, waited cancel). Evidence and commands: `build/codex/openwith-report.md`.

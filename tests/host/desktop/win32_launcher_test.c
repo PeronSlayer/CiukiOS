@@ -92,11 +92,25 @@ int main(int argc,char **argv)
     desk_launch_clear_documents(&dos);
     /* the same record through the hand-off file Files writes */
     dos.arguments[0]=0;assert(!desk_launch_add_document(&dos,"/Program Files/Working Directory"));strcat(dos.arguments," /q");
-    { uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&dos,bytes,sizeof(bytes));assert(n);
-      struct desk_launch_record back;assert(desk_link_decode(bytes,n,&back) && !strcmp(back.arguments,dos.arguments) && back.document_count==1 && back.document_at[0]==0 &&
+    { uint8_t bytes[DESK_LINK_BYTES];
+      /* fx-openwith round 3: only the hand-off pair carries the document list; the stored-shortcut encoder writes nothing for such a record
+       * and the stored decoder refuses a file whose flags word has bit 18, so no .lnk on disk can hold one. */
+      assert(desk_link_encode(&dos,bytes,sizeof(bytes))==0);
+      unsigned n=desk_link_encode_handoff(&dos,bytes,sizeof(bytes));assert(n);
+      assert(desk_link_get32(bytes+36)&(1u<<18));
+      struct desk_launch_record back;
+      assert(!desk_link_decode(bytes,n,&back));
+      assert(desk_link_decode_handoff(bytes,n,&back) && !strcmp(back.arguments,dos.arguments) && back.document_count==1 && back.document_at[0]==0 &&
              !strcmp(desk_launch_document(&back,0),"/Program Files/Working Directory") && !back.document_at[1]);
       assert(!desk_w32_dos_prepare(&back,&startup) && !strcmp(startup.arguments,"D:\\PROGRA~7\\WORKIN~3 /q"));
-      assert(desk_link_decode(bytes,n-1,&back)==0);                              /* truncated */ }
+      assert(desk_link_decode_handoff(bytes,n-1,&back)==0);                              /* truncated */
+      /* a record without documents encodes identically through both writers, and the hand-off decoder reads a stored file */
+      struct desk_launch_record plain=dos;desk_launch_clear_documents(&plain);plain.arguments[0]=0;
+      uint8_t a[DESK_LINK_BYTES],b[DESK_LINK_BYTES];unsigned na=desk_link_encode(&plain,a,sizeof(a)),nb=desk_link_encode_handoff(&plain,b,sizeof(b));
+      assert(na && na==nb && !memcmp(a,b,na) && !(desk_link_get32(a+36)&(1u<<18)) && desk_link_decode_handoff(a,na,&back) && desk_link_decode(a,na,&back));
+      /* the bit with nothing behind it, or another undefined bit, is refused by both */
+      memcpy(b,a,na);desk_link_put32(b+36,desk_link_get32(b+36)|(1u<<18));assert(!desk_link_decode(b,na,&back) && !desk_link_decode_handoff(b,na,&back));
+      memcpy(b,a,na);desk_link_put32(b+36,desk_link_get32(b+36)|(1u<<19));assert(!desk_link_decode(b,na,&back) && !desk_link_decode_handoff(b,na,&back)); }
     desk_launch_clear_documents(&dos);
     strcpy(dos.arguments,"%1");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
     strcpy(dos.arguments,"%PATH%");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);

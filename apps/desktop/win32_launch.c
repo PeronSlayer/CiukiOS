@@ -298,6 +298,31 @@ int desk_dos_pif_target(const char *pif_native,const char *arguments,const char 
     else dir_out[0]=0;
     return 0;
 }
+/* fx-openwith round 3: a Win32 caller (ShellExecute, CreateProcess) names a file in
+ * its command line with the drive letters it sees (C: is the host's root; the
+ * short path ShellExecute produces for a DOS program, Windows 98 hands it the
+ * 8.3 name). The DOS VM's C: is its own private drive: DFV2 maps the host's C: to
+ * D: and the removable volume to E: (dos_guest_drive). So each blank-separated
+ * word of the tail that starts with an absolute Win32 path of an existing file or
+ * folder is given as the DOS VM sees it (FAT alias per component, guest drive);
+ * any other word, and a word that cannot be mapped, stays as the caller wrote it.
+ * A tail that would pass 125 characters (the PSP command tail) is left alone. */
+static void dos_map_tail(const char *in,char *out,size_t cap)
+{
+    size_t at=0;const char *p=in;
+    while(*p){
+        if(*p==' ' || *p=='\t'){ if(at+1>=cap){out[0]=0;return;} out[at++]=*p++; continue; }
+        const char *end=p;while(*end && *end!=' ' && *end!='\t')end++;
+        size_t n=(size_t)(end-p);char word[262];char native[260],alias[260];const char *give=p;size_t give_n=n;
+        if(n>=3 && n<sizeof(word) && ((p[0]>='A' && p[0]<='Z') || (p[0]>='a' && p[0]<='z')) && p[1]==':' && (p[2]=='\\' || p[2]=='/')){
+            memcpy(word,p,n);word[n]=0;
+            if(!desk_w32_native_path(word,native,sizeof(native)) && !desk_w32_dos_path(native,alias,sizeof(alias),0)){give=alias;give_n=strlen(alias);}
+        }
+        if(at+give_n>=cap){out[0]=0;return;}
+        memcpy(out+at,give,give_n);at+=give_n;p=end;
+    }
+    out[at]=0;
+}
 /* fx-dosfromwin: DOS_RUN's DOS Box (the DOS agent's request for a program a
  * Win32 or Win16 caller started). Program and directory get the FAT aliases
  * and DFV2 drive mapping of a shortcut launch (desk_w32_dos_prepare), so its
@@ -318,7 +343,7 @@ int desk_dos_run_launch(struct desktop *d,uint32_t flags,int pipe,const char *pr
     if(!desk_task_launch_args)return -ENOSYS;
     if(!program || !arguments || !directory || (flags&~3u))return -EINVAL;
     if(strlen(program)>=sizeof(target) || strlen(arguments)>=sizeof(args) || strlen(directory)>=sizeof(dir))return -ENAMETOOLONG;
-    int e=0,pif=0,shell=!!(flags&2u);   /* DESK_DOS_RUN_SHELL */
+    int e=0,pif=0,ask_parameters=0,shell=!!(flags&2u);   /* DESK_DOS_RUN_SHELL */
     memset(&record,0,sizeof(record));memset(&startup,0,sizeof(startup));
     if(*directory){e=desk_w32_native_path(directory,dir,sizeof(dir));if(e)return e;}else dir[0]=0;
     if(shell) {
@@ -341,6 +366,12 @@ int desk_dos_run_launch(struct desktop *d,uint32_t flags,int pipe,const char *pr
             if(e)return e;
             snprintf(target,sizeof(target),"%s",resolved);snprintf(dir,sizeof(dir),"%s",pif_dir);
         } else snprintf(args,sizeof(args),"%s",arguments);
+        {   /* round 3: the file names of the caller's line as the DOS VM sees them; the parameters a PIF ending in "?" asks for */
+            char mapped[sizeof(args)];dos_map_tail(args,mapped,sizeof(mapped));
+            if(mapped[0] || !args[0])snprintf(args,sizeof(args),"%s",mapped);
+            size_t al=strlen(args);
+            ask_parameters=pif && !*arguments && al && args[al-1]=='?' && (al==1 || args[al-2]==' ');
+        }
         record.show=1;snprintf(record.label,sizeof(record.label),"DOS");
         if(strlen(target)>=sizeof(record.target) || strlen(args)>=sizeof(record.arguments) || strlen(dir)>=sizeof(record.directory))return -ENAMETOOLONG;
         strcpy(record.target,target);strcpy(record.arguments,args);strcpy(record.directory,dir);
@@ -367,6 +398,7 @@ int desk_dos_run_launch(struct desktop *d,uint32_t flags,int pipe,const char *pr
     argv[n++]="--executable";argv[n++]=startup.executable;argv[n++]="--arguments";argv[n++]=startup.arguments;
     argv[n++]="--directory";argv[n++]=startup.directory;argv[n++]="--profile-key";argv[n++]=startup.profile;
     if(pif){argv[n++]="--pif";argv[n++]=pif_path;}
+    if(ask_parameters && !pipe)argv[n++]="--ask-parameters";
     return desk_task_launch_args(d,"dosbox",argv,n);
 }
 /* fx-dosfromwin: the DOS window's first state for the caller's

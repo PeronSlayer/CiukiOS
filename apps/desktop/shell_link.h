@@ -2,7 +2,8 @@
  * CiukiOS .lnk v3/v4: magic[8], show, signed icon index, five u32 lengths,
  * u32 hotkey word (low 16 bits the hotkey; fx-areafix-life2: bits 16-17 the
  * console program's "Close on exit", DESK_LINK_CONSOLE_*; fx-openwith round 2:
- * bit 18 the hand-off's document list, other bits zero);
+ * bit 18 the document list of the transient Files-to-desktop hand-off file only:
+ * desk_link_encode never writes it and desk_link_decode refuses it, other bits zero);
  * counted UTF-8 label,target,args,cwd,icon. No NULs. With bit 18: u32 count,
  * then per document u32 offset in the arguments, u32 length, the native path.
  * v4 adds 32 bytes of local target identity before the strings. v3 remains readable.
@@ -212,14 +213,17 @@ static inline int desk_launch_valid(const struct desk_launch_record *r)
     return desk_link_hotkey_valid(r->hotkey) && r->console<=DESK_LINK_CONSOLE_KEEP && !r->spare && (r->show==1 || r->show==3 || r->show==7) &&
            desk_launch_documents_valid(r);
 }
-static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct desk_launch_record *out)
+/* The one decoder body. `handoff` accepts bit 18 (the document list): only the
+ * Files-to-desktop hand-off file in the session directory carries it, so the
+ * decoder every stored .lnk goes through (desk_link_decode) refuses it. */
+static inline int desk_link_decode_as(const uint8_t *bytes, unsigned count, struct desk_launch_record *out, int handoff)
 {
     if (!bytes || !out || count<40 || count>DESK_LINK_BYTES) return 0;
     int identity=!memcmp(bytes,"CIUKLNK4",8);
     if ((!identity && memcmp(bytes,"CIUKLNK3",8)) || (identity && count<72)) return 0;
     memset(out,0,sizeof(*out)); out->show=desk_link_get32(bytes+8); out->icon_index=(int32_t)desk_link_get32(bytes+12);
     uint32_t word=desk_link_get32(bytes+36);
-    if(word>>19)return 0;
+    if(word>>19 || (!handoff && (word&(1u<<18))))return 0;
     out->hotkey=word&0xffffu; out->console=(word>>16)&3u;
     int documents=!!(word&(1u<<18));
     char *fields[]={out->label,out->target,out->arguments,out->directory,out->icon};
@@ -253,9 +257,19 @@ static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct 
     }
     return offset==count && desk_launch_valid(out);
 }
-static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint8_t *out, unsigned cap)
+/* Stored shortcuts: desk_link_encode/desk_link_decode. A record that names
+ * documents is never encoded (0 is returned) and bit 18 is never accepted, so a
+ * .lnk on disk cannot carry the hand-off's document list. The hand-off pair
+ * (desk_link_encode_handoff/desk_link_decode_handoff) is for the transient
+ * open-<pid>-<n>.lnk file Files writes in the session directory and the desktop
+ * removes after resolving it (desk_session_handoff(path,"open-")). */
+static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct desk_launch_record *out)
+{ return desk_link_decode_as(bytes,count,out,0); }
+static inline int desk_link_decode_handoff(const uint8_t *bytes, unsigned count, struct desk_launch_record *out)
+{ return desk_link_decode_as(bytes,count,out,1); }
+static inline unsigned desk_link_encode_as(const struct desk_launch_record *r, uint8_t *out, unsigned cap, int handoff)
 {
-    if (!r || !out || cap<40 || r->target_type>3 || !desk_launch_valid(r)) return 0;
+    if (!r || !out || cap<40 || r->target_type>3 || !desk_launch_valid(r) || (!handoff && r->document_count)) return 0;
     const char *fields[]={r->label,r->target,r->arguments,r->directory,r->icon};
     unsigned header=r->target_type ? 72 : 40;
     unsigned total=header;
@@ -281,6 +295,10 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
     }
     return total;
 }
+static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint8_t *out, unsigned cap)
+{ return desk_link_encode_as(r,out,cap,0); }
+static inline unsigned desk_link_encode_handoff(const struct desk_launch_record *r, uint8_t *out, unsigned cap)
+{ return desk_link_encode_as(r,out,cap,1); }
 /* fx-inst-msi: whether a regular file exists at a Windows path on C: (the
  * CiukiOS root); the default probe of desk_uninstall_command. */
 static inline int desk_uninstall_system_file(const char *windows)

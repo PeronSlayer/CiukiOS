@@ -437,19 +437,23 @@ static inline int db_offer_input(struct dosbox_window *w,const struct ciuki_inpu
     }
     return 1;
 }
-/* ---- fx-openwith round 2: the "?" optional-parameters prompt ---------------
+/* ---- fx-openwith round 2/3: the "?" optional-parameters prompt -------------
  * A "?" at the end of a DOS program's command line asks for parameters when
- * it starts (params.h; KB Q137825). OK starts the program with what was
- * typed after its own words, Cancel does not start it. The panel takes the
- * place of the CiukiDOS-mode suggestion and, like it, keeps every key and
- * click from the DOS program. */
-enum { DB_ASK_EDIT, DB_ASK_OK, DB_ASK_CANCEL, DB_ASK_FIELDS };
+ * it starts (params.h; KB Q137825). The panel is Windows 98's own dialog:
+ * WINOA386.MOD dialog 1 (Italian Windows 98 SE, BASE4.CAB winoa386.new),
+ * a captioned dialog (DS_MODALFRAME, a system menu, a caption that holds the
+ * program's name at run time) with the label "&Parametri:" (English
+ * "Parameters:"), one edit line and a single default button "Ok"; it has no
+ * Cancel button, the close box on its caption leaves it. OK starts the
+ * program with what was typed after its own words; Escape and the close box
+ * do not start it. The panel takes the place of the CiukiDOS-mode suggestion
+ * and, like it, keeps every key and click from the DOS program. */
+enum { DB_ASK_EDIT, DB_ASK_OK, DB_ASK_FIELDS, DB_ASK_CLOSE = DB_ASK_FIELDS };
 static inline struct du_rect db_ask_rect(int field)
 {
-    if (field==DB_ASK_EDIT) return (struct du_rect){DB_OFFER_X+16,DB_OFFER_Y+78,DB_OFFER_W-32,22};
-    const int width=84,gap=6;   /* OK then Cancel, ending 10 px from the panel's right edge */
-    int x=DB_OFFER_X+DB_OFFER_W-10-(DB_ASK_FIELDS-field)*(width+gap)+gap;
-    return (struct du_rect){x,DB_OFFER_Y+DB_OFFER_H-32,width,DB_BUTTON_H};
+    if (field==DB_ASK_EDIT) return (struct du_rect){DB_OFFER_X+16,DB_OFFER_Y+62,DB_OFFER_W-32,22};
+    if (field==DB_ASK_CLOSE) return (struct du_rect){DB_OFFER_X+DB_OFFER_W-22,DB_OFFER_Y+4,16,16};
+    return (struct du_rect){DB_OFFER_X+DB_OFFER_W-10-84,DB_OFFER_Y+DB_OFFER_H-32,84,DB_BUTTON_H};
 }
 static inline void db_ask_open(struct dosbox_window *w,const char *title,unsigned room)
 {
@@ -461,24 +465,25 @@ static inline int db_ask_input(struct dosbox_window *w,const struct ciuki_input_
     int choose=-1;
     if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
         if (db_in(db_ask_rect(DB_ASK_EDIT),w->mouse_x,w->mouse_y)) { w->ask_field=DB_ASK_EDIT; w->dirty=1; }
-        for (int f=DB_ASK_OK;f<DB_ASK_FIELDS;f++) if (db_in(db_ask_rect(f),w->mouse_x,w->mouse_y)) choose=f;
+        if (db_in(db_ask_rect(DB_ASK_OK),w->mouse_x,w->mouse_y)) choose=DB_ASK_OK;
+        if (db_in(db_ask_rect(DB_ASK_CLOSE),w->mouse_x,w->mouse_y)) choose=DB_ASK_CLOSE;
     } else if (e->type==CIUKI_INPUT_TEXT) {
         size_t n=strlen(w->ask_text);
         if (w->ask_field==DB_ASK_EDIT && e->code<=126 && dosbox_params_char((unsigned char)e->code,0) && n<w->ask_room) {
             w->ask_text[n]=(char)e->code; w->ask_text[n+1]=0; w->dirty=1;
         }
     } else if (e->type==CIUKI_INPUT_KEY && e->value) {
-        if (e->code==CIUKI_KEY_ESCAPE) choose=DB_ASK_CANCEL;
+        if (e->code==CIUKI_KEY_ESCAPE) choose=DB_ASK_CLOSE;
         else if (e->code==CIUKI_KEY_TAB) {
             w->ask_field=(w->ask_field+(w->shift ? DB_ASK_FIELDS-1 : 1))%DB_ASK_FIELDS; w->dirty=1;
-        } else if (e->code==CIUKI_KEY_ENTER) choose=w->ask_field==DB_ASK_CANCEL ? DB_ASK_CANCEL : DB_ASK_OK;
+        } else if (e->code==CIUKI_KEY_ENTER) choose=DB_ASK_OK;   /* the dialog's one button is the default */
         else if (e->code==CIUKI_KEY_SPACE && w->ask_field!=DB_ASK_EDIT) choose=w->ask_field;
         else if (e->code==CIUKI_KEY_BACKSPACE && w->ask_field==DB_ASK_EDIT) {
             size_t n=strlen(w->ask_text); if (n) { w->ask_text[n-1]=0; w->dirty=1; }
         }
     }
     if (choose==DB_ASK_OK) { w->ask=0; w->dirty=1; *action=DB_ASK_DONE; }
-    else if (choose==DB_ASK_CANCEL) { w->ask=0; w->dirty=1; *action=DB_ASK_ABORT; }
+    else if (choose==DB_ASK_CLOSE) { w->ask=0; w->dirty=1; *action=DB_ASK_ABORT; }
     return 1;
 }
 static inline int db_source_x(const struct dosbox_window *w, int x)
@@ -873,14 +878,14 @@ static inline void db_paint_ask(struct dosbox_window *w, struct du_canvas *c)
     struct du_rect box={DB_OFFER_X,DB_OFFER_Y,DB_OFFER_W,DB_OFFER_H};
     du_fill(c,box,DU_FACE); du_edge(c,box,DU_RAISED);
     db_rect(c,DB_OFFER_X+3,DB_OFFER_Y+3,DB_OFFER_W-6,18,DU_SELECT);
-    du_text_fit(c,DB_OFFER_X+8,DB_OFFER_Y+8,DB_OFFER_W-20,w->ask_title,DU_SELECT_INK);
-    du_text_wrap(c,(struct du_rect){DB_OFFER_X+16,DB_OFFER_Y+34,DB_OFFER_W-32,40},
-        D_("dosbox", N_("Type the optional parameters for this program, then press OK.")),DU_INK);
+    du_text_fit(c,DB_OFFER_X+8,DB_OFFER_Y+8,DB_OFFER_W-34,w->ask_title,DU_SELECT_INK);
+    struct du_rect close=db_ask_rect(DB_ASK_CLOSE);
+    db_button(c,close,"x",0,0);
+    du_text_fit(c,DB_OFFER_X+16,DB_OFFER_Y+44,DB_OFFER_W-32,D_("dosbox", N_("Parameters:")),DU_INK);
     db_edit(c,db_ask_rect(DB_ASK_EDIT),w->ask_text,w->ask_field==DB_ASK_EDIT);
-    db_button(c,db_ask_rect(DB_ASK_OK),"OK",w->ask_field!=DB_ASK_CANCEL,0);
-    db_button(c,db_ask_rect(DB_ASK_CANCEL),D_("dosbox", N_("Cancel")),w->ask_field==DB_ASK_CANCEL,0);
-    if (w->ask_field!=DB_ASK_EDIT) {
-        struct du_rect b=db_ask_rect(w->ask_field);
+    db_button(c,db_ask_rect(DB_ASK_OK),"OK",1,0);
+    if (w->ask_field==DB_ASK_OK) {
+        struct du_rect b=db_ask_rect(DB_ASK_OK);
         db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
     }
 }

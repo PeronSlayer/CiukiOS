@@ -887,8 +887,8 @@ static __attribute__((noinline)) void open_with_tests(const char *directory)
             assert(r->document_count==2 && !strcmp(doc_of(r,0),files[i]) && !strcmp(doc_of(r,1),files[i]));
             assert(r->document_at[0]==3 && r->document_at[1]==8 && !doc_of(r,2));
             assert(desk_launch_valid(r));
-            uint8_t bytes[DESK_LINK_BYTES]; unsigned n=desk_link_encode(r,bytes,sizeof(bytes)); assert(n);
-            struct desk_launch_record *back=calloc(1,sizeof(*back)); assert(back && desk_link_decode(bytes,n,back) && !memcmp(back,r,sizeof(*r)));
+            uint8_t bytes[DESK_LINK_BYTES]; unsigned n=desk_link_encode_handoff(r,bytes,sizeof(bytes)); assert(n);
+            struct desk_launch_record *back=calloc(1,sizeof(*back)); assert(back && desk_link_decode_handoff(bytes,n,back) && !memcmp(back,r,sizeof(*r)) && !desk_link_decode(bytes,n,back));
             free(back);
         }
     }
@@ -954,6 +954,24 @@ static __attribute__((noinline)) void open_with_tests(const char *directory)
     /* Start > Run appends the typed arguments after the document: a blank separates them from the document's place */
     assert(!desk_run_resolve(&fake_vfs,"/Games/DUKE2/Duke_Nukem_II_(DOS).owx /x",run_env,NULL,r));
     assert(!strcmp(r->arguments," /x") && r->document_count==1 && r->document_at[0]==0 && desk_launch_valid(r));
+    /* fx-openwith round 3: the document list exists only in the session's transient hand-off file (open-<pid>-<n>.lnk in the
+     * machine or a profile's Settings folder). The stored-shortcut encoder, which every writer of a .lnk uses, refuses such a record,
+     * and every other path (any .lnk Files reads) goes through the decoder that refuses bit 18. */
+    {
+        uint8_t bytes[DESK_LINK_BYTES]; struct desk_launch_record *back=calloc(1,sizeof(*back)); assert(back && r->document_count==1);
+        assert(!desk_link_encode(r,bytes,sizeof(bytes)));
+        unsigned n=desk_link_encode_handoff(r,bytes,sizeof(bytes)); assert(n && (desk_link_get32(bytes+36)&(1u<<18)));
+        assert(!fm_link_decode(bytes,n,"/system/settings/open-12-3.lnk",back) && !memcmp(back,r,sizeof(*r)));
+        assert(!fm_link_decode(bytes,n,"/Windows/Profiles/ciuki/Settings/open-12-3.lnk",back) && back->document_count==1);
+        assert(!fm_link_decode(bytes,n,"/CiukiOS/Users/ciuki/Settings/OPEN-12-3.lnk",back) && back->document_count==1);
+        const char *stored[]={"/Games/open-12-3.lnk","/Windows/Profiles/ciuki/Settings/other.lnk","/Windows/Profiles/ciuki/Desktop/open-12-3.lnk",
+                              "/Windows/Profiles/ciuki/Settings/sub/open-12-3.lnk","/system/settings/sub/open-12-3.lnk","/Desktop/Duke.lnk"};
+        for (unsigned i=0;i<sizeof(stored)/sizeof(*stored);i++) assert(fm_link_decode(bytes,n,stored[i],back)==-EINVAL);
+        struct desk_launch_record plain=*r; desk_launch_clear_documents(&plain); strcpy(plain.arguments," /x");
+        unsigned m=desk_link_encode(&plain,bytes,sizeof(bytes)); assert(m && !(desk_link_get32(bytes+36)&(1u<<18)));
+        assert(!fm_link_decode(bytes,m,"/Games/Duke.lnk",back) && !back->document_count && !fm_link_decode(bytes,m,"/system/settings/open-1-1.lnk",back));
+        free(back);
+    }
     snprintf(command,sizeof(command),"\"%s\" \"%%1\"",nat);
     assert(!fm_registry_set("OWX.Archive\\shell\\open\\command","",command));
     assert(!fm_launch_resolve(&fake_vfs,"/Games/DUKE2/Duke_Nukem_II_(DOS).owx",NULL,r) && !strcmp(r->arguments,"\"/Games/DUKE2/Duke_Nukem_II_(DOS).owx\""));

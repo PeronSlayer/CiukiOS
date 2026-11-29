@@ -8,9 +8,10 @@
  * of the command in the Cmd Line box", example "c:\windows\command.com ?"),
  * and KB Q84668: the parameters stored in a PIF are used only when no other
  * parameters are given. The prompt's own wording is not documented in the
- * Windows 98 Resource Kit or the KB; the panel (window.h db_ask_*) uses the
- * KB's name for it, "optional parameters". What the user types follows the
- * command's own words; Cancel does not start the program.
+ * Windows 98 Resource Kit or the KB; the panel (window.h db_ask_*) is the
+ * dialog of WINOA386.MOD (the Windows 98 PIF launcher, resource 1): the label
+ * "Parameters:", an edit line and OK. What the user types follows the command's
+ * own words; the close box or Escape does not start the program.
  *
  * Pure string work, no I/O. */
 #ifndef CIUKI_DOSBOX_PARAMS_H
