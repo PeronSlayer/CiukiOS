@@ -63,6 +63,7 @@ static struct {
     int qualified,no_lease;
     int layout_change; /* q3vid: the next DRM_OPEN answers another layout */
     unsigned open_busy,pauses; /* fx-q3native */
+    unsigned eagain; /* fx-r300 c23: device requests answered EAGAIN (a kept client's device away) */
     unsigned open_format,open_levels; /* q3gl16: the DRM drawable opened */
     HDC dc;
     unsigned char *texture;
@@ -185,6 +186,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
      * 2D activation answered EBUSY (w32_render3d_call native prepare). */
     if(a->kind==CIUKI_DRM_OPEN && model.open_busy) { model.open_busy--; return -16; }
+    if(a->kind!=CIUKI_DRM_OPEN && model.eagain) { model.eagain--; return -11; }   /* fx-r300 c23 */
     int lease=!model.no_lease && a->token==model.token && a->generation==model.generation;
     /* fx-glwindow: the drawable authorises the windowed client (display_drawable.c). */
     if(window_mode) {
@@ -653,6 +655,26 @@ int main(int argc,char **argv) {
     assert(!model.pauses && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-13 attempts=1"));
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));model.qualified=1;
     puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
+    {   /* fx-r300 c23 (lead decision 3, sdk/win32/opengl32/drm_backoff.h): a
+         * device request the kernel answers EAGAIN (the kept client's device
+         * away) and libdrm's drmIoctl repeats pauses in opengl32's gate: the
+         * first answer at once, then 1, 2, 4, 8, 16, 32, 32 ms; any other
+         * answer ends the streak; QUERY never waits. Through the real gate
+         * (gl_mesa_render3d, the exchange every adapter and the Gallium
+         * modules' libdrm reach). */
+        extern int gl_mesa_render3d(struct ciuki_w32_render3d_args *,void *);
+        struct ciuki_w32_render3d_args r={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_CONTROL_REF};
+        model.eagain=8; model.pauses=0; uint64_t clock0=mesa_clock_ms;
+        for(unsigned i=0;i<8;i++) assert(gl_mesa_render3d(&r,NULL)==-11);
+        assert(model.pauses==7 && mesa_clock_ms-clock0==1+2+4+8+16+32+32);
+        r.kind=CIUKI_DRM_CONTROL;
+        assert(gl_mesa_render3d(&r,NULL)!=-11 && model.pauses==7);           /* the streak ends */
+        model.eagain=2; r.kind=CIUKI_DRM_CONTROL_REF;
+        assert(gl_mesa_render3d(&r,NULL)==-11 && model.pauses==7);           /* first again: no pause */
+        r.kind=CIUKI_DRM_QUERY;
+        assert(gl_mesa_render3d(&r,NULL)==-11 && model.pauses==7 && !model.eagain);   /* QUERY never waits */
+        puts("fx-r300 c23: EAGAIN of a device request repeated by libdrm pauses 1..32 ms in opengl32's gate (first at once, streak ended by any other answer, QUERY never) PASS");
+    }
     {   /* fx-d3dsav round 6: WineD3D's windowed caps (opengl32 private
          * gl_caps_window over a read-only capability context): Savage presents
          * windows, on this 32 bpp desktop. */

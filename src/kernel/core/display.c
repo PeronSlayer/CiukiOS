@@ -22,6 +22,7 @@ static const struct display_kms_scanout *kms;
 static bool kms_attached;   /* the provider's front is the frame */
 static bool kms_returned;   /* handed back: the next commit is the provider's restore */
 static bool kms_latched;    /* DISPLAY_KMS_FAILURE_LIMIT failed hand-overs: off for the boot */
+static unsigned kms_modes;  /* fx-r300 c23 (21.38): present-lease modes set through the provider */
 /* Continuation 20: the firmware frame the last hand-over replaced. A DOS
  * session's return restores that firmware layout, not the KMS front's (its
  * pitch and base are the module's), so it is the one the return checks. */
@@ -678,14 +679,22 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
      * belong to the DOS full screen's VBE state transaction only, so a panel
      * lease set by the video BIOS (T23 6c3b7800: mode 112h, which no native
      * provider implements) looked like a lease without a BIOS call. */
-    const char *path = !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
+    /* fx-r300 c23 (f7-family-radeon-r300.md 21.38): a present lease's mode
+     * (and its return to the desktop's) on an attached KMS provider goes
+     * through the provider's running server when it can show it on its
+     * screen (an X client's RandR request): no hand-back, no firmware. */
+    struct fb_device kms_target={.width=m->width,.height=m->height,.bpp=m->bpp,.pitch=m->pitch,.mode_id=id,
+                                 .present=true};
+    bool kms_mode=delegated && !provider && !returning && kms_attached && !kms_returned && !kms_latched && kms &&
+        kms->mode_valid && kms->mode && !requested_refresh && !kms->mode_valid(kms->ctx,&kms_target);
+    const char *path = kms_mode ? "kms-randr" : !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
     switching = true;
     previous = *fbdev_get();previous_refresh=current_refresh_request;
     if(provider && !returning) {
         present_previous=previous;
         present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
     }
-    int e = provider ? 0 : biosvm_video_prepare();
+    int e = provider || kms_mode ? 0 : biosvm_video_prepare();
     if (e) {
         switching = false;
         int result=mode_failure(id,"bios-prepare",e);
@@ -694,6 +703,20 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         return refuse(id,result);
     }
     if (grants_display_busy()) { switching = false; return refuse(id, -EBUSY); }
+    if (kms_mode) {
+        /* c23: inside the change the provider sets the mode and attaches its
+         * front again (the change ends there). A refusal re-attached the
+         * previous mode, or left no frame: the provider is latched off as
+         * after a failed hand-back. */
+        e=fbdev_change_begin();
+        if (!e) {
+            e=kms->mode(kms->ctx,&kms_target);
+            kms_modes++;
+            if (e && !fbdev_native_attached()) { kms_attached=false; kms_latched=true; }
+            klog("[display] kms_mode provider=%s mode=%u %ux%ux%u result=%d attached=%u modes=%u",kms->id,id,
+                 m->width,m->height,m->bpp,e,(unsigned)fbdev_native_attached(),kms_modes);
+        }
+    } else
     e = change_begin_firmware(fbdev_change_begin,true);
     /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a KMS provider keeps
      * its module across a hand-back (as Linux keeps it across a VT switch).
@@ -706,8 +729,13 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         klog("[display] kms_release provider=%s mode=%u result=%d",kms->id,id,released);
     }
     bool retry_prepare=delegated && mode_prepare_retryable(e);
-    if (e) mode_failure(id,"framebuffer-begin",e);
-    if (!e) {
+    if (e) mode_failure(id,kms_mode ? "kms-mode" : "framebuffer-begin",e);
+    if (!e && kms_mode) {
+        /* c23: the provider's attach ended the change and published the frame. */
+        changed();
+        awaiting_frame=awaiting_restored_frame=awaiting_native_frame=awaiting_present_frame=false;
+        frame_deadline=deadline_after_ms(10000);
+    } else if (!e) {
         struct fb_device next;
         if (!provider) {
             e=apply(id,&next);
@@ -1176,7 +1204,8 @@ unsigned display_kms_references(uint32_t lo, uint32_t hi)
 {
     if (!kms) return 0;
     const void *slots[]={kms,kms->ctx,(const void *)kms->handover,(const void *)kms->handback,
-                         (const void *)kms->restore,kms->id,(const void *)kms->release};
+                         (const void *)kms->restore,kms->id,(const void *)kms->release,
+                         (const void *)kms->mode_valid,(const void *)kms->mode};   /* c23 */
     unsigned n=0;
     for (unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
         uint32_t a=(uint32_t)(uintptr_t)slots[i];

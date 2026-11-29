@@ -14,6 +14,7 @@ _Static_assert(LINUXDRM_CACHING_UC == VMM_CACHE_UC, "shared UC encoding");
 struct mapped_front {
     fbdev_native_map_fn fn;
     void *ctx;
+    unsigned int view_width, view_height;   /* c23 */
 };
 static int front_pixels(void *ctx, void *pixels, const struct radeon_kms_front *front)
 {
@@ -29,6 +30,14 @@ static int front_pixels(void *ctx, void *pixels, const struct radeon_kms_front *
     struct fb_device frame = {.mapped = pixels, .phys = (uint32_t)physical, .size = (uint32_t)front->bytes,
         .width = front->width, .height = front->height, .pitch = front->pitch, .present = true,
         .blue_pos = 0};
+    /* c23: a mode smaller than the screen shows the front's top-left window. */
+    if (q->view_width || q->view_height) {
+        if (!q->view_width || !q->view_height || q->view_width > front->width || q->view_height > front->height)
+            return -EINVAL;
+        frame.width = q->view_width;
+        frame.height = q->view_height;
+        frame.size = front->pitch * q->view_height;
+    }
     switch (front->format) {
     case NATIVE_FOURCC('X','R','2','4'):
         frame.bpp = 32; frame.red_size = frame.green_size = frame.blue_size = frame.rsvd_size = 8;
@@ -50,6 +59,7 @@ int radeon_kms_native_front_access(void *ctx, fbdev_native_map_fn map, void *map
 {
     if (!ctx || !map) return -EINVAL;
     const struct radeon_kms_native_front *front = ctx;
-    struct mapped_front q = {.fn = map, .ctx = map_ctx};
+    struct mapped_front q = {.fn = map, .ctx = map_ctx, .view_width = front->view_width,
+                             .view_height = front->view_height};
     return radeon_kms_ddx_front_access(front->fd, &front->bo, front_pixels, &q);
 }

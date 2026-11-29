@@ -10,6 +10,10 @@
 struct radeon_kms_native_front {
     int fd;
     struct radeon_kms_front bo;
+    /* fx-r300 c23 (design 21.38): the CRTC's window of the front a smaller
+     * mode on the same screen shows (its top-left width x height at the
+     * front's pitch). 0: the whole front. */
+    unsigned int view_width, view_height;
 };
 int radeon_kms_native_front_access(void *ctx, fbdev_native_map_fn map, void *map_ctx);
 #endif

@@ -100,6 +100,7 @@ struct radeon_kms_worker {
     struct xddx_mode mode;
     uint32_t epoch;                    /* the server's screen instance (provider record) */
     unsigned freezes, resumes, restarts, releases, freeze_refusals;
+    unsigned mode_sets, mode_failures;   /* c23 (21.38): lease modes through the server */
 };
 
 /* Firmware layouts ATI's KMS driver accepts (kms_mode_valid) and fbdev can

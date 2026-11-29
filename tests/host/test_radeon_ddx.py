@@ -548,7 +548,9 @@ class RadeonDdxTests(unittest.TestCase):
                               'ciuki_radeon_kms_present_submit', 'ciuki_radeon_kms_present_release',
                               # fx-r300 c22 (design 21.36): DRI2 of a GL window
                               'ciuki_radeon_kms_window_acquire', 'ciuki_radeon_kms_window_submit',
-                              'ciuki_radeon_kms_window_release'})
+                              'ciuki_radeon_kms_window_release',
+                              # fx-r300 c23 (design 21.38): a lease's mode on the CRTC (RRSetCrtcConfig)
+                              'ciuki_radeon_kms_crtc_valid', 'ciuki_radeon_kms_crtc_set'})
             port_undefined = {line.split()[-1] for line in run(['llvm-nm', '-u', port], capture_output=True,
                                                                   text=True).stdout.splitlines()}
             self.assertLessEqual(port_undefined, server_names | set(RECIPE['XDDX']['ALLOWED_UNDEFINED']) | missing)

@@ -142,6 +142,7 @@ struct radeon_kms_backend_stats {
     bool away;                                   /* c22: the provider's device is with the firmware */
     uint32_t aways, resumes, away_refusals;      /* c22 */
     uint32_t window_offers, window_presents;     /* c22: window backs named, window copies */
+    uint32_t lease_epoch, kept_stops;            /* c23: the epoch clients are kept under, guest stops that kept them */
     const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);

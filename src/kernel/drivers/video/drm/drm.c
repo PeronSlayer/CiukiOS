@@ -8,6 +8,10 @@ struct drm_client {
     void *private;
     uint32_t pid,token,generation,handle;
     struct ciuki_drm_info info;
+    /* fx-r300 c23 (drm.h drm_carry): the generation of the client's OPEN,
+     * which every request it sends names, and the backend's lease epoch
+     * then (0: none, the client ends at the next generation change). */
+    uint32_t origin,epoch;
     /* fx-anim3d: the desktop's own animation client (CIUKI_DRM_DESKTOP_TOKEN):
      * it holds the heap only while a window animation draws and yields to
      * any other client (drm_yield_desktop). */
@@ -240,6 +244,8 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     s->keep_rows=0; s->flip_lease=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
+    c->origin=a->generation;
+    c->epoch=!desktop && s->backend->lease_epoch ? s->backend->lease_epoch(s->device) : 0;
     c->handle=++s->next_handle;
     if(!drm_admits(s,a)) {
         int closed=c->driver->close(c->private);
@@ -480,4 +486,51 @@ void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,ui
     /* fx-q3exit round 2: a refused close, not a device fault (decision 3:
      * re-qualified at the next mode when the stop proves the engine idle). */
     if(e && !drm_transient(e)) { s->quarantined=true; s->admission=false; s->close_refused=true; }
+}
+
+/* fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37; drm.h). Linux
+ * keeps a DRM file open across a VT switch: the X server drops and sets
+ * master (xf86-video-ati 6.14.6 RADEONLeaveVT_KMS/EnterVT_KMS), a client's
+ * ioctls wait (a frozen process, or EAGAIN repeated by libdrm 2.4.110
+ * xf86drm.c drmIoctl), and its file needs no reopen when the server is back.
+ * Here a display generation change ended every client (drm_admits, the
+ * transport's service_open). A backend that keeps its device's client state
+ * across such a change says so with its lease epoch; the client opened under
+ * it is carried to the new generation instead of being closed. */
+static bool kept_client(const struct render3d_service *s,const struct drm_client *c)
+{
+    return c && !c->desktop && c->epoch && s->backend && s->backend->lease_epoch && s->admission &&
+        !s->quarantined && s->backend->lease_epoch(s->device)==c->epoch;
+}
+bool drm_client_kept(struct render3d_service *s)
+{
+    if(!s || !drm_use(s)) return false;
+    bool kept=kept_client(s,s->drm);
+    drm_unuse(s); return kept;
+}
+int drm_carry(struct render3d_service *s,uint32_t generation)
+{
+    if(!s || !generation || !s->drm) return DRM_CARRY_NONE;
+    if(!transaction_begin(s)) return -EBUSY;   /* a close, an OPEN or a teardown at work: ask again */
+    struct drm_client *c=s->drm;
+    int r=DRM_CARRY_NONE;
+    bool contexts=false;
+    for(unsigned i=0;i<R3D_CONTEXTS;i++) contexts|=s->contexts[i].live;
+    if(kept_client(s,c) && !contexts && !s->busy && !s->queued) {
+        bool qualified=s->backend->drm_qualified ? s->backend->drm_qualified(s->device,generation) :
+            s->backend->qualified(s->device,generation);
+        if(generation==s->generation) r=DRM_CARRY_MOVED;
+        else if(!qualified) r=DRM_CARRY_PARKED;
+        else { s->generation=generation; c->generation=generation; r=DRM_CARRY_MOVED; }
+    }
+    transaction_end(s);
+    return r;
+}
+uint32_t drm_kept_generation(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a)
+{
+    if(!s || !a || !pid || !drm_use(s)) return 0;
+    const struct drm_client *c=s->drm;
+    uint32_t g=kept_client(s,c) && c->pid==pid && c->token==a->token && c->handle==a->context &&
+        (a->generation==c->origin || a->generation==c->generation) ? c->generation : 0;
+    drm_unuse(s); return g;
 }

@@ -145,8 +145,42 @@ static int restore_frame(void *ctx, const struct fb_device *confirmed)
     if (!e) have_lease = false;
     return e;
 }
+/* fx-r300 c23 (design 21.38): a present lease's mode through the provider's
+ * running server (RandR 1.2 RRSetCrtcConfig on the same front): the frame is
+ * the front's top-left window at the front's pitch. The model offers the
+ * screen's 1024x768 and 640x480 at 32 bpp. */
+static int mode_error;
+static bool mode_cannot_reattach;
+static unsigned modes_run;
+static struct fb_device whole_front;
+static int mode_valid(void *ctx, const struct fb_device *t)
+{
+    assert(ctx == &lease && display_kms_attached());
+    return t && t->bpp == 32 && ((t->width == 640 && t->height == 480) || (t->width == 1024 && t->height == 768)) ?
+        0 : -EOPNOTSUPP;
+}
+static int mode(void *ctx, const struct fb_device *t)
+{
+    assert(ctx == &lease && changing && !fbdev_get()->present && !fbdev_native_attached() && switching);
+    modes_run++; step('M');
+    if (mode_valid(ctx, t)) return -EOPNOTSUPP;
+    if (mode_error) {
+        if (!mode_cannot_reattach) assert(!fbdev_native_attach(&lease, publication, 0, &kms_ops));
+        return mode_error;
+    }
+    assert(!fbdev_native_withdraw(&lease, publication)); published = false; step('w');
+    if (!whole_front.width) whole_front = front;
+    front.width = t->width; front.height = t->height; front.size = whole_front.pitch * t->height;
+    front.mode_id = t->mode_id;
+    int e = fbdev_native_publish(&lease, &front, front_access, &front, &publication);
+    if (!e) { published = true; e = fbdev_native_attach(&lease, publication, 0, &kms_ops); }
+    if (!e) step('A');
+    return e;
+}
 static const struct display_kms_scanout provider = {.id = "kms-test", .ctx = &lease,
     .handover = handover, .handback = handback, .restore = restore_frame};
+static const struct display_kms_scanout randr_provider = {.id = "kms-test", .ctx = &lease,
+    .handover = handover, .handback = handback, .restore = restore_frame, .mode_valid = mode_valid, .mode = mode};
 
 static void kms_fixture(void)
 {
@@ -374,6 +408,59 @@ int main(void)
     assert(switches == 1 && called[0] == 0x118 && !power_state_restores && !suspended);
     assert(fbdev_get()->present && fbdev_get()->phys == firmware_frame.phys && aperture_phase == APERTURE_NONE);
     puts("PASS C20 failed module resume: accelerator dropped, scanout handed back through the recovery ladder");
+
+    /* ---- fx-r300 c23 (design 21.38): a full-screen game's mode through the
+     * provider's running server ----
+     * A present lease at 640x480x32 on the attached 1024x768x32 KMS screen:
+     * the display stops the ops and calls the provider's mode, which shows
+     * the CRTC's window of the same front; no hand-back, no video BIOS. The
+     * lease's return sets the desktop's mode the same way. */
+    kms_fixture(); mode_error = 0; mode_cannot_reattach = false; modes_run = 0; whole_front.width = 0;
+    g_boot.display.modes[g_boot.display.mode_count++] = (struct ciuki_boot_display_mode){0x112, 640, 480, 32, 2560, 1, 0};
+    assert(!display_kms_register(&randr_provider)); display_watchdog_poll(); attached();
+    const uint32_t desk_pitch = fbdev_get()->pitch, desk_phys = fbdev_get()->phys;
+    const gen_t desk_generation = fbdev_get()->generation;
+    steps[0] = 0;
+    int lease_set = display_set_for_present(&desktop, 0x112, true);
+    if (lease_set || strcmp(steps, "sMwmA"))
+        fprintf(stderr, "c23 lease: %d steps=%s modes=%u handbacks=%u switches=%u kms_modes=%u\n", lease_set, steps,
+                modes_run, handbacks_run, switches, kms_modes);
+    assert(!lease_set);
+    assert(!strcmp(steps, "sMwmA") && modes_run == 1 && !handbacks_run && !switches && kms_modes == 1);
+    assert(display_kms_attached() && fbdev_native_attached() && !changing && !switching && !kms_returned);
+    assert(fbdev_get()->width == 640 && fbdev_get()->height == 480 && fbdev_get()->pitch == desk_pitch &&
+           fbdev_get()->phys == desk_phys && fbdev_get()->mode_id == 0x112 && fbdev_get()->present);
+    assert(fbdev_get()->generation == desk_generation && acceleration == &kms_ops && !fbdev_firmware_ready());
+    /* The game draws through the lease's frame into the front. */
+    assert(!fbdev_present(&s, &r) && window[0] == 0x00 && window[1] == 0x80 && window[2] == 0xFF);
+    steps[0] = 0;
+    assert(!display_set_for_present(&desktop, 0x118, true));
+    assert(!strcmp(steps, "sMwmA") && modes_run == 2 && !handbacks_run && !switches && kms_modes == 2);
+    attached();
+    assert(fbdev_get()->width == 1024 && fbdev_get()->height == 768 && fbdev_get()->pitch == desk_pitch);
+    puts("PASS c23 a present lease's mode through the KMS provider's server (kms-randr): no hand-back, no BIOS, the CRTC window of the same front, the return the same way");
+    /* A refusal that re-attached the previous mode fails the request only. */
+    mode_error = -EIO; steps[0] = 0;
+    assert(display_set_for_present(&desktop, 0x112, true) == -EIO && !strcmp(steps, "sMm") && !switches);
+    attached(); assert(!kms_latched && fbdev_get()->width == 1024);
+    /* What the server cannot show (16 bpp) keeps c22's path: hand-back and BIOS. */
+    mode_error = 0; steps[0] = 0;
+    assert(!display_set_for_present(&desktop, 0x111, true));
+    assert(!strncmp(steps, "sBwq", 4) && handbacks_run == 1 && switches == 1 && called[0] == 0x111);
+    assert(!display_kms_attached() && fbdev_get()->mode_id == 0x111);
+    /* A refusal that left no frame latches the provider, as a failed hand-back. */
+    kms_fixture(); modes_run = 0; whole_front.width = 0;
+    g_boot.display.modes[g_boot.display.mode_count++] = (struct ciuki_boot_display_mode){0x112, 640, 480, 32, 2560, 1, 0};
+    assert(!display_kms_register(&randr_provider)); display_watchdog_poll(); attached();
+    mode_error = -EIO; mode_cannot_reattach = true;
+    int latched_set = display_set_for_present(&desktop, 0x112, true);
+    if (latched_set != -EIO || switches)
+        fprintf(stderr, "c23 latch: %d steps=%s switches=%u modes=%u\n", latched_set, steps, switches, modes_run);
+    assert(latched_set == -EIO && !switches);
+    assert(!display_kms_attached() && kms_latched && !fbdev_firmware_ready());
+    mode_error = 0; mode_cannot_reattach = false;
+    g_boot.display.mode_count--;
+    puts("PASS c23 a mode refusal that re-attached fails the request only; 16 bpp keeps the hand-back and BIOS; a refusal without a frame latches the provider");
 
     free(front_vram); free(aperture); free(window); free(firmware_window);
     puts("display KMS scanout host tests: PASS");

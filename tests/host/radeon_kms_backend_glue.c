@@ -319,6 +319,20 @@ void rkb_stats(struct rkb_stats *out)
                               st.present_failures};
 }
 void rkb_detach(void) { if (service.backend) radeon_kms_backend()->detach(&service, service.device); }
+/* fx-r300 c23 (design 21.37): the lease epoch the shared 3D core reads, the
+ * guest stops that left the away provider's service alone, and whether the
+ * glue's service is still admitted (a close would have ended it). */
+void rkb_lease(unsigned *epoch, unsigned *kept_stops, int *admitted);
+void rkb_lease(unsigned *epoch, unsigned *kept_stops, int *admitted)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    const struct render3d_backend *b = radeon_kms_backend();
+    *epoch = b->lease_epoch ? b->lease_epoch(service.device) : 0;
+    if (*epoch != st.lease_epoch) *epoch = 0xffffffffu;   /* the stats must say the same */
+    *kept_stops = st.kept_stops;
+    *admitted = service.admission;
+}
 
 /* ---- fx-r300 c21: provider mode (design 21.34) ---- */
 static struct rkb_env provider_env;

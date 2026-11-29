@@ -45,6 +45,7 @@ int rk_gallium_render_provider(int fd, unsigned name, unsigned pitch, unsigned w
                                void *ctx) __attribute__((weak));
 void rkb_detach(void);
 void rkb_reset_boot(void);
+unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
 int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device);
 int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
 int rkb_reserve(void);
@@ -495,6 +496,76 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && !w.provided);
         WCHECK(!s->restore(&w, &fw16) && w.stage == RADEON_KMS_WORKER_IDLE && host_builds == host_releases);
     }
+    /* fx-r300 c23 (design 21.38): a full-screen game's mode through the
+     * running server (RandR 1.2 RRSetCrtcConfig: xf86RandR12CrtcSet ->
+     * xf86CrtcSetModeTransform -> drmmode_set_mode_major on the same front),
+     * no hand-back: a 1024x768 desktop, the game at 640x480 (the CRTC's
+     * window of the same front), back to 1024x768. */
+    {
+        const struct display_kms_scanout *s = f.registered;
+        WCHECK(s->mode_valid && s->mode);
+        struct fb_device desk = fw;
+        desk.width = 1024; desk.height = 768; desk.pitch = 4096; desk.size = 4096u * 768u; desk.mode_id = 0x118;
+        f.draw_x = 5; f.draw_y = 7; f.draw_colour = 0x00135790u;
+        bool owed = true;
+        int e = s->handover(s->ctx, &desk, &owed);
+        if (e) fprintf(stderr, "worker (%04x): 1024x768 handover %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && !owed && w.stage == RADEON_KMS_WORKER_ATTACHED && f.frame.width == 1024 && f.frame.pitch == 4096);
+        WCHECK(rk_scanout_width() == 1024 && shows(scanout, ctx, 5, 7, 0x00135790u));
+        const uint32_t epoch = w.epoch, frame_phys = f.frame.phys;
+        const unsigned handbacks0 = w.handbacks, builds0 = host_builds, takes0 = f.takes;
+        /* What the server cannot show on its screen keeps c22's path. */
+        struct fb_device game = desk;
+        game.width = 640; game.height = 480; game.pitch = 2560; game.size = 2560u * 480u; game.mode_id = 0x112;
+        struct fb_device other = game; other.bpp = 16; other.pitch = 1280;
+        WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);
+        other = desk; other.width = 1280; other.height = 1024;
+        WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);   /* larger than the screen */
+        other = game; other.width = 704; other.height = 512;
+        WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);   /* no mode of that size */
+        WCHECK(s->mode_valid(s->ctx, &game) == 0);
+        /* The lease's transaction: change_begin detaches, the provider sets
+         * the mode and attaches the 640x480 window of the same front. */
+        WCHECK(!change_begin());
+        f.draw_x = 9; f.draw_y = 11; f.draw_colour = 0x00a0b0c0u;
+        e = s->mode(s->ctx, &game);
+        if (e) fprintf(stderr, "worker (%04x): game mode %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && w.stage == RADEON_KMS_WORKER_ATTACHED && f.attached && w.mode_sets == 1);
+        WCHECK(f.frame.width == 640 && f.frame.height == 480 && f.frame.pitch == 4096 && f.frame.size == 4096u * 480u &&
+               f.frame.phys == frame_phys && f.frame.mode_id == 0x112 && f.frame.bpp == 32);
+        WCHECK(w.handbacks == handbacks0 && host_builds == builds0 && f.takes == takes0 && !w.frozen);
+        WCHECK(w.provided && !w.provider.away && w.provider.width == 640 && w.provider.height == 480 &&
+               w.provider.epoch == epoch + 1);
+        /* The CRTC shows the mode; the frame's pixels and the owner's EXA
+         * fill at the mode's corner are at the scanout. */
+        WCHECK(rk_scanout_width() == 640 && shows(scanout, ctx, 9, 11, 0x00a0b0c0u));
+        const struct accel_ops *ops = f.ops;
+        const struct fb_rect r = {600, 440, 40, 40};
+        WCHECK(!ops->fill_rect(ops->ctx, &r, 0x00fedcbau) && shows(scanout, ctx, 639, 479, 0x00fedcbau));
+        /* The game's 3D: a whole-mode client presents through the server. */
+        int pp = rk_provider_present(wdevice, w.provider.generation, 0x5a);
+        if (pp) fprintf(stderr, "worker (%04x): game-mode provider present failed at line %d\n", wdevice, pp);
+        WCHECK(!pp);
+        /* A refused withdrawal leaves the mode and the attachment as they were. */
+        WCHECK(!change_begin());
+        f.withdraw_error = -16;
+        WCHECK(s->mode(s->ctx, &desk) == -16 && f.attached && w.stage == RADEON_KMS_WORKER_ATTACHED &&
+               f.frame.width == 640 && rk_scanout_width() == 640 && w.provided && !w.provider.away);
+        /* The lease's return: the desktop's mode through the server again. */
+        WCHECK(!change_begin());
+        f.draw_x = 1000; f.draw_y = 700; f.draw_colour = 0x00777777u;
+        e = s->mode(s->ctx, &desk);
+        if (e) fprintf(stderr, "worker (%04x): desktop mode %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && f.attached && f.frame.width == 1024 && f.frame.height == 768 && f.frame.size == 4096u * 768u &&
+               f.frame.mode_id == 0x118 && !w.front.view_width && w.mode_sets == 3);
+        WCHECK(rk_scanout_width() == 1024 && shows(scanout, ctx, 1000, 700, 0x00777777u));
+        WCHECK(w.provider.width == 1024 && w.provider.epoch == epoch + 2 && w.handbacks == handbacks0);
+        /* The end of the case: c22's release path. */
+        WCHECK(!change_begin());
+        e = s->handback(s->ctx);
+        WCHECK(!e && s->release(s->ctx) == 0 && s->restore(s->ctx, &desk) == 0 && w.stage == RADEON_KMS_WORKER_IDLE);
+        f.draw_x = 5; f.draw_y = 7;
+    }
     /* Publication refused after the module and the server started: every
      * step undone, the lease left quiesced for the firmware (owed). */
     f.publish_error = -5;
@@ -529,7 +600,9 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
            "front pinned, published, attached), desktop pixel and EXA fill at the CRTC scanout, c22 hand-back with "
            "the module kept (LeaveVT, freeze, DMA proof), a client kept open and waiting (EAGAIN), resume (thaw, "
            "EnterVT, same server and back, the client's next frame at the scanout), restart for another layout "
-           "(new epoch, dead back), the c19 fallback, release, two released cycles, refusals PASS\n", device);
+           "(new epoch, dead back), the c19 fallback, release, two released cycles, c23 game mode through the "
+           "server (1024x768 screen, 640x480 CRTC window, 3D present, refused withdrawal, return), refusals PASS\n",
+           device);
     printf("worker %04x: live Mesa r300 through the provider backend in one run: %u (skipped %u: no live module in "
            "this tier)\n", device, live_runs, live_skips);
     return 0;

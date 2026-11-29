@@ -3292,9 +3292,10 @@ static int t_agp_marker(void *c, int clear, int *previous)
 {
     (void)c;
     if (clear) {
-        /* fx-gpugates supersedes the old persisted-off policy: attempts
-         * and marker errors are diagnostic, never a fallback setting. */
-        if (agp_mk.previous) CHECK(agp_mk.fallbacks == 0);
+        /* Driver rule 1: history and fallback-store errors are diagnostic.
+         * A successfully armed attempt clears without persisting fallback
+         * (fx-integfix7's expectation, the integration's text). */
+        CHECK(!agp_mk.error && agp_mk.fallbacks == 0);
         agp_mk.ends++;
         return 0;
     }
@@ -3543,20 +3544,11 @@ static void test_userptr(void)
     /* Invalid flags/alignments and non-anonymous memory never get pins. */
     CHECK(rk_gem_userptr_at(f,USER_ADDR+1,8192,14,&h)==-22);
     CHECK(rk_gem_userptr_at(f,0,8192,14,&h)==-14);
-#if ULONG_MAX > 0xffffffffu
-    CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==-14);
-#else
-    /* ILP32, the kernel's own model: radeon_gem_userptr_ioctl checks no
-     * address range (Linux v6.1.100 radeon_gem.c 363-408) and
-     * mmu_interval_notifier_insert/get_user_pages/find_vma take an unsigned
-     * long, so Linux i386 drops the upper half: this names USER_ADDR, the
-     * caller's own anonymous memory. Its pin and notifier end with the BO. */
-    h=0;
-    CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==0 && h && user_live==1);
-    CHECK(rk_bo_where(f,h,&mem,&gpu,&pinned)==0 && mem==TTM_PL_TT && gpu_ptr(gpu,8192)==user_backing);
-    CHECK(!linuxdrm_user_release(0) && !user_live);
-    CHECK(!rk_gem_close(f,h) && !linuxdrm_user_watched());
-#endif
+    /* Listed patch 0001 (design 18 and fx-integfix9): CiukiOS process
+     * addresses are 32-bit, so an address above 4 GiB is refused before the
+     * unsigned-long GUP/notifier arguments could truncate it, on ILP32 too
+     * (untagged_addr is Linux's width-preserving identity macro). */
+    CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==-14 && !user_live);
     CHECK(rk_gem_userptr_at(f,0xfffff000ull,8192,14,&h)==-14);
     CHECK(rk_gem_userptr_at(f,USER_ADDR,8192,0,&h)==-13);
     CHECK(rk_gem_userptr_at(f,USER_ADDR,8192,15,&h)==-22);
@@ -3593,6 +3585,19 @@ static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
     if (!pitch || at + 4 > VRAM_BYTES) return -1;
     memcpy(pixel, m.vram + at, 4);
     return 0;
+}
+
+/* fx-r300 c23 (design 21.38): the active CRTC's displayed width, from
+ * CRTC_H_TOTAL_DISP / CRTC2_H_TOTAL_DISP (radeon_reg.h 487; bits 16-24 are
+ * the displayed width in characters of 8 pixels, minus one), as the module
+ * programmed it (radeon_legacy_crtc.c radeon_set_crtc_timing). 0: no CRTC. */
+unsigned rk_scanout_width(void);
+unsigned rk_scanout_width(void)
+{
+    const unsigned crtc_gen_cntl = 0x0050, crtc2_gen_cntl = 0x03f8, crtc_en = 1u << 25;
+    unsigned delta = (m.reg[crtc_gen_cntl / 4] & crtc_en) ? 0 : (m.reg[crtc2_gen_cntl / 4] & crtc_en) ? 0x100 : 1;
+    if (delta == 1) return 0;
+    return (((m.reg[(0x0200 + delta) / 4] >> 16) & 0x1ffu) + 1u) * 8u;
 }
 
 /* fx-r300 c21 (design 21.34): production Gallium PRESENT on the KMS
@@ -3808,6 +3813,8 @@ static int keep_frame(unsigned device, unsigned frame)
     }
     return 0;
 }
+void rkb_lease(unsigned *epoch, unsigned *kept_stops, int *admitted);   /* c23 */
+static unsigned keep_epoch;
 int rk_provider_keep(unsigned device, unsigned generation, unsigned frame);
 int rk_provider_keep(unsigned device, unsigned generation, unsigned frame)
 {
@@ -3822,6 +3829,11 @@ int rk_provider_keep(unsigned device, unsigned generation, unsigned frame)
     KCHECK(rkb_authenticate(keep.lf) == 0);
     KCHECK(rk_layer_gem_open(keep.lf, keep.back, &keep.handle, &keep.size) == 0 && keep.handle);
     KCHECK(rk_layer_gem_mmap(keep.lf, keep.handle, &keep.offset) == 0);
+    /* c23 (design 21.37): the provider answers a lease epoch, so the shared
+     * 3D core keeps this client across the hand-back. */
+    unsigned stops = 0; int admitted = 0;
+    rkb_lease(&keep_epoch, &stops, &admitted);
+    KCHECK(keep_epoch && keep_epoch != 0xffffffffu && admitted);
     return keep_frame(device, frame);
 }
 int rk_provider_keep_away(unsigned device);
@@ -3844,6 +3856,17 @@ int rk_provider_keep_away(unsigned device)
     KCHECK(rkb_authenticate(keep.lf) == -11);
     rkb_provider_away_stats(&away, &aways, &resumes, &refusals);
     KCHECK(away && refusals == refusals0 + 3);
+    /* c23: the epoch holds while away; radeon2d's guest stop (the firmware
+     * mode's 2D owner leaving before the return) keeps the provider's
+     * service and its client. */
+    unsigned epoch = 0, stops0 = 0, stops = 0; int admitted = 0;
+    rkb_lease(&epoch, &stops0, &admitted);
+    KCHECK(epoch == keep_epoch && admitted);
+    KCHECK(rkb_stop() == 0);
+    rkb_lease(&epoch, &stops, &admitted);
+    KCHECK(epoch == keep_epoch && admitted && stops == stops0 + 1);
+    radeon_kms_status(&st);
+    KCHECK(st.frozen && st.clients == 1);
     return 0;
 }
 int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead);
@@ -3854,6 +3877,11 @@ int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame
     rkb_provider_away_stats(&away, &aways, &resumes, &refusals);
     KCHECK(!away && resumes >= 1 && keep.client);
     rkb_display_generation(generation);
+    /* c23: the same screen keeps the epoch (the core carries the client);
+     * a new screen answers another one (the core ends it). */
+    unsigned epoch = 0, stops = 0; int admitted = 0;
+    rkb_lease(&epoch, &stops, &admitted);
+    KCHECK(epoch && epoch != 0xffffffffu && admitted && (dead ? epoch != keep_epoch : epoch == keep_epoch));
     if (dead) {
         /* A new screen: the back this client imported went with the old. */
         KCHECK(rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back) == -19);

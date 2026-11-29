@@ -147,8 +147,12 @@ static int p_acquire(void *ctx, unsigned int *token, unsigned int *name, unsigne
     struct ciuki_radeon_kms_back back;
     int e = ciuki_radeon_kms_present_acquire(w->server, &back);
     if (e) return e;
-    /* The back of the screen pixmap: the attached frame's size and depth. */
-    if (back.width != w->frame.width || back.height != w->frame.height || back.cpp * 8u != w->frame.bpp) {
+    /* The back of the screen pixmap: the attached frame's size and depth;
+     * c23 (21.38): with a smaller mode on the CRTC the frame is the screen's
+     * top-left window, which the screen's back covers (the client draws its
+     * frame there at the back's pitch; the copy's visible part is the
+     * CRTC's window). */
+    if (back.width < w->frame.width || back.height < w->frame.height || back.cpp * 8u != w->frame.bpp) {
         (void)ciuki_radeon_kms_present_release(w->server, back.token);
         return -EINVAL;
     }
@@ -347,6 +351,7 @@ static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
         w->epoch++;
     }
     /* 5. The scanout's front retained (pinned in VRAM) and published. */
+    w->front.view_width = w->front.view_height = 0;   /* c23: the whole front */
     struct ciuki_radeon_kms_scanout sc;
     e = ciuki_radeon_kms_scanout(w->server, &sc);
     if (e) { w->reason = "scanout"; goto undo; }
@@ -493,6 +498,109 @@ static int release(void *ctx)
     return 0;
 }
 
+/* ---- fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.38): a present
+ * lease's mode through the running server, as an X client's RandR 1.2
+ * RRSetCrtcConfig (xf86RandR12CrtcSet, xf86RandR12.c 1140-1248): the CRTC
+ * shows the mode, the screen and its front keep their size, the frame is
+ * the front's top-left window of the mode's size at the front's pitch. No
+ * hand-back, no firmware. ---- */
+static int mode_valid(void *ctx, const struct fb_device *target)
+{
+    struct radeon_kms_worker *w = ctx;
+    if (!w || !target || w->stage != RADEON_KMS_WORKER_ATTACHED || !w->server || !w->provided ||
+        target->bpp != w->frame.bpp || !target->width || !target->height) return -EOPNOTSUPP;
+    return ciuki_radeon_kms_crtc_valid(w->server, target->width, target->height, target->bpp) ? -EOPNOTSUPP : 0;
+}
+/* The frame of a width x height window of the pinned front (the whole
+ * front when it is the front's size). */
+static int view_frame(struct radeon_kms_worker *w, unsigned width, unsigned height, uint16_t mode_id)
+{
+    const bool whole = width == w->front.bo.width && height == w->front.bo.height;
+    struct fb_device f;
+    int e = front_frame(&w->front.bo, mode_id, &f);
+    if (e) return e;
+    if (width > f.width || height > f.height) return -EINVAL;
+    w->front.view_width = whole ? 0 : width;
+    w->front.view_height = whole ? 0 : height;
+    f.width = width; f.height = height; f.size = f.pitch * height;
+    w->frame = f;
+    return 0;
+}
+/* From FRONT: published, the owner's ops, attached (handover's steps 5-7). */
+static int show(struct radeon_kms_worker *w)
+{
+    int e = fbdev_native_publish(&w->lease, &w->frame, radeon_kms_native_front_access, &w->front, &w->publication);
+    if (e) return e;
+    w->stage = RADEON_KMS_WORKER_PUBLISHED;
+    e = radeon2d_kms_ops_start(&w->ops, w->server, &w->frame);
+    if (e) return e;
+    w->stage = RADEON_KMS_WORKER_OPS;
+    e = fbdev_native_attach(&w->lease, w->publication, 0, &w->ops.ops);
+    if (e) return e;
+    w->stage = RADEON_KMS_WORKER_ATTACHED;
+    return 0;
+}
+static void hide(struct radeon_kms_worker *w)
+{
+    if (w->stage == RADEON_KMS_WORKER_OPS) { radeon2d_kms_ops_end(&w->ops); w->stage = RADEON_KMS_WORKER_PUBLISHED; }
+    if (w->stage == RADEON_KMS_WORKER_PUBLISHED && !fbdev_native_withdraw(&w->lease, w->publication)) {
+        w->publication = 0;
+        w->stage = RADEON_KMS_WORKER_FRONT;
+    }
+}
+static int mode(void *ctx, const struct fb_device *target)
+{
+    struct radeon_kms_worker *w = ctx;
+    if (mode_valid(ctx, target)) return -EOPNOTSUPP;
+    const unsigned width = w->frame.width, height = w->frame.height;
+    const uint16_t mode_id = w->frame.mode_id;
+    w->mode_sets++;
+    /* 3D requests wait while the server sets the mode (c22's away). */
+    provide_away(w);
+    /* fbdev_change_begin stopped the ops and revoked the mapping. */
+    int e = fbdev_native_withdraw(&w->lease, w->publication);
+    if (e) {
+        w->reason = "withdraw_refused";
+        int r = radeon2d_kms_ops_start(&w->ops, w->server, &w->frame);
+        if (!r) r = fbdev_native_attach(&w->lease, w->publication, 0, &w->ops.ops);
+        if (!r) provide(w, true);
+        return e;
+    }
+    w->publication = 0;
+    radeon2d_kms_ops_end(&w->ops);
+    w->stage = RADEON_KMS_WORKER_FRONT;
+    /* The mode on the CRTC; native xf86CrtcSetMode invalidates the screen's
+     * DRI2 buffers (xddx_dri2_invalidate): the clients' backs end with it,
+     * a new epoch of the provider record (21.35). */
+    const char *step = "crtc_set";
+    e = ciuki_radeon_kms_crtc_set(w->server, target->width, target->height);
+    const bool set = !e;
+    if (set) w->epoch++;
+    if (!e) { step = "view"; e = view_frame(w, target->width, target->height, target->mode_id); }
+    if (!e) { step = "show"; e = show(w); }
+    if (!e) {
+        w->reason = "mode_set";
+        w->error = 0;
+        provide(w, true);
+        klog("[display] radeon-kms mode %ux%ux%u on the server's %ux%u screen pitch=%u epoch=%u",
+             w->frame.width, w->frame.height, w->frame.bpp, w->front.bo.width, w->front.bo.height,
+             w->frame.pitch, w->epoch);
+        return 0;
+    }
+    /* The previous mode back on the same front, attached again. */
+    w->reason = "mode_refused";
+    w->error = e;
+    w->mode_failures++;
+    hide(w);
+    int r = w->stage == RADEON_KMS_WORKER_FRONT ? 0 : -EBUSY;
+    if (!r && set) r = ciuki_radeon_kms_crtc_set(w->server, width, height);
+    if (!r) r = view_frame(w, width, height, mode_id);
+    if (!r) r = show(w);
+    if (!r) provide(w, true);
+    klog("[display] radeon-kms mode %ux%u refused step=%s error=%d previous=%d", target->width, target->height, step, e, r);
+    return e;
+}
+
 int radeon_kms_worker_register(struct radeon_kms_worker *w, const struct radeon_kms_worker_env *env)
 {
     if (!w || !env || !env->host || !env->aperture || !env->host_release || !env->services ||
@@ -500,7 +608,8 @@ int radeon_kms_worker_register(struct radeon_kms_worker *w, const struct radeon_
     if (w->stage != RADEON_KMS_WORKER_IDLE) return -EBUSY;
     w->env = *env;
     w->scanout = (struct display_kms_scanout){.id = "radeon-kms", .ctx = w,
-        .handover = handover, .handback = handback, .restore = restore, .release = release};
+        .handover = handover, .handback = handback, .restore = restore, .release = release,
+        .mode_valid = mode_valid, .mode = mode};
     w->reason = "registered";
     return display_kms_register(&w->scanout);
 }

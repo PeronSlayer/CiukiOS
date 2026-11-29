@@ -222,7 +222,10 @@ int radeon2d_kms_ops_start(struct radeon2d_kms_ops *s, struct xddx *server, cons
     struct ciuki_radeon_kms_scanout out;
     int e = ciuki_radeon_kms_scanout(server, &out);
     if (e) return e;
-    if (out.width != fb->width || out.height != fb->height || out.pitch != fb->pitch || out.bpp != fb->bpp)
+    /* fx-r300 c23 (design 21.38): the frame may be the CRTC's top-left
+     * window of the screen (a smaller mode set through the server, same
+     * front and pitch); the operations stay inside the frame. */
+    if (out.width < fb->width || out.height < fb->height || out.pitch != fb->pitch || out.bpp != fb->bpp)
         return -EINVAL;
     memset(s, 0, sizeof(*s));
     s->server = server;

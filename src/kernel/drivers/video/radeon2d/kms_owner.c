@@ -58,7 +58,19 @@ static struct {
     bool win_held, win_release_owed;
     unsigned int win_token, win_name, win_pitch, win_width, win_height, dead_win_name;
     uint32_t window_offers, window_presents;
+    /* fx-r300 c23 (design 21.37): the lease epoch the shared 3D core reads
+     * (render3d_backend.lease_epoch): one value per provider record and per
+     * server screen of it, so a client opened under it is carried across a
+     * kept hand-back and ends with a new screen or the record's withdrawal;
+     * lifetimes numbers them (never 0). kept_stops counts the guest stops
+     * that left the away provider's service to it. */
+    uint32_t lifetime, lifetimes, kept_stops;
 } g = { .reason = "unconfigured" };
+static void lifetime_next(void)
+{
+    if (!++g.lifetimes) g.lifetimes = 1;
+    g.lifetime = g.lifetimes;
+}
 
 static const char *const mark_names[] = {"none", "armed", "ended", "kept", "failed"};
 
@@ -737,6 +749,14 @@ static void quarantine(void *dev)
     g.selected = false;
 }
 static void caps(void *dev, struct ciuki_r3d_caps *out) { (void)dev; *out = (struct ciuki_r3d_caps){0}; }
+/* c23 (design 21.37): only the provider keeps its clients' files across a
+ * generation change (the module frozen and thawed, the server's VT left and
+ * entered, c22); the guest module of radeon2d's own mode ends them. */
+static uint32_t lease_epoch(void *dev)
+{
+    (void)dev;
+    return g.prov && !g.lost ? g.lifetime : 0;
+}
 
 /* The service: buffers are the module's GEM objects, so the native render3d
  * contexts are software (no heap); the DRM wire is the adapter's. */
@@ -793,7 +813,7 @@ static const struct render3d_backend kms_backend = {
     .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
     .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,
     .quarantine = quarantine, .attach = attach, .detach = detach, .query_caps = caps,
-    .reserve = reserve, .unreserve = unreserve,
+    .reserve = reserve, .unreserve = unreserve, .lease_epoch = lease_epoch,
 };
 static const struct render3d_backend *backend(void) { return &kms_backend; }
 const struct render3d_backend *radeon_kms_backend(void) { return backend(); }
@@ -824,6 +844,14 @@ bool radeon_kms_backend_selected(void) { return g.configured && g.selected && !g
 
 int radeon_kms_backend_stop(void)
 {
+    /* c23 (design 21.37): radeon2d's guest stop while the provider is away
+     * (the firmware mode's 2D owner leaving before the KMS hand-over) owns
+     * nothing of the provider's service: its kept client stays for the
+     * return; the provider's release or withdrawal closes it (provide). */
+    if (g.service && g.prov && g.away) {
+        g.kept_stops++;
+        return 0;
+    }
     if (g.service) {
         int e = render3d_close(g.service);
         if (e && !render3d_close_retained(g.service, e)) return e;
@@ -852,7 +880,8 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)
         .scanout_offers = g.scanout_offers, .present_failures = g.present_failures, .marker = mark_names[g.mark],
         .provider = g.prov != NULL, .back_offers = g.back_offers, .provider_presents = g.provider_presents,
         .authentications = g.authentications, .away = g.away, .aways = g.aways, .resumes = g.resumes,
-        .away_refusals = g.away_refusals, .window_offers = g.window_offers, .window_presents = g.window_presents };
+        .away_refusals = g.away_refusals, .window_offers = g.window_offers, .window_presents = g.window_presents,
+        .lease_epoch = lease_epoch(NULL), .kept_stops = g.kept_stops };
 }
 
 #ifdef CIUKI_RADEON_KMS_BACKEND_HOST
@@ -892,6 +921,7 @@ void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *p)
         g.away = false;
         g.resumes++;
         if (p->epoch != g.epoch) {
+            lifetime_next();   /* c23: the old screen's clients end with it */
             if (g.back_held) g.dead_name = g.back_name;
             if (g.win_held) g.dead_win_name = g.win_name;
             g.back_held = g.release_owed = g.win_held = g.win_release_owed = false;
@@ -931,6 +961,7 @@ void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *p)
     }
     if (g.loaded || !p->authenticate || !p->acquire || !p->submit || !p->release || !p->generation) return;
     g.prov = p;
+    lifetime_next();   /* c23 */
     g.back_held = g.release_owed = g.win_held = g.win_release_owed = false;
     g.away = p->away;
     g.epoch = p->epoch;

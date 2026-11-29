@@ -288,3 +288,57 @@ int ciuki_radeon_kms_window_release(struct xddx *p, unsigned token)
     e = radeon_ddx_window_release(screen, token);
     return p->fault ? -5 : e;
 }
+
+/* fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.38): a full-screen
+ * game's mode through the running server. X.Org 1.7.7 RandR 1.2
+ * RRSetCrtcConfig reaches xf86RandR12CrtcSet (xf86RandR12.c 1140-1248),
+ * which sets the mode on the CRTC with xf86CrtcSetModeTransform and saves
+ * it as the desired mode for EnterVT; the screen keeps its size, so ATI's
+ * drmmode_set_mode_major (drmmode_display.c 315) scans the same front
+ * (drmModeSetCrtc with drmmode->fb_id) from (0,0). The mode is the compat
+ * output's probed one of that size, the first in its list as
+ * xf86RandR12SetConfig's lookup with rate 0 takes it. Natively the output
+ * stays on the CRTC (no other output is moved). */
+static xf86CrtcPtr crtc_of(ScrnInfoPtr scrn, xf86OutputPtr *output)
+{
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    if (!config || config->compat_output < 0 || config->compat_output >= config->num_output) return NULL;
+    xf86OutputPtr o = config->output[config->compat_output];
+    if (!o || !o->crtc || !o->crtc->enabled) return NULL;
+    *output = o;
+    return o->crtc;
+}
+static DisplayModePtr probed_mode(xf86OutputPtr o, unsigned width, unsigned height)
+{
+    for (DisplayModePtr m = o->probed_modes; m; m = m->next)
+        if (m->status == MODE_OK && (unsigned)m->HDisplay == width && (unsigned)m->VDisplay == height &&
+            !(m->Flags & (V_INTERLACE | V_DBLSCAN)))
+            return m;
+    return NULL;
+}
+int ciuki_radeon_kms_crtc_valid(struct xddx *p, unsigned width, unsigned height, unsigned bpp)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    ScrnInfoPtr scrn = p->current->scrn;
+    xf86OutputPtr o = NULL;
+    xf86CrtcPtr crtc = scrn ? crtc_of(scrn, &o) : NULL;
+    if (!crtc || !width || !height || bpp != (unsigned)scrn->bitsPerPixel || width > (unsigned)scrn->virtualX ||
+        height > (unsigned)scrn->virtualY || crtc->rotation != RR_Rotate_0 || !probed_mode(o, width, height))
+        return -95;
+    return 0;
+}
+int ciuki_radeon_kms_crtc_set(struct xddx *p, unsigned width, unsigned height)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    ScrnInfoPtr scrn = p->current->scrn;
+    if (ciuki_radeon_kms_crtc_valid(p, width, height, (unsigned)scrn->bitsPerPixel)) return -95;
+    xf86OutputPtr o = NULL;
+    xf86CrtcPtr crtc = crtc_of(scrn, &o);
+    DisplayModeRec mode = *probed_mode(o, width, height);
+    if (!xf86CrtcSetMode(crtc, &mode, RR_Rotate_0, 0, 0)) return -5;
+    return p->fault ? -5 : 0;
+}

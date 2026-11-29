@@ -271,6 +271,15 @@ k2u_render3d() {
         ASAN_OPTIONS=detect_leaks=0 "$out/k2-unbind/render3d_test")
 }
 host_run_group k2-unbind-render3d k2u_render3d
+# fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37): a Win32 GL client kept across a display
+# generation change by its device's lease epoch, through the real transport, drm.c and opengl32's back-off.
+k2u_lease_epoch() {
+    (cd "$root" && "${CC[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -I tests/host -I . \
+        tests/host/render3d_lease_epoch_test.c tests/host/render3d_no_drm_lease.c "$SRC_VIDEO/render3d.c" \
+        "$SRC_VIDEO/render3d_scalar.c" "$SRC_VIDEO/render3d_transport.c" -lm -o "$out/k2-unbind/lease_epoch_test" &&
+        "$out/k2-unbind/lease_epoch_test")
+}
+host_run_group c23-lease-epoch k2u_lease_epoch
 # The probe worker's exit request (stop path), withdrawal by the next frame, bounded join (render3d_probe_worker.h).
 k2u_probe_worker() {
     "${CC[@]}" "$root/tests/host/kmod_probe_worker_test.c" -o "$out/k2-unbind/probe_worker_test"

@@ -4693,3 +4693,203 @@ whole, the left 120 columns of the bottom 60) puts the frame on those
 boxes at the CRTC scanout while the covered part and the outside keep
 their pixels; a whole-window swap (one box) updates the window; the close
 releases the back.
+
+### 21.37 Continuation c23: the lease epoch of the shared 3D lease core (lead decision 1 of 2026-11-29 04:02)
+
+Lead decision 1: "implement the optional lease_epoch hook in the shared
+display-lease core and drm.c yourself (this lane owns the change; list it as
+a core change in the design document), so kept clients resume end to end".
+This closes the dependency recorded at the end of 21.35.
+
+**Linux and X.Org.** A DRM file stays open across a VT switch: X.Org 1.7.7
+`xf86VTSwitch` calls the driver's LeaveVT/EnterVT, xf86-video-ati 6.14.6
+`RADEONLeaveVT_KMS`/`RADEONEnterVT_KMS` drop and set DRM master, DRI2
+drawables survive (dri2.c has no VT hook), and a client's ioctls either
+wait in the kernel or are repeated by libdrm 2.4.110 `drmIoctl`
+(xf86drm.c 624-632) while the driver answers EAGAIN. The client never
+reopens its file.
+
+**Listed core change (shared 3D lease core, not this family's code).**
+- `render3d.h`: `struct render3d_backend` gains the optional
+  `uint32_t (*lease_epoch)(void *device)`: nonzero while a client opened now
+  would keep its file across a display generation change; the same value
+  across a kept hand-back; another value (or 0) once that state is gone.
+  NULL or 0 keeps the old behaviour (every generation change ends every
+  client).
+- `drm.c`: a client records the generation of its OPEN (`origin`: every
+  request it sends names it) and the backend's epoch at that OPEN.
+  `drm_carry(service, generation)` (under the lifetime exclusion; -EBUSY
+  while another holder has it): for a kept application client (not the
+  desktop's animation client) whose backend still answers its epoch, with
+  no live render3d context and no job, MOVED (the service and the client
+  move to the new generation when the backend qualifies it) or PARKED (the
+  device is away: everything stays at the old generation); NONE otherwise.
+  `drm_kept_generation` maps a request that names the kept client (pid,
+  token, context handle) by its origin or current generation to the
+  client's current generation; `drm_client_kept` answers whether the client
+  is kept.
+- `core/render3d_transport.c`: `service_open` carries the service instead
+  of closing it (SERVICE_PARKED while the device is away: then only the
+  kept client is served); the direct CONTROL/CONTROL_REF, WAIT_VBLANK and
+  AGES paths call `service_current` (the same carry) instead of refusing
+  a generation change; the entry check admits the kept client whose window
+  region still exists; `kept_route`/`kept_dispatch`: a kept client's
+  request without a live lease (device away, or the desktop has not yet
+  published the window at the new generation) goes to its device without
+  the lease's screen authority: device requests reach the driver (which
+  answers for itself: EAGAIN while frozen), an OPEN waits (-EAGAIN), a
+  window swap reports a mode change (-ENODEV, which opengl32's window path
+  already handles by waiting for USER's new generation), a lease
+  presentation stays refused; the reap's liveness (`reap_live`) keeps such
+  a client while its window region exists and its epoch holds.
+- `core/display_drawable.c`: `display_drawable_kept(pid, handle)`: the
+  caller's window region exists, whatever its generation (no side effect).
+- Unchanged: every other client, the desktop's animation client, present
+  leases (a DOS session revokes them first), the K2 unbind (a kept client
+  is foreign: the module stays loaded, as rmmod refuses an open file).
+
+**This family (`radeon2d/kms_owner.c`).** `lease_epoch` answers a
+`lifetime` number while the KMS provider record is held and the backend is
+not lost: a new number for each new provider record and for each new server
+screen at a return (c22 epoch change); 0 without the provider (radeon2d's
+guest module ends its clients at every change, as before).
+`radeon_kms_backend_stop` from radeon2d's guest stop while the provider is
+away leaves the provider's service and its client alone (counted as
+`kept_stops`); the provider's release or withdrawal closes them.
+
+**Host proof.** `tests/host/render3d_lease_epoch_test.c` (lane
+c23-lease-epoch of `scripts/test/host_kmod_tests.sh`): a Win32 GL client
+(opengl32's gate back-off in libdrm's restart loop) through the real
+transport, drm.c and render3d.c: kept across a DOS session (EAGAIN from its
+device, the back-off, completion after the return on the same file, no
+reopen), before and after the desktop republishes its window, two more
+sessions, a foreign token or context refused, its CLOSE; controls without
+the hook, with a new epoch, with the window destroyed while away, with a
+quarantined service or a live render3d context. `radeon_kms_cp_test.c`'s
+kept-client fixture (7 boards, both tiers) checks the provider's epoch
+while away and after the return (same screen: same epoch; new screen:
+another one) and the guest stop that keeps the service.
+
+### 21.38 Continuation c23: a full-screen game at another mode through the running X server (lead decision 2)
+
+Lead decision 2: "the X-faithful route, setting the game's mode through the
+running X server (RandR), with no hand-back; the kept-module release stays
+only as the fallback when the server cannot set the mode."
+
+**Upstream.** X.Org 1.7.7 offers two RandR requests for this:
+- RandR 1.2 `RRSetCrtcConfig` (randr/rrcrtc.c `RRCrtcSet` ->
+  hw/xfree86/modes/xf86RandR12.c 1140-1248 `xf86RandR12CrtcSet`): the mode
+  is set on a CRTC with `xf86CrtcSetModeTransform` (the driver's
+  `set_mode_major`: xf86-video-ati 6.14.6 drmmode_display.c 315
+  `drmmode_set_mode_major`, `drmModeSetCrtc` on the same framebuffer), the
+  screen keeps its size; the desired mode is saved for EnterVT.
+- RandR 1.0 `RRSetScreenConfig` (randr/rrscreen.c 914-947): when the size
+  changes, every CRTC off, `RRScreenSizeSet` (xf86RandR12.c 680-745
+  `xf86RandR12ScreenSetSize`: the driver's resize, ATI's
+  `drmmode_xf86crtc_resize`, drmmode_display.c 1248-1431, a new front
+  buffer object of the new size), then `RRCrtcSet` with the mode.
+
+**Contract (this round: the CRTC route).** A present lease whose mode the
+running server can show on its screen as it is (same depth and pixel
+format, no larger than the screen, a mode of that size in the connector's
+probed list) is set with `RRSetCrtcConfig`'s server path: the screen, its
+front buffer object and its pitch stay; the CRTC scans the top-left
+width x height of that front. The lease's frame is that window of the front
+(the front's pitch, the mode's size). The return to the desktop's mode is
+the same request with the desktop's mode. Everything else (another depth,
+8 bpp, a mode larger than the screen, a size no output offers, a refresh
+request) keeps c22's path: hand-back, kept-module release, firmware mode.
+`RRSetScreenConfig`'s resize (a new front object, so a new frame
+generation and mapping) is not implemented this round and is listed.
+
+- `display_driver.h` `struct display_kms_scanout` gains two optional
+  operations: `mode_valid(ctx, target)` (read-only: 0 when the provider can
+  set the target's width/height/bpp on its running server, -EOPNOTSUPP
+  otherwise) and `mode(ctx, target)` (inside an admitted change whose
+  begin detached the scanout: 0 when the target is shown and the front
+  attached again at the new size (fbdev_native_attach, change ended);
+  -EOPNOTSUPP with nothing changed; another error after the provider put
+  the previous mode back and re-attached, or left the change admitted with
+  no frame (the display latches the provider off, as for a failed
+  hand-back)).
+- `core/display.c`: a delegated (present lease) mode change while the
+  provider is attached and accepts `mode_valid` takes path `kms-randr`: no
+  BIOS preparation, `fbdev_change_begin`, `mode`, no hand-back, no
+  firmware mode set; the lease's return to the desktop's mode takes the
+  same path. A refusal of `mode` keeps the lease request failed (the game
+  sees the mode set fail), never a half-done firmware path.
+- Worker (`radeon2d/kms_worker.c`): `mode_valid` (attached, the target's
+  bpp the frame's, no larger than the server's screen, a probed mode of
+  that size: `ciuki_radeon_kms_crtc_valid`); `mode`: the provider record
+  away (3D requests wait), the publication withdrawn, the ops ended, the
+  CRTC set through the server (`ciuki_radeon_kms_crtc_set`: the compat
+  output's CRTC, the probed mode of that size, native `xf86CrtcSetMode`,
+  which already follows `xf86CrtcSetModeTransform` and saves the desired
+  mode), then the same pinned front published again as a frame of the
+  mode's size with the front's pitch (`radeon_kms_native_front` gains the
+  visible width/height that kms_front.c reports), the ops and the attach;
+  the provider record back with the frame's size and a new epoch (native
+  `xf86CrtcSetMode` invalidates the screen's DRI2 buffers at every mode
+  set, `xddx_dri2_invalidate`, so the clients of the old epoch end as
+  after a new screen, 21.35). A failure sets the previous mode back and
+  re-attaches.
+- Two checks that assumed frame = screen follow the CRTC window: the
+  owner's accel_ops (`kms_ddx.c` `radeon2d_kms_ops_start`) accept a frame
+  no larger than the screen at the screen's pitch (their operations stay
+  inside the frame), and the worker's DRI2 back acquisition (`p_acquire`)
+  accepts the screen's back when it covers the frame.
+- The 3D client of the game opens after its lease: its whole-mode OPEN
+  gets the server's DRI2 back of the screen (larger than the mode; the
+  client draws its mode-sized frame at the back's pitch) and PRESENT is
+  the server's GPU copy, whose visible part is the CRTC's window.
+
+**Listed differences.** Without the X protocol, CiukiOS's clients get no
+DRI2 invalidation: a mode set on the server ends the old epoch's clients
+(their files are closed by the core, 21.37) instead of invalidating their
+buffers. The resize route (`RRSetScreenConfig`) is the fallback's job this
+round.
+
+### 21.39 Continuation c23: the back-off while the device keeps a client waiting (lead decision 3)
+
+Lead decision 3: "a short back-off on the CiukiOS side (not in libdrm)".
+`sdk/win32/opengl32/drm_backoff.h`, used by `mesa.c` `exchange()` (the gate
+every classic adapter and every Gallium module's libdrm personality
+reaches): the first EAGAIN of a device request (CONTROL, CONTROL_REF,
+WAIT_VBLANK, AGES, UPLOAD, READ) returns at once; each further one in a row
+pauses 1, 2, 4, 8, 16, then 32 ms (kernel32 Sleep; the host model's
+`gl_test_pause_ms`) before it is returned to libdrm's `drmIoctl`, which
+repeats it (`sdk/gallium/libdrm.c` keeps upstream's restart, bounded at
+65536: about 35 minutes of waiting). Any other answer ends the streak;
+OPEN keeps its own bounded retry (`open_transient`); QUERY and CLOSE never
+wait. Host proof: `mesa_wgl_test.c` (the real gate) and the end-to-end test
+of 21.37.
+
+### 21.40 Continuation c23: the c22 addendum, six USERPTR/AGP checks of `test_radeon_kms.py`
+
+fx-gpuhist round 24 reported six CHECKs failing in its tree
+(`radeon_kms_cp_test.c:3137, 3142, 3145, 3147` USERPTR and `:2888` twice,
+the AGP attempt marker). **Cause:** wt/gpuhist was based on an integration
+head (cf1d232a7) that lacked two integration fixes: fx-integfix7
+(85893fd64: the AGP marker callback expects no forced fallback, driver rule
+1 of fx-gpugates) and fx-integfix9 (8786df95a: `untagged_addr` as Linux's
+width-preserving identity macro). The overlay's
+`static inline unsigned long untagged_addr(unsigned long)` narrowed the
+64-bit ioctl address on i686, so 0x140000000 became 0x40000000 before the
+listed patch 0001 (`radeon_ttm_tt_set_userptr`: no page zero, nothing above
+32 bits, no range crossing 4 GiB) could refuse it; the aliased handle kept
+a pin and a notifier through the later negative checks (3142-3147). The
+two AGP failures were the old expectation (a persisted fallback) against
+fx-gpugates' diagnostic-only marker.
+
+**This lane's own tree** passed because continuation 14 had changed the
+test instead (an ILP32 branch accepting the alias as "Linux i386
+behaviour", 21.21.1). That reading is withdrawn: Linux 6.1's
+`untagged_addr` is the identity macro of include/linux/mm.h (x86 has no
+tags in 6.1), and CiukiOS's listed patch 0001 exists precisely to refuse
+such an address before the unsigned-long GUP/notifier arguments truncate
+it. **Fix (no check loosened):** the overlay takes integfix9's macro and its
+compile-only check (`tests/host/radeon_kms_userptr_compile_test.c`, run by
+the kernel tier); the USERPTR check expects -EFAULT on both tiers again and
+also that nothing stays pinned; the AGP marker callback takes integfix7's
+stricter expectation (no error, no fallback). The merge of this lane and
+the integration now agrees on these lines.

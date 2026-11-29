@@ -65,4 +65,15 @@ int ciuki_radeon_kms_window_acquire(struct xddx *, unsigned width, unsigned heig
 int ciuki_radeon_kms_window_submit(struct xddx *, unsigned token, int x, int y,
                                    const struct ciuki_radeon_kms_box *boxes, unsigned count);
 int ciuki_radeon_kms_window_release(struct xddx *, unsigned token);
+/* fx-r300 c23 (design 21.38): RandR 1.2 RRSetCrtcConfig's server path on
+ * the activated screen (xf86RandR12.c 1140-1248 xf86RandR12CrtcSet ->
+ * xf86CrtcSetModeTransform -> ATI drmmode_set_mode_major on the same
+ * framebuffer): the compat output's CRTC shows a probed mode of
+ * width x height, the screen and its front keep their size. valid is
+ * read-only: 0 when that can be done (a mode of that size on the output,
+ * no larger than the screen, bpp the screen's), -95 otherwise. set: 0, -95
+ * with nothing changed, -5 on a refused mode set or a latched fault (the
+ * CRTC keeps its previous mode on a refusal, xf86CrtcSetMode restores it). */
+int ciuki_radeon_kms_crtc_valid(struct xddx *, unsigned width, unsigned height, unsigned bpp);
+int ciuki_radeon_kms_crtc_set(struct xddx *, unsigned width, unsigned height);
 #endif

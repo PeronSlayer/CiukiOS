@@ -185,6 +185,11 @@ def kernel_tier():
     combine_module with the trap bindings, the staged relocatable object
     with the owner), then the lane's structural checks on its results."""
     kdir = out / "kernel"
+    kdir.mkdir(parents=True, exist_ok=True)
+    build = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))
+    run(["clang", *build["CFLAGS"], *unit_flags(PORT / "port.c"), *recipe["includes"](gen), "-c",
+         ROOT / "tests/host/radeon_kms_userptr_compile_test.c", "-o", kdir / "userptr-width.o"])
+    print("i686 USERPTR address width: above-4-GiB values preserved until validation PASS", flush=True)
     import contextlib
     import io
     log = io.StringIO()

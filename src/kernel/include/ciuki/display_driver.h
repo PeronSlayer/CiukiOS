@@ -408,7 +408,17 @@ void display_unbind_clear(void);
  *   the next handover, as Linux keeps a KMS driver across a VT switch.
  *   release (optional, NULL: nothing kept): drop what a hand-back kept,
  *   inside the change, after handback or restore; called for a present
- *   lease whose 2D owner may need the device. */
+ *   lease whose 2D owner may need the device.
+ * fx-r300 c23 (21.38), optional both: a present lease's mode through the
+ *   provider's running server, as an X client's RandR request (no hand-back).
+ *   mode_valid: read-only, 0 when the provider can show target's
+ *   width/height/bpp on its attached screen, -EOPNOTSUPP otherwise. mode:
+ *   inside an admitted change whose begin detached the scanout: 0, the
+ *   target shown and the front attached again (fbdev_native_attach, change
+ *   ended; the frame's mode_id is target's); -EOPNOTSUPP with nothing
+ *   changed (the display hands back as before); another error after the
+ *   previous mode was set back and attached again (change ended), or with
+ *   no frame (change admitted: the display latches the provider off). */
 struct display_kms_scanout {
     const char *id;
     void *ctx;
@@ -416,6 +426,8 @@ struct display_kms_scanout {
     int (*handback)(void *ctx);
     int (*restore)(void *ctx, const struct fb_device *confirmed);
     int (*release)(void *ctx);   /* c22, optional */
+    int (*mode_valid)(void *ctx, const struct fb_device *target);   /* c23, optional */
+    int (*mode)(void *ctx, const struct fb_device *target);         /* c23, optional */
 };
 /* Thread context. -EBUSY when another provider is registered. Wakes the
  * display worker, which hands over in the desktop mode. The record and its

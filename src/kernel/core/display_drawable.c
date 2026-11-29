@@ -173,6 +173,21 @@ bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation)
     kmutex_unlock(&lock);
     return live;
 }
+/* fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37): the caller's
+ * window region still exists, whatever its generation. While the display's
+ * device is away (a DOS full screen) and until the desktop publishes the
+ * region at the new generation, a DRM client kept across that change (its
+ * device's lease epoch, drm.h drm_carry) keeps its file instead of being
+ * reaped (render3d_transport.c reap_live); destroying the region or the
+ * owner's exit ends it as before. No side effect. */
+bool display_drawable_kept(uint32_t pid, uint32_t handle)
+{
+    kmutex_lock(&lock);
+    struct drawable *d=find(handle);
+    bool kept=d && d->owner==pid;
+    kmutex_unlock(&lock);
+    return kept;
+}
 /* DRM requests of a windowed client on the display worker. OPEN takes the
  * drawable's size (Mesa's DRI drawable: x/y 0 in its private buffers, the
  * kernel owns the screen position). Rendering requests touch only the

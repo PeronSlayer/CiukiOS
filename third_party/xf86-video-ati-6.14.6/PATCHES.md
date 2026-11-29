@@ -574,3 +574,17 @@ whole-window swap, the SwapbuffersWait vsync setting, `CopyArea` at the
 window's origin, then the CS flush. `ciuki/radeon_kms_activation.c` and
 `.h` gain `ciuki_radeon_kms_window_acquire/submit/release`, one server turn
 each, for RADEON.CKM's worker. No upstream byte changes.
+
+## fx-r300 continuation c23: a full-screen game's mode on the CRTC
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain
+`ciuki_radeon_kms_crtc_valid` and `ciuki_radeon_kms_crtc_set`
+(f7-family-radeon-r300.md 21.38): X.Org 1.7.7 RandR 1.2 `RRSetCrtcConfig`'s
+server path written out for a server without the X protocol: the compat
+output's CRTC, the first probed mode of the requested size (as
+`xf86RandR12SetConfig`'s lookup with rate 0; interlaced and double-scan
+modes skipped), `xf86CrtcSetMode` (the shared server's
+`xf86CrtcSetModeTransform`, which reaches the unchanged
+`drmmode_set_mode_major` on the same framebuffer and saves the desired mode
+for EnterVT). The screen and its front keep their size. No upstream byte
+changes.
