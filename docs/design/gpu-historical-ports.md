@@ -4077,3 +4077,29 @@ Directive `docs/directives/fx-tridentxp.md` "Round 7" (lead decisions 1-4 and th
   Mesa's software path draws them.
 - Kernel: `trident_xp_verify.c` admits texture on lines and points, the point grid (up to 64 points, the record's own
   format word) and the A8L8/I8 BLEND pairs. Ledger items 32-35.
+
+## Round 17h: Trident on opengl32's 16-bit window list; the XP's second texture unit (fx-tridentxp round 8, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 8". Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 8 admissions"; Mesa changes: `PATCHES.md` "Round 17h".
+
+- **Decision 1 (16-bit windows)**: `gl_module_window16` (`sdk/win32/opengl32/module.c`) names family 21. The Trident
+  owner presents windows (`trident_3d_drm.c tri_present_window`) and its 16-bit buffers are R5G6B5 (upstream's
+  `trident_dri.c` and `trident_context.c`). Until fx-gpuhist round 25's 5:6:5 -> 5:5:5 conversion is merged, the
+  Trident `drm_open` refuses a 5:5:5 desktop for the lease and the window alike, QUERY included, before any marker,
+  section or session: `trident_3d_query` now carries the desktop's green bits (`trident_dri_green_bits`, the native
+  `fb_device.green_size`). `module.h`'s stale "Trident (17)" comment now says 21. Host evidence:
+  `trident_adapter_test.c desktop_555_refused` (8500 and 9910, lease and window) and `mesa_q3gl16.inc` (family 21 on
+  the list, 17-19 still off).
+- **Decision 2 (GL_ARB_multitexture on the XP)**: the XP ICD's second texture unit, decoded from its own records
+  (`mexts`, `texdef:`, `mtri`, `mprim:` captures): both units' blocks in one load, unit 1's combiner/format/filter/
+  wrap/slot fields, the shared level slots, the second U/V pair (format bits 9-8, draw word bit 4), on triangles,
+  strips, fans, lines (stippled, wide), points and the point grid. Builder `trident_xp.c`
+  (`gpuhist_trident_xp_texture_blocks`, `gpuhist_trident_xp_unit_slots`), kernel verifier `trident_xp_verify.c`
+  (the enables name exactly the units the stream's verified load set up), chip model (two GL stages), glue (two units on
+  the XP only, both textures resident in the owner's heap). Mesa draws: unit 1 alone, units 2-7, DECAL on A/L/LA/I,
+  REPLACE/BLEND on A8, unit 1 BLEND with a colour other than unit 0's (the ICD writes only unit 0's), and unit 1's
+  GL_NEAREST-minify / GL_LINEAR-magnify pair (the ICD then sets minify-linear in both units). The Blade engine keeps one
+  unit (its ICD offers no multitexture).
+- **Correction**: the XP environment-colour encoding rounds ties to even as the ICD does (round 6 rounded them up).
+- Ledger items 36-38.

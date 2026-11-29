@@ -27,6 +27,8 @@ int gpuhist_trident_native_detach(void *);
  * current() is borrowed within this reservation, never a process handle. */
 int trident_dri_live(void *, unsigned generation);
 int trident_dri_describe(struct gpuhist_dri_physical *);
+/* fx-tridentxp round 8: the green bits of the live mode the description above names (fb_device green_size). */
+unsigned trident_dri_green_bits(void);
 int trident_dri_open(const struct gpuhist_dri_owner_config *);
 /* Same mandatory owner/services, using this CKM's immovable native record.
  * Always use trident_dri_close, also after failed open. */
@@ -57,6 +59,8 @@ struct trident_3d_mode {
     struct gpuhist_trident_layout layout; /* planned offsets (never from a client) */
     unsigned vram_bytes;                  /* the framebuffer extent of the exact-chip snapshot */
     bool xp;                              /* XP engine (command DMA) rather than the Blade engine */
+    unsigned green;                       /* fx-tridentxp round 8: the desktop's green bits (6 at R5G6B5, 5 at
+                                           * X1R5G5B5, 8 at 32 bpp); the 3D buffers are R5G6B5 at 16 bpp */
 };
 /* Plans the partition for the live mode without opening anything: -EOPNOTSUPP unless a Trident 3D engine in a
  * mode its grammar addresses, -ENOSPC when the buffers do not fit. No side effect. */

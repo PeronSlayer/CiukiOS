@@ -150,6 +150,9 @@ class TridentModule(unittest.TestCase):
     # round 7: XP textured lines/points, wide points (the vendor's grid), wide lines, BLEND on ALPHA/LUMINANCE_ALPHA
     def test_round7_xp_32(self): self.run_scenario('r7-xp32')
     def test_round7_xp_16(self): self.run_scenario('r7-xp16')
+    def test_round8_xp_32(self): self.run_scenario('r8-xp32')   # fx-tridentxp round 8: GL_ARB_multitexture
+    def test_round8_xp_16(self): self.run_scenario('r8-xp16')
+    def test_round8_blade(self): self.run_scenario('r8-blade')   # the Blade keeps one unit
     def test_window(self): self.run_scenario('window')
     def test_refusals(self): self.run_scenario('refuse')
     def test_probe(self): self.run_scenario('probe')

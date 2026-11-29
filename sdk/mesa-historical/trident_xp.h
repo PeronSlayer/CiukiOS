@@ -23,9 +23,10 @@ static inline int gpuhist_trident_xp_device(unsigned device)
 #define GPUHIST_TRIDENT_XP_TAG(reg) (0x7f88000fu | (((uint32_t)(reg) - 0x2000u) >> 2) << 4)
 #define GPUHIST_TRIDENT_XP_PAD 0xff800000u
 #define GPUHIST_TRIDENT_XP_RECORD_MAX 46u  /* 12 + Z 4 + alpha 2 + blend 2 + fog 6 + stipple 2 + 2 + 3 x 5 = 45 */
-/* round 5: a textured triangle adds the two texture blocks (52 register writes) and W, U, V per vertex */
+/* round 5: a textured triangle adds the two texture blocks (52 register writes) and W, U, V per vertex; round 8: the
+ * second texture unit adds U1, V1 per vertex (the blocks keep their 52 writes) */
 #define GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS 104u
-#define GPUHIST_TRIDENT_XP_TEX_RECORD_MAX (GPUHIST_TRIDENT_XP_RECORD_MAX + GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS + 9u)
+#define GPUHIST_TRIDENT_XP_TEX_RECORD_MAX (GPUHIST_TRIDENT_XP_RECORD_MAX + GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS + 15u)
 #define GPUHIST_TRIDENT_XP_STIPPLE_WORDS 66u  /* the polygon-stipple table record */
 #define GPUHIST_TRIDENT_XP_FILL_WORDS 22u     /* the 2D fill record */
 #define GPUHIST_TRIDENT_XP_STRIP_MAX 256u     /* vertices of one strip/fan record */
@@ -75,8 +76,9 @@ struct gpuhist_trident_xp_texture {
     uint32_t env_colour;
 };
 /* Per vertex of a textured primitive: W (1 / clip w, 1 in an orthographic view) and the texture coordinates s, t
- * as GL gives them (normalised; the vendor sends them unscaled, C:persp). */
-struct gpuhist_trident_xp_texcoord { float w, u, v; };
+ * as GL gives them (normalised; the vendor sends them unscaled, C:persp). Round 8: u1, v1 are texture unit 1's s, t
+ * (read only when gpuhist_trident_xp_state.texture1 is set; the vendor sends them after unit 0's, mtri: captures). */
+struct gpuhist_trident_xp_texcoord { float w, u, v, u1, v1; };
 /* Bytes per texel of a format. */
 static inline unsigned gpuhist_trident_xp_texel_bytes(unsigned format)
 {
@@ -109,7 +111,26 @@ struct gpuhist_trident_xp_state {
      * the same submission: the record then omits them (the kernel verifier admits that only after a verified
      * texture load in the same stream, as it tracks the polygon-stipple table). */
     unsigned texture_resident;
+    /* fx-tridentxp round 8 (mexts:, texdef:, mtri:, mprim: captures on tridicdf.dll; design record "Round 8
+     * admissions"): GL_ARB_multitexture's second unit, as the ICD drives it. Requires `texture`. The two units share
+     * the twelve level slots (unit 1 after unit 0, gpuhist_trident_xp_unit_slots), 0x2c04 bit 9, format word 0x0300
+     * (U1, V1 after U, V), draw word bit 4; unit 1's format byte in 0x2d0c, alpha bit in 0x2d10, combiner in 0x2d14,
+     * filter in 0x2d34, slot offset and edge bits in 0x2d38, wrap in the second block's 0x2d00, reciprocals in
+     * 0x2dd8. tex1.env_colour is not programmed by the vendor (0x2d2c carries unit 0's colour for either unit's
+     * BLEND): the glue sends unit 1 BLEND only where both units' colours are equal. */
+    unsigned texture1;
+    struct gpuhist_trident_xp_texture tex1;
 };
+/* fx-tridentxp round 8: the vendor's level-slot sharing of two units (texdef: x mtri: captures, 81 size pairs). With
+ * either unit mipmapped or with different minification and magnification filters ("full"), unit 0 reserves slots
+ * 0..a and unit 1 slots a+1..a+1+b, a and b the largest log2 side of each; when a + b > 10 (more than 12 slots) both
+ * shrink: e = a + b - 9, each loses e / 2, and for odd e the larger loses one more (equal: neither). Otherwise
+ * unit 0 takes slot 0 and unit 1 slot 1. Gives the slot of unit 1's level 0 (0x2d38 bits 27-24), the last slot each
+ * unit's sampler may reach (0x2d30 / 0x2d34 bits 31-28) and how many levels of each unit are placed (the smallest
+ * levels beyond a shrunk chain are dropped, as the vendor drops them). -EINVAL for an invalid pair. */
+struct gpuhist_trident_xp_slots { unsigned offset, last0, last1, keep0, keep1; };
+int gpuhist_trident_xp_unit_slots(const struct gpuhist_trident_xp_texture *x0, const struct gpuhist_trident_xp_texture *x1,
+                                  struct gpuhist_trident_xp_slots *out);
 /* The 16-bit hardware code of a blend factor, or 0xffffffff. */
 uint32_t gpuhist_trident_xp_factor(unsigned factor);
 /* One stateless record (state registers, format, one triangle) for target
@@ -152,7 +173,7 @@ int gpuhist_trident_xp_tex_prim_words(const struct gpuhist_trident_target *t, co
  * GPUHIST_TRIDENT_XP_POINT_GRID_MAX words. */
 #define GPUHIST_TRIDENT_XP_POINT_SIZE_MAX 8u
 #define GPUHIST_TRIDENT_XP_POINT_GRID_MAX \
-    (GPUHIST_TRIDENT_XP_TEX_RECORD_MAX + (GPUHIST_TRIDENT_XP_POINT_SIZE_MAX * GPUHIST_TRIDENT_XP_POINT_SIZE_MAX - 1u) * 10u)
+    (GPUHIST_TRIDENT_XP_TEX_RECORD_MAX + (GPUHIST_TRIDENT_XP_POINT_SIZE_MAX * GPUHIST_TRIDENT_XP_POINT_SIZE_MAX - 1u) * 12u)
 int gpuhist_trident_xp_point_grid_words(const struct gpuhist_trident_target *t,
                                         const struct gpuhist_trident_xp_state *st,
                                         const struct gpuhist_trident_vertex *v,
@@ -166,6 +187,16 @@ int gpuhist_trident_xp_point_grid_words(const struct gpuhist_trident_target *t,
 #define GPUHIST_TRIDENT_XP_Y_BIAS (1.f / 2048.f)
 #define GPUHIST_TRIDENT_XP_TRI_MIN (-0.5f - GPUHIST_TRIDENT_XP_Y_BIAS)
 int gpuhist_trident_xp_texture_block(const struct gpuhist_trident_xp_texture *x, uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 8: nonzero for a unit-1 filter pair for which the ICD also sets the minify-linear bits of both
+ * units (GL_NEAREST minification without mipmaps, GL_LINEAR magnification). */
+static inline int gpuhist_trident_xp_filter_quirk(const struct gpuhist_trident_xp_texture *x1)
+{
+    return !x1->minify_linear && !x1->mipmap && x1->magnify_linear;
+}
+/* fx-tridentxp round 8: the two blocks for unit 0 and, when `x1` is not NULL, unit 1 (the same 52 writes, in the same
+ * order: mtri: captures); `x1` NULL is gpuhist_trident_xp_texture_block. */
+int gpuhist_trident_xp_texture_blocks(const struct gpuhist_trident_xp_texture *x0,
+                                      const struct gpuhist_trident_xp_texture *x1, uint32_t *out, unsigned capacity);
 /* fx-tridentxp round 4: the polygon-stipple table as Trident's Blade XP ICD loads it (C:stipple, pstip:inc,
  * pstip:one): 0x2cbc = 0x00030000 (table 3, entry 0), then 32 entries through 0x2cc0, entry k = GL mask row
  * 31 - k packed most significant byte first (the GL row's first byte in bits 31-24, its leftmost pixel in

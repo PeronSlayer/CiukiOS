@@ -900,6 +900,138 @@ static void scenario_probe(void)
     printf("module: capability context (no stream, no session)\n");
 }
 
+
+/* ---- fx-tridentxp round 8: GL_ARB_multitexture on the XP engine (the vendor's second unit) ------------------------ */
+typedef void (*fn_uff)(unsigned, float, float);
+#define GL_TEXTURE0_ARB 0x84C0u
+#define GL_TEXTURE1_ARB 0x84C1u
+#define GL_MAX_TEXTURE_UNITS_ARB 0x84E2u
+#define GL_LUMINANCE 0x1909u
+#define GL_EXTENSIONS_R8 0x1F03u
+typedef const unsigned char *(*fn_str)(unsigned);
+/* A 2 x 1 GL_LUMINANCE texture on the active unit: L 255 then 128, GL_NEAREST, GL_MODULATE. */
+static void luminance_texture(void)
+{
+    const unsigned char texels[2] = {255, 128};
+    unsigned name = 0;
+    GLP(fn_gen, "glGenTextures")(1, &name);
+    GLP(fn_ii, "glBindTexture")(GL_TEXTURE_2D, name);
+    GLP(fn_teximage, "glTexImage2D")(GL_TEXTURE_2D, 0, (int)GL_LUMINANCE, 2, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, texels);
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+    GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_MODULATE);
+}
+/* A quad over the window, unit 0 s 0..1 (four texels of rgb_texture, 80 pixels each), unit 1 s 0..1 (two texels). */
+static void multitextured_quad(unsigned mode)
+{
+    const fn_uff mtc = GLP(fn_uff, "glMultiTexCoord2fARB");
+    static const float x[4] = {0, 320, 320, 0}, y[4] = {0, 0, 240, 240}, s[4] = {0, 1, 1, 0}, t[4] = {0, 0, 1, 1};
+    static const unsigned strip[4] = {0, 1, 3, 2};
+    GLP(fn_u, "glBegin")(mode);
+    GLP(fn_fff, "glColor3f")(1, 1, 1);
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned j = mode == GL_TRIANGLE_STRIP ? strip[i] : i;
+        mtc(GL_TEXTURE0_ARB, s[j], t[j]);
+        mtc(GL_TEXTURE1_ARB, s[j], t[j]);
+        GLP(fn_ff, "glVertex2f")(nx(x[j]), ny(y[j]));
+    }
+    GLP(fn_v, "glEnd")();
+}
+/* The expected two-stage colour at window column x (unit 0 REPLACE, unit 1 MODULATE by L). */
+static int multitexture_pixel_ok(unsigned x)
+{
+    const uint32_t p = front_pixel(x, 239 - 130);
+    const unsigned t0 = x / 80, L = x < 160 ? 255 : 128;
+    const int r = (int)(t0 * 80 * L / 255), b = (int)(200 * L / 255);
+    return abs((int)red_of(p) - r) <= 12 && green_of(p) <= 12 && abs((int)blue_of(p) - b) <= 12;
+}
+static void scenario_round8(unsigned chip, unsigned bpp)
+{
+    setup(chip, bpp, 320, 240);
+    struct ciuki_w32_render3d_args r = request(320, 240);
+    struct cm_device *d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    struct cm_context *c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    int units = -1;
+    GLP(fn_uip, "glGetIntegerv")(GL_MAX_TEXTURE_UNITS_ARB, &units);
+    const int xp = chip == 0x9910 || chip == 0x8820;
+    const char *ext = (const char *)GLP(fn_str, "glGetString")(GL_EXTENSIONS_R8);
+    CHECK(ext && !strstr(ext, "GL_ARB_multitexture") == !xp);
+    /* mexts: the XP ICD's two units; the Blade ICD lists no GL_ARB_multitexture, so the query is GL_INVALID_ENUM there */
+    CHECK(xp ? units == 2 && GLP(fn_err, "glGetError")() == 0 : units == -1 && GLP(fn_err, "glGetError")() == 0x500);
+    if (!xp) {
+        printf("module: %04x/%u round 8: Blade engine: no GL_ARB_multitexture (the unit query is GL_INVALID_ENUM), one texture unit\n", chip, bpp);
+        cm_destroy(c);
+        cm_device_close(d);
+        CHECK(k.closes == 1 && !k.open);
+        return;
+    }
+    GLP(fn_ffff, "glClearColor")(0, 0, 0, 1);
+    const fn_u active = GLP(fn_u, "glActiveTextureARB");
+    rgb_texture(4, 1);
+    GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+    active(GL_TEXTURE1_ARB);
+    luminance_texture();
+    GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+    unsigned passes = 0, hardware = 0;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        /* 1. a quad (two triangles) and a strip with both units: one load of both units' blocks, unit 1's MODULATE L8 word */
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        const unsigned loads = xp_tex_loads, texels0 = k.xp.texels1, cont = k.xp.continuations;
+        multitextured_quad(mode ? GL_TRIANGLE_STRIP : GL_QUADS);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c) && !k.refused && !k.xp.unsupported);
+        CHECK(xp_tex_loads == loads + 2 && k.xp.texels1 >= texels0 + 320 * 230 && (k.xp.r[0xc04 / 4] & 0x700u) == 0x700u &&
+              k.xp.r[0xd14 / 4] == 0x00108212u && (k.xp.r[0xd0c / 4] & 0xffu) == 0x20u);
+        if (mode) CHECK(k.xp.continuations == cont + 1);   /* the strip as one strip record (two triangles) */
+        for (unsigned x = 40; x < 320; x += 80) CHECK(multitexture_pixel_ok(x));
+        ++passes; ++hardware;
+    }
+    /* 2. the vendor's limits: unit 1 GL_NEAREST-minify / GL_LINEAR-magnify (the filter quirk) and unit 1 BLEND with a colour
+     *    other than unit 0's go to Mesa (same picture, no texture load); BLEND with unit 0's colour on the hardware */
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_LINEAR);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    unsigned loads = xp_tex_loads;
+    multitextured_quad(GL_QUADS);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(!cm_swap(c) && !k.refused && xp_tex_loads == loads);
+    /* unit 1 magnifies linearly here: columns 80 and 240 are its texel centres (s 0.25, 0.75), where linear = nearest */
+    CHECK(multitexture_pixel_ok(80) && multitexture_pixel_ok(240));
+    ++passes;
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+    GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_BLEND_ENV);
+    const float env1[4] = {0.25f, 0.5f, 0.75f, 1.f};
+    GLP(fn_uufp, "glTexEnvfv")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, env1);
+    for (unsigned same = 0; same < 2; ++same) {
+        if (same) { active(GL_TEXTURE0_ARB); GLP(fn_uufp, "glTexEnvfv")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, env1); active(GL_TEXTURE1_ARB); }
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        loads = xp_tex_loads;
+        multitextured_quad(GL_QUADS);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c) && !k.refused && xp_tex_loads == loads + (same ? 2u : 0u));
+        if (same) CHECK(k.xp.r[0xd14 / 4] == 0x04d08212u);
+        /* C = Cp (1 - L) + Cc L: column 40 (texel 0 = (0, 0, 200), L 1) -> Cc; column 280 (texel 3 = (240, 0, 200), L 0.5) */
+        const uint32_t p = front_pixel(40, 239 - 130), q = front_pixel(280, 239 - 130);
+        CHECK(abs((int)red_of(p) - 64) <= 12 && abs((int)green_of(p) - 128) <= 12 && abs((int)blue_of(p) - 191) <= 12);
+        CHECK(abs((int)red_of(q) - (int)(240 * 127 / 255 + 64 * 128 / 255)) <= 12 &&
+              abs((int)green_of(q) - 128 * 128 / 255) <= 12 && abs((int)blue_of(q) - (int)(200 * 127 / 255 + 191 * 128 / 255)) <= 12);
+        ++passes; hardware += same;
+    }
+    GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+    active(GL_TEXTURE0_ARB);
+    GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+    printf("module: %04x/%u round 8: %d texture units; %u multitexture passes (%u on the XP's second unit: quad, strip, "
+           "BLEND with unit 0's colour; Mesa for the filter quirk and another BLEND colour): %u verified streams\n",
+           chip, bpp, units, passes, hardware, k.submits);
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closes == 1 && !k.open);
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 ? argv[1] : "";
@@ -918,6 +1050,9 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "r6-xp16")) scenario_round6(0x8820, 16);
     else if (!strcmp(name, "r7-xp32")) scenario_round7(0x9910, 32);   /* round 7 */
     else if (!strcmp(name, "r7-xp16")) scenario_round7(0x8820, 16);
+    else if (!strcmp(name, "r8-xp32")) scenario_round8(0x9910, 32);   /* round 8 */
+    else if (!strcmp(name, "r8-xp16")) scenario_round8(0x8820, 16);
+    else if (!strcmp(name, "r8-blade")) scenario_round8(0x8500, 16);
     else if (!strcmp(name, "window")) scenario_window();
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "probe")) scenario_probe();

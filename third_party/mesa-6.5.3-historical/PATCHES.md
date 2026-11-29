@@ -614,3 +614,21 @@ changed this round. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
   instead of the Blade ICD's -((w - 1) >> 1), which round 4 had applied to both engines.
 Merge of fx-gpuhist round 24 (lead's `git merge`, this round): `target.py` keeps gpuhist round 22's no-Expat module
 link for both modules (the Round 17c note above records it for `ciukigl-trident.dll`).
+
+## Round 17h: GL_ARB_multitexture on the XP engine (fx-tridentxp round 8)
+
+The archive and every exposed upstream file stay byte-identical; no build-time edit of the extracted upstream copy
+changed this round. Grammar evidence: `docs/design/trident-blade-3d-commands.md` "Round 8 admissions". CiukiOS code:
+- `trident_span.c`: `gpuhist_trident_span_init` enables `ARB_multitexture` and sets `Const.MaxTextureUnits = 2` on the
+  XP engine only (upstream's `tridentDDInitExtensions` enables nothing and its constructor sets one unit, "Permedia 3"),
+  and sets `tmu_source[1] = 1` (upstream's TEX1 vertex emitter reads it; its constructor leaves it 0, unit 0's
+  coordinates). `xp_texture_state` takes a unit: unit 1 BLEND only with unit 0's environment colour, unit 1's
+  GL_NEAREST/GL_LINEAR filter pair refused (`gpuhist_trident_xp_filter_quirk`). `gpuhist_trident_xp_scene_state` admits
+  units 0 and 0+1 (unit 1 alone and units 2-7 stay on Mesa's software path). `gpuhist_trident_xp_texture_resident`
+  places both units' textures in the owner's heap (unit 0 again if placing unit 1 emptied the heap; Mesa draws when the
+  two do not fit). `xp_env_colour` rounds ties to even, as the ICD does.
+- `trident_probe.c`: the XP paths take upstream's TEX1 vertex (`vertex_format` 4: .. u0, v0, u1, v1) when unit 1 is on;
+  the texture-load marking covers both units' blocks; strip room for 10-word vertices.
+- `trident_xp.[ch]`: `gpuhist_trident_xp_texture_blocks`, `gpuhist_trident_xp_unit_slots`,
+  `gpuhist_trident_xp_filter_quirk`; `gpuhist_trident_xp_state.texture1`/`tex1`; `gpuhist_trident_xp_texcoord.u1`/`v1`;
+  records, strips, lines, points and the point grid with the second U/V pair.

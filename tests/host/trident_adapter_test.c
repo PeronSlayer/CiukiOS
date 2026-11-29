@@ -37,6 +37,7 @@ static struct {
              blade_submits, xp_submits, swaps, idles, transfers, handbacks, faults, windowed_on, staging_uploads,
              grants, contexts, boxes_set, marks, unmarks;
     int in_section, owner_live, available, query_error, enter_error, mark_error;
+    unsigned green;   /* round 8: the desktop's green bits (6 = R5G6B5) */
     unsigned char vram[VRAM];
     unsigned char staging[2][65536];
     unsigned indices[2];
@@ -67,7 +68,7 @@ int trident_3d_query(struct trident_3d_mode *out)
     int e = m.query_error ? m.query_error : gpuhist_trident_3d_layout(&p, &l, &xp);
     if (e) return e;
     *out = (struct trident_3d_mode){.generation = 7, .device = m.chip, .revision = p.revision, .width = W,
-        .height = H, .pitch = W * 2, .cpp = 2, .layout = l, .vram_bytes = VRAM, .xp = xp};
+        .height = H, .pitch = W * 2, .cpp = 2, .layout = l, .vram_bytes = VRAM, .xp = xp, .green = m.green};
     return 0;
 }
 bool trident_3d_available(unsigned generation) { return m.available && generation == 7; }
@@ -259,7 +260,8 @@ static void up(unsigned chip, int window)
     memset(&drm_model, 0, sizeof drm_model);
     m.available = 1;
     m.chip = chip;
-    fb = (struct fb_device){.generation = 7, .width = W, .height = H, .bpp = 16};
+    m.green = 6;
+    fb = (struct fb_device){.generation = 7, .width = W, .height = H, .bpp = 16, .green_size = 6};
     assert(b->drm == &trident_drm_driver && !b->attach(&svc, &host, 7) && svc.backend == b);
     window_client = window != 0;
     assert(b->qualified(svc.device, 7) && !b->qualified(svc.device, 8));
@@ -451,6 +453,31 @@ static void window_flow(void)
     puts("trident adapter: window session: boxes in the binding, swap per box with the origin, hand-back, no screen plane PASS");
 }
 
+/* fx-tridentxp round 8: a 5:5:5 desktop (green 5) is refused for the lease and the window, QUERY included, before any
+ * marker, section or session; the same frontend on the R5G6B5 desktop opens both. */
+static void desktop_555_refused(void)
+{
+    static const unsigned chips[] = {0x8500, 0x9910};
+    for (unsigned i = 0; i < 2; ++i)
+        for (int window = 0; window < 2; ++window) {
+            struct ciuki_drm_info info;
+            struct ciuki_w32_render3d_args a;
+            up(chips[i], window);
+            m.green = 5; fb.green_size = 5;
+            a = args(CIUKI_DRM_QUERY, window ? 0x21 : 0x77, 0, sizeof info);
+            if (window) { a.width = 200; a.height = 150; a.resource = TRIDENT_DRM_OPEN_WINDOWED; }
+            assert(call(&a, &info) == -EOPNOTSUPP);
+            a.kind = CIUKI_DRM_OPEN;
+            assert(call(&a, &info) == -EOPNOTSUPP);
+            assert(!rec.open && !m.sessions && !m.marks && !m.enters && !m.views && !m.files);
+            m.green = 6; fb.green_size = 6;
+            assert(!call(&a, &info) && rec.open && rec.windowed == (window != 0) && m.sessions == 1);
+            balanced();
+            down();
+        }
+    puts("trident adapter: round 8: a 5:5:5 desktop refused at QUERY and OPEN (lease and window) before any marker or session PASS");
+}
+
 static void stop_and_refusals(void)
 {
     struct ciuki_drm_info info;
@@ -491,6 +518,7 @@ int main(void)
     lease_flow(0x8820);
     open_failures();
     window_flow();
+    desktop_555_refused();
     stop_and_refusals();
     puts("trident adapter: PASS");
     return 0;

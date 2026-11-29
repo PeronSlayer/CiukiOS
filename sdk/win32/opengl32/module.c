@@ -106,7 +106,10 @@ int gl_module_window16(uint32_t family) {
             * desktop only (sis3d.c qualified, uc3d_framebuffer_format): their windows are 32-bit only */
            (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU &&
             family != GL_MODULE_FAMILY_SIS && family != GL_MODULE_FAMILY_UNICHROME) ||
-           (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915);        /* round 24: linuxdrm adapter */
+           (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915) ||      /* round 24: linuxdrm adapter */
+           /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
+            * 16-bit buffers are the desktop's R5G6B5; its open refuses a 5:5:5 desktop (trident_3d_drm.c drm_open) */
+           family == GL_MODULE_FAMILY_TRIDENT;
 }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).

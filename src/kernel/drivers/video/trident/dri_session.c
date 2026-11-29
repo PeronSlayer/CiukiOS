@@ -89,7 +89,7 @@ int trident_3d_query(struct trident_3d_mode *out)
     if (e) return e == -EINVAL ? -EOPNOTSUPP : e;
     *out = (struct trident_3d_mode){.generation = p.generation, .device = p.device, .revision = p.revision,
         .width = p.width, .height = p.height, .pitch = p.pitch, .cpp = p.bpp / 8u, .layout = l,
-        .vram_bytes = p.framebuffer_bytes, .xp = xp};
+        .vram_bytes = p.framebuffer_bytes, .xp = xp, .green = trident_dri_green_bits()};
     return 0;
 }
 

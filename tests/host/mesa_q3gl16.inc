@@ -156,8 +156,9 @@ static void savage_window16(void)
     extern int gl_module_window16(uint32_t);
     /* round 24: every family with a kernel window present whose 16-bit windows match the desktop: Savage 1, MGA 2, i810 4,
      * Rage 128 6, Radeon 7, Mach64 8, 3dfx 9, nouveau 10, the Gallium families 11-14, Riva 128 16, ViRGE 20; not SiS 300 (3)
-     * and Unichrome (5) (32 bpp 3D owners), the Voodoo board (15), the other lanes' 17-19 */
-    static const unsigned yes[]={1,2,4,6,7,8,9,10,11,12,13,14,16,20};
+     * and Unichrome (5) (32 bpp 3D owners), the Voodoo board (15), the other lanes' 17-19; fx-tridentxp round 8: the
+     * Trident (21, R5G6B5 windows through its owner's present_window) */
+    static const unsigned yes[]={1,2,4,6,7,8,9,10,11,12,13,14,16,20,21};
     for(unsigned f=0;f<24;f++) {
         int listed=0; for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);i++) listed|=yes[i]==f;
         assert(!gl_module_window16(f)==!listed);

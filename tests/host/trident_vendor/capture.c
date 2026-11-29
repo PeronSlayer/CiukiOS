@@ -295,6 +295,54 @@ static void make_texture(GLuint *name, int w, int h)
     free(px);
 }
 
+/* fx-tridentxp round 8: GL_ARB_multitexture through the ICD's DrvGetProcAddress (opengl32's wglGetProcAddress path). */
+#define GL_TEXTURE0_ARB 0x84C0
+typedef void (W32 *pf_mtc2f)(GLenum, GLfloat, GLfloat);
+static void *icd_proc(const char *name)
+{
+    drv_getproc gp = (drv_getproc)pe_export(icd, "DrvGetProcAddress");
+    void *p = gp ? gp(name) : NULL;
+    if (!p) { fprintf(stderr, "DrvGetProcAddress(%s) = NULL\n", name); _exit(5); }
+    return p;
+}
+/* A texture on unit `unit`: levels of a pattern whose texels encode (unit, level, index), as tex: does. */
+static void define_unit_texture(int unit, GLint ifmt, int w, int h, GLint mn, GLint mg, GLint ws, GLint wt, GLint env,
+                                int levels)
+{
+    ((pf_e)icd_proc("glActiveTextureARB"))(GL_TEXTURE0_ARB + (GLenum)unit);
+    GLuint t = 0;
+    GLF(o_GenTextures, pf_gen)(1, &t);
+    GLF(o_BindTexture, pf_eu)(GL_TEXTURE_2D, t);
+    for (int l = 0; l < levels; l++) {
+        int lw = w >> l, lh = h >> l;
+        if (lw < 1) lw = 1;
+        if (lh < 1) lh = 1;
+        uint8_t *px = malloc((size_t)(lw * lh * 4));
+        for (int i = 0; i < lw * lh; i++) {
+            int v = i + 1 + unit * 0x100 + l * 0x40;
+            px[4*i] = (uint8_t)(((v >> 11) & 31) << 3 | unit * 4); px[4*i+1] = (uint8_t)(((v >> 5) & 63) << 2);
+            px[4*i+2] = (uint8_t)((v & 31) << 3); px[4*i+3] = (uint8_t)(255 - unit * 64 - (i & 15));
+        }
+        GLF(o_TexImage2D, pf_teximage)(GL_TEXTURE_2D, l, ifmt, lw, lh, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        free(px);
+    }
+    GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mn);
+    GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mg);
+    GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ws);
+    GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wt);
+    GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, env);
+    GLF(o_Enable, pf_e)(GL_TEXTURE_2D);
+}
+/* One multitextured vertex: unit 0 (s, t), unit 1 (s1, t1); glVertex4f(x w, y w, 0, w) as tline: does. */
+static void mvertex(float x, float y, float w, float s0, float t0, float s1, float t1, uint32_t argb)
+{
+    pf_mtc2f mtc = (pf_mtc2f)icd_proc("glMultiTexCoord2fARB");
+    GLF(o_Color4ub, pf_ubyte4)((GLubyte)(argb >> 16), (GLubyte)(argb >> 8), (GLubyte)argb, (GLubyte)(argb >> 24));
+    mtc(GL_TEXTURE0_ARB, s0, t0);
+    mtc(GL_TEXTURE0_ARB + 1, s1, t1);
+    GLF(o_Vertex4f, pf_ffff)(x * w, y * w, 0, w);
+}
+
 static void run_scene(const char *s)
 {
     glcall_begin(s);
@@ -663,6 +711,54 @@ static void run_scene(const char *s)
          * GL_SEPARATE_SPECULAR_COLOR 0x81FA) */
         ((void (W32 *)(GLenum, GLint))dispatch[165])((GLenum)strtoul(s + 11, NULL, 0),
                                                     (GLint)strtol(strchr(s + 11, ':') + 1, NULL, 0));
+    } else if (!strncmp(s, "texdef:", 7)) {
+        /* round 8: "texdef:unit:ifmt:WxH:min:mag:wraps:wrapt:env:levels" a texture on that unit, enabled there
+         * (glActiveTextureARB stays on that unit) */
+        char buf[128]; snprintf(buf, sizeof buf, "%s", s + 7);
+        char *f[9] = { 0 }; int nf = 0;
+        for (char *t = strtok(buf, ":"); t && nf < 9; t = strtok(NULL, ":")) f[nf++] = t;
+        if (nf != 9) { fprintf(stderr, "bad texdef scene %s\n", s); _exit(2); }
+        define_unit_texture(atoi(f[0]), (GLint)strtol(f[1], NULL, 0), atoi(f[2]), atoi(strchr(f[2], 'x') + 1),
+                            (GLint)strtol(f[3], NULL, 0), (GLint)strtol(f[4], NULL, 0), (GLint)strtol(f[5], NULL, 0),
+                            (GLint)strtol(f[6], NULL, 0), (GLint)strtol(f[7], NULL, 0), atoi(f[8]));
+    } else if (!strncmp(s, "active:", 7)) {
+        /* round 8: "active:N" glActiveTextureARB(GL_TEXTURE0_ARB + N) (later enable:/disable:/texenv:/wrap: apply there) */
+        ((pf_e)icd_proc("glActiveTextureARB"))(GL_TEXTURE0_ARB + (GLenum)atoi(s + 7));
+    } else if (!strncmp(s, "mtri:", 5) || !strcmp(s, "mtri")) {
+        /* round 8: "mtri[:n]" n multitextured triangles (different coordinates per unit, W 1, 0.5, 0.25) */
+        int n = s[4] == ':' ? atoi(s + 5) : 1;
+        ortho_setup();
+        GLF(o_Begin, pf_e)(GL_TRIANGLES);
+        for (int k = 0; k < n; k++) {
+            mvertex(8.0f + (float)k, 8, 1, 0, 0, 0.25f, 0.5f, 0xffffffffu);
+            mvertex(56, 8.0f + (float)k, 0.5f, 2, 0, 1.5f, 0.75f, 0xc0ff8040u);
+            mvertex(32, 56, 0.25f, 1, 3, 0.125f, 2.5f, 0x80204060u);
+        }
+        GLF(o_End, pf_v)();
+    } else if (!strncmp(s, "mprim:", 6)) {
+        /* round 8: "mprim:K" a multitextured primitive: K = 5 strip (5 vertices), 6 fan (5), 1 line, 0 point */
+        int k = atoi(s + 6), nv = k == 1 ? 2 : k == 0 ? 1 : 5;
+        static const float pos[5][2] = { { 4, 4 }, { 40, 6 }, { 8, 44 }, { 50, 50 }, { 20, 60 } };
+        ortho_setup();
+        GLF(o_Begin, pf_e)((GLenum)k);
+        for (int j = 0; j < nv; j++)
+            mvertex(pos[j][0], pos[j][1], j & 1 ? 0.5f : 1, (float)j * 0.5f, (float)(j & 1), 0.25f * (float)j,
+                    1.5f - 0.25f * (float)j, 0xff000000u | (uint32_t)(0x102030 * (j + 1)));
+        GLF(o_End, pf_v)();
+    } else if (!strcmp(s, "mexts")) {
+        /* round 8: GL_MAX_TEXTURE_UNITS_ARB (0x84E2) and the multitexture entry points */
+        GLint units = -1;
+        ((void (W32 *)(GLenum, GLint *))dispatch[263 /* GetIntegerv */])(0x84E2, &units);
+        char line[96];
+        snprintf(line, sizeof line, "max_texture_units=%d", units);
+        capture_note("string", line);
+        static const char *const names[] = { "glActiveTextureARB", "glClientActiveTextureARB", "glMultiTexCoord2fARB",
+                                             "glMultiTexCoord4fARB" };
+        drv_getproc gp = (drv_getproc)pe_export(icd, "DrvGetProcAddress");
+        for (unsigned k = 0; k < sizeof names / sizeof names[0]; k++) {
+            snprintf(line, sizeof line, "%s=%s", names[k], gp && gp(names[k]) ? "present" : "absent");
+            capture_note("string", line);
+        }
     } else if (!strncmp(s, "texenv:", 7)) {
         GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)strtol(s + 7, NULL, 0));
     } else if (!strncmp(s, "texquad:", 8)) {

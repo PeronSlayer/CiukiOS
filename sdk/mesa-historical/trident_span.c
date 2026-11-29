@@ -497,6 +497,21 @@ static void install_texture_hooks(GLcontext *ctx)
 
 void gpuhist_trident_span_init(GLcontext *ctx)
 {
+    /* fx-tridentxp round 8 (mexts: on tridicdf.dll: GL_ARB_multitexture, GL_MAX_TEXTURE_UNITS_ARB = 2): the XP engine
+     * has the vendor's second texture unit, so the XP chips report two units where upstream's constructor set one
+     * (its "Permedia 3" placeholder); the Blade engine keeps one (its ICD offers no multitexture). Upstream's TEX1 vertex
+     * emitter reads tmu_source[1], which its constructor leaves zero (unit 0's coordinates): unit 1 is source 1. */
+    {
+        const tridentContextPtr t = TRIDENT_CONTEXT(ctx);
+        const TRIDENTDRIPtr d = t && t->driScreen ? t->driScreen->pDevPriv : NULL;
+        if (t) { t->tmu_source[0] = 0; t->tmu_source[1] = 1; }
+        /* upstream's tridentDDInitExtensions enables nothing, so the extension (and with it the unit queries and
+         * the GL 1.3 version) is enabled here for the XP only, as the XP ICD lists it */
+        if (d && gpuhist_trident_xp_device(d->deviceID)) {
+            ctx->Const.MaxTextureUnits = 2;
+            ctx->Extensions.ARB_multitexture = GL_TRUE;
+        }
+    }
     /* round 4: glClear with the engines' fills where the vendors use them (trident_probe.c) */
     ctx->Driver.Clear = gpuhist_trident_clear;
     ctx->Driver.ReadPixels = _swrast_ReadPixels;
@@ -541,18 +556,29 @@ static uint32_t xp_env_colour(const GLfloat c[4], unsigned cpp)
     for (unsigned i = 0; i < 4; ++i) {
         const GLfloat f = c[i] < 0 ? 0 : c[i] > 1 ? 1 : c[i];
         const float max = cpp == 4 || i == 3 ? 255.f : i == 1 ? 63.f : 31.f;
-        q[i] = (unsigned)(f * max + .5f);   /* texenvcolor: (0.1, 0.9, 0.33, 0.6) -> 0x9903390a / 0x991ae654 */
+        /* texenvcolor: (0.1, 0.9, 0.33, 0.6) -> 0x9903390a / 0x991ae654. Round 8 (u01envcol_blend32: 0.3 -> 0x4c): the
+         * ICD rounds the binary32 product to nearest with ties to even, where this glue rounded ties up until round 8 */
+        const float p = f * max;
+        unsigned r = (unsigned)p;
+        const float frac = p - (float)r;
+        if (frac > .5f || (frac == .5f && (r & 1u))) ++r;
+        q[i] = r;
     }
     return q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2];
 }
-static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x)
+/* Round 8: unit `unit` (0 or 1) of the XP's two (GL_ARB_multitexture), each with the unit-0 rules of rounds 5-7. Unit 1
+ * adds the vendor's own limits (texdef:1 captures): its GL_TEXTURE_ENV_COLOR is never programmed (0x2d2c carries unit
+ * 0's colour), so its BLEND is sent only with a colour equal to unit 0's; the GL_NEAREST-minify / GL_LINEAR-magnify
+ * pair without mipmaps, for which the ICD also sets minify-linear bits in both units (gpuhist_trident_xp_filter_quirk),
+ * stays on Mesa's software path (decision recorded for the lead). */
+static int xp_texture_state(GLcontext *ctx, unsigned unit, struct gpuhist_trident_xp_texture *x)
 {
-    const struct gl_texture_unit *u = &ctx->Texture.Unit[0];
+    const struct gl_texture_unit *u = &ctx->Texture.Unit[unit];
     const struct gl_texture_object *o = u->_Current;
     const struct gl_texture_image *img = o ? o->Image[0][0] : NULL;
     unsigned lw, lh;
     memset(x, 0, sizeof(*x));
-    if (ctx->Texture._EnabledUnits != 1 || u->_ReallyEnabled != TEXTURE_2D_BIT || !o || !img ||
+    if (unit > 1 || u->_ReallyEnabled != TEXTURE_2D_BIT || !o || !img ||
         o->Target != GL_TEXTURE_2D || !o->Complete || o->BaseLevel || img->Border || img->IsCompressed ||
         !img->Data || !img->FetchTexelc || !pow2_size(img->Width, &lw) || !pow2_size(img->Height, &lh) ||
         xp_wrap(o->WrapS, &x->clamp_s) || xp_wrap(o->WrapT, &x->clamp_t) || o->MinLod > 0 || o->LodBias != 0 ||
@@ -598,7 +624,11 @@ static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x
     }
     {
         const tridentContextPtr t = TRIDENT_CONTEXT(ctx);
-        x->env_colour = xp_env_colour(u->EnvColor, t && t->tridentScreen && t->tridentScreen->cpp == 4 ? 4 : 2);
+        const unsigned cpp = t && t->tridentScreen && t->tridentScreen->cpp == 4 ? 4 : 2;
+        x->env_colour = xp_env_colour(u->EnvColor, cpp);
+        /* round 8: unit 1's BLEND reads the colour the vendor writes, unit 0's (0x2d2c) */
+        if (unit && x->env == TRIDENT_XP_ENV_BLEND && x->env_colour != xp_env_colour(ctx->Texture.Unit[0].EnvColor, cpp))
+            return -EOPNOTSUPP;
     }
     x->log2_width = lw; x->log2_height = lh;
     x->magnify_linear = o->MagFilter == GL_LINEAR;
@@ -614,6 +644,7 @@ static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x
     const unsigned chain = (lw > lh ? lw : lh) + 1;
     x->levels = x->mipmap ? chain : 1;
     if (o->MaxLod < (GLfloat)(chain - 1)) return -EOPNOTSUPP;
+    if (unit && gpuhist_trident_xp_filter_quirk(x)) return -EOPNOTSUPP;   /* round 8: the vendor's filter quirk */
     for (unsigned l = 1; l < x->levels; ++l) {
         const struct gl_texture_image *li = o->Image[0][l];
         const unsigned want_w = lw > l ? 1u << (lw - l) : 1u, want_h = lh > l ? 1u << (lh - l) : 1u;
@@ -638,14 +669,15 @@ static unsigned xp_level_offset(const struct gpuhist_trident_xp_texture *x, unsi
     return at;
 }
 
-int gpuhist_trident_xp_texture_resident(struct trident_context *t, struct gpuhist_trident_xp_state *st)
+/* One texture object resident (round 5's body, round 8: per unit). *reset is set when the heap was emptied to make
+ * room (every other resident texture, including the other unit's, then has to be placed again). */
+static int xp_resident_object(struct trident_context *t, struct gl_texture_object *o, struct gpuhist_trident_xp_texture *x,
+                              unsigned *reset)
 {
     struct gpuhist_trident_cpu_access *c = &t->gpuhist_cpu;
     struct gpuhist_trident_textures *r = &t->gpuhist_tex;
     GLcontext *ctx = t->glCtx;
-    struct gl_texture_object *o = ctx ? ctx->Texture.Unit[0]._Current : NULL;
-    struct gpuhist_trident_xp_texture *x = &st->tex;
-    if (!st->texture || !o || !c->texture_bytes || !c->begin || !c->end || c->error || (c->texture_offset & 15))
+    if (!ctx || !o || !c->texture_bytes || !c->begin || !c->end || c->error || (c->texture_offset & 15))
         return -EOPNOTSUPP;
     const unsigned bytes = xp_level_offset(x, x->levels);
     if (bytes > c->texture_bytes ||
@@ -669,6 +701,7 @@ int gpuhist_trident_xp_texture_resident(struct trident_context *t, struct gpuhis
         if (free_slot == GPUHIST_TRIDENT_TEXTURE_SLOTS || r->used + bytes > c->texture_bytes) {
             memset(r->slot, 0, sizeof(r->slot));
             r->used = 0; free_slot = 0;
+            *reset = 1;
         }
         offset = r->used;
         const unsigned bpt = gpuhist_trident_xp_texel_bytes(x->format);
@@ -703,6 +736,24 @@ int gpuhist_trident_xp_texture_resident(struct trident_context *t, struct gpuhis
     return 0;
 }
 
+int gpuhist_trident_xp_texture_resident(struct trident_context *t, struct gpuhist_trident_xp_state *st)
+{
+    GLcontext *ctx = t ? t->glCtx : NULL;
+    if (!ctx || !st || !st->texture || (st->texture1 && ctx->Const.MaxTextureUnits < 2)) return -EOPNOTSUPP;
+    struct gl_texture_object *o0 = ctx->Texture.Unit[0]._Current, *o1 = st->texture1 ? ctx->Texture.Unit[1]._Current : NULL;
+    unsigned reset = 0;
+    int e = xp_resident_object(t, o0, &st->tex, &reset);
+    if (e || !st->texture1) return e;
+    /* round 8: both units' textures at once; placing unit 1 may have emptied the heap, then unit 0 is placed again
+     * (after unit 1); if that empties it once more the two do not fit together and Mesa draws */
+    reset = 0;
+    e = xp_resident_object(t, o1, &st->tex1, &reset);
+    if (e || !reset) return e;   /* the same object on both units is found resident: no reset */
+    reset = 0;
+    e = xp_resident_object(t, o0, &st->tex, &reset);
+    return e ? e : reset ? -EOPNOTSUPP : 0;
+}
+
 int gpuhist_trident_xp_scene_state(struct trident_context *t, struct gpuhist_trident_xp_state *st)
 {
     GLcontext *ctx = t ? t->glCtx : NULL;
@@ -711,9 +762,15 @@ int gpuhist_trident_xp_scene_state(struct trident_context *t, struct gpuhist_tri
     /* round 4: polygon stipple is the caller's (triangles: 0x2c04 bit 12 with the table record) */
     if (ctx->Stencil.Enabled || ctx->Color.ColorLogicOpEnabled) return -EOPNOTSUPP;
     /* round 5: texture unit 0 as the vendor's XP texture blocks express it (the levels' bases come from
-     * gpuhist_trident_xp_texture_resident at draw time) */
-    if (ctx->Texture._EnabledUnits && xp_texture_state(ctx, &st->tex)) return -EOPNOTSUPP;
-    st->texture = ctx->Texture._EnabledUnits ? 1u : 0u;
+     * gpuhist_trident_xp_texture_resident at draw time). Round 8: and unit 1 beside it (GL_ARB_multitexture, the
+     * vendor's second unit); unit 1 alone (the ICD programs it as the first stage with its own coordinates, which
+     * upstream's vertex emitter does not place in the TEX0 slot) and units 2..7 stay on Mesa's software path. */
+    const GLbitfield units = ctx->Texture._EnabledUnits;
+    if (units && (units & ~3u || !(units & 1u) || xp_texture_state(ctx, 0, &st->tex) ||
+                  ((units & 2u) && xp_texture_state(ctx, 1, &st->tex1))))
+        return -EOPNOTSUPP;
+    st->texture = units ? 1u : 0u;
+    st->texture1 = (units & 2u) ? 1u : 0u;
     if (ctx->Fog.Enabled) {
         /* the vertex carries the factor only when tnl computes blend factors; GL_LINEAR with End == Start has
          * no finite vendor scale */

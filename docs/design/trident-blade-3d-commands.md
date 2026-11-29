@@ -543,6 +543,101 @@ or the intensity blend; the builder and verifier admit them, and the glue sends 
 result (no alpha test, no SRC_ALPHA/ONE_MINUS_SRC_ALPHA/SRC_ALPHA_SATURATE factor, a drawable without alpha bits), so the
 image equals GL's; Mesa draws the other cases (exact-chip item 26).
 
+## Round 8 admissions (fx-tridentxp round 8, 2026-11-29)
+
+Lead decision 2: the XP ICD's second texture unit (`GL_ARB_multitexture`), decoded from the vendor's own records.
+Harness changes (`tests/host/trident_vendor/capture.c`): the ARB entry points through the ICD's `DrvGetProcAddress`
+(opengl32's `wglGetProcAddress` path); scenes `mexts` (GL_MAX_TEXTURE_UNITS_ARB), `texdef:unit:ifmt:WxH:min:mag:wraps:
+wrapt:env:levels` (a texture on a unit, its texels encoding unit, level and index), `active:N`, `mtri[:n]`
+(multitextured triangles, different coordinates per unit, W 1 / 0.5 / 0.25) and `mprim:K` (strip, fan, line, point).
+Capture sets in `test_trident_vendor.py`: `SCENES_R8_XP` (unit 1 against every format x environment, the filter and
+wrap matrix, seven sizes, unit 0's formats beside it, the environment colours, fog, Z, 32 bpp, strips, fans, lines,
+stippled and wide lines, points and the wide-point grid, a state change, unit 1 alone, unit 1 disabled) and
+`SCENES_R8_SLOTS` (every pair of square mipmap chains 1..256, 81 pairs, and the non-mipmap "full" layouts).
+
+### What the ICD offers
+
+`mexts` on `tridicdf.dll`: GL_MAX_TEXTURE_UNITS_ARB = 2, `glActiveTextureARB`, `glMultiTexCoord2fARB` and the other ARB
+entry points resolve. The Blade ICD (`tridicdp.dll`) lists no `GL_ARB_multitexture` (round 7 `strings`). Upstream
+Mesa 6.5.3's trident driver enables no extension (`tridentDDInitExtensions` is empty) and sets
+`Const.MaxTextureUnits = 1` ("Permedia 3"); the CiukiOS glue (`gpuhist_trident_span_init`) enables
+`ARB_multitexture` with two units on the XP engine only.
+
+### The two-unit record
+
+One texture load sets up both units: the same two blocks of 52 register writes (round 5), in the same order, with
+unit 1's fields filled in. Per primitive: 0x2c04 bit 9 (unit 1 enable, beside bits 8 and 10), format word bits 9-8
+(`0x0300`: a second U/V pair after the first), draw word bit 4 (`0xffe08091`, lines `0xffe88091`, stippled restart
+`0xfff88091`, strip continuations `0x7091`/`0x3891`). Vertex: X Y [Z] W ARGB [fog] U V U1 V1 (s, t unscaled, as unit 0).
+
+| Register | Unit 1's field (unit 0's unchanged) |
+| --- | --- |
+| 0x2d0c (both blocks) | low byte = unit 1's format byte (unit 0's table: 4444, 565, 1555, A8, L8, A8L8, I8) |
+| 0x2d10 (both blocks) | bit 19 where unit 0 would set the format word's bit 21 (MODULATE on a format with alpha; BLEND on 4444/1555), else bit 26 |
+| 0x2d14 (block 2) | unit 1's combiner word (table below) |
+| 0x2d30 bits 31-28 | the last slot unit 0's sampler may reach (slot sharing below) |
+| 0x2d34 (block 2) | last slot << 28, unit 1's filter bits (unit 0's encoding: 0x90000, 0x2400, bit 24, bit 25), slot offset << 5 without a mip filter |
+| 0x2d38 (both blocks) | slot offset << 24, unit 1's GL_CLAMP edge bits 15 (s) / 14 (t) under linear minification |
+| 0x2d00 (block 2) | low byte 0x80 \| unit 1's wrap: 0x09, bit 1 clamps s, bit 4 clamps t (`0x8b`, `0x99`) |
+| 0x2d50.. level slots | unit 0's levels from slot 0, unit 1's from the slot offset |
+| 0x2d98.. / 0x2db0.. | pitch and size fields per slot, as round 5, of whichever unit holds the slot |
+| 0x2dc8 (both blocks) | unit 1's log2 width in bits 27-24, log2 height in 19-16 |
+| 0x2dd8 (block 2) | 4096 / max(width, 4) << 16 \| 4096 / max(height, 4) (`8x2`: `0x02000400`; `1x1`: `0x04000400`; unlike 0x2dd4, whose low half is 4 below height 8) |
+
+Unit 1's combiner words (0x2d14); the selector byte maps unit 0's 0x12/0x11/0x22/0x21 to 0x82/0x84/0x42/0x44, the
+alpha and operation bytes are unit 0's:
+
+| Environment | 4444, 1555 | 565 | A8 | L8 | A8L8, I8 |
+| --- | --- | --- | --- | --- | --- |
+| MODULATE | `0x00108214` | `0x00108212` | `0x04008414` | `0x00108212` | `0x00108214` |
+| DECAL | `0x0ca84412` | `0x04004212` | unit disabled | unit disabled | unit disabled |
+| REPLACE | `0x04004224` | `0x04004212` | `0x04008412` (not sent) | `0x04004212` | `0x04004224` |
+| BLEND | `0x04d08214` | `0x04d08212` | (not sent) | `0x04d08212` | `0x04d08212` (round 7's restriction) |
+
+Not sent, as round 7 decided for unit 0: REPLACE on A8 (the vendor's word keeps the previous stage's alpha where GL
+takes the texel's) and BLEND on A8 (its colour would read an A8 texel's colour; GL's BLEND on ALPHA is MODULATE, which
+the glue sends). DECAL on ALPHA/LUMINANCE/LUMINANCE_ALPHA/INTENSITY is undefined in OpenGL 1.1 and the ICD disables the
+unit: CiukiOS lets Mesa draw it.
+
+### Environment colour
+
+The ICD never programs unit 1's own GL_TEXTURE_ENV_COLOR: 0x2d2c carries unit 0's colour when either unit uses BLEND
+(`texenvcolor:` per unit). The glue sends unit 1 BLEND only when both units' colours are equal; otherwise Mesa draws.
+The colour encoding is the binary32 product c x max rounded to nearest with ties to even (`texenvcolor:0.3` at 32 bpp:
+76.5 -> `0x4c`); round 6's glue rounded ties up (correction, both units).
+
+### Level-slot sharing
+
+The two units share the twelve level slots. With either unit mipmapped, or with different minification and
+magnification filters ("full"), unit 0 reserves slots 0..a and unit 1 slots a+1..a+1+b, a and b the largest log2 side
+of each texture. When a + b > 10 both shrink: e = a + b - 9, each loses e / 2, and for odd e the larger loses one more
+(neither when equal): 256 + 16 -> (6, 3), 64 + 64 -> (5, 5), 256 + 256 -> (5, 5). The smallest levels beyond a shrunk
+chain are not placed, as the vendor drops them. Otherwise unit 0 takes slot 0 and unit 1 slot 1.
+`gpuhist_trident_xp_unit_slots` (builder) and the verifier's own copy reproduce all 81 pairs and the full layouts.
+
+### Filter quirk
+
+Of the 144 filter pairs captured, when unit 1 minifies GL_NEAREST without a mip filter and magnifies GL_LINEAR the ICD
+also sets the minify-linear bits 0x90000 in both units' filter words. The builder copies it (vendor words); the glue
+leaves that pair to Mesa (`gpuhist_trident_xp_filter_quirk`), because the chip would then minify both units linearly
+where GL asks for nearest (exact-chip item 28).
+
+### Unit 1 alone
+
+With unit 0 disabled and unit 1 enabled the ICD programs unit 1 as the first stage, with its own texture and
+coordinates and one U/V pair. Upstream's vertex emitter places unit 1's coordinates in the TEX1 slot only, so CiukiOS
+draws that case with Mesa; units 2-7 do not exist on the XP.
+
+### Admission
+
+Builder (`trident_xp.c`): `gpuhist_trident_xp_texture_blocks`, records, strips, fans, lines (stippled, wide), points
+and the point grid with two units. Kernel verifier (`trident_xp_verify.c`): the enables must name exactly the units
+the stream's verified load set up; unit 1's combiner, format byte, alpha bit, filter, wrap, slot layout, level sizes
+and bases (inside the owner's texture heap) are checked; the draw word's bit 4 must match the format's second pair.
+Chip model: two GL stages (unit 0 then unit 1, table 3.18 each). Glue (`trident_span.c`, `trident_probe.c`): both
+textures resident at once in the owner's heap (if placing unit 1 empties the heap, unit 0 is placed again; if both do
+not fit, Mesa draws), upstream's TEX1 vertex (`tmu_source[1] = 1`).
+
 ## Execution in CiukiOS
 
 - Blade engine: copied register pairs, whole-stream verifier, record-ordered MMIO executor with the FIFO poll
@@ -608,6 +703,15 @@ image equals GL's; Mesa draws the other cases (exact-chip item 26).
 24. Round 7, XP wide points: the coverage of each one-pixel point command (the round-4 point rule).
 25. Round 7, XP wide lines: the vendor's asymmetric offsets on y-major lines, copied as sent.
 26. Round 7, XP BLEND on A8L8/I8: the fragment-alpha reading of the vendor's word (sent only where no alpha is read).
+
+27. Round 8, XP unit 1: the combiner's second-stage selector reading (0x82/0x84/0x42/0x44 as unit 0's 0x12/0x11/0x22/0x21
+    with the previous stage as the fragment), the 0x2d10 bit 19/26 meaning and the 0x2dd8 reciprocals (the chip model
+    samples by the level sizes).
+28. Round 8, XP filter quirk: what the engine does with both units' minify-linear bits for unit 1's GL_NEAREST /
+    GL_LINEAR pair (sent by the vendor, not by CiukiOS).
+29. Round 8, XP level slots: the engine's level selection inside a shrunk chain and the meaning of the last-slot fields
+    0x2d30/0x2d34 bits 31-28 (the chip model selects among the levels placed in the unit's own slots: unit 0's end at
+    unit 1's first slot).
 
 Documents only the owner could provide: Trident's CyberBlade XP/XP4/Blade3D programming manuals; a register
 trace of the vendor driver on a real 9880/8500/9910; the Windows 9x Blade display drivers (their pixel-format lists,

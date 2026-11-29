@@ -125,20 +125,23 @@ def decode_blade(words):
 # ------------------------------------------------------------------ XP engine
 XP_FMT_FIXED = 0x30000          # bits 17-16 set in every captured format word
 XP_FMT_Z, XP_FMT_W, XP_FMT_ARGB, XP_FMT_FOG, XP_FMT_TEX0 = 0x08000, 0x04000, 0x02000, 0x01000, 0x00c00
+XP_FMT_TEX1 = 0x00300           # round 8: the second U/V pair (GL_ARB_multitexture unit 1), after the first
 XP_PRIM = {0x00: 1, 0x10: 2, 0x20: 3}   # points, lines, triangles
 
 
 def xp_words_per_vertex(fmt):
-    """Vertex dwords for an XP primitive format word: X, Y, [Z], [W], [ARGB], [U, V]
-    (order observed in the round 2 captures).  Unknown bits are refused."""
+    """Vertex dwords for an XP primitive format word: X, Y, [Z], [W], [ARGB], [fog], [U, V], [U1, V1]
+    (order observed in the round 2 captures; round 8: the second pair).  Unknown bits are refused."""
     f = fmt & 0xfffff
-    known = XP_FMT_FIXED | XP_FMT_Z | XP_FMT_W | XP_FMT_ARGB | XP_FMT_FOG | XP_FMT_TEX0 | 0xf0
+    known = XP_FMT_FIXED | XP_FMT_Z | XP_FMT_W | XP_FMT_ARGB | XP_FMT_FOG | XP_FMT_TEX0 | XP_FMT_TEX1 | 0xf0
     if (f & ~known) or (f & XP_FMT_FIXED) != XP_FMT_FIXED or (f & 0xf0) not in XP_PRIM:
         raise DecodeError('unknown XP format bits %08x' % fmt)
-    if (f & XP_FMT_TEX0) not in (0, XP_FMT_TEX0):
+    if (f & XP_FMT_TEX0) not in (0, XP_FMT_TEX0) or (f & XP_FMT_TEX1) not in (0, XP_FMT_TEX1):
         raise DecodeError('partial texture field %08x' % fmt)
+    if f & XP_FMT_TEX1 and not f & XP_FMT_TEX0:
+        raise DecodeError('second U/V pair without the first %08x' % fmt)
     return 2 + bool(f & XP_FMT_Z) + bool(f & XP_FMT_W) + bool(f & XP_FMT_ARGB) + \
-        bool(f & XP_FMT_FOG) + (2 if f & XP_FMT_TEX0 else 0)
+        bool(f & XP_FMT_FOG) + (2 if f & XP_FMT_TEX0 else 0) + (2 if f & XP_FMT_TEX1 else 0)
 
 
 def xp_new_vertices(draw, fmt):

@@ -639,7 +639,8 @@ static void round5_texture(void)
         /* an 8 x 4 texture once over a 32 x 16 rectangle (two triangles): texel (x / 4, y / 4) per pixel */
         const struct gpuhist_trident_vertex v0[3] = {{0, 0, 0, frag}, {32, 0, 0, frag}, {0, 16, 0, frag}};
         const struct gpuhist_trident_vertex v1[3] = {{32, 0, 0, frag}, {32, 16, 0, frag}, {0, 16, 0, frag}};
-        const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}}, c1[3] = {{1, 1, 0}, {1, 1, 1}, {1, 0, 1}};
+        const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0, 0, 0}, {1, 1, 0, 0, 0}, {1, 0, 1, 0, 0}},
+            c1[3] = {{1, 1, 0, 0, 0}, {1, 1, 1, 0, 0}, {1, 0, 1, 0, 0}};
         int k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, tx, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
         if (!admitted) { assert(k == -EINVAL); continue; }
         assert(k == 12 + 104 + 2 + 3 * 6);
@@ -691,7 +692,7 @@ static void round5_texture(void)
         struct gpuhist_trident_binding b = tex_binding(2);
         const float size = mag ? 16.f : 4.f;
         const struct gpuhist_trident_vertex v[3] = {{0, 0, 0, 0xffffffffu}, {2 * size, 0, 0, 0xffffffffu}, {0, 2 * size, 0, 0xffffffffu}};
-        const struct gpuhist_trident_xp_texcoord c[3] = {{1, 0, 0}, {1, 2, 0}, {1, 0, 2}};
+        const struct gpuhist_trident_xp_texcoord c[3] = {{1, 0, 0, 0, 0}, {1, 2, 0, 0, 0}, {1, 0, 2, 0, 0}};
         int k = gpuhist_trident_xp_tex_words(&t, &st, v, c, NULL, tx, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
         assert(k > 0 && !gpuhist_trident_xp_verify(&b, tx, (unsigned)k));
         reset_model(); put_levels(&st.tex);
@@ -712,7 +713,7 @@ static void round5_texture(void)
         struct gpuhist_trident_binding b = tex_binding(2);
         const struct gpuhist_trident_vertex v[5] = {{0, 0, 0, 0xffffffffu}, {0, 20, 0, 0xffffffffu}, {20, 0, 0, 0xffffffffu},
                                                     {20, 20, 0, 0xffffffffu}, {40, 0, 0, 0xffffffffu}};
-        const struct gpuhist_trident_xp_texcoord c[5] = {{1, 0, 0}, {1, 0, 1}, {1, 1, 0}, {1, 1, 1}, {1, 2, 0}};
+        const struct gpuhist_trident_xp_texcoord c[5] = {{1, 0, 0, 0, 0}, {1, 0, 1, 0, 0}, {1, 1, 0, 0, 0}, {1, 1, 1, 0, 0}, {1, 2, 0, 0, 0}};
         int k = gpuhist_trident_xp_tex_strip_words(&t, &st, v, c, NULL, 5, 0, tx, 1024);
         assert(k == 12 + 104 + 2 + 3 * 6 + 2 * 7 && !gpuhist_trident_xp_verify(&b, tx, (unsigned)k));
         reset_model(); put_levels(&st.tex);
@@ -738,7 +739,8 @@ static void round6(void)
     const uint32_t frag = 0xc0a06040u;
     const struct gpuhist_trident_vertex v0[3] = {{-.5f, -.5f, 0, frag}, {31.5f, -.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
     const struct gpuhist_trident_vertex v1[3] = {{31.5f, -.5f, 0, frag}, {31.5f, 15.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
-    const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}}, c1[3] = {{1, 1, 0}, {1, 1, 1}, {1, 0, 1}};
+    const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0, 0, 0}, {1, 1, 0, 0, 0}, {1, 0, 1, 0, 0}},
+        c1[3] = {{1, 1, 0, 0, 0}, {1, 1, 1, 0, 0}, {1, 0, 1, 0, 0}};
     /* 1. the texture load once: a quad as a full textured record and a resident one; the resident record alone, or
      *    after a stream that loaded nothing, is refused; the image equals the two full records' */
     {
@@ -857,7 +859,8 @@ static void round6(void)
         st.tex.clamp_s = cs; st.tex.clamp_t = ct;
         struct gpuhist_trident_target t = target(2, 2);
         struct gpuhist_trident_binding b = tex_binding(2);
-        const struct gpuhist_trident_xp_texcoord d0[3] = {{1, 0, 0}, {1, 2, 0}, {1, 0, 2}}, d1[3] = {{1, 2, 0}, {1, 2, 2}, {1, 0, 2}};
+        const struct gpuhist_trident_xp_texcoord d0[3] = {{1, 0, 0, 0, 0}, {1, 2, 0, 0, 0}, {1, 0, 2, 0, 0}},
+            d1[3] = {{1, 2, 0, 0, 0}, {1, 2, 2, 0, 0}, {1, 0, 2, 0, 0}};
         int k = gpuhist_trident_xp_tex_words(&t, &st, v0, d0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
         int k2 = gpuhist_trident_xp_tex_words(&t, &st, v1, d1, NULL, r6 + k, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
         assert(k > 0 && k2 == k && (r6[12 + 1] & 0xff) == (0x09u | cs << 1 | ct << 4));
@@ -955,7 +958,7 @@ static void round7(void)
         struct gpuhist_trident_xp_state st = {.texture = 1, .tex = make_tex(TRIDENT_XP_TEX_RGB565, TRIDENT_XP_ENV_REPLACE, 3, 2, 0)};
         /* 1. a textured line 0..32 on row 4, s 0 -> 1, t 0.6: texel (k / 4, 2) at pixel k */
         const struct gpuhist_trident_vertex l[2] = {{0, 4, 0, frag}, {32, 4, 0, frag}};
-        struct gpuhist_trident_xp_texcoord lc[2] = {{1, 0, .6f}, {1, 1, .6f}};
+        struct gpuhist_trident_xp_texcoord lc[2] = {{1, 0, .6f, 0, 0}, {1, 1, .6f, 0, 0}};
         int k = gpuhist_trident_xp_tex_prim_words(&t, &st, TRIDENT_XP_LINE, l, lc, NULL, r7, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
         assert(k == 12 + 104 + 2 + 2 * 6 && r7[12 + 104] == 0xffc36c10u && r7[12 + 105] == 0xffe88081u);
         assert(gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_LINE, l, NULL, r7m, 256) == -EINVAL);   /* no coords */
@@ -987,7 +990,7 @@ static void round7(void)
         if (cpp == 2) ++lines;
         /* 3. a textured point: s 0.3, t 0.6 -> texel (2, 2) */
         const struct gpuhist_trident_vertex pt = {10, 20, 0, frag};
-        const struct gpuhist_trident_xp_texcoord pc = {.5f, .3f, .6f};
+        const struct gpuhist_trident_xp_texcoord pc = {.5f, .3f, .6f, 0, 0};
         k = gpuhist_trident_xp_tex_prim_words(&t, &st, TRIDENT_XP_POINT, &pt, &pc, NULL, r7, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
         assert(k == 12 + 104 + 2 + 6 && r7[12 + 104] == 0xffc36c00u);
         assert(!gpuhist_trident_xp_verify(&b, r7, (unsigned)k));
@@ -1050,7 +1053,7 @@ static void round7(void)
         struct gpuhist_trident_target t = target(2, 2);
         struct gpuhist_trident_binding b = tex_binding(2);
         const struct gpuhist_trident_vertex v0[3] = {{-.5f, -.5f, 0, frag}, {31.5f, -.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
-        const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}};
+        const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0, 0, 0}, {1, 1, 0, 0, 0}, {1, 0, 1, 0, 0}};
         static const unsigned fmt[2] = {TRIDENT_XP_TEX_AL88, TRIDENT_XP_TEX_I8};
         static const uint32_t word[2] = {0x10002809u, 0x10003009u};
         for (unsigned i = 0; i < 2; ++i) {
@@ -1070,6 +1073,261 @@ static void round7(void)
            lines, points, refused, accepted);
 }
 
+
+/* ---- fx-tridentxp round 8 ----------------------------------------------------------------------------------- */
+/* GL_ARB_multitexture's second unit as the Blade XP ICD drives it (mtri:, mprim:, texdef: captures): two-unit blocks
+ * with the shared level slots, 0x2c04 bit 9, the second U/V pair, draw bit 4. */
+static uint32_t r8[8192], r8m[8192];
+/* A texture at heap offset `at` (levels packed, 16-byte aligned); returns the next free offset. */
+static unsigned place_tex(struct gpuhist_trident_xp_texture *x, unsigned at)
+{
+    for (unsigned l = 0; l < x->levels; ++l) {
+        x->base[l] = at;
+        const unsigned w = 1u << (x->log2_width > l ? x->log2_width - l : 0), h = 1u << (x->log2_height > l ? x->log2_height - l : 0);
+        at += (w * h * gpuhist_trident_xp_texel_bytes(x->format) + 15) & ~15u;
+    }
+    return at;
+}
+static void put_levels2(const struct gpuhist_trident_xp_texture *x, unsigned salt)
+{
+    const unsigned bpt = gpuhist_trident_xp_texel_bytes(x->format);
+    for (unsigned l = 0; l < x->levels; ++l) {
+        const unsigned lw = 1u << (x->log2_width > l ? x->log2_width - l : 0), lh = 1u << (x->log2_height > l ? x->log2_height - l : 0);
+        for (unsigned y = 0; y < lh; ++y) for (unsigned xx = 0; xx < lw; ++xx) {
+            const uint32_t v = texel_value(x->format, xx + salt, y, l + salt);
+            memcpy(model.vram + x->base[l] + (y * lw + xx) * bpt, &v, bpt);
+        }
+    }
+}
+static unsigned sweep8(const struct gpuhist_trident_binding *b, const struct gpuhist_trident_xp_state *st, unsigned n,
+                       unsigned cpp, unsigned *refused)
+{
+    unsigned accepted = 0;
+    assert(n <= sizeof(r8m) / 4 && !gpuhist_trident_xp_verify(b, r8, n));
+    for (unsigned i = 0; i < n; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
+        memcpy(r8m, r8, n * 4);
+        r8m[i] ^= 1u << bit;
+        int e = gpuhist_trident_xp_verify(b, r8m, n);
+        if (e) { assert(e == -EINVAL); ++*refused; continue; }
+        ++accepted;
+        reset_model(); put_levels2(&st->tex, 0); put_levels2(&st->tex1, 1);
+        assert(!submit(b, r8m, n) && !model.unsupported);
+        assert(outside_clean(cpp, cpp) && (!model.texels || (model.tex_lo >= TEXHEAP && model.tex_hi <= TEXHEAP + TEXBYTES)));
+    }
+    return accepted;
+}
+static int admitted1(unsigned format, unsigned env)
+{
+    return !(env == TRIDENT_XP_ENV_DECAL && format != TRIDENT_XP_TEX_ARGB4444 && format != TRIDENT_XP_TEX_RGB565 &&
+             format != TRIDENT_XP_TEX_ARGB1555) &&
+           !(format == TRIDENT_XP_TEX_A8 && (env == TRIDENT_XP_ENV_REPLACE || env == TRIDENT_XP_ENV_BLEND));
+}
+static void round8(void)
+{
+    unsigned refused = 0, accepted = 0, cases = 0, layouts = 0, prims = 0;
+    const uint32_t frag = 0xc0a06040u;
+    /* 1. every admitted unit-1 environment x format over a MODULATE 4444 unit 0: GL's two stages (table 3.18 twice, the
+     *    first stage's result as the second's fragment colour) on the chip model, 16 and 32 bpp */
+    static const unsigned envs[4] = {TRIDENT_XP_ENV_MODULATE, TRIDENT_XP_ENV_DECAL, TRIDENT_XP_ENV_REPLACE, TRIDENT_XP_ENV_BLEND};
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2)
+        for (unsigned format = 0; format < TRIDENT_XP_TEX_FORMATS; ++format) for (unsigned e = 0; e < 4; ++e) {
+            const unsigned env = envs[e];
+            struct gpuhist_trident_xp_state st = {.texture = 1, .texture1 = 1,
+                .tex = make_tex(TRIDENT_XP_TEX_ARGB4444, TRIDENT_XP_ENV_MODULATE, 3, 2, 0)};
+            st.tex1 = (struct gpuhist_trident_xp_texture){.format = format, .env = env, .log2_width = 2, .log2_height = 2,
+                                                          .levels = 1};
+            place_tex(&st.tex1, TEXHEAP + 0x1000);
+            struct gpuhist_trident_target t = target(cpp, cpp);
+            struct gpuhist_trident_binding b = tex_binding(cpp);
+            /* unit 0: an 8 x 4 texture once over 32 x 16 (texel x / 4, y / 4); unit 1: 4 x 4 twice (texel x / 4 % 4, y / 4) */
+            const struct gpuhist_trident_vertex v0[3] = {{-.5f, -.5f, 0, frag}, {31.5f, -.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
+            const struct gpuhist_trident_vertex v1[3] = {{31.5f, -.5f, 0, frag}, {31.5f, 15.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
+            const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0, 0, 0}, {1, 1, 0, 2, 0}, {1, 0, 1, 0, 1}};
+            const struct gpuhist_trident_xp_texcoord c1[3] = {{1, 1, 0, 2, 0}, {1, 1, 1, 2, 1}, {1, 0, 1, 0, 1}};
+            int k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, r8, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+            if (!admitted1(format, env)) { assert(k == -EINVAL); continue; }
+            assert(k == 12 + 104 + 2 + 3 * 8 && (r8[11] & 0x700u) == 0x700u && r8[12 + 104] == 0xffc36f20u &&
+                   r8[12 + 105] == 0xffe08091u);
+            struct gpuhist_trident_xp_state rs = st; rs.texture_resident = 1;
+            int k2 = gpuhist_trident_xp_tex_words(&t, &rs, v1, c1, NULL, r8 + k, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+            assert(k2 == k - 104);
+            const unsigned n = (unsigned)(k + k2);
+            assert(!gpuhist_trident_xp_verify(&b, r8, n));
+            reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+            assert(!submit(&b, r8, n) && model.triangles == 2 && model.texels1 > 400 && !model.unsupported);
+            assert(model.tex_lo >= TEXHEAP && model.tex_hi <= TEXHEAP + 0x1000 + 16 * gpuhist_trident_xp_texel_bytes(format));
+            for (unsigned y = 1; y < 15; y += 3) for (unsigned x = 1; x < 31; x += 3) {
+                const uint32_t s0 = gl_env(TRIDENT_XP_TEX_ARGB4444, TRIDENT_XP_ENV_MODULATE,
+                                           texel_value(TRIDENT_XP_TEX_ARGB4444, x / 4, y / 4, 0), frag);
+                uint32_t want;
+                const uint32_t t1 = texel_value(format, (x / 4) % 4 + 1, y / 4, 1);
+                if (env == TRIDENT_XP_ENV_BLEND) {
+                    /* C = Cp (1 - Ct) + Cc Ct with Cc = 0 (both units' colour 0, as the glue requires them equal) */
+                    const uint32_t m1 = gl_env(format, TRIDENT_XP_ENV_MODULATE, t1, s0);
+                    unsigned o[4];
+                    o[0] = m1 >> 24;
+                    for (unsigned q = 1; q < 4; ++q) {
+                        const unsigned tt = format == TRIDENT_XP_TEX_RGB565 || format == TRIDENT_XP_TEX_ARGB4444 ||
+                                            format == TRIDENT_XP_TEX_ARGB1555 ?
+                            gl_env(format, TRIDENT_XP_ENV_REPLACE, t1, 0) >> (24 - 8 * q) & 255 :
+                            gl_env(format, TRIDENT_XP_ENV_REPLACE, t1, 0xff000000u) >> (24 - 8 * q) & 255;
+                        o[q] = ((s0 >> (24 - 8 * q) & 255) * (255 - tt) + 127) / 255;
+                    }
+                    if (format == TRIDENT_XP_TEX_AL88 || format == TRIDENT_XP_TEX_I8) o[0] = s0 >> 24;   /* the vendor's alpha */
+                    want = o[0] << 24 | o[1] << 16 | o[2] << 8 | o[3];
+                } else want = gl_env(format, env, t1, s0);
+                const uint32_t got = pixel(cpp, FRONT, x, y);
+                if (cpp == 4)
+                    for (unsigned sh = 0; sh < 32; sh += 8) assert(abs((int)(want >> sh & 255) - (int)(got >> sh & 255)) <= 3);
+                else {
+                    const int r = (int)(got >> 11) * 255 / 31, g = (int)(got >> 5 & 63) * 255 / 63, bb = (int)(got & 31) * 255 / 31;
+                    assert(abs(r - (int)(want >> 16 & 255)) <= 10 && abs(g - (int)(want >> 8 & 255)) <= 6 &&
+                           abs(bb - (int)(want & 255)) <= 10);
+                }
+            }
+            ++cases;
+            /* refusals: unit 1's level outside the heap, its triple changed, enables without bit 9, the blocks of one unit
+             * under two-unit enables, a two-unit record without blocks after a one-unit load */
+            memcpy(r8m, r8, n * 4); r8m[12 + 2 * 11 + 1] = TEXHEAP + TEXBYTES;            /* 0x2d54: unit 1's base */
+            assert(gpuhist_trident_xp_verify(&b, r8m, n) == -EINVAL);
+            memcpy(r8m, r8, n * 4); r8m[12 + 2 * 46 + 1] ^= 0x100u;                       /* 0x2d14 */
+            assert(gpuhist_trident_xp_verify(&b, r8m, n) == -EINVAL);
+            memcpy(r8m, r8, n * 4); r8m[11] &= ~0x200u;                                   /* 0x2c04 bit 9 */
+            assert(gpuhist_trident_xp_verify(&b, r8m, n) == -EINVAL);
+            if (format == TRIDENT_XP_TEX_RGB565 && env == TRIDENT_XP_ENV_MODULATE) {
+                struct gpuhist_trident_xp_state one = st; one.texture1 = 0;
+                int k1 = gpuhist_trident_xp_tex_words(&t, &one, v0, c0, NULL, r8m, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+                assert(k1 == 12 + 104 + 2 + 3 * 6 && !gpuhist_trident_xp_verify(&b, r8m, (unsigned)k1));
+                r8m[11] |= 0x200u;                                                        /* one-unit blocks, bit 9 */
+                assert(gpuhist_trident_xp_verify(&b, r8m, (unsigned)k1) == -EINVAL);
+                r8m[11] &= ~0x200u;
+                memcpy(r8m + k1, r8 + k, (size_t)k2 * 4);                                  /* then a resident two-unit record */
+                assert(gpuhist_trident_xp_verify(&b, r8m, (unsigned)(k1 + k2)) == -EINVAL);
+                accepted += sweep8(&b, &st, (unsigned)k, cpp, &refused);                  /* the textured record */
+            }
+        }
+    /* 2. the shared slots: unit 0 and unit 1 mipmapped (16x16 + 8x8: offset 5), the vendor's shrink (64x64 + 64x64: six
+     *    levels each), the non-mip full layout (unit 1 GL_LINEAR minification), the quirk pair (verifier admits it) */
+    {
+        struct { unsigned lw0, mip0, minl0, lw1, mip1, minl1, magl1, offset, keep0, keep1; } L[] = {
+            {4, 1, 0, 3, 1, 0, 0, 5, 5, 4}, {6, 2, 1, 6, 2, 1, 0, 6, 6, 6}, {4, 0, 0, 3, 0, 1, 0, 5, 1, 1},
+            {4, 0, 0, 3, 0, 0, 1, 5, 1, 1}, {2, 0, 0, 2, 0, 0, 0, 1, 1, 1}, {6, 1, 0, 5, 1, 0, 0, 6, 6, 5}};
+        for (unsigned i = 0; i < sizeof(L) / sizeof(*L); ++i) {
+            struct gpuhist_trident_xp_state st = {.texture = 1, .texture1 = 1};
+            st.tex = (struct gpuhist_trident_xp_texture){.format = TRIDENT_XP_TEX_RGB565, .env = TRIDENT_XP_ENV_REPLACE,
+                .log2_width = L[i].lw0, .log2_height = L[i].lw0, .levels = L[i].mip0 ? L[i].lw0 + 1 : 1, .mipmap = L[i].mip0,
+                .minify_linear = L[i].minl0};
+            st.tex1 = (struct gpuhist_trident_xp_texture){.format = TRIDENT_XP_TEX_L8, .env = TRIDENT_XP_ENV_MODULATE,
+                .log2_width = L[i].lw1, .log2_height = L[i].lw1, .levels = L[i].mip1 ? L[i].lw1 + 1 : 1, .mipmap = L[i].mip1,
+                .minify_linear = L[i].minl1, .magnify_linear = L[i].magl1};
+            place_tex(&st.tex1, place_tex(&st.tex, TEXHEAP));
+            struct gpuhist_trident_xp_slots s;
+            assert(!gpuhist_trident_xp_unit_slots(&st.tex, &st.tex1, &s) && s.offset == L[i].offset &&
+                   s.keep0 == L[i].keep0 && s.keep1 == L[i].keep1);
+            struct gpuhist_trident_target t = target(2, 2);
+            struct gpuhist_trident_binding b = tex_binding(2);
+            /* minified 4:1 on both units (s, t 0..4 over 16 pixels on a 16-texel side) */
+            const struct gpuhist_trident_vertex v[3] = {{-.5f, -.5f, 0, frag}, {31.5f, -.5f, 0, frag}, {-.5f, 31.5f, 0, frag}};
+            const float r0 = (float)(1u << L[i].lw0) / 8.f, r1 = (float)(1u << L[i].lw1) / 8.f;
+            const struct gpuhist_trident_xp_texcoord c[3] = {{1, 0, 0, 0, 0}, {1, r0, 0, r1, 0}, {1, 0, r0, 0, r1}};
+            int k = gpuhist_trident_xp_tex_words(&t, &st, v, c, NULL, r8, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+            assert(k > 0 && !gpuhist_trident_xp_verify(&b, r8, (unsigned)k));
+            assert((r8[12 + 2 * 9 + 1] >> 24) == L[i].offset);                             /* 0x2d38 */
+            reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+            assert(!submit(&b, r8, (unsigned)k) && model.texels1 && !model.unsupported);
+            assert(model.tex_lo >= TEXHEAP && model.tex_hi <= TEXHEAP + TEXBYTES);
+            /* every slot outside the layout empty; a unit-1 level moved one slot: refused */
+            memcpy(r8m, r8, (size_t)k * 4);
+            const unsigned last = L[i].offset + L[i].keep1;
+            if (last < 12) {
+                r8m[12 + 2 * (10 + last) + 1] = r8m[12 + 2 * (10 + last - 1) + 1];
+                assert(gpuhist_trident_xp_verify(&b, r8m, (unsigned)k) == -EINVAL);
+            }
+            memcpy(r8m, r8, (size_t)k * 4); r8m[12 + 2 * 9 + 1] += 1u << 24;              /* offset + 1 */
+            assert(gpuhist_trident_xp_verify(&b, r8m, (unsigned)k) == -EINVAL);
+            if (L[i].magl1 && !L[i].minl1) {   /* the quirk pair: 0x90000 in both filters, as the vendor */
+                assert((r8[12 + 2 * 8 + 1] & 0x90000u) == 0x90000u && (r8[12 + 2 * 48 + 1] & 0x90000u) == 0x90000u);
+                memcpy(r8m, r8, (size_t)k * 4); r8m[12 + 2 * 48 + 1] &= ~0x90000u;         /* the literal pair: never sent */
+                assert(gpuhist_trident_xp_verify(&b, r8m, (unsigned)k) == -EINVAL);
+            }
+            if (i == 1) accepted += sweep8(&b, &st, (unsigned)k, 2, &refused);
+            ++layouts;
+        }
+    }
+    /* 3. strips, fans, lines, stippled lines, points and the point grid with both units; refusals of a unit 1 without
+     *    unit 0, of one-pair continuations */
+    {
+        struct gpuhist_trident_target t = target(2, 2);
+        struct gpuhist_trident_binding b = tex_binding(2);
+        struct gpuhist_trident_xp_state st = {.texture = 1, .texture1 = 1,
+            .tex = make_tex(TRIDENT_XP_TEX_RGB565, TRIDENT_XP_ENV_REPLACE, 2, 2, 0)};
+        st.tex1 = (struct gpuhist_trident_xp_texture){.format = TRIDENT_XP_TEX_L8, .env = TRIDENT_XP_ENV_MODULATE,
+                                                      .log2_width = 2, .log2_height = 2, .levels = 1};
+        place_tex(&st.tex1, TEXHEAP + 0x1000);
+        const struct gpuhist_trident_vertex v[5] = {{0, 0, 0, frag}, {0, 20, 0, frag}, {20, 0, 0, frag}, {20, 20, 0, frag},
+                                                    {40, 0, 0, frag}};
+        const struct gpuhist_trident_xp_texcoord c[5] = {{1, 0, 0, 0, 0}, {1, 0, 1, 0, 2}, {1, 1, 0, 2, 0}, {1, 1, 1, 2, 2},
+                                                         {1, 2, 0, 4, 0}};
+        for (unsigned fan = 0; fan < 2; ++fan) {
+            int k = gpuhist_trident_xp_tex_strip_words(&t, &st, v, c, NULL, 5, fan, r8, 1024);
+            assert(k == 12 + 104 + 2 + 3 * 8 + 2 * 9 && !gpuhist_trident_xp_verify(&b, r8, (unsigned)k));
+            assert(r8[12 + 104 + 2 + 24] == (fan ? 0xffe03891u : 0xffe07091u));
+            reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+            assert(!submit(&b, r8, (unsigned)k) && model.triangles == 3 && model.continuations == 2 && model.texels1 > 300);
+            memcpy(r8m, r8, (size_t)k * 4); r8m[12 + 104 + 2 + 24] &= ~0x10u;              /* continuation without bit 4 */
+            assert(gpuhist_trident_xp_verify(&b, r8m, (unsigned)k) == -EINVAL);
+            if (!fan) accepted += sweep8(&b, &st, (unsigned)k, 2, &refused);
+            ++prims;
+        }
+        /* a line (texel per pixel from both units), a stippled line, a point, a 3 x 3 grid */
+        const struct gpuhist_trident_vertex l[2] = {{0, 4, 0, frag}, {32, 4, 0, frag}};
+        const struct gpuhist_trident_xp_texcoord lc[2] = {{1, 0, .6f, 0, .1f}, {1, 1, .6f, 2, .1f}};
+        int k = gpuhist_trident_xp_tex_prim_words(&t, &st, TRIDENT_XP_LINE, l, lc, NULL, r8, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k == 12 + 104 + 2 + 2 * 8 && r8[12 + 104] == 0xffc36f10u && r8[12 + 105] == 0xffe88091u);
+        assert(!gpuhist_trident_xp_verify(&b, r8, (unsigned)k));
+        reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+        assert(!submit(&b, r8, (unsigned)k) && model.lines == 1 && model.texels1 == 32);
+        for (unsigned x = 0; x < 32; x += 5) {   /* REPLACE 565 then MODULATE by L8: the texel colour times the luminance */
+            const uint32_t s0 = gl_env(TRIDENT_XP_TEX_RGB565, TRIDENT_XP_ENV_REPLACE, texel_value(TRIDENT_XP_TEX_RGB565, x / 8, 2, 0), frag);
+            const uint32_t want = gl_env(TRIDENT_XP_TEX_L8, TRIDENT_XP_ENV_MODULATE, texel_value(TRIDENT_XP_TEX_L8, (x / 4) % 4 + 1, 0, 1), s0);
+            const uint32_t got = pixel(2, FRONT, x, 4);
+            assert(abs((int)(got >> 11) * 255 / 31 - (int)(want >> 16 & 255)) <= 10);
+        }
+        ++prims;
+        struct gpuhist_trident_xp_state ss = st;
+        ss.line_stipple = 1; ss.stipple_reset = 1; ss.stipple_factor = 1; ss.stipple_pattern = 0x00ff;
+        k = gpuhist_trident_xp_tex_prim_words(&t, &ss, TRIDENT_XP_LINE, l, lc, NULL, r8, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k > 0 && r8[k - 17] == 0xfff88091u && !gpuhist_trident_xp_verify(&b, r8, (unsigned)k));
+        reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+        assert(!submit(&b, r8, (unsigned)k) && model.stipple_skips == 16 && model.texels1 == 16);
+        ++prims;
+        const struct gpuhist_trident_vertex pt = {10, 20, 0, frag};
+        const struct gpuhist_trident_xp_texcoord pc = {.5f, .3f, .6f, .9f, .1f};
+        k = gpuhist_trident_xp_tex_prim_words(&t, &st, TRIDENT_XP_POINT, &pt, &pc, NULL, r8, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k == 12 + 104 + 2 + 8 && r8[12 + 104] == 0xffc36f00u && !gpuhist_trident_xp_verify(&b, r8, (unsigned)k));
+        reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+        assert(!submit(&b, r8, (unsigned)k) && model.points == 1 && model.texels1 == 1);
+        ++prims;
+        k = gpuhist_trident_xp_point_grid_words(&t, &st, &pt, &pc, NULL, 3, r8, GPUHIST_TRIDENT_XP_POINT_GRID_MAX);
+        assert(k == 12 + 104 + 9 * 10 && !gpuhist_trident_xp_verify(&b, r8, (unsigned)k));
+        reset_model(); put_levels2(&st.tex, 0); put_levels2(&st.tex1, 1);
+        assert(!submit(&b, r8, (unsigned)k) && model.points == 9 && model.texels1 == 9);
+        ++prims;
+        /* refusals by the builder: unit 1 without unit 0, a NaN unit-1 coordinate, an untextured call with unit 1 */
+        struct gpuhist_trident_xp_state no0 = st; no0.texture = 0;
+        assert(gpuhist_trident_xp_tex_prim_words(&t, &no0, TRIDENT_XP_POINT, &pt, &pc, NULL, r8m, 512) == -EINVAL);
+        assert(gpuhist_trident_xp_prim_words(&t, &no0, TRIDENT_XP_POINT, &pt, NULL, r8m, 512) == -EINVAL);
+        struct gpuhist_trident_xp_texcoord bad = pc; bad.v1 = NAN;
+        assert(gpuhist_trident_xp_tex_prim_words(&t, &st, TRIDENT_XP_POINT, &pt, &bad, NULL, r8m, 512) == -EINVAL);
+        struct gpuhist_trident_xp_state a8 = st; a8.tex1.format = TRIDENT_XP_TEX_A8; a8.tex1.env = TRIDENT_XP_ENV_REPLACE;
+        assert(gpuhist_trident_xp_tex_prim_words(&t, &a8, TRIDENT_XP_POINT, &pt, &pc, NULL, r8m, 512) == -EINVAL);
+    }
+    printf("XP round 8 (unit 1): %u environment x format x depth cases = GL's two stages on the chip model, %u slot layouts "
+           "(mip + mip, the vendor's shrink, non-mip full, the filter quirk pair), %u two-unit primitives (strip, fan, line, "
+           "stippled line, point, grid); sweep %u refused / %u accepted with writes in the planes and texel reads in the "
+           "heap PASS\n", cases, layouts, prims, refused, accepted);
+}
+
 int main(void)
 {
     model.vram = calloc(1, VRAM);
@@ -1085,6 +1343,7 @@ int main(void)
     round5_texture();
     round6();
     round7();
+    round8();
     free(model.vram);
     return 0;
 }

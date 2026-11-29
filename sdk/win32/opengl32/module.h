@@ -28,9 +28,10 @@
  * names the DLL and the OPEN is repeated through it (mesa.c reselect). */
 #define GL_MODULE_FAMILY_RIVA128 16u
 /* fx-gpuhist round 20: the S3 ViRGE/Trio3D (5631), the kernel's private DRM driver 20 (s3v_3d_drm.h
- * S3V_DRM_DRIVER_ID; 16 Riva 128, 17 Trident, 18 SiS 315, 19 i740, 20 ViRGE: round 19 decision 3), served by the
- * original Mesa 6.5.3 s3v client in ciukigl-s3v.dll (sdk/mesa-historical/s3v_module.c). Selected exactly like the
- * Riva 128: the classic adapter refuses family 20, gl_module_dll names the DLL and the OPEN is repeated through it. */
+ * S3V_DRM_DRIVER_ID; 16 Riva 128, 17 Trident, 18 SiS 315, 19 i740, 20 ViRGE: round 19 decision 3; the Trident
+ * became 21, below), served by the original Mesa 6.5.3 s3v client in ciukigl-s3v.dll (sdk/mesa-historical/
+ * s3v_module.c). Selected exactly like the Riva 128: the classic adapter refuses family 20, gl_module_dll names the DLL
+ * and the OPEN is repeated through it. */
 #define GL_MODULE_FAMILY_S3V 20u
 /* fx-tridentxp round 3: every Trident 3D chip (Blade engine 9880/8400/8420/8500/8520/8600/8620, XP engine
  * 9910/8820), the kernel's private DRM driver 21 (trident_3d_drm.h TRIDENT_DRM_DRIVER_ID; the round-19 number 17
@@ -64,7 +65,9 @@ int gl_module_family_555(uint32_t family);
  * present_window (SiS 300 (3) and Unichrome (5) present windows too, but their 3D owners qualify on 32 bpp desktops
  * only, so they are not listed here), and the Gallium families R300, NV30, SVGA, i915 (11-14) through the shared
  * linuxdrm adapter's present_window. Not listed: the Voodoo board (15, full screen through its pass-through by
- * design), softpipe, and the other lanes' Trident (17), SiS 315 (18), i740 (19). */
+ * design), softpipe, and the other lanes' SiS 315 (17), i740 (19). fx-tridentxp round 8: the Trident (21) too, through
+ * its owner's present_window (trident_3d_drm.c tri_present_window); its 16-bit buffers are R5G6B5 and its open refuses
+ * a 5:5:5 desktop (until fx-gpuhist round 25's 5:6:5 -> 5:5:5 conversion is merged). */
 #define GL_MODULE_FAMILY_MGA 2u
 #define GL_MODULE_FAMILY_SIS 3u
 #define GL_MODULE_FAMILY_I810 4u

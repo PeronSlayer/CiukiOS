@@ -61,17 +61,18 @@ static void xp_texture_mark(const tridentContextPtr t, const struct gpuhist_trid
                             struct gpuhist_trident_xp_state *st)
 {
     uint32_t block[GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS];
+    /* round 8: the blocks of both units when unit 1 is on (one load sets up both, mtri:) */
     st->texture_resident = st->texture && t->gpuhist_xptex_valid && t->gpuhist_xptex_flushes == sink->flushes &&
-        gpuhist_trident_xp_texture_block(&st->tex, block, GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS) ==
-            (int)GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS &&
+        gpuhist_trident_xp_texture_blocks(&st->tex, st->texture1 ? &st->tex1 : NULL, block,
+                                          GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS) == (int)GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS &&
         !memcmp(t->gpuhist_xptex_words, block, sizeof(block));
 }
 static void xp_texture_sent(tridentContextPtr t, const struct gpuhist_trident_capture *sink,
                             const struct gpuhist_trident_xp_state *st)
 {
     if (st->texture_resident) return;
-    t->gpuhist_xptex_valid = gpuhist_trident_xp_texture_block(&st->tex, t->gpuhist_xptex_words,
-                                                              GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS) ==
+    t->gpuhist_xptex_valid = gpuhist_trident_xp_texture_blocks(&st->tex, st->texture1 ? &st->tex1 : NULL,
+                                                               t->gpuhist_xptex_words, GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS) ==
                              (int)GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS;
     t->gpuhist_xptex_flushes = sink->flushes;
 }
@@ -133,8 +134,8 @@ static void application_primitive_kind(tridentContextPtr t,
     if ((xp_dma && t->glCtx && gpuhist_trident_xp_scene_state(t, &xp_st)) ||
         (xp_dma && xp_st.fog && !fog_vertices_ready(t)) ||
         /* round 5: XP texture from the TEX0 vertex (x, y, z, w, colour, specular, u0, v0); round 7: lines and
-         * points too (tline:, tpoint:) */
-        (xp_dma && xp_st.texture && t->vertex_format != 3) ||
+         * points too (tline:, tpoint:); round 8: two units from upstream's TEX1 vertex (format 4: .. u0, v0, u1, v1) */
+        (xp_dma && xp_st.texture && t->vertex_format != (xp_st.texture1 ? 4 : 3)) ||
         /* round 6: the Blade RE draws textured lines and points (tline:, tpoint:) from the TEX0 vertex */
         (kind != PRIM_FILL && !xp_dma && !(i1 && !scene_error && (!scene.texture || t->vertex_format == 3)))) {
         fallback_kind(t, input, vertices, kind);
@@ -323,7 +324,9 @@ static void application_primitive_kind(tridentContextPtr t,
              * gives them (C:persp, tex:) */
             if (gpuhist_trident_xp_texture_resident(t, &xp_st)) { fallback_kind(t, input, vertices, kind); return; }
             for (unsigned i = 0; i < vertices; ++i)
-                tc[i] = (struct gpuhist_trident_xp_texcoord){input[i]->v.w, input[i]->v.u0, input[i]->v.v0};
+                tc[i] = (struct gpuhist_trident_xp_texcoord){input[i]->v.w, input[i]->v.u0, input[i]->v.v0,
+                                                             xp_st.texture1 ? input[i]->v.u1 : 0.f,
+                                                             xp_st.texture1 ? input[i]->v.v1 : 0.f};
         }
         if (xp_dma && kind == PRIM_FILL && t->glCtx->Polygon.StippleFlag) {
             /* round 4: the vendor's table 3 (C:stipple, pstip:), loaded once per submission and pattern */
@@ -578,7 +581,7 @@ static int application_strip(tridentContextPtr t, const tridentVertex *const in[
                               : t->vertex_format != 1 && t->vertex_format != 2)))
         return -1;
     if (xp && (gpuhist_trident_xp_scene_state(t, &xs) || (xs.fog && !fog_vertices_ready(t)) ||
-               (xs.texture && (t->vertex_format != 3 || gpuhist_trident_xp_texture_resident(t, &xs)))))
+               (xs.texture && (t->vertex_format != (xs.texture1 ? 4 : 3) || gpuhist_trident_xp_texture_resident(t, &xs)))))
         return -1;
     const unsigned buffer = ctx->DrawBuffer->_ColorDrawBufferMask[0];
     tridentScreenPtr s = t->tridentScreen;
@@ -615,11 +618,13 @@ static int application_strip(tridentContextPtr t, const tridentVertex *const in[
                                                z < 0 ? 0 : z > 1 ? 1 : z, in[i]->ui[colour_word]};
         if (i1 && ctx->Fog.Enabled) v[i].argb = blade_fogged(ctx, v[i].argb, vertex_fog(t, in[i]));
         fog[i] = xp && xs.fog ? (uint8_t)vertex_fog(t, in[i]) : 0;
-        if (xp && xs.texture) tc[i] = (struct gpuhist_trident_xp_texcoord){in[i]->v.w, in[i]->v.u0, in[i]->v.v0};
+        if (xp && xs.texture)
+            tc[i] = (struct gpuhist_trident_xp_texcoord){in[i]->v.w, in[i]->v.u0, in[i]->v.v0,
+                                                         xs.texture1 ? in[i]->v.u1 : 0.f, xs.texture1 ? in[i]->v.v1 : 0.f};
     }
     int count;
     if (xp) {
-        const unsigned need = GPUHIST_TRIDENT_XP_TEX_RECORD_MAX + (n - 3) * 9;
+        const unsigned need = GPUHIST_TRIDENT_XP_TEX_RECORD_MAX + (n - 3) * 11;   /* round 8: 10-word vertices */
         if (sink_room(sink, 0, need)) return -1;
         xp_texture_mark(t, sink, &xs);   /* round 6: the blocks once per texture state and submission */
         count = xs.texture ?

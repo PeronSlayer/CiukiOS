@@ -130,6 +130,11 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (a->token == CIUKI_DRM_DESKTOP_TOKEN) return -EOPNOTSUPP;
     e = trident_3d_query(&m);
     if (e) return e;
+    /* fx-tridentxp round 8 (lead decision 1): the 3D buffers are R5G6B5 at 16 bpp (trident_dri.c of the trident-0-0-2
+     * DRI branch, Mesa 6.5.3 trident_context.c), and nothing converts them to a 5:5:5 desktop yet (fx-gpuhist round
+     * 25 adds that copy). A 5:5:5 desktop is refused for the lease and the window alike, at QUERY too, so opengl32
+     * keeps the software provider (gl_module_window16 names this family for R5G6B5 desktops only). */
+    if (m.cpp == 2 && m.green != 6) return -EOPNOTSUPP;
     /* A lease is the whole screen; a window drawable's client asks for the windowed session explicitly and may be
      * smaller than the screen (a QUERY naming it plans it). */
     if (s->window_open || (a->kind == CIUKI_DRM_QUERY && a->resource == TRIDENT_DRM_OPEN_WINDOWED)) {

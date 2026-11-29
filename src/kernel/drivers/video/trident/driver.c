@@ -115,6 +115,7 @@ int trident_dri_describe(struct gpuhist_dri_physical *out)
         .device = p->device, .bus = p->bus, .slot = p->dev, .function = p->fn, .revision = p->revision};
     return 0;
 }
+unsigned trident_dri_green_bits(void) { return state.native.fb.green_size; }
 /* Original module access uses the SAME retained physical mapping. During
  * cleanup admission is closed, but the outer owner still retains its UC map
  * and leases even after registry generation loss. No new work is admitted
