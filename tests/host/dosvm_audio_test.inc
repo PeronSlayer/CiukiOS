@@ -39,7 +39,7 @@ static void dma16(struct dosvm *v, unsigned ch, uint32_t address, uint16_t words
 static struct dosvm *audio_vm_create(void)
 {
     struct dosvm *v = create(); CHECK(!dosvm_boot(v)); v->monitor.vif = false;
-    device_pic_reset(v, 1); device_out(v, 0x21, 0x7F); device_out(v, 0xA1, 0xFF); /* IRQ7 only */
+    device_pic_reset(v, 1); device_out(v, 0x21, 0xDF); device_out(v, 0xA1, 0xFF); /* IRQ5 only: the SB16's factory line (fx-sbirq5) */
     v->monitor.pic[0].irr = 0;
     return v;
 }
@@ -77,8 +77,8 @@ static void test_audio_detect(void)
     dsp(v, 0xD3); dsp(v, 0xD8); CHECK(dsp_read(v) == 0x00);
     dsp(v, 0xE3); { const char *c = "COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992."; while (*c) CHECK(dsp_read(v) == (uint8_t)*c++); CHECK(dsp_read(v) == 0); }
     CHECK(a_in(v, SB + 0xA) == 0); /* empty: last byte again */
-    /* BLASTER=A220 I7 D1 H5 T6 (CIUKIDOS environment) agrees with 80h/81h. */
-    CHECK(mixer_r(v, 0x80) == 0x04 && mixer_r(v, 0x81) == 0x22 && mixer_r(v, 0x82) == 0x20);
+    /* BLASTER=A220 I5 D1 H5 T6 (CIUKIDOS environment) agrees with 80h/81h (fx-sbirq5: 80h = 02h, IRQ 5). */
+    CHECK(mixer_r(v, 0x80) == 0x02 && mixer_r(v, 0x81) == 0x22 && mixer_r(v, 0x82) == 0x20);
     CHECK(mixer_r(v, 0x30) == 0xF8 && mixer_r(v, 0x31) == 0xF8 && mixer_r(v, 0x22) == 0xFF && mixer_r(v, 0x04) == 0xFF);
     CHECK(mixer_r(v, 0x3C) == 0x1F && mixer_r(v, 0x3D) == 0x15 && mixer_r(v, 0x3E) == 0x0B && mixer_r(v, 0x44) == 0x80);
     CHECK(mixer_r(v, 0x36) == 0xF8 && mixer_r(v, 0x28) == 0xFF && mixer_r(v, 0x0A) == 0);
@@ -88,14 +88,15 @@ static void test_audio_detect(void)
     mixer_w(v, 0x0A, 5); CHECK(mixer_r(v, 0x0A) == 5);
     uint32_t word = 0xE834; CHECK(!v86_io(&v->monitor, SB + 4, 2, true, &word) && mixer_r(v, 0x34) == 0xE8); /* index/data word idiom */
     struct dosvm_audio_info i = ainfo(v); CHECK(i.master[0] == 0x15 && i.master[1] == 0x0A && i.voice[0] == 31 && i.fm[0] == 29);
-    mixer_w(v, 0x00, 0); CHECK(mixer_r(v, 0x30) == 0xF8 && mixer_r(v, 0x34) == 0xF8 && mixer_r(v, 0x80) == 0x04);
+    mixer_w(v, 0x00, 0); CHECK(mixer_r(v, 0x30) == 0xF8 && mixer_r(v, 0x34) == 0xF8 && mixer_r(v, 0x80) == 0x02);
     mixer_w(v, 0x22, 0); mixer_w(v, 0x04, 0); mixer_w(v, 0x26, 0); mixer_w(v, 0x28, 0);
     CHECK(!mixer_r(v,0x30) && !mixer_r(v,0x32) && !mixer_r(v,0x34) && !mixer_r(v,0x36));
     mixer_w(v,0x00,0);
     unsigned bad = ainfo(v).unsupported;
     mixer_w(v, 0x80, 0x02); CHECK(v->audio.sb.irq == 5 && mixer_r(v, 0x80) == 0x02);
     mixer_w(v, 0x80, 0x06); CHECK(v->audio.sb.irq == 5 && ainfo(v).unsupported == bad + 1);
-    mixer_w(v, 0x80, 0x04);
+    mixer_w(v, 0x80, 0x04); CHECK(v->audio.sb.irq == 7 && mixer_r(v, 0x80) == 0x04);   /* a title may select the former default */
+    mixer_w(v, 0x80, 0x02); CHECK(v->audio.sb.irq == 5 && mixer_r(v, 0x80) == 0x02);
     mixer_w(v, 0x81, 0x41); CHECK(v->audio.sb.dma8 == 0 && v->audio.sb.dma16 == 6 && mixer_r(v, 0x81) == 0x41);
     mixer_w(v, 0x81, 0x02); CHECK(v->audio.sb.dma8 == 1 && v->audio.sb.dma16 == 1 && mixer_r(v, 0x81) == 0x02);
     mixer_w(v, 0x81, 0x60); CHECK(v->audio.sb.dma8 == 1 && ainfo(v).unsupported == bad + 2);
@@ -105,7 +106,7 @@ static void test_audio_detect(void)
     CHECK(a_in(v, SB + 7) == 0xFF && a_in(v, SB + 0xB) == 0xFF);
     uint32_t wide = 0; CHECK(!v86_io(&v->monitor, SB + 0xC, 2, false, &wide) && (wide & 0xFF) == 0x7F);
     /* The second VM's device is untouched by all of the above. */
-    CHECK(w->audio.sb.irq == 7 && w->audio.sb.mixer[0x30] == 0xF8 && !w->audio.sb.out_count && w->audio.sb.mixer[0x34] == 0xF8);
+    CHECK(w->audio.sb.irq == 5 && w->audio.sb.mixer[0x30] == 0xF8 && !w->audio.sb.out_count && w->audio.sb.mixer[0x34] == 0xF8);
     destroy(v, true); destroy(w, true); empty();
 }
 
@@ -124,7 +125,7 @@ static void test_audio_dma8_single(void)
     ms(1);
     struct dosvm_audio_info i = ainfo(v);
     CHECK(!i.active && i.boundaries == 1 && i.irq_edges == 1 && i.units == 4 && i.causes == 1);
-    CHECK((v->monitor.pic[0].irr & 0x80) && v86_irq_pending(&v->monitor) == 7);
+    CHECK((v->monitor.pic[0].irr & 0x20) && v86_irq_pending(&v->monitor) == 5);
     CHECK(a_in(v, 0x08) & 2); CHECK(!(a_in(v, 0x08) & 2)); /* TC bit clears on read */
     CHECK(v->audio.dma.ch[1].masked && v->audio.dma.ch[1].count == 0xFFFF);
     nsegs = 0; drain(v, token, 3);
@@ -133,16 +134,16 @@ static void test_audio_dma8_single(void)
     CHECK(segs[0].b.format == 0 && segs[0].b.start == 6); /* first frame completes 125 us = 6 frames in */
     const int16_t want[4] = {-32768, -16384, 16384, 32512};
     for (unsigned k = 0; k < 4; k++) CHECK(segs[0].pcm[k * 2] == want[k] && segs[0].pcm[k * 2 + 1] == want[k]);
-    CHECK(dosvm_pic_ack(&v->monitor) == 0x0F);
+    CHECK(dosvm_pic_ack(&v->monitor) == 0x0D);
     CHECK(mixer_r(v, 0x82) == 0x21);
     CHECK(a_in(v, SB + 0xE) == 0x7F && mixer_r(v, 0x82) == 0x20 && ainfo(v).services == 1);
     device_out(v, 0x20, 0x20);
-    dsp(v, 0xF3); CHECK(mixer_r(v, 0x82) == 0x22 && (v->monitor.pic[0].irr & 0x80) && ainfo(v).forced == 1);
+    dsp(v, 0xF3); CHECK(mixer_r(v, 0x82) == 0x22 && (v->monitor.pic[0].irr & 0x20) && ainfo(v).forced == 1);
     /* fx-dukeirq: the DSP line fell before INTA, so the 8259A's transparent
      * request latch drops the request (data sheet, Figure 9; VPICD_Clear_
      * Int_Request); an INTA now finds none: default IR7, no ISR bit. */
-    a_in(v, SB + 0xF); CHECK(mixer_r(v, 0x82) == 0x20 && !(v->monitor.pic[0].irr & 0x80));
-    CHECK(dosvm_pic_ack(&v->monitor) == 0x0F && !(v->monitor.pic[0].isr & 0x80)); device_out(v, 0x20, 0x20);
+    a_in(v, SB + 0xF); CHECK(mixer_r(v, 0x82) == 0x20 && !(v->monitor.pic[0].irr & 0x20));
+    CHECK(dosvm_pic_ack(&v->monitor) == 0x0F && !(v->monitor.pic[0].isr & 0x80)); device_out(v, 0x20, 0x20); /* the 8259's default vector base+7, whatever IRQ the card uses */
     ms(5); CHECK(ainfo(v).frames == 4); /* a stopped DSP produces nothing */
     unsigned bad = ainfo(v).unsupported;
     dsp(v, 0x20); CHECK(dsp_read(v) == 0x80 && ainfo(v).unsupported == bad + 1); /* direct ADC midpoint only */
@@ -152,7 +153,7 @@ static void test_audio_dma8_single(void)
     CHECK(!dosvm_audio_detach(key, token) && dosvm_audio_fetch(key, token, &segs[0].b, segs[0].pcm, 1) == -EINVAL);
     dma8(v, 1, 0xFFFFF0, 3, false); dsp(v, 0xD1); dsp(v, 0x14); dsp(v, 3); dsp(v, 0);
     ms(2); i = ainfo(v);
-    CHECK(!i.active && i.dma_faults == 1 && i.last_error == DOSVM_AUDIO_DMA_FAULT && i.boundaries == 1 && !(v->monitor.pic[0].irr & 0x80));
+    CHECK(!i.active && i.dma_faults == 1 && i.last_error == DOSVM_AUDIO_DMA_FAULT && i.boundaries == 1 && !(v->monitor.pic[0].irr & 0x20));
     CHECK(dosvm_valid(key) && i.frames == 4 && !i.discarded_frames);
     dsp_reset(v); CHECK(mixer_r(v, 0x82) == 0x20);
     /* A write-type channel (I/O to memory) is refused as a mode error. */
@@ -262,8 +263,8 @@ static void a_fill(struct a_guest *g, unsigned half, unsigned seq)
 static void a_service(struct a_guest *g)
 {
     struct dosvm *v = g->v;
-    for (unsigned guard = 0; guard < 64 && g->eligible && v86_irq_pending(&v->monitor) == 7; guard++) {
-        CHECK(dosvm_pic_ack(&v->monitor) == 0x0F);
+    for (unsigned guard = 0; guard < 64 && g->eligible && v86_irq_pending(&v->monitor) == 5; guard++) {
+        CHECK(dosvm_pic_ack(&v->monitor) == 0x0D);
         uint8_t status = mixer_r(v, 0x82);
         CHECK(status & (g->bits16 ? 2 : 1));
         g->serviced++;
@@ -309,7 +310,7 @@ static void test_audio_double_buffer(void)
     for (unsigned t = 0; t < 100; t++) { ms(1); drain(v, token, 512); }
     i = ainfo(v);
     CHECK(i.boundaries - before >= 33 && i.boundaries - before <= 35); /* 100 ms / 2.902 ms */
-    CHECK(i.irq_edges == edges + 1 && (v->monitor.pic[0].irr & 0x80) && !v->monitor.pic[0].isr && i.causes == 1 && !v->monitor.vif);
+    CHECK(i.irq_edges == edges + 1 && (v->monitor.pic[0].irr & 0x20) && !v->monitor.pic[0].isr && i.causes == 1 && !v->monitor.vif);
     CHECK(i.late >= 30 && i.stale_blocks >= 30 && (segs[3].b.flags & DOSVM_BLOCK_STALE) && (segs[3].b.flags & DOSVM_BLOCK_LATE));
     CHECK(segs[2].pcm[0] == ((int)a_refill_value(0) - 128) * 256); /* stale half replayed, as the card would */
     dsp_reset(v); v->monitor.pic[0].irr = 0;
@@ -325,29 +326,29 @@ static void test_audio_if_clear(void)
         uint8_t ring[160]; memset(ring, 0x90, sizeof(ring)); CHECK(!dosvm_write(v, 0x30000, ring, sizeof(ring)));
         dma8(v, 1, 0x30000, 159, true);
         dsp(v, 0x41); dsp(v, 0x1F); dsp(v, 0x40); dsp(v, 0x48); dsp(v, 79); dsp(v, 0); dsp(v, 0x1C); /* 10 ms blocks */
-        ms(10); CHECK(ainfo(v).boundaries == 1 && v86_irq_pending(&v->monitor) == 7);
+        ms(10); CHECK(ainfo(v).boundaries == 1 && v86_irq_pending(&v->monitor) == 5);
         if (variant == 1) device_out(v, 0x21, 0xFF);
-        if (variant == 2) { CHECK(dosvm_pic_ack(&v->monitor) == 0x0F); a_in(v, SB + 0xE); } /* ISR busy, no EOI */
+        if (variant == 2) { CHECK(dosvm_pic_ack(&v->monitor) == 0x0D); a_in(v, SB + 0xE); } /* ISR busy, no EOI */
         struct dosvm_audio_info b = ainfo(v); uint64_t pit = v->pit.edges;
         ms(100);
         struct dosvm_audio_info a = ainfo(v);
         CHECK(a.boundaries - b.boundaries == 10 && a.units - b.units == 800 && a.dsp_clock + 480 >= a.clock);
-        CHECK(a.late >= 9 && a.irq_edges == b.irq_edges + (variant == 2) && a.causes == 1 && (v->monitor.pic[0].irr & 0x80));
+        CHECK(a.late >= 9 && a.irq_edges == b.irq_edges + (variant == 2) && a.causes == 1 && (v->monitor.pic[0].irr & 0x20));
         CHECK(!v->monitor.vif && v->pit.edges > pit); /* time advances in the timer hook, IF stays clear */
-        CHECK(!v->monitor.stats.delivered[7]);
+        CHECK(!v->monitor.stats.delivered[5]);
         /* Eligibility: STI shadow defers, then exactly one delivery. */
-        if (variant == 1) device_out(v, 0x21, 0x7F);
+        if (variant == 1) device_out(v, 0x21, 0xDF);
         if (variant == 2) { CHECK(v86_irq_pending(&v->monitor) < 0); device_out(v, 0x20, 0x20); }
-        CHECK(v86_irq_pending(&v->monitor) == 7);
+        CHECK(v86_irq_pending(&v->monitor) == 5);
         struct v86_frame f = {0}; f.tf.cs = 0x200; f.tf.user_ss = 0x300; f.tf.user_esp = 0x100; f.tf.eflags = V86_VM | V86_IF | 2;
         v->monitor.vif = true; v->monitor.shadow = true;
         CHECK(v86_irq_deliver(&v->monitor, &f) == 0);
         v->monitor.shadow = false;
-        CHECK(v86_irq_deliver(&v->monitor, &f) == 1 && v->monitor.stats.last_vector == 0x0F && f.tf.cs == 0xF000);
-        CHECK(v86_irq_deliver(&v->monitor, &f) == 0 && v->monitor.stats.delivered[7] == 1); /* no inflation */
+        CHECK(v86_irq_deliver(&v->monitor, &f) == 1 && v->monitor.stats.last_vector == 0x0D && f.tf.cs == 0xF000);
+        CHECK(v86_irq_deliver(&v->monitor, &f) == 0 && v->monitor.stats.delivered[5] == 1); /* no inflation */
         a_in(v, SB + 0xE); device_out(v, 0x20, 0x20);
         CHECK(ainfo(v).services >= 1 && !(ainfo(v).causes & 1));
-        CHECK(!ainfo(w).boundaries && !ainfo(w).frames && !(w->monitor.pic[0].irr & 0x80)); /* other VM untouched */
+        CHECK(!ainfo(w).boundaries && !ainfo(w).frames && !(w->monitor.pic[0].irr & 0x20)); /* other VM untouched */
         dsp_reset(v); destroy(v, true); destroy(w, true); empty();
     }
 }
@@ -1062,7 +1063,7 @@ static void test_audio(void)
     dsp(busy,0x48); dsp(busy,63); dsp(busy,0); dsp(busy,0x1c);
     for (unsigned i=0;i<300;i++) {
         ms(1);
-        if (busy->audio.sb.irq_entry_pending) dosvm_audio_irq_enter(busy,7);
+        if (busy->audio.sb.irq_entry_pending) dosvm_audio_irq_enter(busy,5);
         a_service(&guest); nsegs=0; drain(busy,token,512);
     }
     CHECK(guest.serviced>=100 && busy->audio.sb.cadence.irq_entries>=100 &&

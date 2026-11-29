@@ -154,12 +154,12 @@ static void test_timer_mask_pacing(void)
         device_out(v, 0x43, 0x34); device_out(v, 0x40, 0xA9); device_out(v, 0x40, 4);
         perf_switch(v); timer_cpu(v, 1100); ms(2); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 1);
-        device_out(v, 0x21, 0x7F); device_out(v, 0x20, 0x20);
+        device_out(v, 0x21, 0xDF); device_out(v, 0x20, 0x20);
         timer_cpu(v, 20000); /* masked edges while IRQ0's handler is held */
         CHECK(v->pit.owed == 1 && v->pit_coalesced >= 18 && !(v->irq.owed & 1) && !(v->monitor.pic[0].irr & 1));
         dospic_iret(v, mode);
         /* Unmask/clock service/return alone cannot bypass completion. */
-        device_out(v, 0x21, 0x7E); dosvm_irq_release(v); step(v, 0x20, 0);
+        device_out(v, 0x21, 0xDE); dosvm_irq_release(v); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 1 && !(v->monitor.pic[0].irr & 1));
         perf_switch(0); ms(500); fake_tsc += 500000; perf_switch(v);
         dosvm_irq_release(v); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 1);
@@ -192,10 +192,10 @@ static void test_timer_timeline(void)
                 opl_w(v, 0x388, 0, 2, 0xFE); opl_w(v, 0x388, 0, 4, 1);
                 CHECK(!(a_in(v, 0x388) & 0xC0));
                 uint16_t before = pit_counter_latch(v);
-                unsigned sb_irqs = v->monitor.stats.delivered[7];
+                unsigned sb_irqs = v->monitor.stats.delivered[5];
                 /* fx-duke-t23: the 50 ms below now carry IRQ 0 edges; mask
-                 * IRQ 0 so this probe sees the DSP's IRQ 7 alone. */
-                device_out(v, 0x21, 0x7F);
+                 * IRQ 0 so this probe sees the DSP's IRQ 5 alone. */
+                device_out(v, 0x21, 0xDF);
                 dsp(v, 0xF2); /* DSP IRQ detection measured against PIT */
                 perf_switch(0); g_ticks += 50; fake_tsc += 50000;
                 host_clock_tick(); perf_switch(v);
@@ -211,10 +211,10 @@ static void test_timer_timeline(void)
                 /* DSP readiness/IRQ acknowledgement do not consume PIT
                  * time. Delivery works in the same six timer IRQ routes. */
                 step(v, 0x20, 0);
-                CHECK(dosvm_irq_held(v, 7) && v->monitor.stats.delivered[7] == sb_irqs + 1);
+                CHECK(dosvm_irq_held(v, 5) && v->monitor.stats.delivered[5] == sb_irqs + 1);
                 a_in(v, SB + 0xE); device_out(v, 0x20, 0x20); dospic_iret(v, mode);
                 CHECK(!v->audio.sb.causes && pit_counter_latch(v) == before);
-                device_out(v, 0x21, 0x7E); /* IRQ 0's masked edges coalesce, then follow */
+                device_out(v, 0x21, 0xDE); /* IRQ 0's masked edges coalesce, then follow */
             }
             timer_cpu(v, 200);
             /* fx-duke-t23: the oscillator follows wall time; the ISA cycles
@@ -257,7 +257,7 @@ static void test_timer_wall_phase(void)
     for (unsigned speed = 1; speed <= 50; speed *= speed == 1 ? 10 : 5) {
         struct dosvm *v = dospic_vm(0);
         v->started = true; v->ticks = g_ticks;
-        device_out(v, 0x21, 0x7F); /* compensation cannot depend on an ISR */
+        device_out(v, 0x21, 0xDF); /* compensation cannot depend on an ISR */
         device_out(v, 0x43, 0x34); device_out(v, 0x40, 0); device_out(v, 0x40, 0);
         uint32_t initial = v->bios_ticks;
         uint64_t combined = (uint64_t)initial * 65536u;

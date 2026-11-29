@@ -48,7 +48,7 @@ program's registration. Commercial game data is supplied by the user.
 DOS Box opens a windowed prompt on the unified CiukiDOS kernel. DOS graphics
 games start full screen by default. Alt+Enter switches between full screen
 and a window, with per-program choices remembered. Set game sound from the
-VM's BLASTER values (normally A220 I7 D1 H5 T6). Type `exit` to close the
+VM's BLASTER values (normally A220 I5 D1 H5 T6). Type `exit` to close the
 prompt. Close-on-exit batch windows stay open at PAUSE and other key waits
 until the command finishes; an early-ending program may leave a Finished window so its output
 can be read. Game inclusion does not guarantee every sound, gameplay or LAN

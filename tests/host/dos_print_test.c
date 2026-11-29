@@ -187,7 +187,7 @@ static void enhanced_ports(void)
     assert(!dosvm_print_flush(&vm,true) && slots[1].published && slots[1].size==7 && !memcmp(slots[1].data,"EPPWIDE",7));
     reset();
     port_at(0,0x402,true,0xe0); assert(port_at(0,0x400,false,0)==0x10 && port_at(0,0x401,false,0)==0x0b);
-    port_at(1,0x402,true,0xe0); assert(port_at(1,0x401,false,0)==0x38);
+    port_at(1,0x402,true,0xe0); assert(port_at(1,0x401,false,0)==0x00); /* fx-sbirq5: IRQ 5 is the Sound Blaster's; LPT2 is not routed */
     port_at(0,0x402,true,0xc0); /* FIFO loopback must not print */
     for (unsigned i=0;i<16;i++) port_at(0,0x400,true,i);
     assert((port_at(0,0x402,false,0)&3)==2 && !vm.print_capture.used);
@@ -237,7 +237,7 @@ static void enhanced_ports(void)
     for(unsigned i=0;i<10;i++)dosvm_lpt_service(&vm);
     assert(irq_edges[7]==1); /* no polling interrupt storm */
     port_at(0,0x402,true,0x40);assert(irq_edges[7]==2);
-    port_at(1,0x402,true,0x40);assert(irq_edges[5]==1);
+    port_at(1,0x402,true,0x40);assert(!irq_edges[5] && (port_at(1,0x402,false,0)&4)); /* LPT2: service flag, no IRQ 5 */
     port_at(0,0x402,true,0x00);port_at(0,0,true,'i');port_at(0,2,true,0x1d);
     assert(irq_edges[7]==3);port_at(0,2,true,0x1d);assert(irq_edges[7]==3);
     /* SPP (ECR mode 0) ignores the direction bit: the data register reads
@@ -245,7 +245,7 @@ static void enhanced_ports(void)
     port_at(0,2,true,0x2c);assert(port_at(0,0,false,0)=='i');
     port_at(0,0x402,true,0x60);port_at(0,0x400,true,'!');
     assert(!vm.print_capture.fifo_count && !dosvm_print_flush(&vm,true) && slots[1].size==1 && slots[1].data[0]=='i');
-    puts("PASS fx-bc printer IRQ: ECR service arm/latch/threshold, no storm, separate LPT1/2 IRQs, SPP ACK edge and reverse isolation");
+    puts("PASS fx-bc printer IRQ: ECR service arm/latch/threshold, no storm, LPT1 IRQ7 and an unrouted LPT2 (IRQ 5 stays the Sound Blaster's), SPP ACK edge and reverse isolation");
 }
 static void multiple_ports(void)
 {

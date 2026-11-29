@@ -134,8 +134,8 @@ static void test_menu_pm_devices(void)
         uint16_t code = (uint16_t)cur.tf.cs;
         v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
         v->dpmi.vec[9] = (struct dpmi_vec){.sel=code, .off=0x800};
-        v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x900};
-        device_out(v, 0x21, 0x7C);
+        v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x900};
+        device_out(v, 0x21, 0xDC);
         device_out(v, 0x43, 0x36); device_out(v, 0x40, 0x4A); device_out(v, 0x40, 0x21);
         dsp_reset(v);
         uint8_t ring[4096]; memset(ring, 0x80, sizeof(ring));
@@ -151,7 +151,7 @@ static void test_menu_pm_devices(void)
         int31(v, 0x0900); CHECK(!v->monitor.vif);
         ms(100);
         CHECK(v->pit.channel[0].reload == 8522 && v->pit.edges == 14);
-        CHECK(!v->monitor.stats.delivered[0] && !v->monitor.stats.delivered[1] && !v->monitor.stats.delivered[7]);
+        CHECK(!v->monitor.stats.delivered[0] && !v->monitor.stats.delivered[1] && !v->monitor.stats.delivered[5]);
         CHECK(v->audio.sb.units >= 1024 && v->audio.sb.units <= 1103 && v->audio.sb.boundaries >= 4);
         CHECK(v->audio.dma.ch[1].count == 4095 - v->audio.sb.units && v->kbd.count == 2);
         int31(v, 0x0901); CHECK(cur.tf.eip == 0x700); /* pending timer has priority */
@@ -172,7 +172,7 @@ static void test_menu_pm_devices(void)
         a_in(v, SB + 0xE);
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
         CHECK(v->monitor.vif && v->monitor.stats.delivered[0] == 1 && v->monitor.stats.delivered[1] == 2 &&
-              v->monitor.stats.delivered[7] == 1 && !v->monitor.pic[0].isr);
+              v->monitor.stats.delivered[5] == 1 && !v->monitor.pic[0].isr);
         destroy(v, true); empty();
     }
     puts("f3-10 PM devices: 16/32-bit 140Hz timer, 8042 make/break and SB DMA progress while IF clear, delivery/EOI after 0901h PASS");

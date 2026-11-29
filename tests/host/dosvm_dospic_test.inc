@@ -11,16 +11,16 @@ static struct dosvm *dospic_vm(unsigned mode)
         if (mode <= 2) {
             uint16_t code = (uint16_t)cur.tf.cs;
             v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-            v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
+            v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
         }
         if (mode == 5) { v86_start(); v->frame_pm = false; }
     }
     uint16_t ivt[2] = {0, IRET_SEG};
     CHECK(!dosvm_write(v, 8 * 4, ivt, sizeof(ivt)));
     CHECK(!dosvm_write(v, 9 * 4, ivt, sizeof(ivt)));
-    CHECK(!dosvm_write(v, 15 * 4, ivt, sizeof(ivt)));
+    CHECK(!dosvm_write(v, 13 * 4, ivt, sizeof(ivt)));
     device_pic_reset(v, 1);
-    device_out(v, 0x21, 0x7E); device_out(v, 0xA1, 0xFF);
+    device_out(v, 0x21, 0xDE); device_out(v, 0xA1, 0xFF);
     v->monitor.pic[0].irr = 0;
     v->monitor.vif = true;
     return v;
@@ -48,7 +48,7 @@ static void dospic_iret(struct dosvm *v, unsigned mode)
             if (in_pm() || cur.tf.cs != 0xF000 || cur.tf.eip != DPMI_RM_RETURN)
                 fprintf(stderr, "dospic reflection mode=%u pc=%04x:%08x depth=%u hits=%u/%u held=%u/%u state=%u\n",
                         mode, cur.tf.cs, cur.tf.eip, v->dpmi.depth, v->monitor.stats.delivered[0],
-                        v->monitor.stats.delivered[7], dosvm_irq_held(v, 0), dosvm_irq_held(v, 7), v->info.state);
+                        v->monitor.stats.delivered[5], dosvm_irq_held(v, 0), dosvm_irq_held(v, 5), v->info.state);
             CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
             step(v, 13, 0);
         }
@@ -296,26 +296,26 @@ static void test_dospic_completion(void)
 {
     for (unsigned mode = 0; mode < 6; mode++) {
         struct dosvm *v = dospic_vm(mode);
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[7] == 1 && dosvm_irq_held(v, 7));
-        dospic_eoi_sti(v, 7);
-        CHECK(dosvm_irq_raise(v->info.key, 7));
-        CHECK(!(v->monitor.pic[0].irr & 0x80) && (v->irq.owed & 0x80));
-        /* A different IRQ may nest, even while IRQ7's request is held. */
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[5] == 1 && dosvm_irq_held(v, 5));
+        dospic_eoi_sti(v, 5);
+        CHECK(dosvm_irq_raise(v->info.key, 5));
+        CHECK(!(v->monitor.pic[0].irr & 0x20) && (v->irq.owed & 0x20));
+        /* A different IRQ may nest, even while IRQ5's request is held. */
         CHECK(dosvm_irq_raise(v->info.key, 0)); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[0] == 1 && v->monitor.stats.delivered[7] == 1);
+        CHECK(v->monitor.stats.delivered[0] == 1 && v->monitor.stats.delivered[5] == 1);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
-        CHECK(!dosvm_irq_held(v, 0) && dosvm_irq_held(v, 7));
-        /* A nested software IRET from another stack slot is not IRQ7's return. */
+        CHECK(!dosvm_irq_held(v, 0) && dosvm_irq_held(v, 5));
+        /* A nested software IRET from another stack slot is not IRQ5's return. */
         if (mode == 0 || mode == 5) {
             v86_int(v, 0x60); CHECK(cur.tf.cs == IRET_SEG);
             op1(v, 0xCF);
-            CHECK(dosvm_irq_held(v, 7) && v->monitor.stats.delivered[7] == 1);
+            CHECK(dosvm_irq_held(v, 5) && v->monitor.stats.delivered[5] == 1);
         }
         dospic_iret(v, mode);
-        CHECK(v->monitor.stats.delivered[7] == 2 && !(v->irq.owed & 0x80));
-        dospic_eoi_sti(v, 7); dospic_iret(v, mode);
-        CHECK(!dosvm_irq_held(v, 7) && !v->dpmi.depth);
+        CHECK(v->monitor.stats.delivered[5] == 2 && !(v->irq.owed & 0x20));
+        dospic_eoi_sti(v, 5); dospic_iret(v, mode);
+        CHECK(!dosvm_irq_held(v, 5) && !v->dpmi.depth);
         destroy(v, true); empty();
     }
     puts("fx-dospic IRQ completion: six modes, early EOI held until matching return, nested different IRQ and software IRET, deferred request released once PASS");

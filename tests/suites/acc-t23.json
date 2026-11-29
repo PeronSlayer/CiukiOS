@@ -17145,7 +17145,7 @@
     "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
     "profile": "qemu-t23",
     "run_id": "06a1bbde",
-    "steps_identity": "9b31bf5b893512b6705362b06f408abd89fdd1bea91e1a6037bb2b2c42256839",
+    "steps_identity": "c1c1cc2641c5900d93a0b4a6055d1a83449fb3c856074ad80146a9bd96cfe1c8",
     "measured_seconds": 489,
     "steps": [
      {
@@ -17164,7 +17164,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -17691,7 +17691,7 @@
     "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
     "profile": "qemu-t23",
     "run_id": "f937b73a",
-    "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+    "steps_identity": "2a55186e1ab1cc5b315d2fd213ccafa40e2e71a4cd33b21d5a726700e69b7a6e",
     "measured_seconds": 940,
     "steps": [
      {
@@ -17710,7 +17710,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -18197,7 +18197,7 @@
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
     "run_id": "8f398445",
-    "steps_identity": "b33ce7c63ccf9b00d37a4742b31e636fdf6140a859d8e84bb789a057ad637837",
+    "steps_identity": "9d890fd70b65ed64c9de1c9025e0ca591980e6c611d3507ca294d46584f11bdb",
     "measured_seconds": 380,
     "steps": [
      {
@@ -18216,7 +18216,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -19004,7 +19004,7 @@
     "image_sha256": "847d5a3bd0d75a5617c02c60a7974e0dff5924184bb096267362411d3fa57483",
     "profile": "qemu-t23",
     "run_id": "695dc33b",
-    "steps_identity": "9b32c262100074b2e2982a57f06c7a8ea724edf7fc0822fc084644a7f048c926",
+    "steps_identity": "7742046f27d15fc5421feeb02048426f2fa11d53913171eaf1786fd41a89d2fc",
     "measured_seconds": 583,
     "steps": [
      {
@@ -19023,7 +19023,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -19854,7 +19854,7 @@
     "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
     "profile": "qemu-t23",
     "run_id": "b4e7e69b",
-    "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+    "steps_identity": "bf212a2b7daf9d6dc10cd13cfe9ec916f76d8d521ac7724073a4afc77394dee6",
     "measured_seconds": 407,
     "steps": [
      {
@@ -19873,7 +19873,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -20641,7 +20641,7 @@
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
     "run_id": "6754e1e9",
-    "steps_identity": "c920cfa64dd37d2ad9219d7dec7b4cb06d5a6a06e53a67ba7d1e56c9b68ee30e",
+    "steps_identity": "a29712dcd783b8f38bff29f28dc09ecd5833ca4f7a83fb23505da0c26a4de286",
     "measured_seconds": 555,
     "steps": [
      {
@@ -20660,7 +20660,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -21484,7 +21484,7 @@
     "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
     "profile": "qemu-t23",
     "run_id": "9886fc7e",
-    "steps_identity": "74dae02256f3d53c345a1112657ba7eee5c008864d18f7fa935318001f285786",
+    "steps_identity": "328f919f5ff4998916e9b8be3204da9cfae513d8c3e5e0bc698ffe14f012f4fd",
     "measured_seconds": 416,
     "steps": [
      {
@@ -21503,7 +21503,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -22072,7 +22072,7 @@
     "image_sha256": "3a7c03d8f1769a83232807facce5582418232218655287bb8a8893e3f7f5a173",
     "profile": "qemu-t23",
     "run_id": "a244c627",
-    "steps_identity": "ed26b86bcb8522f2cf71ee9c90010b22af4cb335a68f8a0da765e75762be2d59",
+    "steps_identity": "addee630a4c58657e45be936378d5ef0f28616649b164316af0fbe56ae0fbcae",
     "measured_seconds": 377,
     "steps": [
      {
@@ -22091,7 +22091,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -22554,7 +22554,7 @@
     "image_sha256": "90e64163bdf7818f4dd44d592f23ca31fa6e825479358f7cad5a6bf9bf666e8a",
     "profile": "qemu-t23",
     "run_id": "c16d503e",
-    "steps_identity": "dcc514fbccbf87f9c35a2d83372e1e4b06814fb5b8482d7935f69d9a6980b564",
+    "steps_identity": "ae1b270879772cae0cbdcd9d6684f30760fa61f3cd39a9882a87254c98a8ac3a",
     "measured_seconds": 721,
     "steps": [
      {
@@ -22573,7 +22573,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -23047,7 +23047,7 @@
     "image_sha256": "343a6682df478948186a8d08993452c905cffea22f81b19f6d9d5e511195290f",
     "profile": "qemu-t23",
     "run_id": "60e3ced0",
-    "steps_identity": "03784f4ac2931a93707bdf15806e0b04b16c21e2d7e39c4018b720975d01c09c",
+    "steps_identity": "7dbbcec797a96b8dbbf05a005d64937d1688d5679d5aa03e839d931bb772be3b",
     "measured_seconds": 470,
     "steps": [
      {
@@ -23066,7 +23066,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -23752,7 +23752,7 @@
     "image_sha256": "af6a3cec792a5426178ce035dd22ff019b75b06cc5dd2772c575f70f5ce5cbee",
     "profile": "qemu-t23",
     "run_id": "2c8c27f0",
-    "steps_identity": "336f080cdfa86d362c4b54f83cd6aae253286ba11106f110f31d6d5716101794",
+    "steps_identity": "419b35174aedd4ab601749bf6a615dfd990d29d9816e8fa559a582990ec4aec3",
     "measured_seconds": 413,
     "steps": [
      {
@@ -23771,7 +23771,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -24429,7 +24429,7 @@
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
     "run_id": "d7540e23",
-    "steps_identity": "ffe8c25babd4e452465630af9affee9940848b5b74a352eed7cedf0e7527d554",
+    "steps_identity": "8e7561df77ff5465ebd7b20b18d36f7c79891229c93f3dd88a8b77b2d768536a",
     "measured_seconds": 526,
     "steps": [
      {
@@ -24448,7 +24448,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -25216,7 +25216,7 @@
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
     "run_id": "51c96655",
-    "steps_identity": "8f2555b7aa143b23aef14eda1be51b88473adc0516a825259968efa508b01caf",
+    "steps_identity": "1b276b16cf5422dfaa12ff8fda0a11102d48ec49c4aa0136595adc2771d9e9dc",
     "measured_seconds": 843,
     "steps": [
      {
@@ -25235,7 +25235,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -25947,7 +25947,7 @@
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
     "run_id": "f85c7ff7",
-    "steps_identity": "34b74f00f29f4035e0f6de08a5dec361f45dbe7e3d1fa0c9213c5773a1c0254a",
+    "steps_identity": "2ec819a053ca89b0a8ecb305b904928d2a336a19a23f48e736bc0ebcfb9a94e5",
     "measured_seconds": 465,
     "steps": [
      {
@@ -25966,7 +25966,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [
@@ -26702,7 +26702,7 @@
     "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
     "profile": "qemu-t23",
     "run_id": "b420d551",
-    "steps_identity": "744e943148c10fdd13c999261dfad75764477179520376717af465a946427c88",
+    "steps_identity": "4bb7395ea43c1e3b350d92a86d2c56a826e1d2883b15ba5fde800ba8c6162cd7",
     "measured_seconds": 365,
     "steps": [
      {
@@ -26721,7 +26721,7 @@
       "name": "desktop-dosvm-2",
       "actions": [
        {
-        "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
        },
        {
         "keys": [

@@ -142,10 +142,10 @@ static int probe_f3_audio_state(void)
     /* 1. Detection: reset/version/ident, speaker latch, BLASTER-style A/I/D/H, mixer. */
     if ((error = audio_stage(v, 1, &m, 20000))) goto cleanup;
     bool ok = m.reset == 0xAA && m.version == 0x0405 && m.ident == 0xAA && m.test == 0x5A && m.speaker == 0xFF00 &&
-              m.base == 0x220 && m.irq == 7 && m.dma == 1 && m.hdma == 5 && !m.error;
+              m.base == 0x220 && m.irq == 5 && m.dma == 1 && m.hdma == 5 && !m.error;
     rec_emit(AP, "DATA", "case=detect ok=%u reset=%02x version=%04x ident=%02x test=%02x speaker=%04x base=%03x irq=%u dma=%u hdma=%u error=%u",
              ok, m.reset, m.version, m.ident, m.test, m.speaker, m.base, m.irq, m.dma, m.hdma, m.error);
-    bool mixer = m.mix80 == 0x04 && m.mix81 == 0x22 && m.status == 0x20 && m.master == 0xA8 && m.compat == 0xA5 && m.def == 0xC0;
+    bool mixer = m.mix80 == 0x02 && m.mix81 == 0x22 && m.status == 0x20 && m.master == 0xA8 && m.compat == 0xA5 && m.def == 0xC0;
     rec_emit(AP, "DATA", "case=mixer ok=%u irq_bits=%02x dma_bits=%02x status=%02x master=%02x compat=%02x default=%02x",
              mixer, m.mix80, m.mix81, m.status, m.master, m.compat, m.def);
     if (!ok || !mixer) { error = -EFAULT; goto cleanup; }
@@ -289,7 +289,7 @@ static int probe_f3_audio_state(void)
                    dosvm_audio_opl_registers(dosvm_key(w), audio_regs, &clock);
     unsigned regs = 0;
     for (unsigned i = 0; i < 512; i++) regs += audio_regs[i] != 0;
-    ok = witness && !wi.frames && !wi.events && !wi.boundaries && !wi.causes && !wi.dma_faults && !regs && wi.irq == 7;
+    ok = witness && !wi.frames && !wi.events && !wi.boundaries && !wi.causes && !wi.dma_faults && !regs && wi.irq == 5;
     rec_emit(AP, "DATA", "case=locality ok=%u witness=%u frames=%llu events=%llu boundaries=%u causes=%u regs=%u",
              ok, witness, wi.frames, wi.events, wi.boundaries, wi.causes, regs);
     if (!ok) error = -EFAULT;

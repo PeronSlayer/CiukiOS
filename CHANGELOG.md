@@ -173,7 +173,7 @@ Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic comput
 
 ### Audio
 
-- DOS Sound Blaster/OPL timing, game-port handling and MIDI improve sound compatibility; sound setup follows the VM's BLASTER resources, including IRQ 7. Idle DOS and Win32 audio stop submitting silence.
+- DOS Sound Blaster/OPL timing, game-port handling and MIDI improve sound compatibility; sound setup follows the VM's BLASTER resources, `A220 I5 D1 H5 T6`: the virtual Sound Blaster 16 is on IRQ 5, Creative's and Windows' factory setting (it was IRQ 7), and the DOS VM's LPT2 has no interrupt line. A game saved with IRQ 7 must be set to IRQ 5 again in its Setup (release notes, `docs/design/sb16-irq5.md`). Idle DOS and Win32 audio stop submitting silence.
 - CD Player media changes reload the track list on its worker, and closing the player is bounded. Win32 process exit ends other threads before DLL detach, avoiding a loader/USER lock deadlock.
 
 ### Storage

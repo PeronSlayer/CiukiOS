@@ -476,10 +476,10 @@ static void test_sb_irq_wait_record(void)
     dsp(v, 0xC6); dsp(v, 0); dsp(v, 63); dsp(v, 0);
     while (!v->audio.sb.causes) ms(1);
     uint64_t edge = v->audio.sb.irq_tick;
-    CHECK(dosvm_pic_ack(&v->monitor) == 15);
-    device_out(v, 0x21, 0x78); v86_irq_raise(&v->monitor, 0);
+    CHECK(dosvm_pic_ack(&v->monitor) == 13);
+    device_out(v, 0x21, 0xD8); v86_irq_raise(&v->monitor, 0);
     CHECK(dosvm_pic_ack(&v->monitor) == 8);
-    v86_irq_raise(&v->monitor, 0); v86_irq_raise(&v->monitor, 1); v86_irq_raise(&v->monitor, 7);
+    v86_irq_raise(&v->monitor, 0); v86_irq_raise(&v->monitor, 1); v86_irq_raise(&v->monitor, 5);
     unsigned logs = vm_audio_logs;
     ms(500); CHECK(g_ticks - edge == 500 && !v->audio.diag.irq_wait.pending);
     ms(1); CHECK(vm_audio_logs == logs && v->audio.diag.irq_wait.pending &&
@@ -488,12 +488,12 @@ static void test_sb_irq_wait_record(void)
      * snapshot survives EOI/ack and queue saturation before it is drained. */
     v->dpmi.depth = 1; v->dpmi.rec[0].flags = DPMI_RF_HWINT;
     dosvm_audio_log(v); CHECK(vm_audio_logs == logs);
-    device_out(v, 0x20, 0x60); device_out(v, 0x20, 0x67);
+    device_out(v, 0x20, 0x60); device_out(v, 0x20, 0x65);
     a_in(v, SB + 0xE);
     v->dpmi.depth = 0;
     dosvm_audio_log(v);
-    CHECK(vm_audio_logs == logs + 1 && strstr(last_vm_audio_log, "irq_wait ms=501 irq=7") &&
-          strstr(last_vm_audio_log, "isr=0081 irr=0083 imr=ff78"));
+    CHECK(vm_audio_logs == logs + 1 && strstr(last_vm_audio_log, "irq_wait ms=501 irq=5") &&
+          strstr(last_vm_audio_log, "isr=0021 irr=0023 imr=ffd8"));
     ms(510); dosvm_audio_log(v); /* next unacknowledged edge is a new episode */
     CHECK(v->audio.diag.irq_wait_records == 2);
     unsigned count = v->audio.diag.irq_wait_records;
@@ -506,7 +506,7 @@ static void test_sb_irq_wait_record(void)
     g_boot.flags = CBI_F_VERBOSE; ms(1);
     CHECK(v->audio.diag.irq_wait.pending && v->audio.diag.irq_wait.age == 502);
     v->audio.diag.next_log = g_ticks; dosvm_audio_log(v);
-    CHECK(strstr(last_vm_audio_log, "irq_wait ms=502 irq=7"));
+    CHECK(strstr(last_vm_audio_log, "irq_wait ms=502 irq=5"));
     /* Full-width values fit the existing short audio record envelope. */
     uint32_t id = v->info.key.id, generation = v->info.key.generation;
     v->info.key.id = v->info.key.generation = UINT32_MAX;

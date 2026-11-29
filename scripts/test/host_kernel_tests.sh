@@ -399,6 +399,9 @@ bash "$root/scripts/test/host_abi_tests.sh"
 # f1-114: physical LPT register/8237, native and INT17 models.
 python3 "$root/tests/host/test_lpt.py"
 
+# fx-sbirq5: one SB16 IRQ (5) across the model, BLASTER, generated game files and title plans.
+python3 -B "$root/tests/host/test_sbirq5.py"
+
 # f2-41: exact production snapshot and read-only user marshalling.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$root/src/kernel/include" \

@@ -785,7 +785,7 @@ devices; use the guest's memory report for the current configuration.
 Quake's original `SLICNSE.TXT` and `LICINFO.TXT` also ship under
 `/system/licenses/quake-shareware-*`. The native DPMI server and existing
 24 MiB shared pool exceed the game's 8 MB minimum/16 MB recommendation.
-The default is VGA 320x200, INT 33h mouse and SB16 `A220 I7 D1 H5 T6`.
+The default is VGA 320x200, INT 33h mouse and SB16 `A220 I5 D1 H5 T6`.
 VBE discovery exposes the firmware mode list in windows and full screen;
 a VBE graphics mode set requests the full-screen display path. Research and
 requirements: [Quake shareware design](design/quake-shareware.md).

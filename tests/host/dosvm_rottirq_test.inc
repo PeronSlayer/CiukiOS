@@ -24,16 +24,16 @@ static void rottirq_start(struct dosvm *v, bool legacy, bool single)
 
 static void rottirq_service(struct dosvm *v, unsigned mode, bool specific)
 {
-    CHECK(dosvm_irq_held(v, 7) && !v->monitor.vif);
+    CHECK(dosvm_irq_held(v, 5) && !v->monitor.vif);
     device_out(v, 0x20, 0x0B);
-    CHECK(device_in(v, 0x20) & 0x80); /* a real IRQ7, not spurious */
+    CHECK(device_in(v, 0x20) & 0x20); /* a real IRQ5, not spurious */
     CHECK(!(v->monitor.pic[1].isr));
     CHECK(mixer_r(v, 0x82) & 1);
     unsigned services = v->audio.sb.services;
     (void)a_in(v, SB + 0xE);
     CHECK(v->audio.sb.services == services + 1 && !(mixer_r(v, 0x82) & 1));
-    device_out(v, 0x20, specific ? 0x67 : 0x20);
-    CHECK(!(v->monitor.pic[0].isr & 0x80));
+    device_out(v, 0x20, specific ? 0x65 : 0x20);
+    CHECK(!(v->monitor.pic[0].isr & 0x20));
     dospic_iret(v, mode);
 }
 
@@ -42,19 +42,19 @@ static void rottirq_reflected_loop(void)
     uint64_t calibration = g_tsc_per_ms;
     struct dosvm *v = dospic_vm(0);
     v->started = true; v->ticks = g_ticks;
-    device_out(v, 0x21, 0x7F);
+    device_out(v, 0x21, 0xDF);
     rottirq_start(v, false, false);
     op1(v, 0xFA);
     ms(600);
     /* Negative control: a guest which deliberately polls the BIOS with IF
-     * clear must retain its IRQ7, not receive an invented IRQ/EOI. This
+     * clear must retain its IRQ5, not receive an invented IRQ/EOI. This
      * reproduces the observed exit *class*, not SNDSETUP's unknown site. */
-    unsigned delivered = v->monitor.stats.delivered[7];
+    unsigned delivered = v->monitor.stats.delivered[5];
     for (unsigned poll = 0; poll < 200; poll++) {
         cur.tf.eax = 0; rom_int(v, 0x1A);
     }
     CHECK(!v->monitor.vif && v->audio.sb.causes == 1 && !v->audio.sb.services);
-    CHECK(v->monitor.stats.delivered[7] == delivered && (v->monitor.pic[0].irr & 0x80));
+    CHECK(v->monitor.stats.delivered[5] == delivered && (v->monitor.pic[0].irr & 0x20));
     CHECK(v->perf.vector[0][0x1A].count == 200 && v->perf.vector[0][0xFE].count == 200 &&
           v->perf.vector[1][0x1A].count == 200);
     struct v86_pic pic[2]; memcpy(pic, v->monitor.pic, sizeof(pic));
@@ -69,8 +69,8 @@ static void rottirq_reflected_loop(void)
     cli(); perf_sb_wait_live(v, &sample, 1); sti(); CHECK(rottirq_wait_records == rows);
     perf_sb_wait_live(v, &sample, 1);
     CHECK(rottirq_wait_records == rows + 1 && rottirq_vector_records == vectors + 3);
-    CHECK(strstr(rottirq_wait_record, "ms=500 irq=7 cause=1 vif=0 pm=0 depth=0"));
-    CHECK(strstr(rottirq_wait_record, "irr=0080 isr=0000 imr=ff7f owed=0000"));
+    CHECK(strstr(rottirq_wait_record, "ms=500 irq=5 cause=1 vif=0 pm=0 depth=0"));
+    CHECK(strstr(rottirq_wait_record, "irr=0020 isr=0000 imr=ffdf owed=0000"));
     bool rm = false, bios = false;
     for (unsigned i = 0; i < 3; i++) {
         CHECK(strstr(rottirq_vector_record[i], "window_ms=5000") &&
@@ -89,7 +89,7 @@ static void rottirq_reflected_loop(void)
     CHECK(!v->perf.interval[v->perf.active_interval ^ 1].vectors[0][0x1A].count);
     CHECK(v->perf.vector[0][0x1A].count == 200 && !v->monitor.vif);
     op1(v, 0xFB); cur.tf.eip++; step(v, 0x20, 0);
-    CHECK(v->monitor.stats.delivered[7] == delivered + 1);
+    CHECK(v->monitor.stats.delivered[5] == delivered + 1);
     rottirq_service(v, 0, true);
     rows = rottirq_wait_records;
     perf_sb_wait_live(v, &sample, 2); CHECK(rottirq_wait_records == rows);
@@ -103,7 +103,7 @@ static void rottirq_keyboard_wait(void)
     for (unsigned mode = 0; mode < 6; mode++) for (unsigned fn = 0; fn < 2; fn++) {
         struct dosvm *v = dospic_vm(mode);
         v->started = true; v->ticks = g_ticks;
-        device_out(v, 0x21, 0x7F);
+        device_out(v, 0x21, 0xDF);
         rottirq_start(v, false, false);
         op1(v, 0xFA);
         ms(130); /* several merged blocks before the foreground polls */
@@ -115,7 +115,7 @@ static void rottirq_keyboard_wait(void)
             else v86_int(v, 0x16);
             CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x160);
             step(v, 13, 0); /* INT FEh: BIOS's own IRQ-enabled window */
-            if (dosvm_irq_held(v, 7)) rottirq_service(v, mode, true);
+            if (dosvm_irq_held(v, 5)) rottirq_service(v, mode, true);
             CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x162);
             step(v, 13, 0); /* BIOS IRET restores the caller's IF=0 */
             if (from_pm) {
@@ -130,10 +130,10 @@ static void rottirq_keyboard_wait(void)
                     polls - 1, fn ? 0x11 : 1, v->audio.sb.causes,
                     v->monitor.pic[0].irr, v->monitor.pic[0].isr, v->monitor.pic[0].imr, v->monitor.vif);
         CHECK(polls == 1 && v->audio.sb.services == before + 1);
-        CHECK(v->monitor.stats.delivered[7] == 1 && !v->audio.sb.causes);
+        CHECK(v->monitor.stats.delivered[5] == 1 && !v->audio.sb.causes);
         dsp_reset(v); destroy(v, true); empty();
     }
-    puts("fx-rottirq BIOS INT16 AH=01/11 completion wait: six V86/DPMI paths, one real IRQ7, DSP ACK and specific EOI during BIOS, caller IF=0/ZF preserved PASS");
+    puts("fx-rottirq BIOS INT16 AH=01/11 completion wait: six V86/DPMI paths, one real IRQ5, DSP ACK and specific EOI during BIOS, caller IF=0/ZF preserved PASS");
 }
 
 static void test_rottirq(void)
@@ -143,11 +143,11 @@ static void test_rottirq(void)
     for (unsigned specific = 0; specific < 2; specific++) {
         struct dosvm *v = dospic_vm(mode);
         v->started = true; v->ticks = g_ticks;
-        device_out(v, 0x21, 0x7F); /* IRQ7, with IRQ0 disabled initially */
+        device_out(v, 0x21, 0xDF); /* IRQ5, with IRQ0 disabled initially */
         bool single = protocol & 1, legacy = protocol & 2;
         rottirq_start(v, legacy, single);
         struct v86_frame foreground = cur;
-        unsigned delivered = v->monitor.stats.delivered[7];
+        unsigned delivered = v->monitor.stats.delivered[5];
         /* MV_GetVoice's save/CLI/restore around a busy voice-list query.
          * A delayed VM may miss several auto-init boundaries in this gap. */
         bool pm = in_pm();
@@ -159,8 +159,8 @@ static void test_rottirq(void)
                     mode, protocol, v->monitor.vif, v->audio.sb.causes, v->audio.sb.x.active,
                     v->audio.sb.boundaries, v->info.state);
         CHECK(!v->monitor.vif && v->audio.sb.causes == 1);
-        CHECK(v->monitor.pic[0].irr & 0x80);
-        CHECK(v->monitor.stats.delivered[7] == delivered && !v->audio.sb.services);
+        CHECK(v->monitor.pic[0].irr & 0x20);
+        CHECK(v->monitor.stats.delivered[5] == delivered && !v->audio.sb.services);
         CHECK(single ? v->audio.sb.boundaries == 1 : v->audio.sb.irq_merged > 0);
         /* Restoring IF cannot bypass either IMR or an in-service higher
          * priority IRQ. Each gate must preserve the single pending edge. */
@@ -170,14 +170,14 @@ static void test_rottirq(void)
             op1(v, 0xFB); /* MV_TestPlayback explicitly enables interrupts */
             cur.tf.eip++; step(v, 0x20, 0); /* retire the STI successor */
         }
-        CHECK(v->monitor.vif && v->monitor.stats.delivered[7] == delivered);
+        CHECK(v->monitor.vif && v->monitor.stats.delivered[5] == delivered);
         v->monitor.pic[0].isr |= 1; /* another IRQ has not sent its EOI */
-        device_out(v, 0x21, 0x7F); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[7] == delivered && (v->monitor.pic[0].irr & 0x80));
+        device_out(v, 0x21, 0xDF); step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[5] == delivered && (v->monitor.pic[0].irr & 0x20));
         device_out(v, 0x20, 0x60); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[7] == delivered + 1);
+        CHECK(v->monitor.stats.delivered[5] == delivered + 1);
         rottirq_service(v, mode, specific != 0);
-        CHECK(v->monitor.vif && !(v->monitor.pic[0].irr & 0x80));
+        CHECK(v->monitor.vif && !(v->monitor.pic[0].irr & 0x20));
         CHECK(cur.tf.cs == foreground.tf.cs && cur.tf.user_ss == foreground.tf.user_ss &&
               cur.tf.user_esp == foreground.tf.user_esp && !v->dpmi.depth);
         /* MV_VoicePlaying-style foreground wait: completion is observed
@@ -188,14 +188,14 @@ static void test_rottirq(void)
             unsigned polls = 0;
             while (v->audio.sb.services == before && polls++ < 80) {
                 ms(1); step(v, 0x20, 0);
-                if (dosvm_irq_held(v, 7)) rottirq_service(v, mode, specific != 0);
+                if (dosvm_irq_held(v, 5)) rottirq_service(v, mode, specific != 0);
             }
             CHECK(polls <= 80 && v->audio.sb.services == before + 1);
         }
         CHECK(!v->audio.sb.causes && !v->monitor.pic[0].isr && !v->monitor.pic[1].isr);
         printf("fx-rottirq protocol mode=%u %s %s EOI=%02x: merged/delayed request and 3 completion waits PASS\n",
                mode, legacy ? "legacy" : "SB16", single ? "single" : "auto",
-               specific ? 0x67 : 0x20);
+               specific ? 0x65 : 0x20);
         dsp_reset(v); destroy(v, true); empty();
     }
     rottirq_reflected_loop();

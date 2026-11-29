@@ -40,7 +40,7 @@ static void test_duke_audio_startup(void)
     for (unsigned worker=0;worker<2;worker++) {
         struct dosvm *v=dpmi_vm(true);v86_start();perfdos_settled(v);
         v->started=true;v->ticks=g_ticks;
-        device_pic_reset(v,1);a_out(v,0x21,0x7f);a_out(v,0xa1,0xff);
+        device_pic_reset(v,1);a_out(v,0x21,0xdf);a_out(v,0xa1,0xff);
         v->monitor.pic[0].irr=0;dsp_reset(v);
         unsigned channel=bits?5:1,cause=bits?2:1;
         uint8_t pcm[1024];memset(pcm,bits?0x31:0xb0,sizeof(pcm));
@@ -70,11 +70,11 @@ static void test_duke_audio_startup(void)
         if (phase==3) { CHECK(v->audio.sb.x.paused);dsp(v,bits?0xd6:0xd4); }
         for (unsigned i=0;!v->audio.sb.causes && i<40;i++) ms(1);
         CHECK(v->audio.sb.causes==cause && v->audio.sb.boundaries==1 && v->audio.sb.units>=512);
-        CHECK(v->audio.sb.x.active==(bool)auto_init && v86_irq_pending(&v->monitor)==7);
+        CHECK(v->audio.sb.x.active==(bool)auto_init && v86_irq_pending(&v->monitor)==5);
         /* ASS needs its ISR callback. Acknowledge through the production
          * PIC and DSP paths; draining PCM would not establish this. */
-        CHECK(dosvm_pic_ack(&v->monitor)==0x0f);
-        dosvm_audio_irq_enter(v,7);
+        CHECK(dosvm_pic_ack(&v->monitor)==0x0D);
+        dosvm_audio_irq_enter(v, 5);
         CHECK(v->audio.cadence_irq_entries==1 && !v->sb_irq_dispatch_pending);
         CHECK(v->audio.sb.cadence.irq_latency_max_us<2000);
         a_in(v,SB+(bits?0xf:0xe));a_out(v,0x20,0x20);
@@ -102,8 +102,8 @@ static void test_duke_audio_dpmi_irq(void)
     for (unsigned pending=0;pending<2;pending++) for (unsigned worker=0;worker<2;worker++) {
         struct dosvm *v=dpmi_vm(true);v86_start();perfdos_settled(v);enter(v,client);
         v->started=true;v->ticks=g_ticks;
-        v->dpmi.vec[15]=(struct dpmi_vec){.sel=(uint16_t)cur.tf.cs,.off=0x720};
-        a_out(v,0x21,0x7f);a_out(v,0xa1,0xff);v->monitor.pic[0].irr=0;
+        v->dpmi.vec[13]=(struct dpmi_vec){.sel=(uint16_t)cur.tf.cs,.off=0x720};
+        a_out(v,0x21,0xdf);a_out(v,0xa1,0xff);v->monitor.pic[0].irr=0;
         uint8_t pcm[1024];memset(pcm,0x31,sizeof(pcm));CHECK(!dosvm_write(v,0x30000,pcm,sizeof(pcm)));
         dsp_reset(v);
         if (bits) dma16(v,5,0x30000,511,true);else dma8(v,1,0x30000,511,true);
@@ -116,7 +116,7 @@ static void test_duke_audio_dpmi_irq(void)
         struct v86_frame interrupted=cur;
         step(v,0x20,0); /* production PIC -> DPMI frame -> IRQ entry boundary */
         CHECK(in_pm() && v->dpmi.depth==1 && cur.tf.eip==0x720);
-        CHECK(v->monitor.stats.delivered[7]==1 && v->audio.cadence_irq_entries==1);
+        CHECK(v->monitor.stats.delivered[5]==1 && v->audio.cadence_irq_entries==1);
         CHECK(!v->audio.sb.irq_entry_pending && !v->sb_irq_dispatch_pending);
         /* Simulate the callback's non-trapping mix-page increment; execute
          * its trapped DSP ACK and PIC EOI, then the real host IRQRET. */

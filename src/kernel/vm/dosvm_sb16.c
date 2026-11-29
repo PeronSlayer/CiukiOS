@@ -1323,7 +1323,7 @@ void dosvm_audio_log(struct dosvm *v)
     unsigned id = v->info.key.id;
     if (!v->audio.diag.attachment) {
         v->audio.diag.attachment = true;
-        klog("[vm-audio] vm=%u gen=%u attach=%d base=220 irq=7 dma=1,5 dsp=4.05", id, v->info.key.generation, v->audio.diag.attach_error);
+        klog("[vm-audio] vm=%u gen=%u attach=%d base=220 irq=%u dma=1,5 dsp=4.05", id, v->info.key.generation, v->audio.diag.attach_error, v->audio.sb.irq);
     } else if (kind == DOSVM_AUDIO_RESET) klog("[vm-audio] vm=%u reset=%u reply=%02x", id, a, b);
     else if (kind == DOSVM_AUDIO_VERSION) klog("[vm-audio] vm=%u version=%u.%02u", id, a, b);
     else if (kind == DOSVM_AUDIO_PLAY) klog("[vm-audio] vm=%u play_dma=%u hz=%u units=%u", id, a, b, c);

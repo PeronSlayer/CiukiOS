@@ -1,5 +1,6 @@
 ; fx-duke3d: select the SB16 IRQ for Duke's A220 I5 D1 H5 preset.
-; The VM starts at IRQ 7. The launcher restores it after DUKE3D.EXE exits.
+; Since fx-sbirq5 the VM starts at IRQ 5, so the launcher's DUKESB.COM 5 is idempotent and
+; nothing is restored after DUKE3D.EXE; 7 remains selectable for a title that needs it.
 ; CT1745 mixer 80h: bit 1 = IRQ 5, bit 2 = IRQ 7; 81h: DMA 1 + DMA 5.
 ; SPDX-License-Identifier: MIT
 bits 16

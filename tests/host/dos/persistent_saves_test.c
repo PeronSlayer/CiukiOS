@@ -699,7 +699,7 @@ static void desktop_store_tests(void)
     assert(slow_flushes==before_slow+1 && readonly_records==before_readonly && !native.readonly && !guest->fat.readonly && !save.failed);
     assert(physical_flushes-before_flushes<4096);
     puts("PASS slow-flush IFS COPY: 1 MiB, 3 s device flush, explicit commit, zero readonly records; journal outlives original 2 s caller");
-    OK(vfs_close(&guest->table,fd)); write_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=7");
+    OK(vfs_close(&guest->table,fd)); write_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=5");
     printf("MEASURE desktop COPY bytes=%zu barriers=%u flushed_bytes=%llu max_bytes_per_barrier=%llu\n",
         sizeof(payload),physical_flushes-before_flushes,(unsigned long long)(physical_bytes-before_bytes),
         (unsigned long long)barrier_max_bytes);
@@ -738,7 +738,7 @@ static void desktop_store_tests(void)
     fd=vfs_open(&guest->table,"C:\\GAME\\TEST\\INSTALL.BIN",VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0);
     static uint8_t back[1024*1024]; size_t got=0; OK(vfs_read(&guest->table,fd,back,sizeof(back),&got));
     assert(got==sizeof(back) && !memcmp(back,payload,sizeof(back))); OK(vfs_close(&guest->table,fd));
-    read_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=7");
+    read_file(&guest->table,"C:\\GAME\\TEST\\SETUP.CFG","sound=sb16 irq=5");
     OK(dos_file_volume_close(guest)); namespace_close(true);
     /* The title's store and Bob's desktop C: never see Alice's install. */
     save=(struct dos_save){0}; save_file=(struct dos_save_file){.table=&table};

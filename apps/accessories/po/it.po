@@ -2194,8 +2194,8 @@ msgid "DOS game;game;will not start;memory;sound;crash;dosbox"
 msgstr "gioco DOS;gioco;non si avvia;memoria;audio;arresto anomalo;dosbox"
 
 #: apps/accessories/help_topics.c
-msgid "A DOS game will not start\n\n1. Check the file name at the DOS prompt: DIR shows the files\n   of the folder, then type the program's name.\n2. Set the game's sound to Sound Blaster 16 (port 220, IRQ 7,\n   DMA 1) and its music to OPL3 / Adlib.\n3. Close other windows first: the DOS window needs memory.\n4. Games are not included with CiukiOS except the shareware\n   games in Programs > Games.\n"
-msgstr "Un gioco DOS non si avvia\n\n1. Controllare il nome del file al prompt DOS: DIR\n   mostra i file della cartella, quindi digitare il\n   nome del programma.\n2. Impostare l'audio del gioco su Sound Blaster 16\n   (porta 220, IRQ 7, DMA 1) e la musica su OPL3 /\n   Adlib.\n3. Chiudere prima le altre finestre: la finestra DOS\n   richiede memoria.\n4. CiukiOS non include giochi, a eccezione dei\n   giochi shareware in Programmi > Giochi.\n"
+msgid "A DOS game will not start\n\n1. Check the file name at the DOS prompt: DIR shows the files\n   of the folder, then type the program's name.\n2. Set the game's sound to Sound Blaster 16 (port 220, IRQ 5,\n   DMA 1) and its music to OPL3 / Adlib.\n3. Close other windows first: the DOS window needs memory.\n4. Games are not included with CiukiOS except the shareware\n   games in Programs > Games.\n"
+msgstr "Un gioco DOS non si avvia\n\n1. Controllare il nome del file al prompt DOS: DIR\n   mostra i file della cartella, quindi digitare il\n   nome del programma.\n2. Impostare l'audio del gioco su Sound Blaster 16\n   (porta 220, IRQ 5, DMA 1) e la musica su OPL3 /\n   Adlib.\n3. Chiudere prima le altre finestre: la finestra DOS\n   richiede memoria.\n4. CiukiOS non include giochi, a eccezione dei\n   giochi shareware in Programmi > Giochi.\n"
 
 #: apps/accessories/help_topics.c
 msgid "The network does not work"
