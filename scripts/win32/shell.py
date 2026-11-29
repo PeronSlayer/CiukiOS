@@ -27,6 +27,7 @@ KERNEL.update(CreateFileW=28, GetFileAttributesW=4, GetFileInformationByHandle=8
 KERNEL.update(GetEnvironmentVariableA=12)   # sec-user-05: USERPROFILE-derived personal folders
 KERNEL.update(GetEnvironmentStringsA=0, FreeEnvironmentStringsA=4)  # App Paths child PATH
 KERNEL.update(SetFileAttributesA=8)  # fx-installers: SHFileOperation clears FILE_ATTRIBUTE_READONLY before delete/overwrite
+KERNEL.update(GetBinaryTypeA=8, GetShortPathNameA=12, SearchPathA=24)  # fx-openwith round 2: ShellExecute's long/short name decision (KB Q142275)
 
 def build(out, base, flags):
     out = Path(out)

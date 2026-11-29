@@ -17,7 +17,7 @@ static int external_open(struct files_app *a,const char *path)
     struct desk_launch_record record;
     assert(!fm_launch_resolve(&a->model.fs,path,NULL,&record));
     assert(!strcmp(record.target,"/Program Files/WinRAR/WinRAR.exe"));
-    assert(!strcmp(record.arguments,"\"/installer.zip\"")); launches++; return 0;
+    assert(!strcmp(record.arguments,"\"C:\\installer.zip\"")); launches++;   /* fx-openwith: the Win32 path WinRAR is given */ return 0;
 }
 static struct files_app app;
 static struct du_ui ui;

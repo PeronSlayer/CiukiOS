@@ -109,7 +109,7 @@ static int shell_record(struct files_app *a,const struct desk_launch_record *rec
 {
     struct files_main *m=a->user;
     uint8_t *bytes=malloc(DESK_LINK_BYTES); if (!bytes) return -ENOMEM;
-    unsigned n=desk_link_encode(record,bytes,DESK_LINK_BYTES);
+    unsigned n=desk_link_encode_handoff(record,bytes,DESK_LINK_BYTES);   /* the one writer that may name documents */
     if (!n) { free(bytes); return -EINVAL; }
     /* fx-settings-save-2: a hand-off file of the session, in its personal
      * directory (model.h); the desktop removes it after resolving it. */

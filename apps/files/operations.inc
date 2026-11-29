@@ -948,7 +948,9 @@ static int op_relative(const char *base,const char *relative,char *out,unsigned 
 int fm_link_decode(const uint8_t *p,unsigned n,const char *source,struct desk_launch_record *r)
 {
     if (!p || !r || !source) return -EINVAL;
-    if (desk_link_decode(p,n,r)) return 0;
+    /* fx-openwith round 3: only the session's transient hand-off file (open-<pid>-<n>.lnk, written by Files for
+     * the desktop) may carry the document list; every stored shortcut is read by the plain decoder. */
+    if (desk_session_handoff(source,"open-") ? desk_link_decode_handoff(p,n,r) : desk_link_decode(p,n,r)) return 0;
     static const uint8_t clsid[16]={1,0x14,2,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46};
     if (n<76 || n>DESK_LINK_BYTES || desk_link_get32(p)!=76 || memcmp(p+4,clsid,16)) return -EINVAL;
     memset(r,0,sizeof(*r)); r->show=desk_link_get32(p+60); r->icon_index=(int32_t)desk_link_get32(p+56);
@@ -1374,11 +1376,27 @@ static int op_command_record(const char *command,const char *file,const char *co
     if (*p && *p!=' ' && *p!='\t') return -EINVAL;
     while (*p==' ' || *p=='\t') p++;
     at=0;
+    /* fx-openwith: %1, %L and %0 are the document in the spelling the
+     * program takes (launch_path.h), as Windows 98's shell hands it: for a
+     * Win32 program a quoted "%1" is the full long path C:\dir\file and a
+     * bare %1 its short (8.3) path, a Win16 program always gets the short
+     * path, an MS-DOS program gets the document as a structured record field
+     * (its DOS path is computed by the desktop that owns the DOS Box drives). */
+    int kind=lp_target_kind(r->target),inside=0;
     while (*p) {
-        const char *s=p; unsigned n=1;
+        const char *s=p; unsigned n=1; char text[FM_PATH+8];
+        if (*p=='"') inside=!inside;
         if (*p=='%') {
-            p++; if (*p=='1' || *p=='l' || *p=='L') { s=file; n=(unsigned)strlen(file); }
+            p++; if (*p=='0' || *p=='1' || *p=='l' || *p=='L') {
+                int document=0,e=lp_substitute(kind,file,inside,text,sizeof(text),&document); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                if (document) {
+                    char native[FM_PATH]; e=lp_native_path(file,native,sizeof(native)); if (e) return -EINVAL;
+                    e=desk_launch_add_document(r,native); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                }
+                s=text; n=(unsigned)strlen(s);
+            }
             else if (*p>='2' && *p<='4' && extra) { s=extra[*p-'2']; n=(unsigned)strlen(s); }
+            else if (*p>='2' && *p<='9') { s=""; n=0; }   /* no further parameters were given */
             else if (*p=='%') s="%";
             else if (*p=='*') { s=""; n=0; }
             else return -EINVAL;
@@ -1592,7 +1610,8 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
         if (arguments[0]) {
             size_t a=strlen(r->arguments),b=strlen(arguments);
             if (a+b+2>sizeof(r->arguments)) { e=-E2BIG; break; }
-            if (a) r->arguments[a++]=' ';
+            /* fx-openwith round 2: a blank also follows a document the record names at the end of its arguments */
+            if (a || (r->document_count && r->document_at[r->document_count-1]==a)) r->arguments[a++]=' ';
             memcpy(r->arguments+a,arguments,b+1);
         }
         strcpy(r->directory,directory); r->show=show; break;

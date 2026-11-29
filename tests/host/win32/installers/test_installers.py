@@ -105,6 +105,13 @@ class InstallerShellTests(unittest.TestCase):
             self.assertEqual(at,len(link))
             self.assertEqual(fields,expected['link'])
 
+    def test_open_with_full_win32_paths(self):
+        """fx-openwith: ShellExecute expands %1/%L/%0 to the full Win32 path (own tree, own spawn log)."""
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            result = subprocess.run([self.program,name,'open-with'],capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-openwith round 2 ShellExecute',result.stdout)
+
     def test_i386_shell_layout_and_support_pe(self):
         from scripts.win32 import shell,census
         flags = ['--target=i686-pc-windows-msvc','-march=pentiumpro','-ffreestanding',

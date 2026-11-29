@@ -8,6 +8,7 @@
  * (shell.h). Integer-only. */
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "desktop.h"
+#include "launch_path.h"
 #include <ciuki/mouse_motion.h>
 #include "numeric_alt.h"
 #include "utf8_match.h"
@@ -5161,13 +5162,12 @@ static void dnd_commit(struct desktop *d, unsigned effect)
             if (ic->action==SH_ACT_WIN32_LINK || (ext && !strcasecmp(ext,".lnk"))) { r=desk_folder_link_read(d,linkpath,record); if (!r) r=shortcut_resolve(d,record,0); }
             else { r=strlen(ic->argument)>=sizeof(record->target) ? -ENAMETOOLONG : 0;
                 if (!r) { strcpy(record->target,ic->argument); snprintf(record->label,sizeof(record->label),"%.63s",ic->label); record->show=1; } }
-            unsigned at=(unsigned)strlen(record->arguments);
+            /* fx-openwith: each dropped file in the spelling the program takes (launch_path.h). */
+            int kind=lp_target_kind(record->target);
             for (unsigned i=0;!r && i<g->count;i++) {
                 if (strchr(g->paths[i],'"')) { r=-EINVAL; break; }
-                size_t n=strlen(g->paths[i]); if (at+n+4>=sizeof(record->arguments)) { r=-ENAMETOOLONG; break; }
-                if (at) record->arguments[at++]=' ';
-                record->arguments[at++]='"'; memcpy(record->arguments+at,g->paths[i],n); at+=(unsigned)n;
-                record->arguments[at++]='"'; record->arguments[at]=0;
+                r=lp_append_document(record,kind,g->paths[i]);
+                if (r==-E2BIG) r=-ENAMETOOLONG;
             }
             if (!r) r=desk_shell_open_record(d,record,0);
             free(record);

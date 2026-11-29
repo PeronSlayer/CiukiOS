@@ -234,6 +234,22 @@ int main(int argc,char **argv)
     static struct desk_launch_record r; assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/ciuknote"));
     action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/paint"); ui.dialog.items[4].value=1; ui.dialog.focus=0; accept();
     assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/paint"));
+    /* fx-openwith round 2: a program the list names applies its registered command template (Applications\<name>\shell\open\command):
+     * its own switches, the position of %1 and, for a Win32 program, the quoted "%1" as the full Win32 path. A program typed or
+     * browsed gets the file as its only argument, in the same spelling. */
+    fake_file("/Programs/viewtool.exe",4,1);
+    assert(!fm_registry_set("Applications\\viewtool.exe\\shell\\open\\command","","\"C:\\Programs\\viewtool.exe\" /view \"%1\" /quick"));
+    action(FILES_OPEN_WITH); assert(du_dialog_id(&ui)==242);
+    { int row=-1; for (unsigned w=0;w<ui.dialog.count && row<0;w++) if (ui.dialog.items[w].id==4802)
+          for (unsigned i=0;i<ui.dialog.items[w].count;i++) if (!strcmp(ui.dialog.items[w].items[i].text[0],"viewtool.exe")) row=(int)i;
+      assert(row>=0);
+      struct du_event pick={.type=DU_EV_SELECT,.id=4802,.index=row}; ui.dialog.changed(&ui,&pick,ui.dialog.sheet_ctx);
+      assert(!strcmp(ui.dialog.items[3].text,"/Programs/viewtool.exe")); }
+    ui.dialog.items[4].value=0; ui.dialog.focus=0; { unsigned before=launches; accept();
+      assert(launches==before+1 && !strcmp(launched,"/Programs/viewtool.exe") && !strcmp(argument,"/view") && !strcmp(argument2,"C:\\work\\a.txt")); }
+    fake_file("/Programs/plain.exe",4,1);   /* no Applications key names it */
+    action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/plain.exe"); ui.dialog.items[4].value=0; ui.dialog.focus=0;
+    { unsigned before=launches; accept(); assert(launches==before+1 && !strcmp(launched,"/Programs/plain.exe") && !strcmp(argument,"C:\\work\\a.txt") && !argument2[0]); }
     /* fx-explorer: the File Types tab lists real HKCR entries on the worker
      * and delegates Edit/New to the same action/icon editor. */
     action(310); assert(du_dialog_id(&ui)==204); ui.dialog.items[3].active=2;

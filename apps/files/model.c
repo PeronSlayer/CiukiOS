@@ -12,6 +12,7 @@
 #include "text.h"
 #include "../desktop/catalog.h"
 #include "../desktop/profile.h"
+#include "../desktop/personal_dir.h"
 #include "../desktop/system_folders.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
