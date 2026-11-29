@@ -164,3 +164,147 @@ static int run_cap(LIT_TABLE, const char *scene)
     glDisable(0x0B57); glDisable(0x0B50);
     return 1;
 }
+
+/* Round 13 (items R12-1, R12-2; docs/design/sis315-3d-commands.md Section 4, "Packet capacity").
+ * zclb: positions after a clear and after lighting. Each mark ends in a long draw, so its digest
+ * (the length of every packet) shows where sisgl.dll's buffer position stood.
+ * - b_*: a glClear that opens a submission under a given state, then a long draw. The ICD sends
+ *   its state block (87 registers on class 0x400, 108 on 0x800 in the plain state) before the
+ *   fill, the block the next draw sends again.
+ * - b_mid, b_mid2, b_midst: glClear in the middle of a submission, after a draw (twice; after a
+ *   state change).
+ * - u_*: unlit draws after a lit draw. The ICD's unlit blocks then carry light-slot words. */
+/* The light-slot words (registers 0x9B00-0x9FFC with their values, FNV-1a as the digests) of the first
+ * block of each zclb mark, their count, and the first 0x8B04 after the first fill of the mark's first
+ * submission (the fill's end sequence: the validated state word, item R12-1), class 0x400 then 0x800,
+ * from sisgl.dll's captures (test_sis315_vendor.py clb_slot_digests); the Mesa test compares CiukiOS's. The unlit u_* marks carry the slots of the last
+ * lit draw (item R12-2): b_l3, b_l6 and u_l0-u_clr light 0, u_2l-u_none lights 0 and 1. */
+static const struct { const char *mark; uint32_t digest[2]; unsigned regs[2]; uint32_t fill_end[2]; }
+    clb_slots[] __attribute__((unused)) = {
+    {"b_l0", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_l1", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x027ba140u, 0x06822040u}},
+    {"b_l2", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x027ba140u, 0x06822040u}},
+    {"b_blend", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_alpha", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_fog", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_bpts", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_bpts2", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_apts", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_apts2", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_depth", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_sc", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_cc", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_mid", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_mid2", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_midst", {0x811c9dc5u, 0x811c9dc5u}, {0, 0}, {0x0279a140u, 0x06802040u}},
+    {"b_l3", {0x2f2d94eeu, 0x2aa9d226u}, {15, 15}, {0x0279a140u, 0x06802040u}},
+    {"b_l6", {0x2f2d94eeu, 0x2aa9d226u}, {15, 15}, {0x0279a140u, 0x06802040u}},
+    {"u_l0", {0x2f2d94eeu, 0x2aa9d226u}, {15, 15}, {0x00000000u, 0x00000000u}},
+    {"u_l1", {0x2f2d94eeu, 0x2aa9d226u}, {15, 15}, {0x00000000u, 0x00000000u}},
+    {"u_l2", {0x2f2d94eeu, 0x2aa9d226u}, {15, 15}, {0x00000000u, 0x00000000u}},
+    {"u_clr", {0x2f2d94eeu, 0x2aa9d226u}, {15, 15}, {0x0279a140u, 0x06802040u}},
+    {"u_2l", {0x6477277au, 0xfc118e73u}, {31, 32}, {0x00000000u, 0x00000000u}},
+    {"u_chg", {0x6477277au, 0xfc118e73u}, {31, 32}, {0x00000000u, 0x00000000u}},
+    {"u_none", {0x6477277au, 0xfc118e73u}, {31, 32}, {0x00000000u, 0x00000000u}},
+};
+static void clb_long(LIT_TABLE, unsigned lay)
+{
+    cap_prim(tbl, 4, cap_count(lay)); glFinish();
+}
+static void clb_clear(LIT_TABLE, const char *name, unsigned lay, unsigned bits)
+{
+    cap_prim(tbl, 4, 36); glFinish();   /* the state validated by a draw, the stream submitted */
+    mark(name); glClear(bits); clb_long(tbl, lay);
+}
+static int run_clb(LIT_TABLE, const char *scene)
+{
+    static uint32_t texels[16];
+    static const float fogc[4] = {0.25f, 0.5f, 0.75f, 1.0f}, dif[4] = {0.5f, 0.25f, 0.125f, 1.0f};
+    char name[32];
+    if (strcmp(scene, "zclb")) return 0;
+    for (unsigned i = 0; i < CAP_N; i++) {
+        cap_pos[i][0] = (float)(i % 3) / 4.0f; cap_pos[i][1] = (float)(i % 2) / 4.0f; cap_pos[i][2] = 0.0f;
+    }
+    for (int i = 0; i < 16; i++) texels[i] = 0xFF000000u | (uint32_t)i * 0x00101010u;
+    lit_reset(tbl);
+    glGenTextures(2, cap_tex);
+    for (int u = 0; u < 2; u++) {
+        LIT_ACT(0x84C0 + u); glBindTexture(0x0DE1, cap_tex[u]);
+        glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+        glTexImage2D(0x0DE1, 0, 4, 4, 4, 0, 0x1908, 0x1401, texels);
+    }
+    LIT_ACT(0x84C0);
+    /* R12-1, before any lit draw: the layouts, then the other state words of the block. */
+    for (unsigned lay = 0; lay < 3; lay++) {
+        cap_layout(tbl, lay);
+        snprintf(name, sizeof name, "b_l%u", lay);
+        clb_clear(tbl, name, lay, 0x4000);
+    }
+    cap_layout(tbl, 0);
+    glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
+    clb_clear(tbl, "b_blend", 0, 0x4000);
+    glDisable(0x0BE2);
+    glEnable(0x0BC0); glAlphaFunc(0x0204, 0.5f);
+    clb_clear(tbl, "b_alpha", 0, 0x4000);
+    glDisable(0x0BC0);
+    glEnable(0x0B60); glFogfv(0x0B66, fogc); glFogi(0x0B65, 0x2601); glFogf(0x0B63, 1.0f); glFogf(0x0B64, 5.0f);
+    clb_clear(tbl, "b_fog", 0, 0x4000);
+    glDisable(0x0B60);
+    /* one-point draws after the clear: the end-of-draw test closes the packet to the vertex, so a
+     * few words in the block move the packet's end (the alpha and blend words of the block) */
+    for (int k = 0; k < 4; k++) {
+        static const char *names[4] = {"b_bpts", "b_bpts2", "b_apts", "b_apts2"};
+        if (k < 2) { glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); } else { glEnable(0x0BC0); glAlphaFunc(0x0204, 0.5f); }
+        cap_prim(tbl, 4, 36); glFinish();
+        mark(names[k]); glClear(0x4000);
+        if (k & 1) cap_prim(tbl, 0, 1);   /* moves the next closes by one vertex */
+        for (unsigned j = 0; j < 9000; j++) cap_prim(tbl, 0, 1);
+        glFinish();
+        glDisable(0x0BE2); glDisable(0x0BC0);
+    }
+    glEnable(0x0B71);
+    clb_clear(tbl, "b_depth", 0, 0x4100);   /* colour and depth: one block, two fills */
+    glDisable(0x0B71);
+    glEnable(0x0C11); glScissor(16, 16, 64, 64);
+    clb_clear(tbl, "b_sc", 0, 0x4000);
+    glDisable(0x0C11);
+    cap_prim(tbl, 4, 36); glFinish();
+    mark("b_cc"); glClear(0x4000); glClear(0x4000); clb_long(tbl, 0);
+    cap_prim(tbl, 4, 36); glFinish();
+    mark("b_mid"); cap_prim(tbl, 4, 36); glClear(0x4000); clb_long(tbl, 0);
+    cap_prim(tbl, 4, 36); glFinish();
+    mark("b_mid2"); cap_prim(tbl, 4, 36); glClear(0x4000); glClear(0x4000); clb_long(tbl, 0);
+    cap_prim(tbl, 4, 36); glFinish();
+    glBlendFunc(0x0302, 0x0303);
+    mark("b_midst"); cap_prim(tbl, 4, 36); glEnable(0x0BE2); glClear(0x4000); glDisable(0x0BE2); clb_long(tbl, 0);
+    /* R12-2: lit layouts, then unlit draws (and a clear) after them. */
+    lit_light(tbl, 0, 0);
+    for (unsigned lay = 3; lay < 9; lay += 3) {
+        cap_layout(tbl, lay);
+        snprintf(name, sizeof name, "b_l%u", lay);
+        clb_clear(tbl, name, lay, 0x4000);
+    }
+    for (unsigned lay = 0; lay < 3; lay++) {
+        cap_layout(tbl, 3); cap_prim(tbl, 4, 36); glFinish();
+        cap_layout(tbl, lay);
+        snprintf(name, sizeof name, "u_l%u", lay);
+        mark(name); clb_long(tbl, lay);
+    }
+    cap_layout(tbl, 0);
+    clb_clear(tbl, "u_clr", 0, 0x4000);
+    /* two lights, the second positional */
+    lit_light(tbl, 1, 1);
+    cap_layout(tbl, 3); cap_prim(tbl, 4, 36); glFinish();
+    cap_layout(tbl, 0);
+    mark("u_2l"); clb_long(tbl, 0);
+    /* lights changed while unlit: light 1 disabled, light 2 enabled, light 0's diffuse changed */
+    glDisable(0x4001); lit_light(tbl, 2, 0);
+    glLightfv(0x4000, 0x1201, dif);
+    mark("u_chg"); clb_long(tbl, 0);
+    /* no light enabled while unlit */
+    glDisable(0x4000); glDisable(0x4002);
+    mark("u_none"); clb_long(tbl, 0);
+    lit_reset(tbl);
+    glDisable(0x0B57); glDisable(0x0B50);
+    return 1;
+}

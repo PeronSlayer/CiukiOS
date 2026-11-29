@@ -657,3 +657,25 @@ them) and CiukiOS additions (items 71-74).
     [C:zpkm/m_pk0-m_pk5].
 74. `sis315_render.c` (CiukiOS addition): a quad strip's quad as the ICD splits it, (v0, v1, v2) and (v2, v1, v3)
     [C:zcap/c0_m8, c8_m8].
+
+## Round 29 (fx-sis315 round 13): the clear state block, light slots in unlit blocks
+
+Lead decisions of 2026-11-29 14:43 (directive fx-sis315, Round 13): R12-1 copy the ICD's clear state block and so
+its per-record lengths; R12-2 copy the light-slot words the ICD sends in unlit blocks after lighting. CiukiOS
+additions only (items 75-77); no core build-copy change.
+
+75. `sdk/mesa-historical/sis315_render.c/.h`, `sis315_emit.c/.h` (CiukiOS addition): the state block the ICD sends
+    before a `glClear`'s first fill while no draw has sent its block in the submission
+    (`docs/design/sis315-3d-commands.md` Section 7.1): `clear_state` (the state a draw would have; no block when it
+    is outside the hardware path or a unit's texture is not resident), `emit_fill`/`append_fill` (the block before
+    the first fill of the call, `r->drawn` cleared at each submission and set by each appended draw,
+    `r->clear_blocks`), `sis315_emit_clear_state` (the draw's state block, the records before 0x8AE8) and
+    `sis315_emit_fill_words` (the fill whose end sequence carries the state's enable and state words;
+    `sis315_emit_fill` keeps zeros), `sis315_state_words`.
+76. `sis315_render.c` (CiukiOS addition): the capacity position counts the clear blocks as the ICD's
+    (`r->block_extra_words`), and `block_extra` leaves 0x8B18 in the block with the alpha test and 0x8B5C/0x8B60
+    with blending, where the ICD's block carries them [C:zclb/b_alpha, b_blend].
+77. `sis315_emit.c/.h`, `sis315_render.c/.h` (CiukiOS addition): unlit draw and clear blocks after a lit draw carry
+    that draw's light slots (`sis315_lighting.unlit_slots`; `r->slot_light`, `r->slot_lights`, `r->slots_valid`
+    saved by `run` after each lit draw); the hardware `glBitmap` block keeps none (spec Section 5.1, "Slots in
+    unlit blocks").

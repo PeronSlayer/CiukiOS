@@ -1591,13 +1591,12 @@ static const struct lit_expect lit_expect[] = {
     {"zpkv", "v_pk8", {0x80cfac47u, 0x8f36331du}, 0},
     /* round 12: cap_calls.inc (zcap, packet capacity). Deviations: c0_a6, c0_a9, c8_a6, c8_a9 (a fan or
      * polygon from vertex arrays: sisgl.dll sends more triangles than the fan has, in the four-word
-     * layout different ones from run to run, report item R12-3); c0_clr (a long draw after a glClear in
-     * the same submission: sisgl.dll's clear opens its buffer with an 87-register state block that
-     * CiukiOS's position does not count, report item R12-1) */
+     * layout different ones from run to run, report item R12-3). Round 13: c0_clr (a long draw after a
+     * glClear that opens the submission) matches: CiukiOS sends sisgl.dll's clear state block (R12-1) */
     {"zcap", "c0_sep", {0x8ff31327u, 0xfaa7d887u}, 0},
     {"zcap", "c0_sepl", {0x108b2517u, 0x2aa38187u}, 0},
     {"zcap", "c0_loops", {0x16a75d41u, 0x008eb5bbu}, 0},
-    {"zcap", "c0_clr", {0xf2c06afdu, 0x68f3236du}, LIT_DEVIATES},
+    {"zcap", "c0_clr", {0xf2c06afdu, 0x68f3236du}, 0},
     {"zcap", "c0_asep", {0x8ff31327u, 0xfaa7d887u}, 0},
     {"zcap", "c0_a2x", {0x9d8f66c7u, 0xce095443u}, 0},
     {"zcap", "c0_t", {0xa1b53d27u, 0xcc003ca2u}, 0},
@@ -1723,6 +1722,35 @@ static const struct lit_expect lit_expect[] = {
     {"zpkm", "m_base16", {0x0154c695u, 0xbb8d5d8bu}, 0},
     {"zpkm", "m_probe16", {0x0154c695u, 0xbb8d5d8bu}, 0},
     {"zpkm", "m_pk16", {0x9915b225u, 0xfd4bcdc5u}, LIT_DEVIATES},
+    /* round 13: cap_calls.inc (zclb, positions after a clear and after lighting; items R12-1, R12-2).
+     * Deviations: b_mid, b_mid2, b_midst (a draw after a glClear in the middle of a submission:
+     * sisgl.dll reopens the packet with only the registers that changed, none or the blend words,
+     * where CiukiOS sends its complete state block; report item R13-1) */
+    {"zclb", "b_l0", {0x64d71feeu, 0xbe0a62e5u}, 0},
+    {"zclb", "b_l1", {0x8c1ec629u, 0x742652d4u}, 0},
+    {"zclb", "b_l2", {0x3d9e0ba3u, 0xf2942bdcu}, 0},
+    {"zclb", "b_blend", {0xa9afd202u, 0x0d0ae551u}, 0},
+    {"zclb", "b_alpha", {0x0ec79ad4u, 0xaef73fa3u}, 0},
+    {"zclb", "b_fog", {0x4ec17f72u, 0xb6a94badu}, 0},
+    {"zclb", "b_bpts", {0x4eb78b2au, 0xe73dcaa1u}, 0},
+    {"zclb", "b_bpts2", {0x936162e7u, 0xf4be1b08u}, 0},
+    {"zclb", "b_apts", {0x8e413da2u, 0x70d89a09u}, 0},
+    {"zclb", "b_apts2", {0x466ff671u, 0x233a96dau}, 0},
+    {"zclb", "b_depth", {0xab60c4fcu, 0x3e703e47u}, 0},
+    {"zclb", "b_sc", {0x6dc6d10cu, 0x69995587u}, 0},
+    {"zclb", "b_cc", {0x74cb78a7u, 0xeff357d4u}, 0},
+    {"zclb", "b_mid", {0xc698b949u, 0xccdab419u}, LIT_DEVIATES},
+    {"zclb", "b_mid2", {0xc698b949u, 0xccdab419u}, LIT_DEVIATES},
+    {"zclb", "b_midst", {0x2223d120u, 0xca33346cu}, LIT_DEVIATES},
+    {"zclb", "b_l3", {0x88f476e0u, 0x6fc17e8bu}, 0},
+    {"zclb", "b_l6", {0xfaeac4d8u, 0x263d1490u}, 0},
+    {"zclb", "u_l0", {0xd92624e1u, 0x878c8986u}, 0},
+    {"zclb", "u_l1", {0x230ad887u, 0xe7318a9cu}, 0},
+    {"zclb", "u_l2", {0xeefa9d83u, 0x39e523d0u}, 0},
+    {"zclb", "u_clr", {0xc22fd65cu, 0x37ee13a5u}, 0},
+    {"zclb", "u_2l", {0x780fa432u, 0x0837633eu}, 0},
+    {"zclb", "u_chg", {0x780fa432u, 0x0837633eu}, 0},
+    {"zclb", "u_none", {0x780fa432u, 0x0837633eu}, 0},
 };
 
 /* Every computed GL value is rounded to single precision after each operation, so the i386 harness
@@ -2116,12 +2144,12 @@ static int run_litcm(LIT_TABLE, const char *scene)
 }
 #include "lit_calls.inc"   /* round 10: zlitva, zlitcm2 */
 #include "pkt_calls.inc"   /* round 11: zpkt, zpku */
-#include "cap_calls.inc"   /* round 12: zcap */
+#include "cap_calls.inc"   /* round 12: zcap; round 13: zclb */
 #include "ext_calls.inc"   /* round 12: zsgis */
 #include "px_calls.inc"    /* round 12: zpkm */
 static int lit_scenes(LIT_TABLE, const char *scene)
 {
     return run_lit(tbl, scene) || run_lit2(tbl, scene) || run_litv(tbl, scene) || run_litcm(tbl, scene) ||
            run_litva(tbl, scene) || run_litcm2(tbl, scene) || run_litpk(tbl, scene) || run_cap(tbl, scene) ||
-           run_sgis(tbl, scene) || run_px(tbl, scene);
+           run_sgis(tbl, scene) || run_px(tbl, scene) || run_clb(tbl, scene);
 }

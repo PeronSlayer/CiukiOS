@@ -3635,3 +3635,40 @@ Host evidence:
 ### Status
 
 LANE COMPLETE on host evidence (round 12). New exact-chip item E18.
+
+## Round 29: the clear state block and light slots in unlit blocks (fx-sis315 round 13, 2026-11-29)
+
+Lead decisions of 2026-11-29 14:43 (directive fx-sis315, Round 13): R12-1 copy the ICD's clear state block (the
+87-register block) and so its per-record lengths (register programming, driver rule 2); R12-2 copy the light-slot
+words the ICD sends in unlit blocks after lighting; R12-3 and R12-4 not copied; R12-5 confirmed; R12-6 a shared WGL
+item after the GPU merge; R12-7 keep Mesa's `GL_ARB_imaging`.
+
+1. **Evidence.** A new shared scene, zclb (`tests/host/sis315_vendor/cap_calls.inc`, 25 marks, both classes),
+   ends every case with a long draw, so the digest of each mark (the length and words of every packet) shows the
+   ICD's buffer position. A survey of all 438 vendor captures checked the rules below with no counterexample.
+2. **R12-1** (spec Section 7.1). The ICD sends its state block before a `glClear`'s first fill while no draw has
+   sent one since the buffer began, also at a second clear, once for colour and depth together, never after a
+   draw (the changed registers then follow the fill). The block is exactly the one the next draw sends again. The
+   fill's end sequence carries the validated enable and state words. CiukiOS copies all of it (PATCHES.md items 75,
+   76). The new probes also showed that the ICD's block carries the alpha word with the alpha test and the blend
+   words with blending, so the capacity position (round 12) now leaves those words in.
+3. **R12-2** (spec Section 5.1). Unlit blocks after a lit draw carry the slots of that draw with the same words.
+   Later `glLight*` and light enables made while unlit change nothing. CiukiOS keeps the last lit draw's slots
+   (item 77).
+4. **Found, not copied (report item R13-1).** The ICD sends only the changed registers before a packet it opens in
+   the middle of a buffer (after a closing call, a bitmap or a clear after a draw); CiukiOS sends its complete block.
+   This changes the position of a long draw that follows such a close (zclb b_mid, b_mid2, b_midst: recorded
+   deviations).
+
+### Host evidence
+
+- `tests/host/test_sis315.py`: 1680 marks per class carry the ICD's words and packets (1657 in round 12), plus 22
+  recorded deviations; zcap's c0_clr now matches; 18 clears per class sent the block in zclb; the light-slot and
+  fill end words of the 25 zclb marks equal the ICD's.
+- `tests/host/test_sis315_vendor.py` `test_clear_block_and_unlit_slots`: the rules above on the fresh captures.
+- Mutations of the new rules (build/codex/sis315-report.md, Round 13).
+
+### Status
+
+LANE COMPLETE on host evidence (round 13). No new exact-chip item: the clear block and the slot words are register
+writes the chip already takes in every draw block.

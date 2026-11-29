@@ -146,8 +146,14 @@ class SiS315(unittest.TestCase):
         # implements it), px_calls.inc (zpkm: copy-texture calls, pixel calls in error cases and at an
         # invalid raster position, the colour matrix mode; deviations: a glBitmap at an invalid raster
         # position, round 8, and the colour matrix mode sisgl.dll lacks, R12-7).
-        self.assertEqual(result.count("lighting: 1657 marks match sisgl.dll's lighting words and lit vertices, "
-                                      "20 recorded deviations"), 2)
+        # Round 13: zcap's long draw after a glClear now matches (sisgl.dll's clear state block, R12-1);
+        # cap_calls.inc zclb (clears that open a submission under several states, unlit draws after
+        # lit ones with their slot words, R12-2; deviations: a draw after a glClear in the middle of
+        # a submission, R13-1): 1680 marks, 22 deviations; the light-slot and fill end words of every zclb mark.
+        self.assertEqual(result.count("lighting: 1680 marks match sisgl.dll's lighting words and lit vertices, "
+                                      "22 recorded deviations"), 2)
+        self.assertEqual(result.count("clear blocks: 18 glClear calls sent sisgl.dll's state block"), 2)
+        self.assertEqual(result.count("zclb slots: 25 marks carry sisgl.dll's light-slot words and fill end words"), 2)
         self.assertEqual(len(re.findall(r'packet capacity: \d{3,} packets closed past the 32768-word block', result)), 2)
         # Round 12 (R11-1): the vendor's GL extensions advertised (all but GL_EXT_swap_control), KTX.
         self.assertEqual(result.count("vendor extensions: 49 of sisgl.dll's GL extensions listed, KTX regions "

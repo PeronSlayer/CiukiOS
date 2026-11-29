@@ -14,7 +14,9 @@ engine as the ICD programs it (Section 5.1), the largest vertex packet (Section 
 before the packer (7.4); round 11 (2026-11-29, lead decision R10-2) where the ICD closes its vertex packet and
 ends its colour-material batch (Section 4, "Packet boundaries"); round 12 (2026-11-29, lead decisions R11-1 to
 R11-3) how full the ICD fills a packet (Section 4, "Packet capacity"), the copy-texture, pixel and colour-matrix
-calls at the packet boundaries, and the extensions it advertises that Mesa 6.5.3 lacks (Section 9.1). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+calls at the packet boundaries, and the extensions it advertises that Mesa 6.5.3 lacks (Section 9.1); round 13
+(2026-11-29, lead decisions R12-1, R12-2) the state block the ICD sends before a clear (Section 7.1) and the
+light-slot words of its unlit blocks (Section 5.1). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -269,18 +271,28 @@ read in the code that sets the command buffer up:
 the open packet stays open while its position is within the block; the position is the CiukiOS stream since its
 initialisation block (the ICD sets its context up once, CiukiOS at the head of each submission) plus the open
 packet's records, header and staged vertices, less the records CiukiOS adds to the state block the ICD sends again
-(0x8B18, 0x8B5C, 0x8B60, and without texturing 0x8D30, 0x8D34, 0x8D44; CiukiOS sends the complete state, the ICD
-those only where they change) [C:zcap, the first block of each mark]. Chunks are counted per GL draw (Mesa's
+(0x8B18 without the alpha test, 0x8B5C and 0x8B60 without blending, and without texturing 0x8D30, 0x8D34,
+0x8D44; CiukiOS sends the complete state, the ICD's block those only with their function on) [C:zcap, the first
+block of each mark; round 13: zclb/b_alpha, b_blend, b_apts, b_bpts, b_l1, b_l2, both classes]. Round 13: the clear blocks of
+Section 7.1 count as the ICD's, less the same words. Chunks are counted per GL draw (Mesa's
 `_mesa_prim` begin flag; the vbo wrap fix, PATCHES.md item 68, keeps the flag of a continued primitive clear) in
 the primitives CiukiOS stages, by the path (`glDrawArrays`, `glDrawElements` and `glDrawRangeElements` are marked
 by wrappers of vbo's entries); a full block closes the packet, submits the stream and opens the next packet with
 the same state. Host evidence: the zcap digests (`lit_expect`): 58 of 63 marks per class carry the ICD's words and
-packet boundaries; c0_a6, c0_a9, c8_a6, c8_a9 (R12-3) and c0_clr (the ICD's `glClear` opens its buffer with an
-87-register state block that CiukiOS's position does not count, report item R12-1) are recorded deviations. Seven
-mutations of the rule fail 104, 8, 8, 6, 6, 2 and 1 marks (build/codex/sis315-report.md, Round 12). Not measured:
-blending or the alpha test in the block (their words might then be in the ICD's block, R12-1), and the unlit
-blocks after lighting, in which the ICD sends the light-slot words of the slots set in 0x9A00 (CiukiOS sends them
-only lit; 30 words in light 0's directional slot, R12-2).
+packet boundaries; c0_a6, c0_a9, c8_a6, c8_a9 (R12-3) are recorded deviations. Seven mutations of the rule fail
+104, 8, 8, 6, 6, 2 and 1 marks (build/codex/sis315-report.md, Round 12). Round 13: c0_clr matches (the clear
+block of Section 7.1, lead decision R12-1); the unlit blocks after lighting carry the slot words (Section 5.1,
+R12-2). The round-13 scene zclb (25 marks, both classes) puts a long draw after each case (and, for the alpha and
+blend words, 9000 one-point draws, whose packets end to the vertex): 22 marks carry the ICD's packets; b_mid,
+b_mid2 and b_midst are recorded deviations. A second table (`cap_calls.inc` `clb_slots`) compares the light-slot
+words of each mark's first block and its fill's end word with the ICD's.
+
+**Records after a packet closes in the middle of a buffer** [C:zpkt, zpkb, zclb/b_mid, b_mid2, b_midst, both
+classes]. When the ICD closes a packet and opens another in the same buffer (a closing call of "Packet
+boundaries", a `glBitmap`, a `glClear` after a draw), it sends before the new packet only the registers that
+changed (after a `glClear` with nothing changed, none at all: the new packet follows the fill's end sequence),
+never the whole state block. CiukiOS sends its complete state block before every packet, so a long draw after such
+a close fills its packet up to that block's length earlier than the ICD (report item R13-1).
 
 ## 5. Transform and viewport
 
@@ -340,6 +352,18 @@ both classes, 773 marks), and the vendor test pins the facts below [C:scene/mark
 | 0x9AA4-0x9AAC | the light-model ambient (red, green, blue) |
 | 0x9B00 + 0x80 * slot (class 0x400) | +0/+8/+0x10 position (eye), +0x18/+0x20/+0x28 the normalised direction to a directional light or the negated normalised spot direction, +0x30-0x50 ambient, specular, diffuse (three floats each), +0x54 `0x7F7FFFFF`, +0x58-0x60 constant, linear, quadratic attenuation, +0x64 spot exponent, +0x68 cosine of the cutoff, +0x6C `0`, +0x70 `1.0` [D:0x69023420] |
 | 0x9B00 + 0x60 * slot (class 0x800) | +0 position (directional: the normalised direction, also at +0xC), +0xC spot direction, +0x18-0x38 colours, +0x3C `0x7F7FFFFF`, +0x40-0x48 attenuation, +0x4C exponent, +0x50 cosine, +0x54 `0`, +0x58 `1.0`, +0x5C sqrt(FLT_MAX) [D:0x69023914] |
+
+**Slots in unlit blocks (round 13, lead decision R12-2).** Once a lit draw has been validated, every later unlit
+block (draws and the clear block of Section 7.1) still carries the slot words that lit draw sent: the slots of the
+lights enabled at that validation, a dropped directional light's slot included, with the same words; `glLight*`
+and `glEnable(GL_LIGHTi)` calls made while unlit change neither the slots nor their words (the unlit validation
+leaves them, 0x690233F2) [C:zclb/u_l0-u_l2, u_clr, u_2l, u_chg, u_none; zlit/l_off; zlit2/m_off_after,
+m_off_after_cm; zpku/u_q*; zbig/b_lines4: every unlit block after a lit one in the 438 captures]. CiukiOS keeps the
+slots of its last lit draw (`sis315_render.c` `run`: `slot_light`) and sends them in unlit draw and clear blocks
+(`sis315_lighting.unlit_slots`); the hardware `glBitmap` block (Section 7.3) keeps none, since the ICD sends no
+whole block for a bitmap after a lit draw [C:zpkb]. The words are not in the digests (0x8ADC is 0), but their
+length is in every unlit packet's position: 15 registers for a directional light, 16 for a positional one on
+class 0x400 (17 on class 0x800) [C:zclb].
 
 **Arithmetic.** The ICD computes on the x87 with its 64-bit significand and rounds where it stores a float;
 CiukiOS repeats each step with `long double` and an explicit single-precision store (`sis315_emit.c`):
@@ -792,6 +816,34 @@ in order: `DST_Y << 16 | DST_X` (0x820C), `DST_ADDR` (0x8210), `DST_HEIGHT << 16
 DDX's `SiS310_AccelDepth`). A depth clear is a 16-bit or 32-bit fill of the depth surface with the clear
 value: the 16-bit value `z * 65535`, or the 32-bit encoding of Section 6.2 [C:depthclr/pf2, pf10]. The fill
 covers the scissor box when one is set [C:depthclr/d_clear_half].
+
+### 7.1 The state block before a clear (round 13)
+
+A `glClear` validates the ICD's state. While no draw has sent its state block since the command buffer began (a new
+buffer, or the context's first `glClear`), the ICD sends its state block before the first fill of the clear
+[C:zcap/c0_clr, zclb/b_l0-b_l2, b_blend, b_alpha, b_fog, b_depth, b_sc, b_cc, b_l3, b_l6, u_clr; depthclr,
+zread, zsel, zslayout, zso_nodraw, zlitcm2/c2_probe156: every clear that opens a buffer in the 438 captures]:
+- the block is exactly the one the next draw sends again: every record before 0x8AE8 (on class 0x800 without the
+  0x8A84 the draw sends after it), 87 registers on class 0x400 and 108 on class 0x800 in the plain state, more
+  with texturing, blending, the alpha test, fog or lighting (`test_sis315_vendor.py`
+  `test_clear_block_and_unlit_slots`);
+- one block for the colour and depth fills of one `glClear` [C:zclb/b_depth, depthclr/d_clear_cz]; a second
+  `glClear` before any draw sends the block again [C:zclb/b_cc];
+- after a draw in the same buffer no block, also when the state changed in between: the changed registers follow
+  the fill [C:zclb/b_mid, b_mid2, b_midst; zpkt/l_p156; zpkc/k14];
+- the fill's end sequence (Section 6) carries the enable and state words of the validated state (0x8B04
+  `0x0279A140`/`0x02592140`, 0x8B00 `0x402000E0` x 8 and `0x000000A0` in the plain state on class 0x400), not
+  zeros [C:zclb, zpkt/l_p156]; only the fill the ICD issues when the context is created, before any validation,
+  ends with zeros [C:clear, the first fill of every scene].
+
+**CiukiOS** (`sis315_render.c` `clear`, `clear_state`, `emit_fill`; `sis315_emit.c` `sis315_emit_clear_state`,
+`sis315_emit_fill_words`): the clear computes the state a draw would have (lit on the chip when the chip can light
+it) and, while no draw has been appended since the submission began (`drawn`), sends that state's block before its
+first fill; every fill's end sequence carries the state's words. When the state is outside the hardware path or a
+unit's texture is not in the texture heap (a clear uploads nothing), the clear sends no block and zero end words,
+as before. The block carries CiukiOS's complete-state records (the words "Packet capacity" leaves out of the
+position), and its material words take the batch colour of the last draw when colour material is on; the next draw
+sends its own block in either case. The 3D clear of Section 7.2 keeps its own block.
 
 ### 7.2 The 3D clear of the 24/8 surface
 

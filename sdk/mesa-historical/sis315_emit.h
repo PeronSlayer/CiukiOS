@@ -111,6 +111,10 @@ struct sis315_lighting {
     unsigned two_side, local_viewer, separate_specular, normalize;
     enum sis315_cm colour_material; /* GL_COLOR_MATERIAL's mode, NONE when disabled: vertices carry a colour */
     unsigned front_cw;            /* glFrontFace(GL_CW) */
+    /* Round 13 (spec 5.1, item R12-2): unlit (enabled = 0) with unlit_slots = 1, the state block
+     * still carries the slot words of light[0..lights-1]: sisgl.dll's unlit blocks repeat the slots
+     * of its last lit validation, unchanged by later glLight or glEnable calls [C:zclb/u_*]. */
+    unsigned unlit_slots;
 };
 /* The lighting words sisgl.dll keeps per context (spec 5.1): [0] 0x9A00 without the fog bits, [1]
  * 0x9A04, [2] SIS315_LIGHT_SPECULAR when its separate-specular bits (0x8B04 bit 18, class 0x800 also
@@ -211,6 +215,20 @@ int sis315_emit_init(struct sis315_stream *, const struct sis315_target *);
  * engine); before, the 24/8 surface is filled with the 32-bit word as SIS315_Z32. */
 int sis315_emit_fill(struct sis315_stream *, const struct sis315_target *, unsigned depth,
                      unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value);
+/* Round 13 (spec 7, item R12-1): the same fill as sisgl.dll sends it under a validated state: its
+ * end sequence carries the state's enable (0x8B00) and state (0x8B04) words of spec 6.1
+ * (sis315_state_words) instead of zeros [C:zclb, zpkt/l_p156]. */
+int sis315_emit_fill_words(struct sis315_stream *, const struct sis315_target *, unsigned depth,
+                           unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value,
+                           uint32_t enable, uint32_t state);
+/* Round 13 (spec 7, item R12-1): the state block sisgl.dll sends before a glClear's first fill
+ * when no draw has sent its state block since the submission began: exactly the state block a draw
+ * of st sends (Section 5 and 6, the records before 0x8AE8), which the next draw sends again
+ * [C:zcap/c0_clr, zclb/b_*]. Nothing when the clip rectangle is empty. */
+int sis315_emit_clear_state(struct sis315_stream *, const struct sis315_target *, const struct sis315_state *);
+/* The enable and state words of spec 6.1 for a draw of st. -EINVAL for a state the encoder refuses. */
+int sis315_state_words(const struct sis315_target *, const struct sis315_state *, uint32_t *enable,
+                       uint32_t *state);
 /* The 3D clear of spec Section 7.2 (SIS315_Z24S8 with stencil_layout set): depth (clear_depth != 0, value z in [0, 1])
  * and/or stencil (clear_stencil != 0, value s under write mask smask) over the rectangle. zs is the
  * 0x8B0C word in force (the context's shadow, SIS315_ZS_INIT for a fresh context): the ICD's

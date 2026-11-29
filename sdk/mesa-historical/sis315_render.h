@@ -120,6 +120,15 @@ struct sis315_render {
     int arrays, chunk_defer;
     unsigned chunk_mode, chunk_units, chunk_size;
     unsigned long block_closes;
+    /* Round 13 (spec 4 and 7, item R12-1): drawn, a draw has sent its state block since this
+     * submission began (sisgl.dll's glClear sends its state block before the fill only while none
+     * has); block_extra_words, the words of the clear blocks in the stream that sisgl.dll's own
+     * blocks do not carry (the position of "Packet capacity" leaves them out). Item R12-2: the
+     * slots of the last lit draw, which sisgl.dll's unlit blocks repeat (slots_valid). */
+    int drawn, slots_valid;
+    unsigned block_extra_words, slot_lights;
+    struct sis315_light slot_light[SIS315_LIGHTS];
+    unsigned long clear_blocks;
     char *extensions;                /* round 12: GL_EXTENSIONS with the vendor's extensions (get_string) */
     void *saved[64];
     uint32_t words[SIS315_RENDER_WORDS];

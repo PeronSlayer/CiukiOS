@@ -202,6 +202,13 @@ int sis315_emit_pad(struct sis315_stream *s)
 int sis315_emit_fill(struct sis315_stream *s, const struct sis315_target *t, unsigned depth,
                      unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value)
 {
+    return sis315_emit_fill_words(s, t, depth, x, y, w, h, value, 0, 0);
+}
+
+int sis315_emit_fill_words(struct sis315_stream *s, const struct sis315_target *t, unsigned depth,
+                           unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value,
+                           uint32_t enable, uint32_t state)
+{
     unsigned offset, pitch, bpp, start;
     if (!target_ok(t) || depth > 1 || !w || !h || x >= t->width || y >= t->height ||
         w > t->width - x || h > t->height - y || (depth && t->depth_mode == SIS315_Z24S8 && t->stencil_layout))
@@ -220,7 +227,7 @@ int sis315_emit_fill(struct sis315_stream *s, const struct sis315_target *t, uns
     put(s, (h << 16) | w);
     put(s, value);
     put(s, 0x0000f000u | (bpp == 32 ? 0x00020000u : 0x00010000u));
-    end(s, t->chip_class, 0, 0);
+    end(s, t->chip_class, enable, state);
     return commit(s, start);
 }
 
@@ -913,7 +920,9 @@ static void state_block(struct sis315_stream *s, const struct sis315_target *t, 
     w3d(s, 0x9a58, fbits(fs));
     w3d(s, 0x9a5c, fbits(fd));
     for (i = 0; i < 3; ++i) w3d(s, 0x9aa4 + 4 * i, fbits(unscaled(L->model_ambient[i])));
-    if (L->enabled)
+    /* Round 13 (item R12-2): unlit blocks after a lit validation carry its slots too [C:zclb/u_l0-u_l2,
+     * u_clr, u_2l, u_chg, u_none; zlit/l_off, zlit2/m_off_after, zpku/u_q*]. */
+    if (L->enabled || L->unlit_slots)
         for (i = 0; i < L->lights; ++i) light_slot(s, c, i, &L->light[i]);
 }
 
@@ -1265,6 +1274,27 @@ int sis315_emit_draw_state(struct sis315_stream *s, const struct sis315_target *
     start = s->count;
     draw_prefix(s, t, st, prim, sis315_vertex_words(st), x0, y0, x1, y1, &enable, &state);
     return commit(s, start);
+}
+
+int sis315_emit_clear_state(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st)
+{
+    unsigned start, x0, y0, x1, y1;
+    uint32_t enable, state;
+    if (!draw_args_ok(t, st, SIS315_TRIANGLES)) return -EINVAL;
+    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0;
+    if (!room(s, 0)) return -EINVAL;
+    start = s->count;
+    words(t, st, &enable, &state);
+    state_block(s, t, st, enable, state, x0, y0, x1, y1);
+    return commit(s, start);
+}
+
+int sis315_state_words(const struct sis315_target *t, const struct sis315_state *st, uint32_t *enable,
+                       uint32_t *state)
+{
+    if (!draw_args_ok(t, st, SIS315_TRIANGLES) || !enable || !state) return -EINVAL;
+    words(t, st, enable, state);
+    return 0;
 }
 
 int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,

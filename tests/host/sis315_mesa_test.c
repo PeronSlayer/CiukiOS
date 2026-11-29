@@ -895,7 +895,10 @@ static struct {
     uint32_t regs[0x2000 / 4];
     uint8_t set[0x2000 / 4];
     int n;
-    struct { char mark[32]; uint32_t h; unsigned packets; } m[LIT_MARKS];
+    /* round 13: sh, sn the light-slot writes of the mark's first block (clb_slots), sdone at its first fill or
+     * packet; fill_end the first 0x8B04 after the first fill of the mark's first submission (fstate: 0
+     * none yet, 1 after the fill, 2 done), first_sub the mark's first submission */
+    struct { char mark[32]; uint32_t h; unsigned packets; uint32_t sh, fill_end; unsigned sn; int sdone, fstate, subs; } m[LIT_MARKS];
     const char *detail;   /* SIS315_LIT_DETAIL: a mark whose fed words are printed */
 } lit;
 static void lit_mark(const char *what)
@@ -908,6 +911,10 @@ static void lit_mark(const char *what)
     CHECK(lit.n < LIT_MARKS);
     snprintf(lit.m[lit.n].mark, sizeof lit.m[lit.n].mark, "%s", what);
     lit.m[lit.n].h = 0x811c9dc5u;
+    lit.m[lit.n].sh = 0x811c9dc5u;
+    lit.m[lit.n].fill_end = 0;
+    lit.m[lit.n].sn = 0;
+    lit.m[lit.n].sdone = lit.m[lit.n].fstate = lit.m[lit.n].subs = 0;
     lit.m[lit.n++].packets = 0;
 }
 static uint32_t lit_feed(uint32_t h, uint32_t w)
@@ -930,6 +937,7 @@ static int lit_in_set(unsigned reg)
 }
 static void lit_record(const uint32_t *w, unsigned n)
 {
+    int first_sub = lit.on && lit.n && lit.m[lit.n - 1].subs++ == 0;
     for (unsigned i = 0; lit.on && i < n;) {
         uint32_t h = w[i];
         if (h == SIS315_NIL || i + 1 >= n) {
@@ -937,9 +945,23 @@ static void lit_record(const uint32_t *w, unsigned n)
         } else if ((h & 0x1ff00000u) == 0x16800000u && !(h >> 30)) {
             unsigned reg = h & 0xffffu;
             if (reg >= 0x8000 && reg < 0xa000) { lit.regs[(reg - 0x8000) / 4] = w[i + 1]; lit.set[(reg - 0x8000) / 4] = 1; }
+            if (lit.n && first_sub) {   /* round 13: clb_slots */
+                if (reg >= 0x9b00 && reg < 0xa000 && !lit.m[lit.n - 1].sdone) {
+                    lit.m[lit.n - 1].sh = lit_feed(lit_feed(lit.m[lit.n - 1].sh, reg), w[i + 1]);
+                    lit.m[lit.n - 1].sn++;
+                }
+                if (reg == 0x8b04 && lit.m[lit.n - 1].fstate == 1) {
+                    lit.m[lit.n - 1].fill_end = w[i + 1];
+                    lit.m[lit.n - 1].fstate = 2;
+                }
+            }
             i += 2;
         } else if (h >> 30 == 2) {
             unsigned len = w[i + 1] & 0xfffffu;
+            if (lit.n && first_sub) {
+                lit.m[lit.n - 1].sdone = 1;
+                if (h == SIS315_PACKET2D_FILL && !lit.m[lit.n - 1].fstate) lit.m[lit.n - 1].fstate = 1;
+            }
             if ((h & 0xffff0000u) == SIS315_PACKET3D && lit.n) {
                 uint32_t d = lit.m[lit.n - 1].h;
                 int show = lit.detail && !strcmp(lit.detail, lit.m[lit.n - 1].mark);
@@ -985,7 +1007,7 @@ static void check_lighting(unsigned cls)
 {
     /* Round 11: zpkt, zpku (unlit) and zpkc, the packet boundaries (pkt_calls.inc). */
     static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm", "zlitva", "zlitcm2", "zpkt", "zpku", "zpkc", "zpka",
-                                   "zpkv", "zcap", "zsgis", "zpkm"};
+                                   "zpkv", "zcap", "zsgis", "zpkm", "zclb"};
     unsigned compared = 0, deviations = 0;
     uint32_t list_materials = 0, immediate_materials = 1;
     unsigned list_packets = 0, immediate_packets = 0;
@@ -1024,6 +1046,33 @@ static void check_lighting(unsigned cls)
             CHECK(render.block_closes >= 100);
             printf("sis315 mesa class 0x%x packet capacity: %lu packets closed past the 32768-word block\n", cls,
                    render.block_closes);
+        }
+        if (!strcmp(scenes[sc], "zclb")) {
+            /* Round 13 (spec 7, item R12-1): the clears that sent sisgl.dll's state block before their
+             * fill: the scene's first clear, and in cap_calls.inc b_l0-b_l2, b_blend, b_alpha, b_fog, b_bpts, b_bpts2, b_apts, b_apts2,
+             * b_depth (one for both fills), b_sc, b_cc (two), b_l3, b_l6, u_clr; none in b_mid,
+             * b_mid2, b_midst (after a draw in the same submission). */
+            CHECK(dump || render.clear_blocks == 18);
+            /* the light-slot words of each mark's first block and its fill's end word, as sisgl.dll's */
+            for (unsigned r = 0; r < sizeof clb_slots / sizeof clb_slots[0]; ++r) {
+                int found = 0;
+                for (int i = 0; i < lit.n; ++i) {
+                    if (strcmp(lit.m[i].mark, clb_slots[r].mark)) continue;
+                    found = 1;
+                    if (lit.m[i].sh != clb_slots[r].digest[cls == 0x800] || lit.m[i].sn != clb_slots[r].regs[cls == 0x800] ||
+                        lit.m[i].fill_end != clb_slots[r].fill_end[cls == 0x800]) {
+                        fprintf(stderr, "class 0x%x zclb/%s: slots %08x (%u), fill end %08x; sisgl.dll %08x (%u), %08x\n", cls,
+                                lit.m[i].mark, lit.m[i].sh, lit.m[i].sn, lit.m[i].fill_end, clb_slots[r].digest[cls == 0x800],
+                                clb_slots[r].regs[cls == 0x800], clb_slots[r].fill_end[cls == 0x800]);
+                        CHECK(dump);
+                    }
+                }
+                CHECK(found);
+            }
+            printf("sis315 mesa class 0x%x zclb slots: %u marks carry sisgl.dll's light-slot words and fill end words\n",
+                   cls, (unsigned)(sizeof clb_slots / sizeof clb_slots[0]));
+            printf("sis315 mesa class 0x%x clear blocks: %lu glClear calls sent sisgl.dll's state block\n", cls,
+                   render.clear_blocks);
         }
         for (int i = 0; i < lit.n; ++i) {
             const struct lit_expect *e = 0;

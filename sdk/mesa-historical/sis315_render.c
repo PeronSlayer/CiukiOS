@@ -119,6 +119,8 @@ static int submit_stream(struct sis315_render *r)
     e = sis315_emit_pad(&s);
     if (!e) e = r->hooks.submit(r->hooks.ctx, r->words, s.count);
     r->count = 0;
+    r->drawn = 0;               /* round 13: the next submission starts without a draw's block */
+    r->block_extra_words = 0;
     if (e && !r->error) r->error = e;
     else if (!e) r->submissions++;
     return e;
@@ -1459,6 +1461,13 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
         if (!chip_light) st->light.enabled = 0;
         if (r->light_pending) sis315_light_validate(r->target.chip_class, &st->light, st->light_shadow);
     }
+    if (!st->light.enabled) {
+        /* Round 13 (spec 5.1, item R12-2): an unlit block carries the slots of the last lit draw,
+         * whatever glLight and glEnable calls came after it [C:zclb/u_2l, u_chg, u_none]. */
+        st->light.lights = r->slots_valid ? r->slot_lights : 0u;
+        st->light.unlit_slots = r->slots_valid ? 1u : 0u;
+        if (r->slots_valid) memcpy(st->light.light, r->slot_light, sizeof st->light.light);
+    }
     st->vp_x = ctx->Viewport.X;
     st->vp_y = ctx->Viewport.Y;
     if (ctx->Viewport.Width <= 0 || ctx->Viewport.Height <= 0) return 0;
@@ -1602,6 +1611,7 @@ static int drain(void)
     stage_data.n = 0;   /* a submission inside append() finds nothing staged */
     e = append(o, emit_batch, &b);
     if (!e) {
+        o->drawn = 1;
         o->hw_batches++;
         o->hw_vertices += b.n;
         for (unsigned u = 0; u < SIS315_UNITS; ++u) stage_data.st.tex[u].fresh = 0; /* invalidated once */
@@ -1713,20 +1723,20 @@ static void vertex(const struct walk *w, GLuint e, GLuint provoking, struct sis3
  * its context up once, CiukiOS at the head of every submission) plus the open packet's records,
  * header and staged vertices, less the records CiukiOS adds to the state block sisgl.dll sends
  * (block_extra). */
-/* The words of a state block's records that sisgl.dll's re-sent block does not carry: the alpha and
- * blend words 0x8B18, 0x8B5C, 0x8B60, and without texturing the combiner words 0x8D30, 0x8D34,
- * 0x8D44 (CiukiOS sends the complete state; the ICD these only where they change) [C:zcap, the
- * first block of every mark, both classes; blending and the alpha test not measured: report item
- * R12-1]. */
-static unsigned block_extra(const uint32_t *w, unsigned n, unsigned textures)
+/* The words of a state block's records that sisgl.dll's block does not carry: the alpha word 0x8B18
+ * without the alpha test, the blend words 0x8B5C and 0x8B60 without blending, and without texturing
+ * the combiner words 0x8D30, 0x8D34, 0x8D44 (CiukiOS sends the complete state; the ICD's block
+ * carries them only with their function on) [C:zcap, the first block of every mark, both classes;
+ * round 13: zclb/b_alpha, b_blend, b_l1, b_l2, both classes]. */
+static unsigned block_extra(const uint32_t *w, unsigned n, const struct sis315_state *st)
 {
     unsigned extra = 0;
     for (unsigned i = 0; i + 1 < n;) {
         uint32_t h = w[i];
         if ((h & 0xffff0000u) == SIS315_W3D) {
             unsigned reg = h & 0xffffu;
-            if (reg == 0x8b18 || reg == 0x8b5c || reg == 0x8b60 ||
-                (!textures && (reg == 0x8d30 || reg == 0x8d34 || reg == 0x8d44)))
+            if ((reg == 0x8b18 && !st->alpha_test) || ((reg == 0x8b5c || reg == 0x8b60) && !st->blend) ||
+                (!st->textures && (reg == 0x8d30 || reg == 0x8d34 || reg == 0x8d44)))
                 extra += 2;
             i += 2;
         } else {
@@ -1747,7 +1757,9 @@ static unsigned block_position(const struct sis315_render *r)
     }
     copy = stage_data.st;
     if (sis315_emit_draw_state(&s, &stage_data.t, &copy, stage_data.prim)) return 0;
-    rec = s.count - block_extra(prefix_words, s.count, stage_data.st.textures);
+    rec = s.count - block_extra(prefix_words, s.count, &stage_data.st);
+    /* Round 13: the clear blocks in the stream count as sisgl.dll's (r->block_extra_words). */
+    init += r->block_extra_words;
     return (r->count > init ? r->count - init : 0u) + rec + 2u + stage_data.n * sis315_vertex_words(&stage_data.st);
 }
 static int block_check(struct sis315_render *r)
@@ -2013,6 +2025,12 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
             memcpy(r->light_shadow, st.light_shadow, sizeof r->light_shadow);
             r->light_pending = 0;
         }
+        /* Round 13 (item R12-2): the slots of this lit draw, repeated by later unlit blocks. */
+        if (st.light.enabled) {
+            memcpy(r->slot_light, st.light.light, sizeof r->slot_light);
+            r->slot_lights = st.light.lights;
+            r->slots_valid = 1;
+        }
     }
     if (e && !r->error) r->error = e;
     /* A stream refused by the encoder (an encoding error) leaves this batch undrawn; later batches
@@ -2056,11 +2074,61 @@ static void flush(GLcontext *ctx)
     }
 }
 
-struct fill_args { const struct sis315_target *t; unsigned depth, x, y, w, h; uint32_t value; };
+/* Round 13 (spec 7, item R12-1): block, when not 0, is the state whose block goes before the fill
+ * (under block_t) while no draw has sent its block in the submission (r->drawn); enable and state
+ * are the words the fill's end sequence carries; extra receives the block's words that
+ * sisgl.dll's block does not carry. */
+struct fill_args { const struct sis315_target *t; unsigned depth, x, y, w, h; uint32_t value;
+                   const struct sis315_render *r; const struct sis315_state *block; const struct sis315_target *block_t;
+                   uint32_t enable, state; unsigned extra; int blocked; };
 static int emit_fill(struct sis315_stream *s, void *arg)
 {
     struct fill_args *f = arg;
-    return sis315_emit_fill(s, f->t, f->depth, f->x, f->y, f->w, f->h, f->value);
+    unsigned start = s->count;
+    int e = 0;
+    f->extra = 0;
+    f->blocked = f->block && !f->r->drawn;
+    if (f->blocked) {
+        e = sis315_emit_clear_state(s, f->block_t, f->block);
+        if (!e) f->extra = block_extra(s->words + start, s->count - start, f->block);
+    }
+    if (!e) e = sis315_emit_fill_words(s, f->t, f->depth, f->x, f->y, f->w, f->h, f->value, f->enable, f->state);
+    if (e) s->count = start;   /* whole records or nothing */
+    return e;
+}
+/* Appends one fill of a glClear: the first carries the clear block (spec 7, round 13). */
+static int append_fill(struct sis315_render *r, struct fill_args *f)
+{
+    int e = append(r, emit_fill, f);
+    if (e) return e;
+    if (f->blocked) r->clear_blocks++;
+    r->block_extra_words += f->extra;
+    f->block = 0;
+    return 0;
+}
+/* Round 13 (spec 7, item R12-1): the state sisgl.dll validates at a glClear, as a draw's would be
+ * (lit on the chip when GL_LIGHTING is on and the chip can light it); 0 when it is outside the
+ * hardware path or a unit's texture is not in the texture heap (the clear uploads nothing; the
+ * clear then sends no block, a recorded difference). */
+static int clear_state(GLcontext *ctx, struct sis315_render *r, struct sis315_state *st)
+{
+    const struct gl_texture_object *obj[SIS315_UNITS];
+    int placed = hardware_state(ctx, r, st, obj, ctx->Light.Enabled);
+    if (!placed && ctx->Light.Enabled) placed = hardware_state(ctx, r, st, obj, 0);
+    for (unsigned u = 0; u < st->textures && placed; ++u) {
+        const struct gl_texture_image *base = obj[u]->Image[0][obj[u]->BaseLevel];
+        placed = 0;
+        for (unsigned i = 0; i < SIS315_RENDER_TEXTURES && !placed; ++i) {
+            const struct sis315_render_texture *c = &r->cache[i];
+            if (c->object == obj[u] && c->image == base && c->levels == st->tex[u].levels &&
+                c->format == st->tex[u].format && c->width == st->tex[u].width && c->height == st->tex[u].height) {
+                memcpy(st->tex[u].offset, c->offset, sizeof st->tex[u].offset);
+                st->tex[u].fresh = 0;
+                placed = 1;
+            }
+        }
+    }
+    return placed;
 }
 struct clear3d_args { const struct sis315_target *t; unsigned x, y, w, h; int depth; float z; int stencil;
                       unsigned value, mask; uint32_t zs; };
@@ -2085,6 +2153,12 @@ static void clear(GLcontext *ctx, GLbitfield mask)
     unsigned x = 0, y = 0, w = 0, h = 0;
     int ok = r && !r->force_software && !r->error && fb && fb->Width == r->target.width &&
              fb->Height == r->target.height;
+    /* Round 13: the validated state of the clear block and of the fills' end words. Static: the
+     * state is larger than a stack frame should carry (the hooks are not re-entered). */
+    static struct sis315_state cst;
+    static struct sis315_target ctg;
+    const struct sis315_state *block = 0;
+    uint32_t enable = 0, state = 0;
     if (r) zs_validate(ctx, r);     /* the ICD validates its state at every glClear [C:zso_nodraw] */
     if (ok) {
         GLint x0 = fb->_Xmin < 0 ? 0 : fb->_Xmin, x1 = fb->_Xmax > (GLint)fb->Width ? (GLint)fb->Width : fb->_Xmax;
@@ -2095,6 +2169,11 @@ static void clear(GLcontext *ctx, GLbitfield mask)
         }
         x = (unsigned)x0; w = (unsigned)(x1 - x0);
         y = r->target.height - (unsigned)y1; h = (unsigned)(y1 - y0);
+        if (outside_begin_end(ctx) && clear_state(ctx, r, &cst)) {
+            ctg = r->target;
+            if (!sis315_state_words(&ctg, &cst, &enable, &state)) block = &cst;
+            else enable = state = 0;
+        }
     }
     if (ok && ctx->Color.ColorMask[0] && ctx->Color.ColorMask[1] && ctx->Color.ColorMask[2] &&
         (ctx->Color.ColorMask[3] || r->target.colour_bpp == 16)) {
@@ -2104,11 +2183,11 @@ static void clear(GLcontext *ctx, GLbitfield mask)
                          : quant(c[0], 31) << 11 | quant(c[1], 63) << 5 | quant(c[2], 31);
         for (unsigned i = 0; i < 2; ++i) {
             struct sis315_target t = r->target;
-            struct fill_args f = {&t, 0, x, y, w, h, value};
+            struct fill_args f = {&t, 0, x, y, w, h, value, r, block, &ctg, enable, state, 0, 0};
             if (!(mask & bits[i])) continue;
             t.colour_offset = i ? r->back_offset : r->front_offset;
             r->target.colour_offset = t.colour_offset;
-            if (!append(r, emit_fill, &f)) { rest &= ~bits[i]; r->clears_hw++; }
+            if (!append_fill(r, &f)) { rest &= ~bits[i]; r->clears_hw++; block = 0; }
         }
     }
     if (ok && ctx->Visual.depthBits) {
@@ -2127,8 +2206,8 @@ static void clear(GLcontext *ctx, GLbitfield mask)
         } else if (depth) {
             uint32_t value = r->target.depth_mode == SIS315_Z16 ? (uint32_t)(d * 65535.0 + 0.5)
                                                                 : sis315_depth32_encode((float)d);
-            struct fill_args f = {&r->target, 1, x, y, w, h, value};
-            if (!append(r, emit_fill, &f)) { rest &= ~BUFFER_BIT_DEPTH; r->clears_hw++; }
+            struct fill_args f = {&r->target, 1, x, y, w, h, value, r, block, &ctg, enable, state, 0, 0};
+            if (!append_fill(r, &f)) { rest &= ~BUFFER_BIT_DEPTH; r->clears_hw++; block = 0; }
         }
     }
     /* Round 5: before the first stencil use the ICD emits nothing for the stencil
@@ -2185,6 +2264,10 @@ static int hardware_bitmap(GLcontext *ctx, struct sis315_render *r, GLsizei widt
     r->run_open = 0;
     for (int attempt = 0; attempt < 2; ++attempt) {
         int placed = hardware_state(ctx, r, &st, obj, 0);
+        /* Round 13: no slots in the bitmap's block (item R12-2 is measured on draw and clear blocks;
+         * the ICD's bitmap after a lit draw sends only changed registers [C:zpkb]). */
+        st.light.unlit_slots = 0;
+        st.light.lights = 0;
         for (unsigned u = 0; u < st.textures && placed; ++u) placed = !texture_place(r, obj[u], &st.tex[u]);
         if (!placed) return -1;
         if (bytes <= r->heap_bytes - r->heap_used) {
@@ -2566,6 +2649,11 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     r->mv_valid = 0;
     r->rescale = 0;
     memset(r->lights, 0, sizeof r->lights);
+    r->drawn = 0;
+    r->slots_valid = 0;
+    r->slot_lights = 0;
+    r->block_extra_words = 0;
+    r->clear_blocks = 0;
     {
         struct _glapi_table *exec = ctx->Exec;
         r->saved[SAVED_GL_ENABLE] = (void *)GET_Enable(exec);

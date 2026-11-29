@@ -46,9 +46,11 @@ SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'm
           # round 12: the packet-capacity scene of tests/host/sis315_vendor/cap_calls.inc, the
           # GL_SGIS_multitexture scene of ext_calls.inc, the copy-texture/pixel/colour-matrix probes of
           # px_calls.inc and, vendor only, zext (the extension string, sisload_lit.inc)
-          'zcap', 'zsgis', 'zpkm', 'zext']
+          'zcap', 'zsgis', 'zpkm', 'zext',
+          # round 13: the clear-block and unlit-slot scene of cap_calls.inc
+          'zclb']
 LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm', 'zlitva', 'zlitcm2', 'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv', 'zcap',
-              'zsgis', 'zpkm')
+              'zsgis', 'zpkm', 'zclb')
 # Round 9, spec 5.1: the zlitcm probes after which sisgl.dll runs its lighting validation (it takes
 # the new glColorMaterial mode); the others leave its words as they were.
 LIT_TRIGGERS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 21, 22, 23, 28, 30, 31, 34, 35}
@@ -219,6 +221,56 @@ def capacity_blocks(path):
                     i += 1
             if len(found) == 1:
                 out[current].append(found[0])
+    return out
+
+
+def submission_records(path):
+    """Round 13: mark -> list of submissions, each a list of records: ('W', register, value), ('F',
+    length) for a 2D fill, ('P', length) for a 3D vertex packet (NIL padding left out)."""
+    out, current = {}, None
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = []
+        elif tag == TAG_CMDS and current is not None:
+            recs, i = [], 0
+            while i < len(words):
+                h = words[i]
+                if h == 0x168F0000 or i + 1 >= len(words):
+                    i += 1
+                elif (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    recs.append(('W', h & 0xFFFF, words[i + 1]))
+                    i += 2
+                elif h >> 30 == 2:
+                    n = words[i + 1] & 0xFFFFF
+                    recs.append(('F' if (h & 0xFFFF0000) == 0x968A0000 else 'P', n))
+                    i += 2 + n
+                else:
+                    i += 1
+            out[current].append(recs)
+    return out
+
+
+def clb_slot_digests(path):
+    """Round 13: mark -> (digest, registers, fill end) of tests/host/sis315_vendor/cap_calls.inc clb_slots: the
+    FNV-1a (as lit_digest) of the light-slot writes (0x9B00-0x9FFC, register then value) of the mark's first
+    block (the writes before its first fill or packet), their count, and the first 0x8B04 written after the
+    first fill of the mark's first submission (0 without one)."""
+    out = {}
+    for mark, subs in submission_records(path).items():
+        recs = subs[0] if subs else []
+        h, n, end, k = 0x811C9DC5, 0, 0, 0
+        while k < len(recs) and recs[k][0] == 'W':
+            if 0x9B00 <= recs[k][1] < 0xA000:
+                for w in recs[k][1:]:
+                    for b in struct.pack('<I', w):
+                        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+                n += 1
+            k += 1
+        f = next((i for i, r in enumerate(recs) if r[0] == 'F'), None)
+        if f is not None:
+            end = next((r[2] for r in recs[f + 1:] if r[0] == 'W' and r[1] == 0x8B04), 0)
+        out[mark] = (h, n, end)
     return out
 
 
@@ -503,6 +555,8 @@ class SiS315Vendor(unittest.TestCase):
             env['SIS_TEXDIR'] = str(RUN / 'tex')
         if scene == 'zcap':
             env['SIS_CAPMAX'] = '32'    # round 12: about 18 MiB of long primitives, bounded at 32 MiB
+        if scene == 'zclb':
+            env['SIS_CAPMAX'] = '8'     # round 13: about 3 MiB, bounded at 8 MiB
         if scene == 'zbm':
             # round 7: the bitmap cache's first 64 KiB after each mark, one directory per run
             (RUN / ('tex.' + name)).mkdir(exist_ok=True)
@@ -940,9 +994,11 @@ class SiS315Vendor(unittest.TestCase):
                          # list colour, a list's per-vertex materials (spec 5.1)
                          # round 11: the merged packets now match (pkt_calls.inc copies the boundaries)
                          {('zlitva', m) for m in ('l_compile_execute', 'l_materials', 'l_replay')} |
-                         # round 12: fans and polygons from vertex arrays (item R12-3), a long draw
-                         # after a glClear (item R12-1)
-                         {('zcap', m) for m in ('c0_a6', 'c0_a9', 'c8_a6', 'c8_a9', 'c0_clr')} |
+                         # round 12: fans and polygons from vertex arrays (item R12-3); round 13: the
+                         # long draw after a glClear (c0_clr) matches (item R12-1)
+                         {('zcap', m) for m in ('c0_a6', 'c0_a9', 'c8_a6', 'c8_a9')} |
+                         # round 13: a draw after a glClear in the middle of a submission (item R13-1)
+                         {('zclb', m) for m in ('b_mid', 'b_mid2', 'b_midst')} |
                          # round 12: a glBitmap at an invalid raster position (round 8), the colour
                          # matrix mode sisgl.dll lacks (item R12-7)
                          {('zpkm', m) for m in ('m_probe12', 'm_pk12', 'm_pk13', 'm_pk15', 'm_pk16')})
@@ -1166,6 +1222,87 @@ class SiS315Vendor(unittest.TestCase):
             errors = re.findall(r'^PXERR \d+ vendor (\w+) got (\w+)$', (RUN / f'log.zpkm.{chip}').read_text(errors='replace'), re.M)
             self.assertGreaterEqual(len(errors), 2 * 17)
             self.assertEqual([e for e in errors if e[0] != e[1]], [], chip)
+
+    def test_clear_block_and_unlit_slots(self):
+        """Round 13 (lead decisions R12-1, R12-2; spec 4 "Packet capacity", 5.1, 7) [C:zclb, zcap/c0_clr]:
+        - a glClear sends sisgl.dll's state block before its first fill while no draw has sent its block
+          in the submission: the block is the one the next draw sends again (the records before 0x8AE8,
+          on class 0x800 without the 0x8A84 the draw adds), 87 registers in the plain state on class
+          0x400 and 108 on 0x800, one block for colour and depth, a block at each of two clears;
+        - after a draw in the same submission the clear sends none, a state change included (its
+          registers follow the fill);
+        - unlit blocks after a lit draw carry the slot words of that draw, unchanged by later glLight
+          and glEnable calls.
+        The Mesa test compares the packets of every mark (lit_scenes.inc digests)."""
+        plain = {'7': 87, '16': 108}
+        end_regs = {0x8D60, 0x8B04, 0x8B00}
+
+        def segments(recs):
+            """(kind, registers before it) per fill or packet; the end sequence after the previous
+            fill or packet is left out."""
+            out, run, after = [], [], False
+            for r in recs:
+                if r[0] == 'W':
+                    if after and r[1] in end_regs:
+                        continue
+                    after = False
+                    run.append(r[1:])
+                else:
+                    out.append((r[0], run))
+                    run, after = [], True
+            return out
+        for chip in CHIPS:
+            subs = submission_records(RUN / f'cap.zclb.{chip}')
+            subs['c0_clr'] = submission_records(RUN / f'cap.zcap.{chip}')['c0_clr']
+            for mark, clears in (('c0_clr', 1), ('b_l0', 1), ('b_l1', 1), ('b_l2', 1), ('b_blend', 1), ('b_alpha', 1),
+                                 ('b_fog', 1), ('b_sc', 1), ('b_l3', 1), ('b_l6', 1), ('u_clr', 1), ('b_depth', 2),
+                                 ('b_cc', 2)):
+                seg = segments(subs[mark][0])
+                self.assertEqual([k for k, _ in seg], ['F'] * clears + ['P'], (chip, mark))
+                block = seg[0][1]
+                draw = seg[clears][1]
+                draw = draw[:next(i for i, r in enumerate(draw) if r[0] == 0x8AE8)]
+                if chip == '16':
+                    self.assertEqual(draw[-1][0], 0x8A84, (chip, mark))
+                    draw = draw[:-1]
+                self.assertEqual(block, draw, (chip, mark))
+                # colour and depth in one glClear: one block; two glClear calls: a block at each
+                self.assertEqual(seg[1][1] if clears == 2 else block, [] if mark == 'b_depth' else block, (chip, mark))
+                if mark in ('c0_clr', 'b_l0', 'b_sc'):
+                    self.assertEqual(len(block), plain[chip], (chip, mark))
+            for mark in ('b_mid', 'b_mid2', 'b_midst'):
+                seg = segments(subs[mark][0])
+                self.assertEqual([k for k, _ in seg], ['P'] + ['F'] * (2 if mark == 'b_mid2' else 1) + ['P'], (chip, mark))
+                self.assertTrue(all(not regs for k, regs in seg if k == 'F'), (chip, mark))
+                self.assertEqual(any(r[0] == 0x8B5C for r in seg[-1][1]), mark == 'b_midst', (chip, mark))
+                self.assertFalse(any(r[0] == 0x8B90 for r in seg[-1][1]), (chip, mark))
+
+            def slots(mark, which=0):
+                recs = [r for sub in subs[mark] for r in sub]
+                blocks, cur = [], []
+                for r in recs:
+                    if r[0] == 'W' and 0x9B00 <= r[1] < 0xA000:
+                        cur.append(r[1:])
+                    elif r[0] in ('P', 'F') and cur:
+                        blocks.append(cur)
+                        cur = []
+                return blocks[which]
+            # the table the Mesa test compares CiukiOS's slot words and fill end words with
+            table = {m: (int(a, 16), int(b, 16), int(na), int(nb), int(ea, 16), int(eb, 16)) for m, a, b, na, nb, ea, eb in
+                     re.findall(r'\{"(\w+)", \{0x([0-9a-f]{8})u, 0x([0-9a-f]{8})u\}, \{(\d+), (\d+)\}, '
+                                r'\{0x([0-9a-f]{8})u, 0x([0-9a-f]{8})u\}\}', (HARNESS / 'cap_calls.inc').read_text())}
+            got = clb_slot_digests(RUN / f'cap.zclb.{chip}')
+            col = 0 if chip == '7' else 1
+            self.assertEqual(set(table), set(got) - {'begin', 'clear'}, chip)
+            for m, row in table.items():
+                self.assertEqual(got[m], (row[col], row[2 + col], row[4 + col]), (chip, m))
+            lit3 = slots('b_l3')
+            self.assertEqual(len(lit3), 15, chip)
+            for mark in ('u_l0', 'u_l1', 'u_l2', 'u_clr'):
+                self.assertEqual(slots(mark), lit3, (chip, mark))
+            self.assertEqual(len(slots('u_2l')), {'7': 31, '16': 32}[chip], chip)   # a directional and a positional light
+            for mark in ('u_chg', 'u_none'):
+                self.assertEqual(slots(mark), slots('u_2l'), (chip, mark))
 
     def test_largest_packet(self):
         """Round 9, lead decision 3: the largest vertex packet sisgl.dll sends in zbig and zbig2 is
