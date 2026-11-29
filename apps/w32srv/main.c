@@ -271,6 +271,24 @@ int main(int argc,char **argv)
 #endif
         ws_destroy(shell);wr_destroy(&s);return 1;
     }
+    /* fx-upd12xfails: a client can end at any moment, including between its
+     * request and the reply (the desktop's end-session SIGTERM to a Win32
+     * program waiting on a call: acc-installer-gentee fcac7276,
+     * acc-installer-setupfactory-6 1435da88). The kernel's channel send posts
+     * SIGPIPE besides returning EPIPE (channel.c, as POSIX write()); its
+     * default action ended w32srv, and the session was closed as a crash of
+     * its critical service instead of powering off. Every send already
+     * handles EPIPE (the client is retired by wr_exit, a dead watch channel
+     * is dropped), so the signal is ignored before the first send, as
+     * wineserver does (server/main.c signal(SIGPIPE, SIG_IGN); request.c
+     * treats EPIPE on a reply as the client thread's normal death). */
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR){
+        io.log(io.opaque,"[win32] w32srv start-failed stage=sigpipe");
+#ifdef W32SRV_GUEST
+        wf_destroy(fonts);
+#endif
+        ws_destroy(shell);wr_destroy(&s);return 1;
+    }
     /* --- sec-user-03: launched by LOGON (SESSION_LAUNCH W32SRV), the hive is
      * loaded and the service registered: one 16-byte readiness message
      * {1, launch id, launch generation, 0} on the kernel's readiness
@@ -351,7 +369,13 @@ int main(int argc,char **argv)
                 (packet.kind==W32R_BEGIN || packet.kind==W32R_WRITE) && clients[i].session.received==clients[i].session.total ?
                     clients[i].session.started:rpc_started);
             memset(&m,0,sizeof(m));m.length=256;memcpy(m.data,&reply,256);
-            if(ciuki_channel_send(clients[i].fd,&m,DONTWAIT|CIUKI_CHANNEL_REPLY)<0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;}
+            if(ciuki_channel_send(clients[i].fd,&m,DONTWAIT|CIUKI_CHANNEL_REPLY)<0){
+                /* fx-upd12xfails: the caller ended before its reply (EPIPE);
+                 * one record per such client, then it is retired. */
+                snprintf(failure,sizeof(failure),"[win32] w32srv reply-failed pid=%u error=%d",clients[i].session.pid,errno);
+                io.log(io.opaque,failure);
+                wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;
+            }
         }
         uint64_t time=now();
         int restart_work=shell&&ws_restart_tick(shell); /* one WININIT.INI line per iteration */
