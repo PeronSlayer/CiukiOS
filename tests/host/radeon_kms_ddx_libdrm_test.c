@@ -69,7 +69,7 @@ static int native_chip_family(int fd)
         if (RADEONCards[i].pci_device_id == device) return RADEONCards[i].chip_family;
     return -1;
 }
-int rk_gallium_render_back(int, unsigned, unsigned, unsigned, unsigned, unsigned);
+int rk_gallium_render_back(int, unsigned, unsigned, unsigned, unsigned, unsigned, int);
 unsigned rk_ddx_model_3d_errors(void);
 static PixmapPtr front_pixmap(ScreenPtr screen) { return &screen->pixmap; }
 static void image_pattern(void *pixels, unsigned pitch, unsigned seed)
@@ -118,9 +118,12 @@ static int native_retained_present(ScreenPtr screen, RADEONInfoPtr info)
     LEASE_CHECK(image_matches(info->front_bo->ptr, screen->pixmap.devKind, 0x10293847));
     LEASE_CHECK(!radeon_bo_unmap(info->front_bo));
     if (getenv("CIUKI_R300_GALLIUM_DDX_MODULE")) {
-        for (unsigned frame = 0; frame < 2; frame++) {
+        /* Frames 0-1: the legacy front naming; frame 2 (c21, design 21.34):
+         * the KMS provider's DRI2 back naming, the client's back path
+         * (sdk/gallium/r300.c: blit, flush without a wait, PRESENT). */
+        for (unsigned frame = 0; frame < 3; frame++) {
             LEASE_CHECK(!rk_gallium_render_back(peer_fd, image.name, image.pitch,
-                                               image.width, image.height, frame));
+                                               image.width, image.height, frame, frame == 2));
             LEASE_CHECK(!rk_ddx_model_3d_errors());
             LEASE_CHECK(!radeon_ddx_present_submit(screen, token) && !instance.fault);
             LEASE_CHECK(!radeon_bo_map(info->front_bo, 0));
@@ -136,8 +139,8 @@ static int native_retained_present(ScreenPtr screen, RADEONInfoPtr info)
                 double side = dy * image.width / (2 * image.height) - dx;
                 double bottom = image.height * 0.875 - y - 0.5;
                 if ((side > -1 && side < 1) || (bottom > -1 && bottom < 1)) continue;
-                unsigned ink = side > 0 && bottom > 0 ? (frame ? 0x0000ffU : 0xff0000U) :
-                                                                     (frame ? 0x00ff00U : 0x0000ffU);
+                unsigned ink = side > 0 && bottom > 0 ? ((frame & 1u) ? 0x0000ffU : 0xff0000U) :
+                                                                     ((frame & 1u) ? 0x00ff00U : 0x0000ffU);
                 LEASE_CHECK((pixels[y * stride + x] & 0xffffff) == ink);
                 checked++;
             }

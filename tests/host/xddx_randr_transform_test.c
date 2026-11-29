@@ -50,13 +50,13 @@ static void oracle(int w, int h, unsigned flags, int ox, int oy, const PictTrans
     int a=x, b=y, rw=w, rh=h;
     switch (flags & 15) {
     case RR_Rotate_0: break;
-    case RR_Rotate_90: a=h-1-y; b=x; rw=h; rh=w; break;
-    case RR_Rotate_180: a=w-1-x; b=h-1-y; break;
-    case RR_Rotate_270: a=y; b=w-1-x; rw=h; rh=w; break;
+    case RR_Rotate_90: a=h-y; b=x; rw=h; rh=w; break;
+    case RR_Rotate_180: a=w-x; b=h-y; break;
+    case RR_Rotate_270: a=y; b=w-x; rw=h; rh=w; break;
     default: assert(0);
     }
-    if (flags & RR_Reflect_X) a=rw-1-a;
-    if (flags & RR_Reflect_Y) b=rh-1-b;
+    if (flags & RR_Reflect_X) a=rw-a;
+    if (flags & RR_Reflect_Y) b=rh-b;
     int64_t d=(int64_t)client->matrix[2][0]*a+(int64_t)client->matrix[2][1]*b+client->matrix[2][2];
     assert(d);
     *out_x=(long double)((int64_t)client->matrix[0][0]*a+(int64_t)client->matrix[0][1]*b+client->matrix[0][2])/d+ox;
@@ -101,12 +101,12 @@ static void composition(void)
             long double ex,ey,ax,ay,rx,ry;
             int a=x,b=y,rw=w,rh=h;
             switch (flags&15) {
-            case RR_Rotate_90:a=h-1-y;b=x;rw=h;rh=w;break;
-            case RR_Rotate_180:a=w-1-x;b=h-1-y;break;
-            case RR_Rotate_270:a=y;b=w-1-x;rw=h;rh=w;break;
+            case RR_Rotate_90:a=h-y;b=x;rw=h;rh=w;break;
+            case RR_Rotate_180:a=w-x;b=h-y;break;
+            case RR_Rotate_270:a=y;b=w-x;rw=h;rh=w;break;
             }
-            if(flags&RR_Reflect_X)a=rw-1-a;
-            if(flags&RR_Reflect_Y)b=rh-1-b;
+            if(flags&RR_Reflect_X)a=rw-a;
+            if(flags&RR_Reflect_Y)b=rh-b;
             if((int64_t)client->matrix[2][0]*a+(int64_t)client->matrix[2][1]*b+client->matrix[2][2]==0)continue;
             oracle(w,h,flags,ox,oy,client,x,y,&ex,&ey);
             point(&ff,x,y,&ax,&ay);close_to(ax,ex);close_to(ay,ey);
@@ -125,7 +125,7 @@ static void composition(void)
     /* A client transform cancels rotation before the viewport: classify
      * the result, rather than the requested flags, as upstream does. */
     RRTransformRec rr; RRTransformInit(&rr);
-    rr.transform=(PictTransform){.matrix={{0,ONE,0},{-ONE,0,6*ONE},{0,0,ONE}}};
+    rr.transform=(PictTransform){.matrix={{0,ONE,0},{-ONE,0,7*ONE},{0,0,ONE}}}; /* R5: 90 degrees is h - y */
     PictTransform tf;struct pict_f_transform ff,fi;Bool active=TRUE;
     assert(xddx_transform_compute(9,11,3,7,RR_Rotate_90,&rr,&tf,&ff,&fi,&active));
     assert(!active&&tf.matrix[0][2]==9*ONE&&tf.matrix[1][2]==11*ONE);

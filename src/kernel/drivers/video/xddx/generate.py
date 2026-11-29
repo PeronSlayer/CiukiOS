@@ -591,6 +591,16 @@ PATCHES += [
      '\tif (screen->BlockHandler == xf86RotateBlockHandler)\n'
      '\t    screen->BlockHandler = xf86_config->BlockHandler;\n'
      '\txf86_config->BlockHandler = NULL;\n    }\n}'),
+    # X8: backport of the xf86RotateDestroy hunk of xserver 245cb8e94fd1
+    # (2011-10-03, first in 1.12.0): the damage cleanup keys on a remaining
+    # shadow (rotatedData), not on transform_in_use, which xf86CrtcRotate's
+    # identity branch clears only after calling xf86RotateDestroy; the damage
+    # and the block-handler work no longer outlive an unrotation until close.
+    # The commit's driverIsPerformingTransform member (XF86_CRTC_VERSION 4) is
+    # not carried: the pinned 1.7.7 xf86CrtcRec and ati 6.14.6 do not have it.
+    ('X8', 'xf86Rotate.c',
+     '\tif (xf86_config->crtc[c]->transform_in_use)\n\t    return;\n',
+     '\tif (xf86_config->crtc[c]->rotatedData) /* CiukiOS X8 */\n\t    return;\n'),
 ]
 SELECT['xf86Cursors.c'] = ('static int\ncursor_bitpos',
  'static CARD8\nget_bit',
@@ -1180,6 +1190,33 @@ PATCHES += [
     ('R3', 'rrtransform.c', 'void\nxddx_', 'static void\nxddx_', 2),
     ('R3', 'rrtransform.c', 'Bool\nxddx_', 'static Bool\nxddx_', 4),
     ('R3', 'rrtransform.c', 'RRTransformSetFilter (dst', 'xddx_RRTransformSetFilter_core (dst', 2),
+    # R5: backport of xserver 80d1a548d6ce (2010-06-22, first in 1.9.0,
+    # "rotation: fix cursor and overlap of one pixel"): rotations and
+    # reflections translate by the whole width/height, not width-1/height-1,
+    # so a rotated CRTC no longer shows the frame shifted by one pixel. The
+    # same commit's cursor rounding change lives in cursors.c's native
+    # position glue (H2). fx-r300 c21, design 21.32.
+    *[('R5', 'rrtransform.c', old, new) for old, new in (
+        ('\t    f_rot_dx  = height-1;   f_rot_dy  = 0;\n',
+         '\t    f_rot_dx  = height;\t    f_rot_dy  = 0; /* CiukiOS R5 */\n'),
+        ('\t    rot_dx =  F (height-1); rot_dy  = F (0);\n',
+         '\t    rot_dx =  F ( height);  rot_dy  = F (0);\n'),
+        ('\t    f_rot_dx  = width - 1;  f_rot_dy  = height - 1;\n',
+         '\t    f_rot_dx  = width;\t    f_rot_dy  = height; /* CiukiOS R5 */\n'),
+        ('\t    rot_dx  = F (width-1);  rot_dy  = F ( height-1);\n',
+         '\t    rot_dx  = F (width);   rot_dy  = F ( height);\n'),
+        ('\t    f_rot_dx  = 0;\t    f_rot_dy  = width-1;\n',
+         '\t    f_rot_dx  = 0;\t    f_rot_dy  = width; /* CiukiOS R5 */\n'),
+        ('\t    rot_dx  = F ( 0);\t    rot_dy  = F ( width-1);\n',
+         '\t    rot_dx  = F ( 0);\t    rot_dy  = F ( width);\n'),
+        ('\t\tf_scale_dx = width-1;\n\t\tscale_dx = F(width-1);\n',
+         '\t\tf_scale_dx = width; /* CiukiOS R5 */\n\t\tscale_dx = F(width);\n'),
+        ('\t\tf_scale_dx = height-1;\n\t\tscale_dx = F(height-1);\n',
+         '\t\tf_scale_dx = height; /* CiukiOS R5 */\n\t\tscale_dx = F(height);\n'),
+        ('\t\tf_scale_dy = height-1;\n\t\tscale_dy = F(height-1);\n',
+         '\t\tf_scale_dy = height; /* CiukiOS R5 */\n\t\tscale_dy = F(height);\n'),
+        ('\t\tf_scale_dy = width-1;\n\t\tscale_dy = F(width-1);\n',
+         '\t\tf_scale_dy = width; /* CiukiOS R5 */\n\t\tscale_dy = F(width);\n'))],
 ]
 
 def transform_helpers():

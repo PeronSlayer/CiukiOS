@@ -151,11 +151,12 @@ static void argb_matrix(xf86CrtcPtr a, xf86CrtcPtr b, ScreenPtr screen)
 static uint32_t random_state=0x1293ed71;
 static unsigned random_word(void)
 { random_state=random_state*1664525u+1013904223u; return random_state; }
-static int64_t rounded_ratio(int64_t n, int64_t d)
+/* floor(n/d): the cursor position after xserver 80d1a548d6ce (R5). */
+static int64_t floored_ratio(int64_t n, int64_t d)
 {
     if (d<0) { n=-n;d=-d; }
-    int64_t a=2*n+d,b=2*d, quotient=a/b;
-    if (a%b<0) quotient--;
+    int64_t quotient=n/d;
+    if (n%d<0) quotient--;
     return quotient;
 }
 static void point_oracle(void)
@@ -164,12 +165,14 @@ static void point_oracle(void)
         int coefficients[9]; struct pict_f_transform t;
         for (unsigned i=0;i<9;i++) { coefficients[i]=(int)(random_word()%65)-32; t.m[i/3][i%3]=coefficients[i]/16.0; }
         int x=(int)(random_word()%131073)-65536, y=(int)(random_word()%131073)-65536;
-        int64_t n=(int64_t)coefficients[0]*x+(int64_t)coefficients[1]*y+coefficients[2];
-        int64_t m=(int64_t)coefficients[3]*x+(int64_t)coefficients[4]*y+coefficients[5];
-        int64_t d=(int64_t)coefficients[6]*x+(int64_t)coefficients[7]*y+coefficients[8];
+        /* The pixel centre (x + 1/2, y + 1/2), doubled to stay integral,
+         * then floored (xserver 80d1a548d6ce, backported as R5). */
+        int64_t n=(int64_t)coefficients[0]*(2*x+1)+(int64_t)coefficients[1]*(2*y+1)+2*coefficients[2];
+        int64_t m=(int64_t)coefficients[3]*(2*x+1)+(int64_t)coefficients[4]*(2*y+1)+2*coefficients[5];
+        int64_t d=(int64_t)coefficients[6]*(2*x+1)+(int64_t)coefficients[7]*(2*y+1)+2*coefficients[8];
         int tx=123,ty=456; Bool ok=xddx_transform_position(&t,x,y,&tx,&ty);
         assert(ok==!!d);
-        if (d) assert(tx==rounded_ratio(n,d) && ty==rounded_ratio(m,d));
+        if (d) assert(tx==floored_ratio(n,d) && ty==floored_ratio(m,d));
         else assert(tx==123 && ty==456);
         point_checks++;
     }
@@ -210,7 +213,9 @@ static void positioning(xf86CrtcPtr a, xf86CrtcPtr b, ScreenPtr screen)
         a->f_framebuffer_to_crtc=b->f_framebuffer_to_crtc=(struct pict_f_transform){.m={{1.5,0,-13.5},{0,0.5,3.5},{0,0,1}}};
         assert(!xddx_cursor_move(&port,50,60));
         unsigned hx,hy; destination(a->rotation,size,2,4,&hx,&hy);
-        assert(positions[0][0]==65-(int)hx && positions[0][1]==36-(int)hy);
+        /* (52.5*1.5-13.5, 64.5*0.5+3.5) = (65.25, 35.75), floored (R5);
+         * 1.7.7 rounded the corner (64.5, 35.5) to (65, 36). */
+        assert(positions[0][0]==65-(int)hx && positions[0][1]==35-(int)hy);
         assert(!memcmp(positions[0],positions[1],sizeof(positions[0])));
         unsigned first[2]={(unsigned)positions[0][0],(unsigned)positions[0][1]};
         assert(!xddx_cursor_show(&port,true)); xf86_reload_cursors(screen);
@@ -255,6 +260,47 @@ static void positioning(xf86CrtcPtr a, xf86CrtcPtr b, ScreenPtr screen)
     xf86_cursors_fini(screen); a->transform_in_use=b->transform_in_use=FALSE;
     a->transformPresent=b->transformPresent=FALSE;
 }
+/* xserver 80d1a548d6ce (R5) made the RandR rotation and the cursor
+ * position agree: on every rotation/reflection the cursor's hotspot pixel is
+ * drawn on the CRTC pixel that scans out the pointer's frame pixel (the
+ * shadow samples frame pixel floor(crtc_to_framebuffer(c + 1/2)), as
+ * xf86Rotate.c composites it). The CRTC transform is the production one
+ * (xddx_transform_compute over the backported rrtransform.c). */
+static void rotated_hotspot(xf86CrtcPtr a, xf86CrtcPtr b, ScreenPtr screen)
+{
+    size=64; a->funcs=b->funcs=&argb_ops;
+    assert(xf86_cursors_init(screen,size,size,HARDWARE_CURSOR_ARGB));
+    CARD32 image[15]={1}; assert(!xddx_cursor_argb(&port,3,5,2,4,image));
+    a->transform_in_use=b->transform_in_use=TRUE;
+    static const int probes[][2]={{0,0},{799,599},{0,599},{799,0},{17,401},{400,300},{643,9}};
+    for (unsigned r=0;r<16;r++) {
+        Rotation rotation=(1u<<(r&3))|((r>>2)<<4);
+        PictTransform fixed; struct pict_f_transform forward, inverse; Bool needed;
+        assert(xddx_transform_compute(0,0,800,600,rotation,NULL,&fixed,&forward,&inverse,&needed));
+        /* RR_Rotate_180 with both reflections is the identity */
+        assert(needed==(rotation!=RR_Rotate_0 && rotation!=(RR_Rotate_180|RR_Reflect_X|RR_Reflect_Y)));
+        a->rotation=b->rotation=rotation;
+        a->f_framebuffer_to_crtc=b->f_framebuffer_to_crtc=inverse;
+        a->f_crtc_to_framebuffer=b->f_crtc_to_framebuffer=forward;
+        unsigned hx,hy; destination(rotation,size,2,4,&hx,&hy);
+        for (unsigned k=0;k<sizeof(probes)/sizeof(*probes);k++) {
+            double cx=probes[k][0]+0.5, cy=probes[k][1]+0.5;
+            double fx=forward.m[0][0]*cx+forward.m[0][1]*cy+forward.m[0][2];
+            double fy=forward.m[1][0]*cx+forward.m[1][1]*cy+forward.m[1][2];
+            int px=(int)fx-((double)(int)fx>fx), py=(int)fy-((double)(int)fy>fy);
+            /* the frame pixel is inside the rotated 800x600 CRTC's frame */
+            assert(px>=0 && py>=0 && px<((r&1)?600:800) && py<((r&1)?800:600));
+            /* the request is the image's corner: the pointer less the hotspot (2,4) */
+            assert(!xddx_cursor_move(&port,px-2,py-4));
+            assert(positions[0][0]+(int)hx==probes[k][0] && positions[0][1]+(int)hy==probes[k][1]);
+            assert(!memcmp(positions[0],positions[1],sizeof(positions[0])));
+            point_checks++;
+        }
+    }
+    xf86_cursors_fini(screen); a->transform_in_use=b->transform_in_use=FALSE;
+    a->rotation=b->rotation=RR_Rotate_0;
+    a->f_framebuffer_to_crtc=b->f_framebuffer_to_crtc=(struct pict_f_transform){.m={{1,0,0},{0,1,0},{0,0,1}}};
+}
 int main(void)
 {
     DevUnion privates[XDDX_SCRN_PRIVATES]={0};
@@ -267,7 +313,7 @@ int main(void)
     xf86CrtcPtr a=xf86CrtcCreate(&scrn,&mono_ops),b=xf86CrtcCreate(&scrn,&argb_ops);assert(a && b);
     a->enabled=b->enabled=TRUE;b->driver_private=(void *)1;
     a->mode.HDisplay=b->mode.HDisplay=800;a->mode.VDisplay=b->mode.VDisplay=600;
-    pixel_matrix(a,b,&s->screen);argb_matrix(a,b,&s->screen);point_oracle();positioning(a,b,&s->screen);
+    pixel_matrix(a,b,&s->screen);argb_matrix(a,b,&s->screen);point_oracle();positioning(a,b,&s->screen);rotated_hotspot(a,b,&s->screen);
     /* Invalid flag combinations cannot publish a registration. */
     const unsigned invalid[]={0,3,0x40,RR_Rotate_0|0x40};
     unsigned held=live;

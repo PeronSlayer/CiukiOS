@@ -530,11 +530,19 @@ static const struct xddx_services worker_services = {
     .port_in = sv_port_in, .port_out = sv_port_out, .delay_us = sv_delay, .now_us = sv_now,
     .alloc = sv_alloc, .free = sv_free, .log = sv_log,
 };
-/* Lead decision pending (Continuation 19 report): handing the module to the
- * KMS provider takes it from the guest 3D backend above (radeon_kms_bind
- * admits one owner) until the production Gallium PRESENT runs on the
- * provider. Until the lead admits it, the worker is not registered. */
-static bool scanout_admitted(void) { return false; }
+/* Lead decision 1 of Continuation 20: the worker is switched on in the same
+ * change that completes production Gallium PRESENT (fx-r300 c21, design
+ * 21.34): while its scanout is attached, the 3D backend serves clients on
+ * the provider's module through the activated server's DRI2 (pw_present),
+ * so R300/R4xx 3D does not fall back to software. */
+static bool scanout_admitted(void) { return true; }
+/* c21: the server's PRESENT operations to the 3D backend (kms_owner.c). */
+static void pw_present(void *ctx, const struct radeon_kms_backend_provider *provider)
+{
+    (void)ctx;
+    kms->provide(provider);
+    klog("[3d] radeon-kms provider %s", provider ? "attached" : "withdrawn");
+}
 
 void radeon_kms_host_worker_start(const struct fb_device *fb, const struct pci_func *pci)
 {
@@ -551,7 +559,7 @@ void radeon_kms_host_worker_start(const struct fb_device *fb, const struct pci_f
         .host_release = pw_host_release, .services = &worker_services,
         .pci = {.vendor = pci->vendor, .device = pci->device, .revision = pci->revision, .primary = true,
                 .bus = pci->bus, .dev = pci->dev, .func = pci->fn, .bar0 = bar0, .bar = {bar0, pci->bar[1] & ~3u, pw.base}, .bar_bytes = {k.vram, 256, RADEON_REGSIZE_R300}},
-        .aperture_base = bar0, .aperture_bytes = k.vram, .pid = 0};
+        .aperture_base = bar0, .aperture_bytes = k.vram, .pid = 0, .present = pw_present};
     int e = radeon_kms_worker_register(&worker, &env);
     pw.registered = !e;
     pw.reason = e ? "register_refused" : "registered";

@@ -316,9 +316,18 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     c->service = s;
     c->lease = *info;
     /* Render clients are authenticated by the render node. linuxdrm_open
-     * falls back to primary only for drivers without DRIVER_RENDER. */
-    e = linuxdrm_open(o->device, 0, 1, &c->file);
+     * falls back to primary only for drivers without DRIVER_RENDER.
+     * fx-r300 c21: a DRI2 client (the layout names a back buffer) gets a
+     * primary file its display server authenticates (adapter.h). */
+    int render = !(o->authenticate && info->back);
+    e = linuxdrm_open(o->device, 0, render, &c->file);
     if (e) { s->host.free(s->host.ctx, c); return e; }
+    if (!render && (e = o->authenticate(o->ctx, c->file))) {
+        int closed = linuxdrm_close(c->file);
+        if (closed) return closed;   /* an unwound release keeps the file (and c) */
+        s->host.free(s->host.ctx, c);
+        return e;
+    }
     *priv = c;
     return 0;
 }

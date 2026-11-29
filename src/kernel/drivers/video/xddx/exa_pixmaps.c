@@ -64,6 +64,13 @@ Bool xddx_exa_managed_pixmap(PixmapPtr p)
     struct exa_storage *n = storage(p, FALSE);
     return n && n->exa;
 }
+/* exaPixmapIsPinned's native meaning (render.c do_migration, fx-r300 c21):
+ * a pixmap under CPU access or with external storage cannot migrate. */
+Bool xddx_exa_access_pinned(PixmapPtr p)
+{
+    struct exa_storage *n = storage(p, FALSE);
+    return n && (n->access || n->external);
+}
 Bool xddx_exa_access_active(ScreenPtr screen)
 {
     struct xddx_screen *s = state(screen);

@@ -31,6 +31,9 @@ typedef int (*rk_activation_scanout_fn)(void *ctx, unsigned x, unsigned y, uint3
 int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *ctx);
 /* tests/host/radeon_kms_ddx_ops_test.c (kernel headers; same composition). */
 int rk_ddx_accel_ops(struct xddx *p, unsigned device, rk_activation_scanout_fn scanout, void *ctx);
+/* tests/host/radeon_kms_composite_test.c (step 3b, design 21.33). */
+int rk_r300_composite(struct xddx *p, unsigned device, rk_activation_scanout_fn scanout, void *ctx);
+int rk_r300_rotation(struct xddx *p, unsigned device, rk_activation_scanout_fn scanout, void *ctx);
 
 static unsigned long live;
 static unsigned forbidden;
@@ -193,6 +196,14 @@ int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *c
     int ops = rk_ddx_accel_ops(p, device, scanout, ctx);
     if (ops) fprintf(stderr, "activation (%04x): accel ops failed at line %d\n", device, ops);
     ACT_CHECK(!ops);
+    /* Continuation c21 step 3b (design 21.33): R300 Composite on this server. */
+    int composite = rk_r300_composite(p, device, scanout, ctx);
+    if (composite) fprintf(stderr, "activation (%04x): R300 composite failed at line %d\n", device, composite);
+    ACT_CHECK(!composite);
+    /* Step 4b (design 21.33): rotation on this server. */
+    int rotation = rk_r300_rotation(p, device, scanout, ctx);
+    if (rotation) fprintf(stderr, "activation (%04x): rotation failed at line %d\n", device, rotation);
+    ACT_CHECK(!rotation);
 
     /* A second activation while this server lives is refused. */
     struct xddx *second = NULL;

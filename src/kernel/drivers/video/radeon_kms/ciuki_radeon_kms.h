@@ -295,6 +295,13 @@ int radeon_kms_scanout_name(unsigned int *name, unsigned int *pitch);
 /* The next opened file gets no grant (a layout that offered no name). The
  * one after radeon_kms_scanout_name is granted the name (name_open). */
 void radeon_kms_scanout_withdraw(void);
+/* fx-r300 c21 (design 21.34): the magic of a client's primary file
+ * (drm_getmagic) for the display server's DRI2Authenticate, and the global
+ * name of the object a client's GEM handle refers to (0: none; -ENOENT for
+ * an unknown handle). */
+struct linuxdrm_file;
+int radeon_kms_file_magic(struct linuxdrm_file *, unsigned int *magic);
+int radeon_kms_handle_name(struct linuxdrm_file *, unsigned int handle, unsigned int *name);
 /* Nonblocking reservation snapshot under the DRM service serialization.
  * Called with the presenter held before parking a retained claim. 1 only
  * when CPU writes cannot race a scanout GPU reader/writer, 0 if busy,

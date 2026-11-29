@@ -540,7 +540,10 @@ class RadeonDdxTests(unittest.TestCase):
             port_listing = run(['llvm-nm', '--defined-only', '--extern-only', port], capture_output=True, text=True).stdout
             self.assertEqual({line.split()[-1] for line in port_listing.splitlines()},
                              {'ciuki_radeon_kms_activate', 'ciuki_radeon_kms_deactivate', 'ciuki_radeon_kms_idle',
-                              'ciuki_radeon_kms_scanout', 'ciuki_radeon_kms_driver'})
+                              'ciuki_radeon_kms_scanout', 'ciuki_radeon_kms_driver',
+                              # fx-r300 c21 (design 21.34): production PRESENT through the server's DRI2
+                              'ciuki_radeon_kms_authenticate', 'ciuki_radeon_kms_present_acquire',
+                              'ciuki_radeon_kms_present_submit', 'ciuki_radeon_kms_present_release'})
             port_undefined = {line.split()[-1] for line in run(['llvm-nm', '-u', port], capture_output=True,
                                                                   text=True).stdout.splitlines()}
             self.assertLessEqual(port_undefined, server_names | set(RECIPE['XDDX']['ALLOWED_UNDEFINED']) | missing)

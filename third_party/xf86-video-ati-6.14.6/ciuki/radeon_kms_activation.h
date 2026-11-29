@@ -40,4 +40,18 @@ struct ciuki_radeon_kms_scanout {
     unsigned framebuffer, crtc, width, height, pitch, bpp, depth;
 };
 int ciuki_radeon_kms_scanout(struct xddx *, struct ciuki_radeon_kms_scanout *);
+/* fx-r300 c21 (design 21.34): production Gallium PRESENT through the
+ * server's DRI2, one server turn each, serialized by the caller with the
+ * display's presenter. authenticate: DRI2Authenticate of a client primary
+ * file's magic (the master's drmAuthMagic): 0, -13 refused. acquire: the
+ * screen's retained VRAM back (DRI2GetBuffers BackLeft) and its flink
+ * name, -13 while one is held or the server cannot share. submit:
+ * DRI2CopyRegion back -> front by the GPU (EXA copy), the CS flushed;
+ * success means submitted, not displayed. release: the token's back
+ * dropped. -5 on a latched server fault, -22 for a stale token. */
+struct ciuki_radeon_kms_back { unsigned token, name, pitch, cpp, width, height; };
+int ciuki_radeon_kms_authenticate(struct xddx *, unsigned magic);
+int ciuki_radeon_kms_present_acquire(struct xddx *, struct ciuki_radeon_kms_back *);
+int ciuki_radeon_kms_present_submit(struct xddx *, unsigned token);
+int ciuki_radeon_kms_present_release(struct xddx *, unsigned token);
 #endif

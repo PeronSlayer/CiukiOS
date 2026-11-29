@@ -297,20 +297,22 @@ static struct pipe_resource *present_target(unsigned slot, struct pipe_screen *s
  * (GEM_GET_TILING through buffer_get_metadata, r300_texture.c 1174), in
  * whatever domain the kernel placed it (GEM_OP GET_INITIAL_DOMAIN,
  * radeon_drm_bo.c 177-200, 1312). */
+/* c21: `name` is the layout's front (the legacy scanout object) or its back
+ * (the KMS provider's DRI2 back buffer); a layout offers one of them. */
 static struct pipe_resource *scanout_target(unsigned slot, struct pipe_screen *screen, const struct cm_display *d,
-                                            enum pipe_format format, unsigned cpp, unsigned width,
+                                            uint32_t name, enum pipe_format format, unsigned cpp, unsigned width,
                                             unsigned height) {
-    if (!d->front || !d->color_pitch || width != d->width || height != d->height ||
-        d->color_pitch < (uint64_t)width * cpp || d->color_pitch % cpp || d->front == screens[slot].refused_name)
+    if (!name || !d->color_pitch || width != d->width || height != d->height ||
+        d->color_pitch < (uint64_t)width * cpp || d->color_pitch % cpp || name == screens[slot].refused_name)
         return NULL;
     struct pipe_resource *t = screens[slot].scanout;
-    if (t && screens[slot].scanout_name == d->front && screens[slot].scanout_pitch == d->color_pitch &&
+    if (t && screens[slot].scanout_name == name && screens[slot].scanout_pitch == d->color_pitch &&
         screens[slot].scanout_format == format && t->width0 == width && t->height0 == height)
         return t;
     pipe_resource_reference(&screens[slot].scanout, NULL);
     if (!screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0,
                                      PIPE_BIND_RENDER_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) {
-        screens[slot].refused_name = d->front;
+        screens[slot].refused_name = name;
         return NULL;
     }
     struct pipe_resource templat;
@@ -326,16 +328,16 @@ static struct pipe_resource *scanout_target(unsigned slot, struct pipe_screen *s
     struct winsys_handle handle;
     memset(&handle, 0, sizeof(handle));
     handle.type = WINSYS_HANDLE_TYPE_SHARED;
-    handle.handle = d->front;
+    handle.handle = name;
     handle.stride = d->color_pitch;
     handle.offset = 0;
     handle.format = format;
     screens[slot].scanout = screen->resource_from_handle(screen, &templat, &handle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
     if (!screens[slot].scanout) {
-        screens[slot].refused_name = d->front;
+        screens[slot].refused_name = name;
         return NULL;
     }
-    screens[slot].scanout_name = d->front;
+    screens[slot].scanout_name = name;
     screens[slot].scanout_pitch = d->color_pitch;
     screens[slot].scanout_format = format;
     return screens[slot].scanout;
@@ -363,8 +365,59 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
         return -ENODEV;
     int result;
     simple_mtx_lock(&present_lock);
+    /* fx-r300 c21 (design 21.34): the KMS provider names its X server's
+     * DRI2 back buffer (d->back). As Mesa's DRI2 path renders into the
+     * server's BackLeft buffer and asks the server to copy it to the front
+     * (dri2.c dri2_allocate_textures 529-578, then DRI2CopyRegion /
+     * DRI2SwapBuffers), the frame is blitted into the imported back, the
+     * context flushed without a wait (the module orders the server's copy
+     * after this submission), and PRESENT names the back's handle: the
+     * kernel's display owner runs the server's GPU copy into the front. */
+    if (d->back) {
+        struct pipe_resource *back = scanout_target(slot, screen, d, d->back, format, cpp, width, height);
+        if (!back) {
+            result = -EIO;
+            goto out;
+        }
+        struct pipe_blit_info copy;
+        memset(&copy, 0, sizeof(copy));
+        copy.dst.resource = back;
+        copy.dst.format = format;
+        u_box_2d(0, 0, (int)width, (int)height, &copy.dst.box);
+        copy.src.resource = color;
+        copy.src.format = color->format;
+        u_box_2d(0, 0, (int)width, (int)height, &copy.src.box);
+        copy.mask = PIPE_MASK_RGBA;
+        copy.filter = PIPE_TEX_FILTER_NEAREST;
+        pipe->blit(pipe, &copy);
+        pipe->flush_resource(pipe, back);
+        struct pipe_fence_handle *fence = NULL;
+        pipe->flush(pipe, &fence, 0);
+        if (!fence) {
+            result = -EIO;
+            goto out;
+        }
+        screen->fence_reference(screen, &fence, NULL);
+        struct winsys_handle shared;
+        memset(&shared, 0, sizeof(shared));
+        shared.type = WINSYS_HANDLE_TYPE_KMS;
+        if (!screen->resource_get_handle(screen, pipe, back, &shared, 0) || !shared.handle ||
+            shared.stride != d->color_pitch) {
+            result = -EIO;
+            goto out;
+        }
+        struct cg_drm_present swap;
+        memset(&swap, 0, sizeof(swap));
+        swap.handle = shared.handle;
+        swap.pitch = shared.stride;
+        swap.width = width;
+        swap.height = height;
+        swap.cpp = cpp;
+        result = drmIoctl(screens[slot].fd, CG_DRM_IOCTL_PRESENT, &swap) ? -errno : 0;
+        goto out;
+    }
     /* Round 7: the GPU present into the owner's scanout object. */
-    struct pipe_resource *scanout = scanout_target(slot, screen, d, format, cpp, width, height);
+    struct pipe_resource *scanout = scanout_target(slot, screen, d, d->front, format, cpp, width, height);
     if (scanout) {
         struct pipe_blit_info blit;
         memset(&blit, 0, sizeof(blit));

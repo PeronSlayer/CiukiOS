@@ -488,7 +488,28 @@ static void fb_composite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr
 static PixmapPtr exa_pixmap(PicturePtr p) { return p && p->pDrawable ? (PixmapPtr)p->pDrawable : NULL; }
 /* ExaPixmapPriv accel_blocked: the native EXA's "the accelerator cannot use
  * this pixmap" (exa.c xddx_exa_pixmap_valid: limits, storage, offscreen). */
-static Bool accel_blocked(PixmapPtr p) { return p && !xddx_exa_pixmap_valid(p); }
+static Bool accel_blocked(PixmapPtr p)
+{
+    if (!p) return FALSE;
+    /* A mixed pixmap still in system memory (fx-r300 c21, design 21.33):
+     * exa_mixed.c 86-88 sets accel_blocked from exaSetAccelBlock (exa.c
+     * 183-204) only, the driver's pitch/width/height limits on the pitch
+     * exaSetFbPitch gives (exa.c 206-213, without EXA_OFFSCREEN_ALIGN_POT);
+     * the pixmap then migrates (do_migration) and the offscreen check after
+     * it decides. */
+    struct xddx_screen *s = screen_of(p->drawable.pScreen);
+    ExaDriverPtr e = s ? s->exa : NULL;
+    if (e && (e->flags & EXA_HANDLES_PIXMAPS) && (e->flags & EXA_MIXED_PIXMAPS) && xddx_exa_managed_pixmap(p) &&
+        !exaPixmapIsOffscreen(p)) {
+        int bpp = p->drawable.bitsPerPixel;
+        if (bpp < 8 || bpp > 32 || !p->drawable.width || !p->drawable.height) return TRUE;
+        uint64_t fb_pitch = ((uint64_t)p->drawable.width * (unsigned)bpp + 7) / 8;
+        return (e->maxPitchPixels && fb_pitch > (uint64_t)e->maxPitchPixels * (((unsigned)bpp + 7) / 8)) ||
+            (e->maxPitchBytes && fb_pitch > (uint64_t)(unsigned)e->maxPitchBytes) ||
+            p->drawable.width > e->maxX || p->drawable.height > e->maxY;
+    }
+    return !xddx_exa_pixmap_valid(p);
+}
 static unsigned long driver_composites, driver_solids;
 unsigned long xddx_render_driver_composites(void) { return driver_composites; }
 unsigned long xddx_render_driver_solids(void) { return driver_solids; }
@@ -512,8 +533,32 @@ static Bool first_pixel(PixmapPtr p, CARD32 *pixel)
     if (managed) exaFinishAccess(&p->drawable, EXA_PREPARE_SRC);
     return ok && !xddx_current->fault;
 }
-/* exa_render.c 253-349 exaTryDriverSolidFill (no migration: the native
- * EXA keeps driver pixmaps resident, do_migration is false). */
+/* exaDoMigration(pixmaps, n, TRUE) for the native EXA (fx-r300 c21, design
+ * 21.33). 1.7.7 sets do_migration for classic and mixed drivers (exa.c);
+ * a driver-pixmap (EXA_HANDLES_PIXMAPS without EXA_MIXED_PIXMAPS) screen
+ * keeps every pixmap resident and migrates nothing. Mixed
+ * (exa_migration_mixed.c 74-108 exaDoMigration_mixed): when no pixmap is
+ * pinned in system memory, each one without a driver pixmap gets one
+ * (exaCreateDriverPixmap_mixed) and its system copy is uploaded
+ * (exaCopyDirtyToFb); the native exaMoveInPixmap is that step (it keeps the
+ * whole system copy authoritative instead of a damage record, and leaves a
+ * pixmap under CPU access or exported unmoved). ATI 6.14.6's KMS EXA is
+ * mixed (radeon_exa_funcs.c: EXA_HANDLES_PIXMAPS | EXA_MIXED_PIXMAPS), so
+ * a pixmap created in system memory reaches R300PrepareComposite only
+ * through this step, as with upstream. */
+static void do_migration(ExaDriverPtr info, PixmapPtr a, PixmapPtr b, PixmapPtr c)
+{
+    if (!(info->flags & EXA_HANDLES_PIXMAPS) || !(info->flags & EXA_MIXED_PIXMAPS)) return;
+    PixmapPtr all[3] = {a, b, c};
+    /* "If anything is pinned in system memory, we won't be able to
+     * accelerate": a pixmap under CPU access cannot move (exaMoveInPixmap
+     * refuses it); upstream then migrates none. */
+    for (int i = 0; i < 3; i++)
+        if (all[i] && !exaPixmapIsOffscreen(all[i]) && xddx_exa_access_pinned(all[i])) return;
+    for (int i = 0; i < 3; i++)
+        if (all[i] && !xddx_current->fault && !exaPixmapIsOffscreen(all[i])) exaMoveInPixmap(all[i]);
+}
+/* exa_render.c 253-349 exaTryDriverSolidFill, with do_migration (313-321). */
 static int try_driver_solid_fill(ExaDriverPtr info, PicturePtr pSrc, PicturePtr pDst, INT16 xSrc, INT16 ySrc,
                                  INT16 xDst, INT16 yDst, CARD16 width, CARD16 height)
 {
@@ -539,6 +584,7 @@ static int try_driver_solid_fill(ExaDriverPtr info, PicturePtr pSrc, PicturePtr 
         REGION_UNINIT(pScreen, &region);
         return -1;
     }
+    do_migration(info, pDstPix, NULL, NULL);
     if (!exaPixmapIsOffscreen(pDstPix)) { REGION_UNINIT(pScreen, &region); return 0; }
     if (!info->PrepareSolid(pDstPix, GXcopy, 0xffffffff, pixel)) { REGION_UNINIT(pScreen, &region); return -1; }
     int nbox = REGION_NUM_RECTS(&region);
@@ -553,7 +599,7 @@ static int try_driver_solid_fill(ExaDriverPtr info, PicturePtr pSrc, PicturePtr 
     REGION_UNINIT(pScreen, &region);
     return 1;
 }
-/* exa_render.c 636-783 exaTryDriverComposite. */
+/* exa_render.c 636-783 exaTryDriverComposite, with do_migration (717-736). */
 static int try_driver_composite(ExaDriverPtr info, CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst,
                                 INT16 xSrc, INT16 ySrc, INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst,
                                 CARD16 width, CARD16 height)
@@ -574,6 +620,7 @@ static int try_driver_composite(ExaDriverPtr info, CARD8 op, PicturePtr pSrc, Pi
     if (info->CheckComposite && !info->CheckComposite(op, pSrc, pMask, pDst)) return -1;
     if (!miComputeCompositeRegion(&region, pSrc, pMask, pDst, xSrc, ySrc, xMask, yMask, xDst, yDst, width, height))
         return 1;
+    do_migration(info, pDstPix, pSrcPix, pMaskPix);
     /* exaGetOffscreenPixmap: a pixmap drawable at offset 0. */
     if ((pSrcPix && !exaPixmapIsOffscreen(pSrcPix)) || (pMaskPix && !exaPixmapIsOffscreen(pMaskPix)) ||
         !exaPixmapIsOffscreen(pDstPix)) {

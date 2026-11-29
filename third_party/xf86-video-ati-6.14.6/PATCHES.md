@@ -540,3 +540,21 @@ f7-family-radeon-r300.md 21.32). `RADEONLeaveVT_KMS` (radeon_kms.c
 1205-1207) then frees the CRTC rotation shadows at VT leave, and the UMS
 `RADEONLeaveVT` (radeon_driver.c 6399-6401) calls the server's helper instead
 of its own equivalent loop. No upstream byte changes.
+
+## fx-r300 continuation c21: production Gallium PRESENT endpoints
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain four entry
+points for RADEON.CKM's worker (f7-family-radeon-r300.md 21.34), each one
+turn of the active server:
+- `ciuki_radeon_kms_authenticate`: `DRI2Authenticate` (ATI's
+  `drmAuthMagic` on the master);
+- `ciuki_radeon_kms_present_acquire`: `radeon_ddx_present_acquire`, the
+  screen pixmap's retained VRAM back from `radeon_dri2_create_buffer`, its
+  name and pitch;
+- `ciuki_radeon_kms_present_submit`: `radeon_ddx_present_submit`, the
+  unchanged `radeon_dri2_copy_region` with its previous-front throttle,
+  then the CS flush;
+- `ciuki_radeon_kms_present_release`.
+
+No upstream byte changes.
+

@@ -425,8 +425,10 @@ static void test_triangle(const char *path)
         row[n] = 0;
         printf("  %s\n", row);
     }
-    /* Refusals: the same draw again with blending enabled, then as a line
-     * list, must be refused (-1, named) and write no pixel. */
+    /* Refusals: the same draw again with blending enabled on the reserved
+     * factor code 0 ([R3XX] RB3D_BLENDCNTL SRCBLEND/DESTBLEND 00 RESERVED;
+     * blending itself is modelled since fx-r300 c21), then as a line list,
+     * must be refused (-1, named) and write no pixel. */
     const uint32_t *draw = find_draw(c, 0x35, 4, 0);
     if (!draw) draw = find_draw(c, 0x34, 4, 0);
     CHECK(draw != NULL);
@@ -444,9 +446,23 @@ static void test_triangle(const char *path)
         lines[0] = (lines[0] & ~0xfu) | 2; /* PRIM_TYPE 2: line list */
         int r2 = r3d_packet3(m, op, lines, count, &mem);
         r3d_get_stats(m, &d);
-        CHECK(r1 == -1 && strstr(b2.last_unsupported, "blending") && b2.pixels == a.pixels);
+        CHECK(r1 == -1 && strstr(b2.last_unsupported, "blend factor 0") && b2.pixels == a.pixels);
         CHECK(r2 == -1 && strstr(d.last_unsupported, "primitive type 2") && d.pixels == a.pixels);
         CHECK(d.unsupported == a.unsupported + 2);
+        /* c21: GL_ONE/GL_ZERO blending (33 << 16 | 32 << 24) draws what the
+         * unblended draw drew, every pixel through the blender; then
+         * DISCARD_SRC_PIXELS stays refused. */
+        struct r3d_stats e0, e1;
+        r3d_get_stats(m, &e0);
+        r3d_write(m, 0x4e04, 1u | 4u | (33u << 16) | (32u << 24));
+        CHECK(r3d_packet3(m, op, draw, count, &mem) == 1);
+        r3d_get_stats(m, &e1);
+        CHECK(e1.unsupported == d.unsupported && e1.blended - e0.blended == e1.pixels - e0.pixels);
+        r3d_write(m, 0x4e04, 1u | (1u << 3) | (33u << 16) | (32u << 24));
+        CHECK(r3d_packet3(m, op, draw, count, &mem) == -1);
+        r3d_get_stats(m, &e0);
+        CHECK(e0.pixels == e1.pixels && strstr(e0.last_unsupported, "DISCARD_SRC_PIXELS"));
+        r3d_write(m, 0x4e04, 0);
         printf("refusals: blending -> -1 (\"%s\"), line list -> -1 (\"%s\"), no pixel written %s\n",
                b2.last_unsupported, d.last_unsupported, failures != fail0 ? "FAIL" : "PASS");
     }

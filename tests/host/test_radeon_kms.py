@@ -446,7 +446,11 @@ def activation_ddx_object(hdir, common):
                     # worker and its fixture (display/fbdev service models).
                     ROOT / "src/kernel/drivers/video/radeon2d/kms_worker.c",
                     ROOT / "tests/host/radeon_kms_worker_test.c"}
-    sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c", *sorted(kernel_units)]
+    # Continuation c21 (design 21.33): step 3b, ATI's R300 Composite hooks
+    # on this server (server headers, as the activation fixture).
+    fixtures = {"radeon_kms_activation_test.c", "radeon_kms_composite_test.c"}
+    sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c",
+               ROOT / "tests/host/radeon_kms_composite_test.c", *sorted(kernel_units)]
     folder = hdir / "activation"
     folder.mkdir(exist_ok=True)
 
@@ -459,7 +463,7 @@ def activation_ddx_object(hdir, common):
             "native_regions.c", "native_region16.c", "native_xvclip.c") else []
         flags = shared["server_flags"](32768) if is_server else ddx["flags"](32768, kms=True)
         includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
-        if source.name == "radeon_kms_activation_test.c":
+        if source.name in fixtures:
             includes = [*includes, "-I", PORT]
         if source in kernel_units:
             exempt, flags = [], ["-std=c17", "-D__user=", "-Wall", "-Wextra", "-Werror"]

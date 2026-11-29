@@ -2196,6 +2196,24 @@ partial mapping failure releases the alias. Writes through either alias
 are immediately visible, and unmap releases only the view. No production
 allocation limit, TTM policy or copy-back simulation is introduced.
 
+**Amendment (fx-r300 c21, lead decision 2 of 2026-11-29): the rotation
+shadow follows upstream.** ATI 6.14.6's `drmmode_crtc_shadow_allocate`
+(drmmode_display.c 503-544) allocates the rotation BO in VRAM, maps it with
+`radeon_bo_map(rotate_bo, 1)` for the shadow's whole lifetime and hands
+`rotate_bo->ptr` to xf86Rotate.c as `rotatedData`;
+`drmmode_crtc_shadow_destroy` (575-590) unmaps it with the BO. That
+persistent CPU view is admitted as the one exception to the upload-scoped
+view rule above. Reason: the view never crosses a placement change of its
+BO. The rotation BO is the scanout of a rotated CRTC (`rotate_fb_id`), so the
+module keeps it pinned while it is scanned out. A rotation, unrotation, mode
+change, VT leave (`xf86RotateFreeShadow`, HAVE_FREE_SHADOW) or close first
+destroys the shadow, and with it the view, before the CRTC scans another
+framebuffer, exactly as upstream orders it (xf86Rotate.c `xf86RotateDestroy`
+before `set_mode_major`'s SetCrtc on the front). The redisplay itself draws
+into the shadow with the GPU (R300 Composite, 21.33); the view is what
+upstream's software fallback would use. No ATI patch is added. The
+evidence is the step 4b host proof of 21.33.
+
 ### 21.8 Continuation round 3: retained native DRI2 attachments
 
 The native renderer needs a retained DDX back-buffer attachment before the
@@ -4090,7 +4108,8 @@ which 1.7.7 declares at line 774).
     configuration: a driver's LeaveVT may run after a failed or 2D-only
     start (the radeon CP fixture's LeaveVT does), and 1.7.7 dereferences
     the configuration unconditionally.
-- **Kept as pinned, reported.** Two 1.7.7 behaviours stay, as the owner's
+- **Kept as pinned, reported** (c21: both fixes are now backported as
+  listed patches R5 and X8, 21.33). Two 1.7.7 behaviours stay, as the owner's
   decision to keep the server at 1.7.7 implies; carrying their upstream
   fixes is a lead decision:
   - `RRTransformCompute` translates rotations and reflections by
@@ -4180,3 +4199,273 @@ Research: xorg-server 1.7.7 (pinned) `hw/xfree86/modes/xf86Rotate.c`
 `configure.ac` 220-223, `src/drmmode_display.c` 390-420 and 503-616,
 `src/radeon_kms.c` 1200-1210; pixman 0.46.4 `pixman-matrix.c` 586-640 and
 1014-1061.
+
+### 21.33 Continuation c21: upstream rotation backports, step 3b (R300 Composite on the activated KMS server), step 4b (rotation on it)
+
+Lead decisions of c21 (2026-11-29): the X server stays on 1.7.7 (owner
+decision 2026-11-28); bug fixes from later upstream releases are backported
+as listed patches; ATI's rotation buffer follows upstream (21.7 amendment).
+
+**1. Backports (contract).**
+
+- `80d1a548d6ce` (xserver 1.9.0, "rotation: fix cursor and overlap of one
+  pixel"): listed patch R5 on `rrtransform.c` (`RRTransformCompute`
+  translates rotations by `height`/`width` and reflections by the whole
+  extent). The same commit changes `xf86_crtc_set_cursor_position`: the
+  hotspot pixel's centre (`+ 0.5`) is transformed and floored. On this
+  server that branch is the native H2 glue, so `transform.c`
+  `xddx_transform_position` changes for every port's cursor. Host proof:
+  the cursor point oracle (floor of the transformed pixel centre, exact
+  rationals), the positioning case, and a check that for all 16 rotations
+  and reflections the cursor hotspot lands on the CRTC pixel that scans out
+  the pointer's frame pixel (`xddx_cursor_transform_test.c`
+  `rotated_hotspot`), with production transforms from
+  `xddx_transform_compute`. The RandR composition oracle
+  (`xddx_randr_transform_test.c`) and the xf86Rotate proof
+  (`xddx_render_test.c` section 7: every CRTC pixel shows a frame pixel, no
+  transparent edge, `SetOrigin` bounds `[1, 65)`) carry the new geometry.
+- `245cb8e94fd1` (xserver 1.12.0): only its `xf86RotateDestroy` hunk, as
+  listed patch X8. The damage cleanup keys on a remaining `rotatedData`, so
+  the rotation damage goes with the last shadow at unrotation. The commit's
+  `driverIsPerformingTransform` member is a 1.12 ABI addition (`XF86_CRTC_VERSION`
+  4) that the pinned 1.7.7 `xf86CrtcRec` and every pinned DDX lack; it is
+  not carried. Host proof: section 7's unrotation now finds no rotation
+  damage, and the block handler, still wrapped as upstream leaves it,
+  returns at once.
+
+**2. Step 3b: ATI's R300 Composite hooks on the activated KMS server.**
+
+Upstream structure: ATI 6.14.6 installs `R300CheckComposite`,
+`R300PrepareComposite`, `RadeonComposite` and `RadeonDoneComposite`
+(radeon_exa_funcs.c 849-863) when RenderAccel is on, for every family below
+RS400. Its KMS EXA is mixed (`EXA_HANDLES_PIXMAPS | EXA_MIXED_PIXMAPS`): a new
+pixmap lives in system memory until an accelerated operation migrates it.
+1.7.7's `exaTryDriverComposite`/`exaTryDriverSolidFill` call
+`exaDoMigration(..., TRUE)` after the composite region is computed
+(exa_render.c 313-321, 717-736). `exaDoMigration_mixed`
+(exa_migration_mixed.c 74-108) gives each pixmap a driver pixmap and copies
+its system data in, unless one is pinned in system memory. The
+`accel_blocked` that gates the attempt is only `exaSetAccelBlock`'s driver
+limits (exa.c 183-204, exa_mixed.c 86-88).
+
+Contract (render.c, exa_pixmaps.c):
+- `do_migration` in the native `exaTryDriverComposite`/`exaTryDriverSolidFill`
+  at the upstream points, for mixed screens only. The driver-pixmap and
+  classic screens keep their resident pixmaps; their behaviour is unchanged.
+  - The native `exaMoveInPixmap` is the migration step. It creates the
+    driver pixmap and uploads the whole authoritative system copy through
+    the driver's `UploadToScreen`. Where upstream keeps a damage record, the
+    native EXA keeps the whole copy, so the pixels are the same.
+  - A pixmap under CPU access or with external storage counts as pinned
+    (`xddx_exa_access_pinned`, new), and then nothing migrates, as upstream.
+- `accel_blocked` of a mixed pixmap still in system memory is
+  `exaSetAccelBlock`'s width, height and pitch limits, on the pitch
+  `exaSetFbPitch` gives. Before this change, the native check (offscreen
+  validity) refused every such pixmap before the migration.
+- The persistent-view rule of 21.7 is unchanged for these pixmaps: the
+  migration writes through `UploadToScreen`, and no view outlives it.
+
+Host proof (`tests/host/radeon_kms_composite_test.c`, linked into the
+activation composition, run after the accel ops on 7 boards, in both the
+module harness and the provider owner, ILP32 ASan/UBSan and LP64):
+- Source and mask pixmaps start in system memory (mixed) and are written
+  through `exaPrepareAccess`, as a client PutImage does.
+- `CompositePicture` runs Src, Over, Over with an a8 mask, and a clipped
+  composite with a source offset into the front.
+- Each composite is one driver composite and no software one. The source
+  and mask migrated before `R300PrepareComposite`. The 3D engine model drew
+  the region: exactly the 10 x 8 visible pixels in the clipped case.
+- The CRTC scanout equals Render's operators on premultiplied ARGB within
+  one step per channel: the engine's precision is its own, and the CB's
+  conversion rounding is undocumented.
+- The stream passes the module's `r300_cs_parse` and is fetched by the CP
+  from an IB.
+
+The R300 engine model (a test oracle, `tests/host/radeon_kms_r300_model.c`)
+gains:
+- the blend unit: [R3XX] RB3D_BLENDCNTL 301-420 and RB3D_ABLENDCNTL 122-160,
+  the D3D and GL factor codes, COMB_FCN 0-7, separate alpha. Constant-colour
+  factors and DISCARD_SRC_PIXELS stay refused;
+- point-sampled textures with the clamp modes ATI uses: [R3XX] TX_FILTER0
+  CLAMP_S/T wrap, last texel, and border colour (TX_BORDER_COLOR, "same
+  format as the texture"), for 8:8:8:8 and 8-bit texels.
+
+The first run, before these additions, reported "blending
+(RB3D_BLENDCNTL.ALPHA_BLEND_ENABLE)" after the checker had accepted the
+stream: the producer is ATI's unchanged code.
+
+**3. Step 4b: rotation on the activated ATI KMS server.**
+
+The transaction is upstream's:
+- RandR's `xf86RandR12CrtcSet` → `xf86CrtcSetMode` → ATI
+  `drmmode_set_mode_major` → the shared `xf86CrtcRotate` (21.32).
+- `drmmode_crtc_shadow_allocate` (VRAM rotation BO, persistent view per the
+  21.7 amendment, `drmModeAddFB`) → SetCrtc on `rotate_fb_id`.
+- The server's block handler: `xf86RotateBlockHandler` →
+  `CompositePicture(PictOpSrc)` from the front into the shadow pixmap with
+  `crtc_to_framebuffer`, which is R300 Composite with a transform (step 3b),
+  then `RADEONBlockHandler_KMS` flushes the CS.
+- Unrotation destroys the shadow, framebuffer and view, then SetCrtc on the
+  front. With X8 the damage goes too.
+- LeaveVT frees the shadows (HAVE_FREE_SHADOW). EnterVT's
+  `drmmode_set_desired_modes` rotates again from the desired state that
+  RandR records.
+
+The native accel entry points (`xddx_fill`/`xddx_copy`/`xddx_image`) do not
+wrap GC operations, so they report no damage. A rotated CRTC is redrawn from
+damage reported through the damage layer (`DamageRegionAppend`), as X's GC
+damage wrappers report it. Connecting CiukiOS's own desktop drawing to that
+damage is part of giving the desktop a rotation setting, which CiukiOS does
+not have (21.32).
+
+Host proof (`rk_r300_rotation`, same composition and boards). The CRTC
+scanout of the model's VRAM equals the frame through the RandR rotation
+with R5 (transparent black outside the frame, Render RepeatNone) for:
+- RR_Rotate_90: the whole CRTC is redrawn at the first dispatch turn, one
+  driver composite;
+- a reported damage: exactly 30 x 40 pixels redrawn; no damage, no
+  composite;
+- RR_Rotate_180 at the same size: the shadow BO is kept and redrawn;
+- a VT leave and enter while rotated: the shadows are freed, then rotated
+  again on the desired state, with the frame repainted after EnterVT
+  clears the front;
+- Reflect_X and RR_Rotate_270;
+- unrotation: no rotation BO, framebuffer or view left, no rotation damage,
+  the CRTC scans the front, the front's pixels unchanged.
+
+Throughout, the CRTC's framebuffer is checked through `drmModeGetCrtc`, the
+3D model reports nothing unsupported, and the activation teardown returns
+every server allocation.
+
+Research:
+- xserver history (GitHub mirror `freedesktop-unofficial-mirror/xorg__xserver`,
+  read-only): `80d1a548d6ce` and `245cb8e94fd1` diffs.
+- xorg-server 1.7.7 (pinned archive):
+  - `exa/exa_render.c` 253-349, 636-783;
+  - `exa/exa_migration_mixed.c` 74-120;
+  - `exa/exa_mixed.c` 60-100;
+  - `exa/exa.c` 183-213;
+  - `randr/rrtransform.c` 172-248;
+  - `hw/xfree86/modes/xf86Cursors.c` 320-345;
+  - `hw/xfree86/modes/xf86Rotate.c` 277-311.
+- xf86-video-ati 6.14.6:
+  - `radeon_exa_funcs.c` 845-870;
+  - `radeon_exa_render.c` 1136-1700, 2160;
+  - `drmmode_display.c` 380-420, 503-616;
+  - `radeon_kms.c` 1200-1210.
+- AMD "R3xx 3D Register Reference" rev 1.0 (2008): RB3D_ABLENDCNTL (122-160),
+  RB3D_BLENDCNTL (301-420), TX_BORDER_COLOR (2463), TX_FILTER0 (2581-2640).
+
+### 21.34 Continuation c21: production Gallium PRESENT on the KMS provider, the worker switched on
+
+Lead decision 1 of Continuation 20: switch the RADEON.CKM worker on in the
+same change that completes production Gallium PRESENT, so that R300/R4xx 3D
+never falls back to software. Lead decisions of Round 9-12 (D-G7/G8):
+present as DRI2 does with the X.Org DDX. The client renders into a VRAM
+back buffer the server names, and the server copies it to the front with
+the GPU (radeon_dri2_copy_region), under the kernel's implicit
+synchronization. Clients are authenticated through the primary as Linux
+does. The pinned previous-front throttle (radeon_dri2.c 472-487) stays.
+
+**Upstream structure (the model).**
+- Mesa's DRI2 loader opens the primary node, gets a magic
+  (`drmGetMagic`), and the X server authenticates it (`DRI2Authenticate` →
+  ATI's `drmAuthMagic` on the master).
+- `DRI2GetBuffers` returns the drawable's BackLeft buffer by flink name
+  (ATI `radeon_dri2_create_buffer`, a VRAM BO). st/dri imports it
+  (`dri2_allocate_textures`, `resource_from_handle`,
+  WINSYS_HANDLE_TYPE_SHARED → GEM_OPEN, DRM_AUTH) and renders into it.
+- `DRI2CopyRegion`/`DRI2SwapBuffers` makes the server copy back → front
+  with the GPU (`radeon_dri2_copy_region`: EXA copy, `radeon_bo_wait` of
+  the front as the throttle).
+- The client never waits for its own fence. The kernel orders the server's
+  CS after the client's (one ring on R300; radeon_cs's reservation fences).
+
+**Contract.**
+1. **Kernel server endpoints** (ATI `ciuki/radeon_kms_activation.c`, private
+   RADEON.CKM interface, one server turn each):
+   - `ciuki_radeon_kms_authenticate` (`DRI2Authenticate`);
+   - `ciuki_radeon_kms_present_acquire` (`radeon_ddx_present_acquire`: the
+     screen pixmap's retained VRAM back, its name and pitch);
+   - `ciuki_radeon_kms_present_submit` (`radeon_ddx_present_submit`: the
+     DRI2 copy and the CS flush);
+   - `ciuki_radeon_kms_present_release`.
+   - Each refuses a stale server, a latched fault or an inactive VT.
+2. **Worker.** `kms_worker.c` gives the 3D backend a provider record (the
+   attached frame's lease generation and size, plus the four operations)
+   through a new env hook, `present`, right after the attach. At the
+   hand-back it withdraws the record before anything else, while the server
+   is still active. A refused withdraw that re-attaches gives the record
+   again. `kms_host.c` forwards the record to
+   `radeon_kms_backend_operations.provide`, and `scanout_admitted()` is now
+   true.
+3. **Backend provider mode** (`kms_owner.c`, while a provider record is
+   given):
+   - **Qualification:** the service's generation must equal the record's.
+   - **reserve:** binds the provider's loaded module device, with no load.
+     **unreserve:** releases the back.
+   - **Layout:** a whole-mode OPEN acquires the back once (it is held until
+     the last client goes) and names it in `ciuki_drm_info.back`, with
+     `color_pitch`; `front` is 0. A smaller client gets no back. Its
+     PRESENT then has nothing to copy (-EOPNOTSUPP): the provider keeps no
+     CPU copy path into its front.
+   - **Authentication:** a new optional adapter owner hook, `authenticate`
+     (`linuxdrm/adapter.[ch]`, a listed layer change for fx-gpuplat).
+     - An OPEN whose layout names a back opens the client's file on the
+       primary node instead of the render node, as Mesa's DRI2 loader does.
+     - The owner gets its magic (upstream `drm_getmagic` through the module,
+       `radeon_kms_file_magic`), and the server's master authenticates it.
+     - Upstream `drm_gem_open_ioctl` (DRM_AUTH) then admits the back's
+       name: the module runs with `gem_names` as a full KMS provider.
+   - **PRESENT:**
+     - The client's GEM handle must name the back object
+       (`radeon_kms_handle_name`), with offset 0, the back's pitch and the
+       whole mode.
+     - The server's copy then runs inside the display's presenter section
+       (`fbdev_render3d_enter` of the record's generation). That excludes
+       the desktop's accel_ops, which drive the same single-threaded
+       server. The section's engine sync is the front-idle wait at the same
+       point as upstream's throttle.
+     - A server fault (-EIO) loses the backend (render3d quarantine).
+   - **Withdrawal:** the service's clients are closed first (their DRM files
+     hold the module that the provider unloads at the hand-back), the owner
+     is unregistered, and the back is released on the live server.
+     A client's next request then fails, as after any display change; a new
+     service is created on the next generation.
+4. **Client** (`sdk/gallium/r300.c`, with `sdk/mesa/device.c` passing
+   `back`). When the layout names a back:
+   - import it by name (the round 7 import, keyed by name);
+   - blit the frame into it, `flush_resource`, flush;
+   - drop the fence without waiting;
+   - send PRESENT with the imported back's KMS handle and pitch.
+
+   The legacy direct-scanout path (`front` named by the guest owner) and the
+   CPU fallback are unchanged. They serve the boards and starts where the
+   KMS worker is not attached (radeon2d stays the 2D owner there,
+   Continuation 18 decision 1).
+5. **No ABI change.** `ciuki_drm_info.back` and `struct ciuki_drm_present`
+   already exist (abi.h); no syscall or message number is used.
+
+**Host proof** (activation composition, display tier, 7 boards, ILP32
+ASan/UBSan and LP64). On each worker cycle, while the real worker's scanout
+is attached and its record is with the real backend (forwarded by the glue
+as `pw_present` does):
+- QUERY and smaller clients get no back. The whole-mode OPEN gets the
+  back's name and pitch, and the same back on a second layout.
+- `reserve` binds the provider's device.
+- A primary client's GEM_OPEN of the name is refused with -EACCES before
+  the owner's authenticate hook, and admitted after it.
+- The client writes a frame into the back. Shape refusals: another pitch,
+  a smaller frame, an unknown handle, a lease without the back.
+- PRESENT runs the server's GPU copy, and the CRTC scanout of the model's
+  VRAM equals the frame.
+- The counters show one present, one authentication and the section
+  closed.
+- `unreserve` releases the back, and a new layout acquires it again.
+- At the hand-back the record is withdrawn before the unload, and the
+  clients are closed.
+
+The live Mesa r300 client on this path (the LP64 `--gallium-ddx` tier,
+`rk_gallium_render_back`) still runs against the component harness. Its run
+on the worker's server is listed as remaining (section 6 of the report).
+

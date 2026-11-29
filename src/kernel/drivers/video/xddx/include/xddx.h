@@ -418,7 +418,8 @@ void xddx_extensions_close(void);
 /* The cursor record of xddx_cursor_use: shown to the driver's UseHWCursor
  * (0, or -1: declined), and released when its screen closes. */
 int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);
-/* Shared pixman homogeneous transform and upstream cursor pixel rounding.
+/* Shared pixman homogeneous transform of a cursor pixel centre (x + 0.5,
+ * y + 0.5), floored: xserver 80d1a548d6ce's rounding, backported (R5).
  * No output mutation on a singular/nonfinite/out-of-integer-range result. */
 Bool xddx_transform_position(const struct pict_f_transform *, int x, int y, int *out_x, int *out_y);
 /* xf86Rotate.c's pixman bounds behind range checks (transform.c, design

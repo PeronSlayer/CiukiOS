@@ -3764,3 +3764,28 @@ frame, following Linux `drm_fb_helper`. Contract and Linux references:
 - **Reference worker.** `src/kernel/drivers/video/radeon2d/kms_worker.c`
   holds the sequence and its unwinding. A lane writes its own worker over
   its DDX/module, with the same three steps.
+
+## 27. fx-r300 continuation c21: DRI2 client authentication in the adapter (listed layer change, 2026-11-29)
+
+`struct linuxdrm_ciuki_owner` gains an appended optional hook,
+`authenticate(ctx, file)` (`linuxdrm/adapter.h`).
+- `ld_open` opens a client's file on the **primary** node instead of the
+  render node when the owner has the hook and the OPEN's layout names a
+  DRI2 back buffer (`ciuki_drm_info.back`). It then calls the hook.
+- A failure closes the file and fails the OPEN. An unwound release keeps the
+  file, as `ld_close` does.
+- Owners without the hook, and layouts without `back`, keep the render node.
+
+This is Linux DRI2's model: Mesa's DRI2 loader opens `/dev/dri/cardN`, gets
+a magic (`drmGetMagic`), and the X server authenticates it
+(`DRI2Authenticate` → `drmAuthMagic`). Upstream `drm_gem_open_ioctl`
+(DRM_AUTH) then admits the server's back-buffer name. The render node
+refuses GEM_OPEN by design.
+
+The radeon provider owner (`radeon2d/kms_owner.c` provider mode, design
+f7-family-radeon-r300.md 21.34) implements the hook: upstream
+`drm_getmagic` through the module (`radeon_kms_file_magic`), then the
+activated ATI server's `DRI2Authenticate`. The i915 and nouveau61 KMS lanes
+can use the same hook with their own DDX. This is for fx-gpuplat to adopt,
+as D25/D26 were.
+

@@ -78,7 +78,9 @@ class VesaDdxTests(unittest.TestCase):
                           # fx-r300 continuation 20: the Render picture layer views
                           'K1', 'K2', 'K3', 'K4', 'K5',
                           # fx-r300 continuation 20, pixman step 4: the xf86Rotate.c view
-                          'X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7'})
+                          'X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7',
+                          # fx-r300 c21: backported 80d1a548d6ce (rrtransform.c) and 245cb8e94fd1 (xf86Rotate.c)
+                          'R5', 'X8'})
 
     def test_driver_model(self):
         with self.folder() as temp:

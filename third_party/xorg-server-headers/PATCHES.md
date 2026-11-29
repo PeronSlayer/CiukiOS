@@ -1379,15 +1379,9 @@ upstream body (X4); `crtc.c` calls it from `xf86CrtcSetMode`/
 `randr.c`'s `xf86CrtcCloseScreen` calls `xf86RotateCloseScreen` (:745).
 Design: `docs/design/f7-family-radeon-r300.md` 21.32.
 
-Kept as pinned (reported to the lead, not patched): 1.7.7's
-`RRTransformCompute` translates rotations and reflections by `height-1`/
-`width-1` (rrtransform.c 186-241), so a rotated CRTC shows the frame shifted
-by one pixel; upstream fixed it in `80d1a548d6ce` (2010-06-22, "rotation: fix
-cursor and overlap of one pixel", first in 1.9.0; it also changes
-xf86Cursors.c's hotspot rounding). `xf86RotateDestroy` keys its damage
-cleanup on `transform_in_use`, which the identity branch clears after the
-call, so the rotation damage outlives an unrotation until close; upstream
-keys it on `rotatedData` since `245cb8e94fd1` (2011-10-03, first in 1.12.0).
+Continuation 20 kept two 1.7.7 rotation defects as pinned; continuation c21
+backports both upstream fixes as listed patches R5 and X8 (lead decision
+2026-11-29, see the next section).
 
 | ID | Adaptation | Rationale |
 | --- | --- | --- |
@@ -1398,3 +1392,45 @@ keys it on `rotatedData` since `245cb8e94fd1` (2011-10-03, first in 1.12.0).
 | X5 | xf86Rotate.c (four calls) | `pixman_f_transform_bounds`/`pixman_transform_bounds` are called as `xddx_f_transform_bounds`/`xddx_transform_bounds`: the pinned pixman bodies (pixman-matrix.c M1 selection, transform.c) behind corner range checks. The kernel also links the whole pixman library under the upstream names (render_pixman.c), so the server's copies keep private names. |
 | X7 | xf86Rotate.c `xf86RotateFreeShadow` | Renamed `xddx_xf86RotateFreeShadow_core` (static); `rotate.c` exports `xf86RotateFreeShadow`, which returns when the screen has no CRTC configuration (a driver's LeaveVT after a failed or 2D-only start; ATI's `RADEONLeaveVT_KMS` calls it with `HAVE_FREE_SHADOW`). 1.7.7 dereferences the configuration unconditionally. |
 | X6 | xf86Rotate.c `xf86RotateCloseScreen` | After destroying the shadows, unregister and destroy the rotation damage and restore the wrapped `BlockHandler`, even while a CRTC is still transformed (1.7.7's `xf86RotateDestroy` then returns early). Otherwise the next server generation would keep a damage pointer the generation's damage release freed and a stale wrap. Upstream later reached the same end differently: `61afe950e6a1` (2014, the damage is destroyed with the screen pixmap, close forgets it) and `3319e7041ff8` (2014, the block handler unwraps itself when no damage remains); the native screen pixmap is borrowed, never destroyed, so close releases it explicitly. |
+
+
+## Backported upstream rotation fixes (fx-r300 continuation c21)
+
+Lead decision (directive fx-r300 c21, 2026-11-29): the X server stays on
+1.7.7 (owner decision 2026-11-28); bug fixes from later upstream releases are
+backported as listed patches. Both commits were read from the xserver
+history (GitHub mirror `freedesktop-unofficial-mirror/xorg__xserver`,
+read-only); no upstream file, archive or hash changes. Design:
+`docs/design/f7-family-radeon-r300.md` 21.32 and 21.33.
+
+- `80d1a548d6ce` (Keith Packard's RandR code, commit 2010-06-22, "rotation:
+  fix cursor and overlap of one pixel", first in 1.9.0). `RRTransformCompute`
+  translates a quarter turn by `height` (not `height-1`), a half turn by
+  `width`/`height`, and each reflection by the whole extent, so a rotated
+  CRTC shows the frame without the one-pixel shift and the transparent edge.
+  The same commit changes `xf86_crtc_set_cursor_position`: the hotspot
+  pixel's centre `(x + HotX) + 0.5` goes through `f_framebuffer_to_crtc` and
+  the result is floored (1.7.7 transformed the corner and rounded with
+  `floor(v + 0.5)`). On this server that branch is H2's native glue
+  (`cursors.c` `xddx_crtc_position` -> `transform.c`
+  `xddx_transform_position`), so the cursor half is a native change, shared
+  by every port's cursor; `xddx_cursor_transform_test.c` (point oracle,
+  positioning, and the new hotspot-on-the-scanned-out-pixel check for all 16
+  rotations/reflections) and `xddx_randr_transform_test.c` carry the new
+  expectations.
+- `245cb8e94fd1` (2011-10-03, first in 1.12.0): only its `xf86RotateDestroy`
+  hunk. The damage cleanup returns while a CRTC still has a shadow
+  (`rotatedData`), not while one still has `transform_in_use`, which
+  `xf86CrtcRotate`'s identity branch clears only after calling
+  `xf86RotateDestroy`; the rotation damage no longer outlives an unrotation.
+  The commit's other change, the `driverIsPerformingTransform` member
+  (`XF86_CRTC_VERSION` 4) with its `xf86CrtcRotate`/cursor branches, is a
+  1.12 driver ABI addition: the pinned 1.7.7 `xf86CrtcRec` does not have the
+  member and no pinned DDX (ati 6.14.6 included) sets it, so it is not
+  carried. In 1.7.7 every transformed CRTC has a shadow, so keying on
+  `rotatedData` changes only the unrotation order defect.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| R5 | rrtransform.c `RRTransformCompute` | Backport of `80d1a548d6ce`: rotation offsets `height`, `width`/`height`, `width` and reflection offsets the whole extent instead of `-1` (ten replacements, each line as the upstream commit writes it). The cursor half of the commit is native (H2 glue, `transform.c`). |
+| X8 | xf86Rotate.c `xf86RotateDestroy` | Backport of the `xf86RotateDestroy` hunk of `245cb8e94fd1`: keep the rotation damage while any CRTC still has `rotatedData` instead of `transform_in_use`. `driverIsPerformingTransform` (1.12 ABI) not carried. |

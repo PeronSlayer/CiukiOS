@@ -137,12 +137,37 @@ struct radeon_kms_backend_stats {
     const char *reason;
     uint32_t attaches, loads, load_failures, unloads, layouts, presents;
     uint32_t scanout_offers, present_failures;   /* round 7: GPU present names given, CPU fallback failures */
+    bool provider;                               /* c21: serving clients on the KMS provider */
+    uint32_t back_offers, provider_presents, authentications;   /* c21 */
     const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
 /* Round 7 (D23): an earlier boot's unfinished attempt keeps 3D off for this
  * boot (radeon2d's summary then reports DISPLAY_ATTEMPT_RETAINED). */
 bool radeon_kms_backend_attempt_retained(void);
+/* fx-r300 c21 (docs/design/f7-family-radeon-r300.md 21.34): production
+ * Gallium PRESENT on the KMS provider. While RADEON.CKM's worker has the
+ * activated ATI KMS server's front attached as the display's frame (the
+ * module loaded by the provider, not by this backend), it provides these
+ * operations on that server; the backend then serves 3D clients as Mesa's
+ * DRI2 loader is served by an X server: a whole-mode OPEN gets the
+ * server's VRAM back buffer by name (ciuki_drm_info.back, color_pitch) on
+ * a primary file the server authenticated, and PRESENT of that object is
+ * the server's GPU copy into the front (DRI2CopyRegion). Each operation is
+ * one server turn; the backend runs it inside the display's presenter
+ * section (fbdev_render3d_enter of `generation`, the attached frame's).
+ * NULL (radeon_kms_backend_provide): withdrawn before the worker hands the
+ * device back; the backend's clients are closed first, the back released. */
+struct radeon_kms_backend_provider {
+    void *ctx;
+    uint32_t generation, width, height, bpp;
+    int (*authenticate)(void *ctx, unsigned int magic);
+    int (*acquire)(void *ctx, unsigned int *token, unsigned int *name, unsigned int *pitch);
+    int (*submit)(void *ctx, unsigned int token);
+    int (*release)(void *ctx, unsigned int token);
+};
+void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *);
+
 /* fx-kmod K2 (docs/design/kernel-modules.md KM2, KM14 step 4, section 5 K2
  * "radeon2d's weak radeon_kms_backend* references become provider
  * operations"): the 2D owner's side of this backend as one operation table.
@@ -162,6 +187,7 @@ struct radeon_kms_backend_operations {
     int (*stop)(void);
     void (*forget)(void);
     bool (*attempt_retained)(void);
+    void (*provide)(const struct radeon_kms_backend_provider *);   /* fx-r300 c21 */
 };
 extern const struct radeon_kms_backend_operations radeon_kms_backend_operations;
 #endif

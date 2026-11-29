@@ -83,4 +83,21 @@ int rkb_engine_quarantined(void);
 void rkb_engine_invalidate(void);
 void rkb_counts(struct rkb_counts *out);
 void rkb_stats(struct rkb_stats *out);
+/* fx-r300 c21 (design 21.34): provider mode. rkb_provide forwards the
+ * worker's provider record to the backend (as kms_host.c pw_present);
+ * rkb_provider_attach configures the glue's display on the provider's
+ * generation and size and attaches the service; rkb_back_layout is a
+ * client OPEN's layout (back name and pitch); rkb_authenticate runs the
+ * owner's authenticate hook on a client's primary file; rkb_present_back
+ * presents with the back-naming lease; rkb_provider counters. */
+void rkb_provide(const void *provider);
+int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device);
+int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_authenticate(void *file);
+int rkb_authenticate_hook(void);
+int rkb_present_back(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height, unsigned cpp,
+                     unsigned back);
+struct rkb_provider_stats { int provider; unsigned back_offers, provider_presents, authentications, closes, sections,
+                            section_open; };
+void rkb_provider_stats(struct rkb_provider_stats *out);
 #endif

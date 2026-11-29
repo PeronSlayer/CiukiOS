@@ -27,6 +27,7 @@
 #include <ciuki/fbdev_native.h>
 #include "kms_ddx.h"
 #include "kms_front.h"
+#include "kms_owner.h"
 #include "../radeon_kms/provider.h"
 
 struct radeon_kms_worker_env {
@@ -44,6 +45,11 @@ struct radeon_kms_worker_env {
     struct xddx_pci pci;
     uint32_t aperture_base, aperture_bytes; /* BAR0 and the VRAM the module owns */
     unsigned pid;                           /* the display server's DRM lease owner */
+    /* fx-r300 c21 (design 21.34): the server's PRESENT operations for the
+     * 3D backend, given after the attach and withdrawn (NULL) first at the
+     * hand-back (kms_host.c: radeon_kms_backend_operations.provide).
+     * NULL: no 3D on the provider. */
+    void (*present)(void *ctx, const struct radeon_kms_backend_provider *);
 };
 
 enum radeon_kms_worker_stage {
@@ -63,6 +69,8 @@ struct radeon_kms_worker {
     struct radeon_kms_native_front front;
     struct fb_device frame;
     struct radeon2d_kms_ops ops;
+    struct radeon_kms_backend_provider provider;   /* c21: given while attached */
+    bool provided;
     const char *reason;
     int error;
     unsigned handovers, handbacks, restores, failures;

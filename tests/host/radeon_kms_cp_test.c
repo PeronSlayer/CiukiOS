@@ -371,6 +371,14 @@ void rk_ddx_model_2d_state(void)
     m.reg[DP_WRITE_MASK/4] = 0xffffffffu;
     m.reg[DEFAULT_SC_BOTTOM_RIGHT/4] = 0x1fff1fffu;
 }
+/* Continuation c21 (design 21.33): pixels the 3D engine model wrote, so a
+ * fixture can prove its drawing went through the 3D pipeline. */
+unsigned rk_ddx_model_3d_pixels(void)
+{
+    struct r3d_stats st;
+    r3d_get_stats(r3d, &st);
+    return st.pixels;
+}
 unsigned rk_ddx_model_3d_errors(void)
 {
     struct r3d_stats st;
@@ -3572,6 +3580,88 @@ static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
     uint64_t at = offset + (uint64_t)y * pitch + (uint64_t)x * 4u;
     if (!pitch || at + 4 > VRAM_BYTES) return -1;
     memcpy(pixel, m.vram + at, 4);
+    return 0;
+}
+
+/* fx-r300 c21 (design 21.34): production Gallium PRESENT on the KMS
+ * provider. Called by the worker test (radeon_kms_worker_test.c) while its
+ * scanout is attached and its provider record is with the real backend
+ * (kms_owner.c, as kms_host.c pw_present gives it). A 3D client as the
+ * adapter serves it: the whole-mode OPEN's layout names the activated
+ * server's DRI2 back (radeon_ddx_present_acquire); the client's primary
+ * file is unauthenticated until the owner's authenticate hook has the
+ * server's master accept its magic (drm_getmagic, DRI2Authenticate ->
+ * drmAuthMagic); it opens the back by name (upstream drm_gem_open_ioctl,
+ * DRM_AUTH), writes a frame, and PRESENT of that handle is the server's GPU
+ * copy into the front (radeon_dri2_copy_region): the CRTC scans it out. */
+int rk_provider_present(unsigned device, unsigned generation, unsigned frame);
+int rk_provider_present(unsigned device, unsigned generation, unsigned frame)
+{
+#define PCHECK(c) do { if (!(c)) { fprintf(stderr, "provider present (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+    struct rkb_provider_stats ps0, ps;
+    rkb_provider_stats(&ps0);
+    PCHECK(ps0.provider);
+    /* A new boot for the backend: earlier groups of this process latch it
+     * LOST on purpose (lost is per boot); a leftover service is detached. */
+    rkb_detach();
+    rkb_reset_boot();
+    int attached = rkb_provider_attach(generation, 640, 480, 32, device);
+    if (attached) fprintf(stderr, "provider present (%04x): attach %d\n", device, attached);
+    PCHECK(attached == 0 && rkb_authenticate_hook());
+    unsigned back = 0, pitch = 0;
+    PCHECK(rkb_back_layout(1, 640, 480, &back, &pitch) == 0 && !back);          /* QUERY: nothing acquired */
+    PCHECK(rkb_back_layout(0, 320, 240, &back, &pitch) == 0 && !back);          /* not the whole mode */
+    PCHECK(rkb_back_layout(0, 640, 480, &back, &pitch) == 0 && back && pitch >= 640u * 4u);
+    unsigned again = 0, again_pitch = 0;
+    PCHECK(rkb_back_layout(0, 640, 480, &again, &again_pitch) == 0 && again == back && again_pitch == pitch);
+    PCHECK(rkb_reserve() == 0 && rkb_registered_device() == (void *)radeon_kms_layer_device());
+    struct radeon_kms_file *client = NULL;
+    PCHECK(radeon_kms_open_primary(CLIENT_B, &client) == 0);
+    unsigned handle = 0;
+    unsigned long long size = 0;
+    /* DRM_AUTH: refused before the server authenticated the file. */
+    struct linuxdrm_file *lf = radeon_kms_file_layer(client);
+    int pre = rk_layer_gem_open(lf, back, &handle, &size);
+    if (pre != -13) fprintf(stderr, "provider present (%04x): unauthenticated GEM_OPEN answered %d\n", device, pre);
+    PCHECK(pre == -13);
+    PCHECK(rkb_authenticate(lf) == 0);
+    PCHECK(rk_layer_gem_open(lf, back, &handle, &size) == 0 && handle && size >= (unsigned long long)pitch * 480u);
+    static uint32_t rows[640 * 480];
+    for (unsigned y = 0; y < 480; y++) for (unsigned x = 0; x < 640; x++)
+        rows[y * 640 + x] = ((x * 3u + frame * 0x41u) & 0xffu) << 16 | ((y * 5u) & 0xffu) << 8 | ((x ^ y ^ frame) & 0xffu);
+    unsigned long long offset = 0;
+    PCHECK(rk_layer_gem_mmap(lf, handle, &offset) == 0);
+    for (unsigned y = 0; y < 480; y++)
+        PCHECK(map_copy(client, offset, size, y * pitch, &rows[y * 640], 0, 640u * 4u) == 0);
+    /* Shape refusals touch nothing: another pitch, a smaller frame. */
+    PCHECK(rkb_present_back(lf, handle, pitch + 64u, 640, 480, 4, back) == -22);
+    PCHECK(rkb_present_back(lf, handle, pitch, 320, 240, 4, back) == -22);
+    PCHECK(rkb_present_back(lf, handle + 1000u, pitch, 640, 480, 4, back) == -2);
+    PCHECK(rkb_present_back(lf, handle, pitch, 640, 480, 4, 0) == -95);   /* a lease without the back */
+    /* PRESENT: the server's GPU copy, inside the presenter section. */
+    PCHECK(rkb_present_back(lf, handle, pitch, 640, 480, 4, back) == 0);
+    static const unsigned xs[] = {0, 1, 63, 64, 320, 639}, ys[] = {0, 1, 31, 32, 240, 479};
+    for (unsigned i = 0; i < 6; i++) for (unsigned j = 0; j < 6; j++) {
+        uint32_t shown = 0;
+        PCHECK(!scanout_pixel(NULL, xs[i], ys[j], &shown));
+        if ((shown & 0xffffffu) != (rows[ys[j] * 640 + xs[i]] & 0xffffffu))
+            fprintf(stderr, "provider present (%04x): (%u,%u) frame %06x scanout %06x\n", device, xs[i], ys[j],
+                    rows[ys[j] * 640 + xs[i]] & 0xffffffu, shown & 0xffffffu);
+        PCHECK((shown & 0xffffffu) == (rows[ys[j] * 640 + xs[i]] & 0xffffffu));
+    }
+    rkb_provider_stats(&ps);
+    PCHECK(ps.provider_presents == ps0.provider_presents + 1 && ps.authentications == ps0.authentications + 1 &&
+           ps.back_offers >= ps0.back_offers + 1 && !ps.section_open);
+    PCHECK(rk_layer_gem_close(lf, handle) == 0);
+    radeon_kms_close(client);
+    rkb_unreserve();   /* the last client gone: the back released on the server */
+    PCHECK(rkb_back_layout(0, 640, 480, &again, &again_pitch) == 0 && again);   /* acquired afresh */
+    rkb_unreserve();
+#undef PCHECK
+    printf("provider present %04x frame %u: DRI2 back named to a whole-mode client, primary file authenticated by "
+           "the server, back opened by name, PRESENT = the server's GPU copy, frame at the CRTC scanout PASS\n",
+           device, frame);
     return 0;
 }
 

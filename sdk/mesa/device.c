@@ -202,9 +202,11 @@ static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w
      * (no heap offset here): for CG_FAMILY_R300 the GEM flink name of the
      * owner's scanout object and its pitch, which the family imports for
      * its GPU present (sdk/gallium/r300.c); 0 when not offered (svga's
-     * layout leaves both 0). */
+     * layout leaves both 0). fx-r300 c21: back instead names the KMS
+     * provider's DRI2 back buffer (the X server's BackLeft, presented by
+     * the server's GPU copy, design f7-family-radeon-r300.md 21.34). */
     d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
-        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,.back=i->back,
         .color_pitch=i->color_pitch,.opaque=d,.ioctl=control};
     return d;
 }

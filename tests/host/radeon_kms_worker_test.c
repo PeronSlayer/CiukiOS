@@ -23,6 +23,22 @@ typedef int (*rk_worker_scanout_fn)(void *ctx, unsigned x, unsigned y, uint32_t 
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
                              rk_worker_scanout_fn scanout, void *ctx);
 
+/* fx-r300 c21 (design 21.34), outside the composition: the backend glue's
+ * forwarding to the real kms_owner.c (as kms_host.c pw_present) and the
+ * client side in radeon_kms_cp_test.c. */
+void rkb_provide(const void *provider);
+int rk_provider_present(unsigned device, unsigned generation, unsigned frame);
+struct rkb_provider_stats { int provider; unsigned back_offers, provider_presents, authentications, closes, sections,
+                            section_open; };
+void rkb_provider_stats(struct rkb_provider_stats *out);
+static unsigned provided, withdrawn;
+static void env_present(void *ctx, const struct radeon_kms_backend_provider *p)
+{
+    (void)ctx;
+    if (p) provided++; else withdrawn++;
+    rkb_provide(p);
+}
+
 #define WCHECK(c) do { if (!(c)) { fprintf(stderr, "worker check (%04x): %s\n", wdevice, #c); return __LINE__; } } while (0)
 static unsigned wdevice;
 
@@ -217,11 +233,21 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
     const struct fb_rect r = {600, 440, 40, 40};
     WCHECK(!ops->fill_rect(ops->ctx, &r, 0x00c0ffeeu));
     WCHECK(shows(scanout, ctx, 639, 479, 0x00c0ffeeu) && shows(scanout, ctx, 5, 7, colour));
+    /* c21: production Gallium PRESENT while attached (design 21.34). */
+    WCHECK(w->provided && provided == withdrawn + 1 && w->provider.generation == (uint32_t)f.token.generation &&
+           w->provider.width == 640 && w->provider.height == 480 && w->provider.bpp == 32);
+    int pp = rk_provider_present(wdevice, w->provider.generation, colour & 0xffu);
+    if (pp) fprintf(stderr, "worker (%04x): provider present failed at line %d\n", wdevice, pp);
+    WCHECK(!pp);
     /* A display transaction: change_begin stops the ops, then the hand-back. */
     WCHECK(!change_begin());
     e = s->handback(s->ctx);
     if (e) fprintf(stderr, "worker (%04x): handback %d reason=%s\n", wdevice, e, w->reason);
     WCHECK(!e && w->stage == RADEON_KMS_WORKER_QUIESCED && f.quiesced && !f.published && !w->server);
+    /* c21: the provider went first: clients closed, back released. */
+    struct rkb_provider_stats ps;
+    rkb_provider_stats(&ps);
+    WCHECK(!w->provided && provided == withdrawn && !ps.provider && ps.closes >= 1);
     WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && !radeon_kms_front_live());
     /* The firmware's mode set, then the restore. */
     WCHECK(s->restore(s->ctx, fw) == 0 && w->stage == RADEON_KMS_WORKER_IDLE && !f.lease);
@@ -233,6 +259,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
 {
     wdevice = device;
     memset(&f, 0, sizeof(f));
+    provided = withdrawn = 0;
     host_template = *tmpl;
     host_error = 0; host_builds = host_releases = aperture_binds = aperture_unbinds = forbidden = 0;
     const unsigned long baseline = live_allocations;
@@ -242,7 +269,8 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         .services = &services, .pid = 7101,
         .pci = {.vendor = 0x1002, .device = (uint16_t)device, .bus = 1, .bar0 = tmpl->aperture_base,
                 .bar = {tmpl->aperture_base, 0xd000, tmpl->register_base}, .bar_bytes = {tmpl->aperture_bytes, 256, 0x10000}},
-        .aperture_base = (uint32_t)tmpl->aperture_base, .aperture_bytes = (uint32_t)tmpl->aperture_bytes};
+        .aperture_base = (uint32_t)tmpl->aperture_base, .aperture_bytes = (uint32_t)tmpl->aperture_bytes,
+        .present = env_present};
     const struct fb_device fw = {.width = 640, .height = 480, .pitch = 2560, .size = 2560u * 480u,
         .phys = (uint32_t)tmpl->aperture_base, .bpp = 32, .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8,
         .blue_size = 8, .rsvd_size = 8, .rsvd_pos = 24, .mode_id = 0x112, .present = true, .generation = 41};

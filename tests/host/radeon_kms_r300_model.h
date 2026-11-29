@@ -17,6 +17,7 @@ struct r3d_stats {
     /* additions (fx-r300 round 3) */
     unsigned points, culled, depth_writes, depth_fails, unmapped, packets;
     unsigned tiled_writes; /* pixels written to a macro- or micro-tiled surface (layout note in the .c) */
+    unsigned blended; /* fx-r300 c21: pixels blended with the destination (RB3D_BLENDCNTL) */
 };
 struct r3d;
 struct r3d *r3d_create(void);

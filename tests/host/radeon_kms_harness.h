@@ -69,6 +69,11 @@ int rk_gem_userptr_at(struct radeon_kms_file *, unsigned long long addr, unsigne
 int rk_gem_flink(struct radeon_kms_file *f, unsigned int handle);
 /* Round 7: DRM_IOCTL_GEM_OPEN of a flink name (the scanout object). */
 int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *handle, unsigned long long *size);
+/* fx-r300 c21: the same through linuxdrm_ioctl as the adapter issues it. */
+struct linuxdrm_file;
+int rk_layer_gem_open(struct linuxdrm_file *lf, unsigned int name, unsigned int *handle, unsigned long long *size);
+int rk_layer_gem_mmap(struct linuxdrm_file *lf, unsigned int handle, unsigned long long *offset);
+int rk_layer_gem_close(struct linuxdrm_file *lf, unsigned int handle);
 int rk_prime_export(struct radeon_kms_file *f, unsigned int handle);
 int rk_cp_init(struct radeon_kms_file *f);   /* a DRI1 DRM_ROOT_ONLY number */
 int rk_cp_idle(struct radeon_kms_file *f);   /* a DRI1 number answered by drm_invalid_op */

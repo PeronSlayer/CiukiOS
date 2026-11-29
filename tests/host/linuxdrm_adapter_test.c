@@ -54,6 +54,19 @@ static int present_bo(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm
     seen = *p; seen_lease = *lease; seen_file = f;
     return present_answer;
 }
+/* fx-r300 c21 (adapter.h authenticate): a layout naming a DRI2 back and
+ * the owner's authentication of the client's primary file. */
+static int layout_back(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                       struct ciuki_drm_info *i)
+{
+    int e = layout(ctx, s, a, i);
+    if (!e) { i->back = 77; i->color_pitch = a->width * 4; }
+    return e;
+}
+static unsigned auths;
+static int auth_answer;
+static struct linuxdrm_file *auth_file;
+static int authenticate(void *ctx, struct linuxdrm_file *f) { (void)ctx; auths++; auth_file = f; return auth_answer; }
 static bool gone(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return false; }
 
 /* The transport's CONTROL_REF (render3d_transport.c direct_control). */
@@ -187,6 +200,26 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(drm_dispatch(s, 10, &a, &rp, sizeof(rp.ioctl), &fb, true) == -EINVAL && presents == 2);
     a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    /* fx-r300 c21 (design f7-family-radeon-r300.md 21.34): an OPEN whose
+     * layout names a DRI2 back opens the primary node (its first opener is
+     * the master, so the master-only ioctl is admitted) and the owner
+     * authenticates that file; a refusal closes it and fails the OPEN.
+     * Without the hook, or without back, the render node as above. */
+    owner.layout = layout_back; owner.authenticate = authenticate;
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.width = 640; a.height = 480;
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm && info.back == 77);
+    CHECK(auths == 1 && auth_file);
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == 0 && out == 0);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    auth_answer = -EACCES;
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
+    CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -EACCES && !s->drm && auths == 2);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    auth_answer = 0;
+    owner.layout = layout; owner.authenticate = NULL;
+    puts("PASS fx-r300 c21 adapter: a DRI2 back layout opens the primary node, the owner authenticates it, a refusal closes it");
     linuxdrm_ciuki_unregister(&owner);
     /* An owner registered before its module is bound (device NULL): QUERY
      * plans the layout, OPEN answers ENODEV and publishes no client. */

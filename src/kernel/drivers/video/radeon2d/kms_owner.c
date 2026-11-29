@@ -37,6 +37,11 @@ static struct {
      * module was lost: the marker stays for the next boot's ASD count),
      * FAILED (no store, diagnostic only; functional admission unchanged). */
     enum { MARK_NONE, MARK_ARMED, MARK_DONE, MARK_KEPT, MARK_FAILED } mark;
+    /* fx-r300 c21 (design 21.34): provider mode, the DRI2 back held. */
+    const struct radeon_kms_backend_provider *prov;
+    bool back_held;
+    unsigned int back_token, back_name, back_pitch;
+    uint32_t back_offers, provider_presents, authentications;
 } g = { .reason = "unconfigured" };
 
 static const char *const mark_names[] = {"none", "armed", "ended", "kept", "failed"};
@@ -52,6 +57,12 @@ static void marker_end(void)
 }
 
 static const struct render3d_backend *backend(void);
+/* fx-r300 c21: provider mode (defined below). */
+static int provider_layout(const struct render3d_service *, const struct ciuki_w32_render3d_args *,
+                           struct ciuki_drm_info *);
+static int provider_present(struct linuxdrm_file *, const struct ciuki_drm_present *, const struct ciuki_drm_info *);
+static int authenticate_client(void *ctx, struct linuxdrm_file *);
+static void back_release(bool sectioned);
 
 static void lose(const char *why)
 {
@@ -415,6 +426,102 @@ static void module_unload(void)
     else marker_end();
 }
 
+/* ---- fx-r300 c21: provider mode (design 21.34) ------------------------------ */
+/* One server turn inside the display's presenter section: the presenter
+ * excludes the desktop's accel_ops (the same single-threaded server) and
+ * fbdev_render3d_enter's engine sync is the front idle wait upstream's
+ * copy throttles on (radeon_dri2.c 472-487, radeon_bo_wait of the front). */
+static int provider_turn(int (*op)(void *, unsigned int), unsigned int value)
+{
+    const struct radeon_kms_backend_provider *p = g.prov;
+    int e = fbdev_render3d_enter(p->generation);
+    if (e) return e;
+    e = op(p->ctx, value);
+    fbdev_render3d_leave();
+    if (e == -EIO) lose("provider_fault");
+    return e;
+}
+static int back_acquire(void)
+{
+    if (g.back_held) return 0;
+    const struct radeon_kms_backend_provider *p = g.prov;
+    unsigned int token = 0, name = 0, pitch = 0;
+    int e = fbdev_render3d_enter(p->generation);
+    if (e) return e;
+    e = p->acquire(p->ctx, &token, &name, &pitch);
+    fbdev_render3d_leave();
+    if (e) { if (e == -EIO) lose("provider_fault"); return e; }
+    if (!token || !name || !pitch) return -EIO;
+    g.back_held = true; g.back_token = token; g.back_name = name; g.back_pitch = pitch;
+    return 0;
+}
+/* sectioned: false inside the worker's hand-back (the display's change
+ * already excludes the presenter and every server user). */
+static void back_release(bool sectioned)
+{
+    if (!g.back_held || !g.prov) { g.back_held = false; return; }
+    int e = sectioned ? provider_turn(g.prov->release, g.back_token) : g.prov->release(g.prov->ctx, g.back_token);
+    if (e) klog("[3d] radeon-kms back release error=%d", e);
+    g.back_held = false; g.back_token = g.back_name = g.back_pitch = 0;
+}
+/* The client's primary file, authenticated by the server's master
+ * (drm_getmagic, DRI2Authenticate -> drmAuthMagic). */
+static int authenticate_client(void *ctx, struct linuxdrm_file *file)
+{
+    (void)ctx;
+    if (!g.prov || g.lost) return -ENODEV;
+    unsigned int magic = 0;
+    int e = radeon_kms_file_magic(file, &magic);
+    if (!e) e = provider_turn(g.prov->authenticate, magic);
+    if (!e) g.authentications++;
+    return e;
+}
+static int provider_layout(const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                           struct ciuki_drm_info *info)
+{
+    const struct radeon_kms_backend_provider *p = g.prov;
+    if (g.lost || s->generation != p->generation) return -ENODEV;
+    if (!a->width || !a->height || a->width > p->width || a->height > p->height ||
+        a->width > 4096 || a->height > 4096) return -EINVAL;
+    if ((a->format != 32 && a->format != 16) || a->format != p->bpp ||
+        (a->levels != 0 && a->levels != 16 && a->levels != 24)) return -EOPNOTSUPP;
+    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = RADEON_KMS_GALLIUM_FAMILY,
+                                     .chipset = g.host.device, .generation = s->generation,
+                                     .width = a->width, .height = a->height, .color_bits = a->format,
+                                     .depth_bits = a->levels };
+    /* A client of the whole mode draws into the server's DRI2 back
+     * (DRI2GetBuffers BackLeft of the screen) and presents it. A smaller
+     * client gets no back: PRESENT then has nothing to copy (-EOPNOTSUPP),
+     * as the provider keeps no CPU copy path into its front. */
+    if (a->kind == CIUKI_DRM_OPEN && a->width == p->width && a->height == p->height && !back_acquire()) {
+        info->back = g.back_name;
+        info->color_pitch = g.back_pitch;
+        g.back_offers++;
+    }
+    g.layouts++;
+    return 0;
+}
+/* PRESENT of the back: the client's GEM handle must name the server's back
+ * object (the one its layout named), the whole mode in its pitch; the
+ * server copies it into the front with the GPU, ordered after the client's
+ * rendering by the module (one ring; radeon_cs's reservation fences). */
+static int provider_present(struct linuxdrm_file *file, const struct ciuki_drm_present *record,
+                            const struct ciuki_drm_info *lease)
+{
+    const struct radeon_kms_backend_provider *p = g.prov;
+    if (g.lost) return -ENODEV;
+    if (!g.back_held || !lease || !lease->back || lease->back != g.back_name) return -EOPNOTSUPP;
+    unsigned int name = 0;
+    int e = radeon_kms_handle_name(file, record->handle, &name);
+    if (e) return e;
+    if (name != g.back_name || record->offset || record->pitch != g.back_pitch || record->width != p->width ||
+        record->height != p->height || record->cpp * 8u != p->bpp) return -EINVAL;
+    e = provider_turn(p->submit, g.back_token);
+    if (!e) { g.presents++; g.provider_presents++; }
+    else g.present_failures++;
+    return e;
+}
+
 /* ---- the adapter's owner hook --------------------------------------------------- */
 /* The client's ciuki_drm_info for QUERY/OPEN: a buffer-object family
  * (sdk/mesa/device.c bo_device_open): the client's size and bits; the GEM
@@ -423,6 +530,7 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
                   struct ciuki_drm_info *info)
 {
     (void)ctx;
+    if (g.prov) return provider_layout(s, a, info);
     const struct radeon_engine *e = g.host.engine;
     if (!g.selected || g.lost || !e || s->generation != g.host.generation) return -ENODEV;
     if (!a->width || !a->height || a->width > e->fb.width || a->height > e->fb.height ||
@@ -458,7 +566,9 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
 static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
                       const struct ciuki_drm_info *lease)
 {
-    (void)ctx; (void)lease;
+    (void)ctx;
+    if (g.prov) return provider_present(file, record, lease);
+    (void)lease;
     if (!g.loaded || g.lost) return -ENODEV;
     int e = radeon_kms_owner_release();
     if (!e) {
@@ -475,7 +585,7 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
 static int owner_poll(void *ctx)
 {
     (void)ctx;
-    if (!g.loaded || g.lost) return 0;
+    if (g.prov || !g.loaded || g.lost) return 0;
     int e = radeon_kms_owner_poll();
     if (e && radeon_kms_owner_state() == RADEON_KMS_LOST) lose(radeon_kms_owner_reason());
     return e;
@@ -485,6 +595,7 @@ static int owner_poll(void *ctx)
 static bool qualified(void *dev, uint32_t generation)
 {
     (void)dev;
+    if (g.prov) return !g.lost && generation == g.prov->generation;
     return g.selected && !g.lost && generation == g.host.generation;
 }
 static int no_layout(void *dev, struct render3d_resource *r) { (void)dev; (void)r; return -EOPNOTSUPP; }
@@ -513,7 +624,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
      * and D7 policy, then radeon2d's copy); the GPU path needs no request.
      * poll releases a parked claim. */
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
-                                             .present_bo = present_bo, .poll = owner_poll };
+                                             .present_bo = present_bo, .poll = owner_poll,
+                                             .authenticate = authenticate_client };
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;
@@ -535,6 +647,12 @@ static void detach(struct render3d_service *s, void *dev)
 static int reserve(void *dev)
 {
     (void)dev;
+    if (g.prov) {
+        /* The provider loaded the module (provider.c); its device is bound. */
+        if (g.lost) return -ENODEV;
+        g.owner.device = radeon_kms_layer_device();
+        return g.owner.device ? 0 : -ENODEV;
+    }
     if (!g.selected || g.lost) return -ENODEV;
     if (g.loaded) return -EBUSY;
     return module_load();
@@ -542,6 +660,7 @@ static int reserve(void *dev)
 static void unreserve(void *dev)
 {
     (void)dev;
+    if (g.prov) { back_release(true); g.owner.device = NULL; return; }
     module_unload();
 }
 
@@ -605,7 +724,9 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)
         .configured = g.configured, .selected = radeon_kms_backend_selected(), .loaded = g.loaded, .lost = g.lost,
         .last_error = g.last_error, .reason = g.reason, .attaches = g.attaches, .loads = g.loads,
         .load_failures = g.load_failures, .unloads = g.unloads, .layouts = g.layouts, .presents = g.presents,
-        .scanout_offers = g.scanout_offers, .present_failures = g.present_failures, .marker = mark_names[g.mark] };
+        .scanout_offers = g.scanout_offers, .present_failures = g.present_failures, .marker = mark_names[g.mark],
+        .provider = g.prov != NULL, .back_offers = g.back_offers, .provider_presents = g.provider_presents,
+        .authentications = g.authentications };
 }
 
 #ifdef CIUKI_RADEON_KMS_BACKEND_HOST
@@ -621,6 +742,35 @@ void radeon_kms_backend_reset_for_test(void)
 }
 #endif
 
+/* fx-r300 c21 (kms_owner.h): the worker's server operations while its
+ * scanout is attached; NULL before its hand-back. The withdrawal closes the
+ * service's clients first (their DRM files hold the module, which the
+ * provider unloads at the hand-back), then releases the back on the still
+ * active server, inside the display's change. */
+void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *p)
+{
+    if (p == g.prov) return;
+    if (!p) {
+        if (g.service) {
+            int e = render3d_close(g.service);
+            if (e && !render3d_close_retained(g.service, e)) klog("[3d] radeon-kms provider close error=%d", e);
+            if (e) g.service->admission = false;
+            if (g.registered) linuxdrm_ciuki_unregister(&g.owner);
+            g.registered = false;
+            g.service = NULL;
+        }
+        back_release(false);
+        g.prov = NULL;
+        g.owner.device = NULL;
+        g.reason = g.lost ? g.reason : "provider_withdrawn";
+        return;
+    }
+    if (g.loaded || !p->authenticate || !p->acquire || !p->submit || !p->release || !p->generation) return;
+    g.prov = p;
+    g.back_held = false;
+    g.reason = g.lost ? g.reason : "provider";
+}
+
 bool radeon_kms_backend_attempt_retained(void)
 {
     return false; /* attempt history is diagnostic; live faults use g.lost */
@@ -631,4 +781,5 @@ const struct radeon_kms_backend_operations radeon_kms_backend_operations = {
     .configure = radeon_kms_backend_configure, .selected = radeon_kms_backend_selected,
     .backend = radeon_kms_backend, .stop = radeon_kms_backend_stop, .forget = radeon_kms_backend_forget,
     .attempt_retained = radeon_kms_backend_attempt_retained,
+    .provide = radeon_kms_backend_provide,
 };

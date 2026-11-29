@@ -319,3 +319,49 @@ void rkb_stats(struct rkb_stats *out)
                               st.present_failures};
 }
 void rkb_detach(void) { if (service.backend) radeon_kms_backend()->detach(&service, service.device); }
+
+/* ---- fx-r300 c21: provider mode (design 21.34) ---- */
+static struct rkb_env provider_env;
+void rkb_provide(const void *provider) { radeon_kms_backend_provide((const struct radeon_kms_backend_provider *)provider); }
+int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device)
+{
+    provider_env = (struct rkb_env){.generation = generation, .width = width, .height = height, .pitch = width * bpp / 8,
+                                    .bpp = bpp, .device = device};
+    rkb_configure(&provider_env);   /* the glue's display: fbdev's generation after the attach */
+    return rkb_attach();
+}
+int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+{
+    if (!registered) return -ENODEV;
+    struct ciuki_w32_render3d_args a;
+    memset(&a, 0, sizeof(a));
+    a.kind = query ? CIUKI_DRM_QUERY : CIUKI_DRM_OPEN;
+    a.width = width; a.height = height; a.format = 32; a.levels = 24;
+    struct ciuki_drm_info info;
+    memset(&info, 0, sizeof(info));
+    int r = registered->layout(registered->ctx, &service, &a, &info);
+    if (!r) { *back = info.back; *pitch = info.color_pitch; }
+    if (!r && info.front) return -EPROTO;   /* a provider layout never names a front */
+    return r;
+}
+int rkb_authenticate_hook(void) { return registered && registered->authenticate != NULL; }
+int rkb_authenticate(void *file)
+{
+    return registered && registered->authenticate ? registered->authenticate(registered->ctx, file) : -ENOTTY;
+}
+int rkb_present_back(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height, unsigned cpp,
+                     unsigned back)
+{
+    const struct ciuki_drm_present r = {handle, 0, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {.back = back, .width = width, .height = height};
+    if (!registered || !registered->present_bo) return -ENOTTY;
+    return registered->present_bo(registered->ctx, file, &r, &lease);
+}
+void rkb_provider_stats(struct rkb_provider_stats *out)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    *out = (struct rkb_provider_stats){st.provider, st.back_offers, st.provider_presents, st.authentications,
+                                       counts.closes, counts.sections, counts.section_open};
+}
+

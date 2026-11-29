@@ -102,6 +102,17 @@ struct linuxdrm_ciuki_owner {
      * (mesa-drm-port.md L.8.1). 0, or -errno for a lost owner (drm_reap
      * faults the service). */
     int (*poll)(void *ctx);
+    /* fx-r300 c21 (appended, optional; f7-family-radeon-r300.md 21.34; a
+     * listed layer change for fx-gpuplat): Linux DRI2 client
+     * authentication for a full KMS provider. When an OPEN's layout names
+     * a DRI2 back buffer (info->back, its global name), the client's file
+     * is opened on the primary node, as Mesa's DRI2 loader opens
+     * /dev/dri/cardN, and the owner has the display server's master
+     * authenticate it (drm_getmagic, then DRI2Authenticate ->
+     * drmAuthMagic), so upstream drm_gem_open_ioctl (DRM_AUTH) admits
+     * the name. A failure closes the file and fails the OPEN. NULL, or
+     * a layout without back: the render node, as before. */
+    int (*authenticate)(void *ctx, struct linuxdrm_file *);
 };
 
 CKM_EXPORT extern const struct drm_driver linuxdrm_ciuki_driver;

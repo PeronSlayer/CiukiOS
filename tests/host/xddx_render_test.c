@@ -534,18 +534,30 @@ int main(void)
         assert(xddx_render_software_composites() > sw0);
         check_shadow(s, crtc);
         assert(!REGION_NOTEMPTY(s, DamageRegion(cfg->rotation_damage)));
-        /* By hand, as 1.7.7 rrtransform.c 186-197 translates (height-1 for a
-         * quarter turn, width-1/height-1 for a half turn): the CRTC shows the
-         * frame shifted by one pixel, the uncovered edge transparent (0). */
+        /* By hand, as rrtransform.c translates after the backported
+         * 80d1a548d6ce (R5: height for a quarter turn, width/height for a
+         * half turn): every CRTC pixel shows a frame pixel, no shift and no
+         * uncovered edge. 1.7.7 translated by height-1/width-1 and showed
+         * the frame shifted by one pixel with a transparent (0) edge. */
         if (turns[i].r == RR_Rotate_90) {
-            assert(crtc->bounds.x1 == -1 && crtc->bounds.y1 == 0 && crtc->bounds.x2 == 63 && crtc->bounds.y2 == 32);
+            assert(crtc->bounds.x1 == 0 && crtc->bounds.y1 == 0 && crtc->bounds.x2 == 64 && crtc->bounds.y2 == 32);
             for (int y = 0; y < 64; y += 3) for (int x = 0; x < 32; x += 5)
-                assert(shadow_px(crtc, x, y) == (y == 63 ? 0 : screen_px(s, 62 - y, x)));
+                assert(shadow_px(crtc, x, y) == screen_px(s, 63 - y, x));
+            assert(shadow_px(crtc, 0, 63) == screen_px(s, 0, 0) && shadow_px(crtc, 31, 0) == screen_px(s, 63, 31));
         }
         if (turns[i].r == RR_Rotate_180) {
-            assert(crtc->bounds.x1 == -1 && crtc->bounds.y1 == -1 && crtc->bounds.x2 == 63 && crtc->bounds.y2 == 31);
+            assert(crtc->bounds.x1 == 0 && crtc->bounds.y1 == 0 && crtc->bounds.x2 == 64 && crtc->bounds.y2 == 32);
             for (int y = 0; y < 32; y += 3) for (int x = 0; x < 64; x += 7)
-                assert(shadow_px(crtc, x, y) == (x == 63 || y == 31 ? 0 : screen_px(s, 62 - x, 30 - y)));
+                assert(shadow_px(crtc, x, y) == screen_px(s, 63 - x, 31 - y));
+            assert(shadow_px(crtc, 63, 31) == screen_px(s, 0, 0) && shadow_px(crtc, 0, 0) == screen_px(s, 63, 31));
+        }
+        if (turns[i].r == RR_Rotate_270) {
+            for (int y = 0; y < 64; y += 3) for (int x = 0; x < 32; x += 5)
+                assert(shadow_px(crtc, x, y) == screen_px(s, y, 31 - x));
+        }
+        if (turns[i].r == (RR_Rotate_0 | RR_Reflect_X)) {
+            for (int y = 0; y < 32; y += 3) for (int x = 0; x < 64; x += 7)
+                assert(shadow_px(crtc, x, y) == screen_px(s, 63 - x, y));
         }
         /* A damaged rectangle: only its transformed bounds are redrawn, and
          * the whole shadow equals the oracle of the new screen again. */
@@ -560,23 +572,25 @@ int main(void)
         s->BlockHandler(0, NULL, NULL, NULL);
         assert(xddx_render_software_composites() == sw0 + 1);
     }
-    /* Back to RR_Rotate_0: the shadow is retired (xf86RotateDestroy). The
-     * screen's rotation damage stays registered until xf86RotateCloseScreen:
-     * 1.7.7 calls xf86RotateDestroy before clearing this CRTC's
-     * transform_in_use (xf86Rotate.c 392-397), so the damage cleanup there
-     * still sees a transformed CRTC. Harmless: the redisplay skips CRTCs
-     * without a transform and empties the damage. */
+    /* Back to RR_Rotate_0: the shadow is retired (xf86RotateDestroy) and,
+     * with the backported 245cb8e94fd1 hunk (X8: the cleanup keys on a
+     * remaining shadow), the screen's rotation damage too. 1.7.7 called
+     * xf86RotateDestroy before clearing this CRTC's transform_in_use
+     * (xf86Rotate.c 392-397) and kept the damage registered until close.
+     * The block handler stays wrapped as upstream (it re-wraps itself) and
+     * returns at once without a damage. */
     DisplayModeRec m0 = mode_of(64, 32);
     unsigned d0 = destroys;
     assert(xf86CrtcSetMode(crtc, &m0, RR_Rotate_0, 0, 0) && !crtc->transform_in_use && scanout == vram);
     assert(destroys == d0 + 1 && !shadows && !crtc->rotatedData && !crtc->rotatedPixmap);
-    assert(cfg->rotation_damage && cfg->rotation_damage_registered);
+    assert(!cfg->rotation_damage && !cfg->rotation_damage_registered);
     assert(!crtc->filter && !crtc->params && crtc->bounds.x1 == 0 && crtc->bounds.x2 == 64 && crtc->bounds.y2 == 32);
     unsigned long sw1 = xddx_render_software_composites();
     damage_rect(s, 0, 0, 8, 8);
+    unsigned b1 = blocks;
     s->BlockHandler(0, NULL, NULL, NULL); /* stays wrapped; nothing to redisplay */
-    assert(xddx_render_software_composites() == sw1 && !REGION_NOTEMPTY(s, DamageRegion(cfg->rotation_damage)));
-    puts("PASS xf86Rotate: 90/270/180/Reflect_X/90+Reflect_Y shadows allocated through the driver, first block handler composites the whole CRTC, a damaged rectangle only its bounds, each time equal to the pixman oracle (and to 1.7.7's RandR rotation by hand); RR_Rotate_0 retires the shadow, the damage stays to close as in 1.7.7");
+    assert(blocks == b1 + 1 && xddx_render_software_composites() == sw1 && !cfg->rotation_damage && !instance.fault);
+    puts("PASS xf86Rotate: 90/270/180/Reflect_X/90+Reflect_Y shadows allocated through the driver, first block handler composites the whole CRTC, a damaged rectangle only its bounds, each time equal to the pixman oracle and to the RandR rotation by hand without the 1.7.7 one-pixel shift (R5, 80d1a548d6ce); RR_Rotate_0 retires the shadow and the rotation damage (X8, 245cb8e94fd1)");
 
     /* shadow_allocate fails: the modeset is refused and the previous
      * (unrotated) state stays. */
@@ -619,10 +633,12 @@ int main(void)
      * origin, the shadow is redrawn and reads past the screen as Render
      * does (RepeatNone), as the oracle. */
     xf86CrtcSetOrigin(crtc, 1, 0);
-    assert(crtc->x == 1 && crtc->rotation == RR_Rotate_180 && crtc->bounds.x1 == 0 && crtc->bounds.x2 == 64);
+    assert(crtc->x == 1 && crtc->rotation == RR_Rotate_180 && crtc->bounds.x1 == 1 && crtc->bounds.x2 == 65);
     s->BlockHandler(0, NULL, NULL, NULL);
     check_shadow(s, crtc);
-    assert(shadow_px(crtc, 0, 0) == screen_px(s, 63, 30) && shadow_px(crtc, 1, 0) == screen_px(s, 62, 30));
+    /* CRTC column 0 shows frame column 64, past the 64-wide screen (R5) */
+    assert(shadow_px(crtc, 0, 0) == 0 && shadow_px(crtc, 1, 0) == screen_px(s, 63, 31) &&
+           shadow_px(crtc, 2, 0) == screen_px(s, 62, 31));
     xf86CrtcSetOrigin(crtc, 0, 0);
     s->BlockHandler(0, NULL, NULL, NULL);
     check_shadow(s, crtc);

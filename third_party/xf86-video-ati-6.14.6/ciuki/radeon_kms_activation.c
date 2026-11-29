@@ -33,6 +33,8 @@
 #include "xf86Crtc.h"
 #include "drmmode_display.h"
 #include "radeon_bo.h"
+#include "radeon_present.h"
+#include "dri2.h"
 
 extern DriverRec RADEON;
 
@@ -190,4 +192,60 @@ int ciuki_radeon_kms_scanout(struct xddx *p, struct ciuki_radeon_kms_scanout *ou
         return 0;
     }
     return -19;
+}
+
+/* fx-r300 c21 (docs/design/f7-family-radeon-r300.md 21.34): production
+ * Gallium PRESENT on the activated server, as Mesa's DRI2 loader uses an X
+ * server: DRI2Authenticate (dri2.c 68, ATI's drmAuthMagic on the master,
+ * radeon_dri2.c), DRI2GetBuffers' VRAM back of the screen pixmap
+ * (radeon_ddx_present_acquire: radeon_dri2_create_buffer) and
+ * DRI2CopyRegion back -> front (radeon_ddx_present_submit:
+ * radeon_dri2_copy_region with the pinned previous-front radeon_bo_wait
+ * throttle, then the CS flushed). Each call is one turn of the single-
+ * threaded server; the caller serializes it with the display's presenter. */
+static int present_server(struct xddx *p, ScreenPtr *screen)
+{
+    if (!p || p != xddx_current || !p->current || xddx_state(p) != XDDX_ACTIVE) return -22;
+    if (p->fault) return -5;
+    *screen = &p->current->screen;
+    return 0;
+}
+int ciuki_radeon_kms_authenticate(struct xddx *p, unsigned magic)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    if (!magic) return -22;
+    Bool ok = DRI2Authenticate(screen, (drm_magic_t)magic);
+    return p->fault ? -5 : ok ? 0 : -13;
+}
+int ciuki_radeon_kms_present_acquire(struct xddx *p, struct ciuki_radeon_kms_back *out)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    if (!out) return -22;
+    struct xddx_dri2_present image;
+    memset(&image, 0, sizeof(image));
+    e = radeon_ddx_present_acquire(screen, &image);
+    if (e) return p->fault ? -5 : e;
+    *out = (struct ciuki_radeon_kms_back){.token = image.token, .name = image.name, .pitch = image.pitch,
+        .cpp = image.cpp, .width = image.width, .height = image.height};
+    return 0;
+}
+int ciuki_radeon_kms_present_submit(struct xddx *p, unsigned token)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    e = radeon_ddx_present_submit(screen, token);
+    return p->fault ? -5 : e;
+}
+int ciuki_radeon_kms_present_release(struct xddx *p, unsigned token)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    e = radeon_ddx_present_release(screen, token);
+    return p->fault ? -5 : e;
 }

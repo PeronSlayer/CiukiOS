@@ -121,6 +121,52 @@ static int unwind(struct radeon_kms_worker *w, bool *owed)
 #undef UNDO
 }
 
+/* fx-r300 c21 (design 21.34): the activated server's DRI2 for the 3D
+ * backend (kms_owner.c provider mode), one server turn each. */
+static int p_authenticate(void *ctx, unsigned int magic)
+{
+    struct radeon_kms_worker *w = ctx;
+    return w->stage == RADEON_KMS_WORKER_ATTACHED ? ciuki_radeon_kms_authenticate(w->server, magic) : -ENODEV;
+}
+static int p_acquire(void *ctx, unsigned int *token, unsigned int *name, unsigned int *pitch)
+{
+    struct radeon_kms_worker *w = ctx;
+    if (w->stage != RADEON_KMS_WORKER_ATTACHED) return -ENODEV;
+    struct ciuki_radeon_kms_back back;
+    int e = ciuki_radeon_kms_present_acquire(w->server, &back);
+    if (e) return e;
+    /* The back of the screen pixmap: the attached frame's size and depth. */
+    if (back.width != w->frame.width || back.height != w->frame.height || back.cpp * 8u != w->frame.bpp) {
+        (void)ciuki_radeon_kms_present_release(w->server, back.token);
+        return -EINVAL;
+    }
+    *token = back.token; *name = back.name; *pitch = back.pitch;
+    return 0;
+}
+static int p_submit(void *ctx, unsigned int token)
+{
+    struct radeon_kms_worker *w = ctx;
+    return w->stage == RADEON_KMS_WORKER_ATTACHED ? ciuki_radeon_kms_present_submit(w->server, token) : -ENODEV;
+}
+static int p_release(void *ctx, unsigned int token)
+{
+    struct radeon_kms_worker *w = ctx;
+    return w->server ? ciuki_radeon_kms_present_release(w->server, token) : -ENODEV;
+}
+static void provide(struct radeon_kms_worker *w, bool on)
+{
+    if (!w->env.present || w->provided == on) return;
+    if (on) {
+        w->provider = (struct radeon_kms_backend_provider){.ctx = w, .generation = (uint32_t)w->lease.generation,
+            .width = w->frame.width, .height = w->frame.height, .bpp = w->frame.bpp,
+            .authenticate = p_authenticate, .acquire = p_acquire, .submit = p_submit, .release = p_release};
+        w->env.present(w->env.ctx, &w->provider);
+    } else {
+        w->env.present(w->env.ctx, NULL);
+    }
+    w->provided = on;
+}
+
 static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
 {
     struct radeon_kms_worker *w = ctx;
@@ -178,6 +224,7 @@ static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
     w->stage = RADEON_KMS_WORKER_ATTACHED;
     w->reason = "attached";
     w->error = 0;
+    provide(w, true);   /* c21: 3D clients on this server (design 21.34) */
     klog("[display] radeon-kms scanout attached %ux%ux%u pitch=%u front=%08x bytes=%u mode=%u",
          w->frame.width, w->frame.height, w->frame.bpp, w->frame.pitch, w->frame.phys, w->frame.size,
          w->frame.mode_id);
@@ -197,6 +244,10 @@ static int handback(void *ctx)
     struct radeon_kms_worker *w = ctx;
     if (!w || w->stage != RADEON_KMS_WORKER_ATTACHED) return -EINVAL;
     w->handbacks++;
+    /* c21: the 3D backend's clients go first (their files hold the module
+     * the unload below needs free), its back is released on the live
+     * server. The display's change excludes every other server user. */
+    provide(w, false);
     /* fbdev_change_begin stopped the ops and revoked the mapping. The
      * publication goes first; if that is refused, the front is attached
      * again and the display keeps the module (no firmware call). */
@@ -205,6 +256,7 @@ static int handback(void *ctx)
         w->reason = "withdraw_refused";
         int r = radeon2d_kms_ops_start(&w->ops, w->server, &w->frame);
         if (!r) r = fbdev_native_attach(&w->lease, w->publication, 0, &w->ops.ops);
+        if (!r) provide(w, true);
         klog("[display] radeon-kms handback refused error=%d reattach=%d", e, r);
         return e;
     }

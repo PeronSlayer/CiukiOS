@@ -75,14 +75,17 @@ Bool PictureTransformPoint(PictTransformPtr transform, PictVectorPtr vector)
     return result;
 }
 
-/* xf86Cursors.c uses floor(v + 0.5) after the homogeneous transform.
+/* xf86Cursors.c's cursor position after xserver 80d1a548d6ce (first in
+ * 1.9.0, backported as listed patch R5, fx-r300 c21): the hotspot pixel's
+ * centre (x + 0.5, y + 0.5) goes through the homogeneous transform and the
+ * result is floored ("cursor will have 0.5 added to it already so floor is
+ * sufficent"); 1.7.7 transformed the corner and rounded with floor(v + 0.5).
  * The kernel builds this with the shared private soft-float runtime.
  * Check range before C's float-to-int conversion (including NaN/Inf).
  * Keep output transactional when one axis cannot be represented. */
-static Bool rounded_coordinate(double value, int *out)
+static Bool floored_coordinate(double value, int *out)
 {
     if (!xddx_double_finite(value)) return FALSE;
-    value += 0.5;
     if (value < (double)INT_MIN || value >= (double)INT_MAX + 1.0) return FALSE;
     int n = (int)value;
     if ((double)n > value) n--;
@@ -93,11 +96,11 @@ Bool xddx_transform_position(const struct pict_f_transform *transform, int x, in
 {
     if (!transform || !out_x || !out_y) return FALSE;
     struct pict_f_transform t;
-    struct pixman_f_vector v = {{x, y, 1}};
+    struct pixman_f_vector v = {{(double)x + 0.5, (double)y + 0.5, 1}};
     memcpy(t.m, transform->m, sizeof(t.m));
     int tx, ty;
     if (!pixman_f_transform_point(&t, &v) ||
-        !rounded_coordinate(v.v[0], &tx) || !rounded_coordinate(v.v[1], &ty)) return FALSE;
+        !floored_coordinate(v.v[0], &tx) || !floored_coordinate(v.v[1], &ty)) return FALSE;
     *out_x = tx; *out_y = ty;
     return TRUE;
 }

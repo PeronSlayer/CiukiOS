@@ -21,6 +21,11 @@ struct bridge {
     pthread_mutex_t lock;
     int fd;
     unsigned cs, imports, waits, maps, unmaps, fallback;
+    /* fx-r300 c21 (design 21.34): the KMS provider's DRI2 back mode, where
+     * PRESENT names the imported back (the kernel side, the server's copy,
+     * is the fixture's radeon_ddx_present_submit). */
+    int back_mode;
+    unsigned pitch, width, height, presents, present_handle;
 };
 
 static int transport(void *opaque, unsigned request, void *data, size_t bytes)
@@ -42,9 +47,17 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
             radeon_kms_ddx_unmap((void *)(uintptr_t)q->address, (size_t)q->bytes);
         if (!error) b->unmaps++;
     } else if (request == CG_DRM_IOCTL_PRESENT) {
-        /* A refused import must never pass via the legacy CPU fallback. */
-        b->fallback++;
-        error = -EOPNOTSUPP;
+        const struct cg_drm_present *q = data;
+        if (b->back_mode && q->handle && !q->offset && q->pitch == b->pitch && q->width == b->width &&
+            q->height == b->height && q->cpp == 4) {
+            b->presents++;
+            b->present_handle = q->handle;
+            error = 0;
+        } else {
+            /* A refused import must never pass via the legacy CPU fallback. */
+            b->fallback++;
+            error = -EOPNOTSUPP;
+        }
     } else {
         error = radeon_kms_ddx_ioctl(b->fd, request, data);
         if (!error && request == DRM_IOCTL_RADEON_CS) b->cs++;
@@ -55,8 +68,12 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
     return error;
 }
 
+/* back_mode 0: the layout names the buffer as front (the legacy direct
+ * path: blit into it and wait); 1: as the KMS provider's DRI2 back (c21:
+ * blit, flush without a wait, PRESENT of its handle). Colours follow frame
+ * parity. */
 int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width,
-                           unsigned height, unsigned frame)
+                           unsigned height, unsigned frame, int back_mode)
 {
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "live Gallium check line %d: %s\n", __LINE__, #c); \
     abort(); } } while (0)
@@ -79,10 +96,11 @@ int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width
     ENTRY(void, cm_destroy, (struct cm_context *));
     ENTRY(void *, cm_get_proc, (const char *));
 #undef ENTRY
-    struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd};
+    struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd, .back_mode = back_mode, .pitch = pitch,
+                       .width = width, .height = height};
     struct cm_display display = {.driver = CG_FAMILY_R300, .width = width, .height = height,
-        .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .front = name, .color_pitch = pitch,
-        .opaque = &b, .ioctl = transport};
+        .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .front = back_mode ? 0 : name,
+        .back = back_mode ? name : 0, .color_pitch = pitch, .opaque = &b, .ioctl = transport};
     const char *debug = getenv("RADEON_DEBUG");
     char *saved_debug = debug ? strdup(debug) : NULL;
     CHECK(!debug || saved_debug);
@@ -106,21 +124,27 @@ int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width
     PROC(unsigned, glGetError, (void));
 #undef PROC
     glViewport(0, 0, (int)width, (int)height);
-    glClearColor(0, frame ? 1 : 0, frame ? 0 : 1, 1);
+    const unsigned odd = frame & 1u;
+    glClearColor(0, odd ? 1 : 0, odd ? 0 : 1, 1);
     glClear(0x4000); /* GL_COLOR_BUFFER_BIT */
     glShadeModel(0x1d00); /* GL_FLAT */
-    glColor3f(frame ? 0 : 1, 0, frame ? 1 : 0);
+    glColor3f(odd ? 0 : 1, 0, odd ? 1 : 0);
     glBegin(4); /* GL_TRIANGLES */
     glVertex2f(-0.75f, -0.75f); glVertex2f(0.75f, -0.75f); glVertex2f(0, 0.75f);
     glEnd();
     CHECK(!glGetError());
     CHECK(!cm_swap(context) && !glGetError());
+    /* c21: the DRI2 back path presents once and never waits for its own
+     * fence (the server's copy is ordered by the kernel). */
+    const unsigned swap_waits = b.waits;
+    if (back_mode) CHECK(b.presents == 1 && b.present_handle && !swap_waits && !b.fallback);
     CHECK(cm_make_current(NULL));
     cm_destroy(context); /* drain the real winsys submission worker before releasing b */
     cm_platform_shutdown();
-    CHECK(b.cs && b.imports == 1 && b.waits && !b.fallback && b.maps == b.unmaps);
-    printf("live Gallium: frame %u, real CS %u/import %u/wait %u, views %u/%u, CPU fallback %u\n",
-           frame, b.cs, b.imports, b.waits, b.maps, b.unmaps, b.fallback);
+    CHECK(b.cs && b.imports == 1 && (back_mode || b.waits) && !b.fallback && b.maps == b.unmaps);
+    printf("live Gallium: frame %u (%s), real CS %u/import %u/wait %u (at swap %u), views %u/%u, PRESENT %u, CPU fallback %u\n",
+           frame, back_mode ? "DRI2 back" : "front", b.cs, b.imports, b.waits, swap_waits, b.maps, b.unmaps,
+           b.presents, b.fallback);
     CHECK(!pthread_mutex_destroy(&b.lock));
     CHECK(!dlclose(module));
     return 0;

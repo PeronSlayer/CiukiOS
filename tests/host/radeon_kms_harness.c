@@ -497,6 +497,46 @@ int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *hand
     return r;
 }
 
+/* fx-r300 c21 (design 21.34): a 3D client's ioctl as the CiukiOS adapter
+ * issues it (linuxdrm_ioctl with the transport's own user accessors; the
+ * KMS provider's platform has no user copies of its own). Host addresses
+ * stand for the client's. */
+static int layer_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
+{ (void)ctx; memcpy(dst, (const void *)(uintptr_t)address, bytes); return 0; }
+static int layer_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
+{ (void)ctx; memcpy((void *)(uintptr_t)address, src, bytes); return 0; }
+static int layer_ioctl(struct linuxdrm_file *lf, unsigned int cmd, void *arg)
+{
+    static const struct linuxdrm_user user = {NULL, layer_read, layer_write};
+    unsigned int bytes = _IOC_SIZE(cmd);
+    unsigned char k[256];
+    if (bytes > sizeof(k)) return -EINVAL;
+    memcpy(k, arg, bytes);
+    int r = linuxdrm_ioctl(lf, cmd, k, bytes, (linuxdrm_u64)(uintptr_t)arg, &user);
+    unsigned int out = linuxdrm_ioctl_out(radeon_kms_layer_device(), cmd, bytes);
+    if (out) memcpy(arg, k, out);
+    return r;
+}
+int rk_layer_gem_open(struct linuxdrm_file *lf, unsigned int name, unsigned int *handle, unsigned long long *size)
+{
+    struct drm_gem_open o = {.name = name};
+    int r = layer_ioctl(lf, DRM_IOCTL_GEM_OPEN, &o);
+    if (!r) { *handle = o.handle; *size = o.size; }
+    return r;
+}
+int rk_layer_gem_mmap(struct linuxdrm_file *lf, unsigned int handle, unsigned long long *offset)
+{
+    struct drm_radeon_gem_mmap m = {.handle = handle, .size = 4096};
+    int r = layer_ioctl(lf, DRM_IOCTL_RADEON_GEM_MMAP, &m);
+    if (!r) *offset = m.addr_ptr;
+    return r;
+}
+int rk_layer_gem_close(struct linuxdrm_file *lf, unsigned int handle)
+{
+    struct drm_gem_close c = {.handle = handle};
+    return layer_ioctl(lf, DRM_IOCTL_GEM_CLOSE, &c);
+}
+
 /* Round 7 (the AGP re-bind of fx-gpuplat N8): the object validated into
  * the placement of `domain` (radeon_ttm_placement_from_domain +
  * ttm_bo_validate, as radeon_bo_pin_restricted moves an object), e.g.

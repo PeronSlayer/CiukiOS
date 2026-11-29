@@ -698,6 +698,56 @@ int radeon_kms_scanout_name(unsigned int *name, unsigned int *pitch)
 
 void radeon_kms_scanout_withdraw(void) { dev.grant_next = false; }
 
+/* fx-r300 c21 (design 21.34): Linux DRI2 client authentication. The magic
+ * of a client's primary file is upstream drm_getmagic's (drm_auth.c 94-110,
+ * the DRM_IOCTL_GET_MAGIC handler), which the display server's master then
+ * accepts (DRI2Authenticate -> drmAuthMagic -> drm_authmagic). */
+int drm_getmagic(struct drm_device *dev, void *data, struct drm_file *file_priv);
+struct magic_args { struct drm_file *file; struct drm_auth auth; };
+static int file_magic_call(void *arg)
+{
+    struct magic_args *a = arg;
+    return drm_getmagic(dev.ddev, &a->auth, a->file);
+}
+int radeon_kms_file_magic(struct linuxdrm_file *lf, unsigned int *magic)
+{
+    struct magic_args a = { .file = lf ? linuxdrm_drm_file(lf) : NULL };
+    if (!magic || !a.file) return -EINVAL;
+    *magic = 0;
+    if (!dev.ld || !dev.ddev || dev.quarantined) return -ENODEV;
+    int r = linuxdrm_call(file_magic_call, &a);
+    check_layer();
+    if (r) return r;
+    if (!a.auth.magic) return -EIO;
+    *magic = a.auth.magic;
+    return 0;
+}
+/* The global name of the object a client's GEM handle refers to (0: the
+ * object has none), for the provider owner's PRESENT of a DRI2 back. */
+struct handle_args { struct drm_file *file; u32 handle, name; };
+static int handle_name_call(void *arg)
+{
+    struct handle_args *a = arg;
+    struct drm_gem_object *obj = drm_gem_object_lookup(a->file, a->handle);
+    if (!obj) return -ENOENT;
+    mutex_lock(&dev.ddev->object_name_lock);
+    a->name = (u32)obj->name;
+    mutex_unlock(&dev.ddev->object_name_lock);
+    drm_gem_object_put(obj);
+    return 0;
+}
+int radeon_kms_handle_name(struct linuxdrm_file *lf, unsigned int handle, unsigned int *name)
+{
+    struct handle_args a = { .file = lf ? linuxdrm_drm_file(lf) : NULL, .handle = handle };
+    if (!name || !a.file || !handle) return -EINVAL;
+    *name = 0;
+    if (!dev.ld || !dev.ddev || dev.quarantined) return -ENODEV;
+    int r = linuxdrm_call(handle_name_call, &a);
+    check_layer();
+    if (!r) *name = a.name;
+    return r;
+}
+
 struct linuxdrm_file *radeon_kms_file_layer(struct radeon_kms_file *f) { return f ? f->lf : NULL; }
 
 static int reserve_at(struct radeon_device *rdev, u64 start, u64 bytes, bool pin, bool kernel, struct radeon_bo **out)
