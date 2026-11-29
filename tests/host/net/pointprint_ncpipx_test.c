@@ -16,6 +16,7 @@ static struct { uint8_t net[4], node[6]; const char *name; } servers[] = {
     {{0, 0, 0, 1}, {0, 0, 0, 0, 0, 2}, "NW_SERVER"}, {{0, 0, 0, 3}, {0, 0, 0, 0, 0, 4}, "OTHER"}};
 struct dg { uint8_t d[600]; size_t n; };
 static struct dg replies[32]; static unsigned reply_head, reply_count;
+static unsigned tree_sap_queries_seen __attribute__((unused)), bindery_lookups __attribute__((unused));   /* c25: read by the NDS provider test */
 static unsigned long virtual_ms, sends, sap_queries, duplicates, cancel_after_sends;
 static unsigned drop_replies, noise, blackout, queue_full, write_fail_completion;
 /* continuation 19: login, logout and job removal. The proof the model accepts for ALICE (object 0x01000102, password "secret", login key
@@ -74,6 +75,7 @@ static void function23(const uint8_t *req, size_t n)
     const uint8_t *b = req + 7; size_t bn = n - 7;
     assert(bn >= 3); unsigned len = (unsigned)b[0] << 8 | b[1], sub = b[2]; assert(len == bn - 2);
     if (sub == 53) {            /* Get Bindery Object ID: type BE, pstring name */
+        bindery_lookups++;
         unsigned type = (unsigned)b[3] << 8 | b[4], l = b[5]; char name[64] = {0}; memcpy(name, b + 6, l);
         if (type == 3 && !strcmp(name, "PQ_LASER")) {
             uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, QUEUE_ID); put16(r + 4, 3); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
@@ -190,6 +192,18 @@ static void sap_request(const uint8_t *p, size_t n)
     put16(noise_r, q == 3 ? 0x0002 : 0x0005); put16(noise_r + 2, 4); push(noise_r, 66);                     /* a response of another kind */
     uint8_t r[576]; memset(r, 0, sizeof(r));
     unsigned entries = 0;
+    if (type == 0x0278) {                                  /* c25: the directory server of the tree (NDS advertises the tree name padded with underscores to 32 characters) */
+        static const char tree[] = "CIUKI_TREE______________________";
+        char want[49] = {0};
+        if (q == 0x0e) { assert(n == 60); memcpy(want, p + 4, 48); }
+        if (tree_sap_queries_seen < 0xffffu) tree_sap_queries_seen++;
+        if (q == 3 || !strcmp(want, tree)) {
+            uint8_t *e = r + 2; put16(e, 0x0278); memcpy(e + 2, tree, strlen(tree));
+            memcpy(e + 50, servers[0].net, 4); memcpy(e + 54, servers[0].node, 6); put16(e + 60, 0x0451); put16(e + 62, 1); entries = 1;
+            put16(r, q == 3 ? 0x0004 : 0x000f); push(r, 66); return;
+        }
+        return;
+    }
     for (unsigned i = 0; i < 2; i++) {
         if (type != 4) continue;
         if (q == 0x0e) {
@@ -222,7 +236,7 @@ static const struct pp_ipx_ops ops = {NULL, t_poll, t_send, t_recv};
 static void world_reset(void)
 {
     reply_head = reply_count = 0; virtual_ms = sends = sap_queries = duplicates = cancel_after_sends = 0; drop_replies = noise = blackout = queue_full = write_fail_completion = 0;
-    last_valid = 0; conn_open = job_started = job_created = 0; file_len = 0; first_request_len = captured_alloc_len = 0;
+    last_valid = 0; conn_open = job_started = job_created = 0; bindery_lookups = tree_sap_queries_seen = 0; file_len = 0; first_request_len = captured_alloc_len = 0;
     no_encrypted_login = key_requests = login_state = password_expired = jobs_removed = remove_refused = logouts = logins_attempted = 0; removed_queue = removed_job = 0; blackout_after_create = 0;
     sign_required = sign_conflict = legacy_only = no_negotiation = neg_size_reply = neg_calls = sign_agreed = sign_on = signed_requests = unsigned_refused = 0;
     bad_signature = forge_reply = unsigned_replies = 0; memset(neg_options_seen, 0, sizeof(neg_options_seen)); memset(neg_sizes_seen, 0, sizeof(neg_sizes_seen));

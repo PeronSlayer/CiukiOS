@@ -31,16 +31,25 @@ static void pwl_key_vectors(void)
     assert(acct_pwl_key(NULL,&r,other)==-EINVAL && acct_pwl_key("x",NULL,other)==-EINVAL && acct_pwl_key("x",&r,NULL)==-EINVAL);
     acct_wipe(key,sizeof(key));acct_wipe(other,sizeof(other));
 }
-/* fx-pointprint c24: the password list follows the user's own password change (network_rekey hook): old key from the old password and old salt, new key
- * from the new password and new salt, handed over once after the commit; refused change, administrator reset and a service without the hook hand none. */
-static unsigned rekey_calls;static uint32_t rekey_uid;static uint8_t rekey_old[32],rekey_new[32];
-static int account_rekey(void *ctx,uint32_t uid,const uint8_t o[32],const uint8_t n[32])
-{ (void)ctx;rekey_calls++;rekey_uid=uid;memcpy(rekey_old,o,32);memcpy(rekey_new,n,32);return 0; }
+/* fx-pointprint c24/c25: the password list follows the user's own password change (network_rekey hook), journalled: PREPARE (before the verifier is written),
+ * COMMIT (after), ABANDON (dropped before it was written); old key from the old password and old salt, new key from the new password and new salt; a refused
+ * change, an administrator's reset and a service without the hook hand none, a failed commit sends no COMMIT, and the keys are wiped after the last call. */
+static unsigned rekey_calls,rekey_phases[16];static uint32_t rekey_uid;static uint8_t rekey_old[32],rekey_new[32];
+static struct acct_service *rekey_service;static uint8_t rekey_salt_at_prepare[16];static int rekey_kill_peer,rekey_fail;static struct fake *rekey_fake;
+static int account_rekey(void *ctx,uint32_t uid,unsigned phase,const uint8_t o[32],const uint8_t n[32])
+{
+    (void)ctx;if(rekey_calls<16)rekey_phases[rekey_calls]=phase;rekey_calls++;rekey_uid=uid;memcpy(rekey_old,o,32);memcpy(rekey_new,n,32);
+    if(phase==ACCT_REKEY_PREPARE){
+        for(unsigned i=0;i<rekey_service->db.count;i++)if(rekey_service->db.records[i].uid==uid)memcpy(rekey_salt_at_prepare,rekey_service->db.records[i].salt,16);
+        if(rekey_kill_peer)rekey_fake->peers[1].alive=0;                  /* the caller vanishes after the journal was written: validation drops the change */
+    }
+    return rekey_fail;
+}
 static const struct acct_record *record_of(const struct acct_service *s,uint32_t uid)
 { for(unsigned i=0;i<s->db.count;i++)if(s->db.records[i].uid==uid)return &s->db.records[i];return NULL; }
 static void network_rekey_boundary(void)
 {
-    struct fake f;fake_init(&f);struct acct_service s;fake_boot(&f,&s);
+    struct fake f;fake_init(&f);struct acct_service s;fake_boot(&f,&s);rekey_service=&s;rekey_fake=&f;
     struct acct_request q;struct acct_response r;
     password(&s,1000,"","firstpass1");create_user(&s,"Bob",1,ACCT_STANDARD);
     assert(!rekey_calls);                                              /* no hook: nothing handed over, nothing pending */
@@ -50,20 +59,43 @@ static void network_rekey_boundary(void)
     f.now+=1001;password(&s,1000,"firstpass1","secondpass2");                      /* own change, old password proved */
     const struct acct_record *after=record_of(&s,1000);assert(after && memcmp(after->salt,before.salt,16));      /* a new salt: the new key needs it */
     assert(!acct_pwl_key("secondpass2",after,want_new));
-    assert(rekey_calls==1 && rekey_uid==1000 && !memcmp(rekey_old,want_old,32) && !memcmp(rekey_new,want_new,32) && memcmp(rekey_old,rekey_new,32));
+    assert(rekey_calls==2 && rekey_phases[0]==ACCT_REKEY_PREPARE && rekey_phases[1]==ACCT_REKEY_COMMIT);       /* journal first, then the commit */
+    assert(!memcmp(rekey_salt_at_prepare,before.salt,16));                                                        /* PREPARE ran while the old verifier was still current */
+    assert(rekey_uid==1000 && !memcmp(rekey_old,want_old,32) && !memcmp(rekey_new,want_new,32) && memcmp(rekey_old,rekey_new,32));
     assert(!s.rekey.pending && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));                                 /* the keys are wiped after the call */
     /* a wrong old password changes nothing and hands over nothing */
     f.now+=1001;fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"thirdpass3");strcpy(q.old_password,"wrong");
-    assert(fake_run(&s,1,&q,&r)==-EACCES && rekey_calls==1 && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
+    assert(fake_run(&s,1,&q,&r)==-EACCES && rekey_calls==2 && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
     /* an administrator's reset of another account has no old password: no re-key (the list becomes unreadable, as after a reset in Windows 98) */
     f.now+=1001;password(&s,1001,NULL,"bobsnewpass1");
-    assert(rekey_calls==1 && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
+    assert(rekey_calls==2 && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
     /* the next own change re-keys again, from the key of the password that is now current */
     uint8_t second[32];assert(!acct_pwl_key("secondpass2",record_of(&s,1000),second));
     f.now+=1001;password(&s,1000,"secondpass2","thirdpass3");
-    assert(rekey_calls==2 && !memcmp(rekey_old,second,32) && !acct_pwl_key("thirdpass3",record_of(&s,1000),want_new) && !memcmp(rekey_new,want_new,32));
+    assert(rekey_calls==4 && rekey_phases[2]==ACCT_REKEY_PREPARE && rekey_phases[3]==ACCT_REKEY_COMMIT && !memcmp(rekey_old,second,32) &&
+           !acct_pwl_key("thirdpass3",record_of(&s,1000),want_new) && !memcmp(rekey_new,want_new,32));
+    /* a failing hook (the kernel refuses PREPARE and COMMIT) never fails the change */
+    rekey_fail=-EIO;f.now+=1001;password(&s,1000,"thirdpass3","fourthpass4");rekey_fail=0;
+    assert(rekey_calls==6 && rekey_phases[4]==ACCT_REKEY_PREPARE && rekey_phases[5]==ACCT_REKEY_COMMIT && !s.rekey.pending);
+    /* the change is dropped after PREPARE and before the verifier was written (the caller died): ABANDON removes the journal; no COMMIT */
+    {
+        unsigned calls=rekey_calls;rekey_kill_peer=1;f.now+=1001;fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"fifthpass5");strcpy(q.old_password,"fourthpass4");
+        int e=fake_run(&s,1,&q,&r);rekey_kill_peer=0;f.peers[1].alive=1;++f.peers[1].epoch;
+        assert(e==-ESRCH && rekey_calls==calls+2 && rekey_phases[calls]==ACCT_REKEY_PREPARE && rekey_phases[calls+1]==ACCT_REKEY_ABANDON && !s.rekey.pending);
+        assert(azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
+        assert(acct_verify(record_of(&s,1000),"fourthpass4"));                                            /* the old password is still current */
+    }
+    /* the store refuses the commit (ENOSPC): PREPARE went out, nothing else; the keys are wiped; the old password is still current. The journal stays on
+     * purpose: whether the verifier reached the disk is for the next logon's key to say (kernel test: crash points). */
+    {
+        unsigned calls=rekey_calls;strcpy(f.write_error_name,"accounts.local.new");f.write_error=ENOSPC;f.now+=1001;
+        fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"sixthpass6");strcpy(q.old_password,"fourthpass4");
+        int e=fake_run(&s,1,&q,&r);f.write_error=0;
+        assert(e && rekey_phases[calls]==ACCT_REKEY_PREPARE && rekey_calls==calls+1 && !s.rekey.pending && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
+        if(s.available)assert(acct_verify(record_of(&s,1000),"fourthpass4"));
+    }
     acct_service_close(&s);fake_destroy(&f);
-    puts("PASS ACCOUNT password change: the stored password list follows the user's own change (old key from the old salt, new key from the new), refused change and reset hand none, keys wiped");
+    puts("PASS ACCOUNT password change: the stored password list follows the user's own change, journalled (PREPARE before the verifier is written, COMMIT after, ABANDON when dropped; old key from the old salt, new key from the new), refused change and reset hand none, failing hook never fails the change, keys wiped");
 }
 static void network_logon_boundary(void)
 {

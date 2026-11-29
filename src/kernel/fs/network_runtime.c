@@ -129,10 +129,13 @@ struct pwl_file { uint32_t magic, version, count; struct np_cached entries[NP_CA
 /* drive: "C:" for the VFS table (vfs_open/vfs_delete), "" for the POSIX
  * namespace (px_rename_locked takes namespace paths: px_validate refuses a
  * DOS drive prefix with EINVAL, fx-folderids round 2). */
-static int pwl_path(uint32_t uid,char *out,unsigned size,bool temporary,const char *drive)
+/* The three files of one account: the list itself, the temporary file every atomic write goes through, and (fx-pointprint c25) the re-key journal:
+ * the list sealed under the NEW key of a password change that is not committed yet (see network_pwl_rekey_prepare). FILE/TEMP keep the old bool values. */
+enum pwl_kind { PWL_KIND_FILE=0, PWL_KIND_TEMP=1, PWL_KIND_JOURNAL=2 };
+static int pwl_path(uint32_t uid,char *out,unsigned size,enum pwl_kind kind,const char *drive)
 {
     char leaf[24];
-    int n=ksnprintf(leaf,sizeof(leaf),"PWL%u.%s",(unsigned)uid,temporary ? "NEW" : "PWL");
+    int n=ksnprintf(leaf,sizeof(leaf),"PWL%u.%s",(unsigned)uid,kind==PWL_KIND_TEMP ? "NEW" : kind==PWL_KIND_JOURNAL ? "RKY" : "PWL");
     return n<0 || (unsigned)n>=sizeof(leaf) || !folder_path(out,size,drive,FOLDER_ID_SECURITY,leaf) ? -ENAMETOOLONG : 0;
 }
 /* A fresh nonce for every sealed file: the kernel pool; harnesses without it use a counter (never repeated within a run). */
@@ -143,8 +146,8 @@ static int pwl_nonce(uint8_t nonce[PWL_NONCE_BYTES])
     memset(nonce,0,PWL_NONCE_BYTES); nonce[0]=(uint8_t)++counter; nonce[1]=(uint8_t)(counter>>8); nonce[2]=(uint8_t)(counter>>16); nonce[3]=(uint8_t)(counter>>24);
     return 0;
 }
-/* Seal list under key and replace the file atomically (temporary file, commit, rename). */
-static int pwl_write(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],const struct np_cached *list,unsigned count)
+/* Seal list under key and replace the file `kind` (the list or the re-key journal) atomically (temporary file, commit, rename). */
+static int pwl_write_kind(struct vfs *v,struct np_identity id,enum pwl_kind kind,const uint8_t key[PWL_KEY_BYTES],const struct np_cached *list,unsigned count)
 {
     uint8_t nonce[PWL_NONCE_BYTES];
     if(!pwl_seal) return -EOPNOTSUPP;
@@ -157,10 +160,10 @@ static int pwl_write(struct vfs *v,struct np_identity id,const uint8_t key[PWL_K
     if(!e) e=pwl_seal(key,nonce,id.uid,count,sizeof(*plain),plain,sealed,PWL_SEALED_MAX,&bytes);
     erase(plain,NP_CACHE*sizeof(*plain)); fs_contig_free(plain,NP_CACHE*sizeof(*plain));
     char target[64],temp[64],px_target[64],px_temp[64];
-    if(!e) e=pwl_path(id.uid,target,sizeof(target),false,"C:");
-    if(!e) e=pwl_path(id.uid,temp,sizeof(temp),true,"C:");
-    if(!e) e=pwl_path(id.uid,px_target,sizeof(px_target),false,"");
-    if(!e) e=pwl_path(id.uid,px_temp,sizeof(px_temp),true,"");
+    if(!e) e=pwl_path(id.uid,target,sizeof(target),kind,"C:");
+    if(!e) e=pwl_path(id.uid,temp,sizeof(temp),PWL_KIND_TEMP,"C:");
+    if(!e) e=pwl_path(id.uid,px_target,sizeof(px_target),kind,"");
+    if(!e) e=pwl_path(id.uid,px_temp,sizeof(px_temp),PWL_KIND_TEMP,"");
     bool initialized=false;
     if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
     int h=e ? e : vfs_open(t,temp,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
@@ -176,6 +179,8 @@ static int pwl_write(struct vfs *v,struct np_identity id,const uint8_t key[PWL_K
     if(initialized) { if(e) (void)vfs_delete(t,temp); vfs_table_destroy(t); }
     erase(sealed,PWL_SEALED_MAX); fs_contig_free(sealed,PWL_SEALED_MAX); fs_contig_free(t,sizeof(*t)); return e;
 }
+static int pwl_write(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],const struct np_cached *list,unsigned count)
+{ return pwl_write_kind(v,id,PWL_KIND_FILE,key,list,count); }
 /* Called by the router with its lock held (cache_save): np_session_key_locked. */
 static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
 {
@@ -198,10 +203,10 @@ static bool pwl_entries_valid(const struct np_cached *list,unsigned count,uint32
 }
 /* Read the user's stored list and open it under key. 0 with *count entries (*legacy set for a plaintext PWL1 list); -ENOENT without a file; any other error
  * for a file that is damaged, sealed under another key or invalid. */
-static int pwl_load(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+static int pwl_load_kind(struct vfs *v,struct np_identity id,enum pwl_kind kind,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
 {
     uint8_t *raw=fs_contig_alloc(PWL_SEALED_MAX+sizeof(struct pwl_file)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
-    char path[64]; int e=!raw || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false,"C:");
+    char path[64]; int e=!raw || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),kind,"C:");
     bool initialized=false; *count=0; *legacy=false;
     if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
     int h=e ? e : vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
@@ -224,6 +229,44 @@ static int pwl_load(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KE
     if(raw) { erase(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); fs_contig_free(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); }
     fs_contig_free(t,sizeof(*t)); return e;
 }
+static int pwl_load(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+{ return pwl_load_kind(v,id,PWL_KIND_FILE,key,list,count,legacy); }
+/* Delete one file of the account's trio; a missing file is success. */
+static int pwl_remove(struct vfs *v,uint32_t uid,enum pwl_kind kind)
+{
+    struct vfs_table *t=fs_contig_alloc(sizeof(*t)); char path[64];
+    int e=!t ? -ENOMEM : pwl_path(uid,path,sizeof(path),kind,"C:"); bool initialized=false;
+    if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
+    if(!e) { e=px_error(vfs_delete(t,path)); if(e==-ENOENT) e=0; }
+    if(initialized) vfs_table_destroy(t);
+    fs_contig_free(t,sizeof(*t)); return e;
+}
+/* Rename `from` over `to` (the journal over the list): FAT rename-replace is one directory transaction, so the list is either the old file or the new one. */
+static int pwl_rename(struct vfs *v,uint32_t uid,enum pwl_kind from,enum pwl_kind to)
+{
+    char a[64],b[64]; int e=pwl_path(uid,a,sizeof(a),from,""); if(!e) e=pwl_path(uid,b,sizeof(b),to,"");
+    struct px_namespace *s=0; if(!e) e=files_attach(v,&s);
+    if(!e) { vfs_lock(v,0); e=px_rename_locked(s,s->root,a,b); vfs_unlock(v); }
+    return e;
+}
+/* fx-pointprint c25: open the stored list under the current key, finishing a password change that stopped half way. The re-key journal (PWL<uid>.RKY) is
+ * the list sealed under the key of a password change that had not committed yet (network_pwl_rekey_prepare). Whatever stopped the change, this logon's
+ * key tells which side of the commit it was: the list opens under the key -> the commit did not happen (or the rewrite finished): the journal is stale and
+ * removed; it does not open but the journal does -> the new password was committed and the rename that finishes the change was lost: the journal becomes
+ * the list; neither opens -> both are unreadable and the journal is removed (the user types the network passwords again; the next save replaces the list). */
+static int pwl_open_recovering(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+{
+    int e=pwl_load(v,id,key,list,count,legacy);
+    fs_lock_take(&v->network->lock);                                    /* the rekey phases and the list's saves run under this lock */
+    if(!e) (void)pwl_remove(v,id.uid,PWL_KIND_JOURNAL);
+    else {
+        bool jlegacy=false; unsigned jn=0;
+        int j=pwl_load_kind(v,id,PWL_KIND_JOURNAL,key,list,&jn,&jlegacy);
+        if(!j && !jlegacy) { (void)pwl_rename(v,id.uid,PWL_KIND_JOURNAL,PWL_KIND_FILE); *count=jn; *legacy=false; e=0; }   /* a failed rename keeps the journal for the next logon */
+        else if(j!=-ENOENT) { (void)pwl_remove(v,id.uid,PWL_KIND_JOURNAL); *count=0; }
+    }
+    fs_lock_drop(&v->network->lock); return e;
+}
 /* Logon: unlock the list into the router for this session. A missing list
  * is empty; a damaged one, one sealed under another key (the password changed) or without a key for this session is ignored (the user types
  * passwords again; the next save replaces it). A plaintext PWL1 list from the first kernel is read once under a key and rewritten sealed. */
@@ -232,17 +275,36 @@ static void load_cache(struct vfs *v,struct np_identity id)
     uint8_t key[PWL_KEY_BYTES];
     if(np_session_key(v->network,id,key)) return;                      /* no key: no persisted list */
     struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); unsigned count=0; bool legacy=false;
-    if(list && !pwl_load(v,id,key,list,&count,&legacy)) {
+    if(list && !pwl_open_recovering(v,id,key,list,&count,&legacy)) {
         (void)np_cache_unlock(v->network,id,list,count);
         if(legacy) (void)pwl_write(v,id,key,list,count);               /* rewrite sealed */
     }
     erase(key,sizeof(key));
     if(list) { erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); }
 }
-/* fx-pointprint c24, CIUKI_NETWORK_LOGON_REKEY: the user changed their own account password (Windows 98 "Change Windows Password": the old password
- * unlocks the list, the new one locks it). Under the router lock, which also serializes the list's saves: a live session of the user takes the new key,
- * and a stored list that opens under the old key is rewritten under the new one. A missing list, or one that does not open under the old key (an earlier
- * save of the live session already used the new key, a damaged file), is left as it is: the next save replaces it. Only a failure to write fails the call. */
+/* fx-pointprint c25: the journalled re-key (CIUKI_NETWORK_LOGON_REKEY, flags PREPARE / COMMIT / ABANDON). The user changed their own account password
+ * (Windows 98 "Change Windows Password": the old password opens the list, the new one locks it). ACCOUNT cannot make "password committed" and "list re-sealed" one
+ * atomic step, so the list is re-sealed in two parts and the half-way state is always recoverable from the account record's own key:
+ *  PREPARE (before the new verifier is written): under the router lock the list is opened with the old key and a copy sealed with the new key is written
+ *    to the journal PWL<uid>.RKY (atomic: temporary file, commit, rename). The list and the live sessions are untouched, so an abandoned change loses nothing.
+ *  COMMIT (after the verifier is committed): live sessions of the user take the new key, the list is rewritten under it from its current content (a save of
+ *    the live session between the two phases is kept) and the journal is retired. If the list does not open under the old key any more (an earlier
+ *    commit already rewrote it), a list that opens under the new key stays, and otherwise the journal becomes the list.
+ *  ABANDON (the change failed): the journal is removed.
+ * A crash anywhere between PREPARE and the end of COMMIT leaves the list (old key) and the journal (new key); pwl_open_recovering at the next logon picks
+ * whichever the key of the current password opens. A missing list needs no journal (PREPARE removes a stale one). */
+int network_pwl_rekey_prepare(struct vfs *v,uint32_t uid,const uint8_t old[PWL_KEY_BYTES],const uint8_t next[PWL_KEY_BYTES])
+{
+    if(!v || !v->network || !uid) return -EINVAL;
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); if(!list) return -ENOMEM;
+    struct np_identity id={uid,0}; unsigned count=0; bool legacy=false;
+    fs_lock_take(&v->network->lock);
+    int e=pwl_load(v,id,old,list,&count,&legacy);
+    if(!e) e=pwl_write_kind(v,id,PWL_KIND_JOURNAL,next,list,count);
+    else e=pwl_remove(v,uid,PWL_KIND_JOURNAL);                           /* nothing to protect: no list, or one that is not under the old key */
+    fs_lock_drop(&v->network->lock);
+    erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
+}
 int network_pwl_rekey(struct vfs *v,uint32_t uid,const uint8_t old[PWL_KEY_BYTES],const uint8_t next[PWL_KEY_BYTES])
 {
     if(!v || !v->network || !uid) return -EINVAL;
@@ -251,9 +313,20 @@ int network_pwl_rekey(struct vfs *v,uint32_t uid,const uint8_t old[PWL_KEY_BYTES
     fs_lock_take(&v->network->lock);
     (void)np_logon_rekey_locked(v->network,uid,old,next);
     int e=pwl_load(v,id,old,list,&count,&legacy);
-    if(!e) e=pwl_write(v,id,next,list,count); else e=0;
+    if(!e) { e=pwl_write(v,id,next,list,count); if(!e) e=pwl_remove(v,uid,PWL_KIND_JOURNAL); }
+    else if(!pwl_load(v,id,next,list,&count,&legacy)) e=pwl_remove(v,uid,PWL_KIND_JOURNAL);       /* an earlier commit finished the rewrite */
+    else {
+        unsigned jn=0; bool jlegacy=false;
+        if(!pwl_load_kind(v,id,PWL_KIND_JOURNAL,next,list,&jn,&jlegacy) && !jlegacy) e=pwl_rename(v,uid,PWL_KIND_JOURNAL,PWL_KIND_FILE);
+        else e=pwl_remove(v,uid,PWL_KIND_JOURNAL);
+    }
     fs_lock_drop(&v->network->lock);
     erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
+}
+int network_pwl_rekey_abandon(struct vfs *v,uint32_t uid)
+{
+    if(!v || !v->network || !uid) return -EINVAL;
+    fs_lock_take(&v->network->lock); int e=pwl_remove(v,uid,PWL_KIND_JOURNAL); fs_lock_drop(&v->network->lock); return e;
 }
 #ifndef FS_HOST
 /* fx-gap61 w32r4: changes another machine makes to a watched share are found

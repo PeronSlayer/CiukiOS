@@ -377,7 +377,15 @@ def build():
                             "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c",
                             "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c",
                             "../../src/kernel/lib/sha256.c"]
+    # fx-pointprint c25: Microsoft Service for NetWare Directory Services (NDS login and authentication, ncpfs-derived, BearSSL's i31 arithmetic) behind the NetWare provider.
+    NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
+                   *["../../third_party/bearssl/src/"+n for n in (
+                       "int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c", "int/i31_iszero.c",
+                       "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c", "int/i31_sub.c",
+                       "int/i31_tmont.c", "int/i32_div32.c", "int/i31_moddiv.c", "codec/dec32be.c", "codec/enc32be.c", "codec/ccopy.c")]]
+    sources["printers"] += NDS_SOURCES
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../libprint/netprint_netware.c", "../libprint/netprint_async.c", "../libprint/netprint_order.c", "../libprint/nwcred.c", "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c", "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", "../printers/spool_notify.c", "../printers/spool_netware.c", "protocol.c"]   # fx-notify: print notifications
+    sources["printspool"] += NDS_SOURCES
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
     sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]
     for name, files in ACCESSORIES.items():
@@ -403,6 +411,7 @@ def build():
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("control", "terminal", "cmd") else []),   # fx-sshcmd: NET SHARE's DES (term_users)
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1"] if name=="printers" else []),
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("printers", "printspool") else []),   # fx-pointprint c25: NDS arithmetic
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(mail_flags if name == "mail" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),

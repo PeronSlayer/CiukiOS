@@ -2254,13 +2254,25 @@ logon record, is bound to the session at BIND, is never returned to any caller a
 (`/System/Security/PWL<uid>.PWL`, SYSTEM-only by path policy) with it (`src/kernel/fs/pwl_crypt.[ch]`); a session without a key keeps the list in memory only. Details and evidence:
 `docs/design/printing-point-and-print.md`, "Continuation 23".
 
-### Re-key on the user's own password change (fx-pointprint c24)
+### Re-key on the user's own password change (fx-pointprint c24, journalled in c25)
 
 Windows 98's "Change Windows Password" opens the password list with the old password and locks it with the new one. When a user changes their own password (the old password is proved:
-`ACCT_PASSWORD` with `self`), ACCOUNT derives the key of the old password (from the old salt) and of the new one (from the new salt, which `acct_set_password` draws) and, **after the new
-verifier is committed**, sends `NET_LOGON_CONTROL` operation `CIUKI_NETWORK_LOGON_REKEY` (9): ACCOUNT role only, `session` 0, `uid`, `length` 64, the old key in `data[0..31]` and the new one in
-`data[32..63]`. The kernel (`network_pwl_rekey`, under the router lock that also serializes the list's saves) moves every logon record of that uid whose key is the old one to the new key, so the live
-session keeps saving under the key of the password it now has, and rewrites the stored file when it opens under the old key. A missing file, or one that does not open under the old key (an
-earlier save of the live session already used the new key; a damaged file), is left alone. The call is best effort and never fails the password change; a crash between the commit and the call
-leaves a list that the next logon cannot open (the user types the network passwords again). An **administrator's reset** has no old password and sends no re-key: the list becomes unreadable, as
-after a reset in Windows 98. A Standard user's own change goes through the same path.
+`ACCT_PASSWORD` with `self`), ACCOUNT derives the key of the old password (from the old salt) and of the new one (from the new salt, which `acct_set_password` draws) and sends `NET_LOGON_CONTROL`
+operation `CIUKI_NETWORK_LOGON_REKEY` (9): ACCOUNT role only, `session` 0, `uid`, `length` 64, the old key in `data[0..31]` and the new one in `data[32..63]`. **c25: the call is journalled in three phases,
+chosen by `flags`**, because ACCOUNT cannot make "verifier committed" and "list re-sealed" one atomic step and a crash between them left the list sealed under a key nobody holds any more:
+
+| phase (`flags`) | when | kernel (`network_pwl_rekey_prepare`, `network_pwl_rekey`, `network_pwl_rekey_abandon`; all under the router lock, which serializes the list's saves) |
+| --- | --- | --- |
+| `CIUKI_NETWORK_REKEY_PREPARE` 1 | before the new verifier is written (`mutate`, as soon as both keys exist) | opens the list with the old key and seals a copy under the new key into the **journal** `PWL<uid>.RKY` (same atomic temporary-file/commit/rename path as every list write). The list and the live sessions are untouched. No list, or one that does not open under the old key: a stale journal is removed. |
+| `CIUKI_NETWORK_REKEY_COMMIT` 2 | after the verifier is durable (`commit_mutation`) | live sessions of the uid take the new key; the list is rewritten under it **from its current content** (a save of the live session between the phases is kept), then the journal is retired. If the list no longer opens under the old key: a list that opens under the new key stays (an earlier COMMIT finished), otherwise the journal becomes the list. |
+| `CIUKI_NETWORK_REKEY_ABANDON` 3 | the change is dropped before the verifier was written (validation failure, caller gone) | the journal is removed. A failed commit sends nothing: whether the verifier reached the disk is for the next logon to say. |
+
+**Recovery** (`pwl_open_recovering`, at every logon that has a key) needs no stored key: the key of the *current* password selects the file. The list opens under it: the change did not commit (or the
+rewrite finished) and the journal is stale, removed. It does not open but the journal does: the verifier was committed and the finishing rename was lost, the journal becomes the list (one atomic
+rename, so after it the list is the journal and a second logon finds nothing to repair). Neither opens: both are unreadable and the journal is removed (the user types the network passwords again).
+Crash points covered (host test on the real FAT volume, `network_profile_test.c`, `crash_points`): after PREPARE (before the commit), after the commit and before COMMIT, after COMMIT, after the list rewrite
+and before the journal is retired, a stale temporary file, a torn and a bit-flipped journal, a lost list, a repeated PREPARE or COMMIT, ABANDON, another user's files untouched. Not covered by the journal:
+a save by the live session in the milliseconds between PREPARE and the crash is lost on recovery (the journal is the list as of PREPARE); it needs a second session of the same user changing their own
+password while saving a network password. An administrator's reset has no old password and sends none: the list becomes unreadable, as after a reset in Windows 98. A Standard user's own change goes
+through the same path. Source of the behaviour: the Windows 98 Resource Kit's account chapter on the password list and "Change Windows Password"; the journal is this lane's design (write-ahead of the
+re-sealed copy under the new key; the commit point is the account database's own).

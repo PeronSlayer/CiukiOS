@@ -3173,14 +3173,19 @@ never returns it.
 #define CIUKI_NETWORK_LOGON_KEY_BYTES 32u
 ```
 
-fx-pointprint c24: re-key the stored password list when the user changes their own account password (Windows 98 "Change Windows Password": the old
-password opens the list, the new one seals it). ACCOUNT only, after the new password is committed. uid names the user (session 0); data[0..31] is the key
-of the old password and data[32..63] the key of the new one, length 64. A live session of that user takes the new key at once; the sealed file, if it
-opens under the old key, is rewritten under the new one. An administrator's reset has no old password and sends no re-key (the list becomes
-unreadable, as after a reset in Windows 98).
+fx-pointprint c24/c25: re-key the stored password list when the user changes their own account password (Windows 98 "Change Windows Password": the old
+password opens the list, the new one seals it). ACCOUNT only; uid names the user (session 0); data[0..31] is the key of the old password and data[32..63] the
+key of the new one, length 64. The re-key is journalled in three phases chosen by `flags`, so that a crash between the password commit and the re-seal never
+leaves the list unreadable: PREPARE (before the new verifier is written) seals a copy of the list under the new key into a journal file and changes nothing
+else; COMMIT (after the verifier is committed) moves the live sessions of the user and the list to the new key and retires the journal; ABANDON (the change
+failed) removes the journal. At the next logon the key of the current password selects the list or, after a crash between the two, the journal. An
+administrator's reset has no old password and sends none (the list becomes unreadable, as after a reset in Windows 98). `flags` 0 or any other value is EINVAL.
 
 ```c
 #define CIUKI_NETWORK_LOGON_REKEY 9u
+#define CIUKI_NETWORK_REKEY_PREPARE 1u
+#define CIUKI_NETWORK_REKEY_COMMIT 2u
+#define CIUKI_NETWORK_REKEY_ABANDON 3u
 #define CIUKI_NETWORK_LOGON_NONE 0u
 #define CIUKI_NETWORK_LOGON_VALIDATED 1u
 #define CIUKI_NETWORK_LOGON_PASSWORD 2u

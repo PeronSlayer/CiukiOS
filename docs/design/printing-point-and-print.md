@@ -2075,3 +2075,71 @@ with the host's `<unistd.h>`.
 - **Not built.** `__NWDSGetServerDN` (the server's own entry: the caller resolves it with `pp_nds_resolve`), the DSV_SET_KEYS / password-change verbs, packet signing after authentication, SAP 0x0278 discovery,
   the Windows 98 Service for NDS configuration, and linking the login into the print worker (it needs the print worker's entropy and credential flow). A live capture against NetWare 4.x/5.x would confirm the
   wire shapes the authored model checks.
+
+## Round c25 (2026-11-29): journalled re-key, NDS linked into the print worker, the NetWare protocol gaps
+
+Lead decisions of 2026-11-29 00:40 (`docs/directives/fx-pointprint.md`, "Round c25"): (1) operation number 9 for REKEY stays; (2) the re-key is journalled with crash-point tests; (3) `test_netgaps.py` must
+compile against the current header; (4) link the NDS login into the print worker with the worker's entropy and credential flow and `__NWDSGetServerDN` as ncpfs does; then close the protocol gaps as
+Windows 98's Client for NetWare Networks and Microsoft Service for NDS do, ported from ncpfs where it has the code: packet signing, SAP 0x0278 discovery, the Service-for-NDS configuration, the
+password-change verbs.
+
+### 1. The journalled re-key
+
+Contract in `docs/design/user-security-kernel.md` ("Re-key on the user's own password change"). Interface: `CIUKI_NETWORK_LOGON_REKEY = 9` keeps its number; `struct ciuki_network_logon.flags` selects the phase
+(`CIUKI_NETWORK_REKEY_PREPARE 1`, `_COMMIT 2`, `_ABANDON 3`; any other value, including 0, is `EINVAL`), the keys stay in `data[0..63]`, no new struct, syscall, message or devctl. ACCOUNT: the hook
+`network_rekey(ctx, uid, phase, old, new)` (`apps/accounts/adapter.h`); `mutate` sends PREPARE as soon as both keys exist, `commit_mutation` sends COMMIT after a durable commit, the failed-validation exit of
+`mutate` sends ABANDON, and the keys are wiped on every exit. Kernel: `pwl_kind` (list, temporary, journal `.RKY`), `network_pwl_rekey_prepare`, `network_pwl_rekey` (= COMMIT, as before for a caller that never prepared:
+it re-seals the list directly), `network_pwl_rekey_abandon`, `pwl_open_recovering` (called by `load_cache`). Mutation check: a recovery that never promotes the journal, and a COMMIT that never retires it, each fail
+the crash-point suite.
+
+### 2. `test_netgaps.py`
+
+The browser relink of `test_netgaps.py` compiled the current `chrome.c` with the prepared NetSurf core's include directory first, which holds an older copy of `ciuki/abi.h` (no `struct ciuki_user_input`);
+`-Isrc/kernel/include` now precedes it. The prepared `libdeskui.a` also predates `du_pointer_release` (current `chrome.c` calls it): the current `apps/libdeskui/widgets.c` is linked ahead of the archive. What the
+test checks is unchanged (4 tests pass).
+
+### 3. NDS on a connection, linked into the print worker (`pointprint_nds_conn.[ch]`, `netprint_nds.[ch]`, `netprint_netware.c`)
+
+Sources (ncpfs 2.2.6-9, GPL-2.0-or-later, owner decision 2026-10-22; read from `sources.debian.org/data/main/n/ncpfs/2.2.6-9/`): `lib/ndslib.c` (`nds_login_auth`: the user is tried in the current context, then in the
+context of the server's own entry; `NWDSAuthenticateConn`: server name, BeginAuthentication, the user's public key, the login identity, the signing key wrapped with `rsa_crypt`, FinishAuthentication,
+`ncp_sign_start`), `lib/nwnet.c` (`__NWDSGetServerDN` = `NWDSGetServerNameAddress` DSV_GET_SERVER_ADDRESS 53, version 0, name form 0, then `NWDSBufDN`), `lib/ds/setkeys.c` (`NWDSChangeObjectPassword`,
+`NWDSVerifyObjectPassword`), `include/ncp/nwnet.h.in`.
+
+- **Order of a logon** (`pp_nds_logon`): complete the typed user name with the name context; the server's own DN (`pp_nds_server_dn`), its entry (resolve); the user (`ENOENT` in the current context and a
+  relative name without a trailing period: the user name plus the server's context, from the first period of the server's DN); password login (`pp_nds_login`); authentication of the connection
+  (`pp_nds_authenticate`: the server's key, BeginAuthentication, the user's DN and public key, FinishAuthentication). A grace login (-223) still authenticates and is reported. Entries that are aliases,
+  referrals or on another server are not followed (`EXDEV`).
+- **Packet signing.** `pp_nds_finish_auth_message_sk` carries what ncpfs puts in front of the identity when the connection signs: the 8-byte signing root wrapped for the server with `rsa_crypt`
+  (`pp_nds_wrap`); after FinishAuthentication succeeds the connection starts signing with that root (`pp_ncp_sign_start`; the bindery login derives the root from the password instead). The server model
+  unwraps the root with its private key and signs from the next request on; a signed queue job is written and closed in the test.
+- **SAP 0x0278.** NDS servers advertise the tree name upper-cased and padded with `_` to 32 characters (`pp_nds_sap_tree_name`); `pp_sap_find_tree` finds the nearest directory server of a tree. The provider uses
+  it when the name in `\\name\queue` is the preferred tree and no file server of that name answers.
+- **Service for NDS configuration** (`netprint_nds.[ch]`): `PreferredTree` and `NameContext` (REG_SZ) read from HKLM through the registry broker. Sources: Windows 98 Resource Kit (Msbatch.inf section
+  `[NWRedir4]` with exactly these two keys; chapter 17: "For NetWare 4.x, set a Preferred Server, Preferred Tree, Name Context ..."; chapter 8: the policies "Preferred Tree" and "Default Name Context").
+  **The registry path is an assumption**: no source available to this lane names it. The lane keeps the two values under `HKLM\System\CurrentControlSet\Services\NWNP32\NetworkProvider` (the NetWare provider's
+  key, where chapter 17 puts `DisableDefaultPassword`), and only `netprint_nds.h` knows the path. A tree that is empty, over 32 characters or not printable is no Service for NDS; a context that is not a name is the
+  root. **Not built: the Network control panel page** (Client for NetWare Networks / Service for NetWare Directory Services Properties with preferred server, preferred tree, name context): the panel has no
+  NetWare component today and a new one needs its own host interface; until then the values are set with regedit.
+- **The provider** (`netprint_netware.c`): with all three environment hooks (`random`, `nds_config`, `nds_credentials` optional) and a preferred tree, an open pings the server (`pp_nds_ping`); a directory server
+  of the preferred tree is logged in through the directory with the user's NDS credential, otherwise the bindery path runs as before. The NDS credential decides: none kept for the tree -> the bindery path (which
+  asks "Enter Network Password" when it has nothing either); a refused password -> asked again, never tried as a bindery user; the tree does not know the user (`-ENOENT` in both contexts) -> a bindery user.
+  The queue is resolved as an NDS object in the name context first (the entry ID is the queue ID of the queue calls: an assumption from ncpfs' use of object IDs, to be confirmed on a live server) and found in
+  the bindery emulation of the same authenticated connection when the directory does not know it. The worker's entropy is `getentropy` (the kernel pool) in chunks of 256 bytes.
+- **The credential** (`nwcred.[ch]`, `struct cp_ndscred`): an NDS password cannot be kept in the bindery's stored form (the login hash is shuffled with a pseudo object ID the server draws per login), so the sealed
+  per-logon password list keeps, per tree, resource `NWNP32\NDS\<TREE>` with the user name and the password (`user\npassword` in the 128-byte password field: the kernel's get returns that field only; a pair longer than
+  127 characters is refused with `ENAMETOOLONG`). `cp_netware_verify_nds` is the Enter Network Password check for a tree (`-ENOTSUP` = use the bindery check, nothing sent); Printers (`nw_verify_job`) tries it first and
+  saves the answer with the "Save this password" choice as for the bindery.
+- **Password verbs.** `pp_nds_change_password` (BeginLogin, the server's key, FinishLogin with the old password's hash and no login data, the key re-sealed under the new hash with the 10-byte header rewritten as ncpfs
+  does, DSV_CHANGE_PASSWORD 55 version 0 wrapped for the server) and `pp_nds_verify_password` (DSV_VERIFY_PASSWORD 56 version 1). Neither upper-cases the password (ncpfs: "other NWDS*Password functions do NOT uppercase
+  password"), so a password changed with mixed case does not match the login's upper-cased hash: kept faithful to ncpfs and flagged. Not wired to a user interface (Windows 98's "Change Windows Password" lists
+  NetWare clients under "Change other passwords"; a caller needs the user's entry and a connection to the server that holds it).
+- **Image build.** `apps/desktop/build_desktop.py` links the NDS units and the BearSSL integer core into Printers and the print worker (`NDS_SOURCES`, `-I third_party/bearssl/{src,inc}`).
+
+### 4. Tests
+
+`tests/host/net/test_pointprint_nds_conn.py` builds and runs `pointprint_nds_conn_test.c` (the server DN, the SAP tree name, the logon with both context lookups, refusals, signing, the password verbs) and
+`netprint_nds_test.c` (the provider: configuration reader, credential list, NDS print, queue fallback, signing, no credential, refused password, unknown user, bindery-only server, another tree, no entropy, the tree
+by SAP, the Enter Network Password check) against the models of the earlier NDS tests combined (login, authentication, resolve, server address, change/verify verbs), and recomputes independently in Python with
+big integers: the wrapped signing root (unwrapped with the server's private exponent), the change request (old and new hashes, the re-sealed key) and the verify request. The earlier models gained: a signature key in
+FinishAuthentication, a settable signed-block size (56 bytes for the 448-bit server key), an after-reply hook (signing starts after the reply), and a type 0x0278 SAP answer. `test_pointprint.py`,
+`test_printing.py` and `test_fx_bc_w32b.py` link the new sources and BearSSL's integer core.

@@ -9,6 +9,7 @@
 
 static int (*nds_extra_verb)(uint32_t verb, const uint8_t *m, size_t n, uint8_t *out, size_t *out_len, int32_t *code);   /* c23: further verbs (the authentication test) */
 static int32_t nds_reply_code;
+static void (*nds_after_reply)(void);
 static unsigned nds_enabled, nds_pings, nds_requests, nds_reply_chunk, nds_big_name_seen, nds_force_code, nds_garbage_reply, nds_stall;
 static uint8_t nds_msg[4096]; static size_t nds_have, nds_want; static uint32_t nds_verb, nds_replycap;
 static uint8_t nds_out[2048]; static size_t nds_out_len, nds_out_at; static int nds_receiving;
@@ -83,9 +84,10 @@ static int nds_model(const uint8_t *p, size_t n)
     nds_reply_code = code;
     nds_send_fragment(p, 1);
     if (nds_out_at == nds_out_len) nds_receiving = 0;
+    if (nds_after_reply) { void (*f)(void) = nds_after_reply; nds_after_reply = NULL; f(); }          /* c25: state that changes once the reply is out (signing starts after it) */
     return 1;
 }
-static void nds_reset(void) { nds_extra_verb = NULL; nds_enabled = 1; nds_pings = nds_requests = nds_big_name_seen = nds_force_code = nds_garbage_reply = nds_stall = 0; nds_reply_chunk = 400; nds_receiving = 0; extra_function = nds_model; }
+static void nds_reset(void) { nds_extra_verb = NULL; nds_after_reply = NULL; nds_enabled = 1; nds_pings = nds_requests = nds_big_name_seen = nds_force_code = nds_garbage_reply = nds_stall = 0; nds_reply_chunk = 400; nds_receiving = 0; extra_function = nds_model; }
 static int expect_name(const char *ctx, const char *name, const char *want)
 {
     char out[PP_NDS_NAME_MAX]; int e = pp_nds_name_complete(ctx, name, out);

@@ -60,12 +60,19 @@ int main(void)
         restored[0].id=(struct np_identity){1000,7};strcpy(restored[0].profile,"/Windows/Profiles/u000003e8");
         assert(!call(&logon,&v,&q));
         struct np_identity id={1000,7};assert(!np_session_key(&router,id,out) && out[0]==0x11);
-        #define REKEY_Q() (q=(struct ciuki_network_logon){.version=1,.size=sizeof(q),.operation=CIUKI_NETWORK_LOGON_REKEY,.uid=1000,.length=64},memset(q.data,0x11,32),memset(q.data+32,0x22,32),&q)
+        #define REKEY_Q() (q=(struct ciuki_network_logon){.version=1,.size=sizeof(q),.operation=CIUKI_NETWORK_LOGON_REKEY,.uid=1000,.flags=CIUKI_NETWORK_REKEY_COMMIT,.length=64},memset(q.data,0x11,32),memset(q.data+32,0x22,32),&q)
         assert(call(&user,&v,REKEY_Q())==-EPERM && call(&logon,&v,REKEY_Q())==-EPERM);
         REKEY_Q();q.session=7;assert(call(&account,&v,&q)==-EPERM);
         REKEY_Q();q.uid=0;assert(call(&account,&v,&q)==-EINVAL);
         REKEY_Q();q.length=32;assert(call(&account,&v,&q)==-EINVAL);
         REKEY_Q();q.length=65;assert(call(&account,&v,&q)==-EINVAL);
+        REKEY_Q();q.flags=0;assert(call(&account,&v,&q)==-EINVAL);                                          /* c25: the phase is required */
+        REKEY_Q();q.flags=CIUKI_NETWORK_REKEY_ABANDON+1;assert(call(&account,&v,&q)==-EINVAL);
+        for(unsigned phase=CIUKI_NETWORK_REKEY_PREPARE;phase<=CIUKI_NETWORK_REKEY_ABANDON;phase++) {    /* every phase is ACCOUNT-only, never takes a session */
+            REKEY_Q();q.flags=phase;assert(call(&user,&v,&q)==-EPERM);
+            REKEY_Q();q.flags=phase;assert(call(&logon,&v,&q)==-EPERM);
+            REKEY_Q();q.flags=phase;q.session=7;assert(call(&account,&v,&q)==-EPERM);
+        }
         assert(!np_session_key(&router,id,out) && out[0]==0x11);                                          /* none of the refused calls changed the key */
         REKEY_Q();memset(q.data,0x77,32);assert(!call(&account,&v,&q) && !q.data[0] && !q.data[63]);       /* another old key: no live record matches, the key stays */
         assert(!np_session_key(&router,id,out) && out[0]==0x11);

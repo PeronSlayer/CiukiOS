@@ -54,6 +54,86 @@ static size_t pwl_read(struct vfs_table *t,const char *path,uint8_t *buf,size_t 
 }
 static bool contains(const uint8_t *p,size_t n,const char *needle)
 { size_t k=strlen(needle);for(size_t i=0;i+k<=n;i++)if(!memcmp(p+i,needle,k))return true;return false; }
+/* fx-pointprint c25: crash points of the journalled re-key on the real FAT volume. */
+static unsigned crash_attempt=200;
+static void pwl_file(struct vfs_table *t,uint32_t uid,enum pwl_kind kind,char path[64]){CHECK(!pwl_path(uid,path,64,kind,"C:"));(void)t;}
+static bool pwl_exists(struct vfs_table *t,uint32_t uid,enum pwl_kind kind)
+{ char p[64];pwl_file(t,uid,kind,p);int h=vfs_open(t,p,VFS_READ,VFS_DENY_NONE,0);if(h<0)return false;CHECK(!vfs_close(t,h));return true; }
+static void pwl_remove_all(struct vfs_table *t,uint32_t uid)
+{ char p[64];for(enum pwl_kind k=PWL_KIND_FILE;k<=PWL_KIND_JOURNAL;k++){pwl_file(t,uid,k,p);(void)vfs_delete(t,p);} }
+static void pwl_put(struct vfs_table *t,uint32_t uid,enum pwl_kind kind,const uint8_t *data,size_t n)
+{ char p[64];pwl_file(t,uid,kind,p);int h=vfs_open(t,p,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);CHECK(h>=0);size_t w=0;CHECK(!vfs_write(t,h,data,n,&w) && w==n);CHECK(!vfs_commit(t,h));CHECK(!vfs_close(t,h)); }
+/* one logon with key `fill`: read `resource` (GET, *error) or store `value` under it (SET, got unused), then log off */
+static int crash_logon(struct ciuki_security_profile profile,int fill,const char *resource,const char *value,char got[128])
+{
+    struct security_subject *s=profile_subject(profile);bind_key(s,crash_attempt++,fill);CHECK(!network_session_restore(&vfs,s));
+    int e=value ? cache_op(s,CIUKI_NETWORK_CACHE_SET,resource,value,0) : cache_op(s,CIUKI_NETWORK_CACHE_GET,resource,0,got);
+    profile_logoff(s);return e;
+}
+static void crash_points(struct vfs_table *t,struct ciuki_security_profile profile)
+{
+    uint8_t k1[32],k2[32],*cur=malloc(8192),*jr=malloc(8192),*after=malloc(8192);CHECK(cur && jr && after);memset(k1,0x61,32);memset(k2,0x62,32);
+    char got[128],pl[64],jl[64];size_t ncur,njr,nafter;pwl_file(t,1000,PWL_KIND_FILE,pl);pwl_file(t,1000,PWL_KIND_JOURNAL,jl);
+    #define FRESH() do{pwl_remove_all(t,1000);CHECK(!crash_logon(profile,0x61,"NWNP32\\A","alpha",0));CHECK(pwl_exists(t,1000,PWL_KIND_FILE) && !pwl_exists(t,1000,PWL_KIND_JOURNAL));}while(0)
+    /* no list: PREPARE writes no journal, COMMIT and ABANDON are quiet */
+    pwl_remove_all(t,1000);
+    CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2) && !pwl_exists(t,1000,PWL_KIND_JOURNAL) && !network_pwl_rekey(&vfs,1000,k1,k2) && !network_pwl_rekey_abandon(&vfs,1000));
+    CHECK(!pwl_exists(t,1000,PWL_KIND_FILE) && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    CHECK(network_pwl_rekey_prepare(&vfs,0,k1,k2)==-EINVAL && network_pwl_rekey_abandon(&vfs,0)==-EINVAL);
+    /* PREPARE only seals a copy under the new key: the list itself is byte for byte what it was */
+    FRESH();ncur=pwl_read(t,pl,cur,8192);
+    CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));njr=pwl_read(t,jl,jr,8192);nafter=pwl_read(t,pl,after,8192);
+    CHECK(njr==ncur && !memcmp(jr,"PWL2",4) && !contains(jr,njr,"alpha") && memcmp(jr,cur,ncur) && nafter==ncur && !memcmp(after,cur,ncur));
+    /* crash point 1: the password was not committed (key stays k1): the list opens, the stale journal is removed, the list is unchanged */
+    CHECK(!crash_logon(profile,0x61,"NWNP32\\A",0,got) && !strcmp(got,"alpha") && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    nafter=pwl_read(t,pl,after,8192);CHECK(nafter==ncur && !memcmp(after,cur,ncur));
+    /* crash point 2: the verifier was committed but COMMIT never came (key is k2): the journal becomes the list, once and for good */
+    FRESH();ncur=pwl_read(t,pl,cur,8192);CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));njr=pwl_read(t,jl,jr,8192);
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha") && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    nafter=pwl_read(t,pl,after,8192);CHECK(nafter==njr && !memcmp(after,jr,njr));
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha") && crash_logon(profile,0x61,"NWNP32\\A",0,got)==-ENOENT);
+    /* crash point 3: the whole change: PREPARE, COMMIT; the journal is retired, k2 reads, k1 does not */
+    FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2) && !network_pwl_rekey(&vfs,1000,k1,k2) && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    CHECK(!network_pwl_rekey(&vfs,1000,k1,k2) && !pwl_exists(t,1000,PWL_KIND_JOURNAL));                        /* a repeated COMMIT changes nothing */
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha") && crash_logon(profile,0x61,"NWNP32\\A",0,got)==-ENOENT);
+    /* crash point 4: COMMIT rewrote the list but did not retire the journal (key k2): the list opens, the journal is removed */
+    FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));njr=pwl_read(t,jl,jr,8192);CHECK(!network_pwl_rekey(&vfs,1000,k1,k2));pwl_put(t,1000,PWL_KIND_JOURNAL,jr,njr);
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha") && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    /* a live session's save between PREPARE and COMMIT is kept by COMMIT (the list is re-sealed from its current content, not from the journal) */
+    FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));CHECK(!crash_logon(profile,0x61,"NWNP32\\B","beta",0));   /* removes the journal as stale; also saves under k1 */
+    CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));
+    {   struct security_subject *s=profile_subject(profile);struct np_identity id=bind_key(s,crash_attempt++,0x61);CHECK(!network_session_restore(&vfs,s));
+        CHECK(!cache_op(s,CIUKI_NETWORK_CACHE_SET,"NWNP32\\C","gamma",0));                                    /* after PREPARE, before COMMIT */
+        {uint8_t live[32];CHECK(!network_pwl_rekey(&vfs,1000,k1,k2) && !np_session_key(vfs.network,id,live) && !memcmp(live,k2,32));}
+        CHECK(!cache_op(s,CIUKI_NETWORK_CACHE_GET,"NWNP32\\C",0,got) && !strcmp(got,"gamma"));profile_logoff(s); }
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha") && !crash_logon(profile,0x62,"NWNP32\\C",0,got) && !strcmp(got,"gamma") && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    /* ABANDON removes the journal and leaves the list */
+    FRESH();ncur=pwl_read(t,pl,cur,8192);CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2) && pwl_exists(t,1000,PWL_KIND_JOURNAL) && !network_pwl_rekey_abandon(&vfs,1000));
+    nafter=pwl_read(t,pl,after,8192);CHECK(!pwl_exists(t,1000,PWL_KIND_JOURNAL) && nafter==ncur && !memcmp(after,cur,ncur) && !network_pwl_rekey_abandon(&vfs,1000));
+    /* PREPARE twice: the second journal replaces the first (another new key) and is the one k3 would find */
+    {   uint8_t k3[32];memset(k3,0x63,32);FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2) && !network_pwl_rekey_prepare(&vfs,1000,k1,k3));
+        CHECK(crash_logon(profile,0x62,"NWNP32\\A",0,got)==-ENOENT && !pwl_exists(t,1000,PWL_KIND_JOURNAL));   /* k2 is nobody's: list and journal unreadable, journal removed */
+        CHECK(!crash_logon(profile,0x61,"NWNP32\\A",0,got));                                                  /* the list itself was never touched */ }
+    /* a stale temporary file of a write that stopped (PWL<uid>.NEW) is neither read nor in the way */
+    FRESH();{uint8_t junk[40];memset(junk,0xA5,sizeof(junk));pwl_put(t,1000,PWL_KIND_TEMP,junk,sizeof(junk));}
+    CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2) && !network_pwl_rekey(&vfs,1000,k1,k2) && !crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha"));
+    /* a torn journal (the second half of the sealed bytes is missing) with the verifier committed: the list is lost, nothing crashes, the next save works */
+    FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));njr=pwl_read(t,jl,jr,8192);pwl_put(t,1000,PWL_KIND_JOURNAL,jr,njr/2);
+    CHECK(crash_logon(profile,0x62,"NWNP32\\A",0,got)==-ENOENT && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\Z","zeta",0) && !crash_logon(profile,0x62,"NWNP32\\Z",0,got) && !strcmp(got,"zeta"));
+    /* a flipped bit in the journal, the same */
+    FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));njr=pwl_read(t,jl,jr,8192);jr[PWL_HEADER_BYTES+3]^=1;pwl_put(t,1000,PWL_KIND_JOURNAL,jr,njr);
+    CHECK(crash_logon(profile,0x62,"NWNP32\\A",0,got)==-ENOENT && !pwl_exists(t,1000,PWL_KIND_JOURNAL));
+    /* a journal and no list at all (the list file was lost) under the committed key: recovered */
+    FRESH();CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2));{char p[64];pwl_file(t,1000,PWL_KIND_FILE,p);CHECK(!vfs_delete(t,p));}
+    CHECK(!crash_logon(profile,0x62,"NWNP32\\A",0,got) && !strcmp(got,"alpha"));
+    /* another user's files are never touched: uid 1001 keeps its list and journal */
+    FRESH();{uint8_t other[16];memset(other,7,sizeof(other));pwl_put(t,1001,PWL_KIND_FILE,other,sizeof(other));pwl_put(t,1001,PWL_KIND_JOURNAL,other,sizeof(other));}
+    CHECK(!network_pwl_rekey_prepare(&vfs,1000,k1,k2) && !network_pwl_rekey(&vfs,1000,k1,k2) && !network_pwl_rekey_abandon(&vfs,1000));
+    CHECK(pwl_exists(t,1001,PWL_KIND_FILE) && pwl_exists(t,1001,PWL_KIND_JOURNAL));pwl_remove_all(t,1001);
+    #undef FRESH
+    pwl_remove_all(t,1000);free(cur);free(jr);free(after);(void)njr;
+}
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();
@@ -176,6 +256,7 @@ int main(void)
             CHECK(!network_pwl_rekey(&vfs,1001,k33,k44));                           /* a user without a stored list: nothing to do */
             CHECK(network_pwl_rekey(&vfs,0,k33,k44)==-EINVAL);
         }
+        crash_points(t,profile);                                                                        /* fx-pointprint c25 */
         free(a);free(b);
     }
     vfs_table_destroy(t);free(t);

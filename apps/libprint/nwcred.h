@@ -56,6 +56,20 @@ int cp_nwcred_find(const char *dir, const char *server, struct cp_nwcred *out);
 /* Adds or replaces the entry of the server: 0, -ENOSPC (the list is full), -EINVAL, -errno. */
 int cp_nwcred_save(const char *dir, const struct cp_nwcred *);
 int cp_nwcred_forget(const char *dir, const char *server);          /* 0 or -ENOENT */
+/* Round c25 (Microsoft Service for NetWare Directory Services): the credential of an NDS tree. An NDS password cannot be kept in the bindery's stored form (the NDS login hash is shuffled with a
+ * pseudo object ID the server draws for every login), so the list keeps what Windows 98's password list keeps for any network password: the user name and the password, in the same
+ * sealed list (the kernel's per-logon list of the user: nothing readable without that logon, wiped at logoff). One entry per tree, resource "NWNP32\\NDS\\<TREE>", the NDS user name
+ * (complete or relative to the name context) in the user field and the password in the password field. CP_NWCRED_SESSION keeps the entry for this logon only, as above. */
+#define CP_NWCRED_NDS_PREFIX "NWNP32\\NDS\\"
+struct cp_ndscred {
+    char tree[CP_NWCRED_NAME];                 /* upper-case */
+    char user[CP_NWCRED_KERNEL_FIELD];
+    char password[CP_NWCRED_KERNEL_FIELD];
+    uint32_t flags;                            /* CP_NWCRED_SESSION when saving */
+};
+int cp_nwcred_find_nds(const char *dir, const char *tree, struct cp_ndscred *out);     /* 0 and the record, -ENOENT, -EIO (a damaged entry), -EINVAL; `out` is cleared on a failure */
+int cp_nwcred_save_nds(const char *dir, const struct cp_ndscred *);                    /* 0, -ENOSPC, -EINVAL, -errno */
+int cp_nwcred_forget_nds(const char *dir, const char *tree);                           /* 0 or -ENOENT */
 /* Wanted records: add (per server; 1 when the record is new or moved to another printer, 0 when it was already there, -errno), list, remove. cp_nwwant_list returns the count (>= 0) or -errno. */
 int cp_nwwant_add(const char *dir, const char *server, uint32_t printer);
 int cp_nwwant_list(const char *dir, struct cp_nwwant out[CP_NWWANT_MAX]);

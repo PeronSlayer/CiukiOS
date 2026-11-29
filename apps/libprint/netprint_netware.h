@@ -23,6 +23,7 @@
 #include "netprint_order.h"
 #include "nwcred.h"
 #include "pointprint_ncp_ipx.h"
+#include "pointprint_nds_conn.h"
 
 #define CP_NETWARE_SLOTS 4u
 #define CP_NETWARE_BASE 0x40000000
@@ -48,12 +49,24 @@ struct cp_netware_env {
     int (*cache_path)(void *ctx, char *out, size_t cap);
     /* A queue needs a credential the user has not given (or the cached one was refused): the worker records it and tells the user (once per server). */
     void (*need_password)(void *ctx, const char *server, const char *target);
+    /* Round c25: Microsoft Service for NetWare Directory Services (netprint_nds.h). All three are needed for an NDS logon; with any of them NULL, or no preferred tree, a NetWare 4.x server is
+     * reached through its bindery emulation as before. random: cryptographic entropy (the kernel pool); 0 or a negative errno. nds_config: 0 and the preferred tree and name context,
+     * -ENOENT when Service for NDS is not set up. nds_credentials: like `credentials` for a tree (0 with the NDS user name, at most 127 characters, and the password; -ENOENT: the user's cache
+     * decides; another negative errno ends the open with that error); may be NULL. */
+    int (*random)(void *ctx, void *buf, size_t n);
+    int (*nds_config)(void *ctx, struct pp_nds_config *out);
+    int (*nds_credentials)(void *ctx, const char *tree, char *user, size_t user_cap, char *password, size_t password_cap);
 };
 /* Continuation 21 (Enter Network Password for NetWare): connects as the user would at the prompt and checks the credential: SAP lookup of `server`, connection,
  * negotiation, bindery login of `user` with `password` (user "GUEST" with an empty password is the guest choice), logout. On 0 *out holds what the cache keeps
  * (nwcred.h; the stored form, never the password) and, when the server says the password has expired, the login still counts. -ENOENT: no such server
  * (no SAP answer), -EACCES: refused, the other errnos are the transport's. The caller's buffers are the caller's to wipe; `out` is cleared on a failure. */
 int cp_netware_verify(const struct cp_netware_env *, const char *server, const char *user, const char *password, struct cp_nwcred *out);
+/* Round c25 (Enter Network Password for an NDS tree): the same check through Microsoft Service for NDS: SAP lookup of `server` (the NDS tree name is also found by its SAP type 0x0278 when it is
+ * the preferred tree), connection, negotiation, the directory's own logon (pp_nds_logon: password login and authentication of the connection), logout. -ENOTSUP before anything is sent when
+ * Service for NDS is not set up or the server is not a directory server of the preferred tree (the caller uses cp_netware_verify); -EACCES for a refused user or password (an unknown user
+ * included); -ENOENT: no such server; the transport's errors. On 0 *out holds the entry the password list keeps (tree, the user name as typed, the password); cleared on a failure. */
+int cp_netware_verify_nds(const struct cp_netware_env *, const char *server, const char *user, const char *password, struct cp_ndscred *out);
 /* The NetWare half alone. The environment must outlive the backend. */
 const struct cp_net_backend *cp_netware_backend(const struct cp_netware_env *);
 /* The chain described above; `first` may be NULL (host builds without an SMB redirector: NetWare only). */

@@ -26,6 +26,11 @@ class PrintingTests(unittest.TestCase):
                 sources += ["apps/libprint/nwcred.c", "apps/libprint/netprint_netware.c", "apps/libprint/netprint_order.c",
                             "apps/libprint/pointprint_ncp.c", "apps/libprint/pointprint_ncp_ipx.c", "apps/libprint/pointprint_ncp_login.c",
                             "apps/libprint/pointprint_ncp_sign.c", "apps/libprint/pointprint_ipx_sock.c"]   # continuation 21: Enter Network Password for NetWare
+                sources += ["apps/libprint/netprint_nds.c", "apps/libprint/pointprint_nds.c", "apps/libprint/pointprint_nds_conn.c", "apps/libprint/pointprint_nds_login.c",
+                            "apps/libprint/pointprint_nds_auth.c"]   # fx-pointprint c25: Service for NDS behind the NetWare provider
+                sources += ["third_party/bearssl/src/" + n for n in ("int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c",
+                    "int/i31_iszero.c", "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c",
+                    "int/i31_sub.c", "int/i31_tmont.c", "int/i32_div32.c", "int/i31_moddiv.c", "codec/dec32be.c", "codec/enc32be.c", "codec/ccopy.c")]
                 sources += ["apps/libprint/pointprint_kwaj.c"] + ["sdk/win32/lz32/mspack/" + name + ".c" for name in
                             ("kwajd", "lzssd", "mszipd")]
                 sources += ["sdk/win32/lz32/mspack/lzxd.c"] + ["sdk/libzip/" + name + ".c" for name in
@@ -40,6 +45,7 @@ class PrintingTests(unittest.TestCase):
             if ui:
                 flags += ["-I", str(ROOT / "sdk/win32/include")]
                 flags += ["-DHAVE_INTTYPES_H=1", "-I", str(ROOT / "sdk/win32/lz32/mspack")]
+                flags += ["-I", str(ROOT / "third_party/bearssl/inc"), "-I", str(ROOT / "third_party/bearssl/src"), "-Wno-sign-compare", "-Wno-implicit-fallthrough"]
             env = dict(os.environ, TMPDIR=scratch)
             if ui:
                 env.setdefault('CIUKI_PR_FRAMES', str(Path(scratch)/'frames'))

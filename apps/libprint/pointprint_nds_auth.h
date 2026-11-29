@@ -61,6 +61,11 @@ int pp_nds_begin_auth_parse(const uint8_t *reply, size_t n, const uint8_t *serve
  * the 8 bytes of the login, rnd the entropy (4 + 3 * modulus bytes + 4 bytes). Returns the length or a negative errno. */
 int pp_nds_finish_auth_message(const uint8_t *user_public, size_t user_public_len, const uint8_t *user_private, size_t user_private_len, const uint8_t authid[4],
                                const uint8_t logindata[8], const uint8_t *login_name, size_t login_name_len, const uint8_t *rnd, size_t rnd_len, uint8_t *out, size_t cap);
+/* The same with the signature key of a signing connection (c25): `signbuf` is what ncpfs' NWDSAuthenticateConn puts in front of the identity when the connection signs (SIGNATURES, conn->sign_wanted):
+ * the 8-byte signing root wrapped for the server with rsa_crypt (pp_nds_wrap), or empty (NULL, 0). */
+int pp_nds_finish_auth_message_sk(const uint8_t *user_public, size_t user_public_len, const uint8_t *user_private, size_t user_private_len, const uint8_t authid[4],
+                                  const uint8_t logindata[8], const uint8_t *login_name, size_t login_name_len, const uint8_t *rnd, size_t rnd_len,
+                                  const uint8_t *signbuf, size_t signbuf_len, uint8_t *out, size_t cap);
 /* Bytes of entropy pp_nds_finish_auth_message wants for a modulus of that many bytes (0 on a bad key). */
 size_t pp_nds_finish_auth_entropy(const uint8_t *user_public, size_t user_public_len);
 #endif

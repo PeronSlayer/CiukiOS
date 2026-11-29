@@ -39,7 +39,7 @@ static int env_cache(void *ctx, char *out, size_t cap)
 { (void)ctx; if (!cache_enabled || strlen(cache_dir) >= cap) return -ENOENT; strcpy(out, cache_dir); return 0; }
 static void env_need(void *ctx, const char *server, const char *target)
 { (void)ctx; need_calls++; snprintf(need_server, sizeof(need_server), "%s", server); snprintf(need_target, sizeof(need_target), "%s", target); }
-static const struct cp_netware_env env = { NULL, env_open, env_close, env_credentials, NULL, 0, 0, 0, 0, env_cache, env_need };
+static const struct cp_netware_env env = { .ipx_open = env_open, .ipx_close = env_close, .credentials = env_credentials, .cache_path = env_cache, .need_password = env_need };   /* (c25: no Service for NDS) */
 static void reset(void)
 {
     world_reset(); ipx_opened = ipx_closed = credential_asked = need_calls = 0; credential_mode = 4; ipx_open_error = 0; last_login_name[0] = 0;

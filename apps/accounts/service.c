@@ -342,6 +342,12 @@ static int skip_occupied_roots(struct acct_service *s, const struct acct_request
     return -ENOSPC;
 }
 static void rekey_clear(struct acct_service *s) { acct_wipe(&s->rekey,sizeof(s->rekey)); }
+/* fx-pointprint c25: the journalled re-key (see adapter.h). The hook is best effort in every phase. */
+static void rekey_phase(struct acct_service *s,unsigned phase)
+{
+    if(s->rekey.pending && s->store.kernel.network_rekey)
+        (void)s->store.kernel.network_rekey(s->store.kernel.ctx,s->rekey.uid,phase,s->rekey.old_key,s->rekey.new_key);
+}
 static int commit_mutation(struct acct_service *s, struct acct_job *job)
 {
     struct acct_db *next=s->mutation;
@@ -353,9 +359,9 @@ static int commit_mutation(struct acct_service *s, struct acct_job *job)
     if(e==-EAGAIN) return e;
     if(!e) e=acct_publish_db(s,next);
     else if(e!=-ESRCH && e!=-ECANCELED) { s->available=0; s->faulted=1; }
-    /* fx-pointprint c24: the new password is committed: the stored password list follows it. Best effort (see the hook); never a reason to fail the change. */
-    if(!e && s->rekey.pending && s->store.kernel.network_rekey)
-        (void)s->store.kernel.network_rekey(s->store.kernel.ctx,s->rekey.uid,s->rekey.old_key,s->rekey.new_key);
+    /* fx-pointprint c24/c25: the new password is committed: the stored password list follows it (COMMIT). A failed commit sends nothing: the journal PREPARE
+     * wrote stays, and the next logon decides by its key whether the verifier was written (the journal is then the list) or not (the journal is stale). */
+    if(!e) rekey_phase(s,ACCT_REKEY_COMMIT);
     rekey_clear(s);
     acct_wipe(next,sizeof(*next)); s->store.kernel.deallocate(s->store.kernel.ctx,next,sizeof(*next));
     s->mutation=NULL;
@@ -455,6 +461,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
             e=acct_set_password(s,r,q->password);
             if(!e && !ke && !acct_pwl_key(q->password,r,s->rekey.new_key)) {
                 memcpy(s->rekey.old_key,old_key,32); s->rekey.uid=r->uid; s->rekey.pending=1;
+                rekey_phase(s,ACCT_REKEY_PREPARE);   /* c25: before the verifier is written: the list sealed under the new key is journalled first */
             }
             acct_wipe(old_key,sizeof(old_key)); acct_wipe(&before,sizeof(before));
         }
@@ -512,6 +519,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         s->mutation=next;
         return commit_mutation(s,job);
     }
+    rekey_phase(s,ACCT_REKEY_ABANDON);               /* c25: dropped before the verifier was written: the journal goes */
     rekey_clear(s);
     acct_wipe(next,sizeof(*next)); k->deallocate(k->ctx,next,sizeof(*next)); return e;
 }

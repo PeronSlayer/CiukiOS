@@ -38,13 +38,15 @@ static void hexdump(const char *name, const uint8_t *p, size_t n) { printf("%s "
 static uint8_t m_authid[4] = { 0xa1, 0xb2, 0xc3, 0xd4 }, m_logindata[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 static uint32_t m_entry = 0x0100000au; static uint8_t m_seed[4]; static unsigned m_begins, m_finishes, m_tamper_begin, m_wrong_user_key; static int32_t m_finish_result; 
 static uint8_t m_login_name[64]; static size_t m_login_name_n;
+static uint8_t m_signbuf[1024]; static size_t m_signbuf_n;
+static size_t m_sig_bytes = 64;                       /* c25: the size of the server key the signed block is made for (56 with the 448-bit key of the login tests) */
 static int model_begin(const uint8_t *m, size_t n, uint8_t *out, size_t *out_len, int32_t *code)
 {
     assert(n == 12 && rd(m) == 0);                                                                       /* version 0 */
     /* the id is big endian on the wire */
     assert(m[4] == (m_entry >> 24) && m[7] == (m_entry & 255));
     memcpy(m_seed, m + 8, 4); m_begins++;
-    const size_t n1 = 64;
+    const size_t n1 = m_sig_bytes;
     uint8_t plain[64], sig[64], temp[8] = {0}, blk[16], h5[5] = {0};
     memset(plain, 0, sizeof(plain));
     for (unsigned i = 1; i < 40; i++) plain[i] = (uint8_t)(i * 37 + 11);                                  /* data and the session key material */
@@ -52,6 +54,7 @@ static int model_begin(const uint8_t *m, size_t n, uint8_t *out, size_t *out_len
     uint8_t h[8] = {0}; pp_nds_hash1(h, 5, plain + 1, 39); memcpy(plain + 40, h, 5);                       /* the hashes of the structure */
     uint8_t h2[2] = {0}; pp_nds_hash1(h2, 2, plain, 45); memcpy(plain + 45, h2, 2);
     for (unsigned i = 47; i < 56; i++) plain[i] = (uint8_t)(i * 5);
+    if (n1 < 64) plain[n1 - 1] = 0;                                                                         /* below the (smaller) modulus */
     struct pp_nds_key sk; assert(!pp_nds_key_parse(srv_priv, srv_priv_n, &sk));
     assert(!rsa_private_crt(plain, n1, &sk, sig, n1));
     if (m_tamper_begin == 1) sig[10] ^= 1;                                                                 /* a server that does not hold the private key */
@@ -73,8 +76,13 @@ static int model_finish(const uint8_t *m, size_t n, int32_t *code)
     m_finishes++;
     *code = -669;
     const uint8_t *p = m; size_t left = n;
-    if (left < 12 || rd(p) != 0 || rd(p + 4) != 0) return 1;                                              /* version 0, no signature key */
-    uint32_t ll = rd(p + 8); p += 12; left -= 12;
+    if (left < 12 || rd(p) != 0) return 1;                                                                /* version 0 */
+    uint32_t sl = rd(p + 4);                                                                              /* c25: the signature key (rsa_crypt of the signing root), empty when the connection does not sign */
+    if (sl > sizeof(m_signbuf) || sl > left - 12) return 1;
+    m_signbuf_n = sl; memcpy(m_signbuf, p + 8, sl);
+    p += 8 + sl; left -= 8 + sl;
+    if (left < 4) return 1;
+    uint32_t ll = rd(p); p += 4; left -= 4;
     if (ll > left || ll < 22) return 1;
     const uint8_t *login = p;
     if (rd(login) != 1 || rd16(login + 4) != 6 || memcmp(login + 6, m_logindata, 8) || rd16(login + 18) != 0 || rd16(login + 20) != ll - 22) return 1;
@@ -176,6 +184,16 @@ int main(int argc, char **argv)
     { int fe = pp_nds_request(&c, PP_NDS_VERB_FINISH_AUTH, finish, (size_t)fl, reply, sizeof(reply), &got, &code);
       assert(!fe && !code && !got && m_finishes == 1 && m_finish_result == 0); }
     assert(m_login_name_n == sizeof(name) && !memcmp(m_login_name, name, sizeof(m_login_name) < m_login_name_n ? sizeof(m_login_name) : m_login_name_n));
+    assert(m_signbuf_n == 0);                                                                         /* c25: without signing the key field is empty */
+    /* c25: the signature key of a signing connection travels in front of the identity, any bytes up to 1024; the same request otherwise */
+    { uint8_t sk[40], sf[1300]; for (unsigned i = 0; i < sizeof(sk); i++) sk[i] = (uint8_t)(i * 7 + 1);
+      int l3 = pp_nds_finish_auth_message_sk(usr_pub, usr_pub_n, usr_priv, usr_priv_n, authid, m_logindata, name, sizeof(name), rnd, need, sk, sizeof(sk), sf, sizeof(sf));
+      assert(l3 == fl + (int)sizeof(sk) && !memcmp(sf, finish, 4) && rd(sf + 4) == sizeof(sk) && !memcmp(sf + 8, sk, sizeof(sk)) && !memcmp(sf + 8 + sizeof(sk), finish + 8, (size_t)fl - 8));
+      assert(!pp_nds_request(&c, PP_NDS_VERB_FINISH_AUTH, sf, (size_t)l3, reply, sizeof(reply), &got, &code) && !code && m_signbuf_n == sizeof(sk) && !memcmp(m_signbuf, sk, sizeof(sk)));
+      assert(pp_nds_finish_auth_message_sk(usr_pub, usr_pub_n, usr_priv, usr_priv_n, authid, m_logindata, name, sizeof(name), rnd, need, NULL, 4, sf, sizeof(sf)) == -EINVAL);
+      assert(pp_nds_finish_auth_message_sk(usr_pub, usr_pub_n, usr_priv, usr_priv_n, authid, m_logindata, name, sizeof(name), rnd, need, sk, 1025, sf, sizeof(sf)) == -EINVAL);
+      assert(pp_nds_finish_auth_message_sk(usr_pub, usr_pub_n, usr_priv, usr_priv_n, authid, m_logindata, name, sizeof(name), rnd, need, sk, sizeof(sk), sf, (size_t)l3 - 1) == -ENOSPC);
+      m_signbuf_n = 0; m_finishes--; }
     /* the proof is the user's: a changed byte anywhere in the identity or the proof, the wrong authentication id, other login data, another user's key: the directory says failed authentication */
     for (size_t i = 12; i < (size_t)fl; i++) { uint8_t t[1100]; memcpy(t, finish, (size_t)fl); t[i] ^= 1; int fe = pp_nds_request(&c, PP_NDS_VERB_FINISH_AUTH, t, (size_t)fl, reply, sizeof(reply), &got, &code); assert(fe == -EACCES && code == -669); }
     { uint8_t other[4] = { 0, 0, 0, 0 }; int l2 = pp_nds_finish_auth_message(usr_pub, usr_pub_n, usr_priv, usr_priv_n, other, m_logindata, name, sizeof(name), rnd, need, finish, sizeof(finish));

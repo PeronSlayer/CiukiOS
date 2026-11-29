@@ -3,12 +3,17 @@
 #include "netprint_netware.h"
 #include "pointprint_ipx_sock.h"
 #include "pointprint_ncp_login.h"
+#include "netprint_nds.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
+#if defined(__i386__)
+#include <ciuki/entropy.h>
+#endif
 
 struct nw_slot {
     int used;
@@ -19,6 +24,8 @@ struct nw_slot {
     uint32_t queue_id, job, offset;
     uint8_t handle[6];
     unsigned job_open, logged_in;
+    unsigned nds;                     /* round c25: the connection is authenticated to the NDS tree (not just logged in to the bindery) */
+    struct pp_nds_config nds_cfg;     /* ... and this is the name context its queue names resolve in */
 };
 static struct nw_slot slots[CP_NETWARE_SLOTS];
 static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;     /* the async adapter opens connections from several threads */
@@ -90,6 +97,12 @@ static struct nw_slot *slot_take(void)
     pthread_mutex_unlock(&slot_lock);
     return s;
 }
+/* Service for NDS is in use: all three hooks and a preferred tree. */
+static int nds_configured(const struct cp_netware_env *env, struct pp_nds_config *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    return env->random && env->nds_config && !env->nds_config(env->ctx, cfg) && *cfg->tree;
+}
 /* IPX endpoint, SAP lookup of the server by name, NCP connection, negotiation. `no_server` is set when no NetWare server of that name is reachable
  * (no IPX stack, no SAP answer): the provider chain then lets the other provider try. */
 static int nw_connect(struct nw_slot *s, const struct cp_netware_env *env, const char *server, int *no_server)
@@ -102,10 +115,48 @@ static int nw_connect(struct nw_slot *s, const struct cp_netware_env *env, const
     struct pp_sap_server found;
     e = pp_sap_find(&s->ops, PP_SAP_FILE_SERVER, server, env->sap_attempts ? env->sap_attempts : CP_NETWARE_SAP_ATTEMPTS,
                     env->sap_timeout_ms ? env->sap_timeout_ms : CP_NETWARE_SAP_TIMEOUT_MS, &found);
+    if (e == -ENOENT) {
+        /* Service for NDS: a name that is the preferred tree is found by the SAP type 0x0278 of the tree's directory servers (the nearest one answers) */
+        struct pp_nds_config cfg;
+        if (nds_configured(env, &cfg) && !strcasecmp(cfg.tree, server))
+            e = pp_sap_find_tree(&s->ops, cfg.tree, env->sap_attempts ? env->sap_attempts : CP_NETWARE_SAP_ATTEMPTS,
+                                 env->sap_timeout_ms ? env->sap_timeout_ms : CP_NETWARE_SAP_TIMEOUT_MS, &found);
+    }
     if (e == -ENOENT && no_server) *no_server = 1;
     if (!e) e = pp_ncpc_open(&s->c, &s->ops, &found.address, env->ncp_retries ? env->ncp_retries : CP_NETWARE_NCP_RETRIES,
                                   env->ncp_timeout_ms ? env->ncp_timeout_ms : CP_NETWARE_NCP_TIMEOUT_MS);
     if (!e) { int signing = 0; e = pp_ncpc_negotiate(&s->c, &signing); }
+    return e;
+}
+/* Round c25: the NDS logon of the user the open is for, when Service for NDS is in use and the server is a directory server of the preferred tree. *used is 1 when this decided the login
+ * (the connection is authenticated to the tree, or the credential was refused or could not be tried: *needed / the error say which) and 0 when the bindery path is to run: Service for NDS
+ * is not set up, the server is bindery-only or of another tree, the user has no NDS credential (the bindery path asks for one), or the tree does not know the user (a bindery user). */
+static int nw_login_nds(struct nw_slot *s, const struct cp_netware_env *env, int *needed, int *used)
+{
+    struct pp_nds_config cfg; char tree[PP_NDS_TREE_MAX + 1], dir[256];
+    *used = 0;
+    if (!nds_configured(env, &cfg)) return 0;
+    if (pp_nds_ping(&s->c, tree) || strcasecmp(tree, cfg.tree)) return 0;
+    struct cp_ndscred *cred = calloc(1, sizeof(*cred)); uint8_t *ent = malloc(PP_NDS_LOGON_ENTROPY); struct pp_nds_logon_result *res = calloc(1, sizeof(*res));
+    int e = cred && ent && res ? 0 : -ENOMEM, take = 0;
+    if (!e) {
+        int have = env->nds_credentials ? env->nds_credentials(env->ctx, cfg.tree, cred->user, sizeof(cred->user), cred->password, sizeof(cred->password)) : -ENOENT;
+        if (have == -ENOENT) have = env->cache_path && !env->cache_path(env->ctx, dir, sizeof(dir)) ? cp_nwcred_find_nds(dir, cfg.tree, cred) : -ENOENT;
+        if (have == -ENOENT || have == -EIO) take = 0;                               /* nothing (usable) kept for this tree: the bindery path decides whether to ask */
+        else if (have) { e = have; *used = 1; }
+        else take = 1;
+    }
+    if (!e && take) {
+        int32_t code = 0;
+        e = env->random(env->ctx, ent, PP_NDS_LOGON_ENTROPY);
+        if (!e) e = pp_nds_logon(&s->c, &cfg, cred->user, cred->password, ent, PP_NDS_LOGON_ENTROPY, res, &code);
+        if (!e) { s->nds = 1; s->nds_cfg = cfg; s->logged_in = 1; *used = 1; }
+        else if (e == -ENOENT) e = 0;                                                  /* the tree has no such user: try the bindery */
+        else { *used = 1; if (e == -EACCES) *needed = 1; }
+    }
+    if (cred) { memset(cred, 0, sizeof(*cred)); free(cred); }
+    if (ent) { memset(ent, 0, PP_NDS_LOGON_ENTROPY); free(ent); }
+    if (res) { memset(res, 0, sizeof(*res)); free(res); }
     return e;
 }
 /* The login of the user the open is for. The order is the one of the header comment; the result is 0 or an errno with `needed` set when only the user can
@@ -114,6 +165,8 @@ static int nw_login(struct nw_slot *s, const struct cp_netware_env *env, const c
 {
     char user[PP_NCP_LOGIN_NAME + 1], password[PP_NW_PASSWORD + 1], dir[256];
     memset(user, 0, sizeof(user)); memset(password, 0, sizeof(password));
+    int nds_used = 0, nds_e = nw_login_nds(s, env, needed, &nds_used);
+    if (nds_used) return nds_e;                                  /* round c25: decided by the directory */
     int have = env->credentials ? env->credentials(env->ctx, server, user, sizeof(user), password, sizeof(password)) : -ENOENT;
     int e = 0, expired = 0;
     if (have == 0) {
@@ -147,7 +200,14 @@ static int nw_open_ex(void *ctx, const char *target, int *no_server)
     int e = nw_connect(s, env, server, no_server);
     if (!e) e = nw_login(s, env, server, &needed);
     uint8_t body[PP_NCPC_BODY], reply[PP_NCP_JOB_REPLY + 64];
-    if (!e) {                                              /* the queue, by name */
+    int queue_known = 0;
+    if (!e && s->nds) {                                    /* round c25: an NDS connection names the queue as an NDS object in the name context first */
+        char complete[PP_NDS_NAME_MAX]; struct pp_nds_entry entry; int32_t code = 0;
+        if (!pp_nds_name_complete(s->nds_cfg.context, queue, complete) && !pp_nds_resolve(&s->c, complete, &entry, &code) && entry.kind == PP_NDS_REPLY_LOCAL_ENTRY) {
+            s->queue_id = entry.id; queue_known = 1;
+        }
+    }
+    if (!e && !queue_known) {                              /* the queue, by name (bindery) */
         int len = pp_ncp_get_object_id(body, sizeof(body), PP_NCP_PQUEUE, queue);
         int got = len < 0 ? len : pp_ncpc_call(&s->c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
         struct pp_ncp_object object;
@@ -198,6 +258,39 @@ int cp_netware_verify(const struct cp_netware_env *env, const char *server, cons
     memset(&r, 0, sizeof(r));
     release(s, env, 1);
     if (e == -ENOENT && !no_server) return -EACCES;        /* an unknown user name is a refused credential */
+    if (e) memset(out, 0, sizeof(*out));
+    return e == -EIO ? -EACCES : e;
+}
+int cp_netware_verify_nds(const struct cp_netware_env *env, const char *server, const char *user, const char *password, struct cp_ndscred *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!env || !env->ipx_open || !out || !server || !user || !password) return -EINVAL;
+    struct pp_nds_config cfg;
+    if (!nds_configured(env, &cfg)) return -ENOTSUP;                         /* nothing is sent: Service for NDS is not set up */
+    size_t sl = strnlen(server, PP_NCP_LOGIN_NAME + 1), ul = strnlen(user, sizeof(out->user));
+    if (!sl || sl > PP_NCP_LOGIN_NAME || !ul || ul >= sizeof(out->user) || strnlen(password, sizeof(out->password)) >= sizeof(out->password)) return -EINVAL;
+    struct nw_slot *s = slot_take();
+    if (!s) return -EBUSY;
+    int no_server = 0;
+    int e = nw_connect(s, env, server, &no_server);
+    char tree[PP_NDS_TREE_MAX + 1];
+    uint8_t *ent = NULL; struct pp_nds_logon_result *res = NULL;
+    if (!e && (pp_nds_ping(&s->c, tree) || strcasecmp(tree, cfg.tree))) e = -ENOTSUP;     /* a bindery-only server, or another tree */
+    if (!e) { ent = malloc(PP_NDS_LOGON_ENTROPY); res = calloc(1, sizeof(*res)); if (!ent || !res) e = -ENOMEM; }
+    if (!e) e = env->random(env->ctx, ent, PP_NDS_LOGON_ENTROPY);
+    int32_t code = 0;
+    if (!e) e = pp_nds_logon(&s->c, &cfg, user, password, ent, PP_NDS_LOGON_ENTROPY, res, &code);
+    if (!e) {
+        s->logged_in = 1;
+        snprintf(out->tree, sizeof(out->tree), "%s", cfg.tree);
+        for (char *c = out->tree; *c; c++) if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+        snprintf(out->user, sizeof(out->user), "%s", user);
+        snprintf(out->password, sizeof(out->password), "%s", password);
+    }
+    if (ent) { memset(ent, 0, PP_NDS_LOGON_ENTROPY); free(ent); }
+    if (res) { memset(res, 0, sizeof(*res)); free(res); }
+    release(s, env, 1);
+    if (e == -ENOENT && !no_server) e = -EACCES;                             /* an unknown user is a refused credential */
     if (e) memset(out, 0, sizeof(*out));
     return e == -EIO ? -EACCES : e;
 }
@@ -349,7 +442,28 @@ void cp_netware_native_stop(void) { __atomic_store_n(&native_stopping, 1, __ATOM
 static int native_poll(void *ctx) { (void)ctx; return __atomic_load_n(&native_stopping, __ATOMIC_SEQ_CST) ? -ECANCELED : 0; }
 static int native_cache_path(void *ctx, char *out, size_t cap)
 { (void)ctx; return cp_nwcred_dir(out, cap) ? 0 : -ENOENT; }
-static struct cp_netware_env native_env = { NULL, native_open, native_close, NULL, native_poll, 0, 0, 0, 0, native_cache_path, NULL };
+/* Round c25: Service for NDS on the production environment: the settings from HKLM through the registry broker (netprint_nds.h), entropy from the kernel pool. */
+static int native_random(void *ctx, void *buf, size_t n)
+{
+    (void)ctx;
+    uint8_t *p = buf;
+    while (n) {
+        size_t k = n > 256 ? 256 : n;
+#if defined(__i386__)
+        if (getentropy(p, k)) return errno ? -errno : -EIO;
+#else
+        FILE *f = fopen("/dev/urandom", "rb");
+        if (!f) return -errno;
+        size_t got = fread(p, 1, k, f); fclose(f);
+        if (got != k) return -EIO;
+#endif
+        p += k; n -= k;
+    }
+    return 0;
+}
+static int native_nds_config(void *ctx, struct pp_nds_config *out) { (void)ctx; return cp_nds_config_read(cp_provider_order_native(), out); }
+static struct cp_netware_env native_env = { .ipx_open = native_open, .ipx_close = native_close, .poll = native_poll, .cache_path = native_cache_path,
+                                            .random = native_random, .nds_config = native_nds_config };
 const struct cp_netware_env *cp_netware_native_env(void) { return &native_env; }
 void cp_netware_native_need_password(void (*need)(void *ctx, const char *server, const char *target), void *ctx)
 { native_env.need_password = need; native_env.ctx = ctx; }

@@ -98,14 +98,16 @@ static int native_control(unsigned op, const char *resource, unsigned flags, cha
 static int native_control(unsigned op, const char *resource, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
 { (void)op; (void)resource; (void)flags; (void)user; (void)password; return -ENOSYS; }      /* host fixtures install cp_nwcred_backend */
 #endif
-static int control(unsigned op, const char *server, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
+static int control_at(const char *prefix, unsigned op, const char *server, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
 {
-    char resource[sizeof(CRED_PREFIX) + CP_NWCRED_NAME], up[CP_NWCRED_NAME];
+    char resource[sizeof(CP_NWCRED_NDS_PREFIX) + CP_NWCRED_NAME], up[CP_NWCRED_NAME];
     upper(up, server);
-    snprintf(resource, sizeof(resource), "%s%s", CRED_PREFIX, up);
+    snprintf(resource, sizeof(resource), "%s%s", prefix, up);
     int e = (control_fn ? control_fn : native_control)(op, resource, flags, user, password);
     return e;
 }
+static int control(unsigned op, const char *server, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
+{ return control_at(CRED_PREFIX, op, server, flags, user, password); }
 static int hex_get(const char *s, size_t n, uint8_t *out, size_t bytes)
 {
     if (n != bytes * 2) return -1;
@@ -162,6 +164,57 @@ int cp_nwcred_forget(const char *dir, const char *server)
     if (!dir || *dir != '/' || !name_ok(server)) return -EINVAL;
     char user[CP_NWCRED_KERNEL_FIELD] = "", pw[CP_NWCRED_KERNEL_FIELD] = "";
     return control(CP_NWC_REMOVE, server, 0, user, pw);
+}
+/* ---- the NDS credentials (round c25) ---- */
+static int nds_text_ok(const char *s, size_t cap)
+{
+    size_t n = s ? strnlen(s, cap) : cap;
+    if (n >= cap) return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 32 || (unsigned char)s[i] == 127) return 0;
+    return 1;
+}
+int cp_nwcred_find_nds(const char *dir, const char *tree, struct cp_ndscred *out)
+{
+    if (!out) return -EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (!dir || *dir != '/' || !name_ok(tree)) return -EINVAL;
+    char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD];
+    memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw));
+    int e = control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_GET, tree, 0, user, pw);
+    if (!e) {
+        /* the kernel's get returns the password field only: the entry keeps the user name in front of the password, separated by a NUL-free '\n' (a name has none) */
+        size_t n = strnlen(pw, sizeof(pw));
+        char *nl = memchr(pw, '\n', n);                       /* (bytes after the terminator are not the entry's) */
+        if (!nl || n >= sizeof(pw) || nl == pw || (size_t)(nl - pw) >= sizeof(out->user)) e = -EIO;
+        else {
+            *nl = 0;
+            if (!nds_text_ok(pw, sizeof(out->user)) || strlen(nl + 1) >= sizeof(out->password)) e = -EIO;
+            else { snprintf(out->user, sizeof(out->user), "%s", pw); snprintf(out->password, sizeof(out->password), "%s", nl + 1); upper(out->tree, tree); }
+        }
+    }
+    if (e) memset(out, 0, sizeof(*out));
+    wipe(pw, sizeof(pw)); wipe(user, sizeof(user));
+    return e;
+}
+int cp_nwcred_save_nds(const char *dir, const struct cp_ndscred *in)
+{
+    if (!dir || *dir != '/' || !in || !name_ok(in->tree) || (in->flags & ~CP_NWCRED_SESSION)) return -EINVAL;
+    if (!nds_text_ok(in->user, sizeof(in->user)) || !*in->user || strchr(in->user, '\n') || !nds_text_ok(in->password, sizeof(in->password))) return -EINVAL;
+    char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD];
+    memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw));
+    /* user + '\n' + password in the password field (127 characters at most between them); the user field repeats the user name */
+    if (strlen(in->user) + 1 + strlen(in->password) >= sizeof(pw)) return -ENAMETOOLONG;
+    snprintf(pw, sizeof(pw), "%s\n%s", in->user, in->password);
+    snprintf(user, sizeof(user), "%s", in->user);
+    int e = control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_SET, in->tree, in->flags, user, pw);
+    wipe(pw, sizeof(pw)); wipe(user, sizeof(user));
+    return e;
+}
+int cp_nwcred_forget_nds(const char *dir, const char *tree)
+{
+    if (!dir || *dir != '/' || !name_ok(tree)) return -EINVAL;
+    char user[CP_NWCRED_KERNEL_FIELD] = "", pw[CP_NWCRED_KERNEL_FIELD] = "";
+    return control_at(CP_NWCRED_NDS_PREFIX, CP_NWC_REMOVE, tree, 0, user, pw);
 }
 static int load_want(const char *dir, struct want_file *f)
 {

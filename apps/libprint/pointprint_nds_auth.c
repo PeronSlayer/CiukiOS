@@ -360,6 +360,12 @@ size_t pp_nds_finish_auth_entropy(const uint8_t *pub, size_t pub_len)
 int pp_nds_finish_auth_message(const uint8_t *user_public, size_t user_public_len, const uint8_t *user_private, size_t user_private_len, const uint8_t authid[4],
                                const uint8_t logindata[8], const uint8_t *login_name, size_t login_name_len, const uint8_t *rnd, size_t rnd_len, uint8_t *out, size_t cap)
 {
+    return pp_nds_finish_auth_message_sk(user_public, user_public_len, user_private, user_private_len, authid, logindata, login_name, login_name_len, rnd, rnd_len, NULL, 0, out, cap);
+}
+int pp_nds_finish_auth_message_sk(const uint8_t *user_public, size_t user_public_len, const uint8_t *user_private, size_t user_private_len, const uint8_t authid[4],
+                                  const uint8_t logindata[8], const uint8_t *login_name, size_t login_name_len, const uint8_t *rnd, size_t rnd_len,
+                                  const uint8_t *signbuf, size_t signbuf_len, uint8_t *out, size_t cap)
+{
     struct pp_nds_key pub, priv; const uint8_t *nn, *en; size_t nl, el;
     if (!user_public || !user_private || !authid || !logindata || !login_name || !rnd || !out || login_name_len > 1024 || !login_name_len) return -EINVAL;
     if (pp_nds_key_parse(user_public, user_public_len, &pub) || pp_nds_key_chunk(&pub, "NN", &nn, &nl) || pp_nds_key_chunk(&pub, "EN", &en, &el) || !nl || !el ||
@@ -369,7 +375,8 @@ int pp_nds_finish_auth_message(const uint8_t *user_public, size_t user_public_le
     uint8_t nmask = (uint8_t)(255 >> (8 - (nbits & 7)));
     if (nbn < sig_len(nn, nl) || nbn > BN_MAX_BYTES || nbytes > nbn) return -EPROTO;
     if (rnd_len < 4 + 3 * nbytes) return -EINVAL;
-    size_t login_len = 22 + login_name_len, body = 4 + 4 + 4 + login_len + 4 + 12 + 6 * nbn;
+    if ((signbuf_len && !signbuf) || signbuf_len > 1024) return -EINVAL;
+    size_t login_len = 22 + login_name_len, body = 4 + 4 + signbuf_len + 4 + login_len + 4 + 12 + 6 * nbn;
     if (body > cap) return -ENOSPC;
     int e = 0;
     uint8_t *login = calloc(1, login_len + 16), *work = calloc(1, 4 * BN_MAX_BYTES), *auth = NULL;
@@ -414,10 +421,11 @@ int pp_nds_finish_auth_message(const uint8_t *user_public, size_t user_public_le
         wipe(t, sizeof(t));
     }
     if (e) goto out;
-    /* the request: version 0, no signature key, the identity, the proof */
+    /* the request: version 0, the signature key (rsa_crypt of the 8-byte signing root for the server; empty when the connection does not sign), the identity, the proof */
     {
         uint8_t *o = out;
-        wr32(o, 0); wr32(o + 4, 0); wr32(o + 8, (uint32_t)login_len); memcpy(o + 12, login, login_len); o += 12 + login_len;
+        wr32(o, 0); wr32(o + 4, (uint32_t)signbuf_len); if (signbuf_len) memcpy(o + 8, signbuf, signbuf_len); o += 8 + signbuf_len;
+        wr32(o, (uint32_t)login_len); memcpy(o + 4, login, login_len); o += 4 + login_len;
         wr32(o, (uint32_t)(12 + 6 * nbn)); memcpy(o + 4, auth, 12 + 6 * nbn);
         e = (int)body;
     }

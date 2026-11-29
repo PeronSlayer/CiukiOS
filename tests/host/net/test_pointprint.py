@@ -206,8 +206,11 @@ class PointPrintTests(unittest.TestCase):
         cls.nwprint_binary = OUT / 'pointprint-nwprint-test'
         sources = ['tests/host/net/netprint_netware_test.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint.c', 'apps/libprint/nwcred.c', 'apps/libprint/netprint_order.c',
                    'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c',
-                   'apps/libprint/pointprint_ncp_sign.c', 'apps/libprint/pointprint_ipx_sock.c']
-        command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.nwprint_binary)]
+                   'apps/libprint/pointprint_ncp_sign.c', 'apps/libprint/pointprint_ipx_sock.c',
+                   'apps/libprint/netprint_nds.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_conn.c',          # c25: the provider links Service for NDS
+                   'apps/libprint/pointprint_nds_login.c', 'apps/libprint/pointprint_nds_auth.c']
+        command = ['clang', *cls.flags, '-Wno-macro-redefined', '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-implicit-fallthrough', '-I', str(bear / 'inc'), '-I', str(bear / 'src'),
+                   *(str(ROOT / source) for source in sources), *map(str, bear_sources), '-o', str(cls.nwprint_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 

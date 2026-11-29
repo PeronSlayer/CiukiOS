@@ -681,6 +681,10 @@ static void printer_properties(struct printers *a)
 static int nw_verify_native(const char *server,const char *user,const char *password,struct cp_nwcred *out)
 {return cp_netware_verify(cp_netware_native_env(),server,user,password,out);}
 static int (*nw_verify_fn)(const char *,const char *,const char *,struct cp_nwcred *)=nw_verify_native;
+/* Round c25: the same question for an NDS tree (Microsoft Service for NetWare Directory Services): tried first; -ENOTSUP (no preferred tree, or a bindery-only server) leaves it to the bindery check. */
+static int nw_verify_nds_native(const char *server,const char *user,const char *password,struct cp_ndscred *out)
+{return cp_netware_verify_nds(cp_netware_native_env(),server,user,password,out);}
+static int (*nw_verify_nds_fn)(const char *,const char *,const char *,struct cp_ndscred *)=nw_verify_nds_native;
 static const char *(*nw_dir_fn)(char *,size_t)=cp_nwcred_dir;
 static int nw_password_accept(struct du_ui *u,int button,void *v)
 {
@@ -731,7 +735,19 @@ static int nw_verify_job(struct printers *a)
 {
     char dir[256];struct cp_nwcred rec;
     if(!nw_dir_fn(dir,sizeof(dir))){wipe(a->nw_password,sizeof(a->nw_password));errno=ENOENT;return -1;}
-    int r=nw_verify_fn(a->nw_server,a->nw_user,a->nw_password,&rec);
+    struct cp_ndscred tree;
+    int r=nw_verify_nds_fn(a->nw_server,a->nw_user,a->nw_password,&tree);
+    if(r!=-ENOTSUP){                                      /* the server is a directory server of the preferred tree: the answer is the directory's */
+        wipe(a->nw_password,sizeof(a->nw_password));
+        if(r){wipe((char *)&tree,sizeof(tree));errno=-r;return -1;}
+        if(!a->nw_save)tree.flags|=CP_NWCRED_SESSION;     /* the box unchecked: kept for this logon session only, never in the stored password list */
+        r=cp_nwcred_save_nds(dir,&tree);wipe((char *)&tree,sizeof(tree));
+        if(r){errno=-r;return -1;}
+        (void)cp_nwwant_remove(dir,a->nw_server);
+        (void)cp_service_notify(a->root);
+        return 0;
+    }
+    r=nw_verify_fn(a->nw_server,a->nw_user,a->nw_password,&rec);
     wipe(a->nw_password,sizeof(a->nw_password));
     if(r){wipe((char *)&rec,sizeof(rec));errno=-r;return -1;}
     if(!a->nw_save)rec.flags|=CP_NWCRED_SESSION;        /* the box unchecked: kept for this logon session only, never in the stored password list */

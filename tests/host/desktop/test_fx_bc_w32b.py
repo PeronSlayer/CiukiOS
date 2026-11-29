@@ -54,6 +54,11 @@ class W32BShellTests(unittest.TestCase):
         sources += ['apps/libprint/nwcred.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint_order.c', 'apps/libprint/pointprint_ncp.c',
                     'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c',
                     'apps/libprint/pointprint_ipx_sock.c']   # fx-pointprint c21: Enter Network Password for NetWare (printers main.c)
+        sources += ['apps/libprint/netprint_nds.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_conn.c', 'apps/libprint/pointprint_nds_login.c',
+                    'apps/libprint/pointprint_nds_auth.c']   # fx-pointprint c25: Service for NDS behind the NetWare provider
+        sources += ['third_party/bearssl/src/' + n for n in ('int/i31_add.c', 'int/i31_bitlen.c', 'int/i31_decmod.c', 'int/i31_decode.c', 'int/i31_decred.c', 'int/i31_encode.c', 'int/i31_fmont.c',
+                    'int/i31_iszero.c', 'int/i31_modpow.c', 'int/i31_montmul.c', 'int/i31_mulacc.c', 'int/i31_muladd.c', 'int/i31_ninv31.c', 'int/i31_reduce.c', 'int/i31_rshift.c',
+                    'int/i31_sub.c', 'int/i31_tmont.c', 'int/i32_div32.c', 'int/i31_moddiv.c', 'codec/dec32be.c', 'codec/enc32be.c', 'codec/ccopy.c')]
         sources += ['sdk/win32/lz32/mspack/'+n+'.c' for n in ('kwajd', 'lzssd', 'mszipd', 'lzxd')]
         sources += ['sdk/libzip/'+n+'.c' for n in ('inflate', 'inftrees', 'inffast', 'zutil', 'adler32', 'crc32')]
         sources += ['apps/libdeskui/'+s+'.c' for s in
@@ -69,7 +74,8 @@ class W32BShellTests(unittest.TestCase):
             vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_media_cases.py'))
             (media/'Printer.INF').write_bytes(vectors['media_inf']().replace(b'Authored Printer', b'Authored Laser Printer'))
             env = dict(os.environ, CIUKI_PR_MEDIA=str(media/'Printer.INF'))
-            self.run_case('printer-ubsan', sources, extra_flags=['-DHAVE_INTTYPES_H=1', '-I'+str(ROOT/'sdk/win32/lz32/mspack')], env=env)
+            self.run_case('printer-ubsan', sources, extra_flags=['-DHAVE_INTTYPES_H=1', '-I'+str(ROOT/'sdk/win32/lz32/mspack'), '-I'+str(ROOT/'third_party/bearssl/inc'),
+                                                                 '-I'+str(ROOT/'third_party/bearssl/src'), '-Wno-sign-compare', '-Wno-implicit-fallthrough'], env=env)
 
     def test_shortcut_recovery_ubsan(self):
         sources = ['tests/host/desktop/file_operations_test.c', 'tests/host/desktop/fake_vfs.c', 'apps/files/model.c']
@@ -107,6 +113,10 @@ class W32BShellTests(unittest.TestCase):
             'package_stage','package_native','connect','local','store','install','client')]
         sources+=[ROOT/'apps/logon/logon_proto.c',ROOT/'apps/logon/client_ciuki.c',ROOT/'sdk/pe/pe.c',ROOT/'sdk/win16/ne/ne.c',ROOT/'src/kernel/lib/sha256.c']
         sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('nwcred','netprint_netware','netprint_order','pointprint_ncp','pointprint_ncp_ipx','pointprint_ncp_login','pointprint_ncp_sign','pointprint_ipx_sock')]   # fx-pointprint c21
+        sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('netprint_nds','pointprint_nds','pointprint_nds_conn','pointprint_nds_login','pointprint_nds_auth')]   # fx-pointprint c25
+        sources+=[ROOT/'third_party/bearssl/src'/n for n in ('int/i31_add.c','int/i31_bitlen.c','int/i31_decmod.c','int/i31_decode.c','int/i31_decred.c','int/i31_encode.c','int/i31_fmont.c',
+            'int/i31_iszero.c','int/i31_modpow.c','int/i31_montmul.c','int/i31_mulacc.c','int/i31_muladd.c','int/i31_ninv31.c','int/i31_reduce.c','int/i31_rshift.c','int/i31_sub.c',
+            'int/i31_tmont.c','int/i32_div32.c','int/i31_moddiv.c','codec/dec32be.c','codec/enc32be.c','codec/ccopy.c')]
         sources+=[ROOT/'sdk/win32/lz32/mspack'/(n+'.c') for n in ('lzxd','kwajd','lzssd','mszipd')]
         sources+=[ROOT/'sdk/libzip'/(n+'.c') for n in ('inflate','inftrees','inffast','zutil','adler32','crc32')]
         sources+=sorted((ROOT/'apps/libdeskui').glob('*.c'))
@@ -114,6 +124,7 @@ class W32BShellTests(unittest.TestCase):
         subprocess.run([str(ROOT/'build/tools/ciuki-sdk/bin/ciuki-cc'),'-O2',
             '-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
             '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'sdk/win32/include'),'-DHAVE_INTTYPES_H=1','-I'+str(ROOT/'sdk/win32/lz32/mspack'),
+            '-I'+str(ROOT/'third_party/bearssl/inc'),'-I'+str(ROOT/'third_party/bearssl/src'),
             '-idirafter'+str(ROOT/'src/kernel/include'),*map(str,sources),'-lreg','-o',str(binary)],check=True)
         self.assertEqual(binary.read_bytes()[:7],b'\x7fELF\x01\x01\x01')
         print('PASS fx-bc native i686 Printers ELF: complete toolkit/registry/model/spool link, no image build')
