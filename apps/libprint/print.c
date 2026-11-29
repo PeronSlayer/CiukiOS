@@ -20,8 +20,12 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__CIUKIOS__)
+#include <ciuki/spawn.h>
+#endif
 #if defined(__i386__)
 #include <ciuki/recovery.h>
 #include <ciuki/entropy.h>
@@ -822,25 +826,75 @@ int cp_submit_raw(const char *r,unsigned printer,const char *title,const void *d
  * with its installed driver (cp_bound_render, w16render.c), as Windows 98's spooler plays EMF through the printer driver, so an
  * EMF document for a readable binding is accepted (a producer-side host hook, when set, still decides); an unreadable binding
  * refuses (EILSEQ). Text and image documents keep cp_bound_check: their native renderers would bypass the driver. */
-static int bound_guard(const char *r,unsigned printer)
+static int bound_guard(const char *r,unsigned printer,int *bound,unsigned *resolved,struct cp_page *page)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
-    int e=cp_config_load(r,c);
+    int e=cp_config_load(r,c);*bound=0;
     if(!e && printer==CP_PRINTERS){if(cp_config_has_default(c))printer=c->default_printer;else{errno=ENODEV;e=-1;}}
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present)){errno=EINVAL;e=-1;}
     if(!e){
-        struct cp_binding b;
+        struct cp_binding b;*resolved=printer;*page=c->printers[printer].page;
         if(cp_binding_get(r,printer,c->printers[printer].name,&b))e=errno==ENOENT ? 0 : -1;
-        else if(cp_bound_driver_host)e=cp_bound_driver_host(r,printer,&b);
+        else{*bound=1;if(cp_bound_driver_host)e=cp_bound_driver_host(r,printer,&b);}
     }
     int saved=errno;free(c);errno=saved;return e;
+}
+/* fx-pointprint c29: PostScript printers as Windows 98 prints to them: "output to PostScript printers spools as
+ * PostScript-language raw printer data" (Resource Kit ch. 11), the driver rendering while the application prints. A
+ * producer's EMF for a bound printer is first offered to the printer's driver in the application's own session: the
+ * spooler program runs as a child of the producer in its render mode (printspool --render-postscript, apps/printers/
+ * spool.c), which renders only when the driver is a PostScript driver (GETTECHNOLOGY); the producer waits for it, up to
+ * the render bound plus a minute. 1: the RAW PostScript is at `out`; 0: not a PostScript driver, or no spooler program
+ * on this system (the EMF is queued and the spooler plays it through the driver); -1: the driver failed (errno). */
+const char *cp_spool_program="/System/printspool";
+extern char **environ;
+static int prerender_spawn_default(const char *path,char *const argv[])
+{
+#if defined(__CIUKIOS__)
+    int pid=(int)ciuki_spawn_cwd(path,argv,environ,NULL,0,0,"/");
+    return pid<0 ? -1 : pid;
+#else
+    (void)path;(void)argv;errno=ENOSYS;return -1;
+#endif
+}
+int (*cp_prerender_spawn)(const char *path,char *const argv[])=prerender_spawn_default;
+static int postscript_prerender(const char *r,unsigned printer,const char *title,const char *input,const struct cp_page *page,char *out,size_t cap)
+{
+    if(!cp_prerender_spawn || snprintf(out,cap,"%s.ps",input)>=(int)cap)return 0;
+    char number[12],width[12],height[12],landscape[4],safe[CP_TITLE];
+    snprintf(number,sizeof(number),"%u",printer);snprintf(width,sizeof(width),"%u",(unsigned)page->width);
+    snprintf(height,sizeof(height),"%u",(unsigned)page->height);snprintf(landscape,sizeof(landscape),"%u",(unsigned)page->landscape);
+    snprintf(safe,sizeof(safe),"%s",title && title[0]?title:"Document"); /* l10n-ignore: stored spool data */
+    char *argv[]={(char *)cp_spool_program,(char *)"--render-postscript",(char *)(r?r:"-"),number,(char *)input,out,safe,width,height,landscape,NULL};
+    unlink(out);
+    int pid=cp_prerender_spawn(cp_spool_program,argv);
+    if(pid<0)return errno==ENOSYS || errno==ENOENT ? 0 : -1;
+    struct timespec start;clock_gettime(CLOCK_MONOTONIC,&start);
+    int status=0,done;
+    while(!(done=waitpid(pid,&status,WNOHANG))){
+        struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
+        if((uint64_t)(now.tv_sec-start.tv_sec)>=11u*60u){kill(pid,SIGKILL);(void)waitpid(pid,&status,0);unlink(out);errno=ETIMEDOUT;return -1;}
+        struct timespec pause;memset(&pause,0,sizeof(pause));pause.tv_nsec=50*1000000L;nanosleep(&pause,NULL);
+    }
+    if(done>0 && WIFEXITED(status) && WEXITSTATUS(status)==3){unlink(out);return 0;}
+    struct stat st;
+    if(done<0 || !WIFEXITED(status) || WEXITSTATUS(status) || stat(out,&st) || !S_ISREG(st.st_mode)){unlink(out);errno=EIO;return -1;}
+    return 1;
 }
 int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
 {
     if(!data || !n || n>CP_MAX_BYTES){errno=EINVAL;return -1;}
-    if(bound_guard(r,printer))return -1;
+    int bound;unsigned resolved=0;struct cp_page page;
+    if(bound_guard(r,printer,&bound,&resolved,&page))return -1;
+    if(p)page=*p;
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
-    int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,1);cp_tempclose(f,temp);return id;
+    int id=-1;
+    if(fwrite(data,1,n,f)==n && !fflush(f)){
+        char raw[CP_PATH+104];int rendered=bound?postscript_prerender(r,resolved,title,temp,&page,raw,sizeof(raw)):0;
+        if(rendered>0){id=cp_submit_file(r,printer,title,raw,p,target);int saved=errno;unlink(raw);errno=saved;}
+        else if(!rendered)id=submit(r,printer,title,f,p,target,1);
+    }
+    int saved=errno;cp_tempclose(f,temp);errno=saved;return id;
 }
 const char *cp_state_name(unsigned s){static const char *const names[]={NC_("print state","Queued"),NC_("print state","Paused"),NC_("print state","Printing"),NC_("print state","Offline"),NC_("print state","Error")};return s<=CP_ERROR?C_("print state",names[s]):C_("print state","Invalid");}
 int cp_service_step(const char *r){return cp_service_next(r,NULL);}
@@ -851,6 +905,11 @@ int cp_service_step(const char *r){return cp_service_next(r,NULL);}
 __attribute__((weak)) int cp_bound_render(const char *r,unsigned printer,const struct cp_binding *b,const char *input,const char *output,
                                           const char *title,const char *port)
 { (void)r; (void)printer; (void)b; (void)input; (void)output; (void)title; (void)port; errno=ENOTSUP; return -1; }
+/* fx-pointprint c29: without w16render.c a spooler has no driver host: its render mode fails (exit 1). */
+__attribute__((weak)) int cp_render_postscript_command(int argc,char **argv){ (void)argc; (void)argv; return 1; }
+__attribute__((weak)) int cp_bound_render_ex(const char *r,unsigned printer,const struct cp_binding *b,const char *input,const char *output,
+                                             const char *title,const char *port,const struct cp_page *page,unsigned flags)
+{ (void)r; (void)printer; (void)b; (void)input; (void)output; (void)title; (void)port; (void)page; (void)flags; errno=ENOTSUP; return -1; }
 /* Network print targets go through the network-provider contract
  * (provider.h). Until a provider is linked, these weak defaults report the
  * network as unavailable (application ELFs may not carry undefined weak
@@ -969,7 +1028,7 @@ int cp_service_pass(const char *r,unsigned *offline,unsigned *pending)
                 /* fx-pointprint c28: GDI output for a printer bound to an installed driver is rendered by that driver
                  * (cp_bound_render), never by the native PCL/PostScript/text replay; an unreadable binding fails. */
                 struct cp_binding bound;int b=cp_binding_get(r,j.printer,c->printers[j.printer].name,&bound);
-                int e=!b ? cp_bound_render(r,j.printer,&bound,input,temp,j.title,c->printers[j.printer].port) :
+                int e=!b ? cp_bound_render_ex(r,j.printer,&bound,input,temp,j.title,c->printers[j.printer].port,&j.page,0) :
                       errno!=ENOENT ? -1 :
                       cp_emf_replay ? cp_emf_replay(input,temp,c->printers[j.printer].driver,&j.page) : (errno=ENOTSUP,-1);
                 if(e || rename(temp,output) || stat(output,&st)){

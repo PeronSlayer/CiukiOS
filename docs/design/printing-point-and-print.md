@@ -2385,3 +2385,122 @@ Printer among its 6599 files), so no original driver ran.
 **Needs a QEMU boot (for the lead).** An image with a printer bound to a Win16 driver generation: printing from WordPad (Win32) and from a
 Win16 program; serial/klog `[win32] is5 path=win16` for the driver host's start, the host record `win16-print-driver-done` (or
 `win16-print-driver-failed <error>`), the job's rendered output on the port, and no `qemu` exit of the spooler.
+
+## Round c29 (2026-11-29): GDI output of every program through the driver, PostScript as RAW, GDI's services to drivers
+
+Implemented 2026-11-29 (`date -Is` 2026-11-29T11:36+01:00). Lead decisions of 2026-11-29 10:52 (`docs/directives/fx-pointprint.md`,
+"Round c29"): (1) native CiukiOS programs printing to a printer bound to a Windows driver go through EMF so the driver renders, and the
+Printers test page works on bound printers; (2) PostScript printers follow Windows 98 (the driver renders while the application
+prints, the spooler receives RAW PostScript), non-PostScript printers keep EMF spooling; (3) no licence line for the Wine 16-bit host
+that was only read. Then the GDI services Windows 3.1/98 gives Unidrv minidrivers and PSCRIPT.DRV.
+
+**Sources.** Microsoft Windows 3.1 DDK, *Device Driver Adaptation Guide* (ddag31qh.hlp, mirror
+<https://dos-help.soulsphere.org/ddag31qh.hlp/>): "Brute Functions" (`printbrute.html`: dmRealizeObject, dmEnumDFonts, dmEnumObject,
+dmColorInfo, dmBitBlt, dmOutput, dmPixel, dmStrBlt, dmScanLR "take the same parameters and return values as the corresponding driver
+functions", lpDevice a BITMAP; "use the brute functions only for monochrome (not color) bitmaps"; a colour whose weighted average is
+128 or more is white), `PBITMAP.html` (the 32-byte BITMAP, rows 16-bit aligned, bmSegmentIndex/bmScanSegment/bmFillBytes for huge
+bitmaps), `FONTINFO.html` (fields, dfType PF_RASTER_TYPE 0 / PF_DEVICE_REALIZED 0x80, the character table after the structure,
+offsets from the FONTINFO segment, the Windows 3.x extension only with RC_BIGFONT), `ScanLR.html` (0x0001 find the colour / its
+absence, 0x0002 scan left; -1 none, 0x8000 outside), `Pixel.html` (NULL lpDrawMode reads), `Output(OS_SCANLINES).html`,
+`ColorInfo.html`, `RealizeObject.html` (0 for a font the device cannot realize), `StrBlt.html`, `ExtTextOut.html` (ETO_OPAQUE 2,
+ETO_CLIPPED 4; negative count measures), `GDIINFO.html` (dpRaster RC_BITBLT 0x0001, RC_BANDING 0x0002, RC_BIGFONT 0x0400, ...;
+dpText), `NEXTBAND.html` (3), `BANDINFO.html`/`BANDINFOSTRUCT.html` (24), `printesc.html` (the empty band ends the page),
+`SETABORTPROC.html` (9; lpInData points to the hDC the driver passes to OpenJob), `GETTECHNOLOGY.html` (20; "PostScript"),
+`ExtDeviceMode.html` (90; DM_UPDATE 1, DM_COPY 2, DM_PROMPT 4, DM_MODIFY 8; wMode 0 returns the size; IDOK/IDCANCEL),
+`DeviceCapabilities.html` (91), `LPDEVMODE.html` (Windows 3.1 DEVMODE, dmSpecVersion 0x30A, the DM_ field bits). Wine 10.0
+`dlls/gdi.exe16/gdi.exe16.spec` (QueryAbort 155; DMBITBLT 201 ... DMTRANSPOSE 220, all Wine stubs) and `include/wingdi.h` (DC_PAPERS 2,
+DC_COPIES 18, DMORIENT_, DMPAPER_ values) and `include/wine/wingdi16.h` (FONTINFO16, BITMAP16). Windows 98 Resource Kit ch. 11
+(`build/rskt/wrkc11_1.htm`, read-only): "In Windows 98, all output to non-PostScript printers spools as enhanced metafiles (EMFs). By
+contrast, output to PostScript printers spools as PostScript-language raw printer data." [MS-EMF] for the records the native
+producers write. The DDK pages read do not define dmTranspose, dmStretchBlt, dmStretchDIBits, dmDIBBits or dmSetDIBToDev for GDI's
+monochrome library: they are not provided (an import of them binds to an undefined-dynalink stub).
+
+**1. Native documents to a bound printer (`apps/libprint/render.c`).** `options()` now tells a bound printer apart (its binding read;
+an unreadable binding refuses, EILSEQ; a producer-side host hook still decides) and the text, picture and formatted-document
+submitters draw standard EMF pages for it (`bound_text`, `bound_image`, `bound_doc`, an in-memory [MS-EMF] writer): logical units are
+twips of the upright paper, text in 10-point Courier New on the native 6 x 12 point grid, formatted text at its baseline
+(EMR_SETTEXTALIGN TA_BASELINE) in Arial, Times New Roman or Courier New with weight and italic, rules as filled rectangles without an
+outline, pictures as 24-bpp top-down EMR_STRETCHDIBITS sampled to at most 1.2 Mpixel. The pages go to `cp_submit_emf`; the native
+PCL/PostScript/text writers never see a bound printer. The Printers test page (`cp_submit_text`) is therefore printed by the driver
+on a bound printer. A page range that selects no page has nothing to print (EINVAL); uncollated copies are not applied to EMF (the
+spooler repeats the rendered job).
+
+**2. PostScript printers.** Windows 98's GDI calls PSCRIPT.DRV inside the application, so the spool file is RAW PostScript. CiukiOS
+cannot load a 16-bit driver into a Win32 or native process; the equivalent is a render in the application's own session, before the
+job is queued, by a child the application waits for:
+- `printspool --render-postscript <root|-> <printer> <EMF> <output> <title> <width> <height> <landscape>`
+  (`cp_render_postscript_command`, `apps/libprint/w16render.c`; dispatched by `apps/printers/spool.c` main) reads the producer's
+  binding and runs `cp_bound_render_ex(..., CP_RENDER_POSTSCRIPT)`: the Win16 host gets `/POSTSCRIPT`, enables the driver and plays the
+  EMF only when GETTECHNOLOGY says "PostScript" (`w16prn_is_postscript`); otherwise it exits 3 without output. Exit 0 rendered, 3 not
+  PostScript, 1 failure.
+- Native producers: `cp_submit_emf` (`apps/libprint/print.c`) runs it for a bound printer (`cp_prerender_spawn`, the program
+  `/System/printspool`); exit 0 queues the PostScript as RAW (`cp_submit_file`), 3 queues the EMF (the spooler renders it, the
+  non-PostScript path), a failure fails the submission (no job, EIO); no spooler program on the system keeps EMF.
+- Win32 programs: `EndDocPrinter` (`sdk/win32/gdi32/printing.c postscript_prerender`) resolves CreateProcessA, WaitForSingleObject
+  and GetExitCodeProcess from kernel32 and runs the same command on the job's data; exit 0 with output replaces the data with the
+  PostScript and removes the `type` record (the job is RAW). Every other outcome keeps the EMF, so a process service missing at run
+  time never loses a job (the spooler then renders it through the driver).
+The render's DEVMODE carries the job's orientation and paper; bounded by `CP_RENDER_MS` (10 minutes) plus a minute for the child.
+
+**3. The job's DEVMODE.** `cp_bound_render_ex` writes a Windows 3.1 DEVMODE (`<output>.dm`: the model as dmDeviceName, spec 0x30A,
+DM_ORIENTATION | DM_PAPERSIZE, DMPAPER_LETTER/LEGAL/A4 or DMPAPER_USER with DM_PAPERLENGTH/WIDTH in tenths of a millimetre; copies
+are left to the spooler, which sends the rendered job once per copy) and passes `/DEVMODE "<file>"`. The host (`w16prn_open_ex`)
+asks the driver's ExtDeviceMode for its DEVMODE size (wMode 0) and merges the job's public fields into the driver's full DEVMODE
+(DM_COPY | DM_MODIFY, as DocumentProperties does for a Win32 application), and Enable receives that (both calls); a driver without
+ExtDeviceMode receives the job's DEVMODE itself. `w16prn_device_mode` (any mode, DM_PROMPT included: the driver shows its own
+dialog) and `w16prn_device_caps` (DeviceCapabilities) are the API for the setup dialogs.
+
+**4. GDI's services to drivers (`sdk/win16/host/brute.c`, `prndrv.c`).**
+- *Brute functions* (GDI.201-215 above): ROP2 from DRAWMODE (result bit 2·pen + dest of Rop2 − 1) and ROP3 for dmBitBlt (bit
+  4·P + 2·S + D of the operation index; the source copied before the destination is written); Output styles OS_POLYLINE (the last
+  point excluded, as LineTo), OS_RECTANGLE and OS_ELLIPSE ([l, r) x [t, b), fill by the brush, outline by the pen), OS_ALTPOLYGON
+  and OS_WINDPOLYGON (pixel-centre scan conversion), OS_SCANLINES; other styles answer 0xFFFF so the driver can let GDI simulate.
+  GDI's physical pen (style, width, colour bit) and brush (solid, hollow, the six hatches with the DRAWMODE background) are its own
+  records; dmRealizeObject answers 0 for OBJ_FONT. dmPixel, dmScanLR and dmColorInfo follow the DDK pages; dmEnumObj enumerates the
+  12 pens and 9 brushes a monochrome device has through the driver's callback; dmEnumDFonts answers 1 (no device fonts). The host
+  has no FPU in its freestanding build and links no runtime: 64-bit divisions are done by a shift-subtract routine.
+- *Raster fonts.* When the driver's RealizeObject answers 0 for a logical font, GDI realizes its raster font: the CiukiOS face
+  nearest the logical font (fixed pitch or a typewriter face: Inconsolata; FF_ROMAN or a serif face: Noto Serif; otherwise CiukiOS
+  Sans; `/system/fonts/*.CFN`, OFL), scaled by the integer factor nearest the requested size, as a FONTINFO with its character table
+  and column-ordered glyphs in one global block: the Windows 2.x layout within 64 KiB, or with RC_BIGFONT the Windows 3.x layout
+  (DFF_FIXED/DFF_PROPORTIONAL, 32-bit offsets, a glyph never across a 64 KiB tile) up to 1 MiB, the scale shrinking until it fits.
+  The driver's ExtTextOut receives it ("whether realized by the device or provided by GDI"); dmExtTextOut/dmStrBlt draw it with the
+  DRAWMODE colours, CharExtra, lpCharWidths, ETO_OPAQUE/ETO_CLIPPED, dfUnderline/dfStrikeOut; dmGetCharWidth gives its advances.
+  Italic is not simulated (dfItalic 0).
+- *Abort procedures.* At STARTDOC GDI sends SETABORTPROC with the hDC (the PDEVICE's global handle) and records it with the job's
+  cancellation flag; QueryAbort(hDC) answers FALSE once the job is cancelled, which the driver turns into SP_APPABORT and GDI into
+  ABORTDOC (the job is removed).
+- *Banding.* A driver with RC_BANDING gets no NEWFRAME: for each page GDI scans the page (text, graphics and their bounds), asks
+  NEXTBAND for each band, sends BANDINFO when the driver has it (the page's content in, the driver's wish out), plays the page clipped
+  to the band (only the text or graphics the band asked for), and an empty band ends the page; at most 32768 bands a page.
+- *StretchDIBits simulation.* A driver without StretchDIBits (or answering -1 on the first band) but with RC_BITBLT gets the DIB as
+  monochrome BITMAP strips stretched to the destination (white when the weighted average is 128 or more) through its BitBlt, limited
+  to the current band.
+- *EMF playback.* EMR_SETTEXTALIGN (TA_TOP/BOTTOM/BASELINE, TA_LEFT/RIGHT/CENTER; TA_UPDATECP refused); the cell placed from the
+  realized font's dfAscent/dfPixHeight and the measured extent; strings up to 8192 characters in pieces of 1024 that continue at the
+  returned extent; UTF-16 text converted to Windows-1252 for the driver.
+
+**Security.** Unchanged from c28 for the spooler path; the application-side PostScript render runs the same host in the application's
+account and session (a child of the producer), reads the job's EMF and writes only the job's output file; the store generation is
+revalidated as at every render. The brute functions only touch guest memory through the host's selector checks
+(`w16_host_pointer`: LDT, window, probe) and bound every loop by the BITMAP and the arguments.
+
+**Tests.** `tests/host/win16/test_prndrv.py`: the authored drivers TESTPRN.DRV and TESTBAND.DRV (`tests/host/win16/apps/testband.c`,
+Open Watcom 1.9, MIT: a banding raster driver that keeps its band as a monochrome BITMAP and draws only with the brute functions) on the
+production host with the libx86emu CPU: the page bitmap spooled band by band is checked pixel by pixel (a solid rectangle across two
+bands, an outline, a hatch on an opaque background, a line, a polygon, an ellipse, GDI raster-font text at the top and at the baseline
+compared with the .CFN glyphs, a DIB simulated with BitBlt); RC_BIGFONT and dmStrBlt give the same pixels; BANDINFO text and
+graphics bands; the brute self-test (dmColorInfo, dmPixel, dmScanLR, dmEnumObj callbacks, dmRealizeObject sizes); QueryAbort
+cancellation; no faces; ExtDeviceMode merge, prompt and cancel; DeviceCapabilities; GETTECHNOLOGY; TESTPRN with GDI's raster font.
+`tests/host/test_print_w16render.py`: the DEVMODE file the spooler's render passes, the producer's PostScript render (RAW job), a
+driver that is not PostScript (EMF kept and rendered by the spooler), a failed render (no job). `tests/host/printing_test.c`: native
+text/picture/document EMF for a bound printer, record by record. `tests/host/win32/gdi32/printing_test.c`: EndDocPrinter's render
+(RAW job) and the EMF kept for a driver that is not PostScript.
+
+**Needs a QEMU boot (for the lead).** With a printer bound to a Win16 driver generation: (a) the Printers test page and a CiukNote/
+WordPad (native) print reach the driver (host record `win16-print-driver-done`, the job's `render` file); (b) a PostScript-bound
+printer: `printspool --render-postscript` started by the producer (klog spawn of `/System/printspool`), host record
+`win16-print-driver-done` from the producer's child, the queued job without a `type` record; a non-PostScript driver gives
+`win16-print-driver-not-postscript` then the spooler's `win16-print-driver-done`; (c) a Win32 program (WordPad 32) printing to the
+PostScript-bound printer: CreateProcessA of the native `/System/printspool` from gdi32 succeeds (if it does not, the job stays EMF:
+record which); (d) GDI fonts: `/system/fonts/CIUKIOS.CFN`, `NOTOSERF.CFN`, `INCONSOL.CFN` readable by the host process.

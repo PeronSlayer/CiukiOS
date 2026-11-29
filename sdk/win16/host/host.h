@@ -31,6 +31,11 @@ struct w16_spool_ops {
     int32_t (*page)(void *cookie,int32_t job,int start);
     int32_t (*finish)(void *cookie,int32_t job,int remove);
 };
+/* fx-pointprint c29: GDI's records of the printer DCs a driver was given (the hDC of SETABORTPROC/OpenJob, answered by
+ * QueryAbort from the job's cancellation flag) and of the raster fonts GDI realized for a driver (brute.c reads their
+ * FONTINFO layout: Windows 2.x, or 3.x when the driver set RC_BIGFONT). */
+#define W16_PRINT_DCS 4u
+#define W16_PRINT_FONTS 8u
 struct w16_host_ops {
     uint32_t (*tid)(void *);
     void (*wait)(void *, volatile uint32_t *, uint32_t);
@@ -163,6 +168,8 @@ struct w16_host {
     const struct w16_spool_ops *spool;
     void *spool_cookie;
     struct {int32_t id;uint16_t dc;uint8_t used,pages;} jobs[W16_PRINT_JOBS];
+    struct {volatile const int *cancel;uint16_t dc;uint8_t used;} print_dcs[W16_PRINT_DCS];
+    struct {uint16_t selector;uint8_t used,big;} print_fonts[W16_PRINT_FONTS];
 };
 /* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
  * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of
@@ -249,4 +256,10 @@ uint32_t w16_host_free_library(struct w16_host *,unsigned task,uint32_t slot);
  * receives DX:AX. Errors: 5 (not the current task), 87 (bad target/block), 487 (stack), 1460 (the callee escaped). A guest
  * fault ends the host as any task fault does (h->dying). */
 uint32_t w16_host_far_call(struct w16_host *,unsigned task,uint32_t target,const uint8_t *block,uint32_t bytes,uint32_t *dx_ax);
+/* fx-pointprint c29 (run.c): the host view of `bytes` guest bytes at the 16:16 address `far` (through the LDT, the window and
+ * the probe; a huge block's later tiles are reached by their own selectors), or 0. */
+uint8_t *w16_host_pointer(struct w16_host *,uint32_t far,uint32_t bytes,int write);
+/* fx-pointprint c29 (brute.c): GDI's services to printer drivers, the brute functions dmBitBlt GDI.201 ... dmGetCharWidth 215
+ * and QueryAbort 155. raw holds the Pascal argument bytes (the last argument first); *value is DX:AX. */
+uint32_t w16_brute(struct w16_host *,unsigned task,unsigned ordinal,const uint8_t *raw,unsigned bytes,uint32_t *value);
 #endif

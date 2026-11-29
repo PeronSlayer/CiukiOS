@@ -4,7 +4,8 @@
  * ColorInfo 2), and writes a small line-oriented "page language" through GDI's Print Manager functions (OpenJob 240,
  * WriteSpool 241, CloseJob 243, DeleteJob 244, StartSpoolPage 246, EndSpoolPage 247), so a test can compare the spooled
  * bytes exactly. Device names select test behaviour: "Refuse" (Enable fails), "Display" (GDIINFO of a display),
- * "Crash" (ExtTextOut faults on a null selector), "NoFont" (no device font). Built with Open Watcom 1.9 (wcc -ms -zu -bd)
+ * "Crash" (ExtTextOut faults on a null selector), "NoFont" (no device font: GDI's raster font reaches ExtTextOut, written as
+ * a "G" line, fx-pointprint c29). Built with Open Watcom 1.9 (wcc -ms -zu -bd)
  * by tests/host/win16/test_prndrv.py. No C runtime functions are used.
  * SPDX-License-Identifier: MIT */
 #define FAR __far
@@ -163,6 +164,16 @@ DWORD FAR PASCAL EXPORT ExtTextOut(struct pdevice FAR *d, short x, short y, shor
                                    short FAR *opaque, WORD options)
 {
     (void)clip; (void)xform; (void)widths; (void)opaque; (void)options;
+    if (font->magic != 0x4654) {
+        /* fx-pointprint c29: a raster font GDI realized (FONTINFO: dfType 0, dfPixHeight 22, dfFace 39): its cell height and face. */
+        BYTE FAR *info = (BYTE FAR *)font;
+        if (count < 0) return ((DWORD)*(short FAR *)(info + 22) << 16) | (WORD)(-count * 10);
+        page(d);
+        put("G "); num(x); sp(); num(y); sp(); num(*(short FAR *)info); sp(); num(*(short FAR *)(info + 22)); sp();
+        put(*(char FAR * FAR *)(info + 39)); put(" \""); putn(text, count); put("\"");
+        if (flush(d) < 0) return 0x80000000L;
+        return ((DWORD)*(short FAR *)(info + 22) << 16) | (WORD)(count * 10);
+    }
     if (count < 0) return ((DWORD)font->height << 16) | (WORD)(-count * 10);
     if (d->crash) { *(char FAR *)0L = 1; }
     page(d);

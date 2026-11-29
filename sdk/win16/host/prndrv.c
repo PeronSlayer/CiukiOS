@@ -77,12 +77,37 @@ static uint32_t get32(const uint8_t *at) { return (uint32_t)at[0] | (uint32_t)at
 static uint32_t clip_put(struct w16prn *p, uint32_t *far)
 {
     uint8_t r[8] = {0}; put16(r + 4, w16prn_gdiinfo(p, W16PRN_GI_HORZRES)); put16(r + 6, w16prn_gdiinfo(p, W16PRN_GI_VERTRES));
+    if (p->bands && p->mode == 2) for (unsigned k = 0; k < 4; k++) put16(r + 2 * k, (uint16_t)p->band[k]);   /* the band */
     return scratch_put(p, r, sizeof(r), far);
+}
+/* fx-pointprint c29: GDI's records in the host: the printer DC QueryAbort answers for, the raster fonts it realized. */
+static void dc_register(struct w16prn *p)
+{
+    struct w16_host *h = p->host; int free_slot = -1;
+    for (unsigned k = 0; k < W16_PRINT_DCS; k++) {
+        if (h->print_dcs[k].used && h->print_dcs[k].dc == p->dc) { h->print_dcs[k].cancel = p->cancel; return; }
+        if (!h->print_dcs[k].used && free_slot < 0) free_slot = (int)k;
+    }
+    if (free_slot >= 0) { h->print_dcs[free_slot].used = 1; h->print_dcs[free_slot].dc = p->dc; h->print_dcs[free_slot].cancel = p->cancel; }
+}
+static void dc_unregister(struct w16prn *p)
+{
+    for (unsigned k = 0; k < W16_PRINT_DCS; k++) if (p->host->print_dcs[k].used && p->host->print_dcs[k].dc == p->dc) p->host->print_dcs[k].used = 0;
+}
+static void gdi_font_free(struct w16prn *p)
+{
+    struct w16_host *h = p->host;
+    if (!p->font_gdi) return;
+    for (unsigned k = 0; k < W16_PRINT_FONTS; k++)
+        if (h->print_fonts[k].used && h->print_fonts[k].selector == (uint16_t)(p->font.far >> 16)) h->print_fonts[k].used = 0;
+    object_free(p, &p->font); p->font_gdi = 0; p->font_valid = 0;
 }
 static void unload(struct w16prn *p)
 {
     struct w16_host *h = p->host;
-    object_free(p, &p->font); object_free(p, &p->pen); object_free(p, &p->brush); object_free(p, &p->xform);
+    if (p->dc) dc_unregister(p);
+    gdi_font_free(p);
+    object_free(p, &p->font); object_free(p, &p->pen); object_free(p, &p->brush); object_free(p, &p->xform); object_free(p, &p->devmode);
     if (p->pdevice_handle) w16_global_free(&h->globals, p->pdevice_handle);
     if (p->scratch_handle) w16_global_free(&h->globals, p->scratch_handle);
     p->pdevice_handle = p->scratch_handle = 0;
@@ -98,13 +123,49 @@ static void unload(struct w16prn *p)
  * printer driver. */
 uint32_t w16prn_open(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
                      const char *port)
+{ return w16prn_open_ex(p, h, task, driver_path, device, port, 0, 0); }
+static uint32_t extdevicemode(struct w16prn *p, uint16_t hwnd, uint16_t mode, const uint8_t *in, uint32_t in_bytes, uint32_t out,
+                              int16_t *answer)
+{
+    uint32_t type, output, input = 0, r, e;
+    if ((e = string_put(p, p->device, &type)) || (e = string_put(p, p->port, &output))) return e;
+    if (in && in_bytes && (e = scratch_put(p, in, in_bytes, &input))) return e;
+    struct pascal a = {0};
+    word(&a, hwnd); word(&a, p->instance); dword(&a, out); dword(&a, type); dword(&a, output); dword(&a, input); dword(&a, 0); word(&a, mode);
+    if ((e = ddi(p, W16PRN_ORD_EXTDEVICEMODE, &a, &r))) return e;
+    *answer = (int16_t)(r & 0xffffu); return 0;
+}
+/* The DEVMODE Enable receives (w16prn_open_ex): the driver's own through ExtDeviceMode(DM_COPY | DM_MODIFY), else the
+ * caller's. A refused merge leaves the driver's defaults (lpData NULL), as a DC created without a DEVMODE. */
+static uint32_t devmode_ready(struct w16prn *p, const uint8_t *in, uint32_t in_bytes, uint32_t *data)
+{
+    *data = 0;
+    if (in && (in_bytes < W16PRN_DEVMODE_BYTES || in_bytes > 0x2000u)) return 87;
+    if (p->entry[W16PRN_ORD_EXTDEVICEMODE]) {
+        int16_t size = 0, answer = 0; uint32_t e;
+        scratch_reset(p);
+        if ((e = extdevicemode(p, 0, 0, 0, 0, 0, &size))) return e;
+        if (size < (int16_t)W16PRN_DEVMODE_BYTES || size > 0x2000) return 0;
+        if ((e = object_alloc(p, (uint32_t)size, &p->devmode))) return e;
+        scratch_reset(p);
+        if ((e = extdevicemode(p, 0, (uint16_t)(W16PRN_DM_COPY | (in ? W16PRN_DM_MODIFY : 0)), in, in_bytes, p->devmode.far, &answer))) return e;
+        if (answer != 1) { object_free(p, &p->devmode); return 0; }   /* IDOK */
+        *data = p->devmode.far; return 0;
+    }
+    if (!in) return 0;
+    uint32_t e = object_alloc(p, in_bytes, &p->devmode);
+    if (e) return e;
+    w16_copy(block_bytes(p, p->devmode.handle, 0), in, in_bytes); *data = p->devmode.far; return 0;
+}
+uint32_t w16prn_open_ex(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
+                        const char *port, const uint8_t *devmode, uint32_t devmode_bytes)
 {
     if (!p || !h || !driver_path || !device) return 87;
     w16_zero((void *)p, sizeof(*p)); p->host = h; p->task = task; p->slot = W16_MODULES_MAX;
     p->text_color = 0; p->back_color = 0xffffffu; p->back_mode = 1; p->pen_color = 0; p->brush_color = 0xffffffu;
     uint32_t e = w16_host_load_library(h, task, driver_path, &p->slot);
     if (e) { p->slot = W16_MODULES_MAX; return e; }
-    static const uint8_t ordinals[] = {W16PRN_ORD_COLORINFO, W16PRN_ORD_CONTROL, W16PRN_ORD_DISABLE, W16PRN_ORD_ENABLE,
+    static const uint8_t ordinals[] = {W16PRN_ORD_BITBLT, W16PRN_ORD_COLORINFO, W16PRN_ORD_CONTROL, W16PRN_ORD_DISABLE, W16PRN_ORD_ENABLE,
         W16PRN_ORD_OUTPUT, W16PRN_ORD_REALIZEOBJECT, W16PRN_ORD_DEVICEMODE, W16PRN_ORD_EXTTEXTOUT, W16PRN_ORD_STRETCHDIBITS,
         W16PRN_ORD_EXTDEVICEMODE, W16PRN_ORD_DEVICECAPABILITIES};
     for (unsigned k = 0; k < sizeof(ordinals); k++) {
@@ -118,13 +179,17 @@ uint32_t w16prn_open(struct w16prn *p, struct w16_host *h, unsigned task, const 
         p->scratch_handle = 0; unload(p); return e;
     }
     p->scratch = far_of(p->scratch_handle);
-    uint32_t info, type, output, result;
+    { unsigned k = 0; for (; device[k] && k + 1 < sizeof(p->device); k++) p->device[k] = device[k]; p->device[k] = 0;
+      k = 0; for (; port && port[k] && k + 1 < sizeof(p->port); k++) p->port[k] = port[k]; p->port[k] = 0; }
+    { const struct w16_module *m = &h->loader.modules[p->slot]; p->instance = m->dgroup ? m->instance[0] : m->handle; }
+    uint32_t info, type, output, result, data;
+    if ((e = devmode_ready(p, devmode, devmode_bytes, &data))) { unload(p); return e; }
     scratch_reset(p);
     if ((e = scratch_put(p, 0, 128, &info)) || (e = string_put(p, device, &type)) || (e = string_put(p, port, &output))) {
         unload(p); return e;
     }
     struct pascal a = {0};
-    dword(&a, info); word(&a, 1); dword(&a, type); dword(&a, output); dword(&a, 0);
+    dword(&a, info); word(&a, 1); dword(&a, type); dword(&a, output); dword(&a, data);
     if ((e = ddi(p, W16PRN_ORD_ENABLE, &a, &result))) { unload(p); return e; }
     if (!(result & 0xffffu)) { unload(p); return W16PRN_E_ENABLE; }
     w16_copy(p->gdiinfo, scratch_at(p, info), W16PRN_GDIINFO_BYTES);
@@ -138,7 +203,7 @@ uint32_t w16prn_open(struct w16prn *p, struct w16_host *h, unsigned task, const 
     }
     uint32_t n; uint8_t *pdevice = block_bytes(p, p->pdevice_handle, &n); w16_zero(pdevice, n);
     p->pdevice = far_of(p->pdevice_handle);
-    a.count = 0; dword(&a, p->pdevice); word(&a, 0); dword(&a, type); dword(&a, output); dword(&a, 0);
+    a.count = 0; dword(&a, p->pdevice); word(&a, 0); dword(&a, type); dword(&a, output); dword(&a, data);
     if ((e = ddi(p, W16PRN_ORD_ENABLE, &a, &result))) { unload(p); return e; }
     pdevice = block_bytes(p, p->pdevice_handle, 0);
     if (!(result & 0xffffu) || !(pdevice[0] | pdevice[1])) {
@@ -147,6 +212,7 @@ uint32_t w16prn_open(struct w16prn *p, struct w16_host *h, unsigned task, const 
         unload(p); return W16PRN_E_ENABLE;
     }
     if ((e = object_alloc(p, 32, &p->xform))) { a.count = 0; dword(&a, p->pdevice); (void)ddi(p, W16PRN_ORD_DISABLE, &a, &result); unload(p); return e; }
+    p->dc = p->pdevice_handle;
     return 0;
 }
 /* Physical objects are deleted with a negative style (DDK, RealizeObject: lpInObj and lpOutObj point to the physical
@@ -169,6 +235,7 @@ uint32_t w16prn_close(struct w16prn *p)
     uint32_t e = 0;
     if (!p->host->dying && p->pdevice_handle) {
         if (p->document) (void)w16prn_abort_doc(p);
+        gdi_font_free(p);
         object_delete(p, 3, &p->font); object_delete(p, 1, &p->pen); object_delete(p, 2, &p->brush);
         struct pascal a = {0}; uint32_t r;
         dword(&a, p->pdevice); e = ddi(p, W16PRN_ORD_DISABLE, &a, &r);
@@ -191,6 +258,13 @@ uint32_t w16prn_start_doc(struct w16prn *p, const char *title)
 {
     if (!p || !p->host || p->document) return W16PRN_E_STATE;
     uint32_t name, info, e; int16_t answer;
+    /* SETABORTPROC (DDK): lpInData points to the device-context handle the driver passes to OpenJob and QueryAbort; GDI
+     * answers QueryAbort from the job's cancellation (dc_register). A driver without the escape answers 0. */
+    dc_register(p);
+    { uint8_t hdc[2]; put16(hdc, p->dc); uint32_t in; scratch_reset(p);
+      if ((e = scratch_put(p, hdc, 2, &in)) || (e = control(p, W16PRN_SETABORTPROC, in, 0, &answer))) return e; }
+    if ((e = w16prn_query_escape(p, W16PRN_BANDINFO, &answer))) return e;
+    p->bandinfo = answer > 0; p->bands = 0;
     scratch_reset(p);
     if ((e = string_put(p, title ? title : "", &name)) || (e = scratch_put(p, 0, 10, &info))) return e;
     uint8_t *docinfo = scratch_at(p, info); put16(docinfo, 10); put32(docinfo + 2, name); put32(docinfo + 6, 0);
@@ -291,19 +365,85 @@ uint32_t w16prn_set_brush(struct w16prn *p, uint16_t style, uint32_t color)
     if (!p) return 87;
     p->brush_style = style; p->brush_color = color; p->brush_valid = 0; return 0;
 }
+void w16prn_set_faces(struct w16prn *p, const struct w16prn_face faces[W16PRN_FACES])
+{
+    if (!p) return;
+    for (unsigned k = 0; k < W16PRN_FACES; k++) p->faces[k] = faces ? faces[k] : (struct w16prn_face){0, 0};
+}
+static int contains(const char *s, const char *word)
+{
+    for (; *s; s++) {
+        unsigned k = 0;
+        while (word[k] && s[k] && (s[k] | 32) == (word[k] | 32)) k++;
+        if (!word[k]) return 1;
+    }
+    return 0;
+}
+/* GDI's raster font for a logical font the driver does not realize (its RealizeObject answered 0: DDK, "RealizeObject",
+ * "FONTINFO"): the CiukiOS face nearest the logical font (fixed pitch or a typewriter face: the fixed face; FF_ROMAN or a
+ * serif face: the serif face; otherwise the sans face), scaled by the integer factor nearest the requested size (a negative
+ * height is the character height, a positive one the cell height, 0 ten points at dpLogPixelsY), in the FONTINFO layout the
+ * driver's RC_BIGFONT asks for; a Windows 2.x layout must fit 64 KiB, a Windows 3.x one is kept under 1 MiB, the scale
+ * shrinking until it does. The block is registered for the brute functions (brute.c font_of). */
+static uint32_t gdi_font(struct w16prn *p)
+{
+    const struct w16prn_font *f = &p->current_font;
+    unsigned face = (f->pitch & 3u) == 1u || contains(f->face, "courier") || contains(f->face, "mono") || contains(f->face, "consol") ||
+                    contains(f->face, "typewriter") || (f->pitch & 0xf0u) == 0x30u ? W16PRN_FACE_FIXED :
+                    (f->pitch & 0xf0u) == 0x10u || contains(f->face, "times") || contains(f->face, "serif") || contains(f->face, "roman")
+                    ? W16PRN_FACE_SERIF : W16PRN_FACE_SANS;
+    if (!p->faces[face].bytes) face = W16PRN_FACE_SANS;
+    const struct w16prn_face *source = &p->faces[face];
+    if (!source->bytes) return W16PRN_E_UNSUPPORTED;
+    uint32_t logy = w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSY), em = f->height < 0 ? (uint32_t)-f->height : (uint32_t)f->height * 13u / 16u;
+    if (!em) em = (logy ? logy : 300u) * 10u / 72u;
+    unsigned scale = (unsigned)((em + 6u) / 13u); if (!scale) scale = 1; if (scale > 64) scale = 64;
+    int big = (w16prn_gdiinfo(p, W16PRN_GI_RASTER) & W16PRN_RC_BIGFONT) != 0, bold = f->weight >= 600;
+    uint32_t bytes = 0, limit = big ? 0x100000u : 0xfff0u, e;
+    for (;; scale--) {
+        if ((e = w16_gdi_font_build(source->bytes, source->size, bold, scale, big, w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSY),
+                                    w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSX), (uint8_t)(f->pitch & 0xf0u), 0, 0, 0, &bytes))) return e;
+        if (bytes <= limit || scale == 1) break;
+    }
+    if (bytes > limit) return W16PRN_E_UNSUPPORTED;
+    struct w16_host *h = p->host; int slot = -1;
+    for (unsigned k = 0; k < W16_PRINT_FONTS; k++) if (!h->print_fonts[k].used) { slot = (int)k; break; }
+    if (slot < 0) return 8;
+    if ((e = w16_global_alloc(&h->globals, 0, bytes, h->tasks[p->task].handle, &p->font.handle))) { p->font.handle = 0; return e; }
+    uint32_t n; uint8_t *at = block_bytes(p, p->font.handle, &n);
+    p->font.far = far_of(p->font.handle); p->font.bytes = bytes;
+    if (!at || n < bytes) { object_free(p, &p->font); return 8; }
+    if ((e = w16_gdi_font_build(source->bytes, source->size, bold, scale, big, w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSY),
+                                w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSX), (uint8_t)(f->pitch & 0xf0u), at, n, p->font.far, &bytes))) {
+        object_free(p, &p->font); return e;
+    }
+    at[14] = 0; at[15] = f->underline ? 1 : 0; at[16] = f->strikeout ? 1 : 0;   /* italic is not simulated */
+    h->print_fonts[slot].used = 1; h->print_fonts[slot].selector = (uint16_t)(p->font.far >> 16); h->print_fonts[slot].big = (uint8_t)big;
+    p->font_gdi = 1; return 0;
+}
 /* LOGFONT16 (50 bytes): height, width, escapement, orientation, weight, italic, underline, strikeout, charset,
- * out/clip precision, quality, pitch and family, face name[32]. A font the driver cannot realize (no device font) needs
- * GDI's own raster fonts drawn through the driver's brute functions, which this host does not provide. */
+ * out/clip precision, quality, pitch and family, face name[32]. The driver realizes it as a device font, or answers 0 and
+ * GDI provides its raster font (gdi_font), which the driver's ExtTextOut then receives ("whether realized by the device
+ * or provided by GDI", DDK GDIINFO dpText). */
 static uint32_t font_ready(struct w16prn *p)
 {
     if (p->font_valid) return 0;
+    gdi_font_free(p);
     uint8_t lf[50] = {0}; const struct w16prn_font *f = &p->current_font;
     put16(lf, (uint16_t)f->height); put16(lf + 2, (uint16_t)f->width); put16(lf + 8, (uint16_t)f->weight);
     lf[10] = f->italic; lf[11] = f->underline; lf[12] = f->strikeout; lf[13] = f->charset; lf[17] = f->pitch;
     for (unsigned k = 0; k < 31 && f->face[k]; k++) lf[18 + k] = (uint8_t)f->face[k];
     uint32_t e = realize(p, 3, lf, sizeof(lf), &p->font);
+    if (e == W16PRN_E_UNSUPPORTED) e = gdi_font(p);
     if (!e) p->font_valid = 1;
     return e;
+}
+/* The realized font's cell: FONTINFO dfAscent (8) and dfPixHeight (22), which a device font realizes too (DDK, FONTINFO:
+ * "the physical object must contain dfType through dfFace"). */
+static void font_cell(struct w16prn *p, int16_t *ascent, int16_t *height)
+{
+    uint32_t n; const uint8_t *f = p->font.handle ? block_bytes(p, p->font.handle, &n) : 0;
+    *ascent = f && n >= 24 ? (int16_t)(f[8] | f[9] << 8) : 0; *height = f && n >= 24 ? (int16_t)(f[22] | f[23] << 8) : 0;
 }
 /* LOGPEN16 {style; POINT16 width; COLORREF} and LOGBRUSH16 {style; COLORREF; hatch} (Windows 3.1 SDK). */
 static uint32_t pen_ready(struct w16prn *p)
@@ -327,23 +467,41 @@ static uint32_t brush_ready(struct w16prn *p)
 /* ExtTextOut(lpDestDev, wDestXOrg, wDestYOrg, lpClipRect, lpString, wCount, lpFontInfo, lpDrawMode, lpTextXForm,
  * lpCharWidths, lpOpaqueRect, wOptions) (DDK; Wine PRTDRV_ExtTextOut pushes the same twelve). A positive count draws;
  * the answer is the extent, 0x80000000 an error. */
-uint32_t w16prn_text(struct w16prn *p, int16_t x, int16_t y, const char *text, uint16_t count)
+/* One ExtTextOut; measure: a negative count (the extent only). *extent is the answer's width. */
+static uint32_t text_out(struct w16prn *p, int16_t x, int16_t y, const char *text, uint16_t count, int measure, uint16_t *extent)
 {
-    if (!p || !p->host || !p->document || (!text && count)) return W16PRN_E_STATE;
-    if (!count) return 0;
-    if (!p->entry[W16PRN_ORD_EXTTEXTOUT]) return W16PRN_E_UNSUPPORTED;
-    if (count > 0x7fffu) return 87;
     uint32_t e = font_ready(p);
     if (e) return e;
     uint32_t clip, string, mode, r;
     scratch_reset(p);
     if ((e = clip_put(p, &clip)) || (e = scratch_put(p, text, count, &string)) || (e = drawmode_put(p, &mode))) return e;
     struct pascal a = {0};
-    dword(&a, p->pdevice); word(&a, (uint16_t)x); word(&a, (uint16_t)y); dword(&a, clip); dword(&a, string); word(&a, count);
+    dword(&a, p->pdevice); word(&a, (uint16_t)x); word(&a, (uint16_t)y); dword(&a, clip); dword(&a, string);
+    word(&a, measure ? (uint16_t)-(int16_t)count : count);
     dword(&a, p->font.far); dword(&a, mode); dword(&a, p->xform.far); dword(&a, 0); dword(&a, 0); word(&a, 0);
     if ((e = ddi(p, W16PRN_ORD_EXTTEXTOUT, &a, &r))) return e;
     if (r == 0x80000000u) return W16PRN_E_OUTPUT;
-    p->page_dirty = 1; return 0;
+    if (extent) *extent = (uint16_t)r;
+    if (!measure) p->page_dirty = 1;
+    return 0;
+}
+/* fx-pointprint c29: a banding playback scans each page first (mode 1: what it holds, for BANDINFO) and then plays it once
+ * per band (mode 2), each record only into the bands the driver asked for it (BANDINFO fText/fGraphics). */
+static void scan_graphics(struct w16prn *p, int16_t l, int16_t t, int16_t r, int16_t b)
+{
+    if (!p->scan_graphics) { p->bounds[0] = l; p->bounds[1] = t; p->bounds[2] = r; p->bounds[3] = b; }
+    else { if (l < p->bounds[0]) p->bounds[0] = l; if (t < p->bounds[1]) p->bounds[1] = t; if (r > p->bounds[2]) p->bounds[2] = r; if (b > p->bounds[3]) p->bounds[3] = b; }
+    p->scan_graphics = 1;
+}
+uint32_t w16prn_text(struct w16prn *p, int16_t x, int16_t y, const char *text, uint16_t count)
+{
+    if (!p || !p->host || !p->document || (!text && count)) return W16PRN_E_STATE;
+    if (!count) return 0;
+    if (!p->entry[W16PRN_ORD_EXTTEXTOUT]) return W16PRN_E_UNSUPPORTED;
+    if (count > 0x7fffu) return 87;
+    if (p->mode == 1) { p->scan_text = 1; return 0; }
+    if (p->mode == 2 && !p->band_text) return 0;
+    return text_out(p, x, y, text, count, 0, 0);
 }
 /* Output(lpDestDev, wStyle, wCount, lpPoints, lpPPen, lpPBrush, lpDrawMode, lpClipRect): 1 done, 0 error, -1 "GDI
  * should simulate" (DDK). GDI simulates a rectangle or ellipse the driver declines with its outline as a polyline (the
@@ -367,6 +525,17 @@ uint32_t w16prn_shape(struct w16prn *p, uint16_t style, const int16_t *points, u
     if (!p || !p->host || !p->document || !points || !count) return W16PRN_E_STATE;
     if (!p->entry[W16PRN_ORD_OUTPUT]) return W16PRN_E_UNSUPPORTED;
     if (count > 8000u) return 87;
+    if (p->mode == 1) {
+        int16_t l = 32767, t = 32767, r = -32768, b = -32768;
+        for (unsigned k = 0; k < count; k++) {
+            if (points[2 * k] < l) l = points[2 * k];
+            if (points[2 * k] > r) r = points[2 * k];
+            if (points[2 * k + 1] < t) t = points[2 * k + 1];
+            if (points[2 * k + 1] > b) b = points[2 * k + 1];
+        }
+        scan_graphics(p, l, t, (int16_t)(r < 32767 ? r + 1 : r), (int16_t)(b < 32767 ? b + 1 : b)); return 0;
+    }
+    if (p->mode == 2 && !p->band_graphics) return 0;
     uint32_t e = pen_ready(p);
     if (!e && style != W16PRN_OS_POLYLINE) e = brush_ready(p);
     if (e) return e;
@@ -393,6 +562,57 @@ uint32_t w16prn_shape(struct w16prn *p, uint16_t style, const int16_t *points, u
     if (!answer) return W16PRN_E_OUTPUT;
     p->page_dirty = 1; return 0;
 }
+/* GDI's simulation of StretchDIBits for a driver that does not do it (no export, or -1 on the first band) but has
+ * RC_BITBLT: the DIB is stretched to the destination and converted to monochrome (white when the colour's weighted
+ * average is 128 or more: DDK, "Brute Functions"), in strips that fit the scratch segment, each strip a memory BITMAP
+ * (DDK, PBITMAP: bmType 0, rows 16-bit aligned, bmlpPDevice the PDEVICE) given to the driver's BitBlt(lpDestDev, DestX,
+ * DestY, lpSrcDev, SrcX, SrcY, XExt, YExt, Rop3 SRCCOPY, lpPBrush, lpDrawMode); 0 is an error. */
+static uint32_t source_white(const uint8_t *info, uint32_t info_bytes, const uint8_t *row, uint32_t x, unsigned bpp)
+{
+    uint32_t rgb;
+    if (bpp == 24) rgb = (uint32_t)row[3 * x + 2] | (uint32_t)row[3 * x + 1] << 8 | (uint32_t)row[3 * x] << 16;
+    else {
+        unsigned index = bpp == 8 ? row[x] : bpp == 4 ? (row[x / 2] >> (x & 1 ? 0 : 4)) & 15u : (row[x / 8] >> (7 - x % 8)) & 1u;
+        if (40u + 4u * index + 3u >= info_bytes) return index != 0;
+        const uint8_t *q = info + 40 + 4 * index; rgb = (uint32_t)q[2] | (uint32_t)q[1] << 8 | (uint32_t)q[0] << 16;
+    }
+    return ((rgb & 255u) * 299u + (rgb >> 8 & 255u) * 587u + (rgb >> 16 & 255u) * 114u) / 1000u >= 128u;
+}
+static uint32_t dib_bitblt(struct w16prn *p, int16_t x, int16_t y, int16_t width, int16_t height, const uint8_t *info,
+                           uint32_t info_bytes, const uint8_t *bits, uint32_t w, uint32_t rows, int top_down, unsigned bpp,
+                           uint32_t stride)
+{
+    if (!(w16prn_gdiinfo(p, W16PRN_GI_RASTER) & W16PRN_RC_BITBLT) || !p->entry[W16PRN_ORD_BITBLT]) return W16PRN_E_UNSUPPORTED;
+    if (width <= 0 || height <= 0) return W16PRN_E_FORMAT;
+    uint32_t dw = (uint32_t)width, dh = (uint32_t)height, rowbytes = (dw + 15u) / 16u * 2u, room = W16PRN_SCRATCH - 1024u;
+    if (rowbytes > room) return W16PRN_E_FORMAT;
+    uint32_t e = brush_ready(p), first = 0, last = dh;
+    if (e) return e;
+    if (p->mode == 2) {                                   /* BitBlt has no clip rectangle: only the band's rows are sent */
+        int32_t t = p->band[1] - y, b = p->band[3] - y;
+        first = t > 0 ? (uint32_t)t : 0; last = b < 0 ? 0 : (uint32_t)b < dh ? (uint32_t)b : dh;
+    }
+    for (uint32_t top = first; top < last;) {
+        uint32_t n = last - top < room / rowbytes ? last - top : room / rowbytes, bitmap, data, mode, r;
+        scratch_reset(p);
+        if ((e = scratch_put(p, 0, 32, &bitmap)) || (e = scratch_put(p, 0, n * rowbytes, &data)) || (e = drawmode_put(p, &mode))) return e;
+        uint8_t *bm = scratch_at(p, bitmap), *out = scratch_at(p, data);
+        put16(bm + 2, dw); put16(bm + 4, n); put16(bm + 6, rowbytes); bm[8] = 1; bm[9] = 1; put32(bm + 10, data);
+        put32(bm + 14, n * rowbytes); put32(bm + 18, p->pdevice);
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t sy = (top + k) * rows / dh, source = top_down ? sy : rows - 1u - sy;
+            const uint8_t *row = bits + source * stride; uint8_t *o = out + k * rowbytes;
+            for (uint32_t dx = 0; dx < dw; dx++) if (source_white(info, info_bytes, row, dx * w / dw, bpp)) o[dx / 8] |= (uint8_t)(0x80u >> (dx % 8));
+        }
+        struct pascal a = {0};
+        dword(&a, p->pdevice); word(&a, (uint16_t)x); word(&a, (uint16_t)(y + (int32_t)top)); dword(&a, bitmap); word(&a, 0); word(&a, 0);
+        word(&a, dw); word(&a, n); dword(&a, 0x00cc0020u); dword(&a, p->brush.far); dword(&a, mode);
+        if ((e = ddi(p, W16PRN_ORD_BITBLT, &a, &r))) return e;
+        if (!(uint16_t)r) return W16PRN_E_OUTPUT;
+        top += n;
+    }
+    p->page_dirty = 1; return 0;
+}
 /* StretchDIBits(lpPDevice, fGet, DestX, DestY, DestXE, DestYE, SrcX, SrcY, SrcXE, SrcYE, lpBits, lpBitmapInfo,
  * lpTranslate, dwROP, lpPBrush, lpDrawMode, lpClipRect) (DDK): the answer is the number of scan lines copied, 0 an
  * error, -1 "GDI must simulate". The bitmap goes in bottom-up bands that fit the scratch segment (Windows 3.1 DIBs are
@@ -404,7 +624,6 @@ uint32_t w16prn_dib(struct w16prn *p, int16_t x, int16_t y, int16_t width, int16
 {
     if (!p || !p->host || !p->document || !info || !bits) return W16PRN_E_STATE;
     if (info_bytes < 40 || info_bytes > 1064 || get32(info) != 40) return W16PRN_E_FORMAT;
-    if (!p->entry[W16PRN_ORD_STRETCHDIBITS]) return W16PRN_E_UNSUPPORTED;
     int32_t h = (int32_t)get32(info + 8); uint32_t w = get32(info + 4); unsigned bpp = (unsigned)(info[14] | info[15] << 8);
     uint32_t rows = (uint32_t)(h < 0 ? -h : h);
     if (!w || !rows || w > 32767u || rows > 32767u || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24) || get32(info + 16))
@@ -412,6 +631,9 @@ uint32_t w16prn_dib(struct w16prn *p, int16_t x, int16_t y, int16_t width, int16
     if (source_width != w || source_height != rows) return W16PRN_E_FORMAT;
     uint32_t stride = ((w * bpp + 31u) / 32u) * 4u;
     if (stride > 0x8000u || rows > bits_bytes / stride) return W16PRN_E_FORMAT;
+    if (p->mode == 1) { scan_graphics(p, x, y, (int16_t)(x + width), (int16_t)(y + height)); return 0; }
+    if (p->mode == 2 && !p->band_graphics) return 0;
+    if (!p->entry[W16PRN_ORD_STRETCHDIBITS]) return dib_bitblt(p, x, y, width, height, info, info_bytes, bits, w, rows, h < 0, bpp, stride);
     uint32_t room = W16PRN_SCRATCH - 512u - info_bytes, band = room / stride;
     if (!band) return W16PRN_E_FORMAT;
     for (uint32_t top = 0; top < rows;) {                 /* top: first row of the band, counted from the top */
@@ -431,6 +653,7 @@ uint32_t w16prn_dib(struct w16prn *p, int16_t x, int16_t y, int16_t width, int16
         word(&a, (uint16_t)(y1 - y0)); word(&a, 0); word(&a, 0); word(&a, w); word(&a, n); dword(&a, data); dword(&a, header);
         dword(&a, 0); dword(&a, 0x00cc0020u); dword(&a, p->brush.far); dword(&a, mode); dword(&a, clip);
         if ((e = ddi(p, W16PRN_ORD_STRETCHDIBITS, &a, &r))) return e;
+        if ((uint16_t)r == 0xffffu && !top) return dib_bitblt(p, x, y, width, height, info, info_bytes, bits, w, rows, h < 0, bpp, stride);
         if ((uint16_t)r == 0xffffu) return W16PRN_E_UNSUPPORTED;
         if (!(uint16_t)r) return W16PRN_E_OUTPUT;
         top += n;
@@ -443,7 +666,9 @@ uint32_t w16prn_dib(struct w16prn *p, int16_t x, int16_t y, int16_t width, int16
  * metafile recorder sdk/win32/gdi32/metafile.c), with the layouts of [MS-EMF] (EMR_HEADER 1, EMR_EOF 14, EMR_SETBKMODE
  * 18, EMR_SETTEXTCOLOR 24, EMR_SETBKCOLOR 25, EMR_MOVETOEX 27, EMR_SELECTOBJECT 37, EMR_CREATEPEN 38,
  * EMR_CREATEBRUSHINDIRECT 39, EMR_DELETEOBJECT 40, EMR_ELLIPSE 42, EMR_RECTANGLE 43, EMR_LINETO 54, EMR_STRETCHDIBITS
- * 81, EMR_EXTCREATEFONTINDIRECTW 82, EMR_EXTTEXTOUTA 83, EMR_EXTTEXTOUTW 84, EMR_POLYGON16 86, EMR_POLYLINE16 87).
+ * 81, EMR_EXTCREATEFONTINDIRECTW 82, EMR_EXTTEXTOUTA 83, EMR_EXTTEXTOUTW 84, EMR_POLYGON16 86, EMR_POLYLINE16 87; fx-pointprint
+ * c29: EMR_SETTEXTALIGN 22 with TA_TOP/TA_BOTTOM/TA_BASELINE and TA_LEFT/TA_RIGHT/TA_CENTER, GDI placing the cell from
+ * the realized font's dfAscent/dfPixHeight and the measured extent; TA_UPDATECP is refused).
  * Mapping-mode, clipping and the other state records the spool never contains are refused (W16PRN_E_FORMAT), as the
  * text-printer replay in apps/libprint/emf.c refuses them: a page is never printed partially. Logical coordinates are
  * the spool's device pixels (szlDevice), scaled to the driver's resolution (GDIINFO dpHorzRes/dpVertRes). */
@@ -485,6 +710,44 @@ static uint32_t select_object(struct w16prn *p, struct emf_state *s, uint32_t in
     if (o->kind == 2) return w16prn_set_brush(p, o->style, o->color);
     return w16prn_set_font(p, &o->font);
 }
+/* UTF-16 to the ANSI code page a Windows 98 driver receives (Windows-1252: Latin-1, the 0x80-0x9F extensions). */
+static char ansi_of(uint32_t c)
+{
+    static const uint16_t high[32] = {0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0,
+                                      0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178};
+    if (c < 0x80 || (c >= 0xa0 && c <= 0xff)) return (char)c;
+    for (unsigned k = 0; k < 32; k++) if (high[k] && high[k] == c) return (char)(0x80 + k);
+    return '?';
+}
+/* A text record: the string in pieces of at most 1024 characters, each starting where the last one ended (the extent
+ * ExtTextOut returns), at the cell the text alignment gives. */
+static char text_buffer[8192];
+static uint32_t play_text(struct w16prn *p, int16_t x, int16_t y, uint32_t n)
+{
+    if (p->mode == 1) { p->scan_text = 1; return 0; }
+    if (p->mode == 2 && !p->band_text) return 0;
+    if (!p->entry[W16PRN_ORD_EXTTEXTOUT]) return W16PRN_E_UNSUPPORTED;
+    uint32_t e = font_ready(p);
+    if (e) return e;
+    int16_t ascent, height; font_cell(p, &ascent, &height);
+    if ((p->align & 24u) == 24u) y = (int16_t)(y - ascent);                 /* TA_BASELINE */
+    else if (p->align & 8u) y = (int16_t)(y - height);                      /* TA_BOTTOM */
+    if (p->align & 6u) {                                                    /* TA_RIGHT 2, TA_CENTER 6 */
+        uint32_t total = 0;
+        for (uint32_t at = 0; at < n;) {
+            uint16_t piece = (uint16_t)(n - at < 1024u ? n - at : 1024u), extent = 0;
+            if ((e = text_out(p, x, y, text_buffer + at, piece, 1, &extent))) return e;
+            total += extent; at += piece;
+        }
+        x = (int16_t)(x - ((p->align & 6u) == 6u ? (int32_t)total / 2 : (int32_t)total));
+    }
+    for (uint32_t at = 0; at < n;) {
+        uint16_t piece = (uint16_t)(n - at < 1024u ? n - at : 1024u), extent = 0;
+        if ((e = text_out(p, x, y, text_buffer + at, piece, 0, &extent))) return e;
+        x = (int16_t)(x + extent); at += piece;
+    }
+    return 0;
+}
 static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
 {
     if (bytes < 88 || get32(page) != 1 || get32(page + 40) != 0x464d4520u || get32(page + 48) != bytes) return W16PRN_E_FORMAT;
@@ -496,7 +759,7 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
         return W16PRN_E_FORMAT;
     /* Every page starts from a new DC's defaults, as each page of a spooled EMF is played on a fresh DC: OPAQUE background,
      * white background, black text, BLACK_PEN, WHITE_BRUSH, the system font (Windows 3.1 SDK, CreateDC/GetStockObject). */
-    p->back_mode = 2; p->back_color = 0xffffffu; p->text_color = 0;
+    p->back_mode = 2; p->back_color = 0xffffffu; p->text_color = 0; p->align = 0;
     (void)w16prn_set_pen(p, 0, 1, 0); (void)w16prn_set_brush(p, 0, 0xffffffu);
     { struct w16prn_font system = {0}; system.weight = 700; system.pitch = 2; (void)w16prn_set_font(p, &system); }
     int ended = 0;
@@ -510,6 +773,7 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
         switch (type) {
         case 14: NEED(20); ended = 1; if (at + size != bytes) return W16PRN_E_FORMAT; break;
         case 18: NEED(12); p->back_mode = (uint16_t)get32(r + 8); break;
+        case 22: NEED(12); p->align = (uint16_t)get32(r + 8); if (p->align & 1u) return W16PRN_E_FORMAT; break;   /* TA_UPDATECP */
         case 24: NEED(12); p->text_color = get32(r + 8) & 0xffffffu; break;
         case 25: NEED(12); p->back_color = get32(r + 8) & 0xffffffu; break;
         case 27: NEED(16); s->last_x = (int32_t)get32(r + 8); s->last_y = (int32_t)get32(r + 12); break;
@@ -546,13 +810,10 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
         case 83: case 84: {
             NEED(76);
             uint32_t n = get32(r + 44), offset = get32(r + 48), unit = type == 84 ? 2u : 1u;
-            if (offset < 76 || offset > size || n > (size - offset) / unit || n > 1024u) return W16PRN_E_FORMAT;
-            char text[1024];
-            for (uint32_t k = 0; k < n; k++) {
-                uint32_t c = unit == 2 ? (uint32_t)(r[offset + 2 * k] | r[offset + 2 * k + 1] << 8) : r[offset + k];
-                text[k] = (char)(c < 256 ? c : '?');
-            }
-            e = w16prn_text(p, sx(p, s, (int32_t)get32(r + 36)), sy(p, s, (int32_t)get32(r + 40)), text, (uint16_t)n);
+            if (offset < 76 || offset > size || n > (size - offset) / unit || n > sizeof(text_buffer)) return W16PRN_E_FORMAT;
+            for (uint32_t k = 0; k < n; k++)
+                text_buffer[k] = unit == 2 ? ansi_of((uint32_t)(r[offset + 2 * k] | r[offset + 2 * k + 1] << 8)) : (char)r[offset + k];
+            if (n) e = play_text(p, sx(p, s, (int32_t)get32(r + 36)), sy(p, s, (int32_t)get32(r + 40)), n);
             break;
         }
         case 42: case 43: {
@@ -592,6 +853,44 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
     if (e) return e;
     return ended && records == expected ? 0 : W16PRN_E_FORMAT;
 }
+/* A page for a banding driver (dpRaster RC_BANDING; DDK NEXTBAND, BANDINFO): GDI asks NEXTBAND for each band rectangle
+ * (lpInData receives the driver's scaling point) and plays the page into it, clipped to the band; an empty rectangle ends
+ * the page (the driver ejects it: no NEWFRAME). When the driver has BANDINFO, GDI tells it after each NEXTBAND whether
+ * the page has graphics and text (and the graphics' bounds) and plays into the band only what the driver's answer asks
+ * for. A negative NEXTBAND answer ends the job: SP_APPABORT/SP_USERABORT, or any answer after the job was cancelled
+ * (QueryAbort answered FALSE), is a cancellation. At most 32768 bands per page. */
+static uint32_t play_banded(struct w16prn *p, const uint8_t *page, uint32_t n)
+{
+    p->mode = 1; p->scan_text = p->scan_graphics = 0; w16_zero(p->bounds, sizeof(p->bounds));
+    uint32_t e = play_page(p, page, n);
+    p->mode = 0;
+    if (e) return e;
+    for (unsigned count = 0;; count++) {
+        if (count >= 32768u) return W16PRN_E_OUTPUT;
+        if (p->cancel && *p->cancel) return W16PRN_E_CANCELLED;
+        uint32_t point, rect; int16_t answer;
+        scratch_reset(p);
+        if ((e = scratch_put(p, 0, 4, &point)) || (e = scratch_put(p, 0, 8, &rect)) || (e = control(p, W16PRN_NEXTBAND, point, rect, &answer))) return e;
+        if (answer <= 0)
+            return answer == W16_SP_APPABORT || answer == W16_SP_USERABORT || (p->cancel && *p->cancel) ? W16PRN_E_CANCELLED : W16PRN_E_ESCAPE;
+        const uint8_t *q = scratch_at(p, rect);
+        int16_t band[4] = {(int16_t)(q[0] | q[1] << 8), (int16_t)(q[2] | q[3] << 8), (int16_t)(q[4] | q[5] << 8), (int16_t)(q[6] | q[7] << 8)};
+        if (band[2] <= band[0] || band[3] <= band[1]) return 0;
+        p->band_text = p->band_graphics = 1;
+        if (p->bandinfo) {
+            uint8_t info[12]; put16(info, p->scan_graphics); put16(info + 2, p->scan_text);
+            for (unsigned k = 0; k < 4; k++) put16(info + 4 + 2 * k, (uint16_t)p->bounds[k]);
+            uint32_t in, out; scratch_reset(p);
+            if ((e = scratch_put(p, info, 12, &in)) || (e = scratch_put(p, info, 12, &out)) || (e = control(p, W16PRN_BANDINFO, in, out, &answer))) return e;
+            if (answer > 0) { const uint8_t *o = scratch_at(p, out); p->band_graphics = (o[0] | o[1]) != 0; p->band_text = (o[2] | o[3]) != 0; }
+        }
+        for (unsigned k = 0; k < 4; k++) p->band[k] = band[k];
+        p->bands++; p->mode = 2;
+        e = play_page(p, page, n);
+        p->mode = 0;
+        if (e) return e;
+    }
+}
 uint32_t w16prn_print_emf(struct w16prn *p, const char *title, const uint8_t *emf, uint32_t bytes)
 {
     if (!p || !p->host || !emf || bytes < 88) return 87;
@@ -604,12 +903,67 @@ uint32_t w16prn_print_emf(struct w16prn *p, const char *title, const uint8_t *em
     }
     uint32_t e = w16prn_start_doc(p, title);
     if (e) return e;
+    int banding = (w16prn_gdiinfo(p, W16PRN_GI_RASTER) & W16PRN_RC_BANDING) != 0;
     for (uint32_t at = 0; !e && at < bytes;) {
         uint32_t n = get32(emf + at + 48);
-        e = play_page(p, emf + at, n);
-        if (!e) e = w16prn_new_frame(p);
+        if (banding) e = play_banded(p, emf + at, n);
+        else {
+            e = play_page(p, emf + at, n);
+            if (!e) e = w16prn_new_frame(p);
+        }
         at += n;
     }
+    p->mode = 0;
     if (e) { if (p->document && !p->host->dying) (void)w16prn_abort_doc(p); return e; }
     return w16prn_end_doc(p);
+}
+
+/* ------------------------------------------------------------------ escapes and device modes (fx-pointprint c29) */
+uint32_t w16prn_technology(struct w16prn *p, char *out, unsigned capacity)
+{
+    if (!p || !p->host || !out || !capacity) return 87;
+    out[0] = 0;
+    int16_t answer; uint32_t e = w16prn_query_escape(p, W16PRN_GETTECHNOLOGY, &answer), buffer;
+    if (e || answer <= 0) return e;
+    scratch_reset(p);
+    if ((e = scratch_put(p, 0, 256, &buffer)) || (e = control(p, W16PRN_GETTECHNOLOGY, 0, buffer, &answer))) return e;
+    if (answer <= 0) return 0;
+    const uint8_t *text = scratch_at(p, buffer); unsigned k = 0;
+    while (k + 1 < capacity && k < 255 && text[k]) { out[k] = (char)text[k]; k++; }
+    out[k] = 0; return 0;
+}
+int w16prn_is_postscript(struct w16prn *p)
+{
+    char technology[64]; static const char ps[] = "PostScript";
+    if (w16prn_technology(p, technology, sizeof(technology))) return 0;
+    for (unsigned k = 0; ps[k]; k++) if (technology[k] != ps[k]) return 0;
+    return 1;
+}
+uint32_t w16prn_device_mode(struct w16prn *p, uint16_t hwnd, uint16_t mode, const uint8_t *in, uint32_t in_bytes,
+                            uint8_t *out, uint32_t out_capacity, uint32_t *out_bytes, int16_t *answer)
+{
+    if (!p || !p->host || !answer || (in && (in_bytes < W16PRN_DEVMODE_BYTES || in_bytes > 0x2000u)) || out_capacity > 0x2000u ||
+        (out && !out_capacity)) return 87;
+    if (!p->entry[W16PRN_ORD_EXTDEVICEMODE]) return W16PRN_E_UNSUPPORTED;
+    uint32_t target = 0, e;
+    if (out_bytes) *out_bytes = 0;
+    scratch_reset(p);
+    if (out && (e = scratch_put(p, 0, out_capacity, &target))) return e;
+    if ((e = extdevicemode(p, hwnd, mode, in, in_bytes, target, answer))) return e;
+    if (out) { w16_copy(out, scratch_at(p, target), out_capacity); if (out_bytes) *out_bytes = out_capacity; }
+    return 0;
+}
+uint32_t w16prn_device_caps(struct w16prn *p, uint16_t index, uint8_t *out, uint32_t capacity, int32_t *answer)
+{
+    if (!p || !p->host || !answer || capacity > 0x4000u || (out && !capacity)) return 87;
+    if (!p->entry[W16PRN_ORD_DEVICECAPABILITIES]) return W16PRN_E_UNSUPPORTED;
+    uint32_t type, output, buffer = 0, r, e;
+    scratch_reset(p);
+    if ((e = string_put(p, p->device, &type)) || (e = string_put(p, p->port, &output)) || (out && (e = scratch_put(p, 0, capacity, &buffer)))) return e;
+    struct pascal a = {0};
+    dword(&a, type); dword(&a, output); word(&a, index); dword(&a, buffer); dword(&a, p->devmode.far);
+    if ((e = ddi(p, W16PRN_ORD_DEVICECAPABILITIES, &a, &r))) return e;
+    *answer = (int32_t)r;
+    if (out) w16_copy(out, scratch_at(p, buffer), capacity);
+    return 0;
 }

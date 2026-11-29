@@ -125,6 +125,15 @@ extern int (*cp_bound_driver_host)(const char *root, unsigned printer, const str
  * revalidation), ETIMEDOUT, EIO (the driver failed or crashed: no output is left). The worker sends nothing for a failure. */
 int cp_bound_render(const char *root, unsigned printer, const struct cp_binding *, const char *input, const char *output,
                     const char *title, const char *port);
+/* fx-pointprint c29: the same with the job's page (the driver receives it as a DEVMODE; NULL: the driver's defaults) and
+ * flags; CP_RENDER_POSTSCRIPT renders only for a PostScript driver (GETTECHNOLOGY): 0 rendered, 1 not a PostScript driver
+ * (no output), -1 failed (errno). Without CP_RENDER_POSTSCRIPT 0 or -1. */
+#define CP_RENDER_POSTSCRIPT 1u
+int cp_bound_render_ex(const char *root, unsigned printer, const struct cp_binding *, const char *input, const char *output,
+                       const char *title, const char *port, const struct cp_page *page, unsigned flags);
+/* fx-pointprint c29: "printspool --render-postscript <root|-> <printer> <EMF> <output> <title> <width> <height>
+ * <landscape>" (w16render.c): exit 0 rendered RAW PostScript, 3 not a PostScript driver, 1 failure. */
+int cp_render_postscript_command(int argc, char **argv);
 /* Offline is a durable user choice, independent of printer/job pause. */
 int cp_printer_offline(const char *root, unsigned printer, int offline);
 int cp_printer_is_offline(const char *root, unsigned printer);

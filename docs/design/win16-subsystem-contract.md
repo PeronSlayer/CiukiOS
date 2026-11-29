@@ -2640,3 +2640,21 @@ Additive host surface for Win16 printer drivers (design and sources: `docs/desig
   task and a host-to-16-bit far call with the 32->16 thunk frame rules (boundary, pinned frame, restored frame, escape = 1460).
 - `prndrv.c`: GDI's side of the DDI. `main.c`: the `/PRINTDRIVER` mode the spooler starts for an installed driver image.
 No kernel ABI, syscall or LDT rule changes; the containment rules of section 11 apply unchanged (a driver fault ends its host).
+
+## fx-pointprint round c29 — GDI's services to printer drivers (2026-11-29)
+
+Additive host surface (design and sources: `docs/design/printing-point-and-print.md`, "Round c29"):
+- GDI builtin exports QueryAbort 155 and the brute functions DMBITBLT 201, DMCOLORINFO 202, dmEnumDFonts 206, DMENUMOBJ 207,
+  DMOUTPUT 208, DMPIXEL 209, dmRealizeObject 210, DMSTRBLT 211, DMSCANLR 212, DMEXTTEXTOUT 214, DMGETCHARWIDTH 215 (Wine 10.0
+  `gdi.exe16.spec` ordinals and names; the arguments are the driver functions' of the Windows 3.1 DDK) in `w16_host_kernel_exports`
+  (`run.c brute` → `brute.c w16_brute`): a monochrome raster engine on the driver's memory BITMAP (bmType 0, one plane, one bit per
+  pixel; huge bitmaps through bmSegmentIndex/bmScanSegment), GDI's own physical pens and brushes, and text from the FONTINFO of GDI's
+  raster fonts (`w16_gdi_font_build`, from the CiukiOS .CFN faces). dmEnumObj calls the driver's callback with `w16_host_far_call`
+  from inside the builtin (the frame is restored before the builtin returns).
+- `struct w16_host` gains `print_dcs` (the hDC GDI gave a driver at SETABORTPROC and the job's cancellation flag that QueryAbort
+  reads) and `print_fonts` (the selectors of GDI-realized fonts and their FONTINFO layout: Windows 2.x, or 3.x with RC_BIGFONT).
+- `w16_host_pointer` (`run.c`): the host view of guest bytes through the LDT, the window and the probe.
+- `prndrv.c`: DEVMODE merge through ExtDeviceMode before Enable, SETABORTPROC, banding (NEXTBAND/BANDINFO), GDI raster fonts for a
+  driver that realizes none, SETTEXTALIGN, StretchDIBits simulated with BitBlt (RC_BITBLT), GETTECHNOLOGY, DeviceCapabilities.
+  `main.c /PRINTDRIVER` takes `/DEVMODE "<file>"` and `/POSTSCRIPT` (exit 3: not a PostScript driver).
+No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.

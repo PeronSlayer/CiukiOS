@@ -71,7 +71,12 @@ int main(void)
     char path[400]; snprintf(path, sizeof(path), "%s/pointprint.bind", aqueue); assert(file_size(path) > 0);
     snprintf(path, sizeof(path), "%s/pointprint.bind", CP_ROOT); assert(file_size(path) < 0);
     if (standard) denied(cp_binding_set(NULL, office, "Office Laser", digest, "m"));
-    assert(cp_submit_text(NULL, hp, "t", "x", 1, NULL, NULL) == -1 && errno == ENOTSUP);   /* bound: no driver host */
+    { /* fx-pointprint c29: a bound printer gets the text as EMF for its driver (no native text rendering); cancelled here. */
+      int t = cp_submit_text(NULL, hp, "t", "x", 1, NULL, NULL); assert(t > 0);
+      struct cp_job job; assert(!cp_job_read(NULL, (unsigned)t, &job) && job.printer == hp);
+      assert(!cp_job_control(NULL, (unsigned)t, CP_CANCEL));
+      for (unsigned i = 0; i < 50 && !cp_job_read(NULL, (unsigned)t, &job); i++) assert(cp_service_step(NULL) >= 0);
+      assert(cp_job_read(NULL, (unsigned)t, &job) < 0); }
     assert(!cp_binding_clear(NULL, hp) && cp_binding_get(NULL, hp, "\\\\SRV\\HP", &g) == -1 && errno == ENOENT);
     assert(!cp_ext_set(NULL, hp, "\\\\SRV\\HP", "From the server", CP_SOURCE_LOWER));
     struct cp_ext *x = malloc(sizeof(*x)); assert(!cp_ext_load(NULL, x) && !cp_config_load(NULL, c));

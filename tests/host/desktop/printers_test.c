@@ -690,7 +690,7 @@ int main(void)
             unsigned bound=CP_PRINTERS;assert(!install_create(a,&ir,&bound) && bound<CP_PRINTERS);
             struct cp_binding gb2;assert(!cp_binding_get(tmp,bound,"Bound by install",&gb2) && !memcmp(gb2.digest,ir.manifest_digest,32) && !strcmp(gb2.model,"Authored Laser Printer"));
             struct cp_config cfg;assert(!cp_config_load(tmp,&cfg) && cfg.default_printer==bound && !cp_capture_get(tmp,1,&captured) && captured==bound);
-            assert(cp_submit_text(tmp,bound,"t","x",1,NULL,NULL)==-1 && errno==ENOTSUP);            /* no driver host yet: not rendered as text */
+            assert(cp_submit_text(tmp,bound,"t","x",1,NULL,NULL)>0);   /* fx-pointprint c29: drawn as EMF for the driver, never as native text */
             assert(cp_submit_raw(tmp,bound,"raw","x",1,NULL,NULL)>0);       /* RAW is not rendered by a driver: accepted */
             assert(!cp_purge(tmp,bound));for(unsigned i=0;i<20 && cp_service_step(tmp)>0;i++){}
             char tmpbind[300];snprintf(tmpbind,sizeof(tmpbind),"%s/pointprint.bind.tmp",tmp);assert(!mkdir(tmpbind,0700));     /* the binding cannot be written */

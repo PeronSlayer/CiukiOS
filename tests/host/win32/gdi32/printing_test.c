@@ -180,13 +180,44 @@ static BOOL W32API profile_put(const char *section, const char *key, const char 
 }
 static unsigned abort_calls;
 static int W32API count_abort(HDC dc, int code) { (void)dc; (void)code; abort_calls++; return 1; }
+/* fx-pointprint c29: the process services gdi32 resolves for the PostScript prerender at EndDocPrinter. The fake
+ * CreateProcessA plays "printspool --render-postscript": ps_exit 0 writes PostScript to the output argument, 3 says the
+ * driver is not a PostScript driver. The process handle is a descriptor CloseHandle closes. */
+static int ps_exit = -1, ps_spawns; static char ps_command[1200];
+static int host_path(char *out, const char *p);
+/* The layouts and tags of sdk/win32/gdi32/printing.c (STARTUPINFOA, PROCESS_INFORMATION). */
+struct w32_startup { DWORD cb; char *reserved, *desktop, *title; DWORD x, y, cx, cy, cx_chars, cy_chars, fill, flags;
+                     uint16_t show, reserved2; void *reserved3, *in, *out, *err; };
+struct w32_process_info { void *process, *thread; DWORD pid, tid; };
+static BOOL W32API fake_create(const char *app, char *command, void *pa, void *ta, BOOL inherit, DWORD flags, void *env,
+                               const char *cwd, struct w32_startup *startup, struct w32_process_info *info) {
+  (void)pa; (void)ta; (void)inherit; (void)flags; (void)env; (void)cwd;
+  if (ps_exit < 0) return 0;
+  assert(!strcmp(app, "/System/printspool") && startup && startup->cb == sizeof(*startup));
+  ps_spawns++; snprintf(ps_command, sizeof(ps_command), "%s", command);
+  char *at = command; char field[400]; unsigned quoted = 0;
+  while ((at = strchr(at, '"'))) {             /* the 3rd quoted field is the output */
+    char *end = strchr(at + 1, '"'); assert(end);
+    if (++quoted == 3) {
+      char host[1024]; snprintf(field, sizeof(field), "%.*s", (int)(end - at - 1), at + 1);
+      assert(host_path(host, field)); FILE *f = fopen(host, "wb"); assert(f); fputs(ps_exit ? "" : "%!PS fake\n", f); fclose(f);
+    }
+    at = end + 1;
+  }
+  info->process = (void *)(uintptr_t)(open("/dev/null", O_RDONLY) + 1); info->thread = 0; return 1;
+}
+static DWORD W32API fake_wait(void *h, DWORD ms) { (void)h; (void)ms; return 0; }
+static BOOL W32API fake_code(void *h, DWORD *code) { (void)h; *code = (DWORD)ps_exit; return 1; }
 void *W32API LoadLibraryA(const char *name){
   if (!strcmp(name,"kernel32.dll")) return (void *)3;
   return !strcmp(name,"comdlg32.dll")?(void *)1:!strcmp(name,"user32.dll")?(void *)2:unused_LoadLibraryA(name);
 }
 void *W32API GetProcAddress(void *module,const char *name){
   if (module==(void *)3) return !strcmp(name,"GetProfileStringA") ? (void *)profile_get
-                               : !strcmp(name,"WriteProfileStringA") ? (void *)profile_put : 0;
+                               : !strcmp(name,"WriteProfileStringA") ? (void *)profile_put
+                               : !strcmp(name,"CreateProcessA") ? (void *)fake_create
+                               : !strcmp(name,"WaitForSingleObject") ? (void *)fake_wait
+                               : !strcmp(name,"GetExitCodeProcess") ? (void *)fake_code : 0;
   if (module==(void *)1 && !strcmp(name,"GetSaveFileNameA")) return (void *)print_save;
   if (module==(void *)1 && !strcmp(name,"CommDlgExtendedError")) return (void *)print_dialog_error;
   if (module!=(void *)2) return 0;
@@ -1063,6 +1094,32 @@ int main(int argc, char **argv) {
       char type[300];snprintf(type,sizeof(type),"%s/j%03d/type",root,job);
       FILE *t=fopen(type,"rb");char kind=0;assert(t && fread(&kind,1,1,t)==1 && kind=='E');fclose(t);
       assert(AbortDoc(bound)>0 && DeleteDC(bound));
+    }
+    {
+      /* fx-pointprint c29: EndDocPrinter offers the bound printer's EMF to its driver in this process's session
+       * (printspool --render-postscript): a PostScript driver's output becomes the job's RAW data, any other answer keeps
+       * the EMF. */
+      char path[300]; DWORD put;
+      ps_exit = 0; unsigned ps = StartDocPrinterA(h2,1,&emf);
+      assert(ps && WritePrinter(h2,"EMFDATA",7,&put) && EndDocPrinter(h2) && ps_spawns == 1);
+      assert(strstr(ps_command, "\"/System/printspool\" --render-postscript - 0 \"") && strstr(ps_command, "\" \"Bound EMF\" 612 792 "));
+      snprintf(path,sizeof(path),"%s/j%03u/type",root,ps); assert(access(path,F_OK));
+      snprintf(path,sizeof(path),"%s/j%03u/data",root,ps); FILE *d=fopen(path,"rb"); char data[32]={0};
+      assert(d && fread(data,1,sizeof(data)-1,d)==10 && !strcmp(data,"%!PS fake\n")); fclose(d);
+      struct cp_job job; assert(!cp_job_read(root,ps,&job) && job.bytes==10);
+      assert(!cp_job_control(root,ps,CP_CANCEL));
+      for(unsigned step=0;step<200 && !cp_job_read(root,ps,&job);step++)assert(cp_service_step(root)>=0);
+      assert(cp_job_read(root,ps,&job)<0);
+      ps_exit = 3; ps = StartDocPrinterA(h2,1,&emf);
+      assert(ps && WritePrinter(h2,"EMFDATA",7,&put) && EndDocPrinter(h2) && ps_spawns == 2);
+      snprintf(path,sizeof(path),"%s/j%03u/type",root,ps); d=fopen(path,"rb"); char kind=0;
+      assert(d && fread(&kind,1,1,d)==1 && kind=='E'); fclose(d);
+      assert(!cp_job_read(root,ps,&job) && job.bytes==7);
+      assert(!cp_job_control(root,ps,CP_CANCEL));
+      for(unsigned step=0;step<200 && !cp_job_read(root,ps,&job);step++)assert(cp_service_step(root)>=0);
+      assert(cp_job_read(root,ps,&job)<0);
+      ps_exit = -1;
+      puts("PASS fx-pointprint c29 winspool: a PostScript driver renders at EndDocPrinter in the application's session (RAW job); other drivers keep EMF");
     }
     /* The binding follows slot AND name: a line for another name does not bind this printer. */
     f=fopen(bind,"wb");assert(f && fputs("0 1111111111111111111111111111111111111111111111111111111111111111 Authored Laser Printer\tOther\n",f)>=0 && !fclose(f));

@@ -54,8 +54,11 @@ static void wait_ring(uint32_t seen,unsigned retry_ms)
      * asleep; ETIMEDOUT: retry or safety rescan. Every outcome rescans once. */
     (void)ciuki_wait_word(&doorbell,seen,deadline,CLOCK_MONOTONIC);
 }
-int main(void)
+/* fx-pointprint c29: "printspool --render-postscript ..." is the application-side render of PostScript printers that a
+ * producer runs as its own child (cp_render_postscript_command, apps/libprint/w16render.c); no queue lock is taken. */
+int main(int argc, char **argv)
 {
+    if(argc>1)return !strcmp(argv[1],"--render-postscript")?cp_render_postscript_command(argc,argv):1;
     /* Handlers before the lock: producers ring as soon as the owner exists. */
     if(handle(SIGTERM,stop) || handle(SIGINT,stop) || handle(SIGCHLD,wake))return 1;
     if(cp_init(NULL) || cp_service_lock(NULL))return 1;

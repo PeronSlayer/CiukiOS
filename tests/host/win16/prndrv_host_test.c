@@ -5,6 +5,12 @@
  * top-down 1-bpp DIB split in bands) whose spooled bytes and page brackets are checked exactly, refusals (Enable fails,
  * a display driver), a driver without a device font, cancellation, a damaged spool file, a spooler that is out of disk,
  * and a driver that faults (the host ends, the job is removed). Spool output is bounded (64 KiB).
+ * fx-pointprint c29: GDI's raster fonts for a driver without a device font (TESTPRN "NoFont"), and the banding raster
+ * driver TESTBAND.DRV (tests/host/win16/apps/testband.c), which draws its band only through GDI's brute functions: the
+ * page bitmap it spools is checked pixel by pixel (rectangles, a hatch, a line, a polygon, an ellipse, GDI raster-font
+ * text at the top and at the baseline, a DIB GDI simulates with BitBlt), across bands; RC_BIGFONT, dmStrBlt, BANDINFO
+ * text/graphics bands, QueryAbort cancellation, the brute self-test (dmPixel, dmScanLR, dmEnumObj, dmColorInfo,
+ * dmRealizeObject), ExtDeviceMode merge and prompt, DeviceCapabilities and GETTECHNOLOGY.
  * Evidence quality: an emulator, not hardware. SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <stdio.h>
@@ -17,6 +23,7 @@
 struct fixture {
     struct w16_mock mock; struct x86run run; uint32_t tid, faults;
     const uint8_t *driver; uint32_t driver_bytes;
+    const uint8_t *band; uint32_t band_bytes;
     char spool[SPOOL_MAX]; uint32_t spooled;
     int jobs_opened, committed, removed, pages_started, pages_ended, job_open, refuse_open, cancel_after_writes, writes;
     char output[128], title[128];
@@ -44,8 +51,9 @@ static void fault(void *p, const struct ciuki_w32_win16_args *r, const char *nam
 static uint32_t open_module(void *p, const char *name, const uint8_t **bytes, uint32_t *size, char *path, uint32_t capacity)
 {
     struct fixture *f = p;
-    if (strcmp(name, "C:\\WINDOWS\\SYSTEM\\TESTPRN.DRV") && (!probe_name || strcmp(name, probe_name))) return 2;
     assert(capacity > 32);
+    if (f->band && !strcmp(name, "C:\\WINDOWS\\SYSTEM\\TESTBAND.DRV")) { *bytes = f->band; *size = f->band_bytes; strcpy(path, name); return 0; }
+    if (strcmp(name, "C:\\WINDOWS\\SYSTEM\\TESTPRN.DRV") && (!probe_name || strcmp(name, probe_name))) return 2;
     *bytes = f->driver; *size = f->driver_bytes; strcpy(path, name); return 0;
 }
 /* The spooler side of OpenJob...DeleteJob. */
@@ -214,18 +222,33 @@ static int probe_driver(const char *path, const char *device)
     else host_free(f, h, task);
     free(p); free(f); return e ? 1 : 0;
 }
+static uint8_t *slurp(const char *path, uint32_t *size)
+{
+    FILE *file = fopen(path, "rb"); assert(file);
+    uint8_t *bytes = malloc(1u << 20); assert(bytes);
+    size_t n = fread(bytes, 1, 1u << 20, file); fclose(file);
+    assert(n > 0 && n < (1u << 20)); *size = (uint32_t)n; return bytes;
+}
+static void band_tests(const uint8_t *driver, uint32_t driver_bytes, const uint8_t *band, uint32_t band_bytes);
+static struct w16prn_face faces[W16PRN_FACES];
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
     if (argc == 4 && !strcmp(argv[1], "--probe")) return probe_driver(argv[2], argv[3]);
-    assert(argc == 2);
+    assert(argc == 4);
     FILE *file = fopen(argv[1], "rb"); assert(file);
     static uint8_t driver[65536]; size_t n = fread(driver, 1, sizeof(driver), file); fclose(file);
     assert(n > 64 && n < sizeof(driver));
+    static const char *const names[W16PRN_FACES] = {"CIUKIOS.CFN", "NOTOSERF.CFN", "INCONSOL.CFN"};
+    for (unsigned k = 0; k < W16PRN_FACES; k++) {
+        char path[512]; snprintf(path, sizeof(path), "%s/%s", argv[3], names[k]);
+        faces[k].bytes = slurp(path, &faces[k].size);
+    }
+    uint32_t band_bytes; uint8_t *band = slurp(argv[2], &band_bytes);
     struct fixture *f = calloc(1, sizeof(*f)); assert(f);
     f->tid = 0x2201; f->driver = driver; f->driver_bytes = (uint32_t)n;
     unsigned task; struct w16_host *h = host_new(f, &task);
-    static struct emf job; uint8_t bits[9][4];
+    static struct emf job; uint8_t bits[9][4]; uint32_t job_error;
     for (int r = 0; r < 9; r++) for (int k = 0; k < 4; k++) bits[r][k] = (uint8_t)(r * 37 + k * 11 + 1);
     build_job(&job, bits);
 
@@ -242,7 +265,7 @@ int main(int argc, char **argv)
     printf("PASS QUERYESCSUPPORT through Control\n");
 
     /* 2. The two-page job. */
-    uint32_t job_error = w16prn_print_emf(p, "Report", job.b, job.n);
+    job_error = w16prn_print_emf(p, "Report", job.b, job.n);
     f->spool[f->spooled < SPOOL_MAX ? f->spooled : SPOOL_MAX - 1] = 0;
     if (job_error) printf("job error %#x last escape %d spooled:\n%s\n", job_error, p->last_escape, f->spool);
     assert(!job_error);
@@ -263,16 +286,27 @@ int main(int argc, char **argv)
     assert(f->spooled >= strlen(tail) && !strcmp(f->spool + f->spooled - strlen(tail), tail));
     printf("PASS a two-page EMF job reaches the driver (ExtTextOut, Output, simulated ellipse, StretchDIBits band) and the spooler\n");
 
-    /* 3. A driver without a device font: the job is removed, nothing committed. */
+    /* 3. A driver without a device font: without GDI faces the job is removed, nothing committed; with them GDI realizes
+     * its raster font and the driver's ExtTextOut receives that FONTINFO (dfType 0, the cell, the face). */
     assert(!w16prn_close(p) && !driver_loaded(h));
     assert(!w16prn_open(p, h, task, DRV, "NoFont", "LPT2:"));
     f->committed = f->removed = 0;
     assert(w16prn_print_emf(p, "No font", job.b, job.n) == W16PRN_E_UNSUPPORTED);
     assert(!f->committed && f->removed == 1 && !f->job_open && !p->document);
-    printf("PASS no device font: ABORTDOC, DeleteJob, nothing printed\n");
+    printf("PASS no device font and no GDI faces: ABORTDOC, DeleteJob, nothing printed\n");
+    w16prn_set_faces(p, faces);
+    f->removed = 0;
+    job_error = w16prn_print_emf(p, "GDI font", job.b, job.n);
+    f->spool[f->spooled] = 0;
+    if (job_error) printf("GDI font job error %#x\n%s\n", job_error, f->spool);
+    assert(!job_error && f->committed == 1 && !f->removed);
+    /* Page 1: Courier (the fixed face), a 40-pixel character height on the 1200x1600 page halves to 20 on the driver's
+     * 600x800: scale (20 + 6) / 13 = 2, the cell 32 rows; page 2's OEM_FIXED_FONT is ten points at 75 dpi: em 10, scale 1. */
+    assert(strstr(f->spool, "G 50 100 0 32 Inconsolata \"Hello, Ciuki\"\n") && strstr(f->spool, "G 5 7 0 16 Inconsolata \"Woof\"\n"));
+    printf("PASS no device font: GDI realizes its raster font and the driver's ExtTextOut draws it\n");
 
     /* 4. Cancellation during the first page. */
-    f->removed = 0; f->cancel = 0; f->writes = 0; f->cancel_after_writes = 2; p->cancel = &f->cancel;
+    f->removed = f->committed = 0; f->cancel = 0; f->writes = 0; f->cancel_after_writes = 2; p->cancel = &f->cancel;
     assert(!w16prn_close(p) && !w16prn_open(p, h, task, DRV, "Test Printer", "LPT1:"));
     p->cancel = &f->cancel;
     assert(w16prn_print_emf(p, "Cancelled", job.b, job.n) == W16PRN_E_CANCELLED);
@@ -320,5 +354,205 @@ int main(int argc, char **argv)
     printf("PASS a faulting driver ends the host with error %u; the open job is left to the spooler to remove\n", e);
     w16_host_destroy(h, 1); free(h); x86run_done(); free(f->mock.space);
     free(p); free(f);
+    band_tests(driver, (uint32_t)n, band, band_bytes);
+    free(band); for (unsigned k = 0; k < W16PRN_FACES; k++) free((void *)faces[k].bytes);
     return 0;
+}
+
+/* ------------------------------------------------------------------ fx-pointprint c29: the banding driver */
+#define BAND_DRV "C:\\WINDOWS\\SYSTEM\\TESTBAND.DRV"
+#define PW 256
+#define PH 96
+static uint8_t pages[2][PH][PW / 8];
+static unsigned page_count;
+static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : c - 'a' + 10; }
+/* The spooled page bitmaps ("R <y> <hex>" lines; "PAGE n" ends a page). Returns the pages seen. */
+static unsigned assemble(const char *spool)
+{
+    memset(pages, 0xff, sizeof(pages)); page_count = 0;
+    for (const char *at = spool; *at;) {
+        const char *end = strchr(at, '\n'); if (!end) break;
+        if (at[0] == 'R' && at[1] == ' ' && page_count < 2) {
+            int y = atoi(at + 2); const char *hex = strchr(at + 2, ' ') + 1;
+            assert(y >= 0 && y < PH && end - hex == PW / 4);
+            for (int k = 0; k < PW / 8; k++) pages[page_count][y][k] = (uint8_t)(hexv(hex[2 * k]) << 4 | hexv(hex[2 * k + 1]));
+        } else if (!strncmp(at, "PAGE ", 5)) page_count++;
+        at = end + 1;
+    }
+    return page_count;
+}
+static int black(unsigned pg, int x, int y) { return !(pages[pg][y][x / 8] >> (7 - x % 8) & 1); }
+/* The page: device units equal the driver's (256 x 96), so no scaling. */
+static void build_band_job(struct emf *e, int with_text)
+{
+    memset(e, 0, sizeof(*e));
+    page_begin(e, PW, PH);
+    record(e, 39, (uint32_t[]){1, 0, 0, 0}, 4); record(e, 37, (uint32_t[]){1}, 1); record(e, 37, (uint32_t[]){0x80000008u}, 1);
+    record(e, 43, (uint32_t[]){10, 20, 40, 50}, 4);                                       /* solid, no outline, across bands */
+    record(e, 37, (uint32_t[]){0x80000007u}, 1); record(e, 37, (uint32_t[]){0x80000005u}, 1);
+    record(e, 43, (uint32_t[]){60, 20, 90, 50}, 4);                                       /* outline only */
+    record(e, 39, (uint32_t[]){2, 2, 0, 0}, 4); record(e, 37, (uint32_t[]){2}, 1); record(e, 37, (uint32_t[]){0x80000008u}, 1);
+    record(e, 43, (uint32_t[]){100, 8, 130, 40}, 4);                                      /* HS_HORIZONTAL on an opaque background */
+    record(e, 37, (uint32_t[]){0x80000007u}, 1); record(e, 27, (uint32_t[]){140, 5}, 2); record(e, 54, (uint32_t[]){200, 5}, 2);
+    record(e, 37, (uint32_t[]){1}, 1); record(e, 37, (uint32_t[]){0x80000008u}, 1);
+    /* EMR_POLYGON16: bounds, count, points */
+    p32(e, 86); p32(e, 28 + 12); for (int k = 0; k < 4; k++) p32(e, 0); p32(e, 3); p16(e, 210); p16(e, 10); p16(e, 250); p16(e, 10); p16(e, 230); p16(e, 60); e->records++;
+    record(e, 42, (uint32_t[]){150, 40, 190, 80}, 4);
+    if (with_text) {
+        font(e, 3, -13, "Arial"); record(e, 37, (uint32_t[]){3}, 1); record(e, 18, (uint32_t[]){1}, 1);
+        text_a(e, 10, 60, "Hi");
+        record(e, 22, (uint32_t[]){24}, 1); text_a(e, 60, 90, "Ab");
+    }
+    /* EMR_STRETCHDIBITS: an 8x4 24-bpp top-down checkerboard stretched to 16x8 at (220, 70). */
+    {
+        uint32_t data = 24 * 4, start = e->n;
+        p32(e, 81); p32(e, 120 + data); for (int k = 0; k < 4; k++) p32(e, 0);
+        p32(e, 220); p32(e, 70); p32(e, 0); p32(e, 0); p32(e, 8); p32(e, 4); p32(e, 80); p32(e, 40); p32(e, 120); p32(e, data); p32(e, 0);
+        p32(e, 0x00cc0020u); p32(e, 16); p32(e, 8);
+        p32(e, 40); p32(e, 8); p32(e, (uint32_t)-4); p16(e, 1); p16(e, 24); p32(e, 0); p32(e, data); p32(e, 0); p32(e, 0); p32(e, 0); p32(e, 0);
+        assert(e->n - start == 120);
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 8; x++) { uint8_t v = (x + y) % 2 ? 0xff : 0; e->b[e->n++] = v; e->b[e->n++] = v; e->b[e->n++] = v; }
+        e->records++;
+    }
+    page_end(e);
+    page_begin(e, PW, PH);
+    if (with_text) { font(e, 1, -13, "Arial"); record(e, 37, (uint32_t[]){1}, 1); text_a(e, 0, 0, "Pg2"); }
+    else record(e, 43, (uint32_t[]){0, 0, 4, 4}, 4);
+    page_end(e);
+}
+/* The CFN glyph of c (regular style) drawn at (x, y) at scale 1: every pixel of the 16-row cell matches. */
+static int glyph_matches(unsigned pg, int x, int y, char c, unsigned *advance)
+{
+    const uint8_t *style = faces[W16PRN_FACE_SANS].bytes + 64, *rows = style + 95;
+    unsigned w = style[c - 32]; *advance = w;
+    for (unsigned r = 0; r < 16; r++) {
+        unsigned v = rows[(c - 32) * 32 + 2 * r] | rows[(c - 32) * 32 + 2 * r + 1] << 8;
+        for (unsigned px = 0; px < w; px++) if (black(pg, x + (int)px, y + (int)r) != (int)(v >> (15 - px) & 1)) {
+            printf("glyph %c pixel %u,%u\n", c, px, r); return 0;
+        }
+    }
+    return 1;
+}
+static void check_page(unsigned pg, int text_in_bitmap)
+{
+    for (int y = 20; y < 50; y++) for (int x = 10; x < 40; x++) assert(black(pg, x, y));
+    assert(!black(pg, 9, 20) && !black(pg, 40, 20) && !black(pg, 10, 19) && !black(pg, 10, 50));
+    assert(black(pg, 60, 20) && black(pg, 89, 20) && black(pg, 60, 49) && black(pg, 89, 49) && black(pg, 75, 20) && black(pg, 60, 35));
+    assert(black(pg, 89, 35) && black(pg, 75, 49) && !black(pg, 90, 35) && !black(pg, 75, 50));
+    for (int y = 21; y < 49; y++) for (int x = 61; x < 89; x++) assert(!black(pg, x, y));
+    for (int y = 8; y < 40; y++) for (int x = 100; x < 130; x++) assert(black(pg, x, y) == (y % 8 == 3));
+    for (int x = 140; x < 200; x++) assert(black(pg, x, 5) && !black(pg, x, 4) && !black(pg, x, 6));
+    assert(!black(pg, 139, 5) && !black(pg, 200, 5));
+    assert(black(pg, 230, 20) && black(pg, 230, 55) && !black(pg, 215, 40) && !black(pg, 245, 40) && !black(pg, 230, 61));
+    assert(black(pg, 170, 60) && black(pg, 170, 40) && !black(pg, 151, 41) && !black(pg, 188, 78) && black(pg, 150, 60));
+    for (int y = 0; y < 8; y++) for (int x = 0; x < 16; x++) assert(black(pg, 220 + x, 70 + y) == ((x / 2 + y / 2) % 2 == 0));
+    unsigned advance;
+    if (text_in_bitmap) {
+        assert(glyph_matches(pg, 10, 60, 'H', &advance) && glyph_matches(pg, 10 + (int)advance, 60, 'i', &advance));
+        unsigned a; assert(glyph_matches(pg, 60, 78, 'A', &a) && glyph_matches(pg, 60 + (int)a, 78, 'b', &advance));   /* the baseline 90, ascent 12 */
+    } else for (int y = 60; y < 94; y++) for (int x = 10; x < 80; x++) assert(!black(pg, x, y));
+}
+static uint32_t band_run(struct fixture *f, struct w16_host *h, unsigned task, struct w16prn *p, const char *device, const struct emf *job,
+                         const uint8_t *devmode, uint32_t devmode_bytes, int set_faces)
+{
+    uint32_t e = w16prn_open_ex(p, h, task, BAND_DRV, device, "LPT1:", devmode, devmode_bytes);
+    if (e) return e;
+    if (set_faces) w16prn_set_faces(p, faces);
+    p->cancel = &f->cancel;
+    f->spooled = 0; f->committed = f->removed = 0;
+    e = w16prn_print_emf(p, "Bands", job->b, job->n);
+    f->spool[f->spooled < SPOOL_MAX ? f->spooled : SPOOL_MAX - 1] = 0;
+    return e;
+}
+static void band_tests(const uint8_t *driver, uint32_t driver_bytes, const uint8_t *band, uint32_t band_bytes)
+{
+    struct fixture *f = calloc(1, sizeof(*f)); assert(f);
+    f->tid = 0x2204; f->driver = driver; f->driver_bytes = driver_bytes; f->band = band; f->band_bytes = band_bytes;
+    unsigned task; struct w16_host *h = host_new(f, &task);
+    struct w16prn *p = calloc(1, sizeof(*p)); assert(p);
+    static struct emf job, plain; build_band_job(&job, 1); build_band_job(&plain, 0);
+
+    /* 1. The page through NEXTBAND/BANDINFO and the brute functions. */
+    uint32_t e = band_run(f, h, task, p, "Test Band", &job, 0, 0, 1);
+    if (e) printf("band job %#x escape %d\n%s\n", e, p->last_escape, f->spool);
+    assert(!e && f->committed == 1 && !f->removed && f->pages_started == f->pages_ended);
+    assert(!strncmp(f->spool, "%TBND Bands o=1 c=1 p=1 d=1 dc=1\n", 33));
+    assert(strstr(f->spool, "W 9 type 0 asc 12 pix 16 first 32 last 126 flags -1\n"));
+    assert(strstr(f->spool, "I 1 1 10,5,251,81\n") && strstr(f->spool, "I 0 1 0,0,0,0\n"));   /* page 1: graphics bounds; page 2: text */
+    assert(assemble(f->spool) == 2 && p->bands == 6 && strstr(f->spool, "PAGE 2\nEND\n"));
+    check_page(0, 1);
+    unsigned advance; assert(glyph_matches(1, 0, 0, 'P', &advance));
+    static uint8_t reference[2][PH][PW / 8]; memcpy(reference, pages, sizeof(pages));
+    assert(!w16prn_close(p));
+    printf("PASS a banding driver draws the page through NEXTBAND, BANDINFO and GDI's brute functions (dmOutput, dmBitBlt, dmExtTextOut, GDI raster fonts)\n");
+
+    /* 2. The same page with the FONTINFO of Windows 3.x (RC_BIGFONT) and through dmStrBlt: the same pixels. */
+    assert(!band_run(f, h, task, p, "Big", &job, 0, 0, 1) && f->committed == 1);
+    assert(strstr(f->spool, "W 9 type 0 asc 12 pix 16 first 32 last 126 flags 2\n"));
+    assert(assemble(f->spool) == 2 && !memcmp(reference, pages, sizeof(pages)));
+    assert(!w16prn_close(p));
+    assert(!band_run(f, h, task, p, "StrBlt", &job, 0, 0, 1) && f->committed == 1);
+    assert(assemble(f->spool) == 2 && !memcmp(reference, pages, sizeof(pages)));
+    assert(!w16prn_close(p));
+    printf("PASS RC_BIGFONT (Windows 3.x FONTINFO) and dmStrBlt draw the same page\n");
+
+    /* 3. A whole-page text band, then graphics-only bands (BANDINFO): text never reaches a graphics band. */
+    assert(!band_run(f, h, task, p, "TextBand", &job, 0, 0, 1) && f->committed == 1);
+    assert(strstr(f->spool, "T 10 60 \"Hi\"\n") && strstr(f->spool, "T 60 78 \"Ab\"\n"));
+    assert(assemble(f->spool) == 2);
+    check_page(0, 0);
+    assert(!w16prn_close(p));
+    printf("PASS BANDINFO: a text band and graphics-only bands\n");
+
+    /* 4. The brute self-test (dmColorInfo, dmPixel, dmScanLR, dmEnumObj with callbacks, dmRealizeObject sizes). */
+    assert(!band_run(f, h, task, p, "Probe", &plain, 0, 0, 1) && f->committed == 1);
+    const char *probe_line = "P ci 16777215 16777215 0 0 px 0 16777215 -2147483648 scan 5 5 6 -1 32768 enum 1 12 1 9 rz 12 16 0\n";
+    if (!strstr(f->spool, probe_line)) printf("%s\n", f->spool);
+    assert(strstr(f->spool, probe_line));
+    assert(!w16prn_close(p));
+    printf("PASS the brute self-test: dmColorInfo, dmPixel, dmScanLR, dmEnumObj, dmRealizeObject\n");
+
+    /* 5. QueryAbort: the job is cancelled while a band is printed; the driver's NEXTBAND answers SP_APPABORT. */
+    f->cancel = 0; f->writes = 0; f->cancel_after_writes = 40;
+    e = band_run(f, h, task, p, "Test Band", &job, 0, 0, 1);
+    assert(e == W16PRN_E_CANCELLED && f->removed == 1 && !f->committed && !f->job_open);
+    f->cancel_after_writes = 0; f->cancel = 0;
+    assert(!w16prn_close(p));
+    printf("PASS QueryAbort answers FALSE after cancellation; the driver aborts and the job is removed\n");
+
+    /* 6. Without GDI faces, text cannot be drawn: the job is removed. */
+    e = band_run(f, h, task, p, "Test Band", &job, 0, 0, 0);
+    assert(e == W16PRN_E_UNSUPPORTED && f->removed == 1 && !f->committed);
+    assert(!w16prn_close(p));
+    printf("PASS no GDI faces: a GDI font cannot be realized and nothing prints\n");
+
+    /* 7. DEVMODE: the job's public fields merged by ExtDeviceMode(DM_COPY|DM_MODIFY) into the driver's full DEVMODE. */
+    uint8_t dm[68] = {0}; memcpy(dm, "Test Band", 9); dm[32] = 0x0a; dm[33] = 3; dm[36] = 68;
+    dm[40] = 0x01; dm[41] = 0x01;                      /* DM_ORIENTATION | DM_COPIES */
+    dm[44] = 2; dm[54] = 3;                            /* DMORIENT_LANDSCAPE, 3 copies */
+    assert(!band_run(f, h, task, p, "Test Band", &plain, dm, sizeof(dm), 1) && f->committed == 1);
+    assert(!strncmp(f->spool, "%TBND Bands o=2 c=3 p=1 d=1 dc=1\n", 33));
+    int16_t answer; uint8_t out[128]; uint32_t got;
+    assert(!w16prn_device_mode(p, 0, 0, 0, 0, 0, 0, &got, &answer) && answer == 72);
+    assert(!w16prn_device_mode(p, 0, W16PRN_DM_PROMPT | W16PRN_DM_COPY | W16PRN_DM_MODIFY, dm, sizeof(dm), out, 72, &got, &answer));
+    assert(answer == 1 && got == 72 && out[44] == 2 && out[54] == 3 && out[70] == 2 && out[68] == 0x42 && out[38] == 4);
+    int32_t caps; uint8_t papers[8];
+    assert(!w16prn_device_caps(p, W16PRN_DC_PAPERS, papers, sizeof(papers), &caps) && caps == 2 && papers[0] == 1 && papers[2] == 9);
+    assert(!w16prn_device_caps(p, W16PRN_DC_COPIES, 0, 0, &caps) && caps == 99);
+    assert(!w16prn_device_caps(p, 5, 0, 0, &caps) && caps == -1);
+    assert(!w16prn_is_postscript(p));
+    assert(!w16prn_close(p));
+    assert(!w16prn_open(p, h, task, BAND_DRV, "Cancel", "LPT1:"));
+    assert(!w16prn_device_mode(p, 0, W16PRN_DM_PROMPT | W16PRN_DM_COPY, 0, 0, out, 72, &got, &answer) && answer == 2);
+    assert(!w16prn_close(p));
+    printf("PASS ExtDeviceMode merge and prompt, DeviceCapabilities\n");
+
+    /* 8. GETTECHNOLOGY: a PostScript driver says so. */
+    assert(!w16prn_open(p, h, task, BAND_DRV, "PS Printer", "LPT1:"));
+    char technology[32]; assert(!w16prn_technology(p, technology, sizeof(technology)) && !strcmp(technology, "PostScript"));
+    assert(w16prn_is_postscript(p));
+    assert(!w16prn_close(p));
+    printf("PASS GETTECHNOLOGY identifies a PostScript driver\n");
+    host_free(f, h, task);
+    free(p); free(f);
 }

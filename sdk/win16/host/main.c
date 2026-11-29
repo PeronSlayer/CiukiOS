@@ -530,7 +530,7 @@ static LONG W32API host_exception(struct w32_exception_pointers *p) {
  * enhanced metafiles that the 32-bit spooler plays back through the printer driver in a background thread (Resource Kit
  * ch. 11, "Enhanced Metafile Spooling"). The CiukiOS spooler (apps/libprint/w16render.c) starts the installed Win16
  * driver itself, as this host's image, with the command tail
- *   /PRINTDRIVER "<spooled EMF>" "<device output>" "<device name>" "<port>" "<document title>"
+ *   /PRINTDRIVER "<spooled EMF>" "<device output>" "<device name>" "<port>" "<document title>" [/DEVMODE "<file>"] [/POSTSCRIPT]
  * The host gives the driver a service task, enables it for the device and port, plays the EMF through its DDI
  * (prndrv.c) and writes what the driver sends to GDI's Print Manager functions (OpenJob/WriteSpool...) to the device
  * output file, which the spooler then delivers as RAW data. DeleteJob (ABORTDOC, a failed page) removes the file; the
@@ -567,31 +567,63 @@ static const char *argument(const char *at,char *out,unsigned capacity) {
     if(quoted){if(*at!='"')return 0;at++;}
     out[n]=0;return n?at:0;
 }
+static int same_option(const char *a,const char *b) {
+    while(*a && *b && (*a|32)==(*b|32)){a++;b++;}
+    return !*a && !*b;
+}
+/* The whole of a file up to `limit` bytes (VirtualAlloc'd), or 0. */
+static uint8_t *read_whole(const char *path,uint32_t limit,uint32_t *size) {
+    HANDLE file=CreateFileA(path,0x80000000u,1,0,3,0,0);
+    if(file==(HANDLE)(intptr_t)-1)return 0;
+    DWORD high=0,bytes=GetFileSize(file,&high),done=0;
+    if(high || !bytes || bytes>limit){CloseHandle(file);return 0;}
+    uint8_t *data=VirtualAlloc(0,bytes,0x3000,4);
+    int ok=data && ReadFile(file,data,bytes,&done,0) && done==bytes;CloseHandle(file);
+    if(!ok){if(data)VirtualFree(data,0,0x8000);return 0;}
+    *size=bytes;return data;
+}
+/* fx-pointprint c29: options after the title: /DEVMODE "<file>" (the job's Windows 3.1 DEVMODE, its public fields merged
+ * by the driver's ExtDeviceMode before Enable), /POSTSCRIPT (render only for a PostScript driver, GETTECHNOLOGY: Windows
+ * 98 spools PostScript printers' output as RAW PostScript produced while the application prints, Resource Kit ch. 11; a
+ * driver that is not PostScript ends with W16PRN_E_NOT_POSTSCRIPT, exit code 3, and no output). GDI's raster fonts come
+ * from the CiukiOS faces in /system/fonts (sans, serif, fixed pitch); a missing face leaves that family to the others. */
 static uint32_t print_driver(struct native_host *n,const char *driver,const char *tail) {
-    static char input[260],output[260],device[128],port[128],title[128];static struct w16prn printer;
+    static char input[260],output[260],device[128],port[128],title[128],option[260],devmode_path[260];static struct w16prn printer;
     const char *at=tail;
     if(!(at=argument(at,input,sizeof input)) || !(at=argument(at,output,sizeof output)) ||
        !(at=argument(at,device,sizeof device)) || !(at=argument(at,port,sizeof port)))return 87;
-    if(!argument(at,title,sizeof title))title[0]=0;
-    HANDLE file=CreateFileA(input,0x80000000u,1,0,3,0,0);
-    if(file==(HANDLE)(intptr_t)-1)return 2;
-    DWORD high=0,size=GetFileSize(file,&high),done=0;
-    if(high || size<88 || size>16u*1024u*1024u){CloseHandle(file);return 13;}
-    uint8_t *emf=VirtualAlloc(0,size,0x3000,4);
-    int read=emf && ReadFile(file,emf,size,&done,0) && done==size;CloseHandle(file);
-    if(!read){if(emf)VirtualFree(emf,0,0x8000);return 30;}
+    const char *rest=argument(at,title,sizeof title);if(!rest)title[0]=0;
+    int postscript=0;devmode_path[0]=0;
+    while(rest && (rest=argument(rest,option,sizeof option))) {
+        if(same_option(option,"/POSTSCRIPT"))postscript=1;
+        else if(same_option(option,"/DEVMODE")){if(!(rest=argument(rest,devmode_path,sizeof devmode_path)))return 87;}
+        else return 87;
+    }
+    uint32_t size=0,devmode_bytes=0;uint8_t *emf=read_whole(input,16u*1024u*1024u,&size),*devmode=0;
+    if(!emf || size<88){if(emf)VirtualFree(emf,0,0x8000);return 13;}
+    if(devmode_path[0] && !(devmode=read_whole(devmode_path,0x2000u,&devmode_bytes))){VirtualFree(emf,0,0x8000);return 13;}
+    static const char *const face_files[W16PRN_FACES]={"/system/fonts/CIUKIOS.CFN","/system/fonts/NOTOSERF.CFN","/system/fonts/INCONSOL.CFN"};
+    struct w16prn_face faces[W16PRN_FACES];
+    for(unsigned k=0;k<W16PRN_FACES;k++){faces[k].size=0;faces[k].bytes=read_whole(face_files[k],65536u,&faces[k].size);}
     struct spool_file spool={.path=output};
     n->host.spool=&spool_file_ops;n->host.spool_cookie=&spool;
     unsigned task;uint32_t error=w16_host_service_task(&n->host,16384,&task);
     if(!error) {
-        error=w16prn_open(&printer,&n->host,task,driver,device,port);
-        if(!error){error=w16prn_print_emf(&printer,title,emf,size);uint32_t closed=w16prn_close(&printer);if(!error)error=closed;}
+        error=w16prn_open_ex(&printer,&n->host,task,driver,device,port,devmode,devmode_bytes);
+        if(!error) {
+            w16prn_set_faces(&printer,faces);
+            if(postscript && !w16prn_is_postscript(&printer))error=W16PRN_E_NOT_POSTSCRIPT;
+            else error=w16prn_print_emf(&printer,title,emf,size);
+            uint32_t closed=w16prn_close(&printer);if(!error)error=closed;
+        }
         if(!n->host.dying)w16_host_service_end(&n->host,task);
     }
     if(spool.open){CloseHandle(spool.file);DeleteFileA(output);}   /* a job the driver left open (a fault) is not delivered */
     if(!error && !spool.committed)error=W16PRN_E_ESCAPE;
-    n->host.spool=0;VirtualFree(emf,0,0x8000);
-    host_record(driver,error?"win16-print-driver-failed":"win16-print-driver-done",error,0);
+    n->host.spool=0;VirtualFree(emf,0,0x8000);if(devmode)VirtualFree(devmode,0,0x8000);
+    for(unsigned k=0;k<W16PRN_FACES;k++)if(faces[k].bytes)VirtualFree((void *)faces[k].bytes,0,0x8000);
+    host_record(driver,error==W16PRN_E_NOT_POSTSCRIPT?"win16-print-driver-not-postscript":error?"win16-print-driver-failed":
+                "win16-print-driver-done",error,0);
     return error;
 }
 void W32API entry(void) {
@@ -631,7 +663,8 @@ void W32API entry(void) {
         if(!mode[k]) {
             uint32_t printed=print_driver(n,path,tail+k);
             ((void (W32API *)(const struct u32_wait_hooks *))hook)(0);active=0;
-            (void)w16_host_destroy(&n->host,printed!=0);ExitProcess(printed?1u:0u);   /* the detail is in the host record */
+            (void)w16_host_destroy(&n->host,printed!=0);
+            ExitProcess(printed==W16PRN_E_NOT_POSTSCRIPT?3u:printed?1u:0u);   /* the detail is in the host record */
         }
     }
     const uint8_t *bytes;uint32_t size;error=open_image(n,path,&bytes,&size,resolved,sizeof(resolved));

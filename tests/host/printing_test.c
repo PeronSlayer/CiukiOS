@@ -113,6 +113,35 @@ static size_t lines_of(const char *file)
     char path[256],b[4096];snprintf(path,sizeof(path),"%s/%s",root,file);FILE *f=fopen(path,"rb");if(!f)return 0;
     size_t n=fread(b,1,sizeof(b)-1,f);fclose(f);b[n]=0;size_t k=0;for(size_t i=0;i<n;i++)k+=b[i]=='\n';return k;
 }
+/* fx-pointprint c29: the records of a queued EMF job (the spool framing: consecutive EMFs). pages, the count of each record type
+ * up to 128, and the first EXTTEXTOUTW's text (ASCII) and STRETCHDIBITS's first pixel (BGR). */
+struct emf_seen { unsigned pages, types[128]; char text[64]; unsigned pixel; int32_t text_x, text_y; char face[32]; };
+static uint32_t le32(const unsigned char *b){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
+static void emf_job(int id,struct emf_seen *e)
+{
+    memset(e,0,sizeof(*e));char p[256];makepath(p,sizeof(p),(unsigned)id,"type");
+    FILE *f=fopen(p,"rb");assert(f && fgetc(f)=='E');fclose(f);
+    makepath(p,sizeof(p),(unsigned)id,"data");f=fopen(p,"rb");assert(f);
+    static unsigned char b[1<<20];size_t n=fread(b,1,sizeof(b),f);fclose(f);assert(n>=88 && n<sizeof(b));
+    for(size_t at=0;at<n;){
+        assert(n-at>=88 && le32(b+at)==1 && le32(b+at+40)==0x464d4520u);
+        uint32_t bytes=le32(b+at+48),records=le32(b+at+52),count=0;assert(bytes>=88 && bytes<=n-at);e->pages++;
+        for(uint32_t r=0;r<bytes;){
+            uint32_t type=le32(b+at+r),size=le32(b+at+r+4);assert(size>=8 && !(size&3) && size<=bytes-r);count++;
+            if(type<128)e->types[type]++;
+            const unsigned char *q=b+at+r;
+            if(type==84 && !e->text[0]){uint32_t k,chars=le32(q+44),off=le32(q+48);e->text_x=(int32_t)le32(q+36);e->text_y=(int32_t)le32(q+40);
+                for(k=0;k<chars && k<63;k++)e->text[k]=(char)q[off+2*k];e->text[k]=0;}
+            if(type==81 && !e->pixel){uint32_t bits=le32(q+56);e->pixel=(uint32_t)q[bits]|(uint32_t)q[bits+1]<<8|(uint32_t)q[bits+2]<<16|0x1000000u;
+                assert(le32(q+48)==80 && le32(q+80)==40 && (q[80+14]|q[80+15]<<8)==24 && le32(q+68)==0x00cc0020u);}
+            if(type==82 && !e->face[0]){for(unsigned k=0;k<31 && q[40+2*k];k++)e->face[k]=(char)q[40+2*k];}
+            if(type==14){assert(r+size==bytes);}
+            r+=size;
+        }
+        assert(count==records);at+=bytes;
+    }
+}
+static void cancel_job(int id){assert(!cp_job_control(root,(unsigned)id,CP_CANCEL));drain();}
 /* fx-pointprint continuation 18: the driver binding sidecar, the print path's refusal of a bound printer, Delete Printer. */
 static void binding_and_removal(void)
 {
@@ -128,18 +157,37 @@ static void binding_and_removal(void)
     assert(cp_binding_set(root,a,"Bound Laser",d1,"")==-1 && errno==EINVAL);
     assert(cp_binding_set(root,CP_PRINTERS,"x",d1,"m")==-1 && errno==EINVAL);
     assert(cp_binding_set(root,a,"bad\nname",d1,"m")==-1 && errno==EINVAL);
-    /* The print path: documents rendered by an external driver wait for its host; RAW passes. */
-    uint32_t pixels[]={0,0xffffff,0xff0000,0};
-    assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==ENOTSUP);
-    assert(cp_submit_image(root,a,"i",pixels,2,2,NULL,NULL)==-1 && errno==ENOTSUP);
+    /* fx-pointprint c29: a native producer's text, picture or formatted document for a bound printer is drawn as EMF pages
+     * for the driver to render (as every GDI application's output reaches a Windows 98 printer driver); RAW passes. Without
+     * the spooler's renderer (w16render.c is not linked here) such a job ends in Error and nothing is sent. */
+    uint32_t pixels[]={0x00102030,0xffffff,0xff0000,0};
+    struct emf_seen seen;
+    int t=cp_submit_text(root,a,"t","one\ftwo\nthree",13,NULL,NULL);assert(t>0);emf_job(t,&seen);
+    assert(seen.pages==2 && seen.types[84]==3 && seen.types[82]==2 && seen.types[18]==2 && !strcmp(seen.text,"one") && !strcmp(seen.face,"Courier New"));
+    struct cp_page pg;cp_page_default(&pg);assert(seen.text_x==(int32_t)(pg.left*20) && seen.text_y==(int32_t)(pg.top*20));
+    drain();{struct cp_job j;assert(!cp_job_read(root,(unsigned)t,&j) && j.state==CP_ERROR);}cancel_job(t);
+    int im=cp_submit_image(root,a,"i",pixels,2,2,NULL,NULL);assert(im>0);emf_job(im,&seen);
+    assert(seen.pages==1 && seen.types[81]==1 && seen.pixel==0x1102030u);                         /* BGR of 0x00102030 */
+    cancel_job(im);
+    struct cp_doc d;memset(&d,0,sizeof(d));d.pages=2;d.ops=calloc(3,sizeof(*d.ops));d.text=strdup("Ciao \xe2\x82\xac");d.text_bytes=strlen(d.text);d.nops=3;
+    d.ops[0]=(struct cp_op){.kind=CP_OP_TEXT,.family=1,.flags=1,.size=24,.page=1,.x=1440,.y=2880,.offset=0,.length=(uint32_t)d.text_bytes};
+    d.ops[1]=(struct cp_op){.kind=CP_OP_RULE,.page=1,.x=1440,.y=3000,.w=7200,.h=20,.rgb=0xff0000};
+    d.ops[2]=(struct cp_op){.kind=CP_OP_TEXT,.family=2,.size=20,.page=2,.x=100,.y=200,.offset=0,.length=4};
+    int doc=cp_submit_doc(root,a,"d",&d,NULL,NULL);assert(doc>0);emf_job(doc,&seen);
+    assert(seen.pages==2 && seen.types[22]==2 && seen.types[39]==1 && seen.types[43]==1 && seen.types[84]==2 && !strcmp(seen.face,"Times New Roman"));
+    assert(!strncmp(seen.text,"Ciao ",5) && seen.text_x==1440 && seen.text_y==2880);
+    cancel_job(doc);
+    pg.first=pg.last=5;assert(cp_submit_text(root,a,"t","x",1,&pg,NULL)==-1 && errno==EINVAL);   /* nothing selected */
+    cp_doc_free(&d);
     /* fx-pointprint c28: EMF is accepted (the spooler renders it with the driver); without the spooler's renderer (w16render.c
      * is not linked here) the job ends in Error and nothing is sent. */
     {int e=cp_submit_emf(root,a,"e","\1\0\0\0",4,NULL,NULL);assert(e>0);drain();struct cp_job j;assert(!cp_job_read(root,(unsigned)e,&j) && j.state==CP_ERROR);
      assert(!cp_job_control(root,(unsigned)e,CP_CANCEL));drain();}
     int id=cp_submit_raw(root,a,"raw","abc",3,NULL,NULL);assert(id>0);drain();
     cp_bound_driver_host=bound_host;
-    id=cp_submit_text(root,a,"t","x",1,NULL,NULL);assert(id>0 && host_calls==1);drain();
-    host_result=EIO;assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==EIO && host_calls==2);
+    /* The hook is consulted for the document and again for the EMF it becomes (c29). */
+    id=cp_submit_text(root,a,"t","x",1,NULL,NULL);assert(id>0 && host_calls==2);drain();cancel_job(id);
+    host_result=EIO;assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==EIO && host_calls==3);
     host_result=0;cp_bound_driver_host=NULL;
     assert(cp_submit_text(root,1,"other printer","x",1,NULL,NULL)>0);drain();           /* unbound printers are untouched */
     /* A damaged binding file means the binding is unknown: refused, never rendered as text; a rewrite repairs it. */

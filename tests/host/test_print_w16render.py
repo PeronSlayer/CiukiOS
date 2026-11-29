@@ -38,7 +38,7 @@ class BoundRender(unittest.TestCase):
         text = log.read_bytes()[:256 * 1024].decode('latin-1')
         self.assertEqual(run.returncode, 0, text[-4000:])
         for marker in ('PASS a bound printer', 'PASS a failed render', 'PASS a damaged driver generation',
-                       'PASS a binding without its generation', 'PASS RAW data still passes'):
+                       'PASS a binding without its generation', 'PASS RAW data still passes', 'PASS PostScript drivers render'):
             self.assertIn(marker, text)
 
 

@@ -13,27 +13,35 @@ APPS = ROOT / 'tests/host/win16/apps'
 LOG_LIMIT = 256 * 1024
 
 
-def build_driver(tools):
-    """TESTPRN.DRV: a small-model Windows 3.x NE library (wcc -ms -zu -bd, SS != DS as a driver runs on its caller's
-    stack), linked with Watcom's LibEntry, the DDI entries at the DDK ordinals and GDI's Print Manager imports."""
+def build_driver(tools, name='testprn', exports=None, imports=''):
+    """An authored printer driver: a small-model Windows 3.x NE library (wcc -ms -zu -bd, SS != DS as a driver runs on its
+    caller's stack), linked with Watcom's LibEntry, the DDI entries at the DDK ordinals and GDI's imports."""
     OUT.mkdir(parents=True, exist_ok=True)
     environment = dict(app_fixtures.env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
                        PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
-    obj, drv = OUT / 'testprn.obj', OUT / 'TESTPRN.DRV'
+    obj, drv = OUT / f'{name}.obj', OUT / f'{name.upper()}.DRV'
     subprocess.run(['nice', '-n', '19', str(tools / 'binl/wcc'), '-q', '-ms', '-zu', '-bd', '-zc', '-s', '-bt=windows',
-                    '-wx', '-we', str(APPS / 'testprn.c'), f'-fo={obj}'], cwd=OUT, env=environment, check=True, timeout=120)
-    directives = OUT / 'testprn.lnk'
+                    '-wx', '-we', str(APPS / f'{name}.c'), f'-fo={obj}'], cwd=OUT, env=environment, check=True, timeout=120)
+    directives = OUT / f'{name}.lnk'
     directives.write_text(
         'system windows dll initglobal\n'
         f'name {drv}\nfile {obj}\nlibfile {tools / "lib286/win/libentry.obj"}\n'
         'option quiet, oneautodata, heapsize=1K\n'
-        'export ColorInfo.2, Control.3, Disable.4, Enable.5, Output.8, RealizeObject.10, ExtTextOut.14, '
-        'StretchDIBits.28, WEP.400 RESIDENT\n'
+        f'export {exports or "ColorInfo.2, Control.3, Disable.4, Enable.5, Output.8, RealizeObject.10, ExtTextOut.14, StretchDIBits.28"}'
+        ', WEP.400 RESIDENT\n'
         'import OpenJob GDI.240\nimport WriteSpool GDI.241\nimport CloseJob GDI.243\nimport DeleteJob GDI.244\n'
-        'import StartSpoolPage GDI.246\nimport EndSpoolPage GDI.247\n')
+        'import StartSpoolPage GDI.246\nimport EndSpoolPage GDI.247\n' + imports)
     subprocess.run(['nice', '-n', '19', str(tools / 'binl/wlink'), f'@{directives}'], cwd=OUT, env=environment,
                    check=True, timeout=120, capture_output=True)
     return drv
+
+
+# fx-pointprint c29: TESTBAND.DRV, the banding raster driver that draws through GDI's brute functions (GDI.155, 201-215).
+BAND_EXPORTS = ('BitBlt.1, ColorInfo.2, Control.3, Disable.4, Enable.5, Output.8, RealizeObject.10, ExtTextOut.14, '
+                'ExtDeviceMode.90, DeviceCapabilities.91, EnumCallback.401')
+BAND_IMPORTS = ''.join(f'import {name} GDI.{ordinal}\n' for name, ordinal in (
+    ('QueryAbort', 155), ('dmBitBlt', 201), ('dmColorInfo', 202), ('dmEnumObj', 207), ('dmOutput', 208), ('dmPixel', 209),
+    ('dmRealizeObject', 210), ('dmStrBlt', 211), ('dmScanLR', 212), ('dmExtTextOut', 214), ('dmGetCharWidth', 215)))
 
 
 class PrinterDriverHost(unittest.TestCase):
@@ -42,8 +50,10 @@ class PrinterDriverHost(unittest.TestCase):
         if tools is None:
             self.skipTest('the pinned Open Watcom 1.9 installer is absent')
         drv = build_driver(tools)
+        band = build_driver(tools, 'testband', BAND_EXPORTS, BAND_IMPORTS)
         image = drv.read_bytes()
         self.assertEqual(image[:2], b'MZ')
+        self.assertEqual(band.read_bytes()[:2], b'MZ')
         sources = [ROOT / 'tests/host/win16/prndrv_host_test.c', ROOT / 'tests/host/win16/x86run.c',
                    ROOT / 'tests/host/dosvm_guest_cpu.c', ROOT / 'tests/host/win16/ui_host_endpoints.c',
                    *sorted((ROOT / 'sdk/win16/host').glob('*.c')), *sorted((ROOT / 'sdk/win16/ui').glob('*.c')),
@@ -57,13 +67,15 @@ class PrinterDriverHost(unittest.TestCase):
                        check=True, timeout=900)
         log = OUT / 'prndrv_host_test.log'
         with open(log, 'wb') as out:
-            run = subprocess.run(['nice', '-n', '19', str(binary), str(drv)], stdout=out, stderr=subprocess.STDOUT,
-                                 timeout=600)
+            run = subprocess.run(['nice', '-n', '19', str(binary), str(drv), str(band), str(ROOT / 'assets/fonts/native')],
+                                 stdout=out, stderr=subprocess.STDOUT, timeout=600)
         text = log.read_bytes()[:LOG_LIMIT].decode('latin-1')
         self.assertEqual(run.returncode, 0, text[-4000:])
-        for marker in ('PASS GDIINFO', 'PASS QUERYESCSUPPORT', 'PASS a two-page EMF job', 'PASS no device font',
-                       'PASS cancellation', 'PASS a damaged spool file', 'PASS OpenJob SP_OUTOFDISK',
-                       'PASS DeleteDC aborts', 'PASS refusals', 'PASS a faulting driver'):
+        for marker in ('PASS GDIINFO', 'PASS QUERYESCSUPPORT', 'PASS a two-page EMF job', 'PASS no device font and no GDI faces',
+                       'PASS no device font: GDI realizes', 'PASS cancellation', 'PASS a damaged spool file',
+                       'PASS OpenJob SP_OUTOFDISK', 'PASS DeleteDC aborts', 'PASS refusals', 'PASS a faulting driver',
+                       'PASS a banding driver', 'PASS RC_BIGFONT', 'PASS BANDINFO', 'PASS the brute self-test',
+                       'PASS QueryAbort', 'PASS no GDI faces', 'PASS ExtDeviceMode', 'PASS GETTECHNOLOGY'):
             self.assertIn(marker, text)
         owner = os.environ.get('CIUKI_W16_PRINTER_DRIVER')
         if owner:

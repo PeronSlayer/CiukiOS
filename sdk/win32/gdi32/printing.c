@@ -700,6 +700,68 @@ BOOL W32API WritePrinter(void *handle, const void *data, DWORD bytes,
   }
   return 1;
 }
+/* fx-pointprint c29: PostScript printers as Windows 98 prints to them: "output to PostScript printers spools as
+ * PostScript-language raw printer data" (Windows 98 Resource Kit ch. 11), produced by the driver while the application
+ * prints. At EndDocPrinter the EMF of a printer bound to an installed driver is offered to that driver in this process's
+ * session: the spooler program runs as a child in its render mode ("/System/printspool --render-postscript - <printer>
+ * <EMF> <output> <title> <width> <height> <landscape>", apps/libprint/w16render.c cp_render_postscript_command), and only a
+ * PostScript driver (GETTECHNOLOGY) renders. Exit 0 with output: the job becomes RAW (its data is the PostScript, the type
+ * record goes). Any other outcome (3: not a PostScript driver; no process service; a failure) keeps the EMF, which the
+ * spooler plays through the driver as before, so the job is never lost here. Bounded by 11 minutes (the render's own 10
+ * plus a margin). */
+struct w32_startup { DWORD cb; char *reserved, *desktop, *title; DWORD x, y, cx, cy, cx_chars, cy_chars, fill, flags;
+                     uint16_t show, reserved2; void *reserved3, *in, *out, *err; };
+struct w32_process_info { void *process, *thread; DWORD pid, tid; };
+static void append(char *out, unsigned cap, const char *s) { unsigned n = w32_strlen(out); local_copy(out + n, cap - n, s); }
+static void append_number(char *out, unsigned cap, unsigned v)
+{
+  char digits[12]; unsigned n = 0;
+  do { digits[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < sizeof(digits));
+  char text[12]; for (unsigned k = 0; k < n; k++) text[k] = digits[n - 1 - k]; text[n] = 0; append(out, cap, text);
+}
+static void postscript_prerender(struct printer_handle *h) {
+  if (!h->emf || printer_bound(h->index, h->printer.name) != 1) return;
+  void *k = LoadLibraryA("kernel32.dll");
+  if (!k) return;
+  BOOL (W32API *create)(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, struct w32_startup *,
+                        struct w32_process_info *) = (BOOL (W32API *)(const char *, char *, void *, void *, BOOL, DWORD, void *,
+                        const char *, struct w32_startup *, struct w32_process_info *))GetProcAddress(k, "CreateProcessA");
+  DWORD (W32API *wait)(void *, DWORD) = (DWORD (W32API *)(void *, DWORD))GetProcAddress(k, "WaitForSingleObject");
+  BOOL (W32API *code)(void *, DWORD *) = (BOOL (W32API *)(void *, DWORD *))GetProcAddress(k, "GetExitCodeProcess");
+  BOOL (W32API *terminate)(void *, unsigned) = (BOOL (W32API *)(void *, unsigned))GetProcAddress(k, "TerminateProcess");
+  if (!create || !wait || !code) return;
+  char input[300], output[300], type[300];
+  static char command[1200];
+  job_path(input, h->job.id, "data"); job_path(output, h->job.id, "data.ps"); job_path(type, h->job.id, "type");
+  for (const char *c = h->job.title; *c; c++) if (*c == '"') return;     /* the title is one quoted argument */
+  command[0] = 0;
+  append(command, sizeof(command), "\"/System/printspool\" --render-postscript - ");
+  append_number(command, sizeof(command), h->index);
+  append(command, sizeof(command), " \""); append(command, sizeof(command), input);
+  append(command, sizeof(command), "\" \""); append(command, sizeof(command), output);
+  append(command, sizeof(command), "\" \""); append(command, sizeof(command), h->job.title[0] ? h->job.title : "Document");
+  append(command, sizeof(command), "\" ");
+  append_number(command, sizeof(command), h->job.page.width); append(command, sizeof(command), " ");
+  append_number(command, sizeof(command), h->job.page.height); append(command, sizeof(command), " ");
+  append_number(command, sizeof(command), h->job.page.landscape);
+  DeleteFileA(output);
+  struct w32_startup startup; w32_fill(&startup, 0, sizeof(startup)); startup.cb = sizeof(startup);
+  struct w32_process_info info; w32_fill(&info, 0, sizeof(info));
+  if (!create("/System/printspool", command, 0, 0, 0, 0x08000000u, 0, 0, &startup, &info)) return;   /* CREATE_NO_WINDOW */
+  DWORD result = 1;
+  if (wait(info.process, 11u * 60u * 1000u) != 0) { if (terminate) terminate(info.process, 1); }
+  else if (!code(info.process, &result)) result = 1;
+  CloseHandle(info.process); if (info.thread) CloseHandle(info.thread);
+  void *f = result ? BAD_FILE : CreateFileA(output, 0x80000000u, 1, 0, 3, 0, 0);
+  DWORD bytes = 0, got = 0; static uint8_t chunk[4096];
+  if (f != BAD_FILE) {
+    while (bytes <= CP_MAX_BYTES && ReadFile(f, chunk, sizeof(chunk), &got, 0) && got) bytes += got;   /* the size */
+    CloseHandle(f);
+  }
+  if (f == BAD_FILE || !bytes || bytes > CP_MAX_BYTES || !DeleteFileA(type)) { DeleteFileA(output); return; }
+  if (!DeleteFileA(input) || !MoveFileA(output, input)) { h->failed = 1; return; }
+  h->job.bytes = bytes; h->emf = 0;
+}
 BOOL W32API EndDocPrinter(void *handle) {
   GDI_GUARD;
   struct printer_handle *h = lookup(handle);
@@ -717,6 +779,8 @@ BOOL W32API EndDocPrinter(void *handle) {
     return 0;
   }
   h->file = 0;
+  postscript_prerender(h);
+  if (h->failed) return 0;
   char tmp[300], final[300];
   job_path(tmp,h->job.id,"details");
   void *metadata=CreateFileA(tmp,0x40000000u,0,0,2,0,0);

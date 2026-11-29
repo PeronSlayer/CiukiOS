@@ -10,6 +10,7 @@ static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
 static uint32_t thunks(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t win87em(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t spool(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t brute(struct w16_host *,unsigned,const struct w16_export *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
 /* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
@@ -22,6 +23,11 @@ static uint32_t spool(struct w16_host *,unsigned,const struct w16_export *);
  * OpenJob(str str word), WriteSpool(word ptr word), WriteDialog(word str word), CloseJob(word), DeleteJob(word word),
  * GetSpoolJob(word long), StartSpoolPage(word), EndSpoolPage(word)). Behaviour in spool() below. */
 #define SPL(o,n,b,r) {"GDI",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)spool}
+/* fx-pointprint c29: GDI's services to printer drivers (brute.c): QueryAbort(word word) GDI.155 and the brute functions,
+ * ordinals and names of Wine 10.0 gdi.exe16.spec 201-215 (Wine stubs them); the arguments are those of the driver
+ * function of the same name (Windows 3.1 DDK, "Brute Functions": "the same parameters and return values as the
+ * corresponding driver functions", lpDevice a BITMAP). */
+#define BRT(o,n,b,r) {"GDI",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)brute}
 const struct w16_export w16_host_kernel_exports[]={
     /* fx-is5win16: KERNEL exports of the InstallShield 5 16-bit stub and
      * its _SETUP.DLL/_ISDEL.EXE (Wine 10.0 krnl386.exe16.spec ordinals and
@@ -129,7 +135,12 @@ const struct w16_export w16_host_kernel_exports[]={
     KBD(134,"AnsiToOemBuff",10,W16_RET_WORD),KBD(135,"OemToAnsiBuff",10,W16_RET_WORD),
     SPL(240,"OpenJob",10,W16_RET_WORD),SPL(241,"WriteSpool",8,W16_RET_WORD),SPL(242,"WriteDialog",8,W16_RET_WORD),
     SPL(243,"CloseJob",2,W16_RET_WORD),SPL(244,"DeleteJob",4,W16_RET_WORD),SPL(245,"GetSpoolJob",6,W16_RET_LONG),
-    SPL(246,"StartSpoolPage",2,W16_RET_WORD),SPL(247,"EndSpoolPage",2,W16_RET_WORD)
+    SPL(246,"StartSpoolPage",2,W16_RET_WORD),SPL(247,"EndSpoolPage",2,W16_RET_WORD),
+    BRT(155,"QueryAbort",4,W16_RET_WORD),
+    BRT(201,"DMBITBLT",32,W16_RET_WORD),BRT(202,"DMCOLORINFO",12,W16_RET_LONG),BRT(206,"dmEnumDFonts",16,W16_RET_WORD),
+    BRT(207,"DMENUMOBJ",14,W16_RET_WORD),BRT(208,"DMOUTPUT",28,W16_RET_WORD),BRT(209,"DMPIXEL",16,W16_RET_LONG),
+    BRT(210,"dmRealizeObject",18,W16_RET_LONG),BRT(211,"DMSTRBLT",30,W16_RET_LONG),BRT(212,"DMSCANLR",14,W16_RET_WORD),
+    BRT(214,"DMEXTTEXTOUT",40,W16_RET_LONG),BRT(215,"DMGETCHARWIDTH",24,W16_RET_WORD)
 };
 const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
 static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {
@@ -756,6 +767,25 @@ static uint32_t spool(struct w16_host *h,unsigned i,const struct w16_export *e) 
     f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
     if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(&h->tasks[i],f);return 0;
+}
+/* fx-pointprint c29: the brute functions and QueryAbort (brute.c w16_brute); the arguments are read from the guest stack,
+ * the callee pops them (Pascal). A nested far call (dmEnumObj's callback) restores this frame before the return. */
+static uint32_t brute(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint8_t raw[40]={0};uint32_t value=0,error=e->arg_bytes>sizeof(raw)?87:e->arg_bytes?args(h,f,0,raw,e->arg_bytes):0;
+    if(error)return error;
+    if((error=w16_brute(h,i,e->ordinal,raw,e->arg_bytes,&value)))return error;
+    f=&h->state[i].frame;
+    if((error=return16(h,f,e->arg_bytes)))return error;
+    f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
+uint8_t *w16_host_pointer(struct w16_host *h,uint32_t far,uint32_t bytes,int write) {
+    uint32_t linear;
+    if(!h || !(far>>16) || !bytes || w16_linear32(&h->selectors,(struct w16_address32){far&65535u,(uint16_t)(far>>16),0},bytes,write!=0,&linear))return 0;
+    if(!h->ops.probe(h->cookie,linear,bytes,write))return 0;
+    return h->memory->pointer(h->memory_cookie,linear,bytes);
 }
 /* fx-bc-w16c round 2: Windows 95 generic thunks. The paired 32-bit DLL
  * loads into this host process (contract D02 amendment), as Windows 9x
@@ -2082,10 +2112,11 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
             goto dos3call;
         }
         if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
-           e->implementation==(void *)thunks || e->implementation==(void *)win87em || e->implementation==(void *)spool) {
+           e->implementation==(void *)thunks || e->implementation==(void *)win87em || e->implementation==(void *)spool ||
+           e->implementation==(void *)brute) {
             uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
                 e->implementation==(void *)thunks?thunks(h,i,e):e->implementation==(void *)win87em?win87em(h,i,e):
-                e->implementation==(void *)spool?spool(h,i,e):drivers(h,i,e);
+                e->implementation==(void *)spool?spool(h,i,e):e->implementation==(void *)brute?brute(h,i,e):drivers(h,i,e);
             /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch. */
             if(!error && s->exiting && e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;

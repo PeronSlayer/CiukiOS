@@ -20,7 +20,7 @@
 extern const char *cp_driver_store;
 extern int (*cp_render_spawn)(const char *path, char *const argv[], const char *cwd);
 static char root[256], store[256], port_file[300];
-static int spawns, child_fails;
+static int spawns, child_fails, ps_driver;
 static char last_command[2048], last_cwd[512], last_path[512];
 static void drain(void) { for (unsigned i = 0; i < 2000; i++) { int r = cp_service_step(root); assert(r >= 0); if (!r) return; } assert(!"queue stuck"); }
 static char *argument(char *at, char *out, size_t capacity)
@@ -47,12 +47,27 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     at += 13;
     if (!(at = argument(at, input, sizeof input)) || !(at = argument(at, output, sizeof output)) ||
         !(at = argument(at, device, sizeof device)) || !(at = argument(at, port, sizeof port)) ||
-        !(at = argument(at, title, sizeof title)) || *at) _exit(4);
+        !(at = argument(at, title, sizeof title))) _exit(4);
+    /* fx-pointprint c29: the options /DEVMODE "<file>" (a Windows 3.1 DEVMODE of 68 bytes) and /POSTSCRIPT. */
+    char devmode[512] = {0}; int postscript = 0;
+    if (!strncmp(at, " /DEVMODE ", 10) && !(at = argument(at + 9, devmode, sizeof devmode))) _exit(9);
+    if (!strcmp(at, " /POSTSCRIPT")) { postscript = 1; at += 12; }
+    if (*at) { fprintf(stderr, "host tail left: [%s]\n", at); _exit(4); }
     if (strcmp(image, path) || strcmp(device, "Authored Laser Printer")) _exit(5);
     struct stat st; if (stat(input, &st)) _exit(6);
+    unsigned char dm[68] = {0}; int dm_ok = 0;
+    if (devmode[0]) {
+        FILE *d = fopen(devmode, "rb"); if (!d) _exit(10);
+        dm_ok = fread(dm, 1, sizeof(dm), d) == sizeof(dm) && fgetc(d) == EOF; fclose(d);
+        if (!dm_ok || strcmp((char *)dm, "Authored Laser Printer") || dm[32] != 0x0a || dm[33] != 3 || dm[36] != 68) _exit(11);
+    }
+    if (postscript && !ps_driver) _exit(3);         /* GETTECHNOLOGY: not a PostScript driver */
     if (child_fails) _exit(1);                     /* the driver failed: the host deleted its output */
     FILE *f = fopen(output, "wb"); if (!f) _exit(7);
-    fprintf(f, "DEVICE %s %ld bytes of EMF on %s\n", title, (long)st.st_size, port);
+    if (postscript) fprintf(f, "%%!PS-Adobe-3.0 %s orientation %u paper %u\n", title, dm[44], dm[46]);
+    else fprintf(f, "DEVICE %s %ld bytes of EMF on %s", title, (long)st.st_size, port);
+    if (!postscript && dm_ok) fprintf(f, " dm %u %u %u", dm[40], dm[44], dm[46]);
+    if (!postscript) fputc('\n', f);
     _exit(fclose(f) ? 8 : 0);
 }
 /* A generation of the model with an NE driver, published into a real store (the pattern of printers_test.c). */
@@ -88,6 +103,23 @@ static void publish(const char *driver_path, uint8_t digest[32])
     memcpy(digest, mf.digest, 32);
     free(m->bytes[0]); free(m->bytes[1]); free(m);
 }
+/* fx-pointprint c29: the producer's child, "printspool --render-postscript ...": the production command in a forked child. */
+extern int (*cp_prerender_spawn)(const char *path, char *const argv[]);
+extern const char *cp_spool_program;
+static int prerenders;
+static char prerender_args[1024];
+static int fake_prerender(const char *path, char *const argv[])
+{
+    prerenders++;
+    assert(!strcmp(path, cp_spool_program) && !strcmp(argv[0], path));
+    int argc = 0; prerender_args[0] = 0;
+    while (argv[argc]) { strncat(prerender_args, argv[argc], sizeof(prerender_args) - strlen(prerender_args) - 2); strcat(prerender_args, "|"); argc++; }
+    pid_t pid = fork(); assert(pid >= 0);
+    if (pid) return pid;
+    int code = cp_render_postscript_command(argc, (char **)argv);
+    if (code && code != 3) fprintf(stderr, "render-postscript exit %d errno %d\n", code, errno);
+    _exit(code);
+}
 static int ready(const char *r, unsigned printer, const struct cp_binding *b) { (void)r; (void)printer; (void)b; return 0; }
 static int refuse(const char *r, unsigned printer, const struct cp_binding *b) { (void)r; (void)printer; (void)b; errno = ENOTSUP; return -1; }
 static const uint8_t page[] = {1};
@@ -117,9 +149,34 @@ int main(int argc, char **argv)
     assert(!strcmp(last_path, expected_path));
     assert(strstr(last_command, "/PRINTDRIVER \"") && strstr(last_command, "\"Authored Laser Printer\"") && strstr(last_command, "\"Quarterly\""));
     FILE *f = fopen(port_file, "rb"); assert(f); char text[256] = {0}; assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
-    char want[400]; snprintf(want, sizeof(want), "DEVICE Quarterly %zu bytes of EMF on %s\n", sizeof(emf), port_file);
+    /* The job's page reaches the driver as a DEVMODE: DM_ORIENTATION | DM_PAPERSIZE, portrait, DMPAPER_LETTER. */
+    char want[400]; snprintf(want, sizeof(want), "DEVICE Quarterly %zu bytes of EMF on %s dm 3 1 1\n", sizeof(emf), port_file);
     assert(!strcmp(text, want));
     printf("PASS a bound printer's EMF job is rendered by the installed Win16 driver generation and its device data delivered to the port\n");
+
+    /* fx-pointprint c29: PostScript printers: the producer runs the render first (printspool --render-postscript); a
+     * PostScript driver's output is queued as RAW, a driver that is not PostScript leaves the EMF for the spooler, a failure
+     * fails the submission (no job). */
+    cp_prerender_spawn = fake_prerender;
+    struct cp_page landscape; cp_page_default(&landscape); landscape.landscape = 1;
+    ps_driver = 1; assert(!unlink(port_file));
+    id = cp_submit_emf(root, slot, "PS job", emf, sizeof(emf), &landscape, NULL);
+    if (id <= 0) fprintf(stderr, "PS job: errno %d prerenders %d args %s\n", errno, prerenders, prerender_args);
+    assert(id > 0);
+    assert(prerenders == 1 && strstr(prerender_args, "|--render-postscript|") && strstr(prerender_args, "|PS job|612|792|1|"));
+    drain();
+    f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+    assert(!strcmp(text, "%!PS-Adobe-3.0 PS job orientation 2 paper 1\n"));
+    ps_driver = 0; assert(!unlink(port_file));
+    id = cp_submit_emf(root, slot, "Not PS", emf, sizeof(emf), NULL, NULL); assert(id > 0 && prerenders == 2);
+    drain();
+    f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+    assert(!strncmp(text, "DEVICE Not PS ", 14));
+    ps_driver = 1; child_fails = 1;
+    assert(cp_submit_emf(root, slot, "PS fails", emf, sizeof(emf), NULL, NULL) == -1 && errno == EIO && prerenders == 3);
+    child_fails = 0; ps_driver = 0; cp_prerender_spawn = NULL;
+    spawns = 1;   /* the cases below count the spooler's renders from the first one (the "Not PS" render was the second) */
+    printf("PASS PostScript drivers render in the application's session and the spooler receives RAW PostScript; other drivers keep EMF\n");
 
     /* The driver fails: the job goes to Error and nothing reaches the port. */
     assert(!unlink(port_file)); child_fails = 1;

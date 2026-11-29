@@ -9,6 +9,12 @@
  *    Davies; LGPL-2.1-or-later): the export ordinals (ORD_CONTROL 3 ... ORD_DEVICECAPABILITIES 91), the argument order and
  *    widths of PRTDRV_Enable/Control/RealizeObject/ExtTextOut, Enable called twice (GETGDIINFO 1, INITPDEVICE 0) with the
  *    PDEVICE sized by GDIINFO.dpDEVICEsize.
+ *  - fx-pointprint c29, the same DDK: "Brute Functions", "PBITMAP", "FONTINFO", "GDIINFO" (dpRaster RC_BITBLT 0x0001,
+ *    RC_BANDING 0x0002, RC_BIGFONT 0x0400; dpText), NEXTBAND (3), BANDINFO (24) and BANDINFOSTRUCT, SETABORTPROC (9),
+ *    GETTECHNOLOGY (20), ExtDeviceMode (90; DM_UPDATE 1, DM_COPY 2, DM_PROMPT 4, DM_MODIFY 8, wMode 0 the size),
+ *    DeviceCapabilities (91), LPDEVMODE (Windows 3.1 DEVMODE, dmSpecVersion 0x30A); the DC_ indexes, DMORIENT_ and
+ *    DMPAPER_ values from Wine 10.0 include/wingdi.h. Windows 98 Resource Kit ch. 11: "output to PostScript printers spools
+ *    as PostScript-language raw printer data".
  *  - Windows 98 Resource Kit, ch. 11 "Enhanced Metafile Spooling": "all output to non-PostScript printers spools as
  *    enhanced metafiles (EMFs)... The 32-bit printing subsystem spooler interprets the EMF in a background thread and sends
  *    the information to the printer driver." w16prn_print_emf is that interpretation for a Win16 driver.
@@ -20,6 +26,7 @@
 #define CIUKI_WIN16_PRNDRV_H
 #include "host.h"
 /* Export ordinals of a Windows 3.x printer driver (Wine win16drv.h, DDK). */
+#define W16PRN_ORD_BITBLT 1u
 #define W16PRN_ORD_COLORINFO 2u
 #define W16PRN_ORD_CONTROL 3u
 #define W16PRN_ORD_DISABLE 4u
@@ -37,6 +44,18 @@
 #define W16PRN_QUERYESCSUPPORT 8u
 #define W16PRN_STARTDOC 10u
 #define W16PRN_ENDDOC 11u
+#define W16PRN_NEXTBAND 3u
+#define W16PRN_SETABORTPROC 9u
+#define W16PRN_GETTECHNOLOGY 20u
+#define W16PRN_BANDINFO 24u
+/* ExtDeviceMode modes and DeviceCapabilities indexes. */
+#define W16PRN_DM_UPDATE 1u
+#define W16PRN_DM_COPY 2u
+#define W16PRN_DM_PROMPT 4u
+#define W16PRN_DM_MODIFY 8u
+#define W16PRN_DEVMODE_BYTES 68u      /* the Windows 3.1 DEVMODE without dmDriverExtra */
+#define W16PRN_DC_PAPERS 2u
+#define W16PRN_DC_COPIES 18u
 /* Output styles (DDK, Output). */
 #define W16PRN_OS_RECTANGLE 6u
 #define W16PRN_OS_ELLIPSE 7u
@@ -57,6 +76,9 @@
 #define W16PRN_DT_RASPRINTER 2u
 #define W16PRN_DT_CHARSTREAM 4u
 #define W16PRN_RC_STRETCHDIB 0x2000u
+#define W16PRN_RC_BITBLT 0x0001u
+#define W16PRN_RC_BANDING 0x0002u
+#define W16PRN_RC_BIGFONT 0x0400u
 /* Errors (returned by every function; 0 is success). Host errors (5, 6, 87, 487, 1460...) pass through. */
 #define W16PRN_E_NOT_DRIVER 0x2000u    /* a required DDI entry is missing, or GDIINFO is not a printer's */
 #define W16PRN_E_ENABLE 0x2001u        /* Enable refused (GETGDIINFO or INITPDEVICE answered 0) */
@@ -66,10 +88,14 @@
 #define W16PRN_E_FORMAT 0x2005u        /* a malformed or unsupported enhanced-metafile record */
 #define W16PRN_E_CANCELLED 0x2006u     /* the caller's cancel flag was set: the job was aborted */
 #define W16PRN_E_STATE 0x2007u         /* call out of order (no document open...) */
+#define W16PRN_E_NOT_POSTSCRIPT 0x2008u /* a PostScript-only render (/POSTSCRIPT) for a driver that is not PostScript */
 #define W16PRN_SCRATCH 0xfff0u
 /* The logical objects GDI realizes for the driver (DDK, "Physical Objects"). */
 struct w16prn_font { int16_t height, width; int16_t weight; uint8_t italic, underline, strikeout, charset, pitch; char face[32]; };
 struct w16prn_object { uint16_t handle; uint32_t far; uint32_t bytes; };
+/* A CiukiOS bitmap face (.CFN) GDI realizes raster fonts from: sans, serif, fixed pitch. */
+enum { W16PRN_FACE_SANS, W16PRN_FACE_SERIF, W16PRN_FACE_FIXED, W16PRN_FACES };
+struct w16prn_face { const uint8_t *bytes; uint32_t size; };
 struct w16prn {
     struct w16_host *host;
     unsigned task;
@@ -87,9 +113,41 @@ struct w16prn {
     uint8_t pen_valid, brush_valid, document, page_dirty;
     int16_t last_escape;              /* the driver's answer to the last job escape */
     volatile const int *cancel;       /* nonzero: abort the job at the next record */
+    /* fx-pointprint c29 */
+    char device[64], port[64];
+    uint16_t dc, instance;            /* the hDC GDI gives the driver (SETABORTPROC, OpenJob, QueryAbort); its hInstance */
+    struct w16prn_object devmode;     /* the DEVMODE Enable received (ExtDeviceMode's merge), while the DC lives */
+    struct w16prn_face faces[W16PRN_FACES];
+    uint8_t font_gdi;                 /* the selected font is GDI's raster font, not the driver's */
+    uint8_t bandinfo, mode, band_text, band_graphics, scan_text, scan_graphics, align_cp;
+    uint16_t align;                   /* EMR_SETTEXTALIGN: TA_ flags */
+    int16_t band[4];                  /* the band being played (banding drivers), else the device */
+    int16_t bounds[4];                /* the scanned page's graphics bounds (BANDINFO rcGraphics) */
+    uint32_t bands;                   /* bands played in this document */
 };
 uint32_t w16prn_open(struct w16prn *, struct w16_host *, unsigned task, const char *driver_path, const char *device,
                      const char *port);
+/* CreateDC with an initialization DEVMODE (the job's public fields): when the driver exports ExtDeviceMode, its full DEVMODE
+ * is fetched with DM_COPY|DM_MODIFY over `devmode` (the merge DocumentProperties gives a Win32 application) and Enable
+ * receives that; without ExtDeviceMode Enable receives `devmode` itself (NULL: the driver's defaults). */
+uint32_t w16prn_open_ex(struct w16prn *, struct w16_host *, unsigned task, const char *driver_path, const char *device,
+                        const char *port, const uint8_t *devmode, uint32_t devmode_bytes);
+/* ExtDeviceMode(hWnd, hInstance, out, device, port, in, NULL profile, mode) of the open driver: with out NULL and mode 0
+ * *answer is the size; DM_PROMPT shows the driver's own dialog. *out_bytes is what came back (at most out_capacity). */
+uint32_t w16prn_device_mode(struct w16prn *, uint16_t hwnd, uint16_t mode, const uint8_t *in, uint32_t in_bytes,
+                            uint8_t *out, uint32_t out_capacity, uint32_t *out_bytes, int16_t *answer);
+/* DeviceCapabilities(device, port, index, output, devmode): *answer is the driver's DWORD; up to capacity bytes of the
+ * output (NULL: none asked) come back in out. */
+uint32_t w16prn_device_caps(struct w16prn *, uint16_t index, uint8_t *out, uint32_t capacity, int32_t *answer);
+/* GETTECHNOLOGY (when QUERYESCSUPPORT says the driver has it): the driver's technology string, "" otherwise.
+ * w16prn_is_postscript: the string starts with "PostScript" (Windows 3.1 DDK, GETTECHNOLOGY). */
+uint32_t w16prn_technology(struct w16prn *, char *out, unsigned capacity);
+int w16prn_is_postscript(struct w16prn *);
+/* The faces GDI realizes raster fonts from (an open DC copies the pointers; the bytes must outlive it). */
+void w16prn_set_faces(struct w16prn *, const struct w16prn_face faces[W16PRN_FACES]);
+/* brute.c: a GDI raster FONTINFO from a .CFN face (see there). */
+uint32_t w16_gdi_font_build(const uint8_t *cfn, uint32_t cfn_bytes, int bold, unsigned scale, int big, uint16_t vres,
+                            uint16_t hres, uint8_t family, uint8_t *out, uint32_t capacity, uint32_t far, uint32_t *bytes);
 uint32_t w16prn_close(struct w16prn *);
 uint32_t w16prn_start_doc(struct w16prn *, const char *title);
 uint32_t w16prn_new_frame(struct w16prn *);
