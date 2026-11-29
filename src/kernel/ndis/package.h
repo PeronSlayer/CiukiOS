@@ -4,6 +4,7 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
+#include "../../../sdk/private/csidl_folders.h"
 #define NDP_VERSION 9u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
@@ -138,29 +139,54 @@ struct ndp_service_delete { uint32_t flags; char name[64], event_type[16], event
 /* DelService flags (Microsoft INF DelService directive). */
 #define NDP_SPSVCINST_DELETEEVENTLOGENTRY 0x0004u
 #define NDP_SPSVCINST_STOPSERVICE 0x0200u
-/* The destination DIRIDs CiukiOS maps, below the Windows folder: 10 the
- * Windows directory, 11 SYSTEM (Windows 98's system directory), 12
- * SYSTEM32\\DRIVERS (where Windows 98 keeps WDM drivers; lead decision,
- * round 10), 17 INF, 18 HELP, 20 FONTS. fx-ndis round 17 (lead decision 4):
- * the other DIRIDs whose CiukiOS equivalent is one of these folders: 25
- * (NT shared directory, the Windows directory: Wine create_system_dirid),
- * 36 (Windows 98 LDID_MOUSE, "same as LDID_WIN" without a MOUSE variable:
- * Resource Kit appendix C), 50 (NT DIRID 50, the Windows 4 SYSTEM folder),
- * and the shell folders 16404 (CSIDL_FONTS), 16420 (CSIDL_WINDOWS) and
- * 16421 (CSIDL_SYSTEM). Every other folder (the drive root, Program Files,
- * the views onto the shared folders) is outside the Windows folder the
- * driver-pack transaction writes. NULL for any other DIRID. */
-static inline const char *ndp_dirid_folder(uint32_t dirid)
+/* fx-ndis round 17 (lead decision 4): the Win32 folder of every Windows 98
+ * DIRID and shell-folder DIRID with a CiukiOS equivalent, one table for the
+ * importer's string substitution and the destination files (driver_pack.c,
+ * setup_files.c, sysvc_drivers.c): "" for 0 and 65535 (no directory), NULL
+ * for a DIRID with no CiukiOS folder and for 1 (the INF's media, recorded
+ * per package, not a fixed folder). 10/25/36 the Windows directory (25: NT
+ * shared directory, Wine create_system_dirid; 36: Windows 98 LDID_MOUSE,
+ * "same as LDID_WIN" without a MOUSE variable, Resource Kit appendix C),
+ * 11/50 SYSTEM, 12 SYSTEM32\DRIVERS (round 10 lead decision), 13 COMMAND
+ * (Windows 98 LDID_CMD; round 18 lead decision 4), 17 INF, 18 HELP, 20
+ * FONTS, 51 SPOOL, 24/26/28/30/31/54 the system volume's root (the boot
+ * and Windows drives are one volume), 16384+CSIDL the machine folders
+ * SHGetFolderPath answers (csidl_folders.h; Wine dirid.c MIN_CSIDL_DIRID). */
+static inline const char *ndp_dirid_win32(uint32_t dirid)
 {
     switch(dirid) {
-    case 10: case 25: case 36: case 16420: return "";
-    case 11: case 50: case 16421: return "SYSTEM";
-    case 12: return "SYSTEM32\\DRIVERS";
-    case 17: return "INF";
-    case 18: return "HELP";
-    case 20: case 16404: return "FONTS";
-    default: return 0;
+    case 0: case 65535: return "";
+    case 10: case 25: case 36: return "C:\\WINDOWS";
+    case 11: case 50: return "C:\\WINDOWS\\SYSTEM";
+    case 12: return "C:\\WINDOWS\\SYSTEM32\\DRIVERS";
+    case 13: return "C:\\WINDOWS\\COMMAND";
+    case 17: return "C:\\WINDOWS\\INF";
+    case 18: return "C:\\WINDOWS\\HELP";
+    case 20: return "C:\\WINDOWS\\FONTS";
+    case 51: return "C:\\WINDOWS\\SPOOL";
+    case 24: case 26: case 28: case 30: case 31: case 54: return "C:\\";
+    default: return dirid>=0x4000u && dirid<=0x403fu?ciuki_csidl_machine_path(dirid-0x4000u):0;
     }
+}
+/* DestinationDirs DIRID -1: an absolute path (Microsoft "Using Dirids").
+ * The manifest stores it with the path below the system volume's root as
+ * its subdirectory (the importer accepts "C:\..." only: one volume holds
+ * the driver store and every file the transaction renames). */
+#define NDP_DIRID_ABSOLUTE 0xffffffffu
+/* fx-ndis round 18 (lead decision 3): the destination folders. Every DIRID
+ * with a CiukiOS folder, including those outside the Windows folder (the
+ * drive root, Program Files, the shared folders), as SetupAPI and SetupX
+ * copy to any DIRID; the SYSTEM transaction records and rolls back those
+ * paths too (sysvc_drivers.c). Returns the folder below the system
+ * volume's root as Win32 spells it ("WINDOWS\\SYSTEM", "Program Files",
+ * "" for the root itself), or NULL: 0 and 65535 (no directory), 1 (the
+ * source media) and DIRIDs with no CiukiOS folder. */
+static inline const char *ndp_dirid_folder(uint32_t dirid)
+{
+    if(dirid==NDP_DIRID_ABSOLUTE) return "";
+    if(dirid==0 || dirid==65535) return 0;
+    const char *p=ndp_dirid_win32(dirid);
+    return p && p[0]=='C' && p[1]==':' && p[2]=='\\'?p+3:0;
 }
 static inline int ndp_dirid_known(uint32_t dirid) { return ndp_dirid_folder(dirid)!=0; }
 /* fx-ndis round 17 (lead decision 1): a v9 media field. Empty, or an

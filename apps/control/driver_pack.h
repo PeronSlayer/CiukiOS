@@ -18,6 +18,15 @@ struct dp_plan {
      * NT selection: the one used when the Windows 98 selection fails or its
      * files are not on the media). */
     uint32_t win4,win98,nt_alternative;
+    /* fx-ndis round 18 (lead decision 1), preview-only: disk, each file's
+     * [SourceDisksNames] description (ANSI); root, the folder the
+     * installation reads every source from (the selected folder, or the
+     * common folder of it and the disk location the user gave for the
+     * Windows 98 files: plan sources are relative to it); need_*, set when
+     * dp_preview_media returns DP_NEED_MEDIA: the Windows 98 file it looked
+     * for, its disk's description and the folder it looked in. */
+    char disk[NDP_FILES][96];
+    char root[DP_PATH],need_file[192],need_disk[96],need_path[DP_PATH];
     /* fx-ndis round 14/15 (NDP v9): the manifest is one contiguous record
      * of manifest.size bytes, its variable tail continuing into tail_room,
      * so &plan->manifest is the whole record (sealed, uploaded and written
@@ -121,6 +130,24 @@ int dp_capture_apply_new(struct ndp_manifest **out,const struct ndp_manifest *ba
  * Scan returns individual candidates; choosing one never chooses a duplicate. */
 int dp_scan(const char *root,char names[][192],unsigned capacity);
 int dp_preview(struct dp_plan *,const char *root,const char *inf,const struct ndp_device *,char reason[160]);
+/* fx-ndis round 18 (lead decision 1): the preview with Windows 98's
+ * "Insert Disk" prompt. The Windows 98 install of a Windows 4 INF is
+ * selected first; when one of its files is not on the media, DP_NEED_MEDIA
+ * (positive) is returned with plan->need_* set, and the caller prompts for
+ * the disk as Windows 98 Setup does (SetupPromptForDisk: the disk's
+ * description, the file, a "Copy files from" location). The caller then
+ * previews again with disk = the location the user gave (the missing files
+ * are read from there: their declared path, then their name) or, when the
+ * user cancels, with DP_MEDIA_CANCELLED: the INF's NT install, as before
+ * (refused with the missing file when the INF has none). A Windows 98
+ * selection that fails for another reason (an LE VxD miniport, no
+ * DevLoader *ndis) uses the NT install directly: no file is missing, so
+ * Windows 98 would not prompt. dp_preview is dp_preview_media(..., NULL,
+ * DP_MEDIA_CANCELLED, ...): the non-interactive form. */
+#define DP_NEED_MEDIA 1
+#define DP_MEDIA_CANCELLED 1u
+int dp_preview_media(struct dp_plan *,const char *root,const char *inf,const struct ndp_device *,const char *disk,
+                     unsigned flags,char reason[160]);
 int dp_install(const struct dp_plan *,const char *root,const char *store,char reason[160]);
 int dp_uninstall(const struct ndp_device *,const char *store,char reason[160]);
 typedef int (*dp_busy_check)(void *,const struct ndp_device *);

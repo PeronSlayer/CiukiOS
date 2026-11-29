@@ -1097,6 +1097,118 @@ static void test_driver_pack_round12(void)
            "originals kept by rename (same cluster), long destination names and Windows-rejected names, "
            "DelService STOPSERVICE after COMMIT (stopped, not active, failed, no flag, rolled back) PASS\n",cases,cuts);
 }
+/* fx-ndis round 18 (lead decision 3): CopyFiles/DelFiles outside the
+ * Windows folder (the drive root, Program Files, DIRID -1) are recorded,
+ * kept and rolled back by the same transaction; the driver store is never
+ * a target. */
+#define R18_HELPER "C:/Program Files/Vendor Tools/Prounstl.exe"
+#define R18_ROOT "C:/EL99XRUN.OUT"
+#define R18_DELETED "C:/Old Tools/Read Me.txt"
+static void make_root_manifest(void)
+{
+    make_dest_manifest(0);
+    manifest->destinations[2].dirid=16422;strcpy(manifest->destinations[2].subdir,"Vendor Tools");
+    manifest->destinations[3].dirid=24;
+    manifest->deletes[0].dirid=NDP_DIRID_ABSOLUTE;strcpy(manifest->deletes[0].subdir,"Old Tools");strcpy(manifest->deletes[0].name,"Read Me.txt");
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest) && ndp_manifest_file_effects(manifest));
+}
+static bool root_original(void)
+{
+    return same_file(R18_HELPER,helper_old,sizeof(helper_old)-1) && same_file(R18_DELETED,"note",4) &&
+           !kernel_exists(R18_ROOT) && !kernel_exists(DEST_DRIVER) && !kernel_exists("C:/System/drivers/netpkg") &&
+           !kernel_exists("C:/System/drivers/_ndp.transaction") && !kernel_exists("C:/System/drivers/netpkg.stage");
+}
+static bool root_installed(void)
+{
+    return same_file(R18_HELPER,helper_new,sizeof(helper_new)-1) && !kernel_exists(R18_DELETED) &&
+           same_file(R18_ROOT,typhoon,sizeof(typhoon)-1) && same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1) &&
+           kernel_exists("C:/System/drivers/netpkg/files.ndp") && installed_valid() &&
+           !kernel_exists("C:/System/drivers/_ndp.transaction");
+}
+static void test_driver_pack_round18(void)
+{
+    char reason[160];unsigned cases=0;
+    { int e=make_dir("/Program Files/Vendor Tools");CHECK(!e || e==-EEXIST); }
+    { int e=make_dir("/Old Tools");CHECK(!e || e==-EEXIST); }
+    kernel_file(R18_HELPER,helper_old,sizeof(helper_old)-1);
+    kernel_file(R18_DELETED,"note",4);
+    CHECK(root_original());
+    make_root_manifest();
+    int r=install(&admin,"/Program Files/pack",reason);
+    if(r) printf("round 18 root install: %d %s\n",r,reason);
+    CHECK(!r && root_installed());
+    /* The replaced Program Files helper and the deleted root file are kept
+     * as the package's originals (o01, o03), as below the Windows folder. */
+    CHECK(same_file("C:/System/drivers/netpkg/o01.ndp",helper_old,sizeof(helper_old)-1) &&
+          same_file("C:/System/drivers/netpkg/o03.ndp","note",4) && !kernel_exists("C:/System/drivers/netpkg/o02.ndp"));
+    CHECK(!install(&admin,"/Program Files/pack",reason) && root_installed());     /* same-name update */
+    CHECK(!uninstall(&admin,reason) && root_original());cases+=3;
+    const char *steps[]={"stage-verified","files-prepared","begin-prepared","begin-durable","next-published",
+        "files-applied","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(steps)/sizeof(steps[0]);step++) {
+        make_root_manifest();pack_cut_step=steps[step];pack_cut_hit=false;
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        if(step>=7) { CHECK(root_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(root_original());cases++;
+    }
+    const char *remove_steps[]={"files-prepared","begin-prepared","begin-durable","previous-detached","files-applied",
+        "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(remove_steps)/sizeof(remove_steps[0]);step++) {
+        make_root_manifest();CHECK(!install(&admin,"/Program Files/pack",reason) && root_installed());
+        pack_cut_step=remove_steps[step];pack_cut_hit=false;
+        CHECK(uninstall(&admin,reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        if(step<6) { CHECK(root_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(root_original());cases++;
+    }
+    /* Rollback after the files were applied, itself interrupted once. */
+    make_root_manifest();pack_cut_step="files-applied";pack_cut_hit=false;
+    CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+    pack_cut_step="files-restored";pack_cut_hit=false;
+    CHECK(sysvc_pack_recover(reason)==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;
+    CHECK(!sysvc_pack_recover(reason) && root_original());cases++;
+    /* An in-use Program Files target is replaced at the next restart. */
+    make_root_manifest();
+    struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));
+    int busy=vfs_open(&t,R18_HELPER,VFS_READ,VFS_DENY_NONE,0);CHECK(busy>=0);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(same_file(R18_HELPER,helper_old,sizeof(helper_old)-1) && kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(!vfs_close(&t,busy));vfs_table_destroy(&t);
+    sysvc_pack_test_reboot();CHECK(!sysvc_pack_recover(reason));
+    CHECK(same_file(R18_HELPER,helper_new,sizeof(helper_new)-1) && !kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(!uninstall(&admin,reason) && root_original());cases++;
+    /* A foreign change to a root target after installation is kept. */
+    make_root_manifest();CHECK(!install(&admin,"/Program Files/pack",reason) && root_installed());
+    kernel_file(R18_ROOT,"other",5);
+    CHECK(!uninstall(&admin,reason) && same_file(R18_ROOT,"other",5));
+    { struct vfs_table v;CHECK(!vfs_table_init(&vfs,&v,2));CHECK(!vfs_delete(&v,R18_ROOT));vfs_table_destroy(&v); }
+    CHECK(root_original());cases++;
+    /* The driver store is never a target, through DIRID 24 or -1, in
+     * either spelling of its folder: nothing changes. */
+    make_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason));
+    struct ndp_manifest *store_victim=calloc(1,NDP_MANIFEST_MAX);CHECK(store_victim);
+    size_t victim_bytes=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",store_victim,NDP_MANIFEST_MAX,&victim_bytes));
+    CHECK(!uninstall(&admin,reason));
+    static const struct { uint32_t dirid; const char *subdir; } guarded[]={
+        {24,"System\\drivers\\netpkg"},{NDP_DIRID_ABSOLUTE,"SYSTEM\\DRIVERS"},{30,"CiukiOS\\System\\Drivers\\x"},{16420,"..\\System"}};
+    for(unsigned i=0;i<sizeof(guarded)/sizeof(*guarded);i++) {
+        make_root_manifest();manifest->destinations[3].dirid=guarded[i].dirid;strcpy(manifest->destinations[3].subdir,guarded[i].subdir);
+        ndp_seal(manifest);
+        if(!ndp_manifest_valid(manifest)) { CHECK(i==3);cases++;continue; }   /* ".." never validates */
+        int g=install(&admin,"/Program Files/pack",reason);
+        CHECK(g==-EACCES && root_original() && !kernel_exists("C:/System/drivers/netpkg/EL99XRUN.OUT"));cases++;
+    }
+    free(store_victim);(void)victim_bytes;
+    make_manifest(0);
+    printf("fx-ndis round 18 H16 driver pack files outside the Windows folder: %u cases (Program Files, drive root and DIRID -1 "
+           "copies/deletions with kept originals, %u install and %u removal cuts, interrupted rollback, restart replacement, "
+           "foreign change, driver store refused as a target) PASS\n",cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),
+           (unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])));
+}
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1105,6 +1217,7 @@ static void test_driver_pack_files_suite(void)
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
     test_driver_pack_files();
     test_driver_pack_round12();
+    test_driver_pack_round18();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,

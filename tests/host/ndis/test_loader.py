@@ -27,6 +27,30 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS shared PE/kernel policy', result.stdout)
 
+    def test_original_miniports_structural_load(self):
+        """Round 18: the owner's pack miniports through the production user-host loader (read-only; skipped without the pack)."""
+        pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+        if not (pack / 'Driver').is_dir():
+            self.skipTest('owner driver pack not present')
+        out = ROOT/'build/host/ndis'; out.mkdir(parents=True, exist_ok=True)
+        sources = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
+                   'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/exports.c',
+                   'src/kernel/ndis/callback.c', 'src/kernel/ndis/scan.c',
+                   'src/kernel/ndis/flags.c', 'src/kernel/ndis/userhost.c', 'src/kernel/ndis/nt_runtime.c', 'src/kernel/lib/sha256.c',
+                   'tests/host/ndis/originals_load_test.c']
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DW32_HOST_MODEL', '-DCIUKI_NDIS_HOST_MODEL', '-ffunction-sections',
+                        '-fdata-sections', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', '-Isdk/win32/include',
+                        *sources, '-Wl,--gc-sections', '-o', str(out/'originals')], cwd=ROOT, check=True)
+        log = out/'originals-census.log'
+        result = subprocess.run([out/'originals', str(pack), str(log)], cwd=ROOT, text=True, capture_output=True,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr+(log.read_text()[:4096] if log.exists() else ''))
+        self.assertIn('PASS original miniports structural load', result.stdout)
+        print(result.stdout.strip())
+
     def test_synthetic_loader_under_address_undefined_and_leak_sanitizers(self):
         self.synthetic_loader('address,undefined')
 

@@ -580,7 +580,7 @@ static void destination_cases(struct dp_plan *plan,char reason[160])
     /* Refusals: unknown DIRID, unsafe subdirectory, NODECOMP, NO_OVERWRITE
      * combined, unknown flags, malformed DelFiles. */
     const char *const refused[][2]={
-        {"DefaultDestDir=12","DefaultDestDir=13"},{"driver.files=11,Vendor\\Tools","driver.files=11,..\\x"},
+        {"DefaultDestDir=12","DefaultDestDir=14"},{"driver.files=11,Vendor\\Tools","driver.files=11,..\\x"},  /* round 18: 13 (COMMAND) is a destination; 14 has no folder */
         {"mini.sys,,tmp.sys,0x44","mini.sys,,,0x800"},{"mini.sys,,tmp.sys,0x44","mini.sys,,,0x12"},
         {"mini.sys,,tmp.sys,0x44","mini.sys,,,0x80"},{"stale.dll,,,0x10000","stale.dll,,,2"},
         {"stale.dll,,,0x10000","../stale.dll"},{"DelFiles=old.files","DelFiles=@old.hlp"},
@@ -634,6 +634,95 @@ static void destination_cases(struct dp_plan *plan,char reason[160])
     free(lfn);free(lfn3);free(lfn2);free(lfn1);free(text);
     puts("PASS INF destinations: DestinationDirs/DefaultDestDir/system default, @file, COPYFLG and DelFiles records, 9 refusals; "
          "round 12 long destination names (v6 record, generated store name, one file per long name) and 7 refusals");
+}
+/* fx-ndis round 18 (lead decision 1): the Windows 98 "Insert Disk" prompt.
+ * A Windows 4 INF whose Windows 98 miniport is not on the media asks for
+ * its disk (DP_NEED_MEDIA: file, disk description, folder looked in); a
+ * location that lacks it asks again; one that has it installs the Windows
+ * 98 driver with every source relative to the folders' common folder;
+ * Cancel selects the NT install, or refuses when the INF has none. */
+static const char win98_inf[]=
+"[Version]\nSignature=\"$Chicago$\"\nClass=Net\nProvider=Model\nDriverVer=1,1\n"
+"[Manufacturer]\nModel=Models\n[Models]\nModel=Card.ndi,PCI\\VEN_1234&DEV_5678\n"
+"[Card.ndi]\nAddReg=card.reg\nCopyFiles=card.files\n"
+"[card.reg]\nHKR,,DevLoader,0,\"*ndis\"\nHKR,,DeviceVxDs,0,\"rtnic.sys\"\nHKR,NDIS,MajorNdisVersion,1,03\n"
+"[card.files]\nrtnic.sys\n"
+"%s"
+"[DestinationDirs]\nDefaultDestDir=11\n"
+"[SourceDisksNames]\n1=%%disk%%,,,\n[SourceDisksFiles]\nrtnic.sys=1\nmini.sys=1\n"
+"[Strings]\ndisk=\"Realtek RTL8139 Driver Disk\"\n";
+static const char win98_nt[]="[Card.ndi.NT]\nCopyFiles=nt.files\n[Card.ndi.NT.Services]\nAddService=Model,2,Service\n"
+                             "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n[nt.files]\nmini.sys\n";
+/* Every planned source, read from plan->root exactly as the installation
+ * reads it (root/source, verified against the previewed hash). */
+static void sources_verified(const struct dp_plan *plan,const char *scratch)
+{
+    char reason[160];
+    for(unsigned i=0;i<plan->manifest.file_count;i++)
+        assert(!dp_extract_verified(plan,i,plan->root,scratch,plan->manifest.files[i].name));
+    /* The trusted reparse of the staged set reproduces the preview's
+     * selection (the Windows 98 install when its files were staged). */
+    size_t registry=ndp_disk_registry_bytes(&plan->manifest);uint8_t *values=malloc(registry?registry:1);assert(values);
+    assert(!registry || ndp_registry_copy(&plan->manifest,0,values,registry));
+    put(scratch,"registry.ndp",values,registry);free(values);
+    assert(!dp_verify_staged(&plan->manifest,read_package,(void *)scratch,reason));
+    for(unsigned i=0;i<plan->manifest.file_count;i++) {
+        char file[512];path(file,scratch,plan->manifest.files[i].name);assert(!unlink(file));
+    }
+    char file[512];path(file,scratch,"registry.ndp");assert(!unlink(file));
+}
+static void insert_disk_cases(struct dp_plan *plan,const char *top,const char *store,const uint8_t *pe,size_t bytes)
+{
+    (void)store;char scratch[512];path(scratch,top,"extract98");assert(!mkdir(scratch,0700));
+    char reason[160],root[512],w98[512],disk[512],spaced[512],nowhere[512],text[2048];
+    path(root,top,"media98");assert(!mkdir(root,0700));
+    path(w98,root,"w98");assert(!mkdir(w98,0700));
+    path(disk,root,"disk98");assert(!mkdir(disk,0700));
+    path(spaced,root,"disk 98");assert(!mkdir(spaced,0700));
+    path(nowhere,root,"nowhere");
+    assert(snprintf(text,sizeof(text),win98_inf,win98_nt)<(int)sizeof(text));
+    put(w98,"net.inf",text,strlen(text));put(w98,"mini.sys",pe,bytes);
+    unsigned cases=0;
+    /* The Windows 98 miniport is on no media: the prompt's facts. */
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,NULL,0,reason)==DP_NEED_MEDIA);
+    assert(!strcmp(plan->need_file,"rtnic.sys") && !strcmp(plan->need_disk,"Realtek RTL8139 Driver Disk") && !strcmp(plan->need_path,w98));
+    assert(strstr(reason,"rtnic.sys"));cases++;
+    /* A location that lacks it (absent, or present without the file). */
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,nowhere,0,reason)==DP_NEED_MEDIA && !strcmp(plan->need_path,nowhere));
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,disk,0,reason)==DP_NEED_MEDIA && !strcmp(plan->need_path,disk));
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,"relative/path",0,reason)==DP_NEED_MEDIA);cases+=3;
+    /* The location that has it: the Windows 98 install, read from both
+     * folders below their common folder. */
+    put(disk,"rtnic.sys",pe,bytes);
+    assert(!dp_preview_media(plan,root,"w98/net.inf",&device,disk,0,reason));
+    assert(plan->win98 && !strcmp(plan->manifest.service,"rtnic") && !strcmp(plan->manifest.files[plan->manifest.binary].name,"rtnic.sys"));
+    assert(!strcmp(plan->root,root) && ndp_manifest_valid(&plan->manifest));
+    int inf_at=-1,sys_at=-1;
+    for(unsigned i=0;i<plan->manifest.file_count;i++) {
+        if(!strcmp(plan->source[i],"w98/net.inf")) inf_at=(int)i;
+        if(!strcmp(plan->source[i],"disk98/rtnic.sys")) sys_at=(int)i;
+    }
+    assert(inf_at>=0 && sys_at>=0);
+    sources_verified(plan,scratch);cases++;
+    /* The INF selected from its own folder: the common folder of that
+     * folder and the disk location is still media98. */
+    assert(!dp_preview_media(plan,w98,"net.inf",&device,disk,0,reason) && !strcmp(plan->root,root));
+    sources_verified(plan,scratch);cases++;
+    /* A location whose name the store's strict source paths cannot carry. */
+    put(spaced,"rtnic.sys",pe,bytes);
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,spaced,0,reason)==-ENAMETOOLONG && strstr(reason,"too far apart"));cases++;
+    /* Cancel: the NT install, as dp_preview (non-interactive) selects it. */
+    assert(!dp_preview_media(plan,root,"w98/net.inf",&device,NULL,DP_MEDIA_CANCELLED,reason));
+    assert(!plan->win98 && !strcmp(plan->manifest.files[plan->manifest.binary].name,"mini.sys") && !strcmp(plan->root,root));
+    path(text,disk,"rtnic.sys");assert(!unlink(text));
+    assert(!dp_preview(plan,root,"w98/net.inf",&device,reason) && !plan->win98 && !strcmp(plan->root,root));
+    sources_verified(plan,scratch);cases+=2;
+    /* No NT install: Cancel refuses with the missing Windows 98 file. */
+    assert(snprintf(text,sizeof(text),win98_inf,"")<(int)sizeof(text));put(w98,"net.inf",text,strlen(text));
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,NULL,0,reason)==DP_NEED_MEDIA);
+    assert(dp_preview_media(plan,root,"w98/net.inf",&device,NULL,DP_MEDIA_CANCELLED,reason)==-EINVAL && strstr(reason,"rtnic.sys"));cases+=2;
+    printf("PASS %u Windows 98 Insert Disk cases: prompt facts, locations without the file, Windows 98 install from the given "
+           "location, common source folder, Cancel to the NT install or a refusal\n",cases);
 }
 int main(int argc,char **argv)
 {
@@ -858,6 +947,7 @@ int main(int argc,char **argv)
     assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
     path(file,media,"mini.sys");assert(!symlink("mini.sy_",file));
     assert(dp_preview(other,media,"synthetic.inf",&device,reason));assert(!unlink(file));
+    insert_disk_cases(other,argv[1],store,pe,sizeof(pe));
     free(plan); free(other);
     printf("PASS driver packs: exact ID/OS/service selection, Includes/Needs, typed defaults, hostile paths, %u rollback points, 100 install/remove cycles, hash and registry checks, UTF-16, stable descriptors\n",failures);
     fflush(stdout);

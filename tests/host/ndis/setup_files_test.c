@@ -31,15 +31,25 @@ static void build(uint32_t ms,uint32_t ls)
 }
 int main(void)
 {
-    char leaf[64];
-    assert(!ndp_dirid_leaf(11,0,"Prounstl.exe",leaf,sizeof(leaf)) && !strcmp(leaf,"SYSTEM\\Prounstl.exe"));
-    assert(!ndp_dirid_leaf(12,"",  "EL99XRUN.OUT",leaf,sizeof(leaf)) && !strcmp(leaf,"SYSTEM32\\DRIVERS\\EL99XRUN.OUT"));
-    assert(!ndp_dirid_leaf(10,"\\Help/Sub","a.hlp",leaf,sizeof(leaf)) && !strcmp(leaf,"Help\\Sub\\a.hlp"));
-    assert(!ndp_dirid_leaf(17,0,"oem1.inf",leaf,sizeof(leaf)) && !strcmp(leaf,"INF\\oem1.inf"));
+    char leaf[96];
+    /* fx-ndis round 18 (lead decision 3): the path below the volume root. */
+    assert(!ndp_dirid_leaf(11,0,"Prounstl.exe",leaf,sizeof(leaf)) && !strcmp(leaf,"WINDOWS\\SYSTEM\\Prounstl.exe"));
+    assert(!ndp_dirid_leaf(12,"",  "EL99XRUN.OUT",leaf,sizeof(leaf)) && !strcmp(leaf,"WINDOWS\\SYSTEM32\\DRIVERS\\EL99XRUN.OUT"));
+    assert(!ndp_dirid_leaf(10,"\\Help/Sub","a.hlp",leaf,sizeof(leaf)) && !strcmp(leaf,"WINDOWS\\Help\\Sub\\a.hlp"));
+    assert(!ndp_dirid_leaf(17,0,"oem1.inf",leaf,sizeof(leaf)) && !strcmp(leaf,"WINDOWS\\INF\\oem1.inf"));
     assert(!ndp_dirid_leaf(18,0,"x.hlp",leaf,sizeof(leaf)) && !ndp_dirid_leaf(20,0,"x.ttf",leaf,sizeof(leaf)));
-    assert(ndp_dirid_leaf(13,0,"x.sys",leaf,sizeof(leaf))==-2 && ndp_dirid_leaf(11,"..","x.sys",leaf,sizeof(leaf))==-22);
+    assert(!ndp_dirid_leaf(13,0,"x.com",leaf,sizeof(leaf)) && !strcmp(leaf,"WINDOWS\\COMMAND\\x.com"));
+    assert(!ndp_dirid_leaf(24,0,"x.ini",leaf,sizeof(leaf)) && !strcmp(leaf,"x.ini"));
+    assert(!ndp_dirid_leaf(30,"Vendor","x.ini",leaf,sizeof(leaf)) && !strcmp(leaf,"Vendor\\x.ini"));
+    assert(!ndp_dirid_leaf(16422,"Intel","x.exe",leaf,sizeof(leaf)) && !strcmp(leaf,"Program Files\\Intel\\x.exe"));
+    assert(!ndp_dirid_leaf(16427,0,"x.dll",leaf,sizeof(leaf)) && !strcmp(leaf,"Program Files\\Common Files\\x.dll"));
+    assert(!ndp_dirid_leaf(51,0,"x.spl",leaf,sizeof(leaf)) && !strcmp(leaf,"WINDOWS\\SPOOL\\x.spl"));
+    assert(!ndp_dirid_leaf(NDP_DIRID_ABSOLUTE,"Tools","x.exe",leaf,sizeof(leaf)) && !strcmp(leaf,"Tools\\x.exe"));
+    assert(ndp_dirid_leaf(1,0,"x.sys",leaf,sizeof(leaf))==-2 && ndp_dirid_leaf(14,0,"x.sys",leaf,sizeof(leaf))==-2);
+    assert(ndp_dirid_leaf(0,0,"x.sys",leaf,sizeof(leaf))==-2 && ndp_dirid_leaf(65535,0,"x.sys",leaf,sizeof(leaf))==-2);
+    assert(ndp_dirid_leaf(11,"..","x.sys",leaf,sizeof(leaf))==-22);
     assert(ndp_dirid_leaf(11,0,"..\\x",leaf,sizeof(leaf))==-22 && ndp_dirid_leaf(11,"a\\\\b","x",leaf,sizeof(leaf))==-22);
-    assert(ndp_dirid_leaf(12,0,"x.sys",leaf,22)==-36 && ndp_dirid_leaf(12,0,"x.sys",leaf,23)==0); /* 22 characters and NUL */
+    assert(ndp_dirid_leaf(12,0,"x.sys",leaf,30)==-36 && ndp_dirid_leaf(12,0,"x.sys",leaf,31)==0); /* 30 characters and NUL */
     uint32_t ms=0,ls=0;
     build(0x00050002,0x00010003);assert(ndp_file_version(image,sizeof(image),&ms,&ls)==1 && ms==0x00050002 && ls==0x00010003);
     assert(ndp_file_version(image,0x400,&ms,&ls)==-1);                 /* resource beyond the file */
@@ -77,7 +87,7 @@ int main(void)
     assert(ndp_delete_decide(NDP_DELFLG_IN_USE1,true,true)==NDP_DELETE_AT_RESTART);
     /* Round 12 decision 2: Windows long names, and their UTF-8 path text. */
     assert(!ndp_dirid_leaf(10,"\\Program Files\\Intel PRO","PROSet Help (v2).exe",leaf,sizeof(leaf)) &&
-           !strcmp(leaf,"Program Files\\Intel PRO\\PROSet Help (v2).exe"));
+           !strcmp(leaf,"WINDOWS\\Program Files\\Intel PRO\\PROSet Help (v2).exe"));
     assert(ndp_dirid_leaf(10,"A B\\..","x",leaf,sizeof(leaf))==-22 && ndp_dirid_leaf(10,0,"nul.txt",leaf,sizeof(leaf))==-22);
     assert(ndp_dirid_leaf(10,"x.","y",leaf,sizeof(leaf))==-22 && ndp_dirid_leaf(10,0,"a*b",leaf,sizeof(leaf))==-22);
     char utf8[64];

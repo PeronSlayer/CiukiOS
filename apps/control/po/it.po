@@ -5040,17 +5040,21 @@ msgstr "Voce DestinationDirs non valida."
 
 #: apps/control/driver_pack.c
 #, c-format
-msgid "The INF copies files to directory ID %ld, outside the Windows folder driver packages install into."
-msgstr "Il file INF copia file nella cartella con ID %ld, esterna alla cartella di Windows in cui si installano i pacchetti di driver."
+msgid "The INF copies files to drive %c:, outside the system volume driver packages install into."
+msgstr "Il file INF copia file nell'unità %c:, esterna al volume di sistema in cui vengono installati i pacchetti di driver."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe destination subdirectory."
+msgstr "Sottocartella di destinazione non sicura."
+
+#: apps/control/driver_pack.c
+msgid "The INF copies files to directory ID 1, the installation media."
+msgstr "Il file INF copia file nella directory con ID 1, il supporto di installazione."
 
 #: apps/control/driver_pack.c
 #, c-format
 msgid "The INF uses directory ID %ld, which has no CiukiOS folder."
 msgstr "Il file INF usa l'ID di cartella %ld, che non ha una cartella corrispondente in CiukiOS."
-
-#: apps/control/driver_pack.c
-msgid "Unsafe destination subdirectory."
-msgstr "Sottocartella di destinazione non sicura."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe source file name."
@@ -5386,8 +5390,17 @@ msgid "Invalid, unsafe or oversized dependency: %.64s"
 msgstr "Dipendenza non valida, non sicura o troppo grande: %.64s"
 
 #: apps/control/driver_pack_io.c
+#, c-format
+msgid "The Windows 98 file %.64s is not on the installation media."
+msgstr "Il file di Windows 98 %.64s non si trova sul supporto di installazione."
+
+#: apps/control/driver_pack_io.c
 msgid "Source INF changed during selection; select the package again."
 msgstr "Il file INF di origine è cambiato durante la selezione; selezionare di nuovo il pacchetto."
+
+#: apps/control/driver_pack_io.c
+msgid "The Windows 98 files' location and the INF folder are too far apart; copy them into one folder."
+msgstr "Il percorso dei file di Windows 98 e la cartella del file INF sono troppo distanti; copiarli in un'unica cartella."
 
 #: apps/control/driver_pack_io.c
 msgid "Invalid or unauthorized package plan."
@@ -5468,8 +5481,8 @@ msgstr "Il servizio del driver è stato eliminato dall'installazione di %s. Aggi
 
 #: apps/control/driver_pack_ui.c
 #, c-format
-msgid "Deleted: Windows%s%s%s%s\\%s\n"
-msgstr "Eliminato: Windows%s%s%s%s\\%s\n"
+msgid "Deleted: %s%s\n"
+msgstr "Eliminato: %s%s\n"
 
 #: apps/control/driver_pack_ui.c
 msgid "No files."
@@ -5482,6 +5495,24 @@ msgstr "File successivi"
 #: apps/control/driver_pack_ui.c
 msgid "Driver package files"
 msgstr "File del pacchetto di driver"
+
+#: apps/control/driver_pack_ui.c
+msgid "the driver disk"
+msgstr "il disco del driver"
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "Please insert the disk labeled '%s', and then click OK.\n\nThe Windows 98 file '%s' is needed. Choose Cancel to install the INF's Windows NT driver instead, if it has one.\n\nCopy files from:"
+msgstr "Inserire il disco con etichetta '%s', quindi scegliere OK.\n\nÈ necessario il file di Windows 98 '%s'. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente.\n\nCopia file da:"
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "The file '%s' on %s cannot be found in that location.\n\nInsert %s, or type the folder that holds the file, and then click OK. Choose Cancel to install the INF's Windows NT driver instead, if it has one."
+msgstr "Impossibile trovare il file '%s' su %s nel percorso indicato.\n\nInserire %s oppure digitare la cartella che contiene il file, quindi scegliere OK. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente."
+
+#: apps/control/driver_pack_ui.c
+msgid "Insert Disk"
+msgstr "Inserisci disco"
 
 #: apps/control/driver_pack_ui.c
 msgid "No more INF packages in this location. Select another folder or CD."

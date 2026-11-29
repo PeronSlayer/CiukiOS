@@ -2636,3 +2636,114 @@ PC Cards need a Card Services layer (ExCA registers, CIS tuples,
 `src/kernel`), QEMU has no CardBus bridge model, and the upstream Linux
 yenta/cardbus sources could not be fetched for this round; both are
 remaining items with the interface in the lane report.
+
+## Round 18: the Windows 98 "Insert Disk" prompt, files outside the Windows folder
+
+Lead decisions of 2026-11-29 02:02 (directive fx-ndis, round 18).
+
+### Decision 1: Insert Disk before the NT fallback
+
+Windows 98 Setup asks for the disk when a file of the selected install is
+not on the media: the prompt names the disk by its `[SourceDisksNames]`
+description (Resource Kit appendix C, `wrkappc_6.htm`: `disk-ordinal=
+"disk-description",disk-label,...`) and the file, and offers a "Copy files
+from" location the user may change or browse to. SetupAPI's
+SetupPromptForDisk is the same dialog (Wine 10.0
+`dlls/setupapi/dialog.c`: the text names FileSought and DiskName, the path
+box is pre-filled with PathToSource, Browse strips the file name, OK returns
+DPROMPT_SUCCESS with the typed path, Cancel DPROMPT_CANCEL), and the file
+queue retries until the file is found or the user cancels: an absent file
+(ERROR_FILE_NOT_FOUND/ERROR_PATH_NOT_FOUND) sends SPFILENOTIFY_NEEDMEDIA
+again, and FILEOP_NEWPATH makes the returned folder the disk's root for its
+later files (Wine 10.0 `dlls/setupapi/queue.c` SetupCommitFileQueueW,
+`op->media->root`).
+
+CiukiOS (`apps/control/driver_pack_io.c` `dp_preview_media`):
+
+* The Windows 98 install of a Windows 4 INF is selected first (round 17).
+  When one of its files is on neither the INF's folder nor a declared
+  cabinet, the preview returns `DP_NEED_MEDIA` with the file, its disk's
+  description (`dp_plan.disk[]`, recorded by the parser from
+  `[SourceDisksNames]`) and the folder looked in.
+* Device Manager shows "Insert Disk" (`driver_pack_ui.c` `insert_disk`):
+  "Please insert the disk labeled '...', and then click OK. The Windows 98
+  file '...' is needed." with the "Copy files from:" location. OK previews
+  again reading the missing files from that location (their declared path
+  below it, then their name); a location without them asks again ("The
+  file '...' on ... cannot be found in that location."), as the queue's
+  retry does.
+* Cancel installs the INF's NT driver, the round 17 fallback (lead
+  decision 1: it adds hardware Windows 98 would not run). Without an NT
+  install, Cancel refuses with the missing file. The prompt text says so.
+* Sources from two folders: every plan source is relative to the deepest
+  folder the INF folder and the given location share (`dp_plan.root`), and
+  the installation reads from it, so the SYSTEM transaction, the broker
+  upload and the co-installer extraction keep one root and relative
+  sources (no wire change). A source path the strict source names cannot
+  carry (a folder with a space) refuses with "copy them into one folder".
+* A Windows 98 selection that fails for another reason (an LE VxD miniport,
+  no `DevLoader=*ndis`) uses the NT install directly: no file is missing,
+  so Windows 98 itself would not prompt (it would load the VxD, which the
+  NDIS host cannot yet).
+* `dp_preview` (non-interactive callers, the trusted staged reparse) keeps
+  round 17's behaviour (`DP_MEDIA_CANCELLED`). The staged reparse selects
+  the Windows 98 install whenever its files were staged, so a package whose
+  Windows 98 files came from the prompted location verifies as Windows 98.
+
+Host tests: `tests/host/ndis/package_test.c` `insert_disk_cases` (11 cases:
+prompt facts, an absent location, a location without the file, a relative
+location, the Windows 98 install from the given location with every source
+read from the common folder and the staged reparse, the INF selected from
+its own folder, a location with a space, Cancel to the NT install,
+`dp_preview`, no NT install), `tests/host/desktop/device_manager_test.c`
+(the prompt, the retry text, the install reading from the preview's root,
+Cancel to the NT driver, a fresh prompt for the next selection).
+
+### Decision 3: CopyFiles and DelFiles outside the Windows folder
+
+SetupAPI and SetupX copy to every DIRID (Microsoft "Using Dirids";
+"INF DestinationDirs Section"); round 17 refused the DIRIDs whose CiukiOS
+folder is outside the Windows folder because the SYSTEM transaction's
+records were paths below it. Now:
+
+* One table (`package.h` `ndp_dirid_win32`) gives every Windows 98 and
+  shell-folder DIRID its Win32 folder, shared by the importer's string
+  substitution and the destination files (it was `driver_pack.c`
+  `dirid_win32`). `ndp_dirid_folder` is the folder below the system
+  volume's root ("WINDOWS\SYSTEM", "Program Files", "" for 24/26/28/30/31/54);
+  every DIRID with a CiukiOS folder is a destination, including 13
+  (`C:\WINDOWS\COMMAND`, decision 4), 51 (SPOOL), the drive root and the
+  machine shell folders (16422 Program Files, 16427 Common Files, the
+  common Start Menu/Desktop/AppData folders).
+* DIRID -1 (an absolute path) is accepted on the system volume: `-1,C:\...`
+  is stored as `NDP_DIRID_ABSOLUTE` with the path below the root as its
+  subdirectory; another drive refuses ("The INF copies files to drive D:,
+  outside the system volume driver packages install into."), because every
+  original the transaction keeps moves by rename on one volume (round 12
+  decision 3).
+* DIRID 1 (the media) as a destination refuses ("...directory ID 1, the
+  installation media."); 0, 65535 and DIRIDs without a folder refuse as in
+  round 17.
+* Manifest validation compares destination targets by path, not DIRID, so
+  `%10%\x` and `%24%\WINDOWS\x` are one target.
+* The SYSTEM transaction (`sysvc_drivers.c`) records a target as its Win32
+  path below the volume root ("WINDOWS/SYSTEM/x.sys", "Program Files/
+  Vendor/x.exe", "x.ini") and opens it through the volume's logical
+  namespace, as a Win32 program opens it, so a compatibility view resolves
+  it the same way (folder ID 77 is no longer the record's base). Owned,
+  plan and restart records are version 3 (`PACK_REL` 260: MAX_PATH less
+  "C:\"); version 2 records were never on an image (round 13 decision 3)
+  and are not read. Backups, restart replacement, rollback, recovery and
+  removal are unchanged. The driver store itself (either spelling of its
+  folder) is never a target (`-EACCES`), so no INF rewrites another
+  package's records through DIRID 24 or -1; SYSTEM still writes only where
+  the installing administrator's own open could.
+
+Host tests: `tests/host/security/system_services_test.c`
+`test_driver_pack_round18` (31 cases: a Program Files copy replacing an
+original, a drive-root copy, a DIRID -1 deletion in a long-named root
+folder; update, removal, 11 install and 10 removal cuts, interrupted
+rollback, restart replacement of an in-use Program Files file, a foreign
+change kept, four store-target refusals), `setup_files_test.c` (the leaf of
+every new DIRID), `inf_operations_test.c` (24 DestinationDirs forms and the
+by-path duplicate check), `package_test.c` (13 accepted, 14 refused).

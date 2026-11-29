@@ -582,27 +582,64 @@ static void dirids(struct dp_plan *p)
     assert(!strcmp(text_of(p,"adapter/","Env"),"%SystemRoot%\\C:\\WINDOWS\\SYSTEM"));
     /* ServiceBinary keeps its literal %12%\ policy form (header above). */
     assert(!strcmp(p->manifest.files[p->manifest.binary].name,"mini.sys"));
-    /* DestinationDirs: DIRIDs whose folder is below the Windows folder
-     * install there; the others refuse with the DIRID named. */
-    static const struct { const char *dirid,*why; uint32_t want; } dests[]={
-        {"25",NULL,25},{"36",NULL,36},{"50",NULL,50},{"16404",NULL,16404},{"16420",NULL,16420},{"16421",NULL,16421},
-        {"30","The INF copies files to directory ID 30, outside the Windows folder driver packages install into.",0},
-        {"16422","The INF copies files to directory ID 16422, outside the Windows folder driver packages install into.",0},
-        {"1","The INF copies files to directory ID 1, outside the Windows folder driver packages install into.",0},
-        {"13","The INF copies files to directory ID 13, outside the Windows folder driver packages install into.",0},
-        {"14","The INF uses directory ID 14, which has no CiukiOS folder.",0},
-        {"16424","The INF uses directory ID 16424, which has no CiukiOS folder.",0}};
+    /* DestinationDirs, round 18 (lead decision 3): every DIRID with a
+     * CiukiOS folder installs there, inside the Windows folder or not; DIRID
+     * 1 (the media) and DIRIDs with no folder refuse with the DIRID named;
+     * DIRID -1 takes an absolute path on the system volume. */
+    static const struct { const char *dirid,*why; uint32_t want; const char *subdir; } dests[]={
+        {"25",NULL,25,""},{"36",NULL,36,""},{"50",NULL,50,""},{"16404",NULL,16404,""},{"16420",NULL,16420,""},{"16421",NULL,16421,""},
+        {"30",NULL,30,""},{"24,Vendor\\Tools",NULL,24,"Vendor\\Tools"},{"16422,Intel PRO",NULL,16422,"Intel PRO"},
+        {"16427",NULL,16427,""},{"13",NULL,13,""},{"51",NULL,51,""},{"16409",NULL,16409,""},
+        {"-1,C:\\Tools\\Net",NULL,NDP_DIRID_ABSOLUTE,"Tools\\Net"},{"-1,c:",NULL,NDP_DIRID_ABSOLUTE,""},
+        {"-1,D:\\Tools","The INF copies files to drive D:, outside the system volume driver packages install into.",0,NULL},
+        {"-1","Malformed DestinationDirs entry.",0,NULL},{"-1,Tools","Malformed DestinationDirs entry.",0,NULL},
+        {"-1,C:\\..\\x","Unsafe destination subdirectory.",0,NULL},
+        {"4294967295","The INF uses directory ID 4294967295, which has no CiukiOS folder.",0,NULL},
+        {"1","The INF copies files to directory ID 1, the installation media.",0,NULL},
+        {"0","The INF uses directory ID 0, which has no CiukiOS folder.",0,NULL},
+        {"14","The INF uses directory ID 14, which has no CiukiOS folder.",0,NULL},
+        {"16424","The INF uses directory ID 16424, which has no CiukiOS folder.",0,NULL}};
     for(unsigned i=0;i<sizeof(dests)/sizeof(*dests);i++) {
         const struct ndp_device d={.vendor=0x1234,.device=0x5678};
         snprintf(input,sizeof(input),"%s[Operations]\nCharacteristics=4\nCopyFiles=extra\n[extra]\nhelper.dat\n[DestinationDirs]\nextra=%s\n",header,dests[i].dirid);
         int r=dp_parse_media(p,"model.inf",&d,2,0x0409u,"D:\\NET",0,fetch,NULL,reason);checks++;
         if(!dests[i].why) {
+            if(r) fprintf(stderr,"destination %s: %s\n",dests[i].dirid,reason);
             assert(!r);unsigned k=0;while(strcmp(p->manifest.files[k].name,"helper.dat")) k++;
             assert(p->manifest.destinations[k].dirid==dests[i].want && ndp_dirid_known(dests[i].want));
-        } else assert(r==-EINVAL && !strcmp(reason,dests[i].why));
+            for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+            ndp_seal(&p->manifest);
+            assert(!strcmp(p->manifest.destinations[k].subdir,dests[i].subdir) && ndp_manifest_valid(&p->manifest));
+        } else {
+            if(r!=-EINVAL || strcmp(reason,dests[i].why)) fprintf(stderr,"destination %s: %d %s\n",dests[i].dirid,r,reason);
+            assert(r==-EINVAL && !strcmp(reason,dests[i].why));
+        }
     }
-    assert(!strcmp(ndp_dirid_folder(25),"") && !strcmp(ndp_dirid_folder(50),"SYSTEM") && !strcmp(ndp_dirid_folder(16404),"FONTS") &&
-           !ndp_dirid_folder(13) && !ndp_dirid_folder(30) && !ndp_dirid_folder(16409));
+    assert(!strcmp(ndp_dirid_folder(25),"WINDOWS") && !strcmp(ndp_dirid_folder(50),"WINDOWS\\SYSTEM") &&
+           !strcmp(ndp_dirid_folder(16404),"WINDOWS\\FONTS") && !strcmp(ndp_dirid_folder(13),"WINDOWS\\COMMAND") &&
+           !strcmp(ndp_dirid_folder(30),"") && !strcmp(ndp_dirid_folder(16422),"Program Files") &&
+           !strcmp(ndp_dirid_folder(16409),"WINDOWS\\Desktop") && !strcmp(ndp_dirid_folder(NDP_DIRID_ABSOLUTE),"") &&
+           !ndp_dirid_folder(1) && !ndp_dirid_folder(0) && !ndp_dirid_folder(65535) && !ndp_dirid_folder(14) &&
+           !ndp_dirid_folder(16424) && !ndp_dirid_folder(16424+40));
+    /* One target named through two DIRIDs is one target (same_target by
+     * path): a copy to %10% and to %24%\WINDOWS refuses as a duplicate. */
+    {
+        const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+        snprintf(input,sizeof(input),"%s[Operations]\nCharacteristics=4\nCopyFiles=extra\n[extra]\nhelper.dat\n[DestinationDirs]\nextra=24,windows\n",header);
+        assert(!dp_parse_media(p,"model.inf",&d,2,0x0409u,"D:\\NET",0,fetch,NULL,reason));
+        unsigned k=0;while(strcmp(p->manifest.files[k].name,"helper.dat")) k++;
+        struct ndp_manifest *m=&p->manifest;
+        for(unsigned j=0;j<m->file_count;j++) m->files[j].bytes=1;
+        assert(m->file_count<NDP_FILES);
+        unsigned j=m->file_count++;
+        m->files[j]=m->files[k];strcpy(m->files[j].name,"helper2.dat");
+        strcpy(m->destination_names[j],"HELPER.DAT");
+        m->destinations[j].dirid=10;m->destinations[j].flags=0;m->destinations[j].subdir[0]=0;
+        ndp_seal(m);assert(!ndp_manifest_valid(m));
+        m->destinations[j].dirid=11;ndp_seal(m);assert(ndp_manifest_valid(m));
+        m->destinations[j].dirid=NDP_DIRID_ABSOLUTE;strcpy(m->destinations[j].subdir,"Windows");ndp_seal(m);assert(!ndp_manifest_valid(m));
+        checks+=3;
+    }
 }
 /* fx-ndis round 16: Windows 98 model/DevLoader selection. */
 static int win9x_parse(struct dp_plan *p,const char *signature,const char *vxds,const char *extra,char reason[160])

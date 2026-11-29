@@ -27,6 +27,7 @@ class DriverPackFilesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('fx-ndis round 11 H16 driver pack destination files:', result.stdout)
         self.assertIn('fx-ndis round 12 H16 driver pack files:', result.stdout)
+        self.assertIn('fx-ndis round 18 H16 driver pack files outside the Windows folder:', result.stdout)
         self.assertIn('H16 driver pack destination files runner: checks=', result.stdout)
 
 

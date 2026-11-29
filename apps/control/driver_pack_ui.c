@@ -49,8 +49,9 @@ static void files(struct cp_app *a)
         char leaf[200],subdir[200];
         ciuki_ansi_label_utf8(ndp_destination_name(m,i),64,leaf,sizeof(leaf));
         ciuki_ansi_label_utf8(d?d->subdir:"",64,subdir,sizeof(subdir));
-        int n=folder?snprintf(body+at,sizeof(body)-at,"%s  (Windows%s%s%s%s)\n",leaf,*folder?"\\":"",folder,
-                               subdir[0]?"\\":"",subdir):
+        /* Round 18: the Win32 folder below C:\ (outside the Windows folder too). */
+        int n=folder?snprintf(body+at,sizeof(body)-at,"%s  (C:\\%s%s%s)\n",leaf,folder,
+                               subdir[0] && *folder?"\\":"",subdir):
                      snprintf(body+at,sizeof(body)-at,"%s\n",m->files[i].name);
         if(n<0 || (size_t)n>=sizeof(body)-at) break;
         at+=(size_t)n;
@@ -60,8 +61,10 @@ static void files(struct cp_app *a)
         char leaf[200],subdir[200];
         ciuki_ansi_label_utf8(m->deletes[i].name,64,leaf,sizeof(leaf));
         ciuki_ansi_label_utf8(m->deletes[i].subdir,64,subdir,sizeof(subdir));
-        int n=snprintf(body+at,sizeof(body)-at,_("Deleted: Windows%s%s%s%s\\%s\n"),folder && *folder?"\\":"",folder?folder:"",
-                       subdir[0]?"\\":"",subdir,leaf);
+        char where[480];
+        snprintf(where,sizeof(where),"C:\\%s%s%s%s",folder?folder:"",folder && *folder && subdir[0]?"\\":"",subdir,
+                 (folder && *folder) || subdir[0]?"\\":"");
+        int n=snprintf(body+at,sizeof(body)-at,_("Deleted: %s%s\n"),where,leaf);
         if(n<0 || (size_t)n>=sizeof(body)-at) break;
         at+=(size_t)n;
     }
@@ -69,13 +72,39 @@ static void files(struct cp_app *a)
     const char *const more[]={_("Next files"),_("Back")},*const last[]={_("Back")};
     du_message(a->ui,CP_PACK_FILES,_("Driver package files"),body,DU_DLG_ICON_INFO,end<m->file_count?more:last,end<m->file_count?2:1,0,end<m->file_count?1:0);
 }
+/* fx-ndis round 18 (lead decision 1): Windows 98 Setup's "Insert Disk"
+ * prompt for a Windows 98 file missing from the media (SetupPromptForDisk:
+ * the disk's description, the file, and a "Copy files from" location the
+ * user may change; Wine 10.0 setupapi dialog.c). OK previews again with
+ * the files read from that location; Cancel installs the INF's NT driver,
+ * as before round 18, when the INF has one. */
+static void insert_disk(struct cp_app *a)
+{
+    char disk[300],file[600],prompt[DU_DIALOG_TEXT];
+    ciuki_ansi_label_utf8(a->pack->need_disk,sizeof(a->pack->need_disk),disk,sizeof(disk));
+    ciuki_ansi_label_utf8(a->pack->need_file,sizeof(a->pack->need_file),file,sizeof(file));
+    if(!disk[0]) snprintf(disk,sizeof(disk),"%s",_("the driver disk"));
+    if(!a->pack_disk[0])
+        snprintf(prompt,sizeof(prompt),_("Please insert the disk labeled '%s', and then click OK.\n\nThe Windows 98 file '%s' is needed. "
+                 "Choose Cancel to install the INF's Windows NT driver instead, if it has one.\n\nCopy files from:"),disk,file);
+    else
+        snprintf(prompt,sizeof(prompt),_("The file '%s' on %s cannot be found in that location.\n\nInsert %s, or type the folder that "
+                 "holds the file, and then click OK. Choose Cancel to install the INF's Windows NT driver instead, if it has one."),file,disk,disk);
+    du_input_box(a->ui,CP_PACK_DISK,_("Insert Disk"),prompt,a->pack->need_path);
+}
+/* Another INF or location: no disk answer carries over. */
+static void media_reset(struct cp_app *a) { a->pack_disk[0]=0;a->pack_media_cancelled=0; }
+/* The folder the installation reads its sources from (round 18). */
+static const char *install_root(const struct cp_app *a) { return a->pack && a->pack->root[0]?a->pack->root:a->pack_root; }
 static void preview(struct cp_app *a)
 {
     if(a->pack_index>=a->pack_count) { message(a,_("No more INF packages in this location. Select another folder or CD.")); return; }
     if(!a->pack) a->pack=calloc(1,sizeof(*a->pack));
     if(!a->pack) { message(a,_("Not enough memory to preview the package.")); return; }
-    int r=a->host.pack_preview(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_device,a->pack_reason);
+    int r=a->host.pack_preview(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_device,
+                               a->pack_disk[0]?a->pack_disk:NULL,a->pack_media_cancelled?DP_MEDIA_CANCELLED:0,a->pack_reason);
     a->pack_valid=!r;
+    if(r==DP_NEED_MEDIA) { insert_disk(a);return; }
     char body[DU_DIALOG_TEXT]; size_t at=0;
     if(r) snprintf(body,sizeof(body),_("INF: %s\n\nCannot install: %s"),a->pack_names[a->pack_index],a->pack_reason);
     else {
@@ -120,7 +149,7 @@ static void install_work(void *arg)
     /* Round 14 (lead decision 5): a removal runs the installed package's
      * co-installers for DIF_REMOVE the same way. */
     a->pack_result=a->pack_removing?a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_job_reason):
-                                    a->host.pack_install(a->host.ctx,a->pack,a->pack_root,a->pack_job_reason);
+                                    a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_job_reason);
 }
 static void install_progress(struct cp_app *a)
 {
@@ -159,7 +188,7 @@ void cp_pack_poll(struct cp_app *a)
 }
 int cp_pack_event(struct cp_app *a,const struct du_event *e)
 {
-    if(e->id<CP_PACK_INSTALL || e->id>CP_PACK_PROGRESS) return 0;
+    if(e->id<CP_PACK_INSTALL || e->id>CP_PACK_DISK) return 0;
     if(a->pack_busy) {
         /* Only the progress dialog's Cancel (or Esc) acts while it runs. */
         if(e->id==CP_PACK_PROGRESS && e->type==DU_EV_DIALOG && !a->pack_cancelled) {
@@ -189,7 +218,7 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         }
     } else if(e->id==CP_PACK_LOCATION && e->type==DU_EV_DIALOG && !e->index && e->text) {
         if(strlen(e->text)>=sizeof(a->pack_root)) { message(a,_("The location is too long.")); return 1; }
-        strcpy(a->pack_root,e->text); a->pack_index=0;
+        strcpy(a->pack_root,e->text); a->pack_index=0;media_reset(a);
         a->pack_count=a->host.pack_scan(a->host.ctx,a->pack_root,a->pack_names,32);
         if(a->pack_count<=0) message(a,_("No readable INF packages found, or the folder exceeds the bounded scan limit."));
         else if(a->pack_show_installed) { a->pack_show_installed=0; a->pack_valid=0; }
@@ -198,9 +227,16 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         if(a->pack_valid && !e->index) {
             a->pack_reason[0]=0;
             if(!install_start(a,0)) return 1;
-            installed(a,a->host.pack_install(a->host.ctx,a->pack,a->pack_root,a->pack_reason));
+            installed(a,a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_reason));
         } else if(a->pack_valid && e->index==1) { a->pack_file_page=0; files(a); }
-        else if((a->pack_valid && e->index==2) || (!a->pack_valid && !e->index && a->pack_index<a->pack_count)) { a->pack_index++; preview(a); }
+        else if((a->pack_valid && e->index==2) || (!a->pack_valid && !e->index && a->pack_index<a->pack_count)) { a->pack_index++;media_reset(a);preview(a); }
+    } else if(e->id==CP_PACK_DISK && e->type==DU_EV_DIALOG) {
+        /* OK with a location: read the missing files there; Cancel (or an
+         * empty or oversized location): the NT install, as Windows 98's
+         * Cancel ends its copy of the Windows 98 files. */
+        if(!e->index && e->text && e->text[0] && strlen(e->text)<sizeof(a->pack_disk)) strcpy(a->pack_disk,e->text);
+        else a->pack_media_cancelled=1;
+        preview(a);
     } else if(e->id==CP_PACK_FILES && e->type==DU_EV_DIALOG && a->pack_valid) {
         if(!e->index && (a->pack_file_page+1)*12<a->pack->manifest.file_count) { a->pack_file_page++; files(a); }
         else if(a->pack_show_installed) { a->pack_show_installed=0;a->pack_valid=0; }

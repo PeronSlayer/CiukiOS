@@ -12,13 +12,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "package.h"
-/* The destination directory of a DIRID below the Windows compatibility
- * folder (config/native-layout-folders.json ID 77, the folder NdisOpenFile
- * reads), as `leaf` = <dir>[\<subdir>]\<name>. DIRIDs: 10 the Windows
- * directory, 11 SYSTEM (Windows 98's system directory), 12 SYSTEM32\DRIVERS
- * (where Windows 98 keeps WDM drivers; lead decision, round 10), 17 INF,
- * 18 HELP, 20 FONTS. Others are not mapped: -ENOENT. subdir is relative
- * (no drive, no "." or "..", no empty component). 0, -EINVAL or -ENAMETOOLONG. */
+/* The destination of a DIRID as `leaf` = <folder>[\<subdir>]\<name>, the
+ * Win32 path below the system volume's root (fx-ndis round 18, lead
+ * decision 3: package.h ndp_dirid_folder; "WINDOWS\SYSTEM\x.sys",
+ * "Program Files\Vendor\x.exe", "x.ini" for the root itself). The SYSTEM
+ * transaction opens it through the volume's logical namespace, so a
+ * compatibility view resolves it exactly as for a Win32 program. A DIRID
+ * with no destination folder: -ENOENT. subdir is relative (no drive, no "."
+ * or "..", no empty component). 0, -EINVAL or -ENAMETOOLONG. */
 int ndp_dirid_leaf(uint32_t dirid,const char *subdir,const char *name,char *out,size_t capacity);
 /* fx-ndis round 12: subdir and name are Windows long names (package.h
  * ndp_long_name/ndp_long_relative) in an ANSI code page; the leaf keeps

@@ -673,3 +673,40 @@ hardware step (none ran in this lane):
 * `ndis-powerpolicy-levels`: a miniport querying ZwPowerInformation levels
   0, 1 and 8 before and after the user changes the power scheme in Power
   Management Properties; the returned timers and actions follow the scheme.
+
+### Round 18: compiler data between functions in a code section
+
+The owner's Marvell/SysKonnect `yk51x86.sys` (both pack copies) stopped the
+production loader's flag sweep with `instruction-invalid-group`: at RVA
+0xa830 (0xbc70 in the `UIU` copy) the compiler placed a constant, `ff ff ff
+ff ff ff 00` (the Ethernet broadcast address), between two `int3` padding
+runs inside `.text`. `FF /7` has no encoding (Intel SDM vol. 2, opcode map
+table A-6, group 5), so the linear sweep could not continue.
+
+Rule (`flags.c` `data_island`): bytes that do not decode, starting right
+after a decoded `int3` and ending at the next `int3` byte, at most 4,096
+bytes, are data when none of them is a flag or input opcode (9C PUSHF, 9D
+POPF, CF IRET, 6C/6D INS) and no relocation operand crosses them. This keeps
+the mediation sound: an instruction starting inside such bytes has only
+those bytes before its opcode, or reaches the closing `int3` (CC is no
+prefix), so its opcode is one of those bytes or the `int3`, never a site to
+patch; every offset of the `int3` run is an instruction boundary, so the
+sweep is aligned again after it. Anything else still refuses with the
+decoder's reason. Windows itself loads such a driver (in ring 0 nothing is
+decoded); the rule only lets the user host load what Windows loads.
+
+Host evidence: `loader_test.c` `data_islands` (accepted island; POPF,
+PUSHF, IRET and INS bytes inside it, no preceding `int3`, a relocation
+operand inside it: refused at the island's RVA). The owner's pack through
+the production user-host loader (`originals_load_test.c`, run by
+`test_loader.py` when the pack is present; read-only): both `yk51x86.sys`
+copies now load (PE policy, relocation to a user VA, every import bound to
+an implemented export, flag-site patch, code seal). Census of the pack's
+118 NDIS images (`.sys` importing NDIS.SYS): 16 load, 102 refuse; the
+refusals are missing exports (the commonest: `_allrem`, `_allshl`,
+`_aulldiv`, `NdisGetSystemUpTime`, `IofCallDriver`, `sprintf`,
+`KeQuerySystemTime`, CRT `memset`), 8 relocation tables beyond the operand
+table (`flag-relocation-operands-invalid`, Intel PRO/Wireless w29n51 and
+w70n5 family), 4 non-i386 images (EL99XN5A/I, Itanium/AMD64) and 2 more
+undecodable instructions. DriverEntry, MiniportInitialize, IRQ/DMA and
+packets remain the lead's QEMU/hardware runs.

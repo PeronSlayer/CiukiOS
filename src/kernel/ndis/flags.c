@@ -149,6 +149,31 @@ static int switch_data(struct pe_image *p,struct ndis_flag_workspace *w,
     if(!data_range(w,lookup,count)) return -1;
     return 1;
 }
+/* fx-ndis round 18: data the compiler placed in a code section between two
+ * functions (Marvell/SysKonnect yk51x86.sys keeps a 6-byte broadcast
+ * address, ff ff ff ff ff ff 00, between int3 padding runs at RVA 0xa830):
+ * bytes that do not decode, starting right after an int3 and ending at the
+ * next int3. They are accepted as data only when none of them is a flag or
+ * input opcode (9c, 9d, cf, 6c, 6d) and no relocation operand crosses them.
+ * Sound for the IF/INS mediation: an instruction starting inside the
+ * island has only island bytes before its opcode byte or reaches the int3
+ * that ends it (int3 is no prefix), so its opcode is an island byte or
+ * that int3: never a flag or input opcode. Every offset of the int3 run is
+ * an instruction boundary, so the sweep is aligned again after it. Bounded
+ * to NDIS_DATA_ISLAND bytes. Returns the int3's RVA, or 0 (refused). */
+#define NDIS_DATA_ISLAND 4096u
+static uint32_t data_island(const struct pe_image *p,const struct ndis_flag_workspace *w,unsigned operand,
+                            const struct pe_section *s,uint32_t at,bool after_int3)
+{
+    uint32_t end=s->rva+s->span;
+    if(!after_int3) return 0;
+    for(uint32_t y=at;y<end && y-at<=NDIS_DATA_ISLAND;y++) {
+        uint8_t b=p->image[y];
+        if(b==0xcc) return y>at && !(operand<w->count && w->operand[operand].rva<y)?y:0;
+        if(b==0x9c || b==0x9d || b==0xcf || b==0x6c || b==0x6d) return 0;
+    }
+    return 0;
+}
 int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
 {
     if(!p || !p->image || !w) return 0;
@@ -172,14 +197,14 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
         if(!(s->flags&0x20000000)) continue;
         if(s->rva>p->size || s->span>p->size-s->rva)
             return patch_fail(w,t,s->rva,"flag-section-bounds");
-        unsigned operand=0;
+        unsigned operand=0;bool after_int3=false;
         for(uint32_t at=s->rva;at<s->rva+s->span;) {
             while(operand<w->count && w->operand[operand].rva+w->operand[operand].bytes<=at) operand++;
             if(operand<w->count && w->operand[operand].rva<=at) {
                 uint32_t end=w->operand[operand].rva+w->operand[operand].bytes;
                 /* A checked metadata span may start before this section or
                  * cross its end; only its intersection is excluded. */
-                at=end<s->rva+s->span?end:s->rva+s->span;continue;
+                at=end<s->rva+s->span?end:s->rva+s->span;after_int3=false;continue;
             }
             /* PE raw alignment can leave an odd zero suffix. The final 00
              * at a sweep boundary cannot contain a flag opcode or prefix.
@@ -189,8 +214,12 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
             if(structured<0) return patch_fail(w,t,at,"flag-switch-table-invalid");
             if(structured) operand=0; /* insertion can merge/reorder ranges */
             uint32_t length=0;const char *why;
-            if(!ndis_instruction_length(p->image+at,s->rva+s->span-at,&length,&why))
-                return patch_fail(w,t,at,why);
+            if(!ndis_instruction_length(p->image+at,s->rva+s->span-at,&length,&why)) {
+                uint32_t island=data_island(p,w,operand,s,at,after_int3);
+                if(!island) return patch_fail(w,t,at,why);
+                at=island;after_int3=false;continue;
+            }
+            after_int3=length==1 && p->image[at]==0xcc;
             unsigned prefix=p->image[at]==0x66?1:0;
             uint8_t op=p->image[at+prefix];
             if(op==0x9c || op==0x9d || op==0xcf) {

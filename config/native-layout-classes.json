@@ -32367,8 +32367,33 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["5e3af3e5d91f04b9c52433fca6b4606fbe9bbf98cade9a254f4f0accc9473db4", [149]],
-         ["2fd9dc16f9e19457dcb76e145a1e4682f68254f6c51b5bf83cac8ca478919865", [150]]
+         ["e825162d170b7ef52de5d69acabc1abe9bbd1019545ee455855c44b73da0798e", [7]],
+         ["a67fbe83c1ea6b4a9425764bbe25890fd7d4cdbd247f3ae4b3e4733b002b35ae", [150]],
+         ["8c75770d6bf115286cdfe14ff64dfb9cec655d2341c8fe17a530d7fbc79d23a2", [154]],
+         ["823cb4c5655df558fbb56952cde8148f793d9dfdd1a1cd3c0a7a86b24fddaa0b", [181]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["3ec0621342d0989059256e7200712a9d5418b032b523a40ccad4741abfd176c6", [159]],
+         ["21092e9c295117fca59acb536382c8a80942dfcbafe88f47b6122def9e13e22f", [160]],
+         ["5cfe3982508302ef6d86ffe5ef4777ecf40fe6cd9bf2ece0654c0ff96161e28c", [161]],
+         ["e395d04ecc4ac8f418f7dfc57ccfd326df57801ed25f189491e707d9920b7b58", [162]],
+         ["6da6bc85edc6049a2532468b9d75a492659f9c7178cdcfae45a52f19abb0291a", [163]],
+         ["0ff56f814ba895b271beb990925e0db92e3150d4e76f80c500610642e16d966d", [164]],
+         ["2d81ac2dd3e6ac4dba7ca66e47c475212cf93debea17e835a564197259b3179c", [165]],
+         ["aa10d32c1e420b6e4e0cb09efdb0fe9a8deb6f50ebf9034ec8da53ecc9bf9002", [166]]
+       ]}
+    ],
+    "src/kernel/ndis/package.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["8b6ac967e62b72ea6cadeacb2d5b0882c2e6edc9d6865fd2e03db7b955f390c4", [252]]
+       ]}
+    ],
+    "src/kernel/ndis/setup_files.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["a74af2921f08481ede0df9f36c0c87b0e1726f8acfedcc838303e44f91e73a1f", [17]]
        ]}
     ],
     "src/kernel/ndis/package_kernel.c": [
@@ -37126,17 +37151,6 @@
          ["861ea0f2f459f9a54d9dabbbdfc73713121c4689eded76aba4fe4c8fb3441c49", [318]],
          ["76a91eaa0c066d700b94864d51d808fa50a1cd3f975812171f9ed6c155be811b", [326]],
          ["4a1f9dd93e4de0b9ce44525acbea1b715728433b7bdd77ffeaa23379658c9fe6", [1715]]
-       ]},
-      {"action": "view", "folders": ["COMPAT_WINDOWS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["3ec0621342d0989059256e7200712a9d5418b032b523a40ccad4741abfd176c6", [345]],
-         ["21092e9c295117fca59acb536382c8a80942dfcbafe88f47b6122def9e13e22f", [346]],
-         ["5cfe3982508302ef6d86ffe5ef4777ecf40fe6cd9bf2ece0654c0ff96161e28c", [347]],
-         ["e395d04ecc4ac8f418f7dfc57ccfd326df57801ed25f189491e707d9920b7b58", [348]],
-         ["6da6bc85edc6049a2532468b9d75a492659f9c7178cdcfae45a52f19abb0291a", [349]],
-         ["0ff56f814ba895b271beb990925e0db92e3150d4e76f80c500610642e16d966d", [350]],
-         ["2d81ac2dd3e6ac4dba7ca66e47c475212cf93debea17e835a564197259b3179c", [351]],
-         ["aa10d32c1e420b6e4e0cb09efdb0fe9a8deb6f50ebf9034ec8da53ecc9bf9002", [352]]
        ]}
     ],
     "sdk/private/csidl_folders.h": [

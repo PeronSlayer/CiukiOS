@@ -57,6 +57,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_PACK_FILES 1455
 #define CP_PACK_DETAILS 1456
 #define CP_PACK_PROGRESS 1457   /* fx-ndis round 14: installation progress with Cancel */
+#define CP_PACK_DISK 1458       /* fx-ndis round 18: Windows 98 "Insert Disk" prompt */
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -178,7 +179,11 @@ struct cp_host {
     int (*menu_explore)(void *,const char *);
 
     int (*pack_scan)(void *, const char *, char names[][192], unsigned);
-    int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, char reason[160]);
+    /* fx-ndis round 18: disk, the location given at the "Insert Disk"
+     * prompt (NULL first); flags DP_MEDIA_CANCELLED after its Cancel.
+     * DP_NEED_MEDIA asks for that prompt (driver_pack.h dp_preview_media). */
+    int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, const char *disk,
+                        unsigned flags, char reason[160]);
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
     /* fx-ndis round 14 (lead decision 2): optional. When set, Device
      * Manager runs pack_install on a worker behind a progress dialog whose
@@ -494,6 +499,10 @@ struct cp_app {
     int pack_count, pack_index, pack_valid, pack_show_installed;
     unsigned pack_file_page;
     char pack_deleted_by[64]; /* fx-ndis round 11: Driver File Details status */
+    /* fx-ndis round 18: the "Insert Disk" answer for the INF being
+     * previewed: the location given, or pack_media_cancelled after Cancel. */
+    char pack_disk[DP_PATH];
+    int pack_media_cancelled;
     /* fx-ndis round 14: the installation worker (host.pack_cancel set),
      * its result, and whether the user chose Cancel. */
     struct cp_job pack_job;

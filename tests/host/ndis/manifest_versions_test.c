@@ -230,7 +230,8 @@ int main(void)
     L->version=7;L->size=NDP_V7_BYTES;
     L->destinations[0].dirid=12;L->destinations[0].flags=NDP_COPYFLG_NOSKIP;oracle_seal(L);
     r=load(L,NDP_V7_BYTES);origin_of(r,L);assert(ndp_manifest_file_effects(r) && r->destinations[0].dirid==12);free(r);
-    const struct { uint32_t dirid,flags; const char *subdir; } bad_dest[]={{13,0,""},{12,NDP_COPYFLG_NODECOMP,""},
+    /* Round 18: 13 (COMMAND) is a destination; 14 (LDID_CPL) has no folder. */
+    const struct { uint32_t dirid,flags; const char *subdir; } bad_dest[]={{14,0,""},{12,NDP_COPYFLG_NODECOMP,""},
         {12,NDP_COPYFLG_NO_OVERWRITE|NDP_COPYFLG_NOSKIP,""},{12,0x80,""},{12,0,"..\\x"},{0,1,""},{0,0,"x"}};
     for(unsigned i=0;i<sizeof(bad_dest)/sizeof(bad_dest[0]);i++) {
         L->destinations[0].dirid=bad_dest[i].dirid;L->destinations[0].flags=bad_dest[i].flags;strcpy(L->destinations[0].subdir,bad_dest[i].subdir);

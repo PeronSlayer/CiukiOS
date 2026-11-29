@@ -245,19 +245,29 @@ static int destination_relative(const struct ndp_manifest *m,const char *s,size_
 { return ndp_rules(m)>=6?terminated(s,n) && (!*s || ndp_long_relative(s)):optional_relative(s,n); }
 static int destination_leaf(const struct ndp_manifest *m,const char *s,size_t n)
 { return terminated(s,n) && (ndp_rules(m)>=6?ndp_long_name(s):ndp_component(s)); }
-/* Target identity of a destination: DIRID, subdirectory and name, compared
- * case-insensitively with either separator (the FAT namespace folds case). */
+/* Target identity of a destination: its path below the volume root
+ * (package.h ndp_dirid_folder, then subdirectory and name), compared
+ * case-insensitively with either separator (the FAT namespace folds case).
+ * fx-ndis round 18: by path, not DIRID, as several DIRIDs name one folder
+ * (10 and 25, 24 and -1 with "WINDOWS", 16422 and 24 with "Program Files"). */
+static size_t target_path(uint32_t dirid,const char *subdir,const char *name,char out[200])
+{
+    const char *folder=ndp_dirid_folder(dirid);
+    if(!folder) return 0;
+    if(*subdir=='\\' || *subdir=='/') subdir++;
+    const char *parts[3]={folder,subdir,name};size_t at=0;
+    for(unsigned i=0;i<3;i++) if(*parts[i]) {
+        if(at) out[at++]='\\';
+        for(const char *c=parts[i];*c;c++) { if(at>=198) return 0; out[at++]=*c=='/'?'\\':(char)lower((unsigned char)*c); }
+    }
+    out[at]=0;return at;
+}
 static int same_target(uint32_t da,const char *sa,const char *na,uint32_t db,const char *sb,const char *nb)
 {
-    if(da!=db || !same_id(na,nb)) return 0;
-    for(;;) {
-        unsigned x=lower((unsigned char)*sa),y=lower((unsigned char)*sb);
-        if(x=='/') x='\\';
-        if(y=='/') y='\\';
-        if(x!=y) return 0;
-        if(!x) return 1;
-        sa++;sb++;
-    }
+    char a[200],b[200];size_t n=target_path(da,sa,na,a);
+    if(!n || n!=target_path(db,sb,nb,b)) return 0;
+    for(size_t i=0;i<n;i++) if(a[i]!=b[i]) return 0;
+    return 1;
 }
 /* v5 file effects (package.h): each declared destination maps, its flags are
  * a documented combination, no two copies name one target, and every unused

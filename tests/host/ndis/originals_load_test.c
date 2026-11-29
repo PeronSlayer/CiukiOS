@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-ndis round 18: the owner's original NDIS miniports (the local driver
+ * pack, read-only, never copied or committed) through the production PE
+ * loader in its user-host form, as the driver host loads them: PE policy,
+ * relocation to a user VA, every import bound to an implemented NDIS/NT/HAL
+ * export, the flag-site patch of IF-changing instructions and the code seal.
+ * This is the structural part of the lead's ndis-yk51x86-structural-load
+ * run; DriverEntry/MiniportInitialize execution remains QEMU/hardware
+ * evidence. Usage: originals_load <pack root> <log file>. Every .sys file
+ * importing NDIS.SYS is loaded, one at a time, at most NDIS_IMAGE_LIMIT
+ * bytes held; the log keeps the totals, each refusal reason with its count
+ * and at most three files per reason. The Marvell/SysKonnect yk51x86.sys
+ * must load (Round 10: 76 imports, 0 missing). */
+#define _XOPEN_SOURCE 700
+#include <assert.h>
+#include <ftw.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include "src/kernel/ndis/ntimage.h"
+#include "src/kernel/ndis/flags.h"
+static struct ndis_flag_table flag_table;
+static struct ndis_flag_workspace flag_workspace;
+static void *allocate(void *ctx,uint32_t preferred,uint32_t n,uint32_t *base)
+{ (void)ctx;(void)preferred;void *p=calloc(1,n);*base=0x00400000u;return p; }
+static void release(void *ctx,void *p,uint32_t n) { (void)ctx;(void)n;free(p); }
+static int resident(void *ctx,void *p,uint32_t n,uint32_t base) { (void)ctx;(void)p;(void)n;(void)base;return 1; }
+/* The host user host maps each implemented export to a read-only veneer
+ * (user_memory.c user_import); here, a distinct user address per export. */
+static int user_import(void *ctx,const struct ndis_export *e,uint32_t *address)
+{ (void)ctx;*address=0x10000000u+(uint32_t)(e->address&0x0fffffffu);return 1; }
+static int seal_code(void *ctx,const struct pe_image *p) { (void)ctx;(void)p;return 1; }
+static char refused_import[160];
+static void record(void *ctx,const char *file,const char *module,const char *name,uint16_t ordinal,const char *reason)
+{
+    (void)ctx;(void)file;(void)ordinal;
+    if(module && name && !refused_import[0]) snprintf(refused_import,sizeof(refused_import),"%s!%s (%s)",module,name,reason);
+}
+#define REASONS 64u
+static struct { char reason[200]; unsigned count; char files[3][160]; } reasons[REASONS];
+static unsigned ndis_files, loaded, refused, skipped, yukon_loaded, yukon_seen;
+static FILE *log_file;
+static int imports_ndis(const uint8_t *bytes,size_t n)
+{
+    for(size_t i=0;i+8<=n;i++) if(!strncasecmp((const char *)bytes+i,"NDIS.SYS",8)) return 1;
+    return 0;
+}
+static void note(const char *reason,const char *path)
+{
+    unsigned i=0;
+    while(i<REASONS && reasons[i].count && strcmp(reasons[i].reason,reason)) i++;
+    if(i==REASONS) i=REASONS-1;
+    if(!reasons[i].count) snprintf(reasons[i].reason,sizeof(reasons[i].reason),"%s",reason);
+    const char *leaf=strstr(path,"third_party/");leaf=leaf?leaf:path;
+    if(reasons[i].count<3) snprintf(reasons[i].files[reasons[i].count],sizeof(reasons[i].files[0]),"%.159s",leaf);
+    reasons[i].count++;
+}
+static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw)
+{
+    (void)ftw;
+    if(type!=FTW_F) return 0;
+    size_t len=strlen(path);
+    if(len<4 || strcasecmp(path+len-4,".sys")) return 0;
+    if(st->st_size<=0 || st->st_size>(off_t)NDIS_IMAGE_LIMIT) { skipped++;return 0; }
+    FILE *f=fopen(path,"rb");if(!f) { skipped++;return 0; }
+    uint8_t *bytes=malloc((size_t)st->st_size);
+    size_t n=bytes?fread(bytes,1,(size_t)st->st_size,f):0;fclose(f);
+    if(!bytes || n!=(size_t)st->st_size || !imports_ndis(bytes,n)) { free(bytes);return 0; }
+    ndis_files++;
+    const char *leaf=strrchr(path,'/');leaf=leaf?leaf+1:path;
+    int yukon=!strcasecmp(leaf,"yk51x86.sys");yukon_seen+=yukon;
+    struct ntimage d={0};
+    struct ntimage_platform p={.memory={.allocate=allocate,.release=release},.resident=resident,.record=record,
+        .image_budget=NDIS_IMAGE_LIMIT,.user_host=true,.user_import=user_import,.flag_table=&flag_table,
+        .flag_workspace=&flag_workspace,.seal_code=seal_code};
+    refused_import[0]=0;
+    if(ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
+        loaded++;yukon_loaded+=yukon;
+        assert(ntimage_unload(&d));
+    } else {
+        refused++;
+        char why[200];
+        snprintf(why,sizeof(why),"%s%s%s",d.error.reason?d.error.reason:"load-refused",refused_import[0]?": ":"",refused_import);
+        note(why,path);
+        if(yukon) fprintf(log_file,"yk51x86.sys refused: %s at RVA 0x%x (%s)\n",why,(unsigned)d.scan_rva,path);
+    }
+    free(bytes);
+    return 0;
+}
+int main(int argc,char **argv)
+{
+    assert(argc==3);
+    log_file=fopen(argv[2],"w");assert(log_file);
+    assert(!nftw(argv[1],visit,16,FTW_PHYS));
+    fprintf(log_file,"NDIS miniports (.sys importing NDIS.SYS): %u; loaded: %u; refused: %u; unreadable or over %u bytes: %u\n",
+            ndis_files,loaded,refused,NDIS_IMAGE_LIMIT,skipped);
+    for(unsigned i=0;i<REASONS && reasons[i].count;i++) {
+        fprintf(log_file,"%4u  %s\n",reasons[i].count,reasons[i].reason);
+        for(unsigned k=0;k<reasons[i].count && k<3;k++) fprintf(log_file,"        %s\n",reasons[i].files[k]);
+    }
+    assert(!fclose(log_file));
+    printf("original miniports: %u NDIS images, %u loaded, %u refused; yk51x86.sys %u of %u loaded\n",
+           ndis_files,loaded,refused,yukon_loaded,yukon_seen);
+    assert(yukon_seen && yukon_loaded==yukon_seen);
+    printf("PASS original miniports structural load\n");
+    return 0;
+}

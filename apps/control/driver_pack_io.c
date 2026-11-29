@@ -200,7 +200,30 @@ int dp_machine_language(const char *path,uint32_t *language)
     if(!error) *language=region.italian?0x0410u:0x0409u;
     return error;
 }
+/* Round 18: the deepest folder two absolute paths share (whole components). */
+static void common_folder(const char *a,const char *b,char out[DP_PATH])
+{
+    size_t i=0,last=0;
+    while(a[i] && a[i]==b[i]) { if(a[i]=='/') last=i; i++; }
+    if((!a[i] || a[i]=='/') && (!b[i] || b[i]=='/')) last=i;
+    if(!last) { strcpy(out,"/");return; }
+    memcpy(out,a,last);out[last]=0;
+}
+/* path below folder (folder is path itself or one of its parents). */
+static const char *below(const char *path,const char *folder)
+{
+    size_t n=strcmp(folder,"/")?strlen(folder):0;
+    return path[n]=='/'?path+n+1:path+n;
+}
+static int rebase(char out[192],const char *base,const char *name)
+{
+    int n=snprintf(out,192,"%s%s%s",base,*base?"/":"",name);
+    return n<0 || n>=192 || !ndp_relative(out)?-ENAMETOOLONG:0;
+}
 int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,char reason[160])
+{ return dp_preview_media(plan,root,inf,dev,NULL,DP_MEDIA_CANCELLED,reason); }
+int dp_preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,const char *disk,
+                     unsigned media_flags,char reason[160])
 {
     if(root_ok(root) || !ndp_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
     char folder[DP_PATH]; if(strlen(root)>=sizeof(folder)) return -ENAMETOOLONG; strcpy(folder,root);
@@ -214,14 +237,20 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
      * DIRID 1 (an INF that uses it is refused with the DIRID named). */
     char media[NDP_MEDIA];if(dp_win32_path(folder,media,sizeof(media))) media[0]=0;
     /* Round 17 (lead decision 3): the Windows 98 install of a Windows 4 INF
-     * when its files are on the media, else its NT install. */
-    char missing[160]="";
+     * when its files are on the media, else its NT install. Round 18 (lead
+     * decision 1): a missing Windows 98 file is first asked for as Windows
+     * 98 Setup asks (DP_NEED_MEDIA); the location the user gives is where
+     * the missing files are read (Wine 10.0 setupapi queue.c: the NEEDMEDIA
+     * path becomes the disk's root for its later files); the NT install is
+     * used when the user cancels. */
+    int disk_ok=disk && *disk && !root_ok(disk);
+    char missing[160]="";uint8_t from_disk[NDP_FILES];
     for(unsigned flags=0;;flags=DP_PARSE_NT_ONLY) {
         r=dp_parse_media(plan,name,dev,2,language,media,flags,fetch,folder,reason);
         /* No NT install either: the Windows 98 install's missing file. */
         if(r==-EINVAL && flags && !plan->nt_alternative) { snprintf(reason,160,"%s",missing);return r; }
         if(r) return r;
-        int retry=0;
+        int retry=0;memset(from_disk,0,sizeof(from_disk));
         for(unsigned i=0;i<plan->manifest.file_count;i++) {
             struct ndp_file *file=&plan->manifest.files[i];
             uint32_t bytes; uint8_t hash[32];
@@ -243,14 +272,51 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
                 }
             }
             if(e==-ENOENT && !flags && plan->win98) {
-                snprintf(missing,sizeof(missing),_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]);retry=1;break;
+                /* Round 18: the disk location the user gave, the file's
+                 * declared path below it, then its name alone. */
+                const char *leaf=strrchr(plan->source[i],'/');leaf=leaf?leaf+1:plan->source[i];
+                if(disk_ok) {
+                    e=hash_file(disk,plan->source[i],ndp_file_limit(file->name),&bytes,hash,i==plan->manifest.binary);
+                    if(!e) from_disk[i]=1;
+                    else if(e==-ENOENT && leaf!=plan->source[i]) {
+                        e=hash_file(disk,leaf,ndp_file_limit(file->name),&bytes,hash,i==plan->manifest.binary);
+                        if(!e) { memmove(plan->source[i],leaf,strlen(leaf)+1);from_disk[i]=1; }
+                    }
+                }
+                if(e==-ENOENT && (media_flags&DP_MEDIA_CANCELLED)) {
+                    snprintf(missing,sizeof(missing),_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]);retry=1;break;
+                }
+                if(e==-ENOENT) {
+                    snprintf(plan->need_file,sizeof(plan->need_file),"%s",leaf);
+                    snprintf(plan->need_disk,sizeof(plan->need_disk),"%s",plan->disk[i]);
+                    snprintf(plan->need_path,sizeof(plan->need_path),"%s",disk && *disk?disk:folder);
+                    snprintf(reason,160,_("The Windows 98 file %.64s is not on the installation media."),leaf);
+                    return DP_NEED_MEDIA;
+                }
             }
             if(e || (plan->source_size[i] && plan->source_size[i]!=bytes)) { snprintf(reason,160,_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
             if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,_("Source INF changed during selection; select the package again.")); return -EINVAL; }
             file->bytes=bytes; memcpy(file->hash,hash,32);
-            if(*prefix) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }
+            if(*prefix && !from_disk[i]) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }
         }
         if(!retry) break;
+    }
+    /* Round 18: every source relative to one folder, the installation's
+     * root (the transaction reads root/source as the user). */
+    snprintf(plan->root,sizeof(plan->root),"%s",root);
+    int any=0;for(unsigned i=0;i<plan->manifest.file_count;i++) any|=from_disk[i];
+    if(any) {
+        char common[DP_PATH];common_folder(root,disk,common);
+        const char *root_part=below(root,common),*disk_part=below(disk,common);
+        for(unsigned i=0;i<plan->manifest.file_count;i++) {
+            char source[192];
+            if(rebase(source,from_disk[i]?disk_part:root_part,plan->source[i])) {
+                snprintf(reason,160,_("The Windows 98 files' location and the INF folder are too far apart; copy them into one folder."));
+                return -ENAMETOOLONG;
+            }
+            strcpy(plan->source[i],source);
+        }
+        strcpy(plan->root,common);
     }
     ndp_seal(&plan->manifest); snprintf(reason,160,"%s",plan->manifest.reason); return 0;
 }

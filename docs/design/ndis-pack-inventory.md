@@ -380,3 +380,23 @@ entry other than the INF's own); Marvell `yk51x86.inf` keeps 102 values and
 records `yukon`/`sk98wxp` DelService (flags 0xCC, absent unless such packages
 are installed); Broadcom/Accton/SiS unchanged at 84/59/135. These are parsing
 results; no original miniport entry ran and the ledger rows keep their status.
+
+Round 18 (read-only structural census, `tests/host/ndis/originals_load_test.c`
+through `test_loader.py` with `CIUKI_DRIVER_PACK`): every `.sys` of the pack
+that imports NDIS.SYS (118 images; one more is over the 4 MiB image limit)
+through the production user-host loader. 16 load (PE policy, relocation,
+all imports bound, flag patch, seal), among them both Marvell/SysKonnect
+`yk51x86.sys` copies after the round 18 data-island rule
+([user host](ndis-user-host.md), "Round 18"). The 102 refusals: missing
+exports, most often the MSVC 64-bit helpers `_allrem`/`_allshl`/`_aulldiv`
+(23 images, Realtek `Rtnic.sys`/`Rtlnic*.sys` and Broadcom `bcmwl5.sys`
+among them), `NdisGetSystemUpTime` (8: Atheros `ar5211.sys`, Cisco
+`csco21.sys`), `IofCallDriver` (6), `sprintf` (5: Broadcom `bcm4sbxp.sys`),
+`KeQuerySystemTime` (4: Intel `E1000325.sys`, `E1000NT5.SYS`), CRT `memset`
+(2), `NdisMRemoveMiniport` (4: SiS), `NdisCopyFromPacketToPacketSafe` (2:
+3Com `EL99XN51.sys`); 8 Intel PRO/Wireless images exceed the relocation
+operand table (`flag-relocation-operands-invalid`); 4 are not i386 (3Com
+EL99XN5A/I); 2 more have undecodable bytes. The full reason list (counts,
+three files per reason) is in the lane report. These are loader facts, not
+runtime results; the Windows 98 miniports round 17 selects (Realtek
+`Rtnic.sys`) need the 64-bit helper exports before their first run.

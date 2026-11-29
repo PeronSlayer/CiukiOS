@@ -206,6 +206,37 @@ static void executable_import_data(void)
     }
     mapped_base=BASE;
 }
+/* fx-ndis round 18: compiler data between functions in a code section
+ * (yk51x86.sys: ff ff ff ff ff ff 00 between int3 runs) is data when it
+ * follows an int3, ends at the next int3, holds no flag/input opcode and no
+ * relocation operand crosses it; otherwise the decoder's refusal stands. */
+static void data_islands(void)
+{
+    static const struct { const char *name; uint8_t before, poison; bool reloc, ok; } cases[]={
+        {"island.sys",0xcc,0,false,true},{"island-popf.sys",0xcc,0x9d,false,false},
+        {"island-pushf.sys",0xcc,0x9c,false,false},{"island-iret.sys",0xcc,0xcf,false,false},
+        {"island-ins.sys",0xcc,0x6d,false,false},{"island-no-int3.sys",0x90,0,false,false},
+        {"island-reloc.sys",0xcc,0,true,false}};
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        fixture();
+        raw[512]=0xc3;raw[513]=cases[i].before;                 /* ret; int3 (or nop) */
+        memset(raw+514,0xff,6);raw[520]=0;raw[521]=0xcc;        /* the island, then int3 */
+        if(cases[i].poison) raw[517]=cases[i].poison;
+        /* The user host maps the image elsewhere: a data relocation, and
+         * for the last case an operand at 0x1004 inside the island. */
+        dir(5,0x2700,cases[i].reloc?24:12);put(at(0x2700),0x2000);put(at(0x2704),12);
+        pe_put16(raw+at(0x2708),0x3600);put(at(0x2600),BASE+0x1234);
+        if(cases[i].reloc) { put(at(0x270c),0x1000);put(at(0x2710),12);pe_put16(raw+at(0x2714),0x3004);put(516,BASE+0x1000); }
+        struct ntimage d={0};struct ntimage_platform p=platform();
+        p.user_host=true;p.user_import=user_import;mapped_base=0x100000;
+        p.flag_table=&flag_table;p.flag_workspace=&flag_workspace;p.seal_code=seal_code;
+        int loaded=ntimage_load(&d,raw,sizeof(raw),cases[i].name,&p);
+        if(loaded!=cases[i].ok) fprintf(stderr,"%s: loaded=%d reason=%s rva=0x%x\n",cases[i].name,loaded,d.error.reason?d.error.reason:"",d.scan_rva);
+        assert(loaded==cases[i].ok);
+        if(loaded) { assert(d.flags_prepared && !flag_table.count && d.pe.image[0x1002]==0xff);assert(ntimage_unload(&d)); }
+        else assert(d.scan_rva==0x1002 && !strncmp(d.error.reason,"instruction-",12) && !live && !flag_table.sealed);
+    }
+}
 static void user_policy(void)
 {
     struct ntimage d={0};struct ntimage_platform p=platform();
@@ -245,6 +276,7 @@ static void user_policy(void)
     assert(d.flags_prepared && flag_table.count==1 && d.pe.image[0x1000]==0xcc);
     assert(ntimage_unload(&d) && !live);
     executable_import_data();
+    data_islands();
     mapped_base=BASE;
 }
 bool registry_valid(int handle,gen_t generation) { return claims_ok && handle==7 && generation==11; }

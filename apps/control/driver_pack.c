@@ -337,23 +337,13 @@ static int dirid_number(const char *key,long *out)
     if(*key) return 0;
     *out=negative?-value:value;return 1;
 }
-/* The Win32 path of a DIRID other than 1, or NULL (no CiukiOS folder). */
+/* The Win32 path of a DIRID other than 1, or NULL (no CiukiOS folder):
+ * package.h ndp_dirid_win32, the table the destination files share
+ * (round 18), and -1 (an absolute path) empty. */
 static const char *dirid_win32(long dirid)
 {
-    switch(dirid) {
-    case 0: case -1: case 65535: return "";
-    case 10: case 25: case 36: return "C:\\WINDOWS";
-    case 11: case 50: return "C:\\WINDOWS\\SYSTEM";
-    case 12: return "C:\\WINDOWS\\SYSTEM32\\DRIVERS";
-    case 13: return "C:\\WINDOWS\\COMMAND";
-    case 17: return "C:\\WINDOWS\\INF";
-    case 18: return "C:\\WINDOWS\\HELP";
-    case 20: return "C:\\WINDOWS\\FONTS";
-    case 51: return "C:\\WINDOWS\\SPOOL";
-    case 24: case 26: case 28: case 30: case 31: case 54: return "C:\\";
-    default:
-        return dirid>=0x4000 && dirid<=0x403f?ciuki_csidl_machine_path((unsigned)(dirid-0x4000)):NULL;
-    }
+    if(dirid<0) return dirid==-1?"":NULL;
+    return dirid>(long)UINT32_MAX-1?NULL:ndp_dirid_win32((uint32_t)dirid);
 }
 /* 0 and the path, 1 when the DIRID has no CiukiOS folder (recorded for the
  * refusal), -1 when it does not fit. */
@@ -958,13 +948,30 @@ static int destination(struct parser *p,struct document *d,const char *section,u
     char *raw=scratch->b;*dirid=11;subdir[0]=0;
     if((section && !value(d,"DestinationDirs",section,raw,d->line)) || !value(d,"DestinationDirs","DefaultDestDir",raw,d->line)) { /* l10n-ignore: INF keywords */
         char *v[4];int n=fields(d,raw,scratch->a,v,4);
-        if(n<1 || n>2 || !*v[0] || number(v[0],dirid)) return fail(p,_("Malformed DestinationDirs entry."));
-        /* Round 17 (lead decision 4): a DIRID with a CiukiOS folder outside
-         * the Windows folder the driver-pack transaction writes, or with
-         * none, refuses with the DIRID named. */
-        if(!ndp_dirid_known(*dirid)) {
-            if(*dirid==1 || ((long)*dirid>=0 && dirid_win32((long)*dirid)))
-                snprintf(p->reason,160,_("The INF copies files to directory ID %ld, outside the Windows folder driver packages install into."),(long)*dirid);
+        if(n<1 || n>2 || !*v[0]) return fail(p,_("Malformed DestinationDirs entry."));
+        /* Round 18: DIRID -1, an absolute path (Microsoft "Using Dirids"),
+         * on the system volume (C:): stored as the path below its root. */
+        if(!strcmp(trim(v[0]),"-1")) {
+            const char *path=n>1?v[1]:"";
+            char drive=(char)(path[0]&~32);
+            if(drive<'A' || drive>'Z' || path[1]!=':') return fail(p,_("Malformed DestinationDirs entry."));
+            if(drive!='C' || (path[2] && path[2]!='\\')) {
+                snprintf(p->reason,160,_("The INF copies files to drive %c:, outside the system volume driver packages install into."),drive);
+                return -EINVAL;
+            }
+            const char *dir=path[2]?path+3:"";
+            *dirid=NDP_DIRID_ABSOLUTE;
+            if(*dir && (!ndp_long_relative(dir) || copy(subdir,64,dir))) return fail(p,_("Unsafe destination subdirectory."));
+            return 0;
+        }
+        if(number(v[0],dirid)) return fail(p,_("Malformed DestinationDirs entry."));
+        /* Round 18 (lead decision 3): every DIRID with a CiukiOS folder is a
+         * destination, inside the Windows folder or not (the drive root,
+         * Program Files, the shared folders), as SetupAPI and SetupX copy
+         * to any DIRID. DIRID 1 is the source media, not a destination; a
+         * DIRID with no folder refuses with the DIRID named. */
+        if(*dirid==NDP_DIRID_ABSOLUTE || !ndp_dirid_known(*dirid)) {
+            if(*dirid==1) snprintf(p->reason,160,"%s",_("The INF copies files to directory ID 1, the installation media."));
             else snprintf(p->reason,160,_("The INF uses directory ID %ld, which has no CiukiOS folder."),(long)*dirid);
             return -EINVAL;
         }
@@ -982,7 +989,7 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
     if(!ndp_component(source)) return fail(p,_("Unsafe source file name."));
-    char *raw=scratch->a,path[192],cabinet[192]="";uint32_t source_size=0,flags=0;
+    char *raw=scratch->a,path[192],cabinet[192]="",desc[96]="";uint32_t source_size=0,flags=0;
     copy(path,sizeof(path),source);
     if(!value(d,"SourceDisksFiles.x86",source,raw,d->line) || !value(d,"SourceDisksFiles",source,raw,d->line)) {
         char *v[8]; int n=fields(d,raw,raw,v,8);
@@ -994,6 +1001,10 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
             char *parts[8];int count=fields(d,disk,disk,parts,8);
             if(count<1 || count>6 || (count>4 && number(parts[4],&flags)) || (flags&~16u))
                 return fail(p,_("Unsupported SourceDisksNames flags or fields."));
+            /* Round 18 (lead decision 1): the disk description the Windows
+             * 98 "Insert Disk" prompt names (Resource Kit appendix C,
+             * [SourceDisksNames] disk-description). Display text only. */
+            if(*parts[0] && expand(d,parts[0],desc,sizeof(desc))) desc[0]=0;
             if(count>3 && *parts[3]) {
                 const char *dir=parts[3];if(*dir=='\\') dir++;
                 if(*dir && (!ndp_relative(dir) || copy(subdir,sizeof(subdir),dir))) return fail(p,_("Unsafe source directory."));
@@ -1045,6 +1056,7 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
     if((plan->cabinet[index][0] && !equal(plan->cabinet[index],cabinet)) ||
        (plan->source_size[index] && plan->source_size[index]!=source_size)) return fail(p,_("Conflicting source media declarations."));
     copy(plan->cabinet[index],sizeof(plan->cabinet[index]),cabinet);
+    if(!plan->disk[index][0]) copy(plan->disk[index],sizeof(plan->disk[index]),desc);
     for(char *c=plan->cabinet[index];*c;c++) if(*c=='\\') *c='/';
     plan->cabinet_only[index]=flags&16u;plan->source_size[index]=source_size;return 0;
 }

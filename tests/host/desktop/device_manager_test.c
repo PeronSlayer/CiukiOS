@@ -15,12 +15,26 @@ static int fail_query, fail_save, loads, queries, saves;
 static int pack_installs, pack_removes;
 static int pack_scan(void *ctx,const char *root,char names[][192],unsigned cap)
 { (void)ctx; assert(!strcmp(root,"/media") && cap>=2); strcpy(names[0],"rejected.inf"); strcpy(names[1],"synthetic.inf"); return 2; }
-static int pack_preview(void *ctx,struct dp_plan *p,const char *root,const char *inf,const struct ndp_device *d,char reason[160])
+/* fx-ndis round 18 (lead decision 1): with pack_need_media, synthetic.inf's
+ * Windows 98 file RTNIC.SYS is on no media until the "Insert Disk" answer
+ * names /media/WIN98; the preview's root (here "/", standing for the folder
+ * both locations share) is the one the installation reads. Cancel previews
+ * the NT install. */
+static int pack_need_media, pack_previews_with_disk;
+static const char *pack_expected_root="/media";
+static int pack_preview(void *ctx,struct dp_plan *p,const char *root,const char *inf,const struct ndp_device *d,
+                        const char *disk,unsigned flags,char reason[160])
 {
     (void)ctx; (void)root; assert(d->vendor==0x10ec);
     if(!strcmp(inf,"rejected.inf")) { strcpy(reason,"No exact NT x86 model match."); return -EINVAL; }
     memset(p,0,sizeof(*p)); struct ndp_manifest *m=&p->manifest; m->device=*d;
-    strcpy(m->name,"Synthetic Adapter"); strcpy(m->provider,"Synthetic Provider"); strcpy(m->driver_version,"1.2.3.4");
+    if(disk) pack_previews_with_disk++;
+    if(pack_need_media && !(flags&DP_MEDIA_CANCELLED) && (!disk || strcmp(disk,"/media/WIN98"))) {
+        strcpy(p->need_file,"RTNIC.SYS");strcpy(p->need_disk,"Synthetic Driver Disk");strcpy(p->need_path,disk?disk:"/media");
+        strcpy(reason,"The Windows 98 file RTNIC.SYS is not on the installation media.");return DP_NEED_MEDIA;
+    }
+    if(pack_need_media && disk && !(flags&DP_MEDIA_CANCELLED)) strcpy(p->root,"/");
+    strcpy(m->name,pack_need_media?(flags&DP_MEDIA_CANCELLED?"Synthetic Adapter (NT)":"Synthetic Adapter (Windows 98)"):"Synthetic Adapter"); strcpy(m->provider,"Synthetic Provider"); strcpy(m->driver_version,"1.2.3.4");
     strcpy(m->hardware_id,"PCI\\VEN_10EC&DEV_8139"); strcpy(m->service,"Synthetic"); strcpy(m->reason,NDP_DISABLED);
     m->file_count=3; strcpy(m->files[0].name,"synthetic.inf"); strcpy(m->files[1].name,"mini.sys"); strcpy(m->files[2].name,"support.dat"); return 0;
 }
@@ -32,7 +46,7 @@ static void pack_cancel(void *ctx,int request)
 { (void)ctx; pack_cancel_calls++; __atomic_store_n(&pack_cancel_flag,request,__ATOMIC_RELEASE); }
 static int pack_install(void *ctx,const struct dp_plan *p,const char *root,char reason[160])
 {
-    (void)ctx; assert(!p->manifest.enabled && !strcmp(root,"/media")); pack_installs++;
+    (void)ctx; assert(!p->manifest.enabled && !strcmp(root,pack_expected_root)); pack_installs++;
     if(pack_async) {
         for(unsigned i=0;i<1000 && !__atomic_load_n(&pack_cancel_flag,__ATOMIC_ACQUIRE);i++) nanosleep(&(struct timespec){0,10000000L},NULL);
         if(!__atomic_load_n(&pack_cancel_flag,__ATOMIC_ACQUIRE)) { strcpy(reason,"never cancelled"); return -ETIMEDOUT; }
@@ -245,6 +259,30 @@ int main(int argc, char **argv)
     for(unsigned i=0;i<1000 && app.pack_busy;i++) { cp_jobs_poll(&app); if(app.pack_busy) nanosleep(&(struct timespec){0,10000000L},NULL); }
     assert(!app.pack_busy && !app.pack_removing && pack_removes==2 && strstr(ui.dialog.text,"removed"));
     at_tap(&ui,DU_KEY_ESC);app.host.pack_cancel=NULL;
+    /* fx-ndis round 18 (lead decision 1): a missing Windows 98 file asks
+     * for its disk first; a location that lacks it asks again ("cannot be
+     * found"); the right one installs the Windows 98 driver from the
+     * preview's root. Cancel installs the NT driver instead. */
+    pack_need_media=1;
+    click("Install driver from pack..."); at_tap(&ui,DU_KEY_ENTER); at_tap(&ui,DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==CP_PACK_DISK && strstr(ui.dialog.title,"Insert Disk"));
+    assert(strstr(ui.dialog.text,"Synthetic Driver Disk") && strstr(ui.dialog.text,"RTNIC.SYS") && strstr(ui.dialog.text,"Copy files from"));
+    at_tap(&ui,DU_KEY_ENTER);     /* OK with the offered location: still not there */
+    assert(du_dialog_id(&ui)==CP_PACK_DISK && strstr(ui.dialog.text,"cannot be found") && pack_previews_with_disk==1);
+    { int set=0; for(unsigned i=0;i<ui.dialog.count;i++) if(!strcmp(ui.dialog.items[i].text,"/media")) { du_set_text(&ui.dialog.items[i],"/media/WIN98");set=1; }
+      assert(set); }
+    at_tap(&ui,DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==CP_PACK_PREVIEW && strstr(ui.dialog.text,"Synthetic Adapter (Windows 98)"));
+    pack_expected_root="/";
+    install_button=du_dialog_button(&ui,0); at_click(&ui,install_button.x+install_button.w/2,install_button.y+install_button.h/2);
+    assert(pack_installs==3); at_tap(&ui,DU_KEY_ESC); pack_expected_root="/media";
+    click("Install driver from pack..."); at_tap(&ui,DU_KEY_ENTER); at_tap(&ui,DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==CP_PACK_DISK && !strstr(ui.dialog.text,"cannot be found"));   /* a new selection asks afresh */
+    at_tap(&ui,DU_KEY_ESC);
+    assert(du_dialog_id(&ui)==CP_PACK_PREVIEW && strstr(ui.dialog.text,"Synthetic Adapter (NT)"));
+    install_button=du_dialog_button(&ui,0); at_click(&ui,install_button.x+install_button.w/2,install_button.y+install_button.h/2);
+    assert(pack_installs==4); at_tap(&ui,DU_KEY_ESC);
+    pack_need_media=0;
     sample.devices[7].state=CIUKI_DEVICE_QUARANTINED; click("Refresh"); assert(du_get(&ui,CP_PACK_INSTALL)->disabled); sample.devices[7].state=CIUKI_DEVICE_FIRMWARE_FIRST; click("Refresh");
     unsigned audio_row = tree_row(6); assert(strstr(app.tree_items[audio_row].text[0], "Pack AC97 device") && hwid_queries > 0);
     assert(strstr(app.tree_items[audio_row].text[0], "quarantined"));

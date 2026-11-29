@@ -612,9 +612,10 @@ static int pack_query(const struct ndp_device *d,const struct ndp_manifest *m,st
     if(close(fd) && !r) r=-errno;
     return r;
 }
-static int pack_preview(void *ctx,struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *d,char reason[160])
+static int pack_preview(void *ctx,struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *d,
+                        const char *disk,unsigned flags,char reason[160])
 {
-    (void)ctx; int r=dp_preview(plan,root,inf,d,reason); if(r) return r;
+    (void)ctx; int r=dp_preview_media(plan,root,inf,d,disk,flags,reason); if(r) return r;
     struct ndp_manifest *m=&plan->manifest; struct ciuki_driver_pack_query q;
     m->enabled=1; snprintf(m->reason,sizeof(m->reason),"%s",NDP_QUALIFIED); ndp_seal(m);
     if(pack_query(d,m,&q) || !q.qualified) { m->enabled=0; snprintf(m->reason,sizeof(m->reason),"%s",NDP_DISABLED); ndp_seal(m); }
