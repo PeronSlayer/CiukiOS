@@ -1276,6 +1276,38 @@ static void mesa_planes76(struct render3d_service *client,const struct ciuki_w32
     }
     assert(plane_copies76==copies && !observed3->lost && !engine3.quarantined);
     assert(!drm_dispatch(client,7,&p,0,0,&shown,true) && plane_copies76==copies+1 && plane_source76==info->back);
+    if (cpp==2) {
+        /* fx-gpuhist round 26 (lead decision 2): the same PRESENT_PLANE on an X1R5G5B5 desktop is not an engine copy:
+         * the production driver's sink (drm_convert_copy) writes the plane, read by the CPU after the barrier, onto
+         * the mapped screen. Whatever the fixture's alias returns, a converted pixel never has bit 15 set (the
+         * screen was filled with 0xaaaa, whose bit 15 is), and the 2D engine received no copy. */
+        struct fb_device d555=shown;
+        d555.red_pos=10; d555.green_size=5;
+        d555.mapped=malloc(d555.size); assert(d555.mapped);
+        memset(d555.mapped,0xaa,d555.size);
+        /* The first rows of the back plane get known R5G6B5 values through the client's UPLOAD (and are read back through
+         * READ, which proves the fixture's alias round-trips them). */
+        const unsigned rows=4,row_bytes=info->width*2u;
+        uint16_t *seed=malloc((size_t)rows*row_bytes),*back=malloc((size_t)rows*row_bytes); assert(seed && back);
+        for (unsigned i=0;i<rows*info->width;i++) seed[i]=(uint16_t)(i*0x9e37u+0x1234u);
+        struct ciuki_w32_render3d_args io=p; io.kind=CIUKI_DRM_UPLOAD; io.format=CIUKI_DRM_BACK; io.resource=0; io.bytes=rows*row_bytes;
+        assert(!drm_dispatch(client,7,&io,seed,rows*row_bytes,&d555,true));
+        io.kind=CIUKI_DRM_READ;
+        assert(!drm_dispatch(client,7,&io,back,rows*row_bytes,&d555,true) && !memcmp(seed,back,rows*row_bytes));
+        copies=plane_copies76;
+        p.resource=CIUKI_DRM_BACK;
+        assert(!drm_dispatch(client,7,&p,0,0,&d555,true));
+        assert(plane_copies76==copies);
+        const unsigned ox=(d555.width-info->width)/2,oy=(d555.height-info->height)/2;
+        for (unsigned y=0;y<d555.height;y++) for (unsigned x=0;x<d555.width;x++) {
+            uint16_t v; memcpy(&v,d555.mapped+(size_t)y*d555.pitch+x*2u,2);
+            const bool inside=x>=ox && x<ox+info->width && y>=oy && y<oy+info->height;
+            if (inside && y-oy<rows) assert(v==drm_pixel_0565_to_1555(seed[(y-oy)*info->width+(x-ox)]));   /* the converted source */
+            else assert(inside ? !(v&0x8000u) : !v);   /* converted plane, black border (the lease presentation's) */
+        }
+        free(seed); free(back);
+        free(d555.mapped);
+    }
     engine3.fb=engine_fb;
     printf("fx-savageplane mode %ux%ux%u %s: PRESENT_PLANE front/back copy from the named plane, no plane-to-plane copy, records, EINVAL, lease refusal as PRESENT PASS\n",
         fb3.width,fb3.height,fb3.bpp,overlap ? "queued" : "synchronous");

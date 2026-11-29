@@ -137,7 +137,7 @@ static void stop_video(ScrnInfoPtr p,pointer port,Bool exit)
 static unsigned event_blocks,event_wakes;
 static void event_wake(pointer data,int error,pointer mask)
 { (void)data;(void)error;(void)mask;event_wakes++; }
-static void event_block(pointer data,pointer timeout,pointer mask)
+static void event_block(pointer data,OSTimePtr timeout,pointer mask)
 {
     (void)timeout;(void)mask;event_blocks++;
     assert(xddx_destroy(&owner)==-16);

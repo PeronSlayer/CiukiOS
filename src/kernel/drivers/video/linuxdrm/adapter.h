@@ -22,8 +22,53 @@
  * - CONTROL (inline records), UPLOAD and READ: EOPNOTSUPP (buffers are GEM
  *   objects, written through the module's own ioctls).
  * - PRESENT/PRESENT_PLANE: the owner's presentation hooks (doc 4.8),
- *   EOPNOTSUPP without them. No present_window: a window drawable's OPEN
- *   is refused until a family provides windowed presentation.
+ *   EOPNOTSUPP without them.
+ * - PRESENT_WINDOW (fx-gpuhist round 24, lead decision 4): the window
+ *   drawable's client (drm.c sets window_open during its OPEN) presents as
+ *   a DRI3 client does: its CIUKI_DRM_IOCTL_PRESENT names the buffer object
+ *   that holds the finished frame and the adapter records it as the
+ *   window's picture instead of showing it on a lease; PRESENT_WINDOW
+ *   (FRONT or BACK: a Gallium client keeps no private front plane, both
+ *   name the recorded object) then has the owner copy that object into the
+ *   window's visible boxes, one copy per box (present_window_bo), as the X
+ *   server's Present extension copies a client's pixmap through the
+ *   window's clip list (xserver present/present_execute.c
+ *   present_execute_copy -> present/present.c present_copy_region: a
+ *   scratch GC with the update region as clip, ValidateGC on the window,
+ *   CopyArea of the whole pixmap; the clip splits it into one copy per
+ *   box). No recorded object: -EINVAL. Box admission and translation are
+ *   drm.c's (drm_window_boxes_check, drm_window_rects) against the
+ *   recorded object's size; a client whose colour depth is not the
+ *   screen's: -EACCES. Round 25 (lead decision 2): the record holds the
+ *   object, not the client's handle, as a Linux framebuffer holds its GEM
+ *   objects (drm_gem_framebuffer_helper.c v6.1.100
+ *   drm_gem_fb_init_with_funcs: drm_gem_object_lookup once at creation,
+ *   -ENOENT for an unknown handle, -EINVAL for an object smaller than the
+ *   record's rows; drm_gem_fb_destroy: drm_gem_object_put) and as the X
+ *   server's Present keeps the client's pixmap for its copy: PRESENT looks
+ *   the handle up once (linuxdrm_bo_hold) and keeps that reference as the
+ *   window's picture; the next accepted record drops the previous one, the
+ *   client's close (CLOSE, a revoke's reap, the service's teardown: all are
+ *   the driver's close) drops the last, exactly once, before the file's
+ *   release. A refused record keeps the previous one. A later GEM_CLOSE of
+ *   the handle leaves the picture alive and PRESENT_WINDOW copies the held
+ *   object (present_window_bo's `frame`; the handle is never resolved
+ *   again). The desktop's exposure repaint (R3D_WINDOW_REPAINT) asks for
+ *   the last completed frame: refused with -EAGAIN once the client issued a
+ *   request of the module other than DRM_IOCTL_GEM_CLOSE after its record
+ *   (a GPU write into the held object always needs one: the object may
+ *   hold a frame being drawn); the client's own swap records again and
+ *   shows the frame whole (the Riva 128/ViRGE rule, gpu-historical-ports.md
+ *   round 22). The X server itself never repaints from a client's buffer
+ *   (an exposure gets the window's own pixels or an Expose event), so the
+ *   repaint is valid only while the held object still holds the swapped
+ *   frame. GEM_CLOSE cannot change the held object, and a mapping is the
+ *   client's own CPU rendering into its frame, which Linux's Present copy
+ *   shows as it finds it (present_copy_region reads the pixmap at the
+ *   copy): neither refuses the repaint any more (round 24 refused both).
+ *   An owner without present_window_bo: a window drawable's OPEN is refused
+ *   (-EOPNOTSUPP, as display_drawable answers for a family without a
+ *   window present).
  * - Round 4 (doc 13.1), unified with fx-svga round 4 in round 5 (doc
  *   14.1): CONTROL_REF requests of type 'C' are the private ones of abi.h
  *   (CIUKI_DRM_IOCTL_MAP, UNMAP, PRESENT), answered here and never passed
@@ -102,6 +147,43 @@ struct linuxdrm_ciuki_owner {
      * (mesa-drm-port.md L.8.1). 0, or -errno for a lost owner (drm_reap
      * faults the service). */
     int (*poll)(void *ctx);
+    /* fx-gpuhist round 24 (appended, optional; lead decision 4): the window
+     * present of a window drawable's client. `record` is the client's last
+     * accepted CIUKI_DRM_IOCTL_PRESENT (shape checked, inside the OPEN's
+     * size, the OPEN's colour depth, its rows inside the object); round 25
+     * (lead decision 2): `frame` is the object the adapter holds for it
+     * (linuxdrm_bo_hold at the record): the owner copies from `frame` and
+     * never resolves record->handle again (the client may have closed it or
+     * named another object with it); the reference stays the adapter's (an
+     * owner that needs one beyond its call takes its own). `lease` the layout of the
+     * client's OPEN, `fb` the screen (its bpp is the record's: checked).
+     * rect[i] = {source x, source y in the object, destination x, y on the
+     * screen, width, height} (drm.c drm_window_rects of boxes already
+     * admitted against the screen and the record's size), count 0..
+     * R3D_WINDOW_BOXES. The owner copies each rectangle with the engine its
+     * present_bo uses and returns after the copies completed; count 0 is the
+     * idle proof alone (0 while the owner is live). A refusal before any
+     * copy (-EINVAL, -EACCES, -EOPNOTSUPP, -ENOENT) fails that request alone;
+     * a device fault is the owner's to report as for present_bo. */
+    int (*present_window_bo)(void *ctx, struct linuxdrm_file *, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                             const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count);
+    /* fx-gpuhist round 26 (appended, optional; lead decision 2): the same
+     * present when the window's 16-bit layout is not the screen's
+     * (drm_frame_conversion(fb, false) != DRM_CONVERT_NONE: `mode`, a
+     * DRM_CONVERT_* value, 5:6:5 frames on a 5:5:5 desktop or the reverse).
+     * The adapter calls it instead of present_window_bo: the owner makes
+     * the frame idle for the CPU with its port's own wait, then converts
+     * with the CPU from the frame's view into the screen (drm.h
+     * drm_convert_copy, through linuxdrm_ciuki_convert_frame), so no
+     * unconverted pixel reaches the screen and the screen is never read.
+     * Same arguments, answers and rectangles as present_window_bo. An owner
+     * without it refuses such a window present with -EOPNOTSUPP. The
+     * owner's own present_bo does the same for the lease's frame. */
+    int (*present_window_convert)(void *ctx, struct linuxdrm_file *, struct drm_gem_object *frame,
+                                  const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                  const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count,
+                                  unsigned mode);
 };
 
 CKM_EXPORT extern const struct drm_driver linuxdrm_ciuki_driver;
@@ -154,4 +236,15 @@ void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *);
  * present_bo hook. */
 CKM_EXPORT int linuxdrm_ciuki_present_view(struct linuxdrm_file *, const struct ciuki_drm_present *, struct linuxdrm_bo_view *);
 CKM_EXPORT int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+/* fx-gpuhist round 26 (lead decision 2): the CPU convert-copy of a frame whose 16-bit layout is not the screen's
+ * (an owner's present_bo or present_window_convert, after its port's own wait for the object to be idle and with
+ * the screen's writer handed over). `frame` is the held object, or NULL to resolve record->handle. rect[i] =
+ * {source x, y in the record's plane, destination x, y on the screen, width, height} as drm_window_rects,
+ * count <= R3D_WINDOW_BOXES; every row of the record must lie inside the object (-EINVAL), -ENOENT for an unknown
+ * handle, -EOPNOTSUPP when the object has no CPU view (the module provides no vmap) or the screen no linear
+ * mapping; drm_convert_copy's contract otherwise (checks every rectangle, reads the frame once, writes the screen
+ * once, never reads it). Only inside a present hook. */
+CKM_EXPORT int linuxdrm_ciuki_convert_frame(struct linuxdrm_file *, struct drm_gem_object *frame,
+                                            const struct ciuki_drm_present *record, const struct fb_device *fb,
+                                            const uint32_t (*rect)[6], unsigned count, unsigned mode);
 #endif

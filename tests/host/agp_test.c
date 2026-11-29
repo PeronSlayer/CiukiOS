@@ -948,16 +948,18 @@ static void scenario_linuxdrm_user(void)
          "pinned while bound, scratch at unbind, caller's pages kept, acquire required, freed at shutdown PASS");
 }
 
-/* display3d.cfg (system_settings.h): AGP defaults to auto, overlap off; an unknown
- * key or unsupported value invalidates the whole file. */
+/* display3d.cfg (system_settings.h): AGP defaults to the family's auto
+ * policy, overlap defaults off; unknown keys/values invalidate the file. */
 static void scenario_switches(void)
 {
     static const struct { const char *text; bool ok; unsigned agp; bool overlap; } cases[] = {
         {"", true, SYSTEM_AGP_AUTO, false},
         {"# fx-agpport switches\r\n", true, SYSTEM_AGP_AUTO, false},
-        {"agp=auto\n", true, SYSTEM_AGP_AUTO, false},
         {"agp=1\n", true, true, false},
         {"present_overlap=1\n", true, SYSTEM_AGP_AUTO, true},
+        {"agp=auto\n", true, SYSTEM_AGP_AUTO, false},
+        {"agp=0\nagp=auto\npresent_overlap=1\n", true, SYSTEM_AGP_AUTO, true},
+        {"agp=auto\nagp=0\n", true, false, false},
         {"agp=1\r\npresent_overlap=1\r\n", true, true, true},
         {"  agp=1  \n; comment\npresent_overlap=0\n", true, true, false},
         {"agp=1\npresent_overlap=0\nagp=0", true, false, false},
@@ -990,10 +992,12 @@ static void scenario_switches(void)
         if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
     }
     /* The writers' text: shadow only when not auto, parsed back unchanged. */
-    for (unsigned bits = 0; bits < 12; bits++) {
-        struct system_display3d d = {(bits & 1) != 0, (bits & 2) != 0, bits >> 2}, back = {true, true, 7};
+    for (unsigned agp = 0; agp <= SYSTEM_AGP_AUTO; agp++)
+    for (unsigned bits = 0; bits < 6; bits++)
+    for (unsigned style = 0; style < 4; style++) {
+        struct system_display3d d = {agp, (bits & 1) != 0, bits >> 1}, back = {true, true, 7};
         char text[160];
-        size_t n = system_display3d_format(&d, bits & 4 ? "written by a test" : NULL, bits & 8, text, sizeof(text));
+        size_t n = system_display3d_format(&d, style & 1 ? "written by a test" : NULL, style & 2, text, sizeof(text));
         CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
         CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow);
         CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
@@ -1004,7 +1008,7 @@ static void scenario_switches(void)
     CHECK(!system_display3d_format(&off, NULL, false, text, 20) && !text[0]);   /* too small: empty */
     /* Without the kernel's settings (weak, absent): agp/present_overlap off, shadow auto. */
     CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
-    puts("display3d.cfg switches: defaults off/auto, agp/present_overlap 0|1, shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, writers' text round-trips PASS");
+    puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
 }
 /* --------------------------------- fx-legacydrm round 6: i810 GTT --- */
 #define I810_PGETBL 0x2020u

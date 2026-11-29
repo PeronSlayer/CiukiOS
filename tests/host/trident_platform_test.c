@@ -11,6 +11,10 @@ struct ciuki_boot_info g_boot;
 static struct resource resources[NCLAIMS];
 static unsigned taken,fail_claim,mapped_count,fail_map,unmapped,syncs;
 static const char *fault;
+/* This 2D/registry fixture never opens DRI. Its failed-open/retained-close
+ * cases run through both production owners in gpuhist_physical_owner_test. */
+int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
+{ assert(o == state.dri && !o->generation && !o->operating); return 0; }
 const char *trident_port_fault(const struct xddx *p) { (void)p; return fault; }
 void trident_ddx_close(struct trident_ddx *d) { d->port=NULL; }
 int video_sync(void *ctx) { ((struct video_native*)ctx)->cpu_safe=false; syncs++; return -EIO; }
@@ -47,6 +51,7 @@ void vmm_revoke_mmio(void *w,uint32_t bytes) { assert(w && bytes); unmapped++; }
 static void reset(void)
 {
     for(unsigned i=0;i<NCLAIMS;i++)free(state.windows[i]);
+    free(state.dri); /* kpages run of an open session that the test never closed */
     memset(&state,0,sizeof(state)); memset(resources,0,sizeof(resources));
     for(unsigned i=0;i<NCLAIMS;i++) { state.claims[i]=-1; resources[i].state=RS_RELEASED; }
     state.native.cpu_safe=true; state.native.id="trident";

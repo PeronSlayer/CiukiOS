@@ -203,6 +203,14 @@ typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
 typedef struct timeval *OSTimePtr;
+/* xorg-server 1.7.7 dix.h/dixutils.c: the one block/wakeup handler registry
+ * of the server (xddx/events.c), shared by current DDX drivers (nouveau's
+ * drmmode wakeup handler) and the historical DRI server (DRIBlockHandler,
+ * DRIWakeupHandler). The block handler's timeout is the DRI-era OSTimePtr. */
+typedef void (*BlockHandlerProcPtr)(pointer, OSTimePtr, pointer);
+typedef void (*WakeupHandlerProcPtr)(pointer, int, pointer);
+Bool RegisterBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
+void RemoveBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
 typedef CARD32 (*ReadMemoryProcPtr)(const void *, int);
 typedef void (*WriteMemoryProcPtr)(void *, CARD32, int);
 #define xFixedToInt(v) ((v) >> 16)
@@ -396,6 +404,8 @@ typedef Bool (*CloseScreenProcPtr)(int, ScreenPtr);
 typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
+/* VTKind and the DRI1 window callback types: declared once above (DRI1 vocabulary). */
+#define XDDX_LEGACY_PRIVATES 16u
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
 typedef struct _DrawableStub {
@@ -406,6 +416,17 @@ typedef struct _DrawableStub {
     ScreenPtr pScreen;
     unsigned long serialNumber;
 } DrawableRec;
+/* Private native window view shared by old DRI and current DDX consumers.
+ * The historic DevUnion slots are distinct from 1.7.7's keyed DIX privates. */
+struct _WindowStub {
+    DrawableRec drawable;
+    RegionRec clipList;
+    DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
+    WindowPtr parent, firstChild, nextSib;
+    Bool viewable;
+    Mask eventMask;
+    pointer optional;
+};
 struct _PixmapStub {
     DrawableRec drawable;
     PrivateRec *devPrivates;
@@ -451,6 +472,12 @@ typedef struct _Screen {
     pointer shadow_private;
     int subpixel_order; /* native display metadata, no Render protocol object */
     RegionPtr (*BitmapToRegion)(PixmapPtr);
+    DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
+    WindowExposuresProcPtr WindowExposures;
+    ValidateTreeProcPtr ValidateTree;
+    PostValidateTreeProcPtr PostValidateTree;
+    ClipNotifyProcPtr ClipNotify;
+    Bool (*SetCursorPosition)(ScreenPtr, int, int, Bool);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -658,10 +685,9 @@ struct _XAAInfoRec;
 struct _ScrnInfoRec;
 struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
 
-/* X protocol requests are never dispatched by the native profile: these
- * records compile a driver's extension sources, whose registrations the dix
- * registry in xserver.c records (AddExtension; no dispatch). xorg-server
- * 1.7.7 dix.h, misc.h, os.h and the core protocol Xproto.h. */
+/* Native extension vocabulary. Registrations remain undispatchable until
+ * their audited provider opts in to bounded, copied kernel dispatch.
+ * xorg-server 1.7.7 dix.h, misc.h, os.h and core Xproto.h. */
 typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
 typedef struct {
     BYTE type, data1;

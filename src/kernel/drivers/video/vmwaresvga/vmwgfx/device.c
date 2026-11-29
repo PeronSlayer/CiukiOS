@@ -622,7 +622,17 @@ int vmw_port_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 *
  * difference: the call waits for the fence, so the frame has been read by
  * the device when it returns and the client may reuse its buffer at once
  * (upstream returns the fence to the KMS caller). */
-struct present_args { struct vmw_port *port; struct drm_file *file_priv; const struct vmw_port_present *pr; };
+/* fx-gpuhist round 24 (lead decision 4): the same steps for several clips
+ * of the object, as upstream encodes them: one DEFINE_GMRFB, then one
+ * BLIT_GMRFB_TO_SCREEN per clip whose srcOrigin is the clip's place in the
+ * framebuffer (vmwgfx_scrn.c vmw_sou_bo_clip, :1176-1190, the clip callback
+ * of vmw_kms_sou_do_bo_dirty), one fence for all. vmw_port_present is the
+ * one-clip case: srcOrigin (0,0) at (dst_x, dst_y). */
+struct present_args {
+    struct vmw_port *port; struct drm_file *file_priv; const struct vmw_port_present *pr;
+    const struct vmw_port_rect *rects; unsigned count;
+    struct drm_gem_object *held;   /* fx-gpuhist round 25: the held object instead of pr->handle */
+};
 static int do_present(void *a)
 {
     struct present_args *p = a;
@@ -638,9 +648,15 @@ static int do_present(void *a)
     uint32_t sw = vmw_read(dev_priv, SVGA_REG_WIDTH), sh = vmw_read(dev_priv, SVGA_REG_HEIGHT);
     uint32_t bpp = vmw_read(dev_priv, SVGA_REG_BITS_PER_PIXEL);
     uint32_t depth = bpp == 32 ? 24 : vmw_read(dev_priv, SVGA_REG_DEPTH);
-    if (bpp != pr->cpp * 8 || (u64)(uint32_t)pr->dst_x + pr->width > sw || (u64)(uint32_t)pr->dst_y + pr->height > sh)
-        return -EINVAL;
-    e = vmw_user_bo_lookup(p->file_priv, pr->handle, &vbo);
+    if (bpp != pr->cpp * 8) return -EINVAL;
+    for (unsigned i = 0; i < p->count; i++) {
+        const struct vmw_port_rect *r = &p->rects[i];
+        if ((u64)(uint32_t)r->dst_x + r->width > sw || (u64)(uint32_t)r->dst_y + r->height > sh) return -EINVAL;
+    }
+    /* Round 25: a held object takes the call's own reference
+     * (vmw_user_bo_ref, vmwgfx_drv.h:1576), as the lookup's. */
+    if (p->held) vbo = vmw_user_bo_ref(gem_to_vmw_bo(p->held));
+    else e = vmw_user_bo_lookup(p->file_priv, pr->handle, &vbo);
     if (!e) {
         u64 last = (u64)pr->offset + (u64)pr->pitch * (pr->height - 1) + (u64)pr->width * pr->cpp;
         if (last > vbo->base.base.size) e = -EINVAL;
@@ -668,18 +684,21 @@ static int do_present(void *a)
         struct {
             uint32_t header;
             SVGAFifoCmdBlitGMRFBToScreen body;
-        } *blit = VMW_CMD_RESERVE(dev_priv, sizeof(*blit));
+        } *blit = VMW_CMD_RESERVE(dev_priv, sizeof(*blit) * p->count);
         if (!blit) e = -ENOMEM;
         else {
-            blit->header = SVGA_CMD_BLIT_GMRFB_TO_SCREEN;
-            blit->body.destScreenId = 0;
-            blit->body.srcOrigin.x = 0;
-            blit->body.srcOrigin.y = 0;
-            blit->body.destRect.left = pr->dst_x;
-            blit->body.destRect.top = pr->dst_y;
-            blit->body.destRect.right = pr->dst_x + (int32_t)pr->width;
-            blit->body.destRect.bottom = pr->dst_y + (int32_t)pr->height;
-            vmw_cmd_commit(dev_priv, sizeof(*blit));
+            for (unsigned i = 0; i < p->count; i++) {
+                const struct vmw_port_rect *r = &p->rects[i];
+                blit[i].header = SVGA_CMD_BLIT_GMRFB_TO_SCREEN;
+                blit[i].body.destScreenId = 0;
+                blit[i].body.srcOrigin.x = (int32_t)r->src_x;
+                blit[i].body.srcOrigin.y = (int32_t)r->src_y;
+                blit[i].body.destRect.left = r->dst_x;
+                blit[i].body.destRect.top = r->dst_y;
+                blit[i].body.destRect.right = r->dst_x + (int32_t)r->width;
+                blit[i].body.destRect.bottom = r->dst_y + (int32_t)r->height;
+            }
+            vmw_cmd_commit(dev_priv, sizeof(*blit) * p->count);
         }
     }
     if (prepared) {
@@ -697,18 +716,116 @@ static int do_present(void *a)
     return e;
 }
 
-int vmw_port_present(struct linuxdrm_file *file, const struct vmw_port_present *pr)
+static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *held, const struct vmw_port_present *pr,
+                         const struct vmw_port_rect *rects, unsigned count)
 {
     if (!file || !pr || !pr->width || !pr->height || (pr->cpp != 2 && pr->cpp != 4) ||
-        (u64)pr->pitch < (u64)pr->width * pr->cpp || pr->dst_x < 0 || pr->dst_y < 0 ||
-        pr->width > 0x7fffffffu - (uint32_t)pr->dst_x || pr->height > 0x7fffffffu - (uint32_t)pr->dst_y)
+        (u64)pr->pitch < (u64)pr->width * pr->cpp || !count || count > VMW_PORT_PRESENT_RECTS || !rects)
         return -EINVAL;
+    for (unsigned i = 0; i < count; i++) {
+        const struct vmw_port_rect *r = &rects[i];
+        if (!r->width || !r->height || r->dst_x < 0 || r->dst_y < 0 ||
+            r->width > 0x7fffffffu - (uint32_t)r->dst_x || r->height > 0x7fffffffu - (uint32_t)r->dst_y ||
+            r->src_x > pr->width || r->width > pr->width - r->src_x ||
+            r->src_y > pr->height || r->height > pr->height - r->src_y)
+            return -EINVAL;
+    }
     struct vmw_port *port = ciuki_vmw_port;
     if (port && (port->lost || (port->dev && linuxdrm_quarantined(port->dev)))) return -EIO;
     struct drm_file *file_priv = port_file(port, file);
     if (!file_priv) return -EINVAL;
-    struct present_args p = { port, file_priv, pr };
+    struct present_args p = { port, file_priv, pr, rects, count, held };
     return port_call(port, do_present, &p);
+}
+
+/* fx-gpuhist round 26 (lead decision 2): a frame the owner converts with the CPU instead of blitting by the device.
+ * vmw_port_frame_prep: the object's rows inside it (as do_present), then the grab of vmw_user_bo_synccpu_grab
+ * (vmwgfx_bo.c v6.1.100 l.544-577: ttm_bo_reserve, ttm_bo_wait(bo, true, nonblock), unreserve) without a writers'
+ * count, since the CPU only reads: idle for a CPU read, inside the port's containment (port_call), the wait bounded by
+ * the layer as every untimed wait. vmw_port_update: the CPU wrote the screen, so the device is told as the legacy
+ * display path's dirty callback does, one SVGA_CMD_UPDATE per rectangle (vmwgfx_ldu.c vmw_kms_ldu_do_bo_dirty,
+ * l.567-593), fenced and waited for like do_present. */
+struct frame_prep {
+    struct vmw_port *port; struct drm_file *file_priv; const struct vmw_port_present *pr; struct drm_gem_object *held;
+};
+static int do_frame_prep(void *a)
+{
+    struct frame_prep *p = a;
+    struct vmw_buffer_object *vbo = NULL;
+    int e = 0;
+    if (p->held) vbo = vmw_user_bo_ref(gem_to_vmw_bo(p->held));
+    else e = vmw_user_bo_lookup(p->file_priv, p->pr->handle, &vbo);
+    if (e) return e;
+    u64 last = (u64)p->pr->offset + (u64)p->pr->pitch * (p->pr->height - 1) + (u64)p->pr->width * p->pr->cpp;
+    if (last > vbo->base.base.size) e = -EINVAL;
+    if (!e) e = ttm_bo_reserve(&vbo->base, false, false, NULL);
+    if (!e) {
+        e = ttm_bo_wait(&vbo->base, false, false);
+        ttm_bo_unreserve(&vbo->base);
+    }
+    vmw_user_bo_unref(&vbo);
+    return e;
+}
+
+int vmw_port_frame_prep(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct vmw_port_present *pr)
+{
+    if (!file || !pr || !pr->width || !pr->height || (pr->cpp != 2 && pr->cpp != 4) ||
+        (u64)pr->pitch < (u64)pr->width * pr->cpp) return -EINVAL;
+    struct vmw_port *port = ciuki_vmw_port;
+    if (port && (port->lost || (port->dev && linuxdrm_quarantined(port->dev)))) return -EIO;
+    struct drm_file *file_priv = port_file(port, file);
+    if (!file_priv) return -EINVAL;
+    struct frame_prep p = { port, file_priv, pr, frame };
+    return port_call(port, do_frame_prep, &p);
+}
+
+struct update_args { struct vmw_port *port; const struct vmw_port_rect *rects; unsigned count; };
+static int do_update(void *a)
+{
+    struct update_args *u = a;
+    struct vmw_private *dev_priv = u->port->dev_priv;
+    struct vmw_fence_obj *fence = NULL;
+    struct { uint32_t header; SVGAFifoCmdUpdate body; } *cmd;
+    if (!dev_priv->fifo_mem && !(dev_priv->capabilities & SVGA_CAP_COMMAND_BUFFERS)) return -EOPNOTSUPP;
+    cmd = VMW_CMD_RESERVE(dev_priv, sizeof(*cmd) * u->count);
+    if (!cmd) return -ENOMEM;
+    memset(cmd, 0, sizeof(*cmd) * u->count);
+    for (unsigned i = 0; i < u->count; i++) {
+        cmd[i].header = SVGA_CMD_UPDATE;
+        cmd[i].body.x = (uint32_t)u->rects[i].dst_x;
+        cmd[i].body.y = (uint32_t)u->rects[i].dst_y;
+        cmd[i].body.width = u->rects[i].width;
+        cmd[i].body.height = u->rects[i].height;
+    }
+    vmw_cmd_commit(dev_priv, sizeof(*cmd) * u->count);
+    int e = vmw_execbuf_fence_commands(NULL, dev_priv, &fence, NULL);
+    if (!e && fence) e = vmw_fence_obj_wait(fence, false, false, VMW_FENCE_WAIT_TIMEOUT);
+    if (fence) vmw_fence_obj_unreference(&fence);
+    return e;
+}
+
+int vmw_port_update(struct vmw_port *port, const struct vmw_port_rect *rects, unsigned count)
+{
+    if (!port || !rects || !count || count > VMW_PORT_PRESENT_RECTS) return -EINVAL;
+    if (port->lost || (port->dev && linuxdrm_quarantined(port->dev))) return -EIO;
+    for (unsigned i = 0; i < count; i++)
+        if (!rects[i].width || !rects[i].height || rects[i].dst_x < 0 || rects[i].dst_y < 0) return -EINVAL;
+    struct update_args u = { port, rects, count };
+    return port_call(port, do_update, &u);
+}
+
+int vmw_port_present(struct linuxdrm_file *file, const struct vmw_port_present *pr)
+{
+    if (!pr || pr->dst_x < 0 || pr->dst_y < 0) return -EINVAL;
+    const struct vmw_port_rect whole = { 0, 0, pr->dst_x, pr->dst_y, pr->width, pr->height };
+    return present_rects(file, NULL, pr, &whole, 1);
+}
+
+int vmw_port_present_rects(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct vmw_port_present *plane,
+                           const struct vmw_port_rect *rects, unsigned count)
+{
+    if (!frame) return -EINVAL;   /* round 25: the held object only */
+    return present_rects(file, frame, plane, rects, count);
 }
 
 #ifdef CIUKI_VMW_HOST_TEST

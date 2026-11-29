@@ -412,9 +412,12 @@ class RenderTests(unittest.TestCase):
             'unichrome': 'R3D_UNQUALIFIED',
             'vmwaresvga': 'R3D_UNQUALIFIED',
             'i740': 'R3D_NOT_IMPLEMENTED',
-            'riva128': 'R3D_NOT_IMPLEMENTED',
+            # fx-gpuhist rounds 24-28: the Riva 128 (NV3) and ViRGE register their
+            # historical DRI owners' backends, still unqualified.
+            'riva128': 'R3D_UNQUALIFIED',
             'nv2d': 'R3D_UNQUALIFIED',
             'trident': 'R3D_NOT_IMPLEMENTED',
+            's3virge': 'R3D_UNQUALIFIED',
         }
         expected=set(status)
         # Static Mesa family registry (sdk/mesa/drivers.c): nomination requires

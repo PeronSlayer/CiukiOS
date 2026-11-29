@@ -396,9 +396,14 @@ static int catalogue(struct savage_ddx *d,unsigned bpp)
     }
     d->catalogue_bpp=bpp;return 0;
 }
-static int timing_valid(const struct savage_ddx *d, const DisplayModeRec *m, unsigned bpp)
+/* fx-gpuhist round 27 (lead decision 5): `bpp` of this interface is the X depth where it differs, 15 for the RGB 5-5-5
+ * format xf86-video-savage 2.3.9 offers (savage_driver.c SavagePreInit: depth 15 at requiredBpp 16; SavageModeInit
+ * CR67 = 0x20/0x30 "15bpp"; savage_xaa.c PlaneMask 0x7FFF): 16 bits per pixel in memory. */
+static unsigned storage_bits(unsigned bpp) { return bpp==15 ? 16u : bpp; }
+static int timing_valid(const struct savage_ddx *d, const DisplayModeRec *m, unsigned depth)
 {
-    if (!d || !m || (bpp!=8 && bpp!=16 && bpp!=32) ||
+    unsigned bpp=storage_bits(depth);
+    if (!d || !m || (depth!=8 && depth!=15 && depth!=16 && depth!=32) ||
         m->Clock<10000 || m->Clock>250000 || m->HDisplay<256 || m->HDisplay>2048 ||
         m->VDisplay<200 || m->VDisplay>2048 || m->HTotal<m->HDisplay || m->HTotal>4096 ||
         m->VTotal<m->VDisplay || m->VTotal>4096 || m->CrtcHDisplay!=m->HDisplay ||
@@ -423,17 +428,18 @@ int savage_ddx_valid_mode(struct savage_ddx *d, const struct savage_ddx_mode *m,
     DisplayModeRec mode=*m;
     return SavageValidMode(&d->screen,&mode,FALSE,0)==MODE_OK ? 0 : -95;
 }
-static void set_format(struct savage_ddx *d, unsigned bpp)
+static void set_format(struct savage_ddx *d, unsigned depth)
 {
+    unsigned bpp=storage_bits(depth);
     d->screen.bitsPerPixel=(int)bpp;
-    d->screen.depth=bpp==32 ? 24 : (int)bpp;
+    d->screen.depth=depth==32 ? 24 : (int)depth;   /* round 27: depth 15 stays 15 (SavageModeInit, XAA, cursor) */
     d->screen.virtualX=d->screen.displayWidth=d->current.HDisplay;
     d->screen.virtualY=d->current.VDisplay;
     d->sav.primStreamBpp=(int)bpp;
     d->sav.Bpp=(int)bpp/8;
     d->sav.Bpl=d->current.HDisplay*(int)bpp/8;
     d->sav.ScissB=d->current.VDisplay;
-    d->xaa.FullPlanemask=bpp==32 ? UINT32_MAX : (1u<<bpp)-1;
+    d->xaa.FullPlanemask=bpp==32 ? UINT32_MAX : (1u<<(unsigned)d->screen.depth)-1;   /* XAA: the depth's planes */
 }
 /* fx-q3cpu round 7: the DDX's register waits (SavageInitStatus), with
  * ShadowVirtual NULL so WaitQueue4/WaitIdle4/WaitIdleEmpty4 keep reading
@@ -481,7 +487,8 @@ int savage_ddx_screen_init(struct savage_ddx *d, const struct savage_ddx_mode *m
 int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
 {
     if (!d || d->state!=SAVAGE_DDX_READY || !m || m->HDisplay<1 || m->VDisplay<1 ||
-        m->HDisplay>2048 || m->VDisplay>2048 || (bpp!=8 && bpp!=16 && bpp!=32) || pitch<bpp/8u*(unsigned)m->HDisplay || pitch%(bpp/8u)) return -22;
+        m->HDisplay>2048 || m->VDisplay>2048 || (bpp!=8 && bpp!=15 && bpp!=16 && bpp!=32) ||
+        pitch<storage_bits(bpp)/8u*(unsigned)m->HDisplay || pitch%(storage_bits(bpp)/8u)) return -22;
     d->error=0;gpScrn=&d->screen;
     if (!SavageMapMem(&d->screen)) { d->state=SAVAGE_DDX_FAULT;return d->error?d->error:-5; }
     d->mapped=true;
@@ -489,7 +496,7 @@ int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsig
     d->current=*m;set_format(d,bpp);
     SavageDetectOutput(&d->screen);
     if(d->sav.DisplayType==MT_LCD)SavageGetPanelInfo(&d->screen);
-    d->screen.virtualX=d->screen.displayWidth=(int)(pitch/(bpp/8u));
+    d->screen.virtualX=d->screen.displayWidth=(int)(pitch/(storage_bits(bpp)/8u));
     d->sav.Bpl=(int)pitch;
     SavageSave(&d->screen);
     if (!d->error) {
@@ -511,7 +518,7 @@ int savage_ddx_switch_mode(struct savage_ddx *d, const struct savage_ddx_mode *m
     if (e) return e;
     d->error=0;gpScrn=&d->screen;
     DisplayModeRec previous=d->current;
-    unsigned previous_bpp=(unsigned)d->screen.bitsPerPixel;
+    unsigned previous_bpp=d->screen.depth==15 ? 15u : (unsigned)d->screen.bitsPerPixel;
     d->current=*m;
     set_format(d,bpp);
     if (!SavageSwitchMode(&d->screen,&d->current)) failed(d,-5);

@@ -10,6 +10,7 @@
 #include "../render3d.h"
 #include <ciuki/abi.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/kernel.h>
 
 struct client {
     struct render3d_service *service;
@@ -143,6 +144,127 @@ static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t
     }
     return 0;
 }
+/* fx-gpuhist round 24 (lead decision 4): the kernel's 2D screen-to-screen
+ * blit of one client plane onto the leased desktop, one copy per rectangle
+ * (rect[i] = {sx, sy in the plane, dx, dy on the desktop, width, height}).
+ * The register form is Glide3x h5 gglide.c grDRIBufferSwap's per-cliprect
+ * swap under DRI (srcBaseAddr/srcFormat once, then for each cliprect one
+ * packet-4 2D group srcXY, dstSize, dstXY, command = ROP 0xCC |
+ * SST_2D_SCRNTOSCRNBLIT | SST_2D_GO, 13-bit fields), the copy xf86-video-tdfx
+ * 1.5.0 tdfx_accel.c TDFXSubsequentScreenToScreenCopy programs. Glide's
+ * DRI back buffer is screen-sized, so its source equals the destination;
+ * a CiukiOS client plane has the window's size, so the source is the
+ * box's offset in the window (drm_window_rects). The destination context
+ * (clip0, dstBaseAddr, dstFormat) is set first; the transport restores
+ * every 2D register the DDX keeps (mesa_transport.c). The whole-surface
+ * present is the single rectangle at 0,0 clipped to the client's size. */
+static int blit_rects(struct client *c, uint32_t clip_w, uint32_t clip_h, uint32_t src, uint32_t src_format,
+                      const uint32_t (*rect)[6], unsigned count)
+{
+    uint32_t words[9u + 5u * R3D_WINDOW_BOXES], n = 0;
+    uint32_t format = c->config.color_bits == 32 ? 5u : 3u;
+    if (count > R3D_WINDOW_BOXES) return -22;
+    /* packet 1, 2D, increment: clip0min, clip0max, dstBaseAddr, dstFormat */
+    words[n++] = 1u | (0x02u << 3) | (1u << 14) | (1u << 15) | (4u << 16);
+    words[n++] = 0; words[n++] = clip_w | (clip_h << 16);
+    words[n++] = c->owner->scanout; words[n++] = c->owner->scanout_pitch | (format << 16);
+    words[n++] = 1u | (0x0du << 3) | (1u << 14) | (1u << 16); words[n++] = src;          /* srcBaseAddr */
+    words[n++] = 1u | (0x15u << 3) | (1u << 14) | (1u << 16); words[n++] = src_format;   /* srcFormat */
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        /* packet 4, 2D, base srcXY (0x17), mask srcXY | dstSize | dstXY | command */
+        words[n++] = 4u | (0x17u << 3) | (1u << 14) | (0x39u << 15);
+        words[n++] = (r[0] & 0x1fffu) | ((r[1] & 0x1fffu) << 16);
+        words[n++] = (r[4] & 0x1fffu) | ((r[5] & 0x1fffu) << 16);
+        words[n++] = (r[2] & 0x1fffu) | ((r[3] & 0x1fffu) << 16);
+        words[n++] = (0xccu << 24) | (1u << 8) | 1u;
+    }
+    /* No rectangle: the destination context alone, drained through the
+     * FIFO with the transport's NOPs (TDFXSyncFifo), is the idle proof. */
+    int e = c->owner->submit(c->owner->ctx, &c->config, words, n);
+    if (e && !refusal(e)) quarantine(c);
+    return e;
+}
+/* fx-gpuhist round 26 (lead decision 2): the 2D engine's screen-to-screen blit cannot convert 16-bit layouts, so a
+ * frame of the other layout than the desktop's is read by the CPU and converted onto the desktop (drm.h
+ * drm_convert_copy) instead of blitted. The owner's CPU view of its VRAM is its linear copy accessor (memory(), the
+ * one transfer() reads planes with, which takes the presenter section and refuses a busy FIFO); a frame is copied
+ * out in as few calls as the layout allows: the linear front buffer in spans of its pitch-spaced rows, Glide's
+ * tiled back buffer (tdfx_tile_address: 128 bytes x 32 rows per 4096-byte tile, a tile row contiguous) one tile row
+ * at a time and untiled in RAM, then drm_convert_copy reads that copy once and writes the desktop once; the desktop
+ * is never read. The wait for the engine is the existing idle proof: the destination context drained through the
+ * FIFO's NOPs (blit_rects with no box, as the no-box window present; xf86-video-tdfx 1.5.0 tdfx_accel.c
+ * TDFXSync, line 335: a 2D NOP, then the idle wait) before the first byte is read, the tdfx counterpart of the X
+ * server's sync before CPU access (xorg-server 1.7.7 exa/exa.c ExaDoPrepareAccess -> exaWaitSync). A stalled engine quarantines as
+ * the engine copy's would (blit_rects); a refusal of the lease, an allocation failure or a refused rectangle touches
+ * nothing and fails that request alone. */
+#define STAGE_SPAN 65536u
+static int stage_rows(struct client *c, uint32_t plane, uint32_t y0, uint32_t y1, uint8_t *out, uint32_t pitch)
+{
+    const struct tdfx_mesa_config *k = &c->config;
+    int e = 0;
+    if (plane == CIUKI_DRM_FRONT) {
+        /* the rows y0..y1 are pitch apart: one span, read in chunks */
+        uint32_t total = (y1 - y0 - 1u) * k->color_pitch + k->width * 2u;
+        for (uint32_t at = 0; !e && at < total;) {
+            uint32_t n = total - at < STAGE_SPAN ? total - at : STAGE_SPAN;
+            e = c->owner->memory(c->owner->ctx, k->front + y0 * k->color_pitch + at, out + at, n, 0);
+            at += n;
+        }
+        return e;
+    }
+    uint8_t *tile_row = allocate(c, (size_t)k->tile_stride * 4096u);
+    if (!tile_row) return -12;
+    for (uint32_t ty = y0 >> 5; !e && ty <= (y1 - 1u) >> 5; ty++) {
+        uint32_t bytes = k->tile_stride * 4096u, base = tdfx_tile_address(k->back, k->tile_stride, 0, ty << 5);
+        for (uint32_t at = 0; !e && at < bytes;) {
+            uint32_t n = bytes - at < STAGE_SPAN ? bytes - at : STAGE_SPAN;
+            e = c->owner->memory(c->owner->ctx, base + at, tile_row + at, n, 0);
+            at += n;
+        }
+        for (uint32_t y = ty << 5; !e && y < (ty + 1u) << 5; y++) {
+            if (y < y0 || y >= y1) continue;
+            for (uint32_t x = 0; x < k->width * 2u; x += 128u - (x & 127u)) {
+                uint32_t n = 128u - (x & 127u);
+                if (n > k->width * 2u - x) n = k->width * 2u - x;
+                memcpy(out + (y - y0) * pitch + x, tile_row + (x >> 7) * 4096u + (y & 31u) * 128u + (x & 127u), n);
+            }
+        }
+    }
+    deallocate(c, tile_row);
+    return e;
+}
+static int convert_rects(struct client *c, const struct fb_device *fb, unsigned mode, uint32_t plane,
+                         uint32_t src_format, const uint32_t (*rect)[6], unsigned count)
+{
+    const struct tdfx_mesa_config *k = &c->config;
+    uint32_t y0 = UINT32_MAX, y1 = 0, pitch = plane == CIUKI_DRM_FRONT ? k->color_pitch : k->width * 2u;
+    uint32_t moved[R3D_WINDOW_BOXES][6];
+    if (!count || count > R3D_WINDOW_BOXES) return -22;
+    for (unsigned i = 0; i < count; i++) {
+        if (rect[i][1] < y0) y0 = rect[i][1];
+        if (rect[i][1] + rect[i][5] > y1) y1 = rect[i][1] + rect[i][5];
+    }
+    if (y1 > k->height) return -22;
+    /* the engine is idle before the CPU reads (an engine that does not drain quarantines inside blit_rects) */
+    int e = blit_rects(c, fb->width, fb->height, plane == CIUKI_DRM_BACK ? k->back | (1u << 31) : k->front, src_format,
+                       rect, 0);
+    if (e) return e;
+    size_t bytes = (size_t)(y1 - y0 - 1u) * pitch + k->width * 2u;
+    uint8_t *stage = allocate(c, bytes);
+    if (!stage) return -12;
+    e = stage_rows(c, plane, y0, y1, stage, pitch);
+    if (e) { if (!refusal(e) && e != -22) quarantine(c); }
+    else {
+        for (unsigned i = 0; i < count; i++) {
+            memcpy(moved[i], rect[i], sizeof(moved[i]));
+            moved[i][1] -= y0;
+        }
+        e = drm_convert_copy(fb, stage, pitch, bytes, moved, count, mode);
+    }
+    deallocate(c, stage);
+    return e;
+}
 /* The swap already copied the back buffer to the client's front buffer
  * (grDRIBufferSwap); PRESENT copies that front buffer to the leased desktop
  * with the same 2D screen-to-screen blit, generated by the kernel. */
@@ -154,20 +276,40 @@ static int present(void *ctx, const struct fb_device *fb)
     if (e) return e;
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->color_bits || fb->width < k->width ||
         fb->height < k->height || !c->owner->scanout_pitch) return -13;
+    const uint32_t rect[1][6] = {{0, 0, 0, 0, k->width, k->height}};
+    unsigned mode = k->color_bits == 16 ? drm_frame_conversion(fb, false) : DRM_CONVERT_NONE;
+    if (mode) return convert_rects(c, fb, mode, CIUKI_DRM_FRONT, k->color_pitch | (3u << 16), rect, 1);
+    return blit_rects(c, k->width, k->height, k->front, k->color_pitch | ((k->color_bits == 32 ? 5u : 3u) << 16), rect, 1);
+}
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named private plane copied into the
+ * window's visible boxes on the desktop, clip0 the screen. FRONT is the
+ * linear front buffer the client's swap filled; BACK is Glide's tiled back
+ * buffer, the source grDRIBufferSwap names (srcBaseAddr | BIT(31) tiled,
+ * srcFormat = stride in tiles | (cpp + 1) << 16). The colour depth must be
+ * the desktop's. A refusal (-EINVAL, -EACCES) happens before the FIFO is
+ * lent and touches nothing; a failed submission quarantines as present. */
+static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct client *c = ctx;
+    const struct tdfx_mesa_config *k = &c->config;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -22;
+    if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -22;
+    int e = live(c);
+    if (e) return e;
+    if (fb->generation != c->owner->generation || fb->bpp != k->color_bits || !c->owner->scanout_pitch ||
+        fb->width > 0xfffu || fb->height > 0xfffu) return -13;
     uint32_t format = k->color_bits == 32 ? 5u : 3u;
-    const uint32_t blit[] = {
-        /* packet 1, 2D, increment: clip0min, clip0max, dstBaseAddr, dstFormat */
-        1u | (0x02u << 3) | (1u << 14) | (1u << 15) | (4u << 16), 0, k->width | (k->height << 16),
-        c->owner->scanout, c->owner->scanout_pitch | (format << 16),
-        1u | (0x0du << 3) | (1u << 14) | (1u << 16), k->front,                         /* srcBaseAddr */
-        1u | (0x15u << 3) | (1u << 14) | (1u << 16), k->color_pitch | (format << 16),  /* srcFormat */
-        1u | (0x17u << 3) | (1u << 14) | (1u << 16), 0,                                /* srcXY */
-        1u | (0x1au << 3) | (1u << 14) | (1u << 15) | (3u << 16),                      /* dstSize, dstXY, command */
-        k->width | (k->height << 16), 0, (0xccu << 24) | (1u << 8) | 1u,
-    };
-    e = c->owner->submit(c->owner->ctx, k, blit, sizeof(blit) / sizeof(*blit));
-    if (e && !refusal(e)) quarantine(c);
-    return e;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count = drm_window_rects(w, rect);
+    unsigned mode = k->color_bits == 16 ? drm_frame_conversion(fb, false) : DRM_CONVERT_NONE;
+    if (mode && count)   /* fx-gpuhist round 26: the conversion is the copy (no box: the idle proof below) */
+        return convert_rects(c, fb, mode, plane, plane == CIUKI_DRM_BACK ? k->tile_stride | (format << 16) :
+                                                  k->color_pitch | (format << 16), rect, count);
+    if (plane == CIUKI_DRM_BACK)
+        return blit_rects(c, fb->width, fb->height, k->back | (1u << 31), k->tile_stride | (format << 16), rect, count);
+    return blit_rects(c, fb->width, fb->height, k->front, k->color_pitch | (format << 16), rect, count);
 }
 const struct drm_driver tdfx_mesa_drm_driver = {CM_TDFX_DRIVER, open_device, close_device, control, transfer,
-                                                present, 0, 0,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+                                                present, 0, 0,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};

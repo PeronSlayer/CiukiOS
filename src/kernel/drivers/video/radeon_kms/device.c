@@ -81,7 +81,7 @@ static struct {
     u32 scanout_pitch;
     bool grant_next;                  /* the next opened file may open the scanout's name */
     struct drm_file *granted[8];      /* files whose whole-mode layout named the scanout */
-    u64 presents, presents_gpu, scanout_waits;
+    u64 presents, presents_gpu, scanout_waits, frame_preps;
     bool parked;                      /* round 5: the CP stopped between 3D sessions (r100_cp_disable) */
     bool lost;                        /* round 5: the owner lost the device (radeon_kms_lost) */
     struct linuxdrm_module module;
@@ -362,7 +362,14 @@ static int present_row(const struct radeon_kms_image *image, unsigned int y, voi
 
 static void *client_of(struct drm_file *file_priv);
 
-struct present_call_args { struct drm_file *file_priv; const struct radeon_kms_present *p; };
+/* fx-gpuhist round 24: rect[i] = {source x, y in the plane, destination x,
+ * y on the scanout, width, height}; radeon_kms_present is the one rectangle
+ * {0, 0, 0, 0, width, height}. */
+struct present_call_args {
+    struct drm_file *file_priv; const struct radeon_kms_present *p;
+    const unsigned int (*rect)[6]; unsigned int count;
+    struct drm_gem_object *held;   /* fx-gpuhist round 25: the held object instead of p->handle */
+};
 static int present_call(void *arg)
 {
     const struct present_call_args *a = arg;
@@ -371,8 +378,18 @@ static int present_call(void *arg)
     struct radeon_bo *rbo;
     int r;
     if ((p->cpp != 2 && p->cpp != 4) || !p->width || !p->height || p->width > 4096 || p->height > 4096 ||
-        p->pitch < p->width * p->cpp) return -EINVAL;
-    obj = drm_gem_object_lookup(a->file_priv, p->handle);
+        p->pitch < p->width * p->cpp || !a->count || a->count > RADEON_KMS_PRESENT_RECTS) return -EINVAL;
+    for (unsigned int i = 0; i < a->count; i++) {
+        const unsigned int *q = a->rect[i];
+        if (!q[4] || !q[5] || q[0] > p->width || q[4] > p->width - q[0] || q[1] > p->height ||
+            q[5] > p->height - q[1] || q[2] > 0xffffu || q[3] > 0xffffu) return -EINVAL;
+    }
+    if (a->held) {
+        obj = a->held;
+        drm_gem_object_get(obj);   /* the call's reference, as the lookup's */
+    } else {
+        obj = drm_gem_object_lookup(a->file_priv, p->handle);
+    }
     if (!obj) return -ENOENT;
     rbo = gem_to_radeon_bo(obj);
     if ((u64)p->offset + (u64)p->pitch * (p->height - 1) + (u64)p->width * p->cpp > radeon_bo_size(rbo) ||
@@ -388,7 +405,6 @@ static int present_call(void *arg)
         void *reg_window, *kptr = NULL;
         u8 *aperture = ciuki_radeon_kms_platform_windows(&aper_base, &aper_bytes, &reg_window, &reg_base);
         struct present_src src = {rbo, p->offset, p->pitch, p->width * p->cpp, NULL};
-        struct radeon_kms_image image = {p->width, p->height, p->cpp, p->pitch, present_row, &src};
         if (rbo->tbo.resource->mem_type == TTM_PL_VRAM) {
             u64 at = (u64)rbo->tbo.resource->start << PAGE_SHIFT;
             if (at + radeon_bo_size(rbo) > rbo->rdev->mc.visible_vram_size) r = -EINVAL;   /* not CPU-visible */
@@ -398,7 +414,16 @@ static int present_call(void *arg)
              * of just this object, linuxdrm_owner io_map). */
             else if (!(r = radeon_bo_kmap(rbo, &kptr))) src.vram = kptr;
         }
-        if (!r) r = ciuki_radeon_kms_platform_present(client_of(a->file_priv), &image);
+        /* One platform copy per rectangle: its rows from the rectangle's
+         * first pixel, to its destination (radeon_kms_image dst). */
+        for (unsigned int i = 0; !r && i < a->count; i++) {
+            const unsigned int *q = a->rect[i];
+            struct present_src part = src;
+            part.offset = p->offset + q[1] * p->pitch + q[0] * p->cpp;
+            part.row_bytes = q[4] * p->cpp;
+            struct radeon_kms_image image = {q[4], q[5], p->cpp, p->pitch, present_row, &part, q[2], q[3]};
+            r = ciuki_radeon_kms_platform_present(client_of(a->file_priv), &image);
+        }
         if (!r) dev.presents++;
         if (kptr) radeon_bo_kunmap(rbo);
         radeon_bo_unreserve(rbo);
@@ -407,13 +432,14 @@ static int present_call(void *arg)
     return r;
 }
 
-int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request)
+static int present_rects(struct linuxdrm_file *lf, struct drm_gem_object *held, const struct radeon_kms_present *request,
+                         const unsigned int (*rect)[6], unsigned int count)
 {
     struct radeon_device *rdev = dev.rdev;
     if (!dev.ld || !rdev) return -ENODEV;
     if (dev.quarantined) return -ENODEV;
-    if (!lf || !request) return -EINVAL;
-    struct present_call_args a = { linuxdrm_drm_file(lf), request };
+    if (!lf || !request || !rect) return -EINVAL;
+    struct present_call_args a = { linuxdrm_drm_file(lf), request, rect, count, held };
     if (!a.file_priv) return -EINVAL;
     unsigned int before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
     int r = linuxdrm_call(present_call, &a);
@@ -422,11 +448,81 @@ int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present
     return r;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): the CPU access of a frame the owner converts (kms_owner.c) instead of copying
+ * with present_call: the same admission as present_call (rows inside the object, a linear object that is not the
+ * scanout, a VRAM object the CPU can see) and the same bounded writers' wait (the upstream rule of a CPU access:
+ * radeon_gem_wait_idle_ioctl -> radeon_bo_wait, radeon_gem.c v6.1.100, and radeon_gem_busy for the lockup path:
+ * writers_wait), so a lockup takes the upstream reset. The caller then maps the object (drm_gem_ttm_vmap,
+ * radeon_gem.c l.287) and reads it. */
+struct frame_prep_args {
+    struct drm_file *file_priv; const struct radeon_kms_present *p; struct drm_gem_object *held;
+};
+static int frame_prep_call(void *arg)
+{
+    const struct frame_prep_args *a = arg;
+    const struct radeon_kms_present *p = a->p;
+    struct drm_gem_object *obj;
+    struct radeon_bo *rbo;
+    int r;
+    if ((p->cpp != 2 && p->cpp != 4) || !p->width || !p->height || p->width > 4096 || p->height > 4096 ||
+        p->pitch < p->width * p->cpp) return -EINVAL;
+    if (a->held) {
+        obj = a->held;
+        drm_gem_object_get(obj);
+    } else {
+        obj = drm_gem_object_lookup(a->file_priv, p->handle);
+    }
+    if (!obj) return -ENOENT;
+    rbo = gem_to_radeon_bo(obj);
+    if ((u64)p->offset + (u64)p->pitch * (p->height - 1) + (u64)p->width * p->cpp > radeon_bo_size(rbo) ||
+        (rbo->tiling_flags & (RADEON_TILING_MACRO | RADEON_TILING_MICRO | RADEON_TILING_MICRO_SQUARE)) ||
+        rbo == dev.scanout) {
+        drm_gem_object_put(obj);
+        return -EINVAL;
+    }
+    r = writers_wait(rbo);
+    if (!r && rbo->tbo.resource->mem_type == TTM_PL_VRAM &&
+        ((u64)rbo->tbo.resource->start << PAGE_SHIFT) + radeon_bo_size(rbo) > rbo->rdev->mc.visible_vram_size)
+        r = -EINVAL;   /* not CPU-visible */
+    if (!r) dev.frame_preps++;
+    drm_gem_object_put(obj);
+    return r;
+}
+
+int radeon_kms_frame_prep(struct linuxdrm_file *lf, struct drm_gem_object *frame, const struct radeon_kms_present *plane)
+{
+    struct radeon_device *rdev = dev.rdev;
+    if (!dev.ld || !rdev || dev.quarantined) return -ENODEV;
+    if (!lf || !plane) return -EINVAL;
+    struct frame_prep_args a = { linuxdrm_drm_file(lf), plane, frame };
+    if (!a.file_priv) return -EINVAL;
+    unsigned int before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
+    int r = linuxdrm_call(frame_prep_call, &a);
+    check_layer();
+    reset_policy(before, r);
+    return r;
+}
+
+int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request)
+{
+    if (!request) return -EINVAL;
+    const unsigned int whole[1][6] = {{0, 0, 0, 0, request->width, request->height}};
+    return present_rects(lf, NULL, request, whole, 1);
+}
+
+int radeon_kms_present_rects(struct linuxdrm_file *lf, struct drm_gem_object *frame, const struct radeon_kms_present *plane,
+                             const unsigned int (*rect)[6], unsigned int count)
+{
+    if (!frame) return -EINVAL;   /* round 25: the held object only */
+    return present_rects(lf, frame, plane, rect, count);
+}
+
 void radeon_kms_present_stats(struct radeon_kms_present_stats *out)
 {
     out->cpu = dev.presents;
     out->gpu = dev.presents_gpu;
     out->gpu_waits = dev.scanout_waits;
+    out->prepared = dev.frame_preps;
 }
 
 /* Round 7 (design 15.5): a CS that wrote the scanout object is waited for

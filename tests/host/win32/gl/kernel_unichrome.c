@@ -14,6 +14,8 @@ const struct fb_device *fbdev_get(void) { return &uc_framebuffer; }
 static const struct render3d_family family={.status=R3D_UNQUALIFIED,.backend=uc3d_backend};
 static const struct display_driver driver={.render3d=&family};
 const struct display_driver *display_driver_bound(void) { return &driver; }
+/* fx-gpuhist round 25: render3d_native.c brackets every owner call with the display-driver
+ * entry (KM10.3); test_gl.py links the shared identity binding (native_binding.c) with it. */
 int uc3d_owner_attach(struct render3d_service *s,const struct render3d_host *h,uint32_t generation)
 {
     if (!uc3d_backend()->qualified(&uc_device,generation)) return -ENODEV;

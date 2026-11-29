@@ -734,4 +734,5 @@ static int share(void *a, void *b)
 
 const struct cm_driver cm_radeon_driver = {CM_RADEON_DRIVER_ID, create, destroy, make_current, swap, finish, cost,
                                            cm_radeon_wire_control, share, 262144, .swap_interval=swap_interval, .wait_swap=wait_swap,
-                                           .flipped=flipped};
+                                           .flipped=flipped,
+                                           .window_present=1 /* fx-gpuhist round 24: the kernel's radeon2d/mesa_owner.c present_window */};

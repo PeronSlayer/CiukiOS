@@ -156,3 +156,13 @@ See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
 for the primary sources, host evidence boundary and mode/restore contract.
 The NV04–NV2x continuation above remains separate; its services share the
 same family module without changing this NV30 owner.
+
+## fx-gpuhist round 26: conversion inside the family's copy (nv2d classic)
+
+The classic owner's 2D owner runs X1R5G5B5 desktops but the client's 16-bit DRI2 buffers are R5G6B5 and `NV01_IMAGE_BLIT`
+copies pixels as stored. On such a desktop PRESENT, PRESENT_PLANE and PRESENT_WINDOW no longer blit: `nv_mesa_present_cpu`
+(`nv2d/mesa/device.c`) waits for the buffer with the original `GEM_CPU_PREP` (`nouveau_gem_ioctl_cpu_prep`, as
+xf86-video-nouveau 1.0.1 `nouveau_exa_prepare_access` -> `nouveau_bo_map` and the X server's `exaWaitSync` do), maps it
+whole (`nouveau_bo_map`, `ttm_bo_kmap`) and runs `drm_convert_copy` with the engine copy's rectangles; no push buffer
+reaches the server's channel. The window present's `-EACCES` for such a desktop is gone; a layout that is neither 5:6:5
+nor 5:5:5 is still refused. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.

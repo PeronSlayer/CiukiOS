@@ -14,12 +14,17 @@ struct gpuhist_pair {
     uint32_t value;
     uint32_t width;
 };
+struct gpuhist_trident_capture {
+    struct gpuhist_pair *pairs;
+    unsigned count;
+    unsigned capacity;
+    int error;
+};
 int gpuhist_s3v_triangle(unsigned width, unsigned height,
                          const struct gpuhist_vertex vertices[3],
                          uint32_t *words, unsigned capacity);
-/* The ordinary upstream triangle callback is empty. This reports the actual
- * number of writes from that callback; the test must not accept a debug or
- * quad primitive as evidence that it renders application triangles. */
+/* Call the application slot with no GL context: it must refuse without
+ * output. A debug/quad draw is never application triangle evidence. */
 int gpuhist_trident_triangle(struct gpuhist_pair *pairs, unsigned capacity);
 /* Explicitly the upstream hardcoded DrawTriangle experiment, not GL input. */
 int gpuhist_trident_debug_triangle(struct gpuhist_pair *pairs, unsigned capacity);

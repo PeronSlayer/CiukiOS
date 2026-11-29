@@ -367,8 +367,9 @@ static void cases(void)
     for (unsigned chip=0;chip<sizeof(chips)/sizeof(chips[0]);chip++)
     for (unsigned use_bios=0;use_bios<2;use_bios++)
     for (unsigned expanded=0;expanded<2;expanded++)
-    for (unsigned format=0;format<3;format++) {
-        unsigned bpp=(unsigned[]){8,16,32}[format];
+    for (unsigned format=0;format<4;format++) {
+        /* fx-gpuhist round 27: depth 15 (RGB 5-5-5 at 16 bits per pixel), as xf86-video-savage 2.3.9 offers it */
+        unsigned depth=(unsigned[]){8,15,16,32}[format],bpp=depth==15?16:depth;
         init_model(a,chips[chip],expanded);init_model(b,chips[chip],expanded);
         struct savage_ddx_config c=config(chips[chip]);
         struct savage_ddx_bios_mode bm[3];
@@ -383,16 +384,18 @@ static void cases(void)
         assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&sa,&d));
         assert(!reference_savage_ddx_open(ref,reference_savage_ddx_context_bytes(),&c,&sb,&r));
         struct savage_ddx_mode m=mode(0);
-        assert(!savage_ddx_screen_init(d,&m,bpp));
-        assert(!reference_savage_ddx_screen_init(r,&m,bpp));
+        assert(!savage_ddx_screen_init(d,&m,depth));
+        assert(!reference_savage_ddx_screen_init(r,&m,depth));
         equal(a,b);assert(savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
         assert(savage_ddx_pitch(d)==(uint32_t)((640*(bpp/8)+(savage_ddx_tiled(d)?127:31))&~(savage_ddx_tiled(d)?127u:31u)));
         unsigned px,py;assert(!savage_ddx_panel(d,&px,&py));assert(!px || (px==1024 && py==768));
         for(unsigned i=1;i<4;i++) {
             clear_trace(a);clear_trace(b);m=mode(i%3);
-            assert(!savage_ddx_switch_mode(d,&m,bpp));assert(!reference_savage_ddx_switch_mode(r,&m,bpp));
+            assert(!savage_ddx_switch_mode(d,&m,depth));assert(!reference_savage_ddx_switch_mode(r,&m,depth));
             equal(a,b);assert(a->delay<=80100); /* Two upstream 40ms resets plus PLL latch. */
-            assert((a->cr[0][0x67]&0xf0)==(bpp==32?0xd0:bpp==8?0:((chips[chip]>=0x8c10 && chips[chip]<=0x8c2f)?0x50:0x40)));
+            /* SavageModeInit CR67: 15bpp 0x20 (0x30 on the mobile series, 2 pixels/clock), 16bpp 0x40/0x50 */
+            const bool mobile=chips[chip]>=0x8c10 && chips[chip]<=0x8c2f;
+            assert((a->cr[0][0x67]&0xf0)==(depth==32?0xd0:depth==8?0:depth==15?(mobile?0x30:0x20):(mobile?0x50:0x40)));
         }
         primitives(d,r,a,b,bpp);
         clear_trace(a);clear_trace(b);

@@ -425,6 +425,7 @@ int i915_port_pread(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, u
  * untiled object needs no fence (i915_vma_pin_fence returns 0). */
 struct present_args {
     struct linuxdrm_file *f;
+    struct drm_gem_object *held;   /* fx-gpuhist round 25: a held object instead of the handle */
     u32 handle, pitch, row, rows, to_pitch;
     u64 offset, to;
     const struct linuxdrm_user *user;
@@ -433,8 +434,9 @@ static int present_fn(void *arg)
 {
     struct present_args *a = arg;
     struct i915_port *p = ciuki_i915_current;
-    struct drm_file *file = linuxdrm_drm_file(a->f);
-    struct drm_i915_gem_object *obj = file ? i915_gem_object_lookup(file, a->handle) : NULL;
+    struct drm_file *file = a->held ? NULL : linuxdrm_drm_file(a->f);
+    struct drm_i915_gem_object *obj = a->held ? i915_gem_object_get(to_intel_bo(a->held)) :
+                                      file ? i915_gem_object_lookup(file, a->handle) : NULL;
     if (!obj) return -ENOENT;
     u64 span = (u64)(a->rows - 1) * a->pitch + a->row;
     struct i915_gem_ww_ctx ww;
@@ -497,6 +499,16 @@ int i915_port_present_gtt(struct linuxdrm_file *f, uint32_t handle, uint64_t off
     struct i915_port *p = ciuki_i915_current;
     if (!f || !user || !row || !rows || row > pitch) return -EINVAL;
     struct present_args a = { .f = f, .handle = handle, .pitch = pitch, .row = row, .rows = rows,
+                              .to_pitch = to_pitch, .offset = offset, .to = to, .user = user };
+    return run(p, present_fn, &a);
+}
+int i915_port_present_gtt_object(struct linuxdrm_file *f, struct drm_gem_object *obj, uint64_t offset, uint32_t pitch,
+                                 uint32_t row, uint32_t rows, uint64_t to, uint32_t to_pitch,
+                                 const struct linuxdrm_user *user)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!f || !obj || !user || !row || !rows || row > pitch) return -EINVAL;
+    struct present_args a = { .f = f, .held = obj, .pitch = pitch, .row = row, .rows = rows,
                               .to_pitch = to_pitch, .offset = offset, .to = to, .user = user };
     return run(p, present_fn, &a);
 }

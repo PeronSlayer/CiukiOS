@@ -411,7 +411,12 @@ def host_tier():
     run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c", "-o", vram])
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
-    backend_objects = [backend, glue, vram]
+    # fx-gpuhist round 26 (lead decision 2): the shared DRM framework's converted copy (drm_convert_copy,
+    # drm_frame_conversion, the pure pixel functions) is the kernel's own drm.c, its other functions collected away.
+    drm = hdir / "drm.o"
+    run(["clang", *kernel_host, "-std=c17", "-ffunction-sections", "-fdata-sections", "-c",
+         ROOT / "src/kernel/drivers/video/drm/drm.c", "-o", drm])
+    backend_objects = [backend, glue, vram, drm]
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):
@@ -435,7 +440,7 @@ def host_tier():
                      f'return {target}(); }}')
     stubs.write_text("\n".join(lines) + "\n")
     binary = hdir / "radeon_kms_cp_test"
-    run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
+    run(["clang", *link_flags(common), "-Wl,--gc-sections", "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
          *objects, *backend_objects, *lobjs, "-lm", "-o", binary])
     run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=ENV)
     print(f"host tier (-m32, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "

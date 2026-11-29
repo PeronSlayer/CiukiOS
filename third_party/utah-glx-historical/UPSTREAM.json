@@ -1,0 +1,94 @@
+{
+  "name": "Utah-GLX historical NVIDIA Riva 128 (NV03) GLX driver",
+  "date_acquired": "2026-11-27",
+  "archives": [
+    {
+      "id": "debian-cvs-20010702",
+      "file": "utah-glx_0.0-cvs-20010702.orig.tar.gz",
+      "url": "https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz",
+      "sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "md5": "3858a5ff24747b7986644542d36795ce",
+      "md5_source": "Files: list of utah-glx_0.0-cvs-20010702-3.dsc (OpenPGP clear-signed by the Debian maintainer)",
+      "size": 3266593,
+      "kind": "Debian orig tarball of an upstream Utah-GLX CVS snapshot taken 2001-07-02",
+      "root": "utah-glx-0.0-cvs-20010702/",
+      "contains": "complete tree: servGL (serverglx, hwglx/nv, hwglx/common), the matching Mesa 3.2 core (mesa/), xc-headers (XFree86 3.3.x server header subset), libGL, libGLU, libglut",
+      "role": "primary source of the NV03 port: driver, server GLX layer and matching Mesa core in one tree"
+    },
+    {
+      "id": "debian-diff",
+      "file": "utah-glx_0.0-cvs-20010702-3.diff.gz",
+      "url": "https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702-3.diff.gz",
+      "sha256": "fa67cb6189d77a67073f734a739324ad74bced340850e4b3fda8eaba6b79fcc2",
+      "md5": "9e42ff4588210e7c9ce57f7b70643c79",
+      "size": 6646,
+      "kind": "Debian packaging diff (debian/ directory, Make.options.in, Makefile.in, configure.in, libGLU/Makefile.in, mesa/include/GL/gl.h); not applied to the exposed files",
+      "role": "provenance only"
+    },
+    {
+      "id": "debian-dsc",
+      "file": "utah-glx_0.0-cvs-20010702-3.dsc",
+      "url": "https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702-3.dsc",
+      "sha256": "52be25f2fb9ea1feefbae2d1f77ffd37c0990c15b0af4371c46316af1617b35f",
+      "md5": "47684376e34e3fe01163de009475c957",
+      "size": 777,
+      "kind": "Debian source control file carrying the orig/diff MD5 values",
+      "role": "provenance only"
+    },
+    {
+      "id": "levent-20030220",
+      "file": "utah-glx-src-levent-20030220.tar.gz",
+      "url": "https://sourceforge.net/projects/utah-glx/files/Utah-GLX/levent-20030220/utah-glx-src-levent-20030220.tar.gz/download",
+      "sha256": "d69e85ae97714e2a1f13383c6631496e630aaa5e7f62dee684e2fa8dcd76e9bd",
+      "md5": "64b8235ff03f87c03e3c7becaf748091",
+      "size": 1053013,
+      "kind": "last upstream snapshot of the project's own XFree86 4.x fork (glx-xf4, CVS tag levent-20030220)",
+      "root": "glx-xf4/",
+      "contains": "servGL and xc-headers (XFree86 4.1.0 subset) without a Mesa core; Mesa comes from a separate tree",
+      "role": "newer upstream nv driver generation (adds riva_tex.h and reworked per-screen state); kept for comparison and for a later X4 server binding"
+    }
+  ],
+  "not_vendored": [
+    {
+      "id": "nv-works-20020210",
+      "url": "https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/utah-glx-nvworks-src.tar.gz/download",
+      "sha256": "d66d38001250f8cb301adcd1e1dea654140a5d4f7c512785e3be1696eda1390c",
+      "size": 887150,
+      "reason": "intermediate xf4 snapshot (2002-02-10) of the same nv files; the two vendored archives bracket it"
+    }
+  ],
+  "nv03_evidence": "riva_glx.c, riva_ctx.c and riva_tex.c of both archives branch on Architecture == NV_ARCH_03 (Riva 128/128ZX) next to the NV04/NV05 paths, and riva_prim.c defines separate NV03 entry points (RivaTriangle3D03, RivaLine3D03, RivaPoints3D03); README line: Support for nVidia's Riva 128, Riva TNT and Riva TNT2 and GeForce chipsets.",
+  "licence": "per-file notices; see NOTICE.txt",
+  "exposed": "upstream/<id>/ holds byte-identical members (nv driver, hwglx/common, serverglx for the Debian tree, notices); the rest stays inside the archives",
+  "external_archives": [
+    {
+      "id": "xfree86-4.1.0-debian-orig",
+      "url": "https://archive.debian.org/debian/pool/main/x/xfree86/xfree86_4.1.0.orig.tar.gz",
+      "sha256": "3865b12c34fcf72577f2b58ab8d7b85907427b2ddb39a0bb9e97250810187777",
+      "size": 54433247,
+      "kind": "Debian orig wrapper of the upstream XFree86 4.1.0 source release (member upstream/archives/xfree86-4.1.0.tar.gz, dated 2001-06-23)",
+      "inner_member": "xfree86-4.1.0/upstream/archives/xfree86-4.1.0.tar.gz",
+      "inner_size": 55023248,
+      "vendored": "three exposed members only (the archive is not vendored: 54 MB)",
+      "members": {
+        "riva_hw.c": {
+          "path": "xc/programs/Xserver/hw/xfree86/drivers/nv/riva_hw.c",
+          "cvs": "v1.12 2001/02/21 00:42:57 mvojkovi",
+          "sha256": "4cfe7022c2b871aab2cc52a3c955e3374dd129a2e4d1dca9e637b7aa7d4c7ca4"
+        },
+        "riva_hw.h": {
+          "path": "xc/programs/Xserver/hw/xfree86/drivers/nv/riva_hw.h",
+          "cvs": "v1.9 2001/02/15 11:03:58 alanh",
+          "sha256": "be4158d61538d6a24cb7529f9f782006853dfe23a2f2042419e944eab6e1c7b7"
+        },
+        "riva_tbl.h": {
+          "path": "xc/programs/Xserver/hw/xfree86/drivers/nv/riva_tbl.h",
+          "cvs": "v1.6 2000/08/11 05:04:08 mvojkovi",
+          "sha256": "9a3b3dbe59795fd77a3a8da0b839a0b8e0406a34ecc6c6bc335fd30e429e4376"
+        }
+      },
+      "role": "the NVIDIA hardware layer the Utah nv driver links against (RivaGetConfig, nv3SetSurfaces3D, Tri03 object setup, fixed PRAMIN/PGRAPH state with the 3D objects); absent from both Utah archives; licence: the NVIDIA royalty-free grant in the file header",
+      "date_acquired": "2026-11-27"
+    }
+  ]
+}

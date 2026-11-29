@@ -1,0 +1,12 @@
+X11 client headers (xorgproto 2024.1, libX11 1.8.12).
+
+Twelve headers of the X.Org release tarballs, kept byte for byte, with the
+licence files of their packages (COPYING-x11proto of xorgproto, COPYING of
+libX11). The headers carry the Open Group / DEC / X Consortium permissive
+notices stated at the top of each file; the package licence files list every
+notice that applies to the packages.
+
+Copyright holders named in the retained files include The Open Group, Digital
+Equipment Corporation and the X Consortium. They are used here only to build
+the Utah-GLX client module of the NVIDIA Riva 128 (see
+third_party/utah-glx-historical); no X11 library code is linked.

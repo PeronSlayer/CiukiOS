@@ -306,6 +306,12 @@ int radeon_mesa_present(struct radeon_mesa *m,uint32_t offset,uint32_t pitch) {
     int e=m->h.queue(m->h.ctx,words,3,NULL,0);
     return e?e:m->h.ages(m->h.ctx,scratch,0,0);
 }
+/* fx-gpuhist round 24: PRESENT_WINDOW's per-box swap, modelled as the full-screen one (the packets are
+ * radeon_window_present_test.c's); no box submits nothing. */
+int radeon_mesa_present_rects(struct radeon_mesa *m,uint32_t offset,uint32_t pitch,uint32_t plane,const uint32_t (*rect)[6],unsigned count) {
+    (void)plane;(void)rect;
+    return count?radeon_mesa_present(m,offset,pitch):0;
+}
 void radeon_mesa_get_stats(const struct radeon_mesa *m,struct radeon_mesa_stats *s) { (void)m;memset(s,0,sizeof(*s)); }
 /* fx-legacydrm round 5 (L.10): the verifier's flip state as a flag the
  * flip scenario sets (the module's packets are mesa_radeon_test.c's); the

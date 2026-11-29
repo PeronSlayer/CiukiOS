@@ -294,6 +294,99 @@ int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch,
         (uint64_t)pitch < (uint64_t)width * cpp) return -EINVAL;
     return registered->present_bo(registered->ctx, file, &r, &lease);
 }
+int rkb_window_layout(unsigned width, unsigned height, struct rkb_info *out)
+{
+    service.window_open = true;
+    int r = rkb_layout(0, width, height, engine.fb.bpp, 24, out);
+    service.window_open = false;
+    return r;
+}
+/* fx-gpuhist round 25 (lead decision 2): the adapter's record holds the
+ * object (adapter.c ld_present_bo: linuxdrm_bo_hold) and present_window_bo
+ * copies from it; rkb_present_window holds and drops it around the call,
+ * rkb_hold/rkb_put/rkb_present_window_frame let a test close the handle in
+ * between. */
+int rkb_hold(void *file, unsigned handle, void **frame)
+{
+    struct drm_gem_object *obj = NULL;
+    int e = linuxdrm_bo_hold(file, handle, &obj);
+    *frame = obj;
+    return e;
+}
+void rkb_put(void *file, void *frame) { linuxdrm_bo_put(file, frame); }
+unsigned rkb_holds(void)
+{
+    struct linuxdrm_stats st;
+    linuxdrm_get_stats(NULL, &st);
+    return st.bo_holds_ciuki;
+}
+int rkb_present_window_frame(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                             unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count)
+{
+    const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {.width = width, .height = height, .color_bits = cpp * 8u};
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    return registered->present_window_bo(registered->ctx, file, frame, &r, &lease, &engine.fb,
+                                         (const uint32_t (*)[6])rect, count);
+}
+int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                       unsigned cpp, const unsigned (*rect)[6], unsigned count)
+{
+    void *frame;
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    int e = rkb_hold(file, handle, &frame);
+    if (e) return e;
+    e = rkb_present_window_frame(file, frame, handle, offset, pitch, width, height, cpp, rect, count);
+    rkb_put(file, frame);
+    return e;
+}
+void rkb_set_format(unsigned bpp, unsigned pitch, unsigned green_size)
+{
+    engine.fb.bpp = (uint8_t)bpp;
+    engine.fb.pitch = pitch;
+    engine.fb.green_size = (uint8_t)green_size;
+    engine.fb.red_size = 5; engine.fb.blue_size = 5; engine.fb.blue_pos = 0; engine.fb.green_pos = 5;
+    engine.fb.red_pos = green_size == 6 ? 11 : 10;
+}
+unsigned rkb_frame_mode(void) { return drm_frame_conversion(&engine.fb, false); }
+unsigned rkb_pixel_0565_to_1555(unsigned pixel) { return drm_pixel_0565_to_1555((uint16_t)pixel); }
+int rkb_present_window_convert(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                               unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count, unsigned mode)
+{
+    const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {.width = width, .height = height, .color_bits = cpp * 8u};
+    if (!registered || !registered->present_window_convert) return -ENOTTY;
+    return registered->present_window_convert(registered->ctx, file, frame, &r, &lease, &engine.fb,
+                                              (const uint32_t (*)[6])rect, count, mode);
+}
+/* fx-gpuhist round 26 (lead decision 2): the adapter's linuxdrm_ciuki_convert_frame (linuxdrm/adapter.c) for this host
+ * link, which carries the layer library and the framework (drm.c) but not the adapter (kms_owner.c registers with the
+ * glue's own linuxdrm_ciuki_register): the same steps and bounds on the layer's real view of the object, then the
+ * real drm_convert_copy. tests/host/linuxdrm_adapter_test.c tests the adapter's own. */
+int linuxdrm_ciuki_convert_frame(struct linuxdrm_file *f, struct drm_gem_object *frame, const struct ciuki_drm_present *r,
+                                 const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count, unsigned mode)
+{
+    if (!f || !r || !fb || !rect || !count || count > R3D_WINDOW_BOXES || r->cpp != 2 || !r->width || !r->height) return -EINVAL;
+    /* each rectangle lies inside the record's plane (the destination is drm_convert_copy's check) */
+    for (unsigned i = 0; i < count; i++)
+        if (!rect[i][4] || !rect[i][5] || (uint64_t)rect[i][0] + rect[i][4] > r->width ||
+            (uint64_t)rect[i][1] + rect[i][5] > r->height) return -EINVAL;
+    struct linuxdrm_bo_view view;
+    int e = frame ? linuxdrm_bo_vmap_object(f, frame, &view) : linuxdrm_bo_vmap(f, r->handle, &view);
+    if (e) return e;
+    uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
+    e = last > view.bytes ? -EINVAL :
+        drm_convert_copy(fb, (const volatile uint8_t *)view.pixels + r->offset, r->pitch, view.bytes - r->offset, rect,
+                         count, mode);
+    linuxdrm_bo_vunmap(f, &view);
+    return e;
+}
+unsigned rkb_window_presents(void)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    return st.window_presents;
+}
 int rkb_service_lost(void) { return service.quarantined; }
 int rkb_engine_quarantined(void) { return engine.quarantined; }
 void rkb_engine_invalidate(void) { engine.active = false; }

@@ -12,6 +12,7 @@ void gpuhist_s3v_reserve(s3vContextPtr, unsigned, unsigned);
 void gpuhist_s3v_out(s3vContextPtr, unsigned);
 void gpuhist_s3v_flush(s3vContextPtr);
 void gpuhist_s3v_destroy(__DRIcontextPrivate *);
+int gpuhist_s3v_edges_cross(int start02, int delt02, int end01, int delt01, int end12, int delt12, unsigned y01y12);
 
 #undef DMAOUT_CHECK
 #undef DMAOUT

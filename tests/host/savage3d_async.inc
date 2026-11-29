@@ -272,6 +272,94 @@ static void present_window3d(void)
     }
     puts("fx-glwindow Mesa windowed swap: one copy per box from the named plane at box minus origin, no border, completed before return (synchronous and queued), empty and out-of-plane windows PASS");
 }
+/* fx-gpuhist round 26 (lead decision 2): a 16-bit RGB565 frame on an X1R5G5B5 desktop. The 2D engine's copy cannot
+ * convert, so the plane is read by the CPU through the tiled aperture after the engine's barrier and converted onto
+ * the screen by the sink (the owner's sink is drm_convert_copy, mirrored here): no engine copy is queued, the
+ * engine has retired every ticket when the first piece is read, and the screen holds exactly the converted source
+ * inside the boxes (the centred plane with a black border for the lease's presentation). */
+struct convert3d { const struct fb_device *fb; unsigned mode,pieces,busy_reads; };
+static int convert_sink3d(void *ctx,const volatile void *line,uint32_t bytes,const uint32_t rect[6])
+{
+    struct convert3d *v=ctx;
+    if (test_engine.drm_done!=test_engine.drm_tail || test_engine.event_pending || gpu3d.mesa_active) v->busy_reads++;
+    v->pieces++;
+    return drm_convert_copy(v->fb,line,bytes,bytes,(const uint32_t (*)[6])rect,1,v->mode);
+}
+static uint16_t convert_source3d(unsigned x,unsigned y) { return (uint16_t)(x*7u+y*13u+0x1234u); }
+static uint16_t convert_pixel3d(unsigned x,unsigned y)
+{ uint16_t pixel;memcpy(&pixel,device.mapped+y*device.pitch+x*2,2);return pixel; }
+static void present_convert3d(void)
+{
+    struct mesa_drm_config c={.width=64,.height=32,.color_bits=16,.depth_bits=16,
+        .heap_first=0x800000,.heap_bytes=sizeof(ram3d),.front=0x801000,.back=0x811000,
+        .depth=0x821000,.texture=0x831000,.texture_bytes=4096,.color_pitch=128,.depth_pitch=128};
+    const uint16_t sentinel=0x7777u,solid=0x7ce5u;
+    for (unsigned overlap=0;overlap<2;overlap++) {
+        async_prepare3d_bpp(16);async_hold3d=false;async_gpu_us3d=5000;
+        gpu3d.present_overlap=overlap;test_engine.drm_overlap=overlap;
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+        /* the front plane written by the CPU, the back plane by a GPU fill still in flight */
+        uint16_t pattern[64*32];
+        for (unsigned y=0;y<32;y++) for (unsigned x=0;x<64;x++) pattern[y*64+x]=convert_source3d(x,y);
+        CHECK(!savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_FRONT,0,pattern,sizeof(pattern),true));
+        const uint32_t fill[]={0x4bcc8c00u,c.back,0x11100040u,solid,0,(32u<<16)|64u};
+        CHECK(!savage3d_mesa_queue(&gpu3d,&c,fill,ARRAY_SIZE(fill)));
+        CHECK(test_engine.drm_done!=test_engine.drm_tail);   /* the fill's ticket is still pending */
+        struct fb_device d555=device;
+        d555.red_size=5;d555.red_pos=10;d555.green_size=5;d555.green_pos=5;d555.blue_size=5;d555.blue_pos=0;
+        struct convert3d v={&d555,DRM_CONVERT_0565_TO_1555,0,0};
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++)
+            memcpy(device.mapped+y*device.pitch+x*2,&sentinel,2);
+        /* the 64x32 drawable at (20,10) on the 96x64 desktop; its right part covered: BACK, still being filled */
+        struct render3d_window w={.x=20,.y=10,.count=2,.box={{20,10,52,42},{52,10,84,20}}};
+        unsigned shown=scanout_copies3d,logged=async_logged3d,copies=gpu3d.copies;
+        CHECK(!savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_BACK,&w,convert_sink3d,&v));
+        CHECK(v.pieces==32+10 && !v.busy_reads && scanout_copies3d==shown && gpu3d.copies==copies && !locks);
+        for (unsigned k=logged;k<async_logged3d;k++) CHECK(async_log3d[k]!=0x4bcc0900u);   /* no engine copy queued */
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+            bool inside=(x>=20 && x<52 && y>=10 && y<42) || (x>=52 && x<84 && y>=10 && y<20);
+            CHECK(convert_pixel3d(x,y)==(inside ? drm_pixel_0565_to_1555(solid) : sentinel));
+        }
+        /* FRONT through the same boxes: the CPU-written pattern at the box minus the window origin */
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++)
+            memcpy(device.mapped+y*device.pitch+x*2,&sentinel,2);
+        v.pieces=0;
+        CHECK(!savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_FRONT,&w,convert_sink3d,&v) && !v.busy_reads);
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+            bool inside=(x>=20 && x<52 && y>=10 && y<42) || (x>=52 && x<84 && y>=10 && y<20);
+            CHECK(convert_pixel3d(x,y)==(inside ? drm_pixel_0565_to_1555(convert_source3d(x-20,y-10)) : sentinel));
+        }
+        /* the lease's presentation (no window): the plane centred, the border cleared to black */
+        v.pieces=0;
+        CHECK(!savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_FRONT,0,convert_sink3d,&v) && v.pieces==32);
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+            bool inside=x>=16 && x<80 && y>=16 && y<48;
+            CHECK(convert_pixel3d(x,y)==(inside ? drm_pixel_0565_to_1555(convert_source3d(x-16,y-16)) : 0));
+        }
+        /* refusals touch nothing: a box outside the plane, a depth plane, no linear scanout mapping, the finish */
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++)
+            memcpy(device.mapped+y*device.pitch+x*2,&sentinel,2);
+        unsigned accesses=memory3d;v.pieces=0;
+        struct render3d_window bad=(struct render3d_window){.x=20,.y=10,.count=1,.box={{20,10,90,20}}};
+        CHECK(savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_FRONT,&bad,convert_sink3d,&v)==-EINVAL);
+        CHECK(savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_DEPTH,&w,convert_sink3d,&v)==-EINVAL);
+        struct fb_device unmapped=d555;unmapped.mapped=NULL;
+        CHECK(savage3d_mesa_present_cpu(&gpu3d,&c,&unmapped,CIUKI_DRM_FRONT,&w,convert_sink3d,&v)==-EOPNOTSUPP);
+        w.count=0;
+        CHECK(savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_FRONT,&w,convert_sink3d,&v)==-EINVAL);
+        CHECK(memory3d==accesses && !v.pieces);
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) CHECK(convert_pixel3d(x,y)==sentinel);
+        CHECK(!savage3d_mesa_sync(&gpu3d) && !gpu3d.lost && !test_engine.quarantined);
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,false));
+        /* a plane overrun is found before the first read, as for the engine copy: nothing reaches the screen */
+        w.count=2; v.pieces=0;
+        store3d(c.front-4096u,0xdeadbeefu,4);
+        CHECK(savage3d_mesa_present_cpu(&gpu3d,&c,&d555,CIUKI_DRM_FRONT,&w,convert_sink3d,&v)!=0 && !v.pieces);
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) CHECK(convert_pixel3d(x,y)==sentinel);
+        finish();
+    }
+    puts("fx-gpuhist round 26 Savage: RGB565 frame on an X1R5G5B5 desktop read by the CPU after the barrier and converted (window boxes of BACK still in flight and FRONT, the centred lease presentation with a black border), no engine copy queued, refusals and a guard overrun read and write nothing PASS");
+}
 static void present_overlap3d(void)
 {
     struct mesa_drm_config c=async_config3d();
@@ -585,4 +673,5 @@ static void mesa_async3d(void)
     present_switch_off3d();
     present_plane3d();
     present_window3d();
+    present_convert3d();
 }

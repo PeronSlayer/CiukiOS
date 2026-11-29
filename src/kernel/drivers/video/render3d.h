@@ -219,6 +219,12 @@ struct render3d_window {
 #define R3D_WINDOW_ASYNC 1u
 #define R3D_WINDOW_FINISH 2u
 #define R3D_WINDOW_RELEASE 4u
+/* fx-gpuhist round 22: set by the desktop's exposure repaint (display_drawable_repaint) and by nothing else: the copy shows the
+ * LAST COMPLETED frame again. A family whose windowed session has one picture, the back plane (Riva 128, ViRGE), skips it
+ * (-EAGAIN) while that plane holds a frame the client has started to overwrite; the client's own swap follows and shows the
+ * next frame whole, as the render3d path always did ("a frame the client already started to overwrite has no completed-copy
+ * receipt and is skipped"). The client's swap never has this flag. */
+#define R3D_WINDOW_REPAINT 8u
 struct render3d_backend {
     const struct drm_driver *drm;
     uint32_t features;
@@ -287,6 +293,19 @@ struct render3d_backend {
      * the Savage3D/MX and Savage4-family chips for the upstream Mesa/Linux
      * stack only, not for its native encoder. NULL: qualified serves both. */
     bool (*drm_qualified)(void *, uint32_t);
+    /* fx-gpuhist round 19 (decision 1), optional: the windowed DRM client's clip authority, as DRI1 took
+     * cliprects from the X server's SAREA. Called before every CONTROL/CONTROL_REF request of a window
+     * drawable's client (never of the lease's or the desktop's) with the drawable's visible boxes in screen
+     * pixels (core/display_drawable.c place(): boxes already clipped to the screen; count 0 when nothing of
+     * the window is visible or the desktop may not draw) and with the drawable lock held until the request
+     * returned, so the stream the family verifies and executes meets the boxes the desktop published. The
+     * family's verifier enforces them for that request; an error refuses it. Absent: the family's CONTROL
+     * is not clip-bound. */
+    int (*drm_window_clip)(void *, const struct render3d_window *);
+    /* fx-gpuhist round 24, optional: the family's 16-bit DRM window client renders X1R5G5B5 (Riva 128, ViRGE);
+     * false: R5G6B5 (every other family). Its present copies without conversion; on a 16 bpp desktop of the other
+     * layout the family's copy converts the frame (round 26, drm.h drm_convert_copy). */
+    bool drm_window_x1r5g5b5;
 };
 struct render3d_host {
     void *ctx;
@@ -319,6 +338,13 @@ struct render3d_service {
      * open may lay the client out for its module's page flip
      * (CIUKI_DRM_INFO_PAGE_FLIP). false otherwise. */
     bool flip_lease;
+    /* fx-gpuhist round 19 (decision 1): during a DRM OPEN only, true when it
+     * came through a window drawable (core/display_drawable.c: not the
+     * present lease, not the desktop's own token). a->token is then the
+     * drawable handle and a->width/height the drawable's size, and the
+     * family lays out a client whose screen writes are bounded by the
+     * desktop's boxes (drm_driver window_clip). false otherwise. */
+    bool window_open;
     uint64_t sequence;
     bool admission, quarantined, busy;
     /* fx-q3exit: the DRM lifetime exclusion and the client's users.

@@ -241,6 +241,20 @@ int main(void)
     assert(!savage_display_set_mode(0x105));assert(!savage_display_lfb(&lfb) && lfb.bpp==32 && lfb.width==800);
     assert(!savage_display_end());savage_display_complete(true);all_released();assert(revoke_calls>=4);
     puts("Runtime Savage DDX: resource-backed ScreenInit/SwitchMode/VT restore, BIOS enumeration and 16/32-bpp LFB PASS");
+    /* fx-gpuhist round 27 (lead decision 5): a 32K-colour mode (0x131, 640x400 RGB 5-5-5) is the DDX's depth 15, as
+     * xf86-video-savage 2.3.9 offers it: 16 bits per pixel in memory, CR67 "15bpp" (SavageModeInit 0x20, 0x30 on the
+     * mobile series), and the published scanout carries the X1R5G5B5 layout fbdev and the 3D families convert to */
+    reset_platform();assert(savage_display_supported(&f,0x131));assert(!savage_display_prepare(&f,0x131));
+    assert(!savage_display_begin(0x131));
+    assert(!savage_display_lfb(&lfb) && lfb.width==640 && lfb.height==400 && lfb.bpp==16 && lfb.pitch==1280);
+    assert((card_model.cr[0][0x67]&0xe0)==0x20 || (card_model.cr[1][0x67]&0xe0)==0x20);
+    {
+        struct fb_device x555;assert(!savage_display_publish(&x555));all_released();
+        assert(x555.bpp==16 && x555.red_size==5 && x555.red_pos==10 && x555.green_size==5 && x555.green_pos==5 &&
+               x555.blue_size==5 && !x555.blue_pos && x555.pitch==1280);
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+    }
+    puts("Runtime Savage DDX: 32K-colour mode as depth 15 (CR67 15bpp, X1R5G5B5 scanout) PASS");
     reset_platform();assert(!savage_display_supported(&f,3) && !savage_display_supported(&f,0x13));
     assert(!savage_display_prepare(&f,0x100) && !savage_display_begin(0x100));
     assert(!savage_display_lfb(&lfb) && lfb.bpp==8 && savage_ddx_dac_bits(ddx)==8);

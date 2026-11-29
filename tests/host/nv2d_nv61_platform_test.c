@@ -47,6 +47,7 @@
  * and the next mode's start binds again. PRESENT pins the object through
  * nv61_cpu_reach (VRAM above BAR1: design 22.2) and releases it. */
 #undef NDEBUG
+#define drm_close_excluded test_drm_close_excluded   /* fx-gpuhist round 26: drm.c is linked beside the test */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -344,7 +345,7 @@ static int no_map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages
                          void **cookie)
 { (void)ctx; (void)m; (void)pages; (void)prot; (void)address; (void)cookie; return -EOPNOTSUPP; }
 void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *o) { o->map_client = no_map_client; hooks++; }
-static uint32_t client_pixels[64 * 48];
+static uint32_t client_pixels[640 * 480];   /* fx-gpuhist round 24: a 640x480 window plane too */
 static struct linuxdrm_file *const client_file = (struct linuxdrm_file *)&client_file;
 int linuxdrm_ioctl(struct linuxdrm_file *f, uint32_t cmd, void *argument, uint32_t bytes, linuxdrm_u64 address,
                    const struct linuxdrm_user *user)
@@ -397,6 +398,35 @@ int nv61_cpu_release_checked(struct nv61 *n, void *pin)
     return 0;
 }
 
+/* fx-gpuhist round 25 (lead decision 2): the window's frame is the object
+ * the adapter holds: GEM_CPU_PREP's wait and the pin on the object
+ * (nv61_cpu_reach_object), its view (linuxdrm_bo_vmap_object), released
+ * with linuxdrm_bo_vunmap; never the record's handle. */
+static struct { int dummy; } frame_object;
+#define FRAME ((struct drm_gem_object *)&frame_object)
+int nv61_cpu_reach_object(struct nv61 *n, struct drm_gem_object *o, void **pin)
+{
+    assert(n == port_cookie && o == FRAME && !presenter_depth && cpu_preps == presents_seen);
+    *pin = NULL;
+    cpu_preps++;                                    /* the writers' wait, on the object */
+    if (reach_result) return reach_result;
+    reaches++;
+    *pin = &pin_token;
+    return 0;
+}
+int linuxdrm_bo_vmap_object(struct linuxdrm_file *f, struct drm_gem_object *o, struct linuxdrm_bo_view *v)
+{
+    assert(f == client_file && o == FRAME && cpu_preps == presents_seen + 1);
+    *v = (struct linuxdrm_bo_view){.pixels = client_pixels, .bytes = sizeof(client_pixels), .iomem = 1};
+    return 0;
+}
+int linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
+{
+    assert(f == client_file && v->pixels == client_pixels);
+    presents_seen++;
+    memset(v, 0, sizeof(*v));
+    return 0;
+}
 struct task *g_current;
 static struct task worker_task;
 static void (*worker_fn)(void *);
@@ -763,6 +793,149 @@ static void test_backend(void)
         assert(registered.present_bo(NULL, client_file, &pr, &lease) == -ENODEV);
         puts("PRESENT release: error propagated, no success, view/pin retained, later calls refused PASS");
         return;
+    }
+    /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+     * drawable's client (adapter.h present_window_bo): its recorded 640x480
+     * plane into the boxes of a window at 100,50 on the 1024x768 scanout,
+     * lower right part covered: box 1 (100,50)-(420,530), box 2
+     * (420,50)-(740,290); the same writers' wait, pin and view as present_bo,
+     * one presenter section; every scanout pixel compared. */
+    {
+        assert(registered.present_window_bo);
+        for (unsigned i = 0; i < 640 * 480; i++) client_pixels[i] = 0xff000000u | (i * 2654435761u >> 8);
+        memset(engine.fb.mapped, 0, engine.fb.size);
+        /* Round 25: handle 6 is not the client's object (the handle stubs
+         * accept 5 only): the window present uses the held frame alone. */
+        struct ciuki_drm_present wr = {.handle = 6, .offset = 0, .pitch = 640 * 4, .width = 640, .height = 480, .cpp = 4};
+        struct ciuki_drm_info wl = info;
+        const uint32_t rects[2][6] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
+        struct fb_device screen = engine.fb;
+        unsigned preps0 = cpu_preps, sections0 = sections, reaches0 = reaches;
+        assert(!registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2));
+        assert(cpu_preps == preps0 + 1 && presents_seen == cpu_preps && reaches == reaches0 + 1 &&
+               pin_releases == reaches && sections == sections0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 768; y++)
+            for (unsigned x = 0; x < 1024; x++) {
+                bool in = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+                uint32_t want = in ? client_pixels[(y - 50) * 640 + (x - 100)] : 0, got;
+                memcpy(&got, engine.fb.mapped + (size_t)y * engine.fb.pitch + x * 4u, 4);
+                bad += got != want;
+            }
+        assert(!bad);
+        /* Refused before the writers' wait: another screen, another depth,
+         * a rectangle beyond the plane or the scanout. */
+        struct fb_device other = screen;
+        other.width = 800;
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &other, rects, 2) == -EACCES);
+        struct ciuki_drm_present w16 = wr;
+        w16.cpp = 2;
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &w16, &wl, &screen, rects, 2) == -EACCES);
+        const uint32_t beyond[1][6] = {{321, 0, 420, 50, 320, 240}};
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, beyond, 1) == -EINVAL);
+        const uint32_t off_screen[1][6] = {{0, 0, 800, 50, 320, 240}};
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, off_screen, 1) == -EINVAL);
+        /* No box: the idle proof alone (every copy completed in its request). */
+        assert(!registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 0));
+        assert(cpu_preps == preps0 + 1 && sections == sections0 + 1 && !nv.lost);
+        /* Round 25: no held object is refused before the wait; a record whose
+         * rows end beyond the held object's view is refused after it (the
+         * view and the pin released, nothing copied). */
+        assert(registered.present_window_bo(NULL, client_file, NULL, &wr, &wl, &screen, rects, 2) == -EINVAL);
+        assert(cpu_preps == preps0 + 1);
+        struct ciuki_drm_present past = wr;
+        past.offset = 4;
+        unsigned releases0 = pin_releases;
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &past, &wl, &screen, rects, 2) == -EINVAL);
+        assert(cpu_preps == preps0 + 2 && presents_seen == cpu_preps && pin_releases == releases0 + 1 &&
+               sections == sections0 + 1 && !nv.lost);
+        printf("PASS nouveau61 window present (fx-gpuhist round 24): the recorded 640x480 plane into two boxes of a window "
+               "at 100,50 on 1024x768 after the writers' wait and pin, one section, every pixel compared; another "
+               "screen or depth, a rectangle beyond the plane or the scanout refused before the wait; no box is the "
+               "idle proof alone\n");
+    }
+    /* fx-gpuhist round 26 (lead decision 2): the 5:6:5 frame on a 5:5:5 desktop (the reverse for a 5:6:5 screen) is
+     * converted INSIDE the copy: the same writers' wait, pin and view as the plain copy, then drm_convert_copy from the
+     * frame's view into the scanout; the screen holds drm_pixel_0565_to_1555(frame) in the boxes and the old pixels
+     * outside; the equal layout keeps the plain row copy. The owner's own view of the screen is made a 16 bpp one for
+     * the block. */
+    {
+        struct fb_device saved = nv.view.fb;
+        nv.view.fb.bpp = 16; nv.view.fb.pitch = 1024u * 2u; nv.view.fb.green_size = 5; nv.view.fb.red_size = 5;
+        nv.view.fb.blue_size = 5; nv.view.fb.red_pos = 10; nv.view.fb.green_pos = 5; nv.view.fb.blue_pos = 0;
+        uint16_t *frame16 = (uint16_t *)(void *)client_pixels;
+        for (unsigned i = 0; i < 640 * 480; i++) frame16[i] = (uint16_t)(i * 40503u + (i >> 5));
+        struct ciuki_drm_present wr = {.handle = 6, .offset = 0, .pitch = 640 * 2, .width = 640, .height = 480, .cpp = 2};
+        struct ciuki_drm_info wl = info;
+        const uint32_t rects[2][6] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
+        struct fb_device screen = nv.view.fb;
+        memset(engine.fb.mapped, 0x5a, 1024u * 768u * 2u);
+        uint8_t *keep = malloc(1024u * 768u * 2u);
+        assert(keep);
+        memcpy(keep, engine.fb.mapped, 1024u * 768u * 2u);
+        unsigned preps0 = cpu_preps, sections0 = sections, reaches0 = reaches;
+        const unsigned m0555 = DRM_CONVERT_0565_TO_1555;
+        assert(registered.present_window_convert);
+        assert(drm_frame_conversion(&screen, false) == m0555);
+        assert(!registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2, m0555));
+        assert(cpu_preps == preps0 + 1 && presents_seen == cpu_preps && reaches == reaches0 + 1 &&
+               pin_releases == reaches && sections == sections0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 768; y++)
+            for (unsigned x = 0; x < 1024; x++) {
+                bool in = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+                uint16_t got, old;
+                memcpy(&got, engine.fb.mapped + (size_t)y * 2048u + x * 2u, 2);
+                memcpy(&old, keep + (size_t)y * 2048u + x * 2u, 2);
+                bad += got != (in ? drm_pixel_0565_to_1555(frame16[(y - 50) * 640 + (x - 100)]) : old);
+            }
+        assert(!bad);
+        /* the reverse desktop (5:6:5 screen, frames read as 5:5:5) and its mode must agree with the screen */
+        assert(registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2,
+                                                 DRM_CONVERT_1555_TO_0565) == -EINVAL);
+        screen.green_size = 6;
+        assert(drm_frame_conversion(&screen, false) == DRM_CONVERT_NONE &&
+               registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2, m0555) == -EINVAL);
+        screen.green_size = 5;
+        /* the refusals of the plain window copy hold, before the wait */
+        struct fb_device other = screen;
+        other.width = 800;
+        assert(registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &other, rects, 2, m0555) == -EACCES);
+        const uint32_t beyond[1][6] = {{321, 0, 420, 50, 320, 240}};
+        assert(registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, beyond, 1, m0555) == -EINVAL &&
+               cpu_preps == preps0 + 1);
+        assert(registered.present_window_convert(NULL, client_file, NULL, &wr, &wl, &screen, rects, 2, m0555) == -EINVAL);
+        /* a 5:6:5 desktop leaves the frame to the plain copy: a lease's PRESENT (present_bo) converts, equal layouts copy */
+        presents_seen = cpu_preps;
+        nv.view.fb.green_size = 6; nv.view.fb.red_pos = 11;
+        {
+            struct ciuki_drm_present pr = {.handle = 5, .offset = 0, .pitch = 64 * 2, .width = 64, .height = 48, .cpp = 2};
+            struct ciuki_drm_info lease = info;
+            for (unsigned i = 0; i < 64 * 48; i++) frame16[i] = (uint16_t)(i * 2654u);
+            memcpy(engine.fb.mapped, keep, 1024u * 768u * 2u);
+            assert(!registered.present_bo(NULL, client_file, &pr, &lease));
+            for (unsigned y = 0; y < 48; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    uint16_t got;
+                    memcpy(&got, engine.fb.mapped + (size_t)y * 2048u + x * 2u, 2);
+                    assert(got == (uint16_t)frame16[y * 64 + x]);   /* equal layout: the plain copy, bytes unchanged */
+                }
+            nv.view.fb.green_size = 5; nv.view.fb.red_pos = 10;
+            presents_seen = cpu_preps;
+            assert(!registered.present_bo(NULL, client_file, &pr, &lease));
+            for (unsigned y = 0; y < 48; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    uint16_t got;
+                    memcpy(&got, engine.fb.mapped + (size_t)y * 2048u + x * 2u, 2);
+                    assert(got == drm_pixel_0565_to_1555(frame16[y * 64 + x]));
+                }
+        }
+        free(keep);
+        nv.view.fb = saved;
+        presents_seen = cpu_preps;
+        printf("PASS nouveau61 converted window present (fx-gpuhist round 26): the 5:6:5 plane converted into the boxes of a "
+               "5:5:5 scanout after the writers' wait and pin, one section, every pixel compared, the old pixels outside "
+               "kept; the mode must be the screen's; a lease's PRESENT converts too, an equal layout copies unchanged\n");
     }
     /* the owner stop (DOS hand-off, a mode change) with the client open:
      * the client closed, the module unbound, the claims and the heap

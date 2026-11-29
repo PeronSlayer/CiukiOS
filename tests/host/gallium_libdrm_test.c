@@ -110,12 +110,24 @@ static void device_paths(void)
     CHECK(drmGetCap(fd, DRM_CAP_SYNCOBJ, &value) == 0 && value == 0);
     value = 9;
     CHECK(drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &value) == -1 && errno == EOPNOTSUPP && value == 9);
-    /* The adapter opens a render node. Linux rejects SET_CLIENT_CAP at
-     * drm_ioctl_permit (no DRM_RENDER_ALLOW), before drm_setclientcap's
-     * non-KMS EOPNOTSUPP answer for a primary node. */
-    CHECK(drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) == -1 && errno == EACCES);
-    printf("libdrm: drmGetCap (monotonic 1, PRIME 0, syncobj 0, KMS -EOPNOTSUPP), "
-           "render-node drmSetClientCap -EACCES PASS\n");
+    /* fx-gpuhist round 24: the client's Linux file is on the render minor
+     * (adapter.c ld_open, DRIVER_RENDER; fx-r300 round 9). Linux v6.1
+     * drm_ioctl.c declares DRM_IOCTL_SET_CLIENT_CAP with flags 0, so
+     * drm_ioctl_permit answers -EACCES to a render client for every cap
+     * before drm_setclientcap runs (the primary-file answers are in
+     * linuxdrm_test.c and linuxdrm_kms_test.c). */
+    static const uint64_t client_caps[] = {
+        DRM_CLIENT_CAP_STEREO_3D, DRM_CLIENT_CAP_UNIVERSAL_PLANES, DRM_CLIENT_CAP_ATOMIC,
+        DRM_CLIENT_CAP_ASPECT_RATIO, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 0x7f,
+    };
+    for (unsigned n = 0; n < sizeof(client_caps) / sizeof(client_caps[0]); n++) {
+        errno = 0;
+        CHECK(drmSetClientCap(fd, client_caps[n], 1) == -1 && errno == EACCES);
+        errno = 0;
+        CHECK(drmSetClientCap(dupfd, client_caps[n], 0) == -1 && errno == EACCES);
+    }
+    printf("libdrm: drmGetCap (monotonic 1, PRIME 0, syncobj 0, KMS -EOPNOTSUPP), drmSetClientCap on the render "
+           "minor -EACCES for every cap (drm_ioctl_permit) PASS\n");
 
     /* The module's own ioctls through drmCommand*. */
     struct drm_ciukitest_create c = { .size = 5000 };
@@ -129,11 +141,14 @@ static void device_paths(void)
     struct drm_ciukitest_info info;
     memset(&info, 0xff, sizeof(info));
     CHECK(drmCommandRead(fd, DRM_CIUKITEST_INFO, &info, sizeof(info)) == 0);
+    /* A render client (drm_file.c: never master, authenticated only as
+     * CAP_SYS_ADMIN, which CiukiOS clients never hold); DRM_MASTER ioctls
+     * are refused by drm_ioctl_permit. */
     CHECK(info.objects == 1 && !info.is_master && !info.authenticated && info.render);
     CHECK(drmCommandNone(fd, DRM_CIUKITEST_MASTER) == -EACCES && errno == EACCES);
     CHECK(drmCommandNone(fd, 0x30) == -EINVAL);           /* no such driver ioctl */
     printf("libdrm: drmCommand{WriteRead,Read,None} reach the module's drm_ioctl_desc table (GEM create, "
-           "mmap offset, render identity, master -EACCES, -EINVAL replies copied back) PASS\n");
+           "mmap offset, render client, master -EACCES, -EINVAL replies copied back) PASS\n");
 
     /* User pointers inside an argument: the module's copy_from_user and
      * copy_to_user read and write this process's memory. */

@@ -2,10 +2,7 @@
 #ifndef XDDX_EVENTS_H
 #define XDDX_EVENTS_H
 #include "fb.h"
-typedef void (*BlockHandlerProcPtr)(pointer, pointer, pointer);
-typedef void (*WakeupHandlerProcPtr)(pointer, int, pointer);
-Bool RegisterBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
-void RemoveBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
+/* BlockHandlerProcPtr, WakeupHandlerProcPtr and their registry: xddx_dix.h. */
 extern CallbackListPtr FlushCallback;
 typedef void (*SetupWrapProcPtr)(ReadMemoryProcPtr *, WriteMemoryProcPtr *, DrawablePtr);
 typedef void (*FinishWrapProcPtr)(DrawablePtr);
@@ -21,4 +18,11 @@ int dixLookupDrawable(DrawablePtr *, XID, ClientPtr, Mask, Mask);
 /* Run one serialized native dispatch pass; handlers may remove themselves. */
 int xddx_events_dispatch(void);
 void xddx_events_release(ScrnInfoPtr);
+/* The registry's owner release (owner ~0: every handler), shared with the
+ * legacy DIX (xddx_legacy_release/reset); refused during a dispatch. */
+void xddx_events_release_owner(unsigned long owner);
+/* One block (registration order) or wakeup (reverse order) pass, as
+ * dixutils.c BlockHandler/WakeupHandler; no-op inside another pass. */
+void xddx_events_block(OSTimePtr, pointer);
+void xddx_events_wakeup(int, pointer);
 #endif

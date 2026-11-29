@@ -69,7 +69,8 @@ static int begin(void *ctx,struct nv_mesa_config *c) {
     (void)ctx;model.begins++;
     c->bar0=0xd0000000u;c->bar1=NVGM_BAR1;c->bar1_bytes=c->vram_bytes=32u<<20;c->irq=11;
     c->mmio_cookie=(uintptr_t)cookie;c->heap=gpu.vram+(4u<<20);c->heap_first=4u<<20;c->heap_bytes=27u<<20;
-    c->ram_budget=32u<<20;c->scanout_offset=0;c->scanout_pitch=2560;
+    /* fx-gpuhist round 24: the window case's desktop is 1024x768 (mesa_window_refusal.h window_model_request). */
+    c->ram_budget=32u<<20;c->scanout_offset=0;c->scanout_pitch=window_model.on?4096:2560;
     return 0;
 }
 static int end(void *ctx,int lost) { (void)ctx;model.ends++;assert(!lost);return 0; }
@@ -79,10 +80,10 @@ static struct nv_mesa_owner owner={.io=&io,.pci_device=0x0110,.ready=1,.begin=be
  * and refuses it. It is not a nouveau wire request. */
 static unsigned board_probes;
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a, &fb, &window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     /* fx-q3cpu round 5: through the production transport's copies. */
     int e=drm_model_dispatch(model.service,10,a,data,&fb,lease);
     if(a->kind==CIUKI_DRM_CONTROL && a->token==CIUKI_DRM_VOODOO_TOKEN) { board_probes++; assert(e); }
@@ -114,7 +115,19 @@ int main(void) {
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    /* fx-gpuhist round 24: the window case through the real nv2d/mesa_owner.c present_window and the port: per swap
+     * one DRI2 back -> front blit and one blit per visible box into the 1024x768 scanout; nothing outside the boxes. */
+    for(uint32_t i=0;i<1024*768*4;i++) gpu.vram[i]=0x11;
+    unsigned window_blits=gpu.blits;
     window_model_case("nouveau (kernel driver)", model.dc, model.service, NULL, 0); /* fx-d3dsav round 5 */
+    assert(gpu.blits==window_blits+6 && model.begins==1 && model.ends==1 && !gpu.pusher_errors && !gpu.dma_faults);
+    for(uint32_t y=0;y<768;y++) for(uint32_t x=0;x<1024;x++) {
+        int boxed=(x>=100 && x<420 && y>=50 && y<530) || (x>=420 && x<740 && y>=50 && y<290);
+        if(!boxed) for(unsigned b=0;b<4;b++) assert(gpu.vram[(y*1024+x)*4+b]==0x11);
+    }
+    puts("nouveau (kernel driver): window frames: two DRI2 swaps and two box copies each into the 1024x768 scanout, every pixel outside the boxes untouched PASS");
+    for(uint32_t i=0;i<1024*768*4;i++) gpu.vram[i]=0x11;
+    model.begins=model.ends=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.begins==1);
     assert(gpu.triangles>=2 && gpu.fragments && !gpu.raster_errors);

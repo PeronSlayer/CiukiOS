@@ -34,6 +34,14 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
     else if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
     else *(volatile uint32_t *)p=value;
 }
+/* fx-gpuhist round 26: the CPU pointer of the same claimed linear window memory_read/write use. */
+static const volatile void *memory_view(void *ctx,uint32_t offset,uint32_t bytes)
+{
+    (void)ctx;
+    if (!linear || offset<device.heap.first || offset-device.heap.first>device.heap.bytes ||
+        bytes>device.heap.bytes-(offset-device.heap.first)) return 0;
+    return linear+(offset-device.heap.first);
+}
 static int enter(void *ctx,uint32_t generation)
 {
     (void)ctx;
@@ -324,7 +332,7 @@ static void qualification(void *arg)
         device=(struct sis3d_device){.qualification=&bg.control,.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=(heap.bytes-(required-SIS3D_TEXTURE_MIN))&~4095u,
-            .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
+            .memory={0,memory_read,memory_write,enter,leave},.view=memory_view,.lost_notify=lost_notify};
         uint32_t physical=fb->phys+heap.first;
         claims[0]=registry_claim(RES_MMIO,physical,physical+heap.bytes,"sis-3d",false);
         if (claims[0]<0) { e=claims[0]; reason="claim"; }

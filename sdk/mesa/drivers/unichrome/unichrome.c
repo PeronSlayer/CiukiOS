@@ -372,4 +372,6 @@ static int wait_swap(void *p) {
     struct unichrome_loader_context *c=p;
     return cm_dri_wait_swap(&c->platform,&c->drawable);
 }
-const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,0,.swap_interval=swap_interval,.wait_swap=wait_swap};
+const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,0,
+    .swap_interval=swap_interval,.wait_swap=wait_swap,
+    .window_present=1 /* fx-gpuhist round 24: the kernel's unichrome/mesa_owner.c present_window */};

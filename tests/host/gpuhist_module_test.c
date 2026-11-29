@@ -18,6 +18,9 @@
 #ifdef GPUHIST_TRIDENT
 #include "trident_dri.h"
 #include "trident_context.h"
+#include "../../sdk/mesa-historical/trident_render.h"
+#include "../../src/kernel/drivers/video/historical/trident_verify.h"
+#include "gpuhist_trident_model.h"
 #define RECORD TRIDENTDRIRec
 #define API gpuhist_trident_api
 #define INIT_VB tridentInitVB
@@ -27,6 +30,7 @@
 #define RECORD S3VDRIRec
 #define API gpuhist_s3v_api
 #define INIT_VB s3vInitVB
+
 #endif
 /* Mesa's mtypes.h defines NDEBUG late. Re-enable the host oracle before
  * any test-only header re-includes assert.h; setup calls must execute. */
@@ -253,7 +257,7 @@ static void cpu_access_test(s3vContextPtr ctx, unsigned scenario, unsigned forma
 {
     /* Real original span/texture functions, ordinary RAM and clip records.
      * On sticky refusal even the drawable/framebuffer are deliberately absent. */
-    _Alignas(16) unsigned char pixels[32 * 32 * 4];
+    _Alignas(16) unsigned char pixels[32 * 32 * 4 + 1024];
     unsigned char snapshot[sizeof(pixels)], before_output[8];
     _Alignas(16) unsigned char output[8];
     memset(pixels, 0xa5, sizeof(pixels));
@@ -277,7 +281,7 @@ static void cpu_access_test(s3vContextPtr ctx, unsigned scenario, unsigned forma
     int saved_offset = ctx->s3vScreen->texOffset;
     int saved_size = ctx->s3vScreen->textureSize;
     ctx->s3vScreen->texOffset = 0;
-    ctx->s3vScreen->textureSize = sizeof(pixels);
+    ctx->s3vScreen->textureSize = sizeof(pixels) - 1024;
     struct mem_block block = {0};
     block.size = 4;
     struct gl_texture_image image = {0};
@@ -382,7 +386,7 @@ static void cpu_access_test(s3vContextPtr ctx, unsigned scenario, unsigned forma
 
 static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallocated)
 {
-    _Alignas(16) unsigned char pixels[256], snapshot[256];
+    _Alignas(16) unsigned char pixels[256 + 1024], snapshot[sizeof(pixels)];
     memset(pixels, 0xa5, sizeof(pixels));
     memcpy(snapshot, pixels, sizeof(pixels));
     __DRIscreenPrivate *screen = ctx->driScreen;
@@ -413,7 +417,7 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
     case 0: break;
     case 1: screen->pFB = NULL; break;
     case 2: screen->fbSize = 0; break;
-    case 3: screen->fbSize = 159; break;
+    case 3: screen->fbSize = 159 + 1024; break;
     case 4: gpu->texOffset = -1; break;
     case 5: gpu->textureSize = 0; break;
     case 6: gpu->textureSize = -1; break;
@@ -454,6 +458,11 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
         second.Width = 4; tex.image[1].offset = 56;
         break; /* Exact heap/block end: [152,160). */
     case 40: gpu->texOffset = 33; block.ofs = 7; break;
+    case 41: screen->fbSize = 160 + 1024; break; /* Exact usable heap end. */
+    case 42: screen->fbSize = 160 + 1023; break; /* Only cursor exclusion rejects. */
+    case 43: screen->fbSize = 1024; break;
+    case 44: screen->fbSize = 1023; break;
+    case 45: screen->fbSize = 1; break;
     default: abort();
     }
     unsigned before_controls = controls, before_sends = sends, before_attempts = attempts;
@@ -461,7 +470,7 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
     memcpy(addresses, tex.TextureBaseAddr, sizeof(addresses));
     s3vUploadTexImages(ctx, &tex);
     assert(attempts == before_attempts);
-    if (!scenario || scenario >= 38) {
+    if (!scenario || (scenario >= 38 && scenario <= 41)) {
         assert(!unallocated && !ctx->transport_error && !ctx->glCtx->ErrorValue);
         assert(!tex.dirty_images && controls == before_controls + 2);
         unsigned first = scenario == 39 ? 96 : 40;
@@ -491,7 +500,7 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
 
 static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned format, int back)
 {
-    _Alignas(16) unsigned char pixels[4096], snapshot[4096], output[8];
+    _Alignas(16) unsigned char pixels[4096 + 1024], snapshot[sizeof(pixels)], output[8];
     memset(pixels, 0xa5, sizeof(pixels));
     memcpy(snapshot, pixels, sizeof(pixels));
     memset(output, 0x5a, sizeof(output));
@@ -517,7 +526,7 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
     case 0: break;
     case 1: screen->pFB = NULL; break;
     case 2: screen->fbSize = 0; break;
-    case 3: screen->fbSize = 32 * 32 * rb.cpp - 1; break;
+    case 3: screen->fbSize = 32 * 32 * rb.cpp + 1024 - 1; break;
     case 4: rb.offset = -1; break;
     case 5: rb.offset = 1; break;
     case 6: rb.offset = INT_MAX; break;
@@ -557,16 +566,33 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
         clips[0] = (drm_clip_rect_t){0, 0, 33, 2};
         break;
     case 36: draw.numClipRects = 0; draw.pClipRects = NULL; break;
+    case 37: screen->fbSize = 1024; break;
+    case 38: screen->fbSize = 1023; break;
+    case 39: screen->fbSize = 1; break;
+    case 40: screen->fbSize = -1; break;
+    case 41: /* Refuse a cursor crossing even with no visible pixels. */
+        screen->fbSize = 32 * 32 * rb.cpp + 1024 - 1;
+        draw.numClipRects = 0; draw.pClipRects = NULL;
+        break;
+    case 42: /* Nonzero base crosses by one byte, not an alignment failure. */
+        rb.offset = 64;
+        screen->fbSize = 64 + 32 * 32 * rb.cpp + 1024 - 1;
+        break;
     default: abort();
     }
     unsigned before_controls = controls, before_sends = sends;
-    if (!scenario || scenario >= 34) {
-        /* The three original formulas determine where y=0 lands after flip. */
-        unsigned pitch = depth ? draw.w * 2u :
-            (back ? ((draw.w + 31u) & ~31u) : (unsigned)screen->fbWidth) * rb.cpp;
-        unsigned first = rb.offset + (draw.h - 1u) * pitch;
+    if (!scenario || (scenario >= 34 && scenario <= 36)) {
+        /* The three original formulas determine where y=0 lands after flip. Round 20: the back plane has the
+         * screen's pitch (one geometry for the engine, the kernel's planes and these spans; the original
+         * ((w + 31) & ~31) window pitch is patched out, PATCHES.md), so back and front rows share it. */
+        (void)back;
+        unsigned pitch = depth ? draw.w * 2u : (unsigned)screen->fbWidth * rb.cpp;
+        /* round 20: the 16 bit depth spans index rows by the renderbuffer's own pitch (the original
+         * `_y*dPriv->w*2` is patched to the plane pitch, `pitch` of LOCAL_DEPTH_VARS); the transport's bound
+         * below stays the original conservative w*2 row */
+        unsigned first = rb.offset + (draw.h - 1u) * (depth ? (unsigned)rb.pitch : pitch);
         if (!depth && !back) first += draw.x * rb.cpp + draw.y * pitch;
-        screen->fbSize = rb.offset + (draw.h - 1u) * pitch + draw.w * rb.cpp;
+        screen->fbSize = rb.offset + (draw.h - 1u) * pitch + draw.w * rb.cpp + 1024;
         if (!depth && !back) screen->fbSize += draw.x * rb.cpp + draw.y * pitch;
         span_call(ctx->glCtx, &rb.Base, 0, depth, output);
         span_call(ctx->glCtx, &rb.Base, 4, depth, output);
@@ -615,7 +641,7 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
 static void allocated_texture_extent_test(s3vContextPtr ctx, int outside_heap)
 {
     unsigned baseline = live;
-    _Alignas(16) unsigned char pixels[256], snapshot[256];
+    _Alignas(16) unsigned char pixels[256 + 1024], snapshot[sizeof(pixels)];
     memset(pixels, 0xa5, sizeof(pixels));
     memcpy(snapshot, pixels, sizeof(pixels));
     __DRIscreenPrivate *screen = ctx->driScreen;
@@ -856,11 +882,187 @@ static void gl_triangle_test(s3vContextPtr driver)
     glVertexPointer(3, GL_FLOAT, 0, NULL);
     puts("Actual ViRGE glDrawArrays: six permutations, copied original packets, no software fallback, 300 matching colour pixels PASS");
 }
+#else
+static void verify_gl_capture(const struct gpuhist_trident_capture *sink, unsigned chip)
+{
+    /* Trusted fixture surfaces, separate from all client register values.
+     * Host storage only: this test does not supply a display owner's lease. */
+    struct gpuhist_trident_binding b = {.owner = 17, .generation = 7,
+        .device = chip, .width = 32, .height = 32, .framebuffer_bytes = 12288,
+        .x2 = 32, .y2 = 32,
+        .colour = {.owner = 17, .generation = 7, .pitch = 128, .cpp = 4, .bytes = 4096},
+        .depth = {.owner = 17, .generation = 7, .offset = 4096,
+                  .pitch = 128, .cpp = 4, .bytes = 4096}};
+    struct gpuhist_trident_pair copy[46];
+    assert(sink->count <= 46);
+    for (unsigned i = 0; i < sink->count; ++i)
+        copy[i] = (struct gpuhist_trident_pair){sink->pairs[i].reg,
+            sink->pairs[i].value, sink->pairs[i].width};
+    assert(!gpuhist_trident_verify(&b, copy, sink->count));
+}
+static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
+{
+    /* Real API and original transform/clip/TNL; only the missing hardware
+     * triangle slot is a CiukiOS addition. No debug/probe emitter is called. */
+    const GLfloat source[3][3] = {{-.75f, -.75f, -1},
+                                  {.75f, -.75f, -1}, {-.75f, .75f, -1}};
+    const unsigned permutations[6][3] = {{0,1,2}, {0,2,1}, {1,0,2},
+                                         {1,2,0}, {2,0,1}, {2,1,0}};
+    tridentScreenPtr s = driver->tridentScreen;
+    tridentScreenRec saved = *s;
+    TRIDENTDRIPtr record = driver->driScreen->pDevPriv;
+    unsigned saved_device = record->deviceID;
+    int saved_bytes = driver->driScreen->fbSize;
+    struct gpuhist_pair pairs[46];
+    struct gpuhist_trident_capture sink = {pairs, 0, 46, 0};
+    s->mmio.map = (void *)&sink;
+    s->cpp = 4; s->depthOffset = 4096; s->depthPitch = 32;
+    s->frontOffset = s->backOffset = 0;
+    s->frontPitch = s->backPitch = 32;
+    record->deviceID = chip;
+    driver->drawOffset = 0; driver->drawPitch = 32;
+    driver->driScreen->fbSize = 12288;
+    glColor3ub(255, 128, 64);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    for (unsigned p = 0; p < 6; ++p) {
+        GLfloat vertices[3][3];
+        for (unsigned i = 0; i < 3; ++i)
+            memcpy(vertices[i], source[permutations[p][i]], sizeof(vertices[i]));
+        glVertexPointer(3, GL_FLOAT, 0, vertices);
+        sink.count = 0;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFlush();
+        GLenum error = glGetError();
+        if (error || sink.error) {
+            fprintf(stderr, "XP GL error=%x sink=%d format=%u size=%u stride=%u pitch=%d\n",
+                error, sink.error, driver->vertex_format, driver->vertex_size,
+                driver->vertex_stride_shift, driver->drawPitch);
+            for (unsigned j = 0; j < 3; ++j) {
+                const float *v = (void *)(driver->verts + (j << driver->vertex_stride_shift));
+                fprintf(stderr, "TNL vertex %u: %g %g %g\n", j, v[0], v[1], v[2]);
+            }
+        }
+        assert(error == GL_NO_ERROR);
+        assert(driver->vertex_stride_shift == 4);
+        assert(!driver->Fallback && !sink.error && sink.count == (chip == 0x8500 ? 15 : 23));
+        verify_gl_capture(&sink, chip);
+        /* Decode the FIFO independently: viewport scale/flip and application
+         * colour must survive real Mesa vertex generation, in every order. */
+        struct gpuhist_trident_model_vertex raster[3];
+        for (unsigned i = 0; i < 3; ++i) {
+            float x, y;
+            unsigned at = chip == 0x8500 ? 6 + i * 3 : 11 + i * 4;
+            if (chip == 0x8500) {
+                assert(pairs[at].reg == 0x2140 + i * 12);
+                memcpy(&x, &pairs[at+1].value, sizeof(x));
+                memcpy(&y, &pairs[at+2].value, sizeof(y));
+                assert(pairs[at].value == 0xffff8040u);
+            } else {
+                assert(pairs[at].reg == 0x2820 && pairs[at+1].reg == 0x2824);
+                memcpy(&x, &pairs[at].value, sizeof(x));
+                memcpy(&y, &pairs[at+1].value, sizeof(y));
+                assert(pairs[at+3].value == 0xffff8040u);
+            }
+            assert(x == (source[permutations[p][i]][0] + 1) * 16);
+            assert(y == (1 - source[permutations[p][i]][1]) * 16 + .125f);
+            raster[i] = (struct gpuhist_trident_model_vertex){x, y, 0xffff8040};
+        }
+        uint32_t pixels[32][32] = {{0}};
+        assert(gpuhist_trident_raster(raster, pixels) == 276);
+        assert(pixels[16][8] == 0xffff8040u && !pixels[31][31]);
+    }
+    /* The viewport's original SUBPIXEL_Y offset puts a clipped vertex
+     * at height + 0.125. Hardware clipping, rather than an invented client
+     * position cap, must retain this valid full-frustum draw. */
+    const GLfloat boundary[3][3] = {{-1, -1, -1}, {1, -1, -1}, {-1, 1, -1}};
+    glVertexPointer(3, GL_FLOAT, 0, boundary);
+    sink.count = 0;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_NO_ERROR && !sink.error);
+    assert(sink.count == (chip == 0x8500 ? 15 : 23));
+    verify_gl_capture(&sink, chip);
+    /* The loop-local permuted arrays have expired; these later fault draws
+     * must point at the function-lifetime source instead. */
+    glVertexPointer(3, GL_FLOAT, 0, source);
+    /* Full Mesa dispatch must preserve the cursor reservation too. Keep
+     * all packets/clips valid and move only the reported physical end. */
+    for (unsigned tail = 0; tail < (chip == 0x9910 ? 2u : 1u); ++tail) {
+        driver->driScreen->fbSize = tail ? 12287 : 8191;
+        sink.count = 0;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        assert(glGetError() == GL_INVALID_OPERATION && sink.error == -EINVAL && !sink.count);
+        sink.error = 0;
+    }
+    driver->driScreen->fbSize = 12288;
+    /* Ordinary application quads reach the checked splitter. The original
+     * experimental quad never runs, and flat colour is the last quad vertex
+     * for both triangles. Capacity refusal cannot leave half a quad. */
+    glShadeModel(GL_FLAT);
+    sink.count = 0;
+    glBegin(GL_QUADS);
+    glColor3ub(255, 0, 0); glVertex3f(-.75, -.75, -1);
+    glColor3ub(0, 255, 0); glVertex3f(.75, -.75, -1);
+    glColor3ub(0, 0, 255); glVertex3f(.75, .75, -1);
+    glColor3ub(127, 63, 31); glVertex3f(-.75, .75, -1);
+    glEnd(); glFlush();
+    unsigned words = chip == 0x8500 ? 15 : 23;
+    assert(glGetError() == GL_NO_ERROR && !sink.error && sink.count == 2 * words);
+    verify_gl_capture(&sink, chip);
+    for (unsigned tri = 0; tri < 2; ++tri) for (unsigned i = 0; i < 3; ++i) {
+        unsigned colour = tri * words + (chip == 0x8500 ? 6 + i * 3 : 14 + i * 4);
+        assert(pairs[colour].value == 0xff7f3f1fu);
+    }
+    sink.count = 0; sink.capacity = 2 * words - 1;
+    glBegin(GL_QUADS);
+    glVertex3f(-.75, -.75, -1); glVertex3f(.75, -.75, -1);
+    glVertex3f(.75, .75, -1); glVertex3f(-.75, .75, -1);
+    glEnd(); glFlush();
+    assert(glGetError() == GL_INVALID_OPERATION && sink.error == -ENOSPC && !sink.count);
+    sink.error = 0; sink.capacity = 46;
+    glShadeModel(GL_SMOOTH);
+    sink.count = 0; sink.capacity = chip == 0x8500 ? 14 : 22;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_INVALID_OPERATION);
+    assert(sink.error == -ENOSPC && !sink.count);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_INVALID_OPERATION); /* Sticky error, no lost draw. */
+    assert(sink.error == -ENOSPC && !sink.count);
+    sink.error = 0; sink.capacity = 46;
+    glEnable(GL_DEPTH_TEST);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_INVALID_OPERATION);
+    assert(driver->gpuhist_cpu.error == -ENODEV && !sink.count);
+    driver->gpuhist_cpu.error = 0;
+    glDisable(GL_DEPTH_TEST);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, NULL);
+    *s = saved;
+    record->deviceID = saved_device;
+    driver->driScreen->fbSize = saved_bytes;
+    printf("Actual Trident %04x GL: six triangle permutations, flat quads, atomic capacity, application colours/viewport and unbound CPU refusal PASS (host copied sink)\n", chip);
+}
+static void gl_triangle_test(tridentContextPtr driver)
+{
+    gl_triangle_test_for_device(driver, 0x9910);
+    gl_triangle_test_for_device(driver, 0x8500);
+}
 #endif
 
 static void current_test(const struct __DriverAPIRec *api, __DRIscreenPrivate *screen,
                          const __GLcontextModes *visual, unsigned baseline)
 {
+#ifdef GPUHIST_TRIDENT
+    /* The renderer fixture uses real 8888 attachments and a matching visual,
+     * rather than reinterpreting the earlier RGB565 lifetime-test buffer. */
+    tridentScreenPtr trident_screen = screen->private;
+    unsigned saved_cpp = trident_screen->cpp;
+    trident_screen->cpp = 4;
+    __GLcontextModes draw_visual = *visual;
+    draw_visual.redBits = draw_visual.greenBits = draw_visual.blueBits = 8;
+    draw_visual.alphaBits = 8;
+    draw_visual.rgbBits = 32;
+    visual = &draw_visual;
+#endif
     __DRIcontextPrivate context = {.driScreenPriv = screen, .hHWContext = 1};
     drm_clip_rect_t clip = {0, 0, 32, 32};
     __DRIdrawablePrivate drawable = {.driScreenPriv = screen, .driContextPriv = &context,
@@ -881,9 +1083,7 @@ static void current_test(const struct __DriverAPIRec *api, __DRIscreenPrivate *s
     glGetIntegerv(GL_VIEWPORT, viewport);
     assert(viewport[0] == 0 && viewport[1] == 0 && viewport[2] == 32 && viewport[3] == 32);
     assert(glGetError() == GL_NO_ERROR);
-#ifndef GPUHIST_TRIDENT
     gl_triangle_test(context.driverPrivate);
-#endif
     unsigned bound_live = live;
     /* Four core framebuffer references retain the attachments after the
      * DRI drawable releases its own reference. Null-current must drop them. */
@@ -895,6 +1095,9 @@ static void current_test(const struct __DriverAPIRec *api, __DRIscreenPrivate *s
     api->DestroyContext(&context);
     assert(!context.driverPrivate && live == baseline);
     assert(api->MakeCurrent(NULL, NULL, NULL));
+#ifdef GPUHIST_TRIDENT
+    trident_screen->cpp = saved_cpp;
+#endif
     puts("Actual MakeCurrent/null-current: viewport, four framebuffer references and drawable-before-context close PASS");
 }
 
@@ -1080,6 +1283,9 @@ static void shared_close_order_test(const struct __DriverAPIRec *api,
     puts("Shared nonresident default group: parent-first and child-first close preserve survivor references, final close releases every allocation PASS");
 }
 
+#ifdef GPUHIST_TRIDENT
+#include "gpuhist_trident_fallback_test.h"
+#endif
 int main(int argc, char **argv)
 {
     assert(argc == 1 || (argc == 2 && !strcmp(argv[1], "--direct")));
@@ -1173,6 +1379,9 @@ int main(int argc, char **argv)
     const unsigned screen_live = live;
     buffer_test(api, &screen, &visual, screen_live);
     current_test(api, &screen, &visual, screen_live);
+#ifdef GPUHIST_TRIDENT
+    trident_fallback_tests(api, &screen, &visual);
+#endif
     if (inject_helpers) dispatch_oom_test(api, &screen, &visual, screen_live);
     shared_close_order_test(api, &screen, &visual, screen_live);
     constructor_oom_test(api, &screen, &visual, screen_live);
@@ -1286,9 +1495,9 @@ int main(int argc, char **argv)
         }
     }
     puts("Original 16/32-bit colour/depth callbacks and texture upload: RAM values, flush/lock/unlock/sticky failures, untouched refused readbacks PASS");
-    for (unsigned scenario = 0; scenario < 41; ++scenario) {
+    for (unsigned scenario = 0; scenario < 46; ++scenario) {
         for (int unallocated = 0; unallocated < 2; ++unallocated) {
-            if (unallocated && (!scenario || scenario >= 38 ||
+            if (unallocated && (!scenario || (scenario >= 38 && scenario <= 41) ||
                                 (scenario >= 16 && scenario <= 21))) continue;
             dma_next = 0;
             assert(api->CreateContext(&visual, &context, NULL));
@@ -1297,8 +1506,8 @@ int main(int argc, char **argv)
             assert(!context.driverPrivate && live == screen_live);
         }
     }
-    puts("ViRGE all-level texture preflight: 37 resident-block and 31 before-allocation refusals, exact-end/rounded extents, unsafe formats, no partial texel/metadata writes or locks PASS");
-    for (unsigned scenario = 0; scenario < 37; ++scenario) {
+    puts("ViRGE all-level texture preflight: 41 resident-block and 35 before-allocation refusals, exact-end/rounded extents, unsafe formats, no partial texel/metadata writes or locks PASS");
+    for (unsigned scenario = 0; scenario < 43; ++scenario) {
         for (unsigned format = 0; format < 3; ++format) for (int back = 0; back < 2; ++back) {
             dma_next = 0;
             assert(api->CreateContext(&visual, &context, NULL));
@@ -1307,7 +1516,7 @@ int main(int argc, char **argv)
             assert(!context.driverPrivate && live == screen_live);
         }
     }
-    puts("ViRGE span preflight: 1254 independently refused callbacks; front/back/depth extents, clips, origins, padded back pitch, exact mapping ends and empty clips preserve pixels/readbacks PASS");
+    puts("ViRGE span preflight: 1482 independently refused callbacks; front/back/depth extents, clips, origins, padded back pitch, exact usable ends, cursor tails and empty clips preserve pixels/readbacks PASS");
     for (int outside_heap = 0; outside_heap < 2; ++outside_heap) {
         dma_next = 0;
         assert(api->CreateContext(&visual, &context, NULL));

@@ -196,6 +196,28 @@ struct vmw_port_present {
     int32_t dst_x, dst_y;
 };
 int vmw_port_present(struct linuxdrm_file *, const struct vmw_port_present *);
+/* fx-gpuhist round 24 (lead decision 4): a window's present. Round 25 (lead
+ * decision 2): the object is `frame`, which the caller holds
+ * (linuxdrm_bo_hold: the adapter's window frame), never plane->handle (NULL:
+ * -EINVAL); `plane` gives its geometry as for vmw_port_present (offset of
+ * pixel (0,0), pitch, width x height of the client's plane, cpp; handle,
+ * dst_x/dst_y unused); each rect
+ * copies width x height pixels from (src_x, src_y) of that plane to (dst_x,
+ * dst_y) of screen 0, inside both: one DEFINE_GMRFB and one
+ * BLIT_GMRFB_TO_SCREEN per rect (srcOrigin = the rect's source), fenced
+ * once and waited for, as vmw_kms_sou_do_bo_dirty sends a framebuffer's
+ * clips. 1..VMW_PORT_PRESENT_RECTS rects; the errors of vmw_port_present. */
+#define VMW_PORT_PRESENT_RECTS 32u
+struct vmw_port_rect { uint32_t src_x, src_y; int32_t dst_x, dst_y; uint32_t width, height; };
+struct drm_gem_object;
+int vmw_port_present_rects(struct linuxdrm_file *, struct drm_gem_object *frame, const struct vmw_port_present *plane,
+                           const struct vmw_port_rect *rects, unsigned count);
+/* fx-gpuhist round 26 (lead decision 2): the CPU access of a frame the owner converts instead of blitting
+ * (device.c vmw_port_frame_prep: the rows of `plane` inside the object `frame`, or plane->handle when NULL, then the
+ * wait for the object's GPU work as vmw_user_bo_synccpu_grab; 0 or -errno) and the device told of the CPU's writes to
+ * screen 0 (vmw_port_update: one SVGA_CMD_UPDATE per rect's destination, fenced and waited for). */
+int vmw_port_frame_prep(struct linuxdrm_file *, struct drm_gem_object *frame, const struct vmw_port_present *plane);
+int vmw_port_update(struct vmw_port *, const struct vmw_port_rect *rects, unsigned count);
 void vmw_port_get_stats(const struct vmw_port *, struct vmw_port_stats *);
 #ifdef CIUKI_VMW_HOST_TEST
 int vmw_port_test_bug(struct vmw_port *);

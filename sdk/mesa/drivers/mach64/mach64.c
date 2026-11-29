@@ -322,4 +322,5 @@ extern int cm_mach64_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* No rebound (sdk/mesa/device.c cm_device_follow): Mach64 texture images
  * reach the card by the module's HOSTDATA blit (DRM_MACH64_BLIT), not through
  * display.upload, so the device cannot write them again on a new lease. */
-const struct cm_driver cm_mach64_driver={CM_MACH64_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_mach64_wire_control,share,65536,0};
+const struct cm_driver cm_mach64_driver={CM_MACH64_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_mach64_wire_control,share,65536,0,
+    .window_present=1 /* fx-gpuhist round 24: the kernel's mesa_owner.c present_window */};

@@ -81,6 +81,9 @@ def main():
     # fx-voodoo12 round 4: the Voodoo Graphics/Voodoo2 GL modules and Glide
     # DLLs (build/apps/win32/voodoo, cached on their inputs; not builtins).
     load("win32_voodoo", ROOT / "scripts/win32/voodoo.py").build()
+    # fx-gpuhist round 18: the Gallium family modules (softpipe, svga, i915, nv30) and the Riva 128
+    # module opengl32 loads by name (build/apps/win32/glmodules, cached on their inputs).
+    load("win32_glmodules", ROOT / "scripts/win32/glmodules.py").build()
     load("apps_w32srv_build", ROOT / "apps/w32srv/build_w32srv.py").build()
     load("apps_netsurf_build", ROOT / "sdk/netsurf/build.py").build()
     load("apps_accounts_build", ROOT / "apps/accounts/build_accounts.py").build()

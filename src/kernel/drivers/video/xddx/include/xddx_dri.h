@@ -5,7 +5,6 @@
 #include "xddx.h"
 #include "xf86drm.h"
 #include "GL/glxint.h"
-struct _WindowStub { struct _DrawableStub drawable; RegionRec clipList; };
 #define _XF86DRI_SERVER_
 #include "dri.h"
 #include "sarea.h"

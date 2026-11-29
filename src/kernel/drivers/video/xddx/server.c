@@ -15,6 +15,9 @@
 #include <string.h>
 #include <limits.h>
 #include "xddx_objects.h"
+#include "resource.h"
+#include "xddx_legacy.h"
+#include "xddx_protocol.h"
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -253,6 +256,7 @@ static void quiesce(struct xddx *p, struct xddx_screen *s)
 static void release_maps(struct xddx *p)
 {
     /* What the exiting X server process would have unmapped. */
+    ++p->mapping_callbacks;
     for (unsigned i = 0; i < 32; i++) if (p->maps[i].address) {
         p->sv->unmap(p->sv->ctx, p->maps[i].kind, p->maps[i].address, p->maps[i].bytes);
         p->maps[i].address = NULL;
@@ -261,6 +265,7 @@ static void release_maps(struct xddx *p)
     if (p->fb_map) { p->sv->unmap(p->sv->ctx, XDDX_MAP_FRAMEBUFFER, p->fb_map, (uint32_t)p->fb_bytes); p->fb_map = NULL; }
     if (p->reg_map) { p->sv->unmap(p->sv->ctx, XDDX_MAP_REGISTERS, p->reg_map, (uint32_t)p->reg_bytes); p->reg_map = NULL; }
     p->vga_bytes = p->fb_bytes = p->reg_bytes = 0;
+    --p->mapping_callbacks;
 }
 /* What the server (xf86Cursor) frees at the end of a generation; the driver
  * hook drops its own stale pointers and anything its ScreenInit left. */
@@ -282,12 +287,16 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
     if (!s->open && !s->failed_start) return 0;
     if (xddx_dri2_busy(&s->screen)) return -EBUSY_;
+    if (p->historical_dri_backend && (!p->historical_dri_drain ||
+        p->historical_dri_drain(p->historical_dri_backend))) return -EBUSY_;
     if (s->failed_start) {
         /* The owner's stop proof first (fx-ddxintel); then the checked
          * profile's driver restores the snapshot ScreenInit may have left
          * before it wrapped CloseScreen (fx-ddxriva), or a legacy port
          * leaves the VT as a failed server start does (fx-ddxintel). */
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+        xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
+        if (xddx_resources_pending((unsigned long)s->scrn->scrnIndex + 1)) return -EBUSY_;
         if (p->sv->physical_read || p->sv->drm) {
             int e = xddx_driver_abort_start(s->scrn);
             if (e || p->fault) return e ? e : result(p);
@@ -304,6 +313,8 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
         if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+        xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
+        if (xddx_resources_pending((unsigned long)s->scrn->scrnIndex + 1)) return -EBUSY_;
         /* dix main(): CloseDownExtensions, then CloseScreen at server reset
          * (fx-svga round 2). Drivers restore the saved mode only while the
          * screen still owns the VT (vtSema). */
@@ -311,6 +322,8 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
         if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
     }
+    if (p->historical_dri_backend && (!p->historical_dri_detach ||
+        p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
     release_maps(p);
     generation_end(p, s, s->failed_start);
     s->xaa = NULL; s->exa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
@@ -363,14 +376,18 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
 enum xddx_state xddx_state(const struct xddx *p) { return p ? p->state : XDDX_CLOSED; }
 int xddx_destroy(struct xddx *p)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
+    if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
     int e = xddx_close(p);
     /* A screen that could not be closed keeps the port, its mappings and
      * outstanding resources for a retry (fx-ddxriva checked profile,
      * fx-ddxintel release proof). */
     if (p->current) return e ? e : -EBUSY_;
+    if (p->historical_dri_backend && (!p->historical_dri_detach ||
+        p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
     if (e && (p->sv->physical_read || p->sv->drm)) return e;
     release_maps(p);
     /* fx-ddxintel: AGP allocations still bound/retained refuse destruction. */
@@ -400,8 +417,10 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 }
 int xddx_close(struct xddx *p)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
+    if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
     xddx_wait_begin();
     if (!p->sv->drm) p->fault = NULL;
     if (p->current) {
@@ -414,7 +433,8 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
-    if (p->event_dispatch || p->state == XDDX_BORROWED_3D) return -EBUSY_;
+    if (p->event_dispatch || p->framebuffer_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
+    if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
     if (!p->sv->drm) p->fault = NULL;
@@ -550,8 +570,10 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 }
 int xddx_leave(struct xddx *p)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
+    if (p->vt_switch_disabled) return -EBUSY_;
     xddx_wait_begin();
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
@@ -574,6 +596,7 @@ void xddx_fault_clear(struct xddx *p) { if (p) p->fault = NULL; }
 /* ---- 2D ---- */
 static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, int *error)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) { *error = -EBUSY_; return NULL; }
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (s->exa && s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
@@ -596,6 +619,7 @@ static int finish(struct xddx *p, struct xddx_screen *s)
 }
 int xddx_sync(struct xddx *p)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
     xddx_wait_begin();
@@ -605,6 +629,7 @@ int xddx_sync(struct xddx *p)
 }
 int xddx_handoff_3d(struct xddx *p)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
     struct xddx_screen *s = p->current;
@@ -628,6 +653,7 @@ int xddx_handoff_3d(struct xddx *p)
 }
 int xddx_handback_2d(struct xddx *p)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_BORROWED_3D) return -EBUSY_;
     if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
@@ -931,6 +957,7 @@ int xddx_image(struct xddx *p, int x, int y, int w, int h, const void *rows, uns
 /* ---- hardware cursor (ramdac/xf86HWCurs.c) ---- */
 static struct xddx_screen *cursor(struct xddx *p, int *error)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) { *error = -EBUSY_; return NULL; }
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (!s->cursor) { *error = -EOPNOTSUPP_; return NULL; }
@@ -1079,6 +1106,7 @@ int xddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg)
 }
 int xddx_cursor_move(struct xddx *p, int x, int y)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (p) { p->cursor_x = x; p->cursor_y = y; }
     int e = 0;
     struct xddx_screen *s = cursor(p, &e);
@@ -1100,6 +1128,7 @@ int xddx_cursor_show(struct xddx *p, bool show)
 /* ---- damage (shadowfb/shadow.c) ---- */
 static int damage(struct xddx *p, int x, int y, int w, int h, bool after)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
     if (!s->shadow_pre && !s->shadow_post) return -EOPNOTSUPP_;
@@ -1118,6 +1147,7 @@ int xddx_damage_end(struct xddx *p, int x, int y, int w, int h) { return damage(
 /* ---- DPMS, blanking, palette ---- */
 int xddx_dpms(struct xddx *p, int mode)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE || mode < DPMSModeOn || mode > DPMSModeOff) return -EINVAL_;
     if (!s->dpms) return -EOPNOTSUPP_;
@@ -1126,12 +1156,14 @@ int xddx_dpms(struct xddx *p, int mode)
 }
 int xddx_blank(struct xddx *p, bool blank)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE || !s->screen.SaveScreen) return -EINVAL_;
     return s->screen.SaveScreen(&s->screen, blank ? SCREEN_SAVER_ON : SCREEN_SAVER_OFF) ? result(p) : -EIO_;
 }
 int xddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb)
 {
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || !rgb || first > 255 || count > 256 - first) return -EINVAL_;
     if (!s->open || s->scrn->depth > 8) return -EOPNOTSUPP_;

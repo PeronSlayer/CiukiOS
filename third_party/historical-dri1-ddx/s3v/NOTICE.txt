@@ -16,9 +16,18 @@ s3v_driver.c carries the XFree86 Project's permissive/no-publicity grant;
 other files retain their respective grants and attribution. s3v_dri.c,
 s3v_dri.h and s3v_common.h carry author-only Max Lingua comments: a separate
 distribution grant for those files is not established here. Do not assign
-the permission notice of a different file to them. Licence closure remains
-required before distribution of the historical 3D stack.
+the permission notice of a different file to them. Round 9 records the owner's
+acceptance of these author-only notices without a distribution gate. Preserve
+the original attribution: Author: Max Lingua <sunmax@libero.it>.
 The libdrm header and utility files retain Precision Insight's permissive
 grant, attribution and warranty disclaimer in full.
 
 Source recovery does not qualify runtime support or exact-chip acceleration.
+
+Round 10: the eight matching X server GL/dri files are also retained,
+including dri.c, dri.h, dristruct.h, sarea.h, drimodule.c, xf86dri.c
+and both build/export lists. Total retained original files: 32.
+The original server files retain Precision Insight and VA Linux Systems
+permission notices, attribution and warranty disclaimer. The snapshot was
+repacked deterministically to cover this expanded, verified subset at the
+same original commit. UPSTREAM.json enumerates every original Git blob.

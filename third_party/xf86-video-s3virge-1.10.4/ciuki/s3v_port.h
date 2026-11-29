@@ -44,6 +44,10 @@ int s3v_port_leave(struct xddx *);
 int s3v_port_close(struct xddx *);
 void s3v_port_destroy(struct xddx *);
 int s3v_port_sync(struct xddx *);
+/* Retained physical DRI owner only: full GPU/DMA idle has been proved and
+ * client aliases revoked. Calls upstream directly; caller must prove full
+ * idle/posted-write completion again before CPU hand-back. No lease here. */
+int s3v_port_restore2d(struct xddx *);
 int s3v_port_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int s3v_port_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int s3v_port_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);

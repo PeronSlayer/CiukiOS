@@ -6,6 +6,7 @@
 #include <ciuki/fbdev.h>
 #include "rage3d.h"
 #include "mesa_drm.h"
+#include "mesa_convert.h"
 #include "../drm/drm.h"
 #include "../drm/dri1_irq.h"
 struct client {
@@ -200,15 +201,58 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
     else e=c->owner->transfer(c->owner->transport.ctx,&c->config,plane,at,data,bytes,write);
     unsection(c->owner);return e;
 }
+/* fx-gpuhist round 26 (lead decision 2): the conversion inside the copy. Linux v6.1 r128_state.c r128_cce_dispatch_swap only
+ * blits one format. The X server never lets the CPU read a surface the engine may still write: xorg-server 1.7.7 exa/exa.c
+ * ExaDoPrepareAccess -> exaWaitSync (third_party/xorg-server-headers/src/exa.c:338), and xf86-video-r128 6.12.1 src/r128_exa.c
+ * installs R128CCESync / R128Sync as the EXA WaitMarker (450, 469). The plane is read through the owner's transport.memory,
+ * the bounded CPU accessor of the heap (mesa_platform.c memory: it waits for the CCE and the engine, wait_private, before
+ * every access and loses the owner on a timeout, as a failed swap would), row by row into this staging buffer, and
+ * drm_convert_copy converts each staged run to the scanout: each plane pixel read once, the screen never read, no packet
+ * emitted. The presenter serialises the owner's sections, so one static buffer is enough. -EOPNOTSUPP before any access
+ * without that accessor or a linear scanout mapping. */
+#define R128_STAGE 1024u
+static uint16_t convert_stage[R128_STAGE];
+static int convert_ready(struct client *c,const struct fb_device *fb,unsigned mode)
+{
+    return mode && (!c->owner->transport.memory || !c->owner->scanout || !fb->mapped || fb->windowed) ? -EOPNOTSUPP : 0;
+}
+static int convert_rects(struct client *c,const struct fb_device *fb,uint32_t plane,const uint32_t (*rect)[6],unsigned count,unsigned mode)
+{
+    int e=0;
+    for(unsigned i=0;!e && i<count;i++) {
+        const uint32_t *r=rect[i];
+        for(uint32_t y=0;!e && y<r[5];y++)
+            for(uint32_t x=0;!e && x<r[4];) {
+                uint32_t n=r[4]-x;if(n>R128_STAGE)n=R128_STAGE;
+                e=c->owner->transport.memory(c->owner->transport.ctx,plane+(r[1]+y)*c->config.color_pitch+(r[0]+x)*2u,convert_stage,n*2u,0);
+                if(!e) {
+                    const uint32_t one[1][6]={{0,0,r[2]+x,r[3]+y,n,1}};
+                    e=drm_convert_copy(fb,convert_stage,sizeof(convert_stage),sizeof(convert_stage),one,1,mode);
+                }
+                x+=n;
+            }
+    }
+    return e;
+}
 static int present(void *ctx,const struct fb_device *fb) {
     struct client *c=ctx;
     /* fx-legacydrm round 5 (L.10): a client that flipped shows its frames
      * by flipping (abi.h CIUKI_DRM_INFO_PAGE_FLIP); nothing is touched. */
     if(r128_mesa_flipping(c->verifier)) return -EINVAL;
-    int e=section(c->owner);if(e) return e;
+    unsigned mode=fb?r128_mesa_convert_mode(&c->config,fb):DRM_CONVERT_NONE;
+    int e=convert_ready(c,fb,mode);if(e) return e;
+    e=section(c->owner);if(e) return e;
     e=idle(c);
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
-    if(!e && c->owner->scanout) {
+    if(!e && mode) {
+        /* round 26: the lease check of the scanout hook, then the converting copy of the whole front plane */
+        uint32_t at=0,pitch=0;
+        const uint32_t whole[1][6]={{0,0,0,0,c->config.width,c->config.height}};
+        e=c->owner->scanout?c->owner->scanout(c->owner->transport.ctx,&c->config,fb,&at,&pitch):-EOPNOTSUPP;
+        if(!e) e=convert_rects(c,fb,c->config.front,whole,1,mode);
+        /* round 27 (lead decision 3): the swap's LAST_FRAME_REG write, which clients throttle on, as the BLIT path emits it */
+        if(!e) e=r128_mesa_present_frame(c->verifier);
+    } else if(!e && c->owner->scanout) {
         /* fx-legacydrm round 3: the original r128_cce_dispatch_swap into the
          * leased scanout, submitted through the owner's transport. */
         uint32_t at=0,pitch=0;
@@ -221,6 +265,45 @@ static int present(void *ctx,const struct fb_device *fb) {
         if(!e && asynchronous(c->owner))e=c->owner->transport.idle(c->owner->transport.ctx);
     } else if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
     if(e)quarantine(c);
+    unsection(c->owner);return e;
+}
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window; boxes placed and clipped by
+ * core/display_drawable.c): as present, inside one section, the engine
+ * proven idle and the guards checked, then the owner's leased scanout and
+ * one original-swap BITBLT_MULTI per visible box of the named plane
+ * (r128_mesa_present_rects, Linux v6.1 r128_state.c r128_cce_dispatch_swap
+ * per cliprect); on the asynchronous transport PRESENT_WINDOW also ends when
+ * the copies have written the scanout (R3D_WINDOW_RELEASE: the desktop draws
+ * with the CPU next; ASYNC and REPAINT need nothing else, FRONT is intact).
+ * No box: the idle proof alone. A refusal before the copy (plane, boxes, the
+ * screen's format or generation, a rectangle the packet cannot address)
+ * touched nothing and fails that request alone (round 23 decision 4);
+ * everything else quarantines as present does. A flipping client shows its
+ * frames by flipping; an owner without the scanout hook has no window path. */
+_Static_assert(R128_MESA_WINDOW_RECTS>=R3D_WINDOW_BOXES,"one packet per box");
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct client *c=ctx;
+    if(!c->owner->scanout) return -EOPNOTSUPP;
+    if(r128_mesa_flipping(c->verifier) || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK)) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,c->config.width,c->config.height)) return -EINVAL;
+    unsigned mode=r128_mesa_convert_mode(&c->config,fb);
+    if(fb->generation!=c->owner->generation || (fb->bpp!=c->config.color_bits && !mode)) return -EACCES;
+    int e=convert_ready(c,fb,mode);if(e) return e;
+    e=section(c->owner);if(e) return e;
+    e=c->owner->transport.idle(c->owner->transport.ctx);
+    if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
+    if(e) { quarantine(c);unsection(c->owner);return e; }
+    uint32_t at=0,pitch=0,rect[R3D_WINDOW_BOXES][6];
+    unsigned count=drm_window_rects(w,rect);
+    if(count) {
+        /* The owner's lease check: -EACCES for another mode, touched nothing. */
+        e=c->owner->scanout(c->owner->transport.ctx,&c->config,fb,&at,&pitch);
+        if(!e && mode) e=convert_rects(c,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,rect,count,mode);
+        else if(!e) e=r128_mesa_present_rects(c->verifier,at,pitch,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,rect,count);
+        if(!e && !mode && asynchronous(c->owner)) e=c->owner->transport.idle(c->owner->transport.ctx);
+    }
+    if(e && e!=-EINVAL && e!=-EACCES) quarantine(c);
     unsection(c->owner);return e;
 }
 /* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank) on the module's
@@ -239,5 +322,5 @@ static int poll(void *ctx) {
     struct client *c=ctx;
     return c && c->owner->poll ? c->owner->poll(c->owner->transport.ctx) : 0;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,NULL /* fx-glwindow present_window */,
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,present_window /* fx-glwindow; fx-gpuhist round 24 */,
     control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

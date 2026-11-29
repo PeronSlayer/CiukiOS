@@ -87,7 +87,7 @@ class S3VirgeDdx(unittest.TestCase):
             run(['clang', *flags, '-c', source, '-o', obj])
             objects.append(obj)
         binary = out / 'test'
-        common = ['-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-rdynamic', *STRICT, '-I', DDX / 'ciuki',
+        common = ['-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-rdynamic', *STRICT, *RECIPE['includes'](False), '-I', DDX / 'ciuki',
                   '-I', ROOT / 'src/kernel/include', HOST / test, *extra_sources, *objects, '-o', binary]
         run(['clang', *(SANITIZE if bits == 64 else ['-m32']), *common])
         return binary
@@ -140,6 +140,14 @@ class S3VirgeDdx(unittest.TestCase):
     def test_kernel_glue(self):
         binary = self.build('glue', 64, 's3virge_glue_test.c', [VIDEO / 's3virge/ddx.c'])
         run([binary])
+
+    def test_retained_restore2d(self):
+        run([self.build('restore2d', 64, 's3virge_restore2d_test.c')])
+
+    def test_retained_restore2d_i386(self):
+        if os.environ.get('CIUKI_SKIP_H1') == '1':
+            self.skipTest('i386 H1 execution excluded; lead reruns outside sandbox')
+        run([self.build('restore2d-i386', 32, 's3virge_restore2d_test.c')])
 
     def test_target_objects(self):
         cflags, frame_limit = kernel_flags()
@@ -206,7 +214,16 @@ class S3VirgeDdx(unittest.TestCase):
         driver = (VIDEO / 's3virge/driver.c').read_text()
         for register in ('0xA500', '0xa500', 'CMD_SET', 'outb(0x3d4', 'cr_write'):
             self.assertNotIn(register, driver, 'the glue programs no register')
-        self.assertNotIn('.render3d', driver.replace('/* .render3d stays NULL', ''))
+        # fx-gpuhist round 20 (round 27 addendum 2): the driver's one render3d entry is the historical Mesa 6.5.3 client's
+        # DRM frontend (s3v_3d_drm.c on the retained DRI1 owner and the D5 verifier in historical/), never a bespoke engine
+        # in the glue: exactly one .render3d, backed by s3virge_3d_backend, which s3v_3d_drm.c defines over historical/.
+        self.assertEqual(driver.count('.render3d'), 1)
+        self.assertIn('.render3d = &render_family', driver)
+        self.assertIn('.backend = s3virge_3d_backend', driver)
+        frontend = (VIDEO / 's3virge/s3v_3d_drm.c').read_text()
+        self.assertIn('const struct render3d_backend *s3virge_3d_backend(void)', frontend)
+        self.assertIn('#include "../historical/s3v_3d_owner.h"', frontend)
+        self.assertIn('#include "../historical/dri_owner.h"', frontend)
         for device in ('0x5631', '0x883d', '0x8a01', '0x8a10', '0x8c01', '0x8c03', '0x8904', '0x8a13'):
             self.assertIn(device, driver)
         # fx-kmod K2: the registry keeps the stable ID as a manifest stub; the provider is

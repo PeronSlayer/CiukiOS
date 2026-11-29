@@ -1653,6 +1653,56 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     CHECK(!i915_port_present_blt(f, lh, 0, PITCH, W, H, CPP) && !M.error);
     CHECK(M.scanline_window == ((0u << 16) | (H - 3u)));
     CHECK(!memcmp(M.scan, img, sizeof(img)));
+    /* fx-gpuhist round 24 (lead decision 4): a window's present
+     * (i915_port_present_blt_rects), scaled to this 256x64 plane: the
+     * client's 128x48 plane (rows of `lh` from (8, 4)) is a window at 40,10
+     * whose lower right part is covered: box 1 (40,10)-(120,58), box 2
+     * (120,10)-(168,34). One batch: the scan-line wait over the boxes'
+     * extents (I830DRI2CopyRegion: rows 10..57), one XY_SRC_COPY_BLT per box;
+     * every plane byte compared (the boxes show the plane, the rest keeps the
+     * firmware's bytes). */
+    memset(M.scan, 0x5a, PITCH * H);
+    const uint32_t boxes[2][6] = { { 0, 0, 40, 10, 80, 48 }, { 80, 0, 120, 10, 48, 24 } };
+    loads0 = M.scanline_loads; waits0 = M.scanline_waits;
+    /* fx-gpuhist round 25 (lead decision 2): the source is the object the
+     * adapter holds (linuxdrm_bo_hold), never a handle: here a copy of `img`
+     * in its own object whose handle is closed before the present (the
+     * held reference keeps it; the present client opens it from the object). */
+    uint32_t wh = bo_create(f, PITCH * H);
+    CHECK(!bo_pwrite(f, wh, 0, img, sizeof(img)));
+    struct drm_gem_object *frame = NULL;
+    CHECK(linuxdrm_bo_hold(f, 0x7777, &frame) == -ENOENT && !frame);
+    CHECK(!linuxdrm_bo_hold(f, wh, &frame) && frame && linuxdrm_bo_size(frame) >= PITCH * H);
+    bo_close(f, wh);
+    e = i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 2);
+    if (e) fprintf(stderr, "window present %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e && !M.error);
+    CHECK(M.scanline_loads == loads0 + 2 && M.scanline_waits == waits0 + 1 && M.scanline_window == ((10u << 16) | 57u));
+    for (uint32_t y = 0; y < H; y++)
+        for (uint32_t x = 0; x < W; x++) {
+            bool in = (x >= 40 && x < 120 && y >= 10 && y < 58) || (x >= 120 && x < 168 && y >= 10 && y < 34);
+            for (uint32_t k = 0; k < CPP; k++) {
+                uint8_t want = in ? img[(y - 10u + 4u) * PITCH + (x - 40u + 8u) * CPP + k] : 0x5a;
+                if (M.scan[y * PITCH + x * CPP + k] != want) {
+                    fprintf(stderr, "window scanout byte (%u, %u, %u) = %02x, want %02x\n", x, y, k,
+                            M.scan[y * PITCH + x * CPP + k], want);
+                    exit(1);
+                }
+            }
+        }
+    /* Refused before anything is submitted: a box beyond the client's
+     * plane or the scanout, an empty box, no box. */
+    unsigned batches0 = M.batches;
+    uint32_t wrong[2][6] = { { 0, 0, 40, 10, 80, 48 }, { 80, 0, 120, 10, 49, 24 } };   /* 80 + 49 > 128 */
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
+    wrong[1][4] = 48; wrong[1][2] = 209;                                                  /* 209 + 48 > 256 */
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
+    wrong[1][2] = 120; wrong[1][5] = 0;
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, (const uint32_t (*)[6])wrong, 2) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, frame, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 0) == -EINVAL);
+    CHECK(i915_port_present_blt_rects(f, NULL, 4u * PITCH + 8u * CPP, PITCH, 128, 48, CPP, boxes, 2) == -EINVAL);
+    CHECK(M.batches == batches0 && !M.error);
+    linuxdrm_bo_put(f, frame);
     /* Taller than the plane: clipped to it (intel_uxa_copy); a width past
      * the source's pitch is refused. */
     uint32_t tall = bo_create(f, PITCH * (H + 64));
@@ -1667,7 +1717,7 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     CHECK(i915_port_present_blt(f, lh, 0, PITCH, W, H, 2) == -EINVAL);
     CHECK(i915_port_present_blt(f, lh, 2, PITCH, W, H, CPP) == -EINVAL);
     i915_port_stats(p, &st);
-    CHECK(st.blt_presents == 3 && st.scanline_waits == 3 && st.fenced_presents == 1);
+    CHECK(st.blt_presents == 4 && st.scanline_waits == 4 && st.fenced_presents == 1);   /* round 24: the window's present */
     /* A client's own batch with the scan-line commands stays refused. */
     uint32_t batch = bo_create(f, 4096);
     const uint32_t scan[] = { (0x12u << 23), 10, (0x12u << 23), 10, (0x03u << 23) | (1u << 1), 0x0au << 23 };

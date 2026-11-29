@@ -291,6 +291,12 @@ int i915_port_pread(struct linuxdrm_file *, uint32_t handle, uint64_t offset, ui
  * -EFAULT, or the wait's/pin's error. */
 int i915_port_present_gtt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t row,
                           uint32_t rows, uint64_t to, uint32_t to_pitch, const struct linuxdrm_user *);
+/* fx-gpuhist round 25 (lead decision 2): the same read of an object the
+ * caller holds (linuxdrm_bo_hold: the window present's frame), never a
+ * handle lookup; -EINVAL without an object, else the errors above. */
+int i915_port_present_gtt_object(struct linuxdrm_file *, struct drm_gem_object *, uint64_t offset, uint32_t pitch,
+                                 uint32_t row, uint32_t rows, uint64_t to, uint32_t to_pitch,
+                                 const struct linuxdrm_user *);
 /* Round 9 (port plan P4; contract section 20): the X server's DRI2
  * CopyRegion as xf86-video-intel 2.21.15 runs it on gen2/gen3
  * (src/uxa/intel_dri.c I830DRI2CopyRegion: the scan-line wait of the
@@ -445,6 +451,23 @@ int i915_port_output(struct i915_port *, uint32_t index, struct linuxdrm_kms_out
 int i915_port_console_mode(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh);
 int i915_port_console_mode_format(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh, uint32_t bpp);
 int i915_port_console_mode_timing(struct i915_port *, uint32_t width, uint32_t height, uint32_t millihz, uint32_t bpp);
+/* fx-gpuhist round 24 (lead decision 4): a window's present, the same X
+ * server copy through the window's clip (I830DRI2CopyRegion with the
+ * region's extents for the scan-line wait, CopyArea through the clip: one
+ * XY_SRC_COPY_BLT per box, as UXA's uxa_copy_n_to_n runs intel_uxa_copy per
+ * box), one batch, the copy awaited. Round 25 (lead decision 2): the source
+ * is the object the caller holds (linuxdrm_bo_hold: the adapter's window
+ * frame), opened in the present client from the object itself as the X
+ * server's DRI2 copy uses the pixmap's buffer, never through the client's
+ * handle (NULL: -EINVAL). The client's plane is width x height
+ * pixels from byte `offset` of that object; rect[i] = {source x, y in that
+ * plane, destination x, y on the initial plane object, width, height}, each
+ * inside both. 1..I915_PORT_PRESENT_RECTS rectangles; the errors of
+ * i915_port_present_blt (-ENODEV: no initial plane object, use
+ * i915_port_present_gtt per rectangle). */
+#define I915_PORT_PRESENT_RECTS 32u
+int i915_port_present_blt_rects(struct linuxdrm_file *, struct drm_gem_object *, uint64_t offset, uint32_t pitch,
+                                uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

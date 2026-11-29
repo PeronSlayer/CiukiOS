@@ -345,3 +345,14 @@ swap: the screen holds only its visible boxes, which the read-back of item
 4 cannot restore. `READ` or the next redraw of the source materialises it
 (item 3), so a windowed render3d frame still costs the deferred copy plus
 its box copies, the two copies fx-glwindow had before this integration.
+
+## fx-gpuhist round 26: conversion inside the family's copy
+
+A 16-bit R5G6B5 frame on an X1R5G5B5 desktop is not copied by the ring (the `0x4bcc0900` ROP copy cannot convert).
+`savage3d.c mesa_present_cpu` (PRESENT, PRESENT_PLANE, PRESENT_WINDOW; the owner's sink is `drm_convert_copy`) proves the
+lease and the boxes, drains the ring with `savage3d_mesa_sync` (the previous presentation's queued copy included: one
+barrier, as the synchronous path), samples the plane guards at that moment, then reads the plane in pieces of at most 1024
+pixels with `savage3d_mesa_transfer` (the CPU view through the tiled aperture) and writes the screen converted, with the
+lease presentation's black border cleared by the CPU. Nothing is queued, so `R3D_WINDOW_ASYNC` returns 0. Cost: one
+uncached 16-bit aperture read per source pixel. The engine path still refuses a 5:5:5 screen (`scanout_valid`). Record:
+`docs/validation/fx-gpuhist-r26-A2-convert.md`.

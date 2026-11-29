@@ -1,0 +1,136 @@
+This is the readme file for the servGL directory. It details
+both the general directory layout, and some details of the code underneath.
+
+These subdirectories altogether will build the GLX module for xfree4
+
+The first part of this file gives a high-level overview of the directories.
+The second half gives greater detail on the contents of a particular directory.
+
+**********************************************************************
+mesaglx/	Directory with 'mesa' opengl workalike library.
+		Doing a 'make depend' creates the appropriate softlinks
+		 to the src files under ../mesa
+		You can then do a build, to build the appropriate
+		object files for software rendering
+
+serverglx/	Support code to integrate the module with XFree4
+		The 
+
+hwglx/		Hardware-specific code. Each type of graphics card
+		we support, has its own directory here.
+		There are also common glue routines under
+		hwglx/common/
+		(some of which probably should be in serverglx,
+		 like loading XFree core server symbols, in glx_symbols.c)
+
+**********************************************************************
+
+
+(HIGH-LEVEL) OVERVIEW OF GLX MODULE FLOW:
+	GlxExtensionInit gets called, as *THE* entrypoint.
+	Calls glxHookXFree86Symbols() to resolve XFree4 functions
+	  that we care about, and save them in global glxsym struct.
+	Initializes GLXProcs struct, a dispatch table that maps
+	  GLX calls, to Mesa software implementations.
+	Probes hardware,and calls hardware-specific "Hook" funcs,
+	  eg: nvHookServerSymbols()
+	Calls hardware-specific Init function.
+	  eg: nvInitGLX()
+	  This will update (some!) entries in the GLXProcs struct with
+	  hardware-accelerated versions, and do any other
+	  initialization required by the hardware-specific routines
+	  ...  Also, see note[1], below
+	  
+	Sets global hwInitVisuals() func pointer to appropriate
+	  routine.
+	Calls GlxInitVisuals, which will call hwInitVisuals() if set,
+	  or a hacked software-only fake one otherwise.
+	Calls GLFinalizeVisuals(), which takes the saved list of
+	  Visuals, and calls XSMesaCreateVisual() to convert into
+	  a format that Mesa understands (since it is not specific to X11)
+
+	And that's pretty much it!
+	Everything else will be a GLX call, which will hit the
+	dispatch table in glx_dispatch.c, and call the appropriate
+	software or hardware-accelerated routine.
+
+	Note that drawing operations dont "really" get triggered
+	until the internal routine GLRender() is called,
+	[in serverglx/glxcmds.c]
+	which goes through all the GLX commands in the buffer and actually
+	runs them.
+
+	Speaking of 'GLX call', the [hw]InitGLX() call sets up
+	the GLXProc struct with amoung other things,
+	GLXProc.CreateContext, which is effectively the first place
+	a client hits in the hardware-specific code.
+	
+	...........................................
+
+	Note[1]:  Additionally, the hardware-specific module
+	will also need to update any Mesa GraphicsContext struct
+	(GLcontext) to tell the Mesa routines to use hardware-aware
+	versions of certain things, instead of Mesa ones.
+	A standard way of doing this is to set GLXProcs.BindBuffer
+	to a local routine (eg RivaBindBuffer()), and then
+	when a "buffer" comes up, redirect things in the Mesa context.
+	eg:
+	  ctx->Driver.BindTexture = RivaBindTexture;
+
+ * *  * *  * *  * *  * *  * *  * *  * *  * *  * *  * *  * *  * * 
+
+Code notes on a per-directory basis
+
+mesaglx directory   -----
+	Mesa software. You're on your own understanding this one
+
+serverglx directory -----
+
+	Hardware-neutral entry routines and glue.
+
+	The top-level entrypoint stuff is in glxmesa.c
+	It calls symbol lookup routines, to get references to functions
+	in the main xserver, and puts it in a global 'glxsym' struct.
+	It calls each of the compile-configured hardware probe
+	routines to figure out what we bind to.
+	Once we figure out what hardware we have, we then call
+	hardware-specific functions, like creating wrappers around
+	'Visuals' that we can hardware-accelerate.
+
+	The GLX protocol-to-function top-level translation array is in
+	glx_dispatch.c. There are 256 entries, for all possible
+	values of the 1-256 possible GLX protocol commands.
+
+	Note that top-level GLX protocol functions are named
+	GLsomething, whereas internal functions are usually
+	named GLX_something
+
+hwglx directory ----
+
+	Subdirectories for each hardware type supported, plus a shared
+	'common' directory.
+
+	Note that the hardware-specific directories (nv, mach64, ...)
+	have very little constraints on them besides
+	  "Update the GLXProcs and GLcontext structs with your own
+	   entry-points"
+	There currently is very little in common between any two
+	hardware-specific directories. It might be nice if
+	this changed in the long-term.
+
+	The 'common' directory has two types of routines:
+	 1. symbol resolution routines in XX_symbols.c
+	    (These really belong more in serverglx, but...)
+	 2. hardware routines common to more than one graphic card type.
+	    hw_agp.c  - self-explanitory
+	    mm.c      - ???
+	    hwlog.c   - allows for card-level log file, if desired.
+	               There is a separate glx_log file for higher level debug
+	    hw_misc.c - nothing of consequence
+	    hw_buffer.c - "allows mesa to interact with the buffers
+	                   used for hardware rendering"
+			  Mostly has depth-buffer routines.
+			  See SetDriverBufferFunctions()
+			  
+
+	    

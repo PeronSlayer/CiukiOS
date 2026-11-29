@@ -35,7 +35,7 @@ PORT = ROOT / 'src/kernel/drivers/video/intel2d/i915'
 LINUX = ROOT / 'third_party/linux-i915-6.1.100'
 ARCHIVE_SHA256 = 'b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9'
 LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
-JOBS = 8   # parallel compiles (the runner itself is one host test at a time)
+JOBS = int(os.environ.get('I915_JOBS', '8'))   # parallel compiles (the runner itself is one host test at a time)
 SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', 'verifier', 'verifier-state', 'gen3',
              'gen3-945', 'gen3-noflush', 'gen3-upstream-ids', 'gen3-classic', 'handover', 'handover-gen3',
              # Round 8: the GTT mmap path with fence registers.
@@ -371,7 +371,11 @@ def mesa_end_to_end(san, ubsan, common, link, module, lib, out):
     objs = []
     for src in (ROOT / 'tests/host/mesa_i915_kernel_test.c', ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
                 ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/i915_admission_stubs.c',
-                ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'tests/host/display_driver_stubs.c'):
+                ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'tests/host/display_driver_stubs.c',
+                # fx-gpuhist rounds 24-26: the adapter's window present and frame conversion call the DRM
+                # framework's box and conversion helpers (drm.c drm_window_boxes_check, drm_window_rects,
+                # drm_frame_conversion, drm_convert_copy), as tests/host/test_mesa_i915_wgl_kernel.py links them.
+                ROOT / 'src/kernel/drivers/video/drm/drm.c'):
         o = out / (src.stem + '.mesa.o')
         run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-D__user=',
              '-Wno-unused-parameter', '-Wno-unused-function', *includes, '-I', ROOT / 'src/kernel/include',

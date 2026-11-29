@@ -3422,6 +3422,12 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
     if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
     m->transfer_us+=mesa_clock(m)-start;return e;
 }
+struct convert_sink_context { const struct fb_device *fb; unsigned mode; };
+static int convert_sink(void *ctx,const volatile void *line,uint32_t bytes,const uint32_t rect[6])
+{
+    const struct convert_sink_context *v=ctx;
+    return drm_convert_copy(v->fb,line,bytes,bytes,(const uint32_t (*)[6])rect,1,v->mode);
+}
 /* `plane` is CIUKI_DRM_FRONT for the ordinary presentation (the private
  * front after Mesa's SWAP) or the plane named by CIUKI_DRM_PRESENT_PLANE;
  * accounting and the frame record are the same for both. */
@@ -3449,7 +3455,13 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
      * lastSwap), samples every plane's guards at that proven moment and
      * queues this frame's copy behind its SWAP; present_us is that wait
      * plus the queueing, no longer the whole frame's GPU time. */
-    int e=w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
+    /* fx-gpuhist round 26 (lead decision 2): a 16-bit frame on a desktop of the other 16-bit layout is read by the
+     * CPU after the engine's barrier and converted onto the screen (drm.h drm_convert_copy) instead of copied by
+     * the 2D engine, which cannot convert (savage3d.c mesa_present_cpu); the same rectangles, guards and ordering. */
+    unsigned mode=m->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+    struct convert_sink_context convert={fb,mode};
+    int e=mode ? savage3d_mesa_present_cpu(m->device,&m->config,fb,plane,w,convert_sink,&convert) :
+          w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
           named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
                 : savage3d_mesa_present(m->device,&m->config,fb);
     /* fx-anim3d round 3: 1, the desktop's copy queued (R3D_WINDOW_ASYNC). */

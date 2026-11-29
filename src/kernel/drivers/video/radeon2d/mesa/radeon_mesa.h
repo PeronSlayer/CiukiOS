@@ -170,6 +170,12 @@ uint32_t radeon_mesa_resident_bytes(void);
  * buffer as source and the leased scanout (card offset, pitch in bytes,
  * 64-byte multiple) as destination, one box of the drawable size. */
 int radeon_mesa_present(struct radeon_mesa *, uint32_t, uint32_t);
+/* fx-gpuhist round 24: PRESENT_WINDOW, radeon_cp_dispatch_swap's blit per rectangle rect[i] = {sx, sy, dx, dy, width,
+ * height} from the client's plane at card offset `plane` (its front or back) to the leased scanout (card offset,
+ * pitch in bytes, 64-byte multiple); callers admit the boxes (drm_window_boxes_check). At most RADEON_MESA_WINDOW_RECTS. */
+#define RADEON_MESA_WINDOW_RECTS 32u
+int radeon_mesa_present_rects(struct radeon_mesa *, uint32_t scanout, uint32_t pitch, uint32_t plane,
+                              const uint32_t (*rect)[6], unsigned count);
 /* fx-legacydrm round 5 (L.10): nonzero once a DRM_RADEON_FLIP reached the
  * module (radeon_do_init_pageflip), until radeon_mesa_flip_cleanup: the CRTC
  * may show the client's planes and PRESENT is refused. */

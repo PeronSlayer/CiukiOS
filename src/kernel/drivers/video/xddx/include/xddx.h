@@ -15,6 +15,7 @@
 #include "dgaproc.h"
 #include "vgaHW.h"
 #include "xddx_port.h"
+#include "GL/glxint.h"
 #include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
@@ -237,12 +238,15 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    struct xddx_resource_db *resource_db;
+    struct xddx_legacy *legacy_dix;
     struct xddx_file *files[8]; /* optional read-only native streams */
     int libc_errno; /* serialized native libdrm failures, never host errno */
     struct xddx_drm_file *drm_files;
     struct xddx_drm_map *drm_maps;
     struct xddx_event_handler *event_handlers;
     unsigned event_dispatch;
+    unsigned long event_serial; /* registration order of event_handlers (dixutils.c) */
     OsTimerPtr timers;
     struct xddx_native_cursor *crtc_cursors;
     struct xddx_randr *randr_screens;
@@ -295,11 +299,28 @@ struct xddx {
     int indices[256];
     uint32_t planes[256];
     bool palette_valid, cursor_shown;
+    bool vt_switch_disabled; /* historical DRI fullscreen owns the VT */
     int cursor_x, cursor_y;
     /* fx-svga round 2 (appended): protocol extensions the driver registered
      * in this server generation (AddExtension), most recent first. */
     void *extensions;
     unsigned extension_count, extension_replies;
+    void *extension_dispatch; /* current bounded native request; no reentry */
+    bool extensions_closing;
+    xddx_glx_screen glx[XDDX_MAX_SCREENS];
+    const void *historical_dri_extension; /* deferred original ExtensionModule */
+    const void *historical_dri_loader; /* display-owner provider, borrowed */
+    void *historical_dri_backend; /* DRI1 device adapter, owner-pinned */
+    int (*historical_dri_drain)(void *); /* retained cleanup authority */
+    int (*historical_dri_client_drain)(void *, const void *, uint64_t);
+    int (*historical_dri_detach)(void *); /* only after original CloseScreen */
+    unsigned long historical_dri_generation;
+    bool historical_dri_loaded;
+    /* Exclusive native framebuffer lifetime, before DRI attach and after
+     * detach too. Kernel identity, never a client/XID or a resource pin. */
+    const void *framebuffer_owner;
+    unsigned allocator_callbacks; /* no framebuffer hold during allocator reentry */
+    unsigned mapping_callbacks; /* no hold, map mutation or teardown during provider reentry */
 };
 extern struct xddx *xddx_current;
 void xddx_cursors_detach(ScrnInfoPtr);
@@ -328,6 +349,11 @@ void xddx_free_all(void);
 bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);
 void xddx_fbman_fini(struct xddx_screen *);
+/* Existing display reservation held. Empty XAA manager, no EXA owner;
+ * allocation-free, no eviction, I/O or completion proof. The immovable
+ * identity/port live until release after the physical transaction closes. */
+int xddx_fbman_hold(struct xddx *, const void *identity);
+int xddx_fbman_release(struct xddx *, const void *identity);
 bool xddx_driver_offscreen(void);
 int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
 /* After an owner idle proof, restore the native cache's borrowed bytes.

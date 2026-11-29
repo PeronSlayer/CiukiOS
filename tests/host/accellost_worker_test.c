@@ -68,6 +68,9 @@ void console_framebuffer_revoke(void) { }
 void console_framebuffer_changed(const struct fb_device *fb) { assert(fb==&device); }
 const struct display_driver *display_driver_bind(const struct fb_device *fb)
 { assert(fb==&device); return &worker_driver; }
+/* fbdev.c display_ops_stop (fx-ddxnouveau Round 4) asks the registry for the bound provider; this worker has no
+ * registry binding, so it answers none and the stop keeps fbdev's adapter, as before that change. */
+const struct display_driver *display_driver_bound(void) { return NULL; }
 const struct pci_func *display_driver_owner(void) { return &worker_gpu; }
 bool display_driver_summary(bool *ready,bool *used,const char **why)
 { *ready=!worker_quarantined; *used=false; *why="render3d_fault"; return true; }

@@ -2132,6 +2132,35 @@ static void test_above_bar1(const struct chip *c)
         nv61_get_stats(nv, &st);
         CHECK(st.cpu_pins == 0 && !st.cpu_pin_leaks && iom.live == live, "%s above BAR1: pins %u leaks %u io maps %u",
               c->name, st.cpu_pins, st.cpu_pin_leaks, iom.live - live);
+        /* fx-gpuhist round 25 (lead decision 2): the window present's path,
+         * the object the adapter holds (linuxdrm_bo_hold): the writers' wait
+         * and the pin on the object itself (nv61_cpu_reach_object), its view
+         * (linuxdrm_bo_vmap_object) reads the same pages. */
+        struct drm_gem_object *frame = NULL;
+        ret = linuxdrm_bo_hold(cl.f, d, &frame);
+        CHECK(ret == 0 && frame && linuxdrm_bo_size(frame) == (4u << 20), "%s above BAR1: hold %d", c->name, ret);
+        CHECK(nv61_cpu_reach_object(nv, NULL, &pin) == -EINVAL && !pin, "%s above BAR1: reach of no object", c->name);
+        ret = frame ? nv61_cpu_reach_object(nv, frame, &pin) : -1;
+        nv61_get_stats(nv, &st);
+        CHECK(ret == 0 && pin && st.cpu_pins == 1, "%s above BAR1: nv61_cpu_reach_object = %d (pins %u)", c->name, ret,
+              st.cpu_pins);
+        if (!ret) {
+            ret = linuxdrm_bo_vmap_object(cl.f, frame, &view);
+            CHECK(ret == 0 && view.iomem && view.bytes == (4u << 20), "%s above BAR1: held view %d", c->name, ret);
+            for (uint32_t i = 0; !ret && i < (4u << 20); i += 4096) {
+                uint32_t v;
+                memcpy(&v, (const uint8_t *)view.pixels + i, 4);
+                CHECK(v == 0xcd200000u + i / 4096, "%s above BAR1: held view page %u %08x", c->name, i / 4096, v);
+            }
+            if (!ret)
+                linuxdrm_bo_vunmap(cl.f, &view);
+            nv61_cpu_release(nv, pin);
+        }
+        if (frame)
+            linuxdrm_bo_put(cl.f, frame);
+        nv61_get_stats(nv, &st);
+        CHECK(st.cpu_pins == 0 && !st.cpu_pin_leaks && iom.live == live, "%s above BAR1: held pins %u leaks %u io maps %u",
+              c->name, st.cpu_pins, st.cpu_pin_leaks, iom.live - live);
     }
     /* a pushed range above BAR1: the verifier's copy of it is a kernel read;
      * the object moves and the submission answers -EAGAIN, the restart runs */

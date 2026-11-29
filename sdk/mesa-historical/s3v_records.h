@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Private original-record conversion; never alias the two SAREA revisions.
- * Inputs must already be copied and validated by the eventual kernel owner.
- * Conversion supplies no command/resource admission or synchronization. */
+ * Copies are still untrusted, including client dirty/vertex_prim values.
+ * Conversion supplies no validation, admission or synchronization. */
 #ifndef GPUHIST_S3V_RECORDS_H
 #define GPUHIST_S3V_RECORDS_H
 #include <xf86drm.h>

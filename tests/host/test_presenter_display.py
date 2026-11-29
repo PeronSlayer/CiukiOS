@@ -46,14 +46,20 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-glwindow drawable',result.stdout)
         self.assertIn('fx-d3dsav round 5: OPEN refused on a family without window presents',result.stdout)
+        self.assertIn('fx-gpuhist round 19: CONTROL of a clip-bound family under the lock',result.stdout)
         print(result.stdout,end='')
     def test_window_present_families(self):
         # fx-d3dsav round 5 (lead decision 2026-11-23 02:20 item 1): the
         # kernel refuses a window drawable's OPEN on a family whose DRM driver
         # has no present_window (drm.c drm_window_open_refused). Every kernel
-        # drm_driver table is read here: only Savage's presents windows, every
-        # family's WGL host test runs the windowed case against that rule, and
-        # the WGL tests' mirrored tables agree with the kernel's.
+        # drm_driver table is read here and the WGL tests' mirrored tables
+        # must agree with the kernel's.
+        # fx-gpuhist round 24 (lead decisions 3 and 4): every family now presents windows (the classic DRI1 owners
+        # through their own present_window, the four Gallium families through the one linuxdrm adapter table), so the
+        # check is that each table HAS one and that each family's present is really exercised: its window copy runs in a
+        # host test (the per-family register/chip-model tests of test_gpuhist_window_present.py, or the family's own
+        # window tests named below) and its WGL test runs the acceptance case of mesa_window_refusal.h (a hardware
+        # window context whose swaps reach the kernel table), not the refusal.
         import re
         # The CiukiOS driver table is V/drm/drm.h's struct drm_driver. The
         # Linux 6.1.100 units of the shared layer (fx-gpuplat round 2) see
@@ -67,19 +73,25 @@ class PresenterTests(unittest.TestCase):
         body=re.search(r'struct\s+drm_driver\s*\{(.*?)\};',header,flags=re.S).group(1)
         members={m.group(1) for m in re.finditer(r'(\w+)\s*(?:\)\s*\(|;)',body)}
         self.assertTrue({'id','open','present_window','control_ref','control_out'}<=members,members)
+        def initializer(text,start):
+            depth,end=1,start
+            while depth:
+                depth+={'{':1,'}':-1}.get(text[end],0); end+=1
+            parts,depth,cur=[],0,''
+            for ch in text[start:end-1]:
+                depth+={'(':1,'{':1,'[':1,')':-1,'}':-1,']':-1}.get(ch,0)
+                if ch==',' and not depth: parts.append(cur.strip()); cur=''
+                else: cur+=ch
+            if cur.strip(): parts.append(cur.strip())
+            fields={q[1:].split('=',1)[0].strip():q.split('=',1)[1].strip() for q in parts if q.startswith('.')}
+            return parts,fields
         def tables(path):
             text=re.sub(r'/\*.*?\*/|//[^\n]*','',path.read_text(),flags=re.S)
             for m in re.finditer(r'const\s+struct\s+drm_driver\s+(\w+)\s*=\s*\{',text):
-                depth,end=1,m.end()
-                while depth:
-                    depth+={'{':1,'}':-1}.get(text[end],0); end+=1
-                parts,depth,cur=[],0,''
-                for ch in text[m.end():end-1]:
-                    depth+={'(':1,'{':1,'[':1,')':-1,'}':-1,']':-1}.get(ch,0)
-                    if ch==',' and not depth: parts.append(cur.strip()); cur=''
-                    else: cur+=ch
-                if cur.strip(): parts.append(cur.strip())
-                fields={p[1:].split('=',1)[0].strip():p.split('=',1)[1].strip() for p in parts if p.startswith('.')}
+                parts,fields=initializer(text,m.end())
+                # Linux struct drm_driver tables of whole Linux modules (intel2d/i915 device.c, vmwgfx's placeholder) are
+                # not CiukiOS dispatcher tables: they name the module (driver_features, name), never a present.
+                if {'driver_features','name','fops'}&set(fields): continue
                 if fields and not set(fields)<=members: continue
                 value=fields.get('present_window') if fields else (parts[8] if len(parts)>8 else None)
                 yield m.group(1),value not in (None,'NULL','0')
@@ -87,7 +99,21 @@ class PresenterTests(unittest.TestCase):
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
             for name,presents in tables(path):
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
-        self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage'},kernel)
+        families={'i810','mach64','matrox','nv2d','radeon2d','rage128','s3savage','sis','tdfx','unichrome',
+                  'riva128','s3virge','linuxdrm'}
+        self.assertEqual(set(kernel),families,kernel)
+        self.assertEqual({k for k,(_,p) in kernel.items() if not p},set(),kernel)
+        # The window copy of each family runs in a host test.
+        runner=(ROOT/'tests/host/test_gpuhist_window_present.py').read_text()
+        copies={'s3savage':('mesa_wgl_test.c','savage_window16'),'riva128':('riva128_adapter_test.c','drm_present_window'),
+                's3virge':('test_gpuhist_s3v_module.py',"'window'"),'linuxdrm':('linuxdrm_adapter_test.c','present_window')}
+        for family in families:
+            if family in copies:
+                name,needle=copies[family]
+                self.assertIn(needle,(ROOT/'tests/host'/name).read_text(),(family,name))
+            else:
+                self.assertRegex(runner,r"'%s':\s*\('tests/host/\w+_window_present_test\.c'"%family,family)
+        # The WGL tests of the classic families (and the i915 one, on the linuxdrm adapter) run the acceptance case.
         tests={'i810':['mesa_i810_wgl_test.c'],'mach64':['mesa_mach64_wgl_test.c'],'matrox':['mesa_mga_wgl_test.c'],
                'nv2d':['mesa_nouveau_wgl_test.c','mesa_nouveau_wgl_kernel_test.c'],'radeon2d':['mesa_radeon_wgl_test.c'],
                'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
@@ -96,39 +122,41 @@ class PresenterTests(unittest.TestCase):
                # (linuxdrm/adapter.c linuxdrm_ciuki_driver) serves every Linux
                # module; fx-i915's WGL kernel test drives it, windowed case included.
                'linuxdrm':['mesa_i915_wgl_kernel_test.c']}
-        self.assertEqual(set(kernel),set(tests))
+        # riva128 and s3virge have no classic Mesa adapter: their WGL paths are the Utah and Mesa 6.5.3 modules
+        # (test_riva_module.py, test_gpuhist_s3v_module.py 'window'), so no mirrored table.
+        self.assertEqual(families-{'riva128','s3virge'},set(tests))
         for family,files in tests.items():
             for name in files:
-                source=ROOT/'tests/host'/name
-                text=source.read_text()
+                text=(ROOT/'tests/host'/name).read_text()
                 self.assertIn('fx-d3dsav round 5',text,name)
-                if family!='s3savage': self.assertIn('window_model_case(',text,name)
-                for table,presents in tables(source):
+                if family!='s3savage':
+                    self.assertIn('window_model_case(',text,name)
+                    self.assertIn('window_model_request(',text,name)
+                    self.assertIn('window_model_lease(',text,name)
+                for table,presents in tables(ROOT/'tests/host'/name):
                     self.assertEqual(presents,kernel[family][1],(name,table))
+        header=(ROOT/'tests/host/mesa_window_refusal.h').read_text()
+        self.assertIn('static void window_model_accepted(',header)
+        self.assertIn('drm_present_window(window_model.service',header)
         # fx-d3dsav round 6: opengl32's gl_caps_window (WineD3D's windowed
         # caps) reads the Mesa adapter's cm_driver.window_present (13th field,
-        # sdk/mesa/driver.h); it must name exactly the kernel families that
-        # present windows.
+        # sdk/mesa/driver.h); round 24: every adapter says 1.
         adapters={'savage':'s3savage','mga':'matrox','i810':'i810','sis':'sis','unichrome':'unichrome','r128':'rage128',
                   'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d',
                   'i915':'linuxdrm'}   # fx-i915: classic i915 over the layer's adapter
         mesa={}
         for folder in sorted((ROOT/'sdk/mesa/drivers').iterdir()):
             text=re.sub(r'/\*.*?\*/|//[^\n]*','',(folder/(folder.name+'.c')).read_text(),flags=re.S)
-            m=re.search(r'const\s+struct\s+cm_driver\s+\w+\s*=\s*\{([^;]*)\};',text)
-            fields=[f.strip() for f in m.group(1).split(',')]
-            named={f[1:].split('=',1)[0].strip():f.split('=',1)[1].strip() for f in fields if f.startswith('.')}
-            if named:   # designated (fx-i915's cm_i915_driver): the member by name
-                mesa[folder.name]=named.get('window_present','0') not in ('0','','NULL')
-            else:
-                mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
+            m=re.search(r'const\s+struct\s+cm_driver\s+\w+\s*=\s*\{',text)
+            parts,fields=initializer(text,m.end())
+            value=fields.get('window_present') if 'window_present' in fields else (parts[12] if len(parts)>12 and not parts[12].startswith('.') else '0')
+            mesa[folder.name]=value not in ('0','')
         self.assertEqual(set(mesa),set(adapters))
-        self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p},mesa)
+        self.assertEqual({a for a,w in mesa.items() if not w},set(),mesa)
         for name in ('mesa_wgl_test.c','mesa_window_refusal.h'):
             self.assertIn('w32_gl_caps_window',(ROOT/'tests/host'/name).read_text(),name)
-        print('fx-d3dsav round 5: kernel DRM tables with present_window: s3savage only; '
-              f'{len(kernel)} families, each with its windowed WGL case; round 6: Mesa adapters with window_present '
-              'the same family (gl_caps_window) PASS')
+        print(f'fx-gpuhist round 24: {len(kernel)} kernel DRM tables, every one with present_window, each family\'s window '
+              'copy and WGL acceptance case exercised; every Mesa adapter reports window_present PASS')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
         program=out/(Path(source).stem+('-bench' if '-O2' in flags else '')+('-vbe' if '-DFLIP_VBE_FIXTURE' in flags else ''))

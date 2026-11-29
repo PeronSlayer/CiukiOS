@@ -79,6 +79,15 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| Mesa Gallium core and drivers | 21.3.9 | MIT; BSD, BSL, Apache | `third_party/mesa-21.3.9/NOTICE.txt` | image |
+| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical DRI protocol headers | 6.5.3 | MIT; per-file notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
+| Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
+| Historical S3 ViRGE DDX | a59290521463 | MIT; author-only 3D | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
+| Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
+| Utah-GLX Riva 128 GLX driver | cvs-20010702 | NVIDIA grant; MIT/XFree86 | `third_party/utah-glx-historical/NOTICE.txt` | image |
+| X.Org client headers (Utah-GLX) | 2024.1 / 1.8.12 | MIT/X11 (Open Group) | `third_party/xorg-client-headers/NOTICE.txt` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
@@ -89,9 +98,10 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org xf86-video-tdfx | 1.5.0 | MIT/X11 | `third_party/xf86-video-tdfx-1.5.0/NOTICE.txt` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
 | X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
+| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
+| Linux SATA controller sequences | Linux v6.12 | GPL-2.0 / GPL-2.0-or-later | `third_party/linux-sata/README.md` | image |
 | Linux i915 DRM module | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-i915-6.1.100/NOTICE.txt` | image |
 | libdrm_intel | 2.4.33 | MIT | `third_party/libdrm-intel/NOTICE.txt` | image |
-| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 | X.Org Intel DDX | 2.21.15 | MIT/X11 | `third_party/xf86-video-intel-2.21.15/NOTICE.txt` | build only |
 | X.Org i740 DDX | 1.3.6 | MIT/X11 | `third_party/xf86-video-i740-1.3.6/upstream/COPYING` | image |
@@ -100,11 +110,15 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Rage 128 DDX | 6.12.1 | MIT/X11 | `third_party/xf86-video-r128-6.12.1/NOTICE.txt` | image |
 | X.Org Trident DDX | 1.4.0 | MIT/X11 | `third_party/xf86-video-trident-1.4.0/NOTICE.txt` | image |
 | newlib shared DDX math | 4.5.0.20241231 | Sun fdlibm / per-file grants | `third_party/newlib-xddx-math/upstream/COPYING.NEWLIB` | image |
-| Historical Mesa S3V and Trident | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
-| Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | build only |
-| Historical S3 ViRGE DRI DDX | a5929052 | Per-file; S3V unresolved | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | source only |
-| Historical Trident DRM | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | build only |
-| Historical S3 ViRGE DRM | b41983ca | Per-file; S3V unresolved | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | source only |
+| Historical Mesa S3V client | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical Mesa Trident client | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
+| Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
+| Historical S3 ViRGE DRI DDX | a5929052 | Per-file; author-only S3V | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
+| Trident DRM original branch | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
+| S3 ViRGE DRM original branch | b41983ca | Per-file; author-only S3V | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
+
+Utah-GLX Riva 128 driver notice (required by its NVIDIA grant): Copyright 1993-1999 NVIDIA,
+Corporation. All rights reserved.
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.
@@ -261,8 +275,8 @@ The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
 `third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`, `third_party/linux-sata`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
-`third_party/linux-sis900`, `third_party/mesa-21.3.9`,
-`third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
+`third_party/linux-sis900`,
+`third_party/python-mako` (the build-time generator of the Gallium modules) and `third_party/xf86-video-sis-0.12.0`; the
 GeForce FX to 7 stack, linked with accelerated X.Org nouveau DDX 2D in NVIDIA.CKM
 (`NOUVEAU61_LINK=True`, owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
@@ -279,5 +293,6 @@ per-file grants are retained in each upstream/COPYING alongside NOTICE.txt.
 The i740 DDX is linked in the Intel graphics-family module; its source and
 COPYING accompany the release. The separate Intel DDX candidate remains a
 host build awaiting production admission.
-Historical S3V sources retain author-only notices where no grant was recovered;
-they are research material, excluded from release source archives.
+Historical S3V sources retain the owner-accepted author-only notices where no
+separate grant was recovered. Their source trees are retained in the release
+source inventory; historical rendering binaries await runtime admission.

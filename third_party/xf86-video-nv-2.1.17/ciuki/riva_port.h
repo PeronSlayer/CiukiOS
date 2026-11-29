@@ -19,6 +19,7 @@ int riva_port_leave(struct xddx *);
 int riva_port_close(struct xddx *);
 int riva_port_sync(struct xddx *);
 int riva_port_idle(struct xddx *);
+int riva_port_reset_graphics(struct xddx *); /* 2D hand-back: upstream RivaResetGraphics after a 3D client */
 int riva_port_restore_failed(struct xddx *);
 int riva_port_fill(struct xddx *, int, int, int, int, uint32_t);
 int riva_port_copy(struct xddx *, int, int, int, int, int, int);

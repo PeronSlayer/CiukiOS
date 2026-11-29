@@ -347,4 +347,5 @@ static int share(void *a,void *b) {
 }
 extern int cm_mga_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): MGA texture images reach the card by DMA (DRM_MGA_ILOAD), not through display.upload: the device cannot write them again on a new lease; a context keeps its lease, as before. */
-const struct cm_driver cm_mga_driver={CM_MGA_FAMILY,create,destroy,make_current,swap,finish,cost,cm_mga_wire_control,share,65536,0};
+const struct cm_driver cm_mga_driver={CM_MGA_FAMILY,create,destroy,make_current,swap,finish,cost,cm_mga_wire_control,share,65536,0,
+    .window_present=1 /* fx-gpuhist round 24: the kernel's matrox/mesa_owner.c present_window */};

@@ -24,6 +24,7 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;r
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
 int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
+int gl_mesa_window_16bit_family(struct gl_context *c) { (void)c; return 0; }
 BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
 BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
 #else
@@ -86,6 +87,39 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
        a->bytes==sizeof(struct ciuki_drm_info))
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
     return e;
+}
+/* fx-gpuhist round 21: one metadata QUERY of the display at the desktop's size (never a client, never a layout that
+ * reserves anything): the kernel names the family that owns the display (ciuki_drm_info.driver, which exchange()
+ * also records for reselect()). 0 with *family set, or the kernel's negative errno. */
+static int query_family(unsigned width,unsigned height,unsigned bits,unsigned depth,uint32_t *family) {
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_QUERY,.width=width,.height=height,.format=bits,.levels=depth,.bytes=sizeof(info)};
+    int e=exchange(0,&a,&info);
+    if(e) return e;
+    if(info.version!=CIUKI_DRM_VERSION) return -22;
+    *family=info.driver;
+    return 0;
+}
+/* fx-gpuhist round 17's gl_mesa_lease_555_family is gone in round 25: present.c gl_mesa_lease no longer refuses a 5:5:5
+ * lease (the kernel converts the frame's layout, drm.c drm_present_convert). */
+/* fx-gpuhist round 21 (lead decision 1): may a window of a 15/16-bit desktop take the GPU window region? Only a family
+ * that renders at the desktop's own depth and format (module.h gl_module_window16: the Riva 128 and the ViRGE, whose kernel
+ * sessions admit no other 16-bit mode, and, round 22, the Savage, whose 16 bpp mode is always R5G6B5). The answer of a
+ * definitive QUERY is kept per desktop size (a hardware context asks again at every present); a refusal that may be
+ * transient (EBUSY, ETIMEDOUT, EAGAIN) is not kept. */
+static int open_transient(int e);
+static struct { unsigned width,height; int answer; } window16;
+int gl_mesa_window_16bit_family(struct gl_context *c) {
+    DWORD mode[4]={0,0,0,0};
+    uint32_t family=0;
+    (void)c;
+    if(!gl_screen_mode(mode) || mode[2]!=16 || !mode[0] || !mode[1]) return 0;
+    if(window16.answer && window16.width==mode[0] && window16.height==mode[1]) return window16.answer>0;
+    int e=query_family(mode[0],mode[1],16,16,&family);
+    int ok=!e && gl_module_window16(family);
+    if(!e || !open_transient(e)) { window16.width=mode[0]; window16.height=mode[1]; window16.answer=ok?1:-1; }
+    return ok;
 }
 /* fx-integfix6 (board.h): the gate a board adapter's private requests take. */
 int gl_mesa_render3d(struct ciuki_w32_render3d_args *a,void *payload) { return exchange(0,a,payload); }
@@ -163,6 +197,18 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
         open_error=0; attempts++; reply_family=0;
         device=cm_device_open(exchange,0,a);
         if(!device && reselect()) device=cm_device_open(exchange,0,a);
+        /* fx-gpuhist round 21 (lead decision 2): a process whose first context is a window drawable. The classic
+         * adapter's plain OPEN of a family it has no driver for is refused by the kernel for want of the family's
+         * windowed request (ViRGE, Riva 128), so no reply named the family. A metadata QUERY of the display
+         * names it (the same request a lease-first process answers its selection with); the OPEN is then
+         * repeated through the family's module, which asks for the windowed session itself. */
+        if(!device && !reply_family && c->mesa_window && !gl_module_selected()) {
+            DWORD mode[4]={0,0,0,0};
+            uint32_t family=0;
+            if(gl_screen_mode(mode) && mode[0] && mode[1] && (mode[2]==16 || mode[2]==32) &&
+               !query_family(mode[0],mode[1],mode[2],c->depth_bits,&family) && reselect())
+                device=cm_device_open(exchange,0,a);
+        }
         if(device) selected();
         if(device || !open_transient(open_error)) break;
         /* Frozen or absent clock: the attempt count carries the same bound. */
@@ -202,7 +248,13 @@ BOOL W32API w32_gl_caps_gamma(HDC dc) {
  * round 5) and the window region applies, which needs a 32 bpp screen
  * (XRGB8888; fx-glwindow: 16 bpp contexts never ask for a region).
  * Answered for the current read-only capability context of DC, as
- * gl_caps_gamma. */
+ * gl_caps_gamma. fx-gpuhist round 25 (lead decision 8): on a 16 bpp desktop
+ * too, for a family whose hardware renders windows at the desktop's 16-bit
+ * depth (gl_mesa_window_16bit_family, module.h gl_module_window16: the same
+ * answer the window branch of present.c gl_mesa_lease gives a windowed
+ * context), as the Windows 98 drivers of these chips reported
+ * D3DCAPS2_CANRENDERWINDOWED at 16 bpp. 5:5:5 desktops are 16 bpp to user32;
+ * the kernel converts between the 5:6:5 and 5:5:5 layouts (drm.c, round 25). */
 BOOL W32API w32_gl_caps_window(HDC dc) {
     extern int W32API GetDeviceCaps(HDC,int);
     GL_GUARD;
@@ -212,7 +264,9 @@ BOOL W32API w32_gl_caps_window(HDC dc) {
      * module's window copy (a CPU read-back into the software provider's
      * buffer), not on the GPU: not reported (a pass-through board's own
      * Direct3D driver renders full screen through the relay). */
-    return m && !m->board && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
+    if(!m || m->board || !cm_device_window_present(m->shared->device)) return 0;
+    int bits=GetDeviceCaps(dc,12 /* BITSPIXEL */);
+    return bits>=24 || (bits==16 && gl_mesa_window_16bit_family(c));
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
@@ -506,6 +560,9 @@ int gl_mesa_bind(struct gl_context *c) {
     if(!m || !m->context) {
         gl_dealloc(m);
         if(fresh) { cm_device_close(shared->device); gl_dealloc(shared); shared=0; }
+        /* fx-gpuhist round 21: a window drawable's module refused the context (a single-buffered one: the front plane of a
+         * windowed session is the screen): the window stays on the software provider, so its region goes back. */
+        if(c->mesa_window) gl_mesa_window_refused(c,-5);
         return 0;
     }
     shared->refs++; c->mesa_private=m;

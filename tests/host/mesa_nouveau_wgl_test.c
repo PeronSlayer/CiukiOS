@@ -26,6 +26,7 @@ static struct {
     int gpu_live;
     struct render3d_service *service;
     unsigned presents,plane_presents,opens,closes,queries;
+    unsigned gpu_width,gpu_height;   /* fx-gpuhist round 24: the open client's DRI2 buffer size */
     unsigned token,generation;
     int qualified,no_lease;
     HDC dc;
@@ -61,6 +62,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if(a->kind==CIUKI_DRM_QUERY) { model.queries++;*out=NULL;return 0; }
     assert(!model.gpu_live);
     nvm_init(&model.gpu,0x11,0x0110,a->width,a->height,cpp,zcpp);model.gpu_live=1;model.gpu.raster_enabled=1;
+    model.gpu_width=a->width;model.gpu_height=a->height;
     model.opens++;*out=&model.gpu;return 0;
 }
 static int close_device(void *ctx) {
@@ -78,12 +80,20 @@ static int present(void *ctx,const struct fb_device *fb) { (void)ctx;assert(fb->
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     (void)ctx;(void)plane;assert(fb->generation==model.generation);model.plane_presents++;return 0;
 }
-static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+/* fx-gpuhist round 24: the kernel owner's windowed swap (nv2d/mesa_owner.c present_window, the X server's DRI2
+ * copy region per clip box): the front DRI2 buffer into the drawable's boxes, admitted against the window. */
+static unsigned window_copies;
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    assert(ctx==&model.gpu && model.gpu_live && fb->generation==model.generation && plane==CIUKI_DRM_FRONT);
+    assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,model.gpu_width,model.gpu_height));
+    window_copies+=w->count;return 0;
+}
+static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a, &fb, &window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
     if(e) fprintf(stderr,"DRM kind=%u command=%u bytes=%u error=%d\n",a->kind,a->resource,a->bytes,e);
     return e;
@@ -109,6 +119,10 @@ int main(void) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("nouveau", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: two swaps of two boxes each reached the mirrored table's present_window; the window's
+     * client was opened and closed once, nothing went through the full-screen present. */
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents && !model.plane_presents && !model.gpu_live);
+    model.opens=model.closes=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1 && model.gpu.channels_live==1);
     assert(model.gpu.triangles>=2 && model.gpu.fragments && !model.gpu.raster_errors);

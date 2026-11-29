@@ -40,6 +40,12 @@ struct mock {
      * radeon_cp_dispatch_flip); no colour target is ever the shown plane. */
     int flip_allowed;
     unsigned flips_seen, homes, hidden_draws;
+    /* fx-gpuhist round 24: radeon_mesa_present_rects, the windowed swap: the
+     * original swap's blit per visible box from the private front or back
+     * plane to the scanout at FB_BASE, each box inside the plane and inside
+     * the scanout's pitch (DST_PITCH_OFFSET), its own source corner. */
+    int windowing;
+    unsigned window_blits;
     /* fx-legacydrm round 5 (L.9): the asynchronous transport's engine,
      * running the queued submissions late (see mock_queue). */
     struct {
@@ -137,6 +143,15 @@ static void decode(struct mock *m, const uint32_t *p, unsigned count)
                     uint32_t dst = (m->registers[0x142c / 4] & 0x3fffffu) << 10;
                     uint32_t x = m->registers[0x1594 / 4] >> 16, y = m->registers[0x1594 / 4] & 0xffffu;
                     uint32_t w = p[at + i] >> 16, h = p[at + i] & 0xffffu;
+                    if (m->windowing && dst == FB_BASE) {
+                        uint32_t sx = m->registers[0x1590 / 4] >> 16, sy = m->registers[0x1590 / 4] & 0xffffu;
+                        uint32_t bpp = m->config.color_bits / 8, dpitch = (m->registers[0x142c / 4] >> 22) * 64u;
+                        assert(src == FB_BASE + m->config.front || src == FB_BASE + m->config.back);
+                        assert((m->registers[0x1428 / 4] >> 22) * 64u == m->config.color_pitch);
+                        assert(w && h && sx + w <= m->config.width && sy + h <= m->config.height && x + w <= dpitch / bpp);
+                        m->window_blits++;
+                        continue;
+                    }
                     assert(x + w <= m->config.width && y + h <= m->config.height);
                     if (src == FB_BASE + m->config.back && dst == FB_BASE + m->config.front) m->swaps++;
                     else { assert(src == FB_BASE + m->config.front && dst == FB_BASE); m->presents++; }

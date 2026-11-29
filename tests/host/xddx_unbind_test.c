@@ -78,6 +78,16 @@ int main(void)
     p->sv=&kernel_services;
     assert(xddx_references(lo,hi)==open_refs+1); /* one table root replaced by two DRM roots */
     p->sv=&module.sv;
+    /* Even without a published DRI backend, a retained physical setup's
+     * kernel identity pins the module, screen and allocator. No callback
+     * or other module's unbind is allowed to erase that identity. */
+    p->framebuffer_owner = module.data;
+    assert(xddx_references(lo, hi) == open_refs + 1);
+    assert(xddx_unbind(lo, hi) == -16 && xddx_current == p && live);
+    assert(p->framebuffer_owner == module.data);
+    assert(xddx_fbman_release(p, module.data + 1) == -13);
+    assert(!xddx_fbman_release(p, module.data));
+    assert(xddx_references(lo, hi) == open_refs);
     puts("PASS xddx unbind: an open run retains the port's descriptor and services (and an input pointer a driver stored)");
 
     /* ScrnInfo private slots: the server's own module keeps one for the
