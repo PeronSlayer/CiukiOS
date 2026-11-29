@@ -90,3 +90,117 @@ Examined and not the holder:
   with the fix every case passes.
 - `tests/host/desktop/files_explorer2_test.inc` `retry_busy_log_test`: the Files job log line.
 - `tests/host/desktop/terminal_test.c`: REN in place, path and drive refused.
+
+## Round 2 (2026-11-29)
+
+Lead decisions of 2026-11-28 20:45: watch-only directory descriptions never hold a folder
+(kept for every move), and holder identity is shown as Windows shows it (accepted).
+
+### Change notifications: Windows 95/98 source
+
+The Windows 95 DDK page "Find Change Notification"
+(https://techshelps.github.io/MSDN/WIN95DDK/HTML/S30C4.HTM, read 2026-11-29) says:
+
+- "The support is done entirely in the IFS manager".
+- "FSDs are not aware of the presence of change notification."
+- "The FindFirstChangeNotify is not sent down the filesystem api hook."
+- "the notification is done only for files that are opened in the specified path or subtree".
+
+A Windows 98 notification therefore opens nothing on the volume, so no file system driver holds
+the watched directory. This is the Windows 98 primary source that the round 1 record lacked.
+CiukiOS keeps the watch keyed by the directory's first cluster. It does not hold the folder.
+
+### Restart pins keyed on the object
+
+Before this round, `vfs_pin_fence` (`src/kernel/proc/posixpath.c`) keyed a pin on the parent
+cluster and slot index only. A slot rewritten outside the namespace's FAT transactions could
+leave a stale pin that blocked an unrelated entry. Directory relocation by defragmentation was
+one such rewrite.
+
+- **Pin record.** A pin also records the object's creation stamp and directory bit, beside the
+  first cluster it already recorded. These are the fields `px_identity_locked` folds into the
+  identity.
+- **When a pin holds.** `px_pin_object` answers a pin only while the slot still names that
+  object. `vfs_pin_fence`, `px_pinned` and `OBJECT_PINNED`/`PARENT_PINNED` all use it.
+- **Stale pins.** Any allowed change of a slot drops a stale pin left on it. A new mark of the
+  slot replaces the stale pin in place.
+- **Native file removal.** The FAT copy of a native file's name removal has no first cluster
+  (`remove_node`). The fence then compares the node's own entry (`px_fence_object`).
+- **Defragmentation.** `storage_defrag` brackets each step with `vfs_defrag_step_locked`.
+  1. Before the step, `px_volume_relocating` records the clusters the volume's pins name: each
+     pinned entry's parent and each pinned object's first cluster, at most 512 for 256 pins.
+  2. During the step, `defrag_relocated` (`fat.c`) moves each recorded cluster along every
+     chain the step publishes at a new first cluster: a file move (`defrag_move`), the first
+     cluster of a compacted file (`defrag_compact_file`) and each directory of a relocated
+     subtree (`defrag_directory_step`).
+  3. After the step, the pins take the new clusters. This also happens after a step that failed
+     once it had published a move.
+  4. No pin is dropped, whatever the size of the moved subtree. If the record cannot be
+     allocated, the step does not run (ENOMEM).
+- **Records updated.** The REGISTRY broker's restart contract text (`apps/registry/restart_work.c`,
+  the `abi.h` comment of `CIUKI_SECURITY_PATH_CHECK_PIN`, `docs/validation/fx-instacc.md` D2
+  amendment) now says that a pin names an object.
+- **Identity after a move.** A pin that followed a defragmentation move keeps its object fenced.
+  The object's identity (first cluster folded in) changes, though. A restart job bound to the
+  old identity is therefore cancelled at the broker's next proof, which fails closed. The lead
+  must decide whether to keep this (see the report).
+
+### REN as MS-DOS 7 and cmd.exe
+
+Sources (read 2026-11-29):
+- Microsoft `ren`: "Characters represented by wildcard characters in filename2 will be identical
+  to the corresponding characters in filename1." "If filename2 matches an existing file name,
+  the following message appears: Duplicate file name or file not found."
+  https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/ren
+- RBIL INT 21h AH=56h: "(DOS 3.1+) wildcards are allowed if invoked via AX=5D00h", "Wildcards
+  in the destination are replaced by the corresponding char of each source file being renamed."
+  https://fd.lod.bz/rbil/interrup/dos_kernel/2156.html
+- RBIL INT 21h AH=17h: "the new filename ('?' wildcards OK, no drive) is stored in the 11 bytes
+  beginning at offset 11h", "FFh no matching files, file is read-only, or new name already
+  exists". https://fd.lod.bz/rbil/interrup/dos_kernel/2117.html
+
+Implemented in `apps/terminal/commands.c` (`term_ren_name`, `ren_command`):
+- **Template.** The template applies per field, as the 11-byte FCB name does: the base, then
+  the extension split at the last dot, without the 8.3 limits.
+  - `?` keeps the source character at that position.
+  - `*` keeps the rest of the field.
+  - Any other character replaces the source character.
+  - A template without an extension gives a name without one (`REN *.TXT *`).
+- **Wildcard source.** A wildcard source renames files only, as an FCB search with the normal
+  attribute does.
+- **Existing target.** For a target that exists, the command prints the documented "Duplicate
+  file name or file not found", goes on with the next file and ends with ERRORLEVEL 1. A single
+  named file keeps EEXIST.
+- **Case-only rename.** A new name that differs only in case renames the same entry (`REN a.txt
+  A.TXT`). The kernel's `rename_inner` already rewrites the name when source and destination
+  are one node.
+- **Path in the new name.** A drive or path in the new name is still a syntax error (round 1).
+
+### Desktop host suites failing on a pristine staging export
+
+`test_desktop_folder` failed at `deskicons_test.h` `di_to`, and `test_window_model` failed at
+`window_model_test.c` row_create, which follows `pointer_to`. Both fixtures sent one relative
+`CIUKI_INPUT_MOTION` event and expected the pointer to land on the exact target pixel. Since
+fx-mouseaccel, a relative hardware count gets Windows 98 acceleration (`desk_shell_scale_motion`;
+speed 1 doubles past 6 mickeys). The pointer therefore overshot and the click missed its icon or
+row.
+
+The fixtures now send the unscaled MouseKeys motion (`source=DESK_ACCESS_SOURCE`), as
+`desktop_test.c` `pointer()` already did. So does the fx19 drag case in `desktop_dnd_test.h`.
+What the tests protect (icon drag, selection and window rows at exact pixels) is unchanged. The
+acceleration itself stays covered by `desktop_test.c` `test_motion_profiles`.
+
+### Host evidence (round 2)
+
+- **Pins (H04).** `file_enforcement_test.c` `test_pin_identity`:
+  1. A stale pin on a reused slot blocks nothing: `rename ... result=0`, pins 1 -> 0.
+  2. After defragmentation (3 followed clusters, 20 moves, DIR 507 -> 179, KEEP.DAT 508 -> 172,
+     parent 507 -> 179), unlink and rename both answer -16. The holder is `CIUKI_HOLDER_PIN` and
+     the content is intact.
+  3. A step without pins allocates nothing.
+- **Broker.** `restart_inuse_test.c` (`test_win32_broker.test_restart_object_pins`):
+  - INUSE-P1: a bound object replaced in place outside the namespace is not fenced. Its job is
+    cancelled as `result=unpinned` and not applied.
+  - INUSE-P2: objects in place stay pinned and are applied.
+- **REN.** `terminal_test.c` `ren_rules`: template unit cases, wildcard source over files only,
+  collision with ERRORLEVEL 1, case-only renames of files and directories.

@@ -103,6 +103,9 @@ static int defrag_directory_step(struct fat_volume *v,uint32_t ordinal,uint64_t 
         }
         if(!e)e=barrier(v);
         if(!e) {selected.first=defrag_dir_find(pages,selected.first)->fresh;e=update(v,&selected);}
+        /* fx-inuse round 2: the subtree's directories are published at their
+         * fresh chains (the restart pins follow them) */
+        for(struct defrag_dir_page *p=pages;!e && p;p=p->next)for(unsigned i=0;i<p->used;i++)defrag_relocated(v,p->dirs[i].old,p->dirs[i].fresh);
         if(!e) {
             *moved=true;
             for(struct defrag_dir_page *p=pages;!e && p;p=p->next)for(unsigned i=0;!e && i<p->used;i++)e=release_chain(v,p->dirs[i].old);

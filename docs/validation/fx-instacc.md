@@ -664,6 +664,12 @@ incarnation becomes a **kernel pin** held from admission to apply, plus a chain 
   re-checked immediately before the hand-off (not pinned: CiukiOS Update must stay able to replace
   system programs).
 - Kernel identities fail closed: a missing OWNER object proof answers EIO with no metadata.
+- Amended by fx-inuse round 2 (2026-11-28, `docs/validation/fx-inuse.md`): the pin is keyed on
+  the object. It also records the creation stamp and directory bit and fences the slot only while
+  the slot still names that object (first cluster, creation stamp, directory bit). A pin left on a
+  slot that now holds another entry blocks nothing, and any allowed change of that slot drops it.
+  `OBJECT_PINNED`/`PARENT_PINNED` mean that object is pinned. A defragmentation step carries the
+  pins of the chains it relocates (the object's first cluster, a child's parent cluster).
 
 ### D3 (P1): per-entry consumption receipts in the same hive
 

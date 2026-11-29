@@ -2246,6 +2246,15 @@ msgid "Launch requested.\n"
 msgstr "Avvio richiesto.\n"
 
 #: apps/terminal/commands.c
+msgid "Duplicate file name or file not found\n"
+msgstr "Nome di file duplicato o file non trovato\n"
+
+#: apps/terminal/commands.c apps/terminal/main.c apps/terminal/script.c
+#, c-format
+msgid "%s: %s (error %d)\n"
+msgstr "%s: %s (errore %d)\n"
+
+#: apps/terminal/commands.c
 msgid "The syntax of the command is incorrect.\n"
 msgstr "Sintassi del comando errata.\n"
 
@@ -2409,11 +2418,6 @@ msgstr "Lua 5.4.8. Digitare .exit per tornare al prompt.\n"
 #, c-format
 msgid "'%s' is not recognized as an internal or external command,\noperable program or batch file.\n"
 msgstr "'%s' non è riconosciuto come comando interno o esterno,\n un programma eseguibile o un file batch.\n"
-
-#: apps/terminal/commands.c apps/terminal/main.c apps/terminal/script.c
-#, c-format
-msgid "%s: %s (error %d)\n"
-msgstr "%s: %s (errore %d)\n"
 
 #: apps/terminal/commands.c
 msgid "Syntax"

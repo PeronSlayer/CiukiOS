@@ -4176,6 +4176,8 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) e=-FS_EBUSY;
         if (!e && v->fat.readonly) e=-FS_EROFS;
         bool moved=false;
+        /* fx-inuse round 2: the restart pins follow the chains this step moves */
+        if (!e && !vfs_defrag_step_locked(&s->vfs,&v->fat,true)) e=-FS_ENOMEM;
         if (!e) {
             if (r->flags&CIUKI_DEFRAG_STARTUP) {
                 uint32_t previous=r->placement;
@@ -4187,6 +4189,9 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             /* fx-chainwalk: a moved chain records no location change and no
              * closed node's entry follows it (round 3). */
             if (moved) vfs_chains_moved_locked(&s->vfs,&v->fat);
+            /* fx-inuse round 2: also after a step that failed once it had
+             * published a relocation */
+            vfs_defrag_step_locked(&s->vfs,&v->fat,false);
             if (!e && !r->finished) r->ordinal++;
         }
     } else if (!e) {

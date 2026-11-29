@@ -12,7 +12,14 @@ static void di_event(int type, int code, int value, int value2)
     struct ciuki_input_event ev={.type=type,.code=code,.value=value,.value2=value2,.monotonic_ns=d.now_ns};
     desk_input(&d,&ev);
 }
-static void di_to(int x, int y) { di_event(CIUKI_INPUT_MOTION,0,x-d.mouse_x,y-d.mouse_y); assert(d.mouse_x==x && d.mouse_y==y); }
+/* fx-inuse round 2: screen-pixel destinations with the unscaled MouseKeys motion (desktop_test.c pointer());
+ * since fx-mouseaccel a relative hardware count gets Windows 98 acceleration and a one-event move overshot. */
+static void di_to(int x, int y)
+{
+    d.now_ns+=20000000ull;
+    struct ciuki_input_event ev={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    desk_input(&d,&ev); assert(d.mouse_x==x && d.mouse_y==y);
+}
 static void di_button(int button, int down) { di_event(CIUKI_INPUT_BUTTON,button,down,0); }
 static void di_key(int code) { di_event(CIUKI_INPUT_KEY,code,1,0); di_event(CIUKI_INPUT_KEY,code,0,0); }
 /* Press at an icon (offset from its cell corner), move in steps, release. */

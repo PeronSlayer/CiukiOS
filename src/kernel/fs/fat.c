@@ -3095,6 +3095,14 @@ int fat_scan(struct fat_volume *v) {
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
     return e;
 }
+/* fx-inuse round 2: a chain published at a new first cluster by this
+ * defragmentation step; the followed clusters (struct fat_volume follow)
+ * that named it now name the new one. */
+static void defrag_relocated(struct fat_volume *v,uint32_t old,uint32_t fresh)
+{
+    if(old==fresh || !v->follow) return;
+    for(unsigned i=0;i<v->follow_count;i++) if(v->follow[i].now==old) v->follow[i].now=fresh;
+}
 #include "fat_defrag_compact.inc"
 
 static int reject(struct fat_volume *v, const char *why) { v->diagnostic=why; v->mounted=false; return -FS_EINVAL; }
@@ -4407,6 +4415,7 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
     v->free_clusters-=count;
     file.first=defrag_cluster(targets,target_count,startup_offset(profile,0));
     if ((e=update(v,&file))) return e;
+    defrag_relocated(v,old,file.first);
     /* Directory publication has completed. Reclaim cannot damage its data. */
     if ((e=release_chain(v,old)) || (e=hints(v))) return e;
     if (placement) *placement=first+count;

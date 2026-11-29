@@ -950,6 +950,9 @@ void vfs_chains_moved_locked(struct vfs *v, struct fat_volume *vol) {
     vfs_chain_forget(v,vol);
     if (px_volume_changed) px_volume_changed(v,vol);
 }
+bool vfs_defrag_step_locked(struct vfs *v, struct fat_volume *vol, bool begin) {
+    return !px_volume_relocating || px_volume_relocating(v,vol,begin);
+}
 /* An open legacy file's identity still owns its location (no unlink or
  * rename moved it, same mount); *w is that location's write generation. */
 static bool chain_owner(struct vfs *v, const struct vfs_node *node, uint64_t *w) {

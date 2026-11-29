@@ -264,7 +264,8 @@ static void fx19_desktop_cases(void)
     d.focus=-1; d.routed_buttons=0; desk_receive(&d,files,&msg); assert(!d.sh.dnd.active);
     d.focus=files; d.routed_buttons=1; d.buttons=1; d.mouse_x=content.x+20; d.mouse_y=content.y+20;
     desk_receive(&d,files,&msg); assert(d.sh.dnd.active && d.sh.dnd.source==files);
-    struct ciuki_input_event motion={.type=CIUKI_INPUT_MOTION,.value=700-d.mouse_x,.value2=320-d.mouse_y};
+    /* fx-inuse round 2: the drop point exactly (unscaled MouseKeys motion; fx-mouseaccel accelerates hardware counts) */
+    struct ciuki_input_event motion={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=700-d.mouse_x,.value2=320-d.mouse_y};
     sent=fake_sent; desk_input(&d,&motion); desk_flush(&d,files);
     for (unsigned i=sent;i<fake_sent;i++) assert(fake_messages[i].data[1]!=DESK_MOTION);
     assert(d.sh.dnd.kind==SH_DROP_DESKTOP && d.sh.dnd.effect==FM_EFFECT_MOVE && d.cursor_shape==DESK_CURSOR_DRAG_MOVE);

@@ -362,7 +362,11 @@ static void pointer_to(int x, int y)
     if (y<0) y=0;
     if (x>=(int)d.width) x=(int)d.width-1;
     if (y>=(int)d.height) y=(int)d.height-1;
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    /* fx-inuse round 2: screen-pixel destinations with the unscaled MouseKeys
+     * motion (desktop_test.c pointer()); since fx-mouseaccel a relative
+     * hardware count gets Windows 98 acceleration (speed 1: doubled past 6
+     * mickeys), so a one-event move overshot and the click missed its target. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
     desk_input(&d,&e);
 }
 static void press(int code, int down)
