@@ -15,6 +15,13 @@ static int pic_highest(const struct v86_pic *p, uint8_t bits)
     return -1;
 }
 
+/* Fully nested: an in-service level inhibits itself and every lower level.
+ * In special mask mode "when a mask bit is set in OCW1, it inhibits further
+ * interrupts at that level and enables interrupts from all other levels
+ * (lower as well as higher) that are not masked" (8259A data sheet): a
+ * masked level's IS bit leaves priority resolution (QEMU's i8259 reads it
+ * the same way); an unmasked in-service level still blocks itself and the
+ * levels below it. fx-dukeirq kept this reading: docs/validation/fx-dukeirq.md. */
 static int pic_eligible(const struct v86_pic *p, uint8_t irr, uint8_t isr)
 {
     uint8_t pending = irr & ~p->imr;
@@ -39,6 +46,7 @@ int dosvm_pic_eligible(const struct v86_pic *p)
 void dosvm_pic_accept(struct v86_pic *p, unsigned irq)
 {
     p->irr &= ~(1u << irq);
+    p->pulse &= (uint8_t)~(1u << irq); /* the INTA consumed the latched pulse */
     if (!p->auto_eoi) {
         p->isr |= 1u << irq;
         p->service_tick[irq] = g_ticks;

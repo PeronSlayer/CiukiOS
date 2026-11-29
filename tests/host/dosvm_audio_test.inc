@@ -138,8 +138,11 @@ static void test_audio_dma8_single(void)
     CHECK(a_in(v, SB + 0xE) == 0x7F && mixer_r(v, 0x82) == 0x20 && ainfo(v).services == 1);
     device_out(v, 0x20, 0x20);
     dsp(v, 0xF3); CHECK(mixer_r(v, 0x82) == 0x22 && (v->monitor.pic[0].irr & 0x80) && ainfo(v).forced == 1);
-    a_in(v, SB + 0xF); CHECK(mixer_r(v, 0x82) == 0x20 && (v->monitor.pic[0].irr & 0x80)); /* PIC keeps the edge */
-    CHECK(dosvm_pic_ack(&v->monitor) == 0x0F); device_out(v, 0x20, 0x20);
+    /* fx-dukeirq: the DSP line fell before INTA, so the 8259A's transparent
+     * request latch drops the request (data sheet, Figure 9; VPICD_Clear_
+     * Int_Request); an INTA now finds none: default IR7, no ISR bit. */
+    a_in(v, SB + 0xF); CHECK(mixer_r(v, 0x82) == 0x20 && !(v->monitor.pic[0].irr & 0x80));
+    CHECK(dosvm_pic_ack(&v->monitor) == 0x0F && !(v->monitor.pic[0].isr & 0x80)); device_out(v, 0x20, 0x20);
     ms(5); CHECK(ainfo(v).frames == 4); /* a stopped DSP produces nothing */
     unsigned bad = ainfo(v).unsupported;
     dsp(v, 0x20); CHECK(dsp_read(v) == 0x80 && ainfo(v).unsupported == bad + 1); /* direct ADC midpoint only */

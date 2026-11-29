@@ -37,12 +37,17 @@ int dosvm_read(struct dosvm *v,uint32_t at,void *out,unsigned n)
 { if(!dosvm_range(v,at,n,false)) return -EFAULT; memcpy(out,low[v->info.key.id-1]+at,n); return 0; }
 int dosvm_write(struct dosvm *v,uint32_t at,const void *data,unsigned n)
 { if(!dosvm_range(v,at,n,true)) return -EFAULT; memcpy(low[v->info.key.id-1]+at,data,n); return 0; }
-bool dosvm_irq_raise(struct dosvm_key key,unsigned irq)
+struct dosvm *dosvm_lookup(struct dosvm_key key)
 {
-    CHECK(key.id && key.id<=2 && irq==3);
+    if(!key.id || key.id>2) return 0;
     struct dosvm *v=&guest[key.id-1];
-    if(v->info.key.generation!=key.generation) return false;
-    v->monitor.pic[0].irr|=1u<<irq; return true;
+    return v->info.key.generation==key.generation ? v : 0;
+}
+/* fx-dukeirq: the DP8390 INT output is a level line; its fall withdraws. */
+void dosvm_irq_line(struct dosvm *v,unsigned irq,unsigned source,bool high)
+{
+    CHECK(v>=guest && v<guest+2 && irq==3 && source==DOSVM_IRQ_NE2000);
+    if(high) v->monitor.pic[0].irr|=1u<<irq; else v->monitor.pic[0].irr&=~(1u<<irq);
 }
 int dosvm_port_register(struct dosvm_key key,uint16_t first,uint16_t last,dosvm_port_handler handler,void *arg)
 {

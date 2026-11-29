@@ -108,6 +108,7 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
         if (!ch) {
             v->pit.owed = 0; /* a reprogrammed timer owes nothing */
             v->irq.owed &= ~1u;
+            v->irq.owed_pulse &= ~1u;
         }
         bool gate = c->gate;
         memset(c, 0, sizeof(*c));

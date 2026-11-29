@@ -356,8 +356,31 @@ fault:
 
 void v86_irq_raise(struct v86 *v, unsigned irq)
 {
+    if (irq < 16) {
+        v->pic[irq >> 3].irr |= 1u << (irq & 7);
+        v->pic[irq >> 3].pulse |= 1u << (irq & 7);
+    }
+    dosvm_pic_cascade(v);
+}
+void v86_irq_request(struct v86 *v, unsigned irq)
+{
     if (irq < 16)
         v->pic[irq >> 3].irr |= 1u << (irq & 7);
+    dosvm_pic_cascade(v);
+}
+/* fx-dukeirq: "If the IR input goes LOW before [the first INTA] a DEFAULT
+ * IR7 will occur"; the request latch is transparent (8259A data sheet,
+ * Figure 9). INT and INTA are one transaction here, so a request that
+ * falls before delivery simply no longer exists: no vector, no ISR bit.
+ * A slave whose last request fell drops the master's IR2 input with it. */
+void v86_irq_withdraw(struct v86 *v, unsigned irq)
+{
+    if (irq >= 16) return;
+    struct v86_pic *p = &v->pic[irq >> 3];
+    uint8_t bit = (uint8_t)(1u << (irq & 7));
+    if (!(p->pulse & bit)) p->irr &= (uint8_t)~bit;
+    if (irq >= 8 && !(v->pic[0].pulse & 4u) && dosvm_pic_eligible(&v->pic[1]) < 0)
+        v->pic[0].irr &= (uint8_t)~4u;
     dosvm_pic_cascade(v);
 }
 

@@ -13,12 +13,15 @@
  * hands it the next one. "Later" is the end of the IRQ 1 handler here (its
  * IRET, dosvm_kbd_settle), or at once when no handler is running. */
 static bool kbd_obf(const struct dosvm_kbd *k) { return k->count && !k->consumed; }
+/* fx-dukeirq: IRQ 1 is the 8042's OBF output gated by the command byte's
+ * INT bit, a level line (dosvm_irq_line): the port 60h read that clears
+ * OBF, a flush or INT=0 withdraws a request not yet acknowledged. */
 static void kbd_signal(struct dosvm *v)
 {
     if (kbd_obf(&v->kbd) && (v->kbd.command & 1) && !v->kbd.signaled) {
         v->kbd.signaled = true;
         v->kbd.stats.raised++;
-        dosvm_irq_raise(v->info.key, 1);
+        dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, true);
     }
 }
 /* fx-dukekeys: observe make-to-break exposure, never alter it. The former
@@ -128,8 +131,7 @@ static uint8_t kbd_pop(struct dosvm *v, bool guest)
         }
         else if (d->released && d->break_seq == k->head_seq) d->code = 0;
     }
-    v->monitor.pic[0].irr &= ~2u;
-    v->irq.owed &= ~2u;
+    dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false); /* OBF cleared */
     if (!dosvm_irq_held(v, 1)) kbd_advance(v);
     return b;
 }
@@ -268,8 +270,7 @@ static void kbd_flush(struct dosvm *v)
     k->stats.flushed += k->count;
     k->head_seq += k->count; memset(k->down, 0, sizeof(k->down));
     k->head = k->count = 0; k->consumed = k->bios_seen = k->signaled = false;
-    v->monitor.pic[0].irr &= ~2u;
-    v->irq.owed &= ~2u;
+    dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false);
     k->bios_prefix = 0;
 }
 void dosvm_kbd_release(struct dosvm *v)
@@ -318,7 +319,13 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     }
     if (k->controller_pending) {
         uint8_t cmd = k->controller_pending; k->controller_pending = 0;
-        if (cmd == 0x60) { k->command = b; k->enabled = !(b & 0x10); kbd_signal(v); return 0; }
+        if (cmd == 0x60) {
+            if (!(b & 1) && k->signaled && kbd_obf(k)) { /* INT=0 gates the line low */
+                k->signaled = false;
+                dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false);
+            }
+            k->command = b; k->enabled = !(b & 0x10); kbd_signal(v); return 0;
+        }
         if (cmd == 0xD2) return kbd_reply(v, b) ? 0 : -ENOSPC;
         k->output = b;
         if (!(b & 1)) return dosvm_stop(v->info.key, DOSVM_RESET);
