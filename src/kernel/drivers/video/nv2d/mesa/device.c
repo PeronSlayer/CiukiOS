@@ -815,6 +815,45 @@ int nv_mesa_present_window(struct nv_mesa *nv, uint32_t back, const uint32_t (*r
     return ret;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): a 16-bit frame whose layout is not the desktop's is converted by the CPU as
+ * the copy itself (drm.h drm_convert_copy, passed in as copy) instead of the 2D engine's blit, which cannot convert.
+ * The CPU may touch the DRI2 buffer only after the GPU is done with it: the original GEM_CPU_PREP on the buffer
+ * (nouveau_gem_ioctl_cpu_prep -> nouveau_bo_wait -> ttm_bo_wait on the fence the client's pushbuf left on it), as
+ * xf86-video-nouveau 1.0.1 nouveau_bo_map (libdrm_nouveau) does before it hands a buffer to the CPU and as the X
+ * server's EXA does before any CPU access (xorg-server exa/exa.c ExaDoPrepareAccess -> exaWaitSync). The CPU view is
+ * the whole-buffer ttm_bo_kmap of nouveau_bo_map (nouveau_bo.c line 277). A wait that fails (a hung engine,
+ * -EBUSY) or a failed map is returned for the owner to quarantine, exactly as a failed engine copy; the rectangles
+ * are checked against the buffer first and -EINVAL touches nothing. */
+int nv_mesa_present_cpu(struct nv_mesa *nv, uint32_t back, const uint32_t (*rect)[6], unsigned count,
+                        nv_mesa_cpu_copy copy, void *ctx)
+{
+    const struct nv_mesa_config *c = &nv->port.cfg;
+    if (back > 1u || !copy || !count || !rect) return -EINVAL;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        if (!r[4] || !r[5] || r[0] > c->width || r[4] > c->width - r[0] || r[1] > c->height || r[5] > c->height - r[1])
+            return -EINVAL;
+    }
+    ciuki_nv_enter(&nv->port);
+    int ret = nv->accel_ready ? 0 : -ENODEV;
+    if (!ret) {
+        struct drm_nouveau_gem_cpu_prep prep = {.handle = nv->dri2_handle[back]};
+        ret = server_ioctl(nv, DRM_NOUVEAU_GEM_CPU_PREP, &prep);
+    }
+    if (!ret) ret = nouveau_bo_map(nv->dri2[back]);
+    if (!ret) {
+        struct nouveau_bo *bo = nv->dri2[back];
+        bool iomem;
+        const volatile void *plane = ttm_kmap_obj_virtual(&bo->kmap, &iomem);
+        ret = copy(ctx, plane, nv->dri2_pitch[back], (uint64_t)nv->dri2_pitch[back] * c->height);
+        nouveau_bo_unmap(bo);
+    }
+    if (!ret) nv->port.stats.presents++;
+    ciuki_nv_wait_step();
+    ciuki_nv_leave();
+    return ret;
+}
+
 int nv_mesa_poll(struct nv_mesa *nv)
 {
     ciuki_nv_enter(&nv->port);

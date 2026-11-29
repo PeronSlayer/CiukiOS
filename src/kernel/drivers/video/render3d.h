@@ -304,7 +304,7 @@ struct render3d_backend {
     int (*drm_window_clip)(void *, const struct render3d_window *);
     /* fx-gpuhist round 24, optional: the family's 16-bit DRM window client renders X1R5G5B5 (Riva 128, ViRGE);
      * false: R5G6B5 (every other family). Its present copies without conversion; on a 16 bpp desktop of the other
-     * layout the kernel converts the copied pixels (round 25, drm.c drm_present_convert). */
+     * layout the family's copy converts the frame (round 26, drm.h drm_convert_copy). */
     bool drm_window_x1r5g5b5;
 };
 struct render3d_host {

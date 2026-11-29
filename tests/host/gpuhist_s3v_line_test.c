@@ -152,7 +152,7 @@ int main(void)
 
     /* targeted refusals of the line registers */
     struct { const char *what; unsigned word; uint32_t value; } bad[] = {
-        {"y start on the height", 14, 480}, {"y start beyond 11 bits", 14, 0x800}, {"zero scanlines", 15, 0},
+        {"y start past the height", 14, 481}, {"y start beyond 11 bits", 14, 0x800}, {"zero scanlines", 15, 0},
         {"more scanlines than rows above y", 15, 102}, {"count reserved bit 11", 15, 51 | 0x800},
         {"count reserved bit 30", 15, 51 | 0x40000000u}, {"0xb154 used", 5, 1}, {"0xb160 used", 8, 1},
         {"0xb164 used", 9, 1}, {"0xb168 used", 10, 1}, {"end0 beyond the surface", 11, (641u << 16) | 60},
@@ -168,6 +168,13 @@ int main(void)
         CHECK(gpuhist_s3v_verify_stream(&b, w, n) == -22);
         if (gpuhist_s3v_verify_stream(&b, w, n) != -22) printf("  accepted: %s\n", bad[i].what);
     }
+    /* round 26 (lead decision 1): one row and column past the surface, as Mesa's SET_LINE_VERT sends for a line touching the
+     * bottom or right edge (y = h - win.y, end = (int)win.x), are admitted: the verified CLIP_T_B/CLIP_L_R cut them */
+    n = state_full(w, &b, LINE_CMD); n += line(w + n, 100, 51, 1, 10, 1 << 20, 10, 60);
+    w[13 + 14] = 480; CHECK(!gpuhist_s3v_verify_stream(&b, w, n));
+    n = state_full(w, &b, LINE_CMD); n += line(w + n, 100, 51, 1, 10, 1 << 20, 10, 60);
+    w[13 + 11] = (640u << 16) | 640u; w[13 + 13] = 640u << 20; w[13 + 12] = 0; CHECK(!gpuhist_s3v_verify_stream(&b, w, n));
+    w[13 + 13] = (640u << 20) + 1; CHECK(gpuhist_s3v_verify_stream(&b, w, n) == -22);
     /* a truncated line packet, the colour-only command with another op, fog on a line */
     n = state_full(w, &b, LINE_CMD); n += line(w + n, 100, 51, 1, 10, 1 << 20, 10, 60);
     CHECK(gpuhist_s3v_verify_stream(&b, w, n - 1) == -22);

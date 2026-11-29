@@ -445,7 +445,7 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
     struct mga_client *m=p;
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
     if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height)) return -EINVAL;
-    if(fb->generation!=m->device->generation || fb->bpp!=m->config.color_bits) return -EACCES;
+    if(fb->generation!=m->device->generation || (fb->bpp!=m->config.color_bits && !matrox3d_mesa_convert_mode(&m->config,fb))) return -EACCES;
     int e=ring_drop(m);if(e) return e;
     if(m->master) return -EBUSY;
     e=matrox3d_mesa_guards(m->device,&m->config,false,false);

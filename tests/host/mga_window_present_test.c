@@ -84,9 +84,18 @@ static void blit(uint32_t ydstlen)
     }
     gpu.blits++;
 }
+/* fx-gpuhist round 26: the engine stays busy for busy_left status reads; at each one the screen must still be untouched
+ * (the CPU read of the plane and the screen stores come after the owner's idle wait). */
+static unsigned busy_left,busy_polls,dirty_while_busy;
+static void busy_poll(void)
+{
+    busy_left--;busy_polls++;
+    for(uint32_t i=0;i<SCREEN_W*SCREEN_H;i++) if(gpu.vram[i]!=0xaaaau) dirty_while_busy++;
+}
 static uint32_t read32(void *ctx,unsigned reg) {
     assert(ctx==&gpu && reg<0x4000 && !(reg&3));
     if(reg==M_FIFOSTATUS) return gpu.hung?0:M_FIFO_EMPTY|16;   /* hung: no free entry, never idle */
+    if(reg==M_STATUS && busy_left) { busy_poll();return M_BUSY|0x20000u; }
     if(reg==M_STATUS) return gpu.hung?M_BUSY|0x20000u:0x20000u;
     return gpu.reg[reg/4];
 }
@@ -122,6 +131,7 @@ static void fill(const struct mga_mesa_config *c)
     }
     gpu.writes=gpu.blits=0;
 }
+
 static int inside(const struct render3d_window *w,uint32_t x,uint32_t y)
 {
     for(unsigned i=0;i<w->count;i++)
@@ -132,6 +142,11 @@ static void screen_is(const struct render3d_window *w,uint32_t salt)
 {
     for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
         assert(gpu.vram[y*SCREEN_W+x]==(inside(w,x,y)?pattern((uint32_t)((int32_t)x-w->x),(uint32_t)((int32_t)y-w->y),salt):0xaaaau));
+}
+static void screen_conv(const struct render3d_window *w,uint32_t salt)
+{
+    for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
+        assert(gpu.vram[y*SCREEN_W+x]==(inside(w,x,y)?drm_pixel_0565_to_1555(pattern((uint32_t)((int32_t)x-w->x),(uint32_t)((int32_t)y-w->y),salt)):0xaaaau));
 }
 int main(void) {
     setbuf(stdout,NULL);
@@ -209,6 +224,61 @@ int main(void) {
     for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
         assert(gpu.vram[y*SCREEN_W+x]==(x<PLANE_W && y<PLANE_H?pattern(x,y,1):0xaaaau));
     printf("mga full-screen present: one BITBLT of the whole front plane to the top left (unchanged) PASS\n");
+
+
+    /* fx-gpuhist round 26 (lead decision 2): a 5:5:5 desktop gets the converted frame from the family's own copy. */
+    {
+        struct fb_device x555=screen;
+        x555.red_size=x555.blue_size=x555.green_size=5;x555.red_pos=10;x555.green_pos=5;x555.mapped=(uint8_t *)gpu.vram;x555.size=SCREEN_W*SCREEN_H*2;
+        assert(matrox3d_mesa_convert_mode(&m->config,&x555)==DRM_CONVERT_0565_TO_1555 && !matrox3d_mesa_convert_mode(&m->config,&screen));
+        for(unsigned bpp=16;bpp>=15;bpp--) {
+            x555.bpp=bpp;
+            for(unsigned plane=1;plane<=2;plane++) {
+                fill(&m->config);busy_left=3;busy_polls=dirty_while_busy=0;
+                assert(!matrox_mesa_drm_driver.present_window(client,&x555,plane==1?CIUKI_DRM_FRONT:CIUKI_DRM_BACK,&w));
+                assert(busy_polls==3 && !dirty_while_busy && !gpu.blits && !gpu.writes && !gpu.locks && !device.lost && engine.cpu_safe);
+                screen_conv(&w,plane==1?1:5);
+            }
+            fill(&m->config);
+            assert(!matrox_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_BACK,&off) && !gpu.blits && !gpu.writes);
+            screen_conv(&off,5);
+            fill(&m->config);w.flags=R3D_WINDOW_REPAINT;
+            assert(!matrox_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&w) && !gpu.blits && !gpu.writes);
+            screen_conv(&w,1);
+            struct render3d_window whole={.x=0,.y=0,.count=1,.box={{0,0,PLANE_W,PLANE_H}}};
+            fill(&m->config);busy_left=2;busy_polls=dirty_while_busy=0;
+            assert(!matrox_mesa_drm_driver.present(client,&x555) && busy_polls==2 && !dirty_while_busy && !gpu.blits && !gpu.writes);
+            screen_conv(&whole,1);
+            for(unsigned plane=1;plane<=2;plane++) {
+                fill(&m->config);
+                assert(!matrox_mesa_drm_driver.present_plane(client,&x555,plane==1?CIUKI_DRM_FRONT:CIUKI_DRM_BACK) && !gpu.blits && !gpu.writes);
+                screen_conv(&whole,plane==1?1:5);
+            }
+            for(uint32_t y=0;y<PLANE_H;y+=11) for(uint32_t x=0;x<PLANE_W;x+=3)
+                assert(gpu.vram[m->config.front/2+y*(m->config.color_pitch/2)+x]==pattern(x,y,1));   /* the plane is only read */
+        }
+        /* a 32-bit or odd-layout desktop is not a conversion */
+        struct fb_device odd=x555;odd.red_pos=9;
+        assert(matrox_mesa_drm_driver.present_window(client,&odd,CIUKI_DRM_FRONT,&w)==-13 && !gpu.writes);
+        fill(&m->config);bad=w;bad.count=0;
+        assert(!matrox_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&bad) && !gpu.blits && !gpu.writes && engine.cpu_safe);
+        /* the layouts equal: the BITBLT path as before */
+        fill(&m->config);
+        assert(!matrox_mesa_drm_driver.present_window(client,&screen,CIUKI_DRM_FRONT,&w) && gpu.blits==2);
+        screen_is(&w,1);
+        printf("mga window present on a 5:5:5 desktop (16 and 15 bpp): the owner waits for the engine (3 busy polls, screen still "
+               "untouched), then the plane is read once through the memory accessor and converted to the scanout (boxes of a "
+               "window, the repaint, the whole present and present_plane; 5:6:5 -> 5:5:5, every other pixel untouched, plane "
+               "unchanged), no BITBLT, no register write; a 5:6:5 desktop keeps the BITBLT PASS\n");
+        /* an engine that never goes idle: the idle wait times out as the blit's would (3D lost), nothing converted */
+        const struct matrox3d_device saved_device=device;const struct matrox_engine saved_engine=engine;
+        fill(&m->config);gpu.hung=true;
+        assert(matrox_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&w)==-110 && device.lost && engine.quarantined && !gpu.locks);
+        for(uint32_t i=0;i<SCREEN_W*SCREEN_H;i++) assert(gpu.vram[i]==0xaaaau);
+        printf("mga window present on a 5:5:5 desktop: an engine that never goes idle is the owner's fault (3D lost, engine "
+               "quarantined), the screen untouched PASS\n");
+        device=saved_device;engine=saved_engine;gpu.hung=false;   /* the fault's state undone for the next case */
+    }
 
     /* An engine that stops answering after the first box: the owner's fault (device lost, the 2D engine charged). */
     fill(&m->config);gpu.hang_after=1;

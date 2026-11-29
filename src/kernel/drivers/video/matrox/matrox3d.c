@@ -1271,6 +1271,12 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
  * specifications prohibit CPU writes to SECADDRESS/SECEND. The existing
  * owner's pinned primary buffer contains only already-verified packets. */
 #include "mesa_drm.h"
+#include "../drm/drm.h"
+/* fx-gpuhist round 26: the converting copy calls the shared DRM core (drm.c); weak, as fbdev_render3d_sleep is elsewhere, so the
+ * fixtures that link this owner without the DRM core keep their builds (without it a 5:5:5 desktop is refused as before). */
+extern unsigned drm_frame_conversion(const struct fb_device *,bool) __attribute__((weak));
+extern int drm_convert_copy(const struct fb_device *,const volatile void *,uint32_t,uint64_t,const uint32_t (*)[6],unsigned,unsigned)
+    __attribute__((weak));
 extern int mga_mesa_warp_initialize(struct mga_mesa_drm *,void *,uint32_t (*)(void *,unsigned),void (*)(void *,unsigned,uint32_t)) __attribute__((weak));
 int matrox3d_mesa_submit(struct matrox3d_device *d,const struct mga_mesa_config *c,struct mga_mesa_drm *module,const uint32_t *words,unsigned count)
 {
@@ -1437,12 +1443,60 @@ int matrox3d_mesa_guards(struct matrox3d_device *d,const struct mga_mesa_config 
  * the single rectangle at 0,0 (register trace unchanged). count 0 is the
  * engine's idle proof alone. -EINVAL before the claim for a rectangle
  * outside the plane, the scanout or AR3's 24 bits. */
+/* fx-gpuhist round 26 (lead decision 2): the client's 16-bit plane is RGB565. A 16 bpp desktop that is X1R5G5B5 (user32
+ * reports it as 16 bpp too; the framebuffer's bpp may read 15) takes the conversion inside the copy, as the X server's pixman
+ * composite does before the scanout is written; DRM_CONVERT_NONE for every layout the BITBLT serves as before. */
+unsigned matrox3d_mesa_convert_mode(const struct mga_mesa_config *c,const struct fb_device *fb)
+{
+    if(!c || !fb || c->color_bits!=16 || (fb->bpp!=16 && fb->bpp!=15)) return DRM_CONVERT_NONE;
+    if(fb->red_size!=5 || fb->green_size!=5 || fb->blue_size!=5 || fb->red_pos!=10 || fb->green_pos!=5 || fb->blue_pos) return DRM_CONVERT_NONE;
+    return drm_frame_conversion && drm_convert_copy ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+}
+/* The Matrox owner's CPU view of its planes is its memory accessor (memory.read, the linear aperture window the CPU
+ * transfers use), not a pointer: the rectangle is staged row by row (at most MATROX_STAGE pixels at a time) into this
+ * buffer and drm_convert_copy converts each staged run to the scanout. Every plane pixel is read once, no screen pixel is
+ * read. The presenter serialises the owner's sections, so one static buffer is enough. */
+#define MATROX_STAGE 1024u
+static uint16_t convert_stage[MATROX_STAGE];
+/* Linux v6.1 mga_state.c mga_dma_dispatch_swap blits (same format only). The X server never lets the CPU touch a surface the
+ * engine may still write: xorg-server 1.7.7 exa/exa.c ExaDoPrepareAccess -> exaWaitSync (third_party/xorg-server-headers/
+ * src/exa.c:338) and xf86-video-mga 2.0.1 src/mga_exa.c mgaWaitMarker (749). matrox_engine_sync is that bounded wait (it
+ * quarantines the engine on a timeout, as the blit's would). */
+static int convert_rects(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb,uint32_t source,
+    const uint32_t (*rect)[6],unsigned count,unsigned mode)
+{
+    if(!fb->mapped || fb->windowed) return -EOPNOTSUPP;   /* before the claim, as drm_convert_copy would refuse */
+    int e=enter(d);if(e) return e;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    e=matrox_engine_sync(d->engine);
+    for(unsigned i=0;!e && i<count;i++) {
+        const uint32_t *r=rect[i];
+        for(uint32_t y=0;!e && y<r[5];y++)
+            for(uint32_t x=0;!e && x<r[4];) {
+                uint32_t n=r[4]-x;if(n>MATROX_STAGE) n=MATROX_STAGE;
+                uint32_t at=source+(r[1]+y)*c->color_pitch+(r[0]+x)*2u;
+                unsigned k=0;
+                if((at&2u) && k<n) { convert_stage[k++]=(uint16_t)memory_read(d,at,2); }
+                for(;k+2<=n;k+=2) {
+                    uint32_t v=memory_read(d,at+k*2u,4);
+                    convert_stage[k]=(uint16_t)v;convert_stage[k+1]=(uint16_t)(v>>16);
+                }
+                if(k<n) convert_stage[k]=(uint16_t)memory_read(d,at+k*2u,2);
+                const uint32_t one[1][6]={{0,0,r[2]+x,r[3]+y,n,1}};
+                e=drm_convert_copy(fb,convert_stage,sizeof(convert_stage),sizeof(convert_stage),one,1,mode);
+                x+=n;
+            }
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe)) fault(d,true);
+    leave(d);return e;
+}
 int matrox3d_mesa_present_rects(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb,
     uint32_t source,const uint32_t (*rect)[6],unsigned count)
 {
-    if(!d || !c || !fb || (!rect && count) || count>R3D_WINDOW_BOXES || fb->generation!=d->generation || c->color_bits!=fb->bpp ||
-       (fb->bpp!=16 && fb->bpp!=32) || !fb->pitch || (source!=c->front && source!=c->back)) return -EINVAL;
-    uint32_t cpp=fb->bpp/8u,pitch=c->color_pitch/cpp,screen=fb->pitch/cpp;
+    unsigned mode=matrox3d_mesa_convert_mode(c,fb);
+    if(!d || !c || !fb || (!rect && count) || count>R3D_WINDOW_BOXES || fb->generation!=d->generation ||
+       (!mode && (c->color_bits!=fb->bpp || (fb->bpp!=16 && fb->bpp!=32))) || !fb->pitch || (source!=c->front && source!=c->back)) return -EINVAL;
+    uint32_t cpp=mode?2u:fb->bpp/8u,pitch=c->color_pitch/cpp,screen=fb->pitch/cpp;
     uint32_t left=UINT32_MAX,top=UINT32_MAX,right=0,bottom=0;
     for(unsigned i=0;i<count;i++) {
         const uint32_t *r=rect[i];
@@ -1454,6 +1508,7 @@ int matrox3d_mesa_present_rects(struct matrox3d_device *d,const struct mga_mesa_
         if(r[2]+r[4]-1u>right) right=r[2]+r[4]-1u;
         if(r[3]+r[5]-1u>bottom) bottom=r[3]+r[5]-1u;
     }
+    if(mode && count) return convert_rects(d,c,fb,source,rect,count,mode);
     int e=enter(d);if(e) return e;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
     e=matrox_engine_sync(d->engine);
@@ -1486,7 +1541,8 @@ int matrox3d_mesa_present_rects(struct matrox3d_device *d,const struct mga_mesa_
 }
 int matrox3d_mesa_present(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb)
 {
-    if(!d || !c || !fb || fb->generation!=d->generation || c->color_bits!=fb->bpp || c->width>fb->width || c->height>fb->height) return -EINVAL;
+    if(!d || !c || !fb || fb->generation!=d->generation || (c->color_bits!=fb->bpp && !matrox3d_mesa_convert_mode(c,fb)) ||
+       c->width>fb->width || c->height>fb->height) return -EINVAL;
     const uint32_t rect[1][6]={{0,0,0,0,c->width,c->height}};
     return matrox3d_mesa_present_rects(d,c,fb,c->front,rect,1);
 }

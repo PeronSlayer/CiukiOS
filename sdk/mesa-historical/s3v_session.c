@@ -309,6 +309,38 @@ int gpuhist_s3v_wire_swap(void)
     for (p = 0; p < PLANES; ++p) s.stale[p] = 1;
     return fail(e);
 }
+/* fx-gpuhist round 26: PRESENT_PLANE of the leased screen (WineD3D's DirectDraw Flip through cm_device_present_plane): the
+ * kernel shows BACK through its own swap (s3v_3d_drm.c drm_present_plane) and copies nothing for FRONT, the scanout. */
+int gpuhist_s3v_wire_present_plane(unsigned plane)
+{
+    struct ciuki_w32_render3d_args a;
+    int e;
+    unsigned p;
+    if (!s.shadow || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return fail(E_INVAL);
+    if (s.probe) return fail(E_ACCES);
+    if (s.windowed) return fail(E_OPNOTSUPP);       /* a window's present is PRESENT_WINDOW */
+    e = sync_up();
+    if (e) return e;
+    memset(&a, 0, sizeof(a));
+    a.header = (struct ciuki_w32_header){1, sizeof(a), W32_RENDER3D, 0};
+    a.action = CIUKI_R3D_DRM;
+    a.kind = CIUKI_DRM_PRESENT_PLANE;
+    a.context = s.request.context;
+    a.token = s.request.token;
+    a.generation = s.request.generation;
+    a.width = s.request.width;
+    a.height = s.request.height;
+    a.resource = plane;
+    if (s.lost) return 0;
+    e = s.call(s.ctx, &a, 0);
+    if (e == E_ACCES) { s.lost = 1; return 0; }
+    ++s.st.presents;
+    if (plane == CIUKI_DRM_BACK) {
+        ++s.st.swaps;
+        for (p = 0; p < PLANES; ++p) s.stale[p] = 1;
+    }
+    return fail(e);
+}
 int gpuhist_s3v_wire_present_window(unsigned plane, unsigned out[4])
 {
     struct ciuki_w32_render3d_args a;

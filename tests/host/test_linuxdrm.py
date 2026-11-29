@@ -173,7 +173,8 @@ def kernel_object():
     # fx-gpuhist round 24: the adapter's window present uses the DRM framework's shared box admission and
     # translation (V/drm/drm.c drm_window_boxes_check, drm_window_rects, CKM_EXPORT), built into the kernel
     # beside adapter.c as the framework that calls linuxdrm_ciuki_driver; nothing of the kernel platform.
-    framework = {'drm_window_boxes_check', 'drm_window_rects'}
+    # Round 26 (lead decision 2): and its converted copy (drm_frame_conversion, drm_convert_copy: linuxdrm_ciuki_convert_frame).
+    framework = {'drm_window_boxes_check', 'drm_window_rects', 'drm_frame_conversion', 'drm_convert_copy'}
     leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - framework - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,

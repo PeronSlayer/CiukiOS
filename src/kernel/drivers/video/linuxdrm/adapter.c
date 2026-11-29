@@ -323,6 +323,13 @@ static int ld_present_window(void *priv, const struct fb_device *fb, uint32_t pl
     if ((w->flags & R3D_WINDOW_REPAINT) && c->dirty) return -EAGAIN;
     uint32_t rect[R3D_WINDOW_BOXES][6];
     unsigned n = drm_window_rects(w, rect);
+    /* fx-gpuhist round 26 (lead decision 2): the window's R5G6B5 frame on a 5:5:5 desktop (or the reverse) is
+     * converted inside the owner's copy, never put on the screen as it is. */
+    unsigned mode = drm_frame_conversion(fb, false);
+    if (mode)
+        return o->present_window_convert ?
+            o->present_window_convert(o->ctx, c->file, c->frame, &c->front, &c->lease, fb, (const uint32_t (*)[6])rect, n,
+                                      mode) : -EOPNOTSUPP;
     return o->present_window_bo(o->ctx, c->file, c->frame, &c->front, &c->lease, fb, (const uint32_t (*)[6])rect, n);
 }
 
@@ -343,6 +350,30 @@ int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_
 void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *view)
 {
     linuxdrm_bo_vunmap(f, view);
+}
+
+/* fx-gpuhist round 26 (lead decision 2): adapter.h. The CPU view of the frame (the held object's, else the record's
+ * handle's), then drm_convert_copy from the record's plane: the frame is read once, the screen is written once and
+ * never read. Upstream: the X server composites into the screen from a pixmap whose CPU access first waited for the
+ * engine (xorg-server exa/exa.c ExaDoPrepareAccess -> exaWaitSync); the wait is the owner's, before this call. */
+int linuxdrm_ciuki_convert_frame(struct linuxdrm_file *f, struct drm_gem_object *frame,
+                                 const struct ciuki_drm_present *r, const struct fb_device *fb,
+                                 const uint32_t (*rect)[6], unsigned count, unsigned mode)
+{
+    if (!f || !r || !fb || !rect || !count || count > R3D_WINDOW_BOXES || r->cpp != 2 || !r->width || !r->height) return -EINVAL;
+    /* each rectangle lies inside the record's plane (the destination is drm_convert_copy's check) */
+    for (unsigned i = 0; i < count; i++)
+        if (!rect[i][4] || !rect[i][5] || (uint64_t)rect[i][0] + rect[i][4] > r->width ||
+            (uint64_t)rect[i][1] + rect[i][5] > r->height) return -EINVAL;
+    struct linuxdrm_bo_view view;
+    int e = frame ? linuxdrm_bo_vmap_object(f, frame, &view) : linuxdrm_bo_vmap(f, r->handle, &view);
+    if (e) return e;
+    uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
+    e = last > view.bytes ? -EINVAL :
+        drm_convert_copy(fb, (const volatile uint8_t *)view.pixels + r->offset, r->pitch, view.bytes - r->offset, rect,
+                         count, mode);
+    linuxdrm_bo_vunmap(f, &view);
+    return e;
 }
 
 static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, uint32_t bytes)

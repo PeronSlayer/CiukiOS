@@ -78,8 +78,24 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
 static int transfer(void *ctx,uint32_t region,uint32_t at,void *p,uint32_t bytes,bool write) {
     struct client *c=ctx;return sis3d_mesa_transfer(c->device,&c->config,region,at,p,bytes,write);
 }
+/* fx-gpuhist round 26 (lead decision 2): a 16-bit frame on a desktop of the other 16-bit layout is converted by the
+ * copy itself: the plane is read by the CPU after the engine's wait and drm_convert_copy writes the screen
+ * (sis3d.c sis3d_mesa_present_cpu); the 2D engine's blit, which cannot convert, is not issued. */
+struct convert { const struct fb_device *fb; unsigned mode; const uint32_t (*rect)[6]; unsigned count; };
+static int convert_copy(void *ctx,const volatile void *plane,uint32_t pitch,uint64_t bytes) {
+    const struct convert *v=ctx;return drm_convert_copy(v->fb,plane,pitch,bytes,v->rect,v->count,v->mode);
+}
 static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;return sis3d_mesa_present(c->device,&c->config,fb);
+    struct client *c=ctx;
+    unsigned mode=c->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+    if(mode) {
+        if(!fb || fb->generation!=c->device->generation || fb->width<c->config.width || fb->height<c->config.height)
+            return -EINVAL;
+        const uint32_t rect[1][6]={{0,0,0,0,c->config.width,c->config.height}};
+        struct convert v={fb,mode,rect,1};
+        return sis3d_mesa_present_cpu(c->device,&c->config,fb,c->config.front,rect,1,convert_copy,&v);
+    }
+    return sis3d_mesa_present(c->device,&c->config,fb);
 }
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
  * drawable's client (drm.c drm_present_window, boxes placed and clipped by
@@ -96,7 +112,14 @@ static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,co
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
     if(!fb || drm_window_boxes_check(w,fb,c->config.width,c->config.height)) return -EINVAL;
     uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count=drm_window_rects(w,rect);
+    unsigned mode=c->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+    if(mode && count) {   /* no box: the idle and guard proof alone, below */
+        struct convert v={fb,mode,rect,count};
+        return sis3d_mesa_present_cpu(c->device,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,
+            rect,count,convert_copy,&v);
+    }
     return sis3d_mesa_present_rects(c->device,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,
-        rect,drm_window_rects(w,rect));
+        rect,count);
 }
 const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};

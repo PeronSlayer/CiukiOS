@@ -307,8 +307,48 @@ static int submit(struct s3v_client *c, struct gpuhist_dri_owner *o, const void 
     return dispatch(c, o, &sub);
 }
 
-/* The kernel's own swap: one canonical BitBLT packet per visible box, verified as such (s3v_verify.c). */
-static int swap(struct s3v_client *c, struct gpuhist_dri_owner *o)
+/* fx-gpuhist round 26 (lead decision 2): the frame's x1r5g5b5 on a 5:6:5 screen is converted inside the swap itself, as
+ * the X server composites differing formats before display (drm.h drm_convert_copy): the rectangles are the ones the
+ * kernel's own swap packets name (gpuhist_s3v_3d_swap_stream: RWIDTH_HEIGHT, RSRC_XY, RDEST_XY of each canonical
+ * BitBLT, so the boxes, the window origin and the plane bound are exactly the BitBLT's), the engine is idle first
+ * (stream_idle: every stream the client queued has reached the back plane, the bounded wait whose timeout ends the
+ * device), each row of the back plane is read once through the kernel's CPU view (s3virge_3d_transfer, region BACK)
+ * and written once, converted, to the screen; the BitBLT is not issued and the screen is never read. The ViRGE's
+ * BitBLT has no colour-format conversion (DB019-B 19.4, 2D CMD_SET: one DEST FORMAT for source and destination, 001 =
+ * "16 bits/pixel (RGB1555 or RGB565)", so 16-bit pixels move unchanged): the copy cannot convert in the engine. */
+static uint16_t convert_row[1024];
+static int swap_converted(struct s3v_client *c, struct gpuhist_dri_owner *o, const struct fb_device *fb, unsigned mode,
+                          const uint32_t *words, unsigned n)
+{
+    const struct gpuhist_s3v_3d *s = s3virge_3d_session();
+    if (!s) return -ESTALE;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count = n / GPUHIST_S3V_SWAP_WORDS;
+    if (count > R3D_WINDOW_BOXES) return -EINVAL;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t *p = words + i * GPUHIST_S3V_SWAP_WORDS;
+        rect[i][0] = p[14] >> 16; rect[i][1] = p[14] & 0xffffu;        /* RSRC_XY: the back plane's pixel */
+        rect[i][2] = p[15] >> 16; rect[i][3] = p[15] & 0xffffu;        /* RDEST_XY: the screen's */
+        rect[i][4] = (p[13] >> 16) + 1u; rect[i][5] = p[13] & 0xffffu; /* RWIDTH_HEIGHT: width - 1, height */
+        if (rect[i][4] > sizeof(convert_row) / 2u || (uint64_t)rect[i][0] + rect[i][4] > s->physical.width ||
+            (uint64_t)rect[i][1] + rect[i][5] > s->physical.height ||
+            (uint64_t)rect[i][2] + rect[i][4] > fb->width || (uint64_t)rect[i][3] + rect[i][5] > fb->height)
+            return -EINVAL;
+    }
+    int e = stream_idle(c, o);
+    for (unsigned i = 0; !e && i < count; ++i)
+        for (uint32_t j = 0; !e && j < rect[i][5]; ++j) {
+            const uint32_t row[1][6] = {{0, 0, rect[i][2], rect[i][3] + j, rect[i][4], 1}};
+            e = s3virge_3d_transfer(CIUKI_DRM_BACK, (rect[i][1] + j) * s->physical.pitch + rect[i][0] * 2u,
+                                    convert_row, rect[i][4] * 2u, false);
+            if (!e) e = drm_convert_copy(fb, convert_row, sizeof(convert_row), rect[i][4] * 2u, row, 1, mode);
+        }
+    return e;
+}
+
+/* The kernel's own swap: one canonical BitBLT packet per visible box, verified as such (s3v_verify.c). fb: the screen
+ * the swap shows on (round 26: its 16-bit layout decides whether the swap converts instead, swap_converted). */
+static int swap(struct s3v_client *c, struct gpuhist_dri_owner *o, const struct fb_device *fb)
 {
     uint32_t words[GPUHIST_S3V_SWAP_MAX_WORDS];
     const struct gpuhist_s3v_3d *s = s3virge_3d_session();
@@ -316,6 +356,8 @@ static int swap(struct s3v_client *c, struct gpuhist_dri_owner *o)
     int n = gpuhist_s3v_3d_swap_stream(s, c->owner, words, GPUHIST_S3V_SWAP_MAX_WORDS);
     if (n < 0) return n;
     if (!n) return 0; /* a window with nothing visible: nothing to copy */
+    unsigned mode = drm_frame_conversion(fb, true);
+    if (mode) return swap_converted(c, o, fb, mode, words, (unsigned)n);
     uint32_t *staging = dri1_dma_staging(&o->device, c->owner, c->buffer[0]);
     if (!staging) return -EACCES;
     struct gpuhist_s3v_submission sub;
@@ -358,7 +400,7 @@ static int drm_control(void *private, struct ciuki_w32_render3d_args *a, void *d
         if (c->windowed) return -EOPNOTSUPP;
         e = request_begin(c, &o);
         if (e) return e;
-        e = swap(c, o);
+        e = swap(c, o, fbdev_get());   /* round 26: the screen the leased swap shows on */
         return request_end(c, e);
     default:
         return -ENOTTY;
@@ -399,6 +441,23 @@ static int drm_transfer(void *private, uint32_t region, uint32_t offset, void *d
 
 /* No CPU presentation of a plane (a lease client's swap is its own verified CONTROL SWAP), no page flip. */
 static int drm_present(void *private, const struct fb_device *fb) { (void)private; (void)fb; return -EOPNOTSUPP; }
+/* fx-gpuhist round 26: PRESENT_PLANE of a leased (full-screen) client, the request WineD3D's DirectDraw Flip reaches
+ * through the module (cm_device_present_plane): BACK shows the back plane, which is the kernel's swap (the same request
+ * as S3V_DRM_CMD_SWAP, Mesa's s3vSwapBuffers); FRONT is the screen itself (the leased front plane is the scanout), so
+ * nothing is copied. A window's present is PRESENT_WINDOW. */
+static int drm_present_plane(void *private, const struct fb_device *fb, uint32_t plane)
+{
+    struct s3v_client *c = private;
+    struct gpuhist_dri_owner *o;
+    if (c != &rec || !c->open) return -EACCES;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    if (c->windowed) return -EOPNOTSUPP;
+    if (plane == CIUKI_DRM_FRONT) return 0;
+    int e = request_begin(c, &o);
+    if (e) return e;
+    e = swap(c, o, fb);
+    return request_end(c, e);
+}
 
 /* The window's boxes as the verifier's 4-tuples; the same boxes are the clip authority and the present's. */
 static void window_boxes(const struct render3d_window *w, int32_t out[R3D_WINDOW_BOXES][4], unsigned *count)
@@ -418,7 +477,6 @@ static int s3v_present_window(void *private, const struct fb_device *fb, uint32_
     int32_t boxes[R3D_WINDOW_BOXES][4];
     unsigned count;
     int e;
-    (void)fb;
     if (c != &rec || !c->open || !c->windowed) return -EOPNOTSUPP;
     if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
     /* round 22: the desktop's exposure repaint must not show a back plane the client has begun to overwrite (R3D_WINDOW_REPAINT) */
@@ -428,7 +486,7 @@ static int s3v_present_window(void *private, const struct fb_device *fb, uint32_
     if (e) return e;
     e = s3virge_3d_window(boxes, count);
     if (!e) e = s3virge_3d_origin(w->x, w->y);
-    if (!e) e = swap(c, o);
+    if (!e) e = swap(c, o, fb);
     if (!e && !(w->flags & R3D_WINDOW_REPAINT)) c->frame_dirty = false;   /* the client's swap completed its frame */
     return request_end(c, e);
 }
@@ -445,7 +503,8 @@ static int backend_window_clip(void *device, const struct render3d_window *w)
 
 static const struct drm_driver s3virge_drm_driver = {
     .id = S3V_DRM_DRIVER_ID, .open = drm_open, .close = drm_close, .control = drm_control,
-    .transfer = drm_transfer, .present = drm_present, .present_window = s3v_present_window,
+    .transfer = drm_transfer, .present = drm_present, .present_plane = drm_present_plane /* round 26 */,
+    .present_window = s3v_present_window,
 };
 
 /* ---- the render3d backend (DRM only, like the Riva 128's and nouveau's) ----------------------------------- */

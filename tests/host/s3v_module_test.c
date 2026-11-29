@@ -167,6 +167,17 @@ static void scenario_render(void)
         printf("depth bits %d, depth(7,7)=%04x back(5,5)=%04x\n", bits, pixel(k.owner.layout.depth, 7, 7), back_clear);
     }
     CHECK(pixel(k.owner.layout.depth, 7, 7) != 0xa5a5);     /* the depth clear reached the card too */
+    /* round 26: DirectDraw's Flip (WineD3D D3D7) is PRESENT_PLANE: BACK is the kernel's swap, FRONT copies nothing */
+    {
+        const unsigned swaps = k.swaps;
+        GLP(fn_ffff, "glClearColor")(0.0f, 0.0f, 1.0f, 0.0f);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && pixel(k.owner.layout.back, 9, 9) == 0x001f && pixel(0, 9, 9) != 0x001f);
+        CHECK(cm_device_present_plane(d, CIUKI_DRM_BACK) == 0 && k.plane_presents == 1 && k.swaps == swaps + 1);
+        CHECK(pixel(0, 9, 9) == 0x001f && pixel(0, SCREEN_W - 1, SCREEN_H - 1) == 0x001f);
+        CHECK(cm_device_present_plane(d, CIUKI_DRM_FRONT) == 0 && k.plane_presents == 2 && k.swaps == swaps + 1);
+        CHECK(cm_device_present_plane(d, 9) == E_INVAL && k.plane_presents == 2);
+    }
     cm_get_cost(c, &cost);
     CHECK(cost.submissions == k.submits && cost.error == 0 && cost.upload_bytes > 0);
     /* textured triangle: the original uploader writes the heap shadow; the diff reaches the kernel's heap */
@@ -262,6 +273,7 @@ static void scenario_window(void)
     if (!c) return;
     CHECK(!cm_flipped(c));
     CHECK(cm_device_present(d) == E_OPNOTSUPP);
+    CHECK(cm_device_present_plane(d, CIUKI_DRM_BACK) == E_OPNOTSUPP && k.plane_presents == 0);   /* round 26: a window's is PRESENT_WINDOW */
     GLP(fn_ffff, "glClearColor")(0.0f, 1.0f, 0.0f, 0.0f);
     GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
@@ -517,12 +529,42 @@ static void scenario_elements(void)
     GLP(fn_del, "glDeleteBuffersARB")(1, &name);
     GLP(fn_u, "glDisableClientState")(0x8074);
     CHECK(GLP(fn_err, "glGetError")() == 0);
+    /* Round 26: a flush between a command record and the next state block. Mesa 6.5.3's s3vUpdateZMode (glDepthFunc,
+     * S3V_NEW_DEPTH) changes vmesa->CMD and s3vDDUpdateHWState writes it as a command record (CMDCHANGE) without clearing
+     * restore_primitive, so the next triangle has no state block: the stream is [state A][triangle][command B][triangle].
+     * After cm_finish the next triangle starts a stream with nothing in front of it; the transport repeats the state block
+     * AND the command record after it, so the chip's command register reads B at that triangle, exactly as it would have
+     * without the repetition (the kernel model's register: the command in effect at each primitive). Repeating the state
+     * block alone would draw it under A (the depth compare of before the glDepthFunc). */
+    {
+        GLP(fn_u, "glEnable")(GL_DEPTH_TEST);
+        GLP(fn_u, "glDepthFunc")(0x0201 /* GL_LESS */);
+        GLP(fn_ffff, "glClearColor")(0.0f, 0.0f, 0.0f, 0.0f);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0);
+        triangle(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+        GLP(fn_u, "glDepthFunc")(0x0207 /* GL_ALWAYS */);
+        triangle(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+        CHECK(cm_finish(c) == 0 && k.refused == 0);
+        const uint32_t under_a = k.first_prim_cmd, under_b = k.last_prim_cmd;
+        CHECK(under_a != under_b && ((under_a >> 20) & 7u) != ((under_b >> 20) & 7u));   /* ZB COMP differs: the record was there */
+        packets = k.packets;
+        triangle(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+        CHECK(cm_finish(c) == 0 && k.refused == 0 && k.packets - packets == one + 1);    /* the repeated state, command, triangle */
+        CHECK(k.first_prim_cmd == under_b && k.last_prim_cmd == under_b);
+        if (k.first_prim_cmd != under_b)
+            printf("command after the flush %08x, expected %08x (state block's %08x)\n", k.first_prim_cmd, under_b, under_a);
+        GLP(fn_u, "glDepthFunc")(0x0201);
+        GLP(fn_u, "glDisable")(GL_DEPTH_TEST);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+    }
     cm_destroy(c);
     cm_device_close(d);
     CHECK(k.closed_count == 1 && !k.open);
     printf("module: ViRGE glDrawElements (client ubyte/ushort/uint indices, element buffer at offset 0) as glBegin's "
            "triangle (%u packets each), indexed lines after them, short element buffer refused, no sanitizer exemption; state repeated at the head "
-           "of a stream after a flush and across DMA buffers (2400 triangles)\n", one);
+           "of a stream after a flush and across DMA buffers (2400 triangles), the command record after the state block repeated "
+           "too (the chip's command register at the first triangle after the flush)\n", one);
 }
 
 int main(int argc, char **argv)

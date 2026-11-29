@@ -664,3 +664,12 @@ explicit user settings and live resource/protocol checks still apply. See the
 status).
 
 The existing 2D/Mesa owner already admits through live engine and guard checks, bounded execution and restoration. Precision comparisons are diagnostics. Upstream chip/format limits and actual UMA ownership checks remain functional prerequisites.
+
+## fx-gpuhist round 26: conversion inside the family's copy
+
+UniChrome has no conversion path because no 5:5:5 desktop reaches it: the client renders R5G6B5 only (Mesa 7.11.2
+`via_screen.c viaFillInModes`, `HC_HDBFM_RGB565`), `uc3d_framebuffer_format` qualifies 16 bpp only as R5G6B5 and
+`qualified()` re-checks the engine's own screen on every present. openchrome 0.6.0 drives a depth-15 screen only as the
+DDX's 2D screen (`via_driver.c` palette `case 15`, `DRM_FORMAT_XRGB1555`), with no 3D visual. The 2D copy (`VIA_GEM_16bpp`)
+cannot convert, so `unichrome3d_backend.c layout_held` refuses a 5:5:5 screen before any access (`-EACCES`); the round 25
+refusal is not lifted and a test pins it. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.

@@ -328,6 +328,20 @@ int drm_dispatch_lease(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
                        void *data,uint32_t bytes,const struct fb_device *fb) {
     return dispatch(s,pid,a,data,bytes,fb,true,true);
 }
+/* fx-gpuhist round 26: the desktop's own client renders the screen's layout (round 25 never converted it); since the
+ * conversion is the family's copy (drm_frame_conversion on the fb it is given), that client's copies get the screen
+ * described in the family's own 16-bit layout, so no family converts its frames. Every other client gets fb as is. */
+static const struct fb_device *drm_client_fb(const struct render3d_service *s,const struct drm_client *c,
+                                             const struct fb_device *fb,struct fb_device *tmp)
+{
+    if(!c->desktop || !fb || !s->backend || drm_frame_conversion(fb,s->backend->drm_window_x1r5g5b5)==DRM_CONVERT_NONE)
+        return fb;
+    *tmp=*fb;
+    if(s->backend->drm_window_x1r5g5b5) { tmp->red_size=5; tmp->red_pos=10; tmp->green_size=5; }
+    else { tmp->red_size=5; tmp->red_pos=11; tmp->green_size=6; }
+    tmp->green_pos=5; tmp->blue_size=5; tmp->blue_pos=0;
+    return tmp;
+}
 /* fx-q3exit: a request on the caller's client, under a user reference. */
 static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                               void *data,uint32_t bytes,const struct fb_device *fb) {
@@ -351,13 +365,16 @@ static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciu
         return c->driver->transfer(c->private,a->format,a->resource,data,bytes,a->kind==CIUKI_DRM_UPLOAD);
     case CIUKI_DRM_PRESENT: {
         if(bytes) return -EINVAL;
-        int e=c->driver->present(c->private,fb);
-        return e || c->desktop ? e : drm_present_convert(s,fb,NULL);   /* fx-gpuhist round 25 */
+        /* fx-gpuhist round 26 (lead decision 2): a frame of the other 16-bit layout is converted inside the family's
+         * own copy (drm_convert_copy), never afterwards on the screen. */
+        struct fb_device tmp;
+        return c->driver->present(c->private,drm_client_fb(s,c,fb,&tmp));
     }
     case CIUKI_DRM_PRESENT_PLANE: {
         if(bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK)) return -EINVAL;
-        int e=c->driver->present_plane ? c->driver->present_plane(c->private,fb,a->resource) : -EOPNOTSUPP;
-        return e || c->desktop ? e : drm_present_convert(s,fb,NULL);
+        struct fb_device tmp;
+        return c->driver->present_plane ? c->driver->present_plane(c->private,drm_client_fb(s,c,fb,&tmp),a->resource) :
+            -EOPNOTSUPP;
     }
     default: return -EINVAL;
     }
@@ -433,12 +450,11 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     /* fx-q3exit, as drm_dispatch's client requests: a user of the client. */
     if(!drm_use(s)) return -EACCES;
     struct drm_client *c=s->drm;
+    struct fb_device tmp;
     int e=!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
         a->bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK) ? -EINVAL :
-        c->driver->present_window ? c->driver->present_window(c->private,fb,a->resource,w) : -EOPNOTSUPP;
-    /* fx-gpuhist round 25: the copy completed (not the desktop's queued one) and the window's colour layout
-     * is not the desktop's: convert the boxes just written (drm_present_convert). */
-    if(!e && !c->desktop && !(w->flags&R3D_WINDOW_ASYNC) && w->count) e=drm_present_convert(s,fb,w);
+        c->driver->present_window ? c->driver->present_window(c->private,drm_client_fb(s,c,fb,&tmp),a->resource,w) : -EOPNOTSUPP;
+    /* fx-gpuhist round 26 (lead decision 2): the family's copy converts the window's frame (drm_convert_copy). */
     drm_unuse(s);
     return e;
 }
@@ -473,55 +489,66 @@ unsigned drm_window_rects(const struct render3d_window *w,uint32_t (*rect)[6])
  *   r5g6b5 -> x1r5g5b5: red, blue unchanged, green 6 -> 5 bits keeps its top five (g >> 1)
  *   x1r5g5b5 -> r5g6b5: red, blue unchanged, green 5 -> 6 bits is (g << 1) | (g >> 4)
  * (all 65536 values were compared with pixman_image_composite32 of pixman 0.46.4 in both directions, 0 mismatches;
- * docs/validation/fx-gpuhist-r25-16bit-convert.md). Each pixel's conversion needs only itself, so it is the same
- * whether done as pixman's fetch/store or in place on the destination after the family's engine copy. */
+ * docs/validation/fx-gpuhist-r25-16bit-convert.md). Round 26 (lead decision 2): as pixman fetches the source and
+ * stores the destination in one pass, the conversion is the family's copy itself (drm_convert_copy, called by the
+ * family's present instead of its engine copy when the layouts differ): no unconverted frame reaches the screen and the
+ * screen is never read back. */
 uint16_t drm_pixel_0565_to_1555(uint16_t p) { return (uint16_t)(((p>>1)&0x7fe0u)|(p&0x1fu)); }
 uint16_t drm_pixel_1555_to_0565(uint16_t p) { return (uint16_t)(((p&0x7fe0u)<<1)|((p>>4)&0x20u)|(p&0x1fu)); }
-unsigned drm_present_conversion(const struct render3d_service *s,const struct fb_device *fb)
+/* fx-gpuhist round 26 (lead decision 2): which way a frame of the family's 16-bit layout converts to the screen's. */
+unsigned drm_frame_conversion(const struct fb_device *fb,bool frame_x1r5g5b5)
 {
-    if(!s || !s->backend || !s->backend->drm || !fb || (fb->bpp!=16 && fb->bpp!=15) ||
-       (fb->green_size!=5 && fb->green_size!=6)) return DRM_CONVERT_NONE;
+    if(!fb || (fb->bpp!=16 && fb->bpp!=15) || (fb->green_size!=5 && fb->green_size!=6)) return DRM_CONVERT_NONE;
     bool desktop_x1r5g5b5=fb->green_size==5;
-    if(desktop_x1r5g5b5==s->backend->drm_window_x1r5g5b5) return DRM_CONVERT_NONE;
+    if(desktop_x1r5g5b5==frame_x1r5g5b5) return DRM_CONVERT_NONE;
     return desktop_x1r5g5b5 ? DRM_CONVERT_0565_TO_1555 : DRM_CONVERT_1555_TO_0565;
 }
-/* Two pixels per access (the scanout is write-combined or uncached video memory: a read is the slow part). */
-static void drm_convert_rect(const struct fb_device *fb,unsigned x,unsigned y,unsigned w,unsigned h,unsigned mode)
+unsigned drm_present_conversion(const struct render3d_service *s,const struct fb_device *fb)
 {
-    for(unsigned j=0;j<h;j++) {
-        volatile uint16_t *p=(volatile uint16_t *)(void *)(fb->mapped+(size_t)(y+j)*fb->pitch+(size_t)x*2u);
-        unsigned n=w;
-        if(((uintptr_t)p&2u) && n) {
-            *p=mode==DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(*p) : drm_pixel_1555_to_0565(*p);
-            p++; n--;
-        }
-        volatile uint32_t *q=(volatile uint32_t *)(void *)p;
-        for(;n>=2;n-=2,q++) {
-            uint32_t v=*q;
-            *q=mode==DRM_CONVERT_0565_TO_1555 ? ((v>>1)&0x7fe07fe0u)|(v&0x001f001fu) :
-                ((v&0x7fe07fe0u)<<1)|((v>>4)&0x00200020u)|(v&0x001f001fu);
-        }
-        if(n) {
-            p=(volatile uint16_t *)(void *)q;
-            *p=mode==DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(*p) : drm_pixel_1555_to_0565(*p);
-        }
-    }
+    if(!s || !s->backend || !s->backend->drm) return DRM_CONVERT_NONE;
+    return drm_frame_conversion(fb,s->backend->drm_window_x1r5g5b5);
 }
-int drm_present_convert(const struct render3d_service *s,const struct fb_device *fb,const struct render3d_window *w)
+static inline uint32_t drm_convert_pair(uint32_t v,unsigned mode)
 {
-    unsigned mode=drm_present_conversion(s,fb);
-    if(!mode) return 0;
-    if(!fb->mapped || fb->windowed || fb->pitch<fb->width*2u ||
+    return mode==DRM_CONVERT_0565_TO_1555 ? ((v>>1)&0x7fe07fe0u)|(v&0x001f001fu) :
+        ((v&0x7fe07fe0u)<<1)|((v>>4)&0x00200020u)|(v&0x001f001fu);
+}
+static inline uint16_t drm_convert_one(uint16_t v,unsigned mode)
+{
+    return mode==DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(v) : drm_pixel_1555_to_0565(v);
+}
+/* One row: the source is read once, the screen only written (the scanout is write-combined or uncached video
+ * memory: a read back of it is the slow access this replaces). Stores are two pixels wide where the screen row allows. */
+static void drm_convert_row(volatile uint16_t *d,const volatile uint16_t *s,unsigned n,unsigned mode)
+{
+    if(((uintptr_t)d&2u) && n) { *d++=drm_convert_one(*s++,mode); n--; }
+    volatile uint32_t *q=(volatile uint32_t *)(void *)d;
+    if(!((uintptr_t)s&2u)) {
+        const volatile uint32_t *r=(const volatile uint32_t *)(const volatile void *)s;
+        for(;n>=2;n-=2) *q++=drm_convert_pair(*r++,mode);
+        s=(const volatile uint16_t *)(const volatile void *)r;
+    } else
+        for(;n>=2;n-=2,s+=2) *q++=drm_convert_pair((uint32_t)s[0]|((uint32_t)s[1]<<16),mode);
+    if(n) *(volatile uint16_t *)(void *)q=drm_convert_one(*s,mode);
+}
+int drm_convert_copy(const struct fb_device *fb,const volatile void *plane,uint32_t plane_pitch,uint64_t plane_bytes,
+                     const uint32_t (*rect)[6],unsigned count,unsigned mode)
+{
+    if(mode!=DRM_CONVERT_0565_TO_1555 && mode!=DRM_CONVERT_1555_TO_0565) return -EINVAL;
+    if(!fb || !fb->mapped || fb->windowed || (fb->bpp!=16 && fb->bpp!=15) || fb->pitch<fb->width*2u ||
        (fb->size && (uint64_t)fb->pitch*fb->height>fb->size)) return -EOPNOTSUPP;
-    if(w) {
-        if(w->count>R3D_WINDOW_BOXES) return -EINVAL;
-        for(unsigned i=0;i<w->count;i++)
-            if(w->box[i].x1<0 || w->box[i].y1<0 || w->box[i].x1>=w->box[i].x2 || w->box[i].y1>=w->box[i].y2 ||
-               (uint32_t)w->box[i].x2>fb->width || (uint32_t)w->box[i].y2>fb->height) return -EINVAL;
-        for(unsigned i=0;i<w->count;i++)
-            drm_convert_rect(fb,(unsigned)w->box[i].x1,(unsigned)w->box[i].y1,
-                (unsigned)(w->box[i].x2-w->box[i].x1),(unsigned)(w->box[i].y2-w->box[i].y1),mode);
-    } else drm_convert_rect(fb,0,0,fb->width,fb->height,mode);
+    if(!plane || !rect || count>R3D_WINDOW_BOXES || (plane_pitch&1u) || ((uintptr_t)plane&1u)) return -EINVAL;
+    /* every rectangle is checked before any pixel is written */
+    for(unsigned i=0;i<count;i++) {
+        uint64_t sx=rect[i][0], sy=rect[i][1], dx=rect[i][2], dy=rect[i][3], w=rect[i][4], h=rect[i][5];
+        if(!w || !h || dx+w>fb->width || dy+h>fb->height || sx+w>plane_pitch/2u ||
+           (sy+h-1)*plane_pitch+(sx+w)*2u>plane_bytes) return -EINVAL;
+    }
+    for(unsigned i=0;i<count;i++)
+        for(uint32_t j=0;j<rect[i][5];j++)
+            drm_convert_row((volatile uint16_t *)(void *)(fb->mapped+(size_t)(rect[i][3]+j)*fb->pitch+(size_t)rect[i][2]*2u),
+                (const volatile uint16_t *)(const volatile void *)((const volatile uint8_t *)plane+
+                    (size_t)(rect[i][1]+j)*plane_pitch+(size_t)rect[i][0]*2u),rect[i][4],mode);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     return 0;
 }

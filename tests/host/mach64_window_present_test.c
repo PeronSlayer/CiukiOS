@@ -18,6 +18,20 @@
 #include "src/kernel/drivers/video/mach64/registers.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include "src/kernel/drivers/video/drm/drm.h"
+/* fx-gpuhist round 26: the platform glue's present and present_window (mesa_platform.c) are exercised directly, over the
+ * same chip model; its module, interrupt, DMA and registry neighbours are not reached and are stubs here. */
+#include <ciuki/kernel.h>
+#define CIUKI_CPU_H
+_Alignas(65536) static unsigned char physical_ram[1024u * 1024u];
+#define V2P(p) ((uint32_t)((unsigned char *)(p) - physical_ram) + 0x100000u)
+#define P2V(p) ((void *)(physical_ram + ((p) - 0x100000u)))
+void klog(const char *fmt, ...) { (void)fmt; }
+static uint32_t irq_save(void) { return 0; }
+static void irq_restore(uint32_t flags) { (void)flags; }
+static void outl(uint16_t port, uint32_t value) { (void)port; (void)value; }
+static uint16_t cpu_inw(uint16_t port) { (void)port; return 0; }
+static void cpu_outw(uint16_t port, uint16_t value) { (void)port; (void)value; }
+#include "src/kernel/drivers/video/mach64/mesa_platform.c"
 
 #define VRAM_BYTES (4u << 20)
 #define SCREEN_W 1024u
@@ -87,6 +101,30 @@ static int inside(const struct render3d_window *w, uint32_t x, uint32_t y)
             return 1;
     return 0;
 }
+
+/* fx-gpuhist round 26: the engine's idle wait (ops.sync, called by the platform's idle()) stays busy for busy_left calls; at
+ * each one the screen must still be untouched: the plane read and the screen stores come after the wait. */
+static unsigned busy_left, busy_polls, dirty_while_busy;
+static int hung;
+static int model_sync(void *ctx)
+{
+    (void)ctx;
+    while (busy_left) {   /* the engine's own bounded poll loop: busy for busy_left reads */
+        busy_left--; busy_polls++;
+        for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) if (vram[i] != 0xaaaau) dirty_while_busy++;
+    }
+    return hung ? -110 : 0;
+}
+static void screen_converted(const struct render3d_window *w, unsigned mode, uint32_t plane_off)
+{
+    (void)plane_off;
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++) {
+            uint16_t src = pattern(x - (uint32_t)w->x, y - (uint32_t)w->y);
+            uint16_t want = !inside(w, x, y) ? 0xaaaau : mode == DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(src) : src;
+            assert(vram[y * SCREEN_W + x] == want);
+        }
+}
 int main(void)
 {
     struct m64_engine s;
@@ -153,6 +191,69 @@ int main(void)
         backend.drm = NULL; assert(drm_present_conversion(&svc, &d555) == DRM_CONVERT_NONE);
         printf("present conversion rule: an R5G6B5 family converts to a 5:5:5 desktop, an X1R5G5B5 family to a 5:6:5 one, "
                "same layouts, unreported layouts and 32-bit desktops convert nothing PASS\n");
+    }
+
+    /* fx-gpuhist round 26 (lead decision 2): mesa_platform.c's present and present_window on a 5:5:5 desktop convert inside the
+     * copy: the idle wait, then the plane read through the heap mapping, the screen written once, no blit. */
+    {
+        const uint32_t heap_first = 0x1f0000u, back = PLANE + 0xa0000u;
+        struct mach64_mesa_config c = {.width = PLANE_W, .height = PLANE_H, .color_bits = 16, .pitch = PLANE_W, .front = PLANE,
+                                       .back = back};
+        struct fb_device x555 = {.present = true, .width = SCREEN_W, .height = SCREEN_H, .bpp = 16, .pitch = SCREEN_W * 2,
+                                 .size = SCREEN_W * SCREEN_H * 2, .red_size = 5, .green_size = 5, .blue_size = 5, .red_pos = 10,
+                                 .green_pos = 5, .mapped = (uint8_t *)vram};
+        struct fb_device d565 = x555;
+        d565.green_size = 6; d565.red_pos = 11;
+        struct render3d_window win = {.x = 100, .y = 50, .count = 2, .box = {{100, 50, 420, 530}, {420, 50, 740, 290}}};
+        for (unsigned bpp = 16; bpp >= 15; bpp--) {
+            x555.bpp = bpp;
+            for (unsigned plane = 0; plane < 2; plane++) {
+                fill(); engine(&s); s.ops.sync = model_sync;
+                platform.engine = &s; platform.lost = false; platform.heap_first = heap_first; platform.heap_bytes = 0x300000u;
+                platform.linear = (volatile uint8_t *)vram + heap_first;
+                for (uint32_t y = 0; y < PLANE_H; y++)
+                    for (uint32_t x = 0; x < PLANE_W; x++) vram[back / 2 + y * PLANE_W + x] = pattern(x, y);
+                busy_left = 3; busy_polls = dirty_while_busy = 0;
+                assert(!present_window(NULL, &c, &x555, plane ? back : PLANE, &win));
+                assert(busy_polls == 3 && !dirty_while_busy);                          /* wait before any screen store */
+                assert(!chip.writes && !chip.blits && !s.commands && !s.quarantined);   /* no engine program at all */
+                screen_converted(&win, DRM_CONVERT_0565_TO_1555, 0);
+            }
+            /* the whole present and a window with a repaint-like single box off the left edge */
+            fill(); engine(&s); s.ops.sync = model_sync; busy_left = 2; busy_polls = dirty_while_busy = 0;
+            struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
+            assert(!present(NULL, &c, &x555) && busy_polls == 2 && !dirty_while_busy && !chip.writes && !chip.blits);
+            screen_converted(&whole, DRM_CONVERT_0565_TO_1555, 0);
+            fill(); engine(&s); s.ops.sync = model_sync;
+            struct render3d_window left = {.x = -20, .y = 10, .count = 1, .box = {{0, 10, 200, 100}}};
+            assert(!present_window(NULL, &c, &x555, PLANE, &left) && !chip.writes && !chip.blits);
+            screen_converted(&left, DRM_CONVERT_0565_TO_1555, 0);
+            for (uint32_t y = 0; y < PLANE_H; y += 11)
+                for (uint32_t x = 0; x < PLANE_W; x += 3) assert(vram[PLANE / 2 + y * PLANE_W + x] == pattern(x, y));
+        }
+        /* no box: the engine proven idle and the 2D context restored (the blit path's count 0), nothing converted */
+        fill(); engine(&s); s.ops.sync = model_sync;
+        struct render3d_window none = win; none.count = 0;
+        assert(!present_window(NULL, &c, &x555, PLANE, &none) && !chip.blits && chip.syncs == 1);
+        /* a 32-bit desktop is not a conversion (and not the plane's depth): refused before any access */
+        struct fb_device odd = x555; odd.bpp = 32; chip.writes = 0;
+        assert(present_window(NULL, &c, &odd, PLANE, &win) == -13 && !chip.writes);
+        /* an engine that never goes idle: the owner's fault path (an error the platform's callers quarantine on), the screen unread */
+        fill(); engine(&s); s.ops.sync = model_sync; hung = 1;
+        assert(present_window(NULL, &c, &x555, PLANE, &win) == -110 && !chip.writes && !chip.blits);
+        for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(vram[i] == 0xaaaau);
+        hung = 0;
+        /* the layouts equal: the engine's blits as before */
+        fill(); engine(&s); s.ops.sync = model_sync;
+        assert(!present_window(NULL, &c, &d565, PLANE, &win) && chip.blits == 2 && s.commands == 2);
+        for (uint32_t y = 0; y < SCREEN_H; y++)
+            for (uint32_t x = 0; x < SCREEN_W; x++)
+                assert(vram[y * SCREEN_W + x] == (inside(&win, x, y) ? pattern(x - 100, y - 50) : 0xaaaau));
+        printf("mach64 window present on a 5:5:5 desktop (16 and 15 bpp): the platform waits for the engine (3 busy polls, "
+               "screen still untouched), then reads the plane through the heap mapping and converts it to the scanout "
+               "(boxes of a window, off the left edge, the whole present; 5:6:5 -> 5:5:5, every other pixel untouched, plane "
+               "unchanged), no register write, no blit; an engine that never idles fails the request with the screen "
+               "untouched; a 5:6:5 desktop keeps the blits PASS\n");
     }
     /* The full-screen present is the single rectangle at 0,0. */
     fill(); engine(&s);

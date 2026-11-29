@@ -70,6 +70,7 @@ int gpuhist_s3v_wire_idle(void);                           /* sync CPU writes, t
 int gpuhist_s3v_wire_drain(void);                          /* drain only (the CPU access lock) */
 int gpuhist_s3v_wire_swap(void);                           /* full-screen lease: the kernel's own swap */
 int gpuhist_s3v_wire_present_window(unsigned plane, unsigned out[4]); /* CIUKI_DRM_PRESENT_WINDOW */
+int gpuhist_s3v_wire_present_plane(unsigned plane);         /* round 26: CIUKI_DRM_PRESENT_PLANE of a lease */
 void gpuhist_s3v_wire_texture_touch(void);
 /* The CPU is about to access [first, last) bytes of a plane (GPUHIST_S3V_PLANE_*). */
 int gpuhist_s3v_wire_cpu_plane(unsigned plane, unsigned first, unsigned last);

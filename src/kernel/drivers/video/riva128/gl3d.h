@@ -72,5 +72,12 @@ int riva128_3d_window_clip(unsigned process, unsigned generation, const int32_t 
 /* origin: the window's screen position (the back plane's own origin is the window's: source = box - origin). */
 int riva128_3d_present_window(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count,
                               int32_t origin_x, int32_t origin_y);
+/* fx-gpuhist round 26 (lead decision 2): present_window's copy when the frame's layout is not the screen's
+ * (drm.h drm_frame_conversion; mode a DRM_CONVERT_*): the engine proved idle, the back plane read by the CPU through
+ * the kernel's view of the leased VRAM once, converted into the boxes of `fb` (the screen, linear mapping) with
+ * drm_convert_copy; the screen is never read. Same boxes, origin and errors as present_window. */
+struct fb_device;
+int riva128_3d_present_convert(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count,
+                               int32_t origin_x, int32_t origin_y, const struct fb_device *fb, unsigned mode);
 int riva128_3d_handback2d(unsigned process, unsigned generation);
 #endif

@@ -1061,6 +1061,39 @@ int sis3d_mesa_transfer(struct sis3d_device *d,const struct sis_mesa_config *c,u
  * offset 0 (DRI1's front buffer), so the source carries the window offset
  * and the destination the screen position. The whole-surface present is the
  * single rectangle at 0,0. count 0 is the idle and guard proof alone. */
+/* fx-gpuhist round 26 (lead decision 2): the 2D engine's blit cannot convert 16-bit layouts, so a frame of the other
+ * layout than the desktop's (mesa_owner.c decides, drm.h drm_frame_conversion) is read by the CPU and written
+ * converted onto the screen by `copy` (the owner passes drm_convert_copy with the same rectangles) instead of
+ * blitted. The CPU may read the plane only when the engine has finished rendering into it: the all-engine
+ * completion wait of every owner section (wait_queue completion, three consecutive idle reads of the 0x8240 command
+ * queue), the SiS counterpart of the X server's sync before CPU access (xorg-server 1.7.7 exa/exa.c
+ * ExaDoPrepareAccess -> exaWaitSync; xf86-video-sis 0.12.0 sis_accel.c SiSSync = sisBLTSync). A wait that fails is
+ * the engine copy's fault: unproved and quarantined. The plane is the client's private plane at `offset`,
+ * color_pitch apart (sisCopyBuffer's source), read through the owner's linear window (sis3d_device.view); the screen
+ * is only written. The same refusals as the engine copy come first (-EACCES another generation or format, -EINVAL
+ * an offset that is not a colour plane, -EOPNOTSUPP a rectangle outside the plane or the screen). */
+int sis3d_mesa_present_cpu(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count,sis3d_cpu_copy copy,void *ctx)
+{
+    if(!d || !c || !fb || !copy || fb->generation!=d->generation || fb->bpp!=c->color_bits) return -EACCES;
+    if(offset!=c->front && offset!=c->back) return -EINVAL;
+    if(!count || count>R3D_WINDOW_BOXES || !rect) return -EINVAL;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3]) return -EOPNOTSUPP;
+    }
+    uint64_t bytes=(uint64_t)c->color_pitch*c->height;
+    if(!d->view || bytes>UINT32_MAX || !qualified(d,d->generation)) return -EOPNOTSUPP;
+    int e=enter(d);if(e) return e;
+    d->unproved=false;
+    e=wait_queue(d,0,true);
+    if(e) { d->unproved=true;quarantine(d);leave(d);return e; }
+    const volatile void *plane=d->view(d->memory.ctx,offset,(uint32_t)bytes);
+    e=plane ? copy(ctx,plane,c->color_pitch,bytes) : -EOPNOTSUPP;
+    d->engine->io.drain(d->engine->io.ctx);
+    leave(d);return e;
+}
 static int present_rects(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
     uint32_t offset,const uint32_t (*rect)[6],unsigned count)
 {

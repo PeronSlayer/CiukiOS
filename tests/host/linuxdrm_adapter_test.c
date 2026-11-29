@@ -30,14 +30,29 @@ static void *allocate(void *x, size_t n) { (void)x; return calloc(1, n); }
 static void deallocate(void *x, void *p) { (void)x; free(p); }
 static bool qualified(void *x, uint32_t g) { (void)x; return g == 7; }
 static unsigned layouts;
+static unsigned layout_bits = 32;   /* fx-gpuhist round 26: 16 for the converted window scenario */
 static int layout(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
                   struct ciuki_drm_info *i)
 {
     (void)ctx; (void)s;
     layouts++;
     *i = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = 0x8002u, .generation = 7,
-                                  .width = a->width, .height = a->height, .color_bits = 32, .depth_bits = 24 };
+                                  .width = a->width, .height = a->height, .color_bits = layout_bits, .depth_bits = 24 };
     return 0;
+}
+/* fx-gpuhist round 26 (lead decision 2): the owner's converted window present, which uses the adapter's helper as the
+ * Gallium owners do (after their own wait: here the test module has none). */
+static unsigned convert_calls, convert_mode_seen;
+static struct linuxdrm_file *convert_file;
+static int convert_answer;
+static int present_window_convert(void *ctx, struct linuxdrm_file *f, struct drm_gem_object *frame,
+                                  const struct ciuki_drm_present *p, const struct ciuki_drm_info *lease,
+                                  const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count, unsigned mode)
+{
+    (void)ctx; (void)lease;
+    convert_calls++; convert_mode_seen = mode; convert_file = f;
+    if (convert_answer) return convert_answer;
+    return linuxdrm_ciuki_convert_frame(f, frame, p, fb, rect, count, mode);
 }
 static bool live(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return true; }
 /* fx-svga round 4: the owner's PRESENT hook, recording what it was given. */
@@ -419,6 +434,89 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(window_present(s, &a, CIUKI_DRM_FRONT, &screen, &w) == -EOPNOTSUPP && window_calls == 11);
     a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    /* fx-gpuhist round 26 (lead decision 2): a 16-bit window client on a 5:5:5 desktop (the frame is R5G6B5): the adapter
+     * calls the owner's present_window_convert with the mode, never present_window_bo; without the hook the request is
+     * refused (-EOPNOTSUPP) and nothing reaches the screen; the helper reads the held object's view once and converts
+     * into the screen (every pixel compared); a 5:6:5 desktop keeps present_window_bo. */
+    {
+        static uint16_t scan[1024 * 768];
+        struct fb_device s555 = { .width = 1024, .height = 768, .bpp = 16, .pitch = 2048, .generation = 7, .mapped = (uint8_t *)scan,
+                                  .size = 2048u * 768u, .red_size = 5, .green_size = 5, .blue_size = 5, .red_pos = 10, .green_pos = 5 };
+        struct fb_device s565 = s555;
+        s565.green_size = 6; s565.red_pos = 11;
+        layout_bits = 16;
+        struct ciuki_w32_render3d_args wa = a;
+        wa.kind = CIUKI_DRM_OPEN; wa.bytes = sizeof(info); wa.token = 21; wa.width = 640; wa.height = 480;
+        CHECK(!drm_dispatch(s, 10, &wa, &info, sizeof(info), &fb, true) && s->drm);
+        struct drm_ciukitest_create obj = { .size = 640u * 480u * 2u + 4096u, .tag = 7 };
+        CHECK(!ciuki_u_write(NULL, ca, &obj, sizeof(obj)));
+        CHECK(control_ref(s, &wa, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0);
+        CHECK(!ciuki_u_read(NULL, &obj, ca, sizeof(obj)) && obj.handle);
+        struct ciuki_drm_present rec = { .handle = obj.handle, .offset = 128, .pitch = 1280, .width = 640, .height = 480, .cpp = 2 };
+        CHECK(!ciuki_u_write(NULL, pa, &rec, sizeof(rec)));
+        CHECK(control_ref(s, &wa, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == 0);
+        extern unsigned ciuki_test_vmaps, ciuki_test_vunmaps;
+        unsigned calls0 = window_calls, vm0 = ciuki_test_vmaps, vu0 = ciuki_test_vunmaps;
+        for (unsigned i = 0; i < 1024 * 768; i++) scan[i] = 0xc0deu;
+        owner.present_window_convert = NULL;
+        CHECK(window_present(s, &wa, CIUKI_DRM_FRONT, &s555, &w) == -EOPNOTSUPP && window_calls == calls0 && !convert_calls &&
+              scan[60 * 1024 + 110] == 0xc0deu);
+        owner.present_window_convert = present_window_convert;
+        CHECK(!window_present(s, &wa, CIUKI_DRM_FRONT, &s555, &w));
+        CHECK(window_calls == calls0 && convert_calls == 1 && convert_mode_seen == DRM_CONVERT_0565_TO_1555 &&
+              ciuki_test_vmaps == vm0 + 1 && ciuki_test_vunmaps == vu0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 768; y++)
+            for (unsigned x = 0; x < 1024; x++) {
+                bool in1 = x >= 100 && x < 420 && y >= 50 && y < 530, in2 = x >= 420 && x < 740 && y >= 50 && y < 290;
+                uint16_t want = 0xc0deu;
+                if (in1 || in2) {
+                    size_t at = rec.offset + (size_t)(y - 50) * rec.pitch + (size_t)(x - 100) * 2u;
+                    uint16_t src = (uint16_t)(CIUKI_TEST_PATTERN(7, at) | (CIUKI_TEST_PATTERN(7, at + 1) << 8));
+                    want = drm_pixel_0565_to_1555(src);
+                }
+                bad += scan[y * 1024 + x] != want;
+            }
+        CHECK(!bad);
+        /* the owner's refusal is the request's answer; a rectangle beyond the record or an object too short is refused by
+         * the helper before the screen is written */
+        for (unsigned i = 0; i < 1024 * 768; i++) scan[i] = 0xc0deu;
+        convert_answer = -EBUSY;
+        CHECK(window_present(s, &wa, CIUKI_DRM_FRONT, &s555, &w) == -EBUSY && scan[60 * 1024 + 110] == 0xc0deu);
+        convert_answer = 0;
+        {
+            struct linuxdrm_file *file = convert_file;
+            struct drm_gem_object *held = NULL;
+            CHECK(!linuxdrm_bo_hold(file, obj.handle, &held) && held);
+            static const uint32_t past[1][6] = { { 1, 0, 10, 10, 640, 10 } };        /* 1 + 640 > 640 */
+            static const uint32_t ok[1][6] = { { 0, 0, 10, 10, 8, 8 } };
+            static const uint32_t off_screen[1][6] = { { 0, 0, 1020, 10, 8, 8 } };    /* 1020 + 8 > 1024 */
+            CHECK(linuxdrm_ciuki_convert_frame(file, held, &rec, &s555, past, 1, DRM_CONVERT_0565_TO_1555) == -EINVAL);
+            CHECK(linuxdrm_ciuki_convert_frame(file, held, &rec, &s555, off_screen, 1, DRM_CONVERT_0565_TO_1555) == -EINVAL);
+            CHECK(linuxdrm_ciuki_convert_frame(file, held, &rec, &s555, ok, 0, DRM_CONVERT_0565_TO_1555) == -EINVAL);
+            struct ciuki_drm_present beyond = rec;
+            beyond.offset = 2u << 20;                                                 /* rows end past the object */
+            CHECK(linuxdrm_ciuki_convert_frame(file, held, &beyond, &s555, ok, 1, DRM_CONVERT_0565_TO_1555) == -EINVAL);
+            CHECK(linuxdrm_ciuki_convert_frame(file, held, &rec, &s565, ok, 1, DRM_CONVERT_0565_TO_1555) == 0);   /* mode as told */
+            struct fb_device nomap = s555;
+            nomap.mapped = NULL;
+            CHECK(linuxdrm_ciuki_convert_frame(file, held, &rec, &nomap, ok, 1, DRM_CONVERT_0565_TO_1555) == -EOPNOTSUPP);
+            CHECK(linuxdrm_ciuki_convert_frame(file, NULL, &rec, &s555, ok, 1, DRM_CONVERT_0565_TO_1555) == 0);    /* by the handle */
+            CHECK(scan[10 * 1024 + 1020] == 0xc0deu && ciuki_test_vmaps == ciuki_test_vunmaps);
+            linuxdrm_bo_put(file, held);
+        }
+        /* a 5:6:5 desktop is the frame's layout: present_window_bo, not the converted copy */
+        CHECK(!window_present(s, &wa, CIUKI_DRM_FRONT, &s565, &w) && window_calls == calls0 + 1 && convert_calls == 2 + 0 * 1);
+        owner.present_window_convert = NULL;
+        wa.kind = CIUKI_DRM_CLOSE; wa.bytes = 0;
+        CHECK(!drm_dispatch(s, 10, &wa, NULL, 0, &fb, true) && !s->drm);
+        layout_bits = 32;
+        puts("PASS fx-gpuhist round 26 adapter converted window present: a 5:6:5 frame on a 5:5:5 desktop goes to the owner's "
+             "present_window_convert with the mode (never present_window_bo; without the hook EOPNOTSUPP, nothing on the screen), "
+             "the helper reads the held object's view once and converts into the screen (every pixel compared), refuses "
+             "a rectangle beyond the record or the screen, rows past the object and a screen without a mapping; a 5:6:5 "
+             "desktop keeps present_window_bo");
+    }
     owner.present_window_bo = NULL;
     puts("PASS fx-gpuhist round 24 adapter window present: a window drawable's OPEN needs the owner's present_window_bo; "
          "its PRESENT records the object (refused beyond the drawable or of another depth); PRESENT_WINDOW FRONT and BACK "

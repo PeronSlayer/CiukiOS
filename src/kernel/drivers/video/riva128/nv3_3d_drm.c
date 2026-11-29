@@ -224,7 +224,6 @@ static int riva_present_window(void *private, const struct fb_device *fb, uint32
     int32_t boxes[R3D_WINDOW_BOXES][4];
     unsigned count;
     int e, h;
-    (void)fb;
     if (c != &rec || !c->open || !c->windowed) return -EOPNOTSUPP;
     if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
     /* round 22: the desktop's exposure repaint shows the last completed frame from the back plane; while the client has begun
@@ -234,7 +233,14 @@ static int riva_present_window(void *private, const struct fb_device *fb, uint32
     e = riva128_3d_enter(c->service->generation);
     if (e) return settle(e);
     e = riva128_3d_window_clip(c->token, c->generation, boxes, count);
-    if (!e) e = riva128_3d_present_window(c->token, c->generation, boxes, count, w->x, w->y);
+    if (!e) {
+        /* fx-gpuhist round 26 (lead decision 2): x1r5g5b5 frames on a r5g6b5 desktop are converted inside the copy
+         * (the CPU reads the back plane once after the engine's idle proof, drm_convert_copy writes the screen once),
+         * never blitted as they are; equal layouts keep the engine's blit unchanged. */
+        unsigned mode = drm_frame_conversion(fb, true);
+        e = mode ? riva128_3d_present_convert(c->token, c->generation, boxes, count, w->x, w->y, fb, mode) :
+            riva128_3d_present_window(c->token, c->generation, boxes, count, w->x, w->y);
+    }
     h = riva128_3d_handback2d(c->token, c->generation);
     if (!e) e = h;
     if (!e && !(w->flags & R3D_WINDOW_REPAINT)) c->frame_dirty = false;   /* the client's swap completed its frame */

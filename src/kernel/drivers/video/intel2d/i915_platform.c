@@ -385,6 +385,12 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     return e;
 }
 
+/* fx-gpuhist round 26 (lead decision 2), no conversion hook here (adapter.h present_window_convert): the gen3 Gallium
+ * client renders R5G6B5 at 16 bpp and this owner's 2D engine admits a 16 bpp mode only as R5G6B5 (engine.c
+ * intel_mode_valid: red 5 at 11, green 6, blue 5), so a 16 bpp desktop of this owner never has the other layout and
+ * drm_frame_conversion is DRM_CONVERT_NONE for every frame it presents; were it ever not, the adapter refuses the
+ * window present (-EOPNOTSUPP) instead of letting the blitter put an unconverted frame on the screen. The test
+ * (tests/host/gallium_i915_port_kernel.c platform_open) asserts both facts. */
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
  * drawable's client (adapter.h present_window_bo; round 25: from the object
  * the adapter holds, `frame`, never the record's handle): present_bo's X server

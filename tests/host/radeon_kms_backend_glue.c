@@ -340,6 +340,47 @@ int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pi
     rkb_put(file, frame);
     return e;
 }
+void rkb_set_format(unsigned bpp, unsigned pitch, unsigned green_size)
+{
+    engine.fb.bpp = (uint8_t)bpp;
+    engine.fb.pitch = pitch;
+    engine.fb.green_size = (uint8_t)green_size;
+    engine.fb.red_size = 5; engine.fb.blue_size = 5; engine.fb.blue_pos = 0; engine.fb.green_pos = 5;
+    engine.fb.red_pos = green_size == 6 ? 11 : 10;
+}
+unsigned rkb_frame_mode(void) { return drm_frame_conversion(&engine.fb, false); }
+unsigned rkb_pixel_0565_to_1555(unsigned pixel) { return drm_pixel_0565_to_1555((uint16_t)pixel); }
+int rkb_present_window_convert(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                               unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count, unsigned mode)
+{
+    const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {.width = width, .height = height, .color_bits = cpp * 8u};
+    if (!registered || !registered->present_window_convert) return -ENOTTY;
+    return registered->present_window_convert(registered->ctx, file, frame, &r, &lease, &engine.fb,
+                                              (const uint32_t (*)[6])rect, count, mode);
+}
+/* fx-gpuhist round 26 (lead decision 2): the adapter's linuxdrm_ciuki_convert_frame (linuxdrm/adapter.c) for this host
+ * link, which carries the layer library and the framework (drm.c) but not the adapter (kms_owner.c registers with the
+ * glue's own linuxdrm_ciuki_register): the same steps and bounds on the layer's real view of the object, then the
+ * real drm_convert_copy. tests/host/linuxdrm_adapter_test.c tests the adapter's own. */
+int linuxdrm_ciuki_convert_frame(struct linuxdrm_file *f, struct drm_gem_object *frame, const struct ciuki_drm_present *r,
+                                 const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count, unsigned mode)
+{
+    if (!f || !r || !fb || !rect || !count || count > R3D_WINDOW_BOXES || r->cpp != 2 || !r->width || !r->height) return -EINVAL;
+    /* each rectangle lies inside the record's plane (the destination is drm_convert_copy's check) */
+    for (unsigned i = 0; i < count; i++)
+        if (!rect[i][4] || !rect[i][5] || (uint64_t)rect[i][0] + rect[i][4] > r->width ||
+            (uint64_t)rect[i][1] + rect[i][5] > r->height) return -EINVAL;
+    struct linuxdrm_bo_view view;
+    int e = frame ? linuxdrm_bo_vmap_object(f, frame, &view) : linuxdrm_bo_vmap(f, r->handle, &view);
+    if (e) return e;
+    uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
+    e = last > view.bytes ? -EINVAL :
+        drm_convert_copy(fb, (const volatile uint8_t *)view.pixels + r->offset, r->pitch, view.bytes - r->offset, rect,
+                         count, mode);
+    linuxdrm_bo_vunmap(f, &view);
+    return e;
+}
 unsigned rkb_window_presents(void)
 {
     struct radeon_kms_backend_stats st;

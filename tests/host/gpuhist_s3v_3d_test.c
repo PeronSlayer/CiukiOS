@@ -213,7 +213,12 @@ int main(void)
     n = state(w, &b, TEX(5, 2, 4, 0), good_tex, 64); unsigned at = n; n += tri(w + n, 1, 0);
     CHECK(!verify(&b, w, n));
     w[at + 1 + 14 + 14] = 700u << 20; CHECK(verify(&b, w, n) == -22);              /* major edge beyond the clip */
-    w[at + 1 + 14 + 14] = 140u << 20; w[at + 1 + 14 + 15] = 479 + 1; CHECK(verify(&b, w, n) == -22);   /* y outside */
+    /* round 26 (lead decision 1): Mesa's s3v sends y = h - win.y and x = win.x * 2^20, so a primitive touching the bottom or
+     * right edge has Y START = height or an edge at x = width; the state block's CLIP (verified) cuts that row/column */
+    w[at + 1 + 14 + 14] = 140u << 20; w[at + 1 + 14 + 15] = 479 + 1; CHECK(!verify(&b, w, n));        /* Y START = height */
+    w[at + 1 + 14 + 15] = 479 + 2; CHECK(verify(&b, w, n) == -22);                                   /* y outside */
+    w[at + 1 + 14 + 15] = 479; w[at + 1 + 14 + 14] = 640u << 20; w[at + 1 + 14 + 13] = 0; CHECK(!verify(&b, w, n));   /* x = width */
+    w[at + 1 + 14 + 14] = (640u << 20) + 1; CHECK(verify(&b, w, n) == -22);                         /* past it */
 
     /* mutation sweep: every accepted single- or double-bit flip keeps the effects inside the grants */
     uint32_t base[256];

@@ -119,6 +119,14 @@ int nv_mesa_present(struct nv_mesa *);
  * scanout's fence waited (GEM_CPU_PREP); count 0 waits alone. A rectangle
  * outside the buffer or the scanout reservation: -EINVAL, nothing sent. */
 int nv_mesa_present_window(struct nv_mesa *, uint32_t back, const uint32_t (*rect)[6], unsigned count);
+/* fx-gpuhist round 26 (lead decision 2): the CPU copy of a 16-bit frame of the other layout than the desktop's. The
+ * DRI2 front (back 0) or back (back 1) buffer is waited for (GEM_CPU_PREP) and mapped (nouveau_bo_map), then
+ * copy(ctx, plane, pitch, plane_bytes) runs on it (the owner passes drm_convert_copy with the same rectangles
+ * nv_mesa_present_window takes); the 2D engine is not used. -EINVAL for a rectangle outside the buffer: nothing
+ * waited, mapped or copied. */
+typedef int (*nv_mesa_cpu_copy)(void *ctx, const volatile void *plane, uint32_t pitch, uint64_t plane_bytes);
+int nv_mesa_present_cpu(struct nv_mesa *, uint32_t back, const uint32_t (*rect)[6], unsigned count,
+                        nv_mesa_cpu_copy copy, void *ctx);
 /* Deliver pending interrupts and due work; nonzero after a lost device. */
 int nv_mesa_poll(struct nv_mesa *);
 void nv_mesa_get_stats(const struct nv_mesa *, struct nv_mesa_stats *);

@@ -571,6 +571,8 @@ static int client_exchange(void *ctx,struct ciuki_w32_render3d_args *a,void *dat
  * verifier through the backend hook, a draw on the screen plane inside and outside the boxes, the kernel-composed
  * PRESENT_WINDOW, the 2D objects handed back after every request, no CPU access to the screen plane, and the desktop's
  * own 2D operations not ending the session. */
+static unsigned sync_calls;static int (*sync_wrapped)(void *);
+static int counting_sync(void *e){sync_calls++;return sync_wrapped(e);}
 static void gl3d_window_drm(void)
 {
     struct ciuki_drm_info info={0};
@@ -657,6 +659,72 @@ static void gl3d_window_drm(void)
     pa.token=0x99;assert(drm_present_window(&svc,50,&pa,&fake.fb,&w)==-EACCES);pa.token=0x77;
     assert(drm_present_window(&svc,51,&pa,&fake.fb,&w)==-EACCES);
     w.count=0;before=chip.writes;assert(!drm_present_window(&svc,50,&pa,&fake.fb,&w) && chip.writes==before+H);w.count=2;   /* nothing visible: only the hand-back */
+    /* fx-gpuhist round 26 (lead decision 2): x1r5g5b5 frames on a r5g6b5 desktop are converted inside the copy. The
+     * screen (a RAM model of the scanout, the kernel passes its own fb) holds drm_pixel_1555_to_0565(back plane) in the
+     * boxes and the old pixels outside; the engine's blit (6+10 pairs) was NOT issued (only the hand-back wrote); the
+     * screen was never read (a read-trap on the model is the converter's contract: drm_present_convert_test.c). The
+     * same layout (5:5:5) keeps the engine's blit and leaves the CPU model untouched. */
+    {
+        int (*real_sync)(void *)=engine.ops.sync;
+        sync_wrapped=real_sync;engine.ops.sync=counting_sync;
+        struct fb_device d565=fake.fb,d555=fake.fb;
+        const unsigned pitch=gl3d_rec->layout.pitch,sp=640u*2u;
+        uint8_t *shadow565=malloc(sp*480u),*shadow555=malloc(sp*480u),*keep=malloc(sp*480u);
+        assert(shadow565 && shadow555 && keep);
+        for(unsigned i=0;i<sp*480u;i+=2){shadow565[i]=0x5d;shadow565[i+1]=0xdd;shadow555[i]=0x5d;shadow555[i+1]=0xdd;}
+        memcpy(keep,shadow565,sp*480u);
+        d565.bpp=16;d565.green_size=6;d565.red_size=5;d565.blue_size=5;d565.red_pos=11;d565.green_pos=5;d565.pitch=sp;d565.mapped=shadow565;d565.windowed=false;
+        d555.bpp=16;d555.green_size=5;d555.red_size=5;d555.blue_size=5;d555.red_pos=10;d555.green_pos=5;d555.pitch=sp;d555.mapped=shadow555;d555.windowed=false;
+        for(unsigned y=0;y<480u;y++)for(unsigned x=0;x<640u;x++){
+            uint16_t px=(uint16_t)(((x*131u+y*17u+0x1234u)&0x7fffu)|(((x^y)&1u)?0x8000u:0u));   /* x1 padding bit varies: it is not read */
+            memcpy(chip.frame+info.back+(size_t)y*pitch+x*2u,&px,2);
+        }
+        /* the engine idle barrier is observable: every request that ends in an idle proof calls engine.ops.sync (gl3d_idle);
+         * the converted present must make the same number of syncs as the engine's blit (the blit's stream idle proof is the
+         * convert's idle barrier), so removing the barrier is caught */
+        before=chip.writes;
+        sync_calls=0;
+        assert(!drm_present_window(&svc,50,&pa,&d565,&w));
+        const unsigned sync_converted=sync_calls;
+        assert(chip.writes==before+H);                                                     /* no engine copy: the hand-back only */
+        for(unsigned y=0;y<480u;y++)for(unsigned x=0;x<640u;x++){
+            uint16_t got,src;
+            const bool in=(x>=100&&x<300&&y>=50&&y<250)||(x>=300&&x<420&&y>=50&&y<150);
+            memcpy(&got,shadow565+(size_t)y*sp+x*2u,2);
+            if(in){memcpy(&src,chip.frame+info.back+(size_t)(y-50u)*pitch+(x-100u)*2u,2);assert(got==drm_pixel_1555_to_0565(src));}
+            else assert(got==0xdd5du && !memcmp(shadow565+(size_t)y*sp+x*2u,keep+(size_t)y*sp+x*2u,2));
+        }
+        /* the repaint (FRONT, REPAINT) and a smaller box set convert the same way */
+        {
+            struct render3d_window rp=w;rp.count=1;rp.flags=R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT;pa.resource=CIUKI_DRM_FRONT;
+            memcpy(shadow565,keep,sp*480u);
+            before=chip.writes;
+            assert(!drm_present_window(&svc,50,&pa,&d565,&rp) && chip.writes==before+H);
+            for(unsigned y=50;y<250;y++)for(unsigned x=100;x<300;x++){
+                uint16_t got,src;memcpy(&got,shadow565+(size_t)y*sp+x*2u,2);
+                memcpy(&src,chip.frame+info.back+(size_t)(y-50u)*pitch+(x-100u)*2u,2);assert(got==drm_pixel_1555_to_0565(src));
+            }
+            uint16_t untouched;memcpy(&untouched,shadow565+(size_t)60u*sp+350u*2u,2);assert(untouched==0xdd5du);   /* box 1 not in this call */
+            pa.resource=CIUKI_DRM_BACK;
+        }
+        /* a rectangle the plane cannot hold is refused whole: nothing reaches the screen */
+        {
+            struct render3d_window bad=w;bad.x=700;memcpy(shadow565,keep,sp*480u);
+            assert(drm_present_window(&svc,50,&pa,&d565,&bad)!=0 && !memcmp(shadow565,keep,sp*480u));
+        }
+        /* the same layout: the engine's blit, the CPU model untouched */
+        before=chip.writes;
+        sync_calls=0;
+        assert(!drm_present_window(&svc,50,&pa,&d555,&w) && chip.writes==before+6u+10u+H && !memcmp(shadow555,keep,sp*480u));
+        assert(sync_calls>=2u && sync_calls==sync_converted);                              /* the idle barrier before the CPU read */
+        /* a desktop without a linear mapping (a RAM shadow) cannot take the converted copy: refused, not unconverted */
+        {
+            struct fb_device nomap=d565;nomap.mapped=0;
+            assert(drm_present_window(&svc,50,&pa,&nomap,&w)!=0);
+        }
+        free(shadow565);free(shadow555);free(keep);
+        engine.ops.sync=real_sync;
+    }
     /* the screen plane is not transferable (pixels of the desktop and other windows); the client's own planes are */
     uint8_t row[64];memset(row,0x5a,sizeof(row));
     struct ciuki_w32_render3d_args up=drm_args(CIUKI_DRM_UPLOAD,0x77,handle,sizeof(row));up.format=CIUKI_DRM_FRONT;up.resource=0;

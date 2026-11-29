@@ -43,6 +43,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "vmwgfx/vmw_port.h"
+struct fb_device;
 
 /* CG_FAMILY_SVGA of sdk/gallium/ciuki_gallium.h (ciuki_drm_info.driver). */
 #define VMSVGA_GALLIUM_FAMILY 13u
@@ -63,6 +64,11 @@ struct vmsvga_gallium_host {
     struct vmw_port_config cfg;
     /* The scanout the owner serves (its framebuffer generation). */
     uint32_t generation, width, height, bpp;
+    /* fx-gpuhist round 26 (optional): the screen the owner serves, with its linear scanout mapping, for the CPU
+     * conversion of a lease's PRESENT on a desktop of the other 16-bit layout (vmwgfx_owner.c convert_frame). NULL
+     * (or a NULL answer): such a PRESENT is blitted by the device unconverted (a window's present never needs it:
+     * the kernel passes its screen). */
+    const struct fb_device *(*screen)(void *ctx);
 };
 
 /* After the preflight of a start: preflight is vmw_port_preflight's answer

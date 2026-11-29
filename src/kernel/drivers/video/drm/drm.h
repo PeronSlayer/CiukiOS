@@ -77,22 +77,29 @@ struct drm_driver {
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                        const struct fb_device *,const struct render3d_window *);
-/* fx-gpuhist round 25 (lead decision 5, replacing round 24's refusal at OPEN): a family's 16-bit client
- * (render3d_backend drm_window_x1r5g5b5: x1r5g5b5 for Riva 128 and ViRGE, r5g6b5 for every other family) presented
- * on a 16 bpp desktop of the other layout (fb green_size 5 or 6; user32 reports a 5:5:5 desktop as 16 bpp, so only
- * the kernel can tell) is converted as the X server's pixman composite does (drm.c, "fx-gpuhist round 25"). The
- * family's engine copy runs unchanged; drm_present_convert then converts, in place, the screen pixels the copy
- * wrote: the whole mode after PRESENT and PRESENT_PLANE, the visible boxes after PRESENT_WINDOW (a repaint too),
- * never after the desktop's own client (it renders the screen's layout) nor a queued copy. It needs the engine
- * idle (the copy completed in its request) and the scanout mapping (fb->mapped; -EOPNOTSUPP without or with a RAM
- * shadow). The pure per-pixel functions are exported for the tests. */
+/* fx-gpuhist round 25 (lead decision 5, replacing round 24's refusal at OPEN) and round 26 (lead decision 2): a
+ * family's 16-bit client (render3d_backend drm_window_x1r5g5b5: x1r5g5b5 for Riva 128 and ViRGE, r5g6b5 for every
+ * other family) presented on a 16 bpp desktop of the other layout (fb green_size 5 or 6; user32 reports a 5:5:5
+ * desktop as 16 bpp, so only the kernel can tell) is converted as the X server's pixman composite does (drm.c). Round
+ * 26: the conversion is the family's copy. When drm_frame_conversion(fb, the family's layout) is not
+ * DRM_CONVERT_NONE, the family's PRESENT, PRESENT_PLANE and PRESENT_WINDOW (a repaint and an ASYNC copy too) wait for
+ * their engine to finish the frame and call drm_convert_copy instead of the engine copy: the frame's plane is read
+ * once through the family's CPU view of it and the screen is written once, so no unconverted pixel reaches the screen
+ * and the screen is never read back. drm.c does nothing after the family's copy.
+ * drm_convert_copy: rect[i] = {source x, y in the plane, destination x, y on the screen, width, height} (the layout of
+ * drm_window_rects), at most R3D_WINDOW_BOXES; every rectangle is checked first (non-empty, inside the screen, its
+ * source rows inside plane_bytes at plane_pitch) and -EINVAL writes nothing; -EOPNOTSUPP without a linear scanout
+ * mapping (fb->mapped; a RAM shadow, fb->windowed, is refused). The pure per-pixel functions are exported for the
+ * tests; drm_present_conversion is drm_frame_conversion for the service's bound family. */
 #define DRM_CONVERT_NONE 0u
 #define DRM_CONVERT_0565_TO_1555 1u
 #define DRM_CONVERT_1555_TO_0565 2u
 CKM_EXPORT uint16_t drm_pixel_0565_to_1555(uint16_t);
 CKM_EXPORT uint16_t drm_pixel_1555_to_0565(uint16_t);
+CKM_EXPORT unsigned drm_frame_conversion(const struct fb_device *,bool frame_x1r5g5b5);
 CKM_EXPORT unsigned drm_present_conversion(const struct render3d_service *,const struct fb_device *);
-CKM_EXPORT int drm_present_convert(const struct render3d_service *,const struct fb_device *,const struct render3d_window *);
+CKM_EXPORT int drm_convert_copy(const struct fb_device *,const volatile void *plane,uint32_t plane_pitch,uint64_t plane_bytes,
+                                const uint32_t (*rect)[6],unsigned count,unsigned mode);
 /* fx-gpuhist round 24 (lead decision 4): the admission every window present
  * of a family whose client planes have the window's size shares (the DRI1
  * swap of the classic drivers, one engine copy per cliprect: Linux v6.1

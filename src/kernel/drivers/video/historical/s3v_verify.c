@@ -29,17 +29,35 @@
  * 3D COMMAND 30-27, 23D 31. */
 #define F(cmd, hi, lo) (((cmd) >> (lo)) & ((1u << ((hi) - (lo) + 1u)) - 1u))
 
-static int s3v_geometry(const uint32_t *r, unsigned width, unsigned height, int z_free)
+/* Round 26 (lead decision 1), the edge rule upstream sends and relies on. Mesa 6.5.3's s3v driver places every vertex at
+ * x = win.x * 2^20 and y = drawable height - win.y (s3v_tritmp.h SET_VERT, SET_LINE_VERT: integer y, truncated), so a
+ * primitive that reaches the right edge of the drawable has an edge at x = width and one that reaches its bottom has
+ * Y START = height, one past the last row; it always sets HW_CLIP_ON in CMD_SET (s3v_context.c, vmesa->CMD) and binds
+ * CLIP_L_R/CLIP_T_B to the drawable, 0..w-1 by 0..h-1 (s3v_state.c s3vUpdateClipping, written by s3v_render.c/
+ * s3v_tris.c in every state block). The X.Org s3virge DDX relies on the same registers: it programs CLIP_L_R/CLIP_T_B
+ * for the whole screen (s3v_accel.c, xf86-video-s3virge 1.10.4, CLIP_L_R = 0 << 16 | Width) and cuts the leading pixels
+ * of CPU-to-screen transfers with CLIP_L_R = (x + skipleft) << 16 | 0xffff (LEFT_EDGE_CLIPPING). DB019-B 19.4: CLIP_L_R
+ * bits 10-0 "pixel position of the last pixel to be drawn on each line", CLIP_T_B bits 10-0 "line position of the last
+ * line to be drawn", effective when CMD_SET bit 1 (HC) is set; 15.4.5.2: rendering starts "at the first scan line at or
+ * above the starting (bottom) vertex". Every stream this verifier admits has HC set (BASE_COMMAND and the extended
+ * grammar's (cmd & 3) == 3) and a state block whose CLIP registers are the surface, the window's box inside the
+ * desktop's boxes, or a rectangle of the client's own plane (s3v_state), so the one column/row past the surface that
+ * upstream sends is clipped by the hardware: X up to width (the right edge is exclusive: a span ends before it) and
+ * Y START up to height are admitted, nothing further. `clipped` says a verified state block bound CLIP; the standalone
+ * packet check (gpuhist_s3v_verify_triangle, no state block) keeps the strict surface bound. Exact-chip item in
+ * docs/design/hardware-support-ledger.md. */
+static int s3v_geometry(const uint32_t *r, unsigned width, unsigned height, int z_free, bool clipped)
 {
     unsigned y = r[15], count = r[16];
     unsigned first = (count >> 16) & 0x7ffu, second = count & 0x7ffu;
     unsigned rows = first + second;
     /* r[6..8] are the Z registers (ZXD, ZYD, ZSTART, 19.4): free data when depth is on, zero otherwise */
-    if (y >= height || (count & 0x7800f800u) || !rows || rows > y + 1 ||
+    unsigned edge = clipped ? 0u : 1u;   /* one past the surface only under a verified CLIP */
+    if (y > height - edge || (count & 0x7800f800u) || !rows || rows > y + 1 ||
         (r[4] & 0x80008000u) || (r[5] & 0x80008000u) ||
         (!z_free && (r[6] || r[7] || r[8])))
         return -22;
-    int64_t limit = (int64_t)(width - 1) * 1048576;
+    int64_t limit = (int64_t)(width - edge) * 1048576;   /* round 26: the right edge is exclusive, clipped by CLIP_L_R */
     for (unsigned row = 0; row < rows; ++row) {
         int64_t major = (int32_t)r[14] + (int64_t)(int32_t)r[13] * row;
         int64_t minor = row < first ?
@@ -64,17 +82,20 @@ static int s3v_geometry(const uint32_t *r, unsigned width, unsigned height, int 
  * the databook only for the 2D line (MMA9xx, X START = (x1 << 20) + (X DELTA/2)), which the driver programs. So
  * every scanline's X and both end pixels must lie inside the surface, as the triangle's do; a line Mesa 6.5.3
  * (s3v_tritmp.h SET_LINE_DIR) extends past the edge is refused whole (hardware item in the ledger). The CLIP
- * registers, bound to the surface (or the window's box) by the state block, still apply to every pixel. */
+ * registers, bound to the surface (or the window's box) by the state block, still apply to every pixel.
+ * Round 26 (lead decision 1, above s3v_geometry): the same one column and row past the surface that SET_LINE_VERT sends
+ * for a line touching the right or bottom edge (x = width, end pixel = width, Y START = height) is admitted and left
+ * to CLIP_L_R/CLIP_T_B; nothing beyond it (the half-pixel X-major extension past that column stays refused). */
 static int s3v_line_geometry(const uint32_t *r, unsigned width, unsigned height)
 {
     unsigned ystart = r[13], count = r[14] & 0x7ffu;
     if ((r[2] & 0x80008000u) || (r[3] & 0x80008000u) || r[4] || r[7] || r[8] || r[9] ||
         (r[6] & 0x80000000u) || (r[10] & 0xf800f800u) || (r[12] & 0x80000000u) ||
-        (r[14] & 0x7ffff800u) || ystart >= height || ystart >= 0x800u || !count || count > ystart + 1)
+        (r[14] & 0x7ffff800u) || ystart > height || ystart >= 0x800u || !count || count > ystart + 1)
         return -22;
     unsigned end0 = (r[10] >> 16) & 0x7ffu, end1 = r[10] & 0x7ffu;
-    if (end0 >= width || end1 >= width) return -22;
-    int64_t limit = (int64_t)(width - 1) * 1048576;
+    if (end0 > width || end1 > width) return -22;
+    int64_t limit = (int64_t)width * 1048576;
     for (unsigned row = 0; row < count; ++row) {
         int64_t x = (int64_t)(int32_t)r[12] + (int64_t)(int32_t)r[11] * row;
         if (x < 0 || x > limit) return -22;
@@ -88,7 +109,7 @@ int gpuhist_s3v_verify_triangle(const uint32_t *copy, unsigned words,
     if (!copy || words != 18 || !width || width > 1024 ||
         !height || height > 1024 || copy[0] != ((0xb53cu << 14) | 17u))
         return -22;
-    return s3v_geometry(copy + 1, width, height, 0);
+    return s3v_geometry(copy + 1, width, height, 0, false);
 }
 
 struct s3v_current {
@@ -323,12 +344,12 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
             /* Textured packet: BASEV..USTART (14 UV/W/D registers, values only) then the colour and
              * s3v_geometry registers of the plain triangle. */
             if (words - at < 32 || F(c.cmd, 30, 27) == 8 ||
-                s3v_geometry(copy + at + 1 + 14, c.gw, c.gh, z_regs)) return -22;
+                s3v_geometry(copy + at + 1 + 14, c.gw, c.gh, z_regs, true)) return -22;
             ++triangles;
             at += 32;
         } else {
             if (words - at < 18 || copy[at] != ((0xb53cu << 14) | 17u) || F(c.cmd, 30, 27) == 8 ||
-                s3v_geometry(copy + at + 1, c.gw, c.gh, z_regs))
+                s3v_geometry(copy + at + 1, c.gw, c.gh, z_regs, true))
                 return -22;
             ++triangles;
             at += 18;

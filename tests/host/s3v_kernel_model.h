@@ -32,7 +32,11 @@ static struct {
     unsigned char vram[VRAM];
     unsigned char staging[2][65536];
     unsigned index[2];
-    unsigned submits, refused, packets, swaps, presents, uploads, reads;
+    unsigned submits, refused, packets, swaps, presents, uploads, reads, plane_presents;
+    /* round 26: the chip's 3D command register (CMD_SET, 0xb500) as the executed streams leave it, and the value in effect
+     * at the first and the last primitive of the last verified client stream (register semantics: a state block's last word
+     * or a command record sets it, a primitive reads it, and it keeps its value from one DMA buffer to the next) */
+    uint32_t chip_cmd, first_prim_cmd, last_prim_cmd;
     unsigned bad_index, last_bytes;
     int32_t boxes[4][4];
     unsigned box_count;
@@ -74,6 +78,20 @@ static int verified(const uint32_t *words, unsigned count)
         if (!e) e = u;
     }
     return e;
+}
+static void command_register(const uint32_t *w, unsigned n)
+{
+    unsigned i = 0, seen = 0;
+    while (i < n) {
+        unsigned len = (w[i] & 0x3fffu) + 1u, reg = (w[i] >> 14) & 0xfffcu;
+        if (i + len > n) break;
+        if (((reg == 0xb4d4u || reg == 0xb0d4u) && len == 13u) || (reg == 0xb500u && len == 2u)) k.chip_cmd = w[i + len - 1];
+        else if ((reg == 0xb53cu && len == 18u) || (reg == 0xb504u && len == 32u) || (reg == 0xb144u && len == 16u)) {
+            if (!seen++) k.first_prim_cmd = k.chip_cmd;
+            k.last_prim_cmd = k.chip_cmd;
+        }
+        i += len;
+    }
 }
 static unsigned packets_of(const uint32_t *w, unsigned n)
 {
@@ -259,12 +277,19 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
                 return e;
             }
             execute_fills((const uint32_t *)k.staging[slot], w->bytes / 4u);   /* the verified clears reach the planes */
+            command_register((const uint32_t *)k.staging[slot], w->bytes / 4u);
             k.packets += packets_of((const uint32_t *)k.staging[slot], w->bytes / 4u);
             return 0;
         }
         if (a->resource == 2) return a->bytes ? E_INVAL : 0;
         if (a->resource == 3) return a->bytes || k.window_service ? E_OPNOTSUPP : do_swap();
         return -25;
+    case CIUKI_DRM_PRESENT_PLANE:
+        /* round 26 (s3v_3d_drm.c drm_present_plane): a lease's BACK is the kernel's swap, FRONT copies nothing */
+        if (a->bytes || (a->resource != CIUKI_DRM_FRONT && a->resource != CIUKI_DRM_BACK)) return E_INVAL;
+        if (k.window_service) return E_OPNOTSUPP;
+        ++k.plane_presents;
+        return a->resource == CIUKI_DRM_BACK ? do_swap() : 0;
     case CIUKI_DRM_PRESENT_WINDOW:
         if (!k.window_service) return E_OPNOTSUPP;
         e = gpuhist_s3v_3d_set_window(&k.owner, k.boxes, k.box_count);

@@ -2155,3 +2155,12 @@ Banshee/Velocity/Voodoo3/VSA-100 retain their functional boot probe and diagnost
 The Voodoo Graphics/Voodoo2 ledger OpenGL tier is now `implemented`: the
 complete staged fxMesa/Glide path no longer has a partial tier solely for
 missing board evidence. Direct3D keeps its actual reduced/full-screen limits.
+
+## fx-gpuhist round 26: conversion inside the family's copy
+
+A 16-bit R5G6B5 client on an X1R5G5B5 desktop is not blitted (`SST_2D_SCRNTOSCRNBLIT` copies pixels as stored).
+`mesa_owner.c convert_rects` first drains the engine with the existing idle proof (destination context plus the FIFO's NOPs,
+the no-box window present; `TDFXSync` of xf86-video-tdfx 1.5.0), copies the needed rows out with the owner's `memory()`
+accessor (the linear front buffer in spans, Glide's tiled back buffer one tile row at a time, untiled in RAM) and calls
+`drm_convert_copy`; the desktop is only written, a stalled engine quarantines as the blit's. The Voodoo display driver
+publishes 16 bpp as R5G6B5 only, so the path is the class closure. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.

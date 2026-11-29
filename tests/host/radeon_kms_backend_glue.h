@@ -92,6 +92,14 @@ void rkb_put(void *file, void *frame);
 unsigned rkb_holds(void);
 int rkb_present_window_frame(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
                              unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count);
+/* fx-gpuhist round 26 (lead decision 2): the scanout's pixel format as the kernel's fb_device names it (bpp, pitch, green
+ * size: 5 for a 5:5:5 desktop, 6 for 5:6:5; red_pos 10 or 11), and the adapter's conversion hook
+ * (present_window_convert: mode = drm_frame_conversion(fb, false) of the screen, 0 if the hook is missing -> -ENOTTY). */
+void rkb_set_format(unsigned bpp, unsigned pitch, unsigned green_size);
+int rkb_present_window_convert(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                               unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count, unsigned mode);
+unsigned rkb_frame_mode(void);
+unsigned rkb_pixel_0565_to_1555(unsigned pixel);   /* drm.h drm_pixel_0565_to_1555 */
 unsigned rkb_window_presents(void);
 int rkb_service_lost(void);
 int rkb_engine_quarantined(void);

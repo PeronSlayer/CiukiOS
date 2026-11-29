@@ -69,6 +69,22 @@ static void fill(void)
         }
     memset((void *)(aperture + 4096), 0, 65536);
 }
+
+/* fx-gpuhist round 26: the conversion tests. The ring reads of the owner's idle wait go through a wrapper that keeps the
+ * engine busy for a few polls and, at each, proves the screen is still untouched: the CPU read of the plane and the
+ * write of the screen come after the wait. */
+static uint32_t (*real_read)(void *, unsigned, uint32_t);
+static unsigned busy_left, busy_polls, dirty_while_busy;
+static uint32_t wrapped_read(void *ctx, unsigned width, uint32_t reg)
+{
+    uint32_t v = real_read(ctx, width, reg);
+    if (reg == LRING + 4 && busy_left) {
+        busy_left--; busy_polls++;
+        for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) if (screen()[i] != 0xaaaau) dirty_while_busy++;
+        return v ^ 0x10u;
+    }
+    return v;
+}
 static int inside(const struct render3d_window *w, uint32_t x, uint32_t y)
 {
     for (unsigned i = 0; i < w->count; i++)
@@ -89,6 +105,93 @@ static void prepare(void)
     framebuffer.bpp = 16; framebuffer.red_size = 5; framebuffer.red_pos = 11; framebuffer.green_size = 6; framebuffer.green_pos = 5;
     framebuffer.blue_size = 5; framebuffer.mapped = calloc(1, framebuffer.size); assert(framebuffer.mapped);
     test_engine.native.fb = framebuffer;
+}
+static void screen_converted(const struct render3d_window *w, uint32_t plane, unsigned mode)
+{
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++) {
+            uint16_t src = pattern(x - w->x, y - w->y, plane);
+            uint16_t want = !inside(w, x, y) ? 0xaaaau : mode == DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(src) : src;
+            assert(screen()[y * SCREEN_W + x] == want);
+        }
+}
+static void run_conversion(struct render3d_service *s, struct ciuki_w32_render3d_args *a, struct ciuki_w32_render3d_args *p,
+                           const struct ciuki_drm_info *info)
+{
+    struct fb_device x555 = framebuffer, saved = framebuffer;
+    x555.green_size = 5; x555.red_pos = 10; x555.green_pos = 5;
+    assert(drm_frame_conversion(&x555, false) == DRM_CONVERT_0565_TO_1555);
+    real_read = test_engine.native.io.read; test_engine.native.io.read = wrapped_read;
+    struct render3d_window w = {.x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                .box = {{100, 50, 260, 290}, {260, 50, 420, 170}}};
+    for (unsigned bpp = 16; bpp >= 15; bpp--) {
+        x555.bpp = bpp;
+        /* PRESENT_WINDOW, FRONT then BACK, then a window off the left edge and the repaint */
+        for (unsigned plane = 1; plane <= 2; plane++) {
+            fill(); p->resource = plane == 1 ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK;
+            unsigned writes = register_writes, published = publications; busy_left = 3; busy_polls = dirty_while_busy = 0;
+            assert(!drm_present_window(s, 10, p, &x555, &w));
+            assert(busy_polls == 3 && !dirty_while_busy);                       /* the wait came before any screen store */
+            assert(register_writes == writes && publications == published);     /* no blit, no ring write, no restore */
+            assert(!borrowed && !depth && !faults && !execute_ring());
+            screen_converted(&w, plane, DRM_CONVERT_0565_TO_1555);
+        }
+        p->resource = CIUKI_DRM_FRONT;
+        fill(); struct render3d_window left = {.x = -20, .y = 10, .count = 1, .box = {{0, 10, 200, 100}}};
+        assert(!drm_present_window(s, 10, p, &x555, &left) && !execute_ring());
+        screen_converted(&left, 1, DRM_CONVERT_0565_TO_1555);
+        fill(); left.flags = R3D_WINDOW_REPAINT;
+        assert(!drm_present_window(s, 10, p, &x555, &left) && !execute_ring());
+        screen_converted(&left, 1, DRM_CONVERT_0565_TO_1555);
+        /* PRESENT and PRESENT_PLANE: the whole plane at 0,0 */
+        struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
+        fill(); a->kind = CIUKI_DRM_PRESENT; a->bytes = 0;
+        unsigned writes = register_writes; busy_left = 2; busy_polls = dirty_while_busy = 0;
+        assert(!drm_dispatch(s, 10, a, NULL, 0, &x555, true) && busy_polls == 2 && !dirty_while_busy);
+        assert(register_writes == writes && !execute_ring() && !faults);
+        screen_converted(&whole, 1, DRM_CONVERT_0565_TO_1555);
+        for (unsigned plane = 1; plane <= 2; plane++) {
+            fill(); a->kind = CIUKI_DRM_PRESENT_PLANE; a->resource = plane == 1 ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK;
+            assert(!drm_dispatch(s, 10, a, NULL, 0, &x555, true) && register_writes == writes && !execute_ring() && !faults);
+            screen_converted(&whole, plane, DRM_CONVERT_0565_TO_1555);
+        }
+        /* the plane's pixels are untouched by the conversion (the CPU only read them) */
+        for (uint32_t y = 0; y < PLANE_H; y += 7) for (uint32_t x = 0; x < PLANE_W; x += 5) {
+            uint16_t f; memcpy(&f, at(info->front + y * info->color_pitch + x * 2), 2);
+            assert(f == pattern(x, y, 1));
+        }
+    }
+    /* no box: the guard proof alone, still nothing converted or submitted */
+    fill(); struct render3d_window none = w; none.count = 0; unsigned writes = register_writes;
+    assert(!drm_present_window(s, 10, p, &x555, &none) && register_writes == writes && !faults);
+    screen_converted(&none, 1, DRM_CONVERT_0565_TO_1555);
+    /* the layouts equal: the blitter's path as before (two blits, converted nothing) */
+    fill(); busy_left = 0;
+    assert(!drm_present_window(s, 10, p, &saved, &w) && execute_ring() == 2);
+    screen_is(&w, 1);
+    printf("i810 window present on a 5:5:5 desktop (16 and 15 bpp): the owner waits for the ring (3 busy polls, screen still "
+           "untouched), then drm_convert_copy converts the front or back plane's boxes, the whole present and present_plane "
+           "(5:6:5 -> 5:5:5, every other pixel untouched, plane unchanged), no blit, no register write, a 5:6:5 desktop keeps "
+           "the blitter PASS\n");
+    test_engine.native.io.read = real_read;
+}
+static void convert_hang(const struct ciuki_drm_info *info)
+{
+    struct fb_device x555;
+    /* an engine that never goes idle: the wait times out as the blit's would, the owner's fault, the screen unread/unwritten */
+    prepare(); x555 = framebuffer; x555.green_size = 5; x555.red_pos = 10; real_read = test_engine.native.io.read; test_engine.native.io.read = wrapped_read;
+    struct i810_mesa_config config = {.chipset = info->chipset, .width = PLANE_W, .height = PLANE_H, .heap_first = info->heap_first,
+        .heap_bytes = info->heap_bytes};
+    assert(!i810_mesa_plan(&config));
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) screen()[i] = 0xaaaau;
+    static const uint32_t one[1][6] = {{0, 0, 0, 0, 64, 64}};
+    busy_left = ~0u; faults = 0;
+    int e = i8103d_mesa_present_rects(device, &config, &x555, info->front, one, 1);
+    assert(e == -ETIMEDOUT && faults == 1 && device->lost && !depth);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(screen()[i] == 0xaaaau);
+    printf("i810 window present on a 5:5:5 desktop: an engine that never goes idle times out in the owner's wait: its fault "
+           "(3D lost), nothing read from the plane or written to the screen PASS\n");
+    test_engine.native.io.read = real_read;
 }
 int main(void)
 {
@@ -133,6 +236,10 @@ int main(void)
            "offsets (i810_dma_dispatch_swap per cliprect, GFX_OP_BLT), a window off the left edge from inside its plane, "
            "the repaint of FRONT; every other screen pixel untouched, the owner's rings, fences and status page restored PASS\n");
 
+
+    /* fx-gpuhist round 26 (lead decision 2): a 5:5:5 desktop gets the converted frame from the family's own copy. */
+    run_conversion(s, &a, &p, &info);
+
     /* Refusals before any register write or owner section. */
     unsigned writes = register_writes, published = publications; fill();
     struct render3d_window bad = w;
@@ -146,8 +253,8 @@ int main(void)
     struct fb_device other = framebuffer; other.bpp = 32; other.pitch = SCREEN_W * 4; other.red_size = other.green_size = other.blue_size = 8;
     other.red_pos = 16; other.green_pos = 8;
     assert(drm_present_window(s, 10, &p, &other, &w) == -EACCES);   /* a 32-bit desktop: no CPU conversion for windows */
-    other = framebuffer; other.green_size = 5; other.red_pos = 10;
-    assert(drm_present_window(s, 10, &p, &other, &w) == -EACCES);   /* X1R5G5B5 */
+    other = framebuffer; other.green_size = 5; other.red_pos = 9;
+    assert(drm_present_window(s, 10, &p, &other, &w) == -EACCES);   /* neither RGB565 nor X1R5G5B5 */
     other = framebuffer; other.generation = 10;
     assert(drm_present_window(s, 10, &p, &other, &w) == -EACCES);   /* another generation */
     assert(drm_present_window(s, 11, &p, &framebuffer, &w) == -EACCES);   /* another process */
@@ -164,7 +271,7 @@ int main(void)
     /* No box (nothing visible, the desktop's finish): the guard proof alone, nothing submitted. */
     bad = w; bad.count = 0;
     assert(!drm_present_window(s, 10, &p, &framebuffer, &bad) && publications == published && !execute_ring() && !depth && !faults);
-    printf("i810 window present: boxes past the window or the screen, empty, too many, a depth plane, a 32-bit or 5:5:5 "
+    printf("i810 window present: boxes past the window or the screen, empty, too many, a depth plane, a 32-bit or odd-layout "
            "desktop, another generation or process refused before any access; rectangles outside the plane or screen "
            "refused by the engine; no box is the guard proof alone PASS\n");
 
@@ -186,5 +293,6 @@ int main(void)
     assert(drm_present_window(s, 10, &p, &framebuffer, &w) == -EACCES);
     printf("i810 window present: a ring that never completes the copy is the owner's fault: 3D lost, the ring retained, "
            "the next request refused PASS\n");
+    convert_hang(&info);
     return 0;
 }

@@ -9,6 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "src/kernel/drivers/video/nv2d"
+DRM_C = ROOT / "src/kernel/drivers/video/drm/drm.c"   # fx-gpuhist round 26: drm_convert_copy, linked beside the platform test
 
 class NativeTests(unittest.TestCase):
     def test_pci_contract(self):
@@ -150,7 +151,7 @@ class NativeTests(unittest.TestCase):
         test = str(ROOT / "tests/host/nv2d_nv61_platform_test.c")
         with tempfile.TemporaryDirectory(prefix="nv2d-nv61-", dir=folder) as tmp:
             binary = Path(tmp) / "platform"
-            subprocess.run(["nice", "-n", "19", *flags, test, "-o", str(binary)], check=True)
+            subprocess.run(["nice", "-n", "19", *flags, test, str(DRM_C), "-o", str(binary)], check=True)
             done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
             self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
             self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
@@ -161,7 +162,7 @@ class NativeTests(unittest.TestCase):
                     source = Path(tmp) / f"mutant{n}.c"
                     source.write_text(text.replace(old, new))
                     subprocess.run(["nice", "-n", "19", *flags, f'-DNV2D_NV61_PLATFORM_SOURCE="{source}"',
-                                    "-I", str(DRIVER), test, "-o", str(binary)], check=True)
+                                    "-I", str(DRIVER), test, str(DRM_C), "-o", str(binary)], check=True)
                     done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
                     self.assertNotEqual(done.returncode, 0, f'mutant "{what}" survived')
 

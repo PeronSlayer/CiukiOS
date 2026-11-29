@@ -84,15 +84,30 @@ static int submit(void *ctx, const uint32_t *p, unsigned n, const struct radeon_
     if (gpu.fail_submit) return -5;
     execute(p, n); gpu.submits++; return 0;
 }
-static int idle(void *ctx) { (void)ctx; gpu.idles++; return gpu.stuck ? -5 : 0; }
+/* fx-gpuhist round 26: the engine stays busy for busy_left idle polls; at each one the screen must still be untouched. */
+static unsigned busy_left, busy_polls, dirty_while_busy, memory_reads;
+static int idle(void *ctx)
+{
+    (void)ctx; gpu.idles++;
+    while (busy_left) {
+        busy_left--; busy_polls++;
+        for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) { uint16_t v; memcpy(&v, gpu.vram + i * 2, 2); if (v != 0xaaaau) dirty_while_busy++; }
+    }
+    return gpu.stuck ? -5 : 0;
+}
 static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
 {
     (void)ctx; assert(at <= RADEON_MESA_HEAP_BYTES && bytes <= RADEON_MESA_HEAP_BYTES - at);
     memcpy(gpu.gart + at, data, bytes); return 0;
 }
+static int idle(void *ctx);
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     (void)ctx; assert((uint64_t)at + bytes <= 0x1000000u);
+    if (!write) {   /* mesa_platform.c memory(): the CP and the engine idle before every access (wait_idle) */
+        int e = idle(ctx); if (e) return e;
+        memory_reads++;
+    }
     if (write) memcpy(gpu.vram + at, data, bytes); else memcpy(data, gpu.vram + at, bytes);
     return 0;
 }
@@ -127,6 +142,13 @@ static void screen_is(const struct render3d_window *w, uint32_t salt)
         for (uint32_t x = 0; x < SCREEN_W; x++)
             assert(pixel((y * SCREEN_W + x) * 2) ==
                    (inside(w, x, y) ? pattern((uint32_t)((int32_t)x - w->x), (uint32_t)((int32_t)y - w->y), salt) : 0xaaaau));
+}
+static void screen_converted(const struct render3d_window *w, uint32_t salt)
+{
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++)
+            assert(pixel((y * SCREEN_W + x) * 2) == (inside(w, x, y) ?
+                   drm_pixel_0565_to_1555(pattern((uint32_t)((int32_t)x - w->x), (uint32_t)((int32_t)y - w->y), salt)) : 0xaaaau));
 }
 int main(void)
 {
@@ -222,6 +244,62 @@ int main(void)
         for (uint32_t x = 0; x < SCREEN_W; x++)
             assert(pixel((y * SCREEN_W + x) * 2) == (x < PLANE_W && y < PLANE_H ? pattern(x, y, 1) : 0xaaaau));
     printf("radeon full-screen present: the original radeon_cp_dispatch_swap of the whole front plane (unchanged) PASS\n");
+
+
+    /* fx-gpuhist round 26 (lead decision 2): a 5:5:5 desktop gets the converted frame from the family's own copy. */
+    {
+        struct fb_device x555 = screen;
+        x555.red_size = x555.green_size = x555.blue_size = 5; x555.red_pos = 10; x555.green_pos = 5;
+        x555.mapped = gpu.vram; x555.size = SCREEN_W * SCREEN_H * 2;
+        for (unsigned bpp = 16; bpp >= 15; bpp--) {
+            x555.bpp = bpp;
+            for (unsigned plane = 1; plane <= 2; plane++) {
+                fill(); busy_left = 3; busy_polls = dirty_while_busy = memory_reads = 0;
+                assert(!radeon_mesa_drm_driver.present_window(client, &x555, plane == 1 ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK, &w));
+                assert(busy_polls == 3 && !dirty_while_busy && memory_reads >= 480 + 240);   /* waited before the first screen store */
+                assert(gpu.idles == memory_reads + 1);   /* the section's own idle proof, then the accessor's wait before every read */
+                assert(!gpu.submits && !gpu.blits && !gpu.swaps && !gpu.frames && !gpu.waits3d && !gpu.waits2d && !s->quarantined);
+                screen_converted(&w, plane == 1 ? 1 : 5);
+            }
+            fill();
+            assert(!radeon_mesa_drm_driver.present_window(client, &x555, CIUKI_DRM_BACK, &off) && !gpu.submits);
+            screen_converted(&off, 5);
+            fill(); w.flags = R3D_WINDOW_REPAINT;
+            assert(!radeon_mesa_drm_driver.present_window(client, &x555, CIUKI_DRM_FRONT, &w) && !gpu.submits);
+            screen_converted(&w, 1);
+            struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
+            fill(); busy_left = 2; busy_polls = dirty_while_busy = memory_reads = 0;
+            assert(!radeon_mesa_drm_driver.present(client, &x555) && busy_polls == 2 && !dirty_while_busy && !gpu.submits && !gpu.swaps);
+            assert(gpu.idles == memory_reads + 1 && memory_reads >= 480);   /* the section's idle proof, then the accessor's wait before every read */
+            screen_converted(&whole, 1);
+            for (uint32_t y = 0; y < PLANE_H; y += 11)
+                for (uint32_t x = 0; x < PLANE_W; x += 3)
+                    assert(pixel(gpu.config.front + y * gpu.config.color_pitch + x * 2) == pattern(x, y, 1));   /* only read */
+        }
+        /* the blitter's 64-byte pitch rule does not bind the CPU copy */
+        struct fb_device odd_pitch = x555; odd_pitch.pitch = SCREEN_W * 2 + 32; odd_pitch.size = odd_pitch.pitch * SCREEN_H; fill();
+        assert(!radeon_mesa_drm_driver.present_window(client, &odd_pitch, CIUKI_DRM_FRONT, &off) && !gpu.submits);
+        /* no box: the idle proof alone, nothing read */
+        fill(); bad = w; bad.count = 0; memory_reads = 0;
+        assert(!radeon_mesa_drm_driver.present_window(client, &x555, CIUKI_DRM_FRONT, &bad) && !gpu.submits && !memory_reads && gpu.idles == 1);
+        /* a desktop without a linear mapping: refused before any access, no quarantine */
+        struct fb_device unmapped = x555; unmapped.mapped = NULL; fill();
+        assert(radeon_mesa_drm_driver.present_window(client, &unmapped, CIUKI_DRM_FRONT, &w) == -95 && !gpu.idles && !s->quarantined);
+        /* an engine that never goes idle: the owner's fault (quarantine), the screen untouched */
+        fill(); gpu.stuck = 1;
+        assert(radeon_mesa_drm_driver.present_window(client, &x555, CIUKI_DRM_FRONT, &w) == -5 && s->quarantined && !gpu.submits);
+        for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(pixel(i * 2) == 0xaaaau);
+        gpu.stuck = 0; o.ready = 1; s->quarantined = false; s->admission = true;
+        /* the layouts equal: the blits as before */
+        fill();
+        assert(!radeon_mesa_drm_driver.present_window(client, &screen, CIUKI_DRM_FRONT, &w) && gpu.submits == 1 && gpu.blits == 2);
+        screen_is(&w, 1);
+        printf("radeon window present on a 5:5:5 desktop (16 and 15 bpp): the owner waits for the CP and the engine (3 busy "
+               "polls, screen still untouched), then reads the plane through its bounded heap accessor and converts it to "
+               "the scanout (boxes of a window, off the left edge, the repaint, the whole present; 5:6:5 -> 5:5:5, every "
+               "other pixel untouched, plane unchanged), no CP packet submitted; without a mapping refused untouched; an "
+               "engine that never idles quarantines with the screen untouched; a 5:6:5 desktop keeps the swap PASS\n");
+    }
 
     /* A transport failure during the copy, and an engine that never idles, are the owner's faults. */
     fill(); gpu.fail_submit = 1;

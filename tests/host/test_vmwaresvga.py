@@ -61,7 +61,7 @@ class SvgaTests(unittest.TestCase):
                 '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/vmwgfx_owner_test.c'),
                 str(video / 'vmwaresvga/vmwgfx_owner.c'), str(video / 'linuxdrm/adapter.c'), str(video / 'drm/drm.c'),
                 str(video / 'render3d.c'), str(video / 'render3d_scalar.c'), '-o', str(binary)], check=True)
-            for mode in ([], ['lost-destroy'], ['lost-present'], ['window']):   # window: fx-gpuhist round 24
+            for mode in ([], ['lost-destroy'], ['lost-present'], ['window'], ['convert']):   # window: round 24; convert: round 26
                 subprocess.run([str(binary), *mode], check=True)
         # The family number the owner reports is the Gallium module's.
         gallium = (ROOT / 'sdk/gallium/ciuki_gallium.h').read_text()

@@ -84,9 +84,26 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t coun
     return 0;
 }
 int linuxdrm_unmap(struct linuxdrm_mapping *m) { CHECK(m == (void *)&layer_mapping && maps_live); maps_live--; return 0; }
+/* fx-gpuhist round 26 (lead decision 2): the CPU view of the frame objects (the converted copy reads them once), one
+ * event counter orders the wait (vmw_port_frame_prep), the view and the device's update. */
+static unsigned events, prep_event, view_event, update_event, views_open, preps, updates;
+static uint16_t frame_pixels[640 * 480];
 int linuxdrm_bo_vmap(struct linuxdrm_file *f, uint32_t handle, struct linuxdrm_bo_view *v)
-{ (void)f; (void)handle; (void)v; CHECK(0); return -ENOENT; }
-void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); }
+{
+    CHECK(f && v && handle == 11 && !views_open);
+    *v = (struct linuxdrm_bo_view){ .pixels = frame_pixels, .bytes = sizeof(frame_pixels), .iomem = 1 };
+    views_open++; view_event = ++events;
+    return 0;
+}
+int linuxdrm_bo_vmap_object(struct linuxdrm_file *f, struct drm_gem_object *o, struct linuxdrm_bo_view *v)
+{
+    CHECK(f && o && v && !views_open);
+    *v = (struct linuxdrm_bo_view){ .pixels = frame_pixels, .bytes = sizeof(frame_pixels), .iomem = 1 };
+    views_open++; view_event = ++events;
+    return 0;
+}
+void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
+{ CHECK(f && v && v->pixels == frame_pixels && views_open == 1); views_open--; }
 /* fx-gpuhist round 25 (lead decision 2): the adapter holds the window's
  * frame object (linuxdrm_bo_hold at the record, linuxdrm_bo_put on the next
  * record or the close); two fake objects with their reference counts. */
@@ -191,6 +208,24 @@ int vmw_port_present_rects(struct linuxdrm_file *f, struct drm_gem_object *frame
     rect_plane = *plane; rect_count = count;
     memcpy(rects_seen, rects, count * sizeof(*rects));
     return rect_error;
+}
+/* fx-gpuhist round 26: the wait for the frame's GPU work, and the device told of the CPU's writes to screen 0. */
+static int prep_error;
+static struct vmw_port_rect updates_seen[VMW_PORT_PRESENT_RECTS];
+static unsigned update_count;
+int vmw_port_frame_prep(struct linuxdrm_file *f, struct drm_gem_object *frame, const struct vmw_port_present *plane)
+{
+    (void)frame;   /* NULL: the record's handle (a lease's PRESENT) */
+    CHECK(f && plane && plane->cpp == 2);
+    preps++; prep_event = ++events;
+    return prep_error;
+}
+int vmw_port_update(struct vmw_port *p, const struct vmw_port_rect *rects, unsigned count)
+{
+    CHECK(p == (struct vmw_port *)&port_object && count && count <= VMW_PORT_PRESENT_RECTS);
+    updates++; update_event = ++events; update_count = count;
+    memcpy(updates_seen, rects, count * sizeof(*rects));
+    return 0;
 }
 static char last_log[256];
 void klog(const char *fmt, ...)
@@ -522,6 +557,101 @@ static void window(void)
     free(s);
 }
 
+/* fx-gpuhist round 26 (lead decision 2): a 5:5:5 desktop (16 bpp, green size 5) and the SVGA family's R5G6B5 frames:
+ * PRESENT_WINDOW converts inside the owner's copy. The object is made idle for the CPU first (vmw_port_frame_prep), its
+ * view read once and drm_convert_copy writes the screen (the model of the mapped scanout), then SVGA_CMD_UPDATE for the
+ * destination boxes (vmw_port_update); the device's BLIT_GMRFB_TO_SCREEN (vmw_port_present_rects) never runs. Every pixel of
+ * the boxes is drm_pixel_0565_to_1555 of the frame, the rest keeps its bytes. A lease's PRESENT converts the same way when
+ * the 2D owner lends its screen (host.screen). */
+static uint16_t scan16[1024 * 768];
+static struct fb_device screen16 = { .width = 1024, .height = 768, .bpp = 16, .pitch = 2048, .generation = 9,
+                                     .red_size = 5, .green_size = 5, .blue_size = 5, .red_pos = 10, .green_pos = 5,
+                                     .present = true, .size = 2048u * 768u };
+static const struct fb_device *screen_hook(void *ctx) { (void)ctx; return &screen16; }
+static void convert(void)
+{
+    screen16.mapped = (uint8_t *)scan16;
+    for (unsigned i = 0; i < 640 * 480; i++) frame_pixels[i] = (uint16_t)(i * 40503u + (i >> 6));
+    struct vmw_port_caps caps = { .pitchlock = true, .svga3d = true };
+    struct vmsvga_gallium_host h = host(9);
+    h.bpp = 16; h.screen = screen_hook;
+    vmsvga_gallium_configure(&h, 0, &caps);
+    struct render3d_service *s = calloc(1, sizeof(*s));
+    CHECK(s && !vmsvga_gallium_backend()->attach(s, &r3d_host, 9));
+    struct fb_device screen = screen16;
+    struct ciuki_w32_render3d_args a = args(CIUKI_DRM_OPEN, 640, 480);
+    a.format = 16;
+    struct ciuki_drm_info info;
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm);
+    struct ciuki_drm_present p = { .handle = 11, .offset = 512, .pitch = 1280, .width = 600, .height = 470, .cpp = 2 };
+    CHECK(!present(s, &p));
+    struct render3d_window w = { .x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                 .box = { { 100, 50, 420, 330 }, { 420, 50, 600, 190 } } };
+    for (unsigned i = 0; i < 1024 * 768; i++) scan16[i] = 0xd15cu;
+    unsigned rects0 = rect_presents, preps0 = preps, updates0 = updates;
+    CHECK(!present_window(s, CIUKI_DRM_FRONT, &screen, &w));
+    CHECK(rect_presents == rects0 && preps == preps0 + 1 && updates == updates0 + 1 && !views_open);   /* the device's blit did not run */
+    CHECK(prep_event < view_event && view_event < update_event);                                          /* wait, read, update */
+    CHECK(update_count == 2 && updates_seen[0].dst_x == 100 && updates_seen[0].dst_y == 50 && updates_seen[0].width == 320 &&
+          updates_seen[0].height == 280 && updates_seen[1].dst_x == 420 && updates_seen[1].width == 180);
+    unsigned bad = 0;
+    for (unsigned y = 0; y < 768; y++)
+        for (unsigned x = 0; x < 1024; x++) {
+            bool in1 = x >= 100 && x < 420 && y >= 50 && y < 330, in2 = x >= 420 && x < 600 && y >= 50 && y < 190;
+            uint16_t want = 0xd15cu;
+            if (in1 || in2) {
+                uint16_t src;
+                memcpy(&src, (const uint8_t *)frame_pixels + p.offset + (y - 50) * p.pitch + (x - 100) * 2u, 2);
+                want = drm_pixel_0565_to_1555(src);
+            }
+            bad += scan16[y * 1024 + x] != want;
+        }
+    CHECK(!bad);
+    /* a wait that fails is the request's answer and nothing is written; a lost device quarantines as the blit's */
+    for (unsigned i = 0; i < 1024 * 768; i++) scan16[i] = 0xd15cu;
+    prep_error = -EINVAL;
+    updates0 = updates;
+    CHECK(present_window(s, CIUKI_DRM_FRONT, &screen, &w) == -EINVAL && updates == updates0 && scan16[60 * 1024 + 110] == 0xd15cu);
+    /* a 5:6:5 screen is the family's own layout: the device's blit runs, no conversion, no wait */
+    prep_error = 0;
+    {
+        struct fb_device native = screen;
+        native.green_size = 6; native.red_pos = 11;
+        preps0 = preps; rects0 = rect_presents;
+        CHECK(!present_window(s, CIUKI_DRM_FRONT, &native, &w) && preps == preps0 && rect_presents == rects0 + 1);
+    }
+    /* a lease's PRESENT (present_bo) with the 2D owner's screen converts from the screen's origin the same way */
+    CHECK(!close_client(s) && !lent);
+    {
+        struct ciuki_w32_render3d_args la = args(CIUKI_DRM_OPEN, 640, 480);
+        la.format = 16;
+        CHECK(!drm_dispatch_lease(s, 10, &la, &info, sizeof(info), &fb));
+        struct ciuki_drm_present lp = { .handle = 11, .offset = 0, .pitch = 1280, .width = 64, .height = 48, .cpp = 2 };
+        for (unsigned i = 0; i < 1024 * 768; i++) scan16[i] = 0xd15cu;
+        unsigned presents_before = presents;
+        preps0 = preps; updates0 = updates;
+        CHECK(!present(s, &lp) && presents == presents_before && preps == preps0 + 1 && updates == updates0 + 1);
+        bad = 0;
+        for (unsigned y = 0; y < 60; y++)
+            for (unsigned x = 0; x < 80; x++) {
+                uint16_t want = 0xd15cu;
+                if (x < 64 && y < 48) want = drm_pixel_0565_to_1555(frame_pixels[y * 640 + x]);
+                bad += scan16[y * 1024 + x] != want;
+            }
+        CHECK(!bad && updates_seen[0].dst_x == 0 && updates_seen[0].dst_y == 0 && updates_seen[0].width == 64);
+        CHECK(!close_client(s));
+        la.kind = CIUKI_DRM_OPEN;
+        CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true));
+        CHECK(!present(s, &p));
+    }
+    prep_error = -EIO;
+    CHECK(present_window(s, CIUKI_DRM_FRONT, &screen, &w) == -EIO && stats().lost && s->quarantined);
+    prep_error = 0;
+    CHECK(!vmsvga_gallium_stop() && !lent);
+    free(s);
+    vmsvga_gallium_forget();
+}
+
 int main(int argc, char **argv)
 {
     layer_retained = 3;
@@ -541,6 +671,13 @@ int main(int argc, char **argv)
                "FRONT/BACK as vmw_port_present_rects of the record, one rectangle per box of a window at 100,50 on "
                "1024x768; another screen refused, no box sends nothing, a device refusal fails the request alone, a lost "
                "device quarantines PASS\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "convert")) {
+        convert();
+        printf("vmwgfx owner: fx-gpuhist round 26 conversion: a 5:6:5 window frame on a 5:5:5 desktop idle-waited, read once, "
+               "converted into the boxes (every pixel compared), the device told of the update, the blit not run; a failed wait "
+               "writes nothing, a lost device quarantines; a 5:6:5 screen keeps the blit PASS\n");
         return 0;
     }
     stock_qemu();

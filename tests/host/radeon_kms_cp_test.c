@@ -2526,6 +2526,90 @@ static void test_backend(void)
                    "copied box by box (every pixel compared); an unknown handle ENOENT, no frame EINVAL; the put "
                    "releases it PASS\n");
         }
+        /* fx-gpuhist round 26 (lead decision 2): the 5:6:5 frame on a 5:5:5 desktop (16 bpp, pitch 128) converted inside the
+         * copy: the module's admission and bounded writers' wait first (the parked claim released, the CP drained), then the
+         * frame's kernel view read once and the scanout written once with drm_convert_copy (the platform's row copy, one
+         * radeon2d present per rectangle, did not run: the presents counter of the plain copy stays); every pixel of the two
+         * boxes is drm_pixel_0565_to_1555 of the object's, the rest keeps the old bytes; the reverse mode and an equal layout
+         * are refused; the plain 32 bpp present is unchanged (above). */
+        {
+            unsigned hc = 0;
+            unsigned long long offc = 0;
+            void *frame16 = NULL;
+            static uint8_t pix[64 * 1024];
+            for (unsigned i = 0; i < sizeof(pix); i++) pix[i] = (uint8_t)(i * 37u + (i >> 7) + 11u);
+            CHECK(rk_gem_create(f, 64 * 1024, GEM_DOMAIN_GTT, 0, &hc) == 0 && rk_gem_mmap(f, hc, &offc) == 0 &&
+                  map_copy(f, offc, 64 * 1024, 0, pix, 0, sizeof(pix)) == 0);
+            CHECK(rkb_hold(radeon_kms_file_layer(f), hc, &frame16) == 0 && frame16);
+            struct radeon_kms_present_stats ps0, ps1;
+            radeon_kms_present_stats(&ps0);
+            rkb_set_format(16, 128, 5);
+            CHECK(rkb_frame_mode() == 1u);   /* DRM_CONVERT_0565_TO_1555 */
+            for (unsigned i = 0; i < sizeof(scanout); i++) scanout[i] = 0x5a;
+            unsigned char keep[sizeof(scanout)];
+            memcpy(keep, scanout, sizeof(keep));
+            const unsigned off16 = 4 * 256 + 8 * 4;
+            CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && radeon_kms_owner_retained() == 2);   /* a parked claim and a CP to drain */
+            w0 = rkb_window_presents();
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2, boxes, 2, 1u) == 0);
+            CHECK(radeon_kms_owner_retained() == 0 && !CSQ_RUNNING() && rkb_window_presents() == w0 + 1);
+            radeon_kms_present_stats(&ps1);
+            CHECK(ps1.cpu == ps0.cpu);   /* the platform's row copy (h_present) never ran: no plain CPU present counted */
+            CHECK(ps1.prepared == ps0.prepared + 1);   /* the writers' wait passed once, before the CPU read */
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    int in1 = x >= 16 && x < 40 && y >= 4 && y < 28, in2 = x >= 40 && x < 48 && y >= 4 && y < 16;
+                    uint16_t got, want, src;
+                    memcpy(&got, scanout + y * 128 + x * 2, 2);
+                    memcpy(&want, keep + y * 128 + x * 2, 2);
+                    if (in1 || in2) {
+                        unsigned sx = in1 ? x - 16 : x - 40 + 24, sy = in1 ? y - 4 : y - 4;
+                        memcpy(&src, pix + off16 + sy * 256 + sx * 2, 2);
+                        want = (uint16_t)rkb_pixel_0565_to_1555(src);
+                    }
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            /* the mode must be the screen's; an unknown frame, a rectangle beyond the plane, a tiled or scanout object are
+             * refused before anything is written */
+            memcpy(scanout, keep, sizeof(keep));
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2, boxes, 2, 2u) == -22);
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), NULL, hc, off16, 256, 32, 24, 2, boxes, 2, 1u) == -22);
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2, beyond, 1, 1u) == -22);
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, 64 * 1024, 256, 32, 24, 2, boxes, 2, 1u) == -22);
+            radeon_kms_present_stats(&ps1);
+            CHECK(!memcmp(scanout, keep, sizeof(keep)) && ps1.prepared == ps0.prepared + 2);   /* only the rectangle beyond the plane passed the wait (the helper then refused it) */
+            /* a lease's PRESENT (present_bo, the object by its handle) converts too, from the origin of the screen */
+            rkb_set_format(16, 128, 5);
+            memcpy(scanout, keep, sizeof(keep));
+            CHECK(rkb_present_bo(radeon_kms_file_layer(f), hc, off16, 256, 32, 24, 2) == 0);
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    uint16_t got, want, src;
+                    memcpy(&got, scanout + y * 128 + x * 2, 2);
+                    memcpy(&want, keep + y * 128 + x * 2, 2);
+                    if (x < 32 && y < 24) {
+                        memcpy(&src, pix + off16 + y * 256 + x * 2, 2);
+                        want = (uint16_t)rkb_pixel_0565_to_1555(src);
+                    }
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            /* the equal layout (5:6:5 screen, 16 bpp) has no converted copy: the plain present stays the engine's */
+            rkb_set_format(16, 128, 6);
+            CHECK(rkb_frame_mode() == 0 && rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2,
+                                                                      boxes, 2, 1u) == -22);
+            rkb_put(radeon_kms_file_layer(f), frame16);
+            CHECK(rk_gem_close(f, hc) == 0);
+            rkb_set_format(32, 256, 8);
+            memset(scanout, 0, sizeof(scanout));
+            printf("backend window present (fx-gpuhist round 26): a 5:6:5 frame converted into the boxes of a 5:5:5 scanout "
+                   "after the module's admission and writers' wait (the parked claim released, the CP drained), every pixel "
+                   "compared, the platform's row copy not run; a wrong mode, no frame, a rectangle or offset beyond the "
+                   "object refused before any write PASS\n");
+        }
         printf("backend window present (fx-gpuhist round 24): a window's whole-mode OPEN gets no scanout name; "
                "PRESENT_WINDOW of the recorded object into two boxes of a window at 16,4 on the 64x32 scanout, the "
                "parked CP released first, every pixel compared; a rectangle beyond the plane and another depth refused "

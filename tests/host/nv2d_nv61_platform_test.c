@@ -47,6 +47,7 @@
  * and the next mode's start binds again. PRESENT pins the object through
  * nv61_cpu_reach (VRAM above BAR1: design 22.2) and releases it. */
 #undef NDEBUG
+#define drm_close_excluded test_drm_close_excluded   /* fx-gpuhist round 26: drm.c is linked beside the test */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -751,6 +752,89 @@ static void test_backend(void)
                "at 100,50 on 1024x768 after the writers' wait and pin, one section, every pixel compared; another "
                "screen or depth, a rectangle beyond the plane or the scanout refused before the wait; no box is the "
                "idle proof alone\n");
+    }
+    /* fx-gpuhist round 26 (lead decision 2): the 5:6:5 frame on a 5:5:5 desktop (the reverse for a 5:6:5 screen) is
+     * converted INSIDE the copy: the same writers' wait, pin and view as the plain copy, then drm_convert_copy from the
+     * frame's view into the scanout; the screen holds drm_pixel_0565_to_1555(frame) in the boxes and the old pixels
+     * outside; the equal layout keeps the plain row copy. The owner's own view of the screen is made a 16 bpp one for
+     * the block. */
+    {
+        struct fb_device saved = nv.view.fb;
+        nv.view.fb.bpp = 16; nv.view.fb.pitch = 1024u * 2u; nv.view.fb.green_size = 5; nv.view.fb.red_size = 5;
+        nv.view.fb.blue_size = 5; nv.view.fb.red_pos = 10; nv.view.fb.green_pos = 5; nv.view.fb.blue_pos = 0;
+        uint16_t *frame16 = (uint16_t *)(void *)client_pixels;
+        for (unsigned i = 0; i < 640 * 480; i++) frame16[i] = (uint16_t)(i * 40503u + (i >> 5));
+        struct ciuki_drm_present wr = {.handle = 6, .offset = 0, .pitch = 640 * 2, .width = 640, .height = 480, .cpp = 2};
+        struct ciuki_drm_info wl = info;
+        const uint32_t rects[2][6] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
+        struct fb_device screen = nv.view.fb;
+        memset(engine.fb.mapped, 0x5a, 1024u * 768u * 2u);
+        uint8_t *keep = malloc(1024u * 768u * 2u);
+        assert(keep);
+        memcpy(keep, engine.fb.mapped, 1024u * 768u * 2u);
+        unsigned preps0 = cpu_preps, sections0 = sections, reaches0 = reaches;
+        const unsigned m0555 = DRM_CONVERT_0565_TO_1555;
+        assert(registered.present_window_convert);
+        assert(drm_frame_conversion(&screen, false) == m0555);
+        assert(!registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2, m0555));
+        assert(cpu_preps == preps0 + 1 && presents_seen == cpu_preps && reaches == reaches0 + 1 &&
+               pin_releases == reaches && sections == sections0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 768; y++)
+            for (unsigned x = 0; x < 1024; x++) {
+                bool in = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+                uint16_t got, old;
+                memcpy(&got, engine.fb.mapped + (size_t)y * 2048u + x * 2u, 2);
+                memcpy(&old, keep + (size_t)y * 2048u + x * 2u, 2);
+                bad += got != (in ? drm_pixel_0565_to_1555(frame16[(y - 50) * 640 + (x - 100)]) : old);
+            }
+        assert(!bad);
+        /* the reverse desktop (5:6:5 screen, frames read as 5:5:5) and its mode must agree with the screen */
+        assert(registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2,
+                                                 DRM_CONVERT_1555_TO_0565) == -EINVAL);
+        screen.green_size = 6;
+        assert(drm_frame_conversion(&screen, false) == DRM_CONVERT_NONE &&
+               registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2, m0555) == -EINVAL);
+        screen.green_size = 5;
+        /* the refusals of the plain window copy hold, before the wait */
+        struct fb_device other = screen;
+        other.width = 800;
+        assert(registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &other, rects, 2, m0555) == -EACCES);
+        const uint32_t beyond[1][6] = {{321, 0, 420, 50, 320, 240}};
+        assert(registered.present_window_convert(NULL, client_file, FRAME, &wr, &wl, &screen, beyond, 1, m0555) == -EINVAL &&
+               cpu_preps == preps0 + 1);
+        assert(registered.present_window_convert(NULL, client_file, NULL, &wr, &wl, &screen, rects, 2, m0555) == -EINVAL);
+        /* a 5:6:5 desktop leaves the frame to the plain copy: a lease's PRESENT (present_bo) converts, equal layouts copy */
+        presents_seen = cpu_preps;
+        nv.view.fb.green_size = 6; nv.view.fb.red_pos = 11;
+        {
+            struct ciuki_drm_present pr = {.handle = 5, .offset = 0, .pitch = 64 * 2, .width = 64, .height = 48, .cpp = 2};
+            struct ciuki_drm_info lease = info;
+            for (unsigned i = 0; i < 64 * 48; i++) frame16[i] = (uint16_t)(i * 2654u);
+            memcpy(engine.fb.mapped, keep, 1024u * 768u * 2u);
+            assert(!registered.present_bo(NULL, client_file, &pr, &lease));
+            for (unsigned y = 0; y < 48; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    uint16_t got;
+                    memcpy(&got, engine.fb.mapped + (size_t)y * 2048u + x * 2u, 2);
+                    assert(got == (uint16_t)frame16[y * 64 + x]);   /* equal layout: the plain copy, bytes unchanged */
+                }
+            nv.view.fb.green_size = 5; nv.view.fb.red_pos = 10;
+            presents_seen = cpu_preps;
+            assert(!registered.present_bo(NULL, client_file, &pr, &lease));
+            for (unsigned y = 0; y < 48; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    uint16_t got;
+                    memcpy(&got, engine.fb.mapped + (size_t)y * 2048u + x * 2u, 2);
+                    assert(got == drm_pixel_0565_to_1555(frame16[y * 64 + x]));
+                }
+        }
+        free(keep);
+        nv.view.fb = saved;
+        presents_seen = cpu_preps;
+        printf("PASS nouveau61 converted window present (fx-gpuhist round 26): the 5:6:5 plane converted into the boxes of a "
+               "5:5:5 scanout after the writers' wait and pin, one section, every pixel compared, the old pixels outside "
+               "kept; the mode must be the screen's; a lease's PRESENT converts too, an equal layout copies unchanged\n");
     }
     /* the owner stop (DOS hand-off, a mode change) with the client open:
      * the client closed, the module unbound, the claims and the heap

@@ -9,6 +9,7 @@
 #include "../render3d.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
+#include "../drm/drm.h"   /* round 26: drm_frame_conversion */
 #include "vmwgfx_owner.h"
 
 static struct {
@@ -127,6 +128,33 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
     return 0;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): a frame whose 16-bit layout is not the screen's is converted by the CPU
+ * instead of blitted by the device: the object idle for a CPU read (vmw_port_frame_prep), its kernel view read once
+ * and the screen written once (linuxdrm_ciuki_convert_frame -> drm_convert_copy, into the screen the kernel names:
+ * the screen is never read), then SVGA_CMD_UPDATE for the written rectangles (vmw_port_update). The residual cost is
+ * the CPU's pass over the frame (guest memory here: no VRAM read-back). */
+static int convert_frame(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct ciuki_drm_present *record,
+                         const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count, unsigned mode)
+{
+    const struct vmw_port_present plane = { .handle = record->handle, .offset = record->offset,
+                                            .pitch = record->pitch, .width = record->width,
+                                            .height = record->height, .cpp = record->cpp };
+    int e = vmw_port_frame_prep(file, frame, &plane);
+    if (!e) e = linuxdrm_ciuki_convert_frame(file, frame, record, fb, rect, count, mode);
+    if (!e) {
+        struct vmw_port_rect r[VMW_PORT_PRESENT_RECTS];
+        for (unsigned i = 0; i < count; i++)
+            r[i] = (struct vmw_port_rect){ rect[i][0], rect[i][1], (int32_t)rect[i][2], (int32_t)rect[i][3],
+                                           rect[i][4], rect[i][5] };
+        e = vmw_port_update(g.port, r, count);
+    }
+    if (e) {
+        g.present_failures++;
+        if (e == -EIO || e == -ETIMEDOUT) { g.last_error = e; lose("present_lost"); }
+    }
+    return e;
+}
+
 /* CIUKI_DRM_IOCTL_PRESENT: the client's frame on its lease, origin (0,0) of
  * the leased scanout (a full-screen lease; a window drawable's client goes
  * to present_window_bo below). */
@@ -137,6 +165,17 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     if (!g.port || g.lost) return -ENODEV;
     if (!record->width || !record->height || record->width > lease->width || record->height > lease->height)
         return -EINVAL;
+    /* fx-gpuhist round 26: with the 2D owner's screen (host.screen), a frame of the other 16-bit layout is converted
+     * into it; without the hook the owner has no screen to write and the device's blit runs as before (report gap). */
+    const struct fb_device *scr = g.host.screen ? g.host.screen(g.host.ctx) : NULL;
+    unsigned mode = scr && record->cpp == 2 ? drm_frame_conversion(scr, false) : 0;
+    if (mode) {
+        if (scr->width != g.host.width || scr->height != g.host.height || scr->bpp != g.host.bpp) return -EACCES;
+        const uint32_t whole[1][6] = { { 0, 0, 0, 0, record->width, record->height } };
+        int ce = convert_frame(file, NULL, record, scr, whole, 1, mode);
+        if (!ce) g.presents++;
+        return ce;
+    }
     const struct vmw_port_present pr = { .handle = record->handle, .offset = record->offset,
                                          .pitch = record->pitch, .width = record->width,
                                          .height = record->height, .cpp = record->cpp, .dst_x = 0, .dst_y = 0 };
@@ -184,6 +223,25 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_g
     return e;
 }
 
+/* The window's frame (adapter.h present_window_convert): convert_frame into the screen the kernel names. */
+static int present_window_convert(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                                  const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                  const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count,
+                                  unsigned mode)
+{
+    (void)ctx;
+    if (!g.port || g.lost) return -ENODEV;
+    if (!fb || record->cpp * 8u != g.host.bpp || fb->bpp != g.host.bpp || fb->width != g.host.width ||
+        fb->height != g.host.height) return -EACCES;
+    if (!frame || record->width > lease->width || record->height > lease->height || count > VMW_PORT_PRESENT_RECTS ||
+        mode != drm_frame_conversion(fb, false))
+        return -EINVAL;
+    if (!count) return 0;
+    int e = convert_frame(file, frame, record, fb, rect, count, mode);
+    if (!e) g.window_presents++;
+    return e;
+}
+
 /* ---- render3d backend ---------------------------------------------------------- */
 static bool qualified(void *dev, uint32_t generation)
 {
@@ -213,7 +271,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     if (g.service) return -EBUSY;
     render3d_init(s, host, generation, backend(), &g, (struct render3d_extent){0, 0});
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
-                                             .present_bo = present_bo, .present_window_bo = present_window_bo };
+                                             .present_bo = present_bo, .present_window_bo = present_window_bo,
+                                             .present_window_convert = present_window_convert };
     /* fx-gpuplat round 5: the clients' MAP/UNMAP of the module's buffer
      * objects (vmw_screen_ioctl.c os_mmap on the DRM descriptor) as device
      * areas of the calling process (kernel.c, lead decision D2). */

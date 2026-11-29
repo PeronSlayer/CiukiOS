@@ -269,6 +269,7 @@ void s3virge_3d_fault(int error) { (void)error; ++fx.faults; }
 /* ---- harness ---------------------------------------------------------------------------------------------------- */
 static struct render3d_service svc;
 static struct fb_device fb;
+const struct fb_device *fbdev_get(void) { return &fb; }   /* round 26: the screen of the leased CONTROL swap */
 static void *host_alloc(void *c, size_t n) { (void)c; return calloc(1, n); }
 static void host_free(void *c, void *p) { (void)c; free(p); }
 static uint64_t host_now(void *c) { (void)c; return 1; }
@@ -676,6 +677,104 @@ static void stuck_engine(void)
     puts("s3v retained: a stuck engine is reported as the engine's error, the device is lost, the retained owner closes once it drains PASS");
 }
 
+/* fx-gpuhist round 26 (lead decisions 2 and the D3D7 Flip): PRESENT_PLANE of a leased client (BACK is the kernel's swap, FRONT
+ * copies nothing), and the x1r5g5b5 frame on a 5:6:5 screen converted inside the swap: no BitBLT is issued, the screen holds
+ * exactly drm_pixel_1555_to_0565 of the back plane inside the swap's rectangles and the old pixels elsewhere, the back plane is
+ * read (the CPU view asserts the engine idle) and never changed. A 5:5:5 screen keeps the chip's BitBLT. */
+static void screen_565(void)
+{
+    fb.mapped = chip->vram; fb.pitch = PITCH; fb.size = PITCH * H;
+    fb.red_size = 5; fb.red_pos = 11; fb.green_size = 6; fb.green_pos = 5; fb.blue_size = 5;
+}
+static uint16_t screen_at(unsigned x, unsigned y) { return ((uint16_t *)chip->vram)[y * (PITCH / 2) + x]; }
+static void convert_frames(void)
+{
+    struct client c;
+    uint32_t words[128];
+    unsigned n = 0;
+    /* a lease on a 5:5:5 screen: PRESENT_PLANE BACK is the chip's BitBLT, FRONT nothing */
+    up(0, 2);
+    fb.mapped = chip->vram; fb.pitch = PITCH; fb.size = PITCH * H;
+    fb.red_size = 5; fb.red_pos = 10; fb.green_size = 5; fb.green_pos = 5; fb.blue_size = 5;
+    client_open(&c, 0x77, W, H, 0);
+    n = put_fill(words, c.info.back, W, H, 0, 0, rgb555(0, 255, 0), 0, 0, W, H);
+    run(&c, words, n);
+    assert(drm_present_plane(&rec, &fb, CIUKI_DRM_FRONT) == 0 && chip->blits == 0 && screen_at(0, 0) == 0xa5a5);
+    assert(drm_present_plane(&rec, &fb, CIUKI_DRM_BACK) == 0 && chip->blits == 1 && screen_at(0, 0) == rgb555(0, 255, 0));
+    assert(drm_present_plane(&rec, &fb, 7) == -EINVAL);
+    {
+        struct ciuki_w32_render3d_args cl = args(CIUKI_DRM_CLOSE, 0x77, c.handle, 0);
+        assert(!call(&cl, NULL));
+    }
+    assert(drm_present_plane(&rec, &fb, CIUKI_DRM_BACK) == -EACCES);            /* a closed client */
+    down();
+    /* a lease on a 5:6:5 screen: the swap converts, PRESENT_PLANE BACK and the CONTROL swap alike */
+    up(0, 3);
+    screen_565();
+    client_open(&c, 0x77, W, H, 0);
+    n = 0;
+    n += put_fill(words + n, c.info.back, W, H, 0, 0, rgb555(0, 0, 255), 0, 0, W, H);
+    n += put_state(words + n, c.info.depth, c.info.back, W, H);
+    n += put_triangle(words + n, 100, 199, 50, 255, 0, 0);
+    run(&c, words, n);
+    {
+        const unsigned blits = chip->blits, fills = chip->fills;
+        assert(drm_present_plane(&rec, &fb, CIUKI_DRM_BACK) == 0);
+        assert(chip->blits == blits && chip->fills == fills && !chip->error);     /* the engine copied nothing */
+        for (unsigned y = 0; y < H; y += 7) for (unsigned x = 0; x < W; x += 3)
+            assert(screen_at(x, y) == drm_pixel_1555_to_0565(client_pixel(&c, CIUKI_DRM_BACK, x, y)));
+        assert(screen_at(W - 1, H - 1) == drm_pixel_1555_to_0565(rgb555(0, 0, 255)) && screen_at(110, 179) == 0xf800);
+        assert(client_pixel(&c, CIUKI_DRM_BACK, 110, 179) == rgb555(255, 0, 0));      /* the plane itself is untouched */
+    }
+    n = put_fill(words, c.info.back, W, H, 0, 0, rgb555(255, 255, 255), 0, 0, W, H);
+    run(&c, words, n);
+    assert(!client_control(&c, S3V_DRM_CMD_SWAP) && screen_at(5, 5) == 0xffff && screen_at(W - 1, H - 1) == 0xffff);
+    {
+        struct ciuki_w32_render3d_args cl = args(CIUKI_DRM_CLOSE, 0x77, c.handle, 0);
+        assert(!call(&cl, NULL));
+    }
+    down();
+    puts("s3v retained: PRESENT_PLANE of a lease (BACK = the kernel swap, FRONT = nothing), and on a 5:6:5 screen the swap converts x1r5g5b5 to r5g6b5 itself: no BitBLT, every pixel pixman's PASS");
+    /* a window on a 5:6:5 desktop: the swap per visible box converts, a repaint too; PRESENT_PLANE is not a window's */
+    up(1, 3);
+    screen_565();
+    client_open(&c, 0x21, 200, 150, 1);
+    struct render3d_window w;
+    memset(&w, 0, sizeof w);
+    w.x = 100; w.y = 60; w.count = 2; w.flags = R3D_WINDOW_RELEASE;
+    w.box[0].x1 = 100; w.box[0].y1 = 60; w.box[0].x2 = 300; w.box[0].y2 = 100;
+    w.box[1].x1 = 101; w.box[1].y1 = 100; w.box[1].x2 = 250; w.box[1].y2 = 210;      /* an odd screen x */
+    assert(!s3virge_3d_backend()->drm_window_clip(svc.device, &w));
+    n = 0;
+    n += put_fill(words + n, c.info.back, 200, 150, 0, 0, rgb555(0, 0, 255), 0, 0, 200, 150);
+    n += put_state(words + n, c.info.depth, c.info.back, 200, 150);
+    n += put_triangle(words + n, 100, 100, 50, 255, 0, 0);
+    run(&c, words, n);
+    {
+        const unsigned blits = chip->blits;
+        assert(!s3v_present_window(&rec, &fb, CIUKI_DRM_BACK, &w) && chip->blits == blits);
+        for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x) {
+            bool in = (x >= 100 && x < 300 && y >= 60 && y < 100) || (x >= 101 && x < 250 && y >= 100 && y < 210);
+            assert(screen_at(x, y) == (in ? drm_pixel_1555_to_0565(client_pixel(&c, CIUKI_DRM_BACK, x - 100, y - 60)) : 0xa5a5));
+        }
+        assert(screen_at(210, 140) == 0xf800);                                          /* the triangle, converted */
+        n = put_fill(words, c.info.back, 200, 150, 0, 0, rgb555(255, 255, 0), 0, 0, 200, 150);
+        run(&c, words, n);
+        assert(!s3v_present_window(&rec, &fb, CIUKI_DRM_FRONT, &w) && screen_at(100, 60) == 0xffe0 && chip->blits == blits);
+        struct render3d_window rp = w;
+        rp.flags = R3D_WINDOW_RELEASE | R3D_WINDOW_REPAINT;
+        memset(chip->vram + 60 * PITCH + 200, 0xa5, 2);                                 /* an exposure damaged (100, 60) */
+        assert(!s3v_present_window(&rec, &fb, CIUKI_DRM_FRONT, &rp) && screen_at(100, 60) == 0xffe0 && chip->blits == blits);
+        assert(drm_present_plane(&rec, &fb, CIUKI_DRM_BACK) == -EOPNOTSUPP && drm_present_plane(&rec, &fb, CIUKI_DRM_FRONT) == -EOPNOTSUPP);
+    }
+    {
+        struct ciuki_w32_render3d_args cl = args(CIUKI_DRM_CLOSE, 0x21, c.handle, 0);
+        assert(!call(&cl, NULL));
+    }
+    down();
+    puts("s3v retained: a window on a 5:6:5 desktop: each visible box converted inside the swap (odd x too), repaints too, nothing outside, no BitBLT PASS");
+}
+
 int main(void)
 {
     chip = calloc(1, sizeof *chip);
@@ -684,6 +783,7 @@ int main(void)
     lease_frame(5);
     front_frame();
     window_frame();
+    convert_frames();
     pin_refusal();
     stuck_engine();
     free(chip);

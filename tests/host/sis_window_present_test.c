@@ -26,7 +26,7 @@
 static struct {
     uint8_t *vram, module;
     uint32_t regs[0x10000 / 4];
-    unsigned locks, enters, allocations, writes, blits, credits, hang_after;
+    unsigned locks, enters, allocations, writes, blits, credits, hang_after, pending_reads, views;
     uint64_t clock;
     bool busy;
 } hw;
@@ -55,6 +55,8 @@ static void blit(void)
 static uint32_t read_io(void *p, unsigned r, unsigned bits)
 {
     (void)p;
+    /* a frame still being rendered (round 26): the command queue reads busy for pending_reads reads */
+    if (r == 0x8240 && hw.pending_reads) { hw.pending_reads--; return 0x100; }
     if (r == 0x8240) { hw.credits = 256; return hw.busy ? 256 : 0xe0000100; }
     uint32_t value = hw.regs[(r & ~3u) / 4] >> ((r & 3u) * 8); return bits == 16 ? value & 65535 : value;
 }
@@ -73,6 +75,12 @@ static int enter(void *p, uint32_t generation) { (void)p; assert(generation == 4
 static void leave(void *p) { (void)p; assert(hw.locks == 1); hw.locks--; }
 static uint32_t memory_read(void *p, uint32_t at, unsigned n) { (void)p; assert(hw.locks && at >= 0x400000 && at + n <= 0x1000000); uint32_t v = 0; memcpy(&v, hw.vram + at, n); return v; }
 static void memory_write(void *p, uint32_t at, uint32_t v, unsigned n) { (void)p; assert(hw.locks && at >= 0x400000 && at + n <= 0x1000000); memcpy(hw.vram + at, &v, n); }
+/* fx-gpuhist round 26: the owner's CPU window of the claimed VRAM; the engine must be idle when the CPU looks at it. */
+static const volatile void *memory_view(void *p, uint32_t at, uint32_t n)
+{
+    (void)p; assert(hw.locks && !hw.pending_reads && at >= 0x400000 && (uint64_t)at + n <= 0x1000000);
+    hw.views++; return hw.vram + at;
+}
 
 static uint32_t pattern(uint32_t x, uint32_t y, uint32_t plane) { return (x * 7u + y * 13u + 1u) ^ (plane << 24); }
 static uint32_t *pixel(uint32_t at) { return (uint32_t *)(hw.vram + at); }
@@ -163,6 +171,90 @@ static void desktop16(void)
     printf("SiS 300 window present on an R5G6B5 16 bpp desktop: two boxes of a 637-pixel-wide RGB565 window (plane pitch "
            "1276) blitted as BLIT_DEPTH_16 from the front or back plane, the full-screen present, every other screen pixel "
            "untouched, a 32 bpp screen refused PASS\n");
+}
+/* fx-gpuhist round 26 (lead decision 2): the 16-bit RGB565 client on an X1R5G5B5 desktop. The 2D engine cannot convert:
+ * no blit and no register write; the engine is waited for idle (a frame still rendering keeps the queue busy for 40
+ * reads, the model's view asserts it is idle) and the CPU converts the plane onto the screen with drm_convert_copy. This
+ * layout never reaches the SiS owner in production (sis_mode_supported refuses 5:5:5; Mesa 7.11.2 sis builds no 5:5:5
+ * visual): the path closes the class for a caller that presents on such a screen. */
+static int never_copy(void *ctx, const volatile void *plane, uint32_t pitch, uint64_t bytes)
+{ (void)ctx; (void)plane; (void)pitch; (void)bytes; assert(!"a refused rectangle reaches no copy"); return 0; }
+static void convert16(void)
+{
+    struct sis_engine engine = {.generation = SIS_300, .active = true, .cpu_safe = true,
+        .io = {NULL, read_io, write_io, index_read, index_write, now, drain, NULL},
+        .fb = {.present = true, .mapped = hw.vram, .red_size = 5, .red_pos = 11, .green_size = 6, .green_pos = 5, .blue_size = 5,
+               .generation = 42, .width = SCREEN_W, .height = SCREEN_H, .bpp = 16, .pitch = SCREEN_W * 2, .size = SCREEN_W * SCREEN_H * 2}};
+    struct sis3d_device device = {.engine = &engine, .heap = {0x400000, 0xc00000}, .generation = 42,
+        .mode_width = SCREEN_W, .mode_height = SCREEN_H, .qualified = true, .minimum_passed = true, .fullsize_qualified = true,
+        .perspective_qualified = true, .memory = {NULL, memory_read, memory_write, enter, leave}, .view = memory_view};
+    struct render3d_service *s = calloc(1, sizeof(*s)); assert(s);
+    s->backend = sis3d_backend(); s->device = &device; s->generation = 42; s->admission = true;
+    s->heap_first = device.heap.first; s->heap_end = device.heap.first + device.heap.bytes;
+    s->host = (struct render3d_host){.alloc = allocate, .free = release};
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_OPEN, .token = 4, .generation = 42, .width = PLANE16_W, .height = PLANE_H,
+        .format = 16, .levels = 16, .bytes = sizeof(info)};
+    assert(!drm_dispatch(s, 10, &a, &info, sizeof(info), &engine.fb, true));
+    struct fb_device d555 = engine.fb;
+    d555.red_pos = 10; d555.green_size = 5;
+    struct render3d_window w = {.x = 101, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                .box = {{101, 50, 421, 530}, {421, 50, 737, 290}}};
+    struct ciuki_w32_render3d_args p = a; p.kind = CIUKI_DRM_PRESENT_WINDOW; p.bytes = 0; p.resource = CIUKI_DRM_FRONT;
+    fill16(&info);
+    uint32_t saved[0x10000 / 4]; memcpy(saved, hw.regs, sizeof(saved));
+    unsigned writes = hw.writes, views = hw.views;
+    hw.pending_reads = 40;
+    assert(!drm_present_window(s, 10, &p, &d555, &w));
+    assert(!hw.blits && hw.writes == writes && hw.views == views + 1 && !hw.pending_reads && !hw.locks &&
+           !memcmp(saved, hw.regs, sizeof(saved)) && !device.lost);
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++)
+            assert(*pixel16((y * SCREEN_W + x) * 2) == (inside(&w, x, y) ?
+                   drm_pixel_0565_to_1555(pattern16(x - w.x, y - w.y, 1)) : 0xaaaau));
+    fill16(&info); p.resource = CIUKI_DRM_BACK; hw.pending_reads = 7;
+    assert(!drm_present_window(s, 10, &p, &d555, &w) && !hw.blits && !hw.pending_reads);
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++)
+            assert(*pixel16((y * SCREEN_W + x) * 2) == (inside(&w, x, y) ?
+                   drm_pixel_0565_to_1555(pattern16(x - w.x, y - w.y, 2)) : 0xaaaau));
+    /* the full-screen present: the whole front plane converted to the top left */
+    fill16(&info); a.kind = CIUKI_DRM_PRESENT; a.bytes = 0; hw.pending_reads = 3;
+    assert(!drm_dispatch(s, 10, &a, NULL, 0, &d555, true) && !hw.blits && !hw.pending_reads);
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++)
+            assert(*pixel16((y * SCREEN_W + x) * 2) == (x < PLANE16_W && y < PLANE_H ?
+                   drm_pixel_0565_to_1555(pattern16(x, y, 1)) : 0xaaaau));
+    /* no box: the idle and guard proof alone (unchanged); a box past the plane: refused, nothing waited or written */
+    p.resource = CIUKI_DRM_FRONT; struct render3d_window none = w; none.count = 0;
+    views = hw.views; assert(!drm_present_window(s, 10, &p, &d555, &none) && hw.views == views);
+    const struct sis_mesa_config config = {.width = PLANE16_W, .height = PLANE_H, .color_bits = 16, .depth_bits = 16,
+        .heap_first = info.heap_first, .heap_bytes = info.heap_bytes, .front = info.front, .back = info.back, .depth = info.depth,
+        .color_pitch = info.color_pitch, .depth_pitch = info.depth_pitch, .texture = info.texture, .texture_bytes = info.texture_bytes};
+    const uint32_t outside[1][6] = {{600, 0, 0, 0, 100, 10}};
+    fill16(&info); writes = hw.writes;
+    assert(sis3d_mesa_present_cpu(&device, &config, &d555, info.front, outside, 1, never_copy, NULL) == -EOPNOTSUPP &&
+           hw.views == views && hw.writes == writes);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(*pixel16(i * 2) == 0xaaaau);
+    /* no CPU view of the plane: refused, nothing written */
+    device.view = NULL;
+    assert(drm_present_window(s, 10, &p, &d555, &w) == -EOPNOTSUPP && !hw.blits);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(*pixel16(i * 2) == 0xaaaau);
+    device.view = memory_view;
+    /* the same plane on an R5G6B5 desktop is still the engine's blit */
+    assert(!drm_present_window(s, 10, &p, &engine.fb, &w) && hw.blits == 2);
+    /* a hung engine: the wait fails, nothing is read, the owner's fault: 3D lost */
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) *pixel16(i * 2) = 0xaaaau;
+    hw.busy = true; views = hw.views;
+    int e = drm_present_window(s, 10, &p, &d555, &w);
+    assert(e == -ETIMEDOUT && hw.views == views && (device.lost || device.refused) && !hw.locks);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(*pixel16(i * 2) == 0xaaaau);
+    hw.busy = false;
+    free(s);
+    printf("SiS 300 window present on an X1R5G5B5 desktop: the RGB565 plane (pitch 1276) is waited for (queue busy for 40 "
+           "reads) and converted by the CPU, boxes at odd x, front and back plane and the full-screen present hold "
+           "drm_pixel_0565_to_1555 of the source, no blit and no register write, every other pixel untouched; a box past "
+           "the plane, no CPU view and a hung engine write nothing PASS\n");
 }
 int main(void)
 {
@@ -264,6 +356,8 @@ int main(void)
     hw.busy = false; hw.hang_after = 0; memset(hw.regs, 0, sizeof(hw.regs)); hw.module = 0x40;
     memset(hw.vram, 0x7d, 0x1000000);
     desktop16();
+    hw.busy = false; memset(hw.regs, 0, sizeof(hw.regs)); hw.module = 0x40; memset(hw.vram, 0x7d, 0x1000000);
+    convert16();
     free(hw.vram);
     return 0;
 }

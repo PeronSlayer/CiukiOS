@@ -12,8 +12,10 @@
 #include "../../src/kernel/drivers/video/riva128/nv3_3d_owner.h"
 #include "riva_glue.h"
 
+#ifndef WIDTH /* fx-gpuhist round 26: the WineD3D harness boundary models the harness mode (320x240) */
 #define WIDTH 640u
 #define HEIGHT 480u
+#endif
 #define VRAM (4u << 20)
 /* The partition is the display owner's (nv3_3d_plan), not a test choice: the unmodified
  * Utah texture heap, buffer and swap code run on exactly the layout the kernel binds. */

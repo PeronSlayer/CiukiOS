@@ -156,6 +156,23 @@ static void desktop16(void)
     assert(drm_present_window(s, 7, &p, &uc_framebuffer, &w) == -EACCES);
     assert(uc_fake.writes == writes && uc_fake.locks == locks && !copies);
     uc_framebuffer.pitch = SCREEN_W * 2; uc_framebuffer.size = uc_framebuffer.pitch * SCREEN_H;
+    /* fx-gpuhist round 26 (lead decision 2): no conversion path is reachable. A 5:5:5 desktop is never qualified (the
+     * engine's own screen), and a 5:5:5 screen handed to a qualified owner is refused before any access: the 2D copy
+     * cannot convert, so no unconverted frame can reach the screen (unichrome3d_backend.c layout_held). */
+    struct fb_device d555 = uc_framebuffer;
+    d555.red_pos = 10; d555.green_size = 5;
+    fill16(); writes = uc_fake.writes; locks = uc_fake.locks; copies = 0;
+    assert(drm_present_window(s, 7, &p, &d555, &w) == -EACCES);
+    assert(uc3d_mesa_present_rects(&uc_device, &config, &d555, info.front, one, 1) == -EACCES);
+    a.kind = CIUKI_DRM_PRESENT; a.bytes = 0;
+    assert(drm_dispatch(s, 7, &a, NULL, 0, &d555, true) == -EACCES);
+    assert(uc_fake.writes == writes && uc_fake.locks == locks && !copies);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) assert(uc_memread(&uc_fake, i * 2, 2) == 0xaaaau);
+    uc_framebuffer.red_pos = 10; uc_framebuffer.green_size = 5;   /* the desktop itself 5:5:5 */
+    assert(!uc3d_backend()->qualified(&uc_device, 42));
+    assert(drm_present_window(s, 7, &p, &d555, &w) == -EACCES && uc_fake.writes == writes && !copies);
+    uc_framebuffer.red_pos = 11; uc_framebuffer.green_size = 6;
+    assert(uc3d_backend()->qualified(&uc_device, 42));
     assert(!drm_close_service(s) && !s->drm && !uc_allocations);
     free(uc_fake.scanout); uc_fake.scanout = NULL; free(s); copy_bytes = 4; client = NULL;
     uc_finish();

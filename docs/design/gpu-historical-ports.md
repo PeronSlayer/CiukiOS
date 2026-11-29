@@ -3888,3 +3888,119 @@ own and refused every stream that began with a primitive (a second draw after a 
 buffer, `glDrawElements` after a draw). The transport glue (`sdk/mesa-historical/s3v_transport.c`) now repeats the last
 state block and the command record written after it in front of the first primitive of such a stream: the values the
 chip holds, so rendering is unchanged and the verifier stays stateless (PATCHES.md item 44).
+
+## Round 26 (2026-11-29, lead decisions of 10:51)
+
+### Decision 1: the ViRGE edge rule follows what upstream sends and relies on
+
+Mesa 6.5.3's s3v client places every vertex at `x = win.x * 2^20` and `y = drawable height - win.y` (integer,
+truncated): `s3v_tritmp.h` `SET_VERT` for triangles and `SET_LINE_VERT` for lines. A primitive that reaches the right
+edge of the drawable therefore has an edge at `x = width`, and one that reaches its bottom a Y START of `height`, one
+column and one row past the surface. The client always sets `HW_CLIP_ON` in its command word (`s3v_context.c`,
+`vmesa->CMD`) and binds CLIP_L_R/CLIP_T_B to the drawable, `0..w-1` by `0..h-1` (`s3v_state.c` `s3vUpdateClipping`,
+written in every state block by `s3v_render.c`/`s3v_tris.c`). The X.Org DDX relies on the same registers
+(xf86-video-s3virge 1.10.4 `s3v_accel.c`: whole-screen CLIP_L_R/CLIP_T_B, and `LEFT_EDGE_CLIPPING` of CPU-to-screen
+transfers through `CLIP_L_R = (x + skipleft) << 16 | 0xffff`). DB019-B 19.4: CLIP_L_R bits 10-0 are the "pixel
+position of the last pixel to be drawn", CLIP_T_B bits 10-0 the "line position of the last line to be drawn", effective
+when CMD_SET bit 1 (HC) is set; 15.4.5.2: rendering starts "at the first scan line at or above the starting (bottom)
+vertex". So upstream relies on the hardware clip, and `s3v_verify.c` now admits exactly that one column and row past
+the surface for every triangle, textured triangle and line of a verified stream (every admitted stream has HC set and a
+state block whose clip registers the verifier bound to the surface, the window's box inside the desktop's boxes, or a
+rectangle of the client's own plane); anything further is refused as before. The standalone packet check without a
+state block (`gpuhist_s3v_verify_triangle`) keeps the strict bound. Driver rule 1: the hardware is trusted, a real
+fault is still contained by the owner. Exact-chip item: ledger note (11) of `display.s3.virge`
+(`scripts/hwledger.py`). Tests: `gpuhist_s3v_3d_test.c` and `gpuhist_s3v_line_test.c` (one past admitted, two past
+refused, for Y START, the major edge and the line ends).
+
+### Decision 2 (ViRGE part): the conversion is the swap itself
+
+The ViRGE renders ZRGB1555 only (DB019-B 19.4 3D DEST FORMAT 001) and its BitBLT moves 16-bit pixels unchanged (the 2D
+CMD_SET has one DEST FORMAT for source and destination, 001 = "16 bits/pixel (RGB1555 or RGB565)"), so on a 5:6:5
+screen the engine cannot convert. `s3v_3d_drm.c swap()` asks `drm_frame_conversion(fb, true)`; when a conversion is
+needed it takes the rectangles from the kernel's own canonical swap packets (`gpuhist_s3v_3d_swap_stream`:
+RWIDTH_HEIGHT, RSRC_XY, RDEST_XY, so the boxes, the window origin and the plane bound are exactly the BitBLT's), waits
+for the engine (`stream_idle`, the bounded idle proof whose timeout ends the device), reads each row of the back plane
+once through the kernel's CPU view (`s3virge_3d_transfer`, region BACK) and writes it converted to the screen
+(`drm_convert_copy`, pixman's rule); the BitBLT is not issued and the screen is never read. This covers the leased
+CONTROL swap (the screen from `fbdev_get`), PRESENT_PLANE and PRESENT_WINDOW (repaints included). Front-buffer 3D
+drawing on a 5:6:5 screen is not converted (the 3D engine writes ZRGB1555 only): recorded in the ledger note.
+
+### The kernel PRESENT_PLANE of the ViRGE (WineD3D D3D7)
+
+DirectDraw's Flip reaches the module as `cm_device_present_plane`; it now sends `CIUKI_DRM_PRESENT_PLANE`
+(`s3v_session.c gpuhist_s3v_wire_present_plane`) and the kernel driver has a `present_plane`: BACK is the kernel's swap
+(the same request as `S3V_DRM_CMD_SWAP`, Mesa's `s3vSwapBuffers`), FRONT is the leased scanout and copies nothing; a
+window's present stays PRESENT_WINDOW (`-EOPNOTSUPP`). Tests: `s3v_retained_test.c convert_frames` (the real frontend
+over the real retained owner and the DMA-executing chip model), `s3v_module_test.c render/window` (the module through
+the kernel model), and the WineD3D harness boundary `mesa_s3v_boundary.c` (`present_s3v`).
+
+### The command record repeated after a flush
+
+`s3v_module_test.c elements` now reaches the case round 25's `no_command` mutant survived: `glDepthFunc` changes the
+command word through `s3vUpdateZMode` and `s3vDDUpdateHWState` writes it as a command record (CMDCHANGE) without
+clearing `restore_primitive`, so after `cm_finish` the next triangle starts a stream with nothing in front of it; the
+kernel model tracks the chip's command register (a state block's last word or a command record sets it, a primitive
+reads it, the value persists across DMA buffers) and the test requires the command in effect at that triangle to be
+the one after the record, not the state block's.
+
+## fx-gpuhist round 26 (helper C): the conversion inside the Gallium and Riva 128 copies (lead decision 2)
+
+Round 25 converted the screen in place after a family's copy; the lead moved the conversion into the copy
+(`drm.h drm_frame_conversion` / `drm_convert_copy`): when the frame's 16-bit layout is not the desktop's the family waits
+for its engine to finish the frame (the CPU read is not ordered like the engine copy was), reads the frame once through a
+CPU view and writes the screen once; the screen is never read and no unconverted pixel reaches it. Upstream precedent: the
+X server composites into the screen from a pixmap it first made idle for CPU access (xorg-server `exa/exa.c`
+`ExaDoPrepareAccess` -> `exaWaitSync` -> the driver's `WaitMarker`, as `miext/shadow` and XAA's `Sync` before framebuffer
+access), and Linux's own GEM CPU access waits first (`i915_gem_object_wait` in `i915_gem_gtt_pread`, `i915_gem.c`;
+`nouveau_gem_ioctl_cpu_prep` -> `dma_resv_wait_timeout`, `nouveau_gem.c` l.949-979; `radeon_gem_wait_idle_ioctl` ->
+`radeon_bo_wait`, `radeon_gem.c`; `vmw_user_bo_synccpu_grab` -> `ttm_bo_wait`, `vmwgfx_bo.c` l.544-577, all Linux v6.1.100
+under `third_party/`).
+
+**The adapter (one place for the four Gallium owners).** `adapter.h present_window_convert` (optional owner hook) is called
+by `ld_present_window` instead of `present_window_bo` when `drm_frame_conversion(fb, false)` is not `DRM_CONVERT_NONE`
+(the Gallium clients render R5G6B5); an owner without the hook refuses the present with `-EOPNOTSUPP` (nothing reaches the
+screen). `linuxdrm_ciuki_convert_frame` is the shared body: the record's rectangles checked against its plane, the held
+object's view (`linuxdrm_bo_vmap_object`, or the handle's `linuxdrm_bo_vmap` for a lease's PRESENT), the rows checked
+against the object, `drm_convert_copy`, the view released. An owner's `present_bo` (the lease's PRESENT) converts the same
+way from the screen's origin. Equal layouts keep `present_window_bo`/`present_bo` unchanged.
+
+| Family | Wait before the CPU read (port's own) | CPU view of the frame | Screen write |
+| --- | --- | --- | --- |
+| NV30-NV4x (`nouveau61_platform.c`) | `GEM_CPU_PREP` (writers) + `nv61_cpu_reach_object` pin (already in `reach_frame`) | `linuxdrm_bo_vmap_object` | `drm_convert_copy` inside the presenter section |
+| Radeon R3xx KMS (`kms_owner.c`) | new `radeon_kms_frame_prep`: `present_call`'s admission (linear, not the scanout, CPU-visible) and `writers_wait` with the lockup reset policy | `linuxdrm_ciuki_convert_frame` (`drm_gem_ttm_vmap`) | `h_enter` + `radeon_engine_idle`, then `drm_convert_copy` |
+| SVGA II / vmwgfx (`vmwgfx_owner.c`) | new `vmw_port_frame_prep`: rows inside the object, then `ttm_bo_reserve` + `ttm_bo_wait` as `vmw_user_bo_synccpu_grab` | `linuxdrm_ciuki_convert_frame` (`drm_gem_ttm_vmap`) | `drm_convert_copy`, then new `vmw_port_update`: one `SVGA_CMD_UPDATE` per destination box (`vmwgfx_ldu.c vmw_kms_ldu_do_bo_dirty`), fenced and waited |
+| i915 gen3 (`i915_platform.c`) | n/a | n/a | no hook: see below |
+
+**i915 never has a mismatch.** The gen3 Gallium client renders R5G6B5 and the intel2d owner's 2D engine admits a 16 bpp
+mode only as R5G6B5 (`engine.c intel_mode_valid`: red 5 at 11, green 6, blue 5), so `drm_frame_conversion` is
+`DRM_CONVERT_NONE` for every desktop it presents on; its GEM objects have no `.vmap` either
+(`i915_gem_object_funcs`, `gem/i915_gem_object.c` l.798). The owner registers no conversion hook and the adapter refuses a
+mismatched window present rather than let the blitter copy it; `gallium_i915_port_kernel.c platform_open` asserts both
+facts.
+
+**Riva 128** (`nv3_3d_drm.c riva_present_window`, `driver.c riva128_3d_present_convert`): the frames are x1r5g5b5, so a
+5:6:5 desktop converts 1555 -> 0565 (`drm_frame_conversion(fb, true)`). The engine is proved idle with the same barrier as
+the client's glFinish (`gl3d_idle`: `engine.ops.sync`), the CPU reads the back plane once through the kernel's own view of
+the leased VRAM (`gl3d_view`, as `riva128_3d_transfer`), the boxes' rectangles are `{box - origin, box}` exactly as the
+engine blit's, and `drm_convert_copy` writes the screen; the verifier's boxes still apply (`riva128_3d_window_clip` runs
+first) and the 2D objects are still given back. The lease client's swap is its own verified blit stream in the client's
+module (no CPU copy of the kernel's), see the round 26 report.
+
+**Residual cost, stated honestly.** The source plane is read by the CPU: from VRAM for a VRAM back buffer (NV30/Radeon/Riva
+objects in VRAM, write-combined or uncached reads) and from guest memory for SVGA II; the screen is never read. A 2D engine
+that converts layouts in a blit would avoid the source read; none of these chips' databooks/DDXs does for 16-bit formats,
+and no new engine program was written.
+
+## fx-gpuhist round 26: conversion inside the family's copy (helper A1: i810, Matrox, mach64, Rage 128, classic Radeon)
+
+Lead decision 2. On a 5:5:5 desktop (`drm_frame_conversion(fb, false)` not `DRM_CONVERT_NONE`) the five families no longer
+blit the RGB565 frame and no longer rely on a pass over the screen: PRESENT, PRESENT_PLANE and PRESENT_WINDOW (repaints and the
+ASYNC flag included; no box stays the idle proof alone) wait for the engine, read the source plane once through the family's
+CPU view and write the screen once through `drm_convert_copy`, with the rectangles the engine copy would have used and no
+engine command. Waits and CPU views, per family: i810 `wait_low()` + `video_sync` and the aperture window
+(`i8103d_owner.c convert_rects`); Matrox `matrox_engine_sync` and the owner's `memory.read` accessor staged by rows
+(`matrox3d.c convert_rects`); mach64 `ops.sync` and `platform.linear` (`mesa_platform.c convert`); Rage 128 and the classic
+Radeon the section's idle proof then `transport.memory` (whose platform implementation waits for the CP before every access),
+staged by rows (`mesa_owner.c convert_rects`). Follows the X server's `ExaDoPrepareAccess -> exaWaitSync` before CPU access
+(xorg-server 1.7.7 exa.c:338) and each DDX's WaitMarker. Equal layouts keep the engine copy unchanged. Sources, residual cost
+(the plane is read by the CPU, the screen never) and open hardware items: `docs/validation/fx-gpuhist-r26-A1.md`.

@@ -272,11 +272,14 @@ int cm_device_present(struct cm_device *d)
     if (!d || !known(d)) return E_INVAL;
     return d->probe ? E_ACCES : d->windowed ? E_OPNOTSUPP : 0;
 }
+/* fx-gpuhist round 26: DirectDraw's Flip of a leased screen (WineD3D D3D7): the kernel's PRESENT_PLANE, BACK through the
+ * kernel's own swap, FRONT the scanout itself (the request is sent for both, the kernel copies nothing for FRONT). */
 int cm_device_present_plane(struct cm_device *d, unsigned plane)
 {
     if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
     if (d->probe) return E_ACCES;
-    return !d->windowed && plane == CIUKI_DRM_FRONT ? 0 : E_OPNOTSUPP;
+    if (d->windowed) return E_OPNOTSUPP;
+    return gpuhist_s3v_wire_present_plane(plane);
 }
 /* The windowed swap: the kernel composes the back plane into the window's visible boxes (a BitBLT per box,
  * the boxes being the desktop's, never the client's). */

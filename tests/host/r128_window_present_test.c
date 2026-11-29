@@ -21,6 +21,7 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include "src/kernel/drivers/video/rage128/rage3d.h"
 #include "src/kernel/drivers/video/rage128/mesa_drm.h"
+#include "src/kernel/drivers/video/rage128/mesa_convert.h"
 
 #define SCREEN_W 1024u
 #define SCREEN_H 768u
@@ -66,7 +67,26 @@ static int submit(void *ctx,const uint32_t *p,unsigned n,const void *vertices,un
     if(gpu.fail_submit) return -5;
     execute(p,n);gpu.submits++;return 0;
 }
-static int idle(void *ctx) { (void)ctx;gpu.idles++;return gpu.stuck?-5:0; }
+/* fx-gpuhist round 26: the engine stays busy for busy_left idle polls; at each one the screen must still be untouched. */
+static unsigned busy_left,busy_polls,dirty_while_busy,memory_reads;
+static int idle(void *ctx)
+{
+    (void)ctx;gpu.idles++;
+    while(busy_left) {
+        busy_left--;busy_polls++;
+        for(uint32_t i=0;i<SCREEN_W*SCREEN_H;i++) { uint16_t v;memcpy(&v,gpu.vram+i*2,2);if(v!=0xaaaau)dirty_while_busy++; }
+    }
+    return gpu.stuck?-5:0;
+}
+/* mesa_platform.c memory(): the bounded CPU accessor of the heap, waiting for the engine before every access. */
+static int memory(void *ctx,uint32_t at,void *data,uint32_t bytes,int write)
+{
+    if(at<0x200000 || (uint64_t)at+bytes>0x1000000) return -22;
+    int e=idle(ctx);if(e) return e;
+    memory_reads++;
+    if(write) memcpy(gpu.vram+at,data,bytes);else memcpy(data,gpu.vram+at,bytes);
+    return 0;
+}
 static int initialize(void *ctx,const struct r128_mesa_config *c) { (void)ctx;gpu.config=*c;return 0; }
 static int guards(void *ctx,const struct r128_mesa_config *c) { (void)ctx;(void)c;gpu.guards++;return 0; }
 static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write)
@@ -74,7 +94,7 @@ static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,ui
 /* mesa_platform.c scanout: the leased mode's generation and format, the scanout at card offset 0. */
 static int scanout(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb,uint32_t *at,uint32_t *pitch)
 {
-    (void)ctx;if(fb->generation!=7 || fb->bpp!=c->color_bits || fb->width<c->width || fb->height<c->height) return -13;
+    (void)ctx;if(fb->generation!=7 || (fb->bpp!=c->color_bits && !r128_mesa_convert_mode(c,fb)) || fb->width<c->width || fb->height<c->height) return -13;
     *at=0;*pitch=fb->pitch;return 0;
 }
 static bool qualified(void *device,uint32_t generation)
@@ -102,11 +122,16 @@ static void screen_is(const struct render3d_window *w,uint32_t salt)
     for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
         assert(pixel((y*SCREEN_W+x)*2)==(inside(w,x,y)?pattern((uint32_t)((int32_t)x-w->x),(uint32_t)((int32_t)y-w->y),salt):0xaaaau));
 }
+static void screen_converted(const struct render3d_window *w,uint32_t salt)
+{
+    for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
+        assert(pixel((y*SCREEN_W+x)*2)==(inside(w,x,y)?drm_pixel_0565_to_1555(pattern((uint32_t)((int32_t)x-w->x),(uint32_t)((int32_t)y-w->y),salt)):0xaaaau));
+}
 int main(void)
 {
     setbuf(stdout,NULL);
     gpu.vram=calloc(1,0x1000000);assert(gpu.vram);
-    struct r128_mesa_owner o={.transport={.ctx=&gpu,.submit=submit,.idle=idle},.chipset=0x5046,.generation=7,.ready=1,
+    struct r128_mesa_owner o={.transport={.ctx=&gpu,.submit=submit,.idle=idle,.memory=memory},.chipset=0x5046,.generation=7,.ready=1,
         .initialize=initialize,.guards=guards,.transfer=transfer,.scanout=scanout};
     struct r1283d_device d={.mesa_owner=&o};
     const struct render3d_backend backend={.drm=&r128_mesa_drm_driver,.qualified=qualified};
@@ -177,6 +202,62 @@ int main(void)
     for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
         assert(pixel((y*SCREEN_W+x)*2)==(x<PLANE_W && y<PLANE_H?pattern(x,y,1):0xaaaau));
     printf("r128 full-screen present: the original r128_cce_dispatch_swap of the whole front plane (unchanged) PASS\n");
+
+
+    /* fx-gpuhist round 26 (lead decision 2): a 5:5:5 desktop gets the converted frame from the family's own copy. */
+    {
+        struct fb_device x555=screen;
+        x555.red_size=x555.green_size=x555.blue_size=5;x555.red_pos=10;x555.green_pos=5;x555.mapped=gpu.vram;x555.size=SCREEN_W*SCREEN_H*2;
+        assert(r128_mesa_convert_mode(&gpu.config,&x555)==DRM_CONVERT_0565_TO_1555 && !r128_mesa_convert_mode(&gpu.config,&screen));
+        for(unsigned bpp=16;bpp>=15;bpp--) {
+            x555.bpp=bpp;
+            for(unsigned plane=1;plane<=2;plane++) {
+                fill();busy_left=3;busy_polls=dirty_while_busy=memory_reads=0;
+                assert(!r128_mesa_drm_driver.present_window(client,&x555,plane==1?CIUKI_DRM_FRONT:CIUKI_DRM_BACK,&w));
+                assert(busy_polls==3 && !dirty_while_busy && memory_reads>=480+240);   /* waited before the first screen store; plane read */
+                assert(gpu.idles==memory_reads+1);   /* the section's own idle proof, then the accessor's wait before every read */
+                assert(!gpu.submits && !gpu.blits && !gpu.swaps && !gpu.last_frames && !s->quarantined);   /* no packet at all */
+                screen_converted(&w,plane==1?1:5);
+            }
+            fill();
+            assert(!r128_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_BACK,&off) && !gpu.submits);
+            screen_converted(&off,5);
+            fill();w.flags=R3D_WINDOW_REPAINT;
+            assert(!r128_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&w) && !gpu.submits);
+            screen_converted(&w,1);
+            struct render3d_window whole={.x=0,.y=0,.count=1,.box={{0,0,PLANE_W,PLANE_H}}};
+            fill();busy_left=2;busy_polls=dirty_while_busy=memory_reads=0;
+            assert(!r128_mesa_drm_driver.present(client,&x555) && busy_polls==2 && !dirty_while_busy && !gpu.submits && !gpu.swaps);
+            assert(gpu.idles==memory_reads+1 && memory_reads>=480);   /* the section's idle proof, then the accessor's wait before every read */
+            screen_converted(&whole,1);
+            for(uint32_t y=0;y<PLANE_H;y+=11) for(uint32_t x=0;x<PLANE_W;x+=3) {
+                uint16_t v;memcpy(&v,gpu.vram+gpu.config.front+y*gpu.config.color_pitch+x*2,2);assert(v==pattern(x,y,1));   /* only read */
+            }
+        }
+        /* no box: the idle proof alone, nothing read */
+        fill();bad=w;bad.count=0;memory_reads=0;
+        assert(!r128_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&bad) && !gpu.submits && !memory_reads && gpu.idles==1);
+        /* an owner without the CPU accessor, or a desktop without a linear mapping: refused before any access, no quarantine */
+        int (*saved)(void *,uint32_t,void *,uint32_t,int)=o.transport.memory;o.transport.memory=NULL;fill();
+        assert(r128_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&w)==-95 && !gpu.idles && !s->quarantined);
+        o.transport.memory=saved;
+        struct fb_device unmapped=x555;unmapped.mapped=NULL;
+        assert(r128_mesa_drm_driver.present_window(client,&unmapped,CIUKI_DRM_FRONT,&w)==-95 && !gpu.idles && !s->quarantined);
+        /* an engine that never goes idle: the owner's fault (quarantine), the screen untouched */
+        fill();gpu.stuck=1;
+        assert(r128_mesa_drm_driver.present_window(client,&x555,CIUKI_DRM_FRONT,&w)==-5 && s->quarantined && !o.ready);
+        for(uint32_t i=0;i<SCREEN_W*SCREEN_H;i++) assert(pixel(i*2)==0xaaaau);
+        gpu.stuck=0;o.ready=1;s->quarantined=false;
+        /* the layouts equal: the BITBLT_MULTI path as before */
+        fill();
+        assert(!r128_mesa_drm_driver.present_window(client,&screen,CIUKI_DRM_FRONT,&w) && gpu.submits==1 && gpu.blits==2);
+        screen_is(&w,1);
+        printf("r128 window present on a 5:5:5 desktop (16 and 15 bpp): the owner waits for the engine (3 busy polls, screen "
+               "still untouched), then reads the plane through its bounded heap accessor and converts it to the scanout "
+               "(boxes of a window, off the left edge, the repaint, the whole present; 5:6:5 -> 5:5:5, every other pixel "
+               "untouched, plane unchanged), no packet submitted; without the accessor or a mapping refused untouched; an "
+               "engine that never idles quarantines with the screen untouched; a 5:6:5 desktop keeps the swap PASS\n");
+    }
 
     /* A transport failure during the copy is the owner's fault: the service quarantined. */
     fill();gpu.fail_submit=1;

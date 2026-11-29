@@ -738,6 +738,82 @@ static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *held
     return port_call(port, do_present, &p);
 }
 
+/* fx-gpuhist round 26 (lead decision 2): a frame the owner converts with the CPU instead of blitting by the device.
+ * vmw_port_frame_prep: the object's rows inside it (as do_present), then the grab of vmw_user_bo_synccpu_grab
+ * (vmwgfx_bo.c v6.1.100 l.544-577: ttm_bo_reserve, ttm_bo_wait(bo, true, nonblock), unreserve) without a writers'
+ * count, since the CPU only reads: idle for a CPU read, inside the port's containment (port_call), the wait bounded by
+ * the layer as every untimed wait. vmw_port_update: the CPU wrote the screen, so the device is told as the legacy
+ * display path's dirty callback does, one SVGA_CMD_UPDATE per rectangle (vmwgfx_ldu.c vmw_kms_ldu_do_bo_dirty,
+ * l.567-593), fenced and waited for like do_present. */
+struct frame_prep {
+    struct vmw_port *port; struct drm_file *file_priv; const struct vmw_port_present *pr; struct drm_gem_object *held;
+};
+static int do_frame_prep(void *a)
+{
+    struct frame_prep *p = a;
+    struct vmw_buffer_object *vbo = NULL;
+    int e = 0;
+    if (p->held) vbo = vmw_user_bo_ref(gem_to_vmw_bo(p->held));
+    else e = vmw_user_bo_lookup(p->file_priv, p->pr->handle, &vbo);
+    if (e) return e;
+    u64 last = (u64)p->pr->offset + (u64)p->pr->pitch * (p->pr->height - 1) + (u64)p->pr->width * p->pr->cpp;
+    if (last > vbo->base.base.size) e = -EINVAL;
+    if (!e) e = ttm_bo_reserve(&vbo->base, false, false, NULL);
+    if (!e) {
+        e = ttm_bo_wait(&vbo->base, false, false);
+        ttm_bo_unreserve(&vbo->base);
+    }
+    vmw_user_bo_unref(&vbo);
+    return e;
+}
+
+int vmw_port_frame_prep(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct vmw_port_present *pr)
+{
+    if (!file || !pr || !pr->width || !pr->height || (pr->cpp != 2 && pr->cpp != 4) ||
+        (u64)pr->pitch < (u64)pr->width * pr->cpp) return -EINVAL;
+    struct vmw_port *port = ciuki_vmw_port;
+    if (port && (port->lost || (port->dev && linuxdrm_quarantined(port->dev)))) return -EIO;
+    struct drm_file *file_priv = port_file(port, file);
+    if (!file_priv) return -EINVAL;
+    struct frame_prep p = { port, file_priv, pr, frame };
+    return port_call(port, do_frame_prep, &p);
+}
+
+struct update_args { struct vmw_port *port; const struct vmw_port_rect *rects; unsigned count; };
+static int do_update(void *a)
+{
+    struct update_args *u = a;
+    struct vmw_private *dev_priv = u->port->dev_priv;
+    struct vmw_fence_obj *fence = NULL;
+    struct { uint32_t header; SVGAFifoCmdUpdate body; } *cmd;
+    if (!dev_priv->fifo_mem && !(dev_priv->capabilities & SVGA_CAP_COMMAND_BUFFERS)) return -EOPNOTSUPP;
+    cmd = VMW_CMD_RESERVE(dev_priv, sizeof(*cmd) * u->count);
+    if (!cmd) return -ENOMEM;
+    memset(cmd, 0, sizeof(*cmd) * u->count);
+    for (unsigned i = 0; i < u->count; i++) {
+        cmd[i].header = SVGA_CMD_UPDATE;
+        cmd[i].body.x = (uint32_t)u->rects[i].dst_x;
+        cmd[i].body.y = (uint32_t)u->rects[i].dst_y;
+        cmd[i].body.width = u->rects[i].width;
+        cmd[i].body.height = u->rects[i].height;
+    }
+    vmw_cmd_commit(dev_priv, sizeof(*cmd) * u->count);
+    int e = vmw_execbuf_fence_commands(NULL, dev_priv, &fence, NULL);
+    if (!e && fence) e = vmw_fence_obj_wait(fence, false, false, VMW_FENCE_WAIT_TIMEOUT);
+    if (fence) vmw_fence_obj_unreference(&fence);
+    return e;
+}
+
+int vmw_port_update(struct vmw_port *port, const struct vmw_port_rect *rects, unsigned count)
+{
+    if (!port || !rects || !count || count > VMW_PORT_PRESENT_RECTS) return -EINVAL;
+    if (port->lost || (port->dev && linuxdrm_quarantined(port->dev))) return -EIO;
+    for (unsigned i = 0; i < count; i++)
+        if (!rects[i].width || !rects[i].height || rects[i].dst_x < 0 || rects[i].dst_y < 0) return -EINVAL;
+    struct update_args u = { port, rects, count };
+    return port_call(port, do_update, &u);
+}
+
 int vmw_port_present(struct linuxdrm_file *file, const struct vmw_port_present *pr)
 {
     if (!pr || pr->dst_x < 0 || pr->dst_y < 0) return -EINVAL;

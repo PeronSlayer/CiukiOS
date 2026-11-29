@@ -203,7 +203,10 @@ KMS_OWNER_KERNEL_IMPORTS = {"render3d_init", "render3d_device_lost", "render3d_c
                             # round 7 (D19 replaced): the 3D claim parked between requests
                             # (drivers/fbdev.c, mesa-drm-port.md L.8.1)
                             "fbdev_render3d_park", "fbdev_render3d_park_screen", "fbdev_render3d_resume",
-                            "fbdev_change_pending"}
+                            "fbdev_change_pending",
+                            # fx-gpuhist round 26 (lead decision 2): a frame of the other 16-bit layout is
+                            # converted by the CPU in the owner's copy (drm.h, adapter.h)
+                            "drm_frame_conversion", "linuxdrm_ciuki_convert_frame"}
 
 
 # fx-r300 round 6 (directive item 2): the one step left. Everything else the
@@ -273,6 +276,7 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "crit_begin", "crit_end", "crit_label", "display_driver_owner", "drm_close_excluded", "fbdev_render3d_enter",
     "fbdev_render3d_leave", "klog", "linuxdrm_ciuki_driver", "linuxdrm_ciuki_present_view",
     "linuxdrm_ciuki_present_view_end", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
+    "drm_frame_conversion", "drm_convert_copy",   # fx-gpuhist round 26: the converted copy (drm.h)
     "linuxdrm_kernel_init", "linuxdrm_kernel_owner_hooks", "mtrr_framebuffer_extend", "nv2d_3d_port",
     "nv2d_architecture", "nv2d_mesa_heap_release", "nv2d_mesa_restart", "nv2d_mesa_unlend", "nv2d_mesa_view",
     "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",

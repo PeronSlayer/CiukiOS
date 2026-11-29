@@ -45,7 +45,7 @@ def radeon_port():
 # family (the kernel folder): (test source, extra sources, extra flags[, prepare() -> more flags/objects])
 FAMILIES = {
     'mach64': ('tests/host/mach64_window_present_test.c',
-               [VIDEO + 'mach64/engine.c', VIDEO + 'drm/drm.c'], []),
+               [VIDEO + 'mach64/engine.c', VIDEO + 'drm/drm.c', 'tests/host/mach64_platform_stubs.c'], ['-Wno-unused-function']),
     'tdfx': ('tests/host/tdfx_window_present_test.c',
              [VIDEO + 'tdfx/mesa_owner.c', VIDEO + 'tdfx/mesa_drm.c', VIDEO + 'tdfx/mesa_transport.c', VIDEO + 'drm/drm.c'], []),
     'nv2d': ('tests/host/nouveau_window_present_test.c',

@@ -818,9 +818,23 @@ int uc3d_mesa_transfer(struct uc3d_device *d,const struct uc_mesa_config *c,unsi
  * via_context.c buffer_align). Round 25 (decision 3): at cpp 2 the copies use
  * the 16-bit engine mode (copy_rects depth: VIA_GEM_16bpp, Mesa via_ioctl.c
  * viaBlit case 16), the PITCH fields unchanged (bytes / 8). */
+/* fx-gpuhist round 26 (lead decision 2): UniChrome has no conversion path because no 5:5:5 desktop reaches it. The
+ * client renders R5G6B5 only (Mesa 7.11.2 unichrome via_screen.c viaFillInModes builds its 16-bit visuals from
+ * GL_UNSIGNED_SHORT_5_6_5 with HC_HDBFM_RGB565, via_ioctl.c) and the owner qualifies a 16 bpp desktop only as R5G6B5
+ * (uc3d_framebuffer_format, which every qualified() call re-checks on the engine's own screen, the one drm.c passes
+ * here); openchrome 0.6.0 does drive a depth-15 screen (via_driver.c:1589 palette case 15, DRM_FORMAT_XRGB1555 at
+ * :751) but that is the DDX's 2D screen, not a 3D visual. The VIA 2D engine's blit (VIA_GEM_16bpp, via_ioctl.c viaBlit)
+ * copies pixels without conversion, so a screen of the other layout would show an unconverted frame: it is refused
+ * here, before any access, as the same refusal the qualification states (round 25 decisions 3 and 7; not lifted). */
+static bool layout_held(const struct fb_device *fb)
+{
+    return fb->bpp!=16 || (fb->red_size==5 && fb->red_pos==11 && fb->green_size==6 && fb->green_pos==5 &&
+                           fb->blue_size==5 && fb->blue_pos==0);
+}
 static int present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb,
     uint32_t source,const uint32_t (*rect)[6],unsigned count)
 {
+    if(!layout_held(fb)) return -EACCES;
     if(count>R3D_WINDOW_BOXES || (count && !rect)) return -EINVAL;
     if((fb->pitch&7u) || fb->pitch>0xfff8u || (c->color_pitch&7u) || fb->width>2048u || fb->height>2048u) return -EOPNOTSUPP;
     for(unsigned i=0;i<count;i++) {

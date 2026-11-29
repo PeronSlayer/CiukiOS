@@ -504,6 +504,16 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
     CHECK(own.svc);
     const struct render3d_host host = {.alloc = h_alloc, .free = h_free};
     CHECK(!backend->attach(own.svc, &host, own.fb.generation) && own.owner);
+    /* fx-gpuhist round 26 (lead decision 2): no conversion hook, because no desktop of this owner has the other 16-bit
+     * layout (intel_mode_valid admits only R5G6B5 at 16 bpp); the adapter then refuses such a window present. */
+    {
+        struct fb_device d555 = own.fb;
+        d555.bpp = 16; d555.red_size = 5; d555.green_size = 5; d555.blue_size = 5; d555.red_pos = 10; d555.green_pos = 5;
+        d555.pitch = 1024; d555.size = 1024u * 128u;
+        CHECK(!intel_mode_valid(&d555) && !own.owner->present_window_convert && own.owner->present_window_bo);
+        d555.green_size = 6; d555.red_pos = 11;
+        CHECK(intel_mode_valid(&d555));                          /* 5:6:5: the layout of the Gallium i915 client */
+    }
     struct ciuki_w32_render3d_args oa = {.kind = CIUKI_DRM_OPEN, .format = 32, .levels = 24, .width = 256, .height = 128};
     CHECK(!own.owner->layout(own.owner->ctx, own.svc, &oa, &own.info));
     CHECK(own.info.driver == 14u && own.info.chipset == s->pci);   /* CG_FAMILY_I915: the Gallium i915 client */

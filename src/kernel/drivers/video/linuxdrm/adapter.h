@@ -168,6 +168,22 @@ struct linuxdrm_ciuki_owner {
     int (*present_window_bo)(void *ctx, struct linuxdrm_file *, struct drm_gem_object *frame,
                              const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
                              const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count);
+    /* fx-gpuhist round 26 (appended, optional; lead decision 2): the same
+     * present when the window's 16-bit layout is not the screen's
+     * (drm_frame_conversion(fb, false) != DRM_CONVERT_NONE: `mode`, a
+     * DRM_CONVERT_* value, 5:6:5 frames on a 5:5:5 desktop or the reverse).
+     * The adapter calls it instead of present_window_bo: the owner makes
+     * the frame idle for the CPU with its port's own wait, then converts
+     * with the CPU from the frame's view into the screen (drm.h
+     * drm_convert_copy, through linuxdrm_ciuki_convert_frame), so no
+     * unconverted pixel reaches the screen and the screen is never read.
+     * Same arguments, answers and rectangles as present_window_bo. An owner
+     * without it refuses such a window present with -EOPNOTSUPP. The
+     * owner's own present_bo does the same for the lease's frame. */
+    int (*present_window_convert)(void *ctx, struct linuxdrm_file *, struct drm_gem_object *frame,
+                                  const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                  const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count,
+                                  unsigned mode);
 };
 
 CKM_EXPORT extern const struct drm_driver linuxdrm_ciuki_driver;
@@ -218,4 +234,15 @@ void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *);
  * linuxdrm_ciuki_present_view_end. Only inside the present_bo hook. */
 CKM_EXPORT int linuxdrm_ciuki_present_view(struct linuxdrm_file *, const struct ciuki_drm_present *, struct linuxdrm_bo_view *);
 CKM_EXPORT void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+/* fx-gpuhist round 26 (lead decision 2): the CPU convert-copy of a frame whose 16-bit layout is not the screen's
+ * (an owner's present_bo or present_window_convert, after its port's own wait for the object to be idle and with
+ * the screen's writer handed over). `frame` is the held object, or NULL to resolve record->handle. rect[i] =
+ * {source x, y in the record's plane, destination x, y on the screen, width, height} as drm_window_rects,
+ * count <= R3D_WINDOW_BOXES; every row of the record must lie inside the object (-EINVAL), -ENOENT for an unknown
+ * handle, -EOPNOTSUPP when the object has no CPU view (the module provides no vmap) or the screen no linear
+ * mapping; drm_convert_copy's contract otherwise (checks every rectangle, reads the frame once, writes the screen
+ * once, never reads it). Only inside a present hook. */
+CKM_EXPORT int linuxdrm_ciuki_convert_frame(struct linuxdrm_file *, struct drm_gem_object *frame,
+                                            const struct ciuki_drm_present *record, const struct fb_device *fb,
+                                            const uint32_t (*rect)[6], unsigned count, unsigned mode);
 #endif

@@ -26,6 +26,10 @@ static struct chip *chip;
 static unsigned submits, losses;
 static struct tdfx_fifo_stats stats;
 static unsigned cpp = 2;
+/* fx-gpuhist round 26: a conversion must read the planes only after an idle proof (a FIFO submission) of its own. */
+static int expect_proof, proof_seen;
+static unsigned reads;
+static int expect_converted;
 /* The Linux tdfx id table decides admission on the target (mesa_linux.c); the
  * model admits the 3dfx ids the test uses. */
 bool tdfx_linux_device(uint16_t vendor, uint16_t device) { return vendor == 0x121a && (device == 5 || device == 9); }
@@ -34,11 +38,14 @@ static int owner_submit(void *ctx, const struct tdfx_mesa_config *c, const uint3
 {
     (void)ctx;
     submits++;
+    proof_seen = 1;
     return tdfx_fifo_submit(&chip_io, c, w, n, &stats);
 }
 static int owner_memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     (void)ctx;
+    assert(write || !expect_proof || proof_seen);
+    if (!write) reads++;
     if (write) memcpy(chip->vram + at, data, bytes);
     else memcpy(data, chip->vram + at, bytes);
     return 0;
@@ -83,8 +90,11 @@ static void screen_check(const struct render3d_window *w, uint32_t salt)
     uint32_t mask = cpp == 2 ? 0xffffu : 0xffffffffu;
     for (uint32_t y = 0; y < SCREEN_H; y++)
         for (uint32_t x = 0; x < SCREEN_W; x++)
-            assert(pixel((y * SCREEN_W + x) * cpp) ==
-                   (inside(w, x, y) ? pattern(x - (uint32_t)w->x, y - (uint32_t)w->y, salt) : (BACKGROUND & mask)));
+        {
+            uint32_t source = pattern(x - (uint32_t)w->x, y - (uint32_t)w->y, salt);
+            if (expect_converted) source = drm_pixel_0565_to_1555((uint16_t)source);
+            assert(pixel((y * SCREEN_W + x) * cpp) == (inside(w, x, y) ? source : (BACKGROUND & mask)));
+        }
 }
 struct session {
     struct render3d_service service;
@@ -201,7 +211,63 @@ int main(void)
         for (uint32_t x = 0; x < SCREEN_W; x++)
             assert(pixel((y * SCREEN_W + x) * 4u) == (x < PLANE_W && y < PLANE_H ? pattern(x, y, 1) : BACKGROUND));
     session_close(&s);
-    chip_free(chip);
     printf("tdfx full-screen present: one blit of the whole front buffer to the top left (unchanged) PASS\n");
+
+    /* fx-gpuhist round 26 (lead decision 2): Voodoo3 16 bpp client (RGB565) on an X1R5G5B5 desktop. The 2D blit cannot
+     * convert: no blit; the engine is drained first (one idle-proof submission, the model asserts it precedes every
+     * read), the linear front buffer or Glide's tiled back buffer is read by the CPU and the desktop holds
+     * drm_pixel_0565_to_1555 of the source inside the boxes, the old pixels outside, the desktop never read. */
+    session_open(&s, 5, 16);
+    unsigned subs;
+    screen.bpp = 16; screen.pitch = SCREEN_W * 2; screen.size = SCREEN_W * SCREEN_H * 2;   /* earlier cases left it at 32 */
+    struct fb_device d555 = screen;
+    d555.red_size = 5; d555.red_pos = 10; d555.green_size = 5; d555.green_pos = 5; d555.blue_size = 5; d555.blue_pos = 0;
+    d555.mapped = chip->vram;
+    expect_converted = 1; expect_proof = 1;
+    struct { const struct render3d_window *w; uint32_t plane, salt; } cases[] = {
+        {&w, CIUKI_DRM_FRONT, 1}, {&w, CIUKI_DRM_BACK, 5}, {&left, CIUKI_DRM_FRONT, 1}, {&left, CIUKI_DRM_BACK, 5}};
+    struct render3d_window odd = {.x = 101, .y = 51, .count = 3, .box = {{101, 51, 220, 300}, {221, 100, 641, 101}, {330, 301, 739, 530}}};
+    for (unsigned i = 0; i < 5; i++) {
+        const struct render3d_window *cw = i < 4 ? cases[i].w : &odd;
+        uint32_t plane = i < 4 ? cases[i].plane : CIUKI_DRM_BACK, salt = i < 4 ? cases[i].salt : 5;
+        screen_fill(); proof_seen = 0; reads = 0;
+        blits = (unsigned)chip->blits; subs = (unsigned)submits;
+        assert(!tdfx_mesa_drm_driver.present_window(s.client, &d555, plane, cw));
+        assert(chip->blits == blits && submits == subs + 1 && reads > 0 && !losses && owner.ready);
+        screen_check(cw, salt);
+    }
+    /* the full-screen present: the whole front buffer converted to the top left */
+    screen_fill(); proof_seen = 0;
+    struct fb_device d555_desktop = d555; d555_desktop.width = PLANE_W; d555_desktop.height = PLANE_H;
+    blits = (unsigned)chip->blits; subs = (unsigned)submits;
+    assert(!tdfx_mesa_drm_driver.present(s.client, &d555_desktop) && chip->blits == blits && submits == subs + 1);
+    struct render3d_window whole555 = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
+    screen_check(&whole555, 1);
+    /* refusals touch nothing: a box past the window (before the FIFO), no linear scanout mapping (after the read) */
+    screen_fill(); proof_seen = 0; subs = (unsigned)submits;
+    struct render3d_window bad555 = w; bad555.box[1].x2 = 741;
+    assert(tdfx_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &bad555) == -22 && submits == subs);
+    struct fb_device unmapped = d555; unmapped.mapped = NULL;
+    assert(tdfx_mesa_drm_driver.present_window(s.client, &unmapped, CIUKI_DRM_FRONT, &w) == -95 && !losses && owner.ready);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H * 2; i++) assert(chip->vram[i] == 0xaa);
+    /* no box: the idle proof alone, nothing read */
+    reads = 0; bad555 = w; bad555.count = 0;
+    assert(!tdfx_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &bad555) && reads == 0);
+    /* an R5G6B5 desktop is still the engine's blit */
+    expect_converted = 0; expect_proof = 0; blits = (unsigned)chip->blits;
+    assert(!tdfx_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) && chip->blits == blits + 2);
+    screen_check(&w, 1);
+    /* a stalled engine: the idle proof fails, the owner's fault, nothing is read or written */
+    expect_converted = 1; expect_proof = 1; reads = 0; screen_fill(); chip->stall = 1;
+    assert(tdfx_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &w) == -110 && reads == 0);
+    assert(losses == 1 && !owner.ready && s.service.quarantined);
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H * 2; i++) assert(chip->vram[i] == 0xaa);
+    expect_proof = 0; expect_converted = 0;
+    session_close(&s);
+    chip_free(chip);
+    chip = NULL;
+    printf("tdfx window present: X1R5G5B5 desktop: front and tiled back buffers, boxes at odd offsets, a window off the edge "
+           "and the full-screen present are drained then read by the CPU and hold drm_pixel_0565_to_1555 of the source "
+           "(no blit, one idle-proof submission each, the desktop never read); refusals and a stalled engine write nothing PASS\n");
     return 0;
 }

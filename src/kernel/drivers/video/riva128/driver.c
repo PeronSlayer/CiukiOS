@@ -45,6 +45,7 @@
 #include "../../../fs/vfs_table_pages.h"
 
 #include "../render3d.h"
+#include "../drm/drm.h"   /* fx-gpuhist round 26: drm_convert_copy */
 #include "nv3_3d_drm.h"
 /* fx-gpuhist round 16: the Utah-GLX NV03 client reaches the 3D session through the
  * CiukiOS DRM transport (nv3_3d_drm.c: backend, drm_driver, client authentication by the
@@ -446,6 +447,38 @@ int riva128_3d_present_window(unsigned process,unsigned generation,const int32_t
 {
     if (gl3d_state()!=NV3_3D_OPEN || engine.quarantined || !engine.active) return gl3d_state()==NV3_3D_OPEN ? -EIO : -ESTALE;
     return nv3_3d_owner_present_window(gl3d_rec,process,generation,boxes,count,origin_x,origin_y);
+}
+/* fx-gpuhist round 26 (lead decision 2): the window's x1r5g5b5 back plane on a r5g6b5 desktop (mode:
+ * DRM_CONVERT_1555_TO_0565; the reverse when the frame is read as 5:6:5): in place of the engine's blit per box
+ * (riva128_3d_present_window) the engine is proved idle (gl3d_idle: engine.ops.sync, the same barrier as the
+ * client's glFinish and every stream's end) and the CPU reads the back plane once through the kernel's own view of
+ * the leased VRAM (gl3d_view, as riva128_3d_transfer) while drm_convert_copy writes the screen once, never
+ * reading it. rect = {box - origin, box} as the engine's blit source and destination. Inside a section; errors as
+ * riva128_3d_present_window's (the idle proof failing is the engine's quarantine, -EIO). */
+int riva128_3d_present_convert(unsigned process,unsigned generation,const int32_t (*boxes)[4],unsigned count,
+                               int32_t origin_x,int32_t origin_y,const struct fb_device *fb,unsigned mode)
+{
+    const struct nv3_3d_layout *l;
+    uint32_t rect[GPUHIST_CLIP_BOXES][6];
+    int e;
+    if (gl3d_state()!=NV3_3D_OPEN || !gl3d_view) return gl3d_state()==NV3_3D_OPEN ? -EIO : -ESTALE;
+    if (engine.quarantined || !engine.active || gl3d_rec->quarantined) return -EIO;
+    if (process!=gl3d_rec->client || generation!=gl3d_rec->generation) return -EPERM;
+    if ((count && !boxes) || count>GPUHIST_CLIP_BOXES) return -EINVAL;
+    if (!count) return 0;   /* nothing visible: nothing to copy */
+    l=&gl3d_rec->layout;
+    if ((l->bpp!=15 && l->bpp!=16) || l->back>l->usable_bytes || l->pitch*l->height>l->usable_bytes-l->back) return -EIO;
+    for (unsigned i=0;i<count;i++) {
+        int64_t sx=(int64_t)boxes[i][0]-origin_x, sy=(int64_t)boxes[i][1]-origin_y;
+        if (boxes[i][0]<0 || boxes[i][1]<0 || boxes[i][2]<=boxes[i][0] || boxes[i][3]<=boxes[i][1] ||
+            (uint32_t)boxes[i][2]>l->width || (uint32_t)boxes[i][3]>l->height || sx<0 || sy<0 ||
+            sx+(boxes[i][2]-boxes[i][0])>(int64_t)l->width || sy+(boxes[i][3]-boxes[i][1])>(int64_t)l->height) return -EINVAL;
+        rect[i][0]=(uint32_t)sx; rect[i][1]=(uint32_t)sy; rect[i][2]=(uint32_t)boxes[i][0]; rect[i][3]=(uint32_t)boxes[i][1];
+        rect[i][4]=(uint32_t)(boxes[i][2]-boxes[i][0]); rect[i][5]=(uint32_t)(boxes[i][3]-boxes[i][1]);
+    }
+    e=gl3d_idle(0);
+    if (e) { quarantine("convert_idle_failed"); return -EIO; }
+    return drm_convert_copy(fb,gl3d_view+l->back,l->pitch,(uint64_t)l->pitch*l->height,(const uint32_t (*)[6])rect,count,mode);
 }
 int riva128_3d_handback2d(unsigned process,unsigned generation)
 {

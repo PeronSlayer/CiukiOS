@@ -13,6 +13,7 @@
 #include "../render3d.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
+#include "../drm/drm.h"   /* round 26: drm_frame_conversion */
 #include "../radeon_kms/owner.h"
 #include "engine.h"
 #include "kms_owner.h"
@@ -439,6 +440,33 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
     return 0;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): a frame whose 16-bit layout is not the screen's is converted by the CPU
+ * instead of copied by present_bo's platform rows. Sequence as the copy's: the retained CP released, the module's
+ * admission and bounded writers' wait for the object (radeon_kms_frame_prep: the CPU may now read it), then inside
+ * radeon2d's presenter section (h_enter, the engine idle: the CPU is the scanout's only writer) the object's kernel
+ * view is read once and the screen written once (linuxdrm_ciuki_convert_frame -> drm_convert_copy). The scanout is
+ * never read. Residual: the frame is read by the CPU from VRAM when it is a VRAM object. */
+static int convert_frame(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct ciuki_drm_present *record,
+                         const uint32_t (*rect)[6], unsigned count, unsigned mode)
+{
+    struct radeon_engine *en = g.host.engine;
+    if (!en) return -ENODEV;
+    int e = radeon_kms_owner_release();
+    if (!e) {
+        const struct radeon_kms_present plane = { record->handle, record->offset, record->pitch, record->width,
+                                                  record->height, record->cpp };
+        e = radeon_kms_frame_prep(file, frame, &plane);
+    }
+    if (!e) e = h_enter(NULL);
+    if (!e) {
+        e = radeon_engine_idle(en);
+        if (!e) e = linuxdrm_ciuki_convert_frame(file, frame, record, &en->fb, rect, count, mode);
+        h_leave(NULL);
+    }
+    if (e) g.present_failures++;
+    return e;
+}
+
 /* Round 7: the CPU fallback of PRESENT (adapter.h present_bo). The CPU
  * writes the scanout and radeon2d's engine must be proved idle: a CP the
  * owner retained is released first (fences drained, the CP stopped). */
@@ -447,6 +475,16 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
 {
     (void)ctx; (void)lease;
     if (!g.loaded || g.lost) return -ENODEV;
+    {   /* fx-gpuhist round 26: a lease whose layout is not the screen's converts (convert_frame) */
+        const struct radeon_engine *en = g.host.engine;
+        unsigned mode = en ? drm_frame_conversion(&en->fb, false) : 0;
+        if (mode) {
+            if (!record->width || !record->height || record->cpp * 8u != en->fb.bpp) return -EINVAL;
+            const uint32_t whole[1][6] = { { 0, 0, 0, 0, record->width < en->fb.width ? record->width : en->fb.width,
+                                             record->height < en->fb.height ? record->height : en->fb.height } };
+            return convert_frame(file, NULL, record, whole, 1, mode);
+        }
+    }
     int e = radeon_kms_owner_release();
     if (!e) {
         const struct radeon_kms_present req = { record->handle, record->offset, record->pitch, record->width,
@@ -490,6 +528,25 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_g
     }
     if (e) g.present_failures++;
     else g.window_presents++;
+    return e;
+}
+
+static int present_window_convert(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                                  const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                  const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count,
+                                  unsigned mode)
+{
+    (void)ctx;
+    const struct radeon_engine *en = g.host.engine;
+    if (!g.loaded || g.lost || !en) return -ENODEV;
+    if (!screen || screen->width != en->fb.width || screen->height != en->fb.height || screen->bpp != en->fb.bpp ||
+        screen->generation != en->fb.generation || record->cpp * 8u != en->fb.bpp) return -EACCES;
+    if (!frame || record->width > lease->width || record->height > lease->height || count > RADEON_KMS_PRESENT_RECTS ||
+        mode != drm_frame_conversion(screen, false))
+        return -EINVAL;
+    if (!count) return 0;
+    int e = convert_frame(file, frame, record, rect, count, mode);
+    if (!e) g.window_presents++;
     return e;
 }
 
@@ -537,7 +594,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
      * poll releases a parked claim. */
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
                                              .present_bo = present_bo, .poll = owner_poll,
-                                             .present_window_bo = present_window_bo };   /* fx-gpuhist round 24 */
+                                             .present_window_bo = present_window_bo,   /* fx-gpuhist round 24 */
+                                             .present_window_convert = present_window_convert };   /* round 26 */
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;

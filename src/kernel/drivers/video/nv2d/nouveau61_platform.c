@@ -1103,8 +1103,13 @@ static int reach_frame(struct linuxdrm_file *file, struct drm_gem_object *frame,
     return e;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): `mode` is the DRM_CONVERT_* of a frame whose 16-bit layout is not the
+ * screen's (drm.h drm_frame_conversion; 0: the copy below, unchanged). The writers' wait and the CPU access rule
+ * (reach_*) already ran, nouveau's own idle proof for a CPU read (nouveau_gem_ioctl_cpu_prep, nouveau_gem.c
+ * v6.1.100 l.949-979); the CPU then reads the frame's view once and drm_convert_copy writes the screen once,
+ * never reading it. */
 static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct ciuki_drm_present *r,
-                         uint32_t generation, const uint32_t (*rect)[6], unsigned count)
+                         uint32_t generation, const uint32_t (*rect)[6], unsigned count, unsigned mode)
 {
     const struct fb_device *fb = &nv.view.fb;
     for (unsigned i = 0; i < count; i++)
@@ -1121,7 +1126,11 @@ static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *fram
         return e;
     }
     e = fbdev_render3d_enter(generation);
-    if (!e) {
+    if (!e && mode) {
+        e = drm_convert_copy(fb, (const volatile uint8_t *)view.pixels + r->offset, r->pitch, view.bytes - r->offset, rect,
+                             count, mode);
+        fbdev_render3d_leave();
+    } else if (!e) {
         const uint8_t *src = (const uint8_t *)view.pixels + r->offset;
         for (unsigned i = 0; i < count; i++) {
             size_t bytes = (size_t)rect[i][4] * r->cpp;
@@ -1151,7 +1160,7 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         return -EINVAL;
     const uint32_t whole[1][6] = { { 0, 0, 0, 0, r->width < fb->width ? r->width : fb->width,
                                      r->height < fb->height ? r->height : fb->height } };
-    return present_rects(file, NULL, r, lease->generation, whole, 1);
+    return present_rects(file, NULL, r, lease->generation, whole, 1, drm_frame_conversion(fb, false));
 }
 
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
@@ -1176,7 +1185,28 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_g
         return -EINVAL;
     if (!frame) return -EINVAL;
     if (!count) return 0;
-    return present_rects(file, frame, r, lease->generation, rect, count);
+    return present_rects(file, frame, r, lease->generation, rect, count, 0);
+}
+
+/* fx-gpuhist round 26 (lead decision 2): the window's R5G6B5 frame on a 5:5:5 desktop (or the reverse): the same
+ * wait, pin and kernel view, then the conversion instead of the row copy (present_rects). */
+static int present_window_convert(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                                  const struct ciuki_drm_present *r, const struct ciuki_drm_info *lease,
+                                  const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count,
+                                  unsigned mode)
+{
+    (void)ctx;
+    if (mode != drm_frame_conversion(screen, false)) return -EINVAL;
+    const struct fb_device *fb = &nv.view.fb;
+    if (!nv.loaded || nv.lost || !nv.port || !fb->mapped || fb->windowed || fb->generation != lease->generation)
+        return -ENODEV;
+    if (!screen || screen->generation != fb->generation || screen->width != fb->width || screen->height != fb->height ||
+        screen->bpp != fb->bpp || r->cpp * 8u != fb->bpp) return -EACCES;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > R3D_WINDOW_BOXES)
+        return -EINVAL;
+    if (!frame) return -EINVAL;
+    if (!count) return 0;
+    return present_rects(file, frame, r, lease->generation, rect, count, mode);
 }
 
 static bool qualified(void *dev, uint32_t generation) { (void)dev; return r3_qualified(generation); }
@@ -1208,7 +1238,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     render3d_init(s, host, generation, backend(), &nv, (struct render3d_extent){0, 0});
     nv.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = nv61_device(nv.port), .ctx = NULL,
                                               .layout = lease_layout, .present_bo = present_bo,
-                                              .present_window_bo = present_window_bo };   /* fx-gpuhist round 24 */
+                                              .present_window_bo = present_window_bo,   /* fx-gpuhist round 24 */
+                                              .present_window_convert = present_window_convert };   /* round 26 */
     /* The clients' MAP/UNMAP of the module's buffer objects (libdrm
      * nouveau_bo_map: drm_mmap of the GEM fake offset) as device areas of
      * the calling process (linuxdrm/kernel.c, lead decision D2 as amended):

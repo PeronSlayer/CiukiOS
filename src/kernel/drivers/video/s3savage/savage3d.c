@@ -1477,15 +1477,23 @@ static int sampled_guards(struct savage3d_device *d,const struct render3d_resour
 /* The lease and format proof of a presentation: the framebuffer of the
  * device generation this owner was qualified for, the engine's own scanout,
  * the client's pixel format, and a source inside the private heap. */
-static int scanout_valid(const struct savage3d_device *d,const struct render3d_resource *source,
-                         const struct fb_device *fb)
+/* fx-gpuhist round 26: the geometry, lease and generation part of the proof; the pixel layout is the other part. */
+static int scanout_geometry(const struct savage3d_device *d,const struct render3d_resource *source,
+                            const struct fb_device *fb)
 {
     unsigned bytes=pixel_bytes(source);
     if (!d || d->lost || !fb || !fb->present || fb->generation!=d->generation ||
         source->width>fb->width || source->height>fb->height || fb->bpp!=bytes*8 ||
         fb->pitch%bytes || fb->pitch/bytes>65535 || fb->pitch<fb->width*bytes ||
         (uint64_t)fb->pitch*fb->height>fb->size || fb->size>d->heap.first ||
-        !d->engine->fb || fb->phys!=d->engine->fb->phys || !extent(d,source) ||
+        !d->engine->fb || fb->phys!=d->engine->fb->phys || !extent(d,source)) return -EOPNOTSUPP;
+    return 0;
+}
+static int scanout_valid(const struct savage3d_device *d,const struct render3d_resource *source,
+                         const struct fb_device *fb)
+{
+    unsigned bytes=pixel_bytes(source);
+    if (scanout_geometry(d,source,fb) ||
         fb->green_size!=(bytes==2 ? 6 : 8) || fb->green_pos!=(bytes==2 ? 5 : 8) ||
         fb->red_size!=(bytes==2 ? 5 : 8) || fb->red_pos!=(bytes==2 ? 11 : 16) ||
         fb->blue_size!=(bytes==2 ? 5 : 8) || fb->blue_pos) return -EOPNOTSUPP;
@@ -3206,6 +3214,67 @@ static int present_guards(struct savage3d_device *d,const struct mesa_drm_config
  * (savage3d_mesa_sync). With the present_overlap switch off
  * (display3d.cfg, the default) or without the retained ring (no
  * park/resume hooks) the synchronous sequence of before runs unchanged. */
+/* fx-gpuhist round 26 (lead decision 2): a 16-bit frame whose layout is not the desktop's (the owner computes the
+ * conversion, drm.h drm_frame_conversion) is read by the CPU and handed, one row piece at a time, to `sink`, which
+ * writes it converted onto the screen (the owner's sink is drm_convert_copy); the 2D engine's rectangle copy is not
+ * issued, so no unconverted pixel reaches the screen. The CPU view of the plane is the one the CPU transfers use,
+ * savage3d_mesa_transfer: linear pixel rows through the tiled aperture, with that call's own barrier (the ring is
+ * drained and the shared 2D state given back, savage3d_mesa_sync, the previous presentation's copy included) before
+ * the first read, the Savage counterpart of the X server's sync before CPU access (xorg-server exa/exa.c
+ * ExaDoPrepareAccess -> exaWaitSync; xf86-video-savage 2.3.9 savage_exa.c SavageEXASync, its WaitMarker). The lease, the boxes
+ * and the plane's guards are proven first, as for the engine copy (mesa_present_from); an error of the barrier, a
+ * guard or a read is that call's own containment, and -EOPNOTSUPP/-EINVAL from the proofs touch nothing. The
+ * rectangles are the engine copy's (a window's boxes at the window's origin; the lease's whole plane centred, with the
+ * border cleared to black, which is layout independent). The copy completes before this returns, so
+ * R3D_WINDOW_ASYNC reports 0 (nothing queued). A piece is at most 1024 pixels (savage3d_mesa_transfer reads each
+ * pixel with one uncached 16-bit access: the source plane is read once by the CPU, the screen never). */
+#define SAVAGE_CPU_PIECE 1024u
+static int mesa_present_cpu(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                            uint32_t source,const struct render3d_window *w,const struct render3d_resource *r,
+                            savage3d_cpu_sink sink,void *ctx)
+{
+    int e=scanout_geometry(d,r,fb); if(e) return e;
+    if(!fb->mapped || fb->windowed || c->color_bits!=16) return -EOPNOTSUPP;
+    if(w && !window_boxes_valid(w,r,fb)) return -EINVAL;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count=0;
+    unsigned ox=(fb->width-r->width)/2,oy=(fb->height-r->height)/2;
+    if(w) for(unsigned i=0;i<w->count;i++) {
+        uint32_t x=(uint32_t)w->box[i].x1,y=(uint32_t)w->box[i].y1;
+        rect[count][0]=x-(uint32_t)w->x; rect[count][1]=y-(uint32_t)w->y; rect[count][2]=x; rect[count][3]=y;
+        rect[count][4]=(uint32_t)(w->box[i].x2-w->box[i].x1); rect[count][5]=(uint32_t)(w->box[i].y2-w->box[i].y1);
+        count++;
+    } else {
+        rect[0][0]=rect[0][1]=0; rect[0][2]=ox; rect[0][3]=oy; rect[0][4]=r->width; rect[0][5]=r->height; count=1;
+    }
+    /* the barrier, then the plane guards at that proven moment (the synchronous path's order) */
+    e=savage3d_mesa_sync(d); if(e) return e;
+    e=enter(d); if(e) return e;
+    e=mesa_guards(d,c,false,false,256);
+    leave(d); if(e) return e;
+    if(!w && (ox || oy || fb->width!=r->width || fb->height!=r->height)) {
+        /* the border the engine path fills with 0x4bcc8c00 colour 0 (black is the same in both layouts) */
+        for(unsigned y=0;y<fb->height;y++) {
+            volatile uint16_t *row=(volatile uint16_t *)(void *)(fb->mapped+(size_t)y*fb->pitch);
+            for(unsigned x=0;x<fb->width;x++)
+                if(y<oy || y>=oy+r->height || x<ox || x>=ox+r->width) row[x]=0;
+        }
+    }
+    unsigned region=source==c->back ? CIUKI_DRM_BACK : CIUKI_DRM_FRONT;
+    uint32_t row_bytes=c->width*2u;
+    uint16_t piece[SAVAGE_CPU_PIECE];
+    for(unsigned i=0;!e && i<count;i++)
+        for(uint32_t j=0;!e && j<rect[i][5];j++)
+            for(uint32_t done=0;!e && done<rect[i][4];) {
+                uint32_t n=rect[i][4]-done<SAVAGE_CPU_PIECE ? rect[i][4]-done : SAVAGE_CPU_PIECE;
+                uint32_t first=(rect[i][1]+j)*row_bytes+(rect[i][0]+done)*2u;
+                e=savage3d_mesa_transfer(d,c,region,first,piece,n*2u,false);
+                const uint32_t one[6]={0,0,rect[i][2]+done,rect[i][3]+j,n,1};
+                if(!e) e=sink(ctx,piece,n*2u,one);
+                done+=n;
+            }
+    return e;
+}
 /* `source` is the heap base of the colour plane to show: the private front
  * for the ordinary presentation, either drawable plane for the round-5
  * plane presentation (savage3d_mesa_present_plane). Both planes have the
@@ -3350,6 +3419,22 @@ int savage3d_mesa_present_plane(struct savage3d_device *d,const struct mesa_drm_
     return c ? mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front,0) : -EOPNOTSUPP;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): the CPU copy of mesa_present_cpu for PRESENT (plane FRONT, no window),
+ * PRESENT_PLANE (either plane) and PRESENT_WINDOW (w, its boxes). A window with no box is the desktop's finish and
+ * is not a copy: it stays with savage3d_mesa_present_window. */
+int savage3d_mesa_present_cpu(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                              uint32_t plane,const struct render3d_window *w,savage3d_cpu_sink sink,void *ctx)
+{
+    if(!c || !sink || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) || (w && (!w->count || w->count>R3D_WINDOW_BOXES)))
+        return -EINVAL;
+    if(!d || !mesa_qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    uint32_t source=plane==CIUKI_DRM_BACK ? c->back : c->front;
+    struct render3d_resource r={.kind=R3D_COLOR565,.format=R3D_RGB565,
+        .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
+        .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
+        .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
+    return mesa_present_cpu(d,c,fb,source,w,&r,sink,ctx);
+}
 /* fx-q3mesa2: `step` is 4 for the complete pages (open, close) and 256 for
  * the per-frame sample, the same 16 words per page as guards_sample: an
  * engine overrun of a span is still caught on the frame it happens without

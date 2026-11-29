@@ -26,6 +26,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "drm.h"   /* Linux v3.3 include/drm: struct drm_gem_open/close */
 #include "sdk/mesa/drivers/nouveau/wire.h"
+#include "src/kernel/drivers/video/nv2d/mesa/nv_mesa.h"
 
 #define SCREEN_W 1024u
 #define SCREEN_H 768u
@@ -112,6 +113,8 @@ static void plane_fill(void *client, uint32_t name, uint32_t salt)
     assert(!wire(client, CM_NOUVEAU_GEM_CLOSE, &cl, sizeof(cl)));
 }
 static const uint32_t BACKGROUND = 0xaaaaaaaau;
+/* fx-gpuhist round 26: 1 = the 5:5:5 desktop, the inside holds the converted source (drm_pixel_0565_to_1555). */
+static int expect_converted;
 static void screen_fill(void) { memset(gpu.vram, 0xaa, SCREEN_W * SCREEN_H * cpp); }
 static int inside(const struct render3d_window *w, uint32_t x, uint32_t y)
 {
@@ -127,7 +130,9 @@ static void screen_check(const struct render3d_window *w, uint32_t salt)
         for (uint32_t x = 0; x < SCREEN_W; x++) {
             uint32_t v = 0;
             memcpy(&v, gpu.vram + y * SCREEN_W * cpp + x * cpp, cpp);
-            assert(v == (inside(w, x, y) ? pattern(x - (uint32_t)w->x, y - (uint32_t)w->y, salt) : (BACKGROUND & mask)));
+            uint32_t source = pattern(x - (uint32_t)w->x, y - (uint32_t)w->y, salt);
+            if (expect_converted) source = drm_pixel_0565_to_1555((uint16_t)source);
+            assert(v == (inside(w, x, y) ? source : (BACKGROUND & mask)));
         }
 }
 struct session { struct render3d_service service; struct render3d_backend backend; void *client; };
@@ -235,7 +240,8 @@ int main(void)
     screen.bpp = 16; screen.pitch = SCREEN_W * 2; screen.size = SCREEN_W * SCREEN_H * 2;
     blits = gpu.blits;
     /* An X1R5G5B5 desktop (the 2D owner admits it) cannot take the client's R5G6B5 buffer: refused. */
-    screen.red_size = 5; screen.red_pos = 10; screen.green_size = 5; screen.green_pos = 5; screen.blue_size = 5;
+    /* (round 26: it is converted now, tested below; a layout that is neither 5:6:5 nor 5:5:5 is still refused) */
+    screen.red_size = 5; screen.red_pos = 10; screen.green_size = 4; screen.green_pos = 5; screen.blue_size = 5;
     assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) == -EACCES && gpu.blits == blits);
     screen.red_pos = 11; screen.green_size = 6;
     assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w));
@@ -247,9 +253,70 @@ int main(void)
     assert(!nv_mesa_drm_driver.present(s.client, &desktop) && gpu.blits == blits + 3);
     struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
     screen_check(&whole, 1);
+    printf("nouveau window present: RGB565 window copied through the same boxes, an odd 16 bpp layout refused; the full-screen present is one blit "
+           "of the whole front buffer to the top left (unchanged) PASS\n");
+
+    /* fx-gpuhist round 26 (lead decision 2): the same client on an X1R5G5B5 desktop. The 2D engine's blit does not
+     * convert: no blit and no push buffer is issued; the DRI2 buffer is waited for (one server ioctl, GEM_CPU_PREP,
+     * observable in the port's ioctl count) and read by the CPU, and the screen holds drm_pixel_0565_to_1555 of the
+     * source inside the boxes and the old pixels outside. */
+    struct { void *service, *owner; struct nv_mesa *nv; } *peek = s.client;
+    struct nv_mesa_stats st0, st1;
+    struct fb_device d555 = screen;
+    d555.red_size = 5; d555.red_pos = 10; d555.green_size = 5; d555.green_pos = 5; d555.blue_size = 5; d555.blue_pos = 0;
+    d555.mapped = gpu.vram;
+    expect_converted = 1;
+    unsigned hung_quarantines = quarantines;   /* the hung-engine case above */
+    screen_fill();
+    nv_mesa_get_stats(peek->nv, &st0); blits = gpu.blits;
+    assert(!nv_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &w));
+    nv_mesa_get_stats(peek->nv, &st1);
+    assert(gpu.blits == blits && st1.pushbufs == st0.pushbufs && st1.ioctls == st0.ioctls + 1 && quarantines == hung_quarantines);
+    screen_check(&w, 1);
+    screen_fill();
+    assert(!nv_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_BACK, &w));
+    assert(gpu.blits == blits);
+    screen_check(&w, 5);
+    /* sixteen boxes of odd x and odd widths (the two-pixel stores' edges), a window off the left edge */
+    screen_fill();
+    assert(!nv_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &strips));
+    assert(gpu.blits == blits);
+    screen_check(&strips, 1);
+    screen_fill();
+    assert(!nv_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &left));
+    screen_check(&left, 1);
+    /* the full-screen present: the whole front buffer converted to the top left */
+    screen_fill();
+    nv_mesa_get_stats(peek->nv, &st0);
+    assert(!nv_mesa_drm_driver.present(s.client, &(struct fb_device){.width = PLANE_W, .height = PLANE_H, .bpp = 16,
+        .pitch = SCREEN_W * 2, .generation = 12, .red_size = 5, .red_pos = 10, .green_size = 5, .green_pos = 5,
+        .blue_size = 5, .mapped = gpu.vram, .size = SCREEN_W * SCREEN_H * 2}));
+    nv_mesa_get_stats(peek->nv, &st1);
+    assert(gpu.blits == blits && st1.pushbufs == st0.pushbufs && st1.ioctls == st0.ioctls + 1);
+    screen_check(&whole, 1);
+    assert(!nv_mesa_drm_driver.present_plane(s.client, &(struct fb_device){.width = PLANE_W, .height = PLANE_H, .bpp = 16,
+        .pitch = SCREEN_W * 2, .generation = 12, .red_size = 5, .red_pos = 10, .green_size = 5, .green_pos = 5,
+        .blue_size = 5, .mapped = gpu.vram, .size = SCREEN_W * SCREEN_H * 2}, CIUKI_DRM_FRONT));
+    screen_check(&whole, 1);
+    /* a box past the window is refused before any wait or read; no linear scanout mapping is refused, nothing written */
+    screen_fill();
+    nv_mesa_get_stats(peek->nv, &st0);
+    bad = w; bad.box[1].x2 = 741;
+    assert(nv_mesa_drm_driver.present_window(s.client, &d555, CIUKI_DRM_FRONT, &bad) == -EINVAL);
+    struct fb_device unmapped = d555; unmapped.mapped = NULL;
+    assert(nv_mesa_drm_driver.present_window(s.client, &unmapped, CIUKI_DRM_FRONT, &w) == -EOPNOTSUPP);
+    nv_mesa_get_stats(peek->nv, &st1);
+    assert(st1.ioctls == st0.ioctls + 1 && quarantines == hung_quarantines);   /* only the refused-mapping request waited */
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H * 2; i++) assert(gpu.vram[i] == 0xaa);
+    /* the engine's blit is still the copy of an equal layout: an R5G6B5 desktop again */
+    expect_converted = 0;
+    screen_fill(); blits = gpu.blits;
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) && gpu.blits == blits + 2);
+    screen_check(&w, 1);
     session_close(&s);
     free(cookie);
-    printf("nouveau window present: RGB565 window copied through the same boxes, an X1R5G5B5 desktop refused; the full-screen present is one blit "
-           "of the whole front buffer to the top left (unchanged) PASS\n");
+    printf("nouveau window present: X1R5G5B5 desktop: window, back buffer, sixteen boxes, a window off the edge, the full-screen "
+           "present and present_plane hold drm_pixel_0565_to_1555 of the source inside the boxes (no engine blit, no push "
+           "buffer, one GEM_CPU_PREP wait, the screen never read), refusals touch nothing, R5G6B5 still blits PASS\n");
     return 0;
 }

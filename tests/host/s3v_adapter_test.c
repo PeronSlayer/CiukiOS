@@ -200,6 +200,7 @@ int gpuhist_s3v_dma_submit(drm_device_t *d, unsigned owner, const struct gpuhist
 /* ---- the harness --------------------------------------------------------------------------------------------- */
 static struct render3d_service svc;
 static struct fb_device fb;
+const struct fb_device *fbdev_get(void) { return &fb; }   /* round 26: the screen of the leased CONTROL swap */
 static void *host_alloc(void *c, size_t n) { (void)c; return calloc(1, n); }
 static void host_free(void *c, void *p) { (void)c; free(p); }
 static uint64_t host_now(void *c) { (void)c; return 1; }
