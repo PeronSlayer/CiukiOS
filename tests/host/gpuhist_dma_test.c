@@ -837,17 +837,25 @@ static void reserved_cursor_submission(void)
     memcpy(device.buffers[0].staging,packet,sizeof(packet));
     m.cursor_overlap=true;
     assert(send(9,0,sizeof(packet)) == -EINVAL);
+    /* fx-gpuhist round 23 (lead decision 4): the refused stream's pin is let go after an idle proof and the device is not
+     * quarantined (Linux DRM fails that ioctl with -EINVAL and keeps the device). The retention rule is checked on the
+     * next, valid stream of the same file. */
     assert(m.verifies == 1 && !m.writes && !m.publications &&
-        m.resource_pins == 1 && !m.resource_unpins && device.buffers[0].resource_pin);
-    /* Verification failure must not erase the retained token or bypass
+        m.resource_pins == 1 && m.resource_unpins == 1 && !device.buffers[0].resource_pin &&
+        !device.quarantined && !device.error);
+    m.cursor_overlap=false;
+    memcpy(device.buffers[0].staging,packet,sizeof(packet));
+    assert(send(9,0,sizeof(packet)) == 0 && m.publications == 1 && !device.quarantined);
+    assert(m.resource_pins == 2 && m.resource_unpins == 1 && device.buffers[0].resource_pin);
+    /* Verification and publication keep the retained token and never bypass
      * revocation. Cleanup still needs that SAME backing after owner loss. */
     m.alive=false; m.revoke_error=-EBUSY;
     assert(gpuhist_s3v_dma_close(&device) == -EBUSY);
-    assert(!m.writes && !m.publications && !m.resource_unpins &&
+    assert(m.resource_unpins == 1 &&
         device.buffers[0].resource_pin && device.dev_private);
     m.revoke_error=0;
     finish(&m);
-    puts("ViRGE cursor-overlap submission: no publication/MMIO, retained pin through failed revoke and generation-loss cleanup PASS");
+    puts("ViRGE cursor-overlap submission: no publication/MMIO, refused stream releases its pin without quarantine, retained pin through failed revoke and generation-loss cleanup PASS");
 }
 static void state_verifier(void)
 {

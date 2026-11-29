@@ -601,9 +601,9 @@ static void window_frame(void)
 }
 
 /* A stream whose first fill names an address that is no surface of the session (the texture heap) is refused by the owner's pin
- * stage, and the core's contract (dri1_dma.c prepare_owned: a refusal that leaves a pin token attached quarantines the device)
- * makes it the engine's loss: -EINVAL for that request, then every request fails closed. Nothing reached the chip. This is the
- * behaviour of the shared core as it is (a decision of the lead is asked in the report: a client's bad stream costs the 3D). */
+ * stage. fx-gpuhist round 23 (lead decision 4): that is the client's invalid stream, not a device fault: -EINVAL for THAT request
+ * (as Linux DRM fails the ioctl), the pins of the refused stream are let go, nothing reached the chip, the device stays qualified
+ * and the very next valid stream of the same client is served. Quarantine stays for real faults (stuck_engine below). */
 static void pin_refusal(void)
 {
     struct client c;
@@ -611,17 +611,21 @@ static void pin_refusal(void)
     unsigned n;
     up(0, 0);
     client_open(&c, 0x77, W, H, 0);
-    n = put_fill(words, c.info.texture, W, H, 0, 0, 0x1234, 0, 0, W, H);
-    assert(!client_upload(&c, 0, words, n));
-    assert(client_submit(&c, 0, n) == -EINVAL);
-    balanced();
-    assert(!chip->starts && !chip->packets && !chip->error);
-    {
-        int up = client_upload(&c, 0, words, n), sub = client_submit(&c, 0, n);
-        fprintf(stderr, "after the pin refusal: upload %d submit %d faults %u qualified %d\n", up, sub, fx.faults,
-                (int)s3virge_3d_backend()->qualified(svc.device, 7));
-        assert(up < 0 || sub < 0);
+    for (unsigned round = 0; round < 3; ++round) {      /* repeated: no refusal accumulates into a loss */
+        n = put_fill(words, c.info.texture, W, H, 0, 0, 0x1234, 0, 0, W, H);
+        assert(!client_upload(&c, round & 1u, words, n));
+        assert(client_submit(&c, round & 1u, n) == -EINVAL);
+        balanced();
+        assert(!chip->starts && !chip->packets && !chip->error && !fx.faults);
+        assert(s3virge_3d_backend()->qualified(svc.device, 7));
     }
+    n = put_fill(words, c.info.back, W, H, 0, 0, rgb555(0, 0, 255), 0, 0, W, H);
+    run(&c, words, n);                                   /* the next valid stream is served */
+    assert(chip->starts == 1 && chip->fills == 1 && !chip->error && !fx.faults);
+    assert(client_pixel(&c, CIUKI_DRM_BACK, 0, 0) == rgb555(0, 0, 255) &&
+           client_pixel(&c, CIUKI_DRM_BACK, W - 1, H - 1) == rgb555(0, 0, 255));
+    assert(s3virge_3d_backend()->qualified(svc.device, 7));
+    assert(!client_control(&c, S3V_DRM_CMD_IDLE) && chip_idle(chip));
     {
         int stopped = s3virge_3d_drm_stop();
         (void)stopped;
@@ -630,7 +634,7 @@ static void pin_refusal(void)
     if (owner_rec.generation || fx.native) assert(!s3virge_3d_session_close());
     assert(!owner_rec.generation && !fx.native && !fx.heap && !fx.runs);
     s3v_screen_close();
-    puts("s3v retained: a first fill outside the session's surfaces is refused by the pin stage; nothing reaches the chip PASS");
+    puts("s3v retained: a first fill outside the session's surfaces is refused for that request only (no quarantine, no chip access); the next valid stream is served PASS");
 }
 
 /* An engine that never completes: every request fails with the engine's error, the device is lost for the boot, and the

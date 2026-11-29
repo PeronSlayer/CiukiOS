@@ -257,7 +257,7 @@ class RadeonDdxTests(unittest.TestCase):
 
     def test_dri1_refusal_and_helpers(self):
         self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
-                      link=['-Wl,--wrap=xf86LoaderCheckSymbol'])
+                      link=['-Wl,--wrap=xf86LoaderCheckSymbol', '-Wl,--wrap=GlxSetVisualConfigs'])
 
     def test_dri1_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, False)
@@ -340,7 +340,7 @@ class RadeonDdxTests(unittest.TestCase):
         # Source links resolve; full lifecycle/DRI/KMS admission remains a
         # separate gate. No source-stage import may broaden the kernel ABI.
         conditional = set("""DRICloseScreen DRIFinishScreenInit DRIGetContext DRIGetDeviceInfo
-            DRIGetSAREAPrivate DRILock DRIUnlock GlxSetVisualConfigs
+            DRIGetSAREAPrivate DRILock DRIUnlock
             R600CopyToVRAM R600DisplayTexturedVideo R600LoadShaders
             drmAddBufs drmAddMap drmAgpAcquire drmAgpAlloc drmAgpBase drmAgpBind drmAgpDeviceId
             drmAgpEnable drmAgpFree drmAgpGetMode drmAgpRelease drmAgpUnbind drmAgpVendorId

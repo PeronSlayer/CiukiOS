@@ -316,6 +316,10 @@ int main(void)
            (unsigned long long)drm_model.data_read, (unsigned long long)drm_model.data_written,
            sizeof(void *) == 4 ? "32-bit" : "64-bit");
     assert(sizeof(void *) == 4 && drm_model.refs && drm_model.ioctl_refs && drm_model.replies && !drm_model.controls);
+    /* fx-gpuhist round 23: opengl32 probes for a 3D add-in board (the Voodoo token) at every context; the production transport
+     * answers ENODEV before the display service (display_addin_route), and so does the model: the probe is exercised, and
+     * none of it was copied as one of the family's own CONTROL records (checked just above) */
+    assert(drm_model.addin_probes);
     /* Round 8: Mesa's GTT maps of tiled objects (libdrm's map_gtt: the
      * module's mmap offsets through the adapter's MAP), every one ended. */
     printf("i915 GTT maps: %u made, %u ended, %u pages loaded through the aperture (%u CPU spans through a fence)\n",

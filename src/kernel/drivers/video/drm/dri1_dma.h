@@ -98,6 +98,12 @@ struct dri1_dma_platform {
      * execution, selected from these SAME immutable kernel snapshots.
      * Never retain either input pointer. A nonnull output is retained even
      * on failure (partial acquisition); NULL on success is an error.
+     * fx-gpuhist round 23: a REFUSAL (-EINVAL, -EPERM, -ERANGE, -EOVERFLOW,
+     * -ENOSPC, -EOPNOTSUPP) of the client's stream, here or from verify, fails
+     * only that request: the core proves idle, unpins the buffer's token and
+     * returns the refusal; the device is not quarantined. Any other failure
+     * with a token attached (an unknown or positive code: a fault) still
+     * quarantines with the token retained.
      * Tokens own independent references and outlive submission/completion.
      * Paired callbacks are optional only for independent core users; the
      * historical physical owner requires both. No callback grants authority
