@@ -140,6 +140,16 @@ class Win32BrokerTests(unittest.TestCase):
         for case in ('R7-1a','R7-1b','R7-1c','R7-2','R7-3'):
             self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
 
+    def test_restart_object_pins(self):
+        """fx-inuse round 2: the kernel keys a restart pin on the object (the slot while it still names the object the
+        pin recorded). A bound object replaced in place outside the namespace is not fenced and the broker cancels its
+        job as unpinned in the same boot; objects in place stay pinned and are applied. The kernel half (a reused slot,
+        defragmentation) is H04 test_pin_identity."""
+        out=run_restart_work(self,None,'fx-inuse restart pins keyed on the object: 2/2 PASS',
+                             test='tests/host/security/restart_inuse_test.c')
+        for case in ('INUSE-P1','INUSE-P2'):
+            self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
+
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'
         out.mkdir(parents=True,exist_ok=True)

@@ -1343,10 +1343,16 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
  * the same object as the account and as the caller (else ESTALE). PIN /
  * PIN_PARENT (D2): a granted object (its parent directory) is pinned: no
  * caller but the REGISTRY service may then remove, rename or replace that
- * namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
- * unmarked or REGISTRY itself removes or renames it; state tells whether the
- * slot was pinned before the call and whether it was removed or renamed
- * since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
+ * object (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
+ * unmarked or REGISTRY itself removes or renames it. fx-inuse round 2: the
+ * pin is keyed on the object: its namespace slot while that slot still
+ * names the object the pin recorded (first cluster, creation stamp and
+ * directory bit, as folded into the identity); a slot that now holds
+ * another entry is not fenced, and any allowed change of it drops the stale
+ * pin; a defragmentation move carries the pin to the object's new clusters.
+ * state tells whether the object was pinned before the call (OBJECT_PINNED:
+ * that object, not just its slot) and whether its slot was removed or
+ * renamed since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
  * an absent object has nothing to pin (PIN pins nothing, PIN_PARENT still
  * pins its directory); the pins of one check are installed together or not
  * at all (result ENOSPC or EINVAL leaves every pin and marking as it was).

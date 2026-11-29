@@ -190,6 +190,14 @@ struct fat_volume {
      * under the volume reservation; true pins the directory. */
     bool (*pinned_dir)(void *, const struct fat_volume *, uint32_t first);
     void *pinned_ctx;
+    /* fx-inuse round 2: the clusters the restart pins name (a pinned
+     * object's first cluster, a pinned entry's parent directory), followed
+     * through one defragmentation step: a chain published at a new first
+     * cluster moves `now` along (several moves in one step chain up). Set
+     * up before the step and consumed after it under the namespace lock
+     * (proc/posixpath.c px_volume_relocating); NULL: nothing to follow. */
+    struct fat_follow { uint32_t old, now; } *follow;
+    unsigned follow_count;
     struct fat_entry alias_scratch; /* serialized alias collision walk; saves kernel stack */
     /* fx-instwin32: the numeric tails one pass of that walk found in use,
      * one bit per tail of the window being searched. */

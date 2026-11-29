@@ -40,6 +40,7 @@ extern void px_volume_detached(struct vfs *, unsigned) __attribute__((weak));
  * is pinned before such a move. */
 extern bool px_volume_pinned(struct vfs *, struct fat_volume *) __attribute__((weak));
 extern void px_volume_changed(struct vfs *, struct fat_volume *) __attribute__((weak));
+extern bool px_volume_relocating(struct vfs *, struct fat_volume *, bool begin) __attribute__((weak)); /* fx-inuse round 2 */
 /* fx-reboot-busy: the holder that made a storage shutdown preflight refuse
  * (fs/mount.c shutdown_volumes), named in its "[storage] shutdown busy"
  * record and kept for the power sequence (core/power.c), which ends that

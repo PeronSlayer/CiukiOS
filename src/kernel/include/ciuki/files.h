@@ -225,6 +225,11 @@ void px_volume_detached(struct vfs *, unsigned drive);
  * its next lookup. */
 bool px_volume_pinned(struct vfs *, struct fat_volume *);
 void px_volume_changed(struct vfs *, struct fat_volume *);
+/* fx-inuse round 2: around one defragmentation step (vfs_defrag_step_locked):
+ * begin records the clusters the volume's restart pins name; end (and
+ * px_volume_changed) moves the pins along the chains the step relocated.
+ * false: no memory for the record. */
+bool px_volume_relocating(struct vfs *, struct fat_volume *, bool begin);
 bool px_ro_busy(struct vfs *, struct fs_ro_volume *);
 int px_ro_check_locked(struct px_node *);
 int vfs_directory_pinned(struct vfs *, struct fat_volume *, uint32_t directory);

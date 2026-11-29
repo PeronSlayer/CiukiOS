@@ -1744,8 +1744,18 @@ static int px_identity_locked(struct px_node *n,uint8_t out[32])
  * only make the broker cancel), so a pin re-established after a restart can
  * prove that nothing replaced its object before the broker's boot step.
  * Marking generations (CIUKI_SECURITY_PATH_PINS) release pins the broker no
- * longer marks. All state is under the namespace's vfs lock. */
-struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation; bool dir, used; };
+ * longer marks. All state is under the namespace's vfs lock.
+ * fx-inuse round 2: a pin is keyed on the object, not on the slot alone. It
+ * records the object's first cluster, creation stamp and directory bit (the
+ * fields px_identity_locked folds into the object identity) and holds only
+ * while the slot still names that object: a pin left on a slot that now
+ * holds another entry blocks nothing, and any allowed change of that slot
+ * drops it. A defragmentation step that relocates chains (fat.c follows
+ * the clusters the pins name) moves the pins with their objects: a pinned
+ * object's first cluster and the parent cluster of a pinned entry follow
+ * the move (px_volume_relocating around the step, px_pins_relocated). */
+struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation;
+                uint16_t create_date, create_time; uint8_t create_tenths; bool dir, used; };
 static struct px_pin px_pins[CIUKI_PATH_PINS_MAX];
 static uint32_t px_pin_generation=1;
 static uint8_t px_touched_bits[8192];
@@ -1781,25 +1791,97 @@ static struct px_pin *px_pin_slot(const struct fat_volume *v,uint32_t parent,uin
         if(px_pins[i].used && px_pins[i].volume==v && px_pins[i].parent==parent && px_pins[i].index==index) return &px_pins[i];
     return 0;
 }
+/* fx-inuse round 2: the pin of this slot, only while the slot still names
+ * the object the pin recorded (first cluster, creation stamp, directory). */
+static bool px_pin_same(const struct px_pin *pin,const struct fat_entry *e,bool dir)
+{
+    return pin->first==e->first && pin->dir==dir && pin->create_date==e->times.create_date &&
+           pin->create_time==e->times.create_time && pin->create_tenths==e->times.create_tenths;
+}
+static struct px_pin *px_pin_object(const struct fat_volume *v,const struct fat_entry *e,bool dir)
+{
+    struct px_pin *pin=e ? px_pin_slot(v,e->parent,e->index) : 0;
+    return pin && px_pin_same(pin,e,dir) ? pin : 0;
+}
+static bool px_entry_dir(const struct fat_entry *e) { return (e->attr&FAT_ATTR_DIR)!=0; }
+/* A defragmentation step (fat.c defrag_relocated): before it, the clusters
+ * the volume's pins name are recorded in vol->follow; after it, every pin
+ * takes the cluster its object's chain now starts at (the parent directory
+ * of a pinned entry, a pinned object's own first cluster). Namespace lock
+ * held, outside the step's I/O. */
+static void px_pins_relocated(struct fat_volume *vol)
+{
+    if(!vol || !vol->follow) return;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) {
+        struct px_pin *pin=&px_pins[i];
+        if(!pin->used || pin->volume!=vol) continue;
+        bool parent=false,first=!pin->first;
+        for(unsigned k=0;k<vol->follow_count && (!parent || !first);k++) {
+            const struct fat_follow *f=&vol->follow[k];
+            if(!parent && pin->parent==f->old) { pin->parent=f->now; parent=true; }
+            if(!first && pin->first==f->old) { pin->first=f->now; first=true; }
+        }
+    }
+    kfree(vol->follow); vol->follow=0; vol->follow_count=0;
+}
+static void px_follow_add(struct fat_volume *vol,unsigned cap,uint32_t cluster)
+{
+    if(!cluster) return;   /* a FAT12/16 root directory or an empty file: never moves */
+    for(unsigned k=0;k<vol->follow_count;k++) if(vol->follow[k].old==cluster) return;
+    if(vol->follow_count<cap) vol->follow[vol->follow_count++]=(struct fat_follow){cluster,cluster};
+}
+bool px_volume_relocating(struct vfs *v,struct fat_volume *vol,bool begin)
+{
+    (void)v;
+    if(!vol) return true;
+    px_pins_relocated(vol);   /* end; and a begin never inherits a stale record */
+    if(!begin) return true;
+    unsigned cap=0;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) if(px_pins[i].used && px_pins[i].volume==vol) cap+=2;
+    if(!cap) return true;
+    vol->follow=kzalloc(cap*sizeof(*vol->follow)); vol->follow_count=0;
+    if(!vol->follow) return false;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) if(px_pins[i].used && px_pins[i].volume==vol) {
+        px_follow_add(vol,cap,px_pins[i].parent); px_follow_add(vol,cap,px_pins[i].first);
+    }
+    return true;
+}
 /* vfs_fat_transaction_locked: a REMOVE, RENAME or RENAME_REPLACE of a pinned
  * slot is EBUSY unless REGISTRY (or the kernel) changes it, which releases
  * the pin. Every allowed removal/rename marks its slots touched. */
+/* fx-inuse round 2: the object a transaction's slot names. A native file's
+ * name removal passes a copy without its first cluster (remove_node: the
+ * chain stays with the node); the node's own entry is the object then. */
+static const struct fat_entry *px_fence_object(const struct fat_transaction_args *a,unsigned i,const struct fat_entry *slot)
+{
+    if(a->visible==px_transaction_visible && a->visible_ctx) {
+        const struct px_transaction *t=a->visible_ctx;
+        const struct px_node *n=i ? t->replacement : t->node;
+        if(n && n->entry.parent==slot->parent && n->entry.index==slot->index) return &n->entry;
+    }
+    return slot;
+}
 int vfs_pin_fence(struct fat_volume *vol,const struct fat_transaction_args *a)
 {
     if(!vol || !a || (a->op!=FAT_TX_REMOVE && a->op!=FAT_TX_RENAME && a->op!=FAT_TX_RENAME_REPLACE)) return 0;
     const struct fat_entry *slots[2]={a->entry,a->op==FAT_TX_RENAME_REPLACE?a->replacement:0};
-    for(unsigned i=0;i<2;i++)   /* the caller is looked at only for a pinned slot */
-        if(slots[i] && px_pin_slot(vol,slots[i]->parent,slots[i]->index) && !px_pin_owner()) return -FS_EBUSY;
+    for(unsigned i=0;i<2;i++) {   /* the caller is looked at only for a pinned object (fx-inuse round 2) */
+        if(!slots[i]) continue;
+        const struct fat_entry *object=px_fence_object(a,i,slots[i]);
+        if(px_pin_object(vol,object,px_entry_dir(object)) && !px_pin_owner()) return -FS_EBUSY;
+    }
     for(unsigned i=0;i<2;i++) {
         if(!slots[i]) continue;
         px_touch(vol,slots[i]);
+        /* REGISTRY's change releases its pin; a stale pin of the slot (another
+         * object's) goes with any allowed change */
         struct px_pin *pin=px_pin_slot(vol,slots[i]->parent,slots[i]->index);
         if(pin) memset(pin,0,sizeof(*pin));
     }
     return 0;
 }
 static bool px_pinned(const struct px_node *n)
-{ return n && !n->mountpoint && n->volume && px_pin_slot(n->volume,n->entry.parent,n->entry.index); }
+{ return n && !n->mountpoint && n->volume && px_pin_object(n->volume,&n->entry,directory(n)); }
 /* Marks n in the current generation: 1 pinned before, 0 newly pinned,
  * -ENOSPC when the table is full, -EINVAL for an object that cannot be
  * pinned (not a FAT namespace slot). A volume root is never removed: it
@@ -1810,10 +1892,12 @@ static int px_pin_mark(struct px_node *n)
     if(n->mountpoint) return 1;
     if(!n->volume || n->ro || n->entry.index==UINT32_MAX || !n->linked) return -EINVAL;
     struct px_pin *pin=px_pin_slot(n->volume,n->entry.parent,n->entry.index);
-    if(pin && pin->first==n->entry.first && pin->dir==directory(n)) { pin->generation=px_pin_generation; return 1; }
+    if(pin && px_pin_same(pin,&n->entry,directory(n))) { pin->generation=px_pin_generation; return 1; }
     if(!pin) for(unsigned i=0;i<CIUKI_PATH_PINS_MAX && !pin;i++) if(!px_pins[i].used) pin=&px_pins[i];
     if(!pin) return -ENOSPC;
-    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,directory(n),true};
+    /* a stale pin of the slot (another object's) is replaced in place */
+    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,
+                         n->entry.times.create_date,n->entry.times.create_time,n->entry.times.create_tenths,directory(n),true};
     return 0;
 }
 /* fx-instacc round 6 (third review, items 1 and 3): the pins one check
@@ -3415,6 +3499,7 @@ bool px_volume_pinned(struct vfs *v, struct fat_volume *vol)
 }
 void px_volume_changed(struct vfs *v, struct fat_volume *vol)
 {
+    px_pins_relocated(vol);   /* fx-inuse round 2: the restart pins follow a defragmentation move */
     struct px_namespace *s = space_find(v); if (!s) return;
     for (struct px_node *n = s->nodes; n; n = n->next) if (n->volume == vol) {
         node_runs_free(n);
