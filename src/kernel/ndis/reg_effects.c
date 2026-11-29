@@ -7,6 +7,7 @@
 #include <string.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <stdio.h>
 #else
 #define NDP_REG_USER 0
 #include <ciuki/abi.h>
@@ -177,7 +178,7 @@ int ndp_reg_declared(const struct ndp_manifest *m,const struct ndp_reg_ledger *l
             struct ndp_effect_view ev;const struct ndp_effect_view *e=&ev;struct ndp_reg_object o;
             if(!ndp_effect_at(m,j,&ev)) return -EINVAL;
             if((e->operation==NDP_REG_SET || e->operation==NDP_REG_KEY || e->operation==NDP_REG_BITS) &&
-               ndp_effect_view_valid(e,ndp_rules(m)) && (e->root!=NDP_HKCU || l->uid) && !identity_view(e,l->uid,&o)) {
+               !(e->flags&NDP_REG_CLASS_INSTALL) && ndp_effect_view_valid(e,ndp_rules(m)) && (e->root!=NDP_HKCU || l->uid) && !identity_view(e,l->uid,&o)) {
                 const struct ndp_reg_object *claim=&r[i].object;
                 if(ndp_reg_object_equal(&o,claim)) declared=1;
                 /* Missing parents are effects of creating the declared key or
@@ -548,6 +549,21 @@ static int finish(const struct work *w,struct ndp_reg_plan **out)
     record_seal(l,l->size,(uint8_t *)l+l->size-32);record_seal(p,p->size,(uint8_t *)p+p->size-32);
     *out=p;return 0;
 }
+int ndp_reg_class_installed(const struct ndp_reg_io *io,const struct ndp_manifest *m,int *installed)
+{
+    if(!io || !io->read || !m || !installed) return -EINVAL;
+    *installed=1;
+    if(!m->class_guid[0]) return 0;
+    struct ndp_reg_object o={NDP_HKLM,0,NDP_OBJECT_KEY,{0},{0}};
+    if(snprintf(o.key,sizeof(o.key),"System\\CurrentControlSet\\Control\\Class\\%s",m->class_guid)>=(int)sizeof(o.key) ||
+       !ndp_reg_object_valid(&o)) return -EINVAL;
+    uint8_t *buffer=malloc(NDP_VALUE_MAX);struct ndp_reg_state state;
+    if(!buffer) return -ENOMEM;
+    int e=io->read(io->ctx,&o,&state,buffer);
+    free(buffer);
+    if(e) return e;
+    *installed=state.present?1:0;return 0;
+}
 int ndp_reg_prepare(const struct ndp_reg_io *io,uint32_t uid,const uint8_t owner[32],
                     const struct ndp_reg_ledger *old,const struct ndp_effect_view *effects,unsigned count,struct ndp_reg_plan **p)
 { return ndp_reg_prepare_unowned(io,uid,owner,old,effects,count,NULL,0,p); }
@@ -573,7 +589,9 @@ int ndp_reg_prepare_unowned(const struct ndp_reg_io *io,uint32_t uid,const uint8
         }
     }
     for(unsigned i=0;i<count;i++) {
-        if(!ndp_effect_view_valid(&effects[i],NDP_VERSION) || (effects[i].root==NDP_HKCU && !uid)) { error=-EINVAL;goto failed; }
+        /* Round 27: a class installation's change is never the package's own. */
+        if(!ndp_effect_view_valid(&effects[i],NDP_VERSION) || (effects[i].flags&NDP_REG_CLASS_INSTALL) ||
+           (effects[i].root==NDP_HKCU && !uid)) { error=-EINVAL;goto failed; }
         if((error=apply_effect(io,&w,old,&effects[i]))) goto failed;
     }
     if((error=parents(io,&w))) goto failed;

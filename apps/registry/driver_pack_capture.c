@@ -26,9 +26,14 @@
 #include <stdlib.h>
 #include <string.h>
 extern struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity *);
-#define NET_GUID "{4D36E972-E325-11CE-BFC1-08002BE10318}"
-#define CONTROL_CLASS "System\\CurrentControlSet\\Control\\Class\\" NET_GUID
-#define DRIVER_KEY CONTROL_CLASS "\\0000"
+/* fx-ndis round 27 (lead decision 5): the device's setup class is the
+ * package's (v10 class_name/class_guid: Net for a miniport or child
+ * package, the bus INF's own class for a bus package; a converted v9 bus
+ * record without one keeps Net, as v9 wrote it). The class key, the
+ * driver key below it and the device's Driver value follow it. */
+#define NET_GUID NDP_NET_CLASS_GUID
+#define CONTROL_CLASS s->class_key
+#define DRIVER_KEY s->driver_key
 #define SERVICES "System\\CurrentControlSet\\Services"
 #define DIF_INSTALLDEVICE 0x02u
 #define DIF_INSTALLINTERFACES 0x20u
@@ -47,6 +52,7 @@ struct rb_ndp_capture {
     struct wr_ndp_batch *view,*reference;
     struct ndp_reg_io view_io,reference_io;
     char instance[96],device[128],service[128],eventlog[128];
+    char class_key[96],driver_key[104],driver_value[48];
     uint32_t difs[NDC_DIF_MAX];
     struct ndp_capture *record;
 };
@@ -156,6 +162,10 @@ static void names(struct rb_ndp_capture *s)
     snprintf(s->device,sizeof(s->device),"System\\CurrentControlSet\\Enum\\%s",s->instance);
     snprintf(s->service,sizeof(s->service),SERVICES "\\%s",s->base->service);
     snprintf(s->eventlog,sizeof(s->eventlog),SERVICES "\\EventLog\\System\\%s",s->base->service);
+    const char *guid=s->base->class_guid[0]?s->base->class_guid:NET_GUID;
+    snprintf(s->class_key,sizeof(s->class_key),"System\\CurrentControlSet\\Control\\Class\\%s",guid);
+    snprintf(s->driver_key,sizeof(s->driver_key),"%s\\0000",s->class_key);
+    snprintf(s->driver_value,sizeof(s->driver_value),"%s\\0000",guid);
 }
 /* The device before its driver is installed: Wine's SetupDiOpenDeviceInfoW
  * needs the instance key with ClassGUID; create_device writes ClassGUID and
@@ -165,12 +175,13 @@ static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *
     const struct ndp_manifest *m=s->base;const struct ndp_device *d=&m->device;
     uint8_t hw[NDP_DATA],cp[NDP_DATA];uint32_t hn,cn;char location[64];
     int e=pci_ids(d,hw,&hn,cp,&cn);
-    if(!e) e=put_absent(io,CONTROL_CLASS,"Class","Net");
-    if(!e) e=put_absent(io,CONTROL_CLASS,"","Network adapters");
+    const int net=!m->class_name[0] || !strcmp(m->class_name,NDP_NET_CLASS);
+    if(!e) e=put_absent(io,CONTROL_CLASS,"Class",net?"Net":m->class_name);
+    if(!e && net) e=put_absent(io,CONTROL_CLASS,"","Network adapters");
     if(!e) e=put(io,s->device,"HardwareID",NDP_MULTI_STRING,hw,hn);
     if(!e) e=put(io,s->device,"CompatibleIDs",NDP_MULTI_STRING,cp,cn);
-    if(!e) e=put_string(io,s->device,"ClassGUID",NET_GUID);
-    if(!e) e=put_string(io,s->device,"Class","Net");
+    if(!e) e=put_string(io,s->device,"ClassGUID",net?NET_GUID:m->class_guid);
+    if(!e) e=put_string(io,s->device,"Class",net?"Net":m->class_name);
     if(!e) e=put_string(io,s->device,"DeviceDesc",m->name);
     if(!e) e=put_string(io,s->device,"Mfg",m->provider);
     snprintf(location,sizeof(location),"PCI bus %u, device %u, function %u",d->bus,d->slot,d->function);
@@ -201,7 +212,7 @@ static int synth_register(const struct rb_ndp_capture *s,const struct ndp_reg_io
     uint32_t n=coinstallers_value(m,NDP_HELPER_REGISTERED,value,&count);
     int e=0;
     if(count) { if(!n) return -E2BIG;e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n); }
-    if(!e) e=put_string(io,s->device,"Driver",NET_GUID "\\0000");
+    if(!e) e=put_string(io,s->device,"Driver",s->driver_value);
     return e;
 }
 static int private_target(const struct rb_ndp_capture *s,const char *key,char out[128])
@@ -271,7 +282,7 @@ static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_i
         uint32_t n=coinstallers_value(m,NDP_HELPER_INSTALLED,value,&count),r=coinstallers_value(m,NDP_HELPER_REGISTERED,registered,&before);
         if(count && !n) e=-E2BIG;
         else if(count && (removal || n!=r || memcmp(value,registered,n))) e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n);
-        if(!e && removal) e=put_string(io,s->device,"Driver",NET_GUID "\\0000");
+        if(!e && removal) e=put_string(io,s->device,"Driver",s->driver_value);
     }
     return e;
 }

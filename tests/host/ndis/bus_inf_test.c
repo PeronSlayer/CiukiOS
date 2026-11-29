@@ -96,16 +96,95 @@ static void pack(struct dp_plan *p)
     fprintf(stderr,"pack nvnetbus.inf: %d %s kind=%u service=%s id=%s install=%s helpers=%u\n",e,e?reason:"",(unsigned)m->tail.kind,
            m->service,m->hardware_id,m->install,m->helper_count);
     assert(!e && m->tail.kind==NDP_KIND_BUS && !strcmp(m->service,"nvnetbus"));
+    /* Round 27: its own class, recorded, and its ClassInstall32 (Class, the class name, Icon -19, NoInstallClass 1). */
+    assert(!strcmp(m->class_name,"NVIDIA Network Bus Enumerator") && !strcmp(m->class_guid,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}"));
+    unsigned class_effects=0;
+    for(unsigned i=0;i<m->effect_count;i++) {
+        const struct ndp_effect_view *v=ndp_effect_ref(m,i);
+        if(!(v->flags&NDP_REG_CLASS_INSTALL)) continue;
+        class_effects++;assert(v->root==NDP_HKLM && !strcmp(v->value.key,"System\\CurrentControlSet\\Control\\Class\\{1A3E09BE-1E45-494B-9174-D7385B45BBF5}"));
+    }
+    fprintf(stderr,"pack nvnetbus.inf: class \"%s\" %s, %u class-installation effects\n",m->class_name,m->class_guid,class_effects);
+    assert(class_effects==4);
     const char hw[]="{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF\0";
     e=dp_parse_child_media(p,"nvenetfd.inf",&nforce,hw,NULL,2,0x0409u,"D:\\UIU",0,fetch_pack,NULL,reason);
     fprintf(stderr,"pack nvenetfd.inf: %d %s kind=%u service=%s id=%s install=%s binary=%s\n",e,e?reason:"",(unsigned)m->tail.kind,
            m->service,m->hardware_id,m->install,e?"":m->files[m->binary].name);
     assert(!e && m->tail.kind==NDP_KIND_CHILD && !strcmp(m->service,"NVENETFD"));
+    assert(!strcmp(m->class_name,"Net") && !strcmp(m->class_guid,NDP_NET_CLASS_GUID));
+}
+/* fx-ndis round 27 (lead decisions 1 and 5): the INF's setup class and its class installation. */
+static unsigned class_effect_count(const struct ndp_manifest *m)
+{
+    unsigned n=0;
+    for(unsigned i=0;i<m->effect_count;i++) if(ndp_effect_ref(m,i)->flags&NDP_REG_CLASS_INSTALL) n++;
+    return n;
+}
+static const struct ndp_effect_view *class_effect(const struct ndp_manifest *m,const char *key,const char *name)
+{
+    for(unsigned i=0;i<m->effect_count;i++) {
+        const struct ndp_effect_view *v=ndp_effect_ref(m,i);
+        if((v->flags&NDP_REG_CLASS_INSTALL) && !strcmp(v->value.key,key) && !strcmp(v->value.name,name)) return v;
+    }
+    return NULL;
+}
+#define CLASS_KEY "System\\CurrentControlSet\\Control\\Class\\{1A3E09BE-1E45-494B-9174-D7385B45BBF5}"
+static void round27(struct dp_plan *p)
+{
+    char reason[160];const struct ndp_manifest *m=&p->manifest;
+    /* nvnetbus.inf's class installation: the class key with Class, then the section's AddReg (HKR = the class key). */
+    int e=parse_bus(p,"Class=%ClassName%\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddreg=ClassReg\n"
+                      "[ClassReg]\nHKR,,,,%ClassName%\nHKR,,Icon,,-19\nHKR,,NoInstallClass,,1\nHKR,Sub,Value,0x10001,7\n"
+                      "[Strings]\nClassName=\"NVIDIA Network Bus Enumerator\"\n",reason);
+    if(e) fprintf(stderr,"class parse: %d %s\n",e,reason);
+    assert(!e && !strcmp(m->class_name,"NVIDIA Network Bus Enumerator") && !strcmp(m->class_guid,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}"));
+    assert(class_effect_count(m)==5);
+    const struct ndp_effect_view *v=class_effect(m,CLASS_KEY,"Class");
+    assert(v && v->root==NDP_HKLM && v->operation==NDP_REG_SET && v->value.type==NDP_STRING && !strcmp((const char *)v->value.data,"NVIDIA Network Bus Enumerator"));
+    v=class_effect(m,CLASS_KEY,"");assert(v && !strcmp((const char *)v->value.data,"NVIDIA Network Bus Enumerator"));
+    v=class_effect(m,CLASS_KEY,"Icon");assert(v && !strcmp((const char *)v->value.data,"-19") && !strcmp(v->section,"ClassReg"));
+    v=class_effect(m,CLASS_KEY "\\Sub","Value");assert(v && v->value.type==NDP_DWORD && v->value.data[0]==7);
+    /* Staged reverification reproduces them; the record is valid only under v10 rules. */
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
+    struct ndp_effect_view old=*ndp_effect_ref(m,0);assert(old.flags&NDP_REG_CLASS_INSTALL);
+    assert(ndp_effect_view_valid(&old,10) && !ndp_effect_view_valid(&old,9));
+    old.operation=NDP_REG_REMOVE_STRING;assert(!ndp_effect_view_valid(&old,10));
+    /* The decorated section wins (".NTx86", then ".NT", then the plain one); DelReg first. */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddreg=Plain\n[Plain]\nHKR,,Plain,,1\n"
+                  "[ClassInstall32.NT]\nAddReg=Nt\nDelReg=NtDel\n[Nt]\nHKR,,Nt,,1\n[NtDel]\nHKR,,Old\n",reason);
+    assert(!e && !strcmp(m->class_name,"Bus") && class_effect(m,CLASS_KEY,"Nt") && !class_effect(m,CLASS_KEY,"Plain"));
+    v=class_effect(m,CLASS_KEY,"Old");assert(v && v->operation==NDP_REG_DELETE);
+    for(unsigned i=0;i<m->effect_count;i++) if(ndp_effect_ref(m,i)==v) assert(i<m->effect_count-1);   /* deletions before additions */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32.NT]\nAddReg=Nt\n[Nt]\nHKR,,Nt,,1\n"
+                  "[ClassInstall32.NTx86]\nAddReg=X86\n[X86]\nHKR,,X86,,1\n",reason);
+    assert(!e && class_effect(m,CLASS_KEY,"X86") && !class_effect(m,CLASS_KEY,"Nt") && class_effect_count(m)==2);
+    /* A directive the class installation does not apply is refused by name. */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nUpdateInis=Ini\n[Ini]\nx\n",reason);
+    assert(e==-EINVAL && strstr(reason,"UpdateInis"));
+    /* A System-class INF without ClassGuid records System's GUID; without ClassInstall32 it installs no class. */
+    assert(!parse_bus(p,"Class=System\n",reason) && !strcmp(m->class_name,"System") &&
+           !strcmp(m->class_guid,"{4D36E97D-E325-11CE-BFC1-08002BE10318}") && !class_effect_count(m));
+    /* A vendor class without a GUID, a malformed GUID, a class name over MAX_CLASS_NAME_LEN: refused. */
+    assert(parse_bus(p,"Class=Bus\n\n[ClassInstall32]\nAddreg=R\n[R]\nHKR,,,,x\n",reason)==-EINVAL);
+    assert(parse_bus(p,"Class=Bus\nClassGuid={1a3e09be-1e45-494b-9174-d7385b45bbf}\n\n[ClassInstall32]\nAddreg=R\n[R]\nHKR,,,,x\n",reason)==-EINVAL &&
+           strstr(reason,"class"));
+    assert(parse_bus(p,"Class=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddreg=R\n[R]\nHKR,,,,x\n",reason)==-EINVAL);
+    /* The child's Net INF records Net; a Net INF naming another class GUID is no Net package. */
+    const char child_hw[]=CHILD_GUID "\\NVNET_DEV00DF\0";
+    const char *xp="\"NVIDIA nForce Networking Controller\"=NVENET_XP.NDI,{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF\n";
+    assert(!parse_child(p,"Net",xp,child_hw,NULL,reason) && !strcmp(m->class_name,"Net") && !strcmp(m->class_guid,NDP_NET_CLASS_GUID) &&
+           !class_effect_count(m));
+    char *at=strstr(input,"{4D36E972");assert(at);memcpy(at,"{4D36E97D",9);   /* System's GUID */
+    assert(dp_parse_child_media(p,"model.inf",&nforce,child_hw,NULL,2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL);
+    printf("PASS fx-ndis round 27 setup class and class installation: the INF's class recorded (vendor class, System, Net), "
+           "ClassInstall32 as Class plus AddReg/DelReg on the class key, decorated sections first, deletions first, "
+           "unsupported directives refused, invalid classes refused, staged reverification, v10-only effect flag\n");
 }
 int main(int argc,char **argv)
 {
     struct dp_plan *p=malloc(sizeof(*p));assert(p);char reason[160];
     if(argc>1) { pack_folder=argv[1];pack(p);free(p);puts("PASS fx-ndis round 26 pack bus packages (nvnetbus.inf, nvenetfd.inf)");return 0; }
+    round27(p);
     const struct ndp_manifest *m=&p->manifest;
     /* The vendor-class bus INF (ClassInstall32) installs as a bus package on the PCI function it names. */
     int e=parse_bus(p,"Class=\"NVIDIA Network Bus Enumerator\"\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddreg=ClassReg\n[ClassReg]\nHKR,,,,\"NVIDIA Network Bus Enumerator\"\n",reason);

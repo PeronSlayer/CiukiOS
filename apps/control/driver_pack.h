@@ -158,6 +158,10 @@ int dp_preview(struct dp_plan *,const char *root,const char *inf,const struct nd
 #define DP_MEDIA_CANCELLED 1u
 int dp_preview_media(struct dp_plan *,const char *root,const char *inf,const struct ndp_device *,const char *disk,
                      unsigned flags,char reason[160]);
+/* fx-ndis round 27: dp_preview_media for a bus driver's child device on dev
+ * (hardware/compatible: its ID lists, multi-sz; dp_parse_child_media). */
+int dp_preview_child_media(struct dp_plan *,const char *root,const char *inf,const struct ndp_device *,const char *hardware,
+                           const char *compatible,const char *disk,unsigned flags,char reason[160]);
 int dp_install(const struct dp_plan *,const char *root,const char *store,char reason[160]);
 int dp_uninstall(const struct ndp_device *,const char *store,char reason[160]);
 typedef int (*dp_busy_check)(void *,const struct ndp_device *);

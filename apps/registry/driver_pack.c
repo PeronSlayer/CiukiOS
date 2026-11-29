@@ -154,15 +154,28 @@ int rb_ndp_prepare(struct rb_ndp_participant *p,const struct rb_ndp_package *nex
     e=rb_ndp_validate(p);if(e) goto done;
     /* fx-ndis round 15 (lead decision 4): the declared effects as views,
      * values of any size the manifest holds (NDP_VALUE_MAX). */
-    unsigned count=next?next->manifest->effect_count:0;
+    unsigned count=next?next->manifest->effect_count:0,unowned_count=0;
     if(count) {
-        effects=calloc(count,sizeof(*effects));if(!effects) { e=-ENOMEM;goto done; }
+        effects=calloc(count,sizeof(*effects));unowned=calloc(count,sizeof(*unowned));
+        if(!effects || !unowned) { e=-ENOMEM;goto done; }
         for(unsigned i=0;!e && i<count;i++) if(!ndp_effect_at(next->manifest,i,&effects[i])) e=-EILSEQ;
+    }
+    /* fx-ndis round 27 (lead decision 1): the INF's class installation
+     * ([ClassInstall32]) only when its class key does not exist yet, as
+     * unowned changes; never the package's own. */
+    if(!e && count) {
+        unsigned owned=0;int installed=1;
+        e=ndp_reg_class_installed(&p->io,next->manifest,&installed);
+        for(unsigned i=0;!e && i<count;i++) {
+            if(!(effects[i].flags&NDP_REG_CLASS_INSTALL)) effects[owned++]=effects[i];
+            else if(!installed) unowned[unowned_count++]=effects[i];
+        }
+        count=owned;
     }
     /* fx-ndis round 14 (lead decision 5): a removal with its co-installers'
      * DIF_REMOVE record applies their global changes after the undo, as
      * unowned changes (never in the ledger). */
-    const struct ndp_capture *removal=!next && old?old->capture:NULL;unsigned unowned_count=0;
+    const struct ndp_capture *removal=!next && old?old->capture:NULL;
     if(!e && removal) {
         struct ndc_layout l;
         if(removal->reserved!=NDC_REMOVAL || memcmp(removal->base_seal,old->manifest->seal,32) || !ndc_layout(removal,&l)) e=-EILSEQ;

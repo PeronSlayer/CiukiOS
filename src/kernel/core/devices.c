@@ -616,6 +616,9 @@ void devices_snapshot(struct ciuki_devices_info *out)
         }
         if (p->irq_pin && p->irq_line < 16) resource(d, RES_IRQ, p->irq_line, p->irq_line + 1, 0);
         if (p->class_code == 2) network_binding(d, p);
+        /* fx-ndis round 27: a WDM bus package's function (any class; the
+         * nForce networking functions are 06/80) shows its bus driver. */
+        else if (ndis_installed_device) ndis_installed_device(p, d);
         if (p->class_code == 0x0c && p->subclass == 3) usb_binding(d, p);
         if (bound) {
             owner_resources(d, sound_driver); d->generation = audio.caps.generation ? audio.caps.generation : ac97.generation;
@@ -818,6 +821,15 @@ _Static_assert(sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_device
                sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_firmware_page) &&
                sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_resource_status),
                "call 76 size dispatch");
+/* fx-ndis round 27: the bus children query (installed.c), weak in harnesses. */
+extern int ndis_installed_children(struct ciuki_device_children *) __attribute__((weak));
+static struct ciuki_device_children *children_buffer;
+_Static_assert(sizeof(struct ciuki_device_children) != sizeof(struct ciuki_devices_info) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_hardware_info) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_firmware_page) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_resource_status) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_driver_catalog),
+               "call 76 size dispatch (bus children)");
 int devices_query(uint32_t address, uint32_t bytes)
 {
     if (bytes == sizeof(struct ciuki_resource_status)) {
@@ -865,6 +877,21 @@ int devices_query(uint32_t address, uint32_t bytes)
         int error = copy_from_user(&firmware_buffer, address, 5 * sizeof(uint32_t));
         if (!error) error = firmware_inventory_page(&firmware_buffer);
         return error ? error : copy_to_user(address, &firmware_buffer, sizeof(firmware_buffer));
+    }
+    if (bytes == sizeof(struct ciuki_device_children)) {   /* fx-ndis round 27: a bus driver's children */
+        struct process *p = proc_current();
+        if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+        uint32_t header[5];
+        int error = copy_from_user(header, address, sizeof(header));
+        if (error) return error;
+        if (header[0] != CIUKI_DEVICE_CHILDREN_VERSION || header[1] != bytes || header[2] > 255 || header[3] > 31 || header[4] > 7)
+            return -EINVAL;
+        if (!children_buffer && !(children_buffer = kpages_alloc(sizeof(*children_buffer)))) return -ENOMEM;
+        memset(children_buffer, 0, sizeof(*children_buffer));
+        children_buffer->version = CIUKI_DEVICE_CHILDREN_VERSION; children_buffer->size = bytes;
+        children_buffer->bus = header[2]; children_buffer->slot = header[3]; children_buffer->function = header[4];
+        if (ndis_installed_children && (error = ndis_installed_children(children_buffer))) return error;
+        return copy_to_user(address, children_buffer, sizeof(*children_buffer));
     }
     if (bytes == sizeof(*catalog_buffer)) {   /* fx-kmod K1: the driver catalogue (KM13) */
         struct process *p = proc_current();

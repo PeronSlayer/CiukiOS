@@ -73,5 +73,15 @@ int main(void)
     reset();a=(struct ndis_activation){0};assert(ndis_activation_start(&a,&ops,UINT64_MAX-1));disk.init=1;
     ndis_activation_poll(&a,UINT64_MAX-1);assert(ndis_activation_probe(&a,UINT64_MAX-1));ndis_activation_poll(&a,UINT64_MAX);
     assert(a.state==NDIS_ACT_FAILED && disk.marker);
-    puts("PASS INF hardware/compatible ranking; functional TX+RX; durable attempts/reboot skip; deadlines/failure; Disable/Enable");
+    /* fx-ndis round 27: a bus driver running alone (initialized() 2): the attempt closes (no hang marker for
+     * the next boot), no packet check and no deadline afterwards; Enable is done, Disable is the host stop. */
+    reset();a=(struct ndis_activation){0};assert(ndis_activation_start(&a,&ops,0) && disk.marker);
+    disk.init=2;ndis_activation_poll(&a,5);assert(a.state==NDIS_ACT_BUS && !disk.marker && !a.attempt && disk.clears==1);
+    ndis_activation_poll(&a,UINT64_C(999999999));assert(a.state==NDIS_ACT_BUS && !disk.stops);
+    assert(!ndis_activation_probe(&a,10) && ndis_activation_enable(&a,true) && !ndis_activation_enable(&a,false) && !disk.controls);
+    disk.previous=disk.marker;reboot=(struct ndis_activation){0};assert(ndis_activation_start(&reboot,&ops,0));   /* not skipped */
+    reset();a=(struct ndis_activation){0};assert(ndis_activation_start(&a,&ops,0));disk.init=2;disk.fail_write=true;
+    ndis_activation_poll(&a,5);assert(a.state==NDIS_ACT_FAILED && disk.stops==1);
+    puts("PASS INF hardware/compatible ranking; functional TX+RX; durable attempts/reboot skip; deadlines/failure; Disable/Enable; "
+         "round 27 bus running alone");
 }

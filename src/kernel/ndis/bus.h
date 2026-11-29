@@ -53,6 +53,14 @@
 #define NDIS_BUS_LOCALE 0x0409u     /* LCID when the caller names none */
 #define NDIS_BUS_CALL_US 2000000u
 #define NDIS_BUS_NO_MATCH 0xffffffffu
+#define NDIS_BUS_NO_CHILD 0xffffffffu
+/* PNP_DEVICE_STATE bits (Microsoft "IRP_MN_QUERY_PNP_DEVICE_STATE"). */
+#define NDIS_PNP_DEVICE_DISABLED 0x01u
+#define NDIS_PNP_DEVICE_DONT_DISPLAY_IN_UI 0x02u
+#define NDIS_PNP_DEVICE_FAILED 0x04u
+#define NDIS_PNP_DEVICE_REMOVED 0x08u
+#define NDIS_PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED 0x10u
+#define NDIS_PNP_DEVICE_NOT_DISABLEABLE 0x20u
 struct ndis_bus_ops {
     void *context;
     /* Queue routine(args[0..argc)) in the host at PASSIVE_LEVEL; 1 with its token. */
@@ -84,11 +92,23 @@ struct ndis_bus_child {
     uint32_t boot_bytes,requirements_bytes;
     uint32_t raw,translated,resource_bytes,problem,failure_status;
     const char *problem_reason;
+    /* Round 27: PiStartDeviceFinal's pass after START: the capabilities
+     * again, IRP_MN_QUERY_PNP_DEVICE_STATE (device_state, state_ok), and
+     * the started device's BusRelations (grandchildren: their count; a
+     * network child has none, and CiukiOS does not enumerate deeper). */
+    uint32_t device_state,grandchildren;
+    bool state_ok;
+    /* Round 27: PNP_BUS_INFORMATION's BusTypeGuid and the capabilities'
+     * Address (address_ok unless MAXULONG), for IoGetDeviceProperty. */
+    uint8_t bus_guid[16];
+    uint32_t address;
+    bool address_ok;
 };
 enum ndis_bus_phase {
     NDIS_BUS_IDLE,NDIS_BUS_ENTRY,NDIS_BUS_ADD,NDIS_BUS_START,NDIS_BUS_RELATIONS,NDIS_BUS_CHILD,
     NDIS_BUS_ENUMERATED,NDIS_BUS_QUERY_REMOVE,NDIS_BUS_CANCEL_REMOVE,NDIS_BUS_REMOVE,NDIS_BUS_REMOVED,
-    NDIS_BUS_VETOED,NDIS_BUS_FAILED,NDIS_BUS_CHILD_FILTER,NDIS_BUS_CHILD_START
+    NDIS_BUS_VETOED,NDIS_BUS_FAILED,NDIS_BUS_CHILD_FILTER,NDIS_BUS_CHILD_START,
+    NDIS_BUS_POST,NDIS_BUS_CHILD_POST
 };
 struct ndis_bus {
     struct ndis_nt_services *services;
@@ -114,6 +134,11 @@ struct ndis_bus {
     unsigned starting;
     struct ndis_pnp_function function;
     uint32_t filter_list;
+    /* Round 27: the bus device's own post-start answers (PiStartDeviceFinal
+     * on the PCI function's devnode before its BusRelations) and the
+     * problem a failed bring-up gives it (CM_PROB_*; 0 for FAILED_START). */
+    uint32_t capabilities,device_state,problem;
+    bool capabilities_ok,state_ok;
 };
 /* Begin the bring-up: driver is the bus driver's DRIVER_OBJECT
  * (ndis_nt_driver_create), path its RegistryPath UNICODE_STRING, pdo the PCI
@@ -168,23 +193,47 @@ uint32_t ndis_bus_id_score(const char *hardware,const char *compatible,const cha
  *     none: it stays loaded. Each routine is bounded (NDIS_BUS_CALL_US). */
 enum ndis_bus_host_state {
     NDIS_BUS_HOST_IDLE,NDIS_BUS_HOST_ENUMERATING,NDIS_BUS_HOST_STARTING,NDIS_BUS_HOST_READY,NDIS_BUS_HOST_PROBLEM,
-    NDIS_BUS_HOST_REMOVING,NDIS_BUS_HOST_UNLOADING,NDIS_BUS_HOST_REMOVED,NDIS_BUS_HOST_FAILED
+    NDIS_BUS_HOST_REMOVING,NDIS_BUS_HOST_UNLOADING,NDIS_BUS_HOST_REMOVED,NDIS_BUS_HOST_FAILED,
+    NDIS_BUS_HOST_ENUMERATED,NDIS_BUS_HOST_ATTACHED,NDIS_BUS_HOST_CHILD_PROBLEM
 };
 struct ndis_bus_host {
     struct ndis_bus bus;
     struct ndis_services *ndis;
     uint32_t pdo,driver,path,raw,translated;
-    unsigned child;
+    unsigned child;                 /* round 27: NDIS_BUS_NO_CHILD when no child is bound */
     enum ndis_bus_host_state state;
     uint32_t problem;
     const char *reason;
     uint32_t unload_token;uint64_t unload_due;bool unloading;
+    /* Round 27 (lead decision 3): the bound child's problem while the bus
+     * keeps running (NDIS_BUS_HOST_CHILD_PROBLEM), or why no child is bound
+     * (child NDIS_BUS_NO_CHILD: no driver installed, no child matches). */
+    uint32_t child_problem;
+    const char *child_reason;
 };
 struct ndis_services;
 int ndis_bus_host_begin(struct ndis_bus_host *,struct ndis_nt_services *,struct ndis_services *,const struct ndis_bus_ops *,
                         uint32_t image_start,uint32_t image_size,uint32_t entry,const char *service,
                         const uint8_t *partial,uint32_t partial_bytes,uint32_t bus_number);
+/* Round 27 (lead decisions 3 and 4), in Windows' order:
+ *   poll: the bus's bring-up and enumeration, then the child the package's
+ *     matching ID selects (best identifier score; none when matching_id is
+ *     NULL or empty, as with no child package installed, or when nothing
+ *     matches): 0 in NDIS_BUS_HOST_ENUMERATED (h->child set, or
+ *     NDIS_BUS_NO_CHILD with child_reason); -ENODEV when the bus itself has
+ *     a problem (NDIS_BUS_HOST_PROBLEM); -EIO a fault; -EAGAIN.
+ *   The caller then runs the miniport's DriverEntry, then attach (NDIS's
+ *     AddDevice on the child PDO), then child_start; poll returns 0 in
+ *     NDIS_BUS_HOST_READY (START and the post-start pass done, the lists
+ *     given to NDIS: MiniportInitialize may run), or -ENODEV in
+ *     NDIS_BUS_HOST_CHILD_PROBLEM with child_problem/child_reason: the
+ *     child's problem, NDIS detached, the bus still running.
+ *   child_failed: the miniport's DriverEntry or MiniportInitialize failed
+ *     (a CM_PROB_* code): NDIS detaches, the bus keeps running. */
 int ndis_bus_host_poll(struct ndis_bus_host *,uint64_t now,const char *matching_id);
+int ndis_bus_host_attach(struct ndis_bus_host *);
+int ndis_bus_host_child_start(struct ndis_bus_host *);
+int ndis_bus_host_child_failed(struct ndis_bus_host *,uint32_t problem,const char *why);
 int ndis_bus_host_remove(struct ndis_bus_host *);
 /* -EAGAIN, 0 removed (and unloaded when it could be), -EBUSY vetoed,
  * -EIO a fault. */

@@ -745,7 +745,12 @@ enum found { FOUND_NONE, FOUND_INSTALLED, FOUND_REMOVING };
  * folder). An installed package wins over a removal of the same device; two
  * installed packages for one device are contradictory (EEXIST). The found
  * record is left in st->scratch. */
-static int find_package(struct store *st, const struct ndp_device *d, enum found *found)
+/* fx-ndis round 27: per devnode. A child package (NDP_KIND_CHILD) belongs to
+ * the child device a bus driver enumerated on the function, not to the
+ * function itself: child selects the child's slot (one package) or the
+ * function's (a miniport or bus package), as Windows keeps one driver per
+ * devnode. */
+static int find_package(struct store *st, const struct ndp_device *d, bool child, enum found *found)
 {
     unsigned installed = 0;
     *found = FOUND_NONE; st->found[0] = st->removing[0] = 0;
@@ -762,7 +767,8 @@ static int find_package(struct store *st, const struct ndp_device *d, enum found
             if (suffix(name, ".remove")) { if (!read_record(st, name, "manifest.ndp", &st->scratch)) kind = FOUND_REMOVING; }
             else if (!read_record(st, name, "remove.ndp", &st->scratch)) kind = FOUND_REMOVING;
             else if (!read_record(st, name, "manifest.ndp", &st->scratch)) kind = FOUND_INSTALLED;
-            if (kind != FOUND_NONE && !memcmp(&st->scratch.m->device, d, sizeof(*d))) {
+            if (kind != FOUND_NONE && !memcmp(&st->scratch.m->device, d, sizeof(*d)) &&
+                (st->scratch.m->tail.kind == NDP_KIND_CHILD) == child) {
                 if (kind == FOUND_INSTALLED && !installed++) memcpy(st->found, name, n + 1);
                 if (kind == FOUND_REMOVING && !st->removing[0]) memcpy(st->removing, name, n + 1);
             }
@@ -2018,7 +2024,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     if (e) { reason_set(reason, "The system driver store is unavailable."); goto done; }
     if (!(e = store_lock(st))) e = journal_recover(st);
     if (e) { reason_set(reason, "Driver package recovery must finish before another installation."); goto done; }
-    e = find_package(st, &m->device, &found);
+    e = find_package(st, &m->device, m->tail.kind == NDP_KIND_CHILD, &found);
     if (e) { reason_set(reason, "The installed packages could not be read."); goto done; }
     if (found == FOUND_REMOVING && cleanup(st, st->found, st->scratch.m)) {
         reason_set(reason, "An earlier removal needs to finish; remove the package again."); e = -EBUSY; goto done;
@@ -2117,7 +2123,7 @@ int sysvc_pack_remove(struct security_subject *s, const struct sysvc_pack_ops *o
     if (e) { reason_set(reason, "The system driver store is unavailable."); goto done; }
     if (!(e = store_lock(st))) e = journal_recover(st);
     if (e) { reason_set(reason, "Driver package recovery must finish before removal."); goto done; }
-    e = find_package(st, d, &found);
+    e = find_package(st, d, false, &found);   /* round 27: a device's removal is its function's package */
     struct ndp_manifest *m = st->scratch.m;
     if (e) reason_set(reason, "The installed packages could not be read.");
     else if (found == FOUND_NONE) { reason_set(reason, "No removable package found."); e = -ENOENT; }
@@ -2307,7 +2313,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     if(!e) e=store_lock(st);
     if(!e) e=journal_recover(st);
     enum found found=FOUND_NONE;
-    if(!e) e=find_package(st,d,&found);
+    if(!e) e=find_package(st,d,m && m->tail.kind==NDP_KIND_CHILD,&found);
     if(!e && found==FOUND_REMOVING) e=-EBUSY;
     if(e) goto fail;
     if(found==FOUND_INSTALLED) {

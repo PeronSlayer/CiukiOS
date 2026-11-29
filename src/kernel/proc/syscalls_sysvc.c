@@ -85,11 +85,16 @@ struct pack_caller {
     const char *root;
     void *cwd; /* retained namespace for an authenticated endpoint's initiator */
 };
+/* fx-ndis round 27: any PCI function with the package's exact identity. A
+ * WDM bus package installs on a function of any class (the nForce
+ * networking functions are 06/80) and a child package on the same one;
+ * the per-kind rules (a miniport only on an Ethernet function) stay with
+ * the kernel's admission (package_kernel.c match_device). */
 static const struct pci_func *adapter(const struct ndp_device *d)
 {
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *f = pci_get(i);
-        if (f && f->class_code == 2 && f->subclass == 0 && f->bus == d->bus && f->dev == d->slot && f->fn == d->function &&
+        if (f && f->bus == d->bus && f->dev == d->slot && f->fn == d->function &&
             f->vendor == d->vendor && f->device == d->device && f->sub_vendor == d->sub_vendor &&
             f->sub_device == d->sub_device && f->revision == d->revision) return f;
     }

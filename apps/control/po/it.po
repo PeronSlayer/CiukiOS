@@ -2420,6 +2420,11 @@ msgid "USB controller"
 msgstr "Controller USB"
 
 #: apps/control/app.c
+#, c-format
+msgid " (problem code %u)"
+msgstr " (codice problema %u)"
+
+#: apps/control/app.c
 msgid "Computer"
 msgstr "Computer"
 
@@ -2438,6 +2443,10 @@ msgstr " (disattivata)"
 #: apps/control/app.c
 msgid " (removed)"
 msgstr " (rimossa)"
+
+#: apps/control/app.c
+msgid "Other devices"
+msgstr "Altre periferiche"
 
 #: apps/control/app.c
 msgid "Device information is unavailable."
@@ -2556,6 +2565,47 @@ msgstr "0x%llX (dimensione sconosciuta)"
 msgid "0x%llX - 0x%llX"
 msgstr "0x%llX - 0x%llX"
 
+#: apps/control/app.c
+#, c-format
+msgid "%.180s Properties"
+msgstr "Proprietà - %.180s"
+
+#: apps/control/app.c
+#, c-format
+msgid "General\n\n%s\nClass: %s\nLocation: %s\nDriver: %s\n"
+msgstr "Generale\n\n%s\nClasse: %s\nPosizione: %s\nDriver: %s\n"
+
+#: apps/control/app.c
+msgid "None bound"
+msgstr "Nessuno associato"
+
+#: apps/control/app.c
+msgid "This device is working properly.\n"
+msgstr "La periferica funziona correttamente.\n"
+
+#: apps/control/app.c
+msgid "The drivers for this device are not installed. (Code 28)\n"
+msgstr "I driver per questa periferica non sono installati. (Codice 28)\n"
+
+#: apps/control/app.c
+#, c-format
+msgid "This device has a problem. (Code %u: %s)\n"
+msgstr "La periferica presenta un problema. (Codice %u: %s)\n"
+
+#: apps/control/app.c
+#, c-format
+msgid "Device ID: %s\nInstance ID: %s\nHardware IDs:"
+msgstr "ID periferica: %s\nID istanza: %s\nID hardware:"
+
+#: apps/control/app.c
+msgid "\nCompatible IDs:"
+msgstr "\nID compatibili:"
+
+#: apps/control/app.c
+#, c-format
+msgid "\nParent: %s (PCI %02X:%02X.%u)"
+msgstr "\nPeriferica padre: %s (PCI %02X:%02X.%u)"
+
 #: apps/control/app.c apps/control/network_admin.inc
 #, c-format
 msgid "%s Properties"
@@ -2565,10 +2615,6 @@ msgstr "Proprietà - %s"
 #, c-format
 msgid "General\n\n%s\nClass: %s\nDriver: %s\nStatus: %s\n"
 msgstr "Generale\n\n%s\nClasse: %s\nDriver: %s\nStato: %s\n"
-
-#: apps/control/app.c
-msgid "None bound"
-msgstr "Nessuno associato"
 
 #: apps/control/app.c
 #, c-format
@@ -4890,7 +4936,7 @@ msgstr "ID hardware del modello non validi."
 msgid "Model metadata too long."
 msgstr "Metadati del modello troppo lunghi."
 
-#: apps/control/driver_pack.c
+#: apps/control/driver_pack.c apps/control/driver_pack_io.c
 msgid "No model matches the child device's IDs."
 msgstr "Nessun modello corrisponde agli ID del dispositivo figlio."
 
@@ -4929,6 +4975,10 @@ msgstr "Tipo o lunghezza del parametro del Registro di sistema non validi."
 #: apps/control/driver_pack.c
 msgid "Invalid declared global registry effect."
 msgstr "Modifica globale del Registro di sistema dichiarata non valida."
+
+#: apps/control/driver_pack.c
+msgid "Unsupported registry operation in the INF's class installation."
+msgstr "Operazione del Registro di configurazione non supportata nell'installazione della classe dell'INF."
 
 #: apps/control/driver_pack.c
 msgid "Unsupported AddReg type or operation."
@@ -5284,16 +5334,25 @@ msgid "A co-installer DLL is not copied to the system directory by the package."
 msgstr "Il pacchetto non copia una DLL di co-installer nella cartella di sistema."
 
 #: apps/control/driver_pack.c
+msgid "Only Net-class packages with an explicit NT installation are eligible."
+msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
+
+#: apps/control/driver_pack.c
+msgid "Invalid setup class name or GUID."
+msgstr "Nome o GUID della classe di installazione non valido."
+
+#: apps/control/driver_pack.c
+#, c-format
+msgid "The INF's class installation uses %s, which CiukiOS does not apply."
+msgstr "L'installazione della classe dell'INF usa %s, che CiukiOS non applica."
+
+#: apps/control/driver_pack.c
 msgid "Unsafe or oversized source folder path."
 msgstr "Percorso della cartella di origine non sicuro o troppo lungo."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe package directory."
 msgstr "Cartella del pacchetto non sicura."
-
-#: apps/control/driver_pack.c
-msgid "Only Net-class packages with an explicit NT installation are eligible."
-msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
 
 #: apps/control/driver_pack.c
 msgid "DelService would delete the package's own miniport service."
@@ -5587,6 +5646,14 @@ msgstr "Installazione del driver in corso. Un co-installer della periferica potr
 #: apps/control/driver_pack_ui.c
 msgid "No installed driver package is available."
 msgstr "Nessun pacchetto di driver installato disponibile."
+
+#: apps/control/driver_pack_ui.c
+msgid "Driver installation for this device is unavailable."
+msgstr "L'installazione del driver per questa periferica non è disponibile."
+
+#: apps/control/driver_pack_ui.c
+msgid "Removing the driver of a bus driver's child device is not available yet."
+msgstr "La rimozione del driver di una periferica figlia di un driver di bus non è ancora disponibile."
 
 #: apps/control/driver_pack_ui.c
 msgid "Pack folder or mounted CD location:"

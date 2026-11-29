@@ -2005,6 +2005,20 @@ static uint64_t irp_loop(struct ndis_nt_services *s,const uint32_t *a,uint32_t a
 static const char service_root[]="\\REGISTRY\\MACHINE\\SYSTEM\\CURRENTCONTROLSET\\SERVICES";
 static int key_index(struct ndis_nt_services *s,uint32_t handle)
 { for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key[i].live && s->key[i].value==handle) return (int)i;return -1; }
+/* fx-ndis round 27: the bus driver's own service key (bus_parameters, the
+ * WDM bus package below whose child NDIS runs) is a second view. Its paths
+ * carry NDIS_NT_BUS_VIEW as their first byte ("\1" its root, "\1Parameters"
+ * below it); the package's "service/" values serve it, and what the bus
+ * driver writes, creates or makes volatile there lives under "bus/" in the
+ * host's written-value store (persisted with the host's record). view_of
+ * strips the marker: the view's manifest, its store prefix, the path. */
+#define NDIS_NT_BUS_VIEW '\001'
+static const struct ndp_manifest *view_of(const struct ndis_nt_services *s,const char **path,const char **prefix)
+{
+    if((*path)[0]==NDIS_NT_BUS_VIEW) { (*path)++;if(prefix) *prefix="bus/";return s->bus_parameters; }
+    if(prefix) *prefix="service/";
+    return s->parameters;
+}
 /* Does "service/<path>" name a key of the installed view? */
 static bool service_key(const struct ndp_manifest *m,const char *path)
 {
@@ -2023,13 +2037,14 @@ static bool service_key(const struct ndp_manifest *m,const char *path)
  * the registry returns the value last written. */
 static bool written_key(struct ndis_nt_services *s,const char *path,bool below)
 {
-    size_t n=strlen(path);struct ndp_value_view v;
+    const char *prefix;(void)view_of(s,&path,&prefix);
+    size_t n=strlen(path),p=strlen(prefix);struct ndp_value_view v;
     for(unsigned i=0;s->config_value && s->config_value(s->context,i,&v);i++) {
-        if(strncmp(v.key,"service/",8)) continue;
+        if(strncmp(v.key,prefix,p)) continue;
         if(!n && below) return true;
-        if(ciuki_ndis_ansi_compare(v.key+8,path,1) && !v.key[8+n]) return true;
-        if(below && strlen(v.key+8)>n && v.key[8+n]=='\\') {
-            char head[128];memcpy(head,v.key+8,n);head[n]=0;
+        if(ciuki_ndis_ansi_compare(v.key+p,path,1) && !v.key[p+n]) return true;
+        if(below && strlen(v.key+p)>n && v.key[p+n]=='\\') {
+            char head[128];memcpy(head,v.key+p,n);head[n]=0;
             if(ciuki_ndis_ansi_compare(head,path,0)) return true;
         }
     }
@@ -2043,9 +2058,11 @@ static int created_index(struct ndis_nt_services *s,const char *path)
 /* The store's key of a view path ("service/<path>"); false when too long. */
 static bool store_key(const char *path,char key[NDIS_CONFIG_KEY])
 {
-    size_t base=strlen(path);
-    if(base+9>NDIS_CONFIG_KEY) return false;
-    memcpy(key,"service/",8);memcpy(key+8,path,base+1);return true;
+    const char *prefix=path[0]==NDIS_NT_BUS_VIEW?"bus/":"service/";      /* round 27: the bus view's own */
+    if(path[0]==NDIS_NT_BUS_VIEW) path++;
+    size_t base=strlen(path),p=strlen(prefix);
+    if(base+p+1>NDIS_CONFIG_KEY) return false;
+    memcpy(key,prefix,p);memcpy(key+p,path,base+1);return true;
 }
 static bool key_volatile(struct ndis_nt_services *s,const char *path,unsigned op)
 { char key[NDIS_CONFIG_KEY];return s->config_key && store_key(path,key) && s->config_key(s->context,key,op); }
@@ -2054,7 +2071,8 @@ static bool key_volatile(struct ndis_nt_services *s,const char *path,unsigned op
  * boot lifetime, round 24). */
 static bool key_exists(struct ndis_nt_services *s,const char *path)
 {
-    if(service_key(s->parameters,path) || written_key(s,path,true) || created_index(s,path)>=0 ||
+    const char *own=path;const struct ndp_manifest *m=view_of(s,&own,0);
+    if((m && service_key(m,own)) || written_key(s,path,true) || created_index(s,path)>=0 ||
        key_volatile(s,path,NDIS_CONFIG_KEY_EXISTS)) return true;
     size_t n=strlen(path);
     for(unsigned i=0;i<NDIS_NT_CREATED_KEYS;i++) if(s->created[i].live && strlen(s->created[i].path)>n && s->created[i].path[n]=='\\') {
@@ -2070,21 +2088,27 @@ static uint32_t key_resolve(struct ndis_nt_services *s,const char *base_path,con
 {
     uint32_t status=NT_NAME_NOT_FOUND;path[0]=0;size_t produced=strlen(ansi);
     const char *service=s->parameters?s->parameters->service:"";
+    const char *bus=s->bus_parameters?s->bus_parameters->service:"";
+    /* Round 27: U+0001 marks the bus view internally; no key name of either view holds it. */
+    for(size_t i=0;i<produced;i++) if(ansi[i]==NDIS_NT_BUS_VIEW) return NT_NAME_NOT_FOUND;
     if(base_path) {
+        const bool view_root=base_path[0]==NDIS_NT_BUS_VIEW && !base_path[1];
         if(!representable) status=NT_NAME_NOT_FOUND;
         else if(produced && ansi[0]!='\\' && strlen(base_path)+1+produced<128) {
             size_t base=strlen(base_path);memcpy(path,base_path,base);
-            if(base) path[base++]='\\';
+            if(base && !view_root) path[base++]='\\';
             memcpy(path+base,ansi,produced+1);status=0;
         } else if(!produced) { memcpy(path,base_path,strlen(base_path)+1);status=0; }
-    } else if(representable && service[0] && ciuki_ndis_ansi_compare(ansi,service_root,1) && ansi[sizeof(service_root)-1]=='\\') {
-        const char *rest=ansi+sizeof(service_root);size_t n=strlen(service); /* past the separator */
-        if(ciuki_ndis_ansi_compare(rest,service,1) && (!rest[n] || (rest[n]=='\\' && rest[n+1]))) {
+    } else if(representable && ciuki_ndis_ansi_compare(ansi,service_root,1) && ansi[sizeof(service_root)-1]=='\\') {
+        const char *rest=ansi+sizeof(service_root);                     /* past the separator */
+        for(unsigned view=0;view<2 && status;view++) {
+            const char *name=view?bus:service;size_t n=strlen(name);
+            if(!name[0] || !ciuki_ndis_ansi_compare(rest,name,1) || (rest[n] && (rest[n]!='\\' || !rest[n+1]))) continue;
             const char *below=rest[n]?rest+n+1:"";
-            if(strlen(below)<128) { memcpy(path,below,strlen(below)+1);status=0; }
+            if(strlen(below)+view<128) { path[0]=NDIS_NT_BUS_VIEW;memcpy(path+view,below,strlen(below)+1);status=0; }
         }
     }
-    for(const char *c=path;!status && *c;) {
+    for(const char *c=path[0]==NDIS_NT_BUS_VIEW?path+1:path;!status && *c;) {
         const char *e=c;while(*e && *e!='\\') e++;
         if(e==c || (e-c==1 && c[0]=='.') || (e-c==2 && c[0]=='.' && c[1]=='.')) status=NT_NAME_NOT_FOUND;
         c=*e?e+1:e;
@@ -2195,26 +2219,30 @@ static int name_write(struct ndis_nt_services *s,uint32_t at,const char *name,ui
  * the package's that no written value of the same name hides. */
 static bool value_valid(const struct ndp_value_view *v)
 { return v->type!=NDP_PRIVATE_KEY && ndp_value_valid(v->type,v->data,v->bytes); }
-static bool value_of_key(const struct ndp_value_view *v,const char *path)
-{ return !strncmp(v->key,"service/",8) && ciuki_ndis_ansi_compare(v->key+8,path,0); }
+static bool value_of_key(const struct ndp_value_view *v,const char *prefix,const char *path)
+{ size_t p=strlen(prefix);return !strncmp(v->key,prefix,p) && ciuki_ndis_ansi_compare(v->key+p,path,0); }
+/* Round 27: written values under the view's store prefix, then the view's
+ * package values ("service/" in either package). */
 static bool value_find(struct ndis_nt_services *s,const char *path,const char *name,struct ndp_value_view *out)
 {
+    const char *prefix;const struct ndp_manifest *m=view_of(s,&path,&prefix);
     for(unsigned i=0;s->config_value && s->config_value(s->context,i,out);i++)
-        if(value_of_key(out,path) && ciuki_ndis_ansi_compare(out->name,name,0) && value_valid(out)) return true;
-    for(unsigned i=0;s->parameters && i<s->parameters->parameter_count;i++)
-        if(ndp_value_at(s->parameters,i,out) && value_of_key(out,path) && ciuki_ndis_ansi_compare(out->name,name,0) &&
+        if(value_of_key(out,prefix,path) && ciuki_ndis_ansi_compare(out->name,name,0) && value_valid(out)) return true;
+    for(unsigned i=0;m && i<m->parameter_count;i++)
+        if(ndp_value_at(m,i,out) && value_of_key(out,"service/",path) && ciuki_ndis_ansi_compare(out->name,name,0) &&
            value_valid(out)) return true;
     return false;
 }
 static bool value_enumerate(struct ndis_nt_services *s,const char *path,uint32_t index,struct ndp_value_view *out)
 {
+    const char *prefix;const struct ndp_manifest *m=view_of(s,&path,&prefix);
     for(unsigned i=0;s->config_value && s->config_value(s->context,i,out);i++)
-        if(value_of_key(out,path) && value_valid(out) && !index--) return true;
-    for(unsigned i=0;s->parameters && i<s->parameters->parameter_count;i++) {
-        if(!ndp_value_at(s->parameters,i,out) || !value_of_key(out,path) || !value_valid(out)) continue;
+        if(value_of_key(out,prefix,path) && value_valid(out) && !index--) return true;
+    for(unsigned i=0;m && i<m->parameter_count;i++) {
+        if(!ndp_value_at(m,i,out) || !value_of_key(out,"service/",path) || !value_valid(out)) continue;
         struct ndp_value_view hidden;bool shadowed=false;
         for(unsigned k=0;!shadowed && s->config_value && s->config_value(s->context,k,&hidden);k++)
-            shadowed=value_of_key(&hidden,path) && ciuki_ndis_ansi_compare(hidden.name,out->name,0) && value_valid(&hidden);
+            shadowed=value_of_key(&hidden,prefix,path) && ciuki_ndis_ansi_compare(hidden.name,out->name,0) && value_valid(&hidden);
         if(!shadowed && !index--) return true;
     }
     return false;
@@ -2662,11 +2690,85 @@ static unsigned wide_ascii(uint8_t *out,unsigned at,const char *text,unsigned ca
     if(at+2>cap) return cap+1;
     out[at++]=0;out[at++]=0;return at;
 }
+/* fx-ndis round 27: IoGetDeviceProperty on the bus child NDIS is attached
+ * to, from its devnode as ReactOS 0.4.15 pnpmgr.c IoGetDeviceProperty
+ * reads it: the bus information PiInitializeDevNode recorded (BusTypeGuid,
+ * LegacyBusType, BusNumber: STATUS_OBJECT_NAME_NOT_FOUND without one), the
+ * enumerator (the instance path up to its first separator), the
+ * capabilities' Address (none when MAXULONG), the boot configuration
+ * (REG_RESOURCE_LIST; the translated form returns the same list, or success
+ * with 0 bytes when there is none, as ReactOS does), the removal policy
+ * from the capabilities (SurpriseRemovalOK, Removable), and the registry
+ * values Setup wrote for the installed child package (DeviceDesc the INF's
+ * name, else the bus driver's device text; Class and ClassGUID; Driver
+ * "{ClassGUID}\0000"; LocationInformation the bus driver's text). The PDO
+ * a bus driver created without a name has an empty object name. */
+static unsigned wide_list(uint8_t *out,const char *list,unsigned cap)
+{
+    unsigned at=0;
+    for(const char *id=list;id && *id;id+=strlen(id)+1) { at=wide_ascii(out,at,id,cap-2);if(at>cap-2) return cap+1; }
+    out[at++]=0;out[at++]=0;return at;
+}
+static uint64_t child_property(struct ndis_nt_services *s,const uint32_t *a)
+{
+    const __typeof__(s->child) *c=&s->child;
+    uint8_t out[1024];unsigned bytes=0;char text[96];size_t produced=0,required=0;
+    switch(a[1]) {
+    case 0:
+        if(c->name && c->name[0]) {
+            if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),c->name,strlen(c->name)+1,out,sizeof(out),&produced,&required)!=CIUKI_ANSI_OK)
+                return 0xc0000034u;
+            bytes=(unsigned)produced;break;
+        }
+        if(!c->description || !c->description[0]) return 0xc0000034u;
+        while(bytes/2<NDIS_NT_CHILD_TEXT && c->description[bytes/2]) { memcpy(out+bytes,&c->description[bytes/2],2);bytes+=2; }
+        out[bytes++]=0;out[bytes++]=0;break;
+    case 1:case 2: {
+        const char *list=a[1]==1?c->hardware:c->compatible;
+        if(!list || !list[0]) return 0xc0000034u;
+        bytes=wide_list(out,list,sizeof(out));break;
+    }
+    case 3:case 4:
+        if(!c->boot_bytes) { if(a[1]==3) return 0xc0000034u;bytes=0;break; }
+        if(c->boot_bytes>sizeof(out)) return fault(s,"nt-device-property-size");
+        memcpy(out,c->boot,c->boot_bytes);bytes=c->boot_bytes;break;
+    case 5:case 6:case 7:
+        if(!c->class_guid || !c->class_guid[0]) return 0xc0000034u;
+        if(a[1]==5) { bytes=wide_ascii(out,0,c->class_name,sizeof(out));break; }
+        { struct nt_text t={text,sizeof(text),0};tx_s(&t,c->class_guid);if(a[1]==7) tx_s(&t,"\\0000");bytes=wide_ascii(out,0,text,sizeof(out)); }
+        break;
+    case 10:
+        if(!c->location || !c->location[0]) return 0xc0000034u;
+        while(bytes/2<NDIS_NT_CHILD_TEXT && c->location[bytes/2]) { memcpy(out+bytes,&c->location[bytes/2],2);bytes+=2; }
+        out[bytes++]=0;out[bytes++]=0;break;
+    case 11:out[0]=out[1]=0;bytes=2;break;                            /* an unnamed PDO: the empty name */
+    case 12:if(!c->bus_info) return 0xc0000034u;memcpy(out,c->bus_guid,16);bytes=16;break;
+    case 13:if(!c->bus_info || c->legacy_bus==0xffffffffu) return 0xc0000034u;pe_put32(out,c->legacy_bus);bytes=4;break;
+    case 14:if(!c->bus_info || (c->bus_number&0x80000000u)) return 0xc0000034u;pe_put32(out,c->bus_number);bytes=4;break;
+    case 15: {
+        if(!c->device_id) return 0xc0000034u;
+        unsigned n=0;while(c->device_id[n] && c->device_id[n]!='\\' && n<sizeof(text)-1) { text[n]=c->device_id[n];n++; }
+        text[n]=0;bytes=wide_ascii(out,0,text,sizeof(out));break;
+    }
+    case 16:if(!c->address_ok) return 0xc0000034u;pe_put32(out,c->address);bytes=4;break;
+    case 18:pe_put32(out,0);bytes=4;break;                              /* InstallStateInstalled: NDIS is bound */
+    case 19:pe_put32(out,c->capabilities&0x200u?3u:c->capabilities&0x10u?2u:1u);bytes=4;break;
+    case 8:case 9:case 17:return 0xc0000034u;                           /* Manufacturer, FriendlyName, UINumber */
+    default:return 0xc00000f0u;
+    }
+    if(bytes>sizeof(out)) return fault(s,"nt-device-property-size");
+    if(!wr(s,a[4],&bytes,4)) return fault(s,"nt-device-property-output");
+    if(a[2]<bytes) return 0xc0000023u;
+    return !bytes || wr(s,a[3],out,bytes)?0:fault(s,"nt-device-property-output");
+}
 static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
 {
     struct ndis_nt_runtime *r=s->runtime;
     if(r->host->irql || !a[4]) return fault(s,"nt-device-property-arguments");
-    if(a[0]!=r->device_pdo) return a[0] && (a[0]==r->device_fdo || a[0]==s->fs_device)?NT_STATUS_INVALID_DEVICE_REQUEST:
+    if(a[0] && a[0]==s->child.pdo && a[0]==r->device_child) return child_property(s,a);   /* round 27 */
+    /* Round 27: a device object without a devnode (NDIS's FDO, the file
+     * system's, one a driver created: ReactOS "Only PDOs can call this"). */
+    if(a[0]!=r->device_pdo) return a[0] && (a[0]==r->device_fdo || a[0]==s->fs_device || device_index(s,a[0])>=0)?NT_STATUS_INVALID_DEVICE_REQUEST:
                                                                                             fault(s,"nt-device-property-device");
     uint8_t config[64]={0},out[1024];unsigned bytes=0;char text[96];
     if(!s->pci || s->pci(s->context,false,0,config,64)!=64) return fault(s,"nt-device-property-config");
@@ -3996,6 +4098,16 @@ int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,u
     uint32_t top=attached_top(s,device),count;
     if(!top || device_reference(s,top,true,&count)!=1) { (void)fault(s,"nt-pnp-device");return 0; }
     s->pnp_call=(__typeof__(s->pnp_call)){.top=top,.live=true};
+    /* fx-ndis round 27 (lead decision 4): NDIS's FDO on a bus driver's
+     * child forwards every PnP IRP to the PDO below it (ReactOS 0.4.15
+     * drivers/network/ndis/ndis/miniport.c NdisIDispatchPnp): START with
+     * NdisIForwardIrpAndWait (the next location, a copy of NDIS's), the
+     * others with IoSkipCurrentIrpStackLocation (NDIS's own location);
+     * QUERY_PNP_DEVICE_STATE first succeeds with the adapter's PnPFlags
+     * (none here). NDIS's own START work (MiniportInitialize) follows the
+     * completed IRP in the kernel (installed.c). */
+    const bool forward=top==r->device_fdo && r->device_child && device_index(s,r->device_child)>=0;
+    const uint32_t target=forward?r->device_child:top;
     uint8_t stacks=0;
     if(!rd(s,top+0x30,&stacks,1) || !stacks || stacks>8) { (void)fault(s,"nt-pnp-stack-size");return 0; }
     unsigned b=0;
@@ -4011,23 +4123,27 @@ int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,u
     /* Round 26: IRP_MN_FILTER_RESOURCE_REQUIREMENTS carries the list in
      * IoStatus.Information too (IopSynchronousCall's special case). */
     if(major==0x1b && minor==0x0d) pe_put32(head+0x1c,parameters[0]);
-    const uint8_t location=stacks;const uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
+    if(forward && major==0x1b && minor==0x14) pe_put32(head+0x18,0);
+    const bool copy=forward && major==0x1b && minor==0x00 && stacks>1;
+    const uint8_t location=copy?(uint8_t)(stacks-1u):stacks;const uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
     head[0x23]=location;pe_put32(head+0x60,at);
     stack[0]=major;stack[1]=minor;
     for(unsigned i=0;i<4;i++) pe_put32(stack+4+i*4,parameters[i]);
     pe_put32(stack+0x14,top);
+    if(copy && !wr(s,at+NDIS_NT_STACK_LOCATION,stack,sizeof(stack))) { (void)fault(s,"nt-pnp-irp");return 0; }   /* NDIS's own */
+    pe_put32(stack+0x14,target);
     if(!wr(s,irp,head,NDIS_NT_IRP) || !wr(s,at,stack,sizeof(stack))) { (void)fault(s,"nt-pnp-irp");return 0; }
     uint32_t dispatch=0;
-    if(top!=r->device_pdo) {
+    if(target!=r->device_pdo) {
         uint32_t driver=0;
-        if(device_index(s,top)<0 || !rd(s,top+8,&driver,4) || !driver_known(s,driver) || !rd(s,driver+0x38+major*4u,&dispatch,4)) {
+        if(device_index(s,target)<0 || !rd(s,target+8,&driver,4) || !driver_known(s,driver) || !rd(s,driver+0x38+major*4u,&dispatch,4)) {
             (void)fault(s,"nt-pnp-dispatch");return 0;
         }
         if(dispatch && !dispatch_routine(s,dispatch)) { (void)fault(s,"nt-pnp-dispatch-routine");return 0; }
     }
-    if(dispatch) { *routine=dispatch;args[0]=top;args[1]=irp;return 1; }
+    if(dispatch) { *routine=dispatch;args[0]=target;args[1]=irp;return 1; }
     uint32_t status=0xc0000010u,information=0;                           /* IopInvalidDeviceRequest */
-    if(top==r->device_pdo) {
+    if(target==r->device_pdo) {
         status=0xc00000bbu;
         if(!pdo_dispatch(s,stack,&status,&information)) { (void)fault(s,"nt-pnp-pdo");return 0; }
     }
@@ -4140,6 +4256,27 @@ int ndis_nt_pnp_child_bind(struct ndis_nt_services *s,uint32_t child)
     uint32_t flags=0;
     if(r->device_child || device_index(s,child)<0 || !rd(s,child+0x1c,&flags,4) || !(flags&0x1000u)) return 0;
     r->device_child=child;return 1;
+}
+/* fx-ndis round 27 (lead decision 4): NDIS's AddDevice on the child PDO
+ * (ReactOS 0.4.15 NdisIAddDevice: IoCreateDevice FILE_DEVICE_PHYSICAL_
+ * NETCARD, then IoAttachDeviceToDeviceStack): the FDO NdisMGetDevice
+ * Property returns, StackSize one more than the child's, attached above it. */
+int ndis_nt_pnp_child_attach(struct ndis_nt_services *s,uint32_t child)
+{
+    if(!s || !s->runtime || !ndis_nt_pnp_child_bind(s,child)) return 0;
+    struct ndis_nt_runtime *r=s->runtime;
+    uint8_t object[NDIS_NT_DEVICE_OBJECT],stack=0;uint32_t above=0;
+    if(!rd(s,child+0x30,&stack,1) || !stack || stack>7 || !rd(s,child+0x10,&above,4)) { (void)fault(s,"nt-pnp-child-attach");return 0; }
+    if(above && above!=r->device_fdo) return 0;                         /* a filter the bus driver attached: not modelled */
+    if(!r->device_fdo) {
+        uint32_t fdo=ndis_nt_pool(r,0,NDIS_NT_DEVICE_OBJECT,0x7369644e);
+        if(!fdo) return 0;
+        ndis_nt_device_object(object,(uint8_t)(stack+1),0x17,0,0);
+        if(!wr(s,fdo,object,sizeof(object))) { (void)fault(s,"nt-pnp-child-attach");return 0; }
+        r->device_fdo=fdo;
+    }
+    if(!above && !wr(s,child+0x10,&r->device_fdo,4)) { (void)fault(s,"nt-pnp-child-attach");return 0; }
+    return 1;
 }
 int ndis_nt_irp_register(struct ndis_nt_services *s,uint32_t address,uint32_t status_address,
                          uint32_t maximum,void *ctx,void (*complete)(void *,int32_t,uint32_t))

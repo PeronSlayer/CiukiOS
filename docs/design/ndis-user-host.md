@@ -1986,3 +1986,67 @@ Remaining for this model:
 * Device Manager shows one row per PCI function (the network adapter). The
   bus as a system device and the child as its own row need a device record
   carrying the child's IDs (report, "Remaining").
+
+### Round 27: Windows' bring-up order below a bus, the post-start pass, a bus running alone
+
+Lead decisions of 2026-11-29 17:50. Sources: ReactOS 0.4.15 `ntoskrnl/io/pnpmgr/devaction.c`
+(PiStartDeviceFinal, PiUpdateDeviceState, PiDevNodeStateMachine), `ntoskrnl/io/pnpmgr/pnpmgr.c`
+(IoGetDeviceProperty), `drivers/network/ndis/ndis/miniport.c` (NdisIDispatchPnp, NdisIAddDevice,
+NdisIForwardIrpAndWait); Microsoft IRP_MN_QUERY_PNP_DEVICE_STATE and IRP_MN_QUERY_CAPABILITIES (copies in
+`build/codex/r27/`).
+
+**Order (decision 4).** After the bus driver's START the PCI function's devnode gets PiStartDeviceFinal's
+pass (QUERY_CAPABILITIES, QUERY_PNP_DEVICE_STATE), then its BusRelations and each child's
+PiInitializeDevNode queries. `ndis_bus_host_poll` stops there (NDIS_BUS_HOST_ENUMERATED) with the child the
+package's matching ID selects. `installed.c` then runs, as Windows does:
+
+1. the child's miniport DriverEntry, with `hold_initialize` (miniport.c): a successful DriverEntry leaves the
+   miniport REGISTERED with `entry_done`;
+2. NDIS's AddDevice on the child PDO (`ndis_bus_host_attach`, `ndis_nt_pnp_child_attach`): NDIS's FDO,
+   FILE_DEVICE_PHYSICAL_NETCARD, StackSize one more than the child's, attached above it;
+3. the child's FILTER, assignment and START (`ndis_bus_host_child_start`). The IRPs now reach NDIS's FDO
+   first, which forwards them as NdisIDispatchPnp does: START with NdisIForwardIrpAndWait (the next
+   location, NDIS's own above it), every other minor with IoSkipCurrentIrpStackLocation;
+   QUERY_PNP_DEVICE_STATE is first set to success with the adapter's PnPFlags (none);
+4. the child's own PiStartDeviceFinal pass (capabilities again, device state, its BusRelations: grandchildren
+   are counted and released, CiukiOS enumerates no deeper);
+5. the child's lists given to NDIS, then MiniportInitialize (`ndis_mp_initialize`).
+
+A device state of DISABLED, REMOVED or FAILED (without RESOURCE_REQUIREMENTS_CHANGED) after START is
+CM_PROB_HARDWARE_DISABLED (29), CM_PROB_DEVICE_NOT_THERE (24) or CM_PROB_FAILED_POST_START (43), as
+PiUpdateDeviceState sets them. On the bus device such a state fails the bus; DONT_DISPLAY_IN_UI and
+NOT_DISABLEABLE are kept and reported. A pool list a driver allocates after freeing the FILTER list it was
+given may reuse that address; the block's tag tells the two apart (round-26 defect found by the new order).
+
+**A child's problem keeps the bus (decision 3).** No matching child (or no child package: the bus runs alone,
+every child at CM_PROB_FAILED_INSTALL, 28), a conflict, a failed START, a post-start state, a DriverEntry that
+returns failure (CM_PROB_FAILED_DRIVER_ENTRY, 37) or a MiniportInitialize that returns failure
+(CM_PROB_FAILED_START, 10) is the child's problem: NDIS leaves the child's stack, the host stays live, the
+attempt record closes (the bring-up of the bus passed) and the activation state is NDIS_ACT_BUS
+(`initialized()` returns 2). Only a hang or a crash is still a fault of the whole host. The bus device's own
+problem (DriverEntry, AddDevice, START or post-start state) stops the host with the problem named, as before.
+A running bus is polled by the service worker (its DPCs and timers); Disable stops it in order (bus removal,
+DriverUnload, then the host); a child package installed while the bus runs alone restarts the function's
+host with both packages (`child_installed`). The miniport's own unload runs below a bus once its DriverEntry
+succeeded, whether or not its device started (the I/O manager unloads a driver without devices); a failed
+DriverEntry is never followed by an unload.
+
+**IoGetDeviceProperty on the child.** Answered from its devnode as ReactOS reads it: DeviceDesc (the installed
+child INF's name, else the bus driver's device text), HardwareID/CompatibleIDs, BootConfiguration (and the
+translated form: the same list or success with 0 bytes, as ReactOS returns it; a deviation from Windows,
+which translates), Class/ClassGUID/Driver of the child package, LocationInformation, the empty object name of
+an unnamed PDO, BusTypeGuid/LegacyBusType/BusNumber from PNP_BUS_INFORMATION, the enumerator, the
+capabilities' Address, InstallState, RemovalPolicy from SurpriseRemovalOK/Removable. A device object without
+a devnode (a driver-created FDO) is STATUS_INVALID_DEVICE_REQUEST ("Only PDOs can call this").
+
+**The bus driver's own service key.** The host serves a second registry view: `bus_parameters`, the bus
+package, at `\Registry\Machine\System\CurrentControlSet\Services\<bus service>` and below (its "service/"
+values). Its paths carry the byte U+0001 internally, so a key name holding U+0001 names no key (a deviation
+no driver meets); what the bus driver writes, creates or makes volatile there lives under "bus/" in the
+host's written-value store, persisted with the host's record (the child package's).
+
+**User space.** `ciuki_device_children` (abi.h, a size-dispatched query of call 76, no new call number) reports
+each bus host's children: IDs, device texts, problem, started, PnP flags, capabilities, device state and the
+bound child package. Device Manager shows the function as a System device named by the bus INF, the children
+under Network adapters (a driver bound) or "Other devices" (code 28), with a General/Details dialog; Install
+from pack on a child row previews Net INFs against the child's IDs (`dp_preview_child_media`).

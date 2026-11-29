@@ -43,6 +43,15 @@ enum { NDIS_PNP_NULL=0,NDIS_PNP_PORT=1,NDIS_PNP_INTERRUPT=2,NDIS_PNP_MEMORY=3,ND
 #define NDIS_PNP_PROBLEM_FAILED_START 10u
 #define NDIS_PNP_PROBLEM_NORMAL_CONFLICT 12u
 #define NDIS_PNP_PROBLEM_TRANSLATION_FAILED 36u
+/* fx-ndis round 27: the other CM_PROB_* codes the bus host reports
+ * (Microsoft cfg.h; ReactOS 0.4.15 sdk/include/reactos/... cfg.h):
+ * FAILED_INSTALL (no driver installed for the device), DEVICE_NOT_THERE,
+ * HARDWARE_DISABLED, FAILED_DRIVER_ENTRY, FAILED_POST_START. */
+#define NDIS_PNP_PROBLEM_FAILED_INSTALL 28u
+#define NDIS_PNP_PROBLEM_DEVICE_NOT_THERE 24u
+#define NDIS_PNP_PROBLEM_HARDWARE_DISABLED 29u
+#define NDIS_PNP_PROBLEM_FAILED_DRIVER_ENTRY 37u
+#define NDIS_PNP_PROBLEM_FAILED_POST_START 43u
 /* The PCI function's resources: memory and port ranges, the interrupt line
  * (0: none), the bus number for the lists' full descriptor. */
 struct ndis_pnp_function {

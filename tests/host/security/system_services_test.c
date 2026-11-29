@@ -419,10 +419,11 @@ static void set_values(uint8_t speed,int effect)
 static void make_manifest(int enabled)
 {
     memset(manifest,0,sizeof(*manifest)); memset(sources,0,sizeof(sources));
-    /* A native v9 record (round 15, lead decision 3: the only format a new
+    /* A native v10 record (round 15, lead decision 3: the only format a new
      * installation takes; older installed records are planted by
      * plant_legacy). */
     manifest->language=0x0409; manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
+    ndp_set_net_class(manifest);   /* fx-ndis round 27 (v10): a miniport package is Net */
     manifest->device=(struct ndp_device){0,3,0,0x10ec,0x8139,0x10ec,0x8139,0x10};
     strcpy(manifest->package,"netpkg"); strcpy(manifest->inf,"netdrv.inf"); strcpy(manifest->service,"netdrv");
     strcpy(manifest->name,"Fixture Fast Ethernet"); strcpy(manifest->provider,"Fixture"); strcpy(manifest->reason,enabled?NDP_QUALIFIED:NDP_DISABLED);

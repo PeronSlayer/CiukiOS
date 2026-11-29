@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../../../sdk/private/csidl_folders.h"
-#define NDP_VERSION 9u
+#define NDP_VERSION 10u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
 #define NDP_V3_BYTES 152572u
@@ -37,6 +37,13 @@
 #define NDP_ROOT "/System/drivers"
 /* v9 media (DIRID 1): MAX_PATH, terminator included. */
 #define NDP_MEDIA 260u
+/* v10 setup class (fx-ndis round 27, lead decision 5): MAX_CLASS_NAME_LEN
+ * (32, terminator included; Microsoft setupapi.h) and a class GUID's
+ * registry text "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (38) padded. */
+#define NDP_CLASS_NAME 32u
+#define NDP_CLASS_GUID 40u
+#define NDP_NET_CLASS "Net"
+#define NDP_NET_CLASS_GUID "{4D36E972-E325-11CE-BFC1-08002BE10318}"
 #define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
 #define NDP_QUALIFIED "INF selected; functional bring-up required. Native driver keeps priority."
 struct ndp_device {
@@ -100,6 +107,13 @@ enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4
 #define NDP_REG_NOCLOBBER 2u
 #define NDP_REG_APPEND 8u
 #define NDP_REG_OVERWRITE 32u
+/* v10 (fx-ndis round 27, lead decision 1): an effect of the INF's
+ * [ClassInstall32] section (SET, DELETE, TREE or KEY). It is applied only
+ * when the class key does not exist yet, as an unowned change: "the system
+ * processes a ClassInstall32 section only if a class is not already
+ * installed" (Microsoft "INF ClassInstall32 Section"), and a class stays
+ * installed when its devices are removed. Never a ledger claim. */
+#define NDP_REG_CLASS_INSTALL 0x100u
 struct ndp_reg_effect {
     uint32_t root, operation, flags;
     struct ndp_parameter value;
@@ -390,16 +404,62 @@ struct ndp_manifest {
      * has no folder. v9 was never released (no image, main or staging
      * carried it), so the field grows the v9 header in place. */
     char media[NDP_MEDIA];
+    /* v10 (fx-ndis round 27, lead decision 5): the device's setup class as
+     * the INF names it ([Version] Class and ClassGUID; Microsoft "INF
+     * Version Section"), recorded as Windows records the devnode's Class
+     * and ClassGUID values: Net for a miniport or child package, the
+     * bus INF's own class for a bus package (nvnetbus.inf: "NVIDIA Network
+     * Bus Enumerator"; System when the INF names System). ASCII, NUL
+     * padded; class_guid in the canonical upper-case registry form. A
+     * converted v1-v9 record of a miniport or child package is Net; a
+     * converted v9 bus record has no class recorded (both empty: its INF
+     * class was not kept by v9). */
+    char class_name[NDP_CLASS_NAME];
+    char class_guid[NDP_CLASS_GUID];
     struct ndp_origin origin;
     struct ndp_tail tail;
 };
+/* v9 file layout: the v10 header without class_name and class_guid. */
 #define NDP_V9_HEADER_BYTES 14212u
+#define NDP_V10_HEADER_BYTES 14284u
+#define NDP_V9_PREFIX_BYTES (offsetof(struct ndp_manifest,class_name))
 _Static_assert(sizeof(struct ndp_origin)==80,"v9 origin layout");
-_Static_assert(sizeof(struct ndp_manifest)==NDP_V9_HEADER_BYTES,"v9 header layout");
-_Static_assert(offsetof(struct ndp_manifest,tail)==NDP_V9_HEADER_BYTES-sizeof(struct ndp_tail),"v9 tail header");
+_Static_assert(sizeof(struct ndp_manifest)==NDP_V10_HEADER_BYTES,"v10 header layout");
+_Static_assert(NDP_V9_PREFIX_BYTES+sizeof(struct ndp_origin)+sizeof(struct ndp_tail)==NDP_V9_HEADER_BYTES,"v9 header layout");
+_Static_assert(offsetof(struct ndp_manifest,tail)==NDP_V10_HEADER_BYTES-sizeof(struct ndp_tail),"v10 tail header");
+/* fx-ndis round 27: a class name (empty, or 1-31 printable ASCII bytes
+ * without a backslash: it names a registry key) and a class GUID text
+ * (empty, or the canonical upper-case brace form), each NUL padded. */
+static inline int ndp_class_name_valid(const char name[NDP_CLASS_NAME])
+{
+    unsigned n=0;
+    while(n<NDP_CLASS_NAME && name[n]) { unsigned char c=(unsigned char)name[n];if(c<0x20 || c>0x7e || c=='\\') return 0;n++; }
+    if(n==NDP_CLASS_NAME) return 0;
+    for(unsigned i=n;i<NDP_CLASS_NAME;i++) if(name[i]) return 0;
+    return 1;
+}
+/* The Net class, as every miniport and child package records it. */
+static inline void ndp_set_net_class(struct ndp_manifest *m)
+{
+    for(unsigned i=0;i<NDP_CLASS_NAME;i++) m->class_name[i]=i<sizeof(NDP_NET_CLASS)?NDP_NET_CLASS[i]:0;
+    for(unsigned i=0;i<NDP_CLASS_GUID;i++) m->class_guid[i]=i<sizeof(NDP_NET_CLASS_GUID)?NDP_NET_CLASS_GUID[i]:0;
+}
+static inline int ndp_class_guid_valid(const char guid[NDP_CLASS_GUID])
+{
+    if(!guid[0]) { for(unsigned i=0;i<NDP_CLASS_GUID;i++) if(guid[i]) return 0;return 1; }
+    for(unsigned i=0;i<38u;i++) {
+        char c=guid[i];
+        if(i==0) { if(c!='{') return 0; }
+        else if(i==37) { if(c!='}') return 0; }
+        else if(i==9 || i==14 || i==19 || i==24) { if(c!='-') return 0; }
+        else if(!((c>='0' && c<='9') || (c>='A' && c<='F'))) return 0;
+    }
+    for(unsigned i=38;i<NDP_CLASS_GUID;i++) if(guid[i]) return 0;
+    return 1;
+}
 #define NDP_TAIL(m) ((const uint8_t *)(m)+sizeof(struct ndp_manifest))
 #define NDP_TAIL_MUT(m) ((uint8_t *)(m)+sizeof(struct ndp_manifest))
-/* The version whose rules a record follows: its origin's, else 9. */
+/* The version whose rules a record follows: its origin's, else 10. */
 static inline uint32_t ndp_rules(const struct ndp_manifest *m) { return m->origin.version?m->origin.version:m->version; }
 /* fx-ndis round 19 (lead decisions 1 and 2): a destination's full Win32
  * path "X:\\folder\\subdir\\name" in the manifest's code page: a mapped
@@ -467,13 +527,15 @@ static inline size_t ndp_file_bytes(uint32_t version,uint32_t size)
     if(version==6 && size==NDP_V6_BYTES) return NDP_V6_BYTES;
     if(version==7 && size==NDP_V7_BYTES) return NDP_V7_BYTES;
     if(version==8) return size>=NDP_V7_BYTES+sizeof(struct ndp_tail) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
-    return version==9 && size>=sizeof(struct ndp_manifest) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
+    if(version==9) return size>=NDP_V9_HEADER_BYTES && size<=NDP_MANIFEST_MAX-(NDP_V10_HEADER_BYTES-NDP_V9_HEADER_BYTES) &&
+                          !(size&3)?size:0;
+    return version==10 && size>=sizeof(struct ndp_manifest) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
 }
-/* An in-memory (v9) record length; size is validated independently before
+/* An in-memory (v10) record length; size is validated independently before
  * any untrusted record is read. */
 static inline size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
-{ return version==9?ndp_file_bytes(version,size):0; }
-/* A v9 record length (wire, checkpoint, upload). */
+{ return version==NDP_VERSION?ndp_file_bytes(version,size):0; }
+/* A v10 record length (wire, checkpoint, upload). */
 static inline int ndp_manifest_extent(size_t bytes)
 { return bytes>=sizeof(struct ndp_manifest) && bytes<=NDP_MANIFEST_MAX && !(bytes&3); }
 /* Copy an exact registry-bytes range (the value records and pool). No
@@ -535,7 +597,7 @@ static inline int ndp_effect_at(const struct ndp_manifest *m,unsigned i,struct n
  * converted from v7 has NDP_HELPER_REGISTERED. */
 static inline uint32_t ndp_helper_phases(const struct ndp_manifest *m,unsigned i)
 {
-    if(!m || i>=NDP_HELPERS || m->version!=9) return 0;
+    if(!m || i>=NDP_HELPERS || m->version!=NDP_VERSION) return 0;
     return (m->tail.helper_phases>>(2*i))&3u;
 }
 /* registry.ndp of a v9 package: the tail's value records and pool. */

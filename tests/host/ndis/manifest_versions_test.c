@@ -75,24 +75,74 @@ static int loads(struct ndp_manifest_v7 *L)
 { oracle_seal(L);struct ndp_manifest *m=load(L,L->size);int ok=m!=NULL;free(m);return ok; }
 static void origin_of(const struct ndp_manifest *r,const struct ndp_manifest_v7 *L)
 {
-    assert(r && r->version==9 && r->origin.version==L->version && r->origin.manifest_bytes==L->size &&
+    assert(r && r->version==NDP_VERSION && r->origin.version==L->version && r->origin.manifest_bytes==L->size &&
            !memcmp(r->origin.seal,L->seal,32) && ndp_manifest_valid(r) && ndp_rules(r)==L->version);
     assert(r->enabled==L->enabled && r->file_count==L->file_count && !strcmp(r->package,L->package) &&
            !memcmp(r->files,L->files,sizeof(r->files)) && r->parameter_count==L->parameter_count);
+    /* Round 27: every v1-v8 package was a Net-class miniport's. */
+    assert(!strcmp(r->class_name,"Net") && !strcmp(r->class_guid,NDP_NET_CLASS_GUID) && !r->tail.kind);
+}
+/* fx-ndis round 27 (lead decision 5): the v9 file of a v10 record (the
+ * header without class_name/class_guid, every byte but the seal sealed)
+ * converts with origin 9, its kind, media and tail kept, and the class its
+ * kind implies: Net for a miniport or child package, none for a bus
+ * package (v9 did not keep the INF's class). */
+static uint8_t *v9_image(const struct ndp_manifest *m,size_t *bytes)
+{
+    const size_t prefix=NDP_V9_PREFIX_BYTES,tail=m->size-sizeof(*m);
+    *bytes=NDP_V9_HEADER_BYTES+tail;
+    uint8_t *image=calloc(1,*bytes);assert(image);
+    memcpy(image,m,prefix);
+    uint32_t version=9,size=(uint32_t)*bytes;memcpy(image,&version,4);memcpy(image+4,&size,4);
+    memcpy(image+prefix+sizeof(struct ndp_origin),&m->tail,sizeof(m->tail));
+    memcpy(image+NDP_V9_HEADER_BYTES,NDP_TAIL(m),tail);
+    const size_t seal=offsetof(struct ndp_manifest,seal);
+    struct sha256_ctx hash;sha256_init(&hash);sha256_update(&hash,image,seal);sha256_update(&hash,image+seal+32,*bytes-seal-32);
+    sha256_final(&hash,image+seal);
+    return image;
+}
+static void v9_files(const struct ndp_manifest *m)
+{
+    size_t bytes;uint8_t *image=v9_image(m,&bytes);
+    struct ndp_manifest *r=load(image,bytes);
+    assert(r && r->version==NDP_VERSION && r->origin.version==9 && r->origin.manifest_bytes==bytes && ndp_rules(r)==9 &&
+           r->size==m->size && !memcmp(r->origin.seal,image+offsetof(struct ndp_manifest,seal),32) &&
+           !strcmp(r->class_name,"Net") && !strcmp(r->class_guid,NDP_NET_CLASS_GUID) &&
+           !memcmp(NDP_TAIL(r),NDP_TAIL(m),m->size-sizeof(*m)) && r->parameter_count==m->parameter_count &&
+           ndp_disk_manifest_bytes(r)==bytes && ndp_disk_registry_bytes(r)==ndp_registry_bytes(m));
+    uint8_t digest[32];sha256(NDP_TAIL(m),ndp_registry_bytes(m),digest);assert(!memcmp(digest,r->origin.registry,32));
+    struct ndp_manifest *again=load(image,bytes);assert(again && !memcmp(again,r,r->size));free(again);free(r);
+    /* A tampered seal, a v9 file carrying an origin, a short file. */
+    image[100]^=1;assert(!load(image,bytes));image[100]^=1;
+    image[NDP_V9_PREFIX_BYTES]=8;assert(!load(image,bytes));image[NDP_V9_PREFIX_BYTES]=0;
+    assert(!load(image,bytes-4));
+    free(image);
+    /* A v9 bus package with its media: no class, media and kind kept. */
+    struct ndp_manifest *bus=malloc(m->size);assert(bus);memcpy(bus,m,m->size);
+    strcpy(bus->media,"D:\\UIU");bus->tail.kind=NDP_KIND_BUS;
+    memcpy(bus->class_name,"Bus",4);memcpy(bus->class_guid,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}",39);ndp_seal(bus);
+    assert(ndp_manifest_valid(bus));
+    image=v9_image(bus,&bytes);r=load(image,bytes);
+    assert(r && r->origin.version==9 && r->tail.kind==NDP_KIND_BUS && !r->class_name[0] && !r->class_guid[0] &&
+           !strcmp(r->media,"D:\\UIU") && ndp_manifest_valid(r));
+    /* Only a converted v9 bus record may lack its class; a native one not. */
+    r->origin=(struct ndp_origin){0};ndp_seal(r);assert(!ndp_manifest_valid(r));
+    free(r);free(image);free(bus);
+    puts("PASS v9 files: converted with origin 9, kind/media/tail kept, Net class for miniports, none for v9 bus records");
 }
 /* The native v9 record: compact header, values and effects counted
  * dynamically, data up to NDP_VALUE_MAX, one canonical byte image,
  * registry.ndp the value region; and the v8 file image of the same record. */
 static void native(void)
 {
-    assert(sizeof(struct ndp_manifest)==NDP_V9_HEADER_BYTES && NDP_V9_HEADER_BYTES<NDP_V7_BYTES/11);
-    struct ndp_manifest *h=calloc(1,sizeof(*h));assert(h);
+    assert(sizeof(struct ndp_manifest)==NDP_V10_HEADER_BYTES && NDP_V10_HEADER_BYTES<NDP_V7_BYTES/11);
+    struct ndp_manifest *h=calloc(1,sizeof(*h));assert(h);ndp_set_net_class(h);
     h->file_count=1;h->language=0x410;
     strcpy(h->package,"big");strcpy(h->inf,"big.inf");strcpy(h->service,"mini");strcpy(h->files[0].name,"mini.sys");h->files[0].bytes=3;
     /* A package without values is exactly its header (13,952 bytes; a v7
      * record was 162,060). */
     struct ndp_build b={0};struct ndp_manifest *m=NULL;
-    assert(!ndp_build_finish(&b,h,&m) && m->size==sizeof(*m) && m->version==9);
+    assert(!ndp_build_finish(&b,h,&m) && m->size==sizeof(*m) && m->version==NDP_VERSION);
     sha256("MZ!",3,m->files[0].hash);ndp_seal(m);assert(ndp_manifest_valid(m));free(m);m=NULL;
     /* 600 values (the v7 bound was 192), a 4,096-character string (Microsoft:
      * an INF string is at most 4,096 characters with its NUL), a 64 KiB
@@ -115,7 +165,7 @@ static void native(void)
         assert(ndp_effect_view_valid(&e,9) && !ndp_build_effect(&b,&e));
     }
     assert(!ndp_build_finish(&b,h,&m));
-    assert(m->version==9 && m->size==ndp_build_bytes(&b) && m->parameter_count==603 && m->effect_count==130);
+    assert(m->version==NDP_VERSION && m->size==ndp_build_bytes(&b) && m->parameter_count==603 && m->effect_count==130);
     sha256("MZ!",3,m->files[0].hash);ndp_seal(m);assert(ndp_manifest_valid(m));
     const struct ndp_value_view *v=ndp_value_ref(m,600);
     assert(v && v->bytes==4096 && v->data[4094]=='h' && !v->data[4095]);
@@ -153,6 +203,10 @@ static void native(void)
     TAMPER(c->ownership_bytes=4);                                                /* no ledger without its hash */
     TAMPER(c->origin.version=8);                                                 /* not the v8 file's lengths */
     TAMPER(c->origin.reserved=1;c->origin.version=0);
+    TAMPER(memset(c->class_name,0,sizeof(c->class_name)));                      /* round 27: a miniport is Net */
+    TAMPER(c->class_guid[1]='a');                                                /* not the canonical form */
+    TAMPER(memcpy(c->class_name,"System",7));
+    TAMPER(c->class_name[NDP_CLASS_NAME-1]='x');
 #undef TAMPER
     /* A manifest.ndp of v9 never carries an origin (it is the file). */
     memcpy(c,m,m->size);c->origin.version=8;c->origin.manifest_bytes=NDP_V7_BYTES+sizeof(struct ndp_tail)+(m->size-sizeof(*m));
@@ -163,11 +217,13 @@ static void native(void)
     struct ndp_manifest *m2=NULL;assert(!ndp_build_finish(&again,m,&m2));memcpy(m2->seal,m->seal,32);
     assert(m2->size==m->size && !memcmp(m2,m,m->size));
     /* The record bound: a manifest never exceeds one store record. */
-    assert(!ndp_manifest_bytes(9,NDP_MANIFEST_MAX+4) && ndp_manifest_bytes(9,NDP_MANIFEST_MAX)==NDP_MANIFEST_MAX &&
-           !ndp_manifest_bytes(9,sizeof(*m)-4) && !ndp_manifest_bytes(9,sizeof(*m)+2) && !ndp_manifest_bytes(8,m->size));
+    assert(!ndp_manifest_bytes(NDP_VERSION,NDP_MANIFEST_MAX+4) && ndp_manifest_bytes(NDP_VERSION,NDP_MANIFEST_MAX)==NDP_MANIFEST_MAX &&
+           !ndp_manifest_bytes(NDP_VERSION,sizeof(*m)-4) && !ndp_manifest_bytes(NDP_VERSION,sizeof(*m)+2) &&
+           !ndp_manifest_bytes(8,m->size) && !ndp_manifest_bytes(9,m->size));
     unsigned added=0;int e=0;
     while(!(e=ndp_build_put(&again,again.count,"adapter/","Huge",NDP_BINARY,big,NDP_VALUE_MAX))) added++;
     assert(e==-E2BIG && added>40 && ndp_build_bytes(&again)<=NDP_MANIFEST_MAX);
+    v9_files(m);
     /* The v8 file of the same values and effects: the v7 layout with zero
      * arrays, then this tail verbatim; read into the same tail, origin 8. */
     size_t tail=m->size-sizeof(*m),v8_bytes=NDP_V7_BYTES+sizeof(struct ndp_tail)+tail;
@@ -322,5 +378,5 @@ int main(void)
     assert(!ndp_upgrade_bytes(L,NDP_V1_BYTES,NDP_V1_BYTES));
     free(registry);free(extra);free(l);free(L);
     native();
-    puts("PASS NDP versions: historical v1-v8 seals (independent oracle) read and converted to v9 records (origin, version rules, registry.ndp hash, fixed ownership ledger), v5/v6 destination rules, 192 records, migration, bounded reads; v9 compact record (13,952-byte header) with variable tail");return 0;
+    puts("PASS NDP versions: historical v1-v8 seals (independent oracle) read and converted to v10 records (origin, version rules, registry.ndp hash, fixed ownership ledger, Net class), v5/v6 destination rules, 192 records, migration, bounded reads; v10 compact record (14,284-byte header, setup class) with variable tail, v9 files converted");return 0;
 }

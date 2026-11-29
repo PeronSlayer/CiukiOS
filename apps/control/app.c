@@ -88,6 +88,7 @@ static void event(struct du_ui *,const struct du_event *,void *);
 static unsigned power_read(struct cp_app *a);
 static void refresh(struct cp_app *a);
 static void properties(struct cp_app *a, int resources);
+static void child_properties(struct cp_app *a, unsigned code);   /* fx-ndis round 27 */
 static void details(struct cp_app *a);
 static void firmware_show(struct cp_app *a, uint32_t index);
 static const uint32_t swatches[6] = {0x375564u, 0x2f6f6bu, 0x3a3f6bu, 0x6b4f3au, 0x808080u, 0x101820u};
@@ -2071,20 +2072,36 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         if (e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < a->tree_count) {
             int index = a->tree_device[e->index];
             a->selected_device_id = index >= 0 ? a->devices.devices[index].id : 0;
-            du_get(u, C_PROPERTIES)->disabled = !a->devices_ok || index < 0;
+            a->selected_child = 0;
+            if (index <= CP_TREE_CHILD) {                               /* round 27: a bus driver's child */
+                const struct ciuki_device_children *parent = NULL;
+                unsigned code = (unsigned)(CP_TREE_CHILD - index);
+                if (cp_bus_child(a, code, &parent)) {
+                    a->selected_child = (int)code + 1;
+                    for (unsigned k = 0; k < a->devices.count; k++) {
+                        const struct ciuki_device_record *d = &a->devices.devices[k];
+                        if (d->bus_type == CIUKI_BUS_PCI && d->bus == parent->bus && d->slot == parent->slot && d->function == parent->function)
+                            a->selected_device_id = d->id;
+                    }
+                }
+            }
+            du_get(u, C_PROPERTIES)->disabled = !a->devices_ok || (index < 0 && !a->selected_child);
             dm_buttons(a);
             cp_pack_buttons(a);
         }
         if (e->type == DU_EV_OPEN && e->index >= 0 && (unsigned)e->index < a->tree_count) {
             int device = a->tree_device[e->index];
-            if (device < 0) { a->collapsed ^= 1u << (unsigned)(-device - 1); cp_tree_build(a); }
+            if (device <= CP_TREE_CHILD) child_properties(a, (unsigned)(CP_TREE_CHILD - device));
+            else if (device < 0) { a->collapsed ^= 1u << (unsigned)(-device - 1); cp_tree_build(a); }
             else { a->properties_device = device; properties(a, 0); }
         }
         break;
     case C_PROPERTIES:
         if (e->type == DU_EV_ACTIVATE) {
             struct du_widget *tree = du_get(u, C_TREE);
-            if (tree && tree->active < a->tree_count && a->tree_device[tree->active] >= 0) {
+            if (tree && tree->active < a->tree_count && a->tree_device[tree->active] <= CP_TREE_CHILD)
+                child_properties(a, (unsigned)(CP_TREE_CHILD - a->tree_device[tree->active]));
+            else if (tree && tree->active < a->tree_count && a->tree_device[tree->active] >= 0) {
                 a->properties_device = a->tree_device[tree->active]; properties(a, 0);
             }
         }
@@ -2493,8 +2510,29 @@ int cp_pci_name(struct cp_app *a, unsigned vendor, unsigned device, unsigned sub
     if (a->host.hwid_name && !a->host.hwid_name(a->host.ctx, vendor, device, out, size) && out[0]) return 0;
     return -1;
 }
+/* fx-ndis round 27: the bus-children snapshot of a PCI function, or NULL. */
+const struct ciuki_device_children *cp_bus_children(const struct cp_app *a, const struct ciuki_device_record *d)
+{
+    for (unsigned i = 0; a->bus_children && d && d->bus_type == CIUKI_BUS_PCI && i < a->bus_children_count; i++) {
+        const struct ciuki_device_children *q = &a->bus_children[i];
+        if (q->bus == d->bus && q->slot == d->slot && q->function == d->function) return q;
+    }
+    return NULL;
+}
+/* A child row's snapshot entry (code = host * 4 + child), or NULL. */
+const struct ciuki_bus_child *cp_bus_child(const struct cp_app *a, unsigned code, const struct ciuki_device_children **parent)
+{
+    unsigned host = code / CIUKI_DEVICE_CHILDREN_MAX, child = code % CIUKI_DEVICE_CHILDREN_MAX;
+    if (!a->bus_children || host >= a->bus_children_count || child >= a->bus_children[host].count) return NULL;
+    if (parent) *parent = &a->bus_children[host];
+    return &a->bus_children[host].children[child];
+}
 static const char *product(struct cp_app *a, const struct ciuki_device_record *d, char *resolved, size_t size)
 {
+    /* Round 27: a function a WDM bus driver serves shows its INF's name, as
+     * Windows shows a devnode's DeviceDesc. */
+    const struct ciuki_device_children *bus = cp_bus_children(a, d);
+    if (bus && bus->bus_name[0]) return bus->bus_name;
     if (d->bus_type == CIUKI_BUS_PCI) {
         if (!cp_pci_name(a, d->vendor, d->device, d->sub_vendor, d->sub_device, resolved, size)) return resolved;
         if (d->pci_class == 1 && d->subclass == 1) return _("PCI IDE controller");
@@ -2505,6 +2543,31 @@ static const char *product(struct cp_app *a, const struct ciuki_device_record *d
     if (d->bus_type == CIUKI_BUS_USB && a->host.usb_hwid_name &&
         !a->host.usb_hwid_name(a->host.ctx, d->vendor, d->device, resolved, size) && resolved[0]) return resolved;
     return d->name;
+}
+/* Round 27: the visible children with (driver 1) or without (0) a driver
+ * installed; with it (a class row) set, their rows are added below it.
+ * Returns how many there are. */
+static unsigned child_rows(struct cp_app *a, struct du_item *it, int driver)
+{
+    unsigned count = 0;
+    for (unsigned h = 0; a->bus_children && h < a->bus_children_count; h++)
+        for (unsigned c = 0; c < a->bus_children[h].count && c < CIUKI_DEVICE_CHILDREN_MAX; c++) {
+            const struct ciuki_bus_child *ch = &a->bus_children[h].children[c];
+            if ((ch->flags & (CIUKI_BUS_CHILD_HIDDEN | CIUKI_BUS_CHILD_REMOVED)) || !(ch->flags & CIUKI_BUS_CHILD_DRIVER) != !driver) continue;
+            count++;
+            if (!it) continue;
+            it->children = 1;
+            if (!it->expanded || a->tree_count >= CP_TREE_MAX) continue;
+            unsigned code = h * CIUKI_DEVICE_CHILDREN_MAX + c, n = a->tree_count++;
+            const char *name = ch->driver_name[0] ? ch->driver_name : ch->description[0] ? ch->description : ch->device_id;
+            char problem[48] = "";
+            if (ch->problem) snprintf(problem, sizeof(problem), _(" (problem code %u)"), ch->problem);
+            snprintf(a->child_names[code], sizeof(a->child_names[code]), "%.140s%s", name, problem);
+            a->tree_items[n].text[0] = a->child_names[code]; a->tree_items[n].depth = 2;
+            a->tree_items[n].icon16 = du_icon_argb(du_icon_name(driver ? class_icon(CIUKI_DEVICE_NETWORK) : "settings:system"), 16);
+            a->tree_device[n] = CP_TREE_CHILD - (int)code;
+        }
+    return count;
 }
 void cp_tree_build(struct cp_app *a)
 {
@@ -2539,6 +2602,18 @@ void cp_tree_build(struct cp_app *a)
             a->tree_items[n].text[0] = a->device_names[k]; a->tree_items[n].depth = 2;
             a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(cls)), 16); a->tree_device[n] = (int)k;
         }
+        /* Round 27: a bus driver's children with a driver installed are network adapters. */
+        if (cls == CIUKI_DEVICE_NETWORK) child_rows(a, it, 1);
+    }
+    /* Round 27: children without a driver, under "Other devices" (shown only when there are any). */
+    if (!(a->collapsed & 1) && child_rows(a, NULL, 0)) {
+        unsigned row = a->tree_count++;
+        struct du_item *it = &a->tree_items[row];
+        it->text[0] = _("Other devices"); it->depth = 1; it->children = 1;
+        it->expanded = !(a->collapsed & (2u << CIUKI_DEVICE_CLASSES));
+        it->icon16 = du_icon_argb(du_icon_name("settings:system"), 16);
+        a->tree_device[row] = -(int)CIUKI_DEVICE_CLASSES - 2;
+        child_rows(a, it, 0);
     }
     if (w) {
         w->items = a->tree_items; w->count = a->tree_count; w->active = 0;
@@ -2585,6 +2660,20 @@ static void refresh(struct cp_app *a)
 {
     a->devices.version = CIUKI_DEVICES_VERSION; a->devices.size = sizeof(a->devices);
     a->devices_ok = a->host.devices && !a->host.devices(a->host.ctx, &a->devices) && cp_snapshot_valid(&a->devices);
+    /* fx-ndis round 27: the children of every function a bus driver serves
+     * (System-class PCI functions: the kernel lists a bus package's function
+     * there). */
+    a->bus_children_count = 0; a->selected_child = 0;
+    if (a->devices_ok && a->host.device_children && (a->bus_children || (a->bus_children = calloc(CP_BUS_HOSTS, sizeof(*a->bus_children)))))
+        for (unsigned k = 0; k < a->devices.count && a->bus_children_count < CP_BUS_HOSTS; k++) {
+            const struct ciuki_device_record *d = &a->devices.devices[k];
+            if (d->bus_type != CIUKI_BUS_PCI || d->class_id != CIUKI_DEVICE_SYSTEM) continue;
+            struct ciuki_device_children *q = &a->bus_children[a->bus_children_count];
+            memset(q, 0, sizeof(*q)); q->version = CIUKI_DEVICE_CHILDREN_VERSION; q->size = sizeof(*q);
+            q->bus = d->bus; q->slot = d->slot; q->function = d->function;
+            if (!a->host.device_children(a->host.ctx, q) && (q->flags & CIUKI_DEVICE_CHILDREN_BUS) &&
+                q->count <= CIUKI_DEVICE_CHILDREN_MAX) a->bus_children_count++;
+        }
     a->snapshot_time = a->host.monotonic ? a->host.monotonic(a->host.ctx) : a->ui->now;
     snprintf(a->status, sizeof(a->status), "%s", !a->devices_ok ? _("Device information is unavailable.") :
              a->devices.flags & CIUKI_DEVICES_TRUNCATED ? _("Inventory limit reached; some devices are omitted.") : _("Read-only device inventory."));
@@ -2648,6 +2737,36 @@ static void range(char *text, size_t cap, unsigned type, uint64_t start, uint64_
     if (type == CIUKI_RESOURCE_IRQ || type == CIUKI_RESOURCE_DMA) snprintf(text, cap, "%llu", (unsigned long long)start);
     else if (flags & CIUKI_RESOURCE_UNKNOWN_SIZE) snprintf(text, cap, _("0x%llX (size unknown)"), (unsigned long long)start);
     else snprintf(text, cap, _("0x%llX - 0x%llX"), (unsigned long long)start, (unsigned long long)(end - 1));
+}
+/* fx-ndis round 27: a bus driver's child, as Windows' General page shows a
+ * devnode (its description, location, driver, problem code) with the IDs
+ * the bus driver reported (Details). */
+static void child_properties(struct cp_app *a, unsigned code)
+{
+    const struct ciuki_device_children *parent = NULL;
+    const struct ciuki_bus_child *c = cp_bus_child(a, code, &parent);
+    if (!c) return;
+    char body[DU_DIALOG_TEXT], title[220]; size_t at = 0;
+    const char *name = c->driver_name[0] ? c->driver_name : c->description[0] ? c->description : c->device_id;
+    snprintf(title, sizeof(title), _("%.180s Properties"), name);
+    at = (size_t)snprintf(body, sizeof(body), _("General\n\n%s\nClass: %s\nLocation: %s\nDriver: %s\n"), name,
+                          c->flags & CIUKI_BUS_CHILD_DRIVER ? cp_device_class(CIUKI_DEVICE_NETWORK) : _("Other devices"),
+                          c->location[0] ? c->location : parent->bus_name, c->service[0] ? c->service : _("None bound"));
+    if (at >= sizeof(body)) at = sizeof(body) - 1;
+    if (!c->problem) at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device is working properly.\n"));
+    else if (c->problem == 28) at += (size_t)snprintf(body + at, sizeof(body) - at, _("The drivers for this device are not installed. (Code 28)\n"));
+    else at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device has a problem. (Code %u: %s)\n"), c->problem, c->reason);
+    if (at >= sizeof(body)) at = sizeof(body) - 1;
+    at += (size_t)snprintf(body + at, sizeof(body) - at, _("Device ID: %s\nInstance ID: %s\nHardware IDs:"), c->device_id, c->instance_id);
+    for (const char *id = c->hardware_ids; *id && at + 4 < sizeof(body); id += strlen(id) + 1)
+        at += (size_t)snprintf(body + at, sizeof(body) - at, " %s", id);
+    if (at >= sizeof(body)) at = sizeof(body) - 1;
+    if (c->compatible_ids[0]) at += (size_t)snprintf(body + at, sizeof(body) - at, _("\nCompatible IDs:"));
+    for (const char *id = c->compatible_ids; *id && at + 4 < sizeof(body); id += strlen(id) + 1)
+        at += (size_t)snprintf(body + at, sizeof(body) - at, " %s", id);
+    if (at >= sizeof(body)) at = sizeof(body) - 1;
+    snprintf(body + at, sizeof(body) - at, _("\nParent: %s (PCI %02X:%02X.%u)"), parent->bus_name, parent->bus, parent->slot, parent->function);
+    hw_message(a, title, body, DU_DLG_ICON_INFO);
 }
 static void properties(struct cp_app *a, int resources)
 {

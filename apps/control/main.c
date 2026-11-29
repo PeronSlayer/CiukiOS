@@ -621,6 +621,18 @@ static int pack_preview(void *ctx,struct dp_plan *plan,const char *root,const ch
     if(pack_query(d,m,&q) || !q.qualified) { m->enabled=0; snprintf(m->reason,sizeof(m->reason),"%s",NDP_DISABLED); ndp_seal(m); }
     snprintf(reason,160,"%s",m->reason); return 0;
 }
+/* fx-ndis round 27: the preview of a child's Net INF (the qualification as
+ * pack_preview's), and the bus children query. */
+static int pack_preview_child(void *ctx,struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *d,
+                              const char *hardware,const char *compatible,const char *disk,unsigned flags,char reason[160])
+{
+    (void)ctx; int r=dp_preview_child_media(plan,root,inf,d,hardware,compatible,disk,flags,reason); if(r) return r;
+    struct ndp_manifest *m=&plan->manifest; struct ciuki_driver_pack_query q;
+    m->enabled=1; snprintf(m->reason,sizeof(m->reason),"%s",NDP_QUALIFIED); ndp_seal(m);
+    if(pack_query(d,m,&q) || !q.qualified) { m->enabled=0; snprintf(m->reason,sizeof(m->reason),"%s",NDP_DISABLED); ndp_seal(m); }
+    snprintf(reason,160,"%s",m->reason); return 0;
+}
+static int device_children(void *ctx,struct ciuki_device_children *q) { (void)ctx; return ciuki_device_children(q)?-errno:0; }
 static int pack_present(const struct ndp_device *d)
 {
     struct ciuki_devices_info *info=calloc(1,sizeof(*info)); if(!info) return 0;
@@ -628,7 +640,8 @@ static int pack_present(const struct ndp_device *d)
     if(!ciuki_devices(info) && cp_snapshot_valid(info)) for(unsigned i=0;i<info->count;i++) {
         const struct ciuki_device_record *r=&info->devices[i];
         struct ndp_device actual={r->bus,r->slot,r->function,r->vendor,r->device,r->sub_vendor,r->sub_device,r->revision};
-        if(r->bus_type==CIUKI_BUS_PCI && r->class_id==CIUKI_DEVICE_NETWORK &&
+        /* fx-ndis round 27: a bus package's function is a System device. */
+        if(r->bus_type==CIUKI_BUS_PCI && (r->class_id==CIUKI_DEVICE_NETWORK || r->class_id==CIUKI_DEVICE_SYSTEM) &&
            r->state!=CIUKI_DEVICE_QUARANTINED && r->state!=CIUKI_DEVICE_ABSENT && !memcmp(&actual,d,sizeof(*d))) found=1;
     }
     free(info); return found;
@@ -2196,7 +2209,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (profile_root_path()) { h->power_machine_load=power_machine_load; h->power_machine_save=power_machine_save; } /* sec-k08 */
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
-    h->pack_scan=pack_scan; h->pack_preview=pack_preview;
+    h->pack_scan=pack_scan; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children;
     h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;

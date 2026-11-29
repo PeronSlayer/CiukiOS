@@ -144,6 +144,13 @@ int ndp_reg_prepare(const struct ndp_reg_io *,uint32_t uid,const uint8_t owner[3
 int ndp_reg_prepare_unowned(const struct ndp_reg_io *,uint32_t uid,const uint8_t owner[32],
                             const struct ndp_reg_ledger *old,const struct ndp_effect_view *,unsigned,
                             const struct ndp_effect_view *unowned,unsigned unowned_count,struct ndp_reg_plan **out);
+/* fx-ndis round 27 (lead decision 1): *installed is 1 when the setup class
+ * the manifest records already has its class key (HKLM\System\
+ * CurrentControlSet\Control\Class\{class_guid}) in the live registry, 0
+ * when not; a manifest without a class counts as installed (nothing to
+ * install). The REGISTRY participant applies the manifest's
+ * NDP_REG_CLASS_INSTALL effects, as unowned changes, only when it is 0. */
+int ndp_reg_class_installed(const struct ndp_reg_io *,const struct ndp_manifest *,int *installed);
 /* Persist the sealed plan before calling this; flush the broker afterwards
  * before the outer transaction's COMMIT. Recovery uses the same immutable
  * plan. Undo preserves an object another owner has changed meanwhile. */

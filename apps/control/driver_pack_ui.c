@@ -11,7 +11,10 @@ static const struct ciuki_device_record *selected(struct cp_app *a)
     if(!a->devices_ok) return NULL;
     for(unsigned i=0;i<a->devices.count;i++) if(a->devices.devices[i].id==a->selected_device_id) {
         const struct ciuki_device_record *d=&a->devices.devices[i];
-        return d->class_id==CIUKI_DEVICE_NETWORK && d->bus_type==CIUKI_BUS_PCI &&
+        /* fx-ndis round 27: also a System device: a function a WDM bus
+         * package serves (nForce networking is PCI class 06/80), or the
+         * parent of a selected bus child. */
+        return (d->class_id==CIUKI_DEVICE_NETWORK || d->class_id==CIUKI_DEVICE_SYSTEM) && d->bus_type==CIUKI_BUS_PCI &&
             d->state!=CIUKI_DEVICE_ABSENT ? d : NULL;
     }
     return NULL;
@@ -24,7 +27,8 @@ void cp_pack_buttons(struct cp_app *a)
     const struct ciuki_device_record *d=selected(a);
     int eligible=d && d->state!=CIUKI_DEVICE_QUARANTINED && !a->pack_busy;
     if(install) install->disabled=!eligible || !a->host.pack_scan || !a->host.pack_preview || !a->host.pack_install;
-    if(remove) remove->disabled=!eligible || !a->host.pack_remove;
+    if(remove) remove->disabled=!eligible || !a->host.pack_remove || a->selected_child;   /* round 27: not for a child row yet */
+    if(install && a->selected_child && !a->host.pack_preview_child) install->disabled=1;
     struct du_widget *details=du_get(a->ui,CP_PACK_DETAILS);
     if(details) details->disabled=!d || !a->host.pack_details;
 }
@@ -97,8 +101,13 @@ static void preview(struct cp_app *a)
     if(a->pack_index>=a->pack_count) { message(a,_("No more INF packages in this location. Select another folder or CD.")); return; }
     if(!a->pack) a->pack=calloc(1,sizeof(*a->pack));
     if(!a->pack) { message(a,_("Not enough memory to preview the package.")); return; }
-    int r=a->host.pack_preview(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_device,
-                               a->pack_disk[0]?a->pack_disk:NULL,a->pack_media_cancelled?DP_MEDIA_CANCELLED:0,a->pack_reason);
+    /* Round 27: a bus driver's child takes the Net INF that matches its own IDs. */
+    int r=a->pack_for_child?
+        a->host.pack_preview_child(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_device,a->pack_child.hardware_ids,
+                                   a->pack_child.compatible_ids[0]?a->pack_child.compatible_ids:NULL,a->pack_disk[0]?a->pack_disk:NULL,
+                                   a->pack_media_cancelled?DP_MEDIA_CANCELLED:0,a->pack_reason):
+        a->host.pack_preview(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_device,
+                             a->pack_disk[0]?a->pack_disk:NULL,a->pack_media_cancelled?DP_MEDIA_CANCELLED:0,a->pack_reason);
     a->pack_valid=!r;
     if(r==DP_NEED_MEDIA) { insert_disk(a);return; }
     char body[DU_DIALOG_TEXT]; size_t at=0;
@@ -204,7 +213,14 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
     }
     if((e->id==CP_PACK_INSTALL || e->id==CP_PACK_REMOVE) && e->type==DU_EV_ACTIVATE) {
         const struct ciuki_device_record *d=selected(a); if(!d || d->state==CIUKI_DEVICE_QUARANTINED) return 1;
-        a->pack_device=identity(d);
+        a->pack_device=identity(d);a->pack_for_child=0;
+        const struct ciuki_bus_child *child=a->selected_child?cp_bus_child(a,(unsigned)a->selected_child-1,NULL):NULL;
+        if(child && e->id==CP_PACK_INSTALL) {
+            if(!a->host.pack_preview_child) { message(a,_("Driver installation for this device is unavailable."));return 1; }
+            a->pack_child=*child;a->pack_for_child=1;
+        } else if(child) {
+            message(a,_("Removing the driver of a bus driver's child device is not available yet."));return 1;
+        }
         if(e->id==CP_PACK_INSTALL && a->host.pack_scan && a->host.pack_preview && a->host.pack_install) {
             a->pack_show_installed=0;
             du_input_box(a->ui,CP_PACK_LOCATION,_("Install driver from pack"),_("Pack folder or mounted CD location:"),a->pack_root[0]?a->pack_root:"/media");

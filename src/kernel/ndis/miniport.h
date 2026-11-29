@@ -88,6 +88,21 @@ struct ndis_miniport {
      * unload follows) rather than the shutdown handler (Windows powers off
      * without unloading drivers). */
     uint32_t driver_object;bool halted;
+    /* fx-ndis round 27 (lead decision 4): below a bus driver, Windows runs
+     * the miniport's DriverEntry, then NDIS's AddDevice on the child PDO,
+     * then IRP_MN_START_DEVICE, whose NDIS handler forwards the IRP down and
+     * only then calls MiniportInitialize (ReactOS 0.4.15 drivers/network/
+     * ndis/ndis/miniport.c NdisIAddDevice, NdisIPnPStartDevice). With
+     * hold_initialize set, a successful DriverEntry leaves the miniport
+     * REGISTERED with entry_done; ndis_mp_initialize queues
+     * MiniportInitialize once the child's START succeeded. */
+    bool hold_initialize,entry_done;
+    /* Round 27 (lead decision 3): below a bus driver a DriverEntry or
+     * MiniportInitialize that returns failure is the child device's problem
+     * (CM_PROB_FAILED_DRIVER_ENTRY, CM_PROB_FAILED_START), as Windows shows
+     * it, not a host fault: the miniport is STOPPED with entry_failed or
+     * init_failed and the bus keeps running. A hang or a crash still is. */
+    bool entry_failed,init_failed;
     unsigned raw_irq;
     uint64_t hang_due,request_due;
     uint32_t tx_consumed,rx_published,rx_credit[NDIS_RING_SLOTS];
@@ -121,6 +136,8 @@ struct ndis_miniport {
 int ndis_mp_init(struct ndis_miniport *,struct ndis_nt_runtime *,struct ndis_channel *,const struct ndis_mp_ops *);
 int ndis_mp_start(struct ndis_miniport *,uint32_t driver_object,uint32_t registry_path);
 uint32_t ndis_mp_register(struct ndis_miniport *,uint32_t address,uint32_t bytes);
+/* Round 27: MiniportInitialize after a held DriverEntry (entry_done). */
+int ndis_mp_initialize(struct ndis_miniport *);
 int ndis_mp_attributes(struct ndis_miniport *,uint32_t context,uint32_t hang,uint32_t flags,uint32_t bus);
 int ndis_mp_irq(struct ndis_miniport *,uint32_t object,uint32_t vector,uint32_t level,bool isr,bool shared,uint32_t mode);
 void ndis_mp_poll(struct ndis_miniport *);

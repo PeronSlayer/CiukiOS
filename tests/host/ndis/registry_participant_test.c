@@ -210,11 +210,20 @@ static const char capture_model[]=
     "[Card.NTx86.Services]\nAddService=Model,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
     "[Global]\nHKLM,Software\\CaptureModel,Machine,0,declared\n[Private]\nHKR,,Speed,0,auto\n";
 static const uint8_t capture_dll[]={0x4d,0x5a,9,9};
-static int staged_capture;
+/* fx-ndis round 27 (lead decision 1): a bus package installing its own setup class ([ClassInstall32]). */
+static const char class_model[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=ModelBus\nClassGuid={1a3e09be-1e45-494b-9174-d7385b45bbf5}\nProvider=Model\nDriverVer=1,1\n"
+    "[ClassInstall32]\nAddReg=ClassReg\n[ClassReg]\nHKR,,,,\"Model bus enumerators\"\nHKR,,Icon,,-19\n"
+    "[Manufacturer]\nModel=Models,NTx86\n[Models.NTx86]\nBus=BusDev,PCI\\VEN_1234&DEV_5678\n"
+    "[BusDev.NTx86]\nCopyFiles=@mini.sys\nAddReg=Global\n"
+    "[BusDev.NTx86.Services]\nAddService=Model,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
+    "[Global]\nHKLM,Software\\ClassModel,Machine,0,declared\n";
+static int staged_capture,staged_class;
 static int staged_bytes(const char *name,const uint8_t **data,size_t *n)
 {
     if(staged_capture && !strcmp(name,"model.inf")) { *data=(const uint8_t *)capture_model;*n=sizeof(capture_model)-1; }
     else if(staged_capture && !strcmp(name,"coinst.dll")) { *data=capture_dll;*n=sizeof(capture_dll); }
+    else if(staged_class && !strcmp(name,"model.inf")) { *data=(const uint8_t *)class_model;*n=sizeof(class_model)-1; }
     else if(!strcmp(name,"model.inf")) { *data=(const uint8_t *)staged_model;*n=sizeof(staged_model)-1; }
     else if(!strcmp(name,"shared.inf")) { *data=(const uint8_t *)staged_shared;*n=sizeof(staged_shared)-1; }
     else if(!strcmp(name,"mini.sys")) { *data=staged_binary;*n=sizeof(staged_binary); }
@@ -810,6 +819,65 @@ static void verified_preparation(void)
     free(saved);free(ledger);free(alternate);free(plan);free(parsed);free(old);free(s);
     puts("PASS authenticated preparation: frozen identities, update across administrators, ledger binding and removal");
 }
+/* fx-ndis round 27 (lead decision 1): the class installation is applied once, when the class key does not
+ * exist, as unowned changes: never in the ledger, rolled back with the install, kept at removal, skipped
+ * when the class is already installed (Microsoft "INF ClassInstall32 Section"). */
+static void class_installation(void)
+{
+    staged_class=1;
+    struct staged_package *s=calloc(1,sizeof(*s)),*old=calloc(1,sizeof(*old));assert(s && old);
+    struct dp_plan *parsed=malloc(sizeof(*parsed));struct ndp_reg_plan *plan=NULL;struct ndp_reg_ledger *ledger=NULL;assert(parsed);
+    const struct ndp_device d={.vendor=0x1234,.device=0x5678};char reason[160];
+    int e=dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason);
+    if(e) fprintf(stderr,"class model: %d %s\n",e,reason);
+    assert(!e && parsed->manifest.tail.kind==NDP_KIND_BUS && !strcmp(parsed->manifest.class_name,"ModelBus"));
+    memcpy(&s->manifest,&parsed->manifest,parsed->manifest.size);
+    for(unsigned i=0;i<s->manifest.file_count;i++) {
+        const uint8_t *data;size_t n;assert(!staged_bytes(s->manifest.files[i].name,&data,&n));
+        s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
+    }
+    ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest));
+    struct rb_ndp_package candidate={&s->manifest,staged_read,s,NULL},previous={&old->manifest,staged_read,old,NULL};
+    const char *key="System\\CurrentControlSet\\Control\\Class\\{1A3E09BE-1E45-494B-9174-D7385B45BBF5}";
+    struct ndp_reg_effect klass=effect(NDP_HKLM,key,"Class","ModelBus"),name=effect(NDP_HKLM,key,"","Model bus enumerators"),
+                          icon=effect(NDP_HKLM,key,"Icon","-19"),own=effect(NDP_HKLM,"Software\\ClassModel","Machine","declared");
+    start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    int installed=-1;assert(!ndp_reg_class_installed(&p.io,&s->manifest,&installed) && !installed);
+    /* First install: the class key is created unowned; only the package's own value is claimed. */
+    assert(!rprep(&p,&candidate,NULL,owner,&plan,reason));
+    const struct ndp_reg_ledger *claims=OWNED(plan);const struct ndp_reg_change *records=ndp_reg_ledger_records(claims);
+    for(unsigned i=0;i<claims->count;i++) assert(!strstr(records[i].object.key,"Control\\Class"));
+    assert(!rb_ndp_apply(&p,plan,1));
+    state(&p,&klass,0,"ModelBus",NULL);state(&p,&name,0,"Model bus enumerators",NULL);state(&p,&icon,0,"-19",NULL);
+    state(&p,&own,0,"declared",owner);
+    assert(!ndp_reg_class_installed(&p.io,&s->manifest,&installed) && installed==1);
+    /* The install's rollback removes the class key's values too. */
+    assert(!rb_ndp_apply(&p,plan,0));state(&p,&klass,0,NULL,NULL);state(&p,&own,0,NULL,NULL);
+    assert(!rb_ndp_apply(&p,plan,1));state(&p,&icon,0,"-19",NULL);
+    ledger=ndp_reg_ledger_clone(OWNED(plan));assert(ledger);*old=*s;old->ledger=ledger;assert(!ndp_reg_bind(&old->manifest,ledger));
+    /* Reinstalling with the class installed: ClassInstall32 is ignored (an administrator's change stays). */
+    struct wr_key *k=wr_walk(&server,0,key);assert(k);put_string(k,"Icon","-5");
+    assert(!rb_registry_step(&broker,NULL,NULL,0));
+    /* One transaction per participant; the previous installer (uid 100) is the ledger's. */
+    rb_ndp_close(&p);assert(!rb_ndp_open(&broker,slots[0],100,&p));
+    assert(!rprep(&p,&candidate,&previous,owner,&plan,reason) && !rb_ndp_apply(&p,plan,1));
+    struct ndp_reg_effect icon_changed=effect(NDP_HKLM,key,"Icon","-5");state(&p,&icon_changed,0,"-5",NULL);
+    /* Removal undoes the package's own value only: the class stays installed, as Windows keeps it. */
+    free(ledger);ledger=ndp_reg_ledger_clone(OWNED(plan));assert(ledger);old->ledger=ledger;
+    memcpy(&old->manifest,&s->manifest,s->manifest.size);assert(!ndp_reg_bind(&old->manifest,ledger));
+    rb_ndp_close(&p);assert(!rb_ndp_open(&broker,slots[0],100,&p));
+    assert(!rprep(&p,NULL,&previous,owner,&plan,reason) && !rb_ndp_apply(&p,plan,1));
+    state(&p,&own,0,NULL,NULL);state(&p,&klass,0,"ModelBus",NULL);state(&p,&icon_changed,0,"-5",NULL);
+    rb_ndp_close(&p);stop();
+    /* A class-installation effect is never the package's own (the owned list refuses it). */
+    unsigned at=0;while(at<s->manifest.effect_count && !(ndp_effect_ref(&s->manifest,at)->flags&NDP_REG_CLASS_INSTALL)) at++;
+    assert(at<s->manifest.effect_count);struct ndp_effect_view v=*ndp_effect_ref(&s->manifest,at);
+    struct ndp_reg_plan *refused=NULL;struct ndp_reg_io none={0};none.read=p.io.read;
+    assert(ndp_reg_prepare(&none,0,owner,NULL,&v,1,&refused)==-EINVAL && !refused);
+    free(ledger);free(plan);free(parsed);free(old);free(s);staged_class=0;
+    puts("PASS round 27 class installation: unowned class key created only when absent, rolled back with the install, "
+         "ignored once installed, kept at removal, never claimed");
+}
 static void names_and_types(void)
 {
     /* Compare every ACP byte pair against the actual native UTF-8 namespace.
@@ -1280,6 +1348,7 @@ int main(void)
     }
     peers[2]=peers[0];peers[2].process_generation=2;peers[3]=peers[1];peers[3].process_generation=2;
     verified_preparation();
+    class_installation();
     struct ndp_reg_plan *plan=NULL,*next=NULL;
     struct ndp_reg_effect effects[]={effect(NDP_HKLM,"Software\\NdpModel\\Child","Value","A\200\350"),
                                     effect(NDP_HKCU,"Software\\NdpModel","Personal","private"),

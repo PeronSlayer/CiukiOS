@@ -261,10 +261,18 @@ int ndis_native_unload(struct ndis_native *n,uint64_t now)
 {
     if(!n) return -EIO;
     if(n->unload_phase==UNLOAD_DONE) return 0;
-    if(!ndis_host_live(&n->host) || n->miniport.state!=NDIS_MP_STOPPED) return -EIO;
+    /* Round 27: below a running bus the miniport may never have been
+     * initialized (no child package, a child problem, DriverEntry held). */
+    const bool bus_idle=n->bus_host && (n->miniport.state==NDIS_MP_NEW || n->miniport.state==NDIS_MP_REGISTERED);
+    if(!ndis_host_live(&n->host) || (n->miniport.state!=NDIS_MP_STOPPED && !bus_idle)) return -EIO;
     for(;;) switch(n->unload_phase) {
     case UNLOAD_IDLE:
-        if(!n->miniport.halted) { n->unload_phase=n->bus_host?UNLOAD_BUS:UNLOAD_DONE;break; }
+        /* The driver unloads once its last device is gone: after its halt,
+         * or below a bus after a successful DriverEntry whose device never
+         * started (the I/O manager unloads a driver without devices: ReactOS
+         * 0.4.15 io/iomgr/driver.c IopUnloadDriver). A failed DriverEntry
+         * is never followed by an unload. */
+        if(!n->miniport.halted && !(n->bus_host && n->miniport.entry_done)) { n->unload_phase=n->bus_host?UNLOAD_BUS:UNLOAD_DONE;break; }
         if(n->miniport.unload && n->miniport.driver_object) {
             uint32_t object=n->miniport.driver_object;
             return unload_call(n,n->miniport.unload,1,&object,now,UNLOAD_HANDLER);
@@ -294,7 +302,8 @@ int ndis_native_unload(struct ndis_native *n,uint64_t now)
     case UNLOAD_BUS: {
         /* Round 26: the bus after the miniport (bus.h). */
         struct ndis_bus_host *b=n->bus_host;
-        if(b->state==NDIS_BUS_HOST_READY || b->state==NDIS_BUS_HOST_PROBLEM) {
+        if(b->state==NDIS_BUS_HOST_READY || b->state==NDIS_BUS_HOST_PROBLEM || b->state==NDIS_BUS_HOST_ENUMERATED ||
+           b->state==NDIS_BUS_HOST_ATTACHED || b->state==NDIS_BUS_HOST_CHILD_PROBLEM) {   /* round 27: a running bus without its child */
             if(!ndis_bus_host_remove(b)) { ndis_host_stop(&n->host,"bus-remove",0,0,now);return -EIO; }
         }
         if(b->state!=NDIS_BUS_HOST_REMOVING && b->state!=NDIS_BUS_HOST_UNLOADING && b->state!=NDIS_BUS_HOST_REMOVED) {

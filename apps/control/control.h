@@ -106,7 +106,16 @@ struct cp_font_entry {
     char path[260], registration[160];
     int installed;
 };
-#define CP_TREE_MAX (1 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX)
+/* fx-ndis round 27: the children WDM bus drivers enumerated (call 76
+ * ciuki_device_children): at most CP_BUS_HOSTS functions with a bus driver,
+ * their children as rows under Network adapters (a driver installed) or
+ * "Other devices" (none: CM_PROB_FAILED_INSTALL), as Windows lists them. A
+ * child row's tree_device is CP_TREE_CHILD - (host * CIUKI_DEVICE_CHILDREN_MAX
+ * + child); the "Other devices" header is -(CIUKI_DEVICE_CLASSES + 2). */
+#define CP_BUS_HOSTS 4u
+#define CP_CHILD_ROWS (CP_BUS_HOSTS * CIUKI_DEVICE_CHILDREN_MAX)
+#define CP_TREE_CHILD (-1000)
+#define CP_TREE_MAX (2 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX + CP_CHILD_ROWS)
 #define CP_BOOT_MAX 128
 enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE_NOTE,
        CP_REFRESH, CP_SUMMARY, CP_CONFIRM, CP_MODE_TIMER };
@@ -184,6 +193,11 @@ struct cp_host {
      * DP_NEED_MEDIA asks for that prompt (driver_pack.h dp_preview_media). */
     int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, const char *disk,
                         unsigned flags, char reason[160]);
+    /* fx-ndis round 27: optional; the preview of a Net INF for a bus
+     * driver's child (driver_pack.h dp_parse_child_media): hardware and
+     * compatible are the child's ID lists (multi-sz). */
+    int (*pack_preview_child)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *,
+                              const char *hardware, const char *compatible, const char *disk, unsigned flags, char reason[160]);
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
     /* fx-ndis round 14 (lead decision 2): optional. When set, Device
      * Manager runs pack_install on a worker behind a progress dialog whose
@@ -235,6 +249,8 @@ struct cp_host {
     int (*joystick)(void *, const struct ciuki_joystick_control *);
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
+    /* fx-ndis round 27: optional; ciuki_device_children (abi.h). */
+    int (*device_children)(void *, struct ciuki_device_children *);
     /* Copies the immutable report before returning; uses the native Print dialog. */
     int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
@@ -509,6 +525,10 @@ struct cp_app {
     int pack_busy, pack_cancelled, pack_result, pack_removing;
     char pack_job_reason[160];
     struct ndp_device pack_device;
+    /* fx-ndis round 27: Install from a bus driver's child row: the child's
+     * IDs (copied at the click) select its Net INF (pack_preview_child). */
+    struct ciuki_bus_child pack_child;
+    int pack_for_child;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];
     unsigned uninstall_count, uninstall_selected;
@@ -650,6 +670,13 @@ struct cp_app {
     struct du_item tree_items[CP_TREE_MAX], driver_items[CIUKI_DRIVERS_MAX], lease_items[CIUKI_LEASES_MAX];
     int tree_device[CP_TREE_MAX]; unsigned tree_count;
     char device_names[CIUKI_DEVICES_MAX][96];
+    /* fx-ndis round 27: the bus children snapshots (bus_children_count of
+     * them, CP_BUS_HOSTS allocated at the first refresh), their row names,
+     * and the child row selected (0: none; else host * 4 + child + 1). */
+    struct ciuki_device_children *bus_children;
+    unsigned bus_children_count;
+    int selected_child;
+    char child_names[CP_CHILD_ROWS][200];
     char driver_bound[CIUKI_DRIVERS_MAX][16], lease_range[CIUKI_LEASES_MAX][48], lease_gen[CIUKI_LEASES_MAX][16];
     char boot_text[CP_BOOT_MAX]; size_t boot_length;
     int boot_ok, serial_next;
@@ -762,6 +789,10 @@ int cp_hwid_lookup_json_subsys(const char *json, unsigned vendor, unsigned devic
 int cp_pci_name(struct cp_app *, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *out, size_t size);
 void cp_tree_build(struct cp_app *);
 const char *cp_device_class(unsigned);
+/* fx-ndis round 27: a PCI function's bus-children snapshot (NULL: no bus
+ * driver), and a child row's entry by code (host * 4 + child; parent set). */
+const struct ciuki_device_children *cp_bus_children(const struct cp_app *, const struct ciuki_device_record *);
+const struct ciuki_bus_child *cp_bus_child(const struct cp_app *, unsigned code, const struct ciuki_device_children **parent);
 const char *cp_device_state(unsigned);
 /* Preserve every other BOOT.CFG token, including test selectors. */
 int cp_boot_serial(const char *text, size_t length, int serial, char *out, size_t capacity);

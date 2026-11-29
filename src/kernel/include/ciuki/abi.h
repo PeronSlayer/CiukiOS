@@ -1811,6 +1811,66 @@ struct ciuki_driver_control {
 };
 _Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI");
 
+/* fx-ndis round 27 (docs/design/ndis-user-host.md "Round 27"): the child
+ * devices a WDM bus driver (an NDIS bus package, nvnetbus.sys) enumerated on
+ * a PCI function, a size-dispatched read-only query of call 76 beside the
+ * driver catalogue (no new call number; the highest call on main and on the
+ * package line wt/beta-img53L is 106). The caller sets version, size and
+ * the parent function (bus, slot, function); the kernel fills the rest.
+ * flags: CIUKI_DEVICE_CHILDREN_BUS when a bus package's host exists for
+ * the function, CIUKI_DEVICE_CHILDREN_RUNNING while its bus driver is
+ * started and enumerated (children valid), problem the bus device's own
+ * CM_PROB_* code (0 none). Each child: its IDs as IRP_MN_QUERY_ID returned
+ * them (ASCII; hardware_ids/compatible_ids multi-sz, double NUL), the
+ * device text (UTF-8 of DeviceTextDescription/LocationInformation), the
+ * CM_PROB_* problem Windows would show (28 CM_PROB_FAILED_INSTALL while no
+ * driver is installed for it), started, the PnP flags below, the
+ * capabilities flags word and PNP_DEVICE_STATE, and the installed child
+ * package bound to it (its INF name in UTF-8 and service; empty when
+ * none). Returns 0 (count 0 when no bus host serves the function), or -1
+ * with errno (EINVAL for a bad header). A later version appends fields. */
+#define CIUKI_DEVICE_CHILDREN_VERSION 1u
+#define CIUKI_DEVICE_CHILDREN_MAX 4u
+#define CIUKI_DEVICE_CHILDREN_BUS 1u
+#define CIUKI_DEVICE_CHILDREN_RUNNING 2u
+#define CIUKI_BUS_CHILD_DRIVER 1u          /* a child package is installed and bound to it */
+#define CIUKI_BUS_CHILD_HIDDEN 2u          /* PNP_DEVICE_DONT_DISPLAY_IN_UI */
+#define CIUKI_BUS_CHILD_NOT_DISABLEABLE 4u /* PNP_DEVICE_NOT_DISABLEABLE */
+#define CIUKI_BUS_CHILD_REMOVED 8u         /* the bus reported it gone */
+struct ciuki_bus_child {
+    uint32_t index;
+    uint32_t problem;
+    uint32_t started;
+    uint32_t flags;
+    uint32_t capabilities;
+    uint32_t device_state;
+    char device_id[200];
+    char instance_id[200];
+    char hardware_ids[512];
+    char compatible_ids[512];
+    char description[128];
+    char location[128];
+    char driver_name[128];
+    char service[32];
+    char reason[48];
+};
+struct ciuki_device_children {
+    uint32_t version;
+    uint32_t size;
+    uint32_t bus;
+    uint32_t slot;
+    uint32_t function;
+    uint32_t count;
+    uint32_t flags;
+    uint32_t problem;
+    char bus_name[128];
+    char bus_service[32];
+    char reason[80];
+    struct ciuki_bus_child children[4];
+};
+_Static_assert(sizeof(struct ciuki_bus_child) == 1912, "bus child ABI");
+_Static_assert(sizeof(struct ciuki_device_children) == 7920, "device children ABI");
+
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
  * Normal-zone watermarks and reclaim counters come from the memory ledger.
  * interactive is true only for the caller owning the visible user console. */

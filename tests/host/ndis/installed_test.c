@@ -9,6 +9,10 @@
 #include "src/kernel/ndis/native.h"
 #define CIUKI_CPU_H
 #define P2V(p) ((void *)(uintptr_t)(p))
+/* fx-ndis round 27: cpu.h is excluded; the children query's interrupt bracket. */
+static unsigned irq_brackets;
+static inline uint32_t irq_save(void) { irq_brackets++;return 0; }
+static inline void irq_restore(uint32_t flags) { (void)flags; }
 #include "src/kernel/ndis/installed.c"
 
 struct task *g_current;
@@ -63,7 +67,9 @@ void ndis_host_stop(struct ndis_user_host *h,const char *why,uint32_t vector,uin
 static unsigned unloads,unload_pending;static int unload_result;
 int ndis_native_unload(struct ndis_native *n,uint64_t now)
 {
-    (void)now;assert(n==&card.native && n->miniport.state==NDIS_MP_STOPPED && ndis_host_live(&n->host));unloads++;
+    /* Round 27: a bus running alone unloads with its miniport never started. */
+    (void)now;assert(n==&card.native && ndis_host_live(&n->host) &&
+                     (n->miniport.state==NDIS_MP_STOPPED || (card.bus_only && n->miniport.state==NDIS_MP_NEW)));unloads++;
     if(unload_pending) { unload_pending--;return -EAGAIN; }
     if(unload_result) { n->host.state=NDIS_HOST_QUARANTINED;return unload_result; }   /* a hang stops the host */
     return 0;
@@ -280,8 +286,19 @@ int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_man
 int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240]) { return ndis_package_find_kind(p,NDP_KIND_MINIPORT,out,path); }
 void ndis_package_release(struct ndp_manifest *m) { free(m); }
 static int r26_poll[8];static unsigned r26_polls,r26_starts;static uint32_t r26_start_args[2];static const char *r26_id;
+/* Round 27: each scripted answer may also move the host to a state (0: unchanged). */
+static enum ndis_bus_host_state r27_state[8];
 int ndis_bus_host_poll(struct ndis_bus_host *b,uint64_t now,const char *matching_id)
-{ (void)now;assert(b==card.bus_host);r26_id=matching_id;return r26_poll[r26_polls++]; }
+{ (void)now;assert(b==card.bus_host);r26_id=matching_id;if(r27_state[r26_polls]) b->state=r27_state[r26_polls];return r26_poll[r26_polls++]; }
+static unsigned r27_attaches,r27_child_starts,r27_inits,r27_failures;static bool r27_refuse;
+int ndis_bus_host_attach(struct ndis_bus_host *b)
+{ assert(b==card.bus_host && b->state==NDIS_BUS_HOST_ENUMERATED);r27_attaches++;if(r27_refuse) return 0;b->state=NDIS_BUS_HOST_ATTACHED;return 1; }
+int ndis_bus_host_child_start(struct ndis_bus_host *b)
+{ assert(b==card.bus_host && b->state==NDIS_BUS_HOST_ATTACHED);r27_child_starts++;b->state=NDIS_BUS_HOST_STARTING;return 1; }
+int ndis_bus_host_child_failed(struct ndis_bus_host *b,uint32_t problem,const char *why)
+{ assert(b==card.bus_host);r27_failures++;b->state=NDIS_BUS_HOST_CHILD_PROBLEM;b->child_problem=problem;b->child_reason=why;return 1; }
+int ndis_mp_initialize(struct ndis_miniport *m)
+{ assert(m==&card.native.miniport && m->entry_done && m->hold_initialize);r27_inits++;m->state=NDIS_MP_INITIALIZING;return 1; }
 int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
 { assert(n==&card.native);r26_starts++;r26_start_args[0]=driver;r26_start_args[1]=path;return 1; }
 static void round26_bus(void)
@@ -301,26 +318,122 @@ static void round26_bus(void)
     /* Both kinds on one function: contradictory, neither starts. */
     unsigned before=logs;struct ndp_manifest *kept_bus=s->bus_package,*kept=s->package;s->package=0;
     assert(!lookup(s,&ethernet) && !s->package && logs==before+1);
-    /* A bus package without its child's package: nothing to start, logged. */
-    r26_found[0]=0;r26_found[2]=0;assert(!lookup(s,&bridge) && !s->package && logs==before+2 && s->bus_package==kept_bus);
-    s->package=kept;
-    /* The bus sequence in initialized(): -EAGAIN waits; 0 starts the miniport with the saved DriverEntry arguments. */
+    /* Round 27: a bus package without its child's package runs alone (the bus package is the host's package). */
+    r26_found[0]=0;r26_found[2]=0;assert(s->bus_package==kept_bus);s->bus_package=0;   /* kept_bus stays the test's */
+    assert(lookup(s,&bridge) && s->bus_only && !s->bus_package && s->package && s->package->tail.kind==NDP_KIND_BUS &&
+           logs==before+2 && !strncmp(s->path,"/System/drivers/k1/",19));
+    free(s->package);s->package=0;s->bus_only=false;
+    /* Round 27 (lead decision 4), in initialized(): enumeration (-EAGAIN waits), then the child's miniport
+     * DriverEntry with MiniportInitialize held, then AddDevice and the child's START, then MiniportInitialize. */
     card.bus_package=kept_bus;card.package=kept;struct ndis_bus_host host;memset(&host,0,sizeof(host));card.bus_host=&host;
     card.bus_ready=false;card.mp_driver=0x20d000;card.mp_path=0x20e000;card.native.host.state=NDIS_HOST_LIVE;
-    card.native.miniport.state=NDIS_MP_NEW;r26_polls=0;r26_poll[0]=-EAGAIN;r26_poll[1]=0;
+    struct ndis_miniport *m=&card.native.miniport;
+    m->state=NDIS_MP_NEW;m->hold_initialize=m->entry_done=m->entry_failed=m->init_failed=false;
+    memset(r27_state,0,sizeof(r27_state));r26_polls=0;r26_poll[0]=-EAGAIN;
+    r26_poll[1]=0;r27_state[1]=NDIS_BUS_HOST_ENUMERATED;host.child=0;
+    r26_poll[2]=0;r26_poll[3]=0;r26_poll[4]=-EAGAIN;r26_poll[5]=0;r27_state[5]=NDIS_BUS_HOST_READY;
     assert(initialized(&card)==0 && !r26_starts && !strcmp(r26_id,child.hardware_id));
-    assert(initialized(&card)==0 && r26_starts==1 && r26_start_args[0]==0x20d000 && r26_start_args[1]==0x20e000 && card.bus_ready &&
-           !strcmp(card.reason,"initializing"));
-    /* A device problem closes the attempt (not a hang) and names the problem. */
-    card.bus_ready=false;r26_polls=0;r26_poll[0]=-ENODEV;host.problem=12;host.reason="resource-conflict";
-    card.activation.attempt=true;unsigned cleared=clears;
-    assert(initialized(&card)==-1 && clears==cleared+1 && !card.activation.attempt && !strcmp(card.reason,"bus_device_problem_12:resource-conflict"));
+    assert(initialized(&card)==0 && r26_starts==1 && m->hold_initialize && r26_start_args[0]==0x20d000 && r26_start_args[1]==0x20e000 &&
+           !r27_attaches && !strcmp(card.reason,"starting_child_driver"));
+    m->state=NDIS_MP_ENTRY;assert(initialized(&card)==0 && !r27_attaches);           /* DriverEntry still running */
+    m->state=NDIS_MP_REGISTERED;m->entry_done=true;
+    assert(initialized(&card)==0 && r27_attaches==1 && r27_child_starts==1 && !r27_inits && !strcmp(card.reason,"starting_child_device"));
+    assert(initialized(&card)==0 && !card.bus_ready);                                 /* START and the post-start pass */
+    assert(initialized(&card)==0 && card.bus_ready && r27_inits==1 && !strcmp(card.reason,"initializing"));
+    m->state=NDIS_MP_RUNNING;assert(initialized(&card)==1);
+    /* MiniportInitialize failing below the bus: the child's problem (code 10), the bus running (2). */
+    m->state=NDIS_MP_STOPPED;m->init_failed=true;
+    assert(initialized(&card)==2 && r27_failures==1 && host.child_problem==10 &&
+           !strcmp(card.reason,"bus_running_child_problem_10:initialize-failed"));
+    /* DriverEntry failing below the bus: code 37, the bus running. */
+    card.bus_ready=false;m->init_failed=false;m->entry_done=false;m->entry_failed=true;m->state=NDIS_MP_STOPPED;
+    r26_polls=0;r26_poll[0]=0;r27_state[0]=NDIS_BUS_HOST_ENUMERATED;
+    assert(initialized(&card)==2 && r27_failures==2 && host.child_problem==37 && !strcmp(card.reason,"bus_running_child_problem_37:driver-entry-failed"));
+    /* A child problem the bus host reports (a conflict, a failed START, a post-start state): 2, no fault. */
+    m->entry_failed=false;m->state=NDIS_MP_REGISTERED;r26_polls=0;r26_poll[0]=-ENODEV;r27_state[0]=NDIS_BUS_HOST_CHILD_PROBLEM;
+    host.child_problem=12;host.child_reason="resource-conflict";card.activation.attempt=true;unsigned cleared=clears;
+    assert(initialized(&card)==2 && clears==cleared && card.activation.attempt && !strcmp(card.reason,"bus_running_child_problem_12:resource-conflict"));
+    /* No child matches the package: 2 (the miniport is never started). */
+    unsigned starts=r26_starts;m->state=NDIS_MP_NEW;r26_polls=0;r26_poll[0]=0;r27_state[0]=NDIS_BUS_HOST_ENUMERATED;
+    host.child=NDIS_BUS_NO_CHILD;host.child_problem=28;host.child_reason="no-matching-child";
+    assert(initialized(&card)==2 && r26_starts==starts && !strcmp(card.reason,"bus_running_child_problem_28:no-matching-child"));
+    /* AddDevice refused: -1 (a fault). */
+    host.child=0;m->state=NDIS_MP_REGISTERED;m->entry_done=true;r26_polls=0;r26_poll[0]=0;r27_state[0]=NDIS_BUS_HOST_ENUMERATED;r27_refuse=true;
+    assert(initialized(&card)==-1);r27_refuse=false;
+    /* The bus device's own problem closes the attempt (not a hang) and names the problem. */
+    card.bus_ready=false;r26_polls=0;r26_poll[0]=-ENODEV;r27_state[0]=NDIS_BUS_HOST_PROBLEM;host.problem=10;host.reason="start-failed";
+    card.activation.attempt=true;cleared=clears;
+    assert(initialized(&card)==-1 && clears==cleared+1 && !card.activation.attempt && !strcmp(card.reason,"bus_device_problem_10:start-failed"));
     /* A fault: -1 with the attempt kept (the next boot skips it). */
-    card.bus_ready=false;r26_polls=0;r26_poll[0]=-EIO;card.activation.attempt=true;cleared=clears;
+    card.bus_ready=false;r26_polls=0;r26_poll[0]=-EIO;r27_state[0]=0;card.activation.attempt=true;cleared=clears;
     assert(initialized(&card)==-1 && clears==cleared && card.activation.attempt);
+    m->state=NDIS_MP_NEW;m->hold_initialize=m->entry_done=false;
     card.bus_package=0;card.bus_host=0;card.activation.attempt=false;card.native.host.state=NDIS_HOST_NEW;free(kept_bus);free(kept);free(s);
     puts("PASS round 26 bus packages: lookup by kind (miniport on Ethernet, bus with its child's package on any class, "
-         "contradictory installations, bus without child), the bus sequence before the miniport, device problem vs fault");
+         "contradictory installations, bus without child running alone), round 27 order (enumeration, DriverEntry held, "
+         "AddDevice and START, MiniportInitialize), child problems keeping the bus, bus problem vs fault");
+}
+/* fx-ndis round 27: a bus running alone (NDIS_ACT_BUS) in Device Manager, its children query, Disable. */
+static void round27_children(void)
+{
+    struct ndp_manifest *bus=r26_package(NDP_KIND_BUS,"PCI\\VEN_10DE&DEV_00DF");strcpy(bus->name,"NVIDIA Network Bus Enumerator");
+    struct ndis_bus_host *host=calloc(1,sizeof(*host));assert(host);
+    struct installed *saved=installed[0];installed[0]=&card;
+    struct ndp_manifest *saved_package=card.package;card.package=bus;card.bus_only=true;card.bus_host=host;
+    card.pci=(struct pci_func){.bus=0,.dev=5,.fn=0,.class_code=6,.subclass=0x80};
+    card.activation.state=NDIS_ACT_BUS;snprintf(card.reason,sizeof(card.reason),"bus_running_child_problem_28:no-driver-installed");
+    host->state=NDIS_BUS_HOST_ENUMERATED;host->child=NDIS_BUS_NO_CHILD;host->bus.children=2;
+    struct ndis_bus_child *c=&host->bus.child[0];
+    strcpy(c->device_id,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF");strcpy(c->instance_id,"0");
+    memcpy(c->hardware_ids,"A\\B\0C\\D\0",9);c->hardware_ok=true;
+    c->description[0]='N';c->description[1]='v';c->description[2]=0x00e8;c->description[3]=0xd83d;c->description[4]=0xde00;c->description[5]=0;
+    c->location[0]=0xd800;c->location[1]='x';c->location[2]=0;c->device_state=0x22;
+    host->bus.child[1].removed=true;
+    /* The function is a System device named by the bus INF. */
+    struct ciuki_device_record d;memset(&d,0,sizeof(d));d.class_id=CIUKI_DEVICE_NETWORK;
+    ndis_installed_device(&card.pci,&d);
+    assert(d.class_id==CIUKI_DEVICE_SYSTEM && !strcmp(d.name,"NVIDIA Network Bus Enumerator") && !strcmp(d.driver,"nvnetbus") && d.state==CIUKI_DEVICE_READY);
+    /* Its children: no driver installed (code 28), the device text in UTF-8, the PnP flags. */
+    static struct ciuki_device_children q;memset(&q,0,sizeof(q));q.bus=0;q.slot=5;q.function=0;
+    unsigned brackets=irq_brackets;
+    assert(!ndis_installed_children(&q) && irq_brackets==brackets+1);
+    assert(q.flags==(CIUKI_DEVICE_CHILDREN_BUS|CIUKI_DEVICE_CHILDREN_RUNNING) && q.count==2 && !strcmp(q.bus_name,"NVIDIA Network Bus Enumerator") &&
+           !strcmp(q.bus_service,"nvnetbus") && !q.problem);
+    const struct ciuki_bus_child *o=&q.children[0];
+    assert(o->problem==28 && !o->started && o->flags==(CIUKI_BUS_CHILD_HIDDEN|CIUKI_BUS_CHILD_NOT_DISABLEABLE) && !o->driver_name[0] &&
+           !strcmp(o->device_id,c->device_id) && !memcmp(o->hardware_ids,"A\\B\0C\\D\0\0",10) && !o->compatible_ids[0] &&
+           !strcmp(o->description,"Nv\xc3\xa8\xf0\x9f\x98\x80") && !strcmp(o->location,"\xef\xbf\xbdx") && !strcmp(o->reason,"no-driver-installed"));
+    assert(q.children[1].flags==CIUKI_BUS_CHILD_REMOVED);
+    /* Another function: nothing. */
+    memset(&q,0,sizeof(q));q.slot=6;assert(!ndis_installed_children(&q) && !q.flags && !q.count);
+    /* A child package bound to child 0 with a problem: its INF name and service, the host's problem. */
+    struct ndp_manifest *net=r26_package(NDP_KIND_CHILD,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF");strcpy(net->name,"NVIDIA nForce Networking Controller");
+    card.bus_only=false;card.bus_package=bus;card.package=net;host->child=0;host->state=NDIS_BUS_HOST_CHILD_PROBLEM;
+    host->child_problem=10;host->child_reason="start-failed";
+    memset(&q,0,sizeof(q));q.slot=5;assert(!ndis_installed_children(&q) && q.count==2);
+    assert(q.children[0].flags&CIUKI_BUS_CHILD_DRIVER && q.children[0].problem==10 && !strcmp(q.children[0].driver_name,"NVIDIA nForce Networking Controller") &&
+           !strcmp(q.children[0].service,"NVENETFD") && !strcmp(q.children[0].reason,"start-failed") && q.children[1].problem==28);
+    memset(&d,0,sizeof(d));ndis_installed_device(&card.pci,&d);
+    assert(d.class_id==CIUKI_DEVICE_SYSTEM && !strcmp(d.name,"NVIDIA Network Bus Enumerator"));
+    /* A bus with its own problem: no children, the problem. */
+    host->state=NDIS_BUS_HOST_PROBLEM;host->problem=43;memset(&q,0,sizeof(q));q.slot=5;
+    assert(!ndis_installed_children(&q) && q.flags==CIUKI_DEVICE_CHILDREN_BUS && !q.count && q.problem==43);
+    /* Disable of a bus running alone stops its host in order (bus removal, unload); Enable starts it again. */
+    card.bus_package=0;card.package=bus;card.bus_only=true;host->state=NDIS_BUS_HOST_ENUMERATED;
+    card.native.host.state=NDIS_HOST_LIVE;card.native.miniport.state=NDIS_MP_NEW;card.control_busy=false;
+    unsigned u=unloads,stops=host_stops;unload_pending=1;unload_result=0;
+    /* (ndis_installed_control's Disable of NDIS_ACT_BUS is this stop, then reason "disabled".) */
+    assert(ndis_installed_service_stop(&card.pci)==0 && unloads==u+2 && host_stops==stops+1 && card.activation.state==NDIS_ACT_SKIPPED &&
+           !strcmp(card.reason,"service_stopped"));
+    /* An unload that hangs is a fault (the host stopped by it). */
+    card.activation.state=NDIS_ACT_BUS;card.native.host.state=NDIS_HOST_LIVE;unload_result=-5;unsigned f=faults;
+    assert(ndis_installed_service_stop(&card.pci)==-5 && faults==f+1 && card.activation.state==NDIS_ACT_FAILED);unload_result=0;
+    card.activation.state=NDIS_ACT_NEW;card.native.host.state=NDIS_HOST_NEW;
+    installed[0]=saved;card.package=saved_package;card.bus_only=false;card.bus_package=0;card.bus_host=0;
+    free(host);free(bus);free(net);
+    puts("PASS round 27 bus children: the function a System device named by its bus INF, children with code 28 until a "
+         "driver is installed, UTF-8 device texts, PnP flags, the bound child package and its problem, a bus problem, "
+         "the orderly stop (Disable) of a bus running alone and its unload hang");
 }
 int main(void)
 {
@@ -328,7 +441,7 @@ int main(void)
      * length (with_value rebuilds it). */
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
-    names();persistence();devices();controls();service_stop();dll_initialize();
+    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt then the round 25 unload, unload past the halt deadline, unload hang, initializing, busy, halt timeout, unproved idle)");

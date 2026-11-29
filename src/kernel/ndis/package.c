@@ -155,10 +155,19 @@ int ndp_registry_path(const char *s)
 }
 /* The fixed string fields of a view are the record arrays they point into:
  * key[128], name[64], inf[64], section[96]. */
-int ndp_effect_view_valid(const struct ndp_effect_view *e,uint32_t version)
+int ndp_effect_view_valid(const struct ndp_effect_view *view,uint32_t version)
 {
     uint32_t limit=version>=8?NDP_VALUE_MAX:NDP_DATA;
-    if(!e || e->root<NDP_HKLM || e->root>NDP_HKCR ||
+    if(!view) return 0;
+    /* v10 (round 27): a class installation's change; the other rules apply
+     * to it without the flag. */
+    struct ndp_effect_view plain=*view;const struct ndp_effect_view *e=&plain;
+    if(plain.flags&NDP_REG_CLASS_INSTALL) {
+        if(version<10 || (plain.operation!=NDP_REG_SET && plain.operation!=NDP_REG_DELETE &&
+                          plain.operation!=NDP_REG_TREE && plain.operation!=NDP_REG_KEY)) return 0;
+        plain.flags&=~NDP_REG_CLASS_INSTALL;
+    }
+    if(e->root<NDP_HKLM || e->root>NDP_HKCR ||
        e->operation<NDP_REG_SET || e->operation>NDP_REG_BITS ||
        (e->flags&~(e->operation==NDP_REG_BITS?NDP_REG_SETBITS:NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
        (e->flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
@@ -414,7 +423,7 @@ static int tail_valid(const struct ndp_manifest *m)
     struct ndp_tail_layout l;
     if(!ndp_tail_layout(m,&l) || !zero(l.head->reserved,sizeof(l.head->reserved))) return 0;
     /* Round 26: a known kind; a converted v1-v8 record is a miniport's. */
-    if(l.head->kind>NDP_KIND_CHILD || (m->origin.version && l.head->kind)) return 0;
+    if(l.head->kind>NDP_KIND_CHILD || (m->origin.version && m->origin.version<9 && l.head->kind)) return 0;
     for(unsigned pass=0;pass<2;pass++) {
         unsigned count=pass?m->effect_count:m->parameter_count;uint32_t at=0,pool=pass?l.head->effect_pool:l.head->value_pool;
         const uint8_t *data=pass?l.effect_pool:l.value_pool;
@@ -434,8 +443,11 @@ static int origin_valid(const struct ndp_manifest *m)
 {
     const struct ndp_origin *o=&m->origin;
     if(!o->version) return zero(o,sizeof(*o));
-    if(o->version>8 || o->reserved || ndp_file_bytes(o->version,o->manifest_bytes)!=o->manifest_bytes) return 0;
+    if(o->version>9 || o->reserved || ndp_file_bytes(o->version,o->manifest_bytes)!=o->manifest_bytes) return 0;
     if(o->version<=7) return o->registry_bytes==(size_t)m->parameter_count*sizeof(struct ndp_parameter);
+    /* fx-ndis round 27: v9, the v10 header without the class fields. */
+    if(o->version==9)
+        return o->registry_bytes==ndp_registry_bytes(m) && o->manifest_bytes==NDP_V9_HEADER_BYTES+(m->size-sizeof(struct ndp_manifest));
     /* v8: the tail is the file's tail verbatim. */
     return o->registry_bytes==ndp_registry_bytes(m) &&
            o->manifest_bytes==NDP_V7_BYTES+sizeof(struct ndp_tail)+(m->size-sizeof(struct ndp_manifest));
@@ -453,7 +465,8 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
      * ledger is the fixed v1 ledger those versions wrote. */
     if(zero(m->ownership_hash,32)?m->ownership_bytes!=0:
        (!m->ownership_bytes || m->ownership_bytes>NDP_MANIFEST_MAX ||
-        (m->origin.version?m->ownership_bytes!=NDP_REG_LEDGER_V2_BYTES:m->ownership_bytes<NDP_REG_LEDGER_EMPTY))) return 0;
+        (m->origin.version && m->origin.version<9?m->ownership_bytes!=NDP_REG_LEDGER_V2_BYTES:
+                                                    m->ownership_bytes<NDP_REG_LEDGER_EMPTY))) return 0;
     for(unsigned i=0;i<m->effect_count;i++) {
         struct ndp_effect_view e;
         if(!ndp_effect_at(m,i,&e) || !ndp_effect_view_valid(&e,rules) ||
@@ -466,7 +479,15 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     /* Round 26: a child package names its child's device ID. */
     if(m->tail.kind==NDP_KIND_CHILD && !ndp_child_id(m->hardware_id)) return 0;
     /* Round 17: DIRID 1's folder; a converted v1-v8 record has none. */
-    if(!ndp_media_valid(m->media) || (m->origin.version && m->media[0])) return 0;
+    if(!ndp_media_valid(m->media) || (m->origin.version && m->origin.version<9 && m->media[0])) return 0;
+    /* Round 27 (v10): the INF's setup class. A miniport or child package
+     * is Net; a bus package names its own class; only a converted v9 bus
+     * record has none. */
+    if(!ndp_class_name_valid(m->class_name) || !ndp_class_guid_valid(m->class_guid) ||
+       !m->class_name[0]!=!m->class_guid[0]) return 0;
+    if(m->tail.kind!=NDP_KIND_BUS?memcmp(m->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS)) ||
+                                  memcmp(m->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID)):
+       !m->class_name[0] && m->origin.version!=9) return 0;
     if(!ndp_component(m->package) || !ndp_component(m->service) || !ndp_component(m->inf) ||
        m->device.bus>255 || m->device.slot>31 || m->device.function>7 || m->device.vendor>65535 ||
        m->device.device>65535 || m->device.sub_vendor>65535 || m->device.sub_device>65535 || m->device.revision>255) return 0;
@@ -583,7 +604,8 @@ size_t ndp_upgrade_bytes(const void *raw,size_t bytes,size_t raw_capacity)
     if(!raw || bytes<8 || raw_capacity<bytes) return 0;
     uint32_t version=raw_word(raw,0),size=raw_word(raw,4);
     if(!ndp_file_bytes(version,size) || ndp_file_bytes(version,size)!=bytes) return 0;
-    if(version==9) return bytes;
+    if(version==NDP_VERSION) return bytes;
+    if(version==9) return bytes+(NDP_V10_HEADER_BYTES-NDP_V9_HEADER_BYTES);
     if(raw_capacity<NDP_V7_BYTES) return 0;
     const struct ndp_manifest_v7 *r=raw;
     if(version==8) return sizeof(struct ndp_manifest)+(bytes-NDP_V7_BYTES-sizeof(struct ndp_tail));
@@ -604,9 +626,38 @@ int ndp_upgrade(const void *raw,size_t bytes,size_t raw_capacity,struct ndp_mani
     const uint8_t *in=raw,*o=(const uint8_t *)out;
     if(!total || !out || capacity<total || (o<in+raw_capacity && in<o+capacity)) return 0;
     uint32_t version=raw_word(raw,0);
-    if(version==9) {
+    if(version==NDP_VERSION) {
         memcpy(out,raw,bytes);
         return zero(&out->origin,sizeof(out->origin)) && ndp_manifest_valid(out);
+    }
+    if(version==9) {
+        /* fx-ndis round 27 (lead decision 5): a v9 file is the v10 record
+         * without the class fields. Its own seal (v9: every byte but the
+         * seal) and zero origin are checked on the file; origin then binds
+         * it, and the class is the one its kind implies (Net for a
+         * miniport or child package; none recorded for a bus package). */
+        const size_t prefix=NDP_V9_PREFIX_BYTES,seal_at=offsetof(struct ndp_manifest,seal);
+        struct ndp_origin file_origin;struct sha256_ctx ctx;uint8_t hash[32];
+        memcpy(&file_origin,in+prefix,sizeof(file_origin));
+        if(!zero(&file_origin,sizeof(file_origin))) return 0;
+        sha256_init(&ctx);sha256_update(&ctx,in,seal_at);sha256_update(&ctx,in+seal_at+32,bytes-seal_at-32);sha256_final(&ctx,hash);
+        if(memcmp(hash,in+seal_at,32)) return 0;
+        memset(out,0,total);
+        memcpy(out,in,prefix);
+        out->version=NDP_VERSION;out->size=(uint32_t)total;
+        memcpy(&out->tail,in+prefix+sizeof(file_origin),sizeof(out->tail));
+        memcpy(NDP_TAIL_MUT(out),in+NDP_V9_HEADER_BYTES,bytes-NDP_V9_HEADER_BYTES);
+        if(out->tail.kind!=NDP_KIND_BUS) {
+            memcpy(out->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS));
+            memcpy(out->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID));
+        }
+        struct ndp_origin *origin=&out->origin;
+        origin->version=9;origin->manifest_bytes=(uint32_t)bytes;memcpy(origin->seal,in+seal_at,32);
+        origin->registry_bytes=(uint32_t)ndp_registry_bytes(out);
+        if(!origin->registry_bytes && out->parameter_count) return 0;
+        sha256_init(&ctx);sha256_update(&ctx,NDP_TAIL(out),origin->registry_bytes);sha256_final(&ctx,origin->registry);
+        ndp_seal(out);
+        return ndp_manifest_valid(out);
     }
     const struct ndp_manifest_v7 *r=raw;uint8_t hash[32];
     /* The v1-v8 reader's rules on the file itself: its zero extension,
@@ -615,7 +666,7 @@ int ndp_upgrade(const void *raw,size_t bytes,size_t raw_capacity,struct ndp_mani
     legacy_hash(in,bytes,hash);
     if(memcmp(hash,r->seal,32)) return 0;
     memset(out,0,total);
-    out->version=9;out->size=(uint32_t)total;out->enabled=r->enabled;out->file_count=r->file_count;
+    out->version=NDP_VERSION;out->size=(uint32_t)total;out->enabled=r->enabled;out->file_count=r->file_count;
     out->parameter_count=r->parameter_count;out->binary=r->binary;out->device=r->device;
 #define COPY(f) memcpy(out->f,r->f,sizeof(out->f))
     COPY(package);COPY(inf);COPY(models);COPY(install);COPY(services);COPY(service);COPY(hardware_id);COPY(name);
@@ -623,6 +674,8 @@ int ndp_upgrade(const void *raw,size_t bytes,size_t raw_capacity,struct ndp_mani
     COPY(destinations);COPY(deletes);COPY(service_deletes);COPY(destination_names);COPY(helpers);COPY(capture_seal);
 #undef COPY
     out->effect_count=version>1?r->effect_count:0;out->language=r->language;
+    /* Round 27: every v1-v8 package was a Net-class miniport's. */
+    memcpy(out->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS));memcpy(out->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID));
     out->delete_count=r->delete_count;out->service_delete_count=r->service_delete_count;out->helper_count=r->helper_count;
     if(!zero(out->ownership_hash,32)) out->ownership_bytes=NDP_REG_LEDGER_V2_BYTES;
     struct ndp_origin *origin=&out->origin;
@@ -687,7 +740,7 @@ int ndp_load(const char *name,ndp_reader read,void *ctx,const struct ndp_allocat
     if(e) return e;
     size_t bytes=ndp_file_bytes(head[0],head[1]);
     if(!bytes) return -EINVAL;
-    size_t cap=head[0]==9||bytes>=NDP_V7_BYTES?bytes:NDP_V7_BYTES;
+    size_t cap=head[0]>=9||bytes>=NDP_V7_BYTES?bytes:NDP_V7_BYTES;
     uint8_t *raw=a->alloc(a->ctx,cap);
     if(!raw) return -ENOMEM;
     memset(raw,0,cap);
@@ -695,7 +748,7 @@ int ndp_load(const char *name,ndp_reader read,void *ctx,const struct ndp_allocat
     uint8_t extra;size_t got=0;
     if(!e && (read(ctx,name,(uint32_t)bytes,&extra,1,&got) || got)) e=-EINVAL;
     if(!e && (raw_word(raw,0)!=head[0] || raw_word(raw,4)!=head[1])) e=-EINVAL;
-    if(!e && head[0]==9) {
+    if(!e && head[0]==NDP_VERSION) {
         struct ndp_manifest *m=(struct ndp_manifest *)raw;
         if(zero(&m->origin,sizeof(m->origin)) && ndp_manifest_valid(m)) { *out=m;return 0; }
         e=-EINVAL;

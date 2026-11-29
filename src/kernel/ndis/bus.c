@@ -4,8 +4,10 @@
 #include "ndis_services.h"
 #include <ciuki/kernel.h>
 #define NT_ERROR(status) ((int32_t)(status)<0)
+_Static_assert(NDIS_BUS_TEXT==NDIS_NT_CHILD_TEXT,"child text bound");
 enum { MN_START=0x00,MN_QUERY_REMOVE=0x01,MN_REMOVE=0x02,MN_CANCEL_REMOVE=0x03,MN_RELATIONS=0x07,MN_CAPABILITIES=0x09,
-       MN_RESOURCES=0x0a,MN_REQUIREMENTS=0x0b,MN_TEXT=0x0c,MN_FILTER=0x0d,MN_QUERY_ID=0x13,MN_BUS_INFORMATION=0x15 };
+       MN_RESOURCES=0x0a,MN_REQUIREMENTS=0x0b,MN_TEXT=0x0c,MN_FILTER=0x0d,MN_QUERY_ID=0x13,MN_DEVICE_STATE=0x14,
+       MN_BUS_INFORMATION=0x15 };
 static int halt(struct ndis_bus *b,const char *why,uint32_t routine)
 {
     b->calling=b->irp_wait=false;b->reason=why;
@@ -118,7 +120,11 @@ static int child_step(struct ndis_bus *b,uint64_t now)
     if(step==Q_CAPABILITIES) {
         if(!b->calling && !b->irp_wait && !capabilities_block(b)) return halt(b,"bus-capabilities-pool",0);
         if((r=irp_step(b,now,c->pdo,MN_CAPABILITIES,b->capabilities_block,&status,&information))!=1) return r;
-        if(!NT_ERROR(status)) { c->capabilities_ok=rd(b,b->capabilities_block+4,&c->capabilities,4);if(!c->capabilities_ok) return halt(b,"bus-capabilities",0); }
+        if(!NT_ERROR(status)) {
+            c->capabilities_ok=rd(b,b->capabilities_block+4,&c->capabilities,4) && rd(b,b->capabilities_block+8,&c->address,4);
+            if(!c->capabilities_ok) return halt(b,"bus-capabilities",0);
+            c->address_ok=c->address!=0xffffffffu;
+        }
     } else if(step<=Q_COMPATIBLE_IDS) {
         const uint8_t what=ids[step];
         if((r=irp_step(b,now,c->pdo,MN_QUERY_ID,what,&status,&information))!=1) return r;
@@ -151,7 +157,7 @@ static int child_step(struct ndis_bus *b,uint64_t now)
         if(!NT_ERROR(status) && information) {
             uint8_t info[64];uint32_t bytes;                            /* PNP_BUS_INFORMATION: GUID, LegacyBusType, BusNumber */
             if(take(b,information,info,sizeof(info),&bytes)<0) return -EIO;
-            if(bytes>=24) { c->bus_info_ok=true;memcpy(&c->legacy_bus,info+16,4);memcpy(&c->bus_number,info+20,4); }
+            if(bytes>=24) { c->bus_info_ok=true;memcpy(c->bus_guid,info,16);memcpy(&c->legacy_bus,info+16,4);memcpy(&c->bus_number,info+20,4); }
         }
     } else {
         const bool boot=step==Q_RESOURCES;
@@ -207,7 +213,13 @@ static int child_filter(struct ndis_bus *b,uint64_t now)
     uint32_t status=0,information=0,parameters[4]={b->filter_list,0,0,0};
     int r=irp_call(b,now,c->pdo,MN_FILTER,parameters,&status,&information);
     if(r!=1) return r;
-    if(!NT_ERROR(status) && information && information!=b->filter_list) {
+    /* Round 27: a list the driver allocated after freeing the one it was
+     * given may reuse its address; the pool block's tag tells them apart
+     * (ours is 'PReq', a driver's block carries the driver's tag). */
+    const struct ndis_nt_allocation *given=information && information==b->filter_list?
+        ndis_nt_allocation_at(b->services->runtime,information):0;
+    const bool replaced=information && (information!=b->filter_list || !given || given->tag!=0x71655250u);
+    if(!NT_ERROR(status) && replaced) {
         /* A new list; the driver freed the one it was given (Microsoft
          * IRP_MN_FILTER_RESOURCE_REQUIREMENTS, "Operation"). */
         b->filter_list=0;
@@ -228,6 +240,56 @@ static int child_filter(struct ndis_bus *b,uint64_t now)
         c->problem_reason=why;return 0;
     }
     return child_lists(b,c,raw,translated,bytes)==1?1:-EIO;
+}
+/* fx-ndis round 27: PiStartDeviceFinal (ReactOS 0.4.15 ntoskrnl/io/pnpmgr/
+ * devaction.c) after a successful START: IRP_MN_QUERY_CAPABILITIES
+ * (IopQueryDeviceCapabilities; a failure is only logged), then
+ * PiUpdateDeviceState's IRP_MN_QUERY_PNP_DEVICE_STATE (a failure leaves
+ * the state unchanged), then, the devnode being marked DNF_REENUMERATE,
+ * the started device's BusRelations (PiDevNodeStateMachine,
+ * DeviceNodeStarted). The bus device takes its BusRelations in
+ * NDIS_BUS_RELATIONS; a child's grandchildren are counted and released.
+ * Steps: 0 capabilities, 1 device state, 2 relations (children only).
+ * 1 when the pass ended, -EAGAIN, -EIO. */
+static int post_step(struct ndis_bus *b,uint64_t now,uint32_t device,struct ndis_bus_child *c)
+{
+    uint32_t status=0,information=0;int r;
+    if(b->step==0) {
+        if(!b->calling && !b->irp_wait && !capabilities_block(b)) return halt(b,"bus-capabilities-pool",0);
+        if((r=irp_step(b,now,device,MN_CAPABILITIES,b->capabilities_block,&status,&information))!=1) return r;
+        if(!NT_ERROR(status)) {
+            uint32_t flags=0,address=0;
+            if(!rd(b,b->capabilities_block+4,&flags,4) || !rd(b,b->capabilities_block+8,&address,4)) return halt(b,"bus-capabilities",0);
+            if(c) { c->capabilities=flags;c->capabilities_ok=true;c->address=address;c->address_ok=address!=0xffffffffu; }
+            else { b->capabilities=flags;b->capabilities_ok=true; }
+        }
+        b->step=1;return -EAGAIN;
+    }
+    if(b->step==1) {
+        if((r=irp_step(b,now,device,MN_DEVICE_STATE,0,&status,&information))!=1) return r;
+        if(!NT_ERROR(status)) {
+            if(c) { c->device_state=information;c->state_ok=true; } else { b->device_state=information;b->state_ok=true; }
+        }
+        b->step=c?2:3;return c?-EAGAIN:1;
+    }
+    if(b->step==2) {
+        if((r=irp_step(b,now,device,MN_RELATIONS,0,&status,&information))!=1) return r;
+        uint32_t pdos[NDIS_BUS_CHILDREN];unsigned count=0;
+        if(!NT_ERROR(status) && !ndis_nt_pnp_relations(b->services,information,pdos,NDIS_BUS_CHILDREN,&count)) return -EIO;
+        for(unsigned i=0;i<count;i++) if(!ndis_nt_pnp_release(b->services,pdos[i])) return -EIO;
+        c->grandchildren=count;b->step=3;return 1;
+    }
+    return 1;
+}
+/* The problem a device state gives a started device (PiUpdateDeviceState):
+ * DISABLED CM_PROB_HARDWARE_DISABLED, REMOVED CM_PROB_DEVICE_NOT_THERE,
+ * FAILED (without RESOURCE_REQUIREMENTS_CHANGED) CM_PROB_FAILED_POST_START. */
+static uint32_t state_problem(uint32_t state)
+{
+    if(state&(NDIS_PNP_DEVICE_REMOVED|NDIS_PNP_DEVICE_DISABLED))
+        return state&NDIS_PNP_DEVICE_DISABLED?NDIS_PNP_PROBLEM_HARDWARE_DISABLED:NDIS_PNP_PROBLEM_DEVICE_NOT_THERE;
+    if(state&NDIS_PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED) return 0;
+    return state&NDIS_PNP_DEVICE_FAILED?NDIS_PNP_PROBLEM_FAILED_POST_START:0;
 }
 int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
 {
@@ -258,6 +320,12 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
         case NDIS_BUS_START:
             if((r=irp_step(b,now,b->pdo,MN_START,0,&status,&information))!=1) return r;
             if(NT_ERROR(status)) return fail(b,"start-failed",status);
+            b->phase=NDIS_BUS_POST;b->step=0;break;
+        case NDIS_BUS_POST:                                             /* round 27: PiStartDeviceFinal */
+            if((r=post_step(b,now,b->pdo,0))==-EAGAIN) { if(b->calling || b->irp_wait) return r;break; }
+            if(r!=1) return r;
+            b->step=0;
+            if((b->problem=b->state_ok?state_problem(b->device_state):0)) return fail(b,"post-start-device-state",0);
             b->phase=NDIS_BUS_RELATIONS;break;
         case NDIS_BUS_RELATIONS: {
             if((r=irp_step(b,now,b->pdo,MN_RELATIONS,0,&status,&information))!=1) return r;  /* BusRelations */
@@ -277,8 +345,16 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
             struct ndis_bus_child *c=&b->child[b->starting];
             const uint32_t parameters[4]={c->raw,c->translated,0,0};
             if((r=irp_call(b,now,c->pdo,MN_START,parameters,&status,&information))!=1) return r;
-            if(NT_ERROR(status)) { c->problem=NDIS_PNP_PROBLEM_FAILED_START;c->problem_reason="start-failed";c->failure_status=status; }
-            else c->started=true;
+            if(NT_ERROR(status)) { c->problem=NDIS_PNP_PROBLEM_FAILED_START;c->problem_reason="start-failed";c->failure_status=status;
+                                   b->phase=NDIS_BUS_ENUMERATED;break; }
+            c->started=true;b->phase=NDIS_BUS_CHILD_POST;b->step=0;break;
+        }
+        case NDIS_BUS_CHILD_POST: {                                     /* round 27: PiStartDeviceFinal */
+            struct ndis_bus_child *c=&b->child[b->starting];
+            if((r=post_step(b,now,c->pdo,c))==-EAGAIN) { if(b->calling || b->irp_wait) return r;break; }
+            if(r!=1) return r;
+            b->step=0;
+            if(c->state_ok && (c->problem=state_problem(c->device_state))) c->problem_reason="post-start-device-state";
             b->phase=NDIS_BUS_ENUMERATED;break;
         }
         case NDIS_BUS_QUERY_REMOVE:
@@ -346,6 +422,14 @@ static int host_fault(struct ndis_bus_host *h,const char *why)
 { h->state=NDIS_BUS_HOST_FAILED;h->reason=why;return halt(&h->bus,why,0); }
 static int host_problem(struct ndis_bus_host *h,const char *why,uint32_t problem)
 { h->state=NDIS_BUS_HOST_PROBLEM;h->reason=why;h->problem=problem;return -ENODEV; }
+/* Round 27 (lead decision 3): the child's problem; NDIS leaves its stack
+ * (as its REMOVE handler detaches its FDO), the bus keeps running. */
+static int child_problem(struct ndis_bus_host *h,const char *why,uint32_t problem)
+{
+    memset(&h->bus.services->child,0,sizeof(h->bus.services->child));
+    if(!ndis_nt_pnp_child_bind(h->bus.services,0)) return h->bus.ops.live(h->bus.ops.context)?host_fault(h,"bus-child-unbind"):-EIO;
+    h->state=NDIS_BUS_HOST_CHILD_PROBLEM;h->child_reason=why;h->child_problem=problem;return -ENODEV;
+}
 int ndis_bus_host_begin(struct ndis_bus_host *h,struct ndis_nt_services *s,struct ndis_services *ndis,const struct ndis_bus_ops *ops,
                         uint32_t image_start,uint32_t image_size,uint32_t entry,const char *service,
                         const uint8_t *partial,uint32_t partial_bytes,uint32_t bus_number)
@@ -374,48 +458,77 @@ int ndis_bus_host_begin(struct ndis_bus_host *h,struct ndis_nt_services *s,struc
     if(!r->ops.write(r->ops.context,h->path,&string,8) || !r->ops.write(r->ops.context,h->path+8,text,(units+1u)*2u) ||
        !r->ops.write(r->ops.context,h->raw,raw,bytes) || !r->ops.write(r->ops.context,h->translated,translated,bytes)) return 0;
     if(!ndis_bus_start(&h->bus,s,ops,h->driver,h->path,h->pdo,h->raw,h->translated)) return 0;
-    h->bus.function=f;h->state=NDIS_BUS_HOST_ENUMERATING;return 1;
+    h->bus.function=f;h->state=NDIS_BUS_HOST_ENUMERATING;h->child=NDIS_BUS_NO_CHILD;return 1;
 }
 int ndis_bus_host_poll(struct ndis_bus_host *h,uint64_t now,const char *matching_id)
 {
     if(!h) return -EIO;
     struct ndis_bus *b=&h->bus;
     for(;;) switch(h->state) {
-    case NDIS_BUS_HOST_READY: return 0;
-    case NDIS_BUS_HOST_PROBLEM: return -ENODEV;
+    case NDIS_BUS_HOST_READY:case NDIS_BUS_HOST_ENUMERATED:case NDIS_BUS_HOST_ATTACHED: return 0;
+    case NDIS_BUS_HOST_PROBLEM:case NDIS_BUS_HOST_CHILD_PROBLEM: return -ENODEV;
     case NDIS_BUS_HOST_ENUMERATING: {
         int r=ndis_bus_poll(b,now);
-        if(r==-ENODEV) return host_problem(h,b->reason?b->reason:"bus-start-failed",NDIS_PNP_PROBLEM_FAILED_START);
+        if(r==-ENODEV) return host_problem(h,b->reason?b->reason:"bus-start-failed",b->problem?b->problem:NDIS_PNP_PROBLEM_FAILED_START);
         if(r) { if(r==-EIO) h->state=NDIS_BUS_HOST_FAILED;return r; }
         /* The child the installed package names: its matching ID among the
-         * child's hardware/compatible IDs, the best score winning. */
+         * child's hardware/compatible IDs, the best score winning. No child
+         * package: every child is a device without a driver, as Windows
+         * shows it until one is installed (CM_PROB_FAILED_INSTALL). */
         const char *model[1]={matching_id};uint32_t best=NDIS_BUS_NO_MATCH;unsigned at=b->children;
         for(unsigned i=0;matching_id && matching_id[0] && i<b->children;i++) {
             const struct ndis_bus_child *c=&b->child[i];
             uint32_t score=ndis_bus_id_score(c->hardware_ok?c->hardware_ids:0,c->compatible_ok?c->compatible_ids:0,model,1);
             if(score<best) { best=score;at=i; }
         }
-        if(at==b->children) return host_problem(h,"no-matching-child",0);
-        h->child=at;
-        if(!ndis_bus_child_start(b,at,&b->function)) return host_fault(h,"bus-child-start");
-        h->state=NDIS_BUS_HOST_STARTING;break;
+        h->child=at<b->children?at:NDIS_BUS_NO_CHILD;
+        h->child_reason=at<b->children?0:matching_id && matching_id[0]?"no-matching-child":"no-driver-installed";
+        h->child_problem=at<b->children?0:NDIS_PNP_PROBLEM_FAILED_INSTALL;
+        h->state=NDIS_BUS_HOST_ENUMERATED;return 0;
     }
     case NDIS_BUS_HOST_STARTING: {
         int r=ndis_bus_poll(b,now);
         if(r) { if(r==-EIO) h->state=NDIS_BUS_HOST_FAILED;return r==-ENODEV?-EIO:r; }
         const struct ndis_bus_child *c=&b->child[h->child];
-        if(!c->started) return host_problem(h,c->problem_reason?c->problem_reason:"child-not-started",c->problem);
+        if(c->problem || !c->started) return child_problem(h,c->problem_reason?c->problem_reason:"child-not-started",
+                                                           c->problem?c->problem:NDIS_PNP_PROBLEM_FAILED_START);
         if(!ndis_services_child_resources(h->ndis,c->raw,c->translated,c->resource_bytes)) return host_fault(h,"bus-child-resources");
-        if(!ndis_nt_pnp_child_bind(b->services,c->pdo)) return b->ops.live(b->ops.context)?host_fault(h,"bus-child-bind"):-EIO;
         h->state=NDIS_BUS_HOST_READY;return 0;
     }
     default: return -EIO;
     }
 }
+int ndis_bus_host_attach(struct ndis_bus_host *h)
+{
+    if(!h || h->state!=NDIS_BUS_HOST_ENUMERATED || h->child>=h->bus.children) return 0;
+    const struct ndis_bus_child *c=&h->bus.child[h->child];
+    if(!ndis_nt_pnp_child_attach(h->bus.services,c->pdo)) return 0;
+    /* IoGetDeviceProperty on the child answers from its devnode's records. */
+    __typeof__(h->bus.services->child) *v=&h->bus.services->child;
+    memset(v,0,sizeof(*v));
+    v->pdo=c->pdo;v->device_id=c->device_ok?c->device_id:0;v->hardware=c->hardware_ok?c->hardware_ids:0;
+    v->compatible=c->compatible_ok?c->compatible_ids:0;v->description=c->description;v->location=c->location;
+    v->boot=c->boot;v->boot_bytes=c->boot_bytes;v->bus_info=c->bus_info_ok;v->bus_guid=c->bus_guid;
+    v->legacy_bus=c->legacy_bus;v->bus_number=c->bus_number;v->address=c->address;v->address_ok=c->address_ok;
+    v->capabilities=c->capabilities;
+    h->state=NDIS_BUS_HOST_ATTACHED;return 1;
+}
+int ndis_bus_host_child_start(struct ndis_bus_host *h)
+{
+    if(!h || h->state!=NDIS_BUS_HOST_ATTACHED || !ndis_bus_child_start(&h->bus,h->child,&h->bus.function)) return 0;
+    h->state=NDIS_BUS_HOST_STARTING;return 1;
+}
+int ndis_bus_host_child_failed(struct ndis_bus_host *h,uint32_t problem,const char *why)
+{
+    if(!h || (h->state!=NDIS_BUS_HOST_READY && h->state!=NDIS_BUS_HOST_ENUMERATED && h->state!=NDIS_BUS_HOST_ATTACHED)) return 0;
+    return child_problem(h,why,problem)==-ENODEV;
+}
 int ndis_bus_host_remove(struct ndis_bus_host *h)
 {
-    if(!h || (h->state!=NDIS_BUS_HOST_READY && h->state!=NDIS_BUS_HOST_PROBLEM)) return 0;
-    if(h->state==NDIS_BUS_HOST_READY && !ndis_nt_pnp_child_bind(h->bus.services,0)) return 0;   /* NDIS leaves the child's stack */
+    if(!h || (h->state!=NDIS_BUS_HOST_READY && h->state!=NDIS_BUS_HOST_PROBLEM && h->state!=NDIS_BUS_HOST_ENUMERATED &&
+              h->state!=NDIS_BUS_HOST_ATTACHED && h->state!=NDIS_BUS_HOST_CHILD_PROBLEM)) return 0;
+    if(h->state!=NDIS_BUS_HOST_PROBLEM && !ndis_nt_pnp_child_bind(h->bus.services,0)) return 0;   /* NDIS leaves the child's stack */
+    memset(&h->bus.services->child,0,sizeof(h->bus.services->child));
     if(!ndis_bus_remove(&h->bus)) return 0;
     h->state=NDIS_BUS_HOST_REMOVING;return 1;
 }

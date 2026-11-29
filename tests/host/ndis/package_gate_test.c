@@ -128,7 +128,7 @@ static void rebuild(const char *value,int effect)
 int main(void)
 {
     storage.ready=true; native.pci=pci;
-    header.language=0x0409;header.enabled=1; header.file_count=2; header.binary=0;
+    header.language=0x0409;ndp_set_net_class(&header);header.enabled=1; header.file_count=2; header.binary=0;
     header.device=(struct ndp_device){0,3,0,0x1234,0x5678,0x1111,0x2222,7};
     strcpy(header.package,"synthetic-00-03-0"); strcpy(header.inf,"synthetic.inf"); strcpy(header.service,"Synthetic");
     strcpy(header.files[0].name,"mini.sys"); header.files[0].bytes=sizeof(binary); sha256(binary,sizeof(binary),header.files[0].hash);
@@ -199,7 +199,7 @@ int main(void)
         for(unsigned i=0;i<200;i++) { char name[16];uint8_t v[4]={(uint8_t)i};snprintf(name,sizeof(name),"N%u",i);
                                       assert(!ndp_build_put(&b,b.count,"adapter/",name,NDP_DWORD,v,4)); }
         struct ndp_manifest *v8=NULL;assert(!ndp_build_finish(&b,manifest,&v8));ndp_build_free(&b);
-        memset(v8->ownership_hash,0,32);v8->ownership_bytes=0;ndp_seal(v8);assert(ndp_manifest_valid(v8) && v8->version==9);
+        memset(v8->ownership_hash,0,32);v8->ownership_bytes=0;ndp_seal(v8);assert(ndp_manifest_valid(v8) && v8->version==NDP_VERSION);
         assert(!ndp_reg_bind(v8,&ownership));serve(v8);
         assert(admit(NULL,NULL) && admit(&pci,v8->seal) && !admit(&pci,approved_seal));
         tamper_registry=1;assert(!admit(NULL,NULL));tamper_registry=0;

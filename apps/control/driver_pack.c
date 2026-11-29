@@ -43,6 +43,10 @@ struct parser {
      * HKR,,CoInstallers32 lists the device co-installers ("file[,entry]");
      * resolved to package files once every CopyFiles has been read. */
     int coinstallers;
+    /* fx-ndis round 27 (lead decision 1): inside the [ClassInstall32]
+     * section, the class key HKR names (System\CurrentControlSet\Control\
+     * Class\{ClassGUID}); its effects carry NDP_REG_CLASS_INSTALL. */
+    char class_key[96];
     char helper_file[NDP_HELPERS][64],helper_entry[NDP_HELPERS][64]; unsigned helper_count;
     /* fx-ndis round 14 (lead decision 8): NDP_HELPER_REGISTERED while the
      * entry is in CoInstallers32 after the .CoInstallers section,
@@ -675,6 +679,13 @@ static int declared_effect(struct parser *p,struct document *d,const char *secti
     if(!d) return fail(p,_("Invalid declared global registry effect."));
     char inf[64],name[96];
     if(copy(inf,sizeof(inf),d->name) || copy(name,sizeof(name),section)) return fail(p,_("Invalid declared global registry effect."));
+    if(p->class_key[0]) {
+        /* Round 27: a class installation's change (applied once, when the
+         * class is installed, and never undone by a device's removal). */
+        if(operation!=NDP_REG_SET && operation!=NDP_REG_DELETE && operation!=NDP_REG_TREE && operation!=NDP_REG_KEY)
+            return fail(p,_("Unsupported registry operation in the INF's class installation."));
+        flags|=NDP_REG_CLASS_INSTALL;
+    }
     struct ndp_effect_view e={root,operation,flags,row+1,inf,name,{value->key,value->name,value->type,value->bytes,value->data}};
     if(!ndp_effect_view_valid(&e,NDP_VERSION)) return fail(p,_("Invalid declared global registry effect."));
     int r=ndp_build_effect(&p->build,&e);
@@ -894,6 +905,16 @@ static int addreg(struct parser *p,struct document *d,const char *section,const 
         /* Missing optional subkey/name/flags fields have their empty defaults.
          * Data parsing still distinguishes omitted data from malformed data. */
         while(n<4) v[n++]="";
+        /* Round 27: HKR of [ClassInstall32] is the class key (Microsoft
+         * "INF ClassInstall32 Section"; Wine 10.0 SetupDiInstallClassW
+         * passes the class key as the relative root). */
+        char class_path[160];
+        if(p->class_key[0] && equal(v[0],"HKR")) {
+            if((*v[1] && !ndp_registry_path(v[1])) ||
+               snprintf(class_path,sizeof(class_path),"%s%s%s",p->class_key,*v[1]?"\\":"",v[1])>=128)
+                return fail(p,_("Invalid global registry root, flags or path."));
+            v[0]="HKLM";v[1]=class_path; /* l10n-ignore: registry root */
+        }
         /* The driver key (HKR of the install and its CoInstallers section). */
         if((p->coinstallers || !strcmp(view,"adapter/")) && equal(v[0],"HKR") && !*v[1] && equal(v[2],"CoInstallers32")) {
             if(coinstaller_value(p,v,n,p->coinstallers?NDP_HELPER_REGISTERED:NDP_HELPER_INSTALLED)) return -EINVAL;
@@ -928,6 +949,13 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
             flags&=0x6000u;
         }
         if(remove_string && n<5) return fail(p,_("Unsupported DelReg flags or operation."));
+        char class_path[160];
+        if(p->class_key[0] && equal(v[0],"HKR")) {                    /* round 27: the class key */
+            if((*v[1] && !ndp_registry_path(v[1])) ||
+               snprintf(class_path,sizeof(class_path),"%s%s%s",p->class_key,*v[1]?"\\":"",v[1])>=128)
+                return fail(p,_("Invalid global registry deletion root or path."));
+            v[0]="HKLM";v[1]=class_path; /* l10n-ignore: registry root */
+        }
         if(!equal(v[0],"HKR")) {
             struct ndp_entry item={0};item.data=p->value;
             unsigned root=global_root(v[0]);
@@ -1474,6 +1502,92 @@ static int helpers(struct parser *p)
     }
     return 0;
 }
+/* fx-ndis round 27 (lead decision 5): the setup class of the INF
+ * (Microsoft "INF Version Section": Class names the device setup class,
+ * ClassGuid its GUID, which SetupAPI uses when both are present; a
+ * Windows 95-style INF may give only Class, whose GUID Setup looks up by
+ * name, as SetupDiClassGuidsFromName does). A Net package is the Net class
+ * {4D36E972-E325-11CE-BFC1-08002BE10318}; another ClassGuid with Class=Net
+ * puts the device in another class, so it is no Net package. A bus package
+ * records its INF's class: its ClassGuid, or System's GUID for a
+ * System-class INF that names none. */
+static int guid_text(const char *in,char out[NDP_CLASS_GUID])
+{
+    memset(out,0,NDP_CLASS_GUID);
+    if(strlen(in)!=38) return -1;
+    for(unsigned i=0;i<38;i++) {
+        char c=in[i];
+        if(c>='a' && c<='f') c=(char)(c-32);
+        out[i]=c;
+    }
+    return ndp_class_guid_valid(out)?0:-1;
+}
+static int inf_class(struct parser *p,struct document *d,const char *class_name,int net,struct ndp_manifest *m)
+{
+    char guid[96];int has_guid=!expanded_value(d,"Version","ClassGUID",guid,sizeof(guid)); /* l10n-ignore: INF keywords */
+    memset(m->class_name,0,sizeof(m->class_name));memset(m->class_guid,0,sizeof(m->class_guid));
+    if(net) {
+        if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,NDP_NET_CLASS_GUID)))
+            return fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));
+        ndp_set_net_class(m);return 0;
+    }
+    if(strlen(class_name)>=sizeof(m->class_name)) return fail(p,_("Invalid setup class name or GUID."));
+    memcpy(m->class_name,class_name,strlen(class_name));
+    if(!has_guid) {
+        if(!equal(class_name,"System")) return fail(p,_("Invalid setup class name or GUID.")); /* l10n-ignore: INF keywords */
+        snprintf(guid,sizeof(guid),"%s","{4D36E97D-E325-11CE-BFC1-08002BE10318}");
+    }
+    if(guid_text(guid,m->class_guid) || !ndp_class_name_valid(m->class_name)) return fail(p,_("Invalid setup class name or GUID."));
+    return 0;
+}
+/* fx-ndis round 27 (lead decision 1): the INF's [ClassInstall32] section,
+ * as SetupDiInstallClass processes it (Wine 10.0 dlls/setupapi/devinst.c
+ * CreateClassKey and SetupDiInstallClassW): the class key
+ * HKLM\System\CurrentControlSet\Control\Class\{ClassGUID} with its
+ * "Class" value set to the INF's class name, then the section's AddReg and
+ * DelReg with HKR naming that key (deletions first, as SetupAPI applies an
+ * install section). The decorated section is preferred (".NTx86", ".NT",
+ * then the undecorated one: Microsoft "INF ClassInstall32 Section").
+ * "The system processes a ClassInstall32 section only if a class is not
+ * already installed": the effects are declared with NDP_REG_CLASS_INSTALL
+ * and the REGISTRY participant applies them only when the class key does
+ * not exist, as unowned changes (Windows keeps a class after its devices
+ * are removed). Other directives of the section are refused by name. */
+static const char *class_install_section(const struct document *d)
+{
+    static const char *const names[]={"ClassInstall32.NTx86","ClassInstall32.NT","ClassInstall32"}; /* l10n-ignore: INF keywords */
+    for(unsigned i=0;i<3;i++) if(has_section(d,names[i])) return names[i];
+    return NULL;
+}
+static int class_install(struct parser *p,struct document *d,const char *class_name)
+{
+    struct ndp_manifest *m=&p->plan->manifest;
+    const char *section=class_install_section(d);
+    if(!section || !m->class_guid[0]) return 0;
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    snprintf(p->class_key,sizeof(p->class_key),"System\\CurrentControlSet\\Control\\Class\\%s",m->class_guid); /* l10n-ignore: registry path */
+    struct ndp_entry item={0};item.data=p->value;
+    copy(item.key,sizeof(item.key),p->class_key);copy(item.name,sizeof(item.name),"Class"); /* l10n-ignore: registry value */
+    item.type=NDP_STRING;item.bytes=(uint32_t)strlen(class_name)+1;memcpy(item.data,class_name,item.bytes);
+    int r=declared_effect(p,d,section,0,NDP_HKLM,NDP_REG_SET,0,&item);
+    for(unsigned phase=0;!r && phase<2;phase++)
+    for(unsigned i=0;!r && i<d->count;i++) if(equal(d->rows[i].section,section)) {
+        char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) { r=-EINVAL;break; }
+        char *eq=strchr(line,'='); if(!eq) { r=fail(p,_("Malformed install directive."));break; } *eq++=0;
+        char *key=trim(line),**v=scratch->v;
+        const int del=equal(key,"DelReg"),add=equal(key,"AddReg"); /* l10n-ignore: INF keywords */
+        if(!del && !add) {
+            if(phase) continue;
+            char why[160];snprintf(why,sizeof(why),_("The INF's class installation uses %s, which CiukiOS does not apply."),key);
+            r=fail(p,why);break;
+        }
+        if(del!=(phase==0)) continue;
+        int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) { r=fail(p,_("Malformed directive list."));break; }
+        for(int j=0;!r && j<n;j++) r=del?delreg(p,d,v[j],""):addreg(p,d,v[j],"");
+    }
+    p->class_key[0]=0;
+    return r?-EINVAL:0;
+}
 static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                       uint32_t language,const char *media,int force_nt,const char *child_hardware,const char *child_compatible,
                       dp_fetch fetch,void *ctx,char reason[160])
@@ -1513,7 +1627,7 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
     net=equal(class_name,"Net"); /* l10n-ignore: INF keywords */
-    if(!net && (child_hardware || (!equal(class_name,"System") && !has_section(d,"ClassInstall32")))) { /* l10n-ignore: INF keywords */
+    if(!net && (child_hardware || (!equal(class_name,"System") && !class_install_section(d)))) { /* l10n-ignore: INF keywords */
         fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));goto done;
     }
     if(!net) { p->bus=1;p->force_nt=1; }
@@ -1529,6 +1643,9 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     /* Another .sys is an ordinary destination file (round 11): only the
      * associated miniport service is ever started. */
     copy(m->reason,sizeof(m->reason),NDP_DISABLED);
+    /* Round 27 (lead decisions 1 and 5): the INF's setup class, recorded
+     * as the devnode's Class/ClassGUID, and its class installation. */
+    if(inf_class(p,d,class_name,net,m) || (p->bus && !child_hardware && class_install(p,d,class_name))) goto done;
     /* NDP v8/v9: the values and effects become the record's tail. */
     {
         int e=ndp_build_finish_into(&p->build,m,DP_MANIFEST_CAPACITY);

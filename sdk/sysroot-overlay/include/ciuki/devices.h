@@ -20,6 +20,12 @@ int ciuki_hardware_inventory(struct ciuki_hardware_info *info);
  * ciuki_devices. Set version=CIUKI_DRIVER_CATALOG_VERSION and
  * size=sizeof(*catalog) first. Returns 0, or -1 with errno. */
 int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
+/* fx-ndis round 27: the child devices a WDM bus driver enumerated on the
+ * PCI function (bus, slot, function); version 1, exact sizeof(*children),
+ * same call 76. Set version=CIUKI_DEVICE_CHILDREN_VERSION,
+ * size=sizeof(*children) and the function first. Returns 0 (count 0 when
+ * no bus driver serves the function), or -1 with errno. */
+int ciuki_device_children(struct ciuki_device_children *children);
 /* Call 106: a driver control request (administrators and SYSTEM). Set
  * version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
  * when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the

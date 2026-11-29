@@ -28,7 +28,8 @@ static int driver_pack_query(uint32_t address,uint32_t bytes)
        q.sub_vendor>65535 || q.sub_device>65535 || q.revision>255) return -EINVAL;
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *p=pci_get(i);
-        if(!p || p->class_code!=2 || p->subclass!=0 || p->bus!=q.bus || p->dev!=q.slot || p->fn!=q.function ||
+        /* fx-ndis round 27: any class (a bus package's function); admission keeps the per-kind rules. */
+        if(!p || p->bus!=q.bus || p->dev!=q.slot || p->fn!=q.function ||
            p->vendor!=q.vendor || p->device!=q.device || p->sub_vendor!=q.sub_vendor || p->sub_device!=q.sub_device || p->revision!=q.revision) continue;
         q.qualified=ndis_qualified_package && ndis_qualified_package(q.binary_hash,p,q.package_seal);
         q.busy=ndis_package_busy && ndis_package_busy(p);

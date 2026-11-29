@@ -103,6 +103,16 @@ int ndis_mp_start(struct ndis_miniport *m,uint32_t driver,uint32_t path)
     }
     record(m,"entry-queued");return 1;
 }
+int ndis_mp_initialize(struct ndis_miniport *m)
+{
+    if(!live(m) || m->state!=NDIS_MP_REGISTERED || !m->entry_done || m->lifecycle) return 0;
+    uint32_t init[3]={NDIS_FAILURE,UINT32_MAX,0};
+    if(!wr(m,m->scratch,init,12)) return 0;
+    uint32_t a[6]={m->scratch,m->scratch+4,m->scratch+8,1,m->adapter,m->config};
+    m->state=NDIS_MP_INITIALIZING;
+    if(!enqueue(m,NDIS_HOST_LIFECYCLE,m->chars.initialize,6,a,&m->lifecycle)) { ndis_mp_fault(m,"ndis-init-queue");return 0; }
+    record(m,"initialize-queued");return 1;
+}
 uint32_t ndis_mp_register(struct ndis_miniport *m,uint32_t address,uint32_t bytes)
 {
     if(!live(m) || m->state!=NDIS_MP_ENTRY || bytes<8 || bytes>sizeof(m->chars)) return NDIS_FAILURE;
@@ -590,18 +600,22 @@ void ndis_mp_poll(struct ndis_miniport *m)
     if(m->lifecycle) {
         uint32_t result;if(!m->ops.result(m->ops.context,m->lifecycle,&result)) return;
         m->lifecycle=0;
+        if(m->hold_initialize && (m->state==NDIS_MP_ENTRY || (m->state==NDIS_MP_REGISTERED && result!=NDIS_SUCCESS))) {
+            m->state=NDIS_MP_STOPPED;m->entry_failed=true;record(m,"entry-failed-child-problem");return;
+        }
         if(m->state==NDIS_MP_REGISTERED) {
             if(result!=NDIS_SUCCESS) { ndis_mp_fault(m,"ndis-driver-entry-failed");return; }
-            uint32_t init[3]={NDIS_FAILURE,UINT32_MAX,0};
-            if(!wr(m,m->scratch,init,12)) return;
-            uint32_t a[6]={m->scratch,m->scratch+4,m->scratch+8,1,m->adapter,m->config};
-            m->state=NDIS_MP_INITIALIZING;
-            if(!enqueue(m,NDIS_HOST_LIFECYCLE,m->chars.initialize,6,a,&m->lifecycle)) ndis_mp_fault(m,"ndis-init-queue");
-            record(m,"initialize-queued");return;
+            m->entry_done=true;
+            if(m->hold_initialize) { record(m,"entry-returned");return; }   /* round 27: AddDevice and START first */
+            (void)ndis_mp_initialize(m);return;
         }
         if(m->state==NDIS_MP_INITIALIZING) {
             uint32_t selected;
             if(result!=NDIS_SUCCESS || !m->attributes_set || !rd(m,m->scratch+4,&selected,4) || selected) {
+                if(m->hold_initialize && result!=NDIS_SUCCESS) {
+                    m->state=NDIS_MP_STOPPED;m->init_failed=true;m->carrier=false;
+                    record(m,"initialize-failed-child-problem");return;
+                }
                 ndis_mp_fault(m,"ndis-initialize-failed");return;
             }
             m->state=NDIS_MP_CONFIGURING;m->startup_oid=0;record(m,"initialized");

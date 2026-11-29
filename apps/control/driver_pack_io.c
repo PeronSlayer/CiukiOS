@@ -222,8 +222,21 @@ static int rebase(char out[192],const char *base,const char *name)
 }
 int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,char reason[160])
 { return dp_preview_media(plan,root,inf,dev,NULL,DP_MEDIA_CANCELLED,reason); }
+/* fx-ndis round 27: with child IDs (hardware non-NULL), the INF is
+ * previewed for a bus driver's child device (dp_parse_child_media). */
+static int preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,
+                         const char *hardware,const char *compatible,const char *disk,unsigned media_flags,char reason[160]);
 int dp_preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,const char *disk,
                      unsigned media_flags,char reason[160])
+{ return preview_media(plan,root,inf,dev,NULL,NULL,disk,media_flags,reason); }
+int dp_preview_child_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,
+                           const char *hardware,const char *compatible,const char *disk,unsigned media_flags,char reason[160])
+{
+    if(!hardware) { snprintf(reason,160,"%s",_("No model matches the child device's IDs."));return -EINVAL; }
+    return preview_media(plan,root,inf,dev,hardware,compatible,disk,media_flags,reason);
+}
+static int preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,
+                         const char *hardware,const char *compatible,const char *disk,unsigned media_flags,char reason[160])
 {
     if(root_ok(root) || !ndp_source_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
     char folder[DP_PATH]; if(strlen(root)>=sizeof(folder)) return -ENAMETOOLONG; strcpy(folder,root);
@@ -246,7 +259,8 @@ int dp_preview_media(struct dp_plan *plan,const char *root,const char *inf,const
     int disk_ok=disk && *disk && !root_ok(disk);
     char missing[160]="";uint8_t from_disk[NDP_FILES];
     for(unsigned flags=0;;flags=DP_PARSE_NT_ONLY) {
-        r=dp_parse_media(plan,name,dev,2,language,media,flags,fetch,folder,reason);
+        r=hardware?dp_parse_child_media(plan,name,dev,hardware,compatible,2,language,media,flags,fetch,folder,reason):
+                   dp_parse_media(plan,name,dev,2,language,media,flags,fetch,folder,reason);
         /* No NT install either: the Windows 98 install's missing file. */
         if(r==-EINVAL && flags && !plan->nt_alternative) { snprintf(reason,160,"%s",missing);return r; }
         if(r) return r;
@@ -451,7 +465,9 @@ static int device_package(const struct ndp_device *dev,const char *store,char ou
         if(join(candidate,store,de->d_name)) { r=-errno; break; }
         int e;struct ndp_manifest *c=load_new(candidate,"manifest.ndp",&e);
         if(!c) { if(e==-ENOMEM) { r=e;break; } continue; }
-        int match=!memcmp(&c->device,dev,sizeof(*dev));free(c);
+        /* fx-ndis round 27: a device's package is its function's; a child
+         * package (a bus driver's child device) is not it. */
+        int match=!memcmp(&c->device,dev,sizeof(*dev)) && c->tail.kind!=NDP_KIND_CHILD;free(c);
         if(!match) continue;
         if(found++) { r=-EEXIST; break; } strcpy(out,candidate);
     }

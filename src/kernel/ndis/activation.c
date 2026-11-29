@@ -26,6 +26,10 @@ void ndis_activation_poll(struct ndis_activation *a,uint64_t now)
         int r=a->ops.initialized(a->ops.context);
         if(r<0 || now>=a->deadline) { ndis_activation_fault(a,r<0?"ndis-bringup-failed":"ndis-bringup-timeout");return; }
         if(!r) return;
+        if(r==2) {                                                    /* round 27: the bus runs, no network function */
+            if(!a->ops.clear(a->ops.context)) { ndis_activation_fault(a,"ndis-attempt-clear");return; }
+            a->attempt=false;a->state=NDIS_ACT_BUS;a->deadline=0;return;
+        }
         /* Waiting for a cable/ARP peer is not a hung driver. No open marker
          * during idle observation; arm again before submitting the probe. */
         if(!a->ops.clear(a->ops.context)) { ndis_activation_fault(a,"ndis-attempt-clear");return; }
@@ -51,6 +55,7 @@ void ndis_activation_packet(struct ndis_activation *a,bool transmit,bool success
 }
 int ndis_activation_enable(struct ndis_activation *a,bool enabled)
 {
+    if(a && a->state==NDIS_ACT_BUS) return enabled;                    /* round 27: Disable stops the host (installed.c) */
     if(!a || (a->state!=NDIS_ACT_READY && a->state!=NDIS_ACT_DISABLED &&
               (a->state!=NDIS_ACT_TESTING || a->attempt))) return 0;
     if(a->state==NDIS_ACT_TESTING && enabled) return 1;

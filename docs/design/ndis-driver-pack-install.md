@@ -2933,3 +2933,44 @@ Owner pack check (ignored input, read only):
 * `UIU/nvenetfd.inf` parses as a child package for
   `{1a3e09be-…}\NVNET_DEV00DF`: install `NVENET_XP.NDI.NT`, service
   NVENETFD, binary NVENETFD.sys copied from `nvefdxp.sys`.
+
+## Round 27: the INF's setup class, ClassInstall32, one package per devnode
+
+Lead decisions of 2026-11-29 17:50. Sources: Microsoft "INF ClassInstall32 Section" and "INF Version
+Section" (windows-driver-docs); Wine 10.0 `dlls/setupapi/devinst.c` CreateClassKey and SetupDiInstallClassW
+(copies in `build/codex/r27/`).
+
+**Manifest v10 (decision 5).** The header grows by `class_name[32]` (MAX_CLASS_NAME_LEN) and `class_guid[40]`
+(the canonical upper-case registry text) after `media`; NDP_V10_HEADER_BYTES 14,284. A miniport or child
+package records Net {4D36E972-E325-11CE-BFC1-08002BE10318} (a Net INF naming another ClassGuid is no Net
+package; a Windows 95-style INF without ClassGuid gets Net's, as SetupDiClassGuidsFromName finds it); a bus
+package records its INF's class (nvnetbus.inf: "NVIDIA Network Bus Enumerator",
+{1A3E09BE-1E45-494B-9174-D7385B45BBF5}; a System INF without ClassGuid: System's GUID). Migration: a v9 file
+(the v10 header without the class fields) converts deterministically when read, as v1-v8 files do: origin 9
+(its length, seal and registry.ndp hash), its kind, media and tail kept, Net for a miniport or child record
+and no class for a v9 bus record (v9 did not keep it); v1-v8 records convert to Net. Only a converted v9 bus
+record may lack a class; new installations require v10. The co-installer capture writes the device's
+Class/ClassGUID, class key and driver key from the recorded class.
+
+**ClassInstall32 (decision 1).** As SetupDiInstallClass: the class key
+HKLM\System\CurrentControlSet\Control\Class\{ClassGUID} with "Class" = the INF's class name, then the
+section's DelReg and AddReg (deletions first) with HKR naming that key; ".NTx86", then ".NT", then the
+undecorated section. The effects carry NDP_REG_CLASS_INSTALL (v10 only; SET, DELETE, TREE, KEY). "The system
+processes a ClassInstall32 section only if a class is not already installed": the REGISTRY participant
+(`rb_ndp_prepare`) applies them only when the class key is absent (`ndp_reg_class_installed`), as unowned
+changes: never in the ledger, rolled back with a failed install, kept when the device's package is removed
+(Windows keeps an installed class). Other directives of the section (CopyFiles, BitReg, UpdateInis, ...) are
+refused by name. The pack's nvnetbus.inf gives four class-installation effects (Class, the class name,
+Icon -19, NoInstallClass 1).
+
+**One package per devnode.** The SYSTEM store held one package per PCI function. A child package belongs to
+the child devnode: `find_package` selects the function's slot (a miniport or bus package) or the child's,
+so a child package installs and updates beside its bus package; a device's removal request removes the
+function's package (a child package's removal from Device Manager remains). User space's device lookups
+(`device_package`) return the function's package. The SYSTEM service and `/dev/net`'s qualification query
+accept a package for any PCI class with the exact identity (the nForce functions are 06/80); the per-kind
+class rule stays with kernel admission.
+
+**Kinds (decisions 2 and 3).** NCF_VIRTUAL (0x81) and BusType 1 for child packages, accepted in round 26, are
+confirmed. Device Manager lists the bus function under System devices and each child as its own row; Install
+from pack on a child row uses `dp_parse_child_media` through `dp_preview_child_media`.

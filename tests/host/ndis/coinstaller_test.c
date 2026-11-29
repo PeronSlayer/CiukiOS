@@ -187,7 +187,7 @@ static void validation(struct dp_plan *p)
         v6->helper_count=1;v6->helpers[0]=m->helpers[0];v6->tail.helper_phases=NDP_HELPER_REGISTERED;ndp_seal(v6);
         assert(!ndp_manifest_valid(v6));free(v6);
     }
-    assert(ndp_file_bytes(6,NDP_V6_BYTES)==NDP_V6_BYTES && ndp_manifest_bytes(9,m->size)==m->size &&
+    assert(ndp_file_bytes(6,NDP_V6_BYTES)==NDP_V6_BYTES && ndp_manifest_bytes(NDP_VERSION,m->size)==m->size && !ndp_manifest_bytes(9,m->size) &&
            !ndp_file_bytes(7,NDP_V6_BYTES) && !ndp_manifest_bytes(6,NDP_V6_BYTES) && !ndp_manifest_bytes(7,NDP_V7_BYTES));
     assert(ndp_helper_entry("CoDeviceInstall") && ndp_helper_entry("_Entry@16") && !ndp_helper_entry("") &&
            !ndp_helper_entry("a,b") && !ndp_helper_entry("a b") && !ndp_helper_entry("\"x\""));

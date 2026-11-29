@@ -14,4 +14,8 @@ const char *ndis_installed_name(const struct pci_func *);
  * 0 stopped, 1 not active, -EBUSY a control request is in progress,
  * -ETIMEDOUT the halt did not complete (contained as a fault). */
 int ndis_installed_service_stop(const struct pci_func *);
+/* fx-ndis round 27: the children of the bus driver running on out's
+ * function (abi.h struct ciuki_device_children; version, size and the
+ * function set by the caller, the rest zero). Always 0. */
+int ndis_installed_children(struct ciuki_device_children *);
 #endif

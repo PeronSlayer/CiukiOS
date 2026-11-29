@@ -1348,6 +1348,29 @@ static void registry_services(void)
     assert(nt_op(OP_ZW_CLOSE,&deep,1)==0 && nt_op(OP_ZW_CLOSE,&deep,1)==0xc0000008u);
     assert(reg_open(buf,deep,"x",&missing)==0xc0000008u);
     assert(ndis_host_live(&h));
+    {   /* fx-ndis round 27: the bus driver's own service key, a second view (its package's "service/" values). */
+        static const struct { const char *key,*name;uint32_t value; } bv[]={{"service/","Start",3},{"service/Parameters","BusSpeed",7}};
+        size_t total=sizeof(struct ndp_manifest)+2*sizeof(struct ndp_value)+8;
+        struct ndp_manifest *bus=calloc(1,total);assert(bus);
+        bus->version=NDP_VERSION;bus->size=(uint32_t)total;bus->parameter_count=2;bus->tail.value_pool=8;strcpy(bus->service,"nvnetbus");
+        struct ndp_value *values=(struct ndp_value *)NDP_TAIL_MUT(bus);uint8_t *data=(uint8_t *)(values+2);
+        for(unsigned i=0;i<2;i++) { strcpy(values[i].key,bv[i].key);strcpy(values[i].name,bv[i].name);values[i].type=NDP_DWORD;
+                                    values[i].bytes=4;values[i].offset=4*i;memcpy(data+4*i,&bv[i].value,4); }
+        uint32_t bus_root,bus_key,own;
+        assert(reg_open(buf,0,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\nvnetbus",&missing)==0xc0000034u);
+        services.bus_parameters=bus;
+        assert(reg_open(buf,0,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\NVNETBUS",&bus_root)==0 && bus_root);
+        assert(reg_query(buf,bus_root,"Start",2,64,&result)==0 && rd(0,buf+700,v,16) && v[3]==3);
+        assert(reg_query(buf,bus_root,"MaxDevices",2,64,&result)==0xc0000034u);            /* the miniport's value is not the bus's */
+        assert(reg_open(buf,bus_root,"Parameters",&bus_key)==0 && reg_query(buf,bus_key,"BusSpeed",2,64,&result)==0 &&
+               rd(0,buf+700,v,16) && v[3]==7);
+        assert(reg_open(buf,0,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\nvnetbus\\Parameters",&missing)==0 && missing);
+        assert(reg_open(buf,bus_root,"Deep",&missing)==0xc0000034u && reg_open(buf,bus_root,"\001",&missing)==0xc0000034u);
+        /* The miniport's view is unchanged beside it. */
+        assert(reg_open(buf,0,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\E1000",&own)==0 &&
+               reg_query(buf,own,"MaxDevices",2,64,&result)==0 && reg_query(buf,own,"Start",2,64,&result)==0xc0000034u);
+        services.bus_parameters=0;free(bus);
+    }
     unsigned faults=0;
     for(unsigned bad=0;bad<3;bad++) {
         mp_setup(false);services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.parameters=config_record};
@@ -1361,7 +1384,8 @@ static void registry_services(void)
         assert(!ndis_host_live(&h));faults++;
     }
     printf("PASS NT round 20 registry: service key by absolute and relative names, key existence from the view, "
-           "Basic/Full/Partial/Align64 classes, UTF-16 strings, BUFFER_TOO_SMALL/OVERFLOW, handles and ZwClose; %u contained faults\n",faults);
+           "Basic/Full/Partial/Align64 classes, UTF-16 strings, BUFFER_TOO_SMALL/OVERFLOW, handles and ZwClose, round 27 bus driver's "
+           "own service key; %u contained faults\n",faults);
 }
 /* fx-ndis round 21: the IRP/PnP-notification group (Novatel nw01ndis/NWU530/
  * NWVNdis.sys), IoGetDeviceProperty (NVIDIA nvefd*.sys) and the error log
@@ -2281,7 +2305,12 @@ static struct { uint32_t driver,path,fdo,child,pended,raw,translated;unsigned st
                  * FILTER replacing the list, the veneer left in MajorFunction[IRP_MJ_PNP]. */
                 const uint8_t *boot,*requirements,*replacement;uint32_t boot_bytes,requirements_bytes,replacement_bytes;
                 unsigned texts,bus_infos,resource_queries,filters,child_starts,invalid_calls;uint32_t child_start[2];
-                bool child_start_fail,unset_dispatch,describe,unload,hang_unload;unsigned unloads; } dv;
+                bool child_start_fail,unset_dispatch,describe,unload,hang_unload;unsigned unloads;
+                /* round 27: the post-start pass (the FDO forwards capabilities and device state to the PDO
+                 * unless bus_state is set), the child's device state, its relations, a grandchild, and the
+                 * location and device NDIS's forward gave the child's START. */
+                unsigned fdo_posts,child_states,child_relations;uint32_t bus_state,child_state,start_device;
+                uint8_t start_location,start_stacks;bool grandchild; } dv;
 static int r25_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)
 {
     (void)c;if(bq.refuse) return 0;
@@ -2354,6 +2383,13 @@ static void r25_run(void)
                               assert(wr(0,irp+0x1c,&rel,4)); }           /* IoMarkIrpPending; completed later */
                 else if(dv.not_complete) status=0;
                 else { r25_complete(irp,0,rel);status=0; }
+            } else if(minor==0x09 || minor==0x14) {                       /* round 27: the post-start pass */
+                dv.fdo_posts++;
+                if(minor==0x14 && dv.bus_state) { status=0;r25_complete(irp,0,dv.bus_state); }
+                else {                                                   /* passed down to the PCI PDO */
+                    uint8_t loc;assert(rd(0,irp+0x23,&loc,1));loc++;cur+=0x24;assert(wr(0,irp+0x23,&loc,1) && wr(0,irp+0x60,&cur,4));
+                    uint32_t call[4];status=(uint32_t)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call);
+                }
             } else if(minor==0x01) { dv.query_removes++;status=dv.veto?0xc0000001u:0;r25_complete(irp,status,0); }
             else if(minor==0x03) { dv.cancels++;r25_complete(irp,0,0); }
             else if(minor==0x02) {
@@ -2393,7 +2429,19 @@ static void r25_run(void)
                 } else { status=preset;r25_complete(irp,preset,info); } /* the bus driver leaves IoStatus as is */
             } else if(minor==0x00) {
                 dv.child_starts++;dv.child_start[0]=p0;dv.child_start[1]=pe_u32(st+8);
+                assert(rd(0,irp+0x23,&dv.start_location,1) && rd(0,irp+0x22,&dv.start_stacks,1));
+                dv.start_device=pe_u32(st+0x14);
                 status=dv.child_start_fail?0xc0000182u:0;r25_complete(irp,status,0);
+            } else if(minor==0x14) {                                     /* round 27: QUERY_PNP_DEVICE_STATE */
+                dv.child_states++;
+                if(dv.child_state) { status=0;r25_complete(irp,0,dv.child_state); } else { status=preset;r25_complete(irp,preset,0); }
+            } else if(minor==0x07) {                                     /* round 27: the started child's BusRelations */
+                dv.child_relations++;
+                if(dv.grandchild) {
+                    uint32_t g=r23_device(dv.driver,0x10,0,0x17,0),flags;assert(rd(0,g+0x1c,&flags,4));flags&=~0x80u;assert(wr(0,g+0x1c,&flags,4));
+                    assert(nt_op(45,&g,1)==1);
+                    uint32_t rel=ndis_nt_pool(&r,0,8,0x53),body[2]={1,g};assert(wr(0,rel,body,8));status=0;r25_complete(irp,0,rel);
+                } else { status=preset;r25_complete(irp,preset,0); }
             } else assert(0);
         }
     }
@@ -2620,6 +2668,15 @@ static int r26_host_drive(uint64_t now,const char *id)
     for(unsigned i=0;i<512;i++) { int v=ndis_bus_host_poll(&host,now,id);if(v!=-EAGAIN) return v;if(!bq.queued || dv.hang) return v;r25_run(); }
     return -EAGAIN;
 }
+/* Round 27: Windows' order after enumeration: the miniport's DriverEntry
+ * (the caller's), NDIS's AddDevice (attach), the child's START. */
+static int r26_host_up(uint64_t now,const char *id)
+{
+    int v=r26_host_drive(now,id);
+    if(v || host.state!=NDIS_BUS_HOST_ENUMERATED || host.child==NDIS_BUS_NO_CHILD) return v;
+    assert(ndis_bus_host_attach(&host) && host.state==NDIS_BUS_HOST_ATTACHED && ndis_bus_host_child_start(&host));
+    return r26_host_drive(now,id);
+}
 static int r26_remove_drive(uint64_t now)
 {
     for(unsigned i=0;i<512;i++) { int v=ndis_bus_host_remove_poll(&host,now);if(v!=-EAGAIN) return v;if(!bq.queued || bq.done) return v;r25_run(); }
@@ -2638,30 +2695,35 @@ static void round26_host(unsigned *faults)
     struct ndis_nt_string path;assert(rd(0,host.path,&path,8) && r23_wide_at(path.buffer,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\nvnetbus"));
     uint8_t list[64];assert(rd(0,host.raw,list,52) && pe_u32(list)==1 && pe_u32(list+4)==5 && pe_u32(list+16)==2 && pe_u32(list+24)==0x3000);
     assert(rd(0,host.translated,list,52) && pe_u32(list+40)==16 && pe_u32(list+44)==0x3b);
-    assert(r26_host_drive(0,id)==0 && host.state==NDIS_BUS_HOST_READY && dv.starts==1 && dv.child_starts==1);
+    assert(r26_host_up(0,id)==0 && host.state==NDIS_BUS_HOST_READY && dv.starts==1 && dv.child_starts==1);
     assert(r.device_child==dv.child && ns.child_resources && ns.child_bytes==sizeof(boot) && ns.resources_raw==host.bus.child[0].raw);
     /* Removal after the miniport's halt: unbound, the bus removed, DriverUnload(DriverObject) called. */
     assert(ndis_bus_host_remove(&host) && !r.device_child && r26_remove_drive(0)==0 && host.state==NDIS_BUS_HOST_REMOVED);
     assert(dv.removes==2 && dv.unloads==1 && ndis_host_live(&h));
     /* Without DriverUnload the driver stays loaded. */
     r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);
-    assert(r26_host_drive(0,id)==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && !dv.unloads);
-    /* No child carries the package's matching ID: a device problem; the bus is still removed in order. */
+    assert(r26_host_up(0,id)==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && !dv.unloads);
+    /* No child carries the package's matching ID: round 27, the bus keeps running and the children have
+     * no driver (CM_PROB_FAILED_INSTALL); the bus is still removed in order. */
     r26_host_setup("nvnetbus");
-    assert(r26_host_drive(0,"PCI\\VEN_10DE&DEV_00DF")==-ENODEV && !strcmp(host.reason,"no-matching-child") && ndis_host_live(&h) && !r.device_child);
+    assert(r26_host_drive(0,"PCI\\VEN_10DE&DEV_00DF")==0 && host.state==NDIS_BUS_HOST_ENUMERATED && host.child==NDIS_BUS_NO_CHILD &&
+           !strcmp(host.child_reason,"no-matching-child") && host.child_problem==28 && ndis_host_live(&h) && !r.device_child);
+    assert(!ndis_bus_host_attach(&host) && !ndis_bus_host_child_start(&host));
     assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && dv.removes==2);
-    /* A child requirement outside the function: CM_PROB_NORMAL_CONFLICT. */
+    /* A child requirement outside the function: CM_PROB_NORMAL_CONFLICT, the bus still running. */
     static uint8_t far[0x28+32];memset(far,0,sizeof(far));uint32_t far_bytes=r26_requirement(far,0,0,1,0x10,1,0x4000,0x40ff);
     r26_host_setup("nvnetbus");dv.requirements=far;dv.requirements_bytes=far_bytes;
-    assert(r26_host_drive(0,id)==-ENODEV && host.problem==12 && !strcmp(host.reason,"resource-conflict") && ndis_host_live(&h));
-    /* The bus driver fails START: CM_PROB_FAILED_START. */
-    r26_host_setup("nvnetbus");dv.start_fail=true;assert(r26_host_drive(0,id)==-ENODEV && host.problem==10 && ndis_host_live(&h));
+    assert(r26_host_up(0,id)==-ENODEV && host.state==NDIS_BUS_HOST_CHILD_PROBLEM && host.child_problem==12 &&
+           !strcmp(host.child_reason,"resource-conflict") && ndis_host_live(&h) && !r.device_child);
+    /* The bus driver fails START: CM_PROB_FAILED_START on the bus device. */
+    r26_host_setup("nvnetbus");dv.start_fail=true;
+    assert(r26_host_drive(0,id)==-ENODEV && host.state==NDIS_BUS_HOST_PROBLEM && host.problem==10 && ndis_host_live(&h));
     /* A vetoed removal: -EBUSY (the caller still stops the host). */
     r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);
-    assert(r26_host_drive(0,id)==0);dv.veto=true;assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EBUSY);
+    assert(r26_host_up(0,id)==0);dv.veto=true;assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EBUSY);
     /* A DriverUnload that does not return: a contained fault after NDIS_BUS_CALL_US. */
     r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.unload=true;dv.hang_unload=true;
-    assert(r26_host_drive(0,id)==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EAGAIN && dv.unloads==1);
+    assert(r26_host_up(0,id)==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EAGAIN && dv.unloads==1);
     assert(r26_remove_drive(NDIS_BUS_CALL_US)==-EIO && !ndis_host_live(&h) && host.state==NDIS_BUS_HOST_FAILED);(*faults)++;
     /* Arguments: no service, a malformed function list. */
     r21_setup();r.device_pdo=r.device_fdo=0;uint8_t partial[64];unsigned n=irp_resources(0,partial,sizeof(partial));
@@ -2671,6 +2733,99 @@ static void round26_host(unsigned *faults)
     printf("PASS NT round 26 bus package host: RegistryPath of the bus service, the PCI function's lists in START, the child "
            "named by the package's matching ID started and bound with its lists, removal with and without DriverUnload, "
            "no matching child, conflict, failed START, veto, DriverUnload hang contained\n");
+}
+/* fx-ndis round 27: Windows' order (DriverEntry, AddDevice, START), NDIS's forward of the child's IRPs,
+ * PiStartDeviceFinal's pass after START, a child's problem keeping the bus running, a bus alone. */
+static void round27_bus(unsigned *faults)
+{
+    (void)faults;
+    static uint8_t boot[52];memset(boot,0,sizeof(boot));
+    r26_le32(boot,1);r26_le32(boot+4,5);r26_le16(boot+12,1);r26_le16(boot+14,1);r26_le32(boot+16,2);
+    boot[20]=1;boot[21]=1;r26_le16(boot+22,1);r26_le32(boot+24,0x3000);r26_le32(boot+32,0x20);
+    boot[36]=2;boot[37]=3;r26_le32(boot+40,11);r26_le32(boot+44,11);r26_le32(boot+48,0xffffffffu);
+    const char *id="{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF";
+    /* Enumeration stops before the child: nothing attached, no START, no FILTER. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);
+    assert(r26_host_drive(0,id)==0 && host.state==NDIS_BUS_HOST_ENUMERATED && host.child==0 && !dv.child_starts && !dv.filters);
+    assert(!r.device_child && !r.device_fdo && dv.fdo_posts==2 && host.bus.capabilities_ok && !host.bus.state_ok);
+    /* AddDevice: NDIS's FDO (FILE_DEVICE_PHYSICAL_NETCARD, StackSize one more) attached above the child. */
+    assert(!ndis_bus_host_child_start(&host) && ndis_bus_host_attach(&host) && !ndis_bus_host_attach(&host));
+    uint8_t o[0xb8],c_stack;assert(r.device_child==dv.child && r.device_fdo && rd(0,r.device_fdo,o,0xb8) && rd(0,dv.child+0x30,&c_stack,1));
+    uint32_t above;assert(rd(0,dv.child+0x10,&above,4) && above==r.device_fdo && pe_u32(o+0x2c)==0x17 && o[0x30]==c_stack+1);
+    /* START reaches the child through NDIS's FDO: the next location (NdisIForwardIrpAndWait), NDIS's own above it. */
+    assert(ndis_bus_host_child_start(&host) && r26_host_drive(0,id)==0 && host.state==NDIS_BUS_HOST_READY);
+    assert(dv.child_starts==1 && dv.start_device==dv.child && dv.start_stacks==c_stack+1 && dv.start_location==dv.start_stacks-1);
+    /* FILTER was skipped down (NDIS's own location), the post-start pass ran on the child: capabilities again,
+     * device state (NDIS's handler first succeeds it with the adapter's PnPFlags, none; the bus driver leaves
+     * it), BusRelations (none). */
+    const struct ndis_bus_child *c=&host.bus.child[0];
+    assert(dv.filters==1 && dv.caps==2 && dv.child_states==1 && dv.child_relations==1 && c->started && !c->problem &&
+           c->state_ok && !c->device_state &&
+           c->capabilities_ok && !c->grandchildren && ns.child_resources);
+    assert(ndis_bus_host_remove(&host) && !r.device_child && r26_remove_drive(0)==0 && dv.removes==2);
+    /* The child's device state: DONT_DISPLAY_IN_UI|NOT_DISABLEABLE kept, no problem; a grandchild counted and released. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.child_state=0x22;dv.grandchild=true;
+    assert(r26_host_up(0,id)==0 && c->state_ok && c->device_state==0x22 && !c->problem && c->grandchildren==1 && ndis_host_live(&h));
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* PNP_DEVICE_FAILED after START: CM_PROB_FAILED_POST_START, the bus running, NDIS detached. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.child_state=NDIS_PNP_DEVICE_FAILED;
+    assert(r26_host_up(0,id)==-ENODEV && host.state==NDIS_BUS_HOST_CHILD_PROBLEM && host.child_problem==43 &&
+           !strcmp(host.child_reason,"post-start-device-state") && !r.device_child && ndis_host_live(&h));
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* DISABLED and REMOVED states: CM_PROB_HARDWARE_DISABLED, CM_PROB_DEVICE_NOT_THERE; a requirements change alone is no problem. */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_DISABLED|NDIS_PNP_DEVICE_FAILED;assert(r26_host_up(0,id)==-ENODEV && host.child_problem==29);
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_REMOVED;assert(r26_host_up(0,id)==-ENODEV && host.child_problem==24);
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED|NDIS_PNP_DEVICE_FAILED;
+    assert(r26_host_up(0,id)==0 && host.state==NDIS_BUS_HOST_READY);
+    /* The bus device's own state after its START: FAILED fails the bus (CM_PROB_FAILED_POST_START), no BusRelations. */
+    r26_host_setup("nvnetbus");dv.bus_state=NDIS_PNP_DEVICE_FAILED;
+    assert(r26_host_drive(0,id)==-ENODEV && host.state==NDIS_BUS_HOST_PROBLEM && host.problem==43 && !host.bus.children && ndis_host_live(&h));
+    /* A failed START of the child keeps the bus: CM_PROB_FAILED_START. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.child_start_fail=true;
+    assert(r26_host_up(0,id)==-ENODEV && host.state==NDIS_BUS_HOST_CHILD_PROBLEM && host.child_problem==10 && ndis_host_live(&h));
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && dv.removes==2);
+    /* The miniport's DriverEntry fails before AddDevice: the child's problem, the bus running. */
+    r26_host_setup("nvnetbus");assert(r26_host_drive(0,id)==0);
+    assert(ndis_bus_host_child_failed(&host,37,"driver-entry-failed") && host.state==NDIS_BUS_HOST_CHILD_PROBLEM && host.child_problem==37);
+    assert(!ndis_bus_host_child_failed(&host,10,"again") && ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* MiniportInitialize fails after START: the child's problem, NDIS detached. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0 && r.device_child);
+    assert(ndis_bus_host_child_failed(&host,10,"initialize-failed") && !r.device_child && host.state==NDIS_BUS_HOST_CHILD_PROBLEM);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* IoGetDeviceProperty on the bound child: its devnode (IDs, boot configuration, enumerator, removal policy)
+     * and Setup's values for the installed child package; the bus information and Address it lacks. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.describe=true;assert(r26_host_up(0,id)==0);
+    services.child.name="NVIDIA nForce Networking Controller";services.child.class_name="Net";
+    services.child.class_guid="{4D36E972-E325-11CE-BFC1-08002BE10318}";
+    uint8_t data[1024];uint32_t result=0;
+    assert(!r21_property(dv.child,0,1024,data,&result) && r21_wide_is(data,"NVIDIA nForce Networking Controller"));
+    assert(!r21_property(dv.child,1,1024,data,&result) && r21_wide_is(data,R25_GUID "\\NVNET_DEV00DF"));
+    assert(r21_property(dv.child,2,1024,data,&result)==0xc0000034u);                       /* no compatible IDs reported */
+    assert(!r21_property(dv.child,3,1024,data,&result) && result==sizeof(boot) && !memcmp(data,boot,sizeof(boot)));
+    assert(!r21_property(dv.child,4,1024,data,&result) && result==sizeof(boot));
+    assert(!r21_property(dv.child,5,1024,data,&result) && r21_wide_is(data,"Net"));
+    assert(!r21_property(dv.child,7,1024,data,&result) && r21_wide_is(data,"{4D36E972-E325-11CE-BFC1-08002BE10318}\\0000"));
+    assert(!r21_property(dv.child,11,1024,data,&result) && result==2);
+    assert(!r21_property(dv.child,15,1024,data,&result) && r21_wide_is(data,R25_GUID));
+    assert(!r21_property(dv.child,19,1024,data,&result) && pe_u32(data)==2);                 /* Removable: orderly removal */
+    assert(r21_property(dv.child,10,1024,data,&result)==0xc0000034u && r21_property(dv.child,13,1024,data,&result)==0xc0000034u &&
+           r21_property(dv.child,16,1024,data,&result)==0xc0000034u && r21_property(dv.child,9,1024,data,&result)==0xc0000034u);
+    assert(r21_property(dv.child,1,4,data,&result)==0xc0000023u && result>4);              /* STATUS_BUFFER_TOO_SMALL */
+    /* Without a child package's values: the bus driver's description; after NDIS left, no devnode. */
+    services.child.name=0;assert(!r21_property(dv.child,0,1024,data,&result) && r21_wide_is(data,"NVIDIA nForce Networking Controller"));
+    assert(ndis_bus_host_remove(&host) && r21_property(dv.child,0,1024,data,&result)==0xc0000010u && ndis_host_live(&h));
+    assert(r26_remove_drive(0)==0);
+    /* A bus alone (no child package): enumerated, every child without a driver, removed in order. */
+    r26_host_setup("nvnetbus");dv.unload=true;
+    assert(r26_host_drive(0,NULL)==0 && host.state==NDIS_BUS_HOST_ENUMERATED && host.child==NDIS_BUS_NO_CHILD &&
+           !strcmp(host.child_reason,"no-driver-installed") && host.child_problem==28 && host.bus.children==1);
+    assert(r26_host_drive(0,"")==0 && ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && dv.unloads==1 && dv.removes==2);
+    rb=&bus;
+    printf("PASS NT round 27 bus order: enumeration before the child's driver, NDIS's AddDevice attaching its FDO, START "
+           "forwarded through it to the next location, FILTER skipped down, PiStartDeviceFinal's capabilities/device-state/"
+           "BusRelations pass on the bus and the child, DONT_DISPLAY/NOT_DISABLEABLE kept, post-start FAILED/DISABLED/"
+           "REMOVED problems, child problems (conflict, failed START, DriverEntry, MiniportInitialize) keeping the bus "
+           "running, IoGetDeviceProperty on the bound child (devnode and Setup values), a bus without a child package\n");
 }
 static void round23_nt_services(void)
 {
@@ -2682,6 +2837,7 @@ static void round23_nt_services(void)
     round25_bus(&faults);
     round26_bus(&faults);
     round26_host(&faults);
+    round27_bus(&faults);
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
            "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "

@@ -76,6 +76,8 @@ enum { NDIS_CONFIG_KEY_EXISTS=0, NDIS_CONFIG_KEY_TRANSIENT=1, NDIS_CONFIG_KEY_MA
 #define NDIS_NT_INTERRUPTS 4u
 #define NDIS_NT_DMA_ADAPTER 16u
 #define NDIS_NT_DMA_OPERATIONS 0x34u
+/* fx-ndis round 27: UTF-16 units of a child's device text (bus.h NDIS_BUS_TEXT). */
+#define NDIS_NT_CHILD_TEXT 128u
 struct ndis_nt_services {
     struct ndis_nt_runtime *runtime;
     void *context;
@@ -195,6 +197,26 @@ struct ndis_nt_services {
     uint32_t driver[NDIS_NT_DRIVERS];
     struct ndis_nt_device { uint32_t address,driver;uint32_t power[2];bool live,delete_pending; } device[NDIS_NT_DEVICES];
     uint32_t pdo_power[2];
+    /* fx-ndis round 27: the WDM bus package whose driver runs in this host
+     * below the NDIS package (parameters): its service key is the second
+     * registry view (ZwOpenKey on the bus driver's RegistryPath). NULL when
+     * the host's own package is the bus package or there is no bus. */
+    const struct ndp_manifest *bus_parameters;
+    /* fx-ndis round 27: the bus child NDIS's FDO is attached to (set by the
+     * bus host's AddDevice, cleared when NDIS leaves its stack), for
+     * IoGetDeviceProperty on that PDO: the IDs (ASCII, multi-sz lists), the
+     * device texts (UTF-16), the boot configuration, PNP_BUS_INFORMATION
+     * (bus_info: GUID, LegacyBusType, BusNumber), the capabilities' Address
+     * and flags, and the installed child package's name and class (ANSI;
+     * NULL before installed.c sets them). Pointers into the host's records. */
+    struct {
+        uint32_t pdo;
+        const char *device_id,*hardware,*compatible,*name,*class_name,*class_guid;
+        const uint16_t *description,*location;
+        const uint8_t *boot,*bus_guid;
+        uint32_t boot_bytes,legacy_bus,bus_number,address,capabilities;
+        bool bus_info,address_ok;
+    } child;
     struct { uint32_t pdo,link;uint8_t guid[16];bool live,enabled; } interface[NDIS_NT_INTERFACES];
     /* fx-ndis round 24 (lead decision 4): the PCI PDO's place in the PnP
      * tree for its device instance path, optional: the parent devnode's
@@ -294,6 +316,9 @@ uint32_t ndis_nt_pci_pdo(struct ndis_nt_services *);
  * or with 0 unbind it: NDIS's FDO leaves the child's stack, as NDIS detaches
  * at IRP_MN_REMOVE_DEVICE after halting the miniport. 0 when invalid. */
 int ndis_nt_pnp_child_bind(struct ndis_nt_services *,uint32_t child);
+/* fx-ndis round 27: bind and attach NDIS's FDO above the child (AddDevice);
+ * PnP IRPs sent to the child then pass NDIS's FDO, which forwards them. */
+int ndis_nt_pnp_child_attach(struct ndis_nt_services *,uint32_t child);
 /* Round 23: a DRIVER_OBJECT the host made (pool) joins the host's drivers:
  * its devices may be created, attached and called. 0 when full or invalid. */
 int ndis_nt_driver_object(struct ndis_nt_services *,uint32_t address);
