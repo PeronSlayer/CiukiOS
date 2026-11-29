@@ -50,6 +50,7 @@ class LoaderTests(unittest.TestCase):
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr+(log.read_text()[:4096] if log.exists() else ''))
         self.assertIn('PASS original miniports structural load', result.stdout)
+        self.assertIn('round 23 NVIDIA nForce', result.stdout)
         print(result.stdout.strip())
 
     def test_synthetic_loader_under_address_undefined_and_leak_sanitizers(self):

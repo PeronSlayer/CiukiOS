@@ -247,7 +247,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
 int ndis_native_irq_bind(struct ndis_native *n,uint32_t isr,uint32_t dpc)
 {
     if(!n || !ndis_host_live(&n->host) || !n->hardware->shared_mask || n->irq_attached || !ntimage_executable(n->host.image,isr) ||
-       !ntimage_executable(n->host.image,dpc)) return 0;
+       (!n->service_isr && !ntimage_executable(n->host.image,dpc))) return 0;
     n->isr=isr;n->dpc=dpc;
     if(irq_chain_add(n->pci.irq_line,interrupt,n->owner)) {
         ndis_host_stop(&n->host,"irq-registration-failed",0,0,ndis_execution_now());return 0;
@@ -278,7 +278,7 @@ int ndis_native_irq_unbind(struct ndis_native *n)
 {
     if(!n || !ndis_host_live(&n->host) || !n->irq_attached || n->isr_callback || n->dpc_callback || n->host.irq_pending ||
        !n->hardware->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) return 0;
-    n->irq_attached=false;n->isr=n->dpc=0;return 1;
+    n->irq_attached=false;n->isr=n->dpc=0;n->service_isr=false;n->service_object=0;return 1;
 }
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,
                          unsigned argc,const uint32_t *args,uint64_t now,uint32_t *token)
@@ -313,7 +313,9 @@ void ndis_native_poll(struct ndis_native *n)
     n->channel.shared->irq_result[0]=n->channel.shared->irq_result[1]=0;
     uint32_t args[3]={n->shared_address+offsetof(struct ndis_channel_shared,irq_result),
         n->shared_address+offsetof(struct ndis_channel_shared,irq_result)+4,n->adapter_context};
-    if(!ndis_native_enqueue(n,NDIS_HOST_ISR,n->isr,3,args,ndis_execution_now(),&n->isr_callback))
+    /* Round 23: a KSERVICE_ROUTINE takes (Interrupt, ServiceContext). */
+    if(n->service_isr) { args[0]=n->service_object;args[1]=n->adapter_context; }
+    if(!ndis_native_enqueue(n,NDIS_HOST_ISR,n->isr,n->service_isr?2:3,args,ndis_execution_now(),&n->isr_callback))
         ndis_host_stop(&n->host,"isr-queue-full",0,0,ndis_execution_now());
     irq_restore(flags);
 }
@@ -349,6 +351,8 @@ void ndis_native_callback_result(struct ndis_native *n,const struct ndis_host_ev
     if(e->token==n->isr_callback) {
         uint32_t recognized=__atomic_load_n(&n->channel.shared->irq_result[0],__ATOMIC_ACQUIRE);
         uint32_t queue=__atomic_load_n(&n->channel.shared->irq_result[1],__ATOMIC_ACQUIRE);
+        /* Round 23: a KSERVICE_ROUTINE returns its BOOLEAN in AL. */
+        if(n->service_isr) { recognized=(result&0xffu)!=0;queue=0; }
         if(recognized>1 || queue>1 || !ndis_native_isr_result(n,e->generation,n->irq_delivery,
               recognized!=0,queue!=0,ndis_execution_now()))
             ndis_host_stop(&n->host,"invalid-isr-result",0,e->address,ndis_execution_now());
@@ -683,6 +687,21 @@ static void nt_debug(void *ctx,const char *text)
 /* fx-ndis round 20: the PCI PDO's IRP_MN_READ_CONFIG/WRITE_CONFIG. */
 static unsigned nt_pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
 { return write?ndis_native_pci_write(ctx,offset,data,bytes):ndis_native_pci_read(ctx,offset,data,bytes); }
+/* fx-ndis round 23: IoConnectInterrupt/IoDisconnectInterrupt. The line is
+ * the adapter's own (the registry claim); one binding per host, NDIS or NT. */
+static int nt_connect(void *ctx,bool install,uint32_t routine,uint32_t context,uint32_t object)
+{
+    struct ndis_native *n=ctx;
+    if(install) {
+        if(n->irq_attached) return 0;
+        n->service_isr=true;n->service_object=object;n->adapter_context=context;
+        if(ndis_native_irq_bind(n,routine,0)) return 1;
+        n->service_isr=false;n->service_object=0;return 0;
+    }
+    if(!n->service_isr || n->service_object!=object || !n->hardware->mask(n,true) || n->isr_callback ||
+       n->host.irq_pending) return 0;
+    return ndis_native_irq_unbind(n);
+}
 static int nt_start(struct ndis_native *n)
 {
     kwait_init(&n->nt_wait);
@@ -695,6 +714,7 @@ static int nt_start(struct ndis_native *n)
        !ndis_nt_pool_window(&n->nt,n->runtime_base+NDIS_NT_POOL_WINDOW_OFFSET,NDIS_NT_POOL_WINDOW_LIMIT) ||
        !ndis_nt_namespace_join(&n->nt)) return 0; /* the global \\Callback namespace */
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
+        .connect=nt_connect,.irq_line=n->pci.irq_line,.config_write=ndis_native_config_write,.config_value=ndis_native_config_value,
         .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
         .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+NDIS_TICK_PAGE,
         .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci};return 1;

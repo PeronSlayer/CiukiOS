@@ -1204,7 +1204,7 @@ static void irp_services(void)
     irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x08,guid,0x1c,iface,0,0,0);call[1]=irp;
     assert(wr(0,irp+0x18,&preset,4) && call_driver(call)==0xc00000bbu);
     /* Another minor keeps the sender's status; another major is invalid. */
-    uint32_t mine=0xc0000002u;irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x09,0,0,0,0,0,0);call[1]=irp;
+    uint32_t mine=0xc0000002u;irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x18,0,0,0,0,0,0);call[1]=irp;
     assert(wr(0,irp+0x18,&mine,4) && call_driver(call)==0xc0000002u);
     uint32_t offset=ndis_nt_pool(&r,0,8,7);uint32_t start[2]={0x200,0};assert(wr(0,offset,start,8));
     uint32_t read[7]={3,next,buffer,16,offset,event,iosb};irp=(uint32_t)nt_op(OP_IO_BUILD,read,7);
@@ -1368,6 +1368,8 @@ static void registry_services(void)
 enum { OP_CLEAR=111,OP_ALLOC_IRP,OP_FREE_IRP,OP_CANCEL_IRP,OP_IOCTL,OP_RELATED,OP_OB_HANDLE,OP_PNP_REGISTER,
        OP_PNP_UNREGISTER,OP_DEVICE_PROPERTY,OP_ERRLOG_ALLOC,OP_ERRLOG_WRITE };
 static char r21_line[200];static unsigned r21_lines;
+/* Round 23: IoCancelIrp is the callback loop at operation 195 (its stdcall argument at frame+56). */
+static uint64_t r21_cancel(uint32_t irp) { uint32_t f[15]={0};f[14]=irp;return nt_op(195,f,15); }
 static void r21_debug(void *ctx,const char *text) { (void)ctx;snprintf(r21_line,sizeof(r21_line),"%s",text);r21_lines++; }
 static struct ndp_manifest *r21_manifest;
 static uint32_t r21_pdo,r21_fdo;
@@ -1411,7 +1413,7 @@ static void round21_nt_services(void)
     assert(call_driver(call)==0 && rd(0,buffer,&word,4) && word==0x813910ecu);
     assert(ndis_nt_allocation_at(&r,irp) && rd(0,irp,head,0x70) && pe_u32(head+0x18)==0 && pe_u32(head+0x1c)==4 &&
            head[0x23]==4 && pe_u32(head+0x60)==irp+0x70+3*0x24);   /* round 22: StackCount+2 after the walk, as ReactOS */
-    assert(nt_op(OP_CANCEL_IRP,&irp,1)==0 && rd(0,irp,head,0x70) && head[0x24]==1);
+    assert(r21_cancel(irp)==0 && rd(0,irp,head,0x70) && head[0x24]==1);
     unsigned before=live_allocations();
     assert(nt_op(OP_FREE_IRP,&irp,1)==0 && live_allocations()==before-1 && !ndis_nt_allocation_at(&r,irp));
     /* IoBuildDeviceIoControlRequest, METHOD_BUFFERED: the input in a system buffer, the output as UserBuffer. */
@@ -1495,8 +1497,8 @@ static void round21_nt_services(void)
         if(bad==0) (void)nt_op(OP_CLEAR,&x,1);                                     /* not an event */
         if(bad==1) (void)nt_op(OP_FREE_IRP,&built,1);                              /* the I/O manager's IRP */
         if(bad==2) (void)nt_op(OP_FREE_IRP,&x,1);                                  /* not an IRP */
-        if(bad==3) { uint32_t a2[2]={1,0};y[0]=(uint32_t)nt_op(OP_ALLOC_IRP,a2,2);uint32_t routine=0x100000+DPC;
-                     assert(wr(0,y[0]+0x38,&routine,4));(void)nt_op(OP_CANCEL_IRP,y,1); } /* a cancel routine */
+        if(bad==3) { uint32_t a2[2]={1,0};y[0]=(uint32_t)nt_op(OP_ALLOC_IRP,a2,2);uint32_t routine=0x7000;
+                     assert(wr(0,y[0]+0x38,&routine,4));(void)r21_cancel(y[0]); } /* a cancel routine outside the image (round 23) */
         if(bad==4) (void)nt_op(OP_RELATED,&x,1);                                   /* not a FILE_OBJECT */
         if(bad==5) (void)nt_op(OP_PNP_UNREGISTER,&x,1);                            /* not a registration */
         if(bad==6) { uint32_t q[7]={2,0,x,0,0x7000,0,x+16};(void)nt_op(OP_PNP_REGISTER,q,7); } /* callback not code */
@@ -1717,7 +1719,7 @@ static void round22_nt_services(void)
     irp_next(irp,0x0f,0,buffer,0,4,0x40,0x100000+DPC);
     { uint8_t st[0x24];assert(rd(0,irp+0x70,st,0x24));pe_put32(st+0x20,0xc0ffee);pe_put32(st+0x18,0x1234);assert(wr(0,irp+0x70,st,0x24)); }
     uint32_t call[4];uint8_t head[0x70],st[0x24];
-    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)==(uint64_t)1<<32 && call[0]==0x100000+DPC && call[1]==0 && call[2]==irp &&
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)==(uint64_t)3<<32 && call[0]==0x100000+DPC && call[1]==0 && call[2]==irp &&
            call[3]==0xc0ffee);
     assert(rd(0,irp,head,0x70) && head[0x23]==2 && pe_u32(head+0x60)==irp+0x70+0x24 && pe_u32(head+0x18)==0 && pe_u32(head+0x1c)==4);
     assert(rd(0,irp+0x70,st,0x24) && st[0]==0x1b && !st[1] && !st[3] && !pe_u32(st+4) && !pe_u32(st+8) && !pe_u32(st+0xc) &&
@@ -1781,10 +1783,420 @@ static void round22_nt_services(void)
            "IofCompleteRequest walk with completion routines (success, more processing, error record, cancel, StackCount+2, "
            "double completion); %u contained faults\n",faults);
 }
+/* fx-ndis round 23: NVNRM.SYS's group, operations 151-174. */
+enum { R23_CONNECT=151,R23_DISCONNECT,R23_GET_DMA,R23_PUT_DMA,R23_ALLOC_COMMON,R23_FREE_COMMON,R23_ALLOC_CHANNEL,
+       R23_FLUSH=160,R23_FREE_CHANNEL,R23_FREE_MAP,R23_MAP_TRANSFER,R23_ALIGNMENT,R23_COUNTER,R23_GET_SG,R23_PUT_SG=169,
+       R23_CREATE_KEY,R23_SET_VALUE,R23_QUERY };
+static unsigned r23_connects,r23_disconnects;static bool r23_refuse;static uint32_t r23_routine,r23_context,r23_object;
+static int r23_connect(void *ctx,bool install,uint32_t routine,uint32_t context,uint32_t object)
+{
+    (void)ctx;
+    if(install) { if(r23_refuse) return 0;r23_connects++;r23_routine=routine;r23_context=context;r23_object=object;return 1; }
+    assert(object==r23_object);r23_disconnects++;return 1;
+}
+/* A callback loop's phase 0 (a stdcall entry's arguments at frame+56) and phase 1. */
+static uint64_t r23_loop0(unsigned op,const uint32_t *p,unsigned n)
+{ uint32_t f[22]={0};memcpy(f+14,p,n*4);return nt_op(op,f,14+n); }
+static uint64_t r23_loop1(unsigned op,uint32_t status,uint32_t identity)
+{ uint32_t f[3]={1,status,identity};return nt_op(op,f,3); }
+static void r23_call(uint32_t out[8]) { memcpy(out,memory+0xe800+8,32); }
+static uint32_t r23_wide(const char *text)
+{
+    size_t n=strlen(text);uint32_t at=ndis_nt_pool(&r,0,(uint32_t)(n+1)*2,0x57);assert(at);
+    for(size_t i=0;i<=n;i++) { uint16_t u=(uint8_t)text[i];assert(wr(0,at+(uint32_t)i*2,&u,2)); }
+    return at;
+}
+static int r23_wide_at(uint32_t at,const char *text)
+{ for(unsigned i=0;;i++) { uint16_t u;assert(rd(0,at+i*2,&u,2));if(u!=(uint8_t)text[i]) return 0;if(!text[i]) return 1; } }
+static void r23_registry_setup(void)
+{
+    mp_setup(false);written_reset();memset(&configuration,0,sizeof(configuration));configuration.version=7;
+    const char *keys[]={"service/","service/","service/Parameters","service/Parameters\\Deep","adapter/","service/Parameters"};
+    const char *names[]={"MaxDevices","Text","Speed","List","MaxDevices","Blob"};
+    configuration.parameter_count=6;
+    for(unsigned i=0;i<6;i++) {
+        struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,keys[i]);strcpy(p->name,names[i]);
+        p->type=NDP_DWORD;p->bytes=4;p->data[0]=(uint8_t)(8+i);
+    }
+    struct ndp_parameter *t=ndp_parameter_mut(&configuration,1);t->type=NDP_STRING;t->bytes=5;memcpy(t->data,"Caf\351",5);
+    t=ndp_parameter_mut(&configuration,3);t->type=NDP_MULTI_STRING;t->bytes=5;memcpy(t->data,"a\0b\0",5);
+    t=ndp_parameter_mut(&configuration,5);t->type=NDP_BINARY;t->bytes=6;memcpy(t->data,"\1\2\3\4\5\6",6);
+    ns.parameters=CONFIG;config_sync();strcpy(config_record->service,"nvnetbus");
+    services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.parameters=config_record,
+        .config_write=test_config_write,.config_value=test_config_value,.debug=r21_debug};
+}
+static uint32_t r23_create(uint32_t buf,uint32_t root,const char *path,uint32_t options,uint32_t *handle,uint32_t *disposition)
+{
+    uint8_t unicode[400];size_t produced,required;
+    assert(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),path,strlen(path),unicode,sizeof(unicode),&produced,&required)==CIUKI_ANSI_OK);
+    struct ndis_nt_string name={(uint16_t)produced,(uint16_t)produced,buf+64};
+    uint32_t attrs[6]={24,root,buf+40,0x2c0,0,0},none=0x5555;
+    assert(wr(0,buf+40,&name,8) && wr(0,buf+64,unicode,(unsigned)produced) && wr(0,buf+8,attrs,24) && wr(0,buf+4,&none,4));
+    uint32_t a[7]={buf,0x2001f,buf+8,0,0,options,buf+4};uint32_t status=(uint32_t)nt_op(R23_CREATE_KEY,a,7);
+    assert(rd(0,buf,handle,4) && rd(0,buf+4,disposition,4));return status;
+}
+static uint32_t r23_set(uint32_t buf,uint32_t key,const char *value,uint32_t type,const void *data,uint32_t bytes)
+{
+    uint8_t unicode[128];size_t produced,required;
+    assert(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),value,strlen(value),unicode,sizeof(unicode),&produced,&required)==CIUKI_ANSI_OK);
+    struct ndis_nt_string name={(uint16_t)produced,(uint16_t)produced,buf+600};
+    assert(wr(0,buf+592,&name,8) && wr(0,buf+600,unicode,(unsigned)produced) && (!bytes || wr(0,buf+800,data,bytes)));
+    uint32_t a[6]={key,buf+592,0,type,buf+800,bytes};return (uint32_t)nt_op(R23_SET_VALUE,a,6);
+}
+#define NT_BUFFER_TOO_SMALL_T 0xc0000023u
+static unsigned created_live(void) { unsigned n=0;for(unsigned i=0;i<NDIS_NT_CREATED_KEYS;i++) n+=services.created[i].live;return n; }
+static const char r23_root[]="\\Registry\\Machine\\System\\CurrentControlSet\\Services\\nvnetbus";
+static void round23_interrupt_dma(unsigned *faults)
+{
+    r21_setup();
+    services.connect=r23_connect;services.irq_line=11;r23_connects=r23_disconnects=0;r23_refuse=false;
+    uint32_t out=ndis_nt_pool(&r,0,64,1),lock=ndis_nt_pool(&r,0,4,2),object;uint8_t k[0x40];
+    /* IoConnectInterrupt on the host's line: vector 0x3b, IRQL 16 (0x30+11, 27-11). */
+    uint32_t c[11]={out,0x100000+DPC,0x5150,0,0x3b,16,16,0,1,1,0};
+    assert(nt_op(R23_CONNECT,c,11)==0 && rd(0,out,&object,4) && object && r23_connects==1 && r23_routine==0x100000+DPC &&
+           r23_context==0x5150 && r23_object==object);
+    assert(rd(0,object,k,0x40) && pe_u16(k)==22 && pe_u16(k+2)==0x1e4 && pe_u32(k+4)==object+4 && pe_u32(k+0xc)==0x100000+DPC &&
+           pe_u32(k+0x10)==0x5150 && pe_u32(k+0x18)==UINT32_MAX && pe_u32(k+0x1c)==object+0x14 && pe_u32(k+0x24)==0x3b &&
+           k[0x28]==16 && k[0x29]==16 && k[0x2b]==1 && k[0x2d]==1 && !pe_u32(k+0x30) && pe_u32(k+0x38)==UINT32_MAX);
+    /* A second connection, another vector, one processor, IRQL rules, FloatingSave. */
+    uint32_t again=0x77;assert(wr(0,out,&again,4) && nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID && rd(0,out,&again,4) && !again);
+    assert(nt_op(R23_DISCONNECT,&object,1)==0 && r23_disconnects==1 && !services.interrupt.live && !ndis_nt_allocation_at(&r,object));
+    uint32_t bad[6][2]={{4,0x3a},{9,0},{6,15},{10,1},{5,32},{7,2}};
+    for(unsigned i=0;i<6;i++) {
+        uint32_t x[11];memcpy(x,c,sizeof(x));x[bad[i][0]]=bad[i][1];if(bad[i][0]==5 && bad[i][1]==32) x[6]=32;
+        assert(nt_op(R23_CONNECT,x,11)==NDIS_NT_INVALID && r23_connects==1);
+    }
+    /* A caller-supplied spin lock becomes ActualLock; a refused binding frees the object. */
+    c[3]=lock;assert(nt_op(R23_CONNECT,c,11)==0 && rd(0,out,&object,4) && rd(0,object+0x1c,k,4) && pe_u32(k)==lock);
+    assert(nt_op(R23_DISCONNECT,&object,1)==0);
+    r23_refuse=true;unsigned before=r.allocation_count;assert(nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID && r.allocation_count==before);
+    r23_refuse=false;services.connect=0;assert(nt_op(R23_CONNECT,c,11)==NDIS_NT_INVALID);services.connect=r23_connect;
+    assert(ndis_host_live(&h));
+    /* IoGetDmaAdapter (NVNRM.SYS's description: master, scatter/gather, 32-bit, PCIBus, 64 KiB). */
+    uint8_t d[40]={0};d[4]=1;d[5]=1;d[8]=1;pe_put32(d+20,5);pe_put32(d+24,2);pe_put32(d+28,5);pe_put32(d+32,0x10000);
+    uint32_t desc=ndis_nt_pool(&r,0,40,3),count=ndis_nt_pool(&r,0,4,4),registers=0x11;assert(wr(0,desc,d,40) && wr(0,count,&registers,4));
+    uint32_t g[3]={r21_pdo,desc,count};uint32_t adapter=(uint32_t)nt_op(R23_GET_DMA,g,3);
+    assert(adapter && rd(0,count,&registers,4) && registers==17);
+    uint32_t record[4],table[13];
+    assert(rd(0,adapter,record,16) && (record[0]&0xffff)==1 && record[0]>>16==16 && rd(0,record[1],table,52) && table[0]==0x34);
+    static const unsigned member[12]={R23_PUT_DMA,R23_ALLOC_COMMON,R23_FREE_COMMON,R23_ALLOC_CHANNEL,R23_FLUSH,R23_FREE_CHANNEL,
+                                      R23_FREE_MAP,R23_MAP_TRANSFER,R23_ALIGNMENT,R23_COUNTER,R23_GET_SG,R23_PUT_SG};
+    for(unsigned i=0;i<12;i++) assert(table[1+i]==0x500000+member[i]*32);
+    /* Not the PCI PDO, a slave description, version 3: NULL. */
+    g[0]=r21_fdo;assert(nt_op(R23_GET_DMA,g,3)==0);g[0]=r21_pdo;
+    d[4]=0;assert(wr(0,desc,d,40) && nt_op(R23_GET_DMA,g,3)==0);d[4]=1;
+    pe_put32(d,3);assert(wr(0,desc,d,40) && nt_op(R23_GET_DMA,g,3)==0);pe_put32(d,0);assert(wr(0,desc,d,40));
+    /* Common buffer: page-aligned pool, the physical address reported, freed. */
+    uint32_t logical=ndis_nt_pool(&r,0,8,5),ac[4]={adapter,0x1040,logical,1},phys[2],expect;
+    uint32_t va=(uint32_t)nt_op(R23_ALLOC_COMMON,ac,4);
+    assert(va && !(va&4095) && rd(0,logical,phys,8) && !phys[1] && ndis_nt_pool_physical(&r,va,0x1040,&expect,NULL) && phys[0]==expect);
+    uint32_t fc[6]={adapter,0x1040,phys[0],0,va,1};assert(nt_op(R23_FREE_COMMON,fc,6)==0 && !ndis_nt_allocation_at(&r,va));
+    /* IoMapTransfer (MapRegisterBase NULL), flush, map registers, alignment, counter. */
+    uint32_t buffer=ndis_nt_pool(&r,0,6000,6),length=ndis_nt_pool(&r,0,4,7),n=6000;assert(wr(0,length,&n,4));
+    uint32_t mt[6]={adapter,0x5000,0,buffer+16,length,1};uint64_t pa=nt_op(R23_MAP_TRANSFER,mt,6);
+    assert(ndis_nt_pool_physical(&r,buffer+16,1,&expect,NULL) && (uint32_t)pa==expect && rd(0,length,&n,4) && n==6000);
+    uint32_t fl[6]={adapter,0x5000,0,buffer,100,1};assert(nt_op(R23_FLUSH,fl,6)==1);
+    uint32_t fm[3]={adapter,0,1};assert(nt_op(R23_FREE_MAP,fm,3)==0);
+    assert(nt_op(R23_ALIGNMENT,&adapter,1)==1 && nt_op(R23_COUNTER,&adapter,1)==0);
+    /* AllocateAdapterChannel: ExecutionRoutine(DeviceObject, CurrentIrp, NULL, Context); KeepObject holds the channel. */
+    uint32_t aa[5]={adapter,r21_pdo,17,0x100000+DPC,0xabc},call[8];
+    assert(r23_loop0(R23_ALLOC_CHANNEL,aa,5)==(uint64_t)4<<32);r23_call(call);
+    assert(call[0]==1 && call[1]==0x100000+DPC && call[2]==r21_pdo && call[3]==0 && call[4]==0 && call[5]==0xabc);
+    assert(r23_loop1(R23_ALLOC_CHANNEL,1,1)==0 && services.dma[0].channel);
+    assert(r23_loop0(R23_ALLOC_CHANNEL,aa,5)==0xc000009au);                  /* held */
+    assert(nt_op(R23_FREE_CHANNEL,&adapter,1)==0 && !services.dma[0].channel);
+    assert(r23_loop0(R23_ALLOC_CHANNEL,aa,5)>>32 && r23_loop1(R23_ALLOC_CHANNEL,2,1)==0 && !services.dma[0].channel); /* DeallocateObject */
+    aa[2]=18;assert(r23_loop0(R23_ALLOC_CHANNEL,aa,5)==0xc000009au);aa[2]=17; /* more map registers than the channel has */
+    /* GetScatterGatherList: the list in host pool, ExecutionRoutine(DeviceObject, CurrentIrp, List, Context). */
+    uint32_t gs[8]={adapter,r21_pdo,0x5000,buffer+16,5000,0x100000+DPC,0xdef,1};
+    assert(r23_loop0(R23_GET_SG,gs,8)==(uint64_t)4<<32);r23_call(call);
+    assert(call[0]==1 && call[1]==0x100000+DPC && call[2]==r21_pdo && !call[3] && call[4] && call[5]==0xdef);
+    uint32_t list=call[4],head[2],element[4],total=0;assert(rd(0,list,head,8) && head[0]>=1 && head[0]<=3);
+    for(unsigned i=0;i<head[0];i++) { assert(rd(0,list+8+i*16,element,16) && !element[1]);total+=element[2]; }
+    assert(total==5000 && rd(0,list+8,element,16) && element[0]==expect);
+    assert(r23_loop1(R23_GET_SG,0,1)==0);
+    uint32_t ps[3]={adapter,list,1};assert(nt_op(R23_PUT_SG,ps,3)==0 && !ndis_nt_allocation_at(&r,list));
+    gs[4]=17*4096;assert(r23_loop0(R23_GET_SG,gs,8)==0xc000009au);           /* more pages than map registers */
+    /* Four adapters per host; HalPutDmaAdapter releases one. */
+    uint32_t extra[3];for(unsigned i=0;i<3;i++) { extra[i]=(uint32_t)nt_op(R23_GET_DMA,g,3);assert(extra[i]); }
+    assert(nt_op(R23_GET_DMA,g,3)==0 && nt_op(R23_PUT_DMA,&extra[2],1)==0 && nt_op(R23_GET_DMA,g,3));
+    assert(nt_op(R23_PUT_DMA,&adapter,1)==0 && !ndis_nt_allocation_at(&r,adapter));
+    assert(ndis_host_live(&h));
+    /* Contained faults. */
+    for(unsigned bad=0;bad<12;bad++) {
+        r21_setup();services.connect=r23_connect;services.irq_line=11;r23_refuse=false;
+        out=ndis_nt_pool(&r,0,64,1);desc=ndis_nt_pool(&r,0,40,3);count=ndis_nt_pool(&r,0,4,4);
+        assert(wr(0,desc,d,40));g[0]=r21_pdo;g[1]=desc;g[2]=count;c[0]=out;c[3]=0;
+        adapter=(uint32_t)nt_op(R23_GET_DMA,g,3);assert(adapter);
+        if(bad==0) { h.irql=2;(void)nt_op(R23_CONNECT,c,11); }                         /* IoConnectInterrupt above PASSIVE */
+        if(bad==1) { uint32_t x[11];memcpy(x,c,sizeof(x));x[1]=0x7000;(void)nt_op(R23_CONNECT,x,11); } /* routine outside the image */
+        if(bad==2) { uint32_t x=0x1234;(void)nt_op(R23_DISCONNECT,&x,1); }             /* not an interrupt object */
+        if(bad==3) { uint32_t x=0x1234;(void)nt_op(R23_ALIGNMENT,&x,1); }              /* not an adapter */
+        if(bad==4) { uint32_t x[6]={adapter,0x5000,1,0,0,1};(void)nt_op(R23_FLUSH,x,6); } /* map registers never given */
+        if(bad==5) (void)nt_op(R23_FREE_CHANNEL,&adapter,1);                           /* channel not held */
+        if(bad==6) { uint32_t x[6]={adapter,0x5000,0,0x7000,0,0},l=ndis_nt_pool(&r,0,4,9),m=16;assert(wr(0,l,&m,4));x[4]=l;
+                     (void)nt_op(R23_MAP_TRANSFER,x,6); }                              /* memory outside the pool */
+        if(bad==7) (void)r23_loop1(R23_ALLOC_CHANNEL,1,1);                             /* resumption without a call */
+        if(bad==8) { uint32_t x[5]={adapter,r21_pdo,1,0x100000+DPC,0};assert(r23_loop0(R23_ALLOC_CHANNEL,x,5)>>32);
+                     (void)r23_loop1(R23_ALLOC_CHANNEL,7,1); }                         /* not an IO_ALLOCATION_ACTION */
+        if(bad==9) { uint32_t x[3]={adapter,0x1234,1};(void)nt_op(R23_PUT_SG,x,3); }  /* not a list it lent */
+        if(bad==10) { uint32_t x[6]={adapter,64,0,0,0x1234,1};(void)nt_op(R23_FREE_COMMON,x,6); } /* not a common buffer */
+        if(bad==11) { uint32_t x[5]={adapter,r21_pdo,1,0x7000,0};(void)r23_loop0(R23_ALLOC_CHANNEL,x,5); } /* routine outside the image */
+        assert(!ndis_host_live(&h));(*faults)++;
+    }
+}
+static void round23_registry(unsigned *faults)
+{
+    r23_registry_setup();
+    uint32_t buf=ndis_nt_pool(&r,0,2048,1),root,key,made,disposition,result,v[16];assert(buf);
+    /* ZwCreateKey: existing keys open (2); one new level below an existing parent (1). */
+    assert(r23_create(buf,0,r23_root,0,&root,&disposition)==0 && root && disposition==2);
+    char path[200];snprintf(path,sizeof(path),"%s\\Parameters",r23_root);
+    assert(r23_create(buf,0,path,0,&key,&disposition)==0 && disposition==2);
+    assert(r23_create(buf,root,"Fresh",0,&made,&disposition)==0 && made && disposition==1);
+    uint32_t again;assert(reg_open(buf,root,"fresh",&again)==0 && again);
+    assert(r23_create(buf,root,"Fresh",0,&again,&disposition)==0 && disposition==2);
+    assert(r23_create(buf,root,"No\\Parent",0,&again,&disposition)==0xc0000034u && !again);
+    assert(r23_create(buf,root,"Bad",0x100,&again,&disposition)==NDIS_NT_INVALID);   /* unknown option */
+    snprintf(path,sizeof(path),"%sX",r23_root);assert(r23_create(buf,0,path,0,&again,&disposition)==0xc0000034u);
+    /* ZwSetValueKey: stored under "service/<path>", read back first; strings in the code page. */
+    uint32_t five=5;assert(r23_set(buf,made,"Count",NDP_DWORD,&five,4)==0 && written_count==1 && !strcmp(written[0].key,"service/Fresh"));
+    assert(reg_query(buf,made,"count",2,64,&result)==0 && rd(0,buf+700,v,16) && v[1]==4 && v[2]==4 && v[3]==5);
+    assert(created_live()==0);                                                   /* the value now holds the key */
+    uint16_t hello[5]={'H','e','l','l','o'};assert(r23_set(buf,root,"Text",NDP_STRING,hello,10)==0);
+    assert(reg_query(buf,root,"Text",2,64,&result)==0 && rd(0,buf+700,v,12) && v[1]==1 && v[2]==12);
+    uint16_t back[6];assert(rd(0,buf+712,back,12) && back[0]=='H' && back[4]=='o' && !back[5]);
+    uint16_t multi[3]={'a',0,'b'};assert(r23_set(buf,key,"Names",NDP_MULTI_STRING,multi,6)==0);
+    unsigned w=0;while(!(written[w].live && !strcmp(written[w].name,"Names"))) w++;
+    assert(written[w].bytes==5 && !memcmp(written[w].data,"a\0b\0\0",5));
+    uint16_t outside[2]={0x0100,0};assert(r23_set(buf,root,"Wide",NDP_STRING,outside,4)==NDIS_NT_INVALID);
+    assert(r23_set(buf,root,"Odd",NDP_STRING,hello,3)==NDIS_NT_INVALID && r23_set(buf,root,"",NDP_DWORD,&five,4)==NDIS_NT_INVALID);
+    uint32_t sv[6]={0x7777,buf+592,0,4,buf+800,4};assert(nt_op(R23_SET_VALUE,sv,6)==0xc0000008u);
+    /* RtlQueryRegistryValues, DIRECT entries (NVNRM.SYS's form) relative to SERVICES. */
+    uint32_t table=ndis_nt_pool(&r,0,28*8,2),dw=ndis_nt_pool(&r,0,16,3),ustr=ndis_nt_pool(&r,0,8,4),def=ndis_nt_pool(&r,0,4,5);
+    uint32_t dval=0x99;assert(wr(0,def,&dval,4));
+    uint32_t t[8][7]={{0,0x20,r23_wide("MaxDevices"),dw,0,0,0},{0,0x20,r23_wide("Text"),ustr,0,0,0},
+                      {0,0x20,r23_wide("Missing"),dw+4,4,def,4},{0,0,0,0,0,0,0}};
+    struct ndis_nt_string empty={0,0,0};assert(wr(0,table,t,sizeof(t)) && wr(0,ustr,&empty,8));
+    uint32_t q[5]={1,r23_wide("NVNETBUS"),table,0,0};
+    assert(r23_loop0(R23_QUERY,q,5)==0 && rd(0,dw,v,8) && v[0]==8 && v[1]==0x99);
+    struct ndis_nt_string got;assert(rd(0,ustr,&got,8) && got.length==10 && got.maximum==12 && got.buffer && r23_wide_at(got.buffer,"Hello"));
+    /* A caller buffer too small: STATUS_BUFFER_TOO_SMALL. A REQUIRED missing value: NOT_FOUND. */
+    struct ndis_nt_string small={0,4,ndis_nt_pool(&r,0,4,6)};assert(wr(0,ustr,&small,8));
+    assert(r23_loop0(R23_QUERY,q,5)==NT_BUFFER_TOO_SMALL_T);
+    t[0][1]=0x24;t[0][2]=r23_wide("Nothing");t[1][0]=t[1][1]=0;assert(wr(0,table,t,sizeof(t)));
+    assert(r23_loop0(R23_QUERY,q,5)==0xc0000034u);
+    /* ABSOLUTE and HANDLE forms; SUBKEY then TOPKEY; REG_MULTI_SZ into successive strings; binary with a negative length. */
+    uint32_t strs=ndis_nt_pool(&r,0,16,7),bin=ndis_nt_pool(&r,0,8,8);
+    struct ndis_nt_string two[2]={{0,0,0},{0,0,0}};assert(wr(0,strs,two,16));
+    int32_t negative=-8;assert(wr(0,bin,&negative,4));
+    uint32_t t2[7][7]={{0,0x01,r23_wide("Parameters"),0,0,0,0},{0,0x20,r23_wide("Speed"),dw,0,0,0},{0,0x20,r23_wide("Blob"),bin,0,0,0},
+                       {0,0x01,r23_wide("Parameters\\Deep"),0,0,0,0},{0,0x20,r23_wide("List"),strs,0,0,0},
+                       {0,0x22,r23_wide("MaxDevices"),dw+4,0,0,0},{0,0,0,0,0,0,0}};
+    assert(wr(0,table,t2,sizeof(t2)));
+    q[0]=0;q[1]=r23_wide(r23_root);assert(r23_loop0(R23_QUERY,q,5)==0 && rd(0,dw,v,8) && v[0]==10 && v[1]==8);
+    uint8_t blob[8];assert(rd(0,bin,blob,8) && !memcmp(blob,"\1\2\3\4\5\6",6));
+    assert(rd(0,strs,two,16) && two[0].length==2 && r23_wide_at(two[0].buffer,"a") && two[1].length==2 && r23_wide_at(two[1].buffer,"b"));
+    q[0]=0x40000000u;q[1]=root;assert(wr(0,strs,(struct ndis_nt_string[2]){{0,0,0},{0,0,0}},16) && r23_loop0(R23_QUERY,q,5)==0);
+    q[0]=2;assert(r23_loop0(R23_QUERY,q,5)==0xc0000034u);q[0]=6;assert(r23_loop0(R23_QUERY,q,5)==NDIS_NT_INVALID);
+    q[0]=1;q[1]=r23_wide("Other");assert(r23_loop0(R23_QUERY,q,5)==0xc0000034u);
+    t2[1][2]=0;assert(wr(0,table,t2,sizeof(t2)));q[0]=0x40000000u;q[1]=root;
+    assert(r23_loop0(R23_QUERY,q,5)==NDIS_NT_INVALID);                             /* DIRECT without a name */
+    /* QueryRoutine entries: one call per value (name and data in pool), NOVALUE, enumeration, a failing routine. */
+    uint32_t t3[4][7]={{0x100000+DPC,0,r23_wide("MaxDevices"),0x4444,0,0,0},{0x100000+DPC,0x08,0,0x5555,0,0,0},
+                       {0x100000+DPC,0,0,0x6666,0,0,0},{0,0,0,0,0,0,0}};
+    assert(wr(0,table,t3,sizeof(t3)));q[3]=0x1234;uint32_t call[8];
+    assert(r23_loop0(R23_QUERY,q,5)==(uint64_t)6<<32);r23_call(call);
+    assert(call[0]==1 && call[1]==0x100000+DPC && r23_wide_at(call[2],"MaxDevices") && call[3]==4 && call[5]==4 && call[6]==0x1234 && call[7]==0x4444);
+    assert(rd(0,call[4],v,4) && v[0]==8);
+    uint32_t block=call[2];
+    assert(r23_loop1(R23_QUERY,0,1)==(uint64_t)6<<32 && !ndis_nt_allocation_at(&r,block));r23_call(call);
+    assert(!call[2] && call[3]==0 && !call[4] && !call[5] && call[7]==0x5555);    /* NOVALUE */
+    unsigned values=0;uint64_t step=r23_loop1(R23_QUERY,0,1);
+    while(step>>32) { r23_call(call);assert(call[7]==0x6666);values++;step=r23_loop1(R23_QUERY,0,1); }
+    assert(step==0 && values==2);                                                /* MaxDevices, Text (written over the package's) */
+    assert(r23_loop0(R23_QUERY,q,5)>>32 && r23_loop1(R23_QUERY,0xc0000001u,1)==0xc0000001u && !services.query[0].live);
+    assert(ndis_host_live(&h));
+    for(unsigned bad=0;bad<4;bad++) {
+        r23_registry_setup();buf=ndis_nt_pool(&r,0,2048,1);
+        assert(r23_create(buf,0,r23_root,0,&root,&disposition)==0);
+        table=ndis_nt_pool(&r,0,28*2,2);
+        if(bad==0) (void)r23_loop1(R23_QUERY,0,1);                                      /* resumption without a call */
+        if(bad==1) { uint32_t x[5]={0,0x7000,0,0,0};(void)r23_loop0(R23_QUERY,x,5); }   /* unreadable path */
+        if(bad==2) { uint32_t x[5]={0x40000000u,root,0x7000,0,0};(void)r23_loop0(R23_QUERY,x,5); } /* unreadable table */
+        if(bad==3) { h.irql=2;(void)r23_set(buf,root,"X",4,&five,4); }                  /* ZwSetValueKey above PASSIVE */
+        assert(!ndis_host_live(&h));(*faults)++;
+    }
+    written_reset();
+}
+/* fx-ndis round 23: nvnetbus.sys's group, operations 175-194. */
+enum { R23_CREATE_DEVICE=175,R23_DELETE_DEVICE,R23_ATTACH,R23_DETACH,R23_ATTACHED_REF,R23_REGISTER_IF,R23_IF_STATE,
+       R23_INVALIDATE,R23_PO_CALL,R23_PO_START=186,R23_PO_SET,R23_PO_REQUEST,R23_PROBE=191,R23_UNLOCK,R23_SWPRINTF };
+static uint8_t full_config[256];
+static unsigned full_pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
+{ (void)ctx;assert(!write && offset+bytes<=256);memcpy(data,full_config+offset,bytes);return bytes; }
+static uint32_t r23_driver(void)
+{
+    uint32_t driver=ndis_nt_pool(&r,0,0xa8,0x44);uint8_t d[0xa8]={0};pe_put16(d,4);pe_put16(d+2,0xa8);
+    for(unsigned major=0;major<28;major++) pe_put32(d+0x38+major*4,0x100000+DPC);
+    assert(driver && wr(0,driver,d,sizeof(d)) && ndis_nt_driver_object(&services,driver));return driver;
+}
+static uint32_t r23_device(uint32_t driver,uint32_t extension,uint32_t name,uint32_t type,uint32_t exclusive)
+{
+    uint32_t out=ndis_nt_pool(&r,0,4,0x45),a[7]={driver,extension,name,type,0,exclusive,out},device;
+    assert(nt_op(R23_CREATE_DEVICE,a,7)==0 && rd(0,out,&device,4) && device);return device;
+}
+static void round23_bus(unsigned *faults)
+{
+    r21_setup();uint32_t zero=0,count;assert(wr(0,r21_pdo+0x10,&zero,4));   /* a bus-driver host: nothing on the PCI PDO */
+    uint32_t driver=r23_driver();uint8_t o[0xb8],x[0x2c];
+    /* IoCreateDevice: the FDO (extension 0x40), then a named child. */
+    uint32_t fdo=r23_device(driver,0x40,0,0x2a,0);
+    assert(rd(0,fdo,o,0xb8) && pe_u16(o)==3 && pe_u16(o+2)==0xb8+0x40 && pe_u32(o+8)==driver && !pe_u32(o+0xc) &&
+           pe_u32(o+0x1c)==0x80 && pe_u32(o+0x28)==fdo+0xb8 && pe_u32(o+0x2c)==0x2a && o[0x30]==1 && o[0x9c]==1 &&
+           pe_u32(o+0xa0)==1 && pe_u32(o+0xb0)==fdo+0xb8+0x40);
+    assert(rd(0,fdo+0xb8+0x40,x,0x2c) && pe_u16(x)==13 && pe_u32(x+4)==fdo && rd(0,driver+4,&count,4) && count==fdo);
+    uint32_t child=r23_device(driver,0,r23_wide("\\Device\\NVNET_DEV0000"),0x17,1);
+    assert(rd(0,child,o,0xb8) && pe_u32(o+0xc)==fdo && pe_u32(o+0x1c)==0xc8 && !pe_u32(o+0x28) && rd(0,driver+4,&count,4) && count==child);
+    /* IoAttachDeviceToDeviceStack on the PCI PDO; IoGetAttachedDeviceReference; ObfDereferenceObject. */
+    uint32_t a2[2]={fdo,r21_pdo};assert(nt_op(R23_ATTACH,a2,2)==r21_pdo && rd(0,r21_pdo+0x10,&count,4) && count==fdo);
+    assert(rd(0,fdo,o,0xb8) && o[0x30]==2 && rd(0,fdo+0xb8+0x40+0x18,&count,4) && count==r21_pdo);
+    assert(nt_op(R23_ATTACHED_REF,&r21_pdo,1)==fdo && rd(0,fdo+4,&count,4) && count==1);
+    assert(nt_op(46,&fdo,1)==0 && rd(0,fdo+4,&count,4) && count==0);
+    /* IofCallDriver into the FDO's driver: its MajorFunction with (DeviceObject, Irp); it forwards
+     * to the PDO (START succeeds); its NTSTATUS is IofCallDriver's result. */
+    uint32_t sizes[2]={2,0},irp=(uint32_t)nt_op(112,sizes,2),call[8];assert(irp);
+    uint8_t three=3,major=0x1b,start=0;uint32_t loc2=irp+0x70+0x24;
+    assert(wr(0,loc2,&major,1) && wr(0,loc2+1,&start,1) && wr(0,irp+0x23,&three,1));
+    uint32_t top_of=irp+0x70+2*0x24;assert(wr(0,irp+0x60,&top_of,4));
+    assert(r22_loop(OP_IRP_CALL,0,fdo,irp,call)==(uint64_t)2<<32);r23_call(call);
+    assert(call[0]==irp && call[1]==0x100000+DPC && call[2]==fdo && call[3]==irp && services.dispatching[0].live);
+    assert(wr(0,irp+0x70,&major,1) && wr(0,irp+0x71,&start,1));                 /* IoCopyCurrentIrpStackLocationToNext */
+    uint32_t preset=0xc00000bbu;assert(wr(0,irp+0x18,&preset,4));
+    assert(r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call)==0);                       /* START at the PCI PDO: success */
+    assert(r22_loop(OP_IRP_CALL,1,0x1234,irp,call)==0x1234 && !services.dispatching[0].live);
+    assert(nt_op(113,&irp,1)==0);
+    /* QUERY_CAPABILITIES: the PCI power-management capability's D1/D2 and wake bits. */
+    memset(full_config,0,sizeof(full_config));memcpy(full_config,pdo_config,64);full_config[6]|=0x10;full_config[0x34]=0x50;
+    full_config[0x50]=1;pe_put16(full_config+0x52,0x0600u|0xc800u);services.pci=full_pci;
+    uint32_t caps=ndis_nt_pool(&r,0,0x40,0x46),event=ndis_nt_pool(&r,0,16,0x47),iosb=ndis_nt_pool(&r,0,8,0x48),ev[3]={event,0,0};
+    uint8_t cap[0x40]={0};pe_put16(cap,0x40);pe_put16(cap+2,1);assert(wr(0,caps,cap,0x40) && nt_op(OP_KE_INITIALIZE_EVENT,ev,3)==0);
+    uint8_t one=1;assert(wr(0,r21_pdo+0x30,&one,1));
+    irp=irp_build(r21_pdo,0x1b,event,iosb);irp_next(irp,0x09,caps,0,0,0,0,0);uint32_t c2[2]={r21_pdo,irp};
+    assert(wr(0,irp+0x18,&preset,4) && call_driver(c2)==0 && rd(0,caps,cap,0x40));
+    assert((pe_u32(cap+4)&3u)==3 && (pe_u32(cap+4)&0x1e000u)==0x12000u && pe_u32(cap+8)==(3u<<16|1) && pe_u32(cap+0xc)==3 &&
+           pe_u32(cap+0x14)==1 && pe_u32(cap+0x18)==4 && pe_u32(cap+0x28)==4);
+    services.pci=irp_pci;uint8_t two=2;assert(wr(0,r21_pdo+0x30,&two,1)==1 || 1);assert(wr(0,r21_pdo+0x30,&one,1));
+    /* PoRequestPowerIrp(PDO, SET_POWER, D3): sent to the stack's top (the FDO); its driver passes it
+     * down with PoCallDriver; the PDO succeeds; CompletionFunction(DeviceObject, Minor, State, Context,
+     * &IoStatus) runs; the IRP is freed; STATUS_PENDING. */
+    uint32_t out=ndis_nt_pool(&r,0,4,0x49),pr[6]={r21_pdo,2,4,0x100000+DPC,0x7788,out};
+    assert(r23_loop0(R23_PO_REQUEST,pr,6)==(uint64_t)2<<32);r23_call(call);
+    uint32_t pirp;assert(rd(0,out,&pirp,4) && call[0]==pirp && call[1]==0x100000+DPC && call[2]==fdo && call[3]==pirp);
+    uint8_t ph[0x70];assert(rd(0,pirp,ph,0x70) && ph[0x22]==4 && ph[0x23]==2 && pe_u32(ph+0x18)==0xc00000bbu && rd(0,fdo+4,&count,4) && count==1);
+    uint8_t rec[0x24];assert(rd(0,pirp+0x70+2*0x24,rec,0x24) && pe_u32(rec+4)==r21_pdo && pe_u32(rec+8)==2 && pe_u32(rec+0xc)==4 &&
+                             pe_u32(rec+0x10)==0x7788 && pe_u32(rec+0x14)==fdo);
+    assert(rd(0,pirp+0x70+0x24,rec,0x24) && rec[0]==0x16 && rec[1]==2 && pe_u32(rec+8)==1 && pe_u32(rec+0xc)==4);
+    assert(nt_op(R23_PO_START,&pirp,1)==0);
+    uint8_t pmajor[2]={0x16,2};assert(wr(0,pirp+0x70,pmajor,2));
+    uint32_t pc[2]={r21_pdo,pirp};assert(r23_loop0(R23_PO_CALL,pc,2)==(uint64_t)5<<32);r23_call(call);
+    assert(call[0]==pirp && call[1]==0x100000+DPC && call[2]==r21_pdo && call[3]==2 && call[4]==4 && call[5]==0x7788 && call[6]==pirp+0x18);
+    assert(r23_loop1(R23_PO_CALL,0,pirp)==0 && !ndis_nt_allocation_at(&r,pirp) && rd(0,fdo+4,&count,4) && count==0);
+    assert(r23_loop1(R23_PO_REQUEST,0,pirp)==NDIS_NT_PENDING);                 /* the FDO's dispatch returned */
+    pr[1]=7;assert(r23_loop0(R23_PO_REQUEST,pr,6)==0xc00000f0u);pr[1]=2;
+    /* With nothing attached the PCI PDO completes it inside the call. */
+    assert(wr(0,r21_pdo+0x10,&zero,4));pr[0]=r21_pdo;
+    assert(r23_loop0(R23_PO_REQUEST,pr,6)==(uint64_t)5<<32);r23_call(call);assert(call[2]==r21_pdo);
+    assert(r23_loop1(R23_PO_REQUEST,0,call[0])==NDIS_NT_PENDING && !ndis_nt_allocation_at(&r,call[0]));
+    pr[3]=0;assert(r23_loop0(R23_PO_REQUEST,pr,6)==NDIS_NT_PENDING);         /* no CompletionFunction */
+    assert(nt_op(R23_ATTACH,a2,2)==r21_pdo);
+    /* PoSetPowerState returns the previous state. */
+    uint32_t ps[3]={fdo,1,4};assert(nt_op(R23_PO_SET,ps,3)==1 && nt_op(R23_PO_SET,ps,3)==4);
+    ps[1]=0;ps[2]=5;assert(nt_op(R23_PO_SET,ps,3)==1);
+    /* Device interfaces on the PDO; IoInvalidateDeviceRelations. */
+    static const uint8_t guid[16]={0xbe,0x09,0x3e,0x1a,0x45,0x1e,0x4b,0x49,0x91,0x74,0xd7,0x38,0x5b,0x45,0xbb,0xf5};
+    uint32_t g=ndis_nt_pool(&r,0,16,0x4a),str=ndis_nt_pool(&r,0,8,0x4b);assert(wr(0,g,guid,16));
+    uint32_t ri[4]={r21_pdo,g,0,str};assert(nt_op(R23_REGISTER_IF,ri,4)==0);
+    struct ndis_nt_string link;assert(rd(0,str,&link,8) &&
+        r23_wide_at(link.buffer,"\\??\\PCI#VEN_10EC&DEV_8139&SUBSYS_813910EC&REV_10#3&ciuki&0&19#{1a3e09be-1e45-494b-9174-d7385b45bbf5}"));
+    uint32_t again=ndis_nt_pool(&r,0,8,0x4c);ri[3]=again;assert(nt_op(R23_REGISTER_IF,ri,4)==0);
+    struct ndis_nt_string link2;assert(rd(0,again,&link2,8) && link2.length==link.length && link2.buffer!=link.buffer);
+    ri[0]=fdo;assert(nt_op(R23_REGISTER_IF,ri,4)==0xc0000010u);
+    uint32_t st[2]={str,1};assert(nt_op(R23_IF_STATE,st,2)==0 && services.interface[0].enabled);
+    st[1]=0;assert(nt_op(R23_IF_STATE,st,2)==0 && !services.interface[0].enabled);
+    uint32_t other=ndis_nt_pool(&r,0,8,0x4d);struct ndis_nt_string bogus={4,4,r23_wide("ab")};assert(wr(0,other,&bogus,8));
+    st[0]=other;assert(nt_op(R23_IF_STATE,st,2)==0xc0000034u);
+    uint32_t iv[2]={r21_pdo,0};assert(nt_op(R23_INVALIDATE,iv,2)==0 && (services.relations&1u));
+    /* MmProbeAndLockPages: the PFNs of a pool buffer; MmUnlockPages. */
+    uint32_t buffer=ndis_nt_pool(&r,0,9000,0x4e)+100,mdl=ndis_nt_pool(&r,0,28+4*4,0x4f),pages=(((buffer&4095u)+5000u+4095u)>>12);
+    uint32_t m[7]={0,(uint32_t)(28+pages*4),0,0,buffer&~4095u,5000,buffer&4095u};assert(wr(0,mdl,m,28));
+    uint32_t pl[3]={mdl,0,1};assert(nt_op(R23_PROBE,pl,3)==0);
+    for(uint32_t i=0;i<pages;i++) { uint32_t pfn,phys;assert(rd(0,mdl+28+i*4,&pfn,4) &&
+        ndis_nt_pool_physical(&r,i?(buffer&~4095u)+i*4096u:buffer,1,&phys,NULL) && pfn==phys>>12); }
+    uint16_t mf;assert(rd(0,mdl+6,&mf,2) && (mf&2) && nt_op(R23_UNLOCK,&mdl,1)==0 && rd(0,mdl+6,&mf,2) && !(mf&2));
+    /* swprintf: wide format, %s wide and %S narrow (Microsoft), %04x, %02d; %ws wide. */
+    uint32_t sw=ndis_nt_pool(&r,0,128,0x50),narrow=ndis_nt_pool(&r,0,8,0x51);assert(wr(0,narrow,"Net",4));
+    uint32_t swa[7]={sw,r23_wide("{%s}\\NVNET_DEV%04x %S %02d %ws"),r23_wide("abc"),0x1f,narrow,7,r23_wide("x")};
+    memcpy(memory+0xe800+8,swa+2,20);
+    assert(nt_op(R23_SWPRINTF,swa,2)==28 && r23_wide_at(sw,"{abc}\\NVNET_DEV001f Net 07 x"));
+    /* IoDetachDevice, IoDeleteDevice (deferred while referenced). */
+    assert(nt_op(R23_DETACH,&r21_pdo,1)==0 && rd(0,r21_pdo+0x10,&count,4) && !count && rd(0,fdo+0xb8+0x40+0x18,&count,4) && !count);
+    assert(nt_op(45,&child,1)==1 && nt_op(R23_DELETE_DEVICE,&child,1)==0 && ndis_nt_allocation_at(&r,child));
+    assert(nt_op(46,&child,1)==0 && !ndis_nt_allocation_at(&r,child) && rd(0,driver+4,&count,4) && count==fdo);
+    assert(nt_op(R23_DELETE_DEVICE,&fdo,1)==0 && !ndis_nt_allocation_at(&r,fdo) && rd(0,driver+4,&count,4) && !count);
+    /* IoCancelIrp with a cancel routine: called with (current DeviceObject, Irp) under the cancel
+     * lock, CancelIrql recorded, CancelRoutine cleared; the routine releases the lock; TRUE. */
+    uint32_t s1[2]={1,0},cirp=(uint32_t)nt_op(112,s1,2),croutine=0x100000+DPC,cur=cirp+0x70,dev=0x5abc;uint8_t loc1=1;
+    assert(cirp && wr(0,cirp+0x38,&croutine,4) && wr(0,cirp+0x23,&loc1,1) && wr(0,cirp+0x60,&cur,4) && wr(0,cur+0x14,&dev,4));
+    assert(r21_cancel(cirp)==(uint64_t)2<<32);r23_call(call);
+    uint8_t ch[0x70];assert(call[0]==cirp && call[1]==0x100000+DPC && call[2]==dev && call[3]==cirp && services.cancel_lock && h.irql==2 &&
+                            rd(0,cirp,ch,0x70) && ch[0x24]==1 && ch[0x25]==0 && !pe_u32(ch+0x38));
+    uint32_t cirql=0;assert(nt_op(110,&cirql,1)==0 && !services.cancel_lock && h.irql==0);  /* IoReleaseCancelSpinLock(CancelIrql) */
+    assert(r23_loop1(195,0,cirp)==1);
+    assert(r21_cancel(cirp)==0);                                               /* the routine was taken: FALSE */
+    assert(nt_op(113,&cirp,1)==0);
+    assert(ndis_host_live(&h));
+    for(unsigned bad=0;bad<11;bad++) {
+        r21_setup();assert(wr(0,r21_pdo+0x10,&zero,4));driver=r23_driver();fdo=r23_device(driver,0,0,0x2a,0);
+        if(bad==0) { uint32_t y=ndis_nt_pool(&r,0,4,1),a7[7]={0x1234,0,0,0x2a,0,0,y};(void)nt_op(R23_CREATE_DEVICE,a7,7); } /* unknown driver */
+        if(bad==1) { uint32_t y[2]={fdo,0x1234};(void)nt_op(R23_ATTACH,y,2); }          /* unknown target */
+        if(bad==2) (void)nt_op(R23_DETACH,&r21_pdo,1);                                   /* nothing attached */
+        if(bad==3) { assert(nt_op(R23_DELETE_DEVICE,&fdo,1)==0);(void)nt_op(R23_DELETE_DEVICE,&fdo,1); } /* deleted twice */
+        if(bad==4) (void)nt_op(46,&fdo,1);                                               /* reference underflow */
+        if(bad==5) { uint32_t md=ndis_nt_pool(&r,0,32,2),mm[7]={0,32,0,0,0,4,0};assert(wr(0,md,mm,28));(void)nt_op(R23_UNLOCK,&md,1); } /* not locked */
+        if(bad==6) { uint32_t md=ndis_nt_pool(&r,0,32,2),mm[7]={0,32,0,0,0x7000,4,0};assert(wr(0,md,mm,28));
+                     uint32_t y[3]={md,0,1};(void)nt_op(R23_PROBE,y,3); }               /* memory outside the pool */
+        if(bad==7) { uint32_t s2[2]={2,0},ir=(uint32_t)nt_op(112,s2,2);uint32_t y[2]={r21_pdo,ir};(void)r23_loop0(R23_PO_CALL,y,2); } /* not a power IRP */
+        if(bad==8) { uint32_t drv2;assert(rd(0,fdo+8,&drv2,4));uint32_t bogus_routine=0x7000;assert(wr(0,drv2+0x38+0x1b*4,&bogus_routine,4));
+                     uint32_t s2[2]={2,0},ir=(uint32_t)nt_op(112,s2,2);uint8_t t3=3;uint32_t cur=ir+0x70+2*0x24;
+                     assert(wr(0,ir+0x23,&t3,1) && wr(0,ir+0x60,&cur,4) && wr(0,ir+0x70+0x24,&major,1));
+                     (void)r22_loop(OP_IRP_CALL,0,fdo,ir,call); }                       /* dispatch routine outside the image */
+        if(bad==9) (void)r22_loop(OP_IRP_CALL,1,0,0x4444,call);                          /* a return nobody waits for */
+        if(bad==10) { uint32_t s3[2]={1,0},ir=(uint32_t)nt_op(112,s3,2),ro=0x100000+DPC;uint8_t l1=1;uint32_t cu=ir+0x70;
+                      assert(wr(0,ir+0x38,&ro,4) && wr(0,ir+0x23,&l1,1) && wr(0,ir+0x60,&cu,4));
+                      assert(r21_cancel(ir)>>32);(void)r23_loop1(195,0,ir); }          /* the routine kept the cancel lock */
+        assert(!ndis_host_live(&h));(*faults)++;
+    }
+}
+static void round23_nt_services(void)
+{
+    unsigned faults=0;
+    round23_interrupt_dma(&faults);
+    round23_registry(&faults);
+    round23_bus(&faults);
+    printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
+           "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
+           "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "
+           "IoInvalidateDeviceRelations, MmProbeAndLockPages/MmUnlockPages, swprintf, IoCancelIrp calling the cancel routine\n");
+    printf("PASS NT round 23: IoConnectInterrupt/IoDisconnectInterrupt (KINTERRUPT, the host's line only, IRQL and processor rules), "
+           "IoGetDmaAdapter and DMA_OPERATIONS (common buffers, IoMapTransfer, AllocateAdapterChannel and GetScatterGatherList "
+           "through the callback loop), ZwCreateKey/ZwSetValueKey on the written store, RtlQueryRegistryValues (DIRECT, SUBKEY/TOPKEY, "
+           "REG_MULTI_SZ, defaults, QueryRoutine calls, NOVALUE, enumeration); %u contained faults\n",faults);
+}
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

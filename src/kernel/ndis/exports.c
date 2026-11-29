@@ -172,6 +172,50 @@ static const struct ndis_export exports[] = {
     U("NTOSKRNL.EXE","InterlockedCompareExchange",4,NDIS_ABI_FASTCALL),
     U("NTOSKRNL.EXE","KeQueryInterruptTime",0,NDIS_ABI_STDCALL),
     {"NTOSKRNL.EXE","IoFileObjectType",NDIS_NO_ORDINAL,0,NDIS_ABI_DATA,NDIS_DATA,0,true},
+    /* fx-ndis round 23 (nt_services.c operations 151-174): NVNRM.SYS's
+     * interrupt object, DMA adapter and service-key writes. The Ciuki*
+     * entries are DMA_OPERATIONS members HAL.DLL does not export by name
+     * (ReactOS 0.4.15 hal/halx86/generic/dma.c HalPutDmaAdapter,
+     * HalpDmaGetDmaAlignment, HalGetScatterGatherList, HalPutScatterGatherList
+     * and the AllocateAdapterChannel member), as CiukiEthReceive is for NDIS. */
+    U("NTOSKRNL.EXE","IoConnectInterrupt",44,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoDisconnectInterrupt",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoGetDmaAdapter",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","CiukiPutDmaAdapter",4,NDIS_ABI_STDCALL),
+    U("HAL.DLL","HalAllocateCommonBuffer",16,NDIS_ABI_STDCALL),
+    U("HAL.DLL","HalFreeCommonBuffer",24,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","CiukiAllocateAdapterChannel",20,NDIS_ABI_STDCALL),
+    U("HAL.DLL","IoFlushAdapterBuffers",24,NDIS_ABI_STDCALL),
+    U("HAL.DLL","IoFreeAdapterChannel",4,NDIS_ABI_STDCALL),
+    U("HAL.DLL","IoFreeMapRegisters",12,NDIS_ABI_STDCALL),
+    U("HAL.DLL","IoMapTransfer",24,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","CiukiGetDmaAlignment",4,NDIS_ABI_STDCALL),
+    U("HAL.DLL","HalReadDmaCounter",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","CiukiGetScatterGatherList",32,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","CiukiPutScatterGatherList",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ZwCreateKey",28,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ZwSetValueKey",24,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","RtlQueryRegistryValues",20,NDIS_ABI_STDCALL),
+    /* fx-ndis round 23 (operations 175-194): nvnetbus.sys (ReactOS 0.4.15
+     * ntoskrnl/io/iomgr/device.c, io/iomgr/deviface.c, io/pnpmgr/pnpmgr.c,
+     * po/power.c, mm/ARM3/mdlsup.c; sdk/lib/crt for swprintf and the MSVC
+     * SEH frame handler). */
+    U("NTOSKRNL.EXE","IoCreateDevice",28,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoDeleteDevice",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoAttachDeviceToDeviceStack",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoDetachDevice",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoGetAttachedDeviceReference",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoRegisterDeviceInterface",16,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoSetDeviceInterfaceState",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoInvalidateDeviceRelations",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","PoCallDriver",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","PoStartNextPowerIrp",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","PoSetPowerState",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","PoRequestPowerIrp",24,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","MmProbeAndLockPages",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","MmUnlockPages",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","swprintf",0,NDIS_ABI_CDECL),
+    U("NTOSKRNL.EXE","_except_handler3",0,NDIS_ABI_CDECL),
 };
 #undef S
 #undef F

@@ -56,6 +56,11 @@ struct ndis_native {
     uint32_t shared_address,adapter_context,callback_token[NDIS_RING_SLOTS];
     uint32_t result_token[NDIS_RING_SLOTS],result[NDIS_RING_SLOTS];
     bool irq_attached,detach_pending,retained,irq_accounted,dpc_phase;
+    /* fx-ndis round 23: the line is bound to an IoConnectInterrupt
+     * KSERVICE_ROUTINE: isr is Routine(service_object, adapter_context), its
+     * BOOLEAN result the recognition; no DPC phase (the routine queues its
+     * own KDPC). */
+    bool service_isr;uint32_t service_object;
     bool bringup_passed;
     void *worker_context;
     void (*wake_worker)(void *);
@@ -100,6 +105,11 @@ int ndis_native_irq_bind(struct ndis_native *,uint32_t isr,uint32_t dpc);
 int ndis_native_irq_unbind(struct ndis_native *);
 int ndis_native_miniport_init(struct ndis_native *);
 int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t token,uint32_t *result);
+/* fx-ndis round 23: the written-value store (native_ndis.c) for the NT
+ * registry services, and the IoConnectInterrupt binding (native.c). */
+uint32_t ndis_native_config_write(void *,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                                  int (*fill)(void *,uint8_t *,uint32_t),void *fill_context);
+int ndis_native_config_value(void *,unsigned index,struct ndp_value_view *out);
 /* \\Callback\\PowerState producer (task context, bounded): every live host's
  * registrations are called with (PO_CB_SYSTEM_STATE_LOCK, entering_s0) before
  * CiukiOS leaves S0 (standby, shutdown, restart) and after it re-enters S0. */

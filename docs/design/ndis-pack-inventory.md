@@ -469,3 +469,19 @@ are reported as `machine-not-i386` again; USB `USBD.SYS` is reported as
 `module-not-found` (a host module, not in the pack). Loader facts only;
 the full list is `build/codex/r22/originals-census-*.log` in the lane
 report.
+
+Round 23 (NVNRM.SYS's interrupt object, DMA adapter, service-key writes
+and RtlQueryRegistryValues; nvnetbus.sys's device-object, device-stack,
+device-interface, power-IRP, MDL, swprintf and SEH-handler exports;
+[the user host](ndis-user-host.md), "Round 23"): 104 of 118 NDIS images
+load structurally (94 before). The ten `nvefd2k`/`nvefdxp.sys` copies now
+load with `NVSNPU.SYS` and `NVNRM.SYS` loaded first in their hosts, and
+all five copies of the bus driver `nvnetbus.sys` (counted apart: it
+imports no NDIS.SYS) load with the same export drivers. The 14 refusals
+left: Intel ANS `iansw2k`/`ianswxp.sys` (6; NDIS protocol/IM calls
+`NdisRequest`, `NdisCloseAdapter`: the IM/protocol family, decision 3 of
+round 22), SMC `smcirda.sys` (2; system DMA `NdisCompleteDmaTransfer`),
+USB `AEIWLUSB`/`AVWLPUSB.SYS` (2; `USBD.SYS`, no USB host stack in the
+driver host) and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4;
+`machine-not-i386`). Loader facts only; the full list is
+`build/codex/r23/originals-census-*.log` in the lane report.

@@ -1305,3 +1305,245 @@ power and device-interface group, `MmProbeAndLockPages`/`MmUnlockPages`,
 `swprintf` and `_except_handler3` (lane report, Remaining). Loader facts
 only; no original DllInitialize, DriverEntry or completion routine ran on
 hardware.
+
+### Round 23: the callback loop, NVNRM.SYS and nvnetbus.sys exports, IRP cancel routines
+
+Lead decisions of 2026-11-29 13:33 (directive fx-ndis, "Round 23"): one
+isolated host per nForce PCI function holding nvnetbus.sys, NVNRM.SYS,
+NVSNPU.SYS and the nvefd miniport with a small PnP manager model, contained
+as a whole (accepted); checked-build remove locks keep only the counts
+(accepted). Sources: ReactOS 0.4.15 (`0.4.15-release`) read-only copies in
+the lane's `build/codex/r23/reactos/` (`ntoskrnl/io/iomgr/irq.c`,
+`ntoskrnl/ke/i386/irqobj.c`, `hal/halx86/generic/dma.c`,
+`sdk/lib/rtl/registry.c`, `ntoskrnl/config/ntapi.c`,
+`ntoskrnl/io/iomgr/device.c`, `irp.c`, `deviface.c`,
+`ntoskrnl/io/pnpmgr/pnpmgr.c`, `ntoskrnl/po/power.c`,
+`ntoskrnl/mm/ARM3/mdlsup.c`, `sdk/include/ndk/ketypes.h`,
+`sdk/include/ndk/i386/ketypes.h`, `sdk/include/xdk/iotypes.h`,
+`sdk/include/xdk/haltypes.h`); Microsoft Learn
+[PoSetPowerState](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-posetpowerstate),
+[IoConnectInterrupt](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ioconnectinterrupt),
+[RtlQueryRegistryValues](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlqueryregistryvalues),
+[swprintf (wide format specifiers)](https://learn.microsoft.com/en-us/cpp/c-runtime-library/format-specification-syntax-printf-and-wprintf-functions);
+the pack's NVIDIA images, disassembled read-only in the session scratchpad
+(never copied). What NVNRM.SYS asks for, from its code: IoGetDmaAdapter
+with a DEVICE_DESCRIPTION of Version 0, Master, ScatterGather,
+Dma32BitAddresses, PCIBus, Width32Bits, MaximumLength 0x10000; the common
+buffers through `AllocateCommonBuffer`/`FreeCommonBuffer` and
+`PutDmaAdapter`; IoConnectInterrupt with LevelSensitive, ShareVector TRUE,
+no spin lock, no floating-point save; `ZwCreateKey` (OBJ_OPENIF,
+KEY_READ|KEY_WRITE, CreateOptions 0) of
+`\Registry\Machine\System\CurrentControlSet\Services\nvnetbus` and keys
+below it, `ZwSetValueKey`, `ZwQueryValueKey` (KeyValuePartialInformation);
+`RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE|RTL_REGISTRY_OPTIONAL, ...)`
+with RTL_QUERY_REGISTRY_DIRECT entries and REG_SZ/REG_EXPAND_SZ/
+REG_MULTI_SZ UNICODE_STRING contexts. nvnetbus.sys uses MSVC SEH frames
+(`_SEH_prolog` reads and writes `fs:[0]`); no NDIS miniport of the pack
+does (byte scan of the 118 images).
+
+**The callback loop** (`nt_services.c` `NATIVE_LOOP_BODY`). Round 22's
+IRP completion loop is generalised: the kernel step returns EDX n (1-6)
+with a stdcall call in the 44-byte frame (word 2 the identity of the
+pending call, word 3 the routine, words 4.. its arguments); the veneer
+pushes them, calls the routine in the driver's context, restores ESP from
+EBP (a routine of another arity cannot unbalance the frame) and reports
+EAX as phase 1. A stdcall loop entry's own arguments lie at frame+56. The
+kernel calls only routines inside the host's executable images. Correction
+of round 22: an IofCompleteRequest walk that called a completion routine
+resumed with word 2 holding the priority boost (the second fastcall
+register), not the IRP, so the resumption was refused; word 2 now always
+names the IRP (an i386 host test completes an IRP through
+IofCompleteRequest with a completion routine). NASM 3.02 listing
+(byte-identical to the table; `op` patched at byte 23, `phase` at byte 8;
+the stdcall entries end in `ret n`):
+
+```
+00000000 53                      entry:  push ebx
+00000001 55                              push ebp
+00000002 83EC2C                          sub esp,44
+00000005 C7042400000000                  mov dword [esp],phase
+0000000C 894C2404                        mov [esp+4],ecx
+00000010 89542408                        mov [esp+8],edx
+00000014 89E1                    l:      mov ecx,esp
+00000016 BB00000000                      mov ebx,strict dword op
+0000001B B80900444E                      mov eax,0x4e440009
+00000020 CD80                            int 0x80
+00000022 85D2                            test edx,edx
+00000024 741C                            jz d
+00000026 89E5                            mov ebp,esp
+00000028 89D1                            mov ecx,edx
+0000002A FF748D0C                p:      push dword [ebp+ecx*4+12]
+0000002E E2FA                            loop p
+00000030 FF550C                          call [ebp+12]
+00000033 89EC                            mov esp,ebp
+00000035 89442404                        mov [esp+4],eax
+00000039 C7042401000000                  mov dword [esp],1
+00000040 EBD2                            jmp l
+00000042 83C42C                  d:      add esp,44
+00000045 5D                              pop ebp
+00000046 5B                              pop ebx
+00000047 C3                              ret
+00000048 B801000000              except3: mov eax,1      ; _except_handler3
+0000004D C3                              ret
+```
+
+**NVNRM.SYS's exports** (operations 151-174).
+
+* `IoConnectInterrupt`/`IoDisconnectInterrupt` (ReactOS `irq.c`,
+  `irqobj.c`): `*InterruptObject` NULL until success; one processor
+  (ProcessorEnableMask & KeActiveProcessors) or STATUS_INVALID_PARAMETER;
+  Irql above HIGH_LEVEL, SynchronizeIrql below Irql and FloatingSave
+  refuse (STATUS_INVALID_PARAMETER, as KeConnectInterrupt's FALSE). The
+  KINTERRUPT (Type 22, Size 0x1E4 with DISPATCH_LENGTH 106, ServiceRoutine,
+  ServiceContext, ActualLock its own SpinLock unless one is given, Vector,
+  Irql, SynchronizeIrql, Mode, ShareVector, TickCount/DispatchCount
+  MAXULONG, Connected) is host pool. Driver isolation: the host connects
+  only its own line, the vector and IRQL the x86 HAL translates it to
+  (0x30+L, 27-L; the CM_RESOURCE_LIST it reported); another vector or a
+  second connection fails like an unconnectable vector. The native owner
+  (`native.c` `nt_connect`) binds the line to the routine: each interrupt
+  runs `ServiceRoutine(Interrupt, ServiceContext)` at DIRQL through the
+  host's ISR delivery, its BOOLEAN (AL) the recognition, then the line is
+  re-armed; the routine queues its own KDPC. One binding per host (NDIS or
+  NT). Disconnect masks and drains first.
+* `IoGetDmaAdapter` and the DMA_OPERATIONS table (ReactOS `dma.c`
+  HalGetAdapter and the HAL routines; HAL.DLL's own names where it exports
+  them, `Ciuki*` entries for the others): the PCI PDO only; Version up to
+  2; a bus master (no system 8237 channel for an isolated host: a slave
+  gets NULL); MapRegistersPerChannel BYTES_TO_PAGES(MaximumLength)+1
+  (NVNRM: 17). No map register is ever needed: every page a host can give
+  its device is its pinned pool below 4 GiB, so transfers map directly and
+  MapRegisterBase is NULL. AllocateCommonBuffer is
+  MmAllocateContiguousMemorySpecifyCache below 4 GiB, crossing no 4 GiB
+  multiple, served write-back (round 21 decision 2); IoMapTransfer returns
+  the physical address of CurrentVa with Length cut to the physically
+  contiguous bytes (memory outside the pool is a contained fault);
+  IoFlushAdapterBuffers TRUE; IoFreeMapRegisters nothing; GetDmaAlignment 1;
+  ReadDmaCounter 0 (a bus master has no system counter);
+  AllocateAdapterChannel runs ExecutionRoutine(DeviceObject, CurrentIrp,
+  NULL, Context) now (KeepObject holds the channel until
+  IoFreeAdapterChannel; a second request while held is the driver's own
+  and fails with STATUS_INSUFFICIENT_RESOURCES); GetScatterGatherList
+  builds the SCATTER_GATHER_LIST in host pool and calls
+  ExecutionRoutine(DeviceObject, CurrentIrp, List, Context);
+  PutScatterGatherList releases it. At most 4 adapters per host.
+* `ZwCreateKey`/`ZwSetValueKey` (ReactOS `ntapi.c`): keys and values stay
+  in the service-key view. An existing key opens (REG_OPENED_EXISTING_KEY);
+  one level is created below an existing parent (REG_CREATED_NEW_KEY;
+  missing parent STATUS_OBJECT_NAME_NOT_FOUND); values go to the package's
+  written-value store (the one NdisWriteConfiguration uses, key
+  `service/<path>`, persisted in `config.ndp` and carried across updates,
+  rounds 21/22) and are read back before the package's values by
+  ZwQueryValueKey, NdisReadConfiguration's service view and
+  RtlQueryRegistryValues. A key created without a value lives for the
+  host's lifetime; it persists with its first value. Strings are stored in
+  the system code page (a character it cannot represent is
+  STATUS_INVALID_PARAMETER, round 16 decision 1); REG_SZ/REG_MULTI_SZ gain
+  missing terminators. REG_OPTION_VOLATILE keys are kept like the others,
+  and the default (unnamed) value cannot be written (the store names every
+  value): no pack driver uses either.
+* `RtlQueryRegistryValues` (ReactOS `registry.c`) through the callback
+  loop: RTL_REGISTRY_ABSOLUTE, SERVICES and HANDLE; CONTROL, WINDOWS_NT,
+  DEVICEMAP and USER name keys outside the host's view
+  (STATUS_OBJECT_NAME_NOT_FOUND). DIRECT entries are written by the kernel
+  (UNICODE_STRING allocated when its Buffer is NULL, BUFFER_TOO_SMALL when
+  too short; values of 4 bytes or less copied; longer ones by the negative
+  length or the length/type/data header; REG_MULTI_SZ into successive
+  strings); SUBKEY/TOPKEY move the current key; defaults (DefaultType,
+  DefaultData, computed DefaultLength) and REQUIRED as ReactOS; QueryRoutine
+  entries are called in the driver's context once per value (name and data
+  in a pool block released when the routine returns), per REG_MULTI_SZ
+  string unless NOEXPAND, once with REG_NONE for NOVALUE, and for every
+  value of the key when the entry has no name. REG_EXPAND_SZ with '%' is
+  passed as REG_SZ unchanged (the kernel has no environment block, so every
+  variable is unknown and stays as written). RTL_QUERY_REGISTRY_DELETE
+  leaves the value (no pack driver sets it).
+
+**nvnetbus.sys's exports** (operations 175-194, 195).
+
+* `IoCreateDevice`/`IoDeleteDevice` (ReactOS `device.c`): one host-pool
+  block with the DEVICE_OBJECT (0xB8), its zeroed extension (8-byte
+  aligned) and the DEVOBJ_EXTENSION (Type 13, 0x2C); Flags
+  DO_DEVICE_INITIALIZING, DO_EXCLUSIVE, DO_DEVICE_HAS_NAME as asked;
+  StackSize 1; DeviceLock a signalled synchronization event; the device
+  heads its driver's DeviceObject list. The DRIVER_OBJECT must be one the
+  host made (`ndis_nt_driver_object`). The name enters no object namespace
+  (the host has none and no other driver could open it). Deletion is
+  deferred while ReferenceCount is not 0 and completes at the last
+  ObfDereferenceObject.
+* `IoAttachDeviceToDeviceStack`/`IoDetachDevice`/
+  `IoGetAttachedDeviceReference`: the source goes on top of the target's
+  stack (StackSize one more, AlignmentRequirement and SectorSize inherited,
+  AttachedTo recorded); a target being deleted returns NULL. ObfReference/
+  ObfDereferenceObject count DEVICE_OBJECT ReferenceCount for the host's
+  devices, the PCI PDO and NDIS's FDO.
+* IofCallDriver to a driver-created device calls its driver's
+  `MajorFunction[major](DeviceObject, Irp)` through the loop; its NTSTATUS
+  is IofCallDriver's result. A returning call is the innermost pending one:
+  a completion routine of the IRP before its dispatch routine. The PCI PDO
+  (ReactOS `drivers/bus/pci/pdo.c`) now also succeeds START, QUERY_REMOVE,
+  REMOVE, CANCEL_REMOVE, STOP, QUERY_STOP, CANCEL_STOP, SURPRISE_REMOVAL,
+  IRP_MJ_POWER SET_POWER and QUERY_POWER, and answers QUERY_CAPABILITIES
+  (Address device<<16|function, UINumber the slot, D1/D2 and WakeFromD0-D3
+  from the PCI power-management capability, S0 -> D0 and every other
+  system state -> D3).
+* `PoCallDriver` (a power IRP only), `PoStartNextPowerIrp` (power IRPs are
+  not queued per device in the host: nothing to do, as ReactOS),
+  `PoSetPowerState` (the previous state returned, as Microsoft documents;
+  ReactOS returns D0/S0 without recording), `PoRequestPowerIrp` (ReactOS
+  `power.c`): QUERY_POWER, SET_POWER or WAIT_WAKE (else
+  STATUS_INVALID_PARAMETER_2); an IRP of the top device's StackSize+2
+  locations with STATUS_NOT_SUPPORTED, the record location (DeviceObject,
+  MinorFunction, PowerState, Context, the top device) and the power
+  location, sent to the referenced top device; STATUS_PENDING. When the top
+  driver's location completes, CompletionFunction(DeviceObject,
+  MinorFunction, PowerState, Context, &IoStatus) runs (five arguments
+  through the loop), the IRP is freed and the top device dereferenced
+  (PopRequestPowerIrpCompletion), whether that happens inside the request
+  or later in the driver's IofCompleteRequest.
+* `IoRegisterDeviceInterface`/`IoSetDeviceInterfaceState` (ReactOS
+  `deviface.c`): a PDO (DO_BUS_ENUMERATED_DEVICE) or
+  STATUS_INVALID_DEVICE_REQUEST; the symbolic link name
+  `\??\PCI#VEN_v&DEV_d&SUBSYS_s&REV_r#3&ciuki&0&<devfn>#{guid}[\ref]` in
+  pool (the caller frees it); the state is kept for the PnP model.
+  `IoInvalidateDeviceRelations` records the relation type for it.
+* `MmProbeAndLockPages`/`MmUnlockPages` (ReactOS `mdlsup.c`): the PFN
+  array filled and MDL_PAGES_LOCKED set for pages of the host's pinned
+  pool; any other page raises on Windows (STATUS_ACCESS_VIOLATION into the
+  caller's `__try`) and is a contained fault here; locking twice or
+  unlocking an unlocked MDL is a contained fault (a bug check on Windows).
+* `swprintf`: the CRT formatter writes UTF-16 and reads a UTF-16 format;
+  `%s`/`%c` are wide and `%S`/`%C` narrow in the wide function, `%hs`/
+  `%ls`/`%ws` explicit (Microsoft's wide format rules).
+* `_except_handler3`: ExceptionContinueSearch. The host dispatches no
+  exception to a driver's handlers (a fault is contained), so a frame
+  handler only ever declines. The `fs:[0]` exception list nvnetbus.sys's
+  SEH prologues need is part of the multi-image kernel host (lane report,
+  Remaining).
+* `IoCancelIrp` (operation 195; slot 114 left empty) calls the driver's
+  cancel routine (ReactOS `irp.c`): under the cancel lock Irp->Cancel is
+  set and CancelRoutine exchanged with NULL; with a routine, CancelIrql
+  records the IRQL and CancelRoutine(current location's DeviceObject, Irp)
+  runs with the lock held, which it must release with
+  IoReleaseCancelSpinLock (still held on return, or an IRP already
+  completed, is a contained fault); TRUE; without one, FALSE.
+
+Correction of round 21: IoBuildSynchronousFsdRequest reused a `built[]`
+slot without clearing it, so a slot released by IoFreeIrp kept "allocated"
+and the I/O manager never freed the new IRP; the record is now written
+whole.
+
+Veneer area after the round: the NT table has 198 slots (176 functions;
+the second slots of memcpy, memmove and RtlCompareMemory; slots 3, 101 and
+114, which IofCompleteRequest, IofCallDriver and IoCancelIrp left for their
+loops; eight loops of three slots), KeTickCount and IoFileObjectType; NT
+veneers end at byte 6,656 and the 130 NDIS slots at 10,816 of the
+12,288-byte area (46 slots remain).
+
+Census (`originals_load_test.c`): 104 of the pack's 118 NDIS images load
+structurally (94 before): the ten `nvefd2k`/`nvefdxp.sys` copies with
+`NVSNPU.SYS` and `NVNRM.SYS` in their hosts (15 hosts with every export
+driver loaded), and all five `nvnetbus.sys` copies (no NDIS import, counted
+apart) with the same export drivers. Loader facts only; no original
+DllInitialize, DriverEntry, interrupt service routine, DMA transfer or
+completion routine ran on QEMU or hardware.

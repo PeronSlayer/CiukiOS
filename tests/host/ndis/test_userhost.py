@@ -270,6 +270,7 @@ class UserHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS i386 NT veneers', result.stdout)
         self.assertIn('PASS i386 round 22 natives', result.stdout)
+        self.assertIn('PASS i386 round 23 callback loops', result.stdout)
         print(result.stdout.strip())
 
 if __name__ == '__main__': unittest.main()

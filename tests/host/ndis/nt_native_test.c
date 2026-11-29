@@ -68,6 +68,25 @@ static uint32_t __attribute__((stdcall)) completion(void *device,void *irp,void 
     completion_seen[2]=(uint32_t)(uintptr_t)context;completions++;return completion_result;
 }
 static void __attribute__((stdcall)) driver_free(void *p) { freed[freed_count++%8]=(uint32_t)(uintptr_t)p; }
+/* Round 23: a 6-argument QueryRoutine and a 4-argument ExecutionRoutine,
+ * reached through jumps placed in the driver image (the loop calls only
+ * routines inside the host's executable image). */
+static unsigned query_calls,execution_calls;static uint32_t query_seen[6],execution_seen[4];
+static uint32_t __attribute__((stdcall)) query_routine(void *name,uint32_t type,void *data,uint32_t length,void *context,void *entry)
+{
+    query_seen[0]=(uint32_t)(uintptr_t)name;query_seen[1]=type;query_seen[2]=(uint32_t)(uintptr_t)data;query_seen[3]=length;
+    query_seen[4]=(uint32_t)(uintptr_t)context;query_seen[5]=(uint32_t)(uintptr_t)entry;query_calls++;return 0;
+}
+static void __attribute__((stdcall)) execution_routine(void *device,void *irp,void *list,void *context)
+{
+    execution_seen[0]=(uint32_t)(uintptr_t)device;execution_seen[1]=(uint32_t)(uintptr_t)irp;
+    execution_seen[2]=(uint32_t)(uintptr_t)list;execution_seen[3]=(uint32_t)(uintptr_t)context;execution_calls++;
+}
+static uint32_t image_jump(uint8_t *text,uint32_t offset,void *target)
+{
+    uint32_t at=0x100000+offset;text[offset]=0xe9;
+    uint32_t rel=(uint32_t)(uintptr_t)target-(at+5);memcpy(text+offset+1,&rel,4);return at;
+}
 int main(void)
 {
     harness_service=service;assert(!harness_init());
@@ -84,14 +103,16 @@ int main(void)
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
     uint32_t base=(uint32_t)(uintptr_t)page,tick=base+8192;
-    assert(ndis_nt_veneers(page,8192,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==144);
-    assert(!strcmp(veneers[143].symbol->name,"IoFileObjectType") && veneers[143].address==tick+16); /* round 21 */
+    assert(ndis_nt_veneers(page,8192,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==178);
+    assert(!strcmp(veneers[177].symbol->name,"IoFileObjectType") && veneers[177].address==tick+16); /* round 21 */
     unsigned patched=0;
     for(unsigned i=0;i+1<8192;i++) if(page[i]==0xcd && page[i+1]==0x80) { page[i]=0x0f;page[i+1]=0x0b;patched++; }
-    /* 125 trap veneers (round 22: fourteen more; IofCallDriver and
-     * IofCompleteRequest became loops), the lookaside delete loop and the
-     * two IRP completion loops. */
-    assert(patched==128);
+    /* 152 trap veneers (round 23: twenty-eight more, IoCancelIrp's moved to
+     * its loop), the lookaside delete loop and eight callback loops
+     * (IofCallDriver, IofCompleteRequest, AllocateAdapterChannel,
+     * GetScatterGatherList, RtlQueryRegistryValues, PoCallDriver,
+     * PoRequestPowerIrp, IoCancelIrp). */
+    assert(patched==161);
     services=(struct ndis_nt_services){.runtime=&r,.veneer_base=base};
 
     /* MSVC 64-bit shift helpers against C semantics, counts 0-80. */
@@ -188,7 +209,7 @@ int main(void)
     int context;
     for(unsigned more=0;more<2;more++) {
         uint8_t *irp=build(0x1b,pdo,0,0,0,event,iosb);assert(irp && irp[0x23]==2);
-        uint8_t *next=irp+0x70;next[1]=0x09;next[3]=0x40;            /* an unknown minor keeps STATUS_SUCCESS */
+        uint8_t *next=irp+0x70;next[1]=0x18;next[3]=0x40;            /* a minor the PDO leaves keeps STATUS_SUCCESS */
         *(uint32_t *)(next+0x1c)=(uint32_t)(uintptr_t)completion;*(uint32_t *)(next+0x20)=(uint32_t)(uintptr_t)&context;
         iosb[0]=iosb[1]=0xffffffffu;completions=0;completion_result=more?0xc0000016u:0;
         assert(call_driver(pdo,irp)==0 && completions==1 && completion_seen[0]==0 &&
@@ -199,8 +220,58 @@ int main(void)
         }
         assert(!ndis_nt_allocation_at(&r,(uint32_t)(uintptr_t)irp) && iosb[0]==0 && iosb[1]==0);
     }
+    /* Round 23: a completion routine called by an IofCompleteRequest walk
+     * (the loop's word 2 names the IRP; the second register is the boost). */
+    {
+        uint8_t *(__attribute__((stdcall)) *allocate_irp)(uint32_t,uint32_t)=veneer("IoAllocateIrp");
+        void (__attribute__((stdcall)) *free_irp)(void *)=veneer("IoFreeIrp");
+        uint8_t *irp=allocate_irp(1,0);assert(irp && irp[0x22]==1 && irp[0x23]==2);
+        irp[0x23]=1;*(uint32_t *)(irp+0x60)=(uint32_t)(uintptr_t)(irp+0x70);   /* IoSetNextIrpStackLocation */
+        uint8_t *own=irp+0x70;own[3]=0xe0;*(uint32_t *)(own+0x1c)=(uint32_t)(uintptr_t)completion;
+        *(uint32_t *)(own+0x20)=(uint32_t)(uintptr_t)&context;completions=0;completion_result=0;
+        complete_request(irp,2);
+        assert(completions==1 && completion_seen[0]==0 && completion_seen[1]==(uint32_t)(uintptr_t)irp && irp[0x23]==3);
+        free_irp(irp);
+    }
+    /* Round 23: the stdcall callback loops executed: RtlQueryRegistryValues
+     * (a DIRECT default, then a NOVALUE QueryRoutine call with six arguments)
+     * and GetScatterGatherList (an ExecutionRoutine with four). */
+    {
+        uint8_t *text=harness_map(0x100000,4096,1);assert(text);
+        uint32_t query_at=image_jump(text,0x10,(void *)query_routine),execution_at=image_jump(text,0x20,(void *)execution_routine);
+        services.key[0].value=5;services.key[0].live=true;services.key[0].path[0]=0;
+        static const uint16_t name[]={'X',0};uint32_t direct=0,fallback=0x4242;
+        uint32_t table[3][7]={{0,0x20,(uint32_t)(uintptr_t)name,(uint32_t)(uintptr_t)&direct,4,(uint32_t)(uintptr_t)&fallback,4},
+                              {query_at,0x08,0,0x6666,0,0,0},{0,0,0,0,0,0,0}};
+        uint32_t (__attribute__((stdcall)) *query)(uint32_t,uint32_t,void *,void *,void *)=veneer("RtlQueryRegistryValues");
+        assert(query(0x40000000u,5,table,(void *)0x1234,0)==0 && direct==0x4242 && query_calls==1 &&
+               !query_seen[0] && !query_seen[1] && !query_seen[2] && !query_seen[3] && query_seen[4]==0x1234 && query_seen[5]==0x6666);
+        uint8_t description[40]={0};description[4]=1;description[5]=1;description[8]=1;description[20]=5;description[34]=1;
+        uint32_t registers=0;
+        uint32_t *(__attribute__((stdcall)) *get_adapter)(uint32_t,void *,uint32_t *)=veneer("IoGetDmaAdapter");
+        uint32_t *adapter=get_adapter(pdo,description,&registers);assert(adapter && registers==17);
+        const uint32_t *operations=(const uint32_t *)(uintptr_t)adapter[1];
+        uint32_t (__attribute__((stdcall)) *get_list)(void *,uint32_t,void *,void *,uint32_t,uint32_t,void *,uint32_t)=
+            (void *)(uintptr_t)operations[11];
+        void (__attribute__((stdcall)) *put_list)(void *,void *,uint32_t)=(void *)(uintptr_t)operations[12];
+        void (__attribute__((stdcall)) *put_adapter)(void *)=(void *)(uintptr_t)operations[1];
+        uint8_t *data=(uint8_t *)(uintptr_t)ndis_nt_pool(&r,0,3000,4);assert(data);
+        assert(get_list(adapter,pdo,0,data+8,3000,execution_at,(void *)0x5678,1)==0 && execution_calls==1 &&
+               execution_seen[0]==pdo && !execution_seen[1] && execution_seen[3]==0x5678);
+        const uint32_t *list=(const uint32_t *)(uintptr_t)execution_seen[2];uint32_t physical;
+        assert(list[0]==1 && list[4]==3000 && ndis_nt_pool_physical(&r,(uint32_t)(uintptr_t)(data+8),3000,&physical,NULL) && list[2]==physical);
+        put_list(adapter,(void *)list,1);put_adapter(adapter);
+        assert(!ndis_nt_allocation_at(&r,(uint32_t)(uintptr_t)adapter));
+        /* _except_handler3 declines (ExceptionContinueSearch); swprintf writes UTF-16. */
+        uint32_t (*except3)(void *,void *,void *,void *)=veneer("_except_handler3");assert(except3(0,0,0,0)==1);
+        int (*wsprint)(uint16_t *,const uint16_t *,...)=veneer("swprintf");
+        static const uint16_t format[]={'%','s','-','%','0','4','x',0},abc[]={'a','b','c',0};uint16_t out[16];
+        assert(wsprint(out,format,abc,0x1f)==8 && out[0]=='a' && out[3]=='-' && out[4]=='0' && out[7]=='f' && !out[8]);
+    }
     __asm__ volatile("pushf; pop %0" : "=r"(df));assert(!(df&0x400));
     assert(ndis_host_live(&h) && harness_traps>0);
+    printf("PASS i386 round 23 callback loops (IofCompleteRequest calling a completion routine; RtlQueryRegistryValues with a "
+           "DIRECT default and a six-argument QueryRoutine; GetScatterGatherList with a four-argument ExecutionRoutine)\n");
     printf("PASS i386 round 22 natives (isdigit, memmove, RtlCompareMemory, InterlockedIncrement/Decrement/CompareExchange, KeQueryInterruptTime) and the IRP "
            "completion loop (a completion routine called by IofCallDriver, more processing, IofCompleteRequest)\n");
     printf("PASS i386 NT veneers: shift helpers (486 cases), memcpy/memset/strlen, fastcall XCHG/ADD-ADC, stdcall 64-bit "

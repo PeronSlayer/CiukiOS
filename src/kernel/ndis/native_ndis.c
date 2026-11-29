@@ -154,6 +154,10 @@ static int config_next(void *ctx,unsigned index,struct ndis_config_entry *e)
     if(!config_value(ctx,index,&v)) return 0;
     *e=(struct ndis_config_entry){v.key,v.name,v.type,v.bytes,v.data};return 1;
 }
+uint32_t ndis_native_config_write(void *ctx,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                                  int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
+{ return config_write(ctx,key,name,type,bytes,fill,fill_context); }
+int ndis_native_config_value(void *ctx,unsigned index,struct ndp_value_view *out) { return config_value(ctx,index,out); }
 int ndis_native_config_record(struct ndis_native *n,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
 { return n && ndis_config_encode(out,cap,n->config_sequence,seal,config_next,n,bytes); }
 struct config_restore { struct ndis_native *n;const uint8_t *data; };

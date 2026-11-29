@@ -76,7 +76,7 @@ static struct ndis_flag_table module_flags[NDIS_HOST_MODULES];
 static struct ndis_flag_workspace module_workspace[NDIS_HOST_MODULES];
 static struct { char folder[4096]; uint8_t *file[NDIS_HOST_MODULES]; uint32_t bytes[NDIS_HOST_MODULES];
                 char name[NDIS_HOST_MODULES][NDIS_MODULE_NAME]; unsigned count; } fetched;
-static unsigned modules_loaded,module_hosts;
+static unsigned modules_loaded,module_hosts,bus_seen,bus_loaded;
 static char module_refusal[200];
 static int fetch(void *ctx,const char *module,const void **file,uint32_t *bytes)
 {
@@ -124,9 +124,11 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     FILE *f=fopen(path,"rb");if(!f) { skipped++;return 0; }
     uint8_t *bytes=malloc((size_t)st->st_size);
     size_t n=bytes?fread(bytes,1,(size_t)st->st_size,f):0;fclose(f);
-    if(!bytes || n!=(size_t)st->st_size || !imports_ndis(bytes,n)) { free(bytes);return 0; }
-    ndis_files++;
     const char *leaf=strrchr(path,'/');leaf=leaf?leaf+1:path;
+    /* Round 23: NVIDIA's bus driver (no NDIS import) loads too, with its export drivers. */
+    int bus=!strcasecmp(leaf,"nvnetbus.sys");
+    if(!bytes || n!=(size_t)st->st_size || (!bus && !imports_ndis(bytes,n))) { free(bytes);return 0; }
+    if(bus) bus_seen++;else ndis_files++;
     int yukon=!strcasecmp(leaf,"yk51x86.sys");yukon_seen+=yukon;
     int realtek=!strcasecmp(leaf,"Rtnic.sys") || !strcasecmp(leaf,"Rtlnic.sys") || !strcasecmp(leaf,"Rtlnicxp.sys");realtek_seen+=realtek;
     int unlocked=0;for(unsigned i=0;i<sizeof(round20)/sizeof(round20[0]);i++) unlocked|=!strcasecmp(leaf,round20[i]);
@@ -164,7 +166,11 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     }
     p.modules=&set;refused_import[0]=0;
     if(plan.count && modules_ok) module_hosts++;
-    if(modules_ok && ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
+    if(bus) {
+        if(modules_ok && ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) { bus_loaded++;assert(ntimage_unload(&d)); }
+        else fprintf(log_file,"nvnetbus.sys refused: %s%s%s (%s)\n",module_refusal[0]?module_refusal:d.error.reason?d.error.reason:"load-refused",
+                     refused_import[0]?": ":"",refused_import,path);
+    } else if(modules_ok && ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
         if(loaded<LOADED_LINES) { const char *rel=strstr(path,"third_party/");rel=rel?rel:path;
             const char *pack_rel=strchr(rel,')');snprintf(loaded_names[loaded],sizeof(loaded_names[0]),"%.159s",pack_rel?pack_rel+2:rel); }
         loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;round20_loaded+=(unsigned)unlocked;round21_loaded+=(unsigned)data21;
@@ -213,6 +219,14 @@ int main(int argc,char **argv)
     printf("round 22 export drivers: %u export-driver loads (NVIDIA NVSNPU.SYS before NVNRM.SYS); %u hosts with every export driver loaded\n",
            modules_loaded,module_hosts);
     assert(modules_loaded>=10);   /* NVSNPU.SYS in each of the ten NVIDIA hosts */
+    /* fx-ndis round 23: NVNRM.SYS's exports (interrupt object, DMA adapter,
+     * service-key writes, RtlQueryRegistryValues): NVSNPU.SYS and NVNRM.SYS
+     * load in every NVIDIA host and the ten nvefd copies load after them. */
+    printf("round 23 NVIDIA nForce: %u hosts with NVSNPU.SYS and NVNRM.SYS loaded; %u NDIS images loaded in all\n",module_hosts,loaded);
+    assert(modules_loaded>=20 && module_hosts>=10 && loaded>=104);
+    printf("round 23 nvnetbus.sys (the nForce bus driver, with NVNRM.SYS and NVSNPU.SYS): %u of %u loaded\n",bus_loaded,bus_seen);
+    fprintf(log_file,"nvnetbus.sys: %u of %u loaded\n",bus_loaded,bus_seen);
+    assert(bus_seen>=5 && bus_loaded==bus_seen);
     printf("PASS original miniports structural load\n");
     return 0;
 }

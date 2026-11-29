@@ -28,11 +28,13 @@ static uint64_t call(const char *name,const uint32_t *args,unsigned count)
 {
     for(unsigned i=0;i<veneer_count;i++) if(!strcmp(veneers[i].symbol->name,name)) {
         uint32_t offset=veneers[i].address-0x500000;
-        /* Round 22: the IRP completion loops (IofCallDriver, IofCompleteRequest)
-         * pass their phase first and carry the operation at byte 22. */
-        if(veneer_page[offset]==0x53 && veneer_page[offset+1]==0x83 && veneer_page[offset+21]==0xbb) {
-            uint32_t phase=veneer_page[offset+7];memcpy(memory+0x6000,&phase,4);memcpy(memory+0x6004,args,count*4);
-            return ndis_nt_service(&services,pe_u32(veneer_page+offset+22),0x206000);
+        /* Round 23: the callback loops (IofCallDriver, IofCompleteRequest and
+         * the stdcall loops) pass their phase first and carry the operation at
+         * byte 23; a stdcall loop's own arguments lie at frame+56. */
+        if(veneer_page[offset]==0x53 && veneer_page[offset+1]==0x55 && veneer_page[offset+22]==0xbb) {
+            uint32_t phase=veneer_page[offset+8];memset(memory+0x6000,0,56+count*4);memcpy(memory+0x6000,&phase,4);
+            memcpy(memory+(veneer_page[offset+71]==0xc2?0x6000+56:0x6004),args,count*4);
+            return ndis_nt_service(&services,pe_u32(veneer_page+offset+23),0x206000);
         }
         memcpy(memory+0x6000,args,count*4);
         /* mov ebx,imm32 (trap veneers) or push imm8 (the native lookaside delete loop). */
@@ -157,11 +159,13 @@ static void equality_tests(void)
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    /* Round 22: 142 functions (native bodies spanning two or three slots), KeTickCount and IoFileObjectType. */
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x502000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==144);
+    /* Round 23: 176 functions (native bodies spanning two or three slots), KeTickCount and IoFileObjectType. */
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x502000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==178);
     static const char *const natives[]={"_allshl","_allshr","_aullshr","memcpy","memset","strlen","InterlockedExchange",
         "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList","isdigit","memmove","RtlCompareMemory",
-        "InterlockedIncrement","InterlockedDecrement","IofCallDriver","IofCompleteRequest","InterlockedCompareExchange"};
+        "InterlockedIncrement","InterlockedDecrement","IofCallDriver","IofCompleteRequest","InterlockedCompareExchange",
+        "CiukiAllocateAdapterChannel","CiukiGetScatterGatherList","RtlQueryRegistryValues","PoCallDriver","PoRequestPowerIrp",
+        "_except_handler3","IoCancelIrp"};
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
         bool native=false;for(unsigned k=0;k<sizeof(natives)/sizeof(natives[0]);k++) native|=!strcmp(natives[k],veneers[i].symbol->name);

@@ -5,11 +5,12 @@
 #include <ciuki/abi.h>
 struct ndis_user_export;
 struct ndp_manifest;
-/* 151 slots (142 functions; the second slots of memcpy, memmove and
- * RtlCompareMemory; slots 3 and 101, which IofCompleteRequest and
- * IofCallDriver left for their completion loops, each of three slots),
- * KeTickCount and IoFileObjectType (fx-ndis round 22). */
-#define NDIS_NT_EXPORTS 153u
+struct ndp_value_view;
+/* 198 slots (176 functions; the second slots of memcpy, memmove and
+ * RtlCompareMemory; slots 3, 101 and 114, which IofCompleteRequest,
+ * IofCallDriver and IoCancelIrp left for their loops; eight callback loops
+ * of three slots each), KeTickCount and IoFileObjectType (round 23). */
+#define NDIS_NT_EXPORTS 200u
 /* DbgPrint: one bounded log line per call, at most this many per host. */
 #define NDIS_NT_DEBUG_TEXT 160u
 #define NDIS_NT_DEBUG_LINES 64u
@@ -56,6 +57,22 @@ uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *,uint32_t level,
 #define NDIS_NT_VIEW_BASE 0xb0000000u /* above BAR views, below the kernel */
 #define NDIS_NT_VIEW_SPACE (64u*1024u*1024u)
 enum ndis_nt_view_kind { NDIS_NT_VIEW_NONE=0, NDIS_NT_VIEW_FIRMWARE=1, NDIS_NT_VIEW_POOL=2, NDIS_NT_VIEW_BAR=3 };
+/* fx-ndis round 23: DMA adapters (IoGetDmaAdapter), scatter/gather lists
+ * and keys ZwCreateKey created that hold no value yet. */
+#define NDIS_NT_DMA_ADAPTERS 4u
+#define NDIS_NT_CREATED_KEYS 8u
+#define NDIS_NT_QUERIES 2u
+/* nvnetbus.sys (round 23): driver and device objects, device interfaces. */
+#define NDIS_NT_DRIVERS 4u
+#define NDIS_NT_DEVICES 8u
+#define NDIS_NT_INTERFACES 4u
+#define NDIS_NT_DRIVER_OBJECT 0xa8u
+#define NDIS_NT_DEVOBJ_EXTENSION 0x2cu
+/* KINTERRUPT (x86, NT 5: ReactOS sdk/include/ndk/ketypes.h with
+ * DISPATCH_LENGTH 106) and the DMA records. */
+#define NDIS_NT_KINTERRUPT 0x1e4u
+#define NDIS_NT_DMA_ADAPTER 16u
+#define NDIS_NT_DMA_OPERATIONS 0x34u
 struct ndis_nt_services {
     struct ndis_nt_runtime *runtime;
     void *context;
@@ -93,7 +110,11 @@ struct ndis_nt_services {
     /* Round 21: IoAllocateIrp IRPs (allocated: the driver frees them) and
      * IoBuildDeviceIoControlRequest's (the system buffer and output MDL the
      * I/O manager releases at completion). */
-    struct { uint32_t address,event,iosb,system,system_bytes,mdl;bool live,allocated,input; } built[NDIS_NT_OBJECTS];
+    /* Round 23: power, a PoRequestPowerIrp IRP: its CompletionFunction, the
+     * record of its location n+1 (DeviceObject, MinorFunction, PowerState,
+     * Context), the top device referenced, the location of the top driver. */
+    struct { uint32_t address,event,iosb,system,system_bytes,mdl;bool live,allocated,input;
+             uint32_t power_routine,power_top;uint8_t power_location;bool power; } built[NDIS_NT_OBJECTS];
     /* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey serve the installed
      * package's service view (HKLM\System\CurrentControlSet\Services\
      * <service>, the "service/" values; docs/design/ndis-miniport-host-
@@ -119,8 +140,59 @@ struct ndis_nt_services {
      * driver completion routine (nested walks are other IRPs): the IRP, the
      * status IofCallDriver returns, the CurrentLocation the walk resumes at
      * and the error code it carries. */
-    struct { uint32_t irp,status,error;uint8_t location;bool live,call; } completing[NDIS_NT_COMPLETING];
+    struct { uint32_t irp,status,error;uint8_t location;bool live,call,power_call,request; } completing[NDIS_NT_COMPLETING];
+    /* fx-ndis round 23. connect: bind (install) or release the host's
+     * interrupt line to a KSERVICE_ROUTINE: Routine(Interrupt, Context) at
+     * DIRQL, its BOOLEAN result the recognition; nonzero on success (absent:
+     * IoConnectInterrupt fails). irq_line: the adapter's line (the HAL
+     * translates it to vector 0x30+line at IRQL 27-line). */
+    int (*connect)(void *,bool install,uint32_t routine,uint32_t context,uint32_t object);
+    uint8_t irq_line;
+    struct { uint32_t address;bool live; } interrupt;
+    /* DMA adapters: the DMA_ADAPTER record, map registers per channel, the
+     * device description's Master/ScatterGather, an adapter channel held by
+     * an ExecutionRoutine that returned KeepObject. One DMA_OPERATIONS table
+     * per host (host pool). Scatter/gather lists in pool. */
+    struct ndis_nt_dma { uint32_t address,map_registers;bool live,master,scatter,channel; } dma[NDIS_NT_DMA_ADAPTERS];
+    uint32_t dma_operations;
+    struct { uint32_t address,adapter;bool live; } sg[NDIS_NT_OBJECTS];
+    /* AllocateAdapterChannel (kind 1) / GetScatterGatherList (kind 2) calls
+     * into the driver's ExecutionRoutine in progress (loop identity 1 + index). */
+    struct ndis_nt_dma_call { uint32_t adapter,list;uint8_t kind;bool live; } dma_call[NDIS_NT_COMPLETING];
+    /* RtlQueryRegistryValues in progress (nesting: a QueryRoutine may query
+     * again): top and current key paths, the table and its position (entry,
+     * enumerated value, REG_MULTI_SZ unit, DIRECT EntryContext), the pool
+     * block of a routine call (loop identity 1 + index). */
+    struct { char top[128],current[128];uint32_t table,entry,context,value,piece,scratch,direct;
+             bool live,call,started,enumerate,novalue; } query[NDIS_NT_QUERIES];
+    /* ZwCreateKey/ZwSetValueKey: the package's written-value store (the one
+     * NdisWriteConfiguration uses; keys "service/<path>"), and keys created
+     * this host lifetime that hold no value yet (path below the service key). */
+    uint32_t (*config_write)(void *,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                             int (*fill)(void *,uint8_t *,uint32_t),void *fill_context);
+    int (*config_value)(void *,unsigned index,struct ndp_value_view *out);
+    struct { char path[128];bool live; } created[NDIS_NT_CREATED_KEYS];
+    /* nvnetbus.sys: the DRIVER_OBJECTs the host made for its images
+     * (ndis_nt_driver_object), the DEVICE_OBJECTs drivers created (host pool:
+     * object, extension, DEVOBJ_EXTENSION), their power states
+     * (PoSetPowerState: [0] system, [1] device), device interfaces, the
+     * IoInvalidateDeviceRelations requests the PnP model owes (bit per
+     * DEVICE_RELATION_TYPE; invalidate, optional, is told at once), and the
+     * IRPs whose dispatch routine runs (request: a PoRequestPowerIrp, which
+     * returns STATUS_PENDING). */
+    uint32_t driver[NDIS_NT_DRIVERS];
+    struct ndis_nt_device { uint32_t address,driver;uint32_t power[2];bool live,delete_pending; } device[NDIS_NT_DEVICES];
+    uint32_t pdo_power[2];
+    struct { uint32_t pdo,link;uint8_t guid[16];bool live,enabled; } interface[NDIS_NT_INTERFACES];
+    uint32_t relations;
+    void (*invalidate)(void *,uint32_t device,uint32_t type);
+    struct { uint32_t irp;bool live,request; } dispatching[NDIS_NT_COMPLETING];
+    /* IoCancelIrp calls in progress (the driver's cancel routine runs). */
+    struct { uint32_t irp;bool live; } cancel_call[NDIS_NT_COMPLETING];
 };
+/* Round 23: a DRIVER_OBJECT the host made (pool) joins the host's drivers:
+ * its devices may be created, attached and called. 0 when full or invalid. */
+int ndis_nt_driver_object(struct ndis_nt_services *,uint32_t address);
 /* WDM layouts (x86) the round 20 IRP model uses. */
 #define NDIS_NT_DEVICE_OBJECT 0xb8u
 #define NDIS_NT_IRP 0x70u
