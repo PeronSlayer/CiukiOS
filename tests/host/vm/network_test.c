@@ -28,7 +28,7 @@ int dpmi_v86_return(struct dosvm *v,struct v86_frame *f)
     *f=suspended_pm; v->frame_pm=true; v->dpmi.depth--; v->monitor.vif=true; return 0;
 }
 static int physical_send(struct netif *d,const uint8_t *p,unsigned bytes)
-{ CHECK(d==&devices[0] && bytes>=60); wire_count++; memcpy(wire_copy,p,bytes); return 0; }
+{ CHECK(d==devices[0] && bytes>=60); wire_count++; memcpy(wire_copy,p,bytes); return 0; }
 static const struct netif_driver physical_driver={.transmit=physical_send};
 void kpreempt_point(void) { preemptions++; }
 bool dosvm_range(const struct dosvm *v,uint32_t at,unsigned n,bool write)
@@ -37,6 +37,11 @@ int dosvm_read(struct dosvm *v,uint32_t at,void *out,unsigned n)
 { if(!dosvm_range(v,at,n,false)) return -EFAULT; memcpy(out,low[v->info.key.id-1]+at,n); return 0; }
 int dosvm_write(struct dosvm *v,uint32_t at,const void *data,unsigned n)
 { if(!dosvm_range(v,at,n,true)) return -EFAULT; memcpy(low[v->info.key.id-1]+at,data,n); return 0; }
+/* fx-kfix-r7 seam: no write-protected system ranges are armed in this
+ * fixture, so every VMM-served write is an application buffer (true), as
+ * dosvm_protect.inc answers for an unarmed VM. */
+bool dosvm_user_buffer(struct dosvm *v,uint32_t linear,uint32_t bytes)
+{ (void)v; (void)linear; (void)bytes; return true; }
 struct dosvm *dosvm_lookup(struct dosvm_key key)
 {
     if(!key.id || key.id>2) return 0;
@@ -70,7 +75,8 @@ static void command(struct dosvm *v,struct v86_frame *f,unsigned fn,unsigned at)
 int main(void)
 {
     uint8_t id[16]={42}; static struct bridge_pool pool; struct net_bridge_port port={0};
-    struct netif *d=&devices[0]; d->generation=77; d->ready=d->running=true; d->link=NET_LINK_UP;
+    reset_netifs(); /* fx-bootmap: net.c holds NIC records by pointer */
+    struct netif *d=devices[0]; d->generation=77; d->ready=d->running=true; d->link=NET_LINK_UP;
     d->driver=&physical_driver;
     kmutex_init(&registration_mutex); CHECK(!net_bridge_port_open(&port,&pool,d,1,id,0,0,mode));
     for(unsigned i=0;i<3;i++) {
@@ -89,7 +95,7 @@ int main(void)
     CHECK(dosvm_network_bind_port(0)==-16);
     CHECK(!dosvm_network_attach(&guest[1],&port));
     CHECK(dosvm_network_attach(&guest[2],&port)==-ENOSPC);
-    struct dosvm_network *n=network(v); CHECK(n && !memcmp(P2V(v->frames[0xf1])+0xc00,"\xcd\x7a\xcb",3));
+    struct dosvm_network *n=network(v); CHECK(n && !memcmp((uint8_t *)P2V(v->frames[0xf1])+(DOSVM_IPX_ENTRY&4095),"\xcd\x7a\xcb",3)); /* ROM stub at the published entry */
     f.tf.eax=0x7a00; CHECK(!dosvm_network_interrupt(v,&f,0x2f));
     CHECK((f.tf.eax&255)==255 && f.es==0xf000 && f.tf.edi==DOSVM_IPX_ENTRY);
     struct dos_file current={.selected=0x1234}; v->files=&current;

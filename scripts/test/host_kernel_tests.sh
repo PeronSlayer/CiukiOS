@@ -1442,6 +1442,10 @@ bash "$root/tests/host/usb/ehci_run.sh"
 
 # F6: production ownership/queues and three register-level NIC models.
 bash "$root/tests/host/net/run.sh"
+# fx-dukeirq r2: DOS VM side of F6 (bridge, NE2000 and its level IRQ line,
+# IPX, tap, ports, NETID, virtual IRQ, MSCDEX, lifecycle, process exit).
+# Not run here before, it went stale after fx-bootmap and fx-folderids.
+bash "$root/tests/host/vm/run.sh"
 python3 "$root/tests/host/lwip/workspace_run.py"
 python3 "$root/tests/host/lwip/run.py" --case fx-bootmap
 python3 "$root/tests/host/lwip/fd_run.py" --frame

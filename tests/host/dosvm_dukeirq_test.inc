@@ -476,6 +476,132 @@ static void dukeirq_timer(void)
     }
     puts("fx-dukeirq PIT IRQ0: eight periods in service coalesce into one request after EOI and IRET, six paths PASS");
 }
+/* ---- Round 2: floppy IRQ 6 is the 82077AA INT pin, a level ----
+ * INT rises after a reset (polling), at the end of RECALIBRATE/SEEK and on
+ * entering a result phase; SENSE INTERRUPT STATUS, the first result byte
+ * and a reset clear it; DMAGATE low tristates it (82077AA data sheet
+ * 290166-007, pp. 4, 8, 9, 31, 41; NEC uPD765 data sheet, PDF p. 11).
+ * Before round 2 IRQ 6 was a pulse latched until INTA: each of these
+ * withdrawals fails on the old code. */
+static void dukeirq_fdc_sense(struct dosvm *v, uint8_t st0_mask, uint8_t st0)
+{
+    device_out(v, 0x3F5, 0x08);
+    CHECK((device_in(v, 0x3F4) & 0xC0) == 0xC0);
+    CHECK((device_in(v, 0x3F5) & st0_mask) == st0);
+    (void)device_in(v, 0x3F5);
+    CHECK(device_in(v, 0x3F4) == 0x80);
+}
+static void dukeirq_floppy(void)
+{
+    for (unsigned mode = 0; mode < 6; mode++) {
+        struct dosvm *v = dospic_vm(mode);   /* FDC without media: drive 0 absent */
+        if (mode == 1 || mode == 2) v->dpmi.vec[14] = (struct dpmi_vec){.sel=v->dpmi.vec[8].sel, .off=0x780};
+        v->started = true; v->ticks = g_ticks;
+        uint16_t ivt[2] = {0, IRET_SEG};
+        CHECK(!dosvm_write(v, 14 * 4, ivt, sizeof(ivt)));
+        device_out(v, 0x21, 0x3F);            /* IRQ 6 and 7 */
+        op1(v, 0xFA);
+        /* Reset: the polling interrupt, cleared by the first SENSE. */
+        device_out(v, 0x3F2, 0x08); CHECK(!(v->monitor.pic[0].irr & 0x40));
+        device_out(v, 0x3F2, 0x0C);
+        CHECK(v->monitor.pic[0].irr & 0x40);
+        dukeirq_fdc_sense(v, 0xFF, 0xC0);
+        if (v->monitor.pic[0].irr & 0x40) fprintf(stderr, "fx-dukeirq fdc mode=%u: IRR6 survives SENSE INTERRUPT STATUS\n", mode);
+        CHECK(!(v->monitor.pic[0].irr & 0x40));
+        for (unsigned i = 1; i < 4; i++) dukeirq_fdc_sense(v, 0xFF, 0xC0 | i);
+        CHECK(!(v->monitor.pic[0].irr & 0x40));
+        /* RECALIBRATE end, then DMAGATE low tristates INT: withdrawn; high again: a new edge. */
+        device_out(v, 0x3F5, 0x07); device_out(v, 0x3F5, 0x00);
+        CHECK(v->monitor.pic[0].irr & 0x40);
+        device_out(v, 0x3F2, 0x04);
+        if (v->monitor.pic[0].irr & 0x40) fprintf(stderr, "fx-dukeirq fdc mode=%u: IRR6 survives DMAGATE=0\n", mode);
+        CHECK(!(v->monitor.pic[0].irr & 0x40));
+        device_out(v, 0x3F2, 0x0C);
+        CHECK(v->monitor.pic[0].irr & 0x40);
+        /* A reset while it is pending withdraws it; leaving reset polls again. */
+        device_out(v, 0x3F2, 0x08);
+        if (v->monitor.pic[0].irr & 0x40) fprintf(stderr, "fx-dukeirq fdc mode=%u: IRR6 survives the DOR reset\n", mode);
+        CHECK(!(v->monitor.pic[0].irr & 0x40));
+        device_out(v, 0x3F2, 0x0C); CHECK(v->monitor.pic[0].irr & 0x40);
+        for (unsigned i = 0; i < 4; i++) dukeirq_fdc_sense(v, 0xFF, 0xC0 | i);
+        /* READ ID: the result phase raises INT, the first result byte clears it. */
+        device_out(v, 0x3F5, 0x4A); device_out(v, 0x3F5, 0x00);
+        CHECK(v->monitor.pic[0].irr & 0x40);
+        CHECK((device_in(v, 0x3F5) & 0xC0) == 0x40);
+        if (v->monitor.pic[0].irr & 0x40) fprintf(stderr, "fx-dukeirq fdc mode=%u: IRR6 survives the first result byte\n", mode);
+        CHECK(!(v->monitor.pic[0].irr & 0x40));
+        for (unsigned i = 1; i < 7; i++) (void)device_in(v, 0x3F5);
+        CHECK(device_in(v, 0x3F4) == 0x80);
+        op1(v, 0xFB); cur.tf.eip++; step(v, 0x20, 0);
+        CHECK(!v->monitor.stats.delivered[6]); /* every request above was polled away */
+        /* Interrupt-driven: a SEEK end is delivered once; while it is in
+         * service the next command's INT waits for EOI and IRET. */
+        device_out(v, 0x3F5, 0x0F); device_out(v, 0x3F5, 0x00); device_out(v, 0x3F5, 0x05);
+        step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[6] == 1 && (v->monitor.pic[0].isr & 0x40));
+        dukeirq_fdc_sense(v, 0xE0, 0x60);     /* abnormal: no drive; INT falls */
+        device_out(v, 0x3F5, 0x07); device_out(v, 0x3F5, 0x00);
+        step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[6] == 1 && ((v->monitor.pic[0].irr | v->irq.owed) & 0x40));
+        device_out(v, 0x20, 0x66);
+        CHECK(v->monitor.stats.delivered[6] == 1);
+        dospic_iret(v, mode);
+        unsigned polls = 0;
+        while (v->monitor.stats.delivered[6] == 1 && polls++ < 5) step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[6] == 2);
+        dukeirq_fdc_sense(v, 0xE0, 0x60);
+        device_out(v, 0x20, 0x66); dospic_iret(v, mode);
+        step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[6] == 2 && !v->monitor.pic[0].isr && !(v->monitor.pic[0].irr & 0x40));
+        destroy(v, true); empty();
+    }
+    puts("fx-dukeirq 82077AA INT: SENSE INTERRUPT STATUS, the first result byte, DMAGATE=0 and a reset withdraw IRQ6, a command ending in service waits for EOI and IRET, six paths PASS");
+}
+/* ---- Round 2: PIT OUT0 in mode 0 is a level until the next count ----
+ * "OUT then goes high and remains high until a new count or a new Mode 0
+ * Control Word is written" (82C54 data sheet 231244, MODE 0); a control
+ * word sets OUT to its initial state (Programming). Through the 8259A's
+ * transparent latch a terminal count not yet acknowledged is withdrawn by
+ * either write; a mode 2 control word leaves OUT high and the request
+ * stands (guard). The withdrawals fail on the pre-round-2 code. */
+static void dukeirq_pit_mode0(void)
+{
+    for (unsigned mode = 0; mode < 6; mode++) {
+        struct dosvm *v = dospic_vm(mode);
+        v->started = true; v->ticks = g_ticks;
+        device_out(v, 0x21, 0x7E);
+        op1(v, 0xFA);
+        unsigned polls;
+        /* Guard: mode 2, ~1 ms; a mode 2 control word leaves OUT high and the
+         * request stands. */
+        device_out(v, 0x43, 0x34); device_out(v, 0x40, 0xA9); device_out(v, 0x40, 0x04);
+        polls = 0; while (!(v->monitor.pic[0].irr & 1) && polls++ < 10) { ms(1); step(v, 0x20, 0); }
+        CHECK(v->monitor.pic[0].irr & 1);
+        device_out(v, 0x43, 0x34);
+        CHECK(v->monitor.pic[0].irr & 1);
+        device_out(v, 0x43, 0x30);             /* mode 0 control word: OUT low */
+        if (v->monitor.pic[0].irr & 1) fprintf(stderr, "fx-dukeirq pit mode=%u: IRR0 survives a mode 0 control word\n", mode);
+        CHECK(!(v->monitor.pic[0].irr & 1));
+        /* Mode 0, 100 clocks: terminal count with IF clear sets IRR0. */
+        device_out(v, 0x40, 100); device_out(v, 0x40, 0);
+        polls = 0; while (!(v->monitor.pic[0].irr & 1) && polls++ < 10) { ms(1); step(v, 0x20, 0); }
+        CHECK(v->monitor.pic[0].irr & 1);
+        device_out(v, 0x40, 200);              /* first byte of a new count: OUT low */
+        if (v->monitor.pic[0].irr & 1) fprintf(stderr, "fx-dukeirq pit mode=%u: IRR0 survives a mode 0 count write\n", mode);
+        CHECK(!(v->monitor.pic[0].irr & 1));
+        device_out(v, 0x40, 0);
+        polls = 0; while (!(v->monitor.pic[0].irr & 1) && polls++ < 10) { ms(1); step(v, 0x20, 0); }
+        /* The new count's terminal count is a new edge: delivered once at STI. */
+        CHECK(v->monitor.pic[0].irr & 1 && !v->monitor.stats.delivered[0]);
+        op1(v, 0xFB); cur.tf.eip++; step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[0] == 1 && (v->monitor.pic[0].isr & 1));
+        device_out(v, 0x20, 0x20); op1(v, 0xFA); dospic_iret(v, mode);
+        ms(2); step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[0] == 1 && !(v->monitor.pic[0].irr & 1)); /* one-shot */
+        destroy(v, true); empty();
+    }
+    puts("fx-dukeirq PIT OUT0: a mode 0 control word or a new mode 0 count withdraws an unacknowledged IRQ0, a mode 2 control word keeps it, the next terminal count is delivered once, six paths PASS");
+}
 /* MPU-401 interrupts share the SB16 line through mixer 82h bit 2 (Creative
  * guide 2-5). The virtual MPU has no input path, so it never raises one. */
 static void dukeirq_mpu(void)
@@ -505,4 +631,6 @@ static void test_dukeirq(const char *only)
     if (dukeirq_case("uart")) dukeirq_uart();
     if (dukeirq_case("timer")) dukeirq_timer();
     if (dukeirq_case("mpu")) dukeirq_mpu();
+    if (dukeirq_case("floppy")) dukeirq_floppy();
+    if (dukeirq_case("pit0")) dukeirq_pit_mode0();
 }
