@@ -15,7 +15,7 @@ static inline int desk_mouse_value_valid(unsigned i,uint32_t v)
 static inline int desk_mouse_registry_read(desk_explorer_exchange x,uint32_t values[4],unsigned *present)
 {
     uint32_t key; *present=0;
-    int e=desk_explorer_key(x,W32R_OPEN,"Control Panel\\Mouse",&key);
+    int e=desk_explorer_key(x,W32R_OPEN,"Control Panel\\Mouse",&key);   /* l10n-ignore: HKCU registry key */
     if(e==-ENOENT) return 0;
     if(e) return e;
     for(unsigned i=0;i<4;i++) {
@@ -36,7 +36,7 @@ static inline int desk_mouse_registry_write(desk_explorer_exchange x,const uint3
 {
     if(!(mask&15u)) return 0;
     uint32_t key;
-    int e=desk_explorer_key(x,W32R_CREATE,"Control Panel\\Mouse",&key);
+    int e=desk_explorer_key(x,W32R_CREATE,"Control Panel\\Mouse",&key);   /* l10n-ignore: HKCU registry key */
     if(e) return e;
     for(unsigned i=0;i<4 && !e;i++) if(mask&(1u<<i)) {
         char text[12]; int n=snprintf(text,sizeof(text),"%u",values[i]);
