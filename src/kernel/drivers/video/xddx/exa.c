@@ -52,13 +52,27 @@ void exaDriverFini(ScreenPtr pScreen)
 {
     struct xddx_screen *s = screen(pScreen);
     if (!s || !s->exa) return;
-    if (!usable(s)) return;
-    exaWaitSync(pScreen);
-    if (!usable(s) || s->exa->needsSync) return;
+    /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a screen closed while
+     * its VT is away (a KMS server ending on a switched VT) touches no
+     * hardware, as upstream 1.7.7 there: pixmaps are destroyed through the
+     * driver's DestroyPixmap by FreeResources whatever the VT (exa_driver.c
+     * exaDestroyPixmap_driver: no sync), ExaOffscreenFini only frees the
+     * area records (exa_offscreen.c), exaDriverFini itself does nothing.
+     * Without this the DDX's CloseScreen freed its ExaDriverRec with the
+     * storage records still naming it. A latched fault, or work still
+     * pending (needsSync: nothing proved the engine idle before the VT
+     * went), still stops here; xddx_leave's quiesce synced it otherwise. */
+    struct xddx *p = xddx_current;
+    const Bool away = p && p->state == XDDX_AWAY && !p->fault && !s->exa->needsSync;
+    if (!away) {
+        if (!usable(s)) return;
+        exaWaitSync(pScreen);
+        if (!usable(s) || s->exa->needsSync) return;
+    }
     if (!xddx_exa_storage_fini(pScreen)) return;
     while (s->exa->offScreenAreas) {
         ExaOffscreenArea *area = s->exa->offScreenAreas;
-        if (area->save) area->save(pScreen, area);
+        if (area->save && !away) area->save(pScreen, area);
         exaOffscreenFree(pScreen, area);
     }
     s->exa = NULL; /* the DDX owns and frees ExaDriverRec */

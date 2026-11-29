@@ -21,6 +21,8 @@ static struct {
     struct radeon_kms_params params;
     int bound;
     const char *reason;
+    unsigned int io_live;     /* c22: aperture mappings of the module now live */
+    unsigned int command;     /* c22: the PCI command word saved at the suspend */
 } pv;
 
 static void lose(const char *reason)
@@ -66,6 +68,19 @@ static void p_fault(void *ctx, const char *what, const char *file, int line)
     lose(what);
 }
 
+/* c22: the module's aperture mappings, counted (the frozen proof). */
+static void *p_io_map(void *ctx, unsigned int offset, unsigned int bytes, int caching)
+{
+    void *v = pv.host.io_map(ctx, offset, bytes, caching);
+    if (v) pv.io_live++;
+    return v;
+}
+static void p_io_unmap(void *ctx, void *address, unsigned int bytes)
+{
+    if (address && pv.io_live) pv.io_live--;
+    pv.host.io_unmap(ctx, address, bytes);
+}
+
 /* Bus mastering off and read back (Linux pci_clear_master after
  * radeon_device_fini's CP stop). 0, or -5 with LOST. */
 static int bus_master_off(void)
@@ -95,6 +110,7 @@ int radeon_kms_provider_load(const struct radeon_kms_provider_host *host)
     int e = radeon_kms_identify(host->vendor, host->device, &family, &flags);
     if (e) return e;
     pv.host = *host;
+    pv.io_live = 0;
     if (host->params) pv.params = *host->params;
     else radeon_kms_default_params(&pv.params);
     pv.params.kms_provider = 1;
@@ -122,7 +138,7 @@ int radeon_kms_provider_load(const struct radeon_kms_provider_host *host)
         .register_window = pv.host.register_window, .register_bytes = pv.host.register_bytes,
         .aperture_base = pv.host.aperture_base, .aperture_bytes = pv.host.aperture_bytes,
         .vram_heap_first = 0, .vram_heap_end = pv.host.aperture_bytes, .rom = pv.host.rom,
-        .rom_release = pv.host.rom_release, .io_map = pv.host.io_map, .io_unmap = pv.host.io_unmap,
+        .rom_release = pv.host.rom_release, .io_map = p_io_map, .io_unmap = p_io_unmap,
         .io_query = pv.host.io_query,
     };
     p.ctx = pv.host.ctx;
@@ -161,6 +177,19 @@ int radeon_kms_provider_load(const struct radeon_kms_provider_host *host)
 int radeon_kms_provider_unload(void)
 {
     if (pv.state == RADEON_KMS_PROVIDER_IDLE) return 0;
+    if (pv.state == RADEON_KMS_PROVIDER_FROZEN) {
+        /* The stopped device: bus mastering is already off and proved; its
+         * fini writes the off values through a window held again. */
+        if (!pv.host.valid(pv.host.ctx)) return -16;
+        int e = radeon_kms_unload();
+        if (e) return e;
+        e = radeon_kms_unbind();
+        if (e) return e;
+        pv.bound = 0;
+        pv.state = RADEON_KMS_PROVIDER_IDLE;
+        pv.reason = "unloaded";
+        return 0;
+    }
     if (pv.state == RADEON_KMS_PROVIDER_LOST) {
         /* Only through a mapping the caller still vouches for: the CP's DMA
          * is stopped by turning bus mastering off before the module frees
@@ -179,6 +208,70 @@ int radeon_kms_provider_unload(void)
     pv.reason = "unloaded";
     return 0;
 }
+
+int radeon_kms_provider_suspend(void)
+{
+    if (pv.state == RADEON_KMS_PROVIDER_FROZEN) return 0;
+    if (pv.state != RADEON_KMS_PROVIDER_LOADED) return pv.state == RADEON_KMS_PROVIDER_LOST ? -5 : -22;
+    if (!pv.host.valid(pv.host.ctx)) { lose("register_mapping_invalid"); return -5; }
+    int e = radeon_kms_freeze();
+    if (e) return pv.state == RADEON_KMS_PROVIDER_LOST ? -5 : e;
+    /* Nothing of the module may map the aperture the firmware gets
+     * (radeon_bo_evict_vram moved every unpinned object out of VRAM and
+     * unmapped it; r300_suspend unpinned the PCIE GART table). */
+    if (pv.io_live) {
+        (void)radeon_kms_thaw();
+        pv.reason = "aperture_mapped";
+        return pv.state == RADEON_KMS_PROVIDER_LOST ? -5 : -16;
+    }
+    unsigned int cmd = 0;
+    if (pv.host.config && pv.host.config(pv.host.ctx, 0, 4, 2, &cmd)) {
+        (void)radeon_kms_thaw();
+        pv.reason = "config_unreadable";
+        return -5;
+    }
+    pv.command = cmd;
+    if (bus_master_off()) return -5;   /* LOST: the caller unloads */
+    pv.state = RADEON_KMS_PROVIDER_FROZEN;
+    pv.reason = "frozen";
+    return 0;
+}
+
+int radeon_kms_provider_resume(void)
+{
+    if (pv.state == RADEON_KMS_PROVIDER_LOADED) return 0;
+    if (pv.state != RADEON_KMS_PROVIDER_FROZEN) return pv.state == RADEON_KMS_PROVIDER_LOST ? -5 : -22;
+    if (!pv.host.valid(pv.host.ctx)) return -16;   /* the window is not held again */
+    if (pv.host.config && (pv.command & PCI_COMMAND_MASTER)) {
+        unsigned int cmd = pv.command;
+        if (pv.host.config(pv.host.ctx, 1, 4, 2, &cmd)) { lose("bus_master_unchanged"); return -5; }
+        cmd = 0;
+        if (pv.host.config(pv.host.ctx, 0, 4, 2, &cmd) || !(cmd & PCI_COMMAND_MASTER)) {
+            lose("bus_master_unchanged");
+            return -5;
+        }
+    }
+    pv.state = RADEON_KMS_PROVIDER_LOADED;
+    int e = radeon_kms_thaw();
+    if (e) { lose("thaw_failed"); return -5; }
+    pv.reason = "loaded";
+    return 0;
+}
+
+int radeon_kms_provider_rehost(const struct radeon_kms_provider_host *host)
+{
+    if (pv.state != RADEON_KMS_PROVIDER_FROZEN) return -22;
+    if (!host || host->vendor != pv.host.vendor || host->device != pv.host.device ||
+        host->register_base != pv.host.register_base || host->register_window != pv.host.register_window ||
+        host->register_bytes != pv.host.register_bytes || host->aperture_base != pv.host.aperture_base ||
+        host->aperture_bytes != pv.host.aperture_bytes || !host->valid || !host->read || !host->write ||
+        !host->io_map || !host->io_unmap || !host->valid(host->ctx)) return -22;
+    pv.host = *host;
+    pv.host.params = &pv.params;
+    return 0;
+}
+
+unsigned int radeon_kms_provider_maps(void) { return pv.io_live; }
 
 enum radeon_kms_provider_state radeon_kms_provider_state(void) { return pv.state; }
 const char *radeon_kms_provider_reason(void) { return pv.reason ? pv.reason : "none"; }

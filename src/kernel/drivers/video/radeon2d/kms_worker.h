@@ -14,11 +14,29 @@
  *     steps already taken; once the lease was taken it is left quiesced and
  *     *firmware_owed tells the display to set the firmware mode and call
  *     restore.
- *   handback: withdraw, front release, deactivation (CloseScreen and the
- *     server's exit), provider unload (bus mastering off, read back), then
- *     fbdev_aperture_quiesce with the provider's stopped proof.
+ *   handback (fx-r300 c22, design 21.35, replacing c19's unload): as Linux
+ *     keeps radeon.ko and its clients across a VT switch, the module stays
+ *     loaded: the 3D provider record goes away (clients and the DRI2 back
+ *     kept, requests wait), the publication is withdrawn, the front
+ *     released, the server leaves its VT (LeaveVT: DRM master dropped),
+ *     the module is frozen for the firmware (radeon_pmops_freeze, bus
+ *     mastering off) and the aperture quiesced with that proof (frozen, no
+ *     aperture mapping live). A module that cannot be frozen takes the c19
+ *     path: clients closed, CloseScreen and exit, unload, quiesce.
  *   restore: fbdev_aperture_restore with the confirmed firmware frame, then
- *     BAR2 given back.
+ *     BAR2 given back (the firmware mode's 2D owner takes it, as after
+ *     c19); a frozen module is then SUSPENDED (its interrupt action off).
+ *     Every later step on it claims BAR2 again first (rehost).
+ *   handover from SUSPENDED: BAR2 and the aperture again, the module thawed
+ *     (radeon_pmops_thaw: re-post, startup, every CRTC's mode forced), the
+ *     server back on its VT (EnterVT: master, desired modes) when the
+ *     firmware layout and mode are the server's, a new server on the same
+ *     module otherwise (new epoch), then the front, publication and attach
+ *     as at a first hand-over, and the provider record back. Any failure
+ *     unloads the module and leaves the aperture owed, as c19.
+ *   release (optional op): drop what a hand-back kept (provider withdrawn,
+ *     the away server's exit, the frozen module's unload, BAR2), for a
+ *     transaction whose next owner needs the device (a present lease).
  * The environment (the provider host, the X server's services) comes from
  * kms_host.c in the kernel and from the module model in the host tests. */
 #ifndef CIUKI_RADEON2D_KMS_WORKER_H
@@ -55,7 +73,8 @@ struct radeon_kms_worker_env {
 enum radeon_kms_worker_stage {
     RADEON_KMS_WORKER_IDLE, RADEON_KMS_WORKER_REGISTERS, RADEON_KMS_WORKER_LEASE, RADEON_KMS_WORKER_LOADED,
     RADEON_KMS_WORKER_ACTIVE, RADEON_KMS_WORKER_FRONT, RADEON_KMS_WORKER_PUBLISHED, RADEON_KMS_WORKER_OPS,
-    RADEON_KMS_WORKER_ATTACHED, RADEON_KMS_WORKER_QUIESCED
+    RADEON_KMS_WORKER_ATTACHED, RADEON_KMS_WORKER_QUIESCED,
+    RADEON_KMS_WORKER_SUSPENDED   /* c22: firmware frame restored, module frozen (IRQ off), server away, BAR2 given back */
 };
 
 struct radeon_kms_worker {
@@ -74,6 +93,13 @@ struct radeon_kms_worker {
     const char *reason;
     int error;
     unsigned handovers, handbacks, restores, failures;
+    /* c22 */
+    bool frozen;                       /* the module is frozen for the firmware */
+    bool hosted;                       /* BAR2 claimed and mapped (env.host) */
+    struct xddx_layout layout;         /* the server's screen */
+    struct xddx_mode mode;
+    uint32_t epoch;                    /* the server's screen instance (provider record) */
+    unsigned freezes, resumes, restarts, releases, freeze_refusals;
 };
 
 /* Firmware layouts ATI's KMS driver accepts (kms_mode_valid) and fbdev can
@@ -82,6 +108,7 @@ int radeon_kms_worker_layout(const struct fb_device *firmware, struct xddx_layou
 /* Registers the worker with the display (display_kms_register). The record
  * and env are retained until radeon_kms_worker_unregister. */
 int radeon_kms_worker_register(struct radeon_kms_worker *, const struct radeon_kms_worker_env *);
-/* -EBUSY while the scanout is attached or handed back without restore. */
+/* -EBUSY while the scanout is attached or handed back without restore; a
+ * SUSPENDED worker drops what it kept first (provider, server, module). */
 int radeon_kms_worker_unregister(struct radeon_kms_worker *);
 #endif

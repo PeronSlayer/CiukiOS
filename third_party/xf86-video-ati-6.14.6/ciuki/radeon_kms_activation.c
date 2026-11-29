@@ -249,3 +249,42 @@ int ciuki_radeon_kms_present_release(struct xddx *p, unsigned token)
     e = radeon_ddx_present_release(screen, token);
     return p->fault ? -5 : e;
 }
+
+/* fx-r300 c22 (design 21.36): DRI2 of a GL window (radeon_present.c). */
+int ciuki_radeon_kms_window_acquire(struct xddx *p, unsigned width, unsigned height, struct ciuki_radeon_kms_back *out)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    if (!out) return -22;
+    struct xddx_dri2_present image;
+    memset(&image, 0, sizeof(image));
+    e = radeon_ddx_window_acquire(screen, width, height, &image);
+    if (e) return p->fault ? -5 : e;
+    *out = (struct ciuki_radeon_kms_back){.token = image.token, .name = image.name, .pitch = image.pitch,
+        .cpp = image.cpp, .width = image.width, .height = image.height};
+    return 0;
+}
+int ciuki_radeon_kms_window_submit(struct xddx *p, unsigned token, int x, int y,
+                                   const struct ciuki_radeon_kms_box *boxes, unsigned count)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    if (!boxes || !count || count > RADEON_DDX_WINDOW_BOXES) return -22;
+    BoxRec b[RADEON_DDX_WINDOW_BOXES];
+    for (unsigned i = 0; i < count; i++) {
+        if (boxes[i].x1 < -32768 || boxes[i].x2 > 32767 || boxes[i].y1 < -32768 || boxes[i].y2 > 32767) return -22;
+        b[i] = (BoxRec){(short)boxes[i].x1, (short)boxes[i].y1, (short)boxes[i].x2, (short)boxes[i].y2};
+    }
+    e = radeon_ddx_window_copy(screen, token, x, y, b, count);
+    return p->fault ? -5 : e;
+}
+int ciuki_radeon_kms_window_release(struct xddx *p, unsigned token)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    e = radeon_ddx_window_release(screen, token);
+    return p->fault ? -5 : e;
+}

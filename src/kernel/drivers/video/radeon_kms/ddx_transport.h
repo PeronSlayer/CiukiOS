@@ -29,4 +29,8 @@ int radeon_kms_ddx_front_release(int fd, const struct radeon_kms_front *);
 /* Refuses while any file or BO view remains. Call before losing a display
  * generation; never clears a still-live descriptor or mapping. */
 int radeon_kms_ddx_end(unsigned int generation);
+/* fx-r300 c22: the layer file of a transport fd of the current generation
+ * (NULL: none). */
+struct linuxdrm_file;
+struct linuxdrm_file *radeon_kms_ddx_layer_file(int fd);
 #endif

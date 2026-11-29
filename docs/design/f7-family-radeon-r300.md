@@ -3818,9 +3818,13 @@ Lead decisions of 2026-11-28 17:40 ("follow Linux"):
     begin through `change_begin_firmware()`.
   - That function runs `fbdev_change_begin`, then, while the scanout is
     attached, `handback(ctx)`: the provider's ops stop, withdraw, front
-    release, deactivate, provider unload, then `fbdev_aperture_quiesce`
-    with the provider's DMA-stopped proof. After it
-    `fbdev_firmware_ready()` is true.
+    release, the server off its VT, the module frozen (c22, 21.35; c19:
+    deactivate and unload), then `fbdev_aperture_quiesce` with the
+    provider's DMA-stopped proof. After it `fbdev_firmware_ready()` is
+    true.
+  - c22 (21.35): a present lease's transaction then calls the provider's
+    optional `release`, which drops the kept module and server before the
+    firmware mode's 2D owner starts (its 3D backend binds the same device).
   - The firmware mode set follows (`apply`). Its commit becomes
     `restore(ctx, confirmed)` (`fbdev_aperture_restore`), because the
     retired frame's claim is still the aperture lease.
@@ -3830,8 +3834,9 @@ Lead decisions of 2026-11-28 17:40 ("follow Linux"):
     beside a live KMS module.
 - **Re-hand-over.** When the desktop is back in a firmware mode and no
   lease or full screen owns the display, the worker hands over again,
-  as an X server's EnterVT re-applies its modes. The radeon2d native
-  owner that `fbdev_change_end` restarted is stopped by that next change.
+  as an X server's EnterVT re-applies its modes (c22: on the kept module
+  and server, 21.35). The radeon2d native owner that `fbdev_change_end`
+  restarted is stopped by that next change.
 
 **The RADEON.CKM worker (`src/kernel/drivers/video/radeon2d/kms_worker.c`).**
 - radeon2d's start registers it for R300/R4xx boards when the KMS module
@@ -3848,11 +3853,14 @@ Lead decisions of 2026-11-28 17:40 ("follow Linux"):
      pin), then `fbdev_native_publish(radeon_kms_native_front_access)`.
   6. `radeon2d_kms_ops_start`.
   7. `fbdev_native_attach(lease, publication, 0, &ops)`.
-- `handback` runs the reverse: withdraw, front release, deactivate,
-  provider unload, then `fbdev_aperture_quiesce`. Its proof is the
-  provider's: bus mastering off, read back.
+- `handback` (**replaced by c22, 21.35**; this was c19's): withdraw,
+  front release, deactivate, provider unload, then
+  `fbdev_aperture_quiesce`. Its proof is the provider's: bus mastering
+  off, read back. Since c22 the module and the server stay (freeze,
+  LeaveVT); this sequence is the fallback for a module that cannot be
+  frozen and the `release` op's.
 - `restore` is `fbdev_aperture_restore` with the confirmed firmware frame,
-  then the BAR2 release.
+  then the BAR2 release (c22: a frozen module keeps BAR2, SUSPENDED).
 
 **Implemented in Continuation 19 (host-proved).**
 - **P1.** `fbdev_native_attach`, `fbdev_native_attached` and
@@ -4469,3 +4477,219 @@ The live Mesa r300 client on this path (the LP64 `--gallium-ddx` tier,
 `rk_gallium_render_back`) still runs against the component harness. Its run
 on the worker's server is listed as remaining (section 6 of the report).
 
+### 21.35 Continuation c22: the module kept loaded across the firmware hand-back (lead decision 2 of 2026-11-29)
+
+Lead decision 2 (2026-11-29 01:45): "as Linux, the module stays loaded
+across a hand-back to the firmware/VT switch; client files stay open, the
+server drops and regains master, and clients resume." This replaces the
+c19 hand-back (CloseScreen, server exit, module unload) of 21.30.
+
+**Linux and X.Org (primary sources).**
+- X.Org 1.7.7 `hw/xfree86/common/xf86Events.c` `xf86VTSwitch`: leaving
+  calls the driver's `LeaveVT` and clears `vtSema`; entering calls
+  `EnterVT`. `hw/xfree86/dri2/dri2.c` has no VT hook: DRI2 drawables and
+  their buffers survive a VT switch.
+- xf86-video-ati 6.14.6 `radeon_kms.c` `RADEONLeaveVT_KMS` drops DRM
+  master (`radeon_drop_drm_master`), `RADEONEnterVT_KMS` sets it and
+  `drmmode_set_desired_modes`.
+- Linux 6.1.100: radeon.ko stays bound across a VT switch; its clients'
+  files stay open. Where the device is used by something else while the
+  driver stays bound (hibernation image creation), the driver's own pair
+  for a powered device runs: `radeon_drv.c` 404-414
+  `radeon_pmops_freeze` = `radeon_suspend_kms(dev, false, true, true)`,
+  `radeon_pmops_thaw` = `radeon_resume_kms(dev, false, true)`
+  (`radeon_device.c` 1543-1765): displays off (connector DPMS), front
+  buffers and cursors unpinned (except the fbdev object), VRAM evicted,
+  fences waited (forced on failure), BIOS scratch saved, the asic's
+  suspend (`r300_suspend`/`r420_suspend`: CP, write-back, IRQ and GART
+  off), hpd fini, the GART table evicted, AGP suspend; families below
+  CEDAR are not reset at freeze. The thaw: AGP resume, `radeon_resume`
+  (`r300_resume`: GART off, clocks, asic reset, re-post through the BIOS
+  tables `radeon_combios_asic_init`/`atom_asic_init`, `r300_startup`),
+  IB ring tests, scratch restored, cursors pinned, `drm_helper_resume_
+  force_mode` and DPMS on.
+- libdrm 2.4.110 `xf86drm.c` 624-632: `drmIoctl` repeats a request that
+  answers EINTR or EAGAIN.
+
+**Why the freeze, not only LeaveVT.** On Linux the console that takes the
+VT is the KMS driver's own fbdev; here the firmware (VBE mode set, DOS full
+screen) reprograms the chip and writes VRAM through the whole aperture. So
+the module is frozen with its own PM pair, which leaves nothing of it in
+VRAM except pinned kernel objects (stolen VGA memory) and nothing mapped,
+and the aperture is quiesced with that proof.
+
+**Worker (`radeon2d/kms_worker.c`), new stage SUSPENDED.**
+- `handback`: the 3D provider record goes *away* (clients and the DRI2
+  back kept, every request waits), the publication is withdrawn (refusal:
+  re-attach as before, the record back), ops end, the front released, the
+  server leaves its VT (`xddx_leave`: LeaveVT, master dropped), the module
+  frozen (`radeon_kms_provider_suspend`), the aperture quiesced with the
+  frozen proof (provider FROZEN and no aperture mapping of the module
+  live). QUIESCED with `frozen`.
+- Fallback: when the front release, LeaveVT, freeze or quiesce fails, the
+  c19 path runs from that point (record withdrawn, clients closed,
+  CloseScreen and exit of the away server, unload of the possibly frozen
+  module, quiesce with the unloaded proof).
+- `restore`: `fbdev_aperture_restore`, then BAR2 released in both cases
+  (as after c19, the firmware mode's radeon2d 2D owner claims it: a
+  refused register claim would make its start fail, and fbdev blocks an
+  accelerator whose start failed); frozen: SUSPENDED, otherwise IDLE.
+- `handover` from SUSPENDED: layout check, BAR2 claimed again and given
+  to the frozen provider (`radeon_kms_provider_rehost`: the same function,
+  range and window), the aperture taken (refusal: BAR2 released again,
+  still SUSPENDED, nothing owed), `radeon_kms_provider_resume` (thaw),
+  then the server back on its VT (`xddx_enter`: EnterVT) when the firmware
+  layout and size are the server's, or a new server on the same module
+  (CloseScreen and exit, then activation with the new mode: a new
+  `epoch`) otherwise; then front, publication, ops and attach as at a
+  first hand-over, and the record back (`away` cleared, the new frame's
+  generation, the epoch). Any failure provides NULL (clients closed) and
+  unwinds from ACTIVE (CloseScreen, unload, quiesce, owed).
+- `release` (new optional op of `display_kms_scanout`): from QUIESCED-
+  frozen or SUSPENDED, the record withdrawn, CloseScreen and exit of the
+  away server, the frozen module unloaded (from SUSPENDED BAR2 is claimed
+  again for the unload's off writes, then released). `core/display.c` calls it in a present lease's transaction
+  (`display_set_impl` with `delegated`) right after the hand-back: the
+  lease's firmware mode restarts radeon2d, whose guest 3D backend
+  (kms_owner.c guest mode) binds the same device (`radeon_kms_bind`: one
+  binding). A lease at the desktop's own layout never hands back (the
+  same-layout early return of `display_set_impl`) and keeps the provider.
+- `unregister` from SUSPENDED releases first.
+
+**Module (`radeon_kms/device.c`, `provider.c`).**
+- `radeon_kms_freeze`/`radeon_kms_thaw`: `radeon_pmops_freeze`/`_thaw`
+  through `linuxdrm_call`; after the freeze the VGA BIOS's scratch words
+  are written back (D9; the module's own were saved by
+  `radeon_save_bios_scratch_regs` for the thaw). A thaw that leaves no
+  acceleration (`accel_working` cleared by the ring tests) quarantines.
+- While frozen the module's interrupt action is disabled (`disable_irq`,
+  enabled again before the thaw), because BAR2 goes back to the firmware
+  mode's 2D owner: a shared line must not run the handler against
+  registers the module no longer holds. Listed CiukiOS difference: Linux's
+  freeze keeps the handler (its registers stay the driver's;
+  `r100_irq_disable` masked the chip's sources).
+- Gate while frozen: every client ioctl except `GEM_CLOSE` answers
+  -EAGAIN (libdrm's `drmIoctl` repeats it, so a Mesa client waits as a
+  frozen process would); the module's CPU present answers -EAGAIN, its
+  idle check answers 0 (every fence was waited for or forced), its polled
+  interrupt progress is skipped. The DDX's in-kernel libdrm (`radeon_drm.c`
+  `drmIoctl`) does not repeat: the server never spins.
+- `radeon_kms_provider_suspend`: freeze, no aperture mapping of the module
+  live (counted around the platform's `io_map`/`io_unmap`), the PCI
+  command word saved, bus mastering off and read back (Linux's suspend
+  path: `pci_save_state`, `pci_disable_device`; the device stays in D0).
+  `_resume`: the command word back and read back (`pci_restore_state`),
+  then the thaw. `_rehost`: the caller's new claim of the same window.
+  Resume and unload of a FROZEN module refuse (-16) while the window is
+  not held. Unload from FROZEN: `radeon_driver_unload_kms` on the stopped
+  device.
+
+**Backend (`radeon2d/kms_owner.c`).** The provider record gains `away`
+and `epoch`. Away: nothing is closed; QUERY/OPEN layouts, authentication,
+back acquisition and PRESENT answer -EAGAIN; a back release is owed until
+the return. Back from away with the same epoch: the back kept (DRI2
+buffers survive a VT switch), an owed release done; a new epoch: the back
+(and the window back, 21.36) died with its screen; a client that names it
+gets -ENODEV.
+
+**Shared server (`xddx`), listed native changes.**
+- `xddx_leave` no longer cancels DRI2 presenter tokens (1.7.7 dri2.c has
+  no VT hook); close and mode changes still do.
+- `exaDriverFini` on a screen closed while its VT is away releases the
+  pixmap storage through the driver's DestroyPixmap without a sync and
+  frees the offscreen area records without their save callbacks (only
+  when no work is pending: `needsSync` clear, as xddx_leave's quiesce
+  leaves it; pending work still keeps everything), as
+  upstream 1.7.7 does (`exaDestroyPixmap_driver`, `ExaOffscreenFini`).
+  Before, the fini returned early and the DDX's CloseScreen freed its
+  ExaDriverRec while storage records still named it (ASan
+  heap-use-after-free found by the first run of this hand-back).
+
+**The shared 3D lease core (not this lane).** CiukiOS ends a 3D client's
+lease at every display generation change: the attached frame gets a new
+generation at each `fbdev_native_attach`, `render3d_native_init` attaches
+services per frame generation, and `drm.c` dispatch refuses a request
+whose generation is not the service's (`drm_admits`, `lease_live`). So a
+Win32 GL client's requests after the return are refused (EACCES) by
+`drm.c` before they reach the backend, which kept its file. The module,
+the server and the backend now keep everything a resumed client needs;
+the interface asked of the render3d/drm core is in the c22 report
+(decisions).
+
+**Test model.** The synthetic COMBIOS ROM of `radeon_kms_cp_test.c` gains
+the memory configuration table at header +0x48 (every COMBIOS POST has
+one; `combios_write_ram_size` writes CONFIG_MEMSIZE from it at the
+re-post). Without it the thaw's re-post wrote 0 and the next load sized
+VRAM as 8 MiB.
+
+### 21.36 Continuation c22: windowed GL on the KMS provider, DRI2 drawables of windows (lead decision 3 of 2026-11-29)
+
+Lead decision 3: implement the X server's DRI2 per-drawable buffers for
+windows so windowed clients get their own back buffer as on X.Org; the
+kernel window present interface is fx-gpuhist round 24's.
+
+**Upstream.** X.Org 1.7.7 `dri2.c`: `DRI2CreateDrawable(pDraw)`,
+`DRI2GetBuffersWithFormat` (the driver's `CreateBuffer` per attachment,
+sized to the drawable), `DRI2CopyRegion(pDraw, region, dest, src)` (the
+driver's `CopyRegion`). xf86-video-ati 6.14.6 `radeon_dri2.c`
+`radeon_dri2_create_buffer` (BackLeft: a new pixmap of the drawable's
+size with its BO, flinked; FrontLeft of a window: `GetWindowPixmap`),
+`radeon_dri2_copy_region` (439-506: a scratch GC of the destination's
+depth, the region as clip, `ValidateGC` on the destination, the previous
+front waited for on a whole-drawable swap, `CopyArea` of the back). For a
+window the destination is the window: its composite clip is the clip
+list, and its drawing lands in its pixmap (the screen pixmap without
+Composite) at the window's origin.
+
+**fx-gpuhist round 24 interface (wt/gpuhist, uncommitted when read on
+2026-11-29, read-only).** `drm.c` sets `window_open` on a window
+drawable's service; the adapter records the client's
+`CIUKI_DRM_IOCTL_PRESENT` object as the window's picture; PRESENT_WINDOW
+calls the owner's `present_window_bo(ctx, file, record, lease, fb,
+rect[][6], count)` with rect = {source x, source y, destination x, y,
+width, height}, clipped to the screen; count 0 is the idle proof.
+
+**Native implementation.**
+- `xddx/dri2.c` window records: no WindowRec exists here, so a window is
+  its shape (a DrawableRec of type DRAWABLE_WINDOW with the window's size
+  and the screen's depth/bpp) and a token. `xddx_dri2_window_acquire`
+  creates its back with the driver's `CreateBuffer(BackLeft)` of that
+  size; no FrontLeft is created (it is the screen pixmap).
+  `xddx_dri2_window_back` returns it while the server owns its VT;
+  `_release` is `DestroyBuffer`. Close and mode changes release every
+  window (invalidate); a VT switch keeps them.
+- ATI glue `radeon_present.c` `radeon_ddx_window_acquire/copy/release`:
+  the back must be a VRAM EXA pixmap of the screen's bpp;
+  `radeon_ddx_window_copy` is `radeon_dri2_copy_region`'s window case with
+  the screen pixmap as destination: the boxes (1..32, each inside the
+  window and the screen) unioned as the region, a scratch GC with it as
+  clip, `ValidateGC` on the screen pixmap, a whole-window swap waits for
+  the front, `CopyArea(back, screen, 0, 0, w, h, x, y)` with the
+  SwapbuffersWait vsync setting, then the CS flushed. Activation glue
+  `ciuki_radeon_kms_window_*`; worker provider ops `window_acquire`,
+  `window_submit`, `window_release`.
+- Backend: `radeon_kms_backend_window_layout` (the window client's OPEN
+  gets its own back of the window's size by name; QUERY acquires nothing)
+  and `radeon_kms_backend_present_window` (the recorded object must be
+  that back, whole, in its pitch; the rectangles must share one window
+  origin; the server copies through their destination boxes). One window
+  back per service (the drm.c service has one client at a time), released
+  at the client's close; away/epoch rules of 21.35.
+- **Merge with fx-gpuhist round 24 (the lead):** in `kms_owner.c`
+  `layout()`, `if (g.prov && s->window_open) return
+  radeon_kms_backend_window_layout(s, a, info);` before
+  `provider_layout`; in gpuhist's `present_window_bo`, `if (g.prov) return
+  radeon_kms_backend_present_window(ctx, file, record, lease, screen,
+  rect, count);` first. No other interface is added.
+
+**Host proof** (display tier, 7 boards, both cycles, ILP32 ASan/UBSan and
+LP64): a 200x120 window at (100,50) on the attached 640x480 server; QUERY
+acquires nothing, a window larger than the screen is refused, the OPEN
+gets a back (pitch at least 800) and the same one again; a primary client
+authenticated through the server opens it, writes a frame; refusals (two
+window origins, another pitch, a lease without the back, another screen);
+count 0 copies nothing; PRESENT_WINDOW through two boxes (the top 60 rows
+whole, the left 120 columns of the bottom 60) puts the frame on those
+boxes at the CRTC scanout while the covered part and the outside keep
+their pixels; a whole-window swap (one box) updates the window; the close
+releases the back.

@@ -88,6 +88,9 @@ static struct {
     bool scanout_pending;             /* an observed batch, counted only after completion */
     bool parked;                      /* round 5: the CP stopped between 3D sessions (r100_cp_disable) */
     bool lost;                        /* round 5: the owner lost the device (radeon_kms_lost) */
+    bool frozen;                      /* c22: with the firmware (radeon_kms_freeze) */
+    bool irq_off;                     /* c22: the interrupt action disabled while frozen */
+    unsigned int freezes, thaws;
     struct linuxdrm_module module;
 } dev;
 
@@ -177,10 +180,14 @@ int ciuki_radeon_kms_gpu_reset(struct radeon_device *rdev)
 }
 
 /* ---- the driver record (copies of radeon_drv.c's, see header) ------------ */
+static void write_bios_scratch(void)
+{
+    for (int i = 0; i < 8; i++) ciuki_radeon_kms_reg_write(0x10 + 4 * (u32)i, dev.bios_scratch[i]);
+}
 static void restore_bios_scratch(void)
 {
     if (!dev.bios_scratch_saved) return;
-    for (int i = 0; i < 8; i++) ciuki_radeon_kms_reg_write(0x10 + 4 * (u32)i, dev.bios_scratch[i]);
+    write_bios_scratch();
     dev.bios_scratch_saved = false;
 }
 
@@ -422,6 +429,7 @@ int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present
     struct radeon_device *rdev = dev.rdev;
     if (!dev.ld || !rdev) return -ENODEV;
     if (dev.quarantined) return -ENODEV;
+    if (dev.frozen) return -EAGAIN;   /* c22: the firmware has the device */
     if (!lf || !request) return -EINVAL;
     struct present_call_args a = { linuxdrm_drm_file(lf), request };
     if (!a.file_priv) return -EINVAL;
@@ -474,6 +482,11 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
     if (!rdev) return -ENODEV;
     /* After quarantine only GEM_CLOSE runs, so clients can release. */
     if (dev.quarantined && cmd != DRM_IOCTL_GEM_CLOSE) return -ENODEV;
+    /* c22 (design 21.35): while the firmware has the device the request
+     * waits for the thaw as a frozen process would: EAGAIN, which libdrm's
+     * drmIoctl repeats (xf86drm.c 624-632). GEM_CLOSE needs no hardware:
+     * every fence was waited for or forced by the freeze. */
+    if (dev.frozen && cmd != DRM_IOCTL_GEM_CLOSE) return -EAGAIN;
     /* A request of another type than DRM's own ('d'): -ENOTTY (drm_ioctl
      * would index its table by the number alone). Round 7: the private
      * MAP/UNMAP/PRESENT of abi.h are the adapter's (fx-gpuplat round 5,
@@ -1070,6 +1083,9 @@ void radeon_kms_status(struct radeon_kms_status *out)
     out->sclk_khz10 = rdev->clock.default_sclk;
     out->mclk_khz10 = rdev->clock.default_mclk;
     out->gart = gart_kind(rdev);
+    out->frozen = dev.frozen;
+    out->freezes = dev.freezes;
+    out->thaws = dev.thaws;
     if (out->gart == RADEON_KMS_GART_AGP && rdev->agp) {
         out->agp_rate = (unsigned int)radeon_agpmode;
         out->agp_command = (unsigned int)rdev->agp->mode;
@@ -1078,7 +1094,7 @@ void radeon_kms_status(struct radeon_kms_status *out)
 
 void radeon_kms_poll(void)
 {
-    if (!dev.ld) return;
+    if (!dev.ld || dev.frozen) return;   /* c22: interrupts are off and the firmware has the device */
     (void)linuxdrm_poll(dev.ld);
     check_layer();
 }
@@ -1103,6 +1119,7 @@ int radeon_kms_idle(void)
     int r = -EIO;
     if (!dev.ld || !dev.rdev) return 0;
     if (dev.quarantined) return -ENODEV;
+    if (dev.frozen) return 0;   /* c22: the freeze waited for (or forced) every fence */
     /* After a successful reset the restored ring runs again: wait again.
      * Every pass with a reset counts against the limit, so the loop ends. */
     for (unsigned int pass = 0; pass <= dev.params.reset_limit + 1; pass++) {
@@ -1242,6 +1259,76 @@ void radeon_kms_fences_complete(void)
     if (!dev.ld || !dev.rdev) return;
     (void)linuxdrm_call(force_call, dev.rdev);
 }
+
+/* ---- fx-r300 c22: the firmware hand-back with the module kept loaded ------
+ * (ciuki_radeon_kms.h; design 21.35). The upstream PM pair of a device that
+ * stays powered (radeon_drv.c 404-414, radeon_device.c 1543-1765): the
+ * freeze ends with the CP, write-back, interrupts and GART off and VRAM
+ * empty except pinned kernel objects; the thaw re-posts the chip from its
+ * BIOS tables and restarts it, then forces every CRTC's mode again. */
+static int freeze_call(void *arg) { (void)arg; return radeon_pmops_freeze(&dev.pdev.dev); }
+static int thaw_call(void *arg) { (void)arg; return radeon_pmops_thaw(&dev.pdev.dev); }
+
+int radeon_kms_freeze(void)
+{
+    struct radeon_device *rdev = dev.rdev;
+    int r;
+    if (!dev.ld || !rdev || !dev.params.kms_provider) return -ENODEV;
+    if (dev.frozen) return 0;
+    if (dev.quarantined) return -ENODEV;
+    if (radeon_kms_front_live()) return -EBUSY;
+    /* Requests are serialized with this call by the owner; the gate holds
+     * from here, so none starts against a half-suspended device. */
+    dev.frozen = true;
+    r = linuxdrm_call(freeze_call, rdev);
+    check_layer();
+    if (dev.quarantined) return -ENODEV;
+    if (r) {
+        /* radeon_suspend_kms has no failing step for a powered device; an
+         * error from the layer leaves the state unknown: thaw it again. */
+        (void)linuxdrm_call(thaw_call, rdev);
+        check_layer();
+        dev.frozen = false;
+        return dev.quarantined ? -ENODEV : r;
+    }
+    /* D9: the VGA BIOS's scratch words for the firmware; the module's own
+     * were saved by radeon_save_bios_scratch_regs for the thaw. */
+    if (dev.bios_scratch_saved) write_bios_scratch();
+    /* While frozen the register window goes back to the firmware mode's 2D
+     * owner (the worker releases BAR2 at the restore, as c19 did): the
+     * interrupt action is disabled so a shared line never runs the handler
+     * against registers the module no longer holds. A listed CiukiOS
+     * difference: Linux's freeze keeps the handler, whose registers stay
+     * the driver's (r100_irq_disable already masked the chip's sources). */
+    if (rdev->irq.installed && !dev.irq_off) { disable_irq(rdev->pdev->irq); dev.irq_off = true; }
+    dev.freezes++;
+    return 0;
+}
+
+int radeon_kms_thaw(void)
+{
+    struct radeon_device *rdev = dev.rdev;
+    int r;
+    if (!dev.ld || !rdev) return -ENODEV;
+    if (!dev.frozen) return 0;
+    if (dev.quarantined) return -ENODEV;
+    if (dev.irq_off) { enable_irq(rdev->pdev->irq); dev.irq_off = false; }
+    r = linuxdrm_call(thaw_call, rdev);
+    check_layer();
+    dev.frozen = false;
+    if (dev.quarantined) return -ENODEV;
+    if (r) { quarantine("thaw failed"); return -EIO; }
+    /* radeon_ib_ring_tests clears accel_working when the re-posted CP
+     * fails its tests (radeon_ib.c); ATI's EXA needs the CS. */
+    if (!rdev->accel_working || !rdev->ring[RADEON_RING_TYPE_GFX_INDEX].ready) {
+        quarantine("thaw without acceleration");
+        return -EIO;
+    }
+    dev.thaws++;
+    return 0;
+}
+
+int radeon_kms_frozen(void) { return dev.frozen; }
 
 void radeon_kms_lost(void)
 {

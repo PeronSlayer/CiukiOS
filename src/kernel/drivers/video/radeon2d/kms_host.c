@@ -541,7 +541,8 @@ static void pw_present(void *ctx, const struct radeon_kms_backend_provider *prov
 {
     (void)ctx;
     kms->provide(provider);
-    klog("[3d] radeon-kms provider %s", provider ? "attached" : "withdrawn");
+    /* c22 (design 21.35): the same record again with `away` at a kept hand-back. */
+    klog("[3d] radeon-kms provider %s", !provider ? "withdrawn" : provider->away ? "away" : "attached");
 }
 
 void radeon_kms_host_worker_start(const struct fb_device *fb, const struct pci_func *pci)

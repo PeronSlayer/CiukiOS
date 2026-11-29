@@ -423,6 +423,8 @@ class RadeonDdxTests(unittest.TestCase):
         names = {line.split()[-1] for line in listing.splitlines()}
         self.assertEqual(names, {'radeon_ddx_card_info'} | ({'radeon_ddx_present_pixmaps',
             'radeon_ddx_present_acquire', 'radeon_ddx_present_submit', 'radeon_ddx_present_release',
+            # fx-r300 c22 (design 21.36): DRI2 of a GL window on the KMS provider
+            'radeon_ddx_window_acquire', 'radeon_ddx_window_copy', 'radeon_ddx_window_release',
             'radeon_ddx_shadow_access', 'radeon_ddx_shadow_window'} if kms else set()))
         dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
         self.assertEqual(build['audit_disassembly'](dis, {}), [])
@@ -543,7 +545,10 @@ class RadeonDdxTests(unittest.TestCase):
                               'ciuki_radeon_kms_scanout', 'ciuki_radeon_kms_driver',
                               # fx-r300 c21 (design 21.34): production PRESENT through the server's DRI2
                               'ciuki_radeon_kms_authenticate', 'ciuki_radeon_kms_present_acquire',
-                              'ciuki_radeon_kms_present_submit', 'ciuki_radeon_kms_present_release'})
+                              'ciuki_radeon_kms_present_submit', 'ciuki_radeon_kms_present_release',
+                              # fx-r300 c22 (design 21.36): DRI2 of a GL window
+                              'ciuki_radeon_kms_window_acquire', 'ciuki_radeon_kms_window_submit',
+                              'ciuki_radeon_kms_window_release'})
             port_undefined = {line.split()[-1] for line in run(['llvm-nm', '-u', port], capture_output=True,
                                                                   text=True).stdout.splitlines()}
             self.assertLessEqual(port_undefined, server_names | set(RECIPE['XDDX']['ALLOWED_UNDEFINED']) | missing)

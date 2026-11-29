@@ -26,6 +26,12 @@ struct bridge {
      * is the fixture's radeon_ddx_present_submit). */
     int back_mode;
     unsigned pitch, width, height, presents, present_handle;
+    /* fx-r300 c22 (design 21.35): the single run through the KMS provider:
+     * PRESENT goes to the kernel's provider backend (its provider_present,
+     * the server's copy) instead of being recorded for the fixture. */
+    int (*present)(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height);
+    void *present_ctx;
+    int present_result;
 };
 
 static int transport(void *opaque, unsigned request, void *data, size_t bytes)
@@ -52,7 +58,8 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
             q->height == b->height && q->cpp == 4) {
             b->presents++;
             b->present_handle = q->handle;
-            error = 0;
+            error = b->present ? b->present(b->present_ctx, q->handle, q->pitch, q->width, q->height) : 0;
+            b->present_result = error;
         } else {
             /* A refused import must never pass via the legacy CPU fallback. */
             b->fallback++;
@@ -72,8 +79,26 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
  * path: blit into it and wait); 1: as the KMS provider's DRI2 back (c21:
  * blit, flush without a wait, PRESENT of its handle). Colours follow frame
  * parity. */
+static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, unsigned frame,
+                  int back_mode, int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *present_ctx);
 int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width,
                            unsigned height, unsigned frame, int back_mode)
+{
+    return render(fd, name, pitch, width, height, frame, back_mode, NULL, NULL);
+}
+/* fx-r300 c22: the DRI2 back mode with PRESENT given to `present` (the
+ * worker test's forwarding to the kernel's provider backend). */
+int rk_gallium_render_provider(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                               unsigned frame, int (*present)(void *, unsigned, unsigned, unsigned, unsigned),
+                               void *ctx);
+int rk_gallium_render_provider(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                               unsigned frame, int (*present)(void *, unsigned, unsigned, unsigned, unsigned),
+                               void *ctx)
+{
+    return render(fd, name, pitch, width, height, frame, 1, present, ctx);
+}
+static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, unsigned frame,
+                  int back_mode, int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *present_ctx)
 {
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "live Gallium check line %d: %s\n", __LINE__, #c); \
     abort(); } } while (0)
@@ -97,7 +122,7 @@ int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width
     ENTRY(void *, cm_get_proc, (const char *));
 #undef ENTRY
     struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd, .back_mode = back_mode, .pitch = pitch,
-                       .width = width, .height = height};
+                       .width = width, .height = height, .present = present, .present_ctx = present_ctx};
     struct cm_display display = {.driver = CG_FAMILY_R300, .width = width, .height = height,
         .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .front = back_mode ? 0 : name,
         .back = back_mode ? name : 0, .color_pitch = pitch, .opaque = &b, .ioctl = transport};
@@ -137,7 +162,7 @@ int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width
     /* c21: the DRI2 back path presents once and never waits for its own
      * fence (the server's copy is ordered by the kernel). */
     const unsigned swap_waits = b.waits;
-    if (back_mode) CHECK(b.presents == 1 && b.present_handle && !swap_waits && !b.fallback);
+    if (back_mode) CHECK(b.presents == 1 && b.present_handle && !swap_waits && !b.fallback && !b.present_result);
     CHECK(cm_make_current(NULL));
     cm_destroy(context); /* drain the real winsys submission worker before releasing b */
     cm_platform_shutdown();

@@ -30,7 +30,8 @@
 #define CIUKI_RADEON_KMS_PROVIDER_H
 #include "ciuki_radeon_kms.h"
 
-enum radeon_kms_provider_state { RADEON_KMS_PROVIDER_IDLE, RADEON_KMS_PROVIDER_LOADED, RADEON_KMS_PROVIDER_LOST };
+enum radeon_kms_provider_state { RADEON_KMS_PROVIDER_IDLE, RADEON_KMS_PROVIDER_LOADED, RADEON_KMS_PROVIDER_LOST,
+                                  RADEON_KMS_PROVIDER_FROZEN };
 
 struct radeon_kms_provider_host {
     void *ctx;
@@ -65,6 +66,32 @@ struct radeon_kms_provider_host {
 
 int radeon_kms_provider_load(const struct radeon_kms_provider_host *host);
 int radeon_kms_provider_unload(void);
+/* fx-r300 c22 (docs/design/f7-family-radeon-r300.md 21.35): the firmware
+ * hand-back with the module kept loaded.
+ *   LOADED -suspend-> FROZEN: radeon_kms_freeze (radeon_pmops_freeze, the
+ *     VGA BIOS's scratch words back), then bus mastering off and read back
+ *     (pci_save_state + pci_disable_device of Linux's suspend path, the
+ *     device left powered). Refused (-16) while an aperture mapping of the
+ *     module is live: the firmware gets an aperture nothing maps. A refusal
+ *     before the bus-master step thaws again and stays LOADED.
+ *   FROZEN -resume-> LOADED: the saved command register back and read back
+ *     (pci_restore_state), then radeon_kms_thaw (radeon_pmops_thaw: re-post
+ *     from the BIOS tables, startup, ring tests, every CRTC's mode forced).
+ *     A device that comes back without acceleration is LOST (-5): the
+ *     caller unloads it.
+ *   FROZEN -unload-> IDLE: radeon_driver_unload_kms on the stopped device
+ *     (its fini writes only the off values the freeze already wrote). */
+int radeon_kms_provider_suspend(void);
+int radeon_kms_provider_resume(void);
+/* c22: while FROZEN the caller may give the register window back (the
+ * module touches no register: interrupts off, every request gated) and
+ * claim it again before the resume or the unload: rehost takes the new
+ * claim's host record, which must name the same function, register range
+ * and window (-22 otherwise); the resume and the unload of a FROZEN
+ * module refuse (-16) while the window is not valid. */
+int radeon_kms_provider_rehost(const struct radeon_kms_provider_host *host);
+/* Aperture mappings of the module now live (io_map minus io_unmap). */
+unsigned int radeon_kms_provider_maps(void);
 enum radeon_kms_provider_state radeon_kms_provider_state(void);
 const char *radeon_kms_provider_reason(void);
 #endif

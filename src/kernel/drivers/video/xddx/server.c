@@ -564,8 +564,14 @@ int xddx_leave(struct xddx *p)
     if (p->sv->physical_read && p->fault) return result(p);
     if (!xddx_release_ready(s->scrn)) return -EBUSY_;
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
-     * touches none of them until the next EnterVT. */
-    xddx_dri2_invalidate(&s->screen);
+     * touches none of them until the next EnterVT. fx-r300 c22 (design
+     * f7-family-radeon-r300.md 21.35): so do the DRI2 drawables and their
+     * buffers. X.Org 1.7.7's dri2.c has no VT hook (DRI2 clients keep their
+     * buffers across a VT switch; xf86VTSwitch only calls LeaveVT), and the
+     * buffers are pixmaps whose objects the KMS module keeps; while the VT
+     * is away every DRI2 entry point refuses (ready(): vtSema and master).
+     * Close and mode changes still cancel them (DRI2CloseScreen,
+     * xddx_enter's SwitchMode and close_screen paths). */
     /* A fault LeaveVT itself latches (a failed DropMaster) keeps the screen
      * ACTIVE/vtSema: ownership was not handed back. A non-physical port's
      * earlier quiesce fault (a failed EXA marker) stays the reported error

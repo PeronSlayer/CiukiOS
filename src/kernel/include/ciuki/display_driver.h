@@ -402,13 +402,20 @@ void display_unbind_clear(void);
  *   re-attached (fbdev_native_attached, change ended) or, if it could not,
  *   left the change admitted with no frame (the display latches it off).
  * restore: after the firmware mode set, fbdev_aperture_restore with the
- *   confirmed frame, then its own release. */
+ *   confirmed frame, then its own release.
+ * fx-r300 c22 (21.35): handback's 0 may also mean that the module stayed
+ *   loaded (frozen, nothing mapped, DMA off: the same quiesce proof) for
+ *   the next handover, as Linux keeps a KMS driver across a VT switch.
+ *   release (optional, NULL: nothing kept): drop what a hand-back kept,
+ *   inside the change, after handback or restore; called for a present
+ *   lease whose 2D owner may need the device. */
 struct display_kms_scanout {
     const char *id;
     void *ctx;
     int (*handover)(void *ctx, const struct fb_device *firmware, bool *firmware_owed);
     int (*handback)(void *ctx);
     int (*restore)(void *ctx, const struct fb_device *confirmed);
+    int (*release)(void *ctx);   /* c22, optional */
 };
 /* Thread context. -EBUSY when another provider is registered. Wakes the
  * display worker, which hands over in the desktop mode. The record and its

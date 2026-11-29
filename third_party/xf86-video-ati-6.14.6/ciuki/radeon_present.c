@@ -139,3 +139,107 @@ int radeon_ddx_present_release(ScreenPtr screen, unsigned token)
 {
     return present_error(xddx_dri2_present_release(screen, token));
 }
+
+/* fx-r300 c22 (docs/design/f7-family-radeon-r300.md 21.36): DRI2 for a GL
+ * window, as Mesa's DRI2 loader uses an X server for a window drawable:
+ * DRI2GetBuffers BackLeft gives the window its own back of the window's
+ * size (radeon_dri2_create_buffer through the native window record,
+ * xddx_dri2_window_acquire), and DRI2CopyRegion FrontLeft <- BackLeft of
+ * the window's update region is radeon_dri2_copy_region (radeon_dri2.c
+ * 439-506) with the window as the destination drawable: a scratch GC of
+ * the destination's depth whose clip is the region, ValidateGC on the
+ * window (its composite clip: the window's visible boxes), the previous
+ * front waited for on a whole-window swap, CopyArea of the back at the
+ * window's origin. Without a WindowRec the destination is the pixmap every
+ * window is drawn into (GetWindowPixmap without Composite: the screen
+ * pixmap), CopyArea's destination point is the window's origin on it, and
+ * the clip is the visible boxes the caller computed (screen coordinates),
+ * each inside the window and the screen. */
+int radeon_ddx_window_acquire(ScreenPtr screen, unsigned width, unsigned height, struct xddx_dri2_present *out)
+{
+    RADEONInfoPtr info = present_screen(screen);
+    if (!info) return -13;
+    if (!out || !screen->GetScreenPixmap) return -22;
+    PixmapPtr front = screen->GetScreenPixmap(screen);
+    if (!image_valid(front, screen, info->bufmgr)) return -22;
+    struct xddx_dri2_present image;
+    int error = xddx_dri2_window_acquire(screen, width, height, front->drawable.depth, &image);
+    if (error) return error == BadValue ? -22 : present_error(error);
+    DRI2BufferPtr back = xddx_dri2_window_back(screen, image.token, NULL, NULL);
+    struct dri2_buffer_priv *priv = back ? back->driverPrivate : NULL;
+    struct radeon_exa_pixmap_priv *src = priv ? exaGetPixmapDriverPrivate(priv->pixmap) : NULL;
+    if (!priv || !image_valid(priv->pixmap, screen, info->bufmgr) || !src ||
+        !(((struct radeon_bo_int *)src->bo)->domains & RADEON_GEM_DOMAIN_VRAM) || src->bo == info->front_bo ||
+        priv->pixmap->drawable.bitsPerPixel != front->drawable.bitsPerPixel) {
+        (void)xddx_dri2_window_release(screen, image.token);
+        return -22;
+    }
+    *out = image;
+    return 0;
+}
+int radeon_ddx_window_copy(ScreenPtr screen, unsigned token, int x, int y, const BoxRec *boxes, unsigned count)
+{
+    RADEONInfoPtr info = present_screen(screen);
+    if (!info) return -13;
+    if (!boxes || !count || count > RADEON_DDX_WINDOW_BOXES) return -22;
+    unsigned width = 0, height = 0;
+    DRI2BufferPtr back = xddx_dri2_window_back(screen, token, &width, &height);
+    if (!back) return -22;
+    struct dri2_buffer_priv *priv = back->driverPrivate;
+    PixmapPtr front = screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+    if (!priv || !image_valid(front, screen, info->bufmgr) || !image_valid(priv->pixmap, screen, info->bufmgr))
+        return -22;
+    struct radeon_exa_pixmap_priv *dst = exaGetPixmapDriverPrivate(front);
+    if (dst->bo != info->front_bo) return -22;
+    /* The window's rectangle on the screen; every box inside it and the
+     * screen (the caller's visible region, already clipped). */
+    const long wx1 = x, wy1 = y, wx2 = (long)x + (long)width, wy2 = (long)y + (long)height;
+    if (x < -8192 || y < -8192 || x > 8192 || y > 8192) return -22;
+    for (unsigned i = 0; i < count; i++) {
+        const BoxRec *b = &boxes[i];
+        if (b->x1 >= b->x2 || b->y1 >= b->y2 || b->x1 < 0 || b->y1 < 0 || b->x2 > front->drawable.width ||
+            b->y2 > front->drawable.height || b->x1 < wx1 || b->y1 < wy1 || b->x2 > wx2 || b->y2 > wy2) return -22;
+    }
+    RegionRec region;
+    REGION_INIT(screen, &region, (BoxPtr)&boxes[0], 1);
+    for (unsigned i = 1; i < count; i++) {
+        RegionRec one;
+        REGION_INIT(screen, &one, (BoxPtr)&boxes[i], 1);
+        Bool ok = REGION_UNION(screen, &region, &region, &one);
+        REGION_UNINIT(screen, &one);
+        if (!ok) { REGION_UNINIT(screen, &region); return -12; }
+    }
+    GCPtr gc = GetScratchGC(front->drawable.depth, screen);
+    RegionPtr clip = gc ? REGION_CREATE(screen, NULL, 0) : NULL;
+    if (!gc || !clip || !REGION_COPY(screen, clip, &region)) {
+        if (clip) REGION_DESTROY(screen, clip);
+        if (gc) FreeScratchGC(gc);
+        REGION_UNINIT(screen, &region);
+        return -12;
+    }
+    (*gc->funcs->ChangeClip)(gc, CT_REGION, clip, 0);
+    ValidateGC(&front->drawable, gc);
+    /* A whole-window swap throttles on the previous one (the window's
+     * pixmap: the front). */
+    int result = 0;
+    if (REGION_NUM_RECTS(&region) == 1) {
+        BoxPtr e = REGION_EXTENTS(screen, &region);
+        if (e->x1 == wx1 && e->y1 == wy1 && e->x2 == wx2 && e->y2 == wy2 && radeon_bo_wait(dst->bo)) result = -5;
+    }
+    if (!result) {
+        Bool vsync = info->accel_state->vsync;
+        info->accel_state->vsync = info->swapBuffersWait;
+        (*gc->ops->CopyArea)(&priv->pixmap->drawable, &front->drawable, gc, 0, 0, (int)width, (int)height, x, y);
+        info->accel_state->vsync = vsync;
+    }
+    FreeScratchGC(gc);
+    REGION_UNINIT(screen, &region);
+    if (result) return result;
+    radeon_cs_flush_indirect(xf86Screens[screen->myNum]);
+    return xddx_current->fault ? -5 : 0;
+}
+int radeon_ddx_window_release(ScreenPtr screen, unsigned token)
+{
+    int error = xddx_dri2_window_release(screen, token);
+    return error == BadValue ? -22 : present_error(error);
+}

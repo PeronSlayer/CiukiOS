@@ -54,4 +54,15 @@ int ciuki_radeon_kms_authenticate(struct xddx *, unsigned magic);
 int ciuki_radeon_kms_present_acquire(struct xddx *, struct ciuki_radeon_kms_back *);
 int ciuki_radeon_kms_present_submit(struct xddx *, unsigned token);
 int ciuki_radeon_kms_present_release(struct xddx *, unsigned token);
+/* fx-r300 c22 (design 21.36): DRI2 of a GL window on the activated server
+ * (radeon_ddx_window_*): acquire a back of width x height (out: token,
+ * name, pitch, cpp; -22 larger than the screen), submit the copy of the
+ * window at (x,y) through `count` visible boxes {x1, y1, x2, y2} in screen
+ * coordinates (1..32), release. One server turn each; -5 on a latched
+ * server fault, -22 for a stale token, -13 while off the VT. */
+struct ciuki_radeon_kms_box { int x1, y1, x2, y2; };
+int ciuki_radeon_kms_window_acquire(struct xddx *, unsigned width, unsigned height, struct ciuki_radeon_kms_back *);
+int ciuki_radeon_kms_window_submit(struct xddx *, unsigned token, int x, int y,
+                                   const struct ciuki_radeon_kms_box *boxes, unsigned count);
+int ciuki_radeon_kms_window_release(struct xddx *, unsigned token);
 #endif

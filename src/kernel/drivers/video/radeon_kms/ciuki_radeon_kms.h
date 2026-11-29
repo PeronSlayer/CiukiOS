@@ -174,6 +174,25 @@ void radeon_kms_fences_complete(void);
  * dispatches it again) and the register reads of a handler still running
  * see no interrupt (owner.c). Idempotent; nothing else is touched. */
 void radeon_kms_lost(void);
+/* fx-r300 c22 (docs/design/f7-family-radeon-r300.md 21.35): the firmware
+ * hand-back with the module kept loaded, as Linux keeps radeon.ko bound and
+ * brackets the device's other use with its own PM pair; the device stays
+ * powered, so the pair is the hibernation one: radeon_pmops_freeze
+ * (radeon_suspend_kms(dev, false, true, true): displays off, fronts and
+ * cursors unpinned, VRAM evicted, fences waited or forced, BIOS scratch
+ * saved, the asic's suspend: CP, write-back, IRQ and GART off) and
+ * radeon_pmops_thaw (radeon_resume_kms(dev, false, true): asic reset and
+ * re-post, startup, IB ring tests, scratch restored, cursors pinned, every
+ * CRTC's mode forced, displays on). Provider loads only.
+ * freeze: 0 (also when already frozen), -16 while the front lease is live,
+ * -19 not a provider or quarantined; after it the VGA BIOS's scratch words
+ * are written back (D9) and every client request except GEM_CLOSE answers
+ * -11 (EAGAIN: libdrm's drmIoctl repeats it, xf86drm.c 624-632) until thaw.
+ * thaw: 0, or -5 with the module quarantined when the re-posted device has
+ * no acceleration (radeon_ib_ring_tests cleared accel_working). */
+int radeon_kms_freeze(void);
+int radeon_kms_thaw(void);
+int radeon_kms_frozen(void);
 /* The CP microcode file r100_cp_init_microcode requests for a family of
  * the frozen list ("radeon/R300_cp.bin", "radeon/R420_cp.bin"); NULL else. */
 const char *radeon_kms_firmware_name(unsigned int family);
@@ -242,6 +261,10 @@ struct radeon_kms_status {
      * and on AGP the rate radeon_agp_init chose (1, 2, 4 or 8; radeon_agpmode
      * after it) and the AGP mode word it wrote to the bridge (rdev->agp->mode). */
     unsigned int gart, agp_rate, agp_command;
+    /* c22 (appended): frozen for the firmware (radeon_kms_freeze) and the
+     * freeze/thaw pairs completed since the load. */
+    int frozen;
+    unsigned int freezes, thaws;
 };
 #define RADEON_KMS_GART_NONE 0
 #define RADEON_KMS_GART_AGP 1

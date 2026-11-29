@@ -558,3 +558,19 @@ turn of the active server:
 
 No upstream byte changes.
 
+
+## fx-r300 continuation c22: DRI2 of a GL window on the KMS provider
+
+`ciuki/radeon_present.c` and `.h` (private glue) gain
+`radeon_ddx_window_acquire`, `radeon_ddx_window_copy` and
+`radeon_ddx_window_release` (f7-family-radeon-r300.md 21.36): a window's
+back is the unchanged `radeon_dri2_create_buffer` (BackLeft) of the window's
+size, called by the shared server's window record
+(`xddx_dri2_window_acquire`); the copy is `radeon_dri2_copy_region`'s window
+case written out for a server without a WindowRec: the screen pixmap (the
+window's pixmap without Composite) as the destination, the window's visible
+boxes as the scratch GC's clip, the previous-front throttle on a
+whole-window swap, the SwapbuffersWait vsync setting, `CopyArea` at the
+window's origin, then the CS flush. `ciuki/radeon_kms_activation.c` and
+`.h` gain `ciuki_radeon_kms_window_acquire/submit/release`, one server turn
+each, for RADEON.CKM's worker. No upstream byte changes.

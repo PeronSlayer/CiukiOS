@@ -978,6 +978,18 @@ static void make_rom(int atom)
         put16(0x200 + 0xe, 2700); put16(0x200 + 0x10, 12); put32(0x200 + 0x12, 20000); put32(0x200 + 0x16, 35000);
         put16(0x200 + 0x1a, 2700); put16(0x200 + 0x1c, 12); put32(0x200 + 0x1e, 20000); put32(0x200 + 0x22, 35000);
         put16(0x200 + 0x26, 2700); put16(0x200 + 0x28, 12); put32(0x200 + 0x2a, 20000); put32(0x200 + 0x2e, 35000);
+        /* fx-r300 c22: the memory configuration table at header +0x48
+         * (combios_get_table_offset COMBIOS_MEM_CONFIG_TABLE), which every
+         * COMBIOS POST uses: a re-post (radeon_combios_asic_init at
+         * radeon_resume_kms) writes CONFIG_MEMSIZE from it
+         * (combios_write_ram_size: revision 0 at offset - 1, R200 and later:
+         * the size in MiB at offset). An empty list follows and the RAM
+         * reset table (two bytes after its terminator) is empty (0xff). */
+        put16(0x100 + 0x48, 0x281);
+        rom_image[0x280] = 0;
+        rom_image[0x281] = (uint8_t)(VRAM_BYTES >> 20);
+        rom_image[0x282] = 0;
+        rom_image[0x285] = 0xff;
     } else {
         memcpy(rom_image + 0x104, "ATOM", 4);
         put16(0x100 + 0x10, 0x180);                  /* ATOM_ROM_MSG_PTR */
@@ -3664,6 +3676,203 @@ int rk_provider_present(unsigned device, unsigned generation, unsigned frame)
            device, frame);
     return 0;
 }
+
+/* fx-r300 c22 (design 21.36): windowed GL on the KMS provider, as X.Org
+ * serves a GL window through DRI2: the window drawable's OPEN gets its own
+ * back of the window's size (DRI2GetBuffers BackLeft of a window), the
+ * client renders into it, and PRESENT_WINDOW is the server's copy of the
+ * back through the window's visible boxes at the window's origin
+ * (DRI2CopyRegion for a window): only those boxes change at the CRTC
+ * scanout. Called by the worker test while its scanout is attached. */
+int rkb_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height, unsigned back,
+                       const unsigned (*rect)[6], unsigned count, int stale_screen);
+void rkb_window_stats(unsigned *offers, unsigned *presents);
+int rk_provider_window(unsigned device, unsigned generation, unsigned frame);
+int rk_provider_window(unsigned device, unsigned generation, unsigned frame)
+{
+#define WCHK(c) do { if (!(c)) { fprintf(stderr, "window present (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+    enum { W = 200, H = 120, X = 100, Y = 50 };
+    rkb_detach();
+    rkb_reset_boot();
+    WCHK(rkb_provider_attach(generation, 640, 480, 32, device) == 0);
+    unsigned offers0 = 0, presents0 = 0, offers = 0, presents = 0;
+    rkb_window_stats(&offers0, &presents0);
+    unsigned back = 0, pitch = 0;
+    WCHK(rkb_window_layout(1, W, H, &back, &pitch) == 0 && !back);          /* QUERY: nothing acquired */
+    WCHK(rkb_window_layout(0, 641, H, &back, &pitch) == -22);               /* larger than the screen */
+    WCHK(rkb_window_layout(0, W, H, &back, &pitch) == 0 && back && pitch >= W * 4u);
+    unsigned again = 0, again_pitch = 0;
+    WCHK(rkb_window_layout(0, W, H, &again, &again_pitch) == 0 && again == back && again_pitch == pitch);
+    WCHK(rkb_reserve() == 0);
+    struct radeon_kms_file *client = NULL;
+    WCHK(radeon_kms_open_primary(CLIENT_B, &client) == 0);
+    struct linuxdrm_file *lf = radeon_kms_file_layer(client);
+    WCHK(rkb_authenticate(lf) == 0);
+    unsigned handle = 0;
+    unsigned long long size = 0, offset = 0;
+    WCHK(rk_layer_gem_open(lf, back, &handle, &size) == 0 && handle && size >= (unsigned long long)pitch * H);
+    WCHK(rk_layer_gem_mmap(lf, handle, &offset) == 0);
+    static uint32_t rows[W * H];
+    for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++)
+        rows[y * W + x] = ((x * 5u + frame) & 0xffu) << 16 | ((y * 9u) & 0xffu) << 8 | ((x ^ (y * 3u) ^ frame) & 0xffu);
+    for (unsigned y = 0; y < H; y++) WCHK(map_copy(client, offset, size, y * pitch, &rows[y * W], 0, W * 4u) == 0);
+    /* The screen before the copy, at the points the checks use. */
+    static const unsigned xs[] = {0, 99, 100, 101, 180, 219, 220, 250, 299, 300, 639};
+    static const unsigned ys[] = {0, 49, 50, 51, 109, 110, 140, 169, 170, 479};
+    enum { NX = sizeof(xs) / sizeof(xs[0]), NY = sizeof(ys) / sizeof(ys[0]) };
+    uint32_t before[NX][NY];
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) WCHK(!scanout_pixel(NULL, xs[i], ys[j], &before[i][j]));
+    /* The window's visible region: its top 60 rows whole, the right 80
+     * columns of its bottom 60 rows covered (another window). */
+    const unsigned rect[2][6] = {{0, 0, X, Y, W, 60}, {0, 60, X, Y + 60, 120, 60}};
+    const unsigned skew[2][6] = {{0, 0, X, Y, W, 60}, {0, 60, X + 1, Y + 60, 120, 60}};   /* two origins */
+    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, skew, 2, 0) == -22);
+    WCHK(rkb_present_window(lf, handle, pitch + 64u, W, H, back, rect, 2, 0) == -22);
+    WCHK(rkb_present_window(lf, handle, pitch, W, H, 0, rect, 2, 0) == -95);    /* a lease without the back */
+    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, rect, 2, 1) == -13);  /* another screen */
+    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, rect, 0, 0) == 0);    /* the idle proof */
+    rkb_window_stats(&offers, &presents);
+    WCHK(presents == presents0);
+    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, rect, 2, 0) == 0);
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) {
+        const unsigned x = xs[i], y = ys[j];
+        const bool inside = x >= X && x < X + W && y >= Y && y < Y + H;
+        const bool visible = inside && (y < Y + 60 || x < X + 120);
+        uint32_t shown = 0;
+        WCHK(!scanout_pixel(NULL, x, y, &shown));
+        const uint32_t want = visible ? rows[(y - Y) * W + (x - X)] : before[i][j];
+        if ((shown & 0xffffffu) != (want & 0xffffffu))
+            fprintf(stderr, "window present (%04x): (%u,%u) %s want %06x scanout %06x\n", device, x, y,
+                    visible ? "visible" : inside ? "covered" : "outside", want & 0xffffffu, shown & 0xffffffu);
+        WCHK((shown & 0xffffffu) == (want & 0xffffffu));
+    }
+    /* A whole-window swap (one box: the upstream throttle on the front). */
+    for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++) rows[y * W + x] ^= 0x00ff00ffu;
+    for (unsigned y = 0; y < H; y++) WCHK(map_copy(client, offset, size, y * pitch, &rows[y * W], 0, W * 4u) == 0);
+    const unsigned whole[1][6] = {{0, 0, X, Y, W, H}};
+    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, whole, 1, 0) == 0);
+    uint32_t shown = 0;
+    WCHK(!scanout_pixel(NULL, X + W - 1, Y + H - 1, &shown) && (shown & 0xffffffu) == (rows[H * W - 1] & 0xffffffu));
+    WCHK(!scanout_pixel(NULL, X, Y, &shown) && (shown & 0xffffffu) == (rows[0] & 0xffffffu));
+    rkb_window_stats(&offers, &presents);
+    WCHK(offers == offers0 + 2 && presents == presents0 + 2);
+    WCHK(rk_layer_gem_close(lf, handle) == 0);
+    radeon_kms_close(client);
+    rkb_unreserve();   /* the last client gone: the window's back released on the server */
+    WCHK(rkb_window_layout(0, W, H, &again, &again_pitch) == 0 && again);   /* acquired afresh */
+    rkb_unreserve();
+#undef WCHK
+    printf("window present %04x: a GL window's own DRI2 back by name, PRESENT_WINDOW = the server's copy through "
+           "the visible boxes at the window's origin (covered part and outside unchanged), whole-window swap, "
+           "refusals PASS\n", device);
+    return 0;
+}
+
+/* fx-r300 c22 (design 21.35): a 3D client kept across the worker's
+ * hand-back to the firmware, as Linux keeps radeon.ko's clients across a VT
+ * switch. rk_provider_keep opens it while the scanout is attached (the c21
+ * path: whole-mode back, primary file authenticated by the server, back
+ * opened by name, a frame presented); rk_provider_keep_away runs while the
+ * module is frozen and the server off its VT: every request waits (EAGAIN,
+ * libdrm's drmIoctl repeats it), nothing is closed; rk_provider_keep_resume
+ * after the worker's resume: the same file and handle present a new frame
+ * (or, after a server restart for another layout, get ENODEV: the back
+ * died with its screen), then rk_provider_keep_close ends it. */
+void rkb_display_generation(unsigned generation);
+void rkb_provider_away_stats(int *away, unsigned *aways, unsigned *resumes, unsigned *refusals);
+static struct { struct radeon_kms_file *client; struct linuxdrm_file *lf; unsigned handle, back, pitch;
+                unsigned long long size, offset; } keep;
+static uint32_t keep_rows[640 * 480];
+#define KCHECK(c) do { if (!(c)) { fprintf(stderr, "kept client (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+static int keep_frame(unsigned device, unsigned frame)
+{
+    for (unsigned y = 0; y < 480; y++) for (unsigned x = 0; x < 640; x++)
+        keep_rows[y * 640 + x] = ((x * 7u + frame * 0x29u) & 0xffu) << 16 | ((y * 3u + frame) & 0xffu) << 8 |
+                                 ((x + y * frame) & 0xffu);
+    for (unsigned y = 0; y < 480; y++)
+        KCHECK(map_copy(keep.client, keep.offset, keep.size, y * keep.pitch, &keep_rows[y * 640], 0, 640u * 4u) == 0);
+    int e = rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back);
+    if (e) fprintf(stderr, "kept client (%04x): PRESENT %d\n", device, e);
+    KCHECK(e == 0);
+    static const unsigned xs[] = {0, 2, 63, 64, 333, 639}, ys[] = {0, 3, 31, 32, 251, 479};
+    for (unsigned i = 0; i < 6; i++) for (unsigned j = 0; j < 6; j++) {
+        uint32_t shown = 0;
+        KCHECK(!scanout_pixel(NULL, xs[i], ys[j], &shown));
+        if ((shown & 0xffffffu) != (keep_rows[ys[j] * 640 + xs[i]] & 0xffffffu))
+            fprintf(stderr, "kept client (%04x): (%u,%u) frame %06x scanout %06x\n", device, xs[i], ys[j],
+                    keep_rows[ys[j] * 640 + xs[i]] & 0xffffffu, shown & 0xffffffu);
+        KCHECK((shown & 0xffffffu) == (keep_rows[ys[j] * 640 + xs[i]] & 0xffffffu));
+    }
+    return 0;
+}
+int rk_provider_keep(unsigned device, unsigned generation, unsigned frame);
+int rk_provider_keep(unsigned device, unsigned generation, unsigned frame)
+{
+    rkb_detach();
+    rkb_reset_boot();
+    memset(&keep, 0, sizeof(keep));
+    KCHECK(rkb_provider_attach(generation, 640, 480, 32, device) == 0);
+    KCHECK(rkb_back_layout(0, 640, 480, &keep.back, &keep.pitch) == 0 && keep.back && keep.pitch >= 640u * 4u);
+    KCHECK(rkb_reserve() == 0);
+    KCHECK(radeon_kms_open_primary(CLIENT_B, &keep.client) == 0);
+    keep.lf = radeon_kms_file_layer(keep.client);
+    KCHECK(rkb_authenticate(keep.lf) == 0);
+    KCHECK(rk_layer_gem_open(keep.lf, keep.back, &keep.handle, &keep.size) == 0 && keep.handle);
+    KCHECK(rk_layer_gem_mmap(keep.lf, keep.handle, &keep.offset) == 0);
+    return keep_frame(device, frame);
+}
+int rk_provider_keep_away(unsigned device);
+int rk_provider_keep_away(unsigned device)
+{
+    int away = 0;
+    unsigned aways = 0, resumes = 0, refusals = 0, refusals0;
+    rkb_provider_away_stats(&away, &aways, &resumes, &refusals0);
+    KCHECK(away && keep.client);
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    KCHECK(st.frozen && st.clients == 1);   /* the kept client's file: nothing closed */
+    /* Every request waits for the thaw (EAGAIN), the module's and the
+     * server's alike; nothing reaches the device. */
+    KCHECK(rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back) == -11);
+    unsigned long long offset = 0;
+    KCHECK(rk_layer_gem_mmap(keep.lf, keep.handle, &offset) == -11);
+    unsigned back = 0, pitch = 0;
+    KCHECK(rkb_back_layout(0, 640, 480, &back, &pitch) == -11);
+    KCHECK(rkb_authenticate(keep.lf) == -11);
+    rkb_provider_away_stats(&away, &aways, &resumes, &refusals);
+    KCHECK(away && refusals == refusals0 + 3);
+    return 0;
+}
+int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead);
+int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead)
+{
+    int away = 1;
+    unsigned aways = 0, resumes = 0, refusals = 0;
+    rkb_provider_away_stats(&away, &aways, &resumes, &refusals);
+    KCHECK(!away && resumes >= 1 && keep.client);
+    rkb_display_generation(generation);
+    if (dead) {
+        /* A new screen: the back this client imported went with the old. */
+        KCHECK(rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back) == -19);
+        return 0;
+    }
+    return keep_frame(device, frame);
+}
+int rk_provider_keep_close(unsigned device);
+int rk_provider_keep_close(unsigned device)
+{
+    if (!keep.client) return 0;
+    int e = rk_layer_gem_close(keep.lf, keep.handle);
+    radeon_kms_close(keep.client);
+    keep.client = NULL;
+    rkb_unreserve();
+    KCHECK(e == 0);
+    return 0;
+}
+#undef KCHECK
 
 /* Continuation 18 (design 21.29): the module as the display's KMS provider
  * (radeon_kms/provider.c) on every board: the whole VRAM, the BIOS scratch

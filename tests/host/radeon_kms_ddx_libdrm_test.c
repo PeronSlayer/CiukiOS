@@ -193,6 +193,11 @@ static int native_retained_present(ScreenPtr screen, RADEONInfoPtr info)
     LEASE_CHECK(!xddx_leave(&instance) && !drmIsMaster(info->dri2.drm_fd));
     LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -13);
     LEASE_CHECK(RADEONEnterVT_KMS(screen->myNum, 0)); instance.state = XDDX_ACTIVE;
+    xf86Screens[screen->myNum]->vtSema = TRUE;   /* xf86VTSwitch's part of the entry */
+    /* fx-r300 c22: a VT switch keeps the DRI2 attachment (1.7.7 dri2.c has
+     * no VT hook): back on the VT, the same token copies again. */
+    LEASE_CHECK(!radeon_ddx_present_submit(screen, token));
+    LEASE_CHECK(!radeon_ddx_present_release(screen, token));
     LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -22);
     radeon_dri2_close_screen(screen);
     radeon_bo_unref(shared); radeon_bo_manager_gem_dtor(manager);

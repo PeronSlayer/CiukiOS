@@ -19,10 +19,25 @@ struct native_present {
     struct native_drawable *drawable;
     struct xddx_dri2_present image;
 };
+/* fx-r300 c22 (f7-family-radeon-r300.md 21.36): the DRI2 drawable of a
+ * window. X.Org 1.7.7 keys DRI2 on a WindowPtr; this server has no
+ * WindowRec, so a window is its shape (a DrawableRec of type
+ * DRAWABLE_WINDOW with the window's size, the screen's depth and bpp) and
+ * the token naming it. Its back buffer is the driver's own CreateBuffer
+ * (BackLeft) of that size, as DRI2GetBuffers creates it for a window; its
+ * front is the screen pixmap, as GetWindowPixmap answers without
+ * Composite, so no FrontLeft buffer is created. */
+struct native_window {
+    struct native_window *next;
+    DrawableRec shape;
+    DRI2BufferPtr back;
+    struct xddx_dri2_present image;
+};
 struct xddx_dri2 {
     DRI2InfoRec info;
     struct native_drawable *drawables;
     struct native_present *presents;
+    struct native_window *windows;
 };
 /* Never reset at screen teardown: a stale token cannot alias a later
  * generation, even if the allocator reuses all the same record addresses. */
@@ -116,6 +131,7 @@ void DRI2CloseScreen(ScreenPtr screen)
     if (!s || !s->dri2) return;
     if (xddx_exa_access_active(screen)) return;
     xddx_dri2_invalidate(screen);
+    while (s->dri2->windows) (void)xddx_dri2_window_release(screen, s->dri2->windows->image.token);
     while (s->dri2->drawables) destroy_drawable(s, s->dri2->drawables);
     xfree((void *)s->dri2->info.driverName); xfree((void *)s->dri2->info.deviceName);
     xfree(s->dri2); s->dri2 = NULL;
@@ -273,4 +289,65 @@ void xddx_dri2_invalidate(ScreenPtr screen)
     if (!s || !s->dri2 || xddx_exa_access_active(screen)) return;
     while (s->dri2->presents)
         (void)xddx_dri2_present_release(screen, s->dri2->presents->image.token);
+    /* c22: a mode change reallocates every window's buffers as well
+     * (DRI2InvalidateDrawable; the client asks again). */
+    while (s->dri2->windows) (void)xddx_dri2_window_release(screen, s->dri2->windows->image.token);
+}
+
+/* ---- fx-r300 c22: DRI2 drawables of windows (21.36) ---------------------- */
+static struct native_window **window_slot(struct xddx_screen *s, unsigned token)
+{
+    if (!s || !s->dri2 || !token) return NULL;
+    struct native_window **p = &s->dri2->windows;
+    while (*p && (*p)->image.token != token) p = &(*p)->next;
+    return *p ? p : NULL;
+}
+int xddx_dri2_window_acquire(ScreenPtr screen, unsigned width, unsigned height, unsigned format,
+                             struct xddx_dri2_present *out)
+{
+    struct xddx_screen *s = screen_state(screen);
+    if (!out || !ready(s) || !s->open || xddx_exa_access_active(screen)) return BadAccess;
+    PixmapPtr front = screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+    /* A window lies on the screen: at most the screen's size. */
+    if (!front || !width || !height || width > (unsigned)front->drawable.width ||
+        height > (unsigned)front->drawable.height) return BadValue;
+    if (present_serial == UINT_MAX) return BadAlloc;
+    struct native_window *w = xcalloc(1, sizeof(*w));
+    if (!w) return BadAlloc;
+    w->shape = (DrawableRec){.type = DRAWABLE_WINDOW, .depth = front->drawable.depth,
+        .bitsPerPixel = front->drawable.bitsPerPixel, .width = (unsigned short)width,
+        .height = (unsigned short)height, .pScreen = screen};
+    w->back = s->dri2->info.CreateBuffer(&w->shape, DRI2BufferBackLeft, format);
+    if (!w->back || xddx_current->fault || !w->back->name || !w->back->cpp ||
+        (uint64_t)width * w->back->cpp > w->back->pitch) {
+        if (w->back) s->dri2->info.DestroyBuffer(&w->shape, w->back);
+        xfree(w);
+        return xddx_current->fault ? BadImplementation : BadAlloc;
+    }
+    w->image = (struct xddx_dri2_present){.token = ++present_serial, .name = w->back->name,
+        .pitch = w->back->pitch, .cpp = w->back->cpp, .format = w->back->format, .width = width, .height = height};
+    w->next = s->dri2->windows; s->dri2->windows = w;
+    *out = w->image;
+    return Success;
+}
+DRI2BufferPtr xddx_dri2_window_back(ScreenPtr screen, unsigned token, unsigned *width, unsigned *height)
+{
+    struct xddx_screen *s = screen_state(screen);
+    struct native_window **slot = window_slot(s, token);
+    if (!slot || !ready(s) || !s->open || xddx_exa_access_active(screen)) return NULL;
+    if (width) *width = (*slot)->image.width;
+    if (height) *height = (*slot)->image.height;
+    return (*slot)->back;
+}
+int xddx_dri2_window_release(ScreenPtr screen, unsigned token)
+{
+    struct xddx_screen *s = screen_state(screen);
+    struct native_window **slot = window_slot(s, token);
+    if (!slot) return BadValue;
+    if (xddx_exa_access_active(screen)) return BadAccess;
+    struct native_window *w = *slot;
+    *slot = w->next;
+    s->dri2->info.DestroyBuffer(&w->shape, w->back);
+    xfree(w);
+    return Success;
 }

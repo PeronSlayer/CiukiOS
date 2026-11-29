@@ -695,6 +695,16 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     }
     if (grants_display_busy()) { switching = false; return refuse(id, -EBUSY); }
     e = change_begin_firmware(fbdev_change_begin,true);
+    /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a KMS provider keeps
+     * its module across a hand-back (as Linux keeps it across a VT switch).
+     * A present lease's mode may give the lease's 3D to the 2D owner the
+     * firmware mode restarts, whose backend binds the same device: the
+     * provider drops what it kept here, inside the change, before that
+     * owner starts. A refusal leaves the lease's 3D to software. */
+    if (!e && delegated && kms_returned && kms && kms->release) {
+        int released=kms->release(kms->ctx);
+        klog("[display] kms_release provider=%s mode=%u result=%d",kms->id,id,released);
+    }
     bool retry_prepare=delegated && mode_prepare_retryable(e);
     if (e) mode_failure(id,"framebuffer-begin",e);
     if (!e) {
@@ -1166,7 +1176,7 @@ unsigned display_kms_references(uint32_t lo, uint32_t hi)
 {
     if (!kms) return 0;
     const void *slots[]={kms,kms->ctx,(const void *)kms->handover,(const void *)kms->handback,
-                         (const void *)kms->restore,kms->id};
+                         (const void *)kms->restore,kms->id,(const void *)kms->release};
     unsigned n=0;
     for (unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
         uint32_t a=(uint32_t)(uintptr_t)slots[i];

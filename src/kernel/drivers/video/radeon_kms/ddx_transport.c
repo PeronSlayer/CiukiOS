@@ -31,6 +31,10 @@ static struct linuxdrm_file *file_of(int fd)
             return files[i].file;
     return NULL;
 }
+/* fx-r300 c22 (design 21.35): the layer file behind a transport fd of the
+ * current generation (the server's own clients), for the 3D backend's
+ * checks on a file (radeon_kms_handle_name, the authentication). */
+struct linuxdrm_file *radeon_kms_ddx_layer_file(int fd) { return file_of(fd); }
 static int copy_read(void *ctx, void *dst, linuxdrm_u64 address, unsigned int bytes)
 {
     (void)ctx;

@@ -357,6 +357,49 @@ int rkb_present_back(void *file, unsigned handle, unsigned pitch, unsigned width
     if (!registered || !registered->present_bo) return -ENOTTY;
     return registered->present_bo(registered->ctx, file, &r, &lease);
 }
+/* fx-r300 c22 (design 21.36): a window drawable's client, as fx-gpuhist
+ * round 24's drm.c/adapter reach the provider-mode halves: the OPEN's
+ * window layout, and PRESENT_WINDOW of the recorded object through the
+ * window's boxes on the glue's screen (the attached frame). */
+int rkb_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+{
+    struct ciuki_w32_render3d_args a;
+    memset(&a, 0, sizeof(a));
+    a.kind = query ? CIUKI_DRM_QUERY : CIUKI_DRM_OPEN;
+    a.width = width; a.height = height; a.format = 32; a.levels = 24;
+    struct ciuki_drm_info info;
+    memset(&info, 0, sizeof(info));
+    int r = radeon_kms_backend_window_layout(&service, &a, &info);
+    if (!r) { *back = info.back; *pitch = info.color_pitch; }
+    return r;
+}
+int rkb_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height, unsigned back,
+                       const unsigned (*rect)[6], unsigned count, int stale_screen)
+{
+    const struct ciuki_drm_present r = {handle, 0, pitch, width, height, 4};
+    const struct ciuki_drm_info lease = {.back = back, .width = width, .height = height};
+    struct fb_device screen = engine.fb;
+    if (stale_screen) screen.generation++;
+    uint32_t q[32][6];
+    for (unsigned i = 0; i < count && i < 32; i++) for (unsigned k = 0; k < 6; k++) q[i][k] = rect[i][k];
+    return radeon_kms_backend_present_window(NULL, file, &r, &lease, &screen, (const uint32_t (*)[6])q, count);
+}
+void rkb_window_stats(unsigned *offers, unsigned *presents)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    *offers = st.window_offers; *presents = st.window_presents;
+}
+/* fx-r300 c22 (design 21.35): the display's frame generation after the
+ * worker's resume attached a new front (fbdev_native_attach), and the
+ * backend's away counters. */
+void rkb_display_generation(unsigned generation) { engine.fb.generation = generation; }
+void rkb_provider_away_stats(int *away, unsigned *aways, unsigned *resumes, unsigned *refusals)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    *away = st.away; *aways = st.aways; *resumes = st.resumes; *refusals = st.away_refusals;
+}
 void rkb_provider_stats(struct rkb_provider_stats *out)
 {
     struct radeon_kms_backend_stats st;
