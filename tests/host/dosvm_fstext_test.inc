@@ -20,6 +20,9 @@ static void fst_route(const char *step)
     cvga_init(&fs_card);
     if (fst_qemu) { hardware = qv_bus; memset(qv_vram, 0x5A, sizeof(qv_vram)); }
     else { hardware = card_bus; memset(fs_card.plane, 0x5A, sizeof(fs_card.plane)); }
+    /* fx-egavideo round 2: the card BIOS's mode set precedes this step
+     * (display_fullscreen_begin); the entry keeps its registers. */
+    fs_firmware_mode_set(fs_current_mode);
 }
 /* A guest store or load on the adapter it owns: odd/even addressing as its
  * registers (fs_card) program it; the store sets the PTE D bit. */

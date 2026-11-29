@@ -156,6 +156,7 @@ static void video_select(struct dosvm *v, unsigned p, uint8_t byte)
     uint8_t data = byte & (p == 0x3C5 ? 15 : v->vga.gc_index == 4 ? 3 : 0x7B);
     uint8_t old = p == 0x3C5 ? v->vga.seq[2] : v->vga.gc[v->vga.gc_index];
     bool was_read = v->video_read_window;
+    vga_written_port(&v->video_written, &v->vga, (uint16_t)p, data); /* fx-egavideo round 2 */
     if (p == 0x3C5) v->video_read_window = false;
     else if (v->vga.gc_index == 4 && cvga_direct_read_plane(&v->vga) >= 0)
         v->video_read_window = true;
@@ -264,7 +265,10 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
                     v->perf.vga_reg=reg; v->perf.port_count[reg]++;
                     uint8_t data=(uint8_t)(*value>>(8*i));
                     uint32_t before=v->vga.display_changes;
-                    if (!dosvm_fullscreen_dac_write(v,(uint16_t)p,data)) cvga_write_port(&v->vga,(uint16_t)p,data);
+                    if (!dosvm_fullscreen_dac_write(v,(uint16_t)p,data)) {
+                        vga_written_port(&v->video_written,&v->vga,(uint16_t)p,data); /* fx-egavideo round 2 */
+                        cvga_write_port(&v->vga,(uint16_t)p,data);
+                    }
                     if (v->fullscreen_retry && before!=v->vga.display_changes) {
                         const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
                         if (m && m->bpp==8) dosvm_fullscreen_video(v);
@@ -313,7 +317,8 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
                 window |= access || mode;
                 uint32_t display_before=v->vga.display_changes;
                 bool pel_pan = p == 0x3C0 && v->vga.attr_data_phase && (v->vga.attr_index & 31) == 19;
-                cvga_write_port(&v->vga, (uint16_t)p, (uint8_t)(*value >> (8 * i)));
+                vga_written_port(&v->video_written, &v->vga, (uint16_t)p, data); /* fx-egavideo round 2 */
+                cvga_write_port(&v->vga, (uint16_t)p, data);
                 /* fx-egavideo: a pel pan written inside the virtual retrace
                  * belongs to the frame whose start was latched at its start. */
                 if (pel_pan && v->video_blank > VGA_BLANK_TOP && v->video_blank <= VGA_BLANK_TOP + VGA_BLANK_SYNC) {
@@ -624,7 +629,19 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
      * start, bank, scan line, query or cursor services). */
     if (hardware_mode && v->vbe_mode && !vga_bios_keeps_dac((uint16_t)f->tf.eax)) dosvm_fullscreen_linear_reclaim(v);
     dosvm_vga_model(v);                          /* before any BIOS mutation, including VBE */
-    if ((f->tf.eax & 0xFF00) == 0x4F00) return dosvm_vbe_bios(v,f);
+    /* fx-egavideo round 2: what a service other than a mode set changes in
+     * the registers is the guest's programming, as a VGA BIOS writes it
+     * for the program (vga_hardware.h vga_written); a mode set starts over. */
+    vga_hardware_regs_save(&v->video_written_before, &v->vga);
+    if ((f->tf.eax & 0xFF00) == 0x4F00) {
+        bool set = (uint16_t)f->tf.eax == 0x4F02;
+        int e = dosvm_vbe_bios(v,f);
+        if (!set) vga_written_changes(&v->video_written, &v->video_written_before, &v->vga);
+        /* A standard VGA mode through 4F02h is the AH=00h set below
+         * (dosvm_vga_vbe.c), which starts over itself. */
+        else if ((uint16_t)f->tf.eax == 0x004F && v->vbe_mode) memset(&v->video_written, 0, sizeof(v->video_written));
+        return e;
+    }
     bool linear_mode=v->vbe_mode!=0;
     unsigned ax = f->tf.eax & 0xFFFF, bytes = 0, offset = 0;
     bool output = false;
@@ -658,6 +675,7 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     v->video_bios_active = true;   /* war2vbe: BIOS A0000h cycles reach the VGA model */
     int handled = cvbios_int10(&v->video_bios, &r);
     v->video_bios_active = false;
+    if (!function && handled) memset(&v->video_written, 0, sizeof(v->video_written)); /* fx-egavideo round 2 */
     if (!function && handled) {
         /* war2vbe review (P2): harvest and close the VBE bank window before
          * the VBE state goes. In a linear (VBE) full screen video_direct()
@@ -684,11 +702,20 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
          * (SR01 bit 0), giving 640-pixel text rows without a ninth column. */
         cvga_write_port(&v->vga, 0x3C4, 1);
         cvga_write_port(&v->vga, 0x3C5, v->vga.seq[1] | 1);
+        /* fx-egavideo round 2: this VM BIOS's own text-mode programming,
+         * kept over the card BIOS's nine-dot clock at a full-screen entry:
+         * the window (DOSVM_VIDEO_WIDTH 640, video_scale's whole factors)
+         * has no factor for the 720-pixel rows a nine-dot capture would
+         * bring back after Alt+Enter. */
+        v->video_written.seq[1] |= 1;
     }
     uint16_t pos;
     if (!dosvm_read(v, 0x450, &pos, 2)) v->cursor = (pos >> 8) * 80 + (pos & 255);
     if (mode_change) dosvm_fullscreen_mode_changed(v);
     else if (hardware_mode && !linear_mode) dosvm_fullscreen_model_end(v);
+    /* After the transfer's end: its internal-palette placeholders are back
+     * (dosvm_fullscreen.c transfer_restore). */
+    if (function) vga_written_changes(&v->video_written, &v->video_written_before, &v->vga);
     return 0;
 }
 

@@ -11,6 +11,7 @@
 #include "dosvm_caret.h"
 #include "dosvm_lpt.h"
 #include "virtual_vga_bios.h"
+#include "vga_hardware.h" /* fx-egavideo round 2: struct vga_written */
 #include "dosvm_audio_state.h"
 #include "dos_save_store.h"
 #include "dos_identity.h"
@@ -757,6 +758,13 @@ struct dosvm {
     /* Advanced when the window's latch changes (a new start or pan to show):
      * a presenter wake (dosvm_client.c present_events), as a start write is. */
     uint32_t video_latch_seq;
+    /* fx-egavideo round 2: the register bits and DAC entries the guest
+     * programmed since its last BIOS mode set (vga_hardware.h vga_written);
+     * a full-screen entry loads only these over the real BIOS's mode set.
+     * video_written_before: the registers before a synthetic BIOS service
+     * or a capture of the adapter, whose changes are marked. */
+    struct vga_written video_written;
+    struct vga_hardware_regs video_written_before;
     uint64_t video_tick;
     struct dosvm_caret_clock caret_clock;
     uint64_t video_due_us, video_period_us;

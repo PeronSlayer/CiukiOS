@@ -22,6 +22,8 @@
  *   dac      a BIOS DAC store after the guest's own DAC load takes effect.
  *   clock    no transfer changes SR01's clock bits outside a synchronous
  *            reset.
+ *   firmware (round 2) the full-screen entry keeps the card BIOS's mode set
+ *            and loads only the registers the guest programmed.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "ega_reference.h"
 static ega_ref evr;
@@ -425,6 +427,124 @@ static void test_egavideo_clock(void)
     puts("PASS fx-egavideo clock: transfers of a mode 0Dh state keep SR01 clock bits outside a synchronous reset");
 }
 
+/* 7. Round 2 (lead decision 2026-11-29, driver rule 1): the full-screen
+ * entry keeps what the card's own BIOS mode set programmed and loads over
+ * it only the registers the guest programmed. The card here is a panel
+ * BIOS whose mode 0Dh differs from the IBM table in its horizontal and
+ * vertical timing and clock select (values chosen to differ in every such
+ * register; the trial's fullscreen_firmware record gives the Savage's), as
+ * an S3 BIOS with flat-panel expansion may program it (S3 Savage/IX BIOS
+ * mode set; X.Org savage_driver.c SavageModeInit only saves SR54h-5Bh).
+ * The guest: Commander Keen's and Duke's register use (CR13 virtual width,
+ * start address, line compare with CR07 bit 4 through a read-modify-write
+ * under the CR11 protect bit, pel pan, an AX=1000h palette register, one
+ * DAC entry, write mode, bit mask and map mask). */
+static const uint8_t evf_panel_cr[][2] = {
+    {0x00, 0x31}, {0x02, 0x29}, {0x03, 0x93}, {0x04, 0x2A}, {0x05, 0x8A}, {0x06, 0xC4},
+    {0x07, 0x1E}, {0x10, 0x9A}, {0x11, 0x8C}, {0x15, 0x98}, {0x16, 0xBE},
+};
+static void evf_panel(uint16_t mode)
+{
+    if (mode != 0x0D) return;
+    fs_card.misc = 0x6F;                       /* clock select 3: the chip's programmable clock */
+    for (unsigned i = 0; i < ARRAY_SIZE(evf_panel_cr); i++) fs_card.crtc[evf_panel_cr[i][0]] = evf_panel_cr[i][1];
+}
+static uint8_t evf_crtc(unsigned i)
+{
+    for (unsigned k = 0; k < ARRAY_SIZE(evf_panel_cr); k++) if (evf_panel_cr[k][0] == i) return evf_panel_cr[k][1];
+    return cvga_find_mode(0x0D)->crtc[i];
+}
+/* The adapter after an entry: panel timing kept, the guest's registers on
+ * top. Returns the registers that differ from that expectation. */
+static unsigned evf_adapter_wrong(bool guest)
+{
+    static uint8_t palette[768];
+    const cvga_mode_params *m = cvga_find_mode(0x0D);
+    unsigned count = cvbios_default_palette(m->palette, palette), wrong = 0;
+    uint8_t cr[25];
+    for (unsigned i = 0; i < 25; i++) cr[i] = evf_crtc(i);
+    if (guest) {
+        cr[7] = (uint8_t)((cr[7] & ~0x10u) | ((m->crtc[7] ^ 0x10u) & 0x10u));
+        cr[0x0C] = 0x01; cr[0x0D] = 0x23; cr[0x13] = 0x2A; cr[0x18] = 0x90;
+    }
+    for (unsigned i = 0; i < 25; i++) wrong += fs_card.crtc[i] != cr[i];
+    wrong += fs_card.misc != 0x6F;
+    for (unsigned i = 0; i < 16; i++) wrong += fs_card.attr[i] != (guest && i == 3 ? 0x3A : m->attr[i]);
+    wrong += fs_card.attr[0x13] != (guest ? 3 : m->attr[0x13]);
+    wrong += fs_card.gc[8] != (guest ? 0x0F : m->gc[8]) || fs_card.gc[5] != (guest ? 0x01 : m->gc[5]);
+    wrong += fs_card.seq[2] != (guest ? 0x0F : m->seq[1]);
+    for (unsigned i = 0; i < 256; i++) {
+        uint8_t want[3] = {0, 0, 0};
+        if (guest && i == 5) { want[0] = 1; want[1] = 2; want[2] = 3; }
+        else if (i < count) memcpy(want, &palette[i * 3], 3);
+        wrong += memcmp(fs_card.dac[i], want, 3) != 0;
+    }
+    return wrong;
+}
+static void test_egavideo_firmware(void)
+{
+    window_fixtures();
+    memset(fs_bitmap, 0xFF, sizeof(fs_bitmap));
+    const cvga_mode_params *m = cvga_find_mode(0x0D);
+    for (unsigned i = 0; i < ARRAY_SIZE(evf_panel_cr); i++) CHECK(m->crtc[evf_panel_cr[i][0]] != evf_panel_cr[i][1]);
+    CHECK(m->misc != 0x6F && (m->crtc[0x11] & 0x80) && (evf_crtc(0x11) & 0x80));
+    struct ciuki_dosvm_command w;
+    CHECK(!create_window(0, "EGA firmware", &w));
+    struct dosvm_key key = {w.id, w.generation};
+    struct dosvm *v = dosvm_lookup(key);
+    CHECK(v && dosvm_input_focus(key, true));
+    int10(v, 0x000D, 0, 0, 0); dosvm_vga_sync(v, true);
+    ev_cr(v, 0x13, 0x2A); ev_cr(v, 0x0C, 0x01); ev_cr(v, 0x0D, 0x23); ev_cr(v, 0x18, 0x90);
+    port_out(v, 0x3D4, 1, 7);
+    uint8_t c7 = (uint8_t)port_in(v, 0x3D5, 1);
+    port_out(v, 0x3D5, 1, c7 ^ 0x10);          /* protected: only bit 4 is stored */
+    CHECK(v->vga.crtc[7] == (m->crtc[7] ^ 0x10));
+    ev_ar(v, 0x13, 3);
+    int10(v, 0x1000, 0x3A03, 0, 0);            /* palette register 3 = 3Ah */
+    port_out(v, 0x3C8, 1, 5); port_out(v, 0x3C9, 1, 1); port_out(v, 0x3C9, 1, 2); port_out(v, 0x3C9, 1, 3);
+    ev_gr(v, 8, 0x0F); ev_gr(v, 5, 0x01); ev_sr(v, 2, 0x0F);
+    dosvm_vga_sync(v, true);
+    fs_firmware_panel = evf_panel;
+    v->fullscreen_parked = true;
+    unsigned sets = fs_firmware_sets;
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && fullscreen_direct && fs_firmware_sets == sets + 1);
+    unsigned wrong = evf_adapter_wrong(true), timing = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(evf_panel_cr); i++)
+        timing += fs_card.crtc[evf_panel_cr[i][0]] == evf_panel_cr[i][1] || evf_panel_cr[i][0] == 7;
+    printf("fx-egavideo firmware: entry panel_timing_kept=%u/%u misc=%02x wrong_registers=%u\n",
+           timing, (unsigned)ARRAY_SIZE(evf_panel_cr), fs_card.misc, wrong);
+    CHECK(!wrong && timing == ARRAY_SIZE(evf_panel_cr));
+    CHECK(!vga_hardware_verify(&v->vga, &hardware));   /* the model is the adapter's state */
+#ifndef EGAVIDEO_BASELINE
+    printf("fx-egavideo firmware: %s\n", strstr(last_firmware_guest_log, "fullscreen_firmware_guest"));
+    CHECK(strstr(last_firmware_guest_log, " mode=13 g_misc=00 g_sr=04 g_gr=120 g_cr=1083080 g_ar=080008 g_dac=1 loaded_cr=1083080 adopt=1 provider=firmware"));
+#endif
+    /* Alt+Enter to the window and back: the window draws the captured
+     * panel state; the next entry gives the same adapter. */
+    CHECK(!dosvm_fullscreen_leave(key, false) && !v->fullscreen);
+    cvga_geometry g; CHECK(cvga_get_geometry(&v->vga, &g) && g.width == 320 && g.height == 200);
+    CHECK(v->vga.crtc[0] == 0x31 && v->vga.crtc[0x13] == 0x2A);
+    v->fullscreen_parked = true;
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen);
+    wrong = evf_adapter_wrong(true);
+    printf("fx-egavideo firmware: re-entry wrong_registers=%u\n", wrong);
+    CHECK(!wrong);
+    /* A mode set in full screen: the guest's programming starts over, the
+     * adapter is the BIOS's mode 0Dh alone. */
+    egb_int10(v, "egavideo-firmware-mode", 0x000D, 0, 0, 0);
+    CHECK(v->fullscreen);
+    wrong = evf_adapter_wrong(false);
+    printf("fx-egavideo firmware: mode set in full screen wrong_registers=%u\n", wrong);
+    CHECK(!wrong);
+#ifndef EGAVIDEO_BASELINE
+    CHECK(strstr(last_firmware_guest_log, " g_misc=00 g_sr=00 g_gr=000 g_cr=0000000 g_ar=000000 g_dac=0 loaded_cr=0000000 adopt=1 provider=firmware"));
+#endif
+    CHECK(!dosvm_fullscreen_leave(key, false));
+    fs_firmware_panel = 0;
+    ev_fullscreen_end(key);
+    puts("PASS fx-egavideo firmware: full-screen entry keeps the card BIOS's mode 0Dh timing and clock (panel model) and loads only the guest's registers over it (CR07 bit 4 alone under the protect bit), again after Alt+Enter; a mode set starts over");
+}
+
 static void test_egavideo(const char *only)
 {
     bool all = !only || !strcmp(only, "1") || !strcmp(only, "all");
@@ -436,4 +556,5 @@ static void test_egavideo(const char *only)
     if (all || !strcmp(only, "service")) test_egavideo_service();
     if (all || !strcmp(only, "dac")) test_egavideo_dac();
     if (all || !strcmp(only, "clock")) test_egavideo_clock();
+    if (all || !strcmp(only, "firmware")) test_egavideo_firmware();
 }

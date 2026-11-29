@@ -312,6 +312,60 @@ void vga_hardware_read_mode(struct vga_hardware_regs *r, const struct vga_hardwa
     hw_rd(b,c+6); hw_wr(b,0x3C0,0x20); hw_rd(b,c+6);
     r->dac_mask=hw_rd(b,0x3C6);
 }
+static bool adopt_byte(uint8_t *model, uint8_t firmware, uint8_t written, uint8_t mask)
+{
+    uint8_t value=(uint8_t)(((*model&written)|(firmware&~written))&mask);
+    if (value==*model) return false;
+    *model=value;
+    return true;
+}
+unsigned vga_written_adopt(cvga_state *v, const struct vga_written *w, const struct vga_hardware_regs *f,
+                           const struct vga_hardware_bus *b)
+{
+    bool regs=false;
+    regs|=adopt_byte(&v->misc,f->misc,w->misc,0xEF);
+    regs|=adopt_byte(&v->feature,f->feature,w->feature,0x0B);
+    regs|=adopt_byte(&v->dac_mask,f->dac_mask,w->dac_mask,0xFF);
+    /* The display controls stay the model's: SR00's reset bits (the
+     * sequencer runs) and SR01 bit 5, Screen Off (the entry shows the
+     * guest's screen; vga_hardware_verify_decide refuses an adapter that
+     * keeps either off, which an adopted value would hide). */
+    for (unsigned i=1;i<5;i++) {
+        uint8_t keep=i==1 ? 0x20 : 0;
+        regs|=adopt_byte(&v->seq[i],f->seq[i],(uint8_t)(w->seq[i]|keep),vga_written_seq_mask(i));
+    }
+    for (unsigned i=0;i<9;i++) regs|=adopt_byte(&v->gc[i],f->gc[i],w->gc[i],vga_written_gc_mask(i));
+    for (unsigned i=0;i<25;i++) regs|=adopt_byte(&v->crtc[i],f->crtc[i],w->crtc[i],0xFF);
+    for (unsigned i=16;i<21;i++) regs|=adopt_byte(&v->attr[i],f->attr[i],w->attr[i],vga_written_attr_mask(i));
+    /* AR00h-0Fh read back only with the Palette Address Source clear: the
+     * display stays disabled until the load's attribute writes end. */
+    bool palette=false,read=false;
+    uint16_t status=f->misc&1 ? 0x3DA : 0x3BA;
+    for (unsigned i=0;i<16;i++) if ((w->attr[i]&0x3F)!=0x3F) {
+        hw_rd(b,status); hw_wr(b,0x3C0,(uint8_t)i);
+        palette|=adopt_byte(&v->attr[i],hw_rd(b,0x3C1),w->attr[i],0x3F);
+        read=true;
+    }
+    if (read) hw_rd(b,status); /* the flip-flop back in its index state */
+    /* The DAC entries the guest did not store, read in runs (the load that
+     * follows rewrites the whole DAC and the model's DAC cursor). */
+    bool dac=false;
+    for (unsigned i=0;i<256;) {
+        if (w->dac[i>>5]&(1u<<(i&31))) { i++; continue; }
+        unsigned first=i;
+        while (i<256 && !(w->dac[i>>5]&(1u<<(i&31)))) i++;
+        uint8_t mask=v->dac_bits==8 ? 255 : 63;
+        hw_wr(b,0x3C7,(uint8_t)first);
+        for (unsigned n=first;n<i;n++) {
+            for (unsigned k=0;k<3;k++) {
+                uint8_t c=hw_rd(b,0x3C9)&mask;
+                if (c!=v->dac[n][k]) { v->dac[n][k]=c; dac=true; }
+            }
+            if (!(n&15)) kpreempt_point();
+        }
+    }
+    return (regs ? 1u : 0u)|(palette ? 2u : 0u)|(dac ? 4u : 0u);
+}
 /* fx-gamesquit round 4: a screen snapshot of a full-screen owner. */
 void vga_hardware_snapshot_registers(cvga_state *v, const struct vga_hardware_bus *b, bool shadow, bool dac8,
                                      bool palette)
@@ -399,16 +453,6 @@ void vga_hardware_load_blanked(const cvga_state *v, const struct vga_hardware_bu
 void vga_hardware_unblank(const cvga_state *v, const struct vga_hardware_bus *b)
 { indexed(b,0x3C4,1,v->seq[1]); indexes(v,b); }
 
-void vga_hardware_regs_save(struct vga_hardware_regs *r, const cvga_state *v)
-{
-    r->misc=v->misc; r->feature=v->feature; r->dac_mask=v->dac_mask;
-    for (unsigned i=0;i<5;i++) r->seq[i]=v->seq[i];
-    for (unsigned i=0;i<9;i++) r->gc[i]=v->gc[i];
-    for (unsigned i=0;i<25;i++) r->crtc[i]=v->crtc[i];
-    for (unsigned i=0;i<21;i++) r->attr[i]=v->attr[i];
-    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) r->dac[i][k]=v->dac[i][k];
-    for (unsigned p=0;p<4;p++) r->latch[p]=v->latch[p];
-}
 bool vga_hardware_update(const struct vga_hardware_regs *was, const cvga_state *v,
                          const uint8_t damage[4][CVGA_DIRTY_BYTES], const struct vga_hardware_bus *b)
 {

@@ -239,16 +239,29 @@ static void sr_guard_save(struct dosvm_key key, const char *phase)
         fs_sr_saved[13],fs_sr_saved[14],fs_sr_saved[15],fs_sr_saved[19],fs_sr_saved[20],fs_sr_saved[21],fs_sr_saved[22]);
 }
 /* fx-egavideo: what the firmware's mode set left in the standard registers
- * against the model the entry loads over it (vga_hardware_load). A bit set
- * in a d_* mask (bit n: SRn, GRn, CRn, AR10h+n) is a register whose
- * firmware value the load replaces:
- * the guest's own programming, or a firmware value that differs from the
- * IBM parameter table of the synthetic BIOS (virtual_vga.c modes[]). The
- * firmware's CRTC follows (regs=) as 25 hex bytes when any differs. */
+ * against the model the guest's VM held. A bit set in a d_* mask (bit n:
+ * SRn, GRn, CRn, AR10h+n) is a register whose firmware value differs from
+ * the model's: the guest's own programming, or a firmware value that
+ * differs from the IBM parameter table of the synthetic BIOS (virtual_vga.c
+ * modes[]). The firmware's CRTC follows (regs=) as 25 hex bytes when any
+ * differs.
+ * Round 2 (lead decision 2026-11-29, driver rule 1: trust the hardware):
+ * behind the firmware provider the model then takes the firmware's value
+ * in every register bit the guest did not program since its last BIOS mode
+ * set (vga_written_adopt), so the load writes back what the real BIOS set
+ * and only the guest's own registers over it, as Windows 98 runs the game
+ * on the adapter its BIOS programmed. fullscreen_firmware_guest names the
+ * registers the guest programmed (g_*, any bit; g_dac entries), the CRTC
+ * registers whose differing firmware value the guest's replaces
+ * (loaded_cr = d_cr & g_cr; every other differing one is kept) and what
+ * the model took (adopt: bit 0 registers, 1 internal palette, 2 DAC). A
+ * native provider's mode set is its own: no adoption there (provider=native,
+ * adopt=0). */
 static struct vga_hardware_regs firmware_regs;
-static void firmware_mode_record(const struct dosvm *v, uint16_t mode)
+static void firmware_mode_adopt(struct dosvm *v, uint16_t mode)
 {
-    const cvga_state *m=&v->vga;
+    cvga_state *m=&v->vga;
+    const struct vga_written *w=&v->video_written;
     unsigned seq=0,gc=0,attr=0,crtc=0;
     char hex[2*25+1];
     vga_hardware_read_mode(&firmware_regs,&hardware);
@@ -265,6 +278,17 @@ static void firmware_mode_record(const struct dosvm *v, uint16_t mode)
     klog("[dosvm] fullscreen_firmware vm=%u generation=%u mode=%u misc=%02x/%02x sr=%02x%02x%02x%02x%02x d_sr=%02x d_gr=%03x d_cr=%07x d_ar=%02x regs=%s",
         v->info.key.id,v->info.key.generation,mode,firmware_regs.misc,m->misc,firmware_regs.seq[0],firmware_regs.seq[1],
         firmware_regs.seq[2],firmware_regs.seq[3],firmware_regs.seq[4],seq,gc,crtc,attr,crtc ? hex : "same");
+    unsigned g_sr=0,g_gr=0,g_cr=0,g_ar=0,g_dac=0;
+    for (unsigned i=0;i<5;i++) if (w->seq[i]) g_sr|=1u<<i;
+    for (unsigned i=0;i<9;i++) if (w->gc[i]) g_gr|=1u<<i;
+    for (unsigned i=0;i<25;i++) if (w->crtc[i]) g_cr|=1u<<i;
+    for (unsigned i=0;i<21;i++) if (w->attr[i]) g_ar|=1u<<i;
+    for (unsigned i=0;i<8;i++) for (uint32_t d=w->dac[i];d;d&=d-1) g_dac++;
+    bool adopt=!display_fullscreen_native();
+    unsigned took=adopt ? vga_written_adopt(m,w,&firmware_regs,&hardware) : 0;
+    klog("[dosvm] fullscreen_firmware_guest vm=%u generation=%u mode=%u g_misc=%02x g_sr=%02x g_gr=%03x g_cr=%07x g_ar=%06x g_dac=%u loaded_cr=%07x adopt=%u provider=%s",
+        v->info.key.id,v->info.key.generation,mode,w->misc,g_sr,g_gr,g_cr,g_ar,g_dac,crtc&g_cr,took,
+        adopt ? "firmware" : "native");
 }
 /* At the revocation, before the provider's 4F04h restore: what the guest
  * changed goes back, the BIOS's lock last; the record names the rows (bit
@@ -484,8 +508,12 @@ int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *v
                         hardware.in(hardware.arg,g->misc&1 ? 0x3DA : 0x3BA);
                         if (data) hardware.out(hardware.arg,0x3C0,g->attr_index);
                     }
+                    vga_written_port(&v->video_written,g,(uint16_t)p,byte); /* fx-egavideo round 2 */
                     cvga_write_port(g,(uint16_t)p,byte);
-                } else cvga_write_port(g,(uint16_t)p,byte);
+                } else {
+                    vga_written_port(&v->video_written,g,(uint16_t)p,byte);
+                    cvga_write_port(g,(uint16_t)p,byte);
+                }
                 if (standard) hardware.out(hardware.arg,(uint16_t)p,byte);
             } else {
                 /* Hardware status retains the qualified retrace behavior;
@@ -987,6 +1015,7 @@ bool dosvm_fullscreen_dac_write(struct dosvm *v, uint16_t port, uint8_t byte)
         fullscreen_dac_cursor=true;
     } else { irq_restore(flags); return false; }
     uint8_t index=g->dac_index,component=g->dac_component;
+    vga_written_port(&v->video_written,g,port,byte); /* fx-egavideo round 2 */
     cvga_write_port(g,port,byte);
     if (port==0x3C9 && component==2) memcpy(fullscreen_dac[index],g->dac[index],3);
     if (before!=g->display_changes) fullscreen_palette_frame=true;
@@ -1440,7 +1469,7 @@ static void fullscreen_changed(struct dosvm *v,bool set_mode)
         if (!fullscreen_mapping) e=-ENOMEM;
         else {
             fullscreen_status_virtual=status_toggles(&hardware)==FS_STATUS_READS-1;
-            if (set_mode) firmware_mode_record(v,mode); /* fx-egavideo */
+            if (set_mode) firmware_mode_adopt(v,mode); /* fx-egavideo: record, adopt the firmware's */
             vga_hardware_load(&v->vga,&hardware);
             unsigned bad=vga_hardware_verify(&v->vga,&hardware);
             if (vga_hardware_verify_decide(bad,&v->vga,&hardware)) e=-EIO;
@@ -1589,7 +1618,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
          * guest's attribute flip-flop that these reads reset. */
         unsigned toggles=status_toggles(&hardware);
         fullscreen_status_virtual=toggles==FS_STATUS_READS-1;
-        firmware_mode_record(v,mode); /* fx-egavideo: before the load replaces it */
+        firmware_mode_adopt(v,mode); /* fx-egavideo: record, adopt the firmware's, then load */
         vga_hardware_load(&v->vga,&hardware);
         bad=vga_hardware_verify(&v->vga,&hardware);
         /* fx-trust-hw: a readback difference is diagnostics; a floating
@@ -1747,9 +1776,13 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
          * state back when the owner loses control); a partial DAC triplet
          * at the switch cannot be read and starts over at its index, as on
          * Windows 98. The filtered owner keeps its exact shadow cursors. */
+        /* fx-egavideo round 2: registers the direct owner programmed on
+         * the adapter count as its own at the next entry. */
+        vga_hardware_regs_save(&v->video_written_before,&v->vga);
         captured=fullscreen_direct ?
             vga_hardware_capture_pages(&v->vga,&hardware,wanted,capture_expired,&until) :
             vga_hardware_capture_shadow(&v->vga,&hardware,wanted,capture_expired,&until,true);
+        vga_written_changes(&v->video_written,&v->video_written_before,&v->vga);
         capture=captured==wanted ? "complete" : "partial";
         captured_state=true;
     } else if (parked && fullscreen_direct && !fullscreen_linear && !fullscreen_model_changed) {
@@ -1757,7 +1790,9 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
          * but the ports and the aperture are revoked already, so the
          * registers and the DAC the direct owner wrote are read back
          * (not the planes: their bound is the park's). */
+        vga_hardware_regs_save(&v->video_written_before,&v->vga);
         vga_hardware_read_registers(&v->vga,&hardware,false);
+        vga_written_changes(&v->video_written,&v->video_written_before,&v->vga);
         v->vga.changes++; v->vga.display_changes++;
         capture="registers"; captured_state=true;
     }

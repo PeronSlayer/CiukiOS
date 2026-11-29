@@ -289,3 +289,127 @@ reads its sprites or fonts from a failed open draws garbage whatever the
 display path does. Whether these files are missing from the installed
 copy or the open fails in the DOS file path is not decidable from this
 log; it belongs to the DOS file lane, not to this change.
+
+## Round 2 (2026-11-29, lead decisions)
+
+### Decision 1: full-screen entry keeps the card BIOS's mode set
+
+Lead decision (driver rule 1, trust the hardware). The full-screen entry of
+the firmware provider calls the card's own BIOS mode set (the S3 Savage/IX
+BIOS on the trial machine), then loaded the whole VM model over it: the
+IBM parameter table of the synthetic BIOS plus the guest's writes. Where a
+panel BIOS programs a VGA mode's timing, clock select or other standard
+registers differently from the IBM table, the entry replaced them. Windows 98
+runs such a game full screen on the adapter its BIOS programmed (Windows 98
+Resource Kit, chapter 25, "Configuring Applications", "Running Games" (`wrkc25_3.htm`): Alt+Enter and the
+Full-screen usage; Microsoft Q75008 on the VDD's save and restore).
+
+Sources:
+
+- IBM VGA/XGA Technical Reference Manual (above): the CRT Controller
+  Vertical Retrace End register (index 11h) bit 7, Protect R0-R7, blocks
+  writes to CR00h-07h except Line Compare bit 8 in the Overflow register
+  (CR07h bit 4); the Palette Address Source (Attribute Address bit 5)
+  must be clear for the internal palette registers to be written; Clocking
+  Mode bit 5 (Screen Off) and the Reset register.
+- SeaVGABIOS (SeaBIOS `vgasrc/vgabios.c` `vga_set_mode`, `stdvga.c`
+  `stdvga_set_mode`), <https://github.com/coreboot/seabios/tree/master/vgasrc>:
+  an IBM-compatible BIOS mode set loads the parameter table's registers,
+  clears video memory unless bit 7 is set and loads the mode's default DAC.
+- X.Org xf86-video-savage 2.3.9 (above): the driver programs no expansion
+  register for a VGA mode; the video BIOS's mode set does.
+
+Change (`src/kernel/vm/vga_hardware.{c,h}`, `dosvm_vga.c`,
+`dosvm_fullscreen.c`, `dosvm_internal.h`):
+
+- `struct vga_written` in each VM: one mask byte per standard register
+  (the bits the guest programmed) and one bit per DAC entry, cleared by a
+  BIOS mode set (INT 10h AH=00h; VBE 4F02h to a VBE mode).
+  - `vga_written_port`, before every guest data write to the model (window
+    port paths, the full-screen shadow paths, the linear DAC path), marks
+    the bits that write stores: a CRTC write under the protect bit marks
+    CR07h bit 4 only; an internal palette write with the Palette Address
+    Source set marks nothing; a DAC entry is marked when its third
+    component commits.
+  - `vga_written_changes` marks the bits a synthetic BIOS service other
+    than a mode set changed (AX=1000h, AH=05h, AH=01h...; it writes the
+    model directly) and the bits a capture of the adapter brings back
+    (registers the direct owner programmed on the adapter itself, at an
+    INT 10h transfer or at the return), so they count again at the next
+    entry after Alt+Enter.
+- `vga_written_adopt` after the firmware's mode set: every register bit the
+  guest did not program takes the firmware's value in the model; the
+  internal palette registers and the DAC entries the guest did not program
+  are read from the adapter. The load then writes the firmware's values back
+  unchanged and only the guest's over them. Exceptions, kept from the model:
+  - SR00h and SR01h bit 5 (Screen Off): the entry shows the guest's screen,
+    and `vga_hardware_verify_decide` must still refuse an adapter that keeps
+    the display off (the `fs_stuck_blank` case caught this);
+  - SR01h bit 0 (8/9-dot clock) after a text mode set: the VM BIOS selects
+    eight-dot text for its window (`dosvm_vga_bios`); a nine-dot capture
+    after Alt+Enter would bring back 720-pixel rows, which the 640-pixel
+    window has no whole factor for. This bit counts as the VM BIOS's own
+    programming, so text modes behave as before this change.
+- Native providers (provider=native) program the mode themselves: no
+  adoption there.
+- Records: `[dosvm] fullscreen_firmware` (unchanged: the firmware's
+  registers against the model before adoption) is followed by
+  `[dosvm] fullscreen_firmware_guest ... g_misc g_sr g_gr g_cr g_ar g_dac
+  loaded_cr adopt provider`: the registers the guest programmed, the CRTC
+  registers where the guest's value replaces a differing firmware value
+  (`loaded_cr = d_cr & g_cr`; every other differing register is now kept)
+  and what the model took (bit 0 registers, 1 internal palette, 2 DAC).
+
+Limits: per-bit tracking is exact for read-modify-write guests and
+protected writes. A guest that writes a whole register with some bits equal
+to the IBM value has those bits marked too (it wrote them). A BIOS service's
+changes are marked per changed bit, so bits it rewrote unchanged keep the
+firmware's value.
+
+Host evidence (`CIUKI_VM_EGAVIDEO=firmware`, also in the default run): the
+firmware-provider stub now models the card BIOS's mode set (IBM table,
+cleared planes, default DAC) with `fs_firmware_panel` for a card whose
+mode 0Dh differs in eleven CRTC timing registers and the clock select
+(Miscellaneous Output 6Fh). The guest programs CR13h, the start address,
+the line compare with CR07h bit 4 through a read-modify-write under the
+protect bit, the pel pan, AX=1000h palette register 3, DAC entry 5, GR05h,
+GR08h and SR02h. After the entry the adapter holds the panel's eleven
+timing registers and clock, CR07h with only bit 4 from the guest, and the
+guest's registers: 0 wrong registers, the model agrees with the adapter
+(`vga_hardware_verify` 0), and the record reads `g_cr=1083080
+loaded_cr=1083080 adopt=1 provider=firmware`. The same holds after
+Alt+Enter and re-entry; a mode set in full screen gives the BIOS's mode 0Dh
+alone. On the round-1 sources the entry leaves the IBM timing on the card
+(see the report's verification table).
+
+Fixtures that wrote the model's registers directly in place of guest port
+writes (`tweak_mode` Mode X variants, copied CRTC tables, a directly written
+DAC) now state it with `guest_programmed_all` (`dosvm_fullscreen_seams.inc`).
+
+### Decision 2: Duke Nukem 1 data files
+
+The owner's archive (`RetroRobaCiuki.zip`, folder `RetroRoba
+Ciuki/Games/DUKE1`, 103 entries, 92 `*.DN?` files, all upper-case 8.3
+except `log.txt`, `readme.txt`, `hrp.ini` and `hq_*.png`) does not contain
+any of the files boot 90 failed to open: `FONT2.DN1`, `NUMBERS.DN1`,
+`MAN0.DN1`, `MAN1.DN1`, `MAN2.DN1`, `ANIM1.DN1`, `WORLDAL1.DN1`,
+`DROP3.DN1` (nor `HIGHS.DN1`, `USERDEMO.DN1`, `MY_DEMO.DN1`, which the game
+creates or treats as optional). It holds other episodes' copies of some
+(`FONT2.DN3`, `MAN1.DN2`, `ANIM1.DN2`, `WORLDAL1.DN2`, `DROP3.DN2`). The
+`log.txt` is a ReDuke (source port) log of 2020; the `hq_*.png`/`hrp.ini`
+pack belongs to ReDuke. The installed episode 1 is therefore incomplete in
+the owner's own copy: the `ifs-fail ... err=-2 dos=2` opens are correct
+results of the DOS file path, not an open failure.
+
+Host evidence (`tests/host/dos_file_lfn_test.inc` `duke1_name_tests`, in
+`run_file_api.sh` group `file-api`): the archive's name shapes written
+through the native VFS (8.3 `.DN1`-`.DN3` with 2- to 8-character bases,
+lower-case 8.3, long `hq_*.png`, and mixed-case spellings such as
+`Font2.Dn1`, `anim1.dn1`) open through the redirector (INT 2Fh AX=1116h,
+Ralf Brown's Interrupt List) by their upper-case 8.3 names and read back
+their own bytes; FindFirst/FindNext `*.DN1` lists each `.DN1` file once;
+absent names fail with error 2. No defect found, so no code change.
+
+### Decision 3
+
+640x400 for mode 0Eh, 40-column text and 320x400: accepted, unchanged.

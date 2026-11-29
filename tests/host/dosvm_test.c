@@ -235,6 +235,7 @@ static char last_ports_log[256], last_sr_log[256]; /* fx-t30-dosvga: fullscreen_
 static unsigned sr_logs;
 static char last_panel_log[256], last_scanout_log[256]; /* fx-dosblack: fullscreen_panel, fullscreen_scanout */
 static char last_firmware_log[256]; /* fx-egavideo: fullscreen_firmware */
+static char last_firmware_guest_log[256]; /* fx-egavideo round 2: fullscreen_firmware_guest */
 static unsigned panel_logs, scanout_logs;
 static unsigned destroy_display_failures; /* fx-22 */
 static char last_disk_log[256], last_launch_log[256];
@@ -422,6 +423,7 @@ void klog(const char *fmt, ...)
     if (strstr(last_dosvm_log,"fullscreen_panel ")) { strcpy(last_panel_log,last_dosvm_log); panel_logs++; }
     if (strstr(last_dosvm_log,"fullscreen_scanout ")) { strcpy(last_scanout_log,last_dosvm_log); scanout_logs++; }
     if (strstr(last_dosvm_log,"fullscreen_firmware ")) strcpy(last_firmware_log,last_dosvm_log); /* fx-egavideo */
+    if (strstr(last_dosvm_log,"fullscreen_firmware_guest ")) strcpy(last_firmware_guest_log,last_dosvm_log);
     if (strstr(last_dosvm_log,"failure stage=destroy-display")) destroy_display_failures++;
     if (!strncmp(fmt,"[dosvm] create refused",22)) {
         strcpy(last_refusal_log,last_dosvm_log); refusal_logs++; refusal_sequence=log_sequence;
@@ -1671,7 +1673,7 @@ int main(void)
         if (strcmp(only, "transport")) test_egablank();
         printf("fx-egablank checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
-    if (getenv("CIUKI_VM_EGAVIDEO")) { /* fx-egavideo: 1/all, window, latch, service, dac or clock */
+    if (getenv("CIUKI_VM_EGAVIDEO")) { /* fx-egavideo: 1/all, window, latch, service, dac, clock or firmware */
         setvbuf(stdout,NULL,_IOLBF,0); test_egavideo(getenv("CIUKI_VM_EGAVIDEO"));
         printf("fx-egavideo checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
