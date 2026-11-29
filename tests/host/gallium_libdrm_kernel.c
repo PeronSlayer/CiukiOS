@@ -145,6 +145,9 @@ int kernel_transport(void *opaque, struct ciuki_w32_render3d_args *a, void *data
         free(k);
         return e;
     }
+    /* fx-gpuhist round 24: the client is a full-screen lease's (production: display_present_drm_control's
+     * drm_dispatch_lease); drm_dispatch's OPEN is a window drawable's (drm.c window_open). */
+    if (a->kind == CIUKI_DRM_OPEN) return drm_dispatch_lease(service, PID, a, data, a->bytes, &fb);
     return drm_dispatch(service, PID, a, data, a->bytes, &fb, a->kind != CIUKI_DRM_QUERY);
 }
 

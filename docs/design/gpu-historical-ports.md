@@ -3716,3 +3716,66 @@ release off, the pin-stage release off, a failing release not reported).
 Not run. `build/lead-scratch/w32gate-run.sh` is bound to the integration tree (`../CiukiOS-wt-beta-img53L`, which is not on this host), starts its steps in `systemd-run` scopes (not allowed for this lane) and builds the
 Wine upper tree into `build/win32/upper` under a 4 GiB cap. What the gate runs is the 31 units of comctl32, comdlg32 and riched20 (`tests/host/win32/wine/test_w32a_controls.py`, `UNITS`): it does not load a GL module, so it
 could not execute `ciukigl-s3v.dll` or `ciukigl-riva128.dll` even where it runs. The i386 PE builds of the modules stay link-level evidence (`sdk/mesa-historical/target.py --profile module`, imports `msvcrt.dll` only).
+
+## Round 24 (2026-11-29, lead decisions of 01:13)
+
+### Decision 2: `drmSetClientCap` in the i386 personality tier
+
+The layer was already Linux's answer; the test was stale. Since fx-r300 round 9 (`ac68ab24d`) the adapter opens every client of a
+`DRIVER_RENDER` module on the render minor (`linuxdrm/adapter.c ld_open`, `linuxdrm_open(..., 1, ...)`), and Linux v6.1
+`drivers/gpu/drm/drm_ioctl.c` declares `DRM_IOCTL_DEF(DRM_IOCTL_SET_CLIENT_CAP, drm_setclientcap, 0)`: no `DRM_RENDER_ALLOW`, so
+`drm_ioctl_permit` answers `-EACCES` to a render client before `drm_setclientcap` runs (confirmed in gdb: the unmodified
+`drm_ioctl` returned -13, `drm_setclientcap` was never entered). The personality tier (`gallium_libdrm_test.c`) still expected the
+primary-node answer (`-EOPNOTSUPP`, a non-modeset driver) and a master client; it was skipped in the sandbox, so it was never
+updated. No layer change (changing the answer would diverge from Linux). The tests now cover every cap with Linux's error:
+
+| File | Node / driver | Answer for each cap (STEREO_3D, UNIVERSAL_PLANES, ATOMIC, ASPECT_RATIO, WRITEBACK_CONNECTORS, unknown) |
+| --- | --- | --- |
+| `gallium_libdrm_test.c` (i386 personality) | render minor | `-EACCES` (drm_ioctl_permit); the client is a render client, not master, not authenticated; DRM_MASTER ioctls `-EACCES` |
+| `linuxdrm_test.c` | primary files of a non-modeset driver, values 0-3 | `-EOPNOTSUPP` (the first test of drm_setclientcap); render minor `-EACCES` |
+| `linuxdrm_kms_test.c` | primary file of a MODESET + ATOMIC driver | value > 1 `-EINVAL` (ATOMIC > 2), 0/1 accepted, WRITEBACK `-EINVAL` before ATOMIC and accepted after, unknown cap `-EINVAL` |
+| `linuxdrm_kms_test.c` | primary file of a MODESET driver without ATOMIC | ATOMIC `-EOPNOTSUPP`, UNIVERSAL_PLANES accepted, WRITEBACK `-EINVAL` |
+
+### Decision 3: `test_window_present_families`
+
+The kernel set now holds the CiukiOS dispatcher tables only: `intel2d` (`ciuki_i915_drm_driver`) and `vmwaresvga`
+(`vmw_placeholder_driver`) are Linux `struct drm_driver` tables of whole Linux modules (they name `driver_features`, `name`,
+`fops`), not `V/drm/drm.h` tables, and are skipped. The 13 tables (`i810, mach64, matrox, nv2d, radeon2d, rage128, s3savage, sis,
+tdfx, unichrome, riva128, s3virge, linuxdrm`) must all have `present_window`, and each must be exercised: its copy in a host test
+(`test_gpuhist_window_present.py` for the nine classic owners, the Savage/Riva/ViRGE window tests, `linuxdrm_adapter_test.c`) and
+its WGL test on the acceptance case (`window_model_request`, `window_model_lease`, the header's `window_model_accepted`). Every Mesa
+adapter (positional or designated initialiser) reports `window_present`.
+
+### Decision 4: a window present for every family
+
+Shared pieces (`drm.h`/`drm.c`): `drm_window_boxes_check` (every box non-empty, inside the screen and inside the window's client area
+of the plane's size; at most `R3D_WINDOW_BOXES`; no box admitted) and `drm_window_rects` ({source x, y in the plane, destination
+x, y, width, height}); `drm_window_format_refused` with the backend flag `render3d_backend.drm_window_x1r5g5b5` (Riva 128 and ViRGE):
+user32 reports a 5:5:5 desktop as 16 bpp and the copies do not convert, so a 16-bit window OPEN on a desktop of the other green
+width is refused at the drawable (`display_drawable_drm_control`, like a family without a window present) and opengl32 keeps the
+software provider. Each classic owner's present follows its upstream DRI1 swap (one engine copy per cliprect); the client plane has the
+window's size, so the source is the box minus the window origin, where upstream copied back to front at equal coordinates. The
+whole-surface present became the one-rectangle case of the same routine. A refusal before the copy (`-EINVAL`, `-EACCES`,
+`-EOPNOTSUPP`) fails that request alone (round 23 decision 4); engine faults quarantine as `present` does. Count 0 is the idle proof.
+
+| Family | Copy | Upstream followed | 16-bit window |
+| --- | --- | --- | --- |
+| Mach64 (8) | `engine.c m64_present_rects`, one GUI blit per box | Linux `mach64_state.c mach64_dma_dispatch_swap`, xf86-video-mach64 `atimach64exa.c Mach64Copy` | yes (R5G6B5) |
+| MGA (2) | `matrox3d.c matrox3d_mesa_present_rects`, one BITBLT per box | Linux `mga_state.c mga_dma_dispatch_swap` | yes |
+| Rage 128 (6) | `rage128/mesa_drm.c r128_mesa_present_rects`, CCE `CNTL_BITBLT_MULTI` per box | Linux `r128_state.c r128_cce_dispatch_swap` | yes |
+| Radeon R100/R200 (7) | `radeon2d/mesa/verifier.c radeon_mesa_present_rects`, CP 2D copy per box | Linux v4.4 `radeon_state.c radeon_cp_dispatch_swap` | yes |
+| i810 (4) | `i810/mesa_drm.c`, `0x50c00004` blit per box | Linux `i810_dma.c i810_dma_dispatch_swap` | RGB565 desktop only (the client is always 565) |
+| SiS 300 (3) | `sis3d.c sis3d_mesa_present_rects` | Mesa 7.11.2 `sis_screen.c sisCopyBuffer`, xf86-video-sis `sis300_accel.h` | no: the 3D owner qualifies on 32 bpp only (decision needed) |
+| Unichrome (5) | `unichrome3d_backend.c uc3d_mesa_present_rects` | Mesa 7.11.2 `via_ioctl.c viaDoSwapBuffers`, openchrome `via_exa_h2.c viaExaCopy_H2` | no: same as SiS |
+| 3dfx (9) | `tdfx/mesa_owner.c blit_rects`, packet-4 2D group per box (FRONT linear, BACK Glide-tiled) | Glide 3 `gglide.c grDRIBufferSwap`, xf86-video-tdfx `TDFXSubsequentScreenToScreenCopy` | yes |
+| nouveau classic (10) | `nv2d/mesa/device.c nv_mesa_present_window`, IMAGE_BLIT per box (14 per push window), `GEM_CPU_PREP` fence wait | xf86-video-nouveau `nouveau_dri2.c nouveau_dri2_copy_region`, `nv04_exa.c NV04EXACopy` | yes; 5:5:5 desktops refused |
+| R300, NV30, SVGA, i915 (11-14) | one `linuxdrm_ciuki_driver.present_window`: a window client's `CIUKI_DRM_IOCTL_PRESENT` records its buffer object as the window's picture; PRESENT_WINDOW copies it per box through the owner's new `present_window_bo` hook (SVGA `vmw_port_present_rects` BLIT_GMRFB_TO_SCREEN per box; i915 `i915_port_present_blt_rects` XY_SRC_COPY_BLT per box; R300 and NV30 the CPU copy their `present_bo` already used) | xserver Present `present_execute_copy`/`present_copy_region`, vmwgfx `vmw_sou_bo_clip`, xf86-video-intel `I830DRI2CopyRegion` | yes (B5G6R5 visuals, `frontend.c visual_of`) |
+
+opengl32 `gl_module_window16` names every family above that renders a 16-bit window (not SiS 300 and Unichrome). Evidence:
+`test_gpuhist_window_present.py` (nine classic families, register level or the family's chip model, every screen pixel of two boxes of a
+window at 100,50 on 1024x768 compared, refusals before any hardware access, count 0, faults), the WGL acceptance case of every
+family, the Gallium tests listed in the report; mutants per family in `build/codex/gpuhist-r24-*mut*`.
+
+Not done here (decisions for the lead): the Gallium adapter keeps the client's handle, not a GEM reference, between the record and the
+copy (repaints are refused with `-EAGAIN` after any later ioctl or MAP of the client); SiS 300 and Unichrome 3D owners at 16 bpp; the
+classic i915 adapter's driver id 15 equals `GL_MODULE_FAMILY_VOODOO`, so its 16-bit windows are not named in `gl_module_window16`.

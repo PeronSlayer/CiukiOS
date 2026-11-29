@@ -1,0 +1,255 @@
+/* SPDX-License-Identifier: MIT
+ * fx-gpuhist round 24 (lead decision 4): the nouveau classic (NV04-NV2x)
+ * owner's window present on the GPU model. The real nv2d/mesa_owner.c
+ * present_window admits the boxes (drm.c drm_window_boxes_check), translates
+ * them (drm_window_rects) and calls the Linux v3.3 nouveau port's
+ * nv_mesa_present_window, which submits one NV04 IMAGE_BLIT per box on the
+ * display server's channel through the original GEM_PUSHBUF (the X server's
+ * DRI2 copy region: xf86-video-nouveau 1.0.1 nouveau_dri2_copy_region ->
+ * EXA NV04EXACopy per clip box) and waits for the scanout's fence with the
+ * original GEM_CPU_PREP. nouveau_gpu_model.h executes the blits in its VRAM;
+ * every screen pixel is compared. Built against the port library of
+ * tests/host/test_nouveau_port.py (host_build). */
+#undef NDEBUG
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nouveau_gpu_model.h"
+#include <ciuki/abi.h>
+#include <ciuki/fbdev.h>
+#include "src/kernel/drivers/video/nv2d/mesa_owner.h"
+#include "src/kernel/drivers/video/render3d.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "drm.h"   /* Linux v3.3 include/drm: struct drm_gem_open/close */
+#include "sdk/mesa/drivers/nouveau/wire.h"
+
+#define SCREEN_W 1024u
+#define SCREEN_H 768u
+#define PLANE_W 640u
+#define PLANE_H 480u
+#define HEAP_FIRST (4u << 20)
+static struct nvgm gpu;
+static void *cookie;
+static unsigned cpp = 4, begins, ends, quarantines;
+static int hung;
+static void *t_alloc(void *c, size_t n) { (void)c; return malloc(n); }
+static void t_free(void *c, void *p) { (void)c; free(p); }
+static uint32_t t_read(void *c, uint32_t o) { (void)c; return nvgm_read(&gpu, o); }
+/* A hung engine: the channels' DMA_PUT writes never reach the model (nothing
+ * new executes, the copy's fence never signals). */
+static void t_write(void *c, uint32_t o, uint32_t v)
+{
+    (void)c;
+    if (hung && o >= 0x800000u && o < 0x800000u + NVGM_CHANNELS * 0x10000u && (o & 0xfffcu) == 0x40u) return;
+    nvgm_write(&gpu, o, v);
+}
+static uint8_t t_read8(void *c, uint32_t o) { (void)c; return nvgm_read8(&gpu, o); }
+static void t_write8(void *c, uint32_t o, uint8_t v) { (void)c; nvgm_write8(&gpu, o, v); }
+static uint64_t t_now(void *c) { (void)c; return gpu.now_ns; }
+static void t_delay(void *c, unsigned us) { (void)c; gpu.now_ns += (uint64_t)us * 1000u; }
+static void *t_dma_alloc(void *c, uint32_t *bus) { (void)c; return nvgm_page_alloc(&gpu, bus); }
+static void t_dma_free(void *c, void *p, uint32_t bus) { (void)c; nvgm_page_free(&gpu, p, bus); }
+static void t_step(void *c) { (void)c; gpu.now_ns += hung ? 1000000u : 1000u; nvgm_pump(&gpu); }
+static const struct nv_mesa_io io = {.alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write,
+    .read8 = t_read8, .write8 = t_write8, .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc,
+    .dma_free = t_dma_free, .step = t_step};
+/* The nv2d owner (mesa_platform.c begin on hardware): the leased scanout at 0 with the desktop's pitch, the heap above it. */
+static int begin(void *ctx, struct nv_mesa_config *c)
+{
+    (void)ctx; begins++;
+    c->bar0 = 0xd0000000u; c->bar1 = NVGM_BAR1; c->bar1_bytes = c->vram_bytes = 32u << 20; c->irq = 11;
+    c->mmio_cookie = (uintptr_t)cookie; c->heap = gpu.vram + HEAP_FIRST; c->heap_first = HEAP_FIRST;
+    c->heap_bytes = 27u << 20; c->ram_budget = 32u << 20; c->scanout_offset = 0; c->scanout_pitch = SCREEN_W * cpp;
+    return 0;
+}
+static int end(void *ctx, int lost) { (void)ctx; ends++; assert(!lost); return 0; }
+static struct nv_mesa_owner owner = {.io = &io, .pci_device = 0x0110, .ready = 1, .generation = 12, .begin = begin, .end = end};
+static void backend_quarantine(void *device) { (void)device; quarantines++; }
+static void *allocate(void *ctx, size_t n) { (void)ctx; return calloc(1, n); }
+static void deallocate(void *ctx, void *p) { (void)ctx; free(p); }
+
+/* One wire request through the real drm_driver control (as the client's CONTROL). */
+static int wire(void *client, uint32_t command, void *payload, uint32_t bytes)
+{
+    static uint8_t record[sizeof(struct cm_nouveau_wire) + sizeof(struct cm_nouveau_bo_range) + CM_NOUVEAU_RANGE_BYTES];
+    assert(bytes <= sizeof(record) - sizeof(struct cm_nouveau_wire));
+    struct cm_nouveau_wire *w = (void *)record;
+    *w = (struct cm_nouveau_wire){CM_NOUVEAU_WIRE_VERSION, command, bytes, 0};
+    memcpy(w + 1, payload, bytes);
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL, .resource = command, .bytes = sizeof(*w) + bytes};
+    int e = nv_mesa_drm_driver.control(client, &a, record, (uint32_t)(sizeof(*w) + bytes));
+    memcpy(payload, w + 1, bytes);
+    return e;
+}
+static uint32_t pattern(uint32_t x, uint32_t y, uint32_t salt)
+{
+    uint32_t v = x * 7u + y * 13u + salt;
+    return cpp == 2 ? (v & 0xffffu) : (v * 0x01010101u) | 1u;
+}
+/* The DRI2 buffer named `name` (front 1, back 2) filled through the client's GEM_OPEN and BO_WRITE. */
+static void plane_fill(void *client, uint32_t name, uint32_t salt)
+{
+    struct drm_gem_open op = {.name = name};
+    assert(!wire(client, CM_NOUVEAU_GEM_OPEN, &op, sizeof(op)));
+    uint32_t pitch = (PLANE_W * cpp + 63u) & ~63u, rows = CM_NOUVEAU_RANGE_BYTES / pitch;
+    static struct { struct cm_nouveau_bo_range r; uint8_t data[CM_NOUVEAU_RANGE_BYTES]; } m;
+    for (uint32_t y0 = 0; y0 < PLANE_H; y0 += rows) {
+        uint32_t n = PLANE_H - y0 < rows ? PLANE_H - y0 : rows;
+        memset(m.data, 0, sizeof(m.data));
+        for (uint32_t y = 0; y < n; y++)
+            for (uint32_t x = 0; x < PLANE_W; x++) {
+                uint32_t v = pattern(x, y0 + y, salt);
+                memcpy(m.data + y * pitch + x * cpp, &v, cpp);
+            }
+        m.r = (struct cm_nouveau_bo_range){op.handle, y0 * pitch, n * pitch, 0};
+        assert(!wire(client, CM_NOUVEAU_BO_WRITE, &m, (uint32_t)(sizeof(m.r) + n * pitch)));
+    }
+    struct drm_gem_close cl = {.handle = op.handle};
+    assert(!wire(client, CM_NOUVEAU_GEM_CLOSE, &cl, sizeof(cl)));
+}
+static const uint32_t BACKGROUND = 0xaaaaaaaau;
+static void screen_fill(void) { memset(gpu.vram, 0xaa, SCREEN_W * SCREEN_H * cpp); }
+static int inside(const struct render3d_window *w, uint32_t x, uint32_t y)
+{
+    for (unsigned i = 0; i < w->count; i++)
+        if ((int32_t)x >= w->box[i].x1 && (int32_t)x < w->box[i].x2 && (int32_t)y >= w->box[i].y1 && (int32_t)y < w->box[i].y2)
+            return 1;
+    return 0;
+}
+static void screen_check(const struct render3d_window *w, uint32_t salt)
+{
+    uint32_t mask = cpp == 2 ? 0xffffu : 0xffffffffu;
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++) {
+            uint32_t v = 0;
+            memcpy(&v, gpu.vram + y * SCREEN_W * cpp + x * cpp, cpp);
+            assert(v == (inside(w, x, y) ? pattern(x - (uint32_t)w->x, y - (uint32_t)w->y, salt) : (BACKGROUND & mask)));
+        }
+}
+struct session { struct render3d_service service; struct render3d_backend backend; void *client; };
+static void session_open(struct session *s, unsigned bits)
+{
+    cpp = bits / 8u;
+    nvgm_init(&gpu, 0x11, 0x0110, 32u << 20);
+    memset(s, 0, sizeof(*s));
+    s->backend = (struct render3d_backend){.drm = &nv_mesa_drm_driver, .quarantine = backend_quarantine};
+    s->service = (struct render3d_service){.host = {.alloc = allocate, .free = deallocate}, .backend = &s->backend,
+        .device = &owner, .generation = 12, .heap_first = HEAP_FIRST, .heap_end = 31u << 20, .admission = true};
+    owner.ready = 1;
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_OPEN, .width = PLANE_W, .height = PLANE_H, .format = bits,
+                                        .levels = bits == 32 ? 24 : 16};
+    struct ciuki_drm_info info;
+    assert(!nv_mesa_drm_driver.open(&s->service, &a, &info, &s->client) && s->client);
+    plane_fill(s->client, CM_NOUVEAU_NAME_FRONT, 1);
+    plane_fill(s->client, CM_NOUVEAU_NAME_BACK, 5);
+    screen_fill();
+}
+static void session_close(struct session *s)
+{
+    unsigned before = ends;
+    assert(!nv_mesa_drm_driver.close(s->client) && ends == before + 1 && begins == ends);
+    nvgm_free(&gpu);
+}
+
+int main(void)
+{
+    setbuf(stdout, NULL);
+    cookie = malloc(16u << 20); assert(cookie);   /* an exclusive, never dereferenced range */
+    assert(nv_mesa_drm_driver.present_window);
+    struct fb_device screen = {.present = true, .width = SCREEN_W, .height = SCREEN_H, .bpp = 32,
+                               .pitch = SCREEN_W * 4, .size = SCREEN_W * SCREEN_H * 4, .generation = 12};
+    /* A window at 100,50 whose lower right part is covered: two boxes. */
+    struct render3d_window w = {.x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                .box = {{100, 50, 420, 530}, {420, 50, 740, 290}}};
+    struct session s;
+
+    session_open(&s, 32);
+    unsigned blits = gpu.blits;
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w));
+    assert(gpu.blits == blits + 2 && !gpu.pusher_errors && !gpu.dma_faults && !quarantines && !s.service.quarantined);
+    screen_check(&w, 1);
+    printf("nouveau window present: NV11 32 bpp, two boxes of a window at 100,50 blitted from the DRI2 front buffer "
+           "at their offsets (NV04EXACopy per clip box on the server's channel), fence waited, every other screen "
+           "pixel untouched PASS\n");
+
+    screen_fill();
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_BACK, &w));
+    assert(gpu.blits == blits + 4);
+    screen_check(&w, 5);
+    /* Sixteen strips (more boxes than one server submission carries): two submissions. */
+    struct render3d_window strips = {.x = 100, .y = 50, .count = 16};
+    for (unsigned i = 0; i < 16; i++)
+        strips.box[i] = (typeof(strips.box[0])){100 + (int32_t)i, 50 + 30 * (int32_t)i, 740 - (int32_t)i, 80 + 30 * (int32_t)i};
+    screen_fill();
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &strips));
+    assert(gpu.blits == blits + 20);
+    screen_check(&strips, 1);
+    /* A window partly off the left edge. */
+    struct render3d_window left = {.x = -20, .y = 50, .count = 1, .box = {{0, 50, 300, 100}}};
+    screen_fill();
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &left));
+    screen_check(&left, 1);
+    printf("nouveau window present: the DRI2 back buffer, sixteen boxes over two server submissions and a window off "
+           "the left edge copied at their buffer offsets PASS\n");
+
+    /* Refusals before the channel: no method reaches the GPU, no quarantine. */
+    unsigned methods = gpu.methods;
+    blits = gpu.blits;
+    struct render3d_window bad = w;
+    bad.box[1].x2 = 741;
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &bad) == -EINVAL);
+    bad = w; bad.box[0].y1 = 49;
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &bad) == -EINVAL);
+    bad = w; bad.count = R3D_WINDOW_BOXES + 1;
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &bad) == -EINVAL);
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_DEPTH, &w) == -EINVAL);
+    struct fb_device other = screen;
+    other.bpp = 16;
+    assert(nv_mesa_drm_driver.present_window(s.client, &other, CIUKI_DRM_FRONT, &w) == -EACCES);  /* depth != desktop */
+    other = screen; other.generation = 13;
+    assert(nv_mesa_drm_driver.present_window(s.client, &other, CIUKI_DRM_FRONT, &w) == -EACCES);
+    other = screen; other.pitch = SCREEN_W * 4 + 64;
+    assert(nv_mesa_drm_driver.present_window(s.client, &other, CIUKI_DRM_FRONT, &w) == -EACCES);  /* not the lease */
+    assert(nv_mesa_drm_driver.present_window(s.client, NULL, CIUKI_DRM_FRONT, &w) == -EINVAL);
+    assert(gpu.methods == methods && gpu.blits == blits && !quarantines && !s.service.quarantined);
+    /* No box: the scanout's fence alone (the idle proof). */
+    bad = w; bad.count = 0;
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &bad));
+    assert(gpu.blits == blits && !quarantines);
+    /* A hung engine: the copy's fence times out (nouveau_fence_wait -EBUSY), the device is quarantined. */
+    hung = 1;
+    int e = nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w);
+    hung = 0;
+    assert(e && e != -EINVAL && e != -EACCES && e != -EOPNOTSUPP);
+    assert(quarantines == 1 && s.service.quarantined && !s.service.admission && !owner.ready);
+    printf("nouveau window present: boxes past the window, too many, a depth plane, another depth, generation or "
+           "pitch refused before the channel; no box is the fence wait alone; a hung engine (error %d) quarantines PASS\n", e);
+    session_close(&s);
+
+    /* RGB565 (the 16 bpp desktop the nv2d owner sets, nouveau_get_configs' RGB565 visual). */
+    session_open(&s, 16);
+    screen.bpp = 16; screen.pitch = SCREEN_W * 2; screen.size = SCREEN_W * SCREEN_H * 2;
+    blits = gpu.blits;
+    /* An X1R5G5B5 desktop (the 2D owner admits it) cannot take the client's R5G6B5 buffer: refused. */
+    screen.red_size = 5; screen.red_pos = 10; screen.green_size = 5; screen.green_pos = 5; screen.blue_size = 5;
+    assert(nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w) == -EACCES && gpu.blits == blits);
+    screen.red_pos = 11; screen.green_size = 6;
+    assert(!nv_mesa_drm_driver.present_window(s.client, &screen, CIUKI_DRM_FRONT, &w));
+    assert(gpu.blits == blits + 2);
+    screen_check(&w, 1);
+    /* The whole-surface present is the single rectangle at 0,0. */
+    screen_fill();
+    struct fb_device desktop = {.width = PLANE_W, .height = PLANE_H, .bpp = 16, .pitch = SCREEN_W * 2, .generation = 12};
+    assert(!nv_mesa_drm_driver.present(s.client, &desktop) && gpu.blits == blits + 3);
+    struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE_W, PLANE_H}}};
+    screen_check(&whole, 1);
+    session_close(&s);
+    free(cookie);
+    printf("nouveau window present: RGB565 window copied through the same boxes, an X1R5G5B5 desktop refused; the full-screen present is one blit "
+           "of the whole front buffer to the top left (unchanged) PASS\n");
+    return 0;
+}

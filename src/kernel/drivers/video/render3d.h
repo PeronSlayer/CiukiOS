@@ -302,6 +302,10 @@ struct render3d_backend {
      * family's verifier enforces them for that request; an error refuses it. Absent: the family's CONTROL
      * is not clip-bound. */
     int (*drm_window_clip)(void *, const struct render3d_window *);
+    /* fx-gpuhist round 24, optional: the family's 16-bit DRM window client renders X1R5G5B5 (Riva 128, ViRGE);
+     * false: R5G6B5 (every other family). Its present_window copies without conversion, so a window drawable's
+     * 16-bit OPEN on a 16 bpp desktop of the other layout is refused (drm.c drm_window_format_refused). */
+    bool drm_window_x1r5g5b5;
 };
 struct render3d_host {
     void *ctx;

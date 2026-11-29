@@ -29,7 +29,11 @@
  *   CIUKI_DRM_IOCTL_PRESENT the CPU fallback: present_bo releases a retained
  *                           CP, then the module's present (the writers'
  *                           fences, D7 on expiry) whose owner hook copies the
- *                           rows into the scanout at (0,0), clipped to the mode
+ *                           rows into the scanout at (0,0), clipped to the mode;
+ *                           a window drawable's client: recorded by the adapter
+ *   PRESENT_WINDOW          fx-gpuhist round 24: the same CPU fallback per box
+ *                           (radeon_kms_present_rects, h_present at the box);
+ *                           a window's OPEN never gets the scanout's name
  *   last client's CLOSE     render3d unreserve: the module unloaded, the CP
  *                           and bus mastering off, radeon2d's 2D context back
  *   2D owner's stop         radeon_kms_backend_stop before radeon2d's
@@ -135,6 +139,7 @@ struct radeon_kms_backend_stats {
     const char *reason;
     uint32_t attaches, loads, load_failures, unloads, layouts, presents;
     uint32_t scanout_offers, present_failures;   /* round 7: GPU present names given, CPU fallback failures */
+    uint32_t window_presents;                    /* fx-gpuhist round 24: PRESENT_WINDOW copies */
     const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);

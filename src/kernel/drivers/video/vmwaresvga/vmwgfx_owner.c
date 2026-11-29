@@ -5,6 +5,7 @@
  * and the X.Org DDX (ddx.c); this file only sequences who owns it. */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
+#include <ciuki/fbdev.h>
 #include "../render3d.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
@@ -22,6 +23,7 @@ static struct {
     int last_error;
     const char *reason;
     uint32_t attaches, creates, create_failures, destroys, presents, present_failures, layouts;
+    uint32_t window_presents;   /* fx-gpuhist round 24 */
 } g = { .preflight = -ENODEV, .reason = "unconfigured" };
 
 static const struct render3d_backend *backend(void);
@@ -126,8 +128,8 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
 }
 
 /* CIUKI_DRM_IOCTL_PRESENT: the client's frame on its lease, origin (0,0) of
- * the leased scanout (a full-screen lease; windowed OPENs are refused by the
- * adapter, it has no present_window). */
+ * the leased scanout (a full-screen lease; a window drawable's client goes
+ * to present_window_bo below). */
 static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
                       const struct ciuki_drm_info *lease)
 {
@@ -140,6 +142,40 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
                                          .height = record->height, .cpp = record->cpp, .dst_x = 0, .dst_y = 0 };
     int e = vmw_port_present(file, &pr);
     if (!e) g.presents++;
+    else {
+        g.present_failures++;
+        if (e == -EIO || e == -ETIMEDOUT) { g.last_error = e; lose("present_lost"); }
+    }
+    return e;
+}
+
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (adapter.h present_window_bo): the object it recorded,
+ * copied by the device into the window's visible boxes, one
+ * BLIT_GMRFB_TO_SCREEN per box after one DEFINE_GMRFB (vmw_port_present_rects,
+ * the clips of upstream vmw_kms_sou_do_bo_dirty), waited for before the
+ * return. No box: nothing to copy, the device has nothing of this request
+ * in flight (every present waits for its fence). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
+                             const struct ciuki_drm_info *lease, const struct fb_device *fb,
+                             const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    if (!g.port || g.lost) return -ENODEV;
+    if (!fb || record->cpp * 8u != g.host.bpp || fb->bpp != g.host.bpp || fb->width != g.host.width ||
+        fb->height != g.host.height) return -EACCES;
+    if (record->width > lease->width || record->height > lease->height || count > VMW_PORT_PRESENT_RECTS)
+        return -EINVAL;
+    if (!count) return 0;
+    struct vmw_port_rect r[VMW_PORT_PRESENT_RECTS];
+    for (unsigned i = 0; i < count; i++)
+        r[i] = (struct vmw_port_rect){ rect[i][0], rect[i][1], (int32_t)rect[i][2], (int32_t)rect[i][3],
+                                       rect[i][4], rect[i][5] };
+    const struct vmw_port_present plane = { .handle = record->handle, .offset = record->offset,
+                                            .pitch = record->pitch, .width = record->width,
+                                            .height = record->height, .cpp = record->cpp };
+    int e = vmw_port_present_rects(file, &plane, r, count);
+    if (!e) g.window_presents++;
     else {
         g.present_failures++;
         if (e == -EIO || e == -ETIMEDOUT) { g.last_error = e; lose("present_lost"); }
@@ -176,7 +212,7 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     if (g.service) return -EBUSY;
     render3d_init(s, host, generation, backend(), &g, (struct render3d_extent){0, 0});
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
-                                             .present_bo = present_bo };
+                                             .present_bo = present_bo, .present_window_bo = present_window_bo };
     /* fx-gpuplat round 5: the clients' MAP/UNMAP of the module's buffer
      * objects (vmw_screen_ioctl.c os_mmap on the DRM descriptor) as device
      * areas of the calling process (kernel.c, lead decision D2). */
@@ -269,5 +305,5 @@ void vmsvga_gallium_get_stats(struct vmsvga_gallium_stats *out)
         .preflight = g.preflight, .last_error = g.last_error, .reason = g.reason, .refusal = g.caps.refusal,
         .attaches = g.attaches, .creates = g.creates, .create_failures = g.create_failures,
         .destroys = g.destroys, .presents = g.presents, .present_failures = g.present_failures,
-        .layouts = g.layouts };
+        .layouts = g.layouts, .window_presents = g.window_presents };
 }

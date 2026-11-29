@@ -285,7 +285,8 @@ const struct render3d_backend *riva128_3d_backend(void)
     static const struct render3d_backend backend = {
         .drm = &riva128_drm_driver, .features = 0, .qualified = backend_qualified,
         .quarantine = backend_quarantine, .attach = backend_attach, .detach = backend_detach,
-        .drm_window_clip = backend_window_clip};
+        .drm_window_clip = backend_window_clip,
+        .drm_window_x1r5g5b5 = true /* fx-gpuhist round 24: 16-bit windows are X1R5G5B5 */};
     return &backend;
 }
 

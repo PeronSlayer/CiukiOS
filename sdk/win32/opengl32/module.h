@@ -52,9 +52,22 @@ int gl_module_family_555(uint32_t family);
  *   Savage           R5G6B5: s3savage/platform.c programs every 16 bpp mode as 5:6:5 (red 5@11, green 6@5, blue 5@0),
  *                    Mesa 7.11's savage_xmesa.c has no 5:5:5 visual, and the kernel's scanout (savage3d.c scanout_valid)
  *                    refuses a 2-byte source on any other framebuffer layout.
- * The Gallium families (R300, NV30, SVGA, i915) are not listed: none has a kernel window present (the i915 module
- * says window_present=0; the others have no cm_driver flag, and the kernel refuses a window drawable's OPEN for a
- * backend without present_window, core/drm.c), so the answer would change nothing for them. */
+ * Round 24 (lead decision 4): every family whose kernel now presents windows and whose 16-bit colour buffer is the
+ * desktop's R5G6B5 (per-family evidence: docs/design/gpu-historical-ports.md "Round 24"): the classic DRI1 families
+ * MGA (2), i810 (4), Rage 128 (6), Radeon (7), Mach64 (8), 3dfx (9), nouveau (10), each through its owner's
+ * present_window (SiS 300 (3) and Unichrome (5) present windows too, but their 3D owners qualify on 32 bpp desktops
+ * only, so they are not listed here), and the Gallium families R300, NV30, SVGA, i915 (11-14) through the shared
+ * linuxdrm adapter's present_window. Not listed: the Voodoo board (15, full screen through its pass-through by
+ * design), softpipe, and the other lanes' Trident (17), SiS 315 (18), i740 (19). */
+#define GL_MODULE_FAMILY_MGA 2u
+#define GL_MODULE_FAMILY_SIS 3u
+#define GL_MODULE_FAMILY_I810 4u
+#define GL_MODULE_FAMILY_UNICHROME 5u
+#define GL_MODULE_FAMILY_R128 6u
+#define GL_MODULE_FAMILY_RADEON 7u
+#define GL_MODULE_FAMILY_MACH64 8u
+#define GL_MODULE_FAMILY_TDFX 9u
+#define GL_MODULE_FAMILY_NOUVEAU 10u
 int gl_module_window16(uint32_t family);
 
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for

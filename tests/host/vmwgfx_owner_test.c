@@ -152,6 +152,20 @@ int vmw_port_present(struct linuxdrm_file *f, const struct vmw_port_present *pr)
     last_present = *pr;
     return present_error;
 }
+/* fx-gpuhist round 24: the window present's seam. */
+static unsigned rect_presents, rect_count;
+static int rect_error;
+static struct vmw_port_present rect_plane;
+static struct vmw_port_rect rects_seen[VMW_PORT_PRESENT_RECTS];
+int vmw_port_present_rects(struct linuxdrm_file *f, const struct vmw_port_present *plane,
+                           const struct vmw_port_rect *rects, unsigned count)
+{
+    CHECK(f && count && count <= VMW_PORT_PRESENT_RECTS);
+    rect_presents++;
+    rect_plane = *plane; rect_count = count;
+    memcpy(rects_seen, rects, count * sizeof(*rects));
+    return rect_error;
+}
 static char last_log[256];
 void klog(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof(last_log), fmt, ap); va_end(ap); }
@@ -206,7 +220,22 @@ static struct ciuki_w32_render3d_args args(uint32_t kind, uint32_t width, uint32
 static int open_client(struct render3d_service *s, uint32_t width, uint32_t height, struct ciuki_drm_info *info)
 {
     struct ciuki_w32_render3d_args a = args(CIUKI_DRM_OPEN, width, height);
+    /* fx-gpuhist round 24: a full-screen lease's OPEN (display_present_drm_control). */
+    return drm_dispatch_lease(s, 10, &a, info, sizeof(*info), &fb);
+}
+/* fx-gpuhist round 24: a window drawable's OPEN (core/display_drawable.c:
+ * drm_dispatch outside the present lease, drm.c window_open). */
+static int open_window(struct render3d_service *s, uint32_t width, uint32_t height, struct ciuki_drm_info *info)
+{
+    struct ciuki_w32_render3d_args a = args(CIUKI_DRM_OPEN, width, height);
     return drm_dispatch(s, 10, &a, info, sizeof(*info), &fb, true);
+}
+static int present_window(struct render3d_service *s, uint32_t plane, const struct fb_device *screen,
+                          const struct render3d_window *w)
+{
+    struct ciuki_w32_render3d_args a = args(CIUKI_DRM_PRESENT_WINDOW, 0, 0);
+    a.resource = plane; a.bytes = 0; a.context = s->next_handle;
+    return drm_present_window(s, 10, &a, screen, w);
 }
 static int close_client(struct render3d_service *s)
 {
@@ -407,6 +436,51 @@ static void lost_at_present(void)
     free(s);
 }
 
+/* fx-gpuhist round 24 (lead decision 4): a window drawable's client. Its
+ * PRESENT is recorded by the adapter (vmw_port_present not called); its
+ * PRESENT_WINDOW reaches vmw_port_present_rects with the recorded object and
+ * one rectangle per box of a window at 100,50 on the 1024x768 screen; a
+ * screen of another depth or size is refused before the device; no box sends
+ * nothing; a lost device at the window present quarantines as present. */
+static void window(void)
+{
+    struct render3d_service *s = attach_service();
+    struct ciuki_drm_info info;
+    CHECK(!drm_window_open_refused(s));
+    CHECK(!open_window(s, 640, 480, &info) && s->drm && info.width == 640 && lent);
+    unsigned presents0 = presents;
+    struct ciuki_drm_present p = { .handle = 11, .offset = 256, .pitch = 2560, .width = 640, .height = 480, .cpp = 4 };
+    CHECK(!present(s, &p) && presents == presents0 && !rect_presents);
+    struct render3d_window w = { .x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                 .box = { { 100, 50, 420, 530 }, { 420, 50, 740, 290 } } };
+    CHECK(!present_window(s, CIUKI_DRM_FRONT, &fb, &w) && rect_presents == 1 && rect_count == 2);
+    CHECK(rect_plane.handle == 11 && rect_plane.offset == 256 && rect_plane.pitch == 2560 && rect_plane.width == 640 &&
+          rect_plane.height == 480 && rect_plane.cpp == 4);
+    CHECK(rects_seen[0].src_x == 0 && rects_seen[0].src_y == 0 && rects_seen[0].dst_x == 100 && rects_seen[0].dst_y == 50 &&
+          rects_seen[0].width == 320 && rects_seen[0].height == 480);
+    CHECK(rects_seen[1].src_x == 320 && rects_seen[1].src_y == 0 && rects_seen[1].dst_x == 420 && rects_seen[1].dst_y == 50 &&
+          rects_seen[1].width == 320 && rects_seen[1].height == 240);
+    CHECK(!present_window(s, CIUKI_DRM_BACK, &fb, &w) && rect_presents == 2 && stats().window_presents == 2);
+    /* Another screen than the mode the owner set: refused, nothing sent. */
+    struct fb_device other = fb;
+    other.width = 800; other.height = 600;
+    CHECK(present_window(s, CIUKI_DRM_FRONT, &other, &(struct render3d_window){ .x = 0, .y = 0, .count = 1,
+          .box = { { 0, 0, 64, 64 } } }) == -EACCES && rect_presents == 2);
+    /* No box: nothing sent, the device has nothing in flight. */
+    struct render3d_window none = { .x = 100, .y = 50 };
+    CHECK(!present_window(s, CIUKI_DRM_FRONT, &fb, &none) && rect_presents == 2);
+    /* The device's refusal fails that request alone. */
+    rect_error = -EINVAL;
+    CHECK(present_window(s, CIUKI_DRM_FRONT, &fb, &w) == -EINVAL && !stats().lost && !s->quarantined);
+    /* A lost device: the service is quarantined, as for present. */
+    rect_error = -EIO;
+    CHECK(present_window(s, CIUKI_DRM_FRONT, &fb, &w) == -EIO && stats().lost && s->quarantined &&
+          !strcmp(lost_why, "present_lost"));
+    rect_error = 0;
+    CHECK(!vmsvga_gallium_stop() && !lent && !vmsvga_gallium_live());
+    free(s);
+}
+
 int main(int argc, char **argv)
 {
     layer_retained = 3;
@@ -414,6 +488,20 @@ int main(int argc, char **argv)
     layer_retained = 0;
     if (argc > 1 && !strcmp(argv[1], "lost-destroy")) { lost_at_destroy(); printf("vmwgfx owner: lost at destroy PASS\n"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "lost-present")) { lost_at_present(); printf("vmwgfx owner: lost at present PASS\n"); return 0; }
+    /* fx-gpuhist round 24: tests/host/test_gpuhist_window_present.py builds
+     * this program with -DWINDOW_PRESENT_RUNNER and runs it without
+     * arguments: the window scenario alone. */
+#ifdef WINDOW_PRESENT_RUNNER
+    if (argc == 1) { static char mode[] = "window"; static char *args[] = { NULL, mode, NULL }; args[0] = argv[0]; argv = args; argc = 2; }
+#endif
+    if (argc > 1 && !strcmp(argv[1], "window")) {
+        window();
+        printf("vmwgfx owner: fx-gpuhist round 24 window present: the window client's PRESENT recorded, PRESENT_WINDOW "
+               "FRONT/BACK as vmw_port_present_rects of the record, one rectangle per box of a window at 100,50 on "
+               "1024x768; another screen refused, no box sends nothing, a device refusal fails the request alone, a lost "
+               "device quarantines PASS\n");
+        return 0;
+    }
     stock_qemu();
     lifecycle();
     refused_create();

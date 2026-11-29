@@ -1171,6 +1171,47 @@ static void scenario_present(void)
             if (M.vram[(600u + y) * 4096u + 800u * 4u + x] != bo_byte(pc.offset + y * 2560u + x, 0x77)) bad++;
     CHECK_EQ(bad, 0);
 
+    /* fx-gpuhist round 24 (lead decision 4): a window's present
+     * (vmw_port_present_rects): object B as a 640x480 client plane whose
+     * window is at 100,50 on the 1024x768 screen, lower right part covered:
+     * box 1 (100,50)-(420,530), box 2 (420,50)-(740,290). One DEFINE_GMRFB,
+     * one BLIT per box with the box's source origin (vmw_sou_bo_clip), and
+     * every screen pixel compared: the plane inside the boxes, untouched
+     * (zero) everywhere else. */
+    memset(M.vram, 0, 1024u * 768u * 4u);
+    mark = M.nlog;
+    struct vmw_port_present plane = {.handle = b, .offset = 0, .pitch = 2560, .width = 640, .height = 480, .cpp = 4};
+    const struct vmw_port_rect boxes[2] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
+    unsigned blits0 = M.blits;
+    CHECK_EQ(vmw_port_present_rects(f, &plane, boxes, 2), 0);
+    CHECK_EQ(count_cmd(mark, SVGA_CMD_DEFINE_GMRFB), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_CMD_BLIT_GMRFB_TO_SCREEN), 2);
+    CHECK_EQ(M.blits, blits0 + 2);
+    CHECK_EQ(M.blit_rejects, 0);
+    bad = 0;
+    for (uint32_t y = 0; y < 768; y++)
+        for (uint32_t x = 0; x < 1024; x++) {
+            bool in = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+            for (uint32_t k = 0; k < 4; k++) {
+                uint8_t want = in ? bo_byte((y - 50) * 2560u + (x - 100) * 4u + k, 0x77) : 0;
+                if (M.vram[y * 4096u + x * 4u + k] != want) bad++;
+            }
+        }
+    CHECK_EQ(bad, 0);
+    /* Refused before anything is sent: a rectangle beyond the plane, beyond
+     * the screen, empty, no rectangle at all. */
+    mark = M.nlog;
+    struct vmw_port_rect wrong[2] = {boxes[0], boxes[1]};
+    wrong[1].src_x = 321;                                       /* 321 + 320 > 640 */
+    CHECK_EQ(vmw_port_present_rects(f, &plane, wrong, 2), -EINVAL);
+    wrong[1] = boxes[1]; wrong[1].dst_x = 705;                  /* 705 + 320 > 1024 */
+    CHECK_EQ(vmw_port_present_rects(f, &plane, wrong, 2), -EINVAL);
+    wrong[1] = boxes[1]; wrong[1].height = 0;
+    CHECK_EQ(vmw_port_present_rects(f, &plane, wrong, 2), -EINVAL);
+    CHECK_EQ(vmw_port_present_rects(f, &plane, boxes, 0), -EINVAL);
+    CHECK_EQ(count_cmd(mark, SVGA_CMD_DEFINE_GMRFB), 0);
+    CHECK_EQ(count_cmd(mark, SVGA_CMD_BLIT_GMRFB_TO_SCREEN), 0);
+
     /* Refusals: nothing reaches the device. */
     mark = M.nlog;
     struct vmw_port_present r = pa;
@@ -1191,7 +1232,7 @@ static void scenario_present(void)
     CHECK_EQ(count_cmd(mark, SVGA_CMD_BLIT_GMRFB_TO_SCREEN), 0);
     struct hstats s;
     stats(&s);
-    CHECK_EQ(s.presents, 3);
+    CHECK_EQ(s.presents, 4);                                    /* round 24: the window's present is one */
     gem_close(f, a);
     gem_close(f, b);
     CHECK_EQ(port_close(g), 0);

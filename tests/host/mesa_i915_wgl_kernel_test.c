@@ -17,8 +17,11 @@
  * i915_gpu_model.h, with the real intel2d 2D engine (intel2d/engine.c)
  * handing over and taking back. Frames (clear, textured triangles, swap =
  * PRESENT into the scanout), read-back, the share group, the windowed
- * refusal (no present_window), single buffer and the software provider
- * without qualification. */
+ * context (fx-gpuhist round 24: the adapter's window present, the classic
+ * i915 adapter's window_present; the acceptance case of
+ * mesa_window_refusal.h on a 1024x768 desktop, the window's two boxes
+ * checked on the scanout), single buffer and the software provider without
+ * qualification. */
 #include "sdk/win32/opengl32/internal.h"
 #include "sdk/win32/opengl32/mesa.h"
 #undef NDEBUG
@@ -29,6 +32,9 @@
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
 #include "tests/host/win32/gdi32/support.h"
 #include "sdk/mesa/ciuki_mesa.h"
+/* fx-gpuhist round 24: the desktop is 1024x768 XRGB8888 (3 MiB of firmware
+ * scanout), the screen of mesa_window_refusal.h's window acceptance case. */
+#define SCAN_PAGES 0x300u
 #include "i915_gpu_model.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
@@ -145,9 +151,18 @@ static unsigned presents_seen;
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
     ap_sync();                    /* round 8: the client's stores through its GTT maps reach the aperture first */
-    int window_refused = window_model_open(a);
-    if (window_refused) return window_refused;
-    int lease = a->token == model.token && a->generation == model.generation;
+    /* fx-gpuhist round 24: the window drawable's side first (its refusals
+     * and PRESENT_WINDOW through the real kernel table); the drawable
+     * authorises its client's other requests (display_drawable_drm_control). */
+    int window_result = 0;
+    if (window_model_request(a, &own.fb, &window_result)) return window_result;
+    /* The window drawable's OPEN is drm_dispatch's, authorised by the
+     * drawable but not the present lease (core/display_drawable.c): drm.c
+     * then marks the client a window drawable's (window_open), which the
+     * transport model's lease path (drm_dispatch_lease) would not. */
+    if (window_model_lease(a) && a->kind == CIUKI_DRM_OPEN)
+        return drm_dispatch(model.service, 10, a, data, a->bytes, &own.fb, true);
+    int lease = (a->token == model.token && a->generation == model.generation) || window_model_lease(a);
     if (a->kind == CIUKI_DRM_CONTROL_REF && a->resource == CIUKI_DRM_IOCTL_PRESENT) presents_seen++;
     int e = drm_model_dispatch(model.service, 10, a, data, &own.fb, lease);
     if (e && getenv("I915_PORT_VERBOSE"))
@@ -176,9 +191,11 @@ int main(void)
     model.token = 11; model.generation = 12;
     /* The 2D owner runs first, as at boot. */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
-    /* The desktop mode the owner scans out is 640x480 (the windowed case's
-     * region); the fullscreen GL lease is SW x SH at its origin. */
-    own.fb = (struct fb_device){.width = 640, .height = 480, .pitch = 2560, .size = 2560u * 480u, .phys = GMADR_BUS,
+    /* The desktop mode the owner scans out is 1024x768 (round 24: the
+     * window acceptance case's screen; the window's client area is the
+     * 640x480 region at 100,50); the fullscreen GL lease is SW x SH at its
+     * origin. */
+    own.fb = (struct fb_device){.width = 1024, .height = 768, .pitch = 4096, .size = 4096u * 768u, .phys = GMADR_BUS,
         .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = model.generation, .red_size = 8,
         .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8};
     memset(M.scan, 0x11, own.fb.size);
@@ -204,9 +221,6 @@ int main(void)
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24, .cStencilBits = 8};
     int format = ChoosePixelFormat(model.dc, &pfd);
     assert(format && SetPixelFormat(model.dc, format, &pfd));
-    /* A windowed context: the adapter has no present_window, so drm.c
-     * refuses the window drawable's OPEN and the HGLRC stays software. */
-    window_model_case("i915 (Linux module)", model.dc, model.service, NULL, 0);
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     if (!gl_current()->mesa_private) { fprintf(stderr, "no hardware context: %s / %s\n", own.lastklog, M.lastlog); return 1; }
@@ -284,6 +298,38 @@ int main(void)
         return 1;
     }
     puts("WGL i915 (Linux module): frames presented into the scanout, read-back, share group on one DRI screen, close = unbind + take-back PASS");
+    /* fx-gpuhist round 24: a windowed context is a hardware context (run
+     * after the full-screen frames, so the process's first context is still
+     * the one that asks for a 3D add-in board, mesa.c board_bind); its swaps
+     * reach the screen through the adapter's window present (the recorded
+     * back buffer copied by the blitter into the window's boxes). Its OPEN
+     * and CLOSE bind and unbind the module once more. */
+    assert(!drm_window_open_refused(model.service));
+    window_model_case("i915 (Linux module)", model.dc, model.service, NULL, 0);   /* fx-d3dsav round 5; round 24 acceptance */
+    {
+        /* The scanout: the frame (clear blue, a red lower-left half) in the
+         * two boxes, (100,50)-(420,530) and (420,50)-(740,290); the covered
+         * part and the rest of the desktop keep the owner's bytes. */
+        uint32_t top_right = scan_pixel(100u + 600u, 50u + 20u), bottom_left = scan_pixel(100u + 10u, 50u + 470u);
+        uint32_t covered = scan_pixel(100u + 600u, 50u + 400u), outside = scan_pixel(900u, 700u);
+        uint32_t left_edge = scan_pixel(99u, 300u), inside_edge = scan_pixel(100u, 300u);
+        if ((top_right & 0xffffff) != 0x0000ffu || (bottom_left & 0xffffff) != 0xff0000u || covered != 0x11111111u ||
+            outside != 0x11111111u || left_edge != 0x11111111u || (inside_edge & 0xffffff) != 0xff0000u) {
+            fprintf(stderr, "window frame: top right %08x bottom left %08x covered %08x outside %08x edge %08x/%08x\n",
+                    top_right, bottom_left, covered, outside, left_edge, inside_edge);
+            return 1;
+        }
+        /* The X server's copy (the port closed with the window's client):
+         * I830DRI2CopyRegion's scan-line wait over the boxes' extents, rows
+         * 50..529, once per swap, before the blits. */
+        if (M.scanline_waits < 2 || M.scanline_window != ((50u << 16) | 529u)) {
+            fprintf(stderr, "window copy: %u scan-line waits, window %08x\n", M.scanline_waits, M.scanline_window);
+            return 1;
+        }
+        printf("WGL i915 window: the frame in the window's two boxes on the 1024x768 scanout through the blitter "
+               "(%u scan-line waits over rows 50..529), the covered part and the desktop untouched PASS\n", M.scanline_waits);
+    }
+    assert(own.takebacks == 3 && !own.engine.handed);
     /* Single buffer: glFlush presents the front buffer. */
     assert(DeleteDC(model.dc));
     model.dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
@@ -304,7 +350,7 @@ int main(void)
         fprintf(stderr, "single buffer: presents %u -> %u, corner %08x\n", presents, presents_seen, scan_pixel(SW - 4u, 4u));
         return 1;
     }
-    assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm && own.takebacks == 3);
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm && own.takebacks == 4);
     puts("WGL i915 single buffer: front flush presents into the scanout PASS");
     /* Without qualification the software provider remains. */
     backend->quarantine(model.service->device);
@@ -332,7 +378,7 @@ int main(void)
     assert(!intel_engine_stop(&own.engine) && !M.runs_live && M.allocs == M.frees && !M.error && !M.warns);
     free(window_memory); free(scan_memory);
     printf("WGL -> shared Mesa i915 (classic 7.11.2) -> copied DRM dispatcher -> layer adapter -> intel2d i915 platform -> "
-           "Linux v6.1.100 i915 module: %u verified batches, frames, share group, windowed refusal, single buffer, "
+           "Linux v6.1.100 i915 module: %u verified batches, frames, share group, windowed context, single buffer, "
            "software provider without qualification PASS\n", verified);
     return 0;
 }

@@ -154,8 +154,14 @@ static void savage_window16(void)
     /* the family table (module.h): the families whose hardware renders a window at the desktop's depth and format, and
      * the ones that do not (no window present in the kernel, or another lane's family) */
     extern int gl_module_window16(uint32_t);
-    assert(gl_module_window16(1) && gl_module_window16(16) && gl_module_window16(20));
-    for(unsigned f=0;f<24;f++) if(f!=1 && f!=16 && f!=20) assert(!gl_module_window16(f));
+    /* round 24: every family with a kernel window present whose 16-bit windows match the desktop: Savage 1, MGA 2, i810 4,
+     * Rage 128 6, Radeon 7, Mach64 8, 3dfx 9, nouveau 10, the Gallium families 11-14, Riva 128 16, ViRGE 20; not SiS 300 (3)
+     * and Unichrome (5) (32 bpp 3D owners), the Voodoo board (15), the other lanes' 17-19 */
+    static const unsigned yes[]={1,2,4,6,7,8,9,10,11,12,13,14,16,20};
+    for(unsigned f=0;f<24;f++) {
+        int listed=0; for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);i++) listed|=yes[i]==f;
+        assert(!gl_module_window16(f)==!listed);
+    }
     assert(!gl_module_window16(0x8001u));
     puts("PASS fx-gpuhist round 22: Savage window context on a 16 bpp desktop is hardware, other depth pairings stay software, family table");
 }

@@ -433,6 +433,32 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     drm_unuse(s);
     return e;
 }
+int drm_window_boxes_check(const struct render3d_window *w,const struct fb_device *fb,uint32_t width,uint32_t height)
+{
+    if(!w || !fb || w->count>R3D_WINDOW_BOXES) return -EINVAL;
+    for(unsigned i=0;i<w->count;i++) {
+        int64_t x1=w->box[i].x1, y1=w->box[i].y1, x2=w->box[i].x2, y2=w->box[i].y2;
+        if(x1<0 || y1<0 || x1>=x2 || y1>=y2 || x2>(int64_t)fb->width || y2>(int64_t)fb->height ||
+           x1<(int64_t)w->x || y1<(int64_t)w->y || x2-(int64_t)w->x>(int64_t)width || y2-(int64_t)w->y>(int64_t)height)
+            return -EINVAL;
+    }
+    return 0;
+}
+unsigned drm_window_rects(const struct render3d_window *w,uint32_t (*rect)[6])
+{
+    for(unsigned i=0;i<w->count;i++) {
+        uint32_t x=(uint32_t)w->box[i].x1, y=(uint32_t)w->box[i].y1;
+        rect[i][0]=x-(uint32_t)w->x; rect[i][1]=y-(uint32_t)w->y; rect[i][2]=x; rect[i][3]=y;
+        rect[i][4]=(uint32_t)(w->box[i].x2-w->box[i].x1); rect[i][5]=(uint32_t)(w->box[i].y2-w->box[i].y1);
+    }
+    return w->count;
+}
+bool drm_window_format_refused(const struct render3d_service *s,const struct fb_device *fb,uint32_t format)
+{
+    if(!s || !s->backend || !s->backend->drm || !fb || format!=16 || fb->bpp!=16 ||
+       (fb->green_size!=5 && fb->green_size!=6)) return false;
+    return (fb->green_size==5)!=s->backend->drm_window_x1r5g5b5;
+}
 bool drm_window_open_refused(const struct render3d_service *s)
 {
     const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;

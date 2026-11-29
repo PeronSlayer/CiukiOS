@@ -195,7 +195,9 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
     struct drawable *d=find(r->token);
     int e=!d || d->owner!=pid ? -EACCES : d->generation!=r->generation ? -ENODEV : 0;
     if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=d->width || r->height!=d->height)) e=-EOPNOTSUPP;
-    bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN && drm_window_open_refused(service);
+    /* fx-gpuhist round 24: also a 16-bit window whose colour layout is not the desktop's (5:6:5 vs 5:5:5). */
+    bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN &&
+        (drm_window_open_refused(service) || drm_window_format_refused(service,fbdev_get(),r->format));
     if (no_window_present) { e=-EOPNOTSUPP; d->refused++; }
     /* fx-gpuhist round 19 (lead decision 1): a CONTROL of a family whose verifier enforces the window's boxes
      * (render3d_backend drm_window_clip: ViRGE, Trident, Riva 128) runs under this lock, after the boxes of this very

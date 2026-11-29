@@ -302,6 +302,39 @@ static int present(void *ctx, const struct fb_device *fb)
     unsection(c->owner);
     return e;
 }
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window; boxes placed and clipped by
+ * core/display_drawable.c): as present, the leased scanout at VRAM offset 0
+ * checked first, then inside one section the engine proven idle and the
+ * guards checked, then one original-swap blit per visible box of the named
+ * plane (radeon_mesa_present_rects, Linux v4.4 radeon_state.c
+ * radeon_cp_dispatch_swap per cliprect). On the asynchronous transport it
+ * returns once its frame has written the scanout (R3D_WINDOW_RELEASE: the
+ * desktop draws with the CPU next; ASYNC and REPAINT need nothing else,
+ * FRONT is intact). No box: the idle proof alone. A refused plane, box set,
+ * screen or geometry touched nothing and fails that request alone (round 23
+ * decision 4); an idle or guard failure quarantines as in present, and a
+ * submission fault quarantines in the transport's own submit/queue. */
+_Static_assert(RADEON_MESA_WINDOW_RECTS >= R3D_WINDOW_BOXES, "one blit per box");
+static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct client *c = ctx;
+    const struct radeon_mesa_config *k = &c->config;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -EINVAL;
+    if (fb->generation != c->owner->generation || fb->bpp != k->color_bits || (fb->pitch & 63u)) return -EACCES;
+    if (radeon_mesa_flipping(c->verifier)) return -EINVAL;
+    int e = section(c->owner);
+    if (e) return e;
+    e = idle(c);
+    if (!e) e = c->owner->guards(c->owner->transport.ctx, k);
+    if (e) { quarantine(c); unsection(c->owner); return e; }
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count = drm_window_rects(w, rect);
+    e = radeon_mesa_present_rects(c->verifier, 0, fb->pitch, plane == CIUKI_DRM_BACK ? k->back : k->front, rect, count);
+    unsection(c->owner);
+    return e;
+}
 /* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank) on the module's
  * installed interrupt, in the calling thread without the service
  * reservation; the client is pinned by the dispatcher's user reference. */
@@ -338,6 +371,6 @@ static int ages_op(void *ctx, struct ciuki_drm_ages *g)
     return 0;
 }
 const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                                  present, NULL, poll,NULL /* fx-glwindow present_window */,
+                                                  present, NULL, poll, present_window /* fx-glwindow; fx-gpuhist round 24 */,
                                                   control_ref, control_out,
                                                   wait_vblank, ages_op};

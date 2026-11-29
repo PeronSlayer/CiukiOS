@@ -455,4 +455,5 @@ extern int cm_nouveau_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* No rebound: GEM objects live in the kernel client; a new lease would need
  * the kernel to recreate them (cm_device_follow keeps the original lease). */
 const struct cm_driver cm_nouveau_driver={CM_NOUVEAU_DRIVER_ID,create,destroy,make_current,swap,finish,cost,
-    cm_nouveau_wire_control,share,CM_NOUVEAU_RANGE_BYTES,0};
+    cm_nouveau_wire_control,share,CM_NOUVEAU_RANGE_BYTES,0,
+    .window_present=1 /* fx-gpuhist round 24: the kernel's nv2d/mesa_owner.c present_window */};

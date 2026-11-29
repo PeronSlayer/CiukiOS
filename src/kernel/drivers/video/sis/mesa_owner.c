@@ -73,4 +73,22 @@ static int transfer(void *ctx,uint32_t region,uint32_t at,void *p,uint32_t bytes
 static int present(void *ctx,const struct fb_device *fb) {
     struct client *c=ctx;return sis3d_mesa_present(c->device,&c->config,fb);
 }
-const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named private plane copied by the 2D engine
+ * into the window's visible boxes, Mesa 7.11.2 sis_screen.c sisCopyBuffer's
+ * per-cliprect blit, under the same owner section, guard proof and
+ * save/restore as present (sis3d.c sis3d_mesa_submit). No box: the idle and
+ * guard proof alone. The copy is synchronous, so R3D_WINDOW_RELEASE and
+ * R3D_WINDOW_ASYNC are complete when it returns, and FRONT stays intact for
+ * R3D_WINDOW_REPAINT. A refused box set touches nothing; an engine fault is
+ * the owner's (sis3d.c quarantine), as for present. */
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct client *c=ctx;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,c->config.width,c->config.height)) return -EINVAL;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    return sis3d_mesa_present_rects(c->device,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,
+        rect,drm_window_rects(w,rect));
+}
+const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};

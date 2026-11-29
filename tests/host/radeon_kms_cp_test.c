@@ -2456,6 +2456,48 @@ static void test_backend(void)
         for (unsigned y = 0; y < 8; y++) clipped &= !memcmp(scanout + y * 256, wide + y * 128, 256);
         CHECK(clipped && !memcmp(scanout + 8 * 256, img + 8 * 64, 256));
     }
+    /* fx-gpuhist round 24 (lead decision 4): a window drawable's client.
+     * Its OPEN of the whole mode's size gets no scanout name (its frame
+     * reaches the screen only through the window's boxes); its PRESENT_WINDOW
+     * (adapter.h present_window_bo) copies the recorded object box by box with
+     * the CPU fallback (the retained CP released, the writers' wait,
+     * h_present at the box). Scaled to this 64x32 scanout: the client's 32x24
+     * plane (the object's rows from (8,4)) is a window at 16,4, lower right
+     * part covered: box 1 (16,4)-(40,28), box 2 (40,4)-(48,16); every scanout
+     * pixel compared. */
+    {
+        struct rkb_info wi;
+        CHECK(rkb_window_layout(64, 32, &wi) == 0 && wi.front == 0 && wi.width == 64);
+        memset(scanout, 0, sizeof(scanout));
+        static const unsigned boxes[2][6] = {{0, 0, 16, 4, 24, 24}, {24, 0, 40, 4, 8, 12}};
+        unsigned w0 = rkb_window_presents();
+        CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && radeon_kms_owner_retained() == 2);   /* a parked claim to release */
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, boxes, 2) == 0);
+        CHECK(radeon_kms_owner_retained() == 0 && !CSQ_RUNNING() && rkb_window_presents() == w0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 32; y++)
+            for (unsigned x = 0; x < 64; x++) {
+                int in = (x >= 16 && x < 40 && y >= 4 && y < 28) || (x >= 40 && x < 48 && y >= 4 && y < 16);
+                uint32_t want = in ? img[(y - 4 + 4) * 64 + (x - 16 + 8)] : 0, got;
+                memcpy(&got, scanout + y * 256 + x * 4, 4);
+                bad += got != want;
+            }
+        CHECK(!bad);
+        /* Refused before any copy: a rectangle beyond the client's plane,
+         * another depth; no box is the idle proof alone. */
+        static const unsigned beyond[1][6] = {{9, 0, 16, 4, 24, 24}};   /* 9 + 24 > 32 */
+        memset(scanout, 0, sizeof(scanout));
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, beyond, 1) == -22);
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 0, 256, 32, 24, 2, boxes, 2) == -13);
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, boxes, 0) == 0);
+        unsigned zero = 0;
+        for (unsigned i = 0; i < sizeof(scanout); i++) zero += scanout[i] != 0;
+        CHECK(!zero && rkb_window_presents() == w0 + 1);
+        printf("backend window present (fx-gpuhist round 24): a window's whole-mode OPEN gets no scanout name; "
+               "PRESENT_WINDOW of the recorded object into two boxes of a window at 16,4 on the 64x32 scanout, the "
+               "parked CP released first, every pixel compared; a rectangle beyond the plane and another depth refused "
+               "before any copy, no box the idle proof PASS\n");
+    }
     /* Round 7 (design 15.5, D18 replaced): the GPU present. A whole-mode
      * OPEN's layout names the scanout object; Mesa r300's present stream
      * (sdk/gallium/r300.c, recorded by gallium_r300_test.c: the triangle,

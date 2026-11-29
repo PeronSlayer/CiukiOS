@@ -294,6 +294,27 @@ int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch,
         (uint64_t)pitch < (uint64_t)width * cpp) return -EINVAL;
     return registered->present_bo(registered->ctx, file, &r, &lease);
 }
+int rkb_window_layout(unsigned width, unsigned height, struct rkb_info *out)
+{
+    service.window_open = true;
+    int r = rkb_layout(0, width, height, engine.fb.bpp, 24, out);
+    service.window_open = false;
+    return r;
+}
+int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                       unsigned cpp, const unsigned (*rect)[6], unsigned count)
+{
+    const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {.width = width, .height = height, .color_bits = cpp * 8u};
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    return registered->present_window_bo(registered->ctx, file, &r, &lease, &engine.fb, (const uint32_t (*)[6])rect, count);
+}
+unsigned rkb_window_presents(void)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    return st.window_presents;
+}
 int rkb_service_lost(void) { return service.quarantined; }
 int rkb_engine_quarantined(void) { return engine.quarantined; }
 void rkb_engine_invalidate(void) { engine.active = false; }

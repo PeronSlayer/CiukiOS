@@ -22,8 +22,35 @@
  * - CONTROL (inline records), UPLOAD and READ: EOPNOTSUPP (buffers are GEM
  *   objects, written through the module's own ioctls).
  * - PRESENT/PRESENT_PLANE: the owner's presentation hooks (doc 4.8),
- *   EOPNOTSUPP without them. No present_window: a window drawable's OPEN
- *   is refused until a family provides windowed presentation.
+ *   EOPNOTSUPP without them.
+ * - PRESENT_WINDOW (fx-gpuhist round 24, lead decision 4): the window
+ *   drawable's client (drm.c sets window_open during its OPEN) presents as
+ *   a DRI3 client does: its CIUKI_DRM_IOCTL_PRESENT names the buffer object
+ *   that holds the finished frame and the adapter records it as the
+ *   window's picture instead of showing it on a lease; PRESENT_WINDOW
+ *   (FRONT or BACK: a Gallium client keeps no private front plane, both
+ *   name the recorded object) then has the owner copy that object into the
+ *   window's visible boxes, one copy per box (present_window_bo), as the X
+ *   server's Present extension copies a client's pixmap through the
+ *   window's clip list (xserver present/present_execute.c
+ *   present_execute_copy -> present/present.c present_copy_region: a
+ *   scratch GC with the update region as clip, ValidateGC on the window,
+ *   CopyArea of the whole pixmap; the clip splits it into one copy per
+ *   box). No recorded object: -EINVAL. Box admission and translation are
+ *   drm.c's (drm_window_boxes_check, drm_window_rects) against the
+ *   recorded object's size; a client whose colour depth is not the
+ *   screen's: -EACCES. The desktop's exposure repaint (R3D_WINDOW_REPAINT)
+ *   asks for the last completed frame: refused with -EAGAIN once the client
+ *   issued any request of the module or mapped an object after its record
+ *   (the object may hold a frame being drawn, or the handle may name
+ *   another object); the client's own swap records again and shows the
+ *   frame whole (the Riva 128/ViRGE rule, gpu-historical-ports.md round 22).
+ *   The X server keeps a reference to the client's pixmap for the copy; here
+ *   every copy completes inside the request and the record is the client's
+ *   handle (see the repaint rule), so no reference outlives a request. An
+ *   owner without present_window_bo: a window drawable's OPEN is refused
+ *   (-EOPNOTSUPP, as display_drawable answers for a family without a
+ *   window present).
  * - Round 4 (doc 13.1), unified with fx-svga round 4 in round 5 (doc
  *   14.1): CONTROL_REF requests of type 'C' are the private ones of abi.h
  *   (CIUKI_DRM_IOCTL_MAP, UNMAP, PRESENT), answered here and never passed
@@ -102,6 +129,22 @@ struct linuxdrm_ciuki_owner {
      * (mesa-drm-port.md L.8.1). 0, or -errno for a lost owner (drm_reap
      * faults the service). */
     int (*poll)(void *ctx);
+    /* fx-gpuhist round 24 (appended, optional; lead decision 4): the window
+     * present of a window drawable's client. `record` is the object the
+     * client last named with CIUKI_DRM_IOCTL_PRESENT (shape checked, inside
+     * the OPEN's size, the OPEN's colour depth), `lease` the layout of the
+     * client's OPEN, `fb` the screen (its bpp is the record's: checked).
+     * rect[i] = {source x, source y in the object, destination x, y on the
+     * screen, width, height} (drm.c drm_window_rects of boxes already
+     * admitted against the screen and the record's size), count 0..
+     * R3D_WINDOW_BOXES. The owner copies each rectangle with the engine its
+     * present_bo uses and returns after the copies completed; count 0 is the
+     * idle proof alone (0 while the owner is live). A refusal before any
+     * copy (-EINVAL, -EACCES, -EOPNOTSUPP, -ENOENT) fails that request alone;
+     * a device fault is the owner's to report as for present_bo. */
+    int (*present_window_bo)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present *record,
+                             const struct ciuki_drm_info *lease, const struct fb_device *fb,
+                             const uint32_t (*rect)[6], unsigned count);
 };
 
 CKM_EXPORT extern const struct drm_driver linuxdrm_ciuki_driver;

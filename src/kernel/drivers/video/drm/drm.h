@@ -77,6 +77,31 @@ struct drm_driver {
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                        const struct fb_device *,const struct render3d_window *);
+/* fx-gpuhist round 24 (lead decision 4): the admission every window present
+ * of a family whose client planes have the window's size shares (the DRI1
+ * swap of the classic drivers, one engine copy per cliprect: Linux v6.1
+ * drivers/gpu/drm/mga/mga_state.c mga_dma_swap, r128_state.c
+ * r128_cce_dispatch_swap, radeon_state.c radeon_cp_dispatch_swap, i810_dma.c
+ * i810_dma_dispatch_swap, savage_state.c savage_dispatch_swap, via
+ * through the DDX, mach64_state.c mach64_dma_dispatch_swap). Every box is
+ * non-empty, inside the screen (fb) and inside the window, whose client
+ * area of width x height starts at w->x,w->y; at most R3D_WINDOW_BOXES.
+ * Count 0 (nothing visible, the desktop's finish) is admitted. A box's
+ * source in the plane is (x1 - w->x, y1 - w->y). -EINVAL otherwise. */
+/* fx-gpuhist round 24: true when a window drawable's OPEN of colour depth
+ * `format` cannot be presented on the desktop `fb` without a conversion: a
+ * 16-bit client on a 16 bpp desktop whose green channel (fb green_size, 5
+ * or 6; 0 = not reported, admitted) is not the family's 16-bit layout
+ * (render3d_backend drm_window_x1r5g5b5, kept out of struct drm_driver so the
+ * positional driver tables stay valid). user32 reports a 5:5:5 desktop as 16 bpp,
+ * so only the kernel can tell; refused at OPEN, opengl32 keeps the window
+ * on its software provider (core/display_drawable.c). */
+bool drm_window_format_refused(const struct render3d_service *,const struct fb_device *,uint32_t format);
+CKM_EXPORT int drm_window_boxes_check(const struct render3d_window *w,const struct fb_device *fb,uint32_t width,uint32_t height);
+/* fx-gpuhist round 24: the copies of admitted boxes (drm_window_boxes_check
+ * returned 0): rect[i] = {source x, source y in the plane, destination x, y on
+ * the screen, width, height}, one per box; returns w->count. */
+CKM_EXPORT unsigned drm_window_rects(const struct render3d_window *w,uint32_t (*rect)[6]);
 /* fx-d3dsav round 5: true when the bound family has a DRM driver without
  * present_window, so a window drawable's OPEN must be refused (the window's
  * swaps could never reach the screen): core/display_drawable.c. False with

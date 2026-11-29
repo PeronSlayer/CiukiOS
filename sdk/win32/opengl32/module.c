@@ -99,7 +99,14 @@ const char *gl_module_dll(uint32_t family) {
 }
 
 int gl_module_family_555(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128 || family == GL_MODULE_FAMILY_S3V; }
-int gl_module_window16(uint32_t family) { return gl_module_family_555(family) || family == GL_MODULE_FAMILY_SAVAGE; }
+int gl_module_window16(uint32_t family) {
+    return gl_module_family_555(family) || family == GL_MODULE_FAMILY_SAVAGE ||
+           /* round 24: the classic DRI1 owners, except SiS 300 and Unichrome, whose 3D owners qualify on a 32 bpp
+            * desktop only (sis3d.c qualified, uc3d_framebuffer_format): their windows are 32-bit only */
+           (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU &&
+            family != GL_MODULE_FAMILY_SIS && family != GL_MODULE_FAMILY_UNICHROME) ||
+           (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915);        /* round 24: linuxdrm adapter */
+}
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).
  * opengl32.dll imports only GetModuleHandleA and GetProcAddress from

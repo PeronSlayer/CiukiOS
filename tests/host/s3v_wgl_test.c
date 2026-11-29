@@ -337,7 +337,7 @@ int main(int argc, char **argv)
         }
         t.window_bits = 16;
         t.no_mode = !strcmp(s, "window-no-mode");
-        if (!strcmp(s, "window-other-family")) k.family = 4;      /* a classic family (the i810, driver 4) whose 16-bit buffers are RGB565 and whose kernel presents no windows: not the Savage (1), which round 22 admits */
+        if (!strcmp(s, "window-other-family")) k.family = 3; /* round 24: a classic family (the SiS 300, driver 3) that gets no 16-bit window (its 3D owner qualifies on 32 bpp desktops only; module.h gl_module_window16): i810 (4) presents windows since round 24 */
         HDC dc = window_surface(1);
         HGLRC rc = wglCreateContext(dc);
         assert(rc && wglMakeCurrent(dc, rc));

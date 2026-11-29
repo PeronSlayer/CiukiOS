@@ -278,7 +278,7 @@ static int no_map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages
                          void **cookie)
 { (void)ctx; (void)m; (void)pages; (void)prot; (void)address; (void)cookie; return -EOPNOTSUPP; }
 void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *o) { o->map_client = no_map_client; hooks++; }
-static uint32_t client_pixels[64 * 48];
+static uint32_t client_pixels[640 * 480];   /* fx-gpuhist round 24: a 640x480 window plane too */
 static struct linuxdrm_file *const client_file = (struct linuxdrm_file *)&client_file;
 int linuxdrm_ioctl(struct linuxdrm_file *f, uint32_t cmd, void *argument, uint32_t bytes, linuxdrm_u64 address,
                    const struct linuxdrm_user *user)
@@ -665,6 +665,53 @@ static void test_backend(void)
     assert(presents_seen == 1 && pin_releases == 1 && !nv.lost && nv.r3.present_failures == 1);
     reach_result = 0;
     presents_seen = cpu_preps;   /* keep the stubs' pairing (the refused PRESENT had no view) */
+    /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+     * drawable's client (adapter.h present_window_bo): its recorded 640x480
+     * plane into the boxes of a window at 100,50 on the 1024x768 scanout,
+     * lower right part covered: box 1 (100,50)-(420,530), box 2
+     * (420,50)-(740,290); the same writers' wait, pin and view as present_bo,
+     * one presenter section; every scanout pixel compared. */
+    {
+        assert(registered.present_window_bo);
+        for (unsigned i = 0; i < 640 * 480; i++) client_pixels[i] = 0xff000000u | (i * 2654435761u >> 8);
+        memset(engine.fb.mapped, 0, engine.fb.size);
+        struct ciuki_drm_present wr = {.handle = 5, .offset = 0, .pitch = 640 * 4, .width = 640, .height = 480, .cpp = 4};
+        struct ciuki_drm_info wl = info;
+        const uint32_t rects[2][6] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
+        struct fb_device screen = engine.fb;
+        unsigned preps0 = cpu_preps, sections0 = sections, reaches0 = reaches;
+        assert(!registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, rects, 2));
+        assert(cpu_preps == preps0 + 1 && presents_seen == cpu_preps && reaches == reaches0 + 1 &&
+               pin_releases == reaches && sections == sections0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 768; y++)
+            for (unsigned x = 0; x < 1024; x++) {
+                bool in = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+                uint32_t want = in ? client_pixels[(y - 50) * 640 + (x - 100)] : 0, got;
+                memcpy(&got, engine.fb.mapped + (size_t)y * engine.fb.pitch + x * 4u, 4);
+                bad += got != want;
+            }
+        assert(!bad);
+        /* Refused before the writers' wait: another screen, another depth,
+         * a rectangle beyond the plane or the scanout. */
+        struct fb_device other = screen;
+        other.width = 800;
+        assert(registered.present_window_bo(NULL, client_file, &wr, &wl, &other, rects, 2) == -EACCES);
+        struct ciuki_drm_present w16 = wr;
+        w16.cpp = 2;
+        assert(registered.present_window_bo(NULL, client_file, &w16, &wl, &screen, rects, 2) == -EACCES);
+        const uint32_t beyond[1][6] = {{321, 0, 420, 50, 320, 240}};
+        assert(registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, beyond, 1) == -EINVAL);
+        const uint32_t off_screen[1][6] = {{0, 0, 800, 50, 320, 240}};
+        assert(registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, off_screen, 1) == -EINVAL);
+        /* No box: the idle proof alone (every copy completed in its request). */
+        assert(!registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, rects, 0));
+        assert(cpu_preps == preps0 + 1 && sections == sections0 + 1 && !nv.lost);
+        printf("PASS nouveau61 window present (fx-gpuhist round 24): the recorded 640x480 plane into two boxes of a window "
+               "at 100,50 on 1024x768 after the writers' wait and pin, one section, every pixel compared; another "
+               "screen or depth, a rectangle beyond the plane or the scanout refused before the wait; no box is the "
+               "idle proof alone\n");
+    }
     /* the owner stop (DOS hand-off, a mode change) with the client open:
      * the client closed, the module unbound, the claims and the heap
      * released, the engines back to the 2D owner's stop */

@@ -30,6 +30,7 @@ static struct {
     const char *reason;
     uint32_t attaches, loads, load_failures, unloads, layouts, presents;
     uint32_t scanout_offers, present_failures;   /* round 7 */
+    uint32_t window_presents;                    /* fx-gpuhist round 24 */
     /* Round 7 (D23): the attempt marker of the module's first lifetime per
      * boot: NONE (not begun), ARMED (BEGIN written, the load or the module
      * runs), DONE (ended clean, or never needed again this boot), KEPT (the
@@ -155,8 +156,12 @@ static int h_present(void *ctx, void *client, const struct radeon_kms_image *ima
     const struct fb_device *fb = &e->fb;
     if (!fb->mapped || fb->generation != g.host.generation || fb->windowed) return -ENODEV;
     if (image->cpp * 8u != fb->bpp) return -EINVAL;
-    unsigned int rows = image->height < fb->height ? image->height : fb->height;
-    unsigned int fit = image->width <= fb->width;
+    /* fx-gpuhist round 24: the image's place on the scanout (a window's
+     * box; 0,0 for a lease), clipped to the scanout as before. */
+    if (image->dst_x >= fb->width || image->dst_y >= fb->height) return -EINVAL;
+    unsigned int room_w = fb->width - image->dst_x, room_h = fb->height - image->dst_y;
+    unsigned int rows = image->height < room_h ? image->height : room_h;
+    unsigned int fit = image->width <= room_w;
     uint8_t *row = NULL;
     if (!fit) {
         row = kmalloc((size_t)image->width * image->cpp);
@@ -165,9 +170,9 @@ static int h_present(void *ctx, void *client, const struct radeon_kms_image *ima
     int r = h_enter(NULL);
     if (!r) {
         r = radeon_engine_idle(e);
-        size_t bytes = (size_t)(fit ? image->width : fb->width) * image->cpp;
+        size_t bytes = (size_t)(fit ? image->width : room_w) * image->cpp;
         for (unsigned int y = 0; !r && y < rows; y++) {
-            uint8_t *dst = fb->mapped + (size_t)y * fb->pitch;
+            uint8_t *dst = fb->mapped + (size_t)(image->dst_y + y) * fb->pitch + (size_t)image->dst_x * image->cpp;
             if (fit) r = image->read_row(image, y, dst);
             else if (!(r = image->read_row(image, y, row))) memcpy(dst, row, bytes);
         }
@@ -419,8 +424,11 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
      * by blitting into it with the GPU (sdk/gallium/r300.c). front 0: the
      * CPU fallback (CIUKI_DRM_IOCTL_PRESENT -> present_bo). */
     unsigned int name = 0, pitch = 0;
-    if (a->kind == CIUKI_DRM_OPEN && g.loaded && a->width == e->fb.width && a->height == e->fb.height &&
-        !radeon_kms_scanout_name(&name, &pitch)) {
+    /* fx-gpuhist round 24: never for a window drawable's client (its
+     * frame reaches the screen only through the window's boxes,
+     * present_window_bo), whatever its size. */
+    if (a->kind == CIUKI_DRM_OPEN && !s->window_open && g.loaded && a->width == e->fb.width &&
+        a->height == e->fb.height && !radeon_kms_scanout_name(&name, &pitch)) {
         info->front = name;
         info->color_pitch = pitch;
         g.scanout_offers++;
@@ -446,6 +454,41 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         e = radeon_kms_present(file, &req);
     }
     if (e) g.present_failures++;
+    return e;
+}
+
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (adapter.h present_window_bo): the object it recorded,
+ * copied box by box into the window's visible boxes with present_bo's CPU
+ * fallback (the retained CP released first, the module's writers' wait,
+ * radeon2d's engine idle inside its presenter section: h_present), the
+ * screen the kernel names being this owner's scanout. The GPU path of a
+ * whole-mode lease (the client's blit into the scanout object) is never
+ * offered to a window's client (layout). No box: nothing of this owner is
+ * in flight (every copy completed inside its request). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
+                             const struct ciuki_drm_info *lease, const struct fb_device *screen,
+                             const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    const struct radeon_engine *en = g.host.engine;
+    if (!g.loaded || g.lost || !en) return -ENODEV;
+    if (!screen || screen->width != en->fb.width || screen->height != en->fb.height || screen->bpp != en->fb.bpp ||
+        screen->generation != en->fb.generation || record->cpp * 8u != en->fb.bpp) return -EACCES;
+    if (record->width > lease->width || record->height > lease->height || count > RADEON_KMS_PRESENT_RECTS)
+        return -EINVAL;
+    if (!count) return 0;
+    unsigned int r[RADEON_KMS_PRESENT_RECTS][6];
+    for (unsigned i = 0; i < count; i++)
+        for (unsigned k = 0; k < 6; k++) r[i][k] = rect[i][k];
+    int e = radeon_kms_owner_release();
+    if (!e) {
+        const struct radeon_kms_present plane = { record->handle, record->offset, record->pitch, record->width,
+                                                  record->height, record->cpp };
+        e = radeon_kms_present_rects(file, &plane, (const unsigned int (*)[6])r, count);
+    }
+    if (e) g.present_failures++;
+    else g.window_presents++;
     return e;
 }
 
@@ -492,7 +535,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
      * and D7 policy, then radeon2d's copy); the GPU path needs no request.
      * poll releases a parked claim. */
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
-                                             .present_bo = present_bo, .poll = owner_poll };
+                                             .present_bo = present_bo, .poll = owner_poll,
+                                             .present_window_bo = present_window_bo };   /* fx-gpuhist round 24 */
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;
@@ -584,7 +628,8 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)
         .configured = g.configured, .selected = radeon_kms_backend_selected(), .loaded = g.loaded, .lost = g.lost,
         .last_error = g.last_error, .reason = g.reason, .attaches = g.attaches, .loads = g.loads,
         .load_failures = g.load_failures, .unloads = g.unloads, .layouts = g.layouts, .presents = g.presents,
-        .scanout_offers = g.scanout_offers, .present_failures = g.present_failures, .marker = mark_names[g.mark] };
+        .scanout_offers = g.scanout_offers, .present_failures = g.present_failures, .marker = mark_names[g.mark],
+        .window_presents = g.window_presents };
 }
 
 #ifdef CIUKI_RADEON_KMS_BACKEND_HOST
