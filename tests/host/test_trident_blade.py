@@ -7,12 +7,16 @@ from pathlib import Path
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = 'src/kernel/drivers/video/trident/'
+# fx-tridentxp round 4: the Control Panel sources (display.c -> voodoo_settings.inc -> <w32/server.h>) use the
+# shared panel include paths, as every other harness compiling them does.
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / 'tests/host/control_host.py'))['INCLUDES']
 
 class TridentTests(unittest.TestCase):
     def run_host(self, test, sources=()):
@@ -26,7 +30,8 @@ class TridentTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize='+sanitizer, '-fno-sanitize-recover=all',
                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                '-I', str(ROOT/'src/kernel/include'), '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
+                '-I', str(ROOT/'src/kernel/include'), *CONTROL_INCLUDES,
+                '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
                 str(ROOT/'tests/host'/test),
                 str(ROOT/'src/kernel/drivers/video/swdib.c'),
                 *(str(ROOT/s) for s in sources), str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)

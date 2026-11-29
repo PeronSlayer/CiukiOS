@@ -413,6 +413,18 @@ def patch_trident_renderer(mesa):
     marker = '   if ( tmesa->new_state )'
     assert data.count(marker) == 1
     data = data.replace(marker, '   gpuhist_trident_select_pipeline(ctx);\n\n' + marker)
+    # fx-tridentxp round 4 (PATCHES.md "Round 17d"): stippled lines are drawn by the engines (Blade style line,
+    # XP 0x2c8c), so DD_LINE_STIPPLE no longer forces upstream's software line slot; upstream's empty
+    # tridentResetLineStipple records the GL pattern restart that the next stippled line programs.
+    old = '#define LINE_FALLBACK (DD_LINE_STIPPLE|DD_LINE_SMOOTH)'
+    assert data.count(old) == 1
+    data = data.replace(old, '#define LINE_FALLBACK (DD_LINE_SMOOTH)')
+    old = ('   tridentContextPtr tmesa = TRIDENT_CONTEXT(ctx);\n   (void) tmesa;\n\n'
+           '   /* Reset the hardware stipple counter.\n    */\n}')
+    assert data.count(old) == 1
+    data = data.replace(old, '   tridentContextPtr tmesa = TRIDENT_CONTEXT(ctx);\n\n'
+                        '   /* Reset the hardware stipple counter: the next stippled line restarts it. */\n'
+                        '   tmesa->gpuhist_line_continue = 0;\n}')
     path.write_text(data)
     # The shared template initializes format/size, never stride. Its tiny
     # emitter packs four DWORDs contiguously (and ignores its stride arg).
@@ -439,7 +451,10 @@ def patch_trident_renderer(mesa):
     assert data.count(marker) == 1
     path.write_text(data.replace(marker, '#include "trident_span.h"\n' + marker +
         '\n    struct gpuhist_trident_cpu_access gpuhist_cpu;'
-        '\n    struct gpuhist_trident_textures gpuhist_tex;'))
+        '\n    struct gpuhist_trident_textures gpuhist_tex;'
+        '\n    unsigned gpuhist_line_continue;      /* round 4: 0 = the next stippled line restarts the pattern */'
+        '\n    unsigned gpuhist_stipple_valid, gpuhist_stipple_flushes; /* round 4: XP table loaded in this submission */'
+        '\n    GLuint gpuhist_stipple_rows[32];'))
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.c'
     data = path.read_text()
     # The four upstream attachment sites are still allocated by Mesa, with

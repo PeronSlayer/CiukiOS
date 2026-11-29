@@ -7,6 +7,7 @@
  * outside the owned surfaces. Output is bounded: counters only. */
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -345,6 +346,150 @@ static void lines_points_fog(void)
            "and replayed inside the owned planes PASS\n", refused, accepted);
 }
 
+/* ---- fx-tridentxp round 4: line stipple, polygon stipple, strips/fans, 2D fills ------------------------ */
+static uint32_t r4[2048], r4m[2048];
+static unsigned sweep_words(const struct gpuhist_trident_binding *b, const uint32_t *w, unsigned n, unsigned cpp,
+                            unsigned zcpp, unsigned *refused)
+{
+    unsigned accepted = 0;
+    assert(n <= sizeof(r4m) / 4 && !gpuhist_trident_xp_verify(b, w, n));
+    for (unsigned i = 0; i < n; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
+        memcpy(r4m, w, n * 4);
+        r4m[i] ^= 1u << bit;
+        int e = gpuhist_trident_xp_verify(b, r4m, n);
+        if (e) { assert(e == -EINVAL); ++*refused; continue; }
+        ++accepted;
+        reset_model();
+        assert(!submit(b, r4m, n) && !model.unsupported);
+        assert(outside_clean(cpp, zcpp));
+    }
+    return accepted;
+}
+static int gl_stipple_bit(const uint8_t mask[128], unsigned x, unsigned ygl)
+{
+    return mask[(ygl & 31) * 4 + (x & 31) / 8] >> (7 - (x & 7)) & 1;
+}
+
+static void round4(void)
+{
+    unsigned refused = 0, accepted = 0;
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2) {
+        struct gpuhist_trident_target t = target(cpp, cpp);
+        struct gpuhist_trident_binding b = binding(cpp, cpp);
+        /* line stipple: mask 0x00ff, factor 1, restart on the first segment, continue on the second */
+        struct gpuhist_trident_xp_state ls = {.line_stipple = 1, .stipple_reset = 1, .stipple_factor = 1,
+                                              .stipple_pattern = 0x00ff};
+        const struct gpuhist_trident_vertex a[2] = {{0, 5, 0, 0xffffffffu}, {4, 5, 0, 0xffffffffu}};
+        const struct gpuhist_trident_vertex c[2] = {{4, 5, 0, 0xffffffffu}, {16, 5, 0, 0xffffffffu}};
+        unsigned n = 0;
+        int k = gpuhist_trident_xp_prim_words(&t, &ls, TRIDENT_XP_LINE, a, NULL, r4, 64);
+        assert(k > 0 && r4[k - 7] == 0xfff88081u && r4[k - 9] == 0xff0001u && r4[k - 10] == GPUHIST_TRIDENT_XP_TAG(0x2c8c) && r4[11] == (0x028400c0u | 1u << 11));
+        n += (unsigned)k;
+        ls.stipple_reset = 0;
+        k = gpuhist_trident_xp_prim_words(&t, &ls, TRIDENT_XP_LINE, c, NULL, r4 + n, 64);
+        assert(k > 0 && r4[n + k - 7] == 0xffe88081u);
+        n += (unsigned)k;
+        reset_model();
+        assert(!gpuhist_trident_xp_verify(&b, r4, n) && !submit(&b, r4, n) && !model.unsupported);
+        for (unsigned x = 0; x < 16; ++x) assert(!!pixel(cpp, FRONT, x, 5) == (x < 8));
+        accepted += sweep_words(&b, r4, n, cpp, cpp, &refused);
+        /* refusals: stipple on a triangle or point, factor 0, both stipples, bit 20 without the line stipple */
+        uint32_t v[64];
+        assert(gpuhist_trident_xp_prim_words(&t, &ls, TRIDENT_XP_TRIANGLE, tri, NULL, v, 64) == -EINVAL);
+        ls.stipple_factor = 0;
+        assert(gpuhist_trident_xp_prim_words(&t, &ls, TRIDENT_XP_LINE, a, NULL, v, 64) == -EINVAL);
+        struct gpuhist_trident_xp_state plain = {0};
+        k = gpuhist_trident_xp_prim_words(&t, &plain, TRIDENT_XP_LINE, a, NULL, v, 64);
+        v[k - 7] |= 1u << 20;
+        assert(gpuhist_trident_xp_verify(&b, v, (unsigned)k) == -EINVAL);
+        /* polygon stipple: the table record and a stippled triangle, against the GL mask (H = 64) */
+        uint8_t mask[128];
+        for (unsigned i = 0; i < 128; ++i) mask[i] = (uint8_t)(i * 37 + 11);
+        n = (unsigned)gpuhist_trident_xp_stipple_words(mask, r4, 128);
+        assert(n == GPUHIST_TRIDENT_XP_STIPPLE_WORDS && r4[1] == 0x30000u &&
+               r4[65] == ((uint32_t)mask[0] << 24 | (uint32_t)mask[1] << 16 | (uint32_t)mask[2] << 8 | mask[3]));
+        struct gpuhist_trident_xp_state ps = {.polygon_stipple = 1};
+        k = gpuhist_trident_xp_prim_words(&t, &ps, TRIDENT_XP_TRIANGLE, tri, NULL, r4 + n, 64);
+        assert(k > 0); n += (unsigned)k;
+        reset_model();
+        assert(!submit(&b, r4, n) && model.stipple_skips > 0);
+        unsigned checked = 0;
+        for (unsigned y = 12; y < 30; ++y) for (unsigned x = 24; x < 40; ++x) {   /* inside the triangle */
+            const int on = gl_stipple_bit(mask, x, H - 1 - y);
+            assert(!!pixel(cpp, FRONT, x, y) == on);
+            ++checked;
+        }
+        assert(checked);
+        accepted += sweep_words(&b, r4, n, cpp, cpp, &refused);
+        assert(gpuhist_trident_xp_prim_words(&t, &ps, TRIDENT_XP_LINE, a, NULL, v, 64) == -EINVAL);
+        /* strips and fans: one record = the independent triangles in the engine's slot order */
+        struct gpuhist_trident_xp_state zs = {.z_test = 1, .z_write = 1, .z_function = 3};
+        struct gpuhist_trident_vertex sv[9];
+        for (unsigned fan = 0; fan <= 1; ++fan) {
+            const unsigned count = fan ? 7 : 9;
+            for (unsigned i = 0; i < count; ++i) {
+                const uint32_t col = 0xff000000u | (i * 29 & 255) << 16 | (i * 71 & 255) << 8 | (i * 113 & 255);
+                sv[i] = fan ? (i ? (struct gpuhist_trident_vertex){32 + 28 * cosf((float)i * .9f),
+                                                                   32 + 28 * sinf((float)i * .9f), .1f * (float)i, col}
+                                 : (struct gpuhist_trident_vertex){32, 32, .05f, col})
+                            : (struct gpuhist_trident_vertex){4 + 7 * (float)i, (i & 1) ? 57.5f : 6.25f, .1f * (float)i, col};
+            }
+            k = gpuhist_trident_xp_strip_words(&t, &zs, sv, NULL, count, fan, r4, 2048);
+            assert(k > 0);
+            reset_model();
+            assert(!gpuhist_trident_xp_verify(&b, r4, (unsigned)k) && !submit(&b, r4, (unsigned)k));
+            assert(model.triangles == count - 2 && model.continuations == count - 3 && !model.unsupported);
+            unsigned char *strip = malloc(VRAM);
+            memcpy(strip, model.vram, VRAM);
+            reset_model();
+            unsigned sl[3] = {0, 1, 2}, m = 0;
+            for (unsigned i = 2; i < count; ++i) {
+                if (i > 2) {
+                    const int keep_ac = fan || !(i & 1);     /* 0x3881: (a, c, new); 0x7081: (c, b, new) */
+                    const unsigned a0 = sl[0], b0 = sl[1], c0 = sl[2];
+                    sl[0] = keep_ac ? a0 : c0; sl[1] = keep_ac ? c0 : b0; sl[2] = i;
+                }
+                const struct gpuhist_trident_vertex one[3] = {sv[sl[0]], sv[sl[1]], sv[sl[2]]};
+                int q = gpuhist_trident_xp_prim_words(&t, &zs, TRIDENT_XP_TRIANGLE, one, NULL, r4m + m, 64);
+                assert(q > 0); m += (unsigned)q;
+                /* GL's strip order: the slots hold exactly this triangle's vertices */
+                const unsigned set[3] = {fan ? 0 : i - 2, i - 1, i};
+                for (unsigned u = 0; u < 3; ++u) assert(sl[0] == set[u] || sl[1] == set[u] || sl[2] == set[u]);
+            }
+            assert(!submit(&b, r4m, m));
+            assert(!memcmp(strip, model.vram, VRAM));
+            free(strip);
+            if (!fan) accepted += sweep_words(&b, r4, (unsigned)k, cpp, cpp, &refused);
+        }
+        assert(gpuhist_trident_xp_strip_words(&t, &zs, sv, NULL, 2, 0, r4, 2048) == -EINVAL);
+        assert(gpuhist_trident_xp_strip_words(&t, &zs, sv, NULL, 5, 0, r4, 20) == -ENOSPC);
+        /* 2D fills of the colour plane and the Z plane */
+        const uint32_t colour = cpp == 4 ? 0xff336699u : 0x3333u, zval = cpp == 4 ? 0xffffffffu : 0xffffffffu;
+        n = (unsigned)gpuhist_trident_xp_fill_words(&t, 0, colour, 3, 4, 8, 9, r4, 64);
+        assert(n == GPUHIST_TRIDENT_XP_FILL_WORDS);
+        k = gpuhist_trident_xp_fill_words(&t, 1, zval, 0, 0, W, H, r4 + n, 64);
+        assert(k == 22); n += 22;
+        reset_model();
+        assert(!gpuhist_trident_xp_verify(&b, r4, n) && !submit(&b, r4, n) && model.fills == 6);
+        for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x) {
+            const int in = x >= 3 && x < 11 && y >= 4 && y < 13;
+            assert(pixel(cpp, FRONT, x, y) == (in ? colour : 0));
+            assert(pixel(cpp, DEPTH, x, y) == (cpp == 4 ? 0xffffffffu : 0xffffu));
+        }
+        accepted += sweep_words(&b, r4, n, cpp, cpp, &refused);
+        struct gpuhist_trident_binding narrow = b;
+        narrow.x2 = W - 1;
+        assert(gpuhist_trident_xp_verify(&narrow, r4, n) == -EINVAL);
+        assert(gpuhist_trident_xp_fill_words(&t, 0, colour, 60, 0, 5, 1, v, 64) == -EINVAL);
+        assert(gpuhist_trident_xp_fill_words(&t, 0, colour, 0, 0, 0, 1, v, 64) == -EINVAL);
+        assert(gpuhist_trident_xp_fill_words(&t, 0, colour, 0, 0, 1, 1, v, 21) == -ENOSPC);
+        if (cpp == 2) assert(gpuhist_trident_xp_fill_words(&t, 0, 0x12345678u, 0, 0, 1, 1, v, 64) == -EINVAL);
+    }
+    printf("XP round 4: line stipple with restart/continue, polygon-stipple table = GL mask, strips/fans = slot-order "
+           "triangles, 2D colour/Z fills, refusals; sweep %u refused / %u accepted and replayed inside the owned "
+           "planes PASS\n", refused, accepted);
+}
+
 int main(void)
 {
     model.vram = calloc(1, VRAM);
@@ -355,6 +500,7 @@ int main(void)
     binding_and_builder_faults();
     mutation_sweep();
     lines_points_fog();
+    round4();
     free(model.vram);
     return 0;
 }

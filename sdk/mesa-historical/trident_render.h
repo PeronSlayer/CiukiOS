@@ -99,6 +99,47 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *,
                             const struct gpuhist_trident_i1_state *,
                             const struct gpuhist_trident_scene_vertex[3],
                             struct gpuhist_pair *, unsigned);
+/* fx-tridentxp round 4: Blade rasterization-engine lines and points (VT8601A rev.1.82 p.119 RE primitive type,
+ * p.120 Bresenham edge, p.121 colour and Z parameters, p.126 line style command bit, p.128 pattern and style;
+ * Trident's Blade 3D ICD captures C:lines, C:points and the round-4 line:/point:/zline:/lw:/slines: scenes,
+ * docs/design/trident-blade-3d-commands.md "Round 4"). Positions are the vendor's integer pixels: x and
+ * height - 1 - y of the truncated GL window position; a line lights its pixels from the first vertex up to,
+ * not including, the second along the major axis. */
+enum { TRIDENT_BLADE_LINE = 0, TRIDENT_BLADE_POINT = 1 };
+#define GPUHIST_TRIDENT_LINE_WIDTH_MAX 8u     /* wide lines: one record per minor-axis offset (vendor) */
+#define GPUHIST_TRIDENT_LINE_MARGIN 16        /* pixels outside the window a wide line's record may start */
+#define GPUHIST_TRIDENT_PRIM_PAIRS 32u        /* pairs of one line or point record */
+struct gpuhist_trident_blade_prim {
+    unsigned primitive;           /* TRIDENT_BLADE_LINE or _POINT */
+    int x[2], y[2];               /* vendor pixels (see above); a point uses [0] */
+    uint32_t argb[2];
+    float z[2];                   /* window Z in [0,1], used when the state tests Z */
+    unsigned flat;                /* lines: one colour, argb[1] (GL's provoking vertex); points are always flat */
+    unsigned width;               /* lines: 1..GPUHIST_TRIDENT_LINE_WIDTH_MAX; points: 1 */
+    unsigned stipple;             /* lines: style line (command bit 27) */
+    unsigned stipple_reset;       /* write the pattern (p.128: writing it restarts the style count) */
+    unsigned stipple_factor;      /* 1..256 */
+    uint16_t stipple_pattern;     /* bit 0 = first pixel */
+};
+/* Lines/points with Z, alpha test and blending of `st` (no texture: -EOPNOTSUPP). One record per minor
+ * offset of a wide line. All-or-nothing; -EOPNOTSUPP for what the grammar cannot express (texture, a line
+ * longer than 2047 pixels, a start outside the margin), the caller using Mesa's software path. */
+int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *, const struct gpuhist_trident_i1_state *,
+                                   const struct gpuhist_trident_blade_prim *, struct gpuhist_pair *, unsigned);
+/* fx-tridentxp round 4: a triangle strip or fan as one record (VT8601A p.117 SE primitive type bits 21 and
+ * 20-19; Trident's Blade 3D ICD C:strip, stripn:, fann:): the first triangle, then one continuation (type
+ * 0x40000000 | working vertex index << 19, last on the final one) per further vertex. 3..256 vertices. */
+#define GPUHIST_TRIDENT_STRIP_MAX 256u
+int gpuhist_trident_i1_strip_packet(const struct gpuhist_trident_target *, const struct gpuhist_trident_i1_state *,
+                                    const struct gpuhist_trident_scene_vertex *, unsigned count, unsigned fan,
+                                    struct gpuhist_pair *, unsigned);
+/* fx-tridentxp round 4: glClear of a rectangle of the colour target (surface 0) or the Z surface (1) with the
+ * Blade fill as Trident's Blade 3D ICD does it (C:clear, C:cleardepth, clearsc:; X.Org blade_xaa.c fill):
+ * destination, alpha function, foreground colour (replicated in 16-bit surfaces), command 0010 with a
+ * constant source, inclusive corners. `value` is the pixel (565, ARGB8888, or the Z bits). */
+int gpuhist_trident_i1_fill_packet(const struct gpuhist_trident_target *, unsigned surface, uint32_t value,
+                                   unsigned x1, unsigned y1, unsigned x2, unsigned y2,
+                                   struct gpuhist_pair *, unsigned);
 /* All-or-nothing construction: on error, output remains untouched. This
  * builds a copied stream; it never maps/writes a GPU or grants execution. */
 int gpuhist_trident_xp_packet(const struct gpuhist_trident_target *,

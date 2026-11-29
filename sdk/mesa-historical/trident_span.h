@@ -37,6 +37,9 @@ void gpuhist_trident_span_functions(driRenderbuffer *, const GLvisual *);
 void gpuhist_trident_span_init(GLcontext *);
 void gpuhist_trident_select_pipeline(GLcontext *);
 void gpuhist_trident_swap(__DRIdrawablePrivate *);
+/* fx-tridentxp round 4 (trident_probe.c): glClear of the front/back colour and the 16-bit Z (Blade and XP) or
+ * 32-bit Z (XP) with the engines' fills, the rest through _swrast_Clear. */
+void gpuhist_trident_clear(GLcontext *, GLbitfield);
 struct gpuhist_trident_i1_state;
 struct gpuhist_trident_target;
 struct trident_context;

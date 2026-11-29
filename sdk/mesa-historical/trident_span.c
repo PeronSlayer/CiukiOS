@@ -478,7 +478,8 @@ static void install_texture_hooks(GLcontext *ctx)
 
 void gpuhist_trident_span_init(GLcontext *ctx)
 {
-    ctx->Driver.Clear = _swrast_Clear;
+    /* round 4: glClear with the engines' fills where the vendors use them (trident_probe.c) */
+    ctx->Driver.Clear = gpuhist_trident_clear;
     ctx->Driver.ReadPixels = _swrast_ReadPixels;
     ctx->Driver.DrawPixels = _swrast_DrawPixels;
     ctx->Driver.CopyPixels = _swrast_CopyPixels;
@@ -504,8 +505,8 @@ int gpuhist_trident_xp_scene_state(struct trident_context *t, struct gpuhist_tri
     GLcontext *ctx = t ? t->glCtx : NULL;
     if (!ctx || !st) return -EINVAL;
     memset(st, 0, sizeof(*st));
-    if (ctx->Texture._EnabledUnits || ctx->Stencil.Enabled ||
-        ctx->Color.ColorLogicOpEnabled || ctx->Polygon.StippleFlag) return -EOPNOTSUPP;
+    /* round 4: polygon stipple is the caller's (triangles: 0x2c04 bit 12 with the table record) */
+    if (ctx->Texture._EnabledUnits || ctx->Stencil.Enabled || ctx->Color.ColorLogicOpEnabled) return -EOPNOTSUPP;
     if (ctx->Fog.Enabled) {
         /* the vertex carries the factor only when tnl computes blend factors; GL_LINEAR with End == Start has
          * no finite vendor scale */
@@ -575,12 +576,15 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
     const int fog_ok = !ctx->Fog.Enabled || xp_dma ||
         (i1 && !ctx->Texture._EnabledUnits && TNL_CONTEXT(ctx)->_DoVertexFog && !ctx->VertexProgram._Current &&
          !ctx->FragmentProgram._Current);
+    /* round 4: XP polygon stipple (the vendor's table 3, pstip:); the Blade ICD draws no stippled polygon */
     software = software ||
         ctx->Stencil.Enabled ||
         !fog_ok || ctx->Color.ColorLogicOpEnabled ||
-        ctx->Polygon.StippleFlag || ctx->Polygon.CullFlag || ctx->Scissor.Enabled ||
+        (ctx->Polygon.StippleFlag && !xp_dma) || ctx->Polygon.CullFlag || ctx->Scissor.Enabled ||
         ctx->RenderMode != GL_RENDER ||
-        (ctx->_TriangleCaps & ~(DD_FLATSHADE | DD_TRI_TWOSTENCIL)) ||
+        /* round 4: line stipple/width and point size are decided per primitive below */
+        (ctx->_TriangleCaps & ~(DD_FLATSHADE | DD_TRI_TWOSTENCIL | DD_LINE_STIPPLE | DD_LINE_WIDTH | DD_POINT_SIZE |
+                                DD_POINT_ATTEN | (xp_dma ? DD_TRI_STIPPLE : 0))) ||
         ctx->Color.ColorMask[0] != 0xff || ctx->Color.ColorMask[1] != 0xff ||
         ctx->Color.ColorMask[2] != 0xff || ctx->Color.ColorMask[3] != 0xff ||
         !ctx->DrawBuffer || ctx->DrawBuffer->_NumColorDrawBuffers[0] != 1;
@@ -594,11 +598,16 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
         d->numClipRects != 1 || !d->pClipRects || d->pClipRects[0].x1 ||
         d->pClipRects[0].y1 || d->pClipRects[0].x2 != d->w ||
         d->pClipRects[0].y2 != d->h) software = 1;
-    /* round 3: one-pixel lines and points are the XP engine's vendor words (C:lines, C:points); wide, smooth,
-     * stippled, attenuated and sprite variants stay on Mesa's software path */
-    const int xp_lines = xp_dma && ctx->Line._Width == 1.0f && !ctx->Line.SmoothFlag && !ctx->Line.StippleFlag;
-    const int xp_points = xp_dma && ctx->Point._Size == 1.0f && !ctx->Point.SmoothFlag && !ctx->Point._Attenuated &&
-        !ctx->Point.PointSprite;
+    /* round 3: one-pixel lines and points are the XP engine's vendor words (C:lines, C:points). Round 4: the Blade
+     * engine's RE lines and points (untextured), wide lines as the vendors draw them (one record per minor
+     * offset, up to GPUHIST_TRIDENT_LINE_WIDTH_MAX) and stippled lines on both engines; smooth, attenuated,
+     * sprite and wider-than-one-pixel points stay on Mesa's software path. */
+    const unsigned line_width = (unsigned)(ctx->Line._Width + .5f);
+    const int engine_prims = xp_dma || (i1 && !ctx->Texture._EnabledUnits);
+    const int xp_lines = engine_prims && line_width >= 1 && line_width <= GPUHIST_TRIDENT_LINE_WIDTH_MAX &&
+        !ctx->Line.SmoothFlag;
+    const int xp_points = engine_prims && ctx->Point._Size == 1.0f && !ctx->Point.SmoothFlag &&
+        !ctx->Point._Attenuated && !ctx->Point.PointSprite;
     for (unsigned i = 0; i < vb->PrimitiveCount; ++i)
         if (((vb->Primitive[i].mode & PRIM_MODE_MASK) == GL_POINTS && !xp_points) ||
             ((vb->Primitive[i].mode & PRIM_MODE_MASK) >= GL_LINES &&

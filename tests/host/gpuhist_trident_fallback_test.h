@@ -476,11 +476,14 @@ static void trident_i1_scene_gl_tests(const struct __DriverAPIRec *api, __DRIscr
             glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); /* Mesa's clear honours the depth enable */
             glClearColor(0, 0, 0, 1); glClearDepth(1);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            /* fx-tridentxp round 4: the colour clear is a queued Blade fill; a Z the engine does not fill (24-bit
+             * slot) is cleared by Mesa, whose CPU access replays the queued fill first */
+            const unsigned replayed_after_clear = owner.replayed;
             trident_scene_triangle(.5f, red, 0);
             trident_scene_triangle(-.5f, green, 0);
             trident_scene_triangle(0, blue, 0);
             glFlush();
-            if (!pass) assert(sink.count && !sink.error && owner.replayed == 0);
+            if (!pass) assert(sink.count && !sink.error && owner.replayed == replayed_after_clear);
             trident_scene_pixels(pass ? sw : hw);
             if (!pass) assert(owner.replayed > 0 && !sink.count);
             glDisable(GL_DEPTH_TEST);

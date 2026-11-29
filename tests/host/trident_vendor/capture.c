@@ -188,7 +188,7 @@ typedef void (W32 *pf_readpixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum
 
 /* GLCLTPROCTABLE offsets (OpenGL 1.1 order, as Mesa 6.5.3 glapioffsets.h) */
 enum {
-    o_Begin = 7, o_Color3f = 13, o_Color4f = 29, o_Color4ub = 35, o_End = 43, o_TexCoord2f = 104,
+    o_Begin = 7, o_Color3f = 13, o_Color4f = 29, o_Color4ub = 35, o_End = 43, o_Normal3f = 56, o_TexCoord2f = 104,
     o_Vertex2f = 128, o_Vertex3f = 136, o_Vertex4f = 144, o_CullFace = 152, o_Fogf = 153, o_Fogfv = 154,
     o_Fogi = 155, o_Hint = 158, o_LineStipple = 167, o_LineWidth = 168, o_PointSize = 173, o_PolygonMode = 174,
     o_PolygonStipple = 175, o_Scissor = 176, o_ShadeModel = 177, o_TexParameteri = 180, o_TexImage2D = 183,
@@ -563,6 +563,157 @@ static void run_scene(const char *s)
         GLF(o_Disable, pf_e)(GL_DITHER);
         tri(0, 0, 0);
         GLF(o_Enable, pf_e)(GL_DITHER);
+    } else if (!strncmp(s, "line:", 5) || !strncmp(s, "point:", 6) || !strncmp(s, "slines:", 7)) {
+        /* round 4: parametric primitives, "line:x0:y0:x1:y1:argb0:argb1[:stipple-factor:pattern]",
+         * "point:x:y:argb", "slines:x0:y0:x1:y1:argb0:argb1" (a GL_LINE_STRIP of the two then back);
+         * window coordinates in a 64x64 ortho view, colours ARGB in hex. */
+        char buf[160]; snprintf(buf, sizeof buf, "%s", strchr(s, ':') + 1);
+        char *f[8] = { 0 }; int nf = 0;
+        for (char *t = strtok(buf, ":"); t && nf < 8; t = strtok(NULL, ":")) f[nf++] = t;
+        int point = s[0] == 'p';
+        if (nf < (point ? 3 : 6)) { fprintf(stderr, "bad primitive scene %s\n", s); _exit(2); }
+        ortho_setup();
+        if (nf >= 8) {
+            GLF(o_Enable, pf_e)(GL_LINE_STIPPLE);
+            GLF(o_LineStipple, pf_linestipple)(atoi(f[6]), (unsigned short)strtoul(f[7], NULL, 16));
+        }
+        int nv = point ? 1 : 2;
+        GLF(o_Begin, pf_e)(point ? GL_POINTS : s[0] == 's' ? 3 /* GL_LINE_STRIP */ : GL_LINES);
+        for (int k = 0; k < nv + (s[0] == 's'); k++) {
+            int j = k % nv;
+            uint32_t c = (uint32_t)strtoul(f[2 * nv + j], NULL, 16);
+            GLF(o_Color4ub, pf_ubyte4)((GLubyte)(c >> 16), (GLubyte)(c >> 8), (GLubyte)c, (GLubyte)(c >> 24));
+            GLF(o_Vertex2f, pf_ff)((float)atof(f[2 * j]), (float)atof(f[2 * j + 1]));
+        }
+        GLF(o_End, pf_v)();
+        if (nf >= 8) GLF(o_Disable, pf_e)(GL_LINE_STIPPLE);
+    } else if (!strncmp(s, "zline:", 6) || !strncmp(s, "ztri:", 5)) {
+        /* round 4: "zline:x0:y0:z0:x1:y1:z1:argb0:argb1", "ztri:z0:z1:z2" (tri() with these Z) */
+        char buf[160]; snprintf(buf, sizeof buf, "%s", strchr(s, ':') + 1);
+        char *f[8] = { 0 }; int nf = 0;
+        for (char *t = strtok(buf, ":"); t && nf < 8; t = strtok(NULL, ":")) f[nf++] = t;
+        ortho_setup();
+        if (s[1] == 't') {
+            if (nf != 3) { fprintf(stderr, "bad scene %s\n", s); _exit(2); }
+            tri((float)atof(f[0]), (float)atof(f[1]), (float)atof(f[2]));
+        } else {
+            if (nf != 8) { fprintf(stderr, "bad scene %s\n", s); _exit(2); }
+            GLF(o_Begin, pf_e)(GL_LINES);
+            for (int j = 0; j < 2; j++) {
+                uint32_t c = (uint32_t)strtoul(f[6 + j], NULL, 16);
+                GLF(o_Color4ub, pf_ubyte4)((GLubyte)(c >> 16), (GLubyte)(c >> 8), (GLubyte)c, (GLubyte)(c >> 24));
+                GLF(o_Vertex3f, pf_fff)((float)atof(f[3 * j]), (float)atof(f[3 * j + 1]), (float)atof(f[3 * j + 2]));
+            }
+            GLF(o_End, pf_v)();
+        }
+    } else if (!strncmp(s, "enable:", 7) || !strncmp(s, "disable:", 8)) {
+        /* round 4: state changes between primitive scenes */
+        GLF(s[0] == 'e' ? o_Enable : o_Disable, pf_e)((GLenum)strtoul(strchr(s, ':') + 1, NULL, 0));
+    } else if (!strncmp(s, "shade:", 6)) {
+        GLF(o_ShadeModel, pf_e)(s[6] == 'f' ? GL_FLAT : GL_SMOOTH);
+    } else if (!strncmp(s, "lw:", 3)) {
+        GLF(o_LineWidth, pf_f)((float)atof(s + 3));
+    } else if (!strncmp(s, "ps:", 3)) {
+        GLF(o_PointSize, pf_f)((float)atof(s + 3));
+    } else if (!strncmp(s, "depthfunc:", 10)) {
+        GLF(o_DepthFunc, pf_e)((GLenum)strtoul(s + 10, NULL, 0));
+    } else if (!strncmp(s, "depthmask:", 10)) {
+        GLF(o_DepthMask, pf_e)((GLenum)atoi(s + 10));
+    } else if (!strncmp(s, "blendfunc:", 10)) {
+        GLF(o_BlendFunc, pf_ee)((GLenum)strtoul(s + 10, NULL, 0), (GLenum)strtoul(strchr(s + 10, ':') + 1, NULL, 0));
+    } else if (!strncmp(s, "alphafunc:", 10)) {
+        GLF(o_AlphaFunc, pf_ef)((GLenum)strtoul(s + 10, NULL, 0), (float)atof(strchr(s + 10, ':') + 1));
+    } else if (!strncmp(s, "boundtex:", 9)) {
+        /* round 4: bind a 16x16 RGBA checker texture with GL_NEAREST and the given env mode */
+        GLuint t = 0;
+        make_texture(&t, 16, 16);
+        GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)strtoul(s + 9, NULL, 0));
+    } else if (!strncmp(s, "pstip:", 6)) {
+        /* round 4: polygon stipple with a distinctive pattern: byte i of the 32x32 mask is
+         * "pstip:inc" i + 1 (row i / 4, byte i % 4: every byte and bit position distinct),
+         * "pstip:one" only bit 7 of byte 0 (GL's first pixel of row 0). */
+        GLubyte pat[128];
+        for (int i = 0; i < 128; i++) pat[i] = !strcmp(s + 6, "one") ? (GLubyte)(i == 0 ? 0x80 : 0) : (GLubyte)(i + 1);
+        ortho_setup();
+        GLF(o_PolygonStipple, pf_stipple)(pat);
+        GLF(o_Enable, pf_e)(GL_POLYGON_STIPPLE);
+        tri(0, 0, 0);
+        GLF(o_Disable, pf_e)(GL_POLYGON_STIPPLE);
+    } else if (!strncmp(s, "stripn:", 7) || !strncmp(s, "fann:", 5)) {
+        /* round 4: a triangle strip or fan of n vertices with a distinct colour and position per vertex */
+        int n = atoi(strchr(s, ':') + 1), fan = s[0] == 'f';
+        ortho_setup();
+        GLF(o_ShadeModel, pf_e)(GL_SMOOTH);
+        GLF(o_Begin, pf_e)(fan ? 6 /* GL_TRIANGLE_FAN */ : GL_TRIANGLE_STRIP);
+        for (int k = 0; k < n; k++) {
+            GLF(o_Color4ub, pf_ubyte4)((GLubyte)(16 + k), (GLubyte)(64 + k), (GLubyte)(128 + k), 255);
+            if (fan) {
+                if (k == 0) GLF(o_Vertex2f, pf_ff)(32, 32);
+                else GLF(o_Vertex2f, pf_ff)(32.0f + (float)(k * 3 % 29) - 14.0f, 4.0f + (float)k);
+            } else
+                GLF(o_Vertex2f, pf_ff)(4.0f + (float)(k / 2) * 3.0f + (float)k * 0.25f, (k & 1) ? 40.0f : 8.0f);
+        }
+        GLF(o_End, pf_v)();
+    } else if (!strncmp(s, "specular", 8)) {
+        /* round 4: OpenGL 1.1 lighting with a specular material ("specular" untextured,
+         * "speculartex" textured with GL_MODULATE): where the specular term goes. */
+        ortho_setup();
+        float amb[4] = { 0.1f, 0.1f, 0.1f, 1 }, dif[4] = { 0.5f, 0.25f, 0.125f, 1 }, spe[4] = { 1, 1, 1, 1 };
+        float pos[4] = { 0, 0, 1, 0 }, shin[1] = { 8 }, lc[4] = { 1, 1, 1, 1 };
+        void (W32 *lightfv)(GLenum, GLenum, const GLfloat *) = (void (W32 *)(GLenum, GLenum, const GLfloat *))dispatch[160];
+        void (W32 *matfv)(GLenum, GLenum, const GLfloat *) = (void (W32 *)(GLenum, GLenum, const GLfloat *))dispatch[170];
+        lightfv(0x4000 /* GL_LIGHT0 */, 0x1203 /* GL_POSITION */, pos);
+        lightfv(0x4000, 0x1201 /* GL_DIFFUSE */, lc);
+        lightfv(0x4000, 0x1202 /* GL_SPECULAR */, lc);
+        matfv(GL_FRONT_AND_BACK, 0x1200 /* GL_AMBIENT */, amb);
+        matfv(GL_FRONT_AND_BACK, 0x1201, dif);
+        matfv(GL_FRONT_AND_BACK, 0x1202, spe);
+        matfv(GL_FRONT_AND_BACK, 0x1601 /* GL_SHININESS */, shin);
+        GLF(o_Enable, pf_e)(0x0B50 /* GL_LIGHTING */);
+        GLF(o_Enable, pf_e)(0x4000);
+        GLuint t = 0;
+        if (s[8] == 't') {
+            make_texture(&t, 16, 16);
+            GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            GLF(o_Enable, pf_e)(GL_TEXTURE_2D);
+        }
+        GLF(o_Begin, pf_e)(GL_TRIANGLES);
+        GLF(o_Normal3f, pf_fff)(0, 0, 1);      GLF(o_TexCoord2f, pf_ff)(0, 0); GLF(o_Vertex2f, pf_ff)(8, 8);
+        GLF(o_Normal3f, pf_fff)(0.6f, 0, 0.8f); GLF(o_TexCoord2f, pf_ff)(1, 0); GLF(o_Vertex2f, pf_ff)(56, 8);
+        GLF(o_Normal3f, pf_fff)(0, 0.6f, 0.8f); GLF(o_TexCoord2f, pf_ff)(0, 1); GLF(o_Vertex2f, pf_ff)(32, 56);
+        GLF(o_End, pf_v)();
+        GLF(o_Disable, pf_e)(GL_TEXTURE_2D);
+        GLF(o_Disable, pf_e)(0x0B50);
+    } else if (!strncmp(s, "clearsc:", 8)) {
+        /* round 4: "clearsc:x:y:w:h:mask" clear inside a scissor box; mask c (colour), z, cz */
+        char buf[64]; snprintf(buf, sizeof buf, "%s", s + 8);
+        char *f[5] = { 0 }; int nf = 0;
+        for (char *t = strtok(buf, ":"); t && nf < 5; t = strtok(NULL, ":")) f[nf++] = t;
+        if (nf != 5) { fprintf(stderr, "bad clear scene %s\n", s); _exit(2); }
+        ortho_setup();
+        GLF(o_Enable, pf_e)(GL_SCISSOR_TEST);
+        GLF(o_Scissor, pf_iiii)(atoi(f[0]), atoi(f[1]), atoi(f[2]), atoi(f[3]));
+        GLF(o_ClearColor, pf_ffff)(0.25f, 0.5f, 0.75f, 0.5f);
+        GLF(o_ClearDepth, pf_d)(0.5);
+        GLbitfield m = 0;
+        if (strchr(f[4], 'c')) m |= GL_COLOR_BUFFER_BIT;
+        if (strchr(f[4], 'z')) m |= GL_DEPTH_BUFFER_BIT;
+        GLF(o_Clear, pf_b)(m);
+        GLF(o_Disable, pf_e)(GL_SCISSOR_TEST);
+    } else if (!strcmp(s, "clearmask")) {
+        /* round 4: glColorMask and glDepthMask during glClear */
+        ortho_setup();
+        GLF(o_ClearColor, pf_ffff)(1, 1, 1, 1);
+        GLF(o_ColorMask, pf_mask4)(1, 0, 1, 1);
+        GLF(o_Clear, pf_b)(GL_COLOR_BUFFER_BIT);
+        GLF(o_ColorMask, pf_mask4)(1, 1, 1, 1);
+        GLF(o_DepthMask, pf_e)(0);
+        GLF(o_Clear, pf_b)(GL_DEPTH_BUFFER_BIT);
+        GLF(o_DepthMask, pf_e)(1);
     } else if (!strcmp(s, "flush")) {
         GLF(o_Flush, pf_v)();
     } else if (!strcmp(s, "finish")) {
@@ -676,7 +827,8 @@ int main(int argc, char **argv)
         }
     }
     char *scenes = strdup(argv[4]);
-    for (char *s = strtok(scenes, ","); s; s = strtok(NULL, ",")) {
+    char *save = NULL;   /* scene parsers use strtok */
+    for (char *s = strtok_r(scenes, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
         run_scene(s);
         fflush(out);
     }

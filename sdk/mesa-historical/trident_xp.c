@@ -25,6 +25,8 @@
 #define XP_ENABLE_ATEST (1u << 15)   /* C:alphatest */
 #define XP_ENABLE_BLEND (1u << 1)    /* C:blend */
 #define XP_ENABLE_FOG   (1u << 2)    /* C:fog */
+#define XP_ENABLE_LSTIP (1u << 11)   /* round 4: C:linestipple, line:..:3:a5c3 */
+#define XP_ENABLE_PSTIP (1u << 12)   /* round 4: C:stipple, pstip: */
 #define XP_FORMAT_FOG   0x00001000u  /* C:fog: one fog dword after ARGB */
 #define XP_DRAW_LINE    0x00088081u  /* C:lines */
 #define XP_FORMAT_TRI   0x00032020u  /* C:triangle: fixed bits, ARGB, triangles (0x10 lines, 0x00 points) */
@@ -65,6 +67,10 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
     unsigned n = 0;
     if (!t || !st || !v || !out || primitive > TRIDENT_XP_POINT || st->fog > 1 || (st->fog && !fog))
         return -EINVAL;
+    if (st->line_stipple > 1 || st->stipple_reset > 1 || st->polygon_stipple > 1 ||
+        (st->line_stipple && (primitive != TRIDENT_XP_LINE || st->stipple_factor < 1 || st->stipple_factor > 256)) ||
+        (st->polygon_stipple && primitive != TRIDENT_XP_TRIANGLE))
+        return -EINVAL;
     const unsigned nv = primitive == TRIDENT_XP_TRIANGLE ? 3 : primitive == TRIDENT_XP_LINE ? 2 : 1;
     if (!gpuhist_trident_xp_device(t->device) || (t->cpp != 2 && t->cpp != 4)) return -EOPNOTSUPP;
     const unsigned pitch = t->pitch_pixels * t->cpp;
@@ -104,7 +110,7 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
             return -EINVAL;
     const unsigned per = 3 + (z ? 1 : 0) + (st->fog ? 1 : 0);
     const unsigned words = 12 + (z ? 4 : 0) + (st->alpha_test ? 2 : 0) + (st->blend ? 2 : 0) + (st->fog ? 6 : 0) +
-                           2 + nv * per;
+                           (st->line_stipple ? 2 : 0) + 2 + nv * per;
     if (capacity < words) return -ENOSPC;
     if (primitive == TRIDENT_XP_TRIANGLE) {
         double area = ((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) -
@@ -119,7 +125,8 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
     REG(0x2c94, t->cpp == 4 ? 0xffffffffu : 0x00f8fcf8u);             /* C:triangle, C:fz16 */
     REG(0x2c04, XP_ENABLE_BASE | (z ? XP_ENABLE_ZTEST : 0) | (z && st->z_write ? XP_ENABLE_ZMASK : 0) |
                 (st->alpha_test ? XP_ENABLE_ATEST : 0) | (st->blend ? XP_ENABLE_BLEND : 0) |
-                (st->fog ? XP_ENABLE_FOG : 0));
+                (st->fog ? XP_ENABLE_FOG : 0) | (st->line_stipple ? XP_ENABLE_LSTIP : 0) |
+                (st->polygon_stipple ? XP_ENABLE_PSTIP : 0));
     if (z) {
         REG(0x2c24, t->depth_offset);                                 /* C:depth */
         REG(0x2c28, st->z_function << 29 | (t->depth_cpp == 4 ? 0x20000u : 0) | zpitch); /* C:funcs, C:fz32 */
@@ -132,11 +139,13 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
         REG(0x2c10, st->fog_start);
         REG(0x2c14, st->fog_scale);
     }
+    if (st->line_stipple) REG(0x2c8c, (uint32_t)st->stipple_pattern << 16 | st->stipple_factor);   /* round 4 */
 #undef REG
     static const uint32_t prim_bits[3] = {0x20, 0x10, 0x00};          /* C:triangle, C:lines, C:points */
     w[n++] = 0xffc00000u | (XP_FORMAT_TRI & ~0xf0u) | prim_bits[primitive] | (z ? XP_FORMAT_Z : 0) |
              (st->fog ? XP_FORMAT_FOG : 0);
-    w[n++] = 0xffe00000u | (primitive == TRIDENT_XP_LINE ? XP_DRAW_LINE : XP_DRAW_FULL);
+    w[n++] = 0xffe00000u | (primitive == TRIDENT_XP_LINE ? XP_DRAW_LINE : XP_DRAW_FULL) |
+             (st->line_stipple && st->stipple_reset ? 1u << 20 : 0);   /* round 4: restart the pattern */
     for (unsigned i = 0; i < nv; ++i) {
         uint32_t b;
         memcpy(&b, &v[i].x, 4); w[n++] = b;
@@ -147,5 +156,88 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
     }
     if (n != words) return -EINVAL;
     memcpy(out, w, n * sizeof(*w));
+    return (int)n;
+}
+
+/* ---- fx-tridentxp round 4 -------------------------------------------------------------------------- */
+int gpuhist_trident_xp_stipple_words(const uint8_t mask[128], uint32_t *out, unsigned capacity)
+{
+    if (!mask || !out) return -EINVAL;
+    if (capacity < GPUHIST_TRIDENT_XP_STIPPLE_WORDS) return -ENOSPC;
+    unsigned n = 0;
+    out[n++] = GPUHIST_TRIDENT_XP_TAG(0x2cbc);
+    out[n++] = 0x00030000u;                                          /* C:stipple: table 3, entry 0 */
+    for (unsigned k = 0; k < 32; ++k) {
+        const uint8_t *row = mask + 4 * (31 - k);                    /* pstip:inc: entry 0 = row 31 */
+        out[n++] = GPUHIST_TRIDENT_XP_TAG(0x2cc0);
+        out[n++] = (uint32_t)row[0] << 24 | (uint32_t)row[1] << 16 | (uint32_t)row[2] << 8 | row[3];
+    }
+    return (int)n;
+}
+
+int gpuhist_trident_xp_strip_words(const struct gpuhist_trident_target *t,
+                                   const struct gpuhist_trident_xp_state *st,
+                                   const struct gpuhist_trident_vertex *v, const uint8_t *fog, unsigned count,
+                                   unsigned fan, uint32_t *out, unsigned capacity)
+{
+    if (!t || !st || !v || !out || fan > 1 || count < 3 || count > GPUHIST_TRIDENT_XP_STRIP_MAX ||
+        (st->fog && !fog))
+        return -EINVAL;
+    for (unsigned i = 3; i < count; ++i)
+        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z) || v[i].x < 0 || v[i].x > t->width ||
+            v[i].y < 0 || v[i].y > t->height || v[i].z < 0 || v[i].z > 1)
+            return -EINVAL;
+    uint32_t head[GPUHIST_TRIDENT_XP_RECORD_MAX];
+    int n = gpuhist_trident_xp_prim_words(t, st, TRIDENT_XP_TRIANGLE, v, fog, head, GPUHIST_TRIDENT_XP_RECORD_MAX);
+    if (n <= 0) return n ? n : -EOPNOTSUPP;  /* a degenerate first triangle: independent triangles */
+    const unsigned per = 3 + (st->z_test ? 1 : 0) + (st->fog ? 1 : 0);
+    const unsigned total = (unsigned)n + (count - 3) * (1 + per);
+    if (capacity < total) return -ENOSPC;
+    memcpy(out, head, (size_t)n * sizeof(*head));
+    unsigned at = (unsigned)n;
+    for (unsigned i = 3; i < count; ++i) {
+        /* stripn: 0x7081 for the 4th, 6th, .. vertex, 0x3881 for the 5th, 7th, ..; fann: always 0x3881 */
+        out[at++] = 0xffe00000u | (fan || !(i & 1) ? 0x3881u : 0x7081u);
+        uint32_t b;
+        memcpy(&b, &v[i].x, 4); out[at++] = b;
+        memcpy(&b, &v[i].y, 4); out[at++] = b;
+        if (st->z_test) { memcpy(&b, &v[i].z, 4); out[at++] = b; }
+        out[at++] = v[i].argb;
+        if (st->fog) out[at++] = (uint32_t)fog[i] << 24;
+    }
+    return (int)at;
+}
+
+int gpuhist_trident_xp_fill_words(const struct gpuhist_trident_target *t, unsigned surface, uint32_t value,
+                                  unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *out, unsigned capacity)
+{
+    if (!t || !out || surface > 1) return -EINVAL;
+    if (!gpuhist_trident_xp_device(t->device) || (t->cpp != 2 && t->cpp != 4)) return -EOPNOTSUPP;
+    const unsigned cpp = surface ? t->depth_cpp : t->cpp, pitch = (surface ? t->depth_pitch_pixels : t->pitch_pixels) * cpp,
+        base = surface ? t->depth_offset : t->offset;
+    if ((cpp != 2 && cpp != 4) || !t->width || !t->height || t->width > 2047 || t->height > 2047 ||
+        /* 0x2150 = pitch bytes << 18 | base >> 4 (vendor, X.Org xp_xaa.c, upstream tridentDDClear): a base below
+         * 4 MiB is the only range where the two fields cannot overlap (exact-chip item: the field widths) */
+        pitch > 8192 || (pitch & 15) || (base & 15) || base >= 0x400000 ||
+        !extent(base, pitch, t->height, t->framebuffer_bytes) || !w || !h ||
+        x >= t->width || y >= t->height || w > t->width - x || h > t->height - y)
+        return -EINVAL;
+    if (cpp == 2 && (value >> 16) && (value >> 16) != (value & 0xffffu)) return -EINVAL;
+    if (capacity < GPUHIST_TRIDENT_XP_FILL_WORDS) return -ENOSPC;
+    const uint32_t cmd = cpp == 4 ? 0xf0010202u : 0xf0010102u;      /* clearsc: z32 / colour and z16 */
+    unsigned n = 0;
+#define REG(r, d) do { out[n++] = GPUHIST_TRIDENT_XP_TAG(r); out[n++] = (d); } while (0)
+    REG(0x2150, pitch << 18 | base >> 4);
+    REG(0x2138, x << 16 | y);
+    REG(0x2140, w << 16 | h);
+    REG(0x2128, 0x00004000u);                                        /* X.Org SOLIDFILL */
+    REG(0x215c, 0xffffffffu);
+    REG(0x2158, value);
+    REG(0x2124, cmd);
+    REG(0x2140, 0x00010001u);                                        /* the vendor's 1x1 repeats */
+    REG(0x2124, cmd);
+    REG(0x2140, 0x00010001u);
+    REG(0x2124, cmd);
+#undef REG
     return (int)n;
 }

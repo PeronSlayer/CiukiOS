@@ -169,8 +169,11 @@ static bool dri_register(unsigned offset, bool write)
          * destination, Z, texture control/colour/boundary and level bases. */
         if (offset >= 0x2140 && offset <= 0x2194 && !(offset & 3u)) return true;
         if (offset >= 0x21dc && offset <= 0x21fc && !(offset & 3u)) return true;
+        /* fx-tridentxp round 4: the fill's corners (0x2108/0x210c, X.Org blade_xaa.c) for glClear; the
+         * foreground 0x2160 and the style 0x216c lie inside the window above. */
         return offset == 0x21b8 || offset == 0x2130 || offset == 0x213c ||
-               offset == 0x21d8 || offset == 0x21a0 || offset == 0x21a4 || offset == 0x21ac;
+               offset == 0x21d8 || offset == 0x21a0 || offset == 0x21a4 || offset == 0x21ac ||
+               offset == 0x2108 || offset == 0x210c;
     }
     switch (offset) {
     case 0x236c: case 0x234c: case 0x2350: case 0x2354: case 0x2368:   /* the vendor's DMA kick */

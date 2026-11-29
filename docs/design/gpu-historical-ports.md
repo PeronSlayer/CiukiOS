@@ -3743,3 +3743,29 @@ new sweep (3170 refused / 1246 accepted and replayed inside the owned planes), t
 through the whole Mesa 6.5.3 client, the real owner's verifier and the chip models, front-plane pixels after the
 swap). Not admitted: Blade lines/points (rasterization-engine records not decoded) and specular, stipple on both
 engines, the XP texture unit, strip continuation words, packed 24-bit Z.
+
+## Round 17d: Blade lines and points, stipple, strips and glClear from the vendor ICDs (fx-tridentxp round 4, 2026-11-29)
+
+Specification and evidence: `docs/design/trident-blade-3d-commands.md` "Round 4 admissions" (new capture scenes of
+Trident's Blade 3D and Blade XP ICDs; the VIA VT8601A rev. 1.82 pp.117-128 field definitions). Upstream changes:
+`third_party/mesa-6.5.3-historical/PATCHES.md` "Round 17d". Decisions taken from the lead's round-4 directive: placement
+conventions from the ICDs' own code and new captures (non-integer positions are truncated by both ICDs; ledger items only
+for what neither shows).
+
+- **Blade RE lines and points** (`trident_render.c gpuhist_trident_i1_prim_packet`, `trident_verify.c i1_re_data`,
+  chip model `gpuhist_trident_i1model.h i1m_re`): Bresenham edge (p.120), colour and Z parameters (p.121), the RE type
+  (p.119), style (p.128), wide lines as the vendors draw them (one record per minor offset). The Mesa glue routes
+  untextured lines and points there; textured lines stay on Mesa's software path.
+- **Stipple**: Blade style lines (0x216c written only where GL restarts the pattern; the vendor rewrites it for every
+  strip segment); XP line stipple (0x2c8c, draw bit 20) and polygon stipple (table 3, loaded once per submission).
+- **Strips and fans**: continuation records on both engines in the builders, verifiers and chip models (a strip record
+  draws exactly the independent triangles, pixel for pixel, in the host tests). The Mesa glue still sends Mesa's
+  strips as independent triangles (the render stage decomposes them).
+- **glClear**: the Blade fill and the XP 2D fill (the vendor's sequence, which upstream's `tridentDDClear` also uses) for
+  the colour planes and a 16-bit Z; the XP fill only for planes below 4 MiB (the 2D destination's base/pitch fields).
+- **Command order** (finding): the Blade drawing command now follows the state blocks it latches (p.126), as every
+  vendor record does; the verifier accepts only that order.
+- **Kernel**: the Blade register whitelist of `trident/driver.c` gains the fill corners 0x2108/0x210c; no other kernel
+  interface changed.
+- **Depth formats**: both ICDs invert a 24-bit Z (1 - z) and the XP ICD clears a 32-bit Z to z x 0xffffffff; CiukiOS
+  keeps its Mesa visual's 24-bit encoding pending a lead decision (report).

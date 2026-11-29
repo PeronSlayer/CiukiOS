@@ -128,7 +128,7 @@ applies to the whole engine.
 | --- | --- |
 | `0x7f88000f \| ((reg - 0x2000) / 4) << 4`, value | write `value` to register `reg` (C:clear: the same values the escape path writes as absolute pairs) |
 | `0xffc00000 \| format` | primitive format: bits 17-16 set; 0x8000 Z, 0x4000 W, 0x2000 ARGB, 0x1000 fog factor, 0x0c00 one U/V pair; low byte 0x20 triangles, 0x10 lines, 0x00 points. Vertex order X, Y, [Z], [W], [ARGB], [fog], [U, V]. The low 20 bits equal the value the recovered Mesa XP unit writes to MMIO 0x2818 (`0x0003a020`). |
-| `0xffe00000 \| draw`, vertices | primitive: `0x8081` all vertices new (points 1, lines 2, triangles 3 vertices); without bit 15 one vertex replaces a slot (strips: `0x7081`, `0x3881`); lines `0x88081`; bit 20 (`0xfff...`) with line stipple |
+| `0xffe00000 \| draw`, vertices | primitive: `0x8081` all vertices new (points 1, lines 2, triangles 3 vertices); without bit 15 one vertex replaces a slot (strips: `0x7081`, `0x3881`, round 4); lines `0x88081`; bit 20 (`0xfff...`) restarts the line stipple (round 4) |
 | fog dword (format bit 0x1000) | after ARGB: the per-vertex fog blend factor in bits 31-24 (0xff = no fog), bits 23-0 zero: C:fog (0x80 at f = 0.5), C:fogexp (0xc7 = exp(-0.25)), C:fog2 (0xdb), C:fogexp2 (0xaf) |
 | `0xff800000` | pad |
 
@@ -152,9 +152,9 @@ without the offset: GL (10, 10) is (10, 53) and the line (4, 4)-(60, 40) is (4, 
 | 0x2c80 / 0x2c84 | clip: `0x20008000 \| top << 16 \| bottom` / `left << 16 \| right` (bottom and right exclusive) | C:triangle, C:scissor |
 | 0x2c94 | write mask: `0x00f8fcf8` all channels of RGB565, `0xffffffff` 32 bpp; `glColorMask(1,0,1,1)` -> `0x00f800f8` | C:triangle, C:colormask |
 | 0x2cbc / 0x2cc0 | indexed table load (stipple/pattern) | C:triangle (context set-up), C:stipple |
-| 0x2d00..0x2dd8 | texture unit (format, size, filters, base 0x2d50, ...) | C:texture (not decoded field by field: not admitted) |
-| 0x2c8c, 0x2c04 bit 11 | line stipple: pattern << 16 \| factor (`glLineStipple(2, 0xf0f0)` -> `0xf0f00002`), with draw bit 20 | C:linestipple (not admitted) |
-| 0x2cbc/0x2cc0, 0x2c04 bit 12 | polygon stipple: table 3 loaded as 32 rows (C:stipple; row order and bit order are ambiguous with the captured symmetric pattern: not admitted) | C:stipple |
+| 0x2d00..0x2dd8 | texture unit (format, size, filters, base 0x2d50, ...): round 4 decodes the fields the captures move ("XP texture unit") | C:texture, `tex:` (not admitted) |
+| 0x2c8c, 0x2c04 bit 11 | line stipple: pattern << 16 \| factor (`glLineStipple(2, 0xf0f0)` -> `0xf0f00002`), draw bit 20 restarts it (admitted in round 4) | C:linestipple, `line:..:3:a5c3`, `slines:` |
+| 0x2cbc/0x2cc0, 0x2c04 bit 12 | polygon stipple: table 3, entry k = GL row 31 - k, first byte in bits 31-24 (admitted in round 4) | C:stipple, `pstip:inc`, `pstip:one` |
 
 The recovered Mesa XP unit (round 1's colour quad) used `0x2c24 = offset | 0x100000` and `0x2c28 = 0xe0000000 |
 pitch` for a 32-bit Z; the shipped driver uses bit 17 of 0x2c28 and the plain offset. CiukiOS follows the shipped
@@ -183,9 +183,134 @@ sequences, each in builder, kernel verifier, chip model and Mesa glue:
 - **Blade DECAL** (colour function 3, alpha function SOURCE; RGB/RGBA textures only, OpenGL 1.1 table 3.18) and
   minify bilinear without mipmaps for `GL_LINEAR`.
 
-Not admitted (evidence insufficient or not decoded): Blade lines/points and specular, polygon and line stipple on both
-engines, the XP texture unit, strip continuation words (Mesa's strips already reach the engines as independent
-triangles), packed 24-bit Z.
+Not admitted in round 3 (evidence insufficient or not decoded): Blade lines/points and specular, polygon and line
+stipple on both engines, the XP texture unit, strip continuation words, packed 24-bit Z. Round 4 below closes most of
+them.
+
+## Round 4 admissions (fx-tridentxp round 4, 2026-11-29)
+
+New parametric capture scenes (`capture.c`; the scene parser now uses `strtok_r`, so several scenes run in one
+invocation): `line:x0:y0:x1:y1:argb0:argb1[:factor:pattern]`, `slines:` (a two-segment `GL_LINE_STRIP`),
+`point:x:y:argb`, `zline:`, `ztri:`, `pstip:inc|one` (distinctive polygon-stipple masks), `stripn:N`, `fann:N`,
+`specular`/`speculartex` (OpenGL 1.1 lighting with a specular material), `clearsc:x:y:w:h:c|z|cz` (scissored
+clears), `clearmask`, and state steps (`enable:`, `disable:`, `shade:`, `lw:`, `ps:`, `depthfunc:`, `depthmask:`,
+`blendfunc:`, `alphafunc:`, `boundtex:`). The VIA VT8601A rev. 1.82 manual (SHA-256 `fc68d3f4...6978`, pages
+105-133) defines the fields the Blade records use; Trident's ICDs show which ones they use and how.
+
+### Blade rasterization-engine lines and points
+
+| Item | Encoding | Evidence |
+| --- | --- | --- |
+| Command 0x2144 | opcode 0100, opaque, clip: `0x40080001` \| Z/alpha-test/blend bits; a style line sets bit 27 and clears bit 19 (transparent source, which p.128 requires for shaded or Z lines): `0x48000001` | C:lines `0x400d0301`, C:linestipple `0x48050301` (the vendor's surface 2 and dither/lit bits aside); p.126 |
+| Attribute 0x2130 | colour (28), sub-pixel (3), Bresenham walking (0); Z (31); flat (5) for a flat line and for every point | `line:`, `zline:` (`0x90000009`), `shade:flat,line:` and `point:` (`0x10000029`); p.118 |
+| Type 0x213c | RE target (31-30 = 00), last (28), major-edge parameters present (25), line opcode (27-26 = 00), end coordinate of the major axis in 12.4 (15-0) | `0x120003c0` for (4,59)-(60,23); p.119 |
+| DW0 | start: major axis in 31-16, minor in 15-0, 12.4 with fraction 0 | (4,59)-(60,23): `0x004003b0`; p.120 (YS/XS with the swap bit) |
+| DW1 | 31 major axis decreasing, 30 minor decreasing, 29 swap (x-major), 28-16 = 2(dmaj - dmin), 12-0 = -2 dmin (13-bit two's complement) | the eight octants of `line:` (`0x60281fb8`, `0x20700000`, `0x80700000`, `0x80281fb8`, `0xa0281fb8`); p.120 |
+| DW2 | 28-16 = dmaj - 2 dmin (initial error), strip length 0 | `0x1ff00000`, `0x00380000`; p.120 |
+| Colour | initial ARGB, then (X, Y) gradient pairs for blue, green, red, alpha in 20.12: X (minor) 0, Y = the change per major step; a flat record has the initial value only | `line:4:4:60:40:ffffff00:ff00ffff`: B `0x48db` = 255/56 x 4096, R `0xffffb725`; p.121 |
+| Z | initial, X gradient 0, Y gradient, minimum threshold 0, maximum threshold `0xffffffff`; 25.7 fixed point of the setup engine's buffer units (16-bit: z x 0xffff00 x 128) | `zline:` 0.75 -> `0x5fffa000`, gradient `0xfedb6ede`; p.121 |
+| Point | DW0 start, DW1 = DW2 = 0, type end = start + 1, flat colour | `point:` `0x035000a0`, `0x12000360` |
+| Style 0x216c | step - 1 in 23-16, mask in 15-0 (bit 0 = first pixel); writing it restarts the count; plain lines write 0 | C:linestipple `0x0001f0f0`, `line:..:3:a5c3`; p.128 |
+| Wide lines | one record per minor-axis offset from -((w - 1) >> 1) (w = 2: 0, +1; w = 3: -1..+1; w = 4: -1..+2) | `lw:2`, `lw:3`, `lw:4` |
+| Placement | x and height - 1 - y of the **truncated** window position; a 45-degree line is walked along y | `line:4.25:4.75:60.5:40.5`, `point:10.75:10.25`, `line:4:4:36:36` |
+
+The ICD's start colour is its truncated 8-bit colour (1.0 becomes 254 in a 16-bit mode) while its gradient comes from
+the float colour; CiukiOS builds both from Mesa's 8-bit colours (`test_trident_vendor.py` compares within 1.5 colour
+units over the line). Point sizes above one: the Blade ICD sends one column record per x with a range one row longer
+than the point (`ps:3`: rows 52-55 for a 3-pixel point), so they stay on Mesa's software path; the XP ICD sends a
+grid of one-pixel points.
+
+### Strips and fans (both engines)
+
+- Blade (VT8601A p.117: bit 21 full vertices, bits 20-19 the working vertex the new one replaces): the first triangle,
+  then one partial record per vertex; slot 0, 1, 2, 0, .. for a strip and 1, 2, 1, .. for a fan (C:strip,
+  `stripn:8`, `fann:7`). The vendor ends a batch with a separate last record; CiukiOS marks the final partial record
+  last, which p.117 documents ("stops after it is finished processing a triangle with L = 1").
+- XP: after a triangle (`0xffe08081`), one draw word and one vertex per further vertex: `0xffe07081` and `0xffe03881`
+  alternating for a strip (fourth vertex `0x7081`), `0xffe03881` for every fan vertex (`stripn:8`, `fann:7`). Bits
+  14-13 and 12-11 read as the source slots of the new first and second vertex (01 = a, 10 = b, 11 = c; the third is
+  the new vertex): 0x3881 keeps (a, c), 0x7081 (c, b), the only reading under which the vendor's strip and fan orders
+  give GL's triangles.
+
+### Stipple (XP) and polygon stipple
+
+- XP line stipple: 0x2c04 bit 11, 0x2c8c = pattern << 16 | factor (`line:..:3:a5c3` -> `0xa5c30003`); draw bit 20
+  restarts the pattern: the vendor sets it on the first segment of a line strip and on independent lines, not on the
+  second segment (`slines:`: `0xfff88081`, then `0xffe88081`).
+- XP polygon stipple: 0x2c04 bit 12 and table 3 through 0x2cbc (`0x00030000`, entry 0) and 32 writes to 0x2cc0; entry
+  k is GL mask row 31 - k with the row's first byte in bits 31-24 (`pstip:inc`: first entry `0x7d7e7f80`, last
+  `0x01020304`; `pstip:one`: only the last entry, `0x80000000`). The load does not depend on the window height
+  (`-size=64x50`, `64x33`, `40x64`).
+- The Blade ICD emits nothing for a stippled polygon (C:stipple): Mesa's software path, as before.
+
+### glClear
+
+- Blade (C:clear, C:cleardepth, `clearsc:`): 0x2180 `0x00800000` (alpha write in 16-bit modes), destination,
+  foreground 0x2160 (replicated in 16-bit surfaces), command `0x200d0008` (opcode 0010 with a constant source, no
+  clipping; X.Org `blade_xaa.c` uses the same fill opcode), corners 0x2108/0x210c (inclusive, `y << 16 | x`). The
+  scissor box is the rectangle (`clearsc:4:8:32:16` -> `0x00280004`, `0x00370023`). A masked colour clear emits
+  nothing (`clearmask`).
+- XP (the same scenes; also upstream Mesa `trident_state.c tridentDDClear` and X.Org `xp_xaa.c` solid fill): through
+  the command DMA, 0x2150 pitch bytes << 18 | base >> 4, 0x2138 x << 16 | y, 0x2140 w << 16 | h, 0x2128 `0x4000`
+  (solid fill), 0x215c `0xffffffff`, 0x2158 colour, 0x2124 `0xf0010102` (16-bit; `0xf0010202` 32-bit), then
+  `0x2140 = 0x00010001` and 0x2124 twice more.
+- Z values: the ICDs truncate (`clearsc` ClearDepth 0.5: `0x7fff7fff`, `0x7fffffff`).
+
+### Specular
+
+With OpenGL 1.1 lighting and a specular material (`specular`, `speculartex`), both ICDs send the lit colour in the
+primary vertex colour: no Blade attribute bit 27 (specular parameter) and no XP specular word. Mesa computes the same
+colour; `GL_SEPARATE_SPECULAR_COLOR` (OpenGL 1.2, which the ICDs do not offer) stays on Mesa's software path.
+
+### XP texture unit (decoded field by field, not admitted)
+
+`tex:ifmt:WxH:min:mag:wraps:wrapt:env:0:levels` scenes on `tridicdf.dll`, one register changed at a time (baseline:
+GL_RGBA 16x16, NEAREST/NEAREST, REPEAT, GL_MODULATE, one level, 16-bit mode):
+
+| Register | Baseline | What changes it (capture) | Reading |
+| --- | --- | --- | --- |
+| 0x2c04 | bits 8 and 10 set | every textured scene | texture unit enables |
+| format word | `0xffc36c20` | - | vertex X, Y, W (1.0 in ortho), ARGB, U, V; U/V in normalised texture coordinates (s, t), not texels |
+| 0x2d00 | `0x00208c80` | bits 15-8 by internal format: RGBA/RGBA4 `0x8c`, RGB5_A1 `0x88`, RGB `0x84`, ALPHA `0x40`, LUMINANCE `0x20`, LUMINANCE_ALPHA `0x28`, INTENSITY `0x30`; bit 21 set for MODULATE with an alpha format, bit 28 instead for RGB/LUMINANCE and for DECAL/REPLACE; bits 7-0 `0x80` in a 16-bit mode, `0x09` in the harness's 32-bit mode | texel format (4444, 1555, 565, A8, L8, AL88, I8) and alpha source; low byte unknown |
+| 0x2d04 | `0x00101204` | MODULATE RGBA `0x00101204`, MODULATE RGB/L `0x00101212`, MODULATE ALPHA `0x04001114`, DECAL `0x0ca82112`, REPLACE `0x04002224`, BLEND `0x04d01214` | the colour/alpha combiner of each GL environment; its bit fields are not decoded |
+| 0x2d0c / 0x2d10 | `0x30000000` / `0xc0000000` | unchanged by every variant | unknown constants |
+| 0x2d30 | 0 | MIN LINEAR `0x40090000`, MAG LINEAR `0x40002400`, NEAREST_MIPMAP_NEAREST `0x01000000`, LINEAR_MIPMAP_LINEAR + MAG LINEAR `0x02092400` | bit 30 filtering without mipmaps, bits 19/16 minify bilinear, 13/10 magnify bilinear, bits 25/24 mip interpolation |
+| 0x2d50 | `0x0009a000` | - | level 0 base (bytes); 0x2d54..0x2d7c stayed 0 with 5 levels requested (level bases not seen) |
+| 0x2d80 | `0x00200000` | 32 wide `0x00400000`, 8-bit formats `0x00100000`, 1x1 `0x00020000`, 256 wide `0x02000000` | row pitch in bytes << 16 |
+| 0x2d98 / 0x2db0 | `0x40100000` | 32 wide `0x50200000`; 64 high (0x2db0) `0x60400000`; 1x1 `0x00010000`; 256x8 `0x81000000` / `0x30080000` | log2(size) << 28 \| size << 16, width / height |
+| 0x2dc8 | `0x404000ff` | log2 w in 31-28, log2 h in 23-20; low byte `0xff` | sizes again (sampler) |
+| 0x2dd4 | `0x01000100` | 32 wide `0x00800100`, 64 high `0x01000040`, 256x8 `0x00100200`, 1x1 `0x04000004` | 4096 / size for sizes from 2 up; 1x1 does not fit that reading |
+
+Wrap modes: GL_CLAMP and GL_CLAMP_TO_EDGE change no register (a wrap field was not found), so a clamped texture
+cannot be expressed from this evidence. Not admitted because the combiner (0x2d04) bits, the wrap field, the level
+bases and the 0x2d00 low byte are not decoded, and the XP has no texture residency in CiukiOS yet; Mesa's software
+path keeps drawing textured XP primitives.
+
+### Depth formats (decision needed)
+
+For a 24-bit depth format both ICDs send 1 - z with unchanged compare codes: Blade 32-bit slot vertices
+`(1 - z) x 0xffffff / 2` (`ztri:-1:-1:-1` -> 0, `ztri:1:1:1` -> `0x4affffff`), its RE Z likewise, its clear
+`(1 - z) x 0xffffff | 0x80000000`; XP packed Z24 (0x2c28 pitch 3 x width, bit 17 clear) vertices 1 - z, clear the same.
+The XP ICD clears a 32-bit Z (bit 17) to z x 0xffffffff. CiukiOS's Mesa visual is a 24-bit Z (z x 0xffffff), which the
+chip models follow; the hardware clear is used for 16-bit Z only until the lead decides.
+
+### Command order (finding)
+
+VT8601A p.126: writing 0x2144 locks in the drawing environment registers. Every vendor record writes the command last,
+just before the attribute and type; the round-1 to round-3 CiukiOS record wrote it before the Z, alpha and texture
+blocks. Round 4 writes it after them, and the kernel verifier accepts only that order.
+
+### Kernel verifiers (round 4)
+
+- Blade (`trident_verify.c`): state blocks in fixed order, each agreeing with the command; RE records with the edge
+  fields checked against each other (constants even and of the right sign, error term = dmaj - 2 dmin, end = start
+  +- dmaj, start and both ends within the window plus 16 pixels for wide-line offsets), the clip bit required,
+  gradients unrestricted but the minor-axis ones zero, Z thresholds pinned; strip continuations bounded to 256
+  vertices and ending with a last record; the fill on an owned colour, back or Z surface with its rectangle inside the
+  operation's clip (the fill does not clip).
+- XP (`trident_xp_verify.c`): enable bits 11/12 with the 0x2c8c block and only on lines / triangles, draw bit 20 only
+  with the line stipple, the table record (table 3, 32 entries), continuation words after a triangle (at most 256
+  vertices), and the 2D fill on an owned surface below 4 MiB with the rectangle inside the binding's clip.
 
 ## Execution in CiukiOS
 
@@ -215,14 +340,17 @@ triangles), packed 24-bit Z.
 8. XP texture unit 0x2d00..0x2dd8, stipple, strip continuation words: decoded as words, not admitted.
 9. Blade DECAL as texture colour function 11 (reserved in the manual): admitted in round 3 with GL 1.1 DECAL semantics;
    minify bilinear without mipmaps (vendor).
-10. XP lines/points (round 3): the pixel a non-integer position lights, the end-pixel rule and the interpolation along
-    a line (only integer positions were captured).
+10. XP lines/points (round 3): the end-pixel rule and the interpolation along a line. Round 4: both ICDs truncate a
+    non-integer window position (point:, line: captures).
 11. XP fog (round 3): the engine is taken to blend RGB toward 0x2c0c by the interpolated per-vertex factor, alpha kept;
     what 0x2c10/0x2c14 do when the vertex carries a factor is unknown (CiukiOS writes them as the vendor does). Blade
     fog is the vendor's CPU blend of the vertex colours (exact only at the vertices).
-12. Blade lines and points: the ICD sends rasterization-engine records (opcode 0100, target 00 of 0x213c) with
-    edge-walk parameters it computes itself (C:lines, C:points, C:linestipple); their fields are not decoded, so they
-    stay on Mesa's software path. Blade polygon stipple draws nothing in hardware (C:stipple: no primitive emitted).
+12. Blade lines and points (round 4: decoded and admitted, see "Round 4"): the end-pixel rule (the manual says the end
+    coordinate is inclusive, the vendor's point record implies exclusive), the error-term tie, the style count per
+    walked pixel. Blade polygon stipple draws nothing in hardware (C:stipple: no primitive emitted).
+13. Round 4: XP polygon-stipple alignment for window heights that are not a multiple of 32; the XP continuation slot
+    reading (0x3881 / 0x7081); the XP 2D destination field widths (CiukiOS: bases below 4 MiB); the 24-bit and XP
+    32-bit Z encodings (section "Depth formats").
 
 Documents only the owner could provide: Trident's CyberBlade XP/XP4/Blade3D programming manuals; a register
 trace of the vendor driver on a real 9880/8500/9910.

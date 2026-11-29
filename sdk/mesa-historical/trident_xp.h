@@ -22,7 +22,10 @@ static inline int gpuhist_trident_xp_device(unsigned device)
 }
 #define GPUHIST_TRIDENT_XP_TAG(reg) (0x7f88000fu | (((uint32_t)(reg) - 0x2000u) >> 2) << 4)
 #define GPUHIST_TRIDENT_XP_PAD 0xff800000u
-#define GPUHIST_TRIDENT_XP_RECORD_MAX 44u  /* 12 + Z 4 + alpha 2 + blend 2 + fog 6 + 2 + 3 x 5 = 43 */
+#define GPUHIST_TRIDENT_XP_RECORD_MAX 46u  /* 12 + Z 4 + alpha 2 + blend 2 + fog 6 + stipple 2 + 2 + 3 x 5 = 45 */
+#define GPUHIST_TRIDENT_XP_STIPPLE_WORDS 66u  /* the polygon-stipple table record */
+#define GPUHIST_TRIDENT_XP_FILL_WORDS 22u     /* the 2D fill record */
+#define GPUHIST_TRIDENT_XP_STRIP_MAX 256u     /* vertices of one strip/fan record */
 /* Primitives of the format word's low byte (C:triangle, C:lines, C:points; fx-tridentxp round 3). */
 enum { TRIDENT_XP_TRIANGLE = 0, TRIDENT_XP_LINE = 1, TRIDENT_XP_POINT = 2 };
 
@@ -45,6 +48,13 @@ struct gpuhist_trident_xp_state {
      * the vendor ICD does. Both are IEEE single bit patterns. */
     unsigned fog;
     uint32_t fog_colour, fog_start, fog_scale;
+    /* round 4 (line:..:factor:pattern, slines: captures): line stipple, 0x2c04 bit 11 and 0x2c8c = pattern << 16 |
+     * factor; draw word bit 20 restarts the pattern (the vendor sets it on the first segment of a strip only). */
+    unsigned line_stipple, stipple_reset, stipple_factor;   /* factor 1..256 */
+    uint16_t stipple_pattern;                               /* bit 0 = first pixel */
+    /* round 4 (pstip: captures): polygon stipple, 0x2c04 bit 12, triangles only, with the table that
+     * gpuhist_trident_xp_stipple_words loads. */
+    unsigned polygon_stipple;
 };
 /* The 16-bit hardware code of a blend factor, or 0xffffffff. */
 uint32_t gpuhist_trident_xp_factor(unsigned factor);
@@ -66,4 +76,23 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
                                   const struct gpuhist_trident_xp_state *st, unsigned primitive,
                                   const struct gpuhist_trident_vertex *v, const uint8_t *fog,
                                   uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 4: the polygon-stipple table as Trident's Blade XP ICD loads it (C:stipple, pstip:inc,
+ * pstip:one): 0x2cbc = 0x00030000 (table 3, entry 0), then 32 entries through 0x2cc0, entry k = GL mask row
+ * 31 - k packed most significant byte first (the GL row's first byte in bits 31-24, its leftmost pixel in
+ * bit 31). `mask` is the 128-byte glPolygonStipple pattern (rows bottom to top, 4 bytes each). */
+int gpuhist_trident_xp_stipple_words(const uint8_t mask[128], uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 4: a triangle strip or fan as one record (stripn:, fann: captures): the state and the
+ * first triangle as gpuhist_trident_xp_prim_words, then per further vertex one draw word, 0xffe07081 /
+ * 0xffe03881 alternating for a strip and 0xffe03881 for a fan, and the vertex. 3..256 vertices; `fog` as
+ * there (one factor per vertex). */
+int gpuhist_trident_xp_strip_words(const struct gpuhist_trident_target *t,
+                                   const struct gpuhist_trident_xp_state *st,
+                                   const struct gpuhist_trident_vertex *v, const uint8_t *fog, unsigned count,
+                                   unsigned fan, uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 4: glClear of a rectangle of the colour target (surface 0) or the Z surface (1) with the XP
+ * 2D engine through the command DMA, as the ICD does (C:clear, C:cleardepth, clearsc:; X.Org xp_xaa.c solid
+ * fill): 0x2150 pitch << 18 | base >> 4, 0x2138 x << 16 | y, 0x2140 w << 16 | h, 0x2128 solid fill, 0x215c,
+ * 0x2158 colour, 0x2124 command, then the vendor's two 1x1 repeats. 16- and 32-bit surfaces. */
+int gpuhist_trident_xp_fill_words(const struct gpuhist_trident_target *t, unsigned surface, uint32_t value,
+                                  unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *out, unsigned capacity);
 #endif

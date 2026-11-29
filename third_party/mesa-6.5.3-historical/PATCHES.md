@@ -501,3 +501,30 @@ CiukiOS code:
   minify bilinear for `GL_LINEAR`.
 - `trident_probe.c`: `application_primitive_kind` (points and lines in the vendor's coordinates, the fog factor from
   the vertex's specular alpha, the Blade CPU fog `blade_fogged`), the point and line entry points, `fallback_kind`.
+
+## Round 17d: Blade lines/points, stipple, strips, glClear (fx-tridentxp round 4)
+
+The archive and every exposed upstream file stay byte-identical. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 4 admissions". Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
+- `trident_tris.c`: `LINE_FALLBACK` loses `DD_LINE_STIPPLE` (both engines draw stippled lines: the Blade style line,
+  the XP 0x2c8c pattern), so a stippled line reaches the CiukiOS line slot; upstream's empty `tridentResetLineStipple`
+  ("Reset the hardware stipple counter.") clears `gpuhist_line_continue`, so the next stippled line restarts the pattern
+  where GL restarts it (`t_vb_rendertmp.h` RESET_STIPPLE).
+- `trident_context.h`: `struct trident_context` gains `gpuhist_line_continue`, `gpuhist_stipple_valid`,
+  `gpuhist_stipple_flushes` and `gpuhist_stipple_rows[32]` (CiukiOS state, after the round-17c members).
+CiukiOS code:
+- `trident_render.[ch]`: `gpuhist_trident_i1_prim_packet` (Blade RE lines and points: Bresenham edge, colour and Z
+  parameters, style, wide lines as one record per minor offset), `gpuhist_trident_i1_strip_packet` (strip/fan
+  continuation records), `gpuhist_trident_i1_fill_packet` (the glClear fill); the scene record writes the drawing
+  command after its state blocks (VT8601A p.126: the command latches them; the vendor's order).
+- `trident_xp.[ch]`: line stipple (0x2c04 bit 11, 0x2c8c, draw bit 20), polygon stipple (bit 12) and
+  `gpuhist_trident_xp_stipple_words` (table 3), `gpuhist_trident_xp_strip_words`, `gpuhist_trident_xp_fill_words` (2D
+  solid fill, bases below 4 MiB).
+- `trident_probe.c`: Blade lines and points through the RE records (untextured), straight into the sink; both
+  engines place a line or point at the truncated window position (vendor); stippled and wide lines on both engines;
+  the XP polygon-stipple table loaded once per submission and pattern (`probe.h`: `flushes`, counted by
+  `trident_gl.c`); `gpuhist_trident_clear` replaces `_swrast_Clear` for the colour planes and a 16-bit Z (the rest stays
+  `_swrast_Clear`).
+- `trident_span.c`: `gpuhist_trident_span_init` binds `gpuhist_trident_clear`; `gpuhist_trident_select_pipeline` admits
+  Blade lines/points (untextured), line widths up to 8, stippled lines, and XP polygon stipple (`DD_TRI_STIPPLE`);
+  `gpuhist_trident_xp_scene_state` no longer refuses polygon stipple (triangles carry it).

@@ -155,6 +155,7 @@ static int sink_flush(struct gpuhist_trident_capture *sink)
     e = gpuhist_trident_wire_submit(g->slot, bytes);
     g->slot = (g->slot + 1u) % GPUHIST_TRIDENT_BUFFERS;
     sink->count = sink->word_count = 0;
+    ++sink->flushes;   /* round 4: a new submission (trident_probe.c reloads the stipple table) */
     ++g->draws;
     if (e) sink->error = e;
     return e;

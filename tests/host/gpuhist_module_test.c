@@ -1045,7 +1045,8 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
         for (unsigned i = 0; i < sink.count; ++i)
             zcopy[i] = (struct gpuhist_trident_pair){pairs[i].reg, pairs[i].value, pairs[i].width};
         assert(!gpuhist_trident_verify(&zb, zcopy, sink.count));
-        assert(pairs[3].reg == 0x2144 && (pairs[3].value & (1u << 26)) && pairs[4].reg == 0x21d8);
+        /* fx-tridentxp round 4: the command follows the state it uses (VT8601A p.126, the vendor's order) */
+        assert(pairs[3].reg == 0x21d8 && pairs[5].reg == 0x2144 && (pairs[5].value & (1u << 26)));
         /* fx-tridentxp round 3: fog is the vendor ICD's CPU fog of the vertex
          * colours (untextured), so a fogged Z triangle is still one record. */
         sink.count = 0;

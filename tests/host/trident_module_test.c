@@ -197,10 +197,12 @@ typedef unsigned (*fn_err)(void);
 typedef void (*fn_ii)(unsigned, unsigned);
 typedef void (*fn_uf)(unsigned, float);
 typedef void (*fn_ui)(unsigned, int);
+typedef void (*fn_ius)(int, unsigned short);
 typedef void (*fn_ufp)(unsigned, const float *);
 #define GL_POINTS 0u
 #define GL_LINES 1u
 #define GL_FOG 0x0B60u
+#define GL_LINE_STIPPLE 0x0B24u
 #define GL_FOG_START 0x0B63u
 #define GL_FOG_END 0x0B64u
 #define GL_FOG_MODE 0x0B65u
@@ -340,6 +342,31 @@ static void scenario_prims(unsigned chip, unsigned bpp)
     CHECK(red_of(ln) > 200 && green_of(ln) > 200 && blue_of(ln) < 40);
     CHECK(blue_of(end) > 200);                                  /* the last vertex's pixel is not drawn */
     if (xp) CHECK(k.xp.points == 1 && k.xp.lines == 1 && !k.xp.unsupported);
+    /* round 4: the Blade engine's RE point and line records (VT8601A pp.119-121), and glClear as the engines' fills */
+    else CHECK(k.blade.lines == 2 && k.blade.fills >= 1);
+    /* XP: this layout puts the back plane above 4 MiB, beyond the range where the 2D destination's base and pitch
+     * fields cannot overlap (exact-chip item), so glClear is Mesa's here; the 2D fill itself is tested in
+     * gpuhist_trident_xpscene_test.c and against the vendor in test_trident_vendor.py */
+    if (xp) CHECK(k.xp.fills == 0);
+    /* round 4: a stippled line (mask 0x00ff, factor 1) on both engines: 8 pixels on, 8 off */
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+    GLP(fn_u, "glEnable")(GL_LINE_STIPPLE);
+    GLP(fn_ius, "glLineStipple")(1, 0x00ff);
+    GLP(fn_u, "glBegin")(GL_LINES);
+    GLP(fn_fff, "glColor3f")(1, 1, 1);
+    GLP(fn_ff, "glVertex2f")(40.f / 160.f - 1.f, 40.f / 120.f - 1.f);
+    GLP(fn_ff, "glVertex2f")(80.f / 160.f - 1.f, 40.f / 120.f - 1.f);
+    GLP(fn_v, "glEnd")();
+    GLP(fn_u, "glDisable")(GL_LINE_STIPPLE);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(!cm_swap(c));
+    CHECK(!k.refused);
+    for (unsigned x = 40; x < 72; ++x) {
+        const uint32_t p = front_pixel(x, 199);
+        CHECK(((x - 40) / 8) % 2 == 0 ? red_of(p) > 200 && blue_of(p) > 200 : blue_of(p) > 200 && red_of(p) < 40);
+    }
+    if (xp) CHECK(k.xp.lines == 2 && (k.xp.r[0xc04 / 4] >> 11 & 1) && k.xp.r[0xc8c / 4] == 0x00ff0001u);
+    else CHECK(k.blade.lines == 3 && k.blade.style_skips >= 8);
     /* linear fog 0..1 at eye depth 0.5: half the red triangle, half the green fog colour */
     GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     const float green[4] = {0, 1, 0, 1};
@@ -358,9 +385,10 @@ static void scenario_prims(unsigned chip, unsigned bpp)
           blue_of(centre) < 40);
     if (xp) CHECK((k.xp.r[0xc04 / 4] & 4u) && k.xp.r[0xc0c / 4] == 0xff00ff00u && k.xp.r[0xc10 / 4] == 0 &&
                   k.xp.r[0xc14 / 4] == 0x3f800000u && k.xp.triangles >= 1);
-    printf("module: %04x/%u prims: point and line %s, linear fog %s: %u verified streams\n", chip, bpp,
-           xp ? "as vendor words" : "on Mesa's software path", xp ? "as the vendor fog dword" : "as the vendor CPU fog",
-           k.submits);
+    printf("module: %04x/%u prims: point, line and stippled line %s, glClear %s, linear fog %s: "
+           "%u verified streams\n", chip, bpp, xp ? "as vendor words" : "as Blade RE records",
+           xp ? "by Mesa (back plane above 4 MiB)" : "as Blade fills",
+           xp ? "as the vendor fog dword" : "as the vendor CPU fog", k.submits);
     cm_destroy(c);
     cm_device_close(d);
     CHECK(k.closes == 1 && !k.open);

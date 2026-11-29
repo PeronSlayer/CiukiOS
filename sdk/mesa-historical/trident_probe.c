@@ -78,7 +78,7 @@ static void application_primitive_kind(tridentContextPtr t,
     struct gpuhist_trident_vertex v[4];
     uint8_t fog[4] = {0, 0, 0, 0};
     struct gpuhist_trident_scene_vertex sv[4];
-    struct gpuhist_trident_i1_state scene;
+    struct gpuhist_trident_i1_state scene = {0};
     struct gl_texture_object *scene_texture = NULL;
     unsigned scene_depth_cpp = 0;
     if (!sink || sink->error) {
@@ -105,9 +105,11 @@ static void application_primitive_kind(tridentContextPtr t,
     const int xp_dma = !i1 && sink->words && t->driScreen && t->driScreen->pDevPriv &&
         gpuhist_trident_xp_device(((TRIDENTDRIPtr)t->driScreen->pDevPriv)->deviceID);
     struct gpuhist_trident_xp_state xp_st;
+    /* round 4: lines and points on the XP engine's vendor words and on the Blade engine's RE records
+     * (untextured: textured RE lines are not admitted) */
     if ((xp_dma && t->glCtx && gpuhist_trident_xp_scene_state(t, &xp_st)) ||
-        (xp_dma && xp_st.fog && !fog_vertices_ready(t)) || (kind != PRIM_FILL && !xp_dma)) {
-        /* lines and points only on the XP engine's vendor words (round 3) */
+        (xp_dma && xp_st.fog && !fog_vertices_ready(t)) ||
+        (kind != PRIM_FILL && !xp_dma && !(i1 && !scene_error && !scene.texture))) {
         fallback_kind(t, input, vertices, kind);
         return;
     }
@@ -130,7 +132,8 @@ static void application_primitive_kind(tridentContextPtr t,
         t->glCtx->Color.ColorMask[2] != 0xff ||
         t->glCtx->Color.ColorMask[3] != 0xff ||
         t->glCtx->Color.ColorLogicOpEnabled ||
-        t->glCtx->Polygon.StippleFlag ||
+        /* round 4: polygon stipple only on the XP engine's triangles (table 3); it never applies to lines/points */
+        (t->glCtx->Polygon.StippleFlag && kind == PRIM_FILL && !xp_dma) ||
         !t->glCtx->DrawBuffer || t->glCtx->DrawBuffer->_NumColorDrawBuffers[0] != 1) {
         sink->error = -EOPNOTSUPP;
         if (t->glCtx) _mesa_error(t->glCtx, GL_INVALID_OPERATION,
@@ -201,9 +204,11 @@ static void application_primitive_kind(tridentContextPtr t,
             fog[i] = xp_dma && xp_st.fog ? (uint8_t)vertex_fog(t, src) : 0;
             if (kind != PRIM_FILL) {
                 /* C:lines, C:points: the vendor sends x and height - 1 - y of the GL window position; upstream's
-                 * viewport (trident_state.c tridentCalcViewport) put x + SUBPIXEL_X, h - y + SUBPIXEL_Y here */
-                v[i].x -= SUBPIXEL_X;
-                v[i].y -= SUBPIXEL_Y + 1.f;
+                 * viewport (trident_state.c tridentCalcViewport) put x + SUBPIXEL_X, h - y + SUBPIXEL_Y here.
+                 * Round 4 (point:10.75:10.25, line:4.25:4.75:60.5:40.5 on both ICDs): the window position is
+                 * truncated first, so the vendor pixel is (floor x, h - 1 - floor y) = (floor x', ceil y'). */
+                v[i].x = floorf(v[i].x - SUBPIXEL_X);
+                v[i].y = ceilf(v[i].y - (SUBPIXEL_Y + 1.f));
                 if (!(v[i].x >= 0) || !(v[i].y >= 0)) { fallback_kind(t, input, vertices, kind); return; }
             }
             sv[i] = (struct gpuhist_trident_scene_vertex){v[i].x, v[i].y, v[i].z, v[i].argb};
@@ -239,6 +244,102 @@ static void application_primitive_kind(tridentContextPtr t,
                 if (vertices == 4) trident_fallback_tri(t, input[1], input[2], input[3]);
                 return;
             }
+        }
+        const unsigned line_width = kind == PRIM_LINE ? (unsigned)(t->glCtx->Line._Width + .5f) : 1;
+        const int stipple = kind == PRIM_LINE && t->glCtx->Line.StippleFlag;
+        if (kind != PRIM_FILL && (!line_width || line_width > GPUHIST_TRIDENT_LINE_WIDTH_MAX ||
+                                  (stipple && line_width > 1 && t->gpuhist_line_continue))) {
+            /* a continuing pattern cannot be shared by the parallel records of a wide line */
+            fallback_kind(t, input, vertices, kind);
+            return;
+        }
+        if (i1 && kind != PRIM_FILL) {
+            /* round 4: the Blade RE line/point (VT8601A pp.119-121, the vendor's C:lines/C:points records),
+             * built straight into the sink's free space (the builder is all-or-nothing) */
+            struct gpuhist_trident_blade_prim pr = {
+                .primitive = kind == PRIM_POINT ? TRIDENT_BLADE_POINT : TRIDENT_BLADE_LINE, .width = line_width,
+                .flat = kind == PRIM_LINE && t->glCtx->Light.ShadeModel == GL_FLAT, .stipple = (unsigned)stipple,
+                .stipple_reset = stipple && !t->gpuhist_line_continue,
+                .stipple_factor = stipple ? (unsigned)t->glCtx->Line.StippleFactor : 0,
+                .stipple_pattern = stipple ? t->glCtx->Line.StipplePattern : 0};
+            for (unsigned i = 0; i < vertices; ++i) {
+                pr.x[i] = (int)v[i].x; pr.y[i] = (int)v[i].y; pr.argb[i] = v[i].argb; pr.z[i] = sv[i].z;
+            }
+            int room = sink_room(sink, line_width * GPUHIST_TRIDENT_PRIM_PAIRS, 0);
+            int count = room ? room : gpuhist_trident_i1_prim_packet(&target, &scene, &pr, sink->pairs + sink->count,
+                                                                     sink->capacity - sink->count);
+            if (count == -EOPNOTSUPP) { fallback_kind(t, input, vertices, kind); return; }
+            if (count < 0) sink->error = count;
+            else {
+                sink->count += (unsigned)count;
+                if (stipple && count) t->gpuhist_line_continue = 1;
+            }
+            if (sink->error) _mesa_error(t->glCtx, GL_INVALID_OPERATION, "Trident copied packet refused");
+            return;
+        }
+        if (xp_dma && kind == PRIM_FILL && t->glCtx->Polygon.StippleFlag) {
+            /* round 4: the vendor's table 3 (C:stipple, pstip:), loaded once per submission and pattern */
+            xp_st.polygon_stipple = 1;
+            const unsigned flushes = sink->flushes;
+            if (!t->gpuhist_stipple_valid || t->gpuhist_stipple_flushes != flushes ||
+                memcmp(t->gpuhist_stipple_rows, t->glCtx->PolygonStipple, sizeof(t->gpuhist_stipple_rows))) {
+                uint8_t mask[128];
+                for (unsigned r = 0; r < 32; ++r)
+                    for (unsigned b = 0; b < 4; ++b) mask[4 * r + b] = (uint8_t)(t->glCtx->PolygonStipple[r] >> (24 - 8 * b));
+                /* room for the table and the largest record (a quad), so no flush separates them */
+                int room = sink_room(sink, 0, GPUHIST_TRIDENT_XP_STIPPLE_WORDS + 2 * GPUHIST_TRIDENT_XP_RECORD_MAX);
+                int n = room ? room : gpuhist_trident_xp_stipple_words(mask, sink->words + sink->word_count,
+                                                                       sink->word_capacity - sink->word_count);
+                if (n < 0) { sink->error = n; _mesa_error(t->glCtx, GL_INVALID_OPERATION, "Trident copied packet refused"); return; }
+                sink->word_count += (unsigned)n;
+                memcpy(t->gpuhist_stipple_rows, t->glCtx->PolygonStipple, sizeof(t->gpuhist_stipple_rows));
+                t->gpuhist_stipple_flushes = sink->flushes;
+                t->gpuhist_stipple_valid = 1;
+            }
+        }
+        if (xp_dma && kind == PRIM_LINE && (stipple || line_width > 1)) {
+            /* round 4: stippled and wide XP lines (line:..:3:a5c3, slines:, lw: captures): one record per minor
+             * offset from -((w - 1) >> 1), the pattern restarted (draw bit 20) where GL restarts it */
+            xp_st.line_stipple = (unsigned)stipple;
+            xp_st.stipple_reset = stipple && !t->gpuhist_line_continue;
+            xp_st.stipple_factor = stipple ? (unsigned)t->glCtx->Line.StippleFactor : 0;
+            xp_st.stipple_pattern = stipple ? t->glCtx->Line.StipplePattern : 0;
+            target.depth_cpp = xp_st.z_test ? s->cpp : 0;
+            const float dx = v[1].x - v[0].x, dy = v[1].y - v[0].y;
+            const int xmajor = fabsf(dx) > fabsf(dy);
+            const int first = -(int)((line_width - 1) >> 1);
+            for (unsigned k = 0; k < line_width; ++k) {
+                const float off = (float)(first + (int)k);
+                for (unsigned i = 0; i < 2; ++i) {
+                    const float c = xmajor ? v[i].y + off : v[i].x + off;
+                    if (c < 0 || c > (float)(xmajor ? target.height : target.width)) {
+                        fallback_kind(t, input, vertices, kind);
+                        return;
+                    }
+                }
+            }
+            const unsigned need = line_width * (GPUHIST_TRIDENT_XP_RECORD_MAX);
+            int room = sink_room(sink, 0, need);
+            if (room) { sink->error = room; _mesa_error(t->glCtx, GL_INVALID_OPERATION, "Trident copied packet refused"); return; }
+            const unsigned start = sink->word_count;
+            for (unsigned k = 0; k < line_width; ++k) {
+                struct gpuhist_trident_vertex o[2] = {v[0], v[1]};
+                const float off = (float)(first + (int)k);
+                for (unsigned i = 0; i < 2; ++i) { if (xmajor) o[i].y += off; else o[i].x += off; }
+                int n = gpuhist_trident_xp_prim_words(&target, &xp_st, TRIDENT_XP_LINE, o, xp_st.fog ? fog : NULL,
+                                                      sink->words + sink->word_count,
+                                                      sink->word_capacity - sink->word_count);
+                if (n < 0) {
+                    sink->word_count = start;   /* all or nothing */
+                    if (n == -EOPNOTSUPP || n == -EINVAL) { fallback_kind(t, input, vertices, kind); return; }
+                    sink->error = n;
+                    _mesa_error(t->glCtx, GL_INVALID_OPERATION, "Trident copied packet refused");
+                    return;
+                }
+                sink->word_count += (unsigned)n;
+            }
+            if (stipple) t->gpuhist_line_continue = 1;
+            return;
         }
         if (xp_dma) {
             uint32_t words[2 * GPUHIST_TRIDENT_XP_RECORD_MAX];
@@ -341,6 +442,94 @@ static void gpuhist_trident_application_quad(tridentContextPtr t,
 {
     const tridentVertex *input[4] = {a, b, c, d};
     application_primitive(t, input, 4);
+}
+
+/* fx-tridentxp round 4: glClear as Trident's ICDs do it (Blade: the fill, C:clear/C:cleardepth/clearsc:; XP: the
+ * 2D solid fill through the command DMA, the same sequence as upstream's tridentDDClear, trident_state.c), for
+ * the front/back colour with every channel enabled and the 16-bit Z (both engines) or 32-bit Z (XP). The rest
+ * (masked colour, stencil, a Z the engines do not fill, an unexpected drawable) is Mesa's _swrast_Clear. */
+static uint32_t clear_colour(GLcontext *ctx, unsigned cpp)
+{
+    unsigned c[4];
+    for (unsigned q = 0; q < 4; ++q) {
+        GLfloat f = ctx->Color.ClearColor[q];
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        c[q] = (unsigned)(f * (cpp == 4 ? 255.f : q == 1 ? 63.f : 31.f) + .5f);   /* clearsc: rounding */
+    }
+    return cpp == 4 ? (uint32_t)c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2] : c[0] << 11 | c[1] << 5 | c[2];
+}
+void gpuhist_trident_clear(GLcontext *ctx, GLbitfield mask)
+{
+    tridentContextPtr t = TRIDENT_CONTEXT(ctx);
+    struct gpuhist_trident_capture *sink = t && t->tridentScreen ? (void *)t->tridentScreen->mmio.map : NULL;
+    TRIDENTDRIPtr record = t && t->driScreen ? t->driScreen->pDevPriv : NULL;
+    const int blade = record && gpuhist_trident_blade_device(record->deviceID);
+    const int xp = record && gpuhist_trident_xp_device(record->deviceID) && sink && sink->words;
+    __DRIdrawablePrivate *d = t ? t->driDrawable : NULL;
+    tridentScreenPtr s = t ? t->tridentScreen : NULL;
+    GLbitfield hw = 0;
+    if ((blade || xp) && sink && !sink->error && !t->gpuhist_cpu.error && d && !d->x && !d->y && d->w > 0 && d->h > 0 &&
+        d->w <= (int)s->width && d->h <= (int)s->height && d->numClipRects == 1 && d->pClipRects &&
+        !d->pClipRects[0].x1 && !d->pClipRects[0].y1 && d->pClipRects[0].x2 == d->w && d->pClipRects[0].y2 == d->h &&
+        ctx->DrawBuffer && t->driScreen->fbSize > 0) {
+        if (ctx->Color.ColorMask[0] && ctx->Color.ColorMask[1] && ctx->Color.ColorMask[2] && ctx->Color.ColorMask[3] &&
+            (s->cpp == 2 || s->cpp == 4))
+            hw |= mask & (BUFFER_BIT_FRONT_LEFT | BUFFER_BIT_BACK_LEFT);
+        struct gl_renderbuffer *z = ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer;
+        /* 16-bit Z only: for the 24-bit Z in a 32-bit word both ICDs use encodings (Blade: 1 - z; XP clear:
+         * z x 0xffffffff) that differ from CiukiOS's Mesa visual (24-bit, z x 0xffffff): a decision of the lead */
+        if ((mask & BUFFER_BIT_DEPTH) && ctx->Depth.Mask && z && z->InternalFormat == GL_DEPTH_COMPONENT16 &&
+            (!xp || s->cpp == 2))
+            hw |= BUFFER_BIT_DEPTH;
+    }
+    const int x1 = ctx->DrawBuffer ? ctx->DrawBuffer->_Xmin : 0, x2 = ctx->DrawBuffer ? ctx->DrawBuffer->_Xmax : 0;
+    const int y1 = ctx->DrawBuffer ? ctx->DrawBuffer->_Ymin : 0, y2 = ctx->DrawBuffer ? ctx->DrawBuffer->_Ymax : 0;
+    if (hw && (x2 <= x1 || y2 <= y1)) { mask &= ~hw; hw = 0; }   /* an empty scissor box clears nothing */
+    if (hw) {
+        const unsigned dh = (unsigned)d->h;
+        /* GL rows y1..y2-1 (bottom up) are rows dh - y2 .. dh - 1 - y1 of the drawable (C:clearsc) */
+        const unsigned top = dh - (unsigned)y2, bottom = dh - 1u - (unsigned)y1;
+        struct gpuhist_trident_target target = {
+            .device = record->deviceID, .width = s->width, .height = s->height, .cpp = s->cpp,
+            .depth_offset = s->depthOffset, .depth_pitch_pixels = s->depthPitch,
+            .depth_cpp = (mask & hw & BUFFER_BIT_DEPTH) ? (ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer->
+                                                           InternalFormat == GL_DEPTH_COMPONENT16 ? 2 : 4) : 0,
+            .framebuffer_bytes = t->driScreen->fbSize, .x2 = s->width, .y2 = s->height};
+        static const GLbitfield bits[3] = {BUFFER_BIT_FRONT_LEFT, BUFFER_BIT_BACK_LEFT, BUFFER_BIT_DEPTH};
+        for (unsigned i = 0; i < 3 && !sink->error; ++i) {
+            if (!(hw & bits[i])) continue;
+            const unsigned depth = bits[i] == BUFFER_BIT_DEPTH;
+            target.offset = bits[i] == BUFFER_BIT_BACK_LEFT ? s->backOffset : s->frontOffset;
+            target.pitch_pixels = bits[i] == BUFFER_BIT_BACK_LEFT ? s->backPitch : s->frontPitch;
+            GLfloat zc = (GLfloat)ctx->Depth.Clear;
+            zc = zc < 0 ? 0 : zc > 1 ? 1 : zc;
+            /* Z: the vendors truncate (clearsc: 0.5 -> 0x7fff7fff, 0x7fffffff); 16-bit Z replicated */
+            const uint32_t z16 = (uint32_t)(zc * 65535.f), value = !depth ? clear_colour(ctx, s->cpp) : z16 << 16 | z16;
+            int n;
+            if (blade) {
+                n = sink_room(sink, 6, 0);
+                if (!n) n = gpuhist_trident_i1_fill_packet(&target, depth, depth && target.depth_cpp == 2 ? z16 :
+                                                           value, (unsigned)x1, top, (unsigned)x2 - 1u, bottom,
+                                                           sink->pairs + sink->count, sink->capacity - sink->count);
+                if (n > 0) sink->count += (unsigned)n;
+            } else {
+                n = sink_room(sink, 0, GPUHIST_TRIDENT_XP_FILL_WORDS);
+                if (!n) n = gpuhist_trident_xp_fill_words(&target, depth, value, (unsigned)x1, top,
+                                                          (unsigned)(x2 - x1), bottom - top + 1u,
+                                                          sink->words + sink->word_count,
+                                                          sink->word_capacity - sink->word_count);
+                if (n > 0) sink->word_count += (unsigned)n;
+            }
+            if (n < 0) {
+                if (n == -EINVAL || n == -EOPNOTSUPP) continue;   /* left to the software clear below */
+                sink->error = n;
+                _mesa_error(ctx, GL_INVALID_OPERATION, "Trident copied packet refused");
+                return;
+            }
+            mask &= ~bits[i];
+        }
+    }
+    if (mask) _swrast_Clear(ctx, mask);
 }
 
 void gpuhist_trident_write(unsigned char *opaque, unsigned reg, unsigned value)

@@ -9,6 +9,8 @@
 #include "dri_clip.h"
 
 #define GPUHIST_TRIDENT_MAX_PAIRS 4096u
+/* fx-tridentxp round 4: vertices of one Blade strip/fan record (= GPUHIST_TRIDENT_STRIP_MAX of the builder) */
+#define GPUHIST_TRIDENT_STRIP_MAX_VERTICES 256u
 
 /* The Trident Blade engine: the GEbase 0x2100 3D register set that the VIA
  * VT8601A rev.1.82 documents for the CyberBlade i1 and that Trident's own

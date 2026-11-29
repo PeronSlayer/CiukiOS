@@ -27,6 +27,9 @@ struct gpuhist_trident_capture {
     unsigned word_capacity;
     int (*flush)(struct gpuhist_trident_capture *);
     unsigned dropped;   /* upstream register writes a production sink dropped (not the verified grammar) */
+    /* fx-tridentxp round 4: submissions sent by `flush`: state a record relies on (the XP polygon-stipple table)
+     * is loaded again in every submission that uses it, since another client may run in between. */
+    unsigned flushes;
 };
 int gpuhist_s3v_triangle(unsigned width, unsigned height,
                          const struct gpuhist_vertex vertices[3],

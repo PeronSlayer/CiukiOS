@@ -370,13 +370,357 @@ static void binding_faults(void)
     printf("i1 scene binding faults: %u owned-surface, overlap, cursor-page and overflow cases, truncation, hostile suffix PASS\n", faults);
 }
 
+/* ---- fx-tridentxp round 4: lines, points, style, wide lines, strips/fans, fills ------------------------ */
+enum { RMAX = GPUHIST_TRIDENT_LINE_WIDTH_MAX * GPUHIST_TRIDENT_PRIM_PAIRS + 2048 };
+static struct gpuhist_pair rgp[RMAX];
+static struct gpuhist_trident_pair rp[RMAX], rbad[RMAX], rbefore[RMAX];
+/* verify the whole stream, walk it record by record as the executor does, replay on the model */
+static void replay(struct scene *s, const struct gpuhist_pair *gp, int n)
+{
+    assert(n > 0 && n <= RMAX);
+    for (int i = 0; i < n; ++i) rp[i] = (struct gpuhist_trident_pair){gp[i].reg, gp[i].value, gp[i].width};
+    assert(!gpuhist_trident_verify(&s->b, rp, (unsigned)n));
+    for (int at = 0; at < n;) {
+        int len = gpuhist_trident_record_pairs(&s->b, rp + at, (unsigned)(n - at));
+        assert(len > 0);
+        at += len;
+        assert(at <= n);
+    }
+    for (int i = 0; i < n; ++i) i1m_write(&s->m, rp[i].reg, rp[i].value);
+    assert(!s->m.loading);
+}
+static int line(struct scene *s, const struct gpuhist_trident_i1_state *st, struct gpuhist_trident_blade_prim pr)
+{
+    struct gpuhist_trident_target t = target(&s->b);
+    int n = gpuhist_trident_i1_prim_packet(&t, st, &pr, rgp, RMAX);
+    if (n > 0) replay(s, rgp, n);
+    return n;
+}
+static struct gpuhist_trident_blade_prim L(int x0, int y0, int x1, int y1, uint32_t c0, uint32_t c1)
+{
+    return (struct gpuhist_trident_blade_prim){.primitive = TRIDENT_BLADE_LINE, .x = {x0, x1}, .y = {y0, y1},
+                                               .argb = {c0, c1}, .width = 1};
+}
+static unsigned lit(const struct scene *s, uint32_t background)
+{
+    unsigned n = 0;
+    for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x) n += pixel(s, x, y) != background;
+    return n;
+}
+
+static void line_tests(unsigned cpp)
+{
+    struct scene s; scene_init(&s, cpp, 2);
+    const struct gpuhist_trident_i1_state none = {0};
+    clear_colour(&s, 0xff000000u);
+    const uint32_t black = pixel(&s, 0, 0);
+    /* horizontal: the start pixel up to, not including, the end (vendor end coordinate = second vertex) */
+    assert(line(&s, &none, L(2, 5, 12, 5, 0xffffffff, 0xffffffff)) > 0);
+    for (unsigned x = 0; x < W; ++x) assert((pixel(&s, x, 5) != black) == (x >= 2 && x < 12));
+    assert(lit(&s, black) == 10);
+    /* vertical, decreasing */
+    clear_colour(&s, 0xff000000u);
+    assert(line(&s, &none, L(20, 25, 20, 15, 0xffffffff, 0xffffffff)) > 0);
+    for (unsigned y = 0; y < H; ++y) assert((pixel(&s, 20, y) != black) == (y > 15 && y <= 25));
+    /* every octant of a 30x10 / 10x30 segment: one pixel per major step, at most half a pixel off the ideal */
+    const int ends[8][4] = {{0, 0, 30, 10}, {30, 10, 0, 0}, {0, 10, 30, 0}, {30, 0, 0, 10},
+                            {0, 0, 10, 30}, {10, 30, 0, 0}, {10, 0, 0, 30}, {0, 30, 10, 0}};
+    for (unsigned k = 0; k < 8; ++k) {
+        clear_colour(&s, 0xff000000u);
+        const int *e = ends[k];
+        assert(line(&s, &none, L(e[0], e[1], e[2], e[3], 0xffffffff, 0xffffffff)) > 0);
+        assert(lit(&s, black) == 30 && s.m.pixels);
+        const int xmaj = abs(e[2] - e[0]) > abs(e[3] - e[1]);
+        for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x) {
+            if (pixel(&s, x, y) == black) continue;
+            const double t = xmaj ? ((double)x - e[0]) / (e[2] - e[0]) : ((double)y - e[1]) / (e[3] - e[1]);
+            const double ideal = xmaj ? e[1] + t * (e[3] - e[1]) : e[0] + t * (e[2] - e[0]);
+            assert(t >= 0 && t < 1 && fabs((xmaj ? (double)y : (double)x) - ideal) <= .5 + 1e-9);
+        }
+    }
+    /* diagonal */
+    clear_colour(&s, 0xff000000u);
+    assert(line(&s, &none, L(2, 20, 10, 28, 0xffffffff, 0xffffffff)) > 0);
+    for (int i = 0; i < 8; ++i) assert(pixel(&s, 2 + i, 20 + i) != black);
+    assert(lit(&s, black) == 8);
+    /* smooth colour along the major axis, flat colour = the second vertex (GL provoking) */
+    clear_colour(&s, 0xff000000u);
+    assert(line(&s, &none, L(0, 10, 16, 10, 0xff000000, 0xffff0000)) > 0);
+    assert(near_to(pixel(&s, 8, 10), 0xff7f0000u, cpp == 2 ? 9 : 1) && near_to(pixel(&s, 0, 10), 0xff000000u, 1));
+    struct gpuhist_trident_blade_prim f = L(0, 12, 16, 12, 0xff00ff00, 0xff0000ff);
+    f.flat = 1;
+    assert(line(&s, &none, f) > 0);
+    assert(near_to(pixel(&s, 1, 12), 0xff0000ffu, 1) && near_to(pixel(&s, 15, 12), 0xff0000ffu, 1));
+    /* points: one pixel; outside the window: nothing */
+    clear_colour(&s, 0xff000000u);
+    struct gpuhist_trident_blade_prim pt = {.primitive = TRIDENT_BLADE_POINT, .x = {7}, .y = {9},
+                                            .argb = {0xffffff00}, .width = 1};
+    assert(line(&s, &none, pt) > 0 && lit(&s, black) == 1 && pixel(&s, 7, 9) != black);
+    pt.x[0] = W;
+    assert(line(&s, &none, pt) == 0);
+    /* Z: a far line fails LESS against 0x8000, a near one passes and writes its depth */
+    clear_colour(&s, 0xff000000u); clear_z(&s, 0x8000);
+    struct gpuhist_trident_i1_state zs = {.z_test = 1, .z_write = 1, .z_function = TRIDENT_Z_LESS};
+    struct gpuhist_trident_blade_prim zl = L(0, 3, 20, 3, 0xffffffff, 0xffffffff);
+    zl.z[0] = zl.z[1] = .75f;
+    assert(line(&s, &zs, zl) > 0 && lit(&s, black) == 0 && s.m.zfails >= 20);
+    zl.z[0] = .25f; zl.z[1] = .3f;
+    assert(line(&s, &zs, zl) > 0 && lit(&s, black) == 20);
+    uint16_t zv; memcpy(&zv, s.vram + ZOFF + (3 * W + 0) * 2, 2);
+    assert(abs((int)zv - (int)(.25 * 0xffff)) <= 1);
+    memcpy(&zv, s.vram + ZOFF + (3 * W + 19) * 2, 2);
+    assert(zv > (unsigned)(.25 * 0xffff) && zv < (unsigned)(.3 * 0xffff) + 2);
+    /* blending and alpha test */
+    clear_colour(&s, 0xff0000ffu);
+    struct gpuhist_trident_i1_state bs = {.blend = 1, .src_factor = TRIDENT_BF_SRC_ALPHA,
+                                          .dst_factor = TRIDENT_BF_ONE_MINUS_SRC_ALPHA};
+    assert(line(&s, &bs, L(0, 7, 10, 7, 0x80ff0000, 0x80ff0000)) > 0);
+    assert(near_to(pixel(&s, 5, 7), 0xff80007fu, 4));
+    struct gpuhist_trident_i1_state as = {.alpha_test = 1, .alpha_function = TRIDENT_Z_GREATER, .alpha_reference = 0x90};
+    assert(line(&s, &as, L(0, 8, 10, 8, 0x80ff0000, 0x80ff0000)) > 0 && near_to(pixel(&s, 5, 8), 0xff0000ffu, 1));
+    /* style: mask 0x00ff, factor 1, then factor 2 with 0x0f0f */
+    clear_colour(&s, 0xff000000u);
+    struct gpuhist_trident_blade_prim sl = L(0, 3, 31, 3, 0xffffffff, 0xffffffff);
+    sl.stipple = sl.stipple_reset = 1; sl.stipple_factor = 1; sl.stipple_pattern = 0x00ff;
+    assert(line(&s, &none, sl) > 0);
+    for (unsigned x = 0; x < 31; ++x) assert((pixel(&s, x, 3) != black) == ((x / 8) % 2 == 0));
+    sl.y[0] = sl.y[1] = 4; sl.stipple_factor = 2; sl.stipple_pattern = 0x0f0f;
+    assert(line(&s, &none, sl) > 0);
+    for (unsigned x = 0; x < 31; ++x) assert((pixel(&s, x, 4) != black) == ((x / 8) % 2 == 0));
+    /* a strip's second segment without the pattern write continues the count (p.128) */
+    struct gpuhist_trident_blade_prim a = L(0, 6, 4, 6, 0xffffffff, 0xffffffff), b = L(4, 6, 16, 6, 0xffffffff, 0xffffffff);
+    a.stipple = a.stipple_reset = 1; a.stipple_factor = 1; a.stipple_pattern = 0x00ff;
+    b.stipple = 1; b.stipple_factor = 1; b.stipple_pattern = 0x00ff;
+    assert(line(&s, &none, a) > 0 && line(&s, &none, b) > 0);
+    for (unsigned x = 0; x < 16; ++x) assert((pixel(&s, x, 6) != black) == (x < 8));
+    /* wide lines: one record per minor offset from -((w-1)>>1) (vendor lw:2/3/4) */
+    clear_colour(&s, 0xff000000u);
+    struct gpuhist_trident_blade_prim wl = L(2, 10, 20, 10, 0xffffffff, 0xffffffff);
+    wl.width = 3;
+    assert(line(&s, &none, wl) > 0);
+    for (unsigned y = 8; y <= 12; ++y) assert((pixel(&s, 10, y) != black) == (y >= 9 && y <= 11));
+    clear_colour(&s, 0xff000000u);
+    wl.width = 2;
+    assert(line(&s, &none, wl) > 0);
+    for (unsigned y = 8; y <= 12; ++y) assert((pixel(&s, 10, y) != black) == (y == 10 || y == 11));
+    /* refusals */
+    struct gpuhist_trident_target t = target(&s.b);
+    struct gpuhist_trident_i1_state ts = {.texture = 1};
+    struct gpuhist_trident_blade_prim r = L(2, 2, 9, 9, 0xffffffff, 0xffffffff);
+    assert(gpuhist_trident_i1_prim_packet(&t, &ts, &r, rgp, RMAX) == -EOPNOTSUPP);
+    r.width = 0; assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EOPNOTSUPP);
+    r.width = GPUHIST_TRIDENT_LINE_WIDTH_MAX + 1;
+    assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EOPNOTSUPP);
+    r.width = 1; r.x[0] = -GPUHIST_TRIDENT_LINE_MARGIN - 1;
+    assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EOPNOTSUPP);
+    r.x[0] = 2;
+    assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, 5) == -ENOSPC);
+    r.x[1] = r.x[0]; r.y[1] = r.y[0];
+    assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == 0);
+    r = sl; r.stipple_factor = 0; assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EINVAL);
+    r = b; r.width = 2; assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EOPNOTSUPP);
+    struct gpuhist_trident_target xp = t; xp.device = 0x9910;
+    assert(gpuhist_trident_i1_prim_packet(&xp, &none, &a, rgp, RMAX) == -EOPNOTSUPP);
+    /* the verifier refuses a line with clipping off or an inconsistent end */
+    int n = gpuhist_trident_i1_prim_packet(&t, &none, &a, rgp, RMAX);
+    assert(n > 0);
+    for (int i = 0; i < n; ++i) rp[i] = (struct gpuhist_trident_pair){rgp[i].reg, rgp[i].value, rgp[i].width};
+    for (int i = 0, cmd = 0; i < n; ++i)   /* the command, not the vertex word that aliases 0x2144 */
+        if (rp[i].reg == 0x2144 && !cmd++) { rp[i].value &= ~1u; assert(gpuhist_trident_verify(&s.b, rp, n) == -EINVAL); rp[i].value |= 1u; }
+        else if (rp[i].reg == 0x213c) { rp[i].value += 16; assert(gpuhist_trident_verify(&s.b, rp, n) == -EINVAL); rp[i].value -= 16; }
+    assert(!gpuhist_trident_verify(&s.b, rp, n));
+    free(s.vram);
+    printf("Blade RE lines/points (%u bpp): octants, end rule, smooth/flat colour, Z, blend, alpha test, style and "
+           "its continuation, wide lines, refusals PASS\n", cpp * 8);
+}
+
+static void strip_tests(unsigned cpp)
+{
+    struct gpuhist_trident_i1_state st = {.z_test = 1, .z_write = 1, .z_function = TRIDENT_Z_LEQUAL};
+    struct gpuhist_trident_scene_vertex v[9];
+    for (unsigned fan = 0; fan <= 1; ++fan) {
+        unsigned count = fan ? 7 : 9;
+        for (unsigned i = 0; i < count; ++i) {
+            const uint32_t c = 0xff000000u | (i * 29 & 255) << 16 | (i * 71 & 255) << 8 | (i * 113 & 255);
+            if (fan) v[i] = i ? V(16 + 14 * cosf((float)i * .9f), 16 + 14 * sinf((float)i * .9f), .1f * (float)i, c)
+                              : V(16, 16, .05f, c);
+            else v[i] = V(2 + 3.5f * (float)i, (i & 1) ? 28.5f : 3.25f, .1f * (float)i, c);
+        }
+        struct scene a, b; scene_init(&a, cpp, 2); scene_init(&b, cpp, 2);
+        clear_z(&a, 0xffff); clear_z(&b, 0xffff);
+        struct gpuhist_trident_target t = target(&a.b);
+        int n = gpuhist_trident_i1_strip_packet(&t, &st, v, count, fan, rgp, RMAX);
+        assert(n > 0);
+        /* continuation types: working vertex index (C:stripn: 0,1,2,..; C:fann: 1,2,1,..), last on the final one */
+        unsigned seen = 0;
+        for (int i = 0; i < n; ++i) if (rgp[i].reg == 0x213c) {
+            if (!seen) assert(rgp[i].value == 0x40200002u);
+            else {
+                const unsigned slot = rgp[i].value >> 19 & 3, k = seen + 2;
+                assert(slot == (fan ? 1 + ((k - 3) & 1) : k % 3));
+                assert(!!(rgp[i].value & 0x10000000u) == (k + 1 == count));
+            }
+            ++seen;
+        }
+        assert(seen == count - 2);
+        replay(&a, rgp, n);
+        assert(a.m.triangles == count - 2);
+        /* the same triangles as independent records, in the engine's working-slot order (p.117) */
+        unsigned sl[3] = {0, 1, 2};
+        for (unsigned i = 2; i < count; ++i) {
+            if (i > 2) sl[fan ? 1 + ((i - 3) & 1) : i % 3] = i;
+            const unsigned set[3] = {fan ? 0 : i - 2, i - 1, i};
+            for (unsigned q = 0; q < 3; ++q) {      /* the slots hold exactly this GL triangle's vertices */
+                unsigned found = 0;
+                for (unsigned r = 0; r < 3; ++r) found += sl[r] == set[q];
+                assert(found == 1);
+            }
+            struct gpuhist_trident_scene_vertex tri[3] = {v[sl[0]], v[sl[1]], v[sl[2]]};
+            assert(draw(&b, &st, tri) > 0);
+        }
+        assert(!memcmp(a.vram, b.vram, VRAM));
+        free(a.vram); free(b.vram);
+    }
+    struct scene s; scene_init(&s, cpp, 2);
+    struct gpuhist_trident_target t = target(&s.b);
+    assert(gpuhist_trident_i1_strip_packet(&t, &st, v, 2, 0, rgp, RMAX) == -EINVAL);
+    assert(gpuhist_trident_i1_strip_packet(&t, &st, v, GPUHIST_TRIDENT_STRIP_MAX + 1, 0, rgp, RMAX) == -EINVAL);
+    struct gpuhist_trident_scene_vertex d[4] = {v[0], v[0], v[0], v[3]};
+    assert(gpuhist_trident_i1_strip_packet(&t, &st, d, 4, 0, rgp, RMAX) == -EOPNOTSUPP);
+    assert(gpuhist_trident_i1_strip_packet(&t, &st, v, 5, 0, rgp, 30) == 30);
+    assert(gpuhist_trident_i1_strip_packet(&t, &st, v, 5, 0, rgp, 29) == -ENOSPC);
+    /* a continuation after a 'last' triangle, or a strip that never ends, is refused */
+    int n = gpuhist_trident_i1_strip_packet(&t, &st, v, 5, 0, rgp, RMAX);
+    for (int i = 0; i < n; ++i) rp[i] = (struct gpuhist_trident_pair){rgp[i].reg, rgp[i].value, rgp[i].width};
+    assert(!gpuhist_trident_verify(&s.b, rp, n));
+    for (int i = n - 1; i >= 0; --i) if (rp[i].reg == 0x213c) { rp[i].value &= ~0x10000000u; break; }
+    assert(gpuhist_trident_verify(&s.b, rp, n) == -EINVAL);
+    free(s.vram);
+    printf("Blade strips/fans (%u bpp): one record with continuation words = the independent triangles, "
+           "pixel for pixel PASS\n", cpp * 8);
+}
+
+static void fill_tests(unsigned cpp)
+{
+    struct scene s; scene_init(&s, cpp, cpp == 4 ? 4 : 2);
+    clear_colour(&s, 0xff000000u); clear_z(&s, 0);
+    struct gpuhist_trident_target t = target(&s.b);
+    const uint32_t value = cpp == 4 ? 0xff336699u : 0x3333u;
+    int n = gpuhist_trident_i1_fill_packet(&t, 0, value, 3, 4, 10, 12, rgp, RMAX);
+    assert(n == 6);
+    replay(&s, rgp, n);
+    for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x) {
+        uint32_t raw = 0;
+        memcpy(&raw, s.vram + (y * W + x) * cpp, cpp);
+        const int in = x >= 3 && x <= 10 && y >= 4 && y <= 12;
+        assert(in ? raw == value : raw != value);
+    }
+    const uint32_t zval = cpp == 4 ? 0x00800000u : 0xffffu;
+    n = gpuhist_trident_i1_fill_packet(&t, 1, zval, 0, 0, W - 1, H - 1, rgp, RMAX);
+    replay(&s, rgp, n);
+    for (unsigned i = 0; i < W * H; ++i) { uint32_t z = 0; memcpy(&z, s.vram + ZOFF + i * s.b.depth.cpp, s.b.depth.cpp); assert(z == zval); }
+    assert(s.m.fills == 2);
+    /* builder and verifier refusals */
+    assert(gpuhist_trident_i1_fill_packet(&t, 0, value, 3, 4, W, 12, rgp, RMAX) == -EINVAL);
+    assert(gpuhist_trident_i1_fill_packet(&t, 0, value, 5, 4, 3, 12, rgp, RMAX) == -EINVAL);
+    assert(gpuhist_trident_i1_fill_packet(&t, 2, value, 0, 0, 1, 1, rgp, RMAX) == -EINVAL);
+    assert(gpuhist_trident_i1_fill_packet(&t, 0, value, 0, 0, 1, 1, rgp, 5) == -ENOSPC);
+    if (cpp == 2) assert(gpuhist_trident_i1_fill_packet(&t, 0, 0x10000, 0, 0, 1, 1, rgp, RMAX) == -EINVAL);
+    n = gpuhist_trident_i1_fill_packet(&t, 0, value, 0, 0, W - 1, H - 1, rgp, RMAX);
+    for (int i = 0; i < n; ++i) rp[i] = (struct gpuhist_trident_pair){rgp[i].reg, rgp[i].value, rgp[i].width};
+    struct gpuhist_trident_binding narrow = s.b;
+    narrow.x2 = W - 1;   /* the binding's clip: the unclipped fill must stay inside it */
+    assert(gpuhist_trident_verify(&narrow, rp, n) == -EINVAL);
+    assert(!gpuhist_trident_verify(&s.b, rp, n));
+    free(s.vram);
+    printf("Blade fill (%u bpp): colour and Z rectangles as the vendor's glClear, clip containment, refusals PASS\n",
+           cpp * 8);
+}
+
+/* Single-bit mutations of a round-4 record: refused with -EINVAL and the copy untouched, or accepted and
+ * replayed with every write inside the owned colour/depth surfaces. */
+static unsigned sweep_packet(const struct gpuhist_pair *gp, int n, unsigned cpp, unsigned zcpp, unsigned *refused)
+{
+    struct scene s; scene_init(&s, cpp, zcpp);
+    for (int i = 0; i < n; ++i) rp[i] = (struct gpuhist_trident_pair){gp[i].reg, gp[i].value, gp[i].width};
+    assert(!gpuhist_trident_verify(&s.b, rp, (unsigned)n));
+    unsigned accepted = 0;
+    unsigned char *copy = malloc(VRAM);
+    for (int i = 0; i < n; ++i) for (unsigned bit = 0; bit < 32; ++bit) for (unsigned field = 0; field < 3; ++field) {
+        memcpy(rbad, rp, (size_t)n * sizeof(*rp));
+        if (field == 0) rbad[i].reg ^= 1u << bit; else if (field == 1) rbad[i].width ^= 1u << bit;
+        else rbad[i].value ^= 1u << bit;
+        memcpy(rbefore, rbad, (size_t)n * sizeof(*rbad));
+        int e = gpuhist_trident_verify(&s.b, rbad, (unsigned)n);
+        assert(!memcmp(rbefore, rbad, (size_t)n * sizeof(*rbad)));
+        if (e) { assert(e == -EINVAL); ++*refused; continue; }
+        ++accepted;
+        struct scene m; scene_init(&m, cpp, zcpp);
+        memset(m.vram, 0xa5, VRAM);
+        memcpy(copy, m.vram, VRAM);
+        for (int k = 0; k < n; ++k) i1m_write(&m.m, rbad[k].reg, rbad[k].value);
+        assert(!m.m.loading);
+        for (unsigned a = 0; a < VRAM; ++a) {
+            int owned = (a < W * H * cpp) || (a >= ZOFF && a < ZOFF + W * H * zcpp);
+            assert(owned || m.vram[a] == copy[a]);
+        }
+        free(m.vram);
+    }
+    free(copy);
+    free(s.vram);
+    return accepted;
+}
+
+static void round4_sweeps(void)
+{
+    unsigned refused = 0, accepted = 0;
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2) {
+        struct scene s; scene_init(&s, cpp, 2);
+        struct gpuhist_trident_target t = target(&s.b);
+        struct gpuhist_trident_i1_state zab = {.z_test = 1, .z_write = 1, .z_function = TRIDENT_Z_LEQUAL,
+            .blend = 1, .src_factor = TRIDENT_BF_SRC_ALPHA, .dst_factor = TRIDENT_BF_ONE_MINUS_SRC_ALPHA,
+            .alpha_test = 1, .alpha_function = TRIDENT_Z_GEQUAL, .alpha_reference = 0x40};
+        const struct gpuhist_trident_i1_state none = {0};
+        struct gpuhist_trident_blade_prim pr[4] = {L(3, 5, 27, 19, 0x80ff0000, 0xff00ff80), L(29, 2, 4, 30, 0xffffffff, 0xff000000),
+            {.primitive = TRIDENT_BLADE_POINT, .x = {9}, .y = {13}, .argb = {0xff123456}, .width = 1},
+            L(1, 30, 30, 26, 0xffffffff, 0xffffffff)};
+        pr[0].z[0] = .2f; pr[0].z[1] = .9f; pr[2].z[0] = .5f;
+        pr[1].width = 3;
+        pr[3].stipple = pr[3].stipple_reset = 1; pr[3].stipple_factor = 3; pr[3].stipple_pattern = 0xa5c3;
+        for (unsigned k = 0; k < 4; ++k) {
+            const struct gpuhist_trident_i1_state *st = (k == 0 || k == 2) ? &zab : &none;
+            int n = gpuhist_trident_i1_prim_packet(&t, st, &pr[k], rgp, RMAX);
+            assert(n > 0);
+            accepted += sweep_packet(rgp, n, cpp, 2, &refused);
+        }
+        struct gpuhist_trident_scene_vertex v[5] = {V(2, 2, .1f, 0xff102030), V(30, 4, .2f, 0xff405060),
+            V(4, 29, .3f, 0xff708090), V(28, 27, .4f, 0xffa0b0c0), V(16, 31, .5f, 0xffd0e0f0)};
+        int n = gpuhist_trident_i1_strip_packet(&t, &zab, v, 5, 0, rgp, RMAX);
+        assert(n > 0);
+        accepted += sweep_packet(rgp, n, cpp, 2, &refused);
+        n = gpuhist_trident_i1_fill_packet(&t, 0, cpp == 4 ? 0x12345678u : 0x1234u, 1, 2, 20, 25, rgp, RMAX);
+        accepted += sweep_packet(rgp, n, cpp, 2, &refused);
+        n = gpuhist_trident_i1_fill_packet(&t, 1, 0xffffu, 0, 0, W - 1, H - 1, rgp, RMAX);
+        accepted += sweep_packet(rgp, n, cpp, 2, &refused);
+        free(s.vram);
+    }
+    printf("Blade round-4 records (lines, wide line, point, style line, strip, colour/Z fills): %u single-bit "
+           "mutations refused with -EINVAL, %u accepted and replayed without a write outside the owned surfaces PASS\n",
+           refused, accepted);
+}
+
 int main(void)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* progress survives an assertion */
     z_tests(2, 2); z_tests(4, 4); z_tests(2, 4);
     blend_tests(2); blend_tests(4);
     texture_tests();
     builder_refusals();
     binding_faults();
     mutation_sweeps();
+    line_tests(2); line_tests(4);
+    strip_tests(2); strip_tests(4);
+    fill_tests(2); fill_tests(4);
+    round4_sweeps();
     return 0;
 }
