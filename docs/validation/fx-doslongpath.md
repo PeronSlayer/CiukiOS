@@ -124,3 +124,57 @@ Copy a DOS/4GW game that is already in the acceptance (its data file included) i
 working directory: the window shows the long-path prompt without garbage, DOS/4GW
 starts without error 1007, the game opens its data file from the deep current directory
 and reaches its title screen; the log has no `ifs-fail fn=7160`.
+
+## Round 2 (2026-11-28/29): the 66-character working directory
+
+Lead decision (2026-11-28 20:41, after the research below): Windows 95/98 keep the
+MS-DOS 66-character current-directory limit, so CiukiOS keeps it too; it is recorded in
+`docs/design/unified-dos-contract.md` ("fx-doslongpath amendment").
+
+Sources:
+- Microsoft KB [Q154059](https://jeffpar.github.io/kbarchive/kb/154/Q154059), "PRB:
+  Commands Fail in Makefile if Directory Over 66 Characters": "When running in MS-DOS
+  mode on Windows 95, the MS-DOS limitation of 66 characters, including the drive and
+  colon, still applies. Long filenames are counted as 8 characters when determining the
+  total length of a directory." Status: "by design".
+- Microsoft KB [180331](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/180/331.HTM)
+  (Windows 95 MS-DOS Prompt, `cd` by the 8.3 alias) and KB
+  [107106](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/107/106.HTM)
+  (66-character MS-DOS path limit).
+- Windows 98 Resource Kit `wrkc10_7.htm`: 260 characters for a long path, "80 characters
+  for a short name".
+- Stan Mitchell, *Inside the Windows 95 File System* (O'Reilly 1997), ch. 12 and
+  appendix C: IFSMgr keeps a per-VM `pv_curdir[32]` returned by
+  `IFSMgr_Win32GetVMCurdir` for Win32 callers, and copies the DOS CDS into its volume
+  information; nothing there lets a DOS VM's 3Bh/47h exceed the CDS.
+- RBIL [3Bh](https://fd.lod.bz/rbil/interrup/dos_kernel/213b.html),
+  [713Bh](https://fd.lod.bz/rbil/interrup/dos_kernel/21713b.html),
+  [47h](https://fd.lod.bz/rbil/interrup/dos_kernel/2147.html),
+  [7147h](https://fd.lod.bz/rbil/interrup/dos_kernel/217147.html), CDS table 01643;
+  FreeDOS kernel `kernel/dosfns.c` `DosChangeDir()` (`DE_PATHNOTFND` when the path does
+  not fit `cdsCurrentPath`).
+
+Behaviour (as Windows 98):
+
+| Case (owner's `...\RetroRoba Ciuki\GAMES`, 58 characters in 8.3 form) | Result |
+| --- | --- |
+| `Duk e3` (`DUKE3~1`, 66 characters) by 713Bh, absolute or relative | current; 47h fills its 64 bytes; 7147h returns the long form |
+| `Duke 3D` (`DUKE3D~1`, 67), its 128-character subfolder, a 259-character long path (8.3: 175), a 260-character path | 713Bh and 3Bh (on the 8.3 form) error 3; current directory unchanged |
+| Launch from Files, Run or the Start menu of an MS-DOS program whose working folder is 65/66 characters in 8.3 form | starts in that folder |
+| Same with 67, 128, 259 or 260 characters | refused before the DOS Box opens; the message gives the folder's MS-DOS length, the 66-character limit and the remedy (`C:\GAMES`), English and Italian |
+
+The message replaces the generic "This shortcut is unavailable..." / Run error / Start
+menu settings error. Before round 2 `desk_w32_dos_prepare` admitted a 67-character
+folder into its 68-byte field and the DOS Box typist (`apps/dosbox/startup.h`, 66) then
+refused it without a word.
+
+Round 2 also fixes the `dosvm-scheduler` host build: `tests/host/dosvm_timer_pacing_test.inc`
+named its PIT read-back helper `timer_latch`, which since fx-irqchain round 2 clashes with
+`src/kernel/core/sync.c`'s `static struct kwork_latch timer_latch`. The test helper is now
+`pit_counter_latch` (also in `dosvm_opl_wait_test.inc`); the kernel latch is unchanged.
+
+Host evidence: `doslongpath.asm` part `ocds` (part 6) on the fork kernel and the live
+IFS; `win32_launcher_test.c` (65/66 start, 67/128/259/260 refused, lengths reported, a
+later valid launch unaffected); `shell_launch_test.c` (Start menu worker keeps the
+folder length only for that refusal; the message text); `window_model_test.c` row
+`run` (the Run dialog keeps the command and shows the reason).

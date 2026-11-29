@@ -143,15 +143,26 @@ int desk_w32_dos_path(const char *native,char *out,size_t cap,int directory)
 {
     int e=dos_alias(native,out,cap,directory);return e ? e : dos_guest_drive(out);
 }
+/* The program's native path and its working folder: Start in, or the
+ * program's own folder when Start in is empty (as Windows 98 starts it). */
+static int dos_folder(const struct desk_launch_record *r,char path[260],char cwd[260])
+{
+    int e=desk_w32_native_path(r->target,path,260);if(e)return e;
+    if(r->directory[0])return desk_w32_native_path(r->directory,cwd,260);
+    strcpy(cwd,path);char *slash=strrchr(cwd,'/');if(!slash)return -EINVAL;if(slash==cwd)slash[1]=0;else *slash=0;
+    return 0;
+}
 int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_startup *out)
 {
     if(!r || !out || !desk_launch_valid(r))return -EINVAL;
     memset(out,0,sizeof(*out));char path[260],cwd[260];
-    int e=desk_w32_native_path(r->target,path,sizeof(path));if(e)return e;
-    if(r->directory[0]) { e=desk_w32_native_path(r->directory,cwd,sizeof(cwd));if(e)return e; }
-    else { strcpy(cwd,path);char *slash=strrchr(cwd,'/');if(!slash)return -EINVAL;if(slash==cwd)slash[1]=0;else *slash=0; }
+    int e=dos_folder(r,path,cwd);if(e)return e;
     /* Validate cwd first so a missing Start in reports its own failure. */
     e=dos_alias(cwd,out->directory,sizeof(out->directory),1);if(e)return e;
+    /* fx-doslongpath round 2: 66 characters (desk_w32_dos_folder_over); the
+     * 68-byte field admitted 67, which the DOS Box typist then refused
+     * without a word (apps/dosbox/startup.h). */
+    if(strlen(out->directory)>DESK_DOS_FOLDER_MAX)return -ENAMETOOLONG;
     e=dos_alias(path,out->executable,sizeof(out->executable),0);if(e)return e;
     /* Only native root has an established physical DOS assignment (C:).
      * A removable guest E: says nothing about its post-reboot drive letter. */
@@ -165,6 +176,35 @@ int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_star
     if(strlen(r->arguments)>125 || strlen(out->executable)+!!r->arguments[0]+strlen(r->arguments)>254)return -E2BIG;
     if(strpbrk(r->arguments,"\r\n;&|><%"))return -EINVAL;
     strcpy(out->arguments,r->arguments);return 0;
+}
+/* fx-doslongpath round 2: an MS-DOS program's working folder must fit the
+ * 67-byte CDS (66 characters with the drive, 8.3 names), as on Windows 95/98:
+ * Microsoft KB Q154059 ("the MS-DOS limitation of 66 characters, including
+ * the drive and colon, still applies. Long filenames are counted as 8
+ * characters"; "by design"), Resource Kit ch. 10 (80-character short paths).
+ * desk_w32_dos_prepare refuses such a folder with -ENAMETOOLONG; the caller
+ * of a failed launch asks here whether that was the cause, to say so. Writes
+ * the folder's MS-DOS path (physical drive letter) and returns its length
+ * when it exceeds 66 characters, 0 when it fits or the target is not an
+ * MS-DOS program, -errno when it cannot be determined. Worker thread
+ * (metadata reads). desk_w32_dos_folder_length: the folder's MS-DOS path
+ * and its length for any target. */
+int desk_w32_dos_folder_length(const struct desk_launch_record *r,char *out,size_t cap)
+{
+    if(!r || !out || cap<4 || !desk_launch_valid(r))return -EINVAL;
+    /* A long name can have a longer alias ("a b" is AB~1): a legal folder's
+     * MS-DOS path can exceed MAX_PATH; its length is still reported. */
+    char path[260],cwd[260],full[520];int e=dos_folder(r,path,cwd);if(e)return e;
+    e=dos_alias(cwd,full,sizeof(full),1);if(e)return e;
+    snprintf(out,cap,"%s",full);return (int)strlen(full);
+}
+int desk_w32_dos_folder_over(const struct desk_launch_record *r,char *out,size_t cap)
+{
+    if(!r || !out || cap<4 || !desk_launch_valid(r))return -EINVAL;
+    char path[260];int e=desk_w32_native_path(r->target,path,sizeof(path));if(e)return e;
+    if(desk_w32_identify(path)!=DESK_W32_DOS)return 0;
+    e=desk_w32_dos_folder_length(r,out,cap);
+    return e<0 ? e : (unsigned)e>DESK_DOS_FOLDER_MAX ? e : 0;
 }
 /* fx-bc-dospipe (AX-17): DOS_PIPE's DOS Box. The Terminal names the program
  * and its working directory natively; they get the same FAT aliases and

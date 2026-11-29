@@ -596,6 +596,7 @@ void desk_run_browse_ready(struct desktop *, const char *, const struct du_file_
 /* fx-bigfolders: the worker's listing of any size; the Run dialog takes the entries and their names (both then NULL). */
 void desk_run_browse_ready_items(struct desktop *, const char *, struct du_file_item **entries, unsigned count, struct du_name_chunk **names, int);
 void desk_run_result(struct desktop *, const char *command, int error);
+void desk_run_result_text(struct desktop *, const char *command, const char *text);
 void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);
 int desk_internal_notice(struct desktop *, int kind);
