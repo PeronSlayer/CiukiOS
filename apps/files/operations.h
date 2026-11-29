@@ -3,6 +3,7 @@
 #define CIUKI_FILE_OPERATIONS_H
 #include "model.h"
 #include "../desktop/shell_link.h"
+#include "../desktop/launch_path.h"
 /* fx-rtfm round 2: a Files process the area self-test opens (files --areatest-undo, apps/areatest/ui.inc) journals
  * its operations in a private Undo context, so the self-test never adds, undoes or pushes out a level of the user's
  * own Undo history; 0 (the user's journal) in every other process. Defined in operations.inc. */

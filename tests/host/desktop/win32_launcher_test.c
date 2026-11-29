@@ -71,6 +71,23 @@ int main(int argc,char **argv)
     assert(!strcmp(startup.executable,"E:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3") && !strcmp(startup.profile,"D:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
     assert(!strcmp(startup.arguments,dos.arguments));
     assert(!startup.physical_executable[0] && !startup.physical_directory[0]);
+    /* fx-openwith: Files/the desktop name a document for a DOS program between "%[" and "%]"; Windows 98 hands such a
+     * program the 8.3 path (KB Q142275), here the FAT alias in the DOS Box's drive mapping (C: is D:, removable E:). */
+    strcpy(dos.arguments,"%[/mnt/d/Program Files/long application.exe%] /s %[/Program Files/Working Directory%]");
+    assert(!desk_w32_dos_prepare(&dos,&startup) && !strcmp(startup.arguments,"E:\\PROGRA~7\\LONGAP~9.EXE /s D:\\PROGRA~7\\WORKIN~3"));
+    strcpy(dos.arguments,"%[/missing/x.zip%]");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
+    strcpy(dos.arguments,"%[x.zip%]");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    strcpy(dos.arguments,"%[/Program Files/a.zip");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    strcpy(dos.arguments,"%[%]");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    strcpy(dos.arguments,"%1");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    strcpy(dos.arguments,"%PATH%");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    strcpy(dos.arguments,"a;b");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    dos.arguments[0]=0;
+    for(unsigned i=0;i<6;i++)strcat(dos.arguments,"%[/Program Files/long application.exe%]");
+    assert(desk_w32_dos_prepare(&dos,&startup)==-E2BIG);                       /* the expanded tail is longer than 125 */
+    memset(dos.arguments,'a',126);dos.arguments[126]=0;assert(desk_w32_dos_prepare(&dos,&startup)==-E2BIG);
+    memset(dos.arguments,'a',125);dos.arguments[125]=0;assert(desk_w32_dos_prepare(&dos,&startup)==-E2BIG || !strcmp(startup.arguments,dos.arguments));
+    strcpy(dos.arguments,"/keep \"two words\" empty\"\"");
     strcpy(dos.target,"C:\\Program Files\\long application.exe");
     assert(!desk_w32_dos_prepare(&dos,&startup));
     assert(!strcmp(startup.executable,"D:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3"));

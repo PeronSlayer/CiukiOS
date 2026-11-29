@@ -214,8 +214,12 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
         if (!r) e=-ENOMEM;
         else {
             r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(o->selected));
-            if (strlen(native)>=sizeof(r->target) || strlen(o->selected)+3>sizeof(r->arguments) || strchr(o->selected,'"')) e=-E2BIG;
-            else { strcpy(r->target,native); snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",o->selected); e=operation_spawn_record(a,r); }
+            if (strlen(native)>=sizeof(r->target) || strchr(o->selected,'"')) e=-E2BIG;
+            else {
+                /* fx-openwith: the file in the spelling the program takes (a Win32 program: its full Win32 path). */
+                strcpy(r->target,native); e=lp_append_argument(r->arguments,sizeof(r->arguments),lp_target_kind(native),o->selected);
+                if (!e) e=operation_spawn_record(a,r);
+            }
             free(r);
         }
     }
@@ -577,11 +581,11 @@ static int operations_send(struct files_app *a,unsigned index)
                     char *args[1]; int n=fm_launch_arguments(r->arguments,args,1);
                     e=index<5 ? -ENOEXEC : n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
                 } else if (!e) {
-                    size_t at=strlen(r->arguments);
+                    /* fx-openwith: each dropped file in the spelling the program takes. */
+                    int kind=lp_target_kind(r->target);
                     for (unsigned i=0;i<o->count && !e;i++) {
-                        size_t n=strlen(o->paths[i]);
-                        if (at+n+4>sizeof(r->arguments) || strchr(o->paths[i],'"')) e=-E2BIG;
-                        else { if (at) r->arguments[at++]=' '; r->arguments[at++]='"'; memcpy(r->arguments+at,o->paths[i],n); at+=n; r->arguments[at++]='"'; r->arguments[at]=0; }  /* l10n-ignore */
+                        if (strchr(o->paths[i],'"')) e=-E2BIG;
+                        else e=lp_append_argument(r->arguments,sizeof(r->arguments),kind,o->paths[i]);
                     }
                     if (!e) e=operation_spawn_record(a,r);
                 }

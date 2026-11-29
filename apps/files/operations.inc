@@ -1374,11 +1374,24 @@ static int op_command_record(const char *command,const char *file,const char *co
     if (*p && *p!=' ' && *p!='\t') return -EINVAL;
     while (*p==' ' || *p=='\t') p++;
     at=0;
+    /* fx-openwith: %1, %L and %0 are the document's full path in the
+     * spelling the program takes (launch_path.h): C:\dir\file for a Win32
+     * program, as Windows 98's shell hands it. An unquoted expansion holding
+     * a blank or a shell-special character is quoted. */
+    int kind=lp_target_kind(r->target),inside=0;
     while (*p) {
-        const char *s=p; unsigned n=1;
+        const char *s=p; unsigned n=1; char text[FM_PATH+8],token[FM_PATH+16];
+        if (*p=='"') inside=!inside;
         if (*p=='%') {
-            p++; if (*p=='1' || *p=='l' || *p=='L') { s=file; n=(unsigned)strlen(file); }
+            p++; if (*p=='0' || *p=='1' || *p=='l' || *p=='L') {
+                int e=lp_file_text(kind,file,text,sizeof(text)); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                if (!inside && kind==LP_WIN32 && text[0] && lp_needs_quotes(text)) {
+                    e=lp_quote(text,token,sizeof(token)); if (e) return e; s=token;
+                } else s=text;
+                n=(unsigned)strlen(s);
+            }
             else if (*p>='2' && *p<='4' && extra) { s=extra[*p-'2']; n=(unsigned)strlen(s); }
+            else if (*p>='2' && *p<='9') { s=""; n=0; }   /* no further parameters were given */
             else if (*p=='%') s="%";
             else if (*p=='*') { s=""; n=0; }
             else return -EINVAL;

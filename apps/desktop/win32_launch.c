@@ -152,6 +152,35 @@ static int dos_folder(const struct desk_launch_record *r,char path[260],char cwd
     strcpy(cwd,path);char *slash=strrchr(cwd,'/');if(!slash)return -EINVAL;if(slash==cwd)slash[1]=0;else *slash=0;
     return 0;
 }
+/* fx-openwith: the DOS program's command tail. Files and the desktop name a
+ * document for a DOS program between the markers "%[" and "%]" (the native
+ * path, launch_path.h); Windows 98 hands such a program the document's 8.3
+ * path, here its FAT alias in the DOS Box's drive mapping (desk_w32_dos_path:
+ * C: is D:, a removable volume E:). Any other '%', and control characters and
+ * shell operators, stay refused. The expanded tail is at most 125 characters
+ * (the PSP command tail) and, with the program, 254. */
+static int dos_arguments(const char *in,struct desk_dos_startup *out)
+{
+    char *tail=out->arguments;size_t at=0,limit=125;
+    if(strlen(out->executable)+1+limit>254)limit=254-strlen(out->executable)-1;
+    for(const char *p=in;*p;){
+        const char *piece=p;size_t n=1;char alias[260];
+        if(p[0]=='%' && p[1]=='['){
+            const char *end=strstr(p+2,"%]");char native[260];
+            if(!end || (size_t)(end-p-2)>=sizeof(native) || end==p+2)return -EINVAL;
+            memcpy(native,p+2,(size_t)(end-p-2));native[end-p-2]=0;
+            if(native[0]!='/' || strpbrk(native,"\r\n;&|><%"))return -EINVAL;
+            int e=desk_w32_dos_path(native,alias,sizeof(alias),0);if(e)return e;
+            piece=alias;n=strlen(alias);p=end+2;
+        }else{
+            if(strchr("\r\n;&|><%",*p))return -EINVAL;
+            p++;
+        }
+        if(at+n>limit)return -E2BIG;
+        memcpy(tail+at,piece,n);at+=n;
+    }
+    tail[at]=0;return 0;
+}
 int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_startup *out)
 {
     if(!r || !out || !desk_launch_valid(r))return -EINVAL;
@@ -173,9 +202,7 @@ int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_star
     if(dosbox_native_key(path,out->profile))return -errno;
     e=dos_guest_drive(out->directory);if(e)return e;
     e=dos_guest_drive(out->executable);if(e)return e;
-    if(strlen(r->arguments)>125 || strlen(out->executable)+!!r->arguments[0]+strlen(r->arguments)>254)return -E2BIG;
-    if(strpbrk(r->arguments,"\r\n;&|><%"))return -EINVAL;
-    strcpy(out->arguments,r->arguments);return 0;
+    return dos_arguments(r->arguments,out);
 }
 /* fx-doslongpath round 2: an MS-DOS program's working folder must fit the
  * 67-byte CDS (66 characters with the drive, 8.3 names), as on Windows 95/98:

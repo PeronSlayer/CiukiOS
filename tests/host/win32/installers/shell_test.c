@@ -2,6 +2,7 @@
 /* Round-trip with the independent production desktop decoder.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "host.h"
+#include "../../launch_switch.h"
 #include "../../../../apps/desktop/shell_link.h"
 #include "../../../../apps/libdeskui/iconx.h"
 #include <assert.h>
@@ -518,6 +519,39 @@ static void quota_and_info_failures(void){
   host_capacity=512ull<<20;
   puts("PASS fx-os-fileops Win32: 64 MiB/128 GiB, >4 GiB records, oldest index tie, oversized, full disk and INFO2 flush/rename rollback");
 }
+/* fx-openwith: a registered verb's %1 / %L / %0 is the document's FULL Win32 path
+ * (drive letter, backslashes), as Windows 98's shell32 expands it (Resource Kit
+ * ch. 31 "%1 stands for the selected file name"; Microsoft KB Q142275; Wine 10.0
+ * shlexec.c SHELL_ArgifyW). WinRAR-style parsing must never see "/DUKE2" as a switch. */
+static void open_with_paths(void){
+  assert(shell_mkdirs("C:\\Games\\DUKE2\\Sub Folder (x86)\\Caf\xc3\xa9 d\xc3\xa9j\xc3\xa0"));
+  host_registry("Software\\Classes\\.owq","","CiukiOWQ");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\open\\command","","\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"%1\"");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\other\\command","","C:\\Programs\\Viewer.exe %L");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\zero\\command","","\"C:\\Programs\\Viewer.exe\" %0 /x");
+  const char *files[]={"C:\\Games\\DUKE2\\Duke_Nukem_II_(DOS).owq","C:\\Games\\DUKE2\\Sub Folder (x86)\\Caf\xc3\xa9 d\xc3\xa9j\xc3\xa0\\Fran\xc3\xa7ois's file.owq"};
+  for(unsigned i=0;i<2;i++){
+    host_put(files[i],"x");
+    SHELL_EXECUTE op={.size=sizeof(op),.file=files[i],.show=1};
+    assert(ShellExecuteExA(&op));
+    char expected[600];
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"%s\"",files[i]);
+    assert(!strcmp(host_last_exe,"C:\\Programs\\WinRAR\\WinRAR.exe") && !strcmp(host_last_command,expected));
+    assert(!ls_switches(host_last_command));
+    /* %L unquoted in the registered command: a path with blanks or parentheses is quoted for the program. */
+    op.verb="other";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"C:\\Programs\\Viewer.exe \"%s\"",files[i]);
+    assert(!strcmp(host_last_command,expected) && !ls_switches(host_last_command));
+    op.verb="zero";assert(ShellExecuteExA(&op));assert(ls_switches(host_last_command)==1);   /* only the template's own /x */
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Viewer.exe\" \"%s\" /x",files[i]);
+    assert(!strcmp(host_last_command,expected));
+  }
+  /* A name relative to lpDirectory is qualified before it reaches the program. */
+  SHELL_EXECUTE rel={.size=sizeof(rel),.file="Duke_Nukem_II_(DOS).owq",.directory="C:\\Games\\DUKE2",.show=1};
+  assert(ShellExecuteExA(&rel));
+  assert(!strcmp(host_last_command,"\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"C:\\Games\\DUKE2\\Duke_Nukem_II_(DOS).owq\""));
+  puts("PASS fx-openwith ShellExecute %1/%L/%0: full Win32 path with blanks, parentheses and accents, quoted when the command leaves it bare, never a switch");
+}
 static void expanded_commands(void){
   host_registry_expand("Software\\Classes\\CiukiFixture\\shell\\open\\command","\"%ciuki_assoc_program%\\viewer.exe\" \"%1\" \"%CIUKI_ASSOC_ARG%\" \"%CIUKI_ASSOC_UNSET%\"");
   assert(!setenv("CIUKI_ASSOC_PROGRAM","C:\\Program Files\\User One",1));
@@ -821,7 +855,9 @@ static void profile_folders(void){
   puts("PASS g32b Shell A/W/PIDL: Alice/Bob personal folders, CREATE, common folder and default profile; sec-user-05 profile/local application data");
 }
 int main(int argc,char **argv){
-  setvbuf(stdout,0,_IONBF,0);assert(argc==2);host_init(argv[1]);
+  setvbuf(stdout,0,_IONBF,0);assert(argc==2 || argc==3);host_init(argv[1]);
+  /* fx-openwith runs in its own tree: its documents and spawn lines are not part of expected.json. */
+  if(argc==3){assert(!strcmp(argv[2],"open-with"));open_with_paths();host_finish();return 0;}
   char path[260];const unsigned ids[]={2,5,7,11,16,20,22,23,24,25,26,35,36,37,38,43,46};
   for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++)assert(SHGetSpecialFolderPathA(0,path,(int)ids[i],1));
   assert(!SHGetSpecialFolderPathA(0,path,3,0) && !path[0]);

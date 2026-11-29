@@ -209,6 +209,13 @@ static DWORD dde_execute(struct shell_dde *d,const char *file,const char *parame
   DWORD result=0;BOOL ok=DdeClientTransaction(command,at+1,conversation,0,0,0x4050u,30000,&result)!=0;
   DdeDisconnect(conversation);return ok?1:result&0x4000u?170:1156;
 }
+/* fx-openwith: a protocol name ("http://..."), not a file name. */
+static int has_scheme(const char *s){for(;*s;s++)if(s[0]==':' && s[1]=='/' && s[2]=='/')return 1;return 0;}
+/* A blank or a character a shell or switch parser treats specially. */
+static int needs_quotes(const char *s){
+  for(;*s;s++)for(const char *q=" \t&()[]{}^=;!'+,%`";*q;q++)if(*s==*q)return 1;
+  return 0;
+}
 static DWORD command_for(const char *file,const char *verb,const char *parameters,char *exe,char *command){
   const char *ext=extension(file);char templ[2048];
   /* fx-dosfromwin: a .PIF is a program too (Windows 98 piffile: the
@@ -232,10 +239,33 @@ static DWORD command_for(const char *file,const char *verb,const char *parameter
     if(!print_operands(parameters,operands)){shell_free(operands);return 87;}
   }
   at=0;command[0]=0;DWORD result=0;
+  /* fx-openwith: %0, %1 and %L are the document's full path, as Windows 98's
+   * shell hands it and as Wine 10.0 SHELL_ArgifyW (SearchPathW) expands it: a
+   * relative or root-relative name that exists becomes drive:\dir\file. A name
+   * outside the file system (a URL, a protocol) is kept. Unquoted in the
+   * registered command, a path with a blank or a shell-special character gets
+   * its quotes here. */
+  char whole[260],quoted[300];const char *document=file;
+  if(!has_scheme(file) && GetFileAttributesA(file)!=0xffffffffu){
+    DWORD n=GetFullPathNameA(file,sizeof(whole),whole,0);
+    if(n && n<sizeof(whole))document=whole;
+  }
+  int inside=0;
   for(unsigned i=0;templ[i];i++){
     const char *sub=0;char c[2]={templ[i],0};
+    if(templ[i]=='"')inside=!inside;
     if(templ[i]=='%' && templ[i+1]){
-      if(templ[i+1]=='1' || templ[i+1]=='l' || templ[i+1]=='L')sub=file;
+      if(templ[i+1]=='0' || templ[i+1]=='1' || templ[i+1]=='l' || templ[i+1]=='L'){
+        sub=document;
+        if(!inside && *document && needs_quotes(document)){
+          DWORD q=0,slashes=0;DWORD len=w32_strlen(document);
+          while(slashes<len && document[len-1-slashes]=='\\')slashes++;
+          if(len+slashes+3>sizeof(quoted)){result=206;break;}
+          quoted[q++]='"';w32_copy(quoted+q,document,len);q+=len;
+          while(slashes--)quoted[q++]='\\';
+          quoted[q++]='"';quoted[q]=0;sub=quoted;
+        }
+      }
       else if(templ[i+1]>='2' && templ[i+1]<='4' && operands){
         sub=operands[templ[i+1]-'2'];if(!*sub){result=87;break;}
       }
