@@ -151,6 +151,7 @@ static void textri(DWORD *tbl)
 #define ZS_H win_h
 #define ZS_PIX(x, y) ((uint32_t *)(vram + ZS_DEPTH) + (255 - (y)) * 256 + (x))
 #define ZS_PLOG(scene, tag, i, value) lg("ZSPIX %s %s %d %08x\n", (scene), (tag), (i), (unsigned)(value))
+#define ZS_WINDOWPOS2I(x, y) ((void (WINAPI *)(int, int))ext("glWindowPos2iARB"))((x), (y))
 #include "zs_orders.inc"
 
 /* Round 6, vendor only. zgpa: the separate-stencil entry points DrvGetProcAddress resolves (none;
@@ -196,6 +197,160 @@ static int run_scene6(DWORD *tbl, const char *scene)
     return 0;
 }
 static uint32_t pattern(unsigned i, unsigned salt) { return 0x80000000u ^ (i * 0x01030507u) ^ (salt * 0x10204080u); }
+/* Round 7, vendor only: sisgl.dll's hardware glBitmap (docs/design/sis315-3d-commands.md Section
+ * 7.3). Each mark draws one or two bitmaps; after it the scene logs the bitmap cache surface the ICD
+ * creates at its first glBitmap (BMCACHE) and writes its first 64 KiB to SIS_TEXDIR/bm_<mark>.bin (the
+ * marks whose texels the test reads come first and stay inside it),
+ * cleared to 0x5A before the next mark, so the texels of each mark are its own. */
+typedef void (WINAPI *v_4f_t)(float, float, float, float);
+#define glRasterPos4f GLF(80, v_4f_t)
+#define glDrawBuffer GLF(202, v_i)
+static struct surf *bm_cache;
+static void bm_dump(const char *name)
+{
+    const char *dir = getenv("SIS_TEXDIR");
+    if (!bm_cache) return;
+    lg("BMCACHE %s off=%x w=%u h=%u pitch=%u bpp=%u\n", name, (DWORD)(bm_cache->mem - vram), bm_cache->w, bm_cache->h,
+       bm_cache->pitch, bm_cache->bpp);
+    if (dir) {
+        char path[512]; snprintf(path, sizeof path, "%s/bm_%s.bin", dir, name);
+        FILE *f = fopen(path, "wb");
+        if (f) { fwrite(bm_cache->mem, 1, 65536, f); fclose(f); }
+    }
+    memset(bm_cache->mem, 0x5a, 65536);
+}
+static void bm_pos(DWORD *tbl, float x, float y) { glRasterPos2f(2.0f * x / (float)win_w - 1.0f, 2.0f * y / (float)win_h - 1.0f); }
+static int run_scene7(DWORD *tbl, const char *scene)
+{
+    static unsigned char bits[4096];
+    if (!strcmp(scene, "zclip")) {
+        /* Round 7: the clip words of the 3D clear (Section 7.2) for scissored and partial clears. */
+        glEnable(0x0B90); glClearStencil(3); glClearDepth(0.5);
+        mark("x_full"); glClear(0x500); glFinish();
+        mark("x_sc"); glEnable(0x0C11); glScissor(10, 20, 30, 40); glClear(0x500); glFinish();
+        mark("x_sc_s"); glClear(0x400); glFinish();
+        mark("x_sc_z"); glClear(0x100); glFinish();
+        mark("x_sc_edge"); glScissor(200, 230, 100, 100); glClear(0x500); glFinish();
+        mark("x_sc_neg"); glScissor(-5, -7, 20, 30); glClear(0x500); glFinish();
+        mark("x_sc_1"); glScissor(0, 255, 256, 1); glClear(0x500); glFinish();
+        mark("x_sc_empty"); glScissor(10, 10, 0, 5); glClear(0x500); glFinish();
+        glDisable(0x0C11);
+        mark("x_vp"); glViewport(10, 20, 30, 40); glClear(0x500); glFinish(); glViewport(0, 0, win_w, win_h);
+        mark("x_full2"); glClear(0x500); glFinish();
+        return 1;
+    }
+    if (strcmp(scene, "zbm")) return 0;
+    for (unsigned i = 0; i < sizeof bits; i++) bits[i] = (unsigned char)(i * 37u + 11u);
+    bits[0] = 0xa0; bits[1] = 0x50;
+    glPixelStorei(0x0CF5, 1);
+#define BM(name, body) do { mark(name); body; glFinish(); if (!bm_cache) bm_cache = last_surf; bm_dump(name); } while (0)
+    BM("bm_basic", (bm_pos(tbl, 8.25f, 8.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_colour", (glColor4f(1, 0.5f, 0.25f, 0.75f), bm_pos(tbl, 20.25f, 8.25f), glColor3f(0, 1, 0),
+                     glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    glColor4f(1, 1, 1, 1);
+    BM("bm_orig", (bm_pos(tbl, 40.25f, 8.25f), glBitmap(4, 2, 1.5f, 0.5f, 0, 0, bits)));
+    BM("bm_int", (bm_pos(tbl, 48, 8), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_13x5", (bm_pos(tbl, 60.25f, 8.25f), glBitmap(13, 5, 0, 0, 0, 0, bits)));
+    BM("bm_1x1", (bm_pos(tbl, 80.25f, 8.25f), glBitmap(1, 1, 0, 0, 0, 0, bits)));
+    BM("bm_9x1", (bm_pos(tbl, 84.25f, 8.25f), glBitmap(9, 1, 0, 0, 0, 0, bits)));
+    BM("bm_two", (bm_pos(tbl, 8.25f, 40.25f), glBitmap(4, 2, 0, 0, 6, 1, bits), glBitmap(13, 5, 0, 0, 0, 0, bits)));
+    BM("bm_move", (bm_pos(tbl, 8.25f, 50.25f), glBitmap(0, 0, 0, 0, 10, 2, 0), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_zero", (bm_pos(tbl, 8.25f, 60.25f), glBitmap(0, 0, 0, 0, 10, 2, 0)));
+    BM("bm_lsb", (glPixelStorei(0x0CF1, 1), bm_pos(tbl, 8.25f, 70.25f), glBitmap(4, 2, 0, 0, 0, 0, bits),
+                  glPixelStorei(0x0CF1, 0)));
+    BM("bm_skip", (glPixelStorei(0x0CF2, 32), glPixelStorei(0x0CF4, 3), glPixelStorei(0x0CF3, 1),
+                   bm_pos(tbl, 8.25f, 80.25f), glBitmap(5, 2, 0, 0, 0, 0, bits),
+                   glPixelStorei(0x0CF2, 0), glPixelStorei(0x0CF4, 0), glPixelStorei(0x0CF3, 0)));
+    BM("bm_align4", (glPixelStorei(0x0CF5, 4), bm_pos(tbl, 8.25f, 90.25f), glBitmap(13, 3, 0, 0, 0, 0, bits),
+                     glPixelStorei(0x0CF5, 1)));
+    BM("bm_lsb_tri", (glPixelStorei(0x0CF1, 1), tri(tbl, 0, 0, 0), bm_pos(tbl, 8.25f, 70.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_lsb_next", (bm_pos(tbl, 8.25f, 70.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    glPixelStorei(0x0CF1, 0);
+    BM("bm_align4_tri", (glPixelStorei(0x0CF5, 4), tri(tbl, 0, 0, 0), bm_pos(tbl, 8.25f, 90.25f),
+                         glBitmap(13, 3, 0, 0, 0, 0, bits), glPixelStorei(0x0CF5, 1)));
+    BM("bm_33x17", (bm_pos(tbl, 100.25f, 30.25f), glBitmap(33, 17, 0, 0, 0, 0, bits)));
+    BM("bm_64x64", (bm_pos(tbl, 150.25f, 30.25f), glBitmap(64, 64, 0, 0, 0, 0, bits)));
+    BM("bm_300x3", (bm_pos(tbl, 0.25f, 100.25f), glBitmap(300, 3, 0, 0, 0, 0, bits)));
+    BM("bm_3x200", (bm_pos(tbl, 230.25f, 10.25f), glBitmap(3, 200, 0, 0, 0, 0, bits)));
+    BM("bm_1100x2", (bm_pos(tbl, 0.25f, 120.25f), glBitmap(1100, 2, 0, 0, 0, 0, bits)));
+    BM("bm_600x40", (bm_pos(tbl, 0.25f, 130.25f), glBitmap(600, 40, 0, 0, 0, 0, bits)));
+    BM("bm_z", (glRasterPos3f(2.0f * 8.25f / (float)win_w - 1.0f, 2.0f * 100.25f / (float)win_h - 1.0f, 0.5f),
+                glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_w", (glRasterPos4f(2.0f * (2.0f * 8.25f / (float)win_w - 1.0f), 2.0f * (2.0f * 110.25f / (float)win_h - 1.0f), 0, 2),
+                glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_depth", (glEnable(0x0B71), glDepthFunc(0x0203), bm_pos(tbl, 8.25f, 120.25f), glBitmap(4, 2, 0, 0, 0, 0, bits),
+                    glDisable(0x0B71)));
+    BM("bm_fog", (glEnable(0x0B60), bm_pos(tbl, 8.25f, 130.25f), glBitmap(4, 2, 0, 0, 0, 0, bits), glDisable(0x0B60)));
+    BM("bm_blend", (glEnable(0x0BE2), glBlendFunc(0x0302, 0x0303), glEnable(0x0BC0), glAlphaFunc(0x0204, 0.5f),
+                    bm_pos(tbl, 8.25f, 140.25f), glBitmap(4, 2, 0, 0, 0, 0, bits), glDisable(0x0BE2), glDisable(0x0BC0)));
+    BM("bm_scissor", (glEnable(0x0C11), glScissor(4, 100, 30, 60), bm_pos(tbl, 8.25f, 150.25f),
+                      glBitmap(4, 2, 0, 0, 0, 0, bits), glDisable(0x0C11)));
+    BM("bm_cmask", (glColorMask(1, 0, 1, 1), bm_pos(tbl, 8.25f, 160.25f), glBitmap(4, 2, 0, 0, 0, 0, bits),
+                    glColorMask(1, 1, 1, 1)));
+    BM("bm_cull", (glEnable(0x0B44), glCullFace(0x0405), bm_pos(tbl, 8.25f, 165.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    BM("bm_cull_front", (glCullFace(0x0404), bm_pos(tbl, 20.25f, 165.25f), glBitmap(4, 2, 0, 0, 0, 0, bits),
+                         glCullFace(0x0405), glDisable(0x0B44)));
+    BM("bm_front", (glDrawBuffer(0x0404), bm_pos(tbl, 8.25f, 170.25f), glBitmap(4, 2, 0, 0, 0, 0, bits), glDrawBuffer(0x0405)));
+    {
+        static uint32_t texels[8 * 8];
+        unsigned tx;
+        for (int i = 0; i < 64; i++) texels[i] = ((i ^ (i >> 3)) & 1) ? 0xff0000ffu : 0xffffffffu;
+        glGenTextures(1, &tx); glBindTexture(0x0DE1, tx);
+        glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+        glTexImage2D(0x0DE1, 0, 0x1908, 8, 8, 0, 0x1908, 0x1401, texels);
+        glEnable(0x0DE1); glTexEnvi(0x2300, 0x2200, 0x2100);
+        BM("bm_tex_before", textri(tbl));
+        BM("bm_tex", (bm_pos(tbl, 8.25f, 180.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+        BM("bm_tex_after", textri(tbl));
+        BM("bm_tex_batch", (textri(tbl), bm_pos(tbl, 8.25f, 190.25f), glBitmap(4, 2, 0, 0, 0, 0, bits), textri(tbl)));
+        glDisable(0x0DE1);
+    }
+    {
+        static uint32_t lv[16 * 16];
+        unsigned tm; glGenTextures(1, &tm); glBindTexture(0x0DE1, tm);
+        for (int l = 0, s = 16; s >= 1; l++, s /= 2) {
+            for (int i = 0; i < s * s; i++) lv[i] = pattern(i, l + 1);
+            glTexImage2D(0x0DE1, l, 0x1908, s, s, 0, 0x1908, 0x1401, lv);
+        }
+        glTexParameteri(0x0DE1, 0x2801, 0x2703); glTexParameteri(0x0DE1, 0x2800, 0x2601);
+        glEnable(0x0DE1); glTexEnvi(0x2300, 0x2200, 0x1E01);
+        BM("bm_mip_before", textri(tbl));
+        BM("bm_mip", (bm_pos(tbl, 30.25f, 180.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+        glDisable(0x0DE1);
+    }
+    {
+        void (WINAPI *active)(int) = ext("glActiveTextureARB");
+        void (WINAPI *mtc)(int, float, float) = ext("glMultiTexCoord2fARB");
+        static uint32_t a[16 * 16], b[16 * 16];
+        unsigned t2[2];
+        for (int i = 0; i < 256; i++) { a[i] = pattern(i, 1); b[i] = pattern(i, 2); }
+        glGenTextures(2, t2);
+        active(0x84C0); glBindTexture(0x0DE1, t2[0]); glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+        glTexImage2D(0x0DE1, 0, 0x1908, 16, 16, 0, 0x1908, 0x1401, a); glEnable(0x0DE1); glTexEnvi(0x2300, 0x2200, 0x2100);
+        active(0x84C1); glBindTexture(0x0DE1, t2[1]); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2800, 0x2601);
+        glTexImage2D(0x0DE1, 0, 0x1908, 16, 16, 0, 0x1908, 0x1401, b); glEnable(0x0DE1); glTexEnvi(0x2300, 0x2200, 0x2100);
+        BM("bm_mt_before", (glBegin(4), glColor4f(1, 0, 0, 1), mtc(0x84C0, 0, 0), mtc(0x84C1, 0.5f, 0), glVertex3f(-0.5f, -0.5f, 0),
+                            mtc(0x84C0, 1, 0), mtc(0x84C1, 1, 0.5f), glVertex3f(0.5f, -0.5f, 0),
+                            mtc(0x84C0, 0, 1), mtc(0x84C1, 0, 1), glVertex3f(0, 0.5f, 0), glEnd()));
+        BM("bm_mt", (bm_pos(tbl, 40.25f, 180.25f), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+        glDisable(0x0DE1); active(0x84C0); glDisable(0x0DE1);
+    }
+    BM("bm_tri_batch", (tri(tbl, 0, 0, 0), bm_pos(tbl, 8.25f, 200.25f), glBitmap(4, 2, 0, 0, 0, 0, bits), tri(tbl, 0, 0, 0)));
+    BM("bm_invalid", (glRasterPos2f(5, 5), glBitmap(4, 2, 0, 0, 0, 0, bits)));
+    /* For comparison, the vertex colours' quantisation: the same values on points. */
+    mark("vc_points"); glBegin(0);
+    for (int k = 0; k <= 1020; k++) { float v = (float)k / 1020.0f; glColor4f(v, v, v, v); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    /* The raster colour's quantisation: v = k / 1020 in every channel, one 1x1 bitmap each. */
+    mark("bm_qc");
+    for (int k = 0; k <= 1020; k++) {
+        float v = (float)k / 1020.0f;
+        glColor4f(v, v, v, v); bm_pos(tbl, 8.25f, 8.25f); glBitmap(1, 1, 0, 0, 0, 0, bits);
+    }
+    glFinish();
+#undef BM
+    return 1;
+}
 static int run_scene3(DWORD *tbl, const char *scene)
 {
     if (!strcmp(scene, "fog2")) {
@@ -275,6 +430,7 @@ static int run_scene3(DWORD *tbl, const char *scene)
     }
     if (zs_orders(tbl, scene)) return 1;
     if (run_scene6(tbl, scene)) return 1;
+    if (run_scene7(tbl, scene)) return 1;
     if (!strcmp(scene, "cull")) {
         glEnable(0x0B44);
         mark("c_back"); glCullFace(0x0405); tri(tbl, 0, 0, 0); glFinish();

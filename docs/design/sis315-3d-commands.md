@@ -6,7 +6,9 @@ two texture units, all texture environments, the upload formats, 32-bit depth, t
 round 4 (2026-11-29, lead decisions 1-2) adds the ICD's 24/8 depth-layout switch and the vendor's texture
 pitch rule (Sections 6.2, 6.4, 7.2); round 5 (2026-11-29, lead decisions 1-2) the ICD's 0x8B0C shadow and its
 dependency on the GL call order, the words of its 3D clears, and what it emits around the layout switch
-(Sections 6.2, 7.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+(Sections 6.2, 7.2); round 7 (2026-11-29, lead decisions) the ICD's hardware `glBitmap` (Section 7.3), the
+clip words of its 3D clear (7.2) and the other calls that validate its state (`glReadPixels`, `glRasterPos`,
+`glWindowPos`, 6.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -295,12 +297,25 @@ renderer stores the same through Mesa's spans (`sis315_spans.c`: the stencil is 
 the depth spans leave a word that reads back unchanged, because swrast writes back the whole row it read even
 where the depth mask is off). Both pixel operations validate the ICD's state first, so they move the 0x8B0C
 shadow exactly as a draw does (stencil on, depth writes off: `0xFF000000` at the next draw)
-[C:zpx_draw/w_after, zpx_copy/w_after]. `glBitmap` is drawn by the 3D engine (a pre-transformed textured quad
-with an alpha texture, format `0x62`, and the alpha test), validates the same way and leaves the stencil derive
-pending, so the next validation puts the write mask back into bits [31:24] over the cleared low bits
-(`0x0F000000`) [C:zpx_bitmap/w_op, w_after]. CiukiOS draws bitmaps on Mesa's path, validating before and
-setting the derive after (`sis315_render.c bitmap`); the hardware bitmap quad is not implemented (the verifier
-refuses the format and the coloured pre-transformed quad). The ICD exports no separate-stencil entry point:
+[C:zpx_draw/w_after, zpx_copy/w_after]. `glBitmap` is drawn by the 3D engine (Section 7.3), validates the same way
+and leaves the stencil derive pending, so the next validation puts the write mask back into bits [31:24] over the
+cleared low bits (`0x0F000000`) [C:zpx_bitmap/w_op, w_after]. CiukiOS: `sis315_render.c draw_pixels, copy_pixels,
+bitmap` (round 7: the bitmap on the chip, Section 7.3).
+
+Round 7, the other validation points. Round 6's scenes set the raster position after turning the depth mask off,
+and `glRasterPos` validates too, so they did not isolate the pixel operations; round 7 sets it first and adds a
+control in which nothing runs between the two depth-mask calls (the shadow keeps `0x0FFFFFFF`) [C:zpx_none]; the
+draw, copy and bitmap rows keep their values [C:zpx_draw, zpx_copy, zpx_bitmap]. Then, both classes alike:
+`glReadPixels` validates, whatever it reads (stencil, depth or colour) [C:zpx_read, zpx_readz, zpx_readc]; its
+entry (dispatch slot 256, 0x6910688C) makes the same five calls before the read as `glDrawPixels` (slot 257,
+0x691067B4) [D:0x691068FB-0x69106918, 0x6910684C-0x69106869]. `glRasterPos` validates, also for a position
+outside the view volume, and so does `glWindowPos2iARB` (the ICD exports the `glWindowPos*ARB` names; the
+`MESA` names resolve to NULL) [C:zpx_rpos, zpx_wpos]; `glFlush` and `glFinish` do not. A raster position set in
+`GL_SELECT` validates as well and leaves the stencil derive pending (`0x0F000000` at the next draw)
+[C:zpx_rpos_sel]; a `glRenderMode` round trip alone does nothing. CiukiOS: `Driver.ReadPixels` validates, and every
+`glRasterPos*` and `glWindowPos*` entry of the context's dispatch table validates first (in `GL_SELECT` with the
+derive left pending; the four-component `glWindowPos4*MESA` forms, which the ICD does not export, the same, a
+CiukiOS addition); the zs tables hold 110 marks, all matched by Mesa with the CiukiOS renderer. The ICD exports no separate-stencil entry point:
 `DrvGetProcAddress` returns NULL for `glStencilFuncSeparate`, `glStencilOpSeparate`, `glStencilMaskSeparate`,
 `glStencilFuncSeparateATI`, `glStencilOpSeparateATI` and `glActiveStencilFaceEXT` (`glBlendColorEXT` resolves)
 [C:zgpa]. CiukiOS keeps Mesa's GL 2.0 entry points (no feature is gated) and, as a CiukiOS addition, has them
@@ -492,9 +507,23 @@ Section 7 [C:zslayout/l_zclear0]): a complete state block, then 0x8B00 =
 `0x06006040` (class 0x800) plus bit 11 unless both depth and stencil are cleared, the colour surface with 0x8B24 = `0`
 (no colour write), 0x8B08 with function ALWAYS, 0x8B0C (round 5, below), 0x8B50 = `0x07000000 | value << 8 | 0xFF` (ALWAYS), 0x8B54 =
 `0x00222000` (REPLACE), the clip rectangle of the cleared area, and the pre-transformed quad of Section 4
-with z the clear depth. The ICD's clip rectangle for a whole-window clear names one row past the window
-(0x8B64 maximum = height); CiukiOS names the last row, and its verifier refuses a maximum outside the
-drawable (the vendor-capture diagnostic reports this as the only refusal of those marks).
+with z the clear depth.
+
+The clip words of the 3D clear (round 7). Unlike a draw's clip (the last pixel, Section 5), the clear's clip names
+the end of the cleared rectangle, one column and one row past its last pixel, in 0x8B64/0x8B68 and in class
+0x800's floats 0x8D68-0x8D74: the whole window gives `0..W` and `0..H`, a scissored clear the scissor box's end, a
+box crossing the window's edges the clipped box's end [C:zclip/x_full, x_sc, x_sc_s, x_sc_z, x_sc_edge, x_sc_neg,
+x_sc_1, x_vp; every whole-window clear of the stencil, zslayout and zso scenes; both classes]; an empty scissor box
+sends a state block with an empty clip (`0x002000FF` for a 256-row window, 0x8B68 `0xFFFFFFFF`) and no clear
+[C:zclip/x_sc_empty]. The quad's corners are the same rectangle; with the engine's pixel centres at integer
+coordinates and the top-left rule (Section 5, the host model's reading) the quad covers exactly the rectangle and
+the extra clip column and row are never reached. CiukiOS emits the same words (round 3 had named the last pixel,
+and the verifier refused the vendor's maximum, which equals the drawable's size for any clear reaching the right
+or bottom edge). The verifier admits a clip maximum equal to the drawable's size only on the clear quad (0x8ADC
+`0x48`, no colour writes), and only when the bytes such a pixel could reach past the depth surface, at most one
+pitch and one word, are inside the session's texture heap (which `sis315_3d_plan` places right after the depth
+surface): if the chip did write that row, it would write the session's own memory (exact-chip item E5). A draw's
+clip maximum must stay inside the drawable.
 
 The clear's 0x8B0C and bit 11 (round 5; round 3 had written bit 11 for stencil-only clears alone and a 0x8B0C
 in every clear) [C:zso_clr, zso_clr0, zso_clrmask; zslayout/l_zclear1]:
@@ -506,6 +535,72 @@ in every clear) [C:zso_clr, zso_clr0, zso_clrmask; zslayout/l_zclear1]:
 | depth and stencil | clear | none: the clear runs under the shadow word of its state block, `0xFF000000` once bits [23:0] are lost [C:zso_clr/e_zs, zso_clrmask/h_zs0] |
 
 CiukiOS: `sis315_emit_clear3d` takes the shadow word for its state block and emits these words.
+
+### 7.3 The hardware bitmap (round 7)
+
+The ICD draws every `glBitmap` with the 3D engine [C:zbm, zpx_bitmap; both classes; the scene's marks are
+listed in Section 9]. Its texels go into a bitmap cache, a 512x512 16-bit DirectDraw surface the ICD creates at the
+first bitmap and fills in order (each bitmap 16-byte aligned after the previous one) [C:zbm addresses]. The
+sequence, when the state is dirty: the complete state block and flush of a triangle-list draw of the current
+state (Section 6, with the triangle primitive and vertex-format words), then the bitmap block, the vertex packet,
+the end sequence, and a restore; with a clean state the bitmap block follows the previous draw directly.
+
+| Words | Bitmap block | Evidence |
+| --- | --- | --- |
+| 0x8B00 | the draw's enable word with `0x1400` set and bits 9 and 11 clear (texture unit 0 without bit 9, no culling; unit 1's bit 13 stays when two units are enabled) | [C:zbm/bm_basic, bm_cull, bm_mt, bm_fog, bm_blend, bm_depth] |
+| 0x8B04 | the draw's state word plus bit 28 | [C:zbm] |
+| 0x8B20, 0x8B28, 0x8A84 | colour control, colour address (front or back), the class constant | [C:zbm/bm_front] |
+| 0x8BA0 | `0x62030004` (class 0x400) / `0x62030001` (class 0x800): format `0x62`, repeat, one level | [C:zbm] |
+| 0x8BA4, 0x8BB4 | `0` (nearest; no invalidate) | [C:zbm] |
+| 0x8BA8 | size `w << 12 | h` (class 0x800 plus `0x01000000`), w = max(8, next power of two of the width), h the next power of two of the height | [C:zbm/bm_13x5, bm_1x1, bm_9x1, bm_33x17, bm_64x64, bm_300x3, bm_3x200, bm_1100x2, bm_600x40] |
+| 0x8AAC, 0x8AB0, 0x8AE8, 0x8ADC, 0x8AE0 | `0x7F`, `0x09863210`, the quad primitive (`0x300000A8` / `0x30000428`), `0`, `0x00700000` (seven-word vertices) | [C:zbm] |
+| 0x8BB8, 0x8BE8 | the texels' address; the pitch halfword of a pitch of `2 * w` bytes | [C:zbm] |
+| 0x8BAC, 0x8BB0 | `0x80808080`, `0` | [C:zbm] |
+
+The vertex packet holds six seven-word vertices (component layout `0x09863210`: x, y, z, 1/w, colour, s, t): the
+corners (left, bottom), (left, top), (right, top), (left, bottom), (right, top), (right, bottom), where, for the
+GL raster position (x_r, y_r) and origin (x_o, y_o) in a window of height H, left = x_r - x_o - 0.5, right = left +
+width, bottom = H - (y_r - y_o) - 0.5 - 2^-11 (binary32, the class 0x400 viewport's offset convention, in both
+classes), top = bottom - height; z the raster position's window depth, 1/w its clip w's reciprocal, the colour the
+raster colour (A8R8G8B8, latched at `glRasterPos`), s = 0 or width / w, t = 0 at the bitmap's first row (bottom) or
+height / h [C:zbm/bm_basic, bm_orig, bm_int, bm_13x5, bm_z, bm_w, bm_1100x2, bm_600x40, bm_colour]. The colour
+channels are v * 255 rounded to binary32 and then to the nearest integer, ties to even, except v = 0.5, which gives
+`0x7F` and which that rule does not explain (the conversion routine was not traced) [C:zbm/bm_qc, 1021 values per
+class]. (The ICD's vertex colours follow another rule: min(255, trunc(v * 256)) for red, green and blue, and the same for
+alpha except v = 0.25, 0.5 and 0.75, which give `0x3F`, `0x7F` and `0xBF` [C:zbm/vc_points, the same 1021 values
+on points]; CiukiOS's vertex colours round v * 255 and are not changed by round 7: report item.)
+
+After the packet: the end sequence of the draw's words (Section 6), then 0x8B00 and 0x8B04 again with the draw's
+words, 0x8A84, and unit 0 restored: with a texture, 0x8BA0, 0x8BA4, 0x8BA8, 0x8BB4 (the value last sent), 0x8BB8 and
+0x8BE8 as the state programmed them (level 0's address and the first pitch word only, also for a mipmapped
+texture); without one, `0xFFFFFFFF` to 0x8BA0, 0x8BA4, 0x8BA8 and 0x8BB4 [C:zbm/bm_tex, bm_mip, bm_mt, bm_basic].
+No combiner word is written for the bitmap.
+
+The texels: format `0x62`, 16 bits each, `0xFFFF` for a set bit and `0` for a clear one, each texture row the bits
+of the bitmap row's bytes, most significant first (so also the bits past the width in its last byte), then zeros;
+rows past the height are zero [C:zbm texel dumps, bm_basic, bm_13x5, bm_1x1, bm_9x1]. The ICD reads the rows
+tightly packed whatever `GL_UNPACK_ALIGNMENT`, `_ROW_LENGTH`, `_SKIP_ROWS`, `_SKIP_PIXELS` and `_LSB_FIRST` say,
+also when they were set before a draw [C:zbm/bm_lsb, bm_skip, bm_align4, bm_lsb_tri, bm_lsb_next, bm_align4_tri;
+a scratch probe with the default alignment never changed].
+
+Recorded and not copied: a raster position outside the view volume (invalid in GL) still draws, at the last valid
+position [C:zbm/bm_invalid]; in class 0x400 a triangle drawn after a bitmap in the same batch goes out under the
+bitmap's seven-word vertex size, because the restore does not resend the primitive words (class 0x800 does)
+[C:zbm/bm_tri_batch].
+
+CiukiOS (`sis315_emit_bitmap`, `sis315_render.c hardware_bitmap`): the dirty-state sequence above for every bitmap
+(CiukiOS sends the whole state with every draw), with the same block, vertex words, colour rule, end and restore;
+the texels in the session's texture heap after the state's textures (the heap starts over, after the pending
+stream ran, when it is full), uploaded at the vendor's size and pitch. Not copied: the texels follow GL's unpack
+state (Mesa's `_mesa_unpack_bitmap`), because texel data that contradicts GL is not copied (round 7 lead decision
+1); Mesa never calls the driver for an invalid raster position; bitmaps wider or higher than 2048, from a pixel
+buffer object, or under a state the hardware path does not take go to Mesa's software path. The verifier admits
+the block: format `0x62` only on unit 0 and only sampled by the quad; the quad only with its enable word, bit 28,
+the seven-word layout and no culling; the texels inside the texture heap at the programmed pitch; unit 1, when its
+bit is set, programmed and inside the heap; the restore's `0xFFFFFFFF` leaves unit 0 unprogrammed until it is
+written again; 0x8BAC/0x8BB0 one value each; no combiner check for the quad. With the engine's pixel centres at
+integer coordinates (the model's reading) the quad covers the pixels GL's floor() names when the raster position
+minus the origin has a fraction below one half; at one half and above it covers the next pixel (E15).
 
 ## 8. Addresses and the VM base
 
@@ -538,7 +633,13 @@ shadow), zsel (the first-stencil-use calls in `GL_SELECT`) and zstop (planted de
 clear to 0 and the switch). Round 6 scenes: zpop (`glPopAttrib` after a `GL_SELECT` stencil enable), zpx,
 zpx_draw, zpx_copy and zpx_bitmap (the pixel operations' stored values and shadow effects; also in
 `zs_orders.inc`, with the stored-value table `zs_pix_expect`), and, vendor only, zgpa (the separate-stencil
-entry points) and zpxdepth (the CPU path's depth writes). The DirectDraw stand-in returns from `Lock` the pixel
+entry points) and zpxdepth (the CPU path's depth writes). Round 7 scenes: zpx_none, zpx_read, zpx_readz,
+zpx_readc, zpx_rpos, zpx_wpos and zpx_rpos_sel (in `zs_orders.inc`, with zs_pixel_shadow setting the raster position
+before the depth mask changes), and, vendor only, zbm (the hardware bitmap: sizes, origins, raster depth and w,
+colours, unpack state, depth, fog, blend, scissor, colour mask, culling, front buffer, textures before and in the
+same batch, a mipmapped and a two-unit state, an invalid raster position, the 1021-value colour sweep bm_qc and the
+same values as vertex colours, vc_points;
+the bitmap cache's first 64 KiB is written after each mark) and zclip (the 3D clear's clip words). The DirectDraw stand-in returns from `Lock` the pixel
 format the ICD requested at creation (`DDPF_ZBUFFER`, 32 bits for the depth surface), as DirectDraw does.
 Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,
@@ -554,7 +655,7 @@ and 2048, display depth 32 and 16 bits.
 | E2 | the engine's VM base (Section 8) |
 | E3 | the effect of the per-batch flush and end sequences (Section 6) and of the fixed context words |
 | E4 | whether class 0x800 needs 0x8AC0 (AGP vertex buffer base) when vertices are sent in the queue |
-| E5 | that the clip rectangle 0x8B64/0x8B68 bounds every pixel write of the 3D engine, including the hardware clipper's guard band and the pre-transformed clear quad (the verifier relies on it) |
+| E5 | that the clip rectangle 0x8B64/0x8B68 bounds every pixel write of the 3D engine, including the hardware clipper's guard band and the pre-transformed clear and bitmap quads (the verifier relies on it); round 7: that the clear quad, whose clip the ICD names one column and one row past the rectangle (Section 7.2), writes no pixel in that column and row (the top-left rule); the verifier admits that clip only when the bytes it could reach past the depth surface are the session's texture heap |
 | E6 | that the in-queue vertex packet is accepted in "packet mode" without the AGP vertex buffer on both classes |
 | E7 | the per-pixel rules of the round 3 features, which the host model assumes: fog evaluated per vertex from |z_eye| and interpolated; GL's level-of-detail selection and trilinear blend; mirror and border sampling with a transparent black border; the stencil and depth operation order of GL |
 | E8 | 3D idle and reset: `Q_STATUS` bits 28/25 (3D idle, 3D queue empty) as the DDX documents [X:sis310_accel.h:192-204]; reset effect on the 2D engine |
@@ -564,6 +665,7 @@ and 2048, display depth 32 and 16 bits.
 | E11 | that the transform engine clips primitives crossing the near and far planes (the ICD sends them unclipped, Section 5) and how it treats vertices with w <= 0 |
 | E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
 | E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |
+| E15 | the hardware bitmap (Section 7.3): what 0x8B04 bit 28, the texture bits `0x1400` without bit 9, format `0x62` and 0x8BAC/0x8BB0 mean (the host model reads them as: unit 0 sampled nearest only to drop fragments whose texel alpha, the high byte, is zero; the colour is the vertex colour, no combiner); whether the quad's z is the window depth and is fogged; which pixels the quad covers at fractional raster positions (the model: pixel centres at integer coordinates, top-left rule). The first board check draws the zbm scene and reads the pixels back |
 
 ## 11. The first-use functional test (CiukiOS)
 

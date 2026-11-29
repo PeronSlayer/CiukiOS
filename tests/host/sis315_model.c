@@ -162,6 +162,21 @@ static void pretransformed(const uint32_t *w, struct vtx *o)
     o->fog = 1;
 }
 
+/* Spec 7.3, the bitmap quad's seven-word vertex: window x, y, depth, 1/w, colour, s, t (0x8AB0
+ * 0x09863210). Model reading (E15): the depth is the window depth as in the clear quad, and no fog
+ * is computed for window coordinates. */
+static void bitmap_vertex(const uint32_t *w, struct vtx *o)
+{
+    pretransformed(w, o);
+    o->inv_w = fl(w[3]);
+    o->col[0] = (float)(w[4] >> 24) / 255.0f;
+    o->col[1] = (float)((w[4] >> 16) & 255u) / 255.0f;
+    o->col[2] = (float)((w[4] >> 8) & 255u) / 255.0f;
+    o->col[3] = (float)(w[4] & 255u) / 255.0f;
+    o->s[0] = fl(w[5]);
+    o->t[0] = fl(w[6]);
+}
+
 static int compare(unsigned func, double a, double b)
 {
     switch (func) {
@@ -292,7 +307,12 @@ static void texel(struct sis315_model *m, unsigned unit, unsigned level, int u, 
     } else {
         uint16_t x;
         memcpy(&x, p, 2);
-        if (fmt == 0x63) {
+        if (fmt == 0x62) {
+            /* Spec 7.3, the bitmap texture. Model reading (E15): alpha in the high byte, a luminance
+             * in the low byte (the ICD writes 0xFFFF and 0 only). */
+            out[0] = (float)(x >> 8) / 255;
+            out[1] = out[2] = out[3] = (float)(x & 255) / 255;
+        } else if (fmt == 0x63) {
             out[0] = (float)(x >> 12) / 15; out[1] = (float)((x >> 8) & 15) / 15;
             out[2] = (float)((x >> 4) & 15) / 15; out[3] = (float)(x & 15) / 15;
         } else {
@@ -544,13 +564,21 @@ static void weights(const struct vtx *v, double area, double x, double y, double
     out[2] = edge(&v[0], &v[1], x, y) / area;
 }
 
-static void shade(struct sis315_model *m, const struct vtx *v, double area, double x, double y, float colour[4])
+/* 1 when the fragment is discarded. */
+static int shade(struct sis315_model *m, const struct vtx *v, double area, double x, double y, float colour[4])
 {
     double b[3], bx[3], by[3];
     float fog, s[UNITS], t[UNITS], sx[UNITS], tx[UNITS], sy[UNITS], ty[UNITS], c2[4], f2;
     unsigned n = units(m);
     weights(v, area, x, y, b);
     attributes(v, b, colour, &fog, s, t);
+    /* Spec 7.3, model reading (E15): with 0x8B04 bit 28 unit 0 is sampled (nearest) only to drop the
+     * fragments whose texel alpha is zero; the colour is the vertex colour, no combiner applies. */
+    if (R(m, 0x8b04) & 0x10000000u) {
+        float tex[4];
+        sample_level(m, 0, 0, 0, s[0], t[0], tex);
+        return tex[0] == 0;
+    }
     if (n && area != 0) {
         weights(v, area, x + 1, y, bx);
         weights(v, area, x, y + 1, by);
@@ -575,6 +603,7 @@ static void shade(struct sis315_model *m, const struct vtx *v, double area, doub
         float c[3] = {(float)((fc >> 16) & 255) / 255, (float)((fc >> 8) & 255) / 255, (float)(fc & 255) / 255};
         for (unsigned ch = 1; ch < 4; ++ch) colour[ch] = fog * colour[ch] + (1 - fog) * c[ch - 1];
     }
+    return 0;
 }
 
 static void triangle(struct sis315_model *m, const struct vtx *v)
@@ -616,7 +645,7 @@ static void triangle(struct sis315_model *m, const struct vtx *v)
             if (!inside) continue;
             float colour[4];
             double z = (e[0] * v[0].z + e[1] * v[1].z + e[2] * v[2].z) / area;
-            shade(m, v, area, x, y, colour);
+            if (shade(m, v, area, x, y, colour)) continue;
             pixel(m, x, y, z, colour);
         }
 }
@@ -683,7 +712,9 @@ static int packet(struct sis315_model *m, const uint32_t *d, unsigned n)
 {
     unsigned size = (R(m, 0x8ae0) >> 20) & 0x3fu, prim = R(m, 0x8ae8) & 0xffu, per;
     int pre = R(m, 0x8adc) == 0x48u;
-    if (size != 4 && size != 6 && size != 8) return fail(m, "vertex size");
+    /* Spec 7.3: the quad primitive with seven-word vertices and no 0x8ADC is the bitmap quad. */
+    int bitmap = (prim == 0xa8 || prim == 0x28) && size == 7 && !R(m, 0x8adc);
+    if (size != 4 && size != 6 && size != 8 && !bitmap) return fail(m, "vertex size");
     if (prim == 0x88 || prim == 0x08 || prim == 0xa8 || prim == 0x28) per = 3;
     else if (prim == 0xa4 || prim == 0x24) per = 2;
     else if (prim == 0xa0 || prim == 0x20) per = 1;
@@ -692,8 +723,11 @@ static int packet(struct sis315_model *m, const uint32_t *d, unsigned n)
     m->packets++;
     for (unsigned i = 0; i < n; i += size * per) {
         struct vtx v[8];
-        if (pre) {
-            for (unsigned k = 0; k < per; ++k) pretransformed(d + i + k * size, &v[k]);
+        if (pre || bitmap) {
+            for (unsigned k = 0; k < per; ++k) {
+                if (bitmap) bitmap_vertex(d + i + k * size, &v[k]);
+                else pretransformed(d + i + k * size, &v[k]);
+            }
             if (per == 3) triangle(m, v);
             if (m->error) return -1;
             continue;

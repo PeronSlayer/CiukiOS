@@ -628,8 +628,12 @@ int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, 
     if (!(clear_depth && clear_stencil)) w3d(s, 0x8b0c, clear_stencil ? smask << 24 : 0x00ffffffu);
     w3d(s, 0x8b50, 0x07000000u | value << 8 | 0xffu);
     w3d(s, 0x8b54, 0x00222000);
-    x1 = x + w - 1u;
-    y1 = y + h - 1u;
+    /* Round 7: the ICD's clip words for its 3D clear name the end of the rectangle, one column
+     * and one row past its last pixel, in 0x8B64/0x8B68 and in class 0x800's floats
+     * [C:zclip/x_full, x_sc, x_sc_edge, x_sc_neg, x_sc_1; stencil/s_clear; zpop/r_sclear]. The
+     * verifier admits that on this quad only (spec 7.2). */
+    x1 = x + w;
+    y1 = y + h;
     w3d(s, 0x8b64, (y << 13) | y1);
     w3d(s, 0x8b68, (x << 13) | x1);
     if (c == SIS315_CLASS_330) {
@@ -657,6 +661,154 @@ int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, 
         }
     }
     end(s, c, enable, state);
+    return commit(s, start);
+}
+
+/* ---- spec 7.3: the hardware glBitmap (round 7) -------------------------------------------- */
+
+unsigned sis315_bitmap_extent(unsigned n, int is_width)
+{
+    unsigned p = 1;
+    while (p < n && p < 4096u) p <<= 1;
+    return is_width && p < 8u ? 8u : p;
+}
+
+unsigned sis315_bitmap_pitch(unsigned width) { return 2u * width; }
+
+void sis315_bitmap_row(const uint8_t *bits, unsigned bytes, unsigned tex_w, uint16_t *row)
+{
+    for (unsigned x = 0; x < tex_w; ++x) {
+        unsigned byte = x / 8u;
+        row[x] = bits && byte < bytes && (bits[byte] & (0x80u >> (x & 7u))) ? 0xffffu : 0u;
+    }
+}
+
+/* The ICD quantises the raster colour of its bitmap quad as v * 255 rounded to single precision,
+ * then to the nearest integer with ties to even; v = 0.5 (127.5) alone gives 0x7F, which that rule
+ * does not explain (the conversion routine was not traced) and CiukiOS copies as observed
+ * [C:zbm/bm_qc, 1021 values per class; bm_colour]. (Its vertex colours use another rule, spec 7.3.) */
+static unsigned raster_channel(float v)
+{
+    volatile float x;
+    unsigned i;
+    double d;
+    if (!(v > 0)) return 0;
+    if (v >= 1) return 255;
+    x = v * 255.0f;
+    if (x == 127.5f) return 127;
+    i = (unsigned)x;            /* x is in [0, 255): truncation is floor */
+    d = (double)x - (double)i;
+    return d > 0.5 || (d == 0.5 && (i & 1u)) ? i + 1u : i;
+}
+
+uint32_t sis315_raster_colour(const float rgba[4])
+{
+    return raster_channel(rgba[3]) << 24 | raster_channel(rgba[0]) << 16 | raster_channel(rgba[1]) << 8 |
+           raster_channel(rgba[2]);
+}
+
+int sis315_emit_bitmap(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
+                       const struct sis315_bitmap *b)
+{
+    static const uint32_t format[3] = {0x00006210u, 0x00986210u, 0xba986210u};
+    unsigned c, vw, start, x0, y0, x1, y1, tw, th;
+    uint32_t enable, state, prim_word, bitmap_enable;
+    float px[2], py[2], ss, tt;
+    if (!target_ok(t) || !state_ok(t, st) || !b || !b->width || !b->height || b->width > 2048 ||
+        b->height > 2048 || (b->offset & 15u) || !isfinite(b->x) || !isfinite(b->y) || !isfinite(b->z) ||
+        !isfinite(b->w) || b->w == 0)
+        return -EINVAL;
+    tw = sis315_bitmap_extent(b->width, 1);
+    th = sis315_bitmap_extent(b->height, 0);
+    if (b->offset >= t->vram_bytes || (uint64_t)sis315_bitmap_pitch(tw) * th > t->vram_bytes - b->offset)
+        return -EINVAL;
+    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0;
+    c = t->chip_class;
+    vw = vertex_words(st->textures);
+    words(t, st, &enable, &state);
+    prim_word = c == SIS315_CLASS_325 ? 0x41b06088u : 0x41b02008u;
+    if (st->cull && st->cull_ccw) prim_word |= 0x80000000u;
+    /* Spec 7.3 [C:zbm]: texture unit 0 without bit 9, no culling; unit 1 keeps its bit. */
+    bitmap_enable = (enable | 0x1400u) & ~(0x0200u | 0x0800u);
+    /* The quad in the engine's window coordinates: x minus 0.5, y from the top with the class 0x400
+     * viewport's offset (H - 0.5 - 2^-11) [C:zbm/bm_basic, bm_orig, bm_int, bm_600x40]. */
+    px[0] = b->x - 0.5f;
+    px[1] = px[0] + (float)b->width;
+    py[0] = (float)((double)t->height - (double)b->y - 0.5 - 1.0 / 2048.0);
+    py[1] = py[0] - (float)b->height;
+    ss = (float)b->width / (float)tw;
+    tt = (float)b->height / (float)th;
+
+    if (!room(s, 0)) return -EINVAL;
+    start = s->count;
+    state_block(s, t, st, enable, state, x0, y0, x1, y1);
+    if (c == SIS315_CLASS_330) w3d(s, 0x8a84, 0x84060000);
+    w3d(s, 0x8ae8, prim_word);
+    if (c == SIS315_CLASS_330) w3d(s, 0x8aa8, 0);
+    w3d(s, 0x8adc, 0);
+    w3d(s, 0x8ae0, vw << 20);
+    w3d(s, 0x8aac, (1u << vw) - 1u);
+    w3d(s, 0x8ab0, st->textures == 2 && c == SIS315_CLASS_330 ? 0xdc986210u : format[st->textures]);
+    w3d(s, 0x8ab4, 0);
+    flush(s, c, enable, state);
+    /* The bitmap block [C:zbm, zpx_bitmap/w_op, both classes]. */
+    w3d(s, 0x8b00, bitmap_enable);
+    w3d(s, 0x8b04, state | 0x10000000u);
+    w3d(s, 0x8b20, 0x0c000000u | (t->colour_bpp == 32 ? 0x00330000u : 0u) | (t->colour_pitch / 4u));
+    w3d(s, 0x8b28, t->colour_offset >> 1);
+    w3d(s, 0x8a84, c == SIS315_CLASS_325 ? 0x04000000u : 0x84060000u);
+    w3d(s, 0x8ba0, 0x62030000u | (c == SIS315_CLASS_325 ? 0x4u : 0x1u));
+    w3d(s, 0x8ba4, 0);
+    w3d(s, 0x8ba8, (c == SIS315_CLASS_330 ? 0x01000000u : 0u) | tw << 12 | th);
+    w3d(s, 0x8aac, 0x7f);
+    w3d(s, 0x8ab0, 0x09863210);
+    w3d(s, 0x8ae8, c == SIS315_CLASS_325 ? 0x300000a8u : 0x30000428u);
+    w3d(s, 0x8adc, 0);
+    w3d(s, 0x8ae0, 0x00700000);
+    w3d(s, 0x8bb4, 0);
+    w3d(s, 0x8bb8, b->offset);
+    w3d(s, 0x8be8, ((log2u(sis315_bitmap_pitch(tw)) << 9) | 1u) << 16);
+    w3d(s, 0x8bac, 0x80808080);
+    w3d(s, 0x8bb0, 0);
+    put(s, SIS315_PACKET3D);
+    put(s, SIS315_PACKET_LEN | 42u);
+    {
+        /* (left, bottom), (left, top), (right, top), (left, bottom), (right, top), (right, bottom);
+         * t = 0 is the bitmap's first row, at the bottom. */
+        static const uint8_t corner[6][2] = {{0, 0}, {0, 1}, {1, 1}, {0, 0}, {1, 1}, {1, 0}};
+        for (unsigned i = 0; i < 6; ++i) {
+            put(s, fbits(px[corner[i][0]]));
+            put(s, fbits(py[corner[i][1]]));
+            put(s, fbits(b->z));
+            put(s, fbits(1.0f / b->w));
+            put(s, b->argb);
+            put(s, fbits(corner[i][0] ? ss : 0.0f));
+            put(s, fbits(corner[i][1] ? tt : 0.0f));
+        }
+    }
+    end(s, c, enable, state);
+    /* The draw's words again and unit 0 as the state left it [C:zbm/bm_tex, bm_mip, bm_mt; zpx_bitmap]. */
+    w3d(s, 0x8b00, enable);
+    w3d(s, 0x8b04, state);
+    w3d(s, 0x8a84, c == SIS315_CLASS_325 ? 0x04000000u : 0x84060000u);
+    if (st->textures) {
+        const struct sis315_texture *x = &st->tex[0];
+        unsigned levels = x->mip ? x->levels : 1u;
+        uint32_t p0 = (log2u(sis315_texture_pitch(x->format, x->width)) << 9) | 1u, p1 = 0;
+        if (levels > 1)
+            p1 = (log2u(sis315_texture_pitch(x->format, x->width > 1 ? x->width / 2 : 1)) << 9) | 1u;
+        w3d(s, 0x8ba0, texformat(c, x, 0, st->textures));
+        w3d(s, 0x8ba4, texfilter(x));
+        w3d(s, 0x8ba8, (c == SIS315_CLASS_330 ? 0x01000000u : 0u) | (x->width << 12) | x->height);
+        w3d(s, 0x8bb4, x->fresh ? 0xffffffffu : 0u);
+        w3d(s, 0x8bb8, x->offset[0]);
+        w3d(s, 0x8be8, p0 << 16 | p1);
+    } else {
+        w3d(s, 0x8ba0, 0xffffffffu);
+        w3d(s, 0x8ba4, 0xffffffffu);
+        w3d(s, 0x8ba8, 0xffffffffu);
+        w3d(s, 0x8bb4, 0xffffffffu);
+    }
     return commit(s, start);
 }
 

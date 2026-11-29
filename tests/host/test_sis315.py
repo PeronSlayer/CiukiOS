@@ -45,11 +45,12 @@ class SiS315(unittest.TestCase):
                                  capture_output=True, text=True).stdout
             print(out[-6000:], flush=True)
             self.assertIn('sis315: all host checks PASS', out)
-            self.assertEqual(out.count('mutation sweep'), 6)
+            self.assertEqual(out.count('mutation sweep'), 12)   # round 7: bitmap, textured bitmap, one-past clear
             self.assertEqual(out.count('first-use functional test'), 4)
             self.assertEqual(out.count('round 3 scenes'), 2)
             self.assertEqual(out.count('24/8 depth layout (32-bit until the first stencil use'), 2)
             self.assertEqual(out.count('E14 stencil draw in the 32-bit layout admitted'), 2)   # round 6
+            self.assertEqual(out.count('round 7 hardware glBitmap (vendor words, verifier, model)'), 2)
 
     @classmethod
     def setUpClass(cls):
@@ -120,11 +121,13 @@ class SiS315(unittest.TestCase):
                    SDK / 'sis315_emit.c', ROOT / 'tests/host/sis315_model.c', *KERNEL_UNITS]
         result = self.link_and_run('mesa', [(s, strict) for s in sources], strict)
         self.assertIn('sis315 mesa: all checks PASS', result)
-        # Round 6: every zs mark but the vendor's hardware glBitmap, and the 28 stored pixel values.
-        self.assertEqual(result.count('88 marks match the vendor\'s 0x8B0C words, 1 vendor-only; 28 stored pixel values match'), 2)
+        # Round 7: every zs mark (the hardware glBitmap included), and the 28 stored pixel values.
+        self.assertEqual(result.count('110 marks match the vendor\'s 0x8B0C words, 0 vendor-only; 28 stored pixel values match'), 2)
+        # Round 7: the bitmap scenes match Mesa's own bitmap pixel for pixel (a gate in the binary).
+        self.assertEqual(len(re.findall(r'bitmaps.*identical 16384, within 8/255 +0, different +0 \(gate\)', result)), 4)
         # Nine hardware scenes per class (round 3: fog/clip, stencil/Z24S8, Z32, mipmaps/units/formats;
         # round 4: the 24/8 layout switch).
-        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 18)
+        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 22)
         self.assertEqual(len(re.findall(r'hw batches +0, sw batches +[1-9]', result)), 2)
 
     def test_wgl_module_path(self):

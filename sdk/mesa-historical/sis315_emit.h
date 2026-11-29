@@ -137,7 +137,8 @@ int sis315_emit_fill(struct sis315_stream *, const struct sis315_target *, unsig
 /* The 3D clear of spec Section 7.2 (SIS315_Z24S8 with stencil_layout set): depth (clear_depth != 0, value z in [0, 1])
  * and/or stencil (clear_stencil != 0, value s under write mask smask) over the rectangle. zs is the
  * 0x8B0C word in force (the context's shadow, SIS315_ZS_INIT for a fresh context): the ICD's
- * combined depth and stencil clear writes no 0x8B0C of its own and runs under it (round 5). */
+ * combined depth and stencil clear writes no 0x8B0C of its own and runs under it (round 5). Round 7:
+ * the clip words name the rectangle's end, one column and one row past it, as the ICD's. */
 int sis315_emit_clear3d(struct sis315_stream *, const struct sis315_target *, unsigned x, unsigned y,
                         unsigned w, unsigned h, int clear_depth, float z, int clear_stencil,
                         unsigned s, unsigned smask, uint32_t zs);
@@ -146,6 +147,32 @@ int sis315_emit_clear3d(struct sis315_stream *, const struct sis315_target *, un
 int sis315_emit_draw(struct sis315_stream *, const struct sis315_target *,
                      const struct sis315_state *, enum sis315_prim,
                      const struct sis315_vertex *, unsigned count);
+/* Spec 7.3 (round 7): sisgl.dll's hardware glBitmap. The bitmap's texels live in the texture heap as
+ * a 16-bit texture of format 0x62 (sis315_bitmap_row), tex_w x tex_h (sis315_bitmap_extent), at the
+ * pitch sis315_bitmap_pitch. x and y are the GL raster position minus the bitmap origin (window
+ * coordinates, origin bottom-left), z the raster position's window depth, w its clip w. */
+struct sis315_bitmap {
+    unsigned offset;              /* video-memory offset of the texels, 16-byte aligned */
+    unsigned width, height;       /* the bitmap, 1..2048 */
+    float x, y, z, w;
+    uint32_t argb;                /* the raster colour, sis315_raster_colour */
+};
+/* The draw sisgl.dll sends for one glBitmap: the state block and flush of a triangle draw of the
+ * state, the bitmap block (pre-transformed textured quad), the end sequence, then the enable and
+ * state words again and unit 0's words restored (or invalidated with 0xFFFFFFFF when the state has
+ * no texture). Nothing is emitted (0) when the clip rectangle is empty. */
+int sis315_emit_bitmap(struct sis315_stream *, const struct sis315_target *, const struct sis315_state *,
+                       const struct sis315_bitmap *);
+/* The texture side of a bitmap (spec 7.3): width max(8, next power of two), height the next power
+ * of two; the pitch is two bytes per texel. */
+unsigned sis315_bitmap_extent(unsigned n, int is_width);
+unsigned sis315_bitmap_pitch(unsigned width);
+/* One texel row of a bitmap: every bit of the row's bytes, most significant first, as 0xFFFF (set)
+ * or 0 (clear), then zeros up to the texture width. bits may be NULL (a padding row). */
+void sis315_bitmap_row(const uint8_t *bits, unsigned bytes, unsigned tex_w, uint16_t *row);
+/* The raster colour word of a bitmap (spec 7.3): each channel of float v in [0, 1] is v * 255 in
+ * single precision rounded to nearest, ties to even, 0.5 giving 0x7F as the ICD; A8R8G8B8. */
+uint32_t sis315_raster_colour(const float rgba[4]);
 /* Pads the stream with NIL words to a multiple of four words (128-bit queue writes). */
 int sis315_emit_pad(struct sis315_stream *);
 /* The hardware clip rectangle of a state (viewport ∩ scissor ∩ drawable), top-left origin,

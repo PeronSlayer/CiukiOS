@@ -18,8 +18,9 @@
  * zs_summary in test_sis315_vendor.py and by the Mesa test: packets is the number of 2D and 3D
  * packets; state the last 0x8B0C before the first 3D packet or 3D clear block; clear the 0x8B0C the
  * first 3D clear block writes itself; bit11 is 0x8B04 bit 11 in that block. ZS_VENDOR_ONLY rows are
- * marks where the vendor's commands differ from CiukiOS's by design: only zpx_bitmap/w_op (sisgl.dll
- * draws glBitmap with the 3D engine, CiukiOS on Mesa's path); round 6 admitted zsel/q_sdraw. */
+ * marks where the vendor's commands differ from CiukiOS's by design: none since round 7 (round 6
+ * admitted zsel/q_sdraw; round 7 draws glBitmap on the chip as sisgl.dll, zpx_bitmap/w_op). Round 7
+ * adds ZS_WINDOWPOS2I(x, y) (glWindowPos2iARB) to what the includer provides. */
 #define ZS_NONE 0x1u       /* no 3D draw or clear in the mark (state), or no 0x8B0C of its own (clear) */
 #define ZS_NOCLEAR 0x2u    /* no 3D clear in the mark */
 #define ZS_VENDOR_ONLY 1u
@@ -113,12 +114,37 @@ static const struct zs_expect zs_expect[] = {
     {"zpx_copy", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
     {"zpx_copy", "w_after", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
     {"zpx_bitmap", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
-    {"zpx_bitmap", "w_op", 1, 0xff000000u, ZS_NOCLEAR, 0, ZS_VENDOR_ONLY},
+    {"zpx_bitmap", "w_op", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
     {"zpx_bitmap", "w_after", 1, 0x0f000000u, ZS_NOCLEAR, 0, 0},
+    /* round 7: zpx_none is the control (nothing between the depth mask changes keeps the low bits);
+     * glReadPixels validates whatever it reads; so do glRasterPos and glWindowPos2iARB; a raster
+     * position in GL_SELECT validates and leaves the derive pending. */
+    {"zpx_none", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_none", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_none", "w_after", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_read", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_read", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_read", "w_after", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
+    {"zpx_readz", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_readz", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_readz", "w_after", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
+    {"zpx_readc", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_readc", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_readc", "w_after", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos", "w_after", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
+    {"zpx_wpos", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_wpos", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_wpos", "w_after", 1, 0xff000000u, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos_sel", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos_sel", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos_sel", "w_after", 1, 0x0f000000u, ZS_NOCLEAR, 0, 0},
 };
 static const char *const zs_scenes[] = {"zso_ds", "zso_sd", "zso_mask", "zso_nodraw", "zso_clr", "zso_clr0",
                                         "zso_clrmask", "zso_trig", "zsel", "zstop", "zpop", "zpx", "zpx_draw",
-                                        "zpx_copy", "zpx_bitmap"};
+                                        "zpx_copy", "zpx_bitmap", "zpx_none", "zpx_read", "zpx_readz", "zpx_readc",
+                                        "zpx_rpos", "zpx_wpos", "zpx_rpos_sel"};
 /* zstop: 32-bit depth words planted before the stencil clear to 0 (row 0), and the same words with
  * bits 26-31 set (the second row). */
 static const uint32_t zs_planted[4] = {0x02000000u, 0x01f80000u, 0x00000000u, 0x01fc0000u};
@@ -156,19 +182,31 @@ static void zs_plog(const char *scene, const char *tag, int x, int y)
 }
 /* Round 6: a pixel operation's effect on the 0x8B0C shadow. Stencil on with write mask 0x0F, one
  * draw (shadow 0x0FFFFFFF), then the operation with depth writes off: if it validates, the shadow
- * becomes 0xFF000000 (stencil on, depth not written). w_after draws with depth writes on. */
+ * becomes 0xFF000000 (stencil on, depth not written). w_after draws with depth writes on. Round 7:
+ * the raster position is set before the depth mask is turned off, because glRasterPos validates as
+ * well (zpx_rpos; round 6 set it after and its zpx_draw/zpx_copy rows did not isolate the
+ * operation); ops 3-5 are glReadPixels, 6 nothing (the control), 7 a raster position alone, 8
+ * glWindowPos2iARB alone, 9 a raster position in GL_SELECT. */
 static void zs_pixel_shadow(ZS_TABLE, int op)
 {
+    static unsigned selbuf[64];
     static unsigned char bits[8] = {0xa0, 0x50, 0xa0, 0x50, 0xa0, 0x50, 0xa0, 0x50};
+    static unsigned rb[4];
     glDepthFunc(0x0207); glEnable(0x0B71); glEnable(0x0B90); glStencilFunc(0x0207, 0x5A, 0xFF);
     glStencilOp(0x1E01, 0x1E01, 0x1E01); glStencilMask(0x0F); glPixelStorei(0x0CF5, 1);
     mark("w_first"); tri(tbl, 0, 0, 0); glFinish();
     zs_plant(8, 8, 0); zs_plant(0, 0, 1);
-    glDepthMask(0); zs_rpos(tbl, 8, 8);
+    zs_rpos(tbl, 8, 8); glDepthMask(0);
     mark("w_op");
     if (op == 0) glDrawPixels(2, 2, 0x1901, 0x1401, zs_sidx);
     else if (op == 1) glCopyPixels(0, 0, 2, 2, 0x1802);
-    else glBitmap(4, 2, 0, 0, 0, 0, bits);
+    else if (op == 2) glBitmap(4, 2, 0, 0, 0, 0, bits);
+    /* Round 7: glReadPixels of stencil, depth and colour; op 6 calls nothing (the control: the
+     * glDepthMask toggle alone does not validate). */
+    else if (op == 7) zs_rpos(tbl, 8, 8);
+    else if (op == 8) ZS_WINDOWPOS2I(8, 8);
+    else if (op == 9) { glSelectBuffer(64, selbuf); glRenderMode(0x1C02); zs_rpos(tbl, 8, 8); glRenderMode(0x1C00); }
+    else if (op != 6) glReadPixels(0, 0, 2, 2, op == 3 ? 0x1901 : op == 4 ? 0x1902 : 0x1908, op == 4 ? 0x1405 : 0x1401, rb);
     glFinish();
     glDepthMask(1);
     mark("w_after"); tri(tbl, 0, 0, 0); glFinish();
@@ -316,6 +354,13 @@ static int zs_orders(ZS_TABLE, const char *scene)
     if (!strcmp(scene, "zpx_draw")) { zs_pixel_shadow(tbl, 0); return 1; }
     if (!strcmp(scene, "zpx_copy")) { zs_pixel_shadow(tbl, 1); return 1; }
     if (!strcmp(scene, "zpx_bitmap")) { zs_pixel_shadow(tbl, 2); return 1; }
+    if (!strcmp(scene, "zpx_read")) { zs_pixel_shadow(tbl, 3); return 1; }
+    if (!strcmp(scene, "zpx_readz")) { zs_pixel_shadow(tbl, 4); return 1; }
+    if (!strcmp(scene, "zpx_readc")) { zs_pixel_shadow(tbl, 5); return 1; }
+    if (!strcmp(scene, "zpx_none")) { zs_pixel_shadow(tbl, 6); return 1; }
+    if (!strcmp(scene, "zpx_rpos")) { zs_pixel_shadow(tbl, 7); return 1; }
+    if (!strcmp(scene, "zpx_wpos")) { zs_pixel_shadow(tbl, 8); return 1; }
+    if (!strcmp(scene, "zpx_rpos_sel")) { zs_pixel_shadow(tbl, 9); return 1; }
     if (!strcmp(scene, "zso_trig")) {
         /* Which calls re-derive the top byte (stencil write mask): the shadow is first forced to
          * 0xFF000000 (stencil on, depth mask off) with the GL write mask at 0x0F, depth writes are

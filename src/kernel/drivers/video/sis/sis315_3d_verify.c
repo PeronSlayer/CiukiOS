@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS addition (fx-sis315 rounds 2-3). Every rule cites the section of
+ * CiukiOS addition (fx-sis315 rounds 2-7). Every rule cites the section of
  * docs/design/sis315-3d-commands.md that defines it. The register list is closed: a register the
  * renderer does not write is refused, whatever its value. */
 #include "sis315_3d_verify.h"
@@ -24,6 +24,9 @@ enum {
 #define ENABLE_TEX1 0x1600u
 #define ENABLE_TEX2 0x2600u
 #define ENABLE_TEXMASK 0x3600u
+#define ENABLE_BITMAP1 0x1400u /* spec 7.3: the bitmap quad's unit 0 (no bit 9) */
+#define ENABLE_BITMAP2 0x3400u /* the same with unit 1 enabled */
+#define STATE_BITMAP 0x10000000u
 #define ENABLE_ALPHA 0x20000u
 #define ENABLE_ZTEST 0x80000u
 #define ENABLE_ZWRITE 0x100000u
@@ -167,11 +170,26 @@ static int combiner(struct walk *w, unsigned reg, uint32_t v)
     return 1;
 }
 
+/* Section 5: both bounds inclusive. A maximum equal to the drawable's size (one past its last
+ * pixel) is admitted here and refused at the draw unless the draw is the 7.2 clear quad, whose
+ * clip the ICD writes that way (round 7). */
 static int clip(uint32_t v, unsigned limit, int y)
 {
     unsigned lo = (v >> 13) & 0x1fffu, hi = v & 0x1fffu;
     if (y && v == 0x60000000u) return 1; /* Section 5: the initialisation value, clip unknown */
-    return !(v >> 26) && lo <= hi && hi < limit;
+    return !(v >> 26) && lo <= hi && hi <= limit;
+}
+
+/* Round 7 (spec 7.2): a clip one past the drawable lets a write reach row `height` and column
+ * `width` of the depth surface: at most the bytes up to pitch * (height + 1) + 4 after its start.
+ * They must belong to the session: inside its texture heap, which the planner places right after
+ * the depth surface (sis315_3d_plan). */
+static int depth_tail_owned(const struct sis315_3d_binding *b)
+{
+    uint64_t end = (uint64_t)b->depth.offset + (uint64_t)b->depth.pitch * b->height;
+    uint64_t tail_end = end + b->depth.pitch + 4u;
+    return b->depth.bpp == 32 && end >= b->texture_offset &&
+           tail_end <= (uint64_t)b->texture_offset + b->texture_bytes;
 }
 
 /* Spec 6.4: one unit's texture registers (unit 0 at 0x8BA0, unit 1 at 0x8C00). */
@@ -179,10 +197,25 @@ static int texture(struct walk *w, unsigned unit, unsigned off, uint32_t v)
 {
     const struct sis315_3d_binding *b = w->b;
     struct sis315_3d_vtex *t = &w->s.tex[unit];
+    /* Spec 7.3: after a bitmap the ICD writes 0xFFFFFFFF to unit 0's format, filter and size when
+     * no texture is bound; the unit then counts as unprogrammed until they are written again. */
+    if (!unit && v == 0xffffffffu && (off == 0x00 || off == 0x04 || off == 0x08)) {
+        t->seen &= ~(off == 0x00 ? TEX_FORMAT : off == 0x04 ? TEX_FILTER : TEX_SIZE);
+        if (off == 0x00) t->format = 0;
+        if (off == 0x08) t->size = 0;
+        return 1;
+    }
+    if (off == 0x0c) return !unit && v == 0x80808080u; /* spec 7.3, the bitmap block (E15) */
+    if (off == 0x10) return !unit && v == 0;
     if (off == 0x00) {
         static const uint8_t s_modes[4] = {0x01, 0x10, 0x04, 0x44}, t_modes[4] = {0x02, 0x20, 0x08, 0x88};
         uint32_t fmt = v >> 24, wrap = (v >> 16) & 0xffu, stage = v & 0xffu, ok = 0;
         if (v == (unit ? 0x00030000u : 0x00030004u)) { t->format = 0; t->seen |= TEX_FORMAT; return 1; }
+        /* Spec 7.3: the bitmap texture, unit 0 only, repeat, one level. */
+        if (fmt == 0x62) {
+            if (unit || v != (class325(w) ? 0x62030004u : 0x62030001u)) return 0;
+            t->format = v; t->seen |= TEX_FORMAT; return 1;
+        }
         for (unsigned i = 0; i < 4; ++i)
             for (unsigned j = 0; j < 4; ++j) ok |= wrap == (uint32_t)(s_modes[i] | t_modes[j]);
         if ((fmt != 0x73 && fmt != 0x74 && fmt != 0x63 && fmt != 0x60) || !ok || (v & 0xf000u) ||
@@ -255,11 +288,11 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
                          ENABLE_ZWRITE | ENABLE_STENCIL | (class325(w) ? 0x40200040u : 0x00200040u | 0x00008020u);
         uint32_t base = v & ~flags, tex = v & ENABLE_TEXMASK;
         if (base != 0 && base != (class325(w) ? 0x000000a0u : 0x20010084u)) return 0;
-        if (tex && tex != ENABLE_TEX1 && tex != ENABLE_TEX2) return 0;
+        if (tex && tex != ENABLE_TEX1 && tex != ENABLE_TEX2 && tex != ENABLE_BITMAP1 && tex != ENABLE_BITMAP2) return 0;
         w->s.enable = v; w->s.seen |= SEEN_ENABLE; return 1;
     }
     case 0x8b04: {
-        uint32_t base = v & ~(0x20000u | 0x4000u | 0x800u | (class325(w) ? 0x00208000u : 0u));
+        uint32_t base = v & ~(0x20000u | 0x4000u | 0x800u | STATE_BITMAP | (class325(w) ? 0x00208000u : 0u));
         if (class325(w) ? base != 0x02592140u && base != 0x00592140u && base != 0
                         : base != 0x06802040u && base != 0x06002040u && base != 0)
             return 0;
@@ -318,14 +351,16 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
     case 0x8adc:
         if (v != 0 && v != 0x48u) return 0;
         w->s.pretransformed = v; w->s.seen |= SEEN_PRE; return 1;
-    case 0x8ae0:
-        if (v != 0x00400000u && v != 0x00600000u && v != 0x00800000u) return 0;
+    case 0x8ae0: /* 0x00700000: the bitmap quad's seven-word vertex (spec 7.3) */
+        if (v != 0x00400000u && v != 0x00600000u && v != 0x00700000u && v != 0x00800000u) return 0;
         w->s.vsize = v; w->s.seen |= SEEN_VSIZE; return 1;
     case 0x8aac:
-        if (v != 0xfu && v != 0x3fu && v != 0xffu) return 0;
+        if (v != 0xfu && v != 0x3fu && v != 0x7fu && v != 0xffu) return 0;
         w->s.vmask = v; w->s.seen |= SEEN_VMASK; return 1;
     case 0x8ab0:
-        if (v != 0x00006210u && v != 0x00986210u && v != (class325(w) ? 0xba986210u : 0xdc986210u)) return 0;
+        if (v != 0x00006210u && v != 0x00986210u && v != 0x09863210u &&
+            v != (class325(w) ? 0xba986210u : 0xdc986210u))
+            return 0;
         w->s.vformat = v; w->s.seen |= SEEN_VFMT; return 1;
     default:
         return 0;
@@ -352,7 +387,7 @@ static int fill(const struct walk *w, const uint32_t *d)
 static unsigned texel_bytes(uint32_t format) { return (format >> 24) == 0x73 || (format >> 24) == 0x74 ? 4u : 2u; }
 
 /* Spec 6.4: every level the unit samples lies inside the texture heap at its own pitch. */
-static int unit_ok(const struct walk *w, unsigned unit)
+static int unit_ok(const struct walk *w, unsigned unit, int bitmap)
 {
     const struct sis315_3d_binding *b = w->b;
     const struct sis315_3d_vtex *t = &w->s.tex[unit];
@@ -360,6 +395,9 @@ static int unit_ok(const struct walk *w, unsigned unit)
     if ((t->seen & (TEX_FORMAT | TEX_SIZE | TEX_FILTER)) != (TEX_FORMAT | TEX_SIZE | TEX_FILTER) ||
         !t->format || !t->size)
         return 0;
+    /* Spec 7.3: format 0x62 is the bitmap texture of unit 0, sampled by the bitmap quad only; the
+     * quad's unit 0 samples nothing else. */
+    if (((t->format >> 24) == 0x62) != (bitmap && !unit)) return 0;
     levels = ((t->filter >> 16) & 3u) ? ((t->format >> 8) & 0xfu) + 1u : 1u;
     for (unsigned l = 0; l < levels; ++l) {
         unsigned pitch_log = (t->pitch[l] >> 9) & 0xfu, lw = tw >> l ? tw >> l : 1u, lh = th >> l ? th >> l : 1u;
@@ -386,8 +424,21 @@ static int draw(const struct walk *w, const uint32_t *d, unsigned n)
 {
     const struct sis315_3d_vstate *s = &w->s;
     const struct sis315_3d_binding *b = w->b;
-    unsigned per, size, units = (s->enable & ENABLE_TEXMASK) == ENABLE_TEX2 ? 2u : (s->enable & ENABLE_TEXMASK) ? 1u : 0u;
+    uint32_t tex = s->enable & ENABLE_TEXMASK;
+    int quad = s->prim == 0x300000a8u || s->prim == 0x30000428u;
+    /* Spec 7.3: the bitmap quad is the quad primitive in window coordinates without 0x8ADC, its
+     * enable word (unit 0 without bit 9) and 0x8B04 bit 28; each of them only with the others. */
+    int bitmap = quad && !s->pretransformed;
+    unsigned per, size, colour_word, units = tex == ENABLE_TEX2 || tex == ENABLE_BITMAP2 ? 2u : tex ? 1u : 0u;
     if ((s->seen & SEEN_DRAW) != SEEN_DRAW || w->matrix_seen != 0xffffu) return 0;
+    if (bitmap != (tex == ENABLE_BITMAP1 || tex == ENABLE_BITMAP2) || bitmap != !!(s->state & STATE_BITMAP) ||
+        (bitmap && (s->enable & ENABLE_CULL)))
+        return 0;
+    /* Round 7 (spec 7.2): a clip maximum one past the drawable only on the clear quad, and only
+     * when the bytes it can reach past the depth surface are the session's own. */
+    if (((s->clip_y & 0x1fffu) >= b->height || (s->clip_x & 0x1fffu) >= b->width) &&
+        !(quad && s->pretransformed && depth_tail_owned(b)))
+        return 0;
     if (s->cctl == 0x0c000000u || s->clip_y == 0x60000000u) return 0;
     if ((s->enable & (ENABLE_ZTEST | ENABLE_ZWRITE | ENABLE_STENCIL)) &&
         ((s->seen & (SEEN_ZCTL | SEEN_ZADDR)) != (SEEN_ZCTL | SEEN_ZADDR) || s->zctl == 0xf0030000u))
@@ -398,26 +449,27 @@ static int draw(const struct walk *w, const uint32_t *d, unsigned n)
      * the depth control word were checked above, so no write leaves the depth surface. */
     if ((s->enable & ENABLE_STENCIL) && b->depth.bpp != 32) return 0;
     size = s->vsize >> 20;
-    if (size != 4u + 2u * units || s->vmask != (1u << size) - 1u ||
-        s->vformat != (units == 0 ? 0x00006210u : units == 1 ? 0x00986210u :
-                       class325(w) ? 0xba986210u : 0xdc986210u))
+    if (bitmap ? size != 7u || s->vmask != 0x7fu || s->vformat != 0x09863210u
+               : size != 4u + 2u * units || s->vmask != (1u << size) - 1u ||
+                     s->vformat != (units == 0 ? 0x00006210u : units == 1 ? 0x00986210u :
+                                    class325(w) ? 0xba986210u : 0xdc986210u))
         return 0;
-    /* The pre-transformed quad is the 7.2 depth/stencil clear only: no colour writes. */
-    if (s->pretransformed && ((s->prim != 0x300000a8u && s->prim != 0x30000428u) || s->cmask || units))
-        return 0;
-    if (!s->pretransformed && (s->prim == 0x300000a8u || s->prim == 0x30000428u)) return 0;
+    /* The quad with 0x8ADC = 0x48 is the 7.2 depth/stencil clear only: no colour writes. */
+    if (s->pretransformed && (!quad || s->cmask || units)) return 0;
     for (unsigned u = 0; u < units; ++u)
-        if (!unit_ok(w, u)) return 0;
-    if (units && !combiners_ok(w, units)) return 0;
+        if (!unit_ok(w, u, bitmap)) return 0;
+    /* The bitmap quad leaves the combiners as they are (the ICD writes none for it). */
+    if (units && !bitmap && !combiners_ok(w, units)) return 0;
     switch (s->prim & 0xffu) {
     case 0x88: case 0x08: case 0xa8: case 0x28: per = 3; break;
     case 0xa4: case 0x24: per = 2; break;
     default: per = 1; break;
     }
     if (!n || n > SIS315_3D_MAX_PACKET || n % (size * per)) return 0;
+    colour_word = bitmap ? 4u : 3u;
     for (unsigned i = 0; i < n; i += size)
         for (unsigned k = 0; k < size; ++k)
-            if (k != 3 && !finite32(d[i + k])) return 0;
+            if (k != colour_word && !finite32(d[i + k])) return 0;
     return 1;
 }
 

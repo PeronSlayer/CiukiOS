@@ -41,7 +41,11 @@ PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil
              ('zso_clr0', '6'), ('zso_clrmask', '6'), ('zso_trig', '6'), ('zsel', '6'), ('zstop', '6'),
              # round 6: zs_orders.inc (zpop, zpx*) and the vendor-only zgpa/zpxdepth (sisload_scene.inc)
              ('zpop', '6'), ('zpx', '6'), ('zpx_draw', '6'), ('zpx_copy', '6'), ('zpx_bitmap', '6'), ('zgpa', '6'),
-             ('zpxdepth', '6')]
+             ('zpxdepth', '6'),
+             # round 7: zs_orders.inc (the read, raster-position and control scenes), and the vendor-only
+             # zbm (the hardware glBitmap) and zclip (the 3D clear's clip words)
+             ('zpx_none', '6'), ('zpx_read', '6'), ('zpx_readz', '6'), ('zpx_readc', '6'), ('zpx_rpos', '6'),
+             ('zpx_wpos', '6'), ('zpx_rpos_sel', '6'), ('zbm', '6'), ('zclip', '6')]
 PITCH_ALIGN = ('4', '8')     # round 4: DirectDraw pitch alignments the harness hands the ICD
 ZREAD = [('2', '16'), ('6', '32'), ('10', '32')]
 TAG_MARK, TAG_CMDS = 0x4D41524B, 0x434D4453
@@ -164,6 +168,57 @@ def pix_log(path):
     return out
 
 
+def bitmap_draws(path):
+    """Round 7: mark -> list of the bitmap quads in it (3D packets of six seven-word vertices on the
+    quad primitive; bm_tri_batch's triangle after a bitmap is sent under the stale seven-word size and
+    is not one). Each is a
+    dict: 'regs', the 3D registers in force at the packet; 'block', the writes since the previous
+    packet; 'verts', the vertices (seven words each); 'after', the writes after it up to the next
+    packet or mark."""
+    out, current, regs, since, pending = {}, None, {}, [], None
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current], since, pending = [], [], None
+        elif tag == TAG_CMDS and current is not None:
+            i = 0
+            while i < len(words):
+                h = words[i]
+                if h == 0x168F0000 or i + 1 >= len(words):
+                    i += 1
+                elif (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    regs[h & 0xFFFF] = words[i + 1]
+                    since.append((h & 0xFFFF, words[i + 1]))
+                    if pending is not None:
+                        pending['after'].append((h & 0xFFFF, words[i + 1]))
+                    i += 2
+                elif h >> 30 == 2:
+                    n = words[i + 1] & 0xFFFFF
+                    pending = None
+                    if ((h & 0xFFFF0000) == 0xB68A0000 and regs.get(0x8AE0) == 0x00700000 and n % 42 == 0 and
+                            regs.get(0x8AE8) in (0x300000A8, 0x30000428)):
+                        data = words[i + 2:i + 2 + n]
+                        pending = {'regs': dict(regs), 'block': since, 'after': [],
+                                   'verts': [data[k:k + 7] for k in range(0, n, 7)]}
+                        out[current].append(pending)
+                    since = []
+                    i += 2 + n
+                else:
+                    i += 1
+    return out
+
+
+def f32word(x):
+    return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+def pow2(n):
+    p = 1
+    while p < n:
+        p <<= 1
+    return p
+
+
 def last(writes, reg):
     values = [v for r, v in writes if r == reg]
     return values[-1] if values else None
@@ -212,6 +267,10 @@ class SiS315Vendor(unittest.TestCase):
         if scene in ('formats', 'narrow'):
             (RUN / 'tex').mkdir(exist_ok=True)
             env['SIS_TEXDIR'] = str(RUN / 'tex')
+        if scene == 'zbm':
+            # round 7: the bitmap cache's first 64 KiB after each mark, one directory per run
+            (RUN / ('tex.' + name)).mkdir(exist_ok=True)
+            env['SIS_TEXDIR'] = str(RUN / ('tex.' + name))
         with open(RUN / ('err.' + name), 'wb') as err:
             try:
                 r = subprocess.run(['nice', '-n', '19', str(OUT / 'sisload'), str(OUT / 'sisgl.dll'), scene], cwd=RUN,
@@ -342,7 +401,7 @@ class SiS315Vendor(unittest.TestCase):
         per-context shadow, 0x69017DC3/0x690778D0/0x69070E74). Every row of zs_orders.inc's table,
         which sis315_mesa_test.c also checks against the CiukiOS renderer, against both classes."""
         rows = zs_table()
-        self.assertEqual(len(rows), 89)
+        self.assertEqual(len(rows), 110)   # round 7: + the read, raster-position and control scenes
         for chip in CHIPS:
             for scene in sorted({r[0] for r in rows}):
                 got = zs_summary(RUN / f'cap.{scene}.{chip}.pf6')
@@ -423,6 +482,166 @@ class SiS315Vendor(unittest.TestCase):
                          'glStencilFuncSeparateATI', 'glStencilOpSeparateATI', 'glActiveStencilFaceEXT'):
                 self.assertIn(f'GPA {name} null', log)
             self.assertIn('GPA glBlendColorEXT found', log)
+
+    def test_bitmap(self):
+        """Round 7, spec 7.3: sisgl.dll draws glBitmap with the 3D engine (zbm, both classes): the
+        bitmap block's words, the texture's size, pitch and placement, the quad's vertices, the raster
+        colour's quantisation, the end and restore words, and the texels in its bitmap cache (the
+        bits of each row's bytes, most significant first, 0xFFFF set, 0 clear; GL's unpack state is
+        ignored). What CiukiOS copies and what it does not is in the specification."""
+        sizes = {'bm_basic': (4, 2), 'bm_13x5': (13, 5), 'bm_1x1': (1, 1), 'bm_9x1': (9, 1), 'bm_33x17': (33, 17),
+                 'bm_64x64': (64, 64), 'bm_300x3': (300, 3), 'bm_3x200': (3, 200), 'bm_1100x2': (1100, 2),
+                 'bm_600x40': (600, 40)}
+        # raster x, y minus the origin, window z, w (zbm in sisload_scene.inc), 256x256 window
+        places = {'bm_basic': (8.25, 8.25, 0.5, 1), 'bm_orig': (38.75, 7.75, 0.5, 1), 'bm_int': (48, 8, 0.5, 1),
+                  'bm_13x5': (60.25, 8.25, 0.5, 1), 'bm_z': (8.25, 100.25, 0.75, 1), 'bm_w': (8.25, 110.25, 0.5, 2),
+                  'bm_1100x2': (0.25, 120.25, 0.5, 1), 'bm_600x40': (0.25, 130.25, 0.5, 1)}
+        corner = [(0, 0), (0, 1), (1, 1), (0, 0), (1, 1), (1, 0)]
+        for chip, cls in CHIPS.items():
+            draws = bitmap_draws(RUN / f'cap.zbm.{chip}.pf6')
+            c325 = cls == 0x400
+            previous_end = None
+            for name in [m for m in draws if m.startswith('bm_') and m != 'bm_qc']:
+                for d in draws[name]:
+                    r = d['regs']
+                    restored = [v for reg, v in d['after'] if reg == 0x8B00][-1]
+                    state = [v for reg, v in d['after'] if reg == 0x8B04][-1]
+                    self.assertEqual(r[0x8B00], (restored | 0x1400) & ~0xA00, (chip, name))
+                    self.assertEqual(r[0x8B04], state | 0x10000000, (chip, name))
+                    self.assertEqual(r[0x8BA0], 0x62030004 if c325 else 0x62030001, (chip, name))
+                    for reg, value in ((0x8BA4, 0), (0x8BB4, 0), (0x8BAC, 0x80808080), (0x8BB0, 0), (0x8AAC, 0x7F),
+                                       (0x8AB0, 0x09863210), (0x8ADC, 0), (0x8AE0, 0x00700000),
+                                       (0x8AE8, 0x300000A8 if c325 else 0x30000428)):
+                        self.assertEqual(r[reg], value, (chip, name, hex(reg)))
+                    tw, th = (r[0x8BA8] >> 12) & 0xFFF, r[0x8BA8] & 0xFFF
+                    self.assertEqual(r[0x8BA8] >> 24, 0 if c325 else 1)
+                    self.assertEqual(r[0x8BE8], ((2 * tw).bit_length() - 1 << 9 | 1) << 16, (chip, name))
+                    if name in sizes:
+                        w, h = sizes[name]
+                        self.assertEqual((tw, th), (max(8, pow2(w)), pow2(h)), (chip, name))
+                        self.assertEqual([v[5] for v in d['verts']][2], f32word(w / tw))
+                        self.assertEqual([v[6] for v in d['verts']][2], f32word(h / th))
+                    if previous_end is not None and name in sizes:
+                        self.assertEqual(r[0x8BB8], previous_end, (chip, name))   # the cache fills in order
+                    previous_end = r[0x8BB8] + ((2 * tw * th + 15) & ~15) if name in sizes else None
+                    if name in places:
+                        x, y, z, w = places[name]
+                        w_, h_ = sizes.get(name, (4, 2))
+                        px = [struct.unpack('<f', struct.pack('<f', x - 0.5))[0]]
+                        px.append(struct.unpack('<f', struct.pack('<f', px[0] + w_))[0])
+                        py = [struct.unpack('<f', struct.pack('<f', 256 - y - 0.5 - 1 / 2048))[0]]
+                        py.append(struct.unpack('<f', struct.pack('<f', py[0] - h_))[0])
+                        for k, (cx, cy) in enumerate(corner):
+                            v = d['verts'][k]
+                            self.assertEqual(v[:4], [f32word(px[cx]), f32word(py[cy]), f32word(z), f32word(1 / w)],
+                                             (chip, name, k))
+                            self.assertEqual(v[5:], [f32word(cx * w_ / tw), f32word(cy * h_ / th)], (chip, name, k))
+                    if name in ('bm_basic', 'bm_cull', 'bm_fog', 'bm_blend'):
+                        self.assertEqual([reg for reg, _ in d['after'][-4:]], [0x8BA0, 0x8BA4, 0x8BA8, 0x8BB4])
+                        self.assertTrue(all(v == 0xFFFFFFFF for _, v in d['after'][-4:]))
+            # the raster colour latched at glRasterPos, quantised as v * 255 rounded to single
+            # precision, then to nearest with ties to even; v = 0.5 alone gives 0x7F
+            self.assertEqual(draws['bm_colour'][0]['verts'][0][4], 0xBFFF7F40)
+            qc = [d['verts'][0][4] for d in draws['bm_qc']]
+            self.assertEqual(len(qc), 1021)
+            for k, word in enumerate(qc):
+                x = struct.unpack('<f', struct.pack('<f', struct.unpack('<f', struct.pack('<f', k / 1020))[0] * 255))[0]
+                f = math.floor(x)
+                q = 127 if x == 127.5 else f + (1 if x - f > 0.5 or (x - f == 0.5 and f % 2) else 0)
+                self.assertEqual(word, q * 0x01010101, (chip, k))
+            # the vertex colours (points, the same values) follow another rule: red, green and blue
+            # min(255, trunc(v * 256)); alpha the same except 0.25, 0.5, 0.75 (0x3F, 0x7F, 0xBF)
+            vc, current = [], None
+            for tag, words in records(RUN / f'cap.zbm.{chip}.pf6'):
+                if tag == TAG_MARK:
+                    current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+                elif tag == TAG_CMDS and current == 'vc_points':
+                    i = 0
+                    while i < len(words):
+                        h = words[i]
+                        if h == 0x168F0000 or i + 1 >= len(words):
+                            i += 1
+                        elif h >> 30 == 2:
+                            n = words[i + 1] & 0xFFFFF
+                            if (h & 0xFFFF0000) == 0xB68A0000:
+                                vc += [words[i + 2 + k + 3] for k in range(0, n, 4)]
+                            i += 2 + n
+                        else:
+                            i += 2
+            self.assertEqual(len(vc), 1021)
+            for k, word in enumerate(vc):
+                q = min(255, int(struct.unpack('<f', struct.pack('<f', k / 1020))[0] * 256))
+                self.assertEqual(word & 0xFFFFFF, q * 0x010101, (chip, k))
+                self.assertEqual(word >> 24, q - 1 if k in (255, 510, 765) else q, (chip, k))
+            # culling off and unit 1 kept on the quad; unit 0 restored as the state programmed it
+            self.assertFalse(draws['bm_cull'][0]['regs'][0x8B00] & 0x800)
+            self.assertEqual(draws['bm_mt'][0]['regs'][0x8B00] & 0x3600, 0x3400)
+            m = marks(RUN / f'cap.zbm.{chip}.pf6')
+            before = last(m['bm_tex_before'], 0x8BB4)
+            after = dict(draws['bm_tex'][0]['after'])
+            self.assertEqual(after[0x8BB4], before)
+            self.assertEqual(after[0x8BA0], last(m['bm_tex_before'], 0x8BA0))
+            self.assertEqual(after[0x8BB8], last(m['bm_tex_before'], 0x8BB8))
+            mip = [reg for reg, _ in draws['bm_mip'][0]['after']]
+            self.assertEqual(mip[-6:], [0x8BA0, 0x8BA4, 0x8BA8, 0x8BB4, 0x8BB8, 0x8BE8])   # level 0 only
+            # recorded, not copied: an invalid raster position draws at the last valid one; in class
+            # 0x400 a triangle after a bitmap in the same batch goes out under the bitmap's seven-word
+            # vertex size (class 0x800 sends its primitive words again)
+            self.assertEqual(draws['bm_invalid'][0]['verts'][0][1], draws['bm_tri_batch'][0]['verts'][0][1])
+            tri = m['bm_tri_batch']
+            packets = [i for i, (reg, _) in enumerate(tri) if reg == 'packet']
+            self.assertEqual(any(reg == 0x8AE0 for reg, _ in tri[packets[1]:packets[2]]), not c325, chip)
+            # texels: the bits of each row's bytes, most significant first; unpack state ignored
+            tex = RUN / f'tex.zbm.{chip}.pf6'
+            bits = [(i * 37 + 11) & 255 for i in range(64)]
+            bits[0], bits[1] = 0xA0, 0x50
+
+            def texels(mark, w, h):
+                d = draws[mark][0]['regs']
+                off, tw_, th_ = d[0x8BB8] - 0x31080000, (d[0x8BA8] >> 12) & 0xFFF, d[0x8BA8] & 0xFFF
+                data = (tex / f'bm_{mark}.bin').read_bytes()
+                rows = []
+                for row in range(th_):
+                    words = struct.unpack_from('<%dH' % tw_, data, off + row * 2 * tw_)
+                    rows.append(words)
+                return rows
+
+            def expect(w, h, tw_, th_):
+                rb = (w + 7) // 8
+                out = []
+                for row in range(th_):
+                    line = []
+                    for x in range(tw_):
+                        byte = x // 8
+                        on = row < h and byte < rb and bits[row * rb + byte] & (0x80 >> (x & 7))
+                        line.append(0xFFFF if on else 0)
+                    out.append(tuple(line))
+                return out
+            for mark, (w, h) in (('bm_basic', (4, 2)), ('bm_13x5', (13, 5)), ('bm_1x1', (1, 1)), ('bm_9x1', (9, 1)),
+                                 ('bm_lsb', (4, 2)), ('bm_skip', (5, 2)), ('bm_align4', (13, 3)), ('bm_lsb_tri', (4, 2)),
+                                 ('bm_align4_tri', (13, 3))):
+                rows = texels(mark, w, h)
+                self.assertEqual(rows, expect(w, h, len(rows[0]), len(rows)), (chip, mark))
+
+    def test_clear_clip(self):
+        """Round 7, spec 7.2: the clip words of sisgl.dll's 3D clear name the cleared rectangle's end,
+        one column and one row past its last pixel (0x8B64/0x8B68, and class 0x800's floats), for
+        the whole window, scissored clears and scissor boxes crossing the window's edges (zclip; also
+        every whole-window 3D clear of the stencil, zslayout and zso scenes). An empty scissor box
+        sends a state block with an empty clip and no clear."""
+        expect = {'x_full': (0, 256, 0, 256), 'x_sc': (196, 236, 10, 40), 'x_sc_s': (196, 236, 10, 40),
+                  'x_sc_z': (196, 236, 10, 40), 'x_sc_edge': (0, 26, 200, 256), 'x_sc_neg': (233, 256, 0, 15),
+                  'x_sc_1': (0, 1, 0, 256), 'x_vp': (0, 256, 0, 256), 'x_full2': (0, 256, 0, 256)}
+        for chip, cls in CHIPS.items():
+            m = self.capture(f'zclip.{chip}.pf6')
+            for name, (y0, y1, x0, x1) in expect.items():
+                self.assertEqual(last(m[name], 0x8B64), y0 << 13 | y1, (chip, name))
+                self.assertEqual(last(m[name], 0x8B68), x0 << 13 | x1, (chip, name))
+                if cls == 0x800:
+                    self.assertEqual([last(m[name], r) for r in (0x8D68, 0x8D6C, 0x8D70, 0x8D74)],
+                                     [f32word(v) for v in (y0, y1, x0, x1)], (chip, name))
+                self.assertEqual(sum(1 for r, _ in m[name] if r == 'packet'), 1, (chip, name))
+            self.assertFalse(any(r == 'packet' for r, _ in m['x_sc_empty']))
 
     def test_texture_pitch_from_directdraw(self):
         """Round 4, spec 6.4: sisgl.dll programs log2 of the pitch DirectDraw returns, with no minimum

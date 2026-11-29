@@ -499,7 +499,9 @@ FAMILIES = [
             "engine's VM base (CiukiOS assumes 0, video-memory offsets); E3 the effect of the per-batch flush and end sequences "
             "and of the fixed context words, reproduced word for word; E4 whether class 0x800 needs 0x8AC0 (AGP vertex buffer "
             "base) with in-queue vertices; E5 that the clip rectangle 0x8B64/0x8B68 bounds every 3D pixel write including the "
-            "guard band and the pre-transformed clear quad (the verifier relies on it); E6 in-queue vertex packets without the "
+            "guard band and the pre-transformed clear and bitmap quads (the verifier relies on it), and that the clear quad's "
+            "clip one column and one row past the drawable (the ICD's words, copied) writes no pixel there (the verifier "
+            "admits it only when those bytes are the session's texture heap); E6 in-queue vertex packets without the "
             "AGP vertex buffer on both classes; E7 the per-pixel rules of fog, LOD selection, mirror/border sampling and the "
             "stencil/depth order (model assumptions); E8 3D idle/reset (Q_STATUS bits 28/25) and its effect on the 2D engine; "
             "E9 sampling at the vendor display driver's 16- and 32-byte texture pitches (the harness compared pixels at 64); "
@@ -509,7 +511,10 @@ FAMILIES = [
             "E13 the unit +0x14 texture-invalidate word and the border colour register; E14 stencil test with the 32-bit "
             "layout, which the ICD sends after a first stencil use in GL_SELECT (CiukiOS sends the same words, the verifier "
             "admits them on the 32-bit depth surface; the model reads the stencil in bits 31:24 over the 26-bit depth "
-            "field; the first board check reads the words back). A 315PRO/650/661/741 (class 0x400) or "
+            "field; the first board check reads the words back); E15 the hardware glBitmap the ICD sends (copied): 0x8B04 bit 28, "
+            "0x8B00 texture bits 0x1400 without bit 9, the 16-bit texel format 0x62 (0xFFFF set, 0 clear), 0x8BAC/0x8BB0, "
+            "the seven-word window-coordinate vertex (depth, 1/w), and the chip's coverage of the quad at fractional raster "
+            "positions (the model reads bit 28 as dropping texels of alpha 0 and colour from the vertex). A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
       gpu("partial", "native 2D; no complete OpenChrome DDX",

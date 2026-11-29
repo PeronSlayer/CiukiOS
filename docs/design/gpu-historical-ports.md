@@ -3375,3 +3375,41 @@ zpx_bitmap; vendor-only zgpa and zpxdepth; both chip classes alike; `docs/design
 
 LANE COMPLETE on host evidence (round 6). Hardware items E1-E14 remain.
 
+## Round 23: the ICD's hardware glBitmap, the 3D clear's clip words, the other validation points (fx-sis315 round 7, 2026-11-29)
+
+Lead decisions of 2026-11-29 03:37 (directive fx-sis315, Round 7): (1) the vendor's CPU pixel-path depth values are
+not copied (driver rule 2 covers the hardware programming sequence, not software pixel data that contradicts GL);
+(2) `glStencil*Separate` stay exported as Mesa has them. Done, with the specification
+(`docs/design/sis315-3d-commands.md` 6.2, 7.2, 7.3, 9, 10):
+
+1. Hardware `glBitmap` as `sisgl.dll` draws it. New vendor scene zbm (both classes): the ICD draws every bitmap with
+   the 3D engine, a pre-transformed quad of seven-word vertices (window x, y, depth, 1/w, colour, s, t) with a
+   16-bit texture of format `0x62` (`0xFFFF` per set bit) in a bitmap cache, the enable word with `0x1400` and bits 9
+   and 11 clear, 0x8B04 bit 28, 0x8BAC/0x8BB0, then the end sequence and unit 0 restored (or `0xFFFFFFFF`).
+   CiukiOS emits the same words (`sis315_emit_bitmap`), places the texels in the session's texture heap, and the
+   verifier admits the block with the usual bounds and ownership checks (texels in the heap at the programmed
+   pitch, the format only on unit 0 and only for the quad, the quad only with its enable word and bit 28, unit 1
+   programmed when enabled, the invalidated unit unusable until written again). Not copied (decision 1's reasoning):
+   the ICD ignores GL's unpack state for the texels; CiukiOS follows GL. Recorded and not copied: the ICD draws at an
+   invalid raster position, and in class 0x400 sends a triangle after a bitmap in the same batch under the bitmap's
+   vertex size. The raster colour's quantisation is the ICD's (pinned over 1021 values); its vertex colours use
+   another rule, which CiukiOS does not copy yet (report decision item).
+2. The whole-window 3D clear: round 3 refused it because the ICD names the clear's end, one column and one row past
+   its last pixel, in the clip registers, and the verifier refused any clip maximum outside the drawable. The new
+   zclip scene shows the rule for every clear (scissored ones too). CiukiOS now emits the vendor's words, and the
+   verifier admits a maximum equal to the drawable's size on the clear quad only, when the at most one pitch and one
+   word such a pixel could reach past the depth surface are the session's own texture heap (the planner puts it
+   there); E5 records the board check.
+3. `glReadPixels` validates the ICD's state (scenes zpx_read, zpx_readz, zpx_readc against the control zpx_none;
+   its entry makes the same five calls as `glDrawPixels`). The probe also showed that `glRasterPos` and
+   `glWindowPos*ARB` validate, and in `GL_SELECT` leave the stencil derive pending, which round 6's scenes had
+   mixed into the pixel operations' rows: the shared scenes now set the raster position first, and CiukiOS
+   validates at those entry points too (110 marks, all matched by Mesa with the CiukiOS renderer).
+
+Host evidence: `tests/host/test_sis315.py` (the encoder's words against the vendor's, verifier refusals, model
+pixels, three new mutation sweeps per class; the bitmap scenes of the Mesa test match Mesa's own bitmap pixel for
+pixel, a gate), `tests/host/test_sis315_vendor.py` (`test_bitmap`, `test_clear_clip`, 110 zs rows).
+
+### Status
+
+LANE COMPLETE on host evidence (round 7). Hardware items E1-E15 remain.

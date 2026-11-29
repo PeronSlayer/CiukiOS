@@ -18,6 +18,10 @@
 #include "enable.h"
 #include "stencil.h"
 #include "attrib.h"
+#include "rastpos.h"
+#include "drawpix.h"
+#include "image.h"
+#include "imports.h"
 #include <errno.h>
 #include <string.h>
 
@@ -38,7 +42,8 @@ enum { SAVED_CLEAR, SAVED_FINISH, SAVED_FLUSH, SAVED_TEXIMAGE2D, SAVED_TEXSUBIMA
        SAVED_DELETETEXTURE, SAVED_SPANSTART, SAVED_COPYTEX, SAVED_GL_ENABLE, SAVED_GL_DISABLE,
        SAVED_GL_CLEARSTENCIL, SAVED_GL_STENCILFUNC, SAVED_GL_STENCILOP, SAVED_GL_STENCILMASK,
        SAVED_GL_POPATTRIB, SAVED_DRAWPIXELS, SAVED_COPYPIXELS, SAVED_BITMAP,
-       SAVED_GL_STENCILFUNCSEP, SAVED_GL_STENCILOPSEP, SAVED_GL_STENCILMASKSEP, SAVED_COUNT };
+       SAVED_GL_STENCILFUNCSEP, SAVED_GL_STENCILOPSEP, SAVED_GL_STENCILMASKSEP, SAVED_READPIXELS,
+       SAVED_GL_BITMAP, SAVED_COUNT };
 typedef char saved_slots_fit[SAVED_COUNT <= sizeof ((struct sis315_render *)0)->saved /
                                              sizeof ((struct sis315_render *)0)->saved[0] ? 1 : -1];
 
@@ -115,13 +120,17 @@ static int stencil_layout(GLcontext *ctx, struct sis315_render *r)
  * glStencilOp, glStencilMask, glClearStencil, glEnable/glDisable(GL_STENCIL_TEST) and glPopAttrib,
  * redundant ones included, and never after depth calls or glClear; the validation runs at every
  * draw and every glClear. */
-static void zs_validate(GLcontext *ctx, struct sis315_render *r)
+static void zs_update(GLcontext *ctx, struct sis315_render *r)
 {
-    if (r->target.depth_mode != SIS315_Z24S8 || ctx->RenderMode != GL_RENDER) return;
     r->zs_word = sis315_zs_validate(r->zs_word, r->zs_derive, ctx->Stencil.WriteMask[0] & 0xffu,
                                     ctx->Stencil.Enabled && ctx->Visual.stencilBits,
                                     ctx->Depth.Test && ctx->Depth.Mask);
     r->zs_derive = 0;
+}
+static void zs_validate(GLcontext *ctx, struct sis315_render *r)
+{
+    if (r->target.depth_mode != SIS315_Z24S8 || ctx->RenderMode != GL_RENDER) return;
+    zs_update(ctx, r);
 }
 
 /* Mesa drops redundant state calls before its Driver hooks; the ICD acts on every call, so these
@@ -229,9 +238,10 @@ static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
 /* Round 6, the pixel operations (vendor harness scenes zpx, zpx_copy, zpx_bitmap). sisgl.dll draws
  * glDrawPixels and glCopyPixels on the CPU (no command; the depth and colour surfaces locked through
  * DirectDraw) and validates its state first, so they move the 0x8B0C shadow as a draw does
- * [C:zpx_draw/w_after, zpx_copy/w_after]; glBitmap goes through the 3D engine, validates, and leaves
- * the stencil derive pending, so the next validation re-derives the top byte [C:zpx_bitmap/w_after].
- * Mesa calls these hooks only in GL_RENDER with a valid raster position. */
+ * [C:zpx_draw/w_after, zpx_copy/w_after; round 7: with the raster position set before the depth
+ * mask changes, since glRasterPos validates too]; glBitmap (below, round 7: on the chip) validates
+ * and leaves the stencil derive pending [C:zpx_bitmap/w_after]. Mesa calls these hooks only in
+ * GL_RENDER with a valid raster position. */
 static void draw_pixels(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type,
                         const struct gl_pixelstore_attrib *unpack, const GLvoid *pixels)
 {
@@ -249,15 +259,103 @@ static void copy_pixels(GLcontext *ctx, GLint sx, GLint sy, GLsizei w, GLsizei h
     ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLint, GLint, GLenum))r->saved[SAVED_COPYPIXELS])(
         ctx, sx, sy, w, h, dx, dy, type);
 }
-static void bitmap(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, const struct gl_pixelstore_attrib *unpack,
-                   const GLubyte *bits)
+/* Round 7 [C:zs_orders zpx_rpos, zpx_wpos, zpx_rpos_sel, zpx_none]: sisgl.dll validates its state at
+ * glRasterPos and at the glWindowPos*ARB calls it exports, as at a draw; in GL_SELECT it validates
+ * too and leaves the stencil derive pending (the next validation in GL_RENDER re-derives the top
+ * byte). Every RasterPos and WindowPos entry of the context's dispatch table (Mesa's WindowPos*MESA
+ * entries are the ARB ones; the four-component MESA forms, which the ICD does not export, are kept
+ * as Mesa has them and validate the same, a CiukiOS addition) goes through raster_validate. */
+static void raster_validate(void)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r || !outside_begin_end(ctx) || r->target.depth_mode != SIS315_Z24S8) return;
+    if (ctx->RenderMode == GL_RENDER) zs_update(ctx, r);
+    else if (ctx->RenderMode == GL_SELECT) {
+        zs_update(ctx, r);
+        r->zs_derive = 1;
+    }
+}
+#define SIS315_RASTER_ENTRIES(X) \
+    X(RasterPos2d, (GLdouble x, GLdouble y), (x, y)) \
+    X(RasterPos2dv, (const GLdouble *v), (v)) \
+    X(RasterPos2f, (GLfloat x, GLfloat y), (x, y)) \
+    X(RasterPos2fv, (const GLfloat *v), (v)) \
+    X(RasterPos2i, (GLint x, GLint y), (x, y)) \
+    X(RasterPos2iv, (const GLint *v), (v)) \
+    X(RasterPos2s, (GLshort x, GLshort y), (x, y)) \
+    X(RasterPos2sv, (const GLshort *v), (v)) \
+    X(RasterPos3d, (GLdouble x, GLdouble y, GLdouble z), (x, y, z)) \
+    X(RasterPos3dv, (const GLdouble *v), (v)) \
+    X(RasterPos3f, (GLfloat x, GLfloat y, GLfloat z), (x, y, z)) \
+    X(RasterPos3fv, (const GLfloat *v), (v)) \
+    X(RasterPos3i, (GLint x, GLint y, GLint z), (x, y, z)) \
+    X(RasterPos3iv, (const GLint *v), (v)) \
+    X(RasterPos3s, (GLshort x, GLshort y, GLshort z), (x, y, z)) \
+    X(RasterPos3sv, (const GLshort *v), (v)) \
+    X(RasterPos4d, (GLdouble x, GLdouble y, GLdouble z, GLdouble w), (x, y, z, w)) \
+    X(RasterPos4dv, (const GLdouble *v), (v)) \
+    X(RasterPos4f, (GLfloat x, GLfloat y, GLfloat z, GLfloat w), (x, y, z, w)) \
+    X(RasterPos4fv, (const GLfloat *v), (v)) \
+    X(RasterPos4i, (GLint x, GLint y, GLint z, GLint w), (x, y, z, w)) \
+    X(RasterPos4iv, (const GLint *v), (v)) \
+    X(RasterPos4s, (GLshort x, GLshort y, GLshort z, GLshort w), (x, y, z, w)) \
+    X(RasterPos4sv, (const GLshort *v), (v)) \
+    X(WindowPos2dMESA, (GLdouble x, GLdouble y), (x, y)) \
+    X(WindowPos2dvMESA, (const GLdouble *v), (v)) \
+    X(WindowPos2fMESA, (GLfloat x, GLfloat y), (x, y)) \
+    X(WindowPos2fvMESA, (const GLfloat *v), (v)) \
+    X(WindowPos2iMESA, (GLint x, GLint y), (x, y)) \
+    X(WindowPos2ivMESA, (const GLint *v), (v)) \
+    X(WindowPos2sMESA, (GLshort x, GLshort y), (x, y)) \
+    X(WindowPos2svMESA, (const GLshort *v), (v)) \
+    X(WindowPos3dMESA, (GLdouble x, GLdouble y, GLdouble z), (x, y, z)) \
+    X(WindowPos3dvMESA, (const GLdouble *v), (v)) \
+    X(WindowPos3fMESA, (GLfloat x, GLfloat y, GLfloat z), (x, y, z)) \
+    X(WindowPos3fvMESA, (const GLfloat *v), (v)) \
+    X(WindowPos3iMESA, (GLint x, GLint y, GLint z), (x, y, z)) \
+    X(WindowPos3ivMESA, (const GLint *v), (v)) \
+    X(WindowPos3sMESA, (GLshort x, GLshort y, GLshort z), (x, y, z)) \
+    X(WindowPos3svMESA, (const GLshort *v), (v)) \
+    X(WindowPos4dMESA, (GLdouble x, GLdouble y, GLdouble z, GLdouble w), (x, y, z, w)) \
+    X(WindowPos4dvMESA, (const GLdouble *v), (v)) \
+    X(WindowPos4fMESA, (GLfloat x, GLfloat y, GLfloat z, GLfloat w), (x, y, z, w)) \
+    X(WindowPos4fvMESA, (const GLfloat *v), (v)) \
+    X(WindowPos4iMESA, (GLint x, GLint y, GLint z, GLint w), (x, y, z, w)) \
+    X(WindowPos4ivMESA, (const GLint *v), (v)) \
+    X(WindowPos4sMESA, (GLshort x, GLshort y, GLshort z, GLshort w), (x, y, z, w)) \
+    X(WindowPos4svMESA, (const GLshort *v), (v))
+#define SIS315_RASTER_WRAPPER(name, params, args) \
+    static void GLAPIENTRY rp_##name params { raster_validate(); _mesa_##name args; }
+SIS315_RASTER_ENTRIES(SIS315_RASTER_WRAPPER)
+#undef SIS315_RASTER_WRAPPER
+
+/* Round 7: glReadPixels validates as glDrawPixels does: the two entries make the same five calls
+ * before the read (sisgl.dll 0x691068FB-0x69106918 and 0x6910684C-0x69106869) and the shadow moves
+ * [C:zs_orders zpx_read, zpx_readz, zpx_readc against the control zpx_none]. */
+static void read_pixels(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type,
+                        const struct gl_pixelstore_attrib *pack, GLvoid *pixels)
 {
     struct sis315_render *r = lookup(ctx);
     if (!r) return;
     zs_validate(ctx, r);
-    ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, const struct gl_pixelstore_attrib *, const GLubyte *))
-         r->saved[SAVED_BITMAP])(ctx, x, y, w, h, unpack, bits);
-    r->zs_derive = 1;
+    ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const struct gl_pixelstore_attrib *,
+               GLvoid *))r->saved[SAVED_READPIXELS])(ctx, x, y, w, h, format, type, pack, pixels);
+}
+
+/* Round 7: the bitmap's exact origin for the driver hook below. */
+static void GLAPIENTRY gl_bitmap(GLsizei w, GLsizei h, GLfloat xorig, GLfloat yorig, GLfloat xmove, GLfloat ymove,
+                                 const GLubyte *bits)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r) { _mesa_Bitmap(w, h, xorig, yorig, xmove, ymove, bits); return; }
+    r->bm_xorig = xorig;
+    r->bm_yorig = yorig;
+    r->bm_orig = 1;
+    ((void (GLAPIENTRY *)(GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat, const GLubyte *))r->saved[SAVED_GL_BITMAP])(
+        w, h, xorig, yorig, xmove, ymove, bits);
+    r->bm_orig = 0;
 }
 
 /* ---- texture heap ------------------------------------------------------------------------ */
@@ -978,6 +1076,96 @@ static void clear(GLcontext *ctx, GLbitfield mask)
     }
 }
 
+/* ---- glBitmap (round 7, spec 7.3) ---------------------------------------------------------- */
+
+struct bitmap_args { const struct sis315_target *t; const struct sis315_state *st; const struct sis315_bitmap *b; };
+static int emit_bitmap(struct sis315_stream *s, void *arg)
+{
+    struct bitmap_args *a = arg;
+    return sis315_emit_bitmap(s, a->t, a->st, a->b);
+}
+
+/* sisgl.dll draws every bitmap with the 3D engine: a 16-bit texture of format 0x62 whose texels are
+ * the bitmap's bits (0xFFFF set, 0 clear), placed in a bitmap cache surface, and a pre-transformed
+ * quad in the raster colour [C:zbm]. CiukiOS places the texels in the session's texture heap after
+ * the state's textures, starting the heap over (after the pending stream ran) when it is full, as
+ * texture_place does. The texels come from Mesa's unpacking of the bitmap, which follows the GL
+ * unpack state; sisgl.dll ignores it (rows read tightly packed, most significant bit first, whatever
+ * GL_UNPACK_ALIGNMENT, _ROW_LENGTH, _SKIP_* and _LSB_FIRST say [C:zbm/bm_lsb, bm_skip, bm_align4]):
+ * texel data that contradicts GL is not copied (round 7 lead decision 1). 0, or -1 for Mesa's path. */
+static int hardware_bitmap(GLcontext *ctx, struct sis315_render *r, GLsizei width, GLsizei height,
+                           const struct gl_pixelstore_attrib *unpack, const GLubyte *bits)
+{
+    static uint16_t row[2048];
+    const struct gl_texture_object *obj[SIS315_UNITS];
+    struct sis315_state st;
+    struct sis315_bitmap b;
+    struct bitmap_args a = {&r->target, &st, &b};
+    unsigned tw, th, pitch, bytes, rowbytes, offset = 0;
+    const GLfloat *rp = ctx->Current.RasterPos;
+    GLubyte *packed;
+    int e = 0;
+    if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || !bits ||
+        (unpack->BufferObj && unpack->BufferObj->Name) || !(rp[3] != 0))
+        return -1;
+    tw = sis315_bitmap_extent((unsigned)width, 1);
+    th = sis315_bitmap_extent((unsigned)height, 0);
+    pitch = sis315_bitmap_pitch(tw);
+    bytes = (pitch * th + 15u) & ~15u;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        int placed = hardware_state(ctx, r, &st, obj);
+        for (unsigned u = 0; u < st.textures && placed; ++u) placed = !texture_place(r, obj[u], &st.tex[u]);
+        if (!placed) return -1;
+        if (bytes <= r->heap_bytes - r->heap_used) {
+            offset = r->heap_offset + r->heap_used;
+            break;
+        }
+        if (attempt || bytes > r->heap_bytes || sis315_render_flush(r)) return -1;
+        memset(r->cache, 0, sizeof r->cache);
+        r->heap_used = 0;
+    }
+    packed = (GLubyte *)_mesa_unpack_bitmap(width, height, bits, unpack);
+    if (!packed) return -1;
+    rowbytes = ((unsigned)width + 7u) / 8u;
+    for (unsigned y = 0; y < th && !e; ++y) {
+        sis315_bitmap_row(y < (unsigned)height ? packed + y * rowbytes : 0, rowbytes, tw, row);
+        e = r->hooks.upload(r->hooks.ctx, offset + y * pitch, row, pitch);
+    }
+    _mesa_free(packed);
+    if (e) {
+        if (!r->error) r->error = e;
+        return -1;
+    }
+    r->heap_used += bytes;
+    b = (struct sis315_bitmap){offset, (unsigned)width, (unsigned)height,
+                               r->bm_orig ? rp[0] - r->bm_xorig : (GLfloat)IFLOOR(rp[0]),
+                               r->bm_orig ? rp[1] - r->bm_yorig : (GLfloat)IFLOOR(rp[1]), rp[2], rp[3],
+                               sis315_raster_colour(ctx->Current.RasterColor)};
+    e = append(r, emit_bitmap, &a);
+    if (e) {
+        if (!r->error) r->error = e;
+        return -1;
+    }
+    return 0;
+}
+
+static void bitmap(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, const struct gl_pixelstore_attrib *unpack,
+                   const GLubyte *bits)
+{
+    struct sis315_render *r = lookup(ctx);
+    if (!r) return;
+    zs_validate(ctx, r);
+    if (hardware_bitmap(ctx, r, w, h, unpack, bits)) {
+        (void)sis315_render_flush(r);
+        ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, const struct gl_pixelstore_attrib *, const GLubyte *))
+             r->saved[SAVED_BITMAP])(ctx, x, y, w, h, unpack, bits);
+        r->bitmaps_sw++;
+    } else {
+        r->bitmaps_hw++;
+    }
+    r->zs_derive = 1;
+}
+
 static void tex_image_2d(GLcontext *ctx, GLenum target, GLint level, GLint internal, GLint width,
                          GLint height, GLint border, GLenum format, GLenum type, const GLvoid *pixels,
                          const struct gl_pixelstore_attrib *packing, struct gl_texture_object *obj,
@@ -1062,6 +1250,8 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     r->saved[SAVED_DRAWPIXELS] = (void *)ctx->Driver.DrawPixels;
     r->saved[SAVED_COPYPIXELS] = (void *)ctx->Driver.CopyPixels;
     r->saved[SAVED_BITMAP] = (void *)ctx->Driver.Bitmap;
+    r->saved[SAVED_READPIXELS] = (void *)ctx->Driver.ReadPixels;
+    r->bm_orig = 0;
     r->zs_word = SIS315_ZS_INIT;
     r->zs_derive = 0;
     {
@@ -1076,6 +1266,7 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         r->saved[SAVED_GL_STENCILFUNCSEP] = (void *)GET_StencilFuncSeparate(exec);
         r->saved[SAVED_GL_STENCILOPSEP] = (void *)GET_StencilOpSeparate(exec);
         r->saved[SAVED_GL_STENCILMASKSEP] = (void *)GET_StencilMaskSeparate(exec);
+        r->saved[SAVED_GL_BITMAP] = (void *)GET_Bitmap(exec);
         SET_Enable(exec, gl_enable);
         SET_Disable(exec, gl_disable);
         SET_ClearStencil(exec, gl_clear_stencil);
@@ -1086,6 +1277,10 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         SET_StencilFuncSeparate(exec, gl_stencil_func_separate);
         SET_StencilOpSeparate(exec, gl_stencil_op_separate);
         SET_StencilMaskSeparate(exec, gl_stencil_mask_separate);
+        SET_Bitmap(exec, gl_bitmap);
+#define SIS315_RASTER_SET(name, params, args) SET_##name(exec, rp_##name);
+        SIS315_RASTER_ENTRIES(SIS315_RASTER_SET)
+#undef SIS315_RASTER_SET
     }
     ctx->Driver.Clear = clear;
     ctx->Driver.Finish = finish;
@@ -1097,6 +1292,7 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     ctx->Driver.DrawPixels = draw_pixels;
     ctx->Driver.CopyPixels = copy_pixels;
     ctx->Driver.Bitmap = bitmap;
+    ctx->Driver.ReadPixels = read_pixels;
     sw = _swrast_GetDeviceDriverReference(ctx);
     r->saved[SAVED_SPANSTART] = (void *)sw->SpanRenderStart;
     sw->SpanRenderStart = span_start;
@@ -1147,6 +1343,14 @@ void sis315_render_uninstall(GLcontext *ctx)
             SET_StencilOpSeparate(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLenum, GLenum))
                                                  r->saved[SAVED_GL_STENCILOPSEP]);
             SET_StencilMaskSeparate(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLuint))r->saved[SAVED_GL_STENCILMASKSEP]);
+            SET_Bitmap(ctx->Exec, (void (GLAPIENTRY *)(GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat,
+                                                      const GLubyte *))r->saved[SAVED_GL_BITMAP]);
+#define SIS315_RASTER_RESET(name, params, args) SET_##name(ctx->Exec, _mesa_##name);
+            SIS315_RASTER_ENTRIES(SIS315_RASTER_RESET)
+#undef SIS315_RASTER_RESET
+            ctx->Driver.ReadPixels = (void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum,
+                                               const struct gl_pixelstore_attrib *, GLvoid *))
+                                         r->saved[SAVED_READPIXELS];
             _swrast_GetDeviceDriverReference(ctx)->SpanRenderStart =
                 (void (*)(GLcontext *))r->saved[SAVED_SPANSTART];
             contexts[i].ctx = 0;

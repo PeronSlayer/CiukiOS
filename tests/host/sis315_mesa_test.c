@@ -45,6 +45,8 @@ static struct sis315_model model;
 static unsigned long submitted, refused, violations;
 static struct sis315_render render;
 static void zs_record(const uint32_t *words, unsigned count);
+static float bitmap_corner[16][2];
+static unsigned bitmap_quads;
 
 /* ---- the platform stand-in: kernel verifier + chip model -------------------------------- */
 
@@ -73,6 +75,12 @@ static int submit(void *ctx, const uint32_t *words, unsigned count)
     model.violations = 0;
     ++submitted;
     zs_record(words, count);
+    /* Round 7: the first corner of every bitmap quad (six seven-word vertices). */
+    for (unsigned i = 0; i + 9 < count; ++i)
+        if (words[i] == SIS315_PACKET3D && words[i + 1] == (SIS315_PACKET_LEN | 42u) && bitmap_quads < 16) {
+            memcpy(&bitmap_corner[bitmap_quads][0], &words[i + 2], 4);
+            memcpy(&bitmap_corner[bitmap_quads++][1], &words[i + 3], 4);
+        }
     return 0;
 }
 static int upload(void *ctx, unsigned offset, const void *data, unsigned bytes)
@@ -479,6 +487,91 @@ static void scene_textures(void)
     glDeleteTextures(6, t);
 }
 
+/* Round 7: glBitmap on the chip (spec 7.3), against Mesa's own bitmap: sizes that need padding,
+ * origins, a bitmap crossing the window edge, the scissor, the depth test with the raster depth, the
+ * unpack state (CiukiOS follows GL; sisgl.dll ignores it), with an axis-aligned quad drawn in
+ * between. Every raster position minus origin has a fraction below one half: there the vendor's quad
+ * (x - 0.5, y from the top - 0.5 - 2^-11) covers the pixels GL's floor() names in the host model
+ * (spec 7.3; at fractions of one half and more it is one pixel off GL, E15). The scene must match
+ * Mesa's bitmap pixel for pixel. */
+extern void GLAPIENTRY glWindowPos2iARB(GLint x, GLint y);
+#define BITMAPS 9u
+static void bitmap_pos(float x, float y, float z)
+{
+    glRasterPos3f(2.0f * x / (float)W - 1.0f, 2.0f * y / (float)H - 1.0f, z);
+}
+static void bitmap_calls(void)
+{
+    static GLubyte bits[64 * 64 / 8];
+    for (unsigned i = 0; i < sizeof bits; ++i) bits[i] = (GLubyte)(i * 37u + 11u);
+    glClearColor(0.25f, 0.25f, 0.25f, 1);
+    glClearDepth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glColor3f(0.2f, 0.6f, 0.8f);
+    bitmap_pos(6.25f, 6.25f, 0);
+    glBitmap(4, 2, 0, 0, 6, 1, bits);
+    glBitmap(13, 5, 0, 0, 0, 0, bits);
+    glColor4f(1, 0.25f, 0.75f, 1);
+    glWindowPos2iARB(20, 30);
+    glBitmap(33, 17, 1.75f, 0.75f, 0, 0, bits);
+    glWindowPos2iARB(100, 100);
+    glBitmap(64, 64, 0, 0, 0, 0, bits);                   /* crosses the window's top and right edges */
+    glPixelStorei(GL_UNPACK_LSB_FIRST, GL_TRUE);
+    glWindowPos2iARB(5, 60);
+    glBitmap(13, 3, 0, 0, 0, 0, bits);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glWindowPos2iARB(5, 70);
+    glBitmap(13, 3, 0, 0, 0, 0, bits);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(40, 60, 20, 20);
+    glWindowPos2iARB(35, 55);
+    glBitmap(64, 64, 0, 0, 0, 0, bits);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glBegin(GL_QUADS);
+    glColor3f(0, 1, 0); glVertex3f(-1, 0, 0); glVertex3f(0, 0, 0); glVertex3f(0, 1, 0); glVertex3f(-1, 1, 0);
+    glEnd();
+    glColor3f(1, 1, 0);
+    bitmap_pos(3.25f, 67.25f, 0.5f);                      /* behind the quad: hidden */
+    glBitmap(32, 32, 0, 0, 0, 0, bits);
+    bitmap_pos(28.25f, 67.25f, -0.5f);                    /* in front of it */
+    glBitmap(32, 32, 0, 0, 0, 0, bits);
+    glDisable(GL_DEPTH_TEST);
+}
+static void scene_bitmap(void)
+{
+    bitmap_quads = 0;
+    bitmap_calls();
+    glFinish();
+    CHECK(render.force_software ? !render.bitmaps_hw : render.bitmaps_hw == BITMAPS && !render.bitmaps_sw);
+    /* The third bitmap's exact origin (1.75, 0.75) at window position (20, 30): the vendor's words. */
+    if (!render.force_software)
+        CHECK(bitmap_quads == BITMAPS && bitmap_corner[2][0] == 17.75f &&
+              bitmap_corner[2][1] == (float)(128.0 - 29.25 - 0.5 - 1.0 / 2048.0));
+}
+static void scene_bitmap_stencil(void)
+{
+    glEnable(GL_STENCIL_TEST);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilFunc(GL_ALWAYS, 0x21, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    bitmap_calls();
+    /* Only where a bitmap bit was drawn the stencil is 0x21: draw through it. */
+    glStencilFunc(GL_EQUAL, 0x21, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glBegin(GL_QUADS);
+    glColor3f(1, 0, 1); glVertex3f(-1, -1, 0); glVertex3f(1, -1, 0); glVertex3f(1, 1, 0); glVertex3f(-1, 1, 0);
+    glEnd();
+    glDisable(GL_STENCIL_TEST);
+    glFinish();
+    CHECK(render.force_software ? !render.bitmaps_hw : render.bitmaps_hw == BITMAPS && !render.bitmaps_sw);
+}
+
 static void scene_fallback(void)
 {
     /* Line polygon mode and a texture LOD bias: both stay on Mesa's swrast path. */
@@ -581,6 +674,7 @@ static void zs_log(const char *when, int i)
 static unsigned zs_pix_checked;
 static void zs_plog_check(const char *scene, const char *tag, int i, uint32_t value);
 #define ZS_PLOG(scene, tag, i, value) zs_plog_check(scene, tag, i, value)
+#define ZS_WINDOWPOS2I(x, y) glWindowPos2iARB((x), (y))
 #include "sis315_vendor/zs_orders.inc"
 static void zs_plog_check(const char *scene, const char *tag, int i, uint32_t value)
 {
@@ -658,13 +752,16 @@ static void check_zs_orders(unsigned cls)
            "%u stored pixel values match\n", cls, compared, vendor_only, zs_pix_checked);
 }
 
-struct scene { const char *name; void (*draw)(void); int expect_hw; enum sis315_depth mode; };
+/* exact (round 7): the chip model must match Mesa's software path pixel for pixel (a gate). */
+struct scene { const char *name; void (*draw)(void); int expect_hw; enum sis315_depth mode; int exact; };
 static const struct scene scenes[] = {
-    {"triangle", scene_triangle, 1, SIS315_Z16}, {"depth/cull/perspective/flat", scene_depth, 1, SIS315_Z16},
-    {"texture/blend/alpha", scene_texture, 1, SIS315_Z16}, {"lines/points/scissor/mask", scene_lines, 1, SIS315_Z16},
-    {"fog/near-plane clip", scene_fog_clip, 1, SIS315_Z16}, {"stencil/Z24S8/3D clear", scene_stencil, 1, SIS315_Z24S8},
-    {"Z32 depth", scene_z32, 1, SIS315_Z32}, {"24/8 layout switch", scene_layout_switch, 1, SIS315_Z24S8}, {"mipmaps/2 units/env/formats", scene_textures, 1, SIS315_Z16},
-    {"line mode+LOD bias (swrast)", scene_fallback, 0, SIS315_Z16},
+    {"triangle", scene_triangle, 1, SIS315_Z16, 0}, {"depth/cull/perspective/flat", scene_depth, 1, SIS315_Z16, 0},
+    {"texture/blend/alpha", scene_texture, 1, SIS315_Z16, 0}, {"lines/points/scissor/mask", scene_lines, 1, SIS315_Z16, 0},
+    {"fog/near-plane clip", scene_fog_clip, 1, SIS315_Z16, 0}, {"stencil/Z24S8/3D clear", scene_stencil, 1, SIS315_Z24S8, 0},
+    {"Z32 depth", scene_z32, 1, SIS315_Z32, 0}, {"24/8 layout switch", scene_layout_switch, 1, SIS315_Z24S8, 0}, {"mipmaps/2 units/env/formats", scene_textures, 1, SIS315_Z16, 0},
+    {"line mode+LOD bias (swrast)", scene_fallback, 0, SIS315_Z16, 0},
+    {"bitmaps (round 7)", scene_bitmap, 1, SIS315_Z16, 1},
+    {"bitmaps/stencil/Z24S8 (round 7)", scene_bitmap_stencil, 1, SIS315_Z24S8, 1},
 };
 
 static uint8_t image[2][W * H * 4];
@@ -695,8 +792,10 @@ static void run(unsigned cls, const struct scene *s)
         }
         if (!max) ++same; else if (max <= 8) ++close; else ++differ;
     }
+    if (s->exact) CHECK(!close && !differ);
     printf("sis315 mesa class 0x%x %-30s hw batches %3lu, sw batches %3lu; vs swrast: identical %5lu, within 8/255 %5lu, "
-           "different %5lu (diagnostic)\n", cls, s->name, hw_batches, sw_batches, same, close, differ);
+           "different %5lu (%s)\n", cls, s->name, hw_batches, sw_batches, same, close, differ,
+           s->exact ? "gate" : "diagnostic");
 }
 
 int main(void)

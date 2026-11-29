@@ -460,3 +460,23 @@ file; CiukiOS additions only:
 51. `sdk/mesa-historical/sis315_spans.c`: the stencil spans reach bits [31:24] in both layouts (before the switch
     too, where the ICD's CPU pixel path stores stencil); the depth spans leave a word that reads back as the value
     written (swrast writes back whole rows it read, also with the depth mask off).
+
+## Round 23 (fx-sis315 round 7): the hardware glBitmap, the clear's clip words, the other validation points
+
+Lead decisions of 2026-11-29 03:37 (directive fx-sis315, Round 7). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+52. `sdk/mesa-historical/sis315_emit.c/.h`: `sis315_emit_bitmap` (the ICD's hardware bitmap: the state block and
+    flush of the draw, the bitmap block, the quad of seven-word vertices, the end sequence, unit 0 restored or
+    invalidated), `sis315_bitmap_extent`, `sis315_bitmap_pitch`, `sis315_bitmap_row` (the texels, `0xFFFF` per set
+    bit) and `sis315_raster_colour` (the ICD's raster colour quantisation); `sis315_emit_clear3d` names the clear's
+    end in the clip words, one column and one row past it, as the ICD (`docs/design/sis315-3d-commands.md` 7.2,
+    7.3).
+53. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.Bitmap` draws on the chip (`hardware_bitmap`: the texels,
+    unpacked with Mesa's `_mesa_unpack_bitmap`, in the texture heap after the state's textures; Mesa's path for
+    bitmaps over 2048, from a pixel buffer object, or under a state the hardware path does not take);
+    `glBitmap` is wrapped in the dispatch table to keep the exact origin (the driver hook gets only the floored
+    position); statistics `bitmaps_hw`/`bitmaps_sw`.
+54. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.ReadPixels` validates the 0x8B0C shadow before Mesa's own;
+    every `RasterPos` and `WindowPos` entry of the dispatch table (48, restored at uninstall) validates first, in
+    `GL_SELECT` leaving the stencil derive pending, as the ICD; `saved[]` grows to 23 slots.

@@ -89,9 +89,14 @@ static int binding_allows(void *ctx, unsigned long offset, unsigned bytes)
 {
     const struct sis315_3d_binding *b = ctx;
     const struct sis315_3d_surface *s[3] = {&b->colour[0], &b->colour[1], &b->depth};
+    uint64_t dend = b->depth.offset + (uint64_t)b->depth.pitch * b->height, tail = dend + b->depth.pitch + 4u;
     for (unsigned i = 0; i < 3; ++i)
         if (offset >= s[i]->offset && offset + bytes <= s[i]->offset + (uint64_t)s[i]->pitch * b->height) return 1;
-    return 0;
+    /* Round 7 (spec 7.2): the clear quad's clip one past the drawable can reach up to one row and one
+     * word after the depth surface; the verifier admits that clip only when those bytes are the
+     * session's own texture heap, and so does the oracle. */
+    return b->depth.bpp == 32 && dend >= b->texture_offset && tail <= (uint64_t)b->texture_offset + b->texture_bytes &&
+           offset >= dend && offset + bytes <= tail;
 }
 
 /* Runs a stream through the verifier and the model; returns the model. */
@@ -433,7 +438,7 @@ static void test_refusals(unsigned cls)
         static const uint32_t probes[][2] = {
             {0x368085c4u, 0}, {0x36808ac0u, 0x2e000000u}, {0x16808210u, 0}, {0x768a8b00u, 0x62100001u},
             {0x568a8200u, 0x62100001u}, {0x36808b14u, 0}, {0x36808b28u, 0x123u}, {0x36808bb8u, 0},
-            {0x36808b64u, 0x00002000u | 64u}, {0x36808b00u, 0x000000a1u}, {0x36808b00u, 0x000001a0u},
+            {0x36808b64u, 0x00002000u | 65u}, {0x36808b00u, 0x000000a1u}, {0x36808b00u, 0x000001a0u},
             {0x36808b5cu, 0x001000bbu}, {0x36808ae8u, 0x41b06089u}, {0x36809408u, 0x7f800000u},
             {0x368095a0u, 0x7fc00000u}, {0x36808d60u, 7}, {0x36808b0au, 0}, {0x12345678u, 0},
         };
@@ -1308,6 +1313,273 @@ static void test_e14(unsigned cls)
            cls);
 }
 
+/* ---- round 7: the hardware glBitmap (spec 7.3) and the clear's one-past clip (spec 7.2) ---- */
+
+/* The bitmap of the vendor's zbm/bm_basic: 4x2, rows 1010 and 0101 (most significant bit first),
+ * at raster position (8.25, 8.25), window depth 0.5, w 1, white, in a 256x256 window. */
+static const uint8_t bm_bits[2] = {0xa0, 0x50};
+static unsigned emit_bitmap_scene(const struct sis315_target *t, const struct sis315_state *st, unsigned offset,
+                                  uint32_t argb, uint32_t *buf, unsigned cap)
+{
+    struct sis315_stream s = {buf, 0, cap};
+    struct sis315_bitmap bm = {offset, 4, 2, 8.25f, 8.25f, 0.5f, 1.0f, argb};
+    CHECK(!sis315_emit_init(&s, t));
+    CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff202020u));
+    CHECK(!sis315_emit_bitmap(&s, t, st, &bm));
+    CHECK(!sis315_emit_pad(&s));
+    return s.count;
+}
+static void put_bitmap(uint8_t *vram, unsigned offset)
+{
+    uint16_t row[8];
+    for (unsigned y = 0; y < 2; ++y) {
+        sis315_bitmap_row(&bm_bits[y], 1, 8, row);
+        memcpy(vram + offset + y * sis315_bitmap_pitch(8), row, sizeof row);
+    }
+}
+static unsigned find_word(const uint32_t *w, unsigned n, uint32_t header, uint32_t value)
+{
+    for (unsigned i = 0; i + 1 < n; ++i)
+        if (w[i] == header && (value == 0xdeadbeefu || w[i + 1] == value)) return i;
+    return n;
+}
+
+static void test_round7(unsigned cls)
+{
+    static uint8_t vram[VRAM];
+    struct sis315_3d_layout l;
+    struct sis315_3d_binding b;
+    struct sis315_target t;
+    struct sis315_state st;
+    struct sis315_model m;
+    unsigned n, at, c325 = cls == 0x400;
+    /* The vendor's bitmap block and vertices for zbm/bm_basic [C], from 0x8B00 to the packet, and
+     * the end and restore words after it (state without texture). */
+    const uint32_t block[] = {
+        0x36808b00u, c325 ? 0x000014a0u : 0x20211484u, 0x36808b04u, c325 ? 0x12592140u : 0x16802040u,
+        0x36808b20u, 0x0c330100u, 0x36808b28u, 0, 0x36808a84u, c325 ? 0x04000000u : 0x84060000u,
+        0x36808ba0u, c325 ? 0x62030004u : 0x62030001u, 0x36808ba4u, 0, 0x36808ba8u, c325 ? 0x00008002u : 0x01008002u,
+        0x36808aacu, 0x7fu, 0x36808ab0u, 0x09863210u, 0x36808ae8u, c325 ? 0x300000a8u : 0x30000428u,
+        0x36808adcu, 0, 0x36808ae0u, 0x00700000u, 0x36808bb4u, 0, 0x36808bb8u, 0, 0x36808be8u, 0x08010000u,
+        0x36808bacu, 0x80808080u, 0x36808bb0u, 0, 0xb68a0000u, 0x6210002au,
+        0x40f80000u, 0x43773fe0u, 0x3f000000u, 0x3f800000u, 0xffffffffu, 0, 0,
+        0x40f80000u, 0x43753fe0u, 0x3f000000u, 0x3f800000u, 0xffffffffu, 0, 0x3f800000u,
+        0x413c0000u, 0x43753fe0u, 0x3f000000u, 0x3f800000u, 0xffffffffu, 0x3f000000u, 0x3f800000u,
+        0x40f80000u, 0x43773fe0u, 0x3f000000u, 0x3f800000u, 0xffffffffu, 0, 0,
+        0x413c0000u, 0x43753fe0u, 0x3f000000u, 0x3f800000u, 0xffffffffu, 0x3f000000u, 0x3f800000u,
+        0x413c0000u, 0x43773fe0u, 0x3f000000u, 0x3f800000u, 0xffffffffu, 0x3f000000u, 0,
+    };
+    const uint32_t tail325[] = {
+        0x36808d60u, 2, 0x36808d60u, 2, 0x36808d60u, 2, 0x36808d60u, 2, 0x36808b04u, 0x0279a140u, 0x36808b04u, 0x02592140u,
+        0x36808b00u, 0x402000e0u, 0x36808b00u, 0x402000e0u, 0x36808b00u, 0x402000e0u, 0x36808b00u, 0x402000e0u,
+        0x36808b00u, 0x402000e0u, 0x36808b00u, 0x402000e0u, 0x36808b00u, 0x402000e0u, 0x36808b00u, 0x402000e0u,
+        0x36808b00u, 0x000000a0u, 0x36808b00u, 0x000000a0u, 0x36808b04u, 0x02592140u, 0x36808a84u, 0x04000000u,
+        0x36808ba0u, 0xffffffffu, 0x36808ba4u, 0xffffffffu, 0x36808ba8u, 0xffffffffu, 0x36808bb4u, 0xffffffffu,
+    };
+    const uint32_t tail330[] = {
+        0x36808d60u, 3, 0x36808b04u, 0x06802040u, 0x36808b00u, 0x202100c4u, 0x36808b00u, 0x202100c4u,
+        0x36808b00u, 0x202100c4u, 0x36808b00u, 0x202100c4u, 0x36808b00u, 0x20210084u, 0x36808b00u, 0x20210084u,
+        0x36808b04u, 0x06802040u, 0x36808a84u, 0x84060000u,
+        0x36808ba0u, 0xffffffffu, 0x36808ba4u, 0xffffffffu, 0x36808ba8u, 0xffffffffu, 0x36808bb4u, 0xffffffffu,
+    };
+    const uint32_t *tail = c325 ? tail325 : tail330;
+    unsigned tail_n = c325 ? sizeof tail325 / 4u : sizeof tail330 / 4u;
+    uint32_t expect[sizeof block / 4u];
+
+    /* 1. The encoder emits the vendor's bitmap block, vertices, end and restore words. */
+    layout_z(cls, 256, 256, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z32, &t);
+    base_state(&t, &st);
+    memset(vram, 0, sizeof vram);
+    put_bitmap(vram, l.texture);
+    n = emit_bitmap_scene(&t, &st, l.texture, sis315_raster_colour((const float[4]){1, 1, 1, 1}), words,
+                          SIS315_3D_MAX_WORDS);
+    memcpy(expect, block, sizeof block);
+    expect[7] = t.colour_offset >> 1;
+    expect[29] = l.texture;
+    at = find_word(words, n, 0x36808b00u, expect[1]);
+    CHECK(at < n && n - at >= sizeof block / 4u + tail_n);
+    for (unsigned i = 0; i < sizeof block / 4u; ++i)
+        if (words[at + i] != expect[i]) fprintf(stderr, "word %u: %08x, expected %08x\n", i, words[at + i], expect[i]);
+    CHECK(!memcmp(words + at, expect, sizeof block));
+    CHECK(!memcmp(words + at + sizeof block / 4u, tail, tail_n * 4u));
+    /* The raster colour rule: v * 255 in single precision, nearest, ties to even, 0.5 -> 0x7F [C:zbm]. */
+    CHECK(sis315_raster_colour((const float[4]){1, 0.5f, 0.25f, 0.75f}) == 0xbfff7f40u);
+    for (unsigned k = 0; k <= 1020; ++k) {
+        float v = (float)k / 1020.0f, x = v * 255.0f;
+        double f = floor((double)x), d = (double)x - f;
+        unsigned q = x == 127.5f ? 127u : (unsigned)(d > 0.5 || (d == 0.5 && fmod(f, 2.0) != 0) ? f + 1 : f);
+        CHECK(sis315_raster_colour((const float[4]){v, v, v, v}) == q * 0x01010101u);
+    }
+    CHECK(sis315_raster_colour((const float[4]){6.0f / 1020.0f, 2.0f / 1020.0f, 10.0f / 1020.0f, 1}) == 0xff020002u);
+    CHECK(sis315_bitmap_extent(1, 1) == 8 && sis315_bitmap_extent(13, 1) == 16 && sis315_bitmap_extent(1100, 1) == 2048 &&
+          sis315_bitmap_extent(5, 0) == 8 && sis315_bitmap_extent(1, 0) == 1 && sis315_bitmap_extent(200, 0) == 256);
+
+    /* 2. The verifier admits it; the model draws the set bits only, in the raster colour. */
+    execute(&b, vram, words, n, &m);
+    CHECK(inside_binding(&b, &m) && m.violations == 0);
+    for (unsigned gy = 0; gy < 2; ++gy)
+        for (unsigned gx = 0; gx < 6; ++gx) {
+            int set = gx < 4 && (bm_bits[gy] & (0x80u >> gx));
+            CHECK(px(vram, &t, 8 + gx, 255 - (8 + gy)) == (set ? 0xffffffffu : 0xff202020u));
+        }
+    CHECK(px(vram, &t, 8, 255 - 10) == 0xff202020u && px(vram, &t, 7, 255 - 8) == 0xff202020u);
+
+    /* 3. Refusals: each piece of the bitmap block only with the others, its texture in the heap. */
+    {
+        static uint32_t copy[SIS315_3D_MAX_WORDS];
+        unsigned i;
+        memcpy(copy, words, n * 4u);
+        copy[at + 3] &= ~0x10000000u;                       /* 0x8B04 without bit 28 */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 1] |= 0x800u;                             /* culling on the bitmap quad */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 1] |= 0x2000u;                            /* unit 1 enabled, never programmed */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 29] = l.depth;                            /* texels outside the texture heap */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 29] = l.texture + l.texture_bytes - 16u;  /* the 8x2 texture ends past the heap */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 33] = 0x80808081u;                        /* 0x8BAC: one value */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 23] = 0x48u;                              /* the clear's 0x8ADC with seven-word vertices */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        memcpy(copy, words, n * 4u);
+        copy[at + 21] = c325 ? 0x41b06088u : 0x41b02008u;   /* the bitmap words on a triangle list */
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        /* The bitmap texture on an ordinary textured draw: the bitmap enable replaced by unit 0's,
+         * bit 28 off, the six-word layout. */
+        memcpy(copy, words, n * 4u);
+        copy[at + 1] = (copy[at + 1] & ~0x3600u) | 0x1600u;
+        copy[at + 3] &= ~0x10000000u;
+        CHECK(sis315_3d_verify(&b, copy, n) == -EINVAL);
+        /* After the invalidation a textured draw must program unit 0 again. */
+        i = n;
+        {
+            const uint32_t draw[] = {
+                0x36808b00u, c325 ? 0x000016a0u : 0x20211684u, 0x36808b04u, (c325 ? 0x02592140u : 0x06802040u) | 0x20000u,
+                0x36808ae8u, c325 ? 0x41b06088u : 0x41b02008u, 0x36808ae0u, 0x00600000u, 0x36808aacu, 0x3fu,
+                0x36808ab0u, 0x00986210u, 0xb68a0000u, 0x62100012u,
+                0, 0, 0, 0xffffffffu, 0, 0, 0x3f800000u, 0, 0, 0xffffffffu, 0, 0, 0, 0x3f800000u, 0, 0xffffffffu, 0, 0};
+            memcpy(copy, words, n * 4u);
+            memcpy(copy + i, draw, sizeof draw);
+            CHECK(sis315_3d_verify(&b, copy, n + sizeof draw / 4u) == -EINVAL);
+        }
+    }
+
+    /* Culling stays off for the quad (the draw's words keep it), and format 0x62 is the quad's only:
+     * an ordinary textured draw whose unit 0 says 0x62 is refused. */
+    {
+        struct sis315_state cs = st;
+        struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+        struct sis315_bitmap bm = {l.texture, 4, 2, 8.25f, 8.25f, 0.5f, 1.0f, 0xffffffffu};
+        struct sis315_vertex v[6];
+        unsigned f;
+        cs.cull = 1;
+        cs.cull_ccw = 1;
+        CHECK(!sis315_emit_init(&s, &t) && !sis315_emit_bitmap(&s, &t, &cs, &bm) && !sis315_emit_pad(&s));
+        CHECK(!sis315_3d_verify(&b, words, s.count));
+        f = find_word(words, s.count, 0x36808b04u, 0xdeadbeefu);
+        for (unsigned i = f; i + 1 < s.count; i += 2)
+            if (words[i] == 0x36808aacu && words[i + 1] == 0x7fu) break;
+            else if (words[i] == 0x36808b00u) CHECK(((words[i + 1] & 0x1400u) == 0x1400u) == !(words[i + 1] & 0x800u) ||
+                                                     !(words[i + 1] & 0x1400u));
+        cs = st;
+        cs.textures = 1;
+        cs.tex[0] = tex_simple(l.texture + 4096u, 16, 16, SIS315_TEX_ARGB4444, SIS315_C_MODULATE, SIS315_A_MODULATE);
+        s.count = 0;
+        CHECK(!sis315_emit_init(&s, &t));
+        CHECK(!sis315_emit_draw(&s, &t, &cs, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xff00ff00u)));
+        CHECK(!sis315_emit_pad(&s) && !sis315_3d_verify(&b, words, s.count));
+        f = find_word(words, s.count, 0x36808ba0u, c325 ? 0x63030004u : 0x63030001u);
+        CHECK(f < s.count);
+        words[f + 1] = c325 ? 0x62030004u : 0x62030001u;
+        CHECK(sis315_3d_verify(&b, words, s.count) == -EINVAL);
+    }
+
+    /* 4. The textured state: unit 0 is restored as the state block programmed it. */
+    {
+        struct sis315_state ts = st;
+        unsigned tex = l.texture + 4096u, r0;
+        put_texture(vram, tex, 16, 16);
+        ts.textures = 1;
+        ts.tex[0] = tex_simple(tex, 16, 16, SIS315_TEX_ARGB8888, SIS315_C_MODULATE, SIS315_A_MODULATE);
+        ts.tex[0].fresh = 1;
+        ts.colour_mask = 0xffffffffu;
+        n = emit_bitmap_scene(&t, &ts, l.texture, 0xff00ff00u, words, SIS315_3D_MAX_WORDS);
+        r0 = find_word(words, n, 0xb68a0000u, 0x6210002au);
+        CHECK(r0 < n);
+        r0 = find_word(words + r0, n - r0, 0x36808ba0u, 0xdeadbeefu) + r0;
+        CHECK(r0 + 12 <= n && words[r0 + 1] == (c325 ? 0x73030004u : 0x73030001u));
+        CHECK(words[r0 + 6] == 0x36808bb4u && words[r0 + 7] == 0xffffffffu && words[r0 + 8] == 0x36808bb8u &&
+              words[r0 + 9] == tex && words[r0 + 10] == 0x36808be8u && words[r0 + 11] == 0x0c010000u);
+        execute(&b, vram, words, n, &m);
+        CHECK(inside_binding(&b, &m) && px(vram, &t, 8, 255 - 8) == 0xff00ff00u && px(vram, &t, 9, 255 - 8) == 0xff202020u);
+        sweep(&b, vram, words, n, cls, "round 7 textured bitmap");
+    }
+
+    /* 5. The 3D clear's clip one past the drawable [C:zclip]: admitted on the clear quad when the
+     * bytes after the depth surface are the texture heap; refused otherwise and on a triangle. */
+    {
+        struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+        struct sis315_3d_binding gap;
+        struct sis315_vertex v[6];
+        layout_z(cls, 64, 64, 32, 32, &l);
+        sis315_3d_binding_of(&l, &b);
+        target_mode(&l, SIS315_Z24S8, &t);
+        t.stencil_layout = 1;
+        memset(vram, 0, sizeof vram);
+        CHECK(!sis315_emit_init(&s, &t));
+        CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 0.5f, 1, 0x5a, 0xff, SIS315_ZS_INIT));
+        CHECK(last_write(words, s.count, 0x8b64) == 64u && last_write(words, s.count, 0x8b68) == 64u);
+        CHECK(!sis315_emit_clear3d(&s, &t, 10, 20, 30, 40, 1, 0.25f, 0, 0, 0xff, SIS315_ZS_INIT));
+        CHECK(last_write(words, s.count, 0x8b64) == (20u << 13 | 60u) && last_write(words, s.count, 0x8b68) == (10u << 13 | 40u));
+        CHECK(!sis315_emit_pad(&s));
+        n = s.count;
+        execute(&b, vram, words, n, &m);
+        CHECK(m.violations == 0 && m.highest < (unsigned long)l.depth + 64u * l.depth_pitch);
+        CHECK(depthword(vram, &t, 63, 63) == sis315_model_z24s8(0.5f, 0x5a));
+        CHECK(depthword(vram, &t, 10, 20) == sis315_model_z24s8(0.25f, 0x5a) &&
+              depthword(vram, &t, 39, 59) == sis315_model_z24s8(0.25f, 0x5a) &&
+              depthword(vram, &t, 40, 59) == sis315_model_z24s8(0.5f, 0x5a) &&
+              depthword(vram, &t, 39, 60) == sis315_model_z24s8(0.5f, 0x5a));
+        gap = b;
+        gap.texture_offset += 4096u;
+        gap.texture_bytes -= 4096u;
+        CHECK(sis315_3d_binding_valid(&gap) && sis315_3d_verify(&gap, words, n) == -EINVAL);
+        sweep(&b, vram, words, n, cls, "round 7 one-past clear");
+        /* A triangle with the same clip maximum is refused. */
+        s.count = 0;
+        base_state(&t, &st);
+        CHECK(!sis315_emit_init(&s, &t));
+        CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xff00ff00u)));
+        CHECK(!sis315_emit_pad(&s));
+        CHECK(!sis315_3d_verify(&b, words, s.count));
+        at = find_word(words, s.count, 0x36808b64u, 63u);
+        CHECK(at < s.count);
+        words[at + 1] = 64u;
+        CHECK(sis315_3d_verify(&b, words, s.count) == -EINVAL);
+    }
+    /* 6. Mutation sweep over the untextured bitmap stream. */
+    layout_z(cls, 256, 256, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z32, &t);
+    base_state(&t, &st);
+    memset(vram, 0, sizeof vram);
+    put_bitmap(vram, l.texture);
+    n = emit_bitmap_scene(&t, &st, l.texture, 0xffffffffu, words, SIS315_3D_MAX_WORDS);
+    sweep(&b, vram, words, n, cls, "round 7 bitmap");
+    printf("sis315 class 0x%x: round 7 hardware glBitmap (vendor words, verifier, model) and the clear's one-past clip PASS\n",
+           cls);
+}
+
 int main(void)
 {
     static const unsigned classes[2] = {0x400, 0x800};
@@ -1322,6 +1594,7 @@ int main(void)
         test_zs_layout(classes[i]);
         test_zs_shadow(classes[i]);
         test_e14(classes[i]);
+        test_round7(classes[i]);
     }
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));
     printf("sis315: all host checks PASS\n");

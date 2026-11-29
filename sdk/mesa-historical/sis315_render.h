@@ -16,7 +16,9 @@
  * layout at its first stencil use (glEnable(GL_STENCIL_TEST), glClearStencil with a non-zero
  * value), with the depth contents converted by the platform, as the vendor ICD does. Round 5: the
  * 0x8B0C word follows the vendor ICD's per-context shadow (its dependency on the GL call order), and
- * nothing but those two calls switches the layout; a stencil clear before it emits nothing.
+ * nothing but those two calls switches the layout; a stencil clear before it emits nothing. Round 7:
+ * glBitmap is drawn by the chip as the ICD draws it (spec 7.3), and glReadPixels, glRasterPos and
+ * glWindowPos validate the 0x8B0C shadow as the ICD's do.
  */
 #ifndef CIUKI_GPUHIST_SIS315_RENDER_H
 #define CIUKI_GPUHIST_SIS315_RENDER_H
@@ -59,6 +61,7 @@ struct sis315_render {
     /* Statistics. */
     unsigned long hw_batches, sw_batches, hw_vertices, submissions, uploads, clears_hw, clears_sw;
     unsigned long layout_switches;   /* 24/8 surface moved to the stencil layout (0 or 1) */
+    unsigned long bitmaps_hw, bitmaps_sw; /* round 7: glBitmap on the chip (spec 7.3) or on Mesa's path */
     int error;                       /* first submit/upload error: later batches use swrast */
     /* Private. */
     unsigned count;
@@ -69,7 +72,11 @@ struct sis315_render {
      * last validation. */
     uint32_t zs_word;
     int zs_derive;
-    void *saved[21];
+    /* Round 7: the origin of the glBitmap call in progress (the driver hook gets only the floored
+     * position, the ICD uses the exact one). */
+    float bm_xorig, bm_yorig;
+    int bm_orig;
+    void *saved[23];
     uint32_t words[SIS315_RENDER_WORDS];
 };
 
