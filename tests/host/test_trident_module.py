@@ -98,11 +98,11 @@ class TridentModule(unittest.TestCase):
         mesa = RECIPE['extract'](out)
         RECIPE['patch_build_copy'](mesa)
         driver, count = RECIPE['build'](out, mesa, 'trident')
-        # fx-tridentxp round 6: upstream Mesa 6.5.3 core computes glDrawElements' index address as a buffer pointer
-        # plus the GL offset even without a buffer object (main/api_validate.c:89, tnl/t_draw.c:289: NULL + offset,
-        # the GL 1.5 buffer-offset idiom). Only that check (pointer-overflow) is exempted, only in the core objects;
-        # the Trident driver, the CiukiOS renderer and this harness stay under the full sanitizers.
-        core, _ = RECIPE['build_core'](out, mesa, cflags=RECIPE['flags'](mesa) + ['-fno-sanitize=pointer-overflow'])
+        # fx-tridentxp round 9 (lead decision 4): the core is built under the full sanitizers. Round 6 exempted UBSan's
+        # pointer-overflow check in the core objects for the NULL + offset arithmetic of main/api_validate.c:89 and
+        # tnl/t_draw.c:289 under glDrawElements; fx-gpuhist round 25 fixed both lines in the shared build copy
+        # (PATCHES.md item 43), so the exemption is gone.
+        core, _ = RECIPE['build_core'](out, mesa)
         platform = RECIPE['build_platform'](out, mesa)
         utilities = RECIPE['build_utilities'](out, mesa)
         whole = RECIPE['whole_module'](out, 'trident', driver, core, platform, utilities)
@@ -154,6 +154,12 @@ class TridentModule(unittest.TestCase):
     def test_round8_xp_16(self): self.run_scenario('r8-xp16')
     def test_round8_blade(self): self.run_scenario('r8-blade')   # the Blade keeps one unit
     def test_window(self): self.run_scenario('window')
+    # round 9: a 5:5:5 desktop (the kernel converts the frames; the client keeps the front plane on its CPU path)
+    def test_x555_blade(self): self.run_scenario('x555-blade')
+    def test_x555_xp(self): self.run_scenario('x555-xp')
+    def test_x555_xp9910(self): self.run_scenario('x555-xp9910')
+    def test_x555_window_blade(self): self.run_scenario('x555-window-blade')
+    def test_x555_window_xp(self): self.run_scenario('x555-window-xp')
     def test_refusals(self): self.run_scenario('refuse')
     def test_probe(self): self.run_scenario('probe')
 

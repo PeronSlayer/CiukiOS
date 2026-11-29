@@ -325,7 +325,10 @@ static int layout_of(const struct ciuki_drm_info *i, unsigned width, unsigned he
     unsigned fits = windowed ? i->width >= width && i->height >= height : i->width == width && i->height == height;
     if (i->version != CIUKI_DRM_VERSION || i->driver != GPUHIST_TRIDENT_DRIVER_ID || !fits || !i->width ||
         !i->height || (i->color_bits != 16 && i->color_bits != 32) || (bits && bits != i->color_bits) ||
-        i->color_pitch != i->depth_pitch || i->front != 0)
+        i->color_pitch != i->depth_pitch || i->front != 0 ||
+        /* round 9: bits 0-15 the staging indices, bit 16 the 5:5:5 desktop (a 16-bit mode only), nothing else */
+        (i->aperture_pitch & ~(GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5 | 0xffffu)) ||
+        ((i->aperture_pitch & GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5) && i->color_bits != 16))
         return E_NODEV;
     memset(out, 0, sizeof(*out));
     out->chipset = i->chipset;
@@ -342,6 +345,7 @@ static int layout_of(const struct ciuki_drm_info *i, unsigned width, unsigned he
     out->buffer[0] = i->aperture_pitch & 0xffu;
     out->buffer[1] = (i->aperture_pitch >> 8) & 0xffu;
     out->windowed = windowed;
+    out->front_x1r5g5b5 = (i->aperture_pitch & GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5) != 0;
     {
         unsigned first = i->texture_bytes ? i->texture : i->back;
         if (i->heap_first != first || (unsigned long long)i->heap_first + i->heap_bytes != out->vram_end)
@@ -468,7 +472,8 @@ int gpuhist_trident_wire_rebind(unsigned token, unsigned generation, unsigned lo
     if (!e && (layout.chipset != s.layout.chipset || layout.width != s.layout.width ||
                layout.height != s.layout.height || layout.pitch != s.layout.pitch || layout.back != s.layout.back ||
                layout.depth != s.layout.depth || layout.texture != s.layout.texture ||
-               layout.texture_bytes != s.layout.texture_bytes || layout.buffer[0] == layout.buffer[1]))
+               layout.texture_bytes != s.layout.texture_bytes || layout.buffer[0] == layout.buffer[1] ||
+               layout.front_x1r5g5b5 != s.layout.front_x1r5g5b5))
         e = E_NODEV;
     if (e) {
         (void)s.call(s.ctx, &c, 0);

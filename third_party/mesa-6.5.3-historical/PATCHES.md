@@ -632,3 +632,69 @@ changed this round. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
 - `trident_xp.[ch]`: `gpuhist_trident_xp_texture_blocks`, `gpuhist_trident_xp_unit_slots`,
   `gpuhist_trident_xp_filter_quirk`; `gpuhist_trident_xp_state.texture1`/`tex1`; `gpuhist_trident_xp_texcoord.u1`/`v1`;
   records, strips, lines, points and the point grid with the second U/V pair.
+
+## Round 25: no null-base pointer arithmetic in the shared core's glDrawElements path
+
+43. `main/api_validate.c` and `tnl/t_draw.c` (build copy, shared core of every 6.5.3 family; `sdk/mesa-historical/build.py`
+    `patch_failure_paths`; fx-gpuhist round 25, addendum 2, reported by fx-tridentxp round 6). Both lines did arithmetic on a
+    null pointer (C99 6.5.6p8), which UBSan's pointer-overflow check stops under `glDrawElements`. (a)
+    `_mesa_validate_DrawElements` (api_validate.c:89) added the index byte count to `indices`, which is a buffer offset in
+    that branch (offset 0: NULL + bytes), and compared the result with the buffer's `Data + Size`; replaced by the integer
+    test of later Mesa, Mesa 7.11.2 `main/api_validate.c:236-242`: `index_bytes(type, count) >
+    ctx->Array.ElementArrayBufferObj->Size` (6.5.3 computes the same byte count in `indexBytes`). (b) `bind_indices`
+    (t_draw.c:289) added the client's index pointer to the null buffer object's NULL `Pointer` when no element buffer is
+    bound; now the mapping pointer is added only for a bound buffer object (`Name` nonzero) and a client pointer is used as
+    is, as later Mesa does: Mesa 21.3.9 `main/draw.c:1174-1176` (ADD_POINTERS on `IndexBufferObj`'s mapping only when an
+    index buffer object is bound) and `:1758-1764` (user indices passed as the pointer itself). The addresses Mesa reads
+    are unchanged in both cases (a draw whose index bytes exceed the bound buffer is now refused with upstream's own
+    warning, which the 6.5.3 pointer comparison against a heap address never did); no family needs a sanitizer exemption.
+
+## Round 25: the 3D state at the head of every ViRGE stream
+
+44. `s3v_transport.c` (CiukiOS glue, not upstream) and `s3v_context.h` (build copy: six private fields appended after
+    item 37's `transport_error`/`packet_remaining`). The original client writes a state block (`s3vStartPrimitive`:
+    `3DTRI_Z_BASE` or `3DLINE_Z_BASE`, 12 registers ending with `CMD_SET`) only when the primitive kind changes or a
+    state change cleared `restore_primitive`, and its `DMAOUT_CHECK` and `glFlush`/`glFinish` flush without clearing
+    it (only the swap does, `s3v_xmesa.c`): upstream relied on the chip's 3D registers keeping their values between
+    DMA buffers (they are written only by 3D packets; the 2D fills and the kernel's swap BitBLT use the 2D block). The
+    kernel verifier judges every stream on its own (`s3v_verify.c`: a stream that draws begins with a state block), so
+    a stream that began with a primitive (any frame flushed twice, any run longer than one 64 KiB buffer, every
+    `glDrawElements` after a draw) was refused. `gpuhist_s3v_reserve` now remembers the last state block and the
+    command record written after it, and repeats them in front of the first primitive packet of a stream that has no
+    state block; the values are those the chip already holds, so the rendering does not change. Host evidence:
+    `tests/host/s3v_module_test.c elements` (a second triangle after a flush, 2400 triangles across DMA buffers,
+    `glDrawElements` after a draw, every stream verified by the real verifier).
+
+## Round 25: what WineD3D needs from the ViRGE driver (build copy only, `sdk/mesa-historical/build.py`)
+
+45. `s3v_dd.c` `s3vInitExtensions` (was `/* None... */`) enables `GL_ARB_vertex_buffer_object` (`patch_s3v_extensions`):
+    Mesa 6.5.3's savage, mga and i915 drivers export it through `card_extensions`; the core's buffer objects serve it from
+    client memory and the context already creates the vbo module. WineD3D 9 calls `glBindBuffer` unconditionally
+    (`dlls/wined3d/texture.c wined3d_texture_gl_allocate_mutable_storage`) and crashed on the NULL entry point.
+46. `s3v_vb.c` `GET_VERTEX_SIZE()` is `1u << vertex_stride_shift` (`patch_s3v_vertex_stride`); it read `vertex_size`, which
+    nothing assigns (0), while the vertex store is indexed with `<< vertex_stride_shift` (64 bytes). Vertices created by the
+    clipper (`tnl/t_vb_cliptmp.h` -> `Render.Interp` -> `s3vRenderClippedPoly`) all landed on vertex 0 and the triangle read
+    zeros (edge registers 0x80000000). Other drivers keep the two equal: `mga/mgavb.c:93`, `mach64/mach64_vb.c:91`,
+    `i810/i810vb.c:109`. Test: `tests/host/test_gpuhist_r25_s3v_patches.py`; behaviour: the WineD3D harness (s3v).
+
+## Round 17i: unit 1 alone, the unit-1 filter pair, 5:5:5 desktops (fx-tridentxp round 9)
+
+The archive and every exposed upstream file stay byte-identical. One build-time edit of the extracted copy:
+- `trident_vb.c` (build copy, `sdk/mesa-historical/build.py patch_trident_renderer`): `tridentChooseVertexState` set
+  the TEX0 vertex bit only when unit 0 was on, so unit 1 enabled alone had no coordinates. It now also sets it when
+  unit 1 alone is on, with `tmu_source[0] = 1` (and `tmu_source[1] = 1` otherwise as before), as Mesa 6.5.3's mga
+  driver does (`mgavb.c mgaChooseVertexState`, `mga_texstate.c mgaUpdateTextureState`: "If only OpenGL TEXTURE1 is
+  enabled, then the hardware TEXTURE0 must be used"); the XP ICD programs unit 1 alone as its first stage
+  (`docs/design/trident-blade-3d-commands.md` "Round 9 admissions").
+
+CiukiOS code:
+- `trident_span.c`: `xp_texture_state` takes the stage (unit 1 alone is stage 0 with its own environment colour, as the
+  ICD writes it) and no longer refuses unit 1's GL_NEAREST-minify / GL_LINEAR-magnify pair (lead decision 2: the
+  vendor's words); `gpuhist_trident_xp_scene_state` admits units 0, 0+1 and 1 alone; `gpuhist_trident_xp_texture_resident`
+  places unit 1's texture for unit 1 alone. 5:5:5 desktops (lead decision 1): `gpuhist_trident_span_front_x1r5g5b5`
+  (set by the loader from the kernel's `TRIDENT_DRM_INFO_FRONT_X1R5G5B5`): the front view stores and loads X1R5G5B5
+  (pixman's channel rule), a draw buffer that includes the front plane selects Mesa's software path, and the CPU swap
+  converts R5G6B5 to X1R5G5B5.
+- `trident_probe.c`: `gpuhist_trident_clear` leaves the 5:5:5 front plane to `_swrast_Clear`.
+- `trident_gl.c`: passes the reply's flag to the span glue. `trident_client.[ch]`, `trident_wire.h`: the reply's
+  aperture_pitch bit 16 (`GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5`; other high bits refused; a rebind must keep it).

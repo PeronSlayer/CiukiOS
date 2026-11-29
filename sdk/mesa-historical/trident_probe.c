@@ -750,6 +750,8 @@ void gpuhist_trident_clear(GLcontext *ctx, GLbitfield mask)
         if (ctx->Color.ColorMask[0] && ctx->Color.ColorMask[1] && ctx->Color.ColorMask[2] && ctx->Color.ColorMask[3] &&
             (s->cpp == 2 || s->cpp == 4))
             hw |= mask & (BUFFER_BIT_FRONT_LEFT | BUFFER_BIT_BACK_LEFT);
+        /* round 9: the engine fills R5G6B5; the 5:5:5 front plane is cleared by _swrast_Clear through the spans */
+        if (gpuhist_trident_front_is_x1r5g5b5()) hw &= ~(GLbitfield)BUFFER_BIT_FRONT_LEFT;
         struct gl_renderbuffer *z = ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer;
         /* round 5 (lead decision 1): the 16-bit Z and the 24-bit Z in a 32-bit word, in the vendors' encodings
          * (Blade: (1 - z) x 0xffffff | 0x80000000; XP: z x 0xffffffff), which trident_span.c also uses */

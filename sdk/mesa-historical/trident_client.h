@@ -28,6 +28,7 @@ struct gpuhist_trident_layout {
     unsigned vram_end;                   /* depth + plane: the addressable VRAM of the session */
     unsigned buffer[2];                  /* the kernel's granted staging buffer indices (0 for a QUERY) */
     unsigned windowed;
+    unsigned front_x1r5g5b5;             /* round 9: the screen plane is the desktop's X1R5G5B5 (16 bpp only) */
 };
 struct gpuhist_trident_stats {
     unsigned submits, uploads, reads, upload_bytes, read_bytes, errors, rebinds, swaps, idles, presents,

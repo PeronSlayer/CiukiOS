@@ -99,7 +99,7 @@ static void run(void)
     if (!initialize || !create || !destroy || !swap || !proc) return;
     initialize();
     uint32_t *ram = calloc(W * H, 4);
-    struct cm_display d = {.driver = 15, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
+    struct cm_display d = {.driver = 22, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
                            .color_bits = 32, .depth_bits = 16, .double_buffer = 1, .color_pitch = W * 4u,
                            .framebuffer = (unsigned char *)ram, .framebuffer_bytes = W * H * 4u,
                            .ioctl = transport, .page_flip = 1};

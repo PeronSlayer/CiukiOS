@@ -95,10 +95,15 @@ static void q3_gl16(void)
     /* r_colorbits 32 (and 0 on the 32-bit desktop): the 32-bit mode and
      * XRGB8888 D24S8 on hardware, as on upd12a. */
     assert(q3_gl16_start(32,32,0)==1);
-    /* A x1r5g5b5 16-bit mode: no 5:5:5 Mesa Savage visual; the CPU provider
-     * draws and presents it in its own layout instead of crashing or showing
-     * RGB565 bytes. */
-    assert(q3_gl16_start(16,16,1)==0);
+    /* A x1r5g5b5 16-bit mode: no 5:5:5 Mesa Savage visual. Until round 25 the
+     * CPU provider drew it (opengl32 refused the lease); fx-gpuhist round 25
+     * (lead decision 5): the lease is admitted and Mesa Savage draws its
+     * RGB565 frame, which the kernel converts to the mode's layout after the
+     * family's present, as the X server composites differing formats through
+     * pixman (drm.c drm_present_convert, every value checked against pixman in
+     * drm_present_convert_test.c). The family's OPEN stays the authority on the
+     * modes it serves (a real Savage never sets a 5:5:5 mode: s3savage/platform.c). */
+    assert(q3_gl16_start(16,16,1)==1);
 }
 /* fx-gpuhist round 22 (lead decision 3): a window context on a 16-bit desktop reaches the Savage hardware. The Savage's 16 bpp
  * mode is always R5G6B5 (s3savage/platform.c), its colour buffers are R5G6B5 (savage_xmesa.c) and the kernel's windowed swap
@@ -154,11 +159,13 @@ static void savage_window16(void)
     /* the family table (module.h): the families whose hardware renders a window at the desktop's depth and format, and
      * the ones that do not (no window present in the kernel, or another lane's family) */
     extern int gl_module_window16(uint32_t);
-    /* round 24: every family with a kernel window present whose 16-bit windows match the desktop: Savage 1, MGA 2, i810 4,
-     * Rage 128 6, Radeon 7, Mach64 8, 3dfx 9, nouveau 10, the Gallium families 11-14, Riva 128 16, ViRGE 20; not SiS 300 (3)
-     * and Unichrome (5) (32 bpp 3D owners), the Voodoo board (15), the other lanes' 17-19; fx-tridentxp round 8: the
-     * Trident (21, R5G6B5 windows through its owner's present_window) */
-    static const unsigned yes[]={1,2,4,6,7,8,9,10,11,12,13,14,16,20,21};
+    /* round 25: every family with a kernel window present whose 16-bit windows match the desktop: Savage 1, MGA 2,
+     * SiS 300 3 and Unichrome 5 (their 3D owners qualify on R5G6B5 desktops since round 25, as Mesa 7.11.2
+     * sisFillInModes / viaFillInModes build 5:6:5 visuals at 16 bpp), i810 4, Rage 128 6, Radeon 7, Mach64 8, 3dfx 9,
+     * nouveau 10, the Gallium families 11-14, the classic i915 15, Riva 128 16, ViRGE 20; fx-tridentxp round 8: the
+     * Trident 21 (R5G6B5 windows through its owner's present_window); not the other lanes' 17-19, nor the Voodoo board
+     * (22, renumbered from 15 in round 25) */
+    static const unsigned yes[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,20,21};
     for(unsigned f=0;f<24;f++) {
         int listed=0; for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);i++) listed|=yes[i]==f;
         assert(!gl_module_window16(f)==!listed);

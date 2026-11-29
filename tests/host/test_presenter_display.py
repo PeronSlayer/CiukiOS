@@ -86,14 +86,16 @@ class PresenterTests(unittest.TestCase):
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
             for name,presents in tables(path):
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
+        # fx-tridentxp round 9: and the Trident (trident_3d_drm.c trident_drm_driver, a present_window since round 3)
         families={'i810','mach64','matrox','nv2d','radeon2d','rage128','s3savage','sis','tdfx','unichrome',
-                  'riva128','s3virge','linuxdrm'}
+                  'riva128','s3virge','linuxdrm','trident'}
         self.assertEqual(set(kernel),families,kernel)
         self.assertEqual({k for k,(_,p) in kernel.items() if not p},set(),kernel)
         # The window copy of each family runs in a host test.
         runner=(ROOT/'tests/host/test_gpuhist_window_present.py').read_text()
         copies={'s3savage':('mesa_wgl_test.c','savage_window16'),'riva128':('riva128_adapter_test.c','drm_present_window'),
-                's3virge':('test_gpuhist_s3v_module.py',"'window'"),'linuxdrm':('linuxdrm_adapter_test.c','present_window')}
+                's3virge':('test_gpuhist_s3v_module.py',"'window'"),'linuxdrm':('linuxdrm_adapter_test.c','present_window'),
+                'trident':('trident_adapter_test.c','drm_present_window')}
         for family in families:
             if family in copies:
                 name,needle=copies[family]
@@ -106,9 +108,9 @@ class PresenterTests(unittest.TestCase):
                'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
                'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c'],
                'linuxdrm':['mesa_i915_wgl_kernel_test.c']}
-        # riva128 and s3virge have no classic Mesa adapter: their WGL paths are the Utah and Mesa 6.5.3 modules
-        # (test_riva_module.py, test_gpuhist_s3v_module.py 'window'), so no mirrored table.
-        self.assertEqual(families-{'riva128','s3virge'},set(tests))
+        # riva128, s3virge and trident have no classic Mesa adapter: their WGL paths are the Utah and Mesa 6.5.3 modules
+        # (test_riva_module.py, test_gpuhist_s3v_module.py 'window', test_trident_module.py 'window'), so no mirrored table.
+        self.assertEqual(families-{'riva128','s3virge','trident'},set(tests))
         for family,files in tests.items():
             for name in files:
                 text=(ROOT/'tests/host'/name).read_text()

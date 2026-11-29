@@ -189,6 +189,7 @@ int gpuhist_trident_gl_begin(unsigned width, unsigned height)
     shadow = gpuhist_trident_wire_shadow(&bytes);
     g = calloc(1, sizeof(*g));
     if (!g) return -ENOMEM;
+    gpuhist_trident_span_front_x1r5g5b5((int)l->front_x1r5g5b5);   /* round 9: the 5:5:5 desktop's screen plane */
     g->width = width;
     g->height = height;
     g->xp = gpuhist_trident_wire_xp(l->chipset);

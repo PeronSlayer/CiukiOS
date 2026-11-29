@@ -300,13 +300,16 @@ struct radeon_kms_present { unsigned int handle, offset, pitch, width, height, c
 struct linuxdrm_file;
 int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request);
 /* fx-gpuhist round 24 (lead decision 4): a window's present, the same CPU
- * fallback for several rectangles of the object's plane (request: handle,
- * offset of pixel (0,0), pitch, width x height of the plane, cpp):
+ * fallback for several rectangles of the object's plane (request: offset of
+ * pixel (0,0), pitch, width x height of the plane, cpp; round 25, lead
+ * decision 2: the object is `frame`, which the caller holds (linuxdrm_bo_hold:
+ * the adapter's window frame), never request->handle; NULL: -EINVAL):
  * rect[i] = {source x, y, destination x, y, width, height}, each inside the
  * plane, one platform present per rectangle (radeon_kms_image dst_x/dst_y)
  * after the one writers' wait. 1..RADEON_KMS_PRESENT_RECTS rectangles. */
 #define RADEON_KMS_PRESENT_RECTS 32u
-int radeon_kms_present_rects(struct linuxdrm_file *lf, const struct radeon_kms_present *plane,
+struct drm_gem_object;
+int radeon_kms_present_rects(struct linuxdrm_file *lf, struct drm_gem_object *frame, const struct radeon_kms_present *plane,
                              const unsigned int (*rect)[6], unsigned int count);
 struct linuxdrm_file *radeon_kms_file_layer(struct radeon_kms_file *f);
 struct radeon_kms_present_stats { unsigned long long cpu, gpu, gpu_waits; };

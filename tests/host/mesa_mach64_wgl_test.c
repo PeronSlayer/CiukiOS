@@ -121,7 +121,13 @@ static void capability_release(void)
     assert(caps && wglMakeCurrent(model.dc, caps) && gl_current()->mesa_private);
     assert(w32_glGetString(GL_RENDERER) && w32_glGetError() == GL_NO_ERROR);
     w32_glFlush(); w32_glFinish();
-    assert(w32_glGetError() == GL_NO_ERROR && !w32_gl_caps_window(model.dc));
+    /* fx-gpuhist round 25 (lead decision 8): Mach64 (family 8) renders windows at the 16-bit desktop's depth
+     * (module.h gl_module_window16, mach64.c window_present): WineD3D's windowed rendering is reported on this
+     * 16 bpp DC; another DC still gets no answer. */
+    extern int W32API GetDeviceCaps(HDC, int);
+    assert(GetDeviceCaps(model.dc, 12 /* BITSPIXEL */) == 16);
+    assert(w32_glGetError() == GL_NO_ERROR && w32_gl_caps_window(model.dc) == 1);
+    assert(!w32_gl_caps_window((HDC)(uintptr_t)0x7777));
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(caps));
     assert(model.initializes == opens && !model.service->drm);
     /* Twice: the release path holds no state of the first context. */

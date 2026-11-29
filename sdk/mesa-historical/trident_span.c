@@ -31,7 +31,20 @@ struct view {
     const drm_clip_rect_t *clip;
     unsigned format;
     unsigned zmode;   /* round 5: the engine's storage of a 24-bit Mesa depth value in a 32-bit word (ZMODE_*) */
+    unsigned x555;    /* round 9: the front plane of a 5:5:5 desktop (X1R5G5B5 pixels) */
 };
+/* fx-tridentxp round 9 (lead decision 1): the desktop is X1R5G5B5 (the kernel's TRIDENT_DRM_INFO_FRONT_X1R5G5B5,
+ * set by the loader, trident_gl.c). The 3D planes stay R5G6B5 (the visual, the back plane, every engine record);
+ * the screen plane holds the desktop's 5:5:5 pixels, which the kernel converts from the back plane on every swap
+ * and window present (drm.c drm_present_convert: pixman 0.42.2 convert_pixel, green 6 -> 5 keeps its top five
+ * bits). The client therefore never lets the engine write the front plane (draws and clears go to Mesa's software
+ * path through these spans), and its CPU spans store and load the front plane as X1R5G5B5 with the same channel
+ * rule (store: the top five bits of each 8-bit channel, bit 15 zero; load: replicate the high bits, as pixman's
+ * expansion), so a front pixel equals the kernel's conversion of the same colour drawn into the back plane. One
+ * device per process (trident_gl.c), so one flag. */
+static int front_x1r5g5b5;
+void gpuhist_trident_span_front_x1r5g5b5(int on) { front_x1r5g5b5 = on != 0; }
+int gpuhist_trident_front_is_x1r5g5b5(void) { return front_x1r5g5b5; }
 /* fx-tridentxp round 5 (lead decision 1): the Mesa visual keeps a 24-bit depth (0..0xffffff); the CPU path stores
  * it as the engine does, so software and hardware fragments agree. Blade 24-bit Z (Trident's Blade 3D ICD, -z=24:
  * (1 - z) x 0xffffff in bits 23-0, VT8601A p.133 MSB byte unused): 0xffffff - d, upper byte kept. XP 32-bit Z
@@ -123,6 +136,7 @@ static int make_view(GLcontext *ctx, struct gl_renderbuffer *rb, struct view *v)
     v->width = d->w; v->height = d->h;
     v->format = rb->InternalFormat;
     v->zmode = ZMODE_PLAIN;
+    v->x555 = index == BUFFER_FRONT_LEFT && cpp == 2 && front_x1r5g5b5;
     if (index == BUFFER_DEPTH && cpp == 4 && s->pDevPriv) {
         const unsigned device = (unsigned)((TRIDENTDRIPtr)s->pDevPriv)->deviceID;
         v->zmode = gpuhist_trident_blade_device(device) ? ZMODE_BLADE_INVERTED24 :
@@ -159,6 +173,9 @@ static void store(const struct view *v, unsigned char *p, const unsigned char *v
             bits = (old & 0xff000000u) | (bits & 0xffffffu);
             memcpy(p, &bits, 4);
         }
+    } else if (v->cpp == 2 && v->x555) {
+        uint16_t rgb = (uint16_t)(((value[0] & 0xf8u) << 7) | ((value[1] & 0xf8u) << 2) | (value[2] >> 3));
+        memcpy(p, &rgb, 2);
     } else if (v->cpp == 2) {
         uint16_t rgb = ((value[0] & 0xf8u) << 8) | ((value[1] & 0xfcu) << 3) |
                        (value[2] >> 3);
@@ -180,6 +197,10 @@ static void load(const struct view *v, const unsigned char *p, unsigned char *va
         bits &= v->cpp == 2 ? 0xffffu : 0xffffffu;
         if (v->zmode == ZMODE_BLADE_INVERTED24) bits = 0xffffffu - bits;
         memcpy(value, &bits, 4);
+    } else if (v->cpp == 2 && v->x555) {
+        unsigned r = (bits >> 10) & 31, g = (bits >> 5) & 31, b = bits & 31;
+        value[0] = (r << 3) | (r >> 2); value[1] = (g << 3) | (g >> 2);
+        value[2] = (b << 3) | (b >> 2); value[3] = 255;
     } else if (v->cpp == 2) {
         unsigned r = (bits >> 11) & 31, g = (bits >> 5) & 63, b = bits & 31;
         value[0] = (r << 3) | (r >> 2); value[1] = (g << 2) | (g >> 4);
@@ -570,8 +591,9 @@ static uint32_t xp_env_colour(const GLfloat c[4], unsigned cpp)
  * adds the vendor's own limits (texdef:1 captures): its GL_TEXTURE_ENV_COLOR is never programmed (0x2d2c carries unit
  * 0's colour), so its BLEND is sent only with a colour equal to unit 0's; the GL_NEAREST-minify / GL_LINEAR-magnify
  * pair without mipmaps, for which the ICD also sets minify-linear bits in both units (gpuhist_trident_xp_filter_quirk),
- * stays on Mesa's software path (decision recorded for the lead). */
-static int xp_texture_state(GLcontext *ctx, unsigned unit, struct gpuhist_trident_xp_texture *x)
+ * is sent as the vendor sends it (round 9, lead decision 2). Round 9 (lead decision 3): `stage` 0 for unit 1 enabled
+ * alone, which the ICD programs as the first stage (its texture, its coordinates); stage 1 is unit 1 beside unit 0. */
+static int xp_texture_state(GLcontext *ctx, unsigned unit, unsigned stage, struct gpuhist_trident_xp_texture *x)
 {
     const struct gl_texture_unit *u = &ctx->Texture.Unit[unit];
     const struct gl_texture_object *o = u->_Current;
@@ -627,8 +649,10 @@ static int xp_texture_state(GLcontext *ctx, unsigned unit, struct gpuhist_triden
         const unsigned cpp = t && t->tridentScreen && t->tridentScreen->cpp == 4 ? 4 : 2;
         x->env_colour = xp_env_colour(u->EnvColor, cpp);
         /* round 8: unit 1's BLEND reads the colour the vendor writes, unit 0's (0x2d2c) */
-        if (unit && x->env == TRIDENT_XP_ENV_BLEND && x->env_colour != xp_env_colour(ctx->Texture.Unit[0].EnvColor, cpp))
+        if (stage && x->env == TRIDENT_XP_ENV_BLEND && x->env_colour != xp_env_colour(ctx->Texture.Unit[0].EnvColor, cpp))
             return -EOPNOTSUPP;
+        /* round 9: unit 1 alone (stage 0) takes its own colour, as the ICD writes it (0x2d08/0x2d2c, the r9 captures
+         * with differing colours per unit: test_trident_vendor.py test_round9_unit1_alone_match_vendor) */
     }
     x->log2_width = lw; x->log2_height = lh;
     x->magnify_linear = o->MagFilter == GL_LINEAR;
@@ -644,7 +668,9 @@ static int xp_texture_state(GLcontext *ctx, unsigned unit, struct gpuhist_triden
     const unsigned chain = (lw > lh ? lw : lh) + 1;
     x->levels = x->mipmap ? chain : 1;
     if (o->MaxLod < (GLfloat)(chain - 1)) return -EOPNOTSUPP;
-    if (unit && gpuhist_trident_xp_filter_quirk(x)) return -EOPNOTSUPP;   /* round 8: the vendor's filter quirk */
+    /* round 9 (lead decision 2): unit 1's GL_NEAREST-minify / GL_LINEAR-magnify pair is sent as the vendor sends it
+     * (the builder sets minify-linear in both units, gpuhist_trident_xp_filter_quirk); the engine's behaviour is
+     * exact-chip item 28. Round 8 left it to Mesa. */
     for (unsigned l = 1; l < x->levels; ++l) {
         const struct gl_texture_image *li = o->Image[0][l];
         const unsigned want_w = lw > l ? 1u << (lw - l) : 1u, want_h = lh > l ? 1u << (lh - l) : 1u;
@@ -740,7 +766,10 @@ int gpuhist_trident_xp_texture_resident(struct trident_context *t, struct gpuhis
 {
     GLcontext *ctx = t ? t->glCtx : NULL;
     if (!ctx || !st || !st->texture || (st->texture1 && ctx->Const.MaxTextureUnits < 2)) return -EOPNOTSUPP;
-    struct gl_texture_object *o0 = ctx->Texture.Unit[0]._Current, *o1 = st->texture1 ? ctx->Texture.Unit[1]._Current : NULL;
+    /* round 9: unit 1 enabled alone is the first stage (its texture in unit 0's blocks) */
+    const unsigned first = (ctx->Texture._EnabledUnits & 3u) == 2u ? 1u : 0u;
+    struct gl_texture_object *o0 = ctx->Texture.Unit[first]._Current,
+                             *o1 = st->texture1 ? ctx->Texture.Unit[1]._Current : NULL;
     unsigned reset = 0;
     int e = xp_resident_object(t, o0, &st->tex, &reset);
     if (e || !st->texture1) return e;
@@ -763,14 +792,16 @@ int gpuhist_trident_xp_scene_state(struct trident_context *t, struct gpuhist_tri
     if (ctx->Stencil.Enabled || ctx->Color.ColorLogicOpEnabled) return -EOPNOTSUPP;
     /* round 5: texture unit 0 as the vendor's XP texture blocks express it (the levels' bases come from
      * gpuhist_trident_xp_texture_resident at draw time). Round 8: and unit 1 beside it (GL_ARB_multitexture, the
-     * vendor's second unit); unit 1 alone (the ICD programs it as the first stage with its own coordinates, which
-     * upstream's vertex emitter does not place in the TEX0 slot) and units 2..7 stay on Mesa's software path. */
+     * vendor's second unit). Round 9 (lead decision 3): unit 1 alone is the first stage, as the ICD programs it, with
+     * its coordinates in the TEX0 vertex slot (the build copy's tridentChooseVertexState and tmu_source[0] = 1, as
+     * Mesa 6.5.3's mga driver does). Units 2..7 do not exist on the XP. */
     const GLbitfield units = ctx->Texture._EnabledUnits;
-    if (units && (units & ~3u || !(units & 1u) || xp_texture_state(ctx, 0, &st->tex) ||
-                  ((units & 2u) && xp_texture_state(ctx, 1, &st->tex1))))
+    const unsigned alone1 = (units & 3u) == 2u;
+    if (units && (units & ~3u || xp_texture_state(ctx, alone1 ? 1u : 0u, 0, &st->tex) ||
+                  ((units & 3u) == 3u && xp_texture_state(ctx, 1, 1, &st->tex1))))
         return -EOPNOTSUPP;
     st->texture = units ? 1u : 0u;
-    st->texture1 = (units & 2u) ? 1u : 0u;
+    st->texture1 = (units & 3u) == 3u ? 1u : 0u;
     if (ctx->Fog.Enabled) {
         /* the vertex carries the factor only when tnl computes blend factors; GL_LINEAR with End == Start has
          * no finite vendor scale */
@@ -851,7 +882,9 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
                                 DD_POINT_ATTEN | (xp_dma ? DD_TRI_STIPPLE : 0))) ||
         ctx->Color.ColorMask[0] != 0xff || ctx->Color.ColorMask[1] != 0xff ||
         ctx->Color.ColorMask[2] != 0xff || ctx->Color.ColorMask[3] != 0xff ||
-        !ctx->DrawBuffer || ctx->DrawBuffer->_NumColorDrawBuffers[0] != 1;
+        !ctx->DrawBuffer || ctx->DrawBuffer->_NumColorDrawBuffers[0] != 1 ||
+        /* round 9: the engine renders R5G6B5; the front plane of a 5:5:5 desktop is drawn by the CPU spans */
+        (front_x1r5g5b5 && (ctx->DrawBuffer->_ColorDrawBufferMask[0] & BUFFER_BIT_FRONT_LEFT));
     __DRIdrawablePrivate *d = t->driDrawable;
     tridentScreenPtr s = t->tridentScreen;
     TRIDENTDRIPtr record = t->driScreen->pDevPriv;
@@ -920,7 +953,12 @@ void gpuhist_trident_swap(__DRIdrawablePrivate *d)
         for (unsigned y = 0; y < front.height; ++y)
             for (unsigned x = 0; x < front.width; ++x) {
                 unsigned char *dst = pixel(&front, x, y), *src = pixel(&back, x, y);
-                if (dst && src) memmove(dst, src, front.cpp);
+                if (!dst || !src) continue;
+                if (front.x555) {   /* round 9: the kernel's conversion (R5G6B5 back -> X1R5G5B5 screen) */
+                    unsigned char rgba[4];
+                    load(&back, src, rgba);
+                    store(&front, dst, rgba, 4);
+                } else memmove(dst, src, front.cpp);
             }
     end(ctx);
     if (error) refuse(ctx, error);

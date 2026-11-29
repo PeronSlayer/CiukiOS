@@ -23,7 +23,7 @@
 #define PLANE_W 128u
 #define PLANE_H 96u
 static const struct render3d_host host = {&uc_fake, uc_alloc, uc_free, uc_clock, 0};
-static unsigned copies, hang_after;
+static unsigned copies, hang_after, copy_bytes = 4;
 /* The 2D copy with positions: SRCPOS / DSTPOS y << 16 | x on SRCBASE / DSTBASE (8-byte units), PITCH source pitch / 8
  * in bits 14:0 and destination pitch / 8 in bits 30:16, DIMENSION (h - 1) << 16 | (w - 1). */
 static void write_reg(void *ctx, unsigned reg, uint32_t value)
@@ -36,7 +36,7 @@ static void write_reg(void *ctx, unsigned reg, uint32_t value)
     unsigned dp = ((f->regs[UC_PITCH / 4] >> 16) & 0x7fff) * 8, sp = (f->regs[UC_PITCH / 4] & 0x7fff) * 8;
     unsigned sx = f->regs[UC_SRC / 4] & 65535, sy = f->regs[UC_SRC / 4] >> 16, dx = f->regs[UC_DST / 4] & 65535, dy = f->regs[UC_DST / 4] >> 16;
     uint32_t dst = f->regs[UC_DSTBASE / 4] << 3, src = f->regs[UC_SRCBASE / 4] << 3;
-    assert(bytes == 4 && (f->regs[UC_PITCH / 4] & 0x80000000u));
+    assert(bytes == copy_bytes && (f->regs[UC_PITCH / 4] & 0x80000000u));
     for (unsigned y = 0; y < h; y++)
         for (unsigned x = 0; x < w; x++)
             uc_memwrite(f, dst + (dy + y) * dp + (dx + x) * bytes, uc_memread(f, src + (sy + y) * sp + (sx + x) * bytes, bytes), bytes);
@@ -69,9 +69,106 @@ static void screen_is(const struct render3d_window *w, uint32_t plane)
         for (uint32_t x = 0; x < SCREEN_W; x++)
             assert(uc_memread(&uc_fake, (y * SCREEN_W + x) * 4, 4) == (inside(w, x, y) ? pattern(x - w->x, y - w->y, plane) : 0xaaaaaaaau));
 }
+/* fx-gpuhist round 25 (lead decision 3): the owner on an R5G6B5 16 bpp desktop. The client renders RGB565 (Mesa 7.11.2
+ * via_screen.c viaFillInModes at 16 bits) in planes of pitch buffer_align(w) << 1 (via_context.c, 32-byte multiples);
+ * every box is one copy in the 16-bit engine mode (via_ioctl.c viaBlit case 16: VIA_GEM_16bpp), PITCH bytes / 8.
+ * Decision 7: a desktop pitch that is not a multiple of 8 (the CRTC offset unit; openchrome via_exa_h2.c
+ * viaExaPrepareCopy_H2 refuses such a destination) is not a format the owner qualifies on. */
+#define PLANE16_W 117u
+static uint16_t pattern16(uint32_t x, uint32_t y, uint32_t plane) { return (uint16_t)((x * 7u + y * 13u + 1u) ^ (plane << 13)); }
+static void fill16(void)
+{
+    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) uc_memwrite(&uc_fake, i * 2, 0xaaaau, 2);
+    for (uint32_t y = 0; y < PLANE_H; y++)
+        for (uint32_t x = 0; x < PLANE16_W; x++) {
+            uc_memwrite(&uc_fake, client->front + y * client->color_pitch + x * 2, pattern16(x, y, 1), 2);
+            uc_memwrite(&uc_fake, client->back + y * client->color_pitch + x * 2, pattern16(x, y, 2), 2);
+        }
+    copies = 0;
+}
+static void screen16_is(const struct render3d_window *w, uint32_t plane)
+{
+    for (uint32_t y = 0; y < SCREEN_H; y++)
+        for (uint32_t x = 0; x < SCREEN_W; x++)
+            assert(uc_memread(&uc_fake, (y * SCREEN_W + x) * 2, 2) == (inside(w, x, y) ? pattern16(x - w->x, y - w->y, plane) : 0xaaaau));
+}
+static void desktop16(void)
+{
+    uc_prepare(SCREEN_W, SCREEN_H);
+    uc_framebuffer.bpp = 16; uc_framebuffer.pitch = SCREEN_W * 2; uc_framebuffer.size = SCREEN_W * SCREEN_H * 2;
+    uc_framebuffer.red_size = 5; uc_framebuffer.red_pos = 11; uc_framebuffer.green_size = 6; uc_framebuffer.green_pos = 5;
+    uc_framebuffer.blue_size = 5;
+    assert(uc3d_framebuffer_format(&uc_framebuffer));
+    struct fb_device probe = uc_framebuffer;
+    probe.green_size = 5; probe.red_pos = 10; assert(!uc3d_framebuffer_format(&probe));             /* 5:5:5: no upstream visual */
+    probe = uc_framebuffer; probe.pitch += 2; probe.size += SCREEN_H * 2; assert(!uc3d_framebuffer_format(&probe)); /* pitch & 7 */
+    probe = uc_framebuffer; probe.pitch -= 2; assert(!uc3d_framebuffer_format(&probe));             /* shorter than a row */
+    assert(!uc3d_probe(&uc_device, &host)); uc_device.mesa_chipset = 0x3122;
+    uc_engine.io.write = write_reg; copy_bytes = 2;
+    uc_fake.scanout_bytes = uc_framebuffer.size; uc_fake.scanout = calloc(1, uc_fake.scanout_bytes); assert(uc_fake.scanout);
+    struct render3d_service *s = calloc(1, sizeof(*s)); assert(s);
+    render3d_init(s, &host, 42, uc3d_backend(), &uc_device, uc_device.heap);
+    assert(uc3d_backend()->qualified(&uc_device, 42));
+    struct ciuki_drm_info info;
+    /* A 32-bit client on the 16 bpp desktop is refused (no conversion); the 16-bit QUERY and OPEN are served. */
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_QUERY, .token = 9, .generation = 42, .width = PLANE16_W, .height = PLANE_H,
+        .format = 32, .levels = 24, .bytes = sizeof(info)};
+    assert(drm_dispatch(s, 7, &a, &info, sizeof(info), &uc_framebuffer, true) == -EOPNOTSUPP && !uc_allocations);
+    a.format = 16; a.levels = 16;
+    assert(!drm_dispatch(s, 7, &a, &info, sizeof(info), &uc_framebuffer, true) && info.color_bits == 16 && info.depth_bits == 16);
+    assert(info.color_pitch == 256 && info.depth_pitch == 256);   /* buffer_align(117) << 1 = 128 << 1 */
+    a.kind = CIUKI_DRM_OPEN;
+    assert(!drm_dispatch(s, 7, &a, &info, sizeof(info), &uc_framebuffer, true) && info.driver == 5 && a.context == 1);
+    client = &info;
+    fill16();
+    uint32_t saved[0x500 / 4]; memcpy(saved, uc_fake.regs, sizeof(saved));
+    struct render3d_window w = {.x = 40, .y = 30, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                .box = {{40, 30, 104, 126}, {104, 30, 157, 78}}};
+    struct ciuki_w32_render3d_args p = a; p.kind = CIUKI_DRM_PRESENT_WINDOW; p.bytes = 0; p.resource = CIUKI_DRM_FRONT;
+    assert(!drm_present_window(s, 7, &p, &uc_framebuffer, &w));
+    assert(copies == 2 && bank_is(saved) && !uc_device.lost && !uc_device.dirty && uc_engine.cpu_safe);
+    screen16_is(&w, 1);
+    fill16(); p.resource = CIUKI_DRM_BACK;
+    assert(!drm_present_window(s, 7, &p, &uc_framebuffer, &w) && copies == 2);
+    screen16_is(&w, 2);
+    /* The full-screen present (PRESENT_PLANE FRONT) of the 16-bit plane. */
+    fill16(); a.kind = CIUKI_DRM_PRESENT; a.bytes = 0;
+    assert(!drm_dispatch(s, 7, &a, NULL, 0, &uc_framebuffer, true) && copies == 1 && bank_is(saved));
+    struct render3d_window whole = {.x = 0, .y = 0, .count = 1, .box = {{0, 0, PLANE16_W, PLANE_H}}};
+    screen16_is(&whole, 1);
+    /* A 32 bpp screen for the 16-bit client, and the desktop pitch rule: refused before any access. */
+    unsigned writes = uc_fake.writes, locks = uc_fake.locks; p.resource = CIUKI_DRM_FRONT;
+    struct fb_device other = uc_framebuffer; other.bpp = 32; other.pitch = SCREEN_W * 4;
+    assert(drm_present_window(s, 7, &p, &other, &w) == -EACCES);
+    /* Decision 7 at the engine: a screen whose pitch the PITCH register cannot hold (pitch & 7, refused by openchrome
+     * viaExaPrepareCopy_H2) is refused before the owner section even when the owner's own desktop qualifies. */
+    struct uc_mesa_config config = {.chipset = 0x3122, .width = PLANE16_W, .height = PLANE_H, .color_bits = 16, .depth_bits = 16,
+        .heap_first = info.heap_first, .heap_bytes = info.heap_bytes, .front = info.front, .back = info.back, .depth = info.depth,
+        .color_pitch = info.color_pitch, .depth_pitch = info.depth_pitch, .texture = info.texture, .texture_bytes = info.texture_bytes};
+    const uint32_t one[1][6] = {{0, 0, 0, 0, 16, 16}};
+    other = uc_framebuffer; other.pitch = SCREEN_W * 2 + 4; other.size = other.pitch * SCREEN_H;
+    assert(uc3d_mesa_present_rects(&uc_device, &config, &other, info.front, one, 1) == -EOPNOTSUPP);
+    other.pitch = SCREEN_W * 2 + 8; other.size = other.pitch * SCREEN_H;   /* an 8-byte multiple is held */
+    assert(!uc3d_mesa_present_rects(&uc_device, &config, &other, info.front, one, 0));
+    writes = uc_fake.writes; locks = uc_fake.locks; copies = 0;
+    uc_framebuffer.pitch = SCREEN_W * 2 + 2; uc_framebuffer.size = uc_framebuffer.pitch * SCREEN_H;
+    assert(!uc3d_backend()->qualified(&uc_device, 42));
+    assert(drm_present_window(s, 7, &p, &uc_framebuffer, &w) == -EACCES);
+    assert(uc_fake.writes == writes && uc_fake.locks == locks && !copies);
+    uc_framebuffer.pitch = SCREEN_W * 2; uc_framebuffer.size = uc_framebuffer.pitch * SCREEN_H;
+    assert(!drm_close_service(s) && !s->drm && !uc_allocations);
+    free(uc_fake.scanout); uc_fake.scanout = NULL; free(s); copy_bytes = 4; client = NULL;
+    uc_finish();
+    printf("Unichrome on an R5G6B5 16 bpp desktop: owner qualified, 32-bit client refused, 16-bit QUERY/OPEN with the "
+           "buffer_align pitch of an odd width (256), two window boxes and the full-screen present copied in the 16-bit "
+           "engine mode from the front or back plane, other pixels untouched, bank restored; a 32 bpp screen, a 5:5:5 desktop "
+           "and a desktop pitch that is not a multiple of 8 refused PASS\n");
+}
 int main(void)
 {
-    setbuf(stdout, NULL); uc_prepare(SCREEN_W, SCREEN_H);
+    setbuf(stdout, NULL);
+    desktop16();
+    uc_prepare(SCREEN_W, SCREEN_H);
     assert(!uc3d_probe(&uc_device, &host)); uc_device.mesa_chipset = 0x3122;
     uc_engine.io.write = write_reg;
     uc_fake.scanout_bytes = uc_framebuffer.size; uc_fake.scanout = calloc(1, uc_fake.scanout_bytes); assert(uc_fake.scanout);

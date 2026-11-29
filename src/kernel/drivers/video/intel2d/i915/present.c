@@ -193,14 +193,18 @@ bool ciuki_i915_present_client(const struct drm_file *file)
 }
 
 /* GEM_OPEN's core for the client's object (the X server opens the DRI2
- * buffer's name): a handle in the present client, and its tiling. */
-struct open_args { struct linuxdrm_file *client; u32 handle, opened, tiling; };
+ * buffer's name): a handle in the present client, and its tiling. Round 25
+ * (lead decision 2): a held object (the window's frame) is opened from the
+ * object itself, its own reference for the call, never by the client's
+ * handle. */
+struct open_args { struct linuxdrm_file *client; struct drm_gem_object *held; u32 handle, opened, tiling; };
 static int open_fn(void *arg)
 {
     struct open_args *a = arg;
     struct i915_port *p = ciuki_i915_current;
-    struct drm_file *file = linuxdrm_drm_file(a->client);
-    struct drm_i915_gem_object *obj = file ? i915_gem_object_lookup(file, a->handle) : NULL;
+    struct drm_file *file = a->held ? NULL : linuxdrm_drm_file(a->client);
+    struct drm_i915_gem_object *obj = a->held ? i915_gem_object_get(to_intel_bo(a->held)) :
+                                      file ? i915_gem_object_lookup(file, a->handle) : NULL;
     if (!obj) return -ENOENT;
     a->tiling = i915_gem_object_get_tiling(obj);
     int e = drm_gem_handle_create(p->present_drm_file, &obj->base, &a->opened);
@@ -267,8 +271,9 @@ static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, const u32 (*
 static u32 batch_words[5 + 8 * I915_PORT_PRESENT_RECTS + 2];
 static struct drm_i915_gem_relocation_entry batch_relocs[2 * I915_PORT_PRESENT_RECTS];
 
-static int present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
-                       uint32_t height, uint32_t cpp, const uint32_t (*q)[6], unsigned count)
+static int present_blt(struct linuxdrm_file *f, struct drm_gem_object *held, uint32_t handle, uint64_t offset,
+                       uint32_t pitch, uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*q)[6],
+                       unsigned count)
 {
     struct i915_port *p = ciuki_i915_current;
     if (!p || !p->ldev || p->abandoned) return -ENODEV;
@@ -287,7 +292,7 @@ static int present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t offset
     }
     int e = present_open(p);
     if (e) return e;
-    struct open_args oa = { .client = f, .handle = handle };
+    struct open_args oa = { .client = f, .held = held, .handle = handle };
     e = linuxdrm_call(open_fn, &oa);
     if (e) return e == -ETIMEDOUT ? -EIO : e;
     unsigned at[2 * I915_PORT_PRESENT_RECTS];
@@ -339,11 +344,12 @@ int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t off
     /* intel_uxa_copy's clip to the destination drawable. */
     const uint32_t whole[1][6] = { { 0, 0, 0, 0, width < c->scan_width ? width : c->scan_width,
                                      height < c->scan_height ? height : c->scan_height } };
-    return present_blt(f, handle, offset, pitch, width, height, cpp, whole, 1);
+    return present_blt(f, NULL, handle, offset, pitch, width, height, cpp, whole, 1);
 }
 
-int i915_port_present_blt_rects(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch,
+int i915_port_present_blt_rects(struct linuxdrm_file *f, struct drm_gem_object *obj, uint64_t offset, uint32_t pitch,
                                 uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count)
 {
-    return present_blt(f, handle, offset, pitch, width, height, cpp, rect, count);
+    if (!obj) return -EINVAL;   /* round 25: the held object only */
+    return present_blt(f, obj, 0, offset, pitch, width, height, cpp, rect, count);
 }

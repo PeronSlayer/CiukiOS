@@ -24,13 +24,21 @@ static int open_client(struct render3d_service *s,const struct ciuki_w32_render3
     if(!d || !s->backend->qualified(d,s->generation) || !a->width || !a->height ||
        a->width>d->mode_width || a->height>d->mode_height || a->format!=d->engine->fb.bpp ||
        (a->levels!=16 && a->levels!=24)) return -EOPNOTSUPP;
-    /* This owner nominates a 32-bit scanout. Reject differing color formats
-     * before WGL selects this provider; no unqualified conversion at PRESENT. */
+    /* The client renders at the desktop's own depth, as upstream: Mesa 7.11.2
+     * sis_screen.c sisFillInModes builds the visuals of the screen's
+     * bytesPerPixel only (16: RGB565, 32: ARGB8888; fx-gpuhist round 25, lead
+     * decision 3). Reject differing color formats before WGL selects this
+     * provider; no unqualified conversion at PRESENT. */
     uint32_t end=s->heap_end<CM_SIS_SHADOW_END?s->heap_end:CM_SIS_SHADOW_END;
     if(s->heap_first>=end) return -ENOMEM;
     struct sis_mesa_config cfg={.width=a->width,.height=a->height,.color_bits=a->format,.depth_bits=a->levels,
         .heap_first=s->heap_first,.heap_bytes=end-s->heap_first};
-    cfg.color_pitch=cfg.width*(cfg.color_bits/8);cfg.depth_pitch=(cfg.width*(cfg.depth_bits==16?2:4)+3)&~3u;
+    /* Mesa 7.11.2 sis_alloc.c sisAllocBackbuffer / sisAllocZStencilBuffer:
+     * pitch = ALIGNMENT(width * cpp, 4) for the back and the depth buffer;
+     * the front plane takes the same pitch (sis_context.c front.pitch =
+     * fbStride, which the loader sets to color_pitch). At cpp 4 this is
+     * width * 4; at cpp 2 an odd width gets two padding bytes. */
+    cfg.color_pitch=(cfg.width*(cfg.color_bits/8)+3)&~3u;cfg.depth_pitch=(cfg.width*(cfg.depth_bits==16?2:4)+3)&~3u;
     uint32_t color=(cfg.color_pitch*cfg.height+20+4095)&~4095u;
     uint32_t depth=(cfg.depth_pitch*cfg.height+20+4095)&~4095u;
     cfg.front=cfg.heap_first+4096;cfg.back=cfg.front+color+8192;cfg.depth=cfg.back+color+8192;

@@ -78,13 +78,6 @@ bool drm_window_open_refused(const struct render3d_service *s)
 {
     assert(locked && s==(void *)0x5000); window_present_queries++; return no_window_present;
 }
-/* fx-gpuhist round 24: drm.c's 16-bit layout answer (the real one is tested in mach64_window_present_test.c). */
-static bool format_refused;
-static unsigned format_queries;
-bool drm_window_format_refused(const struct render3d_service *s,const struct fb_device *fb,uint32_t format)
-{
-    assert(locked && s==(void *)0x5000 && fb==&device); format_queries++; return format_refused && format==16;
-}
 /* fx-gpuhist round 19: the family's window_clip hook as drm.c hands it over (drm_window_clip_wanted/drm_window_clip). */
 static bool clip_wanted, expect_locked;
 static unsigned clip_calls, clip_queries;
@@ -259,15 +252,15 @@ int main(void)
     dispatches=0; no_window_present=false;
     r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=dh,.generation=device.generation,
         .width=320,.height=240,.bytes=sizeof(struct ciuki_drm_info)};
-    /* fx-gpuhist round 24: a 16-bit window whose layout is not the desktop's (drm_window_format_refused) is refused
-     * like a family without a window present: nothing dispatched. */
-    format_refused=true; r.format=16; unsigned asked=format_queries;
-    assert(display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP &&
-           !dispatches && format_queries==asked+1);
-    format_refused=false; r.format=0;
+    /* fx-gpuhist round 25: a 16-bit window OPEN is no longer refused for its colour layout (round 24 refused a layout
+     * that is not the desktop's here): it reaches drm_dispatch like any other, whatever the desktop's green width,
+     * since drm.c converts the presents (tests/host/drm_present_convert_test.c). */
+    r.format=16;
+    assert(!display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch) && dispatches==1);
+    dispatches=0; r.format=0;
     /* A family with a window present (Savage): the OPEN reaches drm_dispatch. */
     assert(!display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch) && dispatches==1);
-    assert(window_present_queries==3 && logs==logs_open+2);   /* round 24: the layout refusal asked and logged once */
+    assert(window_present_queries==3 && logs==logs_open+1);
     r.width=200; assert(display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP);
     r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT,.token=dh,.generation=device.generation,.context=21};
     assert(display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch)==-EACCES && dispatches==1);

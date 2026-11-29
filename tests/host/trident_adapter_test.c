@@ -134,6 +134,14 @@ int trident_3d_swap(const int32_t (*boxes)[4], unsigned count, int32_t ox, int32
     ++m.swaps;
     m.swap_boxes = boxes ? count : 0;
     m.swap_ox = ox; m.swap_oy = oy;
+    /* round 9: the copy driver.c makes, back plane into the screen (VRAM offset 0, the scanout), unconverted */
+    const int32_t whole[1][4] = {{0, 0, (int32_t)W, (int32_t)H}};
+    if (!boxes) { boxes = whole; count = 1; ox = oy = 0; }
+    for (unsigned i = 0; i < count; ++i)
+        for (int32_t y = boxes[i][1]; y < boxes[i][3]; ++y)
+            memcpy(m.vram + (size_t)y * W * 2 + (size_t)boxes[i][0] * 2,
+                   m.vram + session.layout.back + (size_t)(y - oy) * W * 2 + (size_t)(boxes[i][0] - ox) * 2,
+                   (size_t)(boxes[i][2] - boxes[i][0]) * 2);
     return 0;
 }
 void trident_3d_set_windowed(bool on) { m.windowed_on = on; }
@@ -233,6 +241,8 @@ int gpuhist_trident_xp_dma_submit(drm_device_t *d, unsigned owner, const struct 
 /* ---- the harness --------------------------------------------------------------------------------------------- */
 static struct render3d_service svc;
 static struct fb_device fb;
+/* round 9: the display's mode (the lease swap's conversion reads it, as drm.c's presents get it from the display) */
+const struct fb_device *fbdev_get(void) { return &fb; }
 static void *host_alloc(void *c, size_t n) { (void)c; return calloc(1, n); }
 static void host_free(void *c, void *p) { (void)c; free(p); }
 static uint64_t host_now(void *c) { (void)c; return 1; }
@@ -261,7 +271,8 @@ static void up(unsigned chip, int window)
     m.available = 1;
     m.chip = chip;
     m.green = 6;
-    fb = (struct fb_device){.generation = 7, .width = W, .height = H, .bpp = 16, .green_size = 6};
+    fb = (struct fb_device){.generation = 7, .width = W, .height = H, .bpp = 16, .green_size = 6, .pitch = W * 2,
+                            .size = W * H * 2, .mapped = m.vram};
     assert(b->drm == &trident_drm_driver && !b->attach(&svc, &host, 7) && svc.backend == b);
     window_client = window != 0;
     assert(b->qualified(svc.device, 7) && !b->qualified(svc.device, 8));
@@ -453,29 +464,92 @@ static void window_flow(void)
     puts("trident adapter: window session: boxes in the binding, swap per box with the origin, hand-back, no screen plane PASS");
 }
 
-/* fx-tridentxp round 8: a 5:5:5 desktop (green 5) is refused for the lease and the window, QUERY included, before any
- * marker, section or session; the same frontend on the R5G6B5 desktop opens both. */
-static void desktop_555_refused(void)
+/* fx-tridentxp round 9 (lead decision 1, replacing round 8's refusal): a 5:5:5 desktop (green 5, 15 bpp). QUERY and
+ * OPEN succeed for the lease and the window and the reply says the screen plane is X1R5G5B5; the planes stay R5G6B5.
+ * The lease's CONTROL SWAP copies the back plane and converts every screen pixel with pixman's rule (drm.c, the
+ * shared function); a window's PRESENT_WINDOW through drm.c converts exactly the visible boxes; the 5:6:5 desktop
+ * converts nothing; a desktop that changed layout under an open lease is refused at the swap. */
+static uint16_t pixman_0565_to_1555(uint16_t p)   /* pixman 0.42.2 convert_pixel: unorm_to_unorm per channel */
+{
+    unsigned r = p >> 11, g = p >> 5 & 63, b = p & 31;
+    return (uint16_t)(r << 10 | (g >> 1) << 5 | b);
+}
+static uint16_t px(unsigned x, unsigned y) { uint16_t v; memcpy(&v, m.vram + (y * W + x) * 2, 2); return v; }
+static void fill_back(void)
+{
+    for (unsigned y = 0; y < H; ++y)
+        for (unsigned x = 0; x < W; ++x) {
+            uint16_t v = (uint16_t)(x * 97u + y * 31u + (x ^ y) * 1021u);
+            memcpy(m.vram + session.layout.back + (y * W + x) * 2, &v, 2);
+        }
+}
+static uint16_t back_px(unsigned x, unsigned y)
+{ uint16_t v; memcpy(&v, m.vram + session.layout.back + (y * W + x) * 2, 2); return v; }
+static void desktop_555(void)
 {
     static const unsigned chips[] = {0x8500, 0x9910};
-    for (unsigned i = 0; i < 2; ++i)
-        for (int window = 0; window < 2; ++window) {
-            struct ciuki_drm_info info;
-            struct ciuki_w32_render3d_args a;
-            up(chips[i], window);
-            m.green = 5; fb.green_size = 5;
-            a = args(CIUKI_DRM_QUERY, window ? 0x21 : 0x77, 0, sizeof info);
-            if (window) { a.width = 200; a.height = 150; a.resource = TRIDENT_DRM_OPEN_WINDOWED; }
-            assert(call(&a, &info) == -EOPNOTSUPP);
-            a.kind = CIUKI_DRM_OPEN;
-            assert(call(&a, &info) == -EOPNOTSUPP);
-            assert(!rec.open && !m.sessions && !m.marks && !m.enters && !m.views && !m.files);
-            m.green = 6; fb.green_size = 6;
-            assert(!call(&a, &info) && rec.open && rec.windowed == (window != 0) && m.sessions == 1);
-            balanced();
-            down();
-        }
-    puts("trident adapter: round 8: a 5:5:5 desktop refused at QUERY and OPEN (lease and window) before any marker or session PASS");
+    for (unsigned i = 0; i < 2; ++i) {
+        struct ciuki_drm_info info;
+        struct ciuki_w32_render3d_args a, c;
+        /* the lease */
+        up(chips[i], 0);
+        m.green = 5; fb.green_size = 5; fb.red_pos = 10;
+        a = args(CIUKI_DRM_QUERY, 0x77, 0, sizeof info);
+        assert(!call(&a, &info) && info.aperture_pitch == TRIDENT_DRM_INFO_FRONT_X1R5G5B5 && info.color_bits == 16 &&
+               !m.marks && !m.sessions);
+        a.kind = CIUKI_DRM_OPEN;
+        assert(!call(&a, &info) && rec.open && !rec.windowed && rec.x1r5g5b5 && m.sessions == 1 &&
+               info.aperture_pitch == (TRIDENT_DRM_INFO_FRONT_X1R5G5B5 | m.indices[0] | m.indices[1] << 8));
+        fill_back();
+        memset(m.vram, 0xee, W * H * 2);
+        c = args(CIUKI_DRM_CONTROL, 0x77, a.context, 0); c.resource = TRIDENT_DRM_CMD_SWAP;
+        assert(!call(&c, NULL) && m.swaps == 1);
+        for (unsigned y = 0; y < H; ++y)
+            for (unsigned x = 0; x < W; ++x) assert(px(x, y) == pixman_0565_to_1555(back_px(x, y)));
+        /* the mode changed under the lease (a 5:6:5 desktop): the swap refuses rather than converting the wrong way */
+        fb.green_size = 6; fb.red_pos = 11;
+        assert(call(&c, NULL) == -EOPNOTSUPP);
+        fb.green_size = 5; fb.red_pos = 10;
+        balanced();
+        down();
+        /* the same lease on the 5:6:5 desktop: the copy only, no flag */
+        up(chips[i], 0);
+        a = args(CIUKI_DRM_OPEN, 0x77, 0, sizeof info);
+        assert(!call(&a, &info) && !rec.x1r5g5b5 && !(info.aperture_pitch & TRIDENT_DRM_INFO_FRONT_X1R5G5B5));
+        fill_back();
+        c = args(CIUKI_DRM_CONTROL, 0x77, a.context, 0); c.resource = TRIDENT_DRM_CMD_SWAP;
+        assert(!call(&c, NULL));
+        for (unsigned y = 0; y < H; y += 7)
+            for (unsigned x = 0; x < W; x += 3) assert(px(x, y) == back_px(x, y));
+        down();
+        /* the window: drm.c's PRESENT_WINDOW converts the visible boxes and nothing else */
+        up(chips[i], 1);
+        m.green = 5; fb.green_size = 5; fb.red_pos = 10;
+        a = args(CIUKI_DRM_QUERY, 0x21, 0, sizeof info); a.width = 200; a.height = 150;
+        a.resource = TRIDENT_DRM_OPEN_WINDOWED;
+        assert(!call(&a, &info) && info.aperture_pitch == TRIDENT_DRM_INFO_FRONT_X1R5G5B5);
+        a.kind = CIUKI_DRM_OPEN;
+        assert(!call(&a, &info) && rec.open && rec.windowed && (info.aperture_pitch & TRIDENT_DRM_INFO_FRONT_X1R5G5B5));
+        struct render3d_window w;
+        memset(&w, 0, sizeof w);
+        w.x = 101; w.y = 60; w.count = 2;
+        w.box[0].x1 = 101; w.box[0].y1 = 60; w.box[0].x2 = 300; w.box[0].y2 = 100;   /* odd x and width */
+        w.box[1].x1 = 102; w.box[1].y1 = 100; w.box[1].x2 = 251; w.box[1].y2 = 210;
+        fill_back();
+        memset(m.vram, 0xee, W * H * 2);
+        struct ciuki_w32_render3d_args pw = args(CIUKI_DRM_PRESENT_WINDOW, 0x21, a.context, 0);
+        pw.resource = CIUKI_DRM_BACK;
+        assert(!drm_present_window(&svc, 50, &pw, &fb, &w) && m.swaps == 1 && m.swap_boxes == 2);
+        for (unsigned y = 0; y < H; ++y)
+            for (unsigned x = 0; x < W; ++x) {
+                int in = (x >= 101 && x < 300 && y >= 60 && y < 100) || (x >= 102 && x < 251 && y >= 100 && y < 210);
+                assert(px(x, y) == (in ? pixman_0565_to_1555(back_px(x - 101, y - 60)) : 0xeeee));
+            }
+        balanced();
+        down();
+    }
+    puts("trident adapter: round 9: a 5:5:5 desktop opens the lease and the window with the X1R5G5B5 flag; the lease swap "
+         "and the window present convert every copied pixel as pixman does, nothing else; 5:6:5 copies only PASS");
 }
 
 static void stop_and_refusals(void)
@@ -518,7 +592,7 @@ int main(void)
     lease_flow(0x8820);
     open_failures();
     window_flow();
-    desktop_555_refused();
+    desktop_555();
     stop_and_refusals();
     puts("trident adapter: PASS");
     return 0;

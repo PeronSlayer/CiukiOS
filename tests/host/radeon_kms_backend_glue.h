@@ -84,6 +84,14 @@ int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch,
 int rkb_window_layout(unsigned width, unsigned height, struct rkb_info *out);
 int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
                        unsigned cpp, const unsigned (*rect)[6], unsigned count);
+/* fx-gpuhist round 25 (lead decision 2): the adapter's held frame
+ * (linuxdrm_bo_hold/put on the layer file; rkb_holds: the layer's count of
+ * references held) and present_window_bo of a held frame. */
+int rkb_hold(void *file, unsigned handle, void **frame);
+void rkb_put(void *file, void *frame);
+unsigned rkb_holds(void);
+int rkb_present_window_frame(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                             unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count);
 unsigned rkb_window_presents(void);
 int rkb_service_lost(void);
 int rkb_engine_quarantined(void);

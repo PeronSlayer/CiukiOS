@@ -101,14 +101,8 @@ static int query_family(unsigned width,unsigned height,unsigned bits,unsigned de
     *family=info.driver;
     return 0;
 }
-/* fx-gpuhist round 17: a 16-bit lease on a 5:5:5 mode (present.c gl_mesa_lease) is refused for the
- * families whose 16-bit colour buffers are RGB565. The kernel's QUERY names the family of the display
- * (ciuki_drm_info.driver); one whose own buffers are 5:5:5 (module.h gl_module_family_555: the Riva
- * 128, the ViRGE) takes the lease. A refused QUERY, another family or a refused mode keeps the refusal. */
-int gl_mesa_lease_555_family(unsigned width,unsigned height) {
-    uint32_t family=0;
-    return !query_family(width,height,16,16,&family) && gl_module_family_555(family);
-}
+/* fx-gpuhist round 17's gl_mesa_lease_555_family is gone in round 25: present.c gl_mesa_lease no longer refuses a 5:5:5
+ * lease (the kernel converts the frame's layout, drm.c drm_present_convert). */
 /* fx-gpuhist round 21 (lead decision 1): may a window of a 15/16-bit desktop take the GPU window region? Only a family
  * that renders at the desktop's own depth and format (module.h gl_module_window16: the Riva 128 and the ViRGE, whose kernel
  * sessions admit no other 16-bit mode, and, round 22, the Savage, whose 16 bpp mode is always R5G6B5). The answer of a
@@ -254,7 +248,13 @@ BOOL W32API w32_gl_caps_gamma(HDC dc) {
  * round 5) and the window region applies, which needs a 32 bpp screen
  * (XRGB8888; fx-glwindow: 16 bpp contexts never ask for a region).
  * Answered for the current read-only capability context of DC, as
- * gl_caps_gamma. */
+ * gl_caps_gamma. fx-gpuhist round 25 (lead decision 8): on a 16 bpp desktop
+ * too, for a family whose hardware renders windows at the desktop's 16-bit
+ * depth (gl_mesa_window_16bit_family, module.h gl_module_window16: the same
+ * answer the window branch of present.c gl_mesa_lease gives a windowed
+ * context), as the Windows 98 drivers of these chips reported
+ * D3DCAPS2_CANRENDERWINDOWED at 16 bpp. 5:5:5 desktops are 16 bpp to user32;
+ * the kernel converts between the 5:6:5 and 5:5:5 layouts (drm.c, round 25). */
 BOOL W32API w32_gl_caps_window(HDC dc) {
     extern int W32API GetDeviceCaps(HDC,int);
     GL_GUARD;
@@ -264,7 +264,9 @@ BOOL W32API w32_gl_caps_window(HDC dc) {
      * module's window copy (a CPU read-back into the software provider's
      * buffer), not on the GPU: not reported (a pass-through board's own
      * Direct3D driver renders full screen through the relay). */
-    return m && !m->board && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
+    if(!m || m->board || !cm_device_window_present(m->shared->device)) return 0;
+    int bits=GetDeviceCaps(dc,12 /* BITSPIXEL */);
+    return bits>=24 || (bits==16 && gl_mesa_window_16bit_family(c));
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {

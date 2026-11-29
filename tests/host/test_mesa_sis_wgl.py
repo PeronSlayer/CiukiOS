@@ -26,3 +26,4 @@ units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support
 binary=out/'mesa_wgl_test'
 subprocess.run(['clang',*flags,*map(str,units),str(lib),str(small),'-lm','-pthread','-o',str(binary)],check=True)
 subprocess.run([str(binary)],check=True)
+subprocess.run([str(binary),'desktop16'],check=True)  # fx-gpuhist round 25: the R5G6B5 16 bpp desktop

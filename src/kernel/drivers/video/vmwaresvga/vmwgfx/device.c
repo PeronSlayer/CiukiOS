@@ -631,6 +631,7 @@ int vmw_port_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 *
 struct present_args {
     struct vmw_port *port; struct drm_file *file_priv; const struct vmw_port_present *pr;
     const struct vmw_port_rect *rects; unsigned count;
+    struct drm_gem_object *held;   /* fx-gpuhist round 25: the held object instead of pr->handle */
 };
 static int do_present(void *a)
 {
@@ -652,7 +653,10 @@ static int do_present(void *a)
         const struct vmw_port_rect *r = &p->rects[i];
         if ((u64)(uint32_t)r->dst_x + r->width > sw || (u64)(uint32_t)r->dst_y + r->height > sh) return -EINVAL;
     }
-    e = vmw_user_bo_lookup(p->file_priv, pr->handle, &vbo);
+    /* Round 25: a held object takes the call's own reference
+     * (vmw_user_bo_ref, vmwgfx_drv.h:1576), as the lookup's. */
+    if (p->held) vbo = vmw_user_bo_ref(gem_to_vmw_bo(p->held));
+    else e = vmw_user_bo_lookup(p->file_priv, pr->handle, &vbo);
     if (!e) {
         u64 last = (u64)pr->offset + (u64)pr->pitch * (pr->height - 1) + (u64)pr->width * pr->cpp;
         if (last > vbo->base.base.size) e = -EINVAL;
@@ -712,7 +716,7 @@ static int do_present(void *a)
     return e;
 }
 
-static int present_rects(struct linuxdrm_file *file, const struct vmw_port_present *pr,
+static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *held, const struct vmw_port_present *pr,
                          const struct vmw_port_rect *rects, unsigned count)
 {
     if (!file || !pr || !pr->width || !pr->height || (pr->cpp != 2 && pr->cpp != 4) ||
@@ -730,7 +734,7 @@ static int present_rects(struct linuxdrm_file *file, const struct vmw_port_prese
     if (port && (port->lost || (port->dev && linuxdrm_quarantined(port->dev)))) return -EIO;
     struct drm_file *file_priv = port_file(port, file);
     if (!file_priv) return -EINVAL;
-    struct present_args p = { port, file_priv, pr, rects, count };
+    struct present_args p = { port, file_priv, pr, rects, count, held };
     return port_call(port, do_present, &p);
 }
 
@@ -738,13 +742,14 @@ int vmw_port_present(struct linuxdrm_file *file, const struct vmw_port_present *
 {
     if (!pr || pr->dst_x < 0 || pr->dst_y < 0) return -EINVAL;
     const struct vmw_port_rect whole = { 0, 0, pr->dst_x, pr->dst_y, pr->width, pr->height };
-    return present_rects(file, pr, &whole, 1);
+    return present_rects(file, NULL, pr, &whole, 1);
 }
 
-int vmw_port_present_rects(struct linuxdrm_file *file, const struct vmw_port_present *plane,
+int vmw_port_present_rects(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct vmw_port_present *plane,
                            const struct vmw_port_rect *rects, unsigned count)
 {
-    return present_rects(file, plane, rects, count);
+    if (!frame) return -EINVAL;   /* round 25: the held object only */
+    return present_rects(file, frame, plane, rects, count);
 }
 
 #ifdef CIUKI_VMW_HOST_TEST

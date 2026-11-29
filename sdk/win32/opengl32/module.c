@@ -102,13 +102,14 @@ const char *gl_module_dll(uint32_t family) {
 int gl_module_family_555(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128 || family == GL_MODULE_FAMILY_S3V; }
 int gl_module_window16(uint32_t family) {
     return gl_module_family_555(family) || family == GL_MODULE_FAMILY_SAVAGE ||
-           /* round 24: the classic DRI1 owners, except SiS 300 and Unichrome, whose 3D owners qualify on a 32 bpp
-            * desktop only (sis3d.c qualified, uc3d_framebuffer_format): their windows are 32-bit only */
-           (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU &&
-            family != GL_MODULE_FAMILY_SIS && family != GL_MODULE_FAMILY_UNICHROME) ||
-           (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915) ||      /* round 24: linuxdrm adapter */
+           /* round 24: the classic DRI1 owners; round 25: SiS 300 and Unichrome included (their 3D owners qualify
+            * on 16 bpp R5G6B5 desktops, as upstream Mesa 7.11.2 builds their 16-bit visuals) */
+           (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU) ||
+           (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915) ||       /* round 24: linuxdrm adapter */
+           family == GL_MODULE_FAMILY_I915_CLASSIC ||                                     /* round 25: gen2, same adapter */
            /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
-            * 16-bit buffers are the desktop's R5G6B5; its open refuses a 5:5:5 desktop (trident_3d_drm.c drm_open) */
+            * 16-bit buffers are R5G6B5; round 9: on a 5:5:5 desktop too, the kernel converts the presented boxes
+            * (drm.c drm_present_convert, fx-gpuhist round 25) */
            family == GL_MODULE_FAMILY_TRIDENT;
 }
 

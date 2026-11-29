@@ -24,6 +24,10 @@
 #define GPUHIST_TRIDENT_BUFFERS 2u
 #define GPUHIST_TRIDENT_BUFFER_BYTES 65536u
 #define GPUHIST_TRIDENT_TRANSFER_BYTES 65536u
+/* fx-tridentxp round 9: aperture_pitch bit 16 of the QUERY/OPEN reply: the desktop is X1R5G5B5. The 3D planes stay
+ * R5G6B5; the screen plane (front) holds 5:5:5 pixels, which the kernel converts on every swap and window present.
+ * The client then draws and clears the front plane only on its CPU path, packing 5:5:5 (trident_span.c). */
+#define GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5 0x10000u
 /* The engines' surface range (the kernel plans every plane below it). */
 #define GPUHIST_TRIDENT_RANGE 0x800000u
 /* CONTROL SUBMIT record: the staging buffer the stream was uploaded to and its length (Blade: whole 12-byte

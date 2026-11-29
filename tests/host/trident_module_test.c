@@ -43,6 +43,7 @@ static struct {
     struct i1m blade;
     struct xpm xp;
     unsigned blade_continuations;   /* round 5: strip/fan continuation records the Blade streams carried */
+    int x555;                       /* round 9: the desktop is X1R5G5B5 (the kernel converts what it copies) */
 } k;
 
 static unsigned xp_tex_loads;   /* round 6: 0x2d00 register writes in the verified XP streams (two per texture load) */
@@ -85,14 +86,23 @@ static void fill_info(struct ciuki_drm_info *info, const struct gpuhist_trident_
     info->heap_bytes = l->depth + l->buffer_bytes - info->heap_first;
     info->back = l->back; info->depth = l->depth; info->color_pitch = info->depth_pitch = l->pitch;
     info->texture = l->texture; info->texture_bytes = l->texture_bytes; info->aperture_pitch = buffers;
+    if (k.x555) info->aperture_pitch |= 0x10000u;   /* round 9: TRIDENT_DRM_INFO_FRONT_X1R5G5B5 */
 }
 static void copy_back(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t ox, int32_t oy)
 {
     const unsigned pitch = k.owner.layout.pitch, cpp = k.owner.layout.cpp;
-    for (int32_t y = y1; y < y2; ++y)
-        memcpy(k.vram + (unsigned)y * pitch + (unsigned)x1 * cpp,
-               k.vram + k.owner.layout.back + (unsigned)(y - oy) * pitch + (unsigned)(x1 - ox) * cpp,
+    for (int32_t y = y1; y < y2; ++y) {
+        unsigned char *dst = k.vram + (unsigned)y * pitch + (unsigned)x1 * cpp;
+        memcpy(dst, k.vram + k.owner.layout.back + (unsigned)(y - oy) * pitch + (unsigned)(x1 - ox) * cpp,
                (unsigned)(x2 - x1) * cpp);
+        /* round 9: then the kernel's conversion of the copied pixels (drm.c drm_present_convert, pixman's rule) */
+        for (int32_t x = 0; k.x555 && x < x2 - x1; ++x) {
+            uint16_t p;
+            memcpy(&p, dst + x * 2, 2);
+            p = (uint16_t)(((p >> 1) & 0x7fe0u) | (p & 0x1fu));
+            memcpy(dst + x * 2, &p, 2);
+        }
+    }
 }
 
 static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
@@ -922,7 +932,11 @@ static void luminance_texture(void)
     GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_MODULATE);
 }
 /* A quad over the window, unit 0 s 0..1 (four texels of rgb_texture, 80 pixels each), unit 1 s 0..1 (two texels). */
-static void multitextured_quad(unsigned mode)
+static void multitextured_quad_at(unsigned mode, int unit0_fixed);
+static void multitextured_quad(unsigned mode) { multitextured_quad_at(mode, 0); }
+/* round 9: unit0_fixed gives unit 0 one constant coordinate (s 0.9, its last L/RGB texel), so a vertex that carried unit
+ * 0's coordinates where unit 1's belong would sample one texel across the quad */
+static void multitextured_quad_at(unsigned mode, int unit0_fixed)
 {
     const fn_uff mtc = GLP(fn_uff, "glMultiTexCoord2fARB");
     static const float x[4] = {0, 320, 320, 0}, y[4] = {0, 0, 240, 240}, s[4] = {0, 1, 1, 0}, t[4] = {0, 0, 1, 1};
@@ -931,7 +945,7 @@ static void multitextured_quad(unsigned mode)
     GLP(fn_fff, "glColor3f")(1, 1, 1);
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned j = mode == GL_TRIANGLE_STRIP ? strip[i] : i;
-        mtc(GL_TEXTURE0_ARB, s[j], t[j]);
+        mtc(GL_TEXTURE0_ARB, unit0_fixed ? 0.9f : s[j], unit0_fixed ? 0.5f : t[j]);
         mtc(GL_TEXTURE1_ARB, s[j], t[j]);
         GLP(fn_ff, "glVertex2f")(nx(x[j]), ny(y[j]));
     }
@@ -991,17 +1005,19 @@ static void scenario_round8(unsigned chip, unsigned bpp)
         for (unsigned x = 40; x < 320; x += 80) CHECK(multitexture_pixel_ok(x));
         ++passes; ++hardware;
     }
-    /* 2. the vendor's limits: unit 1 GL_NEAREST-minify / GL_LINEAR-magnify (the filter quirk) and unit 1 BLEND with a colour
-     *    other than unit 0's go to Mesa (same picture, no texture load); BLEND with unit 0's colour on the hardware */
+    /* 2. the vendor's limits: unit 1 BLEND with a colour other than unit 0's goes to Mesa (same picture, no texture
+     *    load); BLEND with unit 0's colour on the hardware. Round 9 (lead decision 2): unit 1's GL_NEAREST-minify /
+     *    GL_LINEAR-magnify pair is on the hardware with the vendor's words (minify-linear 0x90000 in unit 1's filter
+     *    word 0x2d34 too; the engine's reading is exact-chip item 28) */
     GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_LINEAR);
     GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     unsigned loads = xp_tex_loads;
     multitextured_quad(GL_QUADS);
     CHECK(GLP(fn_err, "glGetError")() == 0);
-    CHECK(!cm_swap(c) && !k.refused && xp_tex_loads == loads);
+    CHECK(!cm_swap(c) && !k.refused && xp_tex_loads == loads + 2 && (k.xp.r[0xd34 / 4] & 0x90000u) == 0x90000u);
     /* unit 1 magnifies linearly here: columns 80 and 240 are its texel centres (s 0.25, 0.75), where linear = nearest */
     CHECK(multitexture_pixel_ok(80) && multitexture_pixel_ok(240));
-    ++passes;
+    ++passes; ++hardware;
     GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
     GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_BLEND_ENV);
     const float env1[4] = {0.25f, 0.5f, 0.75f, 1.f};
@@ -1021,15 +1037,149 @@ static void scenario_round8(unsigned chip, unsigned bpp)
               abs((int)green_of(q) - 128 * 128 / 255) <= 12 && abs((int)blue_of(q) - (int)(200 * 127 / 255 + 191 * 128 / 255)) <= 12);
         ++passes; hardware += same;
     }
-    GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+    /* 3. round 9 (lead decision 3): unit 1 alone, the ICD's first stage with unit 1's texture, coordinates and own
+     *    environment colour (test_trident_vendor.py round 9): MODULATE L8 (C = L) and BLEND with a colour other than unit
+     *    0's (C = (1 - L) + Cc L), on the hardware as one-unit records (0x2c04 bit 9 clear) */
     active(GL_TEXTURE0_ARB);
     GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
-    printf("module: %04x/%u round 8: %d texture units; %u multitexture passes (%u on the XP's second unit: quad, strip, "
-           "BLEND with unit 0's colour; Mesa for the filter quirk and another BLEND colour): %u verified streams\n",
+    active(GL_TEXTURE1_ARB);
+    const float env2[4] = {0.75f, 0.25f, 0.5f, 1.f};
+    for (unsigned blend = 0; blend < 2; ++blend) {
+        GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)(blend ? GL_BLEND_ENV : GL_MODULATE));
+        if (blend) GLP(fn_uufp, "glTexEnvfv")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, env2);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        loads = xp_tex_loads;
+        multitextured_quad_at(blend ? GL_TRIANGLE_STRIP : GL_QUADS, 1);   /* unit 1's coordinates, not unit 0's */
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c) && !k.refused && !k.xp.unsupported && xp_tex_loads == loads + 2 &&
+              (k.xp.r[0xc04 / 4] & 0x700u) == 0x500u);
+        for (unsigned x = 40; x < 320; x += 80) {
+            const uint32_t p = front_pixel(x, 239 - 130);
+            const int L = x < 160 ? 255 : 128;
+            const int want[3] = {blend ? (255 * (255 - L) + 191 * L) / 255 : L, blend ? (255 * (255 - L) + 64 * L) / 255 : L,
+                                 blend ? (255 * (255 - L) + 128 * L) / 255 : L};
+            CHECK(abs((int)red_of(p) - want[0]) <= 12 && abs((int)green_of(p) - want[1]) <= 12 &&
+                  abs((int)blue_of(p) - want[2]) <= 12);
+        }
+        ++passes; ++hardware;
+    }
+    GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+    active(GL_TEXTURE0_ARB);
+    printf("module: %04x/%u round 8/9: %d texture units; %u multitexture passes (%u on the hardware: both units as a quad "
+           "and a strip, the filter-quirk pair, BLEND with unit 0's colour, unit 1 alone MODULATE and BLEND with its own "
+           "colour; Mesa for unit 1 BLEND with another colour beside unit 0): %u verified streams\n",
            chip, bpp, units, passes, hardware, k.submits);
     cm_destroy(c);
     cm_device_close(d);
     CHECK(k.closes == 1 && !k.open);
+}
+
+/* ---- fx-tridentxp round 9: a 5:5:5 desktop (lead decision 1) --------------------------------------------------------- */
+#define GL_FRONT 0x0404u
+#define GL_BACK 0x0405u
+typedef void (*fn_readpixels)(int, int, int, int, unsigned, unsigned, void *);
+static unsigned r5(uint32_t v) { return (v >> 10) & 31; }
+static unsigned g5(uint32_t v) { return (v >> 5) & 31; }
+static unsigned b5(uint32_t v) { return v & 31; }
+static void scenario_x555(unsigned chip, int window)
+{
+    setup(chip, 16, 320, 240);
+    k.x555 = 1;
+    if (window) {
+        k.window_service = 1; k.token = WINDOW_TOKEN;
+        k.boxes[0][0] = 41; k.boxes[0][1] = 30; k.boxes[0][2] = 201; k.boxes[0][3] = 150;
+        k.box_count = 1; k.win_x = 41; k.win_y = 30;
+    }
+    struct ciuki_w32_render3d_args r = request(window ? 160 : 320, window ? 120 : 240);
+    struct cm_device *d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    /* hardware frames: R5G6B5 in the back plane, converted by the kernel's copy */
+    struct cm_context *c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    GLP(fn_ffff, "glClearColor")(0, 0, 1, 1);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+    triangle(0, 1, 0, 0);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(!cm_swap(c));
+    const unsigned ox = window ? 41 : 0, oy = window ? 30 : 0, cx = ox + (window ? 80 : 160), cy = oy + (window ? 60 : 120);
+    if (window) { unsigned out[4] = {0}; CHECK(!cm_device_present_window(d, CIUKI_DRM_BACK, out) && k.presents == 1); }
+    else CHECK(k.swaps == 1);
+    CHECK(k.submits >= 1 && !k.refused);
+    uint32_t centre = front_pixel(cx, cy), corner = front_pixel(ox + 2, oy + 2);
+    CHECK(r5(centre) == 31 && g5(centre) == 0 && b5(centre) == 0 && !(centre & 0x8000));   /* the hardware triangle */
+    CHECK(b5(corner) == 31 && r5(corner) == 0 && g5(corner) == 0);                         /* the hardware clear */
+    {   /* a 5:6:5 green of 0x2a (6 bits) appears as 0x15 (its top five bits) */
+        GLP(fn_ffff, "glClearColor")(0, 42.f / 63.f, 0, 1);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(!cm_swap(c));
+        if (window) { unsigned out[4] = {0}; CHECK(!cm_device_present_window(d, CIUKI_DRM_BACK, out)); }
+        corner = front_pixel(ox + 2, oy + 2);
+        CHECK(g5(corner) == 21 && !r5(corner) && !b5(corner));
+    }
+    if (!window) {
+        /* the front plane from a double-buffered context: GL_FRONT draws and clears on the CPU, packed 5:5:5 */
+        const unsigned submits = k.submits;
+        GLP(fn_u, "glDrawBuffer")(GL_FRONT);
+        GLP(fn_ffff, "glClearColor")(1, 1, 0, 1);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        triangle(0, 0, 1, 0);
+        GLP(fn_v, "glFinish")();
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(k.submits == submits);                                   /* the engine never wrote the 5:5:5 plane */
+        centre = front_pixel(cx, cy); corner = front_pixel(2, 2);
+        CHECK(g5(centre) == 31 && !r5(centre) && !b5(centre) && !(centre & 0x8000));
+        CHECK(r5(corner) == 31 && g5(corner) == 31 && !b5(corner));
+        unsigned char rgb[3] = {0};
+        GLP(fn_u, "glReadBuffer")(GL_FRONT);
+        GLP(fn_readpixels, "glReadPixels")(2, 2, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        CHECK(rgb[0] == 255 && rgb[1] == 255 && rgb[2] == 0);         /* 5:5:5 read back as 5:5:5 */
+        GLP(fn_u, "glDrawBuffer")(GL_BACK);
+        GLP(fn_u, "glReadBuffer")(GL_BACK);
+        GLP(fn_ffff, "glClearColor")(0, 0, 1, 1);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        triangle(0, 1, 0, 0);
+        CHECK(!cm_swap(c) && k.submits > submits);                    /* back on the engine */
+        centre = front_pixel(cx, cy);
+        CHECK(r5(centre) == 31 && !g5(centre) && !b5(centre));
+    }
+    CHECK(GLP(fn_err, "glGetError")() == 0 && !k.refused);
+    cm_destroy(c);
+    if (!window) {
+        /* a single-buffered context draws only the front plane: on the CPU, packed 5:5:5. A device of its own: the
+         * loader keeps one drawable per device, whose draw-buffer mask (per framebuffer in Mesa 6.5.3) a context made
+         * current later on the same device inherits (report, round 9) */
+        cm_device_close(d);
+        CHECK(k.closes == 1 && !k.open);
+        d = cm_device_open(exchange, NULL, &r);
+        CHECK(d != NULL);
+        if (!d) return;
+        const unsigned submits = k.submits;
+        c = cm_device_context(d, NULL, 0, 0, 0);
+        CHECK(c != NULL);
+        if (c) {
+            CHECK(cm_make_current(c));
+            GLP(fn_ffff, "glClearColor")(0, 1, 1, 1);
+            GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+            triangle(0, 1, 0, 1);
+            CHECK(!cm_swap(c));
+            {
+                const unsigned err = GLP(fn_err, "glGetError")();
+                if (err || k.submits != submits) printf("single-buffered: error 0x%x, submits %u -> %u\n", err, submits, k.submits);
+                CHECK(!err && k.submits == submits);
+            }
+            centre = front_pixel(cx, cy); corner = front_pixel(2, 2);
+            CHECK(r5(centre) == 31 && !g5(centre) && b5(centre) == 31);
+            CHECK(!r5(corner) && g5(corner) == 31 && b5(corner) == 31);
+            cm_destroy(c);
+        }
+    } else CHECK(cm_device_context(d, NULL, 0, 0, 0) == NULL);      /* the window's front plane is the desktop's */
+    printf("module: %04x 5:5:5 %s: %u streams, %u swaps, %u presents, %u uploads, %u reads\n", chip,
+           window ? "window" : "lease", k.submits, k.swaps, k.presents, k.uploads, k.reads);
+    cm_device_close(d);
+    CHECK(k.closes == (window ? 1u : 2u) && !k.open);
 }
 
 int main(int argc, char **argv)
@@ -1054,6 +1204,11 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "r8-xp16")) scenario_round8(0x8820, 16);
     else if (!strcmp(name, "r8-blade")) scenario_round8(0x8500, 16);
     else if (!strcmp(name, "window")) scenario_window();
+    else if (!strcmp(name, "x555-blade")) scenario_x555(0x8500, 0);   /* round 9 */
+    else if (!strcmp(name, "x555-xp")) scenario_x555(0x8820, 0);
+    else if (!strcmp(name, "x555-xp9910")) scenario_x555(0x9910, 0);
+    else if (!strcmp(name, "x555-window-blade")) scenario_x555(0x8500, 1);
+    else if (!strcmp(name, "x555-window-xp")) scenario_x555(0x8820, 1);
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "probe")) scenario_probe();
     else { printf("unknown scenario\n"); return 2; }

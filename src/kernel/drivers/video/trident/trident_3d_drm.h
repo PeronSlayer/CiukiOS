@@ -45,6 +45,12 @@
 #define TRIDENT_DRM_BUFFERS 2u
 #define TRIDENT_DRM_BUFFER_BYTES 65536u
 #define TRIDENT_DRM_MAX_TRANSFER 65536u
+/* fx-tridentxp round 9 (lead decision 1): set in the QUERY/OPEN reply's aperture_pitch (above the two staging
+ * indices of bits 0-15) when the desktop is X1R5G5B5 (15 bpp). The 3D planes stay R5G6B5; the screen plane (front)
+ * holds the desktop's 5:5:5 pixels: the kernel converts the back plane after every lease swap and every window
+ * present (drm.c drm_present_convert, pixman's channel rule, fx-gpuhist round 25), and the client reads and writes
+ * the front plane in 5:5:5 on its CPU path, never with the engine. */
+#define TRIDENT_DRM_INFO_FRONT_X1R5G5B5 0x10000u
 struct trident_drm_submit {
     uint32_t index;          /* the staging buffer the stream was uploaded to */
     uint32_t bytes;          /* Blade: a multiple of 12 (pairs); XP: a multiple of 4 (words) */

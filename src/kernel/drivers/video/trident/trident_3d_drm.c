@@ -32,6 +32,7 @@ struct tri_client {
     int context;                         /* the DRI1 server context of this client */
     unsigned buffer[TRIDENT_DRM_BUFFERS];/* granted staging buffers */
     bool open, file, windowed, xp;
+    bool x1r5g5b5;                       /* round 9: a 5:5:5 desktop (the lease swap converts) */
     const uint8_t *scope;                /* the transport's copy of the request, valid inside one request */
     unsigned scope_bytes;
 };
@@ -53,10 +54,14 @@ static int scope_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
 static int scope_write(void *ctx, uint32_t address, const void *src, uint32_t bytes)
 { (void)ctx; (void)address; (void)src; (void)bytes; return -EFAULT; } /* the owner never writes the client back */
 
+/* fx-tridentxp round 9: the desktop's 16-bit layout is X1R5G5B5 (15 bpp); the 3D planes are R5G6B5 regardless. */
+static bool desktop_x1r5g5b5(const struct trident_3d_mode *m) { return m->cpp == 2 && m->green == 5; }
+
 static void fill_info(struct ciuki_drm_info *info, const struct trident_3d_mode *m, uint32_t generation,
                       unsigned buffers)
 {
     const struct gpuhist_trident_layout *l = &m->layout;
+    if (desktop_x1r5g5b5(m)) buffers |= TRIDENT_DRM_INFO_FRONT_X1R5G5B5;
     *info = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = TRIDENT_DRM_DRIVER_ID,
         .chipset = m->device, .generation = generation, .width = m->width, .height = m->height,
         .color_bits = m->cpp * 8u, .depth_bits = m->cpp == 4 ? 24u : 16u,
@@ -130,11 +135,13 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (a->token == CIUKI_DRM_DESKTOP_TOKEN) return -EOPNOTSUPP;
     e = trident_3d_query(&m);
     if (e) return e;
-    /* fx-tridentxp round 8 (lead decision 1): the 3D buffers are R5G6B5 at 16 bpp (trident_dri.c of the trident-0-0-2
-     * DRI branch, Mesa 6.5.3 trident_context.c), and nothing converts them to a 5:5:5 desktop yet (fx-gpuhist round
-     * 25 adds that copy). A 5:5:5 desktop is refused for the lease and the window alike, at QUERY too, so opengl32
-     * keeps the software provider (gl_module_window16 names this family for R5G6B5 desktops only). */
-    if (m.cpp == 2 && m.green != 6) return -EOPNOTSUPP;
+    /* The 3D buffers are R5G6B5 at 16 bpp (trident_dri.c of the trident-0-0-2 DRI branch, Mesa 6.5.3
+     * trident_context.c). Round 8 refused a 5:5:5 desktop here; round 9 (lead decision 1, after fx-gpuhist round 25)
+     * admits it: the kernel converts what it copies onto the screen as the X server's pixman composite does (a window
+     * present: drm.c drm_present_window; the lease swap: swap() below), and the reply's
+     * TRIDENT_DRM_INFO_FRONT_X1R5G5B5 tells the client that its screen plane is 5:5:5. Any other 16-bit layout is
+     * not a mode the Trident DDX sets (ddx.c: 5:6:5 or 5:5:5 only). */
+    if (m.cpp == 2 && m.green != 6 && m.green != 5) return -EOPNOTSUPP;
     /* A lease is the whole screen; a window drawable's client asks for the windowed session explicitly and may be
      * smaller than the screen (a QUERY naming it plans it). */
     if (s->window_open || (a->kind == CIUKI_DRM_QUERY && a->resource == TRIDENT_DRM_OPEN_WINDOWED)) {
@@ -148,7 +155,7 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (e) return e;
     e = trident_3d_enter(s->generation);
     if (e) { (void)trident_3d_attempt_end(); return e; }
-    rec = (struct tri_client){.service = s, .token = a->token, .xp = m.xp};
+    rec = (struct tri_client){.service = s, .token = a->token, .xp = m.xp, .x1r5g5b5 = desktop_x1r5g5b5(&m)};
     e = trident_3d_session_open();
     if (!e) {
         struct gpuhist_dri_owner *o = trident_dri_current();
@@ -277,11 +284,21 @@ static int submit(struct tri_client *c, struct gpuhist_dri_owner *o, const void 
     return e;
 }
 
-/* The kernel's swap of a full-screen lease: the engine drained, then the back plane into the screen. */
-static int swap(struct gpuhist_dri_owner *o)
+/* The kernel's swap of a full-screen lease: the engine drained, then the back plane into the screen. Round 9: on a
+ * 5:5:5 desktop the copied R5G6B5 frame is then converted in place by the shared drm.c rule (fx-gpuhist round 25:
+ * pixman 0.42.2 convert_pixel, the same function drm.c applies after PRESENT and PRESENT_WINDOW; a lease's swap is
+ * this CONTROL, which drm.c does not see). The copy is a CPU copy of the drained engine's plane, complete at return. */
+static int swap(struct tri_client *c, struct gpuhist_dri_owner *o)
 {
     int e = stream_idle(o);
-    return e ? e : trident_3d_swap(NULL, 0, 0, 0);
+    if (!e) e = trident_3d_swap(NULL, 0, 0, 0);
+    if (!e && c->x1r5g5b5) {
+        const struct fb_device *fb = fbdev_get();
+        /* the desktop is still the 5:5:5 mode the session was opened on (a mode change ends the session first) */
+        e = !fb || drm_present_conversion(c->service, fb) != DRM_CONVERT_0565_TO_1555 ? -EOPNOTSUPP :
+            drm_present_convert(c->service, fb, NULL);
+    }
+    return e;
 }
 
 static int drm_control(void *private, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
@@ -307,7 +324,7 @@ static int drm_control(void *private, struct ciuki_w32_render3d_args *a, void *d
         if (c->windowed) return -EOPNOTSUPP; /* a window's swap is PRESENT_WINDOW: the boxes arrive with it */
         e = request_begin(c, &o);
         if (e) return e;
-        e = swap(o);
+        e = swap(c, o);
         return request_end(c, e);
     default:
         return -ENOTTY;

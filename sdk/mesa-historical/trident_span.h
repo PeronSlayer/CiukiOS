@@ -37,6 +37,10 @@ void gpuhist_trident_span_functions(driRenderbuffer *, const GLvisual *);
 void gpuhist_trident_span_init(GLcontext *);
 void gpuhist_trident_select_pipeline(GLcontext *);
 void gpuhist_trident_swap(__DRIdrawablePrivate *);
+/* fx-tridentxp round 9: the screen plane is the desktop's X1R5G5B5 (the kernel's reply, set by the loader before the
+ * screen is created): front spans pack 5:5:5, front draws and clears stay on the CPU path. */
+void gpuhist_trident_span_front_x1r5g5b5(int on);
+int gpuhist_trident_front_is_x1r5g5b5(void);
 /* fx-tridentxp round 4 (trident_probe.c): glClear of the front/back colour and the 16-bit Z (Blade and XP) or
  * 32-bit Z (XP) with the engines' fills, the rest through _swrast_Clear. */
 void gpuhist_trident_clear(GLcontext *, GLbitfield);

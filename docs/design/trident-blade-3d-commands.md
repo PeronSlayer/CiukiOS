@@ -638,6 +638,44 @@ Chip model: two GL stages (unit 0 then unit 1, table 3.18 each). Glue (`trident_
 textures resident at once in the owner's heap (if placing unit 1 empties the heap, unit 0 is placed again; if both do
 not fit, Mesa draws), upstream's TEX1 vertex (`tmu_source[1] = 1`).
 
+## Round 9 admissions (fx-tridentxp round 9, 2026-11-29)
+
+Lead decisions 2 and 3 (driver rule 2: send the vendor's words).
+
+### Unit 1's GL_NEAREST-minify / GL_LINEAR-magnify pair
+
+Sent as the ICD sends it (round 8 left it to Mesa): the builder's `gpuhist_trident_xp_texture_blocks` already sets the
+minify-linear bits 0x90000 in both units' filter words for that pair, and the round-8 comparison
+(`test_round8_xp_multitexture_match_vendor`, the `('0x2600', '0x2601', 1)` scene) checks it word for word. The glue no
+longer refuses it (`trident_span.c xp_texture_state`). The engine's behaviour stays exact-chip item 28.
+
+### Unit 1 alone
+
+New captures on `tridicdf.dll` (`SCENES_R9_XP` in `tests/host/test_trident_vendor.py`): unit 0 defined and disabled,
+unit 1 enabled with BLEND and a GL_TEXTURE_ENV_COLOR per unit that differs (`texenvcolor:` before and after the
+unit-1 `texdef:`; 16 and 32 bpp; RGB and LUMINANCE), unit 1 with LUMINANCE MODULATE, RGBA REPLACE, RGBA DECAL,
+INTENSITY, a 5-level linear mipmap chain, GL_CLAMP with linear minification, nearest-minify/linear-magnify, Z, fog, and
+the strip, fan, line and point primitives. Result:
+
+| Item | What the XP ICD does |
+| --- | --- |
+| Stage | Unit 1 is the first stage: unit 0's 52-write load, 0x2c04 bits 10-8 = `0x5` (bit 9 clear), format bits 9-8 clear, draw word bit 4 clear |
+| Texture | Unit 1's texture in unit 0's fields (format byte, combiner 0x2d04, filter, wrap, sizes, reciprocals, level slots from 0) |
+| Coordinates | Unit 1's s, t as the record's only U/V pair (`mtri` gives the units different coordinates) |
+| Environment colour | **Unit 1's own** colour in 0x2d08 and 0x2d2c (three scenes with differing colours; unit 0's is not used) |
+
+The CiukiOS builder fed unit 1's state as stage 0 reproduces all 17 loads and 15 records (triangles, strip, fan, lines,
+points; Z, fog) word for word (`test_round9_unit1_alone_match_vendor`; DECAL on INTENSITY is refused as for unit 0).
+
+Upstream Mesa 6.5.3's `tridentChooseVertexState` (trident_vb.c) emits texture coordinates only when unit 0 is on.
+CiukiOS follows Mesa 6.5.3's own mga driver, the same-era driver with the same vertex template
+(`mgavb.c mgaChooseVertexState`: the TEX0 slot when unit 1 alone is on; `mga_texstate.c mgaUpdateTextureState`:
+`tmu_source[0] = 1`, "If only OpenGL TEXTURE1 is enabled, then the hardware TEXTURE0 must be used"; MesaLib-6.5.3.tar.gz
+SHA-256 `4818e4bad10155dcf0507c5290aec38e21aa029a260fd272754baddf23a06caf`): the build copy's
+`tridentChooseVertexState` sets the TEX0 bit and `tmu_source[0] = 1` for unit 1 alone (PATCHES.md "Round 17i"). The
+glue's `gpuhist_trident_xp_scene_state` then programs unit 1 as stage 0 with its own colour, and the residency places
+unit 1's texture.
+
 ## Execution in CiukiOS
 
 - Blade engine: copied register pairs, whole-stream verifier, record-ordered MMIO executor with the FIFO poll
@@ -712,6 +750,11 @@ not fit, Mesa draws), upstream's TEX1 vertex (`tmu_source[1] = 1`).
 29. Round 8, XP level slots: the engine's level selection inside a shrunk chain and the meaning of the last-slot fields
     0x2d30/0x2d34 bits 31-28 (the chip model selects among the levels placed in the unit's own slots: unit 0's end at
     unit 1's first slot).
+
+30. Round 9, XP unit 1 alone: that the first stage reads nothing of unit 0's disabled state (the vendor's own
+    sequence, unverified on silicon).
+31. Round 9, 5:5:5 desktops: the engines render R5G6B5 into the back plane and the kernel converts the copied frame
+    (pixman's rule); whether a Blade or XP renders X1R5G5B5 directly is not known from any public source.
 
 Documents only the owner could provide: Trident's CyberBlade XP/XP4/Blade3D programming manuals; a register
 trace of the vendor driver on a real 9880/8500/9910; the Windows 9x Blade display drivers (their pixel-format lists,

@@ -31,10 +31,26 @@ struct ldrm_client {
     struct ciuki_drm_info lease;        /* the owner's layout of this OPEN (present_bo) */
     /* fx-gpuhist round 24: a window drawable's client (adapter.h
      * PRESENT_WINDOW): its last PRESENT record is the window's picture;
-     * dirty once a module request or a MAP followed it. */
-    bool window, recorded, dirty;
+     * dirty once a module request other than GEM_CLOSE followed it (round
+     * 25). Round 25 (lead decision 2): `frame` is the reference held on the
+     * record's object (linuxdrm_bo_hold; NULL: nothing recorded), dropped
+     * by the next record and by the client's close (frame_drop). */
+    bool window, dirty;
     struct ciuki_drm_present front;
+    struct drm_gem_object *frame;
 };
+
+/* uapi drm.h (v6.1.100): DRM_IOCTL_GEM_CLOSE = DRM_IOW(0x09, struct
+ * drm_gem_close), 8 bytes (adapter.c includes no Linux header). */
+#define LD_DRM_IOCTL_GEM_CLOSE 0x40086409u
+
+/* Round 25: the window's picture released (the next record, the close). */
+static void frame_drop(struct ldrm_client *c)
+{
+    struct drm_gem_object *obj = c->frame;
+    c->frame = NULL;
+    if (obj) linuxdrm_bo_put(c->file, obj);
+}
 
 /* ---- round 4: client mappings (doc 13.1) ---------------------------------
  * One record per MAP. It is linked in `maps` while its client is open
@@ -196,7 +212,9 @@ static int ld_map(struct ldrm_client *c, struct ciuki_drm_map *r)
     struct render3d_service *s = c->service;
     if (r->pad || (r->prot != PROT_READ && r->prot != (PROT_READ | PROT_WRITE))) return r->prot & PROT_EXEC ? -EACCES : -EINVAL;
     if (!o->map_client) return -EOPNOTSUPP;
-    c->dirty = true;   /* round 24: a writable view may change the recorded frame */
+    /* Round 25: a mapping no longer refuses the window's repaint (adapter.h
+     * PRESENT_WINDOW: the record holds its object; CPU writes are the
+     * client's own rendering, as Linux's Present copies them). */
     struct linuxdrm_mapping *mapping;
     const void *space;
     int e = linuxdrm_map(c->file, r->offset, r->bytes, (r->prot & PROT_WRITE) != 0, &mapping, &space);
@@ -270,8 +288,22 @@ static int ld_present_bo(struct ldrm_client *c, const struct ciuki_drm_present *
      * frame (adapter.h PRESENT_WINDOW): inside the drawable's size, of the
      * OPEN's colour depth; PRESENT_WINDOW shows it. */
     if (r->width > c->lease.width || r->height > c->lease.height || r->cpp * 8u != c->lease.color_bits) return -EINVAL;
+    /* Round 25 (lead decision 2): the object itself, looked up once and
+     * held, as drm_gem_fb_init_with_funcs (drm_gem_framebuffer_helper.c
+     * v6.1.100) holds a framebuffer's: -ENOENT for an unknown handle,
+     * -EINVAL when the record's rows end beyond the object (its min_size
+     * check); a refused record keeps the previous picture. */
+    struct drm_gem_object *obj;
+    int e = linuxdrm_bo_hold(c->file, r->handle, &obj);
+    if (e) return e;
+    uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
+    if (last > linuxdrm_bo_size(obj)) {
+        linuxdrm_bo_put(c->file, obj);
+        return -EINVAL;
+    }
+    frame_drop(c);
+    c->frame = obj;
     c->front = *r;
-    c->recorded = true;
     c->dirty = false;
     return 0;
 }
@@ -285,13 +317,13 @@ static int ld_present_window(void *priv, const struct fb_device *fb, uint32_t pl
     struct ldrm_client *c = priv;
     const struct linuxdrm_ciuki_owner *o = c->owner;
     if (!c->window || !o->present_window_bo) return -EOPNOTSUPP;
-    if ((plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) || !w || !c->recorded) return -EINVAL;
+    if ((plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) || !w || !c->frame) return -EINVAL;
     if (!fb || c->front.cpp * 8u != fb->bpp) return -EACCES;
     if (drm_window_boxes_check(w, fb, c->front.width, c->front.height)) return -EINVAL;
     if ((w->flags & R3D_WINDOW_REPAINT) && c->dirty) return -EAGAIN;
     uint32_t rect[R3D_WINDOW_BOXES][6];
     unsigned n = drm_window_rects(w, rect);
-    return o->present_window_bo(o->ctx, c->file, &c->front, &c->lease, fb, (const uint32_t (*)[6])rect, n);
+    return o->present_window_bo(o->ctx, c->file, c->frame, &c->front, &c->lease, fb, (const uint32_t (*)[6])rect, n);
 }
 
 int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_present *r,
@@ -363,7 +395,8 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
  * Round 4: the client's mappings end first (a vma holds its file): their
  * pages are revoked in the owner's mapping (which stays until the process
  * unmaps it or exits; an access faults and is refused), the layer's vma
- * closes. */
+ * closes. Round 25: the window's picture is dropped right before the
+ * file's release (exactly once: frame_drop forgets it first). */
 static int ld_close(void *priv)
 {
     struct ldrm_client *c = priv;
@@ -382,6 +415,7 @@ static int ld_close(void *priv)
             m->client = NULL;
         }
     }
+    frame_drop(c);
     int e = linuxdrm_close(c->file);
     if (e) return e;
     c->service->host.free(c->service->host.ctx, c);
@@ -418,7 +452,9 @@ static int ld_control_ref(void *priv, struct ciuki_w32_render3d_args *a, const s
         r->ioctl.data_address || r->ioctl.data_bytes) return -EINVAL;
     if (((a->resource >> 8) & 0xFFu) == CIUKI_DRM_IOCTL_TYPE)
         return ld_private(c, a->resource, r->argument, r->argument_bytes);
-    c->dirty = true;   /* round 24: any module request may change or free the recorded frame */
+    /* Round 24: a module request may draw into the recorded object; round
+     * 25: GEM_CLOSE only drops a handle, the record holds the object. */
+    if (a->resource != LD_DRM_IOCTL_GEM_CLOSE) c->dirty = true;
     const struct linuxdrm_user user = { (void *)r->user, ld_user_read, ld_user_write };
     return linuxdrm_ioctl(c->file, a->resource, r->argument, r->argument_bytes, r->ioctl.argument_address, &user);
 }

@@ -321,6 +321,33 @@ void nv61_cpu_release(struct nv61 *n, void *pin)
     assert(n == port_cookie && pin == &pin_token && !presenter_depth);
     pin_releases++;
 }
+/* fx-gpuhist round 25 (lead decision 2): the window's frame is the object
+ * the adapter holds: GEM_CPU_PREP's wait and the pin on the object
+ * (nv61_cpu_reach_object), its view (linuxdrm_bo_vmap_object), released
+ * with linuxdrm_bo_vunmap; never the record's handle. */
+static struct { int dummy; } frame_object;
+#define FRAME ((struct drm_gem_object *)&frame_object)
+int nv61_cpu_reach_object(struct nv61 *n, struct drm_gem_object *o, void **pin)
+{
+    assert(n == port_cookie && o == FRAME && !presenter_depth && cpu_preps == presents_seen);
+    *pin = NULL;
+    cpu_preps++;                                    /* the writers' wait, on the object */
+    if (reach_result) return reach_result;
+    reaches++;
+    *pin = &pin_token;
+    return 0;
+}
+int linuxdrm_bo_vmap_object(struct linuxdrm_file *f, struct drm_gem_object *o, struct linuxdrm_bo_view *v)
+{
+    assert(f == client_file && o == FRAME && cpu_preps == presents_seen + 1);
+    *v = (struct linuxdrm_bo_view){.pixels = client_pixels, .bytes = sizeof(client_pixels), .iomem = 1};
+    return 0;
+}
+void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
+{
+    assert(f == client_file && v->pixels == client_pixels);
+    presents_seen++;
+}
 struct task *g_current;
 static struct task worker_task;
 static void (*worker_fn)(void *);
@@ -675,12 +702,14 @@ static void test_backend(void)
         assert(registered.present_window_bo);
         for (unsigned i = 0; i < 640 * 480; i++) client_pixels[i] = 0xff000000u | (i * 2654435761u >> 8);
         memset(engine.fb.mapped, 0, engine.fb.size);
-        struct ciuki_drm_present wr = {.handle = 5, .offset = 0, .pitch = 640 * 4, .width = 640, .height = 480, .cpp = 4};
+        /* Round 25: handle 6 is not the client's object (the handle stubs
+         * accept 5 only): the window present uses the held frame alone. */
+        struct ciuki_drm_present wr = {.handle = 6, .offset = 0, .pitch = 640 * 4, .width = 640, .height = 480, .cpp = 4};
         struct ciuki_drm_info wl = info;
         const uint32_t rects[2][6] = {{0, 0, 100, 50, 320, 480}, {320, 0, 420, 50, 320, 240}};
         struct fb_device screen = engine.fb;
         unsigned preps0 = cpu_preps, sections0 = sections, reaches0 = reaches;
-        assert(!registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, rects, 2));
+        assert(!registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 2));
         assert(cpu_preps == preps0 + 1 && presents_seen == cpu_preps && reaches == reaches0 + 1 &&
                pin_releases == reaches && sections == sections0 + 1);
         unsigned bad = 0;
@@ -696,17 +725,28 @@ static void test_backend(void)
          * a rectangle beyond the plane or the scanout. */
         struct fb_device other = screen;
         other.width = 800;
-        assert(registered.present_window_bo(NULL, client_file, &wr, &wl, &other, rects, 2) == -EACCES);
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &other, rects, 2) == -EACCES);
         struct ciuki_drm_present w16 = wr;
         w16.cpp = 2;
-        assert(registered.present_window_bo(NULL, client_file, &w16, &wl, &screen, rects, 2) == -EACCES);
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &w16, &wl, &screen, rects, 2) == -EACCES);
         const uint32_t beyond[1][6] = {{321, 0, 420, 50, 320, 240}};
-        assert(registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, beyond, 1) == -EINVAL);
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, beyond, 1) == -EINVAL);
         const uint32_t off_screen[1][6] = {{0, 0, 800, 50, 320, 240}};
-        assert(registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, off_screen, 1) == -EINVAL);
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, off_screen, 1) == -EINVAL);
         /* No box: the idle proof alone (every copy completed in its request). */
-        assert(!registered.present_window_bo(NULL, client_file, &wr, &wl, &screen, rects, 0));
+        assert(!registered.present_window_bo(NULL, client_file, FRAME, &wr, &wl, &screen, rects, 0));
         assert(cpu_preps == preps0 + 1 && sections == sections0 + 1 && !nv.lost);
+        /* Round 25: no held object is refused before the wait; a record whose
+         * rows end beyond the held object's view is refused after it (the
+         * view and the pin released, nothing copied). */
+        assert(registered.present_window_bo(NULL, client_file, NULL, &wr, &wl, &screen, rects, 2) == -EINVAL);
+        assert(cpu_preps == preps0 + 1);
+        struct ciuki_drm_present past = wr;
+        past.offset = 4;
+        unsigned releases0 = pin_releases;
+        assert(registered.present_window_bo(NULL, client_file, FRAME, &past, &wl, &screen, rects, 2) == -EINVAL);
+        assert(cpu_preps == preps0 + 2 && presents_seen == cpu_preps && pin_releases == releases0 + 1 &&
+               sections == sections0 + 1 && !nv.lost);
         printf("PASS nouveau61 window present (fx-gpuhist round 24): the recorded 640x480 plane into two boxes of a window "
                "at 100,50 on 1024x768 after the writers' wait and pin, one section, every pixel compared; another "
                "screen or depth, a rectangle beyond the plane or the scanout refused before the wait; no box is the "

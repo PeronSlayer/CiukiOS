@@ -458,7 +458,8 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
 }
 
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
- * drawable's client (adapter.h present_window_bo): the object it recorded,
+ * drawable's client (adapter.h present_window_bo; round 25: `frame`, the
+ * object the adapter holds, never the record's handle): the object it recorded,
  * copied box by box into the window's visible boxes with present_bo's CPU
  * fallback (the retained CP released first, the module's writers' wait,
  * radeon2d's engine idle inside its presenter section: h_present), the
@@ -466,16 +467,16 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
  * whole-mode lease (the client's blit into the scanout object) is never
  * offered to a window's client (layout). No box: nothing of this owner is
  * in flight (every copy completed inside its request). */
-static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
-                             const struct ciuki_drm_info *lease, const struct fb_device *screen,
-                             const uint32_t (*rect)[6], unsigned count)
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                             const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
 {
     (void)ctx;
     const struct radeon_engine *en = g.host.engine;
     if (!g.loaded || g.lost || !en) return -ENODEV;
     if (!screen || screen->width != en->fb.width || screen->height != en->fb.height || screen->bpp != en->fb.bpp ||
         screen->generation != en->fb.generation || record->cpp * 8u != en->fb.bpp) return -EACCES;
-    if (record->width > lease->width || record->height > lease->height || count > RADEON_KMS_PRESENT_RECTS)
+    if (!frame || record->width > lease->width || record->height > lease->height || count > RADEON_KMS_PRESENT_RECTS)
         return -EINVAL;
     if (!count) return 0;
     unsigned int r[RADEON_KMS_PRESENT_RECTS][6];
@@ -485,7 +486,7 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, const struct
     if (!e) {
         const struct radeon_kms_present plane = { record->handle, record->offset, record->pitch, record->width,
                                                   record->height, record->cpp };
-        e = radeon_kms_present_rects(file, &plane, (const unsigned int (*)[6])r, count);
+        e = radeon_kms_present_rects(file, frame, &plane, (const unsigned int (*)[6])r, count);
     }
     if (e) g.present_failures++;
     else g.window_presents++;

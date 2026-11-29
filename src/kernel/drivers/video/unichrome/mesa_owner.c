@@ -17,7 +17,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     struct uc3d_device *d=s->device;
     if(!d || !d->qualified || !d->fullsize_qualified || !d->perspective_qualified || d->lost ||
        !uc3d_chip_class(0x1106,d->mesa_chipset) || !a->width || !a->height ||
-       a->width>d->mode_width || a->height>d->mode_height || a->format!=32 ||
+       a->width>d->mode_width || a->height>d->mode_height || !d->engine || !d->engine->fb || a->format!=d->engine->fb->bpp ||
        (a->levels!=16 && a->levels!=24)) return -EOPNOTSUPP;
     struct uc_client *m=s->host.alloc(s->host.ctx,sizeof(*m));if(!m) return -ENOMEM;
     memset(m,0,sizeof(*m));m->service=s;m->device=d;struct uc_mesa_config *c=&m->config;
@@ -29,7 +29,13 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     uint32_t end=s->heap_end>32u*1024u*1024u?32u*1024u*1024u:s->heap_end;
     if(c->heap_first>=end) { s->host.free(s->host.ctx,m);return -ENOMEM; }
     c->heap_bytes=end-c->heap_first;
-    c->color_pitch=(c->width*4+31)&~31u;c->depth_pitch=(c->width*(c->depth_bits==16?2:4)+31)&~31u;
+    /* fx-gpuhist round 25 (lead decision 3): the client renders at the
+     * desktop's depth (16: RGB565, 32: ARGB8888; Mesa 7.11.2 via_screen.c
+     * viaFillInModes builds the screen depth's visuals only). The colour
+     * pitch is 32-byte aligned: at cpp 2 exactly Mesa's buffer_align(w) <<
+     * shift (via_context.c calculate_buffer_parameters, 16-pixel alignment,
+     * shift = bitsPerPixel / 16); at cpp 4 the alignment used since fx-viaport. */
+    c->color_pitch=(c->width*(c->color_bits/8)+31)&~31u;c->depth_pitch=(c->width*(c->depth_bits==16?2:4)+31)&~31u;
     uint32_t color=(c->color_pitch*c->height+4095)&~4095u,depth=(c->depth_pitch*c->height+4095)&~4095u;
     c->front=c->heap_first+12288;c->back=c->front+color+8192;c->depth=c->back+color+8192;
     c->texture=c->depth+depth+8192;

@@ -357,6 +357,8 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
     path.write_text(data.replace(original8, replacement8))
     patch_s3v_transport(mesa)
     patch_s3v_clear(mesa)
+    patch_s3v_extensions(mesa)
+    patch_s3v_vertex_stride(mesa)
     patch_failure_paths(mesa)
     patch_drawable_lifetime(mesa)
     patch_trident_renderer(mesa)
@@ -446,9 +448,27 @@ def patch_trident_renderer(mesa):
     data = data.replace(old, '')
     marker = '   if (setup_tab[ind].vertex_format != tmesa->vertex_format) {'
     assert data.count(marker) == 1
-    path.write_text(data.replace(marker,
+    data = data.replace(marker,
         '   tmesa->vertex_size = setup_tab[ind].vertex_size;\n'
-        '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker))
+        '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker)
+    # fx-tridentxp round 9 (lead decision 3, PATCHES.md "Round 17i"): texture unit 1 enabled alone is the engine's
+    # first stage, as the XP ICD programs it (T0,disable,T1 captures) and as Mesa 6.5.3's own mga driver does it
+    # (mgavb.c mgaChooseVertexState: TEX0 bit when unit 1 alone is on; mga_texstate.c mgaUpdateTextureState:
+    # tmu_source[0] = 1, "If only OpenGL TEXTURE1 is enabled, then the hardware TEXTURE0 must be used"). Upstream
+    # Trident emitted no coordinates for unit 1 alone (TEX0 only with unit 0 on).
+    old = ('   if (ctx->Texture.Unit[0]._ReallyEnabled) {\n'
+           '      ind |= TRIDENT_TEX0_BIT;\n'
+           '      if (ctx->Texture.Unit[1]._ReallyEnabled) {\n'
+           '\t ind |= TRIDENT_TEX1_BIT;\n'
+           '      }\n'
+           '   }\n')
+    assert data.count(old) == 1
+    data = data.replace(old, old[:-1] +
+        '\n   else if (ctx->Texture.Unit[1]._ReallyEnabled)\n'
+        '      ind |= TRIDENT_TEX0_BIT;\n'
+        '   tmesa->tmu_source[0] = !ctx->Texture.Unit[0]._ReallyEnabled && ctx->Texture.Unit[1]._ReallyEnabled;\n'
+        '   tmesa->tmu_source[1] = 1;\n')
+    path.write_text(data)
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.h'
     data = path.read_text()
     # fx-tridentxp round 3 (PATCHES.md "Round 17c"): tridentChooseVertexState reads ctx->Fog.Enabled (the fog
@@ -869,6 +889,68 @@ void _mesa_free_eval_data''')
         if count != 4:
             raise ValueError(('historical renderbuffer allocation sites changed', family, count))
         path.write_text(data)
+    # fx-gpuhist round 25 (addendum 2): no pointer arithmetic on a null base in the shared core's
+    # glDrawElements path (C99 6.5.6p8; UBSan pointer-overflow stopped every family's sanitized tier).
+    # main/api_validate.c:89 adds the byte count to `indices`, a buffer offset in that branch, as a
+    # pointer (offset 0: NULL + bytes) and compares it with the buffer's Data + Size; later Mesa
+    # compares integers: Mesa 7.11.2 main/api_validate.c:236-242 (_mesa_validate_DrawElements,
+    # `index_bytes(type, count) > ctx->Array.ElementArrayBufferObj->Size`), taken here as is.
+    replace('main/api_validate.c',
+            '      if ((GLubyte *) indices + indexBytes >\n'
+            '          ctx->Array.ElementArrayBufferObj->Data +\n'
+            '          ctx->Array.ElementArrayBufferObj->Size) {',
+            '      if (indexBytes > ctx->Array.ElementArrayBufferObj->Size) {')
+    # tnl/t_draw.c:289 bind_indices adds the client's index pointer to the null buffer object's NULL
+    # Pointer when no element buffer is bound. Later Mesa adds a mapping pointer only for a bound
+    # buffer object and uses a client pointer directly: Mesa 21.3.9 main/draw.c:1174-1176
+    # (`if (vao->IndexBufferObj) elements = ADD_POINTERS(...Mappings[MAP_INTERNAL].Pointer,
+    # elements);`) and :1758-1764 (info.index.user = indices for user indices, an integer start
+    # otherwise). Name 0 is 6.5.3's null buffer object (bufferobj.c _mesa_init_buffer_objects).
+    replace('tnl/t_draw.c', '   ptr = ADD_POINTERS(ib->obj->Pointer, ib->ptr);',
+            '   ptr = ib->obj->Name ? (void *) ADD_POINTERS(ib->obj->Pointer, ib->ptr)\n'
+            '                       : (void *) ib->ptr;')
+
+
+def patch_s3v_extensions(mesa):
+    """fx-gpuhist round 25: GL_ARB_vertex_buffer_object, as the release's own DRI drivers export it.
+
+    s3vInitExtensions is `/* None... */`. Mesa 6.5.3's savage, mga and i915 drivers list GL_ARB_vertex_buffer_object in
+    their card_extensions (driInitExtensions -> _mesa_enable_extension); the core's buffer objects (main/bufferobj.c,
+    the vbo module this context already creates) serve it from client memory, so the extension is exported by the core
+    and needs nothing from the chip. WineD3D 9 binds buffer objects unconditionally (dlls/wined3d/texture.c
+    wined3d_texture_gl_allocate_mutable_storage: glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); 75 glBindBuffer sites) and
+    crashes on the NULL entry point of a GL that does not export it (fx-i740 round 7, i740_context.c). Mesa 6.5.3
+    binds the pixel targets without GL_EXT_pixel_buffer_object (_mesa_BindBufferARB), which stays unexported."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_dd.c'
+    data = path.read_text()
+    old = '   /* None... */\n'
+    if data.count(old) != 1 or data.count('#include "framebuffer.h"\n') != 1:
+        raise ValueError('s3v extension patch source changed')
+    data = data.replace('#include "framebuffer.h"\n', '#include "framebuffer.h"\n#include "extensions.h"\n')
+    path.write_text(data.replace(old, '   _mesa_enable_extension( ctx, "GL_ARB_vertex_buffer_object" );\n'))
+
+
+def patch_s3v_vertex_stride(mesa):
+    """fx-gpuhist round 25: the vertex store's stride is one number, as in every other Mesa 6.5.3 DRI driver.
+
+    s3v_vb.c stores a vertex at `verts + (index << vertex_stride_shift)` (s3vInitVB: shift 6, 64 bytes; s3vBuildVertices;
+    the render templates' ELT/`s3vverts`) but GET_VERTEX_SIZE(), which the shared tnl_dd/t_dd_vbtmp.h interpolation and
+    copy-provoking-vertex functions index the same store with, is `vertex_size * sizeof(GLuint)` and `vertex_size` is
+    never assigned (0). Every vertex that tnl/t_vb_cliptmp.h creates for a primitive that crosses the clip volume
+    (tnl->Driver.Render.Interp, then s3vRenderClippedPoly) therefore landed on vertex 0 and the triangle read zeros: the
+    S11.20 edge registers of the textured packet were all 0x80000000 (cvttss2si of NaN), which the kernel's D5 verifier
+    refused (s3v_verify.c s3v_geometry). WineD3D's screen-sized pre-transformed quad lies up to a pixel outside the
+    clip volume (Wine 9 dlls/wined3d/state.c viewport_miscpart: pixel_center_offset and filling_convention_offset
+    shift the viewport; the quad's vertices came out at clip x 1.003 and y -1.016) and exercised it. Mesa 6.5.3's own
+    drivers keep the two equal (mga/mgavb.c:93, mach64/mach64_vb.c:91, i810/i810vb.c:109: `vertex_size *
+    sizeof(GLuint)` with vertex_size assigned from the vertex format; savage/savagetris.c:1151-1154 assigns it on first
+    use); here the stride is the constant 64, so the size is that stride."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_vb.c'
+    data = path.read_text()
+    old = '#define GET_VERTEX_SIZE() S3V_CONTEXT(ctx)->vertex_size * sizeof(GLuint)\n'
+    if data.count(old) != 1:
+        raise ValueError('s3v vertex size source changed')
+    path.write_text(data.replace(old, '#define GET_VERTEX_SIZE() (1u << S3V_CONTEXT(ctx)->vertex_stride_shift)\n'))
 
 
 def patch_s3v_clear(mesa):
@@ -1007,7 +1089,12 @@ def patch_s3v_transport(mesa):
 
     replace('s3v_context.h', '\tint\t\tbufCount;',
             '\tint\t\tbufCount;\n'
-            '   int transport_error;\n   unsigned packet_remaining;')
+            '   int transport_error;\n   unsigned packet_remaining;\n'
+            # fx-gpuhist round 25: the 3D state replayed at the head of a stream (s3v_transport.c
+            # gpuhist_s3v_reserve): the last state block and the command record after it, the packet
+            # being written, and whether the stream being filled holds a state block.
+            '   unsigned replay[15], replay_words, replay_command;\n'
+            '   unsigned *packet_start, packet_kind;\n   int stream_state;')
     path = directory / 's3v_context.h'
     data = path.read_text()
     position = data.rfind('#endif')
@@ -1096,3 +1183,62 @@ def build(out, mesa, family, *, cflags=None, objcopy='objcopy', decoration='', e
     archive = out / (family + '.a')
     subprocess.run(['ar', 'rcs', str(archive), *map(str, objects)], check=True)
     return archive, len(originals)
+
+
+# ---- fx-gpuhist round 25: the ViRGE module on the host, for the WineD3D harness ----
+# tests/host/win32/d3d9 (module_family.py, fx-i740 round 7) runs Wine's Direct3D over the production
+# opengl32, which loads the family's module through its host hooks (sdk/win32/opengl32/module.c
+# gl_test_module_*) instead of LoadLibraryA. The units are the ones tests/host/test_gpuhist_s3v_module.py
+# builds (the namespaced whole module of whole_module(): the original s3v driver with the X-less loader and
+# the client library, the matching Mesa 6.5.3 core, the DRI platform and the libdrm utilities; then
+# s3v_module.c, the cm_* boundary), packaged as one relocatable object whose only global definitions are
+# the cm_* boundary, as sdk/mesa-historical/i740/build.py build_host_module packages the i740's.
+S3V_HOST_MODULE = 'ciukigl-s3v-host.o'
+SANITIZERS = ('-fsanitize=address,undefined', '-fno-sanitize-recover=all')
+
+
+def host_sanitizer_flags(sanitize=None):
+    """The harness tier: None (no sanitizer), 'undefined' (UBSan) or 'address' (ASan and UBSan). ASan's
+    section-based globals registration does not survive a relocatable link and a symbol rename (fx-i740
+    round 7: the program crashed in __asan_register_elf_globals); the array registration does."""
+    if sanitize == 'undefined':
+        return ['-fsanitize=undefined', '-fno-sanitize-recover=all']
+    if sanitize:
+        return [*SANITIZERS, '-fno-sanitize-address-globals-dead-stripping']
+    return []
+
+
+def build_s3v_host_module(out, sanitize=None, jobs=2):
+    """out/ciukigl-s3v-host.o (and out/exports.txt); returns its path. out must not exist. jobs is accepted for
+    the module_family.py interface; the units compile one at a time."""
+    del jobs
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    mesa = extract(out)
+    patch_build_copy(mesa)
+    tier = host_sanitizer_flags(sanitize)
+    cflags = [f for f in flags(mesa) if f not in SANITIZERS] + tier
+    driver, _ = build(out, mesa, 's3v', cflags=cflags)
+    core, _ = build_core(out, mesa, cflags=cflags)
+    platform = build_platform(out, mesa, cflags=cflags)
+    utilities = build_utilities(out, mesa, cflags=cflags)
+    whole = whole_module(out, 's3v', driver, core, platform, utilities)
+    boundary = out / 's3v_module.o'
+    subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections', '-Wall', '-Wextra',
+                    '-Werror', '-Wno-unused-parameter', '-Wno-unused-function', *tier, '-fno-omit-frame-pointer',
+                    '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'src/kernel/include'),
+                    '-I', str(ROOT / 'src/kernel/drivers/video/historical'),
+                    '-c', str(HERE / 's3v_module.c'), '-o', str(boundary)], check=True)
+    names = sorted(s for s in strong_symbols(boundary) if s.startswith('cm_'))
+    keep = out / 'exports.txt'
+    keep.write_text(''.join(n + '\n' for n in names))
+    module, staging = out / S3V_HOST_MODULE, out / (S3V_HOST_MODULE + '.new')
+    subprocess.run(['ld.lld', '-r', '-o', str(staging), str(boundary), str(whole)], check=True)
+    subprocess.run(['llvm-objcopy', '--keep-global-symbols=' + str(keep), str(staging)], check=True)
+    staging.replace(module)
+    return module
+
+
+def build_host_module(out, sanitize=None, jobs=2):
+    """module_family.py's recipe entry (fx-i740 round 7 interface): the ViRGE module, ciukigl-s3v.dll's host build."""
+    return build_s3v_host_module(out, sanitize=sanitize, jobs=jobs)

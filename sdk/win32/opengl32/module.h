@@ -64,10 +64,17 @@ int gl_module_family_555(uint32_t family);
  * MGA (2), i810 (4), Rage 128 (6), Radeon (7), Mach64 (8), 3dfx (9), nouveau (10), each through its owner's
  * present_window (SiS 300 (3) and Unichrome (5) present windows too, but their 3D owners qualify on 32 bpp desktops
  * only, so they are not listed here), and the Gallium families R300, NV30, SVGA, i915 (11-14) through the shared
- * linuxdrm adapter's present_window. Not listed: the Voodoo board (15, full screen through its pass-through by
- * design), softpipe, and the other lanes' SiS 315 (17), i740 (19). fx-tridentxp round 8: the Trident (21) too, through
- * its owner's present_window (trident_3d_drm.c tri_present_window); its 16-bit buffers are R5G6B5 and its open refuses
- * a 5:5:5 desktop (until fx-gpuhist round 25's 5:6:5 -> 5:5:5 conversion is merged). */
+ * linuxdrm adapter's present_window. Not listed: the Voodoo board (22, full screen through its pass-through by
+ * design), softpipe, and the other lanes' SiS 315, i740.
+ * Round 25 (lead decision 3): SiS 300 (3) and Unichrome (5) too, now that their 3D owners qualify on 16 bpp R5G6B5
+ * desktops as upstream Mesa 7.11.2 builds 16-bit visuals for them (sis_screen.c sisFillInModes bpp 16 ->
+ * GL_UNSIGNED_SHORT_5_6_5; unichrome/via_screen.c viaFillInModes pixel_bits 16 -> GL_UNSIGNED_SHORT_5_6_5); and,
+ * with the id clash of round 24 resolved (lead decision 4), the classic Mesa 7.11.2 i915 driver of gen2 (15,
+ * GL_MODULE_FAMILY_I915_CLASSIC: i915/intel_screen.c intelCreateBuffer takes MESA_FORMAT_RGB565 for redBits 5; its
+ * windows go through the shared linuxdrm adapter's present_window, i915_platform.c present_window_bo at cpp 2).
+ * fx-tridentxp round 8: the Trident (21) too, through its owner's present_window (trident_3d_drm.c
+ * tri_present_window); its 16-bit buffers are R5G6B5. Round 9: a 5:5:5 desktop is no longer refused at its open; the
+ * kernel converts the presented boxes (drm.c drm_present_convert, fx-gpuhist round 25). */
 #define GL_MODULE_FAMILY_MGA 2u
 #define GL_MODULE_FAMILY_SIS 3u
 #define GL_MODULE_FAMILY_I810 4u
@@ -77,6 +84,9 @@ int gl_module_family_555(uint32_t family);
 #define GL_MODULE_FAMILY_MACH64 8u
 #define GL_MODULE_FAMILY_TDFX 9u
 #define GL_MODULE_FAMILY_NOUVEAU 10u
+/* fx-gpuhist round 25: the classic Mesa 7.11.2 i915 driver serving gen2 (sdk/mesa/drivers/i915/wire.h
+ * CM_I915_DRIVER_ID 15, src/kernel/drivers/video/intel2d/i915/device.c CIUKI_I915_FAMILY_GEN2). */
+#define GL_MODULE_FAMILY_I915_CLASSIC 15u
 int gl_module_window16(uint32_t family);
 
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
@@ -101,11 +111,12 @@ int gl_module_software_softpipe(void);
 
 /* fx-voodoo12 round 2: the 3dfx Voodoo Graphics (121a:0001) / Voodoo2
  * (121a:0002) 3D add-in board, beside the primary adapter's family. Family
- * 15 (the next number after the Gallium families; the kernel never reports
- * it as the display's DRM family, so gl_module_dll(15) stays NULL and
- * reselect() never picks it). The board's PCI device names the module:
+ * 22 (fx-gpuhist round 25, lead decision 4: the next free id after 21; it
+ * was 15, which the older classic i915 driver already used as its DRM
+ * driver id; the kernel never reports the board as the display's DRM
+ * family, so gl_module_dll(22) stays NULL and reselect() never picks it). The board's PCI device names the module:
  * ciukigl-voodoo1.dll (Glide3x sst1), ciukigl-voodoo2.dll (Glide3x cvg). */
-#define GL_MODULE_FAMILY_VOODOO 15u
+#define GL_MODULE_FAMILY_VOODOO 22u
 const char *gl_module_voodoo_dll(uint32_t device);
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
  * the board as a secondary adapter"): one module per adapter. The board's

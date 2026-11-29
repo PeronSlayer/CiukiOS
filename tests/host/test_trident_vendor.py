@@ -147,6 +147,20 @@ SCENES_R8_XP += [_td(0, '0x1908', '16x16', ws='0x2900', wt='0x2900', mn='0x2601'
                  'lw:2,' + T0 + ',' + T1 + ',mprim:1', 'enable:0x0B24,' + T0 + ',' + T1 + ',mprim:1',
                  T0 + ',' + T1 + ',mtri,active:1,texenv:0x2101,mtri,active:0,texenv:0x1E01,mtri',
                  T0 + ',disable:0x0DE1,' + T1 + ',mtri', T0 + ',' + T1 + ',disable:0x0DE1,mtri']
+# fx-tridentxp round 9 (lead decision 3): unit 1 enabled alone (unit 0 disabled), the ICD's first stage: which
+# GL_TEXTURE_ENV_COLOR it programs (each unit its own colour, BLEND on unit 1), formats, environments, filters, wraps,
+# mipmaps, 16 and 32 bpp, and the primitives (triangles, strip, fan, lines, points).
+U1A = T0 + ',disable:0x0DE1,'
+SCENES_R9_XP = ['texenvcolor:0.1:0.2:0.3:0.4,' + U1A + _td(1, env='0x0BE2') + ',texenvcolor:0.9:0.8:0.7:0.6,mtri',
+                'texenvcolor:0.1:0.2:0.3:0.4,' + U1A + _td(1, env='0x0BE2') + ',texenvcolor:0.9:0.8:0.7:0.6,mtri|-bpp=32',
+                'texenvcolor:0.1:0.2:0.3:0.4,' + U1A + _td(1, '0x1909', env='0x0BE2') + ',texenvcolor:0.3:0.5:0.7:0.2,mtri',
+                U1A + _td(1, '0x1909') + ',mtri', U1A + _td(1, '0x1908', env='0x1E01') + ',mtri',
+                U1A + _td(1, '0x1908', env='0x2101') + ',mtri', U1A + _td(1, '0x8049') + ',mtri',
+                U1A + _td(1, '0x1908', '16x16', mn='0x2703', mg='0x2601', levels=5) + ',mtri',
+                U1A + _td(1, ws='0x2900', wt='0x2900', mn='0x2601') + ',mtri',
+                U1A + _td(1, size='32x4', mn='0x2600', mg='0x2601') + ',mtri',
+                U1A + T1 + ',mtri|-bpp=32', 'enable:0x0B71,' + U1A + T1 + ',mtri', 'enable:0x0B60,' + U1A + T1 + ',mtri',
+                U1A + T1 + ',mprim:5', U1A + T1 + ',mprim:6', U1A + T1 + ',mprim:1', U1A + T1 + ',mprim:0']
 SLOT_PAIRS = [(a, b) for a in range(9) for b in range(9)]
 SCENES_R8_SLOTS = [_td(0, size='%dx%d' % (1 << a, 1 << a), mn='0x2700', levels=a + 1) + ',' +
                    _td(1, size='%dx%d' % (1 << b, 1 << b), mn='0x2700', levels=b + 1) + ',mtri' for a, b in SLOT_PAIRS]
@@ -325,7 +339,7 @@ class TridentVendorGrammar(unittest.TestCase):
         caps = {}
         for icd in ('tridicdp.dll', 'tridicdf.dll'):
             for scene in SCENES + SCENES_R4 + DEPTH_R5 + SCENES_R7 + \
-                    (TEX_R5 + SCENES_R6_XP + SCENES_R7_XP + SCENES_R8_XP + SCENES_R8_SLOTS if icd == 'tridicdf.dll'
+                    (TEX_R5 + SCENES_R6_XP + SCENES_R7_XP + SCENES_R8_XP + SCENES_R8_SLOTS + SCENES_R9_XP if icd == 'tridicdf.dll'
                      else SCENES_R6_BLADE):
                 name, _, opts = scene.partition('|')
                 path = self.out / ('%s-%s.txt' % (icd[:8], hashlib.sha256(scene.encode()).hexdigest()[:16]))
@@ -1638,6 +1652,107 @@ class TridentVendorGrammar(unittest.TestCase):
               'lines, points, the point grid; fog, Z), %d one-unit cases (unit 1 alone as stage 0, unit 1 '
               'disabled), %d refused as decided (DECAL on A/L/LA/I, A8 REPLACE/BLEND), %d slot-sharing pairs identical PASS'
               % (blocks, records, alone, refused, slots), flush=True)
+
+    def test_round9_unit1_alone_match_vendor(self):
+        """Round 9 (lead decision 3): unit 1 enabled alone. The Blade XP ICD programs it as the first stage: unit 0's
+        blocks with unit 1's texture, environment and coordinates (one U/V pair). For every captured scene the builder,
+        fed unit 1's GL state as stage 0 and the vendor's level bases, reproduces the 52-write load word for word, and
+        the record words (format, draw, X Y [Z] W ARGB [fog] U V) for triangles, strips, fans, lines and points. Also
+        settles the environment colour the ICD writes for unit 1 alone (0x2d08/0x2d2c): unit 1's own."""
+        lib = self._lib()
+        caps = self._capture_all()
+        sys.path.insert(0, str(HARNESS))
+        import decode
+        loads_ok = records = own_colour = 0
+        for scene in SCENES_R9_XP:
+            name, _, opts = scene.partition('|')
+            seq = [it for kind, head, items in caps[('tridicdf.dll', scene)] for it in items]
+            units, colour = self._r8_units(name)
+            self.assertFalse(units[0]['on'], scene)
+            self.assertTrue(units[1]['on'], scene)
+            c32 = '-bpp=32' in opts
+            def enc(c):
+                q = [round(struct.unpack('<f', struct.pack('<f', min(1, max(0, struct.unpack('<f', struct.pack('<f', v))[0])) *
+                                                          (255 if c32 or i == 3 else 63 if i == 1 else 31)))[0])
+                     for i, v in enumerate(c)]
+                return q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2]
+            loads = self._r8_loads(seq)
+            self.assertTrue(loads, scene)
+            vend = dict(loads[0][:42])
+            # the colour: unit 1's own where the two units' colours differ
+            if colour[0] != colour[1]:
+                self.assertEqual(vend[0x2d08], enc(colour[1]), scene)
+                self.assertNotEqual(vend[0x2d08], enc(colour[0]), scene)
+                own_colour += 1
+            x = self._r8_texture(units[1], [vend[0x2d50 + 4 * l] for l in range(12)], enc(colour[1]))
+            n, mine = self._r8_blocks(lib, x, None)
+            if units[1]['env'] == '0x2101' and units[1]['ifmt'] not in ('0x1907', '0x1908'):
+                self.assertEqual(n, -22, scene)   # DECAL on A/L/LA/I, as unit 0 (the glue leaves it to Mesa)
+                continue
+            self.assertEqual(n, 104, scene)
+            self.assertEqual(mine, loads[0], scene)
+            loads_ok += 1
+            st, fmt, draws = {}, None, []
+            for it in seq:
+                if it[0] == 'reg':
+                    st[it[1]] = it[2]
+                elif it[0] == 'fmt':
+                    fmt = it[1]
+                elif it[0] == 'draw':
+                    draws.append((dict(st), fmt, it))
+            self.assertTrue(draws, scene)
+            st, fmt, it = draws[0]
+            en = st[0x2c04]
+            self.assertEqual(en & 0x700, 0x500, scene)     # stage 0 only (bit 9, the second unit, stays clear)
+            self.assertEqual(fmt & 0x300, 0, scene)        # one U/V pair
+            self.assertEqual(it[1] & 0x10, 0, scene)
+            if c32:
+                continue   # the harness's 32 bpp mode keeps a 16 bpp-sized pitch (see SCENES_R7); the load is compared
+            z, fog = en >> 20 & 1, en >> 2 & 1
+            t = Target(device=0x9910, width=64, height=64, pitch_pixels=(st[0x2c54] & 0xffff) // 2, cpp=2,
+                       offset=st[0x2c50], framebuffer_bytes=8 << 20,
+                       x1=st[0x2c84] >> 16, x2=st[0x2c84] & 0xfff, y1=st[0x2c80] >> 16 & 0xfff, y2=st[0x2c80] & 0xfff)
+            s = XPState(z_test=z, z_write=en >> 19 & 1, z_function=st.get(0x2c28, 0) >> 29, texture=1,
+                        tex=self._r8_texture(units[1], [st[0x2d50 + 4 * l] for l in range(12)], st[0x2d08]))
+            if z:
+                t.depth_offset, t.depth_cpp, t.depth_pitch_pixels = st[0x2c24], 2, (st[0x2c28] & 0xffff) // 2
+            if fog:
+                s.fog, s.fog_colour, s.fog_start, s.fog_scale = 1, st[0x2c0c], st.get(0x2c10, 0), st.get(0x2c14, 0)
+            per = decode.xp_words_per_vertex(fmt)
+            self.assertEqual(per, 2 + z + 1 + 1 + fog + 2, scene)
+            prim = {0x20: 0, 0x10: 1, 0x00: 2}[fmt & 0xf0]
+            strip = [d for d in draws if not d[2][1] & 0x8000]
+            nv = (3, 2, 1)[prim] + len(strip)
+            verts, tcs, fogs = (Vertex * 8)(), (TexCoord * 8)(), (ctypes.c_uint8 * 8)()
+            flat = list(it[2]) + [w for d in strip for w in d[2][2]]
+            for k in range(nv):
+                q = flat[k * per:(k + 1) * per]
+                verts[k].x, verts[k].y, verts[k].z = f32(q[0]), f32(q[1]), f32(q[2]) if z else 0
+                tcs[k].w, verts[k].argb = f32(q[2 + z]), q[3 + z]
+                if fog:
+                    fogs[k] = q[4 + z] >> 24
+                tcs[k].u, tcs[k].v = f32(q[4 + z + fog]), f32(q[5 + z + fog])
+            if 'mtri' in name:   # unit 1's coordinates (mtri gives unit 0 and unit 1 different ones)
+                self.assertEqual([tcs[k].u for k in range(3)] + [tcs[k].v for k in range(3)],
+                                 [0.25, 1.5, 0.125, 0.5, 0.75, 2.5], scene)
+            words = (ctypes.c_uint32 * 1024)()
+            if strip:
+                m = lib.gpuhist_trident_xp_tex_strip_words(ctypes.byref(t), ctypes.byref(s), verts, tcs,
+                                                           fogs if fog else None, nv, int('mprim:6' in name), words, 1024)
+                expect = [fmt, it[1]] + list(it[2]) + [w for d in strip for w in [d[2][1]] + list(d[2][2])]
+            else:
+                m = lib.gpuhist_trident_xp_tex_prim_words(ctypes.byref(t), ctypes.byref(s), prim, verts, tcs,
+                                                          fogs if fog else None, words, 1024)
+                expect = [fmt, it[1]] + list(it[2])
+            self.assertGreater(m, 0, scene)
+            self.assertEqual(list(words[m - len(expect):m]), expect, scene)
+            records += 1
+        self.assertEqual(own_colour, 3)
+        self.assertGreaterEqual(loads_ok, 15)
+        self.assertGreaterEqual(records, 12)
+        print('XP round 9 (unit 1 alone) vs vendor ICD: the first stage with unit 1\'s texture and coordinates; '
+              '%d loads identical, %d records identical (triangles, strip, fan, lines, points; Z, fog), unit 1\'s own '
+              'environment colour in %d scenes with differing colours PASS' % (loads_ok, records, own_colour), flush=True)
 
 if __name__ == '__main__':
     unittest.main()

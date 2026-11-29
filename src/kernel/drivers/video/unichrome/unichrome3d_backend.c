@@ -808,7 +808,16 @@ int uc3d_mesa_transfer(struct uc3d_device *d,const struct uc_mesa_config *c,unsi
  * owner section with the guard proof first, as the full-screen present always
  * did. count 0 is the section's guard proof and idle drain alone. Rectangles
  * outside the plane or the screen, or a pitch the PITCH register cannot hold,
- * are refused before the section (-EOPNOTSUPP). */
+ * are refused before the section (-EOPNOTSUPP). fx-gpuhist round 25 (lead
+ * decision 7): the pitch refusal stays, as openchrome 0.6.0 via_exa_h2.c
+ * viaExaPrepareCopy_H2 refuses a destination pitch with (pitch & 7) (and a
+ * source with (pitch & 3)); the case is unreachable on a qualified owner:
+ * uc3d_framebuffer_format admits only 8-byte multiples (the CRTC offset unit,
+ * the firmware's scanout pitch, checked against 3X5.13/3X5.35 by engine.c)
+ * and the owner aligns every client plane to 32 bytes (mesa_owner.c, Mesa
+ * via_context.c buffer_align). Round 25 (decision 3): at cpp 2 the copies use
+ * the 16-bit engine mode (copy_rects depth: VIA_GEM_16bpp, Mesa via_ioctl.c
+ * viaBlit case 16), the PITCH fields unchanged (bytes / 8). */
 static int present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb,
     uint32_t source,const uint32_t (*rect)[6],unsigned count)
 {

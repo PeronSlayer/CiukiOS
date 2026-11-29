@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "device.h"
 #include "../../src/kernel/drivers/video/historical/s3v_3d_owner.h"
 
@@ -423,6 +424,107 @@ static void scenario_refuse(void)
     printf("module: ViRGE refusals (format, depth, size, alpha, stencil, second context, second session)\n");
 }
 
+/* Round 25 (addendum 2): glDrawElements through the shared Mesa 6.5.3 core under ASan and UBSan with every check fatal
+ * (pointer-overflow included). Client-side indices of the three index types (tnl/t_draw.c bind_indices: NULL buffer
+ * object) and indices in a bound element buffer object at offset 0 (main/api_validate.c: the offset branch) each draw the
+ * triangle glBegin/glEnd draws: the same number of packets, every stream accepted by the real verifier, no GL error; an
+ * element buffer too small for the count is refused with GL's own warning (Mesa 7.11.2's test) and draws nothing. */
+typedef void (*fn_ptr)(int, unsigned, int, const void *);
+typedef void (*fn_elements)(unsigned, int, unsigned, const void *);
+typedef void (*fn_buffer)(unsigned, ptrdiff_t, const void *, unsigned);
+typedef void (*fn_del)(int, const unsigned *);
+static void scenario_elements(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    static const float xy[] = {-0.8f, -0.8f, 0.8f, -0.8f, 0.0f, 0.8f};
+    static const unsigned char i8[] = {0, 1, 2};
+    static const unsigned short i16[] = {0, 1, 2};
+    static const unsigned i32[] = {0, 1, 2};
+    unsigned packets, one, name = 0;
+    model_reset(0);
+    c = open_context(&r, &d, 1);
+    CHECK(d && c);
+    if (!c) return;
+    GLP(fn_ffff, "glClearColor")(0.0f, 0.0f, 0.0f, 0.0f);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    CHECK(cm_finish(c) == 0);
+    packets = k.packets;
+    triangle(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+    CHECK(cm_finish(c) == 0 && k.refused == 0);
+    one = k.packets - packets;
+    CHECK(one > 0);
+    /* The same triangle again after the flush: the original client writes no state block (the primitive kind did not change,
+     * restore_primitive stays), and the transport repeats the chip's state in front of it (s3v_transport.c, round 25): the stream
+     * is accepted and has the same packets. Before round 25 the verifier refused it (a stream that draws begins with state). */
+    packets = k.packets;
+    triangle(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+    CHECK(cm_finish(c) == 0 && k.refused == 0 && k.packets - packets == one);
+    /* A run longer than one 64 KiB DMA buffer (S3V_DMA_BUF_SZ, about 900 Gouraud triangles of 18 words): the original
+     * DMAOUT_CHECK flushes in the middle of the run and the next buffer starts with triangles; every stream is accepted. */
+    {
+        const unsigned submits = k.submits;
+        GLP(fn_u, "glBegin")(GL_TRIANGLES);
+        for (unsigned n = 0; n < 2400; n++) {
+            float o = (float)(n % 40) * 0.01f;
+            GLP(fn_fff, "glColor3f")(1, 0, 0); GLP(fn_ff, "glVertex2f")(-0.5f + o, -0.5f);
+            GLP(fn_fff, "glColor3f")(0, 1, 0); GLP(fn_ff, "glVertex2f")(0.0f + o, -0.5f);
+            GLP(fn_fff, "glColor3f")(0, 0, 1); GLP(fn_ff, "glVertex2f")(-0.25f + o, 0.0f);
+        }
+        GLP(fn_v, "glEnd")();
+        CHECK(cm_finish(c) == 0 && k.refused == 0 && k.submits >= submits + 3);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+    }
+    GLP(fn_u, "glEnableClientState")(0x8074 /* GL_VERTEX_ARRAY */);
+    GLP(fn_ptr, "glVertexPointer")(2, 0x1406 /* GL_FLOAT */, 0, xy);
+    GLP(fn_fff, "glColor3f")(0, 1, 0);
+    {
+        static const struct { unsigned type; const void *indices; } client[] = {
+            {GL_UNSIGNED_BYTE, i8}, {0x1403 /* GL_UNSIGNED_SHORT */, i16}, {0x1405 /* GL_UNSIGNED_INT */, i32}};
+        for (unsigned n = 0; n < 3; n++) {
+            packets = k.packets;
+            GLP(fn_elements, "glDrawElements")(GL_TRIANGLES, 3, client[n].type, client[n].indices);
+            CHECK(cm_finish(c) == 0 && k.refused == 0 && k.packets - packets == one);
+            CHECK(GLP(fn_err, "glGetError")() == 0);
+        }
+    }
+    /* Indexed lines after the triangles: the tnl path's s3vRasterPrimitive (s3v_tris.c) switches the engine to 3D LINE with a
+     * command record and no new state block, so the state the chip holds is the triangle state block plus that command; the
+     * transport repeats both (a line packet under the triangle command alone is refused by the verifier). Twice, each in a
+     * stream of its own. */
+    {
+        static const unsigned char line[] = {0, 1};
+        for (unsigned n = 0; n < 2; n++) {
+            packets = k.packets;
+            GLP(fn_elements, "glDrawElements")(1 /* GL_LINES */, 2, GL_UNSIGNED_BYTE, line);
+            CHECK(cm_finish(c) == 0 && k.refused == 0 && k.packets > packets);
+            CHECK(GLP(fn_err, "glGetError")() == 0);
+        }
+    }
+    GLP(fn_gen, "glGenBuffersARB")(1, &name);
+    GLP(fn_i, "glBindBufferARB")(0x8893 /* GL_ELEMENT_ARRAY_BUFFER */, name);
+    GLP(fn_buffer, "glBufferDataARB")(0x8893, sizeof i16, i16, 0x88E4 /* GL_STATIC_DRAW */);
+    CHECK(name && GLP(fn_err, "glGetError")() == 0);
+    packets = k.packets;
+    GLP(fn_elements, "glDrawElements")(GL_TRIANGLES, 3, 0x1403, (const void *)0);   /* offset 0 into the buffer */
+    CHECK(cm_finish(c) == 0 && k.refused == 0 && k.packets - packets == one);
+    packets = k.packets;
+    GLP(fn_elements, "glDrawElements")(GL_TRIANGLES, 6, 0x1403, (const void *)0);   /* 12 bytes of a 6-byte buffer */
+    CHECK(cm_finish(c) == 0 && k.refused == 0 && k.packets == packets);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    GLP(fn_i, "glBindBufferARB")(0x8893, 0);
+    GLP(fn_del, "glDeleteBuffersARB")(1, &name);
+    GLP(fn_u, "glDisableClientState")(0x8074);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closed_count == 1 && !k.open);
+    printf("module: ViRGE glDrawElements (client ubyte/ushort/uint indices, element buffer at offset 0) as glBegin's "
+           "triangle (%u packets each), indexed lines after them, short element buffer refused, no sanitizer exemption; state repeated at the head "
+           "of a stream after a flush and across DMA buffers (2400 triangles)\n", one);
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 ? argv[1] : "";
@@ -434,6 +536,7 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "rebind")) scenario_rebind();
     else if (!strcmp(name, "probe")) scenario_probe();
     else if (!strcmp(name, "refuse")) scenario_refuse();
+    else if (!strcmp(name, "elements")) scenario_elements();
     else { printf("unknown scenario\n"); return 2; }
     cm_platform_shutdown();
     if (failures) { printf("s3v-module %s: FAIL (%d)\n", name, failures); return 1; }

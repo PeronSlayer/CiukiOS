@@ -2493,6 +2493,39 @@ static void test_backend(void)
         unsigned zero = 0;
         for (unsigned i = 0; i < sizeof(scanout); i++) zero += scanout[i] != 0;
         CHECK(!zero && rkb_window_presents() == w0 + 1);
+        /* fx-gpuhist round 25 (lead decision 2): the adapter holds the
+         * frame's object, not the handle: a copy of `img` in a new object,
+         * held, its handle closed (GEM_CLOSE), still copied box by box from
+         * the held object; the put frees it. */
+        {
+            unsigned hc = 0;
+            unsigned long long offc = 0;
+            void *frame = NULL;
+            CHECK(rk_gem_create(f, 64 * 1024, GEM_DOMAIN_GTT, 0, &hc) == 0 && rk_gem_mmap(f, hc, &offc) == 0 &&
+                  map_copy(f, offc, 64 * 1024, 0, img, 0, 64 * 32 * 4) == 0);
+            unsigned holds0 = rkb_holds();
+            CHECK(rkb_hold(radeon_kms_file_layer(f), 0x7777, &frame) == -2 && !frame);   /* ENOENT */
+            CHECK(rkb_hold(radeon_kms_file_layer(f), hc, &frame) == 0 && frame && rkb_holds() == holds0 + 1);
+            CHECK(rk_gem_close(f, hc) == 0);
+            CHECK(rkb_present_window_frame(radeon_kms_file_layer(f), frame, hc, 4 * 256 + 8 * 4, 256, 32, 24, 4,
+                                           boxes, 2) == 0 && rkb_window_presents() == w0 + 2);
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    int in = (x >= 16 && x < 40 && y >= 4 && y < 28) || (x >= 40 && x < 48 && y >= 4 && y < 16);
+                    uint32_t want = in ? img[(y - 4 + 4) * 64 + (x - 16 + 8)] : 0, got;
+                    memcpy(&got, scanout + y * 256 + x * 4, 4);
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            CHECK(rkb_present_window_frame(radeon_kms_file_layer(f), NULL, hc, 0, 256, 32, 24, 4, boxes, 2) == -22);
+            rkb_put(radeon_kms_file_layer(f), frame);
+            CHECK(rkb_holds() == holds0);
+            memset(scanout, 0, sizeof(scanout));
+            printf("backend window present (fx-gpuhist round 25): the held frame's handle closed, the object still "
+                   "copied box by box (every pixel compared); an unknown handle ENOENT, no frame EINVAL; the put "
+                   "releases it PASS\n");
+        }
         printf("backend window present (fx-gpuhist round 24): a window's whole-mode OPEN gets no scanout name; "
                "PRESENT_WINDOW of the recorded object into two boxes of a window at 16,4 on the 64x32 scanout, the "
                "parked CP released first, every pixel compared; a rectangle beyond the plane and another depth refused "

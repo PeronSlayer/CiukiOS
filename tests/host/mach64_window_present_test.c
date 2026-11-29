@@ -138,21 +138,21 @@ int main(void)
            "admission; unaddressable rectangles refused before any register write; no box is the idle proof alone; "
            "a FIFO error quarantines PASS\n");
 
-    /* drm_window_format_refused: a 16-bit window on a 16 bpp desktop of the other green width. */
+    /* drm_present_conversion (round 25, replacing round 24's refusal): which way a 16-bit client's pixels convert on a
+     * 16 bpp desktop of the other green width; the conversion itself is tests/host/drm_present_convert_test.c. */
     {
         struct drm_driver table = {0};
         struct render3d_backend backend = {.drm = &table};
         struct render3d_service svc = {.backend = &backend};
         struct fb_device d565 = {.bpp = 16, .green_size = 6}, d555 = {.bpp = 16, .green_size = 5}, unknown = {.bpp = 16},
                          d32 = {.bpp = 32, .green_size = 8};
-        assert(!drm_window_format_refused(&svc, &d565, 16) && drm_window_format_refused(&svc, &d555, 16));
-        assert(!drm_window_format_refused(&svc, &unknown, 16) && !drm_window_format_refused(&svc, &d32, 32));
-        assert(!drm_window_format_refused(&svc, &d555, 32));   /* a 32-bit window: the family's own depth rule */
+        assert(drm_present_conversion(&svc, &d565) == DRM_CONVERT_NONE && drm_present_conversion(&svc, &d555) == DRM_CONVERT_0565_TO_1555);
+        assert(drm_present_conversion(&svc, &unknown) == DRM_CONVERT_NONE && drm_present_conversion(&svc, &d32) == DRM_CONVERT_NONE);
         backend.drm_window_x1r5g5b5 = true;
-        assert(drm_window_format_refused(&svc, &d565, 16) && !drm_window_format_refused(&svc, &d555, 16));
-        backend.drm = NULL; assert(!drm_window_format_refused(&svc, &d555, 16));
-        printf("window format rule: an R5G6B5 family's 16-bit window refused on a 5:5:5 desktop, an X1R5G5B5 family's on "
-               "a 5:6:5 one, unreported layouts and 32-bit windows admitted PASS\n");
+        assert(drm_present_conversion(&svc, &d565) == DRM_CONVERT_1555_TO_0565 && drm_present_conversion(&svc, &d555) == DRM_CONVERT_NONE);
+        backend.drm = NULL; assert(drm_present_conversion(&svc, &d555) == DRM_CONVERT_NONE);
+        printf("present conversion rule: an R5G6B5 family converts to a 5:5:5 desktop, an X1R5G5B5 family to a 5:6:5 one, "
+               "same layouts, unreported layouts and 32-bit desktops convert nothing PASS\n");
     }
     /* The full-screen present is the single rectangle at 0,0. */
     fill(); engine(&s);

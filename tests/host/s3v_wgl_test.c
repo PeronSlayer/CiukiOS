@@ -10,7 +10,8 @@
  *   fullscreen     a 16-bit lease on a 5:5:5 mode: the QUERY names family 20, the classic OPEN is refused and closed, the OPEN
  *                  is repeated through ciukigl-s3v.dll; a clear and a Gouraud triangle (the real verifier accepts the
  *                  stream), the kernel's SWAP (cm_flipped: nothing presented), the screen plane checked
- *   other-family   the same lease with a QUERY that names another family: the 5:5:5 refusal stands, nothing is opened
+ *   other-family   the same lease with a QUERY that names another family: round 25, the lease is admitted (no 5:5:5 refusal;
+ *                  the kernel converts) and that family's own adapter is asked, the software provider draws here
  *   capability     WineD3D's read-only context: QUERY only, no kernel session
  *   window         a 16-bit window drawable of a 15/16-bit desktop (lead decision 1 of round 21), after a capability
  *                  context selected the module: opengl32 takes the window branch (the display's family renders at the desktop
@@ -18,7 +19,7 @@
  *                  drawable's own box, the swap as CIUKI_DRM_PRESENT_WINDOW (no kernel SWAP, no PRESENT), the picture in the
  *                  desktop's boxes only, a moved window, a single-buffered window context kept off the hardware
  *   window-first   round 21 (lead decision 2): the same for a process whose FIRST context is a window
- *   window-other-family  a window whose display family renders RGB565: no region is asked of USER, the software provider
+ *   window-other-family  a window whose display family has no 16-bit window (family 22, the Voodoo board): no region is asked of USER, the software provider
  *   window-no-mode USER reports no desktop mode: the software provider
  */
 #include "sdk/win32/opengl32/internal.h"
@@ -268,7 +269,7 @@ int main(int argc, char **argv)
         assert(rc && wglMakeCurrent(dc, rc));
         assert(gl_current()->mesa_private);                       /* a hardware context, not the software provider */
         expect_module_session();
-        /* the QUERY (the 5:5:5 admission) named family 20; the classic OPEN was refused and closed; the module's OPEN is the open session */
+        /* the classic OPEN was refused (it names family 20) and closed; the module's OPEN is the open session (round 25: no 5:5:5 admission QUERY) */
         assert(t.classic_opens == 1 && k.open && k.closed_count == 1);
         scene(SCREEN_W, SCREEN_H, 1.0f, 0.0f, 0.0f);
         {
@@ -315,9 +316,12 @@ int main(int argc, char **argv)
         HDC dc = surface(1);
         HGLRC rc = wglCreateContext(dc);
         assert(rc && wglMakeCurrent(dc, rc));
-        assert(!gl_current()->mesa_private);                      /* software provider: the 5:5:5 refusal stands */
-        assert(!k.open && !t.loads && !t.classic_opens && !k.submits);
-        assert(!strcmp(gl_mesa_lease_refusal, "format"));
+        /* round 25 (lead decision 5): opengl32 no longer refuses the 5:5:5 lease for a 5:6:5 family (the kernel converts
+         * the frame's layout after the family's present, drm.c drm_present_convert): the lease is admitted and the family's
+         * own adapter is asked (one classic OPEN); this model serves no family 1, so the software provider draws */
+        assert(!gl_current()->mesa_private);
+        assert(!k.open && !t.loads && t.classic_opens == 1 && !k.submits);
+        assert(!gl_mesa_lease_refusal);
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
     } else if (!strcmp(s, "window") || !strcmp(s, "window-first") || !strcmp(s, "window-other-family") ||
                !strcmp(s, "window-no-mode")) {
@@ -337,7 +341,7 @@ int main(int argc, char **argv)
         }
         t.window_bits = 16;
         t.no_mode = !strcmp(s, "window-no-mode");
-        if (!strcmp(s, "window-other-family")) k.family = 3; /* round 24: a classic family (the SiS 300, driver 3) that gets no 16-bit window (its 3D owner qualifies on 32 bpp desktops only; module.h gl_module_window16): i810 (4) presents windows since round 24 */
+        if (!strcmp(s, "window-other-family")) k.family = 22; /* round 25: a family that gets no 16-bit window: the Voodoo board (GL_MODULE_FAMILY_VOODOO 22, renumbered from 15; no kernel window present, module.h gl_module_window16); SiS 300 (3) and Unichrome (5) present 16-bit windows since round 25 */
         HDC dc = window_surface(1);
         HGLRC rc = wglCreateContext(dc);
         assert(rc && wglMakeCurrent(dc, rc));

@@ -71,11 +71,19 @@ uint32_t sis3d_texture_bytes(const struct render3d_resource *r)
     if (!r || !r->levels || sis3d_mip_layout(r,r->levels-1,&l)) return 0;
     return (l.offset+l.pitch*l.height+4095)&~4095u;
 }
+/* fx-gpuhist round 25 (lead decision 3): every desktop sis_mode_supported
+ * admits, R5G6B5 at 16 bpp and XRGB8888 at 32 bpp, as Mesa 7.11.2 sis
+ * (sis_screen.c sisInitScreen -> sisFillInModes(psp, bytesPerPixel * 8):
+ * GL_UNSIGNED_SHORT_5_6_5 visuals at 16 bpp, 8888 otherwise; sis_context.c
+ * sisCreateContext "support ARGB8888 and RGB565") and xf86-video-sis 0.12.0
+ * sis_dri.c (bytesPerPixel = (bitsPerPixel + 7) / 8) drive the 300 at either
+ * depth. The required bytes stay those of the ARGB8888 qualification
+ * surfaces, the larger of the two. */
 int sis3d_mode_heap(const struct sis_engine *s,const struct fb_device *fb,uint32_t vram,
                     struct render3d_extent *heap,uint32_t *required)
 {
     if (!s || !fb || !heap || !required || s->generation!=SIS_300 || !sis_mode_supported(fb) ||
-        fb->bpp!=32 || fb->width>1024 || fb->height>1024 || fb->width<64 || fb->height<64 ||
+        fb->width>1024 || fb->height>1024 || fb->width<64 || fb->height<64 ||
         !vram || s->cursor_offset>vram || s->cursor_offset<4096) return -EOPNOTSUPP;
     uint32_t first=(fb->size+4095u)&~4095u,end=s->cursor_offset&~4095u;
     if (fb->size>UINT32_MAX-4095u || first>=end) return -ENOMEM;
@@ -532,13 +540,17 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     if (!e) d->failed_phase=0;
     return e;
 }
+/* fx-gpuhist round 25 (lead decision 3): the desktop's depth is 16 (R5G6B5)
+ * or 32 (XRGB8888), whichever sis_mode_supported admitted (a 5:5:5 desktop
+ * never reaches this owner: the SiS display driver refuses it, and upstream
+ * Mesa sis builds no 5:5:5 visual). */
 static bool qualified(void *owner,uint32_t generation)
 {
     const struct sis3d_device *d=owner;
     return d && d->qualified && d->minimum_passed && d->fullsize_qualified && d->perspective_qualified &&
         !d->lost && d->generation==generation && d->engine && d->engine->generation==SIS_300 &&
         d->engine->fb.generation==generation && d->engine->active && !d->engine->quarantined &&
-        sis_mode_supported(&d->engine->fb) && d->engine->fb.bpp==32 &&
+        sis_mode_supported(&d->engine->fb) &&
         d->mode_width==d->engine->fb.width && d->mode_height==d->engine->fb.height;
 }
 static int enter(void *owner)
@@ -1011,20 +1023,28 @@ int sis3d_mesa_transfer(struct sis3d_device *d,const struct sis_mesa_config *c,u
     uint32_t offset,void *data,uint32_t bytes,bool write)
 {
     if(!d || !qualified(d,d->generation) || !data || !bytes || bytes>65536) return -EINVAL;
-    uint32_t base,size;
+    /* fx-gpuhist round 25 (lead decision 3): a plane's offset is linear in
+     * the rows' pixel bytes (row = width * cpp, the client's view, sdk/mesa
+     * device.c spans_planes), the plane's rows are `pitch` apart. At 32 bpp
+     * and for a 4-aligned row they coincide; at 16 bpp an odd width pads each
+     * row by two bytes (Mesa 7.11.2 sis_alloc.c ALIGNMENT(w * cpp, 4)), so
+     * the address is mapped row by row (as the Unichrome owner does). */
+    uint32_t base,size,row=0,pitch=0;
     switch(region) {
     case CIUKI_DRM_TEXTURE:base=c->texture;size=c->texture_bytes;break;
-    case CIUKI_DRM_FRONT:base=c->front;size=c->color_pitch*c->height;break;
-    case CIUKI_DRM_BACK:base=c->back;size=c->color_pitch*c->height;break;
-    case CIUKI_DRM_DEPTH:base=c->depth;size=c->depth_pitch*c->height;break;
+    case CIUKI_DRM_FRONT:base=c->front;row=c->width*(c->color_bits/8);pitch=c->color_pitch;size=row*c->height;break;
+    case CIUKI_DRM_BACK:base=c->back;row=c->width*(c->color_bits/8);pitch=c->color_pitch;size=row*c->height;break;
+    case CIUKI_DRM_DEPTH:base=c->depth;row=c->width*(c->depth_bits==16?2:4);pitch=c->depth_pitch;size=row*c->height;break;
     default:return -EINVAL;
     }
     if(offset>size || bytes>size-offset) return -EINVAL;
     int e=enter(d);if(e) return e;e=wait_queue(d,0,true);d->unproved=e!=0;
     for(unsigned i=0;!e && i<bytes;) {
-        unsigned size=((offset+i)&3) || bytes-i<4?1:4;uint32_t value=0;
-        if(write) { memcpy(&value,(uint8_t *)data+i,size);d->memory.write(d->memory.ctx,base+offset+i,value,size); }
-        else { value=d->memory.read(d->memory.ctx,base+offset+i,size);memcpy((uint8_t *)data+i,&value,size); }
+        uint32_t lin=offset+i,at=base+(row?lin/row*pitch+lin%row:lin);
+        uint32_t room=row?row-lin%row:bytes-i;
+        unsigned size=(at&3) || bytes-i<4 || room<4?1:4;uint32_t value=0;
+        if(write) { memcpy(&value,(uint8_t *)data+i,size);d->memory.write(d->memory.ctx,at,value,size); }
+        else { value=d->memory.read(d->memory.ctx,at,size);memcpy((uint8_t *)data+i,&value,size); }
         i+=size;
     }
     d->engine->io.drain(d->engine->io.ctx);if(e) quarantine(d);leave(d);return e;

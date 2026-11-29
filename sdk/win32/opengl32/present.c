@@ -273,20 +273,14 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   if(e || !lease.active) { gl_mesa_lease_refusal="refused"; gl_mesa_lease_error=e; return 0; }
   if(lease.width!=c->sw.width || lease.height!=c->sw.height) { gl_mesa_lease_refusal="size"; return 0; }
   /* q3gl16: a 16-bit DRM colour buffer is RGB565 (Mesa 7.11 savage_xmesa.c
-   * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual);
-   * scanning it out on a x1r5g5b5 mode would show wrong colours. Such a
-   * mode keeps the CPU provider, whose present packs 5:5:5. */
-  /* fx-gpuhist round 17: except for a family whose own buffers are 5:5:5 (the Riva 128, mesa.c). The
-   * plain host model of the older tests has no adapter (mesa.c is empty there): the refusal stands. */
-#ifdef W32_HOST_MODEL
-  extern int gl_mesa_lease_555_family(unsigned,unsigned) __attribute__((weak));
-  if(dd_lease_555(&lease) && (!gl_mesa_lease_555_family || !gl_mesa_lease_555_family(lease.width,lease.height))) {
-#else
-  extern int gl_mesa_lease_555_family(unsigned,unsigned);
-  if(dd_lease_555(&lease) && !gl_mesa_lease_555_family(lease.width,lease.height)) {
-#endif
-    gl_mesa_lease_refusal="format"; return 0;
-  }
+   * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual),
+   * and until fx-gpuhist round 25 a x1r5g5b5 mode kept the CPU provider
+   * (round 17: except for a 5:5:5 family, the Riva 128 and the ViRGE).
+   * Round 25 (lead decision 5): the kernel converts a frame whose layout is
+   * not the mode's after the family's present, as the X server composites
+   * differing formats through pixman (drm.c drm_present_convert), so the
+   * lease is no longer refused here; the family's DRM OPEN stays the
+   * authority on the modes its owner qualifies for. */
   gl_mesa_lease_refusal=0;
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,

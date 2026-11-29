@@ -397,6 +397,51 @@ def build(out, *, extra_flags=(), cc='clang'):
             'external': external, 'units': sorted(objects)}
 
 
+
+# ---- fx-gpuhist round 25: the Riva 128 module on the host, for the WineD3D harness ----
+# tests/host/win32/d3d9 (module_family.py, fx-i740 round 7) runs Wine's Direct3D over the production opengl32,
+# which loads the family's module through its host hooks (sdk/win32/opengl32/module.c gl_test_module_*) instead
+# of LoadLibraryA. The units are build()'s, the ones tests/host/test_riva_module.py links (the whole Utah-GLX
+# closure: Mesa 3.2, the server GLX layer, the nv units, riva_glue.c, the client library, riva_gl.c and the cm_*
+# boundary riva_module.c), packaged as one relocatable object whose only global definitions are the cm_*
+# boundary, as sdk/mesa-historical/i740/build.py build_host_module packages the i740's. The closure is 32-bit
+# code (base_flags: -m32, the 3.3 server records), so the object is i386 and the harness that links it is the
+# i386 one (module_family.py 'arch': 'i386').
+HOST_MODULE = 'ciukigl-riva128-host.o'
+
+
+def host_sanitizer_flags(sanitize=None):
+    """The harness tier: None (no sanitizer), 'undefined' (UBSan) or 'address' (ASan and UBSan). As
+    tests/host/test_riva_module.py: pointer-overflow is off for the closure (xsmesa2.c:204 offsets the NULL
+    GLXImage.data the nv spans never dereference) and function is off (Mesa 3.2's GLenum is an enum type, the
+    dispatch calls through unsigned prototypes). ASan's section-based globals registration does not survive a
+    relocatable link and a symbol rename (fx-i740 round 7); the array registration does."""
+    common = ['-fno-sanitize=pointer-overflow,function', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
+    if sanitize == 'undefined':
+        return ['-fsanitize=undefined', *common]
+    if sanitize:
+        return ['-fsanitize=address,undefined', *common, '-fno-sanitize-address-globals-dead-stripping']
+    return []
+
+
+def build_host_module(out, sanitize=None, jobs=2):
+    """out/ciukigl-riva128-host.o (and out/exports.txt); returns its path. out must not exist. jobs is accepted
+    for the module_family.py interface; the units compile one at a time."""
+    del jobs
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    result = build(out, extra_flags=['-ffunction-sections', '-fdata-sections', *host_sanitizer_flags(sanitize)])
+    names = sorted(n for obj in result['objects'] for n in symbols(obj)[0] if n.startswith('cm_'))
+    keep = out / 'exports.txt'
+    keep.write_text(''.join(n + '\n' for n in names))
+    module, staging = out / HOST_MODULE, out / (HOST_MODULE + '.new')
+    # GNU ld: -d gives the closure's -fcommon symbols their storage, so that they can be made local.
+    subprocess.run(['ld', '-r', '-m', 'elf_i386', '-d', '-o', str(staging), *map(str, result['objects'])], check=True)
+    subprocess.run(['llvm-objcopy', '--keep-global-symbols=' + str(keep), str(staging)], check=True)
+    staging.replace(module)
+    return module
+
+
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
