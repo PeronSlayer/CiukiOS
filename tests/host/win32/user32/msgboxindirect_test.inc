@@ -70,9 +70,10 @@ static intptr_t W32API mbi_cbt(int code, WPARAM wp, LPARAM lp) {
       HWND icon = GetDlgItem(box, 0x14);
       mbi_has_icon = icon != 0;
       mbi_icon = icon ? (HICON)SendMessageA(icon, STM_GETICON, 0, 0) : 0;
-      if (mbi_help_action) SendMessageA(box, WM_COMMAND, IDHELP, 0);   /* the Help button */
+      if (mbi_help_action == 1) SendMessageA(box, WM_COMMAND, IDHELP, 0);   /* the Help button */
       UINT gain[2] = {1, 1};
       event(u32_window(box), DESK_V3_ACTIVATE, gain, 2);
+      if (mbi_help_action == 2) ifx_key(box, 0x3b, 0);   /* c34: F1 (set-1 scancode 3Bh) on the focused button */
       ifx_key(box, 28, '\r');
     }
   }
@@ -119,6 +120,25 @@ static void test_msgboxindirect(void) {
   a.lpfnMsgBoxCallback = 0;
   CHECK(mbi_run(&a, 0, 1) == IDOK);
   CHECK(mbi_callbacks == 0 && mbi_owner_helps == 1 && mbi_help.dwContextId == 0x1234 && mbi_help.iCtrlId == IDHELP);
+  /* c34: F1 in a box WITHOUT MB_HELP is still a help event (Wine 10.0 MSGBOX_DlgProc): WM_HELP to the owner with the
+   * box's context id and the focused (default) button as the item, then to the callback when there is one */
+  a.dwStyle = MB_OKCANCEL | MB_ICONEXCLAMATION; a.dwContextHelpId = 0x4321;
+  CHECK(mbi_run(&a, 0, 2) == IDOK);
+  CHECK(mbi_callbacks == 0 && mbi_owner_helps == 1 && mbi_help.dwContextId == 0x4321 && mbi_help.iCtrlId == IDOK &&
+        mbi_help.iContextType == HELPINFO_WINDOW && mbi_help.cbSize == sizeof(HELPINFO));
+  a.lpfnMsgBoxCallback = mbi_callback;
+  CHECK(mbi_run(&a, 0, 2) == IDOK);
+  CHECK(mbi_callbacks == 1 && mbi_owner_helps == 0 && mbi_help.dwContextId == 0x4321 && mbi_help.iCtrlId == IDOK);
+  a.lpfnMsgBoxCallback = 0;
+  /* MessageBox (no MSGBOXPARAMS): F1 sends WM_HELP to the owner, context id 0 */
+  mbi_box = 0; mbi_help_action = 2; mbi_callbacks = mbi_owner_helps = 0; memset(&mbi_help, 0, sizeof(mbi_help));
+  {
+    HANDLE cbt = SetWindowsHookExA(5, mbi_cbt, 0, u32_tid());
+    CHECK(cbt);
+    CHECK(MessageBoxA(owner, "Out of paper", "Printer", MB_OK) == IDOK);
+    CHECK(UnhookWindowsHookEx(cbt));
+  }
+  CHECK(mbi_owner_helps == 1 && mbi_help.dwContextId == 0 && mbi_help.iCtrlId == IDOK);
   CHECK(IsWindowEnabled(owner) && DestroyWindow(owner));
   /* 5. the W form: ids and the icon by name */
   static const WCHAR name[] = {'C', 'I', 'U', 'K', 'I', 0};
@@ -135,6 +155,8 @@ static void test_msgboxindirect(void) {
   puts("PASS fx-pointprint c33 MessageBoxIndirect: string-table text and caption (missing: empty text, \"Error\"), "
        "MB_USERICON by id and by name (missing: no icon), dwContextHelpId to lpfnMsgBoxCallback or the owner's WM_HELP, "
        "the W form, cbSize");
+  puts("PASS fx-pointprint c34 F1 in a message box without MB_HELP: WM_HELP to the owner (or the callback) with the box's "
+       "context id, as Windows (Wine 10.0 MSGBOX_DlgProc)");
 }
 #else
 static void test_msgboxindirect(void) {}

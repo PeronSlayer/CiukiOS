@@ -173,7 +173,9 @@ struct w16_host {
     /* fx-pointprint c30: TrueType fonts the engine realized (ttengine.c): the block's selector, the logical font and the
      * rotation of EngineSetFontContext. */
     /* c32: engine (realized by a driver: a 211-byte FONTINFO, the widths of characters 32-255 kept here), font its address */
-    struct {uint16_t selector;int16_t rotation;uint8_t used,engine,logfont[50];uint32_t font;uint16_t widths[224];} tt_fonts[W16_PRINT_FONTS];
+    /* fx-pointprint c34: glyph_mode (FONTINFO byte 33h bit 2: the driver takes glyph indices), glyphs (the font's glyph count),
+     * break_glyph (the space's glyph), default_width (the default character 1Fh's advance); widths: characters 32-255. */
+    struct {uint16_t selector;int16_t rotation;uint8_t used,engine,glyph_mode,logfont[50];uint32_t font;uint16_t widths[224],glyphs,break_glyph,default_width;} tt_fonts[W16_PRINT_FONTS];
     uint8_t tt_last;                    /* c31: slot + 1 of the engine font realized last, 0 none (GetFontData without a known DC) */
     /* fx-pointprint c31: the printer data of GDI.281/282 (prndrv.h, prndata.c); null: every call answers
      * ERROR_INVALID_PRINTER_NAME. */

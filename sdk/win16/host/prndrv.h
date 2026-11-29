@@ -72,6 +72,8 @@
 #define W16PRN_GI_RASTER 38u
 #define W16PRN_GI_LOGPIXELSX 88u
 #define W16PRN_GI_LOGPIXELSY 90u
+#define W16PRN_GI_CAPS1 94u                /* fx-pointprint c34: dpCaps1 (C1_GLYPH_INDEX 0100h: Wine 10.0 include/wingdi.h) */
+#define W16PRN_C1_GLYPH_INDEX 0x0100u
 #define W16PRN_DT_PLOTTER 0u
 #define W16PRN_DT_RASPRINTER 2u
 #define W16PRN_DT_CHARSTREAM 4u
@@ -169,6 +171,15 @@ int w16_tt_width(struct w16_host *, uint16_t selector, unsigned c, uint16_t *wid
 int w16_tt_columns(struct w16_host *, uint16_t selector, unsigned c, uint16_t width, uint16_t height, uint16_t ascent,
                    const uint8_t **columns);
 uint32_t w16_tt_engine(struct w16_host *, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value);
+/* fx-pointprint c34: Windows 98's glyph-index engine fonts (ttengine.c engine_font). w16_tt_glyph_mode: the font is in the
+ * glyph form (FONTINFO byte 33h bit 2); w16_tt_glyph_width / w16_tt_glyph_columns: glyph g's advance and glyph (GDI's text
+ * functions given ETO_GLYPH_INDEX strings); w16_tt_text_glyphs: the glyph WORDs of n character codes of a LOGFONT16, as GDI
+ * gives a glyph-form driver its text. */
+int w16_tt_glyph_mode(struct w16_host *, uint16_t selector);
+int w16_tt_glyph_width(struct w16_host *, uint16_t selector, unsigned g, uint16_t *width);
+int w16_tt_glyph_columns(struct w16_host *, uint16_t selector, unsigned g, uint16_t width, uint16_t height, uint16_t ascent,
+                         const uint8_t **columns);
+uint32_t w16_tt_text_glyphs(struct w16_host *, const uint8_t lf16[50], const uint8_t *chars, unsigned n, uint8_t *words);
 /* fx-pointprint c31: the LOGFONT16 of the DC's current logical font (what GDI.311 GetFontData reads for that DC). */
 void w16prn_logfont16(const struct w16prn *, uint8_t lf[50]);
 uint32_t w16prn_close(struct w16prn *);

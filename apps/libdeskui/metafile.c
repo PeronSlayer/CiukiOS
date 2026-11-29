@@ -431,7 +431,10 @@ static int wmf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
         unsigned slot=18;while (slot<OBJECTS && p->objects[slot].type) slot++;if (slot==OBJECTS) return -EFBIG;
         if (f==M_CREATEPENINDIRECT) { NEED(10);if (r[9]) return -ENOTSUP;return new_object(p,slot,1,u16(r),rgb(r+6),S(1),0); }
         if (f==M_CREATEBRUSHINDIRECT) { NEED(8);if (r[5]) return -ENOTSUP;return new_object(p,slot,2,u16(r),rgb(r+2),0,0); }
-        NEED(18);if (S(1) || S(2) || S(3) || r[10] || r[11] || r[12] || r[13]>1) return -ENOTSUP;
+        /* fx-pointprint c34: lfWidth (S(1)) is accepted and the bundled face keeps its own advances; Windows 98's stock
+         * LOGFONTs carry their natural widths (SYSTEM_FONT 16x7), which GDI's recorder writes when the stock font is
+         * selected again (docs/design/native-metafile.md). */
+        NEED(18);if (S(2) || S(3) || r[10] || r[11] || r[12] || r[13]>1) return -ENOTSUP;
         return new_object(p,slot,3,0,0,S(0)?S(0):16,S(4)>=700);
     }
     case M_SELECTOBJECT:NEED(2);return select_object(p,u16(r)&0x8000?u16(r)&0x7fff:u16(r)+18,!!(u16(r)&0x8000));
@@ -492,7 +495,8 @@ static int emf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
     case E_CREATEPEN:NEED(28);if (r[27]) return -ENOTSUP;if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;return new_object(p,u32(r+8)+17,1,u32(r+12),rgb(r+24),L(16),0);
     case E_CREATEBRUSHINDIRECT:NEED(24);if (r[19]) return -ENOTSUP;if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;return new_object(p,u32(r+8)+17,2,u32(r+12),rgb(r+16),0,0);
     case E_EXTCREATEFONTINDIRECTW:
-        NEED(104);if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;if (L(16) || L(20) || L(24) || r[32] || r[33] || r[34] || r[35]>1) return -ENOTSUP;
+        /* fx-pointprint c34: lfWidth (L(16)) accepted as in the WMF record above */
+        NEED(104);if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;if (L(20) || L(24) || r[32] || r[33] || r[34] || r[35]>1) return -ENOTSUP;
         return new_object(p,u32(r+8)+17,3,0,0,L(12)?L(12):16,L(28)>=700);
     case E_SELECTOBJECT:NEED(12);if (!(u32(r+8)&0x80000000u) && (!u32(r+8) || u32(r+8)>OBJECTS-18)) return -EINVAL;return select_object(p,u32(r+8)&0x80000000u?u32(r+8)&0x7fffffffu:u32(r+8)+17,!!(u32(r+8)&0x80000000u));
     case E_DELETEOBJECT:NEED(12);if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;return delete_object(p,u32(r+8)+17);

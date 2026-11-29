@@ -232,6 +232,31 @@ class Apps(unittest.TestCase):
         self.assertEqual(thunk[-1],'free 0')
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
 
+    def test_messagebox_help_callback(self):
+        """fx-pointprint c34: a Win16 program's MessageBoxIndirect (USER.827) with a MSGBOXCALLBACK and no MB_HELP
+        runs USER32's real box; F1 on the focused OK button is a help event (Windows / Wine 10.0 MSGBOX_DlgProc), which
+        reaches the 16-bit callback through the W16UI_PROC_HELP entry as a far call with the 18-byte Win16 HELPINFO:
+        cbSize 18, HELPINFO_WINDOW, control IDOK, the button's 16-bit HWND (USER answers its id and its box), the box's
+        context id and the pointer position GetCursorPos gives. A second box reuses the callback's entry."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'helpbox16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'helpbox16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=''))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text)
+        self.assertEqual(re.findall(r'^APP16_MESSAGEBOXINDIRECT (.+)$',text,re.M),['HelpBox16: Printer is offline']*2)
+        self.assertEqual(len(re.findall(r'^APP16_HELP_CALLBACK ',text,re.M)),1)
+        self.assertIn('APP16_MESSAGEBOX HelpBox16 result: r=1,1 calls=2 cb=18 type=1 ctrl=1 item=1 owner=1 pos=1 '
+                      'ctx=12345678,0badf00d',text)
+        self.assertNotIn('help callback failed',text)
+
     def test_flat_thunks(self):
         """fx-bc-w16c rounds 2 and 3: Windows 95 flat thunks, 16->32 and 32->16. A 16-bit DLL in
         the thunk compiler's form (expected version 4.0, DllEntryPoint ->

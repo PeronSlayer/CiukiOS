@@ -3017,3 +3017,147 @@ the width/precision fields; aligning it changes every Win32 program's stock font
 - `tests/host/win16/ui_production_test.c` (`test_ui`): USER.827 with strings, string-table ids of a Win16 module (a fake NE
   resource manager), the help id and language, MB_USERICON running the production box (the module's icon replaces the placeholder
   under the adapter's hook), a module without the icon, a short cbSize.
+
+## Round c34 (2026-11-29): Windows 98's glyph-index engine fonts, gdi32's stock fonts, the Win16 help callback, F1 in a message box
+
+Lead decisions of c34: (1) adopt Windows 98's glyph-index engine fonts (dfType 20h with the GDI.299 widths) as its GDI does;
+(2) align CiukiOS gdi32's stock-font table with Windows 98's, re-pinning only the frames the change alters (list them);
+(3) implement the Win16 help callback (a new procedure-thunk kind, a 16-bit test); (4) F1 in a message box without MB_HELP sends
+WM_HELP as Windows does. Sources: the owner's Windows 98 SE media (`build/win98se/cabs` of the main checkout, read only; GDI.EXE,
+PSCRIPT.DRV, UNIDRV.DLL extracted to this worktree's ignored `build/pp34orig` and deleted at the end of the round), decoded with
+`objdump -b binary -m i8086` and a scratchpad NE walker (segments, relocations, entries, resources); Wine 10.0
+(https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/, read only): `include/wingdi.h` (the dpCaps1 bits: C1_GLYPH_INDEX
+0100h, C1_DIBENGINE 0010h), `dlls/user32/msgbox.c` (MSGBOX_DlgProc's WM_HELP), `dlls/user.exe16/window.c` (MessageBoxIndirect16);
+Microsoft's MessageBox (MB_HELP: "When the user clicks the Help button or presses F1, the system sends a WM_HELP message to the
+owner"), MSGBOXPARAMS, MSGBOXCALLBACK and HELPINFO documentation; the Windows 95 SDK's 16-bit HELPINFO (WINVER 0x0400).
+
+### 1. The glyph-index engine font (decision 1)
+
+What Windows 98 SE's GDI.EXE does (segment:offset in GDI.EXE):
+
+- **Realization** (segment 5: header writer 02F4h, body 0476h-0909h): every engine font is a glyph-index font. dfType is written
+  20h (030Bh) and GDI.315 ORs 3 (0D4Eh); the word at 1Dh (dfFirstChar/dfLastChar) is the font's glyph count (07EDh; a count
+  above 400h sets bit 0 of the word at 75h, GDI's lazy width cache); the word at 1Fh (dfDefaultChar/dfBreakChar) is the glyph of
+  the break character (07E2h-07E9h: the charset range's first character plus its break offset through GDI's character-to-glyph
+  table); the dword at 52h is the charset's character range (03CFh: a 10-byte table keyed by charset, filled from GDI.EXE's
+  RT_RCDATA resource of the charset, whose default answer is 0100FF1Fh — first 1Fh, last FFh, default +0, break +1; GDI.EXE has
+  such tables only for charsets 161, 162, 177, 178, 186, 204 and 238, so ANSI, symbol and OEM fonts use the default).
+- **Byte 33h bit 2, "the driver takes glyph indices"** (04F7h-0505h): set when the device's GDIINFO dpCaps1 (offset 5Eh of the
+  GDIINFO GDI keeps for the DC) has C1_GLYPH_INDEX (0100h), or for GDI's own realizations without a FONTINFO buffer. GDI.315's
+  trailing flags word bit 0 clears that capability bit of the DC for the call (0D04h-0D0Eh, restored at 0DFCh); GDI.302 passes 0.
+- **The two forms** (segment 1: 3A33h, called by GDI.315 at 0DF0h before it returns; 3A86h, called on entry by GDI.303/316/314):
+  a font without bit 2 is handed to the driver in its character form — 20h cleared and the dwords at 1Dh and 52h swapped, so the
+  driver sees dfType 3 and the range 1Fh-FFh, the glyph count and break glyph at 52h/54h — and GDI's engine functions turn it
+  back for their duration. So a driver sees either the **glyph form** (dfType 23h, glyph count, break glyph, the range at 52h,
+  33h bit 2) or the **character form** (dfType 03h, range 1Fh-FFh, count and break glyph at 52h).
+- **GDI.299 EngineGetCharWidthEx = GDI.303 EngineGetCharWidth** (one entry point, segment 5 102Eh): in the glyph form first..last
+  are glyph indices, the widths below the glyph count and then glyph 0's advance (106Eh-1103h); in the character form character
+  codes, mapped through GDI's table (the call at 108Ch). Windows 98 SE's PSCRIPT.DRV calls 299 when its font has 20h (segment 6
+  03BBh-03CFh), 303 otherwise.
+- **GDI.316 EngineGetCharWidthStr** (111Ah): the character form's string is mapped to glyph WORDs first (segment 38 0F5Dh); the
+  glyph form's string is glyph WORDs (the loop at 11C4h reads words).
+- **GDI.305/317** (segment 13 0054h): without bit 2 the code goes through the table (0084h-009Dh); with it the code is a glyph.
+- **GDI's text output to the driver** (segment 5 1C0Dh-1CB4h): on a C1_GLYPH_INDEX device, for a realized engine font (the
+  realized font's flag 40h, set at segment 1 35B1h when the FONTINFO's dfType has 3) with 20h and bit 2, the string is converted
+  by the TrueType engine (segment 43 thunk) and the call returns DX = 10h, ETO_GLYPH_INDEX: the driver's ExtTextOut receives glyph
+  indices with that option.
+
+What the original drivers advertise (the host's new `ORIGINAL dpCaps1` line): PSCRIPT.DRV 144h (C1_GLYPH_INDEX among them); every
+UNIDRV minidriver 108h or 10Ah on Windows 98's DIBENG.DLL — UNIDRV passes on the C1_GLYPH_INDEX of the DIB engine's GDIINFO, whose
+DIB_Enable answers dpCaps1 110h (C1_GLYPH_INDEX | C1_DIBENGINE) and dpDCManage 4 (the `--dibcompare` "Enable real" line). So on
+Windows 98 both get glyph-form engine fonts.
+
+CiukiOS (`sdk/win16/host/ttengine.c`):
+
+- `engine_font` writes the form: the glyph count from 'maxp', the break glyph through the font's 'cmap' (the outline reader's
+  lookup, split into `cmap_load`/`cmap_lookup` for batches), the range 0100FF1Fh, bit 2 when `engine_realize`'s device
+  (`device_caps1`: the printer DC's GDIINFO) has C1_GLYPH_INDEX and GDI.315's flags lack bit 0 (GDI.302: flags 0). A font without
+  'maxp' stays in the character form. The character form now uses GDI.EXE's range (first 1Fh, default 1Fh) instead of 20h-FFh
+  and '?'; the default character's advance is kept (`default_width`). GDI's other byte-33h bits stay 0 (GDI-private).
+- GDI.299 is routed with 303 (`brute.c`; `run.c` exports `EngineGetCharWidthEx`, 12 argument bytes as 303); in the glyph form
+  `glyph_widths` answers glyph indices (GetGlyphOutline GGO_GLYPH_INDEX) with glyph 0's advance past the count; GDI.316 reads
+  glyph WORDs; GDI.305/317 rasterize a glyph (GGO_BITMAP | GGO_GLYPH_INDEX) and give its outline without the 'cmap' lookup.
+- `prndrv.c text_out`: a C1_GLYPH_INDEX driver whose realized font is in the glyph form (`glyph_form`: dfType 23h, 33h bit 2)
+  receives the string as glyph WORDs (`w16_tt_text_glyphs`, ANSI codes through Windows-1252 into 'cmap', symbol fonts at U+F000)
+  with ETO_GLYPH_INDEX; the count is unchanged.
+- GDI's own text functions (`brute.c` dmStrBlt/dmExtTextOut and `dibeng.c` DIB_ExtTextOut) recognize the glyph form as an engine
+  font and draw an ETO_GLYPH_INDEX string of an engine font as glyph WORDs (`w16_tt_glyph_width`, `w16_tt_glyph_columns`).
+- The builtin DIB engine's DIB_Enable answers dpCaps1 0110h as Windows 98's DIBENG.DLL does (the other GDIINFO differences the
+  comparison prints, e.g. dpHorzSize and dpRaster bit 15, are unchanged and do not reach UNIDRV's GDIINFO).
+
+Result with the original drivers (ignored input, Liberation Sans through the fixture's GetFontData): PSCRIPT.DRV downloads 256-glyph
+blocks — `0 255 2048 0 /MSTT31c000 0 Type1Hdr` at 400 pixels, `/MSTT31c000 0 ... GreNewFont` (Type 3) at 20 pixels, glyph names
+`G00`-`Gff` (its FE procedure), `(MSTT31c000 0) cvn mF` — and shows the glyph indices of the text: "Hello, Ciuki" is
+`(+HOOR\017\003&LXNL)A` (H = glyph 43, e = 72, l = 79, ...), the form Windows 98 prints. HPPCL5MS.DRV (UNIDRV) reads the font file
+on a screen DC (GetDC(NULL), CreateFontIndirect, SelectObject, GetFontData: UNIDRV segment 16 1550h) and downloads a PCL 5
+TrueType soft font (`ESC )s14308W` naming Liberation Sans, glyphs `ESC (s...W`), the same bytes on Windows 98's DIBENG.DLL and on
+the builtin engine. The fixture's `--original` mode gained USER32 GetDC/ReleaseDC stand-ins for that path (balanced at the end of
+each job). Not modelled: GDI's lazy width cache for fonts above 1024 glyphs (no observable difference) and the code-page tables of
+the non-Western charsets (CiukiOS maps ANSI codes through Windows-1252 as its gdi32 does).
+
+### 2. gdi32's stock fonts (decision 2)
+
+`sdk/win32/gdi32/font.c` `stock_specs` now holds the round-c33 table of Windows 98 SE's stock LOGFONTs (section 2 of round c33):
+OEM_FIXED 12x8 Terminal, ANSI_FIXED 12x9 Courier, ANSI_VAR 12x9 MS Sans Serif (weight 0, clip 2, quality 2, FIXED/VARIABLE_PITCH
+without a family), SYSTEM 16x7 System 700 (out 1, clip 2, quality 2, 22h), DEVICE_DEFAULT FIXED_PITCH Courier New (every other field
+0), SYSTEM_FIXED 15x8 Fixedsys 400 (out 1, clip 2, quality 2, 31h), DEFAULT_GUI −11 MS Sans Serif 400 (pitch 0); `gdi_font_stock`
+now also sets lfWidth, lfOutPrecision, lfClipPrecision and lfQuality. The realization ignores lfWidth and treats weight 0 as
+FW_NORMAL; the faces are the same aliases, so SYSTEM_FONT and DEFAULT_GUI_FONT render as before; ANSI_FIXED/ANSI_VAR are one pixel
+smaller and DEVICE_DEFAULT_FONT is Courier New (Liberation Mono) at the default 16-pixel em.
+
+**Frames re-pinned: none.** The gdi32 suite (instpaint, wineblt, w32r4, copyrows, the dialog fonts of `fonts.inc`) and the
+production USER32 suite pass unchanged. One output changed: the WMF→EMF clipboard conversion (`SetWinMetaFileBits`) records the
+stock SYSTEM_FONT that a RestoreDC selects again as an EMR_EXTCREATEFONTINDIRECTW whose lfWidth is now 7, and the desktop's native
+metafile preview (`apps/libdeskui/metafile.c`) refused any font record with a width (`metaview_test.h`: native playback error
+−95 in three USER32 fixtures). The native player now accepts lfWidth and draws its bundled face with its own advances at the
+record's height (`docs/design/native-metafile.md` updated): the fixture's expected pixels are unchanged. (Windows records a stock
+object selection as ENHMETA_STOCK_OBJECT; CiukiOS's recorder writes stock objects as font records — not changed here.)
+
+### 3. The Win16 help callback (decision 3)
+
+A Win16 MSGBOXCALLBACK is `void CALLBACK MsgBoxCallback(LPHELPINFO)`, FAR PASCAL: one far pointer, no result. The Win16 HELPINFO
+(Windows 95 SDK 16-bit WINUSER.H, WINVER 0x0400) is DWORD cbSize, int iContextType, int iCtrlId, HANDLE hItemHandle, DWORD
+dwContextId, POINT MousePos — 18 bytes with 16-bit int, HANDLE and POINT, every field at its natural 2-byte alignment.
+
+- New procedure-thunk kind `W16UI_PROC_HELP` (`sdk/win16/ui/internal.h`): `w16ui_runtime_emit_help` emits a stdcall entry with
+  one argument (RET 4) whose relay (`procedures.c relay_help`, under the binding's native lock) checks the ledger and calls
+  `w16ui_help16` (`procedures.c`, beside the relay; the fixture of `test_apps` calls it too): the HELPINFO16 built in a guest temporary (cbSize 18, context type and control id truncated to 16
+  bits, the item's 16-bit HWND (HELPINFO_WINDOW) or HMENU (HELPINFO_MENUITEM), 0 when it has none, the context id, the pointer
+  position), the 16-bit procedure entered with the far pointer (segment pushed first), the temporary freed.
+- USER.827 (`special.c message_box_indirect`) makes the entry for lpfnMsgBoxCallback (instance 0, as an abort procedure: a
+  MakeProcInstance thunk or an exported procedure loads its own data segment) before the icon, and passes it to USER32's box.
+  Wine 10.0 passes the 16-bit pointer unconverted (MessageBoxIndirect16), so a help event there would call a 16:16 address as a
+  32-bit one.
+- Not changed: WM_HELP itself is still a Win32-only message for Win16 windows (`messages.inc`: DROP, no HELPINFO16 conversion), so
+  a Win16 owner of a box without a callback receives nothing on a help event; Windows 95/98 delivers WM_HELP with a HELPINFO16 to
+  4.0 Win16 programs (decision needed).
+
+### 4. F1 in a message box (decision 4)
+
+`sdk/win32/user32/msgbox.c box_proc` treats every WM_HELP of the box as a help event (Wine 10.0 MSGBOX_DlgProc has no MB_HELP
+condition; Microsoft, MessageBox MB_HELP: F1 sends WM_HELP to the owner, the flag only adds the button): the HELPINFO with the box's
+context id to lpfnMsgBoxCallback, else WM_HELP to the owner. F1 on a focused button reaches the box through DefWindowProc's F1 and
+WM_HELP-to-parent handling (`classic.c`).
+
+### 5. Tests
+
+- `tests/host/win16/prndrv_host_test.c` `glyph_form_unit` (in `test_prndrv`): on a printer GDIINFO with C1_GLYPH_INDEX, the glyph
+  form (dfType 23h, count, break glyph, range, 33h = 4) by GDI.315 flags 0 and by GDI.302; the character form with flags bit 0;
+  GDI.299 and GDI.303 by glyph index with glyph 0's advance past the count; the character form's codes; GDI.316 glyph WORDs;
+  GDI.317 metrics and outlines by glyph index (`GOUTLINE` lines); `w16_tt_text_glyphs`. `test_prndrv.py` compares the count with
+  'maxp', the break glyph and the converted text with an independent 'cmap' reading (`TrueTypeOracle.glyph_of`), and each outline
+  with `TrueTypeOracle.native(..., glyph=g)`. The authored font without 'maxp' stays in the character form (range 1Fh-FFh); the
+  engine report of the authored banding driver now reads `first 31`. The stand-in rasterizer answers GGO_GLYPH_INDEX (glyph g is
+  its character g + 29).
+- Ignored input (owner's media): PSCRIPT reports dpCaps1 144h; the 400-pixel case expects `\n0 255 2048 0 /MSTT31c000 0
+  Type1Hdr\r\n`, `(MSTT31c000 0) cvn` and the glyph string of "Hello, Ciuki" computed from the font file; a new 20-pixel case
+  expects `/MSTT31c000 0 GreNewFont` and the glyph string with `S`; a new HPPCL5MS case with the same font expects the PCL TrueType
+  download, the same bytes on both DIB engines; every UNIDRV driver reports C1_GLYPH_INDEX, the same value on both engines.
+- `tests/host/win16/test_ui.py` (ui_runtime_binding_test.c): the help entry's bytes, and the callback mapping of every kind
+  including W16UI_PROC_HELP.
+- `tests/host/win16/test_apps.py test_messagebox_help_callback`: a Watcom-built Win16 program (`apps/helpbox16.c`) calls USER.827
+  (GetProcAddress by ordinal) with a MakeProcInstance callback and no MB_HELP; the fixture runs USER32's real box and presses F1 on
+  its focused OK button; the 16-bit callback receives cbSize 18, HELPINFO_WINDOW, IDOK, the button's 16-bit HWND (USER answers its
+  control id and its box's caption), the box's context id and the GetCursorPos position; a second box reuses the entry.
+- `tests/host/win32/user32/msgboxindirect_test.inc`: F1 in a box without MB_HELP sends WM_HELP to the owner (or the callback) with
+  the box's context id and IDOK; MessageBox (no MSGBOXPARAMS) sends WM_HELP with context id 0.

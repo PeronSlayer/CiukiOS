@@ -41,7 +41,10 @@ static int result_handle(struct w16ui *c, unsigned kind, uintptr_t native, uintp
  *    the box is asked with the application icon in that place and the module's icon replaces it when the box takes the
  *    focus (a WH_CBT hook of the calling thread for the call, HCBT_SETFOCUS/HCBT_ACTIVATE, STM_SETICON);
  *  - dwContextHelpId and dwLanguageId reach USER32's box (the help id in the HELPINFO of WM_HELP to the owner);
- *    lpfnMsgBoxCallback, a Win16 procedure, is not called: the owner receives WM_HELP, as for a NULL callback.
+ *    lpfnMsgBoxCallback (c34), a Win16 MSGBOXCALLBACK, gets the box's help events: USER32 calls a W16UI_PROC_HELP
+ *    entry, which gives the 16-bit procedure a Win16 HELPINFO (w16ui_help16). Wine 10.0 passes the 16-bit pointer to
+ *    USER32 unconverted (MessageBoxIndirect16: "msgbox32.lpfnMsgBoxCallback = msgbox->lpfnMsgBoxCallback"), which a
+ *    help event would call as a 32-bit address; CiukiOS calls it as Windows 98 does, a 16-bit far call.
  * A short cbSize answers 0. */
 typedef struct {
     UINT cbSize; HWND hwndOwner; HINSTANCE hInstance; const char *lpszText, *lpszCaption; DWORD dwStyle; const char *lpszIcon;
@@ -106,12 +109,17 @@ static int message_box_indirect(struct w16ui *c, const uint32_t *a, struct w16ui
     typedef int (W32API *box_fn)(const box_params *);
     uintptr_t address = c->ops.resolve(c->opaque,"user32.dll","MessageBoxIndirectA");
     if (!address) return w16ui_fail(c,127,"win16-native-export-missing");
+    /* c34: the Win16 MSGBOXCALLBACK through its native entry (instance 0, as an abort procedure: a MakeProcInstance
+     * thunk or an exported procedure loads its own data segment) */
+    uintptr_t callback = 0;
+    if (!w16ui_callback32_as(c,le32(p + 28),0,W16UI_PROC_HELP,&callback)) return 0;
     uintptr_t icon = 0;
     if ((style & 0xf0u) == 0x80u) {                          /* MB_USERICON */
         if (!w16ui_module_image32(c,module,icon_name,14,&icon)) return 0;
         if (!icon) style &= ~0x80u;                          /* the module has no such icon: no icon */
     }
-    box_params n = {sizeof(n),(HWND)owner,0,t,k,style,0,(uintptr_t)le32(p + 24),0,le32(p + 32)};
+    box_params n = {sizeof(n),(HWND)owner,0,t,k,style,0,(uintptr_t)le32(p + 24),
+                    (void (W32API *)(void *))callback,le32(p + 32)};
     int slot = -1; HANDLE hook = 0;
     typedef HANDLE (W32API *set_fn)(int,box_hook_fn,HINSTANCE,uint32_t);
     typedef BOOL (W32API *unhook_fn)(HANDLE);

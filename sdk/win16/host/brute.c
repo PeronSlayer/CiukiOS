@@ -352,10 +352,13 @@ static int font_of(struct w16_host *h, uint32_t far, struct font *f)
     if (big < 0) return 0;                                        /* only fonts GDI realized: a device font is the driver's */
     f->far = far; f->big = big; f->head = w16_host_pointer(h, far, big ? 82 : 52, 0);
     /* a raster font GDI realized, or (c32) an engine font a driver realized: dfType 3, its widths and glyphs GDI's own */
-    f->engine = f->head && (g16(f->head) & 0xffu) == 3u && w16_tt_is_engine(h, (uint16_t)(far >> 16));
+    /* c34: dfType 23h, the glyph form, is an engine font too; its 1Dh-20h hold the glyph count and break glyph, and its
+     * characters are GDI.EXE's range 1Fh-FFh with the default character 1Fh (ttengine.c engine_font) */
+    f->engine = f->head && (g16(f->head) & 0xdfu) == 3u && w16_tt_is_engine(h, (uint16_t)(far >> 16));
     if (!f->head || ((g16(f->head) & 0xffu) && !f->engine)) return 0;
     f->height = g16(f->head + 22); f->ascent = g16(f->head + 8); f->first = f->head[29]; f->last = f->head[30];
     f->fallback = f->head[31];
+    if (f->engine) { f->first = 0x1f; f->last = 0xff; f->fallback = 0; }
     if (!f->height || f->last < f->first) return 0;
     return 1;
 }
@@ -377,6 +380,14 @@ static int glyph(struct w16_host *h, const struct font *f, unsigned c, uint16_t 
  * DRAWMODE gives the background mode/colour, text colour and CharExtra; lpCharWidths the advances; ETO_OPAQUE 2 fills
  * lpOpaqueRect with the background colour, ETO_CLIPPED 4 clips to it. The extent comes back as height:width;
  * 0x80000000 is an error. */
+/* fx-pointprint c34: ETO_GLYPH_INDEX (10h) with an engine font: the string is glyph WORDs, as GDI gives a driver whose font is
+ * in the glyph form (ttengine.c w16_tt_text_glyphs) and the driver passes on; other fonts have no glyph indices. */
+#define ETO_GLYPHS 0x10u
+static int code_glyph(struct w16_host *h, const struct font *f, int glyphs, unsigned code, uint16_t *width, uint32_t *bits)
+{
+    if (!glyphs) return glyph(h, f, code, width, bits);
+    *bits = 0; return w16_tt_glyph_width(h, (uint16_t)(f->far >> 16), code, width);
+}
 static uint32_t text(struct w16_host *h, const uint32_t *v, int extended)
 {
     struct font f; struct bm b; struct clip c;
@@ -384,14 +395,15 @@ static uint32_t text(struct w16_host *h, const uint32_t *v, int extended)
     if (!font_of(h, v[6], &f)) return 0x80000000u;
     const uint8_t *drawmode = v[7] ? w16_host_pointer(h, v[7], 32, 0) : 0;
     unsigned n = (unsigned)(count < 0 ? -count : count);
-    const uint8_t *string = n ? w16_host_pointer(h, v[4], n, 0) : 0;
+    int glyphs = extended && f.engine && ((uint16_t)v[11] & ETO_GLYPHS);                       /* c34 */
+    const uint8_t *string = n ? w16_host_pointer(h, v[4], glyphs ? 2u * n : n, 0) : 0;
     if (n && !string) return 0x80000000u;
     const uint8_t *widths = extended && v[9] ? w16_host_pointer(h, v[9], n * 2u ? n * 2u : 1u, 0) : 0;
     int extra = drawmode ? (int16_t)g16(drawmode + 22) : 0;
     uint32_t total = 0;
     for (unsigned k = 0; k < n; k++) {
         uint16_t w; uint32_t bits;
-        if (!glyph(h, &f, string[k], &w, &bits)) return 0x80000000u;
+        if (!code_glyph(h, &f, glyphs, glyphs ? g16(string + 2 * k) : string[k], &w, &bits)) return 0x80000000u;
         total += widths ? (uint32_t)(int16_t)g16(widths + 2 * k) : (uint32_t)(w + extra);
     }
     if (count <= 0 && !(extended && count == 0)) return (uint32_t)f.height << 16 | (total & 0xffffu);
@@ -421,15 +433,16 @@ static uint32_t text(struct w16_host *h, const uint32_t *v, int extended)
     const uint8_t *xf = v[8] ? w16_host_pointer(h, v[8], 19, 0) : 0;
     int italic = xf && (xf[10] & 1) && !f.head[14];
     for (unsigned k = 0; k < n; k++) {
-        uint16_t w; uint32_t bits;
-        if (!glyph(h, &f, string[k], &w, &bits)) return 0x80000000u;
+        uint16_t w; uint32_t bits; unsigned code = glyphs ? g16(string + 2 * k) : string[k];
+        if (!code_glyph(h, &f, glyphs, code, &w, &bits)) return 0x80000000u;
         int advance = widths ? (int16_t)g16(widths + 2 * k) : w + extra;
         if (drawmode && g16(drawmode + 2) == 2) for (unsigned r = 0; r < f.height; r++) span(&b, &c, y + (int)r, x, x + advance, &back);
         unsigned columns = (w + 7u) / 8u;
         /* fx-pointprint c32: an engine font keeps no glyphs in its FONTINFO: the engine rasterizes them. */
         const uint8_t *cells = 0;
-        unsigned ch = string[k] < f.first || string[k] > f.last ? (unsigned)f.first + f.fallback : string[k];   /* as glyph() */
-        if (columns && w16_tt_columns(h, (uint16_t)(f.far >> 16), ch, w, f.height, f.ascent, &cells) && !cells) return 0x80000000u;
+        unsigned ch = code < f.first || code > f.last ? (unsigned)f.first + f.fallback : code;   /* as glyph() */
+        if (columns && (glyphs ? w16_tt_glyph_columns(h, (uint16_t)(f.far >> 16), code, w, f.height, f.ascent, &cells)
+                               : w16_tt_columns(h, (uint16_t)(f.far >> 16), ch, w, f.height, f.ascent, &cells)) && !cells) return 0x80000000u;
         for (unsigned col = 0; col < columns; col++) {
             const uint8_t *g = cells ? cells + col * f.height : w16_host_pointer(h, bits + col * f.height, f.height, 0);
             if (!g) return 0x80000000u;
@@ -583,7 +596,8 @@ uint32_t w16_brute(struct w16_host *h, unsigned task, unsigned ordinal, const ui
     }
     case 214: ARGS(w_exttextout); *value = text(h, v, 1); return 0;
     case 215: ARGS(w_charwidth); *value = char_widths(h, v); return 0;
-    case 300: case 301: case 302: case 303: case 304: case 305: case 311: case 315: case 316: case 317: return w16_tt_engine(h, task, ordinal, raw, bytes, value);   /* c30, c31 */
+    case 299: case 300: case 301: case 302: case 303: case 304: case 305: case 311: case 315: case 316: case 317:   /* c30, c31; c34: 299 */
+        return w16_tt_engine(h, task, ordinal, raw, bytes, value);
     case 281: case 282: return printer_data(h, ordinal, raw, bytes, value);                                                   /* c31 */
     default: return 127;
     }

@@ -550,17 +550,33 @@ static uint32_t brush_ready(struct w16prn *p)
  * lpCharWidths, lpOpaqueRect, wOptions) (DDK; Wine PRTDRV_ExtTextOut pushes the same twelve). A positive count draws;
  * the answer is the extent, 0x80000000 an error. */
 /* One ExtTextOut; measure: a negative count (the extent only). *extent is the answer's width. */
+/* fx-pointprint c34: the driver's realized font is an engine font in the glyph form: its FONTINFO's dfType low byte has 3 and
+ * 20h and byte 33h bit 2 (Windows 98 SE GDI.EXE segment 5 1C6Bh-1C7Ah; ttengine.c engine_font). */
+static int glyph_form(struct w16prn *p)
+{
+    uint32_t n; const uint8_t *f = p->font.handle ? block_bytes(p, p->font.handle, &n) : 0;
+    return f && n > 0x33 && (f[0] & 0x23u) == 0x23u && (f[0x33] & 4u);
+}
+static uint8_t glyph_words[2048];
 static uint32_t text_out(struct w16prn *p, int16_t x, int16_t y, const char *text, uint16_t count, int measure, uint16_t *extent)
 {
     uint32_t e = font_ready(p);
     if (e) return e;
     uint32_t clip, string, mode, r;
+    /* c34: GDI's text output to a C1_GLYPH_INDEX driver whose font is in the glyph form: the characters become the font's
+     * glyph indices and the options ETO_GLYPH_INDEX (10h), as Windows 98 SE's GDI.EXE converts the string (segment 5 1C0Dh:
+     * the engine's character-to-glyph table, DX = 10h back to the caller); the count is unchanged. */
+    const void *chars = text; uint32_t bytes = count; uint16_t options = 0;
+    if ((w16prn_gdiinfo(p, W16PRN_GI_CAPS1) & W16PRN_C1_GLYPH_INDEX) && count <= sizeof(glyph_words) / 2u && glyph_form(p)) {
+        uint8_t lf[50]; w16prn_logfont16(p, lf);
+        if (!w16_tt_text_glyphs(p->host, lf, (const uint8_t *)text, count, glyph_words)) { chars = glyph_words; bytes = 2u * count; options = 0x10; }
+    }
     scratch_reset(p);
-    if ((e = clip_put(p, &clip)) || (e = scratch_put(p, text, count, &string)) || (e = drawmode_put(p, &mode))) return e;
+    if ((e = clip_put(p, &clip)) || (e = scratch_put(p, chars, bytes, &string)) || (e = drawmode_put(p, &mode))) return e;
     struct pascal a = {0};
     dword(&a, p->pdevice); word(&a, (uint16_t)x); word(&a, (uint16_t)y); dword(&a, clip); dword(&a, string);
     word(&a, measure ? (uint16_t)-(int16_t)count : count);
-    dword(&a, p->font.far); dword(&a, mode); dword(&a, p->xform.far); dword(&a, 0); dword(&a, 0); word(&a, 0);
+    dword(&a, p->font.far); dword(&a, mode); dword(&a, p->xform.far); dword(&a, 0); dword(&a, 0); word(&a, options);
     if ((e = ddi(p, W16PRN_ORD_EXTTEXTOUT, &a, &r))) return e;
     if (r == 0x80000000u) return W16PRN_E_OUTPUT;
     if (extent) *extent = (uint16_t)r;

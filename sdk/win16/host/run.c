@@ -155,6 +155,8 @@ const struct w16_export w16_host_kernel_exports[]={
     /* fx-pointprint c30: the TrueType engine (ttengine.c; Windows 3.1 DDK prototypes, Wine 10.0 gdi.exe16.spec names and
      * ordinals; EngineGetGlyphBMP with the seven arguments of Windows 9x, c31: what Windows 98 SE's UNIDRV.DLL and
      * PSCRIPT.DRV push). */
+    /* fx-pointprint c34: GDI.299 EngineGetCharWidthEx, GDI.303's entry point in Windows 98 SE's GDI.EXE (glyph-form fonts). */
+    BRT(299,"EngineGetCharWidthEx",12,W16_RET_WORD),
     BRT(300,"EngineEnumerateFont",12,W16_RET_WORD),BRT(301,"EngineDeleteFont",4,W16_RET_WORD),BRT(302,"EngineRealizeFont",12,W16_RET_LONG),
     BRT(303,"EngineGetCharWidth",12,W16_RET_WORD),BRT(304,"EngineSetFontContext",6,W16_RET_WORD),BRT(305,"EngineGetGlyphBMP",22,W16_RET_WORD),
     BRT(311,"GetFontData",18,W16_RET_LONG),BRT(315,"EngineRealizeFontExt",16,W16_RET_LONG),BRT(316,"EngineGetCharWidthStr",14,W16_RET_WORD),

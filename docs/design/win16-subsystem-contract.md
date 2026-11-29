@@ -2704,3 +2704,14 @@ EMF playback gives stock fonts Windows 98's LOGFONTs (`w16prn_stock_font`). USER
 from the Win16 module, shows its MB_USERICON icon in USER32's box (a WH_CBT hook of the calling thread for the call puts the icon
 in the box's icon place) and passes dwContextHelpId and dwLanguageId; `w16ui_module_image32` (images.c) gives a module's icon as
 a native handle. No kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.
+
+### fx-pointprint c34 (2026-11-29): glyph-index engine fonts, the MSGBOXCALLBACK thunk kind (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c34". GDI.302/315 realize Windows 98's glyph-index engine fonts
+(dfType 20h, the glyph count at 1Dh, the break glyph at 1Fh, the character range at 52h; byte 33h bit 2 when the printer's
+GDIINFO dpCaps1 has C1_GLYPH_INDEX and GDI.315's flags lack bit 0; otherwise the character form, range 1Fh-FFh); GDI.299
+EngineGetCharWidthEx is exported as GDI.303's entry point; GDI.303/299/305/316/317 take glyph indices in the glyph form; the host's
+text output gives such a driver glyph WORDs with ETO_GLYPH_INDEX; the builtin DIB engine's DIB_Enable answers dpCaps1 0110h.
+The UI bridge has a sixth procedure-thunk kind, `W16UI_PROC_HELP` (a one-argument stdcall entry, RET 4) for a Win16
+MSGBOXCALLBACK, entered by `w16ui_help16` with an 18-byte HELPINFO16 in a guest temporary. No kernel ABI, syscall, frozen
+`abi16.h` record, LDT rule or `exports.json` change.

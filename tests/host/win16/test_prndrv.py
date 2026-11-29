@@ -218,9 +218,10 @@ class TrueTypeOracle:
         f = ((n // self.upem) << 16) + (((n % self.upem) << 16) + self.upem // 2) // self.upem
         return (-f) & 0xffffffff if v < 0 else f
 
-    def native(self, ansi, ppem):
-        """The canonical line the host prints: OUTLINE <char> <bytes> P x y L/Q n x y ..."""
-        pts, ends = self.points(self.glyph_of(CP1252.get(ansi, ansi)))
+    def native(self, ansi, ppem, glyph=None):
+        """The canonical line the host prints: OUTLINE <char> <bytes> P x y L/Q n x y ... (c34: GOUTLINE <glyph> ... for a
+        glyph index, the glyph form's query)"""
+        pts, ends = self.points(self.glyph_of(CP1252.get(ansi, ansi)) if glyph is None else glyph)
         words, size, first = [], 0, 0
         for last in ends:
             contour = pts[first:last + 1]
@@ -264,7 +265,7 @@ class TrueTypeOracle:
                 for x, y in points:
                     words += [f'{self.fixed(x, ppem):x}', f'{self.fixed(y, ppem):x}']
                 size += 4 + 8 * len(points)
-        return ' '.join(['OUTLINE', str(ansi), str(size)] + words)
+        return ' '.join(['OUTLINE' if glyph is None else 'GOUTLINE', str(ansi if glyph is None else glyph), str(size)] + words)
 
 
 class PrinterDriverHost(unittest.TestCase):
@@ -299,7 +300,7 @@ class PrinterDriverHost(unittest.TestCase):
                        'PASS c32 DIBENG brushes', 'PASS c32 DIBENG StretchBlt', 'PASS c32 DIBENG DibToDevice',
                        'PASS c32 DIBENG Pixel and ScanLR', 'PASS c32 DIBENG ExtTextOut', 'PASS c32 DIBENG BitmapBits',
                        "PASS c32 the user's own DIBENG.DLL", 'PASS c32 engine font', 'PASS c32 FD_QUERY_OUTLINE',
-                       'PASS c33 stock fonts'):
+                       'PASS c33 stock fonts', 'PASS c34 glyph-index engine fonts'):
             self.assertIn(marker, text)
         # c32: every outline the engine gave equals the independent reading of the same file at 100 pixels per em
         oracle = TrueTypeOracle(LIBERATION_SANS.read_bytes())
@@ -309,6 +310,20 @@ class PrinterDriverHost(unittest.TestCase):
             self.assertEqual(line, oracle.native(int(line.split()[1]), 100))
         self.assertIn('Q', lines[1])                                    # 'o': quadratic splines
         self.assertEqual(lines[6], 'OUTLINE 32 0')                      # the space: no contour
+        # c34: the glyph form's count ('maxp' numGlyphs) and break glyph (the space's), its outlines by glyph index and GDI's
+        # text conversion (Windows-1252 codes through the font's 'cmap'), against the same file read independently
+        form = re.search(r'GLYPHFORM glyphs (\d+) break (\d+)', text)
+        self.assertIsNotNone(form)
+        self.assertEqual(int(form.group(1)), struct.unpack_from('>H', oracle.table('maxp'), 4)[0])
+        self.assertEqual(int(form.group(2)), oracle.glyph_of(0x20))
+        glyph_lines = [line for line in text.splitlines() if line.startswith('GOUTLINE ')]
+        self.assertEqual(len(glyph_lines), 3)
+        for line in glyph_lines:
+            self.assertEqual(line, oracle.native(None, 100, glyph=int(line.split()[1])))
+        self.assertEqual(glyph_lines[2], f'GOUTLINE {oracle.glyph_of(0x20)} 0')
+        converted = re.search(r'TEXTGLYPHS (\d+) (\d+) (\d+) (\d+)', text)
+        self.assertIsNotNone(converted)
+        self.assertEqual([int(g) for g in converted.groups()], [oracle.glyph_of(c) for c in (0x48, 0xe9, 0x20, 0x20ac)])
         # c33: GDI's private engine FONTINFO fields (Windows 98 SE GDI.EXE segment 5, 0476h-0774h) from the same file: 3Eh the
         # em square ('head' unitsPerEm), 34h/36h the underline (cell top to post.underlinePosition, post.underlineThickness),
         # 38h/3Ah the strikeout (OS/2 yStrikeoutPosition, yStrikeoutSize), each MulDiv(v, ppem, em) rounded half away from 0
@@ -360,6 +375,13 @@ class PrinterDriverHost(unittest.TestCase):
                            check=True, timeout=600, capture_output=True)
             missing = [f for f in ORIGINAL_FILES if not (media / f).is_file()]
             self.assertEqual(missing, [])
+            # c34: PSCRIPT.DRV's GDIINFO has C1_GLYPH_INDEX, so GDI gives it glyph-form engine fonts (Windows 98's GDI.EXE) and
+            # its text as glyph indices: it downloads 256-glyph blocks ("MSTT31c000 0", glyph names G00-Gff) and shows the
+            # glyph indices of the text as the PostScript string. The expected string: the glyphs of "Hello, Ciuki" in the
+            # font file, read independently, in PSCRIPT's string syntax (3-digit octal escapes outside 20h-7Eh).
+            glyph_text = bytes(TrueTypeOracle(LIBERATION_SANS.read_bytes()).glyph_of(ord(c)) for c in 'Hello, Ciuki')
+            glyph_ps = b''.join(b'\\%03o' % g if g < 32 or g > 126 else b'\\' + bytes([g]) if g in b'()\\' else bytes([g])
+                                for g in glyph_text)
             cases = (
                 # c33: page 2 selects the stock OEM_FIXED_FONT, now Windows 98's LOGFONT (12x8 "Terminal", OEM_CHARSET; c32 sent
                 # a LOGFONT without face or height, which GDI.EXE refuses in the engine, and PSCRIPT used its Courier): GDI's
@@ -382,10 +404,21 @@ class PrinterDriverHost(unittest.TestCase):
                 # c33: a 400-pixel TrueType heading: PSCRIPT downloads the face as a Type 1 font whose em scale is the engine
                 # FONTINFO's em square (GDI.EXE writes it at 3Eh; PSCRIPT segment 6 copies it, segment 11 prints it): 2048 for
                 # Liberation Sans, so the FontMatrix divides by 2048 and PSCRIPT's C runtime no longer stops on a division by 0
+                # c34: and the glyph form: the block's glyph range 0-255 and its name "MSTT31c000 0" (was 32 255 /MSTT31c000)
                 ('pscript.drv', 'Apple LaserWriter Plus', {'CIUKI_W16_FACE': 'Liberation Sans', 'CIUKI_W16_HEIGHT': '400',
                  'CIUKI_W16_TTF': str(LIBERATION_SANS)},
-                 (b'Pscript_Win_Type1_Hdr', b'\n32 255 2048 0 /MSTT31c000 Type1Hdr\r\n', b'%%DocumentSuppliedFonts: Liberation Sans',
-                  b'(Hello, Ciuki)A')),
+                 (b'Pscript_Win_Type1_Hdr', b'\n0 255 2048 0 /MSTT31c000 0 Type1Hdr\r\n', b'%%DocumentSuppliedFonts: Liberation Sans',
+                  b'(MSTT31c000 0) cvn', b'(' + glyph_ps + b')A')),
+                # c34: a 20-pixel heading of the same font: a Type 3 block font of glyph bitmaps (GDI.317 by glyph index)
+                ('pscript.drv', 'Apple LaserWriter Plus', {'CIUKI_W16_FACE': 'Liberation Sans', 'CIUKI_W16_HEIGHT': '20',
+                 'CIUKI_W16_TTF': str(LIBERATION_SANS)},
+                 (b'Pscript_Win_Type3_Hdr', b'/MSTT31c000 0 GreNewFont', b'(' + glyph_ps + b')S')),
+                # c34: UNIDRV with a glyph-form font (its GDIINFO has C1_GLYPH_INDEX from the DIB engine): a PCL 5 TrueType
+                # soft font read from the font file on a screen DC (font header ESC )s...W naming the face, glyphs ESC (s...W),
+                # the same bytes on Windows 98's DIBENG.DLL and on the builtin engine (checked below)
+                ('hppcl5ms.drv', 'HP LaserJet 4', {'CIUKI_W16_FACE': 'Liberation Sans', 'CIUKI_W16_HEIGHT': '20',
+                 'CIUKI_W16_TTF': str(LIBERATION_SANS)},
+                 (b'\x1b%-12345X@PJL', b'\x1b)s', b'Liberation Sans\x00', b'\x1b(s')),
             )
             for n, (driver, device, extra, markers) in enumerate(cases):
                 with self.subTest(driver=driver, device=device, **extra):
@@ -409,16 +442,20 @@ class PrinterDriverHost(unittest.TestCase):
                     data = spool.read_bytes()[:1 << 20]
                     for marker in markers:
                         self.assertIn(marker, data, (driver, device, marker))
-                    if 'CIUKI_W16_HEIGHT' in extra:
+                    if extra.get('CIUKI_W16_HEIGHT') == '400':
                         # c33: the text's advance correction is a few device units (c32, with an em scale of 0: -5319.333)
-                        correction = re.search(rb'\n(-?\d+\.\d+) 0 \(Hello, Ciuki\)A', data)
+                        correction = re.search(rb'\n(-?\d+\.\d+) 0 \(' + re.escape(glyph_ps) + rb'\)A', data)
                         self.assertIsNotNone(correction)
                         self.assertLess(abs(float(correction.group(1))), 100.0)
                     if driver == 'pscript.drv':
+                        self.assertIn('ORIGINAL dpCaps1 0x144', text)               # c34: C1_GLYPH_INDEX (0100h) among them
                         self.assertIn('PRINTERDATA set #DEFAULT_DEVMODE -> 0', text)
                         self.assertIn('ORIGINAL GETTECHNOLOGY 0 "PostScript" postscript 1', text)
                     else:
                         self.assertIn('postscript 0', text)
+                        # c34: C1_GLYPH_INDEX in UNIDRV's GDIINFO, passed on from DIBENG.DLL's (and the builtin engine's)
+                        caps = re.search(r'ORIGINAL dpCaps1 (0x[0-9a-f]+)', text)
+                        self.assertTrue(caps and int(caps.group(1), 16) & 0x100, (driver, caps and caps.group(1)))
                         self.assertIn('MODULE C:\\WINDOWS\\SYSTEM\\DIBENG.DLL -> dibeng.dll', text)
                         # c32: the same job on CiukiOS's builtin DIB engine spools the same bytes
                         shutil.rmtree(work, ignore_errors=True)
@@ -431,6 +468,7 @@ class PrinterDriverHost(unittest.TestCase):
                         builtin_text = (OUT / f'original-{n}-builtin.log').read_bytes()[:LOG_LIMIT].decode('latin-1')
                         self.assertEqual(run.returncode, 0, builtin_text[-4000:])
                         self.assertIn('hidden (builtin engine)', builtin_text)
+                        self.assertEqual(re.search(r'ORIGINAL dpCaps1 (0x[0-9a-f]+)', builtin_text).group(1), caps.group(1))   # c34
                         self.assertEqual(builtin_spool.read_bytes(), spool.read_bytes(), (driver, device, 'builtin DIBENG'))
             # c32: Windows 98's DIBENG.DLL and the builtin engine, call by call (0 differences besides the recorded ones)
             with open(OUT / 'dibcompare.log', 'wb') as out:

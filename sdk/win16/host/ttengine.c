@@ -55,6 +55,9 @@ static void p32(uint8_t *p, uint32_t v) { p16(p, v); p16(p + 2, v >> 16); }
 #define TT_ENTRY 6u
 #define TT_GLYPH_MAX 0x40000u               /* one glyph's GGO_BITMAP image (c32: 256 KiB, a 2048-pixel cell at 1024 wide) */
 #define TT_ENGINE_INFO 0xd3u                /* c32: the FONTINFO of an engine font, as Windows 98 SE GDI.EXE answers (below) */
+#define TT_ENGINE_RANGE 0x0100ff1fu         /* c34: GDI.EXE's character range of an ANSI engine font (first 1Fh, last FFh, default +0, break +1) */
+#define TT_ENGINE_DEFAULT 0x1fu             /* c34: its default character */
+#define TT_GGO_GLYPH 0x80u                  /* c34: GGO_GLYPH_INDEX (Win32 SDK): the code is a glyph index */
 #define TT_TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define TT_FONT_MAX 0x100000u               /* as GDI's raster fonts (prndrv.c gdi_font) */
 #define tt_glyphmetrics w16_tt_glyphmetrics
@@ -229,6 +232,14 @@ static void engine_xform(struct w16_host *h, uint32_t far, const struct tt_nativ
     p16(x + 17, simulate && n->tm.height > 0 ? (uint32_t)(n->tm.height - 1) / 2u : 0);
 }
 static uint32_t realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform, uint32_t font, int big, int engine, uint32_t *answer);
+static unsigned engine_glyphs(struct w16_host *h, uint32_t dc, unsigned *break_glyph);   /* c34: below the outline reader */
+/* c34: dpCaps1 of the device the font is realized for (its GDIINFO, 5Eh); no known device: 0. */
+static uint32_t device_caps1(struct w16_host *h)
+{
+    for (unsigned k = 0; k < W16_PRINT_DCS; k++)
+        if (h->print_dcs[k].used && h->print_dcs[k].printer) return w16prn_gdiinfo(h->print_dcs[k].printer, W16PRN_GI_CAPS1);
+    return 0;
+}
 uint32_t w16_tt_realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform, uint32_t font, int big, uint32_t *answer)
 { return realize(h, lf16, xform, font, big, 0, answer); }
 /* fx-pointprint c32: the engine font a driver realizes (GDI.302 EngineRealizeFont, GDI.315 EngineRealizeFontExt) is what
@@ -295,8 +306,28 @@ static void engine_private(struct w16_host *h, const struct tt_native *n, const 
     p16(head + 0x48, (uint32_t)(e < 0 ? e + 3600 : e)); p16(head + 0x4a, (uint32_t)(o < 0 ? o + 3600 : o));
     p16(head + 0x4c, 0x100u); p16(head + 0x4e, (uint32_t)(ppem > 0 ? ppem : 0));
 }
+/* fx-pointprint c34: Windows 98's glyph-index engine fonts (lead decision c34 1; Windows 98 SE GDI.EXE, decoded with objdump -m
+ * i8086: the realization at segment 5 02F4h/0476h, GDI.315 at 0C6Bh, the helpers of segment 1 at 3A33h/3A86h, GDI.303/299 at
+ * segment 5 102Eh, GDI.316 at 111Ah, GDI.317 at segment 13 0054h, the text path at segment 5 1C0Dh). GDI realizes every engine
+ * font as a glyph-index font: dfType 20h | 3, the word at 1Dh (dfFirstChar/dfLastChar) the font's glyph count (07EDh), the
+ * word at 1Fh (dfDefaultChar/dfBreakChar) the glyph of the break character (07E9h: the charset range's first character plus
+ * its break offset, looked up in GDI's character-to-glyph table), and the dword at 52h the charset's character range
+ * (03CFh: GDI's per-charset RCDATA tables, the default 0100FF1Fh: first 1Fh, last FFh, default +0, break +1, which is the
+ * ANSI one; GDI.EXE carries tables for charsets 161, 162, 177, 178, 186, 204 and 238 only). Byte 33h bit 2 says the driver
+ * takes glyph indices: GDI sets it when the device's GDIINFO dpCaps1 has C1_GLYPH_INDEX (0100h; Wine 10.0 include/wingdi.h)
+ * (04FEh-0505h), unless GDI.315's flags word has bit 0, which clears that capability for the call (0D04h-0D0Eh). Before
+ * GDI.315 returns (0DF0h, segment 1 3A33h) a font without bit 2 is turned into its character form for the driver: 20h
+ * cleared and the dwords at 1Dh and 52h swapped, so the driver sees dfType 3 and the range 1Fh-FFh; GDI's own engine calls
+ * turn it back for their duration (3A86h). So a driver sees either
+ *   glyph form (bit 2):  dfType 23h, 1Dh glyph count, 1Fh break glyph, 52h the character range, 33h bit 2;
+ *   character form:      dfType 03h, 1Dh first 1Fh, last FFh, default 0, break 1, 52h glyph count, 54h break glyph.
+ * In the glyph form GDI.303/299 (one entry point) and GDI.305/317 take glyph indices, GDI.316 a string of glyph WORDs, and
+ * GDI's text output gives the driver glyph indices with ETO_GLYPH_INDEX (prndrv.c text_out); in the character form they take
+ * character codes, which GDI maps through its table. A font without TrueType glyph tables (no 'maxp') has no glyph count:
+ * it stays in the character form. The other bits of byte 33h (GDI's own realizations and packed-glyph devices) are GDI's
+ * and stay 0. */
 static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const struct tt_native *n, const uint8_t *lf16, uint32_t far,
-                            uint16_t widths[TT_COUNT])
+                            uint16_t widths[TT_COUNT], int glyph_capable, uint16_t info[4])
 {
     uint32_t height = (uint32_t)n->tm.height, ascent = (uint32_t)n->tm.ascent, widest = 0, sum = 0, fixed = 1, first_width = 0;
     for (unsigned c = TT_FIRST; c <= TT_LAST; c++) {
@@ -307,6 +338,12 @@ static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const st
         if (w > widest) widest = w;
         if (c == TT_FIRST) first_width = w; else if (w != first_width) fixed = 0;
     }
+    /* c34: the glyph count and the break glyph; the default character's advance; the form */
+    unsigned break_glyph = 0, glyphs = engine_glyphs(h, n->dc, &break_glyph);
+    struct tt_glyphmetrics dm; w16_zero(&dm, sizeof(dm));
+    uint32_t default_width = a->outline(n->dc, TT_ENGINE_DEFAULT, 1u, &dm, 0, 0, &identity) == 0xffffffffu || dm.inc_x < 0 ? 0 : (uint32_t)dm.inc_x;
+    int glyph_mode = glyph_capable && glyphs;
+    info[0] = (uint16_t)glyph_mode; info[1] = (uint16_t)glyphs; info[2] = (uint16_t)break_glyph; info[3] = (uint16_t)default_width;
     if (!far) return 0;
     uint8_t *head = w16_host_pointer(h, far, TT_ENGINE_INFO, 1);
     if (!head) return 487;
@@ -314,7 +351,7 @@ static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const st
     unsigned name_bytes = 0; while (name_bytes < 31 && face[name_bytes]) name_bytes++;
     w16_zero(head, TT_ENGINE_INFO);
     struct w16_logfont g; w16_copy(&g, lf16, sizeof(g));
-    head[0] = 3;                                                          /* dfType |= 3: an engine font */
+    head[0] = glyph_mode ? 0x23 : 3;                                      /* dfType |= 3: an engine font; c34: 20h, the glyph form */
     header_resolution(h, n, head, 1);
     p16(head + 8, ascent); p16(head + 10, (uint32_t)n->tm.internal_leading); p16(head + 12, (uint32_t)n->tm.external_leading);
     head[14] = n->tm.italic ? 1 : 0; head[15] = g.underline ? 1 : 0; head[16] = g.strikeout ? 1 : 0;
@@ -322,7 +359,8 @@ static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const st
     p16(head + 20, fixed ? first_width : 0); p16(head + 22, height);
     head[24] = (uint8_t)((n->tm.pitch & 0xf0u) | (fixed ? 0u : 1u));
     p16(head + 25, sum / TT_COUNT); p16(head + 27, widest);
-    head[29] = (uint8_t)TT_FIRST; head[30] = (uint8_t)TT_LAST; head[31] = (uint8_t)('?' - TT_FIRST); head[32] = ' ' - TT_FIRST;
+    if (glyph_mode) { p16(head + 29, glyphs); p16(head + 31, break_glyph); p32(head + 0x52, TT_ENGINE_RANGE); head[0x33] = 4; }   /* c34 */
+    else { p32(head + 29, TT_ENGINE_RANGE); p16(head + 0x52, glyphs); p16(head + 0x54, break_glyph); }
     /* c33: dfFace relative (83h), the face then the realized font's own face name; dfDevice, dfBitsPointer, dfBitsOffset 0;
      * from 34h on GDI's private fields (engine_private), not the Windows 3.x dfFlags/dfAspace... of a raster FONTINFO */
     p32(head + 39, TT_ENGINE_FACE);
@@ -341,10 +379,11 @@ static uint32_t realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform,
 {
     struct tt_api a; struct tt_native n; uint32_t bytes = 0, e;
     static uint16_t widths[TT_COUNT];
+    uint16_t info[4] = {0};                                         /* c34: form, glyph count, break glyph, default width */
     *answer = 0;
     if (!lf16 || !api_of(h, &a)) return 0;                        /* no rasterizer: 0, the driver does not realize it */
     if ((e = native_open(h, &a, lf16, 0, &n))) return e == 8 ? 8 : 0;
-    e = engine ? engine_font(h, &a, &n, lf16, 0, widths) : layout(h, &a, &n, lf16, 0, 0, big, &bytes);
+    e = engine ? engine_font(h, &a, &n, lf16, 0, widths, engine == 2, info) : layout(h, &a, &n, lf16, 0, 0, big, &bytes);
     if (e || !font) {
         native_close(&a, &n);
         if (!e) *answer = engine ? TT_ENGINE_INFO : bytes;
@@ -356,12 +395,14 @@ static uint32_t realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform,
         if (fslot < 0 && !h->print_fonts[k].used) fslot = (int)k;
     }
     if (slot < 0 || fslot < 0 || engine_slot(h, (uint16_t)(font >> 16)) >= 0 || (!engine && (font & 0xffffu))) { native_close(&a, &n); return 0; }
-    e = engine ? engine_font(h, &a, &n, lf16, font, widths) : layout(h, &a, &n, lf16, font, 1, big, &bytes);
+    e = engine ? engine_font(h, &a, &n, lf16, font, widths, engine == 2, info) : layout(h, &a, &n, lf16, font, 1, big, &bytes);
     if (e) { native_close(&a, &n); return e == W16PRN_E_UNSUPPORTED || e == 487 ? 0 : e; }
     engine_xform(h, xform, &n, lf16);
     native_close(&a, &n);
     h->tt_fonts[slot].used = 1; h->tt_fonts[slot].selector = (uint16_t)(font >> 16); h->tt_fonts[slot].rotation = 0;
     h->tt_fonts[slot].engine = (uint8_t)(engine != 0); h->tt_fonts[slot].font = font;
+    h->tt_fonts[slot].glyph_mode = (uint8_t)info[0]; h->tt_fonts[slot].glyphs = info[1];     /* c34 */
+    h->tt_fonts[slot].break_glyph = info[2]; h->tt_fonts[slot].default_width = info[3];
     if (engine) w16_copy(h->tt_fonts[slot].widths, widths, sizeof(widths));
     w16_copy(h->tt_fonts[slot].logfont, lf16, sizeof(h->tt_fonts[slot].logfont));
     h->tt_last = (uint8_t)(slot + 1);
@@ -383,16 +424,48 @@ int w16_tt_width(struct w16_host *h, uint16_t selector, unsigned c, uint16_t *wi
 {
     int k = engine_slot(h, selector);
     if (k < 0 || !h->tt_fonts[k].engine) return 0;
-    if (c < TT_FIRST || c > TT_LAST) c = '?';
-    *width = h->tt_fonts[k].widths[c - TT_FIRST]; return 1;
+    /* c34: outside 20h-FFh the default character 1Fh, as GDI.EXE's character range gives it */
+    *width = c < TT_FIRST || c > TT_LAST ? h->tt_fonts[k].default_width : h->tt_fonts[k].widths[c - TT_FIRST]; return 1;
+}
+/* fx-pointprint c34: an engine font in the glyph form (FONTINFO byte 33h bit 2): 1 when it is one. */
+int w16_tt_glyph_mode(struct w16_host *h, uint16_t selector)
+{
+    int k = engine_slot(h, selector);
+    return k >= 0 && h->tt_fonts[k].engine && h->tt_fonts[k].glyph_mode;
+}
+/* fx-pointprint c34: the advance of glyph g of an engine font (a glyph past the font's count is glyph 0, as GDI.303 fills
+ * the widths past it with glyph 0's); 1 with *width (0 on a rasterizer failure), 0 when it is no engine font. */
+int w16_tt_glyph_width(struct w16_host *h, uint16_t selector, unsigned g, uint16_t *width)
+{
+    int k = engine_slot(h, selector);
+    if (k < 0 || !h->tt_fonts[k].engine) return 0;
+    struct tt_api a; struct tt_native n; struct tt_glyphmetrics gm; w16_zero(&gm, sizeof(gm));
+    *width = 0;
+    if (g >= h->tt_fonts[k].glyphs) g = 0;
+    if (!api_of(h, &a) || native_open(h, &a, h->tt_fonts[k].logfont, 0, &n)) return 1;
+    if (a.outline(n.dc, g, 1u | TT_GGO_GLYPH, &gm, 0, 0, &identity) != 0xffffffffu && gm.inc_x > 0) *width = (uint16_t)gm.inc_x;
+    native_close(&a, &n); return 1;
 }
 /* fx-pointprint c32: the glyph of character c of an engine font a driver realized (no glyphs in its FONTINFO), in the
  * raster font's column layout (8-pixel columns of `height` rows, bit 7 leftmost, the ink at its origin below `ascent`, ink
  * outside the cell clipped), for GDI's own text functions (brute.c, dibeng.c). 1 with *columns set (0 on a failure), 0 when
  * the font keeps its glyphs in the FONTINFO. The buffer is the engine's and lasts until the next call. */
 static uint8_t column_buffer[TT_GLYPH_MAX];
+static int columns_of(struct w16_host *h, uint16_t selector, unsigned c, unsigned format, uint16_t width, uint16_t height,
+                      uint16_t ascent, const uint8_t **columns);
 int w16_tt_columns(struct w16_host *h, uint16_t selector, unsigned c, uint16_t width, uint16_t height, uint16_t ascent,
                    const uint8_t **columns)
+{ return columns_of(h, selector, c, 1u, width, height, ascent, columns); }
+/* fx-pointprint c34: the same for glyph g (GetGlyphOutline GGO_GLYPH_INDEX), a glyph past the font's count being glyph 0. */
+int w16_tt_glyph_columns(struct w16_host *h, uint16_t selector, unsigned g, uint16_t width, uint16_t height, uint16_t ascent,
+                         const uint8_t **columns)
+{
+    int k = engine_slot(h, selector);
+    if (k >= 0 && g >= h->tt_fonts[k].glyphs) g = 0;
+    return columns_of(h, selector, g, 1u | TT_GGO_GLYPH, width, height, ascent, columns);
+}
+static int columns_of(struct w16_host *h, uint16_t selector, unsigned c, unsigned format, uint16_t width, uint16_t height,
+                      uint16_t ascent, const uint8_t **columns)
 {
     int k = engine_slot(h, selector);
     if (k < 0 || !h->tt_fonts[k].engine) return 0;
@@ -402,8 +475,8 @@ int w16_tt_columns(struct w16_host *h, uint16_t selector, unsigned c, uint16_t w
     if (size > sizeof(column_buffer) || !api_of(h, &a) || native_open(h, &a, h->tt_fonts[k].logfont, 0, &n)) return 1;
     w16_zero(column_buffer, size ? size : 1u);
     struct tt_glyphmetrics gm; w16_zero(&gm, sizeof(gm));
-    uint32_t need = a.outline(n.dc, c, 1u, &gm, 0, 0, &identity);
-    uint32_t got = need && need <= TT_GLYPH_MAX ? a.outline(n.dc, c, 1u, &gm, sizeof(glyph_buffer), glyph_buffer, &identity) : 0;
+    uint32_t need = a.outline(n.dc, c, format, &gm, 0, 0, &identity);
+    uint32_t got = need && need <= TT_GLYPH_MAX ? a.outline(n.dc, c, format, &gm, sizeof(glyph_buffer), glyph_buffer, &identity) : 0;
     native_close(&a, &n);
     if (need == 0xffffffffu || need > TT_GLYPH_MAX || got == 0xffffffffu) return 1;
     uint32_t pitch = (gm.black_x + 31u) / 32u * 4u;
@@ -486,11 +559,12 @@ struct tt_outline_state {
 static struct tt_outline_state outline_state;
 static int tt_read(struct tt_outline_state *o, uint32_t tag, uint32_t offset, void *out, uint32_t n)
 { return n && o->data(o->dc, tag, offset, out, n) == n; }
-static unsigned glyph_index_of(struct tt_outline_state *o, unsigned ansi)
+/* c34: the character map is loaded once (into o->table) for many lookups: its length (0: none usable) and whether it is a
+ * symbol font's. */
+static uint32_t cmap_load(struct tt_outline_state *o, int *symbol_font)
 {
-    static const uint16_t high[32] = {0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0,
-                                      0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178};
     uint8_t head[4], rec[8];
+    *symbol_font = 0;
     if (!tt_read(o, TT_TAG('c', 'm', 'a', 'p'), 0, head, 4)) return 0;
     unsigned count = b16(head + 2); uint32_t sub = 0, symbol = 0;
     for (unsigned k = 0; k < count && k < 64; k++) {
@@ -501,6 +575,13 @@ static unsigned glyph_index_of(struct tt_outline_state *o, unsigned ansi)
     if (!sub || !tt_read(o, TT_TAG('c', 'm', 'a', 'p'), sub, rec, 4) || b16(rec) != 4) return 0;
     uint32_t length = b16(rec + 2);
     if (length < 16 || length > TT_TABLE_MAX || !tt_read(o, TT_TAG('c', 'm', 'a', 'p'), sub, o->table, length)) return 0;
+    *symbol_font = (int)symbol;
+    return length;
+}
+static unsigned cmap_lookup(const struct tt_outline_state *o, uint32_t length, int symbol, unsigned ansi)
+{
+    static const uint16_t high[32] = {0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0,
+                                      0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178};
     unsigned code = symbol ? 0xf000u + ansi : ansi >= 0x80 && ansi < 0xa0 ? high[ansi - 0x80] : ansi;
     unsigned segments = b16(o->table + 6) / 2u;
     if (!code || 16u + 8u * segments > length) return 0;
@@ -518,6 +599,25 @@ static unsigned glyph_index_of(struct tt_outline_state *o, unsigned ansi)
         return g < o->glyphs ? g : 0;
     }
     return 0;
+}
+static unsigned glyph_index_of(struct tt_outline_state *o, unsigned ansi)
+{
+    int symbol; uint32_t length = cmap_load(o, &symbol);
+    return length ? cmap_lookup(o, length, symbol, ansi) : 0;
+}
+/* c34: the font's glyph count ('maxp' numGlyphs; 0 without TrueType tables) and the glyph of its break character, the space
+ * (GDI.EXE: the charset range's first character 1Fh plus its break offset 1), for the engine FONTINFO. */
+static unsigned engine_glyphs(struct w16_host *h, uint32_t dc, unsigned *break_glyph)
+{
+    struct tt_outline_state *o = &outline_state; uint8_t maxp[6];
+    *break_glyph = 0;
+    o->data = h->ops.resolve ? (tt_font_data)h->ops.resolve(h->cookie, "gdi32.dll", "GetFontData") : 0;
+    if (!o->data) return 0;
+    o->dc = dc;
+    if (!tt_read(o, TT_TAG('m', 'a', 'x', 'p'), 0, maxp, 6)) return 0;
+    o->glyphs = b16(maxp + 4);
+    if (o->glyphs) *break_glyph = glyph_index_of(o, (TT_ENGINE_RANGE & 0xffu) + (TT_ENGINE_RANGE >> 24));
+    return o->glyphs;
 }
 /* Glyph g's points, appended (composites: their components moved and scaled, 2.14 factors, depth bounded). */
 static int glyph_points(struct tt_outline_state *o, unsigned g, int depth, const int32_t m[6])
@@ -653,11 +753,11 @@ static uint32_t native_records(struct tt_outline_state *o, unsigned ppem, uint8_
 #define outline_buffer glyph_buffer                 /* the outline query never uses the glyph buffer: shared */
 /* The outline query for an engine font: the size (bits NULL or size 0) or the records copied; GDI_ERROR on failure. */
 static uint32_t glyph_outline(struct w16_host *h, const struct tt_api *a, const struct tt_native *n, unsigned ch, uint32_t bits,
-                              uint32_t size, uint8_t *metrics)
+                              uint32_t size, uint8_t *metrics, int glyph)
 {
     struct tt_outline_state *o = &outline_state;
     o->data = h->ops.resolve ? (tt_font_data)h->ops.resolve(h->cookie, "gdi32.dll", "GetFontData") : 0;
-    if (!o->data || ch > 255) return 0xffffffffu;
+    if (!o->data || (!glyph && ch > 255)) return 0xffffffffu;
     o->dc = n->dc; o->points = o->contours = 0;
     uint8_t head[54], maxp[6];
     if (!tt_read(o, TT_TAG('h', 'e', 'a', 'd'), 0, head, 54) || !tt_read(o, TT_TAG('m', 'a', 'x', 'p'), 0, maxp, 6)) return 0xffffffffu;
@@ -665,7 +765,7 @@ static uint32_t glyph_outline(struct w16_host *h, const struct tt_api *a, const 
     int32_t ppem = n->tm.height - n->tm.internal_leading;
     if (o->upem < 16 || o->upem > 16384 || ppem <= 0) return 0xffffffffu;
     static const int32_t unit[6] = {0x4000, 0, 0, 0x4000, 0, 0};
-    unsigned g = glyph_index_of(o, ch);
+    unsigned g = glyph ? (ch < o->glyphs ? ch : 0u) : glyph_index_of(o, ch);   /* c34: the glyph form names glyphs */
     if (!glyph_points(o, g, 0, unit)) return 0xffffffffu;
     uint32_t need = native_records(o, (unsigned)ppem, outline_buffer, sizeof(outline_buffer));
     if (need == 0xffffffffu) return need;
@@ -679,7 +779,8 @@ static uint32_t glyph_outline(struct w16_host *h, const struct tt_api *a, const 
         }
         /* the advance GDI gives for the character (EngineGetCharWidth's, the same rasterizer: hinted) */
         struct tt_glyphmetrics gm; w16_zero(&gm, sizeof(gm));
-        uint32_t advance = a->outline(n->dc, ch, 1u, &gm, 0, 0, &identity) == 0xffffffffu ? 0 : (uint32_t)(int32_t)gm.inc_x << 16;
+        uint32_t advance = a->outline(n->dc, glyph ? g : ch, glyph ? 1u | TT_GGO_GLYPH : 1u, &gm, 0, 0, &identity) == 0xffffffffu ? 0 :
+                           (uint32_t)(int32_t)gm.inc_x << 16;
         p32(metrics, (to_fixed(r - l, (unsigned)ppem, o->upem) + 0xffffu) >> 16); p32(metrics + 4, (to_fixed(t - b, (unsigned)ppem, o->upem) + 0xffffu) >> 16);
         p32(metrics + 8, 0); p32(metrics + 12, 0);
         p32(metrics + 16, advance); p32(metrics + 20, 0);
@@ -705,14 +806,17 @@ static uint32_t glyph_bmp(struct w16_host *h, uint32_t font, uint16_t ch, uint16
         uint8_t *m = metrics ? w16_host_pointer(h, metrics, 24, 1) : 0;
         if (metrics && !m) return 0xffffffffu;
         if (native_open(h, &a, h->tt_fonts[k].logfont, 0, &n)) return 0xffffffffu;
-        uint32_t answer = glyph_outline(h, &a, &n, ch, bits, size, m);
+        uint32_t answer = glyph_outline(h, &a, &n, ch, bits, size, m, h->tt_fonts[k].glyph_mode);
         native_close(&a, &n);
         return answer > 0xffffu && !wide && answer != 0xffffffffu ? 0xffffffffu : answer;
     }
     if (!(query & 5u) || (query & ~5u)) return 0;
     if (native_open(h, &a, h->tt_fonts[k].logfont, h->tt_fonts[k].rotation, &n)) return 0;
     struct tt_glyphmetrics gm; w16_zero(&gm, sizeof(gm));
-    uint32_t need = a.outline(n.dc, ch, 1u, &gm, 0, 0, &identity), answer = 0;
+    /* c34: the glyph form names a glyph (GDI.317 at segment 13 0084h: no table lookup when byte 33h bit 2 is set) */
+    unsigned format = h->tt_fonts[k].glyph_mode ? 1u | TT_GGO_GLYPH : 1u, code = ch;
+    if (h->tt_fonts[k].glyph_mode && code >= h->tt_fonts[k].glyphs) code = 0;
+    uint32_t need = a.outline(n.dc, code, format, &gm, 0, 0, &identity), answer = 0;
     if (need != 0xffffffffu && need <= TT_GLYPH_MAX) {
         answer = need ? need : 1u;
         if (query & 4u) {
@@ -726,7 +830,7 @@ static uint32_t glyph_bmp(struct w16_host *h, uint32_t font, uint16_t ch, uint16
         if (answer && (query & 1u)) {
             if (size < need || !bits) answer = 0;
             else if (need) {
-                uint32_t got = a.outline(n.dc, ch, 1u, &gm, sizeof(glyph_buffer), glyph_buffer, &identity);
+                uint32_t got = a.outline(n.dc, code, format, &gm, sizeof(glyph_buffer), glyph_buffer, &identity);
                 if (got == 0xffffffffu || got > need) answer = 0;
                 else for (uint32_t done = 0; done < got && answer;) {
                     /* lpBits may cross 64 KiB tiles (DDAG): copy up to each tile's end. */
@@ -757,8 +861,33 @@ static int advance(struct w16_host *h, uint32_t font, unsigned c, uint16_t *widt
     if (!e) return 0;
     *width = g16(e); return 1;
 }
+/* fx-pointprint c34: the advances of glyphs first..last of an engine font in the glyph form (GDI.303/299 at segment 5 106Eh-
+ * 1103h: the glyphs below the font's count, then glyph 0's advance for the rest), 1, or 0 on error. */
+static uint32_t glyph_widths(struct w16_host *h, int k, const uint8_t *glyphs, unsigned first, unsigned count, uint8_t *out)
+{
+    struct tt_api a; struct tt_native n;
+    if (!api_of(h, &a) || native_open(h, &a, h->tt_fonts[k].logfont, 0, &n)) return 0;
+    uint32_t ok = 1; int32_t zero = -1;
+    for (unsigned i = 0; i < count && ok; i++) {
+        unsigned g = glyphs ? g16(glyphs + 2 * i) : first + i;
+        struct tt_glyphmetrics gm; w16_zero(&gm, sizeof(gm));
+        if (g >= h->tt_fonts[k].glyphs) {
+            if (zero < 0) zero = a.outline(n.dc, 0, 1u | TT_GGO_GLYPH, &gm, 0, 0, &identity) == 0xffffffffu ? -2 : gm.inc_x > 0 ? gm.inc_x : 0;
+            if (zero == -2) ok = 0; else p16(out + 2 * i, (uint32_t)zero);
+            continue;
+        }
+        if (a.outline(n.dc, g, 1u | TT_GGO_GLYPH, &gm, 0, 0, &identity) == 0xffffffffu) ok = 0;
+        else p16(out + 2 * i, gm.inc_x > 0 ? (uint32_t)gm.inc_x : 0);
+    }
+    native_close(&a, &n); return ok;
+}
 static uint32_t char_width(struct w16_host *h, uint32_t font, uint16_t first, uint16_t last, uint32_t out)
 {
+    int k = engine_slot(h, (uint16_t)(font >> 16));
+    if (k >= 0 && h->tt_fonts[k].engine && h->tt_fonts[k].glyph_mode) {         /* c34: glyph indices */
+        uint8_t *w = last >= first && out ? w16_host_pointer(h, out, (uint32_t)(last - first + 1u) * 2u, 1) : 0;
+        return w ? glyph_widths(h, k, 0, first, (unsigned)(last - first + 1u), w) : 0;
+    }
     if (last < first || last > 255 || !out) return 0;
     uint8_t *widths = w16_host_pointer(h, out, (uint32_t)(last - first + 1u) * 2u, 1);
     if (!widths) return 0;
@@ -774,6 +903,14 @@ static uint32_t char_width(struct w16_host *h, uint32_t font, uint16_t first, ui
 static uint32_t char_width_str(struct w16_host *h, uint32_t font, uint32_t string, uint16_t count, uint32_t out)
 {
     if (!count) return 1;
+    int k = engine_slot(h, (uint16_t)(font >> 16));
+    if (k >= 0 && h->tt_fonts[k].engine && h->tt_fonts[k].glyph_mode) {
+        /* c34: the glyph form's string is glyph WORDs (GDI.316 at segment 5 1182h-11CFh reads WORDs; only the character form
+         * is mapped through GDI's table first) */
+        const uint8_t *g = (uint32_t)count * 2u <= 0xffffu ? w16_host_pointer(h, string, (uint32_t)count * 2u, 0) : 0;
+        uint8_t *w = out ? w16_host_pointer(h, out, (uint32_t)count * 2u, 1) : 0;
+        return g && w ? glyph_widths(h, k, g, 0, count, w) : 0;
+    }
     const uint8_t *s = w16_host_pointer(h, string, count, 0);
     uint8_t *widths = out ? w16_host_pointer(h, out, (uint32_t)count * 2u, 1) : 0;
     if (!s || !widths) return 0;
@@ -822,7 +959,7 @@ static uint32_t font_data(struct w16_host *h, uint16_t hdc, uint32_t table, uint
  * nor a height is refused (0); a height of 0 becomes 12 points at the DC's vertical resolution, MulDiv(12,
  * dpLogPixelsY, 72), written back into the caller's LOGFONT, as GDI.EXE writes it (PSCRIPT.DRV reads that height back to
  * scale the Type 1 font it downloads). The device is the printer this host serves; none known: 96 dpi, the display's. */
-static uint32_t engine_realize(struct w16_host *h, uint32_t lf, uint32_t xform, uint32_t font, uint32_t *value)
+static uint32_t engine_realize(struct w16_host *h, uint32_t lf, uint32_t xform, uint32_t font, uint16_t flags, uint32_t *value)
 {
     const uint8_t *l = lf ? w16_host_pointer(h, lf, 50, 0) : 0;
     if (!l) return 0;
@@ -834,7 +971,28 @@ static uint32_t engine_realize(struct w16_host *h, uint32_t lf, uint32_t xform, 
     }
     uint8_t copy[50]; w16_copy(copy, w16_host_pointer(h, lf, 50, 0), sizeof(copy));
     if (!g16(copy)) return 0;                                    /* a read-only LOGFONT cannot take the default */
-    return realize(h, copy, xform, font, 1, 1, value);
+    /* c34: the glyph form when the device takes glyph indices and the caller did not clear that for the call (GDI.315's
+     * flags bit 0; GDI.302 passes 0) */
+    int glyphs = (device_caps1(h) & W16PRN_C1_GLYPH_INDEX) && !(flags & 1u);
+    return realize(h, copy, xform, font, 1, glyphs ? 2 : 1, value);
+}
+/* fx-pointprint c34: GDI's text output to a driver whose font is in the glyph form (Windows 98 SE GDI.EXE segment 5 1C0Dh-1CB4h:
+ * on a C1_GLYPH_INDEX device, for an engine font (the realized font's flag 40h, segment 1 35B1h) with dfType 20h and byte 33h
+ * bit 2, the string goes through the TrueType engine's character-to-glyph table and the driver receives glyph indices with
+ * ETO_GLYPH_INDEX, 10h): the glyph WORDs (little endian) of n character codes of the logical font lf16, through the font
+ * file's character map as the outline query reads it (GDI.EXE: its charset table; ANSI codes through Windows-1252, a symbol
+ * font at U+F000 + the code); a code the map lacks is glyph 0. 0, or an error. */
+uint32_t w16_tt_text_glyphs(struct w16_host *h, const uint8_t lf16[50], const uint8_t *chars, unsigned n, uint8_t *words)
+{
+    struct tt_api a; struct tt_native n16; uint32_t e;
+    if (!api_of(h, &a)) return W16PRN_E_UNSUPPORTED;
+    if ((e = native_open(h, &a, lf16, 0, &n16))) return e;
+    unsigned break_glyph; int symbol = 0;
+    struct tt_outline_state *o = &outline_state;
+    uint32_t length = engine_glyphs(h, n16.dc, &break_glyph) ? cmap_load(o, &symbol) : 0;
+    for (unsigned k = 0; k < n; k++) p16(words + 2 * k, length ? cmap_lookup(o, length, symbol, chars[k]) : 0);
+    native_close(&a, &n16);
+    return length ? 0 : W16PRN_E_UNSUPPORTED;
 }
 uint32_t w16_tt_engine(struct w16_host *h, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value)
 {
@@ -846,11 +1004,13 @@ uint32_t w16_tt_engine(struct w16_host *h, unsigned task, unsigned ordinal, cons
      * whenever that succeeds (Windows 98 SE GDI.EXE 302 at 0E0Ah). */
     case 302: {
         if (bytes != 12) return 87;
-        uint32_t e = engine_realize(h, g32(raw + 8), g32(raw + 4), g32(raw), value);
+        uint32_t e = engine_realize(h, g32(raw + 8), g32(raw + 4), g32(raw), 0, value);
         if (!e && *value) *value = TT_ENGINE_INFO;
         return e;
     }
-    case 303: if (bytes != 12) return 87; *value = char_width(h, g32(raw + 8), g16(raw + 6), g16(raw + 4), g32(raw)); return 0;
+    /* c34: GDI.299 EngineGetCharWidthEx is GDI.303's entry point (Windows 98 SE GDI.EXE exports both at segment 5 102Eh);
+     * Windows 98 SE's PSCRIPT.DRV calls 299 for a font in the glyph form (segment 6 03BBh-03CFh), 303 otherwise. */
+    case 299: case 303: if (bytes != 12) return 87; *value = char_width(h, g32(raw + 8), g16(raw + 6), g16(raw + 4), g32(raw)); return 0;
     case 304: {
         if (bytes != 6) return 87;
         int k = engine_slot(h, (uint16_t)(g32(raw + 2) >> 16));
@@ -864,7 +1024,7 @@ uint32_t w16_tt_engine(struct w16_host *h, unsigned task, unsigned ordinal, cons
      * the leading WORD as the hDC and the trailing WORD as flags (bit 0 clears a font-mapping flag of that DC for the call);
      * the host has one printer DC and its own mapper, so neither changes the realization here (engine_realize above). The
      * size answer is 0D3h; a realization answers 1 (GDI.EXE: bit 0 always, bits 1 and 7 from its private font data). */
-    case 315: if (bytes != 16) return 87; return engine_realize(h, g32(raw + 10), g32(raw + 6), g32(raw + 2), value);
+    case 315: if (bytes != 16) return 87; return engine_realize(h, g32(raw + 10), g32(raw + 6), g32(raw + 2), g16(raw), value);
     /* fx-pointprint c31 (decision 1 of c30): the Windows 9x form, 22 bytes with a leading WORD (Wine 10.0 gdi.exe16.spec
      * "word ptr word word ptr long ptr"). Every call site of Windows 98 SE's UNIDRV.DLL (3) and PSCRIPT.DRV (4) pushes 22
      * bytes; the DDK 3.1 six-argument form (20) is not what the original drivers call. The leading WORD (a word the drivers

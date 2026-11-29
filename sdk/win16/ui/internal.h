@@ -26,7 +26,10 @@ enum w16ui_control {
     W16UI_SCROLLBAR, W16UI_COMBOLBOX,
     W16UI_CONTROLS
 };
-enum w16ui_procedure_kind { W16UI_PROC_WINDOW, W16UI_PROC_DIALOG, W16UI_PROC_TIMER, W16UI_PROC_WORDBREAK, W16UI_PROC_ABORT };
+/* fx-pointprint c34: W16UI_PROC_HELP, a Win16 MSGBOXCALLBACK (void CALLBACK MsgBoxCallback(LPHELPINFO), FAR PASCAL)
+ * entered from USER32's message box with a native HELPINFO (procedures.c w16ui_help16). */
+enum w16ui_procedure_kind { W16UI_PROC_WINDOW, W16UI_PROC_DIALOG, W16UI_PROC_TIMER, W16UI_PROC_WORDBREAK, W16UI_PROC_ABORT,
+                            W16UI_PROC_HELP };
 /* win16fix: W16UI_DEPTH bounds nested 32->16 callback levels (window, dialog,
  * timer and word-break procedures entered from native USER), the contract's
  * 32 levels per task (win16-subsystem-contract.md "Bounds"), counted in
@@ -294,6 +297,7 @@ int w16ui_version_ansi(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_ne_resource(const uint8_t *,uint32_t,unsigned,unsigned,const uint8_t **,uint32_t *);
 int w16ui_dialog_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_module_image32(struct w16ui *,uint16_t module,uint32_t name,unsigned type,uintptr_t *native);   /* c33: images.c */
+int w16ui_help16(struct w16ui *,uint32_t proc,uint16_t instance,const HELPINFO *);   /* c34: procedures.c */
 int w16ui_menu_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_template_handle(struct w16ui *,struct w16ui_scope *,uint16_t,uint32_t,int,uintptr_t *);
 int w16ui_get_message(struct w16ui *, uint32_t, uint16_t, uint16_t, uint16_t, unsigned, int, void (*)(void *), int *);

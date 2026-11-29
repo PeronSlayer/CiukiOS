@@ -61,6 +61,8 @@ static uint32_t W32API fake_outline(uint32_t dc, unsigned c, unsigned format, st
                                     const struct w16_tt_mat2 *mat)
 {
     (void)dc; (void)mat;
+    /* c34: GGO_GLYPH_INDEX (81h): the stand-in's glyph g is its character g + 29 (the space is glyph 3, as in Liberation Sans) */
+    if (format == 0x81u) { c = c <= 255u - 29u ? c + 29u : 32u + c % 224u; format = 1; }
     if (format != 1 || c > 255) return 0xffffffffu;
     int32_t ascent = fake_height() * 3 / 4;
     memset(gm, 0, sizeof(*gm)); gm->inc_x = (int16_t)(6 + (c & 1));
@@ -80,6 +82,11 @@ static void *W32API fake_find_window_ex(void *parent, void *after, const char *c
 {
     (void)parent; (void)after; printf("USER32 FindWindowExA(%s, %s) -> 0\n", (uintptr_t)cls > 0xffff ? cls : "#atom", title ? title : "NULL"); return NULL;
 }
+/* c34: UNIDRV.DLL reads a glyph-form TrueType font's file on a screen DC (GetDC(NULL), CreateFontIndirect, SelectObject,
+ * GetFontData; segment 16 1550h): the stand-in's screen DC, counted (each GetDC must be released). */
+static int fake_screen_dcs;
+static void *W32API fake_get_dc(void *w) { printf("USER32 GetDC(%p)\n", w); fake_screen_dcs++; return (void *)(uintptr_t)0x1000; }
+static int W32API fake_release_dc(void *w, void *dc) { (void)w; printf("USER32 ReleaseDC(%p)\n", dc); fake_screen_dcs--; return 1; }
 /* The kernel32 global atoms (USER/KERNEL atom functions of the drivers reach them): a small table, case-insensitive. */
 static char atoms[64][256];
 static int atom_same(const char *a, const char *b) { for (; *a && *b; a++, b++) if ((*a | 32) != (*b | 32)) return 0; return *a == *b; }
@@ -266,6 +273,8 @@ static uintptr_t resolve(void *p, const char *m, const char *n)
         printf("RESOLVE %s!%s\n", m, n);
         if (!strcmp(n, "FindWindowExA")) return (uintptr_t)fake_find_window_ex;
         if (!strcmp(n, "PostQuitMessage")) return (uintptr_t)fake_post_quit;   /* c32: a driver's C runtime ends a fatal error so */
+        if (!strcmp(n, "GetDC")) return (uintptr_t)fake_get_dc;                   /* c34: UNIDRV's TrueType download */
+        if (!strcmp(n, "ReleaseDC")) return (uintptr_t)fake_release_dc;
         return 0;
     }
     if (original_dir) printf("RESOLVE %s!%s\n", m, n);
@@ -1126,7 +1135,8 @@ static void band_tests(const uint8_t *driver, uint32_t driver_bytes, const uint8
                                " fd 12 000100000001 hd 4 deadbeef sz 4 no -1 cs 1 7 6\n";   /* c31: GetFontData, EngineGetCharWidthStr */
         /* c33: the DWORD at 34h of an engine FONTINFO is GDI's private underline pair (Windows 98 SE GDI.EXE), not a raster
          * font's dfFlags: offset 9 (the ascent; the authored font file has no 'post') and thickness 1 */
-        const char *w6 = "W 6 type -32765 asc 9 pix 13 first 32 last 255 flags 65545\n";
+        /* c34: the character form's range is GDI.EXE's, 1Fh-FFh (was 20h-FFh) */
+        const char *w6 = "W 6 type -32765 asc 9 pix 13 first 31 last 255 flags 65545\n";
         if (!strstr(f->spool, expected) || !strstr(f->spool, w6)) printf("%s\n", f->spool);
         assert(strstr(f->spool, expected) && strstr(f->spool, w6));
         assert(fake_glyph_at(0, 10, 60, 'A', 13) && fake_glyph_at(0, 17, 60, 'B', 13));
@@ -1185,6 +1195,7 @@ static int original_driver(const char *dir, const char *driver, const char *devi
         printf("ORIGINAL hDC %u\n", p->dc);
         printf("ORIGINAL technology %u resolution %ux%u pdevice %u\n", w16prn_gdiinfo(p, W16PRN_GI_TECHNOLOGY),
                w16prn_gdiinfo(p, W16PRN_GI_HORZRES), w16prn_gdiinfo(p, W16PRN_GI_VERTRES), w16prn_gdiinfo(p, W16PRN_GI_DEVICESIZE));
+        printf("ORIGINAL dpCaps1 %#x\n", w16prn_gdiinfo(p, W16PRN_GI_CAPS1));   /* c34: C1_GLYPH_INDEX 0100h */
         char technology[64]; uint32_t te = w16prn_technology(p, technology, sizeof(technology));
         printf("ORIGINAL GETTECHNOLOGY %#x \"%s\" postscript %d\n", te, te ? "" : technology, w16prn_is_postscript(p));
         /* the production path: the two-page enhanced metafile of the authored tests, played to the driver */
@@ -1204,7 +1215,7 @@ static int original_driver(const char *dir, const char *driver, const char *devi
                got >= 32 ? (const char *)dm : "", got >= 34 ? dm[32] | dm[33] << 8 : 0, got >= 38 ? dm[36] | dm[37] << 8 : 0, got >= 40 ? dm[38] | dm[39] << 8 : 0);
         const char *dump = getenv("CIUKI_W16_SPOOL");
         if (dump && f->spooled) { FILE *out = fopen(dump, "wb"); if (out) { fwrite(f->spool, 1, f->spooled, out); fclose(out); } }
-        printf("ORIGINAL GetFontData calls %u\n", font_data_calls);
+        printf("ORIGINAL GetFontData calls %u screen DCs left %d\n", font_data_calls, fake_screen_dcs);
         printf("ORIGINAL close %#x\n", w16prn_close(p));
         result = job_error || !f->committed ? 3 : 0;
     }
@@ -1943,6 +1954,96 @@ static void stock_unit(void)
     struct w16prn_font f; assert(!w16prn_stock_font(15, &f) && !w16prn_stock_font(9, &f) && !w16prn_stock_font(18, &f));
     printf("PASS c33 stock fonts: Windows 98 SE's LOGFONTs (Terminal, Courier, MS Sans Serif, System, Courier New, Fixedsys, the GUI font)\n");
 }
+/* fx-pointprint c34: Windows 98's glyph-index engine fonts (ttengine.c engine_font). A printer whose GDIINFO dpCaps1 has
+ * C1_GLYPH_INDEX gets the glyph form (dfType 23h, the glyph count at 1Dh, the break glyph at 1Fh, the character range at 52h,
+ * byte 33h bit 2) unless GDI.315's flags word has bit 0 (the character form, count and break glyph at 52h/54h); GDI.299 and
+ * GDI.303 take glyph indices (glyph 0's advance past the count), GDI.316 glyph WORDs, GDI.317 a glyph (bitmap and outline);
+ * GDI's text conversion gives the font file's glyphs. Printed for test_prndrv.py's reading of the same file:
+ *   GLYPHFORM glyphs <n> break <g>, GOUTLINE <glyph> ..., TEXTGLYPHS <H> <e acute> <space> <0x80>. */
+static void glyph_form_unit(struct w16_host *h, unsigned task, uint8_t *mem, uint32_t LF, uint32_t XF, uint32_t M, uint32_t BITS)
+{
+    struct w16prn *gp = calloc(1, sizeof(*gp)); assert(gp);
+    gp->gdiinfo[W16PRN_GI_CAPS1 + 1] = 0x01;                                          /* C1_GLYPH_INDEX 0100h */
+    h->print_dcs[0].used = 1; h->print_dcs[0].dc = 0x2a6; h->print_dcs[0].printer = gp; h->print_dcs[0].cancel = 0;
+    /* each engine font in its own block (GDI keys them by selector) */
+    uint16_t blocks[3]; uint8_t *bm[3]; uint32_t bf[3];
+    for (unsigned k = 0; k < 3; k++) {
+        assert(!w16_global_alloc(&h->globals, 0, 0x100, h->tasks[task].handle, &blocks[k]));
+        bm[k] = w16_global_pointer(&h->globals, blocks[k], 0); assert(bm[k]); memset(bm[k], 0xee, 0x100);
+        bf[k] = (uint32_t)W16_GLOBAL_SELECTOR_OF(blocks[k]) << 16;
+    }
+    const uint32_t GFONT = bf[0], CFONT = bf[1], OUT = LF | 0x700, STR = LF | 0x780;
+    uint8_t raw[22];
+    realize_args(raw, 0x2a6, LF, XF, GFONT, 0); assert(engine_call(h, task, 315, raw, 16) == 1);
+    const uint8_t *gi = bm[0], *ci = bm[1];
+    unsigned glyphs = gi[0x1d] | gi[0x1e] << 8, brk = gi[0x1f] | gi[0x20] << 8;
+    assert(gi[0] == 0x23 && gi[0x33] == 4 && !memcmp(gi + 0x52, "\x1f\xff\0\x01", 4) && glyphs > 255 && brk && brk < glyphs);
+    printf("GLYPHFORM glyphs %u break %u\n", glyphs, brk);
+    /* GDI.315's flags bit 0: the character form */
+    realize_args(raw, 0x2a6, LF, XF, CFONT, 1); assert(engine_call(h, task, 315, raw, 16) == 1);
+    assert(ci[0] == 3 && ci[0x33] == 0 && !memcmp(ci + 0x1d, "\x1f\xff\0\x01", 4));
+    assert((unsigned)(ci[0x52] | ci[0x53] << 8) == glyphs && (unsigned)(ci[0x54] | ci[0x55] << 8) == brk);
+    /* GDI.302 (flags 0) on the same printer: the glyph form */
+    uint8_t r302[12]; memcpy(r302, &bf[2], 4); memcpy(r302 + 4, &XF, 4); memcpy(r302 + 8, &LF, 4);
+    assert(engine_call(h, task, 302, r302, 12) == 0xd3 && bm[2][0] == 0x23 && bm[2][0x33] == 4);
+    /* GDI.299 / GDI.303: glyph indices; past the count glyph 0's advance (the stand-in: glyph g is character g + 29) */
+    for (unsigned ordinal = 299; ordinal <= 303; ordinal += 4) {
+        uint8_t cw[12]; memcpy(cw, &OUT, 4); memcpy(cw + 8, &GFONT, 4);
+        cw[6] = 3; cw[7] = 0; cw[4] = 4; cw[5] = 0;                                    /* first 3 (the space), last 4 */
+        memset(mem + 0x700, 0xee, 8);
+        assert(engine_call(h, task, ordinal, cw, 12) == 1 && mem[0x700] == 6 && mem[0x702] == 7 && mem[0x704] == 0xee);
+        unsigned first = glyphs - 1, last = glyphs + 1, c = 32u + first % 224u;
+        cw[6] = (uint8_t)first; cw[7] = (uint8_t)(first >> 8); cw[4] = (uint8_t)last; cw[5] = (uint8_t)(last >> 8);
+        assert(engine_call(h, task, ordinal, cw, 12) == 1);
+        assert(mem[0x700] == 6 + (c & 1) && mem[0x702] == 7 && mem[0x704] == 7);     /* glyph 0 = character 29: 7 */
+    }
+    /* the character form keeps character codes */
+    { uint8_t cw[12]; memcpy(cw, &OUT, 4); memcpy(cw + 8, &CFONT, 4); cw[6] = 'A'; cw[7] = 0; cw[4] = 'B'; cw[5] = 0;
+      assert(engine_call(h, task, 303, cw, 12) == 1 && mem[0x700] == 7 && mem[0x702] == 6); }
+    /* GDI.316: glyph WORDs */
+    { static const uint8_t words[6] = {3, 0, 4, 0, 'H' - 29, 0}; memcpy(mem + 0x780, words, 6);
+      uint8_t cs[14]; memcpy(cs, &OUT, 4); cs[4] = 3; cs[5] = 0; memcpy(cs + 6, &STR, 4); memcpy(cs + 10, &GFONT, 4);
+      assert(engine_call(h, task, 316, cs, 14) == 1 && mem[0x700] == 6 && mem[0x702] == 7 && mem[0x704] == 6); }
+    /* GDI.317: a glyph's bitmap metrics (glyph 'H' - 29 is the stand-in's 'H': advance 6) and outline (by glyph index) */
+    glyph_args(raw, GFONT, 'H' - 29, 4, 0, 0, M); assert(engine_call(h, task, 317, raw, 22) != 0);
+    { uint32_t m[6]; memcpy(m, mem + (M & 0xffffu), 24); assert(m[4] == 6u << 16 && m[0] == 4); }
+    static const unsigned outline_glyphs[] = {43, 300, 0};
+    for (unsigned k = 0; k < 3; k++) {
+        unsigned g = k == 2 ? brk : outline_glyphs[k];
+        glyph_args(raw, GFONT, (uint16_t)g, 2, 0, 0, M);
+        uint32_t need = engine_call(h, task, 317, raw, 22);
+        assert(need != 0xffffffffu && need < 0x8000);
+        glyph_args(raw, GFONT, (uint16_t)g, 2, BITS, need, M); assert(engine_call(h, task, 317, raw, 22) == need);
+        printf("GOUTLINE %u %u", g, need);
+        const uint8_t *o = mem + (BITS & 0xffffu);
+        for (uint32_t at = 0; at < need;) {
+            uint32_t cb, x, y; memcpy(&cb, o + at, 4); memcpy(&x, o + at + 8, 4); memcpy(&y, o + at + 12, 4);
+            assert(cb >= 16 && at + cb <= need);
+            printf(" P %x %x", x, y);
+            for (uint32_t c = at + 16; c < at + cb;) {
+                uint16_t kind = (uint16_t)(o[c] | o[c + 1] << 8), count = (uint16_t)(o[c + 2] | o[c + 3] << 8);
+                assert((kind == 1 || kind == 2) && count && c + 4 + 8u * count <= at + cb);
+                printf(" %c %u", kind == 1 ? 'L' : 'Q', count);
+                for (unsigned j = 0; j < count; j++) { memcpy(&x, o + c + 4 + 8 * j, 4); memcpy(&y, o + c + 8 + 8 * j, 4); printf(" %x %x", x, y); }
+                c += 4 + 8u * count;
+            }
+            at += cb;
+        }
+        printf("\n");
+    }
+    /* GDI's text conversion for a glyph-form driver: the font file's glyphs of the ANSI codes (Windows-1252) */
+    { static const uint8_t text[4] = {'H', 0xe9, ' ', 0x80}; uint8_t words[8];
+      assert(!w16_tt_text_glyphs(h, mem, text, 4, words));
+      printf("TEXTGLYPHS %u %u %u %u\n", words[0] | words[1] << 8, words[2] | words[3] << 8, words[4] | words[5] << 8, words[6] | words[7] << 8);
+      assert((unsigned)(words[4] | words[5] << 8) == brk); }
+    for (unsigned k = 0; k < 3; k++) {
+        uint8_t d301[4]; memcpy(d301, &bf[k], 4); assert(engine_call(h, task, 301, d301, 4) == 1);
+        assert(!w16_global_free(&h->globals, blocks[k]));
+    }
+    h->print_dcs[0].used = 0; h->print_dcs[0].printer = 0; free(gp);
+    printf("PASS c34 glyph-index engine fonts: the glyph form on a C1_GLYPH_INDEX printer (dfType 23h, count, break glyph, range, "
+           "33h bit 2), the character form with GDI.315 flags bit 0, GDI.299/303/316/317 by glyph index, GDI's text conversion\n");
+}
 static void engine_unit(const char *ttf_path)
 {
     struct fixture *f = calloc(1, sizeof(*f)); assert(f);
@@ -1965,7 +2066,10 @@ static void engine_unit(const char *ttf_path)
     realize_args(raw, 0x237, LF, XF, FONT, 1); assert(engine_call(h, task, 315, raw, 16) == 1);
     const uint8_t *fi = mem + 0x100;
     /* c33: dfFace is the relative offset 83h (GDI.EXE), the face then the realized face's name; GDI's private fields */
-    assert(fi[0] == 3 && (fi[22] | fi[23] << 8) == 800 && fi[29] == 32 && fi[30] == 255 && !memcmp(fi + 0x83, "Arial", 6));
+    /* c34: no printer, no C1_GLYPH_INDEX: the character form, GDI.EXE's range 1Fh-FFh (default +0, break +1); the authored font
+     * file has no 'maxp': no glyph count at 52h */
+    assert(fi[0] == 3 && (fi[22] | fi[23] << 8) == 800 && fi[29] == 0x1f && fi[30] == 0xff && fi[31] == 0 && fi[32] == 1);
+    assert(!memcmp(fi + 0x83, "Arial", 6) && fi[0x33] == 0 && !memcmp(fi + 0x52, "\0\0\0\0", 4));
     assert(!memcmp(fi + 39, "\x83\0\0\0", 4) && !memcmp(fi + 0x89, "Arial", 6));
     assert((fi[0x4c] | fi[0x4d] << 8) == 0x100 && (fi[0x4e] | fi[0x4f] << 8) == 800 && (fi[0x3e] | fi[0x3f] << 8) == 0);   /* no 'head' */
     assert(!memcmp(fi + 43, "\0\0\0\0\0\0\0\0", 8) && fi[210] == 0 && fi[211] == 0xee);   /* no bits; 211 bytes written */
@@ -2017,6 +2121,7 @@ static void engine_unit(const char *ttf_path)
         }
         /* the bitmap queries are unchanged; another query, or an outline past the buffer, is refused */
         glyph_args(raw, FONT, 'H', 8, BITS, 0x8000, M); assert(engine_call(h, task, 317, raw, 22) == 0);
+        glyph_form_unit(h, task, mem, LF, XF, M, BITS);
         free(ttf); ttf = 0; ttf_size = 0;
         printf("PASS c32 FD_QUERY_OUTLINE: GGO_NATIVE records of the font file's glyphs (simple, composite, the space), the size, a short buffer refused\n");
     }

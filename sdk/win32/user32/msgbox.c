@@ -200,8 +200,12 @@ static intptr_t W32API box_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
       SetForegroundWindow(dlg);
     return 0;
   }
-  if (m == WM_HELP && b && (b->type & MB_HELP) && lp) {
-    /* F1 in a message box with a Help button behaves like the button. */
+  if (m == WM_HELP && b && lp) {
+    /* fx-pointprint c34: F1 in any message box (with or without MB_HELP) is a help event of the box, as Windows does:
+     * Wine 10.0 dlls/user32/msgbox.c MSGBOX_DlgProc handles WM_HELP for every box (the HELPINFO with the box's
+     * context id to lpfnMsgBoxCallback, else WM_HELP to the owner); Microsoft, MessageBox: "MB_HELP: Adds a Help
+     * button to the message box. When the user clicks the Help button or presses F1, the system sends a WM_HELP
+     * message to the owner" (F1 is the help key of every window, DefWindowProc; MB_HELP only adds the button). */
     box_help(dlg, b, (const HELPINFO *)lp);
     return 1;
   }
