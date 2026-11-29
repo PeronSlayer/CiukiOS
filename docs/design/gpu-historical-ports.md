@@ -3769,3 +3769,20 @@ for what neither shows).
   interface changed.
 - **Depth formats**: both ICDs invert a 24-bit Z (1 - z) and the XP ICD clears a 32-bit Z to z x 0xffffffff; CiukiOS
   keeps its Mesa visual's 24-bit encoding pending a lead decision (report).
+
+## Round 17e: 24-bit Z encodings, XP texture unit, XP 2D range and strips (fx-tridentxp round 5, 2026-11-29)
+
+Lead decisions of round 5 (directive `fx-tridentxp`, "Round 5"); evidence in `docs/design/trident-blade-3d-commands.md`
+"Round 5 admissions"; upstream edits in `third_party/mesa-6.5.3-historical/PATCHES.md` "Round 17e".
+- **Depth (decision 1)**: the Blade 24-bit Z in a 32-bit slot follows the vendor's 24-bit pixel format (1 - z, compare
+  codes unchanged); the XP 32-bit Z (0x2c28 bit 17) holds z x 0xffffffff. Mesa keeps its 24-bit depth visual; the span
+  glue stores it in the engines' encodings, and the hardware glClear covers 16-bit and 24-bit Z on both engines. The
+  XP "packed 24-bit Z" is not admitted: the captures show the 16-bit Z unit at a 3 x width pitch (decision requested).
+- **XP 2D range (decision 2)**: fills at any base below the card's 16 MiB; 3D register bases stay below 8 MiB.
+- **XP texture unit**: admitted from the ICD's records (both texture blocks reproduced word for word for 35 captured
+  records), residency in the owner's heap (`trident_3d_owner.c` now grants the heap to the XP too), kernel verifier of
+  the texture blocks against the heap, XP chip model with a texture unit.
+- **Strips**: the render-stage hook sends Mesa's strips and fans as the engines' strip records.
+- **Fix**: the XP builder and verifier refused triangles touching the window's top row (upstream's viewport puts it at
+  height + 1/8), so those fell back to Mesa's software path silently; both now admit y up to height + 1/8, as the
+  Blade grammar already did.

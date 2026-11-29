@@ -103,7 +103,9 @@ static int near_to(uint32_t a, uint32_t b, unsigned tol)
 static void z_tests(unsigned cpp, unsigned zcpp)
 {
     struct scene s; scene_init(&s, cpp, zcpp);
-    clear_colour(&s, 0xff000000u); clear_z(&s, zcpp == 2 ? 0xffff : 0xffffff);
+    /* round 5 (lead decision 1): the 24-bit Z holds 1 - z, so the far plane is 0 (the vendor's clear of depth 1.0:
+     * 0x80000000, -z=24 cleardepth on tridicdp.dll) */
+    clear_colour(&s, 0xff000000u); clear_z(&s, zcpp == 2 ? 0xffff : 0x80000000u);
     struct gpuhist_trident_i1_state st = {.z_test = 1, .z_write = 1, .z_function = TRIDENT_Z_LESS};
     /* Far red first, near green second, then a farther blue that must lose. */
     struct gpuhist_trident_scene_vertex far_[3] = {V(2, 2, .8f, 0xffff0000), V(30, 2, .8f, 0xffff0000), V(2, 30, .8f, 0xffff0000)};
@@ -113,6 +115,10 @@ static void z_tests(unsigned cpp, unsigned zcpp)
     assert(near_to(pixel(&s, 8, 8), 0xffff0000u, 8));
     assert(draw(&s, &st, near_) > 0);
     assert(near_to(pixel(&s, 8, 8), 0xff00ff00u, 8));
+    if (zcpp == 4) {   /* stored (1 - 0.2) x 0xffffff in bits 23-0, the clear's upper byte kept */
+        uint32_t zs; memcpy(&zs, s.vram + ZOFF + (8 * W + 8) * 4, 4);
+        assert(zs >> 24 == 0x80 && abs((int)(zs & 0xffffff) - (int)(0.8 * 16777215.0)) <= 2);
+    }
     assert(draw(&s, &st, back) > 0);
     assert(near_to(pixel(&s, 8, 8), 0xff00ff00u, 8));
     assert(s.m.zfails > 0);
@@ -128,7 +134,8 @@ static void z_tests(unsigned cpp, unsigned zcpp)
     assert(draw(&s, &st, back) > 0);
     assert(near_to(pixel(&s, 8, 8), 0xff0000ffu, 8));
     free(s.vram);
-    printf("i1 Z test/write, 565 and 8888, 16/24-bit Z: model matches the documented compare semantics PASS\n");
+    printf("i1 Z test/write, %u/%u bpp colour/Z: model matches the documented compare semantics%s PASS\n", cpp * 8,
+           zcpp * 8, zcpp == 4 ? " (24-bit Z as the vendor's 1 - z)" : "");
 }
 
 static void blend_tests(unsigned cpp)
@@ -470,6 +477,21 @@ static void line_tests(unsigned cpp)
     assert(abs((int)zv - (int)(.25 * 0xffff)) <= 1);
     memcpy(&zv, s.vram + ZOFF + (3 * W + 19) * 2, 2);
     assert(zv > (unsigned)(.25 * 0xffff) && zv < (unsigned)(.3 * 0xffff) + 2);
+    {   /* round 5: the RE line on the 24-bit Z (vendor 1 - z, -z=24 zline:): far fails LESS against 0.5, near passes */
+        struct scene z4; scene_init(&z4, cpp, 4);
+        clear_colour(&z4, 0xff000000u); clear_z(&z4, 0x807fffffu);
+        const uint32_t black4 = pixel(&z4, 0, 0);
+        struct gpuhist_trident_blade_prim zf = L(0, 3, 20, 3, 0xffffffff, 0xffffffff);
+        zf.z[0] = zf.z[1] = .75f;
+        assert(line(&z4, &zs, zf) > 0 && lit(&z4, black4) == 0 && z4.m.zfails >= 20);
+        zf.z[0] = .25f; zf.z[1] = .3f;
+        assert(line(&z4, &zs, zf) > 0 && lit(&z4, black4) == 20);
+        uint32_t z24; memcpy(&z24, z4.vram + ZOFF + (3 * W + 0) * 4, 4);
+        assert(z24 >> 24 == 0x80 && abs((int)(z24 & 0xffffff) - (int)(.75 * 16777215.0)) <= 2);
+        memcpy(&z24, z4.vram + ZOFF + (3 * W + 19) * 4, 4);
+        assert((z24 & 0xffffff) < (unsigned)(.75 * 16777215.0) && (z24 & 0xffffff) > (unsigned)(.7 * 16777215.0) - 2);
+        free(z4.vram);
+    }
     /* blending and alpha test */
     clear_colour(&s, 0xff0000ffu);
     struct gpuhist_trident_i1_state bs = {.blend = 1, .src_factor = TRIDENT_BF_SRC_ALPHA,
@@ -615,7 +637,7 @@ static void fill_tests(unsigned cpp)
         const int in = x >= 3 && x <= 10 && y >= 4 && y <= 12;
         assert(in ? raw == value : raw != value);
     }
-    const uint32_t zval = cpp == 4 ? 0x00800000u : 0xffffu;
+    const uint32_t zval = cpp == 4 ? 0x807fffffu : 0xffffu;   /* round 5: the vendor's 24-bit clear of 0.5 */
     n = gpuhist_trident_i1_fill_packet(&t, 1, zval, 0, 0, W - 1, H - 1, rgp, RMAX);
     replay(&s, rgp, n);
     for (unsigned i = 0; i < W * H; ++i) { uint32_t z = 0; memcpy(&z, s.vram + ZOFF + i * s.b.depth.cpp, s.b.depth.cpp); assert(z == zval); }

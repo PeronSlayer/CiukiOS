@@ -264,6 +264,9 @@ colour; `GL_SEPARATE_SPECULAR_COLOR` (OpenGL 1.2, which the ICDs do not offer) s
 
 ### XP texture unit (decoded field by field, not admitted)
 
+Superseded by "Round 5 admissions" below (the harness then lacked mipmap chains, which hid the level bases and bits
+31-28 of 0x2d30).
+
 `tex:ifmt:WxH:min:mag:wraps:wrapt:env:0:levels` scenes on `tridicdf.dll`, one register changed at a time (baseline:
 GL_RGBA 16x16, NEAREST/NEAREST, REPEAT, GL_MODULATE, one level, 16-bit mode):
 
@@ -288,6 +291,8 @@ path keeps drawing textured XP primitives.
 
 ### Depth formats (decision needed)
 
+Decided by the lead in round 5 and implemented there; see "Round 5 admissions" for the new evidence.
+
 For a 24-bit depth format both ICDs send 1 - z with unchanged compare codes: Blade 32-bit slot vertices
 `(1 - z) x 0xffffff / 2` (`ztri:-1:-1:-1` -> 0, `ztri:1:1:1` -> `0x4affffff`), its RE Z likewise, its clear
 `(1 - z) x 0xffffff | 0x80000000`; XP packed Z24 (0x2c28 pitch 3 x width, bit 17 clear) vertices 1 - z, clear the same.
@@ -311,6 +316,79 @@ blocks. Round 4 writes it after them, and the kernel verifier accepts only that 
 - XP (`trident_xp_verify.c`): enable bits 11/12 with the 0x2c8c block and only on lines / triangles, draw bit 20 only
   with the line stipple, the table record (table 3, 32 entries), continuation words after a triangle (at most 256
   vertices), and the 2D fill on an owned surface below 4 MiB with the rectangle inside the binding's clip.
+
+## Round 5 admissions (fx-tridentxp round 5, 2026-11-29)
+
+Harness changes: the DirectDraw shim builds the attached surface chain of a complex mipmap texture (`DDSCAPS_MIPMAP |
+DDSCAPS_COMPLEX`, `DDSD_MIPMAPCOUNT`, `GetAttachedSurface`), and the final surface notes carry the first 64 texel bytes of
+every texture level (`texels` notes). New scenes in `test_trident_vendor.py`: `TEX_R5` (every environment x internal
+format, sizes 1x1..256x8, the twelve filter pairs with a full chain, a 32x8 chain, textured perspective) and `DEPTH_R5`
+(`-z=24`, `-z=32`, `-bpp=32` clears and Z triangles on both ICDs).
+
+### Depth formats (lead decision 1)
+
+| Engine, request | Registers | Vertex Z | glClear of depth 0.5 | CiukiOS |
+| --- | --- | --- | --- | --- |
+| Blade, 16-bit | 0x21d8 bits 31-30 = 00 | z x 0xffff00 | `0x7fff7fff` | as before |
+| Blade, 24-bit (`-z=24`) | 0x21d8 bits 31-30 = 01 | (1 - z) x 0xffffff / 2; RE Z the same in 25.7 | `0x807fffff` = (1 - z) x 0xffffff \| 0x80000000 | **adopted**: builders (`blade_zunit`), fill value, spans store 0xffffff - d in bits 23-0 |
+| Blade, 32-bit (`-z=32`) | the same 0x21d8 | z x 2^23 | `0x3fffffc0` = z x 0x7fffff80 | not used |
+| XP, 16-bit | 0x2c28 bit 17 clear, pitch 2w | z | `0x7fff7fff`, 16-bit fill | as before |
+| XP, 32-bit (`-z=32`) | 0x2c28 bit 17 set, pitch 4w | z | `0x7fffffff` = z x 0xffffffff, 32-bit fill | **adopted** for the 32 bpp visual's 24-bit depth: fill value, spans store d x 0xffffffff / 0xffffff |
+| XP, 24-bit (`-z=24`, also in a 32 bpp mode) | 0x2c28 bit 17 clear, pitch **3w** | 1 - z | `0x807fffff` through the **16-bit** fill over w pixels | **not admitted** (below) |
+
+Findings that bear on decision 1:
+- The XP "packed 24-bit Z" is not a storage format the registers select: its state is the 16-bit Z unit's with a pitch
+  of 3 x width, and its clear writes a 24-bit value with the 16-bit fill over 2 x width bytes of each 3 x width row.
+  No consistent reading exists, so CiukiOS does not admit it (the round-4 report described it as packed; it is not).
+- The Blade's `-z=24` and `-z=32` formats program identical registers (0x21d8 = `0x40813000`) but send different vertex
+  encodings and clears; at most one of them can match the silicon. VIA VT8601A rev. 1.82 p.133 defines depth 01 as
+  "24 bits (32 bits are allocated in the frame buffer with the MSB not used)", which matches the `-z=24` clear (Z in
+  bits 23-0, bit 31 in the unused byte) and not the `-z=32` clear; its compare text ("written to memory if the current
+  Z value is less than the Z value in memory", 0x214c) is stated for every depth, so the `-z=24` path with unchanged
+  codes reverses the depth test unless the 24-bit pixel engine compares inverted values. The chip model adopts the
+  vendor reading (stores 2 x the vertex value, compares 0xffffff - v) as an exact-chip item.
+
+### XP 2D range (lead decision 2)
+
+Fills at any 16-byte aligned base below the card's 16 MiB (`GPUHIST_TRIDENT_XP_FILL_LIMIT`, verifier `XP_FILL_LIMIT`): the
+pitch field (bytes, a multiple of 16) starts at bit 22, above a 22-bit base / 16 field. X.Org `xp_xaa.c`
+`XPInitializeAccelerator` writes 0x2150 = displayWidth << (18, 19, 20 by depth), i.e. the pitch in bytes << 18 with base 0.
+The 3D registers 0x2c50/0x2c24 keep bases below 8 MiB.
+
+### XP texture unit (admitted)
+
+Every captured record (`TEX_R5`) is reproduced word for word by `gpuhist_trident_xp_texture_block`; register order of
+the ICD:
+
+| Block | Registers (in order) and values |
+| --- | --- |
+| 1 | 0x2d00 = format word \| `0x09`; 0x2d94 = `0x20002000`; 0x2d04 = combiner; 0x2d08 = 0; 0x2d0c = `0x30000000`; 0x2d10 = `0xc0000000`; 0x2d28 = 0x2d2c = 0; 0x2d30 = filter; 0x2d38 = 0; 0x2d50 + 4l = level l base (12 registers, 0 beyond the levels); six triplets (0x2d80 + 4k pitch, 0x2d98 + 4k width, 0x2db0 + 4k height), level 2k in bits 31-16 and 2k + 1 in bits 15-0; 0x2dc8 = sizes; 0x2dd4 = reciprocals |
+| 2 | 0x2d00 = format word \| `0x80`; 0x2d04; 0x2d0c; 0x2d10; 0x2d14 = 0; 0x2d28 = 0; 0x2d34 = 0; 0x2d38 = 0; 0x2dc8; 0x2dd8 = 0 |
+
+| Field | Encoding | Evidence |
+| --- | --- | --- |
+| Format word (0x2d00 bits 31-8) | format byte (bits 15-8): ARGB4444 `0x8c`, RGB565 `0x84`, ARGB1555 `0x88`, A8 `0x40`, L8 `0x20`, A8L8 `0x28`, I8 `0x30`; bit 21 for MODULATE with a format that has alpha, bit 28 otherwise | env x format matrix |
+| Combiner (0x2d04) | MODULATE: `0x00101204` (alpha formats), `0x00101212` (565, L8), `0x04001114` (A8); DECAL: `0x0ca82112` (4444, 1555), `0x04002212` (565); REPLACE: `0x04002224` (alpha formats), `0x04002212` (565, L8), `0x04001112` (A8); BLEND `0x04d01214` / `0x04d01212`; DECAL on A/L/LA/I: texturing disabled (0x2c04 bits 8/10 clear, format word 0) | env x format matrix |
+| Filter (0x2d30) | minify linear `0x90000`, magnify linear `0x2400`, mip nearest bit 24, mip linear bit 25, bits 31-28 = max(log2 w, log2 h) when the minify and magnify filters differ (a mip filter always differs) | 12 filter pairs; 16x16: 4, 32x8 and 32x32: 5, 64x64: 6, 256x256: 8 |
+| Levels | base per level (0x2d50..0x2d7c); pitch = width x bytes per texel; size field log2 << 12 \| size | 5-level 16x16 and 6-level 32x8 chains |
+| 0x2dc8 | log2 w << 28 \| log2 h << 20 \| `0xff` | sizes |
+| 0x2dd4 | 4096 / max(w, 4) in 31-16; 4096 / h for h >= 8, else 4, in 15-0 | 1x1, 2x2, 4x4, 8x2, 16x16, 16x64, 128x64, 256x8 |
+| Texels | row-major, width x bytes per texel per row even where the surface pitch is larger (2x2, 1x4, 2x4), the ICD's truncation | `texels` notes |
+| Vertex | format bits W `0x4000` and U/V `0x0c00`; X Y [Z] W ARGB [fog] U V; W = 1 / clip w (C:persp: 0.5, 0.25, 0.125); U/V = s, t unscaled | `tex:`, `persp` |
+| Wrap | no field: GL_CLAMP and GL_CLAMP_TO_EDGE change no register | round 4 |
+
+CiukiOS admits MODULATE (seven formats), DECAL (565, 4444, 1555) and REPLACE (all but A8, whose vendor word keeps
+the fragment alpha where OpenGL 1.1 table 3.18 takes the texel's), GL_REPEAT only, power-of-two sides up to 256, the
+full chain for a mipmap filter; texture blocks travel in every textured record (stateless records, like the rest of the
+XP grammar). The kernel verifier (`trident_xp_verify.c xp_texture_block`) checks the register order, the vendor
+(format word, combiner) pair, the constants, the filter field against the sizes, 0x2dd4 against 0x2dc8, and every
+level's size fields, pitch and extent inside the owner's texture surface (pinned by owner and generation).
+
+### Strips through the render stage
+
+The render-stage hook (`trident_probe.c gpuhist_trident_render_strip`, PATCHES.md "Round 17e") sends Mesa's
+GL_TRIANGLE_STRIP and GL_TRIANGLE_FAN as runs of up to 32 vertices in one strip record on both engines (round-4
+grammar); flat shading, polygon stipple and textured Blade strips keep the per-triangle records.
 
 ## Execution in CiukiOS
 
@@ -351,6 +429,16 @@ blocks. Round 4 writes it after them, and the kernel verifier accepts only that 
 13. Round 4: XP polygon-stipple alignment for window heights that are not a multiple of 32; the XP continuation slot
     reading (0x3881 / 0x7081); the XP 2D destination field widths (CiukiOS: bases below 4 MiB); the 24-bit and XP
     32-bit Z encodings (section "Depth formats").
+
+14. Round 5, depth: the Blade 24-bit Z as the vendor's `-z=24` path (factor 2 between vertex and stored value, compare
+    on de-inverted values), against the VT8601A compare text; the Blade `-z=32` path on the same registers; the XP
+    32-bit Z storage (z x 0xffffffff); the XP `-z=24` state (16-bit Z unit at a 3 x width pitch), not admitted.
+15. Round 5, XP 2D fills at bases up to 16 MiB (field widths).
+16. Round 5, XP texture unit: the combiner word's bit fields (the chip model's selector reading), the engine's LOD
+    arithmetic, the 0x2dd4 low half below height 8, the constants 0x2d0c/0x2d10/0x2d94 and the second block.
+17. Round 5, XP triangle y up to height + 1/8 (upstream's viewport); the XP rasterization convention (the vendor
+    offsets triangles by -0.5 pixel, CiukiOS sends upstream's window coordinates and the chip model samples pixel
+    centres).
 
 Documents only the owner could provide: Trident's CyberBlade XP/XP4/Blade3D programming manuals; a register
 trace of the vendor driver on a real 9880/8500/9910.

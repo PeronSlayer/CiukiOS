@@ -189,6 +189,7 @@ static int i1_texture_ok(const struct gpuhist_trident_target *t,
     return 0;
 }
 
+static double blade_zunit(const struct gpuhist_trident_target *t, double z);
 int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
                             const struct gpuhist_trident_i1_state *st,
                             const struct gpuhist_trident_scene_vertex v[3],
@@ -288,7 +289,6 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
     PAIR(0x2144, 0x50080001u | (z << 26) | (atest << 25) | (tex << 24) | (blend << 23));
     PAIR(0x2130, ((uint32_t)z << 31) | ((uint32_t)tex << 30) | ((uint32_t)persp << 29) |
                  (1u << 28) | 8u);
-    const float zscale = t->depth_cpp == 4 ? 8388608.f : 16776960.f;
     PAIR(0x213c, 0x50200002u);
     unsigned reg = 0x2140;
     for (unsigned i = 0; i < 3; ++i) {
@@ -299,7 +299,7 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
             memcpy(&b, &v[i].u, 4); PAIR(reg, b); reg += 4;
             memcpy(&b, &v[i].v, 4); PAIR(reg, b); reg += 4;
         }
-        if (z) { float zz = v[i].z * zscale; memcpy(&b, &zz, 4); PAIR(reg, b); reg += 4; }
+        if (z) { float zz = (float)blade_zunit(t, v[i].z); memcpy(&b, &zz, 4); PAIR(reg, b); reg += 4; }
         memcpy(&b, &v[i].x, 4); PAIR(reg, b); reg += 4;
         memcpy(&b, &v[i].y, 4); PAIR(reg, b); reg += 4;
     }
@@ -310,6 +310,13 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
 }
 
 /* ---- fx-tridentxp round 4: Blade lines, points, strips and fills ------------------------------------- */
+/* fx-tridentxp round 5 (lead decision 1): the setup engine's Z value in buffer units, as Trident's Blade 3D ICD
+ * sends it. 16-bit Z: z x 0xffff00 (C:depth). 24-bit Z in a 32-bit slot (the ICD's 24-bit pixel format, -z=24
+ * captures of ztri:/zline:/clearsc:): (1 - z) x 0xffffff / 2 with the compare codes unchanged. */
+static double blade_zunit(const struct gpuhist_trident_target *t, double z)
+{
+    return t->depth_cpp == 4 ? (1.0 - z) * (16777215.0 / 2.0) : z * 16776960.0;
+}
 static int blade_target_ok(const struct gpuhist_trident_target *t)
 {
     return t->width && t->height && t->width <= 4095 && t->height <= 4095 &&
@@ -389,8 +396,8 @@ int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const
     /* every check is above: the loop below cannot fail, so it writes `out` directly (all-or-nothing) */
     if (capacity < per * width) return -ENOSPC;
     /* RE Z: 25.7 fixed point of the value the setup engine takes in buffer units (p.121; vendor zline: 16-bit
-     * buffer 0.75 -> 0x5fffa000 = 0.75 x 0xffff00 x 128). Gradient per major-axis step. */
-    const double zscale = (t->depth_cpp == 4 ? 8388608.0 : 16776960.0) * 128.0;
+     * buffer 0.75 -> 0x5fffa000 = 0.75 x 0xffff00 x 128; round 5: the 24-bit (1 - z) unit likewise, -z=24
+     * zline:). Gradient per major-axis step. */
     const uint32_t cmd = (0x40080001u | (z << 26) | (atest << 25) | (blend << 23)) ^
                          (p->stipple ? (1u << 27) | (1u << 19) : 0);
 #define PAIR(r, d) out[n++] = (struct gpuhist_pair){r, d, 32}
@@ -443,10 +450,10 @@ int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const
             }
         }
         if (z) {
-            const double z0 = (double)p->z[0] * zscale;
+            const double z0 = blade_zunit(t, p->z[0]) * 128.0;
             w[m++] = (uint32_t)(int64_t)z0;
             w[m++] = 0;
-            w[m++] = point ? 0 : (uint32_t)(int32_t)(((double)p->z[1] * zscale - z0) / dmaj);
+            w[m++] = point ? 0 : (uint32_t)(int32_t)((blade_zunit(t, p->z[1]) * 128.0 - z0) / dmaj);
             w[m++] = 0;                      /* minimum Z threshold (vendor) */
             w[m++] = 0xffffffffu;            /* maximum Z threshold (vendor) */
         }
@@ -505,7 +512,7 @@ int gpuhist_trident_i1_strip_packet(const struct gpuhist_trident_target *t, cons
                 memcpy(&b, &v[i].v, 4); out[at++] = (struct gpuhist_pair){reg, b, 32}; reg += 4;
             }
             if (z) {
-                const float zz = v[i].z * (t->depth_cpp == 4 ? 8388608.f : 16776960.f);
+                const float zz = (float)blade_zunit(t, v[i].z);
                 memcpy(&b, &zz, 4); out[at++] = (struct gpuhist_pair){reg, b, 32}; reg += 4;
             }
             memcpy(&b, &v[i].x, 4); out[at++] = (struct gpuhist_pair){reg, b, 32}; reg += 4;

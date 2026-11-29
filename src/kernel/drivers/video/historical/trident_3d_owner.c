@@ -26,7 +26,7 @@ int gpuhist_trident_3d_layout(const struct gpuhist_dri_physical *p, struct gpuhi
     if (e) return e;
     const unsigned align = xp ? 16u : 8u;
     if ((l.back & (align - 1u)) || (l.depth & (align - 1u))) return -EOPNOTSUPP;
-    if (xp) l.texture = l.texture_bytes = 0;      /* the XP texture unit is not admitted (exact-chip item) */
+    /* fx-tridentxp round 5: the XP texture unit is admitted (trident_xp_verify.c); both engines get the heap */
     *out = l;
     *xp_out = xp;
     return 0;
@@ -65,7 +65,7 @@ int gpuhist_trident_3d_binding(struct gpuhist_trident_3d *s, unsigned owner, uns
     struct gpuhist_trident_surface depth = {.owner = owner, .generation = generation, .offset = s->layout.depth,
         .bytes = plane, .pitch = s->layout.pitch, .cpp = s->layout.cpp};
     struct gpuhist_trident_surface texture = {0};
-    if (!s->xp && s->layout.texture_bytes)
+    if (s->layout.texture_bytes)   /* round 5: Blade and XP texture units */
         texture = (struct gpuhist_trident_surface){.owner = owner, .generation = generation,
             .offset = s->layout.texture, .bytes = s->layout.texture_bytes, .pitch = 0, .cpp = 0};
     *out = (struct gpuhist_trident_binding){.owner = owner, .generation = generation, .device = p->device,

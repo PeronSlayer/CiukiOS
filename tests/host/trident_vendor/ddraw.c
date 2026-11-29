@@ -123,7 +123,7 @@ struct surface {
     /* harness */
     struct dd_lcl lcl_s;
     struct dd_gbl gbl_s;
-    DWORD caps, width, height, bpp, zbits;
+    DWORD caps, width, height, bpp, zbits, mipcount;
     uint32_t offset;         /* local-memory or AGP offset */
     int agp;
     uint8_t *mem;
@@ -165,6 +165,7 @@ static struct clipper the_clipper;
 #define DDSD_ZBUFFERBITDEPTH 0x40
 #define DDSD_LPSURFACE 0x800
 #define DDSD_PIXELFORMAT 0x1000
+#define DDSD_MIPMAPCOUNT 0x20000
 
 static struct surface *new_surface(DWORD caps, DWORD w, DWORD h, DWORD bpp, const char *role, const struct ddpixelformat *pf)
 {
@@ -214,6 +215,7 @@ static void fill_desc(struct surface *s, struct ddsd *d)
     d->pf = s->gbl_s.pf;
     d->caps = s->caps;
     if (s->caps & DDSCAPS_ZBUFFER) { d->flags |= DDSD_ZBUFFERBITDEPTH; d->zbits_or_refresh = s->zbits ? s->zbits : 16; }
+    else if (s->mipcount) { d->flags |= DDSD_MIPMAPCOUNT; d->zbits_or_refresh = s->mipcount; }
 }
 
 /* IUnknown */
@@ -279,6 +281,20 @@ static HRESULT W32 dd_CreateSurface(void *self, struct ddsd *d, void **out, void
     if (!(caps & (DDSCAPS_SYSTEMMEMORY | DDSCAPS_NONLOCALVIDMEM))) caps |= DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
     struct surface *s = new_surface(caps, w, h, bpp, role, pf);
     if (caps & DDSCAPS_ZBUFFER) s->zbits = bpp;
+    /* fx-tridentxp round 5: a complex mipmap texture is a chain of attached surfaces, one per level, each half the
+     * size of the previous (DirectDraw's DDSCAPS_MIPMAP | DDSCAPS_COMPLEX with DDSD_MIPMAPCOUNT), reached through
+     * GetAttachedSurface; the ICD places each level's texels in its own surface. */
+    if ((caps & DDSCAPS_MIPMAP) && (caps & DDSCAPS_COMPLEX) && (d->flags & DDSD_MIPMAPCOUNT) && d->zbits_or_refresh > 1) {
+        struct surface *prev = s;
+        DWORD lw = w, lh = h, count = d->zbits_or_refresh < 12 ? d->zbits_or_refresh : 12;
+        s->mipcount = count;
+        for (DWORD l = 1; l < count; ++l) {
+            lw = lw > 1 ? lw / 2 : 1; lh = lh > 1 ? lh / 2 : 1;
+            prev->attached = new_surface(caps & ~DDSCAPS_COMPLEX, lw, lh, bpp, "mip", pf);
+            prev->attached->mipcount = count - l;
+            prev = prev->attached;
+        }
+    }
     if (caps & DDSCAPS_PRIMARYSURFACE) {
         primary = s;
         if ((d->flags & DDSD_BACKBUFFERCOUNT) && d->backbuffers) {
@@ -401,6 +417,15 @@ void ddraw_dump_surfaces(void)
         snprintf(n, sizeof n, "surface-final %s offset=%08x pitch=%d %ux%u bpp=%u nonzero=%u hash=%08x", s->role, s->offset,
                  (int)s->gbl_s.lPitch, s->width, s->height, s->bpp, nz, sum);
         capture_note("ddraw", n);
+        /* fx-tridentxp round 5: the texel layout the ICD wrote (row order, packing, level placement); bounded to the
+         * first 64 bytes of each texture or mipmap level */
+        if (!strcmp(s->role, "texture") || !strcmp(s->role, "mip")) {
+            char hex[200];
+            int at = snprintf(hex, sizeof hex, "texels %s offset=%08x", s->role, s->offset);
+            for (uint32_t k = 0; k < bytes && k < 64 && at < (int)sizeof hex - 4; k += 2)
+                at += snprintf(hex + at, sizeof hex - (size_t)at, " %02x%02x", s->mem[k + 1], s->mem[k]);
+            capture_note("ddraw", hex);
+        }
     }
 }
 uint32_t ddraw_vram_offset(uint32_t linear)

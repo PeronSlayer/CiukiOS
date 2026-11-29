@@ -528,3 +528,27 @@ CiukiOS code:
 - `trident_span.c`: `gpuhist_trident_span_init` binds `gpuhist_trident_clear`; `gpuhist_trident_select_pipeline` admits
   Blade lines/points (untextured), line widths up to 8, stippled lines, and XP polygon stipple (`DD_TRI_STIPPLE`);
   `gpuhist_trident_xp_scene_state` no longer refuses polygon stipple (triangles carry it).
+
+## Round 17e: 24-bit Z encodings, XP texture unit, XP 2D range, strips through the render stage (fx-tridentxp round 5)
+
+The archive and every exposed upstream file stay byte-identical. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 5 admissions". Build-time edit of the extracted upstream copy (`build.py`, asserted to match exactly once):
+- `trident_tris.c` `tridentChooseRenderState`: before `tnl->Driver.Render.PrimTabVerts = trident_render_tab_verts;`
+  (the hardware render table, RenderIndex 0) the call `gpuhist_trident_hook_strips(trident_render_tab_verts)` replaces
+  the table's `GL_TRIANGLE_STRIP` and `GL_TRIANGLE_FAN` entries with CiukiOS wrappers (declared with the other CiukiOS
+  slots after `#include "trident_context.h"`). The wrappers send each run of up to 32 vertices as one engine strip
+  record and otherwise call upstream's `trident_draw_triangle` in upstream's own order (`tnl/t_vb_rendertmp.h`
+  `render_tri_strip`/`render_tri_fan`). The element table (`trident_render_tab_elts`) is unchanged.
+CiukiOS code:
+- `trident_render.c`: the Blade 24-bit Z in a 32-bit slot as the vendor's 24-bit pixel format sends it (vertices and RE
+  Z (1 - z) x 0xffffff / 2; `blade_zunit`).
+- `trident_xp.[ch]`: the XP texture unit (`gpuhist_trident_xp_texture_block`, `gpuhist_trident_xp_tex_words`,
+  `gpuhist_trident_xp_tex_strip_words`: the ICD's two texture blocks, W and U/V vertex words); the 2D fill admits bases
+  below 16 MiB (`GPUHIST_TRIDENT_XP_FILL_LIMIT`); triangle y up to height + 1/8 (upstream's top row).
+- `trident_span.[ch]`: the depth spans store Mesa's 24-bit value as the engines do (Blade 0xffffff - d in bits 23-0,
+  XP d x 0xffffffff / 0xffffff); `xp_texture_state` and `gpuhist_trident_xp_texture_resident` (the XP texture state and
+  its residency in the owner's heap, every level at width x bytes per texel per row); textured lines and points stay
+  Mesa's on both engines.
+- `trident_probe.c`: the hardware glClear of the 24-bit Z (Blade (1 - z) x 0xffffff | 0x80000000, XP z x 0xffffffff);
+  XP textured triangles straight into the sink; the strip/fan wrappers (`application_strip`,
+  `gpuhist_trident_render_strip`, `gpuhist_trident_hook_strips`).

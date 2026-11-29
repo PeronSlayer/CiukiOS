@@ -285,7 +285,7 @@ static void lease_flow(unsigned chip)
     assert(info.driver == TRIDENT_DRM_DRIVER_ID && info.driver == 21 && info.chipset == chip && info.width == W &&
            info.height == H && info.color_bits == 16 && info.depth_bits == 16 && info.front == 0 &&
            info.color_pitch == W * 2 && info.back > 0 && info.depth > info.back && info.generation == 7 &&
-           info.aperture_pitch == 0 && (xp ? !info.texture_bytes : info.texture_bytes > 0) &&
+           info.aperture_pitch == 0 && info.texture_bytes > 0 /* round 5: both engines */ &&
            info.heap_first + info.heap_bytes == info.depth + W * 2 * H);
     assert(!m.sessions && !rec.open && !m.marks);                         /* QUERY opens and marks nothing */
     plan = info;
@@ -353,7 +353,7 @@ static void lease_flow(unsigned chip)
     u.format = CIUKI_DRM_FRONT; assert(!call(&u, row));
     u.format = CIUKI_DRM_BACK; u.resource = W * 2 * H - 32; assert(call(&u, row) == -EINVAL);
     u.format = CIUKI_DRM_TEXTURE; u.resource = 0;
-    assert(xp ? call(&u, row) == -EINVAL : !call(&u, row));                /* the XP has no texture heap */
+    assert(!call(&u, row));                                               /* round 5: both engines have the heap */
     u.format = CIUKI_DRM_BACK; u.bytes = TRIDENT_DRM_MAX_TRANSFER + 4; assert(call(&u, row) == -EINVAL);
     balanced();
     struct ciuki_w32_render3d_args pr = args(CIUKI_DRM_PRESENT, 0x77, handle, 0);

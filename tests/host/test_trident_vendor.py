@@ -62,6 +62,19 @@ TEX_R4 = {(ifmt, size, mn, mg, env, lv): 'tex:%s:%s:%s:%s:0x2901:0x2901:%s:0:%d'
               ('0x1908', '16x16', '0x2600', '0x2600', '0x2101', 1), ('0x1908', '16x16', '0x2600', '0x2600', '0x1E01', 1),
               ('0x1908', '16x16', '0x2600', '0x2600', '0x0BE2', 1))}
 SCENES_R4 += list(TEX_R4.values())
+# fx-tridentxp round 5: the XP texture unit with complete mipmap chains (the harness's DirectDraw now builds them), every
+# environment x internal format, sizes and filters; captured on the XP ICD only. Depth formats: 'scene|options'.
+TEX_FORMATS = {'0x1908': 0, '0x1907': 1, '0x8057': 2, '0x1906': 3, '0x1909': 4, '0x190A': 5, '0x8049': 6}
+TEX_ENVS = {'0x2100': 0, '0x2101': 1, '0x1E01': 2}
+TEX_R5 = ['tex:%s:16x16:0x2600:0x2600:0x2901:0x2901:%s:0:1' % (f, e) for f in TEX_FORMATS for e in TEX_ENVS]
+TEX_R5 += ['tex:0x1908:%s:0x2600:0x2600:0x2901:0x2901:0x2100:0:1' % sz for sz in ('1x1', '2x2', '4x4', '8x2', '128x64', '256x8')]
+TEX_R5 += ['tex:0x1907:16x16:%s:%s:0x2901:0x2901:0x2100:0:%d' % (mn, mg, 1 if mn < '0x27' else 5)
+           for mn in ('0x2600', '0x2601', '0x2700', '0x2701', '0x2702', '0x2703') for mg in ('0x2600', '0x2601')]
+TEX_R5 += ['tex:0x1908:32x8:0x2703:0x2600:0x2901:0x2901:0x1E01:0:6', 'boundtex:16,enable:0x0DE1,persp']
+DEPTH_R5 = ['clearsc:4:8:32:16:z|-z=24', 'clearsc:4:8:32:16:z|-z=32', 'clearsc:4:8:32:16:z|-z=24 -bpp=32',
+            'enable:0x0B71,ztri:-1:0:0.5,zline:4:4:-1:60:40:1:ffffffff:ffffffff|-z=24',
+            'enable:0x0B71,ztri:-1:0:0.5,zline:4:4:-1:60:40:1:ffffffff:ffffffff|-z=32',
+            'enable:0x0B71,ztri:-1:0:0.5|-z=24 -bpp=32']
 OUTPUT_CAP = 8 << 20   # bytes of capture text kept per scene
 
 
@@ -139,13 +152,23 @@ class I1State(ctypes.Structure):
                 ('tex', Texture)]
 
 
+class XPTexture(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint) for n in ('format', 'env', 'log2_width', 'log2_height', 'levels', 'minify_linear',
+                                             'magnify_linear', 'mipmap')] + [('base', ctypes.c_uint32 * 12)]
+
+
+class TexCoord(ctypes.Structure):
+    _fields_ = [('w', ctypes.c_float), ('u', ctypes.c_float), ('v', ctypes.c_float)]
+
+
 class XPState(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint) for n in ('z_test', 'z_write', 'z_function', 'blend', 'src_factor',
                                              'dst_factor', 'alpha_test', 'alpha_function')] + \
                [('alpha_reference', ctypes.c_uint8), ('fog', ctypes.c_uint), ('fog_colour', ctypes.c_uint32),
                 ('fog_start', ctypes.c_uint32), ('fog_scale', ctypes.c_uint32),
                 ('line_stipple', ctypes.c_uint), ('stipple_reset', ctypes.c_uint), ('stipple_factor', ctypes.c_uint),
-                ('stipple_pattern', ctypes.c_uint16), ('polygon_stipple', ctypes.c_uint)]
+                ('stipple_pattern', ctypes.c_uint16), ('polygon_stipple', ctypes.c_uint),
+                ('texture', ctypes.c_uint), ('tex', XPTexture)]   # round 5
 
 
 class BladePrim(ctypes.Structure):
@@ -211,9 +234,10 @@ class TridentVendorGrammar(unittest.TestCase):
         import decode
         caps = {}
         for icd in ('tridicdp.dll', 'tridicdf.dll'):
-            for scene in SCENES + SCENES_R4:
-                path = self.out / ('%s-%s.txt' % (icd[:8], scene.replace(':', '_').replace(',', '+')))
-                r = subprocess.run([str(harness), str(vendor), icd, str(path), scene + ',finish'],
+            for scene in SCENES + SCENES_R4 + DEPTH_R5 + (TEX_R5 if icd == 'tridicdf.dll' else []):
+                name, _, opts = scene.partition('|')
+                path = self.out / ('%s-%s.txt' % (icd[:8], hashlib.sha256(scene.encode()).hexdigest()[:16]))
+                r = subprocess.run([str(harness), str(vendor), icd, str(path), name + ',finish', *opts.split()],
                                    capture_output=True, text=True, timeout=120)
                 self.assertEqual(r.returncode, 0, '%s %s: %s' % (icd, scene, r.stderr[-400:]))
                 self.assertLess(path.stat().st_size, OUTPUT_CAP)
@@ -604,8 +628,10 @@ class TridentVendorGrammar(unittest.TestCase):
             self.assertEqual(st[0x2db0], lh << 28 | h << 16, key)
             self.assertEqual(st[0x2dc8], lw << 28 | lh << 20 | 0xff, key)
             self.assertEqual(st[0x2dd4], (4096 // w) << 16 | 4096 // h, key)
+        # round 5: with the harness's mipmap chain the ICD writes bits 31-28 = 4 (the last level of a 16x16 chain) for
+        # the mip filters too (round 4 saw 0x02092400 / 0x01000000 without one)
         filters = {('0x2601', '0x2600', 1): 0x40090000, ('0x2600', '0x2601', 1): 0x40002400,
-                   ('0x2703', '0x2601', 5): 0x02092400, ('0x2700', '0x2600', 5): 0x01000000}
+                   ('0x2703', '0x2601', 5): 0x42092400, ('0x2700', '0x2600', 5): 0x41000000}
         for (mn, mg, lv), want in filters.items():
             self.assertEqual(state(('0x1908', '16x16', mn, mg, '0x2100', lv))[0][0x2d30], want, (mn, mg))
         codes = {'0x1908': 0x8c, '0x8057': 0x88, '0x1907': 0x84, '0x1906': 0x40, '0x1909': 0x20, '0x190A': 0x28,
@@ -617,6 +643,144 @@ class TridentVendorGrammar(unittest.TestCase):
             self.assertEqual(state(base[:4] + (env, 1))[0][0x2d04], want, env)
         print('XP texture unit (vendor ICD): pitch, sizes, logarithms, reciprocals, filters, 7 texel formats and 4 '
               'environment words as decoded PASS', flush=True)
+
+    def test_xp_texture_matches_vendor(self):
+        """Round 5: the XP texture unit admitted from the vendor's own records. For every captured texture scene the
+        CiukiOS builder, fed the decoded state (format, environment, size, levels, filters and the vendor's level
+        bases), reproduces both texture blocks word for word in the ICD's register order, and the textured vertex
+        words (X Y [Z] W ARGB U V); the cases CiukiOS leaves to Mesa are the ones the ICD disables (DECAL on
+        A/L/LA/I) or whose vendor word departs from GL (REPLACE on ALPHA)."""
+        lib = self._lib()
+        caps = self._capture_all()
+        compared = skipped = 0
+        mins = {'0x2600': (0, 0), '0x2601': (1, 0), '0x2700': (0, 1), '0x2701': (1, 1), '0x2702': (0, 2), '0x2703': (1, 2)}
+        for scene in TEX_R5[:-1]:
+            f = scene.split(':')
+            ifmt, size, mn, mg, env, levels = f[1], f[2], f[3], f[4], f[7], int(f[9])
+            seq, fmt, draw = [], None, None
+            for kind, head, items in caps[('tridicdf.dll', scene)]:
+                for it in items:
+                    if it[0] == 'reg' and 0x2d00 <= it[1] <= 0x2dfc:
+                        seq.append((it[1], it[2]))
+                    elif it[0] == 'fmt':
+                        fmt = it[1]
+                    elif it[0] == 'draw':
+                        draw = it
+            w, h = (int(x) for x in size.split('x'))
+            fmt_code, env_code = TEX_FORMATS[ifmt], TEX_ENVS.get(env)
+            if not seq or seq[0][1] & 0xffff00 == 0:      # the ICD disabled texturing (DECAL on A/L/LA/I)
+                self.assertEqual(env, '0x2101')
+                self.assertIn(ifmt, ('0x1906', '0x1909', '0x190A', '0x8049'))
+                skipped += 1
+                continue
+            vend = {}
+            for r, v in seq[:42]:
+                vend[r] = v
+            x = XPTexture(format=fmt_code, env=env_code, log2_width=w.bit_length() - 1, log2_height=h.bit_length() - 1,
+                          levels=levels, minify_linear=mins[mn][0], magnify_linear=mg == '0x2601', mipmap=mins[mn][1])
+            for l in range(levels):
+                x.base[l] = vend[0x2d50 + 4 * l]
+            out = (ctypes.c_uint32 * 104)()
+            n = lib.gpuhist_trident_xp_texture_block(ctypes.byref(x), out, 104)
+            if env == '0x1E01' and ifmt == '0x1906':
+                self.assertEqual(n, -22, scene)            # REPLACE on ALPHA: the vendor keeps the fragment alpha
+                self.assertEqual(vend[0x2d04], 0x04001112)
+                skipped += 1
+                continue
+            self.assertEqual(n, 104, scene)
+            mine = [(0x2000 + ((out[2 * i] >> 4) & 0xfff) * 4, out[2 * i + 1]) for i in range(52)]
+            self.assertEqual(mine, seq[:52], scene)
+            self.assertEqual(fmt & 0xfffff, 0x36c20, scene)
+            # the textured vertex words: the builder's X Y W ARGB U V from the vendor's own vertex values
+            t = Target(device=0x9910, width=64, height=64, pitch_pixels=64, cpp=2, offset=0x96000,
+                       framebuffer_bytes=8 << 20, x2=64, y2=64)
+            st = XPState(texture=1, tex=x)
+            verts, tcs = (Vertex * 3)(), (TexCoord * 3)()
+            for k in range(3):
+                q = draw[2][k * 6:(k + 1) * 6]
+                verts[k].x, verts[k].y, verts[k].argb = f32(q[0]), f32(q[1]), q[3]
+                tcs[k].w, tcs[k].u, tcs[k].v = f32(q[2]), f32(q[4]), f32(q[5])
+            words = (ctypes.c_uint32 * 256)()
+            m = lib.gpuhist_trident_xp_tex_words(ctypes.byref(t), ctypes.byref(st), verts, tcs, None, words, 256)
+            self.assertGreater(m, 0, scene)
+            self.assertEqual(list(words[m - 20:m]), [fmt, draw[1]] + list(draw[2]), scene)
+            compared += 1
+        # perspective: W = 1 / clip w and Z before W (C:persp with texture)
+        for kind, head, items in caps[('tridicdf.dll', TEX_R5[-1])]:
+            for it in items:
+                if it[0] == 'fmt':
+                    self.assertEqual(it[1] & 0xfffff, 0x3ec20)
+                if it[0] == 'draw':
+                    self.assertEqual([round(f32(it[2][k * 7 + 3]), 6) for k in range(3)], [0.5, 0.25, 0.125])
+        self.assertGreaterEqual(compared, 30)
+        print('XP texture unit vs vendor: %d records with both texture blocks and the textured vertex words identical; '
+              '%d cases left to Mesa as decided (DECAL on A/L/LA/I disabled by the ICD, REPLACE on ALPHA) PASS'
+              % (compared, skipped), flush=True)
+
+    def test_depth_formats_vendor(self):
+        """Round 5: the vendors' depth encodings (lead decision 1) and the XP '24-bit' finding. Blade 24-bit Z in a
+        32-bit slot: vertices (1 - z) x 0xffffff / 2, RE Z likewise in 25.7, clear (1 - z) x 0xffffff | 0x80000000,
+        compare codes unchanged; the Blade -z=32 format programs the same registers with z x 2^23 and a clear of
+        z x 0x7fffff80. XP 32-bit Z: vertices z, clear z x 0xffffffff, 32-bit fill. XP -z=24: the 16-bit Z unit
+        (0x2c28 bit 17 clear) at a 3 x width pitch, 1 - z vertices, the 24-bit clear value through a 16-bit fill."""
+        lib = self._lib()
+        caps = self._capture_all()
+
+        def regs(icd, scene):
+            out, prims = [], []
+            for kind, head, items in caps[(icd, scene)]:
+                for it in items:
+                    if it[0] == 'reg':
+                        out.append((it[1], it[2]))
+                    elif it[0] in ('prim', 'rprim', 'draw'):
+                        prims.append(it)
+            return out, prims
+        r, p = regs('tridicdp.dll', DEPTH_R5[3])
+        st = dict(r)
+        self.assertEqual(st[0xd8] >> 30, 1)
+        tri = next(x for x in p if x[0] == 'prim' and x[1] >> 21 & 1)
+        zs = [f32(tri[2][k * 4 + 1]) for k in range(3)]                    # window z 1, 0.5, 0.25
+        self.assertEqual(zs, [0.0, float(struct.unpack('<f', struct.pack('<f', 0.5 * 16777215 / 2))[0]),
+                              float(struct.unpack('<f', struct.pack('<f', 0.75 * 16777215 / 2))[0])])
+        self.assertEqual(st[0x4c] & 7, 1)                                 # GL_LESS: the code is unchanged
+        # the CiukiOS builder sends the same vertex Z for a 24-bit slot
+        t = Target(device=0x9880, width=64, height=64, pitch_pixels=64, cpp=2, offset=0x96000, depth_offset=0x98000,
+                   depth_pitch_pixels=64, framebuffer_bytes=8 << 20, x2=64, y2=64, depth_cpp=4)
+        s = I1State(z_test=1, z_write=1, z_function=1)
+        verts = (SceneVertex * 3)()
+        for k, z in enumerate((1.0, 0.5, 0.25)):
+            verts[k].x, verts[k].y, verts[k].z, verts[k].argb = 8 + 20 * k, 8 + 10 * (k & 1), z, 0xffffffff
+        pairs = (Pair * 64)()
+        n = lib.gpuhist_trident_i1_scene_packet(ctypes.byref(t), ctypes.byref(s), verts, pairs, 64)
+        head = next(i for i in range(n) if pairs[i].reg == 0x213c)
+        self.assertEqual([f32(pairs[head + 1 + k * 4 + 1].value) for k in range(3)], zs)
+        rp = next(x for x in p if x[0] == 'rprim')
+        self.assertEqual(rp[2][12], 0)                                    # RE Z of window z 1.0: 0 (1 - z)
+        clear = dict(regs('tridicdp.dll', DEPTH_R5[0])[0])
+        self.assertEqual(clear[0x60], 0x807fffff)                         # ClearDepth 0.5
+        z32 = dict(regs('tridicdp.dll', DEPTH_R5[1])[0])
+        self.assertEqual(z32[0x60], 0x3fffffc0)                           # -z=32 ClearDepth 0.5
+        r32, p32 = regs('tridicdp.dll', DEPTH_R5[4])                      # -z=32: the same Z register, z x 2^23
+        tri32 = next(x for x in p32 if x[0] == 'prim' and x[1] >> 21 & 1)
+        self.assertEqual(dict(r32)[0xd8], st[0xd8])
+        for k, want in enumerate((1 << 23, 1 << 22, 1 << 21)):              # window z 1, 0.5, 0.25 x 2^23
+            self.assertLess(abs(f32(tri32[2][k * 4 + 1]) - want), 8)
+        # XP
+        xp24 = dict(regs('tridicdf.dll', DEPTH_R5[0])[0])
+        self.assertEqual((xp24[0x2150] >> 18, xp24[0x2158], xp24[0x2124]), (192, 0x807fffff, 0xf0010102))
+        xp32 = dict(regs('tridicdf.dll', DEPTH_R5[1])[0])
+        self.assertEqual((xp32[0x2150] >> 18, xp32[0x2158], xp32[0x2124]), (256, 0x7fffffff, 0xf0010202))
+        r, p = regs('tridicdf.dll', DEPTH_R5[3])
+        self.assertEqual(dict(r)[0x2c28], 0x200000c0)                     # bit 17 clear, pitch 3 x 64
+        self.assertEqual([f32(p[0][2][k * 4 + 2]) for k in range(3)], [0.0, 0.5, 0.75])
+        r, p = regs('tridicdf.dll', DEPTH_R5[4])
+        self.assertEqual(dict(r)[0x2c28], 0x20020100)
+        self.assertEqual([f32(p[0][2][k * 4 + 2]) for k in range(3)], [1.0, 0.5, 0.25])
+        r, p = regs('tridicdf.dll', DEPTH_R5[5])
+        self.assertEqual(dict(r)[0x2c28], 0x200000c0)                     # also in a 32-bit mode
+        print('Depth formats (vendor ICDs): Blade 24-bit 1 - z (vertices, RE, clear) = the CiukiOS builder, Blade -z=32 '
+              'on the same registers, XP 32-bit z / z x 0xffffffff, XP "24-bit" = 16-bit Z unit at a 3w pitch PASS',
+              flush=True)
 
     def test_xp_round4_match_vendor(self):
         """Round 4: XP line stipple (0x2c8c, enable bit 11, draw bit 20 on a pattern restart), the polygon-stipple

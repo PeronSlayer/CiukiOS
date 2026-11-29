@@ -56,6 +56,9 @@ int gpuhist_trident_scene_state(struct trident_context *, struct gpuhist_trident
  * alpha test); -EOPNOTSUPP: Mesa's software path must draw. Never touches the device. */
 struct gpuhist_trident_xp_state;
 int gpuhist_trident_xp_scene_state(struct trident_context *, struct gpuhist_trident_xp_state *);
+/* fx-tridentxp round 5: makes the unit-0 texture's levels resident in the owner's texture heap in the XP texel format
+ * (the vendor's packing) and fills st->tex.base. -EOPNOTSUPP: no heap, too large or no CPU access (Mesa draws). */
+int gpuhist_trident_xp_texture_resident(struct trident_context *, struct gpuhist_trident_xp_state *);
 int gpuhist_trident_scene_texture(struct trident_context *, struct gl_texture_object *,
                                   struct gpuhist_trident_i1_state *);
 #endif

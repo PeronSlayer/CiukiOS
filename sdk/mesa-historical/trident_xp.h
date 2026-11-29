@@ -23,9 +23,13 @@ static inline int gpuhist_trident_xp_device(unsigned device)
 #define GPUHIST_TRIDENT_XP_TAG(reg) (0x7f88000fu | (((uint32_t)(reg) - 0x2000u) >> 2) << 4)
 #define GPUHIST_TRIDENT_XP_PAD 0xff800000u
 #define GPUHIST_TRIDENT_XP_RECORD_MAX 46u  /* 12 + Z 4 + alpha 2 + blend 2 + fog 6 + stipple 2 + 2 + 3 x 5 = 45 */
+/* round 5: a textured triangle adds the two texture blocks (52 register writes) and W, U, V per vertex */
+#define GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS 104u
+#define GPUHIST_TRIDENT_XP_TEX_RECORD_MAX (GPUHIST_TRIDENT_XP_RECORD_MAX + GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS + 9u)
 #define GPUHIST_TRIDENT_XP_STIPPLE_WORDS 66u  /* the polygon-stipple table record */
 #define GPUHIST_TRIDENT_XP_FILL_WORDS 22u     /* the 2D fill record */
 #define GPUHIST_TRIDENT_XP_STRIP_MAX 256u     /* vertices of one strip/fan record */
+#define GPUHIST_TRIDENT_XP_FILL_LIMIT 0x1000000u  /* round 5: 2D fill bases below 16 MiB (lead decision 2) */
 /* Primitives of the format word's low byte (C:triangle, C:lines, C:points; fx-tridentxp round 3). */
 enum { TRIDENT_XP_TRIANGLE = 0, TRIDENT_XP_LINE = 1, TRIDENT_XP_POINT = 2 };
 
@@ -37,6 +41,37 @@ enum {
     TRIDENT_XP_BF_ONE_MINUS_DST_ALPHA, TRIDENT_XP_BF_DST_COLOR, TRIDENT_XP_BF_ONE_MINUS_DST_COLOR,
     TRIDENT_XP_BF_SRC_ALPHA_SATURATE
 };
+/* fx-tridentxp round 5: the XP texture unit as Trident's Blade XP ICD programs it (tex: captures on tridicdf.dll with
+ * the harness's mipmap chains; docs/design/trident-blade-3d-commands.md "XP texture unit"). Texel formats in the
+ * order of the 0x2d00 format byte (bits 15-8): ARGB4444 0x8c, RGB565 0x84, ARGB1555 0x88, A8 0x40, L8 0x20, A8L8 0x28,
+ * I8 0x30; texels row-major at width x bytes per texel per row (the ICD's own packing), one base per level. */
+enum { TRIDENT_XP_TEX_ARGB4444, TRIDENT_XP_TEX_RGB565, TRIDENT_XP_TEX_ARGB1555, TRIDENT_XP_TEX_A8, TRIDENT_XP_TEX_L8,
+       TRIDENT_XP_TEX_AL88, TRIDENT_XP_TEX_I8, TRIDENT_XP_TEX_FORMATS };
+/* GL texture environments with a vendor combiner word (0x2d04) per format: MODULATE (all formats), DECAL (RGB and
+ * RGBA formats: 565, 4444, 1555, as OpenGL 1.1 table 3.18 defines it), REPLACE (all but A8, whose vendor word keeps
+ * the fragment alpha where GL takes the texel's; Mesa draws that case). BLEND (env colour) is not admitted. */
+enum { TRIDENT_XP_ENV_MODULATE, TRIDENT_XP_ENV_DECAL, TRIDENT_XP_ENV_REPLACE };
+enum { TRIDENT_XP_MIP_NONE, TRIDENT_XP_MIP_NEAREST, TRIDENT_XP_MIP_LINEAR };
+#define GPUHIST_TRIDENT_XP_TEX_LEVELS 12u   /* base registers 0x2d50..0x2d7c */
+#define GPUHIST_TRIDENT_XP_TEX_LOG2_MAX 8u  /* 256 texels per side (captured up to 256) */
+struct gpuhist_trident_xp_texture {
+    unsigned format;                        /* TRIDENT_XP_TEX_* */
+    unsigned env;                           /* TRIDENT_XP_ENV_* */
+    unsigned log2_width, log2_height;       /* level 0 */
+    unsigned levels;                        /* 1..; the full chain (max log2 + 1) when mipmap != NONE */
+    unsigned minify_linear, magnify_linear; /* GL_LINEAR within a level */
+    unsigned mipmap;                        /* TRIDENT_XP_MIP_* (between levels) */
+    uint32_t base[GPUHIST_TRIDENT_XP_TEX_LEVELS];   /* framebuffer byte offset of each level, 2-byte aligned */
+};
+/* Per vertex of a textured primitive: W (1 / clip w, 1 in an orthographic view) and the texture coordinates s, t
+ * as GL gives them (normalised; the vendor sends them unscaled, C:persp). Wrap is GL_REPEAT (the vendor programs no
+ * wrap field: GL_CLAMP and GL_CLAMP_TO_EDGE change no register). */
+struct gpuhist_trident_xp_texcoord { float w, u, v; };
+/* Bytes per texel of a format. */
+static inline unsigned gpuhist_trident_xp_texel_bytes(unsigned format)
+{
+    return format == TRIDENT_XP_TEX_A8 || format == TRIDENT_XP_TEX_L8 || format == TRIDENT_XP_TEX_I8 ? 1u : 2u;
+}
 struct gpuhist_trident_xp_state {
     unsigned z_test, z_write, z_function;   /* z_function: GL order NEVER..ALWAYS = 0..7 */
     unsigned blend, src_factor, dst_factor; /* TRIDENT_XP_BF_* */
@@ -55,6 +90,9 @@ struct gpuhist_trident_xp_state {
     /* round 4 (pstip: captures): polygon stipple, 0x2c04 bit 12, triangles only, with the table that
      * gpuhist_trident_xp_stipple_words loads. */
     unsigned polygon_stipple;
+    /* round 5: texture unit 0 on triangles (and strips/fans); the primitive then needs texture coordinates */
+    unsigned texture;
+    struct gpuhist_trident_xp_texture tex;
 };
 /* The 16-bit hardware code of a blend factor, or 0xffffffff. */
 uint32_t gpuhist_trident_xp_factor(unsigned factor);
@@ -76,6 +114,16 @@ int gpuhist_trident_xp_prim_words(const struct gpuhist_trident_target *t,
                                   const struct gpuhist_trident_xp_state *st, unsigned primitive,
                                   const struct gpuhist_trident_vertex *v, const uint8_t *fog,
                                   uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 5: one textured triangle (st->texture set): the record of gpuhist_trident_xp_prim_words with the
+ * two texture blocks before the format word, format bits W (0x4000) and U/V (0x0c00), and per vertex X Y [Z] W ARGB
+ * [fog] U V. `tc` gives W, s, t per vertex. The texture levels are not checked against any heap here (the kernel
+ * verifier does that against the owner's texture surface). Capacity GPUHIST_TRIDENT_XP_TEX_RECORD_MAX. */
+int gpuhist_trident_xp_tex_words(const struct gpuhist_trident_target *t, const struct gpuhist_trident_xp_state *st,
+                                 const struct gpuhist_trident_vertex v[3], const struct gpuhist_trident_xp_texcoord tc[3],
+                                 const uint8_t *fog, uint32_t *out, unsigned capacity);
+/* fx-tridentxp round 5: the two texture blocks alone (104 words), as the ICD writes them; for tests and the
+ * kernel-side comparison. -EINVAL for a texture the vendor grammar cannot express. */
+int gpuhist_trident_xp_texture_block(const struct gpuhist_trident_xp_texture *x, uint32_t *out, unsigned capacity);
 /* fx-tridentxp round 4: the polygon-stipple table as Trident's Blade XP ICD loads it (C:stipple, pstip:inc,
  * pstip:one): 0x2cbc = 0x00030000 (table 3, entry 0), then 32 entries through 0x2cc0, entry k = GL mask row
  * 31 - k packed most significant byte first (the GL row's first byte in bits 31-24, its leftmost pixel in
@@ -89,6 +137,12 @@ int gpuhist_trident_xp_strip_words(const struct gpuhist_trident_target *t,
                                    const struct gpuhist_trident_xp_state *st,
                                    const struct gpuhist_trident_vertex *v, const uint8_t *fog, unsigned count,
                                    unsigned fan, uint32_t *out, unsigned capacity);
+/* round 5: the same with texture coordinates (st->texture set; `tc` one per vertex). */
+int gpuhist_trident_xp_tex_strip_words(const struct gpuhist_trident_target *t,
+                                       const struct gpuhist_trident_xp_state *st,
+                                       const struct gpuhist_trident_vertex *v,
+                                       const struct gpuhist_trident_xp_texcoord *tc, const uint8_t *fog,
+                                       unsigned count, unsigned fan, uint32_t *out, unsigned capacity);
 /* fx-tridentxp round 4: glClear of a rectangle of the colour target (surface 0) or the Z surface (1) with the XP
  * 2D engine through the command DMA, as the ICD does (C:clear, C:cleardepth, clearsc:; X.Org xp_xaa.c solid
  * fill): 0x2150 pitch << 18 | base >> 4, 0x2138 x << 16 | y, 0x2140 w << 16 | h, 0x2128 solid fill, 0x215c,

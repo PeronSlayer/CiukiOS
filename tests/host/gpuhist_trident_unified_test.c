@@ -140,7 +140,13 @@ static void planner(void)
         memset(&s, 0, sizeof(s));
         struct gpuhist_dri_physical p = physical(xp[i], 32, 800, 600, 0x0f);   /* 1024x768x32 does not fit 8 MiB */
         assert(!gpuhist_trident_3d_plan(&s, &p) && s.xp && s.xp_shift == 13 && s.xp_agp == 0);
-        assert(!s.layout.texture_bytes && !(s.layout.back & 15) && !(s.layout.depth & 15));
+        /* round 5: the XP texture unit is admitted, with the heap between the front and back planes */
+        assert(s.layout.texture_bytes >= GPUHIST_TRIDENT_TEXTURE_MIN && s.layout.texture >= p.visible_bytes &&
+               s.layout.texture + s.layout.texture_bytes <= s.layout.back && !(s.layout.texture & 4095) &&
+               !(s.layout.back & 15) && !(s.layout.depth & 15));
+        struct gpuhist_trident_binding xb;
+        assert(!gpuhist_trident_3d_binding(&s, 3, 7, true, &xb) && xb.texture.offset == s.layout.texture &&
+               xb.texture.bytes == s.layout.texture_bytes && xb.texture.owner == 3 && xb.texture.generation == 7);
         memset(&s, 0, sizeof(s));
         p.revision = 0x10;
         assert(!gpuhist_trident_3d_plan(&s, &p) && s.xp_shift == 10);

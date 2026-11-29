@@ -6,11 +6,13 @@
  * MMIO callback and, when the DMA doorbell (0x2368) is written, fetches the
  * command buffer from its own bus-address map and executes it.
  * Documented/observed behaviour only: interior pixel centres, no silicon edge
- * rules, no dither, no texture or stipple (those words are counted as
- * unsupported and nothing is drawn). Conventions that are exact-chip items:
- * Z [0,1] stored as round(z * 0xffff) (16-bit) or round(z * 0xffffff)
- * (32-bit slot, as CiukiOS's Mesa visual; round 4: the ICD's glClear writes
- * z x 0xffffffff there, a decision recorded in the report); 565 write-mask
+ * rules, no dither; words it cannot place are counted as unsupported and
+ * draw nothing (round 4 added stipple, strips and fills, round 5 the texture
+ * unit, see "the texture unit" below). Conventions that are exact-chip items:
+ * Z [0,1] stored as round(z * 0xffff) (16-bit) or, round 5 (lead decision
+ * 1: the ICD's glClear writes z x 0xffffffff there), round(z * 0xffffffff)
+ * (32-bit Z, 0x2c28 bit 17); the 2D fill's 0x2150 read as pitch bytes in
+ * bits 31-18 (a multiple of 16) and base / 16 in bits 21-0; 565 write-mask
  * bits select whole channels. Round 3 (also
  * exact-chip items): a point lights pixel (floor x, floor y); a one-pixel
  * line steps max(|dx|,|dy|) pixels from its first vertex (the last vertex's
@@ -39,6 +41,7 @@ struct xpm {
     uint32_t slot[3][8];
     unsigned slot_valid, style_count, table_sel, table_idx, fills, continuations, stipple_skips;
     uint32_t table[4][64];
+    unsigned texels, tex_lo, tex_hi;   /* round 5: textured fragments; byte range of every texel read */
 };
 static float xpm_f(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
 static unsigned xpm_cmp(unsigned f, unsigned a, unsigned b)
@@ -90,12 +93,12 @@ static void xpm_pixel(struct xpm *m, unsigned x, unsigned y, double S[4], double
     if ((en >> 15 & 1) && !xpm_cmp(at >> 29, (unsigned)S[0], at >> 16 & 255)) { ++m->afails; return; }
     unsigned zv = 0, zoff = 0;
     if (en >> 20 & 1) {
-        zv = (unsigned)floor(zz * (zbytes == 2 ? 65535.0 : 16777215.0) + .5);
+        zv = (unsigned)floor(zz * (zbytes == 2 ? 65535.0 : 4294967295.0) + .5);
         zoff = zbase + y * zpitch + x * zbytes;
         unsigned old = 0;
         assert((uint64_t)zoff + zbytes <= m->vram_bytes);
         if (zbytes == 2) { uint16_t s; memcpy(&s, m->vram + zoff, 2); old = s; }
-        else { uint32_t s; memcpy(&s, m->vram + zoff, 4); old = s & 0xffffff; }
+        else { uint32_t s; memcpy(&s, m->vram + zoff, 4); old = s; }
         if (!xpm_cmp(zctl >> 29, zv, old)) { ++m->zfails; return; }
     }
     const unsigned doff = cbase + y * dpitch + x * dcpp;
@@ -129,15 +132,107 @@ static void xpm_pixel(struct xpm *m, unsigned x, unsigned y, double S[4], double
     }
     ++m->pixels;
 }
-struct xpm_vertex { double x, y, z, f; uint32_t c; };
+struct xpm_vertex { double x, y, z, f, w, u, v; uint32_t c; };
 static void xpm_vertices(const struct xpm *m, const uint32_t *vw, unsigned n, struct xpm_vertex *p)
 {
-    const unsigned z = !!(m->fmt & 0x8000), fog = !!(m->fmt & 0x1000), per = 3 + z + fog;
+    const unsigned z = !!(m->fmt & 0x8000), fog = !!(m->fmt & 0x1000), w = !!(m->fmt & 0x4000),
+        uv = (m->fmt & 0xc00) ? 2 : 0, per = 3 + z + fog + w + uv;
     for (unsigned i = 0; i < n; ++i) {
         const uint32_t *q = vw + i * per;
         p[i].x = xpm_f(q[0]); p[i].y = xpm_f(q[1]); p[i].z = z ? xpm_f(q[2]) : 0;
-        p[i].c = q[2 + z]; p[i].f = fog ? (q[3 + z] >> 24) / 255.0 : 1;
+        p[i].w = w ? xpm_f(q[2 + z]) : 1;
+        p[i].c = q[2 + z + w]; p[i].f = fog ? (q[3 + z + w] >> 24) / 255.0 : 1;
+        p[i].u = uv ? xpm_f(q[3 + z + w + fog]) : 0; p[i].v = uv ? xpm_f(q[4 + z + w + fog]) : 0;
     }
+}
+/* ---- fx-tridentxp round 5: the texture unit (tex: captures; exact-chip conventions noted) -------------------
+ * Level l: base 0x2d50 + 4l, row pitch / width / height in the 16-bit halves of 0x2d80.. / 0x2d98.. / 0x2db0..
+ * (level 2k in bits 31-16, 2k + 1 in 15-0); format byte 0x2d00 bits 15-8; filters 0x2d30; GL_REPEAT wrap. Texel
+ * centres at (i + 0.5) / size; LOD from the pixel's U/V derivatives as GL 1.1 section 3.8.5 defines it (the
+ * engine's own LOD arithmetic is an exact-chip item); combiner 0x2d04 read as colour selector in bits 15-8 (0x12
+ * texel x fragment, 0x11 fragment, 0x22 texel, 0x21 GL DECAL) and alpha selector in bits 7-0 (0x04 / 0x14 texel x
+ * fragment, 0x12 fragment, 0x24 texel), the reading under which every captured word gives its GL environment. */
+static unsigned xpm_half(const struct xpm *m, unsigned reg, unsigned l)
+{
+    return m->r[(reg - 0x2000 + 4 * (l / 2)) / 4] >> (l & 1 ? 0 : 16) & 0xffffu;
+}
+static void xpm_texel(struct xpm *m, unsigned l, int tx, int ty, double out[4])
+{
+    const unsigned fb = m->r[0xd00 / 4] >> 8 & 0xff, wf = xpm_half(m, 0x2d98, l), hf = xpm_half(m, 0x2db0, l);
+    const unsigned w = wf & 0xfff, h = hf & 0xfff, pitch = xpm_half(m, 0x2d80, l), bpt = fb == 0x40 || fb == 0x20 || fb == 0x30 ? 1 : 2;
+    assert(w && h && pitch == w * bpt && "model: level fields");
+    const unsigned x = (unsigned)(((tx % (int)w) + (int)w) % (int)w), y = (unsigned)(((ty % (int)h) + (int)h) % (int)h);
+    const unsigned at = m->r[(0xd50 + 4 * l) / 4] + y * pitch + x * bpt;
+    assert((uint64_t)at + bpt <= m->vram_bytes);
+    if (!m->tex_hi || at < m->tex_lo) m->tex_lo = at;
+    if (at + bpt > m->tex_hi) m->tex_hi = at + bpt;
+    unsigned t = m->vram[at];
+    if (bpt == 2) t |= (unsigned)m->vram[at + 1] << 8;
+    double a = 255, r, g, b;
+    switch (fb) {
+    case 0x8c: a = (t >> 12) * 17; r = (t >> 8 & 15) * 17; g = (t >> 4 & 15) * 17; b = (t & 15) * 17; break;
+    case 0x84: r = (t >> 11) * 255 / 31.; g = (t >> 5 & 63) * 255 / 63.; b = (t & 31) * 255 / 31.; break;
+    case 0x88: a = (t >> 15) * 255; r = (t >> 10 & 31) * 255 / 31.; g = (t >> 5 & 31) * 255 / 31.; b = (t & 31) * 255 / 31.; break;
+    case 0x40: a = t; r = g = b = 0; break;
+    case 0x20: r = g = b = t; break;
+    case 0x28: a = t >> 8; r = g = b = t & 255; break;
+    case 0x30: a = r = g = b = t; break;
+    default: assert(!"model: texel format"); r = g = b = 0;
+    }
+    out[0] = a; out[1] = r; out[2] = g; out[3] = b;
+}
+static void xpm_level_sample(struct xpm *m, unsigned l, double u, double v, unsigned linear, double out[4])
+{
+    const double w = xpm_half(m, 0x2d98, l) & 0xfff, h = xpm_half(m, 0x2db0, l) & 0xfff;
+    if (!linear) { xpm_texel(m, l, (int)floor(u * w), (int)floor(v * h), out); return; }
+    const double x = u * w - .5, y = v * h - .5, fx = x - floor(x), fy = y - floor(y);
+    double t[4][4];
+    for (unsigned k = 0; k < 4; ++k) xpm_texel(m, l, (int)floor(x) + (int)(k & 1), (int)floor(y) + (int)(k >> 1), t[k]);
+    for (unsigned q = 0; q < 4; ++q)
+        out[q] = (1 - fx) * (1 - fy) * t[0][q] + fx * (1 - fy) * t[1][q] + (1 - fx) * fy * t[2][q] + fx * fy * t[3][q];
+}
+static void xpm_texture(struct xpm *m, double u, double v, double lod, double S[4])
+{
+    const uint32_t f = m->r[0xd30 / 4], cw = m->r[0xd04 / 4];
+    const unsigned mip = f >> 24 & 3, minl = !!(f & 0x90000), magl = !!(f & 0x2400);
+    unsigned levels = 0;
+    while (levels < 12 && xpm_half(m, 0x2d98, levels)) ++levels;
+    double T[4];
+    const double c = magl && !minl && mip == 1 ? .5 : 0;   /* GL 1.1 3.8.6 */
+    if (lod <= c || !mip) xpm_level_sample(m, 0, u, v, lod <= c ? magl : minl, T);
+    else {
+        const double top = levels - 1;
+        if (mip == 1) {
+            double d = lod <= .5 ? 0 : ceil(lod + .5) - 1;
+            xpm_level_sample(m, (unsigned)fmin(d, top), u, v, minl, T);
+        } else {
+            const double lo = fmin(floor(lod), top), hi = fmin(lo + 1, top), fr = lod >= top ? 0 : lod - floor(lod);
+            double a[4], b[4];
+            xpm_level_sample(m, (unsigned)lo, u, v, minl, a);
+            xpm_level_sample(m, (unsigned)hi, u, v, minl, b);
+            for (unsigned q = 0; q < 4; ++q) T[q] = (1 - fr) * a[q] + fr * b[q];
+        }
+    }
+    for (unsigned q = 0; q < 4; ++q) T[q] = floor(T[q] + .5);
+    const unsigned cs = cw >> 8 & 0xff, as = cw & 0xff;
+    double o[4];
+    for (unsigned q = 1; q < 4; ++q) {
+        switch (cs) {
+        case 0x12: o[q] = floor(T[q] * S[q] / 255 + .5); break;
+        case 0x11: o[q] = S[q]; break;
+        case 0x22: o[q] = T[q]; break;
+        case 0x21: o[q] = floor((S[q] * (255 - T[0]) + T[q] * T[0]) / 255 + .5); break;
+        default: assert(!"model: combiner colour selector"); o[q] = 0;
+        }
+    }
+    switch (as) {
+    case 0x04: case 0x14: o[0] = floor(T[0] * S[0] / 255 + .5); break;
+    case 0x12: o[0] = S[0]; break;
+    case 0x24: o[0] = T[0]; break;
+    default: assert(!"model: combiner alpha selector"); o[0] = 0;
+    }
+    for (unsigned q = 0; q < 4; ++q) S[q] = o[q];
+    ++m->texels;
 }
 static void xpm_draw(struct xpm *m, const uint32_t *vw)
 {
@@ -158,6 +253,23 @@ static void xpm_draw(struct xpm *m, const uint32_t *vw)
         for (unsigned i = 0; i < 3; ++i)
             for (unsigned q = 0; q < 4; ++q) S[q] += l[i] * (p[i].c >> (24 - 8 * q) & 255);
         for (unsigned q = 0; q < 4; ++q) S[q] = floor(S[q] + .5);
+        if ((m->r[0xc04 / 4] & 0x500) == 0x500) {
+            /* perspective-correct s, t: weights l_i W_i; derivatives from the neighbouring pixel centres */
+            double uvq[3][2];
+            for (unsigned k = 0; k < 3; ++k) {
+                const double qx = px + (k == 1), qy = py + (k == 2);
+                double b0 = ((p[1].x - qx) * (p[2].y - qy) - (p[1].y - qy) * (p[2].x - qx)) / area;
+                double b1 = ((p[2].x - qx) * (p[0].y - qy) - (p[2].y - qy) * (p[0].x - qx)) / area, b2 = 1 - b0 - b1;
+                const double d = b0 * p[0].w + b1 * p[1].w + b2 * p[2].w;
+                uvq[k][0] = (b0 * p[0].w * p[0].u + b1 * p[1].w * p[1].u + b2 * p[2].w * p[2].u) / d;
+                uvq[k][1] = (b0 * p[0].w * p[0].v + b1 * p[1].w * p[1].v + b2 * p[2].w * p[2].v) / d;
+            }
+            const double tw = xpm_half(m, 0x2d98, 0) & 0xfff, th = xpm_half(m, 0x2db0, 0) & 0xfff;
+            const double dux = (uvq[1][0] - uvq[0][0]) * tw, dvx = (uvq[1][1] - uvq[0][1]) * th;
+            const double duy = (uvq[2][0] - uvq[0][0]) * tw, dvy = (uvq[2][1] - uvq[0][1]) * th;
+            const double rho = fmax(sqrt(dux * dux + dvx * dvx), sqrt(duy * duy + dvy * dvy));
+            xpm_texture(m, uvq[0][0], uvq[0][1], rho > 0 ? log2(rho) : -100, S);
+        }
         xpm_pixel(m, x, y, S, l[0] * p[0].z + l[1] * p[1].z + l[2] * p[2].z,
                   l[0] * p[0].f + l[1] * p[1].f + l[2] * p[2].f);
     }
@@ -201,7 +313,7 @@ static void xpm_fill(struct xpm *m)
 {
     const uint32_t cmd = m->r[0x124 / 4], dst = m->r[0x150 / 4], xy = m->r[0x138 / 4], wh = m->r[0x140 / 4];
     assert((cmd == 0xf0010102u || cmd == 0xf0010202u) && m->r[0x128 / 4] == 0x4000u && "model: solid fill only");
-    const unsigned cpp = cmd == 0xf0010202u ? 4 : 2, pitch = dst >> 18, base = (dst & 0x3ffffu) << 4;
+    const unsigned cpp = cmd == 0xf0010202u ? 4 : 2, pitch = (dst >> 18) & ~15u, base = (dst & 0x3fffffu) << 4;
     for (unsigned y = 0; y < (wh & 0xffff); ++y) for (unsigned x = 0; x < (wh >> 16); ++x) {
         const unsigned off = base + ((xy & 0xffff) + y) * pitch + ((xy >> 16) + x) * cpp;
         xpm_touch(m, off, cpp);
@@ -226,7 +338,8 @@ static void xpm_execute(struct xpm *m, const uint32_t *w, unsigned n)
         else if ((t == 0xffe07081u || t == 0xffe03881u) && (m->fmt & 0xf0) == 0x20 && m->slot_valid) {
             /* round 4 (stripn:, fann:): one vertex; 0x3881 keeps slots (a, c), 0x7081 keeps (c, b) (derived from
              * the vendor's strip and fan orders; exact-chip item) */
-            const unsigned per = 2 + !!(m->fmt & 0x8000) + !!(m->fmt & 0x2000) + !!(m->fmt & 0x1000);
+            const unsigned per = 2 + !!(m->fmt & 0x8000) + !!(m->fmt & 0x2000) + !!(m->fmt & 0x1000) +
+                                 !!(m->fmt & 0x4000) + ((m->fmt & 0xc00) ? 2 : 0);
             assert(i + 1 + per <= n && per <= 8);
             uint32_t a[8], b[8], c[8];
             memcpy(a, m->slot[0], sizeof a); memcpy(b, m->slot[1], sizeof b); memcpy(c, m->slot[2], sizeof c);
@@ -245,7 +358,8 @@ static void xpm_execute(struct xpm *m, const uint32_t *w, unsigned n)
                 !!(m->fmt & 0x2000) + !!(m->fmt & 0x1000) + ((m->fmt & 0xc00) ? 2 : 0);
             const unsigned nv = (t & 0x8000) ? (prim == 0x20 ? 3 : prim == 0x10 ? 2 : 1) : 1;
             const uint32_t want = prim == 0x10 ? 0xffe88081u : 0xffe08081u;
-            if ((t & ~(prim == 0x10 ? 1u << 20 : 0)) != want || (m->fmt & 0x4c00) || !(m->fmt & 0x2000)) {
+            if ((t & ~(prim == 0x10 ? 1u << 20 : 0)) != want || ((m->fmt & 0x4c00) && (prim != 0x20 ||
+                (m->fmt & 0x4c00) != 0x4c00 || (m->r[0xc04 / 4] & 0x500) != 0x500)) || !(m->fmt & 0x2000)) {
                 ++m->unsupported;
                 i += 1 + nv * per;
                 continue;

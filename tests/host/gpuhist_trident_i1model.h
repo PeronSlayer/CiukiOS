@@ -9,9 +9,15 @@
  * Conventions that are exact-chip items (ledger): W scales U/V perspective
  * weights (u = sum(l_i u_i W_i) / sum(l_i W_i)). Z normalisation is off as
  * in Trident's Blade 3D ICD: Z arrives in buffer units (16-bit buffer: the
- * value is the Z scaled to 0xffff00, stored as value/256; 32-bit slot: the
- * value is stored as is, round-to-nearest). The polygon opcode is 0101 as
- * the ICD issues it (fx-tridentxp round 2). */
+ * value is the Z scaled to 0xffff00, stored as value/256). Round 5 (lead
+ * decision 1, the ICD's 24-bit pixel format): a 24-bit Z in a 32-bit slot
+ * (VT8601A p.133: the MSB byte unused) arrives as (1 - z) x 0xffffff / 2 with
+ * the GL compare codes unchanged; the model stores twice the value in bits
+ * 23-0 (the ICD's clear writes (1 - z) x 0xffffff there, bit 31 set), keeps
+ * the upper byte, and compares the de-inverted values 0xffffff - v (exact-chip
+ * items: the factor 2, the compare direction, which the manual's compare text
+ * does not state per depth). The polygon opcode is 0101 as the ICD issues it
+ * (fx-tridentxp round 2). */
 #ifndef GPUHIST_TRIDENT_I1MODEL_H
 #define GPUHIST_TRIDENT_I1MODEL_H
 #include <assert.h>
@@ -96,12 +102,14 @@ static void i1m_pixel(struct i1m *m, unsigned x, unsigned y, double a, double r,
     unsigned zv = 0, zoff = 0;
     if (ztest) {
         /* the RE's Z is signed internally (p.121); the pixel engine gets an unsigned value: clamp (model) */
-        const double zs = floor((zbytes == 2 ? zz / 256 : zz) + .5), zlim = zbytes == 2 ? 0xffff : 0xffffff;
+        const double zs = floor((zbytes == 2 ? zz / 256 : 2 * zz) + .5), zlim = zbytes == 2 ? 0xffff : 0xffffff;
         zv = zs < 0 ? 0 : zs > zlim ? (unsigned)zlim : (unsigned)zs;
         zoff = zbase + y * zpitch + x * zbytes;
         unsigned old = zbytes == 2 ? ((uint16_t)i1m_rd(m, zoff)) : i1m_rd(m, zoff) & 0xffffff;
         if (zbytes == 2) { uint16_t s; memcpy(&s, m->vram + zoff, 2); old = s; }
-        if (!i1m_cmp(zf & 7, zv, old)) { ++m->zfails; return; }
+        if (!(zbytes == 2 ? i1m_cmp(zf & 7, zv, old) : i1m_cmp(zf & 7, 0xffffffu - zv, 0xffffffu - old))) {
+            ++m->zfails; return;
+        }
     }
     const unsigned doff = dbase + y * dpitch + x * dcpp;
     if (blend) {
@@ -138,7 +146,7 @@ static void i1m_pixel(struct i1m *m, unsigned x, unsigned y, double a, double r,
      * alpha passed (alpha-failed fragments never reach this point). */
     if (ztest && !(zf >> 5 & 1)) {
         if (zbytes == 2) { uint16_t o = (uint16_t)zv; memcpy(m->vram + zoff, &o, 2); }
-        else { uint32_t o = zv; memcpy(m->vram + zoff, &o, 4); }
+        else { uint32_t o = (i1m_rd(m, zoff) & 0xff000000u) | zv; memcpy(m->vram + zoff, &o, 4); }
     }
     ++m->pixels;
 }

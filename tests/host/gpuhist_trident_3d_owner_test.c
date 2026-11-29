@@ -31,7 +31,8 @@ int main(void)
     CHECK(!gpuhist_trident_3d_release(&s));
     struct gpuhist_dri_physical bad = p;
     /* fx-tridentxp round 3: one owner for every Trident 3D chip; the XP engine is admitted, XP4/XP5 are not */
-    bad.device = 0x9910; CHECK(!gpuhist_trident_3d_plan(&s, &bad) && s.xp && s.xp_shift == 13 && !s.layout.texture_bytes);
+    /* round 5: the XP texture unit is admitted, so the XP gets the texture heap too */
+    bad.device = 0x9910; CHECK(!gpuhist_trident_3d_plan(&s, &bad) && s.xp && s.xp_shift == 13 && s.layout.texture_bytes);
     CHECK(!gpuhist_trident_3d_release(&s));
     bad.device = 0x2100; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EOPNOTSUPP);
     bad = p; bad.bpp = 24; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);

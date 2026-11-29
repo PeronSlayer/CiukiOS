@@ -18,14 +18,19 @@
 #define EN_FOG   (1u << 2)
 #define EN_LSTIP (1u << 11)   /* round 4: line stipple (C:linestipple) */
 #define EN_PSTIP (1u << 12)   /* round 4: polygon stipple (C:stipple, pstip:) */
+#define EN_TEX   0x00000500u  /* round 5: texture unit (bits 8 and 10, tex:) */
 #define STRIP_MAX 256u        /* = GPUHIST_TRIDENT_XP_STRIP_MAX of the builder */
 
+/* Round 5: surfaces anywhere in the card's 16 MiB (lead decision 2: the 2D fill trusts the hardware); the 3D
+ * registers 0x2c50/0x2c24 keep bases below 8 MiB (XP_3D_LIMIT, exact-chip item 6). */
+#define XP_3D_LIMIT   0x800000u
+#define XP_FILL_LIMIT 0x1000000u
 static int owned(const struct gpuhist_trident_binding *b, const struct gpuhist_trident_surface *s)
 {
     return s->owner == b->owner && s->generation == b->generation &&
         (s->cpp == 2 || s->cpp == 4) && s->pitch % s->cpp == 0 && !(s->pitch & 15) &&
         s->pitch <= 8192 && s->pitch / s->cpp >= b->width && s->bytes &&
-        (uint64_t)s->pitch * b->height <= s->bytes && !(s->offset & 15) && s->offset < 0x800000 &&
+        (uint64_t)s->pitch * b->height <= s->bytes && !(s->offset & 15) && s->offset < XP_FILL_LIMIT &&
         b->framebuffer_bytes > 4096 && s->offset <= b->framebuffer_bytes - 4096 &&
         s->bytes <= b->framebuffer_bytes - 4096 - s->offset;
 }
@@ -66,6 +71,14 @@ static int value_in(uint32_t bits, uint32_t limit)
     return bits <= limit;                /* refuses sign, NaN and Inf too */
 }
 
+/* round 5: a textured vertex X Y [Z] W ARGB [fog] U V: W positive, finite and normal; U and V finite with |c| < 32768
+ * (the texture repeats, so any coordinate addresses only the texture's own texels). */
+static int xp_uv(uint32_t bits) { return (bits & 0x7fffffffu) < 0x47000000u; }
+static int xp_texcoords(const uint32_t *q, unsigned z, unsigned fog)
+{
+    const uint32_t wv = q[2 + z];
+    return wv >= 0x00800000u && wv < 0x7f800000u && xp_uv(q[4 + z + fog]) && xp_uv(q[5 + z + fog]);
+}
 static int factor(uint32_t code, int source)
 {
     switch (code) {
@@ -77,6 +90,79 @@ static int factor(uint32_t code, int source)
 }
 
 static int reg(const uint32_t *w, uint32_t r) { return w[0] == TAG(r); }
+
+/* fx-tridentxp round 5: the two texture blocks of a textured triangle, in the ICD's register order (tex: captures,
+ * docs/design/trident-blade-3d-commands.md "XP texture unit"). Admitted (0x2d00 bits 31-8, 0x2d04) pairs: MODULATE,
+ * DECAL (565, 4444, 1555) and REPLACE (all but A8) for the seven texel formats; each level's base, row pitch
+ * (width x bytes per texel) and size fields consistent with 0x2dc8, every level inside the owner's texture surface. */
+#define XP_TEX_WORDS 104u
+static const uint32_t xp_tex_pairs[][2] = {
+    /* MODULATE: 4444, 565, 1555, A8, L8, A8L8, I8 */
+    {0x00208c00u, 0x00101204u}, {0x10008400u, 0x00101212u}, {0x00208800u, 0x00101204u}, {0x00204000u, 0x04001114u},
+    {0x10002000u, 0x00101212u}, {0x00202800u, 0x00101204u}, {0x00203000u, 0x00101204u},
+    /* DECAL: 4444, 565, 1555 */
+    {0x10008c00u, 0x0ca82112u}, {0x10008400u, 0x04002212u}, {0x10008800u, 0x0ca82112u},
+    /* REPLACE: 4444, 565, 1555, L8, A8L8, I8 */
+    {0x10008c00u, 0x04002224u}, {0x10008400u, 0x04002212u}, {0x10008800u, 0x04002224u}, {0x10002000u, 0x04002212u},
+    {0x10002800u, 0x04002224u}, {0x10003000u, 0x04002224u}};
+static int xp_texture_block(const struct gpuhist_trident_binding *b, const uint32_t *w, unsigned left)
+{
+    static const uint16_t order[52] = {
+        0x2d00, 0x2d94, 0x2d04, 0x2d08, 0x2d0c, 0x2d10, 0x2d28, 0x2d2c, 0x2d30, 0x2d38,
+        0x2d50, 0x2d54, 0x2d58, 0x2d5c, 0x2d60, 0x2d64, 0x2d68, 0x2d6c, 0x2d70, 0x2d74, 0x2d78, 0x2d7c,
+        0x2d80, 0x2d98, 0x2db0, 0x2d84, 0x2d9c, 0x2db4, 0x2d88, 0x2da0, 0x2db8, 0x2d8c, 0x2da4, 0x2dbc,
+        0x2d90, 0x2da8, 0x2dc0, 0x2d94, 0x2dac, 0x2dc4, 0x2dc8, 0x2dd4,
+        0x2d00, 0x2d04, 0x2d0c, 0x2d10, 0x2d14, 0x2d28, 0x2d34, 0x2d38, 0x2dc8, 0x2dd8};
+    const struct gpuhist_trident_surface *t = &b->texture;
+    if (left < XP_TEX_WORDS || !t->bytes || t->owner != b->owner || t->generation != b->generation ||
+        t->offset >= XP_FILL_LIMIT || t->bytes > XP_FILL_LIMIT - t->offset ||
+        (uint64_t)t->offset + t->bytes > (uint64_t)b->framebuffer_bytes - 4096u)
+        return -EINVAL;
+    uint32_t v[52];
+    for (unsigned i = 0; i < 52; ++i) {
+        if (!reg(w + 2 * i, order[i])) return -EINVAL;
+        v[i] = w[2 * i + 1];
+    }
+    const uint32_t fw = v[0] & ~0xffu, ew = v[2];
+    unsigned pair = 0, found = 0;
+    for (; pair < sizeof(xp_tex_pairs) / sizeof(*xp_tex_pairs); ++pair)
+        if (xp_tex_pairs[pair][0] == fw && xp_tex_pairs[pair][1] == ew) { found = 1; break; }
+    const uint32_t fbyte = fw >> 8 & 0xffu;
+    const unsigned bpt = fbyte == 0x40u || fbyte == 0x20u || fbyte == 0x30u ? 1u : 2u;
+    const uint32_t filter = v[8], sizes = v[40];
+    const unsigned lw = sizes >> 28, lh = sizes >> 20 & 15u;
+    const unsigned mip = filter >> 24 & 3u, minl = filter >> 16 & 9u, magl = filter >> 10 & 9u;
+    if (!found || (v[0] & 0xffu) != 0x09u || v[1] != 0x20002000u || v[3] || v[4] != 0x30000000u ||
+        v[5] != 0xc0000000u || v[6] || v[7] || v[9] || (sizes & 0x000fff00u) != 0 || (sizes & 0xffu) != 0xffu ||
+        lw > 8 || lh > 8 || mip == 3 || (minl != 0 && minl != 9) || (magl != 0 && magl != 9) ||
+        (filter & ~0xf3092400u) ||
+        (filter >> 28) != (mip || (minl != 0) != (magl != 0) ? (lw > lh ? lw : lh) : 0u) ||
+        v[41] != ((4096u / ((1u << lw) < 4 ? 4u : (1u << lw))) << 16 | ((1u << lh) >= 8 ? 4096u >> lh : 4u)) ||
+        v[42] != (fw | 0x80u) || v[43] != ew || v[44] != 0x30000000u || v[45] != 0xc0000000u ||
+        v[46] || v[47] || v[48] || v[49] || v[50] != sizes || v[51])
+        return -EINVAL;
+    /* levels: present while the width field is set; level l of a w x h map is max(w >> l, 1) x max(h >> l, 1) */
+    const unsigned chain = (lw > lh ? lw : lh) + 1;
+    unsigned levels = 0;
+    for (unsigned l = 0; l < 12; ++l) {
+        const unsigned k = l / 2, sh = l & 1 ? 0 : 16;
+        const uint32_t pitch = v[22 + 3 * k] >> sh & 0xffffu, wf = v[23 + 3 * k] >> sh & 0xffffu,
+                       hf = v[24 + 3 * k] >> sh & 0xffffu, base = v[10 + l];
+        if (!wf) {
+            if (pitch || hf || base) return -EINVAL;
+            continue;
+        }
+        if (l != levels || l >= chain) return -EINVAL;   /* contiguous from level 0, at most the full chain */
+        const unsigned ll = lw > l ? lw - l : 0, lhh = lh > l ? lh - l : 0;
+        if (wf != (ll << 12 | 1u << ll) || hf != (lhh << 12 | 1u << lhh) || pitch != (1u << ll) * bpt ||
+            (base & 1u) || base < t->offset ||
+            (uint64_t)base + (uint64_t)pitch * (1u << lhh) > (uint64_t)t->offset + t->bytes)
+            return -EINVAL;
+        ++levels;
+    }
+    if (!levels || (mip && levels != chain)) return -EINVAL;
+    return (int)XP_TEX_WORDS;
+}
 
 /* fx-tridentxp round 4: the polygon-stipple table (C:stipple, pstip:): table 3 from entry 0, 32 entries. The
  * entries are a mask with no addressing side effect. */
@@ -90,13 +176,13 @@ static int xp_stipple_table(const uint32_t *w, unsigned left)
 
 /* fx-tridentxp round 4: the 2D solid fill of glClear (C:clear, C:cleardepth, clearsc:; X.Org xp_xaa.c). The 2D
  * engine does not clip here, so the rectangle must lie inside the binding's clip, on an owned 16- or 32-bit
- * colour, back or Z surface. */
+ * colour, back or Z surface (round 5: bases below 16 MiB, lead decision 2). */
 static int xp_fill_record(const struct gpuhist_trident_binding *b, const uint32_t *w, unsigned left)
 {
     if (left < 22) return -EINVAL;
     const struct gpuhist_trident_surface *cand[3] = {&b->colour, &b->back, &b->depth}, *s = 0;
     for (unsigned i = 0; i < 3 && !s; ++i)
-        if (cand[i]->bytes && owned(b, cand[i]) && cand[i]->pitch < 16384u && cand[i]->offset < 0x400000u &&
+        if (cand[i]->bytes && owned(b, cand[i]) && cand[i]->pitch < 16384u && cand[i]->offset < XP_FILL_LIMIT &&
             w[1] == (cand[i]->pitch << 18 | cand[i]->offset >> 4)) s = cand[i];
     if (!s) return -EINVAL;
     const uint32_t cmd = s->cpp == 4 ? 0xf0010202u : 0xf0010102u;
@@ -125,20 +211,22 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
     const struct gpuhist_trident_surface *s = &b->colour;
     if (b->back.bytes && w[1] == b->back.offset) s = &b->back;
     const uint32_t mask = s->cpp == 4 ? 0xffffffffu : 0x00f8fcf8u;
-    if (!reg(w, 0x2c50) || w[1] != s->offset ||
+    if (!reg(w, 0x2c50) || w[1] != s->offset || s->offset >= XP_3D_LIMIT ||
         !reg(w + 2, 0x2c54) || w[3] != (0x0c000000u | (s->cpp == 4 ? 0x330000u : 0x110000u) | s->pitch) ||
         !reg(w + 4, 0x2c80) || w[5] != (0x20008000u | b->y1 << 16 | b->y2) ||
         !reg(w + 6, 0x2c84) || w[7] != (b->x1 << 16 | b->x2) ||
         !reg(w + 8, 0x2c94) || w[9] != mask || !reg(w + 10, 0x2c04))
         return -EINVAL;
     const uint32_t en = w[11];
-    if ((en & ~(EN_ZTEST | EN_ZMASK | EN_ATEST | EN_BLEND | EN_FOG | EN_LSTIP | EN_PSTIP)) != EN_BASE ||
+    if ((en & ~(EN_ZTEST | EN_ZMASK | EN_ATEST | EN_BLEND | EN_FOG | EN_LSTIP | EN_PSTIP | EN_TEX)) != EN_BASE ||
+        ((en & EN_TEX) && (en & EN_TEX) != EN_TEX) || ((en & EN_TEX) && (en & EN_LSTIP)) ||
         ((en & EN_ZMASK) && !(en & EN_ZTEST)) || ((en & EN_LSTIP) && (en & EN_PSTIP))) return -EINVAL;
     const unsigned z = !!(en & EN_ZTEST);
     unsigned at = 12;
     if (z) {
         const struct gpuhist_trident_surface *d = &b->depth;
-        if (!d->bytes || left < at + 4 || !reg(w + at, 0x2c24) || w[at + 1] != d->offset ||
+        if (!d->bytes || d->offset >= XP_3D_LIMIT || left < at + 4 || !reg(w + at, 0x2c24) ||
+            w[at + 1] != d->offset ||
             !reg(w + at + 2, 0x2c28) ||
             (w[at + 3] & 0x1fffffffu) != ((d->cpp == 4 ? 0x20000u : 0) | d->pitch))
             return -EINVAL;
@@ -169,22 +257,30 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
             return -EINVAL;
         at += 2;
     }
-    const unsigned per = 3 + z + fog;
+    const unsigned tex = !!(en & EN_TEX);
+    if (tex) {
+        const int k = xp_texture_block(b, w + at, left - at);
+        if (k < 0) return k;
+        at += (unsigned)k;
+    }
+    const unsigned per = 3 + z + fog + 3 * tex;
     if (left < at + 2) return -EINVAL;
-    const uint32_t format = 0xffc32000u | (z ? 0x8000u : 0) | (fog ? 0x1000u : 0);
+    const uint32_t format = 0xffc32000u | (z ? 0x8000u : 0) | (fog ? 0x1000u : 0) | (tex ? 0x4c00u : 0);
     unsigned vertices;
     if (w[at] == (format | 0x20u) && w[at + 1] == 0xffe08081u && !lstip) vertices = 3;   /* triangle */
-    else if (w[at] == (format | 0x10u) && !(en & EN_PSTIP) &&
+    else if (w[at] == (format | 0x10u) && !(en & EN_PSTIP) && !tex &&
              (w[at + 1] == 0xffe88081u || (lstip && w[at + 1] == 0xfff88081u))) vertices = 2;   /* line */
-    else if (w[at] == format && w[at + 1] == 0xffe08081u && !lstip && !(en & EN_PSTIP)) vertices = 1;  /* point */
+    else if (w[at] == format && w[at + 1] == 0xffe08081u && !lstip && !(en & EN_PSTIP) && !tex) vertices = 1;  /* point */
     else return -EINVAL;
     if (left < at + 2 + vertices * per) return -EINVAL;
     at += 2;
-    const uint32_t xmax = bound(b->width * 8), ymax = bound(b->height * 8);
+    /* round 5: y up to height + 1/8 (upstream's top row; the builder's bound) */
+    const uint32_t xmax = bound(b->width * 8), ymax = bound(b->height * 8 + 1);
     for (unsigned i = 0; i < vertices; ++i, at += per) {
         if (!value_in(w[at], xmax) || !value_in(w[at + 1], ymax) ||
             (z && !value_in(w[at + 2], 0x3f800000u)) ||
-            (fog && (w[at + per - 1] & 0x00ffffffu))) return -EINVAL;   /* fog factor only, no specular */
+            (fog && (w[at + per - 1 - 2 * tex] & 0x00ffffffu)) ||   /* fog factor only, no specular */
+            (tex && !xp_texcoords(w + at, z, fog))) return -EINVAL;
     }
     /* round 4: strip/fan continuations after a triangle (stripn:, fann:), each one draw word and one vertex */
     for (unsigned k = 3; vertices == 3 && k < STRIP_MAX && left > at &&
@@ -192,7 +288,7 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
         if (left < at + 1 + per) return -EINVAL;
         const uint32_t *q = w + at + 1;
         if (!value_in(q[0], xmax) || !value_in(q[1], ymax) || (z && !value_in(q[2], 0x3f800000u)) ||
-            (fog && (q[per - 1] & 0x00ffffffu))) return -EINVAL;
+            (fog && (q[per - 1 - 2 * tex] & 0x00ffffffu)) || (tex && !xp_texcoords(q, z, fog))) return -EINVAL;
         at += 1 + per;
     }
     return (int)at;

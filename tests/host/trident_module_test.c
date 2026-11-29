@@ -42,6 +42,7 @@ static struct {
     int32_t win_x, win_y;
     struct i1m blade;
     struct xpm xp;
+    unsigned blade_continuations;   /* round 5: strip/fan continuation records the Blade streams carried */
 } k;
 
 static struct gpuhist_dri_physical physical(void)
@@ -165,7 +166,12 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
             e = verified(words, w[1] / 4u);
             if (e) { ++k.refused; printf("refused stream: %d (%u bytes)\n", e, w[1]); return e; }
             if (gpuhist_trident_blade_engine(k.chip))
-                for (unsigned i = 0; i < w[1] / 12u; ++i) i1m_write(&k.blade, words[3 * i], words[3 * i + 1]);
+                for (unsigned i = 0; i < w[1] / 12u; ++i) {
+                    /* round 5: count the strip/fan continuation records (VT8601A p.117 partial vertex) */
+                    if (words[3 * i] == 0x213c && (words[3 * i + 1] >> 30) == 1 && !(words[3 * i + 1] >> 21 & 1))
+                        ++k.blade_continuations;
+                    i1m_write(&k.blade, words[3 * i], words[3 * i + 1]);
+                }
             else xpm_execute(&k.xp, words, w[1] / 4u);
             return 0;
         }
@@ -199,6 +205,9 @@ typedef void (*fn_uf)(unsigned, float);
 typedef void (*fn_ui)(unsigned, int);
 typedef void (*fn_ius)(int, unsigned short);
 typedef void (*fn_ufp)(unsigned, const float *);
+typedef void (*fn_gen)(int, unsigned *);
+typedef void (*fn_uui)(unsigned, unsigned, int);
+typedef void (*fn_teximage)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
 #define GL_POINTS 0u
 #define GL_LINES 1u
 #define GL_FOG 0x0B60u
@@ -208,6 +217,18 @@ typedef void (*fn_ufp)(unsigned, const float *);
 #define GL_FOG_MODE 0x0B65u
 #define GL_FOG_COLOR 0x0B66u
 #define GL_LINEAR 0x2601u
+#define GL_QUADS 7u                 /* round 5: the textured XP quad */
+#define GL_TRIANGLE_STRIP 5u        /* round 5: the render-stage hook */
+#define GL_TRIANGLE_FAN 6u
+#define GL_TEXTURE_2D 0x0DE1u
+#define GL_RGB 0x1907u
+#define GL_UNSIGNED_BYTE 0x1401u
+#define GL_NEAREST 0x2600u
+#define GL_TEXTURE_MAG_FILTER 0x2800u
+#define GL_TEXTURE_MIN_FILTER 0x2801u
+#define GL_TEXTURE_ENV 0x2300u
+#define GL_TEXTURE_ENV_MODE 0x2200u
+#define GL_REPLACE 0x1E01u
 #define GLP(type, name) ((type)cm_get_proc(name))
 #define GL_COLOR_BUFFER_BIT 0x4000u
 #define GL_DEPTH_BUFFER_BIT 0x100u
@@ -344,10 +365,9 @@ static void scenario_prims(unsigned chip, unsigned bpp)
     if (xp) CHECK(k.xp.points == 1 && k.xp.lines == 1 && !k.xp.unsupported);
     /* round 4: the Blade engine's RE point and line records (VT8601A pp.119-121), and glClear as the engines' fills */
     else CHECK(k.blade.lines == 2 && k.blade.fills >= 1);
-    /* XP: this layout puts the back plane above 4 MiB, beyond the range where the 2D destination's base and pitch
-     * fields cannot overlap (exact-chip item), so glClear is Mesa's here; the 2D fill itself is tested in
-     * gpuhist_trident_xpscene_test.c and against the vendor in test_trident_vendor.py */
-    if (xp) CHECK(k.xp.fills == 0);
+    /* XP: this layout puts the back plane above 4 MiB; round 5 (lead decision 2) admits 2D fill bases up to the
+     * card's 16 MiB, so glClear of the colour and of the 16-bit or 32-bit Z is the vendor's 2D fill here too */
+    if (xp) CHECK(k.xp.fills >= 2);
     /* round 4: a stippled line (mask 0x00ff, factor 1) on both engines: 8 pixels on, 8 off */
     GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
     GLP(fn_u, "glEnable")(GL_LINE_STIPPLE);
@@ -385,10 +405,79 @@ static void scenario_prims(unsigned chip, unsigned bpp)
           blue_of(centre) < 40);
     if (xp) CHECK((k.xp.r[0xc04 / 4] & 4u) && k.xp.r[0xc0c / 4] == 0xff00ff00u && k.xp.r[0xc10 / 4] == 0 &&
                   k.xp.r[0xc14 / 4] == 0x3f800000u && k.xp.triangles >= 1);
-    printf("module: %04x/%u prims: point, line and stippled line %s, glClear %s, linear fog %s: "
+    if (xp) {
+        /* round 5: a textured quad on the XP engine (the vendor's texture blocks): a 4 x 4 GL_RGB texture, GL_REPLACE,
+         * nearest, made resident in the owner's heap through the CPU access and sampled by the chip model */
+        unsigned char texels[4 * 4 * 3];
+        for (unsigned ty = 0; ty < 4; ++ty) for (unsigned tx = 0; tx < 4; ++tx) {
+            texels[(ty * 4 + tx) * 3] = (unsigned char)(tx * 80); texels[(ty * 4 + tx) * 3 + 1] = (unsigned char)(ty * 80);
+            texels[(ty * 4 + tx) * 3 + 2] = 200;
+        }
+        unsigned name = 0;
+        const unsigned texels_before = k.xp.texels;
+        GLP(fn_gen, "glGenTextures")(1, &name);
+        GLP(fn_ii, "glBindTexture")(GL_TEXTURE_2D, name);
+        GLP(fn_teximage, "glTexImage2D")(GL_TEXTURE_2D, 0, (int)GL_RGB, 4, 4, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+        GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+        GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+        GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_REPLACE);
+        GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        GLP(fn_u, "glBegin")(GL_QUADS);
+        GLP(fn_fff, "glColor3f")(1, 1, 1);
+        GLP(fn_ff, "glTexCoord2f")(0, 0); GLP(fn_ff, "glVertex2f")(-1, -1);
+        GLP(fn_ff, "glTexCoord2f")(1, 0); GLP(fn_ff, "glVertex2f")(1, -1);
+        GLP(fn_ff, "glTexCoord2f")(1, 1); GLP(fn_ff, "glVertex2f")(1, 1);
+        GLP(fn_ff, "glTexCoord2f")(0, 1); GLP(fn_ff, "glVertex2f")(-1, 1);
+        GLP(fn_v, "glEnd")();
+        GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c));
+        CHECK(!k.refused && k.xp.texels > texels_before + 1000);
+        for (unsigned y = 10; y < 240; y += 37) for (unsigned x = 10; x < 320; x += 41) {
+            /* the chip model lights interior pixel centres only (no silicon edge rule, an exact-chip item): skip
+             * the centres on the quad's shared diagonal */
+            const double edge = (y + .5) - (240.0 - .75 * (x + .5));
+            if (edge > -1.5 && edge < 1.5) continue;
+            const uint32_t p = front_pixel(x, 239 - y);
+            const unsigned tx = x * 4 / 320, ty = y * 4 / 240;
+            if (!(red_of(p) + 12 >= tx * 80 && red_of(p) <= tx * 80 + 12 && green_of(p) + 12 >= ty * 80 &&
+                  green_of(p) <= ty * 80 + 12 && blue_of(p) > 180))
+                printf("texel mismatch at GL (%u,%u): got r%u g%u b%u, want texel (%u,%u)\n", x, y, red_of(p),
+                       green_of(p), blue_of(p), tx, ty);
+            CHECK(red_of(p) + 12 >= tx * 80 && red_of(p) <= tx * 80 + 12 && green_of(p) + 12 >= ty * 80 &&
+                  green_of(p) <= ty * 80 + 12 && blue_of(p) > 180);
+        }
+    }
+    {
+        /* round 5: a GL_TRIANGLE_STRIP (6 vertices) and a GL_TRIANGLE_FAN (5) through the render-stage hook: each one
+         * engine strip record (3 + 2 continuations), the pixels as the independent triangles would give */
+        const unsigned before = xp ? k.xp.continuations : k.blade_continuations;
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        GLP(fn_u, "glBegin")(GL_TRIANGLE_STRIP);
+        GLP(fn_fff, "glColor3f")(1, 0, 0);
+        const float sx[6] = {-0.9f, -0.9f, -0.5f, -0.5f, -0.1f, -0.1f}, sy[6] = {-0.9f, -0.1f, -0.9f, -0.1f, -0.9f, -0.1f};
+        for (unsigned i = 0; i < 6; ++i) GLP(fn_ff, "glVertex2f")(sx[i], sy[i]);
+        GLP(fn_v, "glEnd")();
+        GLP(fn_u, "glBegin")(GL_TRIANGLE_FAN);
+        GLP(fn_fff, "glColor3f")(0, 1, 0);
+        const float fx[5] = {0.5f, 0.9f, 0.8f, 0.5f, 0.2f}, fy[5] = {0.5f, 0.5f, 0.8f, 0.9f, 0.8f};
+        for (unsigned i = 0; i < 5; ++i) GLP(fn_ff, "glVertex2f")(fx[i], fy[i]);
+        GLP(fn_v, "glEnd")();
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c));
+        CHECK(!k.refused);
+        CHECK((xp ? k.xp.continuations : k.blade_continuations) >= before + 5);
+        const uint32_t strip = front_pixel(80, 239 - 60), fanp = front_pixel(256, 239 - 204), off = front_pixel(160, 120);
+        CHECK(red_of(strip) > 200 && green_of(strip) < 40 && green_of(fanp) > 200 && red_of(fanp) < 40 &&
+              blue_of(off) > 200 && red_of(off) < 40);
+    }
+    printf("module: %04x/%u prims: point, line and stippled line %s, glClear %s, linear fog %s%s, strip and fan as "
+           "engine strip records: "
            "%u verified streams\n", chip, bpp, xp ? "as vendor words" : "as Blade RE records",
-           xp ? "by Mesa (back plane above 4 MiB)" : "as Blade fills",
-           xp ? "as the vendor fog dword" : "as the vendor CPU fog", k.submits);
+           xp ? "as the XP 2D fill (back plane above 4 MiB)" : "as Blade fills",
+           xp ? "as the vendor fog dword" : "as the vendor CPU fog",
+           xp ? ", textured quad through the XP texture unit" : "", k.submits);
     cm_destroy(c);
     cm_device_close(d);
     CHECK(k.closes == 1 && !k.open);

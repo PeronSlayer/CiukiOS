@@ -390,7 +390,8 @@ def patch_trident_renderer(mesa):
         ' const tridentVertex *);\n'
         'static void gpuhist_trident_application_point(tridentContextPtr, const tridentVertex *);\n'
         'static void gpuhist_trident_application_line(tridentContextPtr,\n'
-        ' const tridentVertex *, const tridentVertex *);')
+        ' const tridentVertex *, const tridentVertex *);\n'
+        'static void gpuhist_trident_hook_strips(void (**)(GLcontext *, GLuint, GLuint, GLuint));')
     # fx-tridentxp round 3: upstream's empty point and line slots carry the XP engine's vendor words
     for name, args, call in (('point', '\t\t\t     const tridentVertex *v0 )',
                               'gpuhist_trident_application_point(tmesa, v0);'),
@@ -413,6 +414,12 @@ def patch_trident_renderer(mesa):
     marker = '   if ( tmesa->new_state )'
     assert data.count(marker) == 1
     data = data.replace(marker, '   gpuhist_trident_select_pipeline(ctx);\n\n' + marker)
+    # fx-tridentxp round 5 (PATCHES.md "Round 17e"): Mesa's render stage breaks strips and fans into triangles before
+    # the CiukiOS slots; the hardware render table's strip and fan entries become CiukiOS wrappers that send them as the
+    # engines' strip records (trident_probe.c gpuhist_trident_render_strip), upstream's per-triangle path otherwise.
+    old = ('         tnl->Driver.Render.PrimTabVerts = trident_render_tab_verts;\n')
+    assert data.count(old) == 1
+    data = data.replace(old, '         gpuhist_trident_hook_strips(trident_render_tab_verts);\n' + old)
     # fx-tridentxp round 4 (PATCHES.md "Round 17d"): stippled lines are drawn by the engines (Blade style line,
     # XP 0x2c8c), so DD_LINE_STIPPLE no longer forces upstream's software line slot; upstream's empty
     # tridentResetLineStipple records the GL pattern restart that the next stippled line programs.
