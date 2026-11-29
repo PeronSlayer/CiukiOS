@@ -419,6 +419,84 @@ uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
     return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_flag[i][bar] : 0;
 }
 
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): the functions of a
+ * CardBus card come and go with the card. registry_pci_add publishes one
+ * after the PC Card port assigned its BARs and interrupt line (Linux
+ * drivers/pci/bus.c pci_bus_add_device); registry_pci_remove withdraws it
+ * after its driver was told to stop (remove.c pci_stop_and_remove_bus_
+ * device). A removed entry that is not the last becomes a tombstone (vendor
+ * 0xffff matches no driver, Device Manager skips it) so the indexes other
+ * owners hold stay valid; a later card reuses it. Each change moves the
+ * inventory generation, which Device Manager's view follows. Hotplug
+ * subscribers (the network layer, the NDIS host) learn of each change in
+ * task context: an addition after the entry exists, a removal before the
+ * entry goes, so a driver stops before its function disappears. */
+#define PCI_HOTPLUG_MAX 4u
+static registry_pci_hotplug_fn hotplug_fn[PCI_HOTPLUG_MAX];
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn)
+{
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (hotplug_fn[i] == fn) return 0;
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (!hotplug_fn[i]) { hotplug_fn[i] = fn; return 0; }
+    return -ENOSPC;
+}
+static void hotplug_notify(const struct pci_func *f, bool added)
+{
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (hotplug_fn[i]) hotplug_fn[i](f, added);
+}
+int registry_pci_add(const struct pci_func *f, const uint32_t size[PCI_BAR_SLOTS], const uint32_t flags[PCI_BAR_SLOTS])
+{
+    if (!pci || !f || f->vendor == 0xffff) return -EINVAL;
+    uint32_t irq = irq_save();
+    unsigned slot = npci;
+    for (unsigned i = 0; i < npci; i++) {
+        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn && pci[i].vendor != 0xffff) { irq_restore(irq); return -EINVAL; }
+        if (slot == npci && pci[i].vendor == 0xffff) slot = i;
+    }
+    if (slot == MAX_PCI) { inventory_truncated = true; irq_restore(irq); return -ENOSPC; }
+    pci[slot] = *f;
+    for (unsigned b = 0; b < PCI_BAR_SLOTS; b++) { pci_bar_size[slot][b] = size ? size[b] : 0; pci_bar_flag[slot][b] = flags ? flags[b] : 0; }
+    if (slot == npci) npci++;
+    inventory_generation++;
+    irq_restore(irq);
+    klog("[registry] pci-hotplug add %02x:%02x.%u %04x:%04x class %02x/%02x irq=%u slot=%u", f->bus, f->dev, f->fn,
+         f->vendor, f->device, f->class_code, f->subclass, f->irq_line, slot);
+    hotplug_notify(&pci[slot], true);
+    return (int)slot;
+}
+int registry_pci_remove(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    if (!pci) return -ENOENT;
+    for (unsigned i = 0; i < npci; i++) {
+        if (pci[i].bus != bus || pci[i].dev != dev || pci[i].fn != fn || pci[i].vendor == 0xffff) continue;
+        struct pci_func gone = pci[i];
+        hotplug_notify(&gone, false);
+        uint32_t irq = irq_save();
+        memset(&pci[i], 0, sizeof(pci[i]));
+        pci[i].vendor = pci[i].device = 0xffff;
+        pci[i].bus = bus; pci[i].dev = dev; pci[i].fn = fn;
+        memset(pci_bar_size[i], 0, sizeof(pci_bar_size[i]));
+        memset(pci_bar_flag[i], 0, sizeof(pci_bar_flag[i]));
+        while (npci && pci[npci - 1].vendor == 0xffff) npci--;
+        inventory_generation++;
+        irq_restore(irq);
+        klog("[registry] pci-hotplug remove %02x:%02x.%u %04x:%04x", bus, dev, fn, gone.vendor, gone.device);
+        return 0;
+    }
+    return -ENOENT;
+}
+void registry_pci_remove_bus(uint8_t first, uint8_t last)
+{
+    for (unsigned i = npci; pci && i--;)
+        if (pci[i].bus >= first && pci[i].bus <= last && pci[i].vendor != 0xffff)
+            (void)registry_pci_remove(pci[i].bus, pci[i].dev, pci[i].fn);
+}
+void registry_inventory_changed(void)
+{
+    uint32_t f = irq_save();
+    inventory_generation++;
+    irq_restore(f);
+}
+
 static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
     uint32_t f = irq_save();

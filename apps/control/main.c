@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/control: CiukiOS Control Panel. Usage: control [--channel-fd=N] [--panel=NAME]
  * NAME: home, display, mouse, keyboard, sounds, datetime, system, devices, drivers, network, power, adapter, access,
- * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page). */
+ * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page), pccard (fx-cardbus). */
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -568,6 +568,7 @@ static int driver_catalog(void *ctx, struct aw_model *out, unsigned capacity)
     return n < 0 ? n : kept;
 }
 static int devices(void *ctx, struct ciuki_devices_info *out) { (void)ctx; return ciuki_devices(out); }
+static int pccard(void *ctx, struct ciuki_pccard_control *c) { (void)ctx; return ciuki_pccard(c) ? -errno : 0; }
 static int firmware(void *ctx, struct ciuki_firmware_page *out) { (void)ctx; return ciuki_firmware_inventory(out); }
 static int pack_scan(void *ctx,const char *root,char names[][192],unsigned capacity)
 { (void)ctx; return dp_scan(root,names,capacity); }
@@ -1491,7 +1492,7 @@ static void idle(void *arg)
      * (call 73 STATUS: no firmware call) have genuine one-second work.
      * Other pages have no heartbeat. Navigation/close also runs on input and
      * completion, even when the wall clock has not changed. */
-    int ticking=m->app.page==CP_DATETIME || m->app.page==CP_SYSTEM || m->app.page==CP_SOUNDS || m->app.page==CP_JOYSTICK ||
+    int ticking=m->app.page==CP_DATETIME || m->app.page==CP_SYSTEM || m->app.page==CP_SOUNDS || m->app.page==CP_JOYSTICK || m->app.page==CP_PCCARD ||
         m->app.page==CP_POWER || m->app.page==CP_ACCESS;
     if (ticking && (!m->tick_next || mono>=m->tick_next)) {
         cp_tick(&m->app); m->tick_next=mono+1000000000ull;
@@ -2109,7 +2110,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
     h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
-    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
+    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->pccard = pccard; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
     h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->pager_status = pager_status; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
 
     const char *display = getenv("CIUKI_DISPLAY");

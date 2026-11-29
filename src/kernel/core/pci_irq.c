@@ -50,10 +50,26 @@ static bool intx_pir(const struct pci_func *p, const uint8_t *table, unsigned av
     }
     return false;
 }
+/* fx-ndis round 17: the PCI-to-CardBus bridge whose CardBus bus (config
+ * 19h, Linux pci_regs.h PCI_CB_CARD_BUS) is p's bus, or NULL. */
+static const struct pci_func *cardbus_bridge(const struct pci_func *p)
+{
+    if (!p->bus) return NULL;
+    for (unsigned j = 0; j < pci_count(); j++) {
+        const struct pci_func *b = pci_get(j);
+        if ((b->header_type & 0x7f) != 2 || b->class_code != 6 || b->subclass != 7) continue;
+        if (((intx_config(b, 0x18) >> 8) & 255) == p->bus) return b;
+    }
+    return NULL;
+}
 bool pci_irq_routed(const struct pci_func *p)
 {
     if (!p || !p->irq_pin || p->irq_pin > 4 || p->irq_line >= 16 ||
         !(0xdef8u & (1u << p->irq_line)) || (p->command & 0x400)) return false;
+    /* A CardBus function interrupts through its bridge (the card's CINT#):
+     * its line is the bridge's, qualified by the bridge's own route. */
+    const struct pci_func *bridge = cardbus_bridge(p);
+    if (bridge) return bridge != p && bridge->irq_line == p->irq_line && pci_irq_routed(bridge);
     if (!(inb(0x4d0 + p->irq_line / 8) & (1u << (p->irq_line % 8)))) return false;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *r = pci_get(i);

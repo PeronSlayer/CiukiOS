@@ -258,7 +258,8 @@ static void idle_pages(void)
         /* f1-113: the Game controllers page samples live axes and save status once per second.
          * f1-110/f1-121: the Power page refreshes the cached ACPI/APM status once per second. */
         expected_timeout=m.app.page==CP_DATETIME || m.app.page==CP_SYSTEM || m.app.page==CP_SOUNDS ||
-            m.app.page==CP_JOYSTICK || m.app.page==CP_POWER || m.app.page==CP_ACCESS ? 1000 : -1;   /* G25: the Accessibility page samples its live status once per second */
+            m.app.page==CP_JOYSTICK || m.app.page==CP_POWER || m.app.page==CP_ACCESS ||
+            m.app.page==CP_PCCARD ? 1000 : -1;   /* G25: the Accessibility page samples its live status once per second; fx-cardbus: PC Card follows insertions */
         assert(!control_run(&m) && waits==1);
         finish_panel(&m);
     }

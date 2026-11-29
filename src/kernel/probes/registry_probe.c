@@ -243,6 +243,14 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define pci_read_base fixture_pci_read_base
 #define non_compliant_bars fixture_non_compliant_bars
 #define pci_size_bars fixture_pci_size_bars
+/* fx-cardbus: the hot-plug inventory (registry.c registry_pci_add/remove). */
+#define registry_pci_hotplug_register fixture_pci_hotplug_register
+#define hotplug_fn fixture_hotplug_fn
+#define hotplug_notify fixture_hotplug_notify
+#define registry_pci_add fixture_registry_pci_add
+#define registry_pci_remove fixture_registry_pci_remove
+#define registry_pci_remove_bus fixture_registry_pci_remove_bus
+#define registry_inventory_changed fixture_registry_inventory_changed
 #define pic_mask fixture_mask
 #define pic_unmask fixture_unmask
 #define irq_set_handler fixture_handler
@@ -258,6 +266,13 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define registry_buffers_reserve fixture_buffers_reserve
 #include "../core/registry.c"
 #undef registry_buffers_reserve
+#undef registry_pci_hotplug_register
+#undef hotplug_fn
+#undef hotplug_notify
+#undef registry_pci_add
+#undef registry_pci_remove
+#undef registry_pci_remove_bus
+#undef registry_inventory_changed
 int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef res
 #undef nres

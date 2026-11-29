@@ -121,6 +121,23 @@ static bool interrupt(unsigned irq,const char *owner)
     }
     return false;
 }
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): the function of a CardBus
+ * adapter is about to leave with its card (registry.c hot-plug
+ * notification, task context): its host stops as for any device fault, so
+ * the miniport is fenced and unbound before the function disappears (RK
+ * wrkc15_7.htm: removal of a PC Card adapter is an orderly shutdown). An
+ * addition needs nothing here: the installed package's start finds the new
+ * function in the inventory like any other. */
+void ndis_native_pci_hotplug(const struct pci_func *p,bool added)
+{
+    if(added || !p) return;
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        struct ndis_native *n=adapters[i];
+        if(!n || n->pci.bus!=p->bus || n->pci.dev!=p->dev || n->pci.fn!=p->fn || !ndis_host_live(&n->host)) continue;
+        ndis_host_stop(&n->host,"device-removed",0,0,ndis_execution_now());
+        klog("[ndis] adapter %02x:%02x.%u removed with its card; host stopped",p->bus,p->dev,p->fn);
+    }
+}
 int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *image,unsigned index,
                       int claim,gen_t claim_gen,const char *owner,uint32_t generation,
                       uint32_t dispatcher,uint32_t stack_top,uint32_t stack_bytes,

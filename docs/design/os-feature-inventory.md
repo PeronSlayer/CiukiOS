@@ -492,6 +492,7 @@ row's detail is in the area section it points to.
 | CP-20 | Telephony | RK-cpl | done (host) | wt/fx-tapi | Control Panel > Telephony starts tapi32's Dialing Properties with My Locations (area code, country, outside line for local/long distance, call waiting, tone/pulse, calling card with rules, Area Code Rules) and Telephony Drivers (Unimodem). Per-user locations/cards (HKCU, KB 231302), applied by lineTranslateAddress for every TAPI program. [fx-tapi](../validation/fx-tapi.md). Dial-Up Networking and Serial Terminal still dial their numbers without Dialing Properties. |
 | CP-21 | Users | RK-cpl | done (host) | integ11b | Administrator-gated User Accounts is implemented (SS-4): `apps/control/accounts.inc`, `accounts_client.c`; `tests/host/security/test_control_panel_accounts.py`; `docs/validation/sec-user04.md`, `fx-uaccounts-r2.md`. Runtime qualification remains outstanding. Integration-12/main detail (historical evidence; current status and limits above apply): G32 historical Users applet (SS-4), shared catalogue. Real administrator-gated User Accounts is pending [sec-user-04](user-security-contract.md#implementation-plan); G32 CRUD is historical evidence only |
 | CP-22 | Scanners and Cameras, Infrared | RK-cpl | missing | integ11b | Excluded by existing scope decision. No such device class in the hardware baseline (`docs/design/hardware-baseline.md`). Confirmed for the 1.0 Beta by owner decision D5 of 2026-11-22 (header). |
+| CP-23 | PC Card (PCMCIA): Socket Status (cards, Stop), PCMCIA socket class and card rows in Device Manager, taskbar icon, insertion and removal beeps, Global Settings | RK-cpl, RK-dev | partial | fx-cardbus | The Linux v6.12 PC Card core runs unchanged (yenta_socket with the TI/ENE, Ricoh, O2Micro and ToPIC families, cs, cardbus, rsrc_nonstatic, pcmcia_resource, cistpl, ds): sockets powered, reset and watched, CardBus cards enumerated (bus numbers and windows assigned when the firmware left them unset), 16-bit cards read (CIS), configured and matched; Stop through call 107; the PC Card (PCMCIA) applet and Device Manager rows (`docs/design/pccard-cardbus.md`; `tests/host/pcmcia/run.sh`, `registry_hotplug_test.c`, `device_manager_test.c`). Missing: the taskbar icon, the beeps, Global Settings, the 16-bit card drivers (pcnet_cs, 3c589_cs, serial_cs, pata_pcmcia). |
 CiukiOS has applets that Windows 98 lacks: Storage and removable devices
 (AutoPlay choices, `app.c:1323-1350`), per-game properties, and the Logs and
 Hardware check tabs.
@@ -609,15 +610,15 @@ paths (`docs/validation/fx-bc-d3d.md`). OpenGL remains available. No new feature
 
 ## Summary of the inventory
 
-351 feature rows (329 without Control Panel), each ID once; XF-1..6 are included. Counted from the Status column (fx-invaudit, 2026-11-27).
+352 feature rows (329 without Control Panel), each ID once; XF-1..6 are included. Counted from the Status column (fx-invaudit, 2026-11-27; fx-cardbus 2026-11-29 added CP-23).
 
 | Status | All rows | Without Control Panel |
 | --- | ---: | ---: |
 | done (runtime) | 0 | 0 |
 | done (host) | 332 | 311 |
-| partial | 11 | 11 |
+| partial | 12 | 11 |
 | missing | 8 | 7 |
-| **total** | **351** | **329** |
+| **total** | **352** | **329** |
 
 The shell, system clipboard, Recycle Bin, property sheets, local time,
 startup recovery, accessibility controls, printing and real account services

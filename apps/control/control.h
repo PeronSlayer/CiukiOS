@@ -214,6 +214,7 @@ struct cp_host {
     int (*joystick)(void *, const struct ciuki_joystick_control *);
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
+    int (*pccard)(void *, struct ciuki_pccard_control *);   /* fx-cardbus: call 107; 0 or -errno */
     /* Copies the immutable report before returning; uses the native Print dialog. */
     int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
@@ -461,6 +462,14 @@ struct cp_app {
     uint32_t game_com_values[CIUKI_DEVICES_MAX+6], game_lpt_values[CIUKI_DEVICES_MAX+2];
     unsigned game_com_count, game_lpt_count;
     struct ciuki_joystick_control joystick, joystick_dos;
+    /* fx-cardbus: PC Card (PCMCIA) Properties (pccard.inc) */
+    struct ciuki_pccard_control pccard;
+    int pccard_ok, pccard_row;
+    unsigned pccard_rows, pccard_generation;
+#define CP_PCCARD_ROWS (CIUKI_PCCARD_SOCKETS * CIUKI_PCCARD_FUNCTIONS)
+    struct du_item pccard_items[CP_PCCARD_ROWS];
+    unsigned pccard_row_socket[CP_PCCARD_ROWS];
+    char pccard_cells[CP_PCCARD_ROWS][3][72];
     int joystick_busy, joystick_calibrating, joystick_capture_pending;
     int joystick_save_pending;
     unsigned joystick_axis, joystick_step, joystick_game;

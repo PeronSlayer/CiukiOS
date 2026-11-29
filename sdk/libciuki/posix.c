@@ -268,6 +268,7 @@ int ciuki_firmware_inventory(struct ciuki_firmware_page *i) { return RET(CU_CALL
 int ciuki_hardware_inventory(struct ciuki_hardware_info *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_driver_catalog(struct ciuki_driver_catalog *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_driver_control(struct ciuki_driver_control *i) { return RET(CU_CALL(DRIVER_CONTROL,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_pccard(struct ciuki_pccard_control *i) { return RET(CU_CALL(PCCARD,CU_PTR(i),sizeof(*i),0,0,0,0)); }   /* fx-cardbus: call 107 */
 int ciuki_display_recovery_query(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_QUERY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_RETRY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_query(struct ciuki_display_info *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_QUERY,CU_PTR(i),0,0,0,0); }

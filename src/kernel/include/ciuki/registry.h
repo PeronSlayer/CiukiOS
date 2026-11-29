@@ -78,6 +78,19 @@ CKM_EXPORT uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 #define PCI_RES_UNSET 0x20000000u
 #define PCI_RES_ROM_ENABLE 0x00000001u
 CKM_EXPORT uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): CardBus functions added
+ * and removed with their card by the PC Card port (task context). add
+ * returns the inventory slot; a removed slot becomes a tombstone (vendor
+ * 0xffff) unless it was the last. Subscribers hear an addition after the
+ * entry exists and a removal before it goes (drivers stop first). */
+typedef void (*registry_pci_hotplug_fn)(const struct pci_func *f, bool added);
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn);
+int registry_pci_add(const struct pci_func *f, const uint32_t size[PCI_BAR_SLOTS], const uint32_t flags[PCI_BAR_SLOTS]);
+int registry_pci_remove(uint8_t bus, uint8_t dev, uint8_t fn);
+void registry_pci_remove_bus(uint8_t first, uint8_t last);
+/* Device Manager's view changed without a claim or inventory change (a
+ * 16-bit PC Card appeared or left). */
+void registry_inventory_changed(void);
 /* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
  * interrupt or assumes that Interrupt Line alone proves level routing. */
 bool pci_irq_routed(const struct pci_func *function);

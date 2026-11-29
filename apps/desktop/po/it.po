@@ -4411,3 +4411,7 @@ msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavo
 #: apps/desktop/win32_storage.inc
 msgid "CiukiOS could not complete the request for the Windows programs. Try again."
 msgstr "CiukiOS non ha potuto completare la richiesta per i programmi Windows. Riprovare."
+
+#: apps/desktop/l10n_shared.inc
+msgid "PC Card (PCMCIA)"
+msgstr "PC Card (PCMCIA)"

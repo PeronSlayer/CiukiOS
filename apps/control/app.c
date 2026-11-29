@@ -37,8 +37,8 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
-static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz"};
-static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard")};
+static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz", "pccard"};
+static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard"), N_("PC Card (PCMCIA)")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -155,6 +155,7 @@ static void setup_issue(struct cp_app *,int,const char *);
 #include "game_properties.inc"
 #include "setup_ui.inc"
 #include "joystick.inc"
+#include "pccard.inc"
 #include "users.inc"
 #include "accounts.inc"   /* sec-user-04: User Accounts over the account service */
 #include "taxonomy.inc"
@@ -1019,6 +1020,7 @@ void cp_tick(struct cp_app *a)
             (void)joystick_send(a,&c);
         } else if (!a->game_open) joystick_query(a,CIUKI_JOY_QUERY);
     }
+    if (a->page==CP_PCCARD) pccard_tick(a);
     if (a->close_pending && !a->display_write && !a->mode_state) cp_close(a);
     if (a->navigation_pending && !a->display_write && !a->mode_state) {
         int page=a->next_page; a->navigation_pending=0; cp_open(a,page);
@@ -1915,6 +1917,9 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     case J_PROPERTIES: case J_NEXT: case J_CALIBRATE: case J_CAPTURE: case J_ROUTE: case J_OFF: case J_MODE: case J_GAME: case J_SAVE_GAME: case J_DEFAULT_GAME: case J_SECOND: case J_GAME_OFF:
         if (e->type==DU_EV_ACTIVATE) joystick_event(a,e->id);
         break;
+    case PC_LIST: case PC_STOP: case PC_REFRESH:
+        if (a->page==CP_PCCARD) pccard_event(a,e);
+        break;
     case CP_CATEGORY:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CP_CATEGORIES) {
             a->category=e->index; a->search[0]=0; build(a); du_focus(u,CP_CATEGORY);
@@ -2434,7 +2439,7 @@ int cp_snapshot_valid(const struct ciuki_devices_info *s)
         !memchr(s->boot_options, 0, sizeof(s->boot_options))) return 0;
     for (unsigned i = 0; i < s->count; i++) {
         const struct ciuki_device_record *d = &s->devices[i];
-        if (d->class_id >= CIUKI_DEVICE_CLASSES || d->state > CIUKI_DEVICE_FIRMWARE_FIRST || d->bus_type > CIUKI_BUS_USB ||
+        if (d->class_id >= CIUKI_DEVICE_CLASSES || d->state > CIUKI_DEVICE_FIRMWARE_FIRST || d->bus_type > CIUKI_BUS_PCMCIA ||
             d->resource_count > CIUKI_DEVICE_RESOURCES || !memchr(d->name, 0, sizeof(d->name)) ||
             !memchr(d->driver, 0, sizeof(d->driver)) || !memchr(d->reason, 0, sizeof(d->reason)) ||
             !memchr(d->driver_display_name,0,sizeof(d->driver_display_name)) ||
@@ -2459,7 +2464,7 @@ int cp_snapshot_valid(const struct ciuki_devices_info *s)
 const char *cp_device_class(unsigned k)
 {
     const char *const names[] = {_("System devices"), _("Display adapters"), _("Keyboards"), _("Mice"), _("Disk drives"),
-        _("CD-ROM drives"), _("Sound"), _("Network adapters"), _("Ports")};
+        _("CD-ROM drives"), _("Sound"), _("Network adapters"), _("Ports"), _("PCMCIA socket")};
     return k < CIUKI_DEVICE_CLASSES ? names[k] : _("Unknown devices");
 }
 const char *cp_device_state(unsigned k)
@@ -2470,7 +2475,7 @@ const char *cp_device_state(unsigned k)
 static const char *class_icon(unsigned k)
 {
     static const char *const names[] = {"settings:system", "device:display", "device:keyboard", "device:mouse",
-        "device:harddisk", "device:cdrom", "device:sound-card", "device:network", "utilities-terminal"};
+        "device:harddisk", "device:cdrom", "device:sound-card", "device:network", "utilities-terminal", "device:pccard"};
     return k < CIUKI_DEVICE_CLASSES ? names[k] : "settings:system";
 }
 /* One entry by its exact quoted key: the closing quote keeps "vvvv:dddd" from matching inside a
@@ -2689,7 +2694,8 @@ static void properties(struct cp_app *a, int resources)
             _("PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n"),
             d->bus, d->slot, d->function, d->vendor, d->device, d->sub_vendor, d->sub_device, d->revision, d->pci_class, d->subclass, d->prog_if);
         else at += (size_t)snprintf(body + at, sizeof(body) - at, _("Bus: %s   Channel/unit: %u/%u\n"),
-            d->bus_type == CIUKI_BUS_LOADER ? _("Loader") : d->bus_type == CIUKI_BUS_USB ? "USB" : _("Legacy"), d->slot, d->function);
+            d->bus_type == CIUKI_BUS_LOADER ? _("Loader") : d->bus_type == CIUKI_BUS_USB ? "USB" :
+            d->bus_type == CIUKI_BUS_PCMCIA ? _("PC Card") : _("Legacy"), d->slot, d->function);
         at += (size_t)snprintf(body + at, sizeof(body) - at, _("Activation sequence: %u   Generation: %u\n"), d->activation_seq, d->generation);
         if (at >= sizeof(body)) at = sizeof(body) - 1;
         if (ds == DC_DISABLED) at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device is disabled.\n"));
@@ -3209,6 +3215,8 @@ static void build(struct cp_app *a)
         add(a,DU_LABEL,4199,24,60,490,20,_("Installed fonts and preview")); cp_fonts_build(a);
     } else if (a->page == CP_JOYSTICK) {
         joystick_build(a);
+    } else if (a->page == CP_PCCARD) {
+        pccard_build(a);
     } else if (a->page == CP_MOUSE) {
     if (a->mouse_tab==1) {
         a->pointer_count=0;

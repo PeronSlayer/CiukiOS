@@ -833,11 +833,69 @@ static uint32_t mmio_read(void *cookie, volatile void *mapping, unsigned reg)
 { (void)cookie; return *(volatile uint32_t *)((volatile uint8_t *)mapping + reg); }
 static void mmio_write(void *cookie, volatile void *mapping, unsigned reg, uint32_t value)
 { (void)cookie; *(volatile uint32_t *)((volatile uint8_t *)mapping + reg) = value; }
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): a CardBus NIC comes and
+ * goes with its card (registry.c registry_pci_hotplug_register). An added
+ * function gets what net_init gives a function present at boot (a native
+ * driver if one matches, netif_attach), in a free slot of the same
+ * function or a new one, as netif_publish_external does for the NDIS
+ * host; a function about to leave has its interface stopped first, the
+ * orderly shutdown Windows 98 performs (RK wrkc15_7.htm: "Windows 98
+ * notifies applications that the network is no longer available and
+ * automatically unloads any related drivers"). The NDIS host stops its own
+ * adapter (ndis_native_pci_hotplug). Task context (the PC Card thread). */
+void ndis_native_pci_hotplug(const struct pci_func *p, bool added) __attribute__((weak));
+static void net_pci_hotplug(const struct pci_func *p, bool added)
+{
+    if (!p || !initialized || shutting_down || net_sleeping) return;
+    if (!added) {
+        for (unsigned i = 0; i < device_count; i++) {
+            struct netif *d = devices[i];
+            if (!d || !d->driver || d->external_owner || d->pci.bus != p->bus || d->pci.dev != p->dev || d->pci.fn != p->fn) continue;
+            int e = netif_stop(d);
+            klog("[net] hot-plug remove %02x:%02x.%u owner=%s stop=%d", p->bus, p->dev, p->fn, d->owner, e);
+        }
+        return;
+    }
+    if (!find_driver(p) || (g_boot.flags & CBI_F_SAFE_MODE)) return;
+    kmutex_lock(&registration_mutex);
+    if (shutting_down || net_sleeping) { kmutex_unlock(&registration_mutex); return; }
+    unsigned slot = device_count;
+    for (unsigned i = 0; i < device_count; i++) {
+        struct netif *d = devices[i];
+        bool free = d && !d->running && !d->quarantined && !d->irq_attached && !d->dma_phys && !d->servicing && !d->mmio &&
+                    d->claims[0] < 0 && d->claims[1] < 0 && d->claims[2] < 0;
+        if (free && d->pci.bus == p->bus && d->pci.dev == p->dev && d->pci.fn == p->fn) { slot = i; break; }
+    }
+    struct netif *d = slot < NETIF_MAX ? netif_slot(slot) : 0;
+    if (!d) {
+        kmutex_unlock(&registration_mutex);
+        klog("[net] hot-plug refused reason=no_slot pci=%02x:%02x.%u", p->bus, p->dev, p->fn);
+        return;
+    }
+    if (slot < device_count) memset(d, 0, sizeof(*d));
+    else device_count++;
+    bool start_worker = false;
+    if (!worker) {
+        worker_wait_init();
+        worker = task_create_kernel("net-input", worker_main, 0, P_DEVICE);
+        start_worker = worker != 0;
+    }
+    struct net_io io = { 0, port_read, port_write, port_now, port_sleep, port_delay, mmio_read, mmio_write };
+    int err = netif_attach(d, p, &io);
+    if (err && !d->quarantined) record(d);
+    if (!err && nlc_native_publish_ports) nlc_native_publish_ports(d);
+    if (start_worker) task_start(worker);
+    kmutex_unlock(&registration_mutex);
+    net_worker_kick();
+    klog("[net] hot-plug add %02x:%02x.%u result=%d", p->bus, p->dev, p->fn, err);
+}
 int net_init(void)
 {
     if (net_sleeping) return -NET_EBUSY;
     if (initialized) return shutting_down ? -NET_ENODEV : 0;
     initialized = true; kmutex_init(&registration_mutex);
+    (void)registry_pci_hotplug_register(net_pci_hotplug);
+    if (ndis_native_pci_hotplug) (void)registry_pci_hotplug_register(ndis_native_pci_hotplug);
     if (g_boot.flags & CBI_F_SAFE_MODE) {
         if (net_stack_init && net_stack_init()) { klog("[net] disabled reason=stack_no_memory"); return -ENOMEM; }
         klog("[net] disabled reason=safe_mode"); return 0;

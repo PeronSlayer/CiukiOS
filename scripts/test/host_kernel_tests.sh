@@ -417,6 +417,14 @@ clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
     "$root/tests/host/registry_bar_size_test.c" -o "$out/registry_bar_size_test"
 "$out/registry_bar_size_test"
+# fx-cardbus: the registry's hot-plug inventory (CardBus functions come and go
+# with their card) and the Linux v6.12 PC Card port on the simulated laptop
+# (tests/host/pcmcia/run.sh: i386 build, ASan/UBSan, two compile jobs, bounded run).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_hotplug_test.c" -o "$out/registry_hotplug_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/registry_hotplug_test"
+nice -n 19 bash "$root/tests/host/pcmcia/run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"

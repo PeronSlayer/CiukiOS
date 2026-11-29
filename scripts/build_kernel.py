@@ -1350,6 +1350,16 @@ def main(argv: list[str] | None = None) -> int:
         o = OBJ / ("netlinux_" + c.stem + ".o")
         run(["clang", *CFLAGS, *netlinux_includes, "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # fx-cardbus: the unchanged Linux v6.12 PC Card units (drivers/pcmcia:
+    # yenta_socket, cs, cardbus, rsrc_nonstatic, pcmcia_resource, cistpl, ds,
+    # pcmcia_cis), their private Linux API and the CiukiOS platform files
+    # (docs/design/pccard-cardbus.md).
+    pcmcia_recipe = runpy.run_path(str(SRC / "drivers/pcmcia/build.py"))
+    pcmcia_generated = pcmcia_recipe["prepare"](OBJ / "pcmcia-generated")
+    for c in pcmcia_recipe["sources"](pcmcia_generated):
+        o = OBJ / ("pcmcia_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *pcmcia_recipe["includes"](pcmcia_generated), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
     emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))
     for c in emu10k1_recipe["sources"]():

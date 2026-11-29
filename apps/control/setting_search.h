@@ -545,6 +545,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DEVICES, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Other... | Altro..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "PC Card | PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n | PCI %02X:%02X.%u   ID %04X:%04X\nSottosistema %04X:%04X   Revisione %02X\nClasse %02X:%02X:%02X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PnP BIOS | BIOS PnP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1618,6 +1619,30 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NOTIFICATIONS, "Right-click a notification to hide those of its application. | Fare clic con il pulsante destro su una notifica per nascondere quelle della sua applicazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show again | Mostra di nuovo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show notifications | Mostra notifiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "(Empty) | (Vuoto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "(Stopped: you may remove the card) | (Arrestata: è possibile rimuovere la scheda)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "A PC Card was removed before it was stopped. | Una PC Card è stata rimossa prima di essere arrestata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Driver loaded | Driver caricato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "No driver | Nessun driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Only the logged-on user or an administrator can stop a PC Card. | Solo l'utente connesso o un amministratore può arrestare una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "PC Card (PCMCIA) | PC Card (PCMCIA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "PC Card status is unavailable. | Lo stato delle PC Card non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "PC Card | PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Select a PC Card first. | Selezionare prima una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Socket %u | Socket %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Socket | Socket"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Stop | Arresta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Stopped | Arrestata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The card could not be stopped. | Impossibile arrestare la scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The card did not stop in time. Close the programs that use it and try again. | La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "There is no card in this socket. | Nel socket non è presente alcuna scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "This card is already stopped. You may remove it. | Questa scheda è già arrestata. È possibile rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "This computer has no PC Card sockets. | Questo computer non ha socket PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "To remove a PC Card, select it in the list and click Stop. | Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Arresta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Working | Operazione in corso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "You may safely remove this device. | È ora possibile rimuovere la periferica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "%s (RAM-only commit) | %s (solo RAM)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Active on %c: %u KB, %u KB used | Attiva su %c: %u KB, %u KB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "An unavailable drive leaves virtual memory disabled. | Se l'unità non è disponibile, la memoria virtuale resta disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
