@@ -64,10 +64,10 @@ the Explorer copy it is built on, and is listed under *Decisions needed* in the 
 - `apps/files/clipboard.c`: the periodic reload costs one sequence query while the desktop's clipboard sequence is the
   one the model holds (the sequence is never 0 once used, `libdeskui/clipstore.c`).
 - Archive dates (Addendum 3): `ciukizip_entry_mtime` (new, additive SDK function) reads the central extra field:
-  extended timestamp 0x5455, else NTFS 0x000a; otherwise the DOS date and time are converted from the system zone.
-  A malformed extra block (a field running past the block, 0x5455 claiming a time with no room for it, 0x000a shorter
-  than its reserved word, a tag larger than its field) is ignored as a whole: the DOS time applies. Zero, pre-1970 and
-  invalid DOS dates keep the extraction time. Files are stamped after they are closed, folders (explicit directory
+  precedence of Info-ZIP UnZip 6.0 (see Round 3: 0x5455, else 0x5855/0x000d; 0x000a is not read, as in UnZip);
+  otherwise the DOS date and time are converted from the system zone. Round 1 ignored a malformed block as a whole and
+  read 0x000a; Round 3 replaced both with UnZip's block-by-block scan. A found zero, an invalid DOS date and a time
+  FAT cannot hold keep the extraction time. Files are stamped after they are closed, folders (explicit directory
   entries) last, deepest first, through the optional `fm_vfs.metadata` setter with the new
   `FM_TIME_ONLY_MODIFIED` request (time only, attributes untouched); on SMB shares the same request sets the
   modification time only.
@@ -106,3 +106,32 @@ coalescing).
   field 7-Zip and Windows writers store) because a source that carries only that field has a more exact time than the
   2-second DOS one; with both UT and NTFS present UT wins as in UnZip. No primary source describes zipfldr's field
   order, so the order was not changed further. Decision for the lead: say if NTFS-before-DOS should go (strict UnZip 5.52).
+
+## Round 3 (lead decision of 2026-11-29 01:07): UnZip 6.0 timestamp precedence
+
+Source read: Info-ZIP UnZip 6.0, files `process.c` (`ef_scan_for_izux`, lines 2766-3125), `win32/win32.c`
+(`getNTfiletime` 933-985, `close_outfile` 1144-1152), `unzpriv.h` (block ids, `DOSTIME_MINIMUM` 0x00210000,
+`DOSTIME_2038_01_18` 0x74320000), `extract.c`/`zipinfo.c` (the only other places naming 0x000a). Fetched from the
+Debian source package unzip 6.0-28 (<https://sources.debian.org/src/unzip/6.0-28/>), which is the unmodified 6.0 code
+for these files. Findings:
+
+- Under WIN32 the time comes from `ef_scan_for_izux` only; with no mtime there it is the entry's DOS time
+  (`DosDateTimeToFileTime` + `LocalFileTimeToFileTime`, or `dos_to_unix_time` on a UTC-stamped file system).
+- **UnZip 6.0 never reads the NTFS field 0x000a (`EF_PKW32`)**: `extract.c` and `zipinfo.c` only name it (a CRC/
+  listing case) and `win32.c` lists it among skipped blocks. Round 1/2 honoured it; it no longer is.
+- Scan: block by block; a block whose size runs past the field ends the scan but keeps what was found; the last block
+  of a kind wins. 0x5455 clears any earlier time, then sets the mtime if its flag bit 0 is set and 5 bytes are present
+  (otherwise no mtime). 0x5855 (UX) and 0x000d (PKUNIX, same layout, mtime at data offset 4, minimum 8 bytes) apply only
+  while no 0x5455/0x7855/0x7875 block has been seen. A time with bit 31 set is trusted only when the DOS time is
+  >= 0x74320000 (2038-01-18, the 64-bit `time_t` branch); otherwise the block's time is dropped. Accepted values are
+  read as unsigned (UnZip's `(time_t)(long)` cast would sign-extend on a 32-bit `long`; judged an artefact, see
+  Decisions).
+- `ciukizip_entry_mtime` (sdk/libzip/ciukizip.c) is that scan over the central extra field (the central form of 0x5455
+  carries only the mtime, as `ef_is_c` handles). A found value of 0 is "found" (UnZip would stamp 1970); the caller
+  keeps the extraction time because FAT cannot store it.
+
+Host test `tests/host/desktop/files_extract_test.c` (`test_files_extract_progress`), 17 precedence cases: UT over NTFS,
+UT without mtime then NTFS (DOS), NTFS only (DOS), short/overrun blocks before and after a UT, UX, PKUNIX, UX shorter
+than 8 bytes, UX after UT (ignored), UT after UX (UT), UT without mtime after UX (DOS), UX after Ux (ignored), two UT
+blocks (last wins), a second UT without mtime (DOS), bit 31 with a 1996 DOS time (ignored) and a 2038 one (trusted),
+zero (extraction time stays).

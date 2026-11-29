@@ -524,8 +524,21 @@ class DeskuiTests(unittest.TestCase):
                 zf.Entry("BOTH.TXT", b"d", date=old, extra=zf.extra_timestamp(1100000000) + zf.extra_ntfs(1200000000)),
                 zf.Entry("NOMT.TXT", b"e", date=old, extra=struct.pack("<HHB", 0x5455, 1, 0) + zf.extra_ntfs(1300000000)),
                 zf.Entry("BAD.TXT", b"f", date=zf.dos_datetime(2001, 2, 3, 4, 5, 6), extra=struct.pack("<HHB", 0x5455, 1, 1)),   # flags claim a mtime, no room for it
-                zf.Entry("TRAIL.TXT", b"g", date=zf.dos_datetime(2002, 3, 4, 5, 6, 8), extra=zf.extra_timestamp(1000000000) + struct.pack("<HHH", 0x000A, 2, 0)),   # a valid field, then a too-short NTFS one: the block is untrusted
-                zf.Entry("NTFSBAD.TXT", b"k", date=zf.dos_datetime(2004, 5, 6, 7, 8, 10), extra=struct.pack("<HHIHH", 0x000A, 8, 0, 1, 24)),   # tag 1 claims 24 bytes, none follow
+                zf.Entry("TRAIL.TXT", b"g", date=zf.dos_datetime(2002, 3, 4, 5, 6, 8), extra=zf.extra_timestamp(1000000000) + struct.pack("<HHH", 0x000A, 2, 0)),   # a valid field then a short NTFS block: UnZip skips 0x000a, the UT time stays
+                zf.Entry("OVERRUN.TXT", b"l", date=zf.dos_datetime(2002, 3, 4, 5, 6, 10), extra=zf.extra_timestamp(1000000000) + struct.pack("<HH", 0x1234, 100) + b"xx"),   # a block running past the field ends the scan; what was found stays
+                zf.Entry("OVERRUN1.TXT", b"m", date=zf.dos_datetime(2002, 3, 4, 5, 6, 12), extra=struct.pack("<HH", 0x1234, 100) + b"xx" + zf.extra_timestamp(1000000000)),   # overrun before the UT block: never reached, DOS time
+                zf.Entry("NTFSBAD.TXT", b"k", date=zf.dos_datetime(2004, 5, 6, 7, 8, 10), extra=struct.pack("<HHIHH", 0x000A, 8, 0, 1, 24)),   # NTFS block (never read): DOS time
+                zf.Entry("UX.TXT", b"n", date=old, extra=struct.pack("<HHII", 0x5855, 8, 1040000000, 1050000000)),
+                zf.Entry("PKUNIX.TXT", b"o", date=old, extra=struct.pack("<HHII", 0x000D, 8, 1040000000, 1060000000)),
+                zf.Entry("UXSHORT.TXT", b"p", date=zf.dos_datetime(2001, 2, 4, 4, 5, 6), extra=struct.pack("<HHI", 0x5855, 4, 1040000000)),   # UX shorter than 8 bytes: DOS time
+                zf.Entry("UT_UX.TXT", b"q", date=old, extra=zf.extra_timestamp(1000000000) + struct.pack("<HHII", 0x5855, 8, 1, 1050000000)),   # UX after UT: ignored
+                zf.Entry("UX_UT.TXT", b"r", date=old, extra=struct.pack("<HHII", 0x5855, 8, 1, 1050000000) + zf.extra_timestamp(1000000000)),   # UT after UX: UT
+                zf.Entry("UX_UTNOMT.TXT", b"s", date=zf.dos_datetime(2001, 2, 4, 4, 5, 8), extra=struct.pack("<HHII", 0x5855, 8, 1, 1050000000) + struct.pack("<HHB", 0x5455, 1, 0)),   # UT without mtime discards the UX time: DOS
+                zf.Entry("UX2_UX.TXT", b"t", date=zf.dos_datetime(2001, 2, 4, 4, 5, 10), extra=struct.pack("<HHHH", 0x7855, 4, 0, 0) + struct.pack("<HHII", 0x5855, 8, 1, 1050000000)),   # UX after Ux: ignored
+                zf.Entry("UT_UT.TXT", b"u", date=old, extra=zf.extra_timestamp(1000000000) + zf.extra_timestamp(1100000000)),   # the last block wins
+                zf.Entry("UT_UTNOMT.TXT", b"v", date=zf.dos_datetime(2001, 2, 4, 4, 5, 12), extra=zf.extra_timestamp(1000000000) + struct.pack("<HHB", 0x5455, 1, 0)),   # the last UT replaces the earlier: no mtime, DOS
+                zf.Entry("HIGH.TXT", b"w", date=old, extra=zf.extra_timestamp(0x90000000)),   # bit 31 set with a pre-2038 DOS time: block ignored, DOS time
+                zf.Entry("HIGH2038.TXT", b"x", date=zf.dos_datetime(2038, 1, 19, 0, 0, 0), extra=zf.extra_timestamp(0x90000000)),   # bit 31 set with a DOS time >= 2038-01-18: trusted (unsigned)
                 zf.Entry("ZERO.TXT", b"h", date=zf.dos_datetime(2003, 3, 3, 3, 3, 2), extra=zf.extra_timestamp(0)),
                 zf.Entry("BADDATE.TXT", b"i", date=(0, ((2000 - 1980) << 9) | 1)),
                 zf.Entry("OLD/", b"", method=0, date=zf.dos_datetime(1995, 6, 7, 8, 9, 10)),

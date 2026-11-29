@@ -157,19 +157,32 @@ static void test_dates(void)
     /* Independent literals: calendar.timegm of the DOS fields (local time = UTC in the harness), not computed by the code under test. */
     assert(sink_time("/dated/DOS.TXT")==829863000);       /* 1996-04-18 21:30:00, the DOS date and time only */
     assert(sink_time("/dated/UT.TXT")==1000000000);       /* 0x5455 beats the DOS time */
-    assert(sink_time("/dated/NTFS.TXT")==1234567890);     /* 0x000a FILETIME */
-    assert(sink_time("/dated/BOTH.TXT")==1100000000);     /* both fields: the extended timestamp */
-    assert(sink_time("/dated/NOMT.TXT")==1300000000);     /* 0x5455 without a modification time: NTFS */
-    assert(sink_time("/dated/BAD.TXT")==981173106);       /* 0x5455 claims a time it has no room for: the DOS time (2001-02-03 04:05:06) */
-    assert(sink_time("/dated/TRAIL.TXT")==1015218368);    /* a valid 0x5455 then a too-short 0x000a: the whole block is untrusted, DOS time */
-    assert(sink_time("/dated/NTFSBAD.TXT")==1083827290);  /* an NTFS tag whose size runs past the field: DOS time (2004-05-06 07:08:10) */
-    assert(sink_time("/dated/ZERO.TXT")==1046660582);     /* a zero timestamp is "unknown": DOS time */
+    assert(sink_time("/dated/NTFS.TXT")==829863000);      /* 0x000a is not read by UnZip 6.0: the DOS time */
+    assert(sink_time("/dated/BOTH.TXT")==1100000000);     /* 0x5455 and 0x000a: the extended timestamp */
+    assert(sink_time("/dated/NOMT.TXT")==829863000);      /* 0x5455 without a modification time, then 0x000a: DOS time (UnZip never reads 0x000a) */
+    assert(sink_time("/dated/BAD.TXT")==981173106);       /* 0x5455 claims a time it has no room for: no mtime, the DOS time (2001-02-03 04:05:06) */
+    assert(sink_time("/dated/TRAIL.TXT")==1000000000);    /* a valid 0x5455 then a short 0x000a block: the 0x5455 time stays */
+    assert(sink_time("/dated/OVERRUN.TXT")==1000000000);  /* a block running past the field ends the scan, the earlier 0x5455 time stays */
+    assert(sink_time("/dated/OVERRUN1.TXT")==1015218372); /* the overrun comes first: the 0x5455 behind it is never reached, DOS time (2002-03-04 05:06:12) */
+    assert(sink_time("/dated/NTFSBAD.TXT")==1083827290);  /* an NTFS block is ignored: DOS time (2004-05-06 07:08:10) */
+    assert(sink_time("/dated/UX.TXT")==1050000000);       /* 0x5855: mtime is the second word */
+    assert(sink_time("/dated/PKUNIX.TXT")==1060000000);   /* 0x000d has the same layout */
+    assert(sink_time("/dated/UXSHORT.TXT")==981259506);  /* a UX block shorter than 8 bytes: DOS time (2001-02-04 04:05:06) */
+    assert(sink_time("/dated/UT_UX.TXT")==1000000000);    /* 0x5855 after 0x5455 is ignored */
+    assert(sink_time("/dated/UX_UT.TXT")==1000000000);    /* 0x5455 after 0x5855 replaces it */
+    assert(sink_time("/dated/UX_UTNOMT.TXT")==981259508);  /* 0x5455 without a mtime discards the earlier UX time: DOS time */
+    assert(sink_time("/dated/UX2_UX.TXT")==981259510);    /* 0x5855 after 0x7855 is ignored: DOS time */
+    assert(sink_time("/dated/UT_UT.TXT")==1100000000);    /* the last 0x5455 block wins */
+    assert(sink_time("/dated/UT_UTNOMT.TXT")==981259512); /* the last 0x5455 replaces the earlier one: no mtime, DOS time */
+    assert(sink_time("/dated/HIGH.TXT")==829863000);      /* bit 31 with a pre-2038 DOS time: the block is ignored, DOS time */
+    assert(sink_time("/dated/HIGH2038.TXT")==0x90000000LL); /* bit 31 with a DOS time >= 2038-01-18: trusted, read as unsigned */
+    assert(sink_time("/dated/ZERO.TXT")==0);              /* UnZip uses a found zero (1970): FAT cannot hold it, so the extraction time stays */
     assert(sink_time("/dated/BADDATE.TXT")==0);           /* month 0: no usable time, the extraction time stays */
     assert(sink_time("/dated/OLD")==802512550);           /* a folder entry's time, applied after its child was written */
     assert(sink_time("/dated/OLD/IN.TXT")==1104635046);
     assert(sink_time("/dated")==0);                       /* the root has no entry of its own */
     assert(sink_opens==sink_closes);
-    puts("PASS fx-extractprogress archive dates: DOS, 0x5455, 0x000a, folders, malformed fields fall back");
+    puts("PASS fx-extractprogress archive dates: UnZip 6.0 precedence (0x5455, 0x5855, 0x000d, DOS), folders, malformed fields");
 }
 
 /* ---- cancel through the API: completed files stay, the unfinished one goes ---- */

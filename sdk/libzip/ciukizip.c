@@ -411,14 +411,24 @@ static int describe(ciukizip *z, ciukizip_entry *e)
  * the whole block untrusted: the caller then keeps the DOS time. */
 static uint32_t ef16(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static uint32_t ef32(const unsigned char *p) { return ef16(p) | ef16(p + 2) << 16; }
-#define EF_FILETIME_UNIX_EPOCH UINT64_C(116444736000000000)
+/* Info-ZIP UnZip 6.0 ef_scan_for_izux() (process.c), as WIN32 close_outfile()/getNTfiletime()
+ * (win32/win32.c) use it: only the Unix-time blocks give the time, scanned block by block.
+ * 0x5455 (UT) wins; 0x5855 (UX) and 0x000d (PKWARE Unix, same layout) count only when no
+ * UT/Ux/ux block came before them; a later UT block discards an earlier UX time (even when
+ * it carries no mtime); the last block of a kind wins; a block running past the field ends
+ * the scan but keeps what was found; a time with bit 31 set is trusted only when the DOS
+ * time is 2038-01-18 or later (DOSTIME_2038_01_18, 64-bit time_t: read as unsigned) and
+ * otherwise the block is ignored.  The NTFS field 0x000a (EF_PKW32) is never read by UnZip
+ * 6.0 (extract.c/zipinfo.c/win32.c only name it), so the DOS time applies to it. */
+#define EF_DOSTIME_2038_01_18 UINT32_C(0x74320000)
 int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found)
 {
     unz_file_info64 fi;
     unsigned char *extra;
     size_t n, at = 0;
-    int have_ut = 0, have_ntfs = 0, rc;
-    int64_t ut = 0, ntfs = 0;
+    int have = 0, have_new = 0, rc;
+    int64_t mtime = 0;
+    uint32_t dos;
 
     if (!z || !seconds || !found)
         return CIUKIZIP_E_PARAM;
@@ -429,6 +439,7 @@ int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found)
     rc = unzGetCurrentFileInfo64(z->uf, &fi, NULL, 0, NULL, 0, NULL, 0);
     if (rc != UNZ_OK)
         return map_unz(z, rc);
+    dos = (uint32_t)fi.dosDate;
     n = (size_t)fi.size_file_extra;
     if (n < 4)
         return CIUKIZIP_OK;
@@ -440,49 +451,41 @@ int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found)
         free(extra);
         return map_unz(z, rc);
     }
-    while (at < n) {
-        uint32_t id, size;
-        const unsigned char *d;
-        if (n - at < 4) { have_ut = have_ntfs = 0; break; }          /* truncated header */
-        id = ef16(extra + at);
-        size = ef16(extra + at + 2);
-        d = extra + at + 4;
-        if (size > n - at - 4) { have_ut = have_ntfs = 0; break; }   /* runs past the block */
-        if (id == 0x5455) {
-            if (size < 1) { have_ut = have_ntfs = 0; break; }
-            if (d[0] & 1) {
-                if (size < 5) { have_ut = have_ntfs = 0; break; }
-                ut = (int64_t)(int32_t)ef32(d + 1);
-                have_ut = ut > 0;
+    while (n - at >= 4) {
+        uint32_t id = ef16(extra + at), size = ef16(extra + at + 2), t;
+        const unsigned char *d = extra + at + 4;
+        if (size > n - at - 4)
+            break;                                       /* inconsistent block: keep what was found */
+        switch (id) {
+        case 0x5455:                                     /* EF_TIME: the central form carries only the mtime */
+            have = 0; have_new = 1;
+            if (size >= 1 && (d[0] & 1)) {
+                if (size >= 5) {
+                    t = ef32(d + 1);
+                    if (!((t & UINT32_C(0x80000000)) && dos < EF_DOSTIME_2038_01_18)) { mtime = (int64_t)t; have = 1; }
+                }                                        /* else truncated: no mtime */
             }
-        } else if (id == 0x000a) {
-            size_t k = 4;                                            /* reserved */
-            int ok = size >= 4;
-            while (ok && k < size) {
-                uint32_t tag, tsize;
-                if (size - k < 4) { ok = 0; break; }
-                tag = ef16(d + k);
-                tsize = ef16(d + k + 2);
-                k += 4;
-                if (tsize > size - k) { ok = 0; break; }
-                if (tag == 1) {
-                    uint64_t ft;
-                    if (tsize < 24) { ok = 0; break; }
-                    ft = (uint64_t)ef32(d + k) | (uint64_t)ef32(d + k + 4) << 32;
-                    if (ft > EF_FILETIME_UNIX_EPOCH && (ft - EF_FILETIME_UNIX_EPOCH) / 10000000u < UINT64_C(0x7fffffffffff)) {
-                        ntfs = (int64_t)((ft - EF_FILETIME_UNIX_EPOCH) / 10000000u);
-                        have_ntfs = 1;
-                    }
-                }
-                k += tsize;
+            break;
+        case 0x5855: case 0x000d:                        /* EF_IZUNIX, EF_PKUNIX: atime, mtime, ... */
+            if (size >= 8 && have_new <= 0) {
+                t = ef32(d + 4);
+                have = !((t & UINT32_C(0x80000000)) && dos < EF_DOSTIME_2038_01_18);
+                if (have) mtime = (int64_t)t;
             }
-            if (!ok) { have_ut = have_ntfs = 0; break; }
+            break;
+        case 0x7855:                                     /* EF_IZUNIX2 */
+            if (have_new == 0) have_new = 1;
+            break;
+        case 0x7875:                                     /* EF_IZUNIX3 */
+            have_new = 2;
+            break;
+        default:
+            break;
         }
         at += 4 + size;
     }
     free(extra);
-    if (have_ut) { *seconds = ut; *found = 1; }
-    else if (have_ntfs) { *seconds = ntfs; *found = 1; }
+    if (have) { *seconds = mtime; *found = 1; }
     return CIUKIZIP_OK;
 }
 
