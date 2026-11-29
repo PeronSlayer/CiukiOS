@@ -412,11 +412,11 @@ msgstr "L'installazione si è interrotta per un errore interno."
 
 #: apps/setup/catalog.c
 msgid "(GMT-12:00) International Date Line West"
-msgstr "(GMT-12:00) Linea cambiamento data occidentale"
+msgstr "(GMT-12:00) Eniwetok, Kwajalein"
 
 #: apps/setup/catalog.c
 msgid "(GMT-11:00) Midway Island, Samoa"
-msgstr "(GMT-11:00) Isole Midway, Samoa"
+msgstr "(GMT-11:00) Is. Midway, Samoa"
 
 #: apps/setup/catalog.c
 msgid "(GMT-10:00) Hawaii"
@@ -432,7 +432,7 @@ msgstr "(GMT-09:00) Alaska"
 
 #: apps/setup/catalog.c
 msgid "(GMT-08:00) Pacific Time (US and Canada)"
-msgstr "(GMT-08:00) Ora del Pacifico (USA e Canada)"
+msgstr "(GMT-08:00) Pacifico (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-07:00) Arizona"
@@ -440,11 +440,11 @@ msgstr "(GMT-07:00) Arizona"
 
 #: apps/setup/catalog.c
 msgid "(GMT-07:00) Mountain Time (US and Canada)"
-msgstr "(GMT-07:00) Ora Mountain (USA e Canada)"
+msgstr "(GMT-07:00) Fuso occ. (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-06:00) Central Time (US and Canada)"
-msgstr "(GMT-06:00) Ora centrale (USA e Canada)"
+msgstr "(GMT-06:00) Fuso cen. (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-06:00) Mexico City"
@@ -456,15 +456,15 @@ msgstr "(GMT-06:00) Saskatchewan"
 
 #: apps/setup/catalog.c
 msgid "(GMT-05:00) Eastern Time (US and Canada)"
-msgstr "(GMT-05:00) Ora orientale (USA e Canada)"
+msgstr "(GMT-05:00) Fuso or. (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-05:00) Bogota, Lima, Quito"
-msgstr "(GMT-05:00) Bogotá, Lima, Quito"
+msgstr "(GMT-05:00) Bogotà, Lima, Quito"
 
 #: apps/setup/catalog.c
 msgid "(GMT-04:00) Atlantic Time (Canada)"
-msgstr "(GMT-04:00) Ora atlantica (Canada)"
+msgstr "(GMT-04:00) Atlantico (Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-04:00) Caracas, La Paz"
@@ -484,7 +484,7 @@ msgstr "(GMT-03:00) Buenos Aires"
 
 #: apps/setup/catalog.c
 msgid "(GMT-02:00) Mid-Atlantic"
-msgstr "(GMT-02:00) Medio Atlantico"
+msgstr "(GMT-02:00) Medioatlantico"
 
 #: apps/setup/catalog.c
 msgid "(GMT-01:00) Azores"
@@ -492,7 +492,7 @@ msgstr "(GMT-01:00) Azzorre"
 
 #: apps/setup/catalog.c
 msgid "(GMT-01:00) Cape Verde Islands"
-msgstr "(GMT-01:00) Isole di Capo Verde"
+msgstr "(GMT-01:00) Is. di Capo Verde"
 
 #: apps/setup/catalog.c
 msgid "(GMT) Coordinated Universal Time"
@@ -500,7 +500,7 @@ msgstr "(GMT) Ora universale coordinata"
 
 #: apps/setup/catalog.c
 msgid "(GMT) Dublin, Edinburgh, Lisbon, London"
-msgstr "(GMT) Dublino, Edimburgo, Lisbona, Londra"
+msgstr "(GMT) Ora di Greenwich; Dublino, Edimburgo, Lisbona, Londra"
 
 #: apps/setup/catalog.c
 msgid "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
@@ -520,11 +520,11 @@ msgstr "(GMT+02:00) Atene, Bucarest"
 
 #: apps/setup/catalog.c
 msgid "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"
-msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilnius"
+msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilna"
 
 #: apps/setup/catalog.c
 msgid "(GMT+02:00) Cairo"
-msgstr "(GMT+02:00) Il Cairo"
+msgstr "(GMT+02:00) Cairo"
 
 #: apps/setup/catalog.c
 msgid "(GMT+02:00) Jerusalem"
@@ -536,7 +536,7 @@ msgstr "(GMT+02:00) Harare, Pretoria"
 
 #: apps/setup/catalog.c
 msgid "(GMT+03:00) Moscow, St. Petersburg"
-msgstr "(GMT+03:00) Mosca, San Pietroburgo"
+msgstr "(GMT+03:00) Mosca, S. Pietroburgo"
 
 #: apps/setup/catalog.c
 msgid "(GMT+03:00) Istanbul"
@@ -552,7 +552,7 @@ msgstr "(GMT+03:30) Teheran"
 
 #: apps/setup/catalog.c
 msgid "(GMT+04:00) Abu Dhabi, Muscat"
-msgstr "(GMT+04:00) Abu Dhabi, Mascate"
+msgstr "(GMT+04:00) Abu Dhabi, Muscat"
 
 #: apps/setup/catalog.c
 msgid "(GMT+04:00) Baku"
@@ -572,7 +572,7 @@ msgstr "(GMT+05:00) Tashkent"
 
 #: apps/setup/catalog.c
 msgid "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"
-msgstr "(GMT+05:30) Chennai, Calcutta, Mumbai, Nuova Delhi"
+msgstr "(GMT+05:30) Bombay, Calcutta, Madras, Delhi"
 
 #: apps/setup/catalog.c
 msgid "(GMT+05:45) Kathmandu"
@@ -592,7 +592,7 @@ msgstr "(GMT+07:00) Bangkok, Hanoi, Giacarta"
 
 #: apps/setup/catalog.c
 msgid "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"
-msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumqi"
+msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumchi"
 
 #: apps/setup/catalog.c
 msgid "(GMT+08:00) Kuala Lumpur, Singapore"
@@ -608,7 +608,7 @@ msgstr "(GMT+09:00) Osaka, Sapporo, Tokyo"
 
 #: apps/setup/catalog.c
 msgid "(GMT+09:00) Seoul"
-msgstr "(GMT+09:00) Seul"
+msgstr "(GMT+09:00) Seoul"
 
 #: apps/setup/catalog.c
 msgid "(GMT+09:30) Adelaide"
@@ -632,7 +632,7 @@ msgstr "(GMT+10:00) Guam, Port Moresby"
 
 #: apps/setup/catalog.c
 msgid "(GMT+11:00) Solomon Is., New Caledonia"
-msgstr "(GMT+11:00) Isole Salomone, Nuova Caledonia"
+msgstr "(GMT+11:00) Is. Salomone, Nuova Caledonia"
 
 #: apps/setup/catalog.c
 msgid "(GMT+12:00) Auckland, Wellington"
@@ -1561,7 +1561,7 @@ msgstr "Copia di programmi e giochi"
 
 #: apps/setup/pages.c
 msgid "Writing registry, user and network settings"
-msgstr "Scrittura del Registro di sistema e delle impostazioni di utente e rete"
+msgstr "Scrittura del Registro di configurazione e delle impostazioni di utente e rete"
 
 #: apps/setup/pages.c
 msgid "Creating the pagefile and verifying the installation"

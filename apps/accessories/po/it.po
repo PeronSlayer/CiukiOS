@@ -15,7 +15,7 @@ msgstr "Aggiornato"
 
 #: apps/accessories/briefcase.c
 msgid "Update Briefcase copy"
-msgstr "Aggiorna copia nella Valigetta"
+msgstr "Aggiorna copia nella Sincronia file"
 
 #: apps/accessories/briefcase.c
 msgid "Update original"
@@ -43,19 +43,19 @@ msgstr "Sconosciuto"
 
 #: apps/accessories/briefcase_main.c apps/accessories/briefcase_view.c apps/accessories/help_topics.c
 msgid "Briefcase"
-msgstr "Valigetta"
+msgstr "Sincronia file"
 
 #: apps/accessories/briefcase_main.c apps/accessories/briefcase_view.c
 msgid "Open Briefcase"
-msgstr "Apri Valigetta"
+msgstr "Apri Sincronia file"
 
 #: apps/accessories/briefcase_view.c
 msgid "The files or Briefcase changed during the update. Refresh or open the Briefcase again before retrying."
-msgstr "I file o la Valigetta sono cambiati durante l'aggiornamento. Aggiornare la visualizzazione o riaprire la Valigetta prima di riprovare."
+msgstr "I file o la Sincronia file sono cambiati durante l'aggiornamento. Aggiornare la visualizzazione o riaprire la Sincronia file prima di riprovare."
 
 #: apps/accessories/briefcase_view.c
 msgid "This Briefcase is in use, or its lock owner cannot be verified. Retry after the other update finishes."
-msgstr "Questa Valigetta è in uso oppure non è possibile verificare chi ne detiene il blocco. Riprovare al termine dell'altro aggiornamento."
+msgstr "Questa Sincronia file è in uso oppure non è possibile verificare chi ne detiene il blocco. Riprovare al termine dell'altro aggiornamento."
 
 #: apps/accessories/briefcase_view.c
 #, c-format
@@ -64,7 +64,7 @@ msgstr "%u file - %.*s"
 
 #: apps/accessories/briefcase_view.c
 msgid "File > New Briefcase or Open Briefcase to begin."
-msgstr "Per iniziare, scegliere Nuova Valigetta o Apri Valigetta dal menu File."
+msgstr "Per iniziare, scegliere Nuova Sincronia file o Apri Sincronia file dal menu File."
 
 #: apps/accessories/briefcase_view.c
 msgctxt "dialog:briefcase-conflict"
@@ -92,17 +92,17 @@ msgstr "Risolvi conflitto"
 #: apps/accessories/briefcase_view.c
 #, c-format
 msgid "%.*s was added, but its application could not be told that it is now a Briefcase replica (%s)."
-msgstr "%.*s è stato aggiunto, ma non è stato possibile comunicare alla sua applicazione che ora è una replica della Valigetta (%s)."
+msgstr "%.*s è stato aggiunto, ma non è stato possibile comunicare alla sua applicazione che ora è una replica della Sincronia file (%s)."
 
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-file"
 msgid "&New Briefcase..."
-msgstr "&Nuova Valigetta..."
+msgstr "&Nuova Sincronia file..."
 
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-file"
 msgid "&Open Briefcase..."
-msgstr "&Apri Valigetta..."
+msgstr "&Apri Sincronia file..."
 
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-file"
@@ -147,7 +147,7 @@ msgstr "Aggiorna &visualizzazione"
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-help"
 msgid "&About Briefcase"
-msgstr "&Informazioni su Valigetta"
+msgstr "&Informazioni su Sincronia file"
 
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-bar"
@@ -157,7 +157,7 @@ msgstr "&File"
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-bar"
 msgid "&Briefcase"
-msgstr "&Valigetta"
+msgstr "Si&ncronia file"
 
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-bar"
@@ -178,15 +178,15 @@ msgstr "Posizione originale"
 
 #: apps/accessories/briefcase_view.c
 msgid "New Briefcase"
-msgstr "Nuova Valigetta"
+msgstr "Nuova Sincronia file"
 
 #: apps/accessories/briefcase_view.c
 msgid "Select a folder, or use Make New Folder to create a Briefcase."
-msgstr "Selezionare una cartella oppure usare Crea nuova cartella per creare una Valigetta."
+msgstr "Selezionare una cartella oppure usare Crea nuova cartella per creare una Sincronia file."
 
 #: apps/accessories/briefcase_view.c
 msgid "Select a Briefcase folder."
-msgstr "Selezionare una cartella Valigetta."
+msgstr "Selezionare una cartella Sincronia file."
 
 #: apps/accessories/briefcase_view.c
 msgid "Track originals, update copies, resolve conflicts.\nCode: MIT; SHA-256: GPL-2.0-only."
@@ -194,19 +194,19 @@ msgstr "Tiene aggiornate le copie e risolve i conflitti.\nCodice: MIT; SHA-256: 
 
 #: apps/accessories/briefcase_view.c
 msgid "About Briefcase"
-msgstr "Informazioni su Valigetta"
+msgstr "Informazioni su Sincronia file"
 
 #: apps/accessories/briefcase_view.c
 msgid "CiukiOS Briefcase\nClassic computing, one woof at a time.\nTrack originals, update copies and resolve conflicts.\nNative relationship format. Code: MIT; SHA-256: GPL-2.0-only."
-msgstr "CiukiOS Valigetta\nClassic computing, one woof at a time.\nTiene traccia degli originali, aggiorna le copie e risolve i conflitti.\nFormato delle relazioni nativo. Codice: MIT; SHA-256: GPL-2.0-only."
+msgstr "CiukiOS Sincronia file\nClassic computing, one woof at a time.\nTiene traccia degli originali, aggiorna le copie e risolve i conflitti.\nFormato delle relazioni nativo. Codice: MIT; SHA-256: GPL-2.0-only."
 
 #: apps/accessories/briefcase_view.c
 msgid "Add File to Briefcase"
-msgstr "Aggiungi file alla Valigetta"
+msgstr "Aggiungi file alla Sincronia file"
 
 #: apps/accessories/briefcase_view.c
 msgid "Add Folder to Briefcase"
-msgstr "Aggiungi cartella alla Valigetta"
+msgstr "Aggiungi cartella alla Sincronia file"
 
 #: apps/accessories/briefcase_view.c
 msgid "Choose the original folder to synchronize."
@@ -1094,11 +1094,11 @@ msgstr "Chiudi"
 
 #: apps/accessories/dialer.c
 msgid "Phone Dialer could not save its settings."
-msgstr "Composizione numeri non è riuscito a salvare le impostazioni."
+msgstr "Connessione telefonica non è riuscito a salvare le impostazioni."
 
 #: apps/accessories/dialer.c
 msgid "Phone Dialer"
-msgstr "Composizione numeri"
+msgstr "Connessione telefonica"
 
 #: apps/accessories/dialer.c
 msgid "(no name)"
@@ -1274,7 +1274,7 @@ msgstr "&Proprietà linea"
 #: apps/accessories/dialer.c
 msgctxt "dialog:dialer-connect"
 msgid "&Use Phone Dialer to handle voice call requests from other programs"
-msgstr "&Usa Composizione numeri per gestire le richieste di chiamate vocali da altri programmi"
+msgstr "&Usa Connessione telefonica per gestire le richieste di chiamate vocali da altri programmi"
 
 #: apps/accessories/dialer.c
 msgid "Dialing Properties could not be opened."
@@ -1286,15 +1286,15 @@ msgstr "Effettua chiamate vocali tramite il modem, usando Proprietà di composiz
 
 #: apps/accessories/dialer.c
 msgid "Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties."
-msgstr "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su località e carta telefonica contenute in Proprietà di composizione."
+msgstr "Connessione telefonica\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su località e carta telefonica contenute in Proprietà di composizione."
 
 #: apps/accessories/dialer.c
 msgid "About Phone Dialer"
-msgstr "Informazioni su Composizione numeri"
+msgstr "Informazioni su Connessione telefonica"
 
 #: apps/accessories/dialer.c
 msgid "A call is in progress. Hang up and close Phone Dialer?"
-msgstr "È in corso una chiamata. Riagganciare e chiudere Composizione numeri?"
+msgstr "È in corso una chiamata. Riagganciare e chiudere Connessione telefonica?"
 
 #: apps/accessories/dialer.c
 msgctxt "menu:dialer-main"
@@ -1324,7 +1324,7 @@ msgstr "Mostra &registro"
 #: apps/accessories/dialer.c
 msgctxt "menu:dialer-main"
 msgid "&About Phone Dialer"
-msgstr "&Informazioni su Composizione numeri"
+msgstr "&Informazioni su Connessione telefonica"
 
 #: apps/accessories/dialer.c
 msgctxt "menu:dialer-bar"
@@ -1665,7 +1665,7 @@ msgstr "menu Avvio;finestre;barra delle applicazioni;pulsante di chiusura;barra 
 
 #: apps/accessories/help_topics.c
 msgid "Getting started\n\n1. Click Start at the left of the taskbar, or press the Windows\n   key or Ctrl+Esc, to open the Start menu. It lists Programs,\n   Documents, Settings, Help, Run and Shut Down.\n2. Click a program to open it in a window. Each open window has a\n   button on the taskbar; click it to bring the window to the\n   front, or to minimize it again.\n3. Drag a window by its title bar. The close box in the title bar\n   closes it; programs with unsaved work ask first.\n4. Files shows your documents and the system disk. In CiukiOS,\n   System holds Applications, Settings, Assets and Licenses.\n5. Click Start, then Shut Down, before switching the computer off.\n"
-msgstr "Primi passi\n\n1. Fare clic su Avvio, a sinistra della barra delle\n   applicazioni, oppure premere il tasto Windows o\n   Ctrl+Esc per aprire il menu Avvio. Il menu elenca\n   Programmi, Documenti, Impostazioni, Guida in\n   linea, Esegui e Chiudi sessione.\n2. Fare clic su un programma per aprirlo in una\n   finestra. Ogni finestra aperta ha un pulsante\n   sulla barra delle applicazioni: fare clic su di\n   esso per portare la finestra in primo piano o per\n   ridurla di nuovo a icona.\n3. Trascinare una finestra dalla barra del titolo.\n   Il pulsante di chiusura sulla barra del titolo la\n   chiude; i programmi con modifiche non salvate\n   chiedono prima conferma.\n4. Files mostra i documenti e il disco di sistema.\n   In CiukiOS, Sistema contiene Applicazioni,\n   Impostazioni, Risorse e Licenze.\n5. Prima di spegnere il computer fare clic su Avvio,\n   quindi su Chiudi sessione.\n"
+msgstr "Primi passi\n\n1. Fare clic su Start, a sinistra della barra delle\n   applicazioni, oppure premere il tasto Windows o\n   Ctrl+Esc per aprire il menu Avvio. Il menu elenca\n   Programmi, Documenti, Impostazioni, Guida in\n   linea, Esegui e Chiudi sessione.\n2. Fare clic su un programma per aprirlo in una\n   finestra. Ogni finestra aperta ha un pulsante\n   sulla barra delle applicazioni: fare clic su di\n   esso per portare la finestra in primo piano o per\n   ridurla di nuovo a icona.\n3. Trascinare una finestra dalla barra del titolo.\n   Il pulsante di chiusura sulla barra del titolo la\n   chiude; i programmi con modifiche non salvate\n   chiedono prima conferma.\n4. Files mostra i documenti e il disco di sistema.\n   In CiukiOS, Sistema contiene Applicazioni,\n   Impostazioni, Risorse e Licenze.\n5. Prima di spegnere il computer fare clic su Start,\n   quindi su Chiudi sessione.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/welcome_view.c
 msgid "The desktop"
@@ -1677,7 +1677,7 @@ msgstr "desktop;icone;sfondo;barra delle applicazioni;area di notifica;Cestino;m
 
 #: apps/accessories/help_topics.c
 msgid "The desktop\n\nThe desktop holds icons for Computer, your documents and the\nRecycle Bin, and any shortcuts you add. Double-click an icon to\nopen it; right-click for its menu, or right-click the empty\ndesktop to arrange icons, refresh or change the display.\n\nThe taskbar at the bottom has the Start button, one button for\neach open window, and the notification area (the tray) with the\nvolume, network, battery and clock. Rest the pointer on a tray\nicon to see what it shows. Click the speaker for a quick volume\nslider with Mute; double-click the clock to set the date and time.\n\nDeleted files go to the Recycle Bin; open it to restore them or\nto empty it. Choose Start > Settings > Control Panel to change\nthe wallpaper, colours, sounds and other settings.\n\nPress F1 with the desktop selected to open this topic.\n"
-msgstr "Il desktop\n\nIl desktop contiene le icone di Risorse del computer, dei documenti\ne del Cestino, oltre ai collegamenti aggiunti dall'utente. Fare\ndoppio clic su un'icona per aprirla; fare clic con il pulsante\ndestro per aprirne il menu, oppure sul desktop vuoto per disporre\nle icone, aggiornare o cambiare lo schermo.\n\nLa barra delle applicazioni in basso contiene il pulsante Avvio,\nun pulsante per ogni finestra aperta e l'area di notifica con\nvolume, rete, batteria e orologio. Posare il puntatore su\nun'icona dell'area di notifica per vedere cosa indica. Fare clic\nsull'altoparlante per un cursore del volume con Disattiva audio;\nfare doppio clic sull'orologio per impostare data e ora.\n\nI file eliminati finiscono nel Cestino; aprirlo per ripristinarli\no per svuotarlo. Scegliere Avvio > Impostazioni > Pannello di\ncontrollo per cambiare sfondo, colori, suoni e altre impostazioni.\n\nPremere F1 con il desktop selezionato per aprire questo argomento.\n"
+msgstr "Il desktop\n\nIl desktop contiene le icone di Risorse del computer, dei documenti\ne del Cestino, oltre ai collegamenti aggiunti dall'utente. Fare\ndoppio clic su un'icona per aprirla; fare clic con il pulsante\ndestro per aprirne il menu, oppure sul desktop vuoto per disporre\nle icone, aggiornare o cambiare lo schermo.\n\nLa barra delle applicazioni in basso contiene il pulsante Start,\nun pulsante per ogni finestra aperta e l'area di notifica con\nvolume, rete, batteria e orologio. Posare il puntatore su\nun'icona dell'area di notifica per vedere cosa indica. Fare clic\nsull'altoparlante per un cursore del volume con Disattiva audio;\nfare doppio clic sull'orologio per impostare data e ora.\n\nI file eliminati finiscono nel Cestino; aprirlo per ripristinarli\no per svuotarlo. Scegliere Start > Impostazioni > Pannello di\ncontrollo per cambiare sfondo, colori, suoni e altre impostazioni.\n\nPremere F1 con il desktop selezionato per aprire questo argomento.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Keyboard shortcuts"
@@ -1701,7 +1701,7 @@ msgstr "Guida;sommario;indice;trova;ricerca;F1;Cos'è questo;suggerimenti;Indiet
 
 #: apps/accessories/help_topics.c
 msgid "Using Help\n\nOpen Help with F1 in any program (you see the topic about that\nprogram), from Start > Help, or from a program's Help menu.\n\nContents   Books hold the topics. Double-click a book, or press\n           Right and Left, to open and close it; click a topic to\n           read it.\nIndex      Type the first letters of a word; the list jumps to\n           it. Press Enter or double-click to read the topic.\nSearch     Type words and click List Topics. A topic is listed\n           when it contains every word; words match the start of\n           longer words (print finds printing). Put several words\n           in quotation marks to find them together.\nBack       Returns to the topic you read before.\n\nOther help in every program\n  Tooltips     Rest the pointer on a button; a yellow label\n               names it.\n  What's This? Press Shift+F1, or click the ? button in the title\n               bar of a dialog, then click a control to read\n               what it does.\nFile > Open shows any text file in this window, read-only.\n"
-msgstr "Uso della Guida\n\nAprire la Guida con F1 in qualsiasi programma (si vede l'argomento\nrelativo a quel programma), da Avvio > Guida in linea oppure dal\nmenu ? di un programma.\n\nSommario   I libri contengono gli argomenti. Fare\n           doppio clic su un libro, oppure premere\n           Destra e Sinistra, per aprirlo e\n           chiuderlo; fare clic su un argomento per\n           leggerlo.\nIndice     Digitare le prime lettere di una parola;\n           l'elenco si sposta su di essa. Premere\n           Invio o fare doppio clic per leggere\n           l'argomento.\nTrova      Digitare le parole e fare clic su Elenca\n           argomenti. Un argomento viene elencato se\n           le contiene tutte; le parole\n           corrispondono all'inizio di quelle più\n           lunghe (stampa trova stampante).\n           Racchiudere più parole tra virgolette per\n           cercarle insieme.\nIndietro   Torna all'argomento letto in precedenza.\n\nAltri aiuti disponibili in ogni programma\n  Suggerimenti   Posare il puntatore su un pulsante;\n                 un'etichetta gialla ne indica il\n                 nome.\n  Cos'è questo?  Premere Maiusc+F1, oppure fare clic\n                 sul pulsante ? nella barra del\n                 titolo di una finestra di dialogo,\n                 quindi fare clic su un controllo\n                 per leggerne la funzione.\nFile > Apri mostra qualsiasi file di testo in questa finestra, in\nsola lettura.\n"
+msgstr "Uso della Guida\n\nAprire la Guida con F1 in qualsiasi programma (si vede l'argomento\nrelativo a quel programma), da Start > Guida in linea oppure dal\nmenu ? di un programma.\n\nSommario   I libri contengono gli argomenti. Fare\n           doppio clic su un libro, oppure premere\n           Destra e Sinistra, per aprirlo e\n           chiuderlo; fare clic su un argomento per\n           leggerlo.\nIndice     Digitare le prime lettere di una parola;\n           l'elenco si sposta su di essa. Premere\n           Invio o fare doppio clic per leggere\n           l'argomento.\nTrova      Digitare le parole e fare clic su Elenca\n           argomenti. Un argomento viene elencato se\n           le contiene tutte; le parole\n           corrispondono all'inizio di quelle più\n           lunghe (stampa trova stampante).\n           Racchiudere più parole tra virgolette per\n           cercarle insieme.\nIndietro   Torna all'argomento letto in precedenza.\n\nAltri aiuti disponibili in ogni programma\n  Suggerimenti   Posare il puntatore su un pulsante;\n                 un'etichetta gialla ne indica il\n                 nome.\n  Cos'è questo?  Premere Maiusc+F1, oppure fare clic\n                 sul pulsante ? nella barra del\n                 titolo di una finestra di dialogo,\n                 quindi fare clic su un controllo\n                 per leggerne la funzione.\nFile > Apri mostra qualsiasi file di testo in questa finestra, in\nsola lettura.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/welcome_view.c
 msgid "Files and folders"
@@ -1725,7 +1725,7 @@ msgstr "DOS;giochi;macchina virtuale;CiukiDOS;Sound Blaster;schermo intero;dosbo
 
 #: apps/accessories/help_topics.c
 msgid "DOS and games\n\nThe DOS window (dosbox) starts CiukiDOS in a virtual 8086 machine\nshown in a desktop window, with a virtual VGA, keyboard, mouse,\nSound Blaster 16 and OPL3 music. Click the window to give it the\nkeyboard. Closing the window ends the machine. See the DOS\nWindow topic for the details.\n\nCommands inside CiukiDOS: DIR, CD, TYPE, COPY, DEL, REN, MD, RD,\nVER, HELP. DOS games are not distributed with CiukiOS; copy your\nown to the disk. Start > Programs > Games starts the bundled\nshareware games.\n"
-msgstr "DOS e giochi\n\nLa finestra DOS (dosbox) avvia CiukiDOS in una macchina virtuale\n8086 mostrata in una finestra del desktop, con VGA, tastiera,\nmouse, Sound Blaster 16 e musica OPL3 virtuali. Fare clic nella\nfinestra per darle la tastiera. La chiusura della finestra termina\nla macchina. Per i dettagli vedere l'argomento Finestra DOS.\n\nComandi disponibili in CiukiDOS: DIR, CD, TYPE, COPY, DEL, REN, MD,\nRD, VER, HELP. I giochi DOS non sono distribuiti con CiukiOS:\ncopiare i propri sul disco. Avvio > Programmi > Giochi avvia i\ngiochi shareware inclusi.\n"
+msgstr "DOS e giochi\n\nLa finestra DOS (dosbox) avvia CiukiDOS in una macchina virtuale\n8086 mostrata in una finestra del desktop, con VGA, tastiera,\nmouse, Sound Blaster 16 e musica OPL3 virtuali. Fare clic nella\nfinestra per darle la tastiera. La chiusura della finestra termina\nla macchina. Per i dettagli vedere l'argomento Finestra DOS.\n\nComandi disponibili in CiukiDOS: DIR, CD, TYPE, COPY, DEL, REN, MD,\nRD, VER, HELP. I giochi DOS non sono distribuiti con CiukiOS:\ncopiare i propri sul disco. Start > Programmi > Giochi avvia i\ngiochi shareware inclusi.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Sound and volume"
@@ -1754,7 +1754,7 @@ msgstr "Files;cartelle;copia;sposta;rinomina;elimina;Cestino;proprietà;visualiz
 
 #: apps/accessories/help_topics.c
 msgid "Files\n\nFiles shows the disks and folders of the computer. The folder\ntree is on the left and the contents of the open folder on the\nright.\n\nOpen        Double-click, or select and press Enter. Text files\n            open in CiukNote; File > Open with CiukNote forces it.\nNew         File > New Folder and New Text Document.\nRename      Select and press F2.\nDelete      Select and press Del; the item goes to the Recycle\n            Bin (Go > Recycle Bin restores or empties it).\nCopy, move  Edit > Cut, Copy and Paste, or drag between folders;\n            the pointer shows the effect.\nProperties  Alt+Enter shows the size, dates and type.\n\nView        Large Icons, List and Details; sort by Name, Size,\n            Type or Modified; F5 refreshes.\nGo          Back (Alt+Left), Forward (Alt+Right), Up One Level\n            (Alt+Up), the Address Bar (Alt+D) and the main\n            places: Computer, Programs, Documents, Desktop,\n            System, Games, Control Panel and the Recycle Bin.\n\nFolders     The tree starts at the Desktop: Computer with its\n            drives, Printers and Control Panel; Network\n            Neighborhood with Entire Network, the computers of\n            your workgroup and their shared folders; the Recycle\n            Bin. Type \\\\NAME in the Address Bar to see a\n            computer's shares.\nIcons       With Auto Arrange off, drag icons where you want\n            them in Large or Small Icons; Line Up Icons tidies\n            them. Each folder remembers its places.\nCustomize   View > Customize this Folder sets a background\n            picture, the caption colour and the folder's icon.\nFile Types  View > Folder Options > File Types: New, Edit,\n            Remove and Set Default for each action; the actions\n            appear in the file's shortcut menu.\nFind        Tools > Find: name, text, dates (between two dates\n            or the previous months or days) and a registered\n            type.\nOptions     View > Folder Options: single or double click (also\n            for the desktop icons), hidden files, extensions.\n"
-msgstr "Files\n\nFiles mostra le unità e le cartelle del computer. L'albero delle\ncartelle è a sinistra e il contenuto della cartella aperta a\ndestra.\n\nApri        Doppio clic, oppure selezionare e\n            premere Invio. I file di testo si aprono\n            in CiukNote; File > Apri con CiukNote lo\n            impone.\nNuovo       File > Nuova cartella e Nuovo documento\n            di testo.\nRinomina    Selezionare e premere F2.\nElimina     Selezionare e premere Canc; l'elemento\n            viene spostato nel Cestino (Vai >\n            Cestino permette di ripristinarlo o di\n            svuotarlo).\nCopia       Per copiare o spostare: Modifica >\n            Taglia, Copia e Incolla, oppure\n            trascinare tra le cartelle; il puntatore\n            mostra l'effetto.\nProprietà   Alt+Invio mostra dimensione, date e\n            tipo.\n\nVisualizza  Icone grandi, Elenco e Dettagli;\n            ordinamento per Nome, Dimensione, Tipo o\n            Data modifica; F5 aggiorna.\nVai         Indietro (Alt+Sinistra), Avanti\n            (Alt+Destra), Livello superiore\n            (Alt+Su), la barra degli indirizzi\n            (Alt+D) e le posizioni principali:\n            Risorse del computer, Programmi,\n            Documenti, Desktop, Sistema, Giochi,\n            Pannello di controllo e Cestino.\n\nCartelle    L'albero parte dal Desktop: Risorse del\n            computer con le unità, Stampanti e\n            Pannello di controllo; Risorse di rete\n            con Rete globale, i computer del gruppo\n            di lavoro e le loro cartelle condivise;\n            il Cestino. Digitare \\\\NOME nella barra\n            degli indirizzi per vedere le risorse\n            condivise di un computer.\nIcone       Con Disposizione automatica disattivata\n            le icone si trascinano dove si vuole in\n            Icone grandi o piccole; Allinea icone le\n            riordina. Ogni cartella ricorda le\n            posizioni.\nPersonal.   Visualizza > Personalizza cartella imposta\n            un'immagine di sfondo, il colore delle\n            etichette e l'icona della cartella.\nTipi file   Visualizza > Opzioni cartella > Tipi di\n            file: Nuova, Modifica, Rimuovi e Imposta\n            predefinita per ogni azione; le azioni\n            compaiono nel menu di scelta rapida del\n            file.\nTrova       Strumenti > Trova: nome, testo, date (tra\n            due date o negli ultimi mesi o giorni) e\n            un tipo registrato.\nOpzioni     Visualizza > Opzioni cartella: clic singolo\n            o doppio (anche per le icone del\n            desktop), file nascosti, estensioni.\n"
+msgstr "Files\n\nFiles mostra le unità e le cartelle del computer. L'albero delle\ncartelle è a sinistra e il contenuto della cartella aperta a\ndestra.\n\nApri        Doppio clic, oppure selezionare e\n            premere Invio. I file di testo si aprono\n            in CiukNote; File > Apri con CiukNote lo\n            impone.\nNuovo       File > Nuova cartella e Nuovo documento\n            di testo.\nRinomina    Selezionare e premere F2.\nElimina     Selezionare e premere Canc; l'elemento\n            viene spostato nel Cestino (Vai >\n            Cestino permette di ripristinarlo o di\n            svuotarlo).\nCopia       Per copiare o spostare: Modifica >\n            Taglia, Copia e Incolla, oppure\n            trascinare tra le cartelle; il puntatore\n            mostra l'effetto.\nProprietà   Alt+Invio mostra dimensione, date e\n            tipo.\n\nVisualizza  Icone grandi, Elenco e Dettagli;\n            ordinamento per Nome, Dimensione, Tipo o\n            Data modifica; F5 aggiorna.\nVai         Indietro (Alt+Sinistra), Avanti\n            (Alt+Destra), Cartella superiore\n            (Alt+Su), la barra degli indirizzi\n            (Alt+D) e le posizioni principali:\n            Risorse del computer, Programmi,\n            Documenti, Desktop, Sistema, Giochi,\n            Pannello di controllo e Cestino.\n\nCartelle    L'albero parte dal Desktop: Risorse del\n            computer con le unità, Stampanti e\n            Pannello di controllo; Risorse di rete\n            con Intera rete, i computer del gruppo\n            di lavoro e le loro cartelle condivise;\n            il Cestino. Digitare \\\\NOME nella barra\n            degli indirizzi per vedere le risorse\n            condivise di un computer.\nIcone       Con Disposizione automatica disattivata\n            le icone si trascinano dove si vuole in\n            Icone grandi o piccole; Allinea icone le\n            riordina. Ogni cartella ricorda le\n            posizioni.\nPersonal.   Visualizza > Personalizza cartella imposta\n            un'immagine di sfondo, il colore delle\n            etichette e l'icona della cartella.\nTipi file   Visualizza > Opzioni cartella > Tipi di\n            file: Nuova, Modifica, Rimuovi e Imposta\n            predefinita per ogni azione; le azioni\n            compaiono nel menu di scelta rapida del\n            file.\nTrova       Strumenti > Trova: nome, testo, date (tra\n            due date o negli ultimi mesi o giorni) e\n            un tipo registrato.\nOpzioni     Visualizza > Opzioni cartella: clic singolo\n            o doppio (anche per le icone del\n            desktop), file nascosti, estensioni.\n"
 
 #: apps/accessories/help_topics.c
 msgid "CiukNote"
@@ -1778,7 +1778,7 @@ msgstr "WordPad;elaboratore di testi;rich text;RTF;documento;write;doc;wri;edito
 
 #: apps/accessories/help_topics.c
 msgid "WordPad\n\nWordPad writes and edits documents with fonts, colours, bullets,\ntabs and pictures. It opens Rich Text Format (.rtf), Word 6, 95\nand 97 (.doc), Write (.wri) and text (.txt) files up to 16 MB and\nsaves Rich Text Format or text. A document opened from Word or\nWrite is saved under a new .rtf name.\n\nFile      New, Open, Save, Save As, Print (Ctrl+P), Print Preview,\n          Page Setup and Exit.\nEdit      Undo and Redo (Ctrl+Z, Ctrl+Y) go back and forward over\n          many changes. Cut, Copy and Paste keep the formatting\n          between WordPad windows and other programs. Find,\n          Find Next (F3) and Replace (Ctrl+H).\nView      Toolbar, Format Bar, Ruler, Status Bar and Options.\nInsert    Date and Time, Picture and Object.\nFormat    Font, Bullet Style, Paragraph and Tabs.\n\nPress F1 for this Help and Shift+F1, then click a button, to see\nwhat it does.\n"
-msgstr "WordPad\n\nWordPad scrive e modifica documenti con caratteri, colori, elenchi\npuntati, tabulazioni e immagini. Apre file Rich Text Format (.rtf),\nWord 6, 95 e 97 (.doc), Write (.wri) e di testo (.txt) fino a 16 MB\ne salva in Rich Text Format o in testo. Un documento aperto da Word\no da Write viene salvato con un nuovo nome .rtf.\n\nFile       Nuovo, Apri, Salva, Salva con nome,\n           Stampa (Ctrl+P), Anteprima di stampa,\n           Imposta pagina ed Esci.\nModifica   Annulla e Ripeti (Ctrl+Z, Ctrl+Y)\n           permettono di tornare indietro e avanti\n           su molte modifiche. Taglia, Copia e\n           Incolla mantengono la formattazione tra\n           le finestre di WordPad e gli altri\n           programmi. Trova, Trova successivo (F3) e\n           Sostituisci (Ctrl+H).\nVisualizza Barra degli strumenti, Barra del formato, Righello,\n           Barra di stato e Opzioni.\nInserisci  Data e ora, Immagine e Oggetto.\nFormato    Carattere, Stile elenco puntato,\n           Paragrafo e Tabulazioni.\n\nPremere F1 per questa Guida e Maiusc+F1, quindi fare clic su un\npulsante, per vedere cosa fa.\n"
+msgstr "WordPad\n\nWordPad scrive e modifica documenti con caratteri, colori, elenchi\npuntati, tabulazioni e immagini. Apre file Rich Text Format (.rtf),\nWord 6, 95 e 97 (.doc), Write (.wri) e di testo (.txt) fino a 16 MB\ne salva in Rich Text Format o in testo. Un documento aperto da Word\no da Write viene salvato con un nuovo nome .rtf.\n\nFile       Nuovo, Apri, Salva, Salva con nome,\n           Stampa (Ctrl+P), Anteprima di stampa,\n           Imposta pagina ed Esci.\nModifica   Annulla e Ripeti (Ctrl+Z, Ctrl+Y)\n           permettono di tornare indietro e avanti\n           su molte modifiche. Taglia, Copia e\n           Incolla mantengono la formattazione tra\n           le finestre di WordPad e gli altri\n           programmi. Trova, Trova successivo (F3) e\n           Sostituisci (Ctrl+H).\nVisualizza Barra degli strumenti, Barra di formattazione, Righello,\n           Barra di stato e Opzioni.\nInserisci  Data e ora, Immagine e Oggetto.\nFormato    Carattere, Stile elenco puntato,\n           Paragrafo e Tabulazioni.\n\nPremere F1 per questa Guida e Maiusc+F1, quindi fare clic su un\npulsante, per vedere cosa fa.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Formatting text in WordPad"
@@ -1790,7 +1790,7 @@ msgstr "formato;carattere;grassetto;corsivo;sottolineato;colore;paragrafo;alline
 
 #: apps/accessories/help_topics.c
 msgid "Formatting text in WordPad\n\nSelect the text, then choose Format > Font or use the format bar:\nfont, size, colour, Bold (Ctrl+B), Italic (Ctrl+I) and Underline\n(Ctrl+U). With nothing selected the choice applies to the text\nyou type next.\n\nFormat > Paragraph sets the left, right and first-line indents and\nthe alignment: Left (Ctrl+L), Center (Ctrl+E), Right (Ctrl+R) or\nJustify (Ctrl+J, which spreads the words of every full line to\nboth margins). Format > Bullet Style starts a bulleted list;\npress Enter on an empty bullet to end it.\n\nFormat > Tabs sets the tab stops of the selected paragraphs.\n"
-msgstr "Formattazione del testo in WordPad\n\nSelezionare il testo, quindi scegliere Formato > Carattere oppure\nusare la barra del formato: carattere, dimensione, colore,\nGrassetto (Ctrl+B), Corsivo (Ctrl+I) e Sottolineato (Ctrl+U). Se\nnon è selezionato nulla, la scelta vale per il testo digitato in\nseguito.\n\nFormato > Paragrafo imposta i rientri sinistro, destro e della\nprima riga e l'allineamento: A sinistra (Ctrl+L), Al centro\n(Ctrl+E), A destra (Ctrl+R) oppure Giustificato (Ctrl+J, che\ndistribuisce le parole di ogni riga piena fino a entrambi i\nmargini). Formato > Stile elenco puntato avvia un elenco puntato;\npremere Invio su un punto vuoto per terminarlo.\n\nFormato > Tabulazioni imposta le tabulazioni dei paragrafi\nselezionati.\n"
+msgstr "Formattazione del testo in WordPad\n\nSelezionare il testo, quindi scegliere Formato > Carattere oppure\nusare la barra di formattazione: carattere, dimensione, colore,\nGrassetto (Ctrl+B), Corsivo (Ctrl+I) e Sottolineato (Ctrl+U). Se\nnon è selezionato nulla, la scelta vale per il testo digitato in\nseguito.\n\nFormato > Paragrafo imposta i rientri sinistro, destro e della\nprima riga e l'allineamento: A sinistra (Ctrl+L), Al centro\n(Ctrl+E), A destra (Ctrl+R) oppure Giustificato (Ctrl+J, che\ndistribuisce le parole di ogni riga piena fino a entrambi i\nmargini). Formato > Stile elenco puntato avvia un elenco puntato;\npremere Invio su un punto vuoto per terminarlo.\n\nFormato > Tabulazioni imposta le tabulazioni dei paragrafi\nselezionati.\n"
 
 #: apps/accessories/help_topics.c
 msgid "WordPad ruler, tabs and units"
@@ -1874,7 +1874,7 @@ msgstr "Gestione attività;attività;processi;Termina operazione;Termina process
 
 #: apps/accessories/help_topics.c
 msgid "Task Manager\n\nTask Manager lists what is running. Open it from Start >\nSettings, or press Ctrl+Alt+Del.\n\nApplications  The open windows and whether each one is running\n              or not responding. End Task closes the selected\n              window's program, Switch To brings it forward and\n              New Task starts a program by name.\nProcesses     Every process with its PID, parent, threads,\n              memory and CPU use. End Process stops the selected\n              one (Del does the same).\nPerformance   CPU use and its history, memory, kernel memory and\n              the totals of processes, threads and uptime.\n\nView > Update Speed chooses High, Normal, Low or Paused; Refresh\nNow (F5) updates once. File > Shut Down closes the session.\n"
-msgstr "Gestione attività\n\nGestione attività elenca ciò che è in esecuzione. Aprirla da Avvio >\nImpostazioni oppure premere Ctrl+Alt+Canc.\n\nApplicazioni  Le finestre aperte e se ciascuna è in\n              esecuzione o non risponde. Termina\n              operazione chiude il programma della\n              finestra selezionata, Passa a lo porta\n              in primo piano e Nuova attività avvia\n              un programma dal nome.\nProcessi      Ogni processo con PID, genitore,\n              thread, memoria e uso della CPU.\n              Termina processo arresta quello\n              selezionato (Canc fa lo stesso).\nPrestazioni   Uso della CPU e relativo andamento,\n              memoria, memoria del kernel e i totali\n              di processi, thread e tempo di\n              attività.\n\nVisualizza > Velocità di aggiornamento sceglie Alta, Normale,\nBassa o Sospeso; Aggiorna ora (F5) aggiorna una volta. File >\nChiudi sessione chiude la sessione.\n"
+msgstr "Gestione attività\n\nGestione attività elenca ciò che è in esecuzione. Aprirla da Start >\nImpostazioni oppure premere Ctrl+Alt+Canc.\n\nApplicazioni  Le finestre aperte e se ciascuna è in\n              esecuzione o non risponde. Termina\n              operazione chiude il programma della\n              finestra selezionata, Passa a lo porta\n              in primo piano e Nuova attività avvia\n              un programma dal nome.\nProcessi      Ogni processo con PID, genitore,\n              thread, memoria e uso della CPU.\n              Termina processo arresta quello\n              selezionato (Canc fa lo stesso).\nPrestazioni   Uso della CPU e relativo andamento,\n              memoria, memoria del kernel e i totali\n              di processi, thread e tempo di\n              attività.\n\nVisualizza > Velocità di aggiornamento sceglie Alta, Normale,\nBassa o Sospeso; Aggiorna ora (F5) aggiorna una volta. File >\nChiudi sessione chiude la sessione.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Control Panel"
@@ -1886,7 +1886,7 @@ msgstr "Pannello di controllo;impostazioni;schermo;mouse;tastiera;suoni;data;ora
 
 #: apps/accessories/help_topics.c
 msgid "Control Panel\n\nThe Control Panel changes how the computer looks and behaves.\nOpen it from Start > Settings; its pages are also listed there.\n\nDisplay          Background (wallpaper and its position), Appear-\n                 ance (colour scheme) and Settings (resolution).\nMouse, Keyboard  Pointer speed, double-click time, buttons, the\n                 keyboard layout (US or Italian) and repeat.\nSounds and Audio Volume, and the sound for each event.\nDate and Time    Set the clock, the time zone and the date.\nSystem           General information, Hardware check, Logs and\n                 the Drivers installed, with their resources.\nNetwork          The adapters, addresses and connection state.\nPower            Battery and power settings.\nStorage          Disks and removable devices; Safely Remove.\nAdd/Remove Programs\n                 Installed programs and games; Remove runs the\n                 program's uninstaller.\nGame controllers Joysticks and their calibration.\n\nChanges apply when you click OK or Apply.\n"
-msgstr "Pannello di controllo\n\nIl Pannello di controllo cambia l'aspetto e il comportamento del\ncomputer. Aprirlo da Avvio > Impostazioni; le sue pagine sono\nelencate anche lì.\n\nSchermo            Sfondo (sfondo del desktop e\n                   relativa posizione), Aspetto\n                   (combinazione di colori) e\n                   Impostazioni (risoluzione).\nMouse, Tastiera    Velocità del puntatore, tempo del\n                   doppio clic, pulsanti, layout di\n                   tastiera (US o italiano) e\n                   ripetizione.\nSuoni e audio      Volume e suono di ogni evento.\nData/ora           Imposta l'orologio, il fuso\n                   orario e la data.\nSistema            Informazioni generali, Controllo\n                   dell'hardware, Log e Driver\n                   installati, con le relative\n                   risorse.\nRete               Schede, indirizzi e stato della\n                   connessione.\nRisparmio energia  Batteria e impostazioni di\n                   alimentazione.\nArchiviazione      Dischi e periferiche rimovibili;\n                   Rimozione sicura dell'hardware.\nApplicazioni       Installazione applicazioni:\n                   programmi e giochi installati;\n                   Rimuovi esegue il programma di\n                   disinstallazione.\nGiochi             Periferiche di gioco: joystick e\n                   relativa calibrazione.\n\nLe modifiche si applicano facendo clic su OK o su Applica.\n"
+msgstr "Pannello di controllo\n\nIl Pannello di controllo cambia l'aspetto e il comportamento del\ncomputer. Aprirlo da Start > Impostazioni; le sue pagine sono\nelencate anche lì.\n\nSchermo            Sfondo (sfondo del desktop e\n                   relativa posizione), Aspetto\n                   (combinazione di colori) e\n                   Impostazioni (risoluzione).\nMouse, Tastiera    Velocità del puntatore, tempo del\n                   doppio clic, pulsanti, layout di\n                   tastiera (US o italiano) e\n                   ripetizione.\nSuoni e audio      Volume e suono di ogni evento.\nData/ora           Imposta l'orologio, il fuso\n                   orario e la data.\nSistema            Informazioni generali, Controllo\n                   dell'hardware, Log e Driver\n                   installati, con le relative\n                   risorse.\nRete               Schede, indirizzi e stato della\n                   connessione.\nRisparmio energia  Batteria e impostazioni di\n                   alimentazione.\nArchiviazione      Dischi e periferiche rimovibili;\n                   Rimozione sicura dell'hardware.\nApplicazioni       Installazione applicazioni:\n                   programmi e giochi installati;\n                   Rimuovi esegue il programma di\n                   disinstallazione.\nGiochi             Periferiche di gioco: joystick e\n                   relativa calibrazione.\n\nLe modifiche si applicano facendo clic su OK o su Applica.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Calculator;calculate;memory;percent;square root;arithmetic"
@@ -1926,19 +1926,19 @@ msgstr "CiukiOS Update;aggiornamento;aggiornamenti;pacchetto;ripristina versione
 
 #: apps/accessories/help_topics.c
 msgid "CiukiOS Update\n\nCiukiOS Update installs signed CiukiOS update packages (.cup).\nOpen it from the top of the Start menu or from Settings.\n\nIt lists the packages in the Updates folder of Documents; Check\nRemovable Disks also looks at floppies, CDs and other drives, and\nBrowse opens any package. \"Ready to install\" marks the package\nbuilt for this computer. Install checks the signature and every\nfile. Closed applications and their files can be updated now\nwithout restarting. The window shows Verify, Copy and Finalize\nprogress and keeps the previous version for recovery.\n\nIf files are in use, close the named programs and click Retry.\nCore system updates need a restart. Choose Restart now or Later;\nLater keeps the update pending and leaves a tray notification.\nThe next normal restart installs it. Updates sent over SSH also\nopen this window, or show it when you next log on.\n\nRestore Previous Version returns to the version before the last\nupdate. Only administrators can install or restore updates.\n"
-msgstr "CiukiOS Update\n\nCiukiOS Update installa pacchetti CiukiOS firmati (.cup).\nAprirlo dal menu Start o da Impostazioni.\n\nElenca i pacchetti nella cartella Updates di Documenti.\nControlla dischi rimovibili cerca anche sugli altri dischi;\nSfoglia permette di scegliere un pacchetto. \"Pronto per\nl'installazione\" indica un pacchetto per questo computer.\nInstalla verifica la firma e tutti i file. I programmi chiusi\ne i loro file possono essere aggiornati senza riavviare.\nLa finestra mostra verifica, copia e completamento e conserva\nla versione precedente per il ripristino.\n\nSe alcuni file sono in uso, chiudere i programmi indicati e\nscegliere Riprova. I componenti di sistema richiedono un riavvio.\nScegliere Riavvia ora oppure Più tardi: l'aggiornamento resta\nin attesa e una notifica nell'area di notifica ricorda il riavvio.\nIl prossimo riavvio normale lo installa. Gli aggiornamenti\ninviati tramite SSH aprono la finestra, anche al prossimo accesso.\n\nRipristina versione precedente torna alla versione prima\n dell'ultimo aggiornamento. Solo gli amministratori possono\ninstallare o ripristinare aggiornamenti.\n"
+msgstr "CiukiOS Update\n\nCiukiOS Update installa pacchetti CiukiOS firmati (.cup).\nAprirlo dal menu Avvio o da Impostazioni.\n\nElenca i pacchetti nella cartella Updates di Documenti.\nControlla dischi rimovibili cerca anche sugli altri dischi;\nSfoglia permette di scegliere un pacchetto. \"Pronto per\nl'installazione\" indica un pacchetto per questo computer.\nInstalla verifica la firma e tutti i file. I programmi chiusi\ne i loro file possono essere aggiornati senza riavviare.\nLa finestra mostra verifica, copia e completamento e conserva\nla versione precedente per il ripristino.\n\nSe alcuni file sono in uso, chiudere i programmi indicati e\nscegliere Riprova. I componenti di sistema richiedono un riavvio.\nScegliere Riavvia ora oppure Più tardi: l'aggiornamento resta\nin attesa e una notifica nell'area di notifica ricorda il riavvio.\nIl prossimo riavvio normale lo installa. Gli aggiornamenti\ninviati tramite SSH aprono la finestra, anche al prossimo accesso.\n\nRipristina versione precedente torna alla versione prima\n dell'ultimo aggiornamento. Solo gli amministratori possono\ninstallare o ripristinare aggiornamenti.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/quickview_main.c apps/accessories/quickview_view.c
 msgid "Quick View"
-msgstr "Visualizzazione rapida"
+msgstr "Anteprima"
 
 #: apps/accessories/help_topics.c
 msgid "Quick View;preview;view a file;text;pictures;programs;Open File for Editing"
-msgstr "Visualizzazione rapida;anteprima;visualizza un file;testo;immagini;programmi;Apri file per la modifica"
+msgstr "Anteprima;visualizzazione rapida;Quick View;visualizza un file;testo;immagini;programmi;Apri file per la modifica"
 
 #: apps/accessories/help_topics.c
 msgid "Quick View\n\nQuick View shows a file without opening its program. Right-click\na text file, a picture or a program in Files or on the desktop\nand choose Quick View. You can also drop another file onto the\nQuick View window.\n\n  File > Open File for Editing   Opens the file in its program.\n  View > Increase Font (+)       Larger text.\n  View > Decrease Font (-)       Smaller text.\n  View > Page View               Wraps the text on a page.\n  Arrow keys, PgUp, PgDn         Scroll the text.\n\nPrograms are shown as a summary of their header. Very large text\nfiles are shown in part, with a notice in the status bar.\n"
-msgstr "Visualizzazione rapida\n\nLa Visualizzazione rapida mostra un file senza aprire il relativo\nprogramma. Fare clic con il pulsante destro su un file di testo,\nun'immagine o un programma in Files o sul desktop e scegliere\nVisualizzazione rapida. È anche possibile trascinare un altro file\nnella finestra della Visualizzazione rapida.\n\n  File > Apri file per la modifica\n      Apre il file nel suo programma.\n  Visualizza > Ingrandisci carattere (+)\n      Rende più grande il testo.\n  Visualizza > Riduci carattere (-)\n      Rende più piccolo il testo.\n  Visualizza > Vista pagina\n      Manda a capo il testo in una pagina.\n  Tasti freccia, Pag su, Pag giù\n      Scorrono il testo.\n\nI programmi vengono mostrati come riepilogo della loro intestazione.\nI file di testo molto grandi vengono mostrati in parte, con un\navviso nella barra di stato.\n"
+msgstr "Anteprima\n\nL'Anteprima mostra un file senza aprire il relativo\nprogramma. Fare clic con il pulsante destro su un file di testo,\nun'immagine o un programma in Files o sul desktop e scegliere\nVisualizzazione rapida. È anche possibile trascinare un altro file\nnella finestra dell'Anteprima.\n\n  File > Apri file per la modifica\n      Apre il file nel suo programma.\n  Visualizza > Ingrandisci carattere (+)\n      Rende più grande il testo.\n  Visualizza > Riduci carattere (-)\n      Rende più piccolo il testo.\n  Visualizza > Vista pagina\n      Manda a capo il testo in una pagina.\n  Tasti freccia, Pag su, Pag giù\n      Scorrono il testo.\n\nI programmi vengono mostrati come riepilogo della loro intestazione.\nI file di testo molto grandi vengono mostrati in parte, con un\navviso nella barra di stato.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Serial Terminal"
@@ -1954,11 +1954,11 @@ msgstr "Terminale seriale\n\nUsare Chiamata > Proprietà per scegliere porta COM
 
 #: apps/accessories/help_topics.c
 msgid "Briefcase;synchronize;portable;conflict;original;split"
-msgstr "Valigetta;sincronizza;portatile;conflitto;originale;separa"
+msgstr "Sincronia file;sincronizza;portatile;conflitto;originale;separa"
 
 #: apps/accessories/help_topics.c
 msgid "Briefcase\n\nUse File > New Briefcase to select or create a folder, then Add\nFile to keep a portable copy of an original file. Open Briefcase\nopens an existing folder of relationships. Dragging files into\nthe window also adds them.\n\nRefresh checks the contents of both files. Update Selection or\nUpdate All copies the changed version over its unchanged partner.\nIf both files changed, select the file and choose which version\nto keep. Update All leaves conflicts for you to resolve.\n\nAn unavailable original never deletes the portable copy. A missing\nportable copy can be restored from the original. Split from\nOriginal keeps both files and stops tracking their relationship.\nFind Original shows the original file's location.\n\nAdd Folder tracks a directory tree, including empty folders.\nUp to 256 file or folder relationships are tracked. Conflicting\ntrees require choosing a whole version. Document-specific merging\nand the Windows Briefcase database format are not supported.\n"
-msgstr "Valigetta\n\nUsare File > Nuova valigetta per selezionare o creare una cartella,\nquindi Aggiungi file per mantenere una copia portatile di un file\noriginale. Apri valigetta apre una cartella di relazioni esistente.\nAnche il trascinamento di file nella finestra li aggiunge.\n\nAggiorna controlla il contenuto di entrambi i file. Aggiorna\nselezione o Aggiorna tutto copia la versione modificata sul file\ncorrispondente non modificato. Se sono cambiati entrambi i file,\nselezionare il file e scegliere quale versione mantenere.\nAggiorna tutto lascia i conflitti da risolvere.\n\nUn originale non disponibile non elimina mai la copia portatile. Una\ncopia portatile mancante può essere ripristinata dall'originale.\nSepara dall'originale mantiene entrambi i file e interrompe il\ncontrollo della loro relazione. Trova originale mostra la posizione\ndel file originale.\n\nAggiungi cartella tiene traccia di un albero di directory, comprese\nle cartelle vuote. Si possono tracciare fino a 256 relazioni tra\nfile o cartelle. Gli alberi in conflitto richiedono la scelta di\nun'intera versione. L'unione specifica dei documenti e il formato\ndel database Valigetta di Windows non sono supportati.\n"
+msgstr "Sincronia file\n\nUsare File > Nuova sincronia file per selezionare o creare una cartella,\nquindi Aggiungi file per mantenere una copia portatile di un file\noriginale. Apri sincronia file apre una cartella di relazioni esistente.\nAnche il trascinamento di file nella finestra li aggiunge.\n\nAggiorna controlla il contenuto di entrambi i file. Aggiorna\nselezione o Aggiorna tutto copia la versione modificata sul file\ncorrispondente non modificato. Se sono cambiati entrambi i file,\nselezionare il file e scegliere quale versione mantenere.\nAggiorna tutto lascia i conflitti da risolvere.\n\nUn originale non disponibile non elimina mai la copia portatile. Una\ncopia portatile mancante può essere ripristinata dall'originale.\nSepara dall'originale mantiene entrambi i file e interrompe il\ncontrollo della loro relazione. Trova originale mostra la posizione\ndel file originale.\n\nAggiungi cartella tiene traccia di un albero di directory, comprese\nle cartelle vuote. Si possono tracciare fino a 256 relazioni tra\nfile o cartelle. Gli alberi in conflitto richiedono la scelta di\nun'intera versione. L'unione specifica dei documenti e il formato\ndel database Sincronia file di Windows non sono supportati.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/viewer_main.c apps/accessories/viewer_view.c
 msgid "Image Viewer"
@@ -1994,7 +1994,7 @@ msgstr "Controllo volume;volume;bilanciamento;disattiva audio;altoparlanti"
 
 #: apps/accessories/help_topics.c
 msgid "Volume Control\n\nVolume Control sets the master volume, the left-right balance\nand mute. The speaker in the notification area offers a quick\nvolume slider with Mute.\n\n  Up, Down, PgUp, PgDn   Volume.\n  Left, Right            Balance.\n  M                      Mute or unmute.\n\nOptions > Properties chooses Playback, Recording or Other and the\ncontrols shown. Options > Advanced Controls shows Advanced buttons\nunder controls with device tone or microphone boost settings.\nUnsupported device controls cannot be changed.\n\nThe settings are kept after a restart. See Sound and volume.\n"
-msgstr "Controllo volume\n\nControllo volume imposta il volume principale, il bilanciamento\ntra i canali sinistro e destro e la disattivazione dell’audio.\nL’altoparlante nell’area di notifica offre un controllo rapido\ndel volume e la casella Disattiva.\n\n  Su, Giù, PgSu, PgGiù    Volume.\n  Sinistra, Destra         Bilanciamento.\n  M                       Attiva o disattiva l’audio.\n\nOpzioni > Proprietà sceglie Riproduzione, Registrazione o Altro\ne i controlli visualizzati. Opzioni > Controlli avanzati mostra\ni pulsanti Avanzate sotto i controlli con impostazioni dei toni\no preamplificazione del microfono. I controlli non supportati\ndal dispositivo non possono essere modificati.\n\nLe impostazioni vengono mantenute dopo un riavvio. Vedere\nSuoni e volume.\n"
+msgstr "Controllo volume\n\nControllo volume imposta il volume principale, il bilanciamento\ntra i canali sinistro e destro e la disattivazione dell’audio.\nL’altoparlante nell’area di notifica offre un controllo rapido\ndel volume e la casella Disattiva.\n\n  Su, Giù, PgSu, PgGiù    Volume.\n  Sinistra, Destra         Bilanciamento.\n  M                       Attiva o disattiva l’audio.\n\nOpzioni > Proprietà sceglie Riproduzione, Registrazione o Altro\ne i controlli visualizzati. Opzioni > Controlli avanzati mostra\ni pulsanti Avanzate sotto i controlli con impostazioni dei toni\no preamplificazione del microfono. I controlli non supportati\ndalla periferica non possono essere modificati.\n\nLe impostazioni vengono mantenute dopo un riavvio. Vedere\nSuoni e volume.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Character Map;characters;symbols;copy;font"
@@ -2018,15 +2018,15 @@ msgstr "Lettore musicale\n\nIl Lettore musicale riproduce file WAV, MP3 e Ogg Vo
 
 #: apps/accessories/help_topics.c
 msgid "Registry Editor"
-msgstr "Editor del Registro di sistema"
+msgstr "Editor del Registro di configurazione"
 
 #: apps/accessories/help_topics.c
 msgid "Registry Editor;registry;key;value;string;integer;boolean;binary;import;export;find"
-msgstr "Editor del Registro di sistema;Registro di sistema;chiave;valore;stringa;intero;booleano;binario;importa;esporta;trova"
+msgstr "Editor del Registro di configurazione;Registro di configurazione;chiave;valore;stringa;intero;booleano;binario;importa;esporta;trova"
 
 #: apps/accessories/help_topics.c
 msgid "Registry Editor\n\nRegistry Editor shows and changes the registry, the settings\nstore of the system and its programs. Wrong changes can stop\nprograms from working: export a branch before editing it.\n\nThe tree on the left lists the roots: System, Desktop, Programs,\nUsers and Hardware. The values of the selected key are on the\nright.\n\nFile  Import merges a registry file, Export branch saves the\n      selected key and its subkeys, Refresh (F5) rereads.\nEdit  New key, string, integer, boolean or binary value; Edit\n      value; Delete; Find (Ctrl+F) and Find next (F3).\n"
-msgstr "Editor del Registro di sistema\n\nL'Editor del Registro di sistema mostra e modifica il Registro di\nsistema, l'archivio delle impostazioni del sistema e dei suoi\nprogrammi. Modifiche errate possono impedire il funzionamento dei\nprogrammi: esportare un ramo prima di modificarlo.\n\nL'albero a sinistra elenca le radici: System, Desktop, Programs,\nUsers e Hardware. I valori della chiave selezionata sono a destra.\n\nFile      Importa unisce un file del Registro,\n          Esporta ramo salva la chiave selezionata e\n          le sue sottochiavi, Aggiorna (F5) rilegge.\nModifica  Nuova chiave, nuovo valore stringa,\n          intero, booleano o binario; Modifica\n          valore; Elimina; Trova (Ctrl+F) e Trova\n          successivo (F3).\n"
+msgstr "Editor del Registro di configurazione\n\nL'Editor del Registro di configurazione mostra e modifica il Registro di\nsistema, l'archivio delle impostazioni del sistema e dei suoi\nprogrammi. Modifiche errate possono impedire il funzionamento dei\nprogrammi: esportare un ramo prima di modificarlo.\n\nL'albero a sinistra elenca le radici: System, Desktop, Programs,\nUsers e Hardware. I valori della chiave selezionata sono a destra.\n\nFile      Importa unisce un file del Registro,\n          Esporta ramo salva la chiave selezionata e\n          le sue sottochiavi, Aggiorna (F5) rilegge.\nModifica  Nuova chiave, nuovo valore stringa,\n          intero, booleano o binario; Modifica\n          valore; Elimina; Trova (Ctrl+F) e Trova\n          successivo (F3).\n"
 
 #: apps/accessories/help_topics.c
 msgid "Hardware Report"
@@ -2062,7 +2062,7 @@ msgstr "posta;e-mail;news;newsgroup;POP3;IMAP;SMTP;NNTP;SSL;TLS;connessione prot
 
 #: apps/accessories/help_topics.c
 msgid "Mail and News\n\nStart > Programs > Mail and News reads and sends e-mail and\nnewsgroup articles. Tools > Accounts adds a mail account (a POP3\nor IMAP server for incoming mail, an SMTP server for outgoing\nmail) or a news account (NNTP server). Passwords are asked once\nper session and are never saved.\n\nSecure connection (SSL), on each server of an account, encrypts\nthe connection. On the usual ports (110, 143, 25, 587 and 119) the\nconnection is secured with STARTTLS; on 995, 993, 465 and 563 it\nis encrypted from the start. A server that cannot encrypt is never\nused in clear. Certificates are checked with the trusted roots of\nInternet Properties, and the computer's date must be correct.\nWithout SSL, authentication uses CRAM-MD5 (or APOP with POP3)\nwhen the server offers it, so the password is not sent. Log on\nusing Secure Password Authentication allows only these methods,\nwith or without SSL: a server that does not offer them is not used.\n\nSend and Receive sends the Outbox and downloads new mail into the\nInbox. With Leave a copy on server, POP3 messages stay on the\nserver and are not downloaded twice. A message whose sending could\nnot be confirmed stays in the Outbox marked uncertain and is not\nsent again until you decide. Tools > Options checks for new\nmessages every 30 minutes, or at the interval you choose; every\nIMAP account whose server supports it reports new mail at once\n(IDLE).\n\nWith an IMAP account the mail stays on the server: the account\nlists the server's folders, and Send and Receive keeps read,\nreplied and deleted messages in step and copies the messages you\nsend to the server's Sent folder (Sent Items is created when the\nserver has none). File > New Folder, Rename Folder and Delete\nFolder change the folders on the server; the Inbox cannot be\nrenamed or deleted.\n\nNew Message opens the compose view: To, Cc, Bcc, Subject, the text\nand Attach for files. Message > Rich Text (HTML) sends the text as\nHTML together with a plain copy for programs that do not show\nHTML; Plain Text sends text only, and news articles are always\nplain text. Check Names completes names, nicknames and group names\nfrom the Address Book. Reply, Reply All, Forward and Save\nAttachments work on the selected message; Save Draft keeps\nunfinished messages in Drafts.\n\nFile > Open Attachment opens an attachment of the selected message\nwith the program registered for its type. Programs, scripts and\nshortcuts (.exe, .bat, .vbs, .lnk and similar) and files without an\nextension are never opened from mail; keep them with Save\nAttachments. Messages in the ISO-8859, Windows, KOI8, Japanese,\nChinese and Korean character sets and in Unicode are shown in\ntheir own letters.\n\nHTML messages are shown as web pages, without scripts. Pictures\nfrom the Internet are blocked so the sender cannot tell that you\nread the message; the bar above the message downloads them.\nPictures sent with the message are shown, also when the page names\nthem by address. Links open in the browser, and e-mail links start\na new message. Edit > Copy copies the selected text.\n\nFile > Print prints the selected message: an HTML message through\nthe browser's Print dialog, a text message with its From, Sent,\nTo, Cc and Subject lines through the same Print dialog and page\nsettings as CiukNote.\n\nFor newsgroups, select the news account and Reset List, subscribe\nto groups, then open a group to download its headers. Bodies are\nfetched when you open an article; New Post writes to the group.\n\nThe Address Book (also Find People) keeps contacts and groups: New\nGroup collects contacts and addresses under one name, and typing\nthat name in To, Cc or Bcc sends to every member. It imports\nWindows Address Book .wab files, vCard, LDIF and CSV, exports CSV,\nvCard and LDIF, and searches LDAP directory services added with\nTools > Add Directory Service. Windows programs reach the same\ncontacts through the Windows Address Book (wab32.dll).\n"
-msgstr "Posta e news\n\nAvvio > Programmi > Posta e news legge e invia messaggi di posta\nelettronica e articoli dei newsgroup. Strumenti > Account aggiunge\nun account di posta (un server POP3 o IMAP per la posta in arrivo,\nun server SMTP per quella in uscita) o un account news (server\nNNTP). Le password vengono chieste una volta per sessione e non\nvengono mai salvate.\n\nConnessione protetta (SSL), su ciascun server di un account, cifra\nla connessione. Sulle porte abituali (110, 143, 25, 587 e 119) la\nconnessione viene protetta con STARTTLS; sulle porte 995, 993, 465\ne 563 è cifrata fin dall'inizio. Un server che non può cifrare non\nviene mai usato in chiaro. I certificati vengono verificati con le\nradici attendibili di Proprietà Internet, e la data del computer\ndeve essere corretta. Senza SSL, l'autenticazione usa\nCRAM-MD5 (o APOP con POP3) quando il server lo offre, così la\npassword non viene inviata. Accesso tramite autenticazione password\ndi protezione consente solo questi metodi, con o senza SSL: un\nserver che non li offre non viene usato.\n\nInvia e ricevi spedisce la Posta in uscita e scarica la nuova\nposta nella Posta in arrivo. Con Lascia una copia sul server i\nmessaggi POP3 restano sul server e non vengono scaricati due\nvolte. Un messaggio il cui invio non è stato confermato resta\nnella Posta in uscita come incerto e non viene reinviato finché\nnon si decide. Strumenti > Opzioni controlla i nuovi messaggi\nogni 30 minuti, o all'intervallo scelto; ogni account IMAP il cui\nserver lo consente segnala subito la nuova posta (IDLE).\n\nCon un account IMAP la posta resta sul server: l'account elenca le\ncartelle del server, e Invia e ricevi allinea i messaggi letti,\nrisposti ed eliminati e copia i messaggi inviati nella cartella\ndella posta inviata del server (se il server non ne ha una viene\ncreata Sent Items). File > Nuova cartella, Rinomina cartella ed\nElimina cartella modificano le cartelle sul server; la Posta in\narrivo non può essere rinominata né eliminata.\n\nNuovo messaggio apre la composizione: A, Cc, Ccn, Oggetto, il\ntesto e Allega per i file. Messaggio > Testo RTF (HTML) invia il\ntesto in HTML insieme a una copia semplice per i programmi che non\nmostrano l'HTML; Testo normale invia solo testo, e gli articoli\nnews sono sempre testo normale. Controlla nomi completa nomi,\nsoprannomi e nomi di gruppo dalla Rubrica. Rispondi, Rispondi a\ntutti, Inoltra e Salva allegati agiscono sul messaggio\nselezionato; Salva bozza conserva i messaggi non finiti in Bozze.\n\nFile > Apri allegato apre un allegato del messaggio selezionato con\nil programma registrato per il suo tipo. Programmi, script e\ncollegamenti (.exe, .bat, .vbs, .lnk e simili) e i file senza\nestensione non vengono mai aperti dalla posta; per conservarli\nusare Salva allegati. I messaggi nei set di caratteri ISO-8859,\nWindows, KOI8, giapponesi, cinesi e coreani e in Unicode vengono\nmostrati con le loro lettere.\n\nI messaggi HTML vengono mostrati come pagine web, senza script. Le\nimmagini da Internet sono bloccate perché il mittente non sappia\nche il messaggio è stato letto; la barra sopra il messaggio le\nscarica. Le immagini inviate con il messaggio vengono mostrate,\nanche quando la pagina le indica per indirizzo. I collegamenti si\naprono nel browser, e quelli di posta elettronica iniziano un nuovo\nmessaggio. Modifica > Copia copia il testo selezionato.\n\nFile > Stampa stampa il messaggio selezionato: un messaggio HTML\ncon la finestra Stampa del browser, un messaggio di testo con le\nrighe Da, Inviato, A, Cc e Oggetto con la stessa finestra Stampa\ne le stesse impostazioni di pagina di CiukNote.\n\nPer i newsgroup selezionare l'account news e Reimposta elenco,\nsottoscrivere i gruppi, poi aprire un gruppo per scaricarne le\nintestazioni. Il testo viene scaricato all'apertura di un\narticolo; Nuovo articolo scrive nel gruppo.\n\nLa Rubrica (anche Trova persone) conserva contatti e gruppi: Nuovo\ngruppo riunisce contatti e indirizzi sotto un nome, e digitando\nquel nome in A, Cc o Ccn si scrive a tutti i membri. Importa file\n.wab della Rubrica di Windows, vCard, LDIF e CSV, esporta CSV,\nvCard e LDIF e cerca nei servizi di directory LDAP aggiunti con\nStrumenti > Aggiungi servizio di directory. I programmi Windows\nraggiungono gli stessi contatti tramite la Rubrica di Windows\n(wab32.dll).\n"
+msgstr "Posta e news\n\nStart > Programmi > Posta e news legge e invia messaggi di posta\nelettronica e articoli dei newsgroup. Strumenti > Account aggiunge\nun account di posta (un server POP3 o IMAP per la posta in arrivo,\nun server SMTP per quella in uscita) o un account news (server\nNNTP). Le password vengono chieste una volta per sessione e non\nvengono mai salvate.\n\nConnessione protetta (SSL), su ciascun server di un account, cifra\nla connessione. Sulle porte abituali (110, 143, 25, 587 e 119) la\nconnessione viene protetta con STARTTLS; sulle porte 995, 993, 465\ne 563 è cifrata fin dall'inizio. Un server che non può cifrare non\nviene mai usato in chiaro. I certificati vengono verificati con le\nradici attendibili di Proprietà Internet, e la data del computer\ndeve essere corretta. Senza SSL, l'autenticazione usa\nCRAM-MD5 (o APOP con POP3) quando il server lo offre, così la\npassword non viene inviata. Accesso tramite autenticazione password\ndi protezione consente solo questi metodi, con o senza SSL: un\nserver che non li offre non viene usato.\n\nInvia e ricevi spedisce la Posta in uscita e scarica la nuova\nposta nella Posta in arrivo. Con Lascia una copia sul server i\nmessaggi POP3 restano sul server e non vengono scaricati due\nvolte. Un messaggio il cui invio non è stato confermato resta\nnella Posta in uscita come incerto e non viene reinviato finché\nnon si decide. Strumenti > Opzioni controlla i nuovi messaggi\nogni 30 minuti, o all'intervallo scelto; ogni account IMAP il cui\nserver lo consente segnala subito la nuova posta (IDLE).\n\nCon un account IMAP la posta resta sul server: l'account elenca le\ncartelle del server, e Invia e ricevi allinea i messaggi letti,\nrisposti ed eliminati e copia i messaggi inviati nella cartella\ndella posta inviata del server (se il server non ne ha una viene\ncreata Sent Items). File > Nuova cartella, Rinomina cartella ed\nElimina cartella modificano le cartelle sul server; la Posta in\narrivo non può essere rinominata né eliminata.\n\nNuovo messaggio apre la composizione: A, Cc, Ccn, Oggetto, il\ntesto e Allega per i file. Messaggio > Testo RTF (HTML) invia il\ntesto in HTML insieme a una copia semplice per i programmi che non\nmostrano l'HTML; Testo normale invia solo testo, e gli articoli\nnews sono sempre testo normale. Controlla nomi completa nomi,\nsoprannomi e nomi di gruppo dalla Rubrica. Rispondi, Rispondi a\ntutti, Inoltra e Salva allegati agiscono sul messaggio\nselezionato; Salva bozza conserva i messaggi non finiti in Bozze.\n\nFile > Apri allegato apre un allegato del messaggio selezionato con\nil programma registrato per il suo tipo. Programmi, script e\ncollegamenti (.exe, .bat, .vbs, .lnk e simili) e i file senza\nestensione non vengono mai aperti dalla posta; per conservarli\nusare Salva allegati. I messaggi nei set di caratteri ISO-8859,\nWindows, KOI8, giapponesi, cinesi e coreani e in Unicode vengono\nmostrati con le loro lettere.\n\nI messaggi HTML vengono mostrati come pagine web, senza script. Le\nimmagini da Internet sono bloccate perché il mittente non sappia\nche il messaggio è stato letto; la barra sopra il messaggio le\nscarica. Le immagini inviate con il messaggio vengono mostrate,\nanche quando la pagina le indica per indirizzo. I collegamenti si\naprono nel browser, e quelli di posta elettronica iniziano un nuovo\nmessaggio. Modifica > Copia copia il testo selezionato.\n\nFile > Stampa stampa il messaggio selezionato: un messaggio HTML\ncon la finestra Stampa del browser, un messaggio di testo con le\nrighe Da, Inviato, A, Cc e Oggetto con la stessa finestra Stampa\ne le stesse impostazioni di pagina di CiukNote.\n\nPer i newsgroup selezionare l'account news e Reimposta elenco,\nsottoscrivere i gruppi, poi aprire un gruppo per scaricarne le\nintestazioni. Il testo viene scaricato all'apertura di un\narticolo; Nuovo articolo scrive nel gruppo.\n\nLa Rubrica (anche Trova persone) conserva contatti e gruppi: Nuovo\ngruppo riunisce contatti e indirizzi sotto un nome, e digitando\nquel nome in A, Cc o Ccn si scrive a tutti i membri. Importa file\n.wab della Rubrica di Windows, vCard, LDIF e CSV, esporta CSV,\nvCard e LDIF e cerca nei servizi di directory LDAP aggiunti con\nStrumenti > Aggiungi servizio di directory. I programmi Windows\nraggiungono gli stessi contatti tramite la Rubrica di Windows\n(wab32.dll).\n"
 
 #: apps/accessories/help_topics.c
 msgid "Telnet"
@@ -2074,7 +2074,7 @@ msgstr "telnet;remoto;host;VT100;VT52;ANSI;terminale;registrazione"
 
 #: apps/accessories/help_topics.c
 msgid "Telnet\n\nStart > Programs > Accessories > Communications > Telnet connects to\na remote computer. Connect > Remote System asks for the Host Name,\nthe Port (telnet or a number) and the terminal type (vt100, ansi or\nvt52); the four most recent hosts are listed on the Connect menu.\nYou can also type telnet host in Run or in the Terminal.\n\nTerminal > Preferences sets Local Echo, Blinking or Block Cursor,\nVT100 Arrows (cursor keys as typed instead of application mode),\nthe emulation and the scroll-back Buffer Size. PgUp and PgDn or the\nmouse wheel scroll back. Terminal > Start Logging writes the session\ntext to a file; Stop Logging closes it.\n\nEdit > Copy copies the visible screen and Edit > Paste types the\nclipboard text. Connect > Disconnect ends the session.\n"
-msgstr "Telnet\n\nAvvio > Programmi > Accessori > Comunicazioni > Telnet si collega a un\ncomputer remoto. Connetti > Sistema remoto chiede il Nome host, la\nPorta (telnet o un numero) e il tipo di terminale (vt100, ansi o vt52);\ngli ultimi quattro host sono elencati nel menu Connetti. Si può anche\ndigitare telnet host in Esegui o nel Terminale.\n\nTerminale > Preferenze imposta Eco locale, Cursore lampeggiante o a\nblocco, Frecce VT100 (tasti cursore come digitati invece della modalità\napplicazione), l'emulazione e la Dimensione buffer di scorrimento.\nPagSu e PagGiù o la rotellina del mouse scorrono all'indietro.\nTerminale > Avvia registrazione scrive il testo della sessione in un\nfile; Interrompi registrazione lo chiude.\n\nModifica > Copia copia lo schermo visibile e Modifica > Incolla digita\nil testo degli Appunti. Connetti > Disconnetti termina la sessione.\n"
+msgstr "Telnet\n\nStart > Programmi > Accessori > Comunicazioni > Telnet si collega a un\ncomputer remoto. Connetti > Sistema remoto chiede il Nome host, la\nPorta (telnet o un numero) e il tipo di terminale (vt100, ansi o vt52);\ngli ultimi quattro host sono elencati nel menu Connetti. Si può anche\ndigitare telnet host in Esegui o nel Terminale.\n\nTerminale > Preferenze imposta Eco locale, Cursore lampeggiante o a\nblocco, Frecce VT100 (tasti cursore come digitati invece della modalità\napplicazione), l'emulazione e la Dimensione buffer di scorrimento.\nPagSu e PagGiù o la rotellina del mouse scorrono all'indietro.\nTerminale > Avvia registrazione scrive il testo della sessione in un\nfile; Interrompi registrazione lo chiude.\n\nModifica > Copia copia lo schermo visibile e Modifica > Incolla digita\nil testo degli Appunti. Connetti > Disconnetti termina la sessione.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Graphics Demo"
@@ -2159,7 +2159,7 @@ msgstr "non risponde;bloccato;Termina operazione;Gestione attività;puntatore;ta
 
 #: apps/accessories/help_topics.c
 msgid "A program is not responding\n\n1. Wait a few seconds: a program busy with a long job may\n   answer in a moment.\n2. Open Task Manager (Ctrl+Alt+Del, or Start > Settings), choose\n   the program on the Applications tab and click End Task.\n   Unsaved work in that program is lost.\n3. If the pointer or the keyboard stops, press and release Alt,\n   then click the desktop; the desktop repairs held keys and\n   buttons.\n4. If the whole desktop does not answer, restart the computer\n   and, if it happens again, start in Safe mode.\n"
-msgstr "Un programma non risponde\n\n1. Attendere qualche secondo: un programma impegnato\n   in un lavoro lungo può rispondere tra poco.\n2. Aprire Gestione attività (Ctrl+Alt+Canc, oppure\n   Avvio > Impostazioni), scegliere il programma\n   nella scheda Applicazioni e fare clic su Termina\n   operazione. Il lavoro non salvato in quel\n   programma andrà perso.\n3. Se il puntatore o la tastiera smettono di\n   funzionare, premere e rilasciare Alt, quindi fare\n   clic sul desktop; il desktop ripristina i tasti e\n   i pulsanti rimasti premuti.\n4. Se l'intero desktop non risponde, riavviare il\n   computer e, se il problema si ripresenta, avviare\n   in Modalità provvisoria.\n"
+msgstr "Un programma non risponde\n\n1. Attendere qualche secondo: un programma impegnato\n   in un lavoro lungo può rispondere tra poco.\n2. Aprire Gestione attività (Ctrl+Alt+Canc, oppure\n   Start > Impostazioni), scegliere il programma\n   nella scheda Applicazioni e fare clic su Termina\n   operazione. Il lavoro non salvato in quel\n   programma andrà perso.\n3. Se il puntatore o la tastiera smettono di\n   funzionare, premere e rilasciare Alt, quindi fare\n   clic sul desktop; il desktop ripristina i tasti e\n   i pulsanti rimasti premuti.\n4. Se l'intero desktop non risponde, riavviare il\n   computer e, se il problema si ripresenta, avviare\n   in Modalità provvisoria.\n"
 
 #: apps/accessories/help_topics.c
 msgid "There is no sound"
@@ -2219,7 +2219,7 @@ msgstr "disco;errori;file;impossibile leggere;scandisk;FAT32;pieno"
 
 #: apps/accessories/help_topics.c
 msgid "Files or the disk give errors\n\n1. A file that cannot be read may be on a removable disk that\n   has been taken out: put it back, or copy the file first.\n2. Remove USB sticks and cards with Safely Remove (Files or\n   Control Panel > Storage) so that nothing is lost.\n3. A full disk refuses new files: empty the Recycle Bin and\n   delete files you no longer need.\n4. Always shut down with Start > Shut Down, so that everything\n   is written to the disk first.\n"
-msgstr "File o disco restituiscono errori\n\n1. Un file che non può essere letto potrebbe\n   trovarsi su un disco rimovibile che è stato\n   estratto: reinserirlo oppure copiare prima il\n   file.\n2. Rimuovere le chiavette USB e le schede con\n   Rimozione sicura (Files o Pannello di controllo >\n   Archiviazione) per non perdere dati.\n3. Un disco pieno rifiuta nuovi file: svuotare il\n   Cestino ed eliminare i file non più necessari.\n4. Chiudere sempre il sistema con Avvio > Chiudi\n   sessione, in modo che tutto venga prima scritto\n   sul disco.\n"
+msgstr "File o disco restituiscono errori\n\n1. Un file che non può essere letto potrebbe\n   trovarsi su un disco rimovibile che è stato\n   estratto: reinserirlo oppure copiare prima il\n   file.\n2. Rimuovere le chiavette USB e le schede con\n   Rimozione sicura (Files o Pannello di controllo >\n   Archiviazione) per non perdere dati.\n3. Un disco pieno rifiuta nuovi file: svuotare il\n   Cestino ed eliminare i file non più necessari.\n4. Chiudere sempre il sistema con Start > Chiudi\n   sessione, in modo che tutto venga prima scritto\n   sul disco.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Startup and shutdown problems"
@@ -2309,7 +2309,7 @@ msgstr "Informazioni su;versione;copyright;Ciuki;licenza"
 
 #: apps/accessories/help_topics.c
 msgid "About CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\n\nThe About CiukiOS window shows the version, a summary of this\ncomputer, the credits and the licences. Choose Help > About\nCiukiOS in this window or Start > About CiukiOS to open it.\nSystem Information in that window gives the full hardware report.\n"
-msgstr "Informazioni su CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\n\nLa finestra Informazioni su CiukiOS mostra la versione, un riepilogo di\nquesto computer, i riconoscimenti e le licenze. Per aprirla scegliere\n? > Informazioni su CiukiOS in questa finestra oppure Avvio >\nInformazioni su CiukiOS.\nInformazioni di sistema, in quella finestra, apre il rapporto completo\nsull'hardware.\n"
+msgstr "Informazioni su CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\n\nLa finestra Informazioni su CiukiOS mostra la versione, un riepilogo di\nquesto computer, i riconoscimenti e le licenze. Per aprirla scegliere\n? > Informazioni su CiukiOS in questa finestra oppure Start >\nInformazioni su CiukiOS.\nInformazioni di sistema, in quella finestra, apre il rapporto completo\nsull'hardware.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Credits and licences"
@@ -3144,7 +3144,7 @@ msgstr "Proprietà del controllo volume"
 #: apps/accessories/mixer_view.c
 msgctxt "dialog:mixer-properties"
 msgid "Mixer &device:"
-msgstr "&Dispositivo mixer:"
+msgstr "&Periferica mixer:"
 
 #: apps/accessories/mixer_view.c
 msgid "Adjust volume for:"
@@ -3184,7 +3184,7 @@ msgstr "Controlli avanzati"
 
 #: apps/accessories/mixer_view.c
 msgid "Unavailable controls are not supported by this device."
-msgstr "I controlli non disponibili non sono supportati dal dispositivo."
+msgstr "I controlli non disponibili non sono supportati dalla periferica."
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
@@ -3242,7 +3242,7 @@ msgstr "&Avanzate..."
 
 #: apps/accessories/mixer_view.c
 msgid "Adjust the selected tone controls and device switches in Advanced Controls."
-msgstr "Regola i toni e gli interruttori del dispositivo selezionati nei Controlli avanzati."
+msgstr "Regola i toni e gli interruttori della periferica selezionati nei Controlli avanzati."
 
 #: apps/accessories/mixer_view.c
 msgctxt "dialog:mixer-other"
@@ -3264,11 +3264,11 @@ msgstr "Informazioni su Controllo volume"
 
 #: apps/accessories/mixer_view.c
 msgid "CiukiOS Volume Control - Classic computing, one woof at a time.\nPlayback and recording lines supplied by the audio device.\nCode: MIT."
-msgstr "CiukiOS Controllo volume - Classic computing, one woof at a time.\nLinee di riproduzione e registrazione fornite dal dispositivo audio.\nCodice: MIT."
+msgstr "CiukiOS Controllo volume - Classic computing, one woof at a time.\nLinee di riproduzione e registrazione fornite dalla periferica audio.\nCodice: MIT."
 
 #: apps/accessories/msconfig_main.c
 msgid "System Configuration Utility"
-msgstr "Utilità configurazione di sistema"
+msgstr "Utilità di configurazione di sistema"
 
 #: apps/accessories/msconfig_model.c
 msgid "Load the accelerated display driver"
@@ -3485,7 +3485,7 @@ msgstr "&Esci"
 #: apps/accessories/msconfig_view.c
 msgctxt "menu:msconfig-help"
 msgid "&About System Configuration"
-msgstr "&Informazioni su Utilità configurazione di sistema"
+msgstr "&Informazioni su Utilità di configurazione di sistema"
 
 #: apps/accessories/msconfig_view.c
 msgctxt "menu:msconfig-bar"
@@ -3547,11 +3547,11 @@ msgstr "&Attiva"
 
 #: apps/accessories/msconfig_view.c
 msgid "Registry Checker"
-msgstr "Controllo registro di sistema"
+msgstr "Controllo del Registro di configurazione"
 
 #: apps/accessories/msconfig_view.c
 msgid "No registry backup yet."
-msgstr "Nessun backup del registro disponibile."
+msgstr "Nessun backup del Registro disponibile."
 
 #: apps/accessories/msconfig_view.c
 msgctxt "dialog:msconfig-tools"
@@ -3673,17 +3673,17 @@ msgstr "È necessario riavviare il computer prima che le nuove impostazioni dive
 
 #: apps/accessories/msconfig_view.c
 msgid "Only administrators can back up the registry."
-msgstr "Solo gli amministratori possono eseguire il backup del registro."
+msgstr "Solo gli amministratori possono eseguire il backup del Registro."
 
 #: apps/accessories/msconfig_view.c
 #, c-format
 msgid "Registry Checker could not back up the registry: %s."
-msgstr "Controllo registro di sistema non è riuscito a eseguire il backup del registro: %s."
+msgstr "Controllo del Registro di configurazione non è riuscito a eseguire il backup del Registro: %s."
 
 #: apps/accessories/msconfig_view.c
 #, c-format
 msgid "The registry and configuration files were backed up to %s in the system SysBckup folder."
-msgstr "Il registro e i file di configurazione sono stati salvati in %s nella cartella Backup registro del sistema."
+msgstr "Il Registro e i file di configurazione sono stati salvati in %s nella cartella Backup registro del sistema."
 
 #: apps/accessories/msconfig_view.c
 msgid "System File Checker is scanning the system files..."
@@ -3733,7 +3733,7 @@ msgstr "%s verrà caricato di nuovo al prossimo avvio."
 
 #: apps/accessories/msconfig_view.c
 msgid "Startup, BOOT.CFG options, Automatic Skip Driver,\nRegistry Checker, System File Checker. Code: MIT."
-msgstr "Avvio, opzioni BOOT.CFG, Salto automatico driver,\nControllo registro e file di sistema. Codice: MIT."
+msgstr "Avvio, opzioni BOOT.CFG, Salto automatico driver,\nControllo del Registro di configurazione e file di sistema. Codice: MIT."
 
 #: apps/accessories/msconfig_view.c
 msgid "About System Configuration"
@@ -3741,7 +3741,7 @@ msgstr "Informazioni su Configurazione di sistema"
 
 #: apps/accessories/msconfig_view.c
 msgid "CiukiOS System Configuration - Classic computing, one woof at a time.\nStartup selection, BOOT.CFG options, the Automatic Skip Driver agent, Registry Checker and System File Checker.\nCode: MIT."
-msgstr "CiukiOS Configurazione di sistema - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, agente Salto automatico driver, Controllo registro di sistema e Controllo file di sistema.\nCodice: MIT."
+msgstr "CiukiOS Configurazione di sistema - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, agente Salto automatico driver, Controllo del Registro di configurazione e Controllo file di sistema.\nCodice: MIT."
 
 #: apps/accessories/msconfig_view.c
 msgid "That file is not the original CiukiOS file."
@@ -3859,7 +3859,7 @@ msgstr "\nIl file non contiene una risorsa versione leggibile.\n"
 
 #: apps/accessories/quickview_view.c
 msgid "Quick View: choose a file in Files and use its Quick View command, or drop a file here."
-msgstr "Visualizzazione rapida: scegliere un file in Files e usare il relativo comando Visualizzazione rapida, oppure trascinare qui un file."
+msgstr "Anteprima: scegliere un file in Files e usare il relativo comando Anteprima, oppure trascinare qui un file."
 
 #: apps/accessories/quickview_view.c
 #, c-format
@@ -3960,7 +3960,7 @@ msgstr "Vista &pagina"
 #: apps/accessories/quickview_view.c
 msgctxt "menu:quickview-help"
 msgid "&About Quick View"
-msgstr "&Informazioni sulla Visualizzazione rapida"
+msgstr "&Informazioni su Anteprima"
 
 #: apps/accessories/quickview_view.c
 msgctxt "menu:quickview-bar"
@@ -3987,11 +3987,11 @@ msgstr "Anteprima di testo, immagini e programmi.\nImmagini: stb_image v2.30. Co
 
 #: apps/accessories/quickview_view.c
 msgid "About Quick View"
-msgstr "Informazioni sulla Visualizzazione rapida"
+msgstr "Informazioni su Anteprima"
 
 #: apps/accessories/quickview_view.c
 msgid "CiukiOS Quick View - Classic computing, one woof at a time.\nPreviews text, pictures (stb_image v2.30) and programs without opening them. Code: MIT."
-msgstr "Visualizzazione rapida di CiukiOS - Classic computing, one woof at a time.\nAnteprima di testo, immagini (stb_image v2.30) e programmi senza aprirli. Codice: MIT."
+msgstr "Anteprima di CiukiOS - Classic computing, one woof at a time.\nMostra testo, immagini (stb_image v2.30) e programmi senza aprirli. Codice: MIT."
 
 #: apps/accessories/recorder.c
 msgid "8000 Hz"
@@ -4077,7 +4077,7 @@ msgstr "Interrotto"
 
 #: apps/accessories/recorder.c
 msgid "no audio device is available"
-msgstr "nessun dispositivo audio disponibile"
+msgstr "nessuna periferica audio disponibile"
 
 #: apps/accessories/recorder.c
 msgid "this audio driver does not support recording"
@@ -4085,11 +4085,11 @@ msgstr "questo driver audio non supporta la registrazione"
 
 #: apps/accessories/recorder.c
 msgid "the audio device is in use"
-msgstr "il dispositivo audio è in uso"
+msgstr "la periferica audio è in uso"
 
 #: apps/accessories/recorder.c
 msgid "device error or capture overrun"
-msgstr "errore del dispositivo o overrun di acquisizione"
+msgstr "errore della periferica o overrun di acquisizione"
 
 #: apps/accessories/recorder.c
 #, c-format
@@ -4848,11 +4848,11 @@ msgstr "CiukiOS Update sta installando. Verrà chiuso al termine del passaggio i
 
 #: apps/accessories/update_view.c
 msgid "CiukiOS could not restart now. Restart from Start > Shut Down to install the update."
-msgstr "Impossibile riavviare CiukiOS ora. Riavviare da Avvio > Chiudi sessione per installare l'aggiornamento."
+msgstr "Impossibile riavviare CiukiOS ora. Riavviare da Start > Chiudi sessione per installare l'aggiornamento."
 
 #: apps/accessories/update_view.c
 msgid "CiukiOS cannot restart now because the desktop is busy. Try again in a moment, or restart from Start > Shut Down."
-msgstr "Impossibile riavviare CiukiOS ora perché il desktop è occupato. Riprovare tra un momento oppure riavviare da Avvio > Chiudi sessione."
+msgstr "Impossibile riavviare CiukiOS ora perché il desktop è occupato. Riprovare tra un momento oppure riavviare da Start > Chiudi sessione."
 
 #: apps/accessories/update_view.c
 msgid "CiukiOS update packages (*.cup)"
@@ -5439,7 +5439,7 @@ msgstr "Il menu Avvio e la barra delle applicazioni"
 
 #: apps/accessories/welcome_view.c
 msgid "Click Start to open Programs, Favorites, Documents, Settings, Find, Help and Run, to log off or to shut down. Each open window has a button on the taskbar: click it to switch. The Windows key opens Start; Windows+E opens the Explorer, Windows+F finds files, Windows+R runs a program, Windows+M minimizes all the windows and Windows+Break shows System Properties."
-msgstr "Fare clic su Avvio per aprire Programmi, Preferiti, Dati recenti, Impostazioni, Trova, Guida in linea ed Esegui, per disconnettersi o per chiudere la sessione. Ogni finestra aperta ha un pulsante sulla barra delle applicazioni: fare clic su di esso per passarvi. Il tasto Windows apre Avvio; Windows+E apre Gestione risorse, Windows+F trova i file, Windows+R esegue un programma, Windows+M riduce a icona tutte le finestre e Windows+Interr mostra Proprietà - Sistema."
+msgstr "Fare clic su Start per aprire Programmi, Preferiti, Dati recenti, Impostazioni, Trova, Guida in linea ed Esegui, per disconnettersi o per chiudere la sessione. Ogni finestra aperta ha un pulsante sulla barra delle applicazioni: fare clic su di esso per passarvi. Il tasto Windows apre Avvio; Windows+E apre Gestione risorse, Windows+F trova i file, Windows+R esegue un programma, Windows+M riduce a icona tutte le finestre e Windows+Interr mostra Proprietà - Sistema."
 
 #: apps/accessories/welcome_view.c
 msgid "Files opens drives and folders; Explore shows the folder tree beside them. Drag files to copy or move them, right-click for Send To, Cut, Copy, Create Shortcut, Rename and Properties, and press F1 for Help. Deleted files go to the Recycle Bin, where Restore puts them back."

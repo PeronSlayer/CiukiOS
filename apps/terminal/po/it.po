@@ -71,7 +71,7 @@ msgstr "Chiude il prompt dei comandi o il file batch corrente.\n\nEXIT [/B] [cod
 
 #: apps/terminal/admin.c
 msgid "Starts a program of the Start menu in its own window, or opens a file, folder, shortcut or web address as a double-click does (programs, MS-DOS programs, documents by their associated program).\n\nSTART program [file]\nSTART path | URL\n"
-msgstr "Avvia un programma del menu Start in una propria finestra, oppure apre un file, una cartella, un collegamento o un indirizzo web come un doppio clic (programmi, programmi MS-DOS, documenti con il programma associato).\n\nSTART programma [file]\nSTART percorso | URL\n"
+msgstr "Avvia un programma del menu Avvio in una propria finestra, oppure apre un file, una cartella, un collegamento o un indirizzo web come un doppio clic (programmi, programmi MS-DOS, documenti con il programma associato).\n\nSTART programma [file]\nSTART percorso | URL\n"
 
 #: apps/terminal/admin.c
 msgid "Runs a native program with this command line as its console.\n\nRUN program [arguments]\n"
@@ -115,7 +115,7 @@ msgstr "Formatta un disco.\n\nFORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] 
 
 #: apps/terminal/admin.c
 msgid "Reads and changes the registry.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [value]]\n"
-msgstr "Legge e modifica il Registro di sistema.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]\n"
+msgstr "Legge e modifica il Registro di configurazione.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]\n"
 
 #: apps/terminal/admin.c
 msgid "Checks that another computer answers on the network.\n\nPING host\n"
@@ -159,7 +159,7 @@ msgstr "Esegue uno script Lua o il prompt interattivo di Lua.\n\nLUA [script.lua
 
 #: apps/terminal/admin.c
 msgid "Registry Checker.\n\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]\n"
-msgstr "Controllo Registro di sistema.\n\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]\n"
+msgstr "Controllo del Registro di configurazione.\n\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]\n"
 
 #: apps/terminal/admin.c
 msgid "System File Checker.\n\nSFC [/UPDATE file | /RESTORE file source]\n"
@@ -1053,7 +1053,7 @@ msgstr "Esecuzione comando riuscita.\n\n"
 
 #: apps/terminal/admin_users.c
 msgid "Enter Network Password: "
-msgstr "Immissione password di rete: "
+msgstr "Password di rete: "
 
 #: apps/terminal/admin_users.c
 #, c-format
@@ -1563,7 +1563,7 @@ msgstr "Account utente"
 
 #: apps/terminal/admin_users.c
 msgid "Registry"
-msgstr "Registro di sistema"
+msgstr "Registro di configurazione"
 
 #: apps/terminal/admin_users.c
 msgid "SSH Server"
@@ -2219,7 +2219,7 @@ msgstr "Connessione rifiutata"
 
 #: apps/terminal/commands.c
 msgid "Connection reset by peer"
-msgstr "Connessione reimpostata dal computer remoto"
+msgstr "Connessione ripristinata dal computer remoto"
 
 #: apps/terminal/commands.c
 msgid "Host is unreachable"
@@ -3367,7 +3367,7 @@ msgstr "REG QUERY radice\\chiave [nome]\nREG ADD radice\\chiave [nome valore | n
 
 #: apps/terminal/native_commands.c
 msgid "Registry operation completed.\n"
-msgstr "Operazione sul Registro di sistema completata.\n"
+msgstr "Operazione sul Registro di configurazione completata.\n"
 
 #: apps/terminal/network.c
 msgid "No network adapters.\n"
@@ -3579,7 +3579,7 @@ msgstr "Riavviare il computer per usare la nuova unità\n"
 
 #: apps/terminal/recovery.c
 msgid "Registry Checker can be used by administrators only.\n"
-msgstr "Il Controllo del Registro di sistema è riservato agli amministratori.\n"
+msgstr "Il Controllo del Registro di configurazione è riservato agli amministratori.\n"
 
 #: apps/terminal/recovery.c
 msgid "Registry Checker found no backups in the system SysBckup folder.\n"
@@ -3608,17 +3608,17 @@ msgstr "Impossibile ripristinare questo backup.\n"
 #: apps/terminal/recovery.c
 #, c-format
 msgid "Registry Checker will restore %s (%s) when CiukiOS starts again.\nType REBOOT to restart CiukiOS.\n"
-msgstr "Il Controllo del Registro di sistema ripristinerà %s (%s) al prossimo avvio di CiukiOS.\nDigitare REBOOT per riavviare CiukiOS.\n"
+msgstr "Il Controllo del Registro di configurazione ripristinerà %s (%s) al prossimo avvio di CiukiOS.\nDigitare REBOOT per riavviare CiukiOS.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
 msgid "The %s root of the registry is damaged.\n"
-msgstr "La radice %s del Registro di sistema è danneggiata.\n"
+msgstr "La radice %s del Registro di configurazione è danneggiata.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
 msgid "Registry Checker restored it from %s. Type REBOOT to restart.\n"
-msgstr "Il Controllo del Registro di sistema l'ha ripristinata da %s. Digitare REBOOT per riavviare.\n"
+msgstr "Il Controllo del Registro di configurazione l'ha ripristinata da %s. Digitare REBOOT per riavviare.\n"
 
 #: apps/terminal/recovery.c
 msgid "No backup holds a good copy.\n"
@@ -3630,7 +3630,7 @@ msgstr "Digitare SCANREG /FIX per ripristinarla dal backup valido più recente.\
 
 #: apps/terminal/recovery.c
 msgid "Registry Checker found no errors in the system registry.\n"
-msgstr "Il Controllo del Registro di sistema non ha trovato errori nel Registro di sistema.\n"
+msgstr "Il Controllo del Registro di configurazione non ha trovato errori nel Registro di configurazione.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
@@ -3848,7 +3848,7 @@ msgstr "Periferiche di gioco: GET [periferica]"
 
 #: apps/terminal/settings.c
 msgid "Date/Time: use DATE, TIME and TZUTIL"
-msgstr "Data/Ora: usare DATE, TIME e TZUTIL"
+msgstr "Data e ora: usare DATE, TIME e TZUTIL"
 
 #: apps/terminal/settings.c
 msgid "this user"

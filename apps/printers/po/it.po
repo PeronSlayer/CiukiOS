@@ -39,7 +39,7 @@ msgstr "Utilizza stampante in linea"
 
 #: apps/printers/main.c
 msgid "Use Printer Offline"
-msgstr "Utilizza stampante non in linea"
+msgstr "Usa stampante non in linea"
 
 #: apps/printers/main.c
 msgid "Resume Printer"
@@ -47,7 +47,7 @@ msgstr "Riprendi stampante"
 
 #: apps/printers/main.c
 msgid "Pause Printer"
-msgstr "Sospendi stampante"
+msgstr "Interrompi stampante"
 
 #: apps/printers/main.c
 msgid "No printers are installed. Choose Add Printer to install one."
@@ -100,7 +100,7 @@ msgstr "Password per %s:"
 
 #: apps/printers/main.c
 msgid "Enter Network Password"
-msgstr "Immissione password di rete"
+msgstr "Password di rete"
 
 #: apps/printers/main.c
 msgid "Capture Printer Port"
@@ -116,7 +116,7 @@ msgstr "Stampanti"
 
 #: apps/printers/main.c
 msgid "Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu."
-msgstr "I documenti vengono stampati in background. Utilizza stampante non in linea mantiene i processi su questo computer. Per riprendere o riavviare un documento, usare il menu Documento."
+msgstr "I documenti vengono stampati in background. Usa stampante non in linea mantiene i processi su questo computer. Per riprendere o riavviare un documento, usare il menu Documento."
 
 #: apps/printers/main.c
 msgid "Enter a printer name and an absolute port/file path or a UNC printer name."
@@ -182,12 +182,12 @@ msgstr "Imposta come pre&definita"
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
 msgid "&Pause Printing"
-msgstr "&Sospendi stampa"
+msgstr "&Interrompi stampa"
 
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
 msgid "Use Printer &Offline"
-msgstr "&Utilizza stampante non in linea"
+msgstr "&Usa stampante non in linea"
 
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
@@ -212,7 +212,7 @@ msgstr "P&roprietà"
 #: apps/printers/main.c
 msgctxt "menu:printers document"
 msgid "&Pause"
-msgstr "&Sospendi"
+msgstr "&Interrompi"
 
 #: apps/printers/main.c
 msgctxt "menu:printers document"
@@ -227,7 +227,7 @@ msgstr "Ria&vvia"
 #: apps/printers/main.c
 msgctxt "menu:printers document"
 msgid "&Cancel"
-msgstr "&Annulla"
+msgstr "&Annulla stampa"
 
 #: apps/printers/main.c
 msgctxt "menu:printers view"
@@ -277,7 +277,7 @@ msgstr "Predefinita"
 
 #: apps/printers/main.c
 msgid "Pause / Resume Printer"
-msgstr "Sospendi / riprendi"
+msgstr "Interrompi / riprendi"
 
 #: apps/printers/main.c
 msgid "Purge Queue"
@@ -317,7 +317,7 @@ msgstr "Inviato (UTC)"
 
 #: apps/printers/main.c
 msgid "Pause Job"
-msgstr "Sospendi"
+msgstr "Interrompi"
 
 #: apps/printers/main.c
 msgid "Resume Job"

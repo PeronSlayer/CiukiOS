@@ -27,7 +27,7 @@ msgstr "Binario"
 
 #: apps/regedit/app.c apps/regedit/main.c
 msgid "Registry Editor"
-msgstr "Editor del Registro di sistema"
+msgstr "Editor del Registro di configurazione"
 
 #: apps/regedit/app.c
 msgid "Hardware is read-only"
@@ -106,11 +106,11 @@ msgstr "Registro in formato testo leggibile.\nCodice: MIT."
 
 #: apps/regedit/app.c
 msgid "About Registry Editor"
-msgstr "Informazioni sull'Editor del Registro di sistema"
+msgstr "Informazioni sull'Editor del Registro di configurazione"
 
 #: apps/regedit/app.c
 msgid "CiukiOS Registry Editor\nClassic computing, one woof at a time.\nReadable text registry. Code: MIT."
-msgstr "Editor del Registro di sistema di CiukiOS\nClassic computing, one woof at a time.\nRegistro in formato testo leggibile. Codice: MIT."
+msgstr "Editor del Registro di configurazione di CiukiOS\nClassic computing, one woof at a time.\nRegistro in formato testo leggibile. Codice: MIT."
 
 #: apps/regedit/app.c
 msgid "New key"
@@ -207,7 +207,7 @@ msgstr "Modifica non riuscita"
 #: apps/regedit/app.c apps/regedit/cmdline.c
 #, c-format
 msgid "Information in %.200s has been successfully entered into the registry."
-msgstr "Le informazioni contenute in %.200s sono state inserite correttamente nel Registro di sistema."
+msgstr "Le informazioni contenute in %.200s sono state inserite correttamente nel Registro di configurazione."
 
 #: apps/regedit/app.c
 msgid "Read values"
@@ -270,12 +270,12 @@ msgstr "Registro modificato"
 #: apps/regedit/app.c
 msgctxt "menu:regedit file"
 msgid "&Import Registry File..."
-msgstr "&Importa file del Registro di sistema..."
+msgstr "&Importa file del Registro di configurazione..."
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit file"
 msgid "&Export Registry File..."
-msgstr "Espor&ta file del Registro di sistema..."
+msgstr "Espor&ta file del Registro di configurazione..."
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit file"
@@ -350,12 +350,12 @@ msgstr "A&ggiorna"
 #: apps/regedit/app.c
 msgctxt "menu:regedit help"
 msgid "&About Registry Editor"
-msgstr "&Informazioni sull'Editor del Registro di sistema"
+msgstr "&Informazioni sull'Editor del Registro di configurazione"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit"
 msgid "&Registry"
-msgstr "&Registro di sistema"
+msgstr "&Registro di configurazione"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit"
@@ -399,7 +399,7 @@ msgstr "Lettura del Registro"
 #: apps/regedit/cmdline.c
 #, c-format
 msgid "Are you sure you want to add the information in %.200s to the registry?"
-msgstr "Aggiungere le informazioni contenute in %.200s al Registro di sistema?"
+msgstr "Aggiungere le informazioni contenute in %.200s al Registro di configurazione?"
 
 #: apps/regedit/cmdline.c
 #, c-format
@@ -409,7 +409,7 @@ msgstr "Impossibile importare %.200s: errore durante l'apertura del file. Potreb
 #: apps/regedit/cmdline.c
 #, c-format
 msgid "Cannot import %.200s: The specified file is not a registry script. You can only import binary registry files from within the registry editor."
-msgstr "Impossibile importare %.200s: il file specificato non è uno script del Registro. I file binari del Registro possono essere importati solo dall'Editor del Registro di sistema."
+msgstr "Impossibile importare %.200s: il file specificato non è uno script del Registro. I file binari del Registro possono essere importati solo dall'Editor del Registro di configurazione."
 
 #: apps/regedit/cmdline.c
 msgid "REGEDIT /C is not supported on CiukiOS: it would replace the whole registry."

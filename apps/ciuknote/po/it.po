@@ -298,7 +298,7 @@ msgstr "Impossibile avviare WordPad per:"
 
 #: apps/ciuknote/app.c
 msgid "The font could not be selected:"
-msgstr "Impossibile selezionare il carattere:"
+msgstr "Impossibile selezionare il tipo di carattere:"
 
 #: apps/ciuknote/app.c
 msgid "The file could not be created:"

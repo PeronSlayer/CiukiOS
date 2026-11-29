@@ -27,7 +27,7 @@ msgstr "questa versione"
 
 #: apps/desktop/about_ui.inc
 msgid "see fonts"
-msgstr "vedi i caratteri"
+msgstr "vedi i tipi di carattere"
 
 #: apps/desktop/about_ui.inc
 msgid "Processor:"
@@ -274,7 +274,7 @@ msgstr "Il tasto BLOC NUM è stato tenuto premuto per 5 secondi. Questa è la sc
 
 #: apps/desktop/access_desktop.c apps/desktop/shell.c
 msgid "MouseKeys"
-msgstr "Tasti per mouse"
+msgstr "Controllo puntatore"
 
 #: apps/desktop/access_desktop.c
 msgid "You pressed the left ALT, left SHIFT and NUM LOCK keys together. This is the keyboard shortcut for the MouseKeys feature.\n\nMouseKeys lets you control the pointer with the numeric keypad.\n\nDo you want to use MouseKeys?"
@@ -291,7 +291,7 @@ msgstr "Sono stati premuti insieme i tasti ALT sinistro, MAIUSC sinistro e STAMP
 #: apps/desktop/access_desktop.c
 #, c-format
 msgid "%s\n\nThe settings are in Accessibility Options in Control Panel."
-msgstr "%s\n\nLe impostazioni si trovano in Opzioni Accessibilità nel Pannello di controllo."
+msgstr "%s\n\nLe impostazioni si trovano in Accesso facilitato nel Pannello di controllo."
 
 #: apps/desktop/autoplay.c
 msgid "Open folder to view files"
@@ -430,7 +430,7 @@ msgstr "Impossibile annullare il riavvio in CiukiDOS (errore %d).\nFare di nuovo
 #: apps/desktop/client.c
 #, c-format
 msgid "Registry changes could not be saved (error %d).\nThe session remains open. Cancel and try again, or click Force\nto continue; changes not written to disk may be lost."
-msgstr "Impossibile salvare le modifiche al Registro di sistema (errore %d).\nLa sessione resta aperta. Annullare e riprovare, oppure fare clic su Forza\nper continuare; le modifiche non scritte su disco potrebbero andare perse."
+msgstr "Impossibile salvare le modifiche al Registro di configurazione (errore %d).\nLa sessione resta aperta. Annullare e riprovare, oppure fare clic su Forza\nper continuare; le modifiche non scritte su disco potrebbero andare perse."
 
 #: apps/desktop/client.c
 msgid "Restart is waiting for a disk operation that has not finished.\nClick Force to restart the computer without waiting: information not yet\nwritten to disk may be lost, and ScanDisk will check the disk at the next start."
@@ -646,7 +646,7 @@ msgstr "Nell'unità %c: non è inserito alcun disco.\nInserire %s nell'unità %c
 #: apps/desktop/client.c
 #, c-format
 msgid "%.63s has performed an illegal operation and will be shut down."
-msgstr "%.63s ha eseguito un'operazione non valida e verrà chiuso."
+msgstr "%.63s ha eseguito un'operazione non valida e sarà terminato."
 
 #: apps/desktop/client.c
 msgid "Windows program error"
@@ -658,7 +658,7 @@ msgstr "Dettagli non disponibili."
 
 #: apps/desktop/client.c
 msgid "This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor."
-msgstr "Il programma ha eseguito un'operazione non valida e verrà chiuso.\n\nSe il problema persiste, rivolgersi al produttore del programma."
+msgstr "Questo programma ha eseguito un'operazione non valida e sarà terminato.\n\nSe il problema persiste, rivolgersi al produttore del programma."
 
 #: apps/desktop/client.c
 msgid "This program uses Windows Installer, which CiukiOS does not support."
@@ -822,7 +822,7 @@ msgstr "Nuova barra degli strumenti"
 
 #: apps/desktop/desktop.c
 msgid "Date/Time"
-msgstr "Data/ora"
+msgstr "Data e ora"
 
 #: apps/desktop/desktop.c
 msgid "CiukiOS has adjusted your clock for daylight saving changes."
@@ -1436,7 +1436,7 @@ msgstr "Periferiche di gioco"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Accessibility Options"
-msgstr "Opzioni Accessibilità"
+msgstr "Accesso facilitato"
 
 #: apps/desktop/l10n_shared.inc
 msgid "Regional Settings"
@@ -1524,7 +1524,7 @@ msgstr "Effetti visivi"
 
 #: apps/desktop/l10n_shared.inc
 msgid "Fonts"
-msgstr "Caratteri"
+msgstr "Tipi di carattere"
 
 #: apps/desktop/l10n_shared.inc
 msgid "System Sounds"
@@ -1576,7 +1576,7 @@ msgstr "Risorse di rete e condivisione"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Resource Meter"
-msgstr "Indicatore risorse"
+msgstr "Misuratore risorse"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Scheduled Tasks"
@@ -1596,7 +1596,7 @@ msgstr "Monitor di sistema"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Registry Editor"
-msgstr "Editor del Registro di sistema"
+msgstr "Editor del Registro di configurazione"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Log Viewer"
@@ -1604,7 +1604,7 @@ msgstr "Visualizzatore registri"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Quick View"
-msgstr "Visualizzazione rapida"
+msgstr "Anteprima"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Clipboard Viewer"
@@ -1612,7 +1612,7 @@ msgstr "Visualizzatore Appunti"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Briefcase"
-msgstr "Valigetta"
+msgstr "Sincronia file"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Calculator"
@@ -1680,7 +1680,7 @@ msgstr "Aggiornamento di CiukiOS"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Mail and News"
-msgstr "Posta e notizie"
+msgstr "Posta e news"
 
 #: apps/desktop/l10n_shared.inc
 msgid "Telnet"
@@ -2178,11 +2178,11 @@ msgstr "Stato della batteria sconosciuto"
 
 #: apps/desktop/power_policy.c
 msgid "AC power, no battery installed"
-msgstr "Alimentazione da rete, nessuna batteria installata"
+msgstr "Alimentazione da rete elettrica, nessuna batteria installata"
 
 #: apps/desktop/power_policy.c
 msgid "On battery power"
-msgstr "Alimentazione a batteria"
+msgstr "Alimentazione a batterie"
 
 #: apps/desktop/power_policy.c
 #, c-format
@@ -2196,7 +2196,7 @@ msgstr "%d%% rimanente"
 
 #: apps/desktop/power_policy.c apps/desktop/shell_power.inc
 msgid "AC power"
-msgstr "Alimentazione da rete"
+msgstr "Alimentazione da rete elettrica"
 
 #: apps/desktop/power_policy.c
 #, c-format
@@ -2210,7 +2210,7 @@ msgstr "Carica completa (100%%)"
 #: apps/desktop/power_policy.c
 #, c-format
 msgid "AC power (%d%%)"
-msgstr "Alimentazione da rete (%d%%)"
+msgstr "Alimentazione da rete elettrica (%d%%)"
 
 #: apps/desktop/power_policy.c
 #, c-format
@@ -2330,7 +2330,7 @@ msgstr "Solo prompt dei comandi"
 
 #: apps/desktop/recovery.c
 msgid "Only the Terminal runs. Type WIN to start the desktop, SCANREG /RESTORE to restore the registry or SCANDISK to check a drive."
-msgstr "È in esecuzione solo il Terminale. Digitare WIN per avviare il desktop, SCANREG /RESTORE per ripristinare il Registro di sistema o SCANDISK per controllare un'unità."
+msgstr "È in esecuzione solo il Terminale. Digitare WIN per avviare il desktop, SCANREG /RESTORE per ripristinare il Registro di configurazione o SCANDISK per controllare un'unità."
 
 #: apps/desktop/recovery.c
 msgid "CiukiOS did not start correctly the last time. If this happens again, hold Ctrl (or press F8) while the computer starts and choose Safe mode."
@@ -2358,16 +2358,16 @@ msgstr "Esclusione automatica driver"
 #: apps/desktop/recovery.c
 #, c-format
 msgid "Registry Checker found an error in the system registry and restored it from the backup %s."
-msgstr "Controllo del Registro di sistema ha trovato un errore nel Registro e lo ha ripristinato dalla copia di backup %s."
+msgstr "Controllo del Registro di configurazione ha trovato un errore nel Registro e lo ha ripristinato dalla copia di backup %s."
 
 #: apps/desktop/recovery.c
 msgid "Registry Checker"
-msgstr "Controllo del Registro di sistema"
+msgstr "Controllo del Registro di configurazione"
 
 #: apps/desktop/recovery.c
 #, c-format
 msgid "Registry Checker restored the registry from the backup %s."
-msgstr "Controllo del Registro di sistema ha ripristinato il Registro dalla copia di backup %s."
+msgstr "Controllo del Registro di configurazione ha ripristinato il Registro dalla copia di backup %s."
 
 #: apps/desktop/run_ui.inc apps/desktop/shell.c
 msgid "Browse"
@@ -2647,7 +2647,7 @@ msgstr "Selezione Guida"
 
 #: apps/desktop/shell.c
 msgid "Phone Dialer"
-msgstr "Composizione numeri"
+msgstr "Connessione telefonica"
 
 #: apps/desktop/shell.c
 msgid "Security Test"
@@ -2745,7 +2745,7 @@ msgstr "P&referiti"
 #: apps/desktop/shell.c
 msgctxt "menu:start"
 msgid "&Documents"
-msgstr "&Documenti"
+msgstr "&Dati recenti"
 
 #: apps/desktop/shell.c
 msgctxt "menu:start"
@@ -2801,7 +2801,7 @@ msgstr "&File o cartelle..."
 #: apps/desktop/shell.c
 msgctxt "menu:find"
 msgid "&Computer..."
-msgstr "&Computer..."
+msgstr "C&omputer..."
 
 #: apps/desktop/shell.c
 msgctxt "menu:find"
@@ -2811,7 +2811,7 @@ msgstr "In &Internet"
 #: apps/desktop/shell.c
 msgctxt "menu:find"
 msgid "&People..."
-msgstr "&Persone..."
+msgstr "&Contatti..."
 
 #: apps/desktop/shell.c
 msgid "(Empty)"
@@ -2827,11 +2827,11 @@ msgstr "Raccogli i registri per CiukiOS"
 
 #: apps/desktop/shell.c
 msgid "Magnifier (on)"
-msgstr "Lente di ingrandimento (attiva)"
+msgstr "Magnifier (attiva)"
 
 #: apps/desktop/shell.c
 msgid "Magnifier"
-msgstr "Lente di ingrandimento"
+msgstr "Magnifier"
 
 #: apps/desktop/shell.c
 msgid "Accessibility Wizard"
@@ -3151,27 +3151,27 @@ msgstr "&Chiudi\tAlt+F4"
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
 msgid "&Adjust Date/Time"
-msgstr "Regola &data/ora"
+msgstr "Regola &data e ora"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
 msgid "&Cascade Windows"
-msgstr "Disponi finestre a &cascata"
+msgstr "&Sovrapponi le finestre"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
 msgid "Tile Windows &Horizontally"
-msgstr "Affianca finestre &orizzontalmente"
+msgstr "A&ffianca le finestre orizzontalmente"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
 msgid "Tile Windows &Vertically"
-msgstr "Affianca finestre &verticalmente"
+msgstr "Affia&nca le finestre verticalmente"
 
 #: apps/desktop/shell.c
 msgctxt "taskbar undo"
 msgid "&Undo Minimize All"
-msgstr "&Annulla Riduci a icona tutto"
+msgstr "&Annulla Riduci tutto a icona"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
@@ -3181,7 +3181,7 @@ msgstr "&Riduci a icona tutte le finestre"
 #: apps/desktop/shell.c
 msgctxt "taskbar undo"
 msgid "&Undo Cascade"
-msgstr "&Annulla Disponi a cascata"
+msgstr "&Annulla Sovrapponi"
 
 #: apps/desktop/shell.c
 msgctxt "taskbar undo"
@@ -3459,11 +3459,11 @@ msgstr "Rimozione sicura di"
 
 #: apps/desktop/shell.c
 msgid "No audio device"
-msgstr "Nessun dispositivo audio"
+msgstr "Nessuna periferica audio"
 
 #: apps/desktop/shell.c
 msgid "Checking audio device..."
-msgstr "Verifica del dispositivo audio..."
+msgstr "Verifica della periferica audio..."
 
 #: apps/desktop/shell.c
 #, c-format
@@ -3479,7 +3479,7 @@ msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
 
 #: apps/desktop/shell.c
 msgid "Click here to begin."
-msgstr "Fare clic qui per iniziare."
+msgstr "Fare clic per iniziare."
 
 #: apps/desktop/shell.c
 msgid "No network adapter"
@@ -3720,7 +3720,7 @@ msgstr "e altri %u"
 #: apps/desktop/shell.c
 msgctxt "taskbar"
 msgid "Start"
-msgstr "Avvio"
+msgstr "Start"
 
 #: apps/desktop/shell.c
 msgctxt "dialog:shutdown"
@@ -3761,7 +3761,7 @@ msgstr "Arresto in corso..."
 
 #: apps/desktop/shell.c
 msgid "Accessibility Status"
-msgstr "Stato accessibilità"
+msgstr "Stato accesso facilitato"
 
 #: apps/desktop/shell.c
 msgid "Out of memory"

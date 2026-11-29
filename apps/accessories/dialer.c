@@ -556,7 +556,7 @@ void W32API entry(void)
 
 /* BEGIN generated dialer table (tests/host/l10n/test_apps.py, CIUKI_L10N_WRITE_DIALER=1) */
 static const struct dialer_tr dialer_it[] = {
-    {"&About Phone Dialer", "&Informazioni su Composizione numeri"},  /* l10n-ignore */
+    {"&About Phone Dialer", "&Informazioni su Connessione telefonica"},  /* l10n-ignore */
     {"&Clear Log", "Cancella &registro"},  /* l10n-ignore */
     {"&Connect Using...", "&Connetti tramite..."},  /* l10n-ignore */
     {"&Dial", "&Componi"},  /* l10n-ignore */
@@ -572,11 +572,11 @@ static const struct dialer_tr dialer_it[] = {
     {"&Speed Dial...", "&Selezione rapida..."},  /* l10n-ignore */
     {"&Talk", "&Parla"},  /* l10n-ignore */
     {"&Tools", "&Strumenti"},  /* l10n-ignore */
-    {"&Use Phone Dialer to handle voice call requests from other programs", "&Usa Composizione numeri per gestire le richieste di chiamate vocali da altri programmi"},  /* l10n-ignore */
+    {"&Use Phone Dialer to handle voice call requests from other programs", "&Usa Connessione telefonica per gestire le richieste di chiamate vocali da altri programmi"},  /* l10n-ignore */
     {"(empty)", "(vuoto)"},  /* l10n-ignore */
     {"(no name)", "(senza nome)"},  /* l10n-ignore */
-    {"A call is in progress. Hang up and close Phone Dialer?", "\310 in corso una chiamata. Riagganciare e chiudere Composizione numeri?"},  /* l10n-ignore */
-    {"About Phone Dialer", "Informazioni su Composizione numeri"},  /* l10n-ignore */
+    {"A call is in progress. Hang up and close Phone Dialer?", "\310 in corso una chiamata. Riagganciare e chiudere Connessione telefonica?"},  /* l10n-ignore */
+    {"About Phone Dialer", "Informazioni su Connessione telefonica"},  /* l10n-ignore */
     {"C&lear", "&Cancella"},  /* l10n-ignore */
     {"Call Log", "Registro chiamate"},  /* l10n-ignore */
     {"Cancel", "Annulla"},  /* l10n-ignore */
@@ -597,9 +597,9 @@ static const struct dialer_tr dialer_it[] = {
     {"No modem is installed. Install a modem in Control Panel > Modems.", "Nessun modem installato. Installare un modem da Pannello di controllo > Modem."},  /* l10n-ignore */
     {"Nu&mber to dial:", "Numero da co&mporre:"},  /* l10n-ignore */
     {"Number:", "Numero:"},  /* l10n-ignore */
-    {"Phone Dialer", "Composizione numeri"},  /* l10n-ignore */
-    {"Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.", "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su localit\340 e carta telefonica contenute in Propriet\340 di composizione."},  /* l10n-ignore */
-    {"Phone Dialer could not save its settings.", "Composizione numeri non \350 riuscito a salvare le impostazioni."},  /* l10n-ignore */
+    {"Phone Dialer", "Connessione telefonica"},  /* l10n-ignore */
+    {"Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.", "Connessione telefonica\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su localit\340 e carta telefonica contenute in Propriet\340 di composizione."},  /* l10n-ignore */
+    {"Phone Dialer could not save its settings.", "Connessione telefonica non \350 riuscito a salvare le impostazioni."},  /* l10n-ignore */
     {"Program Speed Dial", "Programma selezione rapida"},  /* l10n-ignore */
     {"Save and &Dial", "Salva e c&omponi"},  /* l10n-ignore */
     {"Show &Log", "Mostra &registro"},  /* l10n-ignore */

@@ -62,7 +62,7 @@ msgstr "In&via a..."
 #: apps/files/app.c
 msgctxt "menu:files-file"
 msgid "&Briefcase Update Status..."
-msgstr "&Stato aggiornamento Valigetta..."
+msgstr "&Stato aggiornamento Sincronia file..."
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
@@ -292,12 +292,12 @@ msgstr "&File o cartelle..."
 #: apps/files/app.c
 msgctxt "menu:files-find"
 msgid "&Computer..."
-msgstr "&Computer..."
+msgstr "C&omputer..."
 
 #: apps/files/app.c
 msgctxt "menu:files-find"
 msgid "&People..."
-msgstr "&Persone..."
+msgstr "&Contatti..."
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
@@ -312,7 +312,7 @@ msgstr "&Avanti"
 #: apps/files/app.c
 msgctxt "menu:files-go"
 msgid "&Up One Level"
-msgstr "&Livello superiore"
+msgstr "Cartella s&uperiore"
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
@@ -516,7 +516,7 @@ msgstr "Posizione originale"
 
 #: apps/files/app.c
 msgid "Date Deleted"
-msgstr "Data eliminazione"
+msgstr "Data di eliminazione"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Type"
@@ -528,7 +528,7 @@ msgstr "Dimensione"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Modified"
-msgstr "Data modifica"
+msgstr "Modificato"
 
 #: apps/files/app.c apps/files/folder_options.inc apps/files/people.c apps/files/sendto_ui.inc
 msgid "Name"
@@ -572,7 +572,7 @@ msgstr "Risorse di rete"
 
 #: apps/files/app.c apps/files/namespace.inc
 msgid "Entire Network"
-msgstr "Rete globale"
+msgstr "Intera rete"
 
 #: apps/files/app.c apps/files/search_ui.inc
 msgid "Find"
@@ -628,7 +628,7 @@ msgstr "Collegamento a cartella"
 
 #: apps/files/app.c
 msgid "3.5-Inch Floppy Disk"
-msgstr "Floppy da 3,5\""
+msgstr "Floppy da 3,5 pollici"
 
 #: apps/files/app.c
 msgid "CD-ROM Drive"
@@ -985,7 +985,7 @@ msgstr "Sconosciuto"
 #: apps/files/app.c
 #, c-format
 msgid "Owner ID:\t%u\nPermissions:\t%03o\n\nAccess is enforced by CiukiOS account and filesystem policy."
-msgstr "ID proprietario:\t%u\nPermessi:\t%03o\n\nL’accesso è regolato dai criteri degli account e del file system di CiukiOS."
+msgstr "ID proprietario:\t%u\nAutorizzazioni:\t%03o\n\nL’accesso è regolato dai criteri degli account e del file system di CiukiOS."
 
 #: apps/files/app.c apps/files/dos_page.inc
 msgid "MS-DOS program"
@@ -1041,7 +1041,7 @@ msgstr "Percorso:"
 
 #: apps/files/app.c
 msgid "Size:"
-msgstr "Dimensioni:"
+msgstr "Dimensione:"
 
 #: apps/files/app.c
 msgid "Size on disk:"
@@ -1049,7 +1049,7 @@ msgstr "Spazio su disco:"
 
 #: apps/files/app.c
 msgid "Contains:"
-msgstr "Contiene:"
+msgstr "Contenuto:"
 
 #: apps/files/app.c
 msgid "MS-DOS name:"
@@ -1057,15 +1057,15 @@ msgstr "Nome MS-DOS:"
 
 #: apps/files/app.c
 msgid "Created:"
-msgstr "Creato:"
+msgstr "Data creazione:"
 
 #: apps/files/app.c
 msgid "Modified:"
-msgstr "Modificato:"
+msgstr "Ultima modifica:"
 
 #: apps/files/app.c
 msgid "Accessed:"
-msgstr "Accesso:"
+msgstr "Ultimo accesso:"
 
 #: apps/files/app.c
 msgid "Local Disk"
@@ -1125,7 +1125,7 @@ msgstr "Proprietà di %.70s"
 #: apps/files/app.c
 #, c-format
 msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%llu bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
-msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContiene:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nData modifica:\t%s\nUltimo accesso:\t%s"
+msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContenuto:	%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nUltima modifica:\t%s\nUltimo accesso:\t%s"
 
 #: apps/files/app.c
 msgid "Multiple items"
@@ -1177,7 +1177,7 @@ msgstr "Condivisione"
 
 #: apps/files/app.c
 msgid "Permissions"
-msgstr "Permessi"
+msgstr "Autorizzazioni"
 
 #: apps/files/app.c
 msgctxt "dialog:files-prop-sharing"
@@ -1362,7 +1362,7 @@ msgstr "Impossibile leggere gli Appunti dei file."
 #: apps/files/app.c
 #, c-format
 msgid "%.200s\n---\nType:\t%s\nOriginal location:\t%.200s\nDeleted:\t%s\nSize:\t%s (%s bytes)\nModified:\t%s"
-msgstr "%.200s\n---\nTipo:\t%s\nPosizione originale:\t%.200s\nEliminato:\t%s\nDimensione:\t%s (%s byte)\nData modifica:\t%s"
+msgstr "%.200s\n---\nTipo:\t%s\nPosizione originale:\t%.200s\nEliminato:\t%s\nDimensione:\t%s (%s byte)\nUltima modifica:\t%s"
 
 #: apps/files/app.c
 #, c-format
@@ -1609,7 +1609,7 @@ msgstr "Apri c&on..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Quick View"
-msgstr "Visuali&zzazione rapida"
+msgstr "A&nteprima"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1831,7 +1831,7 @@ msgstr "Guida di Files"
 
 #: apps/files/app.c
 msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack and Forward\nAlt+D, F4, Ctrl+G\tAddress bar\nF6\tNext pane\nNum +, -, *\tExpand, collapse, expand all\nF2\tRename\nF5\tRefresh\nDel\tMove to the Recycle Bin\nShift+Del\tDelete permanently\nAlt+Enter\tProperties\nCtrl+C/X/V\tCopy, Cut, Paste\nCtrl+Z\tUndo (the last 10 operations)\nCtrl+A\tSelect all\n---\nType the first letters of a name to select it.\nCopies keep the modification date and the attributes."
-msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
+msgstr "Invio\tApre la selezione\nCanc. indietro\tCartella superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
 
 #: apps/files/app.c
 msgid "Browses disks and folders.\nlibdeskui and Files: MIT licence."
@@ -1871,15 +1871,15 @@ msgstr "Il disco è stato espulso."
 
 #: apps/files/app.c
 msgid "It is safe to unplug the USB device."
-msgstr "È possibile scollegare il dispositivo USB."
+msgstr "È possibile scollegare la periferica USB."
 
 #: apps/files/app.c apps/files/files.c
 msgid "Find People"
-msgstr "Trova persone"
+msgstr "Trova contatti"
 
 #: apps/files/app.c
 msgid "Cannot open Find People:"
-msgstr "Impossibile aprire Trova persone:"
+msgstr "Impossibile aprire Trova contatti:"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Folder Options"
@@ -1895,7 +1895,7 @@ msgstr "Impossibile aggiornare la cartella:"
 
 #: apps/files/app.c
 msgid "Cannot start Quick View:"
-msgstr "Impossibile avviare Visualizzazione rapida:"
+msgstr "Impossibile avviare Anteprima:"
 
 #: apps/files/app.c
 msgid "Cannot start Music Player:"
@@ -2777,7 +2777,7 @@ msgstr "Per creare una nuova cartella, fare clic su Crea cartella. Per rinominar
 #: apps/files/explorer_bars.inc
 msgctxt "dialog:files-organize"
 msgid "&Up One Level"
-msgstr "&Livello superiore"
+msgstr "Cartella s&uperiore"
 
 #: apps/files/explorer_bars.inc
 msgctxt "dialog:files-organize"
@@ -3666,7 +3666,7 @@ msgstr "Impossibile avviare la richiesta di rete: %s"
 
 #: apps/files/network_ui.inc
 msgid "Enter Network Password"
-msgstr "Immissione password di rete"
+msgstr "Password di rete"
 
 #: apps/files/network_ui.inc
 msgid "Reconnect Network Drive"
@@ -3962,7 +3962,7 @@ msgstr "Desktop (crea collegamento)"
 
 #: apps/files/operations_ui.inc
 msgid "Floppy (A:)"
-msgstr "Floppy da 3,5\" (A:)"
+msgstr "Floppy da 3,5 pollici (A:)"
 
 #: apps/files/operations_ui.inc apps/files/sendto_ui.inc
 msgid "Mail Recipient"
@@ -3970,7 +3970,7 @@ msgstr "Destinatario di posta"
 
 #: apps/files/operations_ui.inc apps/files/sendto_ui.inc
 msgid "Briefcase"
-msgstr "Valigetta"
+msgstr "Sincronia file"
 
 #: apps/files/operations_ui.inc
 msgid "No additional document templates are registered."
@@ -4002,7 +4002,7 @@ msgstr "Impossibile aprire l'operazione sui file:"
 
 #: apps/files/operations_ui.inc
 msgid "Cannot open the Briefcase:"
-msgstr "Impossibile aprire la Valigetta:"
+msgstr "Impossibile aprire la Sincronia file:"
 
 #: apps/files/operations_ui.inc
 msgid "New Bitmap Image"
@@ -4053,7 +4053,7 @@ msgstr "Per la Rubrica è necessario un profilo utente connesso."
 
 #: apps/files/people.c
 msgid "Contact is too long (name 95, e-mail 159, phone 63 bytes)."
-msgstr "Il contatto è troppo lungo (nome 95, e-mail 159, telefono 63 byte)."
+msgstr "Il contatto è troppo lungo (nome 95, posta elettronica 159, telefono 63 byte)."
 
 #: apps/files/people.c
 msgid "Contact changed in another window. Click Find Now and select it again."
@@ -4073,7 +4073,7 @@ msgstr "Impossibile salvare il contatto. I contatti memorizzati sono stati conse
 
 #: apps/files/people.c
 msgid "Find people in your local address book by name:"
-msgstr "Cercare le persone nella Rubrica locale per nome:"
+msgstr "Cercare i contatti nella Rubrica locale per nome:"
 
 #: apps/files/people.c
 msgid "Find Now"
@@ -4343,7 +4343,7 @@ msgstr "Aggiornato"
 
 #: apps/files/sendto.inc
 msgid "Update Briefcase copy"
-msgstr "Aggiorna copia nella Valigetta"
+msgstr "Aggiorna copia nella Sincronia file"
 
 #: apps/files/sendto.inc
 msgid "Update original"
@@ -4359,7 +4359,7 @@ msgstr "Originale non disponibile (orfano)"
 
 #: apps/files/sendto.inc
 msgid "Briefcase copy missing"
-msgstr "Copia nella Valigetta mancante"
+msgstr "Copia nella Sincronia file mancante"
 
 #: apps/files/sendto.inc
 msgid "Both copies missing"
@@ -4380,15 +4380,15 @@ msgstr "Il client di posta predefinito non dispone né di un comando nativo per 
 #: apps/files/sendto_ui.inc
 #, c-format
 msgid "%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy."
-msgstr "%s. Gli aggiornamenti copiano i file modificati in entrambe le direzioni. Se sono cambiati entrambi, scegliere la copia originale o quella della Valigetta."
+msgstr "%s. Gli aggiornamenti copiano i file modificati in entrambe le direzioni. Se sono cambiati entrambi, scegliere la copia originale o quella della Sincronia file."
 
 #: apps/files/sendto_ui.inc
 msgid "This Briefcase has no related files. Use Send To > Briefcase to add files or folders."
-msgstr "Questa Valigetta non contiene file correlati. Usare Invia a > Valigetta per aggiungere file o cartelle."
+msgstr "Questa Sincronia file non contiene file correlati. Usare Invia a > Sincronia file per aggiungere file o cartelle."
 
 #: apps/files/sendto_ui.inc
 msgid "Choose an absolute Briefcase folder."
-msgstr "Scegliere una cartella assoluta per la Valigetta."
+msgstr "Scegliere una cartella assoluta per la Sincronia file."
 
 #: apps/files/sendto_ui.inc
 msgid "&Update"
@@ -4404,7 +4404,7 @@ msgstr "Usa &originale"
 
 #: apps/files/sendto_ui.inc
 msgid "Use &Briefcase"
-msgstr "Usa &Valigetta"
+msgstr "Usa Si&ncronia file"
 
 #: apps/files/sendto_ui.inc
 msgid "&Split"
@@ -4416,15 +4416,15 @@ msgstr "&Trova originale"
 
 #: apps/files/sendto_ui.inc
 msgid "O&pen Briefcase"
-msgstr "A&pri Valigetta"
+msgstr "A&pri Sincronia file"
 
 #: apps/files/sendto_ui.inc
 msgid "Briefcase - Update Status"
-msgstr "Valigetta - Stato aggiornamento"
+msgstr "Sincronia file - Stato aggiornamento"
 
 #: apps/files/sendto_ui.inc
 msgid "Briefcase &folder:"
-msgstr "&Cartella Valigetta:"
+msgstr "&Cartella Sincronia file:"
 
 #: apps/files/sendto_ui.inc
 msgid "Update status"

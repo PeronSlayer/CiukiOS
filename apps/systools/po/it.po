@@ -600,7 +600,7 @@ msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
 
 #: apps/systools/resmeter_main.c apps/systools/sysinfo.c apps/systools/sysinfo_view.c
 msgid "Resource Meter"
-msgstr "Indicatore risorse"
+msgstr "Misuratore risorse"
 
 #: apps/systools/resmeter_view.c
 msgid "System:"

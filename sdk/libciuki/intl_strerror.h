@@ -26,7 +26,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {EIO, "Errore di input/output"},
 #endif
 #ifdef ENXIO
-    {ENXIO, "Dispositivo non configurato"},
+    {ENXIO, "Periferica non configurata"},
 #endif
 #ifdef E2BIG
     {E2BIG, "Elenco degli argomenti troppo lungo"},
@@ -62,7 +62,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {EXDEV, "Impossibile spostare tra unità diverse"},
 #endif
 #ifdef ENODEV
-    {ENODEV, "Dispositivo inesistente"},
+    {ENODEV, "Periferica inesistente"},
 #endif
 #ifdef ENOTDIR
     {ENOTDIR, "Non è una cartella"},
@@ -80,7 +80,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {EMFILE, "Troppi file aperti"},
 #endif
 #ifdef ENOTTY
-    {ENOTTY, "Operazione non appropriata per il dispositivo"},
+    {ENOTTY, "Operazione non appropriata per la periferica"},
 #endif
 #ifdef EFBIG
     {EFBIG, "File troppo grande"},
@@ -107,7 +107,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {ERANGE, "Risultato fuori dall'intervallo"},
 #endif
 #ifdef EDEADLK
-    {EDEADLK, "Deadlock evitato"},
+    {EDEADLK, "Stallo evitato"},
 #endif
 #ifdef ENAMETOOLONG
     {ENAMETOOLONG, "Nome del file troppo lungo"},
@@ -176,7 +176,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {EADDRNOTAVAIL, "Impossibile assegnare l'indirizzo richiesto"},
 #endif
 #ifdef ENETDOWN
-    {ENETDOWN, "Rete non attiva"},
+    {ENETDOWN, "Rete inattiva"},
 #endif
 #ifdef ENETUNREACH
     {ENETUNREACH, "Rete non raggiungibile"},
@@ -185,7 +185,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {ECONNABORTED, "Connessione interrotta"},
 #endif
 #ifdef ECONNRESET
-    {ECONNRESET, "Connessione reimpostata dal computer remoto"},
+    {ECONNRESET, "Connessione ripristinata dal computer remoto"},
 #endif
 #ifdef ENOBUFS
     {ENOBUFS, "Spazio nei buffer insufficiente"},
@@ -197,7 +197,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {ENOTCONN, "Socket non connesso"},
 #endif
 #ifdef ETIMEDOUT
-    {ETIMEDOUT, "Tempo scaduto per l'operazione"},
+    {ETIMEDOUT, "Tempo esaurito per l'operazione"},
 #endif
 #ifdef ECONNREFUSED
     {ECONNREFUSED, "Connessione rifiutata"},
@@ -215,7 +215,7 @@ static const struct cim_errno_text cim_errno_it[] = {
     {ESTALE, "Riferimento al file non più valido"},
 #endif
 #ifdef EDQUOT
-    {EDQUOT, "Quota del disco superata"},
+    {EDQUOT, "Limite del disco superato"},
 #endif
 #ifdef ECANCELED
     {ECANCELED, "Operazione annullata"},

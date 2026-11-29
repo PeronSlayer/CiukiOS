@@ -197,7 +197,7 @@
       "path": "P/Start Menu",
       "english": "Start Menu",
       "italian_resource": "folder.start_menu",
-      "italian": "Menu Start",
+      "italian": "Menu Avvio",
       "policy": "PROFILE",
       "compatibility": [],
       "csidl": "STARTMENU",
@@ -569,7 +569,7 @@
       "path": "S/Start Menu",
       "english": "Start Menu",
       "italian_resource": "folder.common_start_menu",
-      "italian": "Menu Start",
+      "italian": "Menu Avvio",
       "policy": "PROGRAM",
       "compatibility": [
         "/Windows/Start Menu"
