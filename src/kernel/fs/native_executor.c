@@ -431,6 +431,11 @@ static int relocate(struct exec *x,const char *from,const char *to,uint64_t refe
     if(!e) e=nl_seal(NL_INTENT,p,NL_INTENT_BYTES);
     if(!e) e=nl_arm(j,p);
     if(!e) e=nl_replay(j);
+    /* fx-inuse round 3: a restart pin of the relocated object is carried to
+     * its new slot (vfs_relocation_locked around the turn applies it). The
+     * entry keeps its first cluster and creation stamp; an object that
+     * cannot be found again keeps no pin (the broker cancels its job). */
+    if(!e && v->pin_slots && !walk(v,to,&x->c)) fat_pin_moved(v,s,&x->c);
     fs_free(parent); return e;
 }
 static void hex32(char *out,uint32_t value)
@@ -865,6 +870,11 @@ static void exec_free(struct exec *x)
 static int locked_run(struct exec *x)
 {
     vfs_lock(x->vfs,0); vfs_reserve_locked(x->vfs,vfs_drive_mask(x->drive)); vfs_tag_locked(x->vfs,"layout");
+    /* fx-inuse round 3: the restart pins of this volume, carried with the
+     * objects the turn relocates. Without memory for the record the turn
+     * still runs; the pins of relocated objects then name their old slots
+     * and the broker cancels those jobs (fail-closed). */
+    if(!vfs_relocation_locked(x->vfs,x->v,true)) exec_log("[layout] migration: restart pins not carried error=%d",-FS_ENOMEM);
     int e=x->vfs->volumes[x->drive]==x->v ? VFS_IO(x->vfs,run(x)) : -FS_ENOENT;
     if(e>0 && x->bound) { int f=VFS_IO(x->vfs,fence(x,false)); if(f) e=f; }
     if(e<=0) {
@@ -879,6 +889,7 @@ static int locked_run(struct exec *x)
         else if(x->bound) (void)VFS_IO(x->vfs,fence(x,false));
         vfs_lookup_changed_locked(x->vfs);
     }
+    vfs_relocation_locked(x->vfs,x->v,false);
     vfs_unlock(x->vfs);
     return e;
 }

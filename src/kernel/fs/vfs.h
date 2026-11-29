@@ -729,11 +729,12 @@ void vfs_lookup_changed_locked(struct vfs *);
  * at its next lookup, dropping all shared runs and checkpoints. */
 bool vfs_chains_pinned_locked(struct vfs *, struct fat_volume *);
 void vfs_chains_moved_locked(struct vfs *, struct fat_volume *);
-/* fx-inuse round 2, namespace lock held, around one defragmentation step:
- * begin (true) has the restart pins' clusters followed through the step
- * (false: no memory for the record, the step must not run); end (false)
- * moves the pins to where their objects now are. */
-bool vfs_defrag_step_locked(struct vfs *, struct fat_volume *, bool begin);
+/* fx-inuse round 3, namespace lock held, around one defragmentation step or
+ * native layout migration turn: begin (true) records the objects the
+ * restart pins hold in vol->pin_slots (false: no memory for the record);
+ * end (false) carries the pins of relocated objects to their new slots
+ * and frees the record. */
+bool vfs_relocation_locked(struct vfs *, struct fat_volume *, bool begin);
 int vfs_flush_drive(struct vfs_table *,unsigned drive);
 /* Internal, exclusive boot-log sink. Reserve once; write aligned data in
  * place; publish logical EOF periodically; finish releases unused clusters. */

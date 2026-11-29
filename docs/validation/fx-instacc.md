@@ -670,6 +670,12 @@ incarnation becomes a **kernel pin** held from admission to apply, plus a chain 
   slot that now holds another entry blocks nothing, and any allowed change of that slot drops it.
   `OBJECT_PINNED`/`PARENT_PINNED` mean that object is pinned. A defragmentation step carries the
   pins of the chains it relocates (the object's first cluster, a child's parent cluster).
+- Amended by fx-inuse round 3 (2026-11-29, lead decisions; `docs/validation/fx-inuse.md` section
+  "Round 3"): defragmentation no longer relocates pinned objects. A pinned file, and every
+  directory tree that holds a pinned folder or the folder of a pinned entry, stay where they are
+  (as OWNER-proof folders already did), so the identity a pending job bound survives a
+  defragmentation. The native layout migration carries the pin of an object it relocates to the
+  object's new slot (the object keeps its first cluster and creation stamp).
 
 ### D3 (P1): per-entry consumption receipts in the same hive
 

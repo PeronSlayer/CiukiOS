@@ -99,6 +99,20 @@ class ExecutorTests(unittest.TestCase):
             self.assertRegex(out, rf'Moving: items \d+/\d+ \(\d+%\) - milestone {percent}%')
         return volume
 
+    def test_restart_pins_go_with_the_relocated_folder(self):
+        """fx-inuse round 3: a restart pin of an object the migration relocates is carried to the object's new slot
+        (the lead's decision: a pending restart job is not cancelled by the migration), and back by the inverse; a
+        stale pin of the same slot (another first cluster) is not carried."""
+        volume = self.copy(self.requested, 'pins.img')
+        result, out = self.boot(volume, NLX_PIN='/Windows/Desktop', NLX_PIN_TO='/CiukiOS/Shared/Desktop')
+        self.assertEqual((result['error'], result['result'], result['layout']), (0, 1, 1), out)
+        self.assertRegex(out, r'(?m)^PIN\tcarried\tmoves=1\t', out[-3000:])
+        self.tool('request', volume, 2)
+        result, out = self.boot(volume, NLX_PIN='/CiukiOS/Shared/Desktop', NLX_PIN_TO='/Windows/Desktop')
+        self.assertEqual((result['error'], result['result']), (0, 2), out)
+        self.assertRegex(out, r'(?m)^PIN\tcarried\tmoves=1\t', out[-3000:])
+        print([l for l in out.splitlines() if l.startswith('PIN')][0])
+
     def test_stale_generations_and_unreadable_metadata_do_not_move_profiles(self):
         for accounts, owners in (('8', '1'), ('7', '2'), ('7', '1')):
             volume = self.copy(self.base, f'stale-{accounts}-{owners}.img')
