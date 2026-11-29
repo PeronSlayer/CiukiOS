@@ -62,8 +62,12 @@ A font record's width (lfWidth) is accepted and the bundled face is drawn
 with its own advances at the record's height: GDI's horizontal scaling to
 the requested average width is not synthesized (fx-pointprint c34: Windows
 98's stock LOGFONTs carry their natural widths, e.g. SYSTEM_FONT 16x7, and
-GDI32's recorder writes the stock font as a font record when a RestoreDC
-selects it again; before, the custom width was refused).
+GDI32's WMF recorder writes the stock font as a font record when a RestoreDC
+selects it again; before, the custom width was refused). Since fx-pointprint
+c35 GDI32's EMF recorder references stock objects (ENHMETA_STOCK_OBJECT |
+index, as Windows): DC_BRUSH / DC_PEN play as the white brush and black pen
+of a fresh DC; the stock fonts keep the preview's approximation (16 pixels,
+regular), so a recorded SYSTEM_FONT previews regular, not bold.
 
 The file limit is 16 MiB; natural sides above 8192 are refused. Preview output
 is reduced by an integer factor to sides <=2048 and <=1,048,576 pixels. Object

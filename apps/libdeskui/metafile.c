@@ -258,6 +258,11 @@ static int save(struct player *p,int restore)
 static int select_object(struct player *p,unsigned slot,int stock)
 {
     if (stock) {
+        /* fx-pointprint c35: GDI's EMF recorder references stock objects (ENHMETA_STOCK_OBJECT | index, as Windows);
+         * DC_BRUSH (18) and DC_PEN (19) take a fresh DC's colours, white and black (Microsoft, SetDCBrushColor and
+         * SetDCPenColor), as the stock white brush and black pen. */
+        if (slot==18) slot=0;
+        else if (slot==19) slot=7;
         if (slot<=5) p->s.brush=slot;
         else if (slot<=8) p->s.pen=slot;
         else if (slot>=10 && slot<=17) p->s.font=slot;

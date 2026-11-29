@@ -126,7 +126,7 @@ int w16ui_call16_as(struct w16ui *c,uint32_t procedure,uint16_t instance,unsigne
     case 0x83: if(!native->wparam) {record=W16UI_RECT+1;copyback=1;}break;
     default: break;
     }
-    if(record || m==0xc || m==0xd || m==0x1a || m==0x1b || m==0x30c || m==0x4a || m==0x83 || m==0x87) {
+    if(record || m==0xc || m==0xd || m==0x1a || m==0x1b || m==0x30c || m==0x4a || m==0x83 || m==0x87 || m==0x53) {
         uint16_t hwnd=0;
         ok=w16ui_handle16(c,W16UI_WINDOW,(uintptr_t)native->hwnd,&hwnd);
         guest=(struct w16ui_message){hwnd,w16ui_control16((uint16_t)m),(uint16_t)native->wparam,0};
@@ -165,6 +165,14 @@ int w16ui_call16_as(struct w16ui *c,uint32_t procedure,uint16_t instance,unsigne
                 void *p=w16ui_scope_block(c,&level,(uint32_t)native->wparam);
                 ok=ok && p && temporary(c,&scratch,p,(uint32_t)native->wparam,&guest.lparam);
             }
+        } else if(m==0x53) {
+            /* fx-pointprint c35: WM_HELP reaches a Win16 window or dialog procedure with a far pointer to the 18-byte
+             * Win16 HELPINFO (records.c w16ui_helpinfo16) in a guest temporary for the call, as Windows 95/98 give it
+             * to 16-bit code (USER32's F1, What's This? and message-box help events to a Win16 owner). */
+            uint8_t help[W16UI_HELPINFO16];
+            if(native->lparam)
+                ok=ok && w16ui_helpinfo16(c,(const HELPINFO *)native->lparam,help) &&
+                    temporary(c,&scratch,help,sizeof(help),&guest.lparam);
         } else if(m==0x4a) {
             const COPYDATASTRUCT *in=(const COPYDATASTRUCT *)native->lparam;
             if(!in || in->cbData>65528 || (in->cbData && !in->lpData)) ok=w16ui_fail(c,487,"win16-callback-copydata");

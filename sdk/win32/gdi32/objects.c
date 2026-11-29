@@ -241,6 +241,12 @@ static void init(void) {
   stocks[20].u.bitmap.mono = 1;
 }
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
+/* fx-pointprint c35: the GetStockObject index of a stock object (the EMF recorder references it, metafile.c), -1 for any
+ * other object (a system-colour brush marked stock by w32_gdi_system_brush is not one). */
+int gdi_stock_index(HGDIOBJ h) {
+  struct object *o = gdi_object(h, 0);
+  return o && o >= stocks && o < stocks + 20 ? (int)(o - stocks) : -1;
+}
 struct object *gdi_object(HGDIOBJ h, unsigned type) {
   init();
   unsigned index = (h & 4095u);

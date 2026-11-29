@@ -84,26 +84,14 @@ static int W32API relay_abort(struct w16ui_binding *b,uint32_t proc,uint32_t ins
  * (segment pushed first) and no result; the procedure pops its 4 bytes. The Win16 HELPINFO (Windows 95 SDK 16-bit
  * WINUSER.H, WINVER 0x0400: DWORD cbSize; int iContextType; int iCtrlId; HANDLE hItemHandle; DWORD dwContextId;
  * POINT MousePos; with the 16-bit int, HANDLE and POINT: 18 bytes, every field at its natural 2-byte alignment) is
- * built in a guest temporary for the call: cbSize 18, the context type and control id truncated to 16 bits, the item's
- * 16-bit window (HELPINFO_WINDOW) or menu (HELPINFO_MENUITEM) handle (0 when it has none), the box's context id and
- * the pointer position as 16-bit coordinates. Microsoft, HELPINFO and MSGBOXCALLBACK; Wine 10.0 has no 16-bit form
+ * built in a guest temporary for the call (records.c w16ui_helpinfo16, the same record WM_HELP carries to a Win16
+ * window since c35). Microsoft, HELPINFO and MSGBOXCALLBACK; Wine 10.0 has no 16-bit form
  * (MessageBoxIndirect16 passes the procedure unconverted). */
 int w16ui_help16(struct w16ui *c, uint32_t proc, uint16_t instance, const HELPINFO *hi) {
     if (!c->ops.temporary || !c->ops.free_temporary || !c->ops.invoke_words)
         return w16ui_fail(c,50,"win16-help-callback-unbound");
-    uint16_t item = 0;
-    if (hi->hItemHandle &&
-        !w16ui_handle16(c,hi->iContextType == HELPINFO_MENUITEM ? W16UI_MENU : W16UI_WINDOW,(uintptr_t)hi->hItemHandle,&item))
-        item = 0;                                           /* no 16-bit handle: the item is left out, as a NULL one */
-    uint8_t g[18];
-    uint32_t context = (uint32_t)hi->dwContextId;
-    g[0] = 18; g[1] = g[2] = g[3] = 0;
-    g[4] = (uint8_t)hi->iContextType; g[5] = (uint8_t)((unsigned)hi->iContextType >> 8);
-    g[6] = (uint8_t)hi->iCtrlId; g[7] = (uint8_t)((unsigned)hi->iCtrlId >> 8);
-    g[8] = (uint8_t)item; g[9] = (uint8_t)(item >> 8);
-    for (unsigned i = 0; i < 4; i++) g[10 + i] = (uint8_t)(context >> (8 * i));
-    g[14] = (uint8_t)hi->MousePos.x; g[15] = (uint8_t)((unsigned)hi->MousePos.x >> 8);
-    g[16] = (uint8_t)hi->MousePos.y; g[17] = (uint8_t)((unsigned)hi->MousePos.y >> 8);
+    uint8_t g[W16UI_HELPINFO16];
+    if (!w16ui_helpinfo16(c,hi,g)) return 0;                 /* c35: records.c, shared with WM_HELP */
     struct w16ui_scope scope; const struct w16ui_message empty = {0};
     if (!w16ui_begin(c,&scope,&empty,0,0)) return 0;
     uint32_t block = 0, ignored = 0;

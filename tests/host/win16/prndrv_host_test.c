@@ -918,7 +918,13 @@ static void build_band_job(struct emf *e, int with_text)
     page_end(e);
     page_begin(e, PW, PH);
     if (with_text) { font(e, 1, -13, "Arial"); record(e, 37, (uint32_t[]){1}, 1); text_a(e, 0, 0, "Pg2"); }
-    else record(e, 43, (uint32_t[]){0, 0, 4, 4}, 4);
+    else {
+        /* fx-pointprint c35: every stock brush/pen GDI's EMF recorder now references (LTGRAY, GRAY, DKGRAY, DC_BRUSH, DC_PEN)
+         * is accepted; DC_BRUSH and DC_PEN play as a fresh DC's white brush and black pen, the page's own defaults */
+        static const uint32_t stock[] = {0x80000001u, 0x80000002u, 0x80000003u, 0x80000012u, 0x80000013u};
+        for (unsigned k = 0; k < 5; k++) record(e, 37, &stock[k], 1);
+        record(e, 43, (uint32_t[]){0, 0, 4, 4}, 4);
+    }
     page_end(e);
 }
 /* The CFN glyph of c (regular style) drawn at (x, y) at scale 1: every pixel of the 16-row cell matches. */
@@ -1413,6 +1419,8 @@ static int dibeng_compare(const char *dir)
         for (int k = 0; k < 55; k++) printf(" %d", (int16_t)(c->mem[DC_SBITS + 0x100u * en + 2 * k] | c->mem[DC_SBITS + 0x100u * en + 2 * k + 1] << 8));
         printf("\n");
     }
+    /* fx-pointprint c35: the builtin engine's GDIINFO is Windows 98's, word for word */
+    printf("DIBCMP Enable GDIINFO %s\n", memcmp(c->mem + DC_SBITS, c->mem + DC_SBITS + 0x100u, 110) ? "differs" : "equal");
     static const unsigned depths[] = {1, 4, 8, 16, 24, 32};
     /* the default sections are those Windows 98's engine runs on this emulated CPU (on colour DIBENGINEs its scan-line,
      * DIB, BitBlt and text paths stop on instructions or descriptors the test CPU does not give it) */
@@ -1778,7 +1786,11 @@ static void dibeng_unit(int with_user)
         static const uint8_t w_enable[] = {4, 2, 4, 4, 4};
         assert((DC_CALL(c, 1, 5, w_enable, dc_far(c, 0x9000), 1, 0, 0, 0) & 0xffffu) == 110);
         const uint8_t *gi = c->mem + 0x9000;
-        assert(gi[0] == 0 && gi[1] == 4 && gi[2] == 1 && gi[26] == 48 && (gi[38] | gi[39] << 8) == 0x6e99 && (gi[34] | gi[35] << 8) == 0x2004);
+        /* fx-pointprint c35: every word as Windows 98 SE's DIBENG.DLL writes it (its "DIBCMP Enable real" line) */
+        static const int16_t dibeng_gdiinfo[55] = {1024, 1, 208, 156, 640, 480, 24, 1, -1, 100, 0, 0, 20, 48, 0, 35, 8, 8196, 1,
+            -4455, 36, 36, 51, 102, 2080, 1560, 640, -480, 20800, 15600, 640, -480, 325, 325, 254, -254, 1625, 1625, 127, -127,
+            2340, 2340, 127, -127, 96, 96, 4, 272};
+        for (unsigned k = 0; k < 55; k++) assert((int16_t)(gi[2 * k] | gi[2 * k + 1] << 8) == dibeng_gdiinfo[k]);
         /* CreateDIBPDevice */
         dc_info(c, DC_INFO, 37, 21, 1);
         assert(DC_CALL(c, 1, 300, dcw_create, dc_far(c, DC_INFO), dc_far(c, DC_DEV + 0x40), dc_far(c, DC_BITS + 0x3000), 0) == 168);

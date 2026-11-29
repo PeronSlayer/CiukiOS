@@ -477,6 +477,7 @@ class PrinterDriverHost(unittest.TestCase):
             text = (OUT / 'dibcompare.log').read_bytes()[:LOG_LIMIT].decode('latin-1')
             self.assertEqual(run.returncode, 0, text[-4000:])
             self.assertRegex(text, r'DIBCMP [1-9]\d+ cases, 0 differ, \d+ recorded differences')
+            self.assertIn('DIBCMP Enable GDIINFO equal', text)   # c35: the builtin engine's GDIINFO is DIBENG.DLL's
         finally:
             shutil.rmtree(base, ignore_errors=True)
 

@@ -829,11 +829,18 @@ static uint32_t select_object(struct w16prn *p, struct emf_state *s, uint32_t in
 {
     if (index & 0x80000000u) {                     /* stock objects ([MS-EMF] StockObject) */
         switch (index & 0x7fffffffu) {
-        case 0: return w16prn_set_brush(p, 0, 0xffffffu);   /* WHITE_BRUSH */
+        /* fx-pointprint c35: every stock object the recorder references (sdk/win32/gdi32/metafile.c gdi_record_select, as
+         * Windows and Wine 10.0 emfdc.c): the grey brushes with their Windows colours (LTGRAY C0C0C0h, GRAY 808080h,
+         * DKGRAY 404040h), and DC_BRUSH/DC_PEN with the colours a fresh playback DC has (Microsoft, SetDCBrushColor /
+         * SetDCPenColor: white and black by default); an EMF carries no DC brush or pen colour record. */
+        case 0: case 18: return w16prn_set_brush(p, 0, 0xffffffu);   /* WHITE_BRUSH, DC_BRUSH */
+        case 1: return w16prn_set_brush(p, 0, 0xc0c0c0u);   /* LTGRAY_BRUSH */
+        case 2: return w16prn_set_brush(p, 0, 0x808080u);   /* GRAY_BRUSH */
+        case 3: return w16prn_set_brush(p, 0, 0x404040u);   /* DKGRAY_BRUSH */
         case 4: return w16prn_set_brush(p, 0, 0);           /* BLACK_BRUSH */
         case 5: return w16prn_set_brush(p, 1, 0);           /* NULL_BRUSH (BS_NULL) */
         case 6: return w16prn_set_pen(p, 0, 1, 0xffffffu);  /* WHITE_PEN */
-        case 7: return w16prn_set_pen(p, 0, 1, 0);          /* BLACK_PEN */
+        case 7: case 19: return w16prn_set_pen(p, 0, 1, 0); /* BLACK_PEN, DC_PEN */
         case 8: return w16prn_set_pen(p, 5, 1, 0);          /* NULL_PEN (PS_NULL) */
         case 10: case 11: case 12: case 13: case 14: case 16: case 17: {   /* c33: Windows 98's stock LOGFONTs (above) */
             struct w16prn_font f; stock_font_scaled(p, s, index & 0x7fffffffu, &f);

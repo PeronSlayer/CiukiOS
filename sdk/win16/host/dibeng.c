@@ -878,34 +878,31 @@ static uint32_t create_pdevice(struct w16_host *h, const uint32_t *v)
     return line32 * rows;
 }
 /* DIB_Enable(lpDevInfo, wAction, lpDestDevType, lpOutputFile, lpData): wAction 0x0001/0x8001 fills GDIINFO for the engine's
- * nominal surface (640x480, 24 bits, 96 dpi, the mapping-mode members computed from it) with the engine's capabilities
- * (dpCurves 0, dpLines LC_POLYLINE|LC_STYLED, dpPolygonals PC_SCANLINE, dpText TC_CP_STROKE|TC_RA_ABLE, dpClip CP_RECTANGLE,
- * dpRaster RC_BITBLT|RC_BITMAP64|RC_GDI20_OUTPUT|RC_DI_BITMAP|RC_DIBTODEV|RC_BIGFONT|RC_STRETCHBLT|RC_STRETCHDIB|
- * RC_OP_DX_OUTPUT, aspect 36/36/51, dpStyleLen 102), dpTechnology DT_RASDISPLAY (KB Q141207) and dpDEVICEsize 48; the
- * answer is the GDIINFO size, 110. Any other action initializes the PDEVICE at lpDevInfo as an empty surface (answer 1). */
+ * nominal surface (640x480, 24 bits, 96 dpi), dpTechnology DT_RASDISPLAY (KB Q141207) and dpDEVICEsize 48; the answer is the
+ * GDIINFO size, 110. Any other action initializes the PDEVICE at lpDevInfo as an empty surface (answer 1).
+ * fx-pointprint c35: every GDIINFO word is the one Windows 98 SE's DIBENG.DLL writes here (observed side by side by
+ * `prndrv_host_test --dibcompare`, the "DIBCMP Enable real" line; member names and flag values from the Windows 95 DDK GDIINFO
+ * reference, https://techshelps.github.io/MSDN/WIN95DDK/HTML/S267B.HTM): dpHorzSize/dpVertSize 208 x 156 mm (0.325 mm per
+ * pixel); dpCurves 0; dpLines 23h LC_POLYSCANLINE|LC_POLYLINE|LC_STYLED; dpPolygonals PC_SCANLINE; dpText 2004h
+ * TC_CP_STROKE|TC_RA_ABLE; dpClip CP_RECTANGLE; dpRaster EE99h RC_BITBLT|RC_BITMAP64|RC_GDI20_OUTPUT|RC_DI_BITMAP|RC_DIBTODEV|
+ * RC_BIGFONT|RC_STRETCHBLT|RC_STRETCHDIB|RC_OP_DX_OUTPUT|RC_DEVBITS (the engine exports BitmapBits and SelectBitmap); aspect
+ * 36/36/51, dpStyleLen 102; the five mapping modes' window/viewport extents for the 208 x 156 mm surface, Windows 98's reduced
+ * ratios with a y-up viewport (MM_LOMETRIC 2080x1560 : 640x-480, MM_HIMETRIC 20800x15600 : 640x-480, MM_LOENGLISH 325x325 :
+ * 254x-254, MM_HIENGLISH 1625x1625 : 127x-127, MM_TWIPS 2340x2340 : 127x-127); 96 dpi; dpDCManage DC_IGNOREDFNP (4: one
+ * PDEVICE whatever the device/file pair); dpCaps1 C1_GLYPH_INDEX|C1_DIBENGINE (0110h, c34); the rest 0. Until c34 the size was
+ * 169 x 127 mm with extents computed from it, dpLines 22h, dpRaster 6E99h and dpDCManage 0. */
 static uint32_t enable(struct w16_host *h, const uint32_t *v)
 {
     if (!(v[1] & 1u)) { uint8_t *de = w16_host_pointer(h, v[0], DE_BYTES, 1); if (!de) return 0; w16_zero(de, DE_BYTES); p16(de + 30, 0x0400); return 1; }
     uint8_t *gi = w16_host_pointer(h, v[0], W16PRN_GDIINFO_BYTES, 1);
     if (!gi) return 0;
     static const int16_t words[] = {
-        0x0400, 1, 169, 127, 640, 480, 24, 1, -1, 100, 0, 0, 20, DE_BYTES,
-        0, 0x0022, 0x0008, 0x2004, 1, (int16_t)0x6e99, 36, 36, 51, 102};
+        0x0400, 1, 208, 156, 640, 480, 24, 1, -1, 100, 0, 0, 20, DE_BYTES,
+        0, 0x0023, 0x0008, 0x2004, 1, (int16_t)0xee99, 36, 36, 51, 102,
+        2080, 1560, 640, -480, 20800, 15600, 640, -480, 325, 325, 254, -254, 1625, 1625, 127, -127, 2340, 2340, 127, -127,
+        96, 96, 4, 0x0110};
     w16_zero(gi, W16PRN_GDIINFO_BYTES);
     for (unsigned k = 0; k < sizeof(words) / sizeof(words[0]); k++) p16(gi + 2 * k, (uint16_t)words[k]);
-    /* MM_LOMETRIC (0.1 mm), MM_HIMETRIC (0.01 mm), MM_LOENGLISH (0.01 in), MM_HIENGLISH (0.001 in), MM_TWIPS (1/1440 in):
-     * window extents in those units for the 169 x 127 mm surface, viewport extents in pixels (y up). */
-    static const uint16_t per_mm[5][2] = {{10, 1}, {100, 1}, {1000, 254}, {10000, 254}, {14400, 254}};
-    for (unsigned m = 0; m < 5; m++) {
-        p16(gi + 48 + 8 * m, (uint16_t)(169u * per_mm[m][0] / per_mm[m][1])); p16(gi + 50 + 8 * m, (uint16_t)(127u * per_mm[m][0] / per_mm[m][1]));
-        p16(gi + 52 + 8 * m, 640); p16(gi + 54 + 8 * m, (uint16_t)-480);
-    }
-    p16(gi + 88, 96); p16(gi + 90, 96);
-    /* fx-pointprint c34: dpCaps1 C1_GLYPH_INDEX | C1_DIBENGINE (0110h; Wine 10.0 include/wingdi.h), what Windows 98 SE's
-     * DIBENG.DLL answers here (its GDIINFO word 47, the --dibcompare "Enable real" line): the engine draws glyph-index
-     * strings of engine fonts (text above), and UNIDRV passes C1_GLYPH_INDEX on to GDI, which then realizes glyph-form
-     * engine fonts for the driver (ttengine.c engine_font). */
-    p16(gi + 94, 0x0110u);
     return W16PRN_GDIINFO_BYTES;
 }
 /* DIB_EnumObjExt(lpDestDev, wStyle, lpCallbackFunc, lpClientData, lpDisplayDev) and DIB_EnumObj: the pens (OBJ_PEN 1: solid

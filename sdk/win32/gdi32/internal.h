@@ -235,6 +235,7 @@ struct gdi_recorder;
 int gdi_record(struct dc *, unsigned function, const int16_t *params,
                unsigned count);
 int gdi_record_select(HDC, struct dc *, HGDIOBJ);
+int gdi_stock_index(HGDIOBJ);   /* fx-pointprint c35: GetStockObject index of a stock object, else -1 (objects.c) */
 int gdi_record_text(struct dc *, int, int, unsigned, const RECT *,
                     const void *, unsigned, const int *, int);
 int gdi_record_poly(struct dc *, unsigned function, const POINT *,

@@ -2715,3 +2715,12 @@ text output gives such a driver glyph WORDs with ETO_GLYPH_INDEX; the builtin DI
 The UI bridge has a sixth procedure-thunk kind, `W16UI_PROC_HELP` (a one-argument stdcall entry, RET 4) for a Win16
 MSGBOXCALLBACK, entered by `w16ui_help16` with an 18-byte HELPINFO16 in a guest temporary. No kernel ABI, syscall, frozen
 `abi16.h` record, LDT rule or `exports.json` change.
+
+### fx-pointprint c35 (2026-11-29): WM_HELP with the 16-bit HELPINFO, DIBENG GDIINFO (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c35". WM_HELP (53h) moves from DROP to POINTER in
+`sdk/win16/ui/messages.inc`: USER32 -> Win16 window/dialog procedures (callback.c) and the WH_CALLWNDPROC hook (inst16.c) pass a
+far pointer to the 18-byte Win16 HELPINFO in a guest temporary; Win16 SendMessage/DefWindowProc/CallWindowProc of it (messages.c)
+give USER32 a native HELPINFO for the call; posting it is refused (synchronous only). `records.c w16ui_helpinfo16/32` convert the
+record (shared with c34's MSGBOXCALLBACK). The builtin DIB engine's DIB_Enable answers DIBENG.DLL's GDIINFO word for word. No
+kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.

@@ -226,6 +226,7 @@ struct gdi_recorder {
   DWORD records, emf_objects;
 };
 static void record_enhanced(struct gdi_recorder *,unsigned,const int16_t *,unsigned,const void *,DWORD);
+static void enhanced_record(struct gdi_recorder *,DWORD,const DWORD *,unsigned);
 static void record_words(struct gdi_recorder *r, unsigned function,
                          const int16_t *p, unsigned count, const void *tail,
                          DWORD tail_bytes) {
@@ -267,6 +268,22 @@ int gdi_record_select(HDC h, struct dc *d, HGDIOBJ obj) {
   if (!r || !o ||
       (o->type != GDI_PEN && o->type != GDI_BRUSH && o->type != GDI_FONT))
     return 0;
+  /* fx-pointprint c35: an enhanced metafile references a stock object instead of creating it: EMR_SELECTOBJECT with
+   * ENHMETA_STOCK_OBJECT (80000000h) | the GetStockObject index ([MS-EMF] 2.1.31 StockObject, 2.3.8.5
+   * EMR_SELECTOBJECT: "if the high-order bit is set, the low-order bits identify a stock object"), as Windows' GDI
+   * records it and Wine 10.0 dlls/gdi32/emfdc.c emfdc_select_brush/_pen/_font do: brushes WHITE_BRUSH..DC_BRUSH (0-18),
+   * pens WHITE_PEN..DC_PEN (6-19), fonts OEM_FIXED_FONT..DEFAULT_GUI_FONT (10-17, not DEFAULT_PALETTE). No creation
+   * record and no object-table slot: the player selects its own stock object. A Windows metafile (WMF) has no stock
+   * reference ([MS-WMF] META_SELECTOBJECT names an object-table index): it still creates the object. */
+  if (r->enhanced) {
+    int stock = gdi_stock_index(obj);
+    if ((o->type == GDI_BRUSH && stock >= 0 && stock <= 18) || (o->type == GDI_PEN && stock >= 6 && stock <= 19) ||
+        (o->type == GDI_FONT && stock >= 10 && stock <= 17 && stock != 15)) {
+      DWORD index = 0x80000000u | (DWORD)stock;
+      enhanced_record(r, E_SELECTOBJECT, &index, 1);
+      return 1;
+    }
+  }
   int fresh;
   unsigned slot = object_slot(r, obj, &fresh);
   if (slot == 64)

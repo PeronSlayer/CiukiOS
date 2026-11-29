@@ -154,3 +154,47 @@ static int convert(struct w16ui *c, unsigned record, const void *in, void *out, 
 }
 int w16ui_record32(struct w16ui *c, unsigned r, const void *in, void *out) { return convert(c,r,in,out,1); }
 int w16ui_record16(struct w16ui *c, unsigned r, const void *in, void *out) { return convert(c,r,in,out,0); }
+/* fx-pointprint c35: the Win16 HELPINFO (Windows 95 SDK 16-bit WINUSER.H, WINVER 0x0400: DWORD cbSize; int iContextType;
+ * int iCtrlId; HANDLE hItemHandle; DWORD dwContextId; POINT MousePos; with the 16-bit int, HANDLE and POINT: 18 bytes,
+ * every field at its natural 2-byte alignment), as Windows 95/98 give it to a Win16 program in WM_HELP's lParam and to
+ * its MSGBOXCALLBACK. The item is a window (HELPINFO_WINDOW) or a menu (HELPINFO_MENUITEM) handle.
+ * To 16 bits: cbSize 18, the context type and control id truncated to 16 bits, the item's 16-bit handle (0 when it has
+ * none: the item is left out, as a NULL one), the context id and the pointer position as 16-bit coordinates.
+ * To 32 bits (a Win16 program's SendMessage/DefWindowProc of WM_HELP): cbSize sizeof(HELPINFO), the signed 16-bit
+ * fields sign-extended, the item's native handle: a window as the window of every message call (core.c w16ui_window32:
+ * a destroyed window gives a handle no window has, USER fails it), a menu that names nothing fails the call. Wine 10.0 user.exe16 message.c has no WM_HELP conversion (its default case passes
+ * lParam unchanged); Microsoft, WM_HELP and HELPINFO. */
+int w16ui_helpinfo16(struct w16ui *c, const HELPINFO *hi, uint8_t g[W16UI_HELPINFO16]) {
+    if (!hi || !g) return w16ui_fail(c,87,"win16-helpinfo-argument");
+    uint16_t item = 0;
+    if (hi->hItemHandle &&
+        !w16ui_handle16(c,hi->iContextType == HELPINFO_MENUITEM ? W16UI_MENU : W16UI_WINDOW,(uintptr_t)hi->hItemHandle,&item))
+        item = 0;
+    put(g,4,W16UI_HELPINFO16);
+    put(g+4,2,(uintptr_t)(unsigned)hi->iContextType);
+    put(g+6,2,(uintptr_t)(unsigned)hi->iCtrlId);
+    put(g+8,2,item);
+    put(g+10,4,(uint32_t)hi->dwContextId);
+    put(g+14,2,(uintptr_t)(unsigned)hi->MousePos.x);
+    put(g+16,2,(uintptr_t)(unsigned)hi->MousePos.y);
+    return 1;
+}
+int w16ui_helpinfo32(struct w16ui *c, const uint8_t g[W16UI_HELPINFO16], HELPINFO *hi) {
+    if (!hi || !g) return w16ui_fail(c,87,"win16-helpinfo-argument");
+    uint8_t *raw = (uint8_t *)hi;
+    for (unsigned i = 0; i < sizeof(*hi); i++) raw[i] = 0;
+    hi->cbSize = sizeof(*hi);
+    hi->iContextType = (int16_t)get(g+4,2);
+    hi->iCtrlId = (int16_t)get(g+6,2);
+    uint16_t item = (uint16_t)get(g+8,2);
+    if (item) {
+        uintptr_t native = 0;
+        if (hi->iContextType == HELPINFO_MENUITEM ? !w16ui_handle32(c,W16UI_MENU,item,&native) : !w16ui_window32(c,item,&native))
+            return 0;
+        hi->hItemHandle = (HANDLE)native;
+    }
+    hi->dwContextId = (DWORD)get(g+10,4);
+    hi->MousePos.x = (int16_t)get(g+14,2);
+    hi->MousePos.y = (int16_t)get(g+16,2);
+    return 1;
+}

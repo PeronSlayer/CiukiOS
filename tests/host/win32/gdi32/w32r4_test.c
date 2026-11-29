@@ -733,8 +733,99 @@ static void metafiles(const char *scratch) {
   puts("PASS w32r4 metafiles: GetMetaFile, EMF description and palette, EnumEnhMetaFile, PlayEnhMetaFileRecord");
 }
 
+/* fx-pointprint c35: an enhanced metafile references stock objects (EMR_SELECTOBJECT with ENHMETA_STOCK_OBJECT | the
+ * GetStockObject index, [MS-EMF] 2.1.31 and 2.3.8.5; Wine 10.0 dlls/gdi32/emfdc.c emfdc_select_brush/_pen/_font): no
+ * creation record and no handle-table entry; created objects still get creation records numbered from 1. A Windows
+ * metafile has no stock reference: the recorder still creates the object. The EMF plays back with the stock objects. */
+DWORD W32API GetEnhMetaFileBits(HGDIOBJ, DWORD, uint8_t *);
+static void emf_stock_objects(void) {
+  RECT frame = {0, 0, 1693, 846}; /* 64 x 32 pixels at 96 dpi, in .01 mm */
+  HDC dc = CreateEnhMetaFileA(0, 0, &frame, 0);
+  assert(dc);
+  HPEN red = CreatePen(0, 1, RGB(255, 0, 0));
+  SelectObject(dc, GetStockObject(2));  /* GRAY_BRUSH */
+  SelectObject(dc, GetStockObject(8));  /* NULL_PEN */
+  assert(Rectangle(dc, 0, 0, 64, 32));
+  SelectObject(dc, red);
+  SelectObject(dc, GetStockObject(7));  /* BLACK_PEN */
+  SelectObject(dc, red);                /* the same created pen: no second creation */
+  SelectObject(dc, GetStockObject(17)); /* DEFAULT_GUI_FONT */
+  SelectObject(dc, GetStockObject(13)); /* SYSTEM_FONT */
+  SelectObject(dc, GetStockObject(18)); /* DC_BRUSH */
+  SelectObject(dc, GetStockObject(19)); /* DC_PEN */
+  SelectObject(dc, GetStockObject(0));  /* WHITE_BRUSH */
+  HGDIOBJ emf = CloseEnhMetaFile(dc);
+  DeleteObject(red);
+  assert(emf);
+  DWORD n = GetEnhMetaFileBits(emf, 0, 0);
+  uint8_t *bits = malloc(n);
+  assert(bits && GetEnhMetaFileBits(emf, n, bits) == n);
+  static const DWORD want[] = {0x80000002u, 0x80000008u, 1, 0x80000007u, 1, 0x80000011u, 0x8000000du, 0x80000012u,
+                               0x80000013u, 0x80000000u};
+  unsigned selects = 0, creates = 0, fonts = 0;
+  for (DWORD at = 0; at + 8 <= n;) {
+    DWORD type, size, index;
+    memcpy(&type, bits + at, 4), memcpy(&size, bits + at + 4, 4);
+    assert(size >= 8 && size % 4 == 0 && size <= n - at);
+    if (type == 37) { /* EMR_SELECTOBJECT */
+      memcpy(&index, bits + at + 8, 4);
+      assert(selects < sizeof(want) / sizeof(want[0]) && index == want[selects]);
+      selects++;
+    }
+    if (type == 38 || type == 39) { /* EMR_CREATEPEN (ihPen 1), no brush creation */
+      memcpy(&index, bits + at + 8, 4);
+      assert(type == 38 && index == 1);
+      creates++;
+    }
+    fonts += type == 82; /* EMR_EXTCREATEFONTINDIRECTW */
+    if (type == 14)
+      break;
+    at += size;
+  }
+  assert(selects == sizeof(want) / sizeof(want[0]) && creates == 1 && !fonts);
+  /* Played back: the stock grey brush fills, the stock null pen draws no frame. */
+  uint32_t px[64 * 32];
+  struct w32_dib dib;
+  HDC target = surface(px, 64, 32, &dib);
+  memset(px, 0, sizeof(px));
+  RECT all = {0, 0, 64, 32};
+  assert(PlayEnhMetaFile(target, emf, &all));
+  unsigned grey = 0;
+  for (unsigned k = 0; k < 64 * 32; k++)
+    grey += (px[k] & 0xffffffu) == 0x808080u;
+  assert(grey >= 60 * 28 && (px[0] & 0xffffffu) == 0x808080u);
+  DeleteDC(target);
+  free(bits);
+  DeleteEnhMetaFile(emf);
+  /* A Windows metafile creates the stock object it selects ([MS-WMF] META_SELECTOBJECT takes an object-table index). */
+  HDC rec = CreateMetaFileA(0);
+  assert(rec);
+  SelectObject(rec, GetStockObject(2));
+  HGDIOBJ wmf = CloseMetaFile(rec);
+  assert(wmf);
+  n = GetMetaFileBitsEx(wmf, 0, 0);
+  bits = malloc(n);
+  assert(bits && GetMetaFileBitsEx(wmf, n, bits) == n);
+  unsigned created = 0, selected = 0;
+  for (DWORD at = 18; at + 6 <= n;) {
+    DWORD words;
+    uint16_t function;
+    memcpy(&words, bits + at, 4), memcpy(&function, bits + at + 4, 2);
+    if (!function)
+      break;
+    created += function == 0x02fc; /* META_CREATEBRUSHINDIRECT */
+    selected += function == 0x012d;
+    at += words * 2;
+  }
+  assert(created == 1 && selected == 1);
+  free(bits);
+  DeleteMetaFile(wmf);
+  puts("PASS c35 EMF stock-object references");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 3);
+  emf_stock_objects();
   combine_transform();
   colour();
   meta_region();

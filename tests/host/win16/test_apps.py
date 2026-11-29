@@ -251,11 +251,17 @@ class Apps(unittest.TestCase):
         text=log.read_text()
         self.assertEqual(r.returncode,0,text[-5000:])
         self.assertIn('status=0 exit=0 faults=0',text)
-        self.assertEqual(re.findall(r'^APP16_MESSAGEBOXINDIRECT (.+)$',text,re.M),['HelpBox16: Printer is offline']*2)
+        self.assertEqual(re.findall(r'^APP16_MESSAGEBOXINDIRECT (.+)$',text,re.M),['HelpBox16: Printer is offline']*3)
         self.assertEqual(len(re.findall(r'^APP16_HELP_CALLBACK ',text,re.M)),1)
         self.assertIn('APP16_MESSAGEBOX HelpBox16 result: r=1,1 calls=2 cb=18 type=1 ctrl=1 item=1 owner=1 pos=1 '
                       'ctx=12345678,0badf00d',text)
         self.assertNotIn('help callback failed',text)
+        # fx-pointprint c35: a box without a callback owned by a Win16 window: F1 is WM_HELP to the owner's 16-bit
+        # procedure with the same 18-byte HELPINFO (the OK button of the box, the box's context id); a Win16
+        # SendMessage of WM_HELP to a child reaches the parent through DefWindowProc with the program's own record.
+        self.assertIn('APP16_MESSAGEBOX HelpOwner16 result: r=1 calls=2 box: cb=18 type=1 ctrl=1 item=1 ok=1 ctx=0c0ffee5 '
+                      'child: cb=18 ctrl=77 item=77 ok=1 ctx=00abcdef pos=-3,1000',text)
+        self.assertNotIn('callback 53 failed',text)
 
     def test_flat_thunks(self):
         """fx-bc-w16c rounds 2 and 3: Windows 95 flat thunks, 16->32 and 32->16. A 16-bit DLL in

@@ -3161,3 +3161,103 @@ WM_HELP-to-parent handling (`classic.c`).
   control id and its box's caption), the box's context id and the GetCursorPos position; a second box reuses the entry.
 - `tests/host/win32/user32/msgboxindirect_test.inc`: F1 in a box without MB_HELP sends WM_HELP to the owner (or the callback) with
   the box's context id and IDOK; MessageBox (no MSGBOXPARAMS) sends WM_HELP with context id 0.
+
+## Round c35 (2026-11-29): WM_HELP to Win16 windows, stock objects in the EMF recorder, the builtin DIB engine's GDIINFO
+
+Lead decisions of c35: (1) WM_HELP reaches Win16 windows with the 16-bit HELPINFO as Windows 95/98 do; (2) the EMF recorder
+saves stock-object selections as stock references as Windows does (review and re-pin only the spool pins the change alters,
+listed); (3) the builtin DIB engine's GDIINFO fields match Microsoft's DIBENG.DLL. Sources: Microsoft's WM_HELP, HELPINFO,
+DefWindowProc and PostMessage documentation ("If you send a message in the range below WM_USER to the asynchronous message
+functions ... its message parameters cannot include pointers"); the Windows 95 SDK's 16-bit HELPINFO (WINVER 0x0400; the layout
+already used by c34's MSGBOXCALLBACK); [MS-EMF] 2.1.31 StockObject and 2.3.8.5 EMR_SELECTOBJECT ("If the high-order bit of the
+index is set, it refers to a stock object"); [MS-WMF] 2.3.4.10 META_SELECTOBJECT (an object-table index only); Wine 10.0
+(https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/, read only, nothing copied): `dlls/gdi32/emfdc.c`
+(emfdc_select_brush/_pen/_font: stock brushes WHITE_BRUSH..DC_BRUSH, pens WHITE_PEN..DC_PEN, fonts OEM_FIXED_FONT..
+DEFAULT_GUI_FONT except DEFAULT_PALETTE, `index = i | 0x80000000`, no creation record), `dlls/gdi32/metadc.c` (WMF: no stock
+reference), `dlls/win32u/message.c` (message_pointer_flags lists WM_HELP: sync-only), `dlls/win32u/defwnd.c` (WM_KEYF1 builds
+the HELPINFO; DefWindowProc sends WM_HELP to the parent), `dlls/user.exe16/message.c` (no WM_HELP conversion: its default case
+passes lParam unchanged, so Wine gives a 16-bit procedure a flat 32-bit pointer); the owner's Windows 98 SE DIBENG.DLL
+(`build/win98se/cabs` of the main checkout, read only), called side by side with the builtin engine by `--dibcompare`.
+
+### 1. WM_HELP to Win16 code (decision 1)
+
+WM_HELP (53h) was a DROP message for the Win16 bridge (a Win32-only message never delivered): a Win16 owner of a message box
+without a callback, a Win16 window with the focus on F1, a Win16 dialog in What's This? mode got nothing, and a Win16
+SendMessage/DefWindowProc of WM_HELP was declined. Windows 95/98's 16-bit USER is the one that sends WM_HELP: 16-bit code
+receives it with lParam a far pointer to the 16-bit HELPINFO (18 bytes: DWORD cbSize; int iContextType; int iCtrlId; HANDLE
+hItemHandle; DWORD dwContextId; POINT MousePos). Now:
+- `messages.inc` classes WM_HELP as POINTER: deliverable, synchronous only (PostMessage16 fails with ERROR_MESSAGE_SYNC_ONLY as
+  USER32's PostMessage refuses 53h, `sdk/win32/user32/messages.c u32_sync_only_message`, Wine's message_pointer_flags).
+- `records.c w16ui_helpinfo16` / `w16ui_helpinfo32` convert the record both ways: to 16 bits cbSize 18, the context type and
+  control id truncated, the item's 16-bit window (HELPINFO_WINDOW) or menu (HELPINFO_MENUITEM) handle (0 when it has none), the
+  context id and the position as 16-bit coordinates; to 32 bits cbSize sizeof(HELPINFO), the 16-bit fields sign-extended, the
+  item through `w16ui_window32` (a destroyed window gives a handle USER fails, as the window of every message call) or the menu
+  table (a menu that names nothing fails the call). c34's `w16ui_help16` (MSGBOXCALLBACK) uses the same converter.
+- 32 -> 16 (`callback.c w16ui_call16_as`): the record goes to a guest temporary for the call, for window and dialog procedures.
+  A NULL lParam stays NULL.
+- 16 -> 32 (`messages.c prepare`): SendMessage16, DefWindowProc16 and CallWindowProc16 give USER32 a native HELPINFO in the call
+  scope; USER32's DefWindowProc passes it to a child's parent (`sdk/win32/user32/classic.c`), which may be a Win16 window again.
+- The WH_CALLWNDPROC hook of a Win16 task (`inst16.c`) carries the 16-bit HELPINFO after the CWPSTRUCT16, as the window
+  procedure receives it; the packer (`reverse.c`) takes WM_HELP without a HELPINFO as a scalar message.
+No version check: Windows 95/98's USER sends WM_HELP to the window with the focus whatever its expected Windows version; a
+Windows 3.x procedure that does not know 53h passes it to DefWindowProc, which forwards it to the parent or ends it.
+
+### 2. Stock objects in the EMF recorder (decision 2)
+
+`sdk/win32/gdi32/metafile.c gdi_record_select`: in an enhanced metafile a stock brush (0-18), pen (6-19) or font (10-17, not
+15) is recorded as EMR_SELECTOBJECT with 80000000h | its GetStockObject index (`objects.c gdi_stock_index`: only the real stock
+objects, not a system-colour brush marked stock), with no creation record and no handle-table slot; created objects keep their
+creation records numbered from 1. A WMF still creates the stock object it selects (META_SELECTOBJECT has no stock form). The
+players of the recorder's output take every index it can now emit:
+- gdi32's own EMF player already selected `GetStockObject(index)`.
+- The Win16 printer-driver host's EMF playback (`sdk/win16/host/prndrv.c select_object`) adds LTGRAY/GRAY/DKGRAY_BRUSH
+  (C0C0C0h, 808080h, 404040h), DC_BRUSH (white) and DC_PEN (black) — a fresh DC's DC colours (Microsoft, SetDCBrushColor /
+  SetDCPenColor); its stock fonts were Windows 98's LOGFONTs since c33.
+- The desktop's native preview (`apps/libdeskui/metafile.c`) maps DC_BRUSH/DC_PEN to the white brush and black pen. Its stock
+  fonts stay its own approximation (every stock font 16 pixels, regular; also the default font of a fresh DC), so a stock
+  reference to SYSTEM_FONT now previews regular where the creation record it replaces previewed bold. Giving the preview Windows
+  98's stock heights and weights (SYSTEM_FONT 16 bold) changes the default font of every preview and two preview pins (USER32
+  `metaview_test.h` "metafile 3 -> 14 pixel 19,3", `test_native_metafile test_pixels_and_bounds`): not done, a lead decision.
+Spool pins: none of the job spools the host suites pin is produced by this recorder — gdi32's printer DC spools its raster
+pages (`printing.c print_emf_page`/`print_text_emf`), the native writers (`apps/libprint/render.c`) already wrote stock
+references; the recorder's output reaches the clipboard/OLE conversions (SetWinMetaFileBits, GetWinMetaFileBits, WordPad's OLE
+presentation) and EnumEnhMetaFile. Re-pinned: none (no host suite pins the recorder's bytes after a stock selection; the
+gdi32, USER32 and native-metafile suites pass unchanged).
+Not recorded (as before): SetDCBrushColor/SetDCPenColor while DC_BRUSH/DC_PEN is selected (Wine's EMFDC_SetDCBrushColor creates
+a solid brush/pen record); DC_BRUSH and DC_PEN are Windows 2000 objects, absent from Windows 98.
+
+### 3. The builtin DIB engine's GDIINFO (decision 3)
+
+`sdk/win16/host/dibeng.c enable` now writes, word for word, the GDIINFO Windows 98 SE's DIBENG.DLL writes for the same
+DIB_Enable call (the `--dibcompare` "DIBCMP Enable real" line): dpHorzSize/dpVertSize 208 x 156 mm (was 169 x 127), dpLines 23h
+(adds LC_POLYSCANLINE 0001h), dpRaster EE99h (adds RC_DEVBITS 8000h, "Supports device bitmaps. Driver exports the BitmapBits and
+SelectBitmap function": the builtin engine exports both, ordinals 21 and 29), the mapping-mode extents of a 208 x 156 mm surface
+in Windows 98's reduced ratios (MM_LOMETRIC 2080x1560 : 640x-480, MM_HIMETRIC 20800x15600 : 640x-480, MM_LOENGLISH 325x325 :
+254x-254, MM_HIENGLISH 1625x1625 : 127x-127, MM_TWIPS 2340x2340 : 127x-127; the old ones were 169 x 127 mm values against
+640x-480), dpDCManage DC_IGNOREDFNP (4, "Driver allows multiple DCs but only creates one PDEVICE structure"), with dpCaps1 0110h
+(c34) and the other members unchanged. Names and flag values: the Windows 95 DDK GDIINFO reference
+(https://techshelps.github.io/MSDN/WIN95DDK/HTML/S267B.HTM) and the Windows 3.1 DDK's
+(https://dos-help.soulsphere.org/ddag31qh.hlp/GDIINFO.html; it lacks LC_POLYSCANLINE). UNIDRV replaces these members with its
+own minidriver's values, so no Unidrv job changes: the qualification still spools the same bytes on both engines.
+
+### 4. Tests
+
+- `tests/host/win16/ui_help_test.c` (`test_ui.py test_help_message`, ASan/UBSan, leak check): WM_HELP is a deliverable POINTER
+  message; USER32 -> a Win16 window procedure and a dialog procedure give the exact 18 bytes (HELPINFO_WINDOW with control -1,
+  a button's 16-bit handle, negative position; HELPINFO_MENUITEM with the 16-bit menu), a NULL HELPINFO stays NULL; Win16 ->
+  USER32 gives a native HELPINFO with sign-extended fields and the native item, and converting it back gives the same bytes; an
+  item menu that names nothing fails the call; PostMessage16 of WM_HELP fails with ERROR_MESSAGE_SYNC_ONLY; the packer takes a
+  WM_HELP without a HELPINFO and refuses one with a pointer.
+- `tests/host/win16/test_apps.py test_messagebox_help_callback` (Watcom `apps/helpbox16.c` on the production USER32 and Win16
+  host): after c34's two callback boxes, a third box without a callback owned by a Win16 window: F1 is WM_HELP to the owner's
+  16-bit procedure (cbSize 18, HELPINFO_WINDOW, IDOK, the OK button of the box, the box's context id 0C0FFEE5h); then the
+  program's own SendMessage of WM_HELP to its child window, whose procedure calls DefWindowProc, reaches the parent with the
+  program's record (cbSize 18, control 77, the child, context 00ABCDEFh, position -3,1000).
+- `tests/host/win32/gdi32/w32r4_test.c emf_stock_objects` (`test_gdi32.py`): the EMF of GRAY_BRUSH, NULL_PEN, a created pen,
+  BLACK_PEN, the created pen again, DEFAULT_GUI_FONT, SYSTEM_FONT, DC_BRUSH, DC_PEN, WHITE_BRUSH has exactly the selections
+  80000002h, 80000008h, 1, 80000007h, 1, 80000011h, 8000000Dh, 80000012h, 80000013h, 80000000h, one EMR_CREATEPEN (index 1) and
+  no font or brush creation; PlayEnhMetaFile fills the page with the stock grey; a WMF of GRAY_BRUSH still has
+  META_CREATEBRUSHINDIRECT and META_SELECTOBJECT.
+- `tests/host/win16/prndrv_host_test.c`: the authored banding job's second page selects LTGRAY, GRAY, DKGRAY, DC_BRUSH and DC_PEN
+  by stock reference before its rectangle (refused as W16PRN_E_FORMAT before c35); the builtin DIB_Enable GDIINFO is pinned to
+  DIBENG.DLL's 55 words; with the owner's media (ignored input), `--dibcompare` prints `DIBCMP Enable GDIINFO equal`.
