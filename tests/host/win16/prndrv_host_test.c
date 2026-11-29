@@ -658,6 +658,7 @@ static int original_driver(const char *dir, const char *driver, const char *devi
 static int dibeng_compare(const char *dir);
 static void dibeng_unit(int with_user);
 static void engine_unit(const char *ttf_path);
+static void stock_unit(void);                                  /* c33 */
 static const uint8_t *user_dib_image; static uint32_t user_dib_image_bytes;
 static uint8_t *slurp(const char *path, uint32_t *size)
 {
@@ -768,7 +769,8 @@ int main(int argc, char **argv)
     const char *ellipse = strstr(f->spool, "O 18 25 300,225 ");   /* the polyline GDI drew for the declined ellipse */
     assert(ellipse);
     assert(strstr(f->spool, "O 18 2 5,5 15,25 pen 3 65280\nPAGE 1\n"));
-    char tail[256]; snprintf(tail, sizeof(tail), "T 5 7 0 Dev 0 \"Woof\"\nD 40 60 20 9 20 9 %u\nPAGE 2\nEND\n", band_sum(bits));
+    /* c33: page 2 selects the stock OEM_FIXED_FONT, which reaches the driver as Windows 98's LOGFONT (12x8 "Terminal") */
+    char tail[256]; snprintf(tail, sizeof(tail), "T 5 7 12 Terminal 0 \"Woof\"\nD 40 60 20 9 20 9 %u\nPAGE 2\nEND\n", band_sum(bits));
     assert(f->spooled >= strlen(tail) && !strcmp(f->spool + f->spooled - strlen(tail), tail));
     printf("PASS a two-page EMF job reaches the driver (ExtTextOut, Output, simulated ellipse, StretchDIBits band) and the spooler\n");
 
@@ -841,6 +843,7 @@ int main(int argc, char **argv)
     w16_host_destroy(h, 1); free(h); x86run_done(); free(f->mock.space);
     free(p); free(f);
     band_tests(driver, (uint32_t)n, band, band_bytes);
+    stock_unit();                                                       /* c33 */
     engine_unit(getenv("CIUKI_W16_OUTLINE_TTF"));                       /* c32: Windows 98's engine font, FD_QUERY_OUTLINE */
     dibeng_unit(0);                                                     /* c32: the builtin DIB engine */
     if (argc == 5) { user_dib_image = slurp(argv[4], &user_dib_image_bytes); dibeng_unit(1); free((void *)user_dib_image); }
@@ -1121,8 +1124,11 @@ static void band_tests(const uint8_t *driver, uint32_t driver_bytes, const uint8
         /* c32: the engine FONTINFO is Windows 98's 211 bytes, dfType 3 (with the driver's high byte 80h) */
         const char *expected = "E size 211 cw 1 7 6 gb 36 m 4 9 1 -9 7 b f000000090000000 small 0 en 1 3 A 16 one 1 1 C"
                                " fd 12 000100000001 hd 4 deadbeef sz 4 no -1 cs 1 7 6\n";   /* c31: GetFontData, EngineGetCharWidthStr */
-        if (!strstr(f->spool, expected)) printf("%s\n", f->spool);
-        assert(strstr(f->spool, expected) && strstr(f->spool, "W 6 type -32765 asc 9 pix 13 first 32 last 255 flags 2\n"));
+        /* c33: the DWORD at 34h of an engine FONTINFO is GDI's private underline pair (Windows 98 SE GDI.EXE), not a raster
+         * font's dfFlags: offset 9 (the ascent; the authored font file has no 'post') and thickness 1 */
+        const char *w6 = "W 6 type -32765 asc 9 pix 13 first 32 last 255 flags 65545\n";
+        if (!strstr(f->spool, expected) || !strstr(f->spool, w6)) printf("%s\n", f->spool);
+        assert(strstr(f->spool, expected) && strstr(f->spool, w6));
         assert(fake_glyph_at(0, 10, 60, 'A', 13) && fake_glyph_at(0, 17, 60, 'B', 13));
         assert(!w16prn_close(p) && fake_objects == 0);
         for (unsigned k = 0; k < W16_PRINT_FONTS; k++) assert(!h->tt_fonts[k].used && !h->print_fonts[k].used);
@@ -1918,6 +1924,25 @@ static void glyph_args(uint8_t raw[22], uint32_t font, uint16_t ch, uint16_t que
     memcpy(raw, &metrics, 4); memcpy(raw + 4, &size, 4); memcpy(raw + 8, &bits, 4); raw[12] = (uint8_t)query; raw[13] = 0;
     raw[14] = (uint8_t)ch; raw[15] = (uint8_t)(ch >> 8); memcpy(raw + 16, &font, 4); raw[20] = 0x37; raw[21] = 2;
 }
+/* fx-pointprint c33: the stock fonts' LOGFONTs as Windows 98 SE's GDI.EXE creates them (prndrv.c stock_fonts: segment 11 of
+ * GDI.EXE, the system font files VGASYS.FON/VGAFIX.FON, the strings 200-204). */
+static void stock_unit(void)
+{
+    static const struct { unsigned index; int height, width, weight, charset, out, clip, quality, pitch; const char *face; } want[] = {
+        {10, 12, 8, 0, 255, 0, 2, 2, 0x01, "Terminal"}, {11, 12, 9, 0, 0, 0, 2, 2, 0x01, "Courier"},
+        {12, 12, 9, 0, 0, 0, 2, 2, 0x02, "MS Sans Serif"}, {13, 16, 7, 700, 0, 1, 2, 2, 0x22, "System"},
+        {14, 0, 0, 0, 0, 0, 0, 0, 0x01, "Courier New"}, {16, 15, 8, 400, 0, 1, 2, 2, 0x31, "Fixedsys"},
+        {17, -11, 0, 400, 0, 0, 0, 0, 0x00, "MS Sans Serif"}};
+    for (unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
+        struct w16prn_font f; memset(&f, 0x55, sizeof(f));
+        assert(w16prn_stock_font(want[k].index, &f));
+        assert(f.height == want[k].height && f.width == want[k].width && f.weight == want[k].weight && f.charset == want[k].charset);
+        assert(f.out_precision == want[k].out && f.clip_precision == want[k].clip && f.quality == want[k].quality && f.pitch == want[k].pitch);
+        assert(!strcmp(f.face, want[k].face) && !f.italic && !f.underline && !f.strikeout);
+    }
+    struct w16prn_font f; assert(!w16prn_stock_font(15, &f) && !w16prn_stock_font(9, &f) && !w16prn_stock_font(18, &f));
+    printf("PASS c33 stock fonts: Windows 98 SE's LOGFONTs (Terminal, Courier, MS Sans Serif, System, Courier New, Fixedsys, the GUI font)\n");
+}
 static void engine_unit(const char *ttf_path)
 {
     struct fixture *f = calloc(1, sizeof(*f)); assert(f);
@@ -1939,7 +1964,10 @@ static void engine_unit(const char *ttf_path)
     memset(mem + 0x100, 0xee, 0x100);
     realize_args(raw, 0x237, LF, XF, FONT, 1); assert(engine_call(h, task, 315, raw, 16) == 1);
     const uint8_t *fi = mem + 0x100;
-    assert(fi[0] == 3 && (fi[22] | fi[23] << 8) == 800 && fi[29] == 32 && fi[30] == 255 && !memcmp(fi + 82, "Arial", 6));
+    /* c33: dfFace is the relative offset 83h (GDI.EXE), the face then the realized face's name; GDI's private fields */
+    assert(fi[0] == 3 && (fi[22] | fi[23] << 8) == 800 && fi[29] == 32 && fi[30] == 255 && !memcmp(fi + 0x83, "Arial", 6));
+    assert(!memcmp(fi + 39, "\x83\0\0\0", 4) && !memcmp(fi + 0x89, "Arial", 6));
+    assert((fi[0x4c] | fi[0x4d] << 8) == 0x100 && (fi[0x4e] | fi[0x4f] << 8) == 800 && (fi[0x3e] | fi[0x3f] << 8) == 0);   /* no 'head' */
     assert(!memcmp(fi + 43, "\0\0\0\0\0\0\0\0", 8) && fi[210] == 0 && fi[211] == 0xee);   /* no bits; 211 bytes written */
     uint8_t cw[] = {0, 0, 0, 0, 'B', 0, 'A', 0, 0, 0, 0, 0}; uint32_t widths = LF | 0x80;
     memcpy(cw, &widths, 4); memcpy(cw + 8, &(uint32_t){FONT}, 4);
@@ -1955,6 +1983,11 @@ static void engine_unit(const char *ttf_path)
         memset(mem, 0, 0x300); memcpy(mem + 18, "Liberation Sans", 16); mem[0] = 100;  /* 100 pixels per em (the stand-in has no leading) */
         realize_args(raw, 0x237, LF, 0, 0, 0); assert(engine_call(h, task, 315, raw, 16) == 0xd3);
         realize_args(raw, 0x237, LF, XF, FONT, 0); assert(engine_call(h, task, 315, raw, 16) == 1);
+        /* c33: GDI's private fields from the font file: 34h-3Ah underline and strikeout, 3Eh the em square, 4Eh the em height */
+#define W16(o) (fi[o] | fi[(o) + 1] << 8)
+        printf("ENGINEINFO ascent %d ppem %d ul %d %d so %d %d em %d scale %d\n", (int16_t)W16(8), W16(0x4e), (int16_t)W16(0x34), W16(0x36),
+               (int16_t)W16(0x38), W16(0x3a), W16(0x3e), W16(0x4c));
+#undef W16
         static const uint8_t chars[] = {'H', 'o', 'e', 0xc4, 0xe9, '%', ' ', 0x80};
         for (unsigned k = 0; k < sizeof(chars); k++) {
             glyph_args(raw, FONT, chars[k], 2, 0, 0, M);

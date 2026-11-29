@@ -443,6 +443,7 @@ static uint32_t tt_font(struct w16prn *p, int big)
     int16_t height = f->height ? f->height : (int16_t)-(int32_t)((logy ? logy : 300u) * 10u / 72u);
     put16(lf, (uint16_t)height); put16(lf + 2, (uint16_t)f->width); put16(lf + 8, (uint16_t)f->weight);
     lf[10] = f->italic; lf[11] = f->underline; lf[12] = f->strikeout; lf[13] = f->charset; lf[17] = f->pitch;
+    lf[14] = f->out_precision; lf[15] = f->clip_precision; lf[16] = f->quality;     /* c33 */
     for (unsigned k = 0; k < 31 && f->face[k]; k++) lf[18 + k] = (uint8_t)f->face[k];
     struct w16_host *h = p->host; uint32_t size = 0, ok = 0, e;
     if ((e = w16_tt_realize(h, lf, 0, 0, big, &size)) || !size) return e ? e : W16PRN_E_UNSUPPORTED;
@@ -503,6 +504,7 @@ void w16prn_logfont16(const struct w16prn *p, uint8_t lf[50])
     w16_zero(lf, 50);
     put16(lf, (uint16_t)f->height); put16(lf + 2, (uint16_t)f->width); put16(lf + 8, (uint16_t)f->weight);
     lf[10] = f->italic; lf[11] = f->underline; lf[12] = f->strikeout; lf[13] = f->charset; lf[17] = f->pitch;
+    lf[14] = f->out_precision; lf[15] = f->clip_precision; lf[16] = f->quality;     /* c33 */
     for (unsigned k = 0; k < 31 && f->face[k]; k++) lf[18 + k] = (uint8_t)f->face[k];
 }
 static uint32_t font_ready(struct w16prn *p)
@@ -767,6 +769,46 @@ static int16_t scale(int32_t v, int32_t device, uint16_t res)
 }
 static int16_t sx(struct w16prn *p, const struct emf_state *s, int32_t v) { return scale(v, s->device_w, w16prn_gdiinfo(p, W16PRN_GI_HORZRES)); }
 static int16_t sy(struct w16prn *p, const struct emf_state *s, int32_t v) { return scale(v, s->device_h, w16prn_gdiinfo(p, W16PRN_GI_VERTRES)); }
+/* fx-pointprint c33: the stock fonts' LOGFONTs as Windows 98 SE's GDI.EXE creates them at boot for the display (96 dpi),
+ * read from the owner's media (GDI.EXE, decoded with objdump -m i8086; GetStockObject(i) answers GDI's slot 42Ch + 2i,
+ * segment 1, 025Ah-026Fh):
+ *   10 OEM_FIXED_FONT, 11 ANSI_FIXED_FONT, 12 ANSI_VAR_FONT: the three LOGFONTs of segment 11 at 26AAh, 26C5h, 26DFh
+ *      (copied at 2B91h-2BEEh): 12x8 "Terminal" OEM_CHARSET, 12x9 "Courier", 12x9 "MS Sans Serif", weight 0, clip
+ *      precision 2, quality 2, FIXED_PITCH / FIXED_PITCH / VARIABLE_PITCH; 11 and 12 take the system's default charset
+ *      (ANSI_CHARSET on the Western builds) in place of their 0;
+ *   13 SYSTEM_FONT, 16 SYSTEM_FIXED_FONT: built from the system font files' headers (segment 11, 1DB8h: dfPixHeight,
+ *      dfAvgWidth, dfWeight, dfItalic/Underline/StrikeOut, dfCharSet, out precision 1 (3 for a vector font), clip 2,
+ *      quality 2, pitch VARIABLE_PITCH when dfPitchAndFamily bit 0 is set, else FIXED_PITCH, with its family bits, and the
+ *      face). At 96 dpi the files are VGASYS.FON and VGAFIX.FON (FONTS.INF, [...]\96\System: fonts.fon, fixedfon.fon):
+ *      "System" 16x7 weight 700 pitch 21h, "Fixedsys" 15x8 weight 400 pitch 30h;
+ *   14 DEVICE_DEFAULT_FONT: the LOGFONT at 268Ch (2C17h-2C3Bh): only FIXED_PITCH and "Courier New", the default charset;
+ *   17 DEFAULT_GUI_FONT: GDI.EXE's strings 200-204 ("8", "400", "0", "0", "MS Sans Serif"; segment 11, 2DD3h-2EA9h): height
+ *      -(8 * 96 + 36) / 72 = -11, weight 400, italic 0, the default charset.
+ * Heights are in the page's units like every other coordinate (scaled to the driver's resolution by the caller). */
+static const struct { uint8_t index, charset, out, clip, quality, pitch; int16_t height, width, weight; const char *face; } stock_fonts[] = {
+    {10, 255, 0, 2, 2, 0x01, 12, 8, 0, "Terminal"}, {11, 0, 0, 2, 2, 0x01, 12, 9, 0, "Courier"},
+    {12, 0, 0, 2, 2, 0x02, 12, 9, 0, "MS Sans Serif"}, {13, 0, 1, 2, 2, 0x22, 16, 7, 700, "System"},
+    {14, 0, 0, 0, 0, 0x01, 0, 0, 0, "Courier New"}, {16, 0, 1, 2, 2, 0x31, 15, 8, 400, "Fixedsys"},
+    {17, 0, 0, 0, 0, 0x00, -11, 0, 400, "MS Sans Serif"},
+};
+int w16prn_stock_font(unsigned index, struct w16prn_font *f)
+{
+    for (unsigned k = 0; k < sizeof(stock_fonts) / sizeof(stock_fonts[0]); k++) {
+        if (stock_fonts[k].index != index) continue;
+        w16_zero(f, sizeof(*f));
+        f->height = stock_fonts[k].height; f->width = stock_fonts[k].width; f->weight = stock_fonts[k].weight;
+        f->charset = stock_fonts[k].charset; f->out_precision = stock_fonts[k].out; f->clip_precision = stock_fonts[k].clip;
+        f->quality = stock_fonts[k].quality; f->pitch = stock_fonts[k].pitch;
+        for (unsigned c = 0; c < 31 && stock_fonts[k].face[c]; c++) f->face[c] = stock_fonts[k].face[c];
+        return 1;
+    }
+    return 0;
+}
+static void stock_font_scaled(struct w16prn *p, const struct emf_state *s, unsigned index, struct w16prn_font *f)
+{
+    (void)w16prn_stock_font(index, f);
+    f->height = sy(p, s, f->height); f->width = sx(p, s, f->width);
+}
 static uint32_t select_object(struct w16prn *p, struct emf_state *s, uint32_t index)
 {
     if (index & 0x80000000u) {                     /* stock objects ([MS-EMF] StockObject) */
@@ -777,8 +819,8 @@ static uint32_t select_object(struct w16prn *p, struct emf_state *s, uint32_t in
         case 6: return w16prn_set_pen(p, 0, 1, 0xffffffu);  /* WHITE_PEN */
         case 7: return w16prn_set_pen(p, 0, 1, 0);          /* BLACK_PEN */
         case 8: return w16prn_set_pen(p, 5, 1, 0);          /* NULL_PEN (PS_NULL) */
-        case 10: case 11: case 12: case 13: case 14: case 16: case 17: {
-            struct w16prn_font f = {0}; f.weight = 400; f.pitch = (index & 0xff) == 10 || (index & 0xff) == 11 ? 1 : 0;
+        case 10: case 11: case 12: case 13: case 14: case 16: case 17: {   /* c33: Windows 98's stock LOGFONTs (above) */
+            struct w16prn_font f; stock_font_scaled(p, s, index & 0x7fffffffu, &f);
             return w16prn_set_font(p, &f);
         }
         default: return W16PRN_E_FORMAT;
@@ -841,7 +883,7 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
      * white background, black text, BLACK_PEN, WHITE_BRUSH, the system font (Windows 3.1 SDK, CreateDC/GetStockObject). */
     p->back_mode = 2; p->back_color = 0xffffffu; p->text_color = 0; p->align = 0;
     (void)w16prn_set_pen(p, 0, 1, 0); (void)w16prn_set_brush(p, 0, 0xffffffu);
-    { struct w16prn_font system = {0}; system.weight = 700; system.pitch = 2; (void)w16prn_set_font(p, &system); }
+    { struct w16prn_font system; stock_font_scaled(p, s, 13, &system); (void)w16prn_set_font(p, &system); }   /* c33: SYSTEM_FONT */
     int ended = 0;
     while (!e && at < bytes) {
         if (p->cancel && *p->cancel) return W16PRN_E_CANCELLED;
@@ -884,6 +926,7 @@ static uint32_t play_page(struct w16prn *p, const uint8_t *page, uint32_t bytes)
             o->font.height = sy(p, s, height); o->font.width = sx(p, s, (int32_t)get32(lf + 4));
             o->font.weight = (int16_t)get32(lf + 16); o->font.italic = lf[20]; o->font.underline = lf[21];
             o->font.strikeout = lf[22]; o->font.charset = lf[23]; o->font.pitch = lf[27];
+            o->font.out_precision = lf[24]; o->font.clip_precision = lf[25]; o->font.quality = lf[26];   /* c33 */
             for (unsigned k = 0; k < 31; k++) { uint16_t c = (uint16_t)(lf[28 + 2 * k] | lf[29 + 2 * k] << 8); if (!c) break; o->font.face[k] = (char)(c < 256 ? c : '?'); }
             break;
         }

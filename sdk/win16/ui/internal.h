@@ -293,6 +293,7 @@ int w16ui_version_query(const uint8_t *,uint32_t,const char *,uint32_t *,uint16_
 int w16ui_version_ansi(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_ne_resource(const uint8_t *,uint32_t,unsigned,unsigned,const uint8_t **,uint32_t *);
 int w16ui_dialog_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
+int w16ui_module_image32(struct w16ui *,uint16_t module,uint32_t name,unsigned type,uintptr_t *native);   /* c33: images.c */
 int w16ui_menu_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_template_handle(struct w16ui *,struct w16ui_scope *,uint16_t,uint32_t,int,uintptr_t *);
 int w16ui_get_message(struct w16ui *, uint32_t, uint16_t, uint16_t, uint16_t, unsigned, int, void (*)(void *), int *);

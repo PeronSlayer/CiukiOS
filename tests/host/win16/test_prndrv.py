@@ -298,7 +298,8 @@ class PrinterDriverHost(unittest.TestCase):
                        'PASS c32 DIBENG CreateDIBPDevice', 'PASS c32 DIBENG ColorInfo', 'PASS c32 DIBENG cosmetic lines',
                        'PASS c32 DIBENG brushes', 'PASS c32 DIBENG StretchBlt', 'PASS c32 DIBENG DibToDevice',
                        'PASS c32 DIBENG Pixel and ScanLR', 'PASS c32 DIBENG ExtTextOut', 'PASS c32 DIBENG BitmapBits',
-                       "PASS c32 the user's own DIBENG.DLL", 'PASS c32 engine font', 'PASS c32 FD_QUERY_OUTLINE'):
+                       "PASS c32 the user's own DIBENG.DLL", 'PASS c32 engine font', 'PASS c32 FD_QUERY_OUTLINE',
+                       'PASS c33 stock fonts'):
             self.assertIn(marker, text)
         # c32: every outline the engine gave equals the independent reading of the same file at 100 pixels per em
         oracle = TrueTypeOracle(LIBERATION_SANS.read_bytes())
@@ -308,6 +309,22 @@ class PrinterDriverHost(unittest.TestCase):
             self.assertEqual(line, oracle.native(int(line.split()[1]), 100))
         self.assertIn('Q', lines[1])                                    # 'o': quadratic splines
         self.assertEqual(lines[6], 'OUTLINE 32 0')                      # the space: no contour
+        # c33: GDI's private engine FONTINFO fields (Windows 98 SE GDI.EXE segment 5, 0476h-0774h) from the same file: 3Eh the
+        # em square ('head' unitsPerEm), 34h/36h the underline (cell top to post.underlinePosition, post.underlineThickness),
+        # 38h/3Ah the strikeout (OS/2 yStrikeoutPosition, yStrikeoutSize), each MulDiv(v, ppem, em) rounded half away from 0
+        info = re.search(r'ENGINEINFO ascent (-?\d+) ppem (\d+) ul (-?\d+) (\d+) so (-?\d+) (\d+) em (\d+) scale (\d+)', text)
+        self.assertIsNotNone(info)
+        ascent, ppem, ul_off, ul_size, so_off, so_size, em, scale = map(int, info.groups())
+        post, os2 = oracle.table('post'), oracle.table('OS/2')
+
+        def mul_div(a, b, c):
+            q = (abs(a) * abs(b) * 2 + abs(c)) // (2 * abs(c))
+            return -q if (a < 0) ^ (b < 0) ^ (c < 0) else q
+        self.assertEqual((em, scale, ppem), (oracle.upem, 0x100, 100))
+        self.assertEqual(ul_off, ascent - mul_div(struct.unpack_from('>h', post, 8)[0], ppem, em))
+        self.assertEqual(ul_size, max(1, mul_div(struct.unpack_from('>h', post, 10)[0], ppem, em)))
+        self.assertEqual(so_size, max(1, mul_div(struct.unpack_from('>h', os2, 26)[0], ppem, em)))
+        self.assertEqual(so_off, ascent - mul_div(struct.unpack_from('>h', os2, 28)[0], ppem, em))
         owner = os.environ.get('CIUKI_W16_PRINTER_DRIVER')
         if owner:
             # An original Windows 9x printer driver the owner supplies (ignored input, never committed): path and device
@@ -344,11 +361,11 @@ class PrinterDriverHost(unittest.TestCase):
             missing = [f for f in ORIGINAL_FILES if not (media / f).is_file()]
             self.assertEqual(missing, [])
             cases = (
-                # c32: page 2's stock font has neither face nor height; Windows 98's GDI.EXE refuses that LOGFONT in the engine
-                # (EngineRealizeFontExt), so PSCRIPT prints "Woof" with its Courier device font and corrects the advance
-                # (ashow), where c31's engine realized it
+                # c33: page 2 selects the stock OEM_FIXED_FONT, now Windows 98's LOGFONT (12x8 "Terminal", OEM_CHARSET; c32 sent
+                # a LOGFONT without face or height, which GDI.EXE refuses in the engine, and PSCRIPT used its Courier): GDI's
+                # engine realizes it (Windows 98's mapper always picks a TrueType font) and PSCRIPT downloads it as a Type 3 font
                 ('pscript.drv', 'Apple LaserWriter Plus', {}, (b'%!PS-Adobe-3.0', b'%%Creator: PSCRIPT.DRV', b'(Hello, Ciuki)S',
-                 b'(Woof)A', b'%%IncludeFont: Courier', b' ellp ', b'%%Pages: 2', b'%%EOF')),
+                 b'(Woof)S', b'%%IncludeFont: Courier', b'%%DocumentSuppliedFonts: Terminal', b' ellp ', b'%%Pages: 2', b'%%EOF')),
                 ('pscript.drv', 'HP LaserJet 4/4M PostScript', {}, (b'\x1b%-12345X@PJL JOB', b'%!PS-Adobe-3.0', b'%%Pages: 2')),
                 ('pscript.drv', 'Apple LaserWriter Plus', {'CIUKI_W16_A4': '1'}, (b'%%BeginFeature: *PageSize A4',)),
                 ('pscript.drv', 'Apple LaserWriter Plus', {'CIUKI_W16_FACE': 'Liberation Sans'},
@@ -362,6 +379,13 @@ class PrinterDriverHost(unittest.TestCase):
                 ('epson24.drv', 'Epson LQ-850', {}, (b'\x1b@',)),
                 ('proprint.drv', 'IBM Proprinter', {}, (b'\x1b6',)),
                 ('canon330.drv', 'Canon Bubble-Jet BJ-10e', {}, (b'\x1b[T',)),
+                # c33: a 400-pixel TrueType heading: PSCRIPT downloads the face as a Type 1 font whose em scale is the engine
+                # FONTINFO's em square (GDI.EXE writes it at 3Eh; PSCRIPT segment 6 copies it, segment 11 prints it): 2048 for
+                # Liberation Sans, so the FontMatrix divides by 2048 and PSCRIPT's C runtime no longer stops on a division by 0
+                ('pscript.drv', 'Apple LaserWriter Plus', {'CIUKI_W16_FACE': 'Liberation Sans', 'CIUKI_W16_HEIGHT': '400',
+                 'CIUKI_W16_TTF': str(LIBERATION_SANS)},
+                 (b'Pscript_Win_Type1_Hdr', b'\n32 255 2048 0 /MSTT31c000 Type1Hdr\r\n', b'%%DocumentSuppliedFonts: Liberation Sans',
+                  b'(Hello, Ciuki)A')),
             )
             for n, (driver, device, extra, markers) in enumerate(cases):
                 with self.subTest(driver=driver, device=device, **extra):
@@ -381,9 +405,15 @@ class PrinterDriverHost(unittest.TestCase):
                     self.assertRegex(text, r'ORIGINAL ExtDeviceMode 0 size \d+ answer 1 device "' + re.escape(device) +
                                      r'" spec 0x400 dmSize 148')
                     self.assertNotIn('runtime error', text)
+                    self.assertNotIn('PostQuitMessage', text)               # c33: a driver's C runtime stopping on an error
                     data = spool.read_bytes()[:1 << 20]
                     for marker in markers:
                         self.assertIn(marker, data, (driver, device, marker))
+                    if 'CIUKI_W16_HEIGHT' in extra:
+                        # c33: the text's advance correction is a few device units (c32, with an em scale of 0: -5319.333)
+                        correction = re.search(rb'\n(-?\d+\.\d+) 0 \(Hello, Ciuki\)A', data)
+                        self.assertIsNotNone(correction)
+                        self.assertLess(abs(float(correction.group(1))), 100.0)
                     if driver == 'pscript.drv':
                         self.assertIn('PRINTERDATA set #DEFAULT_DEVMODE -> 0', text)
                         self.assertIn('ORIGINAL GETTECHNOLOGY 0 "PostScript" postscript 1', text)

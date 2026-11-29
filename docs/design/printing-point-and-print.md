@@ -2901,3 +2901,119 @@ window station, which the `--original` fixture does not have: the Printers "Setu
 - `tests/host/print_connections_test.c` and `test_print_w16render.py`: PrinterDriverData per printer and per user, the host's
   `/PRINTERDATA` round trip, a first default DEVMODE kept only where none is, a damaged record not used.
 - `tests/host/win16/ui_production_test.c` (`test_ui`): USER.95/609/827 on the production USER32 model.
+
+## Round c33 (2026-11-29): the em square of the engine font, Windows 98's stock LOGFONTs, MessageBoxIndirect completed
+
+Lead decisions of c33: (1) PSCRIPT at large sizes: continue reading the media's GDI.EXE for the engine-font header fields PSCRIPT
+uses for its em scale (cite offsets); the lead adds the QEMU run on the real gdi32; (2) stock fonts get their real Windows
+LOGFONTs; (3) MessageBoxIndirect complete (resource-ID text, custom icons) as Windows does. Sources: the owner's Windows 98 SE media
+(Italian build; `build/win98se/cabs` of the main checkout, read only; GDI.EXE, PSCRIPT.DRV, VGASYS.FON, VGAFIX.FON extracted to
+this worktree's ignored `build/pp33orig` and deleted at the end of the round), decoded with `objdump -b binary -m i8086` and a
+scratchpad NE relocation walker (deleted); Wine 10.0 `dlls/user32/msgbox.c`, `dlls/user.exe16/window.c` and
+`include/wine/winuser16.h` (https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/..., read only: msgbox.c is already
+LGPL-2.1-or-later in CiukiOS; nothing copied verbatim); Microsoft's MessageBoxIndirect and MSGBOXPARAMS documentation; the TrueType
+reference ('head', 'post', 'OS/2').
+
+### 1. Where PSCRIPT's em scale comes from (decision 1)
+
+- **PSCRIPT.DRV**: the Type 1 header is `wsprintf("%d %d %ld %d /%s Type1Hdr", ...)`, the format at offset 1DF9h of its data
+  segment (segment 36), pushed in segment 11 at 38A1h-38C1h. The arguments are the first and last character, the `%ld` from the
+  word at +4 of PSCRIPT's download record, a constant 0 and the font name at record +6Bh. The record is PSCRIPT's own block after
+  the realized font (its dfBitsOffset); PSCRIPT fills it in segment 6, function 1410h: after EngineRealizeFontExt it copies the
+  engine FONTINFO (segment 4 call at 15A9h), sets dfBitsOffset to the engine's size (15CAh) and stores **FONTINFO word 3Eh at
+  record +4** (15EEh-15F5h). The `Type1Hdr` procedure then makes the FontMatrix `[1 em div 0 0 1 em div 0 0]`, so an em of 0 is
+  PSCRIPT's division by zero (c32's floating-point exit and its `-5319.333` advance correction).
+- **GDI.EXE, what 3Eh is**: GDI.315's realization body (segment 5: the mapper at 0909h, the writer at 0476h, the header part at
+  02F4h) zeroes 0ABh bytes and fills them; at 06F1h it stores at 3Eh the word at offset 24h of the 9Ah-byte font record it reads
+  through its 32-bit thunk (segment 43, thunk 7Ch). GDI.308 GetOutlineTextMetrics (segment 13, 08D6h) reads the same record and
+  scales each font-unit metric as `MulDiv(value, FONTINFO[4Eh], FONTINFO[3Eh])` (09B1h-09BFh, the scaler at 0ADAh); 4Eh is the em
+  height in pixels (070Eh), so **3Eh is the em square in font design units**, the TrueType `head.unitsPerEm` (otmEMSquare).
+- **The other private fields** GDI.EXE writes (0476h-0774h), all now in CiukiOS's engine FONTINFO (`sdk/win16/host/ttengine.c`
+  `engine_private`): 34h the underline's offset from the cell top (dfAscent − the scaled position), 36h its thickness (at least 1),
+  38h/3Ah the strikeout's offset and thickness (the record's two pairs follow `post.underlinePosition/underlineThickness` and
+  `OS/2.yStrikeoutSize/yStrikeoutPosition`, by their order and GDI's fallbacks), 3Eh the em square, 48h/4Ah lfEscapement and
+  lfOrientation mod 3600, 4Ch the horizontal scale 100h (GDI.315 answers bit 1 when it is not 100h), 4Eh the em height. dfPoints
+  is truncated, `48h * em / dpLogPixelsY` (030Eh-0319h). dfFace is the relative offset 83h (0650h-0656h; GDI.315 adds it to the
+  block's address at 0D95h), followed after its NUL by the realized font's face name (0DA4h-0DB9h), at most 28h bytes each: the
+  copy a driver makes stays valid. 3Ch (GDI's font-file index), 40h-47h (two values of GDI's DC), 50h-5Bh and the flags at 5Ch/75h
+  are GDI-private and stay 0. The units are read from the font file through gdi32 GetFontData, as the outline query does; a font
+  without TrueType tables has em square 0 and the minimum underline/strikeout values.
+- **Result** (ignored-input qualification, original PSCRIPT.DRV, Liberation Sans at 400 pixels): `32 255 2048 0 /MSTT31c000
+  Type1Hdr`, no C-runtime exit, advance correction `-2.597 0 (Hello, Ciuki)A`; at 1000 pixels the same em and `-6.493`. The
+  correction is small but not 0 because the fixture's stand-in rasterizer reports fixed 6-7 pixel advances: the size and the
+  advances on CiukiOS's real gdi32 are the lead's QEMU item.
+- **Not adopted (decision needed)**: GDI.EXE also sets dfType bit 20h on every engine font (02F4h writes 20h before GDI.315 ORs 3)
+  and overwrites the dfFirstChar/dfLastChar word with the font's glyph count (07EDh). PSCRIPT treats a 20h font as a glyph-index
+  font: it downloads 256-glyph blocks named by glyph index (segment 11 at 3807h: first 0, last `(count - 1) & FFh` within the
+  block), takes widths through GDI.299 (segment 6 at 03BBh, instead of GDI.303), and GDI.317 translates a character code to a
+  glyph index through GDI's charset table unless FONTINFO byte 33h bit 2 says the caller already passes glyph indices (GDI.EXE
+  segment 13, 0054h-009Dh; bit 2 comes from a DC flag that GDI.315's trailing flags word clears, PSCRIPT passing 1 when its font
+  lacks 20h). CiukiOS keeps the character-code engine font (no 20h), which PSCRIPT also supports (its Windows 3.1 path); the
+  glyph-index model would need GDI.299, glyph-index outline/bitmap queries and the charset table. Recorded as a decision for the
+  lead.
+
+### 2. The stock fonts' LOGFONTs (decision 2)
+
+Windows 98 SE's GDI.EXE creates the stock fonts at boot; GetStockObject(i) answers GDI's slot 42Ch + 2i (segment 1,
+025Ah-026Fh). From segment 11 (2B91h-2C8Eh, 2DD3h-2EA9h) and the system font files (`w16prn_stock_font`, `sdk/win16/host/prndrv.c`):
+
+| Index | Object | LOGFONT (height, width, weight, charset, out/clip precision, quality, pitch and family, face) | Source |
+| --- | --- | --- | --- |
+| 10 | OEM_FIXED_FONT | 12, 8, 0, OEM_CHARSET, 0/2, 2, FIXED_PITCH, "Terminal" | segment 11 LOGFONT at 26AAh |
+| 11 | ANSI_FIXED_FONT | 12, 9, 0, default charset, 0/2, 2, FIXED_PITCH, "Courier" | 26C5h (charset from GDI's default, 2BB1h) |
+| 12 | ANSI_VAR_FONT | 12, 9, 0, default charset, 0/2, 2, VARIABLE_PITCH, "MS Sans Serif" | 26DFh |
+| 13 | SYSTEM_FONT | 16, 7, 700, ANSI, 1/2, 2, VARIABLE_PITCH \| FF_SWISS, "System" | 1DB8h from VGASYS.FON's header |
+| 14 | DEVICE_DEFAULT_FONT | 0, 0, 0, default charset, 0/0, 0, FIXED_PITCH, "Courier New" | LOGFONT at 268Ch (2C17h-2C3Bh) |
+| 16 | SYSTEM_FIXED_FONT | 15, 8, 400, ANSI, 1/2, 2, FIXED_PITCH \| FF_MODERN, "Fixedsys" | 1DB8h from VGAFIX.FON's header |
+| 17 | DEFAULT_GUI_FONT | −11, 0, 400, default charset, 0/0, 0, 0, "MS Sans Serif" | strings 200-204 ("8", "400", "0", "0", "MS Sans Serif"), height −(8·96+36)/72 |
+
+The system font files are those FONTS.INF installs for 96 dpi (`HKLM,%KEY_FontSize%\96\System,vgasys.fon,,fonts.fon` and
+`vgafix.fon,,fixedfon.fon`, lines 793-794); 1DB8h builds the LOGFONT from the file's dfPixHeight, dfAvgWidth, dfWeight, dfItalic,
+dfUnderline, dfStrikeOut, dfCharSet, out precision 1 (3 for a vector font), clip 2, quality 2, and VARIABLE_PITCH when
+dfPitchAndFamily bit 0 is set (else FIXED_PITCH) with the family bits. The default charset is ANSI_CHARSET on the Western builds.
+The EMF playback selects these LOGFONTs for stock-object records and for each page's default font (SYSTEM_FONT), heights and
+widths scaled to the driver's resolution like every other coordinate of the page; `struct w16prn_font` gains the out/clip
+precision and quality (also taken from EMR_EXTCREATEFONTINDIRECTW). Effect on the qualification: page 2's OEM_FIXED_FONT reaches
+the authored driver as `12 Terminal`, and the original PSCRIPT.DRV realizes it through GDI's engine and downloads it as a Type 3
+font (`%%DocumentSuppliedFonts: Terminal`, `(Woof)S`), where c32's empty LOGFONT was refused and printed with device Courier.
+Windows 98's mapper always picks a TrueType font for an engine request (the mapper loop of 0909h has no refusal besides "no
+TrueType font at all"), so a Terminal request realized through the engine is Windows 98 behaviour; the face string GDI.EXE writes
+first is the requested name only when it names the realized font (0D91h), which the CiukiOS engine approximates with the
+requested face followed by gdi32's GetTextFace (CiukiOS maps faces through aliases, e.g. Arial to Liberation Sans).
+Not changed (decision needed): CiukiOS's gdi32 stock table (`sdk/win32/gdi32/font.c` `stock_specs`) differs from Windows 98 for
+ANSI_FIXED_FONT and ANSI_VAR_FONT (height 13 with width 0 instead of 12x9), DEVICE_DEFAULT_FONT (System instead of Courier New) and
+the width/precision fields; aligning it changes every Win32 program's stock fonts and pinned frames.
+
+### 3. MessageBoxIndirect completed (decision 3)
+
+- **USER32** (`sdk/win32/user32/msgbox.c`, MessageBoxIndirectA/W moved there from `wide.c`): lpszText/lpszCaption may be
+  MAKEINTRESOURCE ids of hInstance's string table (LoadStringA/W; as Wine's MSGBOX_OnInit, a caption id that does not load gives the
+  default caption "Error", a text id the empty text); MB_USERICON (80h) shows LoadIcon(hInstance, lpszIcon) in the box's icon place
+  (STM_SETICON at WM_INITDIALOG; one that does not load leaves no icon, as Windows lays the box out); dwContextHelpId becomes the
+  box's context help id and the dwContextId of its help events; lpfnMsgBoxCallback receives the HELPINFO of the Help button (and of
+  F1 in an MB_HELP box) instead of the owner's WM_HELP; dwLanguageId selects the buttons' language as before. Strings from a string
+  table are taken up to 1023 characters.
+- **Win16 USER.827** (`sdk/win16/ui/special.c`): string-table ids from the Win16 module hInstance (LoadString16 into 256-byte
+  buffers, as Wine 10.0's MessageBoxIndirect16); MB_USERICON from the Win16 module (LoadIcon16: `w16ui_module_image32`, the
+  group/image path of `images.c`, now shared), which Wine 10.0 drops ("user icon not supported"). USER32 loads a user icon only
+  from a Win32 module, so the adapter asks USER32's box with IDI_APPLICATION in that place and a WH_CBT hook of the calling thread,
+  installed for the call (newest hooks run first), puts the module's icon in the place when the box takes the focus
+  (HCBT_SETFOCUS/HCBT_ACTIVATE, STM_SETICON); the native icon is destroyed after the box. A module without that icon: no icon. The
+  help id and the language reach USER32. **Not done**: a Win16 lpfnMsgBoxCallback (a 16-bit procedure taking a HELPINFO16) is
+  not called; the owner receives WM_HELP, as for a NULL callback (Wine 10.0 passes the 16-bit pointer to USER32 unconverted).
+
+### 4. Tests
+
+- `tests/host/win16/test_prndrv.py`: `ENGINEINFO` (34h-3Ah, 3Eh, 4Ch, 4Eh of Liberation Sans at 100 pixels per em) checked against
+  an independent Python reading of 'head', 'post' and 'OS/2' with Windows MulDiv rounding; the authored engine font's dfFace 83h
+  and the face pair, scale 100h, em height; `PASS c33 stock fonts` (each LOGFONT of the table, index 9/15/18 refused); the authored
+  driver's page 2 now `T 5 7 12 Terminal 0 "Woof"`; the c30 engine report's DWORD at 34h is GDI's underline pair (65545).
+  Ignored input (owner's media): a 400-pixel Liberation Sans case asserting `\n32 255 2048 0 /MSTT31c000 Type1Hdr\r\n`, the Type 1
+  header, the supplied font and an advance correction below 100 device units; no `PostQuitMessage` in any original-driver log;
+  case 0 now expects `(Woof)S` and `%%DocumentSuppliedFonts: Terminal`.
+- `tests/host/win32/user32/msgboxindirect_test.inc` (in `test_user32`, the production USER32 model; the box runs modally and a
+  CBT hook presses Enter as fx-instfocus does): string-table text and caption, missing ids, MB_USERICON by id and by name, a
+  missing icon, the Help button's HELPINFO to the callback or the owner with the context id, the W form, a wrong cbSize.
+- `tests/host/win16/ui_production_test.c` (`test_ui`): USER.827 with strings, string-table ids of a Win16 module (a fake NE
+  resource manager), the help id and language, MB_USERICON running the production box (the module's icon replaces the placeholder
+  under the adapter's hook), a module without the icon, a short cbSize.

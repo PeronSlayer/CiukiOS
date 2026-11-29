@@ -55,6 +55,7 @@ static void p32(uint8_t *p, uint32_t v) { p16(p, v); p16(p + 2, v >> 16); }
 #define TT_ENTRY 6u
 #define TT_GLYPH_MAX 0x40000u               /* one glyph's GGO_BITMAP image (c32: 256 KiB, a 2048-pixel cell at 1024 wide) */
 #define TT_ENGINE_INFO 0xd3u                /* c32: the FONTINFO of an engine font, as Windows 98 SE GDI.EXE answers (below) */
+#define TT_TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define TT_FONT_MAX 0x100000u               /* as GDI's raster fonts (prndrv.c gdi_font) */
 #define tt_glyphmetrics w16_tt_glyphmetrics
 #define tt_mat2 w16_tt_mat2
@@ -124,11 +125,13 @@ static uint32_t device_dpi(struct w16_host *h, uint32_t *dpi_x)
     if (dpi_x) *dpi_x = 0;
     return 0;
 }
-static void header_resolution(struct w16_host *h, const struct tt_native *n, uint8_t *head)
+/* c33: an engine font's dfPoints is truncated, 48h * em / dpLogPixelsY, as GDI.EXE's header writer (segment 5, 030Eh-0319h)
+ * computes it; GDI's raster realization (c30) keeps the rounded value. */
+static void header_resolution(struct w16_host *h, const struct tt_native *n, uint8_t *head, int truncate)
 {
     uint32_t dpi_x = 0, dpi_y = device_dpi(h, &dpi_x);
     uint32_t em = n->tm.height > n->tm.internal_leading ? (uint32_t)(n->tm.height - n->tm.internal_leading) : 0;
-    p16(head + 2, dpi_y ? (em * 72u + dpi_y / 2u) / dpi_y : 0); p16(head + 4, dpi_y); p16(head + 6, dpi_x);
+    p16(head + 2, dpi_y ? (em * 72u + (truncate ? 0u : dpi_y / 2u)) / dpi_y : 0); p16(head + 4, dpi_y); p16(head + 6, dpi_x);
 }
 /* The FONTINFO of a native font: size only (out NULL) or written into the block at `far` (its first tile holds the header
  * and the table; each glyph lies within one tile, the tiles __AHINCR 8 selectors apart). */
@@ -194,7 +197,7 @@ static uint32_t layout(struct w16_host *h, const struct tt_api *a, const struct 
     /* FONTINFO (DDK; brute.c has the offsets). dfType 0: a raster font, its high byte the driver's. */
     w16_zero(head, head_bytes);
     struct w16_logfont g; w16_copy(&g, lf16, sizeof(g));
-    header_resolution(h, n, head);
+    header_resolution(h, n, head, 0);
     p16(head + 8, ascent); p16(head + 10, (uint32_t)n->tm.internal_leading); p16(head + 12, (uint32_t)n->tm.external_leading);
     head[14] = n->tm.italic ? 1 : 0; head[15] = g.underline ? 1 : 0; head[16] = g.strikeout ? 1 : 0;
     p16(head + 17, (uint32_t)n->tm.weight); head[19] = n->tm.charset;
@@ -236,6 +239,62 @@ uint32_t w16_tt_realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform,
  * functions draw it through the engine. (Windows 98 SE's PSCRIPT.DRV allocates the size from AX alone: the bitmap-carrying
  * FONTINFO of c30 overflowed its block at 400 pixels.) Here the header is the Windows 3.x one (82 bytes) and the face name
  * follows it; the widths stay in the engine's slot. */
+/* fx-pointprint c33: GDI's private part of the engine FONTINFO (Windows 98 SE GDI.EXE segment 5: the realization body at 0476h
+ * and its header writer at 02F4h; decoded with objdump -m i8086 and an NE relocation walker). After the zeroed 0ABh-byte
+ * block GDI writes, past the Windows 3.x header fields:
+ *   34h  the underline's offset from the cell top: dfAscent - MulDiv(underline position, ppem, em square) (0721h-0774h)
+ *   36h  the underline thickness, MulDiv(.., ppem, em square), at least 1
+ *   38h  the strikeout's offset from the cell top: dfAscent - MulDiv(strikeout position, ..)
+ *   3Ah  the strikeout thickness, at least 1
+ *   3Ch  GDI's index of the font file (GDI-private: GDI.315 reads it to append the face names)
+ *   3Eh  the em square in font design units (06F1h; the word GDI reads from its font record)
+ *   48h  lfEscapement mod 3600, 4Ah lfOrientation mod 3600 (0702h, 0706h)
+ *   4Ch  the horizontal scale, 100h for an unscaled width (070Ah; GDI.315 answers bit 1 when it is not 100h)
+ *   4Eh  the em height in pixels (070Eh)
+ * The em square is what GDI.308 GetOutlineTextMetrics divides by: it scales every font-unit metric of its record as
+ * MulDiv(v, FONTINFO[4Eh], FONTINFO[3Eh]) (GDI.EXE segment 13, 09B1h-09BFh and 0ADAh), so 3Eh is the font's unitsPerEm
+ * ('head', TrueType reference). Windows 98 SE's PSCRIPT.DRV copies FONTINFO[3Eh] into its download record (segment 6,
+ * 15EEh-15F5h) and prints it as the em scale of its Type 1 header ("%d %d %ld %d /%s Type1Hdr", segment 11, 38A1h-38C1h).
+ * The record's underline pair is post.underlinePosition/underlineThickness and its strikeout pair OS/2.yStrikeoutSize/
+ * yStrikeoutPosition (the order of the record's words and GDI's fallbacks: position twice the thickness below the baseline).
+ * dfFace is an offset from the FONTINFO's start, 83h, as GDI writes it (0650h-0656h, and GDI.315 at 0D95h adds it to the
+ * block's address), so the block stays valid where the driver copies it; the face is followed by the font's own face name
+ * (GDI.315, 0DA4h-0DB9h), each at most 28h bytes, the end of the 0D3h bytes. */
+#define TT_ENGINE_FACE 0x83u
+static int32_t mul_div(int32_t a, int32_t b, int32_t c)         /* Windows MulDiv: rounded half away from zero */
+{
+    if (!c) return -1;
+    int negative = (a < 0) != (b < 0); if (c < 0) { negative = !negative; c = -c; }
+    uint32_t ua = (uint32_t)(a < 0 ? -a : a), ub = (uint32_t)(b < 0 ? -b : b), uc = (uint32_t)c;
+    uint32_t q = ua / uc * ub, r = ua % uc * ub;                         /* a*b/c without 64-bit division */
+    q += r / uc; r %= uc;
+    if (r * 2u >= uc) q++;
+    return negative ? -(int32_t)q : (int32_t)q;
+}
+static void engine_private(struct w16_host *h, const struct tt_native *n, const uint8_t *lf16, uint8_t *head)
+{
+    tt_font_data data = h->ops.resolve ? (tt_font_data)h->ops.resolve(h->cookie, "gdi32.dll", "GetFontData") : 0;
+    uint8_t t[54], post[12], os2[30];
+    int32_t ppem = n->tm.height - n->tm.internal_leading, ascent = n->tm.ascent, upem = 0;
+    if (data && data(n->dc, TT_TAG('h', 'e', 'a', 'd'), 0, t, 54) == 54) upem = (int32_t)(t[18] << 8 | t[19]);
+    if (upem < 16 || upem > 16384) upem = 0;                        /* no TrueType 'head': no em square */
+    int32_t ul_pos = 0, ul_size = 0, so_pos = 0, so_size = 0;
+    if (upem && ppem > 0) {
+        if (data(n->dc, TT_TAG('p', 'o', 's', 't'), 0, post, 12) == 12) {
+            ul_pos = mul_div((int16_t)(post[8] << 8 | post[9]), ppem, upem); ul_size = mul_div((int16_t)(post[10] << 8 | post[11]), ppem, upem);
+        }
+        if (data(n->dc, TT_TAG('O', 'S', '/', '2'), 0, os2, 30) == 30) {
+            so_size = mul_div((int16_t)(os2[26] << 8 | os2[27]), ppem, upem); so_pos = mul_div((int16_t)(os2[28] << 8 | os2[29]), ppem, upem);
+        }
+    }
+    p16(head + 0x34, (uint32_t)(ascent - ul_pos)); p16(head + 0x36, (uint32_t)(ul_size ? ul_size : 1));
+    p16(head + 0x38, (uint32_t)(ascent - so_pos)); p16(head + 0x3a, (uint32_t)(so_size ? so_size : 1));
+    p16(head + 0x3e, (uint32_t)upem);
+    struct w16_logfont g; w16_copy(&g, lf16, sizeof(g));
+    int32_t e = g.escapement % 3600, o = g.orientation % 3600;
+    p16(head + 0x48, (uint32_t)(e < 0 ? e + 3600 : e)); p16(head + 0x4a, (uint32_t)(o < 0 ? o + 3600 : o));
+    p16(head + 0x4c, 0x100u); p16(head + 0x4e, (uint32_t)(ppem > 0 ? ppem : 0));
+}
 static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const struct tt_native *n, const uint8_t *lf16, uint32_t far,
                             uint16_t widths[TT_COUNT])
 {
@@ -256,7 +315,7 @@ static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const st
     w16_zero(head, TT_ENGINE_INFO);
     struct w16_logfont g; w16_copy(&g, lf16, sizeof(g));
     head[0] = 3;                                                          /* dfType |= 3: an engine font */
-    header_resolution(h, n, head);
+    header_resolution(h, n, head, 1);
     p16(head + 8, ascent); p16(head + 10, (uint32_t)n->tm.internal_leading); p16(head + 12, (uint32_t)n->tm.external_leading);
     head[14] = n->tm.italic ? 1 : 0; head[15] = g.underline ? 1 : 0; head[16] = g.strikeout ? 1 : 0;
     p16(head + 17, (uint32_t)n->tm.weight); head[19] = n->tm.charset;
@@ -264,9 +323,18 @@ static uint32_t engine_font(struct w16_host *h, const struct tt_api *a, const st
     head[24] = (uint8_t)((n->tm.pitch & 0xf0u) | (fixed ? 0u : 1u));
     p16(head + 25, sum / TT_COUNT); p16(head + 27, widest);
     head[29] = (uint8_t)TT_FIRST; head[30] = (uint8_t)TT_LAST; head[31] = (uint8_t)('?' - TT_FIRST); head[32] = ' ' - TT_FIRST;
-    p32(head + 39, far + TT_HEAD);                                        /* dfFace; dfDevice, dfBitsPointer, dfBitsOffset 0 */
-    p32(head + 52, fixed ? 1u : 2u);                                      /* DFF_FIXED, DFF_PROPORTIONAL */
-    w16_copy(head + TT_HEAD, face, name_bytes); head[TT_HEAD + name_bytes] = 0;
+    /* c33: dfFace relative (83h), the face then the realized font's own face name; dfDevice, dfBitsPointer, dfBitsOffset 0;
+     * from 34h on GDI's private fields (engine_private), not the Windows 3.x dfFlags/dfAspace... of a raster FONTINFO */
+    p32(head + 39, TT_ENGINE_FACE);
+    (void)far; (void)fixed;
+    w16_copy(head + TT_ENGINE_FACE, face, name_bytes); head[TT_ENGINE_FACE + name_bytes] = 0;
+    char real[40]; unsigned real_bytes = 0;
+    typedef int (W32API *tt_face)(uint32_t, int, char *);
+    tt_face text_face = h->ops.resolve ? (tt_face)h->ops.resolve(h->cookie, "gdi32.dll", "GetTextFaceA") : 0;
+    if (text_face && text_face(n->dc, (int)sizeof(real), real) > 0) { real[sizeof(real) - 1] = 0; while (real_bytes < 39 && real[real_bytes]) real_bytes++; }
+    if (!real_bytes) { w16_copy(real, face, name_bytes); real_bytes = name_bytes; }
+    w16_copy(head + TT_ENGINE_FACE + name_bytes + 1, real, real_bytes); head[TT_ENGINE_FACE + name_bytes + 1 + real_bytes] = 0;
+    engine_private(h, n, lf16, head);
     return 0;
 }
 static uint32_t realize(struct w16_host *h, const uint8_t *lf16, uint32_t xform, uint32_t font, int big, int engine, uint32_t *answer)
@@ -404,7 +472,6 @@ static uint32_t enumerate(struct w16_host *h, unsigned task, uint32_t name, uint
  * at U+F000 + the code for a symbol font; 'head' unitsPerEm and indexToLocFormat; 'loca'; 'glyf' simple and composite
  * glyphs), unhinted, scaled to the realized size (pixels per em: the cell height less the internal leading). The ANSI code
  * is Windows-1252, as gdi32 GetGlyphOutlineA maps it. Every read is bounded; a malformed table answers GDI_ERROR. */
-#define TT_TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define TT_POINTS 2048u
 #define TT_CONTOURS 256u
 #define TT_TABLE_MAX 0x10000u

@@ -156,6 +156,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(code,0,output)
         self.assertIn('PASS Win16 bridge on production USER',output)
         self.assertIn('SetSysColors/GetSysColorBrush',output)   # fx-syscolor round 2
+        self.assertIn('PASS c33 USER.827 MessageBoxIndirect',output)   # fx-pointprint c33
 
     def test_generated_tables(self):
         subprocess.run(['nice','-n','19','python3','scripts/win16/ui.py','--check'],cwd=ROOT,check=True)

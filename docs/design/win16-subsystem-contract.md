@@ -2694,3 +2694,13 @@ kept by the host's engine; a zero lfHeight becomes 12 points and is written back
 (FD_QUERY_OUTLINE) in GGO_NATIVE records. New USER typed adapters: USER.95 GetDlgItemInt, USER.609 SetForegroundWindow, USER.827
 MessageBoxIndirect (`exports.json`, generated tables regenerated). No kernel ABI, syscall, frozen `abi16.h` record or LDT rule
 changes.
+
+### fx-pointprint c33 (2026-11-29): engine-font private fields, stock LOGFONTs, USER.827 completed (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c33". The engine FONTINFO GDI.302/315 realize now carries Windows 98
+SE GDI.EXE's private fields (34h-3Ah underline/strikeout offsets and sizes, 3Eh the em square, 48h/4Ah escapement/orientation,
+4Ch the horizontal scale 100h, 4Eh the em height; dfFace the relative offset 83h followed by the realized face name). The host's
+EMF playback gives stock fonts Windows 98's LOGFONTs (`w16prn_stock_font`). USER.827 MessageBoxIndirect takes string-table ids
+from the Win16 module, shows its MB_USERICON icon in USER32's box (a WH_CBT hook of the calling thread for the call puts the icon
+in the box's icon place) and passes dwContextHelpId and dwLanguageId; `w16ui_module_image32` (images.c) gives a module's icon as
+a native handle. No kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.

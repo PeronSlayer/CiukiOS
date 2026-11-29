@@ -91,7 +91,10 @@
 #define W16PRN_E_NOT_POSTSCRIPT 0x2008u /* a PostScript-only render (/POSTSCRIPT) for a driver that is not PostScript */
 #define W16PRN_SCRATCH 0xfff0u
 /* The logical objects GDI realizes for the driver (DDK, "Physical Objects"). */
-struct w16prn_font { int16_t height, width; int16_t weight; uint8_t italic, underline, strikeout, charset, pitch; char face[32]; };
+/* fx-pointprint c33: out_precision, clip_precision and quality complete the LOGFONT16 (the stock fonts of Windows 98 SE's
+ * GDI.EXE set them; EMR_EXTCREATEFONTINDIRECTW carries them). */
+struct w16prn_font { int16_t height, width; int16_t weight; uint8_t italic, underline, strikeout, charset, pitch; char face[32];
+                     uint8_t out_precision, clip_precision, quality; };
 struct w16prn_object { uint16_t handle; uint32_t far; uint32_t bytes; };
 /* A CiukiOS bitmap face (.CFN) GDI realizes raster fonts from: sans, serif, fixed pitch. */
 enum { W16PRN_FACE_SANS, W16PRN_FACE_SERIF, W16PRN_FACE_FIXED, W16PRN_FACES };
@@ -215,6 +218,8 @@ uint32_t w16prn_end_doc(struct w16prn *);
 uint32_t w16prn_abort_doc(struct w16prn *);
 uint32_t w16prn_query_escape(struct w16prn *, uint16_t escape, int16_t *answer);
 uint32_t w16prn_set_font(struct w16prn *, const struct w16prn_font *);
+/* fx-pointprint c33: the LOGFONT of stock font `index` (10-14, 16, 17) as Windows 98 SE's GDI.EXE creates it; 0 for another. */
+int w16prn_stock_font(unsigned index, struct w16prn_font *);
 uint32_t w16prn_set_pen(struct w16prn *, uint16_t style, uint16_t width, uint32_t color);
 uint32_t w16prn_set_brush(struct w16prn *, uint16_t style, uint32_t color);
 uint32_t w16prn_text(struct w16prn *, int16_t x, int16_t y, const char *text, uint16_t count);

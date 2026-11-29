@@ -256,9 +256,12 @@ DWORD W32API GlobalSize(HANDLE h) { return h ? ((DWORD *)h)[-7] : 0; }
 #ifndef U32_TEST_EXTERNAL_MODULES
 /* fx-t31-ui: one RT_ANICURSOR resource (id 5) when ani_resource is set. */
 static int ani_resource;
+/* fx-pointprint c33: the resources of a module MessageBoxIndirect names (msgboxindirect_test.inc): handle, size. */
+static HANDLE (*mbi_find)(HANDLE module, const void *name, const void *type);
+static const void *(*mbi_bytes)(HANDLE resource, DWORD *size);
 HANDLE W32API FindResourceA(HANDLE h, const void *n, const void *t) {
-  (void)h;
   if (ani_resource && (uintptr_t)t == 21 && (uintptr_t)n == 5) return (HANDLE)0x744;
+  if (mbi_find) return mbi_find(h, n, t);
   return 0;
 }
 HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
@@ -267,10 +270,13 @@ HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
 }
 HANDLE W32API LoadResource(HANDLE h, HANDLE r) {
   (void)h;
+  if (mbi_bytes && mbi_bytes(r, 0)) return (HANDLE)mbi_bytes(r, 0);   /* c33 */
   return ani_resource && r == (HANDLE)0x744 ? (HANDLE)cursor_fixture : 0;
 }
 DWORD W32API SizeofResource(HANDLE h, HANDLE r) {
   (void)h;
+  DWORD n = 0;
+  if (mbi_bytes && mbi_bytes(r, &n)) return n;                       /* c33 */
   return ani_resource && r == (HANDLE)0x744 ? cursor_fixture_bytes : 0;
 }
 HANDLE W32API GetModuleHandleA(const char *);
@@ -7144,6 +7150,7 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "msgboxindirect_test.inc" /* fx-pointprint c33 */
 #include "bksp_test.inc" /* fx-bksp */
 #include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
@@ -8688,6 +8695,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_msgboxindirect(); /* fx-pointprint c33 */
   test_bksp(); /* fx-bksp */
   test_modkeys();
   test_lifecycle();
