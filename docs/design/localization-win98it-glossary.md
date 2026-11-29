@@ -427,13 +427,15 @@ Sources added in this round: the Windows 98 Help in the media (`*.chm`: `windows
 message tables (`RT_MESSAGETABLE`) of `kernel32.dll` and `mswsock.dll`, `timezone.inf`, `wab9x50.inf`, `wab32res.dll`.
 Counts below are occurrences of the phrase in the extracted resources and in the Help text.
 
-### 5.1 Start button (decision 1 asked for "Avvio"; the media say "Start")
+### 5.1 Start button (round 2 asked for "Avvio"; the media say "Start"; round 3 decided media-exact "Start")
 
 The Italian media name the button **Start** (`explorer.exe` string 578; the Help says "fare clic sul pulsante Start"
 344 times) and the menu **menu Avvio** (47 times in the Help, 45 in resources; "menu Start" 4 and 2). "Pulsante Avvio"
 (4 times, all in ScanDisk/Backup) is the Avvio push button of those programs. The catalogues keep **Start**
 (button) and **menu Avvio** (menu), as after round 1; reverting to "Avvio" is the 15 `desktop`/`accessories` entries of
-the round-1 diff. This decision is reported to the lead as a disagreement with the media.
+the round-1 diff. Round 3 (lead/owner, 2026-11-29 16:37): "Start" is final, media-exact; no "Avvio" entry is to be
+reinstated for the button (the remaining "Avvio" strings are the menu, "Avvio veloce" = Quick Launch, "Startup" and
+"Avvio di ..." = starting).
 
 ### 5.2 Registry
 
@@ -495,3 +497,12 @@ Deliberately kept: errno "Accesso negato" (`kernel32.dll` message 5, same), "car
 "Host non raggiungibile"), message 120 (the media text is the Win9x "valid only in Win32 mode" sentence; CiukiOS keeps a
 generic text), the sentence structure of the other 30 `FormatMessage` strings (same terms; only the word order and
 articles differ from the media text, which is not copied here).
+
+### 5.5 Round 3: time-zone labels in the Control Panel
+
+Decision 2026-11-29 16:37: Date/Time shows the 60 zone labels in Italian as Windows 98 does (`timedate.cpl`'s list;
+source `timezone.inf` as in 5.4), keeping the Windows 98 city names (e.g. "Bombay, Calcutta, Madras, Delhi"). The
+Control catalogue carries the same 60 msgids and msgstr as Setup's (`apps/control/datetime.inc` `dt_zone_names`,
+`dt_zone_label`; "&" spelled "and" in the key as in Setup). The toolbar label "Su" stays (no media text).
+The "Current time zone: ..." line still prints the kernel's standard/daylight zone names (`ciuki/tzdata.h`), which are
+English Windows registry names.

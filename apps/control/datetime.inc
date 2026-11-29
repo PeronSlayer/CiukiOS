@@ -19,6 +19,86 @@ _Static_assert(sizeof(cp_map_zones) / sizeof(cp_map_zones[0]) == CIUKI_TZ_ZONE_C
 #define DT_CELL_W 32
 #define DT_CELL_H 22
 _Static_assert(CIUKI_TZ_ZONE_COUNT <= CP_TZ_MAX, "bundled zones fit the list");
+/* fx-itterms r3: the Windows 98 Italian time-zone labels of ciuki/tzdata.h (decision 2026-11-29), the
+ * same list as Setup's; the catalogue keys spell "&" as "and" (an "&" in a msgid is an accelerator). */
+static const char *const dt_zone_names[] = {
+    N_("(GMT-12:00) International Date Line West"),
+    N_("(GMT-11:00) Midway Island, Samoa"),
+    N_("(GMT-10:00) Hawaii"),
+    N_("(GMT-09:30) Marquesas Islands"),
+    N_("(GMT-09:00) Alaska"),
+    N_("(GMT-08:00) Pacific Time (US and Canada)"),
+    N_("(GMT-07:00) Arizona"),
+    N_("(GMT-07:00) Mountain Time (US and Canada)"),
+    N_("(GMT-06:00) Central Time (US and Canada)"),
+    N_("(GMT-06:00) Mexico City"),
+    N_("(GMT-06:00) Saskatchewan"),
+    N_("(GMT-05:00) Eastern Time (US and Canada)"),
+    N_("(GMT-05:00) Bogota, Lima, Quito"),
+    N_("(GMT-04:00) Atlantic Time (Canada)"),
+    N_("(GMT-04:00) Caracas, La Paz"),
+    N_("(GMT-03:30) Newfoundland"),
+    N_("(GMT-03:00) Brasilia"),
+    N_("(GMT-03:00) Buenos Aires"),
+    N_("(GMT-02:00) Mid-Atlantic"),
+    N_("(GMT-01:00) Azores"),
+    N_("(GMT-01:00) Cape Verde Islands"),
+    N_("(GMT) Coordinated Universal Time"),
+    N_("(GMT) Dublin, Edinburgh, Lisbon, London"),
+    N_("(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"),
+    N_("(GMT+01:00) Brussels, Copenhagen, Madrid, Paris"),
+    N_("(GMT+01:00) West Central Africa"),
+    N_("(GMT+02:00) Athens, Bucharest"),
+    N_("(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"),
+    N_("(GMT+02:00) Cairo"),
+    N_("(GMT+02:00) Jerusalem"),
+    N_("(GMT+02:00) Harare, Pretoria"),
+    N_("(GMT+03:00) Moscow, St. Petersburg"),
+    N_("(GMT+03:00) Istanbul"),
+    N_("(GMT+03:00) Nairobi"),
+    N_("(GMT+03:30) Tehran"),
+    N_("(GMT+04:00) Abu Dhabi, Muscat"),
+    N_("(GMT+04:00) Baku"),
+    N_("(GMT+04:30) Kabul"),
+    N_("(GMT+05:00) Islamabad, Karachi"),
+    N_("(GMT+05:00) Tashkent"),
+    N_("(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"),
+    N_("(GMT+05:45) Kathmandu"),
+    N_("(GMT+06:00) Dhaka"),
+    N_("(GMT+06:30) Yangon (Rangoon)"),
+    N_("(GMT+07:00) Bangkok, Hanoi, Jakarta"),
+    N_("(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"),
+    N_("(GMT+08:00) Kuala Lumpur, Singapore"),
+    N_("(GMT+08:00) Perth"),
+    N_("(GMT+09:00) Osaka, Sapporo, Tokyo"),
+    N_("(GMT+09:00) Seoul"),
+    N_("(GMT+09:30) Adelaide"),
+    N_("(GMT+09:30) Darwin"),
+    N_("(GMT+10:00) Brisbane"),
+    N_("(GMT+10:00) Canberra, Melbourne, Sydney"),
+    N_("(GMT+10:00) Guam, Port Moresby"),
+    N_("(GMT+11:00) Solomon Is., New Caledonia"),
+    N_("(GMT+12:00) Auckland, Wellington"),
+    N_("(GMT+12:00) Fiji"),
+    N_("(GMT+13:00) Nuku'alofa"),
+    N_("(GMT+14:00) Kiritimati Island"),
+};
+_Static_assert(sizeof(dt_zone_names) / sizeof(dt_zone_names[0]) == CIUKI_TZ_ZONE_COUNT, "zone names cover bundled zones");
+static const char *dt_zone_label(unsigned zone)
+{
+    static char key[96];
+    if (zone >= CIUKI_TZ_ZONE_COUNT) return "";
+    const char *label = ciuki_tz_zones[zone].label;
+    if (ciuki_intl_language() != CIUKI_LANG_IT) return label;
+    size_t n = 0;
+    for (const char *s = label; *s && n + 4 < sizeof(key); s++) {
+        if (s[0] == '&' && s[1] == ' ') { memcpy(key + n, "and", 3); n += 3; }
+        else key[n++] = *s;
+    }
+    key[n] = 0;
+    const char *text = _(key);
+    return text == key || !strcmp(text, key) ? label : text;   /* no catalogue: keep the table's own "&" */
+}
 static const char *const dt_months[] = {N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
                                         N_("August"), N_("September"), N_("October"), N_("November"), N_("December")};
 static const char *const dt_weekdays[] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
@@ -247,7 +327,7 @@ static void dt_build(struct cp_app *a)
         add(a, DU_LABEL, C_TIME_NOTE2, 300, 230, 236, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ? _("The battery clock keeps local time.") : _("The battery clock keeps UTC."));
     } else if (a->dt_tab == 1) {
         for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++)
-            a->dt_zone_items[k] = (struct du_item){.text = {ciuki_tz_zones[k].label}, .selected = (int)k == a->dt_zone};
+            a->dt_zone_items[k] = (struct du_item){.text = {dt_zone_label(k)}, .selected = (int)k == a->dt_zone};
         w = add(a, DU_TOOLBUTTON, C_DT_MAP, DT_MAP_X, DT_MAP_Y, CP_MAP_WIDTH, CP_MAP_HEIGHT, "");
         w->disabled = !can;
         snprintf(w->tip, sizeof(w->tip), _("Choose the nearest representative location; use the list for exact zone selection."));

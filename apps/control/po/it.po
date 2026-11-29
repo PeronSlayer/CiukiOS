@@ -3968,6 +3968,246 @@ msgid "The fonts CiukiOS and its programs use to display text. Required by Ciuki
 msgstr "I tipi di carattere che CiukiOS e i suoi programmi usano per visualizzare il testo. Richiesti da CiukiOS; non possono essere rimossi."
 
 #: apps/control/datetime.inc
+msgid "(GMT-12:00) International Date Line West"
+msgstr "(GMT-12:00) Eniwetok, Kwajalein"
+
+#: apps/control/datetime.inc
+msgid "(GMT-11:00) Midway Island, Samoa"
+msgstr "(GMT-11:00) Is. Midway, Samoa"
+
+#: apps/control/datetime.inc
+msgid "(GMT-10:00) Hawaii"
+msgstr "(GMT-10:00) Hawaii"
+
+#: apps/control/datetime.inc
+msgid "(GMT-09:30) Marquesas Islands"
+msgstr "(GMT-09:30) Isole Marchesi"
+
+#: apps/control/datetime.inc
+msgid "(GMT-09:00) Alaska"
+msgstr "(GMT-09:00) Alaska"
+
+#: apps/control/datetime.inc
+msgid "(GMT-08:00) Pacific Time (US and Canada)"
+msgstr "(GMT-08:00) Pacifico (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-07:00) Arizona"
+msgstr "(GMT-07:00) Arizona"
+
+#: apps/control/datetime.inc
+msgid "(GMT-07:00) Mountain Time (US and Canada)"
+msgstr "(GMT-07:00) Fuso occ. (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-06:00) Central Time (US and Canada)"
+msgstr "(GMT-06:00) Fuso cen. (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-06:00) Mexico City"
+msgstr "(GMT-06:00) Città del Messico"
+
+#: apps/control/datetime.inc
+msgid "(GMT-06:00) Saskatchewan"
+msgstr "(GMT-06:00) Saskatchewan"
+
+#: apps/control/datetime.inc
+msgid "(GMT-05:00) Eastern Time (US and Canada)"
+msgstr "(GMT-05:00) Fuso or. (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-05:00) Bogota, Lima, Quito"
+msgstr "(GMT-05:00) Bogotà, Lima, Quito"
+
+#: apps/control/datetime.inc
+msgid "(GMT-04:00) Atlantic Time (Canada)"
+msgstr "(GMT-04:00) Atlantico (Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-04:00) Caracas, La Paz"
+msgstr "(GMT-04:00) Caracas, La Paz"
+
+#: apps/control/datetime.inc
+msgid "(GMT-03:30) Newfoundland"
+msgstr "(GMT-03:30) Terranova"
+
+#: apps/control/datetime.inc
+msgid "(GMT-03:00) Brasilia"
+msgstr "(GMT-03:00) Brasilia"
+
+#: apps/control/datetime.inc
+msgid "(GMT-03:00) Buenos Aires"
+msgstr "(GMT-03:00) Buenos Aires"
+
+#: apps/control/datetime.inc
+msgid "(GMT-02:00) Mid-Atlantic"
+msgstr "(GMT-02:00) Medioatlantico"
+
+#: apps/control/datetime.inc
+msgid "(GMT-01:00) Azores"
+msgstr "(GMT-01:00) Azzorre"
+
+#: apps/control/datetime.inc
+msgid "(GMT-01:00) Cape Verde Islands"
+msgstr "(GMT-01:00) Is. di Capo Verde"
+
+#: apps/control/datetime.inc
+msgid "(GMT) Coordinated Universal Time"
+msgstr "(GMT) Ora universale coordinata"
+
+#: apps/control/datetime.inc
+msgid "(GMT) Dublin, Edinburgh, Lisbon, London"
+msgstr "(GMT) Ora di Greenwich; Dublino, Edimburgo, Lisbona, Londra"
+
+#: apps/control/datetime.inc
+msgid "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
+msgstr "(GMT+01:00) Amsterdam, Berlino, Berna, Roma, Stoccolma, Vienna"
+
+#: apps/control/datetime.inc
+msgid "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris"
+msgstr "(GMT+01:00) Bruxelles, Copenaghen, Madrid, Parigi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+01:00) West Central Africa"
+msgstr "(GMT+01:00) Africa centro-occidentale"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Athens, Bucharest"
+msgstr "(GMT+02:00) Atene, Bucarest"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"
+msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilna"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Cairo"
+msgstr "(GMT+02:00) Cairo"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Jerusalem"
+msgstr "(GMT+02:00) Gerusalemme"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Harare, Pretoria"
+msgstr "(GMT+02:00) Harare, Pretoria"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:00) Moscow, St. Petersburg"
+msgstr "(GMT+03:00) Mosca, S. Pietroburgo"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:00) Istanbul"
+msgstr "(GMT+03:00) Istanbul"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:00) Nairobi"
+msgstr "(GMT+03:00) Nairobi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:30) Tehran"
+msgstr "(GMT+03:30) Teheran"
+
+#: apps/control/datetime.inc
+msgid "(GMT+04:00) Abu Dhabi, Muscat"
+msgstr "(GMT+04:00) Abu Dhabi, Muscat"
+
+#: apps/control/datetime.inc
+msgid "(GMT+04:00) Baku"
+msgstr "(GMT+04:00) Baku"
+
+#: apps/control/datetime.inc
+msgid "(GMT+04:30) Kabul"
+msgstr "(GMT+04:30) Kabul"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:00) Islamabad, Karachi"
+msgstr "(GMT+05:00) Islamabad, Karachi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:00) Tashkent"
+msgstr "(GMT+05:00) Tashkent"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"
+msgstr "(GMT+05:30) Bombay, Calcutta, Madras, Delhi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:45) Kathmandu"
+msgstr "(GMT+05:45) Kathmandu"
+
+#: apps/control/datetime.inc
+msgid "(GMT+06:00) Dhaka"
+msgstr "(GMT+06:00) Dacca"
+
+#: apps/control/datetime.inc
+msgid "(GMT+06:30) Yangon (Rangoon)"
+msgstr "(GMT+06:30) Yangon (Rangoon)"
+
+#: apps/control/datetime.inc
+msgid "(GMT+07:00) Bangkok, Hanoi, Jakarta"
+msgstr "(GMT+07:00) Bangkok, Hanoi, Giacarta"
+
+#: apps/control/datetime.inc
+msgid "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"
+msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumchi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+08:00) Kuala Lumpur, Singapore"
+msgstr "(GMT+08:00) Kuala Lumpur, Singapore"
+
+#: apps/control/datetime.inc
+msgid "(GMT+08:00) Perth"
+msgstr "(GMT+08:00) Perth"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:00) Osaka, Sapporo, Tokyo"
+msgstr "(GMT+09:00) Osaka, Sapporo, Tokyo"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:00) Seoul"
+msgstr "(GMT+09:00) Seoul"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:30) Adelaide"
+msgstr "(GMT+09:30) Adelaide"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:30) Darwin"
+msgstr "(GMT+09:30) Darwin"
+
+#: apps/control/datetime.inc
+msgid "(GMT+10:00) Brisbane"
+msgstr "(GMT+10:00) Brisbane"
+
+#: apps/control/datetime.inc
+msgid "(GMT+10:00) Canberra, Melbourne, Sydney"
+msgstr "(GMT+10:00) Canberra, Melbourne, Sydney"
+
+#: apps/control/datetime.inc
+msgid "(GMT+10:00) Guam, Port Moresby"
+msgstr "(GMT+10:00) Guam, Port Moresby"
+
+#: apps/control/datetime.inc
+msgid "(GMT+11:00) Solomon Is., New Caledonia"
+msgstr "(GMT+11:00) Is. Salomone, Nuova Caledonia"
+
+#: apps/control/datetime.inc
+msgid "(GMT+12:00) Auckland, Wellington"
+msgstr "(GMT+12:00) Auckland, Wellington"
+
+#: apps/control/datetime.inc
+msgid "(GMT+12:00) Fiji"
+msgstr "(GMT+12:00) Figi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+13:00) Nuku'alofa"
+msgstr "(GMT+13:00) Nuku'alofa"
+
+#: apps/control/datetime.inc
+msgid "(GMT+14:00) Kiritimati Island"
+msgstr "(GMT+14:00) Isola Kiritimati"
+
+#: apps/control/datetime.inc
 msgctxt "ordinal"
 msgid "First"
 msgstr "Primo"

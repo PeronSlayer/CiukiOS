@@ -249,6 +249,66 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_AUTOPLAY, "The registry could not be read. | Impossibile leggere il Registro di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "View pictures | Visualizza immagini"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "%s %s of %s %02u:%02u | %s %s di %s %02u:%02u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT) Coordinated Universal Time | (GMT) Ora universale coordinata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT) Dublin, Edinburgh, Lisbon, London | (GMT) Ora di Greenwich; Dublino, Edimburgo, Lisbona, Londra"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna | (GMT+01:00) Amsterdam, Berlino, Berna, Roma, Stoccolma, Vienna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris | (GMT+01:00) Bruxelles, Copenaghen, Madrid, Parigi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+01:00) West Central Africa | (GMT+01:00) Africa centro-occidentale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Athens, Bucharest | (GMT+02:00) Atene, Bucarest"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Cairo | (GMT+02:00) Cairo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Harare, Pretoria | (GMT+02:00) Harare, Pretoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius | (GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Jerusalem | (GMT+02:00) Gerusalemme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:00) Istanbul | (GMT+03:00) Istanbul"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:00) Moscow, St. Petersburg | (GMT+03:00) Mosca, S. Pietroburgo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:00) Nairobi | (GMT+03:00) Nairobi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:30) Tehran | (GMT+03:30) Teheran"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+04:00) Abu Dhabi, Muscat | (GMT+04:00) Abu Dhabi, Muscat"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+04:00) Baku | (GMT+04:00) Baku"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+04:30) Kabul | (GMT+04:30) Kabul"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:00) Islamabad, Karachi | (GMT+05:00) Islamabad, Karachi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:00) Tashkent | (GMT+05:00) Tashkent"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi | (GMT+05:30) Bombay, Calcutta, Madras, Delhi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:45) Kathmandu | (GMT+05:45) Kathmandu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+06:00) Dhaka | (GMT+06:00) Dacca"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+06:30) Yangon (Rangoon) | (GMT+06:30) Yangon (Rangoon)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+07:00) Bangkok, Hanoi, Jakarta | (GMT+07:00) Bangkok, Hanoi, Giacarta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi | (GMT+08:00) Pechino, Chongqing, Hong Kong, Urumchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+08:00) Kuala Lumpur, Singapore | (GMT+08:00) Kuala Lumpur, Singapore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+08:00) Perth | (GMT+08:00) Perth"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:00) Osaka, Sapporo, Tokyo | (GMT+09:00) Osaka, Sapporo, Tokyo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:00) Seoul | (GMT+09:00) Seoul"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:30) Adelaide | (GMT+09:30) Adelaide"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:30) Darwin | (GMT+09:30) Darwin"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+10:00) Brisbane | (GMT+10:00) Brisbane"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+10:00) Canberra, Melbourne, Sydney | (GMT+10:00) Canberra, Melbourne, Sydney"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+10:00) Guam, Port Moresby | (GMT+10:00) Guam, Port Moresby"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+11:00) Solomon Is., New Caledonia | (GMT+11:00) Is. Salomone, Nuova Caledonia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+12:00) Auckland, Wellington | (GMT+12:00) Auckland, Wellington"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+12:00) Fiji | (GMT+12:00) Figi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+13:00) Nuku'alofa | (GMT+13:00) Nuku'alofa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+14:00) Kiritimati Island | (GMT+14:00) Isola Kiritimati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-01:00) Azores | (GMT-01:00) Azzorre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-01:00) Cape Verde Islands | (GMT-01:00) Is. di Capo Verde"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-02:00) Mid-Atlantic | (GMT-02:00) Medioatlantico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-03:00) Brasilia | (GMT-03:00) Brasilia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-03:00) Buenos Aires | (GMT-03:00) Buenos Aires"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-03:30) Newfoundland | (GMT-03:30) Terranova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-04:00) Atlantic Time (Canada) | (GMT-04:00) Atlantico (Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-04:00) Caracas, La Paz | (GMT-04:00) Caracas, La Paz"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-05:00) Bogota, Lima, Quito | (GMT-05:00) Bogotà, Lima, Quito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-05:00) Eastern Time (US and Canada) | (GMT-05:00) Fuso or. (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-06:00) Central Time (US and Canada) | (GMT-06:00) Fuso cen. (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-06:00) Mexico City | (GMT-06:00) Città del Messico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-06:00) Saskatchewan | (GMT-06:00) Saskatchewan"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-07:00) Arizona | (GMT-07:00) Arizona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-07:00) Mountain Time (US and Canada) | (GMT-07:00) Fuso occ. (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-08:00) Pacific Time (US and Canada) | (GMT-08:00) Pacifico (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-09:00) Alaska | (GMT-09:00) Alaska"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-09:30) Marquesas Islands | (GMT-09:30) Isole Marchesi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-10:00) Hawaii | (GMT-10:00) Hawaii"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-11:00) Midway Island, Samoa | (GMT-11:00) Is. Midway, Samoa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-12:00) International Date Line West | (GMT-12:00) Eniwetok, Kwajalein"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "24-hour clock | Orologio a 24 ore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "April | aprile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "August | agosto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
