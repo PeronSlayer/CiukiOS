@@ -36,7 +36,7 @@
 #endif
 _Static_assert(NDP_MANIFEST_MAX == CIUKI_DRIVER_PACK_MANIFEST_BYTES, "driver pack manifest ABI");
 _Static_assert(NDP_FILES == CIUKI_DRIVER_PACK_FILES, "driver pack file bound");
-_Static_assert(NDP_FILE_LIMIT == CIUKI_PACK_FILE_LIMIT && NDP_INF_LIMIT == CIUKI_PACK_INF_LIMIT, "package file size bounds");
+_Static_assert(NDP_FILE_LIMIT == CIUKI_PACK_INF_LIMIT && NDP_INF_LIMIT == CIUKI_PACK_INF_LIMIT, "package file size bounds");
 _Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+2u*NDP_MANIFEST_MAX+NDP_REG_RECORD_MAX+1024u,
                "private checkpoint extent bound");
 #define COPY_BYTES 4096u
@@ -1686,7 +1686,7 @@ static int copy_in(struct store *st, const struct sysvc_pack_ops *ops, const cha
     struct ciuki_pack_stream *stream=fs_contig_alloc(sizeof(*stream));
     if(!stream) { if(in.close) in.close(in.cookie);return -ENOMEM; }
     struct pack_source input={.file=&in};
-    /* Round 16: an INF has no size bound (ndp_file_limit), other files 4 MiB. */
+    /* Rounds 16/17: no package file has a size bound (ndp_file_limit). */
     if(ciuki_pack_stream_init_limit(stream,in.bytes,pack_read,&input,member,pack_alloc,pack_release,NULL,ndp_file_limit(file->name)) ||
        stream->bytes!=file->bytes) {
         fs_contig_free(stream,sizeof(*stream));if(in.close) in.close(in.cookie);return input.error?input.error:-EINVAL;

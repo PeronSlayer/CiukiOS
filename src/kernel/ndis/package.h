@@ -34,6 +34,8 @@
  * DDInstall.CoInstallers section (HKR,,CoInstallers32 entries). */
 #define NDP_HELPERS 8u
 #define NDP_ROOT "/System/drivers"
+/* v9 media (DIRID 1): MAX_PATH, terminator included. */
+#define NDP_MEDIA 260u
 #define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
 #define NDP_QUALIFIED "INF selected; functional bring-up required. Native driver keeps priority."
 struct ndp_device {
@@ -139,29 +141,54 @@ struct ndp_service_delete { uint32_t flags; char name[64], event_type[16], event
 /* The destination DIRIDs CiukiOS maps, below the Windows folder: 10 the
  * Windows directory, 11 SYSTEM (Windows 98's system directory), 12
  * SYSTEM32\\DRIVERS (where Windows 98 keeps WDM drivers; lead decision,
- * round 10), 17 INF, 18 HELP, 20 FONTS. NULL for any other DIRID. */
+ * round 10), 17 INF, 18 HELP, 20 FONTS. fx-ndis round 17 (lead decision 4):
+ * the other DIRIDs whose CiukiOS equivalent is one of these folders: 25
+ * (NT shared directory, the Windows directory: Wine create_system_dirid),
+ * 36 (Windows 98 LDID_MOUSE, "same as LDID_WIN" without a MOUSE variable:
+ * Resource Kit appendix C), 50 (NT DIRID 50, the Windows 4 SYSTEM folder),
+ * and the shell folders 16404 (CSIDL_FONTS), 16420 (CSIDL_WINDOWS) and
+ * 16421 (CSIDL_SYSTEM). Every other folder (the drive root, Program Files,
+ * the views onto the shared folders) is outside the Windows folder the
+ * driver-pack transaction writes. NULL for any other DIRID. */
 static inline const char *ndp_dirid_folder(uint32_t dirid)
 {
-    return dirid==10?"":dirid==11?"SYSTEM":dirid==12?"SYSTEM32\\DRIVERS":dirid==17?"INF":dirid==18?"HELP":dirid==20?"FONTS":0;
+    switch(dirid) {
+    case 10: case 25: case 36: case 16420: return "";
+    case 11: case 50: case 16421: return "SYSTEM";
+    case 12: return "SYSTEM32\\DRIVERS";
+    case 17: return "INF";
+    case 18: return "HELP";
+    case 20: case 16404: return "FONTS";
+    default: return 0;
+    }
 }
 static inline int ndp_dirid_known(uint32_t dirid) { return ndp_dirid_folder(dirid)!=0; }
-/* fx-ndis round 16 (lead decision 2): the size bound of a package file. An
- * INF (".inf" name) has none, as SetupAPI and SetupX read an INF of any
- * size into memory (Microsoft "General Syntax Rules for INF Files" bounds a
- * field and a substituted string, not a file); its 32-bit size is the FAT32
- * file limit. Every other package file keeps the 4 MiB package file bound. */
-#define NDP_FILE_LIMIT (4u*1024u*1024u)
-#define NDP_INF_LIMIT 0xffffffffu
-static inline uint32_t ndp_file_limit(const char *name)
+/* fx-ndis round 17 (lead decision 1): a v9 media field. Empty, or an
+ * absolute Win32 directory path "X:\..." (a drive letter, a colon, a
+ * backslash, then no control character), shorter than NDP_MEDIA, with
+ * every byte after its terminator zero (one canonical image). */
+static inline int ndp_media_valid(const char media[NDP_MEDIA])
 {
-    size_t n=0;while(name[n]) n++;
-    if(n<4 || name[n-4]!='.') return NDP_FILE_LIMIT;
-    for(unsigned i=0;i<3;i++) {
-        char c=name[n-3+i];if(c>='A' && c<='Z') c=(char)(c+32);
-        if(c!="inf"[i]) return NDP_FILE_LIMIT;
-    }
-    return NDP_INF_LIMIT;
+    unsigned n=0;
+    while(n<NDP_MEDIA && media[n]) n++;
+    if(n==NDP_MEDIA) return 0;
+    for(unsigned i=n;i<NDP_MEDIA;i++) if(media[i]) return 0;
+    if(!n) return 1;
+    char d=(char)(media[0]&~32);
+    if(n<3 || d<'A' || d>'Z' || media[1]!=':' || media[2]!='\\') return 0;
+    for(unsigned i=0;i<n;i++) { unsigned char c=(unsigned char)media[i];if(c<32 || c==127) return 0; }
+    return 1;
 }
+/* fx-ndis round 16 (lead decision 2) and round 17 (lead decision 5): the
+ * size bound of a package file. None, for an INF or any other file, as
+ * SetupAPI and SetupX copy a file of any size (Microsoft "General Syntax
+ * Rules for INF Files" bounds a field and a substituted string, not a
+ * file; INF CopyFiles names no size limit): the 32-bit size is the FAT32
+ * file limit. Every reader streams files, except the INF parser, which
+ * holds an INF in memory and fails cleanly when memory runs out. */
+#define NDP_INF_LIMIT 0xffffffffu
+#define NDP_FILE_LIMIT NDP_INF_LIMIT
+static inline uint32_t ndp_file_limit(const char *name) { (void)name;return NDP_FILE_LIMIT; }
 /* <package>/deleted.ndp: written by the SYSTEM driver-pack transaction when
  * another package's INF DelService names this package's service (SetupAPI
  * deletes a service another INF installed). The package is no longer
@@ -302,10 +329,19 @@ struct ndp_manifest {
     /* The length of ownership.ndp, the ledger ownership_hash covers (zero
      * with a zero hash). */
     uint32_t ownership_bytes;
+    /* fx-ndis round 17 (lead decision 1): DIRID 1, the folder the INF was
+     * installed from (Microsoft "Using Dirids": "SourceDrive:\pathname
+     * (the directory from which the INF file was installed)"; Resource Kit
+     * appendix C LDID_SRCPATH), as the Win32 path Setup saw ("D:\NET"),
+     * ANSI in the manifest's code page, NUL padded. Empty: not recorded (a
+     * record converted from v1-v8, or a parse without media); DIRID 1 then
+     * has no folder. v9 was never released (no image, main or staging
+     * carried it), so the field grows the v9 header in place. */
+    char media[NDP_MEDIA];
     struct ndp_origin origin;
     struct ndp_tail tail;
 };
-#define NDP_V9_HEADER_BYTES 13952u
+#define NDP_V9_HEADER_BYTES 14212u
 _Static_assert(sizeof(struct ndp_origin)==80,"v9 origin layout");
 _Static_assert(sizeof(struct ndp_manifest)==NDP_V9_HEADER_BYTES,"v9 header layout");
 _Static_assert(offsetof(struct ndp_manifest,tail)==NDP_V9_HEADER_BYTES-sizeof(struct ndp_tail),"v9 tail header");

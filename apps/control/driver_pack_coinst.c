@@ -32,18 +32,7 @@
 #include <string.h>
 #include "l10n.h"
 #define HELPER_PROGRAM "C:\\System\\Win32\\ndhelper.exe"
-/* A native path as the Win32 personality names it: the VFS root is drive
- * C:, '/' becomes '\', UTF-8 becomes the system ANSI code page (the
- * helper reads its command line with GetCommandLineA). */
-int dp_win32_path(const char *native,char *out,size_t cap)
-{
-    char ansi[NDH_PATH];
-    if(!native || native[0]!='/' || !out || cap<4 || !ciuki_reg_name_convert(native,1,ansi,sizeof(ansi))) return -EINVAL;
-    size_t n=strlen(ansi);if(n+2>=cap || n+2>=NDH_PATH) return -ENAMETOOLONG;
-    out[0]='C';out[1]=':';
-    for(size_t i=0;i<=n;i++) out[2+i]=ansi[i]=='/'?'\\':ansi[i];
-    return 0;
-}
+/* dp_win32_path: driver_pack.c (round 17: shared with DIRID 1's media). */
 static void hex(char *out,const uint8_t *bytes,unsigned n)
 { static const char digits[]="0123456789abcdef";for(unsigned i=0;i<n;i++) { out[2*i]=digits[bytes[i]>>4];out[2*i+1]=digits[bytes[i]&15]; }out[2*n]=0; }
 static int inf_index(const struct ndp_manifest *m)

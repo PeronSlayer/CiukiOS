@@ -792,12 +792,21 @@ int main(int argc,char **argv)
         assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));
         assert(!dp_uninstall(&device,store,reason));
         put(media,"synthetic.inf",inf,strlen(inf));
-        uint8_t *data=calloc(NDP_FILE_LIMIT+1u,1);assert(data);put(media,"support.dat",data,NDP_FILE_LIMIT+1u);
-        assert(dp_preview(other,media,"synthetic.inf",&device,reason));
-        put(media,"support.dat",data,NDP_FILE_LIMIT);assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+        /* Round 17 (lead decision 5): no package file has a size bound. A
+         * 6 MiB data file (past the former 4 MiB bound) previews, installs
+         * (streamed and hashed), passes the staged reparse and uninstalls. */
+        const uint32_t big_file=6u*1024u*1024u+3u;
+        uint8_t *data=malloc(big_file);assert(data);for(uint32_t i=0;i<big_file;i++) data[i]=(uint8_t)(i*131u+7u);
+        put(media,"support.dat",data,big_file);
+        assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+        k=0;while(strcmp(other->manifest.files[k].name,"support.dat")) k++;
+        assert(other->manifest.files[k].bytes==big_file && ndp_file_limit("support.dat")==0xffffffffu);
+        assert(!dp_install(other,media,store,reason));path(installed,store,other->manifest.package);
+        assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));
+        assert(!dp_uninstall(&device,store,reason));
         free(data);put(media,"support.dat","support",7);
         assert(!count(store));
-        puts("PASS INF size: 17 MiB ANSI and 5 MiB UTF-16 INFs preview/install/verify; other files keep the 4 MiB bound");
+        puts("PASS file size: 17 MiB ANSI and 5 MiB UTF-16 INFs and a 6 MiB data file preview/install/verify");
     }
     /* Case-insensitive source lookup, with collisions rejected. */
     put(media,"synthetic.inf",inf,strlen(inf)); path(file,media,"mini.sys"); path(link,media,"MINI.SYS"); assert(!rename(file,link));

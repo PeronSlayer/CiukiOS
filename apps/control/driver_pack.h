@@ -12,6 +12,12 @@ struct dp_plan {
      * any public ABI. Preview freezes the chosen source before staging. */
     char cabinet[NDP_FILES][192];
     uint32_t cabinet_only[NDP_FILES],source_size[NDP_FILES];
+    /* fx-ndis round 17 (lead decision 3), preview-only: win4, a Windows 4
+     * INF; win98, the Windows 98 install was selected; nt_alternative, an
+     * NT selection found an NT install for the device (known only after an
+     * NT selection: the one used when the Windows 98 selection fails or its
+     * files are not on the media). */
+    uint32_t win4,win98,nt_alternative;
     /* fx-ndis round 14/15 (NDP v9): the manifest is one contiguous record
      * of manifest.size bytes, its variable tail continuing into tail_room,
      * so &plan->manifest is the whole record (sealed, uploaded and written
@@ -28,6 +34,13 @@ int dp_parse(struct dp_plan *,const char *inf,const struct ndp_device *,unsigned
  * locales share CP1252. dp_parse supplies the default English locale. */
 int dp_parse_language(struct dp_plan *,const char *,const struct ndp_device *,unsigned nt_minor,
                       uint32_t language,dp_fetch,void *,char reason[160]);
+/* fx-ndis round 17. media: the Win32 path of the folder the INF is
+ * installed from ("D:\\NET"; DIRID 1; NULL or "" for none), recorded in
+ * the manifest. flags: DP_PARSE_NT_ONLY selects the NT install of a
+ * Windows 4 INF instead of its Windows 98 one (lead decision 3). */
+#define DP_PARSE_NT_ONLY 1u
+int dp_parse_media(struct dp_plan *,const char *,const struct ndp_device *,unsigned nt_minor,uint32_t language,
+                   const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
 /* Machine settings only. Missing file uses English; other I/O errors refuse.
  * The explicit path also permits host fixtures without touching host settings. */
 int dp_machine_language(const char *path,uint32_t *language);
@@ -95,7 +108,9 @@ int dp_coinstall_remove(const struct dp_coinst_ops *,const struct ndp_manifest *
 /* The installed manifest of dev, malloc'ed at its own length (NULL and
  * *error on refusal). */
 struct ndp_manifest *dp_installed_manifest(const struct ndp_device *,const char *store,int *error);
-/* A native VFS path as a Win32 path ("C:\..."), ANSI, at most MAX_PATH. */
+/* A native VFS path as a Win32 path, ANSI, at most MAX_PATH: /mnt/<letter>/...
+ * is that drive ("D:\\..."; the native namespace's drive mounts), any other
+ * path is below C:. (driver_pack.c; round 17: also the media of DIRID 1.) */
 int dp_win32_path(const char *native,char *out,size_t cap);
 /* The verified bytes of package file i into dir/name (driver_pack_io.c). */
 int dp_extract_verified(const struct dp_plan *,unsigned i,const char *root,const char *dir,const char *name);

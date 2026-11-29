@@ -10,6 +10,7 @@
 #include "../../sdk/private/ndis_names.h"
 #include "../../sdk/private/registry_names.h"
 #include "../../sdk/private/ndis_capture.h"
+#include "../../sdk/private/csidl_folders.h"
 #include "l10n.h"
 #define DP_DOCS 8
 #define DP_LINE 4096
@@ -21,9 +22,12 @@ struct document {
     char name[64]; char *text; struct row *rows; unsigned count,row_cap;
     int wide; int *oom,*encoding,*oversized;
     uint32_t language; const char *strings; unsigned strings_rank;
-    /* fx-ndis round 16: the package directory name DIRID 1 names (the
-     * manifest's package field, set right after the main INF loads). */
-    const char *package;
+    /* fx-ndis round 17 (lead decision 1): the folder DIRID 1 names, the
+     * manifest's media field (empty: none recorded). */
+    const char *media;
+    /* fx-ndis round 17 (lead decision 4): set to the first DIRID that has
+     * no CiukiOS folder (the parser's dirid_refused; -1 when none). */
+    long *refused;
     /* fx-ndis round 15: the line buffers' size for this document, its
      * longest logical line plus one and at least DP_LINE (SetupAPI has no
      * line limit; Microsoft bounds a field and a substituted string). */
@@ -52,8 +56,13 @@ struct parser {
     struct ndp_build build;
     uint8_t *value,*combined;
     /* fx-ndis round 16: win4, a Windows 4 signature ($Chicago$ or $Windows
-     * 95$); win9x, the selected install is Windows 98's (no NT install). */
-    int win4,win9x;
+     * 95$); win9x, the selected install is Windows 98's. Round 17 (lead
+     * decision 3): force_nt, the NT selection only (the Windows 98 install
+     * of a Windows 4 INF failed or its files are not on the media);
+     * nt_alternative, the INF also has an NT install for the device. */
+    int win4,win9x,force_nt,nt_alternative;
+    /* Round 17: the first DIRID without a CiukiOS folder, -1 when none. */
+    long dirid_refused;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -287,15 +296,37 @@ static void select_strings(struct document *d,const char *section)
  * dlls/setupapi/parser.c get_string_subst): a [Strings] key first, then a
  * decimal number (wcstol: leading blanks, sign, all characters consumed)
  * as a directory ID, whose trailing backslash is dropped before a '\'.
- * The paths are the Win32 view CiukiOS gives drivers and Win32 programs
- * (kernel32 GetWindowsDirectory/GetSystemDirectory, Windows 98 SE answers):
- * the destination DIRIDs the file policy maps (ndp_dirid_folder) below
- * C:\WINDOWS, -1/65535 (absolute path) empty, 24 (applications) and 30
- * (boot drive root) the drive root as SetupAPI, and 1 (the directory the
- * INF is installed from) the installed package directory, where CiukiOS's
- * SYSTEM transaction processes the staged INF and keeps its files. Another
- * number stays literal (CiukiOS maps no folder for it); docs/design/
- * ndis-driver-pack-install.md "Round 16". */
+ *
+ * Round 17 (lead decisions 1 and 4): every Windows 98 LDID (Resource Kit
+ * appendix C, "LDID Information") and NT/shell-folder DIRID maps to its
+ * CiukiOS equivalent, spelled as the Win32 personality spells it (kernel32
+ * GetWindowsDirectory/GetSystemDirectory, SHGetFolderPath's machine
+ * folders; docs/design/native-layout-contract.md compatibility spellings):
+ *   1 (LDID_SRCPATH, "the directory from which the INF file was
+ *     installed"): the media folder the manifest records;
+ *   0 (DIRID_NULL), -1 and 65535 (absolute path): empty;
+ *   10 LDID_WIN, 25 (NT shared), 36 LDID_MOUSE ("same as LDID_WIN"):
+ *     C:\WINDOWS; 11 LDID_SYS, 50 (NT DIRID 50, the Windows 4 system
+ *     folder): C:\WINDOWS\SYSTEM; 12: C:\WINDOWS\SYSTEM32\DRIVERS (lead
+ *     decision, round 10); 13 LDID_CMD: C:\WINDOWS\COMMAND; 17 INF, 18
+ *     HELP, 20 FONTS; 51 (spool): C:\WINDOWS\SPOOL;
+ *   24 LDID_APPS, 26 LDID_WINBOOT, 28 LDID_HOST_WINBOOT, 30 LDID_BOOT, 31
+ *     LDID_BOOT_HOST (CiukiOS has no compressed volume, so the host is the
+ *     boot drive), 54 (NT loader directory): the boot drive root C:\;
+ *   16384+CSIDL (Wine MIN_CSIDL_DIRID..MAX_CSIDL_DIRID): the machine
+ *     folder SHGetFolderPath gives a process without a profile (the SYSTEM
+ *     installer; Windows 98's single-user layout): csidl_folders.h.
+ * No CiukiOS equivalent (refused with the DIRID named): 2-5 (Setup's
+ * temporary, uninstall and backup folders, which exist only while Windows
+ * 98 Setup runs), 14 LDID_CPL, 15 LDID_PRINT, 16 LDID_MAIL, 21
+ * LDID_VIEWERS, 22 LDID_VMM32, 23 LDID_COLOR, 27 LDID_MACHINE, 32-35 (the
+ * previous Windows/DOS/network installation, defined only during an
+ * upgrade), 52 (spool drivers), 53 (user profile: the installer has none),
+ * 55 (print processors), 66000-66004 (printer DIRIDs), a CSIDL without a
+ * machine folder (virtual folders, CSIDL_PROFILE), and any other number
+ * (Windows has no further predefined DIRID; SetupSetDirectoryId's user
+ * DIRIDs are never set by an INF). docs/design/ndis-driver-pack-install.md
+ * "Round 17". */
 static int dirid_number(const char *key,long *out)
 {
     while(*key==' ' || *key=='\t') key++;
@@ -306,20 +337,31 @@ static int dirid_number(const char *key,long *out)
     if(*key) return 0;
     *out=negative?-value:value;return 1;
 }
+/* The Win32 path of a DIRID other than 1, or NULL (no CiukiOS folder). */
+static const char *dirid_win32(long dirid)
+{
+    switch(dirid) {
+    case 0: case -1: case 65535: return "";
+    case 10: case 25: case 36: return "C:\\WINDOWS";
+    case 11: case 50: return "C:\\WINDOWS\\SYSTEM";
+    case 12: return "C:\\WINDOWS\\SYSTEM32\\DRIVERS";
+    case 13: return "C:\\WINDOWS\\COMMAND";
+    case 17: return "C:\\WINDOWS\\INF";
+    case 18: return "C:\\WINDOWS\\HELP";
+    case 20: return "C:\\WINDOWS\\FONTS";
+    case 51: return "C:\\WINDOWS\\SPOOL";
+    case 24: case 26: case 28: case 30: case 31: case 54: return "C:\\";
+    default:
+        return dirid>=0x4000 && dirid<=0x403f?ciuki_csidl_machine_path((unsigned)(dirid-0x4000)):NULL;
+    }
+}
+/* 0 and the path, 1 when the DIRID has no CiukiOS folder (recorded for the
+ * refusal), -1 when it does not fit. */
 static int dirid_path(const struct document *d,long dirid,char *out,size_t cap)
 {
-    char native[192];
-    if(dirid==-1 || dirid==65535) return copy(out,cap,"");
-    if(dirid==24 || dirid==30) return copy(out,cap,"C:\\");
-    if(dirid==1) {
-        if(!d->package || !d->package[0] || snprintf(native,sizeof(native),"%s/%s",NDP_ROOT,d->package)>=(int)sizeof(native)) return -1;
-        if(cap<3 || !ciuki_reg_name_convert(native,1,out+2,cap-2)) return -1;
-        out[0]='C';out[1]=':';for(char *c=out+2;*c;c++) if(*c=='/') *c='\\';
-        return 0;
-    }
-    const char *folder=dirid>0 && dirid<=0xffff?ndp_dirid_folder((uint32_t)dirid):NULL;
-    if(!folder) return 1;
-    return snprintf(out,cap,"C:\\WINDOWS%s%s",*folder?"\\":"",folder)>=(int)cap?-1:0;
+    const char *path=dirid==1?(d->media && d->media[0]?d->media:NULL):dirid_win32(dirid);
+    if(!path) { if(*d->refused<0) *d->refused=dirid;return 1; }
+    return copy(out,cap,path);
 }
 /* dirids: substitute directory IDs (literal only where a policy checks the
  * literal %12%\ form, ServiceBinary). */
@@ -358,7 +400,7 @@ static int expand_with(const struct document *d,const char *in,char *out,size_t 
             if(result==0) unquote(raw);
             else if(dirids && dirid_number(key,&dirid)) {
                 result=dirid_path(d,dirid,raw,d->line);
-                if(result<0) { *d->encoding=1;return -1; }
+                if(result) return -1;   /* no folder (refused), or too long */
                 size_t n=strlen(raw);
                 if(!result && n && raw[n-1]=='\\' && end[1]=='\\') raw[n-1]=0;
             }
@@ -451,7 +493,7 @@ static struct document *load(struct parser *p,const char *name)
     if(fetched || !bytes || !size || (uint64_t)size>NDP_INF_LIMIT) { free(bytes); fail(p,_("Missing or oversized INF dependency.")); return NULL; }
     uint8_t source_hash[32]; sha256(bytes,size,source_hash);
     struct document *d=&p->docs[p->count++];d->oom=&p->oom;d->encoding=&p->encoding;d->oversized=&p->oversized;
-    d->language=p->plan->manifest.language;copy(d->name,sizeof(d->name),name);d->package=p->plan->manifest.package;
+    d->language=p->plan->manifest.language;copy(d->name,sizeof(d->name),name);d->media=p->plan->manifest.media;d->refused=&p->dirid_refused;
     size_t n=0,start=0; int wide=0,be=0;
     if(size>=2 && ((bytes[0]==255 && bytes[1]==254)||(bytes[0]==254 && bytes[1]==255))) { wide=1; be=bytes[0]==254; start=2; }
     else {
@@ -535,6 +577,17 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
     struct ndp_manifest *m=&p->plan->manifest; int best_id=0,best_os=-1,ambiguous=0;unsigned best_row=0;
+    /* fx-ndis round 17 (lead decision 3): a Windows 4 INF ($Chicago$ or
+     * $Windows 95$) installs as Windows 98 installs it, whatever NT
+     * sections it also has: Windows 98's Setup reads the first field of a
+     * [Manufacturer] entry, the undecorated model section, and the
+     * undecorated install section its model row names (Resource Kit
+     * appendix C: [Manufacturer], [Manufacturer Name] and [Install]
+     * sections, no platform extensions; Microsoft "Creating INF Files for
+     * Multiple Platforms and Operating Systems": Windows 9x/Me ignore the
+     * .nt extensions). The NT selection is used when it fails or its files
+     * are not on the media (parse_language, dp_preview, dp_verify_staged). */
+    int win98=p->win4 && !p->force_nt;
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
         char *line=scratch->a,*expanded=scratch->b;
         const char *entry=strchr(d->rows[i].text,'=');if(!entry) return fail(p,_("Malformed Manufacturer row."));
@@ -543,8 +596,8 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
         /* x86 permits an undecorated model table, but requires an explicit NT
          * DDInstall section and associated kernel service below. */
         int rank=-1; char section[96]; section[0]=0;
-        if(count==1) { rank=0; if(copy(section,sizeof(section),parts[0])) return fail(p,_("Model section name too long.")); }
-        for(int j=1;j<count;j++) { int r=os_rank(parts[j],minor); if(r>rank) { rank=r; if(snprintf(section,sizeof(section),"%s.%s",parts[0],parts[j])>=(int)sizeof(section)) return fail(p,_("Model section name too long.")); } }
+        if(count==1 || win98) { rank=0; if(copy(section,sizeof(section),parts[0])) return fail(p,_("Model section name too long.")); }
+        for(int j=1;j<count && !win98;j++) { int r=os_rank(parts[j],minor); if(r>rank) { rank=r; if(snprintf(section,sizeof(section),"%s.%s",parts[0],parts[j])>=(int)sizeof(section)) return fail(p,_("Model section name too long.")); } }
         if(rank<0) continue;
         for(unsigned j=0;j<d->count;j++) if(equal(d->rows[j].section,section)) {
             char *eq=strchr(d->rows[j].text,'=');if(!eq) return fail(p,_("Malformed model row."));
@@ -569,27 +622,24 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
     if(bad) return -EINVAL;
     char *label=trim(scratch->a);unquote(label);
     if(expand(d,label,m->name,sizeof(m->name))) return fail(p,_("Unresolved or oversized model string."));
+    if(win98) {
+        /* The install section exactly as the model row names it. */
+        if(!has_section(d,m->install)) return fail(p,_("No explicit NT install section."));
+        p->win9x=1;m->services[0]=0;return 0;
+    }
     char base[96],candidate[96]; copy(base,sizeof(base),m->install);
     const char *suffixes[]={"ntx86.5.2","ntx86.5.1","ntx86.5.0","ntx86","nt"};
     for(unsigned i=0;i<5;i++) if(os_rank(suffixes[i],minor)>=0) {
         if(snprintf(candidate,sizeof(candidate),"%s.%s",base,suffixes[i])>=(int)sizeof(candidate)) return fail(p,_("Install section name too long."));
         if(has_section(d,candidate)) { copy(m->install,sizeof(m->install),candidate); break; }
     }
-    /* Already decorated rows are accepted. fx-ndis round 16 (Win9x model
-     * selection): an undecorated model and install of a Windows 4 INF
-     * ($Chicago$/$Windows 95$) with no NT install for the device is the
-     * install Windows 98 processes (Resource Kit appendix C: the [Version]
-     * Signature "$Chicago$", [Manufacturer Name] and [Install] sections, no
-     * platform extensions); its miniport is named by the driver key's
-     * DevLoader/DeviceVxDs values (win9x_miniport). NT selection keeps
-     * priority whenever the INF has an NT install for the device. */
+    /* Already decorated rows are accepted. The NT selection needs an NT
+     * install for the device (round 16 installed a Windows 4 INF without
+     * one as Windows 98 does; round 17 tries that selection first). */
     int nt_install=best_os>0;
     for(const char *at=m->install;*at;at++) if(*at=='.' && os_rank(at+1,minor)>=0) nt_install=1;
-    if(!has_section(d,m->install)) return fail(p,_("No explicit NT install section."));
-    if(!nt_install) {
-        if(!p->win4) return fail(p,_("No explicit NT install section."));
-        p->win9x=1;m->services[0]=0;return 0;
-    }
+    if(!has_section(d,m->install) || !nt_install) return fail(p,_("No explicit NT install section."));
+    p->nt_alternative=1;
     if(snprintf(m->services,sizeof(m->services),"%s.Services",m->install)>=(int)sizeof(m->services)) return fail(p,_("Services section name too long."));
     return 0;
 }
@@ -909,7 +959,15 @@ static int destination(struct parser *p,struct document *d,const char *section,u
     if((section && !value(d,"DestinationDirs",section,raw,d->line)) || !value(d,"DestinationDirs","DefaultDestDir",raw,d->line)) { /* l10n-ignore: INF keywords */
         char *v[4];int n=fields(d,raw,scratch->a,v,4);
         if(n<1 || n>2 || !*v[0] || number(v[0],dirid)) return fail(p,_("Malformed DestinationDirs entry."));
-        if(!ndp_dirid_known(*dirid)) return fail(p,_("Unsupported destination directory identifier (DIRID)."));
+        /* Round 17 (lead decision 4): a DIRID with a CiukiOS folder outside
+         * the Windows folder the driver-pack transaction writes, or with
+         * none, refuses with the DIRID named. */
+        if(!ndp_dirid_known(*dirid)) {
+            if(*dirid==1 || ((long)*dirid>=0 && dirid_win32((long)*dirid)))
+                snprintf(p->reason,160,_("The INF copies files to directory ID %ld, outside the Windows folder driver packages install into."),(long)*dirid);
+            else snprintf(p->reason,160,_("The INF uses directory ID %ld, which has no CiukiOS folder."),(long)*dirid);
+            return -EINVAL;
+        }
         if(n>1 && *v[1]) {
             const char *dir=v[1];if(*dir=='\\') dir++;
             /* Round 12 decision 2: any Windows long name below the DIRID root. */
@@ -1165,7 +1223,10 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
                 struct document *owner=NULL;
                 if(has_section(d,v[j])) owner=d;
                 for(unsigned k=0;k<includes;k++) if(has_section(included[k],v[j])) { if(owner && owner!=included[k]) return fail(p,_("Ambiguous Include/Needs section.")); owner=included[k]; }
-                if(!owner || walk(p,owner,v[j],view,mode)) return fail(p,_("Unresolved or cyclic Include/Needs dependency."));
+                if(!owner) return fail(p,_("Unresolved or cyclic Include/Needs dependency."));
+                /* Round 17: the needed section's own reason (walk names a
+                 * cycle, depth or missing section itself). */
+                if(walk(p,owner,v[j],view,mode)) return -EINVAL;
             }
         } else if(equal(key,"DelReg") && mode!=1) { /* l10n-ignore: INF keywords */
             for(int j=0;j<n;j++) if(delreg(p,d,v[j],view)) return -EINVAL;
@@ -1249,6 +1310,23 @@ static int win9x_miniport(struct parser *p)
     if(!ndp_component(m->service)) return fail(p,_("Windows 98 NDIS miniport name too long."));
     m->binary=(uint32_t)index;
     return 0;
+}
+/* fx-ndis round 17: the Windows 9x network class installer (NETDI) runs
+ * the install section the adapter key's Ndi\Install default value names
+ * (Windows 95 DDK "Network INF Files": HKR,Ndi\Install,,,"section"; "the
+ * Install section is executed when the Network Control Panel (or Setup)
+ * saves all changes"). 30 of the pack's Windows 4 network INFs set
+ * DevLoader/DeviceVxDs there (Linksys WMP54GSa.inf [BCM43XX.ndi.install]),
+ * so it runs, into the same adapter key, before the miniport is read. */
+static int ndi_install(struct parser *p,struct document *d)
+{
+    const struct ndp_entry *v=find_param(&p->build,"adapter/Ndi\\Install",""); /* l10n-ignore: registry key names */
+    if(!v) return 0;
+    char section[96];
+    if(v->type!=NDP_STRING || !v->bytes || v->data[v->bytes-1] || copy(section,sizeof(section),(const char *)v->data) || !*trim(section))
+        return fail(p,_("Invalid Windows 98 network install section (Ndi\\Install)."));
+    if(!has_section(d,trim(section))) return fail(p,_("Unresolved Needs or install section."));
+    return walk(p,d,trim(section),"adapter/",0);
 }
 static int valid_label(const char *s)
 {
@@ -1345,15 +1423,19 @@ static int helpers(struct parser *p)
     }
     return 0;
 }
-static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
-                          uint32_t language,dp_fetch fetch,void *ctx,char reason[160])
+static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                      uint32_t language,const char *media,int force_nt,dp_fetch fetch,void *ctx,char reason[160])
 {
     if(!plan || !device || !fetch || !reason || minor>2) return -EINVAL;
     memset(plan,0,offsetof(struct dp_plan,tail_room)); reason[0]=0; /* the tail room is written by ndp_build_finish_into */
     struct parser *p=calloc(1,sizeof(*p)); if(!p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser.")); return -ENOMEM; }
-    p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;
+    p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;p->force_nt=force_nt;p->dirid_refused=-1;
     struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;m->language=language;
     int result=-EINVAL; struct document *d=NULL;
+    /* Round 17 (lead decision 1): the media folder, recorded for DIRID 1. */
+    if(media && (strlen(media)>=sizeof(m->media) || (copy(m->media,sizeof(m->media),media),!ndp_media_valid(m->media)))) {
+        memset(m->media,0,sizeof(m->media));fail(p,_("Unsafe or oversized source folder path."));goto done;
+    }
     p->value=malloc(NDP_VALUE_MAX);p->combined=malloc(NDP_VALUE_MAX);
     if(!p->value || !p->combined) { p->oom=1;goto done; }
     d=load(p,inf); if(!d) goto done;
@@ -1375,7 +1457,7 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
     if(select_model(p,d,minor) || coinstallers(p,d) || walk(p,d,m->install,"adapter/",0) ||
-       (p->win9x?win9x_miniport(p):walk(p,d,m->services,"service/",1)) || !m->service[0] || defaults(p) || helpers(p)) goto done;
+       (p->win9x?(ndi_install(p,d) || win9x_miniport(p)):walk(p,d,m->services,"service/",1)) || !m->service[0] || defaults(p) || helpers(p)) goto done;
     for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],m->service)) {
         fail(p,_("DelService would delete the package's own miniport service."));goto done;
     }
@@ -1394,20 +1476,44 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
      * failure. An OOM must never become a successful fallback installation. */
     if(p->oversized) { fail(p,_("Oversized or malformed INF line."));result=-EINVAL; }
     if(p->encoding) { fail(p,_("Selected INF text is not lossless in the system ANSI code page."));result=-EINVAL; }
+    /* Round 17 (lead decision 4): a string field names a DIRID with no
+     * CiukiOS folder; refused with that DIRID, whatever the caller saw. */
+    if(p->dirid_refused!=-1) {
+        snprintf(reason,160,_("The INF uses directory ID %ld, which has no CiukiOS folder."),p->dirid_refused);result=-EINVAL;
+    }
     if(p->oom) { fail(p,_("Not enough memory for INF parser."));result=-ENOMEM; }
+    plan->win98=(uint32_t)p->win9x;plan->nt_alternative=(uint32_t)p->nt_alternative;plan->win4=(uint32_t)p->win4;
     for(unsigned i=0;i<p->count;i++) { free(p->docs[i].text);free(p->docs[i].rows); }
     ndp_build_free(&p->build);free(p->value);free(p->combined);
     free(p); return result;
 }
-int dp_parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
-                      uint32_t language,dp_fetch fetch,void *ctx,char reason[160])
+/* Round 17 (lead decision 3): the Windows 98 selection of a Windows 4 INF
+ * first; when it fails (an LE VxD miniport, no DevLoader *ndis, no
+ * undecorated model or install for the device, ...) the NT selection, as
+ * CiukiOS loads both. The reason of a failed NT retry that has no NT
+ * install at all is the Windows 98 selection's, which says more. */
+static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                          uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
+{
+    int e=parse_once(plan,inf,device,minor,language,media,(flags&DP_PARSE_NT_ONLY)!=0,fetch,ctx,reason);
+    if(e!=-EINVAL || !plan->win4 || (flags&DP_PARSE_NT_ONLY)) return e;
+    char first[160];snprintf(first,sizeof(first),"%s",reason);
+    e=parse_once(plan,inf,device,minor,language,media,1,fetch,ctx,reason);
+    if(e==-EINVAL && !plan->nt_alternative) snprintf(reason,160,"%s",first);
+    return e;
+}
+int dp_parse_media(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                   uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
 {
     if(!ciuki_ansi_locale_page(language)) {
         if(reason) snprintf(reason,160,"%s",_("Unsupported system locale for INF installation."));
         return -EINVAL;
     }
-    return parse_language(plan,inf,device,minor,language,fetch,ctx,reason);
+    return parse_language(plan,inf,device,minor,language,media,flags,fetch,ctx,reason);
 }
+int dp_parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                      uint32_t language,dp_fetch fetch,void *ctx,char reason[160])
+{ return dp_parse_media(plan,inf,device,minor,language,NULL,0,fetch,ctx,reason); }
 int dp_parse(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,dp_fetch fetch,void *ctx,char reason[160])
 { return dp_parse_language(plan,inf,device,minor,0x0409u,fetch,ctx,reason); }
 
@@ -1602,6 +1708,37 @@ int dp_capture_apply(struct ndp_manifest *out,size_t capacity,const struct ndp_m
     if(m->size>capacity) { free(m);snprintf(reason,160,"%s",_("The co-installers changed more registry values than a driver package can record."));return -E2BIG; }
     memcpy(out,m,m->size);free(m);return 0;
 }
+/* A native path as the Win32 personality names it (round 13; round 17:
+ * drive mounts): /mnt/<letter>[/...] is that drive, as the native namespace
+ * mounts every drive other than C: (src/kernel/proc/posixpath.c), any other
+ * path is below the VFS root, drive C:; '/' becomes '\', UTF-8 becomes the
+ * system ANSI code page (co-installers read their command line with
+ * GetCommandLineA; Setup writes ANSI registry strings). MAX_PATH bound. */
+int dp_win32_path(const char *native,char *out,size_t cap)
+{
+    char ansi[NDP_MEDIA];char drive='C';
+    if(!native || native[0]!='/' || !out || cap<4) return -EINVAL;
+    if(!strncmp(native,"/mnt/",5) && native[5] && (native[6]=='/' || !native[6])) {
+        char d=(char)(native[5]&~32);
+        if(d<'A' || d>'Z') return -EINVAL;
+        drive=d;native+=6;if(!*native) native="/";
+    }
+    if(!ciuki_reg_name_convert(native,1,ansi,sizeof(ansi))) return -EINVAL;
+    size_t n=strlen(ansi);if(n+2>=cap || n+2>=NDP_MEDIA) return -ENAMETOOLONG;
+    out[0]=drive;out[1]=':';
+    for(size_t i=0;i<=n;i++) out[2+i]=ansi[i]=='/'?'\\':ansi[i];
+    return 0;
+}
+/* Every file of a parsed selection is one of the staged package's files. */
+static int all_staged(const struct ndp_manifest *parsed,const struct ndp_manifest *staged)
+{
+    for(unsigned i=0;i<parsed->file_count;i++) {
+        int found=0;
+        for(unsigned j=0;j<staged->file_count && !found;j++) found=equal(parsed->files[i].name,staged->files[j].name);
+        if(!found) return 0;
+    }
+    return 1;
+}
 int dp_verify_staged(const struct ndp_manifest *m,ndp_reader read,void *ctx,char reason[160])
 { return dp_verify_staged_capture(m,read,ctx,NULL,reason); }
 int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *ctx,const struct ndp_capture *capture,char reason[160])
@@ -1616,7 +1753,13 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
     if(strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED)) return -EINVAL;
     struct dp_plan *parsed=malloc(sizeof(*parsed));if(!parsed) return -ENOMEM;
     struct staged_inf source={m,read,ctx};
-    int e=parse_language(parsed,m->inf,&m->device,2,m->language,fetch_staged_inf,&source,reason);
+    /* Round 17: the recorded media folder (DIRID 1), and the selection the
+     * preview made: the Windows 98 install of a Windows 4 INF unless its
+     * files are not all staged (the preview found them missing on the
+     * media and used the NT install; the staged set is the preview's). */
+    int e=parse_language(parsed,m->inf,&m->device,2,m->language,m->media,0,fetch_staged_inf,&source,reason);
+    if(!e && parsed->win98 && !all_staged(&parsed->manifest,m))
+        e=parse_language(parsed,m->inf,&m->device,2,m->language,m->media,DP_PARSE_NT_ONLY,fetch_staged_inf,&source,reason);
     if(e) goto done;
     struct ndp_manifest *expected=&parsed->manifest;
     if(expected->file_count!=m->file_count) { e=-EILSEQ;goto mismatch; }

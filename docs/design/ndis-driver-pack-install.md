@@ -2490,3 +2490,149 @@ Realtek `Netrtlx.inf` on its 98/ME-only media, whose NT install names
 Windows 98 would use `[RTL8139.ndi]` and `Rtnic.sys`); a fallback to the
 Windows 98 install when the NT install's files are missing is a decision in
 the report.
+
+## Round 17: DIRID 1, Windows 98 install preference, every DIRID, no file bound, CardBus
+
+Lead decisions of 2026-11-29 01:09 (directive `fx-ndis`, "Round 17").
+
+### Decision 1: DIRID 1 is the source media folder
+
+Microsoft [Using Dirids](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-dirids)
+defines DIRID 01 as "SourceDrive:\pathname (the directory from which the INF
+file was installed)"; the Windows 98 Resource Kit appendix C (`wrkappc_6.htm`,
+"LDID Information") calls LDID 1 `LDID_SRCPATH`, the source directory "that
+contains the INF and other binary files". The v9 manifest header gains
+`char media[260]` (MAX_PATH), the Win32 path of the folder the INF was
+previewed from, ANSI in the manifest's code page, NUL padded
+(`ndp_media_valid`: empty or `X:\...` without control characters, zero after
+the terminator). v9 was never released (no image, `main` or `wt/staging`
+carried it), so the header grows in place: `NDP_V9_HEADER_BYTES` is 14,212.
+Records converted from v1-v8 have an empty media field (`ndp_manifest_valid`
+requires it). `dp_preview` names the folder with `dp_win32_path` (moved from
+the co-installer unit to `driver_pack.c`): `/mnt/<letter>/...` is that drive,
+as the native namespace mounts every drive but C: (`posixpath.c`), any other
+native path is below C:. A folder the system code page cannot name records no
+media; an INF that then uses `%1%` is refused with the DIRID named. The
+trusted staged reparse (`dp_verify_staged`) parses with the recorded media,
+so the value is part of the one canonical manifest image. Public entry
+point: `dp_parse_media` (`dp_parse_language` passes no media).
+
+### Decision 3: a Windows 4 INF installs as Windows 98 installs it
+
+Windows 98's Setup reads the first field of a [Manufacturer] entry (the
+undecorated model section) and the install section its model row names, with
+no platform extension (Resource Kit appendix C; Microsoft
+[Creating INF Files for Multiple Platforms and Operating Systems](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/creating-inf-files-for-multiple-platforms-and-operating-systems):
+the `.nt` extensions are Windows 2000-and-later). `select_model` now does
+that first for every `$Chicago$`/`$Windows 95$` INF (`win98`), whatever NT
+sections it also has. The NT selection (`DP_PARSE_NT_ONLY`) is used when:
+
+* the Windows 98 selection fails (no undecorated model or install for the
+  device, no `DevLoader=*ndis`, an LE VxD miniport, ...); the reason of a
+  failed NT retry with no NT install at all is the Windows 98 one;
+* or one of its files is not on the media (`dp_preview`), as when a
+  combined INF sits in a folder holding only the NT binaries. The staged
+  reparse makes the same choice from the staged file set: a Windows 98
+  selection whose files are not all staged was not the preview's.
+
+Windows 9x network INFs often write `DevLoader`/`DeviceVxDs` in the section
+the adapter key's `Ndi\Install` default value names (`HKR,Ndi\Install,,,
+"section"`; 30 of the pack's Windows 4 network INFs): the Windows 95 DDK
+[Network INF Files](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2405.HTM)
+says NETDI executes that Install section when the Network control panel or
+Setup saves the changes. `ndi_install` walks it into the adapter key before
+the miniport is read.
+
+Pack results (`build/codex/ndis-r17-census-installs.log`, read-only):
+Realtek `Netrtlx.inf` on its 98/ME media installs `RTL8139.ndi` with
+`Rtnic.sys` (it was refused in Round 16); Cisco `netX500.inf`/`netA504.inf`,
+Broadcom `bcmwl5.inf`/`bcmwl5a.inf`, Linksys `WMP54GSa.inf`, 3Com
+`W9XEL90X.INF`, `NET100VT.INF` and Atheros `UIU/net5211.inf` take their
+Windows 98 installs; 3Com `W9X90XBC.INF` (its `El90xBC3.sys` is not in the
+folder) and Atheros `NET5211.INF` fall back to NT. 69 of the 89 Class=Net
+INFs preview (68 in Round 16). `tests/host/ndis/pack_selection_test.c`
+previews four of them from the owner's pack, stages their verified files and
+passes the trusted reparse (skipped when the pack is absent).
+
+### Decision 4: every Windows 98 and shell-folder DIRID
+
+`%dirid%` in string fields (`dirid_win32`) maps every Windows 98 LDID and
+NT/shell DIRID that has a CiukiOS equivalent to the Win32 spelling programs
+see (compatibility spellings, `docs/design/native-layout-contract.md`):
+
+| DIRID | Windows meaning | CiukiOS |
+| --- | --- | --- |
+| 1 | LDID_SRCPATH | the recorded media folder |
+| 0, -1, 65535 | null, absolute path | empty |
+| 10, 25, 36 | LDID_WIN, NT shared, LDID_MOUSE ("same as LDID_WIN") | `C:\WINDOWS` |
+| 11, 50 | LDID_SYS, NT system (Windows 4) | `C:\WINDOWS\SYSTEM` |
+| 12 | drivers (lead decision, round 10) | `C:\WINDOWS\SYSTEM32\DRIVERS` |
+| 13 | LDID_CMD | `C:\WINDOWS\COMMAND` |
+| 17, 18, 20 | INF, HELP, FONTS | `C:\WINDOWS\INF`, `\HELP`, `\FONTS` |
+| 51 | spool | `C:\WINDOWS\SPOOL` |
+| 24, 26, 28, 30, 31, 54 | LDID_APPS, LDID_WINBOOT, LDID_HOST_WINBOOT, LDID_BOOT, LDID_BOOT_HOST, NT loader | `C:\` (CiukiOS has no compressed volume: host = boot drive) |
+| 16384+CSIDL | shell folders (Wine `MIN_CSIDL_DIRID`..`MAX_CSIDL_DIRID`) | SHGetFolderPath's machine folder (`sdk/private/csidl_folders.h`, now shared with `sdk/win32/shell/folders.c`) |
+
+Refused, with "The INF uses directory ID N, which has no CiukiOS folder."
+(no equivalent): 2-5 (Setup's temporary, uninstall, backup and scratch
+folders, which exist only while Windows 98 Setup runs), 14 LDID_CPL, 15
+LDID_PRINT, 16 LDID_MAIL, 21 LDID_VIEWERS, 22 LDID_VMM32, 23 LDID_COLOR, 27
+LDID_MACHINE, 32-35 (the previous Windows/DOS/network installation, defined
+only during an upgrade), 52 (spool drivers), 53 (user profile: the SYSTEM
+installer has none), 55 (print processors), 66000-66004 (printer DIRIDs), a
+CSIDL without a machine folder (virtual folders, `CSIDL_PROFILE`) and every
+other number. A `[Strings]` key of the same name still wins (SetupAPI
+order); numbers beyond nine digits and non-decimal keys stay literal text.
+
+DestinationDirs: the destination folders the SYSTEM transaction writes stay
+below the Windows compatibility folder (`ndp_dirid_folder`), now also 25, 36
+(`C:\WINDOWS`), 50 (`SYSTEM`), 16404 (FONTS), 16420 (WINDOWS) and 16421
+(SYSTEM). `COMMAND` and `SPOOL` are views onto other machine folders
+(native-layout table, folders 46/84 and 69), and the drive root, Program
+Files and the shared folders lie outside the Windows folder: a CopyFiles
+destination there refuses with "The INF copies files to directory ID N,
+outside the Windows folder driver packages install into." No pack INF
+copies files there (pack DestinationDirs: 11, 12, 10, 17 and 26, the last
+only in 3Com's NDIS2/ODI sections that no selection reaches).
+
+Needs: a needed section's own refusal is now reported (it was replaced by
+"Unresolved or cyclic Include/Needs dependency.").
+
+### Decision 5: no fixed bound for any package file
+
+`ndp_file_limit` returns the FAT32 32-bit size for every file
+(`NDP_FILE_LIMIT` = `NDP_INF_LIMIT`); preview hashing, staging, the trusted
+reparse and the SYSTEM store's `copy_in` stream every file, so only an INF
+is held in memory (and fails cleanly when memory runs out). SetupAPI and
+SetupX copy files of any size (INF CopyFiles names no limit). The
+`ciuki_pack_stream_init_alloc` default (`CIUKI_PACK_FILE_LIMIT`) stays for
+other callers. Host test: a 6 MiB data file previews, installs, passes the
+staged reparse and uninstalls (`package_test.c`).
+
+### PC Card and CardBus enumeration
+
+CardBus: a CardBus card's functions are PCI functions on the CardBus bus of
+its PCI-to-CardBus bridge (Resource Kit chapters 24 and 30: CardBus "brings
+... the benefits of the PCI bus to the PC Card format"). `pci_scan` now
+descends, beside PCI-PCI bridges, every bridge of header type 2 and class
+06/07 whose CardBus bus number firmware has set (Linux
+`include/uapi/linux/pci_regs.h`: `PCI_CB_PRIMARY_BUS` 0x18,
+`PCI_CB_CARD_BUS` 0x19, `PCI_CB_SUBORDINATE_BUS` 0x1a), reads the bridge's
+own subsystem IDs (0x40) and interrupt line, and gives the card's
+interrupting functions the bridge's line: the card's CINT# reaches the host
+through the bridge, so `pci_irq_routed` qualifies a CardBus function by the
+bridge's route. The functions then reach the unchanged INF ranking
+(`PCI\VEN_&DEV_&SUBSYS_&REV_`), install and NDIS host paths. Host tests:
+`tests/host/registry_cardbus_test.c` (two sockets, one with firmware bus
+numbers and a two-function card, one unset and never scanned) and a CardBus
+case in `tests/host/pci_irq_test.c`.
+
+Not done here, and why: a socket firmware left unpowered or without bus
+numbers needs the CardBus socket services Windows 98's CBSS/PCI bus driver
+provide (socket power by the CardBus socket registers, reset through bridge
+control bit 6, bus-number assignment and memory/I/O windows 1Ch-38h); 16-bit
+PC Cards need a Card Services layer (ExCA registers, CIS tuples,
+`PCMCIA\` hardware IDs). CiukiOS has neither (no socket layer exists in
+`src/kernel`), QEMU has no CardBus bridge model, and the upstream Linux
+yenta/cardbus sources could not be fetched for this round; both are
+remaining items with the interface in the lane report.

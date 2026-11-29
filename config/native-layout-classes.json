@@ -25360,18 +25360,6 @@
        ]}
     ],
     "sdk/win32/shell/folders.c": [
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["f94f73b798f8610a2cdad31189161df13fe763c7ef3abfe1192464469bb6ddff", [73]]
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "DOCUMENTS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["75a5b56e0f5cc3164a2865ab1ec12995476067ac38c27632c23655f85808a57c", [75]]
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["93b4726819b220d2d905d457cff8951f02244dfcc3d340f1506e3726456d072a", [79]]
-       ]},
       {"action": "move", "folders": ["APPLICATIONS", "DOCUMENTS", "PROGRAM_FILES", "START_MENU"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["ee8df155d5f3deb895a4780012e94935df5e778e3b6c20ab6a4c1cef0529827f", [106]]
@@ -25379,18 +25367,6 @@
       {"action": "move", "folders": ["APPLICATIONS", "FAVORITES", "PROGRAM_FILES", "START_MENU"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["a02913b4e89941ca79d973e66dde43bc87874086b8eafc9570cc7e7146d3bbef", [107]]
-       ]},
-      {"action": "move", "folders": ["COMMON_DESKTOP", "COMMON_START_MENU", "COMPAT_WINDOWS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["adf4bc3edd7de1921b46f6f4cefb5f9910214a1af348cdf6616131197e6daba4", [77]]
-       ]},
-      {"action": "move", "folders": ["COMMON_DESKTOP", "COMPAT_WINDOWS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["9cf303c3816090caa73405d673132b53c16d2671d88bdc2a7657365fe8d3dde6", [80]]
-       ]},
-      {"action": "move", "folders": ["COMMON_START_MENU", "COMPAT_WINDOWS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["22756c3569621bbf9d089cced48932ffca90cbe4f93f33a94dda46098b1a1c9a", [78]]
        ]},
       {"action": "move", "folders": ["DESKTOP", "DOCUMENTS", "PROFILE"],
        "reason": "Relative personal skeleton/suffix literal uses the folder resolver; do not mistake it for incidental vocabulary.", "hits": [
@@ -25431,30 +25407,13 @@
        "reason": "Map each named common registry projection to its exact immutable folder ID.", "hits": [
          ["9d9a6bd8b0ad6f4afe73acb4c76add1b97cedb83e775e06b53943642fff140dc", [251]]
        ]},
-      {"action": "view", "folders": ["COMPAT_WINDOWS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["42120a292ea6c9395799dbf1e09e90925f6b137d42b5c0af92cf1cafca992d66", [83]],
-         ["82571c4fdaf4e09952165dbc4b677bc4fde29e22e7d884a8b982633dacc7a5a5", [74]],
-         ["af2e3f9ab771e0fcfb94b3675385418aee37c1f38579e1e02d703f67cab224b4", [82]],
-         ["b3efcdb2c8f7b4322ece817fd9ef57d0754f517b1f7045a26bf1c68f633ed616", [81]],
-         ["d0112e5103a36c3468b35327a9e04a3b826c279a3b57476f8d6873374fa6c599", [84]],
-         ["f41a4e215bcb9afbbda55772c391150c41c10cf1a85398914ba4c9093633fe64", [76]]
-       ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS", "PROFILE"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["4bd638c24c0b7f0969ac9f927939f62bda43226a0d356a61214e67d2444a621b", [185]]
        ]},
-      {"action": "view", "folders": ["COMPAT_WINDOWS", "PROGRAM_FILES"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["effa25da9248336f8e74855ab323dc3b82710c1a03c8698d4f72242a1899246f", [85]]
-       ]},
       {"action": "view", "folders": ["DEFAULT_PROFILE", "PROFILE"],
        "reason": "Authorized Default User queries use the native profile template or its retained compatibility spelling, without granting ownership through paths.", "hits": [
          ["e3b331bedb2c4719892fce3c3a0cfb19bbbd08c179b3ca8ba91453f072006d4f", [293]]
-       ]},
-      {"action": "view", "folders": ["DOCUMENTS", "PROGRAM_FILES"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["9899afa35113cebfbb952e2faddd3a5862a224bb5e434e589cd6bb12a5978ecc", [91]]
        ]},
       {"action": "view", "folders": ["PROFILE"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -25470,12 +25429,8 @@
       {"action": "view", "folders": ["PROFILE", "SHARED", "COMPAT_WINDOWS"],
        "reason": "CSIDL current/default and authorized default-template locations; common and personal native folders remain separate, with legacy fallbacks and explicit unsupported-token errors.", "hits": [
          ["2f876902660e70039d1d41ccf28cd13871cc7a30daff177035a90f6410d7aa56", [247]],
-         ["3586f5c6fe4a62ef34cec1fabe8d2ad54720c69454b7f688aba88b51208c9f25", [89]],
-         ["5b256322a11ee017a1e4b0ad80af7bd539ab2661062c5b1c7d098288d7fb92ed", [90]],
          ["5e36f95f8c0e7eb9c0f4307a228d101f794e6f748bde90d9c8a240efd490e2b8", [195]],
-         ["89b5de932407b2b746c3e02dda63a421831d1d3f0556f5a2643b0f4dcac91ede", [88]],
          ["98ec5323282b5adfd0ba2e6bacb1458541e1473f26fd91d12dccf67a51e866d8", [113]],
-         ["c2cdbee264546a9b7032154d5d8b1bc6df412ad874b1fc0d492d5f87b9fad1e5", [87]],
          ["dfd28ab54182b5fcc9817c3405444e9d35985dfd3186914f821358248f2d555e", [114]],
          ["f62d50cc36dd7f828e21029980cac8bfe53f70827c05033ac1f1438cd45a27f0", [289]]
        ]},
@@ -25491,6 +25446,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["e317712073ce1e558fb902ac6df626b6b4e17000e4077798804e3284b3b5d5e2", [334]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["e80030cee50055b1c01c51dcc0bec99db9183b50e8d6b10eb2f0f66762813f8b", [5]]
        ]}
     ],
     "sdk/win32/shell/icons.c": [
@@ -32405,6 +32364,11 @@
       {"action": "move", "folders": ["DRIVERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["3aaae35b262a3161170ca5a5789a440c5d46fdfc959496e579f49994d611ff0c", [11]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["5e3af3e5d91f04b9c52433fca6b4606fbe9bbf98cade9a254f4f0accc9473db4", [149]],
+         ["2fd9dc16f9e19457dcb76e145a1e4682f68254f6c51b5bf83cac8ca478919865", [150]]
        ]}
     ],
     "src/kernel/ndis/package_kernel.c": [
@@ -37147,6 +37111,89 @@
       {"action": "reference", "folders": ["COMPAT_WINDOWS"],
        "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
          ["17339fe4e050e684261d4dcdbdf4a5b1dfac615d243556b1edca0a482d0dee83", [232]]
+       ]}
+    ],
+    "apps/control/driver_pack.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["97366774f333dee872ac13782d01c78a2ea18a86e539d8d13aa5a9e61b2e073b", [13]],
+         ["46325af0cfd3bbcba2cd79d639d5f121a6002b7c9a8023857f97d69eb28a5418", [303]],
+         ["2b06b8286f96f7b6783b4e2c5b27c706bd6bab3dd642a8500ebf895d3cb7ac8a", [309]],
+         ["2a86c804c073c207a108572bdb2f89e6a8d54b60b8576776471864e69aeabc7d", [310]],
+         ["2f0fff7f379e1160dc2ee7288919d9d0e2293c98c36f1472f4701e62c337fc73", [311]],
+         ["294e233a5f82cfc97e77a88d499696ec3c460aa62836d8e1897f616fe4d5ca82", [312]],
+         ["e69938e66069eac5b1dc24cd0def693d002b670fe768a20d8bcfba43d34cf1d4", [317]],
+         ["861ea0f2f459f9a54d9dabbbdfc73713121c4689eded76aba4fe4c8fb3441c49", [318]],
+         ["76a91eaa0c066d700b94864d51d808fa50a1cd3f975812171f9ed6c155be811b", [326]],
+         ["4a1f9dd93e4de0b9ce44525acbea1b715728433b7bdd77ffeaa23379658c9fe6", [1715]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["3ec0621342d0989059256e7200712a9d5418b032b523a40ccad4741abfd176c6", [345]],
+         ["21092e9c295117fca59acb536382c8a80942dfcbafe88f47b6122def9e13e22f", [346]],
+         ["5cfe3982508302ef6d86ffe5ef4777ecf40fe6cd9bf2ece0654c0ff96161e28c", [347]],
+         ["e395d04ecc4ac8f418f7dfc57ccfd326df57801ed25f189491e707d9920b7b58", [348]],
+         ["6da6bc85edc6049a2532468b9d75a492659f9c7178cdcfae45a52f19abb0291a", [349]],
+         ["0ff56f814ba895b271beb990925e0db92e3150d4e76f80c500610642e16d966d", [350]],
+         ["2d81ac2dd3e6ac4dba7ca66e47c475212cf93debea17e835a564197259b3179c", [351]],
+         ["aa10d32c1e420b6e4e0cb09efdb0fe9a8deb6f50ebf9034ec8da53ecc9bf9002", [352]]
+       ]}
+    ],
+    "sdk/private/csidl_folders.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["d3f8c91b87dc63a757bc0f90b132d6c63d287a1071a7c31ec65a359b5036d58c", [4]],
+         ["977beaad9fd9316bdce99ad715b2c8000c8ab98a70b19ec31d228ae5a67b0e2e", [8]],
+         ["6f65211b18493c3d70976db0f35ddc86625c3041adb2f4ebb8e25902f07bc2fb", [32]],
+         ["d4b4082d96ffdf739bdcd642cea92ea2f2ce78cd51b22a8362b3d10bddef3a44", [33]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["3d34c6da01fb181ddcf1658b34c66659e4177ea1fd996ac5d01dc7d72995bf01", [13]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["99aa0c32fc1037ee93621566259b756289b543bde8f901d5cb08ced65cbc324f", [14]],
+         ["3d863f605d84f3bb200b9770bd9131ad60565add2b3d7269b449dfb898b53e59", [16]],
+         ["300a0ddd25e6b3dd5feb91fd6fb24953428abd5eed1bac9cce8ecdf98f803ea6", [21]],
+         ["f07da07fac3afc8332f20249e7c705f5ef3bce713826d40f15ae8b885588edaf", [22]],
+         ["c51e47d63b00bfe252d2a0c9952d092d6948437c2c1df71379596206fe0bc8d2", [23]],
+         ["bfe964e55263d0f6b9db763bcb239f22718ed68fa08d789a01cf880d4ca1a37b", [24]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "DOCUMENTS", "PROGRAM_FILES"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["67a2b9341d87425c45a0bbb3e27384177317cf2117cf0c368bb3a432c81fc6bf", [15]]
+       ]},
+      {"action": "move", "folders": ["COMMON_DESKTOP", "COMMON_START_MENU", "COMPAT_WINDOWS"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["203b62f3400dbe89b6488b519364395ca4a2306d420ae5a8433ff9c52386f493", [17]]
+       ]},
+      {"action": "move", "folders": ["COMMON_START_MENU", "COMPAT_WINDOWS"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["ffa2875453dec50461e869af15a211b951b0ff26a39e65da7234592c3cc2e669", [18]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["13ae3dce81a84c2fe4ea90ba99f8debaad2a16e0b5893eb46808e46568cae851", [19]]
+       ]},
+      {"action": "move", "folders": ["COMMON_DESKTOP", "COMPAT_WINDOWS"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["1a4b5ebe7c73ab884dc196341e927d73047f2787a4212ebd3d41237e2b056dfb", [20]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS", "PROGRAM_FILES"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["cd5b754369437ff841c763ed6835857032c85e2be136a23aa45c3a1ce97f4c25", [25]]
+       ]},
+      {"action": "view", "folders": ["PROFILE", "SHARED", "COMPAT_WINDOWS"],
+       "reason": "CSIDL current/default and authorized default-template locations; common and personal native folders remain separate, with legacy fallbacks and explicit unsupported-token errors.", "hits": [
+         ["7376c805a404c1ec62ac0e2163cf5b871d4a1325eeb0cf16231d878ce73ceb68", [27]],
+         ["04755352472fbf9380be4aee519f5057dd848aa03d4e52da676f20329a1f6103", [28]],
+         ["721fcdc355540bb18ee398916f9f4ab5b144951d65092c9cf8cbd24e0c84d5c1", [29]],
+         ["bc6956ed0f5f41f4858cc80e0e0a182010a99756e43d1a6e90ce1a6e2a4060ae", [30]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS", "PROGRAM_FILES"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["9899afa35113cebfbb952e2faddd3a5862a224bb5e434e589cd6bb12a5978ecc", [31]]
        ]}
     ]
   }

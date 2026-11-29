@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "apps/control/driver_pack.h"
 #include "ndp_views.h"
+#include "sdk/private/csidl_folders.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -481,16 +482,49 @@ static void installer_effects(struct dp_plan *p)
  * exception of the INF Strings section"; Wine get_string_subst order). */
 static const char *text_of(const struct dp_plan *p,const char *key,const char *name)
 { const struct ndp_value_view *v=find(p,key,name);assert(v);return (const char *)v->data; }
+static int parse_media(struct dp_plan *p,const char *media,const char *values,char reason[160])
+{
+    const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+    assert(snprintf(input,sizeof(input),"%s[Operations]\nCharacteristics=4\nAddReg=Values\n[Values]\n%s",header,values)<(int)sizeof(input));checks++;
+    return dp_parse_media(p,"model.inf",&d,2,0x0409u,media,0,fetch,NULL,reason);
+}
+static void refused(struct dp_plan *p,const char *line,long dirid)
+{
+    char reason[160],want[160];
+    snprintf(want,sizeof(want),"The INF uses directory ID %ld, which has no CiukiOS folder.",dirid);
+    assert(parse_media(p,"D:\\NET",line,reason)==-EINVAL && !strcmp(reason,want));
+}
 static void dirids(struct dp_plan *p)
 {
-    /* NVIDIA nvenetxp.inf: HKR, Uninstall, INFSrcDir, 0, %01% (the owner's pack). */
-    assert(!parse(p,"","","HKR, Uninstall, INFSrcDir, 0, %01%\n"));
-    assert(!strcmp(text_of(p,"adapter/Uninstall","INFSrcDir"),"C:\\System\\drivers\\model-00-00-0"));
-    assert(!strcmp(p->manifest.package,"model-00-00-0"));
+    char reason[160];
+    /* Round 17 (lead decision 1): DIRID 1 is the folder the INF is installed
+     * from, recorded in the manifest (NVIDIA nvenetxp.inf: HKR, Uninstall,
+     * INFSrcDir, 0, %01%, the owner's pack). */
+    assert(!parse_media(p,"D:\\Drivers\\Net","HKR, Uninstall, INFSrcDir, 0, %01%\nHKR,,File,0,%1%\\nic.sys\n",reason));
+    assert(!strcmp(text_of(p,"adapter/Uninstall","INFSrcDir"),"D:\\Drivers\\Net") && !strcmp(p->manifest.media,"D:\\Drivers\\Net"));
+    assert(!strcmp(text_of(p,"adapter/","File"),"D:\\Drivers\\Net\\nic.sys"));
+    for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+    ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+    /* The drive root keeps one backslash before '\' (SetupAPI no_trailing_slash). */
+    assert(!parse_media(p,"E:\\","HKR,,Root,0,%01%\\nic.sys\nHKR,,Bare,0,%01%\n",reason));
+    assert(!strcmp(text_of(p,"adapter/","Root"),"E:\\nic.sys") && !strcmp(text_of(p,"adapter/","Bare"),"E:\\"));
+    /* Without a recorded folder, or with an unsafe one, DIRID 1 refuses. */
+    assert(parse(p,"","","HKR,,Src,0,%01%\n"));
+    const char *bad[]={"NET","D:NET","1:\\x","D:\\a\tb"};
+    for(unsigned i=0;i<4;i++) assert(parse_media(p,bad[i],"HKR,,V,0,x\n",reason)==-EINVAL && !strcmp(reason,"Unsafe or oversized source folder path."));
+    char longpath[300];memset(longpath,'a',sizeof(longpath));memcpy(longpath,"D:\\",3);longpath[260]=0;
+    assert(parse_media(p,longpath,"HKR,,V,0,x\n",reason)==-EINVAL);longpath[259]=0;
+    assert(!parse_media(p,longpath,"HKR,,V,0,x\n",reason) && strlen(p->manifest.media)==259);
+    /* An INF without %1% needs no folder; the manifest records it anyway. */
+    assert(!parse_media(p,"",  "HKR,,V,0,x\n",reason) && !p->manifest.media[0]);
     assert(!parse(p,"","","HKR,,Win,0,%10%\nHKR,,Sys,0,\"%11%\\vendor.dll,Entry\"\nHKR,,Drv,0,%12%\\mini.sys\n"
                           "HKR,,Inf,0,%17%\\oem.inf\nHKR,,Help,0,%18%\nHKR,,Fonts,0,%20%\nHKR,,Abs,0,%-1%\\x\nHKR,,Abs16,0,%65535%x\n"
                           "HKR,,Root,0,%30%\\boot.ini\nHKR,,Apps,0,%24%\nHKR,,Blank,0,% 11%\nHKR,,Plus,0,%+011%\n"
-                          "HKR,,Unknown,0,%13%\\x\nHKR,,Huge,0,%99999999999%\nHKR,,NotNumber,0,%11x%\nHKR,,Hex,0,%0x0b%\n"
+                          "HKR,,Cmd,0,%13%\\x\nHKR,,Huge,0,%99999999999%\nHKR,,NotNumber,0,%11x%\nHKR,,Hex,0,%0x0b%\n"
+                          "HKR,,Null,0,%0%x\nHKR,,Shared,0,%25%\nHKR,,Mouse,0,%36%\nHKR,,Sys16,0,%50%\nHKR,,Spool,0,%51%\n"
+                          "HKR,,WinBoot,0,%26%\nHKR,,HostBoot,0,%28%\nHKR,,BootHost,0,%31%\nHKR,,Loader,0,%54%\n"
+                          "HKR,,Programs,0,%16422%\\Vendor\nHKR,,Common,0,%16427%\nHKR,,Desk,0,%16409%\nHKR,,Fonts16,0,%16404%\n"
+                          "HKR,,Win16,0,%16420%\nHKR,,AppData,0,%16419%\nHKR,,Docs,0,%16430%\n"
                           "HKLM,Software\\Dirid,%11%,0,%12%\n"));
     assert(!strcmp(text_of(p,"adapter/","Win"),"C:\\WINDOWS"));
     assert(!strcmp(text_of(p,"adapter/","Sys"),"C:\\WINDOWS\\SYSTEM\\vendor.dll,Entry"));
@@ -498,20 +532,48 @@ static void dirids(struct dp_plan *p)
     assert(!strcmp(text_of(p,"adapter/","Inf"),"C:\\WINDOWS\\INF\\oem.inf"));
     assert(!strcmp(text_of(p,"adapter/","Help"),"C:\\WINDOWS\\HELP"));
     assert(!strcmp(text_of(p,"adapter/","Fonts"),"C:\\WINDOWS\\FONTS"));
-    assert(!strcmp(text_of(p,"adapter/","Abs"),"\\x") && !strcmp(text_of(p,"adapter/","Abs16"),"x"));
+    assert(!strcmp(text_of(p,"adapter/","Abs"),"\\x") && !strcmp(text_of(p,"adapter/","Abs16"),"x") && !strcmp(text_of(p,"adapter/","Null"),"x"));
     /* A trailing backslash is dropped before '\' (SetupAPI no_trailing_slash). */
     assert(!strcmp(text_of(p,"adapter/","Root"),"C:\\boot.ini") && !strcmp(text_of(p,"adapter/","Apps"),"C:\\"));
     assert(!strcmp(text_of(p,"adapter/","Blank"),"C:\\WINDOWS\\SYSTEM") && !strcmp(text_of(p,"adapter/","Plus"),"C:\\WINDOWS\\SYSTEM"));
-    /* No CiukiOS folder for 13, numbers out of range, non-decimal keys: literal. */
-    assert(!strcmp(text_of(p,"adapter/","Unknown"),"%13%\\x") && !strcmp(text_of(p,"adapter/","Huge"),"%99999999999%"));
+    /* Round 17 (lead decision 4): every Windows 98 LDID and NT/shell DIRID
+     * with a CiukiOS equivalent (Resource Kit appendix C; Wine dirid.c). */
+    assert(!strcmp(text_of(p,"adapter/","Cmd"),"C:\\WINDOWS\\COMMAND\\x"));
+    assert(!strcmp(text_of(p,"adapter/","Shared"),"C:\\WINDOWS") && !strcmp(text_of(p,"adapter/","Mouse"),"C:\\WINDOWS"));
+    assert(!strcmp(text_of(p,"adapter/","Sys16"),"C:\\WINDOWS\\SYSTEM") && !strcmp(text_of(p,"adapter/","Spool"),"C:\\WINDOWS\\SPOOL"));
+    assert(!strcmp(text_of(p,"adapter/","WinBoot"),"C:\\") && !strcmp(text_of(p,"adapter/","HostBoot"),"C:\\") &&
+           !strcmp(text_of(p,"adapter/","BootHost"),"C:\\") && !strcmp(text_of(p,"adapter/","Loader"),"C:\\"));
+    /* Shell folders: SHGetFolderPath's machine folders (csidl_folders.h). */
+    assert(!strcmp(text_of(p,"adapter/","Programs"),"C:\\Program Files\\Vendor") &&
+           !strcmp(text_of(p,"adapter/","Common"),"C:\\Program Files\\Common Files"));
+    assert(!strcmp(text_of(p,"adapter/","Desk"),"C:\\WINDOWS\\Desktop") && !strcmp(text_of(p,"adapter/","Fonts16"),"C:\\WINDOWS\\FONTS"));
+    assert(!strcmp(text_of(p,"adapter/","Win16"),"C:\\WINDOWS") && !strcmp(text_of(p,"adapter/","AppData"),"C:\\WINDOWS\\Application Data") &&
+           !strcmp(text_of(p,"adapter/","Docs"),"C:\\Documents"));
+    /* Out-of-range numbers and non-decimal keys are not DIRIDs: literal. */
+    assert(!strcmp(text_of(p,"adapter/","Huge"),"%99999999999%"));
     assert(!strcmp(text_of(p,"adapter/","NotNumber"),"%11x%") && !strcmp(text_of(p,"adapter/","Hex"),"%0x0b%"));
+    for(unsigned c=0;c<64;c++) {
+        char line[64];const char *path=ciuki_csidl_machine_path(c);snprintf(line,sizeof(line),"HKR,,C,0,%%%u%%\n",0x4000u+c);
+        if(path) { assert(!parse_media(p,"D:\\NET",line,reason) && !strcmp(text_of(p,"adapter/","C"),path)); }
+        else refused(p,line,0x4000+c);
+    }
+    /* No CiukiOS equivalent: refused with the DIRID named. */
+    const long none[]={2,3,4,5,14,15,16,19,21,22,23,27,29,32,33,34,35,37,52,53,55,56,100,-2,16384+40,16384+17,0x4040,66000,66004,99999};
+    for(unsigned i=0;i<sizeof(none)/sizeof(*none);i++) {
+        char line[64];snprintf(line,sizeof(line),"HKR,,V,0,x%%%ld%%y\n",none[i]);refused(p,line,none[i]);
+    }
+    /* The first refused DIRID is named, in a value name or a global effect too. */
+    refused(p,"HKR,,%22%,0,x\nHKR,,V,0,%14%\n",22);
+    refused(p,"HKLM,Software\\X,V,0,%53%\n",53);
     /* Value names and global effects too ("anywhere a string is expected"). */
-    assert(p->manifest.effect_count==1);
+    assert(!parse(p,"","","HKLM,Software\\Dirid,%11%,0,%12%\n") && p->manifest.effect_count==1);
     const struct ndp_effect_view *e=ndp_effect_ref(&p->manifest,0);
     assert(!strcmp(e->value.name,"C:\\WINDOWS\\SYSTEM") && !strcmp((const char *)e->value.data,"C:\\WINDOWS\\SYSTEM32\\DRIVERS"));
     /* [Strings] first: a defined key named 11 wins; %% stays an escape. */
     assert(!parse(p,"","","HKR,,Mine,0,%11%\nHKR,,Escaped,0,%%11%%\n[Strings]\n11=\"own value\"\n"));
     assert(!strcmp(text_of(p,"adapter/","Mine"),"own value") && !strcmp(text_of(p,"adapter/","Escaped"),"%11%"));
+    /* A [Strings] key also hides a refused DIRID. */
+    assert(!parse(p,"","","HKR,,Mine,0,%14%\n[Strings]\n14=\"cpl\"\n") && !strcmp(text_of(p,"adapter/","Mine"),"cpl"));
     /* Substituted once: a [Strings] value holding %11% stays literal. */
     assert(!parse(p,"","","HKR,,Once,0,%path%\n[Strings]\npath=\"%11%\\x\"\n"));
     assert(!strcmp(text_of(p,"adapter/","Once"),"%11%\\x"));
@@ -520,6 +582,27 @@ static void dirids(struct dp_plan *p)
     assert(!strcmp(text_of(p,"adapter/","Env"),"%SystemRoot%\\C:\\WINDOWS\\SYSTEM"));
     /* ServiceBinary keeps its literal %12%\ policy form (header above). */
     assert(!strcmp(p->manifest.files[p->manifest.binary].name,"mini.sys"));
+    /* DestinationDirs: DIRIDs whose folder is below the Windows folder
+     * install there; the others refuse with the DIRID named. */
+    static const struct { const char *dirid,*why; uint32_t want; } dests[]={
+        {"25",NULL,25},{"36",NULL,36},{"50",NULL,50},{"16404",NULL,16404},{"16420",NULL,16420},{"16421",NULL,16421},
+        {"30","The INF copies files to directory ID 30, outside the Windows folder driver packages install into.",0},
+        {"16422","The INF copies files to directory ID 16422, outside the Windows folder driver packages install into.",0},
+        {"1","The INF copies files to directory ID 1, outside the Windows folder driver packages install into.",0},
+        {"13","The INF copies files to directory ID 13, outside the Windows folder driver packages install into.",0},
+        {"14","The INF uses directory ID 14, which has no CiukiOS folder.",0},
+        {"16424","The INF uses directory ID 16424, which has no CiukiOS folder.",0}};
+    for(unsigned i=0;i<sizeof(dests)/sizeof(*dests);i++) {
+        const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+        snprintf(input,sizeof(input),"%s[Operations]\nCharacteristics=4\nCopyFiles=extra\n[extra]\nhelper.dat\n[DestinationDirs]\nextra=%s\n",header,dests[i].dirid);
+        int r=dp_parse_media(p,"model.inf",&d,2,0x0409u,"D:\\NET",0,fetch,NULL,reason);checks++;
+        if(!dests[i].why) {
+            assert(!r);unsigned k=0;while(strcmp(p->manifest.files[k].name,"helper.dat")) k++;
+            assert(p->manifest.destinations[k].dirid==dests[i].want && ndp_dirid_known(dests[i].want));
+        } else assert(r==-EINVAL && !strcmp(reason,dests[i].why));
+    }
+    assert(!strcmp(ndp_dirid_folder(25),"") && !strcmp(ndp_dirid_folder(50),"SYSTEM") && !strcmp(ndp_dirid_folder(16404),"FONTS") &&
+           !ndp_dirid_folder(13) && !ndp_dirid_folder(30) && !ndp_dirid_folder(16409));
 }
 /* fx-ndis round 16: Windows 98 model/DevLoader selection. */
 static int win9x_parse(struct dp_plan *p,const char *signature,const char *vxds,const char *extra,char reason[160])
@@ -545,10 +628,58 @@ static void win9x(struct dp_plan *p)
         assert(!strcmp(text_of(p,"adapter/","DeviceVxDs"),"Rtnic.sys") && find(p,"adapter/","Speed")->data[0]==10);
         assert(find(p,"adapter/NDIS","MajorNdisVersion")->bytes==1);
     }
-    /* NT selection keeps priority when the INF has an NT install. */
-    assert(!win9x_parse(p,"$Chicago$",vxd,"[Card.ndi.NT]\nCopyFiles=card.files\n[Card.ndi.NT.Services]\nAddService=Model,2,Service\n"
-                        "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n",reason));
-    assert(!strcmp(p->manifest.install,"Card.ndi.nt") && !strcmp(p->manifest.service,"Model"));
+    /* Round 17 (lead decision 3): a Windows 4 INF installs as Windows 98
+     * installs it even when it also has an NT install (Realtek Netrtlx.inf:
+     * RTL8139.ndi with Rtnic.sys on its 98/ME media); the NT selection is
+     * DP_PARSE_NT_ONLY, used when the Windows 98 one fails. */
+    const char *nt="[Card.ndi.NT]\nCopyFiles=nt.files\n[Card.ndi.NT.Services]\nAddService=Model,2,Service\n"
+                   "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n[nt.files]\nmini.sys\n";
+    assert(!win9x_parse(p,"$Chicago$",vxd,nt,reason));
+    assert(!strcmp(p->manifest.install,"Card.ndi") && !strcmp(p->manifest.service,"Rtnic") && p->win98 && p->nt_alternative==0);
+    {
+        const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+        assert(!dp_parse_media(p,"model.inf",&d,2,0x0409u,NULL,DP_PARSE_NT_ONLY,fetch,NULL,reason));
+        assert(!strcmp(p->manifest.install,"Card.ndi.nt") && !strcmp(p->manifest.service,"Model") && !p->win98 && p->nt_alternative);
+    }
+    /* A decorated NT model section is ignored by the Windows 98 selection
+     * (it reads the first [Manufacturer] field only). */
+    {
+        const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+        assert(snprintf(input,sizeof(input),
+            "[Version]\nSignature=\"$Chicago$\"\nClass=Net\nProvider=Model\nDriverVer=1,1\n"
+            "[Manufacturer]\nModel=Models,NTx86\n[Models]\nModel=Card.ndi,PCI\\VEN_1234&DEV_5678\n"
+            "[Models.NTx86]\nModel=Card.ndi,PCI\\VEN_1234&DEV_5678\n"
+            "[Card.ndi]\nAddReg=card.reg\nCopyFiles=card.files\n"
+            "[card.reg]\nHKR,,DevLoader,0,\"*ndis\"\nHKR,,DeviceVxDs,0,\"rtnic.sys\"\n"
+            "[card.files]\nrtnic.sys\n[DestinationDirs]\nDefaultDestDir=11\n%s",nt)<(int)sizeof(input));
+        assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && !strcmp(p->manifest.install,"Card.ndi") && !strcmp(p->manifest.models,"Models"));
+        assert(!dp_parse_media(p,"model.inf",&d,2,0x0409u,NULL,DP_PARSE_NT_ONLY,fetch,NULL,reason));
+        assert(!strcmp(p->manifest.install,"Card.ndi.nt") && !strcmp(p->manifest.models,"Models.NTx86"));
+        /* No Windows 98 model for the device: the NT selection. */
+        char *at=strstr(input,"[Models]\nModel=Card.ndi,PCI\\VEN_1234&DEV_5678");assert(at);memcpy(at+33,"9",1);
+        assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && !strcmp(p->manifest.install,"Card.ndi.nt") && !p->win98);
+        checks+=4;
+    }
+    /* The network class installer's Ndi\Install section (Windows 95 DDK
+     * "Network INF Files") runs into the adapter key: DevLoader there. */
+    {
+        const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+        const char *fmt="[Version]\nSignature=\"$Chicago$\"\nClass=Net\nProvider=Model\nDriverVer=1,1\n"
+            "[Manufacturer]\nModel=Models\n[Models]\nModel=Card,PCI\\VEN_1234&DEV_5678\n"
+            "[Card]\nAddReg=card.reg\nCopyFiles=card.files\n[card.reg]\nHKR,Ndi\\Install,,,\"%s\"\nHKR,,Before,0,1\n"
+            "[card.install]\nAddReg=card.ndi\n[card.ndi]\nHKR,,DevLoader,0,\"*ndis\"\nHKR,,DeviceVxDs,0,\"rtnic.sys\"\n"
+            "[card.files]\nrtnic.sys\n[DestinationDirs]\nDefaultDestDir=11\n";
+        snprintf(input,sizeof(input),fmt,"card.install");
+        assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && p->win98 && !strcmp(p->manifest.service,"rtnic"));
+        assert(!strcmp(text_of(p,"adapter/","DevLoader"),"*ndis") && !strcmp(text_of(p,"adapter/Ndi\\Install",""),"card.install"));
+        snprintf(input,sizeof(input),fmt,"absent.install");
+        assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && !strcmp(reason,"Unresolved Needs or install section."));
+        checks+=2;
+    }
+    /* A Windows 98 install CiukiOS cannot load falls back to the NT one. */
+    assert(!win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"rtnic.vxd\"\n",nt,reason) && !strcmp(p->manifest.install,"Card.ndi.nt"));
+    assert(!win9x_parse(p,"$Windows 95$","",nt,reason) && !strcmp(p->manifest.install,"Card.ndi.nt"));
+    /* Without an NT alternative the Windows 98 reason is reported. */
     /* An NT INF never takes the Windows 98 path. */
     assert(win9x_parse(p,"$Windows NT$",vxd,"",reason) && strstr(reason,"No explicit NT install section"));
     assert(win9x_parse(p,"$Chicago$","","",reason) && strstr(reason,"DevLoader"));
@@ -561,5 +692,5 @@ static void win9x(struct dp_plan *p)
 int main(void)
 {
     struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);installer_effects(p);dirids(p);win9x(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults), DIRID substitution, Windows 98 DevLoader selection\n",checks);
+    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults), DIRID substitution and the round 17 DIRID map/media, Windows 98 install preference with NT fallback\n",checks);
 }

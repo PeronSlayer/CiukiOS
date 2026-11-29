@@ -68,11 +68,23 @@ int main(void)
         config[1][0x60/4]=0x10101010; assert(!pci_irq_routed(&p));
         config[1][0x60/4]=0x0b0b0b0b;
     }
+    /* fx-ndis round 17: a CardBus function (bus 3 behind a PCI-to-CardBus
+     * bridge, config 19h) interrupts through the bridge: its line must be
+     * the bridge's and the bridge's own route must qualify. */
+    bridge=(struct pci_func){.dev=3,.vendor=0x104c,.device=0xac1b,.class_code=6,.subclass=7,.header_type=2,.irq_pin=1,.irq_line=11};
+    bridge_present=true;config[3][0x18/4]=0x00030300;
+    struct pci_func card={.bus=3,.vendor=0x10ec,.device=0x8139,.class_code=2,.irq_pin=1,.irq_line=11};
+    assert(pci_irq_routed(&bridge) && pci_irq_routed(&card));
+    card.irq_line=10; assert(!pci_irq_routed(&card)); card.irq_line=11;
+    config[1][0x60/4]=0x8b8b8b8b; assert(!pci_irq_routed(&card)); config[1][0x60/4]=0x0b0b0b0b;
+    config[3][0x18/4]=0x00040400; assert(!pci_irq_routed(&card));   /* another bus, no $PIR entry */
+    bridge.header_type=1; config[3][0x18/4]=0x00030300; assert(!pci_irq_routed(&card));   /* not a CardBus bridge */
+    bridge_present=false;
     g_boot.flags=0; assert(!pci_irq_routed(&p));
     /* The firmware-table route must retain PIIX's strict byte decoding. */
     memset(bios,0,sizeof(bios));memcpy(bios,"$PIR",4);bios[5]=1;bios[6]=48;bios[9]=8;
     bios[32]=p.bus;bios[33]=p.dev*8;bios[34]=0x60;bios[36]=8;checksum();
     assert(pci_irq_routed(&p));config[1][0x60/4]=0x2b2b2b2b;assert(!pci_irq_routed(&p));
     assert(flags==0x200);
-    puts("PCI INTx routes: ICH3 A/D/C and LAN E, reserved bits ignored, disabled routes refused, secondary-bus PIR, malformed/edge guards, strict QEMU PIIX3/4 bytes PASS");
+    puts("PCI INTx routes: ICH3 A/D/C and LAN E, reserved bits ignored, disabled routes refused, secondary-bus PIR, CardBus functions through their bridge, malformed/edge guards, strict QEMU PIIX3/4 bytes PASS");
 }

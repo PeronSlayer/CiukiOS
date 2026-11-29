@@ -4903,12 +4903,12 @@ msgid "Unresolved or oversized model string."
 msgstr "Stringa del modello non risolta o troppo lunga."
 
 #: apps/control/driver_pack.c
-msgid "Install section name too long."
-msgstr "Nome della sezione di installazione troppo lungo."
-
-#: apps/control/driver_pack.c
 msgid "No explicit NT install section."
 msgstr "Nessuna sezione di installazione NT esplicita."
+
+#: apps/control/driver_pack.c
+msgid "Install section name too long."
+msgstr "Nome della sezione di installazione troppo lungo."
 
 #: apps/control/driver_pack.c
 msgid "Services section name too long."
@@ -5039,8 +5039,14 @@ msgid "Malformed DestinationDirs entry."
 msgstr "Voce DestinationDirs non valida."
 
 #: apps/control/driver_pack.c
-msgid "Unsupported destination directory identifier (DIRID)."
-msgstr "Identificatore della cartella di destinazione (DIRID) non supportato."
+#, c-format
+msgid "The INF copies files to directory ID %ld, outside the Windows folder driver packages install into."
+msgstr "Il file INF copia file nella cartella con ID %ld, esterna alla cartella di Windows in cui si installano i pacchetti di driver."
+
+#: apps/control/driver_pack.c
+#, c-format
+msgid "The INF uses directory ID %ld, which has no CiukiOS folder."
+msgstr "Il file INF usa l'ID di cartella %ld, che non ha una cartella corrispondente in CiukiOS."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe destination subdirectory."
@@ -5227,6 +5233,10 @@ msgid "The Windows 98 NDIS miniport is not copied by the package."
 msgstr "Il pacchetto non copia il miniport NDIS di Windows 98."
 
 #: apps/control/driver_pack.c
+msgid "Invalid Windows 98 network install section (Ndi\\Install)."
+msgstr "Sezione di installazione di rete di Windows 98 (Ndi\\Install) non valida."
+
+#: apps/control/driver_pack.c
 msgid "Invalid Ndi parameter default."
 msgstr "Valore predefinito del parametro Ndi non valido."
 
@@ -5269,6 +5279,10 @@ msgstr "Tipo di valore predefinito Ndi non supportato."
 #: apps/control/driver_pack.c
 msgid "A co-installer DLL is not copied to the system directory by the package."
 msgstr "Il pacchetto non copia una DLL di co-installer nella cartella di sistema."
+
+#: apps/control/driver_pack.c
+msgid "Unsafe or oversized source folder path."
+msgstr "Percorso della cartella di origine non sicuro o troppo lungo."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe package directory."

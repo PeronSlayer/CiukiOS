@@ -437,6 +437,8 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
     CHECK(hardware_id); CHECK(name); CHECK(provider); CHECK(driver_version); CHECK(reason);
 #undef CHECK
+    /* Round 17: DIRID 1's folder; a converted v1-v8 record has none. */
+    if(!ndp_media_valid(m->media) || (m->origin.version && m->media[0])) return 0;
     if(!ndp_component(m->package) || !ndp_component(m->service) || !ndp_component(m->inf) ||
        m->device.bus>255 || m->device.slot>31 || m->device.function>7 || m->device.vendor>65535 ||
        m->device.device>65535 || m->device.sub_vendor>65535 || m->device.sub_device>65535 || m->device.revision>255) return 0;

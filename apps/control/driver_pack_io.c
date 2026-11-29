@@ -141,7 +141,7 @@ static int hash_write(void *ctx,const void *data,uint32_t bytes)
     }
     if(h->at+bytes>=sizeof(h->dos)) {
         uint32_t offset=(uint32_t)h->dos[60]|((uint32_t)h->dos[61]<<8)|((uint32_t)h->dos[62]<<16)|((uint32_t)h->dos[63]<<24);
-        if(offset<=CIUKI_PACK_FILE_LIMIT-sizeof(h->pe)) {
+        if(offset<=UINT32_MAX-sizeof(h->pe)) {
             uint32_t start=h->at>offset?h->at:offset,end=h->at+bytes;
             if(end>offset+sizeof(h->pe)) end=offset+sizeof(h->pe);
             if(end>start) memcpy(h->pe+start-offset,(const uint8_t *)data+start-h->at,end-start);
@@ -209,31 +209,48 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
     else name=inf;
     uint32_t language;int r=dp_machine_language(REG_FILE,&language);
     if(r) { snprintf(reason,160,_("Cannot read the system locale for INF installation."));return r; }
-    r=dp_parse_language(plan,name,dev,2,language,fetch,folder,reason); if(r) return r;
-    for(unsigned i=0;i<plan->manifest.file_count;i++) {
-        struct ndp_file *file=&plan->manifest.files[i];
-        uint32_t bytes; uint8_t hash[32];
-        int e=plan->cabinet_only[i]?-ENOENT:hash_file(folder,plan->source[i],ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
-        if(e==-ENOENT && plan->cabinet[i][0]) {
-            e=hash_file(folder,plan->cabinet[i],ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
-            if(!e) strcpy(plan->source[i],plan->cabinet[i]);
-            else if(e==-ENOENT) {
-                /* The declared cabinet may be in the disk path or at the
-                 * distribution root. Resolve only these two named places. */
-                char archive[192],candidate[192];const char *member;
-                if(ciuki_pack_source_path(plan->cabinet[i],archive,&member)==1) {
-                    const char *base=strrchr(archive,'/');
-                    if(base && snprintf(candidate,sizeof(candidate),"%s/%s",base+1,member)<(int)sizeof(candidate)) {
-                        e=hash_file(folder,candidate,ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
-                        if(!e) strcpy(plan->source[i],candidate);
+    /* fx-ndis round 17 (lead decision 1): DIRID 1 is this folder, as Win32
+     * names it. A folder Win32 cannot name in the system code page has no
+     * DIRID 1 (an INF that uses it is refused with the DIRID named). */
+    char media[NDP_MEDIA];if(dp_win32_path(folder,media,sizeof(media))) media[0]=0;
+    /* Round 17 (lead decision 3): the Windows 98 install of a Windows 4 INF
+     * when its files are on the media, else its NT install. */
+    char missing[160]="";
+    for(unsigned flags=0;;flags=DP_PARSE_NT_ONLY) {
+        r=dp_parse_media(plan,name,dev,2,language,media,flags,fetch,folder,reason);
+        /* No NT install either: the Windows 98 install's missing file. */
+        if(r==-EINVAL && flags && !plan->nt_alternative) { snprintf(reason,160,"%s",missing);return r; }
+        if(r) return r;
+        int retry=0;
+        for(unsigned i=0;i<plan->manifest.file_count;i++) {
+            struct ndp_file *file=&plan->manifest.files[i];
+            uint32_t bytes; uint8_t hash[32];
+            int e=plan->cabinet_only[i]?-ENOENT:hash_file(folder,plan->source[i],ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
+            if(e==-ENOENT && plan->cabinet[i][0]) {
+                e=hash_file(folder,plan->cabinet[i],ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
+                if(!e) strcpy(plan->source[i],plan->cabinet[i]);
+                else if(e==-ENOENT) {
+                    /* The declared cabinet may be in the disk path or at the
+                     * distribution root. Resolve only these two named places. */
+                    char archive[192],candidate[192];const char *member;
+                    if(ciuki_pack_source_path(plan->cabinet[i],archive,&member)==1) {
+                        const char *base=strrchr(archive,'/');
+                        if(base && snprintf(candidate,sizeof(candidate),"%s/%s",base+1,member)<(int)sizeof(candidate)) {
+                            e=hash_file(folder,candidate,ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
+                            if(!e) strcpy(plan->source[i],candidate);
+                        }
                     }
                 }
             }
+            if(e==-ENOENT && !flags && plan->win98) {
+                snprintf(missing,sizeof(missing),_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]);retry=1;break;
+            }
+            if(e || (plan->source_size[i] && plan->source_size[i]!=bytes)) { snprintf(reason,160,_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
+            if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,_("Source INF changed during selection; select the package again.")); return -EINVAL; }
+            file->bytes=bytes; memcpy(file->hash,hash,32);
+            if(*prefix) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }
         }
-        if(e || (plan->source_size[i] && plan->source_size[i]!=bytes)) { snprintf(reason,160,_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
-        if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,_("Source INF changed during selection; select the package again.")); return -EINVAL; }
-        file->bytes=bytes; memcpy(file->hash,hash,32);
-        if(*prefix) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }
+        if(!retry) break;
     }
     ndp_seal(&plan->manifest); snprintf(reason,160,"%s",plan->manifest.reason); return 0;
 }

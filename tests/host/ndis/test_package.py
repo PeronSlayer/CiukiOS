@@ -53,6 +53,26 @@ class PackageTests(unittest.TestCase):
                         'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
         subprocess.run([binary], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
 
+    def test_pack_windows98_selection(self):
+        """Round 17: Windows 98 install preference and NT fallback on the owner's pack INFs (read-only, skipped without it)."""
+        pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+        if not (pack / 'added').is_dir():
+            self.skipTest('owner driver pack not present')
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'pack-selection'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', 'tests/host/ndis/pack_selection_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as temp:
+            result = subprocess.run([binary, str(pack), temp], cwd=ROOT, capture_output=True, text=True, timeout=300,
+                                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
+        self.assertIn('PASS fx-ndis round 17 pack selection', result.stdout)
+
     def test_setup_files(self):
         """Round 11: DIRIDs, VS_FIXEDFILEINFO and CopyFiles/DelFiles decisions (setup_files.c)."""
         OUT.mkdir(parents=True, exist_ok=True)

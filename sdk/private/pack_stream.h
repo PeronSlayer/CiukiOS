@@ -11,9 +11,10 @@
 #include <string.h>
 #endif
 #define CIUKI_PACK_FILE_LIMIT (4u*1024u*1024u)
-/* fx-ndis round 16 (lead decision 2): an INF has no size limit (SetupAPI and
- * SetupX bound it only by memory); its stream is bounded only by the 32-bit
- * file size FAT32 allows. Other package files keep CIUKI_PACK_FILE_LIMIT. */
+/* fx-ndis rounds 16/17 (lead decisions): no driver-package file has a size
+ * limit (SetupAPI and SetupX copy files of any size); its stream is bounded
+ * only by the 32-bit file size FAT32 allows. CIUKI_PACK_FILE_LIMIT stays the
+ * default of ciuki_pack_stream_init_alloc for other callers. */
 #define CIUKI_PACK_INF_LIMIT 0xffffffffu
 typedef int (*ciuki_pack_read)(void *,uint32_t,void *,uint32_t);
 typedef int (*ciuki_pack_write)(void *,const void *,uint32_t);
@@ -92,7 +93,7 @@ static inline int ciuki_pack_header(struct ciuki_pack_stream *s,uint32_t *at,uin
 static inline int ciuki_pack_count(void *ctx,const void *data,uint32_t bytes)
 { (void)ctx;(void)data;(void)bytes;return 0; }
 #include "pack_cab.h"
-/* limit: CIUKI_PACK_FILE_LIMIT, or CIUKI_PACK_INF_LIMIT for an INF. */
+/* limit: CIUKI_PACK_FILE_LIMIT, or CIUKI_PACK_INF_LIMIT for a driver-package file. */
 static inline int ciuki_pack_stream_init_limit(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,
                                               const char *member,ciuki_pack_alloc alloc,ciuki_pack_release release,void *allocator,
                                               uint32_t limit)

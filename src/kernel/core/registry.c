@@ -581,8 +581,18 @@ bool registry_smi_snapshot(struct registry_smi *out)
 
 static void pci_scan(void)
 {
-    /* Bus 0 and firmware-configured secondary buses of PCI-PCI bridges. */
+    /* Bus 0 and firmware-configured secondary buses of PCI-PCI bridges.
+     * fx-ndis round 17: and the CardBus bus of each PCI-to-CardBus bridge
+     * (header type 2, class 06/07) whose CardBus bus number firmware set:
+     * a CardBus card's functions are PCI functions on that bus (Windows 98
+     * Resource Kit ch. 24/30: "CardBus brings ... the benefits of the PCI
+     * bus to the PC Card format"; Linux include/uapi/linux/pci_regs.h
+     * PCI_CB_PRIMARY_BUS 0x18, PCI_CB_CARD_BUS 0x19, PCI_CB_SUBORDINATE_BUS
+     * 0x1a). Their interrupt is the bridge's: the card's CINT# reaches the
+     * host through the bridge, so the inventory gives them the bridge's
+     * line (pci_irq_routed qualifies the bridge's route). */
     uint8_t buses[8] = { 0 };
+    int cardbus_parent[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
     unsigned nb = 1;
     for (unsigned bi = 0; bi < nb; bi++) {
         uint8_t bus = buses[bi];
@@ -623,6 +633,25 @@ static void pci_scan(void)
                     uint32_t il = pci_read(bus, dev, fn, 0x3C);
                     p->irq_line = il & 0xFF;
                     p->irq_pin = (il >> 8) & 0xFF;
+                    if (cardbus_parent[bi] >= 0 && p->irq_pin) p->irq_line = pci[cardbus_parent[bi]].irq_line;
+                } else if ((p->header_type & 0x7F) == 2 && p->class_code == 6 && p->subclass == 7) {
+                    /* PCI_CB_SUBSYSTEM_VENDOR_ID 0x40, PCI_INTERRUPT_LINE 0x3c. */
+                    uint32_t ss = pci_read(bus, dev, fn, 0x40);
+                    p->sub_vendor = ss & 0xFFFF;
+                    p->sub_device = ss >> 16;
+                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
+                    p->irq_line = il & 0xFF;
+                    p->irq_pin = (il >> 8) & 0xFF;
+                    uint32_t numbers = pci_read(bus, dev, fn, 0x18);
+                    uint8_t card = (numbers >> 8) & 0xFF;
+                    bool seen = false;
+                    for (unsigned k = 0; k < nb; k++)
+                        if (buses[k] == card)
+                            seen = true;
+                    if (card && card > bus && (numbers & 0xFF) == bus && !seen) {
+                        if (nb < ARRAY_SIZE(buses)) { cardbus_parent[nb] = (int)(p - pci); buses[nb++] = card; }
+                        else inventory_truncated = true;
+                    }
                 } else if ((p->header_type & 0x7F) == 1) {
                     uint8_t sec = (pci_read(bus, dev, fn, 0x18) >> 8) & 0xFF;
                     bool seen = false;

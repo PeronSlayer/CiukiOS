@@ -396,6 +396,11 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
 # fx-reportdest: the manual upload destination and bilingual collector frames.
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
+# fx-ndis round 17: CardBus buses behind PCI-to-CardBus bridges (registry.c pci_scan).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_cardbus_test.c" -o "$out/registry_cardbus_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/registry_cardbus_test"
 # fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
 clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
