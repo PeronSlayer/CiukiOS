@@ -36,6 +36,7 @@
 #include "riva_glx.h"
 #include "riva_glue.h"
 #include "riva_gl.h"
+#include "riva_bufobj.h"
 
 /* glx_symbols.h maps the server's service names onto glxsym; this file fills those very fields, so
  * it needs the plain names back. */
@@ -322,6 +323,18 @@ void *ciuki_utah_context_create(const struct ciuki_utah_target *t, void *share)
     x->c = x->v ? GLXProcs.CreateContext(x->v, s ? s->c : NULL) : NULL;
     x->b = x->c ? GLXProcs.CreateWindowBuffer(x->v, &client, x->w ? &x->w->rec : &window) : NULL;
     if (!x->b) goto fail;
+    /* round 27 (lead decision 2): the NV03 has one texture engine; the nv driver programs ctx->Texture.Unit[0] only
+     * (riva_ctx.c, riva_tex.c), so the core offers one unit, as later Mesa drivers of single-TMU chips set
+     * ctx->Const.MaxTextureUnits in their context constructor (Mesa 6.5.3 mga_xmesa.c / i810context.c: from the
+     * chip's texture units). Before the first make-current: nothing has read it yet. */
+    x->c->gl_ctx->Const.MaxTextureUnits = 1;
+    /* round 27: GL_ARB_vertex_buffer_object in client memory (riva_bufobj.c), registered before the extension
+     * string is first built */
+    if (ciuki_bufobj_context_create(x->c->gl_ctx)) {
+        GLXProcs.DestroyBuffer(x->b);
+        x->b = NULL;
+        goto fail;
+    }
     x->next = contexts;
     contexts = x;
     ++context_count;
@@ -346,6 +359,7 @@ void ciuki_utah_context_destroy(void *handle)
     for (link = &contexts; *link != x; link = &(*link)->next) {}
     *link = x->next;
     --context_count;
+    ciuki_bufobj_context_destroy(x->c->gl_ctx);   /* round 27: its buffer-object references */
     /* the context first: it holds the buffer's Mesa framebuffer and the visual */
     GLXProcs.DestroyContext(x->c);
     GLXProcs.DestroyBuffer(x->b);

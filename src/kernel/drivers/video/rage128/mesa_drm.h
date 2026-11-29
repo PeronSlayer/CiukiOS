@@ -123,6 +123,8 @@ void r128_mesa_set_irq(struct r128_mesa *,uint32_t);
 /* fx-legacydrm round 3: the original r128_cce_dispatch_swap from the private
  * front buffer to the leased scanout (card offset, pitch in bytes). */
 int r128_mesa_present(struct r128_mesa *,uint32_t,uint32_t);
+/* fx-gpuhist round 27: the original swap's LAST_FRAME_REG write alone (the converting PRESENT copies with the CPU). */
+int r128_mesa_present_frame(struct r128_mesa *);
 /* fx-gpuhist round 24: the windowed swap, one r128_cce_dispatch_swap BITBLT_MULTI per rectangle rect[i] = {sx, sy, dx,
  * dy, width, height} from the client's plane at card offset `plane` (its front or back) to the leased scanout (card
  * offset, pitch in bytes); callers admit the boxes (drm_window_boxes_check). At most R128_MESA_WINDOW_RECTS. */

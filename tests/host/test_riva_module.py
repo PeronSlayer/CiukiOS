@@ -32,7 +32,7 @@ KERNEL = ROOT / 'src/kernel/drivers/video/riva128'
 # replaces GetPixel/PutPixel); every other check of the sanitizers stays on.
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize=pointer-overflow', '-fno-sanitize-recover=undefined',
        '-fno-omit-frame-pointer']
-SCENARIOS = ('proc', 'probe', 'render', 'stencil', 'rebind', 'window')
+SCENARIOS = ('proc', 'probe', 'render', 'stencil', 'rebind', 'window', 'bufobj')   # round 27: bufobj
 # Mesa 3.2 predates compressed textures: opengl32's seven ARB entries have nothing to forward to and
 # raise GL_INVALID_OPERATION (mesa_dispatch.inc).
 ABSENT = ['glCompressedTexImage1DARB', 'glCompressedTexImage2DARB', 'glCompressedTexImage3DARB',
@@ -89,6 +89,7 @@ class RivaModule(unittest.TestCase):
         self.assertIn('module: stencil software triangle', out)
         self.assertIn('module: single-buffered stencil', out)
         self.assertIn('module: rebind 2 revokes', out)
+        self.assertIn('module: buffer objects', out)
 
     def test_wire_constants_are_the_kernels(self):
         """riva_wire.h repeats the numbers of nv3_3d_drm.h (it cannot include kernel headers): they are compared here,

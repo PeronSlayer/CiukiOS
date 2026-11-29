@@ -4004,3 +4004,50 @@ Radeon the section's idle proof then `transport.memory` (whose platform implemen
 staged by rows (`mesa_owner.c convert_rects`). Follows the X server's `ExaDoPrepareAccess -> exaWaitSync` before CPU access
 (xorg-server 1.7.7 exa.c:338) and each DDX's WaitMarker. Equal layouts keep the engine copy unchanged. Sources, residual cost
 (the plane is read by the CPU, the screen never) and open hardware items: `docs/validation/fx-gpuhist-r26-A1.md`.
+
+## Round 27 (2026-11-29, lead decisions of 12:55)
+
+**1. ViRGE scissored clears.** Upstream Mesa 6.5.3 `s3vDDClear` (`s3v_state.c`) clears through the 2D engine: its
+`#if 1 /* soft (0)/hw (1)*/` branch is a Rectangle Fill per buffer (BitBLT packet 0xa4d4, ROP 0xF0, DB019-B 15.4.4.2), and it
+computes the draw buffer's box `cx, cy, cw, ch` (the core's `_Xmin.._Ymax`, which include the GL scissor) without using it
+("XXX FIX ME"). So a scissored clear is the verified fill too: the box becomes the fills' hardware clip (CLIP_L_R/CLIP_T_B,
+19.4, inclusive), in the engine's top-down rows; the depth fill's rectangle is the box. The kernel verifier already bounds a
+fill by its clip inside the client's own surface (`s3v_verify.c s3v_fill`), so nothing changes in the kernel. A colour-masked
+clear stays on the CPU (the 2D fill has no write mask), and the harness keeps forbidding CPU clears. PATCHES.md item 47; test
+`s3v_module_test.c render/front` (the exact box painted by the engine, no software span, an empty box writes nothing).
+
+**The draw buffer.** WineD3D's D3D7 frames after a DirectDraw Flip are drawn on GL_FRONT. Upstream `s3vDDSetDrawBuffer`
+stores the plane in `drawOffset`, which nothing reads; the engine's destination follows `EnabledFlags`, fixed at creation.
+The engine now follows the draw buffer Mesa resolved, sending the pending stream first (upstream's commented-out
+`FLUSH_BATCH`), because the verifier binds one surface per stream. PATCHES.md item 48; test `s3v_module_test.c contexts`.
+
+**Round 26 addendum.** `s3v_gl.c` collects the drawable with its context (fx-tridentxp round 10's change in
+`trident_gl.c`); `s3v_module_test.c contexts` (double, single, double, double after GL_FRONT) fails on the old loader (the
+single-buffered context drew on GL_BACK). Riva's loader has no shared drawable: `riva_gl.c ciuki_utah_context_create`
+makes a visual, context and window buffer per context.
+
+**Failed presentations.** A refused PRESENT_PLANE/PRESENT_WINDOW fails that request only (`s3v_session.c presented`), as
+`sdk/mesa/device.c` returns the exchange's error without recording a device error; the sticky error made every later GL
+call (glGetError included) raise GL_INVALID_OPERATION and WineD3D's error drain never ended.
+
+**2. Riva 128 under WineD3D, option A.** `sdk/utah-historical/riva_bufobj.c` gives the Mesa 3.2.1 core
+GL_ARB_vertex_buffer_object in client memory, following Mesa 6.5.3's core (`bufferobj.c`, `varray.c update_array`,
+`api_validate.c`) and Mesa 7.11.2's CheckArrayBounds; the pixel pack/unpack targets work too (Mesa 6.5.3 accepts them
+whatever the extension flags) but GL_ARB/EXT_pixel_buffer_object are not advertised, since Mesa 3.2's `gl_GetTexImage`
+rejects the GL 1.2 packed types WineD3D's `test_pbo_functionality` reads back (WineD3D would turn PBOs off after a GL error).
+The context offers one texture unit (`ctx->Const.MaxTextureUnits = 1`, as Mesa 6.5.3's s3v and G200 mga contexts do; the nv
+driver programs `Unit[0]` only). DirectDraw's Flip reaches `cm_device_present_plane`: BACK is the original swap
+(RivaSwapBuffers) of the current context, FRONT nothing. Result in the WineD3D harness (i386 mode, overlay of round 26 with
+`build/codex/r27/module_family_present_plane.patch`): D3D7, D3D8 and D3D9 PASS, no refusal, no violation.
+
+**3. Rage 128.** The converting PRESENT writes `R128_LAST_FRAME_REG` after the copy, the two ring words that end the
+original `r128_cce_dispatch_swap` (Linux v6.1 `r128_state.c` 519-530), with the value the BLIT path writes
+(`rage128/mesa_drm.c r128_mesa_present_frame`). Test: `r128_window_present_test.c`.
+
+**5. Depth 15 per upstream DDX.** xf86-video-sis 0.12.0 refuses depth 15 on SIS_300_VGA and SIS_315_VGA (`sis_driver.c`
+4015-4037) and xf86-video-tdfx 1.5.0 accepts depths 8, 16 and 24 only (`tdfx_driver.c` 891-904): those two keep 5:6:5.
+xf86-video-savage 2.3.9 offers depth 15 at 16 bpp (`savage_driver.c` 1121-1144; `SavageModeInit` CR67 0x20/0x30; XAA plane
+mask 0x7FFF): `s3savage/platform.c platform_tuple` accepts the 32K-colour modes, publishes them as X1R5G5B5 and runs the DDX
+at depth 15 (`ddx.c` `storage_bits`, `set_format`). Tests: `savage_ddx_test.c` (CR67 per depth, depth 15 included),
+`savage_platform_test.c` (mode 0x131). The Savage 3D families' conversion paths (round 26) now run on a real desktop mode;
+the colours and timing on a board are a ledger item.

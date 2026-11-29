@@ -88,6 +88,8 @@ FAMILY_FILES=(
     'src/kernel/drivers/video/historical/trident_verify.h',
     # fx-gpuhist rounds 14-17: the Riva 128 client of the Utah-GLX module (exact family adapter: the module's glue,
     # its DRM client library, its GL half and its cm_* boundary; the generic opengl32 side is module.c, below)
+    'sdk/utah-historical/riva_bufobj.c',   # fx-gpuhist round 27: the module's buffer-object layer
+    'sdk/utah-historical/riva_bufobj.h',
     'sdk/utah-historical/riva_capture.h',
     'sdk/utah-historical/riva_client.c',
     'sdk/utah-historical/riva_client.h',

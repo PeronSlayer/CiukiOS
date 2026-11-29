@@ -171,3 +171,20 @@ CiukiOS code of the round: `riva_glue.c` replays the surfaces, the triangle obje
 stream of a windowed session (the kernel forgets them after each request) and never ends a stream between the two
 triangles of a point or line quad; `riva_gl.c` gives each window context a server window record that is the drawable's own
 box; `riva_wire.c`/`riva_module.c` open, present and rebind windowed sessions.
+
+## Round 27 (2026-11-29, fx-gpuhist lead decision 2)
+
+No upstream line is changed; the build-copy patch count stays eight. CiukiOS code of the round:
+- `sdk/utah-historical/riva_bufobj.c` (new unit, compiled into the module's closure; `build.py unit_jobs`):
+  GL_ARB_vertex_buffer_object for the Mesa 3.2.1 core in client memory, as later Mesa's core serves drivers without hardware
+  buffer objects (Mesa 6.5.3 `main/bufferobj.c`, `main/varray.c update_array`, `main/api_validate.c`; Mesa 7.11.2
+  `api_validate.c` CheckArrayBounds). Buffer names per share group (Mesa 3.2's `gl_shared_state`), stores malloc'd, offsets
+  resolved through the core's own gl*Pointer entries and re-resolved before a draw when the store moved, element and pixel
+  (pack/unpack) buffers, `glGet*` bindings, `glGetPointerv` offsets, the client attribute stack, deletion resetting the
+  current context's bindings, draws that would read past a store dropped. Only GL_ARB_vertex_buffer_object is advertised
+  (Mesa 3.2's `gl_GetTexImage` cannot pack the GL 1.2 packed types WineD3D's PBO check reads back).
+- `riva_gl.c`: `ctx->Const.MaxTextureUnits = 1` after the context is created (the nv driver programs `Unit[0]` only, as
+  Mesa 6.5.3's s3v and G200 mga contexts set one unit), and the buffer-object state is registered/released per context.
+- `riva_module.c`: `cm_get_proc` asks the buffer-object layer first; `cm_device_present_plane(BACK)` is the original swap
+  (RivaSwapBuffers' blit) of the device's current double-buffered context (DirectDraw's Flip; the kernel has no PRESENT for
+  family 16), FRONT copies nothing.

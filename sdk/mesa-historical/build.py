@@ -357,6 +357,7 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
     path.write_text(data.replace(original8, replacement8))
     patch_s3v_transport(mesa)
     patch_s3v_clear(mesa)
+    patch_s3v_draw_buffer(mesa)
     patch_s3v_extensions(mesa)
     patch_s3v_vertex_stride(mesa)
     patch_failure_paths(mesa)
@@ -914,7 +915,13 @@ def patch_s3v_clear(mesa):
         RDEST_XY, so the fill covers exactly the window's rectangle (the hardware clip is the same rectangle). Only
         s3vDDClear reads these two registers on the front branch (the back branch and the swap are unchanged);
       - the fill's rectangle width field is W - 1 (DB019-B): the colour fill's ScissorWH already is w, one more than the
-        window, and the hardware clip cuts it, as before.
+        window, and the hardware clip cuts it, as before;
+      - round 27 (lead decision 1): the box upstream computes and leaves unused (cx, cy, cw, ch from the draw buffer's
+        _Xmin/_Ymin/_Xmax/_Ymax, which carry the GL scissor: "XXX FIX ME: the cx,cy,cw,ch vars are currently ignored!")
+        becomes the hardware clip (CLIP_L_R / CLIP_T_B, DB019-B 19.4) of both fills, flipped to the engine's top-down rows,
+        and the depth fill's rectangle (RDEST_XY, RWIDTH_HEIGHT) is that box; the colour fill keeps the drawable's
+        rectangle and the clip cuts it. A scissored clear is therefore the engine's fill like any other, as upstream's
+        clear always is; an empty box writes nothing. Unscissored, every word is the one round 22 emitted.
     No function is removed."""
     path = mesa / 'src/mesa/drivers/dri/s3v/s3v_state.c'
     data = path.read_text()
@@ -929,15 +936,32 @@ def patch_s3v_clear(mesa):
     block = data[start:end]
     block = once(block, '#if 1 /* soft (0)/hw (1)*/\n\n\tDEBUG(("*** s3vDDClear ***\\n"));\n\n\tDMAOUT_CHECK(BITBLT_SRC_BASE, 15);\n\t\tDMAOUT(vmesa->SrcBase);',
                  '#if 1 /* soft (0)/hw (1): fx-gpuhist round 21 selects the hardware branch where DB019-B 15.4.4.2 describes it */\n'
-                 '\t{\n\tGLbitfield hw = s3vHardwareClearBits( ctx, mask );\n\n\tDEBUG(("*** s3vDDClear ***\\n"));\n\n'
-                 '\tif (hw & (BUFFER_BIT_BACK_LEFT | BUFFER_BIT_FRONT_LEFT)) {\n'
+                 '\t{\n\tGLbitfield hw = s3vHardwareClearBits( ctx, mask );\n'
+                 '\t/* fx-gpuhist round 27: the box upstream computed and ignored (cx, cy, cw, ch: the GL scissor, "XXX FIX ME") is\n'
+                 '\t * the fills\' hardware clip, inclusive (DB019-B 19.4), in the engine\'s top-down rows; the front branch is\n'
+                 '\t * relative to the screen (the window corner), the back and depth planes to their own origin */\n'
+                 '\tconst __DRIdrawablePrivate *cdPriv = vmesa->driDrawable;\n'
+                 '\tconst GLint cox = (vmesa->EnabledFlags & S3V_BACK_BUFFER) ? 0 : cdPriv->x;\n'
+                 '\tconst GLint coy = (vmesa->EnabledFlags & S3V_BACK_BUFFER) ? 0 : cdPriv->y;\n'
+                 '\tconst GLint crow = cdPriv->h - (cy + ch);\n'
+                 '\tconst GLboolean cbox = cw > 0 && ch > 0;\n'
+                 '\tconst CARD32 clipLR = ((CARD32)(cox + cx) << 16) | (CARD32)(cox + cx + cw - 1);\n'
+                 '\tconst CARD32 clipTB = ((CARD32)(coy + crow) << 16) | (CARD32)(coy + crow + ch - 1);\n'
+                 '\tconst CARD32 zclipLR = ((CARD32)cx << 16) | (CARD32)(cx + cw - 1);\n'
+                 '\tconst CARD32 zclipTB = ((CARD32)crow << 16) | (CARD32)(crow + ch - 1);\n\n'
+                 '\tDEBUG(("*** s3vDDClear ***\\n"));\n\n'
+                 '\tif (cbox && (hw & (BUFFER_BIT_BACK_LEFT | BUFFER_BIT_FRONT_LEFT))) {\n'
                  '\tDMAOUT_CHECK(BITBLT_SRC_BASE, 15);\n\t\tDMAOUT(vmesa->SrcBase);')
+    block = once(block, '\t\tDMAOUT( vmesa->ScissorLR );\n\t\tDMAOUT( vmesa->ScissorTB );\n',
+                 '\t\tDMAOUT( clipLR );   /* round 27: the scissor box (unscissored: ScissorLR) */\n'
+                 '\t\tDMAOUT( clipTB );   /* round 27: (unscissored: ScissorTB) */\n')
     block = once(block, '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\n\tif (mask & BUFFER_BIT_DEPTH) { /* depth */',
-                 '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\t}\n\n\tif (hw & BUFFER_BIT_DEPTH) { /* depth */')
+                 '\t\tDMAOUT(vmesa->DestXY);\n\tDMAFINISH();\n\t}\n\n\tif (cbox && (hw & BUFFER_BIT_DEPTH)) { /* depth */')
     block = once(block, '\t\t\tDMAOUT( (0 << 16) | cw );\n                \tDMAOUT( (0 << 16) | ch );',
-                 '\t\t\tDMAOUT( (0 << 16) | (cw-1) );   /* round 21: inclusive bounds */\n                \tDMAOUT( (0 << 16) | (ch-1) );')
-    block = once(block, '\t\t        DMAOUT( ((cw-1) << 16) | (ch-1) );',
-                 '\t\t        DMAOUT( ((cw-1) << 16) | ch );   /* W-1, H (DB019-B 15.4.4.2) */')
+                 '\t\t\tDMAOUT( zclipLR );   /* round 21: inclusive bounds; round 27: the scissor box */\n                \tDMAOUT( zclipTB );')
+    block = once(block, '\t\t        DMAOUT( ((cw-1) << 16) | (ch-1) );\n\t        \tDMAOUT(0);\n\t\t        DMAOUT( (0 << 16) | 0 );',
+                 '\t\t        DMAOUT( ((cw-1) << 16) | ch );   /* W-1, H (DB019-B 15.4.4.2) */\n\t        \tDMAOUT(0);\n'
+                 '\t\t        DMAOUT( ((CARD32)cx << 16) | (CARD32)crow );   /* round 27: the box\'s corner (unscissored: 0) */')
     block = once(block, '\t\tmask &= ~BUFFER_BIT_DEPTH;\n\t}\n\n\tif (!vmesa->NotClipped) {',
                  '\t}\n\n\tif (!vmesa->NotClipped) {')
     block = once(block, '\tif (!(vmesa->EnabledFlags & S3V_BACK_BUFFER)) {\n\t\tDEBUG(("!S3V_BACK_BUFFER -> flush\\n"));\n\t\tDMAFLUSH();\n\t}',
@@ -958,7 +982,8 @@ def patch_s3v_clear(mesa):
     marker = 'static void s3vDDClear( GLcontext *ctx, GLbitfield mask )\n{'
     function = (
         '/* fx-gpuhist round 21 (CiukiOS addition): the buffers of `mask` the 2D Rectangle Fill may clear. The fill is one rectangle of\n'
-        ' * the driver\'s own draw plane or of its depth plane, painted with one colour: the whole drawable only (no scissor box),\n'
+        ' * the driver\'s own draw plane or of its depth plane, painted with one colour, cut by the hardware clip to the draw\n'
+        ' * buffer\'s box (round 27: the scissor box too, s3vDDClear),\n'
         ' * every colour channel writable (the colour mask is not applied), the buffer the context draws to (the back plane of a\n'
         ' * double-buffered one, the screen plane of a single-buffered one: round 22), and a\n'
         ' * writable depth buffer. Whatever is not named here is cleared by _swrast_Clear. */\n'
@@ -967,8 +992,7 @@ def patch_s3v_clear(mesa):
         '\tconst struct gl_framebuffer *fb = ctx->DrawBuffer;\n'
         '\tconst GLbitfield colour = (vmesa->EnabledFlags & S3V_BACK_BUFFER) ? BUFFER_BIT_BACK_LEFT : BUFFER_BIT_FRONT_LEFT;\n'
         '\tGLbitfield bits = 0;\n\n'
-        '\tif ( fb->_Xmin != 0 || fb->_Ymin != 0 || fb->_Xmax != (GLint) fb->Width || fb->_Ymax != (GLint) fb->Height )\n'
-        '\t\treturn 0;\n'
+
         '\tif ( (mask & fb->_ColorDrawBufferMask[0]) &&\n'
         '\t     fb->_ColorDrawBufferMask[0] == colour &&\n'
         '\t     ctx->Color.ColorMask[RCOMP] && ctx->Color.ColorMask[GCOMP] && ctx->Color.ColorMask[BCOMP] )\n'
@@ -1013,6 +1037,54 @@ def patch_s3v_clear(mesa):
         raise ValueError('s3v depth span pitch source changed')
     path.write_text(data)
 
+
+
+def patch_s3v_draw_buffer(mesa):
+    """fx-gpuhist round 27: the engine draws where glDrawBuffer says.
+
+    Upstream s3vDDSetDrawBuffer records the plane of the new draw buffer in vmesa->drawOffset (the front or the back
+    offset) and nothing reads it: the destination of the 3D state block, the clears and their clip is chosen by
+    vmesa->EnabledFlags & S3V_BACK_BUFFER in s3vUpdateClipping, fixed at context creation from the visual
+    (s3v_context.c). A double-buffered context that selects GL_FRONT (WineD3D D3D7 after a DirectDraw Flip draws its next
+    frame on the shown plane) therefore had its triangles drawn on the back plane while Mesa's spans and clear treated
+    the front buffer as the target. The change keeps drawOffset and makes the engine follow the draw buffer Mesa resolved
+    (ctx->DrawBuffer->_ColorDrawBufferMask[0], set by _mesa_drawbuffers before Driver.DrawBuffer is called; upstream's
+    switch on GL_FRONT_LEFT/GL_BACK_LEFT never sees the GL_FRONT/GL_BACK an application passes): S3V_BACK_BUFFER is
+    toggled in EnabledFlags for a context that has a back buffer, S3V_NEW_CLIP re-runs s3vUpdateClipping (DEST_BASE, the
+    clip, the fill rectangle) and restore_primitive = -1 restates the state block before the next primitive (as
+    s3vSwapBuffers and s3vDDClear do). The pending DMA buffer is sent first (DMAFLUSH), the flush upstream left commented
+    out at the top of the function ("FLUSH_BATCH( vmesa );"): the kernel's D5 verifier binds one surface per stream
+    (s3v_verify.c: every fill and state block of a stream names the plane of the first), so the packets for the old
+    plane and the new one travel in separate streams. The front plane is the screen: in a windowed session the client never draws
+    there (the kernel refuses it; the session's front buffer is the desktop's), so the engine keeps the back plane and
+    Mesa's front-buffer paths keep failing as before. Other draw buffers (GL_FRONT_AND_BACK, GL_NONE) leave the engine
+    as it is."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_state.c'
+    data = path.read_text()
+    old = '\tDEBUG(("vmesa->drawOffset = 0x%x\\n", vmesa->drawOffset));\n/*\treturn GL_TRUE; */\n}'
+    new = ('\t/* fx-gpuhist round 27: the engine follows the draw buffer Mesa resolved (see build.py patch_s3v_draw_buffer) */\n'
+           '\t(void) found;\n'
+           '\tif ( (vmesa->Flags & S3V_BACK_BUFFER) && !gpuhist_s3v_wire_windowed() ) {\n'
+           '\t\tconst GLbitfield draw = ctx->DrawBuffer->_ColorDrawBufferMask[0];\n'
+           '\t\tGLuint enabled = vmesa->EnabledFlags;\n'
+           '\t\tif ( draw == BUFFER_BIT_BACK_LEFT ) enabled |= S3V_BACK_BUFFER;\n'
+           '\t\telse if ( draw == BUFFER_BIT_FRONT_LEFT ) enabled &= ~S3V_BACK_BUFFER;\n'
+           '\t\tif ( enabled != vmesa->EnabledFlags ) {\n'
+           '\t\t\tDMAFLUSH();   /* upstream\'s own FLUSH_BATCH( vmesa ) above: one destination per stream */\n'
+           '\t\t\tvmesa->EnabledFlags = enabled;\n'
+           '\t\t\tvmesa->new_state |= S3V_NEW_CLIP;\n'
+           '\t\t\tvmesa->restore_primitive = -1;\n'
+           '\t\t}\n'
+           '\t}\n'
+           '\tDEBUG(("vmesa->drawOffset = 0x%x\\n", vmesa->drawOffset));\n/*\treturn GL_TRUE; */\n}')
+    if data.count(old) != 1:
+        raise ValueError('s3v draw buffer source changed')
+    data = data.replace(old, new)
+    marker = 'static void s3vDDSetDrawBuffer( GLcontext *ctx, GLenum mode )\n{'
+    if data.count(marker) != 1:
+        raise ValueError('s3v draw buffer function source changed')
+    data = data.replace(marker, 'extern int gpuhist_s3v_wire_windowed(void); /* s3v_session.h (CiukiOS client library) */\n' + marker)
+    path.write_text(data)
 
 def patch_s3v_transport(mesa):
     """Bound the original client's protocol; keep hardware authority external."""

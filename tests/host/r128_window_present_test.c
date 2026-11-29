@@ -30,6 +30,8 @@
 static struct {
     uint8_t *vram;   /* 16 MiB card memory; the scanout at 0 */
     unsigned submits,blits,swaps,idles,guards,last_frames;
+    uint32_t last_frame_value;   /* round 27: what the last LAST_FRAME_REG write carried */
+    int converted_before_frame;  /* round 27: the screen held the converted frame when LAST_FRAME_REG was written */
     int stuck,fail_submit;
     struct r128_mesa_config config;
 } gpu;
@@ -38,13 +40,14 @@ static void deallocate(void *ctx,void *p) { (void)ctx;free(p); }
 /* BITBLT_MULTI (GMC SRC/DST_PITCH_OFFSET_CNTL, memory source, ROP3 S): pitch/offset = pitch in 8-pixel units << 21 |
  * offset in 32-byte units; then src x<<16|y, dst x<<16|y, w<<16|h. Type-0 register writes (the swap's
  * LAST_FRAME_REG) are recorded; anything else is unexpected here. */
+static uint16_t pixel(uint32_t at);
 static void execute(const uint32_t *p,unsigned count)
 {
     for(unsigned at=0;at<count;) {
         uint32_t header=p[at++];unsigned kind=header>>30,n=((header>>16)&0x3fffu)+1;
         if(kind==2) continue;
         assert(n<=count-at);
-        if(kind==0) { assert((header&0x7ffu)*4==0x15e0u /* R128_LAST_FRAME_REG (GUI_SCRATCH_REG0) */ && n==1);gpu.last_frames++;at+=n;continue; }
+        if(kind==0) { assert((header&0x7ffu)*4==0x15e0u /* R128_LAST_FRAME_REG (GUI_SCRATCH_REG0) */ && n==1);gpu.last_frames++;gpu.last_frame_value=p[at];gpu.converted_before_frame=pixel(0)!=0xaaaau;at+=n;continue; }
         assert(kind==3 && (header&0xff00u)==0x9b00u && n==6);
         const uint32_t *q=p+at;
         assert((q[0]&0x7fff00ffu)==(0x72cc0000u|3u|(15u<<4)) && ((q[0]>>8)&15u)==4u);   /* RGB565 */
@@ -199,6 +202,7 @@ int main(void)
     /* The full-screen present is the original swap, unchanged: the whole plane to the top left, LAST_FRAME_REG. */
     fill();
     assert(!r128_mesa_drm_driver.present(client,&screen) && gpu.swaps==1 && !gpu.blits && gpu.last_frames==1);
+    const uint32_t blit_frame=gpu.last_frame_value;   /* round 27: the value the converting present must write too */
     for(uint32_t y=0;y<SCREEN_H;y++) for(uint32_t x=0;x<SCREEN_W;x++)
         assert(pixel((y*SCREEN_W+x)*2)==(x<PLANE_W && y<PLANE_H?pattern(x,y,1):0xaaaau));
     printf("r128 full-screen present: the original r128_cce_dispatch_swap of the whole front plane (unchanged) PASS\n");
@@ -227,7 +231,10 @@ int main(void)
             screen_converted(&w,1);
             struct render3d_window whole={.x=0,.y=0,.count=1,.box={{0,0,PLANE_W,PLANE_H}}};
             fill();busy_left=2;busy_polls=dirty_while_busy=memory_reads=0;
-            assert(!r128_mesa_drm_driver.present(client,&x555) && busy_polls==2 && !dirty_while_busy && !gpu.submits && !gpu.swaps);
+            /* round 27 (lead decision 3): no copy packet, but the swap's LAST_FRAME_REG write, after the converted frame is on the
+             * screen, with the value the BLIT path's original swap writes (clients throttle on it) */
+            assert(!r128_mesa_drm_driver.present(client,&x555) && busy_polls==2 && !dirty_while_busy && gpu.submits==1 && !gpu.swaps &&
+                   !gpu.blits && gpu.last_frames==1 && gpu.last_frame_value==blit_frame && gpu.converted_before_frame);
             assert(gpu.idles==memory_reads+1 && memory_reads>=480);   /* the section's idle proof, then the accessor's wait before every read */
             screen_converted(&whole,1);
             for(uint32_t y=0;y<PLANE_H;y+=11) for(uint32_t x=0;x<PLANE_W;x+=3) {

@@ -478,6 +478,33 @@ int r128_mesa_present_rects(struct r128_mesa *m,uint32_t scanout,uint32_t pitch,
     m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
     return 0;
 }
+/* fx-gpuhist round 27 (lead decision 3): the tail of the original swap for the converting PRESENT, whose copy the CPU makes
+ * (round 26). Linux v6.1 r128_state.c r128_cce_dispatch_swap ends every swap (third_party/linux-dri1-drm/r128/r128_state.c
+ * 519-530): "Increment the frame counter. The client-side 3D driver must throttle the framerate by waiting for this value
+ * before performing the swapbuffer ioctl", one CCE_PACKET0(R128_LAST_FRAME_REG, 0) with the incremented SAREA last_frame.
+ * The same two ring words and the same value r128_mesa_present's swap writes (the SAREA counter set from the client's last
+ * frame, incremented by the swap, then the client's counter left as its last SWAP set it: a presentation is not a client
+ * frame), submitted after the copy, so a client that waits on LAST_FRAME_REG sees the presentation as on the BLIT path. */
+int r128_mesa_present_frame(struct r128_mesa *m) {
+    if(!m || m->scanout_owed) return -EINVAL;
+    drm_r128_private_t *dev_priv=&m->upstream;
+    RING_LOCALS;
+    m->error=0;m->temp_used=0;
+    dev_priv->ring.tail=0;dev_priv->ring.space=RING_WORDS*4;
+    m->state.last_frame=m->last_frame;
+    dev_priv->sarea_priv->last_frame++;
+    BEGIN_RING(2);
+    OUT_RING(CCE_PACKET0(R128_LAST_FRAME_REG, 0));
+    OUT_RING(dev_priv->sarea_priv->last_frame);
+    ADVANCE_RING();
+    COMMIT_RING();
+    m->state.last_frame=m->last_frame;
+    int e=m->error;
+    if(!e) e=submit_words(m,NULL,0);
+    if(e) { m->stats.rejected++;return e; }
+    m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
+    return 0;
+}
 #pragma clang diagnostic pop
 bool r128_mesa_flipping(const struct r128_mesa *m) { return m && m->scanout_owed; }
 bool r128_mesa_shown(const struct r128_mesa *m,uint32_t *offset,uint32_t *frame) {

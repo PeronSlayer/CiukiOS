@@ -109,17 +109,44 @@ static void scenario_render(void)
         GLP(fn_read, "glReadPixels")(5, 5, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
         CHECK(rgb[0] == 248 && rgb[1] == 0 && rgb[2] == 0);   /* the CPU sees what the engine wrote (5 bits of red: the 555 span's 0xf8) */
     }
-    /* what the fill cannot describe stays on the CPU path: a scissor box, a colour mask; a depth-only clear is the depth fill alone */
+    /* round 27 (lead decision 1): a scissored clear is the engine's fill too, as upstream s3vDDClear always clears through the 2D
+     * engine: the scissor box (the cx/cy/cw/ch upstream computed and ignored) is the fills' hardware clip, so exactly the box is
+     * painted, by the engine (no CPU span: the WineD3D harness forbids CPU clears), and every packet passes the real verifier.
+     * A colour mask stays on the CPU path (the fill has no write mask); a depth-only clear is the depth fill alone. */
     {
         const unsigned fills = k.fills;
+        unsigned pixels;
+        struct cm_cost before, after;
+        cm_get_cost(c, &before);
+        pixels = k.fill_pixels;
         GLP(fn_ffff, "glClearColor")(0.0f, 1.0f, 0.0f, 0.0f);
+        GLP(fn_d, "glClearDepth")(0.5);
         GLP(fn_u, "glEnable")(GL_SCISSOR_TEST);
         GLP(fn_iiii, "glScissor")(10, 10, 20, 20);
-        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
-        CHECK(cm_finish(c) == 0 && k.fills == fills && k.refused == 0);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 2 && k.refused == 0 && k.fill_pixels - pixels == 2u * 20u * 20u);
+        cm_get_cost(c, &after);
+        CHECK(after.software_spans == before.software_spans);   /* no CPU span wrote the box */
+        /* GL rows 10..29 are the engine's rows SCREEN_H - 30 .. SCREEN_H - 11, columns 10..29: the corners in, their neighbours out */
         CHECK(pixel(k.owner.layout.back, 15, SCREEN_H - 1 - 15) == 0x03e0 && pixel(k.owner.layout.back, 35, SCREEN_H - 1 - 15) == 0x7c00 &&
               pixel(k.owner.layout.back, 15, SCREEN_H - 1 - 35) == 0x7c00);
+        CHECK(pixel(k.owner.layout.back, 10, SCREEN_H - 11) == 0x03e0 && pixel(k.owner.layout.back, 29, SCREEN_H - 30) == 0x03e0 &&
+              pixel(k.owner.layout.back, 9, SCREEN_H - 11) == 0x7c00 && pixel(k.owner.layout.back, 30, SCREEN_H - 30) == 0x7c00 &&
+              pixel(k.owner.layout.back, 10, SCREEN_H - 10) == 0x7c00 && pixel(k.owner.layout.back, 29, SCREEN_H - 31) == 0x7c00);
+        CHECK(pixel(k.owner.layout.depth, 10, SCREEN_H - 11) == 0x7fff && pixel(k.owner.layout.depth, 29, SCREEN_H - 30) == 0x7fff &&
+              pixel(k.owner.layout.depth, 9, SCREEN_H - 11) == 0xffff && pixel(k.owner.layout.depth, 30, SCREEN_H - 30) == 0xffff &&
+              pixel(k.owner.layout.depth, 10, SCREEN_H - 10) == 0xffff && pixel(k.owner.layout.depth, 29, SCREEN_H - 31) == 0xffff);
+        /* an empty box clears nothing and sends nothing to the engine or the CPU */
+        GLP(fn_iiii, "glScissor")(10, 10, 0, 0);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 2 && k.refused == 0);
+        cm_get_cost(c, &after);
+        CHECK(after.software_spans == before.software_spans);
+        GLP(fn_d, "glClearDepth")(1.0);
         GLP(fn_u, "glDisable")(GL_SCISSOR_TEST);
+        GLP(fn_u, "glClear")(GL_DEPTH_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 3 && pixel(k.owner.layout.depth, 10, SCREEN_H - 11) == 0xffff);
+        k.fills = fills;                                          /* the counts below are relative to the scissor-less start */
         GLP(fn_mask, "glColorMask")(1, 1, 0, 1);
         GLP(fn_ffff, "glClearColor")(1.0f, 1.0f, 1.0f, 0.0f);
         GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
@@ -177,6 +204,15 @@ static void scenario_render(void)
         CHECK(pixel(0, 9, 9) == 0x001f && pixel(0, SCREEN_W - 1, SCREEN_H - 1) == 0x001f);
         CHECK(cm_device_present_plane(d, CIUKI_DRM_FRONT) == 0 && k.plane_presents == 2 && k.swaps == swaps + 1);
         CHECK(cm_device_present_plane(d, 9) == E_INVAL && k.plane_presents == 2);
+        /* round 27: a failed presentation fails that request only, as sdk/mesa/device.c returns it: no sticky session error
+         * (cm_get_cost's error would make opengl32 raise GL_INVALID_OPERATION after every later GL call), and the next
+         * presentation and drawing work */
+        k.fail_present = 1;
+        CHECK(cm_device_present_plane(d, CIUKI_DRM_BACK) == -5 && k.swaps == swaps + 1);
+        cm_get_cost(c, &cost);
+        CHECK(cost.error == 0);
+        CHECK(cm_device_present_plane(d, CIUKI_DRM_BACK) == 0 && k.swaps == swaps + 2);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
     }
     cm_get_cost(c, &cost);
     CHECK(cost.submissions == k.submits && cost.error == 0 && cost.upload_bytes > 0);
@@ -235,14 +271,19 @@ static void scenario_front(void)
         GLP(fn_read, "glReadPixels")(7, SCREEN_H - 1, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
         CHECK(rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 248);     /* the CPU sees the engine's last row */
     }
-    /* what the fill cannot describe stays on the CPU: a scissor box, a masked channel */
+    /* round 27: a scissored clear of the screen plane is the engine's fill cut by the box (screen coordinates: the front
+     * branch's clip is relative to the screen); a masked channel stays on the CPU */
     {
-        const unsigned fills = k.fills;
+        const unsigned fills = k.fills, pixels = k.fill_pixels;
         GLP(fn_ffff, "glClearColor")(1.0f, 0.0f, 0.0f, 0.0f);
         GLP(fn_u, "glEnable")(GL_SCISSOR_TEST);
         GLP(fn_iiii, "glScissor")(10, 10, 20, 20);
         GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
-        CHECK(cm_finish(c) == 0 && k.fills == fills && k.refused == 0);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 1 && k.refused == 0 && k.fill_pixels - pixels == 400u);
+        CHECK(pixel(0, 10, SCREEN_H - 11) == 0x7c00 && pixel(0, 29, SCREEN_H - 30) == 0x7c00 &&
+              pixel(0, 9, SCREEN_H - 11) == 0x001f && pixel(0, 30, SCREEN_H - 30) == 0x001f &&
+              pixel(0, 10, SCREEN_H - 10) == 0x001f && pixel(0, 29, SCREEN_H - 31) == 0x001f);
+        k.fills = fills;
         GLP(fn_u, "glDisable")(GL_SCISSOR_TEST);
         GLP(fn_mask, "glColorMask")(1, 0, 1, 1);
         GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
@@ -567,6 +608,125 @@ static void scenario_elements(void)
            "too (the chip's command register at the first triangle after the flush)\n", one);
 }
 
+/* ---- round 27 (round 26 addendum): successive contexts on one device ------------------------------------------------
+ * The X-less loader keeps one DRI drawable; Mesa 6.5.3 keeps the visual and the draw/read buffers in that drawable's
+ * framebuffer, made with the modes of the first context bound to it, and _mesa_make_current re-applies neither. Contexts
+ * made one after another on one lease (opengl32 may destroy a context and create another of a different pixel format on
+ * the same device) must each draw where GL says:
+ *   A double buffered (GL_BACK: its clear is the engine's fill of the back plane, shown by the kernel's swap),
+ *   B single buffered (GL_FRONT: its clear is the fill of the screen plane, shown at once, no swap),
+ *   C double buffered after the single one (bound at all: a single-buffered drawable refuses it in check_compatible;
+ *     GL_BACK; then glDrawBuffer(GL_FRONT)), and
+ *   D double buffered after one that left GL_FRONT (GL_BACK again, as every new context starts).
+ * The clears are the engine's verified fills (round 21-22), so the planes the model's chip painted are the evidence. */
+#define GL_DRAW_BUFFER 0x0C01u
+#define GL_READ_BUFFER 0x0C02u
+#define GL_FRONT 0x0404u
+#define GL_BACK 0x0405u
+typedef void (*fn_uip)(unsigned, int *);
+static int draw_buffer_is(unsigned want)
+{
+    int draw = 0, read = 0;
+    GLP(fn_uip, "glGetIntegerv")(GL_DRAW_BUFFER, &draw);
+    GLP(fn_uip, "glGetIntegerv")(GL_READ_BUFFER, &read);
+    if ((unsigned)draw != want || (unsigned)read != want)
+        printf("draw buffer 0x%x, read buffer 0x%x, want 0x%x\n", (unsigned)draw, (unsigned)read, want);
+    return (unsigned)draw == want && (unsigned)read == want;
+}
+static void clear_to(float r, float g, float b)
+{
+    GLP(fn_ffff, "glClearColor")(r, g, b, 0.0f);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+}
+static void scenario_contexts(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    unsigned swaps;
+    model_reset(0);
+    d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+
+    /* A: double buffered */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c && cm_make_current(c));
+    if (!c) { cm_device_close(d); return; }
+    CHECK(draw_buffer_is(GL_BACK));
+    clear_to(0, 0, 1);
+    CHECK(cm_finish(c) == 0 && pixel(k.owner.layout.back, 7, 7) == 0x001f && pixel(0, 7, 7) == 0xa5a5);
+    CHECK(cm_swap(c) == 0 && k.swaps == 1 && pixel(0, 7, 7) == 0x001f);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+
+    /* B: single buffered on the same device: its clear paints the screen plane, the back plane stays as A left it */
+    swaps = k.swaps;
+    c = cm_device_context(d, NULL, 0, 0, 0);
+    CHECK(c && cm_make_current(c));
+    if (!c) { cm_device_close(d); return; }
+    CHECK(draw_buffer_is(GL_FRONT));
+    clear_to(1, 0, 1);
+    CHECK(cm_finish(c) == 0 && pixel(0, 7, 7) == 0x7c1f && pixel(0, SCREEN_W - 1, SCREEN_H - 1) == 0x7c1f &&
+          pixel(k.owner.layout.back, 7, 7) == 0x001f);
+    CHECK(cm_swap(c) == 0 && k.swaps == swaps);              /* a single-buffered SwapBuffers is a finish */
+    CHECK(k.refused == 0 && GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+
+    /* C: double buffered after the single-buffered one */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    CHECK(draw_buffer_is(GL_BACK));
+    clear_to(1, 1, 0);
+    CHECK(cm_finish(c) == 0 && pixel(k.owner.layout.back, 7, 7) == 0x7fe0 && pixel(0, 7, 7) == 0x7c1f);
+    CHECK(cm_swap(c) == 0 && pixel(0, 7, 7) == 0x7fe0);
+    /* round 27: glDrawBuffer(GL_FRONT) on a double-buffered lease context moves the ENGINE to the screen plane (upstream's
+     * s3vDDSetDrawBuffer only recorded drawOffset): the clear is the engine's fill of the screen, no CPU span, and a
+     * triangle there is a verified stream on the screen plane; GL_BACK moves it back */
+    {
+        struct cm_cost before, after;
+        const unsigned fills = k.fills, submits = k.submits;
+        cm_get_cost(c, &before);
+        GLP(fn_u, "glDrawBuffer")(GL_FRONT);
+        GLP(fn_u, "glReadBuffer")(GL_FRONT);
+        clear_to(0, 1, 0);
+        CHECK(cm_finish(c) == 0 && pixel(0, 7, 7) == 0x03e0 && pixel(k.owner.layout.back, 7, 7) == 0x7fe0);
+        CHECK(k.fills == fills + 1 && k.fill_pixels >= SCREEN_W * SCREEN_H);
+        triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+        CHECK(cm_finish(c) == 0 && k.submits > submits && k.refused == 0);
+        cm_get_cost(c, &after);
+        CHECK(after.software_spans == before.software_spans);   /* the engine drew and cleared the front, not the CPU */
+        /* front then back work with no finish between: the draw-buffer change sends the pending stream first, so each
+         * stream names one surface (the verifier refuses a stream whose packets name two) */
+        triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+        GLP(fn_u, "glDrawBuffer")(GL_BACK);
+        clear_to(0, 1, 1);
+        triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+        CHECK(cm_finish(c) == 0 && pixel(k.owner.layout.back, 7, 7) == 0x03ff && pixel(0, 7, 7) == 0x03e0 && k.fills == fills + 2);
+        CHECK(k.refused == 0);
+        GLP(fn_u, "glDrawBuffer")(GL_FRONT);
+    }
+    CHECK(k.refused == 0 && GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+
+    /* D: double buffered after one that left GL_FRONT: GL_BACK, the screen untouched until the swap */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c && cm_make_current(c));
+    if (!c) { cm_device_close(d); return; }
+    CHECK(draw_buffer_is(GL_BACK));
+    clear_to(1, 0, 0);
+    CHECK(cm_finish(c) == 0 && pixel(k.owner.layout.back, 7, 7) == 0x7c00 && pixel(0, 7, 7) == 0x03e0);
+    CHECK(cm_swap(c) == 0 && pixel(0, 7, 7) == 0x7c00);
+    CHECK(k.refused == 0 && GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closed_count == 1 && !k.open);
+    printf("module: ViRGE successive contexts on one lease (double, single, double, double after GL_FRONT): each draws where "
+           "GL says, its drawable collected with it\n");
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 ? argv[1] : "";
@@ -579,6 +739,7 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "probe")) scenario_probe();
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "elements")) scenario_elements();
+    else if (!strcmp(name, "contexts")) scenario_contexts();
     else { printf("unknown scenario\n"); return 2; }
     cm_platform_shutdown();
     if (failures) { printf("s3v-module %s: FAIL (%d)\n", name, failures); return 1; }

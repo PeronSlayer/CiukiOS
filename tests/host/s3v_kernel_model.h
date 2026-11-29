@@ -42,6 +42,7 @@ static struct {
     unsigned box_count;
     int refuse_plain_open;
     unsigned fills, fill_pixels;           /* round 21: Rectangle Fill packets executed, pixels written */
+    int fail_present;                      /* round 27: the next PRESENT_PLANE fails with -EIO (a fault of that request) */
     unsigned family;                       /* round 21: the family a QUERY/OPEN reply names (0: the ViRGE's 20) */
     int32_t win_x, win_y;                  /* round 21: the drawable's screen position (the swap's source = box - origin) */
 } k;
@@ -289,6 +290,7 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
         if (a->bytes || (a->resource != CIUKI_DRM_FRONT && a->resource != CIUKI_DRM_BACK)) return E_INVAL;
         if (k.window_service) return E_OPNOTSUPP;
         ++k.plane_presents;
+        if (k.fail_present) { k.fail_present = 0; return -5; }
         return a->resource == CIUKI_DRM_BACK ? do_swap() : 0;
     case CIUKI_DRM_PRESENT_WINDOW:
         if (!k.window_service) return E_OPNOTSUPP;

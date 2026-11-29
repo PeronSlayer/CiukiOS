@@ -53,6 +53,7 @@
 #include "riva_drm.h"
 #include "riva_gl.h"
 #include "riva_wire.h"
+#include "riva_bufobj.h"
 
 #define E_NOMEM (-12)
 #define E_NODEV (-19)
@@ -76,6 +77,7 @@ struct cm_device {
     unsigned long long replayed;
     int follow_error;                  /* the last OPEN of a follow */
     unsigned refused_token, refused_generation;
+    struct cm_context *current;        /* round 27: the context last made current on this device (PRESENT_PLANE) */
 };
 struct cm_context {
     struct cm_device *device;
@@ -265,13 +267,16 @@ struct cm_context *cm_create(const struct cm_display *display, struct cm_context
 void cm_destroy(struct cm_context *c)
 {
     if (!c) return;
+    if (known(c->device) && c->device->current == c) c->device->current = NULL;
     ciuki_utah_context_destroy(c->utah);
     free(c);
 }
 int cm_make_current(struct cm_context *c)
 {
     if (!c) return ciuki_utah_make_current(NULL);
-    return ciuki_utah_make_current(c->utah);
+    if (!ciuki_utah_make_current(c->utah)) return 0;
+    c->device->current = c;
+    return 1;
 }
 int cm_finish(struct cm_context *c)
 {
@@ -303,8 +308,12 @@ int cm_wait_swap(struct cm_context *c) { (void)c; return E_OPNOTSUPP; }
 int cm_flipped(struct cm_context *c) { return c && !c->read_only && !c->window; }
 void *cm_get_proc(const char *name)
 {
+    void *entry;
     if (!name || name[0] != 'g' || name[1] != 'l') return NULL;
-    return ciuki_utah_proc(name);
+    /* round 27: the buffer-object layer's entries first (riva_bufobj.c: the extension's functions, and the core's array,
+     * draw and query entries that resolve offsets into buffer objects), then the core's own table */
+    entry = ciuki_bufobj_proc(name);
+    return entry ? entry : ciuki_utah_proc(name);
 }
 /* Mesa 3.2 shares display lists and texture objects only when the context is created. */
 int cm_share(struct cm_context *dst, struct cm_context *src) { (void)dst; (void)src; return 0; }
@@ -332,12 +341,24 @@ int cm_device_present(struct cm_device *d)
     if (d->windowed) return E_OPNOTSUPP;     /* a window is presented by PRESENT_WINDOW, never PRESENT */
     return d->probe ? E_ACCES : 0;
 }
+/* A present with a source plane (opengl32 gl_mesa_present: DirectDraw's Flip of a leased screen, WineD3D D3D7, after
+ * cm_finish): FRONT is the shown plane itself; BACK puts the back plane on the screen, which for this family is only the
+ * original swap, RivaSwapBuffers' blit through the window clip on the card (the kernel has no PRESENT for family 16), so
+ * round 27 runs that swap for the device's current double-buffered context, as its SwapBuffers would. */
 int cm_device_present_plane(struct cm_device *d, unsigned plane)
 {
+    struct cm_context *c;
+    int e;
     if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
     if (d->probe) return E_ACCES;
     if (d->windowed) return E_OPNOTSUPP;
-    return plane == CIUKI_DRM_FRONT ? 0 : E_OPNOTSUPP;
+    if (plane == CIUKI_DRM_FRONT) return 0;
+    c = d->current;
+    if (!c || c->read_only || !c->double_buffer || c->window) return E_OPNOTSUPP;
+    if (!ciuki_utah_make_current(c->utah)) return E_INVAL;
+    e = ciuki_utah_swap(c->utah);
+    if (e) d->error = e;
+    return e;
 }
 /* The windowed swap (fx-glwindow, CIUKI_DRM_PRESENT_WINDOW): the kernel copies the back plane through the desktop's
  * boxes of the window (the request names FRONT or BACK, the family has one picture: the back plane, which keeps the

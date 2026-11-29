@@ -250,6 +250,8 @@ static int present(void *ctx,const struct fb_device *fb) {
         const uint32_t whole[1][6]={{0,0,0,0,c->config.width,c->config.height}};
         e=c->owner->scanout?c->owner->scanout(c->owner->transport.ctx,&c->config,fb,&at,&pitch):-EOPNOTSUPP;
         if(!e) e=convert_rects(c,fb,c->config.front,whole,1,mode);
+        /* round 27 (lead decision 3): the swap's LAST_FRAME_REG write, which clients throttle on, as the BLIT path emits it */
+        if(!e) e=r128_mesa_present_frame(c->verifier);
     } else if(!e && c->owner->scanout) {
         /* fx-legacydrm round 3: the original r128_cce_dispatch_swap into the
          * leased scanout, submitted through the owner's transport. */

@@ -208,6 +208,9 @@ static int platform_fb_write(void *arg,uint32_t at,const void *data,uint32_t byt
     const uint8_t *p=data;for(unsigned i=0;i<bytes;i++)c->mapped[at-offset+i]=p[i];
     framebuffer_write_drain();return 0;
 }
+/* fx-gpuhist round 27: the DDX's depth of a scanout (15 for the X1R5G5B5 layout of a 16-bpp mode, platform_tuple). */
+static unsigned savage_ddx_depth(const struct fb_device *f)
+{ return f->bpp==16 && f->green_size==5 && f->red_pos==10 ? 15u : f->bpp; }
 static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode *m)
 {
     const struct dos_video_mode *d=dos_video_mode(id);
@@ -220,6 +223,12 @@ static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode 
         }
         if(!found)return -EOPNOTSUPP;
     }
+    /* fx-gpuhist round 27 (lead decision 5): the 32K-colour modes (RGB 5-5-5, mode tables' bpp 15) as xf86-video-savage
+     * 2.3.9 offers depth 15 (savage_driver.c SavagePreInit; SiS 0.12.0 and tdfx 1.5.0 do not): 16 bits per pixel in
+     * memory with the X1R5G5B5 layout, as core/display_present.c describes such a mode to fbdev, and the DDX runs at
+     * depth 15 (savage_ddx_depth). */
+    bool x555=f->bpp==15;
+    if(x555)f->bpp=16;
     if(f->bpp!=8 && f->bpp!=16 && f->bpp!=32)return -EOPNOTSUPP;
     int e=xddx_resolve_mode(f->width,f->height,bootinfo_get()->edid,m);if(e)return e;
     f->pitch=f->width*(f->bpp/8);f->size=f->pitch*f->height;f->phys=desktop.phys;
@@ -227,6 +236,7 @@ static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode 
      * RGB332 field layout of drivers/fbdev.c indexed_layout), which fbdev
      * requires before it commits a published lease of that layout. */
     if(f->bpp==8){f->red_size=3;f->red_pos=5;f->green_size=3;f->green_pos=2;f->blue_size=2;f->blue_pos=0;}
+    else if(f->bpp==16 && x555){f->red_size=5;f->red_pos=10;f->green_size=5;f->green_pos=5;f->blue_size=5;}
     else if(f->bpp==16){f->red_size=5;f->red_pos=11;f->green_size=6;f->green_pos=5;f->blue_size=5;}
     else if(f->bpp==32){f->red_size=f->green_size=f->blue_size=8;f->red_pos=16;f->green_pos=8;f->rsvd_size=8;f->rsvd_pos=24;}
     return f->size>bootinfo_get()->display.vram_bytes-PAGE_SIZE ? -ENOSPC : 0;
@@ -445,7 +455,7 @@ int savage_display_begin(uint16_t id)
         .vga_init=platform_vinit,.vga_save=platform_vsave,.vga_restore=platform_vrestore,.vga_protect=platform_protect,
         .int10=platform_int10,.int10_data=platform_firmware,.fb_write=platform_fb_write};
     e=step("open",savage_ddx_open(store->ddx,sizeof(store->ddx),&c,&svc,&ddx));if(e)goto failed;
-    bpp=scanout.bpp;e=step("screen-init",savage_ddx_screen_init(ddx,&m,bpp));
+    bpp=scanout.bpp;e=step("screen-init",savage_ddx_screen_init(ddx,&m,savage_ddx_depth(&scanout)));
     if(!e)e=step("palette",platform_palette());
     if(!e)e=step("sync",savage_ddx_sync(ddx)); /* upstream completion before CPU/publication */
     if(!e){scanout.pitch=savage_ddx_pitch(ddx);scanout.size=scanout.pitch*scanout.height;e=step("alias",platform_alias());}
@@ -470,7 +480,7 @@ int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
         m.Flags=((crtc[12]&1)?0x20:0)|((crtc[12]&2)?0x10:0)|((crtc[12]&4)?2:1)|((crtc[12]&8)?8:4);
     }
     bios_lease.deadline_ms=deadline_after_ms(4500);bpp=next.bpp;
-    e=step("switch-mode",savage_ddx_switch_mode(ddx,&m,bpp));
+    e=step("switch-mode",savage_ddx_switch_mode(ddx,&m,savage_ddx_depth(&next)));
     if(!e){scanout=next;e=step("set-palette",platform_palette());}
     if(!e)e=step("set-sync",savage_ddx_sync(ddx));
     if(!e){scanout.pitch=savage_ddx_pitch(ddx);scanout.size=scanout.pitch*scanout.height;e=step("set-alias",platform_alias());}

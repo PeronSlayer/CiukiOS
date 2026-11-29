@@ -171,6 +171,7 @@ class S3VModule(unittest.TestCase):
     def test_elements(self): self.run_scenario('elements')   # round 25, addendum 2: Mesa 6.5.3 glDrawElements under UBSan
     def test_window(self): self.run_scenario('window')
     def test_rebind(self): self.run_scenario('rebind')
+    def test_contexts(self): self.run_scenario('contexts')   # round 27 (round 26 addendum): one drawable per context
 
 
 if __name__ == '__main__':

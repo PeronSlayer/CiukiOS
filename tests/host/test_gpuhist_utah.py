@@ -79,7 +79,8 @@ class UtahNV03(unittest.TestCase):
         """Every unit of the selected configuration is linked; the only
         externals are libc/libm; the replaced loaders are really absent."""
         names = self.result['names']
-        self.assertEqual(len(names), 92)      # round 17: + riva_gl, riva_module, the generated proc table
+        self.assertEqual(len(names), 93)      # round 17: + riva_gl, riva_module, the generated proc table; round 27: + riva_bufobj
+        self.assertIn('ciuki_riva_bufobj', names)
         self.assertEqual(sum(n.startswith('m_') for n in names), 68)
         self.assertEqual(sum(n.startswith('n_') for n in names), 4)
         self.assertIn('ciuki_riva_glue', names)
@@ -237,7 +238,7 @@ class UtahTargets(unittest.TestCase):
             folder = Path(tmp) / profile
             info = self.TARGET['build'](folder, profile=profile, sdk=sdk)
             self.assertEqual(info, json.loads((folder / 'manifest.json').read_text()))
-            self.assertEqual(info['units'], 92 + (profile == 'pe'))
+            self.assertEqual(info['units'], 93 + (profile == 'pe'))   # round 27: + riva_bufobj
             flags = info['flags']
             self.assertIn('-nostdinc', flags)
             self.assertIn('-mno-sse', flags)

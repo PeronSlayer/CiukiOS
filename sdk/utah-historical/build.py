@@ -262,6 +262,8 @@ def unit_jobs(tree, gen):
     # unmodified GLX layer) and its cm_* boundary; the proc table is generated from the Mesa units
     jobs.append(('ciuki_riva_gl', HERE / 'riva_gl.c'))
     jobs.append(('ciuki_riva_module', HERE / 'riva_module.c'))
+    # round 27: GL_ARB_vertex_buffer_object in client memory (CiukiOS addition, PATCHES.md round 27)
+    jobs.append(('ciuki_riva_bufobj', HERE / 'riva_bufobj.c'))
     return jobs
 
 

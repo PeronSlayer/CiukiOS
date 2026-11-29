@@ -233,13 +233,17 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 /* s3v_3d_drm.c drm_present: no CPU presentation of a plane, no page flip. */
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);return -EOPNOTSUPP; }
 /* fx-gpuhist round 26: s3v_3d_drm.c drm_present_plane, the request DirectDraw's Flip reaches (WineD3D D3D7): a lease's BACK
- * is the kernel's swap, FRONT is the scanout itself and copies nothing (a window's present is PRESENT_WINDOW). */
+ * is the kernel's swap, FRONT is the scanout itself and copies nothing (a window's present is PRESENT_WINDOW). Round 27:
+ * a FRONT present shows the frame the engine drew on the scanout plane (the driver now draws where glDrawBuffer says), so
+ * it counts as the frame's present, as the kernel's swap does for BACK. */
 static int present_s3v(void *p,const struct fb_device *fb,uint32_t plane) {
     struct s3v_gpu *g=p;
     assert(g==&model.gpu && g->open && fb->generation==model.generation);
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
     if(d3d_windowed) return -EOPNOTSUPP;
-    return plane==CIUKI_DRM_BACK ? swap(g) : 0;
+    if(plane==CIUKI_DRM_BACK) return swap(g);
+    model.presents++;
+    return 0;
 }
 #define D3D_PRESENT_PLANE(p,fb,plane) present_s3v(p,fb,plane)
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {

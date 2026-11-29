@@ -464,3 +464,31 @@ removed. Original archive/exposed source bytes remain unchanged.
     clipper (`tnl/t_vb_cliptmp.h` -> `Render.Interp` -> `s3vRenderClippedPoly`) all landed on vertex 0 and the triangle read
     zeros (edge registers 0x80000000). Other drivers keep the two equal: `mga/mgavb.c:93`, `mach64/mach64_vb.c:91`,
     `i810/i810vb.c:109`. Test: `tests/host/test_gpuhist_r25_s3v_patches.py`; behaviour: the WineD3D harness (s3v).
+
+## Round 27 (fx-gpuhist): scissored clears, the draw buffer, successive contexts, failed presentations
+
+The archive and every exposed upstream file are unchanged. Build copy (`sdk/mesa-historical/build.py`):
+
+47. `s3v_state.c` `s3vDDClear` (`patch_s3v_clear`, lead decision 1 of round 27): upstream clears through the 2D engine (the
+    `#if 1 /* soft (0)/hw (1)*/` Rectangle Fill) and computes the draw buffer's box `cx, cy, cw, ch` from
+    `_Xmin/_Ymin/_Xmax/_Ymax`, which carry the GL scissor, but leaves it unused ("XXX FIX ME: the cx,cy,cw,ch vars are
+    currently ignored!"). The box is now the hardware clip (CLIP_L_R/CLIP_T_B, DB019-B 19.4, inclusive) of both fills, flipped
+    to the engine's top-down rows and relative to the screen on the front branch; the depth fill's RDEST_XY and RWIDTH_HEIGHT
+    are the box, the colour fill keeps the drawable's rectangle and the clip cuts it. `s3vHardwareClearBits` (round 21's
+    CiukiOS function) no longer refuses a scissored clear; an empty box writes nothing. Unscissored, every word is the one
+    round 22 emitted. A colour-masked clear still goes to `_swrast_Clear` (the fill has no write mask).
+48. `s3v_state.c` `s3vDDSetDrawBuffer` (`patch_s3v_draw_buffer`): upstream records the new draw buffer's plane in
+    `vmesa->drawOffset`, which nothing reads; the destination of the state block, the clears and their clip follows
+    `vmesa->EnabledFlags & S3V_BACK_BUFFER` (`s3vUpdateClipping`), fixed at context creation. For a context with a back
+    buffer outside a windowed session, the flag now follows the draw buffer Mesa resolved (`_ColorDrawBufferMask[0]`, set by
+    `_mesa_drawbuffers` before `Driver.DrawBuffer`; upstream's switch on GL_FRONT_LEFT/GL_BACK_LEFT never sees the GL_FRONT
+    an application passes), with `S3V_NEW_CLIP` and `restore_primitive = -1`; the pending DMA buffer is sent first
+    (`DMAFLUSH`, upstream's own commented-out `FLUSH_BATCH( vmesa );`) because the kernel verifier binds one surface per stream.
+    `gpuhist_s3v_wire_windowed` (CiukiOS client library) is declared locally.
+
+CiukiOS code:
+- `s3v_gl.c` (round 26 addendum, as fx-tridentxp round 10 did in `trident_gl.c`): `if_window_exists` answers no while the
+  device's context is destroyed (`closing` around `destroyContext`), so upstream's `__driGarbageCollectDrawables` frees the
+  drawable and its framebuffer with the context and the next context's first bind creates them with its own modes.
+- `s3v_session.c`: a failed PRESENT_PLANE or PRESENT_WINDOW fails that request only (`presented()`), as `sdk/mesa/device.c`
+  does; it no longer becomes the session's sticky error, which made every later GL call raise GL_INVALID_OPERATION.

@@ -17,6 +17,7 @@
 #include "device.h"
 #include "riva_chip_model.h"
 #include "riva_drm.h"
+#include "riva_bufobj.h"
 
 #include "riva_kernel_model.h"
 
@@ -322,8 +323,17 @@ static void scenario_render(void)
         CHECK(!cm_swap(c));
         CHECK(blits > before && !memcmp(vram + FRONT, vram + BACK, (size_t)WIDTH * HEIGHT * 2u));
         CHECK(!cm_device_present(d) && !cm_device_present_plane(d, CIUKI_DRM_FRONT) &&
-              cm_device_present_plane(d, CIUKI_DRM_BACK) < 0 && cm_device_present_window(d, CIUKI_DRM_FRONT, 0) < 0 &&
-              cm_device_present_plane(d, 9) < 0);
+              cm_device_present_window(d, CIUKI_DRM_FRONT, 0) < 0 && cm_device_present_plane(d, 9) < 0);
+        /* round 27: DirectDraw's Flip (opengl32's present with a source: cm_finish, then PRESENT_PLANE BACK) is the
+         * original swap of the current context; FRONT copies nothing */
+        before = blits;
+        clear_color(0.0f, 0.0f, 1.0f, 0.0f);
+        clear(GL_COLOR_BUFFER_BIT);
+        clear_color(0.0f, 0.0f, 0.0f, 0.0f);
+        CHECK(!cm_finish(c) && blits == before && memcmp(vram + FRONT, vram + BACK, (size_t)WIDTH * HEIGHT * 2u));
+        CHECK(!cm_device_present_plane(d, CIUKI_DRM_FRONT) && blits == before);
+        CHECK(!cm_device_present_plane(d, CIUKI_DRM_BACK) && blits > before &&
+              !memcmp(vram + FRONT, vram + BACK, (size_t)WIDTH * HEIGHT * 2u));
     }
     /* the feature scene: depth, textures in two formats, blending, fog, scissor, lines, points */
     streams = accepted_streams;
@@ -986,6 +996,390 @@ static void scenario_window(void)
     free(snapshot);
 }
 
+/* ---- round 27 (lead decision 2): buffer objects in client memory (riva_bufobj.c) and one texture unit -------------
+ * The pictures are the chip model's: a triangle drawn from a vertex buffer, from an element buffer, after the store
+ * moved, from a mapped and rewritten buffer, must be byte for byte the back plane glBegin/glEnd drew, and a texture
+ * uploaded from a pixel buffer must read back as the client texels. Everything a draw would read past a store is
+ * dropped (nothing reaches the kernel), the errors are the extension's, and a context that shares the name space keeps
+ * drawing from a store another context reallocated (AddressSanitizer would see the freed store otherwise). */
+typedef void (*bo_genf)(int, unsigned *);
+typedef void (*bo_bindf)(unsigned, unsigned);
+typedef void (*bo_dataf)(unsigned, long, const void *, unsigned);
+typedef void (*bo_subf)(unsigned, long, long, const void *);
+typedef void (*bo_getsubf)(unsigned, long, long, void *);
+typedef void *(*bo_mapf)(unsigned, unsigned);
+typedef unsigned char (*bo_unmapf)(unsigned);
+typedef unsigned char (*bo_isf)(unsigned);
+typedef void (*bo_paramf)(unsigned, unsigned, int *);
+typedef void (*bo_ptrvf)(unsigned, unsigned, void **);
+typedef void (*bo_pointerf)(int, unsigned, int, const void *);
+typedef void (*bo_drawarraysf)(unsigned, int, int);
+typedef void (*bo_drawelementsf)(unsigned, int, unsigned, const void *);
+typedef void (*bo_uf)(unsigned);
+typedef void (*bo_vf)(void);
+typedef void (*bo_getpointerf)(unsigned, void **);
+typedef void (*bo_texsubf)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+typedef void (*bo_gettexf)(unsigned, int, unsigned, unsigned, void *);
+typedef void (*bo_readf)(int, int, int, int, unsigned, unsigned, void *);
+typedef void (*bo_pixelstoref)(unsigned, int);
+#define BOP(type, name) ((type)cm_get_proc(name))
+#define GL_ARRAY_BUFFER 0x8892u
+#define GL_ELEMENT_ARRAY_BUFFER 0x8893u
+#define GL_PIXEL_PACK_BUFFER 0x88EBu
+#define GL_PIXEL_UNPACK_BUFFER 0x88ECu
+#define GL_STATIC_DRAW 0x88E4u
+#define GL_STREAM_DRAW 0x88E0u
+#define GL_WRITE_ONLY 0x88B9u
+#define GL_READ_ONLY 0x88B8u
+#define GL_BUFFER_SIZE 0x8764u
+#define GL_BUFFER_USAGE 0x8765u
+#define GL_BUFFER_ACCESS 0x88BBu
+#define GL_BUFFER_MAPPED 0x88BCu
+#define GL_BUFFER_MAP_POINTER 0x88BDu
+#define GL_ARRAY_BUFFER_BINDING 0x8894u
+#define GL_ELEMENT_ARRAY_BUFFER_BINDING 0x8895u
+#define GL_VERTEX_ARRAY_BUFFER_BINDING 0x8896u
+#define GL_COLOR_ARRAY_BUFFER_BINDING 0x8898u
+#define GL_PIXEL_UNPACK_BUFFER_BINDING 0x88EFu
+#define GL_VERTEX_ARRAY 0x8074u
+#define GL_COLOR_ARRAY 0x8076u
+#define GL_VERTEX_ARRAY_POINTER 0x808Eu
+#define GL_FLOAT 0x1406u
+#define GL_UNSIGNED_SHORT 0x1403u
+#define GL_INVALID_VALUE 0x0501u
+#define GL_INVALID_OPERATION 0x0502u
+#define GL_MAX_TEXTURE_UNITS 0x84E2u
+#define GL_TEXTURE0 0x84C0u
+#define GL_TEXTURE1 0x84C1u
+#define GL_CLIENT_VERTEX_ARRAY_BIT 0x2u
+#define GL_CLIENT_PIXEL_STORE_BIT 0x1u
+#define GL_UNPACK_ALIGNMENT 0x0CF5u
+#define GL_PACK_ALIGNMENT 0x0D05u
+struct bo_vertex { float x, y, z, r, g, b; };
+static const struct bo_vertex bo_tri[3] = {
+    {100.0f, 100.0f, 0.0f, 1.0f, 0.0f, 0.0f}, {400.0f, 120.0f, 0.0f, 0.0f, 1.0f, 0.0f}, {200.0f, 380.0f, 0.0f, 0.0f, 0.0f, 1.0f}};
+static void bo_view(void)
+{
+    clear_color(0.0f, 0.0f, 0.0f, 0.0f);
+    clear(GL_COLOR_BUFFER_BIT);
+    disable(GL_DEPTH_TEST);
+    shade_model(GL_SMOOTH);
+    matrix_mode(GL_PROJECTION);
+    load_identity();
+    ortho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    matrix_mode(GL_MODELVIEW);
+    load_identity();
+}
+static int bo_same(const unsigned char *reference)
+{
+    return !memcmp(vram + BACK, reference, (size_t)layout.pitch * HEIGHT);
+}
+static unsigned bo_error(void) { return get_error(); }
+
+static void scenario_bufobj(void)
+{
+    struct ciuki_w32_render3d_args l = lease(0x77, 7);
+    struct cm_device *d;
+    struct cm_context *c, *c2;
+    struct ciuki_bufobj_stats st;
+    unsigned char *reference = malloc((size_t)layout.pitch * HEIGHT);
+    unsigned buf[4] = {0, 0, 0, 0}, streams;
+    int v = -1;
+    void *ptr = NULL;
+    CHECK(reference != NULL);
+    if (!reference) return;
+    d = cm_device_open(kernel_call, 0, &l);
+    CHECK(d != NULL);
+    if (!d) { free(reference); return; }
+    c = cm_device_context(d, 0, 1, 0, 0);
+    CHECK(c && cm_make_current(c) && bind_entries());
+    if (!c) { cm_device_close(d); free(reference); return; }
+    bo_genf gen = BOP(bo_genf, "glGenBuffersARB");
+    bo_genf del = (bo_genf)cm_get_proc("glDeleteBuffersARB");
+    bo_bindf bind = BOP(bo_bindf, "glBindBufferARB");
+    bo_dataf data = BOP(bo_dataf, "glBufferDataARB");
+    bo_subf sub = BOP(bo_subf, "glBufferSubDataARB");
+    bo_getsubf getsub = BOP(bo_getsubf, "glGetBufferSubDataARB");
+    bo_mapf map = BOP(bo_mapf, "glMapBufferARB");
+    bo_unmapf unmap = BOP(bo_unmapf, "glUnmapBufferARB");
+    bo_isf is = BOP(bo_isf, "glIsBufferARB");
+    bo_paramf param = BOP(bo_paramf, "glGetBufferParameterivARB");
+    bo_ptrvf bufptr = BOP(bo_ptrvf, "glGetBufferPointervARB");
+    bo_pointerf vertex_pointer = BOP(bo_pointerf, "glVertexPointer");
+    bo_pointerf color_pointer = BOP(bo_pointerf, "glColorPointer");
+    bo_drawarraysf draw_arrays = BOP(bo_drawarraysf, "glDrawArrays");
+    bo_drawelementsf draw_elements = BOP(bo_drawelementsf, "glDrawElements");
+    bo_uf enable_client = BOP(bo_uf, "glEnableClientState");
+    bo_uf disable_client = BOP(bo_uf, "glDisableClientState");
+    bo_uf active_texture = BOP(bo_uf, "glActiveTextureARB");
+    bo_uf client_active = BOP(bo_uf, "glClientActiveTextureARB");
+    bo_uf push_client = BOP(bo_uf, "glPushClientAttrib");
+    bo_vf pop_client = BOP(bo_vf, "glPopClientAttrib");
+    bo_getpointerf get_pointer = BOP(bo_getpointerf, "glGetPointerv");
+    bo_texsubf tex_sub = BOP(bo_texsubf, "glTexSubImage2D");
+    bo_gettexf get_tex = BOP(bo_gettexf, "glGetTexImage");
+    bo_readf read_pixels = BOP(bo_readf, "glReadPixels");
+    bo_pixelstoref pixel_store = BOP(bo_pixelstoref, "glPixelStorei");
+    CHECK(gen && del && bind && data && sub && getsub && map && unmap && is && param && bufptr && vertex_pointer &&
+          color_pointer && draw_arrays && draw_elements && enable_client && disable_client && active_texture &&
+          client_active && push_client && pop_client && get_pointer && tex_sub && get_tex && read_pixels && pixel_store);
+    CHECK(cm_get_proc("glBindBuffer") == (void *)bind && cm_get_proc("glVertexPointerEXT") != NULL);
+    if (!gen || !del || !bind || !data || !sub || !getsub || !map || !unmap || !is || !param || !bufptr ||
+        !vertex_pointer || !color_pointer || !draw_arrays || !draw_elements || !enable_client || !disable_client ||
+        !active_texture || !client_active || !push_client || !pop_client || !get_pointer || !tex_sub || !get_tex ||
+        !read_pixels || !pixel_store) {
+        cm_destroy(c); cm_device_close(d); free(reference); return;
+    }
+    /* the extensions and the single texture unit */
+    {
+        const char *ext = (const char *)get_string(GL_EXTENSIONS);
+        CHECK(ext && strstr(ext, "GL_ARB_vertex_buffer_object") && !strstr(ext, "pixel_buffer_object") &&
+              strstr(ext, "GL_ARB_multitexture"));
+        get_integerv(GL_MAX_TEXTURE_UNITS, &v);
+        CHECK(v == 1);
+        CHECK(bo_error() == 0);
+        active_texture(GL_TEXTURE1);
+        CHECK(bo_error() == GL_INVALID_OPERATION);
+        client_active(GL_TEXTURE1);
+        CHECK(bo_error() == GL_INVALID_OPERATION);
+        active_texture(GL_TEXTURE0);
+        client_active(GL_TEXTURE0);
+        CHECK(bo_error() == 0);
+    }
+    /* the reference: the round 17 triangle through glBegin/glEnd */
+    bo_view();
+    draw_triangle();
+    CHECK(!cm_finish(c) && rejected_streams == 0);
+    memcpy(reference, vram + BACK, (size_t)layout.pitch * HEIGHT);
+    CHECK(coverage(reference) > 40000u);
+    /* WineD3D's unconditional unbind of the pixel unpack buffer, and the names */
+    bind(GL_PIXEL_UNPACK_BUFFER, 0);
+    CHECK(bo_error() == 0);
+    gen(3, buf);
+    CHECK(buf[0] && buf[1] && buf[2] && buf[0] != buf[1] && buf[1] != buf[2] && is(buf[0]) && !is(0) && !is(999));
+    CHECK(bo_error() == 0);
+    /* 1. a vertex buffer: positions and colours interleaved, offsets as pointers */
+    bind(GL_ARRAY_BUFFER, buf[0]);
+    data(GL_ARRAY_BUFFER, (long)sizeof(bo_tri), bo_tri, GL_STATIC_DRAW);
+    vertex_pointer(3, GL_FLOAT, (int)sizeof(struct bo_vertex), (const void *)0);
+    color_pointer(3, GL_FLOAT, (int)sizeof(struct bo_vertex), (const void *)(uintptr_t)12);
+    enable_client(GL_VERTEX_ARRAY);
+    enable_client(GL_COLOR_ARRAY);
+    get_integerv(GL_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[0]);
+    get_integerv(GL_VERTEX_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[0]);
+    get_integerv(GL_COLOR_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[0]);
+    get_pointer(GL_VERTEX_ARRAY_POINTER, &ptr); CHECK(ptr == NULL);   /* the offset the application gave */
+    bind(GL_ARRAY_BUFFER, 0);                                   /* the arrays keep their buffer */
+    bo_view();
+    draw_arrays(GL_TRIANGLES, 0, 3);
+    CHECK(!cm_finish(c) && rejected_streams == 0 && bo_error() == 0);
+    CHECK(bo_same(reference));
+    /* 2. an element buffer */
+    {
+        static const unsigned short idx[3] = {0, 1, 2};
+        bind(GL_ELEMENT_ARRAY_BUFFER, buf[1]);
+        data(GL_ELEMENT_ARRAY_BUFFER, (long)sizeof(idx), idx, GL_STATIC_DRAW);
+        get_integerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[1]);
+        bo_view();
+        draw_elements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (const void *)0);
+        CHECK(!cm_finish(c) && rejected_streams == 0 && bo_error() == 0 && bo_same(reference));
+        /* past the end of the element buffer, or an index past the vertex buffer: dropped, nothing sent */
+        bo_view();
+        CHECK(!cm_finish(c));
+        streams = accepted_streams;
+        ciuki_bufobj_stats(&st);
+        draw_elements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+        draw_elements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (const void *)(uintptr_t)2);
+        {
+            static const unsigned short far[3] = {0, 1, 7};
+            sub(GL_ELEMENT_ARRAY_BUFFER, 0, (long)sizeof(far), far);
+            draw_elements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (const void *)0);
+            sub(GL_ELEMENT_ARRAY_BUFFER, 0, (long)sizeof(idx), idx);
+        }
+        draw_arrays(GL_TRIANGLES, 0, 6);
+        draw_arrays(GL_TRIANGLES, 1, 3);
+        CHECK(!cm_finish(c) && bo_error() == 0);
+        {
+            struct ciuki_bufobj_stats after;
+            ciuki_bufobj_stats(&after);
+            CHECK(after.skipped_draws == st.skipped_draws + 5u);
+        }
+        CHECK(coverage(vram + BACK) == 0u);                       /* nothing was drawn */
+        (void)streams;
+        bind(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    /* 3. the store moves (glBufferData again, larger): the arrays follow it */
+    {
+        struct bo_vertex big[64];
+        memset(big, 0, sizeof(big));
+        memcpy(big, bo_tri, sizeof(bo_tri));
+        bind(GL_ARRAY_BUFFER, buf[0]);
+        data(GL_ARRAY_BUFFER, (long)sizeof(big), big, GL_STREAM_DRAW);
+        bind(GL_ARRAY_BUFFER, 0);
+        bo_view();
+        draw_arrays(GL_TRIANGLES, 0, 3);
+        CHECK(!cm_finish(c) && bo_error() == 0 && bo_same(reference));
+    }
+    /* 4. a mapped buffer written by the application, the buffer's parameters, the errors of a mapped buffer */
+    {
+        struct bo_vertex *m;
+        bind(GL_ARRAY_BUFFER, buf[0]);
+        param(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &v); CHECK(v == (int)(64 * sizeof(struct bo_vertex)));
+        param(GL_ARRAY_BUFFER, GL_BUFFER_USAGE, &v); CHECK(v == (int)GL_STREAM_DRAW);
+        param(GL_ARRAY_BUFFER, GL_BUFFER_MAPPED, &v); CHECK(v == 0);
+        data(GL_ARRAY_BUFFER, (long)sizeof(bo_tri), NULL, GL_STREAM_DRAW);   /* a fresh store, contents undefined */
+        m = map(GL_ARRAY_BUFFER, GL_WRITE_ONLY);
+        CHECK(m != NULL && bo_error() == 0);
+        if (m) memcpy(m, bo_tri, sizeof(bo_tri));
+        param(GL_ARRAY_BUFFER, GL_BUFFER_MAPPED, &v); CHECK(v == 1);
+        param(GL_ARRAY_BUFFER, GL_BUFFER_ACCESS, &v); CHECK(v == (int)GL_WRITE_ONLY);
+        bufptr(GL_ARRAY_BUFFER, GL_BUFFER_MAP_POINTER, &ptr); CHECK(ptr == (void *)m);
+        CHECK(map(GL_ARRAY_BUFFER, GL_READ_ONLY) == NULL && bo_error() == GL_INVALID_OPERATION);
+        data(GL_ARRAY_BUFFER, 16, NULL, GL_STREAM_DRAW); CHECK(bo_error() == GL_INVALID_OPERATION);
+        sub(GL_ARRAY_BUFFER, 0, 4, bo_tri); CHECK(bo_error() == GL_INVALID_OPERATION);
+        CHECK(unmap(GL_ARRAY_BUFFER) == 1 && bo_error() == 0);
+        CHECK(unmap(GL_ARRAY_BUFFER) == 0 && bo_error() == GL_INVALID_OPERATION);
+        bufptr(GL_ARRAY_BUFFER, GL_BUFFER_MAP_POINTER, &ptr); CHECK(ptr == NULL);
+        bo_view();
+        draw_arrays(GL_TRIANGLES, 0, 3);
+        CHECK(!cm_finish(c) && bo_error() == 0 && bo_same(reference));
+    }
+    /* 5. sub-data round trip and the argument errors */
+    {
+        struct bo_vertex back[3];
+        getsub(GL_ARRAY_BUFFER, 0, (long)sizeof(back), back);
+        CHECK(bo_error() == 0 && !memcmp(back, bo_tri, sizeof(back)));
+        sub(GL_ARRAY_BUFFER, 1, (long)sizeof(bo_tri), bo_tri); CHECK(bo_error() == GL_INVALID_VALUE);
+        sub(GL_ARRAY_BUFFER, -1, 4, bo_tri); CHECK(bo_error() == GL_INVALID_VALUE);
+        getsub(GL_ARRAY_BUFFER, (long)sizeof(bo_tri), 1, back); CHECK(bo_error() == GL_INVALID_VALUE);
+        data(GL_ARRAY_BUFFER, -4, NULL, GL_STATIC_DRAW); CHECK(bo_error() == GL_INVALID_VALUE);
+        data(GL_ARRAY_BUFFER, 4, NULL, 0x88E3u); CHECK(bo_error() == GL_INVALID_ENUM);
+        bind(0x1234u, buf[0]); CHECK(bo_error() == GL_INVALID_ENUM);
+        CHECK(map(GL_ARRAY_BUFFER, 0x1234u) == NULL && bo_error() == GL_INVALID_ENUM);
+        param(GL_ARRAY_BUFFER, 0x1234u, &v); CHECK(bo_error() == GL_INVALID_ENUM);
+        bind(GL_ARRAY_BUFFER, 0);
+        data(GL_ARRAY_BUFFER, 4, NULL, GL_STATIC_DRAW); CHECK(bo_error() == GL_INVALID_OPERATION);
+        gen(-1, buf + 3); CHECK(bo_error() == GL_INVALID_VALUE);
+        begin(GL_TRIANGLES);
+        bind(GL_ARRAY_BUFFER, buf[0]);
+        end();
+        CHECK(bo_error() == GL_INVALID_OPERATION);
+        get_integerv(GL_ARRAY_BUFFER_BINDING, &v); CHECK(v == 0);
+        bind(GL_ARRAY_BUFFER, 4321u);                           /* an unused name becomes a buffer */
+        CHECK(bo_error() == 0 && is(4321u));
+        bind(GL_ARRAY_BUFFER, 0);
+    }
+    /* 6. the client attribute stack keeps the bindings */
+    {
+        bind(GL_ARRAY_BUFFER, buf[2]);
+        data(GL_ARRAY_BUFFER, (long)sizeof(bo_tri), bo_tri, GL_STATIC_DRAW);
+        push_client(GL_CLIENT_VERTEX_ARRAY_BIT | GL_CLIENT_PIXEL_STORE_BIT);
+        vertex_pointer(3, GL_FLOAT, (int)sizeof(struct bo_vertex), (const void *)0);
+        bind(GL_PIXEL_UNPACK_BUFFER, buf[1]);
+        get_integerv(GL_VERTEX_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[2]);
+        pop_client();
+        get_integerv(GL_VERTEX_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[0]);
+        get_integerv(GL_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[2]);
+        get_integerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &v); CHECK(v == 0);
+        CHECK(bo_error() == 0);
+        bo_view();
+        draw_arrays(GL_TRIANGLES, 0, 3);                        /* the restored arrays are buf[0]'s */
+        CHECK(!cm_finish(c) && bo_error() == 0 && bo_same(reference));
+        bind(GL_ARRAY_BUFFER, 0);
+    }
+    /* 7. a pixel unpack buffer feeds a texture, a pixel pack buffer receives a read; out-of-store accesses fail */
+    {
+        static unsigned char texels[16 * 16 * 4], back[16 * 16 * 4], screen[32 * 8 * 4], screen2[32 * 8 * 4];
+        unsigned char *m;
+        for (unsigned i = 0; i < sizeof(texels); ++i) texels[i] = (unsigned char)(i * 29u + 7u);
+        pixel_store(GL_UNPACK_ALIGNMENT, 1);
+        pixel_store(GL_PACK_ALIGNMENT, 1);
+        tex_image2d(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        bind(GL_PIXEL_UNPACK_BUFFER, buf[1]);
+        data(GL_PIXEL_UNPACK_BUFFER, (long)sizeof(texels) + 64, NULL, GL_STREAM_DRAW);
+        sub(GL_PIXEL_UNPACK_BUFFER, 64, (long)sizeof(texels), texels);
+        get_integerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &v); CHECK(v == (int)buf[1]);
+        tex_sub(GL_TEXTURE_2D, 0, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, (const void *)(uintptr_t)64);
+        CHECK(bo_error() == 0);
+        tex_sub(GL_TEXTURE_2D, 0, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, (const void *)(uintptr_t)65);
+        CHECK(bo_error() == GL_INVALID_OPERATION);              /* one byte past the store */
+        tex_image2d(GL_TEXTURE_2D, 0, GL_RGBA, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, (const void *)0);
+        CHECK(bo_error() == GL_INVALID_OPERATION);
+        bind(GL_PIXEL_UNPACK_BUFFER, 0);
+        get_tex(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, back);
+        CHECK(bo_error() == 0 && !memcmp(back, texels, sizeof(back)));   /* the 16x16 level stayed, from the buffer */
+        /* a read into a pack buffer is the read into client memory */
+        bo_view();
+        draw_triangle();
+        CHECK(!cm_finish(c));
+        read_pixels(150, 150, 32, 8, GL_RGBA, GL_UNSIGNED_BYTE, screen);
+        bind(GL_PIXEL_PACK_BUFFER, buf[2]);
+        data(GL_PIXEL_PACK_BUFFER, (long)sizeof(screen2), NULL, GL_STREAM_DRAW);
+        read_pixels(150, 150, 32, 8, GL_RGBA, GL_UNSIGNED_BYTE, (void *)0);
+        CHECK(bo_error() == 0);
+        read_pixels(150, 150, 32, 9, GL_RGBA, GL_UNSIGNED_BYTE, (void *)0);
+        CHECK(bo_error() == GL_INVALID_OPERATION);
+        m = map(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
+        CHECK(m && !memcmp(m, screen, sizeof(screen)));
+        if (m) memcpy(screen2, m, sizeof(screen2));
+        read_pixels(150, 150, 32, 8, GL_RGBA, GL_UNSIGNED_BYTE, (void *)0);
+        CHECK(bo_error() == GL_INVALID_OPERATION);              /* into a mapped buffer */
+        CHECK(unmap(GL_PIXEL_PACK_BUFFER) == 1);
+        bind(GL_PIXEL_PACK_BUFFER, 0);
+        CHECK(screen[0] | screen[1] | screen[2]);                /* the triangle is in the rectangle read */
+        CHECK(bo_error() == 0);
+    }
+    /* 8. a context of the same share group: the store another context reallocated is followed before its draw */
+    c2 = cm_device_context(d, c, 1, 0, 0);
+    CHECK(c2 != NULL);
+    if (c2) {
+        CHECK(cm_make_current(c2));
+        CHECK(is(buf[0]));                                      /* one name space */
+        bind(GL_ARRAY_BUFFER, buf[0]);
+        vertex_pointer(3, GL_FLOAT, (int)sizeof(struct bo_vertex), (const void *)0);
+        color_pointer(3, GL_FLOAT, (int)sizeof(struct bo_vertex), (const void *)(uintptr_t)12);
+        enable_client(GL_VERTEX_ARRAY);
+        enable_client(GL_COLOR_ARRAY);
+        bind(GL_ARRAY_BUFFER, 0);
+        CHECK(cm_make_current(c));
+        {
+            struct bo_vertex big[32];
+            memset(big, 0, sizeof(big));
+            memcpy(big, bo_tri, sizeof(bo_tri));
+            bind(GL_ARRAY_BUFFER, buf[0]);
+            data(GL_ARRAY_BUFFER, (long)sizeof(big), big, GL_STATIC_DRAW);   /* the old store is freed */
+            bind(GL_ARRAY_BUFFER, 0);
+        }
+        CHECK(cm_make_current(c2));
+        bo_view();
+        draw_arrays(GL_TRIANGLES, 0, 3);
+        CHECK(!cm_finish(c2) && bo_error() == 0 && bo_same(reference));
+        /* deleting the buffer resets this context's array binding (the pointer is the plain offset again) */
+        del(1, buf);
+        CHECK(!is(buf[0]));
+        get_integerv(GL_VERTEX_ARRAY_BUFFER_BINDING, &v); CHECK(v == 0);
+        get_pointer(GL_VERTEX_ARRAY_POINTER, &ptr); CHECK(ptr == NULL);
+        disable_client(GL_VERTEX_ARRAY);
+        disable_client(GL_COLOR_ARRAY);
+        CHECK(bo_error() == 0);
+        CHECK(cm_make_current(c));
+        cm_destroy(c2);
+    }
+    /* the first context still holds buf[0]'s store through its arrays (deleted names keep their store alive) */
+    get_integerv(GL_VERTEX_ARRAY_BUFFER_BINDING, &v); CHECK(v == (int)buf[0]);
+    bo_view();
+    draw_arrays(GL_TRIANGLES, 0, 3);
+    CHECK(!cm_finish(c) && bo_error() == 0 && bo_same(reference));
+    cm_destroy(c);
+    ciuki_bufobj_stats(&st);
+    CHECK(st.objects == 0 && st.spaces == 0 && st.contexts == 0 && st.bytes == 0);   /* the last context took everything */
+    cm_device_close(d);
+    CHECK(!kernel.open);
+    printf("module: buffer objects (vertex, element, moved store, mapped, shared context, pixel unpack/pack) draw the "
+           "glBegin picture byte for byte; %u out-of-store draws dropped; one texture unit\n", 5u);
+    free(reference);
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "all";
@@ -997,6 +1391,7 @@ int main(int argc, char **argv)
     if (!strcmp(which, "all") || !strcmp(which, "stencil")) scenario_stencil();
     if (!strcmp(which, "all") || !strcmp(which, "rebind")) scenario_rebind();
     if (!strcmp(which, "all") || !strcmp(which, "window")) scenario_window();
+    if (!strcmp(which, "all") || !strcmp(which, "bufobj")) scenario_bufobj();
     printf("riva-module %s: %s\n", which, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

@@ -42,6 +42,7 @@ static struct {
     unsigned next_grant;
     unsigned next_context;
     struct gpuhist_s3v_ctx *context, *current;
+    int closing;                        /* round 27 (r26 addendum): the context's drawable goes with it (if_window_exists) */
 } g;
 
 extern const struct __DriverAPIRec *gpuhist_s3v_api(void); /* s3v_loader.c */
@@ -73,7 +74,21 @@ static __DRIscreen *if_get_screen(__DRInativeDisplay *dpy, int number)
     (void)dpy;
     return g.begun && number == SCREEN_NUMBER ? &g.screen : NULL;
 }
-static GLboolean if_window_exists(__DRInativeDisplay *dpy, __DRIid draw) { (void)dpy; return draw == DRAWABLE_ID; }
+/* fx-gpuhist round 27 (round 26 addendum, the change fx-tridentxp round 10 made in trident_gl.c): the device's one window
+ * lives as long as its context. Mesa 6.5.3 keeps the visual and the draw/read buffers (ColorDrawBuffer,
+ * _ColorDrawBufferMask, ColorReadBuffer) in the drawable's framebuffer, made by the driver's CreateBuffer with the modes
+ * of the first context bound to it (dri_util.c driBindContext -> __driCreateNewDrawable); _mesa_make_current
+ * (main/context.c) re-applies neither on a later bind, so a context made current after another on the same device drew
+ * where the earlier one had left glDrawBuffer (a single-buffered context drew into a back buffer it never shows), and a
+ * single-buffered drawable refused a double-buffered context (check_compatible). While the context is destroyed the
+ * window answers that it no longer exists: upstream's own collection of destroyed windows' drawables (driDestroyContext ->
+ * __driGarbageCollectDrawables -> driDestroyDrawable -> DestroyBuffer) frees it, and the next context's first bind
+ * creates the drawable with that context's modes, as a new X window would be. */
+static GLboolean if_window_exists(__DRInativeDisplay *dpy, __DRIid draw)
+{
+    (void)dpy;
+    return draw == DRAWABLE_ID && !g.closing;
+}
 static GLboolean if_create_context(__DRInativeDisplay *dpy, int screen, int config, void *id, drm_context_t *hw)
 {
     (void)dpy; (void)screen; (void)config;
@@ -303,7 +318,9 @@ void gpuhist_s3v_gl_destroy(struct gpuhist_s3v_ctx *c)
 {
     if (!c || c != g.context) return;
     if (g.current == c) (void)gpuhist_s3v_gl_make_current(NULL);
+    g.closing = 1;                      /* round 27: the drawable is collected with the context (if_window_exists) */
     if (c->record.destroyContext) c->record.destroyContext((__DRInativeDisplay *)&g, SCREEN_NUMBER, c->record.private);
+    g.closing = 0;
     if_destroy_modes(c->modes);
     g.context = NULL;
     free(c);

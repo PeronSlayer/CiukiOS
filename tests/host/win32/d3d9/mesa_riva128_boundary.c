@@ -194,6 +194,11 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 }
 
 /* ---- the GL module (module_loader.inc) ---- */
+/* gpuhist round 27: DirectDraw's Flip (opengl32's present with a source: cm_finish, then PRESENT_PLANE) is answered by the
+ * module (riva_module.c cm_device_present_plane: BACK is the original swap's blit, counted by command() above as every swap
+ * is; FRONT is the shown plane itself, a frame already on the screen), never by the kernel, which has no PRESENT here. */
+#define D3D_MODULE_PRESENTS_PLANES 1
+#define D3D_MODULE_PRESENTED(plane,e) do { if(!(e) && (plane)==CIUKI_DRM_FRONT) model.presents++; } while(0)
 #define D3D_MODULE_DLL "ciukigl-riva128.dll"
 #define D3D_MODULE_SYMBOL(name) riva128_host_##name
 #include "module_loader.inc"
@@ -221,11 +226,12 @@ static void riva_cleanup(void) {
 #define D3D_SURFACE_SETUP riva_setup()
 #define D3D_EXTRA_CLEANUP riva_cleanup();
 #define D3D_DRIVER_ID CIUKI_RIVA_DRIVER_ID
-/* Mesa 3.2 core (Utah-GLX): ctx->Const.MaxTextureUnits is the core's 2 and the module exports GL_ARB_multitexture (the
- * probe prints units=2), though the nv driver programs the NV03's one texture engine from Unit[0] only (riva_ctx.c:815,
- * 853, 1047, 1109: round 26 finding, see docs/validation). The core predates texture_env_combine and
- * texture_env_add: WineD3D's legacy texture environment, two units as the classic Savage4 (driver id 1). */
-#define D3D_TEXTURE_UNITS 2u
+/* Mesa 3.2 core (Utah-GLX): the nv driver programs the NV03's one texture engine from Unit[0] only (riva_ctx.c:815, 853,
+ * 1047, 1109: round 26 finding), and since gpuhist round 27 (lead decision 2) the module's context offers one unit
+ * (riva_gl.c: ctx->Const.MaxTextureUnits = 1, as Mesa 6.5.3's s3v and G200 mga contexts do), so the probe prints units=1.
+ * The core predates texture_env_combine and texture_env_add: WineD3D's legacy texture environment with one stage, as
+ * the Intel740 (fx-i740). */
+#define D3D_TEXTURE_UNITS 1u
 #define D3D_LEGACY_TEXENV 1
 #define D3D_TEXENV_ADD 0
 #define D3D_PLANE_OFFSET(back) ((back)?layout.back:layout.front)

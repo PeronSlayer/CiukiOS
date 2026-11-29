@@ -79,6 +79,17 @@ static int fail(int e)
     }
     return e;
 }
+/* fx-gpuhist round 27: a refused or failed presentation (PRESENT_PLANE, PRESENT_WINDOW) fails that request only and is
+ * returned to the caller (opengl32: the frame is not shown; DirectDraw reports DDERR_SURFACELOST and the application
+ * restores), as the shared classic device does (sdk/mesa/device.c cm_device_present_plane returns the exchange's error
+ * and records no device error). It does not become the session's sticky error, which cm_get_cost reports for every
+ * later call (opengl32 then raises GL_INVALID_OPERATION after each GL call, glGetError included); a fault that ends
+ * the session is seen by the next stream request, which the kernel refuses. */
+static int presented(int e)
+{
+    if (e) ++s.st.errors;
+    return e;
+}
 
 static int exchange(unsigned kind, unsigned resource, unsigned format, unsigned bytes, void *data)
 {
@@ -339,7 +350,7 @@ int gpuhist_s3v_wire_present_plane(unsigned plane)
         ++s.st.swaps;
         for (p = 0; p < PLANES; ++p) s.stale[p] = 1;
     }
-    return fail(e);
+    return presented(e);
 }
 int gpuhist_s3v_wire_present_window(unsigned plane, unsigned out[4])
 {
@@ -364,7 +375,7 @@ int gpuhist_s3v_wire_present_window(unsigned plane, unsigned out[4])
     if (e == E_ACCES) { s.lost = 1; return 0; }
     ++s.st.presents;
     if (!e && out) { out[0] = a.levels; out[1] = a.ordinal_lo; out[2] = a.width; out[3] = a.height; }
-    return fail(e);
+    return presented(e);
 }
 
 static void release(void)
