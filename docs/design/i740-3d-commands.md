@@ -372,13 +372,63 @@ D:B00C284C over the jump table D:B00C2740 (index: render state - 1):
   nearest ones, which makes the chip's level truncation pick the nearest level as OpenGL 1.1
   section 3.8.1 requires. The host model selects `floor(lod + (r + 16) / 16)` (r the 7-bit value),
   blends two levels with mip mode 0 (register 0A), applies the minification filter above LOD 0 and
-  the magnification filter at or below it. The kernel verifier still admits only 0x70 and 0x78,
-  the values the renderer sends.
+  the magnification filter at or below it. Round 6: the renderer wires the whole range (below)
+  and the verifier admits it.
 - **Specular.** D3DRENDERSTATE_SPECULARENABLE (29) writes register 08 (D:B00BF434), FOGENABLE (28)
   register 07 (D:B00BF3DE, the fog register of the captures, which confirms the reading). The
   renderer sets register 08 for OpenGL's colour sum (separate specular colour) and sends the
   secondary colour in the vertex specular RGB, where it fell back to software before; the verifier
   admits 0 and 1.
+
+## Extensions, paletted textures and the LOD bias range (round 6)
+
+Lead decisions of 2026-11-28 20:55: export what Intel's ICD exports, and the extensions the
+renderer implements on the chip; wire the HAL's LOD bias range.
+
+- **Extension string.** Intel's ICD (`gfxglicd.dll` PV4.0, "1.1.0 - 2805") exports GL_EXT_abgr,
+  GL_EXT_bgra, GL_EXT_packed_pixels, GL_EXT_paletted_texture, GL_SGI_compiled_vertex_array,
+  GL_SGI_cull_vertex, GL_EXT_compiled_vertex_array, GL_EXT_cull_vertex, GL_WIN_swap_hint (its
+  extension string, read from the DLL). The Mesa 6.5.3 core already exports the first three and
+  GL_EXT_compiled_vertex_array by default (`main/extensions.c`); the renderer now also enables
+  GL_EXT_paletted_texture, and, as Mesa's classic drivers export what they implement,
+  GL_EXT_secondary_color (the colour sum on register 08, round 5), GL_EXT_fog_coord (tnl's vertex
+  fog factor in the specular alpha, the fog register 07 path) and GL_EXT_texture_lod_bias
+  (register 13; WineD3D's D3DPRASTERCAPS_MIPMAPLODBIAS, which Intel's HAL reports in RasterCaps
+  0x6FA9). GL_EXT_shared_texture_palette is not exported (Intel's ICD has none; the palette is per
+  texture). Not exported: GL_SGI_cull_vertex / GL_EXT_cull_vertex (no implementation in the Mesa
+  6.5.3 core) and GL_WIN_swap_hint (a WGL-level hint opengl32 does not forward).
+- **Paletted textures** (captures `pal:<palette format>:<texture format>:<entries>[:<second>]` of
+  the capture harness, `tests/host/i740_vendor/capture.c`, run 2026-11-29 on the PV4.0 DLLs whose
+  hashes are listed above; glColorTableEXT reached through `DrvGetProcAddress`):
+  - an RGB palette (`pal:0x1907:0x80e5:4`) is sent as RGB 5-6-5 entries with texture format 028B
+    (entry 1 = (16, 247, 4) -> 0x17A0, each component truncated to its width); an RGBA palette
+    (`pal:0x1908:0x80e5:256`) as ARGB 4-4-4-4 entries with format 0293 (entry 1 = (16, 247, 4, 47)
+    -> 0x21F0);
+  - the bulk load carries as many entries as the table has (4, 16, 256) and precedes every texture
+    record (`40010004 00000000 <entries>` then `20800003 ...`); a palette changed between two draws
+    of the same texture (`pal:0x1907:0x80e5:4:4`) is sent again with no texel upload;
+  - a COLOR_INDEX4_EXT texture (`pal:0x1907:0x80e4:16`, `pal:0x1908:0x80e4:16`) is stored as 8-bit
+    indices (texels `00 01 02 ... 07` per 8-byte strip row) with format 028B / 0293: Intel's GL
+    layer does not use the 4-bit format 0312 for it;
+  - Intel's driver mishandles two base formats: a LUMINANCE table (`pal:0x1909:0x80e5:4`) is sent as
+    the raw luminance bytes in 5-6-5 entries (0x0000, 0x0010, 0x0020, 0x0030: blue levels instead of
+    grey), an ALPHA table (`pal:0x1906:0x80e5:4`) as raw IEEE floats (0x3D808081 ...). CiukiOS
+    expands every base format as OpenGL 1.1 table 3.15 defines its texture components (L to
+    R = G = B, I to all four, an ALPHA table's colour white) before the same 5-6-5 / 4-4-4-4
+    conversion;
+  - an internal format of plain GL_COLOR_INDEX (`pal:0x1908:0x1900:16`) leaves texturing off in
+    Intel's driver; Mesa 6.5.3 accepts it when the extension is on (`_mesa_base_tex_format`), and
+    CiukiOS stores it as the 8-bit case.
+  The four `pal:` scenes are in `tests/host/test_i740_3d.py`'s vendor-stream list: every captured
+  stream passes the kernel verifier.
+- **LOD bias range.** `i740_lod_bias(base, bias)` (`sdk/mesa-historical/i740/i740_hw.h`):
+  `clamp(trunc(base + 16 bias), -64, 63)`, `base` the GL layer's -16 (linear mip) or -8 (none or
+  nearest mip), `bias` the sum of GL_EXT_texture_lod_bias's texture-unit bias and OpenGL 1.4's
+  per-object GL_TEXTURE_LOD_BIAS; for the linear base this is exactly the HAL's
+  `ftol(16 (bias - 1))` (truncation toward zero of the whole value; `-15.52` gives `-15`).
+  GL_MAX_TEXTURE_LOD_BIAS_EXT is 4.0 (Mesa clamps the sum to it; the register clamps at -4/+3.94
+  levels). The renderer sends the 7-bit form; the verifier admits 0x0000..0x007F and the HAL's
+  sign-extended 0xFFC0..0xFFFF, of which the chip uses bits 6:0.
 
 ## Exact-chip items
 
@@ -399,3 +449,7 @@ D:B00C284C over the jump table D:B00C2740 (index: render state - 1):
 6. Bulk palette entry width beyond the 16-bit values seen.
 7. The chip's own LOD estimate (which derivative measure, its precision) and its interpolation
    precision; the host model uses the Direct3D convention above.
+8. Round 6: the LOD bias values other than 0x70/0x78 (Intel's GL layer sends only those; the HAL
+   sends the sign-extended 16-bit form) and the 8-bit index formats 028B/0293 with a palette of
+   fewer than 256 entries (the indices beyond the table are never sampled by the renderer's
+   textures; what the chip reads there is not documented).

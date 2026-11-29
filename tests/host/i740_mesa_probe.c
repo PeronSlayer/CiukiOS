@@ -10,9 +10,11 @@
 #include "glheader.h"
 #include "context.h"
 #include "framebuffer.h"
+#include "extensions.h"
 #include "renderbuffer.h"
 #include "GL/gl.h"
 #include "i740_context.h"
+#include "i740_hw.h" /* fx-i740 round 6: texture format words */
 #include "swrast/swrast.h"
 #include "swrast_setup/swrast_setup.h"
 #include "tnl/tnl.h"
@@ -36,9 +38,24 @@ static unsigned refused, streams;
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
+/* fx-i740 round 6: what the streams carried last (texture record format,
+ * palette bulk-load entries, registers 08 and 13) */
+static unsigned seen_format, seen_palette, seen_palettes, seen_r08, seen_r13 = 0x78;
+static void inspect(const uint32_t *w, unsigned n)
+{
+    for (unsigned at = 0, len; at < n; at += len) {
+        len = i740_3d_insn_dwords(w + at, n - at);
+        if (!len) return;
+        if (w[at] >> 29 == 2 && ((w[at] >> 16) & 0x1fffu) == 1) { seen_palette = len - 2; seen_palettes++; }
+        if (w[at] >> 29 == 1 && ((w[at] >> 16) & 0xffu) == 0x80) seen_format = w[at + 2] >> 16;
+        if (w[at] >> 29 == 1 && ((w[at] >> 16) & 0xffu) == 0x08) seen_r08 = w[at] & 0xffffu;
+        if (w[at] >> 29 == 1 && ((w[at] >> 16) & 0xffu) == 0x13) seen_r13 = w[at] & 0xffffu;
+    }
+}
 static int submit(void *ctx, const uint32_t *w, unsigned n)
 {
     (void)ctx;
+    inspect(w, n);
     if (getenv("I740_PROBE_TRACE")) {
         fprintf(stderr, "stream %u dwords:", n);
         for (unsigned i = 0; i < n && i < 64; ++i) fprintf(stderr, " %08x", w[i]);
@@ -336,6 +353,204 @@ static void scene_specular(void)
     printf("i740 colour sum: separate specular added on the chip (register 08), no software fallback\n");
     glDeleteTextures(1, &t);
 }
+/* ---- fx-i740 round 6: the extensions the renderer exports ----
+ * GL_EXT_paletted_texture as Intel's ICD sends it (RGB palette: 5-6-5 entries,
+ * format 028B; RGBA: 4-4-4-4, 0293; COLOR_INDEX4 as 8-bit indices; the palette
+ * before every texture record, a changed palette sent again), GL_EXT_secondary_color
+ * (glColorSumEXT on register 08), GL_EXT_fog_coord (the fog factor from
+ * glFogCoordf), GL_EXT_texture_lod_bias (register 13): all on the chip. */
+static GLuint index_texture(GLenum internal, unsigned size, unsigned entries)
+{
+    GLuint t;
+    GLubyte idx[16 * 16];
+    for (unsigned i = 0; i < size * size; ++i) idx[i] = (GLubyte)((i / size / (size / 2)) * 2 + (i % size) / (size / 2)) % entries;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal, (GLsizei)size, (GLsizei)size, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, idx);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+/* level l of a 16x16 RGB565 texture: level_rgb[l] */
+static const GLubyte level_rgb[5][3] = {{248, 0, 0}, {0, 252, 0}, {0, 0, 248}, {248, 252, 248}, {248, 252, 0}};
+static GLuint mip_texture(void)
+{
+    GLuint t;
+    GLubyte img[16 * 16 * 3];
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    for (unsigned l = 0, n = 16; l < 5; ++l, n /= 2) {
+        for (unsigned i = 0; i < n * n; ++i) memcpy(img + 3 * i, level_rgb[l], 3);
+        glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGB, (GLsizei)n, (GLsizei)n, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+static void square(float x, float y, float size)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(x, y); glTexCoord2f(1, 0); glVertex2f(x + size, y);
+    glTexCoord2f(1, 1); glVertex2f(x + size, y + size); glTexCoord2f(0, 1); glVertex2f(x, y + size);
+    glEnd();
+}
+static uint16_t rgb565(const GLubyte *c) { return (uint16_t)((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | (c[2] >> 3)); }
+/* checks of the i740 context only (the software comparison runs the same calls) */
+#define HW_CHECK(c) do { if (!software_pass) CHECK(c); } while (0)
+static void scene_extensions(void)
+{
+    struct i740_stats s0, s;
+    const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+    GLubyte pal[256 * 4];
+    GLfloat range = 0;
+    ortho();
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    HW_CHECK(ext && strstr(ext, "GL_EXT_paletted_texture") && strstr(ext, "GL_EXT_secondary_color") &&
+          strstr(ext, "GL_EXT_fog_coord") && strstr(ext, "GL_EXT_texture_lod_bias") && strstr(ext, "GL_EXT_cull_vertex") &&
+          !strstr(ext, "GL_EXT_shared_texture_palette"));
+    glGetFloatv(GL_MAX_TEXTURE_LOD_BIAS_EXT, &range);
+    HW_CHECK(range == 4.0f);
+    i740_get_stats(ctx, &s0);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    /* RGB palette, COLOR_INDEX8: entries 0..3 = red, green, blue, white (exact in 5-6-5) */
+    static const GLubyte four[4][4] = {{248, 0, 0, 255}, {0, 252, 0, 255}, {0, 0, 248, 255}, {248, 252, 248, 255}};
+    GLuint t8 = index_texture(GL_COLOR_INDEX8_EXT, 16, 4);
+    glColorTableEXT(GL_TEXTURE_2D, GL_RGB, 4, GL_RGBA, GL_UNSIGNED_BYTE, four);
+    unsigned before = seen_palettes;
+    square(10, 10, 16);
+    glFinish();
+    HW_CHECK(seen_format == I740_TF_CI8_565 && seen_palette == 4 && seen_palettes == before + 1);
+    HW_CHECK(glpx(bind.back, 12, 12) == 0xf800 && glpx(bind.back, 22, 12) == 0x07e0 &&
+          glpx(bind.back, 12, 22) == 0x001f && glpx(bind.back, 22, 22) == 0xffff);
+    /* a new palette for the same texture: sent again, no texel upload */
+    i740_get_stats(ctx, &s);
+    unsigned uploads = s.uploads;
+    static const GLubyte four2[4][4] = {{0, 0, 248, 255}, {248, 0, 0, 255}, {0, 252, 0, 255}, {0, 0, 0, 255}};
+    glColorTableEXT(GL_TEXTURE_2D, GL_RGB, 4, GL_RGBA, GL_UNSIGNED_BYTE, four2);
+    square(30, 10, 16);
+    glFinish();
+    i740_get_stats(ctx, &s);
+    HW_CHECK(s.uploads == uploads && seen_palettes == before + 2);
+    HW_CHECK(glpx(bind.back, 32, 12) == 0x001f && glpx(bind.back, 42, 12) == 0xf800 && glpx(bind.back, 42, 22) == 0);
+    /* RGBA palette: 4-4-4-4 entries, format 0293, 256 entries */
+    for (unsigned i = 0; i < 256; ++i) { pal[4 * i] = (GLubyte)(i * 16); pal[4 * i + 1] = (GLubyte)(255 - i * 8); pal[4 * i + 2] = (GLubyte)(i * 4); pal[4 * i + 3] = 255; }
+    glColorTableEXT(GL_TEXTURE_2D, GL_RGBA, 256, GL_RGBA, GL_UNSIGNED_BYTE, pal);
+    square(50, 10, 16);
+    glFinish();
+    HW_CHECK(seen_format == I740_TF_CI8_4444 && seen_palette == 256);
+    /* palette entry 1 = (16, 247, 4, 255) in 4-4-4-4 (0xF1F0), shown in 5-6-5 by the model */
+    {
+        uint32_t got = m_565(glpx(bind.back, 62, 12)), want = m_4444(0xf1f0);
+        int close = 1;
+        for (int sh = 0; sh < 24; sh += 8) close &= abs((int)((got >> sh) & 255) - (int)((want >> sh) & 255)) <= 8;
+        HW_CHECK(close);
+    }
+    /* COLOR_INDEX4 (16 entries): stored as 8-bit indices, as Intel's driver does */
+    GLuint t4 = index_texture(GL_COLOR_INDEX4_EXT, 16, 4);
+    glColorTableEXT(GL_TEXTURE_2D, GL_RGB, 16, GL_RGBA, GL_UNSIGNED_BYTE, pal);
+    square(70, 10, 16);
+    glFinish();
+    HW_CHECK(seen_format == I740_TF_CI8_565 && seen_palette == 16);
+    /* GL_LUMINANCE table: grey 5-6-5 entries */
+    static const GLubyte grey[4] = {0, 64, 128, 248};
+    glColorTableEXT(GL_TEXTURE_2D, GL_LUMINANCE, 4, GL_LUMINANCE, GL_UNSIGNED_BYTE, grey);
+    square(90, 10, 16);
+    glFinish();
+    HW_CHECK(seen_format == I740_TF_CI8_565 && glpx(bind.back, 92, 12) == 0 &&
+          glpx(bind.back, 102, 22) == rgb565((const GLubyte[]){248, 248, 248}));
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &t8); glDeleteTextures(1, &t4);
+
+    /* GL_EXT_secondary_color: red REPLACE texture + secondary blue = magenta */
+    GLuint red = solid_texture(8, 248, 0, 0);
+    glEnable(GL_COLOR_SUM_EXT);
+    glBindTexture(GL_TEXTURE_2D, red); glEnable(GL_TEXTURE_2D);
+    glSecondaryColor3fEXT(0, 0, 1);
+    square(10, 40, 8);
+    glFinish();
+    HW_CHECK(seen_r08 == 1);                              /* the colour sum on register 08 */
+    glDisable(GL_COLOR_SUM_EXT);
+    square(30, 40, 8);
+    glDisable(GL_TEXTURE_2D);
+    glFinish();
+    HW_CHECK(glpx(bind.back, 12, 42) == 0xf81f && glpx(bind.back, 32, 42) == 0xf800);
+    glDeleteTextures(1, &red);
+
+    /* GL_EXT_fog_coord: linear fog 0..1 from glFogCoordf: 1 -> fog colour, 0 -> none */
+    GLfloat yellow[4] = {1, 1, 0, 1};
+    glEnable(GL_FOG);
+    glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_START, 0); glFogf(GL_FOG_END, 1); glFogfv(GL_FOG_COLOR, yellow);
+    glFogi(GL_FOG_COORDINATE_SOURCE_EXT, GL_FOG_COORDINATE_EXT);
+    glColor3f(0, 0, 1);
+    glFogCoordfEXT(1.0f); square(50, 40, 8);
+    glFogCoordfEXT(0.0f); square(70, 40, 8);
+    glFogi(GL_FOG_COORDINATE_SOURCE_EXT, GL_FRAGMENT_DEPTH_EXT);
+    glDisable(GL_FOG);
+    glFinish();
+    HW_CHECK(glpx(bind.back, 52, 42) == 0xffe0 && glpx(bind.back, 72, 42) == 0x001f);
+
+    /* GL_EXT_cull_vertex (Mesa's tnl cull stage): the default eye position
+     * (0, 0, 1, 0) culls vertices whose normal faces away (-z); off, both draw */
+    glColor3f(0, 1, 0);
+    glEnable(GL_CULL_VERTEX_EXT);
+    glNormal3f(0, 0, -1); square(90, 40, 8);
+    glNormal3f(0, 0, 1); square(110, 40, 8);
+    glDisable(GL_CULL_VERTEX_EXT);
+    glNormal3f(0, 0, -1); square(130, 40, 8);
+    glNormal3f(0, 0, 1);
+    glFinish();
+    HW_CHECK(glpx(bind.back, 92, 42) == 0 && glpx(bind.back, 112, 42) == 0x07e0 && glpx(bind.back, 132, 42) == 0x07e0);
+
+    /* GL_EXT_texture_lod_bias: a 16x16 mip chain drawn 8x8 (LOD 1, nearest mip):
+     * no bias -> level 1 (0x78); +1 -> level 2 (register 13 0x08); object bias
+     * (OpenGL 1.4 GL_TEXTURE_LOD_BIAS) adds; -1 -> level 0 (0x68); linear mip +1 -> 0x00 */
+    GLuint mip = mip_texture();
+    glEnable(GL_TEXTURE_2D);
+    square(10, 60, 8); glFinish();
+    HW_CHECK(seen_r13 == 0x78 && glpx(bind.back, 12, 62) == rgb565(level_rgb[1]));
+    glTexEnvf(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 1.0f);
+    square(30, 60, 8); glFinish();
+    HW_CHECK(seen_r13 == 0x08 && glpx(bind.back, 32, 62) == rgb565(level_rgb[2]));
+    glTexEnvf(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 0.0f);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -1.0f);
+    square(50, 60, 8); glFinish();
+    HW_CHECK(seen_r13 == 0x68 && glpx(bind.back, 52, 62) == rgb565(level_rgb[0]));
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, 0.0f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexEnvf(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 1.0f);
+    square(70, 60, 8); glFinish();
+    HW_CHECK(seen_r13 == 0x00);
+    glTexEnvf(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 0.0f);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &mip);
+
+    i740_get_stats(ctx, &s);
+    HW_CHECK(s.fallbacks == s0.fallbacks && model.violations == 0 && refused == 0);
+    if (!software_pass)
+        printf("i740 extensions: paletted textures (5-6-5/4-4-4-4 palettes, CI4 as CI8, palette resent), colour sum, "
+           "fog coordinate, LOD bias (registers 08, 13), vertex cull on the chip, no software fallback\n");
+}
+static const struct tnl_pipeline_stage *sw_cull_pipeline[] = {
+    &_tnl_vertex_transform_stage, &_tnl_vertex_cull_stage, &_tnl_normal_transform_stage, &_tnl_lighting_stage,
+    &_tnl_fog_coordinate_stage, &_tnl_texgen_stage, &_tnl_texture_transform_stage, &_tnl_point_attenuation_stage,
+    &_tnl_vertex_program_stage, &_tnl_render_stage, NULL,
+};
+static void scene_extensions_sw(void)
+{
+    /* the same programs on Mesa's software path (diagnostic): the same extensions */
+    GET_CURRENT_CONTEXT(sw);
+    _mesa_enable_extension(sw, "GL_EXT_paletted_texture");
+    _mesa_enable_extension(sw, "GL_EXT_secondary_color");
+    _mesa_enable_extension(sw, "GL_EXT_fog_coord");
+    _mesa_enable_extension(sw, "GL_EXT_texture_lod_bias");
+    _mesa_enable_extension(sw, "GL_EXT_cull_vertex");
+    _tnl_destroy_pipeline(sw);                  /* the same stages as the i740's pipeline */
+    _tnl_install_pipeline(sw, sw_cull_pipeline);
+    sw->Const.MaxTextureLodBias = 4.0F;
+    scene_extensions();
+}
+
 /* agpgart out of memory: a second context (its own range manager, nothing written yet) */
 static void scene_texture_enomem(void)
 {
@@ -407,12 +622,15 @@ static void scene_fallback(void)
 /* The Mesa software path for the same scene (diagnostic, not a gate). */
 static void sw_update(GLcontext *c, GLbitfield s)
 { _swrast_InvalidateState(c, s); _swsetup_InvalidateState(c, s); _vbo_InvalidateState(c, s); _tnl_InvalidateState(c, s); }
+/* fx-i740 round 6: Driver.GetString is required by glGetString (getstring.c:70) */
+static const GLubyte *sw_get_string(GLcontext *c, GLenum name) { (void)c; (void)name; return NULL; }
 static void compare_with_software(void (*scene)(void), uint32_t hw_base, const char *name)
 {
     struct dd_function_table f;
     GLvisual *v8 = _mesa_create_visual(GL_TRUE, GL_TRUE, GL_FALSE, 8, 8, 8, 0, 0, 16, 0, 0, 0, 0, 0, 1);
     _mesa_init_driver_functions(&f);
     f.UpdateState = sw_update;
+    f.GetString = sw_get_string;
     GLcontext *sw = _mesa_create_context(v8, NULL, &f, NULL);
     GLframebuffer *sfb = _mesa_create_framebuffer(v8);
     _mesa_add_soft_renderbuffers(sfb, GL_TRUE, GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -631,6 +849,9 @@ int main(int argc, char **argv)
     CHECK(refused == 0);
     scene_texture_memory();
     scene_specular();
+    memset(local, 0, LOCAL);
+    scene_extensions();
+    compare_with_software(scene_extensions_sw, bind.back, "extension scene");
     {
         GLcontext *main_ctx = ctx;
         scene_texture_enomem();

@@ -508,9 +508,9 @@ static uint16_t lod_square(float size, unsigned minf, unsigned mipmode, unsigned
     i740_vertex(v + 24, x0, y0, 0, 1, 0xffffffffu, 0xff000000u, u0, 0);
     i740_vertex(v + 32, x1, y1, 0, 1, 0xffffffffu, 0xff000000u, u0 + 1, 1);
     i740_vertex(v + 40, x0, y1, 0, 1, 0xffffffffu, 0xff000000u, u0, 1);
-    /* the kernel verifier admits only the two values the renderer sends (0x70, 0x78);
-     * the other biases of the HAL's range exercise the model alone */
-    CHECK((verify(frame, e.n) == 0) == (bias == 0x70 || bias == 0x78));
+    /* fx-i740 round 6: the verifier admits the whole 7-bit bias (and the HAL's
+     * sign-extended form, test_lod_bias_register) */
+    CHECK((verify(frame, e.n) == 0) == (bias <= 0x7fu || bias >= 0xffc0u));
     model_init(&m, &bind, local, texmem);
     CHECK(model_run(&m, frame, e.n) == 0 && m.violations == 0);
     return px(layout.back, 100, 50);
@@ -561,6 +561,49 @@ static void test_model_lod_and_fill(void)
         CHECK(once == 64 && px(layout.back, 100, 50) && !px(layout.back, 108, 54) && !px(layout.back, 104, 58));
     }
     printf("i740 model: LOD with register 0x13 bias (nearest/linear mip), top-left fill rule PASS\n");
+}
+
+/* ---- fx-i740 round 6: register 13 as the LOD bias over its whole range ----
+ * The renderer's GL_EXT_texture_lod_bias value (i740_lod_bias: base -16 linear
+ * mip, -8 otherwise, plus truncated 16 x bias, clamped to -64..63 as Intel's
+ * HAL clamps D3DRENDERSTATE_MIPMAPLODBIAS); the verifier's admitted forms (7-bit,
+ * and the HAL's 0xFFC0..0xFFFF); the model takes bits 6:0 of either form. */
+static void test_lod_bias_register(void)
+{
+    static const struct { int base; float bias; uint16_t r; } cases[] = {
+        {-16, 0.0f, 0x70}, {-8, 0.0f, 0x78}, {-8, 1.0f, 0x08}, {-16, 1.0f, 0x00}, {-16, -1.0f, 0x60},
+        {-16, 4.0f, 0x30}, {-8, 4.0f, 0x38}, {-16, 4.9375f, 0x3f}, {-16, 6.0f, 0x3f},
+        {-16, -3.0f, 0x40}, {-16, -4.0f, 0x40}, {-8, -3.5f, 0x40}, {-8, -3.0f, 0x48},
+        {-8, 0.53f, 0x00},   /* -8 + 8.48 truncates to 0 */
+        {-8, -0.53f, 0x70},  /* -8 - 8.48 truncates toward zero to -16 */
+        {-16, 0.03f, 0x71},  /* -15.52 truncates toward zero to -15, as the HAL's ftol of 16 (bias - 1) */
+        {-16, -0.03f, 0x70}, /* -16.48 truncates to -16 */
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        if (i740_lod_bias(cases[i].base, cases[i].bias) != cases[i].r)
+            fprintf(stderr, "lod bias %d %+.4f -> %#x, expected %#x\n", cases[i].base, (double)cases[i].bias,
+                    i740_lod_bias(cases[i].base, cases[i].bias), cases[i].r);
+        CHECK(i740_lod_bias(cases[i].base, cases[i].bias) == cases[i].r);
+    }
+    float nan; uint32_t bits = 0x7fc00000u; memcpy(&nan, &bits, 4);
+    CHECK(i740_lod_bias(-8, nan) == 0x78 && i740_lod_bias(-16, nan) == 0x70);
+    static const struct { uint16_t v; int ok; } forms[] = {
+        {0x0000, 1}, {0x003f, 1}, {0x0040, 1}, {0x007f, 1}, {0x0080, 0}, {0x00ff, 0}, {0x7fff, 0},
+        {0x8000, 0}, {0xffbf, 0}, {0xffc0, 1}, {0xfff0, 1}, {0xffff, 1},
+    };
+    for (unsigned i = 0; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+        uint32_t frame[4];
+        struct i740_emit e;
+        i740_emit_init(&e, frame, 4);
+        i740_emit_reg(&e, I740_R_MIPAUX, forms[i].v);
+        CHECK((verify(frame, e.n) == 0) == forms[i].ok);
+    }
+    /* the HAL's 0xFFF0 (D3D bias 0) selects as the GL layer's 0x70; 0xFFE0 one level down */
+    CHECK(lod_square(5.28f, 3, 4, 0xfff0, 0) == level_colour[1]);
+    CHECK(lod_square(4, 3, 4, 0xffe0, 0) == level_colour[1]);
+    /* GL bias +1 over the nearest-mip base (0x08): LOD 1 draws level 2 */
+    CHECK(lod_square(8, 3, 4, i740_lod_bias(-8, 1.0f), 0) == level_colour[2]);
+    printf("i740 register 13: GL LOD bias as the HAL computes it (17 cases), verifier forms (12), model PASS\n");
 }
 
 /* ---- mutation sweep: every accepted mutant touches only owned memory ---- */
@@ -648,6 +691,7 @@ int main(void)
     test_owner();
     test_model();
     test_model_lod_and_fill();
+    test_lod_bias_register();
     test_mutations();
     test_round4_agp();
     free(local); free(texmem);

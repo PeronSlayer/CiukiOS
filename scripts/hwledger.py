@@ -446,6 +446,9 @@ FAMILIES = [
             "texture memory managed as gfxgldev.dll does (eviction by GL priority then creation order, pending stream flushed, "
             "-ENOMEM from agpgart retried in written pages, software only when nothing helps), the client's AGP image sparse, "
             "register 08 identified as specular enable (colour sum on the chip) and register 13 as the LOD bias from the D3D HAL. "
+            "fx-i740 round 6: GL_EXT_paletted_texture and GL_EXT_cull_vertex as in Intel's ICD string, GL_EXT_secondary_color/fog_coord/"
+            "texture_lod_bias (register 13 over the HAL's -64..63 range), WineD3D card 8086:7800 with Intel's HAL blend caps, "
+            "opengl32 selecting the module from one QUERY as Windows 98's opengl32 reads OpenGLDrivers, native module ciuki-i740.o. "
             "Exact-chip items (docs/design/i740-3d-commands.md): "
             "(1) the kernel's batch chain from contiguous system pages runs and stores its fence as Intel's driver's does "
             "(snooping of the batch fetch and the fence store, AGP 2x with SBA as VGARTD programs it, agp_rate=1x where a board fails at 2x); (2) PCI i740 boards (00d1): the texture memory "
@@ -454,7 +457,8 @@ FAMILIES = [
             "(3) meanings of registers 01, 02, 0B, 0C, 14, 17, 1B-1F, 20-26 (emitted at their defaults only); (4) alpha "
             "reference low bits, colour-info bit 26, texture format bit 8; (5) recovery after INST_PARSER_ERROR; (6) palette entry "
             "width beyond 16 bits; (7) the chip's own LOD estimate and interpolation precision (the host model follows the D3D "
-            "convention the HAL passes through: integer pixel centres, top-left rule, register 13 as LOD bias)."),
+            "convention the HAL passes through: integer pixel centres, top-left rule, register 13 as LOD bias); (8) register 13 "
+            "values other than 0x70/0x78 and 8-bit index formats with fewer than 256 palette entries."),
     F("display.intel.i810", "display", "Intel i810 / i810-DC100 / i810E / i815", "i810",
       gpu("partial", "native 2D; whole xf86-video-intel legacy/i810 DDX absent",
           "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)",

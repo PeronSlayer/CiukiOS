@@ -41,6 +41,7 @@ BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u};return 0;
 }
@@ -80,6 +81,7 @@ static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
 }
 static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    open_sequence_note(a); /* fx-i740 round 6 */
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
     if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
@@ -110,6 +112,7 @@ int main(void) {
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("nouveau", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("nouveau", "QOO"); /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1 && model.gpu.channels_live==1);
     GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);
     GLint stencil=-1;w32_glGetIntegerv(GL_STENCIL_BITS,&stencil);assert(stencil==8);

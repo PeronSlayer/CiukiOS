@@ -84,7 +84,31 @@ interoperability; no vendor code or tables).
     its first upload; families without the flag unchanged).
 13. `build.py`: default parallelism 2 for the core and PE builds (workstation lane rule).
 
+## fx-i740 round 6 additions (CiukiOS files only; upstream files still unchanged)
+
+14. `i740_context.c`: GL_EXT_paletted_texture as Intel's ICD sends it (docs/design/
+    i740-3d-commands.md "Extensions, paletted textures and the LOD bias range"): every colour-index
+    internal format (COLOR_INDEX4 included) chosen as Mesa's `ci8`, the texture's palette converted
+    to 5-6-5 entries (format 028B, palettes without alpha) or 4-4-4-4 entries (0293, with alpha),
+    each base format expanded as OpenGL 1.1 table 3.15 (Intel's LUMINANCE and ALPHA conversions are
+    not copied: they are wrong), and the palette bulk load sent before every texture record; a
+    changed palette changes only the record's format word, no texel upload.
+15. `i740_context.c`: the extensions the renderer implements, enabled with
+    `_mesa_enable_extension`: GL_EXT_secondary_color, GL_EXT_fog_coord, GL_EXT_texture_lod_bias
+    (`MaxTextureLodBias` 4.0) and GL_EXT_cull_vertex, the last with Mesa 6.5.3's own TNL cull stage
+    installed after the vertex transform as the release's i915 driver does (`i740_pipeline`).
+16. `i740_context.c` / `i740_hw.h`: register 13 from the unit's and the texture object's LOD bias
+    (`i740_lod_bias`: the GL layer's base plus 16 x bias truncated toward zero, clamped to -64..63,
+    the HAL's D3DRENDERSTATE_MIPMAPLODBIAS rule).
+17. `build.py`: `build_native` and `--native DIR`: `ciuki-i740.o`, the native (ciuki-i686 ELF)
+    module: the same units with the installed SDK's ciuki-cc ABI (`sdk/gallium/profiles.py`
+    `target_flags('ciuki-i686')`), one relocatable object whose only globals are the cm_* boundary
+    (as `profiles.link_native`); `sdk/mesa/device.c` takes its native mmap/mprotect branch. The
+    shared compile step is `_module_archives` (PE unchanged; at most 2 compilers).
+
 ## Not done
 
 Hardware qualification (the ledger's exact-chip items). WineD3D over this module is not run on
-the host; what it needs from this GL is listed in the fx-i740 report (round 5).
+the host: the WineD3D host harness (`tests/host/win32/d3d9`) needs the prepared Wine 9 tree, which
+is not present in this lane, and serves only the classic in-process families (fx-i740 report,
+round 6).

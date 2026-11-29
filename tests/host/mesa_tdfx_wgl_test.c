@@ -54,6 +54,7 @@ BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) windo
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = display_bpp; return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7);
@@ -87,6 +88,7 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &mode
 static bool qualified(void *ctx, uint32_t generation) { (void)ctx; return model.qualified && generation == model.generation; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    open_sequence_note(a); /* fx-i740 round 6 */
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
     if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = display_bpp, .pitch = 640 * (display_bpp / 8),
@@ -150,6 +152,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     window_model_case(name, model.dc, model.service, &model.opens, bits == 16); /* fx-d3dsav round 5 */
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
+    open_sequence_first(name, bits == 16 ? "QQO" : "QQOO"); /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens == 1);
     printf("%s WGL: vendor=%s renderer=%s\n", name, w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
     GLint stencil = -1;

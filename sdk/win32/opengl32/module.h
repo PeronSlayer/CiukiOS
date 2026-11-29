@@ -53,8 +53,10 @@ int gl_module_software_softpipe(void);
  * ports). Its module is ciukigl-i740.dll: the Mesa 6.5.3 core with the
  * CiukiOS i740 renderer and the shared copied device
  * (sdk/mesa-historical/i740, scripts/win32/i740.py), selected like a Gallium
- * family: the classic module has no cm_driver for it and refuses the OPEN,
- * reselect() then loads the DLL (mesa.c). */
+ * family. fx-i740 round 6: mesa.c's preselect() asks the family with one
+ * read-only QUERY before the process's first OPEN and selects the DLL first
+ * (the classic module no longer opens and closes the family; reselect()
+ * remains for a refused QUERY). */
 #define GL_MODULE_FAMILY_I740 19u
 const char *gl_module_voodoo_dll(uint32_t device);
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:

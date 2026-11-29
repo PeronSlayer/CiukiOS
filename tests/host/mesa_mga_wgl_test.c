@@ -38,6 +38,7 @@ BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
@@ -48,13 +49,17 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     (void)s; assert(a->format==32 && (a->levels==16 || a->levels==24));
     struct mga_mesa_config c=mga_layout(2);
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
-    model.gpu.config=c;
-    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode,NULL,NULL};
-    model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=2,.generation=model.generation,
         .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+    /* fx-i740 round 6: a QUERY plans the layout only, as the kernel owner
+     * (matrox/mesa_owner.c: no private for CIUKI_DRM_QUERY; drm.c refuses a
+     * planning open that returns one) */
+    if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
+    model.gpu.config=c;
+    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode,NULL,NULL};
+    model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mga_mock *m=p;mga_mesa_destroy(m->drm);m->drm=0;model.closes++;return 0; }
@@ -69,6 +74,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    open_sequence_note(a); /* fx-i740 round 6 */
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
     if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
@@ -100,6 +106,7 @@ int main(int argc,char **argv) {
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("MGA", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("MGA", "QOO"); /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];
     w32_gdi_gamma_presenter(TRUE); /* Another software presenter cannot claim gamma for this GPU route. */

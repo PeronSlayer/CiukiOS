@@ -178,6 +178,13 @@ The fx-d3dcaps addition to the same zero-fuzz patch changes these Wine files:
   1.3 promotion); retain the queried Savage renderer identity for its blend
   restrictions. Clear unsupported blend-factor caps on these legacy drivers
   and the additional factors missing from Savage's original register handler.
+  fx-i740 round 6: the same for the Intel740 renderer (`legacy_i740`: no
+  DESTALPHA, INVDESTALPHA or SRCALPHASAT, as Intel's PV4.0 HAL reports in its
+  D3DPRIMCAPS, 0x1B3F), also refused by ValidateDevice (`wined3d/device.c`);
+  the renderer string "Intel740" maps to the new card `CARD_INTEL_I740`
+  (8086:7800, `wined3d_private.h`), described in `wined3d/directx.c` as
+  Intel's gfx.inf names it ("Intel740 Win9x PV4.0", 8 MiB) with its Win9x
+  driver `gfxdrv.drv` 4.11.01.2719 (`DRIVER_INTEL_I740`).
 - `wined3d/context_gl.c`: initialize a legacy environment with MODULATE when
   combine is unavailable, avoiding an unconditional invalid combine command.
 - `wined3d/wined3d_private.h`, `wined3d/wined3d_gl.h`: private helper declarations,

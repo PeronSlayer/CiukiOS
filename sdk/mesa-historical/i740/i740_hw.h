@@ -151,6 +151,18 @@ static inline uint32_t *i740_emit_prim(struct i740_emit *e, unsigned kind, unsig
     return p + 2;
 }
 static inline uint32_t i740_f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+/* fx-i740 round 6: register 13 for an OpenGL LOD bias (levels) over the GL
+ * layer's base (-16 for linear mip filters, -8 otherwise), as Intel's HAL
+ * computes D3DRENDERSTATE_MIPMAPLODBIAS (gfxdd32 PV4.0 0xB00BFA6A:
+ * ftol(16 (bias - 1)), i.e. truncation toward zero, clamped to -64..63),
+ * sent in the GL layer's 7-bit form (0x70, 0x78). NaN keeps the base. */
+static inline uint16_t i740_lod_bias(int base, float bias)
+{
+    float v = (float)base + bias * 16.0f;
+    int r = base;
+    if (v == v) r = v <= -64.0f ? -64 : v >= 63.0f ? 63 : (int)v;
+    return (uint16_t)(r & 0x7f);
+}
 static inline void i740_vertex(uint32_t *v, float x, float y, float z, float rhw, uint32_t argb,
                                uint32_t specular, float s, float t)
 {

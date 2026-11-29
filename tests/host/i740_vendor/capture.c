@@ -430,6 +430,56 @@ static void run_scene(const char *s)
         GLF(o_Enable, pf_e)(GL_POLYGON_STIPPLE);
         tri(0, 0, 0);
         GLF(o_Disable, pf_e)(GL_POLYGON_STIPPLE);
+    } else if (!strncmp(s, "pal:", 4)) {
+        /* fx-i740 round 6: GL_EXT_paletted_texture as Intel's ICD exports it
+         * (glColorTableEXT through DrvGetProcAddress, as opengl32's
+         * wglGetProcAddress reaches it). pal:<palette internal format>:
+         * <texture internal format>:<entries>[:<second palette entries>]:
+         * a 16x16 index texture (index = texel number mod entries), the
+         * palette entry i = (i*16, 255-i*8, i*4, i*32+15); a second palette
+         * loaded after the first triangle, then a second triangle. */
+        typedef void (W32 *pf_colortable)(GLenum, GLenum, GLsizei, GLenum, GLenum, const void *);
+        drv_getproc gp = (drv_getproc)pe_export(icd, "DrvGetProcAddress");
+        pf_colortable ct = gp ? (pf_colortable)gp("glColorTableEXT") : 0;
+        char buf[128]; snprintf(buf, sizeof buf, "%s", s + 4);
+        char *f[4] = { 0 }; int nf = 0;
+        for (char *t = strtok(buf, ":"); t && nf < 4; t = strtok(NULL, ":")) f[nf++] = t;
+        if (nf < 3 || !ct) { fprintf(stderr, "bad pal scene %s (glColorTableEXT %p)\n", s, (void *)ct); _exit(2); }
+        GLenum pfmt = (GLenum)strtol(f[0], NULL, 0);
+        GLint ifmt = (GLint)strtol(f[1], NULL, 0);
+        int entries = atoi(f[2]), second = nf > 3 ? atoi(f[3]) : 0;
+        uint8_t pal[256 * 4], idx[16 * 16];
+        for (int i = 0; i < 256; i++) {
+            pal[4*i] = (uint8_t)(i * 16); pal[4*i+1] = (uint8_t)(255 - i * 8); pal[4*i+2] = (uint8_t)(i * 4);
+            pal[4*i+3] = (uint8_t)(i * 32 + 15);
+        }
+        for (int i = 0; i < 256; i++) idx[i] = (uint8_t)(i % entries);
+        ortho_setup();
+        GLuint t = 0;
+        GLF(o_GenTextures, pf_gen)(1, &t);
+        GLF(o_BindTexture, pf_eu)(GL_TEXTURE_2D, t);
+        ct(GL_TEXTURE_2D, pfmt, entries, GL_RGBA, GL_UNSIGNED_BYTE, pal);
+        GLF(o_TexImage2D, pf_teximage)(GL_TEXTURE_2D, 0, ifmt, 16, 16, 0, 0x1900 /* GL_COLOR_INDEX */, GL_UNSIGNED_BYTE, idx);
+        GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+        GLF(o_Enable, pf_e)(GL_TEXTURE_2D);
+        GLF(o_Begin, pf_e)(GL_TRIANGLES);
+        GLF(o_Color4f, pf_ffff)(1, 1, 1, 1);
+        GLF(o_TexCoord2f, pf_ff)(0, 0); GLF(o_Vertex2f, pf_ff)(8, 8);
+        GLF(o_TexCoord2f, pf_ff)(1, 0); GLF(o_Vertex2f, pf_ff)(56, 8);
+        GLF(o_TexCoord2f, pf_ff)(1, 1); GLF(o_Vertex2f, pf_ff)(32, 56);
+        GLF(o_End, pf_v)();
+        if (second) {
+            for (int i = 0; i < 256; i++) pal[4*i] ^= 0xff;
+            ct(GL_TEXTURE_2D, pfmt, second, GL_RGBA, GL_UNSIGNED_BYTE, pal);
+            GLF(o_Begin, pf_e)(GL_TRIANGLES);
+            GLF(o_TexCoord2f, pf_ff)(0, 0); GLF(o_Vertex2f, pf_ff)(8, 8);
+            GLF(o_TexCoord2f, pf_ff)(1, 0); GLF(o_Vertex2f, pf_ff)(56, 8);
+            GLF(o_TexCoord2f, pf_ff)(1, 1); GLF(o_Vertex2f, pf_ff)(32, 56);
+            GLF(o_End, pf_v)();
+        }
+        GLF(o_Disable, pf_e)(GL_TEXTURE_2D);
     } else if (!strcmp(s, "colormask")) {
         ortho_setup();
         GLF(o_ColorMask, pf_mask4)(1, 0, 1, 1);

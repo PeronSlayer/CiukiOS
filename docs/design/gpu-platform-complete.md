@@ -1565,19 +1565,49 @@ Client Driver",
   `[gl] module refused dll=<name> reason=load|export [name=<function>]`;
   the context keeps the software provider); −1 once another module serves
   the process (`mesa_dispatch.inc` caches entry points).
-- The first device of the process decides, with no request beyond
-  today's for the classic families: the module in use (classic until a
-  selection) makes the attempt; `mesa.c`'s `exchange` records the family
-  of every successful DRM `OPEN`/`QUERY` reply (`ciuki_drm_info.driver`).
-  A successful attempt fixes that module for the process. When the reply
-  names a Gallium family, the classic adapter has refused it
+- The first device of the process decides. **Amended by fx-i740 round 6
+  (lead decision 2026-11-28, option (a)), superseding the text that
+  follows it:** as Windows 98's `opengl32` reads the ICD the display driver
+  registered (the `OpenGLDrivers` registry value, e.g. Intel's i740
+  `gfx.inf` line 348, `"gfxdrv"="gfxglicd"`) before its one
+  `DrvCreateContext`, `mesa.c` (`preselect`) sends one read-only DRM
+  `QUERY` when no module serves the process yet, selects the module of the
+  family its reply names (`ciuki_drm_info.driver`) and then sends the one
+  `OPEN` (or the capability context's probe `QUERY`). The first device of
+  a process therefore costs one `QUERY` more for every family, classic
+  ones included, and no module ever opens and closes a family it has no
+  `cm_driver` for. Once a module is selected no `QUERY` is added. If that
+  `QUERY` fails, the earlier rule still applies: the module in use (classic
+  until a selection) makes the attempt; `mesa.c`'s `exchange` records the
+  family of every successful DRM `OPEN`/`QUERY` reply; when the reply
+  names a module family, the classic adapter has refused it
   (`sdk/mesa/device.c` has no `cm_driver` for it and closes the `OPEN`),
-  so `opengl32` selects the family's DLL and repeats the attempt once
-  (one extra `OPEN`/`CLOSE` pair, once per process, only for Gallium
-  families). A first design asked a separate `QUERY` before every first
-  open; it was dropped because a `QUERY` runs the family driver's `open`
-  in planning mode (`drm/drm.c:222-246`), an extra kernel request that the
-  window-refusal model of the MGA WGL test counts (`mesa_window_refusal.h:115`).
+  so `opengl32` selects the family's DLL and repeats the attempt once. A
+  successful attempt fixes that module for the process. Evidence:
+  `tests/host/test_wgl_module_open.py` (production `opengl32` with fake
+  modules: first device `QUERY`, `OPEN` for a module family and for a
+  classic one, `QUERY`, probe `QUERY` for a capability context, and the
+  fallback `QUERY` refused, `OPEN`, `CLOSE`, `OPEN`) and every family's WGL
+  test (`tests/host/mesa_open_sequence.h`: the exact DRM wire until the
+  first context is current). *Superseded text (round 4):* "with no request
+  beyond today's for the classic families ... A first design asked a
+  separate `QUERY` before every first open; it was dropped because a
+  `QUERY` runs the family driver's `open` in planning mode
+  (`drm/drm.c:222-246`), an extra kernel request that the window-refusal
+  model of the MGA WGL test counts (`mesa_window_refusal.h:115`)." The
+  planning-mode `QUERY` is still an extra kernel request, once per
+  process (again only while no `QUERY` has succeeded: a family whose
+  kernel refuses it leaves the module unselected and the D1 attempt
+  decides). The window-refusal model's `OPEN` counters do not change:
+  every family's DRM model answers the `QUERY` as its kernel owner does,
+  planning the layout with no private device (`*_mesa_owner.c`
+  `CIUKI_DRM_QUERY` branches; the MGA, SiS and Unichrome WGL mocks were
+  corrected to this in fx-i740 round 6). Wire per family until the first
+  current context (window drawable first where the test has one, its
+  `OPEN` refused): Savage `QO`, MGA/SiS/Unichrome/i915/nouveau `QOO`,
+  Radeon `QOO` then `OO` for its later chip sessions, Rage 128 `QQOO`,
+  i810 and Voodoo3 `QQO` (capability context first), VSA-100 32 bpp
+  `QQOO`, Mach64 `QQQQO` (capability contexts first).
 - `opengl32.dll` imports only `GetModuleHandleA`/`GetProcAddress` from
   `kernel32` (`scripts/win32/opengl32.py`); `LoadLibraryA`, `FreeLibrary`
   and `GetEnvironmentVariableA` are looked up through them, as `census.c`

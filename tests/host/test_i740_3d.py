@@ -34,7 +34,10 @@ SCENES = ['clear', 'cleardepth', 'triangle', 'flat', 'depth', 'blend', 'alphates
           'tex:0x1906:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
           'tex:0x190a:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
           'tex:0x1908:64x64:0x2703:0x2601:0x2900:0x2900:0x2100:x:7',
-          'tex:0x1907:4x32:0x2600:0x2600:0x2901:0x2901:0x2100:x:1']
+          'tex:0x1907:4x32:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
+          # fx-i740 round 6: GL_EXT_paletted_texture through glColorTableEXT (RGB and
+          # RGBA palettes, COLOR_INDEX8/COLOR_INDEX4, a palette changed between draws)
+          'pal:0x1907:0x80e5:4', 'pal:0x1908:0x80e5:256', 'pal:0x1907:0x80e4:16', 'pal:0x1907:0x80e5:4:4']
 
 
 def run(args, **kw):
@@ -124,7 +127,7 @@ class I740ThreeD(unittest.TestCase):
         spec = runpy.run_path(str(ROOT / 'scripts/win32/i740.py'))
         out = self.out / 'apps'
         log = []
-        data = spec['build'](out, 4, log.append)
+        data = spec['build'](out, 2, log.append)
         record = data['dlls']['CIUKIGL-I740.DLL']
         self.assertEqual(sorted(record['imports']), ['kernel32.dll', 'msvcrt.dll'])
         boundary = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
@@ -135,13 +138,69 @@ class I740ThreeD(unittest.TestCase):
         self.assertEqual(data['drm_family'], 19)
         self.assertFalse((out / 'work').exists())
         again = []
-        spec['build'](out, 4, again.append)
+        spec['build'](out, 2, again.append)
         self.assertTrue(again and 'cached' in again[-1])
         staged = spec['stage'](out)
         self.assertEqual(list(staged), ['/WINDOWS/SYSTEM/CIUKIGL-I740.DLL'])
         build_image = (ROOT / 'scripts/build_image.py').read_text()
         self.assertIn('sources.update(i740_recipe().stage(folder / "i740"))', build_image)
         self.assertIn('scripts/win32/i740.py', (ROOT / 'apps/build_apps.py').read_text())
+
+    def test_native_module_links(self):
+        """fx-i740 round 6: ciuki-i740.o, the native (ciuki-i686 ELF) packaging of the
+        renderer: one relocatable i386 object whose only globals are the cm_* boundary
+        (the PE module's export set), linked by the installed SDK's ciuki-cc into a
+        native program (static, --no-undefined) with nothing but the SDK's C library."""
+        recipe = runpy.run_path(str(ROOT / 'sdk/mesa-historical/i740/build.py'))
+        cc = recipe['_profiles']().sdk_root() / 'bin/ciuki-cc'      # the installed SDK (worktrees share it)
+        if not cc.exists() or not shutil.which('ld.lld') or not shutil.which('llvm-objcopy'):
+            self.skipTest('no installed CiukiOS SDK / lld')
+        out = self.out / 'native'
+        module = recipe['build_native'](out, 2)
+        exported = set((out / 'exports.txt').read_text().split())
+        nm = ['llvm-nm', '--defined-only', '--extern-only', '--format=just-symbols', str(module)]
+        self.assertEqual(set(subprocess.run(nm, check=True, capture_output=True, text=True).stdout.split()), exported)
+        boundary = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
+        names = re.findall(r'"(cm_[a-z_]+)"', boundary[boundary.index('exports[] = {'):boundary.index('_Static_assert')])
+        self.assertFalse(set(names) - exported)
+        self.assertFalse({n for n in exported if not n.startswith('cm_')})
+        header = subprocess.run(['llvm-readelf', '-h', str(module)], check=True, capture_output=True, text=True).stdout
+        self.assertIn('ELF32', header); self.assertIn('Intel 80386', header); self.assertIn('REL (Relocatable file)', header)
+        undefined = set(subprocess.run(['llvm-nm', '--undefined-only', '--format=just-symbols', str(module)],
+                                       check=True, capture_output=True, text=True).stdout.split())
+        self.assertTrue({'mmap', 'mprotect', 'munmap'} <= undefined)      # device.c's native sparse path
+        flags = ['-O2', '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'sdk/sysroot-overlay/include',
+                 '-I', ROOT / 'src/kernel/include', '-I', ROOT / 'sdk/mesa']
+        base, linked = out / 'baseline.elf', out / 'i740-native-link.elf'
+        run(['nice', '-n', '19', cc, *flags, '-DCIUKI_I740_LINK_BASELINE', ROOT / 'tests/host/i740_native_link.c',
+             '-o', base])
+        run(['nice', '-n', '19', cc, *flags, ROOT / 'tests/host/i740_native_link.c', module, '-o', linked])
+        size = lambda f: [int(x) for x in subprocess.run(['llvm-size', str(f)], check=True, capture_output=True,
+                                                         text=True).stdout.splitlines()[1].split()[:3]]
+        added = [a - b for a, b in zip(size(linked), size(base))]
+        self.assertGreater(added[0], 0)
+        print(f'i740 native module: {len(exported)} boundary names; the program links with ciuki-cc; '
+              f'the module adds text {added[0]} data {added[1]} bss {added[2]} bytes')
+
+    def test_native_sparse_agp_on_uaddr(self):
+        """fx-i740 round 6: device.c's native sparse AGP image (PROT_NONE reservation,
+        mprotect-grown prefix) against the production proc/uaddr.c."""
+        out = self.out / 'sparse'
+        out.mkdir()
+        san = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+        run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
+             '-D_DEFAULT_SOURCE', *san, '-I', ROOT / 'sdk/mesa', '-I', ROOT / 'src/kernel/include',
+             '-Dmmap=agp_test_mmap', '-Dmprotect=agp_test_mprotect', '-Dmunmap=agp_test_munmap',
+             '-c', ROOT / 'sdk/mesa/device.c', '-o', out / 'device.o'])
+        run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *san, '-c',
+             ROOT / 'tests/host/proc/agp_sparse_host.c', '-o', out / 'host.o'])
+        proc = ROOT / 'tests/host/proc'
+        run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *san, '-I', ROOT / 'src/kernel/include',
+             proc / 'agp_sparse_native_test.c', proc / 'signal_legacy.c', proc / 'desktop_legacy.c',
+             out / 'device.o', out / 'host.o', '-o', out / 't'])
+        result = run([out / 't'], capture_output=True, text=True, timeout=600)
+        self.assertIn('checks passed', result.stdout)
+        print(result.stdout.strip().splitlines()[0])
 
     def _vendor_dir(self):
         if not VENDOR_ARCHIVE.is_file():

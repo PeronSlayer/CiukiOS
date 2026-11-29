@@ -90,13 +90,29 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
 /* fx-integfix6 (board.h): the gate a board adapter's private requests take. */
 int gl_mesa_render3d(struct ciuki_w32_render3d_args *a,void *payload) { return exchange(0,a,payload); }
 /* fx-gpuplat round 4 (module.h, lead decision D1): the module that serves
- * the family the kernel names. The module in use tries first, so a classic
- * family (1-10) costs no request beyond today's; its DRM OPEN/QUERY reply
- * names the family (ciuki_drm_info.driver, recorded by exchange()). When
- * that is a Gallium family, the classic adapter has refused it (no
- * cm_driver for it; sdk/mesa/device.c closes the OPEN), and the attempt is
- * repeated once through the family's DLL. A successful attempt fixes the
- * module for the process. */
+ * the family the kernel names; its DRM OPEN/QUERY reply names the family
+ * (ciuki_drm_info.driver, recorded by exchange()). A successful attempt fixes
+ * the module for the process.
+ * fx-i740 round 6 (lead decision, option (a), amending D1): as Windows 98's
+ * opengl32 reads the ICD the display driver registered (the OpenGLDrivers
+ * value, e.g. Intel's i740 gfx.inf line 348) before its one DrvCreateContext,
+ * the first device of a process asks the kernel which family serves the
+ * request with one read-only DRM QUERY and selects that family's module
+ * before its one OPEN (or capability probe): no OPEN is refused and closed
+ * by a module that has no cm_driver for the family. Once a module is
+ * selected no QUERY is added. If the QUERY itself fails, the D1 attempt
+ * below still applies: the module in use tries, and when its refused reply
+ * names a module family the attempt is repeated once through that DLL. */
+static void preselect(const struct ciuki_w32_render3d_args *request) {
+    if(gl_module_selected()) return;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=*request;
+    a.header=(struct ciuki_w32_header){1,sizeof(a),W32_RENDER3D,0};
+    a.action=CIUKI_R3D_DRM; a.kind=CIUKI_DRM_QUERY; a.bytes=sizeof(info);
+    reply_family=0;
+    if(exchange(0,&a,&info) || !reply_family) return;
+    (void)gl_module_select(reply_family);
+}
 static int reselect(void) {
     if(gl_module_selected() || !gl_module_dll(reply_family)) return 0;
     return gl_module_select(reply_family)==1;
@@ -159,6 +175,7 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
     uint64_t start=gl_now_ms();
     unsigned attempts=0;
     struct cm_device *device=0;
+    preselect(a);
     for(;;) {
         open_error=0; attempts++; reply_family=0;
         device=cm_device_open(exchange,0,a);
@@ -443,6 +460,7 @@ int gl_mesa_bind(struct gl_context *c) {
         if(m) return cm_make_current(m->context)?1:-1;
         /* Query the nominated driver for this DC's color/depth configuration. */
         a.width=c->sw.width;a.height=c->sw.height;a.format=c->sw.rgb565?16:32;a.levels=c->depth_bits;
+        preselect(&a);
         reply_family=0;
         struct cm_device *device=cm_device_probe(exchange,0,&a);
         if(!device && reselect()) device=cm_device_probe(exchange,0,&a);

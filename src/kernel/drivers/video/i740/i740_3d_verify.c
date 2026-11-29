@@ -20,7 +20,7 @@ static const struct reg_rule rules[I740_3D_REGS] = {
     [0x0e] = {.only = {1, 3}, .nonly = 2}, [0x0f] = {.only = {1, 3}, .nonly = 2}, /* wrap, clamp */
     [0x10] = {.lo = 1, .hi = 4}, [0x11] = {.lo = 1, .hi = 2},                  /* min, mag filter */
     [0x12] = {.only = {0, 2, 3}, .nonly = 3},          /* replace, decal, modulate */
-    [0x13] = {.only = {0x70, 0x78}, .nonly = 2},
+    [0x13] = {.lo = 0, .hi = 0x7f},  /* LOD bias, see reg_ok (round 6) */
     [0x14] = {.only = {0}, .nonly = 1},
     [0x15] = {.lo = 1, .hi = 11}, [0x16] = {.lo = 1, .hi = 11},                /* D3DBLEND */
     [0x17] = {.only = {1}, .nonly = 1},
@@ -43,6 +43,12 @@ static int reg_ok(unsigned rr, unsigned v)
 {
     const struct reg_rule *r;
     if (rr >= I740_3D_REGS) return 0;
+    /* fx-i740 round 6: register 13 is a signed LOD bias in 1/16 level of
+     * which the chip uses bits 6:0 (docs: "Rasterisation and texture LOD").
+     * Intel's OpenGL layer writes the 7-bit form (0x70, 0x78), Intel's HAL
+     * the sign-extended 16-bit form clamp(16 (bias - 1), -64, 63) & 0xFFFF
+     * (gfxdd32 0xB00BFA6A): 0x0000..0x007F and 0xFFC0..0xFFFF. */
+    if (rr == 0x13) return v <= 0x7fu || (v >= 0xffc0u && v <= 0xffffu);
     r = &rules[rr];
     if (r->nonly) {
         for (unsigned i = 0; i < r->nonly; ++i)

@@ -37,6 +37,7 @@ BOOL w32_user_gl_target(DWORD dc, DWORD *v) { if (dc != model.dc) return 0; v[0]
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = 16; return 1; }
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7 && w == 640 && h == 480 && bpp == 16);
@@ -57,6 +58,7 @@ static int present(void *ctx, const struct mach64_mesa_config *c, const struct f
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    open_sequence_note(a); /* fx-i740 round 6 */
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
     if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 16, .pitch = 1280, .size = 640 * 480 * 2, .generation = model.generation};
@@ -133,6 +135,7 @@ int main(void)
     model.service->generation = 12; model.service->heap_first = 0x96000; model.service->heap_end = 0x7fe000;
     model.service->host = (struct render3d_host){.ctx = m, .alloc = mock_alloc, .free = mock_free};
     ownership();
+    open_sequence_reset(); /* fx-i740 round 6: ownership() sent its own requests */
     static uint16_t pixels[640 * 480]; struct w32_dib dib = test_dib(pixels, 640, 480, 16, 0, 1);
     model.dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0); assert(model.dc);
     /* Quake III asks for 24 depth bits; Mach64 has D16 only, so the
@@ -146,6 +149,7 @@ int main(void)
     capability_release(); /* fx-d3dsav round 7 */
     window_model_case("Mach64", model.dc, model.service, &model.initializes, 1); /* fx-d3dsav round 5 */
     HGLRC rc = wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc, rc) && gl_current()->mesa_private);
+    open_sequence_first("Mach64", "QQQQO"); /* fx-i740 round 6: the QUERY, then the read-only probes of capability_release()'s contexts */
     printf("Mesa vendor=%s renderer=%s\n", w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
     GLint viewport[4] = {0}; w32_glGetIntegerv(GL_VIEWPORT, viewport); assert(viewport[2] == 640 && viewport[3] == 480);
     w32_glViewport(0, 0, 640, 480);

@@ -3250,3 +3250,38 @@ driver where it defines them.
 5. **Not changed**: opengl32's classic-then-module double open (shared front-end code of every
    module family; options for the lead in the fx-i740 report).
 
+
+## Round 22: Intel i740 extensions, LOD bias range, Windows-like module selection, native module (fx-i740 round 6, 2026-11-29)
+
+Lead decisions of 2026-11-28 20:55 (follow Windows 98 and the vendor where they are unambiguous):
+
+1. **Module selection as Windows 98's opengl32** (fx-gpuplat D1 amended, `docs/design/
+   gpu-platform-complete.md` 13.3.5): `sdk/win32/opengl32/mesa.c` `preselect` sends one read-only
+   DRM `QUERY` for the process's first device, selects the module of the family its reply names
+   and then sends the one `OPEN`; the classic module no longer opens and closes a module family.
+   Every family's WGL test checks the exact wire up to the first current context
+   (`tests/host/mesa_open_sequence.h`); `tests/host/test_wgl_module_open.py` checks the production
+   opengl32 with fake modules (module family, capability context, classic family, refused QUERY).
+   The MGA, SiS and Unichrome WGL mocks now answer a `QUERY` as their kernel owners do (no private
+   device: `matrox/sis/unichrome mesa_owner.c`); before, `drm.c` turned their planning open into
+   -EIO, which no test exercised.
+2. **Extensions** (`docs/design/i740-3d-commands.md` "Extensions, paletted textures and the LOD
+   bias range"): GL_EXT_paletted_texture as Intel's ICD sends it (captured: 5-6-5 / 4-4-4-4
+   entries, formats 028B/0293, CI4 stored as 8-bit indices, the palette before every texture
+   record), GL_EXT_cull_vertex (in Intel's string; Mesa 6.5.3's own stage, as its i915 driver),
+   and the implemented GL_EXT_secondary_color, GL_EXT_fog_coord, GL_EXT_texture_lod_bias.
+3. **WineD3D identity and blend caps** (`third_party/wine9-d3d/ciuki-platform.patch`): the
+   renderer "Intel740" is card 8086:7800 "Intel740 Win9x PV4.0" (gfx.inf's device description),
+   driver `gfxdrv.drv` 4.11.01.2719 (its VERSIONINFO), 8 MiB; `legacy_i740` clears DESTALPHA,
+   INVDESTALPHA and SRCALPHASAT from the blend caps and ValidateDevice, as Intel's HAL reports
+   (SrcBlendCaps = DestBlendCaps = 0x1B3F).
+4. **Register 13**: the HAL's whole -64..63 range from OpenGL's unit and object LOD bias; the
+   verifier admits the 7-bit and the HAL's sign-extended forms.
+5. **Native module** `ciuki-i740.o` (`sdk/mesa-historical/i740/build.py --native`): links into a
+   native program with the SDK's ciuki-cc; `device.c`'s native sparse AGP path is tested against
+   the production `proc/uaddr.c` (`tests/host/proc/agp_sparse_native_test.c`: a 32 MiB heap is
+   one PROT_NONE extent without commit, 8 doubling growths and 8 extents when full, a refused
+   commit or extent record gives -12 with nothing committed).
+
+Not run: WineD3D over the module (the WineD3D host harness needs the prepared Wine 9 tree, absent
+here, and has no module-family path).

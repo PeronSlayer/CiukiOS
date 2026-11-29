@@ -137,16 +137,10 @@ def pe_flags(mesa):
             '-fno-strict-aliasing', '-ffp-contract=off', *toolchain, *includes]
 
 
-def build_pe(out, jobs=2):
-    """out/ciukigl-i740.dll; returns its path. out must not exist."""
-    out = Path(out).resolve()
-    out.mkdir(parents=True, exist_ok=False)
-    mesa = HISTORICAL['extract'](out)
-    flags = pe_flags(mesa)
-    # -w: the 2007 core's idioms under a current clang, not changed behaviour.
-    # <strings.h>: glibc's <string.h> declares ffs (main/imports.c _mesa_ffs);
-    # the PE profile's C library declares it in <strings.h> only.
-    quiet = ['-w', '-include', 'strings.h']
+def _module_archives(out, mesa, flags, quiet, platform, jobs):
+    """The Mesa 6.5.3 core archive and the glue archive (renderer, DRI
+    bootstrap, module boundary, sdk/mesa/device.c and the profile's platform
+    units) of one i686 profile."""
     work = []
     core = HISTORICAL['core_sources'](mesa) + [mesa / 'src/mesa/drivers/common/driverfuncs.c']
     for index, source in enumerate(core):
@@ -161,7 +155,7 @@ def build_pe(out, jobs=2):
     glue.append((out / 'glue-device.o', DEVICE, [*flags, '-Wno-macro-redefined', '-I', str(ROOT / 'sdk/mesa'),
                  '-I', str(ROOT / 'src/kernel/include')]))
     glue += [(out / ('glue-' + n.replace('.c', '.o')), ROOT / 'sdk/gallium/platform' / n,
-              [*flags, '-Wno-#warnings']) for n in PE_PLATFORM]
+              [*flags, '-Wno-#warnings']) for n in platform]
 
     def compile_one(item):
         obj, source, cmd = item
@@ -171,18 +165,84 @@ def build_pe(out, jobs=2):
             raise RuntimeError(str(source) + '\n' + done.stderr[-4000:])
         return obj
 
-    with ThreadPoolExecutor(max(1, jobs)) as pool:
+    with ThreadPoolExecutor(max(1, min(jobs, 2))) as pool:     # lane rule: at most 2 compilers
         core_objects = list(pool.map(compile_one, work))
         glue_objects = list(pool.map(compile_one, glue))
     core_archive, glue_archive = out / 'libmesa653-core.a', out / 'libi740-glue.a'
     subprocess.run(['llvm-ar', 'rcsD', str(core_archive), *map(str, core_objects)], check=True)
     subprocess.run(['llvm-ar', 'rcsD', str(glue_archive), *map(str, glue_objects)], check=True)
+    return core_archive, glue_archive
+
+
+def build_pe(out, jobs=2):
+    """out/ciukigl-i740.dll; returns its path. out must not exist."""
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    mesa = HISTORICAL['extract'](out)
+    flags = pe_flags(mesa)
+    # -w: the 2007 core's idioms under a current clang, not changed behaviour.
+    # <strings.h>: glibc's <string.h> declares ffs (main/imports.c _mesa_ffs);
+    # the PE profile's C library declares it in <strings.h> only.
+    quiet = ['-w', '-include', 'strings.h']
+    core_archive, glue_archive = _module_archives(out, mesa, flags, quiet, PE_PLATFORM, jobs)
     return _profiles().link_pe(out, glue_archive, [core_archive], MODULE)
+
+
+# ---- fx-i740 round 6: ciuki-i740.o, the native (ciuki-i686 ELF) module ----
+# The same units as the PE module, compiled with the installed SDK's ciuki-cc
+# ABI (sdk/gallium/profiles.py target_flags('ciuki-i686'): i686 ELF, newlib
+# sysroot, no SSE, frame-size warning) and linked as the Gallium native module
+# is (profiles.link_native): one relocatable object, the glue whole and the
+# core members it reaches, whose only global definitions are the cm_*
+# boundary (llvm-objcopy --keep-global-symbols). A native program links it
+# with ciuki-cc (static, --no-undefined, --gc-sections). No platform units:
+# the SDK's C library has what the PE profile's pe_*.c supply (POSIX threads
+# are not used by this core: glapi without PTHREADS). device.c takes its
+# native branch: the sparse AGP image is an anonymous PROT_NONE mapping whose
+# backed prefix grows by mprotect (CiukiOS proc/uaddr.c ua_mmap/ua_mprotect;
+# tests/host/proc/agp_sparse_native_test.c).
+NATIVE_MODULE = 'ciuki-i740.o'
+
+
+def native_flags(mesa):
+    """Mesa's include directories with the ciuki-i686 toolchain; -O2 -g with
+    exact IEEE (-ffp-contract=off), as the PE module."""
+    host = HISTORICAL['flags'](mesa)
+    includes = [a for i, a in enumerate(host) if a == '-I' or (i and host[i - 1] == '-I')]
+    toolchain = [f for f in _profiles().target_flags('ciuki-i686', 'c') if f not in ('-O2', '-g')]
+    return ['-std=gnu99', '-D_GNU_SOURCE', '-DIN_DRI_DRIVER', '-O2', '-g', '-ffunction-sections', '-fdata-sections',
+            '-fno-strict-aliasing', '-ffp-contract=off', *toolchain, *includes]
+
+
+def build_native(out, jobs=2):
+    """out/ciuki-i740.o (and out/exports.txt); returns its path. out must not exist."""
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    mesa = HISTORICAL['extract'](out)
+    # -w: the 2007 core's idioms under a current clang (as build_pe)
+    core_archive, glue_archive = _module_archives(out, mesa, native_flags(mesa), ['-w'], (), jobs)
+    profiles = _profiles()
+    names = profiles.exports(glue_archive)
+    keep = out / 'exports.txt'
+    keep.write_text(''.join(n + '\n' for n in names))
+    module, staging = out / NATIVE_MODULE, out / (NATIVE_MODULE + '.new')
+    subprocess.run(['ld.lld', '-m', 'elf_i386', '-r', '-o', str(staging), '--whole-archive', str(glue_archive),
+                    '--no-whole-archive', str(core_archive)], check=True)
+    subprocess.run(['llvm-objcopy', '--keep-global-symbols=' + str(keep), str(staging)], check=True)
+    staging.replace(module)
+    return module
 
 
 if __name__ == '__main__':
     import argparse
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--pe', type=Path, required=True, help='new output directory for ciukigl-i740.dll')
-    ap.add_argument('--jobs', type=int, default=4)
-    print(build_pe(ap.parse_args().pe, ap.parse_args().jobs))
+    ap.add_argument('--pe', type=Path, help='new output directory for ciukigl-i740.dll')
+    ap.add_argument('--native', type=Path, help='new output directory for ciuki-i740.o (fx-i740 round 6)')
+    ap.add_argument('--jobs', type=int, default=2)
+    args = ap.parse_args()
+    if not args.pe and not args.native:
+        ap.error('--pe or --native')
+    if args.pe:
+        print(build_pe(args.pe, args.jobs))
+    if args.native:
+        print(build_native(args.native, args.jobs))

@@ -10,6 +10,7 @@
 #include "texstore.h"
 #include "teximage.h"
 #include "texobj.h"
+#include "extensions.h"
 #include "framebuffer.h"
 #include "swrast/swrast.h"
 #include "swrast_setup/swrast_setup.h"
@@ -78,6 +79,10 @@ struct i740_context {
     GLenum render_prim;
     struct i740_texture *bound;
     struct i740_stats stats;
+    /* fx-i740 round 6: the bound texture's palette (GL_EXT_paletted_texture),
+     * converted for the bulk load sent before its texture record */
+    uint16_t palette[256];
+    unsigned palette_entries, palette_format;
 };
 
 #define I740_CONTEXT(ctx) ((struct i740_context *)(ctx)->DriverCtx)
@@ -197,6 +202,12 @@ static GLuint compute_registers(struct i740_context *c, uint16_t *r)
             if (mn == GL_NEAREST_MIPMAP_LINEAR || mn == GL_LINEAR_MIPMAP_LINEAR) {
                 r[I740_R_MIPMODE] = 0; r[I740_R_MIPAUX] = 0x70;
             }
+            /* fx-i740 round 6: GL_EXT_texture_lod_bias (and OpenGL 1.4's
+             * per-object bias) on register 13, as Intel's HAL wires
+             * D3DRENDERSTATE_MIPMAPLODBIAS (gfxdd32 0xB00BFA6A: ftol(16 x),
+             * clamped to -64..63): 1/16 level on top of the GL layer's base,
+             * -16 for linear mip filters and -8 otherwise */
+            r[I740_R_MIPAUX] = i740_lod_bias(r[I740_R_MIPAUX] == 0x70 ? -16 : -8, u->LodBias + t->LodBias);
             if ((t->WrapS != GL_REPEAT && t->WrapS != GL_CLAMP && t->WrapS != GL_CLAMP_TO_EDGE) ||
                 (t->WrapT != GL_REPEAT && t->WrapT != GL_CLAMP && t->WrapT != GL_CLAMP_TO_EDGE))
                 fb |= FB_TEXTURE;
@@ -252,6 +263,12 @@ static const struct gl_texture_format *choose_format(GLcontext *ctx, GLint inter
 {
     (void)ctx; (void)format; (void)type;
     switch (internal) {
+    /* fx-i740 round 6: GL_EXT_paletted_texture. Intel's ICD stores every
+     * colour-index texture, COLOR_INDEX4 included, as 8-bit indices
+     * (captured AGP texels; docs: "Paletted textures") */
+    case GL_COLOR_INDEX: case GL_COLOR_INDEX1_EXT: case GL_COLOR_INDEX2_EXT: case GL_COLOR_INDEX4_EXT:
+    case GL_COLOR_INDEX8_EXT: case GL_COLOR_INDEX12_EXT: case GL_COLOR_INDEX16_EXT:
+        return &_mesa_texformat_ci8;
     case 3: case GL_RGB: case GL_R3_G3_B2: case GL_RGB4: case GL_RGB5: case GL_RGB8: case GL_RGB10:
     case GL_RGB12: case GL_RGB16: case 1: case GL_LUMINANCE: case GL_LUMINANCE4: case GL_LUMINANCE8:
     case GL_LUMINANCE12: case GL_LUMINANCE16:
@@ -451,6 +468,49 @@ static int log2u(unsigned v) { int l = 0; while ((1u << l) < v) ++l; return (1u 
 
 static GLboolean make_resident(struct i740_context *c, struct gl_texture_object *t, struct i740_texture *d,
                                unsigned first, unsigned bits);
+
+/* fx-i740 round 6: GL_EXT_paletted_texture as Intel's ICD sends it (PV4.0
+ * captures, docs/design/i740-3d-commands.md "Paletted textures"): a palette
+ * without alpha (base RGB or LUMINANCE) as RGB 5-6-5 entries with format
+ * 028B, one with alpha as ARGB 4-4-4-4 entries with format 0293, each
+ * component truncated to its width, as many entries as the table has (one
+ * bulk load, at most 256); the bulk load goes before every texture record.
+ * Intel's driver writes raw floats for an ALPHA table and wrong grey levels
+ * for a LUMINANCE one; here every base format expands as OpenGL 1.1 table
+ * 3.15 defines its texture components (L to R=G=B, I to all four; an ALPHA
+ * table's colour is white, so MODULATE keeps the fragment colour). */
+static GLboolean load_palette(struct i740_context *c, const struct gl_color_table *table)
+{
+    GLuint n = table->Size, comps;
+    GLboolean alpha;
+    if (!n || n > 256 || !table->TableUB) return GL_FALSE;
+    switch (table->_BaseFormat) {
+    case GL_RGB: comps = 3; alpha = GL_FALSE; break;
+    case GL_LUMINANCE: comps = 1; alpha = GL_FALSE; break;
+    case GL_RGBA: comps = 4; alpha = GL_TRUE; break;
+    case GL_ALPHA: case GL_INTENSITY: comps = 1; alpha = GL_TRUE; break;
+    case GL_LUMINANCE_ALPHA: comps = 2; alpha = GL_TRUE; break;
+    default: return GL_FALSE;
+    }
+    for (GLuint i = 0; i < n; ++i) {
+        const GLubyte *e = table->TableUB + i * comps;
+        GLubyte r, g, b, a = 255;
+        switch (table->_BaseFormat) {
+        case GL_RGB: r = e[0]; g = e[1]; b = e[2]; break;
+        case GL_RGBA: r = e[0]; g = e[1]; b = e[2]; a = e[3]; break;
+        case GL_LUMINANCE: r = g = b = e[0]; break;
+        case GL_ALPHA: r = g = b = 255; a = e[0]; break;
+        case GL_INTENSITY: r = g = b = a = e[0]; break;
+        default: r = g = b = e[0]; a = e[1]; break;         /* LUMINANCE_ALPHA */
+        }
+        c->palette[i] = alpha ? (uint16_t)((a >> 4) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4))
+                              : (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+    }
+    c->palette_entries = n;
+    c->palette_format = alpha ? I740_TF_CI8_4444 : I740_TF_CI8_565;
+    return GL_TRUE;
+}
+
 /* Uploads the bound texture in the strip layout; GL_FALSE means fallback. */
 static GLboolean validate_texture(struct i740_context *c)
 {
@@ -466,15 +526,19 @@ static GLboolean validate_texture(struct i740_context *c)
     if (!base || base->Border) return GL_FALSE;
     lw = log2u(base->Width); lh = log2u(base->Height);
     if (lw < 0 || lh < 0 || lw > 10 || lh > 10) return GL_FALSE;
-    if (base->TexFormat != &_mesa_texformat_rgb565 && base->TexFormat != &_mesa_texformat_argb4444) return GL_FALSE;
+    if (base->TexFormat != &_mesa_texformat_rgb565 && base->TexFormat != &_mesa_texformat_argb4444 &&
+        (base->TexFormat != &_mesa_texformat_ci8 || !load_palette(c, &t->Palette))) return GL_FALSE;
     d = t->DriverData ? t->DriverData : tex_data(t);
     if (!d) return GL_FALSE;
+    /* a palette of another base format changes only the record's format word */
+    if (base->TexFormat == &_mesa_texformat_ci8) d->format = c->palette_format;
     if (!d->dirty && d->heap && d->heap == c->heap) { c->bound = d; return GL_TRUE; }
     last = first;
     if (t->MinFilter != GL_NEAREST && t->MinFilter != GL_LINEAR)
         last = t->_MaxLevel;
     if (last - first + 1 > I740_MAX_LEVELS) last = first + I740_MAX_LEVELS - 1;
-    d->format = base->TexFormat == &_mesa_texformat_rgb565 ? I740_TF_RGB565 : I740_TF_ARGB4444;
+    d->format = base->TexFormat == &_mesa_texformat_rgb565 ? I740_TF_RGB565 :
+                base->TexFormat == &_mesa_texformat_argb4444 ? I740_TF_ARGB4444 : c->palette_format;
     d->layout = base->Height > base->Width ? I740_TL_TALL : I740_TL_WIDE;
     d->log2_long = (unsigned)(lw > lh ? lw : lh);
     d->log2_short = (unsigned)(lw > lh ? lh : lw);
@@ -501,10 +565,13 @@ static int upload_levels(struct i740_context *c, struct gl_texture_object *t, st
         if (!tmp) return I740_KERNEL_ENOMEM;
         if (img->RowStride == img->Width) i740_tex_store(d->format, img->Width, img->Height, img->Data, tmp);
         else {
-            uint16_t *packed = _mesa_malloc(img->Width * img->Height * 2);
+            /* 2 bytes per RGB565/ARGB4444 texel, 1 per index (Mesa's ci8) */
+            GLuint texel = bits == 16 ? 2u : 1u;
+            GLubyte *packed = _mesa_malloc(img->Width * img->Height * texel);
             if (!packed) { _mesa_free(tmp); return I740_KERNEL_ENOMEM; }
             for (GLuint y = 0; y < img->Height; ++y)
-                memcpy(packed + y * img->Width, (uint16_t *)img->Data + y * img->RowStride, img->Width * 2);
+                memcpy(packed + y * img->Width * texel, (const GLubyte *)img->Data + y * img->RowStride * texel,
+                       img->Width * texel);
             i740_tex_store(d->format, img->Width, img->Height, packed, tmp);
             _mesa_free(packed);
         }
@@ -569,6 +636,10 @@ static void emit_texture(struct i740_context *c)
     uint32_t bus[I740_MAX_LEVELS];
     struct i740_texture *d = c->bound;
     for (unsigned l = 0; l < d->levels; ++l) bus[l] = c->target.texture_bus + d->offset[l];
+    if (i740_format_bits(d->format) < 16u) {             /* fx-i740 round 6: Intel's order, palette first */
+        make_room(c, 2 + c->palette_entries);
+        i740_emit_palette(&c->emit, c->palette, c->palette_entries);
+    }
     make_room(c, 4 + d->levels);
     d->stream_ctx = c; d->stream = c->serial;            /* read by this stream until it is flushed */
     i740_emit_texture(&c->emit, d->levels, d->format, d->layout, d->log2_long, d->log2_short, bus);
@@ -864,6 +935,14 @@ static const GLubyte *get_string(GLcontext *ctx, GLenum name)
     }
 }
 
+/* fx-i740 round 6: Mesa 6.5.3's default TNL pipeline (tnl/t_pipeline.c
+ * _tnl_default_pipeline) with the vertex cull stage after the transform, as
+ * the release's i915 driver orders it (intel_context.c intel_pipeline). */
+static const struct tnl_pipeline_stage *i740_pipeline[] = {
+    &_tnl_vertex_transform_stage, &_tnl_vertex_cull_stage, &_tnl_normal_transform_stage, &_tnl_lighting_stage,
+    &_tnl_fog_coordinate_stage, &_tnl_texgen_stage, &_tnl_texture_transform_stage, &_tnl_point_attenuation_stage,
+    &_tnl_vertex_program_stage, &_tnl_render_stage, NULL,
+};
 GLcontext *i740_create_context(const GLvisual *visual, GLcontext *share,
                                const struct i740_target *target, const struct i740_transport *transport)
 {
@@ -902,10 +981,30 @@ GLcontext *i740_create_context(const GLvisual *visual, GLcontext *share,
     ctx->Const.MaxTextureLevels = I740_MAX_LEVELS;
     ctx->Const.MaxLineWidth = ctx->Const.MaxLineWidthAA = 1.0F;
     ctx->Const.MaxPointSize = ctx->Const.MaxPointSizeAA = 1.0F;
+    /* fx-i740 round 6: GL_EXT_paletted_texture, which Intel's ICD exports
+     * (gfxglicd.dll PV4.0 extension string), and the extensions this
+     * renderer implements on the chip, as Mesa's classic drivers export
+     * what they implement: GL_EXT_secondary_color (the colour sum on
+     * register 08), GL_EXT_fog_coord (tnl's vertex fog into the specular
+     * alpha) and GL_EXT_texture_lod_bias (register 13; WineD3D's
+     * D3DPRASTERCAPS_MIPMAPLODBIAS, which Intel's HAL reports). The largest
+     * bias is Direct3D's usual 4 levels; register 13 clamps as the HAL does. */
+    _mesa_enable_extension(ctx, "GL_EXT_paletted_texture");
+    _mesa_enable_extension(ctx, "GL_EXT_secondary_color");
+    _mesa_enable_extension(ctx, "GL_EXT_fog_coord");
+    _mesa_enable_extension(ctx, "GL_EXT_texture_lod_bias");
+    /* GL_EXT_cull_vertex, also in Intel's ICD string: Mesa 6.5.3's own
+     * implementation (main/clip.c, tnl/t_vb_cull.c), whose stage its Intel
+     * i915 driver installs after the vertex transform (intel_context.c
+     * intel_pipeline); i740_pipeline below does the same */
+    _mesa_enable_extension(ctx, "GL_EXT_cull_vertex");
+    ctx->Const.MaxTextureLodBias = 4.0F;
     _swrast_CreateContext(ctx);
     _vbo_CreateContext(ctx);
     _tnl_CreateContext(ctx);
     _swsetup_CreateContext(ctx);
+    _tnl_destroy_pipeline(ctx);                       /* fx-i740 round 6: GL_EXT_cull_vertex */
+    _tnl_install_pipeline(ctx, i740_pipeline);
     _swrast_allow_pixel_fog(ctx, GL_FALSE);
     _swrast_allow_vertex_fog(ctx, GL_TRUE);
     _tnl_allow_pixel_fog(ctx, GL_FALSE);
