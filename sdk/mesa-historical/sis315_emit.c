@@ -1209,37 +1209,21 @@ static int emit_bitmap_unlit(struct sis315_stream *s, const struct sis315_target
     return commit(s, start);
 }
 
-int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
-                     const struct sis315_state *st, enum sis315_prim prim,
-                     const struct sis315_vertex *v, unsigned count)
+/* The records of a draw before its vertex packet: the state block, the primitive and layout words
+ * and the flush. Round 11: also what sis315_emit_draw_state compares. */
+static void draw_prefix(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
+                        enum sis315_prim prim, unsigned vw, unsigned x0, unsigned y0, unsigned x1, unsigned y1,
+                        uint32_t *enable_out, uint32_t *state_out)
 {
     static const uint32_t format[3] = {0x00006210u, 0x00986210u, 0xba986210u};
-    unsigned c, per, vw, start, x0, y0, x1, y1, i;
+    unsigned c = t->chip_class;
     uint32_t enable, state, prim_word;
-    if (!target_ok(t) || !state_ok(t, st) || !v || !count ||
-        (prim != SIS315_POINTS && prim != SIS315_LINES && prim != SIS315_TRIANGLES))
-        return -EINVAL;
-    c = t->chip_class;
-    per = prim == SIS315_TRIANGLES ? 3u : prim == SIS315_LINES ? 2u : 1u;
-    vw = sis315_vertex_words(st);
-    if (count % per || count > SIS315_MAX_PACKET_WORDS / vw) return -EINVAL;
-    for (i = 0; i < count; ++i) {
-        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z)) return -EINVAL;
-        if (st->light.enabled && (!isfinite(v[i].nx) || !isfinite(v[i].ny) || !isfinite(v[i].nz))) return -EINVAL;
-        for (unsigned u = 0; u < st->textures; ++u)
-            if (!isfinite(v[i].s[u]) || !isfinite(v[i].t[u])) return -EINVAL;
-    }
-    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0; /* nothing visible: no records */
-
     words(t, st, &enable, &state);
     if (c == SIS315_CLASS_325)
         prim_word = prim == SIS315_TRIANGLES ? 0x41b06088u : prim == SIS315_LINES ? 0x41b060a4u : 0x11b060a0u;
     else
         prim_word = prim == SIS315_TRIANGLES ? 0x41b02008u : prim == SIS315_LINES ? 0x41b02024u : 0x11b02020u;
     if (prim == SIS315_TRIANGLES && st->cull && st->cull_ccw) prim_word |= 0x80000000u; /* spec 4 */
-
-    if (!room(s, 0)) return -EINVAL;
-    start = s->count;
     state_block(s, t, st, enable, state, x0, y0, x1, y1);
     if (c == SIS315_CLASS_330) w3d(s, 0x8a84, 0x84060000);
     w3d(s, 0x8ae8, prim_word);
@@ -1260,6 +1244,51 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         w3d(s, 0x8ab4, 0);
     }
     flush(s, c, enable, state);
+    *enable_out = enable;
+    *state_out = state;
+}
+
+static int draw_args_ok(const struct sis315_target *t, const struct sis315_state *st, enum sis315_prim prim)
+{
+    return target_ok(t) && state_ok(t, st) &&
+           (prim == SIS315_POINTS || prim == SIS315_LINES || prim == SIS315_TRIANGLES);
+}
+
+int sis315_emit_draw_state(struct sis315_stream *s, const struct sis315_target *t,
+                           const struct sis315_state *st, enum sis315_prim prim)
+{
+    unsigned start, x0, y0, x1, y1;
+    uint32_t enable, state;
+    if (!draw_args_ok(t, st, prim)) return -EINVAL;
+    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0;
+    if (!room(s, 0)) return -EINVAL;
+    start = s->count;
+    draw_prefix(s, t, st, prim, sis315_vertex_words(st), x0, y0, x1, y1, &enable, &state);
+    return commit(s, start);
+}
+
+int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
+                     const struct sis315_state *st, enum sis315_prim prim,
+                     const struct sis315_vertex *v, unsigned count)
+{
+    unsigned c, per, vw, start, x0, y0, x1, y1, i;
+    uint32_t enable, state;
+    if (!draw_args_ok(t, st, prim) || !v || !count) return -EINVAL;
+    c = t->chip_class;
+    per = prim == SIS315_TRIANGLES ? 3u : prim == SIS315_LINES ? 2u : 1u;
+    vw = sis315_vertex_words(st);
+    if (count % per || count > SIS315_MAX_PACKET_WORDS / vw) return -EINVAL;
+    for (i = 0; i < count; ++i) {
+        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z)) return -EINVAL;
+        if (st->light.enabled && (!isfinite(v[i].nx) || !isfinite(v[i].ny) || !isfinite(v[i].nz))) return -EINVAL;
+        for (unsigned u = 0; u < st->textures; ++u)
+            if (!isfinite(v[i].s[u]) || !isfinite(v[i].t[u])) return -EINVAL;
+    }
+    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0; /* nothing visible: no records */
+
+    if (!room(s, 0)) return -EINVAL;
+    start = s->count;
+    draw_prefix(s, t, st, prim, vw, x0, y0, x1, y1, &enable, &state);
     put(s, SIS315_PACKET3D);
     put(s, SIS315_PACKET_LEN | (count * vw));
     for (i = 0; i < count; ++i) {

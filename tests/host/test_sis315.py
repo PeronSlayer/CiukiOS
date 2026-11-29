@@ -137,8 +137,13 @@ class SiS315(unittest.TestCase):
         # Round 10: lit_calls.inc (vertex arrays, display lists, the validation triggers of the
         # remaining GL calls); eight more deviations: packets merged across Mesa pipeline runs, the
         # compile-and-execute list colour and a list's per-vertex materials (spec 5.1).
-        self.assertEqual(result.count("lighting: 758 marks match sisgl.dll's lighting words and lit vertices, "
-                                      "15 recorded deviations"), 2)
+        # Round 11: pkt_calls.inc (zpkt, zpku, zpkc, zpka, zpkv: where sisgl.dll closes its vertex packet
+        # and ends its colour-material batch, spec 4); the five merged-packet deviations of round 10
+        # now match: 1545 marks, ten deviations.
+        self.assertEqual(result.count("lighting: 1545 marks match sisgl.dll's lighting words and lit vertices, "
+                                      "10 recorded deviations"), 2)
+        # Round 11: a glBitmap splits the packet and the batch keeps its colour (the vendor's zpkb).
+        self.assertEqual(result.count('packet boundaries: a glBitmap splits the packet, the batch keeps its colour'), 2)
         # Round 10: per-vertex materials in display lists (the vbo_save_draw.c backport) draw as in
         # immediate mode, on the chip (per-point draws) and on Mesa's lighting path (pixels).
         self.assertEqual(result.count("display-list materials: the list's 8 per-point draws equal immediate "

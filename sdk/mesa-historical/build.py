@@ -497,6 +497,42 @@ def patch_sis315_core(mesa):
         if data.count(old) != 1:
             raise ValueError(('Mesa 8-bit shift source changed', name))
         path.write_text(data.replace(old, new))
+    # fx-sis315 round 11, PATCHES.md item 65: swrast's accumulation buffer converts floats to
+    # GLshort with plain casts; a value outside the short range (GL leaves accumulation values
+    # outside [-1, 1] undefined, and glAccum's value is not clamped) makes the conversion C
+    # undefined behaviour, which nonrecovering UBSan stops on (glAccum(GL_ACCUM) after
+    # glAccum(GL_LOAD, 0.5) in the rescale of the integer accumulation mode showed it). The class:
+    # every float-to-GLshort cast in s_accum.c (rescale_accum, the clear value, accum_add,
+    # accum_mult, accum_accum, accum_load) saturates to [-32768, 32767] (NaN gives 0); values in
+    # range convert as before. Unchanged upstream up to Mesa 7.11.2.
+    path = mesa / 'src/mesa/swrast/s_accum.c'
+    data = path.read_text()
+    anchor = '#define ACCUM_SCALE16 32767.0\n'
+    if data.count(anchor) != 1 or data.count('(GLshort) (') != 17:
+        raise ValueError('Mesa s_accum.c source changed')
+    data = data.replace(anchor, anchor + '\n/* CiukiOS (PATCHES.md item 65): a saturating float-to-GLshort conversion. */\n'
+                        'static INLINE GLshort accum_short(GLfloat f)\n{\n'
+                        '   return f >= 32767.0F ? 32767 : f <= -32768.0F ? -32768 : f == f ? (GLshort) f : 0;\n}\n')
+    path.write_text(data.replace('(GLshort) (', 'accum_short('))
+    # fx-sis315 round 11, PATCHES.md item 66: Mesa's memory wrappers pass a zero length with a NULL
+    # pointer to the C library (the ARB program grammar appends an empty byte array whose data is
+    # NULL: glProgramStringARB showed it); C17 7.24.1 requires valid pointers even for a zero
+    # length, so nonrecovering UBSan stops. The class: _mesa_memcpy, _mesa_memset, _mesa_bzero and
+    # _mesa_memcmp return without calling the library for a zero length (memcpy returns dest,
+    # memcmp 0); every other call is unchanged. Mesa 7.11.2 has the same wrappers (the grammar
+    # module itself was removed upstream).
+    path = mesa / 'src/mesa/main/imports.c'
+    data = path.read_text()
+    for old, new in (
+            ('   return memcpy(dest, src, n);\n#endif', '   if (!n) return dest;\n   return memcpy(dest, src, n);\n#endif'),
+            ('   memset(dst, val, n);\n#endif', '   if (!n) return;\n   memset(dst, val, n);\n#endif'),
+            ('#else\n   memset( dst, 0, n );\n#endif', '#else\n   if (!n) return;\n   memset( dst, 0, n );\n#endif'),
+            ('   return memcmp( (char *) s1, (char *) s2, (int) n );\n#else\n   return memcmp(s1, s2, n);',
+             '   return memcmp( (char *) s1, (char *) s2, (int) n );\n#else\n   if (!n) return 0;\n   return memcmp(s1, s2, n);')):
+        if data.count(old) != 1:
+            raise ValueError(('Mesa imports.c source changed', old))
+        data = data.replace(old, new)
+    path.write_text(data)
 
 
 def patch_trident_renderer(mesa):

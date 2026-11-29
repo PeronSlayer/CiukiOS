@@ -577,3 +577,36 @@ read in a blob-less clone of `https://gitlab.freedesktop.org/mesa/mesa.git` (tag
       removed (the ICD does not split).
     - `GL_MULTISAMPLE` no longer sends a batch to Mesa's path: Mesa 6.5.3's visuals have no sample buffers, so it
       has no effect (GL 1.3 section 3.2.1), and the ICD draws with it on, its initial state.
+
+## Round 27 (fx-sis315 round 11): packet boundaries, glAccum with an accumulation buffer
+
+Lead decisions of 2026-11-29 12:38 (directive fx-sis315, Round 11): R10-2 copy the vendor's merging of separate
+draws into one packet. Two core build-copy changes (items 65-66, applied by `sdk/mesa-historical/build.py`
+`patch_sis315_core`; they reach every family that uses the shared core, and `tests/host/test_gpuhist.py` passes with
+them) and one CiukiOS addition (item 67).
+
+65. `swrast/s_accum.c`: every float-to-`GLshort` conversion (17 casts: `rescale_accum`, the clear value,
+    `accum_add`, `accum_mult`, `accum_accum`, `accum_load`) goes through `accum_short`, which saturates to
+    [-32768, 32767] (NaN gives 0). A value outside the `short` range made the plain cast C undefined behaviour
+    (GL leaves accumulation values outside [-1, 1] undefined and does not clamp `glAccum`'s value);
+    nonrecovering UBSan stopped on `glAccum(GL_ACCUM)` after `glAccum(GL_LOAD, 0.5)` in the rescale of the integer
+    accumulation mode. Values in range convert as before. Unchanged upstream up to Mesa 7.11.2.
+66. `main/imports.c`: `_mesa_memcpy`, `_mesa_memset`, `_mesa_bzero` and `_mesa_memcmp` return without calling the C
+    library for a zero length (`memcpy` returns `dest`, `memcmp` 0). The ARB program grammar appends an empty byte
+    array whose data pointer is NULL (`glProgramStringARB` showed it), and C17 7.24.1 requires valid pointers even
+    for a zero length. Every other call is unchanged; Mesa 7.11.2 has the same wrappers (its grammar module is
+    gone).
+67. `sdk/mesa-historical/sis315_render.c/.h`, `sis315_emit.c/.h` (CiukiOS addition): the ICD's packet boundaries
+    (`docs/design/sis315-3d-commands.md` Section 4, "Packet boundaries").
+    - `sis315_emit_draw_state`: the records `sis315_emit_draw` sends before its vertex packet (refactored out of
+      it, words unchanged).
+    - The open packet: a context's staged vertices stay open across Mesa pipeline runs with their state, target and
+      records; a run whose records are equal joins it (`joins`, `open_packet`, `close_packet`), every other record
+      (`append`) and `sis315_render_flush` close it first.
+    - The closing calls: dispatch wrappers for the matrix entry points, `glDepthRange`, `glPolygonOffset(EXT)`,
+      `glPolygonStipple` (moved out of `SIS315_TRIGGER_ENTRIES`), `glAccum`, `glCopyTexSubImage2D`,
+      `glMateriali/iv` and the point parameters; `glMaterialfv` in vbo's `GLvertexformat`; the rules of
+      `glViewport`, `glEnable`/`glDisable` (`cap_close`), `glHint` and `glPopAttrib`; on class 0x800 every lighting
+      validation trigger (`light_trigger`).
+    - The colour-material batch spans packets (`batch_open` cleared only by the calls that end it, `run_open` for
+      the once-per-run colour of a pending validation).

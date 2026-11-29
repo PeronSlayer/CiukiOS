@@ -154,8 +154,12 @@ static GLvisual *visual;
 static struct gl_framebuffer *framebuffer;
 static struct sis315_rb front, back, depth, stencil;
 
+/* Round 11: scene zpka runs with a 16-bit-per-channel software accumulation buffer (every pixel
+ * format of sisgl.dll has a 64-bit one). */
+static int with_accum;
 static void create(unsigned cls, int hardware, enum sis315_depth mode)
 {
+    GLint accum = with_accum ? 16 : 0;
     struct dd_function_table functions;
     unsigned zbits = sis315_visual_depth_bits(mode), sbits = mode == SIS315_Z24S8 ? 8u : 0u;
     memset(vram, 0, sizeof vram);
@@ -164,7 +168,8 @@ static void create(unsigned cls, int hardware, enum sis315_depth mode)
     sis315_3d_binding_of(&layout, &binding);
     sis315_model_init(&model, vram, VRAM, 0, cls);
     submitted = refused = violations = 0;
-    visual = _mesa_create_visual(GL_TRUE, GL_TRUE, GL_FALSE, 8, 8, 8, 8, 0, (GLint)zbits, (GLint)sbits, 0, 0, 0, 0, 1);
+    visual = _mesa_create_visual(GL_TRUE, GL_TRUE, GL_FALSE, 8, 8, 8, 8, 0, (GLint)zbits, (GLint)sbits, accum, accum,
+                                 accum, accum, 1);
     CHECK(visual);
     _mesa_init_driver_functions(&functions);
     functions.UpdateState = update_state;
@@ -185,6 +190,7 @@ static void create(unsigned cls, int hardware, enum sis315_depth mode)
         CHECK(!sis315_rb_stencil(&stencil, &planes));
         _mesa_add_renderbuffer(framebuffer, BUFFER_STENCIL, &stencil.base);
     }
+    if (with_accum) _mesa_add_soft_renderbuffers(framebuffer, GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
     CHECK(_swrast_CreateContext(context) && _vbo_CreateContext(context) && _tnl_CreateContext(context) &&
           _swsetup_CreateContext(context));
     _swsetup_Wakeup(context);
@@ -894,7 +900,11 @@ static struct {
 } lit;
 static void lit_mark(const char *what)
 {
+    static unsigned long sw_seen;
     if (!lit.on) return;
+    if (render.lit_sw != sw_seen && lit.n && getenv("SIS315_LIT_DUMP"))   /* diagnostic: the mark Mesa lit */
+        fprintf(stderr, "lit by Mesa in %s\n", lit.m[lit.n - 1].mark);
+    sw_seen = render.lit_sw;
     CHECK(lit.n < LIT_MARKS);
     snprintf(lit.m[lit.n].mark, sizeof lit.m[lit.n].mark, "%s", what);
     lit.m[lit.n].h = 0x811c9dc5u;
@@ -963,15 +973,20 @@ static void lit_record(const uint32_t *w, unsigned n)
 
 static void check_lighting(unsigned cls)
 {
-    static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm", "zlitva", "zlitcm2"};
+    /* Round 11: zpkt, zpku (unlit) and zpkc, the packet boundaries (pkt_calls.inc). */
+    static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm", "zlitva", "zlitcm2", "zpkt", "zpku", "zpkc", "zpka",
+                                   "zpkv"};
     unsigned compared = 0, deviations = 0;
     uint32_t list_materials = 0, immediate_materials = 1;
     unsigned list_packets = 0, immediate_packets = 0;
     const char *dump = getenv("SIS315_LIT_DUMP");
     lit.detail = getenv("SIS315_LIT_DETAIL");
     for (unsigned sc = 0; sc < sizeof scenes / sizeof scenes[0]; ++sc) {
-        unsigned long hw0;
+        unsigned long hw0, batches0;
+        int unlit = !strcmp(scenes[sc], "zpku");
+        with_accum = !strcmp(scenes[sc], "zpka");
         create(cls, 1, SIS315_Z16);
+        with_accum = 0;
         memset(&lit, 0, offsetof(__typeof__(lit), detail));
         lit.cls = cls;
         lit.on = 1;
@@ -983,6 +998,7 @@ static void check_lighting(unsigned cls)
         glClear(GL_COLOR_BUFFER_BIT);
         glFinish();
         hw0 = render.lit_hw;
+        batches0 = render.hw_batches;
         CHECK(lit_scenes(0, scenes[sc]));
         glFinish();
         lit.on = 0;
@@ -990,7 +1006,7 @@ static void check_lighting(unsigned cls)
             fprintf(stderr, "class 0x%x %s: error %d refused %lu violations %lu lit on the chip %lu, by Mesa %lu\n", cls,
                     scenes[sc], render.error, refused, violations, render.lit_hw - hw0, render.lit_sw);
         CHECK(!glGetError() && !render.error && !refused && !violations);
-        CHECK(render.lit_hw > hw0 && !render.lit_sw);
+        CHECK(dump || ((unlit ? render.hw_batches > batches0 : render.lit_hw > hw0) && !render.lit_sw));
         for (int i = 0; i < lit.n; ++i) {
             const struct lit_expect *e = 0;
             if (dump) printf("LIT %s %s %08x %u\n", scenes[sc], lit.m[i].mark, lit.m[i].h, lit.m[i].packets);
@@ -1026,6 +1042,35 @@ static void check_lighting(unsigned cls)
            cls, list_packets);
     printf("sis315 mesa class 0x%x lighting: %u marks match sisgl.dll's lighting words and lit vertices, %u recorded "
            "deviations\n", cls, compared, deviations);
+}
+
+/* Round 11 (spec 4, "Packet boundaries"; vendor scene zpkb, test_sis315_vendor.py
+ * test_packet_boundaries): a glBitmap between two lit triangles splits the packet without ending the
+ * colour-material batch. The vendor's bitmap quad is in window coordinates of its 256x256 window,
+ * so the structure is compared here, not the digest: three packets (triangle, bitmap, triangle),
+ * the bitmap on the chip, and the last packet's material words still the colour of the first
+ * glBegin (c0, 0x417F0000), not the glColor after it. */
+static void check_bitmap_packets(unsigned cls)
+{
+    static const float c0[4] = {0.0625f, 0.3125f, 0.5625f, 0.8125f}, c1[4] = {0.9375f, 0.6875f, 0.4375f, 0.1875f};
+    static const GLubyte b8[32] = {0xff, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xff};
+    unsigned long bitmaps;
+    create(cls, 1, SIS315_Z16);
+    memset(&lit, 0, offsetof(__typeof__(lit), detail));
+    lit.cls = cls;
+    lit.on = 1;
+    glEnable(GL_LIGHTING); lit_reset(0); lit_light(0, 0, 1); glEnable(GL_COLOR_MATERIAL);
+    va_validate(0); glColor4fv(c0);
+    glFinish();
+    bitmaps = render.bitmaps_hw;
+    mark("b_bitmap");
+    va_plain_tri(0); glColor4fv(c1); glRasterPos2f(0.5f, 0.5f);
+    glBitmap(8, 8, 0.0f, 0.0f, 0.0f, 0.0f, b8); glRasterPos2f(0.0f, 0.0f); va_plain_tri(0); glFinish();
+    lit.on = 0;
+    CHECK(!glGetError() && !render.error && !refused && !violations && render.bitmaps_hw == bitmaps + 1);
+    CHECK(lit.n && lit.m[lit.n - 1].packets == 3 && lit.regs[(0x9a10 - 0x8000) / 4] == 0x417f0000u);
+    destroy();
+    printf("sis315 mesa class 0x%x packet boundaries: a glBitmap splits the packet, the batch keeps its colour\n", cls);
 }
 
 /* Round 10: lit triangles with glMaterial between glBegin and glEnd (Mesa lights them, the chip
@@ -1142,6 +1187,7 @@ int main(void)
     for (unsigned c = 0; c < 2; ++c) check_zs_orders(classes[c]);
     for (unsigned c = 0; c < 2; ++c) check_lighting(classes[c]);
     for (unsigned c = 0; c < 2; ++c) check_list_materials(classes[c]);
+    for (unsigned c = 0; c < 2; ++c) check_bitmap_packets(classes[c]);
     printf("sis315 mesa: all checks PASS\n");
     return 0;
 }

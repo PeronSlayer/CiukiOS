@@ -3535,3 +3535,49 @@ Host evidence:
 ### Status
 
 LANE COMPLETE on host evidence (round 10). No new hardware item; E1-E17 unchanged.
+
+## Round 27: packet boundaries, glAccum with an accumulation buffer (fx-sis315 round 11, 2026-11-29)
+
+Lead decisions of 2026-11-29 12:38 (directive fx-sis315, Round 11): R10-1 the per-batch colour-material rule and
+R10-3, R10-4 confirmed; R10-5 the shared-core fixes merge with this lane; R10-2 copy the vendor's merging of separate
+draws into one packet.
+
+1. **Packet boundaries.** Measured in the vendor harness with new shared scenes (`pkt_calls.inc`): zpkt and zpku
+   put every probe of zlitcm and zlitcm2, 36 same-value or single-call probes and 31 drawing structures between
+   two triangles; zpkc measures the colour-material colour after each kind of close. The ICD keeps one packet open
+   across draws and calls; it closes it when the records before the next packet differ, at a fixed set of calls on
+   both classes (matrices of the model-view and projection stacks, `glDepthRange`, `glPolygonStipple`, changed
+   `glViewport`/`glPolygonOffset`/materials, every `glMateriali`, some `glEnable`/`glDisable` and `glPopAttrib`
+   groups, the clears, pixel paths, `glAccum`, `glFlush`, `glFinish`) and, on class 0x800, also at every lighting
+   validation and a few point-state calls. The colour-material batch spans packets and ends only at `glFlush`,
+   `glFinish`, the CPU pixel paths, `glAccum`, a material change, `glPopAttrib` of the lighting group and
+   `glEnable(GL_COLOR_MATERIAL)`. CiukiOS keeps the packet open across Mesa pipeline runs and copies those rules
+   (PATCHES.md item 67; spec Section 4). The five round-10 deviations of merged packets now match.
+2. **glAccum with an accumulation buffer.** Every pixel format of `sisgl.dll` has a 64-bit accumulation buffer, so
+   round 10's vendor probe already had one; the Mesa test now runs zpka with one too. No operation validates the
+   lighting words; each closes the packet and ends the batch, an accumulation clear only splits it.
+3. **Entry points.** The `GL_ARB_vertex_program` entry points both drivers implement neither validate nor close
+   the packet (zpkv). The state-setting entry points the ICD implements and Mesa 6.5.3 lacks
+   (`GL_SGIS_multitexture`, `GL_KTX_buffer_region`, `GL_WIN_swap_hint`, `GL_ATI_vertex_array_object`,
+   `GL_ATI_element_array`, `GL_NV_vertex_array_range`) do neither either (vendor-only zpkx); nothing to copy.
+4. **Shared-core sanitizer findings, by class** (PATCHES.md items 65-66): the accumulation buffer's float-to-short
+   conversions, and the zero-length `memcpy`/`memset`/`memcmp` wrappers (the ARB program grammar's empty array).
+5. **Not copied:** the ICD dispatches a packet interrupted by `glBitmap` with its length word still 0 (zpkb); that
+   stream is outside the grammar the verifier enforces. CiukiOS closes the packet with its length.
+
+Recorded deviations (`LIT_DEVIATES`, 10 of 1555 marks per class): the seven of round 9 and three of round 10 (the
+`GL_COMPILE_AND_EXECUTE` colour, its replay, a list's per-vertex materials).
+
+Host evidence:
+- `tests/host/test_sis315.py`: 1545 marks per class match the ICD's words and packets, plus 10 recorded
+  deviations; the bitmap structure check; the display-list gates.
+- `tests/host/test_sis315_vendor.py`: `test_packet_boundaries` (the close sets per class, the batch colours, zpka,
+  zpkv, zpkx, zpkb) over fresh captures; `test_lighting` over 1555 marks.
+- Mutations of the glue fail 661 (no joining), 570 (no closing call), 294 (no class 0x800 validation close) and
+  30 (no batch end) marks.
+- `tests/host/test_gpuhist.py`: the other families with the patched core.
+
+### Status
+
+LANE COMPLETE on host evidence (round 11). No new hardware item; E1-E17 unchanged. The packet capacity
+(CiukiOS 3072 words, the ICD's vertex block about 32,700) is report item R11-3.

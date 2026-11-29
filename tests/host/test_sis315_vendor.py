@@ -39,8 +39,11 @@ SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'm
           'zlit', 'zlit2', 'zlitv', 'zlitcm', 'zbig', 'zbig2',
           # round 10: the shared scenes of tests/host/sis315_vendor/lit_calls.inc and, vendor only,
           # zlitcap (sisload_lit.inc)
-          'zlitva', 'zlitcm2', 'zlitcap']
-LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm', 'zlitva', 'zlitcm2')
+          'zlitva', 'zlitcm2', 'zlitcap',
+          # round 11: the packet-boundary scenes of tests/host/sis315_vendor/pkt_calls.inc and, vendor
+          # only, zpkb and zpkx (sisload_lit.inc)
+          'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv', 'zpkb', 'zpkx']
+LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm', 'zlitva', 'zlitcm2', 'zpkt', 'zpku', 'zpkc', 'zpka', 'zpkv')
 # Round 9, spec 5.1: the zlitcm probes after which sisgl.dll runs its lighting validation (it takes
 # the new glColorMaterial mode); the others leave its words as they were.
 LIT_TRIGGERS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 21, 22, 23, 28, 30, 31, 34, 35}
@@ -59,6 +62,36 @@ LIT_TRIGGERS2_325 = LIT_TRIGGERS2 | {9}
 # The same-value probes (cm2_same) that validate: all but glDisable of a disabled light (10, 46),
 # clip plane (20) or line stipple (44), and an unchanged glViewport (16).
 LIT_SAME2 = set(range(50)) - {10, 16, 20, 44, 46}
+# Round 11, spec 4 "Packet boundaries": the marks of zpkt (l_) and zpku (u_) in which sisgl.dll sent more
+# than one vertex packet, on class 0x400, per probe family of pkt_calls.inc: s pk_struct, c cm_probe,
+# p cm2_probe, q cm2_same, r pk_same. The lit c1-c4, c32, c34 (and q8 unlit) restore other values or
+# change the state, every other mark keeps the words in force: those are the calls that close the packet.
+PK_CLOSE_400 = {'s': {1, 2, 10, 11, 19, 30}, 'c': {14, 15, 16, 17, 28, 29, 32},
+                'p': {3, 11, 12, 13, 15, 25, 31, 32, 45, 66, 80, 81, 82, 86, 92, 94, 100, 118, 122, 124, 125, 126,
+                      127, 128, 129, 131, 132, 133, 156, 158, 159},
+                'q': {11, 26}, 'r': {2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 20, 23, 24, 25, 26, 27, 33, 35}}
+PK_CLOSE_400_LIT = {'c': {1, 2, 3, 4, 34}}
+PK_CLOSE_400_UNLIT = {'q': {8}}
+# Class 0x800 closes it also at every lighting validation (LIT_TRIGGERS, LIT_TRIGGERS2, LIT_SAME2), at
+# glEnable/glDisable(GL_LINE_STIPPLE) (p9), the point parameters (p153, p154, r28, r29), the point-smooth
+# hint (p160, r30) and GL_VERTEX_PROGRAM_POINT_SIZE_ARB (p196, r31); r21 and r22 are validations.
+PK_CLOSE_330 = {'p': {9, 153, 154, 160, 196}, 'r': {21, 22, 28, 29, 30, 31}}
+# zpkc: 0x9A10 (the diffuse red of the colour-material words) of each packet of mark k: c0 the colour of the
+# first glBegin, c1 the glColor after it; a packet split keeps c0, a batch end (glFlush, glFinish, the
+# CPU pixel paths, glAccum, glMaterial, glPopAttrib with the lighting group, glEnable(GL_COLOR_MATERIAL))
+# makes the next packet take c1 (k16: c2, the glColor after the batch end).
+PK_C0, PK_C1, PK_C2 = 0x417F0000, 0x436F1000, 0x42FF0000
+PK_COLOUR_400 = {0: [PK_C0], 1: [PK_C0], 2: [PK_C0], 3: [PK_C0], 4: [PK_C0, PK_C0], 5: [PK_C0, PK_C0],
+                 6: [PK_C0, PK_C1], 7: [PK_C0, PK_C1], 8: [PK_C0], 9: [PK_C0, PK_C0], 10: [PK_C0, PK_C0],
+                 11: [PK_C0], 12: [PK_C0], 13: [PK_C0], 14: [PK_C0, PK_C0], 15: [PK_C0, PK_C1], 16: [PK_C0, PK_C2],
+                 17: [PK_C0], 18: [PK_C0, PK_C1], 19: [PK_C0, PK_C1], 20: [PK_C0, PK_C1], 21: [PK_C0], 22: [PK_C0],
+                 23: [PK_C0, PK_C1], 24: [PK_C0, PK_C0], 25: [PK_C0, PK_C0], 26: [PK_C0], 27: [PK_C0, PK_C1],
+                 28: [PK_C0, PK_C1], 29: [PK_C0, PK_C1], 30: [PK_C0, PK_C1], 31: [PK_C0], 32: [PK_C0],
+                 33: [PK_C0, PK_C1], 34: [PK_C0, PK_C0], 35: [PK_C0, PK_C1], 36: [PK_C0, PK_C0], 37: [PK_C0, PK_C0],
+                 38: [PK_C0]}
+# Class 0x800 splits at the validations k8 (glShadeModel), k21, k22 (glLight), k31 (glBitmap), k38 (the
+# glPopAttrib of the accumulation group restores glClearAccum), keeping c0.
+PK_COLOUR_330 = {**PK_COLOUR_400, **{k: [PK_C0, PK_C0] for k in (8, 21, 22, 31, 38)}}
 PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6'),
              ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6'),
              # round 5: tests/host/sis315_vendor/zs_orders.inc
@@ -122,6 +155,30 @@ def marks(path):
                     i += 2
                 elif h >> 30 == 2:
                     out[current].append(('packet', words[i + 1] & 0xFFFFF))
+                    i += 2 + (words[i + 1] & 0xFFFFF)
+                else:
+                    i += 1
+    return out
+
+
+def packets3d(path):
+    """Round 11: mark -> the 0x9A10 word in force at each 3D vertex packet of the mark (registers carried
+    across marks in capture order; 2D fills are not vertex packets)."""
+    out, current, regs = {}, None, {}
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = []
+        elif tag == TAG_CMDS and current is not None:
+            i = 0
+            while i + 1 < len(words):
+                h = words[i]
+                if (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    regs[h & 0xFFFF] = words[i + 1]
+                    i += 2
+                elif h >> 30 == 2 and h != 0x168F0000:
+                    if (h & 0xFFFF0000) == 0xB68A0000:
+                        out[current].append(regs.get(0x9A10))
                     i += 2 + (words[i + 1] & 0xFFFFF)
                 else:
                     i += 1
@@ -840,8 +897,8 @@ class SiS315Vendor(unittest.TestCase):
                          {('zlit2', f'm_mv2_{i}') for i in range(5)} |
                          # round 10: packets merged across Mesa pipeline runs, the compile-and-execute
                          # list colour, a list's per-vertex materials (spec 5.1)
-                         {('zlitva', m) for m in ('a_mixed', 'a_multi', 'a_then_i', 'i_two', 'l_between',
-                                                  'l_compile_execute', 'l_materials', 'l_replay')})
+                         # round 11: the merged packets now match (pkt_calls.inc copies the boundaries)
+                         {('zlitva', m) for m in ('l_compile_execute', 'l_materials', 'l_replay')})
 
     def test_lighting_words(self):
         """Round 9, spec 5.1: the facts the specification cites from the lighting captures."""
@@ -948,6 +1005,55 @@ class SiS315Vendor(unittest.TestCase):
             # them as immediate mode does, eight per-point draws; Mesa 7.0's display-list binding)
             self.assertEqual((packets['l_materials'], packets['i_materials']), (1, 8))
             self.assertEqual(last(m['l_materials'], 0x9A40), 0x435F2001)
+
+    def test_packet_boundaries(self):
+        """Round 11, spec 4 "Packet boundaries": where sisgl.dll closes its vertex packet and ends its
+        colour-material batch [C:zpkt, zpku, zpkc, zpka, zpkv, zpkx, zpkb]. The Mesa test compares
+        CiukiOS's packets mark by mark through the digests of lit_expect (test_lighting covers the
+        vendor side of those); this pins the facts the specification states."""
+        for chip, cls in CHIPS.items():
+            for scene, pre in (('zpkt', 'l'), ('zpku', 'u')):
+                m = packets3d(RUN / f'cap.{scene}.{chip}')
+                closed = {k: set() for k in 'scpqr'}
+                for mark, packets in m.items():
+                    if mark.startswith(pre + '_') and len(packets) >= 2:
+                        closed[mark[len(pre) + 1]].add(int(mark[len(pre) + 2:]))
+                expect = {k: set(v) for k, v in PK_CLOSE_400.items()}
+                for k, v in (PK_CLOSE_400_LIT if pre == 'l' else PK_CLOSE_400_UNLIT).items():
+                    expect[k] |= v
+                if cls == 0x800:
+                    ran = {int(x[len(pre) + 2:]) for x in m if x.startswith(pre + '_c')}
+                    expect['c'] |= LIT_TRIGGERS & ran
+                    expect['p'] |= LIT_TRIGGERS2 | PK_CLOSE_330['p']
+                    expect['q'] |= LIT_SAME2
+                    expect['r'] |= PK_CLOSE_330['r']
+                self.assertEqual(closed, expect, (chip, scene))
+                # separate Mesa draws merged: forty glBegin/glEnd pairs, glDrawArrays twice, glDrawElements
+                # twice, glMultiDrawArrays, arrays then immediate and back, lists, a glColor between
+                for k in (12, 13, 15, 16, 17, 18, 20, 21, 22, 23):
+                    self.assertEqual(len(m[f'{pre}_s{k}']), 1, (chip, scene, k))
+            m = packets3d(RUN / f'cap.zpkc.{chip}')
+            got = {int(mark[1:]): packets for mark, packets in m.items() if mark[0] == 'k'}
+            self.assertEqual(got, PK_COLOUR_400 if cls == 0x400 else PK_COLOUR_330, chip)
+            # glAccum with an accumulation buffer (every ICD pixel format has one): no validation; each
+            # operation closes the packet and ends the batch, an accumulation clear only splits it
+            for scene, pre, n in (('zpka', 'a', 7), ('zpkv', 'v', 9), ('zpkx', 'x', 12)):
+                m = self.capture(f'{scene}.{chip}')
+                src = lambda mark: last(m[mark], 0x9A00) & ~0xE0000
+                self.assertEqual([k for k in range(n) if src(f'{pre}_probe{k}') != src(f'{pre}_base{k}')], [], (chip, scene))
+                pk = packets3d(RUN / f'cap.{scene}.{chip}')
+                packets = [len(pk[f'{pre}_pk{k}']) for k in range(n)]
+                self.assertEqual(packets, [2] * 7 if scene == 'zpka' else [1] * n, (chip, scene))
+                if scene == 'zpka':
+                    self.assertEqual([last(m[f'a_pk{k}'], 0x9A10) for k in range(n)], [PK_C1] * 5 + [PK_C0, PK_C1])
+            # zpkb: a glBitmap inside an open packet. The ICD leaves that packet's length word 0 and its
+            # 21 vertex words unframed (item R11-2: not copied; CiukiOS closes the packet with its length),
+            # then the bitmap quad and a new packet that keeps c0.
+            words = [w for tag, ws in records(RUN / f'cap.zpkb.{chip}') if tag == TAG_CMDS for w in ws]
+            heads = [i for i, w in enumerate(words) if w == 0xB68A0000]
+            self.assertEqual([words[i + 1] for i in heads], [0x62100000, 0x62100000 | 42, 0x62100000 | 21], chip)
+            m = self.capture(f'zpkb.{chip}')
+            self.assertEqual({v for r, v in m['b_bitmap'] if r == 0x9A10}, {PK_C0}, chip)
 
     def test_largest_packet(self):
         """Round 9, lead decision 3: the largest vertex packet sisgl.dll sends is 32868 words (2988

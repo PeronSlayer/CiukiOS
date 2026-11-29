@@ -11,7 +11,8 @@ clip words of its 3D clear (7.2) and the other calls that validate its state (`g
 `glWindowPos`, 6.2); round 8 (2026-11-29, lead decisions) the ICD's vertex colour packer (Section 7.4) and
 `glRasterPos` in `GL_FEEDBACK` (6.2); round 9 (2026-11-29, lead decisions) the chip's transform-and-lighting
 engine as the ICD programs it (Section 5.1), the largest vertex packet (Section 4) and colours clamped to [0, 1]
-before the packer (7.4). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+before the packer (7.4); round 11 (2026-11-29, lead decision R10-2) where the ICD closes its vertex packet and
+ends its colour-material batch (Section 4, "Packet boundaries"). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -143,6 +144,77 @@ enabled (0x8B00 bit 11, Section 6.1): clear for `glCullFace(GL_BACK)` with `glFr
 `GL_FRONT` with `GL_CW`, set for `GL_FRONT`/`GL_CCW` and `GL_BACK`/`GL_CW` [C:cull/c_back, c_front,
 c_cw_back, c_cw_front, both classes]. With `GL_FRONT_AND_BACK` the ICD sends no vertex packet at all
 [C:cull/c_both]; CiukiOS draws no triangle either.
+
+### Packet boundaries (round 11)
+
+The ICD keeps one vertex packet open across draws and GL calls and closes it only at the points below
+[C:zpkt, zpku, zpkc, zpka, zpkv, zpkx, zpkb, both classes; `test_sis315_vendor.py` `test_packet_boundaries`].
+Each probe draws a triangle, makes the call (changed and restored with the same entry point, or once with the
+value in force), draws a second triangle in the same state and ends with `glFinish`; one vertex packet means the
+call kept the packet open.
+
+Two draws share one packet when the records before the packet (the state block, 0x8AE8, the layout words and the
+flush) are word for word equal and no closing call came between them:
+- separate draws merge: consecutive `glBegin`/`glEnd` pairs (forty in one packet), `glDrawArrays` and
+  `glDrawElements` twice, `glMultiDrawArraysEXT`, arrays then immediate primitives and back, display lists before,
+  after and between immediate primitives, a `glColor`, `glNormal` or `glTexCoord` between primitives, an empty or
+  incomplete `glBegin`/`glEnd`, an invalid enum [C:zpkt/l_s0, l_s3-l_s9, l_s12-l_s18, l_s20-l_s29];
+- triangles, quads, strips, fans and polygons are one chip primitive, so they merge; lines after triangles (or
+  points, or triangles after lines) start a new packet (0x8AE8 differs) [C:l_s1, l_s2, l_s10, l_s11, l_s19];
+- a call that changes a state and restores it before the next draw leaves the packet open unless it is listed
+  below (for example `glAlphaFunc`, `glBlendFunc`, `glDepthFunc`, `glEnable`/`glDisable(GL_BLEND)`, `glCullFace`,
+  `glFrontFace`, `glScissor`, texture parameters, fog) [C:zpkt/l_p104, l_p105, l_p109; zpkc/k1-k3, k11-k13].
+
+Calls that close the packet, both classes:
+- every call of `glLoadIdentity`, `glLoadMatrix*`, `glMultMatrix*`, `glRotate*`, `glScale*`, `glTranslate*`,
+  `glFrustum`, `glOrtho`, `glPopMatrix` and `glLoad/MultTransposeMatrix*ARB` while the matrix mode is
+  `GL_MODELVIEW` or `GL_PROJECTION`, the value in force included (a texture matrix and `glPushMatrix` alone do not)
+  [C:l_c29, l_p124-l_p129, l_p131, l_p132, l_r5-l_r13, l_r32, l_r33, l_p130, l_r14];
+- every `glDepthRange` and every `glPolygonStipple` [C:l_p122, l_r15, l_p45, l_r23, l_q26];
+- `glViewport`, `glPolygonOffset`, `glMaterialf` and `glMaterialfv` when the value changes; `glMateriali` and
+  `glMaterialiv` at every call [C:l_s30, l_q16, l_p133, l_r16, l_c14-l_c17, l_p31, l_p32, l_r0-l_r4];
+- `glEnable`/`glDisable` of `GL_SCISSOR_TEST` at every call, of the three polygon offset modes and of
+  `GL_TEXTURE_GEN_S`/`T` when the state changes (not `GL_TEXTURE_GEN_R`/`Q`), `glEnable(GL_COLOR_MATERIAL)` at every
+  call [C:l_p3, l_r20, l_p11-l_p13, l_r17-l_r19, l_p15, l_p25, l_p26, l_r21, l_r22, zpkc/k20];
+- `glPopAttrib` of a group holding `GL_POLYGON_BIT`, `GL_LIGHTING_BIT`, `GL_VIEWPORT_BIT`, `GL_ENABLE_BIT` or
+  `GL_SCISSOR_BIT` [C:l_c28, l_p86, l_p92, l_p94, l_p100, l_r24-l_r27, l_r35, zpkc/k34-k37];
+- `glClear`, `glBitmap`, `glReadPixels`, `glDrawPixels`, `glCopyPixels`, `glCopyTexSubImage2D` (also when it fails
+  for want of a texture image), every `glAccum` operation (with the accumulation buffer every ICD pixel format has),
+  `glFlush`, `glFinish` [C:l_p156, l_p118, l_p158, l_p159, l_p66, l_p80-l_p82, zpkc/k30, zpka/a_pk0-a_pk6].
+
+Calls that close it on class 0x800 only: every call after which the ICD runs its lighting validation
+(Section 5.1, the value in force included where it validates), `glEnable`/`glDisable(GL_LINE_STIPPLE)` when it
+changes, every `glPointParameter*`, every `glHint(GL_POINT_SMOOTH_HINT)` and every `glEnable`/`glDisable
+(GL_VERTEX_PROGRAM_POINT_SIZE_ARB)` [C:zpkt/l_c5-l_c13, l_p4-l_p10, l_p153, l_p154, l_p160, l_p196, l_q0-l_q49,
+l_r21, l_r22, l_r28-l_r31].
+
+Not closing on either class: the `GL_ARB_vertex_program` entry points with vertex programs disabled
+(`glBindProgramARB`, `glProgramStringARB`, the environment and local parameters, the generic attributes and their
+arrays, `glGetProgramivARB`) and, vendor only, the entry points Mesa 6.5.3 lacks: `GL_SGIS_multitexture`,
+`GL_KTX_buffer_region` (`glNewBufferRegion`, `glReadBufferRegion`, `glDrawBufferRegion`), `glAddSwapHintRectWIN`,
+`GL_ATI_vertex_array_object`/`GL_ATI_element_array` (`glNewObjectBufferATI`, `glArrayObjectATI`,
+`glElementPointerATI`) and `GL_NV_vertex_array_range`; none of them validates either [C:zpkv, zpkx].
+
+The colour-material batch (Section 5.1) is not the packet: a packet closed for a changed state, a matrix, a
+validation, `glClear` or `glBitmap` keeps the batch's material words, and only these calls end the batch, so the
+next packet takes the colour-material colour again: `glFlush`, `glFinish`, `glReadPixels`, `glDrawPixels`,
+`glCopyPixels`, `glCopyTexSubImage2D`, `glAccum`, a `glMaterial*` call that closes the packet, `glPopAttrib` with
+`GL_LIGHTING_BIT` and `glEnable(GL_COLOR_MATERIAL)` [C:zpkc/k4-k38, zpka/a_pk0-a_pk6, zpkb/b_bitmap].
+
+The ICD fills a packet up to its vertex block (above). A `glBitmap` inside an open packet makes the ICD dispatch
+that packet with its length word still 0, its vertices following unframed, before the bitmap block
+[C:zpkb/b_bitmap, both classes]; that stream is not in the CiukiOS grammar (a record must be complete) and is not
+copied: CiukiOS closes the packet with its length first (report item R11-2).
+
+**CiukiOS** (`sdk/mesa-historical/sis315_render.c`, `sis315_emit.c` `sis315_emit_draw_state`): the staged
+vertices of a context stay open across Mesa pipeline runs with the state, target and records they were staged
+under; a run whose records (`sis315_emit_draw_state`, units marked fresh as already invalidated) equal them joins
+the packet, any other run or record closes it first, and the calls above close it through dispatch wrappers (after
+Mesa's own call: the vertices before the call are drawn first, an unchanged value making the wrapper flush vbo
+itself). The packet holds at most `SIS315_MAX_PACKET_WORDS` (3072) words, against the ICD's vertex block (report
+item R11-3). Host evidence: `tests/host/sis315_mesa_test.c` runs the shared scenes and compares every mark's digest
+with the ICD's (`lit_expect`), and `check_bitmap_packets` checks zpkb's structure; four mutations of the glue
+(no joining, no closing call, no class 0x800 validation close, no batch end) fail 661, 570, 294 and 30 marks.
 
 ## 5. Transform and viewport
 
@@ -285,7 +357,8 @@ and the material words carry, for the components the mode tracks, one colour per
   and a colour array leaves the current colour unchanged [C:zlitva/i_next, l_after, r_plain, a_after, v_ar_after];
 - a batch keeps the colour of its first `glBegin` (or of the draw, for vertex arrays): a `glColor` between two
   primitives of one batch neither ends the batch nor changes its words [C:zlitva/i_two, l_between, a_mixed];
-  `glFlush` and `glFinish` end a batch [C:zlitva/i_flush];
+  `glFlush` and `glFinish` end a batch [C:zlitva/i_flush]; round 11: a batch spans packets, and only the calls
+  listed in Section 4 ("Packet boundaries") end it [C:zpkc];
 - a component the mode stops tracking keeps that colour [C:zlit2/m_cm_tex, m_tex2, zlitcm/cm_probe0].
 Vertex arrays therefore take the current colour at the draw (`glDrawArrays`, `glDrawElements`,
 `glMultiDrawArraysEXT`, `glLockArraysEXT`) [C:zlitva/a_*], and display lists the colour their own `glColor` calls
@@ -314,10 +387,6 @@ display lists (they were bound to arrays the lighting stage does not read); the 
 - `glRotatef` about an oblique axis: its model-view words differ from Mesa's by a few ulps. Derived from the
   vendor's own model-view words, the lighting words are the vendor's (`tests/host/sis315_test.c`, round 9)
   [C:zlit2/m_mv2_*].
-- Packet boundaries (round 10): the ICD merges draws that Mesa's pipeline runs separately into one packet
-  (`glMultiDrawArraysEXT`, vertex arrays followed by immediate primitives, a `glColor` between primitives that makes
-  vbo extend its vertex, a display list split by a `glColor`); CiukiOS sends one packet per pipeline run, with the
-  same words [C:zlitva/a_multi, a_mixed, a_then_i, i_two, l_between].
 - A `GL_COMPILE_AND_EXECUTE` list's colour (round 10): the ICD validates its execution with the list's last vertex
   colour packed to bytes (`0x42C00001` for 0.375), also when the list is replayed later; CiukiOS takes the colour GL
   defines [C:zlitva/l_compile_execute, l_replay].
@@ -851,7 +920,14 @@ digests in the same table): zlitva (colour material with vertex arrays, display 
 validations; per-vertex materials compiled into a list and the same points in immediate mode) and zlitcm2 (198
 probes of the GL calls zlitcm did not probe, each changed and restored before the draw, and 50 same-value probes
 of the trigger entry points); vendor only, zlitcap (`glEnable` of an enabled and `glDisable` of a disabled
-capability, in states CiukiOS draws on Mesa's path). The DirectDraw stand-in returns from `Lock` the pixel
+capability, in states CiukiOS draws on Mesa's path). Round 11 scenes (`tests/host/sis315_vendor/pkt_calls.inc`, shared,
+digests in the same table): zpkt and zpku (lit and unlit: every probe of zlitcm and zlitcm2, the same-value and
+single-call forms of the closing calls and 31 drawing structures, each between two triangles), zpkc (the
+colour-material colour after each kind of close), zpka (`glAccum` and the accumulation clear, the Mesa test's
+context with an accumulation buffer) and zpkv (the `GL_ARB_vertex_program` entry points); vendor only, zpkb (a
+`glBitmap` inside an open packet; its quad is in window coordinates of the harness's 256x256 window) and zpkx (the
+entry points Mesa 6.5.3 lacks). The harness log lists each pixel format's accumulation bits: formats 2, 6 and 10
+have 64. The DirectDraw stand-in returns from `Lock` the pixel
 format the ICD requested at creation (`DDPF_ZBUFFER`, 32 bits for the depth surface), as DirectDraw does.
 Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,

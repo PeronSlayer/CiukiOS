@@ -218,6 +218,11 @@ int sis315_emit_clear3d(struct sis315_stream *, const struct sis315_target *, un
 int sis315_emit_draw(struct sis315_stream *, const struct sis315_target *,
                      const struct sis315_state *, enum sis315_prim,
                      const struct sis315_vertex *, unsigned count);
+/* Round 11: exactly the records sis315_emit_draw sends before its vertex packet for this state and
+ * primitive (nothing when the clip rectangle is empty). Two draws whose records are equal can share
+ * one vertex packet, as sisgl.dll merges them (spec Section 4, "Packet boundaries"). */
+int sis315_emit_draw_state(struct sis315_stream *, const struct sis315_target *,
+                           const struct sis315_state *, enum sis315_prim);
 /* Spec 7.3 (round 7): sisgl.dll's hardware glBitmap. The bitmap's texels live in the texture heap as
  * a 16-bit texture of format 0x62 (sis315_bitmap_row), tex_w x tex_h (sis315_bitmap_extent), at the
  * pitch sis315_bitmap_pitch. x and y are the GL raster position minus the bitmap origin (window

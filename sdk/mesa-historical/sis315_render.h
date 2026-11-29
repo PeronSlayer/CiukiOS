@@ -93,6 +93,13 @@ struct sis315_render {
      * the draw. */
     float cm_colour[4], batch_colour[4];
     int batch_open;
+    /* Round 11 (spec 4, 5.1): a batch lasts across packets until a call that ends it (glFlush,
+     * glFinish, the CPU pixel paths, glAccum, a glMaterial change, glPopAttrib of the lighting group,
+     * glEnable(GL_COLOR_MATERIAL)); run_open: the pipeline run in progress has taken its colour (a
+     * pending validation takes the current colour once per run). joined: runs drawn into the packet
+     * an earlier run opened, as sisgl.dll merges separate draws into one packet. */
+    int run_open;
+    unsigned long joined;
     /* The ICD's colour-material components [side][ambient, diffuse, specular, emission]: the
      * colour at the last glBegin that tracked them (vmat, valid bit 4 * side + component), and the
      * value Mesa's material had after that batch (vmat_mesa: Mesa's later value differs only after

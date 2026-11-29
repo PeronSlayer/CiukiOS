@@ -49,6 +49,7 @@ typedef void (WINAPI *v_i_ff_i_ff)(int, float, float, int, float, float);
 #define glGenLists GLF(5, u_i)
 #define glListBase GLF(6, v_ui)
 #define glEdgeFlag GLF(41, v_i)
+#define glVertex4f GLF(144, v_4f) /* round 11 */
 #define glIndexf GLF(46, v_f)
 #define glClipPlane GLF(150, v_i_p)
 #define glFogiv GLF(156, v_i_ip)
@@ -138,6 +139,19 @@ typedef void (WINAPI *v_i_ff_i_ff)(int, float, float, int, float, float);
 #define glPointParameterfARB ((void (WINAPI *)(int, float))ext("glPointParameterfARB"))
 #define glPointParameterfvARB ((void (WINAPI *)(int, const float *))ext("glPointParameterfvARB"))
 #define glSampleCoverageARB ((void (WINAPI *)(float, int))ext("glSampleCoverageARB"))
+/* round 11: GL_ARB_vertex_program (zpkv) */
+#define glGenProgramsARB ((void (WINAPI *)(int, unsigned *))ext("glGenProgramsARB"))
+#define glDeleteProgramsARB ((void (WINAPI *)(int, const unsigned *))ext("glDeleteProgramsARB"))
+#define glBindProgramARB ((void (WINAPI *)(int, unsigned))ext("glBindProgramARB"))
+#define glProgramStringARB ((void (WINAPI *)(int, int, int, const void *))ext("glProgramStringARB"))
+#define glProgramEnvParameter4fARB ((void (WINAPI *)(int, unsigned, float, float, float, float))ext("glProgramEnvParameter4fARB"))
+#define glProgramEnvParameter4fvARB ((void (WINAPI *)(int, unsigned, const float *))ext("glProgramEnvParameter4fvARB"))
+#define glProgramLocalParameter4fARB ((void (WINAPI *)(int, unsigned, float, float, float, float))ext("glProgramLocalParameter4fARB"))
+#define glVertexAttrib4fARB ((void (WINAPI *)(unsigned, float, float, float, float))ext("glVertexAttrib4fARB"))
+#define glEnableVertexAttribArrayARB ((void (WINAPI *)(unsigned))ext("glEnableVertexAttribArrayARB"))
+#define glDisableVertexAttribArrayARB ((void (WINAPI *)(unsigned))ext("glDisableVertexAttribArrayARB"))
+#define glVertexAttribPointerARB ((void (WINAPI *)(unsigned, int, int, int, int, const void *))ext("glVertexAttribPointerARB"))
+#define glGetProgramivARB ((void (WINAPI *)(int, int, int *))ext("glGetProgramivARB"))
 
 #define LIT_TABLE DWORD *tbl
 #define LIT_MTC(u, s, t) ((void (WINAPI *)(int, float, float))ext("glMultiTexCoord2fARB"))((u), (s), (t))
@@ -173,6 +187,75 @@ static int run_litcap(DWORD *tbl, const char *scene)
         snprintf(nm, sizeof nm, "off_base%u", i); mark(nm); va_plain_tri(tbl); glFinish();
         glColorMaterial(0x0408, 0x1201); glDisable(off_caps[i]);   /* 0x1B57: no capability (a control) */
         snprintf(nm, sizeof nm, "off_probe%u", i); mark(nm); va_plain_tri(tbl); glFinish();
+    }
+    glDisable(0x0B57); glDisable(0x0B50);
+    return 1;
+}
+/* Round 11, zpkb (vendor only: the bitmap quad is in window coordinates, which depend on the window
+ * size, so its words differ from the Mesa test's 128x128 window): a glBitmap between two triangles
+ * splits the packet without ending the colour-material batch; the Mesa test checks the same
+ * structure (sis315_mesa_test.c check_bitmap_packets). */
+static int run_pkb(DWORD *tbl, const char *scene)
+{
+    static const float c0[4] = {0.0625f, 0.3125f, 0.5625f, 0.8125f}, c1[4] = {0.9375f, 0.6875f, 0.4375f, 0.1875f};
+    static const unsigned char b8[8] = {0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF};
+    if (strcmp(scene, "zpkb")) return 0;
+    glEnable(0x0B50); lit_reset(tbl); lit_light(tbl, 0, 1); glEnable(0x0B57);
+    va_validate(tbl); glColor4fv(c0);
+    mark("b_bitmap"); va_plain_tri(tbl); glColor4fv(c1); glRasterPos2f(0.5f, 0.5f);
+    glBitmap(8, 8, 0.0f, 0.0f, 0.0f, 0.0f, b8); glRasterPos2f(0.0f, 0.0f); va_plain_tri(tbl); glFinish();
+    glDisable(0x0B57); glDisable(0x0B50);
+    return 1;
+}
+/* Round 11, zpkx (vendor only): the state-setting entry points sisgl.dll implements and Mesa 6.5.3
+ * lacks (GL_SGIS_multitexture, GL_KTX_buffer_region, GL_WIN_swap_hint, GL_ATI_vertex_array_object,
+ * GL_ATI_element_array, GL_NV_vertex_array_range), probed as zpka/zpkv: x_base/x_probe (does the
+ * call validate the lighting words?) and x_pk (does it close the packet, end the batch?). The
+ * signatures are the extensions' (SGI, Kinetix, Microsoft, ATI and NVIDIA specifications as in the
+ * OpenGL registry); GL_ATI_vertex_array_object's buffers come from glNewObjectBufferATI. */
+#define PK_X 12u
+static void pk_x(DWORD *tbl, unsigned k, int undo)
+{
+    static float data[64];
+    static unsigned buf, region;
+    static unsigned short idx[3] = {0, 1, 2};
+    (void)tbl;
+    switch (k) {
+    case 0: ((void (WINAPI *)(int))ext("glSelectTextureSGIS"))(undo ? 0x835F : 0x8360); break;  /* TEXTURE0/1_SGIS */
+    case 1: ((void (WINAPI *)(int))ext("glSelectTextureCoordSetSGIS"))(undo ? 0x835F : 0x8360); break;
+    case 2: ((void (WINAPI *)(int, float, float))ext("glMultiTexCoord2fSGIS"))(0x8360, undo ? 0.0f : 0.5f, 0.0f); break;
+    case 3: ((void (WINAPI *)(int, int, int, int, const void *))ext("glMultiTexCoordPointerSGIS"))(0x8360, 2, 0x1406, 0, data); break;
+    case 4: if (!undo) ((void (WINAPI *)(int, int, int, int))ext("glAddSwapHintRectWIN"))(0, 0, 8, 8); break;
+    case 5: if (!undo) { region = ((unsigned (WINAPI *)(int))ext("glNewBufferRegion"))(1); /* GL_KTX_BACK_REGION */
+                         ((void (WINAPI *)(unsigned, int, int, int, int))ext("glReadBufferRegion"))(region, 0, 0, 4, 4); }
+            else ((void (WINAPI *)(unsigned))ext("glDeleteBufferRegion"))(region); break;
+    case 6: if (!undo) ((void (WINAPI *)(unsigned, int, int, int, int, int, int))ext("glDrawBufferRegion"))(region, 0, 0, 4, 4, 8, 8); break;
+    case 7: if (!undo) buf = ((unsigned (WINAPI *)(int, const void *, int))ext("glNewObjectBufferATI"))((int)sizeof data, data, 0x8760);
+            else ((void (WINAPI *)(unsigned))ext("glFreeObjectBufferATI"))(buf); break;           /* GL_STATIC_ATI */
+    case 8: if (!undo) { buf = ((unsigned (WINAPI *)(int, const void *, int))ext("glNewObjectBufferATI"))((int)sizeof data, data, 0x8760);
+                         ((void (WINAPI *)(int, int, int, int, unsigned, unsigned))ext("glArrayObjectATI"))(0x8074, 3, 0x1406, 0, buf, 0); }
+            else ((void (WINAPI *)(unsigned))ext("glFreeObjectBufferATI"))(buf); break;           /* GL_VERTEX_ARRAY */
+    case 9: if (!undo) ((void (WINAPI *)(int, const void *))ext("glElementPointerATI"))(0x1403, idx); break;
+    case 10: if (!undo) ((void (WINAPI *)(int, const void *))ext("glVertexArrayRangeNV"))((int)sizeof data, data); break;
+    case 11: if (!undo) ((void (WINAPI *)(void))ext("glFlushVertexArrayRangeNV"))(); break;
+    }
+}
+static int run_pkx(DWORD *tbl, const char *scene)
+{
+    static const float c0[4] = {0.0625f, 0.3125f, 0.5625f, 0.8125f}, c1[4] = {0.9375f, 0.6875f, 0.4375f, 0.1875f};
+    char name[32];
+    if (strcmp(scene, "zpkx")) return 0;
+    glEnable(0x0B50); lit_reset(tbl); lit_light(tbl, 0, 1); glEnable(0x0B57);
+    for (unsigned k = 0; k < PK_X; k++) {
+        va_validate(tbl);
+        snprintf(name, sizeof name, "x_base%u", k); mark(name); va_plain_tri(tbl); glFinish();
+        glColorMaterial(0x0408, 0x1201);
+        pk_x(tbl, k, 0); pk_x(tbl, k, 1);
+        snprintf(name, sizeof name, "x_probe%u", k); mark(name); va_plain_tri(tbl); glFinish();
+        va_validate(tbl); glColor4fv(c0);
+        snprintf(name, sizeof name, "x_pk%u", k); mark(name); va_plain_tri(tbl); glColor4fv(c1);
+        pk_x(tbl, k, 0); pk_x(tbl, k, 1);
+        va_plain_tri(tbl); glFinish();
     }
     glDisable(0x0B57); glDisable(0x0B50);
     return 1;

@@ -557,6 +557,7 @@ static int run_scene3(DWORD *tbl, const char *scene)
     if (run_big(tbl, scene)) return 1;
     if (run_litcap(tbl, scene)) return 1;
     if (run_big2(tbl, scene)) return 1;
+    if (run_pkb(tbl, scene) || run_pkx(tbl, scene)) return 1;      /* round 11 */
     if (!strcmp(scene, "cull")) {
         glEnable(0x0B44);
         mark("c_back"); glCullFace(0x0405); tri(tbl, 0, 0, 0); glFinish();

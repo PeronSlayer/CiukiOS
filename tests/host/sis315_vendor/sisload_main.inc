@@ -33,7 +33,7 @@ int main(int argc, char **argv)
         memset(pfd, 0, sizeof pfd);
         describe(FAKE_HDC, i, 40, pfd);
         DWORD fl = *(DWORD *)(pfd + 4);
-        lg("  pf %d flags=%x type=%d color=%d depth=%d stencil=%d\n", i, fl, pfd[8], pfd[9], pfd[23], pfd[24]);
+        lg("  pf %d flags=%x type=%d color=%d depth=%d stencil=%d accum=%d\n", i, fl, pfd[8], pfd[9], pfd[23], pfd[24], pfd[18]);
         if (!chosen && (fl & 0x25) == 0x25 && pfd[9] == 32 && pfd[23] >= 16) chosen = i;
     }
     if (getenv("SIS_PF")) chosen = atoi(getenv("SIS_PF"));

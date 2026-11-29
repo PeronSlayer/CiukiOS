@@ -37,6 +37,11 @@
 #include "clip.h"
 #include "feedback.h"
 #include "hint.h"
+#include "points.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter" /* an upstream inline stub in teximage.h */
+#include "teximage.h"
+#pragma GCC diagnostic pop
 #include <errno.h>
 #include <string.h>
 
@@ -66,7 +71,6 @@ static struct sis315_render *lookup(GLcontext *ctx)
     X(ShadeModel, (GLenum m), (m))                                                                     \
     X(ColorMask, (GLboolean a, GLboolean b, GLboolean c, GLboolean d), (a, b, c, d))                   \
     X(LineStipple, (GLint f, GLushort pattern), (f, pattern))                                          \
-    X(PolygonStipple, (const GLubyte *m), (m))                                                         \
     X(TexGend, (GLenum c, GLenum p, GLdouble v), (c, p, v))                                            \
     X(TexGendv, (GLenum c, GLenum p, const GLdouble *v), (c, p, v))                                    \
     X(TexGenf, (GLenum c, GLenum p, GLfloat v), (c, p, v))                                             \
@@ -90,7 +94,8 @@ enum { SAVED_CLEAR, SAVED_FINISH, SAVED_FLUSH, SAVED_TEXIMAGE2D, SAVED_TEXSUBIMA
        SAVED_GL_POPATTRIB, SAVED_DRAWPIXELS, SAVED_COPYPIXELS, SAVED_BITMAP,
        SAVED_GL_STENCILFUNCSEP, SAVED_GL_STENCILOPSEP, SAVED_GL_STENCILMASKSEP, SAVED_READPIXELS,
        SAVED_GL_BITMAP, SAVED_GL_LIGHTFV, SAVED_GL_LIGHTIV, SAVED_GL_VIEWPORT, SAVED_GL_BEGIN,
-       SAVED_GL_HINT, SAVED_GL_RENDERMODE, SAVED_GL_COLORMATERIAL, SIS315_TRIGGER_ENTRIES(SIS315_SAVED_SLOT)
+       SAVED_GL_HINT, SAVED_GL_RENDERMODE, SAVED_GL_COLORMATERIAL, SAVED_GL_MATERIALI, SAVED_GL_MATERIALIV,
+       SIS315_TRIGGER_ENTRIES(SIS315_SAVED_SLOT)
        SAVED_COUNT };
 #undef SIS315_SAVED_SLOT
 typedef char saved_slots_fit[SAVED_COUNT <= sizeof ((struct sis315_render *)0)->saved /
@@ -98,11 +103,15 @@ typedef char saved_slots_fit[SAVED_COUNT <= sizeof ((struct sis315_render *)0)->
 
 /* ---- submission ---------------------------------------------------------------------- */
 
-int sis315_render_flush(struct sis315_render *r)
+/* Round 11 (spec 4, "Packet boundaries"): the open vertex packet, sisgl.dll's vertex block. */
+static int emit_batch(struct sis315_stream *s, void *arg);
+static int close_packet(struct sis315_render *r);
+
+/* The stream as it stands (the open packet stays open). */
+static int submit_stream(struct sis315_render *r)
 {
     struct sis315_stream s;
     int e;
-    if (!r) return -EINVAL;
     if (!r->count) return 0;
     s = (struct sis315_stream){r->words, r->count, SIS315_RENDER_WORDS};
     e = sis315_emit_pad(&s);
@@ -113,11 +122,26 @@ int sis315_render_flush(struct sis315_render *r)
     return e;
 }
 
-/* Appends with an initialisation block at the start of every submission; flushes and retries
- * once when the stream is full. */
+/* The open packet first, then the stream. */
+int sis315_render_flush(struct sis315_render *r)
+{
+    int e, e2;
+    if (!r) return -EINVAL;
+    e = close_packet(r);
+    e2 = submit_stream(r);
+    return e ? e : e2;
+}
+
+/* Appends with an initialisation block at the start of every submission; submits and retries
+ * once when the stream is full. Every record other than a draw of the open packet closes that
+ * packet first, so the stream keeps the GL order. */
 typedef int (*emitter)(struct sis315_stream *, void *);
 static int append(struct sis315_render *r, emitter fn, void *arg)
 {
+    if (fn != emit_batch) {
+        int e = close_packet(r);
+        if (e) return e;
+    }
     for (int attempt = 0; attempt < 2; ++attempt) {
         struct sis315_stream s = {r->words, r->count, SIS315_RENDER_WORDS - 4u};
         int e = 0;
@@ -125,7 +149,7 @@ static int append(struct sis315_render *r, emitter fn, void *arg)
         if (!e) e = fn(&s, arg);
         if (!e) { r->count = s.count; return 0; }
         if (e != -ENOSPC || !r->count) return e;
-        e = sis315_render_flush(r);
+        e = submit_stream(r);
         if (e) return e;
     }
     return -ENOSPC;
@@ -191,6 +215,48 @@ static struct sis315_render *wrapped(GLcontext **out)
     return ctx ? lookup(ctx) : 0;
 }
 static int outside_begin_end(GLcontext *ctx) { return ctx->Driver.CurrentExecPrimitive == PRIM_OUTSIDE_BEGIN_END; }
+/* Round 11 (spec 4, "Packet boundaries"): a GL call after which sisgl.dll closes its vertex packet.
+ * Called after Mesa's own call: the vertices before the call are drawn first (Mesa flushes them
+ * itself on a state change; an unchanged value leaves them buffered, so they are flushed here) and
+ * the packet holding them is closed. end_batch: the call also ends the colour-material batch (the
+ * next packet takes the colour-material colour again, spec 5.1) [C:zpkc]. */
+static void call_close(GLcontext *ctx, struct sis315_render *r, int end_batch)
+{
+    if (!r || !outside_begin_end(ctx)) return;
+    if (ctx->Driver.NeedFlush) ctx->Driver.FlushVertices(ctx, FLUSH_STORED_VERTICES | FLUSH_UPDATE_CURRENT);
+    (void)close_packet(r);
+    if (end_batch) r->batch_open = 0;
+}
+/* A call after which sisgl.dll runs its lighting validation (spec 5.1). On class 0x800 every one
+ * also closes the packet, an unchanged value included [C:zpkt, zpku: the probes of LIT_TRIGGERS,
+ * LIT_TRIGGERS2 and LIT_SAME2 split on class 0x800 only]. */
+static void light_trigger(GLcontext *ctx, struct sis315_render *r)
+{
+    if (r->target.chip_class == SIS315_CLASS_330) call_close(ctx, r, 0);
+    r->light_pending = 1;
+}
+/* glEnable/glDisable of cap, before Mesa's call: 2 closes the packet and ends the batch, 1 closes
+ * it, 0 neither [C:zpkt, zpku, zpkc]. Both classes: GL_SCISSOR_TEST at every call; the polygon
+ * offset modes and GL_TEXTURE_GEN_S/T of the active unit when the state changes; glEnable
+ * (GL_COLOR_MATERIAL) at every call (with the batch). Class 0x800 also: GL_LINE_STIPPLE when it
+ * changes, GL_VERTEX_PROGRAM_POINT_SIZE_ARB at every call. */
+static int cap_close(GLcontext *ctx, const struct sis315_render *r, GLenum cap, int enable)
+{
+    GLuint gen = ctx->Texture.Unit[ctx->Texture.CurrentUnit].TexGenEnabled;
+    int c330 = r->target.chip_class == SIS315_CLASS_330;
+    switch (cap) {
+    case GL_SCISSOR_TEST: return 1;
+    case GL_POLYGON_OFFSET_FILL: return !enable != !ctx->Polygon.OffsetFill;
+    case GL_POLYGON_OFFSET_LINE: return !enable != !ctx->Polygon.OffsetLine;
+    case GL_POLYGON_OFFSET_POINT: return !enable != !ctx->Polygon.OffsetPoint;
+    case GL_TEXTURE_GEN_S: return !enable != !(gen & S_BIT);
+    case GL_TEXTURE_GEN_T: return !enable != !(gen & T_BIT);
+    case GL_COLOR_MATERIAL: return enable ? 2 : 0;
+    case GL_LINE_STIPPLE: return c330 && !enable != !ctx->Line.StippleFlag;
+    case GL_VERTEX_PROGRAM_POINT_SIZE_ARB: return c330;
+    default: return 0;
+    }
+}
 /* Rounds 9 and 10 (spec 5.1): whether glEnable (enable 1) or glDisable of cap makes sisgl.dll run
  * its lighting validation, decided before Mesa's call [C:zlitcm, zlitcm2, zlitcm2 c2_same*]:
  * - every call, an unchanged state included, for the capabilities listed in the switch;
@@ -225,6 +291,7 @@ static void GLAPIENTRY gl_enable(GLenum cap)
     GLcontext *ctx;
     struct sis315_render *r = wrapped(&ctx);
     int light = r && outside_begin_end(ctx) && light_cap(ctx, r, cap, 1);
+    int close = r ? cap_close(ctx, r, cap, 1) : 0;
     if (r && cap == GL_STENCIL_TEST && outside_begin_end(ctx)) {
         (void)stencil_layout(ctx, r);
         r->zs_derive = 1;
@@ -232,17 +299,20 @@ static void GLAPIENTRY gl_enable(GLenum cap)
     if (r) ((void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_ENABLE])(cap);
     else _mesa_Enable(cap);
     /* after Mesa's call: it draws the vertices before the change first */
-    if (light) r->light_pending = 1;
+    if (close) call_close(ctx, r, close == 2);
+    if (light) light_trigger(ctx, r);
 }
 static void GLAPIENTRY gl_disable(GLenum cap)
 {
     GLcontext *ctx;
     struct sis315_render *r = wrapped(&ctx);
     int light = r && outside_begin_end(ctx) && light_cap(ctx, r, cap, 0);
+    int close = r ? cap_close(ctx, r, cap, 0) : 0;
     if (r && cap == GL_STENCIL_TEST && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_DISABLE])(cap);
     else _mesa_Disable(cap);
-    if (light) r->light_pending = 1;
+    if (close) call_close(ctx, r, close == 2);
+    if (light) light_trigger(ctx, r);
 }
 /* Round 9 (spec 5.1): the ICD computes a light's eye position and spot direction when they are
  * specified, with its own arithmetic; Mesa keeps only its own eye values. The wrappers repeat the
@@ -253,7 +323,7 @@ static void light_record(GLcontext *ctx, struct sis315_render *r, GLenum light, 
     const GLfloat *m = ctx->ModelviewMatrixStack.Top->m;
     struct sis315_render_light *x;
     if (l >= SIS315_LIGHTS || !p || !outside_begin_end(ctx)) return;
-    r->light_pending = 1; /* every glLight* call validates [C:zlitcm] */
+    light_trigger(ctx, r); /* every glLight* call validates [C:zlitcm] */
     x = &r->lights[l];
     if (pname == GL_POSITION) {
         sis315_light_eye_position(m, p, x->position);
@@ -286,7 +356,7 @@ static void GLAPIENTRY gl_lightiv(GLenum light, GLenum pname, const GLint *param
         for (unsigned i = 0; i < (pname == GL_POSITION ? 4u : 3u); ++i) f[i] = (GLfloat)params[i];
         light_record(ctx, r, light, pname, f);
     } else if (outside_begin_end(ctx)) {
-        r->light_pending = 1;
+        light_trigger(ctx, r);
     }
 }
 /* The entry points of SIS315_TRIGGER_ENTRIES: every call validates [C:zlitcm, zlitcm2]. glMaterial*,
@@ -300,7 +370,7 @@ static void GLAPIENTRY gl_lightiv(GLenum light, GLenum pname, const GLint *param
         struct sis315_render *r = wrapped(&ctx);                                                     \
         if (!r) { _mesa_##name args; return; }                                                       \
         ((void (GLAPIENTRY *) params)r->saved[SAVED_T_##name]) args;                                 \
-        if (outside_begin_end(ctx)) r->light_pending = 1;                                            \
+        if (outside_begin_end(ctx)) light_trigger(ctx, r);                                           \
     }
 SIS315_TRIGGER_ENTRIES(SIS315_TRIGGER_WRAPPER)
 #undef SIS315_TRIGGER_WRAPPER
@@ -313,7 +383,9 @@ static void GLAPIENTRY gl_viewport(GLint x, GLint y, GLsizei w, GLsizei h)
     if (!r) { _mesa_Viewport(x, y, w, h); return; }
     changed = ctx->Viewport.X != x || ctx->Viewport.Y != y || ctx->Viewport.Width != w || ctx->Viewport.Height != h;
     ((void (GLAPIENTRY *)(GLint, GLint, GLsizei, GLsizei))r->saved[SAVED_GL_VIEWPORT])(x, y, w, h);
-    if (changed && outside_begin_end(ctx)) r->light_pending = 1;
+    /* Round 11: a changed viewport also closes the packet, both classes [C:zpkt/l_s30, l_q16]. */
+    if (changed) call_close(ctx, r, 0);
+    if (changed && outside_begin_end(ctx)) light_trigger(ctx, r);
 }
 /* glHint validates for GL_PERSPECTIVE_CORRECTION_HINT, GL_GENERATE_MIPMAP_HINT_SGIS and
  * GL_TEXTURE_COMPRESSION_HINT_ARB with a valid mode [D:0x69100EFC-0x69100FF4; C:zlitcm2/c2_probe40,
@@ -324,10 +396,14 @@ static void GLAPIENTRY gl_hint(GLenum target, GLenum mode)
     struct sis315_render *r = wrapped(&ctx);
     if (!r) { _mesa_Hint(target, mode); return; }
     ((void (GLAPIENTRY *)(GLenum, GLenum))r->saved[SAVED_GL_HINT])(target, mode);
+    /* Round 11: class 0x800 closes the packet at every GL_POINT_SMOOTH_HINT [C:zpkt/l_p160, l_r30]. */
+    if (r->target.chip_class == SIS315_CLASS_330 && target == GL_POINT_SMOOTH_HINT && mode >= GL_DONT_CARE &&
+        mode <= GL_NICEST)
+        call_close(ctx, r, 0);
     if (outside_begin_end(ctx) && mode >= GL_DONT_CARE && mode <= GL_NICEST &&
         (target == GL_PERSPECTIVE_CORRECTION_HINT || target == GL_GENERATE_MIPMAP_HINT_SGIS ||
          target == GL_TEXTURE_COMPRESSION_HINT_ARB))
-        r->light_pending = 1;
+        light_trigger(ctx, r);
 }
 /* glRenderMode validates [D:0x69087471; C:zlitcm2/c2_probe67, c2_probe68, c2_same38]. */
 static GLint GLAPIENTRY gl_render_mode(GLenum mode)
@@ -337,9 +413,112 @@ static GLint GLAPIENTRY gl_render_mode(GLenum mode)
     GLint result;
     if (!r) return _mesa_RenderMode(mode);
     result = ((GLint (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_RENDERMODE])(mode);
-    if (outside_begin_end(ctx)) r->light_pending = 1;
+    if (outside_begin_end(ctx)) light_trigger(ctx, r);
     return result;
 }
+/* Round 11 (spec 4, "Packet boundaries"): the other GL calls after which sisgl.dll closes its
+ * vertex packet, both classes [C:zpkt, zpku: the probes c29, p45, p122, p124-p129, p131-p133, r5-r13,
+ * r15, r23, r33]. These matrix entry points close it at every call while the matrix mode is
+ * GL_MODELVIEW or GL_PROJECTION (a texture matrix keeps it open [C:l_p130, l_r14], glPushMatrix
+ * alone too [C:l_r32]); glDepthRange and glPolygonStipple close it at every call. */
+#define SIS315_MATRIX_ENTRIES(X)                                                                       \
+    X(LoadIdentity, (void), ())                                                                        \
+    X(LoadMatrixf, (const GLfloat *m), (m))                                                            \
+    X(LoadMatrixd, (const GLdouble *m), (m))                                                           \
+    X(MultMatrixf, (const GLfloat *m), (m))                                                            \
+    X(MultMatrixd, (const GLdouble *m), (m))                                                           \
+    X(Rotatef, (GLfloat a, GLfloat x, GLfloat y, GLfloat z), (a, x, y, z))                             \
+    X(Rotated, (GLdouble a, GLdouble x, GLdouble y, GLdouble z), (a, x, y, z))                         \
+    X(Scalef, (GLfloat x, GLfloat y, GLfloat z), (x, y, z))                                            \
+    X(Scaled, (GLdouble x, GLdouble y, GLdouble z), (x, y, z))                                         \
+    X(Translatef, (GLfloat x, GLfloat y, GLfloat z), (x, y, z))                                        \
+    X(Translated, (GLdouble x, GLdouble y, GLdouble z), (x, y, z))                                     \
+    X(Frustum, (GLdouble l, GLdouble r0, GLdouble b, GLdouble t, GLdouble n, GLdouble f), (l, r0, b, t, n, f)) \
+    X(Ortho, (GLdouble l, GLdouble r0, GLdouble b, GLdouble t, GLdouble n, GLdouble f), (l, r0, b, t, n, f))   \
+    X(PopMatrix, (void), ())                                                                           \
+    X(LoadTransposeMatrixfARB, (const GLfloat *m), (m))                                                \
+    X(LoadTransposeMatrixdARB, (const GLdouble *m), (m))                                               \
+    X(MultTransposeMatrixfARB, (const GLfloat *m), (m))                                                \
+    X(MultTransposeMatrixdARB, (const GLdouble *m), (m))
+#define SIS315_MATRIX_WRAPPER(name, params, args)                                                     \
+    static void GLAPIENTRY mx_##name params                                                          \
+    {                                                                                                \
+        GLcontext *ctx;                                                                              \
+        struct sis315_render *r = wrapped(&ctx);                                                     \
+        GLenum mode = ctx ? ctx->Transform.MatrixMode : 0;                                           \
+        _mesa_##name args;                                                                           \
+        if (r && (mode == GL_MODELVIEW || mode == GL_PROJECTION)) call_close(ctx, r, 0);             \
+    }
+SIS315_MATRIX_ENTRIES(SIS315_MATRIX_WRAPPER)
+#undef SIS315_MATRIX_WRAPPER
+static void GLAPIENTRY gl_depth_range(GLclampd n, GLclampd f)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    _mesa_DepthRange(n, f);
+    if (r) call_close(ctx, r, 0);
+}
+static void GLAPIENTRY gl_polygon_stipple(const GLubyte *mask)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    _mesa_PolygonStipple(mask);
+    if (r) call_close(ctx, r, 0);
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* round 10 [C:zlitcm2/c2_probe45] */
+}
+/* glPolygonOffset closes the packet when the offset changes [C:zpkt/l_p133, l_r16]; the EXT form
+ * is the same call with the bias scaled as Mesa scales it. */
+static void polygon_offset(GLfloat factor, GLfloat units, int ext)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    int changed = 0;
+    if (r) {
+        GLfloat u = ext ? units * ctx->DrawBuffer->_DepthMaxF : units;
+        changed = ctx->Polygon.OffsetFactor != factor || ctx->Polygon.OffsetUnits != u;
+    }
+    if (ext) _mesa_PolygonOffsetEXT(factor, units);
+    else _mesa_PolygonOffset(factor, units);
+    if (changed) call_close(ctx, r, 0);
+}
+static void GLAPIENTRY gl_polygon_offset(GLfloat factor, GLfloat units) { polygon_offset(factor, units, 0); }
+static void GLAPIENTRY gl_polygon_offset_ext(GLfloat factor, GLfloat bias) { polygon_offset(factor, bias, 1); }
+/* glAccum closes the packet and ends the batch [C:zpkt/l_p80, zpkc/k33; zpka with an accumulation
+ * buffer]. */
+/* glCopyTexSubImage2D closes the packet and ends the batch at every call, also one that fails
+ * (no texture image) before Mesa reaches the driver hook [C:zpkc/k30, zpkt/l_p66]. */
+static void GLAPIENTRY gl_copy_tex_sub_image_2d(GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y,
+                                                GLsizei w, GLsizei h)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    _mesa_CopyTexSubImage2D(target, level, xo, yo, x, y, w, h);
+    if (r) call_close(ctx, r, 1);
+}
+static void GLAPIENTRY gl_accum(GLenum op, GLfloat value)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    _mesa_Accum(op, value);
+    if (r) call_close(ctx, r, 1);
+}
+/* Class 0x800 closes the packet at every point-parameter call [C:zpkt/l_p153, l_p154, l_r28, l_r29]. */
+#define SIS315_POINT_ENTRIES(X)                                                                        \
+    X(PointParameterfEXT, (GLenum p, GLfloat v), (p, v))                                               \
+    X(PointParameterfvEXT, (GLenum p, const GLfloat *v), (p, v))                                       \
+    X(PointParameteriNV, (GLenum p, GLint v), (p, v))                                                  \
+    X(PointParameterivNV, (GLenum p, const GLint *v), (p, v))
+#define SIS315_POINT_WRAPPER(name, params, args)                                                      \
+    static void GLAPIENTRY pt_##name params                                                          \
+    {                                                                                                \
+        GLcontext *ctx;                                                                              \
+        struct sis315_render *r = wrapped(&ctx);                                                     \
+        _mesa_##name args;                                                                           \
+        if (r && r->target.chip_class == SIS315_CLASS_330) call_close(ctx, r, 0);                    \
+    }
+SIS315_POINT_ENTRIES(SIS315_POINT_WRAPPER)
+#undef SIS315_POINT_WRAPPER
+
 /* Round 10 (spec 5.1): the ICD's colour-material colour (r->cm_colour). glBegin and the colour
  * calls are vertex-format entries: they are replaced in vbo's GLvertexformat, which Mesa installs
  * into the dispatch itself (vbo's functions are the same for every context). vbo's glBegin
@@ -373,8 +552,14 @@ static void current_colour(GLcontext *ctx, float *d)
  * validation takes from the current colour first [C:zlitva, the a_* and l_* marks]. */
 static void open_batch(GLcontext *ctx, struct sis315_render *r)
 {
+    if (!r->run_open) {
+        if (r->light_pending) current_colour(ctx, r->cm_colour);
+        r->run_open = 1;
+    }
+    /* Round 11: the batch lasts until a call that ends it (glFlush, glFinish, the pixel paths,
+     * glAccum, a glMaterial change, glPopAttrib of the lighting group, glEnable(GL_COLOR_MATERIAL)),
+     * across packets closed for other reasons [C:zpkc]. */
     if (r->batch_open) return;
-    if (r->light_pending) current_colour(ctx, r->cm_colour);
     memcpy(r->batch_colour, r->cm_colour, sizeof r->batch_colour);
     r->batch_open = 1;
 }
@@ -452,7 +637,73 @@ static void GLAPIENTRY gl_attr4fv(GLuint i, const GLfloat *v)
     if (i == VERT_ATTRIB_COLOR0) cm_record(4, v[0], v[1], v[2], v[3]);
     vbo_attr4fv(i, v);
 }
+/* Round 11: glMaterial* outside glBegin/glEnd closes the packet and ends the batch, glMaterialf and
+ * glMaterialfv when a value changes, glMateriali and glMaterialiv at every call [C:zpkt/l_c14-l_c17,
+ * l_p31, l_p32, l_r0-l_r4; zpkc/k7, k16-k18, k32]. Mesa's glMaterialf/i/iv loop back into the
+ * vertex-format glMaterialfv. */
+static void (GLAPIENTRY *vbo_materialfv)(GLenum, GLenum, const GLfloat *);
+static const GLfloat *current_material(GLcontext *ctx, unsigned attr)
+{
+    struct vbo_exec_context *exec = &vbo_context(ctx)->exec;
+    return exec->vtx.attrsz[VBO_ATTRIB_MAT_FRONT_AMBIENT + attr] ? exec->vtx.attrptr[VBO_ATTRIB_MAT_FRONT_AMBIENT + attr]
+                                                                 : ctx->Light.Material.Attrib[attr];
+}
+static int material_changes(GLcontext *ctx, GLenum face, GLenum pname, const GLfloat *v)
+{
+    unsigned first, count = 4, sides = face == GL_FRONT ? 1u : face == GL_BACK ? 2u : face == GL_FRONT_AND_BACK ? 3u : 0u;
+    int changed = 0;
+    switch (pname) {
+    case GL_AMBIENT: first = MAT_ATTRIB_FRONT_AMBIENT; break;
+    case GL_DIFFUSE: first = MAT_ATTRIB_FRONT_DIFFUSE; break;
+    case GL_SPECULAR: first = MAT_ATTRIB_FRONT_SPECULAR; break;
+    case GL_EMISSION: first = MAT_ATTRIB_FRONT_EMISSION; break;
+    case GL_SHININESS: first = MAT_ATTRIB_FRONT_SHININESS; count = 1; break;
+    case GL_COLOR_INDEXES: first = MAT_ATTRIB_FRONT_INDEXES; count = 3; break;
+    case GL_AMBIENT_AND_DIFFUSE:
+        return material_changes(ctx, face, GL_AMBIENT, v) || material_changes(ctx, face, GL_DIFFUSE, v);
+    default: return 0;
+    }
+    if (!v) return 0;
+    for (unsigned side = 0; side < 2; ++side)
+        if (sides & (1u << side)) {
+            const GLfloat *c = current_material(ctx, first + side);
+            for (unsigned i = 0; i < count; ++i) changed |= c[i] != v[i];
+        }
+    return changed;
+}
+static void GLAPIENTRY gl_materialfv(GLenum face, GLenum pname, const GLfloat *v)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    int outside = r && outside_begin_end(ctx), changed = outside && material_changes(ctx, face, pname, v);
+    vbo_materialfv(face, pname, v);
+    if (changed) {
+        call_close(ctx, r, 1);
+    } else if (outside && ctx->Driver.NeedFlush) {
+        /* The value in force: the packet stays open. vbo took the material into its vertex format;
+         * the current value goes back to the context, so the next primitives carry no per-vertex
+         * material (they would otherwise be lit by Mesa, round 9). */
+        ctx->Driver.FlushVertices(ctx, FLUSH_STORED_VERTICES | FLUSH_UPDATE_CURRENT);
+    }
+}
+static void GLAPIENTRY gl_materiali(GLenum face, GLenum pname, GLint v)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r) return;
+    ((void (GLAPIENTRY *)(GLenum, GLenum, GLint))r->saved[SAVED_GL_MATERIALI])(face, pname, v);
+    call_close(ctx, r, 1);
+}
+static void GLAPIENTRY gl_materialiv(GLenum face, GLenum pname, const GLint *v)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r) return;
+    ((void (GLAPIENTRY *)(GLenum, GLenum, const GLint *))r->saved[SAVED_GL_MATERIALIV])(face, pname, v);
+    call_close(ctx, r, 1);
+}
 #define SIS315_VTXFMT_HOOKS(X)                                                                        \
+    X(Materialfv, vbo_materialfv, gl_materialfv)                                                     \
     X(Color3f, vbo_color3f, gl_color3f) X(Color3fv, vbo_color3fv, gl_color3fv)                       \
     X(Color4f, vbo_color4f, gl_color4f) X(Color4fv, vbo_color4fv, gl_color4fv)                       \
     X(VertexAttrib1fNV, vbo_attr1f, gl_attr1f) X(VertexAttrib1fvNV, vbo_attr1fv, gl_attr1fv)         \
@@ -469,7 +720,7 @@ static void GLAPIENTRY gl_clear_stencil(GLint value)
     }
     if (r) ((void (GLAPIENTRY *)(GLint))r->saved[SAVED_GL_CLEARSTENCIL])(value);
     else _mesa_ClearStencil(value);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_func(GLenum func, GLint ref, GLuint mask)
 {
@@ -478,7 +729,7 @@ static void GLAPIENTRY gl_stencil_func(GLenum func, GLint ref, GLuint mask)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLint, GLuint))r->saved[SAVED_GL_STENCILFUNC])(func, ref, mask);
     else _mesa_StencilFunc(func, ref, mask);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_op(GLenum fail, GLenum zfail, GLenum zpass)
 {
@@ -487,7 +738,7 @@ static void GLAPIENTRY gl_stencil_op(GLenum fail, GLenum zfail, GLenum zpass)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLenum))r->saved[SAVED_GL_STENCILOP])(fail, zfail, zpass);
     else _mesa_StencilOp(fail, zfail, zpass);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_mask(GLuint mask)
 {
@@ -496,16 +747,28 @@ static void GLAPIENTRY gl_stencil_mask(GLuint mask)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLuint))r->saved[SAVED_GL_STENCILMASK])(mask);
     else _mesa_StencilMask(mask);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
+/* Round 11: glPopAttrib of a group holding GL_POLYGON_BIT, GL_LIGHTING_BIT, GL_VIEWPORT_BIT,
+ * GL_ENABLE_BIT or GL_SCISSOR_BIT closes the packet; with GL_LIGHTING_BIT it also ends the batch
+ * [C:zpkt/l_c28, l_p86, l_p92, l_p94, l_p100, l_r24-l_r27, l_r35; zpkc/k19, k34-k38]. Every pop
+ * validates, so on class 0x800 every pop closes it (light_trigger). */
 static void GLAPIENTRY gl_pop_attrib(void)
 {
     GLcontext *ctx;
     struct sis315_render *r = wrapped(&ctx);
-    if (r && outside_begin_end(ctx)) r->zs_derive = 1;
+    GLbitfield kinds = 0;
+    if (r && outside_begin_end(ctx)) {
+        r->zs_derive = 1;
+        if (ctx->AttribStackDepth)
+            for (const struct gl_attrib_node *n = ctx->AttribStack[ctx->AttribStackDepth - 1]; n; n = n->next)
+                kinds |= n->kind;
+    }
     if (r) ((void (GLAPIENTRY *)(void))r->saved[SAVED_GL_POPATTRIB])();
     else _mesa_PopAttrib();
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm/cm_probe28] */
+    if (kinds & (GL_POLYGON_BIT | GL_LIGHTING_BIT | GL_VIEWPORT_BIT | GL_ENABLE_BIT | GL_SCISSOR_BIT))
+        call_close(ctx, r, !!(kinds & GL_LIGHTING_BIT));
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm/cm_probe28] */
 }
 
 /* Round 6: sisgl.dll exports no separate-stencil entry point (DrvGetProcAddress returns NULL for
@@ -521,7 +784,7 @@ static void GLAPIENTRY gl_stencil_func_separate(GLenum face, GLenum func, GLint 
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLint, GLuint))r->saved[SAVED_GL_STENCILFUNCSEP])(face, func, ref, mask);
     else _mesa_StencilFuncSeparate(face, func, ref, mask);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_op_separate(GLenum face, GLenum fail, GLenum zfail, GLenum zpass)
 {
@@ -530,7 +793,7 @@ static void GLAPIENTRY gl_stencil_op_separate(GLenum face, GLenum fail, GLenum z
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLenum, GLenum))r->saved[SAVED_GL_STENCILOPSEP])(face, fail, zfail, zpass);
     else _mesa_StencilOpSeparate(face, fail, zfail, zpass);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
 {
@@ -539,7 +802,7 @@ static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLuint))r->saved[SAVED_GL_STENCILMASKSEP])(face, mask);
     else _mesa_StencilMaskSeparate(face, mask);
-    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
+    if (r && outside_begin_end(ctx)) light_trigger(ctx, r); /* [C:zlitcm2] */
 }
 
 /* Round 6, the pixel operations (vendor harness scenes zpx, zpx_copy, zpx_bitmap). sisgl.dll draws
@@ -549,12 +812,20 @@ static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
  * mask changes, since glRasterPos validates too]; glBitmap (below, round 7: on the chip) validates
  * and leaves the stencil derive pending [C:zpx_bitmap/w_after]. Mesa calls these hooks only in
  * GL_RENDER with a valid raster position. */
+/* Round 11: the CPU pixel paths (glDrawPixels, glCopyPixels, glReadPixels, glCopyTexSubImage2D)
+ * close the packet and end the batch [C:zpkc/k15, k28-k30; zpkt/l_p66, l_p118, l_p158, l_p159]. */
+static void pixel_path(struct sis315_render *r)
+{
+    (void)close_packet(r);
+    r->batch_open = 0;
+}
 static void draw_pixels(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type,
                         const struct gl_pixelstore_attrib *unpack, const GLvoid *pixels)
 {
     struct sis315_render *r = lookup(ctx);
     if (!r) return;
     zs_validate(ctx, r);
+    pixel_path(r);
     ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const struct gl_pixelstore_attrib *,
                const GLvoid *))r->saved[SAVED_DRAWPIXELS])(ctx, x, y, w, h, format, type, unpack, pixels);
 }
@@ -563,6 +834,7 @@ static void copy_pixels(GLcontext *ctx, GLint sx, GLint sy, GLsizei w, GLsizei h
     struct sis315_render *r = lookup(ctx);
     if (!r) return;
     zs_validate(ctx, r);
+    pixel_path(r);
     ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLint, GLint, GLenum))r->saved[SAVED_COPYPIXELS])(
         ctx, sx, sy, w, h, dx, dy, type);
 }
@@ -647,6 +919,7 @@ static void read_pixels(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h, 
     struct sis315_render *r = lookup(ctx);
     if (!r) return;
     zs_validate(ctx, r);
+    pixel_path(r);
     ((void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const struct gl_pixelstore_attrib *,
                GLvoid *))r->saved[SAVED_READPIXELS])(ctx, x, y, w, h, format, type, pack, pixels);
 }
@@ -664,7 +937,7 @@ static void GLAPIENTRY gl_bitmap(GLsizei w, GLsizei h, GLfloat xorig, GLfloat yo
     ((void (GLAPIENTRY *)(GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat, const GLubyte *))r->saved[SAVED_GL_BITMAP])(
         w, h, xorig, yorig, xmove, ymove, bits);
     r->bm_orig = 0;
-    if (outside_begin_end(ctx)) r->light_pending = 1; /* every glBitmap validates [C:zlitcm2/c2_probe121] */
+    if (outside_begin_end(ctx)) light_trigger(ctx, r); /* every glBitmap validates [C:zlitcm2/c2_probe121] */
 }
 
 /* ---- texture heap ------------------------------------------------------------------------ */
@@ -1225,6 +1498,7 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
 
 struct batch {
     struct sis315_render *r;
+    const struct sis315_target *t;
     const struct sis315_state *st;
     enum sis315_prim prim;
     struct sis315_vertex *v;
@@ -1233,31 +1507,79 @@ struct batch {
 static int emit_batch(struct sis315_stream *s, void *arg)
 {
     struct batch *b = arg;
-    return sis315_emit_draw(s, &b->r->target, b->st, b->prim, b->v, b->n);
+    return sis315_emit_draw(s, b->t, b->st, b->prim, b->v, b->n);
 }
 
 #define BATCH 384u /* vertices: a multiple of 6 that fits one packet of eight-word vertices; lit
                     * layouts (up to eleven words) are cut earlier (batch_limit) */
+#define PREFIX_WORDS 2048u /* the records before a vertex packet: at most about 900 words */
+/* Round 11 (spec 4, "Packet boundaries"): the open packet. sisgl.dll keeps one vertex block open
+ * across draws and GL calls and closes it only where Section 4 lists; CiukiOS keeps the staged
+ * vertices of one context here across Mesa pipeline runs, with the state, target and records they
+ * were staged under. A run whose records equal those (sis315_emit_draw_state) joins the packet;
+ * any other run, record or listed GL call closes it first. Mesa contexts of one thread, as the
+ * pipeline stage itself. */
 struct stage_data {
-    struct sis315_vertex v[BATCH];
-    unsigned n;
+    struct sis315_render *r;          /* owner of the open packet, 0 when none is open */
+    struct sis315_state st;
+    struct sis315_target t;
     enum sis315_prim prim;
+    unsigned limit;                   /* vertices per packet for the state's layout */
+    unsigned n;
+    unsigned prefix_n;                /* the records of st, units marked fresh as not fresh */
+    uint32_t prefix[PREFIX_WORDS];
+    struct sis315_vertex v[BATCH];
 };
 static struct stage_data stage_data;
+static uint32_t prefix_words[PREFIX_WORDS];
 
-static int drain(struct sis315_render *r, struct sis315_state *st)
+/* The staged vertices as one draw; the packet stays open (a full packet or a primitive change). */
+static int drain(void)
 {
-    struct batch b = {r, st, stage_data.prim, stage_data.v, stage_data.n};
+    struct sis315_render *o = stage_data.r;
+    struct batch b = {o, &stage_data.t, &stage_data.st, stage_data.prim, stage_data.v, stage_data.n};
     int e;
-    if (!stage_data.n) return 0;
-    e = append(r, emit_batch, &b);
+    if (!o || !stage_data.n) return 0;
+    stage_data.n = 0;   /* a submission inside append() finds nothing staged */
+    e = append(o, emit_batch, &b);
     if (!e) {
-        r->hw_batches++;
-        r->hw_vertices += stage_data.n;
-        for (unsigned u = 0; u < SIS315_UNITS; ++u) st->tex[u].fresh = 0; /* invalidated once */
+        o->hw_batches++;
+        o->hw_vertices += b.n;
+        for (unsigned u = 0; u < SIS315_UNITS; ++u) stage_data.st.tex[u].fresh = 0; /* invalidated once */
+    } else if (!o->error) {
+        o->error = e;
     }
-    stage_data.n = 0;
     return e;
+}
+static int close_packet(struct sis315_render *r)
+{
+    int e;
+    if (!r || stage_data.r != r) return 0;
+    e = drain();
+    stage_data.r = 0;
+    return e;
+}
+
+/* The records of a state for the comparison: fresh units as already invalidated (the open packet
+ * carries the invalidation). 0 words when they do not fit (never joins). */
+static unsigned state_prefix(const struct sis315_target *t, const struct sis315_state *st, uint32_t *out)
+{
+    static struct sis315_state copy;
+    struct sis315_stream s = {out, 0, PREFIX_WORDS};
+    copy = *st;
+    for (unsigned u = 0; u < SIS315_UNITS; ++u) copy.tex[u].fresh = 0;
+    return sis315_emit_draw_state(&s, t, &copy, SIS315_TRIANGLES) ? 0u : s.count;
+}
+/* 1 when a run of state st can join the open packet of r. */
+static int joins(const struct sis315_render *r, const struct sis315_state *st)
+{
+    unsigned n;
+    if (stage_data.r != r || !stage_data.prefix_n) return 0;
+    for (unsigned u = 0; u < SIS315_UNITS; ++u)
+        if (st->tex[u].fresh) return 0;          /* new texels: a new packet invalidates them */
+    if (memcmp(&stage_data.t, &r->target, sizeof r->target)) return 0;
+    n = state_prefix(&r->target, st, prefix_words);
+    return n == stage_data.prefix_n && !memcmp(prefix_words, stage_data.prefix, n * sizeof *prefix_words);
 }
 
 static const GLfloat *vec(const GLvector4f *v, GLuint i)
@@ -1274,6 +1596,19 @@ struct walk {
     unsigned limit;               /* vertices per batch for the state's layout */
     const GLvector4f *normal, *colour; /* round 9: the object normals and incoming colours (lit) */
 };
+
+/* Opens a packet for the state in stage_data.st under the context's target. */
+static int open_packet(const struct walk *w)
+{
+    int e = 0;
+    if (stage_data.r && stage_data.r != w->r) e = close_packet(stage_data.r); /* another context's */
+    stage_data.r = w->r;
+    stage_data.t = w->r->target;
+    stage_data.limit = w->limit;
+    stage_data.n = 0;
+    stage_data.prefix_n = state_prefix(&stage_data.t, &stage_data.st, stage_data.prefix);
+    return e;
+}
 
 /* Round 9, lead decision 1: colours are clamped to [0, 1] as GL requires before the ICD's packer
  * (spec 7.4; the ICD's own pipeline hands it clamped colours). */
@@ -1315,8 +1650,12 @@ static void vertex(const struct walk *w, GLuint e, GLuint provoking, struct sis3
 
 static int add(const struct walk *w, enum sis315_prim prim, const GLuint *e, unsigned count, GLuint provoking)
 {
-    if (stage_data.n && (stage_data.prim != prim || stage_data.n + count > w->limit)) {
-        int err = drain(w->r, w->st);
+    if (stage_data.r != w->r) {
+        int err = open_packet(w);
+        if (err) return err;
+    }
+    if (stage_data.n && (stage_data.prim != prim || stage_data.n + count > stage_data.limit)) {
+        int err = drain();
         if (err) return err;
     }
     stage_data.prim = prim;
@@ -1377,11 +1716,13 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
         for (GLuint i = 0; i < n && !e; ++i) {
             GLuint x = EL(i);
             if (w->st->light.enabled && per_vertex_material(w->ctx)) {
-                e = drain(w->r, w->st);
+                /* Each point its own packet under its own material words [C:zlitv/v_lit]. */
+                e = close_packet(w->r);
                 if (e) break;
                 vertex_material(w, x);
-                e = add(w, SIS315_POINTS, &x, 1, x);
-                if (!e) e = drain(w->r, w->st);
+                e = open_packet(w);
+                if (!e) e = add(w, SIS315_POINTS, &x, 1, x);
+                if (!e) e = close_packet(w->r);
                 continue;
             }
             e = add(w, SIS315_POINTS, &x, 1, x);
@@ -1463,7 +1804,7 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     struct vertex_buffer *vb = &tnl->vb;
     const struct gl_texture_object *obj[SIS315_UNITS];
     /* Static: the state with its eight light slots is larger than a stack frame should carry; the
-     * stage is not re-entered (Mesa contexts on one thread, as the stage_data below). */
+     * stage is not re-entered (Mesa contexts on one thread, as the stage_data above). */
     static struct sis315_state st;
     struct walk w;
     int e = 0, placed = 1, lit;
@@ -1471,7 +1812,7 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     (void)stage;
     if (!r) return GL_TRUE;
     open_batch(ctx, r);   /* a draw without glBegin: the colour at the draw */
-    r->batch_open = 0;
+    r->run_open = 0;
     zs_validate(ctx, r);
     lit = chip_lighting_ok(ctx, vb);
     placed = hardware_state(ctx, r, &st, obj, lit) && inputs_ok(vb, st.textures);
@@ -1491,17 +1832,25 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
         else r->lit_sw++;
     }
     vw = sis315_vertex_words(&st);
-    w = (struct walk){ctx, vb, r, &st, ctx->Light.ShadeModel == GL_FLAT, (int)st.textures,
+    w = (struct walk){ctx, vb, r, &stage_data.st, ctx->Light.ShadeModel == GL_FLAT, (int)st.textures,
                       ctx->Polygon.CullFlag && ctx->Polygon.CullFaceMode == GL_FRONT_AND_BACK,
                       vw > 8u ? SIS315_MAX_PACKET_WORDS / vw / 6u * 6u : BATCH,
                       &tnl->tmp_inputs[_TNL_ATTRIB_NORMAL], &tnl->tmp_inputs[_TNL_ATTRIB_COLOR0]};
-    stage_data.n = 0;
+    /* Round 11 (spec 4): a run whose records equal the open packet's joins it, as sisgl.dll merges
+     * separate draws (glMultiDrawArrays, arrays then immediate primitives, display lists, a glColor
+     * between primitives); otherwise the open packet is closed and this run opens the next. */
+    if (joins(r, &st)) {
+        r->joined++;
+    } else {
+        if (stage_data.r) e = close_packet(stage_data.r);
+        stage_data.st = st;
+        if (!e) e = open_packet(&w);
+    }
     /* Round 10: one colour-material colour for the whole batch (r->batch_colour, in
      * lighting_state): the ICD neither splits a batch nor changes its material words at a later
      * glBegin [C:zlitva]. */
     for (GLuint i = 0; i < vb->PrimitiveCount && !e; ++i) e = primitive(&w, &vb->Primitive[i]);
     if (!e) cm_after(ctx, r, &tnl->tmp_inputs[_TNL_ATTRIB_COLOR0], vb->Count);
-    if (!e) e = drain(r, &st);
     if (!e) {
         /* The context's lighting words after this draw (spec 5.1). */
         if (st.light.enabled == (unsigned)!!ctx->Light.Enabled) {
@@ -1535,6 +1884,7 @@ static void finish(GLcontext *ctx)
     if (r) {
         void (*saved)(GLcontext *) = (void (*)(GLcontext *))r->saved[SAVED_FINISH];
         (void)sis315_render_flush(r);
+        r->batch_open = 0;    /* round 11: glFinish ends the batch [C:zpkc/k23] */
         if (saved) saved(ctx);
     }
 }
@@ -1545,6 +1895,7 @@ static void flush(GLcontext *ctx)
     if (r) {
         void (*saved)(GLcontext *) = (void (*)(GLcontext *))r->saved[SAVED_FLUSH];
         (void)sis315_render_flush(r);
+        r->batch_open = 0;    /* round 11: glFlush (and the swap) ends the batch [C:zpkc/k6] */
         if (saved) saved(ctx);
     }
 }
@@ -1675,7 +2026,7 @@ static int hardware_bitmap(GLcontext *ctx, struct sis315_render *r, GLsizei widt
     pitch = sis315_bitmap_pitch(tw);
     bytes = (pitch * th + 15u) & ~15u;
     open_batch(ctx, r);   /* round 10: a draw without glBegin */
-    r->batch_open = 0;
+    r->run_open = 0;
     for (int attempt = 0; attempt < 2; ++attempt) {
         int placed = hardware_state(ctx, r, &st, obj, 0);
         for (unsigned u = 0; u < st.textures && placed; ++u) placed = !texture_place(r, obj[u], &st.tex[u]);
@@ -1771,7 +2122,10 @@ static void copy_tex_sub_image_2d(GLcontext *ctx, GLenum target, GLint level, GL
     struct sis315_render *r = lookup(ctx);
     void (*saved)(GLcontext *, GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei) =
         r ? (void (*)(GLcontext *, GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei))r->saved[SAVED_COPYTEX] : 0;
-    if (r) invalidate(r, 0);
+    if (r) {
+        invalidate(r, 0);
+        pixel_path(r);
+    }
     if (saved) saved(ctx, target, level, xo, yo, x, y, width, height);
 }
 
@@ -1864,6 +2218,7 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         }
         r->cm_colour[0] = r->cm_colour[1] = r->cm_colour[2] = r->cm_colour[3] = 1.0f; /* GL's initial colour */
         r->batch_open = 0;
+        r->run_open = 0;
         r->vmat_valid = 0;
         SET_Enable(exec, gl_enable);
         SET_Disable(exec, gl_disable);
@@ -1876,6 +2231,23 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         SET_StencilOpSeparate(exec, gl_stencil_op_separate);
         SET_StencilMaskSeparate(exec, gl_stencil_mask_separate);
         SET_Bitmap(exec, gl_bitmap);
+        /* Round 11: the calls that close the open packet (spec 4). */
+        r->saved[SAVED_GL_MATERIALI] = (void *)GET_Materiali(exec);
+        r->saved[SAVED_GL_MATERIALIV] = (void *)GET_Materialiv(exec);
+        SET_Materiali(exec, gl_materiali);
+        SET_Materialiv(exec, gl_materialiv);
+        SET_DepthRange(exec, gl_depth_range);
+        SET_PolygonStipple(exec, gl_polygon_stipple);
+        SET_PolygonOffset(exec, gl_polygon_offset);
+        SET_PolygonOffsetEXT(exec, gl_polygon_offset_ext);
+        SET_Accum(exec, gl_accum);
+        SET_CopyTexSubImage2D(exec, gl_copy_tex_sub_image_2d);
+#define SIS315_CLOSE_SET(name, params, args) SET_##name(exec, mx_##name);
+        SIS315_MATRIX_ENTRIES(SIS315_CLOSE_SET)
+#undef SIS315_CLOSE_SET
+#define SIS315_CLOSE_SET(name, params, args) SET_##name(exec, pt_##name);
+        SIS315_POINT_ENTRIES(SIS315_CLOSE_SET)
+#undef SIS315_CLOSE_SET
 #define SIS315_RASTER_SET(name, params, args) SET_##name(exec, rp_##name);
         SIS315_RASTER_ENTRIES(SIS315_RASTER_SET)
 #undef SIS315_RASTER_SET
@@ -1962,7 +2334,17 @@ void sis315_render_uninstall(GLcontext *ctx)
             }
 #define SIS315_RASTER_RESET(name, params, args) SET_##name(ctx->Exec, _mesa_##name);
             SIS315_RASTER_ENTRIES(SIS315_RASTER_RESET)
+            SIS315_MATRIX_ENTRIES(SIS315_RASTER_RESET)
+            SIS315_POINT_ENTRIES(SIS315_RASTER_RESET)
 #undef SIS315_RASTER_RESET
+            SET_DepthRange(ctx->Exec, _mesa_DepthRange);
+            SET_PolygonStipple(ctx->Exec, _mesa_PolygonStipple);
+            SET_PolygonOffset(ctx->Exec, _mesa_PolygonOffset);
+            SET_PolygonOffsetEXT(ctx->Exec, _mesa_PolygonOffsetEXT);
+            SET_Accum(ctx->Exec, _mesa_Accum);
+            SET_CopyTexSubImage2D(ctx->Exec, _mesa_CopyTexSubImage2D);
+            SET_Materiali(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLint))r->saved[SAVED_GL_MATERIALI]);
+            SET_Materialiv(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, const GLint *))r->saved[SAVED_GL_MATERIALIV]);
             ctx->Driver.ReadPixels = (void (*)(GLcontext *, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum,
                                                const struct gl_pixelstore_attrib *, GLvoid *))
                                          r->saved[SAVED_READPIXELS];
