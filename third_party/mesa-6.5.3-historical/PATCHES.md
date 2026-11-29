@@ -379,3 +379,27 @@ Mesa 6.5.3; nothing below edits an upstream driver. CiukiOS additions:
     into the sign bit. Same bit test; the clipping fallback of item 37 reaches
     it and nonrecovering UBSan stopped on the original form
     (`build.py` `patch_sis315_core`).
+
+## Round 19 (fx-sis315 round 3): the remaining ICD features and ciukigl-sis315.dll
+
+Lead decisions of 2026-11-28 (directive fx-sis315, Round 3). Still no edit of an upstream driver or core file in
+the tree; the PE module applies the same build-copy patches as the host tests (item 38). CiukiOS additions:
+
+39. `sdk/mesa-historical/sis315_emit.c/.h` extended: fog (linear, EXP, EXP2), stencil and the 3D clear of the
+    24/8 surface (pre-transformed quad), culling on the chip, two texture units with every GL 1.3 environment
+    (MODULATE, REPLACE, DECAL, BLEND, ADD), mipmap chains, the ICD's upload formats (A8R8G8B8, X8R8G8B8,
+    A4R4G4B4, X1R5G5B5), narrow rows, mirror/border wrapping, Z16/Z32/Z24S8 depth, the per-unit invalidate word
+    after an upload; every sequence as `docs/design/sis315-3d-commands.md` Sections 4-7 specify.
+40. `sdk/mesa-historical/sis315_render.c/.h` extended: the stage maps those GL states (Mesa's fog, stencil,
+    cull, texture unit 0/1, environment, filter, LOD and wrap state) to the encoder, chooses the upload format
+    from the image's internal format as the ICD does (the TexImage2D hook records `GL_RGB` images given as
+    5-6-5), places every mipmap level in the texture heap, clears inside the scissor box in hardware (2D fill;
+    the 3D clear for depth/stencil of the 24/8 surface), and no longer falls back for primitives crossing the
+    clip volume (the engine clips, as the ICD relies on). Fallbacks to the unchanged core remain for the
+    states the ICD encodes but CiukiOS does not drive (Round 19 of `docs/design/gpu-historical-ports.md`).
+41. `sdk/mesa-historical/sis315_spans.c/.h`: Mesa renderbuffers over the planes of the copied device's RAM
+    aperture (A8R8G8B8 / R5G6B5 colour, 16-bit, Z32 and Z24S8 depth, stencil), for swrast and glReadPixels.
+42. `sdk/mesa-historical/sis315_dri.c`, `sis315_module.c`, `sis315_wire.h`, `sis315_module.py`: the DRI bootstrap
+    (context, visual and framebuffer creation over `sdk/mesa/device.c`, the transport of streams as DRM CONTROL
+    records of family 17, texel uploads from the device's RAM image, span read/write-back), the `cm_*` boundary
+    of `ciukigl-sis315.dll` and its PE build (Gallium PE profile, as `ciukigl-i740.dll`).

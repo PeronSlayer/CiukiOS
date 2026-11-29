@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: MIT
- * fx-sis315 round 2 host test: the SiS 315/330 encoder (sdk/mesa-historical/sis315_emit.c), the
+ * fx-sis315 rounds 2-3 host test: the SiS 315/330 encoder (sdk/mesa-historical/sis315_emit.c), the
  * kernel verifier/executor/owner (src/kernel/drivers/video/sis/sis315_3d_*.c) and the host chip
  * model (sis315_model.c), for both chip classes. Optional diagnostic (not a gate): with
  * SIS315_CAPTURE_DIR pointing at the ignored interoperability captures, the vendor ICD's own
  * triangle stream and the CiukiOS stream for the same scene are rendered by the model and
- * compared. Output is bounded: one line per check group. */
+ * compared. Round 3: the first-use functional test, the features the vendor ICD drives (fog,
+ * stencil, culling, mipmaps, two units, environments, formats, 32-bit depth, clipping) and the
+ * diagnostic over every regenerated vendor capture. Output is bounded: one line per check group,
+ * at most 80 diagnostic lines. */
 #include "sis315_emit.h"
 #include "sis315_model.h"
 #include "../../src/kernel/drivers/video/sis/sis315_3d_owner.h"
+#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -19,22 +23,49 @@
 
 static uint32_t words[SIS315_3D_MAX_WORDS];
 
-static void layout(unsigned cls, unsigned w, unsigned h, unsigned bpp, struct sis315_3d_layout *l)
+static void layout_z(unsigned cls, unsigned w, unsigned h, unsigned bpp, unsigned zbpp, struct sis315_3d_layout *l)
 {
     unsigned pitch = ((w * bpp / 8u) + 63u) & ~63u;
-    CHECK(!sis315_3d_plan(cls, w, h, bpp, pitch, 0, 1u << 20, VRAM - (1u << 20), VRAM, l));
+    CHECK(!sis315_3d_plan(cls, w, h, bpp, zbpp, pitch, 0, 1u << 20, VRAM - (1u << 20), VRAM, l));
+}
+static void layout(unsigned cls, unsigned w, unsigned h, unsigned bpp, struct sis315_3d_layout *l)
+{
+    layout_z(cls, w, h, bpp, 16, l);
 }
 
+static void target_mode(const struct sis315_3d_layout *l, enum sis315_depth mode, struct sis315_target *t)
+{
+    *t = (struct sis315_target){.chip_class = l->chip_class, .width = l->width, .height = l->height,
+                                .colour_bpp = l->bpp, .colour_offset = l->back, .colour_pitch = l->pitch,
+                                .depth_bpp = l->depth_bpp, .depth_mode = mode, .depth_offset = l->depth,
+                                .depth_pitch = l->depth_pitch, .vram_bytes = l->vram_bytes};
+}
 static void target_of(const struct sis315_3d_layout *l, struct sis315_target *t)
 {
-    *t = (struct sis315_target){l->chip_class, l->width, l->height, l->bpp, l->back, l->pitch, 16,
-                                l->depth, l->depth_pitch, l->vram_bytes};
+    target_mode(l, l->depth_bpp == 16 ? SIS315_Z16 : SIS315_Z32, t);
+}
+
+/* A single-level texture of one unit (nearest, repeat). */
+static struct sis315_texture tex_simple(unsigned offset, unsigned w, unsigned h, enum sis315_texfmt f,
+                                        enum sis315_cop c, enum sis315_aop a)
+{
+    struct sis315_texture t;
+    memset(&t, 0, sizeof t);
+    t.offset[0] = offset;
+    t.levels = 1;
+    t.width = w;
+    t.height = h;
+    t.format = f;
+    t.colour = c;
+    t.alpha = a;
+    return t;
 }
 
 static void base_state(const struct sis315_target *t, struct sis315_state *st)
 {
     memset(st, 0, sizeof *st);
-    for (unsigned i = 0; i < 4; ++i) st->matrix[i * 5] = 1;
+    for (unsigned i = 0; i < 4; ++i) st->matrix[i * 5] = st->modelview[i * 5] = 1;
+    for (unsigned i = 0; i < 3; ++i) st->normal[i * 4] = 1;
     st->vp_w = t->width;
     st->vp_h = t->height;
     st->depth_far = 1;
@@ -104,8 +135,8 @@ static unsigned scene_triangle(const struct sis315_target *t, uint32_t *buf, uns
 {
     struct sis315_stream s = {buf, 0, cap};
     struct sis315_state st;
-    struct sis315_vertex v[3] = {{-.5f, -.5f, 0, 0xffff0000u, 0, 0}, {.5f, -.5f, 0, 0xff00ff00u, 0, 0},
-                                 {0, .5f, 0, 0xff0000ffu, 0, 0}};
+    struct sis315_vertex v[3] = {{-.5f, -.5f, 0, 0xffff0000u, {0, 0}, {0, 0}}, {.5f, -.5f, 0, 0xff00ff00u, {0, 0}, {0, 0}},
+                                 {0, .5f, 0, 0xff0000ffu, {0, 0}, {0, 0}}};
     base_state(t, &st);
     CHECK(!sis315_emit_init(&s, t));
     CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff404040u));
@@ -134,33 +165,33 @@ static unsigned scene_features(const struct sis315_target *t, unsigned tex_offse
     /* 1. depth: a far green quad, then a nearer red triangle drawn first must still win. */
     st.depth_test = 1; st.depth_write = 1; st.depth_func = 1; /* GL_LESS */
     {
-        struct sis315_vertex red[3] = {{-.9f, -.9f, -.5f, 0xffff0000u, 0, 0}, {.1f, -.9f, -.5f, 0xffff0000u, 0, 0},
-                                       {-.9f, .1f, -.5f, 0xffff0000u, 0, 0}};
-        struct sis315_vertex green[6] = {{-.9f, -.9f, .5f, 0xff00ff00u, 0, 0}, {.1f, -.9f, .5f, 0xff00ff00u, 0, 0},
-                                         {.1f, .1f, .5f, 0xff00ff00u, 0, 0}, {-.9f, -.9f, .5f, 0xff00ff00u, 0, 0},
-                                         {.1f, .1f, .5f, 0xff00ff00u, 0, 0}, {-.9f, .1f, .5f, 0xff00ff00u, 0, 0}};
+        struct sis315_vertex red[3] = {{-.9f, -.9f, -.5f, 0xffff0000u, {0, 0}, {0, 0}}, {.1f, -.9f, -.5f, 0xffff0000u, {0, 0}, {0, 0}},
+                                       {-.9f, .1f, -.5f, 0xffff0000u, {0, 0}, {0, 0}}};
+        struct sis315_vertex green[6] = {{-.9f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}, {.1f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}},
+                                         {.1f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}, {-.9f, -.9f, .5f, 0xff00ff00u, {0, 0}, {0, 0}},
+                                         {.1f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}, {-.9f, .1f, .5f, 0xff00ff00u, {0, 0}, {0, 0}}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, red, 3));
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, green, 6));
     }
     st.depth_test = 0;
     /* 2. textured quad (modulate, white vertices) in the upper right, nearest, repeat. */
-    st.textured = 1;
-    st.tex = (struct sis315_texture){tex_offset, 16, 16, SIS315_TEX_ARGB8888, 0, 0, 0, SIS315_ENV_MODULATE, SIS315_ALPHA_MODULATE};
+    st.textures = 1;
+    st.tex[0] = tex_simple(tex_offset, 16, 16, SIS315_TEX_ARGB8888, SIS315_C_MODULATE, SIS315_A_MODULATE);
     {
-        struct sis315_vertex q[6] = {{.2f, .2f, 0, 0xffffffffu, 0, 0}, {.9f, .2f, 0, 0xffffffffu, 1, 0},
-                                     {.9f, .9f, 0, 0xffffffffu, 1, 1}, {.2f, .2f, 0, 0xffffffffu, 0, 0},
-                                     {.9f, .9f, 0, 0xffffffffu, 1, 1}, {.2f, .9f, 0, 0xffffffffu, 0, 1}};
+        struct sis315_vertex q[6] = {{.2f, .2f, 0, 0xffffffffu, {0, 0}, {0, 0}}, {.9f, .2f, 0, 0xffffffffu, {1, 0}, {0, 0}},
+                                     {.9f, .9f, 0, 0xffffffffu, {1, 0}, {1, 0}}, {.2f, .2f, 0, 0xffffffffu, {0, 0}, {0, 0}},
+                                     {.9f, .9f, 0, 0xffffffffu, {1, 0}, {1, 0}}, {.2f, .9f, 0, 0xffffffffu, {0, 0}, {1, 0}}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, q, 6));
     }
-    st.textured = 0;
+    st.textures = 0;
     /* 3. blended half-transparent blue over the lower right, alpha test discarding alpha < 0.25 */
     st.blend = 1; st.blend_src = 4; st.blend_dst = 5;
     st.alpha_test = 1; st.alpha_func = 6; st.alpha_ref = 64; /* GL_GEQUAL */
     {
-        struct sis315_vertex b[6] = {{.2f, -.9f, 0, 0x800000ffu, 0, 0}, {.9f, -.9f, 0, 0x800000ffu, 0, 0},
-                                     {.9f, -.2f, 0, 0x800000ffu, 0, 0},
-                                     {.2f, -.8f, 0, 0x100000ffu, 0, 0}, {.8f, -.2f, 0, 0x100000ffu, 0, 0},
-                                     {.2f, -.2f, 0, 0x100000ffu, 0, 0}};
+        struct sis315_vertex b[6] = {{.2f, -.9f, 0, 0x800000ffu, {0, 0}, {0, 0}}, {.9f, -.9f, 0, 0x800000ffu, {0, 0}, {0, 0}},
+                                     {.9f, -.2f, 0, 0x800000ffu, {0, 0}, {0, 0}},
+                                     {.2f, -.8f, 0, 0x100000ffu, {0, 0}, {0, 0}}, {.8f, -.2f, 0, 0x100000ffu, {0, 0}, {0, 0}},
+                                     {.2f, -.2f, 0, 0x100000ffu, {0, 0}, {0, 0}}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, b, 6));
     }
     st.blend = 0; st.alpha_test = 0;
@@ -168,9 +199,9 @@ static unsigned scene_features(const struct sis315_target *t, unsigned tex_offse
     st.scissor = 1; st.sc_x = 0; st.sc_y = (int)t->height / 2; st.sc_w = t->width / 4; st.sc_h = t->height / 2;
     st.colour_mask = 0xff00ffffu;
     {
-        struct sis315_vertex l[4] = {{-1, .52f, 0, 0xffffff00u, 0, 0}, {1, .52f, 0, 0xffffff00u, 0, 0},
-                                     {-.8f, .3f, 0, 0xffffff00u, 0, 0}, {-.8f, .9f, 0, 0xffffff00u, 0, 0}};
-        struct sis315_vertex p[2] = {{-.6f, .8f, 0, 0xffffffffu, 0, 0}, {.6f, .8f, 0, 0xffffffffu, 0, 0}};
+        struct sis315_vertex l[4] = {{-1, .52f, 0, 0xffffff00u, {0, 0}, {0, 0}}, {1, .52f, 0, 0xffffff00u, {0, 0}, {0, 0}},
+                                     {-.8f, .3f, 0, 0xffffff00u, {0, 0}, {0, 0}}, {-.8f, .9f, 0, 0xffffff00u, {0, 0}, {0, 0}}};
+        struct sis315_vertex p[2] = {{-.6f, .8f, 0, 0xffffffffu, {0, 0}, {0, 0}}, {.6f, .8f, 0, 0xffffffffu, {0, 0}, {0, 0}}};
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_LINES, l, 4));
         CHECK(!sis315_emit_draw(&s, t, &st, SIS315_POINTS, p, 2));
     }
@@ -245,7 +276,7 @@ static void test_scenes(unsigned cls)
 
 /* ---- owner ------------------------------------------------------------------------------ */
 
-struct mock { uint8_t *vram; struct sis315_model model; unsigned queued, calls, fail_at, idle_fail; int quarantined; };
+struct mock { uint8_t *vram; struct sis315_model model; unsigned queued, calls, fail_at, idle_fail; int quarantined, drop; };
 static int mock_queue(void *ctx, const uint32_t *w, unsigned n)
 {
     struct mock *k = ctx;
@@ -253,19 +284,28 @@ static int mock_queue(void *ctx, const uint32_t *w, unsigned n)
     if (k->fail_at && k->calls + 1 >= k->fail_at) return -EIO;
     k->calls++;
     k->queued += n;
+    if (k->drop) return 0; /* an engine that accepts the queue and draws nothing */
     return sis315_model_run(&k->model, w, n) ? -EIO : 0;
 }
 static int mock_idle(void *ctx) { struct mock *k = ctx; return k->idle_fail ? -EIO : 0; }
 static int mock_copy(void *ctx, void *dst, const void *src, unsigned bytes) { (void)ctx; memcpy(dst, src, bytes); return 0; }
 static int mock_reset(void *ctx) { (void)ctx; return 0; }
 static void mock_quarantine(void *ctx, const char *why) { (void)why; ((struct mock *)ctx)->quarantined = 1; }
+static int mock_read(void *ctx, unsigned offset, unsigned bytes, uint32_t *value)
+{
+    struct mock *k = ctx;
+    if (offset + bytes > VRAM) return -EIO;
+    *value = 0;
+    memcpy(value, k->vram + offset, bytes);
+    return 0;
+}
 
 static void test_owner(unsigned cls)
 {
     static struct sis315_3d_owner owner;
     static uint8_t vram[VRAM];
-    struct mock k = {vram, {0}, 0, 0, 0, 0, 0};
-    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_quarantine};
+    struct mock k = {vram, {0}, 0, 0, 0, 0, 0, 0};
+    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_read, mock_quarantine};
     struct sis315_3d_layout l, bad;
     struct sis315_target t;
     unsigned gen = 0, n;
@@ -325,6 +365,57 @@ static void test_owner(unsigned cls)
 static uint32_t rng = 0x5eed1234u;
 static uint32_t next(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
 
+/* Every word of a verified stream, eight mutants each, and every prefix: a stream the verifier
+ * accepts writes only inside the binding's colour and depth surfaces (model oracle). Output: one
+ * line. Bounded: n * 8 model runs over a 64x64 binding. */
+static void sweep(const struct sis315_3d_binding *b, uint8_t *vram, const uint32_t *w, unsigned n, unsigned cls,
+                  const char *what)
+{
+    static uint32_t copy[SIS315_3D_MAX_WORDS];
+    static struct sis315_model m;
+    unsigned long accepted = 0, refused = 0, executed = 0, truncated = 0;
+    CHECK(!sis315_3d_verify(b, w, n));
+    for (unsigned i = 0; i < n; ++i)
+        for (unsigned k = 0; k < 8; ++k) {
+            uint32_t v = w[i];
+            switch (k) {
+            case 0: v ^= 1u << (next() & 31u); break;
+            case 1: v ^= 1u << (next() & 31u); break;
+            case 2: v = 0; break;
+            case 3: v = 0xffffffffu; break;
+            case 4: v += 1; break;
+            case 5: v -= 64; break;
+            case 6: v = next(); break;
+            default: v = (v & 0xffff0000u) | (next() & 0xffffu); break;
+            }
+            if (v == w[i]) continue;
+            memcpy(copy, w, n * 4u);
+            copy[i] = v;
+            if (sis315_3d_verify(b, copy, n)) { ++refused; continue; }
+            ++accepted;
+            sis315_model_init(&m, vram, VRAM, 0, cls);
+            m.allowed = binding_allows; m.allowed_ctx = (void *)b;
+            if (!sis315_model_run(&m, copy, n)) ++executed;
+            if (!inside_binding(b, &m)) {
+                fprintf(stderr, "mutant at word %u (%08x -> %08x) wrote outside the binding\n", i, w[i], v);
+                exit(1);
+            }
+        }
+    /* Truncations: every prefix that ends inside a record is refused. */
+    for (unsigned cut = 1; cut < n; ++cut) {
+        if (!sis315_3d_verify(b, w, cut)) continue;
+        ++truncated;
+        sis315_model_init(&m, vram, VRAM, 0, cls);
+        m.allowed = binding_allows; m.allowed_ctx = (void *)b;
+        sis315_model_run(&m, w, cut);
+        CHECK(inside_binding(b, &m));
+    }
+    CHECK(refused > accepted);
+    printf("sis315 class 0x%x: mutation sweep (%s) %u words: %lu refused, %lu accepted (%lu executed by the model, "
+           "all writes inside the binding); %lu record-aligned prefixes accepted PASS\n",
+           cls, what, n, refused, accepted, executed, truncated);
+}
+
 static void test_refusals(unsigned cls)
 {
     static uint8_t vram[VRAM];
@@ -342,7 +433,7 @@ static void test_refusals(unsigned cls)
         static const uint32_t probes[][2] = {
             {0x368085c4u, 0}, {0x36808ac0u, 0x2e000000u}, {0x16808210u, 0}, {0x768a8b00u, 0x62100001u},
             {0x568a8200u, 0x62100001u}, {0x36808b14u, 0}, {0x36808b28u, 0x123u}, {0x36808bb8u, 0},
-            {0x36808b64u, 0x00002000u | 64u}, {0x36808b00u, 0x000000a8u}, {0x36808b00u, 0x000008a0u},
+            {0x36808b64u, 0x00002000u | 64u}, {0x36808b00u, 0x000000a1u}, {0x36808b00u, 0x000001a0u},
             {0x36808b5cu, 0x001000bbu}, {0x36808ae8u, 0x41b06089u}, {0x36809408u, 0x7f800000u},
             {0x368095a0u, 0x7fc00000u}, {0x36808d60u, 7}, {0x36808b0au, 0}, {0x12345678u, 0},
         };
@@ -368,56 +459,12 @@ static void test_refusals(unsigned cls)
         CHECK(sis315_3d_verify(&b, s, 8) == -EINVAL);
     }
 
+    printf("sis315 class 0x%x: verifier refusal probes PASS\n", cls);
     /* Mutation sweep over the feature scene: every word, eight mutants each. A mutant the verifier
      * accepts must keep every model write inside the binding's colour and depth surfaces. */
     put_texture(vram, l.texture, 16, 16);
     n = scene_features(&t, l.texture, words, SIS315_3D_MAX_WORDS);
-    CHECK(!sis315_3d_verify(&b, words, n));
-    {
-        static uint32_t copy[SIS315_3D_MAX_WORDS];
-        static struct sis315_model m;
-        unsigned long accepted = 0, refused = 0, executed = 0;
-        for (unsigned i = 0; i < n; ++i)
-            for (unsigned k = 0; k < 8; ++k) {
-                uint32_t v = words[i];
-                switch (k) {
-                case 0: v ^= 1u << (next() & 31u); break;
-                case 1: v ^= 1u << (next() & 31u); break;
-                case 2: v = 0; break;
-                case 3: v = 0xffffffffu; break;
-                case 4: v += 1; break;
-                case 5: v -= 64; break;
-                case 6: v = next(); break;
-                default: v = (v & 0xffff0000u) | (next() & 0xffffu); break;
-                }
-                if (v == words[i]) continue;
-                memcpy(copy, words, n * 4u);
-                copy[i] = v;
-                if (sis315_3d_verify(&b, copy, n)) { ++refused; continue; }
-                ++accepted;
-                sis315_model_init(&m, vram, VRAM, 0, cls);
-                m.allowed = binding_allows; m.allowed_ctx = &b;
-                if (!sis315_model_run(&m, copy, n)) ++executed;
-                if (!inside_binding(&b, &m)) {
-                    fprintf(stderr, "mutant at word %u (%08x -> %08x) wrote outside the binding\n", i, words[i], v);
-                    exit(1);
-                }
-            }
-        /* Truncations: every prefix that ends inside a record is refused. */
-        unsigned long truncated = 0;
-        for (unsigned cut = 1; cut < n; ++cut) {
-            if (!sis315_3d_verify(&b, words, cut)) continue;
-            ++truncated;
-            sis315_model_init(&m, vram, VRAM, 0, cls);
-            m.allowed = binding_allows; m.allowed_ctx = &b;
-            sis315_model_run(&m, words, cut);
-            CHECK(inside_binding(&b, &m));
-        }
-        CHECK(refused > accepted);
-        printf("sis315 class 0x%x: verifier refusal probes PASS; mutation sweep %u words: %lu refused, %lu accepted "
-               "(%lu executed by the model, all writes inside the binding); %lu record-aligned prefixes accepted PASS\n",
-               cls, n, refused, accepted, executed, truncated);
-    }
+    sweep(&b, vram, words, n, cls, "feature scene");
 }
 
 /* ---- encoder self-checks ----------------------------------------------------------------- */
@@ -429,7 +476,7 @@ static void test_encoder(unsigned cls)
     struct sis315_state st;
     uint32_t small[64];
     struct sis315_stream s = {small, 0, 64};
-    struct sis315_vertex v[3] = {{0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0}};
+    struct sis315_vertex v[3] = {{0, 0, 0, 0, {0, 0}, {0, 0}}, {1, 0, 0, 0, {0, 0}, {0, 0}}, {0, 1, 0, 0, {0, 0}, {0, 0}}};
     layout(cls, 64, 64, 32, &l);
     target_of(&l, &t);
     base_state(&t, &st);
@@ -438,77 +485,576 @@ static void test_encoder(unsigned cls)
     v[1].x = NAN;
     s.capacity = 64;
     CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL && s.count == 0);
-    st.textured = 1;
-    st.tex = (struct sis315_texture){l.texture, 8, 8, SIS315_TEX_ARGB8888, 0, 0, 0, SIS315_ENV_MODULATE, SIS315_ALPHA_MODULATE};
+    st.textures = 1;
+    st.tex[0] = tex_simple(l.texture + 8, 8, 8, SIS315_TEX_ARGB8888, SIS315_C_MODULATE, SIS315_A_MODULATE);
     v[1].x = 1;
-    CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL); /* 8 texels * 4 < 64 bytes */
-    st.tex.format = SIS315_TEX_RGB565; st.tex.width = 32; st.tex.env = SIS315_ENV_REPLACE;
-    CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL); /* not in the captures */
+    s.capacity = 4096;
+    {
+        static uint32_t big[4096];
+        s.words = big;
+        CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL && !s.count); /* 16-byte alignment */
+        st.tex[0].offset[0] = l.texture;
+        CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) && s.count); /* narrow rows are allowed */
+        s.count = 0;
+        st.tex[0].levels = 5; /* 8x8 has four levels */
+        CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL);
+        st.tex[0].levels = 1;
+        st.tex[0].alpha = SIS315_A_BLEND; /* class 0x800 has no alpha BLEND */
+        CHECK((sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL) == (cls == 0x800));
+        s.count = 0;
+        st.tex[0].alpha = SIS315_A_MODULATE;
+        st.stencil = 1; /* stencil needs the Z24S8 surface */
+        CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL);
+        st.stencil = 0;
+        CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, .5f, 0, 0, 0) == -EINVAL); /* Z16: 2D fill only */
+        s.words = small;
+        s.count = 0;
+    }
     /* The fully scissored-out draw emits nothing. */
-    st.textured = 0; st.scissor = 1; st.sc_x = 200; st.sc_w = 4; st.sc_h = 4;
+    st.textures = 0; st.scissor = 1; st.sc_x = 200; st.sc_w = 4; st.sc_h = 4;
     s.capacity = 64;
     CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) && s.count == 0);
     printf("sis315 class 0x%x: encoder refusals and all-or-nothing output PASS\n", cls);
 }
 
-/* ---- diagnostic: vendor capture vs CiukiOS stream ------------------------------------- */
+/* ---- round 3: first-use functional test ------------------------------------------------- */
 
-static unsigned load_capture(const char *path, const char *mark, uint32_t *out, unsigned cap)
+static void test_selftest(unsigned cls, unsigned bpp)
+{
+    static struct sis315_3d_owner owner;
+    static uint8_t vram[VRAM];
+    static uint32_t enc[SIS315_3D_MAX_WORDS], kern[SIS315_3D_MAX_WORDS];
+    struct mock k = {vram, {0}, 0, 0, 0, 0, 0, 0};
+    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_read, mock_quarantine};
+    struct sis315_3d_layout l;
+    struct sis315_target t;
+    struct sis315_state st;
+    struct sis315_stream s = {enc, 0, SIS315_3D_MAX_WORDS};
+    struct sis315_vertex v[3] = {{-1, -1, 0, 0xffff0000u, {0, 0}, {0, 0}}, {1, -1, 0, 0xffff0000u, {0, 0}, {0, 0}},
+                                 {-1, 1, 0, 0xffff0000u, {0, 0}, {0, 0}}};
+    unsigned gen = 0, n;
+    layout(cls, 128, 96, bpp, &l);
+    target_of(&l, &t);
+    /* The kernel's stream (constants, no floating point) equals the encoder's for the same state. */
+    base_state(&t, &st);
+    st.vp_x = 0; st.vp_y = (int)t.height - 16; st.vp_w = 16; st.vp_h = 16;
+    CHECK(!sis315_emit_init(&s, &t));
+    CHECK(!sis315_emit_fill(&s, &t, 0, 0, 0, 16, 16, bpp == 32 ? 0xff0000ffu : 0x001fu));
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3));
+    n = sis315_3d_selftest_stream(&l, kern, SIS315_3D_MAX_WORDS);
+    if (n != s.count || memcmp(kern, enc, n * 4u)) {
+        unsigned i = 0;
+        while (i < n && i < s.count && kern[i] == enc[i]) ++i;
+        fprintf(stderr, "self-test stream differs at word %u (kernel %u words, encoder %u): %08x vs %08x\n", i, n,
+                s.count, i < n ? kern[i] : 0, i < s.count ? enc[i] : 0);
+        exit(1);
+    }
+    CHECK(sis315_3d_selftest_stream(&l, kern, n - 1) == 0);
+    /* A working engine passes; the test runs once, before the client's first stream. */
+    memset(vram, 0x77, sizeof vram);
+    sis315_model_init(&k.model, vram, VRAM, 0, cls);
+    memset(&owner, 0, sizeof owner);
+    CHECK(sis315_3d_owner_selftest(&owner) == -EBUSY);
+    CHECK(!sis315_3d_owner_open(&owner, &l, &ops, 5, &gen));
+    CHECK(!sis315_3d_owner_selftest(&owner) && !k.quarantined && !owner.selftest_failed && owner.engine_touched);
+    CHECK(k.model.primitives == 1 && k.model.fills == 1 && k.model.violations == 0);
+    CHECK(!sis315_3d_owner_revoke(&owner) && !sis315_3d_owner_restore2d(&owner) && !sis315_3d_owner_close(&owner));
+    /* An idle engine that drew nothing: -ENODEV, nothing quarantined (the 3D path alone is lost). */
+    memset(vram, 0x77, sizeof vram);
+    k.drop = 1;
+    CHECK(!sis315_3d_owner_open(&owner, &l, &ops, 5, &gen));
+    CHECK(sis315_3d_owner_selftest(&owner) == -ENODEV && owner.selftest_failed && !k.quarantined);
+    CHECK(!sis315_3d_owner_revoke(&owner) && !sis315_3d_owner_restore2d(&owner) && !sis315_3d_owner_close(&owner));
+    /* A hang (idle proof fails): -EIO and the provider is quarantined. */
+    k.drop = 0;
+    CHECK(!sis315_3d_owner_open(&owner, &l, &ops, 5, &gen));
+    k.idle_fail = 1;
+    CHECK(sis315_3d_owner_selftest(&owner) == -EIO && k.quarantined && owner.quarantined);
+    printf("sis315 class 0x%x: first-use functional test (%u-bit, %u words = encoder stream; pass, wrong pixels, hang) PASS\n",
+           cls, bpp, n);
+}
+
+/* ---- round 3: the features the vendor ICD drives ---------------------------------------- */
+
+static void frustum(float m[16], float l, float r, float b, float t, float n, float f)
+{
+    memset(m, 0, 16 * sizeof(float));
+    m[0] = 2 * n / (r - l); m[5] = 2 * n / (t - b); m[8] = (r + l) / (r - l); m[9] = (t + b) / (t - b);
+    m[10] = -(f + n) / (f - n); m[11] = -1; m[14] = -2 * f * n / (f - n);
+}
+static void mat_mul(float out[16], const float a[16], const float b[16])
+{
+    for (unsigned c = 0; c < 4; ++c)
+        for (unsigned r = 0; r < 4; ++r) {
+            float v = 0;
+            for (unsigned k = 0; k < 4; ++k) v += a[k * 4 + r] * b[c * 4 + k];
+            out[c * 4 + r] = v;
+        }
+}
+static void fill_texels(uint8_t *vram, unsigned offset, unsigned pitch, unsigned w, unsigned h, unsigned bytes,
+                        uint32_t value)
+{
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x) memcpy(vram + offset + y * pitch + x * bytes, &value, bytes);
+}
+static struct sis315_vertex V(float x, float y, float z, uint32_t c, float s0, float t0, float s1, float t1)
+{
+    struct sis315_vertex v = {x, y, z, c, {s0, s1}, {t0, t1}};
+    return v;
+}
+static unsigned quad(struct sis315_vertex *v, float x0, float y0, float x1, float y1, float z, uint32_t c)
+{
+    v[0] = V(x0, y0, z, c, 0, 0, 0, 0); v[1] = V(x1, y0, z, c, 1, 0, 1, 0); v[2] = V(x1, y1, z, c, 1, 1, 1, 1);
+    v[3] = V(x0, y0, z, c, 0, 0, 0, 0); v[4] = V(x1, y1, z, c, 1, 1, 1, 1); v[5] = V(x0, y1, z, c, 0, 1, 0, 1);
+    return 6;
+}
+static uint32_t depthword(const uint8_t *vram, const struct sis315_target *t, unsigned x, unsigned y)
+{
+    return read32(vram, t->depth_offset + y * t->depth_pitch + x * 4u);
+}
+
+/* Z24S8: the 3D clear (depth and stencil, stencil under a write mask), stencil test and operations,
+ * depth on the Z24S8 word. Returns the stream length. */
+static unsigned scene_stencil(const struct sis315_target *t, uint32_t *buf, unsigned cap)
+{
+    struct sis315_stream s = {buf, 0, cap};
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    base_state(t, &st);
+    CHECK(!sis315_emit_init(&s, t));
+    CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff000000u));
+    CHECK(!sis315_emit_clear3d(&s, t, 0, 0, t->width, t->height, 1, 1.0f, 1, 0, 0xff));
+    /* 1. Write stencil 1 in the left half, no colour. */
+    st.stencil = 1; st.stencil_func = 7; st.stencil_ref = 1; st.stencil_mask = 0xff; st.stencil_write = 0xff;
+    st.stencil_zpass = 2; st.colour_mask = 0;
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 0, 1, 0, 0xffffffffu)));
+    /* 2. Red everywhere where stencil == 1, incrementing it there. */
+    st.colour_mask = 0xffffffffu; st.stencil_func = 2; st.stencil_zpass = 3;
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffff0000u)));
+    /* 3. Stencil-only clear of the top-right quarter under write mask 0x0F, value 0x33. */
+    CHECK(!sis315_emit_clear3d(&s, t, t->width / 2, 0, t->width / 2, t->height / 2, 0, 0, 1, 0x33, 0x0f));
+    /* 4. Depth test LESS with depth write on the Z24S8 word: a green quad at window z 0.5 in the
+     *    bottom half, stencil off. */
+    st.stencil = 0; st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 0, 0, 0xff00ff00u)));
+    CHECK(!sis315_emit_pad(&s));
+    return s.count;
+}
+
+/* Z32: 32-bit fill clear with the 26-bit floating encoding, depth test. */
+static unsigned scene_z32(const struct sis315_target *t, uint32_t *buf, unsigned cap)
+{
+    struct sis315_stream s = {buf, 0, cap};
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    base_state(t, &st);
+    CHECK(!sis315_emit_init(&s, t));
+    CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff000000u));
+    CHECK(!sis315_emit_fill(&s, t, 1, 0, 0, t->width, t->height, sis315_depth32_encode(1.0f)));
+    st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -.8f, -.8f, .2f, .2f, -.5f, 0xffff0000u)));
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -.2f, -.2f, .8f, .8f, .5f, 0xff00ff00u)));
+    CHECK(!sis315_emit_pad(&s));
+    return s.count;
+}
+
+/* Textures: two units (MODULATE then ADD, unit 1 a 4x4 texture with 16-byte rows), ARGB4444 and
+ * XRGB1555 REPLACE, BLEND with the environment colour, a mipmap chain (nearest level), mirror and
+ * border wrapping. */
+struct texlay { unsigned checker, narrow, argb4444, xrgb1555, lum, mip[5], halves; };
+static void textures(uint8_t *vram, const struct sis315_3d_layout *l, struct texlay *x)
+{
+    static const uint32_t level[5] = {0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu, 0xffffff00u};
+    unsigned at = l->texture;
+    x->checker = at; put_texture(vram, at, 16, 16); at += 16 * 64;
+    x->narrow = at; fill_texels(vram, at, 16, 4, 4, 4, 0xff000040u); at += 4 * 16;
+    x->argb4444 = at; fill_texels(vram, at, 32, 16, 16, 2, 0xf84cu); at += 16 * 32;
+    x->xrgb1555 = at; fill_texels(vram, at, 32, 16, 16, 2, 0x8000u | 31u << 10 | 16u << 5); at += 16 * 32;
+    x->lum = at; fill_texels(vram, at, 64, 16, 16, 4, 0xff808080u); at += 16 * 64;
+    for (unsigned lv = 0, size = 16; lv < 5; ++lv, size /= 2) {
+        unsigned pitch = sis315_texture_pitch(SIS315_TEX_ARGB8888, size);
+        x->mip[lv] = at;
+        fill_texels(vram, at, pitch, size, size, 4, level[lv]);
+        at += (pitch * size + 15u) & ~15u;
+    }
+    x->halves = at;
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned xx = 0; xx < 16; ++xx) {
+            uint32_t c = xx < 8 ? 0xffff0000u : 0xff0000ffu;
+            memcpy(vram + at + y * 64 + xx * 4, &c, 4);
+        }
+}
+static unsigned scene_textures(const struct sis315_target *t, const struct texlay *x, uint32_t *buf, unsigned cap)
+{
+    struct sis315_stream s = {buf, 0, cap};
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    base_state(t, &st);
+    CHECK(!sis315_emit_init(&s, t));
+    CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff000000u));
+    /* 1. Two units, bottom-left. */
+    st.textures = 2;
+    st.tex[0] = tex_simple(x->checker, 16, 16, SIS315_TEX_ARGB8888, SIS315_C_MODULATE, SIS315_A_MODULATE);
+    st.tex[1] = tex_simple(x->narrow, 4, 4, SIS315_TEX_XRGB8888, SIS315_C_ADD, SIS315_A_PASS);
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, -.5f, -.5f, 0, 0xff808080u)));
+    /* 2. ARGB4444 and XRGB1555, REPLACE. */
+    st.textures = 1;
+    st.tex[0] = tex_simple(x->argb4444, 16, 16, SIS315_TEX_ARGB4444, SIS315_C_REPLACE, SIS315_A_REPLACE);
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -.5f, -1, 0, -.5f, 0, 0xffffffffu)));
+    st.tex[0] = tex_simple(x->xrgb1555, 16, 16, SIS315_TEX_XRGB1555, SIS315_C_REPLACE, SIS315_A_PASS);
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, 0, -1, .5f, -.5f, 0, 0xffffffffu)));
+    /* 3. BLEND: white fragment, blue environment, luminance 0.5 -> (0.5, 0.5, 1). */
+    st.tex[0] = tex_simple(x->lum, 16, 16, SIS315_TEX_XRGB8888, SIS315_C_BLEND, SIS315_A_PASS);
+    st.env_colour[0] = 0xff0000ffu;
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, .5f, -1, 1, -.5f, 0, 0xffffffffu)));
+    /* 4. Mipmap chain, nearest level: a 4-pixel quad samples level 2 (blue). */
+    st.tex[0] = tex_simple(x->mip[0], 16, 16, SIS315_TEX_ARGB8888, SIS315_C_REPLACE, SIS315_A_REPLACE);
+    st.tex[0].levels = 5; st.tex[0].mip = 1;
+    memcpy(st.tex[0].offset, x->mip, sizeof x->mip);
+    {
+        float px = 2.0f / (float)t->width;
+        CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -1, 0, -1 + 4 * px, 4 * px, 0, 0xffffffffu)));
+    }
+    /* 5. Mirror in s (coordinates 0..2) and border in t (coordinates -0.5..1.5). */
+    st.tex[0] = tex_simple(x->halves, 16, 16, SIS315_TEX_ARGB8888, SIS315_C_REPLACE, SIS315_A_REPLACE);
+    st.tex[0].wrap_s = SIS315_WRAP_MIRROR; st.tex[0].wrap_t = SIS315_WRAP_BORDER;
+    {
+        unsigned n = quad(v, 0, 0, 1, 1, 0, 0xffffffffu);
+        for (unsigned i = 0; i < n; ++i) { v[i].s[0] *= 2; v[i].t[0] = v[i].t[0] * 2 - .5f; }
+        CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, n));
+    }
+    CHECK(!sis315_emit_pad(&s));
+    return s.count;
+}
+
+/* Fog (linear, eye distance 4 -> factor 0.5), on-chip culling (back faces, one of two triangles),
+ * and a triangle crossing the near plane (the engine clips, spec 5 / E11). */
+static unsigned scene_fog_cull_clip(const struct sis315_target *t, int fog_mode, uint32_t *buf, unsigned cap)
+{
+    struct sis315_stream s = {buf, 0, cap};
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    float p[16], mv[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -4, 1};
+    base_state(t, &st);
+    frustum(p, -1, 1, -1, 1, 1, 10);
+    mat_mul(st.matrix, p, mv);
+    memcpy(st.modelview, mv, sizeof mv);
+    CHECK(!sis315_emit_init(&s, t));
+    CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff000000u));
+    st.fog = 1; st.fog_mode = (enum sis315_fog)fog_mode; st.fog_start = 2; st.fog_end = 6; st.fog_density = .25f;
+    st.fog_colour = 0x0000ffu;
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -3, 1, -1, 3, 0, 0xffffffffu)));
+    st.fog = 0;
+    /* Culling: CCW (front) in the lower-left, CW (back, culled) in the lower-right. */
+    st.cull = 1; st.cull_ccw = 0;
+    v[0] = V(-3, -3, 0, 0xffff0000u, 0, 0, 0, 0); v[1] = V(-1, -3, 0, 0xffff0000u, 0, 0, 0, 0);
+    v[2] = V(-3, -1, 0, 0xffff0000u, 0, 0, 0, 0);
+    v[3] = V(1, -3, 0, 0xffff0000u, 0, 0, 0, 0); v[4] = V(1, -1, 0, 0xffff0000u, 0, 0, 0, 0);
+    v[5] = V(3, -3, 0, 0xffff0000u, 0, 0, 0, 0);
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, 6));
+    st.cull = 0;
+    /* Near-plane crossing: two vertices at eye z -2, one behind the eye (eye z +1). */
+    v[0] = V(1, 1, 2, 0xff00ff00u, 0, 0, 0, 0); v[1] = V(3, 1, 2, 0xff00ff00u, 0, 0, 0, 0);
+    v[2] = V(2, 3, 5, 0xff00ff00u, 0, 0, 0, 0);
+    CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, 3));
+    CHECK(!sis315_emit_pad(&s));
+    return s.count;
+}
+
+static void test_round3(unsigned cls)
+{
+    static uint8_t vram[VRAM];
+    struct sis315_3d_layout l;
+    struct sis315_3d_binding b;
+    struct sis315_target t;
+    struct sis315_model m;
+    struct texlay x;
+    unsigned n;
+    /* Z24S8 */
+    layout_z(cls, 128, 128, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z24S8, &t);
+    memset(vram, 0x5a, sizeof vram);
+    n = scene_stencil(&t, words, SIS315_3D_MAX_WORDS);
+    execute(&b, vram, words, n, &m);
+    CHECK(inside_binding(&b, &m));
+    CHECK(px(vram, &t, 10, 10) == 0xffff0000u && px(vram, &t, 100, 10) == 0xff000000u);   /* stencil test */
+    CHECK(depthword(vram, &t, 10, 10) >> 24 == 2);                                          /* REPLACE, INCR */
+    CHECK(depthword(vram, &t, 100, 10) == (0x03u << 24 | 0x00800000u));                     /* masked clear */
+    CHECK(depthword(vram, &t, 100, 100) >> 24 == 0 && px(vram, &t, 100, 100) == 0xff00ff00u);
+    CHECK((depthword(vram, &t, 100, 100) & 0xffffffu) == sis315_model_z24s8(.5f, 0));       /* depth field */
+    CHECK(depthword(vram, &t, 10, 100) >> 24 == 2);                                         /* depth kept S */
+    /* Z32 */
+    layout_z(cls, 128, 128, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z32, &t);
+    n = scene_z32(&t, words, SIS315_3D_MAX_WORDS);
+    execute(&b, vram, words, n, &m);
+    CHECK(px(vram, &t, wx(&t, 0), wy(&t, 0)) == 0xffff0000u && px(vram, &t, wx(&t, .6f), wy(&t, .6f)) == 0xff00ff00u);
+    CHECK(depthword(vram, &t, wx(&t, 0), wy(&t, 0)) == sis315_depth32_encode(.25f));
+    CHECK(fabsf(sis315_depth32_decode(sis315_depth32_encode(.3f)) - .3f) < 1e-5f);
+    /* Textures */
+    layout(cls, 128, 128, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_of(&l, &t);
+    memset(vram, 0, sizeof vram);
+    textures(vram, &l, &x);
+    n = scene_textures(&t, &x, words, SIS315_3D_MAX_WORDS);
+    execute(&b, vram, words, n, &m);
+    CHECK(inside_binding(&b, &m));
+    {
+        unsigned white = 0, red = 0;
+        for (unsigned yy = wy(&t, -.55f); yy <= wy(&t, -.95f); ++yy)
+            for (unsigned xx = wx(&t, -.95f); xx <= wx(&t, -.55f); ++xx) {
+                uint32_t c = px(vram, &t, xx, yy);
+                white += near8(c, 0xff8080bfu, 2);    /* 0.5 * white + (0, 0, 0.25) */
+                red += near8(c, 0x80800040u, 2);      /* 0.5 * half-alpha red + (0, 0, 0.25) */
+            }
+        if (!(white > 50 && red > 50))
+            fprintf(stderr, "two units: white %u red %u sample %08x\n", white, red, px(vram, &t, wx(&t, -.9f), wy(&t, -.9f)));
+        CHECK(white > 50 && red > 50);
+    }
+    CHECK(near8(px(vram, &t, wx(&t, -.25f), wy(&t, -.75f)), 0xff8844ccu, 1));
+    CHECK(near8(px(vram, &t, wx(&t, .25f), wy(&t, -.75f)), 0xffff8400u, 2));
+    CHECK(near8(px(vram, &t, wx(&t, .75f), wy(&t, -.75f)), 0xff8080ffu, 2));
+    CHECK(px(vram, &t, 1, 62) == 0xff0000ffu);   /* level 2 of the chain */
+    {
+        unsigned y = wy(&t, .5f);
+        CHECK(px(vram, &t, wx(&t, .05f), y) == 0xffff0000u && px(vram, &t, wx(&t, .45f), y) == 0xff0000ffu &&
+              px(vram, &t, wx(&t, .55f), y) == 0xff0000ffu && px(vram, &t, wx(&t, .95f), y) == 0xffff0000u);
+        CHECK(px(vram, &t, wx(&t, .5f), wy(&t, .02f)) == 0 && px(vram, &t, wx(&t, .5f), wy(&t, .98f)) == 0);
+    }
+    /* Fog, culling, clipping */
+    for (int mode = 0; mode < 3; ++mode) {
+        static const uint32_t expect[3] = {0xff8080ffu, 0xff5e5effu, 0xff5e5effu}; /* 0.5; e^-1 both */
+        n = scene_fog_cull_clip(&t, mode, words, SIS315_3D_MAX_WORDS);
+        execute(&b, vram, words, n, &m);
+        if (!near8(px(vram, &t, wx(&t, -.5f), wy(&t, .5f)), expect[mode], 3))
+            fprintf(stderr, "fog mode %d: %08x, expected %08x\n", mode, px(vram, &t, wx(&t, -.5f), wy(&t, .5f)), expect[mode]);
+        CHECK(near8(px(vram, &t, wx(&t, -.5f), wy(&t, .5f)), expect[mode], 3));
+        CHECK(m.culled == 1 && px(vram, &t, wx(&t, -.6f), wy(&t, -.6f)) == 0xffff0000u &&
+              px(vram, &t, wx(&t, .6f), wy(&t, -.6f)) == 0xff000000u);
+        CHECK(m.clipped >= 1 && m.pixels_written > 128ul * 128ul);
+    }
+    printf("sis315 class 0x%x: round 3 scenes (Z24S8 stencil and 3D clear, Z32, two units, ARGB4444/XRGB1555, BLEND, "
+           "narrow rows, mipmaps, mirror/border, fog linear/exp/exp2, culling, near-plane clipping) PASS\n", cls);
+    /* Mutation sweep over a round-3 stream (64x64 Z24S8 binding: stencil, 3D clear, depth). */
+    layout_z(cls, 64, 64, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z24S8, &t);
+    n = scene_stencil(&t, words, SIS315_3D_MAX_WORDS);
+    sweep(&b, vram, words, n, cls, "round 3 stencil/clear scene");
+    layout(cls, 64, 64, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_of(&l, &t);
+    textures(vram, &l, &x);
+    n = scene_textures(&t, &x, words, SIS315_3D_MAX_WORDS);
+    sweep(&b, vram, words, n, cls, "round 3 texture scene");
+}
+
+/* ---- diagnostic: the vendor ICD's own streams (not a gate) ------------------------------
+ * The captures are regenerated from the owner's driver pack by tests/host/test_sis315_vendor.py
+ * into the ignored build/sis315-vendor/run (records: tag, count, words; tags MARK, DISPATCH, CMDS).
+ * The harness's VM base is 0x30000000, its back buffer 0x1000000 (pitch 1024, 256x256), its depth
+ * buffer 0x1040000 and its textures from 0x1080000. Two diagnostics:
+ *  1. grammar coverage: every mark's command records through the CiukiOS verifier, with a binding
+ *     that names those surfaces at their engine addresses (VM base included);
+ *  2. pixels: for marks whose GL state the CiukiOS encoder expresses, the vendor records and the
+ *     CiukiOS stream for the same state, each after the vendor's own initialisation and clear,
+ *     rendered by the model and compared. */
+
+#define TAG_MARK 0x4d41524bu
+#define TAG_CMDS 0x434d4453u
+#define VENDOR_VM 0x30000000u
+#define VENDOR_VRAM (64u << 20)
+
+struct capture { uint32_t *w; unsigned n; struct { char name[24]; unsigned first, end; } mark[256]; unsigned marks; };
+
+static int load(const char *path, struct capture *c)
 {
     FILE *f = fopen(path, "rb");
-    unsigned n = 0, on = mark == NULL;
     uint32_t hdr[2];
+    unsigned cap = 1u << 20;
+    memset(c, 0, sizeof *c);
     if (!f) return 0;
-    while (fread(hdr, 4, 2, f) == 2 && hdr[1] < (1u << 22)) {
+    c->w = malloc(cap * 4u);
+    while (c->w && fread(hdr, 4, 2, f) == 2 && hdr[1] < (1u << 22)) {
         uint32_t *data = malloc((hdr[1] ? hdr[1] : 1) * 4u);
         if (!data || fread(data, 4, hdr[1], f) != hdr[1]) { free(data); break; }
-        if (hdr[0] == 0x4d41524bu && mark) on = on || !strncmp((const char *)data, mark, 16);
-        if (hdr[0] == 0x434d4453u && hdr[1] <= cap - n) { memcpy(out + n, data, hdr[1] * 4u); n += hdr[1]; }
+        if (hdr[0] == TAG_MARK && c->marks < 256) {
+            if (c->marks) c->mark[c->marks - 1].end = c->n;
+            memset(c->mark[c->marks].name, 0, sizeof c->mark[0].name);
+            memcpy(c->mark[c->marks].name, data, hdr[1] * 4u < 23u ? hdr[1] * 4u : 23u);
+            c->mark[c->marks].first = c->n;
+            c->marks++;
+        } else if (hdr[0] == TAG_CMDS && hdr[1] <= cap - c->n) {
+            memcpy(c->w + c->n, data, hdr[1] * 4u);
+            c->n += hdr[1];
+        }
         free(data);
-        (void)on;
     }
     fclose(f);
-    return n;
+    if (c->marks) c->mark[c->marks - 1].end = c->n;
+    return c->w && c->marks;
+}
+static int find_mark(const struct capture *c, const char *name)
+{
+    for (unsigned i = 0; i < c->marks; ++i)
+        if (!strcmp(c->mark[i].name, name)) return (int)i;
+    return -1;
+}
+
+static void coverage(const char *dir, const char *file, unsigned cls, unsigned zbpp, unsigned *lines)
+{
+    static struct capture c;
+    char path[600];
+    struct sis315_3d_binding b = {0};
+    unsigned accepted = 0, refused = 0;
+    char first[3][64] = {"", "", ""};
+    unsigned shown = 0;
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    if (!load(path, &c)) { free(c.w); return; }
+    b.chip_class = cls; b.width = 256; b.height = 256; b.vram_bytes = VENDOR_VM + VENDOR_VRAM;
+    b.colour[0] = b.colour[1] = (struct sis315_3d_surface){VENDOR_VM + 0x1000000u, 1024, 32};
+    b.depth = (struct sis315_3d_surface){VENDOR_VM + 0x1040000u, 1024u, zbpp}; /* the harness pitch */
+    b.texture_offset = VENDOR_VM + 0x1080000u;
+    b.texture_bytes = 0x1000000u;
+    CHECK(sis315_3d_binding_valid(&b));
+    for (unsigned i = 0; i < c.marks; ++i) {
+        unsigned at = 0, n = c.mark[i].end - c.mark[i].first;
+        if (!n) continue;
+        if (!sis315_3d_verify_at(&b, c.w + c.mark[i].first, n, &at)) { ++accepted; continue; }
+        ++refused;
+        if (shown < 3) {
+            const uint32_t *w = c.w + c.mark[i].first;
+            snprintf(first[shown++], sizeof first[0], "%s@%08x=%08x", c.mark[i].name, w[at], at + 1 < n ? w[at + 1] : 0);
+        }
+    }
+    if (*lines < 80) {
+        printf("sis315 vendor coverage %-22s class 0x%x: marks with commands %u, verifier accepts %u, refuses %u%s%s %s %s "
+               "(diagnostic)\n", file, cls, accepted + refused, accepted, refused, refused ? "; first: " : "",
+               first[0], first[1], first[2]);
+        ++*lines;
+    }
+    free(c.w);
+}
+
+/* CiukiOS state for a harness mark the encoder expresses: 0 when not modelled. */
+static int ciuki_mark(const char *scene, const char *mark, struct sis315_target *t, struct sis315_state *st,
+                      struct sis315_vertex *v, unsigned *count)
+{
+    static const float tz[3] = {0, 0, 0};
+    float p[16], mv[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float z = 0;
+    base_state(t, st);
+    if (!strcmp(scene, "tri") && !strcmp(mark, "tri")) {
+    } else if (!strcmp(scene, "cull")) {
+        st->cull = 1;
+        if (!strcmp(mark, "c_back")) st->cull_ccw = 0;
+        else if (!strcmp(mark, "c_front")) st->cull_ccw = 1;
+        else if (!strcmp(mark, "c_cw_back")) st->cull_ccw = 1;
+        else if (!strcmp(mark, "c_cw_front")) st->cull_ccw = 0;
+        else return 0;
+    } else if (!strcmp(scene, "fog2") || !strcmp(scene, "mv")) {
+        frustum(p, -1, 1, -1, 1, 1, 10);
+        z = -3;
+        st->fog = !strcmp(scene, "fog2");
+        st->fog_colour = 0x4080bfu;
+        if (!strcmp(mark, "f_linear")) { st->fog_start = 2; st->fog_end = 6; }
+        else if (!strcmp(mark, "f_linear2")) { st->fog_start = 1; st->fog_end = 9; }
+        else if (!strcmp(mark, "f_exp")) { st->fog_mode = SIS315_FOG_EXP; st->fog_density = .25f; }
+        else if (!strcmp(mark, "f_exp_d")) { st->fog_mode = SIS315_FOG_EXP; st->fog_density = .5f; }
+        else if (!strcmp(mark, "f_exp2")) { st->fog_mode = SIS315_FOG_EXP2; st->fog_density = .25f; }
+        else if (!strcmp(mark, "f_mv") || !strcmp(mark, "mv_translate")) {
+            st->fog_start = 2; st->fog_end = 6; z = 0;
+            mv[12] = .25f; mv[13] = .5f; mv[14] = -3;
+        } else return 0;
+        mat_mul(st->matrix, p, mv);
+        memcpy(st->modelview, mv, sizeof mv);
+    } else {
+        return 0;
+    }
+    (void)tz;
+    if (!strcmp(scene, "tri") || !strcmp(scene, "cull")) {
+        v[0] = V(-.5f, -.5f, 0, 0xffff0000u, 0, 0, 0, 0); v[1] = V(.5f, -.5f, 0, 0xff00ff00u, 0, 0, 0, 0);
+        v[2] = V(0, .5f, 0, 0xff0000ffu, 0, 0, 0, 0);
+    } else {
+        v[0] = V(-1, -1, z, 0xffff0000u, 0, 0, 0, 0); v[1] = V(1, -1, z, 0xff00ff00u, 0, 0, 0, 0);
+        v[2] = V(0, 1, z, 0xff0000ffu, 0, 0, 0, 0);
+    }
+    *count = 3;
+    return 1;
+}
+
+static void pixels(const char *dir, const char *scene, unsigned cls, unsigned *lines)
+{
+    static struct capture c;
+    static uint32_t mine[1u << 15];
+    char path[600];
+    int clear;
+    uint8_t *va = calloc(1, VENDOR_VRAM), *vb = calloc(1, VENDOR_VRAM);
+    snprintf(path, sizeof path, "%s/cap.%s.%u", dir, scene, cls == 0x400 ? 7u : 16u);
+    if (!va || !vb || !load(path, &c) || (clear = find_mark(&c, "clear")) < 0) { free(va); free(vb); free(c.w); return; }
+    for (unsigned i = (unsigned)clear + 1; i < c.marks; ++i) {
+        struct sis315_target t = {.chip_class = cls, .width = 256, .height = 256, .colour_bpp = 32,
+                                  .colour_offset = 0x1000000, .colour_pitch = 1024, .depth_bpp = 16,
+                                  .depth_mode = SIS315_Z16, .depth_offset = 0x1040000, .depth_pitch = 512,
+                                  .vram_bytes = VENDOR_VRAM};
+        struct sis315_state st;
+        struct sis315_vertex v[3];
+        struct sis315_stream s = {mine, 0, 1u << 15};
+        struct sis315_model ma, mb;
+        unsigned count = 0, prefix = c.mark[clear].end;
+        unsigned long same = 0, close = 0, differ = 0;
+        if (!ciuki_mark(scene, c.mark[i].name, &t, &st, v, &count)) continue;
+        memset(va, 0, VENDOR_VRAM);
+        memset(vb, 0, VENDOR_VRAM);
+        sis315_model_init(&ma, va, VENDOR_VRAM, VENDOR_VM, cls);
+        sis315_model_run(&ma, c.w, prefix);
+        sis315_model_run(&ma, c.w + c.mark[i].first, c.mark[i].end - c.mark[i].first);
+        sis315_model_init(&mb, vb, VENDOR_VRAM, VENDOR_VM, cls);
+        sis315_model_run(&mb, c.w, prefix);
+        CHECK(!sis315_emit_init(&s, &t) && !sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, count));
+        mb.vm_base = 0; /* CiukiOS addresses are video-memory offsets (VM base 0) */
+        sis315_model_run(&mb, mine, s.count);
+        for (unsigned y = 0; y < 256; ++y)
+            for (unsigned x = 0; x < 256; ++x) {
+                uint32_t a = read32(va, 0x1000000 + y * 1024 + x * 4), bb = read32(vb, 0x1000000 + y * 1024 + x * 4);
+                if (a == bb) ++same; else if (near8(a, bb, 2)) ++close; else ++differ;
+            }
+        if (*lines < 80) {
+            printf("sis315 vendor pixels %-6s %-12s class 0x%x: vendor %u words (model: %s), CiukiOS %u words (model: %s); "
+                   "identical %lu, within 2/255 %lu, different %lu (diagnostic)\n", scene, c.mark[i].name, cls,
+                   c.mark[i].end - c.mark[i].first, ma.error ? ma.error : "ok", s.count, mb.error ? mb.error : "ok",
+                   same, close, differ);
+            ++*lines;
+        }
+    }
+    free(va);
+    free(vb);
+    free(c.w);
 }
 
 static void diagnostic(const char *dir)
 {
-    static const struct { const char *file; unsigned cls; } scenes[] = {{"cap.tri.7", 0x400}, {"cap.tri.16", 0x800}};
-    for (unsigned k = 0; k < 2; ++k) {
-        char path[512];
-        static uint32_t vendor[1u << 16];
-        uint8_t *va = calloc(1, 64u << 20), *vb = calloc(1, 64u << 20);
-        struct sis315_model ma, mb;
-        unsigned nv;
-        snprintf(path, sizeof path, "%s/%s", dir, scenes[k].file);
-        nv = load_capture(path, NULL, vendor, 1u << 16);
-        if (!nv || !va || !vb) { printf("sis315 diagnostic: %s not available, skipped\n", path); free(va); free(vb); continue; }
-        /* The harness ran the vendor ICD with VM base 0x30000000, colour 0x1000000, depth 0x1040000, pitch 1024. */
-        sis315_model_init(&ma, va, 64u << 20, 0x30000000u, scenes[k].cls);
-        sis315_model_run(&ma, vendor, nv);
-        struct sis315_target t = {scenes[k].cls, 256, 256, 32, 0x1000000, 1024, 16, 0x1040000, 1024, 64u << 20};
-        struct sis315_state st;
-        static uint32_t mine[1u << 15];
-        struct sis315_stream s = {mine, 0, 1u << 15};
-        struct sis315_vertex v[3] = {{-.5f, -.5f, 0, 0xffff0000u, 0, 0}, {.5f, -.5f, 0, 0xff00ff00u, 0, 0},
-                                     {0, .5f, 0, 0xff0000ffu, 0, 0}};
-        base_state(&t, &st);
-        sis315_emit_init(&s, &t);
-        sis315_emit_fill(&s, &t, 0, 0, 0, 256, 256, 0xff3f7fbfu);
-        sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3);
-        sis315_model_init(&mb, vb, 64u << 20, 0, scenes[k].cls);
-        sis315_model_run(&mb, mine, s.count);
-        unsigned long same = 0, close = 0, differ = 0;
-        for (unsigned y = 0; y < 256; ++y)
-            for (unsigned x = 0; x < 256; ++x) {
-                uint32_t a = read32(va, 0x1000000 + y * 1024 + x * 4), b = read32(vb, 0x1000000 + y * 1024 + x * 4);
-                if (a == b) ++same; else if (near8(a, b, 2)) ++close; else ++differ;
-            }
-        printf("sis315 diagnostic class 0x%x: vendor stream %u words (model: %s), CiukiOS %u words; pixels identical %lu, "
-               "within 2/255 %lu, different %lu (not a gate)\n",
-               scenes[k].cls, nv, ma.error ? ma.error : "ok", s.count, same, close, differ);
-        free(va);
-        free(vb);
+    static const char *scenes[] = {"tri", "cull", "fog2", "mv"};
+    unsigned lines = 0;
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    if (!d) { printf("sis315 vendor diagnostic: %s not available, skipped\n", dir); return; }
+    while ((e = readdir(d))) {
+        const char *n = e->d_name;
+        unsigned cls, zbpp;
+        if (strncmp(n, "cap.", 4)) continue;
+        cls = strstr(n, ".16") ? 0x800 : strstr(n, ".7") ? 0x400 : 0;
+        if (!cls) continue;
+        zbpp = strstr(n, ".pf6") || strstr(n, ".pf10") ? 32 : 16;
+        coverage(dir, n, cls, zbpp, &lines);
+    }
+    closedir(d);
+    for (unsigned k = 0; k < sizeof scenes / sizeof scenes[0]; ++k) {
+        pixels(dir, scenes[k], 0x400, &lines);
+        pixels(dir, scenes[k], 0x800, &lines);
     }
 }
 
@@ -520,6 +1066,9 @@ int main(void)
         test_scenes(classes[i]);
         test_owner(classes[i]);
         test_refusals(classes[i]);
+        test_selftest(classes[i], 32);
+        test_selftest(classes[i], 16);
+        test_round3(classes[i]);
     }
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));
     printf("sis315: all host checks PASS\n");

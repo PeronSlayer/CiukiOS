@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * fx-sis315 round 2: the SiS 315/330 renderer inside the pinned Mesa 6.5.3 core. Real GL calls go
+ * fx-sis315 rounds 2-3: the SiS 315/330 renderer inside the pinned Mesa 6.5.3 core. Real GL calls go
  * through Mesa 6.5.3 (vbo, tnl, the CiukiOS stage of sdk/mesa-historical/sis315_render.c), every
  * submitted stream through the kernel verifier (src/kernel/drivers/video/sis/sis315_3d_verify.c)
  * and the host chip model (sis315_model.c) into a simulated video memory, whose front, back and
@@ -15,6 +15,7 @@
 #include "framebuffer.h"
 #include "renderbuffer.h"
 #include "extensions.h"
+#include "texobj.h"
 #include "swrast/swrast.h"
 #include "swrast_setup/swrast_setup.h"
 #include "tnl/tnl.h"
@@ -24,6 +25,7 @@
 #include "drivers/common/driverfuncs.h"
 #include "GL/gl.h"
 #include "sis315_render.h"
+#include "sis315_spans.h"
 #include "sis315_model.h"
 #include "../../src/kernel/drivers/video/sis/sis315_3d_owner.h"
 #include <errno.h>
@@ -80,75 +82,13 @@ static int upload(void *ctx, unsigned offset, const void *data, unsigned bytes)
     return 0;
 }
 
-/* ---- renderbuffers over the simulated video memory --------------------------------------- */
+/* ---- renderbuffers over the simulated video memory (sdk/mesa-historical/sis315_spans.c) ---- */
 
-struct vrb { struct gl_renderbuffer base; unsigned offset, pitch; };
-static uint8_t *at(struct gl_renderbuffer *rb, GLint x, GLint y)
+static unsigned char *plane_address(void *ctx, unsigned plane, unsigned x, unsigned row)
 {
-    struct vrb *v = (struct vrb *)rb;
-    unsigned bpp = rb->_BaseFormat == GL_DEPTH_COMPONENT ? 2u : 4u;
-    return vram + v->offset + (H - 1u - (unsigned)y) * v->pitch + (unsigned)x * bpp;
-}
-static void c_get(const uint8_t *p, GLubyte *out) { out[0] = p[2]; out[1] = p[1]; out[2] = p[0]; out[3] = p[3]; }
-static void c_put(uint8_t *p, const GLubyte *in, int alpha) { p[0] = in[2]; p[1] = in[1]; p[2] = in[0]; p[3] = alpha ? in[3] : 0xff; }
-static void c_getrow(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, void *values)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) c_get(at(rb, x + (GLint)i, y), (GLubyte *)values + 4 * i); }
-static void c_getvalues(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], void *values)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) c_get(at(rb, x[i], y[i]), (GLubyte *)values + 4 * i); }
-static void c_putrow(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *values, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) c_put(at(rb, x + (GLint)i, y), (const GLubyte *)values + 4 * i, 1); }
-static void c_putrowrgb(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *values, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) c_put(at(rb, x + (GLint)i, y), (const GLubyte *)values + 3 * i, 0); }
-static void c_putmonorow(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *value, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) c_put(at(rb, x + (GLint)i, y), value, 1); }
-static void c_putvalues(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], const void *values, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) c_put(at(rb, x[i], y[i]), (const GLubyte *)values + 4 * i, 1); }
-static void c_putmonovalues(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], const void *value, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) c_put(at(rb, x[i], y[i]), value, 1); }
-
-static void z_getrow(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, void *values)
-{ (void)ctx; memcpy(values, at(rb, x, y), n * 2u); }
-static void z_getvalues(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], void *values)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) memcpy((GLushort *)values + i, at(rb, x[i], y[i]), 2); }
-static void z_putrow(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *values, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) memcpy(at(rb, x + (GLint)i, y), (const GLushort *)values + i, 2); }
-static void z_putmonorow(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *value, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) memcpy(at(rb, x + (GLint)i, y), value, 2); }
-static void z_putvalues(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], const void *values, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) memcpy(at(rb, x[i], y[i]), (const GLushort *)values + i, 2); }
-static void z_putmonovalues(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], const void *value, const GLubyte *mask)
-{ (void)ctx; for (GLuint i = 0; i < n; ++i) if (!mask || mask[i]) memcpy(at(rb, x[i], y[i]), value, 2); }
-
-static GLboolean storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum format, GLuint w, GLuint h)
-{ (void)ctx; (void)format; rb->Width = w; rb->Height = h; return w == W && h == H; }
-static void *no_pointer(GLcontext *ctx, struct gl_renderbuffer *rb, GLint x, GLint y)
-{ (void)ctx; (void)rb; (void)x; (void)y; return NULL; }
-static void no_delete(struct gl_renderbuffer *rb) { (void)rb; }
-
-static void init_rb(struct vrb *v, unsigned offset, unsigned pitch, int depth)
-{
-    _mesa_init_renderbuffer(&v->base, 0);
-    v->offset = offset;
-    v->pitch = pitch;
-    v->base.Delete = no_delete;
-    v->base.AllocStorage = storage;
-    v->base.GetPointer = no_pointer;
-    if (depth) {
-        v->base.InternalFormat = v->base._ActualFormat = GL_DEPTH_COMPONENT16;
-        v->base._BaseFormat = GL_DEPTH_COMPONENT;
-        v->base.DataType = GL_UNSIGNED_SHORT;
-        v->base.DepthBits = 16;
-        v->base.GetRow = z_getrow; v->base.GetValues = z_getvalues; v->base.PutRow = z_putrow;
-        v->base.PutMonoRow = z_putmonorow; v->base.PutValues = z_putvalues; v->base.PutMonoValues = z_putmonovalues;
-    } else {
-        v->base.InternalFormat = v->base._ActualFormat = GL_RGBA8;
-        v->base._BaseFormat = GL_RGBA;
-        v->base.DataType = GL_UNSIGNED_BYTE;
-        v->base.RedBits = v->base.GreenBits = v->base.BlueBits = v->base.AlphaBits = 8;
-        v->base.GetRow = c_getrow; v->base.GetValues = c_getvalues; v->base.PutRow = c_putrow;
-        v->base.PutRowRGB = c_putrowrgb; v->base.PutMonoRow = c_putmonorow; v->base.PutValues = c_putvalues;
-        v->base.PutMonoValues = c_putmonovalues;
-    }
+    (void)ctx;
+    if (plane == 2) return vram + layout.depth + row * layout.depth_pitch + x * (layout.depth_bpp / 8u);
+    return vram + (plane ? layout.back : layout.front) + row * layout.pitch + x * (layout.bpp / 8u);
 }
 
 static void update_state(GLcontext *ctx, GLuint new_state)
@@ -162,17 +102,20 @@ static void update_state(GLcontext *ctx, GLuint new_state)
 static GLcontext *context;
 static GLvisual *visual;
 static struct gl_framebuffer *framebuffer;
-static struct vrb front, back, depth;
+static struct sis315_planes planes;
+static struct sis315_rb front, back, depth, stencil;
 
-static void create(unsigned cls, int hardware)
+static void create(unsigned cls, int hardware, enum sis315_depth mode)
 {
     struct dd_function_table functions;
+    unsigned zbits = sis315_visual_depth_bits(mode), sbits = mode == SIS315_Z24S8 ? 8u : 0u;
     memset(vram, 0, sizeof vram);
-    CHECK(!sis315_3d_plan(cls, W, H, 32, W * 4u, 0, 1u << 20, VRAM - (1u << 20), VRAM, &layout));
+    CHECK(!sis315_3d_plan(cls, W, H, 32, mode == SIS315_Z16 ? 16 : 32, W * 4u, 0, 1u << 20, VRAM - (1u << 20), VRAM,
+                          &layout));
     sis315_3d_binding_of(&layout, &binding);
     sis315_model_init(&model, vram, VRAM, 0, cls);
     submitted = refused = violations = 0;
-    visual = _mesa_create_visual(GL_TRUE, GL_TRUE, GL_FALSE, 8, 8, 8, 8, 0, 16, 0, 0, 0, 0, 0, 1);
+    visual = _mesa_create_visual(GL_TRUE, GL_TRUE, GL_FALSE, 8, 8, 8, 8, 0, (GLint)zbits, (GLint)sbits, 0, 0, 0, 0, 1);
     CHECK(visual);
     _mesa_init_driver_functions(&functions);
     functions.UpdateState = update_state;
@@ -180,14 +123,19 @@ static void create(unsigned cls, int hardware)
     context = _mesa_create_context(visual, NULL, &functions, NULL);
     CHECK(context);
     _mesa_enable_sw_extensions(context);
+    _mesa_enable_1_3_extensions(context);
+    _mesa_enable_1_4_extensions(context);
     framebuffer = _mesa_create_framebuffer(visual);
     CHECK(framebuffer);
-    init_rb(&front, layout.front, layout.pitch, 0);
-    init_rb(&back, layout.back, layout.pitch, 0);
-    init_rb(&depth, layout.depth, layout.depth_pitch, 1);
+    planes = (struct sis315_planes){0, plane_address, W, H, 32, mode};
+    CHECK(!sis315_rb_colour(&front, &planes, 0) && !sis315_rb_colour(&back, &planes, 1) && !sis315_rb_depth(&depth, &planes));
     _mesa_add_renderbuffer(framebuffer, BUFFER_FRONT_LEFT, &front.base);
     _mesa_add_renderbuffer(framebuffer, BUFFER_BACK_LEFT, &back.base);
     _mesa_add_renderbuffer(framebuffer, BUFFER_DEPTH, &depth.base);
+    if (sbits) {
+        CHECK(!sis315_rb_stencil(&stencil, &planes));
+        _mesa_add_renderbuffer(framebuffer, BUFFER_STENCIL, &stencil.base);
+    }
     CHECK(_swrast_CreateContext(context) && _vbo_CreateContext(context) && _tnl_CreateContext(context) &&
           _swsetup_CreateContext(context));
     _swsetup_Wakeup(context);
@@ -195,8 +143,11 @@ static void create(unsigned cls, int hardware)
     _mesa_make_current(context, framebuffer, framebuffer);
     _mesa_resize_framebuffer(context, framebuffer, W, H);
     memset(&render, 0, sizeof render);
-    render.target = (struct sis315_target){cls, W, H, 32, layout.back, layout.pitch, 16, layout.depth,
-                                           layout.depth_pitch, VRAM};
+    render.target = (struct sis315_target){.chip_class = cls, .width = W, .height = H, .colour_bpp = 32,
+                                           .colour_offset = layout.back, .colour_pitch = layout.pitch,
+                                           .depth_bpp = layout.depth_bpp, .depth_mode = mode,
+                                           .depth_offset = layout.depth, .depth_pitch = layout.depth_pitch,
+                                           .vram_bytes = VRAM};
     render.front_offset = layout.front;
     render.back_offset = layout.back;
     render.heap_offset = layout.texture;
@@ -317,27 +268,195 @@ static void scene_lines(void)
     glFinish();
 }
 
-static void scene_fallback(void)
+static void perspective(void)
 {
-    /* Fog and a partly clipped triangle: both must stay on Mesa's swrast path. */
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glFrustum(-1, 1, -1, 1, 1, 10);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+}
+static void identity(void)
+{
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+}
+
+static void scene_fog_clip(void)
+{
+    /* Linear and EXP2 fog on the chip, and a triangle crossing the near plane (the engine clips). */
+    static const GLfloat colour[4] = {0.25f, 0.5f, 0.75f, 1};
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_FOG); glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_START, 0); glFogf(GL_FOG_END, 1);
+    perspective();
+    glEnable(GL_FOG); glFogfv(GL_FOG_COLOR, colour);
+    glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_START, 2); glFogf(GL_FOG_END, 6);
     glBegin(GL_TRIANGLES);
-    glColor3f(1, 0, 0); glVertex3f(-0.5f, -0.5f, -0.5f); glVertex3f(0.5f, -0.5f, 0); glVertex3f(0, 0.5f, 0.5f);
+    glColor3f(1, 0, 0); glVertex3f(-2, -2, -3); glColor3f(0, 1, 0); glVertex3f(0, -2, -5); glColor3f(1, 1, 1); glVertex3f(-1, 0, -3);
+    glEnd();
+    glFogi(GL_FOG_MODE, GL_EXP2); glFogf(GL_FOG_DENSITY, 0.2f);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 1, 0); glVertex3f(0.5f, -2, -3); glVertex3f(2, -2, -4); glVertex3f(1, 0, -3);
     glEnd();
     glDisable(GL_FOG);
-    glBegin(GL_TRIANGLES);
-    glColor3f(0, 1, 0); glVertex3f(-1.5f, -0.5f, 0); glVertex3f(0.5f, 0.9f, 0); glVertex3f(0.2f, -0.9f, 0);
+    glBegin(GL_TRIANGLES); /* one vertex behind the eye */
+    glColor3f(0, 1, 1); glVertex3f(-1, 0.5f, -2); glVertex3f(1, 0.5f, -2); glVertex3f(0, 1.5f, 1);
     glEnd();
+    glFinish();
+    identity();
+}
+
+static void scene_stencil(void)
+{
+    /* Z24S8: 3D clear of depth and stencil, a stencil mask, drawing through it, depth on the word. */
+    glClearColor(0, 0, 0, 1);
+    glClearStencil(0); glClearDepth(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-0.8f, -0.8f); glVertex2f(0.8f, -0.8f); glVertex2f(0, 0.8f);
+    glEnd();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilFunc(GL_EQUAL, 1, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    glBegin(GL_QUADS);
+    glColor3f(1, 0.5f, 0); glVertex3f(-1, -1, 0.2f); glVertex3f(1, -1, 0.2f); glVertex3f(1, 1, 0.2f); glVertex3f(-1, 1, 0.2f);
+    glEnd();
+    glDisable(GL_STENCIL_TEST);
+    glBegin(GL_TRIANGLES); /* depth test against the Z24S8 word */
+    glColor3f(0, 0, 1); glVertex3f(-1, -1, 0.5f); glVertex3f(1, -1, -0.5f); glVertex3f(0, 1, 0);
+    glEnd();
+    glDisable(GL_DEPTH_TEST);
+    /* a scissored stencil-only clear */
+    glEnable(GL_SCISSOR_TEST); glScissor(0, 0, 64, 64); glClearStencil(7); glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
     glFinish();
 }
 
-struct scene { const char *name; void (*draw)(void); int expect_hw; };
+static void scene_z32(void)
+{
+    glClearColor(0, 0, 0, 1); glClearDepth(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0, 0); glVertex3f(-1, -1, -0.5f); glVertex3f(1, -1, 0.5f); glVertex3f(0, 1, 0);
+    glColor3f(0, 1, 0); glVertex3f(-1, 1, -0.2f); glVertex3f(1, 1, 0.2f); glVertex3f(0, -1, 0.1f);
+    glEnd();
+    glDisable(GL_DEPTH_TEST);
+    glFinish();
+}
+
+static void upload_levels(GLint internal, GLenum format, GLenum type, unsigned size, int chain)
+{
+    static GLubyte texels[64 * 64 * 4];
+    for (unsigned level = 0, s = size; s >= 1; ++level, s /= 2) {
+        for (unsigned i = 0; i < s * s * 4; ++i) texels[i] = (GLubyte)((i * 37u + level * 80u + 11u) & 255u);
+        glTexImage2D(GL_TEXTURE_2D, (GLint)level, internal, (GLsizei)s, (GLsizei)s, 0, format, type, texels);
+        if (!chain) break;
+    }
+}
+
+static void scene_textures(void)
+{
+    /* Mipmaps (trilinear), two units (MODULATE then ADD), BLEND with an environment colour,
+     * the ICD's formats (RGBA4 -> A4R4G4B4, RGB5 -> X1R5G5B5, LUMINANCE -> X8R8G8B8, GL_RGB from
+     * 5-6-5 -> X1R5G5B5), a 4x4 texture with 16-byte rows, mirror and clamp wrapping. */
+    static const GLfloat env[4] = {0.2f, 0.4f, 1.0f, 1};
+    GLuint t[6];
+    glClearColor(0.1f, 0.1f, 0.1f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glGenTextures(6, t);
+    glBindTexture(GL_TEXTURE_2D, t[0]);
+    upload_levels(GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, 64, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBegin(GL_QUADS); /* minified: 64 texels over about 24 pixels */
+    glColor3f(1, 1, 1);
+    glTexCoord2f(0, 0); glVertex2f(-1, -1); glTexCoord2f(1, 0); glVertex2f(-0.6f, -1);
+    glTexCoord2f(1, 1); glVertex2f(-0.6f, -0.6f); glTexCoord2f(0, 1); glVertex2f(-1, -0.6f);
+    glEnd();
+    /* two units */
+    glActiveTextureARB(GL_TEXTURE1_ARB);
+    glBindTexture(GL_TEXTURE_2D, t[1]);
+    upload_levels(GL_RGB, GL_RGB, GL_UNSIGNED_BYTE, 4, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
+    glBegin(GL_QUADS);
+    glColor3f(0.5f, 0.5f, 0.5f);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 0, 0); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 0, 0); glVertex2f(-0.5f, -1);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 1, 0); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 2, 0); glVertex2f(0, -1);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 1, 1); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 2, 2); glVertex2f(0, -0.5f);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 0, 1); glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 0, 2); glVertex2f(-0.5f, -0.5f);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    /* BLEND with a luminance texture, and the formats */
+    {
+        static const struct { GLint internal; GLenum format, type; GLenum mode; float x, y; } f[5] = {
+            {GL_LUMINANCE, GL_LUMINANCE, GL_UNSIGNED_BYTE, GL_BLEND, 0.1f, -1},
+            {GL_RGBA4, GL_RGBA, GL_UNSIGNED_BYTE, GL_REPLACE, 0.6f, -1},
+            {GL_RGB5, GL_RGB, GL_UNSIGNED_BYTE, GL_REPLACE, -1, -0.4f},
+            {GL_RGB, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, GL_DECAL, -0.5f, -0.4f},
+            {GL_INTENSITY, GL_LUMINANCE, GL_UNSIGNED_BYTE, GL_MODULATE, 0, -0.4f},
+        };
+        glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, env);
+        for (unsigned i = 0; i < 5; ++i) {
+            glBindTexture(GL_TEXTURE_2D, t[2 + (i % 4)]);
+            upload_levels(f[i].internal, f[i].format, f[i].type, 16, 0);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, i == 1 ? GL_MIRRORED_REPEAT : GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, i == 2 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+            glEnable(GL_TEXTURE_2D);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, f[i].mode);
+            glBegin(GL_QUADS);
+            glColor4f(1, 1, 1, 0.75f);
+            glTexCoord2f(0, 0); glVertex2f(f[i].x, f[i].y); glTexCoord2f(2, 0); glVertex2f(f[i].x + 0.4f, f[i].y);
+            glTexCoord2f(2, 2); glVertex2f(f[i].x + 0.4f, f[i].y + 0.4f); glTexCoord2f(0, 2); glVertex2f(f[i].x, f[i].y + 0.4f);
+            glEnd();
+        }
+    }
+    glDisable(GL_TEXTURE_2D);
+    glFinish();
+    glDeleteTextures(6, t);
+}
+
+static void scene_fallback(void)
+{
+    /* Line polygon mode and a texture LOD bias: both stay on Mesa's swrast path. */
+    static GLubyte texels[16 * 16 * 4];
+    GLuint t;
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0, 0); glVertex2f(-0.5f, -0.5f); glVertex2f(0.5f, -0.5f); glVertex2f(0, 0.5f);
+    glEnd();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    memset(texels, 200, sizeof texels);
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexEnvf(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 1.5f);
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_TRIANGLES);
+    glTexCoord2f(0, 0); glVertex2f(0.5f, 0.5f); glTexCoord2f(1, 0); glVertex2f(0.9f, 0.5f); glTexCoord2f(0, 1); glVertex2f(0.5f, 0.9f);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glFinish();
+    glDeleteTextures(1, &t);
+}
+
+struct scene { const char *name; void (*draw)(void); int expect_hw; enum sis315_depth mode; };
 static const struct scene scenes[] = {
-    {"triangle", scene_triangle, 1}, {"depth/cull/perspective/flat", scene_depth, 1},
-    {"texture/blend/alpha", scene_texture, 1}, {"lines/points/scissor/mask", scene_lines, 1},
-    {"fog+clipped (swrast)", scene_fallback, 0},
+    {"triangle", scene_triangle, 1, SIS315_Z16}, {"depth/cull/perspective/flat", scene_depth, 1, SIS315_Z16},
+    {"texture/blend/alpha", scene_texture, 1, SIS315_Z16}, {"lines/points/scissor/mask", scene_lines, 1, SIS315_Z16},
+    {"fog/near-plane clip", scene_fog_clip, 1, SIS315_Z16}, {"stencil/Z24S8/3D clear", scene_stencil, 1, SIS315_Z24S8},
+    {"Z32 depth", scene_z32, 1, SIS315_Z32}, {"mipmaps/2 units/env/formats", scene_textures, 1, SIS315_Z16},
+    {"line mode+LOD bias (swrast)", scene_fallback, 0, SIS315_Z16},
 };
 
 static uint8_t image[2][W * H * 4];
@@ -346,7 +465,7 @@ static void run(unsigned cls, const struct scene *s)
 {
     unsigned long hw_batches, sw_batches, same = 0, close = 0, differ = 0;
     for (int pass = 0; pass < 2; ++pass) {
-        create(cls, pass == 0);
+        create(cls, pass == 0, s->mode);
         s->draw();
         CHECK(!glGetError());
         CHECK(!render.error && !refused && !violations);

@@ -3,9 +3,9 @@
  * DRM frontend (the shared transport, drivers/video/drm). Family-private: no process or SDK ABI.
  * The session wraps sis315_3d_owner.c with the provider's resources: the claim and kernel view
  * of the 3D video memory, the durable attempt marker, the presenter section and the stop path.
- * Not admitted: the sis315 descriptor keeps R3D_SOFTWARE_ONLY until a hardware qualification,
- * so render3d never attaches this backend and no client reaches the session yet
- * (docs/design/gpu-historical-ports.md, "Round 18"). */
+ * Admitted in round 3 (lead decision 2026-11-28): R3D_UNQUALIFIED with sis315_3d_backend, the
+ * first-use functional test at every session open, hangs quarantine the provider, a failed test
+ * or a retained marker loses the 3D path only (docs/design/gpu-historical-ports.md, "Round 19"). */
 #ifndef CIUKI_SIS315_3D_GL_H
 #define CIUKI_SIS315_3D_GL_H
 #include <stdbool.h>

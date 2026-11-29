@@ -1,6 +1,8 @@
 # SiS 315/330 3D command grammar (CiukiOS interoperability specification)
 
-Status: derived 2026-11-28 (fx-sis315 round 2) under the owner decision of 2026-11-28 10:43 (option 1).
+Status: derived 2026-11-28 (fx-sis315 round 2) under the owner decision of 2026-11-28 10:43 (option 1);
+extended 2026-11-29 (round 3) with the features the ICD drives on the chip: fog, stencil, culling, mipmaps,
+two texture units, all texture environments, the upload formats, 32-bit depth, the 3D clear and clipping.
 This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
@@ -17,6 +19,12 @@ Two evidence kinds are used; every item below carries one tag.
 - **[D:address]** static disassembly of the same ICD (`llvm-objdump`/`objdump -d -M intel`), with the virtual
   address of the instruction that establishes the fact (image base 0x69000000).
 - **[X:file:line]** a public open-source file in the tree (the X.Org `xf86-video-sis-0.12.0` DDX).
+
+Round 3 captures are tagged **[C:scene/mark]**: the scene of the harness and the marker the harness
+writes before each GL call sequence. They are regenerated from the owner's pack by
+`tests/host/test_sis315_vendor.py` (which also pins the facts below that carry a scene/mark tag) into the
+ignored `build/sis315-vendor/run`; chip type 7 gives class 0x400, 16 class 0x800, pixel formats 2, 6 and 10
+are the ICD's 16-bit, 24/8 and 32-bit depth formats.
 
 The analysed binaries come from the owner-supplied driver pack (ignored by git, never committed or
 redistributed): `third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)/Driver/D/`.
@@ -93,9 +101,14 @@ to group the packet data]. Every vertex is (all [C], scenes `tri`, `tex`, `texmo
 | 0-2 | x, y, z (IEEE binary32, object coordinates) | | | |
 | 3 | colour, A8R8G8B8 (`0xFFFF0000` is opaque red) | `0x0F` | `0x00006210` | `0x00400000` (4 words) |
 | 4-5 | s, t (binary32), texture unit 0 | `0x3F` | `0x00986210` | `0x00600000` (6 words) |
+| 6-7 | s, t, texture unit 1 | `0xFF` | class 0x400 `0xBA986210`, class 0x800 `0xDC986210` | `0x00800000` (8 words) |
 
-0x8AAC is the component-enable mask and 0x8AB0 the component-format word; only the two layouts above are
-used by CiukiOS. Primitives are independent lists: a quad was sent as two triangles (six vertices) [C:tex].
+0x8AAC is the component-enable mask and 0x8AB0 the component-format word [C:multitex/mt_modulate, both
+classes for the eight-word layout]. Primitives are independent lists: a quad was sent as two triangles (six
+vertices) [C:tex]. 0x8ADC is `0` for object coordinates. The ICD's 3D clear (Section 7.2) sends window
+coordinates instead: 0x8ADC = `0x48`, x and y in pixels (origin top-left), z the depth value itself and a
+zero colour word, as a pre-transformed six-vertex quad with 0x8AE8 = `0x300000A8` (class 0x400) or
+`0x30000428` (class 0x800) [C:stencil/s_clear_zs, both classes].
 
 Register 0x8AE8 selects primitive and shading [C:lines, blends]:
 
@@ -106,14 +119,21 @@ Register 0x8AE8 selects primitive and shading [C:lines, blends]:
 | line list | `0x41B060A4` | `0x41B02024` |
 | point list | `0x11B060A0` | `0x11B02020` |
 
-Bits [31:28] are the shading/primitive mode (4 smooth, 3 flat, 1 point) and the low byte the primitive
-type; both classes differ only in bits [15:8].
+Bits [30:28] are the shading/primitive mode (4 smooth, 3 flat, 1 point) and the low byte the primitive
+type; both classes differ only in bits [15:8]. Bit 31 selects the culled orientation when culling is
+enabled (0x8B00 bit 11, Section 6.1): clear for `glCullFace(GL_BACK)` with `glFrontFace(GL_CCW)` and for
+`GL_FRONT` with `GL_CW`, set for `GL_FRONT`/`GL_CCW` and `GL_BACK`/`GL_CW` [C:cull/c_back, c_front,
+c_cw_back, c_cw_front, both classes]. With `GL_FRONT_AND_BACK` the ICD sends no vertex packet at all
+[C:cull/c_both]; CiukiOS draws no triangle either.
 
 ## 5. Transform and viewport
 
 The engine transforms vertices itself. Registers 0x95A0-0x95DC hold a 4x4 matrix in column-major order
-(binary32) [C:tri, persp]; 0x95E0-0x9630 hold an identity matrix and are re-sent unchanged by every draw
-[C]. 0x9408-0x941C hold the viewport mapping, and 0x8B64/0x8B68 the clip rectangle. The ICD computes them
+(binary32) [C:tri, persp]. 0x95E0-0x960C hold the upper three rows of the model-view matrix (twelve
+words, column by column) and 0x9610-0x9630 the 3x3 normal matrix: both are identity in round 2's captures,
+and follow `glTranslatef` in [C:mv/mv_translate, fog2/f_mv]; the fog distance (Section 6.6) is computed from
+the model-view. CiukiOS sends Mesa's model-view and the inverse transpose of its upper 3x3; the chip's
+lighting is not used (Mesa lights the vertices), so the normal matrix only has to be finite. 0x9408-0x941C hold the viewport mapping, and 0x8B64/0x8B68 the clip rectangle. The ICD computes them
 from the GL state as follows (window of height H; GL viewport x0, y0, w, h; depth range n, f):
 
 | Register | Class 0x400 | Class 0x800 |
@@ -134,47 +154,14 @@ context initialisation writes `0x60000000` to 0x8B64 before any clip is known [C
 0x9A10-0x9AAC are written with constants by every draw (materials and the light-model ambient, unused when
 the vertex colour is supplied) [C].
 
-## 6. State registers
+Clipping. The ICD sends triangles that cross the near plane or lie partly outside the view volume as they
+are, in one packet, without splitting them [C:clip/k_near and the other `k_` marks, both classes]: the
+transform engine clips. CiukiOS does the same (its renderer no longer falls back to Mesa for clipped
+primitives). The host model clips against the near and far planes of the 0x95A0 output and bounds x and y by
+the clip rectangle; that the hardware clips this way, and that no pixel leaves 0x8B64/0x8B68 in doing so,
+is exact-chip items E11 and E5.
 
-| Register | Field | Meaning | Evidence |
-| --- | --- | --- | --- |
-| 0x8B00 | per class base | enable word: class 0x400 base `0x000000A0`, class 0x800 base `0x20210084` | [C] |
-| | bit 1 | blending | [C:blends] |
-| | bit 3 | fog (not used by CiukiOS) | [C:fog] |
-| | bit 11 | face culling (not used by CiukiOS: culling is done before submission) | [C:blends] |
-| | bits 12, 10, 9 (`0x1600`) | texture unit 0 enable | [C:tex] |
-| | bit 17 | alpha test | [C:blends] |
-| | bit 19 | depth test | [C:zfuncs] |
-| | bit 20 | depth write | [C:zfuncs] |
-| | class 0x800 bits 15, 5 | flat shading (with 0x8AE8) | [C:blends] |
-| 0x8B04 | per class | class 0x400 `0x02592140` (+ bit 17 when textured, + bit 14 when a colour mask is set); class 0x800 `0x06802040` (+ bit 17 textured, + bit 14 colour mask) | [C] |
-| 0x8B08 | [11:0] | depth pitch in 32-bit words | [C:pitch] |
-| | [18:16] | depth function, `GL_NEVER..GL_ALWAYS` minus 0x200 | [C:zfuncs] |
-| | bit 23 | 32-bit depth (24/8 and 32-bit formats); clear for 16-bit depth | [C:pf6, pf10] |
-| | [31:24] | `0xF0` | [C] |
-| 0x8B0C | | `0xFFFFFFFF` (written twice per draw) | [C] |
-| 0x8B14 | | depth buffer address / 4 | [C:pitch, VM base sweep] |
-| 0x8B18 | [26:24] | alpha function, `GL_NEVER..GL_ALWAYS` minus 0x200 | [C:blends] |
-| | [23:16] | alpha reference, 0-255 | [C:blends] |
-| 0x8B20 | [11:0] | colour pitch in 32-bit words | [C:pitch, tri320] |
-| | [23:16] | colour format: `0x33` A8R8G8B8, `0x00` R5G6B5 | [C:bpp16] |
-| | [31:24] | `0x0C` | [C] |
-| 0x8B24 | | colour write mask, one byte per channel A, R, G, B (`0xFF` writes) | [C:blends colormask] |
-| 0x8B28 | | colour buffer address / 2 | [C:pitch, VM base sweep] |
-| 0x8B3C | | fog colour (not used by CiukiOS) | [C:fog] |
-| 0x8B5C | [7:4], [3:0] | source and destination blend factor: 0 ZERO, 1 ONE, 2 SRC_COLOR, 3 ONE_MINUS_SRC_COLOR, 4 SRC_ALPHA, 5 ONE_MINUS_SRC_ALPHA, 6 DST_ALPHA, 7 ONE_MINUS_DST_ALPHA, 8 DST_COLOR, 9 ONE_MINUS_DST_COLOR, 10 SRC_ALPHA_SATURATE; bit 20 set while blending | [C:blends, all eight pairs] |
-| 0x8B60 | | `0` (written with 0x8B5C) | [C] |
-| 0x8BA0 | [31:24] | texture format: `0x73` A8R8G8B8, `0x60` R5G6B5 | [C:texmodes] |
-| | [17:16], [21:20] | wrap: `3` repeat (s, t) at [17:16], `3` clamp at [21:20] | [C:texmodes] |
-| | [15:0] | class 0x400 `0x0004`, class 0x800 `0x0001` | [C] |
-| 0x8BA4 | | filter: `0` nearest, `0x00048000` linear (minification and magnification) | [C:tex, texmodes] |
-| 0x8BA8 | | texture size: class 0x400 `(width << 12) | height`; class 0x800 adds `0x01000000` | [C:tex, texmodes] |
-| 0x8BB4 | | texture environment colour | [C] |
-| 0x8BB8 | | texture address (bytes) | [C:texmodes] |
-| 0x8BE8 | | `0x0C010000` | [C] |
-| 0x8D34, 0x8D44 | | class 0x400 colour/alpha combiner of unit 0 as captured per environment: untextured `0x60510500/0x18C6A000`; MODULATE `0x50560500/0x50D83000`; REPLACE `0x60510500/0x60C43000`; DECAL `0x61469401/0x50C43000`; BLEND `0x21461401/0x50D83000` (not used by CiukiOS); MODULATE with R5G6B5 `0x50560500/0x50C43000`. Read as separate words: colour `0x50560500` Cf*Ct, `0x60510500` Ct, `0x61469401` Cf*(1-At)+Ct*At; alpha `0x50D83000` Af*At, `0x60C43000` At, `0x50C43000` Af | [C:texmodes] |
-| 0x8DB0, 0x8DB4 | | class 0x800 colour combiner of unit 0: MODULATE `0x00002101/0x0A068080`, REPLACE `0x01002101/0x0C008080`, DECAL `0x01006101/0x0AE686A6` | [C:texmodes] |
-| 0x8DF0, 0x8DF4 | | class 0x800 alpha combiner of unit 0: Af*At `0x00002101/0x0A068080`, At `0x01002101/0x0C008080`, Af `0x01002101/0x0A008080` | [C:texmodes, R5G6B5] |
+## 6. State registers
 
 The ICD re-sends a complete state block before every primitive batch, followed by a class-specific flush
 sequence, the vertex packet and an end sequence [C:tri, both classes]:
@@ -182,11 +169,140 @@ sequence, the vertex packet and an end sequence [C:tri, both classes]:
 - class 0x400, before the packet: 0x8B04 = `state | 0x00208000`, 0x8B04 = `state`, eight writes 0x8B00 =
   `enable | 0x40200040`, 0x8B00 = `enable`; after the packet: four writes 0x8D60 = `2`, then the same
   flush.
-- class 0x800, before the packet: 0x8B04 = `state`, four writes 0x8B00 = `enable | 0x40`, 0x8B00 =
+- class 0x800, before the packet: 0x8B04 = `state`, four writes 0x8B00 = `enable | 0x00200040`, 0x8B00 =
   `enable`; after the packet: 0x8D60 = `3`, then the same flush.
 
 The exact effect of these sequences is not documented; CiukiOS reproduces them word for word (exact-chip
 item E3).
+
+### 6.1 Enable and state words
+
+| Register | Field | Meaning | Evidence |
+| --- | --- | --- | --- |
+| 0x8B00 | per class base | enable word: class 0x400 base `0x000000A0`, class 0x800 base `0x20210084` | [C] |
+| | bit 1 | blending | [C:blends] |
+| | bit 3 | fog (Section 6.6) | [C:fog2/f_linear] |
+| | bit 11 | face culling (orientation in 0x8AE8 bit 31, Section 4); 0x9404 bit 3 is cleared at the same time | [C:cull/c_back] |
+| | `0x1600` (bits 12, 10, 9) | texture unit 0 | [C:tex] |
+| | `0x2600` (bits 13, 10, 9) | texture units 0 and 1 | [C:multitex/mt_modulate] |
+| | bit 17 | alpha test | [C:blends] |
+| | bit 19 | depth test | [C:zfuncs] |
+| | bit 20 | depth (or stencil) write | [C:zfuncs; stencil/s0207] |
+| | bit 22 | stencil test | [C:stencil/s0200..s0207] |
+| | class 0x800 bits 15, 5 | flat shading (with 0x8AE8) | [C:blends] |
+| 0x8B04 | per class | class 0x400 `0x02592140`, class 0x800 `0x06802040`; + bit 17 when textured, + bit 14 when a colour mask is set, + bit 11 when stencil is written but depth is not (stencil enabled, depth test or depth mask off) | [C; stencil/s_refmask `0x02592940`] |
+
+The ICD also sets 0x8B00 bit 9 alone for `glHint(GL_FOG_HINT, GL_NICEST)` and when only texture unit 1 is
+enabled, and 0x8B04 bit 5 for a texture LOD bias [C:fog2/f_nicest, multitex/mt_unit1_only, filters/lod_bias];
+CiukiOS leaves those three states to Mesa's software path and the verifier refuses the bits.
+
+### 6.2 Depth, stencil and colour buffers
+
+| Register | Field | Meaning | Evidence |
+| --- | --- | --- | --- |
+| 0x8B08 | [11:0] | depth pitch in 32-bit words | [C:pitch] |
+| | [18:16] | depth function, `GL_NEVER..GL_ALWAYS` minus 0x200 | [C:zfuncs] |
+| | [31:20] | layout: `0xF00` 16-bit; `0xF08` (class 0x400) / `0xF18` (class 0x800) 32-bit depth; `0xF0B` / `0xF1F` the 24/8 format with stencil | [C:depthclr/pf10 d_clear1; stencil/pf6 s_refmask] |
+| 0x8B0C | [31:24] | stencil write mask; [23:0] `0xFFFFFF` (depth bytes written) or `0` (stencil-only clear); `0xFFFFFFFF` without stencil (written twice per draw) | [C:stencil/s_wmask `0x0F000000`, s_clear_mask] |
+| 0x8B14 | | depth buffer address / 4 | [C:pitch, VM base sweep] |
+| 0x8B50 | [26:24], [15:8], [7:0] | stencil function (`GL_NEVER..` minus 0x200), reference, value mask | [C:stencil/s_refmask `0x02005A3C`] |
+| 0x8B54 | [31:24], [23:20], [19:16], [15:12] | write mask, fail, depth-fail, depth-pass operation: 0 KEEP, 1 ZERO, 2 REPLACE, 3 INCR, 4 DECR, 5 INVERT, 6 INCR_WRAP, 7 DECR_WRAP | [C:stencil/s_op_idi `0xFF345000`, s_op_wrap `0xFF670000`, s_op_z `0xFF234000`] |
+| 0x8B18 | [26:24] | alpha function, `GL_NEVER..GL_ALWAYS` minus 0x200 | [C:blends] |
+| | [23:16] | alpha reference, 0-255 | [C:blends] |
+| 0x8B20 | [11:0] | colour pitch in 32-bit words | [C:pitch, tri320] |
+| | [23:16] | colour format: `0x33` A8R8G8B8, `0x00` R5G6B5 | [C:bpp16] |
+| | [31:24] | `0x0C` | [C] |
+| 0x8B24 | | colour write mask, one byte per channel A, R, G, B (`0xFF` writes) | [C:blends colormask] |
+| 0x8B28 | | colour buffer address / 2 | [C:pitch, VM base sweep] |
+| 0x8B5C | [7:4], [3:0] | source and destination blend factor: 0 ZERO, 1 ONE, 2 SRC_COLOR, 3 ONE_MINUS_SRC_COLOR, 4 SRC_ALPHA, 5 ONE_MINUS_SRC_ALPHA, 6 DST_ALPHA, 7 ONE_MINUS_DST_ALPHA, 8 DST_COLOR, 9 ONE_MINUS_DST_COLOR, 10 SRC_ALPHA_SATURATE; bit 20 set while blending | [C:blends, all eight pairs] |
+| 0x8B60 | | `0` (written with 0x8B5C) | [C] |
+
+32-bit depth encoding. The ICD's 32-bit depth word is a 26-bit floating value: the binary32 bits of z
+shifted right by four with the exponent rebased, so that 1.0 is `0x02000000`, 0.5 `0x01F80000`, 0.25
+`0x01F00000` and 0.75 `0x01FC0000`; decoding is `((word & 0x03FFFFFF) + 0x01F80000) << 4` as binary32
+[C:zread/pf10, the ICD's own CPU read-back of planted words; depthclr/pf10 for the 2D clear value]. CiukiOS
+uses this encoding for the 32-bit layout (`sis315_depth32_encode`/`_decode`).
+
+The 24/8 format: the ICD's read-back takes the stencil from bits [31:24] and decodes the depth from bits
+[25:0] with the same function [C:zread/pf6], and it programs the stencil layout `0xF0B`/`0xF1F` only while
+stencil is enabled, the plain 32-bit layout `0xF08`/`0xF18` otherwise [C:stencil/pf6 clear, depthclr/pf6].
+The two depth fields overlap in bits 24-25, so the hardware's real 24/8 depth field is not determined by
+the captures. CiukiOS keeps the stencil layout for every draw on a 24/8 surface and uses, in its model, the
+32-bit encoding shifted right by two in bits [23:0] (exact-chip item E10).
+
+### 6.3 Texture units
+
+The ICD drives two texture units; unit 0's registers start at 0x8BA0 and unit 1's at 0x8C00 (offset +0x60
+per unit; units 2 and 3 at 0x8C60 and 0x8CC0 are only initialised) [C:multitex, mtenv]. The vertex carries
+one s, t pair per enabled unit (Section 4). Unit 1 combines the output of unit 0 (Section 6.5). The ICD
+enables unit 1 alone by moving nothing (0x8B00 bit 9 only, Section 6.1); CiukiOS leaves that to Mesa.
+
+### 6.4 Texture registers (offsets from the unit base)
+
+| Offset | Field | Meaning | Evidence |
+| --- | --- | --- | --- |
+| +0x00 | [31:24] | format: `0x73` A8R8G8B8, `0x74` X8R8G8B8 (alpha ignored, stored `0xFF`), `0x63` A4R4G4B4, `0x60` X1R5G5B5 | [C:formats, texel dumps] |
+| | [23:16] | wrap, s in the odd bits, t in the even bits: repeat s `0x01` / t `0x02`, mirror `0x04` / `0x08`, clamp to edge `0x10` / `0x20`, border `0x44` / `0x88`; `GL_CLAMP` is sent as clamp to edge | [C:wrap, all 25 pairs] |
+| | [11:8] | number of mipmap levels minus one | [C:mip/m_nn] |
+| | [7:0] | stage word: unit 0 `0x04` (class 0x400) or `0x01` (class 0x800), `0x01` when both units are enabled; unit 1 `0x00` | [C:formats, multitex] |
+| +0x04 | | filter: bit 15 minification linear, bit 18 magnification linear, [17:16] mipmapping `1` nearest level, `2` linear between levels | [C:filters, all twelve pairs] |
+| +0x08 | | size: `(width << 12) | height` (powers of two up to 2048); class 0x800 adds `0x01000000` | [C:tex, narrow] |
+| +0x14 | | `0xFFFFFFFF` in the first draw after the texture's texels changed, `0` in later draws (a texture-cache invalidate, exact-chip item E13) | [C:formats (every mark), envc/c_zero then c_red] |
+| +0x18 + 4l | | address of level l (bytes, VM base included), l = 0..11 | [C:mip, narrow] |
+| +0x48 + 2l | | pitch halfwords, two levels per register (level l in the high half when l is even): `log2(pitch) << 9 | 1` | [C:narrow, mip] |
+
+Formats the ICD chooses for each GL internal format [C:formats, pinned by the vendor test]: `GL_RGBA4` A4R4G4B4;
+`GL_RGB5`, `GL_R3_G3_B2` and `GL_RGB` given as `GL_UNSIGNED_SHORT_5_6_5` X1R5G5B5; formats without alpha
+(`GL_RGB`, `GL_RGB8`, `GL_LUMINANCE`, `GL_LUMINANCE4/8`) X8R8G8B8; every format with alpha (including
+`GL_RGB5_A1`, `GL_RGBA2`, `GL_ALPHA`, `GL_INTENSITY`, `GL_LUMINANCE_ALPHA`) A8R8G8B8. Luminance and
+intensity texels are replicated into R, G and B (and A for intensity) [C:formats texel dumps x_l8, x_i8].
+CiukiOS uploads in the same formats.
+
+Texture pitch. No register carries the row pitch of level 0 other than the pitch halfwords, which hold its
+base-two logarithm, so the pitch is a power of two; the harness's surfaces use 64-byte alignment, so
+narrow textures appeared with a 64-byte pitch [C:narrow]. CiukiOS stores each level at the next power of
+two of its row bytes, at least 16 bytes (exact-chip item E9), 16-byte aligned.
+
+### 6.5 Texture environment (combiners)
+
+Class 0x400 has one colour and one alpha combiner word per unit (unit 0 0x8D34/0x8D44, unit 1
+0x8D38/0x8D48) and one environment colour for both units (0x8D30, A8R8G8B8); class 0x800 has two words per
+combiner (unit 0 colour 0x8DB0/0x8DB4, alpha 0x8DF0/0x8DF4; unit 1 0x8DB8/0x8DBC, 0x8DF8/0x8DFC) and one
+environment colour per unit (0x8D90, 0x8D94) [C:texenv, mtenv, envc]. The words per operation (C the
+incoming colour: the fragment for unit 0, unit 0's result for unit 1; t the texel; c the environment colour):
+
+| Operation | 0x400 unit 0 | 0x400 unit 1 | 0x800 unit 0 | 0x800 unit 1 |
+| --- | --- | --- | --- | --- |
+| colour C | `0x50510500` | `0x50510500` | `0x01002101/0x0A008080` | `0x01002101/0x0A008080` |
+| colour C * Ct | `0x50560500` | `0x50570500` | `0x00002101/0x0A068080` | `0x00002101/0x0A078080` |
+| colour Ct | `0x60510500` | `0x70510500` | `0x01002101/0x0C008080` | `0x01002101/0x0E008080` |
+| colour C(1-At)+Ct At | `0x61469401` | `0x71479401` | `0x01006101/0x0AE686A6` | `0x01006101/0x0AE787A7` |
+| colour C(1-Ct)+Cc Ct | `0x21461401` | `0x21471401` | `0x01006101/0x0AC68692` | `0x01006101/0x0AC78793` |
+| colour C + Ct | `0x51810500` | `0x51C10500` | `0x01016101/0x0AC08680` | `0x01016101/0x0AC08780` |
+| alpha A | `0x50C43000` | `0x50C43000` | as colour C | as colour C |
+| alpha A * At | `0x50D83000` | `0x50DC3000` | as colour C * Ct | as colour C * Ct |
+| alpha At | `0x60C43000` | `0x70C43000` | as colour Ct | as colour Ct |
+| alpha A(1-At)+Ac At | `0x2298A001` | `0x229CA001` | not expressed | not expressed |
+| alpha A + At | `0x50C4C000` | `0x50C4D000` | as colour C + Ct | as colour C + Ct |
+
+The GL 1.3 environment table (OpenGL 1.3 specification, tables 3.22 and 3.23) maps onto these per base
+format: MODULATE, REPLACE, DECAL (RGB and RGBA only), BLEND and ADD, with C passed through for alpha
+textures. Untextured draws keep the initialisation words `0x60510500/0x18C6A000` (class 0x400); a class
+0x800 draw with one unit writes unit 1's words as `0/0x00008080`. The ICD's words for DECAL on luminance or
+alpha textures (undefined in GL) and the class 0x800 alpha BLEND of intensity textures are not used by
+CiukiOS [C:texenv/e_lum_decal, e_int_blend].
+
+### 6.6 Fog
+
+0x8B00 bit 3 enables fog; 0x9A00 carries the mode in bits [19:17]: `0x00004000` off, `0x000E4000` linear,
+`0x00064000` EXP, `0x000A4000` EXP2. 0x9A54 is the linear end, 0x9A58 `1 / (end - start)`, 0x9A5C
+`-density * log2(e)` (EXP) or `-density^2 * log2(e)` (EXP2), all binary32; 0x8B3C is `0x04000000 | R8G8B8`
+fog colour; 0x8B40, 0x8B44, 0x8B48 are written `0` with it [C:fog2/f_linear, f_linear2, f_exp, f_exp_d,
+f_exp2, both classes, pinned by the vendor test]. The ICD writes all three parameters from its current state;
+CiukiOS writes the same values. The fog distance is the eye-space z of the model-view (Section 5); the
+chip's per-vertex or per-pixel evaluation and its use of |z| are exact-chip item E7.
+
+### 6.7 Registers with fixed values
 
 Registers with one fixed value [C: identical in every capture of the class]. CiukiOS writes exactly these
 values and the verifier refuses any other:
@@ -196,27 +312,25 @@ values and the verifier refuses any other:
 | 0x8A84 | `0x04000000` | `0x84060000` | initialisation and every draw |
 | 0x8A88 | `0x3F800000` | `0x3F800000` | every draw |
 | 0x8A8C, 0x8AA4, 0x8AA8, 0x8AD4, 0x8AD8 | - | `0x40000000`, `0x0000FFFF`, `0`, `0`, `0` | class 0x800 draws |
-| 0x8ADC, 0x8AE4, 0x8AB4 | `0` | `0` | every draw |
+| 0x8AE4, 0x8AB4 | `0` | `0` | every draw |
 | 0x8B38 | `0x00008000` | `0x00008000` | initialisation |
 | 0x8B90, 0x8B94, 0x8B98 | `0x00F0F0F0`, `0x0000F0F0`, `0xF1111F1F` | `0xFE000000`, `0x0000F0F0`, `0xF1111F1F` | every draw |
 | 0x8B9C, 0x8D78, 0x8D7C, 0x8D80, 0x8E90, 0x9900 | - | `0xFE000031`, `0x3F800000`, `0x42800000`, `0x3F800000`, `0xF8000018`, `0` | class 0x800 draws |
-| 0x8C00, 0x8C60, 0x8CC0 | `0x00030000` | `0x00030000` | initialisation (units 1-3) |
-| 0x8C04, 0x8C08, 0x8C64, 0x8C68, 0x8CC4, 0x8CC8, 0x8D30 | `0` | `0` | initialisation |
-| 0x8D38, 0x8D3C, 0x8D40 | `0x14515400` | `0x14515400` | initialisation (units 1-3 combiners) |
-| 0x8D48, 0x8D4C, 0x8D50 | `0x18C6A000` | `0x18C6A000` | initialisation |
+| 0x8C60, 0x8CC0 | `0x00030000` | `0x00030000` | initialisation (units 2-3) |
+| 0x8C64, 0x8C68, 0x8CC4, 0x8CC8 | `0` | `0` | initialisation |
+| 0x8D3C, 0x8D40 | `0x14515400` | `0x14515400` | initialisation (units 2-3 combiners) |
+| 0x8D4C, 0x8D50 | `0x18C6A000` | `0x18C6A000` | initialisation |
 | 0x8D60 | `2` | `3` | end and flush sequences |
-| 0x8D90-0x8DAC, 0x8DB8, 0x8DF8 | - | `0` | class 0x800 texture state |
-| 0x8DBC, 0x8DFC | - | `0x00008080` | class 0x800 texture state |
+| 0x8D98-0x8DAC | - | `0` | class 0x800 texture state |
 | 0x9400 | `0` (initialisation), `0x20` (draws) | `0` | |
-| 0x9404 | `0x0002A808` | `0x00135008` | |
+| 0x9404 | `0x0002A808` (bit 3 clear while culling) | `0x00135008` (same) | every draw |
 | 0x9940, 0x994C, 0x9944, 0x9948 | - | `0x3F800000`, `0x3F800000`, `0`, `0` | class 0x800 initialisation |
-| 0x9A00, 0x9A04 | `0x00004000`, `0xFFFFF000` | same | every draw |
+| 0x9A04 | `0xFFFFF000` | same | every draw |
 | 0x9A10, 0x9A14, 0x9A18 | `0x434C0000` (204.0) | same | lighting constants |
 | 0x9A20, 0x9A24, 0x9A28 | `0x424C0000` (51.0) | same | |
 | 0x9A1C, 0x9A2C, 0x9A3C, 0x9A4C | `0x000000FF` | same | |
-| 0x9A30, 0x9A34, 0x9A38, 0x9A40, 0x9A44, 0x9A48, 0x9A50, 0x9A54, 0x9A58, 0x9A5C | `0` | same | |
+| 0x9A30, 0x9A34, 0x9A38, 0x9A40, 0x9A44, 0x9A48, 0x9A50 | `0` | same | |
 | 0x9AA4, 0x9AA8, 0x9AAC | `0x3E4CCCCE` (0.2) | same | light-model ambient |
-| 0x95E0-0x9630 | `0x3F800000` at every fourth register from 0x95E0, `0` elsewhere | same | identity, every draw |
 
 The context initialisation block (first dispatch of every context) is a fixed list of 56 (class 0x400)
 and 60 (class 0x800, without 0x8AC0) writes; CiukiOS emits it at the start of every submission from its own table in
@@ -231,7 +345,21 @@ in order: `DST_Y << 16 | DST_X` (0x820C), `DST_ADDR` (0x8210), `DST_HEIGHT << 16
 `RECT_HEIGHT << 16 | RECT_WIDTH` (0x8218), `PAT_FGCOLOR` (0x821C) and the command word (0x823C): ROP
 `0xF0` (pattern copy) in bits [15:8] and the colour depth in bits [17:16] (`2` 32-bit, `1` 16-bit, as the
 DDX's `SiS310_AccelDepth`). A depth clear is a 16-bit or 32-bit fill of the depth surface with the clear
-value.
+value: the 16-bit value `z * 65535`, or the 32-bit encoding of Section 6.2 [C:depthclr/pf2, pf10]. The fill
+covers the scissor box when one is set [C:depthclr/d_clear_half].
+
+### 7.2 The 3D clear of the 24/8 surface
+
+The ICD clears depth and stencil of the 24/8 format with the 3D engine, never with the 2D fill
+[C:stencil/s_clear, s_clear_zs, s_clear_mask, both classes]: a complete state block, then 0x8B00 =
+`0x00500000` (depth/stencil write and stencil test only), 0x8B04 = `0x00596140` (class 0x400) or
+`0x06006040` (class 0x800) plus bit 11 when only stencil is cleared, the colour surface with 0x8B24 = `0`
+(no colour write), 0x8B08 with function ALWAYS, 0x8B0C = `stencil write mask << 24 | 0x00FFFFFF` when depth
+is cleared (`0x00000000` low bits otherwise), 0x8B50 = `0x07000000 | value << 8 | 0xFF` (ALWAYS), 0x8B54 =
+`0x00222000` (REPLACE), the clip rectangle of the cleared area, and the pre-transformed quad of Section 4
+with z the clear depth. The ICD's clip rectangle for a whole-window clear names one row past the window
+(0x8B64 maximum = height); CiukiOS names the last row, and its verifier refuses a maximum outside the
+drawable (the vendor-capture diagnostic reports this as the only refusal of those marks).
 
 ## 8. Addresses and the VM base
 
@@ -242,15 +370,19 @@ the same amount]. What the real display driver returns is not observable without
 `VM base = 0` (engine addresses are video-memory offsets, as for the public 2D engine,
 [X:sis310_accel.h:302-307]); exact-chip item E2.
 
-## 9. Interoperability harness (not shipped)
+## 9. Interoperability harness (not shipped as part of the system)
 
 The captures were made by a CiukiOS-written i386 Linux host program that maps the ICD at its preferred
 base, provides its own implementations of the 111 Windows imports, a minimal DirectDraw 7 object model over
 a simulated video memory, and a stand-in for the display driver's private escape 0x1100 (sub-commands
 0x0C dispatch, 0x0D/0x11 engine enable and mode, 0x0F chip type, 0x12/0x15 AGP, 0x13 VM base, 0x17 engine
 registers). It then calls the exported `Drv*` entry points and draws through the returned GL dispatch
-table. The harness, the binaries and the captures stay in the ignored `build/sis315re/` tree; the CiukiOS
-tree keeps only this specification and the implementation. Scenes: clear, tri (Gouraud triangle), depth
+table. Round 2 kept the harness in an ignored investigation tree. Round 3 (lead decision 2026-11-28) moved
+the harness source, which is CiukiOS's own code, to `tests/host/sis315_vendor/`; the vendor binaries and
+the captures stay outside git: `tests/host/test_sis315_vendor.py` copies the pinned `sisgl.dll` from the
+owner's pack and regenerates every capture into the ignored `build/sis315-vendor/` on each run. Round 3
+scenes: clip, cull, envc, filters, fog2, formats, mip, mtenv, multitex, mv, narrow, texenv, wrap, depthclr
+(pixel formats 2, 6, 10), stencil (pixel format 6), zread. Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,
 flat, cull), fog, tex/texmodes (A8R8G8B8 and R5G6B5, nearest/linear, repeat/clamp, four environments),
 lines, points, scissor, viewport/depth range, perspective, window sizes 256x256 and 320x200, pitch 1024
@@ -260,13 +392,28 @@ and 2048, display depth 32 and 16 bits.
 
 | Id | Item |
 | --- | --- |
-| E1 | SiS 315/315H (PCI 0310/0315, ICD class 0x200): no 3D builders in either ICD build; grammar unknown |
+| E1 | SiS 315/315H (PCI 0310/0315, ICD class 0x200): no 3D builders in either ICD build; grammar unknown. The session plan refuses the class (`sis315_3d_class`) |
 | E2 | the engine's VM base (Section 8) |
 | E3 | the effect of the per-batch flush and end sequences (Section 6) and of the fixed context words |
 | E4 | whether class 0x800 needs 0x8AC0 (AGP vertex buffer base) when vertices are sent in the queue |
-| E5 | that the clip rectangle 0x8B64/0x8B68 bounds every pixel write of the 3D engine, including the hardware clipper's guard band (the verifier relies on it) |
+| E5 | that the clip rectangle 0x8B64/0x8B68 bounds every pixel write of the 3D engine, including the hardware clipper's guard band and the pre-transformed clear quad (the verifier relies on it) |
 | E6 | that the in-queue vertex packet is accepted in "packet mode" without the AGP vertex buffer on both classes |
-| E7 | fog, culling, stencil, multitexture, mipmaps and the remaining texture formats (not used by CiukiOS) |
+| E7 | the per-pixel rules of the round 3 features, which the host model assumes: fog evaluated per vertex from |z_eye| and interpolated; GL's level-of-detail selection and trilinear blend; mirror and border sampling with a transparent black border; the stencil and depth operation order of GL |
 | E8 | 3D idle and reset: `Q_STATUS` bits 28/25 (3D idle, 3D queue empty) as the DDX documents [X:sis310_accel.h:192-204]; reset effect on the 2D engine |
-| E9 | the texture pitch: the ICD writes texel rows at the DirectDraw surface pitch and no register carries a pitch, so the hardware rule is implied; CiukiOS uses only power-of-two textures whose rows are 64 bytes or more, where any alignment rule up to 64 bytes gives the same layout |
-| E10 | the 32-bit depth layout (24-bit depth and 8-bit stencil or 32-bit depth) behind 0x8B08 bit 23; CiukiOS uses 16-bit depth only |
+| E9 | the texture pitch: only the base-two logarithm is carried (Section 6.4); CiukiOS uses the next power of two of the row bytes, at least 16 bytes; that the chip accepts pitches under 64 bytes is not established |
+| E10 | the 24/8 depth field: the ICD reads depth from bits [25:0] and stencil from [31:24], and switches 0x8B08 between the 32-bit and the stencil layout as stencil is enabled (Section 6.2); CiukiOS keeps the stencil layout and models the depth field as the 32-bit encoding shifted right by two in bits [23:0] |
+| E11 | that the transform engine clips primitives crossing the near and far planes (the ICD sends them unclipped, Section 5) and how it treats vertices with w <= 0 |
+| E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
+| E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |
+
+## 11. The first-use functional test (CiukiOS)
+
+Every 3D session runs, before the client's first stream, a kernel-built stream through the same verifier
+and executor: the class's initialisation block, a 2D fill of the back buffer's top-left 16x16 square
+(blue), and one flat red triangle (-1,-1), (1,-1), (-1,1) with an identity transform and the GL viewport
+(0, H - 16, 16, 16), depth off. After the idle proof the kernel reads two pixels through its own view: one
+inside the triangle (x 3, y 12) must be red and one outside (x 12, y 3) blue. The stream's floating-point
+words are constants of that state (no floating point in the kernel); the host test compares the stream with
+the encoder's for the same state, word for word. A queue or idle failure quarantines the provider; wrong
+pixels from an idle engine lose only the 3D path for the boot (the session is handed back to 2D and the
+attempt marker is kept); `src/kernel/drivers/video/sis/sis315_3d_owner.c`, `sis315_3d_gl.c`.

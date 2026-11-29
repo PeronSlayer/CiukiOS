@@ -62,6 +62,13 @@ FAMILY_FILES=(
     'sdk/mesa-historical/sis315_emit.h',
     'sdk/mesa-historical/sis315_render.c',
     'sdk/mesa-historical/sis315_render.h',
+    # fx-sis315 round 3: spans, the DRI bootstrap, the module boundary and wire of ciukigl-sis315.dll.
+    'sdk/mesa-historical/sis315_spans.c',
+    'sdk/mesa-historical/sis315_spans.h',
+    'sdk/mesa-historical/sis315_dri.c',
+    'sdk/mesa-historical/sis315_module.c',
+    'sdk/mesa-historical/sis315_module.py',
+    'sdk/mesa-historical/sis315_wire.h',
     'sdk/mesa-historical/s3v_loader.c',
     'sdk/mesa-historical/s3v_probe.c',
     'sdk/mesa-historical/s3v_records.c',

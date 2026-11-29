@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS addition (fx-sis315 round 2): SiS 315/330 command encoder. Every register, value and
+ * CiukiOS addition (fx-sis315 rounds 2-3): SiS 315/330 command encoder. Every register, value and
  * sequence below is specified, with its evidence, in docs/design/sis315-3d-commands.md (Sections
  * 3-7); the section numbers are cited at each table. No vendor code or tables are copied: the
  * tables are CiukiOS's own rendering of the documented behaviour.
@@ -49,6 +49,45 @@ static void table(struct sis315_stream *s, const struct reg *r, unsigned n)
 
 static int class_ok(unsigned c) { return c == SIS315_CLASS_325 || c == SIS315_CLASS_330; }
 
+/* ---- spec 6.2 and 6.4 helpers ------------------------------------------------------------ */
+
+unsigned sis315_texel_bytes(enum sis315_texfmt f)
+{
+    return f == SIS315_TEX_ARGB8888 || f == SIS315_TEX_XRGB8888 ? 4u : 2u;
+}
+
+unsigned sis315_texture_pitch(enum sis315_texfmt f, unsigned width)
+{
+    unsigned row = width * sis315_texel_bytes(f);
+    return row < 16u ? 16u : row;
+}
+
+uint32_t sis315_depth32_encode(float z)
+{
+    /* Spec 6.2: the binary32 bits shifted right by 4, exponent rebased by 63 (1.0 -> 0x02000000). */
+    uint32_t b;
+    if (!(z > 0)) return 0;
+    if (z >= 1) return 0x02000000u;
+    b = fbits(z) >> 4;
+    return b <= 0x01f80000u ? 0 : b - 0x01f80000u;
+}
+
+float sis315_depth32_decode(uint32_t word)
+{
+    uint32_t b = ((word & 0x03ffffffu) + 0x01f80000u) << 4;
+    float f;
+    if (!(word & 0x03ffffffu)) return 0;
+    memcpy(&f, &b, 4);
+    return f;
+}
+
+static unsigned log2u(unsigned v)
+{
+    unsigned l = 0;
+    while (v > 1u) { v >>= 1; ++l; }
+    return l;
+}
+
 static int surface_ok(unsigned offset, unsigned pitch, unsigned rows, unsigned bpp, unsigned width,
                       unsigned vram)
 {
@@ -61,10 +100,23 @@ static int target_ok(const struct sis315_target *t)
 {
     return t && class_ok(t->chip_class) && t->width && t->height && t->width <= 2048 &&
            t->height <= 2048 &&
+           (t->depth_mode == SIS315_Z16 ? t->depth_bpp == 16 :
+            (t->depth_mode == SIS315_Z32 || t->depth_mode == SIS315_Z24S8) && t->depth_bpp == 32) &&
            surface_ok(t->colour_offset, t->colour_pitch, t->height, t->colour_bpp, t->width,
                       t->vram_bytes) &&
            surface_ok(t->depth_offset, t->depth_pitch, t->height, t->depth_bpp, t->width,
                       t->vram_bytes);
+}
+
+/* Spec 6.2: 8B08 bits 31:20 of each depth layout. */
+static uint32_t zmode(const struct sis315_target *t)
+{
+    int c325 = t->chip_class == SIS315_CLASS_325;
+    switch (t->depth_mode) {
+    case SIS315_Z32: return c325 ? 0xf0800000u : 0xf1800000u;
+    case SIS315_Z24S8: return c325 ? 0xf0b00000u : 0xf1f00000u;
+    default: return 0xf0000000u;
+    }
 }
 
 /* Section 6: context initialisation, class 0x400 then the class 0x800 differences. */
@@ -144,7 +196,7 @@ int sis315_emit_fill(struct sis315_stream *s, const struct sis315_target *t, uns
 {
     unsigned offset, pitch, bpp, start;
     if (!target_ok(t) || depth > 1 || !w || !h || x >= t->width || y >= t->height ||
-        w > t->width - x || h > t->height - y)
+        w > t->width - x || h > t->height - y || (depth && t->depth_mode == SIS315_Z24S8))
         return -EINVAL;
     offset = depth ? t->depth_offset : t->colour_offset;
     pitch = depth ? t->depth_pitch : t->colour_pitch;
@@ -198,41 +250,188 @@ static void multiply(float out[16], const float a[16], const float b[16])
         }
 }
 
+/* ---- spec 6.5: combiner words ------------------------------------------------------------ */
+
+/* Class 0x400: one colour and one alpha word per unit (unit 0: 0x8D34/0x8D44, unit 1:
+ * 0x8D38/0x8D48), indexed [unit][operation]. 0 marks a combination the ICD never emits. */
+static const uint32_t c325_colour[2][6] = {
+    {0x50510500, 0x50560500, 0x60510500, 0x61469401, 0x21461401, 0x51810500},
+    {0x50510500, 0x50570500, 0x70510500, 0x71479401, 0x21471401, 0x51c10500}};
+static const uint32_t c325_alpha[2][5] = {
+    {0x50c43000, 0x50d83000, 0x60c43000, 0x2298a001, 0x50c4c000},
+    {0x50c43000, 0x50dc3000, 0x70c43000, 0x229ca001, 0x50c4d000}};
+/* Class 0x800: two words each (unit 0: 0x8DB0/0x8DB4 colour, 0x8DF0/0x8DF4 alpha; unit 1:
+ * 0x8DB8/0x8DBC, 0x8DF8/0x8DFC). */
+static const uint32_t c330_colour[2][6][2] = {
+    {{0x01002101, 0x0a008080}, {0x00002101, 0x0a068080}, {0x01002101, 0x0c008080},
+     {0x01006101, 0x0ae686a6}, {0x01006101, 0x0ac68692}, {0x01016101, 0x0ac08680}},
+    {{0x01002101, 0x0a008080}, {0x00002101, 0x0a078080}, {0x01002101, 0x0e008080},
+     {0x01006101, 0x0ae787a7}, {0x01006101, 0x0ac78793}, {0x01016101, 0x0ac08780}}};
+static const uint32_t c330_alpha[2][5][2] = {
+    {{0x01002101, 0x0a008080}, {0x00002101, 0x0a068080}, {0x01002101, 0x0c008080}, {0, 0},
+     {0x01016101, 0x0ac08680}},
+    {{0x01002101, 0x0a008080}, {0x00002101, 0x0a078080}, {0x01002101, 0x0e008080}, {0, 0},
+     {0x01016101, 0x0ac08780}}};
+
+static int texture_ok(const struct sis315_target *t, const struct sis315_texture *x, unsigned unit)
+{
+    unsigned bpp, lw, lh, max_levels;
+    if ((unsigned)x->format > SIS315_TEX_XRGB1555 || !x->width || !x->height ||
+        (x->width & (x->width - 1u)) || (x->height & (x->height - 1u)) || x->width > 2048 ||
+        x->height > 2048 || x->min_linear > 1 || x->mag_linear > 1 || x->mip > 2 ||
+        (unsigned)x->wrap_s > SIS315_WRAP_BORDER || (unsigned)x->wrap_t > SIS315_WRAP_BORDER ||
+        (unsigned)x->colour > SIS315_C_ADD || (unsigned)x->alpha > SIS315_A_ADD)
+        return 0;
+    if (x->alpha == SIS315_A_BLEND && t->chip_class != SIS315_CLASS_325) return 0;
+    if (unit >= SIS315_UNITS) return 0;
+    max_levels = log2u(x->width > x->height ? x->width : x->height) + 1u;
+    if (!x->levels || x->levels > max_levels || (x->mip && x->levels < 1)) return 0;
+    bpp = sis315_texel_bytes(x->format);
+    lw = x->width;
+    lh = x->height;
+    for (unsigned l = 0; l < x->levels; ++l) {
+        uint64_t bytes = (uint64_t)sis315_texture_pitch(x->format, lw) * lh;
+        if ((x->offset[l] & 15u) || x->offset[l] >= t->vram_bytes || bytes > t->vram_bytes - x->offset[l])
+            return 0;
+        lw = lw > 1 ? lw / 2 : 1;
+        lh = lh > 1 ? lh / 2 : 1;
+    }
+    (void)bpp;
+    return 1;
+}
+
 static int state_ok(const struct sis315_target *t, const struct sis315_state *st)
 {
     if (!st || !st->vp_w || !st->vp_h || st->vp_w > 4096 || st->vp_h > 4096 ||
         st->vp_x < -4096 || st->vp_x > 4096 || st->vp_y < -4096 || st->vp_y > 4096 ||
         st->depth_func > 7 || st->alpha_func > 7 || st->alpha_ref > 255 ||
-        st->blend_src > 10 || st->blend_dst > 10 ||
+        st->blend_src > 10 || st->blend_dst > 10 || st->textures > SIS315_UNITS ||
+        (st->fog && ((unsigned)st->fog_mode > SIS315_FOG_EXP2 || !isfinite(st->fog_start) ||
+                     !isfinite(st->fog_end) || !isfinite(st->fog_density) || st->fog_colour > 0xffffffu ||
+                     (st->fog_mode == SIS315_FOG_LINEAR && st->fog_end == st->fog_start))) ||
+        (st->stencil && (t->depth_mode != SIS315_Z24S8 || st->stencil_func > 7 || st->stencil_ref > 255 ||
+                         st->stencil_mask > 255 || st->stencil_write > 255 || st->stencil_fail > 7 ||
+                         st->stencil_zfail > 7 || st->stencil_zpass > 7)) ||
         !(st->depth_near >= 0 && st->depth_near <= 1 && st->depth_far >= 0 && st->depth_far <= 1))
         return 0;
     for (unsigned i = 0; i < 16; ++i)
-        if (!isfinite(st->matrix[i])) return 0;
-    if (st->textured) {
-        const struct sis315_texture *x = &st->tex;
-        unsigned bpp = x->format == SIS315_TEX_ARGB8888 ? 4u : 2u;
-        if ((x->format != SIS315_TEX_ARGB8888 && x->format != SIS315_TEX_RGB565) ||
-            !x->width || !x->height || (x->width & (x->width - 1u)) ||
-            (x->height & (x->height - 1u)) || x->width > 2048 || x->height > 2048 ||
-            x->width * bpp < 64 || x->clamp_s != x->clamp_t || x->linear > 1 ||
-            (x->offset & 63u) || x->offset >= t->vram_bytes ||
-            (uint64_t)x->width * bpp * x->height > t->vram_bytes - x->offset ||
-            (x->env != SIS315_ENV_MODULATE && x->env != SIS315_ENV_REPLACE &&
-             x->env != SIS315_ENV_DECAL) ||
-            (x->alpha != SIS315_ALPHA_FRAGMENT && x->alpha != SIS315_ALPHA_MODULATE &&
-             x->alpha != SIS315_ALPHA_TEXTURE) ||
-            /* R5G6B5 has no alpha; only its captured combination (MODULATE, fragment alpha). */
-            (x->format == SIS315_TEX_RGB565 &&
-             (x->env != SIS315_ENV_MODULATE || x->alpha != SIS315_ALPHA_FRAGMENT)))
-            return 0;
-    }
-    (void)t;
+        if (!isfinite(st->matrix[i]) || !isfinite(st->modelview[i])) return 0;
+    for (unsigned i = 0; i < 9; ++i)
+        if (!isfinite(st->normal[i])) return 0;
+    for (unsigned u = 0; u < st->textures; ++u)
+        if (!texture_ok(t, &st->tex[u], u)) return 0;
+    /* Class 0x400 has one environment colour for both units (spec 6.5). */
+    if (t->chip_class == SIS315_CLASS_325 && st->textures == 2 &&
+        (st->tex[0].colour == SIS315_C_BLEND || st->tex[0].alpha == SIS315_A_BLEND) &&
+        (st->tex[1].colour == SIS315_C_BLEND || st->tex[1].alpha == SIS315_A_BLEND) &&
+        st->env_colour[0] != st->env_colour[1])
+        return 0;
     return 1;
 }
 
-int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
-                     const struct sis315_state *st, enum sis315_prim prim,
-                     const struct sis315_vertex *v, unsigned count)
+/* Spec 6.4: 0x8BA0 per unit (format, wrap, levels and the stage word). */
+static uint32_t texformat(unsigned c, const struct sis315_texture *x, unsigned unit, unsigned units)
+{
+    static const uint32_t fmt[4] = {0x73000000u, 0x74000000u, 0x63000000u, 0x60000000u};
+    static const uint32_t ws[4] = {0x01u, 0x10u, 0x04u, 0x44u}, wt[4] = {0x02u, 0x20u, 0x08u, 0x88u};
+    uint32_t stage = unit ? 0u : units == 2 ? 0x0001u : c == SIS315_CLASS_325 ? 0x0004u : 0x0001u;
+    uint32_t levels = x->mip ? (x->levels - 1u) << 8 : 0;
+    return fmt[x->format] | (ws[x->wrap_s] | wt[x->wrap_t]) << 16 | levels | stage;
+}
+static uint32_t texfilter(const struct sis315_texture *x)
+{
+    return (x->mag_linear ? 0x40000u : 0) | (uint32_t)x->mip << 16 | (x->min_linear ? 0x8000u : 0);
+}
+
+static void texture_unit(struct sis315_stream *s, unsigned c, const struct sis315_texture *x,
+                         unsigned unit, unsigned units)
+{
+    unsigned base = 0x8ba0 + 0x60 * unit, levels = x->mip ? x->levels : 1u, lw = x->width;
+    uint32_t pitchword[SIS315_LEVELS] = {0};
+    w3d(s, base, texformat(c, x, unit, units));
+    w3d(s, base + 0x04, texfilter(x));
+    w3d(s, base + 0x08, (c == SIS315_CLASS_330 ? 0x01000000u : 0u) | (x->width << 12) | x->height);
+    w3d(s, base + 0x14, x->fresh ? 0xffffffffu : 0u);
+    for (unsigned l = 0; l < levels; ++l) {
+        pitchword[l] = (log2u(sis315_texture_pitch(x->format, lw)) << 9) | 1u;
+        lw = lw > 1 ? lw / 2 : 1;
+    }
+    /* The ICD writes the level addresses from the last level down, each pitch word after the
+     * address of its even level (spec 6.4). */
+    for (unsigned l = levels; l-- > 0;) {
+        w3d(s, base + 0x18 + 4 * l, x->offset[l]);
+        if (!(l & 1u))
+            w3d(s, base + 0x48 + 2 * l, pitchword[l] << 16 | (l + 1 < SIS315_LEVELS ? pitchword[l + 1] : 0));
+    }
+}
+
+static void combiners(struct sis315_stream *s, unsigned c, const struct sis315_state *st)
+{
+    unsigned i;
+    if (c == SIS315_CLASS_325) {
+        uint32_t env = 0;
+        for (unsigned u = 0; u < st->textures; ++u)
+            if (st->tex[u].colour == SIS315_C_BLEND || st->tex[u].alpha == SIS315_A_BLEND) env = st->env_colour[u];
+        w3d(s, 0x8d30, env);
+        if (!st->textures) {
+            w3d(s, 0x8d34, 0x60510500);
+            w3d(s, 0x8d44, 0x18c6a000);
+            return;
+        }
+        w3d(s, 0x8d34, c325_colour[0][st->tex[0].colour]);
+        w3d(s, 0x8d44, c325_alpha[0][st->tex[0].alpha]);
+        if (st->textures == 2) {
+            w3d(s, 0x8d38, c325_colour[1][st->tex[1].colour]);
+            w3d(s, 0x8d48, c325_alpha[1][st->tex[1].alpha]);
+        }
+        return;
+    }
+    for (i = 0; i < 8; ++i) w3d(s, 0x8d90 + 4 * i, i < st->textures ? st->env_colour[i] : 0);
+    if (!st->textures) return;
+    w3d(s, 0x8db0, c330_colour[0][st->tex[0].colour][0]);
+    w3d(s, 0x8db4, c330_colour[0][st->tex[0].colour][1]);
+    w3d(s, 0x8df0, c330_alpha[0][st->tex[0].alpha][0]);
+    w3d(s, 0x8df4, c330_alpha[0][st->tex[0].alpha][1]);
+    if (st->textures == 2) {
+        w3d(s, 0x8db8, c330_colour[1][st->tex[1].colour][0]);
+        w3d(s, 0x8dbc, c330_colour[1][st->tex[1].colour][1]);
+        w3d(s, 0x8df8, c330_alpha[1][st->tex[1].alpha][0]);
+        w3d(s, 0x8dfc, c330_alpha[1][st->tex[1].alpha][1]);
+    } else {
+        w3d(s, 0x8db8, 0);
+        w3d(s, 0x8dbc, 0x00008080);
+        w3d(s, 0x8df8, 0);
+        w3d(s, 0x8dfc, 0x00008080);
+    }
+}
+
+static unsigned vertex_words(unsigned textures) { return 4u + 2u * textures; }
+
+/* The per-draw enable (0x8B00) and state (0x8B04) words of spec 6.1. */
+static void words(const struct sis315_target *t, const struct sis315_state *st, uint32_t *enable,
+                  uint32_t *state)
+{
+    unsigned c = t->chip_class;
+    uint32_t e = c == SIS315_CLASS_325 ? 0x000000a0u : 0x20210084u, v;
+    if (st->blend) e |= 0x2u;
+    if (st->fog) e |= 0x8u;
+    if (st->cull) e |= 0x800u;
+    if (st->textures == 1) e |= 0x1600u;
+    if (st->textures == 2) e |= 0x2600u;
+    if (st->alpha_test) e |= 0x20000u;
+    if (st->depth_test) e |= 0x80000u | (st->depth_write ? 0x100000u : 0u);
+    if (st->stencil) e |= 0x400000u | 0x100000u;
+    v = c == SIS315_CLASS_325 ? 0x02592140u : 0x06802040u;
+    if (st->textures) v |= 0x20000u;
+    if (st->colour_mask != 0xffffffffu) v |= 0x4000u;
+    if (st->stencil && !(st->depth_test && st->depth_write)) v |= 0x800u;
+    *enable = e;
+    *state = v;
+}
+
+/* The state block of a draw (everything before the primitive words, spec 5 and 6). */
+static void state_block(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
+                        uint32_t enable, uint32_t state, unsigned x0, unsigned y0, unsigned x1, unsigned y1)
 {
     static const float s325[16] = {.5f, 0, 0, 0, 0, .5f, 0, 0, 0, 0, .5f, 0, .5f, .5f, .5f, 1};
     static const float s330[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, .5f, 0, 0, 0, .5f, 1};
@@ -242,38 +441,12 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         {0x9a30, 0}, {0x9a34, 0}, {0x9a38, 0}, {0x9a3c, 0x000000ff},
         {0x9a40, 0}, {0x9a44, 0}, {0x9a48, 0}, {0x9a4c, 0x000000ff}, {0x9a50, 0},
     };
-    unsigned c, per, vw, start, x0, y0, x1, y1, i;
-    uint32_t enable, state, zc, cc, prim_word;
-    float m[16], sx, ox, sy, oy;
-    if (!target_ok(t) || !state_ok(t, st) || !v || !count ||
-        (prim != SIS315_POINTS && prim != SIS315_LINES && prim != SIS315_TRIANGLES))
-        return -EINVAL;
-    c = t->chip_class;
-    per = prim == SIS315_TRIANGLES ? 3u : prim == SIS315_LINES ? 2u : 1u;
-    vw = st->textured ? 6u : 4u;
-    if (count % per || count > SIS315_MAX_PACKET_WORDS / vw) return -EINVAL;
-    for (i = 0; i < count; ++i)
-        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z) ||
-            (st->textured && (!isfinite(v[i].s) || !isfinite(v[i].t))))
-            return -EINVAL;
-    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0; /* nothing visible: no records */
+    unsigned c = t->chip_class, i;
+    uint32_t zc, cc, fogmode = 0;
+    float m[16], sx, ox, sy, oy, fe = 0, fs = 0, fd = 0;
 
-    enable = c == SIS315_CLASS_325 ? 0x000000a0u : 0x20210084u;
-    if (st->blend) enable |= 0x2u;
-    if (st->textured) enable |= 0x1600u;
-    if (st->alpha_test) enable |= 0x20000u;
-    if (st->depth_test) enable |= 0x80000u | (st->depth_write ? 0x100000u : 0u);
-    state = c == SIS315_CLASS_325 ? 0x02592140u : 0x06802040u;
-    if (st->textured) state |= 0x20000u;
-    if (st->colour_mask != 0xffffffffu) state |= 0x4000u;
-    zc = 0xf0000000u | (t->depth_bpp == 32 ? 0x00800000u : 0u) |
-         ((st->depth_test ? st->depth_func : 3u) << 16) | (t->depth_pitch / 4u);
+    zc = zmode(t) | ((st->depth_test ? st->depth_func : 3u) << 16) | (t->depth_pitch / 4u);
     cc = 0x0c000000u | (t->colour_bpp == 32 ? 0x00330000u : 0u) | (t->colour_pitch / 4u);
-    if (c == SIS315_CLASS_325)
-        prim_word = prim == SIS315_TRIANGLES ? 0x41b06088u : prim == SIS315_LINES ? 0x41b060a4u : 0x11b060a0u;
-    else
-        prim_word = prim == SIS315_TRIANGLES ? 0x41b02008u : prim == SIS315_LINES ? 0x41b02024u : 0x11b02020u;
-
     multiply(m, c == SIS315_CLASS_325 ? s325 : s330, st->matrix);
     if (c == SIS315_CLASS_325) {
         sx = (float)st->vp_w;
@@ -287,9 +460,15 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         sy = -(float)st->vp_h / 2;
         oy = (float)(bias + (double)t->height - st->vp_y - st->vp_h / 2.0 - .5);
     }
-
-    if (!room(s, 0)) return -EINVAL;
-    start = s->count;
+    if (st->fog) {
+        /* Spec 6.6: linear end and 1/(end - start); EXP/EXP2: -density (squared) * log2(e). */
+        fogmode = st->fog_mode == SIS315_FOG_LINEAR ? 0x000e0000u : st->fog_mode == SIS315_FOG_EXP ? 0x00060000u
+                                                                                                   : 0x000a0000u;
+        fe = st->fog_end;
+        fs = 1.0f / (st->fog_end - st->fog_start);
+        fd = -(st->fog_mode == SIS315_FOG_EXP2 ? st->fog_density * st->fog_density : st->fog_density) *
+             1.44269504f;
+    }
 
     if (c == SIS315_CLASS_330) {
         static const struct reg pre[] = {
@@ -307,13 +486,24 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
     w3d(s, 0x8b04, state);
     w3d(s, 0x8ae4, 0);
     w3d(s, 0x8b08, zc);
-    w3d(s, 0x8b0c, 0xffffffff);
+    w3d(s, 0x8b0c, st->stencil ? st->stencil_write << 24 : 0xffffffffu);
     w3d(s, 0x8b14, t->depth_offset >> 2);
-    w3d(s, 0x8b0c, 0xffffffff);
+    w3d(s, 0x8b0c, st->stencil ? st->stencil_write << 24 : 0xffffffffu);
     w3d(s, 0x8b18, st->alpha_test ? (st->alpha_func << 24) | (st->alpha_ref << 16) : 0x07000000u);
     w3d(s, 0x8b20, cc);
     w3d(s, 0x8b24, st->colour_mask);
     w3d(s, 0x8b28, t->colour_offset >> 1);
+    if (st->fog) {
+        w3d(s, 0x8b3c, 0x04000000u | st->fog_colour);
+        w3d(s, 0x8b44, 0);
+        w3d(s, 0x8b40, 0);
+        w3d(s, 0x8b48, 0);
+    }
+    if (st->stencil) {
+        w3d(s, 0x8b50, st->stencil_func << 24 | st->stencil_ref << 8 | st->stencil_mask);
+        w3d(s, 0x8b54, st->stencil_write << 24 | st->stencil_fail << 20 | st->stencil_zfail << 16 |
+                           st->stencil_zpass << 12);
+    }
     w3d(s, 0x8b5c, st->blend ? 0x00100000u | (st->blend_src << 4) | st->blend_dst : 0x00010001u);
     w3d(s, 0x8b60, 0);
     w3d(s, 0x8b64, (y0 << 13) | y1);
@@ -328,44 +518,8 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         w3d(s, 0x8a84, 0x04000000);
     }
     w3d(s, 0x8a88, 0x3f800000);
-    if (st->textured) {
-        const struct sis315_texture *x = &st->tex;
-        int rgba = x->format == SIS315_TEX_ARGB8888;
-        w3d(s, 0x8ba0, (rgba ? 0x73000000u : 0x60000000u) | (x->clamp_s ? 0x00300000u : 0x00030000u) |
-                       (c == SIS315_CLASS_325 ? 0x0004u : 0x0001u));
-        w3d(s, 0x8ba4, x->linear ? 0x00048000u : 0u);
-        w3d(s, 0x8ba8, (c == SIS315_CLASS_330 ? 0x01000000u : 0u) | (x->width << 12) | x->height);
-        w3d(s, 0x8bb4, 0);
-        w3d(s, 0x8bb8, x->offset);
-        w3d(s, 0x8be8, 0x0c010000);
-        if (c == SIS315_CLASS_325) {
-            static const uint32_t colour[3] = {0x50560500, 0x60510500, 0x61469401};
-            static const uint32_t alpha[3] = {0x50c43000, 0x50d83000, 0x60c43000};
-            w3d(s, 0x8d30, 0);
-            w3d(s, 0x8d34, colour[x->env]);
-            w3d(s, 0x8d44, alpha[x->alpha]);
-        } else {
-            static const uint32_t colour[3][2] = {
-                {0x00002101, 0x0a068080}, {0x01002101, 0x0c008080}, {0x01006101, 0x0ae686a6}};
-            static const uint32_t alpha[3][2] = {
-                {0x01002101, 0x0a008080}, {0x00002101, 0x0a068080}, {0x01002101, 0x0c008080}};
-            for (i = 0; i < 8; ++i) w3d(s, 0x8d90 + 4 * i, 0);
-            w3d(s, 0x8db0, colour[x->env][0]);
-            w3d(s, 0x8db4, colour[x->env][1]);
-            w3d(s, 0x8df0, alpha[x->alpha][0]);
-            w3d(s, 0x8df4, alpha[x->alpha][1]);
-            w3d(s, 0x8db8, 0);
-            w3d(s, 0x8dbc, 0x00008080);
-            w3d(s, 0x8df8, 0);
-            w3d(s, 0x8dfc, 0x00008080);
-        }
-    } else if (c == SIS315_CLASS_325) {
-        w3d(s, 0x8d30, 0);
-        w3d(s, 0x8d34, 0x60510500);
-        w3d(s, 0x8d44, 0x18c6a000);
-    } else {
-        for (i = 0; i < 8; ++i) w3d(s, 0x8d90 + 4 * i, 0);
-    }
+    for (unsigned u = 0; u < st->textures; ++u) texture_unit(s, c, &st->tex[u], u, st->textures);
+    combiners(s, c, st);
     w3d(s, 0x9408, fbits(sx));
     w3d(s, 0x940c, fbits(ox));
     w3d(s, 0x9410, fbits(sy));
@@ -373,25 +527,140 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
     w3d(s, 0x9418, fbits(st->depth_far - st->depth_near));
     w3d(s, 0x941c, fbits(st->depth_near));
     for (i = 0; i < 16; ++i) w3d(s, 0x95a0 + 4 * i, fbits(m[i]));
-    for (i = 0; i < 21; ++i) w3d(s, 0x95e0 + 4 * i, i % 4 == 0 ? 0x3f800000u : 0u);
+    /* Spec 5: the model-view's upper three rows (12 words, column-major), then the normal matrix. */
+    for (i = 0; i < 12; ++i) w3d(s, 0x95e0 + 4 * i, fbits(st->modelview[(i / 3) * 4 + i % 3]));
+    for (i = 0; i < 9; ++i) w3d(s, 0x9610 + 4 * i, fbits(st->normal[i]));
     table(s, light, sizeof light / sizeof light[0]);
     w3d(s, 0x9400, c == SIS315_CLASS_325 ? 0x20u : 0u);
-    w3d(s, 0x9404, c == SIS315_CLASS_325 ? 0x0002a808u : 0x00135008u);
-    w3d(s, 0x9a00, 0x00004000);
+    w3d(s, 0x9404, (c == SIS315_CLASS_325 ? 0x0002a808u : 0x00135008u) & ~(st->cull ? 0x8u : 0u));
+    w3d(s, 0x9a00, 0x00004000 | fogmode);
     w3d(s, 0x9a04, 0xfffff000);
-    w3d(s, 0x9a54, 0);
-    w3d(s, 0x9a58, 0);
-    w3d(s, 0x9a5c, 0);
+    w3d(s, 0x9a54, fbits(fe));
+    w3d(s, 0x9a58, fbits(fs));
+    w3d(s, 0x9a5c, fbits(fd));
     w3d(s, 0x9aa4, 0x3e4cccce);
     w3d(s, 0x9aa8, 0x3e4cccce);
     w3d(s, 0x9aac, 0x3e4cccce);
+}
+
+static const struct sis315_state *identity_state(const struct sis315_target *t, struct sis315_state *st)
+{
+    static const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    static const float n3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    memset(st, 0, sizeof *st);
+    memcpy(st->matrix, id, sizeof id);
+    memcpy(st->modelview, id, sizeof id);
+    memcpy(st->normal, n3, sizeof n3);
+    st->vp_w = t->width;
+    st->vp_h = t->height;
+    st->depth_far = 1;
+    st->colour_mask = 0xffffffffu;
+    return st;
+}
+
+int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, unsigned x, unsigned y,
+                        unsigned w, unsigned h, int clear_depth, float z, int clear_stencil, unsigned value,
+                        unsigned smask)
+{
+    struct sis315_state st;
+    unsigned c, start, x1, y1;
+    uint32_t enable, state;
+    if (!target_ok(t) || t->depth_mode != SIS315_Z24S8 || !w || !h || x >= t->width || y >= t->height ||
+        w > t->width - x || h > t->height - y || (!clear_depth && !clear_stencil) || value > 255 ||
+        smask > 255 || !(z >= 0 && z <= 1))
+        return -EINVAL;
+    if (!clear_stencil) smask = 0;
+    if (!room(s, 0)) return -EINVAL;
+    c = t->chip_class;
+    start = s->count;
+    identity_state(t, &st);
+    words(t, &st, &enable, &state);
+    state_block(s, t, &st, enable, state, 0, 0, t->width - 1u, t->height - 1u);
+    /* Spec 7.2: the clear block (pre-transformed quad, depth/stencil writes only). */
+    if (c == SIS315_CLASS_330) {
+        w3d(s, 0x8a8c, 0x40000000);
+        w3d(s, 0x8a84, 0x84060000);
+    }
+    w3d(s, 0x8b00, 0x00500000);
+    w3d(s, 0x8b04, (c == SIS315_CLASS_325 ? 0x00596140u : 0x06006040u) | (clear_depth ? 0u : 0x800u));
+    w3d(s, 0x8b20, 0x0c000000u | (t->colour_bpp == 32 ? 0x00330000u : 0u) | (t->colour_pitch / 4u));
+    w3d(s, 0x8b28, t->colour_offset >> 1);
+    w3d(s, 0x8b08, zmode(t) | 0x00030000u | (t->depth_pitch / 4u));
+    w3d(s, 0x8b14, t->depth_offset >> 2);
+    w3d(s, 0x8b24, 0);
+    w3d(s, 0x8b0c, smask << 24 | (clear_depth ? 0x00ffffffu : 0u));
+    w3d(s, 0x8b50, 0x07000000u | value << 8 | 0xffu);
+    w3d(s, 0x8b54, 0x00222000);
+    x1 = x + w - 1u;
+    y1 = y + h - 1u;
+    w3d(s, 0x8b64, (y << 13) | y1);
+    w3d(s, 0x8b68, (x << 13) | x1);
+    if (c == SIS315_CLASS_330) {
+        w3d(s, 0x8d68, fbits((float)y));
+        w3d(s, 0x8d6c, fbits((float)y1));
+        w3d(s, 0x8d70, fbits((float)x));
+        w3d(s, 0x8d74, fbits((float)x1));
+        w3d(s, 0x8aa8, 0);
+    }
+    w3d(s, 0x8aac, 0xf);
+    w3d(s, 0x8ab0, 0x00006210);
+    w3d(s, 0x8ae8, c == SIS315_CLASS_325 ? 0x300000a8u : 0x30000428u);
+    w3d(s, 0x8adc, 0x48);
+    w3d(s, 0x8ae0, 0x00400000);
+    {
+        const float px[6] = {(float)(x + w), (float)x, (float)x, (float)(x + w), (float)(x + w), (float)x};
+        const float py[6] = {(float)y, (float)y, (float)(y + h), (float)y, (float)(y + h), (float)(y + h)};
+        put(s, SIS315_PACKET3D);
+        put(s, SIS315_PACKET_LEN | 24u);
+        for (unsigned i = 0; i < 6; ++i) {
+            put(s, fbits(px[i]));
+            put(s, fbits(py[i]));
+            put(s, fbits(z));
+            put(s, 0);
+        }
+    }
+    end(s, c, enable, state);
+    return commit(s, start);
+}
+
+int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
+                     const struct sis315_state *st, enum sis315_prim prim,
+                     const struct sis315_vertex *v, unsigned count)
+{
+    static const uint32_t format[3] = {0x00006210u, 0x00986210u, 0xba986210u};
+    unsigned c, per, vw, start, x0, y0, x1, y1, i;
+    uint32_t enable, state, prim_word;
+    if (!target_ok(t) || !state_ok(t, st) || !v || !count ||
+        (prim != SIS315_POINTS && prim != SIS315_LINES && prim != SIS315_TRIANGLES))
+        return -EINVAL;
+    c = t->chip_class;
+    per = prim == SIS315_TRIANGLES ? 3u : prim == SIS315_LINES ? 2u : 1u;
+    vw = vertex_words(st->textures);
+    if (count % per || count > SIS315_MAX_PACKET_WORDS / vw) return -EINVAL;
+    for (i = 0; i < count; ++i) {
+        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z)) return -EINVAL;
+        for (unsigned u = 0; u < st->textures; ++u)
+            if (!isfinite(v[i].s[u]) || !isfinite(v[i].t[u])) return -EINVAL;
+    }
+    if (!sis315_clip_rect(t, st, &x0, &y0, &x1, &y1)) return 0; /* nothing visible: no records */
+
+    words(t, st, &enable, &state);
+    if (c == SIS315_CLASS_325)
+        prim_word = prim == SIS315_TRIANGLES ? 0x41b06088u : prim == SIS315_LINES ? 0x41b060a4u : 0x11b060a0u;
+    else
+        prim_word = prim == SIS315_TRIANGLES ? 0x41b02008u : prim == SIS315_LINES ? 0x41b02024u : 0x11b02020u;
+    if (prim == SIS315_TRIANGLES && st->cull && st->cull_ccw) prim_word |= 0x80000000u; /* spec 4 */
+
+    if (!room(s, 0)) return -EINVAL;
+    start = s->count;
+    state_block(s, t, st, enable, state, x0, y0, x1, y1);
     if (c == SIS315_CLASS_330) w3d(s, 0x8a84, 0x84060000);
     w3d(s, 0x8ae8, prim_word);
     if (c == SIS315_CLASS_330) w3d(s, 0x8aa8, 0);
     w3d(s, 0x8adc, 0);
     w3d(s, 0x8ae0, vw << 20);
-    w3d(s, 0x8aac, st->textured ? 0x3fu : 0xfu);
-    w3d(s, 0x8ab0, st->textured ? 0x00986210u : 0x00006210u);
+    w3d(s, 0x8aac, (1u << vw) - 1u);
+    w3d(s, 0x8ab0, st->textures == 2 && c == SIS315_CLASS_330 ? 0xdc986210u : format[st->textures]);
     w3d(s, 0x8ab4, 0);
     flush(s, c, enable, state);
     put(s, SIS315_PACKET3D);
@@ -401,9 +670,9 @@ int sis315_emit_draw(struct sis315_stream *s, const struct sis315_target *t,
         put(s, fbits(v[i].y));
         put(s, fbits(v[i].z));
         put(s, v[i].argb);
-        if (st->textured) {
-            put(s, fbits(v[i].s));
-            put(s, fbits(v[i].t));
+        for (unsigned u = 0; u < st->textures; ++u) {
+            put(s, fbits(v[i].s[u]));
+            put(s, fbits(v[i].t[u]));
         }
     }
     end(s, c, enable, state);

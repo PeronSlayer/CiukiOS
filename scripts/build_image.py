@@ -290,6 +290,14 @@ def read_version():
     return module.load()
 
 
+def sis315_recipe():
+    """scripts/win32/sis315.py (fx-sis315 round 3), loaded by path as voodoo_recipe."""
+    spec = importlib.util.spec_from_file_location("ciuki_sis315_recipe", ROOT / "scripts/win32/sis315.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def voodoo_recipe():
     """scripts/win32/voodoo.py, loaded by path like the other build helpers (this script runs as
     python3 scripts/build_image.py, where the repository root is not on sys.path)."""
@@ -1542,6 +1550,9 @@ def win32_payloads(folder=None):
     # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
     voodoo = voodoo_recipe()
     sources.update(voodoo.stage(folder / "voodoo"))
+    # fx-sis315 round 3: the SiS 315/330 GL module, loaded by opengl32 for DRM family 17
+    # (sdk/win32/opengl32/module.c), a plain system DLL beside the Voodoo ones.
+    sources.update(sis315_recipe().stage(folder / "sis315"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

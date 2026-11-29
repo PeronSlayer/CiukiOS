@@ -1,17 +1,25 @@
 /* SPDX-License-Identifier: MIT
  * Host chip model of the SiS 315/330 3D engine; see sis315_model.h. Decoding follows
- * docs/design/sis315-3d-commands.md section by section. */
+ * docs/design/sis315-3d-commands.md section by section. Independent of the CiukiOS encoder: the
+ * tables here are written from the specification, not shared with sdk/mesa-historical. */
 #include "sis315_model.h"
 #include <math.h>
 #include <string.h>
 
 #define R(m, r) ((m)->reg[((r) - 0x8000u) / 4u])
+#define UNITS 2u
 
 static float fl(uint32_t u)
 {
     float f;
     memcpy(&f, &u, 4);
     return f;
+}
+static uint32_t fb(float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
 }
 
 void sis315_model_init(struct sis315_model *m, uint8_t *vram, unsigned vram_bytes, uint32_t vm_base,
@@ -46,6 +54,22 @@ static uint8_t *at(struct sis315_model *m, uint32_t address, unsigned bytes, int
     return m->vram + offset;
 }
 
+/* ---- spec 6.2 depth encodings ---------------------------------------------------------- */
+
+static uint32_t z32(double z)
+{
+    uint32_t b;
+    if (!(z > 0)) return 0;
+    if (z >= 1) return 0x02000000u;
+    b = fb((float)z) >> 4;
+    return b <= 0x01f80000u ? 0 : b - 0x01f80000u;
+}
+
+uint32_t sis315_model_z24s8(float z, unsigned stencil)
+{
+    return (stencil & 255u) << 24 | (z32(z) >> 2);
+}
+
 /* Section 7: the 2D fill packet. */
 static int fill(struct sis315_model *m, const uint32_t *d)
 {
@@ -64,32 +88,78 @@ static int fill(struct sis315_model *m, const uint32_t *d)
     return 0;
 }
 
-struct vtx { float x, y, z, inv_w, s, t; float c[4]; /* a r g b, 0..1 */ };
+/* A vertex after the transform: clip coordinates, eye distance, colour (a r g b) and the units'
+ * texture coordinates. */
+struct cv { double c[4]; double eye; float col[4]; float s[UNITS], t[UNITS]; };
+/* A projected vertex. */
+struct vtx { double x, y, z, inv_w; float col[4]; float fog; float s[UNITS], t[UNITS]; };
 
-static int transform(struct sis315_model *m, const uint32_t *w, unsigned words, struct vtx *o)
+static unsigned units(struct sis315_model *m)
 {
-    float in[4] = {fl(w[0]), fl(w[1]), fl(w[2]), 1}, clip[4];
+    uint32_t e = R(m, 0x8b00) & 0x3600u;
+    return e == 0x2600u ? 2u : e == 0x1600u ? 1u : 0u;
+}
+
+static void fetch(struct sis315_model *m, const uint32_t *w, unsigned words, struct cv *o)
+{
+    double in[4] = {fl(w[0]), fl(w[1]), fl(w[2]), 1};
     for (unsigned r = 0; r < 4; ++r) {
-        clip[r] = 0;
-        for (unsigned k = 0; k < 4; ++k) clip[r] += fl(R(m, 0x95a0 + 4 * (k * 4 + r))) * in[k];
+        o->c[r] = 0;
+        for (unsigned k = 0; k < 4; ++k) o->c[r] += (double)fl(R(m, 0x95a0 + 4 * (k * 4 + r))) * in[k];
     }
-    if (!(clip[3] > 1e-6f)) return 1; /* behind the eye: the model does not clip, it drops */
-    float nx = clip[0] / clip[3], ny = clip[1] / clip[3], nz = clip[2] / clip[3];
-    float bias = m->chip_class == 0x800 ? 786432.0f : 0.0f;
-    o->x = (float)((double)nx * fl(R(m, 0x9408)) + fl(R(m, 0x940c)) - bias);
-    o->y = (float)((double)ny * fl(R(m, 0x9410)) + fl(R(m, 0x9414)) - bias);
-    o->z = nz * fl(R(m, 0x9418)) + fl(R(m, 0x941c));
-    o->inv_w = 1.0f / clip[3];
-    /* Outside +-2^20 pixels (or non-finite) the model drops the primitive: no hardware guard-band
-     * behaviour is claimed (spec E5). */
-    if (!(fabsf(o->x) < 1048576.0f && fabsf(o->y) < 1048576.0f && isfinite(o->z))) return 1;
-    o->c[0] = (float)(w[3] >> 24) / 255.0f;
-    o->c[1] = (float)((w[3] >> 16) & 255u) / 255.0f;
-    o->c[2] = (float)((w[3] >> 8) & 255u) / 255.0f;
-    o->c[3] = (float)(w[3] & 255u) / 255.0f;
-    o->s = words >= 6 ? fl(w[4]) : 0;
-    o->t = words >= 6 ? fl(w[5]) : 0;
+    /* Spec 5: the model-view's third row (0x95E0 + 4 * (column * 3 + 2)) gives the eye z. */
+    o->eye = 0;
+    for (unsigned k = 0; k < 4; ++k) o->eye += (double)fl(R(m, 0x95e0 + 4 * (k * 3 + 2))) * in[k];
+    o->col[0] = (float)(w[3] >> 24) / 255.0f;
+    o->col[1] = (float)((w[3] >> 16) & 255u) / 255.0f;
+    o->col[2] = (float)((w[3] >> 8) & 255u) / 255.0f;
+    o->col[3] = (float)(w[3] & 255u) / 255.0f;
+    for (unsigned u = 0; u < UNITS; ++u) {
+        o->s[u] = 4 + 2 * u < words ? fl(w[4 + 2 * u]) : 0;
+        o->t[u] = 5 + 2 * u < words ? fl(w[5 + 2 * u]) : 0;
+    }
+}
+
+/* Spec 6.6: the per-vertex fog factor of the transform engine. Model assumption (E7): the
+ * distance is |z_eye|. */
+static float fog_factor(struct sis315_model *m, double eye)
+{
+    uint32_t mode = (R(m, 0x9a00) >> 17) & 7u;
+    double d = fabs(eye), f;
+    if (!(R(m, 0x8b00) & 0x8u)) return 1;
+    if (mode == 7) f = (fl(R(m, 0x9a54)) - d) * fl(R(m, 0x9a58));
+    else if (mode == 3) f = exp2(fl(R(m, 0x9a5c)) * d);
+    else if (mode == 5) f = exp2(fl(R(m, 0x9a5c)) * d * d);
+    else return 1;
+    return (float)(f < 0 ? 0 : f > 1 ? 1 : f);
+}
+
+static int project(struct sis315_model *m, const struct cv *c, struct vtx *o)
+{
+    double bias = m->chip_class == 0x800 ? 786432.0 : 0.0;
+    if (!(c->c[3] > 1e-9)) return 1;
+    o->inv_w = 1.0 / c->c[3];
+    o->x = c->c[0] * o->inv_w * fl(R(m, 0x9408)) + fl(R(m, 0x940c)) - bias;
+    o->y = c->c[1] * o->inv_w * fl(R(m, 0x9410)) + fl(R(m, 0x9414)) - bias;
+    o->z = c->c[2] * o->inv_w * fl(R(m, 0x9418)) + fl(R(m, 0x941c));
+    /* Outside +-2^20 pixels (or non-finite) the model drops the primitive (spec E5). */
+    if (!(fabs(o->x) < 1048576.0 && fabs(o->y) < 1048576.0 && isfinite(o->z))) return 1;
+    memcpy(o->col, c->col, sizeof o->col);
+    memcpy(o->s, c->s, sizeof o->s);
+    memcpy(o->t, c->t, sizeof o->t);
+    o->fog = fog_factor(m, c->eye);
     return 0;
+}
+
+/* Spec 4: 0x8ADC = 0x48 sends window coordinates and the depth value itself. */
+static void pretransformed(const uint32_t *w, struct vtx *o)
+{
+    memset(o, 0, sizeof *o);
+    o->x = fl(w[0]);
+    o->y = fl(w[1]);
+    o->z = fl(w[2]);
+    o->inv_w = 1;
+    o->fog = 1;
 }
 
 static int compare(unsigned func, double a, double b)
@@ -125,69 +195,210 @@ static float factor(unsigned code, const float src[4], const float dst[4], unsig
     }
 }
 
-/* Texture environment of unit 0 from the combiner words of spec Section 6. */
-static int env_of(struct sis315_model *m, int *env, int *tex_alpha)
+/* ---- spec 6.5: combiner operations ------------------------------------------------------ */
+enum { C_PASS, C_MODULATE, C_REPLACE, C_DECAL, C_BLEND, C_ADD };
+enum { A_PASS, A_MODULATE, A_REPLACE, A_BLEND, A_ADD };
+
+static int find(const uint32_t *list, unsigned n, uint32_t v)
 {
-    if (m->chip_class == 0x400) {
-        uint32_t c = R(m, 0x8d34), a = R(m, 0x8d44);
-        *env = c == 0x50560500 ? 0 : c == 0x60510500 ? 1 : c == 0x61469401 ? 2 : -1;
-        *tex_alpha = a == 0x50d83000 ? 1 : a == 0x60c43000 ? 2 : a == 0x50c43000 ? 0 : -1;
-    } else {
-        uint32_t c = R(m, 0x8db0), a = R(m, 0x8df0), a1 = R(m, 0x8df4);
-        *env = c == 0x00002101 ? 0 : c == 0x01002101 ? 1 : c == 0x01006101 ? 2 : -1;
-        *tex_alpha = (a == 0x00002101 && a1 == 0x0a068080) ? 1 :
-                     (a == 0x01002101 && a1 == 0x0c008080) ? 2 :
-                     (a == 0x01002101 && a1 == 0x0a008080) ? 0 : -1;
-    }
-    return *env < 0 || *tex_alpha < 0 ? -1 : 0;
+    for (unsigned i = 0; i < n; ++i)
+        if (list[i] == v) return (int)i;
+    return -1;
 }
 
-static void texel(struct sis315_model *m, int u, int v, float out[4])
+static int ops_of(struct sis315_model *m, unsigned unit, int *cop, int *aop)
 {
-    uint32_t fmt = R(m, 0x8ba0) >> 24, size = R(m, 0x8ba8);
-    unsigned w = (size >> 12) & 0xfffu, h = size & 0xfffu, bpp = fmt == 0x73 ? 4u : 2u;
-    int clamp = (R(m, 0x8ba0) >> 20) & 3u;
-    if (clamp) {
-        u = u < 0 ? 0 : u >= (int)w ? (int)w - 1 : u;
-        v = v < 0 ? 0 : v >= (int)h ? (int)h - 1 : v;
+    if (m->chip_class == 0x400) {
+        static const uint32_t col[2][6] = {
+            {0x50510500, 0x50560500, 0x60510500, 0x61469401, 0x21461401, 0x51810500},
+            {0x50510500, 0x50570500, 0x70510500, 0x71479401, 0x21471401, 0x51c10500}};
+        static const uint32_t alp[2][5] = {
+            {0x50c43000, 0x50d83000, 0x60c43000, 0x2298a001, 0x50c4c000},
+            {0x50c43000, 0x50dc3000, 0x70c43000, 0x229ca001, 0x50c4d000}};
+        *cop = find(col[unit], 6, R(m, unit ? 0x8d38 : 0x8d34));
+        *aop = find(alp[unit], 5, R(m, unit ? 0x8d48 : 0x8d44));
     } else {
-        u &= (int)w - 1;
-        v &= (int)h - 1;
+        static const uint32_t col[2][6][2] = {
+            {{0x01002101, 0x0a008080}, {0x00002101, 0x0a068080}, {0x01002101, 0x0c008080},
+             {0x01006101, 0x0ae686a6}, {0x01006101, 0x0ac68692}, {0x01016101, 0x0ac08680}},
+            {{0x01002101, 0x0a008080}, {0x00002101, 0x0a078080}, {0x01002101, 0x0e008080},
+             {0x01006101, 0x0ae787a7}, {0x01006101, 0x0ac78793}, {0x01016101, 0x0ac08780}}};
+        uint32_t c0 = R(m, unit ? 0x8db8 : 0x8db0), c1 = R(m, unit ? 0x8dbc : 0x8db4),
+                 a0 = R(m, unit ? 0x8df8 : 0x8df0), a1 = R(m, unit ? 0x8dfc : 0x8df4);
+        *cop = *aop = -1;
+        for (int i = 0; i < 6; ++i) {
+            if (col[unit][i][0] == c0 && col[unit][i][1] == c1) *cop = i;
+            if (i != C_DECAL && i != C_BLEND && col[unit][i][0] == a0 && col[unit][i][1] == a1)
+                *aop = i == C_PASS ? A_PASS : i == C_MODULATE ? A_MODULATE : i == C_REPLACE ? A_REPLACE : A_ADD;
+        }
     }
-    const uint8_t *p = at(m, R(m, 0x8bb8) + (unsigned)v * w * bpp + (unsigned)u * bpp, bpp, 0);
+    return *cop < 0 || *aop < 0 ? -1 : 0;
+}
+
+/* ---- spec 6.4: texels ------------------------------------------------------------------- */
+
+static unsigned texel_bytes(uint32_t fmt) { return fmt == 0x73 || fmt == 0x74 ? 4u : 2u; }
+
+static int wrap(int v, unsigned n, unsigned mode, int *border)
+{
+    /* mode: 0 repeat, 1 mirror, 2 clamp to edge, 3 border (spec 6.4 wrap fields). */
+    int size = (int)n;
+    *border = 0;
+    switch (mode) {
+    case 0: return v & (size - 1);
+    case 1: {
+        int period = 2 * size, r = ((v % period) + period) % period;
+        return r < size ? r : period - 1 - r;
+    }
+    case 2: return v < 0 ? 0 : v >= size ? size - 1 : v;
+    default:
+        if (v < 0 || v >= size) *border = 1;
+        return v < 0 ? 0 : v >= size ? size - 1 : v;
+    }
+}
+
+static unsigned wrap_mode(uint32_t fieldbits, int t)
+{
+    /* s: repeat 0x01, mirror 0x04, clamp 0x10, border 0x44; t: the same shifted by one. */
+    uint32_t f = t ? fieldbits >> 1 : fieldbits;
+    if (f & 0x40u) return 3;
+    if (f & 0x10u) return 2;
+    if (f & 0x04u) return 1;
+    return 0;
+}
+
+static void texel(struct sis315_model *m, unsigned unit, unsigned level, int u, int v, float out[4])
+{
+    unsigned base = 0x8ba0 + 0x60 * unit;
+    uint32_t f = R(m, base), fmt = f >> 24, size = R(m, base + 8);
+    unsigned w = (size >> 12) & 0xfffu, h = size & 0xfffu, lw = w >> level, lh = h >> level, bpp = texel_bytes(fmt);
+    uint32_t pw = R(m, base + 0x48 + 4 * (level / 2));
+    unsigned pitch = 1u << ((((level & 1u) ? pw : pw >> 16) >> 9) & 0xfu);
+    int bu, bv;
+    if (!lw) lw = 1;
+    if (!lh) lh = 1;
+    u = wrap(u, lw, wrap_mode((f >> 16) & 0xffu, 0), &bu);
+    v = wrap(v, lh, wrap_mode((f >> 16) & 0xffu, 1), &bv);
+    if (bu || bv) { out[0] = out[1] = out[2] = out[3] = 0; return; } /* border colour 0 (spec 6.4) */
+    const uint8_t *p = at(m, R(m, base + 0x18 + 4 * level) + (unsigned)v * pitch + (unsigned)u * bpp, bpp, 0);
     if (!p) { out[0] = out[1] = out[2] = out[3] = 0; fail(m, "texture outside video memory"); return; }
     if (bpp == 4) {
         uint32_t x;
         memcpy(&x, p, 4);
-        out[0] = (float)(x >> 24) / 255; out[1] = (float)((x >> 16) & 255) / 255;
-        out[2] = (float)((x >> 8) & 255) / 255; out[3] = (float)(x & 255) / 255;
+        out[0] = fmt == 0x74 ? 1.0f : (float)(x >> 24) / 255;
+        out[1] = (float)((x >> 16) & 255) / 255;
+        out[2] = (float)((x >> 8) & 255) / 255;
+        out[3] = (float)(x & 255) / 255;
     } else {
         uint16_t x;
         memcpy(&x, p, 2);
-        out[0] = 1; out[1] = (float)(x >> 11) / 31; out[2] = (float)((x >> 5) & 63) / 63;
-        out[3] = (float)(x & 31) / 31;
+        if (fmt == 0x63) {
+            out[0] = (float)(x >> 12) / 15; out[1] = (float)((x >> 8) & 15) / 15;
+            out[2] = (float)((x >> 4) & 15) / 15; out[3] = (float)(x & 15) / 15;
+        } else {
+            out[0] = 1; out[1] = (float)((x >> 10) & 31) / 31; out[2] = (float)((x >> 5) & 31) / 31;
+            out[3] = (float)(x & 31) / 31;
+        }
     }
 }
 
-static void sample(struct sis315_model *m, float s, float t, float out[4])
+static void sample_level(struct sis315_model *m, unsigned unit, unsigned level, int linear, float s, float t,
+                         float out[4])
 {
-    unsigned size = R(m, 0x8ba8), w = (size >> 12) & 0xfffu, h = size & 0xfffu;
-    float u = s * (float)w, v = t * (float)h;
-    /* Model assumption for out-of-range coordinates: saturate (repeat masks the low bits anyway). */
+    uint32_t size = R(m, 0x8ba8 + 0x60 * unit);
+    unsigned w = (size >> 12) & 0xfffu, h = size & 0xfffu, lw = w >> level ? w >> level : 1u,
+             lh = h >> level ? h >> level : 1u;
+    float u = s * (float)lw, v = t * (float)lh;
     u = isfinite(u) ? fmaxf(-1048576.0f, fminf(1048576.0f, u)) : 0;
     v = isfinite(v) ? fmaxf(-1048576.0f, fminf(1048576.0f, v)) : 0;
-    if (!R(m, 0x8ba4)) { texel(m, (int)floorf(u), (int)floorf(v), out); return; }
+    if (!linear) { texel(m, unit, level, (int)floorf(u), (int)floorf(v), out); return; }
     u -= .5f; v -= .5f;
     int u0 = (int)floorf(u), v0 = (int)floorf(v);
     float fu = u - (float)u0, fv = v - (float)v0, a[4], b[4], c[4], d[4];
-    texel(m, u0, v0, a); texel(m, u0 + 1, v0, b); texel(m, u0, v0 + 1, c); texel(m, u0 + 1, v0 + 1, d);
+    texel(m, unit, level, u0, v0, a); texel(m, unit, level, u0 + 1, v0, b);
+    texel(m, unit, level, u0, v0 + 1, c); texel(m, unit, level, u0 + 1, v0 + 1, d);
     for (unsigned i = 0; i < 4; ++i)
         out[i] = (a[i] * (1 - fu) + b[i] * fu) * (1 - fv) + (c[i] * (1 - fu) + d[i] * fu) * fv;
 }
 
+/* Model assumption (E7): GL's level-of-detail rule, lambda = log2 of the larger texel step. */
+static void sample(struct sis315_model *m, unsigned unit, float s, float t, double lambda, float out[4])
+{
+    unsigned base = 0x8ba0 + 0x60 * unit;
+    uint32_t filter = R(m, base + 4), mip = (filter >> 16) & 3u, levels = ((R(m, base) >> 8) & 0xfu) + 1u;
+    int min_linear = (filter & 0x8000u) != 0, mag_linear = (filter & 0x40000u) != 0;
+    if (!mip) levels = 1;
+    if (!(lambda > 0) || !mip) {
+        sample_level(m, unit, 0, lambda > 0 ? min_linear : mag_linear, s, t, out);
+        return;
+    }
+    if (lambda > levels - 1) lambda = levels - 1;
+    if (mip == 1) {
+        unsigned l = (unsigned)floor(lambda + .5);
+        sample_level(m, unit, l, min_linear, s, t, out);
+        return;
+    }
+    unsigned l0 = (unsigned)floor(lambda), l1 = l0 + 1 < levels ? l0 + 1 : l0;
+    float f = (float)(lambda - l0), a[4], b[4];
+    sample_level(m, unit, l0, min_linear, s, t, a);
+    sample_level(m, unit, l1, min_linear, s, t, b);
+    for (unsigned i = 0; i < 4; ++i) out[i] = a[i] * (1 - f) + b[i] * f;
+}
+
+static void env_colour(struct sis315_model *m, unsigned unit, float out[4])
+{
+    uint32_t c = m->chip_class == 0x400 ? R(m, 0x8d30) : R(m, 0x8d90 + 4 * unit);
+    out[0] = (float)(c >> 24) / 255; out[1] = (float)((c >> 16) & 255) / 255;
+    out[2] = (float)((c >> 8) & 255) / 255; out[3] = (float)(c & 255) / 255;
+}
+
+static void combine(struct sis315_model *m, unsigned unit, const float tex[4], float colour[4])
+{
+    int cop, aop;
+    float cc[4], in[4];
+    if (ops_of(m, unit, &cop, &aop)) { fail(m, "unknown texture combiner"); return; }
+    env_colour(m, unit, cc);
+    memcpy(in, colour, sizeof in);
+    for (unsigned ch = 1; ch < 4; ++ch) {
+        float c = in[ch], t = tex[ch];
+        switch (cop) {
+        case C_MODULATE: c = c * t; break;
+        case C_REPLACE: c = t; break;
+        case C_DECAL: c = c * (1 - tex[0]) + t * tex[0]; break;
+        case C_BLEND: c = c * (1 - t) + cc[ch] * t; break;
+        case C_ADD: c = fminf(1, c + t); break;
+        default: break;
+        }
+        colour[ch] = c;
+    }
+    switch (aop) {
+    case A_MODULATE: colour[0] = in[0] * tex[0]; break;
+    case A_REPLACE: colour[0] = tex[0]; break;
+    case A_BLEND: colour[0] = in[0] * (1 - tex[0]) + cc[0] * tex[0]; break;
+    case A_ADD: colour[0] = fminf(1, in[0] + tex[0]); break;
+    default: break;
+    }
+}
+
+/* ---- per pixel ------------------------------------------------------------------------- */
+
+static void stencil_op(unsigned op, unsigned ref, uint8_t *s)
+{
+    switch (op) {
+    case 1: *s = 0; break;
+    case 2: *s = (uint8_t)ref; break;
+    case 3: if (*s < 255) ++*s; break;
+    case 4: if (*s) --*s; break;
+    case 5: *s = (uint8_t)~*s; break;
+    case 6: ++*s; break;
+    case 7: --*s; break;
+    default: break;
+    }
+}
+
 static void pixel(struct sis315_model *m, int x, int y, double z, const float colour[4])
 {
-    uint32_t enable = R(m, 0x8b00), cy = R(m, 0x8b64), cx = R(m, 0x8b68);
+    uint32_t enable = R(m, 0x8b00), cy = R(m, 0x8b64), cx = R(m, 0x8b68), state = R(m, 0x8b04);
     int x0 = (int)((cx >> 13) & 0x1fffu), x1 = (int)(cx & 0x1fffu), y0 = (int)((cy >> 13) & 0x1fffu),
         y1 = (int)(cy & 0x1fffu);
     float src[4], dst[4];
@@ -197,27 +408,60 @@ static void pixel(struct sis315_model *m, int x, int y, double z, const float co
         uint32_t al = R(m, 0x8b18);
         if (!compare((al >> 24) & 7u, floor(src[0] * 255 + .5), (al >> 16) & 255u)) return;
     }
-    if (enable & 0x80000u) {
-        uint32_t zc = R(m, 0x8b08), zbytes = (zc & 0x00800000u) ? 4u : 2u;
-        uint8_t *zp = at(m, R(m, 0x8b14) * 4u + (unsigned)y * (zc & 0xfffu) * 4u + (unsigned)x * zbytes,
-                         zbytes, 0);
+    if (enable & (0x80000u | 0x100000u | 0x400000u)) {
+        uint32_t zc = R(m, 0x8b08), mode = (zc >> 20) & 0xbu, zbytes = (zc & 0x00800000u) ? 4u : 2u;
+        unsigned offset = R(m, 0x8b14) * 4u + (unsigned)y * (zc & 0xfffu) * 4u + (unsigned)x * zbytes;
+        uint8_t *zp = at(m, offset, zbytes, 0);
+        int s24 = mode == 0xb, depth_ok = 1;
+        double zc01 = z < 0 ? 0 : z > 1 ? 1 : z, scaled, old;
+        uint8_t st = 0;
+        uint32_t word = 0;
         if (!zp) { fail(m, "depth outside video memory"); return; }
-        double zc01 = z < 0 ? 0 : z > 1 ? 1 : z; /* model assumption: depth clamps to [0, 1] */
-        double scaled = zbytes == 4 ? floor(zc01 * 4294967295.0 + .5) : floor(zc01 * 65535.0 + .5);
-        double old;
-        if (zbytes == 4) { uint32_t v; memcpy(&v, zp, 4); old = v; }
-        else { uint16_t v; memcpy(&v, zp, 2); old = v; }
-        if (!compare((zc >> 16) & 7u, scaled, old)) return;
-        if (enable & 0x100000u) {
-            zp = at(m, R(m, 0x8b14) * 4u + (unsigned)y * (zc & 0xfffu) * 4u + (unsigned)x * zbytes, zbytes, 1);
-            if (zbytes == 4) { uint32_t v = (uint32_t)scaled; memcpy(zp, &v, 4); }
-            else { uint16_t v = (uint16_t)scaled; memcpy(zp, &v, 2); }
+        if (zbytes == 4) {
+            memcpy(&word, zp, 4);
+            if (s24) { scaled = z32(zc01) >> 2; old = word & 0x00ffffffu; st = (uint8_t)(word >> 24); }
+            else { scaled = z32(zc01); old = word & 0x03ffffffu; }
+        } else {
+            uint16_t v; memcpy(&v, zp, 2); old = v; scaled = floor(zc01 * 65535.0 + .5);
         }
+        if ((enable & 0x400000u) && s24) {
+            uint32_t sf = R(m, 0x8b50), so = R(m, 0x8b54), ref = (sf >> 8) & 255u, mask = sf & 255u;
+            uint8_t before = st;
+            if (!compare((sf >> 24) & 7u, ref & mask, st & mask)) {
+                stencil_op((so >> 20) & 15u, ref, &st);
+                depth_ok = 0;
+            } else if ((enable & 0x80000u) && !compare((zc >> 16) & 7u, scaled, old)) {
+                stencil_op((so >> 16) & 15u, ref, &st);
+                depth_ok = 0;
+            } else {
+                stencil_op((so >> 12) & 15u, ref, &st);
+            }
+            {
+                uint8_t wm = (uint8_t)(R(m, 0x8b0c) >> 24);
+                st = (uint8_t)((st & wm) | (before & ~wm));
+            }
+        } else if ((enable & 0x80000u) && !compare((zc >> 16) & 7u, scaled, old)) {
+            return;
+        }
+        if (enable & 0x100000u) {
+            uint8_t *wp = at(m, offset, zbytes, 1);
+            if (!wp) return;
+            if (zbytes == 4) {
+                uint32_t nz = (depth_ok && !(state & 0x800u)) ? (uint32_t)scaled : (uint32_t)old;
+                uint32_t nw = s24 ? (uint32_t)st << 24 | (nz & 0x00ffffffu) : (word & ~0x03ffffffu) | (nz & 0x03ffffffu);
+                memcpy(wp, &nw, 4);
+            } else if (depth_ok && !(state & 0x800u)) {
+                uint16_t v = (uint16_t)scaled;
+                memcpy(wp, &v, 2);
+            }
+        }
+        if (!depth_ok) return;
     }
-    uint32_t cc = R(m, 0x8b20), cbytes = ((cc >> 16) & 0xffu) == 0x33 ? 4u : 2u;
+    uint32_t cc = R(m, 0x8b20), cbytes = ((cc >> 16) & 0xffu) == 0x33 ? 4u : 2u, mask = R(m, 0x8b24);
+    if (!mask) return;
     uint8_t *cp = at(m, R(m, 0x8b28) * 2u + (unsigned)y * (cc & 0xfffu) * 4u + (unsigned)x * cbytes, cbytes, 1);
     if (!cp) { fail(m, "colour outside video memory"); return; }
-    uint32_t old = 0, mask = R(m, 0x8b24), out;
+    uint32_t old = 0, out;
     if (cbytes == 4) memcpy(&old, cp, 4);
     else { uint16_t v; memcpy(&v, cp, 2); old = v; }
     if (cbytes == 4) {
@@ -257,35 +501,81 @@ static void pixel(struct sis315_model *m, int x, int y, double z, const float co
     m->pixels_written++;
 }
 
-static void shade(struct sis315_model *m, const struct vtx *v, const float bary[3], float colour[4])
+/* Attributes at barycentric weights (perspective-correct texture coordinates). */
+static void attributes(const struct vtx *v, const double bary[3], float colour[4], float *fog, float s[UNITS],
+                       float t[UNITS])
 {
-    float w = 0, s = 0, t = 0, tex[4];
+    double w = 0;
     for (unsigned ch = 0; ch < 4; ++ch)
-        colour[ch] = bary[0] * v[0].c[ch] + bary[1] * v[1].c[ch] + bary[2] * v[2].c[ch];
-    if (!(R(m, 0x8b00) & 0x1600u)) return;
-    for (unsigned i = 0; i < 3; ++i) {
-        w += bary[i] * v[i].inv_w;
-        s += bary[i] * v[i].s * v[i].inv_w;
-        t += bary[i] * v[i].t * v[i].inv_w;
+        colour[ch] = (float)(bary[0] * v[0].col[ch] + bary[1] * v[1].col[ch] + bary[2] * v[2].col[ch]);
+    *fog = (float)(bary[0] * v[0].fog + bary[1] * v[1].fog + bary[2] * v[2].fog);
+    for (unsigned i = 0; i < 3; ++i) w += bary[i] * v[i].inv_w;
+    for (unsigned u = 0; u < UNITS; ++u) {
+        double ss = 0, tt = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            ss += bary[i] * v[i].s[u] * v[i].inv_w;
+            tt += bary[i] * v[i].t[u] * v[i].inv_w;
+        }
+        s[u] = (float)(ss / w);
+        t[u] = (float)(tt / w);
     }
-    sample(m, s / w, t / w, tex);
-    int env, tex_alpha;
-    if (env_of(m, &env, &tex_alpha)) { fail(m, "unknown texture combiner"); return; }
-    for (unsigned ch = 1; ch < 4; ++ch)
-        colour[ch] = env == 0 ? colour[ch] * tex[ch] : env == 1 ? tex[ch]
-                   : colour[ch] * (1 - tex[0]) + tex[ch] * tex[0];
-    colour[0] = tex_alpha == 1 ? colour[0] * tex[0] : tex_alpha == 2 ? tex[0] : colour[0];
 }
 
 static double edge(const struct vtx *a, const struct vtx *b, double x, double y)
 {
-    return ((double)b->x - a->x) * (y - a->y) - ((double)b->y - a->y) * (x - a->x);
+    return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x);
+}
+
+static void weights(const struct vtx *v, double area, double x, double y, double out[3])
+{
+    out[0] = edge(&v[1], &v[2], x, y) / area;
+    out[1] = edge(&v[2], &v[0], x, y) / area;
+    out[2] = edge(&v[0], &v[1], x, y) / area;
+}
+
+static void shade(struct sis315_model *m, const struct vtx *v, double area, double x, double y, float colour[4])
+{
+    double b[3], bx[3], by[3];
+    float fog, s[UNITS], t[UNITS], sx[UNITS], tx[UNITS], sy[UNITS], ty[UNITS], c2[4], f2;
+    unsigned n = units(m);
+    weights(v, area, x, y, b);
+    attributes(v, b, colour, &fog, s, t);
+    if (n && area != 0) {
+        weights(v, area, x + 1, y, bx);
+        weights(v, area, x, y + 1, by);
+        attributes(v, bx, c2, &f2, sx, tx);
+        attributes(v, by, c2, &f2, sy, ty);
+    }
+    for (unsigned u = 0; u < n; ++u) {
+        uint32_t size = R(m, 0x8ba8 + 0x60 * u);
+        double w = (size >> 12) & 0xfffu, h = size & 0xfffu, lambda = 0, tex4[4];
+        float tex[4];
+        if (area != 0) {
+            double dx = hypot((sx[u] - s[u]) * w, (tx[u] - t[u]) * h), dy = hypot((sy[u] - s[u]) * w, (ty[u] - t[u]) * h);
+            double rho = fmax(dx, dy);
+            lambda = rho > 0 ? log2(rho) : -1;
+        }
+        sample(m, u, s[u], t[u], lambda, tex);
+        (void)tex4;
+        combine(m, u, tex, colour);
+    }
+    if (R(m, 0x8b00) & 0x8u) {
+        uint32_t fc = R(m, 0x8b3c);
+        float c[3] = {(float)((fc >> 16) & 255) / 255, (float)((fc >> 8) & 255) / 255, (float)(fc & 255) / 255};
+        for (unsigned ch = 1; ch < 4; ++ch) colour[ch] = fog * colour[ch] + (1 - fog) * c[ch - 1];
+    }
 }
 
 static void triangle(struct sis315_model *m, const struct vtx *v)
 {
     double area = edge(&v[0], &v[1], v[2].x, v[2].y);
     if (area == 0 || !isfinite(area)) return;
+    /* Spec 4 / 6.1: 0x8B00 bit 11 culls; 0x8AE8 bit 31 selects the culled GL orientation (window
+     * y grows downward, so a GL counter-clockwise triangle has a negative area here). */
+    if ((R(m, 0x8b00) & 0x800u) && !R(m, 0x8adc)) {
+        int ccw = area < 0, cull_ccw = (R(m, 0x8ae8) >> 31) != 0;
+        if (ccw == cull_ccw) { m->culled++; return; }
+    }
     double minx = fmin(v[0].x, fmin(v[1].x, v[2].x)), maxx = fmax(v[0].x, fmax(v[1].x, v[2].x)),
            miny = fmin(v[0].y, fmin(v[1].y, v[2].y)), maxy = fmax(v[0].y, fmax(v[1].y, v[2].y));
     uint32_t cy = R(m, 0x8b64), cx = R(m, 0x8b68);
@@ -307,56 +597,145 @@ static void triangle(struct sis315_model *m, const struct vtx *v)
                 if (s < 0) inside = 0;
                 else if (s == 0) {
                     const struct vtx *a = &v[(i + 1) % 3], *b = &v[(i + 2) % 3];
-                    double dy = area > 0 ? (double)b->y - a->y : (double)a->y - b->y;
-                    double dx = area > 0 ? (double)b->x - a->x : (double)a->x - b->x;
+                    double dy = area > 0 ? b->y - a->y : a->y - b->y;
+                    double dx = area > 0 ? b->x - a->x : a->x - b->x;
                     if (!(dy < 0 || (dy == 0 && dx > 0))) inside = 0;
                 }
             }
             if (!inside) continue;
-            float bary[3] = {(float)(e[0] / area), (float)(e[1] / area), (float)(e[2] / area)}, colour[4];
-            double z = bary[0] * v[0].z + bary[1] * v[1].z + bary[2] * v[2].z;
-            shade(m, v, bary, colour);
+            float colour[4];
+            double z = (e[0] * v[0].z + e[1] * v[1].z + e[2] * v[2].z) / area;
+            shade(m, v, area, x, y, colour);
             pixel(m, x, y, z, colour);
         }
 }
 
 static void segment(struct sis315_model *m, const struct vtx *a, const struct vtx *b)
 {
-    double dx = (double)b->x - a->x, dy = (double)b->y - a->y;
+    double dx = b->x - a->x, dy = b->y - a->y;
     int steps = (int)ceil(fmax(fabs(dx), fabs(dy)));
     m->primitives++;
     for (int i = 0; i < steps; ++i) {
-        float f = (float)i / (float)steps, bary[3] = {1 - f, f, 0}, colour[4];
+        double f = (double)i / steps, bary[3] = {1 - f, f, 0};
+        float colour[4], fog, s[UNITS], t[UNITS];
         struct vtx v[3] = {*a, *b, *b};
-        shade(m, v, bary, colour);
-        pixel(m, (int)floor(a->x + dx * f + .5), (int)floor(a->y + dy * f + .5), a->z + (b->z - a->z) * f,
-              colour);
+        attributes(v, bary, colour, &fog, s, t);
+        for (unsigned u = 0; u < units(m); ++u) {
+            float tex[4];
+            sample(m, u, s[u], t[u], 0, tex);
+            combine(m, u, tex, colour);
+        }
+        if (R(m, 0x8b00) & 0x8u) {
+            uint32_t fc = R(m, 0x8b3c);
+            float c[3] = {(float)((fc >> 16) & 255) / 255, (float)((fc >> 8) & 255) / 255, (float)(fc & 255) / 255};
+            for (unsigned ch = 1; ch < 4; ++ch) colour[ch] = fog * colour[ch] + (1 - fog) * c[ch - 1];
+        }
+        pixel(m, (int)floor(a->x + dx * f + .5), (int)floor(a->y + dy * f + .5), a->z + (b->z - a->z) * f, colour);
     }
+}
+
+/* Model assumption (E11): the transform engine clips against the near (z' >= 0) and far
+ * (z' <= w) planes of the 0x95A0 output, like GL's z clip planes after the 0x95A0 scale; x and y
+ * are bounded by the clip rectangle at rasterisation. */
+static unsigned clip_poly(const struct cv *in, unsigned n, struct cv *out)
+{
+    struct cv tmp[8];
+    const struct cv *src = in;
+    unsigned count = n;
+    for (int plane = 0; plane < 2; ++plane) {
+        struct cv *dst = plane ? out : tmp;
+        unsigned k = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const struct cv *a = &src[i], *b = &src[(i + 1) % count];
+            double da = plane ? a->c[3] - a->c[2] : a->c[2], db = plane ? b->c[3] - b->c[2] : b->c[2];
+            if (da >= 0) dst[k++] = *a;
+            if ((da >= 0) != (db >= 0) && k < 8) {
+                double f = da / (da - db);
+                struct cv *c = &dst[k++];
+                for (unsigned r = 0; r < 4; ++r) c->c[r] = a->c[r] + (b->c[r] - a->c[r]) * f;
+                c->eye = a->eye + (b->eye - a->eye) * f;
+                for (unsigned ch = 0; ch < 4; ++ch) c->col[ch] = (float)(a->col[ch] + (b->col[ch] - a->col[ch]) * f);
+                for (unsigned u = 0; u < UNITS; ++u) {
+                    c->s[u] = (float)(a->s[u] + (b->s[u] - a->s[u]) * f);
+                    c->t[u] = (float)(a->t[u] + (b->t[u] - a->t[u]) * f);
+                }
+            }
+            if (k >= 8) break;
+        }
+        src = dst;
+        count = k;
+    }
+    return count;
 }
 
 static int packet(struct sis315_model *m, const uint32_t *d, unsigned n)
 {
     unsigned size = (R(m, 0x8ae0) >> 20) & 0x3fu, prim = R(m, 0x8ae8) & 0xffu, per;
-    if (size != 4 && size != 6) return fail(m, "vertex size");
-    if (prim == 0x88 || prim == 0x08) per = 3;
+    int pre = R(m, 0x8adc) == 0x48u;
+    if (size != 4 && size != 6 && size != 8) return fail(m, "vertex size");
+    if (prim == 0x88 || prim == 0x08 || prim == 0xa8 || prim == 0x28) per = 3;
     else if (prim == 0xa4 || prim == 0x24) per = 2;
     else if (prim == 0xa0 || prim == 0x20) per = 1;
     else return fail(m, "primitive type");
     if (n % (size * per)) return fail(m, "partial primitive");
     m->packets++;
     for (unsigned i = 0; i < n; i += size * per) {
-        struct vtx v[3];
-        int dropped = 0;
-        for (unsigned k = 0; k < per; ++k) dropped |= transform(m, d + i + k * size, size, &v[k]);
-        if (dropped) continue;
-        if (per == 3) triangle(m, v);
-        else if (per == 2) segment(m, &v[0], &v[1]);
-        else {
-            float bary[3] = {1, 0, 0}, colour[4];
-            struct vtx t[3] = {v[0], v[0], v[0]};
-            shade(m, t, bary, colour);
+        struct vtx v[8];
+        if (pre) {
+            for (unsigned k = 0; k < per; ++k) pretransformed(d + i + k * size, &v[k]);
+            if (per == 3) triangle(m, v);
+            if (m->error) return -1;
+            continue;
+        }
+        struct cv c[3], poly[8];
+        for (unsigned k = 0; k < per; ++k) fetch(m, d + i + k * size, size, &c[k]);
+        if (per == 3) {
+            unsigned count = clip_poly(c, 3, poly);
+            if (count < 3) { m->clipped++; continue; }
+            if (count != 3) m->clipped++;
+            int dropped = 0;
+            for (unsigned k = 0; k < count; ++k) dropped |= project(m, &poly[k], &v[k]);
+            if (dropped) continue;
+            for (unsigned k = 1; k + 1 < count; ++k) {
+                struct vtx tri[3] = {v[0], v[k], v[k + 1]};
+                triangle(m, tri);
+            }
+        } else if (per == 2) {
+            double za = c[0].c[2], zb = c[1].c[2], wa = c[0].c[3] - za, wb = c[1].c[3] - zb;
+            if ((za < 0 && zb < 0) || (wa < 0 && wb < 0)) { m->clipped++; continue; }
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                double da = plane ? c[0].c[3] - c[0].c[2] : c[0].c[2], db = plane ? c[1].c[3] - c[1].c[2] : c[1].c[2];
+                if ((da < 0) != (db < 0)) {
+                    double f = da / (da - db);
+                    struct cv *out = da < 0 ? &c[0] : &c[1], *keep = da < 0 ? &c[1] : &c[0];
+                    struct cv mid = *keep;
+                    for (unsigned r = 0; r < 4; ++r) mid.c[r] = c[0].c[r] + (c[1].c[r] - c[0].c[r]) * f;
+                    mid.eye = c[0].eye + (c[1].eye - c[0].eye) * f;
+                    for (unsigned ch = 0; ch < 4; ++ch) mid.col[ch] = (float)(c[0].col[ch] + (c[1].col[ch] - c[0].col[ch]) * f);
+                    *out = mid;
+                    m->clipped++;
+                }
+            }
+            if (project(m, &c[0], &v[0]) | project(m, &c[1], &v[1])) continue;
+            segment(m, &v[0], &v[1]);
+        } else {
+            if (c[0].c[2] < 0 || c[0].c[2] > c[0].c[3] || project(m, &c[0], &v[0])) { m->clipped++; continue; }
+            double bary[3] = {1, 0, 0};
+            float colour[4], fog, s[UNITS], t[UNITS];
+            struct vtx tri[3] = {v[0], v[0], v[0]};
+            attributes(tri, bary, colour, &fog, s, t);
+            for (unsigned u = 0; u < units(m); ++u) {
+                float tex[4];
+                sample(m, u, s[u], t[u], 0, tex);
+                combine(m, u, tex, colour);
+            }
+            if (R(m, 0x8b00) & 0x8u) {
+                uint32_t fc = R(m, 0x8b3c);
+                float cf[3] = {(float)((fc >> 16) & 255) / 255, (float)((fc >> 8) & 255) / 255, (float)(fc & 255) / 255};
+                for (unsigned ch = 1; ch < 4; ++ch) colour[ch] = fog * colour[ch] + (1 - fog) * cf[ch - 1];
+            }
             m->primitives++;
-            pixel(m, (int)floor(v[0].x + .5f), (int)floor(v[0].y + .5f), v[0].z, colour);
+            pixel(m, (int)floor(v[0].x + .5), (int)floor(v[0].y + .5), v[0].z, colour);
         }
         if (m->error) return -1;
     }

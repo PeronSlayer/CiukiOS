@@ -538,7 +538,10 @@ fbdev, DirectFB 2D and XGI branding cannot fill the missing client. Keep the
 definitions, not the SiS300 grammar. Round 18 derived those definitions from
 SiS's own Windows ICD under the owner's interoperability decision
 (`docs/design/sis315-3d-commands.md`) and added the renderer, verifier and
-owner; see "Round 18".
+owner; see "Round 18". Round 19 admitted the 315/330 descriptor
+(`R3D_UNQUALIFIED`, first-use functional test, fault containment), completed the
+renderer with every feature the ICD drives on the chip and registered
+`ciukigl-sis315.dll` with opengl32 (DRM family 17); see "Round 19".
 
 ## Completion ledger
 
@@ -549,7 +552,7 @@ owner; see "Round 18".
 | NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | opengl32/WGL family registration (a `cm_driver` for private DRM id 16 whose context is the Utah module's GLX path), the embedding server's XFree86 3.3 record layouts, exact-chip evidence (Round 16 records the frontend) |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
-| SiS 315/330 | Round 17 widened source search; Round 18: grammar derived from the vendor ICD (captures and disassembly, both chip classes) and written as `docs/design/sis315-3d-commands.md`; CiukiOS encoder and Mesa 6.5.3 render stage with swrast fallback; kernel verifier, executor and retained owner in SIS.CKM sources and the DDX queue writer; host chip model, triangle and feature scenes, owner lifetime, mutation sweep, vendor-vs-CiukiOS and Mesa-swrast diagnostics | Provider session/DRM frontend and render3d admission, WGL registration, hardware runs (exact-chip items E1-E9) |
+| SiS 315/330 | Round 17 widened source search; Round 18: grammar derived from the vendor ICD (captures and disassembly, both chip classes) and written as `docs/design/sis315-3d-commands.md`; CiukiOS encoder and Mesa 6.5.3 render stage with swrast fallback; kernel verifier, executor and retained owner in SIS.CKM sources and the DDX queue writer; host chip model, triangle and feature scenes, owner lifetime, mutation sweep, vendor-vs-CiukiOS and Mesa-swrast diagnostics | Round 19: admission as `R3D_UNQUALIFIED` with the first-use functional test, the ICD's fog/stencil/culling/mipmap/two-unit/environment/format/32-bit depth/clipping sequences, `ciukigl-sis315.dll` (WGL, family 17) and the kernel-side swap done; hardware runs (exact-chip items E1-E13) remain |
 
 Source recovery, compilation, verified model rendering, kernel-owner wiring,
 target-module/ABI checks and real-board qualification are separate gates.
@@ -3180,3 +3183,78 @@ attaches the backend and no client reaches the session: admission waits for a fi
 `cm_*` boundary module, as the Gallium families have, whose context is this renderer and whose transport is
 DRM driver 17). The provider does not yet hook `attempt_retire` for the 3D marker. No hardware run exists
 (E1-E10 in the specification and the ledger).
+
+## Round 19: SiS 315/330 admission, the ICD's remaining features, ciukigl-sis315.dll (fx-sis315 round 3, 2026-11-29)
+
+Lead decisions of 2026-11-28 20:40 (directive fx-sis315, Round 3), under driver rule 1 (a device is enabled when
+functional tests pass and real faults are detected and contained) and the owner's rule that no feature is gated
+without his permission:
+
+1. Admission. The sis315 descriptor is `R3D_UNQUALIFIED` with `sis315_3d_backend` (`register.c`), the provider's
+   third attempt file guards 3D only (`attempt_3d_mask` bit 2) and the session's marker is retired outside the
+   presenter (`attempt_retire = sis315_3d_attempt_retire`). Fault containment: every session runs a first-use
+   functional test before the client's first stream (`sis315_3d_owner_selftest`, specification Section 11): a
+   kernel-built stream (initialisation, a 2D fill, one flat triangle) through the same verifier and executor, the
+   idle proof, two pixels read back through the kernel's view. A queue or idle failure quarantines the provider
+   (the shared queue is in an unknown state); wrong pixels from an idle engine lose only the 3D path for the boot
+   (`lost3d`: the session is handed back to 2D, the marker is kept as a retained attempt, `available()` and
+   `plan()` refuse). A retained marker of an earlier boot or a marker that cannot be written also loses only the
+   3D path. The stream's words are constants (no floating point in the kernel); the host test compares them with
+   the encoder's for the same state, word for word, for both classes and both colour depths. Hardware evidence
+   E1-E13 stays the ledger's qualification, not a gate.
+2. WGL. `ciukigl-sis315.dll` is a per-family PE DLL behind the `cm_*` boundary over DRM driver 17, as fx-i740 round
+   3 did for `ciukigl-i740.dll`: the Mesa 6.5.3 core, the renderer (`sis315_emit.c`, `sis315_render.c`,
+   `sis315_spans.c`), the DRI bootstrap (`sis315_dri.c`), the boundary (`sis315_module.c`) and `sdk/mesa/device.c`
+   unchanged (`sdk/mesa-historical/sis315_module.py`, built with the Gallium PE profile). opengl32 registers family
+   17 (`GL_MODULE_FAMILY_SIS315`, `gl_module_dll`); `scripts/win32/sis315.py` builds and caches it from
+   `apps/build_apps.py` and `scripts/build_image.py` stages it in `C:\WINDOWS\SYSTEM` (on a tree with
+   `scripts/win32/glmodules.py`, fx-gpuhist round 18, it becomes that recipe's `CIUKIGL-SIS315.DLL` entry). DRM
+   family numbers: 16 Riva 128, 17 SiS 315/330, 19 Intel740, 20 S3 ViRGE (fx-gpuhist round 20); 17 is unique.
+   The swap is the kernel's PRESENT: after the idle proof the back buffer goes onto the leased scanout with the
+   DDX's own screen-to-screen copy (`sis_port_copy`: xf86-video-sis's SiS310 2D path), the back buffer being
+   planned a whole number of scanout rows below the front buffer; a CPU copy through the kernel's view is the
+   fallback when the DDX refuses the rectangle. Transfers of the planes now honour the surface pitch (the device
+   sends packed rows).
+3. Capture tree. `build/sis315re` was deleted at the end of the round. The harness source (CiukiOS's own code,
+   no vendor code, tables or strings) is `tests/host/sis315_vendor/`; `tests/host/test_sis315_vendor.py` copies the
+   pinned `sisgl.dll` from the owner's pack and regenerates every capture into the ignored `build/sis315-vendor/`,
+   as fx-tridentxp's vendor test does, then pins the facts the specification cites and prints the diagnostic.
+
+### The ICD's remaining features, each from its own command sequences
+
+Round 3 scenes of the harness (specification Sections 1 and 9) gave: the culled-orientation bit and the absence
+of any packet for `GL_FRONT_AND_BACK`; fog modes, parameters and colour; the stencil function, operations and
+write mask, and the 3D clear of the 24/8 surface with its pre-transformed quad; the 32-bit depth layouts and the
+26-bit floating depth word (from the ICD's own CPU read-back); two texture units, their vertex format, the
+combiner words of every GL 1.3 environment for both units and classes and the environment colours; the format
+chosen for every GL internal format, wrap fields, filter bits, mipmap level addresses and pitch halfwords; the
+per-unit texture-invalidate word written in the first draw after an upload; primitives crossing the near plane
+sent unclipped. The renderer drives all of them (fog, stencil, culling on the chip, mipmaps, two units, MODULATE /
+REPLACE / DECAL / BLEND / ADD, the ICD's upload formats A8R8G8B8 / X8R8G8B8 / A4R4G4B4 / X1R5G5B5, narrow rows,
+Z16 / Z32 / Z24S8, scissored hardware clears, clipped primitives); the states the ICD encodes but CiukiOS leaves to
+Mesa are the per-pixel fog hint, polygon line/point modes, texturing on unit 1 alone, LOD bias, DECAL on
+non-RGB formats and class 0x800's alpha BLEND of intensity textures.
+
+### Evidence (host)
+
+- `tests/host/test_sis315.py` (7 tests): both classes; the round 2 scenes; the first-use functional test (pass,
+  wrong pixels, hang; the stream equals the encoder's); round 3 scenes on the chip model (Z24S8 stencil and 3D
+  clear, Z32, two units, A4R4G4B4/X1R5G5B5, BLEND, narrow rows, mipmaps, mirror/border, fog linear/EXP/EXP2,
+  culling, near-plane clipping); three mutation sweeps per class (about 15000 mutants each; accepted mutants write
+  only inside the binding); Mesa 6.5.3 with real GL calls in eight hardware scenes per class through the CiukiOS
+  spans; the WGL module path (`sis315_wgl_test.c`: cm_* boundary, DRI bootstrap and `device.c` over a fake kernel
+  made of the real owner, verifier, executor and the chip model: triangle, texture upload, software spans,
+  24/8 stencil, present); the wire numbers; the PE build of `CIUKIGL-SIS315.DLL` (imports msvcrt and kernel32
+  only, exports exactly the 26 `cm_*` functions opengl32 resolves) and its staging.
+- `tests/host/test_sis315_vendor.py` (8 tests, skipped without the owner's pack): regenerated captures, pinned
+  facts, and the diagnostic: the CiukiOS verifier accepts the vendor ICD's own streams for every state CiukiOS
+  drives (the refused marks are exactly the states left to Mesa, and the ICD's whole-window clear whose clip names
+  one row past the window); the vendor and CiukiOS streams for the same triangle, culling and model-view states
+  render pixel-identical in the model and the fog states within 2/255 (the fog colour's rounding).
+
+### Status
+
+LANE COMPLETE on host evidence: renderer, verifier, owner wiring with the functional test and fault containment,
+DRM frontend with the swap, and WGL registration. No hardware run exists: E1-E13 (specification Section 10 and
+the ledger) need a class 0x400 (315PRO/650/661/741) or class 0x800 (330/660/760) board; the canonical build and
+the module link of SIS.CKM are the lead's integration check.

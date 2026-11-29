@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS addition (fx-sis315 round 2): the SiS 315/330 renderer inside Mesa 6.5.3. See
+ * CiukiOS addition (fx-sis315 rounds 2-3): the SiS 315/330 renderer inside Mesa 6.5.3. See
  * sis315_render.h; the command grammar is docs/design/sis315-3d-commands.md. The structure follows
  * the Mesa 6.5.3 DRI drivers of the same era (sis_tris.c, trident_tris.c): a render stage that
  * decomposes the vertex buffer's primitives, a fallback to swrast for every unsupported state, and
@@ -80,36 +80,82 @@ static void invalidate(struct sis315_render *r, const void *object)
         }
 }
 
-static int texel_row(struct sis315_render *r, const struct gl_texture_image *img, unsigned y,
-                     uint32_t *row)
+static int tagged565(const struct sis315_render *r, const void *img)
 {
-    GLfloat t[4];
-    (void)r;
-    for (unsigned x = 0; x < (unsigned)img->Width; ++x) {
-        uint32_t c = 0;
-        img->FetchTexelf(img, (GLint)x, (GLint)y, 0, t);
-        if (img->_BaseFormat == GL_ALPHA) t[0] = t[1] = t[2] = 1.0f; /* Ct unused: Cf * 1 */
-        for (unsigned k = 0; k < 4; ++k) {
-            GLfloat v = t[k] < 0 ? 0 : t[k] > 1 ? 1 : t[k];
-            c |= (uint32_t)(v * 255.0f + 0.5f) << (k == 3 ? 24 : 16 - 8 * k);
-        }
-        row[x] = c;
-    }
+    for (unsigned i = 0; i < SIS315_RENDER_TAGS; ++i)
+        if (r->rgb565[i] == img) return 1;
     return 0;
 }
-
-static int texture_offset(struct sis315_render *r, const struct gl_texture_object *obj,
-                          const struct gl_texture_image *img, unsigned *offset)
+static void tag565(struct sis315_render *r, const void *img, int on)
 {
-    static uint32_t row[2048];
-    unsigned bytes = (unsigned)img->Width * (unsigned)img->Height * 4u, slot = SIS315_RENDER_TEXTURES;
+    for (unsigned i = 0; i < SIS315_RENDER_TAGS; ++i)
+        if (r->rgb565[i] == img) r->rgb565[i] = 0;
+    if (!on) return;
+    for (unsigned i = 0; i < SIS315_RENDER_TAGS; ++i)
+        if (!r->rgb565[i]) { r->rgb565[i] = img; return; }
+    /* Table full: the image is uploaded as XRGB8888 (more precision than the ICD keeps). */
+}
+
+enum sis315_texfmt sis315_render_format(const struct sis315_render *r, const struct gl_texture_image *img)
+{
+    GLint internal = img->InternalFormat;
+    if (internal == GL_RGBA4) return SIS315_TEX_ARGB4444;
+    if (internal == GL_RGB5 || internal == GL_R3_G3_B2 ||
+        ((internal == GL_RGB || internal == 3) && r && tagged565(r, img)))
+        return SIS315_TEX_XRGB1555;
+    if (img->_BaseFormat == GL_RGB || img->_BaseFormat == GL_LUMINANCE) return SIS315_TEX_XRGB8888;
+    return SIS315_TEX_ARGB8888;
+}
+
+static unsigned quant(GLfloat v, unsigned max)
+{
+    v = v < 0 ? 0 : v > 1 ? 1 : v;
+    return (unsigned)(v * (GLfloat)max + 0.5f);
+}
+
+/* One row of a level in the chip format (spec 6.4): A8R8G8B8, X8R8G8B8 (X = 0xFF), A4R4G4B4,
+ * X1R5G5B5 (X = 1), as the ICD stores them. */
+static void texel_row(const struct gl_texture_image *img, enum sis315_texfmt f, unsigned y, uint8_t *row)
+{
+    GLfloat t[4];
+    for (unsigned x = 0; x < (unsigned)img->Width; ++x) {
+        img->FetchTexelf(img, (GLint)x, (GLint)y, 0, t);
+        if (f == SIS315_TEX_ARGB8888 || f == SIS315_TEX_XRGB8888) {
+            uint32_t c = (f == SIS315_TEX_XRGB8888 ? 255u : quant(t[3], 255)) << 24 | quant(t[0], 255) << 16 |
+                         quant(t[1], 255) << 8 | quant(t[2], 255);
+            memcpy(row + 4u * x, &c, 4);
+        } else {
+            uint16_t c = f == SIS315_TEX_ARGB4444
+                ? (uint16_t)(quant(t[3], 15) << 12 | quant(t[0], 15) << 8 | quant(t[1], 15) << 4 | quant(t[2], 15))
+                : (uint16_t)(0x8000u | quant(t[0], 31) << 10 | quant(t[1], 31) << 5 | quant(t[2], 31));
+            memcpy(row + 2u * x, &c, 2);
+        }
+    }
+}
+
+/* Places the unit's levels in the texture heap (each level 16-byte aligned at its own pitch,
+ * sis315_texture_pitch) and uploads them once per object, base image, level count and format. */
+static int texture_place(struct sis315_render *r, const struct gl_texture_object *obj, struct sis315_texture *t)
+{
+    static uint8_t row[2048u * 4u];
+    const struct gl_texture_image *base = obj->Image[0][obj->BaseLevel];
+    unsigned slot = SIS315_RENDER_TEXTURES, bytes = 0, lw, lh;
     for (unsigned i = 0; i < SIS315_RENDER_TEXTURES; ++i) {
-        if (r->cache[i].object == obj && r->cache[i].width == (unsigned)img->Width &&
-            r->cache[i].height == (unsigned)img->Height) {
-            *offset = r->cache[i].offset;
+        const struct sis315_render_texture *c = &r->cache[i];
+        if (c->object == obj && c->image == base && c->levels == t->levels && c->format == t->format &&
+            c->width == t->width && c->height == t->height) {
+            memcpy(t->offset, c->offset, sizeof t->offset);
+            t->fresh = 0;
             return 0;
         }
-        if (!r->cache[i].object && slot == SIS315_RENDER_TEXTURES) slot = i;
+        if (!c->object && slot == SIS315_RENDER_TEXTURES) slot = i;
+    }
+    lw = t->width;
+    lh = t->height;
+    for (unsigned l = 0; l < t->levels; ++l) {
+        bytes += (sis315_texture_pitch(t->format, lw) * lh + 15u) & ~15u;
+        lw = lw > 1 ? lw / 2 : 1;
+        lh = lh > 1 ? lh / 2 : 1;
     }
     if (bytes > r->heap_bytes) return -ENOSPC;
     if (slot == SIS315_RENDER_TEXTURES || r->heap_bytes - r->heap_used < bytes) {
@@ -120,20 +166,28 @@ static int texture_offset(struct sis315_render *r, const struct gl_texture_objec
         r->heap_used = 0;
         slot = 0;
     }
-    *offset = r->heap_offset + r->heap_used;
-    for (unsigned y = 0; y < (unsigned)img->Height; ++y) {
-        int e;
-        texel_row(r, img, y, row);
-        e = r->hooks.upload(r->hooks.ctx, *offset + y * (unsigned)img->Width * 4u, row,
-                            (unsigned)img->Width * 4u);
-        if (e) return e;
+    lw = t->width;
+    lh = t->height;
+    for (unsigned l = 0; l < t->levels; ++l) {
+        const struct gl_texture_image *img = obj->Image[0][obj->BaseLevel + (GLint)l];
+        unsigned pitch = sis315_texture_pitch(t->format, lw), rowbytes = lw * sis315_texel_bytes(t->format);
+        if (!img || (unsigned)img->Width != lw || (unsigned)img->Height != lh || !img->FetchTexelf) return -EINVAL;
+        t->offset[l] = r->heap_offset + r->heap_used;
+        for (unsigned y = 0; y < lh; ++y) {
+            int e;
+            memset(row, 0, pitch);
+            texel_row(img, t->format, y, row);
+            e = r->hooks.upload(r->hooks.ctx, t->offset[l] + y * pitch, row, pitch > rowbytes ? pitch : rowbytes);
+            if (e) return e;
+        }
+        r->heap_used += (pitch * lh + 15u) & ~15u;
+        lw = lw > 1 ? lw / 2 : 1;
+        lh = lh > 1 ? lh / 2 : 1;
     }
     r->uploads++;
-    r->heap_used += (bytes + 63u) & ~63u;
-    r->cache[slot].object = obj;
-    r->cache[slot].offset = *offset;
-    r->cache[slot].width = (unsigned)img->Width;
-    r->cache[slot].height = (unsigned)img->Height;
+    t->fresh = 1; /* the first draw after the upload invalidates the unit (spec 6.4) */
+    r->cache[slot] = (struct sis315_render_texture){obj, base, t->levels, t->width, t->height, t->format, {0}};
+    memcpy(r->cache[slot].offset, t->offset, sizeof t->offset);
     return 0;
 }
 
@@ -150,56 +204,176 @@ static int blend_factor(GLenum f, unsigned *code)
     return 0;
 }
 
-static int pow2(GLint v) { return v > 0 && !(v & (v - 1)); }
-
-/* GL 1.x texture environment for one base format (only the combinations the specification's
- * combiner words express). */
-static int environment(GLenum mode, GLenum base, struct sis315_texture *t)
+static int stencil_op(GLenum op, unsigned *code)
 {
-    int alpha_texture = base == GL_RGBA || base == GL_LUMINANCE_ALPHA || base == GL_INTENSITY ||
-                        base == GL_ALPHA;
-    if (base != GL_RGB && base != GL_LUMINANCE && !alpha_texture) return 0;
+    static const GLenum table[8] = {GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR, GL_DECR, GL_INVERT,
+                                    GL_INCR_WRAP_EXT, GL_DECR_WRAP_EXT};
+    for (unsigned i = 0; i < 8; ++i)
+        if (table[i] == op) { *code = i; return 1; }
+    return 0;
+}
+
+static int pow2(GLint v) { return v > 0 && !(v & (v - 1)); }
+static unsigned log2u(unsigned v) { unsigned l = 0; while (v > 1u) { v >>= 1; ++l; } return l; }
+
+static uint32_t argb(const GLfloat *c, GLuint size)
+{
+    GLfloat ch[4] = {c[0], size > 1 ? c[1] : 0, size > 2 ? c[2] : 0, size > 3 ? c[3] : 1};
+    return quant(ch[3], 255) << 24 | quant(ch[0], 255) << 16 | quant(ch[1], 255) << 8 | quant(ch[2], 255);
+}
+
+/* The GL 1.3 texture environment table (OpenGL 1.3 specification, Tables 3.22-3.23) for one
+ * base format, in the combiner operations of spec 6.5. The texel was converted so that a
+ * luminance texture has Ct = (L, L, L), an intensity texture Ct = At = I, an alpha texture
+ * only At. */
+static int environment(GLenum mode, GLenum base, unsigned chip_class, struct sis315_texture *t)
+{
+    int has_alpha = base == GL_RGBA || base == GL_LUMINANCE_ALPHA || base == GL_INTENSITY || base == GL_ALPHA;
+    int alpha_only = base == GL_ALPHA;
+    if (base != GL_RGB && base != GL_LUMINANCE && !has_alpha) return 0;
     switch (mode) {
     case GL_MODULATE:
-        t->env = SIS315_ENV_MODULATE;
-        t->alpha = alpha_texture ? SIS315_ALPHA_MODULATE : SIS315_ALPHA_FRAGMENT;
+        t->colour = alpha_only ? SIS315_C_PASS : SIS315_C_MODULATE;
+        t->alpha = has_alpha ? SIS315_A_MODULATE : SIS315_A_PASS;
         return 1;
     case GL_REPLACE:
-        t->env = base == GL_ALPHA ? SIS315_ENV_MODULATE : SIS315_ENV_REPLACE; /* ALPHA: C = Cf */
-        t->alpha = alpha_texture ? SIS315_ALPHA_TEXTURE : SIS315_ALPHA_FRAGMENT;
+        t->colour = alpha_only ? SIS315_C_PASS : SIS315_C_REPLACE;
+        t->alpha = has_alpha ? SIS315_A_REPLACE : SIS315_A_PASS;
         return 1;
-    case GL_DECAL:
-        if (base == GL_RGB) { t->env = SIS315_ENV_REPLACE; t->alpha = SIS315_ALPHA_FRAGMENT; return 1; }
-        if (base == GL_RGBA) { t->env = SIS315_ENV_DECAL; t->alpha = SIS315_ALPHA_FRAGMENT; return 1; }
+    case GL_DECAL: /* defined for RGB and RGBA only */
+        if (base == GL_RGB) { t->colour = SIS315_C_REPLACE; t->alpha = SIS315_A_PASS; return 1; }
+        if (base == GL_RGBA) { t->colour = SIS315_C_DECAL; t->alpha = SIS315_A_PASS; return 1; }
         return 0;
+    case GL_BLEND:
+        t->colour = alpha_only ? SIS315_C_PASS : SIS315_C_BLEND;
+        if (base == GL_INTENSITY) {
+            if (chip_class != SIS315_CLASS_325) return 0; /* class 0x800: no alpha BLEND (spec 6.5) */
+            t->alpha = SIS315_A_BLEND;
+        } else {
+            t->alpha = has_alpha ? SIS315_A_MODULATE : SIS315_A_PASS;
+        }
+        return 1;
+    case GL_ADD:
+        t->colour = alpha_only ? SIS315_C_PASS : SIS315_C_ADD;
+        t->alpha = base == GL_INTENSITY ? SIS315_A_ADD : has_alpha ? SIS315_A_MODULATE : SIS315_A_PASS;
+        return 1;
     default:
         return 0;
     }
 }
 
+static int wrap(const struct gl_texture_object *o, GLenum mode, enum sis315_wrap *out)
+{
+    switch (mode) {
+    case GL_REPEAT: *out = SIS315_WRAP_REPEAT; return 1;
+    case GL_CLAMP: /* the ICD sends GL_CLAMP as clamp to edge (the "wrap" captures, spec 6.4) */
+    case GL_CLAMP_TO_EDGE: *out = SIS315_WRAP_CLAMP; return 1;
+    case GL_MIRRORED_REPEAT: *out = SIS315_WRAP_MIRROR; return 1;
+    case GL_CLAMP_TO_BORDER:
+        /* The border colour register is not established (E13): transparent black only. */
+        if (o->BorderColor[0] || o->BorderColor[1] || o->BorderColor[2] || o->BorderColor[3]) return 0;
+        *out = SIS315_WRAP_BORDER;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* One texture unit's state, or 0 when the unit is outside the hardware path. */
+static int unit_state(GLcontext *ctx, const struct sis315_render *r, unsigned unit, struct sis315_texture *t,
+                      const struct gl_texture_object **obj)
+{
+    const struct gl_texture_unit *u = &ctx->Texture.Unit[unit];
+    const struct gl_texture_object *o = u->_Current;
+    const struct gl_texture_image *img;
+    unsigned max_levels;
+    memset(t, 0, sizeof *t);
+    if (u->_ReallyEnabled != TEXTURE_2D_BIT || !o || !o->Complete || u->LodBias != 0 || o->LodBias != 0 ||
+        o->CompareFlag || o->CompareMode != GL_NONE || o->BaseLevel < 0 || o->BaseLevel >= MAX_TEXTURE_LEVELS)
+        return 0;
+    img = o->Image[0][o->BaseLevel];
+    if (!img || img->Border || !pow2(img->Width) || !pow2(img->Height) || img->Width > 2048 ||
+        img->Height > 2048 || !img->FetchTexelf)
+        return 0;
+    t->width = (unsigned)img->Width;
+    t->height = (unsigned)img->Height;
+    t->format = sis315_render_format(r, img);
+    switch (o->MagFilter) {
+    case GL_NEAREST: t->mag_linear = 0; break;
+    case GL_LINEAR: t->mag_linear = 1; break;
+    default: return 0;
+    }
+    switch (o->MinFilter) {
+    case GL_NEAREST: break;
+    case GL_LINEAR: t->min_linear = 1; break;
+    case GL_NEAREST_MIPMAP_NEAREST: t->mip = 1; break;
+    case GL_LINEAR_MIPMAP_NEAREST: t->mip = 1; t->min_linear = 1; break;
+    case GL_NEAREST_MIPMAP_LINEAR: t->mip = 2; break;
+    case GL_LINEAR_MIPMAP_LINEAR: t->mip = 2; t->min_linear = 1; break;
+    default: return 0;
+    }
+    max_levels = log2u(t->width > t->height ? t->width : t->height) + 1u;
+    t->levels = 1;
+    if (t->mip) {
+        GLint last = o->_MaxLevel;
+        /* GL's level-of-detail clamps other than the defaults are not expressed (E7). */
+        if (o->MinLod > 0 || o->MaxLod < (GLfloat)(last - o->BaseLevel) || last < o->BaseLevel) return 0;
+        t->levels = (unsigned)(last - o->BaseLevel) + 1u;
+        if (t->levels > max_levels) t->levels = max_levels;
+        if (t->levels > SIS315_LEVELS) t->levels = SIS315_LEVELS;
+    }
+    if (!wrap(o, o->WrapS, &t->wrap_s) || !wrap(o, o->WrapT, &t->wrap_t)) return 0;
+    if (!environment(u->EnvMode, img->_BaseFormat, r->target.chip_class, t)) return 0;
+    *obj = o;
+    return 1;
+}
+
+static void normal_matrix(const GLfloat *m, float out[9])
+{
+    /* Inverse transpose of the upper 3x3 (column-major), by cofactors; identity when singular. */
+    float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
+    float A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    float D = -(b * i - c * h), E = a * i - c * g, F = -(a * h - b * g);
+    float G = b * f - c * e, H = -(a * f - c * d), I = a * e - b * d;
+    float det = a * A + b * B + c * C;
+    if (!(det > 1e-20f || det < -1e-20f)) {
+        static const float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        memcpy(out, id, sizeof id);
+        return;
+    }
+    /* Inverse transpose = cofactor matrix / det; column-major [col * 3 + row]. */
+    out[0] = A / det; out[1] = B / det; out[2] = C / det;
+    out[3] = D / det; out[4] = E / det; out[5] = F / det;
+    out[6] = G / det; out[7] = H / det; out[8] = I / det;
+}
+
 /* The whole state of a batch, or 0 when anything is outside the hardware path. */
 static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315_state *st,
-                          const struct gl_texture_object **tex_obj, const struct gl_texture_image **tex_img)
+                          const struct gl_texture_object *obj[SIS315_UNITS])
 {
     GLenum draw = ctx->Color.DrawBuffer[0];
+    unsigned depth_bits = r->target.depth_mode == SIS315_Z16 ? 16u : 24u;
     memset(st, 0, sizeof *st);
-    *tex_obj = 0;
-    *tex_img = 0;
+    obj[0] = obj[1] = 0;
     if (r->force_software || r->error || ctx->RenderMode != GL_RENDER || !ctx->Visual.rgbMode ||
         ctx->VertexProgram._Enabled || ctx->FragmentProgram._Enabled || ctx->Transform.ClipPlanesEnabled ||
-        ctx->Fog.Enabled || ctx->Stencil.Enabled || ctx->Color._LogicOpEnabled || NEED_SECONDARY_COLOR(ctx) ||
+        ctx->Color._LogicOpEnabled || NEED_SECONDARY_COLOR(ctx) ||
         (ctx->Light.Enabled && ctx->Light.Model.TwoSide) ||
         ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL ||
         ctx->Polygon.OffsetFill || ctx->Polygon.SmoothFlag || ctx->Polygon.StippleFlag ||
         ctx->Line.Width != 1.0f || ctx->Line.SmoothFlag || ctx->Line.StippleFlag ||
         ctx->Point.Size != 1.0f || ctx->Point.SmoothFlag || ctx->Point._Attenuated ||
-        ctx->Point.PointSprite || ctx->Multisample.Enabled || ctx->Visual.depthBits != 16)
+        ctx->Point.PointSprite || ctx->Multisample.Enabled ||
+        (ctx->Visual.depthBits && (unsigned)ctx->Visual.depthBits != depth_bits) ||
+        (ctx->Visual.stencilBits && r->target.depth_mode != SIS315_Z24S8))
         return 0;
     if (draw == GL_BACK || draw == GL_BACK_LEFT) r->target.colour_offset = r->back_offset;
     else if (draw == GL_FRONT || draw == GL_FRONT_LEFT) r->target.colour_offset = r->front_offset;
     else return 0;
 
     memcpy(st->matrix, ctx->_ModelProjectMatrix.m, sizeof st->matrix);
+    memcpy(st->modelview, ctx->ModelviewMatrixStack.Top->m, sizeof st->modelview);
+    normal_matrix(ctx->ModelviewMatrixStack.Top->m, st->normal);
     st->vp_x = ctx->Viewport.X;
     st->vp_y = ctx->Viewport.Y;
     if (ctx->Viewport.Width <= 0 || ctx->Viewport.Height <= 0) return 0;
@@ -215,7 +389,7 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
         st->sc_w = (unsigned)ctx->Scissor.Width;
         st->sc_h = (unsigned)ctx->Scissor.Height;
     }
-    if (ctx->Depth.Test) {
+    if (ctx->Depth.Test && ctx->Visual.depthBits) {
         st->depth_test = 1;
         st->depth_write = ctx->Depth.Mask ? 1u : 0u;
         st->depth_func = ctx->Depth.Func - GL_NEVER;
@@ -237,33 +411,54 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
     }
     st->colour_mask = (ctx->Color.ColorMask[3] ? 0xff000000u : 0) | (ctx->Color.ColorMask[0] ? 0x00ff0000u : 0) |
                       (ctx->Color.ColorMask[1] ? 0x0000ff00u : 0) | (ctx->Color.ColorMask[2] ? 0x000000ffu : 0);
+    /* R5G6B5: the write mask is per byte, not per channel. */
+    if (r->target.colour_bpp == 16 && (st->colour_mask & 0x00ffffffu) && (st->colour_mask & 0x00ffffffu) != 0x00ffffffu)
+        return 0;
+    if (ctx->Polygon.CullFlag && ctx->Polygon.CullFaceMode != GL_FRONT_AND_BACK) {
+        st->cull = 1;
+        st->cull_ccw = (ctx->Polygon.CullFaceMode == GL_FRONT) == (ctx->Polygon.FrontFace == GL_CCW);
+    }
+    if (ctx->Fog.Enabled) {
+        if (ctx->Fog.FogCoordinateSource != GL_FRAGMENT_DEPTH_EXT) return 0;
+        switch (ctx->Fog.Mode) {
+        case GL_LINEAR: st->fog_mode = SIS315_FOG_LINEAR; if (ctx->Fog.End == ctx->Fog.Start) return 0; break;
+        case GL_EXP: st->fog_mode = SIS315_FOG_EXP; break;
+        case GL_EXP2: st->fog_mode = SIS315_FOG_EXP2; break;
+        default: return 0;
+        }
+        st->fog = 1;
+        st->fog_start = ctx->Fog.Start;
+        st->fog_end = ctx->Fog.End;
+        st->fog_density = ctx->Fog.Density;
+        st->fog_colour = argb(ctx->Fog.Color, 4) & 0x00ffffffu;
+    }
+    if (ctx->Stencil.Enabled && ctx->Visual.stencilBits) {
+        GLint ref = ctx->Stencil.Ref[0];
+        if (ctx->Stencil._TestTwoSide || r->target.depth_mode != SIS315_Z24S8 ||
+            !stencil_op(ctx->Stencil.FailFunc[0], &st->stencil_fail) ||
+            !stencil_op(ctx->Stencil.ZFailFunc[0], &st->stencil_zfail) ||
+            !stencil_op(ctx->Stencil.ZPassFunc[0], &st->stencil_zpass))
+            return 0;
+        st->stencil = 1;
+        st->stencil_func = ctx->Stencil.Function[0] - GL_NEVER;
+        st->stencil_ref = ref < 0 ? 0u : ref > 255 ? 255u : (unsigned)ref;
+        st->stencil_mask = ctx->Stencil.ValueMask[0] & 0xffu;
+        st->stencil_write = ctx->Stencil.WriteMask[0] & 0xffu;
+    }
     if (ctx->Texture._EnabledUnits) {
-        const struct gl_texture_unit *u = &ctx->Texture.Unit[0];
-        const struct gl_texture_object *o = u->_Current;
-        const struct gl_texture_image *img;
-        int linear;
-        if (ctx->Texture._EnabledUnits != 1u || u->_ReallyEnabled != TEXTURE_2D_BIT || !o || !o->Complete)
+        GLbitfield units = ctx->Texture._EnabledUnits;
+        if (units != 1u && units != 3u) return 0;
+        st->textures = units == 3u ? 2u : 1u;
+        for (unsigned u = 0; u < st->textures; ++u) {
+            if (!unit_state(ctx, r, u, &st->tex[u], &obj[u])) return 0;
+            st->env_colour[u] = argb(ctx->Texture.Unit[u].EnvColor, 4);
+        }
+        /* Class 0x400 has one environment colour for both units (spec 6.5). */
+        if (r->target.chip_class == SIS315_CLASS_325 && st->textures == 2 &&
+            (st->tex[0].colour == SIS315_C_BLEND || st->tex[0].alpha == SIS315_A_BLEND) &&
+            (st->tex[1].colour == SIS315_C_BLEND || st->tex[1].alpha == SIS315_A_BLEND) &&
+            st->env_colour[0] != st->env_colour[1])
             return 0;
-        img = o->Image[0][o->BaseLevel];
-        if (!img || img->Border || !pow2(img->Width) || !pow2(img->Height) || img->Width < 16 ||
-            img->Width > 2048 || img->Height > 2048 || !img->FetchTexelf)
-            return 0;
-        if ((o->MinFilter != GL_NEAREST && o->MinFilter != GL_LINEAR) ||
-            (o->MagFilter == GL_LINEAR) != (o->MinFilter == GL_LINEAR))
-            return 0;
-        linear = o->MagFilter == GL_LINEAR;
-        if (o->WrapS != o->WrapT ||
-            (o->WrapS != GL_REPEAT && o->WrapS != GL_CLAMP && o->WrapS != GL_CLAMP_TO_EDGE))
-            return 0;
-        st->textured = 1;
-        st->tex.width = (unsigned)img->Width;
-        st->tex.height = (unsigned)img->Height;
-        st->tex.format = SIS315_TEX_ARGB8888;
-        st->tex.linear = (unsigned)linear;
-        st->tex.clamp_s = st->tex.clamp_t = o->WrapS != GL_REPEAT;
-        if (!environment(u->EnvMode, img->_BaseFormat, &st->tex)) return 0;
-        *tex_obj = o;
-        *tex_img = img;
     }
     return 1;
 }
@@ -283,7 +478,7 @@ static int emit_batch(struct sis315_stream *s, void *arg)
     return sis315_emit_draw(s, &b->r->target, b->st, b->prim, b->v, b->n);
 }
 
-#define BATCH 510u /* vertices: a multiple of 6 that fits one textured packet */
+#define BATCH 384u /* vertices: a multiple of 6 that fits one packet of eight-word vertices */
 struct stage_data {
     struct sis315_vertex v[BATCH];
     unsigned n;
@@ -291,13 +486,17 @@ struct stage_data {
 };
 static struct stage_data stage_data;
 
-static int drain(struct sis315_render *r, const struct sis315_state *st)
+static int drain(struct sis315_render *r, struct sis315_state *st)
 {
     struct batch b = {r, st, stage_data.prim, stage_data.v, stage_data.n};
     int e;
     if (!stage_data.n) return 0;
     e = append(r, emit_batch, &b);
-    if (!e) { r->hw_batches++; r->hw_vertices += stage_data.n; }
+    if (!e) {
+        r->hw_batches++;
+        r->hw_vertices += stage_data.n;
+        for (unsigned u = 0; u < SIS315_UNITS; ++u) st->tex[u].fresh = 0; /* invalidated once */
+    }
     stage_data.n = 0;
     return e;
 }
@@ -307,24 +506,12 @@ static const GLfloat *vec(const GLvector4f *v, GLuint i)
     return (const GLfloat *)((const GLubyte *)v->data + (size_t)i * v->stride);
 }
 
-static uint32_t argb(const GLfloat *c, GLuint size)
-{
-    GLfloat ch[4] = {c[0], size > 1 ? c[1] : 0, size > 2 ? c[2] : 0, size > 3 ? c[3] : 1};
-    uint32_t out = 0;
-    for (unsigned k = 0; k < 4; ++k) {
-        GLfloat v = ch[k] < 0 ? 0 : ch[k] > 1 ? 1 : ch[k];
-        out |= (uint32_t)(v * 255.0f + 0.5f) << (k == 3 ? 24 : 16 - 8 * k);
-    }
-    return out;
-}
-
 struct walk {
     GLcontext *ctx;
     struct vertex_buffer *vb;
     struct sis315_render *r;
-    const struct sis315_state *st;
-    int flat, textured, cull;
-    GLenum front_face, cull_mode;
+    struct sis315_state *st;
+    int flat, units, cull_all;
 };
 
 static void vertex(const struct walk *w, GLuint e, GLuint provoking, struct sis315_vertex *out)
@@ -335,11 +522,13 @@ static void vertex(const struct walk *w, GLuint e, GLuint provoking, struct sis3
     out->y = w->vb->ObjPtr->size > 1 ? p[1] : 0;
     out->z = w->vb->ObjPtr->size > 2 ? p[2] : 0;
     out->argb = argb(c, w->vb->ColorPtr[0]->size);
-    out->s = out->t = 0;
-    if (w->textured) {
-        const GLfloat *t = vec(w->vb->TexCoordPtr[0], e);
-        out->s = t[0];
-        out->t = w->vb->TexCoordPtr[0]->size > 1 ? t[1] : 0;
+    for (unsigned u = 0; u < SIS315_UNITS; ++u) {
+        out->s[u] = out->t[u] = 0;
+        if ((int)u < w->units) {
+            const GLfloat *t = vec(w->vb->TexCoordPtr[u], e);
+            out->s[u] = t[0];
+            out->t[u] = w->vb->TexCoordPtr[u]->size > 1 ? t[1] : 0;
+        }
     }
 }
 
@@ -357,14 +546,9 @@ static int add(const struct walk *w, enum sis315_prim prim, const GLuint *e, uns
 static int triangle(const struct walk *w, GLuint a, GLuint b, GLuint c, GLuint provoking)
 {
     GLuint e[3] = {a, b, c};
-    if (w->cull) {
-        const GLfloat *pa = vec(w->vb->NdcPtr, a), *pb = vec(w->vb->NdcPtr, b), *pc = vec(w->vb->NdcPtr, c);
-        GLfloat area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-        int front = (area > 0) == (w->front_face == GL_CCW);
-        if (w->cull_mode == GL_FRONT_AND_BACK || (front && w->cull_mode == GL_FRONT) ||
-            (!front && w->cull_mode == GL_BACK))
-            return 0;
-    }
+    /* Front or back culling runs on the chip (0x8B00 bit 11, 0x8AE8 bit 31, spec 4 and 6.1, as
+     * the ICD's "cull" captures); GL_FRONT_AND_BACK draws no triangle at all. */
+    if (w->cull_all) return 0;
     return add(w, SIS315_TRIANGLES, e, 3, provoking);
 }
 
@@ -425,17 +609,19 @@ static int primitive(const struct walk *w, const struct _mesa_prim *p)
     return e;
 }
 
-static int inputs_ok(struct vertex_buffer *vb, int textured)
+/* The chip takes x, y, z (w = 1) and s, t (q = 1). Vertices outside the clip volume are sent as
+ * they are: the engine clips (the ICD's "clip" captures send them unclipped, spec 5, E11). */
+static int inputs_ok(struct vertex_buffer *vb, unsigned units)
 {
-    if (!vb->ObjPtr || !vb->ColorPtr[0] || !vb->NdcPtr || vb->ClipOrMask) return 0;
+    if (!vb->ObjPtr || !vb->ColorPtr[0]) return 0;
     if (vb->ObjPtr->size == 4)
         for (GLuint i = 0; i < vb->Count; ++i)
             if (vec(vb->ObjPtr, i)[3] != 1.0f) return 0;
-    if (textured) {
-        if (!vb->TexCoordPtr[0]) return 0;
-        if (vb->TexCoordPtr[0]->size == 4)
+    for (unsigned u = 0; u < units; ++u) {
+        if (!vb->TexCoordPtr[u]) return 0;
+        if (vb->TexCoordPtr[u]->size == 4) /* projective coordinates: Mesa's path */
             for (GLuint i = 0; i < vb->Count; ++i)
-                if (vec(vb->TexCoordPtr[0], i)[3] != 1.0f) return 0;
+                if (vec(vb->TexCoordPtr[u], i)[3] != 1.0f) return 0;
     }
     return 1;
 }
@@ -444,22 +630,24 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 {
     struct sis315_render *r = lookup(ctx);
     struct vertex_buffer *vb = &TNL_CONTEXT(ctx)->vb;
-    const struct gl_texture_object *obj;
-    const struct gl_texture_image *img;
+    const struct gl_texture_object *obj[SIS315_UNITS];
     struct sis315_state st;
     struct walk w;
-    int e = 0;
+    int e = 0, placed = 1;
     (void)stage;
     if (!r) return GL_TRUE;
-    if (!hardware_state(ctx, r, &st, &obj, &img) || !inputs_ok(vb, st.textured) ||
-        (st.textured && texture_offset(r, obj, img, &st.tex.offset))) {
+    if (hardware_state(ctx, r, &st, obj) && inputs_ok(vb, st.textures))
+        for (unsigned u = 0; u < st.textures && placed; ++u) placed = !texture_place(r, obj[u], &st.tex[u]);
+    else
+        placed = 0;
+    if (!placed) {
         /* Mesa's own path for this batch: the buffers must hold every earlier hardware draw. */
         (void)sis315_render_flush(r);
         r->sw_batches++;
         return GL_TRUE;
     }
-    w = (struct walk){ctx, vb, r, &st, ctx->Light.ShadeModel == GL_FLAT, (int)st.textured,
-                      ctx->Polygon.CullFlag, ctx->Polygon.FrontFace, ctx->Polygon.CullFaceMode};
+    w = (struct walk){ctx, vb, r, &st, ctx->Light.ShadeModel == GL_FLAT, (int)st.textures,
+                      ctx->Polygon.CullFlag && ctx->Polygon.CullFaceMode == GL_FRONT_AND_BACK};
     stage_data.n = 0;
     for (GLuint i = 0; i < vb->PrimitiveCount && !e; ++i) e = primitive(&w, &vb->Primitive[i]);
     if (!e) e = drain(r, &st);
@@ -503,43 +691,78 @@ static void flush(GLcontext *ctx)
     }
 }
 
-struct fill_args { const struct sis315_target *t; unsigned depth; uint32_t value; };
+struct fill_args { const struct sis315_target *t; unsigned depth, x, y, w, h; uint32_t value; };
 static int emit_fill(struct sis315_stream *s, void *arg)
 {
     struct fill_args *f = arg;
-    return sis315_emit_fill(s, f->t, f->depth, 0, 0, f->t->width, f->t->height, f->value);
+    return sis315_emit_fill(s, f->t, f->depth, f->x, f->y, f->w, f->h, f->value);
+}
+struct clear3d_args { const struct sis315_target *t; unsigned x, y, w, h; int depth; float z; int stencil;
+                      unsigned value, mask; };
+static int emit_clear3d(struct sis315_stream *s, void *arg)
+{
+    struct clear3d_args *c = arg;
+    return sis315_emit_clear3d(s, c->t, c->x, c->y, c->w, c->h, c->depth, c->z, c->stencil, c->value, c->mask);
 }
 
+/* Clears in hardware as the ICD does (spec 7): colour and 16/32-bit depth with the 2D fill,
+ * the Z24S8 surface (depth and/or stencil) with the 3D clear of spec 7.2, inside the scissor
+ * box (Mesa's _Xmin.._Ymax, GL origin bottom-left). Partial colour masks, partial depth masks
+ * and other buffers go to Mesa. */
 static void clear(GLcontext *ctx, GLbitfield mask)
 {
     struct sis315_render *r = lookup(ctx);
     void (*saved)(GLcontext *, GLbitfield) = r ? (void (*)(GLcontext *, GLbitfield))r->saved[SAVED_CLEAR] : 0;
     GLbitfield rest = mask;
-    int whole = r && !r->force_software && !r->error && ctx->DrawBuffer &&
-                (!ctx->Scissor.Enabled ||
-                 (ctx->Scissor.X <= 0 && ctx->Scissor.Y <= 0 &&
-                  ctx->Scissor.X + ctx->Scissor.Width >= (GLint)r->target.width &&
-                  ctx->Scissor.Y + ctx->Scissor.Height >= (GLint)r->target.height)) &&
-                ctx->DrawBuffer->Width == r->target.width && ctx->DrawBuffer->Height == r->target.height;
-    if (whole && ctx->Color.ColorMask[0] && ctx->Color.ColorMask[1] && ctx->Color.ColorMask[2] &&
-        ctx->Color.ColorMask[3]) {
+    const struct gl_framebuffer *fb = ctx->DrawBuffer;
+    unsigned x = 0, y = 0, w = 0, h = 0;
+    int ok = r && !r->force_software && !r->error && fb && fb->Width == r->target.width &&
+             fb->Height == r->target.height;
+    if (ok) {
+        GLint x0 = fb->_Xmin < 0 ? 0 : fb->_Xmin, x1 = fb->_Xmax > (GLint)fb->Width ? (GLint)fb->Width : fb->_Xmax;
+        GLint y0 = fb->_Ymin < 0 ? 0 : fb->_Ymin, y1 = fb->_Ymax > (GLint)fb->Height ? (GLint)fb->Height : fb->_Ymax;
+        if (x1 <= x0 || y1 <= y0) {
+            /* Empty scissor box: nothing to clear. */
+            return;
+        }
+        x = (unsigned)x0; w = (unsigned)(x1 - x0);
+        y = r->target.height - (unsigned)y1; h = (unsigned)(y1 - y0);
+    }
+    if (ok && ctx->Color.ColorMask[0] && ctx->Color.ColorMask[1] && ctx->Color.ColorMask[2] &&
+        (ctx->Color.ColorMask[3] || r->target.colour_bpp == 16)) {
         static const GLbitfield bits[2] = {BUFFER_BIT_FRONT_LEFT, BUFFER_BIT_BACK_LEFT};
         const GLfloat *c = ctx->Color.ClearColor;
-        uint32_t value = argb(c, 4);
+        uint32_t value = r->target.colour_bpp == 32 ? argb(c, 4)
+                         : quant(c[0], 31) << 11 | quant(c[1], 63) << 5 | quant(c[2], 31);
         for (unsigned i = 0; i < 2; ++i) {
             struct sis315_target t = r->target;
-            struct fill_args f = {&t, 0, value};
+            struct fill_args f = {&t, 0, x, y, w, h, value};
             if (!(mask & bits[i])) continue;
             t.colour_offset = i ? r->back_offset : r->front_offset;
             r->target.colour_offset = t.colour_offset;
             if (!append(r, emit_fill, &f)) { rest &= ~bits[i]; r->clears_hw++; }
         }
     }
-    if (whole && (mask & BUFFER_BIT_DEPTH) && ctx->Depth.Mask) {
+    if (ok && ctx->Visual.depthBits) {
         GLclampd d = ctx->Depth.Clear < 0 ? 0 : ctx->Depth.Clear > 1 ? 1 : ctx->Depth.Clear;
-        struct fill_args f = {&r->target, 1, (uint32_t)(d * 65535.0 + 0.5)};
-        if (!append(r, emit_fill, &f)) { rest &= ~BUFFER_BIT_DEPTH; r->clears_hw++; }
+        int depth = (mask & BUFFER_BIT_DEPTH) && ctx->Depth.Mask;
+        int stencil = (mask & BUFFER_BIT_STENCIL) && ctx->Visual.stencilBits && r->target.depth_mode == SIS315_Z24S8;
+        if (r->target.depth_mode == SIS315_Z24S8 && (depth || stencil)) {
+            struct clear3d_args c = {&r->target, x, y, w, h, depth, (float)d, stencil,
+                                     ctx->Stencil.Clear & 0xffu, ctx->Stencil.WriteMask[0] & 0xffu};
+            if (!append(r, emit_clear3d, &c)) {
+                if (depth) rest &= ~BUFFER_BIT_DEPTH;
+                if (stencil) rest &= ~BUFFER_BIT_STENCIL;
+                r->clears_hw++;
+            }
+        } else if (depth) {
+            uint32_t value = r->target.depth_mode == SIS315_Z16 ? (uint32_t)(d * 65535.0 + 0.5)
+                                                                : sis315_depth32_encode((float)d);
+            struct fill_args f = {&r->target, 1, x, y, w, h, value};
+            if (!append(r, emit_fill, &f)) { rest &= ~BUFFER_BIT_DEPTH; r->clears_hw++; }
+        }
     }
+    if ((mask & BUFFER_BIT_DEPTH) && !ctx->Depth.Mask) rest &= ~BUFFER_BIT_DEPTH; /* GL: masked, no effect */
     if (rest && saved) {
         if (r) { (void)sis315_render_flush(r); r->clears_sw++; }
         saved(ctx, rest);
@@ -557,7 +780,12 @@ static void tex_image_2d(GLcontext *ctx, GLenum target, GLint level, GLint inter
         r ? (void (*)(GLcontext *, GLenum, GLint, GLint, GLint, GLint, GLint, GLenum, GLenum, const GLvoid *,
                       const struct gl_pixelstore_attrib *, struct gl_texture_object *, struct gl_texture_image *))
                 r->saved[SAVED_TEXIMAGE2D] : 0;
-    if (r) invalidate(r, obj);
+    if (r) {
+        invalidate(r, obj);
+        /* Spec 6.4: the ICD keeps a GL_RGB image given as 5-6-5 in its 16-bit format. */
+        tag565(r, img, (internal == GL_RGB || internal == 3) &&
+                       (type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_5_6_5_REV));
+    }
     if (saved) saved(ctx, target, level, internal, width, height, border, format, type, pixels, packing, obj, img);
 }
 
@@ -591,7 +819,10 @@ static void delete_texture(GLcontext *ctx, struct gl_texture_object *obj)
     struct sis315_render *r = lookup(ctx);
     void (*saved)(GLcontext *, struct gl_texture_object *) =
         r ? (void (*)(GLcontext *, struct gl_texture_object *))r->saved[SAVED_DELETETEXTURE] : 0;
-    if (r) invalidate(r, obj);
+    if (r) {
+        invalidate(r, obj);
+        for (unsigned f = 0; f < MAX_TEXTURE_LEVELS; ++f) tag565(r, obj->Image[0][f], 0);
+    }
     if (saved) saved(ctx, obj);
 }
 

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * CiukiOS (fx-sis315 round 2): SiS 315/330 3D session and DRM frontend. See sis315_3d_gl.h.
+ * CiukiOS (fx-sis315 rounds 2-3): SiS 315/330 3D session and DRM frontend. See sis315_3d_gl.h.
  * The same platform pattern as the Riva 128 session (riva128/driver.c "Utah-GLX 3D session",
  * riva128/nv3_3d_drm.c): one copied, verified stream per CONTROL, a durable attempt marker, the
  * 3D video memory claimed and viewed only by the kernel, and the presenter section. */
@@ -38,7 +38,11 @@ static int claim_handle=-1;
 static gen_t claim_gen;
 static void *view_window;
 static uint32_t view_capacity;
-static volatile uint8_t *view;           /* kernel alias of [layout.back, layout.free_end) */
+static volatile uint8_t *view;           /* kernel alias of video memory [0, layout.free_end) */
+/* Round 3: the 3D path alone is out for this boot (a failed first-use functional test, a
+ * retained marker of an earlier attempt, a marker that cannot be written). The 2D provider keeps
+ * running: the engine was proved idle or never touched. */
+static bool lost3d;
 static struct client_scope scope;
 static struct vfs_table *marker_table;
 #define STATE() (rec ? rec->state : SIS315_3D_CLOSED)
@@ -68,6 +72,19 @@ static int q_copy(void *ctx,void *kernel,const void *client,unsigned bytes)
     return 0;
 }
 static int q_reset(void *ctx) { return q_idle(ctx); }
+static int q_read(void *ctx,unsigned offset,unsigned bytes,uint32_t *value)
+{
+    (void)ctx;
+    if (!view || !rec || (bytes!=2 && bytes!=4) || offset<rec->layout.back || offset>rec->layout.free_end-bytes) return -EIO;
+    if (bytes==4) *value=*(volatile uint32_t *)(view+offset);
+    else *value=*(volatile uint16_t *)(view+offset);
+    return 0;
+}
+static void lose3d(const char *why)
+{
+    if (!lost3d) klog("[3d] sis315 3D path quarantined reason=%s (2D provider unaffected)",why);
+    lost3d=true;
+}
 static void q_quarantine(void *ctx,const char *why) { (void)ctx; sis315_3d_quarantine(why); }
 
 static bool view_proof(int handle,gen_t generation) { (void)handle; (void)generation; return view==0; }
@@ -87,19 +104,25 @@ static int release_claim(void)
 }
 
 /* The provider's facts: the scanout offset inside video memory and the free region below the
- * DDX's queue/cursor reservation (the same rule as the SiS 300 owner, sis3d_mode_heap). */
-static int plan(struct sis315_3d_layout *out)
+ * DDX's queue/cursor reservation (the same rule as the SiS 300 owner, sis3d_mode_heap), capped
+ * at 32 MiB: the client's copied device keeps a RAM image of [0, heap end) and accepts at most
+ * that (sdk/mesa/device.c device_open). depth_bits is the client's request (16, 24 or 32). */
+#define SIS315_3D_HEAP_END (32u<<20)
+static int plan(unsigned depth_bits,struct sis315_3d_layout *out)
 {
     struct sis_engine *e=sis315_3d_engine();
     const struct pci_func *p=sis315_3d_pci();
-    if (!e || !p || !e->active || e->quarantined || sis315_3d_blocked() || !e->ddx_queue3d) return -EOPNOTSUPP;
+    if (!e || !p || !e->active || e->quarantined || sis315_3d_blocked() || lost3d || !e->ddx_queue3d) return -EOPNOTSUPP;
+    if (depth_bits!=16 && depth_bits!=24 && depth_bits!=32) return -EOPNOTSUPP;
     const struct fb_device *fb=&e->fb;
     uint32_t frame=p->bar[0]&~15u, vram=bootinfo_get()->display.vram_bytes;
     unsigned cls=sis315_3d_class(p->device);
     if (!cls || fb->phys<frame || fb->phys-frame>vram || !sis_mode_supported(fb)) return -EOPNOTSUPP;
     uint32_t front=fb->phys-frame, first=(front+fb->size+4095u)&~4095u;
-    if (fb->size>vram-front || first>=e->cursor_offset) return -ENOSPC;
-    return sis315_3d_plan(cls,fb->width,fb->height,fb->bpp,fb->pitch,front,first,e->cursor_offset&~4095u,vram,out);
+    uint32_t end=e->cursor_offset&~4095u;
+    if (end>SIS315_3D_HEAP_END) end=SIS315_3D_HEAP_END;
+    if (fb->size>vram-front || first>=end) return -ENOSPC;
+    return sis315_3d_plan(cls,fb->width,fb->height,fb->bpp,depth_bits==16 ? 16u : 32u,fb->pitch,front,first,end,vram,out);
 }
 
 static int marker(struct vfs *vfs,bool clear,bool *previous)
@@ -144,7 +167,9 @@ static int attempt_begin(struct vfs *vfs)
     bool previous=false;
     if (!vfs || marker_held || STATE()!=SIS315_3D_CLOSED) return -EBUSY;
     int e=marker(vfs,false,&previous);
-    if (e || previous) { sis315_3d_quarantine(previous ? "sis315_3d_previous_attempt" : "sis315_3d_marker"); return e ? e : -EIO; }
+    /* An earlier boot's attempt that never ended (or a marker that cannot be written) keeps the
+     * 3D path out; the provider's 2D work is not affected (attempt_3d_mask, round 3). */
+    if (e || previous) { lose3d(previous ? "sis315_3d_previous_attempt" : "sis315_3d_marker"); return e ? e : -EIO; }
     rec=kpages_alloc(sizeof(*rec));
     if (!rec) { (void)marker(vfs,true,&previous); return -ENOMEM; }
     rec->last_generation=floor_generation;
@@ -165,40 +190,56 @@ static int attempt_end(struct vfs *vfs)
 int sis315_3d_attempt_retire(struct vfs *vfs)
 {
     struct sis_engine *e=sis315_3d_engine();
-    if (!marker_held || STATE()!=SIS315_3D_CLOSED || !e || e->quarantined) return 0;
+    /* A lost 3D path or a quarantined engine keeps the marker: a cold retained attempt. */
+    if (!marker_held || STATE()!=SIS315_3D_CLOSED || !e || e->quarantined || lost3d) return 0;
     return attempt_end(vfs);
 }
 
-static int session_open(unsigned process,struct sis315_3d_layout *out,unsigned *generation)
+static int session_end(void);
+static int session_open(unsigned process,unsigned depth_bits,struct sis315_3d_layout *out,unsigned *generation)
 {
     const struct pci_func *p=sis315_3d_pci();
     struct sis315_3d_layout l;
     if (!process || STATE()!=SIS315_3D_CLOSED || claim_handle>=0) return -EBUSY;
     if (!marker_held || !rec) return -EPERM;
-    int e=plan(&l);
+    int e=plan(depth_bits,&l);
     if (e) return e;
     e=q_idle(0);
     if (e) return e;
-    uint32_t frame=p->bar[0]&~15u, bytes=l.free_end-l.back;
+    uint32_t frame=p->bar[0]&~15u;
     claim_handle=registry_claim(RES_MMIO,frame+l.back,frame+l.free_end,"sis315-3d-vram",false);
     if (claim_handle<0) { claim_handle=-1; return -EBUSY; }
     const struct resource *r=registry_get((unsigned)claim_handle);
     e=r ? registry_activate(claim_handle,claim_gen=r->generation) : -EIO;
     if (!e) {
-        if (!view_window || view_capacity<bytes) {
+        /* The kernel's alias starts at video-memory offset 0 (as the Riva 128 session's): the
+         * front buffer is the leased scanout, transfers address it by its offset. */
+        uint32_t span=(l.free_end+4095u)&~4095u;
+        if (!view_window || view_capacity<span) {
             if (view_window) vmm_release_mmio(view_window,view_capacity);
-            view_capacity=(bytes+4095u)&~4095u;
+            view_capacity=span;
             view_window=vmm_reserve_mmio(view_capacity);
         }
-        view=view_window ? vmm_replace_mmio(view_window,view_capacity,frame+l.back,view_capacity) : 0;
+        view=view_window ? vmm_replace_mmio(view_window,view_capacity,frame,view_capacity) : 0;
         if (!view) e=-ENOMEM;
     }
     if (!e) {
         struct sis315_3d_owner_ops ops={.ctx=0,.io={.ctx=0,.queue=q_write,.idle=q_idle},.copy_from=q_copy,
-            .reset_2d=q_reset,.quarantine=q_quarantine};
+            .reset_2d=q_reset,.quarantine=q_quarantine,.read=q_read};
         e=sis315_3d_owner_open(rec,&l,&ops,process,generation);
     }
     if (e) { unmap_view(); (void)release_claim(); return e; }
+    /* Round 3: the first-use functional test of every session (sis315_3d_owner_selftest). A hang
+     * quarantined the provider (the shared queue is in an unknown state); wrong pixels from an
+     * idle engine lose only the 3D path: the session is handed back and closed. */
+    e=sis315_3d_owner_selftest(rec);
+    if (e==-ENODEV) {
+        lose3d("sis315_3d_functional_test");
+        if (!session_end()) return -ENODEV;
+        sis315_3d_quarantine("sis315_3d_functional_test_handback");
+        return -EIO;
+    }
+    if (e) return e==-EIO ? -EIO : e;
     *out=l;
     return 0;
 }
@@ -223,15 +264,65 @@ static int transfer(unsigned process,unsigned generation,unsigned region,unsigne
     l=&rec->layout;
     switch (region) {
     case 1: base=l->texture; extent=l->texture_bytes; break;   /* CIUKI_DRM_TEXTURE */
+    case 2: base=l->front; extent=l->pitch*l->height; break;   /* CIUKI_DRM_FRONT: the leased scanout */
     case 3: base=l->back; extent=l->pitch*l->height; break;    /* CIUKI_DRM_BACK */
     case 4: base=l->depth; extent=l->depth_pitch*l->height; break; /* CIUKI_DRM_DEPTH */
     default: return -EINVAL;
     }
-    if (!buffer || !bytes || offset>extent || bytes>extent-offset || base<l->back) return -EINVAL;
-    volatile uint8_t *v=view+(base-l->back)+offset;
+    if (!buffer || !bytes || offset>extent || bytes>extent-offset || base>l->free_end || extent>l->free_end-base)
+        return -EINVAL;
     uint8_t *data=buffer;
-    if (write) { for (unsigned i=0;i<bytes;i++) v[i]=data[i]; framebuffer_write_drain(); }
-    else for (unsigned i=0;i<bytes;i++) data[i]=v[i];
+    if (region==1) { /* the texture heap: linear */
+        volatile uint8_t *v=view+base+offset;
+        if (write) { for (unsigned i=0;i<bytes;i++) v[i]=data[i]; framebuffer_write_drain(); }
+        else for (unsigned i=0;i<bytes;i++) data[i]=v[i];
+        return 0;
+    }
+    /* A plane: the client's records hold packed rows (width * bytes per pixel, sdk/mesa/device.c
+     * spans); the surface rows are pitch apart. */
+    unsigned bpp=region==4 ? l->depth_bpp/8u : l->bpp/8u, row=l->width*bpp,
+             pitch=region==4 ? l->depth_pitch : l->pitch;
+    if (offset>row*l->height || bytes>row*l->height-offset) return -EINVAL;
+    for (unsigned done=0;done<bytes;) {
+        unsigned at=offset+done, y=at/row, x=at%row, n=row-x<bytes-done ? row-x : bytes-done;
+        volatile uint8_t *v=view+base+y*pitch+x;
+        if (write) for (unsigned i=0;i<n;i++) v[i]=data[done+i];
+        else for (unsigned i=0;i<n;i++) data[done+i]=v[i];
+        done+=n;
+    }
+    if (write) framebuffer_write_drain();
+    return 0;
+}
+
+/* The swap: the back buffer onto the leased scanout once the engine is idle. The DDX's own
+ * screen-to-screen copy (xf86-video-sis's SiS310 2D path through sis_port_copy) with the back
+ * buffer as rows below the screen (sis315_3d_plan aligns it); a CPU copy through the kernel's
+ * view when the DDX refuses the rectangle. */
+static int present_back(void)
+{
+    struct sis_engine *eng=sis315_3d_engine();
+    const struct sis315_3d_layout *l;
+    int e;
+    if (STATE()!=SIS315_3D_OPEN || !view || !eng) return -ESTALE;
+    if (rec->quarantined) return -EIO;
+    l=&rec->layout;
+    e=q_idle(0);
+    if (e) { sis315_3d_quarantine("sis315_3d_present_idle"); return -EIO; }
+    if (l->back>l->front && !((l->back-l->front)%l->pitch) && eng->ddx_ops.copy_rect) {
+        struct fb_rect r={0,(int32_t)((l->back-l->front)/l->pitch),(int32_t)l->width,(int32_t)l->height};
+        e=eng->ddx_ops.copy_rect(eng->ddx_ops.ctx,&r,0,0);
+        if (!e && eng->ddx_ops.sync) e=eng->ddx_ops.sync(eng->ddx_ops.ctx);
+        if (!e) return 0;
+        /* An engine fault after the copy was queued: the shared queue is in an unknown state. A
+         * refusal (rectangle, busy DDX) falls through to the CPU copy below. */
+        if (e==-EIO || e==-ETIMEDOUT) { sis315_3d_quarantine("sis315_3d_present_copy"); return -EIO; }
+    }
+    for (unsigned y=0;y<l->height;y++) {
+        volatile const uint32_t *s=(volatile const uint32_t *)(view+l->back+y*l->pitch);
+        volatile uint32_t *d=(volatile uint32_t *)(view+l->front+y*l->pitch);
+        for (unsigned i=0;i<l->width*(l->bpp/8u)/4u;i++) d[i]=s[i];
+    }
+    framebuffer_write_drain();
     return 0;
 }
 
@@ -244,7 +335,8 @@ static struct { struct render3d_service *consumer; uint32_t generation; bool los
 static bool available(uint32_t generation)
 {
     struct sis_engine *e=sis315_3d_engine();
-    return e && generation && generation==e->fb.generation && e->active && !e->quarantined && !sis315_3d_blocked();
+    return e && generation && generation==e->fb.generation && e->active && !e->quarantined && !sis315_3d_blocked() &&
+        !lost3d;
 }
 static int settle(int e)
 {
@@ -258,13 +350,16 @@ static int drm_open(struct render3d_service *s,const struct ciuki_w32_render3d_a
     const struct pci_func *p=sis315_3d_pci();
     *priv=0;
     if (a->token==CIUKI_DRM_DESKTOP_TOKEN) return -EOPNOTSUPP;
-    int e=plan(&l);
+    int e=plan(a->levels,&l);
     if (e) return e;
-    if (a->width!=l.width || a->height!=l.height) return -EOPNOTSUPP;
+    if (a->width!=l.width || a->height!=l.height || a->format!=l.bpp) return -EOPNOTSUPP;
+    /* depth_bits answers the request (16, 24 with or without stencil, 32); aperture_pitch is the
+     * row of the client's RAM image of each plane (sdk/mesa/device.c spans). */
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=SIS315_DRM_DRIVER_ID,.chipset=p->device,
-        .generation=s->generation,.width=l.width,.height=l.height,.color_bits=l.bpp==32 ? 32u : 16u,.depth_bits=16,
-        .heap_first=l.back,.heap_bytes=l.free_end-l.back,.front=l.front,.back=l.back,.depth=l.depth,
-        .color_pitch=l.pitch,.depth_pitch=l.depth_pitch,.texture=l.texture,.texture_bytes=l.texture_bytes};
+        .generation=s->generation,.width=l.width,.height=l.height,.color_bits=l.bpp==32 ? 32u : 16u,
+        .depth_bits=a->levels,.heap_first=l.back,.heap_bytes=l.free_end-l.back,.front=l.front,.back=l.back,
+        .depth=l.depth,.color_pitch=l.pitch,.depth_pitch=l.depth_pitch,.texture=l.texture,
+        .texture_bytes=l.texture_bytes,.aperture_pitch=l.width*4u};
     if (a->kind==CIUKI_DRM_QUERY) return 0;
     if (client.open || plat.consumer!=s || plat.lost || !bound_vfs) return -EBUSY;
     e=attempt_begin(bound_vfs);
@@ -272,10 +367,16 @@ static int drm_open(struct render3d_service *s,const struct ciuki_w32_render3d_a
     e=fbdev_render3d_enter(s->generation);
     if (!e) {
         client=(struct drm_client){.service=s,.token=a->token};
-        e=session_open(a->token,&l,&client.generation);
+        e=session_open(a->token,a->levels,&l,&client.generation);
         fbdev_render3d_leave();
     }
-    if (e) { client=(struct drm_client){0}; (void)attempt_end(bound_vfs); return e; }
+    if (e) {
+        client=(struct drm_client){0};
+        /* A lost 3D path keeps its marker (a retained 3D attempt, attempt_3d_mask); a refused
+         * end while a session still exists stays owed to stop/attempt_retire. */
+        if (!lost3d) (void)attempt_end(bound_vfs);
+        return e;
+    }
     client.open=client.marker=true;
     *priv=&client;
     return 0;
@@ -332,7 +433,18 @@ static int drm_transfer(void *priv,uint32_t region,uint32_t offset,void *data,ui
     fbdev_render3d_leave();
     return e;
 }
-static int drm_present(void *priv,const struct fb_device *fb) { (void)priv; (void)fb; return -EOPNOTSUPP; }
+static int drm_present(void *priv,const struct fb_device *fb)
+{
+    struct drm_client *c=priv;
+    if (c!=&client || !c->open) return -EACCES;
+    if (!fb || fb->generation!=c->service->generation) return -ESTALE;
+    int e=fbdev_render3d_enter(c->service->generation);
+    if (e) return settle(e);
+    e=STATE()!=SIS315_3D_OPEN ? -ESTALE : c->token!=rec->client || c->generation!=rec->generation ? -EPERM :
+      present_back();
+    fbdev_render3d_leave();
+    return settle(e);
+}
 
 static const struct drm_driver sis315_drm_driver={
     .id=SIS315_DRM_DRIVER_ID,.open=drm_open,.close=drm_close,.control=drm_control,.transfer=drm_transfer,
@@ -345,7 +457,7 @@ static void backend_quarantine(void *device) { (void)device; plat.lost=true; }
 static int backend_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
     struct sis315_3d_layout l;
-    if (!available(generation) || plan(&l)) return -ENODEV;
+    if (!available(generation) || plan(16,&l)) return -ENODEV;
     if (plat.consumer && plat.consumer!=s && client.open) return -ENODEV;
     plat.generation=generation;
     plat.lost=false;
@@ -391,4 +503,6 @@ void sis315_3d_module_release(void)
     if (view_window) vmm_release_mmio(view_window,view_capacity);
     view_window=0;
     view_capacity=0;
+    /* A retained marker's record (lost 3D path): the marker itself stays on disk. */
+    if (rec) { kpages_free(rec,sizeof(*rec)); rec=0; marker_held=false; }
 }

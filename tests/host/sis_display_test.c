@@ -28,6 +28,9 @@ int sis3d_owner_stop(struct sis_engine *s) { assert(s->cpu_safe && !s->cursor_en
 int sis315_3d_stop(void) { return 0; }
 void sis315_3d_bind_vfs(struct vfs *v) { (void)v; }
 void sis315_3d_module_release(void) {}
+/* fx-sis315 round 3: the admitted descriptor's backend and the provider's attempt_retire hook. */
+const struct render3d_backend *sis315_3d_backend(void) { return 0; }
+int sis315_3d_attempt_retire(struct vfs *v) { (void)v; return 0; }
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;

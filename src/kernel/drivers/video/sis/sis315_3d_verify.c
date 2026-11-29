@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS addition (fx-sis315 round 2). Every rule cites the section of
+ * CiukiOS addition (fx-sis315 rounds 2-3). Every rule cites the section of
  * docs/design/sis315-3d-commands.md that defines it. The register list is closed: a register the
  * renderer does not write is refused, whatever its value. */
 #include "sis315_3d_verify.h"
@@ -9,18 +9,25 @@ enum {
     SEEN_ENABLE = 1u << 0, SEEN_STATE = 1u << 1, SEEN_ZCTL = 1u << 2, SEEN_ZADDR = 1u << 3,
     SEEN_CCTL = 1u << 4, SEEN_CADDR = 1u << 5, SEEN_CLIPY = 1u << 6, SEEN_CLIPX = 1u << 7,
     SEEN_PRIM = 1u << 8, SEEN_VSIZE = 1u << 9, SEEN_VMASK = 1u << 10, SEEN_VFMT = 1u << 11,
-    SEEN_TEXFMT = 1u << 12, SEEN_TEXSIZE = 1u << 13, SEEN_TEXADDR = 1u << 14, SEEN_TEXFILT = 1u << 15,
-    SEEN_COMB0 = 1u << 16, /* four bits: the class's combiner words */
+    SEEN_CMASK = 1u << 12, SEEN_PRE = 1u << 13,
     SEEN_VIEW0 = 1u << 20, /* six bits: 0x9408..0x941C */
 };
 #define SEEN_DRAW (SEEN_ENABLE | SEEN_STATE | SEEN_CCTL | SEEN_CADDR | SEEN_CLIPY | SEEN_CLIPX | \
-                   SEEN_PRIM | SEEN_VSIZE | SEEN_VMASK | SEEN_VFMT | (0x3fu << 20))
+                   SEEN_PRIM | SEEN_VSIZE | SEEN_VMASK | SEEN_VFMT | SEEN_CMASK | SEEN_PRE | (0x3fu << 20))
+#define TEX_FORMAT (1u << 16)
+#define TEX_SIZE (1u << 17)
+#define TEX_FILTER (1u << 18)
 
 #define ENABLE_BLEND 0x2u
-#define ENABLE_TEX 0x1600u
+#define ENABLE_FOG 0x8u
+#define ENABLE_CULL 0x800u
+#define ENABLE_TEX1 0x1600u
+#define ENABLE_TEX2 0x2600u
+#define ENABLE_TEXMASK 0x3600u
 #define ENABLE_ALPHA 0x20000u
 #define ENABLE_ZTEST 0x80000u
 #define ENABLE_ZWRITE 0x100000u
+#define ENABLE_STENCIL 0x400000u
 
 struct walk {
     const struct sis315_3d_binding *b;
@@ -64,30 +71,24 @@ int sis315_3d_binding_valid(const struct sis315_3d_binding *b)
     return 1;
 }
 
-/* Section 6 constants and Section 5 lighting/identity words: registers with one permitted value
- * per class (0 = no such register in that class). */
+/* Section 6 constants and Section 5 lighting words: registers with one permitted value per class
+ * (0 = no such register in that class). */
 static int fixed(const struct walk *w, unsigned reg, uint32_t v)
 {
     int c325 = class325(w);
-    if (reg >= 0x95e0 && reg <= 0x9630) return v == ((reg - 0x95e0) % 16u == 0 ? 0x3f800000u : 0u);
     switch (reg) {
     case 0x8a88: case 0x9940: case 0x994c: return v == 0x3f800000u && (reg == 0x8a88 || !c325);
-    case 0x8b0c: return v == 0xffffffffu;
     case 0x8b38: return v == 0x00008000u;
-    case 0x8b3c: return v == 0x04000000u;
-    case 0x8b60: case 0x8d30: case 0x8ae4: case 0x8adc: case 0x8ab4: case 0x8bb4:
-    case 0x8c04: case 0x8c08: case 0x8c64: case 0x8c68: case 0x8cc4: case 0x8cc8:
-    case 0x9a54: case 0x9a58: case 0x9a5c: case 0x9a30: case 0x9a34: case 0x9a38:
-    case 0x9a40: case 0x9a44: case 0x9a48: case 0x9a50:
+    case 0x8b60: case 0x8ae4: case 0x8ab4: case 0x8b40: case 0x8b44: case 0x8b48:
+    case 0x8c64: case 0x8c68: case 0x8cc4: case 0x8cc8:
+    case 0x9a30: case 0x9a34: case 0x9a38: case 0x9a40: case 0x9a44: case 0x9a48: case 0x9a50:
         return v == 0;
-    case 0x8c00: case 0x8c60: case 0x8cc0: return v == 0x00030000u;
-    case 0x8d38: case 0x8d3c: case 0x8d40: return v == 0x14515400u;
-    case 0x8d48: case 0x8d4c: case 0x8d50: return v == 0x18c6a000u;
-    case 0x9a00: return v == 0x00004000u;
+    case 0x8c60: case 0x8cc0: return v == 0x00030000u;
+    case 0x8d3c: case 0x8d40: return v == 0x14515400u;
+    case 0x8d4c: case 0x8d50: return v == 0x18c6a000u;
     case 0x9a04: return v == 0xfffff000u;
     case 0x8b94: return v == 0x0000f0f0u;
     case 0x8b98: return v == 0xf1111f1fu;
-    case 0x8be8: return v == 0x0c010000u;
     case 0x9aa4: case 0x9aa8: case 0x9aac: return v == 0x3e4cccceu;
     case 0x9a10: case 0x9a14: case 0x9a18: return v == 0x434c0000u;
     case 0x9a20: case 0x9a24: case 0x9a28: return v == 0x424c0000u;
@@ -95,7 +96,8 @@ static int fixed(const struct walk *w, unsigned reg, uint32_t v)
     case 0x8a84: return v == (c325 ? 0x04000000u : 0x84060000u);
     case 0x8b90: return v == (c325 ? 0x00f0f0f0u : 0xfe000000u);
     case 0x9400: return c325 ? v == 0 || v == 0x20u : v == 0;
-    case 0x9404: return v == (c325 ? 0x0002a808u : 0x00135008u);
+    case 0x9404: { uint32_t base = c325 ? 0x0002a808u : 0x00135008u; return v == base || v == (base & ~8u); }
+    case 0x9a00: return v == 0x00004000u || v == 0x000e4000u || v == 0x00064000u || v == 0x000a4000u;
     case 0x8d60: return v == (c325 ? 2u : 3u);
     /* class 0x800 only */
     case 0x8b9c: return !c325 && v == 0xfe000031u;
@@ -105,46 +107,64 @@ static int fixed(const struct walk *w, unsigned reg, uint32_t v)
     case 0x8d78: case 0x8d80: return !c325 && v == 0x3f800000u;
     case 0x8d7c: return !c325 && v == 0x42800000u;
     case 0x9900: case 0x8aa8: case 0x8ad4: case 0x8ad8: case 0x9944: case 0x9948:
-    case 0x8db8: case 0x8df8:
         return !c325 && v == 0;
-    case 0x8dbc: case 0x8dfc: return !c325 && v == 0x00008080u;
+    case 0x8d90: case 0x8d94: return !c325; /* spec 6.5: the units' environment colours */
+    case 0x8bb4: case 0x8c14: /* spec 6.4: the unit's texture-invalidate word (exact-chip item E13) */
+        return v == 0 || v == 0xffffffffu;
     default:
-        if (reg >= 0x8d90 && reg <= 0x8dac) return !c325 && v == 0;
+        if (reg >= 0x8d98 && reg <= 0x8dac) return !c325 && v == 0;
         return -1; /* not a fixed register */
     }
 }
 
+/* Spec 6.5: the combiner words of units 0 and 1 (the CiukiOS encoder's tables), the context
+ * initialisation values, and class 0x800's disabled unit 1. */
+static const uint32_t c325_colour[] = {0x50510500, 0x50560500, 0x60510500, 0x61469401, 0x21461401, 0x51810500,
+                                       0x50570500, 0x70510500, 0x71479401, 0x21471401, 0x51c10500};
+static const uint32_t c325_alpha[] = {0x50c43000, 0x50d83000, 0x60c43000, 0x2298a001, 0x50c4c000,
+                                      0x50dc3000, 0x70c43000, 0x229ca001, 0x50c4d000};
+static const uint32_t c330_first[] = {0x00002101, 0x01002101, 0x01006101, 0x01016101, 0};
+static const uint32_t c330_second[] = {0x0a008080, 0x0a068080, 0x0c008080, 0x0ae686a6, 0x0ac68692, 0x0ac08680,
+                                       0x0a078080, 0x0e008080, 0x0ae787a7, 0x0ac78793, 0x0ac08780, 0x00008080};
+static int listed(const uint32_t *list, unsigned n, uint32_t v)
+{
+    for (unsigned i = 0; i < n; ++i)
+        if (list[i] == v) return 1;
+    return 0;
+}
+#define LISTED(l, v) listed(l, sizeof(l) / sizeof((l)[0]), v)
+
 static int combiner(struct walk *w, unsigned reg, uint32_t v)
 {
-    /* Section 6: the combiner words of unit 0, only those the specification lists. */
-    /* Class 0x800 writes 0x8D34/0x8D44 only in its initialisation; its unit 0 uses 0x8DB0-0x8DF4. */
-    if (reg == 0x8d34) {
-        if (v != 0x60510500u && v != 0x50560500u && v != 0x61469401u) return 0;
-        if (class325(w)) { w->s.comb[0] = v; w->s.seen |= SEEN_COMB0; }
+    unsigned unit, word;
+    if (reg == 0x8d30) return class325(w) || v == 0; /* class 0x400 environment colour; 0x800: init 0 */
+    if (reg == 0x8d34 || reg == 0x8d38 || reg == 0x8d44 || reg == 0x8d48) {
+        int colour = reg == 0x8d34 || reg == 0x8d38;
+        uint32_t init = colour ? (reg == 0x8d34 ? 0x60510500u : 0x14515400u) : 0x18c6a000u;
+        if (v != init && !(colour ? LISTED(c325_colour, v) : LISTED(c325_alpha, v))) return 0;
+        if (!class325(w)) return v == init; /* class 0x800 initialisation only */
+        unit = reg == 0x8d38 || reg == 0x8d48;
+        word = colour ? 0 : 1;
+        w->s.comb[unit][word] = v;
+        w->s.comb_seen |= 1u << (4 * unit + word);
         return 1;
     }
-    if (reg == 0x8d44) {
-        if (v != 0x18c6a000u && v != 0x50d83000u && v != 0x60c43000u && v != 0x50c43000u) return 0;
-        if (class325(w)) { w->s.comb[1] = v; w->s.seen |= SEEN_COMB0 << 1; }
-        return 1;
-    }
-    if (class325(w)) return -1;
+    if (class325(w) || reg < 0x8db0 || reg > 0x8dfc || (reg & 0xf) > 0xc) return -1;
     switch (reg) {
-    case 0x8db0:
-        if (v != 0x00002101u && v != 0x01002101u && v != 0x01006101u) return 0;
-        w->s.comb[0] = v; w->s.seen |= SEEN_COMB0; return 1;
-    case 0x8db4:
-        if (v != 0x0a068080u && v != 0x0c008080u && v != 0x0ae686a6u) return 0;
-        w->s.comb[1] = v; w->s.seen |= SEEN_COMB0 << 1; return 1;
-    case 0x8df0:
-        if (v != 0x00002101u && v != 0x01002101u) return 0;
-        w->s.comb[2] = v; w->s.seen |= SEEN_COMB0 << 2; return 1;
-    case 0x8df4:
-        if (v != 0x0a068080u && v != 0x0c008080u && v != 0x0a008080u) return 0;
-        w->s.comb[3] = v; w->s.seen |= SEEN_COMB0 << 3; return 1;
+    case 0x8db0: case 0x8db8: case 0x8df0: case 0x8df8:
+        if (!LISTED(c330_first, v)) return 0;
+        break;
+    case 0x8db4: case 0x8dbc: case 0x8df4: case 0x8dfc:
+        if (!LISTED(c330_second, v)) return 0;
+        break;
     default:
         return -1;
     }
+    unit = (reg & 0xf) >= 8;
+    word = ((reg & 0xf) & 4u ? 1u : 0u) + (reg >= 0x8df0 ? 2u : 0u);
+    w->s.comb[unit][word] = v;
+    w->s.comb_seen |= 1u << (4 * unit + word);
+    return 1;
 }
 
 static int clip(uint32_t v, unsigned limit, int y)
@@ -154,6 +174,51 @@ static int clip(uint32_t v, unsigned limit, int y)
     return !(v >> 26) && lo <= hi && hi < limit;
 }
 
+/* Spec 6.4: one unit's texture registers (unit 0 at 0x8BA0, unit 1 at 0x8C00). */
+static int texture(struct walk *w, unsigned unit, unsigned off, uint32_t v)
+{
+    const struct sis315_3d_binding *b = w->b;
+    struct sis315_3d_vtex *t = &w->s.tex[unit];
+    if (off == 0x00) {
+        static const uint8_t s_modes[4] = {0x01, 0x10, 0x04, 0x44}, t_modes[4] = {0x02, 0x20, 0x08, 0x88};
+        uint32_t fmt = v >> 24, wrap = (v >> 16) & 0xffu, stage = v & 0xffu, ok = 0;
+        if (v == (unit ? 0x00030000u : 0x00030004u)) { t->format = 0; t->seen |= TEX_FORMAT; return 1; }
+        for (unsigned i = 0; i < 4; ++i)
+            for (unsigned j = 0; j < 4; ++j) ok |= wrap == (uint32_t)(s_modes[i] | t_modes[j]);
+        if ((fmt != 0x73 && fmt != 0x74 && fmt != 0x63 && fmt != 0x60) || !ok || (v & 0xf000u) ||
+            ((v >> 8) & 0xfu) >= SIS315_3D_LEVELS ||
+            (unit ? stage != 0 : stage != 1 && !(class325(w) && stage == 4)))
+            return 0;
+        t->format = v; t->seen |= TEX_FORMAT; return 1;
+    }
+    if (off == 0x04) {
+        if ((v & ~0x00078000u) || ((v >> 16) & 3u) == 3u) return 0;
+        t->filter = v; t->seen |= TEX_FILTER; return 1;
+    }
+    if (off == 0x08) {
+        unsigned tw = (v >> 12) & 0xfffu, th = v & 0xfffu;
+        uint32_t hi = class325(w) ? 0u : 0x01000000u;
+        if (v == 0) { t->size = 0; t->seen |= TEX_SIZE; return 1; }
+        if ((v & 0xff000000u) != hi || !pow2(tw) || !pow2(th) || tw > 2048 || th > 2048) return 0;
+        t->size = v; t->seen |= TEX_SIZE; return 1;
+    }
+    if (off >= 0x18 && off < 0x18 + 4 * SIS315_3D_LEVELS) {
+        unsigned l = (off - 0x18) / 4u;
+        if ((v & 15u) || v < b->texture_offset || v - b->texture_offset >= b->texture_bytes) return 0;
+        t->address[l] = v; t->seen |= 1u << l; return 1;
+    }
+    if (off >= 0x48 && off < 0x48 + 2 * SIS315_3D_LEVELS) {
+        unsigned l = (off - 0x48) / 2u;
+        for (unsigned half = 0; half < 2; ++half) {
+            uint16_t p = (uint16_t)(half ? v : v >> 16);
+            if (p && ((p & ~0x1e01u) || p != (((p >> 9) & 0xfu) << 9 | 1u) || ((p >> 9) & 0xfu) > 13)) return 0;
+            t->pitch[l + half] = p;
+        }
+        return 1;
+    }
+    return -1;
+}
+
 static int write3d(struct walk *w, unsigned reg, uint32_t v)
 {
     const struct sis315_3d_binding *b = w->b;
@@ -161,42 +226,58 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
     if (r >= 0) return r;
     r = combiner(w, reg, v);
     if (r >= 0) return r;
+    if (reg >= 0x8ba0 && reg < 0x8c00) {
+        r = texture(w, 0, reg - 0x8ba0, v);
+        if (r >= 0) return r;
+    }
+    if (reg >= 0x8c00 && reg < 0x8c60) {
+        r = texture(w, 1, reg - 0x8c00, v);
+        if (r >= 0) return r;
+    }
     if (reg >= 0x95a0 && reg <= 0x95dc) { /* Section 5: the transform */
         if (!finite32(v)) return 0;
         w->matrix_seen |= (uint16_t)(1u << ((reg - 0x95a0) / 4u));
         return 1;
     }
+    if (reg >= 0x95e0 && reg <= 0x9630) return finite32(v); /* Section 5: model-view and normal matrix */
     if (reg >= 0x9408 && reg <= 0x941c) { /* Section 5: the viewport */
         if (!finite32(v)) return 0;
         w->s.seen |= SEEN_VIEW0 << ((reg - 0x9408) / 4u);
         return 1;
     }
+    if (reg >= 0x9a54 && reg <= 0x9a5c) return finite32(v); /* Section 6.6: fog parameters */
     if (reg >= 0x8d68 && reg <= 0x8d74) return !class325(w) && finite32(v);
     switch (reg) {
-    case 0x8b00: { /* Section 6 enable word: the class base (or 0) plus the documented flags.
+    case 0x8b00: { /* Section 6.1 enable word: the class base (or 0) plus the documented flags.
                     * Class 0x800: flush bits 0x00200040 (bit 21 is also part of its base
                     * 0x20210084) and the flat-shading bits 0x8020. */
-        uint32_t flags = ENABLE_BLEND | ENABLE_TEX | ENABLE_ALPHA | ENABLE_ZTEST | ENABLE_ZWRITE |
-                         (class325(w) ? 0x40200040u : 0x00200040u | 0x00008020u);
-        uint32_t base = v & ~flags;
+        uint32_t flags = ENABLE_BLEND | ENABLE_FOG | ENABLE_CULL | ENABLE_TEXMASK | ENABLE_ALPHA | ENABLE_ZTEST |
+                         ENABLE_ZWRITE | ENABLE_STENCIL | (class325(w) ? 0x40200040u : 0x00200040u | 0x00008020u);
+        uint32_t base = v & ~flags, tex = v & ENABLE_TEXMASK;
         if (base != 0 && base != (class325(w) ? 0x000000a0u : 0x20010084u)) return 0;
-        if ((v & ENABLE_TEX) && (v & ENABLE_TEX) != ENABLE_TEX) return 0;
+        if (tex && tex != ENABLE_TEX1 && tex != ENABLE_TEX2) return 0;
         w->s.enable = v; w->s.seen |= SEEN_ENABLE; return 1;
     }
     case 0x8b04: {
-        uint32_t base = v & ~(0x20000u | 0x4000u | (class325(w) ? 0x00208000u : 0u));
+        uint32_t base = v & ~(0x20000u | 0x4000u | 0x800u | (class325(w) ? 0x00208000u : 0u));
         if (class325(w) ? base != 0x02592140u && base != 0x00592140u && base != 0
-                        : base != 0x06802040u && base != 0)
+                        : base != 0x06802040u && base != 0x06002040u && base != 0)
             return 0;
         w->s.state = v; w->s.seen |= SEEN_STATE; return 1;
     }
-    case 0x8b08: /* depth control: unbound initial value, or the binding's depth surface */
-        /* 0xF0 in [31:24], 32-bit flag [23], function [18:16], pitch in words [11:0]. */
+    case 0x8b08: { /* Section 6.2 depth control: unbound initial value, or the binding's depth surface:
+                    * mode bits 31:20, function 18:16, pitch in words 11:0. */
+        uint32_t mode = v & 0xfff00000u;
+        int ok32 = class325(w) ? mode == 0xf0800000u || mode == 0xf0b00000u
+                               : mode == 0xf1800000u || mode == 0xf1f00000u;
         if (v != 0xf0030000u &&
-            ((v & ~0x00870fffu) != 0xf0000000u || (v & 0xfffu) != b->depth.pitch / 4u ||
-             !!(v & 0x00800000u) != (b->depth.bpp == 32)))
+            ((v & 0x0008f000u) || (v & 0xfffu) != b->depth.pitch / 4u ||
+             (b->depth.bpp == 32 ? !ok32 : mode != 0xf0000000u)))
             return 0;
         w->s.zctl = v; w->s.seen |= SEEN_ZCTL; return 1;
+    }
+    case 0x8b0c: /* Section 6.2: stencil write mask in 31:24, depth bytes all or none */
+        return (v & 0x00ffffffu) == 0 || (v & 0x00ffffffu) == 0x00ffffffu;
     case 0x8b14:
         if (v != b->depth.offset >> 2) return 0;
         w->s.zaddr = v; w->s.seen |= SEEN_ZADDR; return 1;
@@ -207,10 +288,16 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
         if (v != 0x0c000000u && v != (0x0c000000u | fmt | (b->colour[0].pitch / 4u))) return 0;
         w->s.cctl = v; w->s.seen |= SEEN_CCTL; return 1;
     }
-    case 0x8b24: return 1; /* colour write mask, any bytes */
+    case 0x8b24: /* colour write mask, any bytes */
+        w->s.cmask = v; w->s.seen |= SEEN_CMASK; return 1;
     case 0x8b28:
         if (v != b->colour[0].offset >> 1 && v != b->colour[1].offset >> 1) return 0;
         w->s.caddr = v; w->s.seen |= SEEN_CADDR; return 1;
+    case 0x8b3c: return (v & 0xff000000u) == 0x04000000u; /* Section 6.6 fog colour */
+    case 0x8b50: return !(v & ~0x0700ffffu);              /* Section 6.2 stencil test */
+    case 0x8b54:                                          /* Section 6.2 stencil operations */
+        return !(v & 0x00000fffu) && ((v >> 20) & 0xfu) <= 7u && ((v >> 16) & 0xfu) <= 7u &&
+               ((v >> 12) & 0xfu) <= 7u;
     case 0x8b5c: /* blend factors 0..10, or the initialisation value */
         return v == 0x00010001u ||
                ((v & 0xffffff00u) == 0x00100000u && ((v >> 4) & 15u) <= 10u && (v & 15u) <= 10u);
@@ -220,45 +307,26 @@ static int write3d(struct walk *w, unsigned reg, uint32_t v)
     case 0x8b68:
         if (!clip(v, b->width, 0)) return 0;
         w->s.clip_x = v; w->s.seen |= SEEN_CLIPX; return 1;
-    case 0x8ae8: { /* Section 4 primitive words */
-        static const uint32_t c325[] = {0x41b06088u, 0x31b06088u, 0x41b060a4u, 0x11b060a0u};
-        static const uint32_t c330[] = {0x41b02008u, 0x31b02008u, 0x41b02024u, 0x11b02020u};
-        const uint32_t *list = class325(w) ? c325 : c330;
-        int ok = 0;
-        for (unsigned i = 0; i < 4; ++i) ok |= v == list[i];
-        if (!ok) return 0;
+    case 0x8ae8: { /* Section 4 primitive words (bit 31: culled orientation; the 7.2 clear quad) */
+        static const uint32_t c325[] = {0x41b06088u, 0xc1b06088u, 0x31b06088u, 0xb1b06088u, 0x41b060a4u,
+                                        0x11b060a0u, 0x300000a8u};
+        static const uint32_t c330[] = {0x41b02008u, 0xc1b02008u, 0x31b02008u, 0xb1b02008u, 0x41b02024u,
+                                        0x11b02020u, 0x30000428u};
+        if (!(class325(w) ? LISTED(c325, v) : LISTED(c330, v))) return 0;
         w->s.prim = v; w->s.seen |= SEEN_PRIM; return 1;
     }
+    case 0x8adc:
+        if (v != 0 && v != 0x48u) return 0;
+        w->s.pretransformed = v; w->s.seen |= SEEN_PRE; return 1;
     case 0x8ae0:
-        if (v != 0x00400000u && v != 0x00600000u) return 0;
+        if (v != 0x00400000u && v != 0x00600000u && v != 0x00800000u) return 0;
         w->s.vsize = v; w->s.seen |= SEEN_VSIZE; return 1;
     case 0x8aac:
-        if (v != 0xfu && v != 0x3fu) return 0;
+        if (v != 0xfu && v != 0x3fu && v != 0xffu) return 0;
         w->s.vmask = v; w->s.seen |= SEEN_VMASK; return 1;
     case 0x8ab0:
-        if (v != 0x00006210u && v != 0x00986210u) return 0;
+        if (v != 0x00006210u && v != 0x00986210u && v != (class325(w) ? 0xba986210u : 0xdc986210u)) return 0;
         w->s.vformat = v; w->s.seen |= SEEN_VFMT; return 1;
-    case 0x8ba0: { /* texture format: the initialisation value or A8R8G8B8 / R5G6B5 */
-        uint32_t low = class325(w) ? 0x0004u : 0x0001u, wrap = v & 0x00ff0000u;
-        if (v == 0x00030004u) { w->s.tex_format = 0; w->s.seen |= SEEN_TEXFMT; return 1; }
-        if (((v >> 24) != 0x73u && (v >> 24) != 0x60u) || (wrap != 0x00030000u && wrap != 0x00300000u) ||
-            (v & 0xffffu) != low)
-            return 0;
-        w->s.tex_format = v; w->s.seen |= SEEN_TEXFMT; return 1;
-    }
-    case 0x8ba4:
-        if (v != 0 && v != 0x00048000u) return 0;
-        w->s.tex_filter = v; w->s.seen |= SEEN_TEXFILT; return 1;
-    case 0x8ba8: {
-        unsigned tw = (v >> 12) & 0xfffu, th = v & 0xfffu;
-        uint32_t hi = class325(w) ? 0u : 0x01000000u;
-        if (v == 0) { w->s.tex_size = 0; w->s.seen |= SEEN_TEXSIZE; return 1; }
-        if ((v & 0xff000000u) != hi || !pow2(tw) || !pow2(th) || tw > 2048 || th > 2048) return 0;
-        w->s.tex_size = v; w->s.seen |= SEEN_TEXSIZE; return 1;
-    }
-    case 0x8bb8:
-        if ((v & 63u) || v < b->texture_offset || v - b->texture_offset >= b->texture_bytes) return 0;
-        w->s.tex_addr = v; w->s.seen |= SEEN_TEXADDR; return 1;
     default:
         return 0;
     }
@@ -281,31 +349,63 @@ static int fill(const struct walk *w, const uint32_t *d)
     return 1;
 }
 
-static int draw(const struct walk *w, const uint32_t *d, unsigned n)
+static unsigned texel_bytes(uint32_t format) { return (format >> 24) == 0x73 || (format >> 24) == 0x74 ? 4u : 2u; }
+
+/* Spec 6.4: every level the unit samples lies inside the texture heap at its own pitch. */
+static int unit_ok(const struct walk *w, unsigned unit)
 {
     const struct sis315_3d_binding *b = w->b;
+    const struct sis315_3d_vtex *t = &w->s.tex[unit];
+    unsigned tw = (t->size >> 12) & 0xfffu, th = t->size & 0xfffu, levels;
+    if ((t->seen & (TEX_FORMAT | TEX_SIZE | TEX_FILTER)) != (TEX_FORMAT | TEX_SIZE | TEX_FILTER) ||
+        !t->format || !t->size)
+        return 0;
+    levels = ((t->filter >> 16) & 3u) ? ((t->format >> 8) & 0xfu) + 1u : 1u;
+    for (unsigned l = 0; l < levels; ++l) {
+        unsigned pitch_log = (t->pitch[l] >> 9) & 0xfu, lw = tw >> l ? tw >> l : 1u, lh = th >> l ? th >> l : 1u;
+        uint64_t pitch = (uint64_t)1 << pitch_log;
+        if (!(t->seen & (1u << l)) || !t->pitch[l] || pitch < (uint64_t)lw * texel_bytes(t->format) ||
+            pitch * lh > (uint64_t)b->texture_bytes - (t->address[l] - b->texture_offset))
+            return 0;
+        if (l + 1 < levels && !(lw > 1 || lh > 1)) return 0; /* more levels than the size allows */
+    }
+    return 1;
+}
+
+static int combiners_ok(const struct walk *w, unsigned units)
+{
+    for (unsigned u = 0; u < units; ++u) {
+        uint32_t need = class325(w) ? 3u : 15u;
+        if (((w->s.comb_seen >> (4 * u)) & need) != need) return 0;
+        if (!class325(w) && (w->s.comb[u][0] == 0 || w->s.comb[u][2] == 0)) return 0; /* a disabled unit */
+    }
+    return 1;
+}
+
+static int draw(const struct walk *w, const uint32_t *d, unsigned n)
+{
     const struct sis315_3d_vstate *s = &w->s;
-    unsigned per, size, tex = (s->enable & ENABLE_TEX) != 0;
+    unsigned per, size, units = (s->enable & ENABLE_TEXMASK) == ENABLE_TEX2 ? 2u : (s->enable & ENABLE_TEXMASK) ? 1u : 0u;
     if ((s->seen & SEEN_DRAW) != SEEN_DRAW || w->matrix_seen != 0xffffu) return 0;
     if (s->cctl == 0x0c000000u || s->clip_y == 0x60000000u) return 0;
-    if ((s->enable & (ENABLE_ZTEST | ENABLE_ZWRITE)) &&
+    if ((s->enable & (ENABLE_ZTEST | ENABLE_ZWRITE | ENABLE_STENCIL)) &&
         ((s->seen & (SEEN_ZCTL | SEEN_ZADDR)) != (SEEN_ZCTL | SEEN_ZADDR) || s->zctl == 0xf0030000u))
         return 0;
+    if ((s->enable & ENABLE_STENCIL) && (s->zctl & 0x00300000u) != 0x00300000u) return 0; /* Z24S8 only */
     size = s->vsize >> 20;
-    if ((size == 4 && (s->vmask != 0xfu || s->vformat != 0x00006210u || tex)) ||
-        (size == 6 && (s->vmask != 0x3fu || s->vformat != 0x00986210u || !tex)))
+    if (size != 4u + 2u * units || s->vmask != (1u << size) - 1u ||
+        s->vformat != (units == 0 ? 0x00006210u : units == 1 ? 0x00986210u :
+                       class325(w) ? 0xba986210u : 0xdc986210u))
         return 0;
-    if (tex) {
-        unsigned tw = (s->tex_size >> 12) & 0xfffu, th = s->tex_size & 0xfffu,
-                 bpp = (s->tex_format >> 24) == 0x73u ? 4u : 2u;
-        uint32_t need = (SEEN_TEXFMT | SEEN_TEXSIZE | SEEN_TEXADDR | SEEN_TEXFILT |
-                         (class325(w) ? 3u : 15u) * SEEN_COMB0);
-        if ((s->seen & need) != need || !s->tex_format || !s->tex_size || tw * bpp < 64 ||
-            (uint64_t)tw * th * bpp > b->texture_bytes - (s->tex_addr - b->texture_offset))
-            return 0;
-    }
+    /* The pre-transformed quad is the 7.2 depth/stencil clear only: no colour writes. */
+    if (s->pretransformed && ((s->prim != 0x300000a8u && s->prim != 0x30000428u) || s->cmask || units))
+        return 0;
+    if (!s->pretransformed && (s->prim == 0x300000a8u || s->prim == 0x30000428u)) return 0;
+    for (unsigned u = 0; u < units; ++u)
+        if (!unit_ok(w, u)) return 0;
+    if (units && !combiners_ok(w, units)) return 0;
     switch (s->prim & 0xffu) {
-    case 0x88: case 0x08: per = 3; break;
+    case 0x88: case 0x08: case 0xa8: case 0x28: per = 3; break;
     case 0xa4: case 0x24: per = 2; break;
     default: per = 1; break;
     }

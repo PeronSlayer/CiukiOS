@@ -1,31 +1,35 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS (fx-sis315 round 2): retained SiS 315/330 3D session. See sis315_3d_owner.h. */
+ * CiukiOS (fx-sis315 rounds 2-3): retained SiS 315/330 3D session. See sis315_3d_owner.h. */
 #include "sis315_3d_owner.h"
 #include <ciuki/abi.h>
 
 static uint64_t align_up(uint64_t v) { return (v + SIS315_3D_ALIGN - 1u) & ~(uint64_t)(SIS315_3D_ALIGN - 1u); }
 
-int sis315_3d_plan(unsigned chip_class, unsigned width, unsigned height, unsigned bpp,
+int sis315_3d_plan(unsigned chip_class, unsigned width, unsigned height, unsigned bpp, unsigned depth_bpp,
                    unsigned pitch, unsigned front_offset, unsigned free_first, unsigned free_end,
                    unsigned vram_bytes, struct sis315_3d_layout *out)
 {
     uint64_t back, depth, depth_pitch, texture;
     if (!out || !vram_bytes || free_first > free_end || free_end > vram_bytes) return -EINVAL;
     if ((chip_class != SIS315_3D_CLASS_325 && chip_class != SIS315_3D_CLASS_330) ||
-        (bpp != 16 && bpp != 32) || width < 64u || width > 2048u || height < 64u || height > 2048u ||
+        (bpp != 16 && bpp != 32) || (depth_bpp != 16 && depth_bpp != 32) || width < 64u || width > 2048u || height < 64u || height > 2048u ||
         pitch < width * (bpp / 8u) || (pitch & 63u) || pitch / 4u > 0xfffu || (front_offset & 15u))
         return -EOPNOTSUPP;
     if ((uint64_t)front_offset + (uint64_t)pitch * height > vram_bytes) return -EINVAL;
-    depth_pitch = align_up((uint64_t)width * 2u);
     back = align_up(free_first);
+    /* Round 3: the back buffer starts a whole number of scanout rows below the front buffer, so
+     * the swap is the DDX's own screen-to-screen copy in its framebuffer coordinates
+     * (sis315_3d_gl.c present). */
+    if (back > front_offset) back = front_offset + ((back - front_offset + pitch - 1u) / pitch) * pitch;
     depth = align_up(back + (uint64_t)pitch * height);
+    depth_pitch = align_up((uint64_t)width * (depth_bpp / 8u));
     texture = align_up(depth + depth_pitch * height);
     if (texture + SIS315_3D_MIN_TEXTURE_BYTES > free_end) return -ENOSPC;
     /* The scanout must not lie inside the carved region. */
     if (front_offset < free_end && (uint64_t)front_offset + (uint64_t)pitch * height > back) return -EINVAL;
     *out = (struct sis315_3d_layout){.chip_class = chip_class, .width = width, .height = height,
-        .bpp = bpp, .pitch = pitch, .depth_pitch = (unsigned)depth_pitch, .front = front_offset,
-        .back = (unsigned)back, .depth = (unsigned)depth, .texture = (unsigned)texture,
+        .bpp = bpp, .pitch = pitch, .depth_bpp = depth_bpp, .depth_pitch = (unsigned)depth_pitch,
+        .front = front_offset, .back = (unsigned)back, .depth = (unsigned)depth, .texture = (unsigned)texture,
         .texture_bytes = (unsigned)(free_end - texture), .vram_bytes = vram_bytes,
         .free_first = free_first, .free_end = free_end};
     return 0;
@@ -36,7 +40,7 @@ void sis315_3d_binding_of(const struct sis315_3d_layout *l, struct sis315_3d_bin
     *b = (struct sis315_3d_binding){.chip_class = l->chip_class, .width = l->width, .height = l->height,
         .vram_bytes = l->vram_bytes,
         .colour = {{l->front, l->pitch, l->bpp}, {l->back, l->pitch, l->bpp}},
-        .depth = {l->depth, l->depth_pitch, 16}, .texture_offset = l->texture,
+        .depth = {l->depth, l->depth_pitch, l->depth_bpp}, .texture_offset = l->texture,
         .texture_bytes = l->texture_bytes};
 }
 
@@ -53,14 +57,15 @@ int sis315_3d_owner_open(struct sis315_3d_owner *o, const struct sis315_3d_layou
 {
     struct sis315_3d_layout check;
     if (!o || !l || !ops || !client || !generation || !ops->io.queue || !ops->io.idle ||
-        !ops->copy_from || !ops->reset_2d || !ops->quarantine)
+        !ops->copy_from || !ops->reset_2d || !ops->quarantine || !ops->read)
         return -EINVAL;
     if (o->state != SIS315_3D_CLOSED) return -EBUSY;
-    if (sis315_3d_plan(l->chip_class, l->width, l->height, l->bpp, l->pitch, l->front, l->free_first,
+    if (sis315_3d_plan(l->chip_class, l->width, l->height, l->bpp, l->depth_bpp, l->pitch, l->front, l->free_first,
                        l->free_end, l->vram_bytes, &check))
         return -EINVAL;
     if (check.back != l->back || check.depth != l->depth || check.texture != l->texture ||
-        check.texture_bytes != l->texture_bytes || check.depth_pitch != l->depth_pitch)
+        check.texture_bytes != l->texture_bytes || check.depth_pitch != l->depth_pitch ||
+        check.depth_bpp != l->depth_bpp)
         return -EINVAL;
     if (o->last_generation == 0xffffffffu) return -EOVERFLOW;
     clear_session(o);
@@ -163,6 +168,170 @@ static unsigned handback_stream(unsigned chip_class, uint32_t *p)
     W(0x8b00, 0u);
 #undef W
     return n;
+}
+
+/* ---- the first-use functional test (round 3) -------------------------------------------- */
+
+struct writer { uint32_t *p; unsigned n, cap; };
+static void put(struct writer *w, uint32_t v) { if (w->n < w->cap) w->p[w->n] = v; w->n++; }
+static void wr(struct writer *w, unsigned reg, uint32_t v) { put(w, 0x36800000u | reg); put(w, v); }
+static void flush3d(struct writer *w, int c325, uint32_t enable, uint32_t state)
+{
+    if (c325) {
+        wr(w, 0x8b04, state | 0x00208000u);
+        wr(w, 0x8b04, state);
+        for (unsigned i = 0; i < 8; ++i) wr(w, 0x8b00, enable | 0x40200040u);
+    } else {
+        wr(w, 0x8b04, state);
+        for (unsigned i = 0; i < 4; ++i) wr(w, 0x8b00, enable | 0x00200040u);
+    }
+    wr(w, 0x8b00, enable);
+}
+static void end3d(struct writer *w, int c325, uint32_t enable, uint32_t state)
+{
+    if (c325) for (unsigned i = 0; i < 4; ++i) wr(w, 0x8d60, 2);
+    else wr(w, 0x8d60, 3);
+    flush3d(w, c325, enable, state);
+}
+
+#define SELFTEST_FILL_32 0xff0000ffu   /* blue */
+#define SELFTEST_FILL_16 0x001fu
+#define SELFTEST_DRAW_32 0xffff0000u   /* red */
+#define SELFTEST_DRAW_16 0xf800u
+
+/* The spec's encoding of: initialisation; 2D fill of the back buffer's 16x16 top-left square;
+ * one triangle (-1,-1) (1,-1) (-1,1), flat red, identity transform, GL viewport
+ * (0, height - 16, 16, 16), depth off. The float words are constants of that state (no floating
+ * point in the kernel); the host test compares the stream with sdk/mesa-historical/sis315_emit.c
+ * for the same state. */
+unsigned sis315_3d_selftest_stream(const struct sis315_3d_layout *l, uint32_t *out, unsigned capacity)
+{
+    static const uint32_t m325[16] = {0x3f000000, 0, 0, 0, 0, 0x3f000000, 0, 0, 0, 0, 0x3f000000, 0,
+                                      0x3f000000, 0x3f000000, 0x3f000000, 0x3f800000};
+    static const uint32_t m330[16] = {0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f000000, 0,
+                                      0, 0, 0x3f000000, 0x3f800000};
+    static const uint16_t light_r[17] = {0x9a10, 0x9a14, 0x9a18, 0x9a1c, 0x9a20, 0x9a24, 0x9a28, 0x9a2c, 0x9a30,
+                                         0x9a34, 0x9a38, 0x9a3c, 0x9a40, 0x9a44, 0x9a48, 0x9a4c, 0x9a50};
+    static const uint32_t light_v[17] = {0x434c0000, 0x434c0000, 0x434c0000, 0xff, 0x424c0000, 0x424c0000,
+                                         0x424c0000, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0};
+    static const uint16_t pre_r[12] = {0x8b90, 0x8b94, 0x8b98, 0x8b9c, 0x8d78, 0x8d7c, 0x8d80, 0x8e90,
+                                       0x9900, 0x8ad4, 0x8ad8, 0x8a8c};
+    static const uint32_t pre_v[12] = {0xfe000000, 0x0000f0f0, 0xf1111f1f, 0xfe000031, 0x3f800000, 0x42800000,
+                                       0x3f800000, 0xf8000018, 0, 0, 0, 0x40000000};
+    struct writer w = {out, 0, capacity};
+    int c325;
+    uint32_t enable, state, zmode, colour;
+    if (!l || !out) return 0;
+    c325 = l->chip_class == SIS315_3D_CLASS_325;
+    w.n = handback_stream(l->chip_class, out);
+    if (w.n > capacity) return 0;
+    /* Section 7: the fill. */
+    put(&w, 0x968A0005u);
+    put(&w, 0x62100006u);
+    put(&w, 0);
+    put(&w, l->back);
+    put(&w, (l->height << 16) | l->pitch);
+    put(&w, (16u << 16) | 16u);
+    put(&w, l->bpp == 32 ? SELFTEST_FILL_32 : SELFTEST_FILL_16);
+    put(&w, 0x0000f000u | (l->bpp == 32 ? 0x00020000u : 0x00010000u));
+    end3d(&w, c325, 0, 0);
+    /* Sections 5-6: the state block of the draw. */
+    enable = c325 ? 0x000000a0u : 0x20210084u;
+    state = c325 ? 0x02592140u : 0x06802040u;
+    zmode = l->depth_bpp == 32 ? (c325 ? 0xf0800000u : 0xf1800000u) : 0xf0000000u;
+    if (c325) { wr(&w, 0x8b90, 0x00f0f0f0); wr(&w, 0x8b94, 0x0000f0f0); wr(&w, 0x8b98, 0xf1111f1f); }
+    else for (unsigned i = 0; i < 12; ++i) wr(&w, pre_r[i], pre_v[i]);
+    wr(&w, 0x8b00, enable);
+    wr(&w, 0x8b04, state);
+    wr(&w, 0x8ae4, 0);
+    wr(&w, 0x8b08, zmode | 0x00030000u | (l->depth_pitch / 4u));
+    wr(&w, 0x8b0c, 0xffffffffu);
+    wr(&w, 0x8b14, l->depth >> 2);
+    wr(&w, 0x8b0c, 0xffffffffu);
+    wr(&w, 0x8b18, 0x07000000u);
+    wr(&w, 0x8b20, 0x0c000000u | (l->bpp == 32 ? 0x00330000u : 0u) | (l->pitch / 4u));
+    wr(&w, 0x8b24, 0xffffffffu);
+    wr(&w, 0x8b28, l->back >> 1);
+    wr(&w, 0x8b5c, 0x00010001u);
+    wr(&w, 0x8b60, 0);
+    wr(&w, 0x8b64, 15);
+    wr(&w, 0x8b68, 15);
+    if (!c325) {
+        wr(&w, 0x8d68, 0); wr(&w, 0x8d6c, 0x41700000); wr(&w, 0x8d70, 0); wr(&w, 0x8d74, 0x41700000);
+        wr(&w, 0x8a84, 0x84060000);
+    } else {
+        wr(&w, 0x8a84, 0x04000000);
+    }
+    wr(&w, 0x8a88, 0x3f800000);
+    if (c325) { wr(&w, 0x8d30, 0); wr(&w, 0x8d34, 0x60510500); wr(&w, 0x8d44, 0x18c6a000); }
+    else for (unsigned i = 0; i < 8; ++i) wr(&w, 0x8d90 + 4 * i, 0);
+    wr(&w, 0x9408, c325 ? 0x41800000u : 0x41000000u);
+    wr(&w, 0x940c, c325 ? 0xbf000000u : 0x49400078u);
+    wr(&w, 0x9410, c325 ? 0xc1800000u : 0xc1000000u);
+    wr(&w, 0x9414, c325 ? 0x4177fe00u : 0x49400078u);
+    wr(&w, 0x9418, 0x3f800000);
+    wr(&w, 0x941c, 0);
+    for (unsigned i = 0; i < 16; ++i) wr(&w, 0x95a0 + 4 * i, c325 ? m325[i] : m330[i]);
+    for (unsigned i = 0; i < 12; ++i) wr(&w, 0x95e0 + 4 * i, i % 4 == 0 && i < 12 ? 0x3f800000u : 0u);
+    for (unsigned i = 0; i < 9; ++i) wr(&w, 0x9610 + 4 * i, i % 4 == 0 ? 0x3f800000u : 0u);
+    for (unsigned i = 0; i < 17; ++i) wr(&w, light_r[i], light_v[i]);
+    wr(&w, 0x9400, c325 ? 0x20u : 0u);
+    wr(&w, 0x9404, c325 ? 0x0002a808u : 0x00135008u);
+    wr(&w, 0x9a00, 0x00004000);
+    wr(&w, 0x9a04, 0xfffff000);
+    wr(&w, 0x9a54, 0); wr(&w, 0x9a58, 0); wr(&w, 0x9a5c, 0);
+    wr(&w, 0x9aa4, 0x3e4cccce); wr(&w, 0x9aa8, 0x3e4cccce); wr(&w, 0x9aac, 0x3e4cccce);
+    if (!c325) wr(&w, 0x8a84, 0x84060000);
+    wr(&w, 0x8ae8, c325 ? 0x41b06088u : 0x41b02008u);
+    if (!c325) wr(&w, 0x8aa8, 0);
+    wr(&w, 0x8adc, 0);
+    wr(&w, 0x8ae0, 0x00400000);
+    wr(&w, 0x8aac, 0xf);
+    wr(&w, 0x8ab0, 0x00006210);
+    wr(&w, 0x8ab4, 0);
+    flush3d(&w, c325, enable, state);
+    /* Section 4: three vertices (x, y, z, A8R8G8B8). */
+    colour = SELFTEST_DRAW_32;
+    put(&w, 0xB68A0000u);
+    put(&w, 0x62100000u | 12u);
+    put(&w, 0xbf800000u); put(&w, 0xbf800000u); put(&w, 0); put(&w, colour);
+    put(&w, 0x3f800000u); put(&w, 0xbf800000u); put(&w, 0); put(&w, colour);
+    put(&w, 0xbf800000u); put(&w, 0x3f800000u); put(&w, 0); put(&w, colour);
+    end3d(&w, c325, enable, state);
+    return w.n <= capacity ? w.n : 0;
+}
+
+int sis315_3d_owner_selftest(struct sis315_3d_owner *o)
+{
+    const struct sis315_3d_layout *l;
+    unsigned n, bytes;
+    uint32_t inside = 0, outside = 0;
+    int e;
+    if (!o) return -EINVAL;
+    if (o->state != SIS315_3D_OPEN || o->busy || o->streams) return -EBUSY;
+    if (o->quarantined) return -EIO;
+    l = &o->layout;
+    o->busy = 1;
+    n = sis315_3d_selftest_stream(l, o->stage, SIS315_3D_MAX_WORDS);
+    e = n ? sis315_3d_verify(&o->binding, o->stage, n) : -EINVAL;
+    if (e) { o->busy = 0; o->selftest_failed = 1; return -ENODEV; } /* nothing executed */
+    o->engine_touched = 1;
+    e = sis315_3d_execute(&o->ops.io, o->stage, n);
+    o->busy = 0;
+    if (e) {
+        ++o->executions_failed;
+        quarantine(o, "sis315_3d_selftest_hang");
+        return -EIO;
+    }
+    bytes = l->bpp / 8u;
+    e = o->ops.read(o->ops.ctx, l->back + 12u * l->pitch + 3u * bytes, bytes, &inside);
+    if (!e) e = o->ops.read(o->ops.ctx, l->back + 3u * l->pitch + 12u * bytes, bytes, &outside);
+    if (e || inside != (l->bpp == 32 ? SELFTEST_DRAW_32 : SELFTEST_DRAW_16) ||
+        outside != (l->bpp == 32 ? SELFTEST_FILL_32 : SELFTEST_FILL_16)) {
+        o->selftest_failed = 1;
+        return -ENODEV;
+    }
+    return 0;
 }
 
 int sis315_3d_owner_restore2d(struct sis315_3d_owner *o)

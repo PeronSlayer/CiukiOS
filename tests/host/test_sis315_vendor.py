@@ -1,0 +1,261 @@
+"""SiS 315/330 3D grammar evidence from SiS's own Windows OpenGL ICD (fx-sis315 round 3).
+
+Runs sisgl.dll (A0400, 6.14.10.3652) from the owner's driver pack inside the CiukiOS capture harness
+(tests/host/sis315_vendor/: CiukiOS-written i386 loader, Windows import stand-ins, a DirectDraw object
+model and a stand-in for the display driver's private escape), regenerates the command-stream
+captures into the ignored build/sis315-vendor/run, pins the facts that
+docs/design/sis315-3d-commands.md cites for round 3, then runs the host test binary's diagnostic over
+every capture: the CiukiOS verifier's coverage of the vendor streams and model renderings of the vendor
+and CiukiOS streams for the same state (printed, not gates; the gates are tests/host/test_sis315.py).
+
+The driver pack is owner-supplied (third_party/, ignored by git, never committed or redistributed);
+the test skips when it is absent or when no i386 toolchain is installed. Legal basis: Directive
+2009/24/EC art. 6, Italian L. 633/1941 art. 64-quater (docs/design/gpu-historical-ports.md, Round 18).
+Bounded: one harness run at a time, 120 s each, the harness caps its log at 4 MiB, captures are
+files (never accumulated in memory beyond one file), and the diagnostic prints at most 80 lines."""
+from pathlib import Path
+import hashlib
+import math
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+HARNESS = ROOT / 'tests/host/sis315_vendor'
+OUT = ROOT / 'build/sis315-vendor'
+RUN = OUT / 'run'
+PACK_NAME = 'Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'
+ICD = ('Driver/D/A0400/sisgl.dll', '2480ce94628389c6a484e81dd025b5f87326e5e07ef6eb7ac0a21be55b32fe15')
+CHIPS = {'7': 0x400, '16': 0x800}       # SIS_CHIPVER -> ICD class (spec Section 2)
+SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'mtenv', 'multitex', 'mv',
+          'narrow', 'texenv', 'wrap']
+PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6')]
+ZREAD = [('2', '16'), ('6', '32'), ('10', '32')]
+TAG_MARK, TAG_CMDS = 0x4D41524B, 0x434D4453
+
+
+def pack_dir():
+    env = os.environ.get('SIS315_DRIVER_PACK')
+    candidates = [Path(env)] if env else []
+    candidates.append(ROOT / 'third_party' / PACK_NAME)
+    try:
+        common = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', '--git-common-dir'], text=True).strip()
+        candidates.append((ROOT / common).resolve().parent / 'third_party' / PACK_NAME)
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    for c in candidates:
+        if (c / ICD[0]).is_file():
+            return c
+    return None
+
+
+def records(path):
+    data = path.read_bytes()
+    i = 0
+    while i + 8 <= len(data):
+        tag, n = struct.unpack_from('<II', data, i)
+        i += 8
+        yield tag, list(struct.unpack_from('<%dI' % n, data, i))
+        i += 4 * n
+
+
+def marks(path):
+    """mark name -> list of (register, value) writes of its 3D register records (type 0 records)."""
+    out, current = {}, None
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = []
+        elif tag == TAG_CMDS and current is not None:
+            i = 0
+            while i + 1 < len(words):
+                h = words[i]
+                if h == 0x168F0000:
+                    i += 1
+                elif (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    out[current].append((h & 0xFFFF, words[i + 1]))
+                    i += 2
+                elif h >> 30 == 2:
+                    out[current].append(('packet', words[i + 1] & 0xFFFFF))
+                    i += 2 + (words[i + 1] & 0xFFFFF)
+                else:
+                    i += 1
+    return out
+
+
+def last(writes, reg):
+    values = [v for r, v in writes if r == reg]
+    return values[-1] if values else None
+
+
+def f32(x):
+    return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+class SiS315Vendor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pack = pack_dir()
+        if pack is None:
+            raise unittest.SkipTest('owner driver pack not present')
+        if shutil.which('gcc') is None:
+            raise unittest.SkipTest('no gcc for the i386 harness')
+        icd = pack / ICD[0]
+        if hashlib.sha256(icd.read_bytes()).hexdigest() != ICD[1]:
+            raise AssertionError('sisgl.dll differs from the pinned A0400 build')
+        OUT.mkdir(parents=True, exist_ok=True)
+        if RUN.is_dir():
+            shutil.rmtree(RUN)     # stale captures of an earlier harness never mix with these
+        RUN.mkdir()
+        shutil.copyfile(icd, OUT / 'sisgl.dll')
+        build = subprocess.run(['nice', '-n', '19', 'gcc', '-m32', '-O1', '-g', '-mstackrealign', '-o', str(OUT / 'sisload'),
+                                str(HARNESS / 'sisload.c'), str(HARNESS / 'sisload_asm.S'), '-lm'],
+                               capture_output=True, text=True, timeout=600)
+        if build.returncode:
+            raise unittest.SkipTest('i386 harness does not build here: ' + build.stderr[-400:])
+        cls.failures = []
+        for chip in CHIPS:
+            for scene in SCENES:
+                cls.run_scene(scene, chip, scene + '.' + chip, {})
+            for scene, pf in PF_SCENES:
+                cls.run_scene(scene, chip, f'{scene}.{chip}.pf{pf}', {'SIS_PF': pf})
+        for pf, zbpp in ZREAD:
+            cls.run_scene('zread', '7', f'zread.7.pf{pf}', {'SIS_PF': pf, 'SIS_ZBPP': zbpp})
+
+    @classmethod
+    def run_scene(cls, scene, chip, name, extra):
+        env = dict(os.environ, SIS_CHIPVER=chip, SIS_LOG=str(RUN / ('log.' + name)), SIS_CAP=str(RUN / ('cap.' + name)),
+                   **extra)
+        if scene in ('formats', 'narrow'):
+            (RUN / 'tex').mkdir(exist_ok=True)
+            env['SIS_TEXDIR'] = str(RUN / 'tex')
+        with open(RUN / ('err.' + name), 'wb') as err:
+            try:
+                r = subprocess.run(['nice', '-n', '19', str(OUT / 'sisload'), str(OUT / 'sisgl.dll'), scene], cwd=RUN,
+                                   env=env, stdout=err, stderr=subprocess.STDOUT, timeout=120)
+                if r.returncode:
+                    cls.failures.append((name, r.returncode))
+            except subprocess.TimeoutExpired:
+                cls.failures.append((name, 'timeout'))
+
+    def capture(self, name):
+        path = RUN / ('cap.' + name)
+        self.assertTrue(path.is_file() and path.stat().st_size > 0, name)
+        return marks(path)
+
+    def test_harness_runs(self):
+        self.assertEqual(self.failures, [])
+
+    def test_formats(self):
+        """Spec 6.4: the chip format the ICD chooses per GL internal format; the class's stage word."""
+        expect = {'x_rgba4': 0x63, 'x_rgb5': 0x60, 'x_r3g3b2': 0x60, 'x_rgb_565': 0x60, 'x_rgb8': 0x74, 'x_l8': 0x74,
+                  'x_3': 0x74, 'x_1': 0x74, 'x_l4': 0x74, 'x_rgba8': 0x73, 'x_rgb5a1': 0x73, 'x_a8': 0x73, 'x_i8': 0x73,
+                  'x_l8a8': 0x73, 'x_bgra': 0x73, 'x_rgba_4444': 0x73, 'x_rgba_5551': 0x73, 'x_rgba2': 0x73}
+        for chip, cls in CHIPS.items():
+            m = self.capture('formats.' + chip)
+            for name, fmt in expect.items():
+                word = last(m[name], 0x8BA0)
+                self.assertEqual((word >> 24, word & 0xFFFF), (fmt, 4 if cls == 0x400 else 1), (chip, name))
+                self.assertEqual(last(m[name], 0x8BB4), 0xFFFFFFFF, (chip, name))   # first draw after upload
+
+    def test_wrap_and_invalidate(self):
+        """Spec 6.4: wrap fields; GL_CLAMP is sent as clamp to edge; 0x8BB4 only on the first draw."""
+        codes = {'rep': (0x01, 0x02), 'clamp': (0x10, 0x20), 'edge': (0x10, 0x20), 'mirror': (0x04, 0x08),
+                 'border': (0x44, 0x88)}
+        for chip in CHIPS:
+            m = self.capture('wrap.' + chip)
+            for s, (cs, _) in codes.items():
+                for t, (_, ct) in codes.items():
+                    self.assertEqual(last(m[f'w_{s}_{t}'], 0x8BA0) >> 16 & 0xFF, cs | ct, (chip, s, t))
+            e = self.capture('envc.' + chip)
+            self.assertEqual(last(e['c_zero'], 0x8BB4), 0xFFFFFFFF)
+            self.assertEqual(last(e['c_red'], 0x8BB4), 0)
+
+    def test_fog(self):
+        """Spec 6.6: 0x9A00 mode, linear end and 1/(end - start), -density (squared) * log2(e), 0x8B3C."""
+        log2e = 1 / math.log(2)
+        for chip in CHIPS:
+            m = self.capture('fog2.' + chip)
+            self.assertEqual(last(m['f_linear'], 0x9A00), 0x000E4000)
+            self.assertEqual(last(m['f_linear'], 0x9A54), f32(6.0))
+            self.assertEqual(last(m['f_linear'], 0x9A58), f32(0.25))
+            self.assertEqual(last(m['f_exp'], 0x9A00), 0x00064000)
+            self.assertEqual(last(m['f_exp'], 0x9A5C), f32(-0.25 * log2e))
+            self.assertEqual(last(m['f_exp2'], 0x9A00), 0x000A4000)
+            self.assertEqual(last(m['f_exp2'], 0x9A5C), f32(-0.0625 * log2e))
+            self.assertEqual(last(m['f_linear'], 0x8B00) & 0x8, 0x8)
+            self.assertEqual(last(m['f_linear'], 0x8B3C) >> 24, 0x04)
+
+    def test_cull(self):
+        """Spec 4 / 6.1: enable bit 11, 0x9404 bit 3 cleared, 0x8AE8 bit 31 selects the culled
+        orientation; GL_FRONT_AND_BACK sends no vertex packet."""
+        for chip in CHIPS:
+            m = self.capture('cull.' + chip)
+            for name, bit in (('c_back', 0), ('c_front', 1), ('c_cw_back', 1), ('c_cw_front', 0)):
+                self.assertEqual(last(m[name], 0x8AE8) >> 31, bit, (chip, name))
+                self.assertTrue(last(m[name], 0x8B00) & 0x800)
+                self.assertEqual(last(m[name], 0x9404) & 0x8, 0)
+            self.assertFalse(any(r == 'packet' for r, _ in m['c_both']))
+            self.assertEqual(last(m['c_off'], 0x8B00) & 0x800, 0)
+
+    def test_stencil_and_depth_layouts(self):
+        """Spec 6.2 / 7.2: stencil words, the 3D clear, 32-bit depth modes, the Z32 read-back."""
+        for chip, cls in CHIPS.items():
+            m = self.capture(f'stencil.{chip}.pf6')
+            self.assertEqual(last(m['s_refmask'], 0x8B50), 0x02005A3C)
+            self.assertEqual(last(m['s_op_idi'], 0x8B54), 0xFF345000)
+            self.assertEqual(last(m['s_op_wrap'], 0x8B54), 0xFF670000)
+            self.assertEqual(last(m['s_wmask'], 0x8B54) >> 24, 0x0F)
+            self.assertEqual(last(m['s_clear_zs'], 0x8B50), 0x0700A5FF)
+            self.assertEqual(last(m['s_clear_zs'], 0x8B54), 0x00222000)
+            self.assertIn((0x8ADC, 0x48), m['s_clear_zs'])
+            self.assertEqual(last(m['s_clear_mask'], 0x8B0C), 0x0F000000)
+            self.assertEqual(last(m['s_refmask'], 0x8B08) >> 20, 0xF0B if cls == 0x400 else 0xF1F)
+            z = self.capture(f'depthclr.{chip}.pf10')
+            self.assertEqual(last(z['d_clear1'], 0x8B08) >> 20, 0xF08 if cls == 0x400 else 0xF18)
+        log = (RUN / 'log.zread.7.pf10').read_text(errors='replace')
+        for word, value in ((0x02000000, 0x3F800000), (0x01F80000, 0x3F000000), (0x01F00000, 0x3E800000),
+                            (0x01FC0000, 0x3F400000)):
+            self.assertIn('ZREAD word=%08x depth=' % word, log)
+            line = next(line for line in log.splitlines() if line.startswith('ZREAD word=%08x' % word))
+            self.assertIn('(%08x)' % value, line)
+            # The CiukiOS decode (sis315_depth32_decode): ((word & 0x03FFFFFF) + 0x01F80000) << 4.
+            self.assertEqual(((word & 0x03FFFFFF) + 0x01F80000) << 4 & 0xFFFFFFFF, value)
+
+    def test_clip_sent_unclipped(self):
+        """Spec 5 / E11: the ICD sends primitives crossing the near plane as they are (one packet)."""
+        for chip in CHIPS:
+            m = self.capture('clip.' + chip)
+            packets = [n for r, n in m['k_near'] if r == 'packet']
+            self.assertEqual(packets, [12])
+
+    def test_diagnostic(self):
+        """The host binary's vendor diagnostic over every capture (printed, not a gate)."""
+        out = OUT / 'diag'
+        out.mkdir(exist_ok=True)
+        sis = ROOT / 'src/kernel/drivers/video/sis'
+        binary = out / 'sis315'
+        subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/mesa-historical'),
+                        '-I', str(ROOT / 'tests/host'), str(ROOT / 'tests/host/sis315_test.c'),
+                        str(ROOT / 'tests/host/sis315_model.c'), str(ROOT / 'sdk/mesa-historical/sis315_emit.c'),
+                        str(sis / 'sis315_3d_verify.c'), str(sis / 'sis315_3d_exec.c'), str(sis / 'sis315_3d_owner.c'),
+                        '-lm', '-o', str(binary)], check=True, timeout=600)
+        log = out / 'diagnostic.txt'
+        with open(log, 'wb') as f:
+            subprocess.run(['nice', '-n', '19', str(binary)], check=True, timeout=900, stdout=f, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, SIS315_CAPTURE_DIR=str(RUN)))
+        text = log.read_text()[-200000:]
+        lines = [line for line in text.splitlines() if 'vendor' in line]
+        print('\n'.join(lines[:80]), flush=True)
+        self.assertIn('sis315: all host checks PASS', text)
+        self.assertTrue(any('vendor coverage' in line for line in lines))
+        self.assertTrue(any('vendor pixels' in line for line in lines))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS addition to the private Mesa 6.5.3 recovery port (fx-sis315 round 2): the SiS 315/330
+ * CiukiOS addition to the private Mesa 6.5.3 recovery port (fx-sis315 rounds 2-3): the SiS 315/330
  * command encoder. It builds a copied command stream in the grammar of
  * docs/design/sis315-3d-commands.md; it never maps, opens or writes a GPU. The Mesa 6.5.3 glue
  * (sis315_render.c) fills struct sis315_state from the GL context; the kernel verifier
@@ -19,14 +19,36 @@
 #define SIS315_PACKET3D 0xB68A0000u
 #define SIS315_PACKET2D_FILL 0x968A0005u
 #define SIS315_PACKET_LEN 0x62100000u
-#define SIS315_MAX_PACKET_WORDS 3072u /* CiukiOS limit: 512 six-word vertices */
+#define SIS315_MAX_PACKET_WORDS 3072u /* CiukiOS limit: 384 eight-word vertices */
+
+#define SIS315_UNITS 2u               /* texture units the ICD drives (spec Section 6.3) */
+#define SIS315_LEVELS 12u             /* mipmap level addresses per unit: 2048 down to 1 */
 
 enum sis315_prim { SIS315_POINTS, SIS315_LINES, SIS315_TRIANGLES };
-/* Colour and alpha combiner of texture unit 0 (spec Section 6). The colour and alpha words are
- * separate registers; CiukiOS uses only words that the captures show. */
-enum sis315_env { SIS315_ENV_MODULATE, SIS315_ENV_REPLACE, SIS315_ENV_DECAL };
-enum sis315_alpha { SIS315_ALPHA_FRAGMENT, SIS315_ALPHA_MODULATE, SIS315_ALPHA_TEXTURE };
-enum sis315_texfmt { SIS315_TEX_ARGB8888, SIS315_TEX_RGB565 };
+
+/* Texel formats the ICD uploads (spec Section 6.4); every GL format is converted to one of them. */
+enum sis315_texfmt { SIS315_TEX_ARGB8888, SIS315_TEX_XRGB8888, SIS315_TEX_ARGB4444, SIS315_TEX_XRGB1555 };
+/* Texture combiner of one unit (spec Section 6.5). C is the incoming colour: the fragment colour
+ * for unit 0, the output of unit 0 for unit 1; Ct/At the texel, Cc/Ac the environment colour. */
+enum sis315_cop {
+    SIS315_C_PASS,        /* C */
+    SIS315_C_MODULATE,    /* C * Ct */
+    SIS315_C_REPLACE,     /* Ct */
+    SIS315_C_DECAL,       /* C * (1 - At) + Ct * At */
+    SIS315_C_BLEND,       /* C * (1 - Ct) + Cc * Ct */
+    SIS315_C_ADD          /* C + Ct */
+};
+enum sis315_aop {
+    SIS315_A_PASS,        /* A */
+    SIS315_A_MODULATE,    /* A * At */
+    SIS315_A_REPLACE,     /* At */
+    SIS315_A_BLEND,       /* A * (1 - At) + Ac * At: class 0x400 only (spec 6.5) */
+    SIS315_A_ADD          /* A + At */
+};
+enum sis315_wrap { SIS315_WRAP_REPEAT, SIS315_WRAP_CLAMP, SIS315_WRAP_MIRROR, SIS315_WRAP_BORDER };
+enum sis315_fog { SIS315_FOG_LINEAR, SIS315_FOG_EXP, SIS315_FOG_EXP2 };
+/* Depth surface layout (spec Section 6.2). */
+enum sis315_depth { SIS315_Z16, SIS315_Z32, SIS315_Z24S8 };
 
 /* Surfaces of one drawable, video-memory offsets (VM base 0, spec Section 8). */
 struct sis315_target {
@@ -34,22 +56,31 @@ struct sis315_target {
     unsigned width, height;       /* drawable, pixels */
     unsigned colour_bpp;          /* 32 (A8R8G8B8) or 16 (R5G6B5) */
     unsigned colour_offset, colour_pitch;  /* bytes */
-    unsigned depth_bpp;           /* 16 or 32 */
+    unsigned depth_bpp;           /* 16 (SIS315_Z16) or 32 (SIS315_Z32, SIS315_Z24S8) */
+    enum sis315_depth depth_mode;
     unsigned depth_offset, depth_pitch;    /* bytes */
     unsigned vram_bytes;
 };
 
 struct sis315_texture {
-    unsigned offset;              /* video-memory offset, bytes */
-    unsigned width, height;       /* powers of two; width * bytes per texel >= 64 */
+    unsigned offset[SIS315_LEVELS];        /* video-memory offset of each level, 16-byte aligned */
+    unsigned levels;              /* 1 .. log2(max(width, height)) + 1 */
+    unsigned width, height;       /* level 0, powers of two up to 2048 */
     enum sis315_texfmt format;
-    unsigned linear, clamp_s, clamp_t;
-    enum sis315_env env;          /* colour: Cf*Ct, Ct, or Cf*(1-At)+Ct*At */
-    enum sis315_alpha alpha;      /* alpha: Af, Af*At, or At */
+    unsigned min_linear, mag_linear;
+    unsigned mip;                 /* 0 no mipmapping, 1 nearest level, 2 linear between levels */
+    enum sis315_wrap wrap_s, wrap_t;
+    enum sis315_cop colour;
+    enum sis315_aop alpha;
+    unsigned fresh;               /* texels new to the chip since the last draw that used them: the
+                                   * unit's +0x14 register gets 0xFFFFFFFF, as the ICD's first draw
+                                   * after an upload (spec 6.4, E13); 0 otherwise */
 };
 
 struct sis315_state {
     float matrix[16];             /* object -> clip (P * MV), column-major */
+    float modelview[16];          /* object -> eye (MV), column-major: fog distance (spec 5) */
+    float normal[9];              /* inverse transpose of MV's upper 3x3, column-major */
     int vp_x, vp_y;               /* GL viewport, origin bottom-left */
     unsigned vp_w, vp_h;
     float depth_near, depth_far;
@@ -60,14 +91,23 @@ struct sis315_state {
     unsigned alpha_test, alpha_func, alpha_ref;   /* ref 0..255 */
     unsigned blend, blend_src, blend_dst;          /* factor codes 0..10 (spec 0x8B5C) */
     uint32_t colour_mask;                          /* A, R, G, B bytes, 0xFF writes */
-    unsigned textured;
-    struct sis315_texture tex;
+    unsigned cull, cull_ccw;      /* cull_ccw: the GL counter-clockwise orientation is culled */
+    unsigned fog;
+    enum sis315_fog fog_mode;
+    float fog_start, fog_end, fog_density;
+    uint32_t fog_colour;          /* R8G8B8 */
+    unsigned stencil;             /* SIS315_Z24S8 only */
+    unsigned stencil_func, stencil_ref, stencil_mask, stencil_write;
+    unsigned stencil_fail, stencil_zfail, stencil_zpass; /* 0 KEEP .. 7 DECR_WRAP (spec 6.2) */
+    unsigned textures;            /* 0, 1 or 2 units */
+    struct sis315_texture tex[SIS315_UNITS];
+    uint32_t env_colour[SIS315_UNITS];             /* A8R8G8B8; class 0x400 has one shared register */
 };
 
 struct sis315_vertex {
     float x, y, z;                /* object coordinates */
     uint32_t argb;
-    float s, t;
+    float s[SIS315_UNITS], t[SIS315_UNITS];
 };
 
 struct sis315_stream {
@@ -80,9 +120,15 @@ struct sis315_stream {
 /* The context initialisation block; the first records of every submission. */
 int sis315_emit_init(struct sis315_stream *, const struct sis315_target *);
 /* A 2D fill of a rectangle (top-left origin) of the colour (depth = 0) or depth (depth = 1)
- * surface with value (A8R8G8B8 / R5G6B5 colour, or the raw depth value). */
+ * surface with value (A8R8G8B8 / R5G6B5 colour, or the raw depth word). Never for SIS315_Z24S8
+ * depth (spec 7: the ICD clears that surface with the 3D engine). */
 int sis315_emit_fill(struct sis315_stream *, const struct sis315_target *, unsigned depth,
                      unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value);
+/* The 3D clear of spec Section 7.2 (SIS315_Z24S8): depth (clear_depth != 0, value z in [0, 1])
+ * and/or stencil (clear_stencil != 0, value s under write mask smask) over the rectangle. */
+int sis315_emit_clear3d(struct sis315_stream *, const struct sis315_target *, unsigned x, unsigned y,
+                        unsigned w, unsigned h, int clear_depth, float z, int clear_stencil,
+                        unsigned s, unsigned smask);
 /* One batch: the complete state block, the flush, one vertex packet and the end sequence. count is
  * a multiple of the primitive's vertex count and at most SIS315_MAX_PACKET_WORDS / vertex words. */
 int sis315_emit_draw(struct sis315_stream *, const struct sis315_target *,
@@ -94,4 +140,13 @@ int sis315_emit_pad(struct sis315_stream *);
  * inclusive; returns 0 when it is empty. */
 int sis315_clip_rect(const struct sis315_target *, const struct sis315_state *,
                      unsigned *x0, unsigned *y0, unsigned *x1, unsigned *y1);
+
+/* Spec 6.4 and 6.2 helpers shared with the renderer, the spans and the host model. */
+unsigned sis315_texel_bytes(enum sis315_texfmt);
+/* Row pitch of a texture level in video memory: the row bytes rounded up to 16 (the display
+ * driver's surface rule, spec 6.4 / E9). */
+unsigned sis315_texture_pitch(enum sis315_texfmt, unsigned width);
+/* 26-bit floating depth of SIS315_Z32 (spec 6.2): z in [0, 1]. */
+uint32_t sis315_depth32_encode(float z);
+float sis315_depth32_decode(uint32_t word);
 #endif

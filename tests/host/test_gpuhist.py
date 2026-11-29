@@ -493,9 +493,10 @@ class HistoricalGPU(unittest.TestCase):
         retained 2D/queue header only names a 3D function and flags, the
         Mesa 6.5.3 SiS client has no 315/XGI code. Round 18 derived the
         grammar from the vendor ICD (docs/design/sis315-3d-commands.md,
-        tests/host/test_sis315.py); the CiukiOS 315 descriptor still stays
-        software until a hardware run (no 3D attempt, ledger absent) and the
-        ledger names the specification's exact-chip items.
+        tests/host/test_sis315.py); round 3 (lead decision 2026-11-28) admits
+        the descriptor as R3D_UNQUALIFIED with the 3D attempt file guarding 3D
+        only (ledger partial, no exact-chip evidence) and the ledger names the
+        specification's exact-chip items E1-E13.
         """
         sis = ROOT / 'third_party/xf86-video-sis-0.12.0/upstream/src'
         header = (sis / 'sis.h').read_text(errors='replace')
@@ -520,12 +521,15 @@ class HistoricalGPU(unittest.TestCase):
         self.assertNotRegex(reg, r'(?i)xabre|\b315\b')
         module = (ROOT / 'src/kernel/drivers/video/sis/module.c').read_text()
         self.assertIn('.id = "sis315"', module)
-        self.assertRegex(module, r'\.id = "sis315".*\.attempt_3d_mask = 0\)', )
+        self.assertRegex(module, r'\.id = "sis315".*\.attempt_3d_mask = 1u<<2\)', )
+        register = (ROOT / 'src/kernel/drivers/video/sis/register.c').read_text()
+        self.assertIn('.status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,\n    .backend=sis315_3d_backend',
+                      register)
         ledger = json.loads((ROOT / 'config/hardware-support.json').read_text())
         family = next(f for f in ledger['families'] if f['id'] == 'display.sis.315')
-        self.assertEqual(family['functions']['opengl']['tier'], 'absent')
+        self.assertEqual(family['functions']['opengl']['tier'], 'partial')
         for item in ('sis315-3d-commands.md', 'E1 ', 'E2 the engine\'s VM base', 'E5 that the clip rectangle',
-                     'E8 3D idle/reset', '0x800 = 330/660/760'):
+                     'E8 3D idle/reset', 'E11 near/far clipping', 'E13 the unit +0x14', '0x800 = 330/660/760'):
             self.assertIn(item, family['notes'])
 
     def test_utah_glx_sources(self):

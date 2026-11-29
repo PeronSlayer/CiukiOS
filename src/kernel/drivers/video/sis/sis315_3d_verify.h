@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS addition (fx-sis315 round 2): verifier of the copied SiS 315/330 3D command stream.
+ * CiukiOS addition (fx-sis315 rounds 2-3): verifier of the copied SiS 315/330 3D command stream.
  * Grammar, register meanings and evidence: docs/design/sis315-3d-commands.md. Independent of the
  * client encoder (sdk/mesa-historical/sis315_emit.c); no floating point, mapping or hardware I/O.
  * Surfaces come from the display owner's binding, never from the stream. */
@@ -18,7 +18,7 @@ struct sis315_3d_surface {
     unsigned bpp;      /* 16 or 32 */
 };
 struct sis315_3d_binding {
-    unsigned chip_class;
+    unsigned chip_class;   /* the depth surface's bpp 32 admits both 32-bit layouts (Z32, Z24S8) */
     unsigned width, height;
     unsigned vram_bytes;
     struct sis315_3d_surface colour[2]; /* front and back: either may be the render target */
@@ -27,11 +27,20 @@ struct sis315_3d_binding {
 };
 
 /* Per-stream decoder state (no state crosses streams: every draw carries its whole state). */
+#define SIS315_3D_UNITS 2u
+#define SIS315_3D_LEVELS 12u
+struct sis315_3d_vtex {
+    uint32_t format, filter, size;
+    uint32_t address[SIS315_3D_LEVELS];
+    uint16_t pitch[SIS315_3D_LEVELS];  /* the level's pitch halfword (0: not written) */
+    uint32_t seen;                     /* bit l: address of level l written; bits 16..18 format, size, filter */
+};
 struct sis315_3d_vstate {
-    uint32_t enable, state, zctl, zaddr, cctl, caddr, clip_y, clip_x;
-    uint32_t prim, vsize, vmask, vformat;
-    uint32_t tex_format, tex_size, tex_addr, tex_filter;
-    uint32_t comb[4];
+    uint32_t enable, state, zctl, zaddr, cctl, caddr, clip_y, clip_x, cmask;
+    uint32_t prim, vsize, vmask, vformat, pretransformed;
+    uint32_t comb[2][4];               /* per unit: class 0x400 colour, alpha; class 0x800 two words each */
+    uint32_t comb_seen;                /* bit 4*unit + word */
+    struct sis315_3d_vtex tex[SIS315_3D_UNITS];
     uint32_t seen;      /* SIS315_3D_SEEN_* of the registers set in this stream */
 };
 

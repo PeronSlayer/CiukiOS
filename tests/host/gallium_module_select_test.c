@@ -177,6 +177,9 @@ static void scenario_gallium(void) {
            !strcmp(gl_module_dll(13), "ciukigl-svga.dll") && !strcmp(gl_module_dll(14), "ciukigl-i915.dll") &&
            !strcmp(gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "ciukigl-softpipe.dll") && !gl_module_dll(10) &&
            !gl_module_dll(15));
+    /* fx-sis315 round 3: the SiS 315/330 Mesa 6.5.3 module (DRM family 17) */
+    assert(!strcmp(gl_module_dll(GL_MODULE_FAMILY_SIS315), "ciukigl-sis315.dll") && GL_MODULE_FAMILY_SIS315 == 17u &&
+           !gl_module_dll(16) && !gl_module_dll(18));
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;
