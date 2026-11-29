@@ -140,7 +140,11 @@ const struct w16_export w16_host_kernel_exports[]={
     BRT(201,"DMBITBLT",32,W16_RET_WORD),BRT(202,"DMCOLORINFO",12,W16_RET_LONG),BRT(206,"dmEnumDFonts",16,W16_RET_WORD),
     BRT(207,"DMENUMOBJ",14,W16_RET_WORD),BRT(208,"DMOUTPUT",28,W16_RET_WORD),BRT(209,"DMPIXEL",16,W16_RET_LONG),
     BRT(210,"dmRealizeObject",18,W16_RET_LONG),BRT(211,"DMSTRBLT",30,W16_RET_LONG),BRT(212,"DMSCANLR",14,W16_RET_WORD),
-    BRT(214,"DMEXTTEXTOUT",40,W16_RET_LONG),BRT(215,"DMGETCHARWIDTH",24,W16_RET_WORD)
+    BRT(214,"DMEXTTEXTOUT",40,W16_RET_LONG),BRT(215,"DMGETCHARWIDTH",24,W16_RET_WORD),
+    /* fx-pointprint c30: the TrueType engine (ttengine.c; Windows 3.1 DDK prototypes, Wine 10.0 gdi.exe16.spec names and
+     * ordinals; EngineGetGlyphBMP with the DDK's six arguments). */
+    BRT(300,"EngineEnumerateFont",12,W16_RET_WORD),BRT(301,"EngineDeleteFont",4,W16_RET_WORD),BRT(302,"EngineRealizeFont",12,W16_RET_LONG),
+    BRT(303,"EngineGetCharWidth",12,W16_RET_WORD),BRT(304,"EngineSetFontContext",6,W16_RET_WORD),BRT(305,"EngineGetGlyphBMP",20,W16_RET_WORD)
 };
 const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
 static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {

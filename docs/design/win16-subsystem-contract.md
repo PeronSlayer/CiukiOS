@@ -2658,3 +2658,15 @@ Additive host surface (design and sources: `docs/design/printing-point-and-print
   driver that realizes none, SETTEXTALIGN, StretchDIBits simulated with BitBlt (RC_BITBLT), GETTECHNOLOGY, DeviceCapabilities.
   `main.c /PRINTDRIVER` takes `/DEVMODE "<file>"` and `/POSTSCRIPT` (exit 3: not a PostScript driver).
 No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.
+## fx-pointprint round c30 — Printer Setup, italic simulation, the TrueType engine (2026-11-29)
+
+Additive host surface (design and sources: `docs/design/printing-point-and-print.md`, "Round c30"):
+- GDI builtin exports EngineEnumerateFont 300, EngineDeleteFont 301, EngineRealizeFont 302 (DX:AX), EngineGetCharWidth 303,
+  EngineSetFontContext 304, EngineGetGlyphBMP 305 (Windows 3.1 DDK prototypes; Wine 10.0 `gdi.exe16.spec` names and ordinals) through
+  `run.c brute` → `brute.c w16_brute` → `ttengine.c w16_tt_engine`; the rasterizer is gdi32 resolved at run time by `ops.resolve`
+  (no new import of win16host.exe). `struct w16_host` gains `tt_fonts` (engine fonts: selector, LOGFONT16, rotation).
+- `prndrv.c`: `w16prn_load`/`w16prn_setup`/`w16prn_unload` (ExtDeviceMode DM_COPY|DM_PROMPT[|DM_MODIFY] or DeviceMode without a DC),
+  GDI's TEXTXFORM for its raster fonts (italic simulation, TC_IA_ABLE, overhang), TrueType realization of GDI's fonts before the .CFN
+  faces. `brute.c` text: the italic shear (one pixel per two rows from the bottom). `main.c /PRINTERSETUP` (exit 0 OK, 2 Cancel,
+  1 failure).
+No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.

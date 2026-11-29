@@ -1118,7 +1118,25 @@ int main(int argc, char **argv) {
       assert(!cp_job_control(root,ps,CP_CANCEL));
       for(unsigned step=0;step<200 && !cp_job_read(root,ps,&job);step++)assert(cp_service_step(root)>=0);
       assert(cp_job_read(root,ps,&job)<0);
+      /* fx-pointprint c30 decision 2: the render mode's cached answer for this generation and model (apps/libprint/drvtech.h,
+       * <queue>/pointprint.tech): "not PostScript" starts no process; "PostScript" still asks the driver. */
+      char tech[300]; snprintf(tech,sizeof(tech),"%s/pointprint.tech",root);
+      FILE *cache=fopen(tech,"wb"); assert(cache && fputs("1111111111111111111111111111111111111111111111111111111111111111 O Authored Laser Printer\n",cache)>=0 && !fclose(cache));
+      ps_exit = 0; ps = StartDocPrinterA(h2,1,&emf);
+      assert(ps && WritePrinter(h2,"EMFDATA",7,&put) && EndDocPrinter(h2) && ps_spawns == 2);   /* no render: the EMF stays */
+      snprintf(path,sizeof(path),"%s/j%03u/type",root,ps); d=fopen(path,"rb"); kind=0;
+      assert(d && fread(&kind,1,1,d)==1 && kind=='E'); fclose(d);
+      assert(!cp_job_control(root,ps,CP_CANCEL));
+      for(unsigned step=0;step<200 && !cp_job_read(root,ps,&job);step++)assert(cp_service_step(root)>=0);
+      cache=fopen(tech,"wb"); assert(cache && fputs("1111111111111111111111111111111111111111111111111111111111111111 P Authored Laser Printer\n",cache)>=0 && !fclose(cache));
+      ps = StartDocPrinterA(h2,1,&emf);
+      assert(ps && WritePrinter(h2,"EMFDATA",7,&put) && EndDocPrinter(h2) && ps_spawns == 3);   /* a PostScript answer renders */
+      snprintf(path,sizeof(path),"%s/j%03u/type",root,ps); assert(access(path,F_OK));
+      assert(!cp_job_control(root,ps,CP_CANCEL));
+      for(unsigned step=0;step<200 && !cp_job_read(root,ps,&job);step++)assert(cp_service_step(root)>=0);
+      assert(!unlink(tech));
       ps_exit = -1;
+      puts("PASS fx-pointprint c30 winspool: the cached PostScript answer of the bound driver generation spares the render of a non-PostScript driver");
       puts("PASS fx-pointprint c29 winspool: a PostScript driver renders at EndDocPrinter in the application's session (RAW job); other drivers keep EMF");
     }
     /* The binding follows slot AND name: a line for another name does not bind this printer. */

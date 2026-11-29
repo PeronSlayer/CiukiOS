@@ -148,7 +148,27 @@ void w16prn_set_faces(struct w16prn *, const struct w16prn_face faces[W16PRN_FAC
 /* brute.c: a GDI raster FONTINFO from a .CFN face (see there). */
 uint32_t w16_gdi_font_build(const uint8_t *cfn, uint32_t cfn_bytes, int bold, unsigned scale, int big, uint16_t vres,
                             uint16_t hres, uint8_t family, uint8_t *out, uint32_t capacity, uint32_t far, uint32_t *bytes);
+/* fx-pointprint c30 (ttengine.c): GDI's TrueType engine. w16_tt_realize: EngineRealizeFont of a LOGFONT16 (device units) into
+ * the block at `font` (0: *answer is the size; 0 when the engine cannot realize it), in the Windows 3.x FONTINFO layout when
+ * `big`, else the Windows 2.x one within 64 KiB; the TEXTXFORM at xform (0: none) is filled; the font is registered for
+ * GDI's text functions. w16_tt_release forgets it; w16_tt_engine serves GDI.300-305. */
+/* Win32 GLYPHMETRICS and MAT2 (FIXED {WORD fract; short value}) of gdi32's GetGlyphOutlineA. */
+struct w16_tt_glyphmetrics { uint32_t black_x, black_y; int32_t origin_x, origin_y; int16_t inc_x, inc_y; };
+struct w16_tt_fixed { uint16_t fract; int16_t value; };
+struct w16_tt_mat2 { struct w16_tt_fixed m11, m12, m21, m22; };
+uint32_t w16_tt_realize(struct w16_host *, const uint8_t *lf16, uint32_t xform, uint32_t font, int big, uint32_t *answer);
+void w16_tt_release(struct w16_host *, uint16_t selector);
+int w16_tt_is_engine(struct w16_host *, uint16_t selector);
+uint32_t w16_tt_engine(struct w16_host *, unsigned task, unsigned ordinal, const uint8_t *raw, unsigned bytes, uint32_t *value);
 uint32_t w16prn_close(struct w16prn *);
+/* fx-pointprint c30: the printer's Setup (prndrv.c): w16prn_load loads the driver without Enable; w16prn_setup shows the
+ * driver's dialog through ExtDeviceMode(DM_COPY | DM_PROMPT [| DM_MODIFY with `in`, the stored default DEVMODE]) or, for a
+ * Windows 3.0 driver, DeviceMode; *accepted 1 on OK with the new DEVMODE in out (*out_bytes; 0 from DeviceMode), 0 on
+ * Cancel; w16prn_unload releases the driver. */
+uint32_t w16prn_load(struct w16prn *, struct w16_host *, unsigned task, const char *driver_path, const char *device, const char *port);
+uint32_t w16prn_setup(struct w16prn *, uint16_t hwnd, const uint8_t *in, uint32_t in_bytes, uint8_t *out, uint32_t capacity,
+                      uint32_t *out_bytes, int *accepted);
+void w16prn_unload(struct w16prn *);
 uint32_t w16prn_start_doc(struct w16prn *, const char *title);
 uint32_t w16prn_new_frame(struct w16prn *);
 uint32_t w16prn_end_doc(struct w16prn *);

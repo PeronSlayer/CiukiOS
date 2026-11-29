@@ -51,6 +51,7 @@ class W32BShellTests(unittest.TestCase):
         sources += ['apps/libprint/pointprint_'+n+'.c' for n in
                     ('local', 'inf', 'media', 'cab', 'copy', 'stage', 'package_stage', 'package_native', 'kwaj', 'store', 'install', 'client')]
         sources += ['apps/logon/logon_proto.c']   # fx-pointprint c20: relay mode maps errors with pp_win32_error (pointprint_client.c)
+        sources += ['apps/libprint/w16render.c']   # fx-pointprint c30: Set&up... of a bound printer (cp_setup_start)
         sources += ['apps/libprint/nwcred.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint_order.c', 'apps/libprint/pointprint_ncp.c',
                     'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c',
                     'apps/libprint/pointprint_ipx_sock.c']   # fx-pointprint c21: Enter Network Password for NetWare (printers main.c)
@@ -112,6 +113,7 @@ class W32BShellTests(unittest.TestCase):
         sources+=[ROOT/('apps/libprint/pointprint_'+n+'.c') for n in ('copy','stage','native','inf','media','cab','kwaj','binary','package',
             'package_stage','package_native','connect','local','store','install','client')]
         sources+=[ROOT/'apps/logon/logon_proto.c',ROOT/'apps/logon/client_ciuki.c',ROOT/'sdk/pe/pe.c',ROOT/'sdk/win16/ne/ne.c',ROOT/'src/kernel/lib/sha256.c']
+        sources+=[ROOT/'apps/libprint/w16render.c']   # fx-pointprint c30: the driver's Setup (cp_setup_start)
         sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('nwcred','netprint_netware','netprint_order','pointprint_ncp','pointprint_ncp_ipx','pointprint_ncp_login','pointprint_ncp_sign','pointprint_ipx_sock')]   # fx-pointprint c21
         sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('netprint_nds','netware_config','pointprint_nds','pointprint_nds_name','pointprint_nds_conn','pointprint_nds_login','pointprint_nds_auth')]   # fx-pointprint c25
         sources+=[ROOT/'third_party/bearssl/src'/n for n in ('int/i31_add.c','int/i31_bitlen.c','int/i31_decmod.c','int/i31_decode.c','int/i31_decred.c','int/i31_encode.c','int/i31_fmont.c',

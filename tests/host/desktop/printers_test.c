@@ -693,6 +693,39 @@ int main(void)
             assert(cp_submit_text(tmp,bound,"t","x",1,NULL,NULL)>0);   /* fx-pointprint c29: drawn as EMF for the driver, never as native text */
             assert(cp_submit_raw(tmp,bound,"raw","x",1,NULL,NULL)>0);       /* RAW is not rendered by a driver: accepted */
             assert(!cp_purge(tmp,bound));for(unsigned i=0;i<20 && cp_service_step(tmp)>0;i++){}
+            /* fx-pointprint c30: Set&up... on the Details page of a printer bound to a Windows driver (the driver's own dialog,
+             * cp_setup_start); its end updates the dialog from the stored DEVMODE. Unbound printers have no such button. */
+            {
+                du_job_finish(&a->work);schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);du_job_finish(&a->work);publish(a);
+                for(unsigned i=0;i<a->printers;i++)if(a->printer_ids[i]==bound)du_get(&a->ui,LIST)->active=i;
+                e.type=DU_EV_SELECT;e.id=LIST;event(&a->ui,&e,a);du_job_finish(&a->work);publish(a);assert(a->selected==bound);
+                printer_properties(a);assert(a->property.active==4 && a->property.setup_shown && a->property.driver_setup==driver_setup_start);
+                struct du_widget *setup=&a->ui.dialog.items[27];assert(setup->kind==DU_BUTTON && setup->hidden);   /* General page */
+                a->ui.dialog.items[2].active=1;struct du_event tab={.type=DU_EV_CHANGE,.id=-32002};a->ui.dialog.on_event(&a->ui,&tab);
+                assert(!setup->hidden && !setup->disabled && strstr(setup->text,"up..."));
+                /* The generation is not in the store here: the start fails and says why; nothing runs. */
+                struct du_event press={.type=DU_EV_ACTIVATE,.id=-32000-27};
+                assert(a->ui.dialog.on_event(&a->ui,&press) && !a->setup_active && !a->property.setup_running && a->ui.dialog.items[9].text[0]);
+                /* A finished run (the host stored landscape A4): the Paper page shows it, the button is back. */
+                unsigned char dm[72]={0};strcpy((char *)dm,"Authored Laser Printer");dm[32]=0x0a;dm[33]=3;dm[36]=68;dm[38]=4;dm[40]=3;dm[44]=2;dm[46]=9;
+                assert(!cp_devmode_set(tmp,bound,"Bound by install",dm,sizeof(dm),NULL));
+                a->property.setup_running=1;setup->disabled=1;cp_ui_driver_setup_done(&a->property,&a->ui,1,0);
+                assert(!a->property.setup_running && !setup->disabled && a->ui.dialog.items[4].value==1 && !a->ui.dialog.items[10].value);
+                assert(a->ui.dialog.items[28].value==2 && strstr(a->ui.dialog.items[9].text,"saved"));
+                cp_ui_driver_setup_done(&a->property,&a->ui,-1,EIO);assert(strstr(a->ui.dialog.items[9].text,"failed"));
+                du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active);
+                cp_ui_driver_setup_done(&a->property,&a->ui,2,0);   /* the dialog is gone: nothing to update */
+                /* An unbound printer: no Set&up... on its Details page. */
+                for(unsigned i=0;i<a->printers;i++)if(a->printer_ids[i]!=bound)du_get(&a->ui,LIST)->active=i;
+                e.type=DU_EV_SELECT;e.id=LIST;event(&a->ui,&e,a);du_job_finish(&a->work);publish(a);assert(a->selected!=bound);
+                printer_properties(a);assert(a->property.active==4 && !a->property.setup_shown);
+                a->ui.dialog.items[2].active=1;a->ui.dialog.on_event(&a->ui,&tab);assert(a->ui.dialog.items[27].hidden);
+                du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active);
+                for(unsigned i=0;i<a->printers;i++)if(a->printer_ids[i]==bound)du_get(&a->ui,LIST)->active=i;
+                e.type=DU_EV_SELECT;e.id=LIST;event(&a->ui,&e,a);du_job_finish(&a->work);publish(a);
+                cp_ui_destroy(&a->property);   /* as after the earlier property cases */
+                puts("PASS fx-pointprint c30 Set&up... of a printer bound to a Windows driver (Details page, start failure, finished run, unbound printers)");
+            }
             char tmpbind[300];snprintf(tmpbind,sizeof(tmpbind),"%s/pointprint.bind.tmp",tmp);assert(!mkdir(tmpbind,0700));     /* the binding cannot be written */
             struct pp_install_request ir2=ir;strcpy(ir2.printer_name,"Unbound");unsigned none=CP_PRINTERS;
             assert(install_create(a,&ir2,&none)<0 && none==CP_PRINTERS);assert(!cp_config_load(tmp,&cfg));
@@ -700,6 +733,8 @@ int main(void)
             assert(!rmdir(tmpbind));
             assert(!cp_remove_printer(tmp,bound) && !cp_config_load(tmp,&cfg) && cfg.printers[cfg.default_printer].present);
             snprintf(tmpbind,sizeof(tmpbind),"%s/pointprint.bind",tmp);(void)unlink(tmpbind);
+            /* c30: the window read the configuration with the bound printer (Set&up... case above): it reads it again. */
+            du_job_finish(&a->work);schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);du_job_finish(&a->work);publish(a);
         }
         release_driver=release_native;rel.result=0;
         snprintf(path,sizeof(path),"%s/pointprint.bind",tmp);assert(cp_binding_clear(tmp,again)==0);(void)unlink(path);

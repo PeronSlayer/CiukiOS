@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "../../apps/libprint/print.h"
+#include "../../apps/libprint/internal.h"   /* fx-pointprint c30: cp_tech_get/cp_tech_put */
+#include "../../apps/libprint/drvtech.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -185,9 +187,11 @@ static void binding_and_removal(void)
      assert(!cp_job_control(root,(unsigned)e,CP_CANCEL));drain();}
     int id=cp_submit_raw(root,a,"raw","abc",3,NULL,NULL);assert(id>0);drain();
     cp_bound_driver_host=bound_host;
-    /* The hook is consulted for the document and again for the EMF it becomes (c29). */
-    id=cp_submit_text(root,a,"t","x",1,NULL,NULL);assert(id>0 && host_calls==2);drain();cancel_job(id);
-    host_result=EIO;assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==EIO && host_calls==3);
+    /* fx-pointprint c30 decision 3: the hook is consulted once per native document (not again for the EMF it becomes). */
+    id=cp_submit_text(root,a,"t","x",1,NULL,NULL);assert(id>0 && host_calls==1);drain();cancel_job(id);
+    host_result=EIO;assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==EIO && host_calls==2);
+    host_result=0;assert(cp_submit_emf(root,a,"e","\1\0\0\0",4,NULL,NULL)>0 && host_calls==3);drain();   /* a direct EMF asks it once too */
+    {struct cp_job j;for(unsigned k=1;k<CP_JOBS;k++)if(!cp_job_read(root,k,&j) && j.printer==a)cancel_job((int)k);}
     host_result=0;cp_bound_driver_host=NULL;
     assert(cp_submit_text(root,1,"other printer","x",1,NULL,NULL)>0);drain();           /* unbound printers are untouched */
     /* A damaged binding file means the binding is unknown: refused, never rendered as text; a rewrite repairs it. */
@@ -196,6 +200,44 @@ static void binding_and_removal(void)
     assert(cp_binding_get(root,a,"Bound Laser",&g)==-1 && errno==EILSEQ);
     assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==EILSEQ);
     assert(!cp_binding_set(root,a,"Bound Laser",d1,"HP LaserJet 4") && lines_of("pointprint.bind")==1 && !cp_binding_get(root,a,"Bound Laser",&g));
+    /* fx-pointprint c30: the printer's default DEVMODE (Windows' "Default DevMode"): validated, named after its printer. */
+    {
+        unsigned char dm[72]={0},got[CP_DEVMODE_MAX];size_t n=0;int per_user=-1;
+        strcpy((char *)dm,"HP LaserJet 4");dm[32]=0x0a;dm[33]=3;dm[36]=68;dm[38]=4;dm[40]=1;dm[44]=2;dm[70]=9;
+        assert(cp_devmode_get(root,a,"Bound Laser",got,sizeof(got),&n)==-1 && errno==ENOENT);
+        assert(!cp_devmode_set(root,a,"Bound Laser",dm,sizeof(dm),&per_user) && per_user==0);
+        assert(!cp_devmode_get(root,a,"Bound Laser",got,sizeof(got),&n) && n==72 && !memcmp(got,dm,72));
+        assert(cp_devmode_get(root,a,"Another name",got,sizeof(got),&n)==-1 && errno==ENOENT);   /* never follows the slot */
+        assert(cp_devmode_get(root,a,"Bound Laser",got,10,&n)==-1 && errno==ENOSPC);
+        dm[38]=5;assert(cp_devmode_set(root,a,"Bound Laser",dm,sizeof(dm),NULL)==-1 && errno==EINVAL);dm[38]=4;   /* dmSize + extra != length */
+        assert(cp_devmode_set(root,a,"Bound Laser",dm,40,NULL)==-1 && errno==EINVAL);
+        assert(cp_devmode_set(root,CP_PRINTERS,"Bound Laser",dm,sizeof(dm),NULL)==-1 && errno==EINVAL);
+        struct cp_page pg;cp_page_default(&pg);assert(cp_devmode_page(got,n,&pg)==1 && pg.landscape==1 && pg.width==612);
+        char dmfile[256];snprintf(dmfile,sizeof(dmfile),"%s/devmode%u",root,a);
+        FILE *d=fopen(dmfile,"r+b");assert(d && !fseek(d,0,SEEK_SET) && fputc('X',d)!=EOF && !fclose(d));
+        assert(cp_devmode_get(root,a,"Bound Laser",got,sizeof(got),&n)==-1 && errno==EILSEQ);
+        dm[70]=10;assert(!cp_devmode_set(root,a,"Bound Laser",dm,sizeof(dm),NULL) && !cp_devmode_get(root,a,"Bound Laser",got,sizeof(got),&n) && got[70]==10);
+    }
+    /* fx-pointprint c30 decision 2: the cached PostScript answer (drvtech.h): per generation and model, newest kept, damaged lines
+     * ignored and dropped. */
+    {
+        static char buf[CP_TECH_BYTES],next[CP_TECH_BYTES];uint8_t g1[32],g2[32];memset(g1,0x11,32);memset(g2,0x22,32);
+        size_t n=cp_tech_update(NULL,0,g1,"HP LaserJet 4",0,buf);assert(n && cp_tech_lookup(buf,n,g1,"HP LaserJet 4")==0);
+        assert(cp_tech_lookup(buf,n,g2,"HP LaserJet 4")==-1 && cp_tech_lookup(buf,n,g1,"Other")==-1);   /* another driver: unknown */
+        n=cp_tech_update(buf,n,g1,"HP LaserJet 4",1,next);assert(cp_tech_lookup(next,n,g1,"HP LaserJet 4")==1);
+        assert(n==67+13+1);                                                                   /* one line per (generation, model) */
+        memcpy(buf,"garbage\n",8);memcpy(buf+8,next,n);n+=8;assert(cp_tech_lookup(buf,n,g1,"HP LaserJet 4")==1);
+        n=cp_tech_update(buf,n,g2,"PS",1,next);assert(!memchr(next,'g',8) && cp_tech_lookup(next,n,g2,"PS")==1 && cp_tech_lookup(next,n,g1,"HP LaserJet 4")==1);
+        assert(!cp_tech_update(buf,n,g1,"bad\nmodel",1,next) && !cp_tech_update(buf,n,g1,"",1,next));
+        memcpy(buf,next,n);
+        for(unsigned k=0;k<CP_TECH_ENTRIES+5;k++){uint8_t g[32];memset(g,(int)k,32);g[31]=0xee;n=cp_tech_update(buf,n,g,"M",(int)(k&1),next);assert(n<=CP_TECH_BYTES);memcpy(buf,next,n);}
+        unsigned lines=0;for(size_t i=0;i<n;i++)lines+=buf[i]=='\n';assert(lines==CP_TECH_ENTRIES);
+        uint8_t newest[32];memset(newest,CP_TECH_ENTRIES+4,32);newest[31]=0xee;assert(cp_tech_lookup(buf,n,newest,"M")==((CP_TECH_ENTRIES+4)&1));
+        assert(cp_tech_lookup(buf,n,g2,"PS")==-1);                                            /* the oldest went first */
+        struct cp_binding bb;memset(&bb,0,sizeof(bb));memcpy(bb.digest,g1,32);strcpy(bb.model,"HP LaserJet 4");
+        assert(cp_tech_get(root,&bb)==-1 && !cp_tech_put(root,&bb,0) && cp_tech_get(root,&bb)==0 && !cp_tech_put(root,&bb,1) && cp_tech_get(root,&bb)==1);
+        memcpy(bb.digest,g2,32);assert(cp_tech_get(root,&bb)==-1);
+    }
     /* Delete Printer. */
     assert(!cp_set_default(root,a) && !cp_capture_set(root,0,a) && !cp_printer_offline(root,a,1));
     assert(!cp_printer_pause(root,a,1));id=cp_submit_raw(root,a,"queued","zz",2,NULL,NULL);assert(id>0);
@@ -206,6 +248,7 @@ static void binding_and_removal(void)
     struct cp_config c;assert(!cp_config_load(root,&c) && !c.printers[a].present && c.printers[c.default_printer].present && c.default_printer!=a);
     unsigned owner;assert(!cp_capture_get(root,0,&owner) && owner==CP_PRINTERS && cp_printer_is_offline(root,a)==0);
     assert(lines_of("pointprint.bind")==0 && cp_binding_get(root,a,"Bound Laser",&g)==-1 && errno==ENOENT);
+    {unsigned char got[128];size_t n;assert(cp_devmode_get(root,a,"Bound Laser",got,sizeof(got),&n)==-1 && errno==ENOENT);}   /* c30: its DEVMODE went with it */
     assert(cp_remove_printer(root,a)==-1 && errno==EINVAL);                             /* already gone */
     /* The slot is reused with nothing of the former printer; a stale binding line and capture are dropped by the add. */
     unsigned b=0;assert(!cp_add_printer(root,"Bound Laser",out,CP_PCL,&b) && b==a);
@@ -225,6 +268,7 @@ static void binding_and_removal(void)
     assert(cp_set_default(root,0)==-1 && errno==EINVAL && cp_remove_printer(root,0)==-1 && errno==EINVAL);
     unsigned again=CP_PRINTERS;assert(!cp_add_printer(root,"Back again",out,CP_TEXT,&again) && again==0 && !cp_config_load(root,&c) && c.default_printer==0 && cp_config_has_default(&c));
     snprintf(file,sizeof(file),"%s/capture",root);unlink(file);snprintf(file,sizeof(file),"%s/pointprint.bind",root);unlink(file);snprintf(file,sizeof(file),"%s/connections",root);unlink(file);
+    snprintf(file,sizeof(file),"%s/" CP_TECH_FILE,root);unlink(file);   /* c30: the cached PostScript answers */
 }
 int main(void)
 {

@@ -146,6 +146,28 @@ int main(void)
     assert(cp_remove_printer(NULL, hp) == -1 && errno == EINVAL);
     puts("PASS delete: a user removes the user's own connections (default falls back to the machine's); machine printers need the machine folder");
 
+    /* fx-pointprint c30: a Standard user's Setup of a machine printer is the user's own preference (Windows XP DevModePerUser):
+     * kept in the user's folder, read before the machine default, invisible to other users; an administrator's default goes
+     * to the machine folder. */
+    {
+        unsigned char dm[72] = {0}, got[128]; size_t n = 0; int per_user = -1; char mfile[300], ufile[300];
+        strcpy((char *)dm, "Model"); dm[32] = 0x0a; dm[33] = 3; dm[36] = 68; dm[38] = 4; dm[70] = 5;
+        snprintf(mfile, sizeof(mfile), "%s/devmode%u", CP_ROOT, office); snprintf(ufile, sizeof(ufile), "%s/devmode-m%u", aqueue, office);
+        if (standard) {
+            assert(!cp_devmode_set(NULL, office, "Office Laser", dm, sizeof(dm), &per_user) && per_user == 1);
+            assert(file_size(ufile) > 0 && file_size(mfile) < 0);
+            assert(!cp_devmode_get(NULL, office, "Office Laser", got, sizeof(got), &n) && n == 72 && got[70] == 5);
+            profile(bob); assert(cp_devmode_get(NULL, office, "Office Laser", got, sizeof(got), &n) == -1 && errno == ENOENT); profile(alice);
+            assert(!chmod(CP_ROOT, 0755));
+        }
+        dm[70] = 6; per_user = -1;
+        assert(!cp_devmode_set(NULL, office, "Office Laser", dm, sizeof(dm), &per_user) && per_user == 0 && file_size(mfile) > 0);
+        assert(file_size(ufile) < 0);                                     /* the administrator's own earlier preference is replaced */
+        profile(bob); assert(!cp_devmode_get(NULL, office, "Office Laser", got, sizeof(got), &n) && got[70] == 6); profile(alice);
+        if (standard) assert(!chmod(CP_ROOT, 0555));
+        puts("PASS default DEVMODE: a Standard user's Setup is the user's own preference; an administrator's is the machine default");
+    }
+
     /* Every printer deleted: the readers and the print path live with an empty list. */
     if (standard) assert(!chmod(CP_ROOT, 0755));
     assert(!cp_remove_printer(NULL, office) && !cp_remove_printer(NULL, 0) && !cp_config_load(NULL, c));
@@ -156,6 +178,7 @@ int main(void)
     assert(cp_submit_text(NULL, CP_PRINTERS, "none", "x", 1, NULL, NULL) == -1 && errno == ENODEV);
     assert(cp_capture_set(NULL, 0, 0) == -1 && errno == EINVAL && cp_printer_pause(NULL, 0, 1) == -1 && errno == EINVAL && cp_printer_offline(NULL, 0, 1) == -1 && errno == EINVAL);
     assert(cp_service_step(NULL) == 0);
+    {char mfile[300]; snprintf(mfile, sizeof(mfile), "%s/devmode%u", CP_ROOT, office); assert(file_size(mfile) < 0);}   /* c30: gone with the printer */
     unsigned back = CP_PRINTERS; assert(!cp_add_printer(NULL, "Installed again", "/dev/lpt0", CP_TEXT, &back) && back == 0 && !cp_config_load(NULL, c) && c->default_printer == 0);
     puts("PASS empty list: no printer and no default are a state; every reader refuses with ENODEV/EINVAL; the first new printer is the default");
 

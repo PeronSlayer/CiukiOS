@@ -10,6 +10,7 @@
 #include "provider.h"
 #include "port.h"
 #include "binding.h"
+#include "drvtech.h"
 #include "userqueue.h"
 #include <dirent.h>
 #include <errno.h>
@@ -428,6 +429,11 @@ static int slot_reset(const char *r,unsigned i)
         if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
     }
     if(bind_rewrite(r,i,NULL))e=-1;
+    /* fx-pointprint c30: the printer's default DEVMODE goes with it. */
+    for(unsigned k=0;k<3;k++){
+        char leaf[48],p[CP_PATH+96];snprintf(leaf,sizeof(leaf),"devmode%u%s",i,suffix[k]);
+        if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
+    }
     return e;
 }
 int (*cp_bound_driver_host)(const char *,unsigned,const struct cp_binding *);
@@ -440,6 +446,97 @@ int cp_bound_check(const char *r,unsigned printer,const char *name)
     if(cp_binding_get(r,printer,name,&b)){return errno==ENOENT ? 0 : -1;}
     if(!cp_bound_driver_host){errno=ENOTSUP;return -1;}
     return cp_bound_driver_host(r,printer,&b);
+}
+/* ---- fx-pointprint c30: the printer's default DEVMODE (print.h cp_devmode_get) -------------------------------------------
+ * A record is "CDM1", the DEVMODE's length (little-endian u32), the printer's name (64 bytes, NUL-padded), then the DEVMODE.
+ * It is written with save_record (temporary file, backup, rename) under the lock of its side. */
+#define CP_DM_HEAD 72u
+static uint16_t dm16(const uint8_t *d,unsigned at){return (uint16_t)(d[at]|d[at+1]<<8);}
+static int dm_valid(const uint8_t *d,size_t n)
+{ return d && n>=68 && n<=CP_DEVMODE_MAX && (size_t)dm16(d,36)+dm16(d,38)==n && dm16(d,36)>=64; }
+static int dm_leaf(char *leaf,size_t n,unsigned slot,int override){return snprintf(leaf,n,override?"devmode-m%u":"devmode%u",slot)<(int)n ? 0 : -1;}
+/* One side's record for (slot, name): 0, 1 none (or another printer's), -1 damaged/error. */
+static int dm_read(const char *p,const char *name,uint8_t *out,size_t cap,size_t *bytes)
+{
+    uint8_t *buf=malloc(CP_DM_HEAD+CP_DEVMODE_MAX+1);if(!buf)return -1;
+    int r=1;
+    for(unsigned pass=0;pass<2 && r==1;pass++){
+        char q[CP_PATH+112];snprintf(q,sizeof(q),pass?"%s.bak":"%s",p);
+        int fd=open(q,O_RDONLY);if(fd<0){if(errno!=ENOENT)r=-1;continue;}
+        size_t at=0;int bad=0;
+        for(;;){ssize_t k=read(fd,buf+at,CP_DM_HEAD+CP_DEVMODE_MAX+1-at);if(k<0&&errno==EINTR)continue;if(k<0){bad=1;break;}if(!k)break;at+=(size_t)k;if(at>CP_DM_HEAD+CP_DEVMODE_MAX){bad=1;break;}}
+        close(fd);
+        uint32_t n=at>=CP_DM_HEAD ? (uint32_t)buf[4]|(uint32_t)buf[5]<<8|(uint32_t)buf[6]<<16|(uint32_t)buf[7]<<24 : 0;
+        if(bad || at<CP_DM_HEAD || memcmp(buf,"CDM1",4) || n!=at-CP_DM_HEAD || !memchr(buf+8,0,64) || !dm_valid(buf+CP_DM_HEAD,n)){errno=EILSEQ;r=-1;break;}
+        if(strcmp((const char *)buf+8,name))break;                  /* another printer's: none for this one */
+        if(n>cap){errno=ENOSPC;r=-1;break;}
+        memcpy(out,buf+CP_DM_HEAD,n);*bytes=n;r=0;
+    }
+    free(buf);return r;
+}
+int cp_devmode_get(const char *r,unsigned slot,const char *name,void *out,size_t cap,size_t *bytes)
+{
+    if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !out || !bytes){errno=EINVAL;return -1;}
+    char leaf[24],p[CP_PATH+96];
+    /* A user's own preferences for a machine printer come first (XP DevModePerUser), then the printer's default. */
+    if(!cp_slot_is_user(slot)){
+        if(dm_leaf(leaf,sizeof(leaf),slot,1) || user_path(p,sizeof(p),r,leaf))return -1;
+        int k=dm_read(p,name,out,cap,bytes);if(k<=0)return k;
+    }
+    if(dm_leaf(leaf,sizeof(leaf),slot,0) || slot_path(p,sizeof(p),r,slot,leaf))return -1;
+    int k=dm_read(p,name,out,cap,bytes);
+    if(k>0){errno=ENOENT;return -1;}
+    return k;
+}
+static int dm_write(const char *r,unsigned slot,int user,int override,const char *name,const uint8_t *d,size_t n)
+{
+    char leaf[24],p[CP_PATH+96];
+    if(dm_leaf(leaf,sizeof(leaf),slot,override) || (user ? user_path(p,sizeof(p),r,leaf) : config_path(p,sizeof(p),r,leaf)))return -1;
+    uint8_t *rec=malloc(CP_DM_HEAD+n);if(!rec)return -1;
+    memset(rec,0,CP_DM_HEAD);memcpy(rec,"CDM1",4);rec[4]=(uint8_t)n;rec[5]=(uint8_t)(n>>8);rec[6]=(uint8_t)(n>>16);rec[7]=(uint8_t)(n>>24);
+    memcpy(rec+8,name,strlen(name));memcpy(rec+CP_DM_HEAD,d,n);
+    int e;
+    if(side_lock(r,user))e=-1;
+    else{e=save_record(p,rec,CP_DM_HEAD+n);side_unlock(r,user);}
+    int saved=errno;free(rec);errno=saved;return e;
+}
+int cp_devmode_set(const char *r,unsigned slot,const char *name,const void *devmode,size_t n,int *per_user)
+{
+    if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !dm_valid(devmode,n)){errno=EINVAL;return -1;}
+    int user=cp_slot_is_user(slot),local=0;
+    if(!per_user)per_user=&local;
+    *per_user=user;
+    if(user)return dm_write(r,slot,1,0,name,devmode,n);
+    if(!dm_write(r,slot,0,0,name,devmode,n)){
+        /* The administrator's new default replaces his own earlier preferences for this printer. */
+        char leaf[24],p[CP_PATH+96];
+        if(!dm_leaf(leaf,sizeof(leaf),slot,1) && !user_path(p,sizeof(p),r,leaf) && !side_lock(r,1)){
+            const char *suffix[]={"",".tmp",".bak"};
+            for(unsigned k=0;k<3;k++){char q[CP_PATH+104];snprintf(q,sizeof(q),"%s%s",p,suffix[k]);unlink(q);}
+            side_unlock(r,1);
+        }
+        return 0;
+    }
+    if(errno!=EACCES && errno!=EPERM && errno!=EROFS)return -1;
+    *per_user=1;
+    return dm_write(r,slot,1,1,name,devmode,n);
+}
+int cp_devmode_page(const void *devmode,size_t n,struct cp_page *page)
+{
+    const uint8_t *d=devmode;
+    if(!page || !dm_valid(d,n))return 0;
+    struct cp_page next=*page;
+    uint32_t fields=(uint32_t)d[40]|(uint32_t)d[41]<<8|(uint32_t)d[42]<<16|(uint32_t)d[43]<<24;
+    if(fields&1u){uint16_t o=dm16(d,44);if(o==1)next.landscape=0;else if(o==2)next.landscape=1;}
+    if(fields&2u){
+        uint16_t paper=dm16(d,46);
+        if(paper==1){next.width=612;next.height=792;}            /* DMPAPER_LETTER */
+        else if(paper==5){next.width=612;next.height=1008;}      /* DMPAPER_LEGAL */
+        else if(paper==9){next.width=595;next.height=842;}       /* DMPAPER_A4 */
+    }
+    if((fields&12u)==12u && dm16(d,48) && dm16(d,50)){next.height=(uint32_t)dm16(d,48)*72u/254u;next.width=(uint32_t)dm16(d,50)*72u/254u;}
+    if(!cp_page_valid(&next) || !memcmp(&next,page,sizeof(next)))return 0;
+    *page=next;return 1;
 }
 /* Both stored sides of one operation, loaded under the lock of the side the operation writes. */
 struct halves { struct cp_config_file m, u; int user_exists; };
@@ -826,18 +923,53 @@ int cp_submit_raw(const char *r,unsigned printer,const char *title,const void *d
  * with its installed driver (cp_bound_render, w16render.c), as Windows 98's spooler plays EMF through the printer driver, so an
  * EMF document for a readable binding is accepted (a producer-side host hook, when set, still decides); an unreadable binding
  * refuses (EILSEQ). Text and image documents keep cp_bound_check: their native renderers would bypass the driver. */
-static int bound_guard(const char *r,unsigned printer,int *bound,unsigned *resolved,struct cp_page *page)
+static int bound_guard(const char *r,unsigned printer,int *bound,unsigned *resolved,struct cp_page *page,struct cp_binding *binding,int hooked)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
     int e=cp_config_load(r,c);*bound=0;
     if(!e && printer==CP_PRINTERS){if(cp_config_has_default(c))printer=c->default_printer;else{errno=ENODEV;e=-1;}}
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present)){errno=EINVAL;e=-1;}
     if(!e){
-        struct cp_binding b;*resolved=printer;*page=c->printers[printer].page;
-        if(cp_binding_get(r,printer,c->printers[printer].name,&b))e=errno==ENOENT ? 0 : -1;
-        else{*bound=1;if(cp_bound_driver_host)e=cp_bound_driver_host(r,printer,&b);}
+        *resolved=printer;*page=c->printers[printer].page;
+        if(cp_binding_get(r,printer,c->printers[printer].name,binding))e=errno==ENOENT ? 0 : -1;
+        /* fx-pointprint c30 decision 3: a native document's producer (render.c) already asked the hook for this printer. */
+        else{*bound=1;if(cp_bound_driver_host && !hooked)e=cp_bound_driver_host(r,printer,binding);}
     }
     int saved=errno;free(c);errno=saved;return e;
+}
+/* ---- fx-pointprint c30: the cached PostScript answer of an installed driver (drvtech.h) ----------------------------------
+ * In the user's side (the folder of the user's queue), written by the render mode under the user side's lock; a busy lock
+ * or a failed write only skips the cache. */
+int cp_tech_get(const char *r,const struct cp_binding *b)
+{
+    char p[CP_PATH+96];if(!b || user_path(p,sizeof(p),r,CP_TECH_FILE))return -1;
+    char *buf=malloc(CP_TECH_BYTES);if(!buf)return -1;
+    int answer=-1,fd=open(p,O_RDONLY);
+    if(fd>=0){
+        size_t at=0;int bad=0;
+        for(;;){ssize_t k=read(fd,buf+at,CP_TECH_BYTES-at);if(k<0&&errno==EINTR)continue;if(k<0){bad=1;break;}if(!k)break;at+=(size_t)k;if(at==CP_TECH_BYTES){bad=1;break;}}
+        close(fd);
+        if(!bad)answer=cp_tech_lookup(buf,at,b->digest,b->model);
+    }
+    free(buf);return answer;
+}
+int cp_tech_put(const char *r,const struct cp_binding *b,int postscript)
+{
+    char p[CP_PATH+96];if(!b || user_path(p,sizeof(p),r,CP_TECH_FILE))return -1;
+    if(side_lock(r,1))return -1;
+    char *buf=malloc(CP_TECH_BYTES),*out=malloc(CP_TECH_BYTES);int e=-1;
+    if(buf && out){
+        size_t at=0;int fd=open(p,O_RDONLY),bad=0;
+        if(fd>=0){
+            for(;;){ssize_t k=read(fd,buf+at,CP_TECH_BYTES-at);if(k<0&&errno==EINTR)continue;if(k<0){bad=1;break;}if(!k)break;at+=(size_t)k;if(at==CP_TECH_BYTES){bad=1;break;}}
+            close(fd);
+        }
+        if(bad)at=0;   /* an oversized or unreadable cache starts again */
+        size_t o=cp_tech_update(buf,at,b->digest,b->model,postscript,out);
+        if(o)e=save_record(p,out,o);
+        else errno=EINVAL;
+    }else errno=ENOMEM;
+    int saved=errno;free(buf);free(out);side_unlock(r,1);errno=saved;return e;
 }
 /* fx-pointprint c29: PostScript printers as Windows 98 prints to them: "output to PostScript printers spools as
  * PostScript-language raw printer data" (Resource Kit ch. 11), the driver rendering while the application prints. A
@@ -858,9 +990,10 @@ static int prerender_spawn_default(const char *path,char *const argv[])
 #endif
 }
 int (*cp_prerender_spawn)(const char *path,char *const argv[])=prerender_spawn_default;
-static int postscript_prerender(const char *r,unsigned printer,const char *title,const char *input,const struct cp_page *page,char *out,size_t cap)
+static int postscript_prerender(const char *r,unsigned printer,const struct cp_binding *b,const char *title,const char *input,const struct cp_page *page,char *out,size_t cap)
 {
     if(!cp_prerender_spawn || snprintf(out,cap,"%s.ps",input)>=(int)cap)return 0;
+    if(cp_tech_get(r,b)==0)return 0;   /* c30: this generation and model are known not to be PostScript: no host start */
     char number[12],width[12],height[12],landscape[4],safe[CP_TITLE];
     snprintf(number,sizeof(number),"%u",printer);snprintf(width,sizeof(width),"%u",(unsigned)page->width);
     snprintf(height,sizeof(height),"%u",(unsigned)page->height);snprintf(landscape,sizeof(landscape),"%u",(unsigned)page->landscape);
@@ -881,21 +1014,25 @@ static int postscript_prerender(const char *r,unsigned printer,const char *title
     if(done<0 || !WIFEXITED(status) || WEXITSTATUS(status) || stat(out,&st) || !S_ISREG(st.st_mode)){unlink(out);errno=EIO;return -1;}
     return 1;
 }
-int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
+static int submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target,int hooked)
 {
     if(!data || !n || n>CP_MAX_BYTES){errno=EINVAL;return -1;}
-    int bound;unsigned resolved=0;struct cp_page page;
-    if(bound_guard(r,printer,&bound,&resolved,&page))return -1;
+    int bound;unsigned resolved=0;struct cp_page page;struct cp_binding binding;
+    if(bound_guard(r,printer,&bound,&resolved,&page,&binding,hooked))return -1;
     if(p)page=*p;
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
     int id=-1;
     if(fwrite(data,1,n,f)==n && !fflush(f)){
-        char raw[CP_PATH+104];int rendered=bound?postscript_prerender(r,resolved,title,temp,&page,raw,sizeof(raw)):0;
+        char raw[CP_PATH+104];int rendered=bound?postscript_prerender(r,resolved,&binding,title,temp,&page,raw,sizeof(raw)):0;
         if(rendered>0){id=cp_submit_file(r,printer,title,raw,p,target);int saved=errno;unlink(raw);errno=saved;}
         else if(!rendered)id=submit(r,printer,title,f,p,target,1);
     }
     int saved=errno;cp_tempclose(f,temp);errno=saved;return id;
 }
+int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
+{ return submit_emf(r,printer,title,data,n,p,target,0); }
+int cp_submit_emf_hooked(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
+{ return submit_emf(r,printer,title,data,n,p,target,1); }
 const char *cp_state_name(unsigned s){static const char *const names[]={NC_("print state","Queued"),NC_("print state","Paused"),NC_("print state","Printing"),NC_("print state","Offline"),NC_("print state","Error")};return s<=CP_ERROR?C_("print state",names[s]):C_("print state","Invalid");}
 int cp_service_step(const char *r){return cp_service_next(r,NULL);}
 /* The canonical worker links emf.c and the toolkit player. Producers and

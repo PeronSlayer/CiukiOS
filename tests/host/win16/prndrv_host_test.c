@@ -36,7 +36,55 @@ static uint32_t tid(void *p) { return ((struct fixture *)p)->tid; }
 static void wait_word(void *p, volatile uint32_t *v, uint32_t e) { (void)p; (void)v; (void)e; }
 static void wake_word(void *p, volatile uint32_t *v) { (void)p; (void)v; }
 static void pause_cpu(void *p) { (void)p; }
-static uintptr_t resolve(void *p, const char *m, const char *n) { (void)p; (void)m; (void)n; return 0; }
+/* fx-pointprint c30: a stand-in for CiukiOS's gdi32 TrueType rasterizer (sdk/win32/gdi32/font.c), reached through the
+ * host's resolver as on the system; enabled per case (fake_gdi). Its fonts: cell height |lfHeight| (16 for 0), ascent 3/4
+ * of it, italic as asked; glyph c: a 4-pixel-wide black box from the baseline to the ascent, origin x 1, advance 6 + (c & 1)
+ * (the space is blank), rows alternating 1111 / 1001 by (c + row) & 1. Native objects are counted. */
+#include "../../../sdk/win16/ui/gdi_types.h"
+static int fake_gdi, fake_objects;
+static struct ui_logfont fake_font;
+static int32_t fake_height(void) { return fake_font.height < 0 ? -fake_font.height : fake_font.height ? fake_font.height : 16; }
+static uintptr_t W32API fake_create_dc(uintptr_t dc) { (void)dc; fake_objects++; return 0x1000; }
+static uintptr_t W32API fake_create_font(const struct ui_logfont *l) { fake_font = *l; fake_objects++; return 0x2000; }
+static uintptr_t W32API fake_select(uintptr_t dc, uintptr_t o) { (void)dc; (void)o; return 0x3000; }
+static int W32API fake_delete(uintptr_t o) { (void)o; fake_objects--; return 1; }
+static int W32API fake_metrics(uintptr_t dc, struct ui_textmetric *t)
+{
+    (void)dc; memset(t, 0, sizeof(*t));
+    t->height = fake_height(); t->ascent = t->height * 3 / 4; t->descent = t->height - t->ascent; t->average_width = 6; t->maximum_width = 7;
+    t->weight = fake_font.weight ? fake_font.weight : 400; t->italic = fake_font.italic; t->first_char = 32; t->last_char = 255; t->pitch = 0x22;
+    return 1;
+}
+static uint32_t W32API fake_outline(uintptr_t dc, unsigned c, unsigned format, struct w16_tt_glyphmetrics *gm, uint32_t size, void *buffer,
+                                    const struct w16_tt_mat2 *mat)
+{
+    (void)dc; (void)mat;
+    if (format != 1 || c > 255) return 0xffffffffu;
+    int32_t ascent = fake_height() * 3 / 4;
+    memset(gm, 0, sizeof(*gm)); gm->inc_x = (int16_t)(6 + (c & 1));
+    if (c == ' ') return 0;
+    gm->black_x = 4; gm->black_y = (uint32_t)ascent; gm->origin_x = 1; gm->origin_y = ascent;
+    uint32_t need = 4u * gm->black_y;
+    if (!buffer) return need;
+    if (size < need) return 0xffffffffu;
+    uint8_t *b = buffer; memset(b, 0, need);
+    for (uint32_t y = 0; y < gm->black_y; y++) b[4 * y] = (c + y) & 1 ? 0xf0 : 0x90;
+    return need;
+}
+static uintptr_t resolve(void *p, const char *m, const char *n)
+{
+    (void)p;
+    if (!fake_gdi || strcmp(m, "gdi32.dll")) return 0;
+    if (!strcmp(n, "CreateCompatibleDC")) return (uintptr_t)fake_create_dc;
+    if (!strcmp(n, "CreateFontIndirectA")) return (uintptr_t)fake_create_font;
+    if (!strcmp(n, "SelectObject")) return (uintptr_t)fake_select;
+    if (!strcmp(n, "DeleteObject") || !strcmp(n, "DeleteDC")) return (uintptr_t)fake_delete;
+    if (!strcmp(n, "GetTextMetricsA")) return (uintptr_t)fake_metrics;
+    if (!strcmp(n, "GetGlyphOutlineA")) return (uintptr_t)fake_outline;
+    return 0;
+}
+/* A fake glyph drawn with its cell's top left at (x, y): the 1111/1001 rows from the cell top (the ascent is the box). */
+static int fake_glyph_at(unsigned pg, int x, int y, unsigned c, int32_t height);
 static int probe(void *p, uint32_t address, uint32_t bytes, int write)
 {
     struct fixture *f = p;
@@ -126,14 +174,15 @@ static void text_w(struct emf *e, int32_t x, int32_t y, const char *s)
     while (e->n % 4) e->b[e->n++] = 0;
     e->records++;
 }
-static void font(struct emf *e, uint32_t index, int32_t height, const char *face)
+static void font_ex(struct emf *e, uint32_t index, int32_t height, const char *face, int italic)
 {
     p32(e, 82); p32(e, 332); p32(e, index); p32(e, (uint32_t)height); p32(e, 0); p32(e, 0); p32(e, 0); p32(e, 400);
-    for (int k = 0; k < 8; k++) e->b[e->n++] = 0;
+    for (int k = 0; k < 8; k++) e->b[e->n++] = k == 0 && italic ? 1 : 0;   /* lfItalic first */
     for (int k = 0; k < 32; k++) p16(e, k < (int)strlen(face) ? (uint8_t)face[k] : 0);
     for (int k = 0; k < 332 - 104; k++) e->b[e->n++] = 0;
     e->records++;
 }
+static void font(struct emf *e, uint32_t index, int32_t height, const char *face) { font_ex(e, index, height, face, 0); }
 /* EMR_STRETCHDIBITS of a 1-bpp top-down 20x9 DIB, the layout of gdi32/printing.c print_emf_page. */
 static void dib(struct emf *e, int32_t x, int32_t y, uint8_t bits[9][4])
 {
@@ -553,6 +602,105 @@ static void band_tests(const uint8_t *driver, uint32_t driver_bytes, const uint8
     assert(w16prn_is_postscript(p));
     assert(!w16prn_close(p));
     printf("PASS GETTECHNOLOGY identifies a PostScript driver\n");
+
+    /* 9. fx-pointprint c30: the printer's Setup: the driver's dialog through ExtDeviceMode(DM_COPY|DM_PROMPT[|DM_MODIFY]) over
+     * the stored default DEVMODE, without Enable; the result becomes the DEVMODE of the next job. */
+    {
+        static uint8_t got_dm[256], stored[72], other[72]; uint32_t got_bytes = 0; int accepted = -1;
+        assert(!w16prn_load(p, h, task, BAND_DRV, "Test Band", "LPT1:"));
+        assert(!w16prn_setup(p, 0, 0, 0, got_dm, sizeof(got_dm), &got_bytes, &accepted));
+        assert(accepted == 1 && got_bytes == 72 && !memcmp(got_dm, "Test Band", 10) && got_dm[44] == 1 && got_dm[70] == 2 && got_dm[38] == 4);
+        memcpy(stored, got_dm, 72); stored[44] = 2; stored[70] = 1;          /* stored: landscape; the dialog's choice: density 2 */
+        assert(!w16prn_setup(p, 0, stored, 72, got_dm, sizeof(got_dm), &got_bytes, &accepted));
+        assert(accepted == 1 && got_dm[44] == 2 && got_dm[70] == 2);
+        memcpy(stored, got_dm, 72);
+        memcpy(other, stored, 72); memcpy(other, "Other Printer", 14);       /* another device's DEVMODE is not offered */
+        assert(!w16prn_setup(p, 0, other, 72, got_dm, sizeof(got_dm), &got_bytes, &accepted) && accepted == 1 && got_dm[44] == 1);
+        assert(w16prn_setup(p, 0, 0, 0, got_dm, 40, &got_bytes, &accepted) == 122 && !accepted);
+        assert(w16prn_setup(p, 0, stored, 20, got_dm, sizeof(got_dm), &got_bytes, &accepted) == 87);
+        w16prn_unload(p);
+        for (unsigned m = 0; m < W16_MODULES_MAX; m++) assert(!(h->loader.modules[m].state && !strcmp(h->loader.modules[m].name, "TESTBAND")));
+        assert(!w16prn_load(p, h, task, BAND_DRV, "Cancel", "LPT1:"));
+        assert(!w16prn_setup(p, 0, stored, 72, got_dm, sizeof(got_dm), &got_bytes, &accepted) && accepted == 0 && got_bytes == 0);
+        w16prn_unload(p);
+        assert(!band_run(f, h, task, p, "Test Band", &plain, stored, 72, 1) && f->committed == 1);
+        assert(!strncmp(f->spool, "%TBND Bands o=2 c=1 p=1 d=2 dc=1\n", 33));
+        assert(!w16prn_close(p));
+        printf("PASS printer setup: the driver's dialog over the stored DEVMODE, Cancel, another device's DEVMODE refused, the result used by the next job\n");
+    }
+
+    /* 10. Italic simulation of GDI's raster fonts: one pixel to the right for every two rows from the bottom of the cell. */
+    {
+        static struct emf italic; memset(&italic, 0, sizeof(italic));
+        page_begin(&italic, PW, PH);
+        font_ex(&italic, 3, -13, "Arial", 1); record(&italic, 37, (uint32_t[]){3}, 1); record(&italic, 18, (uint32_t[]){1}, 1);
+        text_a(&italic, 10, 60, "H");
+        page_end(&italic);
+        assert(!band_run(f, h, task, p, "Test Band", &italic, 0, 0, 1) && f->committed == 1 && assemble(f->spool) == 1);
+        const uint8_t *style = faces[W16PRN_FACE_SANS].bytes + 64, *rows = style + 95; unsigned w = style['H' - 32], sheared = 0;
+        for (unsigned r = 0; r < 16; r++) {
+            unsigned v = rows[('H' - 32) * 32 + 2 * r] | rows[('H' - 32) * 32 + 2 * r + 1] << 8, shift = (15 - r) / 2;
+            for (unsigned px = 0; px < w; px++) {
+                assert(black(0, 10 + (int)(px + shift), 60 + (int)r) == (int)(v >> (15 - px) & 1));
+                if (shift && (v >> (15 - px) & 1)) sheared++;
+            }
+        }
+        unsigned advance; assert(sheared && !glyph_matches(0, 10, 60, 'H', &advance));
+        const uint8_t *x = w16_global_pointer(&h->globals, p->xform.handle, 0);
+        assert(x && x[10] == 1 && (x[15] | x[16] << 8) == 0x0400 && (x[17] | x[18] << 8) == 7);   /* txfItalic, TC_IA_ABLE, overhang 7 */
+        assert(!w16prn_close(p));
+        printf("PASS italic simulation: GDI shears its raster font (TEXTXFORM txfItalic, TC_IA_ABLE, overhang (height - 1) / 2)\n");
+    }
+
+    /* 11. TrueType as graphics: with the TrueType rasterizer present GDI realizes the logical font from it, in the Windows 3.x
+     * FONTINFO (RC_BIGFONT) or the Windows 2.x one, and the driver draws it through dmExtTextOut. */
+    static struct emf tt; memset(&tt, 0, sizeof(tt));
+    page_begin(&tt, PW, PH);
+    font(&tt, 3, -13, "Arial"); record(&tt, 37, (uint32_t[]){3}, 1); record(&tt, 18, (uint32_t[]){1}, 1);
+    text_a(&tt, 10, 60, "AB");
+    page_end(&tt);
+    fake_gdi = 1; fake_objects = 0;
+    {
+        assert(!band_run(f, h, task, p, "Big", &tt, 0, 0, 1) && f->committed == 1 && assemble(f->spool) == 1);
+        if (!strstr(f->spool, "W 6 type 0 asc 9 pix 13 first 32 last 255 flags 2\n")) printf("%s\n", f->spool);
+        assert(strstr(f->spool, "W 6 type 0 asc 9 pix 13 first 32 last 255 flags 2\n"));
+        assert(fake_glyph_at(0, 10, 60, 'A', 13) && fake_glyph_at(0, 17, 60, 'B', 13));
+        static uint8_t reference_tt[2][PH][PW / 8]; memcpy(reference_tt, pages, sizeof(pages));
+        assert(!w16prn_close(p));
+        assert(!band_run(f, h, task, p, "Test Band", &tt, 0, 0, 1) && f->committed == 1 && assemble(f->spool) == 1);
+        assert(strstr(f->spool, "W 6 type 0 asc 9 pix 13 first 32 last 255 flags -1\n") && !memcmp(reference_tt, pages, sizeof(pages)));
+        assert(!w16prn_close(p) && fake_objects == 0);
+        printf("PASS TrueType as graphics: GDI realizes the TrueType face as a raster font (Windows 3.x and 2.x FONTINFO) and the driver draws it\n");
+    }
+
+    /* 12. The TrueType engine for a driver that realizes TrueType fonts itself (soft-font download): EngineRealizeFont's two
+     * calls, EngineGetCharWidth, EngineSetFontContext, EngineGetGlyphBmp (image and metrics, a short buffer),
+     * EngineEnumerateFont (all faces, one face), EngineDeleteFont; the engine font prints through dmExtTextOut. */
+    {
+        assert(!band_run(f, h, task, p, "Engine", &tt, 0, 0, 1) && f->committed == 1 && assemble(f->spool) == 1);
+        const char *expected = "E size 4352 cw 1 7 6 gb 36 m 4 9 1 -9 7 b f000000090000000 small 0 en 1 3 A 16 one 1 1 C\n";
+        if (!strstr(f->spool, expected)) printf("%s\n", f->spool);
+        assert(strstr(f->spool, expected) && strstr(f->spool, "W 6 type -32768 asc 9 pix 13 first 32 last 255 flags 2\n"));
+        assert(fake_glyph_at(0, 10, 60, 'A', 13) && fake_glyph_at(0, 17, 60, 'B', 13));
+        assert(!w16prn_close(p) && fake_objects == 0);
+        for (unsigned k = 0; k < W16_PRINT_FONTS; k++) assert(!h->tt_fonts[k].used && !h->print_fonts[k].used);
+        /* Without the rasterizer the engine realizes nothing (RealizeObject answers 0) and GDI's raster faces serve. */
+        fake_gdi = 0;
+        assert(!band_run(f, h, task, p, "Engine", &tt, 0, 0, 1) && f->committed == 1 && !strstr(f->spool, "E size"));
+        assert(strstr(f->spool, "type 0 asc 12 pix 16 first 32 last 126 flags 2\n"));
+        assert(!w16prn_close(p));
+        printf("PASS the TrueType engine: EngineRealizeFont, EngineGetCharWidth, EngineSetFontContext, EngineGetGlyphBmp, EngineEnumerateFont, EngineDeleteFont\n");
+    }
+    fake_gdi = 0;
     host_free(f, h, task);
     free(p); free(f);
+}
+static int fake_glyph_at(unsigned pg, int x, int y, unsigned c, int32_t height)
+{
+    int32_t ascent = height * 3 / 4;
+    for (int32_t r = 0; r < height; r++) for (int px = 0; px < 6 + (int)(c & 1); px++) {
+        int ink = r < ascent && px >= 1 && px < 5 && (((c + (unsigned)r) & 1) ? 1 : (px == 1 || px == 4));
+        if (black(pg, x + px, y + r) != ink) { printf("fake glyph %c pixel %d,%d\n", c, px, r); return 0; }
+    }
+    return 1;
 }

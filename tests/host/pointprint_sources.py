@@ -9,6 +9,7 @@ POINTPRINT = [
     "apps/libprint/pointprint_binary.c", "sdk/pe/pe.c", "sdk/win16/ne/ne.c", "src/kernel/lib/sha256.c",
     *["apps/libprint/pointprint_" + n + ".c" for n in ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native", "store", "install", "client")],
     "apps/logon/logon_proto.c",                       # continuation 17: the installer broker client
+    "apps/libprint/w16render.c",                      # c30: the driver's Setup dialog (cp_setup_start) and the default DEVMODE
     "apps/libprint/nwcred.c", "apps/libprint/netprint_netware.c", "apps/libprint/netprint_order.c",
     "apps/libprint/pointprint_ncp.c", "apps/libprint/pointprint_ncp_ipx.c", "apps/libprint/pointprint_ncp_login.c",
     "apps/libprint/pointprint_ncp_sign.c", "apps/libprint/pointprint_ipx_sock.c",   # continuation 21: Enter Network Password for NetWare

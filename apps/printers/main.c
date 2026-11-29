@@ -130,6 +130,7 @@ struct printers {
     unsigned handler_count,handler_next;
     uint32_t pending_serial;
     int requested,close_pending,requested_properties;
+    struct cp_setup_run setup_run; int setup_active;   /* fx-pointprint c30: the driver's Setup dialog of a bound printer */
     char requested_name[64], add_target[CP_PATH]; int requested_add;
     int relay,relay_error;   /* continuation 20: --relay (AddPrinterConnection through the desktop); the last real error of the setup */
     char delete_name[64];              /* the printer the Delete Printer confirmation was asked for */
@@ -668,13 +669,27 @@ static void printer_add_requested(struct printers *a)
         du_set_text(du_get(&a->ui,NAME),name ? name+1 : a->add_target);
     }
 }
+/* fx-pointprint c30: Set&up... in the Properties of a printer bound to a Windows driver: the driver's own dialog in the Win16
+ * host (cp_setup_start); idle() polls it and the result is stored as the printer's default DEVMODE. */
+static int driver_setup_start(void *v,unsigned printer)
+{
+    struct printers *a=v;
+    if(a->setup_active)return -EBUSY;
+    if(cp_setup_start(a->root,printer,&a->setup_run))return -(errno?errno:EIO);
+    a->setup_active=1;return 0;
+}
+static void properties_open(struct printers *a)
+{
+    a->property.root=a->root;a->property.driver_setup=driver_setup_start;a->property.driver_setup_ctx=a;
+    cp_ui_properties(&a->property,&a->ui,a->selected);
+}
 static void printer_properties(struct printers *a)
 {
     if(a->wizard || a->handlers || !a->printers || a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present)return;
     if(a->work.started){
         a->requested=1;a->requested_properties=1;
         snprintf(a->requested_name,sizeof(a->requested_name),"%s",a->config.printers[a->selected].name);
-    }else{a->property.root=a->root;cp_ui_properties(&a->property,&a->ui,a->selected);}
+    }else properties_open(a);
 }
 /* Continuation 21: "Enter Network Password" for NetWare. The print worker (apps/printers/spool.c) cannot ask: it records the server it could not log in to
  * (cp_nwwant_add) and sends the "Open Printer" notification; the queue opens here and asks once. The answer is checked against the server (cp_netware_verify: SAP lookup,
@@ -1352,6 +1367,10 @@ static void point_install_done(struct printers *a,int command)
 static void idle(void *v)
 {
     struct printers *a=v;
+    if(a->setup_active){
+        int r=cp_setup_poll(a->root,&a->setup_run);
+        if(r){int e=errno;a->setup_active=0;cp_ui_driver_setup_done(&a->property,&a->ui,r,e);}
+    }
     if(du_job_ready(&a->work)){
         if(point_command(a->command)){
             int command=a->command;du_job_finish(&a->work);relay_note(a);
@@ -1402,7 +1421,7 @@ static void idle(void *v)
             a->requested_properties=0;
             if(!a->error && a->requested && a->selected<CP_PRINTERS && a->config.printers[a->selected].present &&
                !strcmp(a->requested_name,a->config.printers[a->selected].name)){
-                a->property.root=a->root;cp_ui_properties(&a->property,&a->ui,a->selected);
+                properties_open(a);
             }else du_set_text(du_get(&a->ui,STATUS),_("The selected printer is no longer available."));
         }
         if(a->command==PRINT_DROP){
@@ -1568,6 +1587,7 @@ int main(int argc,char **argv)
     du_window_accept_files(&a->window,1);
     wizard(a,0); printer_add_requested(a);if(a->driver_mode)point_driver_start(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
     int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);point_end(a);
+    if(a->setup_active){cp_setup_abort(&a->setup_run);a->setup_active=0;}   /* the window closes: the driver's dialog goes with it */
     int status=a->relay ? pcs_encode(relay_result(a)) : r<0;
     free(a->point_map);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return status;
 }

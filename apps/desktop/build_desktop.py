@@ -376,7 +376,8 @@ def build():
                             "../libprint/nwcred.c", "../libprint/netprint_netware.c", "../libprint/netprint_order.c",   # continuation 21: Enter Network Password for NetWare
                             "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c",
                             "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c",
-                            "../../src/kernel/lib/sha256.c"]
+                            "../../src/kernel/lib/sha256.c",
+                            "../libprint/w16render.c"]   # fx-pointprint c30: Set&up... of a printer bound to a Windows driver (cp_setup_start)
     # fx-pointprint c25: Microsoft Service for NetWare Directory Services (NDS login and authentication, ncpfs-derived, BearSSL's i31 arithmetic) behind the NetWare provider.
     NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/netware_config.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_name.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
                    *["../../third_party/bearssl/src/"+n for n in (

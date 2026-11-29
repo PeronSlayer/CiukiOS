@@ -38,10 +38,13 @@ def build_driver(tools, name='testprn', exports=None, imports=''):
 
 # fx-pointprint c29: TESTBAND.DRV, the banding raster driver that draws through GDI's brute functions (GDI.155, 201-215).
 BAND_EXPORTS = ('BitBlt.1, ColorInfo.2, Control.3, Disable.4, Enable.5, Output.8, RealizeObject.10, ExtTextOut.14, '
-                'ExtDeviceMode.90, DeviceCapabilities.91, EnumCallback.401')
+                'ExtDeviceMode.90, DeviceCapabilities.91, EnumCallback.401, EnumFace.402')
 BAND_IMPORTS = ''.join(f'import {name} GDI.{ordinal}\n' for name, ordinal in (
     ('QueryAbort', 155), ('dmBitBlt', 201), ('dmColorInfo', 202), ('dmEnumObj', 207), ('dmOutput', 208), ('dmPixel', 209),
-    ('dmRealizeObject', 210), ('dmStrBlt', 211), ('dmScanLR', 212), ('dmExtTextOut', 214), ('dmGetCharWidth', 215)))
+    ('dmRealizeObject', 210), ('dmStrBlt', 211), ('dmScanLR', 212), ('dmExtTextOut', 214), ('dmGetCharWidth', 215),
+    # fx-pointprint c30: GDI's TrueType engine.
+    ('EngineEnumerateFont', 300), ('EngineDeleteFont', 301), ('EngineRealizeFont', 302), ('EngineGetCharWidth', 303),
+    ('EngineSetFontContext', 304), ('EngineGetGlyphBmp', 305)))
 
 
 class PrinterDriverHost(unittest.TestCase):
@@ -75,7 +78,8 @@ class PrinterDriverHost(unittest.TestCase):
                        'PASS no device font: GDI realizes', 'PASS cancellation', 'PASS a damaged spool file',
                        'PASS OpenJob SP_OUTOFDISK', 'PASS DeleteDC aborts', 'PASS refusals', 'PASS a faulting driver',
                        'PASS a banding driver', 'PASS RC_BIGFONT', 'PASS BANDINFO', 'PASS the brute self-test',
-                       'PASS QueryAbort', 'PASS no GDI faces', 'PASS ExtDeviceMode', 'PASS GETTECHNOLOGY'):
+                       'PASS QueryAbort', 'PASS no GDI faces', 'PASS ExtDeviceMode', 'PASS GETTECHNOLOGY',
+                       'PASS printer setup', 'PASS italic simulation', 'PASS TrueType as graphics', 'PASS the TrueType engine'):
             self.assertIn(marker, text)
         owner = os.environ.get('CIUKI_W16_PRINTER_DRIVER')
         if owner:

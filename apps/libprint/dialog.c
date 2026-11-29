@@ -32,7 +32,7 @@ enum { PI_OK, PI_CANCEL, PI_PRINTER, PI_NAME_L, PI_COPIES_L, PI_COPIES, PI_FILE_
 /* Page Setup and Printer Properties items (Properties adds the tab control as item 2 and moves the paper combo to 28). */
 enum { PG_SIZE=2, PG_WIDTH, PG_LANDSCAPE, PG_LEFT, PG_TOP, PG_RIGHT, PG_BOTTOM, PG_MESSAGE, PG_PORTRAIT, PG_ORIENT_G, PG_SIZE_L,
        PG_WIDTH_L, PG_HEIGHT_L, PG_HEIGHT, PG_MARGIN_G, PG_LEFT_L, PG_TOP_L, PG_RIGHT_L, PG_BOTTOM_L,
-       PG_NAME=21, PG_PORT, PG_DRIVER, PG_NAME_L, PG_PORT_L, PG_DRIVER_L, PG_PAPER=28, PG_NOTE, PG_GRAPHICS,
+       PG_NAME=21, PG_PORT, PG_DRIVER, PG_NAME_L, PG_PORT_L, PG_DRIVER_L, PG_SETUP, PG_PAPER=28, PG_NOTE, PG_GRAPHICS,
        PG_SOURCE, PG_SOURCE_L, PG_BUTTON, PG_COMMENT_L, PG_SAMPLE, PG_COUNT };
 #define PG_COMMENT PG_BUTTON   /* Printer Properties shows the Comment edit where Page Setup has the Printer button */
 static void notice(struct du_ui *u, const char *text)
@@ -213,7 +213,11 @@ static void property_visible(struct du_ui *u)
     u->dialog.items[PG_NAME].hidden=u->dialog.items[PG_NAME_L].hidden=u->dialog.items[PG_NOTE].hidden=
         u->dialog.items[PG_COMMENT].hidden=u->dialog.items[PG_COMMENT_L].hidden=tab!=0;
     u->dialog.items[PG_PORT].hidden=u->dialog.items[PG_PORT_L].hidden=u->dialog.items[PG_DRIVER].hidden=u->dialog.items[PG_DRIVER_L].hidden=tab!=1;
-    u->dialog.items[PG_GRAPHICS].hidden=tab!=3;u->dirty=1;
+    u->dialog.items[PG_GRAPHICS].hidden=tab!=3;
+    /* fx-pointprint c30: Set&up... beside the driver on the Details page, for a printer bound to a Windows driver. */
+    const struct cp_ui *p=u->dialog.accept_ctx;
+    u->dialog.items[PG_SETUP].hidden=tab!=1 || !p || !p->setup_shown;
+    u->dirty=1;
 }
 /* ---- Print dialog state ----------------------------------------------------------------------------------------------- */
 static int copies_value(const struct du_ui *u)
@@ -307,6 +311,16 @@ static void page_dialog(struct cp_ui *,struct du_ui *,int,int);
 static int page_event(struct du_ui *u,const struct du_event *event)
 {
     struct cp_ui *p=u->dialog.accept_ctx;
+    if(properties_open(p) && event->id==-32000-(int)PG_SETUP && event->type==DU_EV_ACTIVATE){
+        /* fx-pointprint c30: the driver's own dialog, run by the caller; the button waits for its end (cp_ui_driver_setup_done). */
+        if(p->driver_setup && p->setup_shown && !p->setup_running){
+            int e=p->driver_setup(p->driver_setup_ctx,p->printer);
+            if(e)du_set_text(&u->dialog.items[PG_MESSAGE],cp_error_text(-e));
+            else{p->setup_running=1;u->dialog.items[PG_SETUP].disabled=1;du_set_text(&u->dialog.items[PG_MESSAGE],_("The printer driver's setup is open."));}
+            u->dirty=1;
+        }
+        return 1;
+    }
     if(p->active==2 && event->id==-32000-(int)PG_BUTTON && event->type==DU_EV_ACTIVATE){
         /* Page Setup's Printer button: the Properties of the printer this page is for, over Page Setup. They are stored
          * when accepted (cp_ui_event); Cancel leaves everything. */
@@ -431,6 +445,10 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
         label(u,PG_NOTE,_("Documents are kept on this computer until the printer is ready."),22,146,430);
         const char *graphics=device->driver==CP_TEXT?_("Text printer: characters only"):device->driver==CP_PCL?_("PCL 5: monochrome output"):_("PostScript: color output");
         label(u,PG_GRAPHICS,graphics,22,82,430);
+        struct cp_binding bound;
+        p->setup_shown=p->driver_setup && !cp_binding_get(p->root,p->printer,device->name,&bound);
+        struct du_widget *setup=field(u,PG_SETUP,DU_BUTTON,C_("dialog:page setup", "Set&up..."),115);position(u,PG_SETUP,370,115,95,24);
+        setup->disabled=p->setup_running;
         u->dialog.count=PG_COUNT;position(u,PG_MESSAGE,12,330,450,18);u->dialog.on_key=property_key;property_visible(u);
     }else{
         /* Page Setup's Printer button: the properties of the printer this page is for (PSD_DISABLEPRINTER off). */
@@ -439,6 +457,32 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
         u->dialog.count=PG_COUNT;
         for(unsigned i=PG_NAME;i<PG_COUNT;i++)if(i!=PG_BUTTON && i!=PG_SAMPLE && i!=PG_SOURCE && i!=PG_SOURCE_L)u->dialog.items[i].hidden=1;   /* the Properties-only slots stay empty */
     }
+}
+void cp_ui_driver_setup_done(struct cp_ui *p,struct du_ui *u,int result,int error)
+{
+    p->setup_running=0;
+    int open=properties_open(p) && (du_dialog_id(u)==PAGE_DIALOG || du_dialog_id(u)==PROPS_DIALOG) && p->printer<CP_PRINTERS;
+    if(!open)return;
+    struct du_dialog *d=&u->dialog;d->items[PG_SETUP].disabled=0;
+    if(result==1){
+        /* The driver's new orientation and paper become the printer's page in this dialog (stored with OK, as the others). */
+        static uint8_t dm[CP_DEVMODE_MAX];size_t n=0;
+        struct cp_page page=p->page;page_fields(d,&page);
+        if(!cp_devmode_get(p->root,p->printer,p->config->printers[p->printer].name,dm,sizeof(dm),&n) && cp_devmode_page(dm,n,&page)){
+            char text[24];
+            length_text(text,sizeof(text),page.width);du_set_text(&d->items[PG_WIDTH],text);
+            length_text(text,sizeof(text),page.height);du_set_text(&d->items[PG_HEIGHT],text);
+            d->items[PG_LANDSCAPE].value=(int)page.landscape;d->items[PG_PORTRAIT].value=!page.landscape;
+            int paper=page.width==612 && page.height==792?0:page.width==612 && page.height==1008?1:page.width==595 && page.height==842?2:3;
+            d->items[PG_PAPER].value=d->items[PG_SIZE].value=paper;
+        }
+        du_set_text(&d->items[PG_MESSAGE],_("The printer driver's settings were saved."));
+    }else if(result==2)du_set_text(&d->items[PG_MESSAGE],"");
+    else{
+        char text[160];snprintf(text,sizeof(text),_("The printer driver's setup failed: %s"),cp_error_text(error));
+        du_set_text(&d->items[PG_MESSAGE],text);
+    }
+    u->dirty=1;
 }
 void cp_ui_setup(struct cp_ui *p,struct du_ui *u)
 {

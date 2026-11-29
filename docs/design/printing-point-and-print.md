@@ -2504,3 +2504,133 @@ printer: `printspool --render-postscript` started by the producer (klog spawn of
 `win16-print-driver-not-postscript` then the spooler's `win16-print-driver-done`; (c) a Win32 program (WordPad 32) printing to the
 PostScript-bound printer: CreateProcessA of the native `/System/printspool` from gdi32 succeeds (if it does not, the job stays EMF:
 record which); (d) GDI fonts: `/system/fonts/CIUKIOS.CFN`, `NOTOSERF.CFN`, `INCONSOL.CFN` readable by the host process.
+
+## Round c30 (2026-11-29): the PostScript answer cached, one hook call, Printer Setup, italic simulation, TrueType to printers
+
+Lead decisions (c30): (1) the EMF fallback when the PostScript check cannot be answered is accepted; (2) the per-driver PostScript
+answer is cached as Windows caches driver data, invalidated when the driver changes; (3) the producer-side check hook is called once
+per native document. Then the Printer Setup dialog, italic simulation for GDI raster fonts and the TrueType path GDI gives drivers.
+
+**Sources.**
+- Windows 3.1 DDK, *Device Driver Adaptation Guide* (https://dos-help.soulsphere.org/ddag31qh.hlp/): ExtDeviceMode (DM_PROMPT,
+  DM_COPY, DM_MODIFY, DM_UPDATE; IDOK/IDCANCEL), DeviceMode; TEXTXFORM ("the driver should check the bitwise difference between the
+  txfAccelerator member and the dpText member to determine what abilities it should simulate. If the driver can not carry out the
+  modifications, GDI is responsible"); GDIINFO dpText (TC_IA_ABLE 0x0400 "Can generate italic characters by skewing", TC_UA_ABLE
+  0x0800, TC_SO_ABLE 0x1000, TC_RA_ABLE 0x2000) and dpCaps1 (TC_TT_ABLE 0x0002); printfonts (GDI supports TrueType for DT_RASPRINTER
+  drivers that support raster fonts by generating "a raster font from the TrueType outlines"; the engine "fills a FONTINFO structure
+  with information about the font as well as the bitmap data for the individual glyphs"); EngineEnumerateFont, EngineDeleteFont,
+  EngineRealizeFont, EngineGetCharWidth, EngineSetFontContext, EngineGetGlyphBmp, BITMAPMETRICS; RealizeObject (OBJ_FONT: 0 when the
+  device cannot realize the font; GDI then realizes it).
+- Windows 95 DDK (https://techshelps.github.io/MSDN/WIN95DDK/): DEVMODE dmTTOption (DMTT_BITMAP 1 "Prints TrueType fonts as
+  graphics", DMTT_DOWNLOAD 2, DMTT_SUBDEV 3, DMTT_DOWNLOAD_OUTLINE 4); drivers without ExtDeviceModePropSheet "have to support the
+  Windows 3.x ExtDeviceMode DDI and the user will access the driver-controlled settings by pressing a button on one of the
+  system-supplied property sheets"; DrvSetPrinterData INT_PD_DEFAULT_DEVMODE (the printer's default DEVMODE kept by the system).
+- Windows 98 Resource Kit ch. 11 (`build/rskt/wrkc11_1.htm`, `wrkc11_4.htm`, read-only): Unidrv "supports downloading TrueType font
+  outlines to HP PCL printers as bitmap soft fonts or as graphics"; the printer's Fonts tab ("Print TrueType as Graphics",
+  "Download TrueType fonts as bitmap soft fonts").
+- Microsoft Learn: TEXTMETRIC tmOverhang ("GDI ... italicizes a font by shearing the string ... For italic strings, the overhang is
+  the amount the top of the font is sheared past the bottom of the font"); "Drawing Text from Different Fonts on the Same Line"
+  ("the system draws two rows of pixels at the bottom of the character cell, moves the starting point one pixel to the right, draws
+  the next two rows, and so on").
+- Wine 10.0 (local `build/external/wine-10.0`, read only, nothing copied): `dlls/winspool.drv/info.c` (`set_reg_devmode(...,
+  L"Default DevMode", ...)` in AddPrinterW/SetPrinterW), `dlls/gdi.exe16/printdrv.c` (INT_PD_DEFAULT_DEVMODE ↔ "Default DevMode"),
+  `dlls/gdi.exe16/gdi.exe16.spec` (Engine* ordinals 300-305; 302 returns a long), `include/wine/wingdi16.h` (TEXTXFORM16, packed),
+  `dlls/win32u/freetype.c` (fake italic of outline fonts: shear 1/4; bitmap fonts are not sheared there). Microsoft KB Q102966 names
+  "Default DevMode" under `Control\Print\Printers\<name>` for Windows NT; no Microsoft source naming the Windows 9x value was found
+  (owner material: a Windows 98 registry export decides).
+
+**1. The PostScript answer (decision 2).** `apps/libprint/drvtech.h` (pure, shared by libprint and gdi32): `<user queue folder>/
+pointprint.tech`, one line per answer "`<64 hex digest> <P|O> <model>`", the newest 64 kept. The key is the installed generation's
+manifest digest plus the device name Enable receives: a changed driver is a new generation with a new digest and a rebinding changes
+the binding's digest, so a stale answer is never found (the Windows rule "driver data is rebuilt when the driver changes" holds by
+construction). The render mode (`printspool --render-postscript`) writes the answer it learned (0 → P, 3 → O) under the user side's
+lock (a busy lock skips the write); `cp_submit_emf` and gdi32's EndDocPrinter read it and skip the host start for an "O". The cache
+can only save a start: "O" queues EMF, which the spooler plays through the driver (the accepted fallback of decision 1); "P" still
+starts the render, which asks GETTECHNOLOGY again; a damaged line is ignored and dropped by the next rewrite.
+
+**2. One hook call (decision 3).** `render.c options()` asks `cp_bound_driver_host` for the printer; the EMF it produces goes through
+the internal `cp_submit_emf_hooked`, which skips the second call (`bound_guard(..., hooked)`). A direct `cp_submit_emf` asks once.
+
+**3. Printer Setup.**
+- *Host mode* (`sdk/win16/host/main.c printer_setup`, `prndrv.c w16prn_load/w16prn_setup/w16prn_unload`):
+  `/PRINTERSETUP "<stored DEVMODE or ->" "<new DEVMODE>" "<device>" "<port>"`. The driver is loaded on a service task without Enable
+  (Windows calls ExtDeviceMode on the loaded driver, no DC), ExtDeviceMode(hWnd 0, hInstance, out, device, port, in, NULL,
+  DM_COPY | DM_PROMPT [| DM_MODIFY]) shows the driver's own dialog through the Win16 USER bridge; a stored DEVMODE of another device
+  or size is not offered (the driver's current settings are shown). IDOK: the new DEVMODE (dmDeviceName this device, dmSize +
+  dmDriverExtra its length) is written, exit 0; IDCANCEL: exit 2; anything else exit 1 (host record `win16-printer-setup-*`). A
+  Windows 3.0 driver without ExtDeviceMode gets DeviceMode(hWnd, hInstance, device, port) and keeps its settings itself (empty
+  output). DM_UPDATE is not passed: the system keeps the result, as the Windows spooler keeps a printer's "Default DevMode".
+- *Stored default DEVMODE* (`print.c cp_devmode_get/cp_devmode_set/cp_devmode_page`): a record "CDM1", length, printer name (64),
+  DEVMODE (68..8192 bytes, dmSize + dmDriverExtra = length, dmSize >= 64), written with save_record under its side's lock, in the
+  printer's side (`<config>/devmode<slot>`, or the user's folder for a connection). XP-class roles (owner): a user who cannot write
+  the machine folder keeps the Setup result as his own preference (`<user folder>/devmode-m<slot>`, Windows XP
+  `HKCU\Printers\DevModePerUser`), read before the machine default and invisible to other users; an administrator's Setup writes the
+  machine default and drops his own earlier preference. Delete Printer (slot reset) removes the machine/connection record; a
+  per-user record names its printer, so it never applies to another printer in the slot.
+- *Spooler* (`w16render.c write_devmode`): the stored default of the bound model is the base of every job's DEVMODE, the job's
+  orientation and paper (DMPAPER_LETTER/LEGAL/A4 or DMPAPER_USER with the size) over its public fields; its private part reaches
+  ExtDeviceMode(DM_COPY | DM_MODIFY) before Enable unchanged. Another model's stored DEVMODE is not used; without a stored DEVMODE
+  and without a page nothing is passed (the driver's defaults, as in c28).
+- *Printers* (`w16render.c cp_setup_start/cp_setup_poll/cp_setup_abort`, `dialog.c`, `apps/printers/main.c`): Printer Properties
+  shows **Set&up...** on the Details page beside the driver when the printer is bound to an installed Windows driver (the Windows 95
+  DDK's "button on one of the system-supplied property sheets"; the exact Windows 98 tab and label are owner material). The button
+  starts the driver from the revalidated generation (as printing does) with the stored DEVMODE; the Printers window polls the child
+  without blocking (one hour bound, then it is killed), stores the result, and the open dialog takes the new orientation and paper
+  (`cp_ui_driver_setup_done`); Cancel changes nothing; closing the window ends the dialog. Unbound printers have no button.
+
+**4. Italic simulation.** GDI's raster faces (the CiukiOS .CFN faces) have no italic style. For an italic logical font GDI's
+TEXTXFORM asks for TC_IA_ABLE, txfItalic 1, txfOverhang (height - 1) / 2 (the shear of the top of the cell past its bottom); the
+FONTINFO keeps dfItalic 0. GDI's text functions (dmExtTextOut, dmStrBlt) shear a glyph row r of the cell by (height - 1 - r) / 2
+pixels to the right, two rows per pixel from the bottom, as Microsoft describes; advances and extents are unchanged (the overhang is
+per string). A driver whose dpText has TC_IA_ABLE may italicize itself from the same TEXTXFORM. Wine's freetype.c shears outline
+fonts by 1/4 and does not shear bitmap fonts; the Microsoft rule above is used because it describes GDI's raster simulation.
+
+**5. TrueType to printer drivers** (`sdk/win16/host/ttengine.c`).
+- *Rasterizer:* CiukiOS's TrueType GDI (`sdk/win32/gdi32/font.c`: Arial, Times New Roman, Courier New → Liberation), resolved at run
+  time through the host's native resolver (CreateCompatibleDC, CreateFontIndirectA with OUT_TT_ONLY_PRECIS, SelectObject,
+  GetTextMetricsA, GetGlyphOutlineA GGO_BITMAP, DeleteObject, DeleteDC). win16host.exe keeps its import table
+  (kernel32/user32/ntdll).
+- *Print TrueType as graphics:* when the driver's RealizeObject answers 0, GDI realizes the logical font from the TrueType engine
+  (`prndrv.c tt_font`) as a raster FONTINFO: Windows 3.x layout with RC_BIGFONT (82-byte header, 6-byte entries, ≤ 1 MiB, no glyph
+  across a 64 KiB tile), else Windows 2.x within 64 KiB; characters 32-255; each glyph's GGO_BITMAP ink at its origin below the
+  ascent, clipped to its raster cell (a raster font has no ABC widths). The driver draws it with dmExtTextOut/dmStrBlt like GDI's
+  other raster fonts. When the engine cannot (no rasterizer, a 2.x font over 64 KiB) the .CFN faces serve as in c29.
+- *Download as soft fonts:* GDI.300-305 for a driver that realizes TrueType itself: EngineRealizeFont (size in DX:AX, then the
+  FONTINFO in the driver's block, which the driver may mark in dfType's high byte; the TEXTXFORM filled), EngineGetCharWidth,
+  EngineSetFontContext (rotation in tenths of a degree, applied to the glyph queries), EngineGetGlyphBmp (FD_QUERY_CHARIMAGE: the
+  DWORD-aligned monochrome bitmap, copied across 64 KiB tiles; FD_QUERY_BITMAPMETRICS: black box, origin of its upper-left corner in
+  device coordinates with y downwards, advance, FIXED 16.16; 0 for a short buffer), EngineEnumerateFont (the three TrueType faces,
+  LOGFONT/TEXTMETRIC in device units, RASTER_FONTTYPE as the DDAG states), EngineDeleteFont. Engine fonts are registered so GDI's
+  text functions draw them too.
+- *Outlines:* the engine interface has no outline query; drivers that download outlines (PSCRIPT Type 1/Type 42, Unidrv
+  DMTT_DOWNLOAD_OUTLINE) read them with GetGlyphOutline/GetFontData on an application DC: not provided to drivers here (Remaining).
+- *Open point:* the DDAG gives EngineGetGlyphBmp six arguments (20 bytes); Wine's spec has a seventh leading WORD. The DDAG is
+  followed; an original driver's import settles it (owner material).
+
+**Security.** The Setup host runs in the user's account and session like printing, on the revalidated generation; it reads the
+stored DEVMODE copy and writes one temporary file in the user's queue folder, which the poller validates (device name, length,
+dmSize + dmDriverExtra) before storing; nothing else is accepted. The PostScript cache cannot change output (only spares a start).
+The TrueType engine writes only into blocks GDI or the driver owns, through `w16_host_pointer`, bounded by the FONTINFO limits and
+a 64 KiB glyph image.
+
+**Tests.** `tests/host/win16/test_prndrv.py` (TESTBAND.DRV gains the "Engine" device that realizes fonts through GDI.300-305 and an
+EnumFace callback; the harness gains a stand-in gdi32 rasterizer behind the resolver): printer setup (OK over the stored DEVMODE,
+another device's DEVMODE not offered, short buffer, Cancel, unload, the result as the next job's DEVMODE: `d=2`); italic shear pixel
+by pixel and the TEXTXFORM (txfItalic, TC_IA_ABLE, overhang 7); TrueType as graphics in the 3.x and 2.x FONTINFO (same pixels, native
+objects released); the engine report line (size 4352, widths, glyph image and metrics, short buffer, enumeration of all/one face),
+engine-font text through dmExtTextOut, engine state released, fallback to the .CFN faces without a rasterizer.
+`tests/host/test_print_w16render.py`: the cached "not PostScript" answer spares the render; the stored DEVMODE under the job's page
+reaches the driver (private part kept; another model's not used); the Setup runner (OK stores, Cancel, failure, another model refused,
+a Windows 3.0 driver, abort, an unbound printer). `tests/host/printing_test.c`: one hook call per native document; DEVMODE records
+(validation, name, damage, size), drvtech.h (newest 64, damaged lines, per generation/model), cp_tech_get/put; Delete Printer removes
+the DEVMODE. `print_connections_test.c`: a Standard user's per-user Setup result, another user does not see it, the administrator's
+machine default. `tests/host/desktop/printers_test.c`: Set&up... on the Details page of a bound printer, start failure, a finished run
+updating the Paper page, none for unbound printers. `tests/host/win32/gdi32/printing_test.c`: EndDocPrinter skips the render for a
+cached "O", renders for "P".
+
+**Needs a QEMU boot (for the lead).** (e) Printers → a bound printer → Properties → Details → Set&up...: klog spawn of the driver file
+with `/PRINTERSETUP`, the driver's dialog on screen through the Win16 USER bridge, host record `win16-printer-setup-done`, a
+`devmode<slot>` file in `/System/Printers` (administrator) or `devmode-m<slot>` in the user's spool folder (Standard user);
+(f) a document to a non-PostScript bound printer twice: `pointprint.tech` written by the first `printspool --render-postscript`, no
+second spawn; (g) the TrueType path: a document in Arial to a bound raster driver without device fonts: `GetGlyphOutlineA` reached
+from win16host.exe (gdi32 loaded by the resolver), glyphs from Liberation Sans in the device output.

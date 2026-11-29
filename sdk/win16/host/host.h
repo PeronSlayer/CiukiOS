@@ -170,6 +170,9 @@ struct w16_host {
     struct {int32_t id;uint16_t dc;uint8_t used,pages;} jobs[W16_PRINT_JOBS];
     struct {volatile const int *cancel;uint16_t dc;uint8_t used;} print_dcs[W16_PRINT_DCS];
     struct {uint16_t selector;uint8_t used,big;} print_fonts[W16_PRINT_FONTS];
+    /* fx-pointprint c30: TrueType fonts the engine realized (ttengine.c): the block's selector, the logical font and the
+     * rotation of EngineSetFontContext. */
+    struct {uint16_t selector;int16_t rotation;uint8_t used,logfont[50];} tt_fonts[W16_PRINT_FONTS];
 };
 /* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
  * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of

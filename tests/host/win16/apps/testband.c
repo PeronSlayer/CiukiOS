@@ -36,6 +36,13 @@ extern WORD FAR PASCAL dmScanLR(LP dest, short x, short y, DWORD color, WORD sty
 extern DWORD FAR PASCAL dmExtTextOut(LP dest, short x, short y, short FAR *clip, char FAR *text, short count, LP font, LP mode,
                                      LP xform, short FAR *widths, short FAR *opaque, WORD options);
 extern WORD FAR PASCAL dmGetCharWidth(LP dest, short FAR *buffer, WORD first, WORD last, LP font, LP mode, LP xform);
+/* fx-pointprint c30: GDI's TrueType engine (Windows 3.1 DDK prototypes; GDI.300-305). */
+extern WORD FAR PASCAL EngineEnumerateFont(char FAR *face, LP callback, DWORD data);
+extern WORD FAR PASCAL EngineDeleteFont(LP font);
+extern DWORD FAR PASCAL EngineRealizeFont(LP logfont, LP xform, LP font);
+extern WORD FAR PASCAL EngineGetCharWidth(LP font, WORD first, WORD last, short FAR *widths);
+extern WORD FAR PASCAL EngineSetFontContext(LP font, WORD rotation);
+extern WORD FAR PASCAL EngineGetGlyphBmp(LP font, WORD ch, WORD query, LP bits, DWORD size, LP metrics);
 
 #define WIDTH 256
 #define HEIGHT 96
@@ -51,6 +58,7 @@ struct pdevice {
 #define F_STRBLT 4
 #define F_TEXTBAND 8
 #define F_PS 16
+#define F_ENGINE 32   /* c30: fonts realized through GDI's TrueType engine, as a driver that downloads TrueType as soft fonts */
 /* The band: a BITMAP (bmType 0, bmWidth, bmHeight, bmWidthBytes, bmPlanes, bmBitsPixel, bmBits, bmWidthPlanes,
  * bmlpPDevice, bmSegmentIndex, bmScanSegment, bmFillBytes, 2 reserved) and its bits. */
 static BYTE bitmap[32];
@@ -152,14 +160,15 @@ WORD FAR PASCAL EXPORT Enable(void FAR *info, WORD style, char FAR *device, char
         g[2] = 68; g[3] = 25; g[4] = WIDTH; g[5] = HEIGHT; g[6] = 1; g[7] = 1;
         g[13] = sizeof(struct pdevice);
         g[18] = 1;                                     /* CP_RECTANGLE */
-        g[19] = 0x0003 | (same(device, "Big") ? 0x0400 : 0);   /* RC_BITBLT | RC_BANDING (| RC_BIGFONT) */
+        g[19] = 0x0003 | (same(device, "Big") || same(device, "Engine") ? 0x0400 : 0);   /* RC_BITBLT | RC_BANDING (| RC_BIGFONT) */
         g[44] = 96; g[45] = 96;
         return 110;
     } else {
         struct pdevice FAR *d = (struct pdevice FAR *)info; int k = 0;
         d->magic = 0x4e42; d->job = 0; d->dc = 0; d->band = 0; d->pages = 0; d->width_logged = 0;
         d->flags = (same(device, "Big") ? F_BIG : 0) | (same(device, "Probe") ? F_PROBE : 0) | (same(device, "StrBlt") ? F_STRBLT : 0) |
-                   (same(device, "TextBand") ? F_TEXTBAND : 0) | (same(device, "PS Printer") ? F_PS : 0);
+                   (same(device, "TextBand") ? F_TEXTBAND : 0) | (same(device, "PS Printer") ? F_PS : 0) |
+                   (same(device, "Engine") ? F_ENGINE | F_BIG : 0);
         d->orientation = 1; d->copies = 1; d->paper = 1; d->density = 1;
         if (data && *(WORD FAR *)(data + 36) >= 68) {
             d->orientation = *(short FAR *)(data + 44); d->paper = *(short FAR *)(data + 46); d->copies = *(short FAR *)(data + 54);
@@ -274,9 +283,47 @@ int FAR PASCAL EXPORT Control(struct pdevice FAR *d, WORD function, void FAR *in
     }
     return 0;
 }
+/* c30: EngineEnumerateFont's callback: the faces seen and the first one's first letter and height. */
+static int faces_seen; static char first_face; static short first_height;
+int FAR PASCAL EXPORT EnumFace(LP logfont, LP metrics, WORD type, LP data)
+{
+    (void)metrics; (void)data;
+    if (!faces_seen++) { first_face = (char)logfont[18]; first_height = *(short FAR *)logfont; }
+    return type == 1;
+}
+/* c30: the engine report: EngineRealizeFont's size, EngineGetCharWidth, EngineSetFontContext, EngineGetGlyphBmp (image and
+ * BITMAPMETRICS), EngineEnumerateFont. */
+static BYTE glyph[512]; static BYTE metrics[24]; static short widths[2];
+static void engine_report(struct pdevice FAR *d, LP font, DWORD size)
+{
+    static const char hex[] = "0123456789abcdef";
+    WORD got, k;
+    put("E size "); num((long)size);
+    widths[0] = widths[1] = 0;
+    put(" cw "); num((long)EngineGetCharWidth(font, 'A', 'B', widths)); sp(); num(widths[0]); sp(); num(widths[1]);
+    EngineSetFontContext(font, 0);
+    got = EngineGetGlyphBmp(font, 'A', 5, glyph, sizeof(glyph), metrics);
+    put(" gb "); num((long)got); put(" m "); num(*(long FAR *)metrics); sp(); num(*(long FAR *)(metrics + 4)); sp();
+    num((long)*(short FAR *)(metrics + 10)); sp(); num((long)*(short FAR *)(metrics + 14)); sp(); num((long)*(short FAR *)(metrics + 18));
+    put(" b ");
+    for (k = 0; k < 8 && k < got; k++) { line[used++] = hex[glyph[k] >> 4]; line[used++] = hex[glyph[k] & 15]; }
+    put(" small "); num((long)EngineGetGlyphBmp(font, 'A', 1, glyph, 2, 0));
+    faces_seen = 0;
+    put(" en "); num((long)EngineEnumerateFont(0, (LP)EnumFace, 0)); sp(); num(faces_seen); sp(); line[used++] = first_face; sp(); num(first_height);
+    faces_seen = 0; put(" one "); num((long)EngineEnumerateFont("courier new", (LP)EnumFace, 0)); sp(); num(faces_seen); sp(); line[used++] = first_face;
+    flush(d);
+}
 DWORD FAR PASCAL EXPORT RealizeObject(struct pdevice FAR *d, short style, LP in, LP out, LP xform)
 {
-    (void)d;
+    if ((style == 3 || style == -3) && (d->flags & F_ENGINE)) {
+        static DWORD size;
+        if (style < 0) return EngineDeleteFont(out);
+        if (!out) return size = EngineRealizeFont(in, xform, 0);       /* 0: the engine cannot, nor can this driver */
+        if (!EngineRealizeFont(in, xform, out)) return 0;
+        out[1] = 0x80;                                     /* dfType's high byte is the driver's: "an engine font" */
+        engine_report(d, out, size);
+        return size;
+    }
     if (style == 3 || style == -3) return style < 0 ? 1 : 0;   /* no device fonts: GDI realizes its raster font */
     return dmRealizeObject(bitmap, style, in, out, xform);
 }

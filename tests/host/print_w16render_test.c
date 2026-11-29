@@ -20,7 +20,7 @@
 extern const char *cp_driver_store;
 extern int (*cp_render_spawn)(const char *path, char *const argv[], const char *cwd);
 static char root[256], store[256], port_file[300];
-static int spawns, child_fails, ps_driver;
+static int spawns, child_fails, ps_driver, setup_mode, setup_expect_stored, setup_expect_density;
 static char last_command[2048], last_cwd[512], last_path[512];
 static void drain(void) { for (unsigned i = 0; i < 2000; i++) { int r = cp_service_step(root); assert(r >= 0); if (!r) return; } assert(!"queue stuck"); }
 static char *argument(char *at, char *out, size_t capacity)
@@ -43,6 +43,24 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     if (pid) return pid;
     char image[512], input[512], output[512], device[128], port[256], title[128];
     char *at = argument(argv[1], image, sizeof(image));
+    /* fx-pointprint c30: the printer's Setup, /PRINTERSETUP "<stored or ->" "<new>" "<device>" "<port>" (main.c printer_setup). */
+    if (at && !strncmp(at, " /PRINTERSETUP ", 15)) {
+        char in[512], out[512], dev[128], prt[256];
+        at += 14;
+        if (!(at = argument(at, in, sizeof in)) || !(at = argument(at, out, sizeof out)) || !(at = argument(at, dev, sizeof dev)) ||
+            !(at = argument(at, prt, sizeof prt)) || *at || strcmp(image, path) || strcmp(dev, "Authored Laser Printer")) _exit(20);
+        unsigned char got[128]; size_t n = 0;
+        if (strcmp(in, "-")) { FILE *i = fopen(in, "rb"); if (!i) _exit(21); n = fread(got, 1, sizeof(got), i); fclose(i); }
+        if (setup_expect_stored != (int)n || (n && got[70] != setup_expect_density)) _exit(22);
+        if (setup_mode == 1) _exit(2);                                    /* the user cancelled */
+        if (setup_mode == 2) _exit(1);                                    /* the driver failed */
+        unsigned char dm[72] = {0}; strcpy((char *)dm, setup_mode == 3 ? "Another Printer" : dev);
+        dm[32] = 0x0a; dm[33] = 3; dm[34] = 0; dm[35] = 1; dm[36] = 68; dm[38] = 4; dm[40] = 3; dm[41] = 1;
+        dm[44] = 2; dm[46] = 9; dm[54] = 1; dm[68] = 0x42; dm[69] = 0x4e; dm[70] = (unsigned char)(n ? got[70] + 1 : 2);
+        FILE *o = fopen(out, "wb"); if (!o) _exit(23);
+        size_t w = setup_mode == 4 ? 0 : fwrite(dm, 1, sizeof(dm), o);   /* 4: a Windows 3.0 driver keeps its own settings */
+        _exit(fclose(o) || (setup_mode != 4 && w != sizeof(dm)) ? 24 : 0);
+    }
     if (!at || strncmp(at, " /PRINTDRIVER ", 14)) _exit(3);
     at += 13;
     if (!(at = argument(at, input, sizeof input)) || !(at = argument(at, output, sizeof output)) ||
@@ -55,10 +73,12 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     if (*at) { fprintf(stderr, "host tail left: [%s]\n", at); _exit(4); }
     if (strcmp(image, path) || strcmp(device, "Authored Laser Printer")) _exit(5);
     struct stat st; if (stat(input, &st)) _exit(6);
-    unsigned char dm[68] = {0}; int dm_ok = 0;
+    /* c30: a DEVMODE of dmSize + dmDriverExtra bytes (68: the job's fields only; more: the printer's stored default under them). */
+    unsigned char dm[256] = {0}; int dm_ok = 0; size_t dm_bytes = 0;
     if (devmode[0]) {
         FILE *d = fopen(devmode, "rb"); if (!d) _exit(10);
-        dm_ok = fread(dm, 1, sizeof(dm), d) == sizeof(dm) && fgetc(d) == EOF; fclose(d);
+        dm_bytes = fread(dm, 1, sizeof(dm), d); fclose(d);
+        dm_ok = dm_bytes >= 68 && dm_bytes < sizeof(dm) && (size_t)(dm[36] | dm[37] << 8) + (size_t)(dm[38] | dm[39] << 8) == dm_bytes;
         if (!dm_ok || strcmp((char *)dm, "Authored Laser Printer") || dm[32] != 0x0a || dm[33] != 3 || dm[36] != 68) _exit(11);
     }
     if (postscript && !ps_driver) _exit(3);         /* GETTECHNOLOGY: not a PostScript driver */
@@ -67,6 +87,7 @@ static int fake_spawn(const char *path, char *const argv[], const char *cwd)
     if (postscript) fprintf(f, "%%!PS-Adobe-3.0 %s orientation %u paper %u\n", title, dm[44], dm[46]);
     else fprintf(f, "DEVICE %s %ld bytes of EMF on %s", title, (long)st.st_size, port);
     if (!postscript && dm_ok) fprintf(f, " dm %u %u %u", dm[40], dm[44], dm[46]);
+    if (!postscript && dm_bytes > 68) fprintf(f, " extra %u density %u", (unsigned)(dm_bytes - 68), dm[70]);
     if (!postscript) fputc('\n', f);
     _exit(fclose(f) ? 8 : 0);
 }
@@ -172,11 +193,92 @@ int main(int argc, char **argv)
     drain();
     f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
     assert(!strncmp(text, "DEVICE Not PS ", 14));
+    /* fx-pointprint c30 decision 2: the answer is cached for this generation and model (<user side>/pointprint.tech, written
+     * by the render mode); a driver known not to be PostScript starts no application-side render. */
+    char tech[400]; snprintf(tech, sizeof(tech), "%s/pointprint.tech", root);
+    f = fopen(tech, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+    {
+        char line[300]; char hx[65]; for (unsigned i = 0; i < 32; i++) snprintf(hx + 2 * i, 3, "%02x", digest[i]);
+        snprintf(line, sizeof(line), "%s O Authored Laser Printer\n", hx);
+        assert(!strcmp(text, line));                                       /* the earlier PostScript answer was replaced */
+    }
+    assert(!unlink(port_file));
+    id = cp_submit_emf(root, slot, "Cached", emf, sizeof(emf), NULL, NULL); assert(id > 0 && prerenders == 2);
+    drain();
+    f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+    assert(!strncmp(text, "DEVICE Cached ", 14));
+    /* A forged "PostScript" answer only costs a render that asks the driver again; another generation has no answer. */
+    assert(!unlink(tech));
     ps_driver = 1; child_fails = 1;
     assert(cp_submit_emf(root, slot, "PS fails", emf, sizeof(emf), NULL, NULL) == -1 && errno == EIO && prerenders == 3);
     child_fails = 0; ps_driver = 0; cp_prerender_spawn = NULL;
     spawns = 1;   /* the cases below count the spooler's renders from the first one (the "Not PS" render was the second) */
     printf("PASS PostScript drivers render in the application's session and the spooler receives RAW PostScript; other drivers keep EMF\n");
+    printf("PASS the PostScript answer is cached per driver generation and model: no render for a known non-PostScript driver\n");
+
+    /* fx-pointprint c30: the printer's default DEVMODE (cp_devmode_set) is the base of every job's DEVMODE; the job's page goes
+     * over its public fields, its private part reaches the driver unchanged. */
+    {
+        unsigned char base[72] = {0}; strcpy((char *)base, "Authored Laser Printer");
+        base[32] = 0x0a; base[33] = 3; base[36] = 68; base[38] = 4; base[40] = 3; base[44] = 2; base[46] = 9; base[68] = 0x42; base[69] = 0x4e; base[70] = 7;
+        int per_user = -1;
+        assert(!cp_devmode_set(root, slot, "Bound Laser", base, sizeof(base), &per_user) && per_user == 0);
+        assert(!unlink(port_file));
+        int before = spawns;
+        id = cp_submit_emf(root, slot, "Defaults", emf, sizeof(emf), NULL, NULL); assert(id > 0);
+        drain(); assert(spawns == before + 1);
+        f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+        snprintf(want, sizeof(want), "DEVICE Defaults %zu bytes of EMF on %s dm 3 1 1 extra 4 density 7\n", sizeof(emf), port_file);
+        if (strcmp(text, want)) fprintf(stderr, "got [%s]\n", text);
+        assert(!strcmp(text, want));                                       /* the job's portrait Letter over the stored landscape A4 */
+        /* Another model's stored DEVMODE (a rebinding to another driver) is not given to this driver. */
+        strcpy((char *)base, "Another Printer"); assert(!cp_devmode_set(root, slot, "Bound Laser", base, sizeof(base), NULL));
+        assert(!unlink(port_file));
+        id = cp_submit_emf(root, slot, "Other model", emf, sizeof(emf), NULL, NULL); assert(id > 0); drain();
+        f = fopen(port_file, "rb"); assert(f); memset(text, 0, sizeof(text)); assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+        assert(strstr(text, " dm 3 1 1\n") && !strstr(text, "extra"));
+        printf("PASS the printer's default DEVMODE reaches the driver under each job's page (another model's is not used)\n");
+
+        /* The printer's Setup: the driver's dialog over the stored DEVMODE (/PRINTERSETUP), polled; OK stores the result. */
+        struct cp_setup_run run; int r;
+        strcpy((char *)base, "Authored Laser Printer"); base[70] = 7; assert(!cp_devmode_set(root, slot, "Bound Laser", base, sizeof(base), NULL));
+        setup_mode = 0; setup_expect_stored = 72; setup_expect_density = 7;
+        assert(!cp_setup_start(root, slot, &run) && run.pid > 0 && strstr(last_command, "/PRINTERSETUP \""));
+        char in_copy[sizeof(run.in)], out_copy[sizeof(run.out)]; memcpy(in_copy, run.in, sizeof(in_copy)); memcpy(out_copy, run.out, sizeof(out_copy));
+        for (unsigned k = 0; !(r = cp_setup_poll(root, &run)) && k < 2000; k++) usleep(5000);
+        assert(r == 1 && run.per_user == 0);
+        unsigned char now[256]; size_t n = 0;
+        assert(!cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && n == 72 && now[70] == 8 && now[44] == 2 && now[46] == 9);
+        struct cp_page pg; cp_page_default(&pg);
+        assert(cp_devmode_page(now, n, &pg) == 1 && pg.landscape == 1 && pg.width == 595 && pg.height == 842 && !cp_devmode_page(now, n, &pg));
+        assert(file_size(in_copy) < 0 && file_size(out_copy) < 0);        /* the temporary files are gone */
+        setup_mode = 1; setup_expect_density = 8;
+        assert(!cp_setup_start(root, slot, &run));
+        for (unsigned k = 0; !(r = cp_setup_poll(root, &run)) && k < 2000; k++) usleep(5000);
+        assert(r == 2 && !cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && now[70] == 8);   /* Cancel: unchanged */
+        setup_mode = 2;
+        assert(!cp_setup_start(root, slot, &run));
+        for (unsigned k = 0; !(r = cp_setup_poll(root, &run)) && k < 2000; k++) usleep(5000);
+        assert(r == -1 && errno == EIO && !cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && now[70] == 8);
+        setup_mode = 3;
+        assert(!cp_setup_start(root, slot, &run));
+        for (unsigned k = 0; !(r = cp_setup_poll(root, &run)) && k < 2000; k++) usleep(5000);
+        assert(r == -1 && errno == EILSEQ && !cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && now[70] == 8);
+        setup_mode = 4;
+        assert(!cp_setup_start(root, slot, &run));
+        for (unsigned k = 0; !(r = cp_setup_poll(root, &run)) && k < 2000; k++) usleep(5000);
+        assert(r == 1 && !cp_devmode_get(root, slot, "Bound Laser", now, sizeof(now), &n) && now[70] == 8);   /* nothing stored */
+        /* Abort (the Printers window closes while the dialog is open). */
+        setup_mode = 0;
+        assert(!cp_setup_start(root, slot, &run)); memcpy(in_copy, run.in, sizeof(in_copy));
+        cp_setup_abort(&run); assert(run.pid < 0 && file_size(in_copy) < 0);
+        /* An unbound printer has no driver Setup. */
+        unsigned plain_slot; assert(!cp_add_printer(root, "Plain", port_file, CP_PCL, &plain_slot));
+        assert(cp_setup_start(root, plain_slot, &run) == -1 && errno == ENOENT);
+        assert(!cp_remove_printer(root, plain_slot));
+        printf("PASS the printer's Setup runs the driver's dialog over the stored DEVMODE and stores the result (OK, Cancel, failure, another model, a Windows 3.0 driver, abort)\n");
+        spawns = 1;   /* the cases below count the spooler's renders as before */
+    }
 
     /* The driver fails: the job goes to Error and nothing reaches the port. */
     assert(!unlink(port_file)); child_fails = 1;

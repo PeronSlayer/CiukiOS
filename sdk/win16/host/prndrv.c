@@ -98,6 +98,7 @@ static void gdi_font_free(struct w16prn *p)
 {
     struct w16_host *h = p->host;
     if (!p->font_gdi) return;
+    w16_tt_release(h, (uint16_t)(p->font.far >> 16));                         /* c30: a TrueType engine font */
     for (unsigned k = 0; k < W16_PRINT_FONTS; k++)
         if (h->print_fonts[k].used && h->print_fonts[k].selector == (uint16_t)(p->font.far >> 16)) h->print_fonts[k].used = 0;
     object_free(p, &p->font); p->font_gdi = 0; p->font_valid = 0;
@@ -124,6 +125,13 @@ static void unload(struct w16prn *p)
 uint32_t w16prn_open(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
                      const char *port)
 { return w16prn_open_ex(p, h, task, driver_path, device, port, 0, 0); }
+/* dmDeviceName (32 bytes, NUL-terminated within them) names `device` (DDK, LPDEVMODE). */
+static int same_device(const uint8_t *dm, const char *device)
+{
+    unsigned k = 0;
+    for (; k < 32 && dm[k]; k++) if (dm[k] != (uint8_t)device[k]) return 0;
+    return k < 32 && device[k] == 0;
+}
 static uint32_t extdevicemode(struct w16prn *p, uint16_t hwnd, uint16_t mode, const uint8_t *in, uint32_t in_bytes, uint32_t out,
                               int16_t *answer)
 {
@@ -157,8 +165,10 @@ static uint32_t devmode_ready(struct w16prn *p, const uint8_t *in, uint32_t in_b
     if (e) return e;
     w16_copy(block_bytes(p, p->devmode.handle, 0), in, in_bytes); *data = p->devmode.far; return 0;
 }
-uint32_t w16prn_open_ex(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
-                        const char *port, const uint8_t *devmode, uint32_t devmode_bytes)
+/* The driver module loaded on the task with its DDI entries and GDI's scratch block, before any Enable (the part of CreateDC
+ * that ExtDeviceMode/DeviceCapabilities also need: Windows calls them on the loaded driver without a DC). */
+static uint32_t load_driver(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
+                            const char *port)
 {
     if (!p || !h || !driver_path || !device) return 87;
     w16_zero((void *)p, sizeof(*p)); p->host = h; p->task = task; p->slot = W16_MODULES_MAX;
@@ -182,6 +192,13 @@ uint32_t w16prn_open_ex(struct w16prn *p, struct w16_host *h, unsigned task, con
     { unsigned k = 0; for (; device[k] && k + 1 < sizeof(p->device); k++) p->device[k] = device[k]; p->device[k] = 0;
       k = 0; for (; port && port[k] && k + 1 < sizeof(p->port); k++) p->port[k] = port[k]; p->port[k] = 0; }
     { const struct w16_module *m = &h->loader.modules[p->slot]; p->instance = m->dgroup ? m->instance[0] : m->handle; }
+    return 0;
+}
+uint32_t w16prn_open_ex(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
+                        const char *port, const uint8_t *devmode, uint32_t devmode_bytes)
+{
+    uint32_t e = load_driver(p, h, task, driver_path, device, port);
+    if (e) return e;
     uint32_t info, type, output, result, data;
     if ((e = devmode_ready(p, devmode, devmode_bytes, &data))) { unload(p); return e; }
     scratch_reset(p);
@@ -385,9 +402,55 @@ static int contains(const char *s, const char *word)
  * height is the character height, a positive one the cell height, 0 ten points at dpLogPixelsY), in the FONTINFO layout the
  * driver's RC_BIGFONT asks for; a Windows 2.x layout must fit 64 KiB, a Windows 3.x one is kept under 1 MiB, the scale
  * shrinking until it does. The block is registered for the brute functions (brute.c font_of). */
+/* fx-pointprint c30: GDI's TEXTXFORM for a font it realized (DDK, TEXTXFORM, packed: txfHeight 0, txfWidth 2, txfEscapement 4,
+ * txfOrientation 6, txfWeight 8, txfItalic 10, txfUnderline 11, txfStrikeOut 12, txfOutPrecision 13, txfClipPrecision 14,
+ * txfAccelerator 15, txfOverhang 17). The driver "should check the bitwise difference between the txfAccelerator member and
+ * the dpText member to determine what abilities it should simulate. If the driver can not carry out the modifications, GDI
+ * is responsible" (DDAG TEXTXFORM): a CiukiOS raster face has no italic style, so an italic logical font asks for TC_IA_ABLE
+ * (0x0400) and GDI's text functions shear the glyphs (brute.c text). The overhang of GDI's simulated italic is "the amount
+ * the top of the font is sheared past the bottom" (Microsoft, TEXTMETRIC tmOverhang): one pixel per two rows from the
+ * bottom of the cell ("Drawing Text from Different Fonts on the Same Line"), (height - 1) / 2. */
+static void gdi_xform(struct w16prn *p, const uint8_t *head, int simulate_italic)
+{
+    uint8_t *x = block_bytes(p, p->xform.handle, 0);
+    if (!x) return;
+    const struct w16prn_font *f = &p->current_font;
+    uint32_t height = (uint32_t)(head[22] | head[23] << 8);
+    w16_zero(x, 19);
+    put16(x, height); put16(x + 2, (uint32_t)(head[25] | head[26] << 8)); put16(x + 8, (uint32_t)(head[17] | head[18] << 8));
+    x[10] = f->italic ? 1 : 0; x[11] = f->underline ? 1 : 0; x[12] = f->strikeout ? 1 : 0; x[13] = 2; x[14] = 2;   /* OUT/CLIP_CHARACTER_PRECIS */
+    put16(x + 15, (simulate_italic ? 0x0400u : 0) | (f->underline ? 0x0800u : 0) | (f->strikeout ? 0x1000u : 0));
+    put16(x + 17, simulate_italic && height ? (height - 1u) / 2u : 0);
+}
+/* fx-pointprint c30: "print TrueType as graphics" (DDAG "printfonts": for a DT_RASPRINTER driver that supports raster fonts
+ * GDI generates "a raster font from the TrueType outlines"): the logical font is realized by GDI's TrueType engine
+ * (ttengine.c, the CiukiOS TrueType faces behind Arial, Times New Roman and Courier New) in the FONTINFO layout the driver
+ * reads; 0 done, W16PRN_E_UNSUPPORTED when the engine cannot (no rasterizer, a font too large for a Windows 2.x FONTINFO),
+ * after which the CiukiOS raster faces serve as before. */
+static uint32_t tt_font(struct w16prn *p, int big)
+{
+    const struct w16prn_font *f = &p->current_font;
+    uint8_t lf[50] = {0};
+    uint32_t logy = w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSY);
+    int16_t height = f->height ? f->height : (int16_t)-(int32_t)((logy ? logy : 300u) * 10u / 72u);
+    put16(lf, (uint16_t)height); put16(lf + 2, (uint16_t)f->width); put16(lf + 8, (uint16_t)f->weight);
+    lf[10] = f->italic; lf[11] = f->underline; lf[12] = f->strikeout; lf[13] = f->charset; lf[17] = f->pitch;
+    for (unsigned k = 0; k < 31 && f->face[k]; k++) lf[18 + k] = (uint8_t)f->face[k];
+    struct w16_host *h = p->host; uint32_t size = 0, ok = 0, e;
+    if ((e = w16_tt_realize(h, lf, 0, 0, big, &size)) || !size) return e ? e : W16PRN_E_UNSUPPORTED;
+    if ((e = w16_global_alloc(&h->globals, 0, size, h->tasks[p->task].handle, &p->font.handle))) { p->font.handle = 0; return e; }
+    p->font.far = far_of(p->font.handle); p->font.bytes = size;
+    if ((e = w16_tt_realize(h, lf, p->xform.far, p->font.far, big, &ok)) || !ok) { object_free(p, &p->font); return e ? e : W16PRN_E_UNSUPPORTED; }
+    p->font_gdi = 1; return 0;
+}
 static uint32_t gdi_font(struct w16prn *p)
 {
     const struct w16prn_font *f = &p->current_font;
+    {
+        int big = (w16prn_gdiinfo(p, W16PRN_GI_RASTER) & W16PRN_RC_BIGFONT) != 0;
+        uint32_t e = tt_font(p, big);
+        if (e != W16PRN_E_UNSUPPORTED) return e;
+    }
     unsigned face = (f->pitch & 3u) == 1u || contains(f->face, "courier") || contains(f->face, "mono") || contains(f->face, "consol") ||
                     contains(f->face, "typewriter") || (f->pitch & 0xf0u) == 0x30u ? W16PRN_FACE_FIXED :
                     (f->pitch & 0xf0u) == 0x10u || contains(f->face, "times") || contains(f->face, "serif") || contains(f->face, "roman")
@@ -417,7 +480,8 @@ static uint32_t gdi_font(struct w16prn *p)
                                 w16prn_gdiinfo(p, W16PRN_GI_LOGPIXELSX), (uint8_t)(f->pitch & 0xf0u), at, n, p->font.far, &bytes))) {
         object_free(p, &p->font); return e;
     }
-    at[14] = 0; at[15] = f->underline ? 1 : 0; at[16] = f->strikeout ? 1 : 0;   /* italic is not simulated */
+    at[14] = 0; at[15] = f->underline ? 1 : 0; at[16] = f->strikeout ? 1 : 0;   /* dfItalic 0: the face has no italic */
+    gdi_xform(p, at, f->italic != 0);                                         /* c30: italic simulated through TEXTXFORM */
     h->print_fonts[slot].used = 1; h->print_fonts[slot].selector = (uint16_t)(p->font.far >> 16); h->print_fonts[slot].big = (uint8_t)big;
     p->font_gdi = 1; return 0;
 }
@@ -966,4 +1030,60 @@ uint32_t w16prn_device_caps(struct w16prn *p, uint16_t index, uint8_t *out, uint
     *answer = (int32_t)r;
     if (out) w16_copy(out, scratch_at(p, buffer), capacity);
     return 0;
+}
+
+/* ------------------------------------------------------------------ fx-pointprint c30: printer setup (the driver's dialog) */
+/* Windows 3.1/9x "Setup..." of a printer with a Windows 3.x driver: the Printers folder (Control Panel in 3.1) loads the
+ * driver and calls ExtDeviceMode(hWnd, hDriver, lpdmOutput, lpDeviceName, lpPort, lpdmInput, lpProfile, wMode) with
+ * DM_PROMPT, which shows the driver's own dialog; IDOK (1) or IDCANCEL (2) comes back, a negative value is an error (DDK,
+ * ExtDeviceMode). Here the input is the printer's stored default DEVMODE (DM_MODIFY over the driver's current settings) and
+ * the result is copied out (DM_COPY) so the caller stores it as the printer's new default, as the Windows spooler keeps the
+ * "Default DevMode" of each printer (Wine 10.0 dlls/winspool.drv/info.c, set_reg_devmode(..., L"Default DevMode", ...) in
+ * AddPrinterW and SetPrinterW level 2) instead of letting the driver write WIN.INI (DM_UPDATE is not passed). A Windows 3.0
+ * driver without ExtDeviceMode has only DeviceMode(hWnd, hInstance, lpDestDevType, lpOutputFile) (ordinal 13), which shows
+ * the dialog and keeps its settings itself: *out_bytes is then 0. */
+uint32_t w16prn_load(struct w16prn *p, struct w16_host *h, unsigned task, const char *driver_path, const char *device,
+                     const char *port)
+{ return load_driver(p, h, task, driver_path, device, port); }
+uint32_t w16prn_setup(struct w16prn *p, uint16_t hwnd, const uint8_t *in, uint32_t in_bytes, uint8_t *out, uint32_t capacity,
+                      uint32_t *out_bytes, int *accepted)
+{
+    if (!p || !p->host || !out_bytes || !accepted || (in && (in_bytes < W16PRN_DEVMODE_BYTES || in_bytes > 0x2000u)) ||
+        (out && !capacity) || capacity > 0x2000u) return 87;
+    *out_bytes = 0; *accepted = 0;
+    uint32_t e, r;
+    if (p->entry[W16PRN_ORD_EXTDEVICEMODE]) {
+        int16_t size = 0, answer = 0;
+        scratch_reset(p);
+        if ((e = extdevicemode(p, hwnd, 0, 0, 0, 0, &size))) return e;
+        if (size < (int16_t)W16PRN_DEVMODE_BYTES || size > 0x2000) return W16PRN_E_UNSUPPORTED;
+        if (!out || capacity < (uint32_t)size) return 122;                     /* ERROR_INSUFFICIENT_BUFFER */
+        /* A stored DEVMODE of another device or size is not the driver's: the driver's current settings are shown instead. */
+        if (in && (in_bytes != (uint32_t)size || !same_device(in, p->device))) in = 0;
+        uint32_t target;
+        scratch_reset(p);
+        if ((e = scratch_put(p, 0, (uint32_t)size, &target))) return e;
+        if ((e = extdevicemode(p, hwnd, (uint16_t)(W16PRN_DM_COPY | W16PRN_DM_PROMPT | (in ? W16PRN_DM_MODIFY : 0)), in, in ? in_bytes : 0,
+                               target, &answer))) return e;
+        if (answer == 2) return 0;                                              /* IDCANCEL: nothing changes */
+        if (answer != 1) return W16PRN_E_ESCAPE;
+        const uint8_t *dm = scratch_at(p, target);
+        if (!same_device(dm, p->device) || (uint32_t)(dm[36] | dm[37] << 8) + (uint32_t)(dm[38] | dm[39] << 8) != (uint32_t)size)
+            return W16PRN_E_FORMAT;                                             /* not a DEVMODE for this device */
+        w16_copy(out, dm, (uint32_t)size); *out_bytes = (uint32_t)size; *accepted = 1; return 0;
+    }
+    if (!p->entry[W16PRN_ORD_DEVICEMODE]) return W16PRN_E_UNSUPPORTED;
+    uint32_t type, output;
+    scratch_reset(p);
+    if ((e = string_put(p, p->device, &type)) || (e = string_put(p, p->port, &output))) return e;
+    struct pascal a = {0};
+    word(&a, hwnd); word(&a, p->instance); dword(&a, type); dword(&a, output);
+    if ((e = ddi(p, W16PRN_ORD_DEVICEMODE, &a, &r))) return e;
+    *accepted = (r & 0xffffu) != 0;                                             /* DeviceMode: TRUE when the user chose OK */
+    return 0;
+}
+void w16prn_unload(struct w16prn *p)
+{
+    if (!p || !p->host) return;
+    unload(p); p->host = 0;
 }

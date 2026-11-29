@@ -134,6 +134,32 @@ int cp_bound_render_ex(const char *root, unsigned printer, const struct cp_bindi
 /* fx-pointprint c29: "printspool --render-postscript <root|-> <printer> <EMF> <output> <title> <width> <height>
  * <landscape>" (w16render.c): exit 0 rendered RAW PostScript, 3 not a PostScript driver, 1 failure. */
 int cp_render_postscript_command(int argc, char **argv);
+/* fx-pointprint c30: the printer's default DEVMODE, as Windows keeps the "Default DevMode" of every printer in its registry key
+ * (Printers\<name>, Wine 10.0 dlls/winspool.drv/info.c set_reg_devmode) and gives it to the driver as the starting settings
+ * of every document. A printer bound to a Windows driver gets it from the driver's own Setup dialog (cp_setup_start below);
+ * the spooler hands it to the driver for every job, with the job's orientation and paper over it (w16render.c). It lives
+ * in the printer's side: <config>/devmode<slot> for a machine printer, the user's folder for a connection. A user who may
+ * not change a machine printer keeps his own (the per-user printing preferences of Windows XP, HKCU\Printers\DevModePerUser,
+ * as the owner's XP-class roles have it) in <user folder>/devmode-m<slot>, which readers prefer. Each record names its
+ * printer, so nothing follows a slot to another printer. cp_devmode_get: 0 (*bytes), -1/errno ENOENT (none), EILSEQ
+ * (damaged), ENOSPC (cap too small). cp_devmode_set: 0 (*per_user says where it went), -1/errno; EINVAL for a DEVMODE whose
+ * dmSize + dmDriverExtra is not its length, shorter than the Windows 3.1 DEVMODE (68 bytes) or longer than CP_DEVMODE_MAX. */
+#define CP_DEVMODE_MAX 8192u
+int cp_devmode_get(const char *root, unsigned printer, const char *name, void *out, size_t cap, size_t *bytes);
+int cp_devmode_set(const char *root, unsigned printer, const char *name, const void *devmode, size_t bytes, int *per_user);
+/* The public fields of a Windows 3.1 DEVMODE (dmOrientation, dmPaperSize or dmPaperLength/dmPaperWidth in tenths of a
+ * millimetre, as dmFields marks them) applied to a page: 1 changed, 0 unchanged (the page stays valid). */
+int cp_devmode_page(const void *devmode, size_t bytes, struct cp_page *page);
+/* fx-pointprint c30: the printer's Setup for a printer bound to an installed Windows driver (w16render.c): the driver is started
+ * in the Win16 host with /PRINTERSETUP (sdk/win16/host/main.c) and shows its own dialog over the printer's default DEVMODE;
+ * the caller polls without blocking its window. cp_setup_start: 0 started, -1/errno (ENOENT not bound, ENOTSUP no Win16
+ * driver, as cp_bound_render). cp_setup_poll: 0 running, 1 OK (the new DEVMODE is stored, *per_user as cp_devmode_set; a
+ * Windows 3.0 driver keeps its own settings and nothing is stored), 2 cancelled, -1 failed (errno; ETIMEDOUT after an
+ * hour). cp_setup_abort ends a run (the window closes). */
+struct cp_setup_run { int pid, per_user; unsigned printer; uint64_t deadline; char name[64], model[128], in[CP_PATH + 104], out[CP_PATH + 112]; };
+int cp_setup_start(const char *root, unsigned printer, struct cp_setup_run *);
+int cp_setup_poll(const char *root, struct cp_setup_run *);
+void cp_setup_abort(struct cp_setup_run *);
 /* Offline is a durable user choice, independent of printer/job pause. */
 int cp_printer_offline(const char *root, unsigned printer, int offline);
 int cp_printer_is_offline(const char *root, unsigned printer);

@@ -626,6 +626,44 @@ static uint32_t print_driver(struct native_host *n,const char *driver,const char
                 "win16-print-driver-done",error,0);
     return error;
 }
+/* fx-pointprint c30: the printer's Setup, as the Windows 98 Printers folder offers it for a printer with a Windows 3.x driver
+ * (the driver's own dialog through ExtDeviceMode with DM_PROMPT, prndrv.c w16prn_setup). The Printers program
+ * (apps/libprint/w16render.c cp_setup_start) starts the installed driver as this host's image with
+ *   /PRINTERSETUP "<stored DEVMODE file, or ->" "<new DEVMODE file>" "<device name>" "<port>"
+ * Exit 0: OK, the new DEVMODE is in the output file (empty for a Windows 3.0 driver that keeps its own settings); 2: the user
+ * cancelled, nothing written; 1: failure (the error is in the host record "win16-printer-setup-failed"). */
+static uint32_t printer_setup(struct native_host *n,const char *driver,const char *tail,int *cancelled) {
+    static char input[260],output[260],device[128],port[128];static struct w16prn printer;static uint8_t result[0x2000];
+    const char *at=tail;*cancelled=0;
+    if(!(at=argument(at,input,sizeof input)) || !(at=argument(at,output,sizeof output)) ||
+       !(at=argument(at,device,sizeof device)) || !(at=argument(at,port,sizeof port)))return 87;
+    while(*at==' ' || *at=='\t')at++;
+    if(*at)return 87;
+    uint32_t stored_bytes=0;uint8_t *stored=0;
+    if(!(input[0]=='-' && !input[1]) && !(stored=read_whole(input,0x2000u,&stored_bytes)))return 13;
+    unsigned task;uint32_t error=w16_host_service_task(&n->host,16384,&task),bytes=0;int accepted=0;
+    if(!error) {
+        error=w16prn_load(&printer,&n->host,task,driver,device,port);
+        if(!error){
+            error=w16prn_setup(&printer,0,stored,stored_bytes,result,sizeof(result),&bytes,&accepted);
+            w16prn_unload(&printer);
+        }
+        if(!n->host.dying)w16_host_service_end(&n->host,task);
+    }
+    if(stored)VirtualFree(stored,0,0x8000);
+    if(!error && accepted){
+        HANDLE file=CreateFileA(output,0x40000000u,0,0,2,0x80,0);DWORD done=0;
+        if(file==(HANDLE)(intptr_t)-1)error=82;
+        else{
+            int ok=(!bytes || (WriteFile(file,result,bytes,&done,0) && done==bytes)) && FlushFileBuffers(file);
+            if(!CloseHandle(file))ok=0;
+            if(!ok){DeleteFileA(output);error=29;}
+        }
+    }
+    if(!error && !accepted)*cancelled=1;
+    host_record(driver,error?"win16-printer-setup-failed":accepted?"win16-printer-setup-done":"win16-printer-setup-cancelled",error,0);
+    return error;
+}
 void W32API entry(void) {
     /* The program and its tail come first: the IS5 decision needs them
      * whatever the host's own state (fx-is5win16b). */
@@ -665,6 +703,17 @@ void W32API entry(void) {
             ((void (W32API *)(const struct u32_wait_hooks *))hook)(0);active=0;
             (void)w16_host_destroy(&n->host,printed!=0);
             ExitProcess(printed==W16PRN_E_NOT_POSTSCRIPT?3u:printed?1u:0u);   /* the detail is in the host record */
+        }
+    }
+    /* fx-pointprint c30: the printer's Setup (printer_setup above). */
+    {
+        static const char mode[]="/PRINTERSETUP ";unsigned k=0;
+        while(mode[k] && (tail[k]==mode[k] || (mode[k]>='A' && mode[k]<='Z' && tail[k]==mode[k]+32)))k++;
+        if(!mode[k]) {
+            int cancelled=0;uint32_t done=printer_setup(n,path,tail+k,&cancelled);
+            ((void (W32API *)(const struct u32_wait_hooks *))hook)(0);active=0;
+            (void)w16_host_destroy(&n->host,done!=0);
+            ExitProcess(done?1u:cancelled?2u:0u);
         }
     }
     const uint8_t *bytes;uint32_t size;error=open_image(n,path,&bytes,&size,resolved,sizeof(resolved));

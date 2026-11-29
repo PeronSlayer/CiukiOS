@@ -6,6 +6,7 @@
 #include "../../../apps/libprint/owner.h"
 #include "../../../apps/libprint/details.h"
 #include "../../../apps/libprint/port.h"
+#include "../../../apps/libprint/drvtech.h"   /* fx-pointprint c30 */
 int gdi_printer_prompt(DWORD,const char *,struct cp_page *,unsigned);
 #include <w32/printing.h>
 #include <w32/server.h>
@@ -386,13 +387,29 @@ static int bind_read(char *buf,size_t *n,int user) {
   }
   CloseHandle(f);*n=total;return ok;
 }
-static int printer_bound(unsigned index,const char *name) {
+static int printer_binding(unsigned index,const char *name,struct cp_binding *b) {
   char *buf=gdi_alloc(CP_BIND_BYTES+1);
   if(!buf)return -1;
-  size_t n=0;struct cp_binding b;
-  int r=bind_read(buf,&n,slot_is_user(index)) ? cp_bind_lookup(buf,n,index,name,&b) : -1;
+  size_t n=0;
+  int r=bind_read(buf,&n,slot_is_user(index)) ? cp_bind_lookup(buf,n,index,name,b) : -1;
   gdi_free(buf,CP_BIND_BYTES+1);
   return r<0 ? -1 : r==0;
+}
+static int printer_bound(unsigned index,const char *name) { struct cp_binding b; return printer_binding(index,name,&b); }
+/* fx-pointprint c30: the cached PostScript answer of the bound generation (apps/libprint/drvtech.h), in the user's queue
+ * folder where the render mode writes it: 1 PostScript, 0 not PostScript, -1 unknown. */
+static int tech_cached(const struct cp_binding *b) {
+  char root[200],path[240];job_root(root);local_copy(path,sizeof(path),root);
+  unsigned n=w32_strlen(path);local_copy(path+n,sizeof(path)-n,"/" CP_TECH_FILE);
+  void *f=CreateFileA(path,0x80000000u,3,0,3,0,0);
+  if(f==BAD_FILE)return -1;
+  char *buf=gdi_alloc(CP_TECH_BYTES);
+  DWORD got=0,total=0;int ok=buf!=0;
+  while(ok && total<CP_TECH_BYTES && ReadFile(f,buf+total,CP_TECH_BYTES-total,&got,0) && got)total+=got;
+  CloseHandle(f);
+  int r=ok && total<CP_TECH_BYTES ? cp_tech_lookup(buf,total,b->digest,b->model) : -1;
+  if(buf)gdi_free(buf,CP_TECH_BYTES);
+  return r;
 }
 /* The binding of a slot ends with its printer (DeletePrinter) or before another printer takes the slot (AddPrinter). */
 static void bind_drop(unsigned slot) {
@@ -720,7 +737,9 @@ static void append_number(char *out, unsigned cap, unsigned v)
   char text[12]; for (unsigned k = 0; k < n; k++) text[k] = digits[n - 1 - k]; text[n] = 0; append(out, cap, text);
 }
 static void postscript_prerender(struct printer_handle *h) {
-  if (!h->emf || printer_bound(h->index, h->printer.name) != 1) return;
+  struct cp_binding binding;
+  if (!h->emf || printer_binding(h->index, h->printer.name, &binding) != 1) return;
+  if (tech_cached(&binding) == 0) return;          /* c30: known not to be a PostScript driver: the EMF stays, no host start */
   void *k = LoadLibraryA("kernel32.dll");
   if (!k) return;
   BOOL (W32API *create)(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, struct w32_startup *,

@@ -31,7 +31,8 @@ def exports():
     # fx-is5win16: the SOUND/KEYBOARD driver rows use their own macros.
     for macro,ordinal,name in re.findall(r'\b(SND|KBD)\((\d+),"([^"]+)"',source):
         result['SOUND' if macro=='SND' else 'KEYBOARD',name.upper()]=int(ordinal)
-    # fx-pointprint c28/c29: GDI's Print Manager functions (SPL) and the printer-driver services (BRT: QueryAbort, dm*).
+    # fx-pointprint c28/c29/c30: GDI's Print Manager functions (SPL) and the printer-driver services (BRT: QueryAbort, dm*,
+    # the TrueType engine Engine* 300-305).
     for ordinal,name in re.findall(r'\b(?:SPL|BRT)\((\d+),"([^"]+)"',source):result['GDI',name.upper()]=int(ordinal)
     for m,name,ordinal in re.findall(r'\{"([A-Z0-9]+)","([^"]+)",(\d+),W16_EXPORT_',source):
         result[module(m),name.upper()]=int(ordinal)

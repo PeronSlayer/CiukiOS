@@ -446,7 +446,7 @@ static int ew_submit(struct emfw *e, const char *r, unsigned printer, const char
     int id = -1;
     if (e->failed) errno = e->failed;
     else if (!e->n) errno = EINVAL;
-    else id = cp_submit_emf(r, printer, title, e->b, e->n, page, target);
+    else id = cp_submit_emf_hooked(r, printer, title, e->b, e->n, page, target);   /* c30: options() asked the hook */
     int saved = errno; free(e->b); memset(e, 0, sizeof(*e)); errno = saved; return id;
 }
 /* UTF-8 (or plain bytes) to UTF-16 code units of the Basic Multilingual Plane; other characters become '?'. */

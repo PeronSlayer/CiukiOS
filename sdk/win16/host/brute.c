@@ -411,6 +411,12 @@ static uint32_t text(struct w16_host *h, const uint32_t *v, int extended)
     }
     if (count <= 0) return 1;
     int x = (int16_t)v[1], y = (int16_t)v[2], x_start = x;
+    /* fx-pointprint c30: GDI's italic simulation for a raster font without an italic face (TEXTXFORM txfItalic set, FONTINFO
+     * dfItalic clear; prndrv.c gdi_xform): "the system draws two rows of pixels at the bottom of the character cell, moves the
+     * starting point one pixel to the right, draws the next two rows, and so on" (Microsoft, "Drawing Text from Different
+     * Fonts on the Same Line"); the advances do not change, the ink passes them by the overhang (TEXTMETRIC tmOverhang). */
+    const uint8_t *xf = v[8] ? w16_host_pointer(h, v[8], 19, 0) : 0;
+    int italic = xf && (xf[10] & 1) && !f.head[14];
     for (unsigned k = 0; k < n; k++) {
         uint16_t w; uint32_t bits;
         if (!glyph(h, &f, string[k], &w, &bits)) return 0x80000000u;
@@ -421,7 +427,10 @@ static uint32_t text(struct w16_host *h, const uint32_t *v, int extended)
             const uint8_t *g = w16_host_pointer(h, bits + col * f.height, f.height, 0);
             if (!g) return 0x80000000u;
             for (unsigned r = 0; r < f.height; r++) for (unsigned px = 0; px < 8 && col * 8 + px < w; px++)
-                if (g[r] >> (7 - px) & 1) { int X = x + (int)(col * 8 + px); span(&b, &c, y + (int)r, X, X + 1, &fore); }
+                if (g[r] >> (7 - px) & 1) {
+                    int X = x + (int)(col * 8 + px) + (italic ? (int)((f.height - 1u - r) / 2u) : 0);
+                    span(&b, &c, y + (int)r, X, X + 1, &fore);
+                }
         }
         x += advance;
     }
@@ -522,6 +531,7 @@ uint32_t w16_brute(struct w16_host *h, unsigned task, unsigned ordinal, const ui
     }
     case 214: ARGS(w_exttextout); *value = text(h, v, 1); return 0;
     case 215: ARGS(w_charwidth); *value = char_widths(h, v); return 0;
+    case 300: case 301: case 302: case 303: case 304: case 305: return w16_tt_engine(h, task, ordinal, raw, bytes, value);   /* c30 */
     default: return 127;
     }
 #undef ARGS
