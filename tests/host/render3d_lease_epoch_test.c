@@ -69,8 +69,20 @@ static int k_present_window(void *p, const struct fb_device *fb, uint32_t plane,
     return 0;
 }
 static int k_poll(void *p) { (void)p; kdev.polls++; return 0; }
+/* fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS): the client's layout asked again. */
+static unsigned k_buffer_queries;
+static int k_buffers(void *p, const struct ciuki_w32_render3d_args *a, struct ciuki_drm_info *info)
+{
+    CHECK(p == &kclient && a->kind == CIUKI_DRM_BUFFERS);
+    if (kdev.away) return -EAGAIN;
+    k_buffer_queries++;
+    *info = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = 11, .generation = kdev.generation,
+                                    .width = a->width, .height = a->height, .color_bits = 32, .back = 0x900 + k_buffer_queries,
+                                    .color_pitch = a->width * 4u, .flags = CIUKI_DRM_INFO_PAGE_FLIP};
+    return 0;
+}
 static const struct drm_driver kdrm = {.id = 11, .open = k_open, .close = k_close, .control_ref = k_control_ref,
-                                       .present_window = k_present_window, .poll = k_poll};
+                                       .present_window = k_present_window, .poll = k_poll, .buffers = k_buffers};
 static struct render3d_backend kbackend;
 
 /* ---- the desktop's window region (core/display_drawable.c contract) ----- */
@@ -328,6 +340,71 @@ int main(void)
     CHECK(drm_carry(service, 44) == DRM_CARRY_MOVED && service->generation == 44);
     teardown();
     puts("PASS c23 lease epoch: a quarantined service or a live render3d context is never carried");
+
+    /* 6. fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS, design 21.42): the kept
+     * client asks its buffers again through the transport after a carry:
+     * the record is accepted at OPEN's sizes only, copied back (an output
+     * kind), filled by the driver at the drawable's new size; flags the
+     * OPEN was not laid out for are dropped; beyond the screen refused by
+     * drm.c; EAGAIN while the device is away; a family without the hook
+     * answers EOPNOTSUPP. */
+    setup(true);
+    away();
+    back();
+    CHECK(!client_ioctl());   /* the request carried the kept client to the new generation */
+    {
+        struct ciuki_w32_render3d_args a = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_BUFFERS, .token = 77,
+            .generation = client_generation, .context = client_context, .width = 300, .height = 200, .format = 32,
+            .address = 1, .bytes = sizeof(struct ciuki_drm_info)};
+        memset(user_memory, 0xcc, sizeof(struct ciuki_drm_info));
+        w32_render3d_call(&thread, &a);
+        CHECK(!answer(&a) && k_buffer_queries == 1);
+        struct ciuki_drm_info info;
+        memcpy(&info, user_memory, sizeof(info));
+        CHECK(info.width == 300 && info.height == 200 && info.back == 0x901 && info.color_pitch == 1200 && !info.flags);
+        a = (struct ciuki_w32_render3d_args){.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_BUFFERS, .token = 77,
+            .generation = client_generation, .context = client_context, .width = 300, .height = 200, .format = 32,
+            .address = 1, .bytes = CIUKI_DRM_INFO_V1_BYTES};
+        w32_render3d_call(&thread, &a);
+        CHECK(!answer(&a) && k_buffer_queries == 2);
+        a = (struct ciuki_w32_render3d_args){.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_BUFFERS, .token = 77,
+            .generation = client_generation, .context = client_context, .width = 300, .height = 200, .format = 32,
+            .address = 1, .bytes = 4};
+        w32_render3d_call(&thread, &a);
+        CHECK(answer(&a) == -EINVAL && k_buffer_queries == 2);   /* render3d_wire_valid */
+        a = (struct ciuki_w32_render3d_args){.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_BUFFERS, .token = 77,
+            .generation = client_generation, .context = client_context, .width = 641, .height = 200, .format = 32,
+            .address = 1, .bytes = sizeof(struct ciuki_drm_info)};
+        w32_render3d_call(&thread, &a);
+        CHECK(answer(&a) == -EINVAL && k_buffer_queries == 2);   /* beyond the screen */
+        away();
+        a = (struct ciuki_w32_render3d_args){.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_BUFFERS, .token = 77,
+            .generation = client_generation, .context = client_context, .width = 300, .height = 200, .format = 32,
+            .address = 1, .bytes = sizeof(struct ciuki_drm_info)};
+        w32_render3d_call(&thread, &a);
+        CHECK(answer(&a) == -EAGAIN && k_buffer_queries == 2);
+        back();
+    }
+    teardown();
+    setup(true);
+    {
+        static struct drm_driver plain;
+        plain = kdrm;
+        plain.buffers = NULL;
+        kbackend.drm = &plain;
+        struct ciuki_w32_render3d_args a = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_BUFFERS, .token = 77,
+            .generation = client_generation, .context = client_context, .width = 320, .height = 240, .format = 32,
+            .address = 1, .bytes = sizeof(struct ciuki_drm_info)};
+        ((struct drm_client *)service->drm)->driver = &plain;
+        w32_render3d_call(&thread, &a);
+        CHECK(answer(&a) == -EOPNOTSUPP);
+        ((struct drm_client *)service->drm)->driver = &kdrm;
+        kbackend.drm = &kdrm;
+    }
+    teardown();
+    puts("PASS c24 BUFFERS: the kept client's layout asked again through the transport (OPEN's record sizes, copied "
+         "back, the drawable's new size, no flag the OPEN lacked); beyond the screen EINVAL, EAGAIN while away, "
+         "EOPNOTSUPP without the family's hook");
 
     CHECK(allocations == base_allocations);
     printf("c23 lease epoch: %u failures\n", failures);

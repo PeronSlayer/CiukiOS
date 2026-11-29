@@ -2870,6 +2870,81 @@ static void test_backend(void)
         for (unsigned y = 0; y < 8; y++) clipped &= !memcmp(scanout + y * 256, wide + y * 128, 256);
         CHECK(clipped && !memcmp(scanout + 8 * 256, img + 8 * 64, 256));
     }
+    /* fx-gpuhist round 24 (lead decision 4): a window drawable's client.
+     * Its OPEN of the whole mode's size gets no scanout name (its frame
+     * reaches the screen only through the window's boxes); its PRESENT_WINDOW
+     * (adapter.h present_window_bo) copies the recorded object box by box with
+     * the CPU fallback (the retained CP released, the writers' wait,
+     * h_present at the box). Scaled to this 64x32 scanout: the client's 32x24
+     * plane (the object's rows from (8,4)) is a window at 16,4, lower right
+     * part covered: box 1 (16,4)-(40,28), box 2 (40,4)-(48,16); every scanout
+     * pixel compared. */
+    {
+        struct rkb_info wi;
+        CHECK(rkb_window_layout(64, 32, &wi) == 0 && wi.front == 0 && wi.width == 64);
+        memset(scanout, 0, sizeof(scanout));
+        static const unsigned boxes[2][6] = {{0, 0, 16, 4, 24, 24}, {24, 0, 40, 4, 8, 12}};
+        unsigned w0 = rkb_window_presents();
+        CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && radeon_kms_owner_retained() == 2);   /* a parked claim to release */
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, boxes, 2) == 0);
+        CHECK(radeon_kms_owner_retained() == 0 && !CSQ_RUNNING() && rkb_window_presents() == w0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 32; y++)
+            for (unsigned x = 0; x < 64; x++) {
+                int in = (x >= 16 && x < 40 && y >= 4 && y < 28) || (x >= 40 && x < 48 && y >= 4 && y < 16);
+                uint32_t want = in ? img[(y - 4 + 4) * 64 + (x - 16 + 8)] : 0, got;
+                memcpy(&got, scanout + y * 256 + x * 4, 4);
+                bad += got != want;
+            }
+        CHECK(!bad);
+        /* Refused before any copy: a rectangle beyond the client's plane,
+         * another depth; no box is the idle proof alone. */
+        static const unsigned beyond[1][6] = {{9, 0, 16, 4, 24, 24}};   /* 9 + 24 > 32 */
+        memset(scanout, 0, sizeof(scanout));
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, beyond, 1) == -22);
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 0, 256, 32, 24, 2, boxes, 2) == -13);
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, boxes, 0) == 0);
+        unsigned zero = 0;
+        for (unsigned i = 0; i < sizeof(scanout); i++) zero += scanout[i] != 0;
+        CHECK(!zero && rkb_window_presents() == w0 + 1);
+        /* fx-gpuhist round 25 (lead decision 2): the adapter holds the
+         * frame's object, not the handle: a copy of `img` in a new object,
+         * held, its handle closed (GEM_CLOSE), still copied box by box from
+         * the held object; the put frees it. */
+        {
+            unsigned hc = 0;
+            unsigned long long offc = 0;
+            void *frame = NULL;
+            CHECK(rk_gem_create(f, 64 * 1024, GEM_DOMAIN_GTT, 0, &hc) == 0 && rk_gem_mmap(f, hc, &offc) == 0 &&
+                  map_copy(f, offc, 64 * 1024, 0, img, 0, 64 * 32 * 4) == 0);
+            unsigned holds0 = rkb_holds();
+            CHECK(rkb_hold(radeon_kms_file_layer(f), 0x7777, &frame) == -2 && !frame);   /* ENOENT */
+            CHECK(rkb_hold(radeon_kms_file_layer(f), hc, &frame) == 0 && frame && rkb_holds() == holds0 + 1);
+            CHECK(rk_gem_close(f, hc) == 0);
+            CHECK(rkb_present_window_frame(radeon_kms_file_layer(f), frame, hc, 4 * 256 + 8 * 4, 256, 32, 24, 4,
+                                           boxes, 2) == 0 && rkb_window_presents() == w0 + 2);
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    int in = (x >= 16 && x < 40 && y >= 4 && y < 28) || (x >= 40 && x < 48 && y >= 4 && y < 16);
+                    uint32_t want = in ? img[(y - 4 + 4) * 64 + (x - 16 + 8)] : 0, got;
+                    memcpy(&got, scanout + y * 256 + x * 4, 4);
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            CHECK(rkb_present_window_frame(radeon_kms_file_layer(f), NULL, hc, 0, 256, 32, 24, 4, boxes, 2) == -22);
+            rkb_put(radeon_kms_file_layer(f), frame);
+            CHECK(rkb_holds() == holds0);
+            memset(scanout, 0, sizeof(scanout));
+            printf("backend window present (fx-gpuhist round 25): the held frame's handle closed, the object still "
+                   "copied box by box (every pixel compared); an unknown handle ENOENT, no frame EINVAL; the put "
+                   "releases it PASS\n");
+        }
+        printf("backend window present (fx-gpuhist round 24): a window's whole-mode OPEN gets no scanout name; "
+               "PRESENT_WINDOW of the recorded object into two boxes of a window at 16,4 on the 64x32 scanout, the "
+               "parked CP released first, every pixel compared; a rectangle beyond the plane and another depth refused "
+               "before any copy, no box the idle proof PASS\n");
+    }
     /* Round 7 (design 15.5, D18 replaced): the GPU present. A whole-mode
      * OPEN's layout names the scanout object; Mesa r300's present stream
      * (sdk/gallium/r300.c, recorded by gallium_r300_test.c: the triangle,
@@ -3689,9 +3764,11 @@ int rk_provider_present(unsigned device, unsigned generation, unsigned frame)
  * back through the window's visible boxes at the window's origin
  * (DRI2CopyRegion for a window): only those boxes change at the CRTC
  * scanout. Called by the worker test while its scanout is attached. */
-int rkb_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
-int rkb_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height, unsigned back,
-                       const unsigned (*rect)[6], unsigned count, int stale_screen);
+int rkb_provider_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_provider_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height,
+                                unsigned back, const unsigned (*rect)[6], unsigned count, int stale_screen);
+int rkb_provider_present_window_frame(void *file, void *frame, unsigned handle, unsigned pitch, unsigned width,
+                                      unsigned height, unsigned back, const unsigned (*rect)[6], unsigned count);
 void rkb_window_stats(unsigned *offers, unsigned *presents);
 int rk_provider_window(unsigned device, unsigned generation, unsigned frame);
 int rk_provider_window(unsigned device, unsigned generation, unsigned frame)
@@ -3705,11 +3782,11 @@ int rk_provider_window(unsigned device, unsigned generation, unsigned frame)
     unsigned offers0 = 0, presents0 = 0, offers = 0, presents = 0;
     rkb_window_stats(&offers0, &presents0);
     unsigned back = 0, pitch = 0;
-    WCHK(rkb_window_layout(1, W, H, &back, &pitch) == 0 && !back);          /* QUERY: nothing acquired */
-    WCHK(rkb_window_layout(0, 641, H, &back, &pitch) == -22);               /* larger than the screen */
-    WCHK(rkb_window_layout(0, W, H, &back, &pitch) == 0 && back && pitch >= W * 4u);
+    WCHK(rkb_provider_window_layout(1, W, H, &back, &pitch) == 0 && !back);          /* QUERY: nothing acquired */
+    WCHK(rkb_provider_window_layout(0, 641, H, &back, &pitch) == -22);               /* larger than the screen */
+    WCHK(rkb_provider_window_layout(0, W, H, &back, &pitch) == 0 && back && pitch >= W * 4u);
     unsigned again = 0, again_pitch = 0;
-    WCHK(rkb_window_layout(0, W, H, &again, &again_pitch) == 0 && again == back && again_pitch == pitch);
+    WCHK(rkb_provider_window_layout(0, W, H, &again, &again_pitch) == 0 && again == back && again_pitch == pitch);
     WCHK(rkb_reserve() == 0);
     struct radeon_kms_file *client = NULL;
     WCHK(radeon_kms_open_primary(CLIENT_B, &client) == 0);
@@ -3733,14 +3810,14 @@ int rk_provider_window(unsigned device, unsigned generation, unsigned frame)
      * columns of its bottom 60 rows covered (another window). */
     const unsigned rect[2][6] = {{0, 0, X, Y, W, 60}, {0, 60, X, Y + 60, 120, 60}};
     const unsigned skew[2][6] = {{0, 0, X, Y, W, 60}, {0, 60, X + 1, Y + 60, 120, 60}};   /* two origins */
-    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, skew, 2, 0) == -22);
-    WCHK(rkb_present_window(lf, handle, pitch + 64u, W, H, back, rect, 2, 0) == -22);
-    WCHK(rkb_present_window(lf, handle, pitch, W, H, 0, rect, 2, 0) == -95);    /* a lease without the back */
-    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, rect, 2, 1) == -13);  /* another screen */
-    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, rect, 0, 0) == 0);    /* the idle proof */
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, skew, 2, 0) == -22);
+    WCHK(rkb_provider_present_window(lf, handle, pitch + 64u, W, H, back, rect, 2, 0) == -22);
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, 0, rect, 2, 0) == -95);    /* a lease without the back */
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, rect, 2, 1) == -13);  /* another screen */
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, rect, 0, 0) == 0);    /* the idle proof */
     rkb_window_stats(&offers, &presents);
     WCHK(presents == presents0);
-    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, rect, 2, 0) == 0);
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, rect, 2, 0) == 0);
     for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) {
         const unsigned x = xs[i], y = ys[j];
         const bool inside = x >= X && x < X + W && y >= Y && y < Y + H;
@@ -3757,23 +3834,371 @@ int rk_provider_window(unsigned device, unsigned generation, unsigned frame)
     for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++) rows[y * W + x] ^= 0x00ff00ffu;
     for (unsigned y = 0; y < H; y++) WCHK(map_copy(client, offset, size, y * pitch, &rows[y * W], 0, W * 4u) == 0);
     const unsigned whole[1][6] = {{0, 0, X, Y, W, H}};
-    WCHK(rkb_present_window(lf, handle, pitch, W, H, back, whole, 1, 0) == 0);
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, whole, 1, 0) == 0);
     uint32_t shown = 0;
     WCHK(!scanout_pixel(NULL, X + W - 1, Y + H - 1, &shown) && (shown & 0xffffffu) == (rows[H * W - 1] & 0xffffffu));
     WCHK(!scanout_pixel(NULL, X, Y, &shown) && (shown & 0xffffffu) == (rows[0] & 0xffffffu));
     rkb_window_stats(&offers, &presents);
     WCHK(offers == offers0 + 2 && presents == presents0 + 2);
+    /* c24 (design 21.41): the owner reads the object the adapter holds,
+     * never the record's handle. No object: refused. Another named object
+     * (the screen's DRI2 back) held for the record under the window back's
+     * handle number: refused before the server is asked. The back's handle closed while the record
+     * holds the object: still the server's copy (a Linux framebuffer's
+     * objects outlive their handles). */
+    WCHK(rkb_provider_present_window_frame(lf, NULL, handle, pitch, W, H, back, whole, 1) == -22);
+    unsigned other = 0, screen_back = 0, screen_pitch = 0;
+    unsigned long long other_size = 0;
+    WCHK(rkb_back_layout(0, 640, 480, &screen_back, &screen_pitch) == 0 && screen_back && screen_back != back);
+    WCHK(rk_layer_gem_open(lf, screen_back, &other, &other_size) == 0 && other && other != handle);
+    void *foreign = NULL;
+    WCHK(rkb_hold(lf, other, &foreign) == 0 && foreign);
+    WCHK(rkb_provider_present_window_frame(lf, foreign, handle, pitch, W, H, back, whole, 1) == -22);
+    rkb_put(lf, foreign);
+    WCHK(rk_layer_gem_close(lf, other) == 0);
+    void *held = NULL;
+    WCHK(rkb_hold(lf, handle, &held) == 0 && held);
     WCHK(rk_layer_gem_close(lf, handle) == 0);
+    WCHK(rkb_provider_present_window_frame(lf, held, 0x7777, pitch, W, H, back, whole, 1) == 0);
+    WCHK(!scanout_pixel(NULL, X + 3, Y + 2, &shown) && (shown & 0xffffffu) == (rows[2 * W + 3] & 0xffffffu));
+    rkb_window_stats(&offers, &presents);
+    WCHK(presents == presents0 + 3);
+    rkb_put(lf, held);
     radeon_kms_close(client);
     rkb_unreserve();   /* the last client gone: the window's back released on the server */
-    WCHK(rkb_window_layout(0, W, H, &again, &again_pitch) == 0 && again);   /* acquired afresh */
+    WCHK(rkb_provider_window_layout(0, W, H, &again, &again_pitch) == 0 && again);   /* acquired afresh */
     rkb_unreserve();
 #undef WCHK
     printf("window present %04x: a GL window's own DRI2 back by name, PRESENT_WINDOW = the server's copy through "
            "the visible boxes at the window's origin (covered part and outside unchanged), whole-window swap, "
-           "refusals PASS\n", device);
+           "refusals; c24: through the owner's layout and present_window_bo with the adapter's held frame (no "
+           "frame, another object refused; the handle closed, the held back still copied) PASS\n", device);
     return 0;
 }
+
+/* fx-r300 c24 (design 21.41): the window drawable's GL client end to end
+ * through the real shared DRM framework (drm.c) and the real Linux DRM
+ * adapter (fx-gpuhist round 24/25), as the transport and
+ * core/display_drawable.c drive them: its OPEN (window_open) reaches
+ * kms_owner.c's layout and gets the window's own DRI2 back; the adapter
+ * opens its primary file and the owner has the server authenticate it; the
+ * client opens the back by name and records its frame with
+ * CIUKI_DRM_IOCTL_PRESENT (the adapter holds the object); PRESENT_WINDOW
+ * of the window's visible screen boxes reaches present_window_bo, then the
+ * provider: the server copies the held back through the boxes. Pixels are
+ * written through a second authenticated file on the same name (the test's
+ * writer: the adapter's file has no CPU map service here). Entry points of
+ * radeon_kms_drm_e2e.c: */
+int rke_begin(void);
+int rke_end(void);
+int rke_open(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rke_gem_open(unsigned name, unsigned *handle, unsigned long long *size);
+int rke_gem_close(unsigned handle);
+int rke_present(unsigned handle, unsigned pitch, unsigned width, unsigned height);
+int rke_present_window(int x, int y, const int (*box)[4], unsigned count);
+int rke_carry(unsigned new_generation);   /* drm.c DRM_CARRY_*: */
+enum { RKE_CARRY_NONE, RKE_CARRY_PARKED, RKE_CARRY_MOVED };
+int rke_client(int *kept);
+int rke_close(void);
+unsigned rke_arena_uses(void);
+void rkb_display_generation(unsigned generation);
+static struct { struct radeon_kms_file *writer; struct linuxdrm_file *wlf; unsigned whandle, handle, back, pitch;
+                unsigned long long wsize, woffset; int open; } wd;
+static uint32_t wd_rows[200 * 120];
+enum { WD_W = 200, WD_H = 120, WD_X = 100, WD_Y = 50 };
+#define DCHK(c) do { if (!(c)) { fprintf(stderr, "drm window (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+/* The writer's frame, then the swap through drm.c; every probe point of
+ * the screen compared (visible boxes: the frame; covered, outside: as
+ * before). */
+static int wd_swap(unsigned device, unsigned frame, int boxes)
+{
+    for (unsigned y = 0; y < WD_H; y++) for (unsigned x = 0; x < WD_W; x++)
+        wd_rows[y * WD_W + x] = ((x * 3u + frame * 0x31u) & 0xffu) << 16 | ((y * 5u + frame) & 0xffu) << 8 |
+                                ((x ^ y ^ frame) & 0xffu);
+    for (unsigned y = 0; y < WD_H; y++)
+        DCHK(map_copy(wd.writer, wd.woffset, wd.wsize, y * wd.pitch, &wd_rows[y * WD_W], 0, WD_W * 4u) == 0);
+    static const unsigned xs[] = {0, 99, 100, 101, 180, 219, 220, 250, 299, 300, 639};
+    static const unsigned ys[] = {0, 49, 50, 51, 109, 110, 140, 169, 170, 479};
+    enum { NX = sizeof(xs) / sizeof(xs[0]), NY = sizeof(ys) / sizeof(ys[0]) };
+    uint32_t before[NX][NY];
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) DCHK(!scanout_pixel(NULL, xs[i], ys[j], &before[i][j]));
+    /* The top 60 rows whole, the left 120 columns of the bottom 60 (another
+     * window covers the rest), or the whole window. */
+    const int two[2][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + 60}, {WD_X, WD_Y + 60, WD_X + 120, WD_Y + WD_H}};
+    const int whole[1][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + WD_H}};
+    DCHK(rke_present(wd.handle, wd.pitch, WD_W, WD_H) == 0);
+    int e = boxes == 2 ? rke_present_window(WD_X, WD_Y, two, 2) : rke_present_window(WD_X, WD_Y, whole, 1);
+    if (e) fprintf(stderr, "drm window (%04x): PRESENT_WINDOW %d\n", device, e);
+    DCHK(e == 0);
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) {
+        const unsigned x = xs[i], y = ys[j];
+        const bool inside = x >= WD_X && x < WD_X + WD_W && y >= WD_Y && y < WD_Y + WD_H;
+        const bool visible = inside && (boxes != 2 || y < WD_Y + 60 || x < WD_X + 120);
+        uint32_t shown = 0;
+        DCHK(!scanout_pixel(NULL, x, y, &shown));
+        const uint32_t want = visible ? wd_rows[(y - WD_Y) * WD_W + (x - WD_X)] : before[i][j];
+        if ((shown & 0xffffffu) != (want & 0xffffffu))
+            fprintf(stderr, "drm window (%04x): (%u,%u) %s want %06x scanout %06x\n", device, x, y,
+                    visible ? "visible" : inside ? "covered" : "outside", want & 0xffffffu, shown & 0xffffffu);
+        DCHK((shown & 0xffffffu) == (want & 0xffffffu));
+    }
+    return 0;
+}
+/* Opens the window client through drm.c and the writer; one swap. */
+static int wd_open(unsigned device, unsigned generation, unsigned frame)
+{
+    memset(&wd, 0, sizeof(wd));
+    rkb_detach();
+    rkb_reset_boot();
+    DCHK(rkb_provider_attach(generation, 640, 480, 32, device) == 0);
+    DCHK(rke_begin() == 0);
+    struct rkb_provider_stats ps0, ps;
+    rkb_provider_stats(&ps0);
+    unsigned offers0 = 0, presents0 = 0, offers = 0, presents = 0;
+    rkb_window_stats(&offers0, &presents0);
+    unsigned back = 0, pitch = 0;
+    /* QUERY plans the window's layout and acquires nothing; a window larger
+     * than the screen is refused by drm.c before the owner. */
+    DCHK(rke_open(1, WD_W, WD_H, &back, &pitch) == 0 && !back);
+    DCHK(rke_open(0, 641, WD_H, &back, &pitch) == -22 && !rke_client(NULL));
+    DCHK(rke_open(0, WD_W, WD_H, &wd.back, &wd.pitch) == 0 && wd.back && wd.pitch >= WD_W * 4u);
+    wd.open = 1;
+    rkb_provider_stats(&ps);
+    rkb_window_stats(&offers, &presents);
+    DCHK(ps.authentications == ps0.authentications + 1 && offers == offers0 + 1);   /* the adapter's primary file */
+    unsigned long long size = 0;
+    DCHK(rke_gem_open(wd.back, &wd.handle, &size) == 0 && wd.handle && size >= (unsigned long long)wd.pitch * WD_H);
+    DCHK(radeon_kms_open_primary(CLIENT_B, &wd.writer) == 0);
+    wd.wlf = radeon_kms_file_layer(wd.writer);
+    DCHK(rkb_authenticate(wd.wlf) == 0);
+    DCHK(rk_layer_gem_open(wd.wlf, wd.back, &wd.whandle, &wd.wsize) == 0 && rk_layer_gem_mmap(wd.wlf, wd.whandle, &wd.woffset) == 0);
+    int r = wd_swap(device, frame, 2);
+    if (r) return r;
+    rkb_window_stats(&offers, &presents);
+    DCHK(presents == presents0 + 1);
+    return 0;
+}
+static int wd_close(unsigned device)
+{
+    if (!wd.open) return rke_end();
+    if (wd.writer) {
+        DCHK(rk_layer_gem_close(wd.wlf, wd.whandle) == 0);
+        radeon_kms_close(wd.writer);
+        wd.writer = NULL;
+    }
+    int e = rke_close();
+    if (e) fprintf(stderr, "drm window (%04x): CLOSE %d\n", device, e);
+    DCHK(e == 0 && !rke_client(NULL));
+    wd.open = 0;
+    e = rke_end();
+    DCHK(e == 0);   /* the adapter's client record freed, the glue's table back */
+    return 0;
+}
+int rk_window_drm(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm(unsigned device, unsigned generation, unsigned frame)
+{
+    int r = wd_open(device, generation, frame);
+    if (r) { wd_close(device); return r; }
+    /* A whole-window swap; boxes outside the window refused by the adapter
+     * before the owner; the handle closed while the record holds the back
+     * (GEM_CLOSE through drm.c): the next swap still copies it. */
+    r = wd_swap(device, frame + 1, 1);
+    if (r) { wd_close(device); return r; }
+    const int outside[1][4] = {{WD_X - 1, WD_Y, WD_X + 10, WD_Y + 10}};
+    DCHK(rke_present_window(WD_X, WD_Y, outside, 1) == -22);
+    DCHK(rke_gem_close(wd.handle) == 0);
+    const int whole[1][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + WD_H}};
+    for (unsigned y = 0; y < WD_H; y++) for (unsigned x = 0; x < WD_W; x++) wd_rows[y * WD_W + x] ^= 0x00a5a5a5u;
+    for (unsigned y = 0; y < WD_H; y++)
+        DCHK(map_copy(wd.writer, wd.woffset, wd.wsize, y * wd.pitch, &wd_rows[y * WD_W], 0, WD_W * 4u) == 0);
+    DCHK(rke_present_window(WD_X, WD_Y, whole, 1) == 0);
+    uint32_t shown = 0;
+    DCHK(!scanout_pixel(NULL, WD_X + 7, WD_Y + 9, &shown) && (shown & 0xffffffu) == (wd_rows[9 * WD_W + 7] & 0xffffffu));
+    DCHK(rke_arena_uses() > 0);
+    r = wd_close(device);
+    if (r) return r;
+    /* The last client gone: drm.c's unreserve released the window's back on
+     * the server (a new OPEN acquires afresh). */
+    unsigned back = 0, pitch = 0;
+    DCHK(rkb_provider_window_layout(0, WD_W, WD_H, &back, &pitch) == 0 && back);
+    rkb_unreserve();
+    printf("drm window %04x: drm.c + linuxdrm adapter + owner + server: QUERY plans nothing, OPEN gets the window's "
+           "own back and an authenticated primary file, GEM_OPEN by name, PRESENT records, PRESENT_WINDOW through "
+           "two boxes and the whole window (covered part and outside unchanged), a box outside refused, the handle "
+           "closed and the held back still copied, CLOSE releases the back PASS\n", device);
+    return 0;
+}
+/* fx-r300 c24 (lead decision 2, design 21.42): a full-screen client of the
+ * present lease, through drm.c and the adapter, kept across a mode set
+ * through the running server (RandR) as DRI2 keeps a client across
+ * DRI2InvalidateBuffers: opened on the 1024x768 desktop's screen back;
+ * after the server set 640x480 on the CRTC the carry keeps it (same
+ * epoch), its PRESENT of the invalidated back answers ESTALE, BUFFERS at
+ * 640x480 gives it a new back by name, and that frame reaches the CRTC
+ * scanout. */
+int rke_open_as(int query, int lease, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rke_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
+void rkb_invalidation_stats(unsigned *invalidates, unsigned *stale_refusals);
+static struct { struct radeon_kms_file *writer; struct linuxdrm_file *wlf; unsigned handle, whandle, back, pitch, width,
+                height; unsigned long long wsize, woffset; unsigned invalidates0, stale0; int open; } inv;
+static uint32_t inv_rows[2048];
+#define ICHK(c) do { if (!(c)) { fprintf(stderr, "invalidate (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+/* One frame through the writer and PRESENT of the client's handle; probe
+ * points of the frame compared at the CRTC scanout. */
+static int inv_frame(unsigned device, unsigned frame)
+{
+    for (unsigned y = 0; y < inv.height; y++) {
+        for (unsigned x = 0; x < inv.width; x++)
+            inv_rows[x] = ((x * 7u + frame) & 0xffu) << 16 | ((y * 3u + frame * 5u) & 0xffu) << 8 | ((x ^ y) & 0xffu);
+        ICHK(map_copy(inv.writer, inv.woffset, inv.wsize, (unsigned long long)y * inv.pitch, inv_rows, 0, inv.width * 4u) == 0);
+    }
+    int e = rke_present(inv.handle, inv.pitch, inv.width, inv.height);
+    if (e) fprintf(stderr, "invalidate (%04x): PRESENT %d\n", device, e);
+    ICHK(e == 0);
+    const unsigned xs[] = {0, 3, inv.width / 2, inv.width - 1}, ys[] = {0, 5, inv.height / 2, inv.height - 1};
+    for (unsigned i = 0; i < 4; i++) for (unsigned j = 0; j < 4; j++) {
+        uint32_t shown = 0, want = ((xs[i] * 7u + frame) & 0xffu) << 16 | ((ys[j] * 3u + frame * 5u) & 0xffu) << 8 |
+                                    ((xs[i] ^ ys[j]) & 0xffu);
+        ICHK(!scanout_pixel(NULL, xs[i], ys[j], &shown));
+        if ((shown & 0xffffffu) != want)
+            fprintf(stderr, "invalidate (%04x): (%u,%u) want %06x scanout %06x\n", device, xs[i], ys[j], want, shown & 0xffffffu);
+        ICHK((shown & 0xffffffu) == want);
+    }
+    return 0;
+}
+static int inv_writer(unsigned device)
+{
+    if (inv.writer) {
+        ICHK(rk_layer_gem_close(inv.wlf, inv.whandle) == 0);
+        radeon_kms_close(inv.writer);
+        inv.writer = NULL;
+    }
+    ICHK(radeon_kms_open_primary(CLIENT_B, &inv.writer) == 0);
+    inv.wlf = radeon_kms_file_layer(inv.writer);
+    ICHK(rkb_authenticate(inv.wlf) == 0);
+    ICHK(rk_layer_gem_open(inv.wlf, inv.back, &inv.whandle, &inv.wsize) == 0);
+    ICHK(rk_layer_gem_mmap(inv.wlf, inv.whandle, &inv.woffset) == 0);
+    return 0;
+}
+static int inv_close(unsigned device)
+{
+    if (inv.writer) { rk_layer_gem_close(inv.wlf, inv.whandle); radeon_kms_close(inv.writer); inv.writer = NULL; }
+    int e = inv.open ? rke_close() : 0;
+    inv.open = 0;
+    int r = rke_end();
+    ICHK(!e && !r);
+    return 0;
+}
+int rk_invalidate_open(unsigned device, unsigned generation, unsigned width, unsigned height);
+int rk_invalidate_open(unsigned device, unsigned generation, unsigned width, unsigned height)
+{
+    memset(&inv, 0, sizeof(inv));
+    rkb_detach();
+    rkb_reset_boot();
+    ICHK(rkb_provider_attach(generation, width, height, 32, device) == 0);
+    ICHK(rke_begin() == 0);
+    rkb_invalidation_stats(&inv.invalidates0, &inv.stale0);
+    inv.width = width; inv.height = height;
+    ICHK(rke_open_as(0, 1, width, height, &inv.back, &inv.pitch) == 0 && inv.back && inv.pitch >= width * 4u);
+    inv.open = 1;
+    unsigned long long size = 0;
+    ICHK(rke_gem_open(inv.back, &inv.handle, &size) == 0 && inv.handle);
+    int r = inv_writer(device);
+    if (!r) r = inv_frame(device, 1);
+    if (r) inv_close(device);
+    return r;
+}
+int rk_invalidate_after(unsigned device, unsigned generation, unsigned width, unsigned height);
+int rk_invalidate_after(unsigned device, unsigned generation, unsigned width, unsigned height)
+{
+    ICHK(inv.open);
+    rkb_display_frame(generation, width, height);
+    unsigned invalidates = 0, stale = 0;
+    rkb_invalidation_stats(&invalidates, &stale);
+    ICHK(invalidates == inv.invalidates0 + 1);
+    /* Kept: the server's mode set kept the lease epoch, so the carry moves
+     * the client (c23 closed it here). */
+    int k = rke_carry(generation);
+    if (k != RKE_CARRY_MOVED) fprintf(stderr, "invalidate (%04x): carry %d\n", device, k);
+    ICHK(k == RKE_CARRY_MOVED && rke_client(NULL));
+    /* The notification: the invalidated back's PRESENT answers ESTALE. */
+    const unsigned old_handle = inv.handle, old_back = inv.back;
+    ICHK(rke_present(old_handle, inv.pitch, inv.width, inv.height) == -116);
+    rkb_invalidation_stats(&invalidates, &stale);
+    ICHK(stale == inv.stale0 + 1);
+    /* DRI2GetBuffers at the drawable's new size: a new back by name. */
+    inv.width = width; inv.height = height;
+    unsigned back = 0, pitch = 0;
+    int e = rke_buffers(width, height, &back, &pitch);
+    if (e) fprintf(stderr, "invalidate (%04x): BUFFERS %d\n", device, e);
+    ICHK(e == 0 && back && back != old_back && pitch >= width * 4u);
+    ICHK(rke_buffers(width + 1u, height, &back, &pitch) == -22);   /* beyond the screen: drm.c refuses */
+    inv.back = back; inv.pitch = pitch;
+    ICHK(rke_gem_close(old_handle) == 0);
+    unsigned long long size = 0;
+    ICHK(rke_gem_open(inv.back, &inv.handle, &size) == 0 && inv.handle && size >= (unsigned long long)pitch * height);
+    int r = inv_writer(device);
+    if (!r) r = inv_frame(device, 2);
+    int c = inv_close(device);
+    if (r) return r;
+    if (c) return c;
+    printf("invalidate %04x: a full-screen client through drm.c kept across the server's mode set (same epoch, "
+           "carried), ESTALE for its invalidated back, BUFFERS at the new size gives a new back by name, its frame at "
+           "the CRTC scanout PASS\n", device);
+    return 0;
+}
+#undef ICHK
+
+/* Kept across a hand-back (design 21.35/21.37 with the window of 21.36):
+ * opened and swapped while attached; away: the carry parks it (the device
+ * is with the firmware), its PRESENT_WINDOW waits (EAGAIN); after the
+ * resume the carry moves it to the new generation and the same file and
+ * handle swap again. */
+int rk_window_drm_keep(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm_keep(unsigned device, unsigned generation, unsigned frame)
+{
+    int r = wd_open(device, generation, frame);
+    if (r) { wd_close(device); return r; }
+    int kept = 0;
+    DCHK(rke_client(&kept) && kept);
+    return 0;
+}
+int rk_window_drm_keep_away(unsigned device, unsigned firmware_generation);
+int rk_window_drm_keep_away(unsigned device, unsigned firmware_generation)
+{
+    DCHK(wd.open && rke_client(NULL));
+    DCHK(rke_carry(firmware_generation) == RKE_CARRY_PARKED);
+    int kept = 0;
+    DCHK(rke_client(&kept) && kept);
+    const int whole[1][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + WD_H}};
+    DCHK(rke_present_window(WD_X, WD_Y, whole, 1) == -11);   /* EAGAIN: libdrm/opengl32 repeat it */
+    DCHK(rke_present(wd.handle, wd.pitch, WD_W, WD_H) == 0);  /* the record is the adapter's alone */
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    /* radeon_kms_status counts the module's own client files (the writer's);
+     * the adapter's file is the layer's, kept by drm.c (rke_client above). */
+    DCHK(st.frozen && st.clients == 1);
+    return 0;
+}
+int rk_window_drm_keep_resume(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm_keep_resume(unsigned device, unsigned generation, unsigned frame)
+{
+    DCHK(wd.open && rke_client(NULL));
+    rkb_display_generation(generation);
+    DCHK(rke_carry(generation) == RKE_CARRY_MOVED);
+    int r = wd_swap(device, frame, 2);
+    if (r) { wd_close(device); return r; }
+    r = wd_close(device);
+    if (r) return r;
+    printf("drm window kept %04x: the window client's file kept across the hand-back, parked while away "
+           "(PRESENT_WINDOW EAGAIN), moved to the new generation at the resume, the same file and handle swap "
+           "through the server again PASS\n", device);
+    return 0;
+}
+#undef DCHK
 
 /* fx-r300 c22 (design 21.35): a 3D client kept across the worker's
  * hand-back to the firmware, as Linux keeps radeon.ko's clients across a VT

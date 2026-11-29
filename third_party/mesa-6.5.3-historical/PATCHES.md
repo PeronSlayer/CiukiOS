@@ -196,3 +196,271 @@ host context test now aborts on **any** raw ioctl. It tests reset refusal
 through the actual shared callback and requires full constructor rollback;
 successful resets only reach the RAM-only model callback. This does not
 authorize a runtime reset or establish idle-proved release/quarantine.
+
+## Round 10: owner-authorized CiukiOS renderer additions
+
+The archive and every exposed upstream file remain byte-identical. The
+following additions are CiukiOS code in `sdk/mesa-historical/`, not recovered
+upstream functionality:
+
+- `trident_render.c`: `extent`, `gpuhist_trident_xp_packet` and
+  `gpuhist_trident_i1_packet`. XP uses the original application's quad/vertex
+  encoding as its source; i1 uses VIA VT8601A rev.1.82 pp.115-118,126,128,133
+  and X.Org `blade_xaa.c`'s base/stride definitions. They construct bounded
+  copied colour streams. No texture/depth renderer or kernel verifier is
+  implied. Only i1 1023:8500 and XP 1023:9910 are recognized by these helpers.
+- `trident_probe.c`: `gpuhist_trident_application_triangle` binds real Mesa
+  TNL output to those additions. The build copy fills the original empty
+  `trident_draw_triangle` body with this call. The original debug experiment
+  remains distinct. There is no runtime GPU mapping or registered backend.
+- `trident_vb.c` build-copy adaptation: initialize the actual emitted stride
+  on every vertex setup: 16 bytes for the tiny emitter (its loop advances by
+  four DWORDs), 64-byte padded slots for larger formats, as allocated by the
+  original driver. The original table's stride column was never populated
+  by Mesa 6.5.3's shared template. Size initialization also runs independently
+  of the cached format comparison. No transform/lighting/clip replacement.
+- `probe.h`: shared private copied-sink record for the host module fixture;
+  `trident_render.h`: private target/vertex records. Neither is installed.
+- Build namespace isolation now also covers ELF COMDAT group signatures.
+  ASan derives private global/string group keys from source paths shared by
+  both cores. Rename those keys per family without dropping instrumentation,
+  globals, or code. The combined primitive gate retains both complete cores;
+  `nm` checks all external definitions and `readelf` checks group separation.
+
+State/resource/format/clip refusal is explicit and output construction is
+atomic. Sticky sink errors remain errors on later GL draws. The viewport's
+original 0.125 Y offset is accepted at the clip boundary. Exact silicon edge
+rules, textured/depth rendering, other Blade variants, full DRI/DDX binding,
+trusted kernel ownership/verifier and native/PE/WGL packaging remain open.
+See `docs/design/gpu-historical-ports.md` for sources and the precise boundary.
+
+## Round 11: owner-authorized CiukiOS fallback and primitive additions
+
+Original archive/exposed source bytes remain unchanged. Checked build-copy
+adaptations and new private CiukiOS files implement the following:
+
+- `trident_probe.c`: new `application_primitive` and
+  `gpuhist_trident_application_quad`; the existing
+  `gpuhist_trident_application_triangle` delegates to the former. Two checked
+  triangle packets replace the original experimental quad body in the build
+  copy, using Mesa's `(a,b,d),(b,c,d)` split and last-vertex flat colour.
+  Reserve both before publishing either. Keep the original debug emitter.
+- `trident_render.c`: the existing `gpuhist_trident_i1_packet` additionally
+  enforces the VT8601A p.110 setup-engine extent/attribute-delta limits.
+  Primitives beyond them go to the original Mesa raster fallback, without
+  publishing a hardware packet. No new XP/other Blade register definitions.
+- `trident_span.c`: **every function is a CiukiOS addition**: `refuse`,
+  `begin`, `end`, `make_view`, `pixel`, `store`, `load`, `transfer`,
+  `get_row`, `get_values`, `put_row`, `put_rgb`, `put_mono_row`, `put_values`,
+  `put_mono_values`, `gpuhist_trident_span_functions`,
+  `gpuhist_trident_span_init`, `gpuhist_trident_select_pipeline`,
+  `gpuhist_trident_swap`. These implement checked framebuffer transport,
+  format packing, original Mesa pipeline routing and a bounded CPU swap;
+  none implements a replacement software point/line/triangle rasterizer.
+  Register sources remain the Round 10 sources. CPU callback contracts and
+  flat/fragment semantics follow matching Mesa drirenderbuffer/mtypes/swrast
+  sources and OpenGL 1.5 sections 2.14.7,3,4.3; see the design document links.
+- `trident_span.h`: private owner CPU-access hooks/error record. Missing
+  hooks refuse access; the actual display owner must supply flush, bounded
+  idle, authenticated map/clip pinning and release. No runtime owner or D5
+  implementation is supplied by this interface. The build-copy context
+  embeds it. No installed SDK or public ABI header changes.
+- `trident_context.c` build copy: bind all four disabled span-initializer
+  sites; use the depth format's actual 2/4-byte storage width independently
+  of screen colour format; install Mesa's own clear/read/draw/copy/bitmap/
+  accum functions and route swap to the checked CPU helper. Preserve all
+  original allocation/error/destructor paths. The old hardware clear/swap
+  units remain compiled but are not the registered callbacks.
+- `trident_tris.c` build copy: select the whole Mesa swsetup pipeline for
+  point/line primitives and unsupported fragment/raster/clip state before
+  traversal; restore NDC requirements on both paths. Hardware colour quads
+  use the new checked splitter. Original empty point/line functions remain
+  byte-identical upstream and cannot be selected by the admitted fast path.
+- Matching core `swrast_setup/ss_context.c` build copy: use standard
+  `offsetof(SWvertex, MEMBER)` for its existing attribute offsets, replacing
+  the null-pointer-member/subtraction idiom caught by nonrecovering UBSan.
+  Keep every attribute, code path and sanitizer enabled.
+
+These are private host renderer/fallback additions. Software texture/depth
+rendering does not qualify hardware texture/depth acceleration. Runtime DRI,
+full verifiers, other Blade engines, native/PE/WGL and image inclusion remain
+open. `nm` still audits every compiled external definition and cross-library
+collision, including source units included once through private wrappers.
+- Matching core `swrast/s_blend.c` build copy: the existing `DIV255`
+  macro multiplies `divtemp` by 256 instead of left-shifting a possibly
+  negative channel difference. Input magnitude is at most 255*255, so the
+  signed multiplication fits. Retain the original rounding and blend logic.
+- `trident_context.c` build copy installs `_tnl_default_pipeline` rather
+  than the incomplete local list: the original Mesa fog-coordinate, point
+  attenuation and vertex-program stages join the already retained stages.
+  All stage allocations remain checked by the original pipeline installer
+  and the host constructor-failure sweep; no new transform stage is written.
+- A sticky failed CPU-owner entry also refuses later application packets in
+  `application_primitive`; a subsequent state switch cannot resume copied
+  submission while that error remains. Runtime revoke/quarantine is still
+  the production owner's responsibility.
+
+## Round 12 kernel verification additions
+
+No original archive, exposed source, notice or build-copy adaptation changes
+in this round. `src/kernel/drivers/video/historical/trident_verify.[ch]` is
+CiukiOS code, separate from the upstream renderer. Every function in that
+unit is a CiukiOS addition: `surface`, `float_bound`, `coordinate`, `vertices`,
+`pair`, `i1`, `xp`, `gpuhist_trident_verify`. It independently decodes the two
+existing copied colour packet grammars against trusted owner surfaces; it
+does not render, map registers, provide a lease or register a runtime backend.
+Tests check actual GL-generated streams as well as hostile copied records.
+The new `gpuhist_s3v_verify_stream` in the existing kernel verifier is also a
+CiukiOS addition. It validates original-format colour state plus primitive
+records, not the complete texture/depth/state grammar. See the Round 12
+design section for register sources and exact limits.
+
+## Round 12 shared-core Trident execution addition
+
+Upstream bytes and the client encoder are unchanged. Every function of the
+new private `src/kernel/drivers/video/historical/trident_submit.c` is a
+CiukiOS addition: `ready`, `drain`, `gpuhist_trident_dma_submit`. It executes
+only the already defined i1/XP colour packets after the existing shared
+DMA platform's mandatory verification/publication and the independent
+colour decoder. The caller pins kernel target resources and holds the
+existing display reservation; the existing provider supplies bounded
+exact-chip writes and full engine/command/write-buffer idle proof. Failed
+execution retains pending storage for the existing idle/revoke cleanup.
+There is no second DMA core, new rendering encoding, production registration
+or claim of complete D5/hardware/transport qualification. See the design
+record and `test_gpuhist.py` for independent host execution/fault evidence.
+## Round 13 continuation: user target compilation
+
+`sdk/mesa-historical/target.py` reuses the checked build view for complete
+i686/newlib ELF and i686 Wine-CRT COFF static user libraries. It retains the
+upstream driver/core/common source inventories and every object, uses x87
+without SIMD, and namespaces definitions and references per family. Native
+SDK ABI declarations are overlaid from the exact current headers, without
+changing either public header or importing kernel libc headers. The Expat
+declarations come from the repository's pinned NetSurf dependency archive;
+the original XML configuration parser remains compiled and its Expat runtime
+dependency is explicit. This is compilation/packaging, not WGL registration,
+complete runtime transport, image inclusion or physical 3D admission.
+PE archives retain the existing `sdk/mesa/pe_runtime.c` Windows 98 CRT
+adapters. Compiler-generated COFF floating-point/string constants receive
+per-unit COMDAT names, including their references, before per-family symbol
+isolation. Ordinary duplicate functions/data are still rejected by nm.
+
+The `s3v_state.c` build copy replaces its private Xlib include with the only
+declaration it uses: `CARD32` as `uint32_t`. No function or state logic is
+removed. Original archive/exposed source bytes remain unchanged.
+
+## Round 20: the ViRGE client on the shared DRM transport
+
+36. `s3v_state.c` (build copy): `s3vDDClear`'s own preprocessor switch `#if 1 /* soft (0)/hw (1)*/` selects the
+    software branch (`_swrast_Clear`, already in the unit). The default branch is a 2D rectangle-fill BitBLT
+    whose stride is the window pitch (`s3vUpdateClipping` SrcStride) while the 3D primitives use the screen
+    pitch, and the kernel's verified 3D grammar admits no 2D command; the clear then runs on the RAM shadow of
+    the planes (`sdk/mesa-historical/s3v_session.c`) and reaches the card as dirty rows. Hardware clear needs a
+    DB019-B 2D Rectangle Fill grammar in the verifier first (recorded in the ledger, not written).
+36b. `s3v_state.c` (build copy): the back buffer's `SrcStride` is the plane pitch (`fbWidth * cpp`) instead of the
+    window pitch `((w + 31) & ~31) * cpp`. Upstream gives the 3D state block, the clear and the swap source the
+    window pitch while its CPU span routines use the screen pitch (`driNewRenderbuffer`), so the hardware and the
+    CPU disagree on the back plane of any drawable that is not a full-screen multiple of 32 pixels wide; the
+    kernel pins and swaps planes of the screen pitch. One line, the arithmetic of the unit's own front-buffer
+    branch. `s3v_span.c` (build copy): the colour spans of the back buffer use the same plane pitch
+    (`sPriv->fbWidth * cpp`) instead of the window pitch, as the unit's own front-buffer spans do, and the two
+    16 bit depth accessors index rows by `pitch` (`drb->pitch`) instead of the window's packed width
+    (`_y*dPriv->w*2`), as the unit's own disabled 32 bit and 24/8 variants do.
+37. `s3v_transport.c` (CiukiOS glue, not upstream): the texture extent check arms the heap diff and the span
+    begin records the plane rows the original span routines are about to touch (`s3v_session.h`).
+38. New CiukiOS units compiled into the family archive, no upstream line changed: `s3v_session.c` (the DRM client
+    library), `s3v_gl.c` (the X-less DRI loader: `__DRIinterfaceMethods`, the screen record the DDX would fill,
+    the SAREA, one drawable rectangle) and, outside the archive, `s3v_module.c` (the cm_* boundary of
+    ciukigl-s3v.dll). The module's swap replaces `s3vSwapBuffers` (a 2D BitBLT without cliprects, upstream
+    FIXME) by the kernel's own verified BitBLT: a CiukiOS addition, upstream code unchanged.
+39. PE module build (`sdk/mesa-historical/target.py build_module`, CiukiOS recipe, no upstream line changed):
+    the family archive of item 38, the module unit, `sdk/mesa-historical/pe_runtime.c` (the two MSVC compiler
+    contracts `__chkstk`/`_fltused`) and `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
+    renamed so the module's own `cm_platform_*` call them) are linked by the Gallium modules' `link_pe` into
+    `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry is renamed into the
+    `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 22 (lead decision 2): **no Expat code is
+    compiled or linked.** The original `xmlconfig.c` is in the archive (the whole archive is linked) and includes the
+    pinned Expat declarations (`expat.h`, `expat_external.h`: compile-time only), but the s3v driver calls no `driParse*`
+    function, so lld's `/opt:ref` removes everything that names Expat's `XML_*` functions. Round 20-21 had compiled and
+    linked the pinned Expat 2.9.0 (with a `getentropy` shim for its hash salt) only to satisfy the link; round 22 links
+    without it: `sdk/gallium/profiles.py link_pe(dead_undefined=('XML_',))` repeats a link whose only undefined symbols
+    are `XML_*` with `/force:unresolved` (any other undefined symbol still fails), and `build_module` then proves from
+    the link map that no live code reaches the option parser (`driParseConfigFiles`, `driParseOptionInfo`, the hash-salt
+    functions) and that the forced symbols are the only map lines that name Expat; a live reference refuses the build.
+    The image, its imports and its SHA-256 do not change (the dropped code was dead), and the release inventory, the
+    staged notices and the module's build inputs no longer name Expat for this module (NetSurf's own Expat is unchanged).
+40. `s3v_state.c` (build copy; round 21, lead decision 4: the hardware clear): `s3vDDClear`'s own hardware branch (`#if 1 /*
+    soft (0)/hw (1)*/`, a 2D Rectangle Fill packet 0xa4d4..0xa50c, ROP 0xF0, DB019-B 15.4.4.2) is selected again where
+    round 20 had selected the software branch, with these changes to what upstream shipped: (a) a new function
+    `s3vHardwareClearBits` (a CiukiOS addition) names the buffers of `mask` the fill may clear (the whole drawable: no
+    scissor box, which the shipped code ignored by its own FIXME; the colour planes' three colour channels writable; the
+    buffer the context draws to (round 22: the back buffer of a double-buffered context and, with the correction of item 42,
+    the screen plane of a single-buffered one; round 21 kept the front buffer on the CPU because the front branch of
+    `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1` lines); a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
+    asked), and every other bit of `mask` goes to `_swrast_Clear` (the shipped code left them uncleared); (b)
+    `s3vDDClearColor` converted nothing: it passed the float colour to `s3vPackColor`'s `GLubyte` parameters (0 or 1 for any
+    colour) and now converts with `UNCLAMPED_FLOAT_TO_UBYTE`; (c) the depth fill's clip was `(0, cw)` x `(0, ch)`, one
+    pixel and one row past the inclusive bounds every other packet uses (and past the plane for a full-size drawable),
+    now `cw - 1` and `ch - 1`, and its height field was `ch - 1` where DB019-B 15.4.4.2 says `H` (the line count), now `ch`.
+    The kernel's D5 verifier admits exactly this packet for the client's own colour and depth planes
+    (`s3v_verify.c s3v_fill`).
+41. `s3v_gl.c` (CiukiOS glue, not upstream; round 21): `gpuhist_s3v_gl_make_current` returns at once for the context that is
+    already current. opengl32 makes the context current before every GL call (`mesa.c gl_mesa_dispatch`), where the classic
+    module's Mesa 7 makes that free; Mesa 6.5.3's `_mesa_make_current` runs `_mesa_resizebuffers`, which raises
+    `GL_INVALID_OPERATION` inside `glBegin`/`glEnd`, so every Begin/End block through opengl32 failed (found by the WGL-level
+    test `tests/host/s3v_wgl_test.c`).
+42. `s3v_state.c` (build copy; round 22, lead decision 4: the front-buffer clear): the front branch of `s3vUpdateClipping`
+    programmed `ScissorWH = (x1 << 16) | y1` with `x1 = x0 + w - 1` and `y1 = y0 + h - 1` (absolute coordinates: a rectangle of
+    `h - 1` lines, and for a window not at the origin a width field of `x0 + w - 1`) and `DestXY = 0`, so a fill began at the
+    screen's corner while the clip was the window's. It now programs `((w - 1) << 16) | h` (DB019-B 15.4.4.2: RWIDTH is W - 1,
+    RHEIGHT is H, the line count) and `DestXY = (x0 << 16) | y0` (the window's corner). `s3vDDClear` reads these two
+    registers only on the front branch (the back branch and the swap keep theirs), and `s3vHardwareClearBits` now names the
+    buffer the context draws to, `BUFFER_BIT_FRONT_LEFT` for a single-buffered context, so its glClear is the engine's
+    fill of the screen plane (the verifier admits it for a lease's own screen plane, never for a windowed client's). Host
+    evidence: `tests/host/s3v_module_test.c front` (the whole plane, the last row too, the scissor and colour-mask cases
+    on the CPU) and, over the real retained owner and a register-level chip, `tests/host/s3v_retained_test.c`.
+
+## Round 25: no null-base pointer arithmetic in the shared core's glDrawElements path
+
+43. `main/api_validate.c` and `tnl/t_draw.c` (build copy, shared core of every 6.5.3 family; `sdk/mesa-historical/build.py`
+    `patch_failure_paths`; fx-gpuhist round 25, addendum 2, reported by fx-tridentxp round 6). Both lines did arithmetic on a
+    null pointer (C99 6.5.6p8), which UBSan's pointer-overflow check stops under `glDrawElements`. (a)
+    `_mesa_validate_DrawElements` (api_validate.c:89) added the index byte count to `indices`, which is a buffer offset in
+    that branch (offset 0: NULL + bytes), and compared the result with the buffer's `Data + Size`; replaced by the integer
+    test of later Mesa, Mesa 7.11.2 `main/api_validate.c:236-242`: `index_bytes(type, count) >
+    ctx->Array.ElementArrayBufferObj->Size` (6.5.3 computes the same byte count in `indexBytes`). (b) `bind_indices`
+    (t_draw.c:289) added the client's index pointer to the null buffer object's NULL `Pointer` when no element buffer is
+    bound; now the mapping pointer is added only for a bound buffer object (`Name` nonzero) and a client pointer is used as
+    is, as later Mesa does: Mesa 21.3.9 `main/draw.c:1174-1176` (ADD_POINTERS on `IndexBufferObj`'s mapping only when an
+    index buffer object is bound) and `:1758-1764` (user indices passed as the pointer itself). The addresses Mesa reads
+    are unchanged in both cases (a draw whose index bytes exceed the bound buffer is now refused with upstream's own
+    warning, which the 6.5.3 pointer comparison against a heap address never did); no family needs a sanitizer exemption.
+
+## Round 25: the 3D state at the head of every ViRGE stream
+
+44. `s3v_transport.c` (CiukiOS glue, not upstream) and `s3v_context.h` (build copy: six private fields appended after
+    item 37's `transport_error`/`packet_remaining`). The original client writes a state block (`s3vStartPrimitive`:
+    `3DTRI_Z_BASE` or `3DLINE_Z_BASE`, 12 registers ending with `CMD_SET`) only when the primitive kind changes or a
+    state change cleared `restore_primitive`, and its `DMAOUT_CHECK` and `glFlush`/`glFinish` flush without clearing
+    it (only the swap does, `s3v_xmesa.c`): upstream relied on the chip's 3D registers keeping their values between
+    DMA buffers (they are written only by 3D packets; the 2D fills and the kernel's swap BitBLT use the 2D block). The
+    kernel verifier judges every stream on its own (`s3v_verify.c`: a stream that draws begins with a state block), so
+    a stream that began with a primitive (any frame flushed twice, any run longer than one 64 KiB buffer, every
+    `glDrawElements` after a draw) was refused. `gpuhist_s3v_reserve` now remembers the last state block and the
+    command record written after it, and repeats them in front of the first primitive packet of a stream that has no
+    state block; the values are those the chip already holds, so the rendering does not change. Host evidence:
+    `tests/host/s3v_module_test.c elements` (a second triangle after a flush, 2400 triangles across DMA buffers,
+    `glDrawElements` after a draw, every stream verified by the real verifier).
+
+## Round 25: what WineD3D needs from the ViRGE driver (build copy only, `sdk/mesa-historical/build.py`)
+
+45. `s3v_dd.c` `s3vInitExtensions` (was `/* None... */`) enables `GL_ARB_vertex_buffer_object` (`patch_s3v_extensions`):
+    Mesa 6.5.3's savage, mga and i915 drivers export it through `card_extensions`; the core's buffer objects serve it from
+    client memory and the context already creates the vbo module. WineD3D 9 calls `glBindBuffer` unconditionally
+    (`dlls/wined3d/texture.c wined3d_texture_gl_allocate_mutable_storage`) and crashed on the NULL entry point.
+46. `s3v_vb.c` `GET_VERTEX_SIZE()` is `1u << vertex_stride_shift` (`patch_s3v_vertex_stride`); it read `vertex_size`, which
+    nothing assigns (0), while the vertex store is indexed with `<< vertex_stride_shift` (64 bytes). Vertices created by the
+    clipper (`tnl/t_vb_cliptmp.h` -> `Render.Interp` -> `s3vRenderClippedPoly`) all landed on vertex 0 and the triangle read
+    zeros (edge registers 0x80000000). Other drivers keep the two equal: `mga/mgavb.c:93`, `mach64/mach64_vb.c:91`,
+    `i810/i810vb.c:109`. Test: `tests/host/test_gpuhist_r25_s3v_patches.py`; behaviour: the WineD3D harness (s3v).

@@ -254,9 +254,30 @@ FAMILIES = [
       upstream="M7 savage/, Linux v6.1.100 drivers/gpu/drm/savage, xf86-video-savage 2.3.9"),
     F("display.s3.virge", "display", "S3 ViRGE / VX / DX / GX / GX2 / MX, Trio3D", "s3virge",
       gpu("implemented", "whole xf86-video-s3virge 1.10.4 DDX (docs/design/f7-family-s3-virge.md)",
-          "absent", "no Mesa 7.11.2/21.3 driver; Mesa 6.5.3 s3v is unfinished; source-archaeology lane (lead decision 2026-11-25)",
+          "absent", "Original ViRGE DDX/DMA packaged in S3.CKM with one shared DRI server; round 18: page-aligned VRAM partition planner, DB019-B depth/texture verifier grammar, pin/verify/revoke providers over the partition, measured pool budget and the production caller s3virge_3d_session_open; round 19: 3D lines and points admitted and a window clip authority (the desktop's boxes) in the verifier and owner; round 20: the render3d/DRM frontend (private DRM driver 20, s3v_3d_drm.c: DRI1 choreography, copied staging streams, verified dispatch, kernel-composed swap and window PRESENT), the client library, the X-less loader of the original Mesa 6.5.3 s3v client and the ciukigl-s3v.dll module (opengl32 family 20, staged in the image) run on the host models only: no board has executed any of it and rasterization is not modelled; round 21: glClear of the back and depth planes is the 2D Rectangle Fill of DB019-B 15.4.4 (a D5 verifier grammar for the client's own planes, the driver's hardware branch with CiukiOS corrections), a window of a 15/16-bit desktop reaches the module through opengl32's window branch, also in a process whose first context is a window, and the module runs through the production WGL front end on the host model, which found and fixed a defect (the context re-bound before every call) the module test had not (docs/design/gpu-historical-ports.md Rounds 18-22; round 22: the frontend over the real retained owner and a register-level, DMA-executing chip model found and fixed the DRI1 hardware lock, the context lifetime, the completion of sent buffers, the pins between requests and the stuck-engine error)",
           "absent", D3D_NONE),
       source=T(V + "s3virge/driver.c", "matches"), upstream="xf86-video-s3virge 1.10.4",
+      notes="Exact-chip items for the 5631 ViRGE 3D grammar (S3 databook DB019-B, Aug 1996; no board has run it): "
+            "(1) with texture wrapping off a texel outside the 2^s square of level 0 is read from the border colour register "
+            "(15.4.8, Lighting) and with wrapping on the texture repeats, so every texel read stays inside TEX_BASE + the chain; the chain of a "
+            "mipmapped filter mode (M1TPP..M8TPP) is bounded as 2^(s+1) rows of SOURCE STRIDE bytes (Mesa's s3vSetTexImages stacks "
+            "the levels at one pitch; the databook does not give the chain layout, one row more covers the neighbour texel of the last "
+            "level) and a flat filter (1TPP, 4TPP) as 2^s rows; (2) Z is 16 bits per pixel at Z_BASE with Z_STRIDE equal to the "
+            "colour stride at 16 bpp; MUX buffering (z in the colour words) is refused; (3) round 19: 3D lines (3D COMMAND 1000, registers "
+            "0xb144..0xb17c) are admitted, a point is a line of one scanline (the databook has no point command; Mesa 6.5.3's s3v_point is "
+            "empty), each scanline's X is XSTART + XDELTA * row in S11.20 and may leave the surface by two pixels (the half-pixel extension of "
+            "an X-major line) because the clip registers, which the verifier binds to the surface or the window box, are what the chip "
+            "applies to every pixel it writes; the 3D-line register block 0xb0d4 is the alias of the triangle block 0xb4d4 (Table 19-1) and "
+            "its 0xb154/0xb160/0xb164/0xb168 are assumed unused; YU/YV video textures stay refused; (3b) round 19, windowed clients: the "
+            "clip registers are relative to DEST_BASE (19.4), a windowed client's DEST_BASE is its window's corner pixel on the screen plane, "
+            "and every rectangle a client programs there has to lie inside ONE of the desktop's boxes (DRI1 clients repeat a command per "
+            "box); the same stream under a kernel-side per-box copy is a swap the chip is never asked to do for 3D; (4) 3D is 16 bpp, at "
+            "most 1024 wide, on 2 or 4 MiB boards, full screen or windowed; (5) the page holding the 1 KiB hardware cursor is never lent to 3D; (6) reads outside the pinned heap "
+            "for out-of-range U/V with wrapping off are assumed impossible as the databook says, not measured on silicon; (7) round 20: the "
+            "kernel's CPU view of the off-screen planes needs a write-combined or uniformly uncached alias of the BAR (refused otherwise, as the Riva 128's), "
+            "the 5:5:5 (XRGB1555) colour words of the 3D engine match the mode the display driver runs, a windowed request shares the engine with the "
+            "desktop's 2D accelerator and hands it back after every request (upstream 2D state restore), the kernel swap is one BitBLT per visible box "
+            "whose source rows are the back plane's at the window origin, and the ViRGE's 2D rectangle fill was not used for glClear in round 20; (8) round 21: the 2D Rectangle Fill (DB019-B 15.4.4 and 19.4) clears the client's back and depth planes: ROP 0xF0 with the pattern 'forced to a 1' is assumed to write the pattern foreground colour (bits 15-0 at 16 bits per pixel) over the rectangle at RDEST_XY cut by the inclusive hardware clip (HC, bit 1; width field W-1, height field H), the packet is the driver's own (SRC_BASE 0, the source XY 0) and leaves the 3D state registers 0xb4d4.. alone, a scissored or colour-masked clear stays on the CPU, and round 22: the screen plane of a single-buffered lease context is cleared by the same fill (the front branch of the clip state programs RWIDTH W-1, RHEIGHT H and the window corner as RDEST_XY); (9) round 21: a window of the 15/16-bit desktop is an opengl32 window-branch client for this family: the kernel's windowed QUERY and OPEN, the module's windowed session and the kernel swap per desktop box run at the desktop's own 5:5:5 depth, as the Windows 98 ViRGE drivers drew windows at the desktop depth; (10) round 22: the command DMA protocol of the original module (0x8590 base | size code 2, 0x8594 write pointer with the UPDATE bit 16, 0x8598 read pointer, 0x859C enable, 0x850C reset pulse, CR66 bit 1; a transfer fetched from system memory when the engine gets to it, executed packet by packet; 2D rectangle fill and BitBLT at 0xa50c, the Gouraud triangle at 0xb57c, the 3D line at 0xb17c) is what a register-level chip model of the databook does on the host over the REAL retained owner (tests/host/s3v_retained_test.c); the exact fetch timing, FIFO depth, edge pixel rules and the idle status bits (0x8504 bit 13, 0x850C bit 9) are unverified on silicon; a desktop exposure repaint skips a back plane the client has begun to overwrite.",
       ids=[I("5333", "5631", "ViRGE"), I("5333", "883d", "ViRGE/VX"), I("5333", "8a01", "ViRGE/DX-GX"),
            I("5333", "8a10", "ViRGE/GX2"), I("5333", "8c01", "ViRGE/MX"), I("5333", "8c03", "ViRGE/MX+"),
            I("5333", "8904", "Trio3D"), I("5333", "8a13", "Trio3D/2X")]),
@@ -327,9 +348,28 @@ FAMILIES = [
     # ---------------- display: NVIDIA
     F("display.nvidia.riva128", "display", "NVIDIA/SGS-Thomson RIVA 128 (NV03)", "riva128",
       gpu("partial", "independent native PIO owner derived from X.Org nv",
-          "absent", "R3D_NOT_IMPLEMENTED; no viable Mesa/DRM NV03 pair; source-archaeology lane",
+          "absent", "R3D_UNQUALIFIED; whole Utah-GLX NV03 (Debian cvs-20010702, Mesa 3.2 core) built for host, native SDK and PE; RIVA128.CKM carries the D5 verifier/executor, the retained 3D session (depth 15 only, copied streams, idle/revoke/2D hand-back) and its DRM frontend (render3d backend, private DRM id 16, display-lease authentication, copied SUBMIT/IDLE, bounded UPLOAD/READ through the kernel's own view of the leased VRAM); the Utah client library keeps a RAM shadow coherent through those requests; chip model is CiukiOS-written; round 17: ciukigl-riva128.dll (Utah-GLX NV03 behind opengl32's module selection, family 16, a module-private XFree86 3.3 server emulation for WGL, a 5-5-5 lease admitted for this family only) builds as a PE image and renders a hardware frame through the production WGL front end on the host model; round 18: staged in the image as C:\\WINDOWS\\SYSTEM\\CIUKIGL-RIVA128.DLL (scripts/win32/glmodules.py), follows a new lease after a revoke (new kernel session, texture heap replayed, 3D state reloaded); round 19: windowed kernel session (clip authority, kernel-composed present_window, 2D hand-back per request); round 20: windowed double-buffered module contexts (cm_device_window_present 1, the kernel composes per box with the window origin, state replay at the head of every stream after the 2D hand-back); round 21: reached from a 15/16-bit desktop (opengl32's window branch) and from a process whose first context is a window (a metadata QUERY names family 16, the 16-bit request is tried as a plain OPEN and then as the windowed one), a single-buffered window context gives its region back; no exact-chip evidence (docs/design/gpu-historical-ports.md Rounds 16-18)",
           "absent", D3D_NONE),
-      source=T(V + "riva128/driver.c", "matches"), ids=[I("12d2", "0018", "RIVA 128/128ZX")]),
+      source=T(V + "riva128/driver.c", "matches"), ids=[I("12d2", "0018", "RIVA 128/128ZX")],
+      notes="Exact-chip items for the Riva 128 3D grammar (no NVIDIA register documentation exists; envytools' NV3 3D page is a stub): "
+            "(1) a triangle draw is a vertex write whose index bits 11:4 are set; (2) the texture Control/Filter/FogColor/AlphaTest "
+            "words carry no addresses; (3) texture coordinates wrap/clamp inside the declared size; (4) the clip at stream start is the "
+            "widest; (5) the NV3 3D pixel format is depth 15 (5-5-5) as the XFree86 nv driver runs the chip, with Utah's ARGB4444/RGB565 "
+            "texture formats unchanged; (6) the kernel's CPU view of the leased VRAM (texture and plane transfers) is one write-combined "
+            "alias when the framebuffer range covers it, else one uncached alias when no mixed-type alias exists, else the session is "
+            "refused; whether the chip's PCI bus mastering and posted writes need a read-back barrier after UPLOAD before the next "
+            "stream is unverified on silicon (the owner proves idle before every stream); (7) opengl32 refuses a XRGB1555 lease for "
+            "every family with RGB565 16-bit buffers and lifts that refusal only when the kernel's QUERY names family 16, the Riva 128, "
+            "whose session admits no other 16-bit mode (a 5:5:5 scanout of the NV03 front plane is unverified on silicon); (8) round 19: "
+            "the kernel offers a windowed session (a window drawable's OPEN that asks for it: the desktop's boxes reach the verifier, "
+            "which refuses any screen-plane write outside them, the swap is a kernel-composed copy of the back plane through the "
+            "clip into each box, the 2D objects go back to the desktop after every request and the desktop's own 2D operations no "
+            "longer end the session); the module draws windowed contexts (round 20 double-buffered; round 22 single-buffered too and glDrawBuffer(GL_FRONT): a window's front buffer is its picture, the back plane the kernel copies into the boxes, never the screen plane, and a desktop exposure repaint skips a frame the client has begun to overwrite, its own swap follows) and the "
+            "engine sharing with the desktop's 2D accelerator (objects re-armed after each request) is unverified on silicon; (9) after a revoke the next lease starts "
+            "a new kernel session from the 2D hand-back state; the client replays the whole texture heap from its RAM shadow and "
+            "the driver reloads its cached 3D state (render surfaces, triangle object, pixel sync); the planes are the new "
+            "session's and the program redraws: unverified on silicon, together with whether the chip keeps any texture state "
+            "across the hand-back."),
     F("display.nvidia.nv04", "display", "NVIDIA RIVA TNT / TNT2 / Vanta / Aladdin TNT2 (NV04/NV05)", "nv2d",
       gpu("partial", "native nv2d engine (X.Org nv donor); no whole nouveau DDX/KMS",
           "partial", "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D units with TTM/GEM, VBIOS/KMS/PM/AGP excluded (docs/validation/fx-mesanv.md)",
@@ -508,7 +548,7 @@ FAMILIES = [
       upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
     F("display.trident.blade", "display", "Trident Blade3D / CyberBlade", "trident_blade",
       gpu("implemented", "whole xf86-video-trident 1.4.0 DDX on shared xddx (docs/design/trident-ddx-port.md)",
-          "absent", "R3D_NOT_IMPLEMENTED; recovered Mesa 6.5.3 CyberBladeXP client/DRM are private host probes, no runtime backend; other Blade chips unproved (docs/design/gpu-historical-ports.md)",
+          "absent", "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 has CiukiOS i1/XP colour-triangle additions for host TNL/register models, TRIDENT.CKM carries original DRI DDX and colour verifier/submission; no physical runtime owner/full D5/client admission; other Blade chips unproved (docs/design/gpu-historical-ports.md)",
           "absent", D3D_NONE),
       source=T(V + "trident/driver.c", "matches"),
       ids=[I("1023", "9880", "Blade3D"), I("1023", "9540", "CyberBlade/e4"), I("1023", "8400", "CyberBlade/i7"),

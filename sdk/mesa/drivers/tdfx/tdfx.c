@@ -420,4 +420,4 @@ static int share(void *a, void *b)
 /* No rebound: the textures live in the card heap only through Glide's
  * packet-5 downloads, whose RAM copies the device does not keep. */
 const struct cm_driver cm_tdfx_driver = {CM_TDFX_DRIVER, create, destroy, make_current, swap, finish, cost, wire, share,
-    65536, 0};
+    65536, 0, .window_present = 1 /* fx-gpuhist round 24: mesa_owner.c present_window */};

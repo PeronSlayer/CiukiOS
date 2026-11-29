@@ -156,6 +156,13 @@ static struct {
     struct pipe_resource *scanout;
     uint32_t scanout_name, scanout_pitch, refused_name;
     enum pipe_format scanout_format;
+    /* fx-r300 c24 (design f7-family-radeon-r300.md 21.42): the layout asked
+     * again after the kernel's ESTALE (cm_display.buffers, DRI2GetBuffers
+     * after DRI2InvalidateBuffers), replacing the display's front, back,
+     * pitch and size while the display still names the layout it was asked
+     * for (base_front, base_back). */
+    bool requeried;
+    uint32_t base_front, base_back, rq_front, rq_back, rq_pitch, rq_width, rq_height;
 } screens[SCREENS];
 
 /* One present at a time, for every screen: blit, fence wait and the
@@ -343,6 +350,10 @@ static struct pipe_resource *scanout_target(unsigned slot, struct pipe_screen *s
     return screens[slot].scanout;
 }
 
+/* fx-r300 c24: the kernel's ESTALE (CiukiOS abi.h, Linux's number), as
+ * drmIoctl passes the kernel's code through errno unchanged; the PE C
+ * library's errno.h has no such name. */
+#define CG_KERNEL_ESTALE 116
 static int present(const struct cm_display *d, struct pipe_screen *screen, struct pipe_context *pipe,
                    struct pipe_resource *color) {
     if (!d || !screen || !pipe || !color || d->read_only)
@@ -365,6 +376,20 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
         return -ENODEV;
     int result;
     simple_mtx_lock(&present_lock);
+    /* fx-r300 c24: the re-queried layout, while the display names the one
+     * it replaced. */
+    struct cm_display current = *d;
+    if (screens[slot].requeried && screens[slot].base_back == d->back && screens[slot].base_front == d->front) {
+        current.front = screens[slot].rq_front;
+        current.back = screens[slot].rq_back;
+        current.color_pitch = screens[slot].rq_pitch;
+        current.width = screens[slot].rq_width;
+        current.height = screens[slot].rq_height;
+    }
+    const struct cm_display *const shown = d;
+    d = &current;
+    bool asked = false;
+again:
     /* fx-r300 c21 (design 21.34): the KMS provider names its X server's
      * DRI2 back buffer (d->back). As Mesa's DRI2 path renders into the
      * server's BackLeft buffer and asks the server to copy it to the front
@@ -414,6 +439,37 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
         swap.height = height;
         swap.cpp = cpp;
         result = drmIoctl(screens[slot].fd, CG_DRM_IOCTL_PRESENT, &swap) ? -errno : 0;
+        /* fx-r300 c24 (design 21.42): the server invalidated this back (it
+         * set another mode or size on the same screen): ESTALE is the
+         * DRI2InvalidateBuffers event. Ask the buffers again at the
+         * drawable's size (DRI2GetBuffers), drop the stale import and
+         * present this frame into the new back, once. */
+        if (result == -CG_KERNEL_ESTALE && !asked && shown->buffers) {
+            asked = true;
+            uint32_t front = 0, back = 0, pitch = 0;
+            int e = shown->buffers(shown->opaque, width, height, &front, &back, &pitch);
+            if (e) {
+                result = e;
+                goto out;
+            }
+            screens[slot].requeried = true;
+            screens[slot].base_front = shown->front;
+            screens[slot].base_back = shown->back;
+            screens[slot].rq_front = front;
+            screens[slot].rq_back = back;
+            screens[slot].rq_pitch = pitch;
+            screens[slot].rq_width = width;
+            screens[slot].rq_height = height;
+            current.front = front;
+            current.back = back;
+            current.color_pitch = pitch;
+            current.width = width;
+            current.height = height;
+            pipe_resource_reference(&screens[slot].scanout, NULL);
+            screens[slot].scanout_name = 0;
+            screens[slot].refused_name = 0;
+            goto again;
+        }
         goto out;
     }
     /* Round 7: the GPU present into the owner's scanout object. */

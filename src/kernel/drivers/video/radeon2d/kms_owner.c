@@ -65,6 +65,13 @@ static struct {
      * lifetimes numbers them (never 0). kept_stops counts the guest stops
      * that left the away provider's service to it. */
     uint32_t lifetime, lifetimes, kept_stops;
+    /* fx-r300 c24 (design 21.42): the server's DRI2 invalidations of the
+     * record (a mode or screen size set through the running server, the
+     * same screen and server: DRI2InvalidateBuffers). The backs the clients
+     * held then are remembered so their next PRESENT answers ESTALE (the
+     * client asks CIUKI_DRM_BUFFERS) instead of ending them. */
+    uint32_t invalidations, invalidates, stale_refusals;
+    unsigned int stale_name, stale_win_name;
 } g = { .reason = "unconfigured" };
 static void lifetime_next(void)
 {
@@ -195,8 +202,12 @@ static int h_present(void *ctx, void *client, const struct radeon_kms_image *ima
     const struct fb_device *fb = &e->fb;
     if (!fb->mapped || fb->generation != g.host.generation || fb->windowed) return -ENODEV;
     if (image->cpp * 8u != fb->bpp) return -EINVAL;
-    unsigned int rows = image->height < fb->height ? image->height : fb->height;
-    unsigned int fit = image->width <= fb->width;
+    /* fx-gpuhist round 24: the image's place on the scanout (a window's
+     * box; 0,0 for a lease), clipped to the scanout as before. */
+    if (image->dst_x >= fb->width || image->dst_y >= fb->height) return -EINVAL;
+    unsigned int room_w = fb->width - image->dst_x, room_h = fb->height - image->dst_y;
+    unsigned int rows = image->height < room_h ? image->height : room_h;
+    unsigned int fit = image->width <= room_w;
     uint8_t *row = NULL;
     if (!fit) {
         row = kmalloc((size_t)image->width * image->cpp);
@@ -205,9 +216,9 @@ static int h_present(void *ctx, void *client, const struct radeon_kms_image *ima
     int r = h_enter(NULL);
     if (!r) {
         r = radeon_engine_idle(e);
-        size_t bytes = (size_t)(fit ? image->width : fb->width) * image->cpp;
+        size_t bytes = (size_t)(fit ? image->width : room_w) * image->cpp;
         for (unsigned int y = 0; !r && y < rows; y++) {
-            uint8_t *dst = fb->mapped + (size_t)y * fb->pitch;
+            uint8_t *dst = fb->mapped + (size_t)(image->dst_y + y) * fb->pitch + (size_t)image->dst_x * image->cpp;
             if (fit) r = image->read_row(image, y, dst);
             else if (!(r = image->read_row(image, y, row))) memcpy(dst, row, bytes);
         }
@@ -483,6 +494,12 @@ static int back_acquire(void)
     if (e) { if (e == -EIO) lose("provider_fault"); return e; }
     if (!token || !name || !pitch) return -EIO;
     g.back_held = true; g.back_token = token; g.back_name = name; g.back_pitch = pitch;
+    /* c24: a flink name stays allocated while any handle holds its object
+     * (Linux drm_gem_object_handle_free drops it with the last handle), so a
+     * new back that has the dead or stale back's name means that object is
+     * gone: the name is this back's now (also the c22 dead_name). */
+    if (name == g.stale_name) g.stale_name = 0;
+    if (name == g.dead_name) g.dead_name = 0;
     return 0;
 }
 /* sectioned: false inside the worker's hand-back (the display's change
@@ -525,6 +542,8 @@ static int window_acquire(unsigned int width, unsigned int height)
     if (e) { if (e == -EIO) lose("provider_fault"); return e; }
     if (!token || !name || !pitch) return -EIO;
     g.win_held = true; g.win_token = token; g.win_name = name; g.win_pitch = pitch;
+    if (name == g.stale_win_name) g.stale_win_name = 0;   /* c24: as back_acquire */
+    if (name == g.dead_win_name) g.dead_win_name = 0;
     g.win_width = width; g.win_height = height;
     return 0;
 }
@@ -543,7 +562,8 @@ int radeon_kms_backend_window_layout(const struct render3d_service *s, const str
                                      .width = a->width, .height = a->height, .color_bits = a->format,
                                      .depth_bits = a->levels };
     /* DRI2GetBuffers BackLeft of the window: a back of its size. */
-    if (a->kind == CIUKI_DRM_OPEN) {
+    /* c24 (21.42): CIUKI_DRM_BUFFERS asks again, as OPEN. */
+    if (a->kind == CIUKI_DRM_OPEN || a->kind == CIUKI_DRM_BUFFERS) {
         int e = window_acquire(a->width, a->height);
         if (e) return e;
         info->back = g.win_name;
@@ -553,9 +573,9 @@ int radeon_kms_backend_window_layout(const struct render3d_service *s, const str
     g.layouts++;
     return 0;
 }
-int radeon_kms_backend_present_window(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
-                                      const struct ciuki_drm_info *lease, const struct fb_device *fb,
-                                      const uint32_t (*rect)[6], unsigned count)
+int radeon_kms_backend_present_window(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                                      const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                      const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count)
 {
     (void)ctx;
     const struct radeon_kms_backend_provider *p = g.prov;
@@ -564,11 +584,16 @@ int radeon_kms_backend_present_window(void *ctx, struct linuxdrm_file *file, con
     if (g.away) { g.away_refusals++; return -EAGAIN; }
     if (!record || !lease) return -EINVAL;
     if (lease->back && lease->back == g.dead_win_name) return -ENODEV;
+    /* c24 (21.42): invalidated by the server: re-query (CIUKI_DRM_BUFFERS). */
+    if (lease->back && lease->back == g.stale_win_name) { g.stale_refusals++; return -ESTALE; }
     if (!g.win_held || lease->back != g.win_name) return -EOPNOTSUPP;
     if (!fb || fb->width != p->width || fb->height != p->height || fb->bpp != p->bpp ||
         fb->generation != p->generation || record->cpp * 8u != p->bpp) return -EACCES;
+    /* c24 (design 21.41): the adapter's held object, never the handle
+     * (the client may have closed it or named another object with it). */
     unsigned int name = 0;
-    int e = radeon_kms_handle_name(file, record->handle, &name);
+    if (!frame) return -EINVAL;
+    int e = radeon_kms_object_name(file, frame, &name);
     if (e) return e;
     if (name != g.win_name || record->offset || record->pitch != g.win_pitch || record->width != g.win_width ||
         record->height != g.win_height) return -EINVAL;
@@ -625,7 +650,8 @@ static int provider_layout(const struct render3d_service *s, const struct ciuki_
      * (DRI2GetBuffers BackLeft of the screen) and presents it. A smaller
      * client gets no back: PRESENT then has nothing to copy (-EOPNOTSUPP),
      * as the provider keeps no CPU copy path into its front. */
-    if (a->kind == CIUKI_DRM_OPEN && a->width == p->width && a->height == p->height && !back_acquire()) {
+    if ((a->kind == CIUKI_DRM_OPEN || a->kind == CIUKI_DRM_BUFFERS) && a->width == p->width && a->height == p->height &&
+        !back_acquire()) {
         info->back = g.back_name;
         info->color_pitch = g.back_pitch;
         g.back_offers++;
@@ -647,6 +673,9 @@ static int provider_present(struct linuxdrm_file *file, const struct ciuki_drm_p
      * layout change on the return): the lease is lost, as after a resize
      * whose DRI2 invalidation the client never saw. */
     if (lease && lease->back && lease->back == g.dead_name) return -ENODEV;
+    /* c24 (21.42): the server invalidated this back (another mode or size on
+     * the same screen): the client asks its buffers again. */
+    if (lease && lease->back && lease->back == g.stale_name) { g.stale_refusals++; return -ESTALE; }
     if (!g.back_held || !lease || !lease->back || lease->back != g.back_name) return -EOPNOTSUPP;
     unsigned int name = 0;
     int e = radeon_kms_handle_name(file, record->handle, &name);
@@ -667,6 +696,9 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
                   struct ciuki_drm_info *info)
 {
     (void)ctx;
+    /* c24 (design 21.36/21.41): a window drawable's client on the provider
+     * gets its own back (DRI2GetBuffers of a window), never the screen's. */
+    if (g.prov && s->window_open) return radeon_kms_backend_window_layout(s, a, info);
     if (g.prov) return provider_layout(s, a, info);
     const struct radeon_engine *e = g.host.engine;
     if (!g.selected || g.lost || !e || s->generation != g.host.generation) return -ENODEV;
@@ -685,8 +717,11 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
      * by blitting into it with the GPU (sdk/gallium/r300.c). front 0: the
      * CPU fallback (CIUKI_DRM_IOCTL_PRESENT -> present_bo). */
     unsigned int name = 0, pitch = 0;
-    if (a->kind == CIUKI_DRM_OPEN && g.loaded && a->width == e->fb.width && a->height == e->fb.height &&
-        !radeon_kms_scanout_name(&name, &pitch)) {
+    /* fx-gpuhist round 24: never for a window drawable's client (its
+     * frame reaches the screen only through the window's boxes,
+     * present_window_bo), whatever its size. */
+    if (a->kind == CIUKI_DRM_OPEN && !s->window_open && g.loaded && a->width == e->fb.width &&
+        a->height == e->fb.height && !radeon_kms_scanout_name(&name, &pitch)) {
         info->front = name;
         info->color_pitch = pitch;
         g.scanout_offers++;
@@ -714,6 +749,45 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         e = radeon_kms_present(file, &req);
     }
     if (e) g.present_failures++;
+    return e;
+}
+
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (adapter.h present_window_bo; round 25: `frame`, the
+ * object the adapter holds, never the record's handle): the object it recorded,
+ * copied box by box into the window's visible boxes with present_bo's CPU
+ * fallback (the retained CP released first, the module's writers' wait,
+ * radeon2d's engine idle inside its presenter section: h_present), the
+ * screen the kernel names being this owner's scanout. The GPU path of a
+ * whole-mode lease (the client's blit into the scanout object) is never
+ * offered to a window's client (layout). No box: nothing of this owner is
+ * in flight (every copy completed inside its request). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                             const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
+{
+    /* c24 (design 21.41): on the KMS provider the server copies the
+     * window's own back through its boxes (DRI2CopyRegion for a window). */
+    if (g.prov) return radeon_kms_backend_present_window(ctx, file, frame, record, lease, screen, rect, count);
+    (void)ctx;
+    const struct radeon_engine *en = g.host.engine;
+    if (!g.loaded || g.lost || !en) return -ENODEV;
+    if (!screen || screen->width != en->fb.width || screen->height != en->fb.height || screen->bpp != en->fb.bpp ||
+        screen->generation != en->fb.generation || record->cpp * 8u != en->fb.bpp) return -EACCES;
+    if (!frame || record->width > lease->width || record->height > lease->height || count > RADEON_KMS_PRESENT_RECTS)
+        return -EINVAL;
+    if (!count) return 0;
+    unsigned int r[RADEON_KMS_PRESENT_RECTS][6];
+    for (unsigned i = 0; i < count; i++)
+        for (unsigned k = 0; k < 6; k++) r[i][k] = rect[i][k];
+    int e = radeon_kms_owner_release();
+    if (!e) {
+        const struct radeon_kms_present plane = { record->handle, record->offset, record->pitch, record->width,
+                                                  record->height, record->cpp };
+        e = radeon_kms_present_rects(file, frame, &plane, (const unsigned int (*)[6])r, count);
+    }
+    if (e) g.present_failures++;
+    else g.window_presents++;
     return e;
 }
 
@@ -770,7 +844,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
      * poll releases a parked claim. */
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
                                              .present_bo = present_bo, .poll = owner_poll,
-                                             .authenticate = authenticate_client };
+                                             .authenticate = authenticate_client,
+                                             .present_window_bo = present_window_bo };   /* fx-gpuhist round 24 */
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;
@@ -881,7 +956,8 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)
         .provider = g.prov != NULL, .back_offers = g.back_offers, .provider_presents = g.provider_presents,
         .authentications = g.authentications, .away = g.away, .aways = g.aways, .resumes = g.resumes,
         .away_refusals = g.away_refusals, .window_offers = g.window_offers, .window_presents = g.window_presents,
-        .lease_epoch = lease_epoch(NULL), .kept_stops = g.kept_stops };
+        .lease_epoch = lease_epoch(NULL), .kept_stops = g.kept_stops,
+        .invalidates = g.invalidates, .stale_refusals = g.stale_refusals };
 }
 
 #ifdef CIUKI_RADEON_KMS_BACKEND_HOST
@@ -928,6 +1004,21 @@ void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *p)
             g.back_token = g.back_name = g.back_pitch = 0;
             g.win_token = g.win_name = g.win_pitch = g.win_width = g.win_height = 0;
             g.epoch = p->epoch;
+            g.invalidations = p->invalidations;
+            g.stale_name = g.stale_win_name = 0;
+        } else if (p->invalidations != g.invalidations) {
+            /* c24 (design 21.42): the same screen of the same server set
+             * another mode or size (xf86RandR12CrtcSet/ScreenSetSize): the
+             * server invalidated every DRI2 buffer (DRI2InvalidateBuffers)
+             * and freed its own. The clients keep their files and this
+             * lifetime; the backs they hold are stale. */
+            if (g.back_held) g.stale_name = g.back_name;
+            if (g.win_held) g.stale_win_name = g.win_name;
+            g.back_held = g.release_owed = g.win_held = g.win_release_owed = false;
+            g.back_token = g.back_name = g.back_pitch = 0;
+            g.win_token = g.win_name = g.win_pitch = g.win_width = g.win_height = 0;
+            g.invalidations = p->invalidations;
+            g.invalidates++;
         } else {
             if (g.release_owed) back_release(true);
             if (g.win_release_owed) window_release(true);
@@ -955,6 +1046,7 @@ void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *p)
         g.prov = NULL;
         g.away = false;
         g.dead_name = g.dead_win_name = 0;
+        g.stale_name = g.stale_win_name = 0;
         g.owner.device = NULL;
         g.reason = g.lost ? g.reason : "provider_withdrawn";
         return;
@@ -965,7 +1057,9 @@ void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *p)
     g.back_held = g.release_owed = g.win_held = g.win_release_owed = false;
     g.away = p->away;
     g.epoch = p->epoch;
+    g.invalidations = p->invalidations;
     g.dead_name = g.dead_win_name = 0;
+    g.stale_name = g.stale_win_name = 0;
     g.reason = g.lost ? g.reason : "provider";
 }
 

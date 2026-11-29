@@ -557,6 +557,29 @@ def host_tier(common=None):
     # glue over fake kernel ops.
     vram = hdir / "kms_vram.o"
     run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c", "-o", vram])
+    # fx-r300 c24 (design 21.41): the real shared DRM framework and the real
+    # Linux DRM adapter, for the end-to-end window client of
+    # radeon_kms_drm_e2e.c. The glue defines the adapter's registration
+    # names for the owner tests, so every global the adapter defines is
+    # renamed e2e_<name> (its references to the layer and drm.c stay).
+    drm_framework = hdir / "drm_framework.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/drm/drm.c", "-o", drm_framework])
+    adapter = hdir / "linuxdrm_adapter_e2e.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/linuxdrm/adapter.c", "-o", adapter])
+    # ASan's one-definition indicators (__odr_asan_gen_<name>) follow their
+    # variable's new name.
+    odr = "__odr_asan_gen_"
+    adapter_defs = sorted({line.split()[2] for line in nm(adapter, "-g", "--defined-only")
+                           if len(line.split()) == 3 and (line.split()[2].startswith(odr)
+                                                          or not line.split()[2].startswith("__"))})
+    assert "linuxdrm_ciuki_driver" in adapter_defs and "linuxdrm_ciuki_register" in adapter_defs, adapter_defs
+    adapter_rename = hdir / "linuxdrm_adapter_e2e.syms"
+    adapter_rename.write_text("".join(f"{name} {odr}e2e_{name[len(odr):]}\n" if name.startswith(odr) else
+                                      f"{name} e2e_{name}\n" for name in adapter_defs))
+    run(["llvm-objcopy", "--redefine-syms=" + str(adapter_rename), adapter])
+    drm_e2e = hdir / "radeon_kms_drm_e2e.o"
+    run(["clang", *kernel_host, "-std=gnu11", "-I", ROOT / "tests/host", "-c", ROOT / "tests/host/radeon_kms_drm_e2e.c",
+         "-o", drm_e2e])
     native_front = hdir / "kms_front.o"
     run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_front.c", "-o", native_front])
     native_front_test = hdir / "kms_front_test.o"
@@ -587,7 +610,7 @@ def host_tier(common=None):
     run(["llvm-objcopy", "--redefine-syms=" + str(rename), front_fixture])
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
-    backend_objects = [backend, glue, vram, native_front, native_front_test, front_fixture,
+    backend_objects = [backend, glue, drm_framework, adapter, drm_e2e, vram, native_front, native_front_test, front_fixture,
                        *native_ddx_objects(hdir, common, objects + lobjs + [native_front, native_front_test, front_fixture]),
                        activation_ddx_object(hdir, common)]
     defined, undefined = set(), set()

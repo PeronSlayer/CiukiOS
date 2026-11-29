@@ -352,6 +352,20 @@ static int present(struct shim *s, const struct cg_drm_present_record *p)
                                      (uint64_t)(uintptr_t)rows, row, &USER));
         for (uint32_t y = 0; y < p->height; y++)
             CHECK(!memcmp(rows + (size_t)y * row, own.fb.mapped + (size_t)y * own.fb.pitch, row));
+        /* fx-gpuhist round 25 (lead decision 2): the window present's GTT
+         * path reads the object the adapter holds (linuxdrm_bo_hold), never
+         * the handle: the same rows. */
+        struct drm_gem_object *frame = NULL;
+        CHECK(!linuxdrm_bo_hold(s->file, p->handle, &frame) && frame);
+        unsigned char *again = malloc((size_t)row * p->height);
+        CHECK(again);
+        CHECK(!i915_port_present_gtt_object(s->file, frame, p->offset, p->pitch, row, p->height,
+                                            (uint64_t)(uintptr_t)again, row, &USER));
+        CHECK(!memcmp(again, rows, (size_t)row * p->height));
+        CHECK(i915_port_present_gtt_object(s->file, NULL, p->offset, p->pitch, row, p->height,
+                                           (uint64_t)(uintptr_t)again, row, &USER) == -EINVAL);
+        linuxdrm_bo_put(s->file, frame);
+        free(again);
         free(rows);
         s->presents++;
         return 0;
@@ -479,10 +493,12 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
                          WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, own.device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
+    /* fx-gpuhist round 24: declared before its first use (a compile error of
+     * the committed file: `backend` was used one statement too early). */
+    const struct render3d_backend *backend = render3d_intel_i915_backend();
     int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "gallium e2e platform %04x: probe %d %s / %s\n", s->pci, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
-    const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(backend->drm == &linuxdrm_ciuki_driver && backend->qualified(NULL, own.fb.generation));
     own.svc = calloc(1, sizeof(*own.svc));
     CHECK(own.svc);

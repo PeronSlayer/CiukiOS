@@ -189,7 +189,7 @@ static bool config_valid(const struct sis_mesa_config *c) {
        (c->color_bits!=16 && c->color_bits!=32) || (c->depth_bits!=16 && c->depth_bits!=24) ||
        (c->heap_first&4095) || !c->heap_bytes || (c->heap_bytes&4095) ||
        (uint64_t)c->heap_first+c->heap_bytes>CM_SIS_SHADOW_END ||
-       c->color_pitch!=c->width*c->color_bits/8 || c->depth_pitch!=((c->width*(c->depth_bits==16?2:4)+3)&~3u)) return false;
+       c->color_pitch!=((c->width*c->color_bits/8+3)&~3u) || /* sis_alloc.c ALIGNMENT(w * cpp, 4) */ c->depth_pitch!=((c->width*(c->depth_bits==16?2:4)+3)&~3u)) return false;
     uint32_t at[]={c->front,c->back,c->depth,c->texture};
     uint64_t len[]={(uint64_t)c->color_pitch*c->height+20,(uint64_t)c->color_pitch*c->height+20,
         (uint64_t)c->depth_pitch*c->height+20,c->texture_bytes};

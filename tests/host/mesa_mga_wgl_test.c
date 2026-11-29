@@ -68,11 +68,21 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+/* fx-gpuhist round 24: the kernel's matrox/mesa_owner.c present_window (its per-box BITBLT runs at register level in
+ * tests/host/mga_window_present_test.c): the intact front plane into the drawable's two boxes, admitted against the
+ * window (the client's planes have the window's size) and the screen. */
+static unsigned window_copies;
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct mga_mock *m=p;
+    assert(m==&model.gpu && fb->generation==model.generation && fb->bpp==32 && m->config.color_bits==32 && plane==CIUKI_DRM_FRONT);
+    assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,m->config.width,m->config.height));
+    window_copies+=w->count;return 0;
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a,&fb,&window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     /* fx-q3cpu round 5: through the production transport's copies. */
     return drm_model_dispatch(model.service,10,a,data,&fb,lease);
 }
@@ -87,7 +97,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,mga_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,mga_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -99,6 +109,10 @@ int main(int argc,char **argv) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("MGA", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: two swaps, two boxes each, through the kernel table's present_window; the window's client
+     * was opened and closed with its context; the counters below start from the full-screen case. */
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents && model.gpu.triangles==2);
+    model.opens=model.closes=0;model.gpu.triangles=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];

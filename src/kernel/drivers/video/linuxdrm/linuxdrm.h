@@ -544,6 +544,32 @@ struct linuxdrm_bo_view {
 };
 int linuxdrm_bo_vmap(struct linuxdrm_file *, uint32_t handle, struct linuxdrm_bo_view *);
 void linuxdrm_bo_vunmap(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+/* fx-gpuhist round 25 (lead decision 2): a reference to a file's GEM object
+ * held across requests, as a framebuffer holds its objects in Linux v6.1.100
+ * (drm_gem_framebuffer_helper.c drm_gem_fb_init_with_funcs: the handle is
+ * looked up once at creation, drm_gem_object_lookup taking the reference;
+ * drm_gem_fb_destroy: drm_gem_object_put), so a later DRM_IOCTL_GEM_CLOSE of
+ * the handle leaves the object alive until the holder drops it. The pointer
+ * is the Linux side's struct drm_gem_object (incomplete here, as struct
+ * drm_file above): the module's own code uses it inside its layer
+ * operations, the CiukiOS side only passes it on.
+ * linuxdrm_bo_hold: 0 with *object; -ENOENT for an unknown handle (the
+ * answer of drm_gem_fb_init_with_funcs), -EIO for a quarantined device or a
+ * lost owner, -EINVAL without a file. linuxdrm_bo_put drops the reference
+ * (drm_gem_object_put: the module's free when it was the last one) as one
+ * operation of the file's device, before linuxdrm_close of that file; on a
+ * quarantined device it enters nothing and the reference stays with the
+ * retained module (every object of a quarantined module stays for the
+ * boot): the caller forgets the pointer in every case. linuxdrm_bo_size is
+ * the object's size (fixed for its life). linuxdrm_bo_vmap_object is
+ * linuxdrm_bo_vmap of a held object (the view takes its own reference,
+ * released by linuxdrm_bo_vunmap). linuxdrm_stats.bo_holds_ciuki counts the
+ * references held. */
+struct drm_gem_object;
+int linuxdrm_bo_hold(struct linuxdrm_file *, uint32_t handle, struct drm_gem_object **);
+void linuxdrm_bo_put(struct linuxdrm_file *, struct drm_gem_object *);
+linuxdrm_u64 linuxdrm_bo_size(const struct drm_gem_object *);
+int linuxdrm_bo_vmap_object(struct linuxdrm_file *, struct drm_gem_object *, struct linuxdrm_bo_view *);
 
 /* ---- round 4: the mode provider's seam (doc 13.2; PROVIDER modules) -----
  * The CiukiOS owner of a PROVIDER module sets modes as Linux's fbdev
@@ -611,6 +637,8 @@ struct linuxdrm_stats {
     /* fx-i915 round 9 (appended): runs a WC/UC view changed (PAT), user
      * releases (exit) and invalidations run */
     uint32_t caching_converted_ciuki, user_releases_ciuki, user_invalidations_ciuki;
+    /* fx-gpuhist round 25 (appended): object references held (linuxdrm_bo_hold) */
+    uint32_t bo_holds_ciuki;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */

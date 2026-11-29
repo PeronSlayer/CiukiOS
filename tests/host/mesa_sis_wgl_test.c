@@ -20,6 +20,7 @@ static struct {
     unsigned uploads,uploaded,reads,presents,opens,closes;
     unsigned token,generation;
     int qualified,no_lease;
+    unsigned bpp,queries;   /* fx-gpuhist round 25: the desktop depth (32, or 16 in the desktop16 run) */
     HDC dc;
     unsigned char *texture;
 } model;
@@ -32,7 +33,7 @@ BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
-BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
+BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=model.bpp;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
@@ -43,13 +44,22 @@ void w32_user_display_release(uintptr_t window) { assert(window==7); }
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
-    (void)s; assert(a->format==32 && (a->levels==16 || a->levels==24));
+    (void)s; assert(a->format==model.bpp && (a->levels==16 || a->levels==24));
     struct sis_mesa_config c=layout();
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
+    /* fx-gpuhist round 25: the kernel owner's 16-bit layout (sis/mesa_owner.c: ALIGNMENT(640 * 2, 4)). */
+    if(model.bpp==16) { c.color_bits=16;c.color_pitch=1280; }
+    if(a->kind==CIUKI_DRM_QUERY) {
+        /* The capability QUERY (opengl32's 16-bit window branch names the family by it): no device, as sis/mesa_owner.c. */
+        *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=3,.chipset=0x0300,.generation=model.generation,
+            .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.color_pitch=c.color_pitch,
+            .depth_pitch=c.depth_pitch,.aperture_pitch=2560};
+        model.queries++;*p=NULL;return 0;
+    }
     struct sis_mesa_host h={&model.gpu,allocate,deallocate,submit,gpu_idle};
     model.gpu.drm=sis_mesa_create(&h,&c); assert(model.gpu.drm);
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=3,.chipset=0x0300,.generation=model.generation,
-        .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
+        .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=2560};
     model.opens++; *p=&model.gpu;return 0;
@@ -67,11 +77,32 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+/* fx-gpuhist round 24: the kernel's windowed swap (sis/mesa_owner.c present_window -> sis3d.c sis3d_mesa_present_rects,
+ * one 2D blit per box): the client's front plane into the drawable's boxes, admitted against the window and the screen. */
+static unsigned window_copies;
+/* fx-gpuhist round 25: on the 16 bpp desktop the copy runs on a fake RGB565 screen: each translated box
+ * (drm_window_rects) moves the client's 16-bit plane (a pattern standing in for its front buffer) at cpp 2; the
+ * register-level BLIT_DEPTH_16 form runs in sis_window_present_test.c on the real owner. */
+static uint16_t screen16[1024*768];
+static uint16_t plane16(uint32_t x,uint32_t y) { return (uint16_t)(x*5u+y*11u+3u); }
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    (void)p;
+    assert(fb->generation==model.generation && fb->bpp==model.bpp && fb->width==1024 && plane==CIUKI_DRM_FRONT);
+    assert(fb->pitch==1024*(model.bpp/8) && (model.bpp==32 || (fb->green_size==6 && fb->red_pos==11)));
+    assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,640,480));
+    if(model.bpp==16) {
+        uint32_t rect[R3D_WINDOW_BOXES][6];unsigned n=drm_window_rects(w,rect);
+        for(unsigned i=0;i<n;i++) for(uint32_t y=0;y<rect[i][5];y++) for(uint32_t x=0;x<rect[i][4];x++)
+            screen16[(rect[i][3]+y)*1024+rect[i][2]+x]=plane16(rect[i][0]+x,rect[i][1]+y);
+    }
+    window_copies+=w->count;return 0;
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    struct fb_device fb={.width=640,.height=480,.bpp=model.bpp,.pitch=640*(model.bpp/8),.generation=model.generation};
+    if(model.bpp==16) { fb.red_size=5;fb.red_pos=11;fb.green_size=6;fb.green_pos=5;fb.blue_size=5; }
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a,&fb,&window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
 }
 static void triangle(void) {
@@ -81,11 +112,58 @@ static void triangle(void) {
     w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,1);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,1);w32_glVertex3f(-.5f,.5f,0);
     w32_glEnd();
 }
+/* fx-gpuhist round 25 (lead decision 3): the SiS 300 on an R5G6B5 16 bpp desktop. Mesa 7.11.2 sis_screen.c
+ * sisFillInModes builds 5:6:5 visuals at 16 bpp, so the windowed context (opengl32 gl_module_window16 names family 3
+ * by the QUERY) and the full-screen lease are hardware RGB565 contexts whose streams the copied verifier admits. */
+static int desktop16(void) {
+    model.token=11;model.generation=12;model.qualified=1;model.bpp=16;
+    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,present_window,NULL,NULL,NULL,NULL, NULL /* fx-r300 c24 buffers */};
+    const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
+    model.service=calloc(1,sizeof(*model.service));assert(model.service);
+    model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
+    model.service->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    model.texture=calloc(1,layout().texture_bytes);assert(model.texture);
+    static uint16_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,16,0,1);
+    model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=16,.cDepthBits=16};
+    int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    window_model_case("SiS", model.dc, model.service, &model.opens, 1);
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents && model.queries>=1 && !model.gpu.rejected);
+    for(uint32_t y=0;y<768;y++) for(uint32_t x=0;x<1024;x++) {
+        int in=(x>=100 && x<420 && y>=50 && y<530) || (x>=420 && x<740 && y>=50 && y<290);
+        assert(screen16[y*1024+x]==(in?plane16(x-100,y-50):0));
+    }
+    /* The full-screen 16-bit lease: an RGB565/Z16 hardware context, frames presented, no software span. */
+    model.opens=model.closes=0;model.gpu.triangles=0;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    assert(gl_current()->mesa_private && model.opens==1);
+    GLint bits[4]={0};w32_glGetIntegerv(GL_RED_BITS,&bits[0]);w32_glGetIntegerv(GL_GREEN_BITS,&bits[1]);
+    w32_glGetIntegerv(GL_BLUE_BITS,&bits[2]);w32_glGetIntegerv(GL_DEPTH_BITS,&bits[3]);
+    assert(bits[0]==5 && bits[1]==6 && bits[2]==5 && bits[3]==16);
+    w32_glViewport(0,0,640,480);w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);
+    for(unsigned frame=0;frame<3;frame++) {
+        w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();
+        assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
+        struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+        assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
+    }
+    assert(model.presents==3 && model.gpu.triangles==3 && !model.gpu.rejected);
+    assert((model.gpu.state[0xa20/4]&0x7f0000)==0x110000 && (model.gpu.state[0xa20/4]&0xfff)==1280/4); /* DST_FORMAT_RGB_565 */
+    assert((model.gpu.state[0xa08/4]&0x1f00000)==0 && (model.gpu.state[0xa08/4]&0xfff)==1280/4);        /* SiS_ZFORMAT_Z16 */
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==1 && !model.service->drm);
+    assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
+    puts("WGL -> complete SiS on an R5G6B5 16 bpp desktop: QUERY names family 3, windowed 16-bit hardware context presented "
+         "as two boxes per swap on the fake RGB565 screen, full-screen RGB565/Z16 lease with DST_FORMAT_RGB_565 / Z16 at "
+         "pitch 1280, three GPU frames, zero software spans, nothing refused by the verifier PASS");
+    return 0;
+}
 int main(int argc,char **argv) {
-    (void)argv;
     setbuf(stdout,NULL);
+    if(argc>1 && !strcmp(argv[1],"desktop16")) return desktop16();
+    model.bpp=32;
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -97,6 +175,10 @@ int main(int argc,char **argv) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("SiS", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: the window case opened and closed one hardware client; its two swaps were two copies of
+     * two boxes each, no full-screen PRESENT. The counters below start after it. */
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents);
+    model.opens=model.closes=0;model.gpu.triangles=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];

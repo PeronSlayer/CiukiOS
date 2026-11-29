@@ -9,15 +9,45 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # gates when the lead requests the sandbox subset. Never change sanitizer
 # defaults in the tests themselves.
 skip_h1=false
-if [[ ${1:-} == --skip-h1 ]]; then
-    skip_h1=true; shift
-    export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1
-fi
-if (($#)); then printf 'usage: %s [--skip-h1]\n' "$0" >&2; exit 2; fi
+# fx-r300 c24 (lead decision 4 of 2026-11-29 10:52; the script's owner fx-kmod
+# is merged and gone): --group PATTERN (repeatable; a bash glob on the group
+# name, e.g. 'k2-unbind-*') runs only the matching groups, so a lane can run
+# its groups through this script within the 15-minute bound; --list prints
+# every group name and runs nothing. A pattern that matches no group fails
+# (exit 2). Without either option the whole suite runs, as before.
+kmod_patterns=() kmod_list=false
+while (($#)); do
+    case $1 in
+        --skip-h1) skip_h1=true; export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1; shift ;;
+        --group) (($# >= 2)) || { printf 'usage: %s [--skip-h1] [--list] [--group PATTERN]...\n' "$0" >&2; exit 2; }
+                 kmod_patterns+=("$2"); shift 2 ;;
+        --group=*) kmod_patterns+=("${1#--group=}"); shift ;;
+        --list) kmod_list=true; shift ;;
+        *) printf 'usage: %s [--skip-h1] [--list] [--group PATTERN]...\n' "$0" >&2; exit 2 ;;
+    esac
+done
 out="$root/build/host/kmod"
 mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 source "$root/tests/host/runner.sh"
+if $kmod_list || ((${#kmod_patterns[@]})); then
+    # Every group still goes through runner.sh's host_run_group (unchanged);
+    # this wrapper only decides whether it runs.
+    eval "$(declare -f host_run_group | sed '1s/^host_run_group/kmod_run_selected_group/')"
+    kmod_matched=()
+    host_run_group() {
+        local name=$1 pattern
+        if $kmod_list; then printf '%s\n' "$name"; return 0; fi
+        for pattern in "${kmod_patterns[@]}"; do
+            # shellcheck disable=SC2053 # the pattern is a glob on purpose
+            if [[ $name == $pattern ]]; then
+                kmod_matched+=("$pattern")
+                kmod_run_selected_group "$@"
+                return 0
+            fi
+        done
+    }
+fi
 SAN=(-fsanitize=address,undefined -fno-sanitize-recover=undefined)
 CC=(clang -std=c17 -O1 -g -Wall -Wextra -Werror "${SAN[@]}" -I "$root/src/kernel/include")
 
@@ -366,4 +396,10 @@ k2_addin() {
 }
 host_run_group k2-addin-lifecycle k2_addin
 
+if $kmod_list; then exit 0; fi
+for pattern in "${kmod_patterns[@]}"; do
+    found=false
+    for used in "${kmod_matched[@]}"; do [[ $used == "$pattern" ]] && found=true; done
+    if ! $found; then printf 'host_kmod_tests.sh: --group %s matches no group (see --list)\n' "$pattern" >&2; exit 2; fi
+done
 host_summary kmod

@@ -928,6 +928,12 @@ LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
     "xddx_open": ("xddx", "xddx_destroy"),
     # Native event callbacks/closures stay live through dispatch return.
     "RegisterBlockAndWakeupHandlers": ("xddx", "xddx_destroy"),
+    # The historical physical transaction also retains its CKM identity
+    # before backend attachment and after detach during 2D restoration.
+    "xddx_fbman_hold": ("xddx", "xddx_fbman_release"),
+    # Historical setup may retain providers before an X port attaches,
+    # and after it detached. Failed setup/close still pins those bindings.
+    "gpuhist_dri_owner_open": ("gpuhist_dri_owner", "gpuhist_dri_owner_close"),
 }
 
 

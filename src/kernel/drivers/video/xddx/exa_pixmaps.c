@@ -246,9 +246,16 @@ static Bool modify_header(PixmapPtr p, int w, int h, int depth, int bpp, int pit
     struct exa_storage *n = storage(p, FALSE);
     struct xddx_screen *s = p ? state(p->drawable.pScreen) : NULL;
     if (!n || !ready(s) || n->access || w > 32767 || h > 32767) return FALSE;
-    /* Existing driver storage cannot be resized behind the driver's back. */
+    /* Existing driver storage cannot be resized behind the driver's back.
+     * fx-r300 c24 (design 21.44): except the screen pixmap, whose storage
+     * is the DDX's front: a resize (ATI drmmode_xf86crtc_resize, from
+     * xf86RandR12ScreenSetSize) attaches the new front object first
+     * (radeon_set_pixmap_bo) and then sets the header, which X.Org 1.7.7
+     * exaModifyPixmapHeader_driver (exa_driver.c 126-171) accepts, taking
+     * the new pitch as the pixmap's (sys_pitch, exaSetFbPitch). */
     Bool empty = !p->drawable.width || !p->drawable.height;
-    if (!bits && !empty && (n->owned || n->sys) && ((w > 0 && w != p->drawable.width) ||
+    const Bool screen_pixmap = p->drawable.pScreen && p == &p->drawable.pScreen->pixmap;
+    if (!bits && !empty && !screen_pixmap && (n->owned || n->sys) && ((w > 0 && w != p->drawable.width) ||
         (h > 0 && h != p->drawable.height) || (depth > 0 && depth != p->drawable.depth) ||
         (bpp > 0 && bpp != p->drawable.bitsPerPixel) ||
         (pitch > 0 && pitch != p->devKind))) return FALSE;
@@ -262,8 +269,8 @@ static Bool modify_header(PixmapPtr p, int w, int h, int depth, int bpp, int pit
     if (bits) {
         release_storage(n);
         n->sys = bits; n->sys_pitch = p->devKind; n->external = n->sys_active = TRUE;
-    } else if (!n->value || empty) n->sys_pitch = p->devKind;
-    if (empty) n->gpu_pitch = p->devKind;
+    } else if (!n->value || empty || screen_pixmap) n->sys_pitch = p->devKind;
+    if (empty || (screen_pixmap && !bits && pitch > 0)) n->gpu_pitch = p->devKind;
     p->devPrivate.ptr = NULL;
     return TRUE;
 }

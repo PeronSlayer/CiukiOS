@@ -76,4 +76,15 @@ int ciuki_radeon_kms_window_release(struct xddx *, unsigned token);
  * CRTC keeps its previous mode on a refusal, xf86CrtcSetMode restores it). */
 int ciuki_radeon_kms_crtc_valid(struct xddx *, unsigned width, unsigned height, unsigned bpp);
 int ciuki_radeon_kms_crtc_set(struct xddx *, unsigned width, unsigned height);
+/* fx-r300 c24 (design 21.44): RandR 1.0 RRSetScreenConfig's path for a size
+ * other than the screen's: valid (read-only: 0 when the compat output has
+ * a probed mode of that size inside the CRTC configuration's size range,
+ * unrotated, the screen's bpp, a size the screen does not have; -95
+ * otherwise) and set (the CRTC off, ATI's drmmode_xf86crtc_resize, the
+ * mode on the CRTC; a new front buffer object, so a new scanout
+ * framebuffer: ciuki_radeon_kms_scanout answers it). A refused resize
+ * leaves the old screen and mode (-12); a mode refused after the resize
+ * restores both (-5). */
+int ciuki_radeon_kms_screen_valid(struct xddx *, unsigned width, unsigned height, unsigned bpp);
+int ciuki_radeon_kms_screen_set(struct xddx *, unsigned width, unsigned height);
 #endif

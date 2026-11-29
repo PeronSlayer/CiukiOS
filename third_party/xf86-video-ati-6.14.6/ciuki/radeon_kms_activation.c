@@ -342,3 +342,70 @@ int ciuki_radeon_kms_crtc_set(struct xddx *p, unsigned width, unsigned height)
     if (!xf86CrtcSetMode(crtc, &mode, RR_Rotate_0, 0, 0)) return -5;
     return p->fault ? -5 : 0;
 }
+
+/* fx-r300 c24 (docs/design/f7-family-radeon-r300.md 21.44, lead decision 1
+ * of 2026-11-29 10:52): a present lease's mode larger than (or, on the
+ * return, other than) the server's screen, as an X client's RandR 1.0
+ * RRSetScreenConfig (X.Org 1.7.7 randr/rrscreen.c 914-947): every CRTC off
+ * (RRCrtcSet with no mode: xf86RandR12CrtcSet 1206-1238 clears
+ * crtc->enabled, then xf86DisableUnusedFunctions), RRScreenSizeSet ->
+ * xf86RandR12ScreenSetSize (xf86RandR12.c 680-745: the driver's resize,
+ * ATI's unchanged drmmode_xf86crtc_resize, drmmode_display.c 1269-1449: a
+ * new front buffer object of the new size, drmModeAddFB, the old one
+ * removed; then the screen and its pixmap take the size), then RRCrtcSet
+ * with the mode (native xf86CrtcSetMode, which saves the desired mode for
+ * EnterVT). Native differences: no root window, panning or RandR event
+ * (no X protocol); EnableDisableFBAccess is the native no-op. */
+int ciuki_radeon_kms_screen_valid(struct xddx *p, unsigned width, unsigned height, unsigned bpp)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    ScrnInfoPtr scrn = p->current->scrn;
+    xf86CrtcConfigPtr config = scrn ? XF86_CRTC_CONFIG_PTR(scrn) : NULL;
+    xf86OutputPtr o = NULL;
+    xf86CrtcPtr crtc = scrn ? crtc_of(scrn, &o) : NULL;
+    if (!crtc || !config || !config->funcs || !config->funcs->resize || !width || !height ||
+        bpp != (unsigned)scrn->bitsPerPixel || crtc->rotation != RR_Rotate_0 || !probed_mode(o, width, height) ||
+        (int)width < config->minWidth || (int)width > config->maxWidth || (int)height < config->minHeight ||
+        (int)height > config->maxHeight || (width == (unsigned)scrn->virtualX && height == (unsigned)scrn->virtualY))
+        return -95;
+    return 0;
+}
+int ciuki_radeon_kms_screen_set(struct xddx *p, unsigned width, unsigned height)
+{
+    ScreenPtr screen;
+    int e = present_server(p, &screen);
+    if (e) return e;
+    ScrnInfoPtr scrn = p->current->scrn;
+    if (ciuki_radeon_kms_screen_valid(p, width, height, (unsigned)scrn->bitsPerPixel)) return -95;
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    xf86OutputPtr o = NULL;
+    xf86CrtcPtr crtc = crtc_of(scrn, &o);
+    DisplayModeRec mode = *probed_mode(o, width, height), previous = crtc->mode;
+    const int old_width = scrn->virtualX, old_height = scrn->virtualY;
+    PixmapPtr pixmap = screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+    /* RRCrtcSet(crtc, NULL): the CRTC off. */
+    crtc->enabled = FALSE;
+    xf86DisableUnusedFunctions(scrn);
+    /* xf86RandR12ScreenSetSize. */
+    if (scrn->EnableDisableFBAccess) scrn->EnableDisableFBAccess(scrn->scrnIndex, FALSE);
+    Bool resized = config->funcs->resize(scrn, (int)width, (int)height);
+    if (resized) {
+        screen->width = scrn->virtualX;
+        screen->height = scrn->virtualY;
+        if (pixmap) { pixmap->drawable.width = (unsigned short)width; pixmap->drawable.height = (unsigned short)height; }
+    }
+    if (scrn->EnableDisableFBAccess) scrn->EnableDisableFBAccess(scrn->scrnIndex, TRUE);
+    /* RRCrtcSet(crtc, mode): the new mode, or the previous one on the
+     * screen it had (a refused resize changed nothing). */
+    crtc->enabled = TRUE;
+    if (resized && xf86CrtcSetMode(crtc, &mode, RR_Rotate_0, 0, 0)) return p->fault ? -5 : 0;
+    if (resized && config->funcs->resize(scrn, old_width, old_height)) {
+        screen->width = scrn->virtualX;
+        screen->height = scrn->virtualY;
+        if (pixmap) { pixmap->drawable.width = (unsigned short)old_width; pixmap->drawable.height = (unsigned short)old_height; }
+    }
+    if (!xf86CrtcSetMode(crtc, &previous, RR_Rotate_0, 0, 0)) return -5;
+    return resized ? -5 : -12;
+}

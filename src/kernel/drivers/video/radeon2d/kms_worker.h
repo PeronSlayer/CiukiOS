@@ -99,8 +99,12 @@ struct radeon_kms_worker {
     struct xddx_layout layout;         /* the server's screen */
     struct xddx_mode mode;
     uint32_t epoch;                    /* the server's screen instance (provider record) */
+    uint32_t invalidations;            /* c24: DRI2 invalidations of that screen (mode or size set through it) */
     unsigned freezes, resumes, restarts, releases, freeze_refusals;
     unsigned mode_sets, mode_failures;   /* c23 (21.38): lease modes through the server */
+    /* c24 (21.44): the screen's size before the first RandR resize (0: not
+     * resized), restored when a lease mode of that size comes back. */
+    unsigned home_width, home_height, resizes;
 };
 
 /* Firmware layouts ATI's KMS driver accepts (kms_mode_valid) and fbdev can

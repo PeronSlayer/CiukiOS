@@ -680,18 +680,25 @@ MODULES = [
      "sources": ["drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c", "drivers/video/cirrus/module.c"],
      "recipes": ["drivers/video/cirrus/build.py"]},
     {"name": "TRIDENT.CKM", "class": "display",
-     "sources": ["drivers/video/trident/ddx.c", "drivers/video/trident/driver.c", "drivers/video/trident/module.c"],
-     "recipes": ["drivers/video/trident/build.py"]},
+     "sources": ["drivers/video/trident/ddx.c", "drivers/video/trident/driver.c", "drivers/video/trident/module.c",
+                 "drivers/video/historical/trident_verify.c", "drivers/video/historical/trident_submit.c",
+                 "drivers/video/historical/trident_layout.c", "drivers/video/historical/trident_3d_owner.c",
+                 "drivers/video/trident/dri_session.c"],
+     "recipes": ["drivers/video/trident/build.py"],
+     "prebuilt": ["historical_trident"]},
     {"name": "CHIPSHQV.CKM", "class": "display",
      "sources": ["drivers/video/chipshiqv/hiqv_engine.c", "drivers/video/chipshiqv/chipshiqv.c", "drivers/video/chipshiqv/module.c"]},
     {"name": "NEOMAGIC.CKM", "class": "display",
      "sources": ["drivers/video/neomagic/driver.c", "drivers/video/neomagic/engine.c", "drivers/video/neomagic/cursor.c", "drivers/video/neomagic/module.c"]},
     {"name": "RIVA128.CKM", "class": "display",
-     "sources": ["drivers/video/riva128/driver.c", "drivers/video/riva128/engine.c", "drivers/video/riva128/module.c"],
+     "sources": ["drivers/video/riva128/driver.c", "drivers/video/riva128/engine.c", "drivers/video/riva128/module.c",
+                 "drivers/video/riva128/nv3_3d_verify.c", "drivers/video/riva128/nv3_3d_exec.c", "drivers/video/riva128/nv3_3d_owner.c",
+                 "drivers/video/riva128/nv3_3d_drm.c"],
      "recipes": ["drivers/video/riva128/build.py"]},
     {"name": "S3.CKM", "class": "display",
-     "sources": ["drivers/video/s3legacy/engine.c", "drivers/video/s3legacy/driver.c", "drivers/video/s3legacy/platform.c", "drivers/video/s3legacy/module.c", "drivers/video/s3trio64/engine.c", "drivers/video/s3virge/driver.c", "drivers/video/s3virge/ddx.c", "drivers/video/historical/s3v_verify.c"],
-     "recipes": ["drivers/video/s3virge/build.py"]},
+     "sources": ["drivers/video/s3legacy/engine.c", "drivers/video/s3legacy/driver.c", "drivers/video/s3legacy/platform.c", "drivers/video/s3legacy/module.c", "drivers/video/s3trio64/engine.c", "drivers/video/s3virge/driver.c", "drivers/video/s3virge/dri_session.c", "drivers/video/s3virge/s3v_3d_drm.c", "drivers/video/historical/s3v_3d_owner.c", "drivers/video/s3virge/ddx.c", "drivers/video/historical/s3v_layout.c", "drivers/video/historical/s3v_verify.c"],
+     "recipes": ["drivers/video/s3virge/build.py"],
+     "prebuilt": ["historical_s3v"]},
     {"name": "SAVAGE.CKM", "class": "display",
      "sources": ["drivers/video/s3savage/register.c", "drivers/video/s3savage/owner.c", "drivers/video/s3savage/savage3d.c", "drivers/video/s3savage/savage3d_owner.c", "drivers/video/s3savage/mesa_drm.c", "drivers/video/s3savage/platform.c", "drivers/video/s3savage/engine_ddx.c", "drivers/video/s3savage/module.c"],
      "recipes": ["drivers/video/s3savage/build.py"]},
@@ -759,6 +766,21 @@ MODULE_RECIPES = {rel for module in MODULES for rel in module.get("recipes", ())
 # this script are the drivers/video/<family>/build.py literals).
 XDDX_BUILD = SRC / "drivers/video/xddx" / "build.py"
 XDDX_SERVER: dict[Path, list[Path]] = {}
+HISTORICAL_SHARED: dict[Path, Path] = {}
+
+
+def historical_shared_object(obj_dir: Path, run_cmd=None) -> Path:
+    """One original DRI server and common DMA/server core, in VMM only.
+
+    Family CKMs import these through the one versioned X server library.
+    The build view and its private headers are also part of that library's
+    interface hash; no module embeds its own X server or shared DMA core.
+    """
+    if obj_dir not in HISTORICAL_SHARED:
+        recipe = runpy.run_path(str(SRC / "drivers/video/historical/module_build.py"))
+        HISTORICAL_SHARED[obj_dir] = recipe["build"](obj_dir / "historical-shared", CFLAGS,
+                                                    run=run_cmd or run)
+    return HISTORICAL_SHARED[obj_dir]
 
 
 def xddx_family(recipe_path: str) -> str:
@@ -789,6 +811,7 @@ def xddx_server_objects(obj_dir: Path, run_cmd=None) -> list[Path]:
         o = out / ("xddxlib_" + c.stem + ".o")
         run_cmd(["clang", *CFLAGS, *args, "-c", str(c), "-o", str(o)])
         objects.append(o)
+    objects.append(historical_shared_object(obj_dir, run_cmd))
     XDDX_SERVER[obj_dir] = objects
     return objects
 
@@ -922,6 +945,10 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     checked against the export table instead, KM14). Returns name -> object
     (nouveau61 only when NOUVEAU61_LINK, i915 only when I915_LINK)."""
     out = {}
+    historical = runpy.run_path(str(SRC / "drivers/video/historical/module_build.py"))
+    for family in ("s3v", "trident"):
+        out["historical_" + family] = historical["build"](obj / ("historical-" + family), CFLAGS,
+                                                        family=family, run=run)
 
     def combined(recipe_rel: str, prefix: str, output: str, unit=lambda c: c.stem, flags_of_unit=False) -> Path:
         recipe = runpy.run_path(str(SRC / recipe_rel))
@@ -972,7 +999,9 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
 def library_specs(obj: Path, linuxdrm: tuple[Path, list] | None) -> list[dict]:
     xddx = runpy.run_path(str(XDDX_BUILD))
     specs = [{"name": "xserver", "objects": xddx_server_objects(obj),
-              "interface": [Path(a) for a in xddx["server_includes"]()[1::2]],
+              "interface": [*[Path(a) for a in xddx["server_includes"]()[1::2]],
+                            SRC / "drivers/video/historical", SRC / "drivers/video/drm",
+                            obj / "historical-shared/historical-dri-server"],
               "flags": [*xddx["server_flags"](KERNEL_FRAME_LIMIT)]}]
     if linuxdrm is not None:
         layer = runpy.run_path(str(SRC / "drivers/video/linuxdrm/build.py"))
@@ -1445,7 +1474,9 @@ def main(argv: list[str] | None = None) -> int:
     server_keep = set(kmod["libraries"].get("xserver", [])) | \
         ((kernel_undefined(objs) - kernel_defined_symbols(objs)) & xddx_recipe["server_globals"](server_objects))
     if server_keep:
-        server_obj = xddx_recipe["link_server"](run, server_objects, sorted(server_keep), OBJ / "xddx_server.o")
+        server_obj = xddx_recipe["link_server"](run, server_objects, sorted(server_keep), OBJ / "xddx_server.o",
+            allowed=xddx_recipe["ALLOWED_UNDEFINED"] | {"dri1_queue_seen", "dri1_queue_sleep",
+                                                      "linuxdrm_kernel_platform"})
         objs.append(server_obj)
         print(f"[build-kernel] xddx: one X server, {len(kmod['libraries'].get('xserver', []))} names exported to the "
               f"modules, {len(server_keep)} kept global, text/data/bss "

@@ -4893,3 +4893,242 @@ the kernel tier); the USERPTR check expects -EFAULT on both tiers again and
 also that nothing stays pinned; the AGP marker callback takes integfix7's
 stricter expectation (no error, no fallback). The merge of this lane and
 the integration now agrees on these lines.
+
+### 21.41 Continuation c24: the fx-gpuhist round 25 merge, the two window calls of 21.36 on `present_window_bo`, the window client end to end through `drm.c`
+
+The lead's `git merge wt/gpuhist` (round 25, 5872aace1) stopped with 17
+conflicted files. Every marker is resolved keeping both sides; where both
+branches had implemented the same thing, one implementation remains (one
+definition per symbol, as the kernel links them):
+
+- **Two definitions of X's block/wakeup handler list.** This lane's native
+  event loop (`xddx/events.c`, 21.4) and fx-gpuhist's historical DIX
+  (`xddx/dix_legacy.c`) each defined `RegisterBlockAndWakeupHandlers` /
+  `RemoveBlockAndWakeupHandlers` (X.Org 1.7.7 dix/dixutils.c has one list
+  per server). `events.c`'s list stays; `dix_legacy.c`'s
+  `xddx_legacy_block/wakeup` run that list through `xddx_events_run`
+  (block handlers in registration order, wakeups reversed, a removal during
+  the pass seen at once, a registration made during it run from the next
+  pass, no recursion, the caller's allocation owner kept);
+  `xddx_legacy_release` releases the owner's handlers through
+  `xddx_events_release`. `OSTimePtr` takes upstream's type (1.7.7
+  include/os.h: `typedef struct timeval **OSTimePtr`; fx-gpuhist had
+  `struct timeval *`), so `XddxBlockProc` is `BlockHandlerProcPtr`.
+- **Two definitions of `GlxSetVisualConfigs`.** This lane's no-DRI1-screen
+  stub (`xddx/dri.c`, 21.21) is retired; fx-gpuhist's native GLX visual
+  registry (`xddx/glx.c`) is the one definition (without a GLX screen owner
+  it ignores the call, as the stub did).
+- `ScreenRec`: both appended members kept (`SourceValidate`, then
+  fx-gpuhist's legacy privates and window hooks).
+- `linuxdrm/adapter.h`: `authenticate` (c21) and `present_window_bo`
+  (fx-gpuhist round 24/25) both kept; `render3d.h`: `lease_epoch` (c23) and
+  `drm_window_clip`/`drm_window_x1r5g5b5` kept; `radeon_kms/device.c`: the
+  frozen check (c22) before fx-gpuhist's rectangle present; the server's
+  busy guards of both lanes kept in order (`xddx_destroy/close/enter/leave`,
+  `xddx_free_all/free_owner`).
+
+**The two window calls (21.36), on fx-gpuhist's interface.** In
+`kms_owner.c`:
+- `layout()`: `if (g.prov && s->window_open) return
+  radeon_kms_backend_window_layout(s, a, info);` before `provider_layout`;
+- `present_window_bo()`: `if (g.prov) return
+  radeon_kms_backend_present_window(ctx, file, frame, record, lease,
+  screen, rect, count);` first.
+
+Round 25 (lead decision 2 of fx-gpuhist) made the adapter hold the
+record's object (`frame`) and forbade resolving `record->handle` again. So
+`radeon_kms_backend_present_window` takes `frame` and reads its flink name
+with the new `radeon_kms_object_name(file, frame, &name)` (device.c, under
+`object_name_lock` as `radeon_kms_handle_name`; -EACCES for an object of
+another device). A NULL frame or another object is refused before the
+server is asked; the back's handle closed while the adapter holds the
+object still presents (a Linux framebuffer's objects outlive their
+handles).
+
+**End to end through `drm.c`** (host tier, 7 boards, ILP32 ASan/UBSan and
+LP64): `tests/host/radeon_kms_drm_e2e.c` swaps the glue's service table for
+the real adapter's (`adapter.c` compiled with every global renamed `e2e_`,
+since the glue defines the unprefixed registration names) and drives the
+real `drm.c` as the transport does (CONTROL_REF with a copied
+`ciuki_drm_ioctl_ref`, user memory a bounded arena at a 32-bit address,
+PRESENT_WINDOW of screen boxes): QUERY plans nothing; a window larger than
+the screen is refused; OPEN gets the window's own back and an
+authenticated primary file; GEM_OPEN by name; PRESENT records the frame;
+PRESENT_WINDOW through two boxes and the whole window puts the frame on
+those boxes at the CRTC scanout (covered part and outside unchanged); a box
+outside the window is refused by the adapter; GEM_CLOSE of the handle
+leaves the held back copyable; CLOSE releases the back. **Kept client:**
+opened while attached, the worker's hand-back keeps the module frozen; the
+carry parks the client (the firmware's generation), its PRESENT_WINDOW
+answers EAGAIN; after the resume the carry moves it to the new generation
+and the same file and handle swap again through the server.
+
+### 21.42 Continuation c24: the DRI2 invalidation of kept clients (lead decision 2 of 2026-11-29 10:52)
+
+Lead decision 2: "No X protocol, so no DRI2 Invalidate event: give kept
+clients the equivalent (an invalidate notification through the CiukiOS DRM
+transport so they re-query their buffers, as DRI2InvalidateBuffers does)
+instead of ending them."
+
+**Upstream.** X.Org 1.8+ `hw/xfree86/dri2/dri2.c` `DRI2InvalidateDrawable`
+sends `DRI2_InvalidateBuffers` to every client that asked buffers for the
+drawable (the 1.7.7 pin has no such event: c23's reason to end clients);
+Mesa's loader (`src/glx/dri2.c` event handling -> the driver's
+`invalidate`, a drawable stamp) makes the next validation call
+`DRI2GetBuffers[WithFormat]`, which returns the buffers of the drawable's
+current size (new names); the client keeps its connection and its DRM
+file. xf86-video-ati's screen resize and CRTC set invalidate the screen's
+DRI2 buffers.
+
+**Contract.**
+- **ABI (`abi.h`):** `CIUKI_DRM_BUFFERS 14u`, the next request kind after
+  main's highest (`CIUKI_DRM_AGES 13u`). On the open client (context,
+  token, generation as any request), width/height the drawable's current
+  size (inside the screen), format/levels as at OPEN; address/bytes one
+  `ciuki_drm_info` (or the V1 record), filled with the new layout and
+  copied back. EOPNOTSUPP for a family that never invalidates; EAGAIN
+  while the device is away. The notification is the errno `ESTALE` (116,
+  already in the CiukiOS set) on the request that named an invalidated
+  buffer (PRESENT of the back, PRESENT_WINDOW): the frame is not shown.
+- **Transport and framework:** `render3d_transport.h` accepts BUFFERS with
+  OPEN's record sizes; the worker path copies its record back (an output
+  kind, as OPEN). `drm.h` `struct drm_driver` gains the optional
+  `buffers(private, args, info)` (last member: the positional tables of
+  the classic families are unchanged); `drm.c` dispatches BUFFERS as a
+  client request under `drm_use`, checks the size against the screen,
+  keeps only the flags the OPEN was laid out for, and makes the result
+  the client's info.
+- **Adapter (`linuxdrm/adapter.c` `ld_buffers`):** the owner's `layout`
+  asked again with the request kind and the client's window-ness as at its
+  OPEN (`window_open` set around the call, as drm.c sets it around an
+  OPEN); the new layout replaces the lease; the window's recorded frame
+  (an invalidated buffer) is dropped; a layout naming a DRI2 back for a
+  render-node file is refused (that file cannot open a name: the client
+  reopens).
+- **Owner (`kms_owner.c`):** the provider record gains `invalidations`.
+  When the record comes back with the same epoch and another count, the
+  server invalidated its DRI2 buffers: the backs the clients held become
+  stale (`stale_name`, `stale_win_name`), the lifetime (21.37) stays, so
+  the core carries the clients; a PRESENT naming the stale back, or a
+  PRESENT_WINDOW of the stale window back, answers ESTALE
+  (`stale_refusals`). The provider layouts acquire on BUFFERS as on OPEN.
+  A flink name stays allocated while any handle holds its object (Linux
+  `drm_gem_object_handle_free` drops it with the last handle), so a new
+  back that has a stale or dead back's name means that object is gone: the
+  mark is cleared (this also closes a latent c22 case for `dead_name`).
+- **Worker (`kms_worker.c` `mode`):** `xf86CrtcSetMode` through the
+  server counts an invalidation instead of a new epoch (same server, same
+  screen). A server restart for another layout (21.35) still takes a new
+  epoch and ends the clients.
+- **Client:** `sdk/mesa/ciuki_mesa.h` `struct cm_display` gains the
+  optional `buffers(opaque, width, height, &front, &back, &color_pitch)`
+  (last, as `registry`); `sdk/mesa/device.c` implements it for
+  buffer-object families with CIUKI_DRM_BUFFERS (the request names the new
+  size; later requests carry it). `sdk/gallium/r300.c` `present`: an
+  ESTALE PRESENT of the DRI2 back asks `buffers` at the drawable's size
+  once, drops the stale import, imports the new back by name and presents
+  the same frame into it; the slot keeps the re-queried layout while the
+  display still names the one it replaced. The kernel's ESTALE travels
+  unchanged through `drmIoctl`'s errno, so r300.c compares the CiukiOS
+  value (116) itself (the PE C library has no ESTALE).
+
+**Host proof.**
+- Through `drm.c` and the adapter (7 boards, all tiers): a full-screen
+  client of the present lease opened on the 1024x768 desktop's screen back
+  presents; the game's 640x480 is set through the server (21.38); the
+  record keeps its epoch with one more invalidation; the carry moves the
+  client (c23 closed it here); its PRESENT of the old back answers ESTALE;
+  BUFFERS at 640x480 gives a new back by name (BUFFERS beyond the screen
+  refused by drm.c); its frame reaches the CRTC scanout.
+- Live Mesa r300 (LP64 `--gallium-ddx`): a second mode set through the
+  server invalidates the back the live client acquired before it; the
+  production r300.c present meets ESTALE, asks `cm_display.buffers` once,
+  imports the new back (two GEM_OPENs) and presents the frame: the
+  triangle at the CRTC scanout.
+
+### 21.43 Continuation c24: `host_kmod_tests.sh --group` (lead decision 4)
+
+fx-kmod is merged and gone; this lane owns the selector. `--group PATTERN`
+(repeatable, a bash glob on the group name) runs only the matching
+groups, through runner.sh's unchanged `host_run_group`; `--list` prints
+every group name and runs nothing; a pattern that matches no group fails
+(exit 2); no option runs the whole suite as before.
+
+### 21.44 Continuation c24: a game mode larger than the desktop's screen through RandR's screen resize (lead decision 1 of 2026-11-29 10:52)
+
+Lead decision 1: "Screen-resize route for game modes larger than the
+desktop: yes (new front buffer and frame generation, as the X server's
+RandR screen resize)." This completes 21.38's CRTC route.
+
+**Upstream.** X.Org 1.7.7 `randr/rrscreen.c` 914-947 `ProcRRSetScreenConfig`:
+when the size changes, every CRTC is set off (`RRCrtcSet(crtc, NULL)` ->
+`xf86RandR12CrtcSet` 1140-1248: `crtc->enabled = FALSE`,
+`xf86DisableUnusedFunctions`), `RRScreenSizeSet` ->
+`hw/xfree86/modes/xf86RandR12.c` 680-745 `xf86RandR12ScreenSetSize`
+(`EnableDisableFBAccess(FALSE)`, the driver's `config->funcs->resize`, the
+screen and its pixmap take the size, `EnableDisableFBAccess(TRUE)`), then
+`RRCrtcSet` with the mode. xf86-video-ati 6.14.6
+`drmmode_display.c` 1269-1449 `drmmode_xf86crtc_resize` (unchanged): the
+pitch aligned (`drmmode_get_pitch_align`, 64 pixels on R300), a new front
+buffer object in VRAM, `drmModeAddFB`, `radeon_set_pixmap_bo` and
+`ModifyPixmapHeader` on the screen pixmap, `set_mode_major` for the enabled
+CRTCs, the old framebuffer removed and the old object unreferenced. X.Org
+1.7.7 `exa/exa_driver.c` 126-171 `exaModifyPixmapHeader_driver` accepts the
+new header and pitch.
+
+**Contract.**
+- **ATI glue** (`radeon_kms_activation.c`, listed in ATI `PATCHES.md`):
+  `ciuki_radeon_kms_screen_valid(server, w, h, bpp)` (read-only: the compat
+  output's probed MODE_OK mode of that size, inside the CRTC configuration's
+  size range `xf86CrtcSetSizeRange` gave, unrotated, the screen's bpp, a
+  size the screen does not have) and `ciuki_radeon_kms_screen_set(server,
+  w, h)` (the sequence above; the native server has no root window,
+  panning or RandR event; a refused resize leaves the old screen and mode,
+  -12; a mode refused after the resize puts the old size and mode back,
+  -5).
+- **Worker** (`kms_worker.c`): the route is the resize when the target does
+  not fit the screen (`ciuki_radeon_kms_crtc_valid` refuses it), or when it
+  is the size the screen had before the first resize and the screen is
+  another size now (`home_width/height`: the size a client restores with
+  the same request on its return). `mode_valid` asks
+  `ciuki_radeon_kms_screen_valid` for that route. `mode`: the provider
+  away, the publication withdrawn, the ops ended; `screen_set`; one DRI2
+  invalidation (21.42: clients kept); `front_renew`: the scanout's new
+  framebuffer retained (`radeon_kms_ddx_front_acquire`, the pin), then the
+  old front released, the server's screen recorded (`layout.pitch_pixels`,
+  `mode`) so a later EnterVT compares the right screen; then the frame of
+  the new front published (a new frame generation in the same whole-VRAM
+  aperture lease), the ops and the attach, the provider record back. A
+  refusal after the resize undoes it (the old size, its front retained,
+  the previous CRTC window when it was one). A front the worker cannot
+  retain after a successful resize ends the change with no frame (the
+  display latches the provider off, as a failed hand-back).
+- **Native EXA** (`xddx/exa_pixmaps.c`): `modify_header` refused to change
+  the dimensions or pitch of a pixmap with driver storage ("not behind the
+  driver's back"); the screen pixmap is exempted, since its storage is the
+  DDX's front and the DDX attaches the new one before setting the header
+  (as `exaModifyPixmapHeader_driver` allows); its pitches follow the new
+  header. Without this, ATI's `ModifyPixmapHeader` return (ignored by
+  upstream) left EXA drawing with the old pitch into the new front.
+- **Display core:** unchanged. `core/display.c` takes the `kms-randr` path
+  whenever the provider's `mode_valid` accepts the target (21.38); the frame
+  the provider attaches may now be larger, at another address and pitch.
+
+**Host proof** (`radeon_kms_worker_test.c`, 7 boards, ILP32 ASan/UBSan and
+LP64): the fixture's monitor offers 640x480, 800x600 and 1024x768, so a
+640x480 desktop and an 800x600 game. A size with no probed mode
+(1280x1024) is refused. A full-screen client is opened through `drm.c` on
+the desktop's screen back; the game's mode is set through the server: no
+hand-back, no firmware, no new module or server; the frame is 800x600 at
+pitch 3328 (832 pixels) at a new front address; the fixture's pixel and an
+EXA fill at the new screen's corner are at the CRTC scanout (whose
+displayed width is 800); the record keeps its epoch with one invalidation;
+the kept client gets ESTALE, BUFFERS at 800x600, and its frame reaches the
+scanout. The return to 640x480 is a second resize: the screen and its
+front are 640x480 again at pitch 2560, `home` cleared.
+
+**Listed differences.** No RandR events or root window (no X protocol);
+panning is not supported (the native server never pans). A desktop whose
+width is not a multiple of 64 pixels gets an ATI front of the aligned width
+at the hand-over (seen with an 800x600 firmware desktop: an 832x600 frame);
+this predates c24 and is listed for the lead.

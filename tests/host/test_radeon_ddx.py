@@ -550,7 +550,9 @@ class RadeonDdxTests(unittest.TestCase):
                               'ciuki_radeon_kms_window_acquire', 'ciuki_radeon_kms_window_submit',
                               'ciuki_radeon_kms_window_release',
                               # fx-r300 c23 (design 21.38): a lease's mode on the CRTC (RRSetCrtcConfig)
-                              'ciuki_radeon_kms_crtc_valid', 'ciuki_radeon_kms_crtc_set'})
+                              'ciuki_radeon_kms_crtc_valid', 'ciuki_radeon_kms_crtc_set',
+                              # fx-r300 c24 (design 21.44): the screen resize (RRSetScreenConfig)
+                              'ciuki_radeon_kms_screen_valid', 'ciuki_radeon_kms_screen_set'})
             port_undefined = {line.split()[-1] for line in run(['llvm-nm', '-u', port], capture_output=True,
                                                                   text=True).stdout.splitlines()}
             self.assertLessEqual(port_undefined, server_names | set(RECIPE['XDDX']['ALLOWED_UNDEFINED']) | missing)

@@ -41,15 +41,29 @@ void *(kmalloc)(size_t size) { return malloc(size); }
 void kfree(void *p) { free(p); }
 
 const struct drm_driver linuxdrm_ciuki_driver = {.id = 0};
+/* fx-r300 c24 (design 21.41): the real adapter linked beside this glue
+ * (radeon_kms_drm_e2e.c; its definitions prefixed e2e_ by
+ * test_radeon_kms.py) gets every owner registration too, so drm.c reaches
+ * exactly the record kms_owner.c registered. */
+int e2e_linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *) __attribute__((weak));
+void e2e_linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *) __attribute__((weak));
 int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *o)
 {
     if (!o || !o->service || !o->layout) return -EINVAL;
     if (registered && registered != o) return -EBUSY;
+    if (e2e_linuxdrm_ciuki_register) {
+        int e = e2e_linuxdrm_ciuki_register(o);
+        if (e) return e;
+    }
     registered = o;
     counts.registers++;
     return 0;
 }
-void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *o) { if (registered == o) registered = NULL; }
+void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *o)
+{
+    if (registered == o) registered = NULL;
+    if (e2e_linuxdrm_ciuki_unregister) e2e_linuxdrm_ciuki_unregister(o);
+}
 int linuxdrm_kernel_init(void) { counts.kernel_inits++; return 0; }
 
 void render3d_init(struct render3d_service *s, const struct render3d_host *host, uint32_t generation,
@@ -306,6 +320,58 @@ int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch,
         (uint64_t)pitch < (uint64_t)width * cpp) return -EINVAL;
     return registered->present_bo(registered->ctx, file, &r, &lease);
 }
+int rkb_window_layout(unsigned width, unsigned height, struct rkb_info *out)
+{
+    service.window_open = true;
+    int r = rkb_layout(0, width, height, engine.fb.bpp, 24, out);
+    service.window_open = false;
+    return r;
+}
+/* fx-gpuhist round 25 (lead decision 2): the adapter's record holds the
+ * object (adapter.c ld_present_bo: linuxdrm_bo_hold) and present_window_bo
+ * copies from it; rkb_present_window holds and drops it around the call,
+ * rkb_hold/rkb_put/rkb_present_window_frame let a test close the handle in
+ * between. */
+int rkb_hold(void *file, unsigned handle, void **frame)
+{
+    struct drm_gem_object *obj = NULL;
+    int e = linuxdrm_bo_hold(file, handle, &obj);
+    *frame = obj;
+    return e;
+}
+void rkb_put(void *file, void *frame) { linuxdrm_bo_put(file, frame); }
+unsigned rkb_holds(void)
+{
+    struct linuxdrm_stats st;
+    linuxdrm_get_stats(NULL, &st);
+    return st.bo_holds_ciuki;
+}
+int rkb_present_window_frame(void *file, void *frame, unsigned handle, unsigned offset, unsigned pitch, unsigned width,
+                             unsigned height, unsigned cpp, const unsigned (*rect)[6], unsigned count)
+{
+    const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {.width = width, .height = height, .color_bits = cpp * 8u};
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    return registered->present_window_bo(registered->ctx, file, frame, &r, &lease, &engine.fb,
+                                         (const uint32_t (*)[6])rect, count);
+}
+int rkb_present_window(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                       unsigned cpp, const unsigned (*rect)[6], unsigned count)
+{
+    void *frame;
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    int e = rkb_hold(file, handle, &frame);
+    if (e) return e;
+    e = rkb_present_window_frame(file, frame, handle, offset, pitch, width, height, cpp, rect, count);
+    rkb_put(file, frame);
+    return e;
+}
+unsigned rkb_window_presents(void)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    return st.window_presents;
+}
 int rkb_service_lost(void) { return service.quarantined; }
 int rkb_engine_quarantined(void) { return engine.quarantined; }
 void rkb_engine_invalidate(void) { engine.active = false; }
@@ -358,6 +424,26 @@ int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, 
     if (!r && info.front) return -EPROTO;   /* a provider layout never names a front */
     return r;
 }
+/* c24 (design 21.42): CIUKI_DRM_BUFFERS through the owner's layout (the
+ * request kind drm.c and the adapter pass), and the service's generation
+ * moved as drm.c's carry moves it. */
+int rkb_back_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_back_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+{
+    if (!registered) return -ENODEV;
+    struct ciuki_w32_render3d_args a;
+    memset(&a, 0, sizeof(a));
+    a.kind = CIUKI_DRM_BUFFERS;
+    a.width = width; a.height = height; a.format = 32; a.levels = 24;
+    struct ciuki_drm_info info;
+    memset(&info, 0, sizeof(info));
+    int r = registered->layout(registered->ctx, &service, &a, &info);
+    if (!r && !info.back) return -ENOENT;
+    if (!r) { *back = info.back; *pitch = info.color_pitch; }
+    return r;
+}
+void rkb_service_generation(unsigned generation);
+void rkb_service_generation(unsigned generation) { service.generation = generation; }
 int rkb_authenticate_hook(void) { return registered && registered->authenticate != NULL; }
 int rkb_authenticate(void *file)
 {
@@ -371,33 +457,77 @@ int rkb_present_back(void *file, unsigned handle, unsigned pitch, unsigned width
     if (!registered || !registered->present_bo) return -ENOTTY;
     return registered->present_bo(registered->ctx, file, &r, &lease);
 }
-/* fx-r300 c22 (design 21.36): a window drawable's client, as fx-gpuhist
- * round 24's drm.c/adapter reach the provider-mode halves: the OPEN's
- * window layout, and PRESENT_WINDOW of the recorded object through the
- * window's boxes on the glue's screen (the attached frame). */
-int rkb_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+/* fx-r300 c22 (design 21.36), c24 (design 21.41): a window drawable's
+ * client as fx-gpuhist round 24/25's drm.c and adapter reach the provider:
+ * the owner's layout with the service's window_open set (drm.c sets it for
+ * a drawable's OPEN), and the owner's present_window_bo with the object the
+ * adapter holds for the client's PRESENT record (linuxdrm_bo_hold, dropped
+ * after the call as the adapter drops it at the next record or the close). */
+int rkb_provider_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
 {
+    if (!registered) return -ENODEV;
     struct ciuki_w32_render3d_args a;
     memset(&a, 0, sizeof(a));
     a.kind = query ? CIUKI_DRM_QUERY : CIUKI_DRM_OPEN;
     a.width = width; a.height = height; a.format = 32; a.levels = 24;
     struct ciuki_drm_info info;
     memset(&info, 0, sizeof(info));
-    int r = radeon_kms_backend_window_layout(&service, &a, &info);
+    service.window_open = true;
+    int r = registered->layout(registered->ctx, &service, &a, &info);
+    service.window_open = false;
     if (!r) { *back = info.back; *pitch = info.color_pitch; }
+    if (!r && info.front) return -EPROTO;   /* a window's layout never names the screen */
     return r;
 }
-int rkb_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height, unsigned back,
-                       const unsigned (*rect)[6], unsigned count, int stale_screen)
+int rkb_provider_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height,
+                                unsigned back, const unsigned (*rect)[6], unsigned count, int stale_screen)
 {
     const struct ciuki_drm_present r = {handle, 0, pitch, width, height, 4};
     const struct ciuki_drm_info lease = {.back = back, .width = width, .height = height};
     struct fb_device screen = engine.fb;
     if (stale_screen) screen.generation++;
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    void *frame = NULL;
+    int e = rkb_hold(file, handle, &frame);
+    if (e) return e;
     uint32_t q[32][6];
     for (unsigned i = 0; i < count && i < 32; i++) for (unsigned k = 0; k < 6; k++) q[i][k] = rect[i][k];
-    return radeon_kms_backend_present_window(NULL, file, &r, &lease, &screen, (const uint32_t (*)[6])q, count);
+    e = registered->present_window_bo(registered->ctx, file, frame, &r, &lease, &screen,
+                                      (const uint32_t (*)[6])q, count);
+    rkb_put(file, frame);
+    return e;
 }
+/* c24: the held-frame case directly (a NULL frame, a frame of another back). */
+int rkb_provider_present_window_frame(void *file, void *frame, unsigned handle, unsigned pitch, unsigned width,
+                                      unsigned height, unsigned back, const unsigned (*rect)[6], unsigned count)
+{
+    const struct ciuki_drm_present r = {handle, 0, pitch, width, height, 4};
+    const struct ciuki_drm_info lease = {.back = back, .width = width, .height = height};
+    uint32_t q[32][6];
+    for (unsigned i = 0; i < count && i < 32; i++) for (unsigned k = 0; k < 6; k++) q[i][k] = rect[i][k];
+    if (!registered || !registered->present_window_bo) return -ENOTTY;
+    return registered->present_window_bo(registered->ctx, file, frame, &r, &lease, &engine.fb,
+                                         (const uint32_t (*)[6])q, count);
+}
+/* c24: the display's frame after a mode set through the server (the
+ * attached window of the same front: generation and size). */
+void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
+void rkb_display_frame(unsigned generation, unsigned width, unsigned height)
+{
+    engine.fb.generation = generation; engine.fb.width = width; engine.fb.height = height;
+}
+void rkb_invalidation_stats(unsigned *invalidates, unsigned *stale_refusals);
+void rkb_invalidation_stats(unsigned *invalidates, unsigned *stale_refusals)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    *invalidates = st.invalidates; *stale_refusals = st.stale_refusals;
+}
+/* c24: the service and the screen for radeon_kms_drm_e2e.c. */
+struct render3d_service *rkb_service(void);
+struct render3d_service *rkb_service(void) { return &service; }
+const struct fb_device *rkb_screen(void);
+const struct fb_device *rkb_screen(void) { return &engine.fb; }
 void rkb_window_stats(unsigned *offers, unsigned *presents)
 {
     struct radeon_kms_backend_stats st;

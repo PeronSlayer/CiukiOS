@@ -422,6 +422,61 @@ int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *
     e=transport_error;if(!e)e=mesa_guard_words(d,c,false);
     if(write)i810_dma_publish();return mesa_leave(d,e);
 }
+/* fx-gpuhist round 24 (lead decision 4): the RGB565 swap blit generalised to
+ * one blit per rectangle rect[i] = {source x, y in the plane at `offset`,
+ * destination x, y on the scanout, width, height}: Linux
+ * drivers/gpu/drm/i810/i810_dma.c i810_dma_dispatch_swap emits, per SAREA
+ * cliprect, BR00_BITBLT_CLIENT | BR00_OP_SRC_COPY_BLT | 4, pitch | 0xCC << 16,
+ * h << 16 | w * cpp, the destination byte address (box x1 * cpp + y1 *
+ * pitch), the source pitch and the source byte address; here the destination
+ * is the authenticated visible offset zero and the source the client's
+ * private plane at the box's offset in the window. The whole-surface present
+ * is the single rectangle at 0,0 (the same six words as before). The caller
+ * proves the guards first; count 0 emits nothing. */
+static int rects_valid(const struct i810_mesa_config *c,const struct fb_device *fb,const uint32_t (*rect)[6],unsigned count)
+{
+    if(count>R3D_WINDOW_BOXES || (count && !rect))return -EINVAL;
+    if(!fb->pitch || (fb->pitch&1u) || fb->pitch>0xffffu || !c->pitch || c->pitch>0xffffu)return -EOPNOTSUPP;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3])return -EOPNOTSUPP;
+    }
+    return 0;
+}
+static int blit565_rects(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    int e=rects_valid(c,fb,rect,count);if(e || !count)return e;
+    uint32_t words[R3D_WINDOW_BOXES*6];unsigned n=0;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        words[n++]=0x50c00004u;words[n++]=fb->pitch|0x00cc0000u;words[n++]=(r[5]<<16)|r[4]*2u;
+        words[n++]=r[3]*fb->pitch+r[2]*2u;words[n++]=c->pitch;words[n++]=offset+r[1]*c->pitch+r[0]*2u;
+    }
+    return i8103d_mesa_submit(d,words,n);
+}
+static bool rgb565(const struct fb_device *fb)
+{
+    return fb->bpp==16 && fb->red_size==5 && fb->green_size==6 && fb->blue_size==5 && fb->red_pos==11 &&
+        fb->green_pos==5 && !fb->blue_pos;
+}
+/* fx-gpuhist round 24: the windowed swap (mesa_drm.c present_window admits
+ * the boxes, drm_window_boxes_check, and translates them, drm_window_rects).
+ * Only an RGB565 desktop of this generation: the client's colour is RGB565,
+ * and the 32-bit desktop's CPU conversion stays confined to the full-screen
+ * present (no CPU copy here). Refused before any access: -EACCES (another
+ * format or generation), -EINVAL (not the client's front or back plane),
+ * -EOPNOTSUPP (a rectangle outside the plane or the screen). */
+int i8103d_mesa_present_rects(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(!d || !c || !fb || !fb->mapped || fb->generation!=d->generation || !rgb565(fb))return -EACCES;
+    if(offset!=c->front && offset!=c->back)return -EINVAL;
+    int e=rects_valid(c,fb,rect,count);if(e)return e;
+    e=i8103d_mesa_guards(d,c,false);if(e || !count)return e;
+    return blit565_rects(d,c,fb,offset,rect,count);
+}
 int i8103d_mesa_present(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb)
 {
     if(!fb || !fb->mapped || fb->generation!=d->generation || c->width>fb->width || c->height>fb->height ||
@@ -431,9 +486,8 @@ int i8103d_mesa_present(struct i8103d_device *d,const struct i810_mesa_config *c
         int e=i8103d_mesa_guards(d,c,false);if(e)return e;
         /* Original Linux swap format, with authenticated visible GTT offset
          * zero as destination. Normal control streams have private targets. */
-        uint32_t words[]={0x50c00004u,fb->pitch|0x00cc0000u,
-            (c->height<<16)|c->width*2u,0,c->pitch,c->front};
-        return i8103d_mesa_submit(d,words,6);
+        const uint32_t whole[1][6]={{0,0,0,0,c->width,c->height}};
+        return blit565_rects(d,c,fb,c->front,whole,1);
     }
     /* The existing owner supports a 32-bit desktop. Only presentation
      * converts RGB565; no GL state or raster operation is emulated here. */

@@ -144,6 +144,35 @@ static int present_plane(void *ctx, const struct fb_device *fb, uint32_t plane)
     return plane == CIUKI_DRM_FRONT ? present(ctx, fb) : -EOPNOTSUPP;
 }
 
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named DRI2 buffer (the client's planes have
+ * the window's size) copied into the window's visible boxes on the leased
+ * scanout by the server's 2D channel, as the X server's DRI2 copy region
+ * (nv_mesa_present_window). Same checks as present; a refusal (-EINVAL,
+ * -EACCES, -EOPNOTSUPP, or a refused section) touched nothing and fails that
+ * request alone; any other failure of the copy or its fence quarantines. */
+static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct client *c = ctx;
+    const struct nv_mesa_config *k = &c->config;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -EINVAL;
+    if (fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->pitch != k->scanout_pitch) return -EACCES;
+    /* The 2D owner also runs X1R5G5B5 desktops (engine.c nv2d_format); the client's 16-bit buffers are R5G6B5
+     * (Mesa nouveau_get_configs) and IMAGE_BLIT does not convert: only a 5:6:5 screen takes them. */
+    if (fb->bpp == 16 && (fb->red_size != 5 || fb->red_pos != 11 || fb->green_size != 6 || fb->green_pos != 5 ||
+                          fb->blue_size != 5 || fb->blue_pos)) return -EACCES;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count = drm_window_rects(w, rect);
+    int e = section(c->owner);
+    if (e) return e;
+    e = nv_mesa_present_window(c->nv, plane == CIUKI_DRM_BACK, rect, count);
+    unsection(c->owner);
+    if (e && e != -EINVAL && e != -EACCES && e != -EOPNOTSUPP) quarantine(c);
+    return e;
+}
+
 static int poll(void *ctx)
 {
     struct client *c = ctx;
@@ -156,5 +185,5 @@ static int poll(void *ctx)
 }
 
 const struct drm_driver nv_mesa_drm_driver = {NV_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                              present, present_plane, poll,NULL /* fx-glwindow present_window */,
-                                              control_ref, nv_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+                                              present, present_plane, poll,present_window /* fx-glwindow; fx-gpuhist round 24 */,
+                                              control_ref, nv_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};

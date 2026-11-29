@@ -144,6 +144,11 @@ struct mga_mesa_drm;
 int matrox3d_mesa_submit(struct matrox3d_device *,const struct mga_mesa_config *,struct mga_mesa_drm *,const uint32_t *,unsigned);
 int matrox3d_mesa_transfer(struct matrox3d_device *,const struct mga_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int matrox3d_mesa_present(struct matrox3d_device *,const struct mga_mesa_config *,const struct fb_device *);
+/* fx-gpuhist round 24: the windowed swap, one BITBLT per rectangle rect[i] = {sx, sy, dx, dy, width, height} from the
+ * plane at `source` (the config's front or back) to the scanout, as Linux v6.1 mga_state.c mga_dma_dispatch_swap per
+ * cliprect; the 2D owner's state restored after the last; count 0 proves the engine idle. */
+int matrox3d_mesa_present_rects(struct matrox3d_device *,const struct mga_mesa_config *,const struct fb_device *,uint32_t source,
+                                const uint32_t (*rect)[6],unsigned count);
 int matrox3d_mesa_guards(struct matrox3d_device *,const struct mga_mesa_config *,bool,bool);
 /* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2): the retained
  * primary DMA's section (a parked claim resumed, else entered; *resumed

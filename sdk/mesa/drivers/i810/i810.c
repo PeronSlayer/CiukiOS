@@ -242,4 +242,5 @@ static void rebound(void *device) {
         c->cost.error=0; c->area->common.lock.lock=0;
     }
 }
-const struct cm_driver cm_i810_driver={4,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share,65536,rebound};
+const struct cm_driver cm_i810_driver={4,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share,65536,rebound,
+    .window_present=1 /* fx-gpuhist round 24: the kernel's i810/mesa_drm.c present_window */};

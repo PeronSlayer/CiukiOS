@@ -91,7 +91,10 @@ int32_t w32_user_gl_window(DWORD dc,DWORD action,DWORD *out) {
 BOOL w32_user_gl_damage(DWORD dc) { if(window_mode && dc==model.dc) window_damage++; return dc==model.dc; }
 /* fx-hlplay-gl round 2: the colour depth of the program's full-screen mode. */
 static unsigned display_bpp=32;
-BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
+/* user32's w32_user_display_mode is only the full-screen mode THIS process set (0 for a window process); the desktop's own mode
+ * is w32_user_display_caps (fx-gpuhist round 22: opengl32's gl_screen_mode asks the latter first). */
+BOOL w32_user_display_mode(DWORD *v) { if(window_mode) return 0; v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
+BOOL w32_user_display_caps(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real tuple (w32/display_lease.h), written whole as
  * user32 display.c does (*out = w->lease, 8 words with the surface format
@@ -509,7 +512,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */, NULL /* fx-r300 c24 buffers */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -733,6 +736,7 @@ int main(int argc,char **argv) {
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
     q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */
+    savage_window16(); /* fx-gpuhist round 22: a window context on a 16 bpp desktop */
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 3: a 32-bit Mesa sends every Savage command as

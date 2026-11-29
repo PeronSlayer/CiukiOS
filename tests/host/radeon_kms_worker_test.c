@@ -37,12 +37,26 @@ int rk_provider_keep_away(unsigned device);
 int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead);
 int rk_provider_keep_close(unsigned device);
 int rk_provider_window(unsigned device, unsigned generation, unsigned frame);   /* c22, design 21.36 */
+int rk_window_drm(unsigned device, unsigned generation, unsigned frame);                  /* c24, design 21.41 */
+int rk_window_drm_keep(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm_keep_away(unsigned device, unsigned firmware_generation);
+int rk_window_drm_keep_resume(unsigned device, unsigned generation, unsigned frame);
+int rk_invalidate_open(unsigned device, unsigned generation, unsigned width, unsigned height);     /* c24, 21.42 */
+int rk_invalidate_after(unsigned device, unsigned generation, unsigned width, unsigned height);
 /* c22 (design 21.35): the single live run. The LP64 Gallium/DDX tier links
  * the live Mesa bridge (radeon_kms_gallium_ddx_test.c); the -m32 tier has
  * no module to load and skips it (weak, counted). */
 int rk_gallium_render_provider(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
                                unsigned frame, int (*present)(void *, unsigned, unsigned, unsigned, unsigned),
                                void *ctx) __attribute__((weak));
+/* c24 (design 21.42): the same bridge with the stale back and the query. */
+int rk_gallium_render_requery(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, unsigned frame,
+                              int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                              int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
+                              int (*between)(void *), void *between_ctx) __attribute__((weak));
+int rkb_back_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+void rkb_service_generation(unsigned generation);
+void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
 void rkb_detach(void);
 void rkb_reset_boot(void);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
@@ -62,12 +76,28 @@ int ciuki_ddx_libdrm_drmClose(int fd);
 #define drmOpen ciuki_ddx_libdrm_drmOpen
 #define drmClose ciuki_ddx_libdrm_drmClose
 static unsigned live_runs, live_skips;
-struct live { struct linuxdrm_file *lf; unsigned back; unsigned presents; };
+static unsigned wdevice;   /* the board under test (defined again below: one tentative definition) */
+struct live { struct linuxdrm_file *lf; unsigned back; unsigned presents; unsigned queries; int fd; };
+/* c24: cm_display.buffers of the live client: the kernel's BUFFERS layout,
+ * which becomes the lease's back for its next PRESENT. */
+static int live_buffers(void *ctx, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+{
+    struct live *l = ctx;
+    l->queries++;
+    int e = rkb_back_buffers(width, height, back, pitch);
+    if (e) fprintf(stderr, "worker (%04x): live BUFFERS %ux%u answered %d\n", wdevice, width, height, e);
+    if (!e) l->back = *back;
+    return e;
+}
 static int live_present(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
 {
     struct live *l = ctx;
     l->presents++;
-    return rkb_present_back(l->lf, handle, pitch, width, height, 4, l->back);
+    int e = rkb_present_back(l->lf, handle, pitch, width, height, 4, l->back);
+    if (e && e != -116)   /* ESTALE: the expected notification of 21.42 */
+        fprintf(stderr, "worker (%04x): live PRESENT %u answered %d (back %u pitch %u %ux%u)\n", wdevice, l->presents, e,
+                l->back, pitch, width, height);
+    return e;
 }
 static unsigned provided, withdrawn, aways;
 static void env_present(void *ctx, const struct radeon_kms_backend_provider *p)
@@ -297,6 +327,64 @@ static int live_mesa(struct radeon_kms_worker *w, rk_worker_scanout_fn scanout, 
     return 0;
 }
 
+/* c24 (design 21.42): live Mesa r300 kept across a DRI2 invalidation. The
+ * client's back is acquired before the server sets a mode on the same
+ * screen (live_requery_open); after it (live_requery_run) the production
+ * r300.c present meets the kernel's ESTALE, asks its buffers again
+ * (cm_display.buffers -> CIUKI_DRM_BUFFERS layout), imports the new back by
+ * name and presents the frame into it: the triangle at the CRTC scanout. */
+static struct live requery;
+static unsigned requery_pitch;
+static int live_requery_open(struct radeon_kms_worker *w)
+{
+    memset(&requery, 0, sizeof(requery));
+    if (!rk_gallium_render_requery || !getenv("CIUKI_R300_GALLIUM_DDX_MODULE")) return 0;
+    rkb_detach();
+    rkb_reset_boot();
+    WCHECK(rkb_provider_attach(w->provider.generation, 640, 480, 32, wdevice) == 0);
+    WCHECK(rkb_back_layout(0, 640, 480, &requery.back, &requery_pitch) == 0 && requery.back);
+    WCHECK(rkb_reserve() == 0);
+    requery.fd = drmOpen("radeon", "pci:0000:01:00.0");
+    WCHECK(requery.fd > 0);
+    requery.lf = radeon_kms_ddx_layer_file(requery.fd);
+    WCHECK(requery.lf && rkb_authenticate(requery.lf) == 0);
+    return 0;
+}
+/* Between the two frames: the server sets the mode again (the game's mode
+ * set through RandR), then the display's frame and drm.c's carry follow. */
+struct requery_mode { struct radeon_kms_worker *w; const struct fb_device *game; int error; };
+static int requery_between(void *ctx)
+{
+    struct requery_mode *q = ctx;
+    const struct display_kms_scanout *s = f.registered;
+    int e = change_begin();
+    if (!e) e = s->mode(s->ctx, q->game);
+    if (e) { q->error = e; return e; }
+    rkb_display_frame(q->w->provider.generation, 640, 480);
+    rkb_service_generation(q->w->provider.generation);   /* drm.c's carry of the kept client */
+    return 0;
+}
+static int live_requery_run(struct radeon_kms_worker *w, rk_worker_scanout_fn scanout, void *ctx, unsigned frame,
+                            const struct fb_device *game)
+{
+    if (!requery.fd) return 1;   /* no live module: the caller sets the mode itself */
+    const unsigned stale = requery.back;
+    struct requery_mode q = {w, game, 0};
+    int e = rk_gallium_render_requery(requery.fd, stale, requery_pitch, 640, 480, frame, live_present, &requery,
+                                      live_buffers, &requery, requery_between, &q);
+    WCHECK(!e && !q.error && requery.presents == 3 && requery.queries == 1 && requery.back && requery.back != stale);
+    const uint32_t clear = (frame & 1u) ? 0x0000ff00u : 0x000000ffu, tri = (frame & 1u) ? 0x000000ffu : 0x00ff0000u;
+    static const unsigned in[][2] = {{320, 240}, {320, 400}, {200, 380}, {440, 380}};
+    static const unsigned out[][2] = {{10, 10}, {630, 470}, {100, 240}, {540, 240}};
+    for (unsigned i = 0; i < sizeof(in) / sizeof(in[0]); i++) WCHECK(shows(scanout, ctx, in[i][0], in[i][1], tri));
+    for (unsigned i = 0; i < sizeof(out) / sizeof(out[0]); i++) WCHECK(shows(scanout, ctx, out[i][0], out[i][1], clear));
+    WCHECK(drmClose(requery.fd) == 0);
+    requery.fd = 0;
+    rkb_unreserve();
+    live_runs++;
+    return 0;
+}
+
 /* The attached scanout, after a first hand-over or a resume (c22). */
 static int attached(struct radeon_kms_worker *w, const struct fb_device *fw, rk_worker_scanout_fn scanout, void *ctx,
                     uint32_t colour)
@@ -366,6 +454,11 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
      * window's visible boxes. */
     pp = rk_provider_window(wdevice, w->provider.generation, colour & 0xffu);
     if (pp) fprintf(stderr, "worker (%04x): window present failed at line %d\n", wdevice, pp);
+    WCHECK(!pp);
+    /* c24 (design 21.41): the same window client through drm.c and the
+     * Linux DRM adapter. */
+    pp = rk_window_drm(wdevice, w->provider.generation, colour & 0xffu);
+    if (pp) fprintf(stderr, "worker (%04x): drm window failed at line %d\n", wdevice, pp);
     WCHECK(!pp);
     pp = live_mesa(w, scanout, ctx, colour & 0xffu);
     if (pp) return pp;
@@ -496,6 +589,36 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && !w.provided);
         WCHECK(!s->restore(&w, &fw16) && w.stage == RADEON_KMS_WORKER_IDLE && host_builds == host_releases);
     }
+    /* fx-r300 c24 (design 21.41): a window drawable's client through drm.c
+     * and the adapter kept across the hand-back: parked while the module is
+     * frozen, moved to the new generation at the resume, swapping again. */
+    {
+        const struct display_kms_scanout *s = f.registered;
+        c = handover_ok(&w, &fw, 0x00446688u);
+        if (!c) c = attached(&w, &fw, scanout, ctx, 0x00446688u);
+        if (c) return c;
+        int k = rk_window_drm_keep(wdevice, w.provider.generation, 6);
+        if (k) fprintf(stderr, "worker (%04x): drm window keep failed at line %d\n", wdevice, k);
+        WCHECK(!k);
+        c = handback_kept(&w, &fw);
+        if (c) return c;
+        k = rk_window_drm_keep_away(wdevice, fw.generation);
+        if (k) fprintf(stderr, "worker (%04x): drm window away failed at line %d\n", wdevice, k);
+        WCHECK(!k);
+        c = handover_ok(&w, &fw, 0x00557799u);
+        if (!c) c = attached(&w, &fw, scanout, ctx, 0x00557799u);
+        if (c) return c;
+        k = rk_window_drm_keep_resume(wdevice, w.provider.generation, 7);
+        if (k) fprintf(stderr, "worker (%04x): drm window resume failed at line %d\n", wdevice, k);
+        WCHECK(!k);
+        /* Back to idle as a cycle ends: the hand-back, the release, the restore. */
+        WCHECK(!change_begin());
+        int e = s->handback(s->ctx);
+        if (e) fprintf(stderr, "worker (%04x): handback %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && w.stage == RADEON_KMS_WORKER_QUIESCED);
+        WCHECK(s->release(s->ctx) == 0 && !w.frozen && !w.server);
+        WCHECK(s->restore(s->ctx, &fw) == 0 && w.stage == RADEON_KMS_WORKER_IDLE);
+    }
     /* fx-r300 c23 (design 21.38): a full-screen game's mode through the
      * running server (RandR 1.2 RRSetCrtcConfig: xf86RandR12CrtcSet ->
      * xf86CrtcSetModeTransform -> drmmode_set_mode_major on the same front),
@@ -519,11 +642,19 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         game.width = 640; game.height = 480; game.pitch = 2560; game.size = 2560u * 480u; game.mode_id = 0x112;
         struct fb_device other = game; other.bpp = 16; other.pitch = 1280;
         WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);
+        /* c24 (21.44): larger than the screen is the RandR resize route now;
+         * this monitor offers no 1280x1024, so it stays refused. */
         other = desk; other.width = 1280; other.height = 1024;
-        WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);   /* larger than the screen */
+        WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);
         other = game; other.width = 704; other.height = 512;
         WCHECK(s->mode_valid(s->ctx, &other) == -EOPNOTSUPP);   /* no mode of that size */
         WCHECK(s->mode_valid(s->ctx, &game) == 0);
+        /* c24 (design 21.42): a full-screen client open on the desktop's
+         * screen before the game's mode, through drm.c. */
+        const uint32_t invalidations = w.invalidations;
+        int k = rk_invalidate_open(wdevice, w.provider.generation, 1024, 768);
+        if (k) fprintf(stderr, "worker (%04x): invalidate open failed at line %d\n", wdevice, k);
+        WCHECK(!k);
         /* The lease's transaction: change_begin detaches, the provider sets
          * the mode and attaches the 640x480 window of the same front. */
         WCHECK(!change_begin());
@@ -534,18 +665,44 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         WCHECK(f.frame.width == 640 && f.frame.height == 480 && f.frame.pitch == 4096 && f.frame.size == 4096u * 480u &&
                f.frame.phys == frame_phys && f.frame.mode_id == 0x112 && f.frame.bpp == 32);
         WCHECK(w.handbacks == handbacks0 && host_builds == builds0 && f.takes == takes0 && !w.frozen);
+        /* c24: the same server and screen: the epoch stays, the server's
+         * DRI2 invalidation is counted (decision 2 of 2026-11-29 10:52). */
         WCHECK(w.provided && !w.provider.away && w.provider.width == 640 && w.provider.height == 480 &&
-               w.provider.epoch == epoch + 1);
+               w.provider.epoch == epoch && w.epoch == epoch && w.provider.invalidations == invalidations + 1);
         /* The CRTC shows the mode; the frame's pixels and the owner's EXA
          * fill at the mode's corner are at the scanout. */
         WCHECK(rk_scanout_width() == 640 && shows(scanout, ctx, 9, 11, 0x00a0b0c0u));
         const struct accel_ops *ops = f.ops;
         const struct fb_rect r = {600, 440, 40, 40};
         WCHECK(!ops->fill_rect(ops->ctx, &r, 0x00fedcbau) && shows(scanout, ctx, 639, 479, 0x00fedcbau));
+        /* c24: the client opened before the mode is kept and re-queries. */
+        k = rk_invalidate_after(wdevice, w.provider.generation, 640, 480);
+        if (k) fprintf(stderr, "worker (%04x): invalidate after the mode failed at line %d\n", wdevice, k);
+        WCHECK(!k);
         /* The game's 3D: a whole-mode client presents through the server. */
         int pp = rk_provider_present(wdevice, w.provider.generation, 0x5a);
         if (pp) fprintf(stderr, "worker (%04x): game-mode provider present failed at line %d\n", wdevice, pp);
         WCHECK(!pp);
+        /* c24 (design 21.42): the game sets its mode again (the same mode,
+         * through the server): another DRI2 invalidation of the screen, the
+         * epoch kept; live Mesa's back acquired before it is stale after. */
+        pp = live_requery_open(&w);
+        if (pp) fprintf(stderr, "worker (%04x): live requery open failed at line %d\n", wdevice, pp);
+        WCHECK(!pp);
+        f.draw_x = 9; f.draw_y = 11; f.draw_colour = 0x00a0b0c0u;
+        pp = live_requery_run(&w, scanout, ctx, 0x2b, &game);
+        if (pp == 1) {   /* this tier has no live module: the mode set alone */
+            live_skips++;
+            WCHECK(!change_begin());
+            e = s->mode(s->ctx, &game);
+            if (e) fprintf(stderr, "worker (%04x): game mode again %d reason=%s\n", wdevice, e, w.reason);
+            WCHECK(!e);
+        } else if (pp) {
+            fprintf(stderr, "worker (%04x): live requery failed at line %d\n", wdevice, pp);
+            WCHECK(!pp);
+        }
+        WCHECK(f.attached && w.mode_sets == 2 && w.provider.epoch == epoch &&
+               w.provider.invalidations == invalidations + 2 && rk_scanout_width() == 640);
         /* A refused withdrawal leaves the mode and the attachment as they were. */
         WCHECK(!change_begin());
         f.withdraw_error = -16;
@@ -557,9 +714,74 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         e = s->mode(s->ctx, &desk);
         if (e) fprintf(stderr, "worker (%04x): desktop mode %d reason=%s\n", wdevice, e, w.reason);
         WCHECK(!e && f.attached && f.frame.width == 1024 && f.frame.height == 768 && f.frame.size == 4096u * 768u &&
-               f.frame.mode_id == 0x118 && !w.front.view_width && w.mode_sets == 3);
+               f.frame.mode_id == 0x118 && !w.front.view_width && w.mode_sets == 4);
         WCHECK(rk_scanout_width() == 1024 && shows(scanout, ctx, 1000, 700, 0x00777777u));
-        WCHECK(w.provider.width == 1024 && w.provider.epoch == epoch + 2 && w.handbacks == handbacks0);
+        WCHECK(w.provider.width == 1024 && w.provider.epoch == epoch && w.provider.invalidations == invalidations + 3 &&
+               w.handbacks == handbacks0);
+
+        /* The end of the case: c22's release path. */
+        WCHECK(!change_begin());
+        e = s->handback(s->ctx);
+        WCHECK(!e && s->release(s->ctx) == 0 && s->restore(s->ctx, &desk) == 0 && w.stage == RADEON_KMS_WORKER_IDLE);
+        f.draw_x = 5; f.draw_y = 7;
+    }
+    /* c24 (design 21.44, lead decision 1 of 2026-11-29 10:52): a game mode
+     * larger than the desktop's screen through RandR's RRSetScreenConfig:
+     * the CRTC off, ATI's drmmode_xf86crtc_resize (a new front object), the
+     * mode; the new front retained and published as a new frame; no
+     * hand-back. A full-screen client open before it is kept and re-queries
+     * (21.42). The return restores the screen's own size. The 640x480
+     * desktop, the game at 800x600 (ATI's resize aligns the pitch to 64
+     * pixels: 832, drmmode_get_pitch_align). */
+    {
+        const struct display_kms_scanout *s = f.registered;
+        const struct fb_device desk = fw;
+        f.draw_x = 5; f.draw_y = 7; f.draw_colour = 0x00246802u;
+        bool owed = true;
+        int e = s->handover(s->ctx, &desk, &owed);
+        if (e) fprintf(stderr, "worker (%04x): 640x480 handover %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && !owed && w.stage == RADEON_KMS_WORKER_ATTACHED && f.frame.width == 640 && f.frame.pitch == 2560);
+        WCHECK(rk_scanout_width() == 640 && shows(scanout, ctx, 5, 7, 0x00246802u));
+        const uint32_t epoch = w.epoch, invalidations = w.invalidations, frame_phys = f.frame.phys;
+        const unsigned handbacks0 = w.handbacks, builds0 = host_builds, takes0 = f.takes, sets0 = w.mode_sets;
+        struct fb_device big = desk;
+        big.width = 800; big.height = 600; big.pitch = 3328; big.size = 3328u * 600u; big.mode_id = 0x115;
+        WCHECK(s->mode_valid(s->ctx, &big) == 0 && !w.home_width && !w.resizes);
+        struct fb_device none = desk; none.width = 1280; none.height = 1024;
+        WCHECK(s->mode_valid(s->ctx, &none) == -EOPNOTSUPP);   /* no probed mode of that size */
+        int k = rk_invalidate_open(wdevice, w.provider.generation, 640, 480);
+        if (k) fprintf(stderr, "worker (%04x): resize: invalidate open failed at line %d\n", wdevice, k);
+        WCHECK(!k);
+        WCHECK(!change_begin());
+        f.draw_x = 790; f.draw_y = 590; f.draw_colour = 0x00314159u;
+        e = s->mode(s->ctx, &big);
+        if (e) fprintf(stderr, "worker (%04x): resize mode %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && f.attached && w.stage == RADEON_KMS_WORKER_ATTACHED && w.resizes == 1 && w.mode_sets == sets0 + 1);
+        WCHECK(f.frame.width == 800 && f.frame.height == 600 && f.frame.pitch == 3328 && f.frame.size == 3328u * 600u &&
+               f.frame.phys != frame_phys && f.frame.mode_id == 0x115 && w.front.bo.width == 800 &&
+               w.home_width == 640 && w.home_height == 480);
+        WCHECK(w.handbacks == handbacks0 && host_builds == builds0 && f.takes == takes0 && !w.frozen);
+        WCHECK(rk_scanout_width() == 800 && shows(scanout, ctx, 790, 590, 0x00314159u));
+        const struct accel_ops *ops = f.ops;
+        const struct fb_rect corner = {736, 536, 64, 64};
+        WCHECK(!ops->fill_rect(ops->ctx, &corner, 0x00abcdefu) && shows(scanout, ctx, 799, 599, 0x00abcdefu) &&
+               shows(scanout, ctx, 736, 536, 0x00abcdefu));
+        WCHECK(w.provided && w.provider.width == 800 && w.provider.height == 600 && w.provider.epoch == epoch &&
+               w.provider.invalidations == invalidations + 1);
+        k = rk_invalidate_after(wdevice, w.provider.generation, 800, 600);
+        if (k) fprintf(stderr, "worker (%04x): resize: invalidate after failed at line %d\n", wdevice, k);
+        WCHECK(!k);
+        /* The return: the screen's own size again (a second resize). */
+        WCHECK(s->mode_valid(s->ctx, &desk) == 0);
+        WCHECK(!change_begin());
+        f.draw_x = 630; f.draw_y = 470; f.draw_colour = 0x00777777u;
+        e = s->mode(s->ctx, &desk);
+        if (e) fprintf(stderr, "worker (%04x): resize return %d reason=%s\n", wdevice, e, w.reason);
+        WCHECK(!e && f.attached && f.frame.width == 640 && f.frame.height == 480 && f.frame.pitch == 2560 &&
+               w.front.bo.width == 640 && w.front.bo.height == 480 && !w.home_width && w.resizes == 2);
+        WCHECK(rk_scanout_width() == 640 && shows(scanout, ctx, 630, 470, 0x00777777u));
+        WCHECK(w.provider.width == 640 && w.provider.epoch == epoch && w.provider.invalidations == invalidations + 2 &&
+               w.handbacks == handbacks0);
         /* The end of the case: c22's release path. */
         WCHECK(!change_begin());
         e = s->handback(s->ctx);

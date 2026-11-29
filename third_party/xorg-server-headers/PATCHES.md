@@ -716,6 +716,18 @@ The server is compiled with the default `xorg-server.h` configuration
 
 ## Native optional services after Radeon unification
 
+fx-gpuhist Round 12 continuation adds native resource/client storage and
+historical private-index/block/wakeup glue in xddx/dix_resources.c and
+dix_legacy.c. They follow the resource-ID, unlink/delete and callback ordering
+of original dix/resource.c and dix/dixutils.c from the retained archive;
+these original files and generated selected-definition views are unchanged.
+Native Screen/Window views append separate legacy slots and tree callbacks,
+without replacing keyed DIX privates. Resource teardown runs before extension
+close after the existing owner release proof. Cleanup during callback dispatch
+is refused. Limits, borrowed window/clip lifetime, failure tests and the held
+whole historical DRI provider are documented in gpu-historical-ports.md.
+No full DRI/GLX provider is advertised by the existing modern DRIScreenInit.
+
 The incoming unified server remains authoritative. These selected original
 helpers add its absent timer, I2C media, DRI record and XvMC record services
 once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.

@@ -15,7 +15,7 @@ static struct xddx_screen *screen(ScreenPtr p)
 static Bool usable(struct xddx_screen *s)
 {
     struct xddx *p = xddx_current;
-    if (!s || !s->exa || !p || p->state == XDDX_AWAY || p->state == XDDX_BORROWED_3D)
+    if (!s || !s->exa || !p || p->framebuffer_owner || p->state == XDDX_AWAY || p->state == XDDX_BORROWED_3D)
         return FALSE;
     if (s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
     return !p->fault;
@@ -26,7 +26,7 @@ Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
 {
     struct xddx_screen *s = screen(pScreen);
     struct xddx *p = xddx_current;
-    if (!s || !info || s->exa || s->xaa || info->exa_major != EXA_VERSION_MAJOR ||
+    if (!s || p->framebuffer_owner || !info || s->exa || s->xaa || info->exa_major != EXA_VERSION_MAJOR ||
         info->exa_minor > EXA_VERSION_MINOR || info->exa_minor < 0 ||
         (!(info->flags & EXA_HANDLES_PIXMAPS) &&
          (!info->memoryBase || info->memoryBase != p->fb_map || !info->memorySize ||
@@ -83,7 +83,7 @@ ExaOffscreenArea *exaOffscreenAlloc(ScreenPtr pScreen, int size, int align,
                                    Bool locked, ExaOffscreenSaveProc save, pointer privData)
 {
     struct xddx_screen *s = screen(pScreen);
-    if (!s || !s->exa || !locked || size <= 0 || align < 0 ||
+    if (!s || xddx_current->framebuffer_owner || !s->exa || !locked || size <= 0 || align < 0 ||
         s->exa->memorySize > INT_MAX || s->exa->offScreenBase > s->exa->memorySize) return NULL;
     if (!align) align = 1;
     int offset = (int)s->exa->offScreenBase;
@@ -110,7 +110,7 @@ ExaOffscreenArea *exaOffscreenAlloc(ScreenPtr pScreen, int size, int align,
 ExaOffscreenArea *exaOffscreenFree(ScreenPtr pScreen, ExaOffscreenArea *area)
 {
     struct xddx_screen *s = screen(pScreen);
-    if (!s || !s->exa || !area) return NULL;
+    if (!s || xddx_current->framebuffer_owner || !s->exa || !area) return NULL;
     for (ExaOffscreenArea *n=s->exa->offScreenAreas; n; n=n->next) if (n==area) {
         if (n->prev) n->prev->next=n->next; else s->exa->offScreenAreas=n->next;
         if (n->next) n->next->prev=n->prev;

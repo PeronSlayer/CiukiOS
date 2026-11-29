@@ -259,7 +259,29 @@ static void layouts(void)
     assert(!sis3d_mode_heap(&sis_model.engine,&sis_model.engine.fb,8*1024*1024,&heap,&required));
     assert(heap.first==3*1024*1024 && heap.first+heap.bytes==sis_model.engine.cursor_offset);
     assert(sis3d_mode_heap(&sis_model.engine,&sis_model.engine.fb,4*1024*1024,&heap,&required)==-EOPNOTSUPP);
-    sis_model_destroy();printf("PASS SiS layout: %u independent mip/pitch fixtures through 1024, six formats, measured 2D reserve and UMA bounds\n",cases);
+    /* fx-gpuhist round 25 (lead decision 3): an R5G6B5 16 bpp desktop plans the same heap (Mesa 7.11.2 sisFillInModes
+     * builds 5:6:5 visuals at 16 bpp) and the qualified owner stays qualified on it; a 5:5:5 desktop (no upstream
+     * visual, refused by sis_mode_supported) is refused by both. */
+    uint32_t required32=required;
+    assert(!sis3d_mode_heap(&sis_model.engine,&sis_model.engine.fb,8*1024*1024,&heap,&required32));
+    struct fb_device fb32=sis_model.engine.fb;
+    sis_model.engine.fb=(struct fb_device){.present=true,.mapped=fb32.mapped,.generation=42,.width=640,.height=480,.bpp=16,
+        .pitch=1280,.size=3*1024*1024,.red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5};
+    uint32_t required16=0;
+    assert(!sis3d_mode_heap(&sis_model.engine,&sis_model.engine.fb,8*1024*1024,&heap,&required16));
+    assert(heap.first==3*1024*1024 && heap.first+heap.bytes==sis_model.engine.cursor_offset && required16==required32);
+    sis_model.device.qualified=sis_model.device.minimum_passed=sis_model.device.fullsize_qualified=sis_model.device.perspective_qualified=true;
+    assert(sis3d_backend()->qualified(&sis_model.device,42));
+    struct fb_device rgb565=sis_model.engine.fb;
+    sis_model.engine.fb.green_size=5;sis_model.engine.fb.red_pos=10;
+    assert(sis3d_mode_heap(&sis_model.engine,&sis_model.engine.fb,8*1024*1024,&heap,&required16)==-EOPNOTSUPP);
+    assert(!sis3d_backend()->qualified(&sis_model.device,42));
+    sis_model.engine.fb=rgb565;sis_model.engine.fb.bpp=24;sis_model.engine.fb.pitch=1920;
+    assert(!sis3d_backend()->qualified(&sis_model.device,42));
+    sis_model.engine.fb=fb32;assert(sis3d_backend()->qualified(&sis_model.device,42));
+    sis_model.device.qualified=sis_model.device.minimum_passed=sis_model.device.fullsize_qualified=sis_model.device.perspective_qualified=false;
+    sis_model_destroy();printf("PASS SiS layout: %u independent mip/pitch fixtures through 1024, six formats, measured 2D reserve and UMA bounds; "
+        "R5G6B5 16 bpp desktop planned and qualified as 32 bpp, 5:5:5 and 24 bpp refused (round 25)\n",cases);
 }
 static void eviction(void)
 {

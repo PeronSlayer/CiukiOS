@@ -67,14 +67,11 @@ Bool DRIGetDeviceInfo(ScreenPtr pScreen, drm_handle_t *hFrameBuffer, int *fbOrig
     dri1_screen_absent();
     return FALSE;
 }
-/* xorg-server 1.7.7 glx/glxscreens.c 228-233: "We keep this stub around for
- * the DDX drivers that still call it." Visuals come from the GLX provider,
- * which is absent here, so the DDX's RADEONDRIGetVersion still stops at
- * xf86LoaderCheckSymbol("GlxSetVisualConfigs") (radeon_dri.c 1348). */
-void GlxSetVisualConfigs(int nconfigs, __GLXvisualConfig *configs, void **privates)
-{
-    (void)nconfigs; (void)configs; (void)privates;
-}
+/* GlxSetVisualConfigs: defined once by the shared server's native GLX visual
+ * registry (xddx/glx.c, fx-gpuhist round 12); the no-DRI1-screen stub that
+ * stood here (xorg-server 1.7.7 glx/glxscreens.c 228-233) was retired at the
+ * c24 merge so the server links one definition. Without a GLX screen owner
+ * (alloc_owner) that registry ignores the call, as the stub did. */
 
 /* Native DRM providers must set this private errno slot for libdrm-style
  * failures. Host fixtures use their system errno; no TLS/global libc symbol

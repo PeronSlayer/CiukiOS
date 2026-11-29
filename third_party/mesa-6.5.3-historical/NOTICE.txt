@@ -14,5 +14,9 @@ made for those files. The Trident files retain Alan Hourihane's permissive
 licence, including its attribution and no-publicity conditions. Do not treat
 Trident's notice as a licence grant for s3v or for a separate DRM snapshot.
 
+Round 9: the owner accepts the s3v author-only notices without a licence
+gate. Preserve the original attribution: Author: Max Lingua <sunmax@libero.it>.
+This acceptance changes no upstream notice or SPDX identification.
+
 These are unfinished historical drivers, not a hardware support or OpenGL
 conformance declaration. See docs/design/gpu-historical-ports.md.

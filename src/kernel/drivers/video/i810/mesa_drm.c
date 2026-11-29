@@ -239,6 +239,24 @@ static int present(void *ctx,const struct fb_device *fb) { struct client *m=ctx;
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     struct client *m=ctx;return i8103d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named private plane copied by the blitter
+ * into the window's visible boxes, one GFX_OP_BLT per box as Linux i810_dma.c
+ * i810_dma_dispatch_swap, through the owner's low ring with its guard proof,
+ * baseline restore and containment (i8103d_owner.c i8103d_mesa_submit). No
+ * box: the guard proof alone. Synchronous: R3D_WINDOW_RELEASE /
+ * R3D_WINDOW_ASYNC are complete on return and FRONT stays intact for
+ * R3D_WINDOW_REPAINT. A refused box set touches nothing; a ring fault is the
+ * owner's (i8103d_fault), as for present. */
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct client *m=ctx;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK)return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height))return -EINVAL;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    return i8103d_mesa_present_rects(m->device,&m->config,fb,plane==CIUKI_DRM_BACK?m->config.back:m->config.front,
+                                     rect,drm_window_rects(w,rect));
+}
 const struct drm_driver i810_mesa_drm_driver={.id=4,.open=open,.close=close,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane,
-    .control_out=i810_mesa_reply_bytes};
+    .present_window=present_window /* fx-gpuhist round 24 */,.control_out=i810_mesa_reply_bytes};
 #endif

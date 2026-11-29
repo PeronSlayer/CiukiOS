@@ -26,6 +26,7 @@ def main():
         binary = Path(tmp) / 'linuxdrm_kernel_test'
         run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN, '-I', ROOT, '-I',
              ROOT / 'src/kernel/include', ROOT / 'tests/host/linuxdrm_kernel_test.c', VIDEO / 'linuxdrm/kernel.c',
+             VIDEO / 'historical/dma_pool.c',
              '-o', binary])
         run([binary])
         # Round 6 (N6): the kernel's firmware hook on a model of the

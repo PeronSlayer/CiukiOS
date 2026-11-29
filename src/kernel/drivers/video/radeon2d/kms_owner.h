@@ -29,7 +29,11 @@
  *   CIUKI_DRM_IOCTL_PRESENT the CPU fallback: present_bo releases a retained
  *                           CP, then the module's present (the writers'
  *                           fences, D7 on expiry) whose owner hook copies the
- *                           rows into the scanout at (0,0), clipped to the mode
+ *                           rows into the scanout at (0,0), clipped to the mode;
+ *                           a window drawable's client: recorded by the adapter
+ *   PRESENT_WINDOW          fx-gpuhist round 24: the same CPU fallback per box
+ *                           (radeon_kms_present_rects, h_present at the box);
+ *                           a window's OPEN never gets the scanout's name
  *   last client's CLOSE     render3d unreserve: the module unloaded, the CP
  *                           and bus mastering off, radeon2d's 2D context back
  *   2D owner's stop         radeon_kms_backend_stop before radeon2d's
@@ -141,8 +145,9 @@ struct radeon_kms_backend_stats {
     uint32_t back_offers, provider_presents, authentications;   /* c21 */
     bool away;                                   /* c22: the provider's device is with the firmware */
     uint32_t aways, resumes, away_refusals;      /* c22 */
-    uint32_t window_offers, window_presents;     /* c22: window backs named, window copies */
+    uint32_t window_offers, window_presents;     /* c22: window backs named; window copies (c22 provider, fx-gpuhist round 24 guest) */
     uint32_t lease_epoch, kept_stops;            /* c23: the epoch clients are kept under, guest stops that kept them */
+    uint32_t invalidates, stale_refusals;        /* c24: server invalidations seen, stale PRESENTs answered ESTALE */
     const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
@@ -187,6 +192,11 @@ struct radeon_kms_backend_provider {
                           unsigned int *name, unsigned int *pitch);
     int (*window_submit)(void *ctx, unsigned int token, int x, int y, const int (*box)[4], unsigned int count);
     int (*window_release)(void *ctx, unsigned int token);
+    /* c24 (design 21.42): the server's DRI2 invalidations of this screen
+     * (a mode or size set through it): a change with the same epoch keeps
+     * the clients and makes the backs they held stale (ESTALE, then
+     * CIUKI_DRM_BUFFERS), as DRI2InvalidateBuffers does. */
+    uint32_t invalidations;
 };
 void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *);
 /* fx-r300 c22 (design 21.36): the provider-mode halves of the adapter hooks
@@ -210,9 +220,13 @@ struct linuxdrm_file;
 struct fb_device;
 int radeon_kms_backend_window_layout(const struct render3d_service *, const struct ciuki_w32_render3d_args *,
                                      struct ciuki_drm_info *);
-int radeon_kms_backend_present_window(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present *record,
-                                      const struct ciuki_drm_info *lease, const struct fb_device *fb,
-                                      const uint32_t (*rect)[6], unsigned count);
+/* c24 (design 21.41): `frame` is the object the adapter holds for the
+ * record (fx-gpuhist round 25, adapter.h present_window_bo): its flink name
+ * must be the window's back; record->handle is never resolved again. */
+struct drm_gem_object;
+int radeon_kms_backend_present_window(void *ctx, struct linuxdrm_file *, struct drm_gem_object *frame,
+                                      const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                      const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count);
 
 /* fx-kmod K2 (docs/design/kernel-modules.md KM2, KM14 step 4, section 5 K2
  * "radeon2d's weak radeon_kms_backend* references become provider

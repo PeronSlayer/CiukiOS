@@ -212,6 +212,15 @@ class I740Ddx(unittest.TestCase):
         out.mkdir(exist_ok=True)
         quiet = lambda a: run(a, capture_output=True, text=True)
         server = build['xddx_server_objects'](out, quiet)
+        # The canonical server now includes the historical DMA services.
+        # Its queue waits import the kernel's one DRI1 IRQ core. In the
+        # no-driver baseline link all server globals are retained, so link
+        # that actual core here as well; do not weaken undefined checks or
+        # replace its queue operations with fixture stubs.
+        irq = out / 'dri1-irq.o'
+        run(['clang', *build['CFLAGS'], '-I', ROOT / 'src/kernel/include',
+             '-c', VIDEO / 'drm/dri1_irq.c', '-o', irq])
+        server = [*server, irq]
         objects, exports, native = build['ddx_port_objects']('drivers/video/i740/build.py', out, quiet)
         self.assertTrue(native)
         glue = []
@@ -249,7 +258,12 @@ class I740Ddx(unittest.TestCase):
         symbols = quiet(['llvm-nm', bundle]).stdout.splitlines()
         for name in ('xddx_open', 'xf86Screens', 'vgaHWInit', '__adddf3'):
             self.assertEqual(sum(line.split()[-1] == name for line in symbols), 1, name)
-        baseline = XDDX['link_ports'](quiet, server, all_ports[1:], out / 'baseline.o')
+        # This no-i740 baseline retains the whole historical server too.
+        # Its pool binds to the kernel's ONE existing LinuxDRM page service;
+        # permit exactly the same kernel import as the production server
+        # link, rather than supplying a fake platform or broad prefix rule.
+        baseline = XDDX['link_ports'](quiet, server, all_ports[1:], out / 'baseline.o',
+            allowed=XDDX['ALLOWED_UNDEFINED'] | {'linuxdrm_kernel_platform'})
         owned_bundle = out / 'all-with-owner.o'
         quiet(['ld.lld', '-m', 'elf_i386', '-r', bundle, *glue, '-o', owned_bundle])
         run(['llvm-size', *glue, *objects, port, integrated, baseline, bundle, owned_bundle])

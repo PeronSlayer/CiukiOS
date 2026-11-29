@@ -81,6 +81,25 @@ int s3v_port_enter(struct xddx *p, const struct xddx_layout *l, const struct xdd
 int s3v_port_leave(struct xddx *p) { return xddx_leave(p); }
 int s3v_port_close(struct xddx *p) { return xddx_close(p); }
 int s3v_port_sync(struct xddx *p) { return xddx_sync(p); }
+int s3v_port_restore2d(struct xddx *p)
+{
+    if (!p || p != xddx_current || p->state != XDDX_ACTIVE || !p->current ||
+        !p->current->open || !p->current->scrn || !p->current->scrn->driverPrivate)
+        return -EINVAL_;
+    if (p->pci.device != 0x5631 || !p->current->xaa || p->current->exa ||
+        S3VPTR(p->current->scrn)->AccelInfoRec != p->current->xaa) return -95;
+    if (p->fault || p->engine_timeouts) return -5;
+    xddx_wait_begin();
+    /* The original normal reset restores stride, bases, clipping and mono
+     * pattern state. It is not used as a DMA retirement proof. */
+    S3VGEReset(p->current->scrn, 0, __LINE__, __FILE__);
+    if (p->fault || p->engine_timeouts) return -5;
+    /* S3VEngineReset's software base cache must match the reset registers.
+     * A prior tall 2D blit may have selected a nonzero 2048-row window. */
+    S3VPTR(p->current->scrn)->SrcBaseY = 0;
+    S3VPTR(p->current->scrn)->DestBaseY = 0;
+    return 0;
+}
 int s3v_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return xddx_fill(p, x, y, w, h, pixel); }
 int s3v_port_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return xddx_copy(p, sx, sy, dx, dy, w, h); }
 int s3v_port_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg) { return xddx_pattern(p, x, y, w, h, pattern, fg, bg); }

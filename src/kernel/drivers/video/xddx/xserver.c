@@ -30,6 +30,16 @@ extern void xddx_cursors_release(unsigned long) __attribute__((weak));
 extern void xddx_randr_release(unsigned long) __attribute__((weak));
 extern void xddx_shadow_release(unsigned long) __attribute__((weak));
 extern void xddx_damage_release(unsigned long) __attribute__((weak));
+extern void xddx_resources_release(unsigned long) __attribute__((weak));
+extern void xddx_resources_reset(void) __attribute__((weak));
+extern Bool xddx_resources_busy(void) __attribute__((weak));
+extern Bool xddx_resources_pending(unsigned long) __attribute__((weak));
+extern void xddx_legacy_release(unsigned long) __attribute__((weak));
+extern void xddx_legacy_reset(void) __attribute__((weak));
+extern Bool xddx_legacy_busy(void) __attribute__((weak));
+extern Bool xddx_client_active(ClientPtr) __attribute__((weak));
+extern WindowPtr xddx_legacy_lookup(XID, ClientPtr) __attribute__((weak));
+extern void xddx_glx_release(unsigned long) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -61,11 +71,13 @@ struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 }
 void xddx_forget_screen(int index)
 {
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     xddx_properties_forget_screen(index);
     if (index >= 0 && index < MAXSCREENS) { screens[index] = NULL; screenInfo.screens[index] = NULL; }
 }
 void xddx_reset_server(void)
 {
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
@@ -90,7 +102,9 @@ void *xddx_alloc(unsigned long bytes, int zero)
 {
     if (!P || !bytes) return NULL;
     if (bytes > 0x1000000ul) { P->alloc_failures++; return NULL; }
+    ++P->allocator_callbacks;
     struct block *b = P->sv->alloc(P->sv->ctx, bytes + sizeof(*b));
+    --P->allocator_callbacks;
     if (!b) { P->alloc_failures++; return NULL; }
     b->bytes = bytes; b->owner = P->alloc_owner; b->prev = NULL;
     b->next = P->blocks;
@@ -105,12 +119,23 @@ void xddx_free(void *p)
     struct block *b = (struct block *)p - 1;
     if (b->prev) b->prev->next = b->next; else P->blocks = b->next;
     if (b->next) b->next->prev = b->prev;
+    ++P->allocator_callbacks;
     P->sv->free(P->sv->ctx, b, sizeof(*b) + b->bytes);
+    --P->allocator_callbacks;
 }
 void xddx_free_all(void)
 {
     if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
+    if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return; /* original CloseScreen + detach first */
+    if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
+    if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
+    if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_resources_reset) xddx_resources_reset();
+    if (P && P->resource_db) return; /* a native GPU guard retained resources */
+    xddx_extensions_close();
+    if (xddx_glx_release) xddx_glx_release(~0ul);
+    if (xddx_legacy_reset) xddx_legacy_reset();
     if (xddx_shadow_release) xddx_shadow_release(~0ul);
     if (xddx_damage_release) xddx_damage_release(~0ul);
     if (xddx_io_release) xddx_io_release(~0ul);
@@ -152,7 +177,15 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 void xddx_free_owner(unsigned long owner)
 {
     if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
+    if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return;
+    if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
+    if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
+    if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_resources_release) xddx_resources_release(owner);
+    if (xddx_resources_pending && xddx_resources_pending(owner)) return;
+    if (xddx_glx_release) xddx_glx_release(owner);
+    if (xddx_legacy_release) xddx_legacy_release(owner);
     if (xddx_shadow_release) xddx_shadow_release(owner);
     if (xddx_damage_release) xddx_damage_release(owner);
     if (xddx_io_release) xddx_io_release(owner);
@@ -428,7 +461,8 @@ __attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags)
 __attribute__((weak)) unsigned xddx_driver_vram_kb(void)
 { unsigned (*h)(void) = XDDX_HOOK(driver_vram_kb); return h ? h() : 0; }
 __attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s)
-{ void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
+{ if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
+  void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w)
 { uint32_t (*h)(const struct xddx_wait *) = XDDX_HOOK(wait_answer); return h ? h(w) : w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void)
@@ -448,6 +482,17 @@ __attribute__((weak)) bool xddx_writes_allowed(void)
 struct xddx_input_info inputInfo;
 void miPointerGetPosition(void *device, int *x, int *y)
 { if (x) *x = P ? P->cursor_x : 0; if (y) *y = P ? P->cursor_y : 0; }
+/* Historical DRI's miPointerPosition on the same native cursor state. */
+void miPointerPosition(int *x, int *y) { miPointerGetPosition(inputInfo.pointer, x, y); }
+/* The original DRI fullscreen path disables VT switching until its guarded
+ * CloseFullScreen. Native leave/mode entry consult this same server bit. */
+Bool xf86EnableVTSwitch(Bool enable)
+{
+    if (!P) return FALSE;
+    Bool previous = !P->vt_switch_disabled;
+    P->vt_switch_disabled = !enable;
+    return previous;
+}
 __attribute__((weak)) int xddx_driver_abort_start(ScrnInfoPtr scrn)
 { int (*h)(ScrnInfoPtr) = XDDX_HOOK(driver_abort_start); return h ? h(scrn) : -95; }
 __attribute__((weak)) bool xddx_3d_supported(void)
@@ -626,16 +671,22 @@ TimeStamp xddx_timestamp(void) { TimeStamp t = {0, xddx_time()}; return t; }
 
 static int map(enum xddx_map_kind kind, uint64_t phys, unsigned long bytes, unsigned char **slot, unsigned long *size)
 {
+    struct xddx *p = P;
     void *address = NULL;
-    if (*slot) return -1;
-    if (P->sv->map(P->sv->ctx, kind, phys, (uint32_t)bytes, &address) || !address) return -1;
-    *slot = address; *size = bytes;
-    return 0;
+    if (!p || p->framebuffer_owner || p->mapping_callbacks || *slot) return -1;
+    /* The native owner cannot retain an unpublished mapping, and a
+     * provider cannot tear down this server while the record is pending. */
+    ++p->mapping_callbacks;
+    int e = p->sv->map(p->sv->ctx, kind, phys, (uint32_t)bytes, &address);
+    if (!e && address) { *slot = address; *size = bytes; }
+    --p->mapping_callbacks;
+    return e || !address ? -1 : 0;
 }
 int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
 {
     if (!P || dev != &P->dev || !addr) return 22;
     *addr = NULL;
+    if (P->framebuffer_owner || P->mapping_callbacks) return 16;
     if (P->sv->physical_read && P->sv->physical_write) {
         if (!size || size > UINT32_MAX || base > UINT64_MAX - size) return 22;
         bool inside = false;
@@ -648,14 +699,17 @@ int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size,
         for (unsigned i = 0; i < 32; i++) if (!P->maps[i].address) {
             enum xddx_map_kind kind = flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE ? XDDX_MAP_FRAMEBUFFER : XDDX_MAP_REGISTERS;
             void *mapping = NULL;
+            ++P->mapping_callbacks;
             if (P->sv->map(P->sv->ctx, kind, base, (uint32_t)size, &mapping) || !mapping) {
                 P->fault = "mmio_map_failed";
+                --P->mapping_callbacks;
                 return 12;
             }
             P->maps[i].address = *addr = mapping;
             P->maps[i].physical = base;
             P->maps[i].bytes = (uint32_t)size;
             P->maps[i].kind = kind;
+            --P->mapping_callbacks;
             return 0;
         }
         P->fault = "mmio_map_limit";
@@ -682,35 +736,48 @@ int pci_device_map_legacy(struct pci_device *dev, pciaddr_t base, pciaddr_t size
 {
     if (!P || dev != &P->dev || !addr) return 22;
     *addr = NULL;
+    if (P->framebuffer_owner || P->mapping_callbacks) return 16;
     if (base != 0xA0000 || size != 0x10000 || map(XDDX_MAP_VGA, base, (unsigned long)size, &P->vga_map, &P->vga_bytes)) return 12;
     *addr = P->vga_map;
     return 0;
 }
 int pci_device_unmap_legacy(struct pci_device *dev, void *memory, pciaddr_t size)
 {
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return 16;
     if (P && memory && memory == P->vga_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_VGA, memory, (uint32_t)P->vga_bytes);
         P->vga_map = NULL; P->vga_bytes = 0;
+        --P->mapping_callbacks;
     }
     return 0;
 }
 int pci_device_unmap_range(struct pci_device *dev, void *memory, pciaddr_t size)
 {
     if (!P || !memory) return 0; /* upstream unmaps a framebuffer PreInit never mapped */
+    /* The SAME retained owner pins registers and VGA as well as VRAM.
+     * Only its named close releases the hold, after completion/detach. */
+    if (P->framebuffer_owner || P->mapping_callbacks) return 16;
     if (P->sv->physical_read) {
         for (unsigned i = 0; i < 32; i++) if (P->maps[i].address == memory && P->maps[i].bytes == size) {
+            ++P->mapping_callbacks;
             P->sv->unmap(P->sv->ctx, P->maps[i].kind, memory, (uint32_t)size);
             P->maps[i].address = NULL;
+            --P->mapping_callbacks;
             return 0;
         }
         return 22;
     }
     if (memory == P->reg_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_REGISTERS, memory, (uint32_t)P->reg_bytes);
         P->reg_map = NULL; P->reg_bytes = 0;
+        --P->mapping_callbacks;
     } else if (memory == P->fb_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_FRAMEBUFFER, memory, (uint32_t)P->fb_bytes);
         P->fb_map = NULL; P->fb_bytes = 0;
+        --P->mapping_callbacks;
     }
     return 0;
 }
@@ -839,9 +906,12 @@ pointer xf86MapDomainMemory(int ScreenNum, int Flags, struct pci_device *dev, AD
 }
 void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size)
 {
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     if (P && base && base == P->vga_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_VGA, base, (uint32_t)P->vga_bytes);
         P->vga_map = NULL; P->vga_bytes = 0;
+        --P->mapping_callbacks;
     }
 }
 
@@ -1017,6 +1087,8 @@ void xddx_forget(uint32_t lo, uint32_t hi)
  *                       the port's descriptor and hooks, its services table,
  *                       its option list, the wait in progress and a latched
  *                       fault label (a literal of the port or the server);
+ *   framebuffer_owner  the retained kernel identity, including before DRI
+ *                       backend attach and after detach during physical close;
  *   xf86Screens[],      ScrnInfoRec/ScreenRec of the run, holding the
  *   screenInfo.screens  driver's entry points and private records;
  *   ConfiguredMonitor   the run's DDC record;
@@ -1047,6 +1119,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
     if (p) {
         n += xddx_in(p, lo, hi) + xddx_in(p->driver, lo, hi) + xddx_in(p->sv, lo, hi) + xddx_in(p->options, lo, hi);
         n += xddx_in(p->poll, lo, hi) + xddx_in(p->fault, lo, hi) + xddx_in(p->blocks, lo, hi);
+        n += xddx_in(p->framebuffer_owner, lo, hi);
     }
     for (unsigned i = 0; i < MAXSCREENS; i++)
         n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);
@@ -1618,17 +1691,36 @@ void xf86UnblockSIGIO(int wasset) {}
 /* xf86DuplicateMode and xf86ModesAdd, which fx-svga round 2 added here,
  * are the pinned xf86Modes.c of monitor.c (gen/mode_helpers.c.inc). */
 
-/* ---- protocol extensions (dix/extension.c): registrations only ----
- * A driver's AddExtension is recorded so that CheckExtension finds it and
- * CloseDownExtensions runs its reset; no CiukiOS client sends X requests, so
- * no dispatch entry is ever called (fx-svga round 2: xf86-video-vmware
- * VMWARE_CTRL and its Xinerama). */
-struct extension { ExtensionEntry entry; struct extension *next; char name[32]; };
+/* ---- protocol extensions (dix/extension.c), on the ONE native server ----
+ * Bounded kernel frontend dispatch below retains the original MainProc and
+ * SwappedMainProc. Registration does not authenticate a display lease. */
+struct extension {
+    ExtensionEntry entry;
+    struct extension *next;
+    int (*main)(ClientPtr), (*swapped)(ClientPtr);
+    Bool dispatchable;
+    char name[64];
+};
+struct extension_request { ClientPtr client; unsigned char *reply; unsigned capacity, used; int error; };
+ClientPtr xddx_extension_client(void)
+{
+    struct extension_request *r = P ? P->extension_dispatch : NULL;
+    return r && xddx_client_active && xddx_client_active(r->client) ? r->client : NULL;
+}
+Bool xddx_extensions_busy(void) { return P && (P->extension_dispatch || P->extensions_closing); }
 ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*MainProc)(ClientPtr),
                              int (*SwappedMainProc)(ClientPtr), void (*CloseDownProc)(ExtensionEntry *),
                              unsigned short (*MinorOpcodeProc)(ClientPtr))
 {
-    if (!P || !name || !MainProc || !SwappedMainProc || !MinorOpcodeProc) return NULL; /* extension.c:83-84 */
+    if (!P || xddx_extensions_busy() || !name || !*name || strlen(name) >= 64 ||
+        !MainProc || !SwappedMainProc || !MinorOpcodeProc || NumEvents < 0 || NumErrors < 0 ||
+        NumEvents > 64 || NumErrors > 128 || P->extension_count >= 128 || CheckExtension(name)) return NULL;
+    int event = 64, error = 128;
+    for (struct extension *r = P->extensions; r; r = r->next) {
+        if (r->entry.eventLast > event) event = r->entry.eventLast;
+        if (r->entry.errorLast > error) error = r->entry.errorLast;
+    }
+    if (event + NumEvents > 128 || error + NumErrors > 256) return NULL;
     struct extension *e = xcalloc(1, sizeof(*e));
     if (!e) return NULL;
     unsigned n = 0;
@@ -1638,6 +1730,11 @@ ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*Mai
     e->entry.base = 128 + (int)P->extension_count; /* EXTENSION_BASE */
     e->entry.CloseDown = CloseDownProc;
     e->entry.MinorOpcode = MinorOpcodeProc;
+    e->entry.eventBase = NumEvents ? event : 0;
+    e->entry.eventLast = NumEvents ? event + NumEvents : 0;
+    e->entry.errorBase = NumErrors ? error : 0;
+    e->entry.errorLast = NumErrors ? error + NumErrors : 0;
+    e->main = MainProc; e->swapped = SwappedMainProc;
     e->next = P->extensions;
     P->extensions = e;
     P->extension_count++;
@@ -1651,18 +1748,92 @@ ExtensionEntry *CheckExtension(const char *extname)
 }
 void xddx_extensions_close(void)
 {
+    if (!P || xddx_extensions_busy()) return;
+    if (P->historical_dri_backend && (!P->historical_dri_drain ||
+        P->historical_dri_drain(P->historical_dri_backend))) return;
+    P->extensions_closing = true;
     while (P && P->extensions) {
         struct extension *e = P->extensions;
         P->extensions = e->next;
         if (e->entry.CloseDown) e->entry.CloseDown(&e->entry);
         xfree(e);
     }
-    if (P) P->extension_count = 0;
+    P->extension_count = 0;
+    P->historical_dri_extension = NULL;
+    P->historical_dri_loader = NULL;
+    P->historical_dri_loaded = false;
+    P->historical_dri_generation = 0;
+    P->extensions_closing = false;
 }
 unsigned short StandardMinorOpcode(ClientPtr client) { return ((xReq *)client->requestBuffer)->data; }
-int WriteToClient(ClientPtr who, int count, char *buf) { if (P) P->extension_replies++; return count; }
+Bool xddx_extension_enable(const char *name)
+{
+    if (!P || !name || xddx_extensions_busy()) return FALSE;
+    for (struct extension *e = P->extensions; e; e = e->next) if (!strcmp(e->name, name)) {
+        e->dispatchable = TRUE; return TRUE;
+    }
+    return FALSE;
+}
+int WriteToClient(ClientPtr who, int count, char *buf)
+{
+    struct extension_request *r = P ? P->extension_dispatch : NULL;
+    if (P) P->extension_replies++;
+    if (!r) return count; /* registration-only legacy fixtures */
+    if (r->error) return -1;
+    unsigned padded = count >= 0 && count <= 65536 ? ((unsigned)count + 3u) & ~3u : 65537u;
+    if (r->client != who || (count && !buf) || padded > r->capacity - r->used) {
+        r->error = BadAlloc; who->noClientException = BadAlloc; return -1;
+    }
+    if (count) memcpy(r->reply + r->used, buf, (unsigned)count);
+    if (padded > (unsigned)count) memset(r->reply + r->used + count, 0, padded - (unsigned)count);
+    r->used += padded;
+    return count;
+}
+int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned bytes,
+                            void *reply, unsigned capacity, unsigned *written)
+{
+    if (written) *written = 0;
+    if (!P || P->fault || !written || !request || (!reply && capacity) || capacity > 65536 ||
+        !xddx_client_active || !xddx_client_active(client)) return BadAccess;
+    if (xddx_extensions_busy()) return BadAccess;
+    if (bytes < sizeof(xReq) || bytes > 65536 || (bytes & 3)) return BadLength;
+    xReq header; memcpy(&header, request, sizeof(header));
+    unsigned length = header.length;
+    if (client->swapped) length = (length >> 8) | ((length & 255) << 8);
+    if (length != bytes / 4) return BadLength;
+    struct extension *e = P->extensions;
+    while (e && e->entry.base != header.reqType) e = e->next;
+    if (!e || !e->dispatchable) return BadRequest;
+    void *copy = xalloc(bytes);
+    if (!copy) return BadAlloc;
+    memcpy(copy, request, bytes);
+    pointer saved_buffer = client->requestBuffer;
+    unsigned saved_length = client->req_len;
+    int saved_exception = client->noClientException;
+    unsigned long saved_owner = P->alloc_owner;
+    struct extension_request r = {client, reply, capacity, 0, 0};
+    P->extension_dispatch = &r;
+    client->requestBuffer = copy; client->req_len = length; client->noClientException = Success;
+    int result = (client->swapped ? e->swapped : e->main)(client);
+    client->requestBuffer = saved_buffer; client->req_len = saved_length;
+    client->noClientException = saved_exception;
+    P->extension_dispatch = NULL;
+    P->alloc_owner = saved_owner;
+    xfree(copy);
+    if (r.error) result = r.error;
+    if (result == Success) *written = r.used;
+    else if (r.used) memset(reply, 0, r.used); /* no partial reply on refusal */
+    return result;
+}
 int dixLookupWindow(WindowPtr *result, XID id, ClientPtr client, Mask access_mode)
-{ if (result) *result = NULL; if (client) client->errorValue = id; return BadWindow; }
+{
+    if (result) *result = NULL;
+    if (!result || !client || access_mode != DixGetAttrAccess) return BadAccess;
+    WindowPtr window = xddx_legacy_lookup ? xddx_legacy_lookup(id, client) : NULL;
+    if (!window) { client->errorValue = id; return BadWindow; }
+    *result = window;
+    return Success;
+}
 void SwapShorts(short *list, unsigned long count) /* dix/swaprep.c */
 {
     char n;
@@ -1720,20 +1891,20 @@ struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *scrn)
 Bool xf86InitFBManager(ScreenPtr pScreen, BoxPtr FullBox)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
-    if (!s) return FALSE;
+    if (!s || P->framebuffer_owner) return FALSE;
     s->offscreen = *FullBox;
     return TRUE;
 }
 /* Qualified pinned offscreen areas: fbman.c. Existing ports keep their
  * previous refusal until their descriptor opts in. */
-Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return TRUE; }
+Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return !P || !P->framebuffer_owner; }
 /* xf86fbman.c xf86InitFBManagerArea: the same single region as
  * xf86InitFBManager, PixelArea pixels from the top-left at the screen pitch. */
 Bool xf86InitFBManagerArea(ScreenPtr pScreen, int PixelArea, int Verbosity)
 {
     ScrnInfoPtr scrn = xf86Screens[pScreen->myNum];
     struct xddx_screen *s = xddx_screen(scrn);
-    if (!s || !scrn || scrn->displayWidth <= 0 || PixelArea < scrn->displayWidth) return FALSE;
+    if (!s || P->framebuffer_owner || !scrn || scrn->displayWidth <= 0 || PixelArea < scrn->displayWidth) return FALSE;
     int rows = PixelArea / scrn->displayWidth;
     s->offscreen = (BoxRec){0, 0, (short)scrn->displayWidth, (short)(rows > 32767 ? 32767 : rows)};
     return TRUE;

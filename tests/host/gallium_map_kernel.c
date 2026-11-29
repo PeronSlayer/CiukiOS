@@ -274,6 +274,64 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
 }
 static struct linuxdrm_ciuki_owner owner;
 
+/* fx-gpuhist round 24: the window present of this owner (adapter.h
+ * present_window_bo): the CPU through a view of the recorded object, one
+ * copy per rectangle, onto the screen the kernel names. Round 25 (lead
+ * decision 2): the view is of the object the adapter holds
+ * (linuxdrm_bo_vmap_object), never of the record's handle. */
+static uint32_t screen_pixels[1024 * 768];
+static unsigned window_copies;
+static int o_present_window(void *ctx, struct linuxdrm_file *f, struct drm_gem_object *frame,
+                            const struct ciuki_drm_present *r, const struct ciuki_drm_info *lease,
+                            const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    if (!frame || r->cpp != 4 || r->width > lease->width || r->height > lease->height || screen->bpp != 32 ||
+        screen->mapped != (uint8_t *)screen_pixels) return -EINVAL;
+    if (!count) return 0;
+    struct linuxdrm_bo_view v;
+    int e = linuxdrm_bo_vmap_object(f, frame, &v);
+    if (e) return e;
+    if (v.iomem || r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * 4u > v.bytes) {
+        linuxdrm_bo_vunmap(f, &v);
+        return -EINVAL;
+    }
+    for (unsigned i = 0; i < count; i++)
+        for (uint32_t y = 0; y < rect[i][5]; y++)
+            memcpy(screen->mapped + (size_t)(rect[i][3] + y) * screen->pitch + (size_t)rect[i][2] * 4u,
+                   (const char *)v.pixels + r->offset + (size_t)(rect[i][1] + y) * r->pitch + (size_t)rect[i][0] * 4u,
+                   (size_t)rect[i][4] * 4u);
+    linuxdrm_bo_vunmap(f, &v);
+    window_copies++;
+    return 0;
+}
+static int window_mode;
+static struct ciuki_w32_render3d_args window_args;
+static const struct fb_device window_screen = { .width = 1024, .height = 768, .pitch = 4096, .bpp = 32,
+                                                .mapped = (uint8_t *)screen_pixels, .generation = 7 };
+static int window_present(struct ciuki_w32_render3d_args *a, unsigned flags)
+{
+    struct render3d_window w = { .x = 100, .y = 50, .count = 2, .flags = flags,
+                                 .box = { { 100, 50, 180, 170 }, { 180, 50, 260, 110 } } };
+    return drm_present_window(service, PID, a, &window_screen, &w);
+}
+void kernel_window(int on) { window_mode = on; }
+const uint32_t *kernel_screen(void) { return screen_pixels; }
+unsigned kernel_window_copies(void) { return window_copies; }
+void kernel_screen_clear(void) { memset(screen_pixels, 0, sizeof(screen_pixels)); }
+unsigned kernel_frame_holds(void)
+{
+    struct linuxdrm_stats st;
+    linuxdrm_get_stats(device, &st);
+    return st.bo_holds_ciuki;
+}
+int kernel_repaint(void)
+{
+    struct ciuki_w32_render3d_args a = window_args;
+    a.resource = CIUKI_DRM_FRONT;
+    return window_present(&a, R3D_WINDOW_RELEASE | R3D_WINDOW_REPAINT);
+}
+
 void kernel_up(void)
 {
     arena = hm_arena(ARENA_PAGES + BAR0_PAGES);
@@ -290,7 +348,8 @@ void kernel_up(void)
     service->backend = &backend; service->generation = 7; service->admission = true;
     service->host = (struct render3d_host){ .alloc = allocate, .free = deallocate };
     owner = (struct linuxdrm_ciuki_owner){ .service = service, .device = device, .layout = layout, .map_client = o_map,
-                                           .revoke_client = o_revoke, .unmap_client = o_unmap, .present_bo = o_present };
+                                           .revoke_client = o_revoke, .unmap_client = o_unmap, .present_bo = o_present,
+                                           .present_window_bo = o_present_window };
     CHECK(!linuxdrm_ciuki_register(&owner));
 }
 
@@ -332,6 +391,13 @@ int kernel_transport(void *opaque, struct ciuki_w32_render3d_args *a, void *data
         if (out && u_write(NULL, at, k, out)) e = -EFAULT;
         free(k);
         return e;
+    }
+    /* fx-gpuhist round 24: the client is a full-screen lease's (production: display_present_drm_control's
+     * drm_dispatch_lease); drm_dispatch's OPEN is a window drawable's (drm.c window_open). */
+    if (a->kind == CIUKI_DRM_OPEN && !window_mode) return drm_dispatch_lease(service, PID, a, data, a->bytes, &fb);
+    if (a->kind == CIUKI_DRM_PRESENT_WINDOW && window_mode) {
+        window_args = *a;
+        return window_present(a, R3D_WINDOW_RELEASE);
     }
     return drm_dispatch(service, PID, a, data, a->bytes, &fb, a->kind != CIUKI_DRM_QUERY);
 }

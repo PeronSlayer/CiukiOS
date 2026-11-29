@@ -299,6 +299,14 @@ def voodoo_recipe():
     return module
 
 
+def glmodules_recipe():
+    """scripts/win32/glmodules.py (fx-gpuhist round 18), loaded by path like voodoo_recipe."""
+    spec = importlib.util.spec_from_file_location("ciuki_glmodules_recipe", ROOT / "scripts/win32/glmodules.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def desktop_license_payloads(nouveau61_link=None):
     """Desktop dependencies' licence/notice/provenance inventory.
     nouveau61_link: the kernel switch the notices follow (None: the value in
@@ -326,6 +334,20 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"
     sources["/system/licenses/Yamaha-DS1-UPSTREAM.json"] = ROOT / "third_party/yamaha/UPSTREAM.json"
     sources["/system/licenses/minimp3.txt"] = ROOT / "third_party/minimp3/LICENSE"
+    sources["/system/licenses/Linux-MII-NOTICE.txt"] = ROOT / "third_party/linux-net-6.12/README.md"
+    sources["/system/licenses/Linux-MII-GPL-2.txt"] = ROOT / "third_party/linux-net-6.12/GPL-2.0"
+    sources["/system/licenses/Linux-MII-syscall-note.txt"] = ROOT / "third_party/linux-net-6.12/Linux-syscall-note"
+    # Historical sources retain their notices even while runtime ports are pending.
+    sources["/system/licenses/Mesa-historical-NOTICE.txt"] = ROOT / "third_party/mesa-6.5.3-historical/NOTICE.txt"
+    sources["/system/licenses/Mesa-historical-UPSTREAM.json"] = ROOT / "third_party/mesa-6.5.3-historical/UPSTREAM.json"
+    sources["/system/licenses/ViRGE-historical-DRM-NOTICE.txt"] = ROOT / "third_party/historical-dri1-drm/s3v/NOTICE.txt"
+    sources["/system/licenses/ViRGE-historical-DRM-UPSTREAM.json"] = ROOT / "third_party/historical-dri1-drm/s3v/UPSTREAM.json"
+    sources["/system/licenses/Trident-historical-DRM-NOTICE.txt"] = ROOT / "third_party/historical-dri1-drm/trident/NOTICE.txt"
+    sources["/system/licenses/Trident-historical-DRM-UPSTREAM.json"] = ROOT / "third_party/historical-dri1-drm/trident/UPSTREAM.json"
+    sources["/system/licenses/ViRGE-historical-DDX-NOTICE.txt"] = ROOT / "third_party/historical-dri1-ddx/s3v/NOTICE.txt"
+    sources["/system/licenses/ViRGE-historical-DDX-UPSTREAM.json"] = ROOT / "third_party/historical-dri1-ddx/s3v/UPSTREAM.json"
+    sources["/system/licenses/Trident-historical-DDX-NOTICE.txt"] = ROOT / "third_party/historical-dri1-ddx/trident/NOTICE.txt"
+    sources["/system/licenses/Trident-historical-DDX-UPSTREAM.json"] = ROOT / "third_party/historical-dri1-ddx/trident/UPSTREAM.json"
     sources["/system/licenses/Mesa-7.11.2-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/NOTICE.txt"
     sources["/system/licenses/Mesa-7.11.2-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/UPSTREAM.json"
     sources["/system/licenses/Mesa-Bison-GPL-3.txt"] = ROOT / "third_party/mesa-7.11.2/docs/COPYING.GPL-3"
@@ -460,6 +482,13 @@ def desktop_license_payloads(nouveau61_link=None):
     # Glide3x notices above.
     voodoo = voodoo_recipe()
     sources.update(voodoo.notice_sources())
+    # fx-gpuhist round 18: Mesa 21.3.9 (Gallium core of the family modules), libdrm 2.4.110, the Utah-GLX
+    # NV03 driver and the X11 client headers compiled into ciukigl-riva128.dll.
+    sources.update(glmodules_recipe().notice_sources())
+    # The integrated SATA adapters use the retained Linux v6.12 sequences.
+    sources["/system/licenses/Linux-SATA-NOTICE.txt"] = ROOT / "third_party/linux-sata/README.md"
+    sources["/system/licenses/Linux-SATA-GPL-2.txt"] = ROOT / "third_party/linux-sata/upstream/LICENSES/preferred/GPL-2.0"
+    sources["/system/licenses/Linux-SATA-UPSTREAM.json"] = ROOT / "third_party/linux-sata/UPSTREAM.json"
     sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
     sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
     sources["/system/licenses/Mach64-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mach64/NOTICE.txt"
@@ -1524,6 +1553,10 @@ def win32_payloads(folder=None):
     # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
     voodoo = voodoo_recipe()
     sources.update(voodoo.stage(folder / "voodoo"))
+    # fx-gpuhist round 18: the GL modules opengl32 loads by name for the display driver model's families
+    # (Gallium softpipe/svga/i915/nv30, Utah-GLX Riva 128), verified against
+    # build/apps/win32/glmodules/glmodules.json (scripts/win32/glmodules.py).
+    sources.update(glmodules_recipe().stage(folder / "glmodules"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

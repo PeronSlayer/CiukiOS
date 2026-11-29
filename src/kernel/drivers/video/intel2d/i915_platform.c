@@ -87,6 +87,7 @@ static struct {
     bool probing;
     bool loaded, lost, probed, qualified, registered;
     uint32_t loads, load_failures, unloads, presents, present_failures, layouts;
+    uint32_t window_presents;   /* fx-gpuhist round 24 */
 } platform;
 
 static struct task *probe_task;
@@ -384,6 +385,56 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     return e;
 }
 
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (adapter.h present_window_bo; round 25: from the object
+ * the adapter holds, `frame`, never the record's handle): present_bo's X server
+ * copy, through the window's clip: I830DRI2CopyRegion's scan-line wait over
+ * the region's extents, then one XY_SRC_COPY_BLT per box into the initial
+ * plane object (i915_port_present_blt_rects, as UXA runs CopyArea through a
+ * clip list); without that object round 8's GTT read per box into the
+ * scanout. The screen the kernel names must be this owner's scanout. No box:
+ * nothing of this owner is in flight (every copy is awaited). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *r, const struct ciuki_drm_info *lease,
+                             const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    if (!frame) return -EINVAL;
+    const struct fb_device *fb = &platform.view.fb;
+    if (!platform.port || platform.lost) return -ENODEV;
+    if (!screen || screen->width != fb->width || screen->height != fb->height || screen->bpp != fb->bpp ||
+        screen->generation != fb->generation || r->cpp * 8u != fb->bpp) return -EACCES;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > I915_PORT_PRESENT_RECTS ||
+        (uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
+    for (unsigned i = 0; i < count; i++)
+        if (rect[i][0] + (uint64_t)rect[i][4] > r->width || rect[i][1] + (uint64_t)rect[i][5] > r->height ||
+            rect[i][2] + (uint64_t)rect[i][4] > fb->width || rect[i][3] + (uint64_t)rect[i][5] > fb->height)
+            return -EINVAL;
+    if (!count) return 0;
+    struct scan_sink sink = {fb};
+    const struct linuxdrm_user user = {&sink, sink_read, sink_write};
+    int e = section_enter();
+    if (e) return e;                                        /* a refused section touched nothing */
+    e = i915_port_present_blt_rects(file, frame, r->offset, r->pitch, r->width, r->height, r->cpp, rect, count);
+    if (e == -ENODEV) {
+        e = 0;
+        for (unsigned i = 0; !e && i < count; i++)
+            e = i915_port_present_gtt_object(file, frame,
+                                      r->offset + (uint64_t)rect[i][1] * r->pitch + (uint64_t)rect[i][0] * r->cpp,
+                                      r->pitch, rect[i][4] * r->cpp, rect[i][5],
+                                      (linuxdrm_u64)(uintptr_t)(fb->mapped + (size_t)rect[i][3] * fb->pitch +
+                                                                (size_t)rect[i][2] * r->cpp),
+                                      fb->pitch, &user);
+    }
+    section_leave();
+    if (!e) platform.window_presents++;
+    else {
+        platform.present_failures++;
+        if (e == -EIO) lose("present_lost");
+    }
+    return e;
+}
+
 /* ---- DRM-only backend ------------------------------------------------------ */
 static bool qualified(void *device, uint32_t generation)
 {
@@ -426,7 +477,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     /* No VRAM heap: GEM objects live in the layer's pages, bound in the window. */
     render3d_init(s, host, generation, render3d_intel_i915_backend(), &platform, (struct render3d_extent){0, 0});
     platform.owner = (struct linuxdrm_ciuki_owner){.service = s, .device = NULL, .ctx = &platform, .layout = layout,
-                                                   .present_bo = present_bo};
+                                                   .present_bo = present_bo,
+                                                   .present_window_bo = present_window_bo};   /* fx-gpuhist round 24 */
     /* Round 8: the client mappings of the GTT mmap path (the kernel's
      * device areas over core/vmm.c and proc/uaddr.c, lead decision D2). */
     linuxdrm_kernel_owner_hooks(&platform.owner);

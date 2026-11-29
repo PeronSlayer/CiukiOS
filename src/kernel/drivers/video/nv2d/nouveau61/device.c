@@ -558,6 +558,7 @@ const char *nv61_excluded_name(const struct nv61 *nv, unsigned n)
 struct reach_call {
     struct linuxdrm_file *file;
     u32 handle;
+    struct drm_gem_object *held;   /* fx-gpuhist round 25: a held object instead of the handle */
     struct nouveau_bo *nvbo;
     u64 before, after;
 };
@@ -565,14 +566,27 @@ struct reach_call {
 static int reach(void *arg)
 {
     struct reach_call *c = arg;
-    struct drm_file *priv = linuxdrm_drm_file(c->file);
-    struct drm_gem_object *obj = priv ? drm_gem_object_lookup(priv, c->handle) : NULL;
+    struct drm_file *priv = c->held ? NULL : linuxdrm_drm_file(c->file);
+    struct drm_gem_object *obj = c->held ? c->held : priv ? drm_gem_object_lookup(priv, c->handle) : NULL;
     struct nouveau_bo *nvbo;
     vm_fault_t fault;
     int ret;
     if (!obj)
         return -ENOENT;
+    if (c->held)
+        drm_gem_object_get(obj);   /* the pin's reference, as the lookup's */
     nvbo = nouveau_gem_object(obj);
+    if (c->held) {
+        /* fx-gpuhist round 25: GEM_CPU_PREP's body (flags 0) on the held
+         * object (nouveau_gem.c:949-979 nouveau_gem_ioctl_cpu_prep). */
+        long lret = dma_resv_wait_timeout(nvbo->bo.base.resv, dma_resv_usage_rw(false), true, 30 * HZ);
+        ret = !lret ? -EBUSY : lret > 0 ? 0 : (int)lret;
+        nouveau_bo_sync_for_cpu(nvbo);
+        if (ret) {
+            drm_gem_object_put(obj);
+            return ret;
+        }
+    }
     ret = ttm_bo_reserve(&nvbo->bo, false, false, NULL);
     if (ret) {
         drm_gem_object_put(obj);
@@ -595,12 +609,30 @@ static int reach(void *arg)
     return 0;
 }
 
+static int cpu_reach(struct nv61 *nv, struct reach_call *call, void **pin);
 int nv61_cpu_reach(struct nv61 *nv, struct linuxdrm_file *file, uint32_t handle, void **pin)
 {
     struct reach_call c = {.file = file, .handle = handle};
-    int ret;
     *pin = NULL;
-    if (!nv || nv != &instance || !nv->ldev || !file)
+    if (!file)
+        return -EINVAL;
+    return cpu_reach(nv, &c, pin);
+}
+
+int nv61_cpu_reach_object(struct nv61 *nv, struct drm_gem_object *obj, void **pin)
+{
+    struct reach_call c = {.held = obj};
+    *pin = NULL;
+    if (!obj)
+        return -EINVAL;
+    return cpu_reach(nv, &c, pin);
+}
+
+static int cpu_reach(struct nv61 *nv, struct reach_call *call, void **pin)
+{
+    struct reach_call c = *call;
+    int ret;
+    if (!nv || nv != &instance || !nv->ldev)
         return -EINVAL;
     ret = linuxdrm_call(reach, &c);
     if (ret)

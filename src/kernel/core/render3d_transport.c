@@ -1013,7 +1013,8 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     j->args=*a; j->process=t->process->pid; j->refs=1; j->t_entry=t_entry;
     t->cleanup=cleanup; t->operation=j;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ ||
-        (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_READ));
+        (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_READ ||
+                                      a->kind==CIUKI_DRM_BUFFERS));   /* fx-r300 c24 */
     uint32_t flags=irq_save();
     int e=staging ? -EAGAIN : 0;
     if (!e) staging=j;

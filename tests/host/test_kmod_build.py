@@ -872,7 +872,8 @@ class KernelBuildWiring(unittest.TestCase):
                           "drivers/video/radeon2d/build.py"})   # fx-r300 continuation 18: the ATI 6.14.6 KMS composition
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
-                         {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx"})
+                         {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx",
+                          "historical_s3v", "historical_trident"})
         text = (ROOT / "scripts/build_kernel.py").read_text()
         self.assertIn("if xddx_ports:", text)                     # a native port built in fails the build
         self.assertIn('kmod["libraries"].get("xserver", [])', text)   # the one X server, exported

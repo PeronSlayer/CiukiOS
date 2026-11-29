@@ -126,6 +126,9 @@ struct radeon_kms_image {
     /* Copies row y (width * cpp bytes) into dst; 0 or -errno. */
     int (*read_row)(const struct radeon_kms_image *image, unsigned int y, void *dst);
     const void *priv;
+    /* fx-gpuhist round 24 (appended): the scanout pixel of the image's
+     * first pixel; 0,0 for a lease's present (radeon_kms_present). */
+    unsigned int dst_x, dst_y;
 };
 
 struct radeon_kms_counters {
@@ -325,6 +328,13 @@ void radeon_kms_scanout_withdraw(void);
 struct linuxdrm_file;
 int radeon_kms_file_magic(struct linuxdrm_file *, unsigned int *magic);
 int radeon_kms_handle_name(struct linuxdrm_file *, unsigned int handle, unsigned int *name);
+/* c24 (design 21.41): the flink name of an object the caller holds (the
+ * adapter's window frame, fx-gpuhist round 25), read under the device's
+ * object_name_lock as handle_name does; 0 when never flinked. -EINVAL
+ * without an object, -ENODEV without the device or quarantined, -EACCES for
+ * an object of another device. */
+struct drm_gem_object;
+int radeon_kms_object_name(struct linuxdrm_file *, struct drm_gem_object *obj, unsigned int *name);
 /* Nonblocking reservation snapshot under the DRM service serialization.
  * Called with the presenter held before parking a retained claim. 1 only
  * when CPU writes cannot race a scanout GPU reader/writer, 0 if busy,
@@ -337,6 +347,18 @@ int radeon_kms_scanout_clear(void);
 struct radeon_kms_present { unsigned int handle, offset, pitch, width, height, cpp; };
 struct linuxdrm_file;
 int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request);
+/* fx-gpuhist round 24 (lead decision 4): a window's present, the same CPU
+ * fallback for several rectangles of the object's plane (request: offset of
+ * pixel (0,0), pitch, width x height of the plane, cpp; round 25, lead
+ * decision 2: the object is `frame`, which the caller holds (linuxdrm_bo_hold:
+ * the adapter's window frame), never request->handle; NULL: -EINVAL):
+ * rect[i] = {source x, y, destination x, y, width, height}, each inside the
+ * plane, one platform present per rectangle (radeon_kms_image dst_x/dst_y)
+ * after the one writers' wait. 1..RADEON_KMS_PRESENT_RECTS rectangles. */
+#define RADEON_KMS_PRESENT_RECTS 32u
+struct drm_gem_object;
+int radeon_kms_present_rects(struct linuxdrm_file *lf, struct drm_gem_object *frame, const struct radeon_kms_present *plane,
+                             const unsigned int (*rect)[6], unsigned int count);
 struct linuxdrm_file *radeon_kms_file_layer(struct radeon_kms_file *f);
 /* gpu counts completed observed pending scanout batches, not DDX copies
  * or displayed frames. gpu_waits is the retired per-CS wait count (zero). */

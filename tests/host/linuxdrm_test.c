@@ -241,7 +241,26 @@ static void generic_device(void)
     ((struct drm_set_client_cap *)uptr(sa))->capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES;
     ((struct drm_set_client_cap *)uptr(sa))->value = 1;
     CHECK(XIOCTL(primary, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
-    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, KMS caps -EOPNOTSUPP (reply copied after the error) PASS\n");
+    /* fx-gpuhist round 24, Linux v6.1 drm_ioctl.c: on a primary file of a
+     * driver without DRIVER_MODESET drm_setclientcap answers -EOPNOTSUPP
+     * for every cap, before its switch (unknown caps included); on the
+     * render minor drm_ioctl_permit refuses first, -EACCES for every cap
+     * (DRM_IOCTL_SET_CLIENT_CAP is declared with flags 0, no
+     * DRM_RENDER_ALLOW). */
+    static const uint64_t client_caps[] = {
+        DRM_CLIENT_CAP_STEREO_3D, DRM_CLIENT_CAP_UNIVERSAL_PLANES, DRM_CLIENT_CAP_ATOMIC,
+        DRM_CLIENT_CAP_ASPECT_RATIO, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 0x7f,
+    };
+    for (unsigned n = 0; n < sizeof(client_caps) / sizeof(client_caps[0]); n++)
+        for (uint64_t value = 0; value <= 3; value++) {
+            ((struct drm_set_client_cap *)uptr(sa))->capability = client_caps[n];
+            ((struct drm_set_client_cap *)uptr(sa))->value = value;
+            CHECK(XIOCTL(primary, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
+            CHECK(XIOCTL(second, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
+            CHECK(XIOCTL(render, DRM_IOCTL_SET_CLIENT_CAP, sa) == -13 && last_out == 0);
+        }
+    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, KMS caps -EOPNOTSUPP (reply copied after the error); "
+           "SET_CLIENT_CAP every cap -EOPNOTSUPP on primary files of a non-modeset driver, -EACCES on its render minor PASS\n");
 
     /* GEM objects, handles, mmap offsets. */
     uint32_t h1 = create(primary, 4096), h2 = create(primary, 5000);

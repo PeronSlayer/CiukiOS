@@ -72,6 +72,33 @@ void RemoveBlockAndWakeupHandlers(BlockHandlerProcPtr block, WakeupHandlerProcPt
         }
     collect();
 }
+/* fx-r300 c24 merge: the handler list without the screens' hooks, the
+ * sockets or the timers, for a historical server's own dispatch
+ * (dix_legacy.c xddx_legacy_block/wakeup). Snapshot of the last record:
+ * registrations made by a callback start on the next pass; removals are
+ * seen at once (deleted records are skipped and collected afterwards).
+ * FALSE: no server, or a dispatch is already running (no recursion). */
+Bool xddx_events_run(Bool wakeup, struct timeval **timeout, int result, pointer mask)
+{
+    struct xddx *p = xddx_current;
+    if (!p || p->event_dispatch) return FALSE;
+    struct xddx_event_handler *last = p->event_handlers;
+    while (last && last->next) last = last->next;
+    if (!last) return TRUE;
+    p->event_dispatch++;
+    if (!wakeup) {
+        for (struct xddx_event_handler *h = p->event_handlers; h; h = h->next) {
+            if (!h->deleted) h->block(h->data, timeout, mask);
+            if (h == last) break;
+        }
+    } else {
+        for (struct xddx_event_handler *h = last; h; h = h->prev)
+            if (!h->deleted) h->wakeup(h->data, result, mask);
+    }
+    p->event_dispatch--;
+    collect();
+    return TRUE;
+}
 void AddGeneralSocket(int fd)
 {
     struct xddx *p = xddx_current;

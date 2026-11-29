@@ -588,3 +588,19 @@ modes skipped), `xf86CrtcSetMode` (the shared server's
 `drmmode_set_mode_major` on the same framebuffer and saves the desired mode
 for EnterVT). The screen and its front keep their size. No upstream byte
 changes.
+
+## fx-r300 continuation c24: a game mode larger than the screen (RRSetScreenConfig)
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain
+`ciuki_radeon_kms_screen_valid` and `ciuki_radeon_kms_screen_set`
+(f7-family-radeon-r300.md 21.44): X.Org 1.7.7 RandR 1.0
+`ProcRRSetScreenConfig`'s server path (randr/rrscreen.c 914-947) written out
+for a server without the X protocol: the CRTC off (`xf86RandR12CrtcSet` with
+no mode: `crtc->enabled = FALSE`, `xf86DisableUnusedFunctions`),
+`xf86RandR12ScreenSetSize` (xf86RandR12.c 680-745: `EnableDisableFBAccess`,
+the driver's `config->funcs->resize`, i.e. the unchanged
+`drmmode_xf86crtc_resize`, the screen and its pixmap take the size), then
+the compat output's probed mode of that size on the CRTC (`xf86CrtcSetMode`).
+No root window, panning or RandR event. A refused resize changes nothing; a
+mode refused after the resize puts the old size and mode back. No upstream
+byte changes.

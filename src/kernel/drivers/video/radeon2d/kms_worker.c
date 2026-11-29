@@ -210,7 +210,7 @@ static void provide(struct radeon_kms_worker *w, bool on)
             .width = w->frame.width, .height = w->frame.height, .bpp = w->frame.bpp,
             .authenticate = p_authenticate, .acquire = p_acquire, .submit = p_submit, .release = p_release,
             .away = false, .epoch = w->epoch, .window_acquire = p_window_acquire, .window_submit = p_window_submit,
-            .window_release = p_window_release};
+            .window_release = p_window_release, .invalidations = w->invalidations};
         w->env.present(w->env.ctx, &w->provider);
         w->provided = true;
     } else if (w->provided) {
@@ -504,12 +504,44 @@ static int release(void *ctx)
  * shows the mode, the screen and its front keep their size, the frame is
  * the front's top-left window of the mode's size at the front's pitch. No
  * hand-back, no firmware. ---- */
+/* c24 (design 21.44, lead decision 1 of 2026-11-29 10:52): the RandR 1.0
+ * route (RRSetScreenConfig) for a size the screen cannot show as it is, and
+ * for the return to the size the screen had before it was enlarged (the
+ * size a client restores with the same request). */
+static bool resize_route(const struct radeon_kms_worker *w, const struct fb_device *target)
+{
+    if (ciuki_radeon_kms_crtc_valid(w->server, target->width, target->height, target->bpp)) return true;
+    return w->home_width && target->width == w->home_width && target->height == w->home_height &&
+           (w->front.bo.width != w->home_width || w->front.bo.height != w->home_height);
+}
 static int mode_valid(void *ctx, const struct fb_device *target)
 {
     struct radeon_kms_worker *w = ctx;
     if (!w || !target || w->stage != RADEON_KMS_WORKER_ATTACHED || !w->server || !w->provided ||
         target->bpp != w->frame.bpp || !target->width || !target->height) return -EOPNOTSUPP;
-    return ciuki_radeon_kms_crtc_valid(w->server, target->width, target->height, target->bpp) ? -EOPNOTSUPP : 0;
+    if (!resize_route(w, target)) return 0;
+    return ciuki_radeon_kms_screen_valid(w->server, target->width, target->height, target->bpp) ? -EOPNOTSUPP : 0;
+}
+/* c24 (21.44): after the server's resize, the new front (a new buffer
+ * object and framebuffer, drmmode_xf86crtc_resize) retained in place of the
+ * old one, the server's screen recorded for EnterVT's comparison. */
+static int front_renew(struct radeon_kms_worker *w)
+{
+    struct ciuki_radeon_kms_scanout sc;
+    int e = ciuki_radeon_kms_scanout(w->server, &sc);
+    if (e) return e;
+    struct radeon_kms_front bo;
+    e = radeon_kms_ddx_front_acquire(sc.fd, sc.framebuffer, sc.crtc, &bo);
+    if (e) return e;
+    e = radeon_kms_ddx_front_release(w->front.fd, &w->front.bo);
+    if (e) { radeon_kms_ddx_front_release(sc.fd, &bo); return e; }
+    w->front.bo = bo;
+    w->front.fd = sc.fd;
+    w->front.view_width = w->front.view_height = 0;
+    if (sc.bpp) w->layout.pitch_pixels = sc.pitch / (sc.bpp / 8u);
+    w->mode.width = sc.width;
+    w->mode.height = sc.height;
+    return 0;
 }
 /* The frame of a width x height window of the pinned front (the whole
  * front when it is the front's size). */
@@ -570,21 +602,54 @@ static int mode(void *ctx, const struct fb_device *target)
     radeon2d_kms_ops_end(&w->ops);
     w->stage = RADEON_KMS_WORKER_FRONT;
     /* The mode on the CRTC; native xf86CrtcSetMode invalidates the screen's
-     * DRI2 buffers (xddx_dri2_invalidate): the clients' backs end with it,
-     * a new epoch of the provider record (21.35). */
+     * DRI2 buffers (xddx_dri2_invalidate). c24 (lead decision 2 of
+     * 2026-11-29 10:52, design 21.42): the same server and screen, so the
+     * clients are kept (same epoch) and told, as DRI2InvalidateBuffers tells
+     * a DRI2 client: the record's invalidation count. */
     const char *step = "crtc_set";
-    e = ciuki_radeon_kms_crtc_set(w->server, target->width, target->height);
-    const bool set = !e;
-    if (set) w->epoch++;
+    const bool resize = resize_route(w, target);
+    const unsigned screen_width = w->front.bo.width, screen_height = w->front.bo.height;
+    bool set = false, resized = false;
+    if (resize) {
+        /* c24 (21.44): RRSetScreenConfig: the CRTC off, ATI's resize (a new
+         * front object), the mode; the new front retained and published
+         * as a new frame generation below. A DRI2 invalidation as well. */
+        step = "screen_set";
+        e = ciuki_radeon_kms_screen_set(w->server, target->width, target->height);
+        if (!e) {
+            w->invalidations++;
+            w->resizes++;
+            step = "front_renew";
+            e = front_renew(w);
+            if (e) {
+                /* The server shows a front this worker could not retain:
+                 * the change ends with no frame (the display latches the
+                 * provider off, as after a failed hand-back). */
+                w->reason = "resize_front";
+                w->error = e;
+                w->mode_failures++;
+                klog("[display] radeon-kms resize %ux%u front error=%d", target->width, target->height, e);
+                return e;
+            }
+            resized = true;
+            if (!w->home_width) { w->home_width = screen_width; w->home_height = screen_height; }
+            else if (w->front.bo.width == w->home_width && w->front.bo.height == w->home_height)
+                w->home_width = w->home_height = 0;   /* back at the screen's own size */
+        }
+    } else {
+        e = ciuki_radeon_kms_crtc_set(w->server, target->width, target->height);
+        set = !e;
+        if (set) w->invalidations++;
+    }
     if (!e) { step = "view"; e = view_frame(w, target->width, target->height, target->mode_id); }
     if (!e) { step = "show"; e = show(w); }
     if (!e) {
         w->reason = "mode_set";
         w->error = 0;
         provide(w, true);
-        klog("[display] radeon-kms mode %ux%ux%u on the server's %ux%u screen pitch=%u epoch=%u",
+        klog("[display] radeon-kms mode %ux%ux%u on the server's %ux%u screen pitch=%u epoch=%u invalidations=%u",
              w->frame.width, w->frame.height, w->frame.bpp, w->front.bo.width, w->front.bo.height,
-             w->frame.pitch, w->epoch);
+             w->frame.pitch, w->epoch, w->invalidations);
         return 0;
     }
     /* The previous mode back on the same front, attached again. */
@@ -594,6 +659,16 @@ static int mode(void *ctx, const struct fb_device *target)
     hide(w);
     int r = w->stage == RADEON_KMS_WORKER_FRONT ? 0 : -EBUSY;
     if (!r && set) r = ciuki_radeon_kms_crtc_set(w->server, width, height);
+    /* c24 (21.44): a resize that went through is undone the same way (the
+     * screen's previous size, its front retained again, then the previous
+     * CRTC window when it was one). */
+    if (!r && resized) {
+        r = ciuki_radeon_kms_screen_set(w->server, screen_width, screen_height);
+        if (!r) { w->invalidations++; r = front_renew(w); }
+        if (!r && (width != screen_width || height != screen_height))
+            r = ciuki_radeon_kms_crtc_set(w->server, width, height);
+        if (!r && w->home_width == screen_width && w->home_height == screen_height) w->home_width = w->home_height = 0;
+    }
     if (!r) r = view_frame(w, width, height, mode_id);
     if (!r) r = show(w);
     if (!r) provide(w, true);

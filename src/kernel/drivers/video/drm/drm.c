@@ -232,16 +232,17 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     /* fx-anim3d round 5 (abi.h): the desktop's client names the
      * off-screen rows its 2D cache keeps; the reserve claims the rest. */
     s->keep_rows=desktop ? a->resource : 0;
+    s->window_open=!lease && !desktop;   /* fx-gpuhist round 19: a window drawable's client */
     /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): only an OPEN
      * of the present lease whose client is the leased mode, in its format,
      * that can receive the flag, may be laid out for the module's flip. */
     s->flip_lease=lease && !desktop && bytes==sizeof(struct ciuki_drm_info) && !fb->windowed &&
         a->width==fb->width && a->height==fb->height && a->format==fb->bpp;
     int e=s->backend->reserve ? s->backend->reserve(s->device) : 0;
-    if(e) { s->keep_rows=0; s->flip_lease=false; s->host.free(s->host.ctx,c); return e; }
+    if(e) { s->keep_rows=0; s->flip_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
     if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
-    s->keep_rows=0; s->flip_lease=false;
+    s->keep_rows=0; s->flip_lease=false; s->window_open=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
     c->origin=a->generation;
@@ -354,10 +355,31 @@ static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciu
     }
     case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ:
         return c->driver->transfer(c->private,a->format,a->resource,data,bytes,a->kind==CIUKI_DRM_UPLOAD);
-    case CIUKI_DRM_PRESENT: return bytes ? -EINVAL : c->driver->present(c->private,fb);
-    case CIUKI_DRM_PRESENT_PLANE:
+    case CIUKI_DRM_PRESENT: {
+        if(bytes) return -EINVAL;
+        int e=c->driver->present(c->private,fb);
+        return e || c->desktop ? e : drm_present_convert(s,fb,NULL);   /* fx-gpuhist round 25 */
+    }
+    /* fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS): DRI2GetBuffers again. The
+     * client keeps its file, handle and generation; its layout is the new
+     * one (drm_dispatch's earlier SDK record gets the leading members). */
+    case CIUKI_DRM_BUFFERS: {
+        if(!drm_info_bytes(bytes) || !data || !a->width || !a->height || a->width>fb->width || a->height>fb->height)
+            return -EINVAL;
+        if(!c->driver->buffers) return -EOPNOTSUPP;
+        struct ciuki_drm_info info={0};
+        int e=c->driver->buffers(c->private,a,&info);
+        if(e) return e;
+        info.flags&=c->info.flags;   /* no flip the OPEN was not laid out for */
+        c->info=info;
+        memcpy(data,&info,bytes);
+        return 0;
+    }
+    case CIUKI_DRM_PRESENT_PLANE: {
         if(bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK)) return -EINVAL;
-        return c->driver->present_plane ? c->driver->present_plane(c->private,fb,a->resource) : -EOPNOTSUPP;
+        int e=c->driver->present_plane ? c->driver->present_plane(c->private,fb,a->resource) : -EOPNOTSUPP;
+        return e || c->desktop ? e : drm_present_convert(s,fb,NULL);
+    }
     default: return -EINVAL;
     }
 }
@@ -435,13 +457,115 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     int e=!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
         a->bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK) ? -EINVAL :
         c->driver->present_window ? c->driver->present_window(c->private,fb,a->resource,w) : -EOPNOTSUPP;
+    /* fx-gpuhist round 25: the copy completed (not the desktop's queued one) and the window's colour layout
+     * is not the desktop's: convert the boxes just written (drm_present_convert). */
+    if(!e && !c->desktop && !(w->flags&R3D_WINDOW_ASYNC) && w->count) e=drm_present_convert(s,fb,w);
     drm_unuse(s);
     return e;
+}
+int drm_window_boxes_check(const struct render3d_window *w,const struct fb_device *fb,uint32_t width,uint32_t height)
+{
+    if(!w || !fb || w->count>R3D_WINDOW_BOXES) return -EINVAL;
+    for(unsigned i=0;i<w->count;i++) {
+        int64_t x1=w->box[i].x1, y1=w->box[i].y1, x2=w->box[i].x2, y2=w->box[i].y2;
+        if(x1<0 || y1<0 || x1>=x2 || y1>=y2 || x2>(int64_t)fb->width || y2>(int64_t)fb->height ||
+           x1<(int64_t)w->x || y1<(int64_t)w->y || x2-(int64_t)w->x>(int64_t)width || y2-(int64_t)w->y>(int64_t)height)
+            return -EINVAL;
+    }
+    return 0;
+}
+unsigned drm_window_rects(const struct render3d_window *w,uint32_t (*rect)[6])
+{
+    for(unsigned i=0;i<w->count;i++) {
+        uint32_t x=(uint32_t)w->box[i].x1, y=(uint32_t)w->box[i].y1;
+        rect[i][0]=x-(uint32_t)w->x; rect[i][1]=y-(uint32_t)w->y; rect[i][2]=x; rect[i][3]=y;
+        rect[i][4]=(uint32_t)(w->box[i].x2-w->box[i].x1); rect[i][5]=(uint32_t)(w->box[i].y2-w->box[i].y1);
+    }
+    return w->count;
+}
+/* fx-gpuhist round 25 (lead decision 5), replacing round 24's refusal of a 16-bit client whose layout is not the
+ * desktop's. Upstream: the X server never copies raw pixels between differing formats; a copy whose source and
+ * destination formats differ is XRender's Composite (xorg-server fb/fbpict.c fbComposite, as vendored in
+ * third_party/xf86-video-intel-2.21.15/upstream/src/sna/fb/fbpict.c: pixman_image_composite with PIXMAN_OP_SRC), and
+ * pixman converts through its generic accessors: pixman 0.42.2 pixman/pixman-access.c convert_pixel and
+ * convert_channel (lines 240-330), per channel unorm_to_unorm of pixman-private.h (line 1004): a channel
+ * with more bits is truncated (val >> (from_bits - to_bits)), one with fewer is expanded by replicating its high
+ * bits into the low ones; the x1 padding bit of x1r5g5b5 is not read and is written 0.
+ *   r5g6b5 -> x1r5g5b5: red, blue unchanged, green 6 -> 5 bits keeps its top five (g >> 1)
+ *   x1r5g5b5 -> r5g6b5: red, blue unchanged, green 5 -> 6 bits is (g << 1) | (g >> 4)
+ * (all 65536 values were compared with pixman_image_composite32 of pixman 0.46.4 in both directions, 0 mismatches;
+ * docs/validation/fx-gpuhist-r25-16bit-convert.md). Each pixel's conversion needs only itself, so it is the same
+ * whether done as pixman's fetch/store or in place on the destination after the family's engine copy. */
+uint16_t drm_pixel_0565_to_1555(uint16_t p) { return (uint16_t)(((p>>1)&0x7fe0u)|(p&0x1fu)); }
+uint16_t drm_pixel_1555_to_0565(uint16_t p) { return (uint16_t)(((p&0x7fe0u)<<1)|((p>>4)&0x20u)|(p&0x1fu)); }
+unsigned drm_present_conversion(const struct render3d_service *s,const struct fb_device *fb)
+{
+    if(!s || !s->backend || !s->backend->drm || !fb || (fb->bpp!=16 && fb->bpp!=15) ||
+       (fb->green_size!=5 && fb->green_size!=6)) return DRM_CONVERT_NONE;
+    bool desktop_x1r5g5b5=fb->green_size==5;
+    if(desktop_x1r5g5b5==s->backend->drm_window_x1r5g5b5) return DRM_CONVERT_NONE;
+    return desktop_x1r5g5b5 ? DRM_CONVERT_0565_TO_1555 : DRM_CONVERT_1555_TO_0565;
+}
+/* Two pixels per access (the scanout is write-combined or uncached video memory: a read is the slow part). */
+static void drm_convert_rect(const struct fb_device *fb,unsigned x,unsigned y,unsigned w,unsigned h,unsigned mode)
+{
+    for(unsigned j=0;j<h;j++) {
+        volatile uint16_t *p=(volatile uint16_t *)(void *)(fb->mapped+(size_t)(y+j)*fb->pitch+(size_t)x*2u);
+        unsigned n=w;
+        if(((uintptr_t)p&2u) && n) {
+            *p=mode==DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(*p) : drm_pixel_1555_to_0565(*p);
+            p++; n--;
+        }
+        volatile uint32_t *q=(volatile uint32_t *)(void *)p;
+        for(;n>=2;n-=2,q++) {
+            uint32_t v=*q;
+            *q=mode==DRM_CONVERT_0565_TO_1555 ? ((v>>1)&0x7fe07fe0u)|(v&0x001f001fu) :
+                ((v&0x7fe07fe0u)<<1)|((v>>4)&0x00200020u)|(v&0x001f001fu);
+        }
+        if(n) {
+            p=(volatile uint16_t *)(void *)q;
+            *p=mode==DRM_CONVERT_0565_TO_1555 ? drm_pixel_0565_to_1555(*p) : drm_pixel_1555_to_0565(*p);
+        }
+    }
+}
+int drm_present_convert(const struct render3d_service *s,const struct fb_device *fb,const struct render3d_window *w)
+{
+    unsigned mode=drm_present_conversion(s,fb);
+    if(!mode) return 0;
+    if(!fb->mapped || fb->windowed || fb->pitch<fb->width*2u ||
+       (fb->size && (uint64_t)fb->pitch*fb->height>fb->size)) return -EOPNOTSUPP;
+    if(w) {
+        if(w->count>R3D_WINDOW_BOXES) return -EINVAL;
+        for(unsigned i=0;i<w->count;i++)
+            if(w->box[i].x1<0 || w->box[i].y1<0 || w->box[i].x1>=w->box[i].x2 || w->box[i].y1>=w->box[i].y2 ||
+               (uint32_t)w->box[i].x2>fb->width || (uint32_t)w->box[i].y2>fb->height) return -EINVAL;
+        for(unsigned i=0;i<w->count;i++)
+            drm_convert_rect(fb,(unsigned)w->box[i].x1,(unsigned)w->box[i].y1,
+                (unsigned)(w->box[i].x2-w->box[i].x1),(unsigned)(w->box[i].y2-w->box[i].y1),mode);
+    } else drm_convert_rect(fb,0,0,fb->width,fb->height,mode);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return 0;
 }
 bool drm_window_open_refused(const struct render3d_service *s)
 {
     const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
     return d && !d->present_window;
+}
+bool drm_window_clip_wanted(const struct render3d_service *s)
+{
+    return s && s->backend && s->backend->drm && s->backend->drm_window_clip;
+}
+int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
+                    const struct render3d_window *w)
+{
+    if(!w || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s || !s->backend || !s->backend->drm ||
+        a->generation!=s->generation || !s->admission || s->quarantined || !drm_backend_qualified(s)) return -EACCES;
+    if(!drm_use(s)) return -EACCES;
+    struct drm_client *c=s->drm;
+    int e=!c || c->desktop || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
+        s->backend->drm_window_clip ? s->backend->drm_window_clip(s->device,w) : -EOPNOTSUPP;
+    drm_unuse(s);
+    return e;
 }
 /* fx-q3exit round 3 (lead decision 2026-11-23 12:14, review finding 1):
  * the reap holds a user reference from before it reads the client through

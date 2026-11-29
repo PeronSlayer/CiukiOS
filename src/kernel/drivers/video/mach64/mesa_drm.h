@@ -18,6 +18,7 @@
  * proof. read/write/delay/memory/restore/log back the module instance
  * (mach64_mesa_host). */
 struct fb_device;
+struct render3d_window;
 struct dri1_wait_vblank;
 struct mach64_mesa_owner {
     void *ctx;
@@ -34,6 +35,12 @@ struct mach64_mesa_owner {
     int (*guards)(void *, const struct mach64_mesa_config *);
     int (*present)(void *, const struct mach64_mesa_config *, const struct fb_device *);
     void (*lost)(void *, const char *, int);
+    /* fx-gpuhist round 24, optional: the windowed swap, the plane at
+     * `offset` (the config's front or back) copied into the window's
+     * visible boxes (render3d.h render3d_window, screen pixels, the window's
+     * client area at w->x,w->y). Absent: the family presents no window. */
+    int (*present_window)(void *, const struct mach64_mesa_config *, const struct fb_device *, uint32_t,
+                          const struct render3d_window *);
     /* mesalock: one fbdev presenter 3D section (fbdev_render3d_enter) around
      * every DRM operation that reaches the engine (the module's pseudo-DMA
      * register stream, its idle proofs, the CPU heap copies and the 2D

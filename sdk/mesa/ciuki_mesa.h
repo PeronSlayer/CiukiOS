@@ -60,6 +60,15 @@ struct cm_display {
      * Display page's refresh, gamma and swap interval reach OpenGL programs
      * as they reach Glide games. Other families ignore it. */
     unsigned (*registry)(const char *path,const char *name,char *value,unsigned bytes);
+    /* fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS; design f7-family-radeon-r300.md
+     * 21.42), optional (NULL: none), last as registry: a DRI2 client's
+     * DRI2GetBuffers after the display server's DRI2InvalidateBuffers. A
+     * request that named an invalidated buffer answered -ESTALE (the frame
+     * was not shown); this asks the open client's layout again at the
+     * drawable's current width x height and returns the new front, back and
+     * color_pitch (a back is imported by name again, as after OPEN). 0 or
+     * the kernel's negative errno. */
+    int (*buffers)(void *opaque,uint32_t width,uint32_t height,uint32_t *front,uint32_t *back,uint32_t *color_pitch);
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

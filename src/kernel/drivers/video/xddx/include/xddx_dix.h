@@ -439,6 +439,15 @@ void xddx_noop_block(pointer, struct timeval **, pointer);
 void AddGeneralSocket(int);
 void RemoveGeneralSocket(int);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
+typedef enum { VTOther, VTStack, VTMove, VTUnmap, VTMap, VTBroken } VTKind;
+typedef void (*WindowExposuresProcPtr)(WindowPtr, RegionPtr, RegionPtr);
+typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
+typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
+typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
+/* xorg-server 1.7.7 include/os.h: "typedef struct timeval **OSTimePtr;" (fx-r300 c24 merge: the
+ * BlockHandlerProcPtr argument type, so both DIX block-handler views name one type). */
+typedef struct timeval **OSTimePtr;
+#define XDDX_LEGACY_PRIVATES 16u
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
 typedef struct _DrawableStub {
@@ -449,6 +458,17 @@ typedef struct _DrawableStub {
     ScreenPtr pScreen;
     unsigned long serialNumber;
 } DrawableRec;
+/* Private native window view shared by old DRI and current DDX consumers.
+ * The historic DevUnion slots are distinct from 1.7.7's keyed DIX privates. */
+struct _WindowStub {
+    DrawableRec drawable;
+    RegionRec clipList;
+    DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
+    WindowPtr parent, firstChild, nextSib;
+    Bool viewable;
+    Mask eventMask;
+    pointer optional;
+};
 struct _PixmapStub {
     DrawableRec drawable;
     PrivateRec *devPrivates;
@@ -498,6 +518,12 @@ typedef struct _Screen {
     /* scrnintstr.h SourceValidate (miCompositeSourceValidate calls it when
      * set; the native server sets none: no backing store or composite). */
     void (*SourceValidate)(DrawablePtr, int x, int y, int width, int height);
+    DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
+    WindowExposuresProcPtr WindowExposures;
+    ValidateTreeProcPtr ValidateTree;
+    PostValidateTreeProcPtr PostValidateTree;
+    ClipNotifyProcPtr ClipNotify;
+    Bool (*SetCursorPosition)(ScreenPtr, int, int, Bool);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -705,10 +731,9 @@ struct _XAAInfoRec;
 struct _ScrnInfoRec;
 struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
 
-/* X protocol requests are never dispatched by the native profile: these
- * records compile a driver's extension sources, whose registrations the dix
- * registry in xserver.c records (AddExtension; no dispatch). xorg-server
- * 1.7.7 dix.h, misc.h, os.h and the core protocol Xproto.h. */
+/* Native extension vocabulary. Registrations remain undispatchable until
+ * their audited provider opts in to bounded, copied kernel dispatch.
+ * xorg-server 1.7.7 dix.h, misc.h, os.h and core Xproto.h. */
 typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
 typedef struct {
     BYTE type, data1;

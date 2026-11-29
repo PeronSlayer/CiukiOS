@@ -112,7 +112,8 @@ static unsigned widen(uint32_t v, unsigned bits)
 }
 static bool x555;
 /* Program a direct-colour scanout on the mapped boot framebuffer and fill it. */
-static void scanout(unsigned width, unsigned height, unsigned bpp, unsigned pitch)
+/* fx-r300 c24: named program_scanout (was scanout): the included fbdev.c has its own static `scanout` record (c19). */
+static void program_scanout(unsigned width, unsigned height, unsigned bpp, unsigned pitch)
 {
     fixture();
     assert((uint64_t)pitch * height <= device.size && pitch >= width * (bpp / 8));
@@ -131,7 +132,7 @@ static void scanout(unsigned width, unsigned height, unsigned bpp, unsigned pitc
 }
 static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigned pitch)
 {
-    scanout(width, height, bpp, pitch);
+    program_scanout(width, height, bpp, pitch);
     struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
     assert(!snapshot(&q));
     assert(q.width == width && q.height == height && q.pitch == width * 4 && q.bytes == width * height * 4 &&
@@ -173,7 +174,7 @@ static void busy_capture_sleep(void) { if (++busy_capture_sleeps == busy_capture
 static void check_busy_capture(unsigned until, int expect)
 {
     static struct display_batch *busy_job;
-    scanout(640, 480, 32, 4112);
+    program_scanout(640, 480, 32, 4112);
     struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
     assert(!snapshot(&q));
     user_bytes = q.bytes; user_pixels = malloc(user_bytes); assert(user_pixels);

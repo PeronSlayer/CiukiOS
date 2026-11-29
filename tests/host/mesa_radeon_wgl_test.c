@@ -56,6 +56,11 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
 {
     struct mock *m = ctx;
     m->config = *c;
+    /* fx-gpuhist round 24: the owner's initialize starts the original CP lifecycle for this client, whose
+     * radeon_cp_init_ring_buffer zeroes LAST_FRAME/LAST_DISPATCH/LAST_CLEAR (Linux v4.4 radeon_cp.c 838-844);
+     * the window case's client now precedes the full-screen one in each session, so the model does too. */
+    assert(!m->async.count);
+    m->registers[0x15e0 / 4] = m->registers[0x15e4 / 4] = m->registers[0x15e8 / 4] = 0;
     model.opens++;
     return 0;
 }
@@ -81,10 +86,10 @@ static int model_vblank(void *ctx, struct dri1_wait_vblank *w)
 
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 32, .pitch = 2560, .generation = model.generation};
-    int lease = a->token == model.token && a->generation == model.generation;
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a, &fb, &window_result)) return window_result;
+    int lease = (a->token == model.token && a->generation == model.generation) || window_model_lease(a);
     /* fx-q3cpu round 5: through the production transport's copies. */
     int e = drm_model_dispatch(model.service, 10, a, data, &fb, lease);
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
@@ -138,7 +143,13 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24, .cStencilBits = 8};
     int format = ChoosePixelFormat(model.dc, &pfd);
     assert(format && SetPixelFormat(model.dc, format, &pfd));
+    model.gpu.windowing = 1; /* fx-gpuhist round 24 */
     window_model_case("Radeon", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: two swaps as PRESENT_WINDOW, two boxes each, through the real mesa_owner.c and the verifier's
+     * per-box swap blits; the window's client was opened, swapped twice in its planes and released; the counters below
+     * start from the full-screen case. */
+    assert(model.gpu.window_blits == 4 && model.opens == 1 && model.releases == 1 && model.gpu.swaps == 2 && !model.gpu.presents);
+    model.gpu.windowing = 0; model.opens = model.releases = 0; model.gpu.swaps = 0;
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     assert(gl_current()->mesa_private && model.opens == 1);

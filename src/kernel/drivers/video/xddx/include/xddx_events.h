@@ -15,5 +15,6 @@ static inline Bool xddx_fd_isset(int fd, const struct xddx_fd_set *set)
     return FALSE;
 }
 void xddx_events_release(unsigned long owner);
+Bool xddx_events_run(Bool wakeup, struct timeval **timeout, int result, pointer mask);
 unsigned xddx_events_references(uint32_t lo, uint32_t hi);
 #endif

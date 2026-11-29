@@ -113,6 +113,12 @@ uint32_t nv_mesa_reply_bytes(uint32_t command, const void *record, uint32_t byte
  * with the 2D engine on the server's channel (xf86-video-nouveau copy). */
 int nv_mesa_swap(struct nv_mesa *);
 int nv_mesa_present(struct nv_mesa *);
+/* fx-gpuhist round 24: a window drawable's swap, the front (back 0) or back
+ * (back 1) DRI2 buffer copied per rectangle rect[i] = {sx, sy in the buffer,
+ * dx, dy on the scanout, width, height} with the same 2D engine, then the
+ * scanout's fence waited (GEM_CPU_PREP); count 0 waits alone. A rectangle
+ * outside the buffer or the scanout reservation: -EINVAL, nothing sent. */
+int nv_mesa_present_window(struct nv_mesa *, uint32_t back, const uint32_t (*rect)[6], unsigned count);
 /* Deliver pending interrupts and due work; nonzero after a lost device. */
 int nv_mesa_poll(struct nv_mesa *);
 void nv_mesa_get_stats(const struct nv_mesa *, struct nv_mesa_stats *);

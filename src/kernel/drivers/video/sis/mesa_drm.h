@@ -32,4 +32,10 @@ int sis3d_mesa_submit(struct sis3d_device *,const struct cm_sis_pair *,unsigned)
 int sis3d_mesa_memory(struct sis3d_device *,const struct sis_mesa_config *,bool,bool);
 int sis3d_mesa_transfer(struct sis3d_device *,const struct sis_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int sis3d_mesa_present(struct sis3d_device *,const struct sis_mesa_config *,const struct fb_device *);
+/* fx-gpuhist round 24: the windowed swap, one 2D blit per rectangle rect[i] =
+ * {sx, sy in the plane at `offset` (the config's front or back), dx, dy on
+ * the scanout, width, height} (Mesa 7.11.2 sis_screen.c sisCopyBuffer per
+ * cliprect); count 0 proves the engine idle and the guards intact. */
+int sis3d_mesa_present_rects(struct sis3d_device *,const struct sis_mesa_config *,const struct fb_device *,uint32_t,
+    const uint32_t (*)[6],unsigned);
 #endif
