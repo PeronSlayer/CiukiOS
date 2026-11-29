@@ -6,6 +6,7 @@
 #include "dosmode.h"
 #include "dosmode_wizard.h"
 #include "fit.h"
+#include "params.h"
 #include "../libdeskui/deskui.h"
 #include <stddef.h>
 #include "../../src/shared/caret_clock.h"
@@ -14,7 +15,7 @@
 #define DOSBOX_VIEW_HEIGHT (480-DOSBOX_TOOLBAR)
 #define DOSBOX_PROFILE_KEYS (DOSBOX_KEYS_MAX*4u)
 enum dosbox_action { DB_NONE, DB_MARK, DB_COPY, DB_PASTE, DB_FULLSCREEN, DB_APPLY, DB_CANCEL_MARK, DB_EXPORT_PIF, DB_VIEW,
-                     DB_OFFER_SETUP, DB_OFFER_RUN };
+                     DB_OFFER_SETUP, DB_OFFER_RUN, DB_ASK_DONE, DB_ASK_ABORT };
 struct dosbox_window {
     struct dosbox_profile profile, draft;
     unsigned caret_blink_ms;
@@ -40,6 +41,10 @@ struct dosbox_window {
      * the machine's lines) and the launch-time suggestion (offer). */
     unsigned suggest_draft;
     int wizard, wizard_field, offer, offer_field;
+    /* fx-openwith round 2: the "?" optional-parameters prompt (params.h). */
+    int ask, ask_field;
+    unsigned ask_room;
+    char ask_title[64], ask_text[DOSBOX_PARAMS_TAIL+1];
     uint32_t wizard_selected, offer_realmode;
     struct dosbox_machine machine;
     /* The machine's options are read when a dialog first needs them, not at
@@ -432,6 +437,50 @@ static inline int db_offer_input(struct dosbox_window *w,const struct ciuki_inpu
     }
     return 1;
 }
+/* ---- fx-openwith round 2: the "?" optional-parameters prompt ---------------
+ * A "?" at the end of a DOS program's command line asks for parameters when
+ * it starts (params.h; KB Q137825). OK starts the program with what was
+ * typed after its own words, Cancel does not start it. The panel takes the
+ * place of the CiukiDOS-mode suggestion and, like it, keeps every key and
+ * click from the DOS program. */
+enum { DB_ASK_EDIT, DB_ASK_OK, DB_ASK_CANCEL, DB_ASK_FIELDS };
+static inline struct du_rect db_ask_rect(int field)
+{
+    if (field==DB_ASK_EDIT) return (struct du_rect){DB_OFFER_X+16,DB_OFFER_Y+78,DB_OFFER_W-32,22};
+    const int width=84,gap=6;   /* OK then Cancel, ending 10 px from the panel's right edge */
+    int x=DB_OFFER_X+DB_OFFER_W-10-(DB_ASK_FIELDS-field)*(width+gap)+gap;
+    return (struct du_rect){x,DB_OFFER_Y+DB_OFFER_H-32,width,DB_BUTTON_H};
+}
+static inline void db_ask_open(struct dosbox_window *w,const char *title,unsigned room)
+{
+    w->ask=1; w->ask_field=DB_ASK_EDIT; w->ask_room=room; w->ask_text[0]=0;
+    snprintf(w->ask_title,sizeof(w->ask_title),"%s",title); w->dirty=1;
+}
+static inline int db_ask_input(struct dosbox_window *w,const struct ciuki_input_event *e,int *action)
+{
+    int choose=-1;
+    if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
+        if (db_in(db_ask_rect(DB_ASK_EDIT),w->mouse_x,w->mouse_y)) { w->ask_field=DB_ASK_EDIT; w->dirty=1; }
+        for (int f=DB_ASK_OK;f<DB_ASK_FIELDS;f++) if (db_in(db_ask_rect(f),w->mouse_x,w->mouse_y)) choose=f;
+    } else if (e->type==CIUKI_INPUT_TEXT) {
+        size_t n=strlen(w->ask_text);
+        if (w->ask_field==DB_ASK_EDIT && e->code<=126 && dosbox_params_char((unsigned char)e->code,0) && n<w->ask_room) {
+            w->ask_text[n]=(char)e->code; w->ask_text[n+1]=0; w->dirty=1;
+        }
+    } else if (e->type==CIUKI_INPUT_KEY && e->value) {
+        if (e->code==CIUKI_KEY_ESCAPE) choose=DB_ASK_CANCEL;
+        else if (e->code==CIUKI_KEY_TAB) {
+            w->ask_field=(w->ask_field+(w->shift ? DB_ASK_FIELDS-1 : 1))%DB_ASK_FIELDS; w->dirty=1;
+        } else if (e->code==CIUKI_KEY_ENTER) choose=w->ask_field==DB_ASK_CANCEL ? DB_ASK_CANCEL : DB_ASK_OK;
+        else if (e->code==CIUKI_KEY_SPACE && w->ask_field!=DB_ASK_EDIT) choose=w->ask_field;
+        else if (e->code==CIUKI_KEY_BACKSPACE && w->ask_field==DB_ASK_EDIT) {
+            size_t n=strlen(w->ask_text); if (n) { w->ask_text[n-1]=0; w->dirty=1; }
+        }
+    }
+    if (choose==DB_ASK_OK) { w->ask=0; w->dirty=1; *action=DB_ASK_DONE; }
+    else if (choose==DB_ASK_CANCEL) { w->ask=0; w->dirty=1; *action=DB_ASK_ABORT; }
+    return 1;
+}
 static inline int db_source_x(const struct dosbox_window *w, int x)
 {
     unsigned scale=w->profile.zoom==2 ? 125u : 100u;
@@ -477,7 +526,7 @@ static inline int db_input(struct dosbox_window *w, struct ciuki_input_event *e,
         int hover=w->profile.toolbar ? db_tool_at(w->mouse_x,w->mouse_y)+1 : 0;
         if (hover!=w->hover) { w->hover=hover; w->dirty=1; }
         if (w->selecting) db_select(w);
-        return w->properties || w->offer || w->font_menu || w->marking || (w->profile.toolbar && w->mouse_y<DOSBOX_TOOLBAR);
+        return w->properties || w->offer || w->ask || w->font_menu || w->marking || (w->profile.toolbar && w->mouse_y<DOSBOX_TOOLBAR);
     }
     if (e->type==CIUKI_INPUT_KEY && (e->code==CIUKI_KEY_LEFTSHIFT || e->code==CIUKI_KEY_RIGHTSHIFT)) w->shift=e->value!=0;
     if (e->type==CIUKI_INPUT_KEY && (e->code==CIUKI_KEY_LEFTCTRL || e->code==CIUKI_KEY_RIGHTCTRL)) w->ctrl=e->value!=0;
@@ -485,7 +534,7 @@ static inline int db_input(struct dosbox_window *w, struct ciuki_input_event *e,
     if (e->type==CIUKI_INPUT_RESYNC) {
         w->shift=w->ctrl=w->alt=0; w->selecting=0; w->pressed=0;
         if (w->hover) { w->hover=0; w->dirty=1; }
-        return w->properties || w->offer || w->font_menu || w->marking;
+        return w->properties || w->offer || w->ask || w->font_menu || w->marking;
     }
     if (w->font_menu) {
         int choose=0;
@@ -506,6 +555,7 @@ static inline int db_input(struct dosbox_window *w, struct ciuki_input_event *e,
         }
         return 1;
     }
+    if (w->ask) return db_ask_input(w,e,action);
     if (w->offer) return db_offer_input(w,e,action);
     if (w->properties) {
         if (w->advanced) return db_advanced_input(w,e);
@@ -677,7 +727,7 @@ static inline void db_slider(struct du_canvas *c, struct du_rect b, unsigned val
     if (focused) db_dots(c,(struct du_rect){b.x,b.y,b.w,b.h});
 }
 static inline int db_tip_visible(const struct dosbox_window *w)
-{ return w->hover && !w->pressed && !w->properties && !w->offer && !w->font_menu; }
+{ return w->hover && !w->pressed && !w->properties && !w->offer && !w->ask && !w->font_menu; }
 #define DB_TIP_BOTTOM (DOSBOX_TOOLBAR+22)
 static inline void db_paint_toolbar(struct dosbox_window *w, struct du_canvas *c)
 {
@@ -818,6 +868,22 @@ static inline void db_paint_offer(struct dosbox_window *w, struct du_canvas *c)
         if (w->offer_field==f) db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
     }
 }
+static inline void db_paint_ask(struct dosbox_window *w, struct du_canvas *c)
+{
+    struct du_rect box={DB_OFFER_X,DB_OFFER_Y,DB_OFFER_W,DB_OFFER_H};
+    du_fill(c,box,DU_FACE); du_edge(c,box,DU_RAISED);
+    db_rect(c,DB_OFFER_X+3,DB_OFFER_Y+3,DB_OFFER_W-6,18,DU_SELECT);
+    du_text_fit(c,DB_OFFER_X+8,DB_OFFER_Y+8,DB_OFFER_W-20,w->ask_title,DU_SELECT_INK);
+    du_text_wrap(c,(struct du_rect){DB_OFFER_X+16,DB_OFFER_Y+34,DB_OFFER_W-32,40},
+        D_("dosbox", N_("Type the optional parameters for this program, then press OK.")),DU_INK);
+    db_edit(c,db_ask_rect(DB_ASK_EDIT),w->ask_text,w->ask_field==DB_ASK_EDIT);
+    db_button(c,db_ask_rect(DB_ASK_OK),"OK",w->ask_field!=DB_ASK_CANCEL,0);
+    db_button(c,db_ask_rect(DB_ASK_CANCEL),D_("dosbox", N_("Cancel")),w->ask_field==DB_ASK_CANCEL,0);
+    if (w->ask_field!=DB_ASK_EDIT) {
+        struct du_rect b=db_ask_rect(w->ask_field);
+        db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
+    }
+}
 static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
 {
     struct du_rect sheet={DB_SX,DB_SY,DB_SW,DB_SH};
@@ -947,7 +1013,7 @@ static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, c
             changed|=!!(source_rows[(sy+1)/32]&(1u<<((sy+1)%32)));
             if (third) changed|=!!(source_rows[(sy+2)/32]&(1u<<((sy+2)%32)));
         }
-        if (source_rows && (w->properties || w->font_menu || (w->offer && y>=DB_OFFER_Y && y<DB_OFFER_Y+DB_OFFER_H) || (w->notice[0] && y>=458) || (db_tip_visible(w) && y<DB_TIP_BOTTOM) ||
+        if (source_rows && (w->properties || w->font_menu || ((w->offer || w->ask) && y>=DB_OFFER_Y && y<DB_OFFER_Y+DB_OFFER_H) || (w->notice[0] && y>=458) || (db_tip_visible(w) && y<DB_TIP_BOTTOM) ||
             !changed)) continue;
         int diff=plain && source_rows && w->text_diff;
         if (damage_rows && !diff) damage_rows[y/32]|=1u<<(y%32);
@@ -1005,6 +1071,7 @@ static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, c
         if (w->notice[0]) { du_fill(c,(struct du_rect){0,458,640,22},DU_FACE); du_text_fit(c,5,464,630,w->notice,DU_INK); }
         db_paint_tip(w,c);
         if (w->offer) db_paint_offer(w,c);
+        if (w->ask) db_paint_ask(w,c);
         w->dirty=0; return;
     }
     db_paint_sheet(w,c);

@@ -216,6 +216,37 @@ static int needs_quotes(const char *s){
   for(;*s;s++)for(const char *q=" \t&()[]{}^=;!'+,%`";*q;q++)if(*s==*q)return 1;
   return 0;
 }
+extern BOOL W32API GetBinaryTypeA(const char *,DWORD *);
+extern DWORD W32API GetShortPathNameA(const char *,char *,DWORD);
+/* Whether the shell must hand the program short file names whatever the
+ * quotes (Microsoft KB Q142275: "if it is a win32 .exe, the shell passes a
+ * long name by default (as %1), if it is not, the shell passes the short
+ * name"; The Old New Thing 2004-10-20: the shell reads the program's EXE
+ * header, a 32-bit program supports long names, a 16-bit one only when it is
+ * marked Windows 95-compatible: NE expected Windows version 4.0 or later, at
+ * NE+0x3E). A program that cannot be read here (not found, a bare name) is
+ * not judged: CiukiOS gives it what the quotes ask, as Windows 98 does when
+ * the program path is quoted. */
+static int program_short_only(const char *exe){
+  char found[260];const char *path=exe;DWORD type=0;int bare=1;
+  for(const char *q=exe;*q;q++)if(*q=='\\' || *q=='/' || *q==':')bare=0;
+  if(bare){
+    DWORD n=SearchPathA(0,exe,".exe",sizeof(found),found,0);
+    if(!n || n>=sizeof(found))return 0;
+    path=found;
+  }
+  if(!GetBinaryTypeA(path,&type))return 0;
+  if(type==0)return 0;
+  if(type!=2)return 1;
+  HANDLE h=CreateFileA(path,0x80000000u,3,0,3,0,0);if(h==(HANDLE)(uintptr_t)-1)return 1;
+  uint8_t mz[64],ne[64];DWORD got=0,more=0;int marked=0;
+  if(ReadFile(h,mz,sizeof(mz),&got,0) && got>=64){
+    DWORD at=(DWORD)mz[60]|(DWORD)mz[61]<<8|(DWORD)mz[62]<<16|(DWORD)mz[63]<<24;
+    if(at>=64 && SetFilePointer(h,(LONG)at,0,0)==at && ReadFile(h,ne,sizeof(ne),&more,0) && more>0x3f)
+      marked=(((unsigned)ne[0x3e]|(unsigned)ne[0x3f]<<8)>=0x0400u);
+  }
+  CloseHandle(h);return !marked;
+}
 static DWORD command_for(const char *file,const char *verb,const char *parameters,char *exe,char *command){
   const char *ext=extension(file);char templ[2048];
   /* fx-dosfromwin: a .PIF is a program too (Windows 98 piffile: the
@@ -246,9 +277,28 @@ static DWORD command_for(const char *file,const char *verb,const char *parameter
    * registered command, a path with a blank or a shell-special character gets
    * its quotes here. */
   char whole[260],quoted[300];const char *document=file;
-  if(!has_scheme(file) && GetFileAttributesA(file)!=0xffffffffu){
+  int exists=!has_scheme(file) && GetFileAttributesA(file)!=0xffffffffu;
+  if(exists){
     DWORD n=GetFullPathNameA(file,sizeof(whole),whole,0);
     if(n && n<sizeof(whole))document=whole;
+  }
+  /* Windows 98 (KB Q142275): a program that supports long names gets them when
+   * the registered command quotes %1 and the short (8.3) path when it does not;
+   * a program that does not support them (a DOS or unmarked Win16 program)
+   * always gets the short path. */
+  char program[260];{
+    const char *t=templ;while(*t==' ' || *t=='\t')t++;
+    int q=*t=='"';if(q)t++;unsigned n=0;
+    while(*t && (q?*t!='"':*t!=' ' && *t!='\t') && n<259)program[n++]=*t++;
+    program[n]=0;
+  }
+  /* a command that starts with the document itself ("%1" %*, exefile) runs the document */
+  int own=program[0]=='%' && (program[1]=='0' || program[1]=='1' || program[1]=='l' || program[1]=='L');
+  int short_only=own ? exists && program_short_only(document) : program[0] && program_short_only(program);
+  char shortname[300];int have_short=0;
+  if(exists){
+    DWORD n=GetShortPathNameA(document,shortname,sizeof(shortname));
+    have_short=n && n<sizeof(shortname);
   }
   int inside=0;
   for(unsigned i=0;templ[i];i++){
@@ -256,8 +306,9 @@ static DWORD command_for(const char *file,const char *verb,const char *parameter
     if(templ[i]=='"')inside=!inside;
     if(templ[i]=='%' && templ[i+1]){
       if(templ[i+1]=='0' || templ[i+1]=='1' || templ[i+1]=='l' || templ[i+1]=='L'){
-        sub=document;
-        if(!inside && *document && needs_quotes(document)){
+        int want_short=have_short && (short_only || !inside);
+        sub=want_short ? shortname : document;
+        if(!want_short && !inside && *document && needs_quotes(document)){
           DWORD q=0,slashes=0;DWORD len=w32_strlen(document);
           while(slashes<len && document[len-1-slashes]=='\\')slashes++;
           if(len+slashes+3>sizeof(quoted)){result=206;break;}

@@ -151,7 +151,8 @@ static __attribute__((unused,noinline)) int desk_run_resolve(const struct fm_vfs
     if (arguments[0]) {
         size_t a=strlen(r->arguments),b=strlen(arguments);
         if (a+b+2>sizeof(r->arguments)) return -E2BIG;
-        if (a) r->arguments[a++]=' ';
+        /* fx-openwith round 2: a space also follows a document the record names at the end of its arguments */
+        if (a || (r->document_count && r->document_at[r->document_count-1]==a)) { if (a+b+2>sizeof(r->arguments)) return -E2BIG; r->arguments[a++]=' '; }
         memcpy(r->arguments+a,arguments,b+1);
     }
     return 0;

@@ -1374,21 +1374,24 @@ static int op_command_record(const char *command,const char *file,const char *co
     if (*p && *p!=' ' && *p!='\t') return -EINVAL;
     while (*p==' ' || *p=='\t') p++;
     at=0;
-    /* fx-openwith: %1, %L and %0 are the document's full path in the
-     * spelling the program takes (launch_path.h): C:\dir\file for a Win32
-     * program, as Windows 98's shell hands it. An unquoted expansion holding
-     * a blank or a shell-special character is quoted. */
+    /* fx-openwith: %1, %L and %0 are the document in the spelling the
+     * program takes (launch_path.h), as Windows 98's shell hands it: for a
+     * Win32 program a quoted "%1" is the full long path C:\dir\file and a
+     * bare %1 its short (8.3) path, a Win16 program always gets the short
+     * path, an MS-DOS program gets the document as a structured record field
+     * (its DOS path is computed by the desktop that owns the DOS Box drives). */
     int kind=lp_target_kind(r->target),inside=0;
     while (*p) {
-        const char *s=p; unsigned n=1; char text[FM_PATH+8],token[FM_PATH+16];
+        const char *s=p; unsigned n=1; char text[FM_PATH+8];
         if (*p=='"') inside=!inside;
         if (*p=='%') {
             p++; if (*p=='0' || *p=='1' || *p=='l' || *p=='L') {
-                int e=lp_file_text(kind,file,text,sizeof(text)); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
-                if (!inside && kind==LP_WIN32 && text[0] && lp_needs_quotes(text)) {
-                    e=lp_quote(text,token,sizeof(token)); if (e) return e; s=token;
-                } else s=text;
-                n=(unsigned)strlen(s);
+                int document=0,e=lp_substitute(kind,file,inside,text,sizeof(text),&document); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                if (document) {
+                    char native[FM_PATH]; e=lp_native_path(file,native,sizeof(native)); if (e) return -EINVAL;
+                    e=desk_launch_add_document(r,native); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                }
+                s=text; n=(unsigned)strlen(s);
             }
             else if (*p>='2' && *p<='4' && extra) { s=extra[*p-'2']; n=(unsigned)strlen(s); }
             else if (*p>='2' && *p<='9') { s=""; n=0; }   /* no further parameters were given */
@@ -1605,7 +1608,8 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
         if (arguments[0]) {
             size_t a=strlen(r->arguments),b=strlen(arguments);
             if (a+b+2>sizeof(r->arguments)) { e=-E2BIG; break; }
-            if (a) r->arguments[a++]=' ';
+            /* fx-openwith round 2: a blank also follows a document the record names at the end of its arguments */
+            if (a || (r->document_count && r->document_at[r->document_count-1]==a)) r->arguments[a++]=' ';
             memcpy(r->arguments+a,arguments,b+1);
         }
         strcpy(r->directory,directory); r->show=show; break;

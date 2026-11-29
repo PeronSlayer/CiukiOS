@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: MIT
  * CiukiOS .lnk v3/v4: magic[8], show, signed icon index, five u32 lengths,
  * u32 hotkey word (low 16 bits the hotkey; fx-areafix-life2: bits 16-17 the
- * console program's "Close on exit", DESK_LINK_CONSOLE_*, other bits zero);
- * counted UTF-8 label,target,args,cwd,icon. No NULs.
+ * console program's "Close on exit", DESK_LINK_CONSOLE_*; fx-openwith round 2:
+ * bit 18 the hand-off's document list, other bits zero);
+ * counted UTF-8 label,target,args,cwd,icon. No NULs. With bit 18: u32 count,
+ * then per document u32 offset in the arguments, u32 length, the native path.
  * v4 adds 32 bytes of local target identity before the strings. v3 remains readable.
  * This is the f5-15 IShellLink writer hand-off, not MS-SHLLINK decoding. */
 #ifndef CIUKI_SHELL_LINK_H
 #define CIUKI_SHELL_LINK_H
 #include "protocol.h"
 #include "file_item.h"
+#include <errno.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -33,6 +36,8 @@ static inline int desk_link_utf8(const uint8_t *p,unsigned n)
     return 1;
 }
 #define DESK_LINK_BYTES 4096u
+#define DESK_LAUNCH_DOCS 4u
+#define DESK_LAUNCH_DOC_BYTES 604u
 #define DESK_LINKS 64u
 #define DESK_UNINSTALL_MAX 32u
 /* fx-accuninst: DOSC, an MS-DOS program installed in the user's DOS Box
@@ -54,14 +59,82 @@ struct desk_launch_record {
     uint64_t target_ino, target_size;
     int64_t target_modified;
     uint32_t target_dev, target_type; /* 0: legacy/no identity; fm_type + 1 */
+    /* fx-openwith round 2: the documents Files or the desktop hands an MS-DOS
+     * program. Windows 98 gives such a program the document's short (8.3) path;
+     * only the desktop knows the DOS Box drive mapping, so the record names each
+     * document as a native path (documents: DESK_LAUNCH_DOCS paths, NUL
+     * separated) and the byte offset in `arguments` where its DOS path goes
+     * (document_at). No text in `arguments` is ever read as a document: what a
+     * user types in a shortcut or the Run box is never expanded. A hand-off
+     * file carries the field (bit 18 of the flags word); a stored shortcut
+     * never has any. */
+    uint32_t document_count;
+    uint32_t document_at[DESK_LAUNCH_DOCS];
+    char documents[DESK_LAUNCH_DOC_BYTES];
 };
+_Static_assert(sizeof(struct desk_launch_record)==2544,"the launch record has no padding (records are compared with memcmp)");
+/* The k-th document path of a record, NULL when there is none. */
+static inline const char *desk_launch_document(const struct desk_launch_record *r,unsigned k)
+{
+    if(k>=r->document_count || k>=DESK_LAUNCH_DOCS)return NULL;
+    const char *p=r->documents;
+    while(k--)p+=strlen(p)+1;
+    return p;
+}
+/* Bytes of `documents` in use (the paths and their NULs). */
+static inline unsigned desk_launch_document_bytes(const struct desk_launch_record *r)
+{
+    unsigned used=0;
+    for(unsigned k=0;k<r->document_count && k<DESK_LAUNCH_DOCS;k++)used+=(unsigned)strlen(r->documents+used)+1;
+    return used;
+}
+/* Names `native` (an absolute native path) as the next document of an MS-DOS
+ * program, to be inserted at the end of the arguments as they are now.
+ * -E2BIG when the record is full, -EINVAL for anything but an absolute path. */
+static inline int desk_launch_add_document(struct desk_launch_record *r,const char *native)
+{
+    if(!native || native[0]!='/' || r->document_count>=DESK_LAUNCH_DOCS)return native && native[0]=='/' ? -E2BIG : -EINVAL;
+    size_t n=strlen(native),used=desk_launch_document_bytes(r);
+    if(n>=260 || used+n+1>DESK_LAUNCH_DOC_BYTES)return -E2BIG;
+    memcpy(r->documents+used,native,n+1);
+    r->document_at[r->document_count++]=(uint32_t)strlen(r->arguments);
+    return 0;
+}
+static inline void desk_launch_clear_documents(struct desk_launch_record *r)
+{
+    r->document_count=0;memset(r->document_at,0,sizeof(r->document_at));memset(r->documents,0,sizeof(r->documents));
+}
+/* The invariants of the document field: at most DESK_LAUNCH_DOCS non-empty
+ * absolute paths without control characters, offsets that never decrease and
+ * stay inside the arguments, and zeros everywhere else (records compare equal
+ * with memcmp). */
+static inline int desk_launch_documents_valid(const struct desk_launch_record *r)
+{
+    if(r->document_count>DESK_LAUNCH_DOCS)return 0;
+    unsigned used=0,args=0;while(args<sizeof(r->arguments) && r->arguments[args])args++;
+    for(unsigned k=0;k<DESK_LAUNCH_DOCS;k++) {
+        if(k>=r->document_count){ if(r->document_at[k])return 0; continue; }
+        unsigned n=0;while(used+n<DESK_LAUNCH_DOC_BYTES && r->documents[used+n])n++;
+        if(!n || used+n>=DESK_LAUNCH_DOC_BYTES || r->documents[used]!='/' || !desk_link_utf8((const uint8_t *)r->documents+used,n))return 0;
+        for(unsigned i=0;i<n;i++)if((unsigned char)r->documents[used+i]<32 || r->documents[used+i]==127)return 0;
+        if(r->document_at[k]>args || (k && r->document_at[k]<r->document_at[k-1]))return 0;
+        used+=n+1;
+    }
+    for(unsigned i=used;i<DESK_LAUNCH_DOC_BYTES;i++)if(r->documents[i])return 0;
+    return 1;
+}
 /* A chain carries one opaque argument tail. Two tails are ambiguous and
  * refused; an inner link's explicit cwd takes precedence, as in the Files
  * resolver. Never erase the outer tail merely by reading another link. */
 static inline int desk_link_inherit(const struct desk_launch_record *outer,struct desk_launch_record *inner)
 {
     if(outer->arguments[0] && inner->arguments[0])return 0;
-    if(!inner->arguments[0])strcpy(inner->arguments,outer->arguments);
+    if(!inner->arguments[0]) {
+        strcpy(inner->arguments,outer->arguments);
+        /* the documents belong to the tail they were named in */
+        inner->document_count=outer->document_count;memcpy(inner->document_at,outer->document_at,sizeof(inner->document_at));
+        memcpy(inner->documents,outer->documents,sizeof(inner->documents));
+    }
     if(!inner->directory[0])strcpy(inner->directory,outer->directory);
     return 1;
 }
@@ -136,7 +209,8 @@ static inline int desk_launch_valid(const struct desk_launch_record *r)
     }
     if (!desk_target_url(r->target) && r->target[0]!='/' && !((r->target[0]>='A' && r->target[0]<='Z') || (r->target[0]>='a' && r->target[0]<='z'))) return 0;
     if (!desk_target_url(r->target) && r->target[0]!='/' && (r->target[1]!=':' || (r->target[2]!='\\' && r->target[2]!='/'))) return 0;
-    return desk_link_hotkey_valid(r->hotkey) && r->console<=DESK_LINK_CONSOLE_KEEP && !r->spare && (r->show==1 || r->show==3 || r->show==7);
+    return desk_link_hotkey_valid(r->hotkey) && r->console<=DESK_LINK_CONSOLE_KEEP && !r->spare && (r->show==1 || r->show==3 || r->show==7) &&
+           desk_launch_documents_valid(r);
 }
 static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct desk_launch_record *out)
 {
@@ -145,8 +219,9 @@ static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct 
     if ((!identity && memcmp(bytes,"CIUKLNK3",8)) || (identity && count<72)) return 0;
     memset(out,0,sizeof(*out)); out->show=desk_link_get32(bytes+8); out->icon_index=(int32_t)desk_link_get32(bytes+12);
     uint32_t word=desk_link_get32(bytes+36);
-    if(word>>18)return 0;
-    out->hotkey=word&0xffffu; out->console=word>>16;
+    if(word>>19)return 0;
+    out->hotkey=word&0xffffu; out->console=(word>>16)&3u;
+    int documents=!!(word&(1u<<18));
     char *fields[]={out->label,out->target,out->arguments,out->directory,out->icon};
     const unsigned caps[]={sizeof(out->label),sizeof(out->target),sizeof(out->arguments),sizeof(out->directory),sizeof(out->icon)};
     unsigned offset=identity ? 72 : 40;
@@ -162,6 +237,20 @@ static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct 
         if (n>=caps[k] || n>count-offset || !desk_link_utf8(bytes+offset,n)) return 0;
         memcpy(fields[k],bytes+offset,n); offset+=n;
     }
+    if(documents) {
+        /* fx-openwith round 2: u32 count, then per document u32 offset in the arguments, u32 length, the path */
+        if(count-offset<4)return 0;
+        uint32_t docs=desk_link_get32(bytes+offset);offset+=4;
+        if(!docs || docs>DESK_LAUNCH_DOCS)return 0;
+        unsigned used=0;
+        for(uint32_t k=0;k<docs;k++) {
+            if(count-offset<8)return 0;
+            uint32_t at=desk_link_get32(bytes+offset),n=desk_link_get32(bytes+offset+4);offset+=8;
+            if(!n || n>=260 || n>count-offset || used+n+1>DESK_LAUNCH_DOC_BYTES)return 0;
+            out->document_at[k]=at;memcpy(out->documents+used,bytes+offset,n);used+=n+1;offset+=n;
+        }
+        out->document_count=docs;
+    }
     return offset==count && desk_launch_valid(out);
 }
 static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint8_t *out, unsigned cap)
@@ -171,9 +260,10 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
     unsigned header=r->target_type ? 72 : 40;
     unsigned total=header;
     for (unsigned k=0;k<5;k++) total+=(unsigned)strlen(fields[k]);
+    if (r->document_count) total+=4+8*r->document_count+desk_launch_document_bytes(r)-r->document_count;
     if (total>cap || total>DESK_LINK_BYTES) return 0;
     memset(out,0,header); memcpy(out,header==72 ? "CIUKLNK4" : "CIUKLNK3",8); desk_link_put32(out+8,r->show); desk_link_put32(out+12,(uint32_t)r->icon_index);
-    desk_link_put32(out+36,r->hotkey|r->console<<16);
+    desk_link_put32(out+36,r->hotkey|r->console<<16|(r->document_count ? 1u<<18 : 0u));
     if(header==72) {
         desk_link_put32(out+40,(uint32_t)r->target_ino);desk_link_put32(out+44,(uint32_t)(r->target_ino>>32));
         desk_link_put32(out+48,(uint32_t)r->target_size);desk_link_put32(out+52,(uint32_t)(r->target_size>>32));
@@ -182,6 +272,13 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
     }
     unsigned offset=header;
     for (unsigned k=0;k<5;k++) { unsigned n=(unsigned)strlen(fields[k]); desk_link_put32(out+16+k*4,n); memcpy(out+offset,fields[k],n); offset+=n; }
+    if (r->document_count) {
+        desk_link_put32(out+offset,r->document_count); offset+=4;
+        for (unsigned k=0;k<r->document_count;k++) {
+            const char *path=desk_launch_document(r,k); unsigned n=(unsigned)strlen(path);
+            desk_link_put32(out+offset,r->document_at[k]); desk_link_put32(out+offset+4,n); memcpy(out+offset+8,path,n); offset+=8+n;
+        }
+    }
     return total;
 }
 /* fx-inst-msi: whether a regular file exists at a Windows path on C: (the

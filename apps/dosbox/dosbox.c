@@ -13,6 +13,7 @@
 #include "autorun.h"
 #include "l10n.h"
 #include "startup.h"
+#include "params.h"
 #include "pipe.h"
 #include <strings.h>
 #include <ciuki/dosvm.h>
@@ -163,12 +164,47 @@ static int autorun_wait_prompt=1;
 #define DOSBOX_DIRECTORY_SETTLE_MS 1000u
 static int autorun_cancelled;
 static uint64_t startup_mismatch_at;
+/* fx-openwith round 2: a command line ending in "?" asks for parameters before
+ * the program starts (params.h, KB Q137825). ask_base is the line without the
+ * "?"; ask_kind 1 is a desktop launch (startup.arguments), 2 a command typed at
+ * the prompt (the profile's Cmd line, which is never rewritten: the program's
+ * properties keep their "?"). */
+static int ask_kind;
+static char ask_base[DOSBOX_COMMAND_MAX+1], ask_final[DOSBOX_COMMAND_MAX+1], ask_command[DOSBOX_COMMAND_MAX+1];
+/* The keys that type the launch: the explicit startup, or the profile's lines. */
+static int autorun_build(int typed_mode)
+{
+    if (startup.executable) {
+        unsigned prefix=0;
+        int n=dosbox_startup_profile_keys(&startup,&window.profile,autorun,DOSBOX_PROFILE_KEYS,&prefix);
+        if(n<=0)return -1;
+        autorun_count=(unsigned)n;
+        unsigned lines=0;startup_command_at=prefix;
+        for(unsigned k=prefix;k<autorun_count;k++)if(autorun[k].line_end && ++lines==2){startup_command_at=k+1;break;}
+        return 0;
+    }
+    if (!typed_mode) return 0;
+    int n=dosbox_profile_keys(&window.profile,autorun,DOSBOX_PROFILE_KEYS);
+    if (n<=0) return -1;
+    autorun_count=(unsigned)n; return 0;
+}
+/* OK in the prompt: the typed text follows the command's own words. */
+static int ask_apply(void)
+{
+    if (dosbox_params_compose(ask_base,window.ask_text,ask_final,sizeof(ask_final))) return -1;
+    if (ask_kind==1) { startup.arguments=ask_final; return autorun_build(0); }
+    snprintf(ask_command,sizeof(ask_command),"%s",window.profile.command);
+    snprintf(window.profile.command,sizeof(window.profile.command),"%s",ask_final);
+    int e=autorun_build(1);
+    snprintf(window.profile.command,sizeof(window.profile.command),"%s",ask_command);
+    return e;
+}
 /* Types the next events; 0, or -1 on a fatal VM/input error. */
 static int autorun_step(uint32_t id, uint32_t generation, int focused, int prompt_ready)
 {
     uint64_t now = now_ms();
     /* fx-bc-dos2: the program waits for the CiukiDOS mode suggestion. */
-    if (autorun_next >= autorun_count || !focused || now < autorun_at || window.offer) return 0;
+    if (autorun_next >= autorun_count || !focused || now < autorun_at || window.offer || window.ask) return 0;
     if (autorun_wait_prompt) {
         if (!prompt_ready) return 0;
         autorun_wait_prompt=0;
@@ -377,6 +413,14 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
         /* fx-bc-dos2: the program is not started in this window; the next
          * start uses the CiukiDOS mode settings once OK and Apply store them. */
         autorun_next=autorun_count;
+    } else if (action==DB_ASK_DONE) {
+        /* The program starts with the parameters typed (nothing was typed yet: autorun_step waited). */
+        if (ask_apply()) { db_notice(&window,_("The parameters are too long.")); autorun_next=autorun_count; autorun_cancelled=1; }
+        else autorun_next=0;
+    } else if (action==DB_ASK_ABORT) {
+        /* Cancel: the program is not started (Windows' prompt for optional parameters). */
+        autorun_next=autorun_count; autorun_cancelled=1;
+        db_notice(&window,_("Launch cancelled."));
     } else if (action==DB_OFFER_RUN) {
         if (!window.profile.suggest && db_save_profile(&window)) db_notice(&window,_("Cannot save properties."));
     } else if (action==DB_EXPORT_PIF) {
@@ -700,16 +744,29 @@ int main(int argc, char **argv)
             fprintf(stderr,"dosbox: ciukidos mode suggested key=%s options=%x\n",window.profile.key,realmode);
         }
     }
+    /* fx-openwith round 2: "?" at the end of the command line asks for parameters. */
+    if (!pipe_mode && !waited_mode && !properties_requested && !dos_mode_session) {
+        if (startup.executable) {
+            if (dosbox_params_question(startup.arguments,ask_base,sizeof(ask_base))==1) ask_kind=1;
+        } else if (typed_length && dosbox_params_question(typed,ask_base,sizeof(ask_base))==1 && ask_base[0]) ask_kind=2;
+    }
+    if (ask_kind==1) startup.arguments=ask_base;
+    if (ask_kind==2) {
+        snprintf(ask_command,sizeof(ask_command),"%s",window.profile.command);
+        snprintf(window.profile.command,sizeof(window.profile.command),"%s",ask_base);
+    }
     if (startup.executable) {
-        unsigned prefix=0;
-        int n=dosbox_startup_profile_keys(&startup,&window.profile,autorun,DOSBOX_PROFILE_KEYS,&prefix);
-        if(n<=0)return 2;autorun_count=(unsigned)n;
-        unsigned lines=0;startup_command_at=prefix;
-        for(unsigned k=prefix;k<autorun_count;k++)if(autorun[k].line_end && ++lines==2){startup_command_at=k+1;break;}
+        if (autorun_build(0)) return 2;
     } else if (typed_length || window.profile.batch[0] || window.profile.directory[0]) {
-        int n = dosbox_profile_keys(&window.profile, autorun, DOSBOX_PROFILE_KEYS);
-        if (n <= 0) { fprintf(stderr, "dosbox: cannot type '%s' at the DOS prompt\n", typed); return 2; }
-        autorun_count = (unsigned)n;
+        if (autorun_build(1)) { fprintf(stderr, "dosbox: cannot type '%s' at the DOS prompt\n", typed); return 2; }
+    }
+    if (ask_kind==2) snprintf(window.profile.command,sizeof(window.profile.command),"%s",ask_command);
+    if (ask_kind) {
+        const char *program=startup.executable ? startup.executable : ask_base,*slash=strrchr(program,'\\');
+        const char *name_at=slash ? slash+1 : program; char title[64];
+        snprintf(title,sizeof(title),"%.*s",(int)strcspn(name_at," \t"),name_at);
+        db_ask_open(&window,title,dosbox_params_room(startup.executable,ask_base));
+        fprintf(stderr,"dosbox: parameters requested key=%s\n",window.profile.key);
     }
     /* Restore placement overrides Program Run; minimize only after typing. */
     launch_run = dosbox_profile_run(&window.profile);
@@ -1087,7 +1144,7 @@ int main(int argc, char **argv)
         }
         if (!running) break;
         dos_clip_policy(window.profile.fast_paste);
-        dos_clip_tick(focused && !window.properties && !window.font_menu && !window.marking &&
+        dos_clip_tick(focused && !window.properties && !window.ask && !window.font_menu && !window.marking &&
                       autorun_next>=autorun_count);
         /* G5 draws selection into the intact guest surface. G17 maps those
          * changed pixels through the same viewport as ordinary VGA damage. */
@@ -1226,7 +1283,7 @@ int main(int argc, char **argv)
         if (!fullscreen && !failure && configured && focused && c.state==CIUKI_DOSVM_RUNNING && !returned_seen && !pipe_mode &&
             window.profile.screen!=DOSBOX_SCREEN_WINDOW && (full_start_pending || (!loading && fs_graphics)) &&
             (full_start_pending || ((!typed_length || autorun_launch_sent) && autorun_next>=autorun_count)) &&
-            !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
+            !window.properties && !window.ask && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             !fs_auto.refused && !fs_auto.stopped && !fs_auto.watchdog && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
             fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETRY_MS;
             int entered=fullscreen_enter(id,generation);
@@ -1269,7 +1326,7 @@ int main(int argc, char **argv)
             /* Full-screen usage starts before the command, so its launcher
              * continues here while the window renderer is bypassed. */
             if (c.state==CIUKI_DOSVM_RUNNING && autorun_next<autorun_count && focused &&
-                !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
+                !window.properties && !window.ask && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
                 if (!autorun_at) autorun_at=now_ms();
                 if (autorun_step(id,generation,focused,!!(c.changed&CIUKI_DOSVM_SHELL_READY))) goto done;
                 if (autorun_launch_sent && !launch_at) {
@@ -1335,7 +1392,7 @@ int main(int argc, char **argv)
             result = 1;
             goto panel;
         }
-        if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
+        if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.ask && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             (!full_start_pending || fs_auto.refused || fs_auto.stopped || fs_auto.watchdog || fs_auto.entries>=DOSBOX_AUTO_ENTRIES)) {
             if (!autorun_at) autorun_at = now_ms();
             if (autorun_step(id, generation, focused, !!(c.changed&CIUKI_DOSVM_SHELL_READY))) {

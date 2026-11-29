@@ -1009,3 +1009,15 @@ msgstr "Le porte fisiche vengono riservate in esclusiva al prossimo avvio. Confi
 #: apps/dosbox/window.h
 msgid "Apply"
 msgstr "Applica"
+
+#: apps/dosbox/window.h
+msgid "Type the optional parameters for this program, then press OK."
+msgstr "Digitare i parametri facoltativi per questo programma, poi premere OK."
+
+#: apps/dosbox/dosbox.c
+msgid "The parameters are too long."
+msgstr "I parametri sono troppo lunghi."
+
+#: apps/dosbox/dosbox.c
+msgid "Launch cancelled."
+msgstr "Avvio annullato."

@@ -6,6 +6,7 @@
 #include "../../../../apps/desktop/shell_link.h"
 #include "../../../../apps/libdeskui/iconx.h"
 #include <assert.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <stdio.h>
@@ -519,38 +520,85 @@ static void quota_and_info_failures(void){
   host_capacity=512ull<<20;
   puts("PASS fx-os-fileops Win32: 64 MiB/128 GiB, >4 GiB records, oldest index tie, oversized, full disk and INFO2 flush/rename rollback");
 }
-/* fx-openwith: a registered verb's %1 / %L / %0 is the document's FULL Win32 path
- * (drive letter, backslashes), as Windows 98's shell32 expands it (Resource Kit
- * ch. 31 "%1 stands for the selected file name"; Microsoft KB Q142275; Wine 10.0
- * shlexec.c SHELL_ArgifyW). WinRAR-style parsing must never see "/DUKE2" as a switch. */
+/* The FAT alias model of tests/host/win32/installers/host.c: its own spelling for a name that is already 8.3,
+ * else the first six letters/digits, "~1" and the extension's first three. */
+static void alias_of(const char *name,char out[13]){
+  const char *dot=strrchr(name,'.');size_t length=dot && dot!=name?(size_t)(dot-name):strlen(name);
+  char base[64],ext[4];unsigned b=0,e=0;
+  for(size_t i=0;i<length && b<63;i++)if(isalnum((unsigned char)name[i]) || name[i]=='_')base[b++]=(char)toupper((unsigned char)name[i]);
+  if(dot && dot!=name)for(const char *q=dot+1;*q && e<3;q++)if(isalnum((unsigned char)*q))ext[e++]=(char)toupper((unsigned char)*q);
+  int plain=b==length && b<=8 && (!dot || (strlen(dot+1)==e && e<=3));
+  if(!plain){if(b>6)b=6;memcpy(base+b,"~1",2);b+=2;}
+  base[b]=0;ext[e]=0;snprintf(out,13,"%s%s%s",base,e?".":"",ext);
+}
+static void short_of(const char *windows,char *out){
+  size_t at=(size_t)snprintf(out,300,"%.3s",windows);char name[260];const char *q=windows+3;
+  while(*q){size_t n=strcspn(q,"\\");memcpy(name,q,n);name[n]=0;char a[13];alias_of(name,a);
+    if(at>3)out[at++]='\\';at+=(size_t)snprintf(out+at,300-at,"%s",a);q+=n;if(*q)q++;}
+}
+/* fx-openwith: ShellExecute expands the registered verb's %1/%L/%0 to the document's full Win32 path (Resource Kit
+ * ch. 31; Wine 10.0 SHELL_ArgifyW). Round 2, Microsoft KB Q142275: a quoted "%1" is the long name, a bare %1 the short
+ * (8.3) name, and a program that is not a Win32 .exe (a DOS program, a Win16 program not marked Windows 95-compatible)
+ * always gets the short name. */
 static void open_with_paths(void){
   assert(shell_mkdirs("C:\\Games\\DUKE2\\Sub Folder (x86)\\Caf\xc3\xa9 d\xc3\xa9j\xc3\xa0"));
+  assert(shell_mkdirs("C:\\Programs\\Real"));
+  uint8_t pe[0x80]={0},dos[0x40]={0},ne[0x80]={0},ne95[0x80]={0};
+  pe[0]='M';pe[1]='Z';pe[60]=0x40;memcpy(pe+0x40,"PE\0\0",4);dos[0]='M';dos[1]='Z';
+  ne[0]='M';ne[1]='Z';ne[60]=0x40;ne[0x40]='N';ne[0x41]='E';ne[0x40+0x36]=2;ne[0x40+0x3e]=0x0a;ne[0x40+0x3f]=0x03;
+  memcpy(ne95,ne,sizeof(ne));ne95[0x40+0x3e]=0;ne95[0x40+0x3f]=4;
+  host_put_bytes("C:\\Programs\\Real\\Win32 Tool.exe",pe,sizeof(pe));host_put_bytes("C:\\Programs\\Real\\Dos Tool.exe",dos,sizeof(dos));
+  host_put_bytes("C:\\Programs\\Real\\Old16.exe",ne,sizeof(ne));host_put_bytes("C:\\Programs\\Real\\New16.exe",ne95,sizeof(ne95));
   host_registry("Software\\Classes\\.owq","","CiukiOWQ");
   host_registry("Software\\Classes\\CiukiOWQ\\shell\\open\\command","","\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"%1\"");
   host_registry("Software\\Classes\\CiukiOWQ\\shell\\other\\command","","C:\\Programs\\Viewer.exe %L");
   host_registry("Software\\Classes\\CiukiOWQ\\shell\\zero\\command","","\"C:\\Programs\\Viewer.exe\" %0 /x");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\w32q\\command","","\"C:\\Programs\\Real\\Win32 Tool.exe\" \"%1\"");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\w32b\\command","","\"C:\\Programs\\Real\\Win32 Tool.exe\" %1");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\dosq\\command","","\"C:\\Programs\\Real\\Dos Tool.exe\" \"%1\"");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\old16\\command","","\"C:\\Programs\\Real\\Old16.exe\" \"%1\"");
+  host_registry("Software\\Classes\\CiukiOWQ\\shell\\new16\\command","","\"C:\\Programs\\Real\\New16.exe\" \"%1\"");
   const char *files[]={"C:\\Games\\DUKE2\\Duke_Nukem_II_(DOS).owq","C:\\Games\\DUKE2\\Sub Folder (x86)\\Caf\xc3\xa9 d\xc3\xa9j\xc3\xa0\\Fran\xc3\xa7ois's file.owq"};
   for(unsigned i=0;i<2;i++){
     host_put(files[i],"x");
+    char shortp[300],expected[700],quotedlong[600];short_of(files[i],shortp);snprintf(quotedlong,sizeof(quotedlong),"\"%s\"",files[i]);
     SHELL_EXECUTE op={.size=sizeof(op),.file=files[i],.show=1};
     assert(ShellExecuteExA(&op));
-    char expected[600];
-    snprintf(expected,sizeof(expected),"\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"%s\"",files[i]);
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"%s\"",files[i]);   /* a quoted "%1": the long name */
     assert(!strcmp(host_last_exe,"C:\\Programs\\WinRAR\\WinRAR.exe") && !strcmp(host_last_command,expected));
     assert(!ls_switches(host_last_command));
-    /* %L unquoted in the registered command: a path with blanks or parentheses is quoted for the program. */
+    /* %L unquoted in the registered command: the short path (no blank, no parenthesis) */
     op.verb="other";assert(ShellExecuteExA(&op));
-    snprintf(expected,sizeof(expected),"C:\\Programs\\Viewer.exe \"%s\"",files[i]);
-    assert(!strcmp(host_last_command,expected) && !ls_switches(host_last_command));
+    snprintf(expected,sizeof(expected),"C:\\Programs\\Viewer.exe %s",shortp);
+    assert(!strcmp(host_last_command,expected) && !ls_switches(host_last_command) && !strchr(shortp,' ') && !strchr(shortp,'('));
     op.verb="zero";assert(ShellExecuteExA(&op));assert(ls_switches(host_last_command)==1);   /* only the template's own /x */
-    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Viewer.exe\" \"%s\" /x",files[i]);
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Viewer.exe\" %s /x",shortp);
     assert(!strcmp(host_last_command,expected));
+    /* programs the shell can read: a Win32 .exe (quotes decide), a DOS program and an unmarked Win16 one (short always),
+     * a Windows 95-compatible Win16 program (quotes decide) */
+    op.verb="w32q";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Real\\Win32 Tool.exe\" %s",quotedlong);assert(!strcmp(host_last_command,expected));
+    op.verb="w32b";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Real\\Win32 Tool.exe\" %s",shortp);assert(!strcmp(host_last_command,expected));
+    op.verb="dosq";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Real\\Dos Tool.exe\" \"%s\"",shortp);assert(!strcmp(host_last_command,expected));
+    op.verb="old16";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Real\\Old16.exe\" \"%s\"",shortp);assert(!strcmp(host_last_command,expected));
+    op.verb="new16";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Real\\New16.exe\" %s",quotedlong);assert(!strcmp(host_last_command,expected));
+    /* a volume without short names: the long path, quoted when the command leaves it bare */
+    host_short_names=0;
+    op.verb="other";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"C:\\Programs\\Viewer.exe %s",quotedlong);assert(!strcmp(host_last_command,expected) && !ls_switches(host_last_command));
+    op.verb="old16";assert(ShellExecuteExA(&op));
+    snprintf(expected,sizeof(expected),"\"C:\\Programs\\Real\\Old16.exe\" %s",quotedlong);assert(!strcmp(host_last_command,expected));
+    host_short_names=1;
   }
   /* A name relative to lpDirectory is qualified before it reaches the program. */
   SHELL_EXECUTE rel={.size=sizeof(rel),.file="Duke_Nukem_II_(DOS).owq",.directory="C:\\Games\\DUKE2",.show=1};
   assert(ShellExecuteExA(&rel));
   assert(!strcmp(host_last_command,"\"C:\\Programs\\WinRAR\\WinRAR.exe\" \"C:\\Games\\DUKE2\\Duke_Nukem_II_(DOS).owq\""));
-  puts("PASS fx-openwith ShellExecute %1/%L/%0: full Win32 path with blanks, parentheses and accents, quoted when the command leaves it bare, never a switch");
+  puts("PASS fx-openwith round 2 ShellExecute %1/%L/%0: quoted = full long Win32 path, bare = short path, DOS and unmarked Win16 programs always short, no alias: quoted long; never a switch");
 }
 static void expanded_commands(void){
   host_registry_expand("Software\\Classes\\CiukiFixture\\shell\\open\\command","\"%ciuki_assoc_program%\\viewer.exe\" \"%1\" \"%CIUKI_ASSOC_ARG%\" \"%CIUKI_ASSOC_UNSET%\"");

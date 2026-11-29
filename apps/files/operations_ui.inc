@@ -213,12 +213,29 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
         struct desk_launch_record *r=calloc(1,sizeof(*r));
         if (!r) e=-ENOMEM;
         else {
-            r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(o->selected));
-            if (strlen(native)>=sizeof(r->target) || strchr(o->selected,'"')) e=-E2BIG;
+            if (strchr(o->selected,'"') || strlen(native)>=sizeof(r->target)) e=-E2BIG;
             else {
-                /* fx-openwith: the file in the spelling the program takes (a Win32 program: its full Win32 path). */
-                strcpy(r->target,native); e=lp_append_argument(r->arguments,sizeof(r->arguments),lp_target_kind(native),o->selected);
-                if (!e) e=operation_spawn_record(a,r);
+                /* fx-openwith round 2: a program the Open With list names (Applications\<name>\shell\open\command) applies its
+                 * registered command: its own switches and the position of %1, as Windows 98's Open With does. A program typed or
+                 * browsed that no such key names, or a template this launcher cannot expand, gets the file as its only argument in
+                 * the spelling the program takes (a Win32 program: its full Win32 path). */
+                e=-ENOENT;
+                for (unsigned i=0;i<4096 && e;i++) {
+                    char name[260],key[340],command[FM_PATH],*args[8],program[FM_PATH];
+                    if (fm_registry_enum("Applications",i,name,sizeof(name))) break;
+                    snprintf(key,sizeof(key),"Applications\\%s\\shell\\open\\command",name);
+                    if (fm_registry_get(key,"",command,sizeof(command))) continue;
+                    char first[FM_PATH]; strcpy(first,command);
+                    int n=fm_launch_arguments(first,args,8);
+                    if (n<1 || fm_posix_path(program,args[0]) || !fm_same_path(program,native)) continue;
+                    e=fm_command_record(command,o->selected,r);
+                    if (!e) strcpy(r->target,native);
+                }
+                if (e) {
+                    memset(r,0,sizeof(*r)); strcpy(r->target,native);
+                    e=lp_append_document(r,lp_target_kind(native),o->selected);
+                }
+                if (!e) { r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(o->selected)); e=operation_spawn_record(a,r); }
             }
             free(r);
         }
@@ -585,7 +602,7 @@ static int operations_send(struct files_app *a,unsigned index)
                     int kind=lp_target_kind(r->target);
                     for (unsigned i=0;i<o->count && !e;i++) {
                         if (strchr(o->paths[i],'"')) e=-E2BIG;
-                        else e=lp_append_argument(r->arguments,sizeof(r->arguments),kind,o->paths[i]);
+                        else e=lp_append_document(r,kind,o->paths[i]);
                     }
                     if (!e) e=operation_spawn_record(a,r);
                 }

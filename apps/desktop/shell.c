@@ -5163,7 +5163,7 @@ static void dnd_commit(struct desktop *d, unsigned effect)
             int kind=lp_target_kind(record->target);
             for (unsigned i=0;!r && i<g->count;i++) {
                 if (strchr(g->paths[i],'"')) { r=-EINVAL; break; }
-                r=lp_append_argument(record->arguments,sizeof(record->arguments),kind,g->paths[i]);
+                r=lp_append_document(record,kind,g->paths[i]);
                 if (r==-E2BIG) r=-ENAMETOOLONG;
             }
             if (!r) r=desk_shell_open_record(d,record,0);

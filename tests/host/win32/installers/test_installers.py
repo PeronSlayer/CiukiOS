@@ -110,7 +110,7 @@ class InstallerShellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.out) as name:
             result = subprocess.run([self.program,name,'open-with'],capture_output=True,text=True,timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-            self.assertIn('PASS fx-openwith ShellExecute',result.stdout)
+            self.assertIn('PASS fx-openwith round 2 ShellExecute',result.stdout)
 
     def test_i386_shell_layout_and_support_pe(self):
         from scripts.win32 import shell,census

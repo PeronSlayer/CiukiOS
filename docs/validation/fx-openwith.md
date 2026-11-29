@@ -31,10 +31,11 @@ WinRAR reads a first character `/` as a switch.
    header read like `desk_w32_identify`; an unreadable program falls back on its extension):
    - Win32 / Win16 program: the full Win32 path, `C:\dir\file`, `D:\...` for `/mnt/d`,
      `\\server\share\file` for a UNC name, backslashes, long name.
-   - MS-DOS program: the document is named between `%[` and `%]` (native path); only
-     the desktop knows the FAT alias and the DOS Box drive map, and
-     `desk_w32_dos_prepare` expands it to the 8.3 path (C: is D:, removable E:), as
-     Windows 98 hands a DOS program the short name. Other `%` stays refused.
+   - MS-DOS program: the document is a structured field of the launch record (round 2,
+     below), never text in the arguments; the desktop, which owns the FAT aliases and the
+     DOS Box drive map, expands it to the 8.3 path (C: is D:, removable E:) at launch,
+     as Windows 98 hands a DOS program the short name. Every `%` in the arguments stays
+     refused.
    - CiukiOS native (ELF) program and the bundled `/System/...` helpers
      (`assocopen.exe`, `sendmail.exe` refuse anything but a native path): POSIX path,
      unchanged. Text that is not an absolute path (URL, virtual folder) is kept.
@@ -48,12 +49,72 @@ WinRAR reads a first character `/` as a switch.
    (Files and desktop), Send To, ShellNew `Command`, printto, `ShellExecute(Ex)` from a
    Win32 program (`%1` is the qualified path of an existing file, Wine's `SearchPath`).
    Start > Run and `ciuki-run` pass typed arguments as typed, as Windows does.
-5. Not implemented: the PIF `?` parameter prompt (needs a prompt dialog at launch; today
-   the `?` reaches the DOS program literally) and any PIF replaceable `%1` (no primary
-   source found; `%` in a DOS command tail stays refused).
+5. (Round 1 gap, closed by round 2: the PIF `?` prompt.) A PIF replaceable `%1` has no
+   primary source in the Windows 98 documentation; `%` in a DOS command tail stays refused.
 
 Tests: `tests/host/desktop/file_operations_test.c` (`open_with_tests`),
 `tests/host/desktop/win32_launcher_test.c` (marker expansion),
 `tests/host/win32/installers/shell_test.c` (`open_with_paths`, ShellExecute),
 `tests/host/launch_switch.h` (WinRAR-style switch parser). Evidence and commands:
+`build/codex/openwith-report.md`.
+
+## Round 2 (2026-11-29)
+
+Lead decisions: Windows 98 exactly. Sources added to the list above: Microsoft KB Q142275
+(read again for the exact words: "Without the quotation marks, short names are the result.
+With quotation marks, long file names are the result." and "if it is a win32 .exe, the
+shell passes a long name by default (as %1), if it is not, the shell passes the short
+name"), The Old New Thing 2004-10-20 (16-bit programs: long names only when marked
+Windows 95-compatible; an unfindable program is assumed not to support them), Wine 10.0
+`dlls/krnl386.exe16/ne_module.c`, `ne_segment.c`, `kernel16_private.h` (`ne_expver`, NE+0x3E,
+compared with 0x0400), KB Q137825 and Q84668 (PIF `?` and parameters).
+
+1. **Short versus long name.** For a Win32 program (a PE image, or a 16-bit program marked
+   Windows 95-compatible) a quoted `"%1"` is the full long Win32 path and a bare `%1`/`%L`/
+   `%0` the short path (`C:\GAMES\DUKE2\DUKE_N~1.ZIP`: each component's FAT alias as the
+   file system reports it, `ciuki_file_info_get` short_name, never an invented `~1`).
+   A volume without aliases (a network name, media without short names) gives the long
+   path, quoted when the template leaves it bare (the round 1 behaviour). Where: Files
+   (`op_command_record`, `lp_substitute`), ShellExecute (`sdk/win32/shell/execute.c`,
+   `GetShortPathNameA`). The Windows 98 shell reads the program's header for this; in
+   ShellExecute a program that cannot be read (not found, a bare name) is not judged and
+   gets what the quotes say, as Windows 98 does for a quoted program path.
+2. **DOS marker replaced.** `struct desk_launch_record` carries `document_count`,
+   `document_at[4]` (byte offsets into `arguments`) and `documents` (NUL-separated native
+   paths, 604 bytes). The hand-off file carries them behind bit 18 of the flags word
+   (`desk_link_encode/decode`); a stored shortcut never has any. `desk_launch_valid`
+   checks them (absolute paths, offsets inside the arguments and never decreasing,
+   zeros elsewhere). `dos_arguments` (win32_launch.c) copies the arguments as typed (every
+   `%`, control character and shell operator refused as before) and inserts the document's
+   alias at each offset. Text such as `%[/etc/passwd%]` in a shortcut or the Run box is
+   an ordinary refused `%` argument now.
+3. **PIF `?` prompt.** A command line whose last word is `?` (KB Q137825: "add a space and
+   a question mark to the end of the command in the Cmd Line box") asks for parameters
+   when the program starts: a shortcut's arguments and a command typed at the DOS Box
+   (the profile's Cmd line). The DOS Box shows a panel (`window.h` `db_ask_*`, input kept
+   out of DOS like the CiukiDOS-mode suggestion) with an edit line, OK and Cancel; OK types
+   the program's own words, a blank and the answer (at most the 125-character tail, 254
+   with the program; `;&|><%` refused as in every DOS tail); Cancel starts nothing and the
+   window reports "Launch cancelled.". The stored Cmd line keeps its `?`. The prompt's
+   exact Windows 98 wording is not in the Resource Kit or the KB; the panel says "Type the
+   optional parameters for this program, then press OK." (the KB's name for the feature).
+   Not covered: a program started in CiukiDOS (MS-DOS) mode, and DOS windows opened by a
+   Win32 program or a pipe (the caller's command line is literal there).
+4. **Win16 programs** (NE, target OS Windows) not marked Windows 95-compatible (NE+0x3E
+   word below 0x0400) are `LP_WIN16`: the short path whatever the quotes (Files and
+   ShellExecute, `GetBinaryTypeA` + the header word). Marked ones are treated as Win32.
+   DOS programs and other non-Win32 images in ShellExecute also get short paths.
+5. **Open With list.** A program the dialog names that a registry key
+   `Applications\<name>\shell\open\command` also names (matched by the program's path)
+   starts with that command: its own switches and the position of `%1`, expanded as every
+   verb (decision 1). A program typed or browsed that no key names gets the file as its
+   only argument in the spelling it takes. The drop onto a program icon and Send To keep
+   that single-argument form (Windows has no template for them).
+
+Tests: `tests/host/desktop/file_operations_test.c` (`open_with_tests`: FAT-alias model, quoted
+versus bare, no-alias fallback, Win16 marked/unmarked, structured documents, link round trip,
+validation), `file_operations_ui_test.c` (Open With template), `win32_launcher_test.c`
+(document expansion, typed marker refused, hand-off file), `tests/host/win32/installers/
+shell_test.c` (`open_with_paths`, ShellExecute with real PE/MZ/NE headers),
+`dosbox_properties_test.c` (`ask_tests`, the panel, key typing), evidence in
 `build/codex/openwith-report.md`.

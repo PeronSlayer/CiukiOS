@@ -1356,6 +1356,73 @@ static void fx_props_prepare_tests(void)
     assert(dosbox_properties_prepare(&p,NULL,"bad|command")<0);
     puts("PASS fx-props DOS: Duke game profile identity, six existing pages without a VM, explicitly named PIF target, command, memory and hotkey");
 }
+/* fx-openwith round 2: the "?" optional-parameters prompt (apps/dosbox/params.h; KB Q137825, Q84668). */
+static void ask_tests(void)
+{
+    char base[64];
+    assert(dosbox_params_question("/s ?",base,sizeof(base))==1 && !strcmp(base,"/s"));
+    assert(dosbox_params_question("?",base,sizeof(base))==1 && !base[0]);
+    assert(dosbox_params_question("PROG  \t ?  ",base,sizeof(base))==1 && !strcmp(base,"PROG"));
+    assert(dosbox_params_question("/s?",base,sizeof(base))==0 && dosbox_params_question("/s",base,sizeof(base))==0 &&
+           dosbox_params_question("",base,sizeof(base))==0 && dosbox_params_question("a ?b",base,sizeof(base))==0);
+    assert(dosbox_params_question("aaaaaaaaaa ?",base,8)==-1);
+    assert(dosbox_params_char('a',0) && !dosbox_params_char(';',0) && !dosbox_params_char('%',0) && dosbox_params_char(';',1) &&
+           !dosbox_params_char('\r',1) && !dosbox_params_char(0x80,1));
+    assert(dosbox_params_room("D:\\A.EXE","")==125 && dosbox_params_room("D:\\A.EXE","/s")==122 && dosbox_params_room(NULL,"")==125);
+    char longexe[240]; memset(longexe,'e',200); longexe[200]=0; assert(dosbox_params_room(longexe,"")==53);   /* 254-201 */
+    char tail[16]; assert(!dosbox_params_compose("/s","  a b  ",tail,sizeof(tail)) && !strcmp(tail,"/s a b"));
+    assert(!dosbox_params_compose("","x",tail,sizeof(tail)) && !strcmp(tail,"x") && !dosbox_params_compose("/s","",tail,sizeof(tail)) && !strcmp(tail,"/s"));
+    assert(dosbox_params_compose("/s","0123456789abc",tail,sizeof(tail))==-1);
+
+    /* a desktop launch: the question mark is not typed, the panel waits, OK types the text after the arguments */
+    memset(&window,0,sizeof(window)); dosbox_profile_default(&window.profile,"D:\\GAME\\EDIT.EXE");
+    startup=(struct dosbox_startup){.executable="D:\\GAME\\EDIT.EXE",.arguments="",.directory="D:\\GAME"};
+    ask_kind=1; snprintf(ask_base,sizeof(ask_base),"/s"); startup.arguments=ask_base; autorun_next=autorun_count=0; autorun_cancelled=0;
+    assert(!autorun_build(0) && autorun_count);
+    struct dosbox_key before[DOSBOX_PROFILE_KEYS]; unsigned before_count=autorun_count; memcpy(before,autorun,sizeof(before));
+    db_ask_open(&window,"EDIT.EXE",dosbox_params_room(startup.executable,ask_base));
+    assert(window.ask && window.ask_room==122 && !strcmp(window.ask_title,"EDIT.EXE"));
+    autorun_launch_armed=0; assert(!autorun_step(1,1,1,1) && !autorun_next);               /* nothing is typed while the panel is open */
+    text("a;b%c>"); assert(!strcmp(window.ask_text,"abc"));                                 /* shell operators are not accepted */
+    key(CIUKI_KEY_BACKSPACE); assert(!strcmp(window.ask_text,"ab")); text(" /q");
+    key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_OK); key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_CANCEL);
+    key(CIUKI_KEY_TAB); assert(window.ask_field==DB_ASK_EDIT);
+    int action=event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0); assert(action==DB_ASK_DONE && !window.ask);
+    assert(!window_action(action,0,0,0) && !strcmp(startup.arguments,"/s ab /q") && !autorun_cancelled && !autorun_next);
+    struct dosbox_startup reference=startup; reference.arguments="/s ab /q"; struct dosbox_key expected[DOSBOX_PROFILE_KEYS]; unsigned prefix=0;
+    int n=dosbox_startup_profile_keys(&reference,&window.profile,expected,DOSBOX_PROFILE_KEYS,&prefix); assert(n>0 && (unsigned)n==autorun_count);
+    assert(!memcmp(expected,autorun,(unsigned)n*sizeof(*expected)) && (unsigned)n>before_count);
+    (void)before;
+    /* Cancel starts nothing */
+    startup.arguments=ask_base; assert(!autorun_build(0)); db_ask_open(&window,"EDIT.EXE",122); text("x");
+    action=event(CIUKI_INPUT_KEY,CIUKI_KEY_ESCAPE,1,0); assert(action==DB_ASK_ABORT && !window.ask);
+    assert(!window_action(action,0,0,0) && autorun_next==autorun_count && autorun_cancelled); autorun_cancelled=0;
+    /* the clicks go to the buttons, not to the DOS window */
+    db_ask_open(&window,"EDIT.EXE",122); struct du_rect ok=db_ask_rect(DB_ASK_OK),cancel=db_ask_rect(DB_ASK_CANCEL);
+    assert(ok.x+ok.w<cancel.x && cancel.x+cancel.w<=DB_OFFER_X+DB_OFFER_W);
+    event(CIUKI_INPUT_MOTION,0,cancel.x+3,cancel.y+3); action=event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(action==DB_ASK_ABORT);
+    db_ask_open(&window,"EDIT.EXE",122); event(CIUKI_INPUT_MOTION,0,ok.x+3,ok.y+3); action=event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(action==DB_ASK_DONE);
+    /* a too long answer is refused at the keyboard (the room of a 125-character tail) and OK with nothing typed starts the bare arguments */
+    startup.arguments=ask_base; db_ask_open(&window,"EDIT.EXE",5); text("123456789"); assert(strlen(window.ask_text)==5);
+    window.ask=0; window.ask_text[0]=0; assert(!ask_apply() && !strcmp(startup.arguments,"/s"));
+    /* the panel paints (title, prompt, edit, two buttons) without leaving its rectangle */
+    static uint32_t pixels[640*480]; struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
+    db_ask_open(&window,"EDIT.EXE",122); text("hi"); db_paint_ask(&window,&canvas);
+    unsigned painted=0; for (unsigned i=0;i<640*480;i++) painted+=pixels[i]!=0; assert(painted>1000 && !pixels[0] && !pixels[640*479+639]);
+    window.ask=0;
+    /* a command typed at the prompt (the profile's Cmd line "PROG ?"): the line is typed with the answer, the stored Cmd line keeps its "?" */
+    memset(&window,0,sizeof(window)); dosbox_profile_default(&window.profile,"PROG.EXE"); startup=(struct dosbox_startup){0};
+    snprintf(window.profile.command,sizeof(window.profile.command),"PROG.EXE ?");
+    assert(dosbox_params_question(window.profile.command,ask_base,sizeof(ask_base))==1 && !strcmp(ask_base,"PROG.EXE")); ask_kind=2;
+    db_ask_open(&window,"PROG.EXE",dosbox_params_room(NULL,ask_base)); text("/v 2"); window.ask=0;
+    autorun_next=autorun_count=0; assert(!ask_apply());
+    assert(!strcmp(window.profile.command,"PROG.EXE ?"));
+    { struct dosbox_profile p=window.profile; snprintf(p.command,sizeof(p.command),"PROG.EXE /v 2");
+      struct dosbox_key typed[DOSBOX_PROFILE_KEYS]; int tn=dosbox_profile_keys(&p,typed,DOSBOX_PROFILE_KEYS);
+      assert(tn>0 && (unsigned)tn==autorun_count && !memcmp(typed,autorun,(unsigned)tn*sizeof(*typed))); }
+    ask_kind=0; startup=(struct dosbox_startup){0}; autorun_next=autorun_count=0; memset(&window,0,sizeof(window));
+    puts("PASS fx-openwith round 2 \"?\" parameters prompt: trailing-? detection, bounded and filtered answer, OK types the answer after the command's own words, Cancel starts nothing, mouse and keys stay out of DOS, stored Cmd line untouched");
+}
 int main(int argc, char **argv)
 {
     for (unsigned i=0;i<DESK_GAME_COUNT;i++) assert(desk_games[i].fullscreen);
@@ -1366,6 +1433,7 @@ int main(int argc, char **argv)
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
     merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests(); vme_profile_tests(); detection_profile_tests(); serial_profile_tests(); environment_profile_tests();video_profile_tests();placement_profile_tests();
     dos2_tests();
+    ask_tests();
     fx_props_prepare_tests();
     fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);

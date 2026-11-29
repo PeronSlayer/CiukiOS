@@ -71,20 +71,40 @@ int main(int argc,char **argv)
     assert(!strcmp(startup.executable,"E:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3") && !strcmp(startup.profile,"D:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
     assert(!strcmp(startup.arguments,dos.arguments));
     assert(!startup.physical_executable[0] && !startup.physical_directory[0]);
-    /* fx-openwith: Files/the desktop name a document for a DOS program between "%[" and "%]"; Windows 98 hands such a
-     * program the 8.3 path (KB Q142275), here the FAT alias in the DOS Box's drive mapping (C: is D:, removable E:). */
-    strcpy(dos.arguments,"%[/mnt/d/Program Files/long application.exe%] /s %[/Program Files/Working Directory%]");
+    /* fx-openwith round 2: Files/the desktop name a document for a DOS program in the record's structured document
+     * field (shell_link.h), never as text in the arguments; Windows 98 hands such a program the 8.3 path (KB Q142275),
+     * here the FAT alias in the DOS Box's drive mapping (C: is D:, removable E:), at the offset the record gives. */
+    dos.arguments[0]=0;desk_launch_clear_documents(&dos);
+    assert(!desk_launch_add_document(&dos,"/mnt/d/Program Files/long application.exe"));
+    strcat(dos.arguments," /s ");assert(!desk_launch_add_document(&dos,"/Program Files/Working Directory"));
+    assert(desk_launch_valid(&dos) && dos.document_count==2 && dos.document_at[0]==0 && dos.document_at[1]==4);
     assert(!desk_w32_dos_prepare(&dos,&startup) && !strcmp(startup.arguments,"E:\\PROGRA~7\\LONGAP~9.EXE /s D:\\PROGRA~7\\WORKIN~3"));
-    strcpy(dos.arguments,"%[/missing/x.zip%]");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
-    strcpy(dos.arguments,"%[x.zip%]");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
-    strcpy(dos.arguments,"%[/Program Files/a.zip");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
-    strcpy(dos.arguments,"%[%]");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    /* typed text is never a document: the old textual marker is plain text, and a '%' is refused as before */
+    desk_launch_clear_documents(&dos);strcpy(dos.arguments,"%[/mnt/d/Program Files/long application.exe%]");
+    assert(desk_launch_valid(&dos) && desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
+    /* a document that is not there, and a record whose document field is inconsistent */
+    dos.arguments[0]=0;desk_launch_clear_documents(&dos);assert(!desk_launch_add_document(&dos,"/missing/x.zip"));
+    assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
+    desk_launch_clear_documents(&dos);strcpy(dos.documents,"x.zip");dos.document_count=1;
+    assert(!desk_launch_valid(&dos) && desk_w32_dos_prepare(&dos,&startup)==-EINVAL);          /* not an absolute path */
+    desk_launch_clear_documents(&dos);dos.arguments[0]=0;assert(!desk_launch_add_document(&dos,"/Program Files/a.zip"));
+    dos.document_at[0]=1;assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);                 /* offset past the arguments */
+    desk_launch_clear_documents(&dos);
+    /* the same record through the hand-off file Files writes */
+    dos.arguments[0]=0;assert(!desk_launch_add_document(&dos,"/Program Files/Working Directory"));strcat(dos.arguments," /q");
+    { uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&dos,bytes,sizeof(bytes));assert(n);
+      struct desk_launch_record back;assert(desk_link_decode(bytes,n,&back) && !strcmp(back.arguments,dos.arguments) && back.document_count==1 && back.document_at[0]==0 &&
+             !strcmp(desk_launch_document(&back,0),"/Program Files/Working Directory") && !back.document_at[1]);
+      assert(!desk_w32_dos_prepare(&back,&startup) && !strcmp(startup.arguments,"D:\\PROGRA~7\\WORKIN~3 /q"));
+      assert(desk_link_decode(bytes,n-1,&back)==0);                              /* truncated */ }
+    desk_launch_clear_documents(&dos);
     strcpy(dos.arguments,"%1");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
     strcpy(dos.arguments,"%PATH%");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
     strcpy(dos.arguments,"a;b");assert(desk_w32_dos_prepare(&dos,&startup)==-EINVAL);
-    dos.arguments[0]=0;
-    for(unsigned i=0;i<6;i++)strcat(dos.arguments,"%[/Program Files/long application.exe%]");
+    memset(dos.arguments,'a',30);dos.arguments[30]=0;
+    for(unsigned i=0;i<DESK_LAUNCH_DOCS;i++)assert(!desk_launch_add_document(&dos,"/mnt/d/Program Files/long application.exe"));
     assert(desk_w32_dos_prepare(&dos,&startup)==-E2BIG);                       /* the expanded tail is longer than 125 */
+    desk_launch_clear_documents(&dos);
     memset(dos.arguments,'a',126);dos.arguments[126]=0;assert(desk_w32_dos_prepare(&dos,&startup)==-E2BIG);
     memset(dos.arguments,'a',125);dos.arguments[125]=0;assert(desk_w32_dos_prepare(&dos,&startup)==-E2BIG || !strcmp(startup.arguments,dos.arguments));
     strcpy(dos.arguments,"/keep \"two words\" empty\"\"");
