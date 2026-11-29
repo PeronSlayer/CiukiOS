@@ -698,3 +698,15 @@ CiukiOS code:
 - `trident_probe.c`: `gpuhist_trident_clear` leaves the 5:5:5 front plane to `_swrast_Clear`.
 - `trident_gl.c`: passes the reply's flag to the span glue. `trident_client.[ch]`, `trident_wire.h`: the reply's
   aperture_pitch bit 16 (`GPUHIST_TRIDENT_INFO_FRONT_X1R5G5B5`; other high bits refused; a rebind must keep it).
+
+## Round 17j: successive contexts and the window's front buffer (fx-tridentxp round 10)
+
+The archive, every exposed upstream file and the build copy's edits are unchanged. CiukiOS code only:
+- `trident_gl.c` (the X-less loader): `if_window_exists` answers no while the device's context is destroyed
+  (`gpuhist_trident_gl_destroy` sets `closing` around `destroyContext`), so upstream's `driDestroyContext` ->
+  `__driGarbageCollectDrawables` frees the drawable and its framebuffer with the context, and the next context's first
+  bind creates them with its own modes. Mesa 6.5.3 keeps the visual and the draw/read buffers in that framebuffer and
+  `_mesa_make_current` re-applies neither (Mesa 7.11.2's `_mesa_update_draw_buffers` re-applies the draw buffers only).
+- `trident_gl.c`: a windowed session's `TRIDENTDRIRec.frontOffset` is the back plane's offset (the window's one
+  picture, which PRESENT_WINDOW shows), as the Riva 128's `riva_wire.c layout_of` does since gpuhist round 22; the
+  single-buffered window refusal is removed; the X1R5G5B5 front rule of round 9 is set for a lease only.

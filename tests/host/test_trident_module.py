@@ -114,6 +114,7 @@ class TridentModule(unittest.TestCase):
                             *san, '-I', str(H), '-I', str(ROOT / 'src/kernel/include'), '-c', str(H / unit),
                             '-o', str(obj)], check=True)
             kernel.append(str(obj))
+        cls.san, cls.kernel, cls.whole = san, kernel, whole
         cls.binary = out / 'trident-module-test'
         subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-Wno-unused-function', *san, '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'src/kernel/include'),
@@ -160,6 +161,61 @@ class TridentModule(unittest.TestCase):
     def test_x555_xp9910(self): self.run_scenario('x555-xp9910')
     def test_x555_window_blade(self): self.run_scenario('x555-window-blade')
     def test_x555_window_xp(self): self.run_scenario('x555-window-xp')
+    # round 10: double, single, double, double buffered contexts on one device (the loader's drawable goes with its
+    # context) at 15, 16 and 32 bpp, lease and window (a window's front buffer is its back plane, shown by the present)
+    def test_contexts_blade_15(self): self.run_scenario('ctx-blade15')
+    def test_contexts_blade_16(self): self.run_scenario('ctx-blade16')
+    def test_contexts_blade_32(self): self.run_scenario('ctx-blade32')
+    def test_contexts_xp_15(self): self.run_scenario('ctx-xp15')
+    def test_contexts_xp_16(self): self.run_scenario('ctx-xp16')
+    def test_contexts_xp_32(self): self.run_scenario('ctx-xp32')
+    def test_contexts_window_blade_15(self): self.run_scenario('ctxw-blade15')
+    def test_contexts_window_blade_16(self): self.run_scenario('ctxw-blade16')
+    def test_contexts_window_blade_32(self): self.run_scenario('ctxw-blade32')
+    def test_contexts_window_xp_15(self): self.run_scenario('ctxw-xp15')
+    def test_contexts_window_xp_16(self): self.run_scenario('ctxw-xp16')
+    def test_contexts_window_xp_32(self): self.run_scenario('ctxw-xp32')
+    def test_production_wgl(self):
+        """Round 10: opengl32's own sources (the window branch of gl_mesa_lease, mesa.c's front-buffer flush present,
+        module.c, present.c, the generated dispatch) on the real Trident module over the kernel model of
+        tests/host/trident_kernel_model.h (the real owner and verifiers, the chip models). One process per scenario. The
+        module's cm_* are renamed trident_cm_* (the host binary has the classic module's own names), as
+        test_gpuhist_s3v_module.py does for the ViRGE."""
+        from scripts.win32 import gdi32
+        tiny = runpy.run_path(str(ROOT / 'sdk/libgl/build.py'))
+        out = self.out
+        module = out / 'trident-module.o'
+        subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                        '-Wno-unused-function', *self.san, '-I', str(ROOT / 'sdk/mesa'), '-I',
+                        str(ROOT / 'src/kernel/include'), '-I', str(H), '-c',
+                        str(ROOT / 'sdk/mesa-historical/trident_module.c'), '-o', str(module)], check=True)
+        names = [line.split()[-1] for line in subprocess.check_output(['nm', '-g', '--defined-only', str(module)],
+                                                                       text=True).splitlines() if line.split()]
+        mapping = out / 'wgl-rename.txt'
+        mapping.write_text(''.join('%s trident_%s\n' % (n, n) for n in sorted(names) if n.startswith('cm_')))
+        renamed = out / 'trident-module-renamed.o'
+        subprocess.run(['objcopy', '--redefine-syms=' + str(mapping), str(module), str(renamed)], check=True)
+        small = tiny['build_tinygl'](out / 'tinygl', flags=tiny['host_flags'](True))
+        flags = ['-std=gnu11', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST',
+                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
+                 '-Wno-missing-field-initializers', *self.san, '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'),
+                 '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'sdk/libgl/vendor/include'),
+                 '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host'), '-I' + str(H)]
+        units = [ROOT / 'tests/host/trident_wgl_test.c', *sorted((ROOT / 'sdk/win32/opengl32').glob('*.c'))]
+        units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
+        units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
+                  ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
+        binary = out / 'trident-wgl-test'
+        subprocess.run(['clang', *flags, *map(str, units), *self.kernel, str(renamed), str(self.whole), str(small),
+                        '-lm', '-lexpat', '-pthread', '-o', str(binary)], check=True)
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', UBSAN_OPTIONS='print_stacktrace=1')
+        for scenario in ('window-blade16', 'window-xp15', 'window-xp32'):
+            done = subprocess.run([str(binary), scenario], cwd=out, env=env, text=True, capture_output=True,
+                                  timeout=600)
+            sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('wgl:')))
+            self.assertEqual(done.returncode, 0, scenario + ':\n' + done.stdout[-2000:] + done.stderr[-4000:])
+            self.assertIn(f'trident-wgl {scenario}: PASS', done.stdout)
+
     def test_refusals(self): self.run_scenario('refuse')
     def test_probe(self): self.run_scenario('probe')
 

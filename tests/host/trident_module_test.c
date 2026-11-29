@@ -17,195 +17,7 @@
 #include "gpuhist_trident_i1model.h"
 #include "gpuhist_trident_xpmodel.h"
 
-static int failures;
-#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; if (failures > 30) exit(1); } } while (0)
-#define E_ACCES (-13)
-#define E_BUSY (-16)
-#define E_INVAL (-22)
-#define E_OPNOTSUPP (-95)
-#define VRAM (8u << 20)
-#define LEASE_TOKEN 41u
-#define WINDOW_TOKEN 77u
-
-static struct {
-    unsigned chip, bpp, width, height;
-    int window_service, open;
-    unsigned token, generation;
-    struct gpuhist_trident_3d owner;
-    struct dri1_dma_platform plat;
-    unsigned char vram[VRAM];
-    unsigned char staging[2][65536];
-    unsigned index[2];
-    unsigned submits, refused, swaps, presents, uploads, reads, closes;
-    int32_t boxes[4][4];
-    unsigned box_count;
-    int32_t win_x, win_y;
-    struct i1m blade;
-    struct xpm xp;
-    unsigned blade_continuations;   /* round 5: strip/fan continuation records the Blade streams carried */
-    int x555;                       /* round 9: the desktop is X1R5G5B5 (the kernel converts what it copies) */
-} k;
-
-static unsigned xp_tex_loads;   /* round 6: 0x2d00 register writes in the verified XP streams (two per texture load) */
-static struct gpuhist_dri_physical physical(void)
-{
-    unsigned cpp = k.bpp / 8u;
-    return (struct gpuhist_dri_physical){.generation = 7, .registers = 0xe1000000u, .register_bytes = 0x20000,
-        .framebuffer = 0xe0000000u, .framebuffer_bytes = VRAM, .visible_bytes = k.width * k.height * cpp,
-        .width = k.width, .height = k.height, .pitch = k.width * cpp, .bpp = k.bpp, .device = k.chip};
-}
-static unsigned plane(void) { return k.owner.layout.buffer_bytes; }
-static int region(unsigned r, unsigned *base, unsigned *bytes)
-{
-    switch (r) {
-    case CIUKI_DRM_TEXTURE: *base = k.owner.layout.texture; *bytes = k.owner.layout.texture_bytes; return *bytes ? 0 : -1;
-    case CIUKI_DRM_FRONT: *base = 0; *bytes = plane(); return k.window_service ? -2 : 0;
-    case CIUKI_DRM_BACK: *base = k.owner.layout.back; *bytes = plane(); return 0;
-    case CIUKI_DRM_DEPTH: *base = k.owner.layout.depth; *bytes = plane(); return 0;
-    }
-    return -1;
-}
-static int verified(const uint32_t *words, unsigned count)
-{
-    void *pin = NULL;
-    int e = k.plat.pin_resources(k.plat.ctx, 1, 7, words, count, NULL, 0, &pin);
-    if (!e) e = k.plat.verify(k.plat.ctx, 1, 7, words, count, NULL, 0);
-    if (pin) {
-        int u = k.plat.unpin_resources(k.plat.ctx, pin);
-        if (!e) e = u;
-    }
-    return e;
-}
-static void fill_info(struct ciuki_drm_info *info, const struct gpuhist_trident_3d *o, unsigned buffers)
-{
-    const struct gpuhist_trident_layout *l = &o->layout;
-    memset(info, 0, sizeof(*info));
-    info->version = CIUKI_DRM_VERSION; info->driver = 21; info->chipset = k.chip; info->generation = k.generation;
-    info->width = k.width; info->height = k.height; info->color_bits = k.bpp; info->depth_bits = k.bpp == 32 ? 24 : 16;
-    info->heap_first = l->texture_bytes ? l->texture : l->back;
-    info->heap_bytes = l->depth + l->buffer_bytes - info->heap_first;
-    info->back = l->back; info->depth = l->depth; info->color_pitch = info->depth_pitch = l->pitch;
-    info->texture = l->texture; info->texture_bytes = l->texture_bytes; info->aperture_pitch = buffers;
-    if (k.x555) info->aperture_pitch |= 0x10000u;   /* round 9: TRIDENT_DRM_INFO_FRONT_X1R5G5B5 */
-}
-static void copy_back(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t ox, int32_t oy)
-{
-    const unsigned pitch = k.owner.layout.pitch, cpp = k.owner.layout.cpp;
-    for (int32_t y = y1; y < y2; ++y) {
-        unsigned char *dst = k.vram + (unsigned)y * pitch + (unsigned)x1 * cpp;
-        memcpy(dst, k.vram + k.owner.layout.back + (unsigned)(y - oy) * pitch + (unsigned)(x1 - ox) * cpp,
-               (unsigned)(x2 - x1) * cpp);
-        /* round 9: then the kernel's conversion of the copied pixels (drm.c drm_present_convert, pixman's rule) */
-        for (int32_t x = 0; k.x555 && x < x2 - x1; ++x) {
-            uint16_t p;
-            memcpy(&p, dst + x * 2, 2);
-            p = (uint16_t)(((p >> 1) & 0x7fe0u) | (p & 0x1fu));
-            memcpy(dst + x * 2, &p, 2);
-        }
-    }
-}
-
-static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
-{
-    struct gpuhist_dri_physical p = physical();
-    unsigned base, bytes;
-    int e;
-    (void)ctx;
-    if (a->action != CIUKI_R3D_DRM) return E_INVAL;
-    switch (a->kind) {
-    case CIUKI_DRM_QUERY:
-    case CIUKI_DRM_OPEN: {
-        int windowed_request = a->resource == 1;
-        if (a->kind == CIUKI_DRM_OPEN && a->token != k.token) return E_ACCES;
-        if (a->kind == CIUKI_DRM_QUERY ? windowed_request : k.window_service) {
-            if (!windowed_request || !a->width || !a->height || a->width > k.width || a->height > k.height)
-                return E_OPNOTSUPP;
-        } else if (a->width != k.width || a->height != k.height) return E_OPNOTSUPP;
-        if (a->kind == CIUKI_DRM_OPEN && k.open) return E_BUSY;
-        if (a->kind == CIUKI_DRM_QUERY) {
-            static struct gpuhist_trident_3d probe;
-            memset(&probe, 0, sizeof probe);
-            e = gpuhist_trident_3d_plan(&probe, &p);
-            if (e) return e;
-            fill_info(data, &probe, 0);
-            return 0;
-        }
-        memset(&k.owner, 0, sizeof k.owner);
-        e = gpuhist_trident_3d_plan(&k.owner, &p);
-        if (e) return e;
-        memset(&k.plat, 0, sizeof k.plat);
-        gpuhist_trident_3d_providers(&k.owner, &k.plat);
-        if (k.window_service) {
-            e = gpuhist_trident_3d_set_window(&k.owner, NULL, 0);
-            if (e) return e;
-        }
-        k.open = 1;
-        k.index[0] = 3; k.index[1] = 5;
-        a->context = 1;
-        fill_info(data, &k.owner, k.index[0] | (k.index[1] << 8));
-        return 0;
-    }
-    case CIUKI_DRM_CLOSE:
-        if (!k.open) return E_INVAL;
-        ++k.closes;
-        k.open = 0;
-        CHECK(!gpuhist_trident_3d_release(&k.owner));
-        return 0;
-    case CIUKI_DRM_UPLOAD:
-    case CIUKI_DRM_READ:
-        if (!k.open) return E_ACCES;
-        if (a->format == 0x100u || a->format == 0x101u) {
-            if (a->kind != CIUKI_DRM_UPLOAD || a->resource > 65536u || a->bytes > 65536u - a->resource) return E_INVAL;
-            memcpy(k.staging[a->format - 0x100u] + a->resource, data, a->bytes);
-            return 0;
-        }
-        e = region(a->format, &base, &bytes);
-        if (e == -2) return -1;              /* EPERM: a window never transfers the screen plane */
-        if (e || a->resource > bytes || a->bytes > bytes - a->resource || a->bytes > 65536u) return E_INVAL;
-        if (a->kind == CIUKI_DRM_UPLOAD) { memcpy(k.vram + base + a->resource, data, a->bytes); ++k.uploads; }
-        else { memcpy(data, k.vram + base + a->resource, a->bytes); ++k.reads; }
-        return 0;
-    case CIUKI_DRM_CONTROL:
-        if (!k.open) return E_ACCES;
-        if (a->resource == 1) {
-            const unsigned *w = data;
-            unsigned slot = w[0] == k.index[0] ? 0 : w[0] == k.index[1] ? 1 : 2;
-            if (a->bytes != 8 || slot > 1 || !w[1] || w[1] > 65536u) return E_INVAL;
-            const uint32_t *words = (const uint32_t *)k.staging[slot];
-            ++k.submits;
-            if (k.window_service) CHECK(!gpuhist_trident_3d_set_window(&k.owner, k.boxes, k.box_count));
-            e = verified(words, w[1] / 4u);
-            if (e) { ++k.refused; printf("refused stream: %d (%u bytes)\n", e, w[1]); return e; }
-            if (gpuhist_trident_blade_engine(k.chip))
-                for (unsigned i = 0; i < w[1] / 12u; ++i) {
-                    /* round 5: count the strip/fan continuation records (VT8601A p.117 partial vertex) */
-                    if (words[3 * i] == 0x213c && (words[3 * i + 1] >> 30) == 1 && !(words[3 * i + 1] >> 21 & 1))
-                        ++k.blade_continuations;
-                    i1m_write(&k.blade, words[3 * i], words[3 * i + 1]);
-                }
-            else {
-                for (unsigned i = 0; i < w[1] / 4u; ++i) xp_tex_loads += words[i] == 0x7f88340fu;   /* round 6 */
-                xpm_execute(&k.xp, words, w[1] / 4u);
-            }
-            return 0;
-        }
-        if (a->resource == 2) return a->bytes ? E_INVAL : 0;
-        if (a->resource == 3) {
-            if (a->bytes || k.window_service) return E_OPNOTSUPP;
-            copy_back(0, 0, (int32_t)k.width, (int32_t)k.height, 0, 0);
-            ++k.swaps;
-            return 0;
-        }
-        return -25;
-    case CIUKI_DRM_PRESENT_WINDOW:
-        if (!k.open || !k.window_service) return E_OPNOTSUPP;
-        for (unsigned i = 0; i < k.box_count; ++i)
-            copy_back(k.boxes[i][0], k.boxes[i][1], k.boxes[i][2], k.boxes[i][3], k.win_x, k.win_y);
-        ++k.presents;
-        return 0;
-    }
-    return E_INVAL;
-}
+#include "trident_kernel_model.h"
 
 /* ---- GL through opengl32's own door: cm_get_proc -------------------------------------------------------------- */
 typedef void (*fn_u)(unsigned);
@@ -271,14 +83,6 @@ static unsigned red_of(uint32_t v) { return k.bpp == 32 ? (v >> 16) & 255 : ((v 
 static unsigned green_of(uint32_t v) { return k.bpp == 32 ? (v >> 8) & 255 : ((v >> 5) & 63) << 2; }
 static unsigned blue_of(uint32_t v) { return k.bpp == 32 ? v & 255 : (v & 31) << 3; }
 
-static void setup(unsigned chip, unsigned bpp, unsigned w, unsigned h)
-{
-    memset(&k, 0, sizeof k);
-    k.chip = chip; k.bpp = bpp; k.width = w; k.height = h;
-    k.token = LEASE_TOKEN; k.generation = 9;
-    k.blade.vram = k.vram; k.blade.vram_bytes = VRAM;
-    k.xp.vram = k.vram; k.xp.vram_bytes = VRAM;
-}
 static struct ciuki_w32_render3d_args request(unsigned w, unsigned h)
 {
     struct ciuki_w32_render3d_args r;
@@ -853,7 +657,11 @@ static void scenario_window(void)
     struct cm_device *d = cm_device_open(exchange, NULL, &r);
     CHECK(d != NULL && cm_device_window_present(d));
     if (!d) return;
-    CHECK(cm_device_context(d, NULL, 0, 0, 0) == NULL);           /* the front plane is the desktop's */
+    {   /* round 10: a single-buffered window context is served (its front buffer is the window's back plane) */
+        struct cm_context *single = cm_device_context(d, NULL, 0, 0, 0);
+        CHECK(single != NULL);
+        cm_destroy(single);
+    }
     struct cm_context *c = cm_device_context(d, NULL, 1, 0, 0);
     CHECK(c != NULL);
     if (!c) { cm_device_close(d); return; }
@@ -1148,14 +956,9 @@ static void scenario_x555(unsigned chip, int window)
     CHECK(GLP(fn_err, "glGetError")() == 0 && !k.refused);
     cm_destroy(c);
     if (!window) {
-        /* a single-buffered context draws only the front plane: on the CPU, packed 5:5:5. A device of its own: the
-         * loader keeps one drawable per device, whose draw-buffer mask (per framebuffer in Mesa 6.5.3) a context made
-         * current later on the same device inherits (report, round 9) */
-        cm_device_close(d);
-        CHECK(k.closes == 1 && !k.open);
-        d = cm_device_open(exchange, NULL, &r);
-        CHECK(d != NULL);
-        if (!d) return;
+        /* a single-buffered context draws only the front plane: on the CPU, packed 5:5:5. Round 10: on the same
+         * device as the double-buffered one (the loader's drawable now goes with its context; round 9 needed a device
+         * of its own here) */
         const unsigned submits = k.submits;
         c = cm_device_context(d, NULL, 0, 0, 0);
         CHECK(c != NULL);
@@ -1175,11 +978,177 @@ static void scenario_x555(unsigned chip, int window)
             CHECK(!r5(corner) && g5(corner) == 31 && b5(corner) == 31);
             cm_destroy(c);
         }
-    } else CHECK(cm_device_context(d, NULL, 0, 0, 0) == NULL);      /* the window's front plane is the desktop's */
+    } else {
+        /* round 10: a single-buffered window context draws its front buffer, the window's R5G6B5 back plane, on the
+         * engine; the present converts it as it converts every frame */
+        const unsigned submits = k.submits;
+        c = cm_device_context(d, NULL, 0, 0, 0);
+        CHECK(c != NULL);
+        if (c) {
+            CHECK(cm_make_current(c));
+            GLP(fn_ffff, "glClearColor")(0, 1, 1, 1);
+            GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+            triangle(0, 1, 0, 1);
+            CHECK(!cm_finish(c) && k.submits > submits);
+            unsigned out[4] = {0};
+            CHECK(!cm_device_present_window(d, CIUKI_DRM_FRONT, out));
+            centre = front_pixel(cx, cy); corner = front_pixel(ox + 2, oy + 2);
+            CHECK(r5(centre) == 31 && !g5(centre) && b5(centre) == 31 && !(centre & 0x8000));
+            CHECK(!r5(corner) && g5(corner) == 31 && b5(corner) == 31);
+            CHECK(GLP(fn_err, "glGetError")() == 0 && !k.refused);
+            cm_destroy(c);
+        }
+    }
     printf("module: %04x 5:5:5 %s: %u streams, %u swaps, %u presents, %u uploads, %u reads\n", chip,
            window ? "window" : "lease", k.submits, k.swaps, k.presents, k.uploads, k.reads);
     cm_device_close(d);
-    CHECK(k.closes == (window ? 1u : 2u) && !k.open);
+    CHECK(k.closes == 1 && !k.open);
+}
+
+/* ---- fx-tridentxp round 10: successive contexts on one device, and the front buffer of a window ----------------- */
+#define GL_DRAW_BUFFER 0x0C01u
+#define GL_READ_BUFFER 0x0C02u
+/* One colour per channel, each fully on or off, at any of the three depths (5:5:5 has no alpha bit set). */
+static int colour_is(uint32_t v, int r, int g, int b)
+{
+    unsigned R, G, B;
+    if (k.x555) {
+        if (v & 0x8000u) return 0;
+        R = r5(v) << 3; G = g5(v) << 3; B = b5(v) << 3;
+    } else { R = red_of(v); G = green_of(v); B = blue_of(v); }
+    return (r ? R > 200 : R < 40) && (g ? G > 200 : G < 40) && (b ? B > 200 : B < 40);
+}
+static int draw_buffer_is(unsigned want)
+{
+    int draw = 0, read = 0;
+    GLP(fn_uip, "glGetIntegerv")(GL_DRAW_BUFFER, &draw);
+    GLP(fn_uip, "glGetIntegerv")(GL_READ_BUFFER, &read);
+    if ((unsigned)draw != want || (unsigned)read != want) printf("draw buffer 0x%x, read buffer 0x%x, want 0x%x\n",
+                                                                (unsigned)draw, (unsigned)read, want);
+    return (unsigned)draw == want && (unsigned)read == want;
+}
+/* A clear in one colour and a triangle in another. */
+static void picture(float cr, float cg, float cb, float tr, float tg, float tb)
+{
+    GLP(fn_ffff, "glClearColor")(cr, cg, cb, 1);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+    triangle(0, tr, tg, tb);
+}
+/* What opengl32 does after glFlush/glFinish of the front buffer, or for a single-buffered context's SwapBuffers
+ * (mesa.c gl_mesa_dispatch, gl_mesa_present): the module's finish, then for a window the present of plane FRONT. */
+static int front_present(struct cm_device *d, struct cm_context *c, int window)
+{
+    unsigned out[4] = {0};
+    int e = cm_finish(c);
+    return e ? e : window ? cm_device_present_window(d, CIUKI_DRM_FRONT, out) : 0;
+}
+
+/* The X-less loader keeps one DRI drawable per device; Mesa 6.5.3 keeps the visual and the draw/read buffers in that
+ * drawable's framebuffer. Contexts made one after another on one device (opengl32 may destroy a context and create
+ * another of a different pixel format on the same device) must each draw where GL says:
+ *   A double buffered, B single buffered (its pictures on the front plane without a swap), C double buffered after
+ *   the single one (bound, drawing, swapping), which leaves glDrawBuffer/glReadBuffer(GL_FRONT), and D double
+ *   buffered, which starts on GL_BACK as every new context does.
+ * In a window the front buffer is the picture the next PRESENT_WINDOW shows (as the Riva 128, gpuhist round 22): a
+ * single-buffered context and glDrawBuffer(GL_FRONT) are served, nothing reaches the screen before the present, and
+ * the screen plane is never transferred. */
+static void scenario_contexts(unsigned chip, unsigned bpp, int x555, int window)
+{
+    const unsigned w = window ? 160 : 320, h = window ? 120 : 240;
+    setup(chip, bpp, 320, 240);
+    k.x555 = x555;
+    if (window) {
+        k.window_service = 1; k.token = WINDOW_TOKEN;
+        k.boxes[0][0] = 41; k.boxes[0][1] = 30; k.boxes[0][2] = 201; k.boxes[0][3] = 150;
+        k.box_count = 1; k.win_x = 41; k.win_y = 30;
+    }
+    const unsigned ox = window ? 41 : 0, oy = window ? 30 : 0, cx = ox + w / 2, cy = oy + h / 2, ex = ox + 2,
+                   ey = oy + 2;
+    struct ciuki_w32_render3d_args r = request(w, h);
+    struct cm_device *d = cm_device_open(exchange, NULL, &r);
+    unsigned out[4] = {0};
+    CHECK(d != NULL);
+    if (!d) return;
+
+    /* A: double buffered, the default GL_BACK */
+    struct cm_context *c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    CHECK(draw_buffer_is(GL_BACK));
+    picture(0, 0, 1, 1, 0, 0);
+    CHECK(!cm_swap(c));
+    if (window) CHECK(!cm_device_present_window(d, CIUKI_DRM_BACK, out));
+    CHECK(colour_is(front_pixel(cx, cy), 1, 0, 0) && colour_is(front_pixel(ex, ey), 0, 0, 1));
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+
+    /* B: single buffered on the same device */
+    const unsigned swaps_b = k.swaps, presents_b = k.presents, submits_b = k.submits;
+    c = cm_device_context(d, NULL, 0, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    CHECK(draw_buffer_is(GL_FRONT));
+    picture(0, 1, 1, 1, 0, 1);
+    CHECK(!cm_finish(c));
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    /* the engine draws the front buffer, except the screen plane of a 5:5:5 lease (round 9: the CPU path) */
+    CHECK(x555 && !window ? k.submits == submits_b : k.submits > submits_b);
+    if (window) {   /* nothing on the screen before the present: the front buffer is the window's own picture */
+        CHECK(colour_is(front_pixel(cx, cy), 1, 0, 0) && colour_is(front_pixel(ex, ey), 0, 0, 1));
+        unsigned char rgb[3] = {0};
+        GLP(fn_readpixels, "glReadPixels")(2, (int)h - 3, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        CHECK(rgb[0] < 40 && rgb[1] > 200 && rgb[2] > 200);     /* the front buffer reads back what was drawn */
+    }
+    CHECK(!front_present(d, c, window));
+    CHECK(k.swaps == swaps_b && k.presents == presents_b + (unsigned)window);
+    CHECK(colour_is(front_pixel(cx, cy), 1, 0, 1) && colour_is(front_pixel(ex, ey), 0, 1, 1));
+    if (!window) CHECK(!cm_swap(c) && k.swaps == swaps_b);   /* a single-buffered SwapBuffers is a finish */
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+
+    /* C: double buffered after the single-buffered one */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    CHECK(draw_buffer_is(GL_BACK));
+    picture(1, 1, 0, 0, 1, 0);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(colour_is(front_pixel(cx, cy), 1, 0, 1));                 /* the back buffer: nothing shown yet */
+    CHECK(!cm_swap(c));
+    if (window) CHECK(!cm_device_present_window(d, CIUKI_DRM_BACK, out));
+    CHECK(colour_is(front_pixel(cx, cy), 0, 1, 0) && colour_is(front_pixel(ex, ey), 1, 1, 0));
+    /* then the front buffer of a double-buffered context */
+    GLP(fn_u, "glDrawBuffer")(GL_FRONT);
+    GLP(fn_u, "glReadBuffer")(GL_FRONT);
+    triangle(0, 0, 0, 1);
+    CHECK(!front_present(d, c, window));
+    CHECK(colour_is(front_pixel(cx, cy), 0, 0, 1) && colour_is(front_pixel(ex, ey), 1, 1, 0));
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    cm_destroy(c);
+
+    /* D: double buffered after one that left GL_FRONT */
+    c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    CHECK(draw_buffer_is(GL_BACK));
+    picture(1, 0, 0, 0, 1, 1);
+    GLP(fn_v, "glFinish")();
+    CHECK(colour_is(front_pixel(cx, cy), 0, 0, 1));                 /* GL_BACK: the screen keeps C's picture */
+    CHECK(!cm_swap(c));
+    if (window) CHECK(!cm_device_present_window(d, CIUKI_DRM_BACK, out));
+    CHECK(colour_is(front_pixel(cx, cy), 0, 1, 1) && colour_is(front_pixel(ex, ey), 1, 0, 0));
+    CHECK(GLP(fn_err, "glGetError")() == 0 && !k.refused);
+    if (window) CHECK(!colour_is(front_pixel(10, 10), 0, 1, 1) && !front_pixel(10, 10));   /* outside the box */
+    cm_destroy(c);
+    printf("module: %04x/%u%s %s: contexts double, single, double, double on one device: %u streams, %u swaps, "
+           "%u presents, %u uploads, %u reads\n", chip, bpp, x555 ? " 5:5:5" : "", window ? "window" : "lease",
+           k.submits, k.swaps, k.presents, k.uploads, k.reads);
+    cm_device_close(d);
+    CHECK(k.closes == 1 && !k.open);
 }
 
 int main(int argc, char **argv)
@@ -1209,6 +1178,21 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "x555-xp9910")) scenario_x555(0x9910, 0);
     else if (!strcmp(name, "x555-window-blade")) scenario_x555(0x8500, 1);
     else if (!strcmp(name, "x555-window-xp")) scenario_x555(0x8820, 1);
+    else if (!strncmp(name, "ctx-", 4) || !strncmp(name, "ctxw-", 5)) {   /* round 10 */
+        static const struct { const char *engine; unsigned chip16, chip32; } engines[] = {
+            {"blade", 0x8500, 0x9880}, {"xp", 0x8820, 0x9910}};
+        const int window = name[3] == 'w';
+        const char *rest = name + (window ? 5 : 4);
+        unsigned found = 0;
+        for (unsigned i = 0; i < 2 && !found; ++i) {
+            size_t n = strlen(engines[i].engine);
+            if (strncmp(rest, engines[i].engine, n)) continue;
+            if (!strcmp(rest + n, "15")) { scenario_contexts(engines[i].chip16, 16, 1, window); found = 1; }
+            else if (!strcmp(rest + n, "16")) { scenario_contexts(engines[i].chip16, 16, 0, window); found = 1; }
+            else if (!strcmp(rest + n, "32")) { scenario_contexts(engines[i].chip32, 32, 0, window); found = 1; }
+        }
+        if (!found) { printf("unknown scenario\n"); return 2; }
+    }
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "probe")) scenario_probe();
     else { printf("unknown scenario\n"); return 2; }

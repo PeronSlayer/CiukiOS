@@ -4252,3 +4252,56 @@ Grammar evidence: `docs/design/trident-blade-3d-commands.md` "Round 9 admissions
 - Found while testing (not changed): the X-less loader keeps one DRI drawable per device, and Mesa 6.5.3 keeps the
   draw-buffer mask in the framebuffer, so a context made current after another context on the same device inherits
   that context's last `glDrawBuffer` (a single-buffered context after a double-buffered one draws into the back plane).
+
+## Round 17j: successive contexts on one Trident device, and the front buffer of a window (fx-tridentxp round 10, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 10". Decision 1 (conversion timing) keeps the shared
+`drm_present_convert` (no change). Mesa changes: `PATCHES.md` "Round 17j" (CiukiOS loader code only, no upstream edit).
+
+- **The loader's drawable (decision 2).** Round 9's finding, verified in the sources: Mesa 6.5.3 keeps the visual and
+  the draw/read buffer state (`ColorDrawBuffer`, `_ColorDrawBufferMask`, `ColorReadBuffer`) in the framebuffer
+  (`main/buffers.c set_color_output`, `_mesa_ReadBuffer`), which the driver's `CreateBuffer` makes with the modes of the
+  first context bound to the drawable (`drivers/dri/common/dri_util.c DoBindContext`), and `main/context.c
+  _mesa_make_current` re-applies neither on a later bind. The X-less loader (`trident_gl.c`) has one drawable per
+  device that outlived its context, so: (a) a context made current after another on the same device drew where the
+  earlier one had left `glDrawBuffer` (a single-buffered context after a double-buffered one drew into the back plane;
+  a double-buffered one after a `glDrawBuffer(GL_FRONT)` drew on the front); (b) a double-buffered context after a
+  single-buffered one met a single-buffered framebuffer, which `check_compatible` refuses (`_mesa_make_current`
+  returns with a warning and no context current). Mesa 7 fixed (a) in the core (Mesa 7.11.2 `main/context.c:1458-1465`
+  calls `_mesa_update_draw_buffers`, in this tree under `third_party/mesa-7.11.2`), which leaves (b). The fix follows
+  the X model instead, which settles both: a GL window has one visual, and a new window is a new drawable. The loader's
+  `windowExists` answers no while the device's context is destroyed, so upstream's own collection of destroyed
+  windows' drawables (`driDestroyContext` -> `__driGarbageCollectDrawables` -> `driDestroyDrawable` ->
+  `tridentDestroyBuffer`) frees the drawable with its context, and the next context's first bind creates it with that
+  context's modes (`DoBindContext` -> `driCreateNewDrawable`). One context per device exists at a time
+  (`gpuhist_trident_gl_create`), so a re-bind of the same context finds its own state. Host evidence:
+  `trident_module_test.c` `ctx-{blade,xp}{15,16,32}` (double, single, double and double buffered contexts on one
+  device: the single-buffered picture on the front plane without a swap, `GL_DRAW_BUFFER`/`GL_READ_BUFFER` GL_FRONT;
+  the double-buffered one after it bound and swapping; the last one on GL_BACK after one that left GL_FRONT). Before the
+  change every one of them failed at the single-buffered context. Round 9's 5:5:5 single-buffered case no longer needs
+  a device of its own (`x555-*`).
+- **Front-buffer drawing in a window (lead request).** As the Riva 128 (gpuhist round 22, "Riva 128 windowed contexts"):
+  a window's front plane is the screen, which the client may neither draw on nor read, and the session has one picture
+  per window, its back plane, which `tri_present_window` copies into the desktop's boxes. The loader now gives the
+  driver the back plane's offset as its front offset in a windowed session (`trident_gl.c`, `TRIDENTDRIRec.frontOffset`),
+  so a single-buffered window context, `glDrawBuffer(GL_FRONT)` and `glReadBuffer(GL_FRONT)` work on the picture the
+  next present shows, on the engine; opengl32 presents a front-buffer `glFlush`/`glFinish` and a single-buffered
+  SwapBuffers through the same PRESENT_WINDOW (`mesa.c gl_mesa_dispatch`, `gl_mesa_present`; unchanged). The
+  single-buffered window refusal of `gpuhist_trident_gl_create` is gone, and on a 5:5:5 desktop the window's front buffer
+  is the R5G6B5 back plane, so round 9's X1R5G5B5 front rule applies to a lease only (the present converts the window's
+  boxes as it converts every frame). The kernel is unchanged: the colour surface is the client's own back plane, which
+  the verifier already admits, and the client library still never transfers the screen plane of a window. What this is
+  not (as for the Riva 128): a double-buffered window that draws the front buffer after a swap draws onto the plane its
+  next frame will clear, and a Windows 98 ICD drew the window's real front buffer with the cliprects, which needs the
+  window's screen position that round 20 decision 1 keeps from the client. Host evidence: `trident_module_test.c`
+  `ctxw-{blade,xp}{15,16,32}` (in a window: nothing on the screen before the present, the front picture in the box after
+  it, `glReadPixels` of the front reads it, the engine draws it at 15 bpp too, nothing outside the box) and `window`,
+  `x555-window-*` (single-buffered window contexts served); `trident_wgl_test.c` (new, opengl32's own sources over the
+  module and the kernel model, now shared as `tests/host/trident_kernel_model.h`): `window-blade16`, `window-xp15`,
+  `window-xp32` (a double-buffered window's `glDrawBuffer(GL_FRONT)` + `glFlush` shown in the box by PRESENT_WINDOW; at
+  16 and 15 bpp a single-buffered window context on the hardware, its `glFlush` and SwapBuffers shown).
+- **Found while testing (not changed).** gdi32's system pixel formats (`sdk/win32/gdi32/pixelformat.c`) offer single
+  buffering with a 16-bit Z only, and `gpuhist_trident_gl_create` refuses a Z depth other than the layout's (24 at
+  32 bpp), so a 32-bit single-buffered WGL context (and a 32-bit format 1, Z16) stays on the software provider; the
+  module-level 32-bit cases pass the layout's depth. The ViRGE loader (`s3v_gl.c`, fx-gpuhist) has the same one
+  drawable per device as the Trident's had before this round.

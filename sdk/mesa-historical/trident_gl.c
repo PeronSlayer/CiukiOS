@@ -46,6 +46,7 @@ static struct {
     uint32_t words[SINK_WORDS];
     struct gpuhist_trident_ctx *context, *current;
     uint64_t draws;
+    int closing;                        /* round 10: the context's drawable goes with it (if_window_exists) */
 } *g;
 
 extern const struct __DriverAPIRec *gpuhist_trident_api(void); /* trident_loader.c */
@@ -77,7 +78,20 @@ static __DRIscreen *if_get_screen(__DRInativeDisplay *dpy, int number)
     (void)dpy;
     return g && g->begun && number == SCREEN_NUMBER ? &g->screen : NULL;
 }
-static GLboolean if_window_exists(__DRInativeDisplay *dpy, __DRIid draw) { (void)dpy; return draw == DRAWABLE_ID; }
+/* fx-tridentxp round 10: the device's one window lives as long as its context. Mesa 6.5.3 keeps the visual and the
+ * draw/read buffers (ColorDrawBuffer, _ColorDrawBufferMask, ColorReadBuffer) in the drawable's framebuffer, made by
+ * the driver's CreateBuffer with the modes of the first context bound to it (dri_util.c DoBindContext); upstream
+ * re-applies neither on a later bind (main/context.c _mesa_make_current), so a context made current after another on
+ * the same device drew where the earlier one had left glDrawBuffer, and a single-buffered drawable refused a
+ * double-buffered context (check_compatible). While the context is destroyed the window answers that it no longer
+ * exists: upstream's own collection of destroyed windows' drawables (driDestroyContext ->
+ * __driGarbageCollectDrawables -> driDestroyDrawable -> DestroyBuffer) frees it, and the next context's first bind
+ * creates the drawable with that context's modes, as a new X window would be. */
+static GLboolean if_window_exists(__DRInativeDisplay *dpy, __DRIid draw)
+{
+    (void)dpy;
+    return draw == DRAWABLE_ID && g && !g->closing;
+}
 static GLboolean if_create_context(__DRInativeDisplay *dpy, int screen, int config, void *id, drm_context_t *hw)
 {
     (void)dpy; (void)screen; (void)config;
@@ -189,7 +203,8 @@ int gpuhist_trident_gl_begin(unsigned width, unsigned height)
     shadow = gpuhist_trident_wire_shadow(&bytes);
     g = calloc(1, sizeof(*g));
     if (!g) return -ENOMEM;
-    gpuhist_trident_span_front_x1r5g5b5((int)l->front_x1r5g5b5);   /* round 9: the 5:5:5 desktop's screen plane */
+    /* round 9: the 5:5:5 desktop's screen plane. Round 10: a window's front buffer is its R5G6B5 back plane (below) */
+    gpuhist_trident_span_front_x1r5g5b5(l->front_x1r5g5b5 && !l->windowed);
     g->width = width;
     g->height = height;
     g->xp = gpuhist_trident_wire_xp(l->chipset);
@@ -209,7 +224,14 @@ int gpuhist_trident_gl_begin(unsigned width, unsigned height)
     g->record->height = (int)l->height;
     g->record->mem = (int)l->vram_end;
     g->record->cpp = (int)l->cpp;
-    g->record->frontOffset = 0;
+    /* fx-tridentxp round 10 (front-buffer drawing in a window, as the Riva 128's riva_wire.c layout_of of fx-gpuhist
+     * round 22): a window's front plane is the SCREEN, which the client may neither draw on (those pixels are the
+     * desktop's) nor read, and the session has one picture per window, the back plane, which the kernel's
+     * PRESENT_WINDOW copies into the desktop's boxes. The driver's front buffer is therefore that plane too: a
+     * single-buffered context, glDrawBuffer(GL_FRONT) and glReadBuffer(GL_FRONT) work on the picture the next present
+     * shows, and opengl32 presents a front-buffer glFlush/glFinish and a single-buffered SwapBuffers through the same
+     * PRESENT_WINDOW (mesa.c gl_mesa_dispatch, gl_mesa_present). A lease's front buffer stays the screen plane. */
+    g->record->frontOffset = l->windowed ? (int)l->back : 0;
     g->record->frontPitch = (int)(l->pitch / l->cpp);
     g->record->backOffset = (int)l->back;
     g->record->backPitch = (int)(l->pitch / l->cpp);
@@ -291,7 +313,6 @@ struct gpuhist_trident_ctx *gpuhist_trident_gl_create(int double_buffer, unsigne
     if (!g || !l || g->context || stencil_bits || (depth_bits && depth_bits != l->depth_bits) ||
         (alpha_bits && (l->cpp != 4 || alpha_bits != 8)))
         return NULL;
-    if (gpuhist_trident_wire_windowed() && !double_buffer) return NULL;   /* the front plane is the desktop's */
     if (share) shared = share->record.private;
     c = calloc(1, sizeof(*c));
     m = if_create_modes(1, sizeof(__GLcontextModes));
@@ -330,7 +351,9 @@ void gpuhist_trident_gl_destroy(struct gpuhist_trident_ctx *c)
 {
     if (!g || !c || c != g->context) return;
     if (g->current == c) (void)gpuhist_trident_gl_make_current(NULL);
+    g->closing = 1;                     /* round 10: the drawable is collected with the context (if_window_exists) */
     if (c->record.destroyContext) c->record.destroyContext((__DRInativeDisplay *)g, SCREEN_NUMBER, c->record.private);
+    g->closing = 0;
     if_destroy_modes(c->modes);
     g->context = NULL;
     free(c);
