@@ -523,7 +523,24 @@ static int xp_factor(GLenum f, unsigned *out)
  * BaseLevel 0, no border, power-of-two sides up to 256, GL_REPEAT on S and T (the vendor programs no wrap field),
  * MODULATE / DECAL (RGB, RGBA) / REPLACE (not ALPHA), default LOD clamps and bias, and for a mipmap filter the full
  * chain. The texel format follows the vendor's choice per internal format (tex: captures): RGBA 4444 (RGB5_A1:
- * 1555), RGB 565, ALPHA A8, LUMINANCE L8, LUMINANCE_ALPHA A8L8, INTENSITY I8. */
+ * 1555), RGB 565, ALPHA A8, LUMINANCE L8, LUMINANCE_ALPHA A8L8, INTENSITY I8. Round 6: GL_CLAMP on either axis
+ * (0x2d00 bits 1 and 4, which the vendor programs; GL_CLAMP_TO_EDGE and GL_MIRRORED_REPEAT it does not know) and
+ * BLEND on RGBA, RGB and LUMINANCE with the environment colour in the vendor's encoding for the screen depth. */
+static int xp_wrap(GLenum w, unsigned *clamp)
+{
+    *clamp = w == GL_CLAMP;
+    return w == GL_REPEAT || w == GL_CLAMP ? 0 : -EOPNOTSUPP;
+}
+static uint32_t xp_env_colour(const GLfloat c[4], unsigned cpp)
+{
+    unsigned q[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        const GLfloat f = c[i] < 0 ? 0 : c[i] > 1 ? 1 : c[i];
+        const float max = cpp == 4 || i == 3 ? 255.f : i == 1 ? 63.f : 31.f;
+        q[i] = (unsigned)(f * max + .5f);   /* texenvcolor: (0.1, 0.9, 0.33, 0.6) -> 0x9903390a / 0x991ae654 */
+    }
+    return q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2];
+}
 static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x)
 {
     const struct gl_texture_unit *u = &ctx->Texture.Unit[0];
@@ -534,7 +551,8 @@ static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x
     if (ctx->Texture._EnabledUnits != 1 || u->_ReallyEnabled != TEXTURE_2D_BIT || !o || !img ||
         o->Target != GL_TEXTURE_2D || !o->Complete || o->BaseLevel || img->Border || img->IsCompressed ||
         !img->Data || !img->FetchTexelc || !pow2_size(img->Width, &lw) || !pow2_size(img->Height, &lh) ||
-        o->WrapS != GL_REPEAT || o->WrapT != GL_REPEAT || o->MinLod > 0 || o->LodBias != 0 || u->LodBias != 0 ||
+        xp_wrap(o->WrapS, &x->clamp_s) || xp_wrap(o->WrapT, &x->clamp_t) || o->MinLod > 0 || o->LodBias != 0 ||
+        u->LodBias != 0 ||
         (o->MagFilter != GL_NEAREST && o->MagFilter != GL_LINEAR) || o->CompareFlag || o->CompareMode != GL_NONE)
         return -EOPNOTSUPP;
     switch (img->_BaseFormat) {
@@ -554,7 +572,16 @@ static int xp_texture_state(GLcontext *ctx, struct gpuhist_trident_xp_texture *x
     case GL_REPLACE:
         if (img->_BaseFormat == GL_ALPHA) return -EOPNOTSUPP;   /* the vendor word keeps the fragment alpha */
         x->env = TRIDENT_XP_ENV_REPLACE; break;
+    case GL_BLEND:
+        /* round 6: the vendor's ALPHA, LUMINANCE_ALPHA and INTENSITY words keep the fragment alpha */
+        if (img->_BaseFormat != GL_RGBA && img->_BaseFormat != GL_RGB && img->_BaseFormat != GL_LUMINANCE)
+            return -EOPNOTSUPP;
+        x->env = TRIDENT_XP_ENV_BLEND; break;
     default: return -EOPNOTSUPP;
+    }
+    {
+        const tridentContextPtr t = TRIDENT_CONTEXT(ctx);
+        x->env_colour = xp_env_colour(u->EnvColor, t && t->tridentScreen && t->tridentScreen->cpp == 4 ? 4 : 2);
     }
     x->log2_width = lw; x->log2_height = lh;
     x->magnify_linear = o->MagFilter == GL_LINEAR;
@@ -766,12 +793,16 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
      * offset, up to GPUHIST_TRIDENT_LINE_WIDTH_MAX) and stippled lines on both engines; smooth, attenuated,
      * sprite and wider-than-one-pixel points stay on Mesa's software path. */
     const unsigned line_width = (unsigned)(ctx->Line._Width + .5f);
-    /* round 5: textured lines and points stay Mesa's on both engines (the XP texture unit is admitted on triangles) */
-    const int engine_prims = (xp_dma || i1) && !ctx->Texture._EnabledUnits;
+    /* round 5: textured lines and points stay Mesa's on the XP engine (its texture unit is admitted on triangles).
+     * Round 6 (tline:, tpoint:, ps: captures): the Blade engine's RE draws them textured, and points up to
+     * GPUHIST_TRIDENT_LINE_WIDTH_MAX pixels wide (one record per column); XP points stay one pixel. */
+    const int engine_prims = (xp_dma && !ctx->Texture._EnabledUnits) || i1;
+    const unsigned point_size = (unsigned)(ctx->Point._Size + .5f);
     const int xp_lines = engine_prims && line_width >= 1 && line_width <= GPUHIST_TRIDENT_LINE_WIDTH_MAX &&
         !ctx->Line.SmoothFlag;
-    const int xp_points = engine_prims && ctx->Point._Size == 1.0f && !ctx->Point.SmoothFlag &&
-        !ctx->Point._Attenuated && !ctx->Point.PointSprite;
+    const int xp_points = engine_prims && !ctx->Point.SmoothFlag && !ctx->Point._Attenuated &&
+        !ctx->Point.PointSprite && (i1 ? point_size >= 1 && point_size <= GPUHIST_TRIDENT_LINE_WIDTH_MAX
+                                       : ctx->Point._Size == 1.0f);
     for (unsigned i = 0; i < vb->PrimitiveCount; ++i)
         if (((vb->Primitive[i].mode & PRIM_MODE_MASK) == GL_POINTS && !xp_points) ||
             ((vb->Primitive[i].mode & PRIM_MODE_MASK) >= GL_LINES &&

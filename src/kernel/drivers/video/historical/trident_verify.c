@@ -255,21 +255,29 @@ static int i1_c12(uint32_t v, int *out)
     return 0;
 }
 #define I1_LINE_MARGIN 16   /* = GPUHIST_TRIDENT_LINE_MARGIN of the builder: wide-line offsets */
+#define I1_POINT_MAX 8      /* = GPUHIST_TRIDENT_LINE_WIDTH_MAX: round 6, the columns of a wide point */
 
-/* The RE data of a line or point record (Bresenham edge, colour, Z), p.119-121; returns 0 or -EINVAL. */
+/* The RE data of a line or point record (Bresenham edge, round 6 texture and perspective, colour, Z), p.119-122;
+ * returns 0 or -EINVAL. */
 static int i1_re_data(const struct gpuhist_trident_binding *b, const struct gpuhist_trident_pair *p,
                       uint32_t type, uint32_t attr, uint32_t cmd)
 {
-    const unsigned flat = attr >> 5 & 1, z = attr >> 31, words = 3 + (flat ? 1 : 9) + (z ? 5 : 0);
+    const unsigned flat = attr >> 5 & 1, z = attr >> 31, tex = attr >> 30 & 1, tw = tex ? 9 : 0;
+    const unsigned words = 3 + tw + (flat ? 1 : 9) + (z ? 5 : 0);
     for (unsigned i = 0; i < words; ++i)
         if (p[i].reg != 0x2140 + i * 4 || p[i].width != 32) return -EINVAL;
     const uint32_t d0 = p[0].value, d1 = p[1].value, d2 = p[2].value;
     int ys, xs, end;
     if (i1_c12(d0 >> 16, &ys) || i1_c12(d0, &xs) || i1_c12(type, &end)) return -EINVAL;
-    if (!d1 && !d2) {
-        /* point: one pixel, flat colour, no style */
-        if (!flat || (cmd & (1u << 27)) || end != ys + 1 || xs < 0 || ys < 0 ||
-            xs >= (int)b->width || ys >= (int)b->height) return -EINVAL;
+    const int point = !d1 && (!d2 || d2 == 0x00010000u);
+    if (point) {
+        /* point: one pixel (no error term, end one row below) or, round 6 (ps: captures), one column of a point of
+         * size n = end - ys - 1 in 2..8 (error term 1); flat colour, no style. The RE clips to the binding's clip. */
+        if (!flat || (cmd & (1u << 27)) || (!d2 && end != ys + 1) ||
+            (d2 && (end - ys < 3 || end - ys > I1_POINT_MAX + 1)) ||
+            xs < -I1_LINE_MARGIN || ys < -I1_LINE_MARGIN || xs >= (int)b->width + I1_LINE_MARGIN ||
+            end >= (int)b->height + I1_LINE_MARGIN || (!d2 && (xs < 0 || ys < 0 || xs >= (int)b->width ||
+                                                               ys >= (int)b->height))) return -EINVAL;
     } else {
         const unsigned swap = d1 >> 29 & 1;
         const int k1 = i1_s13(d1 >> 16), k2 = i1_s13(d1), e = i1_s13(d2 >> 16);
@@ -283,14 +291,26 @@ static int i1_re_data(const struct gpuhist_trident_binding *b, const struct gpuh
             end >= majlim + I1_LINE_MARGIN || xs < -I1_LINE_MARGIN || xs >= minlim + I1_LINE_MARGIN ||
             minor_end < -I1_LINE_MARGIN || minor_end >= minlim + I1_LINE_MARGIN) return -EINVAL;
     }
+    if (tex) {
+        /* round 6 (tline:, tpoint:): U0, V0, dU/dx, dU/dy, dV/dx, dV/dy in 16.16, W0, dW/dx, dW/dy in 4.28 (p.122).
+         * The texture unit wraps, mirrors or clamps every coordinate into the verified levels, so U and V are free;
+         * no minor-axis gradient on a line, none at all on a point, and W positive at both ends. */
+        const struct gpuhist_trident_pair *t = p + 3;
+        const int64_t w0 = (int32_t)t[6].value, wg = (int32_t)t[8].value;
+        int dmaj = end - ys;
+        if (dmaj < 0) dmaj = -dmaj;
+        if (t[2].value || t[4].value || t[7].value || w0 <= 0 ||
+            (point && (t[3].value || t[5].value || t[8].value)) || (!point && w0 + wg * dmaj <= 0))
+            return -EINVAL;
+    }
     if (!flat)
-        for (unsigned i = 4; i < 12; i += 2)
+        for (unsigned i = 4 + tw; i < 12 + tw; i += 2)
             if (p[i].value) return -EINVAL;          /* minor-axis (X) gradients: none on a line */
     if (z) {
-        const struct gpuhist_trident_pair *q = p + (flat ? 4 : 12);
+        const struct gpuhist_trident_pair *q = p + tw + (flat ? 4 : 12);
         const uint32_t zmax = b->depth.cpp == 4 ? 0x40000000u : 0x7fff8000u;   /* 25.7 of the SE ranges */
         if (q[0].value > zmax || q[1].value || q[3].value || q[4].value != 0xffffffffu) return -EINVAL;
-        if (!d1 && !d2 && q[2].value) return -EINVAL;
+        if (point && q[2].value) return -EINVAL;
     }
     return 0;
 }
@@ -366,9 +386,11 @@ static int i1_record(const struct gpuhist_trident_binding *b,
         if ((cmd & ~(I1_CMD_BASE | flags)) || (cmd & I1_CMD_BASE) != I1_CMD_BASE || style) return -EINVAL;
     } else if (re) {
         /* RE line/point (C:lines, C:points): opaque source with clipping, or a style line (bit 27) with the
-         * transparent source p.128 requires for shaded/Z lines (C:linestipple). No texture. */
+         * transparent source p.128 requires for shaded/Z lines (C:linestipple). Round 6: textured (tline:,
+         * tpoint:: command bit 24 with the texture block). */
         const uint32_t base = (cmd & (1u << 27)) ? 0x48000001u : 0x40080001u;
-        if ((cmd & ~(base | I1_CMD_Z | I1_CMD_ATEST | I1_CMD_BLEND)) || (cmd & base) != base || tex) return -EINVAL;
+        if ((cmd & ~(base | I1_CMD_Z | I1_CMD_ATEST | I1_CMD_TEX | I1_CMD_BLEND)) || (cmd & base) != base)
+            return -EINVAL;
         if (style && !(cmd & (1u << 27)) && p[style - 1].value) return -EINVAL;   /* plain line: pattern 0 */
     } else return -EINVAL;
     if (!!(cmd & I1_CMD_Z) != !!zat || !!(cmd & (I1_CMD_ATEST | I1_CMD_BLEND)) != !!aat ||
@@ -385,11 +407,11 @@ static int i1_record(const struct gpuhist_trident_binding *b,
     if (re) {
         /* attribute: colour, sub-pixel, Bresenham walking (p.118), optional flat and Z (C:lines, C:points,
          * zline:); type: RE target, last, major edge parameters present, line opcode, end (p.119) */
-        if ((attr & ~(0x80000000u | 0x20u)) != 0x10000009u || (attr >> 31) != !!(cmd & I1_CMD_Z) ||
-            (type & 0xffff0000u) != 0x12000000u)
+        if ((attr & ~(0x80000000u | 0x60000000u | 0x20u)) != 0x10000009u || (attr >> 31) != !!(cmd & I1_CMD_Z) ||
+            (attr >> 29 & 3) != (tex ? 3u : 0) || (type & 0xffff0000u) != 0x12000000u)
             return -EINVAL;
         at += 2;
-        const unsigned words = 3 + ((attr & 0x20u) ? 1 : 9) + ((attr >> 31) ? 5 : 0);
+        const unsigned words = 3 + (tex ? 9 : 0) + ((attr & 0x20u) ? 1 : 9) + ((attr >> 31) ? 5 : 0);
         if (left < at + words || i1_re_data(b, p + at, type, attr, cmd)) return -EINVAL;
         return (int)(at + words);
     }

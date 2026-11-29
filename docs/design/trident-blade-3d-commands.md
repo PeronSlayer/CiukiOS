@@ -375,11 +375,12 @@ the ICD:
 | 0x2dd4 | 4096 / max(w, 4) in 31-16; 4096 / h for h >= 8, else 4, in 15-0 | 1x1, 2x2, 4x4, 8x2, 16x16, 16x64, 128x64, 256x8 |
 | Texels | row-major, width x bytes per texel per row even where the surface pitch is larger (2x2, 1x4, 2x4), the ICD's truncation | `texels` notes |
 | Vertex | format bits W `0x4000` and U/V `0x0c00`; X Y [Z] W ARGB [fog] U V; W = 1 / clip w (C:persp: 0.5, 0.25, 0.125); U/V = s, t unscaled | `tex:`, `persp` |
-| Wrap | no field: GL_CLAMP and GL_CLAMP_TO_EDGE change no register | round 4 |
+| Wrap | no field: GL_CLAMP and GL_CLAMP_TO_EDGE change no register (superseded by "Round 6 admissions": GL_CLAMP sets 0x2d00 bits 1/4) | round 4 |
 
 CiukiOS admits MODULATE (seven formats), DECAL (565, 4444, 1555) and REPLACE (all but A8, whose vendor word keeps
 the fragment alpha where OpenGL 1.1 table 3.18 takes the texel's), GL_REPEAT only, power-of-two sides up to 256, the
-full chain for a mipmap filter; texture blocks travel in every textured record (stateless records, like the rest of the
+full chain for a mipmap filter; texture blocks travel in every textured record (round 6, lead decision 3: once per state
+and submission) (stateless records, like the rest of the
 XP grammar). The kernel verifier (`trident_xp_verify.c xp_texture_block`) checks the register order, the vendor
 (format word, combiner) pair, the constants, the filter field against the sizes, 0x2dd4 against 0x2dc8, and every
 level's size fields, pitch and extent inside the owner's texture surface (pinned by owner and generation).
@@ -388,7 +389,102 @@ level's size fields, pitch and extent inside the owner's texture surface (pinned
 
 The render-stage hook (`trident_probe.c gpuhist_trident_render_strip`, PATCHES.md "Round 17e") sends Mesa's
 GL_TRIANGLE_STRIP and GL_TRIANGLE_FAN as runs of up to 32 vertices in one strip record on both engines (round-4
-grammar); flat shading, polygon stipple and textured Blade strips keep the per-triangle records.
+grammar); flat shading, polygon stipple and textured Blade strips keep the per-triangle records (round 6: textured Blade
+strips and the element table too).
+
+## Round 6 admissions (fx-tridentxp round 6, 2026-11-29)
+
+Harness changes (`tests/host/trident_vendor/capture.c`): scenes `tline:x0:y0:s0:t0:w0:x1:y1:s1:t1:w1[:argb0:argb1]` and
+`tpoint:x:y:s:t:w[:argb]` (textured lines and points; each vertex is `glVertex4f(x w, y w, 0, w)` after
+`glTexCoord2f(s, t)`, so 1/w varies along the primitive), `texenvcolor:r:g:b:a` (GL_TEXTURE_ENV_COLOR), `wrap:s:t`,
+`texenv:mode` and `texquad:n` (n textured triangles of one state). New capture sets in `test_trident_vendor.py`:
+`SCENES_R6_BLADE` (13 textured line/point scenes, 20 wide-point scenes `ps:N,point:x:y`) and `SCENES_R6_XP`
+(`texquad:3`, BLEND x 7 formats x 16/32 bpp, GL_CLAMP x filters, MODULATE with an environment colour).
+
+### XP placement (lead decision 4)
+
+`C:triangle` and `texquad:`: the XP ICD sends a triangle vertex at GL window x - 0.5 and height - y - 0.5 - 2^-11
+(GL (8, 8) in a 64-row window: x `0x40f00000` = 7.5, y `0x425dff80` = 55.5 - 2^-11; x carries no bias). The glue sends
+upstream's window position less (SUBPIXEL_X + 0.5, SUBPIXEL_Y + 0.5 + 2^-11) for XP triangles, strips and fans
+(`trident_probe.c`); builder and verifier admit triangle coordinates down to -0.5 - 2^-11 (`0xbf002000`), lines and
+points stay at >= 0 (their truncated placement is round 4's). The chip model samples pixel (x, y) at integer positions,
+so GL's pixel-centre coverage is unchanged (exact-chip item 18).
+
+### XP texture load once per state (lead decision 3)
+
+`texquad:3`: one load (both blocks) and three triangles without blocks; `C:texture`: a filter/environment change reloads
+block 1 before the next draw (the ICD's second block is not re-sent there). CiukiOS sends both blocks once per texture
+state and submission: the textured record keeps its fixed order (state registers, [blocks], format, draw, vertices)
+and omits the blocks when `gpuhist_trident_xp_state.texture_resident` is set; the glue sets it when the blocks of the
+current state were already sent in the same submission (`xp_texture_mark`/`xp_texture_sent`, compared word for word,
+reset by every flush). The kernel verifier (`trident_xp_verify.c xp_record_words`) admits a textured record without
+blocks only after a verified texture load earlier in the same stream (per-stream state, as the stipple table);
+`gpuhist_trident_xp_record_words` alone (one record) still requires the blocks.
+
+### XP BLEND and the environment colour
+
+`texenvcolor:` x `tex:`: the environment colour goes into 0x2d08 in every environment and also into 0x2d2c with
+GL_BLEND, encoded for the screen depth: 16 bpp A8 R5 G6 B5 in bytes 3..0, 32 bpp A8R8G8B8, each channel
+round(c x max) ((0.1, 0.9, 0.33, 0.6) -> `0x9903390a` / `0x991ae654`). BLEND combiner words: `0x04d01214` (4444, 1555,
+format word bit 21) and `0x04d01212` (565, A8, L8, A8L8, I8, bit 28). Admitted: RGBA (4444, 1555), RGB (565) and
+LUMINANCE (L8); the A8, A8L8 and I8 words keep the fragment alpha (selector 0x12) where OpenGL 1.1 table 3.18 takes
+A_f A_t or the intensity blend, so Mesa draws those. The chip model reads bits 23-16 = 0xd0 as the GL BLEND colour
+C_f (1 - C_t) + C_c C_t with C_c from 0x2d2c (exact-chip item 19).
+
+### XP GL_CLAMP
+
+Correction of round 4/5 ("the vendor programs no wrap field"): those captures always passed GL_REPEAT. With GL_CLAMP
+the ICD sets 0x2d00 bit 1 (s) and bit 4 (t) of block 1's low byte (`0x09` -> `0x0b`, `0x19`, `0x1b`) and, when the
+minification filter is linear within a level (GL_LINEAR, LINEAR_MIPMAP_*), 0x2d10 bit 15 (s) / bit 14 (t) in both
+blocks (`0xc0008000`, `0xc0004000`, `0xc000c000`); the magnification filter does not matter. GL_CLAMP_TO_EDGE and
+GL_MIRRORED_REPEAT (unknown to this OpenGL 1.1 ICD) change no register, so Mesa draws them. Builder, verifier and glue
+admit GL_CLAMP; the chip model clamps to the edge texels (whether the engine blends a border under linear filtering
+is exact-chip item 20).
+
+### Blade textured RE lines and points (VT8601A p.122)
+
+`tline:` and `tpoint:` on `tridicdp.dll`: attribute `0x70000009` (texture, perspective and colour parameters, sub-pixel,
+Bresenham; `0x70000029` flat/points; bit 31 with Z), command bit 24, the triangle records' texture block (0x21a0,
+0x21a4, 0x21ac, 0x2150, level bases). RE data: edge (3), texture (6: U0, V0, dU/dx, dU/dy, dV/dx, dV/dy in 16.16),
+perspective (3: W0, dW/dx, dW/dy in 4.28), colour (9, or 1 flat), Z (5). The vendor's normalisation, from the
+captures:
+
+| Case | W | U, V |
+| --- | --- | --- |
+| line | 0.5 q / max(q0, q1), q = 1 / clip w (`tline:..:1:..:0.25` -> W 0.125 .. 0.5) | u W, v W with u = s x width, v = t x height |
+| point | q (`tpoint:..:0.5` -> W 2.0) | u W, v W |
+
+Gradients are per major step on the Y slot (X slot 0), truncated toward zero; a wide line repeats the texture words
+in each record. `gpuhist_trident_i1_prim_packet` reproduces the edge and the 9 texture words of all 13 captured
+records word for word (`test_round6_blade_match_vendor`); the verifier requires the texture block, command bit 24,
+attribute bits 30-29, no X gradients, no gradient on a point, and W > 0 at both ends. The chip model samples
+(U / W, V / W) per walked pixel with the triangles' texture unit.
+
+### Blade wide points
+
+`ps:2..8` with `point:` at integer, half and near-half positions: a point of size n > 1 is n records, one per column
+from the top-left pixel of OpenGL 1.1's square (section 3.3: odd sizes around the pixel centre, even sizes around the
+nearest pixel corner), each with DW0 = top << 20 | x << 4, DW1 = 0, DW2 = `0x00010000` (error term 1) and end
+coordinate top + n + 1; size 1 keeps end = top + 1 and DW2 = 0. The columns and top row match GL exactly; walked
+literally under the round-4 end rule the record covers n + 1 rows, one more than GL (exact-chip item 21; CiukiOS sends
+the vendor's records, `gpuhist_trident_blade_point_origin` gives the origin). A textured wide point repeats the
+point's texture words in every column.
+
+### Blade -z=32 path (lead decision 2)
+
+Each pixel format uses the vendor's own path: the 24-bit visual (what CiukiOS exposes at 32 bpp) the `-z=24` path
+((1 - z) x 0xffffff / 2, clear (1 - z) x 0xffffff | 0x80000000), a 32-bit visual the `-z=32` path, now in the builder
+(`target.depth_bits = 32`): vertex z x 0xffffff / 2, RE Z its 25.7 (`zline:` -z=32: 1.0 -> `0x3fffffc0`), clear
+z x 0x7fffff80. Both program 0x21d8 = `0x40813000`; at most one can match the silicon's compare rule, the chip model
+offers both readings (`z32`), exact-chip item 22. CiukiOS's Blade layout reports 16- and 24-bit depth only
+(`trident_3d_drm.c`), so no visual reaches the 32-bit path today.
+
+### Strips: textured Blade strips and the element table
+
+The render-stage hook now also takes textured Blade strips (the TEX0 vertex, the texture resident in the owner's heap;
+Blade fog stays untextured) and the element table: `gpuhist_trident_hook_strips(trident_render_tab_verts,
+trident_render_tab_elts)` (build-time edit, PATCHES.md "Round 17f"), so glDrawElements strips and fans reach both
+engines as strip records.
 
 ## Execution in CiukiOS
 
@@ -439,6 +535,16 @@ grammar); flat shading, polygon stipple and textured Blade strips keep the per-t
 17. Round 5, XP triangle y up to height + 1/8 (upstream's viewport); the XP rasterization convention (the vendor
     offsets triangles by -0.5 pixel, CiukiOS sends upstream's window coordinates and the chip model samples pixel
     centres).
+
+18. Round 6, XP placement: the vendor's GL - 0.5 (y - 2^-11) positions with integer sampling in the chip model; the
+    engine's sampling point and edge rule (item 17's centre sampling is superseded).
+19. Round 6, XP BLEND: the combiner's bits 23-16 (0xd0) read as the GL BLEND colour and the 16 bpp environment colour
+    precision (R5 G6 B5).
+20. Round 6, XP GL_CLAMP: edge texels in the chip model; the meaning of 0x2d10 bits 15/14 under linear minification
+    (a border blend or the edge) is unknown.
+21. Round 6, Blade wide points: the vendor's records cover n + 1 rows under the round-4 end rule, one more than GL; the
+    RE's sampling step for textured lines (u = U / W at walked step i).
+22. Round 6, Blade -z=32 against -z=24 on the same 0x21d8: at most one compare reading is the silicon's.
 
 Documents only the owner could provide: Trident's CyberBlade XP/XP4/Blade3D programming manuals; a register
 trace of the vendor driver on a real 9880/8500/9910.

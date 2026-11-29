@@ -33,6 +33,11 @@ struct gpuhist_trident_target {
     unsigned depth_cpp;
     unsigned texture_offset;
     unsigned texture_bytes;
+    /* fx-tridentxp round 6 (lead decision 2): Blade Z encoding of a 32-bit Z slot by the visual's depth, as the
+     * vendor programs each format: 0 or 24 the -z=24 path ((1 - z) x 0xffffff / 2), 32 the -z=32 path
+     * (z x 0xffffff / 2, clear z x 0x7fffff80). Both program the same 0x21d8; which compare rule the silicon applies
+     * is exact-chip. */
+    unsigned depth_bits;
 };
 struct gpuhist_trident_vertex {
     float x;
@@ -108,22 +113,42 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *,
 enum { TRIDENT_BLADE_LINE = 0, TRIDENT_BLADE_POINT = 1 };
 #define GPUHIST_TRIDENT_LINE_WIDTH_MAX 8u     /* wide lines: one record per minor-axis offset (vendor) */
 #define GPUHIST_TRIDENT_LINE_MARGIN 16        /* pixels outside the window a wide line's record may start */
-#define GPUHIST_TRIDENT_PRIM_PAIRS 32u        /* pairs of one line or point record */
+#define GPUHIST_TRIDENT_PRIM_PAIRS 56u        /* pairs of one line or point record (round 6: textured, 50) */
 struct gpuhist_trident_blade_prim {
     unsigned primitive;           /* TRIDENT_BLADE_LINE or _POINT */
-    int x[2], y[2];               /* vendor pixels (see above); a point uses [0] */
+    int x[2], y[2];               /* vendor pixels (see above); a point uses [0]; round 6: a point wider than one
+                                   * pixel gives its top-left pixel (gpuhist_trident_blade_point_origin) */
     uint32_t argb[2];
     float z[2];                   /* window Z in [0,1], used when the state tests Z */
     unsigned flat;                /* lines: one colour, argb[1] (GL's provoking vertex); points are always flat */
-    unsigned width;               /* lines: 1..GPUHIST_TRIDENT_LINE_WIDTH_MAX; points: 1 */
+    unsigned width;               /* lines: 1..GPUHIST_TRIDENT_LINE_WIDTH_MAX; points (round 6): the size, 1..same */
     unsigned stipple;             /* lines: style line (command bit 27) */
     unsigned stipple_reset;       /* write the pattern (p.128: writing it restarts the style count) */
     unsigned stipple_factor;      /* 1..256 */
     uint16_t stipple_pattern;     /* bit 0 = first pixel */
+    /* round 6 (tline:, tpoint: captures), textured lines and points (st->texture): per vertex q = 1 / clip w and the
+     * texel coordinates u = s x width, v = t x height of level 0 (as gpuhist_trident_scene_vertex). The record carries
+     * the RE texture (U, V in 16.16) and perspective (W in 4.28) parameters, VT8601A p.122, with the vendor's
+     * normalisation: W = 0.5 q / max q on a line, W = q on a point, U = u W and V = v W. */
+    float q[2], u[2], v[2];
 };
-/* Lines/points with Z, alpha test and blending of `st` (no texture: -EOPNOTSUPP). One record per minor
- * offset of a wide line. All-or-nothing; -EOPNOTSUPP for what the grammar cannot express (texture, a line
- * longer than 2047 pixels, a start outside the margin), the caller using Mesa's software path. */
+/* round 6 (ps: captures): the top-left vendor pixel of a point of `size` pixels at GL window position (x, y_down),
+ * y_down = drawable height - GL y: the square OpenGL 1.1 section 3.3 defines (odd sizes around the pixel centre,
+ * even sizes around the nearest pixel corner), rows counted from the top. */
+static inline void gpuhist_trident_blade_point_origin(float x, float y_down, unsigned size, int *px, int *py)
+{
+    const float fx = size & 1 ? x : x + .5f, fy = size & 1 ? y_down : y_down - .5f;
+    const int cx = (int)(fx >= 0 ? (float)(int)fx : (float)(int)fx - ((float)(int)fx != fx));   /* floor */
+    const float cy_f = fy;
+    int cy = (int)cy_f;                                                                         /* ceil */
+    if ((float)cy < cy_f) ++cy;
+    *px = cx - (int)(size & 1 ? (size - 1) / 2 : size / 2);
+    *py = cy - (int)(size & 1 ? (size + 1) / 2 : size / 2);
+}
+/* Lines/points with Z, alpha test, blending and (round 6) texture unit 0 of `st`. One record per minor offset of
+ * a wide line and per column of a wide point. All-or-nothing; -EOPNOTSUPP for what the grammar cannot express (a
+ * line longer than 2047 pixels, a start outside the margin, a W or U/V outside the fixed-point ranges), the caller
+ * using Mesa's software path. */
 int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *, const struct gpuhist_trident_i1_state *,
                                    const struct gpuhist_trident_blade_prim *, struct gpuhist_pair *, unsigned);
 /* fx-tridentxp round 4: a triangle strip or fan as one record (VT8601A p.117 SE primitive type bits 21 and

@@ -14,6 +14,7 @@ basis and method: docs/design/trident-blade-3d-commands.md."""
 from pathlib import Path
 import ctypes
 import hashlib
+import math
 import os
 import shutil
 import struct
@@ -75,6 +76,25 @@ DEPTH_R5 = ['clearsc:4:8:32:16:z|-z=24', 'clearsc:4:8:32:16:z|-z=32', 'clearsc:4
             'enable:0x0B71,ztri:-1:0:0.5,zline:4:4:-1:60:40:1:ffffffff:ffffffff|-z=24',
             'enable:0x0B71,ztri:-1:0:0.5,zline:4:4:-1:60:40:1:ffffffff:ffffffff|-z=32',
             'enable:0x0B71,ztri:-1:0:0.5|-z=24 -bpp=32']
+# fx-tridentxp round 6: textured Blade lines and points (tline:, tpoint:), wide points (ps:), the XP texture load once
+# per state (texquad:), BLEND with the environment colour (texenvcolor:) and GL_CLAMP on the XP texture unit.
+TL = 'boundtex:0x2100,enable:0x0DE1,'
+SCENES_R6_BLADE = [TL + 'tline:4:4:0:0:1:60:40:2:1:1', TL + 'tline:4:4:0.5:0.25:1:60:40:2:1:1',
+                   TL + 'tline:4:4:0:0:0.5:60:40:2:1:1', TL + 'tline:4:4:0:0:2:60:40:2:1:1',
+                   TL + 'tline:4:4:0:0:1:60:40:2:1:0.25', TL + 'tline:4:4:0:0:1:20:60:2:1:1',
+                   TL + 'tline:40:50:1.5:0.75:1:8:10:0.25:2:0.5', TL + 'lw:3,tline:4:4:0:0:1:60:40:2:1:1',
+                   'enable:0x0B71,' + TL + 'tline:4:4:0:0:1:60:40:2:1:0.5', TL + 'tpoint:20:30:0.5:0.25:1',
+                   TL + 'tpoint:20:30:0.5:0.25:0.5', TL + 'ps:3,tpoint:20:30:0.5:0.25:0.5',
+                   'boundtex:0x2101,enable:0x0DE1,tpoint:20:30:0.5:0.25:1:80402010']
+SCENES_R6_BLADE += ['ps:%d,point:%s:ff00ff00' % (n, p) for n in (2, 3, 4, 5, 8)
+                    for p in ('20:30', '20.5:30.5', '20.49:30.49', '20.51:30.51')]
+SCENES_R6_XP = ['boundtex:0x2100,enable:0x0DE1,texquad:3']
+SCENES_R6_XP += ['texenvcolor:0.1:0.9:0.33:0.6,tex:%s:16x16:0x2600:0x2600:0x2901:0x2901:0x0BE2:0:1%s' % (f, o)
+                 for f in TEX_FORMATS for o in ('', '|-bpp=32')]
+SCENES_R6_XP += ['texenvcolor:0.25:0.5:0.75:1,tex:0x1908:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:0:1',
+                 'tex:0x1907:16x16:0x2600:0x2600:0x2900:0x2901:0x2100:0:1',
+                 'tex:0x1907:16x16:0x2601:0x2601:0x2901:0x2900:0x1E01:0:1',
+                 'tex:0x1908:16x16:0x2600:0x2600:0x2900:0x2900:0x0BE2:0:1']
 OUTPUT_CAP = 8 << 20   # bytes of capture text kept per scene
 
 
@@ -125,7 +145,8 @@ def szdd_expand(data):
 class Target(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint) for n in ('device', 'width', 'height', 'pitch_pixels', 'cpp', 'offset',
                                              'depth_offset', 'depth_pitch_pixels', 'framebuffer_bytes', 'x1',
-                                             'y1', 'x2', 'y2', 'depth_cpp', 'texture_offset', 'texture_bytes')]
+                                             'y1', 'x2', 'y2', 'depth_cpp', 'texture_offset', 'texture_bytes',
+                                             'depth_bits')]   # round 6
 
 
 class Vertex(ctypes.Structure):
@@ -154,7 +175,8 @@ class I1State(ctypes.Structure):
 
 class XPTexture(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint) for n in ('format', 'env', 'log2_width', 'log2_height', 'levels', 'minify_linear',
-                                             'magnify_linear', 'mipmap')] + [('base', ctypes.c_uint32 * 12)]
+                                             'magnify_linear', 'mipmap')] + [('base', ctypes.c_uint32 * 12)] + \
+               [('clamp_s', ctypes.c_uint), ('clamp_t', ctypes.c_uint), ('env_colour', ctypes.c_uint32)]   # round 6
 
 
 class TexCoord(ctypes.Structure):
@@ -168,14 +190,16 @@ class XPState(ctypes.Structure):
                 ('fog_start', ctypes.c_uint32), ('fog_scale', ctypes.c_uint32),
                 ('line_stipple', ctypes.c_uint), ('stipple_reset', ctypes.c_uint), ('stipple_factor', ctypes.c_uint),
                 ('stipple_pattern', ctypes.c_uint16), ('polygon_stipple', ctypes.c_uint),
-                ('texture', ctypes.c_uint), ('tex', XPTexture)]   # round 5
+                ('texture', ctypes.c_uint), ('tex', XPTexture),   # round 5
+                ('texture_resident', ctypes.c_uint)]              # round 6
 
 
 class BladePrim(ctypes.Structure):
     _fields_ = [('primitive', ctypes.c_uint), ('x', ctypes.c_int * 2), ('y', ctypes.c_int * 2),
                 ('argb', ctypes.c_uint32 * 2), ('z', ctypes.c_float * 2), ('flat', ctypes.c_uint),
                 ('width', ctypes.c_uint), ('stipple', ctypes.c_uint), ('stipple_reset', ctypes.c_uint),
-                ('stipple_factor', ctypes.c_uint), ('stipple_pattern', ctypes.c_uint16)]
+                ('stipple_factor', ctypes.c_uint), ('stipple_pattern', ctypes.c_uint16),
+                ('q', ctypes.c_float * 2), ('u', ctypes.c_float * 2), ('v', ctypes.c_float * 2)]   # round 6
 
 
 class Pair(ctypes.Structure):
@@ -234,7 +258,7 @@ class TridentVendorGrammar(unittest.TestCase):
         import decode
         caps = {}
         for icd in ('tridicdp.dll', 'tridicdf.dll'):
-            for scene in SCENES + SCENES_R4 + DEPTH_R5 + (TEX_R5 if icd == 'tridicdf.dll' else []):
+            for scene in SCENES + SCENES_R4 + DEPTH_R5 + (TEX_R5 + SCENES_R6_XP if icd == 'tridicdf.dll' else SCENES_R6_BLADE):
                 name, _, opts = scene.partition('|')
                 path = self.out / ('%s-%s.txt' % (icd[:8], hashlib.sha256(scene.encode()).hexdigest()[:16]))
                 r = subprocess.run([str(harness), str(vendor), icd, str(path), name + ',finish', *opts.split()],
@@ -887,6 +911,202 @@ class TridentVendorGrammar(unittest.TestCase):
               'truncated placement; lighting folded into the colour PASS' % checked, flush=True)
 
     # --------------------------------------------------------------------- XP
+    # ------------------------------------------------------------------ round 6
+    @staticmethod
+    def _point_origin(x, y, size):
+        """The top-left vendor pixel of a point of `size` at GL (x, y) in a 64-row window: the OpenGL 1.1 section 3.3
+        square (odd sizes around the pixel centre, even sizes around the nearest corner), rows from the top (the
+        rule of trident_render.h gpuhist_trident_blade_point_origin)."""
+        if size & 1:
+            return math.floor(x) - (size - 1) // 2, math.ceil(64 - y) - (size + 1) // 2
+        return math.floor(x + .5) - size // 2, math.ceil(64 - y - .5) - size // 2
+
+    def _rprims(self, scene):
+        out, st = [], {}
+        for kind, head, items in self._capture_all()[('tridicdp.dll', scene)]:
+            for it in items:
+                if it[0] == 'reg':
+                    st[it[1]] = it[2]
+                elif it[0] == 'rprim':
+                    out.append((dict(st), it[1], list(it[2])))
+        return out
+
+    def test_round6_blade_match_vendor(self):
+        """Round 6: textured Blade RE lines and points (tline:, tpoint:; VT8601A p.122 texture and perspective
+        parameters), wide points (ps:) and the -z=32 path (lead decision 2), from Trident's Blade ICD against the
+        CiukiOS builder: texture words, edge words, attribute, type and command bits identical; W = 0.5 q / max q on
+        a line and q on a point, U = u W, V = v W; a point of size n > 1 is n columns from the GL 1.1 square's
+        top-left pixel, each ending n + 1 rows below with error term 1."""
+        lib = self._lib()
+        compared = 0
+        for scene in SCENES_R6_BLADE:
+            part = [p for p in scene.split(',') if p.startswith(('tline:', 'tpoint:'))]
+            if not part:
+                continue
+            f = [float(x) for x in part[0].split(':')[1:]]
+            recs = self._rprims(scene)
+            self.assertTrue(recs, scene)
+            point = part[0].startswith('tpoint')
+            lw = int(scene.split('lw:')[1].split(',')[0]) if 'lw:' in scene else 1
+            ps = int(scene.split('ps:')[1].split(',')[0]) if 'ps:' in scene else 1
+            self.assertEqual(len(recs), ps if point else lw, scene)
+            for idx, (st, typ, d) in enumerate(recs):
+                attr, cmd = st[0x30], st[0x44]
+                self.assertEqual(attr & 0x70000000, 0x70000000, scene)        # texture, perspective, colour
+                self.assertTrue(cmd >> 24 & 1, scene)
+                z = attr >> 31
+                prim = BladePrim(primitive=1 if point else 0, width=ps if point else lw)
+                if point:
+                    prim.x[0], prim.y[0] = self._point_origin(f[0], f[1], ps)
+                    prim.q[0], prim.u[0], prim.v[0] = 1 / f[4], f[2] * 16, f[3] * 16
+                else:
+                    prim.x[0], prim.y[0], prim.x[1], prim.y[1] = int(f[0]), 63 - int(f[1]), int(f[5]), 63 - int(f[6])
+                    prim.q[0], prim.q[1] = 1 / f[4], 1 / f[9]
+                    prim.u[0], prim.v[0], prim.u[1], prim.v[1] = f[2] * 16, f[3] * 16, f[7] * 16, f[8] * 16
+                    prim.z[0] = prim.z[1] = 0.5
+                prim.argb[0] = prim.argb[1] = 0xffffffff
+                s = I1State(texture=1, z_test=z, z_write=1, z_function=st.get(0x4c, 0) & 7)
+                tc = st[0xa0]
+                s.tex.log2_width, s.tex.log2_height, s.tex.texel_format = tc & 15, tc >> 4 & 15, tc >> 12 & 7
+                s.tex.constant_alpha, s.tex.colour_key = st[0xa4] >> 24, st[0xa4] & 0xffffff
+                s.tex.colour_function, s.tex.alpha_function = st[0x50] & 3, st[0x50] >> 2 & 3
+                s.tex.base[0] = st[0xdc]
+                dst = st[0xc0]
+                t = Target(device=0x9880, width=64, height=64, pitch_pixels=(dst >> 20 & 0x1ff) * 8, cpp=2,
+                           offset=(dst & 0xfffff) * 8, framebuffer_bytes=8 << 20, x2=64, y2=64,
+                           texture_offset=st[0xdc], texture_bytes=0x10000)
+                if z:
+                    t.depth_offset, t.depth_cpp = (st[0xd8] & 0xfffff) * 8, 2
+                    t.depth_pitch_pixels = (st[0xd8] >> 20 & 0x1ff) * 8
+                pairs = (Pair * 512)()
+                n = lib.gpuhist_trident_i1_prim_packet(ctypes.byref(t), ctypes.byref(s), ctypes.byref(prim), pairs, 512)
+                self.assertGreater(n, 0, scene)
+                heads = [i for i in range(n) if pairs[i].reg == 0x213c]
+                self.assertEqual(len(heads), len(recs), scene)
+                h = heads[idx]
+                words = []
+                for i in range(h + 1, n):
+                    if pairs[i].reg != 0x2140 + 4 * len(words):
+                        break
+                    words.append(pairs[i].value)
+                self.assertEqual(pairs[h].value, typ, scene)
+                prev = {pairs[i].reg: pairs[i].value for i in range(heads[idx - 1] + 1 if idx else 0, h)}
+                self.assertEqual(prev[0x2130], attr, scene)
+                self.assertEqual(prev[0x2144] & 0xfff80001, cmd & 0xfff80001 & ~0x00050000, scene)
+                self.assertEqual((prev[0x21a0], prev[0x21ac], prev[0x2150] & 0xffc0000f), (st[0xa0], st[0xac], st[0x50] & 0xffc0000f), scene)
+                self.assertEqual(len(words), len(d), scene)
+                self.assertEqual(words[:12], d[:12], scene)                     # edge, U/V/W words: identical
+                compared += 1
+        # wide untextured points: the same columns and rows as the vendor (ps:N, point:x:y)
+        for scene in SCENES_R6_BLADE:
+            if not scene.startswith('ps:') or 'tpoint' in scene:
+                continue
+            ps = int(scene.split(':')[1].split(',')[0])
+            x, y = (float(v) for v in scene.split('point:')[1].split(':')[:2])
+            recs = self._rprims(scene)
+            self.assertEqual(len(recs), ps, scene)
+            px, py = self._point_origin(x, y, ps)
+            prim = BladePrim(primitive=1, width=ps)
+            prim.x[0], prim.y[0], prim.argb[0] = px, py, recs[0][2][3]
+            t = Target(device=0x9880, width=64, height=64, pitch_pixels=64, cpp=2, offset=0x96000,
+                       framebuffer_bytes=8 << 20, x2=64, y2=64)
+            pairs = (Pair * 512)()
+            n = lib.gpuhist_trident_i1_prim_packet(ctypes.byref(t), ctypes.byref(I1State()), ctypes.byref(prim), pairs, 512)
+            heads = [i for i in range(n) if pairs[i].reg == 0x213c]
+            mine = [(pairs[h].value, [pairs[h + 1 + k].value for k in range(4)]) for h in heads]
+            self.assertEqual(mine, [(typ, d) for st, typ, d in recs], scene)
+            compared += 1
+        # the -z=32 path (lead decision 2): vertex Z z x 2^23 and RE Z its 25.7, as the vendor's -z=32 format
+        caps = self._capture_all()
+        prims = [it for kind, head, items in caps[('tridicdp.dll', DEPTH_R5[4])] for it in items
+                 if it[0] in ('prim', 'rprim')]
+        tri = next(x for x in prims if x[0] == 'prim' and x[1] >> 21 & 1)
+        t = Target(device=0x9880, width=64, height=64, pitch_pixels=64, cpp=2, offset=0x96000, depth_offset=0x98000,
+                   depth_pitch_pixels=64, framebuffer_bytes=8 << 20, x2=64, y2=64, depth_cpp=4, depth_bits=32)
+        s = I1State(z_test=1, z_write=1, z_function=1)
+        verts = (SceneVertex * 3)()
+        for k, zz in enumerate((1.0, 0.5, 0.25)):
+            verts[k].x, verts[k].y, verts[k].z, verts[k].argb = 8 + 20 * k, 8 + 10 * (k & 1), zz, 0xffffffff
+        pairs = (Pair * 64)()
+        n = lib.gpuhist_trident_i1_scene_packet(ctypes.byref(t), ctypes.byref(s), verts, pairs, 64)
+        head = next(i for i in range(n) if pairs[i].reg == 0x213c)
+        for k in range(3):
+            self.assertLess(abs(f32(pairs[head + 1 + k * 4 + 1].value) - f32(tri[2][k * 4 + 1])), 8)
+        rp = next(x for x in prims if x[0] == 'rprim')
+        zl = BladePrim(primitive=0, width=1)
+        zl.x[0], zl.y[0], zl.x[1], zl.y[1], zl.argb[0], zl.argb[1] = 4, 59, 60, 23, 0xffffffff, 0xffffffff
+        zl.z[0], zl.z[1] = 1.0, 0.0                                   # zline:..:-1..:1 -> window z 1 .. 0
+        n = lib.gpuhist_trident_i1_prim_packet(ctypes.byref(t), ctypes.byref(s), ctypes.byref(zl), pairs, 64)
+        head = next(i for i in range(n) if pairs[i].reg == 0x213c)
+        self.assertEqual(pairs[head + 1 + 12].value, rp[2][12])          # RE Z start, 25.7: z x 0xffffff x 64
+        self.assertEqual(rp[2][12], 0x3fffffc0)
+        self.assertGreater(compared, 15)
+        print('Blade round 6 vs vendor ICD: %d textured line/point and wide-point records (edge, U/V/W words, type, '
+              'attribute, command and texture registers identical), the -z=32 vertex and RE Z PASS' % compared,
+              flush=True)
+
+    def test_round6_xp_match_vendor(self):
+        """Round 6: the XP texture blocks once per texture state (texquad:, C:texture), BLEND with the environment
+        colour (texenvcolor: x formats x 16/32 bpp), GL_CLAMP (0x2d00 bits 1 and 4) and the triangle placement (GL
+        minus half a pixel, y minus 2^-11) from Trident's Blade XP ICD against the CiukiOS builder."""
+        lib = self._lib()
+        caps = self._capture_all()
+        # 1. once per state: three textured triangles, one load (both blocks), then three draws
+        seq = [it for kind, head, items in caps[('tridicdf.dll', 'boundtex:0x2100,enable:0x0DE1,texquad:3')]
+               for it in items]
+        loads = [i for i, it in enumerate(seq) if it[0] == 'reg' and it[1] == 0x2d00]
+        draws = [i for i, it in enumerate(seq) if it[0] == 'draw']
+        self.assertEqual(len(loads), 2)
+        self.assertEqual(len(draws), 3)
+        self.assertLess(loads[-1], draws[0])
+        # a state change (C:texture: GL_LINEAR and GL_DECAL) reloads block 1 before the next draw
+        seq = [it for kind, head, items in caps[('tridicdf.dll', 'texture')] for it in items]
+        d2x = [it[2] for it in seq if it[0] == 'reg' and it[1] == 0x2d00]
+        self.assertEqual([v & 0xff for v in d2x], [0x09, 0x80, 0x0b])
+        # 2. the placement: GL (8, 8), (56, 8), (32, 56) in a 64-row window
+        tri = next(it for kind, head, items in caps[('tridicdf.dll', 'triangle')] for it in items if it[0] == 'draw')
+        self.assertEqual([round(f32(tri[2][k * 3 + j]), 6) for k in range(3) for j in range(2)],
+                         [7.5, 55.499512, 55.5, 55.499512, 31.5, 7.499512])
+        # 3. BLEND and the environment colour; 4. GL_CLAMP: the builder's blocks equal the vendor's
+        compared = 0
+        for scene in SCENES_R6_XP:
+            name, _, opts = scene.partition('|')
+            part = [p for p in name.split(',') if p.startswith('tex:')]
+            if not part:
+                continue
+            f = part[0].split(':')[1:]
+            ifmt, env, ws, wt = f[0], f[6], f[4], f[5]
+            seq = [it for kind, head, items in caps[('tridicdf.dll', scene)] for it in items]
+            blk = [(it[1], it[2]) for it in seq if it[0] == 'reg' and 0x2d00 <= it[1] <= 0x2dfc][:52]
+            vend = dict(blk[:42])
+            env_code = {'0x2100': 0, '0x2101': 1, '0x1E01': 2, '0x0BE2': 3}[env]
+            x = XPTexture(format=TEX_FORMATS[ifmt], env=env_code, log2_width=4, log2_height=4, levels=1,
+                          minify_linear=int(f[2] == '0x2601'), magnify_linear=int(f[3] == '0x2601'),
+                          clamp_s=int(ws == '0x2900'), clamp_t=int(wt == '0x2900'), env_colour=vend[0x2d08])
+            x.base[0] = vend[0x2d50]
+            if '-bpp=32' in opts:
+                c = [float(v) for v in name.split('texenvcolor:')[1].split(',')[0].split(':')] if 'texenvcolor:' in name else [0] * 4
+                q = [int(min(1, max(0, v)) * 255 + .5) for v in c]
+                self.assertEqual(vend[0x2d08], q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2], scene)
+            elif 'texenvcolor:' in name:
+                c = [float(v) for v in name.split('texenvcolor:')[1].split(',')[0].split(':')]
+                q = [int(min(1, max(0, v)) * (255 if i == 3 else 63 if i == 1 else 31) + .5) for i, v in enumerate(c)]
+                self.assertEqual(vend[0x2d08], q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2], scene)
+            out = (ctypes.c_uint32 * 104)()
+            n = lib.gpuhist_trident_xp_texture_block(ctypes.byref(x), out, 104)
+            if env == '0x0BE2' and ifmt in ('0x1906', '0x190A', '0x8049'):
+                self.assertEqual(n, -22, scene)                 # A8, A8L8, I8: the vendor keeps the fragment alpha
+                self.assertEqual(vend[0x2d04], 0x04d01212, scene)
+                continue
+            self.assertEqual(n, 104, scene)
+            mine = [(0x2000 + ((out[2 * i] >> 4) & 0xfff) * 4, out[2 * i + 1]) for i in range(52)]
+            self.assertEqual(mine, blk, scene)
+            compared += 1
+        self.assertGreaterEqual(compared, 12)
+        print('XP round 6 vs vendor ICD: one texture load for three triangles, block 1 reloaded on a state change, '
+              'the -0.5 / 2^-11 placement, %d BLEND/GL_CLAMP/environment-colour blocks identical, A8/A8L8/I8 BLEND '
+              'left to Mesa PASS' % compared, flush=True)
+
     def test_xp_builder_matches_vendor(self):
         lib = self._lib()
         sys.path.insert(0, str(HARNESS))

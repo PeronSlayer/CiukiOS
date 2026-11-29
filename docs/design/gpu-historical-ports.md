@@ -3786,3 +3786,19 @@ Lead decisions of round 5 (directive `fx-tridentxp`, "Round 5"); evidence in `do
 - **Fix**: the XP builder and verifier refused triangles touching the window's top row (upstream's viewport puts it at
   height + 1/8), so those fell back to Mesa's software path silently; both now admit y up to height + 1/8, as the
   Blade grammar already did.
+
+## Round 17f: XP texture load once, placement, BLEND, GL_CLAMP; Blade textured lines/points, wide points; indexed strips (fx-tridentxp round 6, 2026-11-29)
+
+Lead decisions of round 6 (directive `fx-tridentxp`, "Round 6"); evidence in `docs/design/trident-blade-3d-commands.md`
+"Round 6 admissions"; upstream edits in `third_party/mesa-6.5.3-historical/PATCHES.md` "Round 17f".
+- **XP packed 24-bit Z (decision 1)**: not admitted, as accepted.
+- **Blade 24-bit Z (decision 2)**: each pixel format uses the vendor's own path: the 24-bit visual CiukiOS exposes the
+  -z=24 path (round 5), a 32-bit visual the -z=32 path (builder `target.depth_bits = 32`: z x 0xffffff / 2, clear
+  z x 0x7fffff80; no such visual is exposed today); the compare rule is an exact-chip item.
+- **XP texture load (decision 3)**: the blocks once per texture state and submission, as the ICD sends them; the kernel
+  verifier admits a block-less textured record only after a verified load in the same stream.
+- **XP placement (decision 4)**: triangles at GL - 0.5 (y also - 2^-11), as the ICD; the XP chip model samples at
+  integer positions.
+- **Also**: XP GL_BLEND (RGBA, RGB, LUMINANCE) with the environment colour and GL_CLAMP, both programmed by the ICD;
+  Blade textured RE lines and points and points up to 8 pixels from the ICD's records; textured Blade strips and
+  glDrawElements strips/fans through the render-stage hook on both engines.

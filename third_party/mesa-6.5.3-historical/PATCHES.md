@@ -552,3 +552,33 @@ CiukiOS code:
 - `trident_probe.c`: the hardware glClear of the 24-bit Z (Blade (1 - z) x 0xffffff | 0x80000000, XP z x 0xffffffff);
   XP textured triangles straight into the sink; the strip/fan wrappers (`application_strip`,
   `gpuhist_trident_render_strip`, `gpuhist_trident_hook_strips`).
+
+## Round 17f: XP texture load once, placement, BLEND and GL_CLAMP; Blade textured lines/points, wide points; indexed strips (fx-tridentxp round 6)
+
+The archive and every exposed upstream file stay byte-identical. Grammar evidence: `docs/design/trident-blade-3d-commands.md`
+"Round 6 admissions". Build-time edits of the extracted upstream copy (`build.py`, each asserted to match exactly once):
+- `trident_tris.c` `tridentChooseRenderState`: the round-5 call becomes
+  `gpuhist_trident_hook_strips(trident_render_tab_verts, trident_render_tab_elts)`, so the element table's
+  `GL_TRIANGLE_STRIP` and `GL_TRIANGLE_FAN` entries (glDrawElements, `ELT(x) = elt[x]`) get the same CiukiOS wrappers as
+  the vertex table; the declaration after `#include "trident_context.h"` takes both tables.
+- `trident_context.h`: `struct trident_context` gains `gpuhist_xptex_valid`, `gpuhist_xptex_flushes` and
+  `gpuhist_xptex_words[104]` (the XP texture blocks last sent and the submission they were sent in).
+CiukiOS code:
+- `trident_xp.[ch]`: `texture_resident` (a textured record without the blocks), BLEND words and the environment colour
+  (0x2d08, 0x2d2c), GL_CLAMP (0x2d00 bits 1/4; 0x2d10 bits 15/14 with linear minification), triangle coordinates down
+  to -0.5 - 2^-11 (`GPUHIST_TRIDENT_XP_TRI_MIN`).
+- `trident_render.[ch]`: textured RE lines and points (texture block, attribute bits 30-29, command bit 24, U/V/W words
+  with the vendor's normalisation), points of 2..8 pixels (one record per column, `gpuhist_trident_blade_point_origin`),
+  `target.depth_bits` for the -z=32 path, the texture block factored into `i1_texture_pairs`.
+- `trident_span.c`: `xp_texture_state` admits GL_CLAMP and BLEND (RGBA, RGB, LUMINANCE) with the environment colour in
+  the vendor's encoding for the screen depth; `gpuhist_trident_select_pipeline` admits textured Blade lines and points
+  and Blade points up to 8 pixels.
+- `trident_probe.c`: XP triangles, strips and fans at the vendor's placement (upstream's window position less
+  (SUBPIXEL_X + 0.5, SUBPIXEL_Y + 0.5 + 2^-11)); `xp_texture_mark`/`xp_texture_sent` (the blocks once per state and
+  submission); Blade textured lines and points and wide points; textured Blade strips in `application_strip`;
+  `gpuhist_trident_render_strip` reads the element table (`STRIP_VERT`).
+Finding (not changed): upstream Mesa 6.5.3 core computes glDrawElements' index address as the element buffer's pointer
+plus the GL offset also without a buffer object (`main/api_validate.c:89`, `tnl/t_draw.c:289`: NULL + offset). It is
+the GL 1.5 buffer-offset idiom and works on the i686 build; `tests/host/test_trident_module.py` exempts only the
+sanitizer's pointer-overflow check in the core objects. A build-time edit of the shared core would touch every
+historical family and is the lead's decision.

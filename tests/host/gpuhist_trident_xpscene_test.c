@@ -726,6 +726,201 @@ static void round5_texture(void)
            cases, refused, accepted);
 }
 
+
+/* ---- fx-tridentxp round 6 ----------------------------------------------------------------------------------- */
+/* lead decision 3: the texture blocks once per state change and submission (C:texture, texquad:); BLEND with the
+ * environment colour (texenvcolor:); GL_CLAMP (tex:..:0x2900:..); lead decision 4: triangles at the vendor's
+ * positions, half a pixel below GL's (C:triangle). */
+static uint32_t r6[4096], r6m[4096];
+static void round6(void)
+{
+    unsigned refused = 0, accepted = 0;
+    const uint32_t frag = 0xc0a06040u;
+    const struct gpuhist_trident_vertex v0[3] = {{-.5f, -.5f, 0, frag}, {31.5f, -.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
+    const struct gpuhist_trident_vertex v1[3] = {{31.5f, -.5f, 0, frag}, {31.5f, 15.5f, 0, frag}, {-.5f, 15.5f, 0, frag}};
+    const struct gpuhist_trident_xp_texcoord c0[3] = {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}}, c1[3] = {{1, 1, 0}, {1, 1, 1}, {1, 0, 1}};
+    /* 1. the texture load once: a quad as a full textured record and a resident one; the resident record alone, or
+     *    after a stream that loaded nothing, is refused; the image equals the two full records' */
+    {
+        struct gpuhist_trident_xp_state st = {.texture = 1, .tex = make_tex(TRIDENT_XP_TEX_RGB565, TRIDENT_XP_ENV_MODULATE, 3, 2, 0)};
+        struct gpuhist_trident_target t = target(4, 4);
+        struct gpuhist_trident_binding b = tex_binding(4);
+        int k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k == 12 + 104 + 2 + 3 * 6);
+        struct gpuhist_trident_xp_state rs = st; rs.texture_resident = 1;
+        int k2 = gpuhist_trident_xp_tex_words(&t, &rs, v1, c1, NULL, r6 + k, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k2 == 12 + 2 + 3 * 6);
+        const unsigned n = (unsigned)(k + k2);
+        assert(!gpuhist_trident_xp_verify(&b, r6, n));
+        assert(gpuhist_trident_xp_verify(&b, r6 + k, (unsigned)k2) == -EINVAL);           /* nothing loaded */
+        assert(gpuhist_trident_xp_record_words(&b, r6 + k, (unsigned)k2) == -EINVAL);     /* one record: stateless */
+        assert(gpuhist_trident_xp_record_words(&b, r6, n) == k);
+        /* an untextured record and a fill in between keep the load; a stream that starts with the resident record
+         * does not inherit another stream's load */
+        uint32_t plain[GPUHIST_TRIDENT_XP_RECORD_MAX];
+        struct gpuhist_trident_xp_state ps = {0};
+        int kp = gpuhist_trident_xp_scene_words(&t, &ps, tri, plain, GPUHIST_TRIDENT_XP_RECORD_MAX);
+        int kf = gpuhist_trident_xp_fill_words(&t, 0, 0, 0, 0, 4, 4, r6m, 64);
+        assert(kp > 0 && kf == 22);
+        memcpy(txm, r6, (size_t)k * 4);
+        memcpy(txm + k, plain, (size_t)kp * 4);
+        memcpy(txm + k + kp, r6m, 22 * 4);
+        memcpy(txm + k + kp + 22, r6 + k, (size_t)k2 * 4);
+        assert(!gpuhist_trident_xp_verify(&b, txm, n + (unsigned)kp + 22));
+        reset_model(); put_levels(&st.tex);
+        assert(!submit(&b, r6, n) && model.triangles == 2 && !model.unsupported);
+        static unsigned char once[W * H * 4];
+        memcpy(once, model.vram + FRONT, sizeof(once));
+        int f2 = gpuhist_trident_xp_tex_words(&t, &st, v1, c1, NULL, r6m, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(f2 == k);
+        memcpy(txm, r6, (size_t)k * 4); memcpy(txm + k, r6m, (size_t)f2 * 4);
+        reset_model(); put_levels(&st.tex);
+        assert(!submit(&b, txm, (unsigned)(k + f2)) && !memcmp(once, model.vram + FRONT, sizeof(once)));
+        /* lead decision 4: GL pixel (x, y) is sampled at the vendor's (x, y): the 32 x 16 quad covers exactly
+         * pixels 0..31 x 0..15 */
+        unsigned lit = 0;
+        for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x)
+            if (pixel(4, FRONT, x, y)) { ++lit; assert(x < 32 && y < 16); }
+        assert(lit >= 32 * 16 - 32 - 16 && lit <= 32 * 16);   /* the shared diagonal and outer edges: no silicon rule */
+        /* single-bit sweep over [full][resident] */
+        for (unsigned i = 0; i < n; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
+            memcpy(r6m, r6, n * 4);
+            r6m[i] ^= 1u << bit;
+            int e = gpuhist_trident_xp_verify(&b, r6m, n);
+            if (e) { assert(e == -EINVAL); ++refused; continue; }
+            ++accepted;
+            reset_model(); put_levels(&st.tex);
+            assert(!submit(&b, r6m, n) && !model.unsupported);
+            assert(outside_clean(4, 4) && (!model.texels || (model.tex_lo >= TEXHEAP && model.tex_hi <= TEXHEAP + TEXBYTES)));
+        }
+    }
+    /* 2. BLEND (4444, 1555, 565, L8; not A8/A8L8/I8) = GL table 3.18 with the environment colour, 16 and 32 bpp */
+    unsigned blends = 0;
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2)
+        for (unsigned format = 0; format < TRIDENT_XP_TEX_FORMATS; ++format) {
+            struct gpuhist_trident_xp_state st = {.texture = 1, .tex = make_tex(format, TRIDENT_XP_ENV_BLEND, 3, 2, 0)};
+            const unsigned ec[4] = {0x99, 0x1a, 0xe6, 0x54};   /* A, R, G, B: texenvcolor:0.1:0.9:0.33:0.6 at 32 bpp */
+            st.tex.env_colour = cpp == 4 ? ec[0] << 24 | ec[1] << 16 | ec[2] << 8 | ec[3] : 0x9903390au;
+            struct gpuhist_trident_target t = target(cpp, cpp);
+            int k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+            const int admitted = format == TRIDENT_XP_TEX_ARGB4444 || format == TRIDENT_XP_TEX_ARGB1555 ||
+                                 format == TRIDENT_XP_TEX_RGB565 || format == TRIDENT_XP_TEX_L8;
+            if (!admitted) { assert(k == -EINVAL); continue; }
+            assert(k > 0 && r6[12 + 7] == st.tex.env_colour && r6[12 + 15] == st.tex.env_colour);   /* 0x2d08, 0x2d2c */
+            struct gpuhist_trident_binding b = tex_binding(cpp);
+            assert(!gpuhist_trident_xp_verify(&b, r6, (unsigned)k));
+            memcpy(r6m, r6, (size_t)k * 4); r6m[12 + 15] ^= 1;                    /* 0x2d2c != 0x2d08 */
+            assert(gpuhist_trident_xp_verify(&b, r6m, (unsigned)k) == -EINVAL);
+            reset_model(); put_levels(&st.tex);
+            assert(!submit(&b, r6, (unsigned)k) && model.texels > 100 && !model.unsupported);
+            /* the engine's colour: 32 bpp exact bytes, 16 bpp R5 G6 B5 (the vendor's encoding) */
+            const double Cc[3] = {cpp == 4 ? ec[1] : 3 * 255 / 31., cpp == 4 ? ec[2] : 57 * 255 / 63., cpp == 4 ? ec[3] : 10 * 255 / 31.};
+            for (unsigned y = 1; y < 15; y += 4) for (unsigned x = 1; x < 15 - y; x += 4) {
+                const uint32_t tv = texel_value(format, x / 4, y / 4, 0);
+                const uint32_t tex_rgba = gl_env(format, TRIDENT_XP_ENV_REPLACE, tv, 0xff000000u);   /* the texel */
+                const unsigned F[4] = {frag >> 24, frag >> 16 & 255, frag >> 8 & 255, frag & 255};
+                unsigned want[4];
+                const unsigned Ta = format == TRIDENT_XP_TEX_RGB565 || format == TRIDENT_XP_TEX_L8 ? 255 : tex_rgba >> 24;
+                want[0] = (F[0] * Ta + 127) / 255;
+                for (unsigned q = 1; q < 4; ++q) {
+                    const unsigned Tq = tex_rgba >> (24 - 8 * q) & 255;
+                    want[q] = (unsigned)floor((F[q] * (255 - Tq) + Cc[q - 1] * Tq) / 255 + .5);
+                }
+                const uint32_t got = pixel(cpp, FRONT, x, y);
+                if (cpp == 4) for (unsigned q = 0; q < 4; ++q) assert(abs((int)want[q] - (int)(got >> (24 - 8 * q) & 255)) <= 2);
+                else {
+                    assert(abs((int)(want[1] * 31 + 127) / 255 - (int)(got >> 11)) <= 1);
+                    assert(abs((int)(want[2] * 63 + 127) / 255 - (int)(got >> 5 & 63)) <= 1);
+                    assert(abs((int)(want[3] * 31 + 127) / 255 - (int)(got & 31)) <= 1);
+                }
+            }
+            ++blends;
+        }
+    /* MODULATE keeps the environment colour in 0x2d08 only (texenvcolor: with MODULATE) */
+    {
+        struct gpuhist_trident_xp_state st = {.texture = 1, .tex = make_tex(TRIDENT_XP_TEX_ARGB4444, TRIDENT_XP_ENV_MODULATE, 3, 2, 0)};
+        st.tex.env_colour = 0xff082017u;
+        struct gpuhist_trident_target t = target(2, 2);
+        struct gpuhist_trident_binding b = tex_binding(2);
+        int k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k > 0 && r6[12 + 7] == 0xff082017u && r6[12 + 15] == 0 && !gpuhist_trident_xp_verify(&b, r6, (unsigned)k));
+        r6[12 + 15] = 0xff082017u;
+        assert(gpuhist_trident_xp_verify(&b, r6, (unsigned)k) == -EINVAL);
+    }
+    /* 3. GL_CLAMP: 0x2d00 bits 1 (s) and 4 (t); texture coordinates 0..2 over the quad show the edge texels */
+    unsigned clamps = 0;
+    for (unsigned cs = 0; cs < 2; ++cs) for (unsigned ct = 0; ct < 2; ++ct) {
+        struct gpuhist_trident_xp_state st = {.texture = 1, .tex = make_tex(TRIDENT_XP_TEX_RGB565, TRIDENT_XP_ENV_REPLACE, 3, 2, 0)};
+        st.tex.clamp_s = cs; st.tex.clamp_t = ct;
+        struct gpuhist_trident_target t = target(2, 2);
+        struct gpuhist_trident_binding b = tex_binding(2);
+        const struct gpuhist_trident_xp_texcoord d0[3] = {{1, 0, 0}, {1, 2, 0}, {1, 0, 2}}, d1[3] = {{1, 2, 0}, {1, 2, 2}, {1, 0, 2}};
+        int k = gpuhist_trident_xp_tex_words(&t, &st, v0, d0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        int k2 = gpuhist_trident_xp_tex_words(&t, &st, v1, d1, NULL, r6 + k, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k > 0 && k2 == k && (r6[12 + 1] & 0xff) == (0x09u | cs << 1 | ct << 4));
+        assert(!gpuhist_trident_xp_verify(&b, r6, (unsigned)(k + k2)));
+        memcpy(r6m, r6, (size_t)k * 4); r6m[12 + 1] |= 0x04;                  /* an unknown low-byte bit */
+        assert(gpuhist_trident_xp_verify(&b, r6m, (unsigned)k) == -EINVAL);
+        reset_model(); put_levels(&st.tex);
+        assert(!submit(&b, r6, (unsigned)(k + k2)));
+        /* pixel (20, 10) samples s = 20.5 / 16, t = 10.5 / 8: texel (2, 1) repeated, (7, 3) clamped to the edge */
+        const uint32_t got = pixel(2, FRONT, 20, 10), want = texel_value(TRIDENT_XP_TEX_RGB565, cs ? 7 : 2, ct ? 3 : 1, 0);
+        if (got != want) {
+            fprintf(stderr, "clamp cs=%u ct=%u got %04x want %04x;", cs, ct, got, want);
+            for (unsigned yy = 0; yy < 8; ++yy) for (unsigned xx = 0; xx < 8; ++xx)
+                if (texel_value(TRIDENT_XP_TEX_RGB565, xx, yy, 0) == got) fprintf(stderr, " texel(%u,%u)", xx, yy);
+            fprintf(stderr, "\n");
+        }
+        assert(got == want);
+        ++clamps;
+    }
+    /* GL_CLAMP with a linear minification filter: 0x2d10 bits 15 (s) / 14 (t) in both blocks, nothing else */
+    {
+        struct gpuhist_trident_xp_state st = {.texture = 1, .tex = make_tex(TRIDENT_XP_TEX_RGB565, TRIDENT_XP_ENV_REPLACE, 3, 2, 0)};
+        st.tex.clamp_s = 1; st.tex.minify_linear = 1;
+        struct gpuhist_trident_target t = target(2, 2);
+        struct gpuhist_trident_binding b = tex_binding(2);
+        int k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k > 0 && r6[12 + 11] == 0xc0008000u && r6[12 + 91] == 0xc0008000u);   /* 0x2d10 of blocks 1 and 2 */
+        assert(!gpuhist_trident_xp_verify(&b, r6, (unsigned)k));
+        r6[12 + 11] |= 0x4000u; r6[12 + 91] |= 0x4000u;                           /* t not clamped */
+        assert(gpuhist_trident_xp_verify(&b, r6, (unsigned)k) == -EINVAL);
+        st.tex.minify_linear = 0;
+        k = gpuhist_trident_xp_tex_words(&t, &st, v0, c0, NULL, r6, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);
+        assert(k > 0 && r6[12 + 11] == 0xc0000000u);
+        r6[12 + 11] |= 0x8000u; r6[12 + 91] |= 0x8000u;                           /* nearest minification */
+        assert(gpuhist_trident_xp_verify(&b, r6, (unsigned)k) == -EINVAL);
+    }
+    /* 4. placement bounds: -0.5 - 2^-11 admitted on triangles and strips, not below; lines and points keep >= 0 */
+    {
+        struct gpuhist_trident_target t = target(2, 2);
+        struct gpuhist_trident_binding b = binding(2, 2);
+        struct gpuhist_trident_xp_state st = {0};
+        const float m = GPUHIST_TRIDENT_XP_TRI_MIN;
+        struct gpuhist_trident_vertex v[3] = {{m, m, 0, frag}, {20, m, 0, frag}, {m, 20, 0, frag}};
+        int k = gpuhist_trident_xp_scene_words(&t, &st, v, r6, GPUHIST_TRIDENT_XP_RECORD_MAX);
+        assert(k > 0 && !gpuhist_trident_xp_verify(&b, r6, (unsigned)k));
+        const float below = GPUHIST_TRIDENT_XP_TRI_MIN - 1.f / 4096;
+        uint32_t bits; memcpy(&bits, &below, 4);
+        r6[14] = bits;                                                         /* first vertex x */
+        assert(gpuhist_trident_xp_verify(&b, r6, (unsigned)k) == -EINVAL);
+        v[0].x = below;
+        assert(gpuhist_trident_xp_scene_words(&t, &st, v, r6, GPUHIST_TRIDENT_XP_RECORD_MAX) == -EINVAL);
+        struct gpuhist_trident_vertex l[2] = {{-.5f, 4, 0, frag}, {20, 4, 0, frag}};
+        assert(gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_LINE, l, NULL, r6, 64) == -EINVAL);
+        l[0].x = 0;
+        k = gpuhist_trident_xp_prim_words(&t, &st, TRIDENT_XP_LINE, l, NULL, r6, 64);
+        assert(k > 0);
+        const float half = -.5f; memcpy(&bits, &half, 4);
+        r6[14] = bits;
+        assert(gpuhist_trident_xp_verify(&b, r6, (unsigned)k) == -EINVAL);   /* a line vertex below 0 */
+    }
+    printf("XP round 6: texture blocks once per submission (resident records refused without a verified load in the "
+           "stream, image identical), %u BLEND cases = GL table 3.18 with the vendor's colour encodings, %u GL_CLAMP "
+           "cases, -0.5 triangle placement; sweep %u refused / %u accepted with writes in the planes and texel reads "
+           "in the heap PASS\n", blends, clamps, refused, accepted);
+}
+
 int main(void)
 {
     model.vram = calloc(1, VRAM);
@@ -739,6 +934,7 @@ int main(void)
     round4();
     round5();
     round5_texture();
+    round6();
     free(model.vram);
     return 0;
 }

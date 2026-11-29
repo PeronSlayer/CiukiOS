@@ -192,7 +192,7 @@ enum {
     o_Vertex2f = 128, o_Vertex3f = 136, o_Vertex4f = 144, o_CullFace = 152, o_Fogf = 153, o_Fogfv = 154,
     o_Fogi = 155, o_Hint = 158, o_LineStipple = 167, o_LineWidth = 168, o_PointSize = 173, o_PolygonMode = 174,
     o_PolygonStipple = 175, o_Scissor = 176, o_ShadeModel = 177, o_TexParameteri = 180, o_TexImage2D = 183,
-    o_TexEnvi = 186, o_DrawBuffer = 202, o_Clear = 203, o_ClearColor = 206, o_ClearDepth = 208,
+    o_TexEnvfv = 185, o_TexEnvi = 186, o_DrawBuffer = 202, o_Clear = 203, o_ClearColor = 206, o_ClearDepth = 208,
     o_ColorMask = 210, o_DepthMask = 211, o_Disable = 214, o_Enable = 215, o_Finish = 216, o_Flush = 217,
     o_AlphaFunc = 240, o_BlendFunc = 241, o_DepthFunc = 245, o_PixelStorei = 250, o_ReadPixels = 256,
     o_Frustum = 289, o_LoadIdentity = 290, o_MatrixMode = 293, o_Ortho = 296, o_Viewport = 305,
@@ -606,6 +606,49 @@ static void run_scene(const char *s)
             }
             GLF(o_End, pf_v)();
         }
+    } else if (!strncmp(s, "tline:", 6) || !strncmp(s, "tpoint:", 7)) {
+        /* round 6: textured lines and points, "tline:x0:y0:s0:t0:w0:x1:y1:s1:t1:w1[:argb0:argb1]",
+         * "tpoint:x:y:s:t:w[:argb]": each vertex is glVertex4f(x w, y w, 0, w) after glTexCoord2f(s, t), so the
+         * window position is (x, y) and 1/w varies (a perspective-like line); the current state (boundtex:,
+         * enable:0x0DE1, lw:, ps:) applies. */
+        char buf[200]; snprintf(buf, sizeof buf, "%s", strchr(s, ':') + 1);
+        char *f[12] = { 0 }; int nf = 0;
+        for (char *t = strtok(buf, ":"); t && nf < 12; t = strtok(NULL, ":")) f[nf++] = t;
+        const int nv = s[1] == 'l' ? 2 : 1;
+        if (nf != 5 * nv && nf != 6 * nv) { fprintf(stderr, "bad textured primitive scene %s\n", s); _exit(2); }
+        ortho_setup();
+        GLF(o_Begin, pf_e)(nv == 2 ? GL_LINES : GL_POINTS);
+        for (int j = 0; j < nv; j++) {
+            uint32_t c = nf == 6 * nv ? (uint32_t)strtoul(f[5 * nv + j], NULL, 16) : 0xffffffffu;
+            float w = (float)atof(f[5 * j + 4]);
+            GLF(o_Color4ub, pf_ubyte4)((GLubyte)(c >> 16), (GLubyte)(c >> 8), (GLubyte)c, (GLubyte)(c >> 24));
+            GLF(o_TexCoord2f, pf_ff)((float)atof(f[5 * j + 2]), (float)atof(f[5 * j + 3]));
+            GLF(o_Vertex4f, pf_ffff)((float)atof(f[5 * j]) * w, (float)atof(f[5 * j + 1]) * w, 0, w);
+        }
+        GLF(o_End, pf_v)();
+    } else if (!strncmp(s, "texenvcolor:", 12)) {
+        /* round 6: GL_TEXTURE_ENV_COLOR (for GL_BLEND), "texenvcolor:r:g:b:a" */
+        float c[4] = { 0, 0, 0, 0 };
+        sscanf(s + 12, "%f:%f:%f:%f", &c[0], &c[1], &c[2], &c[3]);
+        ((void (W32 *)(GLenum, GLenum, const GLfloat *))dispatch[o_TexEnvfv])(GL_TEXTURE_ENV, 0x2201 /* GL_TEXTURE_ENV_COLOR */, c);
+    } else if (!strncmp(s, "wrap:", 5)) {
+        /* round 6: "wrap:s:t" wrap modes of the bound texture */
+        GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLint)strtol(s + 5, NULL, 0));
+        GLF(o_TexParameteri, pf_eei)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLint)strtol(strchr(s + 5, ':') + 1, NULL, 0));
+    } else if (!strncmp(s, "texenv:", 7)) {
+        GLF(o_TexEnvi, pf_eei)(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)strtol(s + 7, NULL, 0));
+    } else if (!strncmp(s, "texquad:", 8)) {
+        /* round 6: "texquad:n" n textured triangles of one state (texture-state resend evidence) */
+        int n = atoi(s + 8);
+        ortho_setup();
+        GLF(o_Begin, pf_e)(GL_TRIANGLES);
+        for (int k = 0; k < n; k++) {
+            GLF(o_Color3f, pf_fff)(1, 1, 1);
+            GLF(o_TexCoord2f, pf_ff)(0, 0); GLF(o_Vertex2f, pf_ff)(8.0f + (float)k, 8);
+            GLF(o_TexCoord2f, pf_ff)(1, 0); GLF(o_Vertex2f, pf_ff)(56, 8.0f + (float)k);
+            GLF(o_TexCoord2f, pf_ff)(0, 1); GLF(o_Vertex2f, pf_ff)(32, 56);
+        }
+        GLF(o_End, pf_v)();
     } else if (!strncmp(s, "enable:", 7) || !strncmp(s, "disable:", 8)) {
         /* round 4: state changes between primitive scenes */
         GLF(s[0] == 'e' ? o_Enable : o_Disable, pf_e)((GLenum)strtoul(strchr(s, ':') + 1, NULL, 0));

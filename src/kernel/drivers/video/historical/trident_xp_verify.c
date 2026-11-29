@@ -70,6 +70,12 @@ static int value_in(uint32_t bits, uint32_t limit)
     if (bits == 0x80000000u) bits = 0;   /* IEEE -0 */
     return bits <= limit;                /* refuses sign, NaN and Inf too */
 }
+/* round 6 (lead decision 4): a triangle vertex coordinate in [-0.5 - 2^-11, limit] (the vendor's half-pixel offset and
+ * its 2^-11 y bias; negative binary32 values order by magnitude, -0.5 - 2^-11 = 0xbf002000) */
+static int tri_value_in(uint32_t bits, uint32_t limit)
+{
+    return value_in(bits, limit) || (bits >= 0x80000000u && bits <= 0xbf002000u);
+}
 
 /* round 5: a textured vertex X Y [Z] W ARGB [fog] U V: W positive, finite and normal; U and V finite with |c| < 32768
  * (the texture repeats, so any coordinate addresses only the texture's own texels). */
@@ -94,9 +100,13 @@ static int reg(const uint32_t *w, uint32_t r) { return w[0] == TAG(r); }
 /* fx-tridentxp round 5: the two texture blocks of a textured triangle, in the ICD's register order (tex: captures,
  * docs/design/trident-blade-3d-commands.md "XP texture unit"). Admitted (0x2d00 bits 31-8, 0x2d04) pairs: MODULATE,
  * DECAL (565, 4444, 1555) and REPLACE (all but A8) for the seven texel formats; each level's base, row pitch
- * (width x bytes per texel) and size fields consistent with 0x2dc8, every level inside the owner's texture surface. */
+ * (width x bytes per texel) and size fields consistent with 0x2dc8, every level inside the owner's texture surface.
+ * Round 6: BLEND (4444, 1555, 565, L8) with its environment colour in 0x2d08 and 0x2d2c (0x2d08 carries it in every
+ * environment, a plain colour), and the GL_CLAMP bits 1 (s) and 4 (t) of the 0x2d00 low byte. */
 #define XP_TEX_WORDS 104u
 static const uint32_t xp_tex_pairs[][2] = {
+    /* BLEND (round 6, texenvcolor: captures): 4444, 1555, 565, L8 */
+    {0x00208c00u, 0x04d01214u}, {0x00208800u, 0x04d01214u}, {0x10008400u, 0x04d01212u}, {0x10002000u, 0x04d01212u},
     /* MODULATE: 4444, 565, 1555, A8, L8, A8L8, I8 */
     {0x00208c00u, 0x00101204u}, {0x10008400u, 0x00101212u}, {0x00208800u, 0x00101204u}, {0x00204000u, 0x04001114u},
     {0x10002000u, 0x00101212u}, {0x00202800u, 0x00101204u}, {0x00203000u, 0x00101204u},
@@ -132,13 +142,17 @@ static int xp_texture_block(const struct gpuhist_trident_binding *b, const uint3
     const uint32_t filter = v[8], sizes = v[40];
     const unsigned lw = sizes >> 28, lh = sizes >> 20 & 15u;
     const unsigned mip = filter >> 24 & 3u, minl = filter >> 16 & 9u, magl = filter >> 10 & 9u;
-    if (!found || (v[0] & 0xffu) != 0x09u || v[1] != 0x20002000u || v[3] || v[4] != 0x30000000u ||
-        v[5] != 0xc0000000u || v[6] || v[7] || v[9] || (sizes & 0x000fff00u) != 0 || (sizes & 0xffu) != 0xffu ||
+    const int blend = (ew >> 16) == 0x04d0u;
+    /* round 6: GL_CLAMP with a linear minification filter also sets 0x2d10 bit 15 (s) / 14 (t), in both blocks */
+    const uint32_t edge = 0xc0000000u | ((filter >> 16 & 9u) ? (v[0] >> 1 & 1u) << 15 | (v[0] >> 4 & 1u) << 14 : 0);
+    if (!found || (v[0] & 0xedu) != 0x09u || v[1] != 0x20002000u || v[4] != 0x30000000u ||
+        v[5] != edge || v[6] || v[7] != (blend ? v[3] : 0) || v[9] || (sizes & 0x000fff00u) != 0 ||
+        (sizes & 0xffu) != 0xffu ||
         lw > 8 || lh > 8 || mip == 3 || (minl != 0 && minl != 9) || (magl != 0 && magl != 9) ||
         (filter & ~0xf3092400u) ||
         (filter >> 28) != (mip || (minl != 0) != (magl != 0) ? (lw > lh ? lw : lh) : 0u) ||
         v[41] != ((4096u / ((1u << lw) < 4 ? 4u : (1u << lw))) << 16 | ((1u << lh) >= 8 ? 4096u >> lh : 4u)) ||
-        v[42] != (fw | 0x80u) || v[43] != ew || v[44] != 0x30000000u || v[45] != 0xc0000000u ||
+        v[42] != (fw | 0x80u) || v[43] != ew || v[44] != 0x30000000u || v[45] != edge ||
         v[46] || v[47] || v[48] || v[49] || v[50] != sizes || v[51])
         return -EINVAL;
     /* levels: present while the width field is set; level l of a w x h map is max(w >> l, 1) x max(h >> l, 1) */
@@ -199,11 +213,10 @@ static int xp_fill_record(const struct gpuhist_trident_binding *b, const uint32_
     return 22;
 }
 
-int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
-                                    const uint32_t *w, unsigned left)
+/* `tex_loaded`: a verified texture load (the two blocks) precedes in the same stream (round 6, lead decision 3). */
+static int xp_record_words(const struct gpuhist_trident_binding *b, const uint32_t *w, unsigned left,
+                           unsigned *tex_loaded)
 {
-    int e = binding(b);
-    if (e) return e;
     if (!w || left < 2) return -EINVAL;
     if (reg(w, 0x2cbc)) return xp_stipple_table(w, left);
     if (reg(w, 0x2150)) return xp_fill_record(b, w, left);
@@ -258,11 +271,12 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
         at += 2;
     }
     const unsigned tex = !!(en & EN_TEX);
-    if (tex) {
+    if (tex && left > at && reg(w + at, 0x2d00)) {
         const int k = xp_texture_block(b, w + at, left - at);
         if (k < 0) return k;
         at += (unsigned)k;
-    }
+        *tex_loaded = 1;
+    } else if (tex && !*tex_loaded) return -EINVAL;   /* the texture unit holds nothing this stream verified */
     const unsigned per = 3 + z + fog + 3 * tex;
     if (left < at + 2) return -EINVAL;
     const uint32_t format = 0xffc32000u | (z ? 0x8000u : 0) | (fog ? 0x1000u : 0) | (tex ? 0x4c00u : 0);
@@ -277,7 +291,8 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
     /* round 5: y up to height + 1/8 (upstream's top row; the builder's bound) */
     const uint32_t xmax = bound(b->width * 8), ymax = bound(b->height * 8 + 1);
     for (unsigned i = 0; i < vertices; ++i, at += per) {
-        if (!value_in(w[at], xmax) || !value_in(w[at + 1], ymax) ||
+        if (!(vertices == 3 ? tri_value_in(w[at], xmax) && tri_value_in(w[at + 1], ymax) :
+                              value_in(w[at], xmax) && value_in(w[at + 1], ymax)) ||
             (z && !value_in(w[at + 2], 0x3f800000u)) ||
             (fog && (w[at + per - 1 - 2 * tex] & 0x00ffffffu)) ||   /* fog factor only, no specular */
             (tex && !xp_texcoords(w + at, z, fog))) return -EINVAL;
@@ -287,11 +302,20 @@ int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
                          (w[at] == 0xffe07081u || w[at] == 0xffe03881u); ++k) {
         if (left < at + 1 + per) return -EINVAL;
         const uint32_t *q = w + at + 1;
-        if (!value_in(q[0], xmax) || !value_in(q[1], ymax) || (z && !value_in(q[2], 0x3f800000u)) ||
+        if (!tri_value_in(q[0], xmax) || !tri_value_in(q[1], ymax) || (z && !value_in(q[2], 0x3f800000u)) ||
             (fog && (q[per - 1 - 2 * tex] & 0x00ffffffu)) || (tex && !xp_texcoords(q, z, fog))) return -EINVAL;
         at += 1 + per;
     }
     return (int)at;
+}
+
+int gpuhist_trident_xp_record_words(const struct gpuhist_trident_binding *b,
+                                    const uint32_t *w, unsigned left)
+{
+    int e = binding(b);
+    if (e) return e;
+    unsigned tex_loaded = 0;   /* one record alone: a textured record must carry its texture load */
+    return xp_record_words(b, w, left, &tex_loaded);
 }
 
 int gpuhist_trident_xp_verify(const struct gpuhist_trident_binding *b,
@@ -300,8 +324,9 @@ int gpuhist_trident_xp_verify(const struct gpuhist_trident_binding *b,
     int e = binding(b);
     if (e) return e;
     if (!words || !count || count > GPUHIST_TRIDENT_XP_MAX_WORDS) return -EINVAL;
+    unsigned tex_loaded = 0;   /* round 6: per stream, as the stipple table; another client may run in between */
     for (unsigned at = 0; at < count;) {
-        int n = gpuhist_trident_xp_record_words(b, words + at, count - at);
+        int n = xp_record_words(b, words + at, count - at, &tex_loaded);
         if (n < 0) return n;
         at += (unsigned)n;
     }

@@ -5,7 +5,8 @@
  * builder, the verifier or the executor: it sees register writes through an
  * MMIO callback and, when the DMA doorbell (0x2368) is written, fetches the
  * command buffer from its own bus-address map and executes it.
- * Documented/observed behaviour only: interior pixel centres, no silicon edge
+ * Documented/observed behaviour only: interior sample points (round 6: integer
+ * positions, the vendor sending GL positions minus half a pixel), no silicon edge
  * rules, no dither; words it cannot place are counted as unsupported and
  * draw nothing (round 4 added stipple, strips and fills, round 5 the texture
  * unit, see "the texture unit" below). Conventions that are exact-chip items:
@@ -42,6 +43,7 @@ struct xpm {
     unsigned slot_valid, style_count, table_sel, table_idx, fills, continuations, stipple_skips;
     uint32_t table[4][64];
     unsigned texels, tex_lo, tex_hi;   /* round 5: textured fragments; byte range of every texel read */
+    unsigned wrap;                     /* round 6: the wrap bits of the first texture block's 0x2d00 */
 };
 static float xpm_f(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
 static unsigned xpm_cmp(unsigned f, unsigned a, unsigned b)
@@ -151,7 +153,11 @@ static void xpm_vertices(const struct xpm *m, const uint32_t *vw, unsigned n, st
  * centres at (i + 0.5) / size; LOD from the pixel's U/V derivatives as GL 1.1 section 3.8.5 defines it (the
  * engine's own LOD arithmetic is an exact-chip item); combiner 0x2d04 read as colour selector in bits 15-8 (0x12
  * texel x fragment, 0x11 fragment, 0x22 texel, 0x21 GL DECAL) and alpha selector in bits 7-0 (0x04 / 0x14 texel x
- * fragment, 0x12 fragment, 0x24 texel), the reading under which every captured word gives its GL environment. */
+ * fragment, 0x12 fragment, 0x24 texel), the reading under which every captured word gives its GL environment.
+ * Round 6 (exact-chip items): bits 23-16 = 0xd0 select GL BLEND for the colour, C = Cf (1 - Ct) + Cc Ct with Cc the
+ * environment colour of 0x2d2c (16 bpp: A8 R5 G6 B5 bytes, 32 bpp: A8R8G8B8); the 0x2d00 low byte's bit 1 / bit 4
+ * clamp s / t to the edge texels (GL_CLAMP; whether the engine blends a border colour under linear filtering is not
+ * known, the model clamps to the edge). */
 static unsigned xpm_half(const struct xpm *m, unsigned reg, unsigned l)
 {
     return m->r[(reg - 0x2000 + 4 * (l / 2)) / 4] >> (l & 1 ? 0 : 16) & 0xffffu;
@@ -161,7 +167,11 @@ static void xpm_texel(struct xpm *m, unsigned l, int tx, int ty, double out[4])
     const unsigned fb = m->r[0xd00 / 4] >> 8 & 0xff, wf = xpm_half(m, 0x2d98, l), hf = xpm_half(m, 0x2db0, l);
     const unsigned w = wf & 0xfff, h = hf & 0xfff, pitch = xpm_half(m, 0x2d80, l), bpt = fb == 0x40 || fb == 0x20 || fb == 0x30 ? 1 : 2;
     assert(w && h && pitch == w * bpt && "model: level fields");
-    const unsigned x = (unsigned)(((tx % (int)w) + (int)w) % (int)w), y = (unsigned)(((ty % (int)h) + (int)h) % (int)h);
+    const unsigned wrap = m->wrap;   /* round 6: bit 1 clamps s, bit 4 clamps t (block 1; block 2 writes 0x80) */
+    const unsigned x = (wrap & 2) ? (unsigned)(tx < 0 ? 0 : tx >= (int)w ? (int)w - 1 : tx)
+                                  : (unsigned)(((tx % (int)w) + (int)w) % (int)w),
+                   y = (wrap & 0x10) ? (unsigned)(ty < 0 ? 0 : ty >= (int)h ? (int)h - 1 : ty)
+                                     : (unsigned)(((ty % (int)h) + (int)h) % (int)h);
     const unsigned at = m->r[(0xd50 + 4 * l) / 4] + y * pitch + x * bpt;
     assert((uint64_t)at + bpt <= m->vram_bytes);
     if (!m->tex_hi || at < m->tex_lo) m->tex_lo = at;
@@ -216,7 +226,16 @@ static void xpm_texture(struct xpm *m, double u, double v, double lod, double S[
     for (unsigned q = 0; q < 4; ++q) T[q] = floor(T[q] + .5);
     const unsigned cs = cw >> 8 & 0xff, as = cw & 0xff;
     double o[4];
+    const unsigned c32 = (m->r[0xc54 / 4] >> 16 & 0xff) == 0x33;
+    const uint32_t ec = m->r[0xd2c / 4];
+    const double env[4] = {ec >> 24, c32 ? (ec >> 16 & 255) : (ec >> 16 & 31) * 255 / 31.,
+                           c32 ? (ec >> 8 & 255) : (ec >> 8 & 63) * 255 / 63., c32 ? (ec & 255) : (ec & 31) * 255 / 31.};
     for (unsigned q = 1; q < 4; ++q) {
+        if ((cw >> 16 & 0xff) == 0xd0) {   /* round 6: GL BLEND (texenvcolor: captures) */
+            assert(cs == 0x12 && "model: BLEND colour selector");
+            o[q] = floor((S[q] * (255 - T[q]) + env[q] * T[q]) / 255 + .5);
+            continue;
+        }
         switch (cs) {
         case 0x12: o[q] = floor(T[q] * S[q] / 255 + .5); break;
         case 0x11: o[q] = S[q]; break;
@@ -244,7 +263,9 @@ static void xpm_draw(struct xpm *m, const uint32_t *vw)
     const unsigned y1 = m->r[0xc80 / 4] >> 16 & 0xfff, y2 = m->r[0xc80 / 4] & 0xfff,
         x1 = m->r[0xc84 / 4] >> 16 & 0xfff, x2 = m->r[0xc84 / 4] & 0xfff;
     for (unsigned y = y1; y < y2; ++y) for (unsigned x = x1; x < x2; ++x) {
-        double px = x + .5, py = y + .5, l[3];
+        /* round 6 (lead decision 4, exact-chip convention): the vendor sends GL's window position minus half a
+         * pixel, so the engine is taken to sample pixel (x, y) at integer coordinates */
+        double px = x, py = y, l[3];
         l[0] = ((p[1].x - px) * (p[2].y - py) - (p[1].y - py) * (p[2].x - px)) / area;
         l[1] = ((p[2].x - px) * (p[0].y - py) - (p[2].y - py) * (p[0].x - px)) / area;
         l[2] = 1 - l[0] - l[1];
@@ -333,6 +354,7 @@ static void xpm_execute(struct xpm *m, const uint32_t *w, unsigned n)
             if (r == 0xcbc / 4) { m->table_sel = w[i + 1] >> 16 & 3; m->table_idx = w[i + 1] & 63; }
             if (r == 0xcc0 / 4) { m->table[m->table_sel][m->table_idx] = w[i + 1]; m->table_idx = (m->table_idx + 1) & 63; }
             if (r == 0x124 / 4) xpm_fill(m);
+            if (r == 0xd00 / 4 && !(w[i + 1] & 0x80)) m->wrap = w[i + 1] & 0x12;   /* round 6 (exact-chip reading) */
             i += 2;
         } else if (t == 0xff800000u) ++i;
         else if ((t == 0xffe07081u || t == 0xffe03881u) && (m->fmt & 0xf0) == 0x20 && m->slot_valid) {

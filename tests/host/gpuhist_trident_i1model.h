@@ -17,7 +17,13 @@
  * the upper byte, and compares the de-inverted values 0xffffff - v (exact-chip
  * items: the factor 2, the compare direction, which the manual's compare text
  * does not state per depth). The polygon opcode is 0101 as the ICD issues it
- * (fx-tridentxp round 2). */
+ * (fx-tridentxp round 2). Round 6 (lead decision 2): with `z32` set the model
+ * reads a 32-bit Z slot as the vendor's -z=32 path (z x 0xffffff / 2 at the
+ * vertex, the clear z x 0x7fffff80): it stores 256 x the value in all 32 bits and
+ * compares directly; the two readings cannot both be the silicon's (exact-chip
+ * item). Textured RE lines and points (round 6, VT8601A p.122) sample at
+ * u = U / W, v = V / W per walked pixel; a point record of size n > 1 is
+ * walked literally, n + 1 rows (exact-chip item). */
 #ifndef GPUHIST_TRIDENT_I1MODEL_H
 #define GPUHIST_TRIDENT_I1MODEL_H
 #include <assert.h>
@@ -35,9 +41,11 @@ struct i1m {
     uint32_t vw[3 * 8];
     unsigned triangles, pixels, zfails, afails;
     /* fx-tridentxp round 4: strip/fan working slots, RE line/point data, style count, fills */
-    uint32_t rw[24];
+    uint32_t rw[32];
     unsigned expect, slot, se_open, style_count, lines, fills, style_skips;
     unsigned tex_lo, tex_hi; /* byte range of every texel read (hi exclusive) */
+    unsigned z32;            /* round 6: the -z=32 reading of a 32-bit Z slot (see above) */
+    unsigned re_texels;      /* round 6: textured RE fragments */
 };
 static float i1m_f(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
 static uint32_t i1m_rd(const struct i1m *m, unsigned off)
@@ -100,14 +108,16 @@ static void i1m_pixel(struct i1m *m, unsigned x, unsigned y, double a, double r,
     unsigned ai = (unsigned)a, ri = (unsigned)r, gi = (unsigned)g, bi = (unsigned)b;
     if (atest && !i1m_cmp(af >> 16 & 15, ai, af >> 8 & 255)) { ++m->afails; return; }
     unsigned zv = 0, zoff = 0;
+    const unsigned z32 = m->z32 && zbytes == 4;
     if (ztest) {
         /* the RE's Z is signed internally (p.121); the pixel engine gets an unsigned value: clamp (model) */
-        const double zs = floor((zbytes == 2 ? zz / 256 : 2 * zz) + .5), zlim = zbytes == 2 ? 0xffff : 0xffffff;
+        const double zs = floor((zbytes == 2 ? zz / 256 : z32 ? 256 * zz : 2 * zz) + .5),
+                     zlim = zbytes == 2 ? 0xffff : z32 ? 4294967295.0 : 0xffffff;
         zv = zs < 0 ? 0 : zs > zlim ? (unsigned)zlim : (unsigned)zs;
         zoff = zbase + y * zpitch + x * zbytes;
-        unsigned old = zbytes == 2 ? ((uint16_t)i1m_rd(m, zoff)) : i1m_rd(m, zoff) & 0xffffff;
+        unsigned old = zbytes == 2 ? ((uint16_t)i1m_rd(m, zoff)) : z32 ? i1m_rd(m, zoff) : i1m_rd(m, zoff) & 0xffffff;
         if (zbytes == 2) { uint16_t s; memcpy(&s, m->vram + zoff, 2); old = s; }
-        if (!(zbytes == 2 ? i1m_cmp(zf & 7, zv, old) : i1m_cmp(zf & 7, 0xffffffu - zv, 0xffffffu - old))) {
+        if (!(zbytes == 2 || z32 ? i1m_cmp(zf & 7, zv, old) : i1m_cmp(zf & 7, 0xffffffu - zv, 0xffffffu - old))) {
             ++m->zfails; return;
         }
     }
@@ -146,9 +156,43 @@ static void i1m_pixel(struct i1m *m, unsigned x, unsigned y, double a, double r,
      * alpha passed (alpha-failed fragments never reach this point). */
     if (ztest && !(zf >> 5 & 1)) {
         if (zbytes == 2) { uint16_t o = (uint16_t)zv; memcpy(m->vram + zoff, &o, 2); }
-        else { uint32_t o = (i1m_rd(m, zoff) & 0xff000000u) | zv; memcpy(m->vram + zoff, &o, 4); }
+        else { uint32_t o = z32 ? zv : (i1m_rd(m, zoff) & 0xff000000u) | zv; memcpy(m->vram + zoff, &o, 4); }
     }
     ++m->pixels;
+}
+/* Texture unit 0 at texel coordinates (u, v) of level 0, then the texture function (p.131) on the fragment colour.
+ * 0 when a colour-keyed texel discards the fragment. Shared by triangles and (round 6) RE lines and points. */
+static int i1m_textured(struct i1m *m, double u, double v, double *a, double *r, double *g, double *b)
+{
+    const unsigned texfn = m->r[0x44 / 4] >> 24 & 1;
+    const uint32_t tf = m->r[0x50 / 4];
+    double t[4], t2[4]; unsigned key = 0, k2;
+    const uint32_t c = m->r[0xa0 / 4];
+    if (c >> 20 & 1) { /* bilinear magnify */
+        double fu = u - .5, fv = v - .5, iu = floor(fu), iv = floor(fv), du = fu - iu, dv = fv - iv;
+        double acc[4] = {0, 0, 0, 0}; unsigned dead = 0;
+        for (unsigned j = 0; j < 4; ++j) {
+            double wgt = (j & 1 ? du : 1 - du) * (j & 2 ? dv : 1 - dv);
+            i1m_texel(m, (int)iu + (j & 1), (int)iv + (j >> 1), t2, &k2);
+            for (unsigned q = 0; q < 4; ++q) acc[q] += wgt * t2[q];
+            if (wgt >= .5 && k2) dead = 1;
+        }
+        for (unsigned q = 0; q < 4; ++q) t[q] = floor(acc[q] + .5);
+        key = dead;
+    } else i1m_texel(m, (int)floor(u), (int)floor(v), t, &key);
+    if ((c >> 18 & 1) && (t[0] == 0 || key)) return 0; /* keyed texel: discarded */
+    if (texfn) {
+        const unsigned cf = tf & 3, afn = tf >> 2 & 3;
+        double src[4] = {*a, *r, *g, *b};
+        *a = afn == 0 ? t[0] : afn == 1 ? *a : floor(t[0] * src[0] / 255 + .5);
+        for (unsigned q = 1; q < 4; ++q) {
+            /* cf 3 (round 3, the vendor's GL_DECAL; exact-chip item): texel over fragment by texel alpha */
+            double s = src[q], nv = cf == 0 ? t[q] : cf == 1 ? s : cf == 3 ?
+                floor((t[q] * t[0] + s * (255 - t[0])) / 255 + .5) : floor(t[q] * s / 255 + .5);
+            if (q == 1) *r = nv; else if (q == 2) *g = nv; else *b = nv;
+        }
+    }
+    return 1;
 }
 static void i1m_draw(struct i1m *m)
 {
@@ -172,8 +216,7 @@ static void i1m_draw(struct i1m *m)
     if (!area) return;
     const unsigned x1 = m->r[0x54 / 4] & 0xfff, y1 = m->r[0x54 / 4] >> 16 & 0xfff,
         x2 = m->r[0x58 / 4] & 0xfff, y2 = m->r[0x58 / 4] >> 16 & 0xfff;
-    const unsigned texfn = cmd >> 24 & 1;
-    const uint32_t tf = m->r[0x50 / 4];
+    (void)cmd;
     assert(!(tex && (m->r[0xa0 / 4] >> 23 & 1)) && "model: no mip LOD");
     for (unsigned y = y1; y <= y2; ++y) for (unsigned x = x1; x <= x2; ++x) {
         double px = x + .5, py = y + .5, l[3];
@@ -191,32 +234,7 @@ static void i1m_draw(struct i1m *m)
             double wsum = 0, u = 0, v = 0;
             for (unsigned i = 0; i < 3; ++i) { double wi = l[i] * p[i].w; wsum += wi; u += wi * p[i].u; v += wi * p[i].v; }
             u /= wsum; v /= wsum;
-            double t[4], t2[4]; unsigned key = 0, k2;
-            const uint32_t c = m->r[0xa0 / 4];
-            if (c >> 20 & 1) { /* bilinear magnify */
-                double fu = u - .5, fv = v - .5, iu = floor(fu), iv = floor(fv), du = fu - iu, dv = fv - iv;
-                double acc[4] = {0, 0, 0, 0}; unsigned dead = 0;
-                for (unsigned j = 0; j < 4; ++j) {
-                    double wgt = (j & 1 ? du : 1 - du) * (j & 2 ? dv : 1 - dv);
-                    i1m_texel(m, (int)iu + (j & 1), (int)iv + (j >> 1), t2, &k2);
-                    for (unsigned q = 0; q < 4; ++q) acc[q] += wgt * t2[q];
-                    if (wgt >= .5 && k2) dead = 1;
-                }
-                for (unsigned q = 0; q < 4; ++q) t[q] = floor(acc[q] + .5);
-                key = dead;
-            } else i1m_texel(m, (int)floor(u), (int)floor(v), t, &key);
-            if ((c >> 18 & 1) && (t[0] == 0 || key)) continue; /* keyed texel: discarded */
-            if (texfn) {
-                const unsigned cf = tf & 3, afn = tf >> 2 & 3;
-                double src[4] = {a, r, g, b};
-                a = afn == 0 ? t[0] : afn == 1 ? a : floor(t[0] * src[0] / 255 + .5);
-                for (unsigned q = 1; q < 4; ++q) {
-                    /* cf 3 (round 3, the vendor's GL_DECAL; exact-chip item): texel over fragment by texel alpha */
-                    double s = src[q], nv = cf == 0 ? t[q] : cf == 1 ? s : cf == 3 ?
-                        floor((t[q] * t[0] + s * (255 - t[0])) / 255 + .5) : floor(t[q] * s / 255 + .5);
-                    if (q == 1) r = nv; else if (q == 2) g = nv; else b = nv;
-                }
-            }
+            if (!i1m_textured(m, u, v, &a, &r, &g, &b)) continue;
         }
         double zz = l[0] * p[0].z + l[1] * p[1].z + l[2] * p[2].z;
         i1m_pixel(m, x, y, a, r, g, b, zz);
@@ -233,7 +251,9 @@ static void i1m_re(struct i1m *m)
 {
     const uint32_t cmd = m->r[0x44 / 4], attr = m->r[0x30 / 4], type = m->r[0x3c / 4];
     assert((cmd >> 28) == 4 && (attr & 9u) == 9u && "model: RE line opcode 0100, Bresenham, sub-pixel");
-    const unsigned flat = attr >> 5 & 1, z = attr >> 31;
+    const unsigned flat = attr >> 5 & 1, z = attr >> 31, tex = attr >> 30 & 1, tw = tex ? 9 : 0;
+    assert(!tex || ((attr >> 29 & 1) && (cmd >> 24 & 1) && !(m->r[0xa0 / 4] >> 23 & 1)) &&
+           "model: textured RE lines with perspective, no mip LOD");
     const uint32_t *w = m->rw;
     const int ys = i1m_c12(w[0] >> 16), xs = i1m_c12(w[0] & 0xffffu), end = i1m_c12(type & 0xffffu);
     const unsigned swap = w[1] >> 29 & 1;
@@ -241,10 +261,10 @@ static void i1m_re(struct i1m *m)
     int e = i1m_s13(w[2] >> 16);
     const int majdir = (w[1] >> 31) ? -1 : 1, mindir = (w[1] >> 30 & 1) ? -1 : 1;
     const int n = end > ys ? end - ys : ys - end;
-    const uint32_t c0 = w[3];
-    const int32_t grad[4] = {flat ? 0 : (int32_t)w[5], flat ? 0 : (int32_t)w[7], flat ? 0 : (int32_t)w[9],
-                             flat ? 0 : (int32_t)w[11]};   /* B, G, R, A per major step, 20.12 */
-    const uint32_t *zq = w + (flat ? 4 : 12);
+    const uint32_t c0 = w[3 + tw];
+    const int32_t grad[4] = {flat ? 0 : (int32_t)w[5 + tw], flat ? 0 : (int32_t)w[7 + tw],
+                             flat ? 0 : (int32_t)w[9 + tw], flat ? 0 : (int32_t)w[11 + tw]};   /* B, G, R, A, 20.12 */
+    const uint32_t *zq = w + tw + (flat ? 4 : 12);
     const int64_t z0 = z ? (int32_t)zq[0] : 0, zg = z ? (int32_t)zq[2] : 0;
     const unsigned x1 = m->r[0x54 / 4] & 0xfff, y1 = m->r[0x54 / 4] >> 16 & 0xfff,
         x2 = m->r[0x58 / 4] & 0xfff, y2 = m->r[0x58 / 4] >> 16 & 0xfff;
@@ -264,7 +284,17 @@ static void i1m_re(struct i1m *m)
                 v >>= 12;
                 ch[q] = v < 0 ? 0 : v > 255 ? 255 : (double)v;
             }
-            i1m_pixel(m, (unsigned)X, (unsigned)Y, ch[3], ch[2], ch[1], ch[0], (double)(z0 + i * zg) / 128.0);
+            double a = ch[3], r = ch[2], g = ch[1], b = ch[0];
+            if (tex) {
+                /* round 6: U, V in 16.16 and W in 4.28 per major step (p.122); the texel is (U / W, V / W) */
+                const double W = ((double)(int32_t)w[9] + (double)i * (int32_t)w[11]) / 268435456.0,
+                             U = ((double)(int32_t)w[3] + (double)i * (int32_t)w[6]) / 65536.0,
+                             V = ((double)(int32_t)w[4] + (double)i * (int32_t)w[8]) / 65536.0;
+                assert(W > 0 && "model: positive W");
+                ++m->re_texels;
+                lit = i1m_textured(m, U / W, V / W, &a, &r, &g, &b);   /* a keyed texel discards the fragment */
+            }
+            if (lit) i1m_pixel(m, (unsigned)X, (unsigned)Y, a, r, g, b, (double)(z0 + i * zg) / 128.0);
         }
         major += majdir;
         if (e < 0) { minor += mindir; e += k1; } else e += k2;
@@ -324,7 +354,7 @@ static void i1m_write(struct i1m *m, uint32_t reg, uint32_t value)
         } else {
             assert((value & 0xffff0000u) == 0x12000000u && "model: RE line, last, major edge parameters");
             const uint32_t a = m->r[0x30 / 4];
-            m->expect = 3 + ((a & 0x20u) ? 1 : 9) + ((a >> 31) ? 5 : 0);
+            m->expect = 3 + ((a >> 30 & 1) ? 9 : 0) + ((a & 0x20u) ? 1 : 9) + ((a >> 31) ? 5 : 0);
             m->loading = 3;
         }
     }

@@ -391,7 +391,8 @@ def patch_trident_renderer(mesa):
         'static void gpuhist_trident_application_point(tridentContextPtr, const tridentVertex *);\n'
         'static void gpuhist_trident_application_line(tridentContextPtr,\n'
         ' const tridentVertex *, const tridentVertex *);\n'
-        'static void gpuhist_trident_hook_strips(void (**)(GLcontext *, GLuint, GLuint, GLuint));')
+        'static void gpuhist_trident_hook_strips(void (**)(GLcontext *, GLuint, GLuint, GLuint),\n'
+        ' void (**)(GLcontext *, GLuint, GLuint, GLuint));')
     # fx-tridentxp round 3: upstream's empty point and line slots carry the XP engine's vendor words
     for name, args, call in (('point', '\t\t\t     const tridentVertex *v0 )',
                               'gpuhist_trident_application_point(tmesa, v0);'),
@@ -419,7 +420,8 @@ def patch_trident_renderer(mesa):
     # engines' strip records (trident_probe.c gpuhist_trident_render_strip), upstream's per-triangle path otherwise.
     old = ('         tnl->Driver.Render.PrimTabVerts = trident_render_tab_verts;\n')
     assert data.count(old) == 1
-    data = data.replace(old, '         gpuhist_trident_hook_strips(trident_render_tab_verts);\n' + old)
+    # fx-tridentxp round 6 (PATCHES.md "Round 17f"): the element table's strip and fan entries too (glDrawElements).
+    data = data.replace(old, '         gpuhist_trident_hook_strips(trident_render_tab_verts, trident_render_tab_elts);\n' + old)
     # fx-tridentxp round 4 (PATCHES.md "Round 17d"): stippled lines are drawn by the engines (Blade style line,
     # XP 0x2c8c), so DD_LINE_STIPPLE no longer forces upstream's software line slot; upstream's empty
     # tridentResetLineStipple records the GL pattern restart that the next stippled line programs.
@@ -461,7 +463,9 @@ def patch_trident_renderer(mesa):
         '\n    struct gpuhist_trident_textures gpuhist_tex;'
         '\n    unsigned gpuhist_line_continue;      /* round 4: 0 = the next stippled line restarts the pattern */'
         '\n    unsigned gpuhist_stipple_valid, gpuhist_stipple_flushes; /* round 4: XP table loaded in this submission */'
-        '\n    GLuint gpuhist_stipple_rows[32];'))
+        '\n    GLuint gpuhist_stipple_rows[32];'
+        '\n    unsigned gpuhist_xptex_valid, gpuhist_xptex_flushes; /* round 6: XP texture blocks sent in this submission */'
+        '\n    unsigned gpuhist_xptex_words[104];'))
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.c'
     data = path.read_text()
     # The four upstream attachment sites are still allocated by Mesa, with

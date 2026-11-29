@@ -98,7 +98,11 @@ class TridentModule(unittest.TestCase):
         mesa = RECIPE['extract'](out)
         RECIPE['patch_build_copy'](mesa)
         driver, count = RECIPE['build'](out, mesa, 'trident')
-        core, _ = RECIPE['build_core'](out, mesa)
+        # fx-tridentxp round 6: upstream Mesa 6.5.3 core computes glDrawElements' index address as a buffer pointer
+        # plus the GL offset even without a buffer object (main/api_validate.c:89, tnl/t_draw.c:289: NULL + offset,
+        # the GL 1.5 buffer-offset idiom). Only that check (pointer-overflow) is exempted, only in the core objects;
+        # the Trident driver, the CiukiOS renderer and this harness stay under the full sanitizers.
+        core, _ = RECIPE['build_core'](out, mesa, cflags=RECIPE['flags'](mesa) + ['-fno-sanitize=pointer-overflow'])
         platform = RECIPE['build_platform'](out, mesa)
         utilities = RECIPE['build_utilities'](out, mesa)
         whole = RECIPE['whole_module'](out, 'trident', driver, core, platform, utilities)
@@ -138,6 +142,11 @@ class TridentModule(unittest.TestCase):
     def test_prims_blade_32(self): self.run_scenario('prims-blade32')
     def test_prims_xp_32(self): self.run_scenario('prims-xp32')
     def test_prims_xp_16(self): self.run_scenario('prims-xp16')
+    # round 6: textured Blade lines/points, wide points, textured and indexed strips; XP texture once, BLEND, clamp
+    def test_round6_blade_16(self): self.run_scenario('r6-blade16')
+    def test_round6_blade_32(self): self.run_scenario('r6-blade32')
+    def test_round6_xp_32(self): self.run_scenario('r6-xp32')
+    def test_round6_xp_16(self): self.run_scenario('r6-xp16')
     def test_window(self): self.run_scenario('window')
     def test_refusals(self): self.run_scenario('refuse')
     def test_probe(self): self.run_scenario('probe')

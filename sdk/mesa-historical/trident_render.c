@@ -189,6 +189,24 @@ static int i1_texture_ok(const struct gpuhist_trident_target *t,
     return 0;
 }
 
+/* The texture state block (0x21a0 control, 0x21a4 colour, 0x21ac boundary, 0x2150 function, the level bases);
+ * returns the pairs written (4 + levels + 1). */
+static unsigned i1_texture_pairs(const struct gpuhist_trident_i1_texture *x, struct gpuhist_pair *out)
+{
+    unsigned n = 0;
+    out[n++] = (struct gpuhist_pair){0x21a0, (x->wrap_u << 28) | (x->wrap_v << 26) | ((x->levels ? 1u : 0) << 23) |
+                                             (x->minify_bilinear << 22) | (x->mip_interpolate << 21) |
+                                             (x->magnify_bilinear << 20) | (x->colour_key_enable << 18) |
+                                             (x->texel_format << 12) | (x->levels << 8) |
+                                             (x->log2_height << 4) | x->log2_width, 32};
+    out[n++] = (struct gpuhist_pair){0x21a4, ((uint32_t)x->constant_alpha << 24) | x->colour_key, 32};
+    out[n++] = (struct gpuhist_pair){0x21ac, (((1u << x->log2_height) - 1u) << 22) | 0x20u, 32};
+    out[n++] = (struct gpuhist_pair){0x2150, (((1u << x->log2_width) - 1u) << 22) | (x->alpha_function << 2) |
+                                             x->colour_function, 32};
+    for (unsigned l = 0; l <= x->levels; ++l) out[n++] = (struct gpuhist_pair){0x21dc + l * 4, x->base[l], 32};
+    return n;
+}
+
 static double blade_zunit(const struct gpuhist_trident_target *t, double z);
 int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
                             const struct gpuhist_trident_i1_state *st,
@@ -271,18 +289,7 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
              (atest ? (st->alpha_function << 16) | ((unsigned)(st->alpha_reference & 0xf8u) << 8) : 0) |
              (st->blend ? (st->dst_factor << 4) | st->src_factor : TRIDENT_BF_ZERO << 4 | TRIDENT_BF_ONE));
     }
-    if (tex) {
-        const struct gpuhist_trident_i1_texture *x = &st->tex;
-        PAIR(0x21a0, (x->wrap_u << 28) | (x->wrap_v << 26) | ((x->levels ? 1u : 0) << 23) |
-                     (x->minify_bilinear << 22) | (x->mip_interpolate << 21) |
-                     (x->magnify_bilinear << 20) | (x->colour_key_enable << 18) |
-                     (x->texel_format << 12) | (x->levels << 8) |
-                     (x->log2_height << 4) | x->log2_width);
-        PAIR(0x21a4, ((uint32_t)x->constant_alpha << 24) | x->colour_key);
-        PAIR(0x21ac, (((1u << x->log2_height) - 1u) << 22) | 0x20u);
-        PAIR(0x2150, (((1u << x->log2_width) - 1u) << 22) | (x->alpha_function << 2) | x->colour_function);
-        for (unsigned l = 0; l <= x->levels; ++l) PAIR(0x21dc + l * 4, x->base[l]);
-    }
+    if (tex) n += i1_texture_pairs(&st->tex, packet + n);
     /* fx-tridentxp round 4: the drawing command after the state it uses. VT8601A p.126 (GEbase+44): writing
      * the command locks in the drawing environment registers; Trident's Blade 3D ICD writes it last, just
      * before the attribute and type (every C:* capture). */
@@ -313,9 +320,11 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
 /* fx-tridentxp round 5 (lead decision 1): the setup engine's Z value in buffer units, as Trident's Blade 3D ICD
  * sends it. 16-bit Z: z x 0xffff00 (C:depth). 24-bit Z in a 32-bit slot (the ICD's 24-bit pixel format, -z=24
  * captures of ztri:/zline:/clearsc:): (1 - z) x 0xffffff / 2 with the compare codes unchanged. */
+/* Round 6 (lead decision 2): a 32-bit Z visual uses the vendor's -z=32 path, z x 0xffffff / 2 (ztri:/zline: -z=32
+ * captures: RE Z of z = 1 is 0x3fffffc0, the clear z x 0x7fffff80), on the same registers. */
 static double blade_zunit(const struct gpuhist_trident_target *t, double z)
 {
-    return t->depth_cpp == 4 ? (1.0 - z) * (16777215.0 / 2.0) : z * 16776960.0;
+    return t->depth_cpp == 4 ? (t->depth_bits == 32 ? z : 1.0 - z) * (16777215.0 / 2.0) : z * 16776960.0;
 }
 static int blade_target_ok(const struct gpuhist_trident_target *t)
 {
@@ -344,6 +353,11 @@ static uint32_t blade_dest(const struct gpuhist_trident_target *t)
 /* 12.4 signed coordinate field of the RE parameters (VT8601A p.120: fraction 0). */
 static uint32_t fx4(int v) { return (uint32_t)(v * 16) & 0xffffu; }
 
+/* 16.16 and 4.28 fixed point of the RE texture and perspective parameters (VT8601A p.122), truncated toward zero as
+ * the vendor's records are (tline: gradients). */
+static uint32_t fx16(double v) { return (uint32_t)(int32_t)(v * 65536.0); }
+static uint32_t fx28(double v) { return (uint32_t)(int32_t)(v * 268435456.0); }
+
 int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const struct gpuhist_trident_i1_state *st,
                                    const struct gpuhist_trident_blade_prim *p, struct gpuhist_pair *out,
                                    unsigned capacity)
@@ -357,20 +371,37 @@ int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const
         st->blend > 1 || st->texture > 1 || p->primitive > TRIDENT_BLADE_POINT || p->flat > 1 ||
         p->stipple > 1 || p->stipple_reset > 1)
         return -EINVAL;
-    /* Textured RE lines (texture and perspective parameters, p.122) are not admitted: Mesa's software path. */
-    if (st->texture) return -EOPNOTSUPP;
-    const unsigned point = p->primitive == TRIDENT_BLADE_POINT;
-    const unsigned width = point ? 1 : p->width;
+    const unsigned point = p->primitive == TRIDENT_BLADE_POINT, tex = !!st->texture;
+    /* round 6: a point of size n is n one-column records (ps: captures); a line of width n, n parallel records */
+    const unsigned width = p->width;
     if (!width || width > GPUHIST_TRIDENT_LINE_WIDTH_MAX) return -EOPNOTSUPP;
-    if (point && (p->width != 1 || p->stipple)) return -EINVAL;
+    if (point && p->stipple) return -EINVAL;
     if (p->stipple && (p->stipple_factor < 1 || p->stipple_factor > 256)) return -EINVAL;
     /* a continuing style count cannot be shared by the parallel records of a wide line */
     if (p->stipple && !p->stipple_reset && width > 1) return -EOPNOTSUPP;
     const unsigned z = !!st->z_test, atest = !!st->alpha_test, blend = !!st->blend || atest;
     if (z && !blade_depth_ok(t)) return -EINVAL;
+    if (tex && (!t->texture_bytes || (t->texture_offset & 7) ||
+                !extent(t->texture_offset, 1, t->texture_bytes, t->framebuffer_bytes) || i1_texture_ok(t, &st->tex)))
+        return -EINVAL;
     const unsigned nv = point ? 1 : 2;
-    for (unsigned i = 0; i < nv; ++i)
+    for (unsigned i = 0; i < nv; ++i) {
         if (z && (!isfinite(p->z[i]) || p->z[i] < 0 || p->z[i] > 1)) return -EINVAL;
+        if (tex && (!isfinite(p->q[i]) || !isfinite(p->u[i]) || !isfinite(p->v[i]) || p->q[i] <= 0)) return -EINVAL;
+    }
+    /* round 6, textured: W = 0.5 q / max q on a line, q on a point (tline:, tpoint:); U = u W, V = v W in 16.16 */
+    double W[2] = {0, 0}, U[2] = {0, 0}, V[2] = {0, 0};
+    if (tex) {
+        const double qmax = point ? 1.0 : (p->q[0] > p->q[1] ? p->q[0] : p->q[1]);
+        for (unsigned i = 0; i < nv; ++i) {
+            W[i] = point ? p->q[i] : .5 * p->q[i] / qmax;
+            U[i] = p->u[i] * W[i];
+            V[i] = p->v[i] * W[i];
+            /* 4.28 W below 8 and not vanishing, 16.16 U/V below 32768: else Mesa's software path */
+            if (W[i] >= 8.0 || W[i] * 268435456.0 < 1.0 || fabs(U[i]) >= 32768.0 || fabs(V[i]) >= 32768.0)
+                return -EOPNOTSUPP;
+        }
+    }
     const int dx = point ? 0 : p->x[1] - p->x[0], dy = point ? 0 : p->y[1] - p->y[0];
     /* the vendor walks a 45-degree line along y (line:4:4:36:36 capture: end coordinate 27 = 63 - 36) */
     const unsigned xmajor = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy);
@@ -381,29 +412,37 @@ int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const
     const int lo = -GPUHIST_TRIDENT_LINE_MARGIN, xhi = (int)t->width + GPUHIST_TRIDENT_LINE_MARGIN,
         yhi = (int)t->height + GPUHIST_TRIDENT_LINE_MARGIN;
     const int first = -(int)((width - 1) >> 1);
-    for (unsigned i = 0; i < nv; ++i) {
-        const int ox = xmajor ? 0 : first, oy = xmajor ? first : 0;
-        const int ex = xmajor ? 0 : first + (int)width - 1, ey = xmajor ? first + (int)width - 1 : 0;
-        if (p->x[i] + ox < lo || p->x[i] + ex >= xhi || p->y[i] + oy < lo || p->y[i] + ey >= yhi)
+    if (point) {
+        /* columns x0 .. x0 + n - 1, rows y0 .. y0 + n - 1 (one row more in the record for n > 1, below) */
+        if (p->x[0] < lo || p->x[0] + (int)width >= xhi || p->y[0] < lo || p->y[0] + (int)width + 1 >= yhi)
             return -EOPNOTSUPP;
-        if (point && (p->x[0] < 0 || p->y[0] < 0 || p->x[0] >= (int)t->width || p->y[0] >= (int)t->height))
+        if (p->x[0] + (int)width <= 0 || p->y[0] + (int)width <= 0 || p->x[0] >= (int)t->width ||
+            p->y[0] >= (int)t->height)
             return 0;                        /* a point outside the window lights nothing */
-    }
+    } else
+        for (unsigned i = 0; i < nv; ++i) {
+            const int ox = xmajor ? 0 : first, oy = xmajor ? first : 0;
+            const int ex = xmajor ? 0 : first + (int)width - 1, ey = xmajor ? first + (int)width - 1 : 0;
+            if (p->x[i] + ox < lo || p->x[i] + ex >= xhi || p->y[i] + oy < lo || p->y[i] + ey >= yhi)
+                return -EOPNOTSUPP;
+        }
     const unsigned flat = point || p->flat;
-    const unsigned words = 3 + (flat ? 1 : 9) + (z ? 5 : 0);
-    const unsigned per = 3 + (z ? 2 : 0) + (atest || blend ? 2 : 0) +
+    const unsigned words = 3 + (tex ? 9 : 0) + (flat ? 1 : 9) + (z ? 5 : 0);
+    const unsigned tex_pairs = tex ? 4 + st->tex.levels + 1 : 0;
+    const unsigned per = 3 + (z ? 2 : 0) + (atest || blend ? 2 : 0) + tex_pairs +
                          (point || (p->stipple && !p->stipple_reset) ? 0 : 1) + 3 + words;
     /* every check is above: the loop below cannot fail, so it writes `out` directly (all-or-nothing) */
     if (capacity < per * width) return -ENOSPC;
     /* RE Z: 25.7 fixed point of the value the setup engine takes in buffer units (p.121; vendor zline: 16-bit
      * buffer 0.75 -> 0x5fffa000 = 0.75 x 0xffff00 x 128; round 5: the 24-bit (1 - z) unit likewise, -z=24
      * zline:). Gradient per major-axis step. */
-    const uint32_t cmd = (0x40080001u | (z << 26) | (atest << 25) | (blend << 23)) ^
+    const uint32_t cmd = (0x40080001u | (z << 26) | (atest << 25) | (tex << 24) | (blend << 23)) ^
                          (p->stipple ? (1u << 27) | (1u << 19) : 0);
 #define PAIR(r, d) out[n++] = (struct gpuhist_pair){r, d, 32}
     for (unsigned k = 0; k < width; ++k) {
         const int off = first + (int)k;
-        const int x0 = p->x[0] + (xmajor ? 0 : off), y0 = p->y[0] + (xmajor ? off : 0);
+        const int x0 = point ? p->x[0] + (int)k : p->x[0] + (xmajor ? 0 : off),
+                  y0 = point ? p->y[0] : p->y[0] + (xmajor ? off : 0);
         PAIR(0x21b8, blade_dest(t));
         PAIR(0x2154, (t->y1 << 16) | t->x1);
         PAIR(0x2158, ((t->y2 - 1) << 16) | (t->x2 - 1));
@@ -418,17 +457,21 @@ int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const
                  (atest ? (st->alpha_function << 16) | ((unsigned)(st->alpha_reference & 0xf8u) << 8) : 0) |
                  (st->blend ? (st->dst_factor << 4) | st->src_factor : TRIDENT_BF_ZERO << 4 | TRIDENT_BF_ONE));
         }
+        if (tex) n += i1_texture_pairs(&st->tex, out + n);   /* round 6: as the triangle records */
         if (!point && (!p->stipple || p->stipple_reset))
             PAIR(0x216c, p->stipple ? (p->stipple_factor - 1u) << 16 | p->stipple_pattern : 0);
         PAIR(0x2144, cmd);
-        PAIR(0x2130, ((uint32_t)z << 31) | (1u << 28) | (flat ? 1u << 5 : 0) | 8u | 1u);
-        uint32_t w[17];
+        /* round 6: texture and perspective parameters with the texture (tline: 0x70000009) */
+        PAIR(0x2130, ((uint32_t)z << 31) | (tex ? 3u << 29 : 0) | (1u << 28) | (flat ? 1u << 5 : 0) | 8u | 1u);
+        uint32_t w[26];
         unsigned m = 0;
         if (point) {
-            PAIR(0x213c, 0x12000000u | fx4(y0 + 1));
+            /* round 6 (ps: captures): size 1 ends one row below its start with no error term; size n > 1 ends
+             * n + 1 rows below with error term 1 (the vendor's records; the row count is an exact-chip item) */
+            PAIR(0x213c, 0x12000000u | fx4(y0 + (width > 1 ? (int)width + 1 : 1)));
             w[m++] = fx4(y0) << 16 | fx4(x0);
             w[m++] = 0;
-            w[m++] = 0;
+            w[m++] = width > 1 ? 0x00010000u : 0;
         } else {
             const int x1 = p->x[1] + (xmajor ? 0 : off), y1 = p->y[1] + (xmajor ? off : 0);
             const int major0 = xmajor ? x0 : y0, minor0 = xmajor ? y0 : x0;
@@ -438,6 +481,18 @@ int gpuhist_trident_i1_prim_packet(const struct gpuhist_trident_target *t, const
             w[m++] = (major1 < major0 ? 1u << 31 : 0) | (minor1 < minor0 ? 1u << 30 : 0) | (xmajor << 29) |
                      ((uint32_t)(2 * (dmaj - dmin)) & 0x1fffu) << 16 | ((uint32_t)(-2 * dmin) & 0x1fffu);
             w[m++] = ((uint32_t)(dmaj - 2 * dmin) & 0x1fffu) << 16;
+        }
+        if (tex) {
+            /* U0, V0, then per axis the X (minor, 0 on a line) and Y (per major step) gradients; W0, X, Y */
+            w[m++] = fx16(U[0]);
+            w[m++] = fx16(V[0]);
+            w[m++] = 0;
+            w[m++] = point ? 0 : fx16((U[1] - U[0]) / dmaj);
+            w[m++] = 0;
+            w[m++] = point ? 0 : fx16((V[1] - V[0]) / dmaj);
+            w[m++] = fx28(W[0]);
+            w[m++] = 0;
+            w[m++] = point ? 0 : fx28((W[1] - W[0]) / dmaj);
         }
         const uint32_t c0 = flat && !point ? p->argb[1] : p->argb[0];
         w[m++] = c0;

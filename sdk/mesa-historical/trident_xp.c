@@ -77,13 +77,18 @@ static uint32_t xp_env_word(unsigned env, unsigned f)
                f == TRIDENT_XP_TEX_ARGB4444 || f == TRIDENT_XP_TEX_ARGB1555 ? 0x0ca82112u : 0;
     case TRIDENT_XP_ENV_REPLACE:
         return f == TRIDENT_XP_TEX_A8 ? 0 : xp_format_alpha(f) ? 0x04002224u : 0x04002212u;
+    case TRIDENT_XP_ENV_BLEND:   /* round 6, texenvcolor: x tex: captures */
+        return f == TRIDENT_XP_TEX_ARGB4444 || f == TRIDENT_XP_TEX_ARGB1555 ? 0x04d01214u :
+               f == TRIDENT_XP_TEX_RGB565 || f == TRIDENT_XP_TEX_L8 ? 0x04d01212u : 0;
     default: return 0;
     }
 }
-/* 0x2d00 bits 31-8: bit 21 for MODULATE with a format that has alpha, bit 28 otherwise; the format byte. */
+/* 0x2d00 bits 31-8: bit 21 for MODULATE (round 6: and BLEND) with a format that has alpha, bit 28 otherwise; the
+ * format byte. */
 static uint32_t xp_format_word(const struct gpuhist_trident_xp_texture *x)
 {
-    return (x->env == TRIDENT_XP_ENV_MODULATE && xp_format_alpha(x->format) ? 0x00200000u : 0x10000000u) |
+    return ((x->env == TRIDENT_XP_ENV_MODULATE || x->env == TRIDENT_XP_ENV_BLEND) && xp_format_alpha(x->format) ?
+            0x00200000u : 0x10000000u) |
            xp_format_byte[x->format] << 8;
 }
 /* A level's size field in a 16-bit half of 0x2d98.. / 0x2db0..: log2 << 12 | size (16 -> 0x4010, 1 -> 0x0001). */
@@ -94,7 +99,7 @@ int gpuhist_trident_xp_texture_block(const struct gpuhist_trident_xp_texture *x,
     if (!x || !out) return -EINVAL;
     if (x->format >= TRIDENT_XP_TEX_FORMATS || x->log2_width > GPUHIST_TRIDENT_XP_TEX_LOG2_MAX ||
         x->log2_height > GPUHIST_TRIDENT_XP_TEX_LOG2_MAX || x->minify_linear > 1 || x->magnify_linear > 1 ||
-        x->mipmap > TRIDENT_XP_MIP_LINEAR || !xp_env_word(x->env, x->format))
+        x->mipmap > TRIDENT_XP_MIP_LINEAR || x->clamp_s > 1 || x->clamp_t > 1 || !xp_env_word(x->env, x->format))
         return -EINVAL;
     const unsigned chain = (x->log2_width > x->log2_height ? x->log2_width : x->log2_height) + 1;
     if (!x->levels || x->levels > chain || (x->mipmap && x->levels != chain)) return -EINVAL;
@@ -117,14 +122,19 @@ int gpuhist_trident_xp_texture_block(const struct gpuhist_trident_xp_texture *x,
     const uint32_t recip = (4096u / (w0 < 4 ? 4 : w0)) << 16 | (h0 >= 8 ? 4096u / h0 : 4u);
     unsigned n = 0;
 #define REG(r, d) do { out[n++] = GPUHIST_TRIDENT_XP_TAG(r); out[n++] = (d); } while (0)
-    REG(0x2d00, fw | 0x09u);
+    /* round 6: wrap in the low byte (0x09 repeat; bit 1 clamps s, bit 4 clamps t: tex:..:0x2900:..), the environment
+     * colour in 0x2d08 always and in 0x2d2c for BLEND (texenvcolor: captures) */
+    /* round 6: with GL_CLAMP and a linear minification filter (GL_LINEAR, LINEAR_MIPMAP_*) the ICD also sets 0x2d10
+     * bit 15 (s) and bit 14 (t) in both blocks (tex: filter x wrap captures; the magnification filter does not) */
+    const uint32_t edge = 0xc0000000u | (x->minify_linear ? x->clamp_s << 15 | x->clamp_t << 14 : 0);
+    REG(0x2d00, fw | 0x09u | x->clamp_s << 1 | x->clamp_t << 4);
     REG(0x2d94, 0x20002000u);
     REG(0x2d04, ew);
-    REG(0x2d08, 0);
+    REG(0x2d08, x->env_colour);
     REG(0x2d0c, 0x30000000u);
-    REG(0x2d10, 0xc0000000u);
+    REG(0x2d10, edge);
     REG(0x2d28, 0);
-    REG(0x2d2c, 0);
+    REG(0x2d2c, x->env == TRIDENT_XP_ENV_BLEND ? x->env_colour : 0);
     REG(0x2d30, filter);
     REG(0x2d38, 0);
     for (unsigned l = 0; l < GPUHIST_TRIDENT_XP_TEX_LEVELS; ++l) REG(0x2d50 + 4 * l, l < x->levels ? x->base[l] : 0);
@@ -147,7 +157,7 @@ int gpuhist_trident_xp_texture_block(const struct gpuhist_trident_xp_texture *x,
     REG(0x2d00, fw | 0x80u);
     REG(0x2d04, ew);
     REG(0x2d0c, 0x30000000u);
-    REG(0x2d10, 0xc0000000u);
+    REG(0x2d10, edge);
     REG(0x2d14, 0);
     REG(0x2d28, 0);
     REG(0x2d34, 0);
@@ -195,7 +205,8 @@ static int xp_record(const struct gpuhist_trident_target *t, const struct gpuhis
     unsigned n = 0;
     if (!t || !st || !v || !out || primitive > TRIDENT_XP_POINT || st->fog > 1 || (st->fog && !fog))
         return -EINVAL;
-    if (st->texture > 1 || (st->texture && (primitive != TRIDENT_XP_TRIANGLE || !tc))) return -EINVAL;
+    if (st->texture > 1 || st->texture_resident > 1 || (st->texture && (primitive != TRIDENT_XP_TRIANGLE || !tc)))
+        return -EINVAL;
     if (st->line_stipple > 1 || st->stipple_reset > 1 || st->polygon_stipple > 1 ||
         (st->line_stipple && (primitive != TRIDENT_XP_LINE || st->stipple_factor < 1 || st->stipple_factor > 256)) ||
         (st->polygon_stipple && primitive != TRIDENT_XP_TRIANGLE))
@@ -237,13 +248,15 @@ static int xp_record(const struct gpuhist_trident_target *t, const struct gpuhis
         return -EINVAL;
     /* round 5: y up to height + 1/8, where upstream's viewport (tridentCalcViewport: h - y + SUBPIXEL_Y) puts the
      * window's top row, as the Blade grammar already allows; before, every XP triangle touching the top edge fell
-     * back to Mesa's software path */
+     * back to Mesa's software path. Round 6 (lead decision 4): triangles carry the vendor's positions, half a pixel
+     * below GL's, so they reach -0.5. */
+    const float lo = primitive == TRIDENT_XP_TRIANGLE ? GPUHIST_TRIDENT_XP_TRI_MIN : 0.f;
     for (unsigned i = 0; i < nv; ++i)
         if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z) ||
-            v[i].x < 0 || v[i].x > t->width || v[i].y < 0 || v[i].y > t->height + .125f ||
+            v[i].x < lo || v[i].x > t->width || v[i].y < lo || v[i].y > t->height + .125f ||
             v[i].z < 0 || v[i].z > 1)
             return -EINVAL;
-    const unsigned tex = st->texture;
+    const unsigned tex = st->texture, block_words = tex && !st->texture_resident ? GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS : 0;
     for (unsigned i = 0; tex && i < nv; ++i)
         if (!xp_texcoord_ok(&tc[i])) return -EINVAL;
     uint32_t block[GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS];
@@ -253,7 +266,7 @@ static int xp_record(const struct gpuhist_trident_target *t, const struct gpuhis
     }
     const unsigned per = 3 + (z ? 1 : 0) + (st->fog ? 1 : 0) + (tex ? 3 : 0);
     const unsigned words = 12 + (z ? 4 : 0) + (st->alpha_test ? 2 : 0) + (st->blend ? 2 : 0) + (st->fog ? 6 : 0) +
-                           (st->line_stipple ? 2 : 0) + (tex ? GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS : 0) + 2 + nv * per;
+                           (st->line_stipple ? 2 : 0) + block_words + 2 + nv * per;
     if (capacity < words) return -ENOSPC;
     if (primitive == TRIDENT_XP_TRIANGLE) {
         double area = ((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) -
@@ -284,7 +297,7 @@ static int xp_record(const struct gpuhist_trident_target *t, const struct gpuhis
     }
     if (st->line_stipple) REG(0x2c8c, (uint32_t)st->stipple_pattern << 16 | st->stipple_factor);   /* round 4 */
 #undef REG
-    if (tex) { memcpy(w + n, block, sizeof(block)); n += GPUHIST_TRIDENT_XP_TEX_BLOCK_WORDS; }   /* round 5 */
+    if (block_words) { memcpy(w + n, block, sizeof(block)); n += block_words; }   /* round 5; round 6: once per change */
     static const uint32_t prim_bits[3] = {0x20, 0x10, 0x00};          /* C:triangle, C:lines, C:points */
     w[n++] = 0xffc00000u | (XP_FORMAT_TRI & ~0xf0u) | prim_bits[primitive] | (z ? XP_FORMAT_Z : 0) |
              (st->fog ? XP_FORMAT_FOG : 0) | (tex ? XP_FORMAT_W | XP_FORMAT_UV : 0);
@@ -351,8 +364,9 @@ static int xp_strip(const struct gpuhist_trident_target *t, const struct gpuhist
     for (unsigned i = 3; tc && i < count; ++i)
         if (!xp_texcoord_ok(&tc[i])) return -EINVAL;
     for (unsigned i = 3; i < count; ++i)
-        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z) || v[i].x < 0 || v[i].x > t->width ||
-            v[i].y < 0 || v[i].y > t->height + .125f || v[i].z < 0 || v[i].z > 1)
+        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z) || v[i].x < GPUHIST_TRIDENT_XP_TRI_MIN ||
+            v[i].x > t->width || v[i].y < GPUHIST_TRIDENT_XP_TRI_MIN || v[i].y > t->height + .125f ||
+            v[i].z < 0 || v[i].z > 1)
             return -EINVAL;
     uint32_t head[GPUHIST_TRIDENT_XP_TEX_RECORD_MAX];
     int n = xp_record(t, st, TRIDENT_XP_TRIANGLE, v, tc, fog, head, GPUHIST_TRIDENT_XP_TEX_RECORD_MAX);

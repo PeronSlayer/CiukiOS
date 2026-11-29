@@ -45,6 +45,7 @@ static struct {
     unsigned blade_continuations;   /* round 5: strip/fan continuation records the Blade streams carried */
 } k;
 
+static unsigned xp_tex_loads;   /* round 6: 0x2d00 register writes in the verified XP streams (two per texture load) */
 static struct gpuhist_dri_physical physical(void)
 {
     unsigned cpp = k.bpp / 8u;
@@ -172,7 +173,10 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
                         ++k.blade_continuations;
                     i1m_write(&k.blade, words[3 * i], words[3 * i + 1]);
                 }
-            else xpm_execute(&k.xp, words, w[1] / 4u);
+            else {
+                for (unsigned i = 0; i < w[1] / 4u; ++i) xp_tex_loads += words[i] == 0x7f88340fu;   /* round 6 */
+                xpm_execute(&k.xp, words, w[1] / 4u);
+            }
             return 0;
         }
         if (a->resource == 2) return a->bytes ? E_INVAL : 0;
@@ -483,6 +487,205 @@ static void scenario_prims(unsigned chip, unsigned bpp)
     CHECK(k.closes == 1 && !k.open);
 }
 
+
+/* ---- fx-tridentxp round 6 --------------------------------------------------------------------------------------
+ * Blade: textured RE lines and points, wide points, textured strips; both engines: indexed strips (glDrawElements);
+ * XP: the texture blocks once per state and submission, BLEND with the environment colour, GL_CLAMP and the
+ * vendor's -0.5 placement. Window (x, y) is screen pixel (x, 239 - y) in the 320 x 240 mode. */
+typedef void (*fn_f)(float);
+typedef void (*fn_uufp)(unsigned, unsigned, const float *);
+typedef void (*fn_vp)(int, unsigned, int, const void *);
+typedef void (*fn_de)(unsigned, int, unsigned, const void *);
+#define GL_POINT_SIZE_FN "glPointSize"
+#define GL_VERTEX_ARRAY 0x8074u
+#define GL_COLOR_ARRAY 0x8076u
+#define GL_FLOAT 0x1406u
+#define GL_UNSIGNED_SHORT 0x1403u
+#define GL_MODULATE 0x2100u
+#define GL_BLEND_ENV 0x0BE2u
+#define GL_TEXTURE_ENV_COLOR 0x2201u
+#define GL_TEXTURE_WRAP_S 0x2802u
+#define GL_TEXTURE_WRAP_T 0x2803u
+#define GL_CLAMP 0x2900u
+#define GL_REPEAT 0x2901u
+static float nx(float x) { return x / 160.f - 1.f; }
+static float ny(float y) { return y / 120.f - 1.f; }
+static void rgb_texture(unsigned w, unsigned h)
+{
+    unsigned char texels[16 * 16 * 3];
+    for (unsigned ty = 0; ty < h; ++ty) for (unsigned tx = 0; tx < w; ++tx) {
+        texels[(ty * w + tx) * 3] = (unsigned char)(tx * 80); texels[(ty * w + tx) * 3 + 1] = (unsigned char)(ty * 80);
+        texels[(ty * w + tx) * 3 + 2] = 200;
+    }
+    unsigned name = 0;
+    GLP(fn_gen, "glGenTextures")(1, &name);
+    GLP(fn_ii, "glBindTexture")(GL_TEXTURE_2D, name);
+    GLP(fn_teximage, "glTexImage2D")(GL_TEXTURE_2D, 0, (int)GL_RGB, (int)w, (int)h, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+    GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+    GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_REPLACE);
+}
+static void textured_quad(float x0, float y0, float x1, float y1, float s1, float t1)
+{
+    GLP(fn_u, "glBegin")(GL_QUADS);
+    GLP(fn_fff, "glColor3f")(1, 1, 1);
+    GLP(fn_ff, "glTexCoord2f")(0, 0); GLP(fn_ff, "glVertex2f")(nx(x0), ny(y0));
+    GLP(fn_ff, "glTexCoord2f")(s1, 0); GLP(fn_ff, "glVertex2f")(nx(x1), ny(y0));
+    GLP(fn_ff, "glTexCoord2f")(s1, t1); GLP(fn_ff, "glVertex2f")(nx(x1), ny(y1));
+    GLP(fn_ff, "glTexCoord2f")(0, t1); GLP(fn_ff, "glVertex2f")(nx(x0), ny(y1));
+    GLP(fn_v, "glEnd")();
+}
+static int near_texel(uint32_t p, unsigned tx, unsigned ty)
+{
+    return red_of(p) + 12 >= tx * 80 && red_of(p) <= tx * 80 + 12 && green_of(p) + 12 >= ty * 80 &&
+           green_of(p) <= ty * 80 + 12 && blue_of(p) > 180;
+}
+static void scenario_round6(unsigned chip, unsigned bpp)
+{
+    setup(chip, bpp, 320, 240);
+    const int xp = chip == 0x9910 || chip == 0x8820;
+    struct ciuki_w32_render3d_args r = request(320, 240);
+    struct cm_device *d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    struct cm_context *c = cm_device_context(d, NULL, 1, 0, 0);
+    CHECK(c != NULL);
+    if (!c) { cm_device_close(d); return; }
+    CHECK(cm_make_current(c));
+    GLP(fn_ffff, "glClearColor")(0, 0, 0, 1);
+    /* indexed strip (glDrawElements, client-side indices): one engine strip record, the pixels of its triangles */
+    {
+        const unsigned before = xp ? k.xp.continuations : k.blade_continuations;
+        static const float pos[12] = {-0.9f, -0.9f, -0.9f, -0.1f, -0.5f, -0.9f, -0.5f, -0.1f, -0.1f, -0.9f, -0.1f, -0.1f};
+        static const unsigned short idx[6] = {0, 1, 2, 3, 4, 5};
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        GLP(fn_fff, "glColor3f")(1, 0, 0);
+        GLP(fn_u, "glEnableClientState")(GL_VERTEX_ARRAY);
+        GLP(fn_vp, "glVertexPointer")(2, GL_FLOAT, 0, pos);
+        GLP(fn_de, "glDrawElements")(GL_TRIANGLE_STRIP, 6, GL_UNSIGNED_SHORT, idx);
+        GLP(fn_u, "glDisableClientState")(GL_VERTEX_ARRAY);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c));
+        CHECK(!k.refused && (xp ? k.xp.continuations : k.blade_continuations) >= before + 3);
+        const uint32_t in = front_pixel(80, 239 - 60), out = front_pixel(160, 120);
+        CHECK(red_of(in) > 200 && red_of(out) < 40);
+    }
+    if (!xp) {
+        rgb_texture(4, 1);
+        GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+        /* a textured line, s 0..1 over 160 pixels: 40 pixels per texel (tline:) */
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        const unsigned texels0 = k.blade.re_texels;
+        GLP(fn_u, "glBegin")(GL_LINES);
+        GLP(fn_fff, "glColor3f")(1, 1, 1);
+        GLP(fn_ff, "glTexCoord2f")(0, 0); GLP(fn_ff, "glVertex2f")(nx(40), ny(50));
+        GLP(fn_ff, "glTexCoord2f")(1, 0); GLP(fn_ff, "glVertex2f")(nx(200), ny(50));
+        GLP(fn_v, "glEnd")();
+        /* a textured point at window (20.5, 20.5), s = 0.6: texel 2 (tpoint:) */
+        GLP(fn_u, "glBegin")(GL_POINTS);
+        GLP(fn_ff, "glTexCoord2f")(0.6f, 0); GLP(fn_ff, "glVertex2f")(nx(20.5f), ny(20.5f));
+        GLP(fn_v, "glEnd")();
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c));
+        CHECK(!k.refused && k.blade.re_texels >= texels0 + 161);
+        for (unsigned t = 0; t < 4; ++t) CHECK(near_texel(front_pixel(40 + 40 * t + 20, 239 - 50), t, 0));
+        CHECK(near_texel(front_pixel(20, 239 - 20), 2, 0));
+        /* a textured strip (the render-stage hook takes textured Blade strips now) */
+        const unsigned cont = k.blade_continuations;
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        GLP(fn_u, "glBegin")(GL_TRIANGLE_STRIP);
+        GLP(fn_fff, "glColor3f")(1, 1, 1);
+        for (unsigned i = 0; i < 6; ++i) {
+            GLP(fn_ff, "glTexCoord2f")((float)(i / 2) / 3.f + .01f, 0);
+            GLP(fn_ff, "glVertex2f")(nx(40.f + 60.f * (float)(i / 2)), ny(i & 1 ? 160.f : 40.f));
+        }
+        GLP(fn_v, "glEnd")();
+        GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c));
+        CHECK(!k.refused && k.blade_continuations >= cont + 3);
+        CHECK(near_texel(front_pixel(50, 239 - 100), 0, 0) && near_texel(front_pixel(110, 239 - 100), 1, 0));
+        /* a wide point (glPointSize 3) at window (100.5, 60.5): three columns of RE records (ps:) */
+        const unsigned lines = k.blade.lines;
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        GLP(fn_f, GL_POINT_SIZE_FN)(3.f);
+        GLP(fn_u, "glBegin")(GL_POINTS);
+        GLP(fn_fff, "glColor3f")(0, 1, 0); GLP(fn_ff, "glVertex2f")(nx(100.5f), ny(60.5f));
+        GLP(fn_v, "glEnd")();
+        GLP(fn_f, GL_POINT_SIZE_FN)(1.f);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c));
+        CHECK(!k.refused && k.blade.lines == lines + 3);
+        for (unsigned y = 59; y <= 61; ++y) for (unsigned x = 99; x <= 101; ++x)
+            CHECK(green_of(front_pixel(x, 239 - y)) > 200);
+        CHECK(green_of(front_pixel(98, 239 - 60)) < 40 && green_of(front_pixel(102, 239 - 60)) < 40 &&
+              green_of(front_pixel(100, 239 - 62)) < 40);
+        printf("module: %04x/%u round 6: indexed strip, textured line and point (%u RE texels), textured strip, "
+               "wide point as 3 RE records: %u verified streams\n", chip, bpp, k.blade.re_texels - texels0, k.submits);
+    } else {
+        /* placement (lead decision 4): a GL rectangle 10..20 x 10..20 lights exactly pixels 10..19 under the model's
+         * integer sampling, only because the records carry GL minus half a pixel */
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        GLP(fn_u, "glBegin")(GL_QUADS);
+        GLP(fn_fff, "glColor3f")(1, 1, 0);
+        GLP(fn_ff, "glVertex2f")(nx(10), ny(10)); GLP(fn_ff, "glVertex2f")(nx(20), ny(10));
+        GLP(fn_ff, "glVertex2f")(nx(20), ny(20)); GLP(fn_ff, "glVertex2f")(nx(10), ny(20));
+        GLP(fn_v, "glEnd")();
+        CHECK(!cm_swap(c) && !k.refused);
+        for (unsigned y = 9; y <= 20; ++y) for (unsigned x = 9; x <= 20; ++x) {
+            const int inside = x >= 10 && x <= 19 && y >= 10 && y <= 19, on = red_of(front_pixel(x, 239 - y)) > 200;
+            const double diag = (double)x - (double)y;   /* the quad's shared diagonal: no silicon edge rule */
+            if (inside && diag > -1 && diag < 1 && !on) continue;
+            CHECK(inside == on);
+        }
+        /* the texture blocks once: two textured quads of one texture state in one submission, one load (2 writes of
+         * 0x2d00); a GL_BLEND state, a second load */
+        rgb_texture(4, 4);
+        GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        const unsigned loads0 = xp_tex_loads, submits0 = k.submits;
+        textured_quad(0, 0, 160, 120, 1, 1);
+        textured_quad(160, 120, 320, 240, 1, 1);
+        /* the first use makes the texture resident (a CPU access, which drains the staged clear first) */
+        CHECK(!cm_swap(c) && !k.refused && k.submits <= submits0 + 2 && xp_tex_loads == loads0 + 2);
+        CHECK(near_texel(front_pixel(20, 239 - 20), 0, 0) && near_texel(front_pixel(300, 239 - 220), 3, 3));
+        /* BLEND: C = Cf (1 - Ct) + Cc Ct with a white fragment and Cc = (0.25, 0.5, 0.75) */
+        const float env[4] = {0.25f, 0.5f, 0.75f, 1.f};
+        GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_BLEND_ENV);
+        GLP(fn_uufp, "glTexEnvfv")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, env);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        textured_quad(0, 0, 320, 240, 1, 1);
+        CHECK(!cm_swap(c) && !k.refused && xp_tex_loads == loads0 + 4);
+        {
+            const uint32_t p = front_pixel(100, 239 - 130);                 /* texel (1, 2): Ct = (80, 160, 200) */
+            const double want[3] = {255 - 80 + .25 * 80, 255 - 160 + .5 * 160, 255 - 200 + .75 * 200};
+            CHECK(fabs(red_of(p) - want[0]) < 14 && fabs(green_of(p) - want[1]) < 14 && fabs(blue_of(p) - want[2]) < 14);
+        }
+        /* GL_CLAMP, s and t 0..2: the right and top halves repeat the edge texels */
+        GLP(fn_uui, "glTexEnvi")(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (int)GL_REPLACE);
+        GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP);
+        GLP(fn_uui, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        textured_quad(0, 0, 320, 240, 2, 2);
+        GLP(fn_u, "glDisable")(GL_TEXTURE_2D);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        CHECK(!cm_swap(c) && !k.refused);
+        for (unsigned i = 0; i < 3; ++i) {
+            static const unsigned at[3][4] = {{300, 220, 3, 3}, {250, 20, 3, 0}, {30, 20, 0, 0}};   /* t 0.17: row 0 */
+            const uint32_t p = front_pixel(at[i][0], 239 - at[i][1]);
+            if (!near_texel(p, at[i][2], at[i][3]))
+                printf("clamp pixel (%u,%u): r%u g%u b%u want texel (%u,%u)\n", at[i][0], at[i][1], red_of(p), green_of(p),
+                       blue_of(p), at[i][2], at[i][3]);
+            CHECK(near_texel(p, at[i][2], at[i][3]));
+        }
+        printf("module: %04x/%u round 6: indexed strip, -0.5 placement, texture blocks once per submission (%u loads), "
+               "BLEND, GL_CLAMP: %u verified streams\n", chip, bpp, (xp_tex_loads - loads0) / 2, k.submits);
+    }
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(k.closes == 1 && !k.open);
+}
+
 static void scenario_window(void)
 {
     setup(0x8500, 16, 320, 240);
@@ -562,6 +765,10 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "prims-blade32")) scenario_prims(0x9880, 32);
     else if (!strcmp(name, "prims-xp32")) scenario_prims(0x9910, 32);
     else if (!strcmp(name, "prims-xp16")) scenario_prims(0x8820, 16);
+    else if (!strcmp(name, "r6-blade16")) scenario_round6(0x8500, 16);   /* round 6 */
+    else if (!strcmp(name, "r6-blade32")) scenario_round6(0x9880, 32);
+    else if (!strcmp(name, "r6-xp32")) scenario_round6(0x9910, 32);
+    else if (!strcmp(name, "r6-xp16")) scenario_round6(0x8820, 16);
     else if (!strcmp(name, "window")) scenario_window();
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "probe")) scenario_probe();

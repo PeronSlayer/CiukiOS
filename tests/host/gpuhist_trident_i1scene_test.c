@@ -529,7 +529,8 @@ static void line_tests(unsigned cpp)
     struct gpuhist_trident_target t = target(&s.b);
     struct gpuhist_trident_i1_state ts = {.texture = 1};
     struct gpuhist_trident_blade_prim r = L(2, 2, 9, 9, 0xffffffff, 0xffffffff);
-    assert(gpuhist_trident_i1_prim_packet(&t, &ts, &r, rgp, RMAX) == -EOPNOTSUPP);
+    /* round 6: textured lines are admitted; without a texture heap and a valid texture the state is refused */
+    assert(gpuhist_trident_i1_prim_packet(&t, &ts, &r, rgp, RMAX) == -EINVAL);
     r.width = 0; assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EOPNOTSUPP);
     r.width = GPUHIST_TRIDENT_LINE_WIDTH_MAX + 1;
     assert(gpuhist_trident_i1_prim_packet(&t, &none, &r, rgp, RMAX) == -EOPNOTSUPP);
@@ -686,6 +687,8 @@ static unsigned sweep_packet(const struct gpuhist_pair *gp, int n, unsigned cpp,
             int owned = (a < W * H * cpp) || (a >= ZOFF && a < ZOFF + W * H * zcpp);
             assert(owned || m.vram[a] == copy[a]);
         }
+        /* round 6: texel reads stay inside the owner's texture heap */
+        assert(!m.m.tex_hi || (m.m.tex_lo >= TOFF && m.m.tex_hi <= TOFF + TBYTES));
         free(m.vram);
     }
     free(copy);
@@ -731,6 +734,221 @@ static void round4_sweeps(void)
            refused, accepted);
 }
 
+
+/* ---- fx-tridentxp round 6: textured RE lines and points, wide points, textured strips, the -z=32 path ------- */
+static uint32_t tex8[8];
+static struct gpuhist_trident_i1_state tex_state(void)
+{
+    struct gpuhist_trident_i1_state st = {.texture = 1};
+    st.tex = (struct gpuhist_trident_i1_texture){.log2_width = 3, .log2_height = 0, .texel_format = TRIDENT_TEXEL_8888,
+        .wrap_u = TRIDENT_WRAP, .wrap_v = TRIDENT_WRAP, .colour_function = TRIDENT_TEXFN_TEXEL,
+        .alpha_function = TRIDENT_TEXFN_TEXEL, .constant_alpha = 255, .base = {TOFF}};
+    return st;
+}
+static void put_tex8(struct scene *s)
+{
+    for (unsigned x = 0; x < 8; ++x) tex8[x] = 0xff000000u | (x * 32) << 16 | (255 - x * 32) << 8 | (x & 1) * 255;
+    put_texels(s, TOFF, 8, 1, 4, tex8);
+}
+/* the RE data words of the first record in rgp (after its type pair) */
+static unsigned re_words(int n, uint32_t *w, unsigned max)
+{
+    unsigned m = 0;
+    for (int i = 0; i < n; ++i)
+        if (rgp[i].reg == 0x213c) {
+            for (int j = i + 1; j < n && m < max && rgp[j].reg == 0x2140 + m * 4; ++j) w[m++] = rgp[j].value;
+            break;
+        }
+    return m;
+}
+static void round6_tests(unsigned cpp)
+{
+    unsigned refused = 0, accepted = 0;
+    struct scene s; scene_init(&s, cpp, 2);
+    clear_colour(&s, 0xff000000u); put_tex8(&s);
+    struct gpuhist_trident_i1_state st = tex_state();
+    struct gpuhist_trident_target t = target(&s.b);
+    /* 1. a textured line: u 0..8 over 24 pixels, q constant (tline:): pixel 2 + 3k + 1 shows texel k */
+    struct gpuhist_trident_blade_prim pr = L(2, 5, 26, 5, 0xffffffffu, 0xffffffffu);
+    pr.q[0] = pr.q[1] = 1; pr.u[0] = 0; pr.u[1] = 8; pr.v[0] = pr.v[1] = .5f;
+    int n = line(&s, &st, pr);
+    assert(n > 0 && s.m.re_texels == 24);
+    for (unsigned k = 0; k < 8; ++k) assert(near_to(pixel(&s, 2 + 3 * k + 1, 5), tex8[k], 8));
+    /* the vendor's words for tline:4:4:0:0:1:60:40:2:1:0.25 on a 16 x 16 texture (u = 32, v = 16 at the end) */
+    {
+        struct gpuhist_trident_blade_prim v = L(4, 59, 60, 23, 0xffffffffu, 0xffffffffu);
+        v.q[0] = 1; v.q[1] = 4; v.u[0] = 0; v.u[1] = 32; v.v[0] = 0; v.v[1] = 16;
+        struct gpuhist_trident_target big = t;
+        big.width = big.height = 64; big.pitch_pixels = 64; big.x2 = big.y2 = 64; big.framebuffer_bytes = 0x100000;
+        int k = gpuhist_trident_i1_prim_packet(&big, &st, &v, rgp, RMAX);
+        uint32_t w[32];
+        assert(k > 0 && re_words(k, w, 32) == 21);
+        assert(w[0] == 0x004003b0u && w[1] == 0x60281fb8u && w[2] == 0x1ff00000u && !w[3] && !w[4] && !w[5] &&
+               w[6] == 0x00004924u && !w[7] && w[8] == 0x00002492u && w[9] == 0x02000000u && !w[10] &&
+               w[11] == 0x001b6db6u);
+    }
+    /* perspective along the line, q 1 -> 4 over u 0 -> 8: the engine's u at walked step i is the perspective-correct
+     * value at t = i / 24 (the step convention is an exact-chip item; allow the neighbouring texel at a boundary) */
+    clear_colour(&s, 0xff000000u);
+    pr.q[1] = 4;
+    assert(line(&s, &st, pr) > 0);
+    for (unsigned i = 0; i < 24; i += 5) {
+        const double tt = i / 24.0, u = 32 * tt / (1 + 3 * tt);
+        const unsigned want = (unsigned)floor(u + 1e-9) & 7;
+        assert(near_to(pixel(&s, 2 + i, 5), tex8[want], 8) || near_to(pixel(&s, 2 + i, 5), tex8[(want + 7) & 7], 8));
+    }
+    /* 2. a textured point (tpoint:, W = q; tpoint:20:30:0.5:0.25:0.5 -> W 2.0, U 16.0, V 8.0): texel 3 */
+    clear_colour(&s, 0xff000000u);
+    struct gpuhist_trident_blade_prim pt = {.primitive = TRIDENT_BLADE_POINT, .x = {10}, .y = {20}, .argb = {0xffffffffu},
+                                            .width = 1, .q = {.5f}, .u = {3.5f}, .v = {.5f}};
+    assert(line(&s, &st, pt) > 0 && near_to(pixel(&s, 10, 20), tex8[3], 8));
+    {
+        struct gpuhist_trident_blade_prim vp = {.primitive = TRIDENT_BLADE_POINT, .x = {20}, .y = {33},
+            .argb = {0xffffffffu}, .width = 1, .q = {2}, .u = {8}, .v = {4}};
+        struct gpuhist_trident_target big = t;
+        big.width = big.height = 64; big.pitch_pixels = 64; big.x2 = big.y2 = 64; big.framebuffer_bytes = 0x100000;
+        int k = gpuhist_trident_i1_prim_packet(&big, &st, &vp, rgp, RMAX);
+        uint32_t w[32];
+        assert(k > 0 && re_words(k, w, 32) == 13 && w[0] == 0x02100140u && w[3] == 0x00100000u &&
+               w[4] == 0x00080000u && w[9] == 0x20000000u && !w[11]);
+    }
+    /* 3. wide points (ps: captures): the origin rule, n columns, the vendor's n + 1 rows walked literally */
+    {
+        static const struct { float x, y; unsigned size; int px, py; } o[] = {
+            {20, 30, 2, 19, 33}, {20.5f, 30.5f, 2, 20, 32}, {20.49f, 30.49f, 2, 19, 33}, {20.51f, 30.51f, 2, 20, 32},
+            {20, 30, 3, 19, 32}, {20.75f, 30.75f, 3, 19, 32}, {20, 30, 4, 18, 32}, {20.5f, 30.5f, 4, 19, 31},
+            {20, 30, 5, 18, 31}, {20.5f, 30.5f, 5, 18, 31}, {20, 30, 1, 20, 33}, {20.75f, 30.25f, 1, 20, 33}};
+        for (unsigned i = 0; i < sizeof(o) / sizeof(*o); ++i) {
+            int px, py;
+            gpuhist_trident_blade_point_origin(o[i].x, 64.f - o[i].y, o[i].size, &px, &py);
+            assert(px == o[i].px && py == o[i].py);
+        }
+        const struct gpuhist_trident_i1_state none0 = {0};
+        for (unsigned size = 2; size <= GPUHIST_TRIDENT_LINE_WIDTH_MAX; size += 3) {
+            clear_colour(&s, 0xff000000u);
+            struct gpuhist_trident_blade_prim wp = {.primitive = TRIDENT_BLADE_POINT, .x = {5}, .y = {7},
+                                                    .argb = {0xff00ff00u}, .width = size};
+            const unsigned before = s.m.lines;
+            assert(line(&s, &none0, wp) > 0 && s.m.lines == before + size);
+            for (unsigned y = 0; y < H; ++y) for (unsigned x = 0; x < W; ++x)
+                assert((pixel(&s, x, y) != 0xff000000u) == (x >= 5 && x < 5 + size && y >= 7 && y <= 7 + size));
+        }
+        /* textured wide point: every column samples the point's texel */
+        clear_colour(&s, 0xff000000u);
+        pt.width = 3;
+        assert(line(&s, &st, pt) > 0 && near_to(pixel(&s, 12, 22), tex8[3], 8));
+        pt.width = GPUHIST_TRIDENT_LINE_WIDTH_MAX + 1;
+        assert(gpuhist_trident_i1_prim_packet(&t, &st, &pt, rgp, RMAX) == -EOPNOTSUPP);
+        pt.width = 1;
+    }
+    /* 4. textured strips and fans = the independent textured triangles, pixel for pixel */
+    for (unsigned fan = 0; fan <= 1; ++fan) {
+        struct gpuhist_trident_scene_vertex v[7];
+        const unsigned count = fan ? 6 : 7;
+        for (unsigned i = 0; i < count; ++i) {
+            if (fan) v[i] = i ? V(16 + 14 * cosf((float)i * 1.1f), 16 + 14 * sinf((float)i * 1.1f), 0, 0xffffffffu) : V(16, 16, 0, 0xffffffffu);
+            else v[i] = V(2 + 4.5f * (float)i, (i & 1) ? 28.5f : 3.25f, 0, 0xffffffffu);
+            v[i].u = (float)i * 1.25f; v[i].v = .5f; v[i].w = 1.f / (1.f + .1f * (float)i);
+        }
+        struct gpuhist_trident_i1_state ps = st; ps.perspective = 1;
+        struct scene a, b; scene_init(&a, cpp, 2); scene_init(&b, cpp, 2);
+        put_tex8(&a); put_tex8(&b);
+        int k = gpuhist_trident_i1_strip_packet(&t, &ps, v, count, fan, rgp, RMAX);
+        assert(k > 0);
+        replay(&a, rgp, k);
+        unsigned sl[3] = {0, 1, 2};
+        for (unsigned i = 2; i < count; ++i) {
+            if (i > 2) sl[fan ? 1 + ((i - 3) & 1) : i % 3] = i;
+            struct gpuhist_trident_scene_vertex tri[3] = {v[sl[0]], v[sl[1]], v[sl[2]]};
+            assert(draw(&b, &ps, tri) > 0);
+        }
+        assert(a.m.triangles == count - 2 && !memcmp(a.vram, b.vram, VRAM));
+        k = gpuhist_trident_i1_strip_packet(&t, &ps, v, count, fan, rgp, RMAX);
+        accepted += sweep_packet(rgp, k, cpp, 2, &refused);
+        free(a.vram); free(b.vram);
+    }
+    /* 5. verifier refusals of textured RE records */
+    n = gpuhist_trident_i1_prim_packet(&t, &st, &pr, rgp, RMAX);
+    assert(n > 0);
+    for (int i = 0; i < n; ++i) rp[i] = (struct gpuhist_trident_pair){rgp[i].reg, rgp[i].value, rgp[i].width};
+    assert(!gpuhist_trident_verify(&s.b, rp, (unsigned)n));
+    int data = -1;
+    for (int i = 0; i < n; ++i) if (rp[i].reg == 0x213c) { data = i + 1; break; }
+    assert(data > 0);
+    static const unsigned bad_words[] = {5, 7, 10};   /* the minor-axis U, V, W gradients */
+    for (unsigned i = 0; i < 3; ++i) {
+        rp[data + bad_words[i]].value ^= 1; assert(gpuhist_trident_verify(&s.b, rp, (unsigned)n) == -EINVAL);
+        rp[data + bad_words[i]].value ^= 1;
+    }
+    const uint32_t w0 = rp[data + 9].value;
+    rp[data + 9].value = 0; assert(gpuhist_trident_verify(&s.b, rp, (unsigned)n) == -EINVAL);
+    rp[data + 9].value = 0x80000000u; assert(gpuhist_trident_verify(&s.b, rp, (unsigned)n) == -EINVAL);
+    rp[data + 9].value = w0;
+    for (int i = 0; i + 1 < n; ++i) if (rp[i].reg == 0x2144 && rp[i + 1].reg == 0x2130) {
+        rp[i].value &= ~(1u << 24); assert(gpuhist_trident_verify(&s.b, rp, (unsigned)n) == -EINVAL);   /* no texture bit */
+        rp[i].value |= 1u << 24;
+        rp[i + 1].value &= ~(1u << 29); assert(gpuhist_trident_verify(&s.b, rp, (unsigned)n) == -EINVAL); /* no W */
+        rp[i + 1].value |= 1u << 29;
+        break;
+    }
+    assert(!gpuhist_trident_verify(&s.b, rp, (unsigned)n));
+    /* a wide point's record: end n + 1 rows below, n <= 8 */
+    {
+        const struct gpuhist_trident_i1_state none0 = {0};
+        struct gpuhist_trident_blade_prim wp = {.primitive = TRIDENT_BLADE_POINT, .x = {5}, .y = {7}, .argb = {0xff00ff00u}, .width = 8};
+        int k = gpuhist_trident_i1_prim_packet(&t, &none0, &wp, rgp, RMAX);
+        assert(k > 0);
+        for (int i = 0; i < k; ++i) rp[i] = (struct gpuhist_trident_pair){rgp[i].reg, rgp[i].value, rgp[i].width};
+        assert(!gpuhist_trident_verify(&s.b, rp, (unsigned)k));
+        for (int i = 0; i < k; ++i) if (rp[i].reg == 0x213c) { rp[i].value += 16; break; }   /* 9 + 1 rows */
+        assert(gpuhist_trident_verify(&s.b, rp, (unsigned)k) == -EINVAL);
+        accepted += sweep_packet(rgp, k / 8, cpp, 2, &refused);                               /* one column */
+    }
+    /* 6. sweeps of the textured line and the textured wide point (one column) */
+    n = gpuhist_trident_i1_prim_packet(&t, &st, &pr, rgp, RMAX);
+    accepted += sweep_packet(rgp, n, cpp, 2, &refused);
+    pt.width = 3;
+    n = gpuhist_trident_i1_prim_packet(&t, &st, &pt, rgp, RMAX);
+    accepted += sweep_packet(rgp, n / 3, cpp, 2, &refused);
+    free(s.vram);
+    /* 7. lead decision 2: a 32-bit Z visual on the vendor's -z=32 path (z x 0xffffff / 2, RE Z x 128, clear
+     *    z x 0x7fffff80),
+     *    on the same 0x21d8 as the -z=24 path; under the -z=32 reading the depth test orders as GL's */
+    if (cpp == 4) {
+        struct scene z; scene_init(&z, 4, 4);
+        z.m.z32 = 1;
+        clear_colour(&z, 0xff000000u); clear_z(&z, 0x7fffff80u);   /* the vendor's -z=32 clear of 1.0 */
+        struct gpuhist_trident_target zt = target(&z.b);
+        zt.depth_bits = 32;
+        struct gpuhist_trident_i1_state zs = {.z_test = 1, .z_write = 1, .z_function = TRIDENT_Z_LESS};
+        struct gpuhist_trident_scene_vertex far_[3] = {V(2, 2, .8f, 0xffff0000), V(30, 2, .8f, 0xffff0000), V(2, 30, .8f, 0xffff0000)};
+        struct gpuhist_trident_scene_vertex near_[3] = {V(2, 2, .2f, 0xff00ff00), V(30, 2, .2f, 0xff00ff00), V(2, 30, .2f, 0xff00ff00)};
+        int k = gpuhist_trident_i1_scene_packet(&zt, &zs, far_, rgp, 64);
+        assert(k > 0);
+        float zw; memcpy(&zw, &rgp[k - 3].value, 4);   /* the last vertex's Z word, before its X and Y */
+        assert(zw == (float)(.8 * 8388607.5));
+        replay(&z, rgp, k);
+        k = gpuhist_trident_i1_scene_packet(&zt, &zs, near_, rgp, 64);
+        replay(&z, rgp, k);
+        k = gpuhist_trident_i1_scene_packet(&zt, &zs, far_, rgp, 64);
+        replay(&z, rgp, k);
+        assert(near_to(pixel(&z, 8, 8), 0xff00ff00u, 8) && z.m.zfails > 0);
+        uint32_t stored; memcpy(&stored, z.vram + ZOFF + (8 * W + 8) * 4, 4);
+        assert(fabs((double)stored - .2 * 2147483520.0) < 512);   /* the clear's scale, z x 0x7fffff80 */
+        /* RE Z: 25.7 of z x 0xffffff / 2 (0.5 -> 0x1fffffe0; zline: -z=32: 1.0 -> 0x3fffffc0) */
+        struct gpuhist_trident_blade_prim zl = L(2, 4, 20, 4, 0xffffffffu, 0xffffffffu);
+        zl.z[0] = .5f; zl.z[1] = .5f;
+        k = gpuhist_trident_i1_prim_packet(&zt, &zs, &zl, rgp, RMAX);
+        uint32_t w[32];
+        assert(k > 0 && re_words(k, w, 32) == 17 && w[12] == 0x1fffffe0u && !w[14]);
+        free(z.vram);
+    }
+    printf("Blade round 6 (%u bpp): textured RE lines/points with the vendor's W/U/V words, wide points "
+           "(origin rule, n columns, n + 1 rows as recorded), textured strips/fans = independent triangles, "
+           "textured-RE refusals%s; sweep %u refused / %u accepted, writes in the planes, texel reads in the heap PASS\n",
+           cpp * 8, cpp == 4 ? ", the -z=32 path (z x 0xffffff / 2)" : "", refused, accepted);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* progress survives an assertion */
@@ -744,5 +962,6 @@ int main(void)
     strip_tests(2); strip_tests(4);
     fill_tests(2); fill_tests(4);
     round4_sweeps();
+    round6_tests(2); round6_tests(4);
     return 0;
 }
