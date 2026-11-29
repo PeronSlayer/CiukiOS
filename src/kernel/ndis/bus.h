@@ -124,11 +124,9 @@ struct ndis_bus_child {
      * and CANCEL_REMOVE was sent): the stack stays with its problem. */
     bool stack_removed,removal_vetoed;
     unsigned removal_relations;               /* RemovalRelations the child reported */
-    /* Round 28 (lead decision 4): the boot configuration translated
-     * (ndis_pnp_translate) for DevicePropertyBootConfigurationTranslated;
-     * 0 bytes when there is none or it has no translation. */
-    uint8_t boot_translated[NDIS_PNP_LIST_BYTES];
-    uint32_t boot_translated_bytes;
+    /* Round 29 (lead decision 3): no translated boot configuration is kept;
+     * DevicePropertyBootConfigurationTranslated answers STATUS_NOT_SUPPORTED
+     * as Windows XP does (nt_services.c child_property). */
     /* Round 28: re-enumeration. gone: the bus no longer reports the child
      * (DNF_DEVICE_GONE); its removal is a surprise removal
      * (IRP_MN_SURPRISE_REMOVAL, then IRP_MN_REMOVE_DEVICE, no

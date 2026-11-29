@@ -180,8 +180,6 @@ static int child_step(struct ndis_bus *b,uint64_t now)
              * validated at assignment, where a malformed list is a conflict. */
             uint32_t size=0;                                            /* the list's own size, not the block's */
             if(boot) *bytes=*bytes && ndis_pnp_cm_valid(out,*bytes,&size)?size:0;
-            /* Round 28 (lead decision 4): its translated form. */
-            if(boot) c->boot_translated_bytes=*bytes && ndis_pnp_translate(out,*bytes,c->boot_translated)?*bytes:0;
             else if(*bytes>=4) { memcpy(&size,out,4);if(size>=4 && size<=*bytes) *bytes=size; }
         }
     }
@@ -631,7 +629,6 @@ int ndis_bus_host_attach(struct ndis_bus_host *h)
     v->pdo=c->pdo;v->device_id=c->device_ok?c->device_id:0;v->hardware=c->hardware_ok?c->hardware_ids:0;
     v->compatible=c->compatible_ok?c->compatible_ids:0;v->description=c->description;v->location=c->location;
     v->boot=c->boot;v->boot_bytes=c->boot_bytes;v->bus_info=c->bus_info_ok;v->bus_guid=c->bus_guid;
-    v->boot_translated=c->boot_translated;v->boot_translated_bytes=c->boot_translated_bytes;
     v->legacy_bus=c->legacy_bus;v->bus_number=c->bus_number;v->address=c->address;v->address_ok=c->address_ok;
     v->capabilities=c->capabilities;
     h->state=NDIS_BUS_HOST_ATTACHED;return 1;

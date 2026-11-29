@@ -322,7 +322,7 @@ int ndis_native_irq_unbind(struct ndis_native *n) { return ndis_native_irq_disco
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,
                          unsigned argc,const uint32_t *args,uint64_t now,uint32_t *token)
 {
-    if(!n || !ndis_host_live(&n->host) || argc>6 || (argc && !args)) return 0;
+    if(!n || !ndis_host_live(&n->host) || argc>7 || (argc && !args)) return 0;   /* round 29: seven (ProtocolReceive) */
     uint32_t flags=irq_save();unsigned slot=0;
     while(slot<NDIS_RING_SLOTS && (n->callback_token[slot] || n->result_token[slot])) slot++;
     if(slot==NDIS_RING_SLOTS) { irq_restore(flags);return 0; }
@@ -330,7 +330,7 @@ int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t 
     for(unsigned i=0;i<argc;i++) vector[i+1]=args[i];
     uint32_t id=0;
     int ok=ndis_host_enqueue(&n->host,kind,address,n->shared_address+
-        offsetof(struct ndis_channel_shared,callback)+slot*7*4,now,&id);
+        offsetof(struct ndis_channel_shared,callback)+slot*(uint32_t)sizeof(n->channel.shared->callback[0]),now,&id);
     if(ok) { n->callback_token[slot]=id;if(token) *token=id; }
     irq_restore(flags);return ok;
 }
@@ -368,6 +368,7 @@ void ndis_native_poll(struct ndis_native *n)
     if(!n) return;
     if(n->host.nt && n->miniport.power_phase != 4) ndis_nt_poll(n->host.nt);
     if(n->ndis.miniport) ndis_mp_poll(&n->miniport);
+    if(n->ndis.binding && ndis_host_live(&n->host)) (void)ndis_bind_poll(n->ndis.binding);   /* round 29 */
     if(n->miniport.power_phase==4) return;
     if(n->detach_pending) {
         int rc=irq_chain_remove(n->pci.irq_line,interrupt,n->owner);

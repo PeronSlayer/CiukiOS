@@ -2699,9 +2699,9 @@ static unsigned wide_ascii(uint8_t *out,unsigned at,const char *text,unsigned ca
  * LegacyBusType, BusNumber: STATUS_OBJECT_NAME_NOT_FOUND without one), the
  * enumerator (the instance path up to its first separator), the
  * capabilities' Address (none when MAXULONG), the boot configuration
- * (REG_RESOURCE_LIST; round 28: the translated form is the list translated
- * as the assignment is, as Windows Vista and later return it; success with 0
- * bytes when there is none, as ReactOS does), the removal policy
+ * (REG_RESOURCE_LIST; success with 0 bytes when there is none, as ReactOS
+ * does; round 29: the translated form answers STATUS_NOT_SUPPORTED as
+ * Windows XP does), the removal policy
  * from the capabilities (SurpriseRemovalOK, Removable), and the registry
  * values Setup wrote for the installed child package (DeviceDesc the INF's
  * name, else the bus driver's device text; Class and ClassGUID; Driver
@@ -2737,14 +2737,14 @@ static uint64_t child_property(struct ndis_nt_services *s,const uint32_t *a)
         if(c->boot_bytes>sizeof(out)) return fault(s,"nt-device-property-size");
         memcpy(out,c->boot,c->boot_bytes);bytes=c->boot_bytes;break;
     case 4:
-        /* Round 28 (lead decision 4): the translated list (bus.c translates
-         * the boot configuration as the assignment is translated). Without a
-         * boot configuration: success with 0 bytes (ReactOS 0.4.15); one
-         * without a translation: not found. */
-        if(!c->boot_bytes) { bytes=0;break; }
-        if(!c->boot_translated_bytes) return 0xc0000034u;
-        if(c->boot_translated_bytes>sizeof(out)) return fault(s,"nt-device-property-size");
-        memcpy(out,c->boot_translated,c->boot_translated_bytes);bytes=c->boot_translated_bytes;break;
+        /* Round 29 (lead decision 3): DevicePropertyBootConfigurationTranslated
+         * answers STATUS_NOT_SUPPORTED, as Windows XP does (OSR NTDEV,
+         * "IoGetDeviceProperty in Windows XP", 2010-12-14: XP returns
+         * STATUS_NOT_SUPPORTED, Vista and 7 return the list); the pack's
+         * drivers are of XP's generation. This supersedes round 28's
+         * translated answer. ndis_pnp_translate stays as the HAL's
+         * translation (tested), but no property returns it. */
+        return 0xc00000bbu;
     case 5:case 6:case 7:
         if(!c->class_guid || !c->class_guid[0]) return 0xc0000034u;
         if(a[1]==5) { bytes=wide_ascii(out,0,c->class_name,sizeof(out));break; }

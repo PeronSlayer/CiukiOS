@@ -113,6 +113,11 @@ struct ndis_native {
     bool clock_known; uint32_t clock_generation; /* \Callback\SetSystemTime producer */
     struct ndis_miniport miniport;
     struct ndis_services ndis;
+    /* fx-ndis round 29: the protocol / IM binding engine of this host
+     * (binding.h). No adapter is offered to protocols yet: a protocol or IM
+     * driver registers, its binds find nothing, its virtual miniports are
+     * not started (the second adapter model is the next item). */
+    struct ndis_binding binding;
     struct netif *netif;
     uint32_t net_token[NDIS_RING_SLOTS];uint16_t net_length[NDIS_RING_SLOTS];
     /* fx-ndis round 20: NdisWriteConfiguration values (native_ndis.c), kept

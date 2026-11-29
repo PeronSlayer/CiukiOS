@@ -51,6 +51,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr+(log.read_text()[:4096] if log.exists() else ''))
         self.assertIn('PASS original miniports structural load', result.stdout)
         self.assertIn('round 23 NVIDIA nForce', result.stdout)
+        self.assertIn('round 29 Intel ANS', result.stdout)
         print(result.stdout.strip())
 
     def test_synthetic_loader_under_address_undefined_and_leak_sanitizers(self):

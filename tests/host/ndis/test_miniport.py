@@ -12,7 +12,7 @@ class MiniportTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / ('model-' + sanitizers.replace(',', '-'))
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
-                   'miniport', 'ndis_services', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources']
+                   'miniport', 'ndis_services', 'binding', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources']
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
@@ -42,5 +42,23 @@ class MiniportTests(unittest.TestCase):
 
     def test_pnp_resources_undefined(self): self.pnp_resources('undefined')
     def test_pnp_resources_sanitizers(self): self.pnp_resources('address,undefined')
+
+    # fx-ndis round 29 (lead decision 1): the protocol / intermediate-driver binding engine.
+    def binding(self, sanitizers):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / ('binding-' + sanitizers.replace(',', '-'))
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=' + sanitizers, '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                        'src/kernel/ndis/binding.c', 'tests/host/ndis/binding_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in ('PASS round 29 binding engine core', 'PASS round 29 pended binds',
+                     'PASS round 29 binding containment'):
+            self.assertIn(line, result.stdout)
+
+    def test_binding_undefined(self): self.binding('undefined')
+    def test_binding_sanitizers(self): self.binding('address,undefined')
 
 if __name__ == '__main__': unittest.main()

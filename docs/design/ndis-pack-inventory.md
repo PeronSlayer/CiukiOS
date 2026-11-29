@@ -485,3 +485,11 @@ USB `AEIWLUSB`/`AVWLPUSB.SYS` (2; `USBD.SYS`, no USB host stack in the
 driver host) and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4;
 `machine-not-i386`). Loader facts only; the full list is
 `build/codex/r23/originals-census-*.log` in the lane report.
+
+Round 29 (the NDIS protocol and NdisIM calls of the binding engine;
+[the user host](ndis-user-host.md), "Round 29"): 110 of 118 NDIS images
+load structurally. The six Intel ANS copies (`ianswxp.sys`,
+`iansw2k.sys`) now load. The 8 refusals left: SMC `smcirda.sys` (2;
+`NdisCompleteDmaTransfer`), USB `AEIWLUSB`/`AVWLPUSB.SYS` (2; `USBD.SYS`)
+and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4; `machine-not-i386`).
+Loading is not running: no adapter is offered to protocols yet.

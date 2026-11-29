@@ -437,7 +437,7 @@ static void interrupt_chain(void)
 static struct ndis_native_module unload_modules[2];
 static const uint32_t *unload_args(const struct ndis_host_event *e)
 {
-    uint32_t slot=(e->argument-n.shared_address-(uint32_t)offsetof(struct ndis_channel_shared,callback))/28u;
+    uint32_t slot=(e->argument-n.shared_address-(uint32_t)offsetof(struct ndis_channel_shared,callback))/(uint32_t)sizeof(shared.callback[0]);
     assert(slot<NDIS_RING_SLOTS);return shared.callback[slot];
 }
 static uint32_t unload_answer(uint32_t status,unsigned argc)

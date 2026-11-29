@@ -2838,7 +2838,7 @@ static void round27_bus(unsigned *faults)
     assert(!r21_property(dv.child,1,1024,data,&result) && r21_wide_is(data,R25_GUID "\\NVNET_DEV00DF"));
     assert(r21_property(dv.child,2,1024,data,&result)==0xc0000034u);                       /* no compatible IDs reported */
     assert(!r21_property(dv.child,3,1024,data,&result) && result==sizeof(boot) && !memcmp(data,boot,sizeof(boot)));
-    assert(!r21_property(dv.child,4,1024,data,&result) && result==sizeof(boot));
+    assert(r21_property(dv.child,4,1024,data,&result)==0xc00000bbu);                       /* round 29: STATUS_NOT_SUPPORTED as XP */
     assert(!r21_property(dv.child,5,1024,data,&result) && r21_wide_is(data,"Net"));
     assert(!r21_property(dv.child,7,1024,data,&result) && r21_wide_is(data,"{4D36E972-E325-11CE-BFC1-08002BE10318}\\0000"));
     assert(!r21_property(dv.child,11,1024,data,&result) && result==2);
@@ -2913,19 +2913,17 @@ static void round28_bus(void)
     for(unsigned i=0;i<64 && host.bus.phase!=NDIS_BUS_CHILD_REMOVAL;i++) { (void)ndis_bus_host_poll(&host,0,id);r25_run(); }
     assert(host.bus.phase==NDIS_BUS_CHILD_REMOVAL);dv.hang=true;
     assert(ndis_bus_host_poll(&host,0,id)==-EAGAIN && ndis_bus_host_poll(&host,NDIS_BUS_CALL_US,id)==-EIO && !ndis_host_live(&h));
-    /* Decision 4: DevicePropertyBootConfigurationTranslated: the boot list translated as the assignment is
-     * (port kept, line 11 to vector 0x3b at IRQL 16); the raw property unchanged. */
+    /* Round 29 (lead decision 3): DevicePropertyBootConfigurationTranslated answers STATUS_NOT_SUPPORTED as
+     * Windows XP does, with or without a translation; the raw property is unchanged and the host keeps running. */
     r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0);
     uint8_t data[1024];uint32_t result=0;
     assert(!r21_property(dv.child,3,1024,data,&result) && result==sizeof(boot) && !memcmp(data,boot,sizeof(boot)));
-    assert(!r21_property(dv.child,4,1024,data,&result) && result==sizeof(boot) && pe_u32(data+24)==0x3000 &&
-           pe_u32(data+40)==16 && pe_u32(data+44)==0x3b && pe_u32(data+48)==0xffffffffu && !memcmp(data,boot,36));
+    assert(r21_property(dv.child,4,1024,data,&result)==0xc00000bbu && ndis_host_live(&h));
     assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
-    /* A line without a translation (IRQ 16): the raw list stays, the translated one is not found. */
     static uint8_t high[52];memcpy(high,boot,sizeof(high));r26_le32(high+40,16);r26_le32(high+44,16);
     r26_host_setup("nvnetbus");dv.boot=high;dv.boot_bytes=sizeof(high);assert(r26_host_drive(0,id)==0 && ndis_bus_host_attach(&host));
     assert(!r21_property(dv.child,3,1024,data,&result) && result==sizeof(high) &&
-           r21_property(dv.child,4,1024,data,&result)==0xc0000034u && ndis_host_live(&h));
+           r21_property(dv.child,4,1024,data,&result)==0xc00000bbu && ndis_host_live(&h));
     assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
     /* ndis_pnp_translate over two full descriptors and a device-specific block. */
     static uint8_t two[4+16+16+16+16+16+16+16+8];memset(two,0,sizeof(two));

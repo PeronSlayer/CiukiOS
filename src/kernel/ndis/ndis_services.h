@@ -4,6 +4,7 @@
 #include "miniport.h"
 #include "user_memory.h"
 #include "configuration.h"
+#include "binding.h"
 enum ndis_service_operation {
 #define ND(name,args,bytes,implemented) NDIS_OP_##name,
 #include "ndis_exports.def"
@@ -70,6 +71,10 @@ struct ndis_services {
      * the child was given no resources (AllocatedResources NULL). */
     bool child_resources;
     uint32_t child_bytes;
+    /* fx-ndis round 29: the host's protocol / intermediate-driver binding
+     * engine (binding.h), owned by the host; NULL: the protocol and NdisIM
+     * calls answer NDIS_STATUS_NOT_SUPPORTED / FAILURE. */
+    struct ndis_binding *binding;
 };
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);
 int ndis_services_init(struct ndis_services *,struct ndis_miniport *,const struct ndis_service_ops *,uint32_t veneer_base);

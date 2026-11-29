@@ -76,6 +76,10 @@ other optional instructions.
 | WDM audio/`portcls.sys` and display/`videoprt.sys` drivers | Require kernel streaming/PortCls, codecs/DMA/audio topology or video miniport plus graphics/display state. NIC compatibility supplies none of those frameworks. |
 | USB, PCMCIA, Wi-Fi, Bluetooth, virtual/bus-enumerator drivers | Require additional bus/PnP/URB, radio/authentication or proprietary lower-edge frameworks. A `Net` INF classification does not make them PCI Ethernet. |
 | x64, IA64 and other architectures | CiukiOS's kernel and ABI are i686/32-bit. PE32+ census support is inventory only. |
+
+fx-ndis round 29: NT NDIS 5 protocol and intermediate drivers are no longer excluded; their registration,
+binding and I/O are served by the binding engine ([the user host](ndis-user-host.md), "Round 29"). The other
+rows stand.
 | Windows services, coinstallers, arbitrary kernel extensions and ring-0 game protection | No complete NT executive, service manager or arbitrary device-control personality. |
 
 **[ND2]** Keep the native `e100`, `rtl8139`, `ne2000` paths as the default for

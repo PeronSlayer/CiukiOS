@@ -215,10 +215,6 @@ struct ndis_nt_services {
         const uint16_t *description,*location;
         const uint8_t *boot,*bus_guid;
         uint32_t boot_bytes,legacy_bus,bus_number,address,capabilities;
-        /* Round 28 (lead decision 4): the translated boot configuration
-         * (0 bytes when there is none or it has no translation). */
-        const uint8_t *boot_translated;
-        uint32_t boot_translated_bytes;
         bool bus_info,address_ok;
     } child;
     struct { uint32_t pdo,link;uint8_t guid[16];bool live,enabled; } interface[NDIS_NT_INTERFACES];

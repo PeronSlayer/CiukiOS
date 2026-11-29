@@ -76,7 +76,7 @@ static struct ndis_flag_table module_flags[NDIS_HOST_MODULES];
 static struct ndis_flag_workspace module_workspace[NDIS_HOST_MODULES];
 static struct { char folder[4096]; uint8_t *file[NDIS_HOST_MODULES]; uint32_t bytes[NDIS_HOST_MODULES];
                 char name[NDIS_HOST_MODULES][NDIS_MODULE_NAME]; unsigned count; } fetched;
-static unsigned modules_loaded,module_hosts,bus_seen,bus_loaded;
+static unsigned modules_loaded,module_hosts,bus_seen,bus_loaded,ans_seen,ans_loaded;
 static char module_refusal[200];
 static int fetch(void *ctx,const char *module,const void **file,uint32_t *bytes)
 {
@@ -130,6 +130,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     if(!bytes || n!=(size_t)st->st_size || (!bus && !imports_ndis(bytes,n))) { free(bytes);return 0; }
     if(bus) bus_seen++;else ndis_files++;
     int yukon=!strcasecmp(leaf,"yk51x86.sys");yukon_seen+=yukon;
+    int ans=!strcasecmp(leaf,"ianswxp.sys") || !strcasecmp(leaf,"iansw2k.sys");ans_seen+=(unsigned)ans;   /* round 29 */
     int realtek=!strcasecmp(leaf,"Rtnic.sys") || !strcasecmp(leaf,"Rtlnic.sys") || !strcasecmp(leaf,"Rtlnicxp.sys");realtek_seen+=realtek;
     int unlocked=0;for(unsigned i=0;i<sizeof(round20)/sizeof(round20[0]);i++) unlocked|=!strcasecmp(leaf,round20[i]);
     round20_seen+=(unsigned)unlocked;
@@ -173,7 +174,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     } else if(modules_ok && ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
         if(loaded<LOADED_LINES) { const char *rel=strstr(path,"third_party/");rel=rel?rel:path;
             const char *pack_rel=strchr(rel,')');snprintf(loaded_names[loaded],sizeof(loaded_names[0]),"%.159s",pack_rel?pack_rel+2:rel); }
-        loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;round20_loaded+=(unsigned)unlocked;round21_loaded+=(unsigned)data21;
+        loaded++;ans_loaded+=(unsigned)ans;yukon_loaded+=yukon;realtek_loaded+=realtek;round20_loaded+=(unsigned)unlocked;round21_loaded+=(unsigned)data21;
         assert(ntimage_unload(&d));
     } else {
         refused++;
@@ -223,10 +224,15 @@ int main(int argc,char **argv)
      * service-key writes, RtlQueryRegistryValues): NVSNPU.SYS and NVNRM.SYS
      * load in every NVIDIA host and the ten nvefd copies load after them. */
     printf("round 23 NVIDIA nForce: %u hosts with NVSNPU.SYS and NVNRM.SYS loaded; %u NDIS images loaded in all\n",module_hosts,loaded);
-    assert(modules_loaded>=20 && module_hosts>=10 && loaded>=104);
+    /* fx-ndis round 29: the protocol and NdisIM exports (binding.c) load the
+     * six Intel ANS images (ianswxp.sys, iansw2k.sys): 104 before, 110 after. */
+    assert(modules_loaded>=20 && module_hosts>=10 && loaded>=110);
     printf("round 23 nvnetbus.sys (the nForce bus driver, with NVNRM.SYS and NVSNPU.SYS): %u of %u loaded\n",bus_loaded,bus_seen);
     fprintf(log_file,"nvnetbus.sys: %u of %u loaded\n",bus_loaded,bus_seen);
     assert(bus_seen>=5 && bus_loaded==bus_seen);
+    printf("round 29 Intel ANS (ianswxp.sys/iansw2k.sys, protocol and NdisIM imports): %u of %u loaded\n",ans_loaded,ans_seen);
+    fprintf(log_file,"Intel ANS: %u of %u loaded\n",ans_loaded,ans_seen);
+    assert(ans_seen>=6 && ans_loaded==ans_seen);
     printf("PASS original miniports structural load\n");
     return 0;
 }

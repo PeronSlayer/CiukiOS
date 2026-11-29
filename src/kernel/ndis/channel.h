@@ -6,7 +6,7 @@
 struct ndis_channel_shared {
     struct ndis_ring_shared rx,tx;
     uint32_t rx_credit[NDIS_RING_SLOTS];
-    uint32_t callback[NDIS_RING_SLOTS][7];
+    uint32_t callback[NDIS_RING_SLOTS][8];   /* argc, then at most 7 arguments (round 29: ProtocolReceive) */
     uint32_t irq_result[2];
 };
 struct ndis_channel {

@@ -2091,3 +2091,82 @@ when the bus runs alone, with their own sequence (`config_bus_sequence`); the ch
 the rest. Restore reads the bus record first; a round-27 child record's "bus/" entries fill only what the bus
 record lacks and move to it at the next store. Each record is blocked on its own (unreadable, replaced). Both
 views share the service view's key bound so the re-keyed form always fits.
+
+### Round 29: the protocol and intermediate-driver binding engine (Intel ANS, first stage)
+
+Lead decisions of 2026-11-29 19:36. Sources (copies in the lane's `build/codex/r29/`): ReactOS 0.4.15
+`drivers/network/ndis/ndis/protocol.c` (NdisRegisterProtocol, ndisBindMiniportsToProtocol, NdisOpenAdapter,
+ProRequest, ProSend, NdisReEnumerateProtocolBindings), `miniport.c` (MiniIndicateReceivePacket,
+NdisReturnPackets) and `50stubs.c` (whose NdisIM* calls are unimplemented); Microsoft's NdisIM* reference
+(windows-driver-docs-ddi `ndis/nf-ndis-ndisiminitializedeviceinstanceex.md`, `...deinitializedeviceinstance`,
+`...cancelinitializedeviceinstance`, `...associateminiport`, `...getbindingcontext`,
+`nf-ndis-ndisreenumerateprotocolbindings.md`); Open Watcom 2.0 `h/nt/ddk/ndis.h` (the NdisSend,
+NdisSendPackets and NdisTransferData macros call the NDIS_OPEN_BLOCK's SendHandler, SendPacketsHandler and
+TransferDataHandler with its BindingHandle; the pack's `ianswxp.sys` imports none of the three).
+
+**The engine (`src/kernel/ndis/binding.c`).** Like the miniport upper edge, it runs no foreign code: every
+protocol or IM handler is a queued call collected by token. It holds the host's adapters, the registered
+protocols, their opens (NDIS_OPEN_BLOCK in the driver's pool, its public 108-byte prefix), the bind and
+unbind work, an adapter's request queue, the sends in flight, the indicated packets protocols hold, and the
+IM driver's virtual-miniport instances.
+
+* **Registration.** NdisRegisterProtocol accepts the NDIS 3.0, 4.0 and 5.0 characteristics (56, 76, 108
+  bytes; NDIS_STATUS_BAD_VERSION, NDIS_STATUS_BAD_CHARACTERISTICS as ReactOS), every handler inside a loaded
+  image, the name upcased as RtlUpcaseUnicodeString; a second registration of the same name fails.
+  NdisDeregisterProtocol fails while the protocol still has an open or bind work.
+* **Binding.** The handle is valid before any bind (ReactOS); the binds run after DriverEntry returns, on the
+  host's worker, one per protocol at a time, as Windows 2000 and later bind from a worker thread. The adapters
+  are the protocol's Linkage\Bind in order, else every adapter (ReactOS), never the virtual miniports of the
+  protocol's own IM driver (NetCfg's LowerRange excludes them). ProtocolBindAdapter receives the device name
+  and SystemSpecific1 `\Registry\Machine\System\CurrentControlSet\Services\<adapter>\Parameters\<PROTOCOL>`
+  (ReactOS). A PENDING bind waits for NdisCompleteBindAdapter, also when the driver completes it inside its
+  handler first; a completion inside a handler that then returns a final status is a driver error. After the
+  first pass the protocol gets NetEventBindsComplete with a NULL binding context. NdisReEnumerateProtocolBindings
+  binds what is configured and unbound.
+* **Opens.** NdisOpenAdapter: ADAPTER_NOT_FOUND for an adapter that is not started, the first matching
+  medium of the protocol's array (UNSUPPORTED_MEDIA otherwise), synchronous success as ReactOS. The open block
+  carries the protocol's completion and indication handlers and the host's SendHandler, SendPacketsHandler,
+  TransferDataHandler, ResetHandler and RequestHandler veneers (`CiukiOpen*`, which NdisGetRoutineAddress does
+  not return). NdisCloseAdapter pends while sends, requests or queued calls are outstanding and completes with
+  ProtocolCloseAdapterComplete.
+* **I/O.** Requests to one adapter run one at a time in arrival order; an immediate answer is NdisRequest's
+  status, a pended one completes with ProtocolRequestComplete and BytesWritten/BytesNeeded written to the
+  NDIS_REQUEST. NdisSend/SendHandler: a final status is returned without SendComplete; NdisSendPackets
+  completes every packet through ProtocolSendComplete. Receive indications go to ProtocolReceivePacket
+  unless the packet's status is NDIS_STATUS_RESOURCES (its INT result counts the NdisReturnPackets calls
+  that will follow; the miniport gets the packet back when the last one comes), else to ProtocolReceive with
+  the 14-byte header and the rest as lookahead in one host copy, MacReceiveContext the packet;
+  NdisGetReceivedPacket answers inside that ReceiveHandler only, never for a RESOURCES packet (that descriptor
+  is the miniport's again when its indication returns); NdisTransferData copies from that packet;
+  ProtocolReceiveComplete follows each batch. Status indications reach every open with the buffer copied.
+* **IM drivers.** NdisIMRegisterLayeredMiniport validates the NDIS 4.0/5.0/5.1 miniport characteristics as
+  NdisMRegisterMiniport does and keeps a copy for the virtual miniports; NdisIMAssociateMiniport links it to
+  the driver's protocol. NdisIMInitializeDeviceInstanceEx records the request (NDIS_STATUS_NOT_ACCEPTED when
+  that instance is already requested or running); MiniportInitialize runs once PnP has also started the
+  instance's device, possibly later, as Microsoft describes. NdisIMCancelInitializeDeviceInstance succeeds
+  only before MiniportInitialize. NdisIMDeInitializeDeviceInstance unbinds what is above the virtual
+  miniport, then queues MiniportHalt. NdisIMGetDeviceContext/GetBindingContext return the instance's context;
+  NdisIMNotifyPnPEvent succeeds for the NET_PNP_EVENT codes, since the binding above a CiukiOS virtual miniport
+  is the native netif, which does not veto.
+* **Containment.** A handler that does not return in 5 s, a pended bind, unbind or close not completed in
+  30 s, an unbind that leaves its binding open, a second send of a packet in flight, a return of a packet
+  nobody holds, a completion for an unknown context and a negative ProtocolReceivePacket count are faults:
+  the host stops as for any miniport fault (the attempt record applies).
+
+**Host changes.** Every host has an engine (`struct ndis_native.binding`), polled with the miniport. The
+callback vector carries seven arguments (ProtocolReceive takes seven; `ndis_dispatch.asm`, `channel.h`).
+The services read up to eleven argument words (NdisOpenAdapter). 28 NDIS services are appended (operations
+130-157), within the existing veneer pages.
+
+**State after this stage.** The six Intel ANS images (`ianswxp.sys`, `iansw2k.sys`) load: 110 of 118 pack
+NDIS images (104 before). No adapter is offered to protocols yet and no virtual miniport is started in a real
+host (`instance_start` refuses): an IM driver registers and finds nothing to bind, as on Windows without
+bindings. Next stages: the physical miniport's upper edge to the engine (its receive indications, send
+completions, request completions) and the virtual miniport as the second adapter model whose upper edge is
+netif; the package kinds for NetTrans protocols and root-enumerated virtual-miniport instances; the NetCfg
+notify object (`PRONtObj.dll`) as an in-process COM object in an isolated Win32 helper, which creates the
+instances (teams, VLANs).
+
+**Translated boot configuration (decision 3).** DevicePropertyBootConfigurationTranslated answers
+STATUS_NOT_SUPPORTED, as Windows XP does (OSR NTDEV, 2010-12-14); this supersedes round 28's translated
+answer. `ndis_pnp_translate` remains, unused by any property.

@@ -259,6 +259,31 @@ int ndis_native_config_restore_part(struct ndis_native *n,unsigned part,const ui
 }
 int ndis_native_config_restore(struct ndis_native *n,const uint8_t seal[32],const uint8_t *record,size_t bytes)
 { return ndis_native_config_restore_part(n,NDIS_CONFIG_PART_OWN,seal,record,bytes); }
+/* fx-ndis round 29: the binding engine's host operations. */
+static int bind_read(void *ctx,uint32_t at,void *out,uint32_t bytes) { struct ndis_native *n=ctx;return n->nt.ops.read(n,at,out,bytes); }
+static int bind_write(void *ctx,uint32_t at,const void *in,uint32_t bytes) { struct ndis_native *n=ctx;return n->nt.ops.write(n,at,in,bytes); }
+static uint32_t bind_alloc(void *ctx,uint32_t bytes) { struct ndis_native *n=ctx;return ndis_nt_pool(&n->nt,0,bytes,0x444e4942u); }
+static int bind_free(void *ctx,uint32_t at) { struct ndis_native *n=ctx;return ndis_nt_free(&n->nt,at); }
+static uint64_t bind_now(void *ctx) { (void)ctx;return ndis_execution_now(); }
+static bool bind_executable(void *ctx,uint32_t fn)
+{
+    struct ndis_native *n=ctx;
+    if(n->host.image && ntimage_executable(n->host.image,fn)) return true;
+    for(unsigned i=0;i<n->module_count;i++) if(ntimage_executable(&n->modules[i]->image,fn)) return true;
+    return false;
+}
+static void bind_fault(void *ctx,const char *why) { struct ndis_native *n=ctx;ndis_mp_fault(&n->miniport,why); }
+static void bind_record(void *ctx,const char *what) { record(ctx,what); }
+/* No adapter is registered with the engine yet, so these are unreachable;
+ * they answer as an adapter that is not there. */
+static uint32_t bind_send(void *ctx,unsigned a,uint32_t p) { (void)ctx;(void)a;(void)p;return NDIS_BIND_ADAPTER_NOT_READY; }
+static uint32_t bind_request(void *ctx,unsigned a,bool set,uint32_t oid,uint32_t buffer,uint32_t bytes,uint32_t *done,uint32_t *needed)
+{ (void)ctx;(void)a;(void)set;(void)oid;(void)buffer;(void)bytes;*done=*needed=0;return NDIS_BIND_ADAPTER_NOT_READY; }
+static uint32_t bind_reset(void *ctx,unsigned a) { (void)ctx;(void)a;return NDIS_BIND_ADAPTER_NOT_READY; }
+static void bind_returned(void *ctx,unsigned a,uint32_t p) { (void)ctx;(void)a;(void)p; }
+static int bind_instance_start(void *ctx,unsigned i,uint32_t chars,uint32_t bytes,uint32_t context)
+{ (void)ctx;(void)i;(void)chars;(void)bytes;(void)context;return 0; }
+static int bind_instance_halt(void *ctx,unsigned i) { (void)ctx;(void)i;return 0; }
 int ndis_native_miniport_init(struct ndis_native *n)
 {
     struct ndis_mp_ops ops={n,queue,result,interrupt,link,record};
@@ -267,6 +292,15 @@ int ndis_native_miniport_init(struct ndis_native *n)
     n->miniport.raw_irq=n->pci.irq_line;
     if(!ndis_services_init(&n->ndis,&n->miniport,&services,n->runtime_base+256+NDIS_NT_EXPORTS*32)) return 0;
     n->ndis.bus_number=n->pci.bus;
+    {
+        const uint32_t veneers=n->runtime_base+256+NDIS_NT_EXPORTS*32;
+        struct ndis_bind_ops b={n,bind_read,bind_write,bind_alloc,bind_free,bind_now,bind_executable,queue,result,bind_fault,
+            bind_record,bind_send,bind_request,bind_reset,bind_returned,bind_instance_start,bind_instance_halt,
+            veneers+NDIS_OP_CiukiOpenSend*32u,veneers+NDIS_OP_CiukiOpenSendPackets*32u,veneers+NDIS_OP_CiukiOpenTransferData*32u,
+            veneers+NDIS_OP_CiukiOpenReset*32u,veneers+NDIS_OP_CiukiOpenRequest*32u};
+        if(!ndis_bind_init(&n->binding,&b)) return 0;
+        n->ndis.binding=&n->binding;
+    }
     /* Stable, host-owned instance name; vendor installation parameters are
      * filled only by the selected f6-07 manifest, never pack-wide defaults. */
     uint16_t name[]={'C','i','u','k','i','O','S',' ','E','t','h','e','r','n','e','t',0};

@@ -680,12 +680,75 @@ int ndis_services_child_resources(struct ndis_services *s,uint32_t raw,uint32_t 
     s->child_resources=true;s->child_bytes=bytes;
     s->resources_raw=bytes?raw:0;s->resources_translated=bytes?translated:0;return 1;
 }
+/* fx-ndis round 29: the protocol and NdisIM calls (binding.c). Status
+ * outputs are written by the engine. Without an engine the calls refuse
+ * honestly: no adapter is offered to protocols in such a host. */
+static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32_t *a)
+{
+    struct ndis_binding *e=s->binding;
+    if(op==NDIS_OP_CiukiOpenSend || op==NDIS_OP_CiukiOpenSendPackets || op==NDIS_OP_CiukiOpenTransferData ||
+       op==NDIS_OP_CiukiOpenReset || op==NDIS_OP_CiukiOpenRequest) {
+        if(!e) return fault(s,"ndis-open-handler-without-binding");   /* no open block can exist */
+    }
+    if(!e) {
+        switch(op) {
+        case NDIS_OP_NdisRegisterProtocol:output(s,a[1],0);return output(s,a[0],NDIS_NOT_SUPPORTED),0;
+        case NDIS_OP_NdisOpenAdapter:output(s,a[1],NDIS_FAILURE);return output(s,a[0],0xc0010006u),0;  /* ADAPTER_NOT_FOUND */
+        case NDIS_OP_NdisDeregisterProtocol:case NDIS_OP_NdisCloseAdapter:case NDIS_OP_NdisRequest:case NDIS_OP_NdisReset:
+        case NDIS_OP_NdisSend:case NDIS_OP_NdisTransferData:
+            return output(s,a[0],NDIS_FAILURE),0;
+        case NDIS_OP_NdisIMRegisterLayeredMiniport:output(s,a[3],0);return NDIS_NOT_SUPPORTED;
+        case NDIS_OP_NdisIMInitializeDeviceInstanceEx:case NDIS_OP_NdisIMDeInitializeDeviceInstance:
+        case NDIS_OP_NdisIMCancelInitializeDeviceInstance:case NDIS_OP_NdisIMNotifyPnPEvent:return NDIS_FAILURE;
+        default:return 0;
+        }
+    }
+    uint32_t status;
+    switch(op) {
+    case NDIS_OP_NdisRegisterProtocol:return ndis_bind_register_protocol(e,a[0],a[1],a[2],a[3]);
+    case NDIS_OP_NdisDeregisterProtocol:return ndis_bind_deregister_protocol(e,a[0],a[1]);
+    case NDIS_OP_NdisOpenAdapter:return ndis_bind_open_adapter(e,a);
+    case NDIS_OP_NdisCloseAdapter:return ndis_bind_close_adapter(e,a[0],a[1]);
+    case NDIS_OP_NdisCompleteBindAdapter:return ndis_bind_complete_bind(e,a[0],a[1],a[2]);
+    case NDIS_OP_NdisCompleteUnbindAdapter:return ndis_bind_complete_unbind(e,a[0],a[1]);
+    case NDIS_OP_NdisRequest:(void)ndis_bind_request_service(e,a[0],a[1],a[2]);return 0;
+    case NDIS_OP_NdisReset:(void)ndis_bind_reset_service(e,a[0],a[1]);return 0;
+    case NDIS_OP_CiukiOpenRequest:return ndis_bind_request_service(e,0,a[0],a[1]);
+    case NDIS_OP_CiukiOpenReset:return ndis_bind_reset_service(e,0,a[0]);
+    case NDIS_OP_NdisSend:status=ndis_bind_send(e,a[1],a[2]);return output(s,a[0],status),0;
+    case NDIS_OP_CiukiOpenSend:return ndis_bind_send(e,a[0],a[1]);
+    case NDIS_OP_NdisSendPackets:case NDIS_OP_CiukiOpenSendPackets:return ndis_bind_send_packets(e,a[0],a[1],a[2]);
+    case NDIS_OP_NdisTransferData: {
+        /* Status, NdisBindingHandle, MacReceiveContext, ByteOffset,
+         * BytesToTransfer, Packet, BytesTransferred. */
+        const uint32_t t[6]={a[1],a[2],a[3],a[4],a[5],a[6]};
+        status=ndis_bind_transfer(e,t);return output(s,a[0],status),0;
+    }
+    case NDIS_OP_CiukiOpenTransferData:return ndis_bind_transfer(e,a);
+    case NDIS_OP_NdisReturnPackets:return ndis_bind_return_packets(e,a[0],a[1]);
+    case NDIS_OP_NdisGetReceivedPacket:return ndis_bind_get_received_packet(e,a[0],a[1]);
+    case NDIS_OP_NdisReEnumerateProtocolBindings:return ndis_bind_reenumerate(e,a[0]);
+    case NDIS_OP_NdisIMRegisterLayeredMiniport:return ndis_bind_im_register(e,a[0],a[1],a[2],a[3]);
+    case NDIS_OP_NdisIMDeregisterLayeredMiniport:return ndis_bind_im_deregister(e,a[0]);
+    case NDIS_OP_NdisIMAssociateMiniport:return ndis_bind_im_associate(e,a[0],a[1]);
+    case NDIS_OP_NdisIMInitializeDeviceInstanceEx:return ndis_bind_im_initialize(e,a[0],a[1],a[2]);
+    case NDIS_OP_NdisIMDeInitializeDeviceInstance:return ndis_bind_im_deinitialize(e,a[0]);
+    case NDIS_OP_NdisIMCancelInitializeDeviceInstance:return ndis_bind_im_cancel(e,a[0],a[1]);
+    case NDIS_OP_NdisIMGetDeviceContext:return ndis_bind_im_device_context(e,a[0]);
+    case NDIS_OP_NdisIMGetBindingContext:return ndis_bind_im_binding_context(e,a[0]);
+    case NDIS_OP_NdisIMNotifyPnPEvent:return ndis_bind_im_notify_pnp(e,a[0],a[1]);
+    default:return fault(s,"ndis-binding-service");
+    }
+}
 uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
 {
     if(!live(s)) return NDIS_FAILURE;
     if(op>=NDIS_SERVICE_COUNT || !specs[op].implemented) return fault(s,"ndis-unsupported-service");
-    uint32_t a[8]={0};
+    uint32_t a[11]={0};
+    _Static_assert(sizeof(a)/4>=11,"NdisOpenAdapter takes eleven arguments");
+    if(specs[op].argc>sizeof(a)/4) return fault(s,"ndis-service-arguments");
     if(specs[op].argc && !rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
+    if(op>=NDIS_OP_NdisRegisterProtocol && op<=NDIS_OP_CiukiOpenRequest) return binding_service(s,op,a);
     struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;uint8_t old=0;
     switch(op) {
     case NDIS_OP_NdisEqualString: {
@@ -1145,7 +1208,10 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         struct ndis_nt_string name;uint16_t text[128];
         if(!rd(s,a[0],&name,8) || !name.length || (name.length&1) || name.length>name.maximum || name.length>sizeof(text) ||
            !rd(s,name.buffer,text,name.length)) return 0;
-        for(unsigned i=0;i<NDIS_SERVICE_COUNT;i++) if(specs[i].implemented) {
+        /* Round 29: the host's own open-block and receive veneers (Ciuki*)
+         * are no ndis.sys routines; MmGetSystemRoutineAddress-style lookups
+         * return NULL for them, as Windows does for an unknown name. */
+        for(unsigned i=0;i<NDIS_SERVICE_COUNT;i++) if(specs[i].implemented && strncmp(specs[i].name,"Ciuki",5)) {
             unsigned j=0;for(;j<name.length/2 && specs[i].name[j] && specs[i].name[j]==text[j];j++);
             if(j==name.length/2 && !specs[i].name[j]) return veneer(s,(enum ndis_service_operation)i);
         }
