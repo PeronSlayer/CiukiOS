@@ -26,6 +26,10 @@
 #include "src/kernel/ndis/flags.h"
 static struct ndis_flag_table flag_table;
 static struct ndis_flag_workspace flag_workspace;
+/* Round 20: relocation tables beyond the initial operand array grow, as
+ * the kernel binding grows them (installed.c workspace_allocate). */
+static void *grow(void *ctx,uint32_t bytes) { (void)ctx;return malloc(bytes); }
+static void shrink(void *ctx,void *p,uint32_t bytes) { (void)ctx;(void)bytes;free(p); }
 static void *allocate(void *ctx,uint32_t preferred,uint32_t n,uint32_t *base)
 { (void)ctx;(void)preferred;void *p=calloc(1,n);*base=0x00400000u;return p; }
 static void release(void *ctx,void *p,uint32_t n) { (void)ctx;(void)n;free(p); }
@@ -44,6 +48,11 @@ static void record(void *ctx,const char *file,const char *module,const char *nam
 #define REASONS 64u
 static struct { char reason[200]; unsigned count; char files[3][160]; } reasons[REASONS];
 static unsigned ndis_files, loaded, refused, skipped, yukon_loaded, yukon_seen, realtek_loaded, realtek_seen;
+/* Round 20: the families its exports, switch forms and relocation growth
+ * unlocked; every copy must load. */
+static const char *const round20[]={"bcmwl5.sys","bcmwl5a.sys","bcm4sbe5.sys","bcm4sbxp.sys","ixgb325.sys","ixgb3251.sys",
+                                    "e1e5032.sys","EL99XN51.sys","EL99XND5.sys","nvenet.sys","pcx500.sys"};
+static unsigned round20_seen,round20_loaded;
 #define LOADED_LINES 128u
 static char loaded_names[LOADED_LINES][160];
 static FILE *log_file;
@@ -80,6 +89,8 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     const char *leaf=strrchr(path,'/');leaf=leaf?leaf+1:path;
     int yukon=!strcasecmp(leaf,"yk51x86.sys");yukon_seen+=yukon;
     int realtek=!strcasecmp(leaf,"Rtnic.sys") || !strcasecmp(leaf,"Rtlnic.sys") || !strcasecmp(leaf,"Rtlnicxp.sys");realtek_seen+=realtek;
+    int unlocked=0;for(unsigned i=0;i<sizeof(round20)/sizeof(round20[0]);i++) unlocked|=!strcasecmp(leaf,round20[i]);
+    round20_seen+=(unsigned)unlocked;
     struct ntimage d={0};
     struct ntimage_platform p={.memory={.allocate=allocate,.release=release},.resident=resident,.record=record,
         .image_budget=NDIS_IMAGE_LIMIT,.user_host=true,.user_import=user_import,.flag_table=&flag_table,
@@ -88,7 +99,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     if(ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
         if(loaded<LOADED_LINES) { const char *rel=strstr(path,"third_party/");rel=rel?rel:path;
             const char *pack_rel=strchr(rel,')');snprintf(loaded_names[loaded],sizeof(loaded_names[0]),"%.159s",pack_rel?pack_rel+2:rel); }
-        loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;
+        loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;round20_loaded+=(unsigned)unlocked;
         assert(ntimage_unload(&d));
     } else {
         refused++;
@@ -97,6 +108,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
         note(why,path,!strncmp(why,"instruction-",12)?(uint32_t)d.scan_rva:0);
         if(realtek) fprintf(log_file,"Realtek miniport refused: %s (%s)\n",why,path);
         if(yukon) fprintf(log_file,"yk51x86.sys refused: %s at RVA 0x%x (%s)\n",why,(unsigned)d.scan_rva,path);
+        if(unlocked) fprintf(log_file,"round 20 family refused: %s (%s)\n",why,path);
     }
     free(bytes);
     return 0;
@@ -104,6 +116,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
 int main(int argc,char **argv)
 {
     assert(argc==3);
+    flag_workspace.allocate=grow;flag_workspace.release=shrink;
     log_file=fopen(argv[2],"w");assert(log_file);
     assert(!nftw(argv[1],visit,16,FTW_PHYS));
     fprintf(log_file,"NDIS miniports (.sys importing NDIS.SYS): %u; loaded: %u; refused: %u; unreadable or over %u bytes: %u\n",
@@ -118,6 +131,9 @@ int main(int argc,char **argv)
            ndis_files,loaded,refused,yukon_loaded,yukon_seen,realtek_loaded,realtek_seen);
     assert(yukon_seen && yukon_loaded==yukon_seen);
     assert(realtek_seen>=5 && realtek_loaded==realtek_seen);
+    printf("round 20 families (Broadcom bcmwl5/bcm4sbe5/bcm4sbxp, Intel ixgb325/e1e5032, 3Com EL99XN51/EL99XND5, NVIDIA nvenet, Cisco pcx500): %u of %u loaded\n",
+           round20_loaded,round20_seen);
+    assert(round20_seen>=20 && round20_loaded==round20_seen);
     printf("PASS original miniports structural load\n");
     return 0;
 }

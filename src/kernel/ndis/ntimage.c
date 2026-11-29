@@ -137,7 +137,7 @@ int ntimage_load(struct ntimage *d,const void *file,uint32_t n,const char *name,
     d->pe.file=0; d->pe.file_size=0;
     return 1;
 failed:
-    if(d->platform.flag_workspace) d->platform.flag_workspace->prepared_image=0;
+    if(d->platform.flag_workspace) { d->platform.flag_workspace->prepared_image=0;ndis_flags_workspace_release(d->platform.flag_workspace); }
     if(d->flags_prepared) { d->platform.flag_table->sealed=false;d->platform.flag_table->count=0;d->flags_prepared=false; }
     if(d->pe.image) { release(d,d->pe.image,d->pe.size); d->pe.image=0; }
     if(d->platform.record) d->platform.record(d->platform.memory.context,d->file,0,0,0,

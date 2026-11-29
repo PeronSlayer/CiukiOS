@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include "../../../sdk/private/system_ansi.h"
 #include "../../../sdk/private/ndis_names.h"
+#include "nt_services.h"
 #ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
 static bool dma_enable(struct ndis_services *s)
@@ -210,6 +211,11 @@ static uint32_t pool_free(struct ndis_services *s,uint32_t handle,bool packet)
 }
 static int config_handle(struct ndis_services *s,uint32_t handle)
 { for(unsigned i=0;i<16;i++) if(s->configuration[i].handle && s->configuration[i].handle==handle) return (int)i;return -1; }
+/* fx-ndis round 20: a handle reads the adapter view (the adapter's driver
+ * key) or, from NdisOpenProtocolConfiguration, the service view (the
+ * service key); both value-key prefixes are 8 bytes. */
+static const char *config_root(struct ndis_services *s,unsigned handle)
+{ return s->configuration[handle].service?"service/":"adapter/"; }
 static void config_path(struct ndis_services *s,unsigned handle,char path[128])
 {
     unsigned n=s->configuration[handle].length;
@@ -250,21 +256,27 @@ static int config_text(struct ndis_services *s,uint32_t address,struct config_te
 static int config_parameter(struct ndis_services *s,unsigned handle,const uint16_t *name,unsigned length,struct ndp_value_view *out)
 {
     char path[128];config_path(s,handle,path);
+    /* fx-ndis round 20: values the driver wrote (NdisWriteConfiguration)
+     * replace the installed ones, as a registry value does. */
+    struct ndp_value_view w;
+    for(unsigned i=0;s->ops.config_value && s->ops.config_value(s->ops.context,i,&w);i++)
+        if(!strncmp(w.key,config_root(s,handle),8) && ciuki_ndis_ansi_compare(w.key+8,path,0) &&
+           config_equal(w.name,name,length,false)) { *out=w;return 1; }
     for(unsigned i=0;i<config_count(s);i++) {
         struct ndp_value_view p;
         if(!ndp_value_at(s->parameters,i,&p)) return 0;
-        if(p.type!=NDP_PRIVATE_KEY && !strncmp(p.key,"adapter/",8) &&
+        if(p.type!=NDP_PRIVATE_KEY && !strncmp(p.key,config_root(s,handle),8) &&
            ciuki_ndis_ansi_compare(p.key+8,path,0) && config_equal(p.name,name,length,false)) { *out=p;return 1; }
     }
     return 0;
 }
-static uint32_t config_open(struct ndis_services *s,unsigned index,unsigned length,unsigned name_bytes)
+static uint32_t config_open(struct ndis_services *s,unsigned index,unsigned length,unsigned name_bytes,bool service)
 {
     unsigned slot=0;while(slot<16 && s->configuration[slot].handle) slot++;
     uint32_t handle=slot<16?pool_alloc(s,16+name_bytes+2):0;
     if(handle) {
         s->configuration[slot].handle=handle;s->configuration[slot].index=(uint16_t)index;
-        s->configuration[slot].length=(uint16_t)length;
+        s->configuration[slot].length=(uint16_t)length;s->configuration[slot].service=service;
     }
     return handle;
 }
@@ -295,7 +307,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
         if(parent_bytes+(parent_bytes?1:0)+length>119) return output(s,a[0],NDIS_FAILURE);
         for(unsigned i=0;i<config_count(s);i++) {
             const char *candidate=config_key(s,i);
-            if(strncmp(candidate,"adapter/",8)) continue;
+            if(strncmp(candidate,config_root(s,(unsigned)parent),8)) continue;
             candidate+=8;
             if(parent_bytes && (!ciuki_ndis_ansi_compare(candidate,path,1) || candidate[parent_bytes]!='\\')) continue;
             unsigned start=(unsigned)parent_bytes+(parent_bytes?1u:0u);
@@ -305,7 +317,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
         unsigned index=0;
         for(unsigned i=0;i<config_count(s);i++) {
             const char *candidate=config_key(s,i);
-            if(strncmp(candidate,"adapter/",8)) continue;
+            if(strncmp(candidate,config_root(s,(unsigned)parent),8)) continue;
             candidate+=8;
             if(!ciuki_ndis_ansi_compare(candidate,path,1) && parent_bytes) continue;
             if(parent_bytes && candidate[parent_bytes]!='\\') continue;
@@ -316,7 +328,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
             bool duplicate=false;
             for(unsigned j=0;j<i;j++) {
                 const char *previous=config_key(s,j);
-                if(!strncmp(previous,"adapter/",8) && ciuki_ndis_ansi_compare(previous+8,requested,1)) { duplicate=true;break; }
+                if(!strncmp(previous,config_root(s,(unsigned)parent),8) && ciuki_ndis_ansi_compare(previous+8,requested,1)) { duplicate=true;break; }
             }
             if(duplicate) continue;
             if(index++==a[2]) { found=i;length=end;break; }
@@ -326,7 +338,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
     const char *key=config_key(s,found)+8;
     unsigned name_start=s->configuration[parent].length+(s->configuration[parent].length?1u:0u);
     unsigned name_bytes=by_index?(unsigned)(length-name_start)*2:0;
-    uint32_t handle=config_open(s,found,(unsigned)length,name_bytes);
+    uint32_t handle=config_open(s,found,(unsigned)length,name_bytes,s->configuration[parent].service);
     if(!handle) return output(s,a[0],NDIS_FAILURE);
     if(by_index) {
         uint8_t name[256]={0};size_t produced,required;
@@ -339,6 +351,26 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
     if(output(s,a[by_index?4:3],handle)) return NDIS_FAILURE;
     return output(s,a[0],NDIS_SUCCESS);
 }
+/* fx-ndis round 20: a REG_SZ value read as NdisParameterInteger (base 10)
+ * or NdisParameterHexInteger (base 16) whose characters are all digits of
+ * that base (NULs skipped) is returned as NdisParameterInteger, converted as
+ * RtlUnicodeStringToInteger does (ReactOS 0.4.15 drivers/network/ndis/ndis/
+ * config.c NdisReadConfiguration and IsValidNumericString). INF Ndi
+ * parameters are REG_SZ; drivers read them as integers. */
+static int config_numeric(const struct ndp_value_view *p,uint32_t requested,uint32_t *value)
+{
+    uint32_t base=requested==0?10:requested==1?16:0,total=0;bool digits=false,ended=false;
+    if(!base || p->type!=NDP_STRING || p->bytes<2) return 0;
+    for(uint32_t i=0;i<p->bytes;i++) {
+        uint8_t c=p->data[i];
+        if(!c) { ended=true;continue; }
+        uint32_t d=c>='0' && c<='9'?c-'0':c>='A' && c<='F'?c-'A'+10:c>='a' && c<='f'?c-'a'+10:99;
+        if(d>=base) return 0;
+        if(!ended) { total=total*base+d;digits=true; }
+    }
+    if(!digits) return 0;
+    *value=total;return 1;
+}
 static uint32_t read_configuration(struct ndis_services *s,const uint32_t *a)
 {
     int handle=config_handle(s,a[2]);
@@ -347,13 +379,17 @@ static uint32_t read_configuration(struct ndis_services *s,const uint32_t *a)
     struct ndp_value_view found;uint32_t type,bytes;
     if(!text || !config_parameter(s,(unsigned)handle,key.text,key.length,&found) || !ndis_config_measure(&found,&type,&bytes))
         return output(s,a[0],NDIS_FAILURE);
+    uint32_t numeric=0;bool converted=config_numeric(&found,a[4],&numeric);
+    if(converted) { type=0;bytes=4; }
     unsigned slot=0;while(slot<32 && s->config_value[slot].address) slot++;
     uint32_t at=slot<32?pool_alloc(s,16+bytes):0;
     if(!at) { output(s,a[0],NDIS_RESOURCES);return 0; }
-    /* The NT NDIS contract returns the stored type and ignores ParameterType.
-     * The separate Win9x entry ABI must not inherit this NT-specific rule. */
+    /* The stored type is returned (DWORD as integer, MULTI_SZ, binary); only
+     * a numeric REG_SZ read as an integer is converted (config_numeric,
+     * round 20). The separate Win9x entry ABI keeps its own rules. */
     uint32_t value[3]={type,0,0};uint8_t piece[256];
-    if(type<=1) {
+    if(converted) value[1]=numeric;
+    else if(type<=1) {
         if(bytes!=4 || !ndis_config_piece(&found,0,piece,4)) return fault(s,"ndis-configuration-type");
         value[1]=pe_u32(piece);
     } else if(type==2 || type==3) {
@@ -363,12 +399,202 @@ static uint32_t read_configuration(struct ndis_services *s,const uint32_t *a)
     s->config_value[slot].address=at;s->config_value[slot].handle=a[2];
     if(!wr(s,at,value,12)) return NDIS_FAILURE;
     /* fx-ndis round 14: the data in pieces (a v8 value may be 64 KiB). */
-    for(uint32_t done=0;done<bytes;) {
+    for(uint32_t done=0;!converted && done<bytes;) {
         uint32_t n=bytes-done;if(n>sizeof(piece)) n=sizeof(piece);
         if(!ndis_config_piece(&found,done,piece,n) || !wr(s,at+16+done,piece,n)) return NDIS_FAILURE;
         done+=n;
     }
     output(s,a[1],at);output(s,a[0],NDIS_SUCCESS);return 0;
+}
+/* NdisWriteConfiguration (ReactOS 0.4.15 drivers/network/ndis/ndis/config.c;
+ * Microsoft NdisWriteConfiguration): NdisParameterInteger and HexInteger are
+ * stored as REG_SZ text in base 10 and 16 (RtlIntegerToUnicodeString,
+ * uppercase, no prefix), String as REG_SZ, MultiString as REG_MULTI_SZ,
+ * Binary as REG_BINARY; another type is NDIS_STATUS_NOT_SUPPORTED. The
+ * value replaces one of the same name under the handle's key, or adds it.
+ * CiukiOS registry strings are in the system ANSI code page: a character it
+ * cannot represent fails the write (NDIS_STATUS_FAILURE), as Windows 98's
+ * ANSI registry refuses it (round 16 decision 1). PASSIVE_LEVEL only. */
+struct config_source { struct ndis_services *s;uint32_t buffer,units;bool multi;const char *text; };
+static int config_fill(void *ctx,uint8_t *out,uint32_t bytes)
+{
+    struct config_source *c=ctx;
+    if(c->text) { for(uint32_t i=0;i<bytes;i++) out[i]=(uint8_t)c->text[i];return 1; }
+    uint32_t done=0;
+    if(!c->multi || c->units) for(uint16_t chunk[128];done<c->units;) {
+        uint32_t n=c->units-done;if(n>128) n=128;size_t produced,required;
+        if(!rd(c->s,c->buffer+done*2,chunk,n*2) ||
+           ciuki_ansi_from_utf16(ciuki_system_ansi_page(),chunk,n,out+done,bytes-done,&produced,&required)!=CIUKI_ANSI_OK ||
+           produced!=n) return 0;
+        done+=n;
+    }
+    /* REG_SZ gains its terminator; REG_MULTI_SZ its final empty string. */
+    while(done<bytes) out[done++]=0;
+    return 1;
+}
+static int config_fill_binary(void *ctx,uint8_t *out,uint32_t bytes)
+{ struct config_source *c=ctx;return !bytes || rd(c->s,c->buffer,out,bytes); }
+static uint32_t write_configuration(struct ndis_services *s,const uint32_t *a)
+{
+    int handle=config_handle(s,a[1]);
+    if(handle<0 || s->miniport->nt->host->irql) return fault(s,"ndis-configuration-handle");
+    struct config_text key;int text=config_text(s,a[2],&key);if(text<0) return NDIS_FAILURE;
+    uint32_t parameter[3];if(!rd(s,a[3],parameter,12)) return NDIS_FAILURE;
+    char name[sizeof(key.text)/sizeof(key.text[0])*1+1],path[128],full[136],digits[12];size_t produced,required;
+    if(!text || !key.length || ciuki_ansi_from_utf16(ciuki_system_ansi_page(),key.text,key.length,name,sizeof(name)-1,
+        &produced,&required)!=CIUKI_ANSI_OK) return output(s,a[0],NDIS_FAILURE);
+    name[produced]=0;config_path(s,(unsigned)handle,path);
+    memcpy(full,config_root(s,(unsigned)handle),8);memcpy(full+8,path,strlen(path)+1);
+    struct config_source source={.s=s};uint32_t type,bytes;
+    switch(parameter[0]) {
+    case 0:case 1: {
+        /* RtlIntegerToUnicodeString: unsigned digits, uppercase hex. */
+        unsigned base=parameter[0]?16:10,n=0;char rev[12];uint32_t v=parameter[1];
+        do { rev[n++]="0123456789ABCDEF"[v%base];v/=base; } while(v);
+        for(unsigned i=0;i<n;i++) digits[i]=rev[n-1-i];
+        digits[n]=0;source.text=digits;type=NDP_STRING;bytes=n+1;break;
+    }
+    case 2:case 3: {
+        uint16_t length=(uint16_t)parameter[1];
+        if(length&1) return output(s,a[0],NDIS_FAILURE);
+        source.buffer=parameter[2];source.units=length/2u;source.multi=parameter[0]==3;
+        type=parameter[0]==2?NDP_STRING:NDP_MULTI_STRING;
+        /* The counted text plus its terminator (REG_SZ), or the terminators
+         * a REG_MULTI_SZ still lacks (the last string's, the list's). */
+        uint32_t extra=1;
+        if(source.multi) {
+            uint16_t last=1,before=1;
+            if(source.units>=1 && !rd(s,source.buffer+(source.units-1)*2,&last,2)) return NDIS_FAILURE;
+            if(source.units>=2 && !rd(s,source.buffer+(source.units-2)*2,&before,2)) return NDIS_FAILURE;
+            extra=!source.units || last?2:(source.units==1 || before)?1:0;
+        }
+        bytes=source.units+extra;break;
+    }
+    case 4:
+        source.buffer=parameter[2];source.units=(uint16_t)parameter[1];type=NDP_BINARY;bytes=source.units;
+        break;
+    default:return output(s,a[0],NDIS_NOT_SUPPORTED);
+    }
+    if(!s->ops.config_write) return output(s,a[0],NDIS_RESOURCES);
+    uint32_t status=type==NDP_BINARY?s->ops.config_write(s->ops.context,full,name,type,bytes,config_fill_binary,&source):
+        s->ops.config_write(s->ops.context,full,name,type,bytes,config_fill,&source);
+    if(!live(s)) return NDIS_FAILURE;
+    return output(s,a[0],status);
+}
+/* NdisMAllocateSharedMemory's common buffer: WB aliases use a pinned pool
+ * run (the initial arena or an expansion run; each is physically
+ * contiguous). UC requests cannot alias its WB direct map; fail allocation
+ * rather than invent UC memory. *at 0 when nothing was allocated; 0 return:
+ * the host faulted. */
+static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cached,uint32_t *at,uint32_t physical[2])
+{
+    struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;
+    unsigned i=0;while(i<16 && s->shared[i].live) i++;
+    *at=0;physical[0]=physical[1]=0;
+    if(m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && (cached&255)==1 && i<16 && bytes) {
+        *at=pool_alloc(s,bytes);
+        if(*at && !ndis_nt_pool_physical(r,*at,bytes,&physical[0],NULL)) { ndis_nt_free(r,*at);*at=0; }
+        if(*at) {
+            struct mm_pin p={.generation=m->generation,.first_pfn=physical[0]/4096,
+                .pages=((physical[0]&4095)+bytes+4095)/4096,.direction=MM_PIN_BIDIRECTIONAL,.alignment=1,.address_mask=UINT32_MAX};
+            if(!mm_pin || mm_pin(&p)) { ndis_nt_free(r,*at);*at=0;physical[0]=0; }
+            else { s->shared[i].address=*at;s->shared[i].bytes=bytes;s->shared[i].physical=physical[0];
+                s->shared[i].cached=true;s->shared[i].pin=p;s->shared[i].live=true; }
+        }
+    }
+    if(*at && !dma_enable(s)) { fault(s,"ndis-bus-master-enable");return 0; }
+    return 1;
+}
+/* NdisMGetDeviceProperty (ReactOS 0.4.15 drivers/network/ndis/ndis/
+ * miniport.c; Microsoft NdisMGetDeviceProperty): each non-NULL output gets
+ * the adapter's PDO (the PCI bus driver's: FILE_DEVICE_CONTROLLER,
+ * DO_BUS_ENUMERATED_DEVICE, as ReactOS drivers/bus/pci/fdo.c creates it),
+ * NDIS's FDO (FILE_DEVICE_PHYSICAL_NETCARD, attached above the PDO), the
+ * next device object below the FDO (the PDO: no filter is attached), and
+ * the CM_RESOURCE_LISTs: one full descriptor (PCIBus, the bus number) with
+ * the partial list NdisMQueryAdapterResources returns, raw and translated.
+ * The x86 HAL translates port and memory ranges unchanged and an ISA/PCI
+ * interrupt line L to vector 0x30+L at IRQL 27-L (ReactOS hal/halx86
+ * PRIMARY_VECTOR_BASE and VECTOR2IRQL). The records stay in the host's pool
+ * for its lifetime, as the miniport block's do. */
+static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
+{
+    struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;
+    if(a[0]!=m->adapter || r->host->irql) return fault(s,"ndis-device-property");
+    if(!r->device_pdo) {
+        uint8_t object[NDIS_NT_DEVICE_OBJECT];
+        uint32_t pdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT),fdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT);
+        if(!pdo || !fdo) return fault(s,"ndis-device-property-pool");
+        ndis_nt_device_object(object,1,0x04,0x1000,fdo);if(!wr(s,pdo,object,sizeof(object))) return NDIS_FAILURE;
+        ndis_nt_device_object(object,2,0x17,0,0);if(!wr(s,fdo,object,sizeof(object))) return NDIS_FAILURE;
+        r->device_pdo=pdo;r->device_fdo=fdo;
+    }
+    if(!s->resources_raw) {
+        uint8_t partial[128],list[140];
+        unsigned n=s->ops.resources(s->ops.context,partial,sizeof(partial));
+        if(n<8 || n>sizeof(partial) || (n-8)%16) return fault(s,"ndis-resource-list");
+        pe_put32(list,1);pe_put32(list+4,5);pe_put32(list+8,s->bus_number);memcpy(list+12,partial,n);
+        uint32_t raw=pool_alloc(s,12+n),translated=pool_alloc(s,12+n);
+        if(!raw || !translated || !wr(s,raw,list,12+n)) return fault(s,"ndis-device-property-pool");
+        for(unsigned i=0;i+16<=n-8;i+=16) {
+            uint8_t *d=list+12+8+i;
+            if(d[0]==2) { uint32_t line=pe_u32(d+4);pe_put32(d+4,line<=27?27-line:0);pe_put32(d+8,0x30+line); }
+        }
+        if(!wr(s,translated,list,12+n)) return NDIS_FAILURE;
+        s->resources_raw=raw;s->resources_translated=translated;
+    }
+    const uint32_t values[5]={r->device_pdo,r->device_fdo,r->device_pdo,s->resources_raw,s->resources_translated};
+    for(unsigned i=0;i<5;i++) if(a[1+i] && output(s,a[1+i],values[i])) return NDIS_FAILURE;
+    return 0;
+}
+/* NdisOpenProtocolConfiguration(&Status, &Handle, ProtocolSection)
+ * (Microsoft; ReactOS 0.4.15 drivers/network/ndis/ndis/config.c opens the
+ * named registry key): the installed view serves the package's service key,
+ * named absolutely (\Registry\Machine\System\CurrentControlSet\Services\<s>)
+ * or below HKLM (System\CurrentControlSet\Services\<s>), and a handle reads
+ * its "service/" values. Any other key, such as the Windows 98 adapter key
+ * System\CurrentControlSet\Services\Class\Net\000n that NetWlan5.sys names,
+ * is not in it: NDIS_STATUS_FAILURE, as NT, which has no such key, answers. */
+static uint32_t open_protocol_configuration(struct ndis_services *s,const uint32_t *a)
+{
+    if(s->miniport->nt->host->irql) return fault(s,"ndis-configuration-irql");
+    struct config_text name;int text=config_text(s,a[2],&name);if(text<0) return NDIS_FAILURE;
+    char ansi[136];size_t produced,required;
+    const char *service=s->parameters?s->parameters->service:"";
+    if(!text || !service[0] || ciuki_ansi_from_utf16(ciuki_system_ansi_page(),name.text,name.length,ansi,sizeof(ansi)-1,
+        &produced,&required)!=CIUKI_ANSI_OK) return output(s,a[0],NDIS_FAILURE);
+    ansi[produced]=0;
+    const char *rest=ansi;
+    static const char machine[]="\\REGISTRY\\MACHINE",services[]="SYSTEM\\CURRENTCONTROLSET\\SERVICES";
+    if(ciuki_ndis_ansi_compare(rest,machine,1) && rest[sizeof(machine)-1]=='\\') rest+=sizeof(machine);
+    if(!ciuki_ndis_ansi_compare(rest,services,1) || rest[sizeof(services)-1]!='\\') return output(s,a[0],NDIS_FAILURE);
+    rest+=sizeof(services);
+    if(!ciuki_ndis_ansi_compare(rest,service,0)) return output(s,a[0],NDIS_FAILURE); /* the service key itself */
+    uint32_t handle=config_open(s,0,0,0,true);
+    if(!handle) return output(s,a[0],NDIS_RESOURCES);
+    if(output(s,a[1],handle)) return NDIS_FAILURE;
+    return output(s,a[0],NDIS_SUCCESS);
+}
+/* NdisReadPcmciaAttributeMemory / NdisWritePcmciaAttributeMemory(handle,
+ * offset, buffer, length): the bytes transferred (ReactOS 0.4.15
+ * drivers/network/ndis/ndis/hardware.c: HalGet/SetBusDataByOffset on the
+ * PCMCIAConfiguration space, which transfers nothing for an adapter that is
+ * not on a PC Card socket; Windows 2000 NDIS sends IRP_MN_READ/WRITE_CONFIG
+ * with PCCARD_ATTRIBUTE_MEMORY, which the PCI PDO fails the same way). */
+static uint32_t attribute_memory(struct ndis_services *s,const uint32_t *a,bool write)
+{
+    if(a[0]!=s->miniport->adapter || s->miniport->nt->host->irql>2) return fault(s,"ndis-attribute-memory");
+    if(!s->ops.attribute || !a[3]) return 0;
+    uint32_t done=0;uint8_t chunk[256];
+    while(done<a[3]) {
+        unsigned n=a[3]-done>sizeof(chunk)?(unsigned)sizeof(chunk):a[3]-done;
+        if(a[1]>UINT32_MAX-done || (write && !rd(s,a[2]+done,chunk,n))) return write?done:fault(s,"ndis-attribute-memory");
+        unsigned moved=s->ops.attribute(s->ops.context,write,a[1]+done,chunk,n);
+        if(moved>n) return fault(s,"ndis-attribute-memory");
+        if(!write && moved && !wr(s,a[2]+done,chunk,moved)) return 0;
+        done+=moved;if(moved<n) break;
+    }
+    return done;
 }
 /* NdisOpenFile (Microsoft; ReactOS misc.c prefixes \\SystemRoot\\System32\\
  * Drivers\\ and reads the whole file at open): counted name, components
@@ -726,23 +952,32 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         return a[0]==m->adapter && a[2]<r->map_registers && r->dma[a[2]].mdl==a[1] &&
             ndis_nt_dma_complete(r,a[2],m->generation,r->dma[a[2]].pin.ticket)?0:fault(s,"ndis-dma-complete");
     case NDIS_OP_NdisMAllocateSharedMemory: {
-        uint32_t at=0,physical[2]={0};unsigned i=0;while(i<16 && s->shared[i].live) i++;
-        /* WB aliases use a pinned pool run (the initial arena or an expansion
-         * run; each is physically contiguous). UC requests cannot alias its
-         * WB direct map; fail allocation rather than invent UC memory. */
-        if(a[0]==m->adapter && m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && a[2]==1 && i<16 && a[1]) {
-            at=pool_alloc(s,a[1]);
-            if(at && !ndis_nt_pool_physical(r,at,a[1],&physical[0],NULL)) { ndis_nt_free(r,at);at=0; }
-            if(at) {
-                struct mm_pin p={.generation=m->generation,.first_pfn=physical[0]/4096,
-                    .pages=((physical[0]&4095)+a[1]+4095)/4096,.direction=MM_PIN_BIDIRECTIONAL,.alignment=1,.address_mask=UINT32_MAX};
-                if(!mm_pin || mm_pin(&p)) { ndis_nt_free(r,at);at=0;physical[0]=0; }
-                else { s->shared[i].address=at;s->shared[i].bytes=a[1];s->shared[i].physical=physical[0];
-                    s->shared[i].cached=true;s->shared[i].pin=p;s->shared[i].live=true; }
-            }
-        }
-        if(at && !dma_enable(s)) return fault(s,"ndis-bus-master-enable");
+        uint32_t at=0,physical[2]={0};
+        if(a[0]==m->adapter && !shared_allocate(s,a[1],a[2],&at,physical)) return NDIS_FAILURE;
         output(s,a[3],at);return wr(s,a[4],physical,8)?0:NDIS_FAILURE;
+    }
+    case NDIS_OP_NdisMAllocateSharedMemoryAsync: {
+        /* ReactOS 0.4.15 drivers/network/ndis/ndis/memory.c: the common
+         * buffer is allocated as NdisMAllocateSharedMemory allocates it and
+         * the miniport's AllocateCompleteHandler receives it (NULL when the
+         * allocation failed) with the physical address by reference, at
+         * DISPATCH_LEVEL as Microsoft documents MiniportAllocateComplete
+         * (ReactOS calls it from a PASSIVE work item). Without the handler
+         * the memory could never reach the driver: NDIS_STATUS_FAILURE. */
+        if(a[0]!=m->adapter || r->host->irql>2) return fault(s,"ndis-shared-async");
+        if(!m->chars.allocate_complete) return NDIS_FAILURE;
+        uint32_t at=0,physical[2]={0},record=pool_alloc(s,8);
+        if(!record) return NDIS_FAILURE;
+        if(!shared_allocate(s,a[1],a[2],&at,physical) || !wr(s,record,physical,8)) return NDIS_FAILURE;
+        if(!ndis_mp_allocate_complete(m,at,record,a[1],a[3])) {
+            for(unsigned i=0;at && i<16;i++) if(s->shared[i].live && s->shared[i].address==at) {
+                if(mm_unpin) (void)mm_unpin(&s->shared[i].pin,m->generation);
+                s->shared[i].live=false;
+            }
+            if(at) ndis_nt_free(r,at);
+            ndis_nt_free(r,record);return NDIS_FAILURE;
+        }
+        return NDIS_PENDING;
     }
     case NDIS_OP_NdisMFreeSharedMemory:
         for(unsigned i=0;i<16;i++) if(s->shared[i].live && s->shared[i].address==a[3]) {
@@ -781,7 +1016,7 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         output(s,a[2],a[0]==m->adapter?s->resource_list:0);return a[0]==m->adapter && !a[1]?NDIS_SUCCESS:NDIS_FAILURE;
     case NDIS_OP_NdisOpenConfiguration: {
         if(r->host->irql) return fault(s,"ndis-configuration-irql");
-        uint32_t handle=a[2]==m->config?config_open(s,0,0,0):0;
+        uint32_t handle=a[2]==m->config?config_open(s,0,0,0,false):0;
         output(s,a[1],handle);return output(s,a[0],handle?NDIS_SUCCESS:NDIS_FAILURE);
     }
     case NDIS_OP_NdisOpenConfigurationKeyByName:return config_subkey(s,a,false);
@@ -795,6 +1030,22 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         memset(&s->configuration[i],0,sizeof(s->configuration[i]));return ndis_nt_free(r,a[0])?0:NDIS_FAILURE;
     }
     case NDIS_OP_NdisReadConfiguration:return read_configuration(s,a);
+    case NDIS_OP_NdisWriteConfiguration:return write_configuration(s,a);
+    case NDIS_OP_NdisMGetDeviceProperty:return device_property(s,a);
+    case NDIS_OP_NdisOpenProtocolConfiguration:return open_protocol_configuration(s,a);
+    case NDIS_OP_NdisIMCopySendPerPacketInfo:case NDIS_OP_NdisIMCopySendCompletePerPacketInfo: {
+        /* ReactOS 0.4.15 drivers/network/ndis/ndis/buffer.c: both copy the
+         * NDIS_PACKET_EXTENSION (12 per-packet info pointers, NDIS 5.1
+         * MaxPerPacketInfo) from SrcPacket to DstPacket; each packet's
+         * extension follows its NDIS_PACKET_OOB_DATA (32 bytes) at
+         * Private.NdisPacketOobOffset. */
+        uint16_t oob[2];uint8_t extension[48];
+        if(!rd(s,a[0]+30,&oob[0],2) || !rd(s,a[1]+30,&oob[1],2) ||
+           !rd(s,a[1]+oob[1]+32u,extension,sizeof(extension)) || !wr(s,a[0]+oob[0]+32u,extension,sizeof(extension))) return 0;
+        return 0;
+    }
+    case NDIS_OP_NdisReadPcmciaAttributeMemory:return attribute_memory(s,a,false);
+    case NDIS_OP_NdisWritePcmciaAttributeMemory:return attribute_memory(s,a,true);
     case NDIS_OP_NdisReadNetworkAddress: {
         int handle=config_handle(s,a[3]);
         if(handle<0 || r->host->irql) return fault(s,"ndis-network-address-handle");

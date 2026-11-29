@@ -30,7 +30,7 @@ static void setup(void)
     host=(struct ndis_user_host){.image=&image,.generation=7,.state=NDIS_HOST_LIVE,.virtual_if=true,
         .ops={.owned=owned,.notify=notify}};
 }
-static void patch(void) { assert(ndis_flags_patch(&image.pe,&table,&workspace,image.hash)); }
+static void patch(void) { if(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash)) { fprintf(stderr,"patch: %s at %u\n",workspace.error_reason,workspace.error_rva);assert(0); } }
 static void bp(struct trap_frame *tf,unsigned site)
 { tf->vector=3;tf->eip=0x100001+site;assert(ndis_flags_breakpoint(&host,tf,&access));assert(tf->eflags&0x200); }
 static void padding_and_rollback(void)
@@ -180,6 +180,66 @@ static void switch_tables(void)
         switch_bad();
     }
     puts("PASS bounded switch tables: all registers/CMP/JA forms, 4096 bytes, exact extents, 258 metadata cuts, target corruption and atomic refusal");
+}
+/* fx-ndis round 20: the Visual C++ 6 XOR/MOV-byte form (bcm4sbe5.sys) and
+ * the unoptimized frame-local form (ixgb325.sys) of the same switch.
+ * form 1: CMP index,bound; JA; XOR dest,dest (opcode xor_op); MOV dest8,[index+lookup]; JMP.
+ * form 2/3: CMP dword [EBP+disp8/disp32],bound; JA; MOV index,[EBP+disp]; MOVZX; JMP. */
+static void switch_form(unsigned form,unsigned index,unsigned dest,uint8_t xor_op,unsigned count,uint32_t local)
+{
+    setup();image.pe.sections[0].span=8192;image.pe.sections[1].rva=12288;image.pe.sections[1].span=4096;
+    image.pe.dirs[5]=(struct pe_directory){12288,0};
+    memory[16]=0x9c;memory[17]=0x9d;
+    uint8_t *c=memory+64;unsigned n=0;
+    if(form==1 || form>=4) { c[n++]=0x81;c[n++]=(uint8_t)(0xf8|index);pe_put32(c+n,count-1);n+=4; }
+    else if(form==2) { c[n++]=0x81;c[n++]=0x7d;c[n++]=(uint8_t)local;pe_put32(c+n,count-1);n+=4; }
+    else { c[n++]=0x81;c[n++]=0xbd;pe_put32(c+n,local);n+=4;pe_put32(c+n,count-1);n+=4; }
+    if(form==4) { c[n++]=0x88;c[n++]=0x45;c[n++]=0x2c; }                 /* MOV byte [EBP+2c],AL */
+    if(form==5) { c[n++]=0x89;c[n++]=0x84;c[n++]=0x24;pe_put32(c+n,0x100);n+=4; } /* MOV [ESP+100h],EAX */
+    if(form==6) { c[n++]=0x88;c[n++]=0xc1; }                              /* MOV CL,AL: a register */
+    if(form==7) { c[n++]=0x88;c[n++]=0x45;c[n++]=0x2c;c[n++]=0x89;c[n++]=0x45;c[n++]=0x30; } /* two stores */
+    c[n++]=0x0f;c[n++]=0x87;pe_put32(c+n,(uint32_t)(16-(64+n+4)));n+=4;
+    if(form==2) { c[n++]=0x8b;c[n++]=(uint8_t)(0x45|(index<<3));c[n++]=(uint8_t)local; }
+    if(form==3) { c[n++]=0x8b;c[n++]=(uint8_t)(0x85|(index<<3));pe_put32(c+n,local);n+=4; }
+    if(form==1) { c[n++]=xor_op;c[n++]=(uint8_t)(0xc0|(dest<<3)|dest);c[n++]=0x8a;c[n++]=(uint8_t)(0x80|(dest<<3)|index); }
+    else { c[n++]=0x0f;c[n++]=0xb6;c[n++]=(uint8_t)(0x80|(dest<<3)|index); }
+    switch_lookup_operand=64+n;pe_put32(c+n,image.pe.base+512);switch_relocation(64+n);n+=4;
+    c[n++]=0xff;c[n++]=0x24;c[n++]=(uint8_t)(0x85|(dest<<3));
+    switch_jump_operand=64+n;pe_put32(c+n,image.pe.base+6144);switch_relocation(64+n);
+    switch_entries=count<256?count:256;
+    for(unsigned i=0;i<count;i++) memory[512+i]=(uint8_t)i;
+    for(unsigned i=0;i<switch_entries;i++) { pe_put32(memory+6144+4*i,image.pe.base+16);switch_relocation(6144+4*i); }
+}
+static void switch_compiler_forms(void)
+{
+    unsigned good=0;
+    for(unsigned src=0;src<8;src++) if(src!=4) for(unsigned dst=0;dst<4;dst++) if(dst!=src)
+        for(unsigned op=0;op<2;op++) { switch_form(1,src,dst,op?0x31:0x33,200,0);switch_good(200);good++; }
+    for(unsigned form=2;form<=3;form++) for(unsigned src=0;src<8;src++) if(src!=4)
+        for(unsigned dst=0;dst<8;dst++) if(dst!=4) {
+            switch_form(form,src,dst,0,64,form==2?0xa4:0xfffffe00u);switch_good(64);good++;
+        }
+    for(unsigned form=4;form<=5;form++) for(unsigned src=0;src<8;src++) if(src!=4) {
+        switch_form(form,src,src,0,64,0);switch_good(64);good++;             /* MOVZX into the index (BCMWL5 A3) */
+    }
+    switch_form(6,2,1,0,64,0);switch_bad();switch_form(7,2,1,0,64,0);switch_bad();
+    /* Forms that do not establish the zero-extended byte or the guarded value. */
+    for(unsigned bad=0;bad<7;bad++) {
+        if(bad==0) switch_form(1,2,6,0x33,200,0);                         /* MOV DH: not the low byte of ESI */
+        if(bad==1) switch_form(1,2,2,0x33,200,0);                         /* dest is the index */
+        if(bad==2) { switch_form(1,2,1,0x33,200,0);memory[64+6+6+1]=0xc8; } /* XOR ECX,ECX's peer: XOR EAX,ECX */
+        if(bad==3) { switch_form(2,2,1,0,64,0xa4);memory[64+7+6+2]=0xa8; } /* MOV loads another local */
+        if(bad==4) switch_form(2,4,1,0,64,0xa4);                          /* ESP index */
+        if(bad==5) { switch_form(3,2,1,0,64,0xfffffe00u);pe_put32(memory+64+10+6+2,0xfffffe04u); }
+        if(bad==6) { switch_form(1,2,1,0x33,200,0);memory[64+6+6]=0x2b; } /* SUB is no zeroing */
+        switch_bad();
+    }
+    /* Recognized forms with invalid tables refuse as the MOVZX form does. */
+    switch_form(1,2,1,0x33,200,0);pe_put32(memory+switch_lookup_operand,image.pe.base+64);switch_bad();
+    assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
+    switch_form(2,2,1,0,64,0xa4);pe_put16(memory+12288+8,0);switch_bad();
+    assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
+    printf("PASS bounded switch tables, MSVC forms: %u XOR/MOV-byte, frame-local and scheduled-store cases, nine non-forms and invalid tables refused\n",good);
 }
 static void store_setup(const uint8_t *code,unsigned bytes)
 {
@@ -748,10 +808,56 @@ static void double_shift_stores(void)
 static void shift_stores(void) { }
 static void double_shift_stores(void) { }
 #endif
+/* fx-ndis round 20: a relocation table beyond the initial operand array
+ * (Intel PRO/Wireless w29n5x/w70n5x) grows through the allocator. */
+static unsigned grow_allocations,grow_releases;static bool grow_refuse;
+static void *grow_allocate(void *ctx,uint32_t bytes)
+{ (void)ctx;if(grow_refuse) return NULL;grow_allocations++;return malloc(bytes); }
+static void grow_release(void *ctx,void *p,uint32_t bytes) { (void)ctx;(void)bytes;grow_releases++;free(p); }
+static uint8_t *grow_image(unsigned operands,uint32_t *size,uint32_t first_rva)
+{
+    *size=0x40000;uint8_t *m=malloc(*size);assert(m);memset(m,0x90,*size);
+    m[0]=0x9c;                                                   /* one flag site in the code */
+    if(first_rva==1) m[0]=0x66,m[1]=0x9c;                       /* 66 9c with an operand inside it */
+    uint32_t dir=0x30000,at=dir,rva=first_rva;
+    for(unsigned done=0;done<operands;) {
+        uint32_t page=rva&~4095u,block=at;unsigned n=0;at+=8;
+        while(done<operands && (rva&~4095u)==page) { pe_put16(m+at,(uint16_t)(0x3000|(rva&4095)));at+=2;rva+=4;n++;done++; }
+        if(n&1) { pe_put16(m+at,0);at+=2;n++; }                  /* ABSOLUTE padding keeps blocks 4-aligned */
+        pe_put32(m+block,page);pe_put32(m+block+4,8+n*2);
+    }
+    image=(struct ntimage){.loaded=true,.hash={42},.platform={.user_host=true,.flag_table=&table},
+        .pe={.image=m,.base=0x400000,.size=*size,.section_count=2,
+        .sections={{.rva=0,.span=4096,.flags=0x60000000},{.rva=4096,.span=0x2c000,.flags=0xc0000000}}}};
+    image.pe.dirs[5]=(struct pe_directory){dir,at-dir};
+    return m;
+}
+static void relocation_growth(void)
+{
+    uint32_t size;
+    for(unsigned c=0;c<5;c++) {
+        memset(&table,0,sizeof(table));
+        struct ndis_flag_workspace *w=calloc(1,sizeof(*w));assert(w);
+        uint8_t *m=grow_image(c==3?NDIS_RELOC_OPERANDS:20000,&size,c==4?1:4096);
+        grow_allocations=grow_releases=0;grow_refuse=c==2;
+        if(c) { w->allocate=grow_allocate;w->release=grow_release; }
+        int ok=ndis_flags_patch(&image.pe,&table,w,image.hash);
+        if(c==0) assert(!ok && !strcmp(w->error_reason,"flag-relocation-operands-invalid")); /* no allocator: the initial array */
+        if(c==1) assert(ok && table.count==1 && m[0]==0xcc && grow_allocations==1 && grow_releases==1 && w->operand==w->initial && !w->grown);
+        if(c==2) assert(!ok && !strcmp(w->error_reason,"flag-relocation-memory") && !table.count && m[0]==0x9c);
+        if(c==3) assert(ok && !grow_allocations && !grow_releases);                         /* fits: no allocation */
+        if(c==4) assert(!ok && !strcmp(w->error_reason,"flag-relocation-boundary") && grow_allocations==grow_releases);
+        free(m);free(w);
+    }
+    puts("PASS flag sweep relocation operands: 20,000 HIGHLOW records grow through the allocator and are released; "
+         "no allocator or no memory refuses; a relocation over a flag site still refuses");
+}
 int main(void)
 {
     padding_and_rollback();
+    relocation_growth();
     switch_tables();
+    switch_compiler_forms();
     push_all_stores();
     scalar_stack_stores();enter_stores();enter_native_comparisons();mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
     setup();memory[0]=0x9c;memory[1]=0xfa;memory[2]=0x9c;memory[3]=0x9d;memory[4]=0x9d;

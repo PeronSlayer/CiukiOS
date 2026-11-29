@@ -805,3 +805,162 @@ unlock count: `NdisMAllocateSharedMemoryAsync` (4 3Com images),
 `ZwOpenKey`/`ZwQueryValueKey` (4 Intel), the contiguous-memory trio, and the
 WDM IRP path (`NdisMGetDeviceProperty`, `IoBuildSynchronousFsdRequest`,
 `IofCallDriver`: 10 Broadcom `bcmwl5.sys`).
+
+### Round 20: floating-point formats, configuration writes, the WDM IRP path, the service key, compiler switch forms
+
+Lead decisions of 2026-11-29 10:51 (dev diary round 20 directive): floating
+point in `sprintf`/`DbgPrint` as NT formats it; `NdisMRemoveMiniport`
+confirmed (no change); then `NdisWriteConfiguration`, the Broadcom set with
+a small IRP model, the PC Card calls, the Intel e1000 registry calls; the
+Microsoft compiler's jump-table forms in the flag sweep; and the relocation
+operand limit lifted (memory-bounded).
+
+**Floating point** (`nt_services.c` `crt_float`). ReactOS 0.4.15
+`sdk/lib/crt/printf/streamout.c` `format_float` is the NT CRT port the lead
+named, but it keeps 17 digits after the point, pads the rest and leaves
+`%a` as a FIXME. The conversion therefore follows the legacy msvcrt mode of
+Wine 10.0 `dlls/msvcrt/printf.h` (`pf_output_fp`, `pf_output_hex_fp`,
+`pf_output_special_fp` with `legacy_msvcrt_compat` and `three_digit_exp`),
+whose conformance tests (`dlls/msvcrt/tests/printf.c`) record native
+msvcrt's results, plus the native behaviour Wine marks TODO: the MSVC CRT
+converts through 17 significant digits (`$I10_OUTPUT` via `_fltout2`) and
+rounds the requested precision from that string (`"%.30f"` of 1/3 is
+`0.333333333333333310000000000000`). Rounding is half up, the exponent has
+at least three digits, `%g` trims trailing zeros unless `#`, `%a` prints 13
+hexadecimal digits (a digit of 8 or more rounds up), and infinity/NaN print
+Microsoft's pre-2015 forms (`1.#INF00`, `-1.#IND00`, `1.#QNAN0`, rounded as
+text: `"%.2f"` of infinity is `1.#J`, documented in Microsoft's "Format
+specification syntax: printf and wprintf functions"). Wine keeps left
+alignment on the suffix of a special value (`-1.#INF  `); native msvcrt
+builds the whole text first, so a left-aligned field pads after it here.
+The conversion is integer-only: exact decimal digits from a base-10^4
+big number (2^-1074 has 751 significant digits; 200 limbs), no `double`,
+no soft-float helper, no x87 or SSE instruction in the kernel object (the
+kernel is built with `-mno-80387`; `test_kernel_printf_integer_only` checks
+the object). The driver's FPU state, which `KeSaveFloatingPointState`
+exists to preserve around kernel floating point, is therefore never
+touched. The double is read as its 64-bit pattern from the argument list;
+MSVC `long double` is the same 8-byte double. A bounded output that is full
+(`_snprintf`/`_vsnprintf` past count, DbgPrint past its 160-byte line) stops
+formatting, because the result no longer depends on the rest (-1, or the
+bounded line): a field of up to 2^31-1 characters no longer runs in the
+kernel character by character.
+
+**NdisWriteConfiguration** (`ndis_services.c`, `native_ndis.c`). ReactOS
+0.4.15 `drivers/network/ndis/ndis/config.c`: NdisParameterInteger and
+HexInteger are written as REG_SZ text in base 10 and 16
+(RtlIntegerToUnicodeString: unsigned, uppercase, no prefix), String as
+REG_SZ, MultiString as REG_MULTI_SZ (missing terminators added), Binary as
+REG_BINARY; another type is NDIS_STATUS_NOT_SUPPORTED. The value replaces
+one of the same name under the handle's key or is added (Microsoft
+NdisWriteConfiguration). Strings are stored in the system code page; a
+character it cannot represent fails the write, as Windows 98's ANSI
+registry refuses it (round 16 decision 1). The store is kernel-owned
+(`struct ndis_config_write` list in the adapter's `ndis_native`), outlives
+configuration handles and host restarts within the boot, and is read before
+the package's values by NdisReadConfiguration. Its total is bounded at 1 MiB
+so a driver writing names in a loop cannot exhaust kernel memory (beyond it:
+NDIS_STATUS_RESOURCES). Persistence across reboots needs a SYSTEM-store
+record and is a decision for the lead (report).
+
+NdisReadConfiguration now converts as ReactOS does: a REG_SZ value read as
+NdisParameterInteger (base 10) or NdisParameterHexInteger (base 16) whose
+characters are all digits of that base is returned as NdisParameterInteger
+(IsValidNumericString, RtlUnicodeStringToInteger). INF Ndi parameters are
+REG_SZ and drivers read them as integers; before this round they were
+returned as strings, so a driver reading `IntegerData` would have read the
+string's length words. Microsoft's page says ParameterType "is ignored in
+Windows NT and later" for the reported type; the conversion follows the
+NT implementations that run INF-installed drivers (ReactOS, ndiswrapper).
+
+**The WDM IRP path** (`nt_services.c` operations 100-101,
+`ndis_services.c`). The pack's IRP users: Broadcom `bcmwl5.sys` sends
+IRP_MJ_PNP/IRP_MN_QUERY_INTERFACE for `GUID_PCMCIA_INTERFACE_STANDARD` (to
+program a 16-bit PC Card memory window; only when its bus type is
+PCMCIABus, 8) and NVIDIA `nvefd*.sys` queries a private interface (those
+also import `NVNRM.SYS`, absent). Implemented after ReactOS 0.4.15:
+
+| Export | Model | Source |
+| --- | --- | --- |
+| `NdisMGetDeviceProperty` | each non-NULL output: the PDO (DEVICE_OBJECT record, FILE_DEVICE_CONTROLLER, DO_BUS_ENUMERATED_DEVICE, StackSize 1, AttachedDevice = FDO), NDIS's FDO (FILE_DEVICE_PHYSICAL_NETCARD, StackSize 2), the next device object (the PDO: no filter), raw and translated CM_RESOURCE_LISTs (one PCIBus full descriptor with NdisMQueryAdapterResources' partial list; translated interrupt: vector 0x30+line at IRQL 27-line) | `drivers/network/ndis/ndis/miniport.c`, `drivers/bus/pci/fdo.c`, `hal/halx86` PRIMARY_VECTOR_BASE/VECTOR2IRQL |
+| `IoBuildSynchronousFsdRequest` | IoAllocateIrp layout in pool (IRP 0x70 + StackSize x 0x24, CurrentLocation StackSize+1), the next location's major; READ/WRITE to a device without buffered/direct I/O: UserBuffer, Length, ByteOffset; UserIosb/UserEvent recorded | `ntoskrnl/io/iomgr/irp.c` |
+| `IofCallDriver` | fastcall; only an IRP this host built, only to the PDO; CurrentLocation/CurrentStackLocation stepped, DeviceObject set; the PCI PDO's IRP_MJ_PNP dispatch: READ_CONFIG/WRITE_CONFIG of PCI_WHICHSPACE_CONFIG (a partial transfer is STATUS_UNSUCCESSFUL, Information 0; other spaces fail on PCI), QUERY_INTERFACE STATUS_NOT_SUPPORTED (no interface table is provided yet; the answer for PCMCIA_INTERFACE_STANDARD on a PCI device), other minors keep the sender's status; other majors STATUS_INVALID_DEVICE_REQUEST. Completion as IofCompleteRequest for a synchronous FSD IRP: IoStatus to UserIosb, UserEvent set, IRP freed. A completion routine on the location is a contained fault (`nt-irp-completion-routine`; it would be a call back into the driver) | `irp.c` IopfCallDriver/IofCompleteRequest, `drivers/bus/pci/pdo.c` PdoPnpControl/PdoQueryInterface/PdoReadConfig/PdoWriteConfig |
+
+**PC Card attribute memory** (`NdisReadPcmciaAttributeMemory`,
+`NdisWritePcmciaAttributeMemory`): ReactOS `hardware.c` calls
+HalGet/SetBusDataByOffset on PCMCIAConfiguration, which transfers nothing
+for an adapter that is not on a PC Card socket. The services take an
+optional socket-layer hook (`ndis_service_ops.attribute`, the fx-cardbus
+interface: bytes transferred at an attribute-memory offset); without it they
+return 0 as Windows' PCI bus driver answers.
+
+**The service key** (`nt_services.c` operations 102-103). The host
+contract (ND11) scopes ZwOpenKey/ZwQueryValueKey to the installed
+adapter/service view. Intel `e1e5032.sys` opens the RegistryPath DriverEntry
+receives and reads `MaxDevices` (KeyValueFullInformation). DriverEntry now
+receives the NT RegistryPath,
+`\Registry\Machine\System\CurrentControlSet\Services\<service>` (it was
+`\Registry\Machine`). ZwOpenKey opens that key and the keys below it that
+the package's `service/` values name (absolute or relative to an open key,
+case-insensitive; `.`/`..`/empty components and every other key:
+STATUS_OBJECT_NAME_NOT_FOUND; a bad RootDirectory: STATUS_INVALID_HANDLE);
+ZwQueryValueKey returns KeyValueBasic/Full/Partial/FullAlign64/
+PartialAlign64Information with ReactOS 0.4.15 `ntoskrnl/config/cmvalche.c`
+CmpQueryKeyValueData's rules (STATUS_BUFFER_TOO_SMALL below the fixed part,
+STATUS_BUFFER_OVERFLOW with what fits and the full ResultLength, DataOffset
+aligned to 4 or 8 bytes, -1 without data), strings in UTF-16 with their
+terminators; ZwClose closes key handles. PASSIVE_LEVEL only.
+
+**Switch tables** (`flags.c` `switch_data`, lead decision 4). Two more
+encodings of the guarded byte-remapped switch the sweep already accepted:
+Visual C++ 6's `XOR dest,dest; MOV dest8,byte [index+lookup]` (Broadcom
+`bcm4sbe5.sys` RVA 0x3524; dest EAX/ECX/EDX/EBX, not the index) and the
+unoptimized `CMP dword [EBP+disp],bound; JA; MOV index,[EBP+disp]` of the
+same frame local before the MOVZX (Intel `ixgb325.sys` RVA 0x4767). The
+table checks are unchanged (HIGHLOW metadata for both operands and every
+target, targets in executable sections outside the tables, tables after the
+code, exact lookup extent).
+
+**Relocation operands** (`flags.h`, `flags.c`, `installed.c`). The
+workspace keeps its 8,192-entry initial array; a larger table (Intel
+PRO/Wireless `w29n5x`/`w70n5x`) is counted first and grown once through the
+binding's allocator (network-owned pages), bounded only by the memory it
+returns (refusal `flag-relocation-memory`), and released when the patch ends
+or the image unloads; without an allocator the initial array stays the
+limit.
+
+**Further census exports** (Remaining item 1, by unlock count):
+
+| Export | Model | Source |
+| --- | --- | --- |
+| `NdisMAllocateSharedMemoryAsync` | the common buffer allocated as `NdisMAllocateSharedMemory` allocates it; MiniportAllocateComplete(context, VA or NULL, &PA, Length, Context) queued at DISPATCH_LEVEL (Microsoft's IRQL; ReactOS uses a PASSIVE work item); the PHYSICAL_ADDRESS record freed when the call returned; NDIS_STATUS_PENDING; without the handler NDIS_STATUS_FAILURE | ReactOS `drivers/network/ndis/ndis/memory.c` |
+| `MmAllocateContiguousMemorySpecifyCache`, `MmFreeContiguousMemorySpecifyCache`, `MmGetPhysicalAddress` | page-aligned pool blocks (each pool run is physically contiguous) inside [Lowest, Highest] crossing no boundary multiple, pinned for device access; MmCached/MmHardwareCoherentCached served, non-cached and write-combined return NULL as uncached common buffers do (decision in the report); MmGetPhysicalAddress translates host pool addresses, 0 otherwise | Microsoft wdm; ReactOS `ntoskrnl/mm/ARM3/contmem.c` |
+| `IoWMIRegistrationControl` | STATUS_SUCCESS for actions 1-5 (with or without WMIREG_FLAG_CALLBACK), STATUS_INVALID_PARAMETER otherwise; CiukiOS has no WMI service, so nothing queries or enables the provider | ReactOS `ntoskrnl/wmi/wmi.c` |
+| `WmiQueryTraceInformation`, `WmiTraceMessage` | no trace logger exists: STATUS_INVALID_HANDLE (RequiredLength 0) | Microsoft WmiTraceMessage |
+| `IoReleaseCancelSpinLock` | releases the I/O manager's cancel lock and restores the IRQL; the lock is held only while a cancel routine runs (CiukiOS cancels no driver IRP yet), so a release without it is a contained fault | ReactOS `ntoskrnl/io/iomgr/irp.c` |
+| `NdisIMCopySendPerPacketInfo`, `NdisIMCopySendCompletePerPacketInfo` | copy the 12 NDIS 5.1 per-packet info slots (NDIS_PACKET_EXTENSION after the 32-byte OOB data at each packet's OOB offset) | ReactOS `drivers/network/ndis/ndis/buffer.c` |
+| `NdisOpenProtocolConfiguration` | the package's service key (absolute or below HKLM) opens a configuration handle on the `service/` view (values, subkeys, NdisWriteConfiguration under it); any other key fails, as NT answers the Windows 98 adapter key `System\CurrentControlSet\Services\Class\Net\000n` NetWlan5.sys names | Microsoft; ReactOS `config.c` |
+
+The switch rule also accepts one MOV store to memory (88/89, a memory
+operand) the optimizer scheduled between the CMP and the JA (Broadcom
+`BCMWL5.SYS` UIU/A3 RVA 0x2bab6): it changes no register and no flag.
+
+Census after the round (`originals_load_test.c`, the owner's pack
+read-only, now asserting that every copy of this round's families loads:
+29 of 29): **68 of 118 NDIS images load structurally (33 before)**; by
+import census (`build/codex/r20/census.py`) 91 resolve every import (47
+before). The 50 refusals: 15 `instruction-invalid-group` and 8
+`input-instruction-prefix`/`flag-site-capacity` are data inside code
+sections (Atheros/Cisco `ar5211.sys`/`csco21.sys` and `AEIWLNDS.SYS`:
+tables at the start of `.text`; Intel PRO/Wireless `w29n5x`/`w39n5x`/
+`w70n5x`: trace strings in `.text`, whose `l`/`m` bytes decode as INS and
+whose `d`/`e`/`f` bytes as prefixes), 10 `IoGetDeviceProperty` (NVIDIA
+`nvefd*`, which also need the absent `NVNRM.SYS`), 6 the NDIS intermediate
+(IM) and protocol family (Intel ANS `iansw2k`/`ianswxp`), 4 not i386
+(3Com EL99XN5A/I), 3 the IRP/PnP-notification family (`nw01ndis`,
+`NWU530`, `NWVNdis`), 2 USB (`USBD.SYS`), 2 system DMA (`smcirda.sys`). These
+are loader facts; no original DriverEntry ran. The NT export table has 111
+slots (110 functions and memcpy's second) and KeTickCount; with the 130
+NDIS slots the veneers end at byte 7,968 of the 8,192-byte veneer area (224
+bytes, 7 slots, remain; the IM family needs the runtime area to grow by a
+page).

@@ -4,7 +4,8 @@
 #include "nt_runtime.h"
 #include <ciuki/abi.h>
 struct ndis_user_export;
-#define NDIS_NT_EXPORTS 101u /* 100 slots (99 functions and memcpy's second slot) and KeTickCount */
+struct ndp_manifest;
+#define NDIS_NT_EXPORTS 112u /* 111 slots (110 functions and memcpy's second slot) and KeTickCount */
 /* DbgPrint: one bounded log line per call, at most this many per host. */
 #define NDIS_NT_DEBUG_TEXT 160u
 #define NDIS_NT_DEBUG_LINES 64u
@@ -78,7 +79,31 @@ struct ndis_nt_services {
     uint32_t veneer_base,tick_address;
     void (*debug)(void *,const char *text);
     unsigned debug_lines;
+    /* fx-ndis round 20: the adapter's PCI configuration space for the PCI
+     * PDO's IRP_MN_READ_CONFIG/IRP_MN_WRITE_CONFIG (bytes transferred), and
+     * the IRPs IoBuildSynchronousFsdRequest built (pool records). */
+    unsigned (*pci)(void *,bool write,unsigned offset,void *,unsigned bytes);
+    struct { uint32_t address,event,iosb;bool live; } built[NDIS_NT_OBJECTS];
+    /* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey serve the installed
+     * package's service view (HKLM\System\CurrentControlSet\Services\
+     * <service>, the "service/" values; docs/design/ndis-miniport-host-
+     * contract.md ND11). Open keys: the path below the service key. */
+    const struct ndp_manifest *parameters;
+    struct { uint32_t value;char path[128];bool live; } key[NDIS_NT_OBJECTS];
+    /* MmAllocateContiguousMemorySpecifyCache blocks, pinned for device
+     * access as NdisMAllocateSharedMemory pins its common buffers. */
+    struct { struct mm_pin pin;uint32_t address,bytes;bool live; } contiguous[NDIS_NT_OBJECTS];
+    /* The I/O manager's cancel spin lock: held only while it calls a cancel
+     * routine, with the IRQL to restore (CiukiOS cancels no driver IRP yet). */
+    bool cancel_lock;
 };
+/* WDM layouts (x86) the round 20 IRP model uses. */
+#define NDIS_NT_DEVICE_OBJECT 0xb8u
+#define NDIS_NT_IRP 0x70u
+#define NDIS_NT_STACK_LOCATION 0x24u
+/* A DEVICE_OBJECT record in pool: Type 3, Size, StackSize, DeviceType,
+ * Flags, AttachedDevice. */
+void ndis_nt_device_object(uint8_t out[NDIS_NT_DEVICE_OBJECT],uint8_t stack_size,uint32_t type,uint32_t flags,uint32_t attached);
 /* Emit exact x86 calling-convention veneers, never kernel function addresses.
  * Page is sealed by the allocator after emission. */
 int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick_address,

@@ -108,6 +108,29 @@ class UserHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS NT SYSTEM_POWER_POLICY', result.stdout)
 
+    def test_kernel_printf_integer_only(self):
+        """Round 20: the NT printf float conversions run in the kernel object
+        without the x87, SSE or a soft-float helper, so the
+        driver's FPU state is never touched (the KeSaveFloatingPointState rule)."""
+        import ast
+        OUT.mkdir(parents=True, exist_ok=True)
+        module = ast.parse((ROOT/'scripts/build_kernel.py').read_text())
+        flags = None
+        for node in module.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'CFLAGS' for t in node.targets):
+                flags = eval(compile(ast.Expression(node.value), '<kernel flags>', 'eval'), {'KERNEL_FRAME_LIMIT': 4096})
+        self.assertIsNotNone(flags)
+        obj = OUT/'nt_services_kernel.o'
+        subprocess.run(['clang', *flags, '-Isrc/kernel/include', '-c', 'src/kernel/ndis/nt_services.c', '-o', str(obj)],
+                       cwd=ROOT, check=True, timeout=300)
+        undefined = subprocess.check_output(['llvm-nm', '-u', str(obj)], text=True, timeout=60)
+        # 64-bit integer division helpers are kernel code (src/kernel/lib/divdi3.c);
+        # floating-point helpers (__adddf3, __floatsidf, ...) are not.
+        self.assertNotRegex(undefined, r'\b__\w*(df|sf|xf|tf)\d*\b')
+        asm = subprocess.check_output(['llvm-objdump', '-d', '--no-show-raw-insn', str(obj)], text=True, timeout=60)
+        self.assertIn('<ndis_nt_service>:', asm)
+        self.assertNotRegex(asm, r'(?m)^\s*[0-9a-f]+:\s+(f[a-z]+|[a-z]+(ss|sd|ps|pd)|movq|emms)\b')
+
     def test_nt_undefined(self): self.nt_runtime("undefined")
     def test_nt_sanitizers(self): self.nt_runtime("address,undefined")
 

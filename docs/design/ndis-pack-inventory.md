@@ -416,3 +416,22 @@ RVA 0x438; Broadcom `bcm4sbe5.sys` and Intel `ixgb325.sys`: MSVC switch
 byte-index tables, `instruction-outside-i686-policy`) or in the relocation
 operand table (Intel PRO/Wireless). These are loader facts; no original
 DriverEntry ran.
+
+Round 20 (same census, after the round's exports, the two Microsoft
+compiler switch encodings and the relocation-operand growth; the census now
+asserts every copy of the families below): 68 of 118 NDIS images load
+structurally (33 in round 19). Newly loaded: Broadcom `bcmwl5.sys`/
+`bcmwl5a.sys`/`BCMWL5.SYS` (all ten copies; the WDM IRP path),
+`bcm4sbe5.sys` (switch form) and `bcm4sbxp.sys` (contiguous memory); Intel
+`ixgb325.sys`/`ixgb3251.sys` (switch form), `e1e5032.sys`/`e1e5132.sys`
+(UIU) and `e1000325.sys`/`e1000nt5.sys` (UIU/A1) (the service key),
+`w70n5.sys`/`w70n51.sys` of `Driver/D/A0200` (relocation growth); 3Com `EL99XN51.sys`/`EL99XND5.sys` and NVIDIA `nvenet.sys`
+(`NdisWriteConfiguration`, `NdisMAllocateSharedMemoryAsync`); Cisco
+`pcx500.sys` and `AEIWLNDS` (PC Card attribute memory; the latter then stops
+in the flag sweep); `NetWlan5.sys` (`NdisOpenProtocolConfiguration`). The 50
+refusals: data inside code sections (23: Atheros/Cisco tables at the start
+of `.text`, Intel PRO/Wireless 2100/2200/2915 trace strings), NVIDIA
+`nvefd*` (10: `IoGetDeviceProperty` and the absent `NVNRM.SYS`), Intel ANS
+IM drivers (6), 3Com EL99XN5A/I not i386 (4), the IRP/PnP-notification
+family (3), USB (2) and system DMA (2). Loader facts only; the full list is
+`build/codex/r20/originals-census.log` in the lane report.

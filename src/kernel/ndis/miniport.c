@@ -569,9 +569,24 @@ void ndis_mp_status(struct ndis_miniport *m,uint32_t status,bool complete)
         m->status_pending=true;m->status_carrier=status==0x4001000bu;
     }
 }
+int ndis_mp_allocate_complete(struct ndis_miniport *m,uint32_t va,uint32_t pa_record,uint32_t length,uint32_t context)
+{
+    unsigned j=0;while(j<NDIS_RING_SLOTS && m->allocations[j].live) j++;
+    if(!live(m) || j==NDIS_RING_SLOTS || !m->chars.allocate_complete) return 0;
+    uint32_t a[5]={m->context,va,pa_record,length,context};
+    if(!enqueue(m,NDIS_HOST_DPC,m->chars.allocate_complete,5,a,&m->allocations[j].token)) return 0;
+    m->allocations[j].record=pa_record;m->allocations[j].live=true;return 1;
+}
 void ndis_mp_poll(struct ndis_miniport *m)
 {
     if(!live(m)) return;
+    for(unsigned i=0;i<NDIS_RING_SLOTS;i++) if(m->allocations[i].live) {
+        uint32_t ignored;
+        if(m->ops.result(m->ops.context,m->allocations[i].token,&ignored)) {
+            m->allocations[i].live=false;
+            if(!ndis_nt_free(m->nt,m->allocations[i].record)) { ndis_mp_fault(m,"ndis-allocate-complete-record");return; }
+        }
+    }
     if(m->lifecycle) {
         uint32_t result;if(!m->ops.result(m->ops.context,m->lifecycle,&result)) return;
         m->lifecycle=0;

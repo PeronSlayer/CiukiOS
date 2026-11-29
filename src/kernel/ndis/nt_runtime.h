@@ -152,6 +152,10 @@ struct ndis_nt_runtime {
     struct ndis_nt_deferred deferred[NDIS_NT_DEFERRED];
     uint32_t registration_sequence,deferred_serial;
     bool member; /* joined the global \\Callback namespace */
+    /* fx-ndis round 20: the WDM device objects NdisMGetDeviceProperty
+     * returned (pool records): the PCI bus driver's PDO, which is also the
+     * next device object below NDIS's FDO. 0 until first requested. */
+    uint32_t device_pdo,device_fdo;
 };
 int ndis_nt_init(struct ndis_nt_runtime *,struct ndis_user_host *,const struct ndis_nt_ops *,
                   uint32_t arena,uint32_t bytes,const struct mm_pin *,uint32_t pin_offset);

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include "src/kernel/ndis/native.h"
 #include <ciuki/clock.h>
@@ -126,6 +127,9 @@ int as_revoke_borrowed(struct aspace *a,uint32_t va,uint32_t p)
 }
 int ndis_package_driver_file(const struct ndp_manifest *m,const char *r,uint32_t o,void *out,uint32_t b,uint32_t *size)
 { (void)m;(void)r;(void)o;(void)out;(void)b;(void)size;return -ENOENT; }
+/* Round 20: NdisWriteConfiguration's store pages (native_ndis.c). */
+void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
+void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
 void power_source_snapshot(struct power_source_snapshot *s)
 { memset(s,0,sizeof(*s));s->active=true;s->provider=POWER_SOURCE_APM;s->status.ac=1; }
 void power_source_status(struct ciuki_power_status *s)

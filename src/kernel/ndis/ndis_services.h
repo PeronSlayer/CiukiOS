@@ -22,6 +22,23 @@ struct ndis_service_ops {
      * Windows drivers directory. Reads [offset, offset+bytes) of a relative
      * backslash path and reports the file size; -ENOENT when absent. */
     int (*file)(void *,const char *name,uint32_t offset,void *out,uint32_t bytes,uint32_t *size);
+    /* fx-ndis round 20: NdisWriteConfiguration's store, kernel-owned and
+     * outliving configuration handles and host restarts, as the adapter's
+     * registry key does. config_write stores (key "adapter/<path>", ANSI name,
+     * NDP type, bytes) filled by fill(fill_context, buffer, bytes), replacing
+     * an earlier value of the same key and name (case-insensitive), and
+     * returns an NDIS status; config_value enumerates the stored values,
+     * which NdisReadConfiguration reads before the package's. Both absent:
+     * writes return NDIS_STATUS_RESOURCES. */
+    uint32_t (*config_write)(void *,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                             int (*fill)(void *,uint8_t *,uint32_t),void *fill_context);
+    int (*config_value)(void *,unsigned index,struct ndp_value_view *out);
+    /* fx-ndis round 20, the fx-cardbus interface: the PC Card socket layer's
+     * attribute memory of this adapter's card (Card Services, PCCARD_
+     * ATTRIBUTE_MEMORY), bytes transferred at offset. Absent: the adapter is
+     * not a 16-bit PC Card, and NdisRead/WritePcmciaAttributeMemory transfer
+     * nothing (0), as Windows' PCI bus driver answers. */
+    unsigned (*attribute)(void *,bool write,uint32_t offset,void *,unsigned bytes);
 };
 #define NDIS_FILES 4u
 #define NDIS_FILE_LIMIT 32768u /* contents live in the bounded NT pool */
@@ -39,11 +56,14 @@ struct ndis_services {
      * Handles reference a bounded prefix of an adapter/ key in this snapshot.
      * A zero length is the implicit adapter root, including an empty package. */
     const struct ndp_manifest *parameters;
-    struct { uint32_t handle;uint16_t index,length; } configuration[16];
+    struct { uint32_t handle;uint16_t index,length;bool service; } configuration[16]; /* service: the "service/" view */
     struct { uint32_t address,handle; } config_value[32];
     uint32_t resource_list,instance_string;
     struct { uint32_t handle,buffer,bytes;bool mapped; } file[NDIS_FILES];
     bool wrapper_open;
+    /* fx-ndis round 20: NdisMGetDeviceProperty's CM_RESOURCE_LISTs (pool,
+     * built once) and the adapter's PCI bus number (the binding's). */
+    uint32_t resources_raw,resources_translated,bus_number;
 };
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);
 int ndis_services_init(struct ndis_services *,struct ndis_miniport *,const struct ndis_service_ops *,uint32_t veneer_base);

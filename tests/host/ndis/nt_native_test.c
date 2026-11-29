@@ -77,10 +77,10 @@ int main(void)
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
     uint32_t base=(uint32_t)(uintptr_t)page,tick=base+4096;
-    assert(ndis_nt_veneers(page,4096,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==100);
+    assert(ndis_nt_veneers(page,4096,base,tick,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==111);
     unsigned patched=0;
     for(unsigned i=0;i+1<4096;i++) if(page[i]==0xcd && page[i+1]==0x80) { page[i]=0x0f;page[i+1]=0x0b;patched++; }
-    assert(patched==91); /* 90 trap veneers and the lookaside delete loop */
+    assert(patched==102); /* 101 trap veneers (round 20: eleven more) and the lookaside delete loop */
     services=(struct ndis_nt_services){.runtime=&r,.veneer_base=base};
 
     /* MSVC 64-bit shift helpers against C semantics, counts 0-80. */
@@ -146,8 +146,10 @@ int main(void)
     /* cdecl variadic sprintf reading the caller's real stack. */
     int (*spf)(char *,const char *,...)=veneer("sprintf");
     char out[64];assert(spf(out,"%s-%04x-%I64u","nic",0xbe,0x123456789ull)==19 && !strcmp(out,"nic-00be-4886718345"));
+    /* Round 20: i386 cdecl passes a double as 8 bytes at 4-byte alignment. */
+    assert(spf(out,"%d %.3f %e|%d",7,-2.5,1e-5,9)==24 && !strcmp(out,"7 -2.500 1.000000e-005|9"));
     assert(ndis_host_live(&h) && harness_traps>0);
     printf("PASS i386 NT veneers: shift helpers (486 cases), memcpy/memset/strlen, fastcall XCHG/ADD-ADC, stdcall 64-bit "
-           "results, lookaside allocate/free/delete with ExFreePool and a driver Free, variadic sprintf; %u traps\n",harness_traps);
+           "results, lookaside allocate/free/delete with ExFreePool and a driver Free, variadic sprintf with doubles; %u traps\n",harness_traps);
     return 0;
 }

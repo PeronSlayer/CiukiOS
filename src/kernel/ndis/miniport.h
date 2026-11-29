@@ -88,6 +88,9 @@ struct ndis_miniport {
     uint32_t tx_consumed,rx_published,rx_credit[NDIS_RING_SLOTS];
     struct ndis_mp_tx tx[NDIS_RING_SLOTS];
     struct { uint32_t packet,token;bool live; } returns[NDIS_RING_SLOTS];
+    /* fx-ndis round 20: queued MiniportAllocateComplete calls; the physical
+     * address record is freed once the call returned. */
+    struct { uint32_t record,token;bool live; } allocations[NDIS_RING_SLOTS];
     struct {
         uint32_t oid,bytes,status,written,needed,callback;
         bool live,set,pending,completed;
@@ -120,6 +123,9 @@ bool ndis_mp_power_ready(struct ndis_miniport *);
 int ndis_mp_power(struct ndis_miniport *, bool suspend);
 int ndis_mp_oid(struct ndis_miniport *,bool set,uint32_t oid,const void *,uint32_t bytes);
 int ndis_mp_oid_complete(struct ndis_miniport *,bool set,uint32_t status);
+/* fx-ndis round 20: queue MiniportAllocateComplete(context, va, &pa, length,
+ * Context) at DISPATCH_LEVEL; pa_record is the host-owned PHYSICAL_ADDRESS. */
+int ndis_mp_allocate_complete(struct ndis_miniport *,uint32_t va,uint32_t pa_record,uint32_t length,uint32_t context);
 int ndis_mp_send_complete(struct ndis_miniport *,uint32_t packet,uint32_t status);
 int ndis_mp_send_resources(struct ndis_miniport *);
 int ndis_mp_receive(struct ndis_miniport *,const uint32_t *,unsigned count);

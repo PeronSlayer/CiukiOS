@@ -4,11 +4,43 @@
 #include "scan.h"
 #include "userhost.h"
 #include <ciuki/kernel.h>
+void ndis_flags_workspace_release(struct ndis_flag_workspace *w)
+{
+    if(!w) return;
+    if(w->grown && w->release) w->release(w->context,w->grown,w->capacity*(uint32_t)sizeof(*w->grown));
+    if(w->grown && w->count>NDIS_RELOC_OPERANDS) w->count=0;
+    w->grown=0;w->operand=w->initial;w->capacity=NDIS_RELOC_OPERANDS;
+}
+/* Room for `needed` operands: the initial array, else a grown copy. */
+static int reserve(struct ndis_flag_workspace *w,uint64_t needed)
+{
+    if(!w->grown) { w->operand=w->initial;w->capacity=NDIS_RELOC_OPERANDS; }
+    if(needed<=w->capacity) return 1;
+    uint64_t capacity=(uint64_t)w->capacity*2;
+    if(capacity<needed) capacity=needed;
+    if(!w->allocate || capacity>UINT32_MAX/sizeof(*w->operand)) return 0;
+    struct ndis_flag_operand *grown=w->allocate(w->context,(uint32_t)(capacity*sizeof(*grown)));
+    if(!grown) return 0;
+    memcpy(grown,w->operand,w->count*sizeof(*grown));
+    if(w->grown && w->release) w->release(w->context,w->grown,w->capacity*(uint32_t)sizeof(*grown));
+    w->grown=w->operand=grown;w->capacity=(unsigned)capacity;return 1;
+}
 static int operands(struct pe_image *p,struct ndis_flag_workspace *w)
 {
     w->count=0;
     struct pe_directory d=p->dirs[5];
     if(d.rva>p->size || d.size>p->size-d.rva) return 0;
+    /* Count the operands first, so the array grows once and only for an
+     * image that needs it; malformed blocks are refused by the pass below.
+     * Without an allocator the initial array is the limit, checked per record. */
+    uint64_t records=0;
+    for(uint32_t off=0;off+8<=d.size;) {
+        const uint8_t *b=p->image+d.rva+off;uint32_t n=pe_u32(b+4);
+        if(n<8 || (n&1) || n>d.size-off) break;
+        for(uint32_t i=8;i<n;i+=2) { unsigned kind=pe_u16(b+i)>>12;if(kind) records++;if(kind==4) i+=2; }
+        off+=n;
+    }
+    if(!reserve(w,w->allocate?records:0)) { w->error_reason="flag-relocation-memory";return 0; }
     for(uint32_t off=0;off<d.size;) {
         if(d.size-off<8) return 0;
         const uint8_t *b=p->image+d.rva+off;
@@ -19,7 +51,7 @@ static int operands(struct pe_image *p,struct ndis_flag_workspace *w)
             if(!kind) continue;
             uint32_t rva=page+(e&4095);
             if(kind>4 || page>rva || rva>p->size || bytes>p->size-rva ||
-               w->count==NDIS_RELOC_OPERANDS) return 0;
+               w->count==w->capacity) return 0;
             if(kind==4) { if(n-i<4) return 0;i+=2; }
             unsigned j=w->count++;
             while(j && w->operand[j-1].rva>rva) { w->operand[j]=w->operand[j-1];j--; }
@@ -34,7 +66,7 @@ static int operands(struct pe_image *p,struct ndis_flag_workspace *w)
 static int patch_fail(struct ndis_flag_workspace *w,struct ndis_flag_table *t,
                       uint32_t rva,const char *reason)
 {
-    if(w) { w->error_rva=rva;w->error_reason=reason;w->prepared_image=0; }
+    if(w) { w->error_rva=rva;w->error_reason=reason;w->prepared_image=0;ndis_flags_workspace_release(w); }
     if(t && !t->sealed) t->count=0;
     return 0;
 }
@@ -52,7 +84,7 @@ static int data_range(void *ctx,uint32_t rva,uint32_t bytes)
         last++;
     }
     if(last==first) {
-        if(w->count==NDIS_RELOC_OPERANDS) return 0;
+        if(w->count==w->capacity && !reserve(w,(uint64_t)w->count+1)) return 0;
         for(unsigned i=w->count;i>first;i--) w->operand[i]=w->operand[i-1];
         w->count++;
     } else {
@@ -82,7 +114,7 @@ static int switch_pointers(const struct pe_image *p,uint32_t load,uint32_t jump,
             if(!kind) continue;
             unsigned bytes=kind==3?4:2;
             if(kind>4 || page>rva || rva>p->size || bytes>p->size-rva ||
-               ++records>NDIS_RELOC_OPERANDS) return 0;
+               ++records>d.size/2) return 0;
             if(kind==4) { if(n-i<4) return 0;i+=2;continue; }
             if(kind!=3) continue;
             if(rva==load) code|=1;
@@ -111,36 +143,73 @@ static int switch_target(const struct pe_image *p,uint32_t va,uint32_t lookup,ui
 /* Exact 32-bit byte-remapped switch: CMP index,bound; JA default;
  * MOVZX dest,byte [index+lookup]; JMP dword [dest*4+targets]. The guarded
  * loads establish counted data extents, never an arbitrary skipped suffix.
+ * fx-ndis round 20 (lead decision 4): the two other MSVC encodings of the
+ * same switch, both found in the owner's pack:
+ *  - Visual C++ 6 optimized (Broadcom bcm4sbe5.sys at RVA 0x3524): the
+ *    zero extension as XOR dest,dest; MOV dest8,byte [index+lookup], dest
+ *    one of EAX/ECX/EDX/EBX (whose low byte MOV can name), dest != index;
+ *  - unoptimized builds (Intel ixgb325.sys at RVA 0x4767): the guard on a
+ *    frame local, CMP dword [EBP+disp],bound; JA default; then
+ *    MOV index,dword [EBP+disp] of the same local and the MOVZX form. A
+ *    frame local is the function's own; the guarded value is the one
+ *    loaded;
+ *  - one MOV store to memory scheduled between CMP and JA (below).
  * Return 0 for other encodings, -1 for a recognized but invalid table. */
 static int switch_data(struct pe_image *p,struct ndis_flag_workspace *w,
                        const struct pe_section *section,uint32_t at)
 {
     const uint8_t *c=p->image+at;uint32_t left=section->rva+section->span-at;
-    unsigned n,index,branch,dest;uint32_t bound;int32_t delta;
+    unsigned n,index=8,branch,dest;uint32_t bound,frame=0;int32_t delta;bool local=false;unsigned local_disp=0;
     if(left>=3 && c[0]==0x83 && (c[1]&0xf8)==0xf8 && c[2]<128) {
         n=3;index=c[1]&7;bound=c[2];
     } else if(left>=6 && c[0]==0x81 && (c[1]&0xf8)==0xf8) {
         n=6;index=c[1]&7;bound=pe_u32(c+2);
     } else if(left>=5 && c[0]==0x3d) { n=5;index=0;bound=pe_u32(c+1); }
+    else if(left>=4 && c[0]==0x83 && c[1]==0x7d && c[3]<128) { local=true;local_disp=1;frame=c[2];bound=c[3];n=4; }
+    else if(left>=7 && c[0]==0x81 && c[1]==0x7d) { local=true;local_disp=1;frame=c[2];bound=pe_u32(c+3);n=7; }
+    else if(left>=7 && c[0]==0x83 && c[1]==0xbd && c[6]<128) { local=true;local_disp=4;frame=pe_u32(c+2);bound=c[6];n=7; }
+    else if(left>=10 && c[0]==0x81 && c[1]==0xbd) { local=true;local_disp=4;frame=pe_u32(c+2);bound=pe_u32(c+6);n=10; }
     else return 0;
+    /* One store the optimizer scheduled between the compare and the branch
+     * (Broadcom BCMWL5.SYS UIU/A3 RVA 0x2bab6: MOV byte [EBP+2c],AL): MOV
+     * r/m8,r8 or r/m32,r32 to memory changes no register and no flag. */
+    if(left-n>=2 && (c[n]==0x88 || c[n]==0x89) && (c[n+1]&0xc0)!=0xc0) {
+        uint32_t store=0;const char *why;
+        if(!ndis_instruction_length(c+n,left-n,&store,&why) || store<2) return 0;
+        n+=store;
+    }
     if(left-n>=2 && c[n]==0x77) { branch=2;delta=(int8_t)c[n+1]; }
     else if(left-n>=6 && c[n]==0x0f && c[n+1]==0x87) { branch=6;delta=(int32_t)pe_u32(c+n+2); }
     else return 0;
     unsigned after_branch=n+branch;n=after_branch;
-    if(index==4 || left-n<14 || c[n]!=0x0f || c[n+1]!=0xb6 ||
-       (c[n+2]&0xc7)!=(0x80|index)) return 0;
-    dest=(c[n+2]>>3)&7;
-    if(dest==4 || c[n+7]!=0xff || c[n+8]!=0x24 || c[n+9]!=(0x85|(dest<<3))) return 0;
-    uint32_t lookup_va=pe_u32(c+n+3),targets_va=pe_u32(c+n+10);
+    if(local) { /* MOV index,dword [EBP+disp] of the compared local */
+        if(left-n<2+local_disp || c[n]!=0x8b || (c[n+1]&0xc7)!=(local_disp==1?0x45:0x85)) return 0;
+        index=(c[n+1]>>3)&7;
+        if((local_disp==1?c[n+2]:pe_u32(c+n+2))!=frame) return 0;
+        n+=2+local_disp;
+    }
+    if(index==4 || index==8) return 0;
+    unsigned load;
+    if(left-n>=14 && c[n]==0x0f && c[n+1]==0xb6 && (c[n+2]&0xc7)==(0x80|index)) {
+        dest=(c[n+2]>>3)&7;load=n+3;n+=7;
+    } else if(left-n>=15 && (c[n]==0x33 || c[n]==0x31) && (c[n+1]&0xc0)==0xc0 && ((c[n+1]>>3)&7)==(c[n+1]&7) &&
+              c[n+2]==0x8a && (c[n+3]&0xc7)==(0x80|index) && ((c[n+3]>>3)&7)==(c[n+1]&7)) {
+        dest=c[n+1]&7;
+        if(dest>3 || dest==index) return 0; /* MOV r8 names AL/CL/DL/BL only for 0-3 */
+        load=n+4;n+=8;
+    } else return 0;
+    if(left-n<7 || dest==4 || c[n]!=0xff || c[n+1]!=0x24 || c[n+2]!=(0x85|(dest<<3))) return 0;
+    unsigned jump=n+3;n+=7;
+    uint32_t lookup_va=pe_u32(c+load),targets_va=pe_u32(c+jump);
     if(bound>=4096 || lookup_va<p->base || targets_va<p->base) return -1;
     uint32_t count=bound+1,lookup=lookup_va-p->base,targets=targets_va-p->base;
-    uint32_t code_end=at+n+14,section_end=section->rva+section->span;
+    uint32_t code_end=at+n,section_end=section->rva+section->span;
     if(lookup<code_end || targets<code_end || lookup>section_end || count>section_end-lookup ||
        targets>section_end) return -1;
     unsigned entries=0;
     for(uint32_t i=0;i<count;i++) if(p->image[lookup+i]>=entries) entries=(unsigned)p->image[lookup+i]+1;
     if(entries*4>section_end-targets || (lookup<targets+entries*4 && targets<lookup+count)) return -1;
-    if(!switch_pointers(p,at+n+3,at+n+10,targets,entries)) return -1;
+    if(!switch_pointers(p,at+load,at+jump,targets,entries)) return -1;
     int64_t default_rva=(int64_t)at+after_branch+delta;
     if(default_rva<0 || default_rva>=p->size ||
        !switch_target(p,p->base+(uint32_t)default_rva,lookup,count,targets,entries)) return -1;
@@ -178,8 +247,14 @@ int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
 {
     if(!p || !p->image || !w) return 0;
     w->prepared_image=0;w->error_rva=0;w->error_reason=0;
-    if(!operands(p,w)) { w->error_rva=p->dirs[5].rva;w->error_reason="flag-relocation-operands-invalid";return 0; }
-    if(!pe_import_data(p,w,data_range)) { w->error_rva=p->dirs[1].rva;w->error_reason="flag-import-data-invalid";return 0; }
+    if(!operands(p,w)) {
+        w->error_rva=p->dirs[5].rva;
+        if(!w->error_reason) w->error_reason="flag-relocation-operands-invalid";
+        ndis_flags_workspace_release(w);return 0;
+    }
+    if(!pe_import_data(p,w,data_range)) {
+        w->error_rva=p->dirs[1].rva;w->error_reason="flag-import-data-invalid";ndis_flags_workspace_release(w);return 0;
+    }
     w->prepared_image=p->image;return 1;
 }
 int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
@@ -265,6 +340,7 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
     }
     /* Validate the entire sweep before mutating any code byte. */
     for(unsigned i=0;i<t->count;i++) p->image[t->site[i].rva]=0xcc;
+    ndis_flags_workspace_release(w);
     t->sealed=true;return 1;
 }
 static int input_breakpoint(struct ndis_user_host *,struct trap_frame *,

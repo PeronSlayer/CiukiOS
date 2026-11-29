@@ -64,6 +64,10 @@ struct ndis_native {
     struct ndis_services ndis;
     struct netif *netif;
     uint32_t net_token[NDIS_RING_SLOTS];uint16_t net_length[NDIS_RING_SLOTS];
+    /* fx-ndis round 20: NdisWriteConfiguration values (native_ndis.c), kept
+     * for the adapter's boot lifetime across host restarts. */
+    struct ndis_config_write *config_writes;
+    uint32_t config_write_bytes;
 };
 /* n and its metadata have boot-pinned lifetime (never stack storage). Caller
  * reserves all image, payload, stacks, rings and metadata in F6 budget,

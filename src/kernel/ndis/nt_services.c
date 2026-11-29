@@ -4,7 +4,10 @@
 #include "nt_services.h"
 #include "user_memory.h"
 #include <ciuki/kernel.h>
+#include <ciuki/ledger.h>
 #include "../../../sdk/private/system_ansi.h"
+#include "../../../sdk/private/ndis_names.h"
+#include "package.h"
 /* code: a native user veneer (no trap) of code_bytes; a native body longer
  * than one 32-byte slot spans the following filler entries (name NULL).
  * patch: offset+1 of the byte receiving the entry's own operation number
@@ -168,7 +171,19 @@ static const struct spec specs[]={
     H("WRITE_PORT_BUFFER_USHORT",NDIS_ABI_STDCALL,12,3),
     H("WRITE_PORT_BUFFER_ULONG",NDIS_ABI_STDCALL,12,3),
     N("MmMapIoSpace",NDIS_ABI_STDCALL,16,4),
-    N("MmUnmapIoSpace",NDIS_ABI_STDCALL,8,2)
+    N("MmUnmapIoSpace",NDIS_ABI_STDCALL,8,2),
+    /* fx-ndis round 20 (operations 100-101): the WDM IRP path. */
+    N("IoBuildSynchronousFsdRequest",NDIS_ABI_STDCALL,28,7),
+    N("IofCallDriver",NDIS_ABI_FASTCALL,0,2),
+    N("ZwOpenKey",NDIS_ABI_STDCALL,12,3),
+    N("ZwQueryValueKey",NDIS_ABI_STDCALL,24,6),
+    N("MmAllocateContiguousMemorySpecifyCache",NDIS_ABI_STDCALL,32,8),
+    N("MmFreeContiguousMemorySpecifyCache",NDIS_ABI_STDCALL,12,3),
+    N("MmGetPhysicalAddress",NDIS_ABI_STDCALL,4,1),
+    N("IoWMIRegistrationControl",NDIS_ABI_STDCALL,8,2),
+    N("WmiQueryTraceInformation",NDIS_ABI_STDCALL,20,5),
+    N("WmiTraceMessage",NDIS_ABI_CDECL,0,0),
+    N("IoReleaseCancelSpinLock",NDIS_ABI_STDCALL,4,1)
 };
 #undef N
 #undef H
@@ -183,9 +198,13 @@ enum {
     OP_VSNPRINTF, OP_DBGPRINT, OP_EXCHANGE, OP_ADD_STATISTIC, OP_INIT_ANSI, OP_ANSI_TO_UNICODE,
     OP_UNICODE_TO_ANSI, OP_FREE_UNICODE, OP_UNICODE_TO_INTEGER, OP_READ_PORT_BUFFER_UCHAR,
     OP_READ_PORT_BUFFER_USHORT, OP_READ_PORT_BUFFER_ULONG, OP_WRITE_PORT_BUFFER_UCHAR,
-    OP_WRITE_PORT_BUFFER_USHORT, OP_WRITE_PORT_BUFFER_ULONG, OP_MAP_IO_SPACE, OP_UNMAP_IO_SPACE, OP_COUNT
+    OP_WRITE_PORT_BUFFER_USHORT, OP_WRITE_PORT_BUFFER_ULONG, OP_MAP_IO_SPACE, OP_UNMAP_IO_SPACE,
+    OP_IO_BUILD_SYNCHRONOUS, OP_IOF_CALL_DRIVER, OP_ZW_OPEN_KEY, OP_ZW_QUERY_VALUE_KEY,
+    OP_CONTIGUOUS_ALLOCATE, OP_CONTIGUOUS_FREE, OP_PHYSICAL_ADDRESS,
+    OP_WMI_REGISTRATION, OP_WMI_QUERY_TRACE, OP_WMI_TRACE_MESSAGE, OP_RELEASE_CANCEL_LOCK, OP_COUNT
 };
-_Static_assert(OP_COUNT==sizeof(specs)/sizeof(specs[0]),"round 19 operation numbers follow the spec table");
+_Static_assert(OP_COUNT==sizeof(specs)/sizeof(specs[0]),"round 19-20 operation numbers follow the spec table");
+_Static_assert(OP_IO_BUILD_SYNCHRONOUS==100,"round 20 operations are appended");
 _Static_assert(NDIS_NT_EXPORTS==OP_COUNT+1,"one slot per spec entry plus KeTickCount");
 int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
                      struct ndis_user_export *out,unsigned capacity,unsigned *count)
@@ -795,11 +814,14 @@ static uint64_t crt_wcsupr(struct ndis_nt_services *s,uint32_t text)
  * (%Z/%wZ: ANSI_STRING/UNICODE_STRING; NULL prints "(null)"; a wide
  * character the system code page cannot represent prints its default '?').
  * An unknown conversion character is copied, as the MSVC CRT does. The
- * floating-point conversions (e E f g G a A) need the x87 in the kernel:
- * a contained fault naming them, never a wrong digit. */
+ * floating-point conversions (e E f g G a A, round 20) are below crt_fill. */
+/* fx-ndis round 20: cut, the bounded output (_snprintf/_vsnprintf past
+ * count, DbgPrint past its line) is full: formatting stops there, since the
+ * result no longer depends on the rest (-1, or the bounded line), instead of
+ * counting a field of up to 2^31 characters in the kernel. */
 struct crt_out {
     struct ndis_nt_services *s;
-    uint32_t at,limit,count,written;bool bounded,failed;
+    uint32_t at,limit,count,written;bool bounded,failed,cut;
     char *text;uint32_t text_capacity;
     uint8_t buffer[64];unsigned fill;
 };
@@ -811,12 +833,13 @@ static void crt_flush(struct crt_out *o)
 }
 static void crt_emit(struct crt_out *o,uint8_t c)
 {
-    if(o->bounded && o->count>=o->limit) { o->count++;return; }
-    if(o->text) { if(o->count+1<o->text_capacity) o->text[o->count]=(char)c; }
+    if(o->bounded && o->count>=o->limit) { o->count++;o->cut=true;return; }
+    if(o->text) { if(o->count+1<o->text_capacity) o->text[o->count]=(char)c;else o->cut=true; }
     else { o->buffer[o->fill++]=c;if(o->fill==sizeof(o->buffer)) crt_flush(o); }
     o->count++;
 }
-static void crt_pad(struct crt_out *o,uint8_t c,int32_t n) { while(n-->0 && !o->failed) crt_emit(o,c); }
+static bool crt_stop(const struct crt_out *o) { return o->failed || o->cut; }
+static void crt_pad(struct crt_out *o,uint8_t c,int32_t n) { while(n-->0 && !crt_stop(o)) crt_emit(o,c); }
 struct crt_args { uint32_t at; };
 static int crt_arg(struct crt_out *o,struct crt_args *ap,uint32_t *value)
 {
@@ -837,7 +860,7 @@ static int crt_string(struct crt_out *o,uint32_t at,bool wide,int32_t counted,in
     }
     if(null && precision>=0 && (uint32_t)precision<length) length=(uint32_t)precision;
     if(!left) crt_pad(o,' ',width-(int32_t)length);
-    for(uint32_t i=0;i<length && !o->failed;i++) {
+    for(uint32_t i=0;i<length && !crt_stop(o);i++) {
         if(null) { crt_emit(o,(uint8_t)null_text[i]);continue; }
         if(!crt_unit(o->s,at,i,wide?2:1,&c)) return 0;
         crt_emit(o,(uint8_t)(wide?crt_char_of(c):(int)c));
@@ -874,12 +897,244 @@ static void crt_number(struct crt_out *o,uint64_t value,bool negative,unsigned b
     while(n) crt_emit(o,(uint8_t)digits[--n]);
     if(flags&CRT_LEFT) crt_pad(o,' ',width-body);
 }
+/* fx-ndis round 20 (lead decision 1): the floating-point conversions e E f g
+ * G a A, as the NT kernel CRT formats them. ReactOS 0.4.15
+ * sdk/lib/crt/printf/streamout.c format_float is the NT CRT port the lead
+ * named, but it stops at 17 digits and leaves %a as a FIXME; the digits,
+ * rounding and the special values therefore follow the legacy msvcrt mode of
+ * Wine 10.0 dlls/msvcrt/printf.h (pf_output_fp, pf_output_hex_fp,
+ * pf_output_special_fp with legacy_msvcrt_compat and three_digit_exp, as
+ * its conformance tests check against native msvcrt): exact decimal digits
+ * rounded half up, a three-digit exponent, "1.#INF", "-1.#IND", "1.#QNAN"
+ * rounded as text ("%.2f" of infinity prints "1.#J"), with native msvcrt's
+ * 17 significant digits (crt_float). Microsoft documents
+ * these pre-2015 forms in "Format specification syntax: printf and wprintf
+ * functions" (infinity and NaN formatting). The conversion is integer-only:
+ * the kernel is built with -mno-80387, so the driver's x87/FPU state, which
+ * KeSaveFloatingPointState exists to preserve, is never touched; the double
+ * is read as its 64-bit pattern from the driver's argument list (MSVC long
+ * double is the same 8-byte double). */
+#define CRT_FLOAT_DIGITS 772u /* 2^-1074 has 751 significant digits; 2^1024 has 309 */
+#define CRT_FLOAT_LIMBS 200u  /* base 10^4 */
+struct crt_float { char d[CRT_FLOAT_DIGITS]; uint32_t n; int32_t radix; }; /* 0.d x 10^radix */
+static void crt_big_mul(uint16_t *limb,uint32_t *count,uint32_t factor)
+{
+    uint32_t carry=0;
+    for(uint32_t i=0;i<*count;i++) { uint32_t v=(uint32_t)limb[i]*factor+carry;limb[i]=(uint16_t)(v%10000u);carry=v/10000u; }
+    while(carry && *count<CRT_FLOAT_LIMBS) { limb[(*count)++]=(uint16_t)(carry%10000u);carry/=10000u; }
+}
+static void crt_big_add(uint16_t *limb,uint32_t *count,uint32_t value)
+{
+    for(uint32_t i=0;value && i<CRT_FLOAT_LIMBS;i++) {
+        if(i==*count) { limb[i]=0;(*count)++; }
+        uint32_t v=limb[i]+value%10000u;value/=10000u;
+        limb[i]=(uint16_t)(v%10000u);value+=v/10000u;
+    }
+}
+/* The exact decimal expansion of a finite magnitude (sign bit ignored). */
+static void crt_decimal(uint64_t bits,struct crt_float *f)
+{
+    uint32_t biased=(uint32_t)(bits>>52)&0x7ffu;uint64_t m=bits&((1ull<<52)-1);
+    int32_t e2;
+    if(biased) { m|=1ull<<52;e2=(int32_t)biased-1075; } else e2=-1074;
+    if(!m) { f->d[0]='0';f->n=1;f->radix=1;return; }
+    while(!(m&1)) { m>>=1;e2++; }
+    uint16_t limb[CRT_FLOAT_LIMBS];uint32_t count=0;
+    crt_big_add(limb,&count,(uint32_t)(m>>32));
+    crt_big_mul(limb,&count,65536u);crt_big_mul(limb,&count,65536u);
+    crt_big_add(limb,&count,(uint32_t)m);
+    int32_t shift=0;
+    if(e2>0) for(int32_t k=e2;k>0;k-=16) crt_big_mul(limb,&count,1u<<(k>16?16:k));
+    else for(int32_t k=-e2;k>0;k-=6) { static const uint16_t five[7]={1,5,25,125,625,3125,15625};
+                                        crt_big_mul(limb,&count,five[k>6?6:k]); }
+    if(e2<0) shift=-e2; /* m x 2^e2 = (m x 5^-e2) x 10^e2 */
+    uint32_t n=0;char top[4];unsigned t=0;
+    for(uint32_t v=limb[count-1];v;v/=10) top[t++]=(char)('0'+v%10);
+    while(t && n<CRT_FLOAT_DIGITS) f->d[n++]=top[--t];
+    for(uint32_t i=count-1;i-- && n+4<=CRT_FLOAT_DIGITS;) {
+        uint32_t v=limb[i];
+        f->d[n+3]=(char)('0'+v%10);v/=10;f->d[n+2]=(char)('0'+v%10);v/=10;
+        f->d[n+1]=(char)('0'+v%10);f->d[n]=(char)('0'+v/10);n+=4;
+    }
+    f->radix=(int32_t)n-shift;
+    while(n>1 && f->d[n-1]=='0') n--;
+    f->n=n;
+}
+static char crt_digit(const struct crt_float *f,int64_t i) { return i>=0 && i<(int64_t)f->n?f->d[i]:'0'; }
+/* Keep `keep` significant digits, rounding half up (legacy msvcrt). */
+static void crt_round(struct crt_float *f,int64_t keep)
+{
+    if(keep>=(int64_t)f->n) return;
+    if(keep<=0) {
+        bool up=keep==0 && f->d[0]>='5';
+        f->d[0]=up?'1':'0';f->n=1;if(up) f->radix++;
+        return;
+    }
+    bool up=f->d[keep]>='5';f->n=(uint32_t)keep;
+    for(int64_t i=keep-1;up && i>=0;i--) { if(f->d[i]=='9') f->d[i]='0';else { f->d[i]++;up=false; } }
+    if(up) { f->d[0]='1';f->radix++; } /* every kept digit was 9: the rest are now 0 */
+}
+/* Wine pf_fill: sign, then zero padding, or spaces before the sign; left
+ * alignment pads with spaces after the body. */
+static void crt_fill(struct crt_out *o,int64_t len,char sign,unsigned flags,int64_t field,bool before)
+{
+    if(before && sign && (flags&CRT_ZERO)) crt_emit(o,(uint8_t)sign);
+    if(before!=!!(flags&CRT_LEFT)) for(int64_t i=len;i<field && !crt_stop(o);i++) crt_emit(o,before && (flags&CRT_ZERO)?'0':' ');
+    if(before && sign && !(flags&CRT_ZERO)) crt_emit(o,(uint8_t)sign);
+}
+static void crt_text(struct crt_out *o,const char *text,int64_t precision,char sign,unsigned flags,int64_t width)
+{
+    int64_t len=(int64_t)strlen(text),field=width-(sign?1:0);
+    if(precision>=0 && precision<len) len=precision;
+    crt_fill(o,len,sign,flags,field,true);
+    for(int64_t i=0;i<len;i++) crt_emit(o,(uint8_t)text[i]);
+    crt_fill(o,len,sign,flags,field,false);
+}
+/* Prefix text, then the suffix zero-padded to suffix_field. Wine pads the
+ * pair separately and keeps left alignment on the suffix, which would put
+ * spaces inside the number ("-1.#INF  "); native msvcrt builds the whole
+ * text first ("-1.#INF00"), so a left-aligned field is padded after the
+ * suffix here. */
+static void crt_pair(struct crt_out *o,const char *pfx,int64_t precision,char sign,unsigned flags,int64_t width,
+                     const char *sfx,int64_t sfx_field,int64_t whole,uint32_t start)
+{
+    if(!(flags&CRT_LEFT)) {
+        crt_text(o,pfx,precision,sign,flags,width);
+        crt_text(o,sfx,-1,0,CRT_ZERO,sfx_field);
+        return;
+    }
+    crt_text(o,pfx,precision,sign,flags&~(CRT_LEFT|CRT_ZERO),0);
+    crt_text(o,sfx,-1,0,CRT_ZERO,sfx_field);
+    for(int64_t done=(int64_t)(o->count-start);done<whole && !crt_stop(o);done++) crt_emit(o,' ');
+}
+/* Wine pf_output_special_fp, legacy branch. */
+static void crt_special(struct crt_out *o,uint8_t c,bool negative,bool infinite,char sign,unsigned flags,int64_t width,int64_t precision)
+{
+    char pfx[16],sfx[8];unsigned p=0,q=0;
+    bool hex=c=='a' || c=='A',general=c=='g' || c=='G';
+    uint32_t start=o->count;int64_t whole=width;
+    if(general) precision--;
+    if(hex && (flags&CRT_ZERO)) {
+        if(sign) { crt_emit(o,(uint8_t)sign);width--; }
+        crt_emit(o,'0');crt_emit(o,c=='a'?'x':'X');width-=2;sign=0;
+    } else if(hex) { pfx[p++]='0';pfx[p++]=c=='a'?'x':'X'; }
+    pfx[p++]='1';pfx[p++]='.';pfx[p++]='#';
+    const char *word=infinite?"INF":negative?"IND":"QNAN";
+    for(const char *w=word;*w;w++) pfx[p++]=*w;
+    pfx[p]=0;
+    int64_t frac=1+(int64_t)strlen(word),pfx_len=p;
+    if(precision>=0 && precision<frac) pfx[pfx_len+precision-frac-1]++;
+    if(hex || c=='e' || c=='E') {
+        sfx[q++]=c=='a'?'p':c=='A'?'P':(char)c;sfx[q++]='+';sfx[q++]='0';
+        if(c=='e' || c=='E') { sfx[q++]='0';sfx[q++]='0'; }
+    }
+    sfx[q]=0;
+    int64_t sfx_len=!(flags&CRT_ALT) && general?frac:precision;
+    if(sfx_len==-1) sfx_len=hex?13:general?-1:6;
+    sfx_len+=(int64_t)q-frac;
+    if(sfx_len>0) width-=sfx_len;
+    if(precision>=0) { if(!precision) precision--;precision+=pfx_len-frac; }
+    crt_pair(o,pfx,precision,sign,flags,width,sfx,sfx_len,whole,start);
+}
+/* Wine pf_output_hex_fp with legacy rounding (a digit of 8 or more rounds up). */
+static void crt_hex_float(struct crt_out *o,uint8_t c,uint64_t bits,char sign,unsigned flags,int64_t width,int64_t precision)
+{
+    const char *set=c=='A'?"0123456789ABCDEF":"0123456789abcdef";
+    char pfx[24],sfx[8];unsigned p=0,q=0;int64_t sfx_len=0,whole=width;uint32_t start=o->count;
+    int32_t exp=(int32_t)((bits>>52)&0x7ffu)-1023;uint64_t mant=bits&((1ull<<52)-1);
+    if(flags&CRT_ZERO) {
+        if(sign) { crt_emit(o,(uint8_t)sign);width--; }
+        crt_emit(o,'0');crt_emit(o,c=='a'?'x':'X');width-=2;sign=0;
+    } else { pfx[p++]='0';pfx[p++]=c=='a'?'x':'X'; }
+    unsigned lead=p;
+    if(exp==-1023) { if(!mant) exp=0;else exp++;pfx[p++]='0'; } else pfx[p++]='1';
+    pfx[p++]='.';
+    char *digits=pfx+p;
+    for(int r=12;r>=0;r--) { digits[r]=set[mant&15];mant>>=4; }
+    if(!precision) {
+        if(digits[0]>='8') pfx[lead]++;
+        if(!(flags&CRT_ALT)) p--; /* drop the point */
+    } else if(precision>0 && precision<13) {
+        bool up=digits[precision]>='8';
+        for(int64_t r=precision-1;r>=0 && up;r--) {
+            up=false;
+            if(digits[r]=='f' || digits[r]=='F') { digits[r]='0';up=true; }
+            else if(digits[r]=='9') digits[r]=c=='a'?'a':'A';
+            else digits[r]++;
+        }
+        if(up) pfx[lead]++;
+        p+=(unsigned)precision;
+    } else {
+        p+=13;
+        if(precision>13) sfx_len+=precision-13;
+    }
+    pfx[p]=0;
+    sfx[q++]=c=='a'?'p':'P';
+    uint32_t magnitude=exp<0?(uint32_t)-exp:(uint32_t)exp;sfx[q++]=exp<0?'-':'+';
+    char rev[6];unsigned r=0;do { rev[r++]=(char)('0'+magnitude%10);magnitude/=10; } while(magnitude);
+    while(r) sfx[q++]=rev[--r];
+    sfx[q]=0;sfx_len+=q;
+    width-=sfx_len;
+    crt_pair(o,pfx,-1,sign,flags,width,sfx,sfx_len,whole,start);
+}
+/* Wine pf_output_fp (legacy msvcrt: half-up rounding, three-digit exponent). */
+static void crt_float(struct crt_out *o,uint8_t c,uint64_t bits,unsigned flags,int32_t width,int32_t precision)
+{
+    bool negative=!!(bits>>63);bits&=~(1ull<<63);
+    char sign=negative?'-':(flags&CRT_PLUS)?'+':(flags&CRT_SPACE)?' ':0;
+    if(((bits>>52)&0x7ffu)==0x7ffu) { crt_special(o,c,negative,!(bits&((1ull<<52)-1)),sign,flags,width,precision);return; }
+    if(c=='a' || c=='A') { crt_hex_float(o,c,bits,sign,flags,width,precision);return; }
+    /* The MSVC CRT converts through 17 significant digits ($I10_OUTPUT via
+     * _fltout2) and rounds the requested precision from that string: native
+     * msvcrt prints "%.30f" of 1/3 as 0.333333333333333310000000000000
+     * (Wine 10.0 dlls/msvcrt/tests/printf.c, the native expectation of a
+     * TODO case). */
+    struct crt_float f;crt_decimal(bits,&f);crt_round(&f,17);
+    int64_t p=precision<0?6:precision;
+    bool fixed=c=='f',general=c=='g' || c=='G',trim=false;
+    uint8_t letter=c=='E' || c=='G'?'E':'e';
+    int64_t round_pos=p;
+    if(fixed) round_pos+=f.radix;
+    else if(!p || !general) round_pos++;
+    crt_round(&f,round_pos);
+    if(general) {
+        trim=true;
+        if(f.radix>=-3 && f.radix<=p) { fixed=true;p=(p?p:1)-f.radix; }
+        else if(p>0) p--;
+    }
+    if(trim && !(flags&CRT_ALT))
+        while(p>0 && crt_digit(&f,fixed?f.radix+p-1:p)=='0') p--;
+    int32_t x=f.radix-1;
+    bool exponent=!fixed && (!trim || x);
+    int64_t len=p+(p || (flags&CRT_ALT)?1:0);
+    if(fixed) len+=f.radix>0?f.radix:1;
+    else len+=exponent?6:1;
+    int64_t field=(int64_t)width-(sign?1:0);
+    crt_fill(o,len,sign,flags,field,true);
+    if(fixed) {
+        if(f.radix<=0) crt_emit(o,'0');
+        for(int64_t i=0;i<f.radix && !crt_stop(o);i++) crt_emit(o,(uint8_t)crt_digit(&f,i));
+        if(p || (flags&CRT_ALT)) crt_emit(o,'.');
+        for(int64_t k=0;k<p && !crt_stop(o);k++) crt_emit(o,(uint8_t)crt_digit(&f,f.radix+k));
+    } else {
+        crt_emit(o,(uint8_t)crt_digit(&f,0));
+        if(p || (flags&CRT_ALT)) crt_emit(o,'.');
+        for(int64_t k=1;k<=p && !crt_stop(o);k++) crt_emit(o,(uint8_t)crt_digit(&f,k));
+        if(exponent) {
+            uint32_t magnitude=x<0?(uint32_t)-x:(uint32_t)x;
+            crt_emit(o,letter);crt_emit(o,x<0?'-':'+');
+            crt_emit(o,(uint8_t)('0'+magnitude/100));crt_emit(o,(uint8_t)('0'+magnitude/10%10));crt_emit(o,(uint8_t)('0'+magnitude%10));
+        }
+    }
+    crt_fill(o,len,sign,flags,field,false);
+}
 static int crt_format(struct crt_out *o,uint32_t format,struct crt_args *ap)
 {
     for(uint32_t i=0;;) {
         uint32_t c;if(!crt_unit(o->s,format,i++,1,&c)) return 0;
         if(!c) return 1;
         if(o->failed) return 0;
+        if(o->cut) return 1;
         if(c!='%') { crt_emit(o,(uint8_t)c);continue; }
         unsigned flags=0;int32_t width=0,precision=-1;
         for(;;) {
@@ -967,8 +1222,11 @@ static int crt_format(struct crt_out *o,uint32_t format,struct crt_args *ap)
             if(!wr(o->s,v,&count,half?2:4)) return 0;
             break;
         }
-        case 'e':case 'E':case 'f':case 'g':case 'G':case 'a':case 'A':
-            fault(o->s,"nt-printf-floating-point");return 0;
+        case 'e':case 'E':case 'f':case 'g':case 'G':case 'a':case 'A': {
+            uint32_t low,high;if(!crt_arg(o,ap,&low) || !crt_arg(o,ap,&high)) return 0;
+            crt_float(o,(uint8_t)c,(uint64_t)high<<32|low,flags,width,precision);
+            break;
+        }
         default:crt_emit(o,(uint8_t)c);break;
         }
     }
@@ -1027,6 +1285,322 @@ static uint64_t unicode_to_integer(struct ndis_nt_services *s,uint32_t string,ui
     total=minus?0-total:total;
     return wr(s,out,&total,4)?0:fault(s,"nt-unicode-integer");
 }
+/* ---- fx-ndis round 20: the WDM IRP path ----------------------------
+ * ReactOS 0.4.15 ntoskrnl/io/iomgr/irp.c (IoAllocateIrp,
+ * IoBuildAsynchronous/SynchronousFsdRequest, IofCallDriver,
+ * IofCompleteRequest) and drivers/bus/pci/pdo.c (PdoPnpControl,
+ * PdoQueryInterface, PdoReadConfig, PdoWriteConfig). x86 layouts: IRP
+ * 0x70 bytes (IoStatus +0x18, StackCount +0x22, CurrentLocation +0x23,
+ * UserIosb +0x28, UserEvent +0x2c, UserBuffer +0x3c, CurrentStackLocation
+ * +0x60), IO_STACK_LOCATION 0x24 (Major +0, Minor +1, Control +3,
+ * Parameters +4, DeviceObject +0x14, CompletionRoutine +0x1c, Context
+ * +0x20). The pack's miniports (Broadcom bcmwl5.sys: a PCMCIA_INTERFACE_
+ * STANDARD query on 16-bit PC Card adapters; NVIDIA nvefd*.sys: a private
+ * interface) send IRP_MJ_PNP to the next device object NdisMGetDeviceProperty
+ * returned, which is the PCI PDO. */
+void ndis_nt_device_object(uint8_t out[NDIS_NT_DEVICE_OBJECT],uint8_t stack_size,uint32_t type,uint32_t flags,uint32_t attached)
+{
+    memset(out,0,NDIS_NT_DEVICE_OBJECT);
+    pe_put16(out,3);pe_put16(out+2,NDIS_NT_DEVICE_OBJECT);   /* IO_TYPE_DEVICE, Size */
+    pe_put32(out+0x10,attached);pe_put32(out+0x1c,flags);pe_put32(out+0x2c,type);
+    out[0x30]=stack_size;
+}
+static int built_index(struct ndis_nt_services *s,uint32_t irp)
+{ for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->built[i].live && s->built[i].address==irp) return (int)i;return -1; }
+/* IoBuildSynchronousFsdRequest(Major, DeviceObject, Buffer, Length,
+ * StartingOffset, Event, IoStatusBlock): an IRP of DeviceObject->StackSize
+ * locations, the next one carrying the major function; READ/WRITE to a
+ * device without DO_BUFFERED_IO/DO_DIRECT_IO pass the buffer as UserBuffer
+ * with Length and ByteOffset. NULL when no IRP can be allocated. */
+static uint64_t io_build_synchronous(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    uint8_t device[NDIS_NT_DEVICE_OBJECT];
+    if(r->host->irql>1 || !rd(s,a[1],device,NDIS_NT_DEVICE_OBJECT) || pe_u16(device)!=3) return fault(s,"nt-irp-build-device");
+    uint8_t stacks=device[0x30];
+    if(!stacks || stacks>8 || (a[0]&0xffu)!=a[0] || a[0]>0x1b) return fault(s,"nt-irp-build-arguments");
+    unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->built[slot].live) slot++;
+    uint32_t bytes=NDIS_NT_IRP+stacks*NDIS_NT_STACK_LOCATION;
+    uint32_t irp=slot<NDIS_NT_OBJECTS?ndis_nt_pool(r,0,bytes,0x20707249):0; /* 'Irp ' */
+    if(!irp) return 0;
+    uint8_t head[NDIS_NT_IRP]={0},next[NDIS_NT_STACK_LOCATION]={0};
+    pe_put16(head,6);pe_put16(head+2,(uint16_t)bytes);head[0x22]=stacks;head[0x23]=(uint8_t)(stacks+1);
+    pe_put32(head+0x28,a[6]);pe_put32(head+0x2c,a[5]);
+    pe_put32(head+0x60,irp+NDIS_NT_IRP+stacks*NDIS_NT_STACK_LOCATION); /* one past the last location */
+    next[0]=(uint8_t)a[0];
+    if(a[0]==3 || a[0]==4) {                                             /* IRP_MJ_READ, IRP_MJ_WRITE */
+        uint32_t offset[2]={0,0};
+        if(a[4] && !rd(s,a[4],offset,8)) return fault(s,"nt-irp-build-offset");
+        pe_put32(head+0x3c,a[2]);pe_put32(next+4,a[3]);pe_put32(next+0xc,offset[0]);pe_put32(next+0x10,offset[1]);
+    }
+    uint8_t zero[NDIS_NT_STACK_LOCATION]={0};
+    if(!wr(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-irp-build-write");
+    for(unsigned i=0;i+1<stacks;i++) if(!wr(s,irp+NDIS_NT_IRP+i*NDIS_NT_STACK_LOCATION,zero,sizeof(zero))) return fault(s,"nt-irp-build-write");
+    if(!wr(s,irp+NDIS_NT_IRP+(stacks-1u)*NDIS_NT_STACK_LOCATION,next,sizeof(next))) return fault(s,"nt-irp-build-write");
+    s->built[slot].address=irp;s->built[slot].event=a[5];s->built[slot].iosb=a[6];s->built[slot].live=true;
+    return irp;
+}
+/* The PCI PDO's IRP_MJ_PNP dispatch (ReactOS PdoPnpControl): the status
+ * starts as the IRP's; READ_CONFIG/WRITE_CONFIG move PCI configuration
+ * bytes (PCI_WHICHSPACE_CONFIG only; a partial transfer is
+ * STATUS_UNSUCCESSFUL with Information 0); QUERY_INTERFACE knows
+ * GUID_BUS_INTERFACE_STANDARD and GUID_PCI_DEVICE_PRESENT_INTERFACE, whose
+ * function tables CiukiOS does not provide yet, so every interface is
+ * STATUS_NOT_SUPPORTED (the answer a PCI PDO gives for
+ * GUID_PCMCIA_INTERFACE_STANDARD and any other); other minor functions keep
+ * the status the sender set (STATUS_NOT_SUPPORTED by the WDM rule).
+ * Other major functions: STATUS_INVALID_DEVICE_REQUEST. */
+static uint32_t pdo_dispatch(struct ndis_nt_services *s,const uint8_t *stack,uint32_t *status,uint32_t *information)
+{
+    if(stack[0]!=0x1b) { *status=0xc0000010u;return 1; }
+    const uint32_t which=pe_u32(stack+4),buffer=pe_u32(stack+8),offset=pe_u32(stack+0xc),length=pe_u32(stack+0x10);
+    switch(stack[1]) {
+    case 0x0f:case 0x10: {                                               /* IRP_MN_READ_CONFIG, WRITE_CONFIG */
+        bool write=stack[1]==0x10;uint8_t data[256];unsigned done=0;
+        if(which==0 && s->pci && offset<256 && length<=256-offset) {
+            if(write && length && !rd(s,buffer,data,length)) return 0;
+            done=s->pci(s->context,write,offset,data,length);
+            if(!write && done && done<=length && !wr(s,buffer,data,done)) return 0;
+        }
+        if(done!=length || !length) { *status=0xc0000001u;*information=0; }
+        else { *status=0;*information=length; }
+        return 1;
+    }
+    case 0x08: {                                                         /* IRP_MN_QUERY_INTERFACE */
+        uint8_t guid[16];                                                /* InterfaceType */
+        if(!rd(s,which,guid,16)) return 0;
+        *status=0xc00000bbu;return 1;
+    }
+    default:return 1;
+    }
+}
+/* IofCallDriver(DeviceObject in ECX, Irp in EDX), then IofCompleteRequest
+ * as the PDO completes: Irp->IoStatus, the stack walked back up, the
+ * synchronous IRP's UserIosb written, UserEvent set and the IRP freed (the
+ * I/O manager's part for IoBuildSynchronousFsdRequest IRPs). */
+static uint64_t iof_call_driver(struct ndis_nt_services *s,uint32_t device,uint32_t irp)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    int b=built_index(s,irp);
+    if(b<0) return fault(s,"nt-irp-not-built");
+    if(!device || device!=r->device_pdo || r->host->irql>2) return fault(s,"nt-irp-device");
+    uint8_t head[NDIS_NT_IRP];
+    if(!rd(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-irp-read");
+    uint8_t count=head[0x22],location=head[0x23];
+    if(location<2 || location>count+1u || pe_u32(head+0x60)!=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION)
+        return fault(s,"nt-irp-stack"); /* NO_MORE_IRP_STACK_LOCATIONS on Windows */
+    location--;uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
+    uint8_t stack[NDIS_NT_STACK_LOCATION];
+    if(!rd(s,at,stack,sizeof(stack))) return fault(s,"nt-irp-read");
+    pe_put32(stack+0x14,device);
+    uint32_t status=pe_u32(head+0x18),information=pe_u32(head+0x1c);
+    if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
+    /* IofCompleteRequest: a completion routine the sender set on this
+     * location (SL_INVOKE_ON_SUCCESS/ERROR/CANCEL with a routine) would be
+     * called back into the driver; not provided yet: a contained fault. */
+    if((stack[3]&0xe0u) && pe_u32(stack+0x1c)) return fault(s,"nt-irp-completion-routine");
+    uint32_t iosb[2]={status,information};
+    uint32_t user_iosb=pe_u32(head+0x28),user_event=pe_u32(head+0x2c);
+    if(user_iosb && !wr(s,user_iosb,iosb,8)) return fault(s,"nt-irp-iosb");
+    int32_t previous;
+    if(user_event && !ndis_nt_event_set(r,user_event,1,&previous)) return fault(s,"nt-irp-event");
+    s->built[b].live=false;
+    if(!ndis_nt_free(r,irp)) return fault(s,"nt-irp-free");
+    return status;
+}
+/* ---- fx-ndis round 20: ZwOpenKey / ZwQueryValueKey -------------------
+ * The view the host contract scopes them to (ND11): the installed package's
+ * service key, \Registry\Machine\System\CurrentControlSet\Services\<service>
+ * and the keys below it ("service/" values; the RegistryPath DriverEntry
+ * receives names it). Any other key is STATUS_OBJECT_NAME_NOT_FOUND.
+ * Statuses and buffer rules: ReactOS 0.4.15 ntoskrnl/config/ntapi.c
+ * NtOpenKey/NtQueryValueKey and cmvalche.c CmpQueryKeyValueData (Basic,
+ * Full, Partial and the Align64 forms; STATUS_BUFFER_TOO_SMALL below the
+ * fixed part, STATUS_BUFFER_OVERFLOW with what fits and the full
+ * ResultLength). Strings are returned in UTF-16 as NT stores them. */
+#define NT_NAME_NOT_FOUND 0xc0000034u
+#define NT_BUFFER_TOO_SMALL 0xc0000023u
+#define NT_BUFFER_OVERFLOW 0x80000005u
+static const char service_root[]="\\REGISTRY\\MACHINE\\SYSTEM\\CURRENTCONTROLSET\\SERVICES";
+static int key_index(struct ndis_nt_services *s,uint32_t handle)
+{ for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key[i].live && s->key[i].value==handle) return (int)i;return -1; }
+/* Does "service/<path>" name a key of the installed view? */
+static bool service_key(const struct ndp_manifest *m,const char *path)
+{
+    if(!path[0]) return true;
+    size_t n=strlen(path);
+    for(unsigned i=0;m && i<m->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(m,i,&v) || strncmp(v.key,"service/",8)) continue;
+        if(ciuki_ndis_ansi_compare(v.key+8,path,1) && (!v.key[8+n] || v.key[8+n]=='\\')) return true;
+    }
+    return false;
+}
+static uint64_t zw_open_key(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    uint32_t attrs[6];struct ndis_nt_string name;uint16_t text[256];
+    if(r->host->irql) return fault(s,"nt-registry-irql");
+    if(!rd(s,a[2],attrs,24) || attrs[0]!=24 || !rd(s,attrs[2],&name,8) || (name.length&1) || name.length>name.maximum ||
+       name.length>sizeof(text) || (name.length && !rd(s,name.buffer,text,name.length))) return fault(s,"nt-registry-arguments");
+    char ansi[256],path[128];size_t produced,required;
+    /* A name the system code page cannot represent names no key of the view. */
+    bool representable=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),text,name.length/2,ansi,sizeof(ansi)-1,
+                                             &produced,&required)==CIUKI_ANSI_OK;
+    if(!representable) produced=0;
+    ansi[produced]=0;
+    uint32_t status=NT_NAME_NOT_FOUND;path[0]=0;
+    const char *service=s->parameters?s->parameters->service:"";
+    if(attrs[1]) {                                                          /* relative to an open key */
+        int k=key_index(s,attrs[1]);
+        if(k<0) status=0xc0000008u;                                         /* STATUS_INVALID_HANDLE */
+        else if(!representable) status=NT_NAME_NOT_FOUND;
+        else if(produced && ansi[0]!='\\' && strlen(s->key[k].path)+1+produced<sizeof(path)) {
+            size_t base=strlen(s->key[k].path);memcpy(path,s->key[k].path,base);
+            if(base) path[base++]='\\';
+            memcpy(path+base,ansi,produced+1);status=0;
+        } else if(!produced) { memcpy(path,s->key[k].path,strlen(s->key[k].path)+1);status=0; }
+    } else if(representable && service[0] && ciuki_ndis_ansi_compare(ansi,service_root,1) && ansi[sizeof(service_root)-1]=='\\') {
+        const char *rest=ansi+sizeof(service_root);size_t n=strlen(service); /* past the separator */
+        if(ciuki_ndis_ansi_compare(rest,service,1) && (!rest[n] || (rest[n]=='\\' && rest[n+1]))) {
+            const char *below=rest[n]?rest+n+1:"";
+            if(strlen(below)<sizeof(path)) { memcpy(path,below,strlen(below)+1);status=0; }
+        }
+    }
+    /* Components: no empty ones, "." or "..". */
+    for(const char *c=path;!status && *c;) {
+        const char *e=c;while(*e && *e!='\\') e++;
+        if(e==c || (e-c==1 && c[0]=='.') || (e-c==2 && c[0]=='.' && c[1]=='.')) status=NT_NAME_NOT_FOUND;
+        c=*e?e+1:e;
+        if(*e && !*c) status=NT_NAME_NOT_FOUND;
+    }
+    if(!status && !service_key(s->parameters,path)) status=NT_NAME_NOT_FOUND;
+    uint32_t handle=0;
+    if(!status) {
+        unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->key[slot].live) slot++;
+        if(slot==NDIS_NT_OBJECTS || s->next_handle==UINT32_MAX) status=0xc000009au;
+        else { handle=++s->next_handle;s->key[slot].value=handle;s->key[slot].live=true;
+               memcpy(s->key[slot].path,path,strlen(path)+1); }
+    }
+    if(!wr(s,a[0],&handle,4)) return fault(s,"nt-registry-output");
+    return status;
+}
+/* The NT form of a stored value: REG_SZ, REG_EXPAND_SZ and REG_MULTI_SZ as
+ * UTF-16 (each ANSI byte one unit), other types as stored. */
+static uint32_t nt_value_bytes(const struct ndp_value_view *v)
+{ return v->type==NDP_STRING || v->type==NDP_EXPAND_STRING || v->type==NDP_MULTI_STRING?v->bytes*2:v->bytes; }
+static int nt_value_write(struct ndis_nt_services *s,uint32_t at,const struct ndp_value_view *v,uint32_t bytes)
+{
+    bool wide=v->type==NDP_STRING || v->type==NDP_EXPAND_STRING || v->type==NDP_MULTI_STRING;
+    uint8_t chunk[256];
+    for(uint32_t done=0;done<bytes;) {
+        uint32_t n=bytes-done>sizeof(chunk)?(uint32_t)sizeof(chunk):bytes-done;
+        for(uint32_t i=0;i<n;i++) {
+            uint32_t k=done+i;
+            if(!wide) { chunk[i]=v->data[k];continue; }
+            uint16_t unit;size_t produced,required;
+            if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),v->data+k/2,1,&unit,2,&produced,&required)!=CIUKI_ANSI_OK) return 0;
+            chunk[i]=(uint8_t)(k&1?unit>>8:unit&0xffu);
+        }
+        if(!wr(s,at+done,chunk,n)) return 0;
+        done+=n;
+    }
+    return 1;
+}
+static int name_write(struct ndis_nt_services *s,uint32_t at,const char *name,uint32_t bytes)
+{
+    struct ndp_value_view v={0,0,NDP_STRING,(uint32_t)strlen(name),(const uint8_t *)name};
+    return nt_value_write(s,at,&v,bytes);
+}
+static uint64_t zw_query_value_key(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    if(r->host->irql) return fault(s,"nt-registry-irql");
+    int k=key_index(s,a[0]);
+    if(k<0) return 0xc0000008u;
+    struct ndis_nt_string name;uint16_t text[256];char ansi[260];size_t produced,required;
+    if(!rd(s,a[1],&name,8) || (name.length&1) || name.length>sizeof(text) ||
+       (name.length && !rd(s,name.buffer,text,name.length))) return fault(s,"nt-registry-arguments");
+    if(a[2]>4) return 0xc000000du;                                         /* STATUS_INVALID_PARAMETER */
+    struct ndp_value_view v;bool found=false;
+    if(ciuki_ansi_from_utf16(ciuki_system_ansi_page(),text,name.length/2,ansi,sizeof(ansi)-1,&produced,&required)==CIUKI_ANSI_OK) {
+        ansi[produced]=0;char key[136];
+        size_t base=strlen(s->key[k].path);memcpy(key,"service/",8);memcpy(key+8,s->key[k].path,base+1);
+        for(unsigned i=0;s->parameters && i<s->parameters->parameter_count && !found;i++)
+            if(ndp_value_at(s->parameters,i,&v) && v.type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(v.key,key,0) &&
+               ciuki_ndis_ansi_compare(v.name,ansi,0) && ndp_value_valid(v.type,v.data,v.bytes)) found=true;
+    }
+    if(!found) return NT_NAME_NOT_FOUND;
+    uint32_t data=nt_value_bytes(&v),name_bytes=(uint32_t)strlen(v.name)*2,size,minimum,status=0;
+    uint32_t length=a[4],out=a[3],header[5]={0,v.type,0,0,0};
+    unsigned fields;
+    if(a[2]==0) { minimum=12;size=minimum+name_bytes;header[2]=name_bytes;fields=3; }
+    else if(a[2]==1 || a[2]==3) {
+        minimum=20;size=minimum+name_bytes;uint32_t offset=size,aligned=offset;
+        if(data) { aligned=a[2]==3?(offset+7u)&~7u:(offset+3u)&~3u;size=aligned+data; }
+        header[2]=data?aligned:UINT32_MAX;header[3]=data;header[4]=name_bytes;fields=5;
+    } else if(a[2]==2) { minimum=12;size=minimum+data;header[2]=data;fields=3; }
+    else { minimum=8;size=minimum+data;header[0]=v.type;header[1]=data;fields=2; } /* PartialAlign64: Type, DataLength */
+    if(!wr(s,a[5],&size,4)) return fault(s,"nt-registry-output");
+    if(length<minimum) return NT_BUFFER_TOO_SMALL;
+    if(!wr(s,out,header,fields*4)) return fault(s,"nt-registry-output");
+    if(a[2]==0 || a[2]==1 || a[2]==3) {
+        uint32_t n=name_bytes;if(length-minimum<n) { n=length-minimum;status=NT_BUFFER_OVERFLOW; }
+        if(!name_write(s,out+minimum,v.name,n)) return fault(s,"nt-registry-output");
+    }
+    if(a[2]!=0 && data) {
+        uint32_t at=a[2]==1 || a[2]==3?header[2]:minimum,n=length>at?length-at:0;
+        if(n<data) status=NT_BUFFER_OVERFLOW;else n=data;
+        if(!nt_value_write(s,out+at,&v,n)) return fault(s,"nt-registry-output");
+    }
+    return status;
+}
+/* ---- fx-ndis round 20: contiguous memory --------------------------------
+ * MmAllocateContiguousMemorySpecifyCache(NumberOfBytes, Lowest, Highest,
+ * BoundaryAddressMultiple (PHYSICAL_ADDRESS each), CacheType) (Microsoft
+ * wdm; ReactOS 0.4.15 ntoskrnl/mm/ARM3/contmem.c): page-aligned, physically
+ * contiguous memory inside [Lowest, Highest] that crosses no multiple of
+ * the boundary (0: none), or NULL; IRQL <= DISPATCH_LEVEL. It comes from
+ * the host's pool (each run is physically contiguous) and is pinned for
+ * device access. The pool is write-back: MmCached and
+ * MmHardwareCoherentCached are served; a non-cached or write-combined
+ * request returns NULL, as NdisMAllocateSharedMemory refuses an uncached
+ * common buffer rather than alias the direct map (a decision recorded in
+ * the report). MmFreeContiguousMemorySpecifyCache frees a block this host
+ * allocated; MmGetPhysicalAddress translates an address of the host's pool
+ * (0 for any other address, as for an unmapped one). */
+static uint64_t contiguous_allocate(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    if(r->host->irql>2) return fault(s,"nt-contiguous-irql");
+    uint64_t low=(uint64_t)a[2]<<32|a[1],high=(uint64_t)a[4]<<32|a[3],boundary=(uint64_t)a[6]<<32|a[5];
+    uint32_t bytes=a[0],cache=a[7];
+    unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->contiguous[slot].live) slot++;
+    if(!bytes || bytes>0x7ffff000u || (cache!=1 && cache!=3) || slot==NDIS_NT_OBJECTS || (boundary && bytes>boundary)) return 0;
+    bytes=(bytes+4095u)&~4095u;
+    uint32_t at=ndis_nt_pool_aligned(r,0,bytes,0x746e6f43,4096),physical=0; /* 'Cont' */
+    if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
+    if(!at) return 0;
+    uint64_t last;
+    if(!ndis_nt_pool_physical(r,at,bytes,&physical,NULL) || physical<low || (last=(uint64_t)physical+bytes-1)>high ||
+       (boundary && physical/boundary!=last/boundary)) { (void)ndis_nt_free(r,at);return 0; }
+    struct mm_pin pin={.generation=r->host->generation,.first_pfn=physical/4096,.pages=bytes/4096,
+                       .direction=MM_PIN_BIDIRECTIONAL,.alignment=1,.address_mask=UINT32_MAX};
+    if(!mm_pin || mm_pin(&pin)) { (void)ndis_nt_free(r,at);return 0; }
+    s->contiguous[slot].pin=pin;s->contiguous[slot].address=at;s->contiguous[slot].bytes=bytes;s->contiguous[slot].live=true;
+    return at;
+}
+static uint64_t contiguous_free(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    if(r->host->irql>2) return fault(s,"nt-contiguous-irql");
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->contiguous[i].live && s->contiguous[i].address==a[0]) {
+        if(((a[1]+4095u)&~4095u)!=s->contiguous[i].bytes || !mm_unpin ||
+           mm_unpin(&s->contiguous[i].pin,r->host->generation) || !ndis_nt_free(r,a[0])) return fault(s,"nt-contiguous-free");
+        s->contiguous[i].live=false;return 0;
+    }
+    return fault(s,"nt-contiguous-foreign");
+}
 uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t arguments)
 {
     if(!s || !s->runtime || !ndis_host_live(s->runtime->host)) return NDIS_NT_CANCELLED;
@@ -1072,6 +1646,7 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     case 16: {
         if(r->host->irql) return fault(s,"nt-file-irql");
         for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->handle[i].live && s->handle[i].value==a[0]) { s->handle[i].live=false;return 0; }
+        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key[i].live && s->key[i].value==a[0]) { s->key[i].live=false;return 0; }
         int section=section_index(s,a[0]); /* views outlive their section handle */
         if(section>=0) { s->section[section].live=false;return 0; }
         return 0xc0000008u;
@@ -1212,6 +1787,36 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     }
     case OP_MAP_IO_SPACE:return map_io_space(s,a);
     case OP_UNMAP_IO_SPACE:return unmap_io_space(s,a);
+    case OP_IO_BUILD_SYNCHRONOUS:return io_build_synchronous(s,a);
+    case OP_IOF_CALL_DRIVER:return iof_call_driver(s,a[0],a[1]);
+    case OP_ZW_OPEN_KEY:return zw_open_key(s,a);
+    case OP_ZW_QUERY_VALUE_KEY:return zw_query_value_key(s,a);
+    /* fx-ndis round 20. IoWMIRegistrationControl (WMIREG_ACTION_REGISTER 1
+     * to BLOCK_IRPS 5, optionally WMIREG_FLAG_CALLBACK): STATUS_SUCCESS, as
+     * ReactOS 0.4.15 ntoskrnl/wmi/wmi.c returns it; CiukiOS has no WMI
+     * service, so no consumer will query or enable the provider (Windows'
+     * state without a consumer). WmiQueryTraceInformation and
+     * WmiTraceMessage: no trace logger exists, so the logger handle names
+     * none: STATUS_INVALID_HANDLE (Microsoft WmiTraceMessage). */
+    case OP_WMI_REGISTRATION:
+        if((a[1]&~0x80000000u)<1 || (a[1]&~0x80000000u)>5) return 0xc000000du; /* STATUS_INVALID_PARAMETER */
+        return 0;
+    case OP_WMI_QUERY_TRACE:
+        if(a[3] && !wr(s,a[3],&(uint32_t){0},4)) return fault(s,"nt-wmi-output");
+        return 0xc0000008u;
+    case OP_WMI_TRACE_MESSAGE:return 0xc0000008u;
+    /* IoReleaseCancelSpinLock(Irql): releases the cancel spin lock the I/O
+     * manager holds while it calls a cancel routine and restores Irql.
+     * Releasing a lock nobody holds corrupts it on Windows: a contained fault. */
+    case OP_RELEASE_CANCEL_LOCK:
+        if(!s->cancel_lock) return fault(s,"nt-cancel-lock-not-held");
+        s->cancel_lock=false;return ndis_nt_lower(r,(uint8_t)a[0])?0:NDIS_NT_INVALID;
+    case OP_CONTIGUOUS_ALLOCATE:return contiguous_allocate(s,a);
+    case OP_CONTIGUOUS_FREE:return contiguous_free(s,a);
+    case OP_PHYSICAL_ADDRESS: {
+        uint32_t physical=0;
+        return ndis_nt_pool_physical(r,a[0],1,&physical,NULL)?physical:0;
+    }
     case 25:case 26:case 27:case 28:case 29:case 30: {
         unsigned width=(op==25 || op==28)?1:(op==26 || op==29)?4:2;bool ok=false;
         uint32_t result=s->port?s->port(s->context,a[0],width,op>=28,a[1],&ok):0;
@@ -1239,6 +1844,7 @@ void ndis_nt_services_stop(struct ndis_nt_services *s)
 {
     if(!s) return;
     for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) s->section[i].live=false;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) s->built[i].live=s->key[i].live=false; /* pool records, freed with the pool */
     /* Views stay borrowed in the retained address space until it is
      * destroyed; nothing is freed through them, and a pool view keeps its
      * run's reference (the run is retained with the host). */

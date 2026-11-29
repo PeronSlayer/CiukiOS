@@ -99,7 +99,7 @@ static int parameters(struct installed *s)
         if(!ndp_value_valid(p.type,p.data,p.bytes)) return 0;
         (void)ndis_config_measure(&p,&type,&bytes);
     }
-    out->parameters=s->package;return 1;
+    out->parameters=s->package;s->native.services.parameters=s->package;return 1;
 }
 static int instance_name(struct installed *s)
 {
@@ -117,6 +117,10 @@ static int instance_name(struct installed *s)
     if(n->ndis.instance_string && !ndis_nt_free(&n->nt,n->ndis.instance_string)) return 0;
     n->ndis.instance_string=at;return 1;
 }
+/* fx-ndis round 20: a relocation table larger than the workspace's initial
+ * array grows into network-owned pages for the load (flags.h). */
+static void *workspace_allocate(void *ctx,uint32_t bytes) { (void)ctx;return desktop_buffer_alloc(bytes,MM_NET); }
+static void workspace_release(void *ctx,void *p,uint32_t bytes) { (void)ctx;desktop_buffer_free(p,bytes,MM_NET); }
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
@@ -125,6 +129,7 @@ static int start(void *ctx)
     uint32_t used=ndis_net_resident_pages();
     uint32_t remaining=used<NDIS_NET_BUDGET_PAGES?(NDIS_NET_BUDGET_PAGES-used)*4096u:0;
     n->memory.flag_table=&s->flags;n->memory.flag_workspace=&s->workspace;
+    s->workspace.context=s;s->workspace.allocate=workspace_allocate;s->workspace.release=workspace_release;
     int ok=ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
         ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE);
     desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
@@ -153,13 +158,18 @@ static int start(void *ctx)
     struct ndis_channel_shared *shared=P2V(n->runtime_physical+n->shared_address-n->runtime_base);
     if(!ndis_native_bind(n,n->task,&s->image,s->index,irq,s->generations[0],s->owner,n->memory.generation,
         n->host.dispatcher,n->host.dispatch_stack[NDIS_HOST_DEPTH-1],4096,shared,true) || !parameters(s) || !instance_name(s)) return 0;
-    uint32_t driver=ndis_nt_pool(&n->nt,0,168,0x7369644e),path=ndis_nt_pool(&n->nt,0,64,0x7369644e);
-    uint16_t text[]={'\\','R','e','g','i','s','t','r','y','\\','M','a','c','h','i','n','e',0};
-    struct ndis_nt_string string={sizeof(text)-2,sizeof(text),path+8};
+    /* DriverEntry's RegistryPath names the driver's service key, as the NT
+     * I/O manager passes it (fx-ndis round 20; ZwOpenKey serves that view). */
+    char key[160];uint16_t text[160];size_t units,required;
+    ksnprintf(key,sizeof(key),"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\%s",s->package->service);
+    if(!s->package->service[0] || ciuki_ansi_to_utf16(ciuki_system_ansi_page(),key,strlen(key)+1,text,sizeof(text),&units,&required)!=CIUKI_ANSI_OK)
+        return 0;
+    uint32_t driver=ndis_nt_pool(&n->nt,0,168,0x7369644e),path=ndis_nt_pool(&n->nt,0,8+(uint32_t)units,0x7369644e);
+    struct ndis_nt_string string={(uint16_t)(units-2),(uint16_t)units,path+8};
     uint8_t object[168]={0};pe_put16(object,4);pe_put16(object+2,sizeof(object));
     pe_put32(object+12,s->image.pe.base);pe_put32(object+16,s->image.pe.size);pe_put32(object+44,s->image.pe.base+s->image.pe.entry);
     if(!driver || !path || !n->nt.ops.write(n,driver,object,sizeof(object)) || !n->nt.ops.write(n,path,&string,8) ||
-       !n->nt.ops.write(n,path+8,text,sizeof(text))) return 0;
+       !n->nt.ops.write(n,path+8,text,(uint32_t)units)) return 0;
     reason(s,"initializing");return ndis_native_miniport_start(n,driver,path);
 }
 static int initialized(void *ctx)

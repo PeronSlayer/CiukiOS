@@ -122,6 +122,24 @@ static const struct ndis_export exports[] = {
     U("HAL.DLL","WRITE_PORT_BUFFER_ULONG",12,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","MmMapIoSpace",16,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","MmUnmapIoSpace",8,NDIS_ABI_STDCALL),
+    /* fx-ndis round 20 (nt_services.c operations 100-101): the WDM IRP path
+     * (ReactOS 0.4.15 ntoskrnl/io/iomgr/irp.c). */
+    U("NTOSKRNL.EXE","IoBuildSynchronousFsdRequest",28,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IofCallDriver",0,NDIS_ABI_FASTCALL),
+    /* fx-ndis round 20 (operations 102-103): the service key view
+     * (ReactOS 0.4.15 ntoskrnl/config/ntapi.c, cmvalche.c). */
+    U("NTOSKRNL.EXE","ZwOpenKey",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ZwQueryValueKey",24,NDIS_ABI_STDCALL),
+    /* fx-ndis round 20 (operations 104-106): contiguous memory. */
+    U("NTOSKRNL.EXE","MmAllocateContiguousMemorySpecifyCache",32,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","MmFreeContiguousMemorySpecifyCache",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","MmGetPhysicalAddress",4,NDIS_ABI_STDCALL),
+    /* fx-ndis round 20 (operations 107-110): WMI registration and tracing,
+     * the cancel spin lock. */
+    U("NTOSKRNL.EXE","IoWMIRegistrationControl",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","WmiQueryTraceInformation",20,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","WmiTraceMessage",0,NDIS_ABI_CDECL),
+    U("NTOSKRNL.EXE","IoReleaseCancelSpinLock",4,NDIS_ABI_STDCALL),
 };
 #undef S
 #undef F

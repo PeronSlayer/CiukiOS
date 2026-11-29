@@ -22,14 +22,29 @@ struct ndis_flag_table {
     bool sealed;
     struct ndis_flag_site site[NDIS_FLAG_SITES];
 };
-/* Scratch is needed only before entry and is charged to the F6 reservation. */
+/* Scratch is needed only before entry and is charged to the F6 reservation.
+ * fx-ndis round 20: the relocation operands start in the fixed initial
+ * array; an image with more (Intel PRO/Wireless w29n5x/w70n5x carry over
+ * 8,192 HIGHLOW records) grows them through the optional allocator, bounded
+ * only by the memory it returns (the loader's own rule for image data), as
+ * Windows' loader applies any relocation table. Without an allocator the
+ * initial array is the limit. The grown array is released when the patch
+ * ends (sealed or refused) or the image unloads. */
+struct ndis_flag_operand { uint32_t rva, bytes; };
 struct ndis_flag_workspace {
-    struct { uint32_t rva, bytes; } operand[NDIS_RELOC_OPERANDS];
-    unsigned count;
+    struct ndis_flag_operand initial[NDIS_RELOC_OPERANDS];
+    struct ndis_flag_operand *operand; /* initial, or grown */
+    struct ndis_flag_operand *grown;   /* the allocator's array, released once */
+    unsigned count, capacity;
+    void *context;
+    void *(*allocate)(void *,uint32_t bytes);
+    void (*release)(void *,void *,uint32_t bytes);
     uint32_t error_rva;
     const char *error_reason;
     const uint8_t *prepared_image; /* one load, consumed by patch */
 };
+/* Return a grown operand array to the allocator (idempotent). */
+void ndis_flags_workspace_release(struct ndis_flag_workspace *);
 int ndis_flags_prepare(struct pe_image *,struct ndis_flag_workspace *);
 int ndis_flags_patch(struct pe_image *,struct ndis_flag_table *,struct ndis_flag_workspace *,const uint8_t hash[32]);
 struct ndis_flag_access {

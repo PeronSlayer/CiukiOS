@@ -676,6 +676,9 @@ static void nt_debug(void *ctx,const char *text)
     struct ndis_native *n=ctx;
     klog("[ndis] DbgPrint driver=%s: %s",n->host.image?n->host.image->file:"?",text);
 }
+/* fx-ndis round 20: the PCI PDO's IRP_MN_READ_CONFIG/WRITE_CONFIG. */
+static unsigned nt_pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
+{ return write?ndis_native_pci_write(ctx,offset,data,bytes):ndis_native_pci_read(ctx,offset,data,bytes); }
 static int nt_start(struct ndis_native *n)
 {
     kwait_init(&n->nt_wait);
@@ -689,7 +692,7 @@ static int nt_start(struct ndis_native *n)
        !ndis_nt_namespace_join(&n->nt)) return 0; /* the global \\Callback namespace */
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
         .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
-        .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+8192,.debug=nt_debug};return 1;
+        .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+8192,.debug=nt_debug,.pci=nt_pci};return 1;
 }
 /* PO_CB_AC_STATUS on a change of the provider's cached AC line state
  * (Microsoft: TRUE on A/C power, FALSE on battery). Unknown is no change. */

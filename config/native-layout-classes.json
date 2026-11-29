@@ -32360,6 +32360,37 @@
          ["e94f3e264008ce7000066d00cb1788afb7ba157f262b6a84c3bd216c4e1ca42a", [544]]
        ]}
     ],
+    "src/kernel/ndis/installed.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "NT registry key path (the driver's service key, fx-ndis round 20), not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
+         ["94ab98c638bde6b61f77cfa7072c770293287c902b232f3dd339c933d0f21bfa", [164]]
+       ]}
+    ],
+    "src/kernel/ndis/native_ndis.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]]
+       ]}
+    ],
+    "src/kernel/ndis/ndis_services.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "NT registry key path (the driver's service key, fx-ndis round 20), not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
+         ["2919a59ff36ab4e9c4248dd9dc4ff37c3b0298040bd9bbcc1debf7acca5d56b6", [553]]
+       ]}
+    ],
+    "src/kernel/ndis/nt_services.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "NT registry key path (the driver's service key, fx-ndis round 20), not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
+         ["1f8cbfaceec935dbe8fae64228668ccd744f9a21230baf48f90ec1c658378178", [1413]],
+         ["3c18f06f69b34e191be516622bdc7f490a9d80911eab2116f2bba60fe676e555", [1424]]
+       ]}
+    ],
+    "src/kernel/ndis/nt_services.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "NT registry key path (the driver's service key, fx-ndis round 20), not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
+         ["f8afa383bee4b2deffd76c427f9e11b9e0505f35373ebad7b5a259f10a692b11", [88]]
+       ]}
+    ],
     "src/kernel/ndis/package.h": [
       {"action": "move", "folders": ["DRIVERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [

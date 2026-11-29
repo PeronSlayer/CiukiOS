@@ -152,7 +152,7 @@ static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
     /* Round 19: 99 functions (one native body spans two slots) and KeTickCount. */
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==100);
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==111);
     static const char *const natives[]={"_allshl","_allshr","_aullshr","memcpy","memset","strlen","InterlockedExchange",
         "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList"};
     for(unsigned i=0;i<veneer_count;i++) {
@@ -1060,7 +1060,7 @@ static void round19_tests(void)
         switch(bad) {
         case 0:x[0]=1;result=call("_aullrem",x,4);break;                                   /* divide by zero */
         case 1:x[0]=0xbffffff0;result=call("ExInterlockedPopEntrySList",x,2);break;       /* unreadable header */
-        case 2:x[0]=0x500000;x[1]=put_text("%f");result=call("sprintf",x,2);break;          /* floating point */
+        case 2:x[0]=ndis_nt_pool(&r,0,16,1);x[1]=16;x[2]=put_text("%f");x[3]=0xbffffffc;result=call("_vsnprintf",x,4);break; /* double past the arguments */
         case 3:x[0]=0x3001;x[1]=ndis_nt_pool(&r,0,8,1);x[2]=1;result=call("READ_PORT_BUFFER_USHORT",x,3);break; /* no grant */
         case 4:x[0]=0x3000;x[1]=0xbffffff0;x[2]=64;result=call("READ_PORT_BUFFER_USHORT",x,3);break; /* buffer */
         case 5:{ uint8_t big[64];memset(big,'a',sizeof(big));
@@ -1072,8 +1072,188 @@ static void round19_tests(void)
         }
         (void)result;assert(!ndis_host_live(&h) && h.state==NDIS_HOST_QUARANTINED);
     }
-    puts("PASS NT round 19 faults: divide by zero, unreadable SList, %f, unowned port, port buffer, unterminated string, "
+    puts("PASS NT round 19 faults: divide by zero, unreadable SList, unreadable double argument, unowned port, port buffer, unterminated string, "
          "lookaside IRQL/veneer table, foreign ExFreePool quarantine the host");
+}
+/* fx-ndis round 20 (lead decision 1): the floating-point conversions of the
+ * NT kernel CRT (legacy msvcrt forms; expectations from Wine 10.0
+ * dlls/msvcrt/tests/printf.c, whose native results are the reference). */
+static char float_out[1200];
+static const char *float_format(const char *format,const uint32_t *ints,unsigned int_count,double value)
+{
+    setup();services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.debug=debug_sink};
+    uint32_t buf=ndis_nt_pool(&r,0,sizeof(float_out),7),args[12]={buf,put_text(format)};unsigned n=2;
+    assert(buf && int_count<=6);
+    for(unsigned i=0;i<int_count;i++) args[n++]=ints[i];
+    uint64_t bits;memcpy(&bits,&value,8);args[n++]=(uint32_t)bits;args[n++]=(uint32_t)(bits>>32);
+    uint64_t result=printf_call("sprintf",args,n,float_out,sizeof(float_out),buf);
+    assert(ndis_host_live(&h) && memchr(float_out,0,sizeof(float_out)) && result==strlen(float_out));
+    return float_out;
+}
+static double float_bits(uint64_t bits) { double v;memcpy(&v,&bits,8);return v; }
+/* Reference: glibc's exact digits ("%.40e"), rounded half up to 17
+ * significant digits, then half up to the request, written with the legacy
+ * three-digit exponent. An independent model of the kernel conversion. */
+static void float_reference(double v,char conv,int precision,char *out)
+{
+    uint64_t bits;memcpy(&bits,&v,8);
+    bool negative=bits>>63;
+    char t[80],d[48];int n=0,radix;
+    snprintf(t,sizeof(t),"%.40e",negative?-v:v);
+    d[n++]=t[0];for(int i=2;i<42;i++) d[n++]=t[i];
+    radix=atoi(t+43)+1;
+    if(!(bits<<1)) { radix=1;memset(d,'0',sizeof(d)); }
+    /* half up at `keep` digits; returns the digits kept */
+    #define ROUND_AT(keep) do { int k_=(keep); \
+        if(k_<=0) { bool up_=k_==0 && d[0]>='5';memset(d,'0',sizeof(d));if(up_) { d[0]='1';radix++; } } \
+        else if(k_<41) { bool up_=d[k_]>='5';for(int i_=k_;i_<48;i_++) d[i_]='0'; \
+            for(int i_=k_-1;up_ && i_>=0;i_--) { if(d[i_]=='9') d[i_]='0';else { d[i_]++;up_=false; } } \
+            if(up_) { d[0]='1';radix++; } } } while(0)
+    ROUND_AT(17);
+    char *o=out;if(negative) *o++='-';
+    #define DIGIT(i) ((i)>=0 && (i)<48?d[(i)]:'0')
+    if(conv=='e') {
+        ROUND_AT(precision+1);
+        *o++=d[0];if(precision) *o++='.';
+        for(int k=1;k<=precision;k++) *o++=DIGIT(k);
+        int x=radix-1;o+=sprintf(o,"e%c%03d",x<0?'-':'+',x<0?-x:x);
+    } else if(conv=='f') {
+        ROUND_AT(radix+precision);
+        if(radix<=0) *o++='0';
+        for(int i=0;i<radix;i++) *o++=DIGIT(i);
+        if(precision) *o++='.';
+        for(int k=0;k<precision;k++) *o++=DIGIT(radix+k);
+    } else { /* g: the C rule with the legacy exponent */
+        int p=precision?precision:1;ROUND_AT(p);int x=radix-1;
+        if(x>=-4 && x<p) {
+            int frac=p-1-x;while(frac>0 && DIGIT(radix+frac-1)=='0') frac--;
+            if(radix<=0) *o++='0';
+            for(int i=0;i<radix;i++) *o++=DIGIT(i);
+            if(frac) *o++='.';
+            for(int k=0;k<frac;k++) *o++=DIGIT(radix+k);
+        } else {
+            int frac=p-1;while(frac>0 && DIGIT(frac)=='0') frac--;
+            *o++=d[0];if(frac) *o++='.';
+            for(int k=1;k<=frac;k++) *o++=DIGIT(k);
+            o+=sprintf(o,"e%c%03d",x<0?'-':'+',x<0?-x:x);
+        }
+    }
+    #undef DIGIT
+    #undef ROUND_AT
+    *o=0;
+}
+static void float_tests(void)
+{
+    #define NEG_NAN 0xfff8000000000000ull /* the x87 default NaN: -1.#IND */
+#define POS_NAN 0x7ff8000000000000ull
+#define POS_INF 0x7ff0000000000000ull
+#define NEG_INF 0xfff0000000000000ull
+    static const struct { const char *format;double value;uint64_t bits;const char *expected; } cases[]={
+        /* Wine 10.0 dlls/msvcrt/tests/printf.c (native msvcrt results). */
+        {"%+#23.15e",789456123,0,"+7.894561230000000e+008"},{"%-#23.15e",789456123,0,"7.894561230000000e+008 "},
+        {"%#23.15e",789456123,0," 7.894561230000000e+008"},{"%#1.1g",789456123,0,"8.e+008"},
+        {"%2.4f",8.6,0,"8.6000"},{"%0f",0.6,0,"0.600000"},{"%.0f",0.6,0,"1"},{"%2.4e",8.6,0,"8.6000e+000"},
+        {"% 2.4e",8.6,0," 8.6000e+000"},{"% 014.4e",8.6,0," 008.6000e+000"},{"% 2.4e",-8.6,0,"-8.6000e+000"},
+        {"%+2.4e",8.6,0,"+8.6000e+000"},{"%2.4g",8.6,0,"8.6"},
+        {"%.0f",-1.5,0,"-2"},{"%.0f",-0.5,0,"-1"},{"%.0f",0.5,0,"1"},{"%.0f",1.5,0,"2"},
+        {"%.30f",1.0/3.0,0,"0.333333333333333310000000000000"},
+        {"%.30lf",1.4142135623730951,0,"1.414213562373095100000000000000"},
+        {"%f",3.141592653590000,0,"3.141593"},{"%.10f",3.141592653590000,0,"3.1415926536"},
+        {"%.11f",3.141592653590000,0,"3.14159265359"},{"%.15f",3.141592653590000,0,"3.141592653590000"},
+        {"%.15f",3.14159265358979323846,0,"3.141592653589793"},{"%.13f",37.866261574537077,0,"37.8662615745371"},
+        {"%.14f",37.866261574537077,0,"37.86626157453708"},{"%.15f",37.866261574537077,0,"37.866261574537077"},
+        {"%g",0.0005,0,"0.0005"},{"%g",0.00005,0,"5e-005"},{"%g",0.000005,0,"5e-006"},
+        {"%g",999999999999999.0,0,"1e+015"},{"%g",1000000000000000.0,0,"1e+015"},{"%.15g",0.0005,0,"0.0005"},
+        {"%.15g",0.00005,0,"5e-005"},{"%.15g",0.000005,0,"5e-006"},{"%.15g",999999999999999.0,0,"999999999999999"},
+        {"%.15g",1000000000000000.0,0,"1e+015"},
+        /* Infinity and NaN (Microsoft's pre-2015 forms; Wine's native expectations). */
+        {"%lf",0,NEG_NAN,"-1.#IND00"},{"%lf",0,POS_NAN,"1.#QNAN0"},{"%lf",0,POS_INF,"1.#INF00"},{"%le",0,NEG_NAN,"-1.#IND00e+000"},
+        {"%le",0,POS_NAN,"1.#QNAN0e+000"},{"%le",0,POS_INF,"1.#INF00e+000"},{"%lg",0,NEG_NAN,"-1.#IND"},{"%lg",0,POS_NAN,"1.#QNAN"},
+        {"%lg",0,POS_INF,"1.#INF"},{"%010.2lf",0,NEG_NAN,"-000001.#J"},{"%010.2lf",0,POS_NAN,"0000001.#R"},{"%010.2lf",0,POS_INF,"0000001.#J"},
+        {"%.1f",0,POS_INF,"1.$"},{"%.0f",0,POS_INF,"1"},{"%-9f|",0,NEG_INF,"-1.#INF00|"},{"%14e",0,POS_INF," 1.#INF00e+000"},
+        /* Further forms of the same rules. */
+        {"%f",0.0,0,"0.000000"},{"%e",0.0,0,"0.000000e+000"},{"%g",0.0,0,"0"},{"%g",-0.0,0,"-0"},{"%#g",1.0,0,"1.00000"},
+        {"%g",100000.0,0,"100000"},{"%g",1e6,0,"1e+006"},{"%G",1e-10,0,"1E-010"},{"%E",12345.678,0,"1.234568E+004"},
+        {"%.0e",15.0,0,"2e+001"},{"%#.0e",15.0,0,"2.e+001"},{"%#.0f",3.0,0,"3."},{"%.2f",0.125,0,"0.13"},
+        {"%8.2f|",3.14159,0,"    3.14|"},{"%-8.2f|",3.14159,0,"3.14    |"},{"%08.2f",-3.14159,0,"-0003.14"},
+        {"%+.3e",0.0,0,"+0.000e+000"},{"%e",4.9406564584124654e-324,0,"4.940656e-324"},
+        {"%e",1.7976931348623157e308,0,"1.797693e+308"},{"%.20e",2.2250738585072014e-308,0,"2.22507385850720140000e-308"},
+        {"%f",1e22,0,"10000000000000000000000.000000"},
+        {"%f",1180591620717411303424.0,0,"1180591620717411300000.000000"}, /* 2^70: 17 digits, then zeros */
+        {"%.3g",0.0001234567,0,"0.000123"},{"%.3g",0.00001234567,0,"1.23e-005"},{"%g",123456789.0,0,"1.23457e+008"},
+        {"%.0g",5.0,0,"5"},{"%.0g",50.0,0,"5e+001"},{"%.0g",0.5,0,"0.5"},{"%10.4g|",3.14159,0,"     3.142|"},
+        {"%Lf",2.5,0,"2.500000"},
+        /* %a/%A: 13 hexadecimal digits, legacy rounding (a digit of 8 or more rounds up). */
+        {"%a",1.0,0,"0x1.0000000000000p+0"},{"%a",-2.5,0,"-0x1.4000000000000p+1"},{"%A",1.0,0,"0X1.0000000000000P+0"},
+        {"%.1a",1.96875,0,"0x2.0p+0"},{"%.0a",1.5,0,"0x2p+0"},{"%#.0a",1.0,0,"0x1.p+0"},{"%.3a",1.0,0,"0x1.000p+0"},
+        {"%a",4.9406564584124654e-324,0,"0x0.0000000000001p-1022"},{"%a",0.0,0,"0x0.0000000000000p+0"},
+        {"%.15a",1.0,0,"0x1.000000000000000p+0"},{"%012.2a",1.5,0,"0x0001.80p+0"},{"%+a",0.5,0,"+0x1.0000000000000p-1"},
+        {"%-12.3a|",1.0,0,"0x1.000p+0  |"},{"%-24.15a|",1.0,0,"0x1.000000000000000p+0  |"},{"%-12f|",0,POS_INF,"1.#INF00    |"},
+    };
+    unsigned checked=0;
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        double v=cases[i].bits?float_bits(cases[i].bits):cases[i].value;
+        const char *got=float_format(cases[i].format,0,0,v);
+        if(strcmp(got,cases[i].expected)) { fprintf(stderr,"float case %u %s: got '%s' expected '%s'\n",i,cases[i].format,got,cases[i].expected);assert(0); }
+        checked++;
+    }
+    /* Width and precision from the argument list. */
+    uint32_t star[2]={10,3};assert(!strcmp(float_format("%*.*f|",star,2,-2.71828),"    -2.718|"));
+    /* Differential: exact digits against the glibc-based reference. */
+    uint64_t seed=0x9e3779b97f4a7c15ull;unsigned compared=0;
+    for(unsigned i=0;i<1500;i++) {
+        seed=seed*6364136223846793005ull+1442695040888963407ull;
+        uint64_t bits=seed^(seed>>29);
+        if(((bits>>52)&0x7ffu)==0x7ffu) continue;
+        double v=float_bits(bits);
+        int precision=(int)(seed>>59)+(i%3?0:5); /* 0..36 */
+        char format[16],expected[1200];
+        snprintf(format,sizeof(format),"%%.%de",precision);float_reference(v,'e',precision,expected);
+        const char *got=float_format(format,0,0,v);
+        if(strcmp(got,expected)) { fprintf(stderr,"%%e %016llx p%d: got '%s' expected '%s'\n",(unsigned long long)bits,precision,got,expected);assert(0); }
+        snprintf(format,sizeof(format),"%%.%dg",precision);float_reference(v,'g',precision,expected);
+        got=float_format(format,0,0,v);
+        if(strcmp(got,expected)) { fprintf(stderr,"%%g %016llx p%d: got '%s' expected '%s'\n",(unsigned long long)bits,precision,got,expected);assert(0); }
+        /* %f over every magnitude would print 309 integer digits: keep the
+         * exponent within +-60 by replacing the biased exponent. */
+        uint64_t near=(bits&0x800fffffffffffffull)|((uint64_t)(1023-200+(seed>>40)%400)<<52);
+        v=float_bits(near);
+        snprintf(format,sizeof(format),"%%.%df",precision);float_reference(v,'f',precision,expected);
+        got=float_format(format,0,0,v);
+        if(strcmp(got,expected)) { fprintf(stderr,"%%f %016llx p%d: got '%s' expected '%s'\n",(unsigned long long)near,precision,got,expected);assert(0); }
+        compared+=3;
+    }
+    /* Subnormals and the extremes through the reference too. */
+    const uint64_t edges[]={1,2,3,0x000fffffffffffffull,0x0010000000000000ull,0x7fefffffffffffffull,0x3fe0000000000000ull,
+                            0x3ff8000000000000ull,0x4004000000000000ull,0x3fb999999999999aull,0x8000000000000001ull};
+    for(unsigned i=0;i<sizeof(edges)/sizeof(edges[0]);i++) for(int precision=0;precision<=24;precision+=4) {
+        char format[16],expected[1200];double v=float_bits(edges[i]);
+        snprintf(format,sizeof(format),"%%.%de",precision);float_reference(v,'e',precision,expected);
+        assert(!strcmp(float_format(format,0,0,v),expected));compared++;
+    }
+    /* %f of the largest double: 309 integer digits (17 significant, then zeros). */
+    const char *big=float_format("%.1f",0,0,1.7976931348623157e308);
+    assert(strlen(big)==311 && !strncmp(big,"17976931348623157000",20) && !strcmp(big+309,".0"));
+    /* %f of the smallest subnormal with 330 decimals: the 17 digits at the end. */
+    const char *tiny=float_format("%.340f",0,0,4.9406564584124654e-324);
+    assert(strlen(tiny)==342 && !strncmp(tiny,"0.000",5) && !strncmp(tiny+325,"49406564584124654",17));
+    /* _snprintf cut inside a float; DbgPrint with a float. */
+    setup();services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.debug=debug_sink};
+    {
+        char out[16];uint32_t buf=ndis_nt_pool(&r,0,16,7);uint64_t bits;double v=1234.5;memcpy(&bits,&v,8);
+        uint32_t ps[6]={buf,6,put_text("%.2f"),(uint32_t)bits,(uint32_t)(bits>>32)};
+        assert(printf_call("_snprintf",ps,5,out,10,buf)==UINT32_MAX && !memcmp(out,"1234.5#",7));
+        v=5.5;memcpy(&bits,&v,8);debug_count=0;
+        uint32_t pq[4]={put_text("rate %.1f Mb/s\n"),(uint32_t)bits,(uint32_t)(bits>>32)};
+        assert(call("DbgPrint",pq,3)==0 && debug_count==1 && !strcmp(debug_text,"rate 5.5 Mb/s"));
+        /* A full bounded output stops formatting: fields of 2^31-1 characters
+         * return at once (-1, or the bounded DbgPrint line). */
+        uint32_t huge[6]={buf,8,put_text("%2147483647d|%.2147483647f"),5,(uint32_t)bits,(uint32_t)(bits>>32)};
+        assert(printf_call("_snprintf",huge,6,out,10,buf)==UINT32_MAX && !memcmp(out,"        #",9));
+        uint32_t wide[4]={put_text("x%-2147483647sy"),put_text("abc")};
+        assert(call("DbgPrint",wide,2)==0 && debug_count==2 && strlen(debug_text)==NDIS_NT_DEBUG_TEXT-1 && !strncmp(debug_text,"xabc ",5));
+    }
+    printf("PASS NT round 20 floating point: %u fixed cases (Wine native expectations), %u differential conversions\n",checked,compared);
 }
 int main(int argc,char **argv)
 {
@@ -1131,6 +1311,7 @@ int main(int argc,char **argv)
     setup();assert(ndis_nt_raise(&r,2,&old));assert(ndis_nt_wait(&r,0x200100,0)==NDIS_NT_INVALID && image.quarantined);
     service_tests();
     round19_tests();
+    float_tests();
     power_tests();
     section_tests();
     callback_object_tests();

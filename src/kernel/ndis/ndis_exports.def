@@ -132,3 +132,13 @@ ND(NdisBufferVirtualAddress,1,4,true)
 ND(NdisGetPoolFromPacket,1,4,true)
 ND(NdisCopyFromPacketToPacket,6,24,true)
 ND(NdisCopyFromPacketToPacketSafe,7,28,true)
+/* fx-ndis round 20: NdisWriteConfiguration (ReactOS 0.4.15
+ * drivers/network/ndis/ndis/config.c). Appended. */
+ND(NdisWriteConfiguration,4,16,true)
+ND(NdisMGetDeviceProperty,6,24,true)
+ND(NdisReadPcmciaAttributeMemory,4,16,true)
+ND(NdisWritePcmciaAttributeMemory,4,16,true)
+ND(NdisMAllocateSharedMemoryAsync,4,16,true)
+ND(NdisIMCopySendPerPacketInfo,2,8,true)
+ND(NdisIMCopySendCompletePerPacketInfo,2,8,true)
+ND(NdisOpenProtocolConfiguration,3,12,true)

@@ -4,6 +4,7 @@
 #include "ndp_views.h"
 #undef main
 #include "src/kernel/ndis/ndis_services.h"
+#include "sdk/private/ndis_names.h"
 #include <stddef.h>
 #include "src/kernel/ndis/activation.h"
 #include <ciuki/abi.h>
@@ -29,7 +30,9 @@ static uint32_t send_status,rx_packet;
 static unsigned device_refusals;
 static char refused_driver[32];
 static void mp_refuse(void *ctx,const char *driver) { (void)ctx;device_refusals++;snprintf(refused_driver,sizeof(refused_driver),"%s",driver); }
-enum { ENTRY=0,INIT=16,HALT=32,QUERY=48,SET=64,RESET=80,SEND=96,RETURN=112,HANG=128,TRANSFER=144,ISR=160,DPC=176,PNP=192,SHUTDOWN=208,SYNC=224 };
+enum { ENTRY=0,INIT=16,HALT=32,QUERY=48,SET=64,RESET=80,SEND=96,RETURN=112,HANG=128,TRANSFER=144,ISR=160,DPC=176,PNP=192,SHUTDOWN=208,SYNC=224,ALLOCATE=240 };
+/* Round 20: MiniportAllocateComplete's arguments and the IRQL it ran at. */
+static uint32_t allocated[5],allocated_physical;static unsigned allocate_calls;static uint8_t allocate_irql;
 static void config_sync(void)
 {
     if(!ns.parameters || (ns.parameters!=CONFIG && ns.parameters!=config_record)) return;
@@ -39,6 +42,7 @@ static void config_sync(void)
     free(config_record);config_record=calloc(1,total);assert(config_record);
     config_record->version=NDP_VERSION;config_record->size=(uint32_t)total;config_record->parameter_count=n;
     config_record->tail.value_pool=(uint32_t)pool;
+    memcpy(config_record->service,configuration.service,sizeof(config_record->service)); /* round 20: the service key's name */
     struct ndp_value *values=(struct ndp_value *)NDP_TAIL_MUT(config_record);uint8_t *data=(uint8_t *)(values+n);uint32_t at=0;
     for(unsigned i=0;i<n;i++) {
         const struct ndp_parameter *p=ndp_parameter_at(&configuration,i);
@@ -168,6 +172,10 @@ static bool run_callback(void)
         assert(wr(0,b.mapped,frame,a[5]) && wr(0,a[1],a+5,4));transferred++;break;
     }
     case SYNC:assert(h.synchronized && h.irql==5);result=1;break;
+    case ALLOCATE: {
+        memcpy(allocated,a,20);allocate_calls++;allocate_irql=h.irql;
+        uint32_t pa[2];assert(rd(0,a[2],pa,8) && !pa[1]);allocated_physical=pa[0];break;
+    }
     case HANG:case PNP:case SHUTDOWN:case ISR:case DPC:break;
     default:assert(0);
     }
@@ -183,7 +191,7 @@ static void mp_setup(bool deserialized)
     memset(cq,0,sizeof(cq));memset(&ns,0,sizeof(ns));completed=returned=records=irqs=transferred=0;
     deserialize=deserialized;pending_oid=true;reset_async=inline_complete=false;send_status=NDIS_PENDING;
     struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
-    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file};
+    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0};
     assert(ndis_channel_init(&channel,&shared,7,0,simple,simple,done));
     assert(ndis_mp_init(&mp,&r,&channel,&ops));mp.raw_irq=11;
     assert(ndis_services_init(&ns,&mp,&so,0x500000));
@@ -967,10 +975,491 @@ static void legacy_registration(void)
     compare[2]=0x100;assert(!svc(NDIS_OP_NdisEqualString,compare,3)); /* BOOLEAN is low byte */
     puts("PASS synthetic NT NDIS 3/4/5 versioned registration, Send/TransferData/packet TX/RX, reset/shutdown, legacy services and hostile callbacks");
 }
+/* fx-ndis round 20: NdisWriteConfiguration through a model of the kernel
+ * store (native_ndis.c), and REG_SZ values read as integers. */
+static struct { char key[136],name[132];uint32_t type,bytes;uint8_t *data;bool live; } written[8];
+static uint32_t written_count;
+static uint32_t test_config_write(void *ctx,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                                  int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
+{
+    (void)ctx;unsigned slot=8;
+    for(unsigned i=0;i<8;i++) if(written[i].live && ciuki_ndis_ansi_compare(written[i].key,key,0) &&
+        ciuki_ndis_ansi_compare(written[i].name,name,0)) { slot=i;break; }
+    if(slot==8) for(unsigned i=0;i<8;i++) if(!written[i].live) { slot=i;break; }
+    if(slot==8) return NDIS_RESOURCES;
+    uint8_t *data=malloc(bytes?bytes:1);assert(data);
+    if(!fill(fill_context,data,bytes) || !ndp_value_valid(type,data,bytes)) { free(data);return NDIS_FAILURE; }
+    if(written[slot].live) free(written[slot].data);
+    strcpy(written[slot].key,key);strcpy(written[slot].name,name);
+    written[slot].type=type;written[slot].bytes=bytes;written[slot].data=data;written[slot].live=true;written_count++;
+    return NDIS_SUCCESS;
+}
+static int test_config_value(void *ctx,unsigned index,struct ndp_value_view *out)
+{
+    (void)ctx;
+    for(unsigned i=0;i<8;i++) if(written[i].live && !index--) {
+        *out=(struct ndp_value_view){written[i].key,written[i].name,written[i].type,written[i].bytes,written[i].data};return 1;
+    }
+    return 0;
+}
+static void written_reset(void)
+{ for(unsigned i=0;i<8;i++) { if(written[i].live) free(written[i].data);written[i].live=false; }written_count=0; }
+/* NdisWriteConfiguration(&status, handle, keyword, parameter). */
+static uint32_t config_write_call(uint32_t buf,uint32_t handle,const char *name,uint32_t type,uint32_t word,
+                                  const void *data,unsigned bytes)
+{
+    config_name(buf,name);
+    uint32_t parameter[3]={type,word,buf+128};
+    if(data) assert(wr(0,buf+128,data,bytes));
+    uint32_t a[4]={buf,handle,buf+16,buf+96},status=0x12345678;
+    assert(wr(0,buf+96,parameter,12) && wr(0,buf,&status,4) && !svc(NDIS_OP_NdisWriteConfiguration,a,4));
+    return config_status(buf);
+}
+static uint32_t config_read_as(uint32_t buf,uint32_t handle,const char *text,uint32_t requested,uint32_t *value)
+{
+    config_name(buf,text);uint32_t a[5]={buf,buf+4,handle,buf+16,requested},at=0;
+    assert(!svc(NDIS_OP_NdisReadConfiguration,a,5));
+    if(config_status(buf)!=NDIS_SUCCESS) return config_status(buf);
+    assert(rd(0,buf+4,&at,4) && rd(0,at,value,12));
+    return NDIS_SUCCESS;
+}
+static void configuration_writes(void)
+{
+    mp_setup(false);written_reset();memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;
+    const char *names[]={"Duplex","Decimal","Hexa","Prefixed","Empty","Spaced","Mixed"};
+    const char *values[]={"0","10","1f","0x10","","1 0","12AB"};
+    configuration.parameter_count=7;
+    for(unsigned i=0;i<7;i++) {
+        struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,"adapter/");strcpy(p->name,names[i]);
+        p->type=NDP_STRING;p->bytes=(uint32_t)strlen(values[i])+1;strcpy((char *)p->data,values[i]);
+    }
+    strcpy(ndp_parameter_mut(&configuration,6)->key,"adapter/Caf\351\\Child");
+    uint32_t buf=ndis_nt_pool(&r,0,512,1),root=config_root(buf),v[3];assert(buf);
+    /* Reading REG_SZ as integers (ReactOS IsValidNumericString/RtlUnicodeStringToInteger). */
+    assert(config_read_as(buf,root,"decimal",0,v)==NDIS_SUCCESS && v[0]==0 && v[1]==10);
+    assert(config_read_as(buf,root,"DECIMAL",1,v)==NDIS_SUCCESS && v[0]==0 && v[1]==16);
+    assert(config_read_as(buf,root,"Hexa",1,v)==NDIS_SUCCESS && v[0]==0 && v[1]==0x1f);
+    assert(config_read_as(buf,root,"Hexa",0,v)==NDIS_SUCCESS && v[0]==2);          /* not decimal: the string */
+    assert(config_read_as(buf,root,"Decimal",2,v)==NDIS_SUCCESS && v[0]==2 && v[1]==(4u|4u<<16));
+    assert(config_read_as(buf,root,"Prefixed",1,v)==NDIS_SUCCESS && v[0]==2);      /* 'x' is no hex digit */
+    assert(config_read_as(buf,root,"Empty",0,v)==NDIS_SUCCESS && v[0]==2);
+    assert(config_read_as(buf,root,"Spaced",0,v)==NDIS_SUCCESS && v[0]==2);
+    assert(config_read_as(buf,root,"Duplex",0,v)==NDIS_SUCCESS && v[0]==0 && v[1]==0);
+    /* No store bound: NDIS_STATUS_RESOURCES, nothing written. */
+    assert(config_write_call(buf,root,"Duplex",0,2,0,0)==NDIS_RESOURCES);
+    ns.ops.config_write=test_config_write;ns.ops.config_value=test_config_value;
+    /* Integer and HexInteger as REG_SZ text; read back as integers. */
+    assert(config_write_call(buf,root,"duplex",0,2,0,0)==NDIS_SUCCESS && written[0].type==NDP_STRING &&
+           !strcmp((char *)written[0].data,"2") && !strcmp(written[0].key,"adapter/") && !strcmp(written[0].name,"duplex"));
+    assert(config_read_as(buf,root,"DUPLEX",0,v)==NDIS_SUCCESS && v[0]==0 && v[1]==2);
+    assert(config_write_call(buf,root,"Duplex",0,4000000000u,0,0)==NDIS_SUCCESS && written_count==2 &&
+           !strcmp((char *)written[0].data,"4000000000"));                          /* replaced, case-insensitive */
+    assert(config_write_call(buf,root,"Mask",1,0xbeef,0,0)==NDIS_SUCCESS && !strcmp((char *)written[1].data,"BEEF"));
+    assert(config_read_as(buf,root,"mask",1,v)==NDIS_SUCCESS && v[0]==0 && v[1]==0xbeef);
+    assert(config_read_as(buf,root,"mask",0,v)==NDIS_SUCCESS && v[0]==2);
+    assert(config_write_call(buf,root,"Zero",1,0,0,0)==NDIS_SUCCESS && !strcmp((char *)written[2].data,"0"));
+    /* String: the counted text plus a terminator, in the system code page. */
+    const uint16_t cafe[4]={'C','a','f',0xe9};
+    assert(config_write_call(buf,root,"Name",2,8|8u<<16,cafe,8)==NDIS_SUCCESS && written[3].bytes==5 &&
+           !memcmp(written[3].data,"Caf\351",5));
+    assert(config_read_as(buf,root,"name",2,v)==NDIS_SUCCESS && v[0]==2 && v[1]==(8u|8u<<16));
+    uint16_t back[4];assert(rd(0,v[2],back,8) && !memcmp(back,cafe,8));
+    const uint16_t outside[2]={'A',0x0100};                                          /* not in Windows-1252 */
+    assert(config_write_call(buf,root,"Outside",2,4|4u<<16,outside,4)==NDIS_FAILURE && written_count==5);
+    assert(config_write_call(buf,root,"Odd",2,3|4u<<16,outside,4)==NDIS_FAILURE);
+    /* MultiString: complete, missing terminators, empty. */
+    const uint16_t list[5]={'a',0,'b',0,0};
+    assert(config_write_call(buf,root,"List",3,10|10u<<16,list,10)==NDIS_SUCCESS && written[4].type==NDP_MULTI_STRING &&
+           written[4].bytes==5 && !memcmp(written[4].data,"a\0b\0",5));
+    assert(config_write_call(buf,root,"Short",3,6|6u<<16,list,6)==NDIS_SUCCESS && written[5].bytes==5 &&
+           !memcmp(written[5].data,"a\0b\0",5));
+    assert(config_write_call(buf,root,"Short",3,4|4u<<16,list,4)==NDIS_SUCCESS && written[5].bytes==3 &&
+           !memcmp(written[5].data,"a\0",3));
+    assert(config_write_call(buf,root,"None",3,0,list,0)==NDIS_SUCCESS && written[6].bytes==2 && !written[6].data[0]);
+    assert(config_read_as(buf,root,"List",0,v)==NDIS_SUCCESS && v[0]==3 && v[1]==(10u|10u<<16));
+    const uint16_t hole[4]={'a',0,0,'b'};                                            /* an empty string inside */
+    assert(config_write_call(buf,root,"Hole",3,8|8u<<16,hole,8)==NDIS_FAILURE);
+    /* Binary: the bytes. */
+    const uint8_t blob[3]={9,0,7};
+    assert(config_write_call(buf,root,"Blob",4,3,blob,3)==NDIS_SUCCESS && written[7].type==NDP_BINARY && written[7].bytes==3 &&
+           !memcmp(written[7].data,blob,3));
+    assert(config_read_as(buf,root,"blob",0,v)==NDIS_SUCCESS && v[0]==4 && v[1]==3);
+    assert(config_write_call(buf,root,"Full",0,1,0,0)==NDIS_RESOURCES);             /* the store is full */
+    assert(config_write_call(buf,root,"Duplex",5,0,0,0)==NDIS_NOT_SUPPORTED);       /* unknown type */
+    /* A subkey's value lives under its key; the root keeps the package's. */
+    written_reset();
+    uint32_t parent=config_child(buf,root,"cAF\311",NDIS_SUCCESS),child=config_child(buf,parent,"Child",NDIS_SUCCESS);
+    assert(config_write_call(buf,child,"Duplex",0,7,0,0)==NDIS_SUCCESS && !strcmp(written[0].key,"adapter/Caf\351\\Child"));
+    assert(config_read_as(buf,child,"Duplex",0,v)==NDIS_SUCCESS && v[1]==7);
+    assert(config_read_as(buf,root,"Duplex",0,v)==NDIS_SUCCESS && v[0]==0 && v[1]==0);
+    assert(config_read_as(buf,child,"Mixed",1,v)==NDIS_SUCCESS && v[1]==0x12ab);
+    assert(ndis_host_live(&h));
+    unsigned faults=0;
+    for(unsigned bad=0;bad<4;bad++) {
+        mp_setup(false);written_reset();ns.parameters=CONFIG;ns.ops.config_write=test_config_write;ns.ops.config_value=test_config_value;
+        buf=ndis_nt_pool(&r,0,512,1);root=config_root(buf);
+        uint32_t a[4]={buf,root,buf+16,buf+96};config_name(buf,"X");
+        uint32_t parameter[3]={2,8|8u<<16,0xbffffff0};assert(wr(0,buf+96,parameter,12));
+        if(bad==0) a[1]=0x1234;                     /* not a configuration handle */
+        if(bad==1) h.irql=2;                        /* above PASSIVE_LEVEL */
+        if(bad==2) a[3]=0xbffffff8;                 /* unreadable parameter */
+        (void)svc(NDIS_OP_NdisWriteConfiguration,a,4); /* bad==3: unreadable string data */
+        assert(!ndis_host_live(&h) && written_count==0);faults++;
+    }
+    written_reset();
+    printf("PASS NT NdisWriteConfiguration: integer/hex as REG_SZ, string, multi-string terminators, binary, replace, subkeys, "
+           "code-page refusal, store full, unsupported type; REG_SZ read as integers; %u contained faults\n",faults);
+}
+/* fx-ndis round 20: NdisMGetDeviceProperty, IoBuildSynchronousFsdRequest
+ * and IofCallDriver into the PCI PDO model. */
+static uint8_t pdo_config[256];static unsigned pdo_reads,pdo_writes;
+static unsigned irp_pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
+{
+    (void)ctx;assert(offset+bytes<=256);
+    if(write) { memcpy(pdo_config+offset,data,bytes);pdo_writes++; } else { memcpy(data,pdo_config+offset,bytes);pdo_reads++; }
+    return offset+bytes>0x40?0x40-offset:bytes;                       /* a device with a 64-byte header only */
+}
+static unsigned irp_resources(void *ctx,void *data,unsigned n)
+{
+    (void)ctx;uint8_t list[40]={1,0,1,0,2,0,0,0, 1,1,1,0,0,0x30,0,0,0,0,0,0,0x20,0,0,0, 2,3,0,0,11,0,0,0,11,0,0,0,1,0,0,0};
+    assert(n>=sizeof(list));memcpy(data,list,sizeof(list));return sizeof(list);
+}
+static uint64_t nt_op(unsigned op,const uint32_t *args,unsigned count)
+{ memcpy(memory+0xe800,args,count*4);return ndis_nt_service(&services,op,0x20e800); }
+#define OP_KE_INITIALIZE_EVENT 31u
+#define OP_IO_BUILD 100u
+#define OP_CALL_DRIVER 101u
+static uint32_t irp_build(uint32_t device,uint32_t major,uint32_t event,uint32_t iosb)
+{
+    uint32_t a[7]={major,device,0,0,0,event,iosb};
+    return (uint32_t)nt_op(OP_IO_BUILD,a,7);
+}
+static void irp_next(uint32_t irp,uint8_t minor,uint32_t p1,uint32_t p2,uint32_t p3,uint32_t p4,uint8_t control,uint32_t routine)
+{
+    uint32_t current;assert(rd(0,irp+0x60,&current,4));uint32_t at=current-0x24;
+    uint8_t stack[0x24];assert(rd(0,at,stack,0x24));
+    stack[1]=minor;stack[3]=control;pe_put32(stack+4,p1);pe_put32(stack+8,p2);pe_put32(stack+0xc,p3);pe_put32(stack+0x10,p4);
+    pe_put32(stack+0x1c,routine);assert(wr(0,at,stack,0x24));
+}
+static void irp_services(void)
+{
+    mp_setup(false);ns.ops.resources=irp_resources;ns.bus_number=2;
+    services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.pci=irp_pci};
+    for(unsigned i=0;i<256;i++) pdo_config[i]=(uint8_t)i;
+    uint32_t out=ndis_nt_pool(&r,0,64,1);assert(out);
+    /* NdisMGetDeviceProperty: every output, then only some (NULL skipped). */
+    uint32_t a[6]={mp.adapter,out,out+4,out+8,out+12,out+16},v[5];
+    assert(!svc(NDIS_OP_NdisMGetDeviceProperty,a,6) && rd(0,out,v,20));
+    uint32_t pdo=v[0],fdo=v[1];
+    assert(pdo && fdo && v[2]==pdo && r.device_pdo==pdo && r.device_fdo==fdo);
+    uint8_t object[0xb8];assert(rd(0,pdo,object,0xb8) && pe_u16(object)==3 && pe_u16(object+2)==0xb8 && object[0x30]==1 &&
+                                pe_u32(object+0x2c)==4 && pe_u32(object+0x1c)==0x1000 && pe_u32(object+0x10)==fdo);
+    assert(rd(0,fdo,object,0xb8) && object[0x30]==2 && pe_u32(object+0x2c)==0x17 && !pe_u32(object+0x10));
+    uint8_t list[52];assert(rd(0,v[3],list,52) && pe_u32(list)==1 && pe_u32(list+4)==5 && pe_u32(list+8)==2 &&
+                            pe_u32(list+16)==2 && list[20]==1 && pe_u32(list+24)==0x3000 && list[36]==2 && pe_u32(list+40)==11 && pe_u32(list+44)==11);
+    assert(rd(0,v[4],list,52) && pe_u32(list+24)==0x3000 && pe_u32(list+40)==16 && pe_u32(list+44)==0x3b); /* IRQL 27-11, vector 0x30+11 */
+    uint32_t again[6]={mp.adapter,0,0,out+32,0,0},next;
+    assert(!svc(NDIS_OP_NdisMGetDeviceProperty,again,6) && rd(0,out+32,&next,4) && next==pdo && rd(0,out,v,4) && v[0]==pdo);
+    /* KeInitializeEvent, IoBuildSynchronousFsdRequest(IRP_MJ_PNP, next). */
+    uint32_t event=ndis_nt_pool(&r,0,16,2),iosb=ndis_nt_pool(&r,0,8,3),buffer=ndis_nt_pool(&r,0,64,4);
+    uint32_t ev[3]={event,0,0};assert(nt_op(OP_KE_INITIALIZE_EVENT,ev,3)==0);
+    uint32_t irp=irp_build(next,0x1b,event,iosb);assert(irp);
+    uint8_t head[0x70];assert(rd(0,irp,head,0x70) && pe_u16(head)==6 && pe_u16(head+2)==0x70+0x24 && head[0x22]==1 &&
+                              head[0x23]==2 && pe_u32(head+0x28)==iosb && pe_u32(head+0x2c)==event && pe_u32(head+0x60)==irp+0x70+0x24);
+    uint8_t stack[0x24];assert(rd(0,irp+0x70,stack,0x24) && stack[0]==0x1b && !stack[1]);
+    /* IRP_MN_READ_CONFIG of the vendor/device words. */
+    irp_next(irp,0x0f,0,buffer,0,4,0,0);uint32_t preset=0xc00000bbu;assert(wr(0,irp+0x18,&preset,4));
+    uint32_t call[2]={next,irp},word,status[2];
+    assert(nt_op(OP_CALL_DRIVER,call,2)==0 && pdo_reads==1 && rd(0,buffer,&word,4) && word==0x03020100u);
+    assert(rd(0,iosb,status,8) && status[0]==0 && status[1]==4 && r.event[0].count==1);
+    assert(!ndis_nt_allocation_at(&r,irp));                               /* the I/O manager freed it */
+    /* IRP_MN_WRITE_CONFIG; a read past the 64-byte header: STATUS_UNSUCCESSFUL, Information 0. */
+    uint32_t value=0xa5a5a5a5u;assert(wr(0,buffer,&value,4));
+    irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x10,0,buffer,0x3c,4,0,0);call[1]=irp;
+    assert(nt_op(OP_CALL_DRIVER,call,2)==0 && pe_u32(pdo_config+0x3c)==0xa5a5a5a5u && pdo_writes==1);
+    irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x0f,0,buffer,0x3e,4,0,0);call[1]=irp;
+    assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000001u && rd(0,iosb,status,8) && status[1]==0);
+    irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x0f,1,buffer,0,4,0,0);call[1]=irp;           /* attribute memory on PCI */
+    assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000001u);
+    /* QUERY_INTERFACE for GUID_PCMCIA_INTERFACE_STANDARD (bcmwl5.sys): the PCI PDO does not know it. */
+    static const uint8_t pcmcia[16]={0xdf,0xda,0xd5,0xbe,0xfb,0x38,0xd1,0x11,0x94,0x62,0x00,0xc0,0x4f,0xb9,0x60,0xee};
+    uint32_t guid=ndis_nt_pool(&r,0,16,5),iface=ndis_nt_pool(&r,0,28,6);assert(wr(0,guid,pcmcia,16));
+    irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x08,guid,0x1c,iface,0,0,0);call[1]=irp;
+    assert(wr(0,irp+0x18,&preset,4) && nt_op(OP_CALL_DRIVER,call,2)==0xc00000bbu);
+    /* Another minor keeps the sender's status; another major is invalid. */
+    uint32_t mine=0xc0000002u;irp=irp_build(next,0x1b,event,iosb);irp_next(irp,0x09,0,0,0,0,0,0);call[1]=irp;
+    assert(wr(0,irp+0x18,&mine,4) && nt_op(OP_CALL_DRIVER,call,2)==0xc0000002u);
+    uint32_t offset=ndis_nt_pool(&r,0,8,7);uint32_t start[2]={0x200,0};assert(wr(0,offset,start,8));
+    uint32_t read[7]={3,next,buffer,16,offset,event,iosb};irp=(uint32_t)nt_op(OP_IO_BUILD,read,7);
+    assert(irp && rd(0,irp,head,0x70) && pe_u32(head+0x3c)==buffer && rd(0,irp+0x70,stack,0x24) && stack[0]==3 &&
+           pe_u32(stack+4)==16 && pe_u32(stack+0xc)==0x200);
+    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u);
+    assert(ndis_host_live(&h));
+    unsigned faults=0;
+    for(unsigned bad=0;bad<6;bad++) {
+        mp_setup(false);services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.pci=irp_pci};
+        out=ndis_nt_pool(&r,0,64,1);uint32_t g[6]={mp.adapter,out,out+4,out+8,0,0};
+        assert(!svc(NDIS_OP_NdisMGetDeviceProperty,g,6) && rd(0,out,v,12));
+        event=ndis_nt_pool(&r,0,16,2);iosb=ndis_nt_pool(&r,0,8,3);ev[0]=event;assert(nt_op(OP_KE_INITIALIZE_EVENT,ev,3)==0);
+        irp=irp_build(v[2],0x1b,event,iosb);assert(irp);irp_next(irp,0x0f,0,ndis_nt_pool(&r,0,8,4),0,4,0,0);
+        uint32_t c[2]={v[2],irp};
+        if(bad==0) c[0]=v[1];                                     /* the FDO is NDIS's, not a target */
+        if(bad==1) c[1]=out;                                      /* not an IRP this host built */
+        if(bad==2) irp_next(irp,0x0f,0,out,0,4,0xe0,0x100000);    /* a completion routine */
+        if(bad==3) { assert(nt_op(OP_CALL_DRIVER,c,2)==0);ndis_nt_pool(&r,0,8,9); } /* the IRP is gone after completion */
+        if(bad==4) { uint8_t two=1;assert(wr(0,irp+0x23,&two,1)); } /* no stack location left */
+        if(bad==5) { uint32_t b[7]={0x1b,out,0,0,0,event,iosb};(void)nt_op(OP_IO_BUILD,b,7); } /* not a DEVICE_OBJECT */
+        else (void)nt_op(OP_CALL_DRIVER,c,2);
+        assert(!ndis_host_live(&h));faults++;
+    }
+    printf("PASS NT round 20 WDM IRP path: NdisMGetDeviceProperty objects and raw/translated resources, "
+           "IoBuildSynchronousFsdRequest layout, PCI PDO READ/WRITE_CONFIG, QUERY_INTERFACE, preserved status, "
+           "invalid major, completion (IoStatusBlock, event, free); %u contained faults\n",faults);
+}
+/* fx-ndis round 20: PC Card attribute memory through the fx-cardbus hook. */
+static uint8_t card_attribute[64];
+static unsigned card_access(void *ctx,bool write,uint32_t offset,void *data,unsigned bytes)
+{
+    (void)ctx;if(offset>=sizeof(card_attribute)) return 0;
+    unsigned n=bytes>sizeof(card_attribute)-offset?(unsigned)sizeof(card_attribute)-offset:bytes;
+    if(write) memcpy(card_attribute+offset,data,n);else memcpy(data,card_attribute+offset,n);
+    return n;
+}
+static void attribute_services(void)
+{
+    mp_setup(false);uint32_t buf=ndis_nt_pool(&r,0,512,1);assert(buf);
+    for(unsigned i=0;i<sizeof(card_attribute);i++) card_attribute[i]=(uint8_t)(0x80+i);
+    uint32_t a[4]={mp.adapter,0,buf,16};
+    assert(svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4)==0 && svc(NDIS_OP_NdisWritePcmciaAttributeMemory,a,4)==0); /* not a PC Card */
+    ns.ops.attribute=card_access;
+    uint8_t got[300];
+    assert(svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4)==16 && rd(0,buf,got,16) && got[0]==0x80 && got[15]==0x8f);
+    a[1]=32;a[3]=300;assert(svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4)==32 && rd(0,buf,got,32) && got[31]==0xbf); /* the end */
+    uint8_t cor[2]={0x41,0x00};assert(wr(0,buf,cor,2));a[1]=0x3e;a[3]=2;
+    assert(svc(NDIS_OP_NdisWritePcmciaAttributeMemory,a,4)==2 && card_attribute[0x3e]==0x41 && !card_attribute[0x3f]);
+    a[3]=0;assert(svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4)==0);
+    assert(ndis_host_live(&h));
+    a[0]=mp.adapter+4;a[3]=4;(void)svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4);assert(!ndis_host_live(&h)); /* foreign handle */
+    mp_setup(false);ns.ops.attribute=card_access;uint32_t b[4]={mp.adapter,0,0xbffffff0,64};
+    (void)svc(NDIS_OP_NdisReadPcmciaAttributeMemory,b,4);assert(!ndis_host_live(&h));                     /* unwritable buffer */
+    puts("PASS NDIS round 20 PC Card attribute memory: no socket transfers nothing, socket reads/writes with short ends, two contained faults");
+}
+/* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey on the service view. */
+#define OP_ZW_CLOSE 16u
+#define OP_ZW_OPEN_KEY 102u
+#define OP_ZW_QUERY_VALUE_KEY 103u
+static uint32_t reg_open(uint32_t buf,uint32_t root,const char *path,uint32_t *handle)
+{
+    uint8_t unicode[400];size_t produced,required;
+    assert(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),path,strlen(path),unicode,sizeof(unicode),&produced,&required)==CIUKI_ANSI_OK);
+    struct ndis_nt_string name={(uint16_t)produced,(uint16_t)produced,buf+64};
+    uint32_t attrs[6]={24,root,buf+40,0x240,0,0};
+    assert(wr(0,buf+40,&name,8) && wr(0,buf+64,unicode,(unsigned)produced) && wr(0,buf+8,attrs,24));
+    uint32_t a[3]={buf,0x20019,buf+8};uint32_t status=(uint32_t)nt_op(OP_ZW_OPEN_KEY,a,3);
+    assert(rd(0,buf,handle,4));return status;
+}
+static uint32_t reg_query(uint32_t buf,uint32_t key,const char *value,uint32_t class,uint32_t length,uint32_t *result)
+{
+    uint8_t unicode[128];size_t produced,required;
+    assert(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),value,strlen(value),unicode,sizeof(unicode),&produced,&required)==CIUKI_ANSI_OK);
+    struct ndis_nt_string name={(uint16_t)produced,(uint16_t)produced,buf+600};
+    assert(wr(0,buf+592,&name,8) && wr(0,buf+600,unicode,(unsigned)produced));
+    uint8_t fill[256];memset(fill,0xcc,sizeof(fill));assert(wr(0,buf+700,fill,sizeof(fill)));
+    uint32_t a[6]={key,buf+592,class,buf+700,length,buf+4};uint32_t status=(uint32_t)nt_op(OP_ZW_QUERY_VALUE_KEY,a,6);
+    assert(rd(0,buf+4,result,4));return status;
+}
+static void registry_services(void)
+{
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;
+    const char *keys[]={"service/","service/","service/Parameters","service/Parameters\\Deep","adapter/","service/Caf\351"};
+    const char *names[]={"MaxDevices","Text","Speed","List","MaxDevices","Bin"};
+    configuration.parameter_count=6;
+    for(unsigned i=0;i<6;i++) {
+        struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,keys[i]);strcpy(p->name,names[i]);
+        p->type=NDP_DWORD;p->bytes=4;p->data[0]=(uint8_t)(8+i);
+    }
+    struct ndp_parameter *t=ndp_parameter_mut(&configuration,1);t->type=NDP_STRING;t->bytes=5;memcpy(t->data,"Caf\351",5);
+    t=ndp_parameter_mut(&configuration,3);t->type=NDP_MULTI_STRING;t->bytes=5;memcpy(t->data,"a\0b\0",5);
+    t=ndp_parameter_mut(&configuration,5);t->type=NDP_BINARY;t->bytes=3;memcpy(t->data,"\1\2\3",3);
+    ns.parameters=CONFIG;config_sync();strcpy(config_record->service,"E1000");
+    services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.parameters=config_record};
+    uint32_t buf=ndis_nt_pool(&r,0,1024,1),root,key,deep,result,v[16];assert(buf);
+    /* The service key by its absolute name (any case), then below it. */
+    assert(reg_open(buf,0,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\e1000",&root)==0 && root);
+    assert(reg_open(buf,0,"\\REGISTRY\\MACHINE\\SYSTEM\\CURRENTCONTROLSET\\SERVICES\\E1000\\Parameters",&key)==0 && key && key!=root);
+    assert(reg_open(buf,key,"deep",&deep)==0 && deep);
+    assert(reg_open(buf,root,"caf\311",&v[0])==0);
+    uint32_t missing=0x1234;
+    const char *absent[]={"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\E1000X",
+        "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Other","\\Registry\\Machine\\Software",
+        "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\E1000\\Nope",
+        "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\E1000\\Parameters\\..",
+        "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\E1000\\","\\Registry\\Machine\\System\\CurrentControlSet\\Services"};
+    for(unsigned i=0;i<sizeof(absent)/sizeof(absent[0]);i++) assert(reg_open(buf,0,absent[i],&missing)==0xc0000034u && !missing);
+    assert(reg_open(buf,root,"Para",&missing)==0xc0000034u);                 /* a prefix is no key */
+    {   /* A name outside the system code page names no key, even relative. */
+        uint16_t outside[1]={0x0100};struct ndis_nt_string n={2,2,buf+64};uint32_t attrs[6]={24,root,buf+40,0x240,0,0};
+        assert(wr(0,buf+40,&n,8) && wr(0,buf+64,outside,2) && wr(0,buf+8,attrs,24));
+        uint32_t o[3]={buf,0x20019,buf+8};assert(nt_op(OP_ZW_OPEN_KEY,o,3)==0xc0000034u && rd(0,buf,&missing,4) && !missing);
+    }
+    assert(reg_open(buf,0x7777,"Parameters",&missing)==0xc0000008u);         /* not a key handle */
+    /* KeyValuePartialInformation (e1e5032.sys reads MaxDevices this way with class 1, Full). */
+    assert(reg_query(buf,root,"maxdevices",2,64,&result)==0 && result==16 && rd(0,buf+700,v,16) && !v[0] && v[1]==4 && v[2]==4 && v[3]==8);
+    assert(reg_query(buf,root,"MaxDevices",1,64,&result)==0 && result==20+20+4 && rd(0,buf+700,v,44) &&
+           v[1]==4 && v[2]==40 && v[3]==4 && v[4]==20 && v[10]==8);           /* name "MaxDevices", data at 40 */
+    uint16_t name16[10];assert(rd(0,buf+720,name16,20) && name16[0]=='M' && name16[9]=='s');
+    assert(reg_query(buf,root,"MaxDevices",3,64,&result)==0 && result==44 && rd(0,buf+700,v,12) && v[2]==40);   /* 40 is 8-aligned */
+    assert(reg_query(buf,root,"MaxDevices",4,64,&result)==0 && result==12 && rd(0,buf+700,v,12) && v[0]==4 && v[1]==4 && v[2]==8);
+    assert(reg_query(buf,root,"MaxDevices",0,64,&result)==0 && result==32 && rd(0,buf+700,v,12) && v[1]==4 && v[2]==20);
+    /* Strings in UTF-16 with their terminators. */
+    assert(reg_query(buf,root,"Text",2,64,&result)==0 && result==12+10 && rd(0,buf+700,v,12) && v[1]==1 && v[2]==10);
+    uint16_t text16[5];assert(rd(0,buf+712,text16,10) && text16[0]=='C' && text16[3]==0xe9 && !text16[4]);
+    assert(reg_query(buf,deep,"List",2,64,&result)==0 && rd(0,buf+700,v,12) && v[1]==7 && v[2]==10);
+    uint32_t cafe;assert(reg_open(buf,root,"Caf\351",&cafe)==0 && reg_query(buf,cafe,"bin",2,64,&result)==0 && result==15);
+    /* Buffer rules: below the fixed part, then cut data. */
+    assert(reg_query(buf,root,"Text",2,11,&result)==0xc0000023u && result==22 && rd(0,buf+700,v,4) && v[0]==0xccccccccu);
+    assert(reg_query(buf,root,"Text",2,16,&result)==0x80000005u && result==22 && rd(0,buf+700,v,12) && v[2]==10 &&
+           rd(0,buf+716,v,4) && v[0]==0xccccccccu);
+    assert(reg_query(buf,root,"MaxDevices",1,24,&result)==0x80000005u && result==44 && rd(0,buf+700,v,24) && v[4]==20);
+    /* Names: absent value, adapter values are not the service's, another key's value. */
+    assert(reg_query(buf,root,"Speed",2,64,&result)==0xc0000034u && reg_query(buf,key,"Speed",2,64,&result)==0);
+    assert(reg_query(buf,key,"MaxDevices",2,64,&result)==0xc0000034u && reg_query(buf,root,"Nope",2,64,&result)==0xc0000034u);
+    assert(reg_query(buf,root,"MaxDevices",5,64,&result)==0xc000000du);
+    uint32_t args[6]={0x7777,buf+592,2,buf+700,64,buf+4};assert(nt_op(OP_ZW_QUERY_VALUE_KEY,args,6)==0xc0000008u);
+    /* ZwClose releases the handles. */
+    assert(nt_op(OP_ZW_CLOSE,&deep,1)==0 && nt_op(OP_ZW_CLOSE,&deep,1)==0xc0000008u);
+    assert(reg_open(buf,deep,"x",&missing)==0xc0000008u);
+    assert(ndis_host_live(&h));
+    unsigned faults=0;
+    for(unsigned bad=0;bad<3;bad++) {
+        mp_setup(false);services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.parameters=config_record};
+        buf=ndis_nt_pool(&r,0,1024,1);assert(reg_open(buf,0,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\E1000",&root)==0);
+        if(bad==0) { uint32_t a[3]={buf,0x20019,0xbffffff0};(void)nt_op(OP_ZW_OPEN_KEY,a,3); }       /* attributes */
+        if(bad==1) { uint8_t u[20];size_t p,q;struct ndis_nt_string n={20,20,buf+600};                  /* unwritable output */
+                     assert(ciuki_ansi_to_utf16(1252,"MaxDevices",10,u,20,&p,&q)==CIUKI_ANSI_OK);
+                     assert(wr(0,buf+592,&n,8) && wr(0,buf+600,u,20));
+                     uint32_t a[6]={root,buf+592,2,0xbffffff0,64,buf+4};(void)nt_op(OP_ZW_QUERY_VALUE_KEY,a,6); }
+        if(bad==2) { h.irql=2;uint32_t a[3]={buf,0x20019,buf+8};(void)nt_op(OP_ZW_OPEN_KEY,a,3); }   /* DISPATCH_LEVEL */
+        assert(!ndis_host_live(&h));faults++;
+    }
+    printf("PASS NT round 20 registry: service key by absolute and relative names, key existence from the view, "
+           "Basic/Full/Partial/Align64 classes, UTF-16 strings, BUFFER_TOO_SMALL/OVERFLOW, handles and ZwClose; %u contained faults\n",faults);
+}
+/* fx-ndis round 20: NdisMAllocateSharedMemoryAsync (ReactOS memory.c). */
+static void shared_async(void)
+{
+    mp_setup(false);allocate_calls=0;
+    uint32_t a[4]={mp.adapter,256,1,0x1234};
+    assert(svc(NDIS_OP_NdisMAllocateSharedMemoryAsync,a,4)==NDIS_FAILURE && ndis_host_live(&h)); /* no handler */
+    mp.chars.allocate_complete=0x100000+ALLOCATE;
+    unsigned before=live_allocations();
+    assert(svc(NDIS_OP_NdisMAllocateSharedMemoryAsync,a,4)==NDIS_PENDING);
+    for(unsigned i=0;i<20 && !allocate_calls;i++) tick();
+    ndis_mp_poll(&mp);
+    assert(allocate_calls==1 && allocated[0]==mp.context && allocated[1] && allocated[3]==256 && allocated[4]==0x1234);
+    assert(allocate_irql==2);                                                  /* DISPATCH_LEVEL */
+    int i=-1;for(unsigned k=0;k<16;k++) if(ns.shared[k].live && ns.shared[k].address==allocated[1]) i=(int)k;
+    assert(i>=0 && ns.shared[i].physical==allocated_physical && ns.shared[i].bytes==256);
+    assert(!ndis_nt_allocation_at(&r,allocated[2]) && live_allocations()==before+1); /* the PA record went back */
+    uint32_t f[6]={mp.adapter,256,1,allocated[1],allocated_physical,0};assert(!svc(NDIS_OP_NdisMFreeSharedMemory,f,6));
+    assert(live_allocations()==before);
+    /* An uncached request has no WB alias: the handler receives NULL. */
+    a[2]=0;assert(svc(NDIS_OP_NdisMAllocateSharedMemoryAsync,a,4)==NDIS_PENDING);
+    for(unsigned k=0;k<20 && allocate_calls<2;k++) tick();
+    ndis_mp_poll(&mp);
+    assert(allocate_calls==2 && !allocated[1] && !allocated_physical && live_allocations()==before);
+    a[0]=mp.adapter+4;(void)svc(NDIS_OP_NdisMAllocateSharedMemoryAsync,a,4);assert(!ndis_host_live(&h)); /* foreign handle */
+    puts("PASS NDIS round 20 NdisMAllocateSharedMemoryAsync: pending, completion at DISPATCH_LEVEL with VA/PA/length/context, "
+         "record reclaimed, NULL for uncached, no handler fails, foreign handle faults");
+}
+/* fx-ndis round 20: contiguous memory (operations 104-106). */
+#define OP_CONTIGUOUS_ALLOCATE 104u
+#define OP_CONTIGUOUS_FREE 105u
+#define OP_PHYSICAL_ADDRESS 106u
+static uint32_t contiguous(uint32_t bytes,uint32_t low,uint32_t high,uint32_t boundary,uint32_t cache)
+{ uint32_t a[8]={bytes,low,0,high,0,boundary,0,cache};return (uint32_t)nt_op(OP_CONTIGUOUS_ALLOCATE,a,8); }
+static void contiguous_services(void)
+{
+    mp_setup(false);services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000};
+    unsigned before=live_allocations();
+    uint32_t va=contiguous(5000,0,UINT32_MAX,0,1);assert(va && !(va&4095) && live_allocations()==before+1);
+    uint32_t physical=(uint32_t)nt_op(OP_PHYSICAL_ADDRESS,&va,1),inside=va+100;
+    assert(physical && !(physical&4095) && nt_op(OP_PHYSICAL_ADDRESS,&inside,1)==physical+100);
+    assert(services.contiguous[0].live && services.contiguous[0].bytes==8192 && services.contiguous[0].pin.pages==2);
+    uint32_t image_va=0x100000;assert(nt_op(OP_PHYSICAL_ADDRESS,&image_va,1)==0);              /* not pool memory */
+    uint32_t f[3]={va,5000,1};assert(nt_op(OP_CONTIGUOUS_FREE,f,3)==0 && live_allocations()==before && !services.contiguous[0].live);
+    assert(!contiguous(4096,0,UINT32_MAX,0,0) && !contiguous(4096,0,UINT32_MAX,0,2));       /* non-cached, write-combined */
+    assert(contiguous(4096,0,UINT32_MAX,0,3));                                             /* hardware-coherent cached */
+    assert(!contiguous(4096,0,0xfff,0,1) && !contiguous(4096,0xf0000000u,UINT32_MAX,0,1));   /* outside the range */
+    assert(!contiguous(8192,0,UINT32_MAX,4096,1) && contiguous(4096,0,UINT32_MAX,4096,1));   /* boundary */
+    assert(!contiguous(0,0,UINT32_MAX,0,1) && live_allocations()==before+2 && ndis_host_live(&h));
+    uint32_t bad[3]={0x123000,4096,1};(void)nt_op(OP_CONTIGUOUS_FREE,bad,3);assert(!ndis_host_live(&h)); /* foreign */
+    puts("PASS NT round 20 contiguous memory: page-aligned pinned blocks, physical translation, cache types, range and boundary, foreign free faults");
+}
+/* fx-ndis round 20: WMI registration/tracing and the cancel spin lock. */
+static void wmi_services(void)
+{
+    mp_setup(false);services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000};
+    uint32_t a[5]={0x20d000,1};assert(nt_op(107,a,2)==0);                       /* WMIREG_ACTION_REGISTER */
+    a[1]=0x80000001u;assert(nt_op(107,a,2)==0);a[1]=2;assert(nt_op(107,a,2)==0);
+    a[1]=9;assert(nt_op(107,a,2)==0xc000000du);
+    uint32_t out=ndis_nt_pool(&r,0,16,1),sentinel=0x1234;assert(wr(0,out+8,&sentinel,4));
+    uint32_t q[5]={2,out,16,out+8,0};assert(nt_op(108,q,5)==0xc0000008u && rd(0,out+8,&sentinel,4) && !sentinel);
+    q[3]=0;assert(nt_op(108,q,5)==0xc0000008u);
+    assert(nt_op(109,a,0)==0xc0000008u && ndis_host_live(&h));
+    uint8_t previous;assert(ndis_nt_raise(&r,2,&previous) && !previous);services.cancel_lock=true;uint32_t irql=0;assert(nt_op(110,&irql,1)==0 && !services.cancel_lock && h.irql==0);
+    (void)nt_op(110,&irql,1);assert(!ndis_host_live(&h));                     /* not held */
+    puts("PASS NT round 20 WMI and cancel lock: registration actions, no trace logger (INVALID_HANDLE), cancel-lock release and misuse");
+}
+/* fx-ndis round 20: NdisIMCopySend(Complete)PerPacketInfo. */
+static void per_packet_info(void)
+{
+    mp_setup(false);
+    uint32_t src=ndis_mp_packet_alloc(&mp,0,16),dst=ndis_mp_packet_alloc(&mp,0,16);assert(src && dst);
+    struct ndis_packet32 p;assert(rd(0,src,&p,sizeof(p)) && p.oob==72);
+    uint32_t info[12];for(unsigned i=0;i<12;i++) info[i]=0x1000+i;
+    assert(wr(0,src+p.oob+32,info,48));
+    uint32_t a[2]={dst,src},got[12];
+    assert(!svc(NDIS_OP_NdisIMCopySendPerPacketInfo,a,2) && rd(0,dst+72+32,got,48) && !memcmp(got,info,48));
+    info[6]=0x8100;assert(wr(0,src+p.oob+32,info,48));                         /* Ieee8021QInfo */
+    assert(!svc(NDIS_OP_NdisIMCopySendCompletePerPacketInfo,a,2) && rd(0,dst+72+32,got,48) && got[6]==0x8100);
+    a[1]=0xbffffff0;(void)svc(NDIS_OP_NdisIMCopySendPerPacketInfo,a,2);assert(!ndis_host_live(&h)); /* unreadable source */
+    puts("PASS NDIS round 20 per-packet info: send and send-complete copies of the 12 NDIS 5.1 extension slots, unreadable packet faults");
+}
+/* fx-ndis round 20: NdisOpenProtocolConfiguration on the service view. */
+static uint32_t protocol_open(uint32_t buf,const char *section,uint32_t *handle)
+{
+    config_name(buf,section);uint32_t a[3]={buf,buf+4,buf+16},sentinel=0x12345678;
+    assert(wr(0,buf+4,&sentinel,4) && !svc(NDIS_OP_NdisOpenProtocolConfiguration,a,3));
+    assert(rd(0,buf+4,handle,4));return config_status(buf);
+}
+static void protocol_configuration(void)
+{
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;
+    const char *keys[]={"service/","service/Parameters","adapter/"};const char *names[]={"Mode","Speed","Mode"};
+    configuration.parameter_count=3;
+    for(unsigned i=0;i<3;i++) { struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,keys[i]);strcpy(p->name,names[i]);
+                                p->type=NDP_DWORD;p->bytes=4;p->data[0]=(uint8_t)(20+i); }
+    strcpy(configuration.service,"NetWlan");ns.parameters=CONFIG;config_sync();
+    uint32_t buf=ndis_nt_pool(&r,0,512,1),handle,v[3];assert(buf);
+    assert(protocol_open(buf,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\netwlan",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"mode",0,v)==NDIS_SUCCESS && v[1]==20);              /* the service key's value */
+    uint32_t params=config_child(buf,handle,"Parameters",NDIS_SUCCESS);
+    assert(config_read_as(buf,params,"Speed",0,v)==NDIS_SUCCESS && v[1]==21);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&params,1) && !svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\NETWLAN",&handle)==NDIS_SUCCESS);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    const char *absent[]={"System\\CurrentControlSet\\Services\\Class\\Net\\0000","System\\CurrentControlSet\\Services\\NetWlan\\Parameters",
+                          "System\\CurrentControlSet\\Services\\Other","\\Registry\\Machine\\Software","NetWlan",""};
+    for(unsigned i=0;i<sizeof(absent)/sizeof(absent[0]);i++) assert(protocol_open(buf,absent[i],&handle)==NDIS_FAILURE && handle==0x12345678);
+    uint32_t root=config_root(buf);assert(config_read_as(buf,root,"Mode",0,v)==NDIS_SUCCESS && v[1]==22); /* the adapter view */
+    assert(ndis_host_live(&h));
+    puts("PASS NDIS round 20 NdisOpenProtocolConfiguration: the service key absolute or below HKLM, its subkeys, other keys fail");
+}
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);
