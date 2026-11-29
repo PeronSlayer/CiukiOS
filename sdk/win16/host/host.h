@@ -12,6 +12,25 @@
 #define W16_NATIVE_LIBRARIES 64u
 #define W16_NATIVE_PROCS 256u
 struct w16_host;
+/* fx-pointprint c28: the Print Manager side of the Windows 3.1 printer-driver interface. A Win16 printer driver writes its
+ * output through GDI's spooler functions (Windows 3.1 DDK, Device Driver Adaptation Guide, "Print Manager Support":
+ * OpenJob GDI.240, WriteSpool 241, WriteDialog 242, CloseJob 243, DeleteJob 244, StartSpoolPage 246, EndSpoolPage 247;
+ * ordinals and argument words from Wine 10.0 dlls/gdi.exe16/gdi.exe16.spec). The host forwards them here. open returns a
+ * job identifier > 0 or an SP_ error (< 0): SP_ERROR -1, SP_APPABORT -2, SP_USERABORT -3, SP_OUTOFDISK -4, SP_OUTOFMEMORY -5
+ * (DDK, OpenJob). write returns the bytes taken or an SP_ error. finish commits (remove 0, CloseJob) or discards (remove 1,
+ * DeleteJob: "deletes an open job, removing it from the print queue") the job. Without spool ops OpenJob answers SP_ERROR. */
+#define W16_PRINT_JOBS 4u
+#define W16_SP_ERROR (-1)
+#define W16_SP_APPABORT (-2)
+#define W16_SP_USERABORT (-3)
+#define W16_SP_OUTOFDISK (-4)
+#define W16_SP_OUTOFMEMORY (-5)
+struct w16_spool_ops {
+    int32_t (*open)(void *cookie,const char *output,const char *title,uint16_t dc);
+    int32_t (*write)(void *cookie,int32_t job,const uint8_t *data,uint32_t bytes);
+    int32_t (*page)(void *cookie,int32_t job,int start);
+    int32_t (*finish)(void *cookie,int32_t job,int remove);
+};
 struct w16_host_ops {
     uint32_t (*tid)(void *);
     void (*wait)(void *, volatile uint32_t *, uint32_t);
@@ -140,6 +159,10 @@ struct w16_host {
      * selector per base, reference counted, kept for reuse until the host
      * ends). */
     struct {uint32_t base;uint16_t selector,count;} maps[W16_MAPLS_MAX];
+    /* fx-pointprint c28: the print jobs GDI.240-247 opened (OpenJob...) and the spooler they go to. */
+    const struct w16_spool_ops *spool;
+    void *spool_cookie;
+    struct {int32_t id;uint16_t dc;uint8_t used,pages;} jobs[W16_PRINT_JOBS];
 };
 /* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
  * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of
@@ -211,4 +234,19 @@ typedef int (*w16_probe_fn)(void *,const char *,char *,uint32_t);
 uint32_t w16_search(const char *,const char *,const char *,const char *,const char *,const char *,
                     w16_probe_fn,void *,char *,uint32_t);
 void w16_host_search_context(struct w16_host *,unsigned,char *,char *,const char **,const char **);
+/* fx-pointprint c28 (tasks.c, run.c): the printer-driver host's own task. Windows 9x runs a printer driver's DDI on the
+ * thread that called GDI (the application, or the spooler playing an enhanced metafile: Windows 98 Resource Kit, ch. 11,
+ * "Enhanced Metafile Spooling"); a service task gives that thread a Win16 context (TDB, PSP, a 16-bit stack) without a
+ * program module. It is entered at creation (the caller holds the Win16 token) and left by w16_host_service_end. */
+uint32_t w16_host_service_task(struct w16_host *,uint32_t stack_bytes,unsigned *task);
+void w16_host_service_end(struct w16_host *,unsigned task);
+/* KERNEL.LoadLibrary/FreeLibrary of a module for `task` (its LibEntry and WEP run on that task); the module is found
+ * through the loader's open callback (the Windows 3.1 search order). slot receives the loader slot. */
+uint32_t w16_host_load_library(struct w16_host *,unsigned task,const char *path,uint32_t *slot);
+uint32_t w16_host_free_library(struct w16_host *,unsigned task,uint32_t slot);
+/* A far call from the host to a 16-bit procedure on `task`'s stack (GDI calling a driver entry): block holds the Pascal
+ * argument bytes as they lie on the stack (the last argument first), bytes even and at most W16_CALL16_BYTES. dx_ax
+ * receives DX:AX. Errors: 5 (not the current task), 87 (bad target/block), 487 (stack), 1460 (the callee escaped). A guest
+ * fault ends the host as any task fault does (h->dying). */
+uint32_t w16_host_far_call(struct w16_host *,unsigned task,uint32_t target,const uint8_t *block,uint32_t bytes,uint32_t *dx_ax);
 #endif

@@ -1,0 +1,162 @@
+/* fx-pointprint c28: the spooler's rendering of an EMF job for a printer bound to an installed Win16 driver
+ * (apps/libprint/w16render.c, the worker hook in apps/libprint/print.c) over the production libprint and a real sealed
+ * driver store generation (pp_store_put/pp_store_get). The Win16 host itself cannot run on Linux; the spawn seam forks a
+ * child that checks the command the host would get (sdk/win16/host/main.c /PRINTDRIVER) and plays the host's part: it
+ * writes the device data or fails. The driver host's own behaviour is tested by tests/host/win16/test_prndrv.py.
+ * SPDX-License-Identifier: MIT */
+#include "../../apps/libprint/print.h"
+#include "../../apps/libprint/pointprint.h"
+#include "../../apps/libprint/pointprint_store.h"
+#include "../../apps/libprint/pointprint_package.h"
+#include <ciuki/sha256.h>
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern const char *cp_driver_store;
+extern int (*cp_render_spawn)(const char *path, char *const argv[], const char *cwd);
+static char root[256], store[256], port_file[300];
+static int spawns, child_fails;
+static char last_command[2048], last_cwd[512], last_path[512];
+static void drain(void) { for (unsigned i = 0; i < 2000; i++) { int r = cp_service_step(root); assert(r >= 0); if (!r) return; } assert(!"queue stuck"); }
+static char *argument(char *at, char *out, size_t capacity)
+{
+    while (*at == ' ') at++;
+    if (*at != '"') return NULL;
+    at++; size_t n = 0;
+    while (*at && *at != '"') { if (n + 1 >= capacity) return NULL; out[n++] = *at++; }
+    if (*at != '"') return NULL;
+    out[n] = 0; return at + 1;
+}
+/* The host's part: checks the /PRINTDRIVER tail and writes device data from the EMF size and the title. */
+static int fake_spawn(const char *path, char *const argv[], const char *cwd)
+{
+    spawns++;
+    snprintf(last_path, sizeof(last_path), "%s", path); snprintf(last_command, sizeof(last_command), "%s", argv[1]);
+    snprintf(last_cwd, sizeof(last_cwd), "%s", cwd);
+    assert(!strcmp(argv[0], path) && !argv[2]);
+    pid_t pid = fork(); assert(pid >= 0);
+    if (pid) return pid;
+    char image[512], input[512], output[512], device[128], port[256], title[128];
+    char *at = argument(argv[1], image, sizeof(image));
+    if (!at || strncmp(at, " /PRINTDRIVER ", 14)) _exit(3);
+    at += 13;
+    if (!(at = argument(at, input, sizeof input)) || !(at = argument(at, output, sizeof output)) ||
+        !(at = argument(at, device, sizeof device)) || !(at = argument(at, port, sizeof port)) ||
+        !(at = argument(at, title, sizeof title)) || *at) _exit(4);
+    if (strcmp(image, path) || strcmp(device, "Authored Laser Printer")) _exit(5);
+    struct stat st; if (stat(input, &st)) _exit(6);
+    if (child_fails) _exit(1);                     /* the driver failed: the host deleted its output */
+    FILE *f = fopen(output, "wb"); if (!f) _exit(7);
+    fprintf(f, "DEVICE %s %ld bytes of EMF on %s\n", title, (long)st.st_size, port);
+    _exit(fclose(f) ? 8 : 0);
+}
+/* A generation of the model with an NE driver, published into a real store (the pattern of printers_test.c). */
+struct gen_mem { struct pp_metadata md; uint8_t *bytes[2]; uint32_t size[2]; };
+static uint64_t gen_now(void *v) { (void)v; return 1000; }
+static int gen_poll(void *v) { (void)v; return 0; }
+static int gen_open(void *v, const char *n, uint64_t e, uint32_t *h, uint32_t *sz, uint64_t *g)
+{ struct gen_mem *m = v; (void)e; for (unsigned i = 0; i < 2; i++) if (!strcmp(m->md.files[i].name, n)) { *h = i + 1; *sz = m->size[i]; *g = 1; return 0; } return -ENOENT; }
+static int gen_read(void *v, uint32_t h, uint32_t o, void *p, unsigned n, uint64_t e)
+{ struct gen_mem *m = v; (void)e; unsigned i = h - 1; if (o > m->size[i]) return -EINVAL; if (n > m->size[i] - o) n = m->size[i] - o; memcpy(p, m->bytes[i] + o, n); return (int)n; }
+static int gen_inspect(void *v, uint32_t h, uint64_t e, uint32_t *sz, uint64_t *g) { struct gen_mem *m = v; (void)e; *sz = m->size[h - 1]; *g = 1; return 0; }
+static int gen_close(void *v, uint32_t h) { (void)v; (void)h; return 0; }
+static void publish(const char *driver_path, uint8_t digest[32])
+{
+    struct gen_mem *m = calloc(1, sizeof(*m)); assert(m); struct pp_metadata *md = &m->md;
+    md->peer = PP_NT; md->revision = 1; md->count = 2; strcpy(md->model, "Authored Laser Printer"); strcpy(md->environment, PP_ENVIRONMENT);
+    strcpy(md->source, "\\\\server\\print$\\win40\\0"); strcpy(md->datatype, "RAW"); strcpy(md->driver, "testprn.drv");
+    strcpy(md->config, "testprn.drv"); strcpy(md->data, "model.dat");
+    strcpy(md->files[0].name, "testprn.drv"); strcpy(md->files[1].name, "model.dat");
+    FILE *f = fopen(driver_path, "rb"); assert(f); fseek(f, 0, SEEK_END); m->size[0] = (uint32_t)ftell(f); fseek(f, 0, SEEK_SET);
+    m->bytes[0] = malloc(m->size[0]); assert(fread(m->bytes[0], 1, m->size[0], f) == m->size[0]); fclose(f);
+    m->bytes[1] = (uint8_t *)strdup("model data"); m->size[1] = 10;
+    struct pp_manifest mf; memset(&mf, 0, sizeof(mf)); mf.count = 2;
+    for (unsigned i = 0; i < 2; i++) {
+        struct sha256_ctx h; sha256_init(&h); sha256_update(&h, m->bytes[i], m->size[i]);
+        mf.files[i].bytes = m->size[i]; sha256_final(&h, mf.files[i].digest); mf.bytes += m->size[i];
+    }
+    assert(!pp_metadata_digest(md, mf.metadata)); assert(!pp_manifest_digest(&mf, mf.digest));
+    struct pp_package_ops ops = {m, gen_now, gen_poll, gen_open, gen_read, gen_inspect, gen_close}; struct pp_package *pkg = NULL;
+    assert(!pp_package_open(md, NULL, &mf, &ops, &pkg));
+    uint8_t nonce[16] = {7}; struct pp_store_ops so = {NULL, gen_now, gen_poll}; struct pp_store_result r;
+    assert(!pp_store_put(store, nonce, pkg, NULL, &so, &r)); pp_package_close(pkg);
+    memcpy(digest, mf.digest, 32);
+    free(m->bytes[0]); free(m->bytes[1]); free(m);
+}
+static int ready(const char *r, unsigned printer, const struct cp_binding *b) { (void)r; (void)printer; (void)b; return 0; }
+static int refuse(const char *r, unsigned printer, const struct cp_binding *b) { (void)r; (void)printer; (void)b; errno = ENOTSUP; return -1; }
+static const uint8_t page[] = {1};
+static long file_size(const char *p) { struct stat st; return stat(p, &st) ? -1 : (long)st.st_size; }
+static unsigned job_state(int id) { struct cp_job j; assert(!cp_job_read(root, (unsigned)id, &j)); return j.state; }
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    char scratch[] = "/tmp/cpw16-XXXXXX"; assert(mkdtemp(scratch));
+    snprintf(root, sizeof(root), "%s/spool", scratch); snprintf(store, sizeof(store), "%s/store", scratch);
+    snprintf(port_file, sizeof(port_file), "%s/port.out", scratch);
+    assert(!mkdir(store, 0700)); assert(!cp_init(root));
+    uint8_t digest[32]; publish(argv[1], digest);
+    cp_driver_store = store; cp_render_spawn = fake_spawn;
+    unsigned slot; assert(!cp_add_printer(root, "Bound Laser", port_file, CP_PCL, &slot));
+    assert(!cp_binding_set(root, slot, "Bound Laser", digest, "Authored Laser Printer"));
+    /* An EMF document (the private spool framing: one minimal EMF header record is enough for the renderer here). */
+    static uint8_t emf[200]; memset(emf, 0, sizeof(emf)); emf[0] = 1; emf[4] = 88;
+    cp_bound_driver_host = ready;   /* a producer-side readiness hook, when set, is consulted */
+    int id = cp_submit_emf(root, slot, "Quarterly", emf, sizeof(emf), NULL, NULL); assert(id > 0);
+    drain();
+    assert(spawns == 1);
+    char expected_dir[600]; char hex[65]; for (unsigned i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    snprintf(expected_dir, sizeof(expected_dir), "%s/p-%s/files", store, hex);
+    assert(!strcmp(last_cwd, expected_dir));
+    char expected_path[700]; snprintf(expected_path, sizeof(expected_path), "%s/testprn.drv", expected_dir);
+    assert(!strcmp(last_path, expected_path));
+    assert(strstr(last_command, "/PRINTDRIVER \"") && strstr(last_command, "\"Authored Laser Printer\"") && strstr(last_command, "\"Quarterly\""));
+    FILE *f = fopen(port_file, "rb"); assert(f); char text[256] = {0}; assert(fread(text, 1, sizeof(text) - 1, f) > 0); fclose(f);
+    char want[400]; snprintf(want, sizeof(want), "DEVICE Quarterly %zu bytes of EMF on %s\n", sizeof(emf), port_file);
+    assert(!strcmp(text, want));
+    printf("PASS a bound printer's EMF job is rendered by the installed Win16 driver generation and its device data delivered to the port\n");
+
+    /* The driver fails: the job goes to Error and nothing reaches the port. */
+    assert(!unlink(port_file)); child_fails = 1;
+    id = cp_submit_emf(root, slot, "Fails", emf, sizeof(emf), NULL, NULL); assert(id > 0);
+    drain();
+    assert(spawns == 2 && job_state(id) == CP_ERROR && file_size(port_file) <= 0);
+    assert(!cp_job_control(root, (unsigned)id, CP_CANCEL)); drain(); child_fails = 0;
+    printf("PASS a failed render leaves the job in Error and sends no device data\n");
+
+    /* A damaged generation (a byte of the driver changed): revalidation refuses it before any host starts. */
+    char driver_file[700]; snprintf(driver_file, sizeof(driver_file), "%s/testprn.drv", expected_dir);
+    assert(!chmod(driver_file, 0600));
+    f = fopen(driver_file, "r+b"); assert(f); assert(!fseek(f, 70, SEEK_SET)); int c = fgetc(f); assert(c != EOF);
+    assert(!fseek(f, 70, SEEK_SET)); assert(fputc(c ^ 0x5a, f) != EOF); assert(!fclose(f));
+    id = cp_submit_emf(root, slot, "Damaged", emf, sizeof(emf), NULL, NULL); assert(id > 0);
+    drain();
+    assert(spawns == 2 && job_state(id) == CP_ERROR && file_size(port_file) <= 0);
+    assert(!cp_job_control(root, (unsigned)id, CP_CANCEL)); drain();
+    printf("PASS a damaged driver generation fails its revalidation: no host starts, the job is in Error\n");
+
+    /* No generation for the binding (a removed store entry): Error, no host. */
+    uint8_t other[32]; memset(other, 0x42, 32);
+    assert(!cp_binding_set(root, slot, "Bound Laser", other, "Authored Laser Printer"));
+    id = cp_submit_emf(root, slot, "Missing", emf, sizeof(emf), NULL, NULL); assert(id > 0);
+    drain();
+    assert(spawns == 2 && job_state(id) == CP_ERROR);
+    assert(!cp_job_control(root, (unsigned)id, CP_CANCEL)); drain();
+    printf("PASS a binding without its generation leaves the job in Error\n");
+
+    /* A producer-side host hook that refuses still decides; RAW to the bound printer is untouched. */
+    cp_bound_driver_host = refuse;
+    assert(cp_submit_emf(root, slot, "Refused", emf, sizeof(emf), NULL, NULL) == -1 && errno == ENOTSUP);
+    cp_bound_driver_host = NULL;
+    id = cp_submit_raw(root, slot, "Raw", "abc", 3, NULL, NULL); assert(id > 0); drain();
+    assert(file_size(port_file) == 3);
+    printf("PASS RAW data still passes to a bound printer; a refusing producer-side host hook still refuses EMF (ENOTSUP)\n");
+    char command[600]; snprintf(command, sizeof(command), "rm -rf '%s'", scratch); assert(!system(command));
+    (void)page;
+    return 0;
+}

@@ -569,7 +569,9 @@ static void refresh(struct printers *a)
         unsigned k=a->printers++;a->printer_ids[k]=i;
         snprintf(a->labels[k],sizeof(a->labels[k]),"%s%s%s%s",a->config.printers[i].name,i==a->config.default_printer?_(" (Default)"):"",a->config.printers[i].paused?_(" [Paused]"):"",a->offline_mask&(1u<<i)?_(" [Offline]"):"");
         /* A printer bound to a Windows 98 driver prints raw data only until a driver host exists (cp_bound_check): say so. */
-        {struct cp_binding bound;if(!cp_bound_driver_host && !cp_binding_get(a->root,i,a->config.printers[i].name,&bound)){size_t n=strlen(a->labels[k]);snprintf(a->labels[k]+n,sizeof(a->labels[k])-n,"%s",_(" [Raw only]"));}}
+        /* fx-pointprint c28: a bound printer prints through its Win16 driver in the spooler's host (w16render.c); only a printer
+         * whose binding cannot be read is limited to RAW data (GDI output is refused, print.c cp_bound_check). */
+        {struct cp_binding bound;if(cp_binding_get(a->root,i,a->config.printers[i].name,&bound) && errno==EILSEQ){size_t n=strlen(a->labels[k]);snprintf(a->labels[k]+n,sizeof(a->labels[k])-n,"%s",_(" [Raw only]"));}}
         /* Windows 98 shows a captured port as "LPT1: (\\server\printer)". */
         char captured[16]="";for(unsigned port=0;port<3;port++)if(a->capture[port]==i){size_t n=strlen(captured);snprintf(captured+n,sizeof(captured)-n,"%sLPT%u:",n?", ":"",port+1);}
         if(captured[0])snprintf(a->port_labels[k],sizeof(a->port_labels[k]),"%s (%s)",captured,a->config.printers[i].port);

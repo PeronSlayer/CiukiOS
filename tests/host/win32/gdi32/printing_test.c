@@ -1045,17 +1045,25 @@ int main(int argc, char **argv) {
     assert(EnumPrintersA(2, 0, 1, 0, 0, &needed, &returned) || last_error == 122);
     puts("PASS fx-inst-sysfacts WINSPOOL: driver directory, driver/port/monitor deletion errors, DeletePrinter and default handover");
   }
-  /* fx-pointprint continuation 18: a printer bound to an external driver waits for its host: GDI/EMF output and printer DCs
-   * are refused (ERROR_UNKNOWN_PRINTER_DRIVER); RAW and OpenPrinter are not; DeletePrinter ends the binding. */
+  /* fx-pointprint continuation 18, amended in c28: GDI/EMF output and printer DCs of a printer bound to an installed driver are
+   * accepted and spooled as EMF (the spooler's driver host renders them); only an unreadable binding refuses them
+   * (ERROR_UNKNOWN_PRINTER_DRIVER); RAW and OpenPrinter pass; DeletePrinter ends the binding. */
   {
     char bind[300];snprintf(bind,sizeof(bind),"%s/pointprint.bind",root);
     static const char line[]="0 1111111111111111111111111111111111111111111111111111111111111111 Authored Laser Printer\tPostScript\n";
     FILE *f=fopen(bind,"wb");assert(f && fputs(line,f)>=0 && !fclose(f));
     void *h2=0;assert(OpenPrinterA("PostScript",&h2,0));
     DOC_INFO_1A emf={"Bound EMF",0,"EMF"},raw={"Bound RAW",0,"RAW"};
-    assert(!StartDocPrinterA(h2,1,&emf) && last_error==1797);
-    unsigned id=StartDocPrinterA(h2,1,&raw);assert(id && AbortPrinter(h2));
-    assert(!CreateDCA("WINSPOOL","PostScript",0,0) && last_error==1797);
+    unsigned id=StartDocPrinterA(h2,1,&emf);assert(id && AbortPrinter(h2));
+    id=StartDocPrinterA(h2,1,&raw);assert(id && AbortPrinter(h2));
+    {
+      /* A DC of the bound PostScript printer spools EMF (type record "E"), not CiukiOS's own PostScript. */
+      HDC bound=CreateDCA("WINSPOOL","PostScript",0,0);assert(bound);
+      DOCINFOA doc={sizeof(doc),"Bound DC",0,"RAW",0};int job=StartDocA(bound,&doc);assert(job>0);
+      char type[300];snprintf(type,sizeof(type),"%s/j%03d/type",root,job);
+      FILE *t=fopen(type,"rb");char kind=0;assert(t && fread(&kind,1,1,t)==1 && kind=='E');fclose(t);
+      assert(AbortDoc(bound)>0 && DeleteDC(bound));
+    }
     /* The binding follows slot AND name: a line for another name does not bind this printer. */
     f=fopen(bind,"wb");assert(f && fputs("0 1111111111111111111111111111111111111111111111111111111111111111 Authored Laser Printer\tOther\n",f)>=0 && !fclose(f));
     id=StartDocPrinterA(h2,1,&emf);assert(id && AbortPrinter(h2));
@@ -1073,12 +1081,12 @@ int main(int argc, char **argv) {
     struct cp_config now;assert(!cp_config_load(root,&now));unsigned slot=CP_PRINTERS;
     for(unsigned i=0;i<CP_PRINTERS;i++)if(now.printers[i].present && !strcmp(now.printers[i].name,"Bound Later"))slot=i;assert(slot<CP_PRINTERS);
     f=fopen(bind,"wb");assert(f && fprintf(f,"%u 2222222222222222222222222222222222222222222222222222222222222222 Authored Laser Printer\tBound Later\n",slot)>0 && !fclose(f));
-    assert(!StartDocPrinterA(later,1,&emf) && last_error==1797);
+    id=StartDocPrinterA(later,1,&emf);assert(id && AbortPrinter(later));
     assert(DeletePrinter(later) && ClosePrinter(later));
     { FILE *g=fopen(bind,"rb");if(g){char text[64]={0};assert(!fread(text,1,sizeof(text)-1,g));fclose(g);} }   /* the file is empty or gone */
     later=AddPrinterA(0,2,&pinfo);assert(later);
     id=StartDocPrinterA(later,1,&emf);assert(id && AbortPrinter(later) && ClosePrinter(later));
-    puts("PASS fx-pointprint c18 winspool: a bound printer refuses EMF jobs and printer DCs (1797), RAW passes, name match, damaged file refuses, DeletePrinter ends the binding");
+    puts("PASS fx-pointprint c18/c28 winspool: a bound printer spools EMF from jobs and DCs (forced EMF), RAW passes, name match, damaged file refuses (1797), DeletePrinter ends the binding");
     {char leftover[300];snprintf(leftover,sizeof(leftover),"%s/pointprint.bind",root);unlink(leftover);}
   }
   /* fx-cdx: native Printers and other processes replace the shared record

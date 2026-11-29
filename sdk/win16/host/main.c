@@ -1,6 +1,7 @@
 /* CiukiOS PE32 executable host and real memory/thread/wait/RUN services.
  * SPDX-License-Identifier: MIT */
 #include "host.h"
+#include "prndrv.h"
 #include <w32/shell.h>
 #include <w32/win16_thunk.h>
 #include <w32/user_surface.h>
@@ -525,6 +526,74 @@ static LONG W32API host_exception(struct w32_exception_pointers *p) {
     crash_state.entered=0;   /* the normal report follows; a second fault is recorded again */
     return 0;
 }
+/* fx-pointprint c28: the spooler's printer-driver mode. Windows 98 spools GDI output for non-PostScript printers as
+ * enhanced metafiles that the 32-bit spooler plays back through the printer driver in a background thread (Resource Kit
+ * ch. 11, "Enhanced Metafile Spooling"). The CiukiOS spooler (apps/libprint/w16render.c) starts the installed Win16
+ * driver itself, as this host's image, with the command tail
+ *   /PRINTDRIVER "<spooled EMF>" "<device output>" "<device name>" "<port>" "<document title>"
+ * The host gives the driver a service task, enables it for the device and port, plays the EMF through its DDI
+ * (prndrv.c) and writes what the driver sends to GDI's Print Manager functions (OpenJob/WriteSpool...) to the device
+ * output file, which the spooler then delivers as RAW data. DeleteJob (ABORTDOC, a failed page) removes the file; the
+ * exit code is 0 only when the driver closed the job (CloseJob) and the playback succeeded, 1 otherwise (the error is in the
+ * host record, "win16-print-driver-failed"). */
+struct spool_file {HANDLE file;const char *path;int open,committed,failed;};
+static int32_t spool_open(void *p,const char *output,const char *title,uint16_t dc) {
+    (void)output;(void)title;(void)dc;struct spool_file *s=p;
+    if(s->open || s->committed)return W16_SP_ERROR;
+    s->file=CreateFileA(s->path,0x40000000u,0,0,2,0x80,0);
+    if(s->file==(HANDLE)(intptr_t)-1)return W16_SP_OUTOFDISK;
+    s->open=1;return 1;
+}
+static int32_t spool_write(void *p,int32_t job,const uint8_t *data,uint32_t bytes) {
+    struct spool_file *s=p;DWORD done=0;(void)job;
+    if(!s->open)return W16_SP_ERROR;
+    if(!WriteFile(s->file,data,bytes,&done,0) || done!=bytes){s->failed=1;return W16_SP_OUTOFDISK;}
+    return (int32_t)bytes;
+}
+static int32_t spool_page(void *p,int32_t job,int start){(void)p;(void)job;(void)start;return 1;}
+static int32_t spool_finish(void *p,int32_t job,int remove) {
+    struct spool_file *s=p;(void)job;
+    if(!s->open)return W16_SP_ERROR;
+    int ok=FlushFileBuffers(s->file);if(!CloseHandle(s->file))ok=0;s->open=0;
+    if(remove || !ok || s->failed){DeleteFileA(s->path);return remove?1:W16_SP_ERROR;}
+    s->committed=1;return 1;
+}
+static const struct w16_spool_ops spool_file_ops={spool_open,spool_write,spool_page,spool_finish};
+/* One quoted or blank-separated argument of the tail. */
+static const char *argument(const char *at,char *out,unsigned capacity) {
+    while(*at==' ' || *at=='\t')at++;
+    unsigned n=0;int quoted=*at=='"';if(quoted)at++;
+    while(*at && (quoted?*at!='"':*at!=' ' && *at!='\t')){if(n+1>=capacity)return 0;out[n++]=*at++;}
+    if(quoted){if(*at!='"')return 0;at++;}
+    out[n]=0;return n?at:0;
+}
+static uint32_t print_driver(struct native_host *n,const char *driver,const char *tail) {
+    static char input[260],output[260],device[128],port[128],title[128];static struct w16prn printer;
+    const char *at=tail;
+    if(!(at=argument(at,input,sizeof input)) || !(at=argument(at,output,sizeof output)) ||
+       !(at=argument(at,device,sizeof device)) || !(at=argument(at,port,sizeof port)))return 87;
+    if(!argument(at,title,sizeof title))title[0]=0;
+    HANDLE file=CreateFileA(input,0x80000000u,1,0,3,0,0);
+    if(file==(HANDLE)(intptr_t)-1)return 2;
+    DWORD high=0,size=GetFileSize(file,&high),done=0;
+    if(high || size<88 || size>16u*1024u*1024u){CloseHandle(file);return 13;}
+    uint8_t *emf=VirtualAlloc(0,size,0x3000,4);
+    int read=emf && ReadFile(file,emf,size,&done,0) && done==size;CloseHandle(file);
+    if(!read){if(emf)VirtualFree(emf,0,0x8000);return 30;}
+    struct spool_file spool={.path=output};
+    n->host.spool=&spool_file_ops;n->host.spool_cookie=&spool;
+    unsigned task;uint32_t error=w16_host_service_task(&n->host,16384,&task);
+    if(!error) {
+        error=w16prn_open(&printer,&n->host,task,driver,device,port);
+        if(!error){error=w16prn_print_emf(&printer,title,emf,size);uint32_t closed=w16prn_close(&printer);if(!error)error=closed;}
+        if(!n->host.dying)w16_host_service_end(&n->host,task);
+    }
+    if(spool.open){CloseHandle(spool.file);DeleteFileA(output);}   /* a job the driver left open (a fault) is not delivered */
+    if(!error && !spool.committed)error=W16PRN_E_ESCAPE;
+    n->host.spool=0;VirtualFree(emf,0,0x8000);
+    host_record(driver,error?"win16-print-driver-failed":"win16-print-driver-done",error,0);
+    return error;
+}
 void W32API entry(void) {
     /* The program and its tail come first: the IS5 decision needs them
      * whatever the host's own state (fx-is5win16b). */
@@ -555,6 +624,16 @@ void W32API entry(void) {
     if(!hook || !w16ui_bind_controls(&n->host.ui))host_stop(is5,path,tail,"win16-host-bind",127);
     ((void (W32API *)(const struct u32_wait_hooks *))hook)(&hooks);
     w16_copy(n->application,path,sizeof(path));
+    /* fx-pointprint c28: the spooler's printer-driver mode (print_driver above). */
+    {
+        static const char mode[]="/PRINTDRIVER ";unsigned k=0;
+        while(mode[k] && (tail[k]==mode[k] || (mode[k]>='A' && mode[k]<='Z' && tail[k]==mode[k]+32)))k++;
+        if(!mode[k]) {
+            uint32_t printed=print_driver(n,path,tail+k);
+            ((void (W32API *)(const struct u32_wait_hooks *))hook)(0);active=0;
+            (void)w16_host_destroy(&n->host,printed!=0);ExitProcess(printed?1u:0u);   /* the detail is in the host record */
+        }
+    }
     const uint8_t *bytes;uint32_t size;error=open_image(n,path,&bytes,&size,resolved,sizeof(resolved));
     if(error)host_stop(is5,path,tail,"win16-open-error",error);
     if(is5)is5_check(n,path,bytes,size,tail);

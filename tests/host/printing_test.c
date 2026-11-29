@@ -132,7 +132,10 @@ static void binding_and_removal(void)
     uint32_t pixels[]={0,0xffffff,0xff0000,0};
     assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==ENOTSUP);
     assert(cp_submit_image(root,a,"i",pixels,2,2,NULL,NULL)==-1 && errno==ENOTSUP);
-    assert(cp_submit_emf(root,a,"e","\1\0\0\0",4,NULL,NULL)==-1 && errno==ENOTSUP);
+    /* fx-pointprint c28: EMF is accepted (the spooler renders it with the driver); without the spooler's renderer (w16render.c
+     * is not linked here) the job ends in Error and nothing is sent. */
+    {int e=cp_submit_emf(root,a,"e","\1\0\0\0",4,NULL,NULL);assert(e>0);drain();struct cp_job j;assert(!cp_job_read(root,(unsigned)e,&j) && j.state==CP_ERROR);
+     assert(!cp_job_control(root,(unsigned)e,CP_CANCEL));drain();}
     int id=cp_submit_raw(root,a,"raw","abc",3,NULL,NULL);assert(id>0);drain();
     cp_bound_driver_host=bound_host;
     id=cp_submit_text(root,a,"t","x",1,NULL,NULL);assert(id>0 && host_calls==1);drain();

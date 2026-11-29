@@ -2628,3 +2628,15 @@ Window-handle arguments of USER calls follow Wine's WIN_Handle32: a handle
 that names no live window reaches USER32 and fails there (IsWindow FALSE),
 and a resource a module lacks is the API's 0 result, not a task fault.
 Evidence: `docs/validation/fx-is5win16.md`.
+
+## fx-pointprint round c28 — the printer-driver host (2026-11-29)
+
+Additive host surface for Win16 printer drivers (design and sources: `docs/design/printing-point-and-print.md`, "Round c28"):
+- GDI builtin exports 240-247 (OpenJob, WriteSpool, WriteDialog, CloseJob, DeleteJob, GetSpoolJob, StartSpoolPage, EndSpoolPage;
+  Wine 10.0 `gdi.exe16.spec` ordinals and argument words) in `w16_host_kernel_exports` (`run.c spool`), forwarded to the host's
+  `struct w16_spool_ops`; without them OpenJob answers SP_ERROR (-1).
+- `w16_host_service_task`/`w16_host_service_end` (`tasks.c`): a task without a program module, on the calling thread, holding the
+  token until it ends; `w16_host_load_library`/`w16_host_free_library` and `w16_host_far_call` (`run.c`): LoadLibrary/FreeLibrary for a
+  task and a host-to-16-bit far call with the 32->16 thunk frame rules (boundary, pinned frame, restored frame, escape = 1460).
+- `prndrv.c`: GDI's side of the DDI. `main.c`: the `/PRINTDRIVER` mode the spooler starts for an installed driver image.
+No kernel ABI, syscall or LDT rule changes; the containment rules of section 11 apply unchanged (a driver fault ends its host).

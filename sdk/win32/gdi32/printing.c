@@ -586,7 +586,10 @@ DWORD W32API StartDocPrinterA(void *handle, DWORD level, const void *info) {
   int emf=d->pDatatype && !w32_stricmp(d->pDatatype,"EMF");
   if (d->pDatatype && w32_stricmp(d->pDatatype, "RAW") && !emf)
     return fail(1804);
-  if (emf && printer_bound(h->index, h->printer.name) != 0)   /* GDI output goes through the driver: no host yet */
+  /* fx-pointprint c28: GDI output (EMF) of a printer bound to an installed Windows driver is rendered by that driver in the
+   * spooler's driver host (apps/libprint/w16render.c), as Windows 98's spooler plays EMF through the printer driver; only an
+   * unreadable binding (the driver is unknown) is refused. RAW data passes to the port unchanged. */
+  if (emf && printer_bound(h->index, h->printer.name) < 0)
     return fail(1797);
   struct cp_job job = {.magic = CP_JOB_MAGIC,
                        .version = 1,
@@ -1770,7 +1773,7 @@ HDC gdi_printer_create(const char *driver, const char *device,
   if (!OpenPrinterA((char *)device, &handle, 0))
     return 0;
   struct printer_handle *h = lookup(handle);
-  if (printer_bound(h->index, h->printer.name) != 0) {      /* an external driver: its DDI host does not exist yet */
+  if (printer_bound(h->index, h->printer.name) < 0) {       /* the binding is unreadable: the driver is unknown */
     ClosePrinter(handle);
     fail(1797);
     return 0;
@@ -1931,11 +1934,15 @@ static int start_doc(HDC dc, const void *info) {
     fail(87);
     return -1;
   }
+  /* fx-pointprint c28: a printer bound to an installed Windows driver always spools EMF from a DC: the driver host renders
+   * it (CiukiOS's own PCL/PostScript output would bypass the driver). */
+  const struct printer_handle *bound_handle = lookup(p->handle);
+  int bound = printer_bound(bound_handle->index, bound_handle->printer.name) == 1;
   DOC_INFO_1A raw = {doc->lpszDocName,
                      doc->lpszOutput ? doc->lpszOutput
                                      : (p->output[0] ? p->output : 0),
-                     doc->lpszDatatype ? doc->lpszDatatype :
-                       lookup(p->handle)->printer.driver!=CP_POSTSCRIPT ? "EMF" : "RAW"};
+                     bound ? "EMF" : doc->lpszDatatype ? doc->lpszDatatype :
+                       bound_handle->printer.driver!=CP_POSTSCRIPT ? "EMF" : "RAW"};
   DWORD id = StartDocPrinterA(p->handle, 1, &raw);
   if (!id)
     return -1;

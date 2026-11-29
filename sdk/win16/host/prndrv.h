@@ -1,0 +1,112 @@
+/* fx-pointprint c28: GDI's side of the Windows 3.1/9x printer-driver interface (DDI) for Win16 .DRV printer drivers.
+ *
+ * Sources (cited per function in prndrv.c):
+ *  - Microsoft Windows 3.1 DDK, Device Driver Adaptation Guide (ddag31qh.hlp; mirror https://dos-help.soulsphere.org/
+ *    ddag31qh.hlp/): Enable, Disable, Control, Output, RealizeObject, ExtTextOut, StretchDIBits, ColorInfo, GDIINFO, DRAWMODE,
+ *    "Enabling and Disabling Physical Devices", "Physical Objects", "Print Jobs".
+ *  - Wine's 16-bit printer-driver host, removed from Wine in 2003 (graphics/win16drv: include/win16drv.h at tag
+ *    wine-20011004, graphics/win16drv/prtdrv.c and init.c at tag wine-20020228; Copyright 1996 John Harvey, 1998 Huw
+ *    Davies; LGPL-2.1-or-later): the export ordinals (ORD_CONTROL 3 ... ORD_DEVICECAPABILITIES 91), the argument order and
+ *    widths of PRTDRV_Enable/Control/RealizeObject/ExtTextOut, Enable called twice (GETGDIINFO 1, INITPDEVICE 0) with the
+ *    PDEVICE sized by GDIINFO.dpDEVICEsize.
+ *  - Windows 98 Resource Kit, ch. 11 "Enhanced Metafile Spooling": "all output to non-PostScript printers spools as
+ *    enhanced metafiles (EMFs)... The 32-bit printing subsystem spooler interprets the EMF in a background thread and sends
+ *    the information to the printer driver." w16prn_print_emf is that interpretation for a Win16 driver.
+ *
+ * The driver runs on a host task (normally w16_host_service_task) that holds the Win16 token; every call here must come
+ * from that task's thread. Freestanding: no libc.
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_WIN16_PRNDRV_H
+#define CIUKI_WIN16_PRNDRV_H
+#include "host.h"
+/* Export ordinals of a Windows 3.x printer driver (Wine win16drv.h, DDK). */
+#define W16PRN_ORD_COLORINFO 2u
+#define W16PRN_ORD_CONTROL 3u
+#define W16PRN_ORD_DISABLE 4u
+#define W16PRN_ORD_ENABLE 5u
+#define W16PRN_ORD_OUTPUT 8u
+#define W16PRN_ORD_REALIZEOBJECT 10u
+#define W16PRN_ORD_DEVICEMODE 13u
+#define W16PRN_ORD_EXTTEXTOUT 14u
+#define W16PRN_ORD_STRETCHDIBITS 28u
+#define W16PRN_ORD_EXTDEVICEMODE 90u
+#define W16PRN_ORD_DEVICECAPABILITIES 91u
+/* Escapes (Windows 3.1 SDK / Wine 10.0 include/wingdi.h). */
+#define W16PRN_NEWFRAME 1u
+#define W16PRN_ABORTDOC 2u
+#define W16PRN_QUERYESCSUPPORT 8u
+#define W16PRN_STARTDOC 10u
+#define W16PRN_ENDDOC 11u
+/* Output styles (DDK, Output). */
+#define W16PRN_OS_RECTANGLE 6u
+#define W16PRN_OS_ELLIPSE 7u
+#define W16PRN_OS_POLYLINE 18u
+#define W16PRN_OS_ALTPOLYGON 22u
+/* GDIINFO (DDK): 110 bytes in Windows 3.1; offsets used here. */
+#define W16PRN_GDIINFO_BYTES 110u
+#define W16PRN_GI_TECHNOLOGY 2u
+#define W16PRN_GI_HORZRES 8u
+#define W16PRN_GI_VERTRES 10u
+#define W16PRN_GI_DEVICESIZE 26u
+#define W16PRN_GI_TEXT 34u
+#define W16PRN_GI_CLIP 36u
+#define W16PRN_GI_RASTER 38u
+#define W16PRN_GI_LOGPIXELSX 88u
+#define W16PRN_GI_LOGPIXELSY 90u
+#define W16PRN_DT_PLOTTER 0u
+#define W16PRN_DT_RASPRINTER 2u
+#define W16PRN_DT_CHARSTREAM 4u
+#define W16PRN_RC_STRETCHDIB 0x2000u
+/* Errors (returned by every function; 0 is success). Host errors (5, 6, 87, 487, 1460...) pass through. */
+#define W16PRN_E_NOT_DRIVER 0x2000u    /* a required DDI entry is missing, or GDIINFO is not a printer's */
+#define W16PRN_E_ENABLE 0x2001u        /* Enable refused (GETGDIINFO or INITPDEVICE answered 0) */
+#define W16PRN_E_ESCAPE 0x2002u        /* a job escape failed (the driver's SP_ code is in last_escape) */
+#define W16PRN_E_OUTPUT 0x2003u        /* Output/ExtTextOut/StretchDIBits answered an error */
+#define W16PRN_E_UNSUPPORTED 0x2004u   /* the driver cannot render this (no device font, no StretchDIBits) */
+#define W16PRN_E_FORMAT 0x2005u        /* a malformed or unsupported enhanced-metafile record */
+#define W16PRN_E_CANCELLED 0x2006u     /* the caller's cancel flag was set: the job was aborted */
+#define W16PRN_E_STATE 0x2007u         /* call out of order (no document open...) */
+#define W16PRN_SCRATCH 0xfff0u
+/* The logical objects GDI realizes for the driver (DDK, "Physical Objects"). */
+struct w16prn_font { int16_t height, width; int16_t weight; uint8_t italic, underline, strikeout, charset, pitch; char face[32]; };
+struct w16prn_object { uint16_t handle; uint32_t far; uint32_t bytes; };
+struct w16prn {
+    struct w16_host *host;
+    unsigned task;
+    uint32_t slot;
+    uint32_t entry[92];               /* far address by ordinal, 0 when not exported */
+    uint8_t gdiinfo[W16PRN_GDIINFO_BYTES];
+    uint16_t pdevice_handle, scratch_handle;
+    uint32_t pdevice, scratch;        /* far pointers */
+    uint8_t *scratch_bytes;           /* host view of the scratch block */
+    uint32_t used;                    /* scratch bytes handed out for the current call */
+    struct w16prn_object font, pen, brush, xform;
+    struct w16prn_font current_font; uint8_t font_valid;
+    uint32_t text_color, back_color, pen_color, brush_color;
+    uint16_t back_mode, pen_style, pen_width, brush_style;
+    uint8_t pen_valid, brush_valid, document, page_dirty;
+    int16_t last_escape;              /* the driver's answer to the last job escape */
+    volatile const int *cancel;       /* nonzero: abort the job at the next record */
+};
+uint32_t w16prn_open(struct w16prn *, struct w16_host *, unsigned task, const char *driver_path, const char *device,
+                     const char *port);
+uint32_t w16prn_close(struct w16prn *);
+uint32_t w16prn_start_doc(struct w16prn *, const char *title);
+uint32_t w16prn_new_frame(struct w16prn *);
+uint32_t w16prn_end_doc(struct w16prn *);
+uint32_t w16prn_abort_doc(struct w16prn *);
+uint32_t w16prn_query_escape(struct w16prn *, uint16_t escape, int16_t *answer);
+uint32_t w16prn_set_font(struct w16prn *, const struct w16prn_font *);
+uint32_t w16prn_set_pen(struct w16prn *, uint16_t style, uint16_t width, uint32_t color);
+uint32_t w16prn_set_brush(struct w16prn *, uint16_t style, uint32_t color);
+uint32_t w16prn_text(struct w16prn *, int16_t x, int16_t y, const char *text, uint16_t count);
+uint32_t w16prn_shape(struct w16prn *, uint16_t style, const int16_t *points, uint16_t count);
+uint32_t w16prn_dib(struct w16prn *, int16_t x, int16_t y, int16_t width, int16_t height, const uint8_t *info,
+                    uint32_t info_bytes, const uint8_t *bits, uint32_t bits_bytes, uint16_t source_width,
+                    uint16_t source_height);
+/* The spooler's playback of one document: consecutive standard enhanced metafiles, one per page (the CiukiOS spool
+ * framing, apps/libprint/emf.c). STARTDOC, the pages with NEWFRAME, ENDDOC; ABORTDOC on any failure. */
+uint32_t w16prn_print_emf(struct w16prn *, const char *title, const uint8_t *emf, uint32_t bytes);
+static inline uint16_t w16prn_gdiinfo(const struct w16prn *p, unsigned offset)
+{ return (uint16_t)(p->gdiinfo[offset] | (p->gdiinfo[offset + 1] << 8)); }
+#endif

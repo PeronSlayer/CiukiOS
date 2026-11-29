@@ -119,6 +119,12 @@ int cp_binding_clear(const char *root, unsigned printer);
  * is rendered only by a host for that driver, which sets this hook (0 or -1/errno). Native text/image/document/EMF
  * submissions to a bound printer fail with ENODEV while it is NULL; RAW submissions (DOS capture, RAW datatype) pass. */
 extern int (*cp_bound_driver_host)(const char *root, unsigned printer, const struct cp_binding *);
+/* fx-pointprint c28: the spooler's rendering of an EMF job for a bound printer (w16render.c): the binding's installed Win16
+ * driver plays `input` (the job's EMF) in the Win16 host and its device data becomes `output`. 0, or -1/errno: ENOTSUP (no
+ * host for this driver: a PE driver, or w16render.c not linked), ENOENT/EIO/EILSEQ (the generation is missing or fails its
+ * revalidation), ETIMEDOUT, EIO (the driver failed or crashed: no output is left). The worker sends nothing for a failure. */
+int cp_bound_render(const char *root, unsigned printer, const struct cp_binding *, const char *input, const char *output,
+                    const char *title, const char *port);
 /* Offline is a durable user choice, independent of printer/job pause. */
 int cp_printer_offline(const char *root, unsigned printer, int offline);
 int cp_printer_is_offline(const char *root, unsigned printer);

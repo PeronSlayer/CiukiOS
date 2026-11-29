@@ -818,14 +818,21 @@ int cp_submit_raw(const char *r,unsigned printer,const char *title,const void *d
     if((!data && n)|| n>CP_MAX_BYTES){errno=EINVAL;return -1;}char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
     int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,0);cp_tempclose(f,temp);return id;
 }
-/* The documents GDI renders (EMF) go through the printer's driver: an external driver without a host refuses (cp_bound_check). */
+/* The documents GDI renders (EMF) go through the printer's driver. fx-pointprint c28: the spooler renders a bound printer's EMF
+ * with its installed driver (cp_bound_render, w16render.c), as Windows 98's spooler plays EMF through the printer driver, so an
+ * EMF document for a readable binding is accepted (a producer-side host hook, when set, still decides); an unreadable binding
+ * refuses (EILSEQ). Text and image documents keep cp_bound_check: their native renderers would bypass the driver. */
 static int bound_guard(const char *r,unsigned printer)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
     int e=cp_config_load(r,c);
     if(!e && printer==CP_PRINTERS){if(cp_config_has_default(c))printer=c->default_printer;else{errno=ENODEV;e=-1;}}
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present)){errno=EINVAL;e=-1;}
-    if(!e)e=cp_bound_check(r,printer,c->printers[printer].name);
+    if(!e){
+        struct cp_binding b;
+        if(cp_binding_get(r,printer,c->printers[printer].name,&b))e=errno==ENOENT ? 0 : -1;
+        else if(cp_bound_driver_host)e=cp_bound_driver_host(r,printer,&b);
+    }
     int saved=errno;free(c);errno=saved;return e;
 }
 int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
@@ -840,6 +847,10 @@ int cp_service_step(const char *r){return cp_service_next(r,NULL);}
 /* The canonical worker links emf.c and the toolkit player. Producers and
  * RAW-only host adapters need no decoder or bitmap/font dependencies. */
 #pragma weak cp_emf_replay
+/* fx-pointprint c28: the spooler links w16render.c; elsewhere a bound printer's EMF job has no renderer. */
+__attribute__((weak)) int cp_bound_render(const char *r,unsigned printer,const struct cp_binding *b,const char *input,const char *output,
+                                          const char *title,const char *port)
+{ (void)r; (void)printer; (void)b; (void)input; (void)output; (void)title; (void)port; errno=ENOTSUP; return -1; }
 /* Network print targets go through the network-provider contract
  * (provider.h). Until a provider is linked, these weak defaults report the
  * network as unavailable (application ELFs may not carry undefined weak
@@ -955,7 +966,12 @@ int cp_service_pass(const char *r,unsigned *offline,unsigned *pending)
             if(path(input,sizeof(input),r,id,"data") || path(output,sizeof(output),r,id,"render") ||
                path(temp,sizeof(temp),r,id,"render.tmp")){free(c);return -1;}
             if(stat(output,&st)){
-                int e=cp_emf_replay ? cp_emf_replay(input,temp,c->printers[j.printer].driver,&j.page) : (errno=ENOTSUP,-1);
+                /* fx-pointprint c28: GDI output for a printer bound to an installed driver is rendered by that driver
+                 * (cp_bound_render), never by the native PCL/PostScript/text replay; an unreadable binding fails. */
+                struct cp_binding bound;int b=cp_binding_get(r,j.printer,c->printers[j.printer].name,&bound);
+                int e=!b ? cp_bound_render(r,j.printer,&bound,input,temp,j.title,c->printers[j.printer].port) :
+                      errno!=ENOENT ? -1 :
+                      cp_emf_replay ? cp_emf_replay(input,temp,c->printers[j.printer].driver,&j.page) : (errno=ENOTSUP,-1);
                 if(e || rename(temp,output) || stat(output,&st)){
                     unlink(temp);if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
                     if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}

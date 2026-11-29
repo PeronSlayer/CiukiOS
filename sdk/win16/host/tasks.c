@@ -292,6 +292,68 @@ failed:
     if(t->instance)w16_ldr_free_instance(&h->loader,s->slot,t->instance);
     w16_ldr_release(&h->loader,s->slot);w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));return e;
 }
+/* fx-pointprint c28: a task without a program module for the printer-driver host (host.h). Its TDB, PSP and environment
+ * are made as w16_host_task makes them (DOS file calls of a driver need the PSP); its stack is a fixed data segment, also
+ * its DS. It runs on the calling thread (no worker), is selected and holds the Win16 token from here until
+ * w16_host_service_end. s->slot names no module until the caller loads one (w16_host_load_library). */
+uint32_t w16_host_service_task(struct w16_host *h,uint32_t stack_bytes,unsigned *index) {
+    if(!h || !index || h->dying || stack_bytes<1024u || stack_bytes>65536u)return 87;
+    unsigned i;for(i=0;i<W16_TASKS_MAX;i++)if(!(h->tasks[i].flags&W16_TASK_LIVE))break;
+    if(i==W16_TASKS_MAX)return 8;
+    if(h->ops.reap)h->ops.reap(h->cookie,i);
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
+    w16_zero(s,sizeof(*s));w16_zero(t,sizeof(*t));s->slot=W16_MODULES_MAX;
+    uint32_t e,dos,n;uint16_t stack=0;
+    if((e=w16_global_alloc(&h->globals,0,512,0,&s->tdb)))goto failed;
+    t->handle=W16_GLOBAL_SELECTOR_OF(s->tdb);
+    if((e=w16_global_dos_alloc(&h->globals,512,t->handle,&dos)))goto failed;
+    s->psp_block=(uint16_t)dos;t->psp=(uint16_t)dos;
+    if((e=w16_global_dos_alloc(&h->globals,16,t->handle,&dos)))goto failed;
+    s->env_block=(uint16_t)dos;
+    uint8_t *env=w16_global_pointer(&h->globals,s->env_block,&n);w16_zero(env,n);
+    uint8_t *psp=w16_global_pointer(&h->globals,s->psp_block,&n);
+    psp[0]=0xcd;psp[1]=0x20;w16_put16(psp+0x2c,(uint16_t)dos);
+    for(unsigned j=0;j<20;j++)psp[0x18+j]=(uint8_t)(j<5?j:255);
+    w16_put16(psp+0x32,20);w16_put16(psp+0x34,0x18);w16_put16(psp+0x36,t->psp);psp[0x80]=0;psp[0x81]=13;
+    if((e=w16_global_alloc(&h->globals,0,stack_bytes,t->handle,&stack)))goto failed;
+    uint16_t ss=W16_GLOBAL_SELECTOR_OF(stack);
+    t->dgroup=ss;t->stack_ss=ss;t->stack_sp=(uint16_t)((stack_bytes-2u)&0xfffeu);
+    s->frame.ss=ss;s->frame.ds=ss;s->frame.esp=t->stack_sp;s->frame.eflags=0x202;
+    t->regs.ss=ss;t->regs.ds=ss;t->regs.esp=t->stack_sp;
+    t->dos.psp=t->psp;t->dos.environment=s->env_block;
+    t->dos.dta_seg=t->psp;t->dos.dta_off=0x80;t->dos.drive=2;t->dos.handles=20;t->virtual_if=1;
+    for(unsigned j=0;j<20;j++)t->dos.jft[j]=(uint16_t)(j<5?j:0xffffu);
+    if((e=w16_thunks_init(&s->thunks,&h->globals,t->handle)))goto failed;
+    t->thunk_segment=s->thunks.selector;t->flags=W16_TASK_LIVE;s->events=1;s->running=1;
+    s->tid=h->ops.tid(h->cookie);t->thread=(uint16_t)s->tid;h->binding.native_threads[i]=s->tid;
+    if(!w16_host_enter(h,i)){e=5;t->flags=0;goto failed;}
+    *index=i;return 0;
+failed:
+    w16_thunks_destroy(&s->thunks);
+    if(stack)w16_global_free(&h->globals,stack);
+    if(s->env_block)w16_global_dos_free(&h->globals,s->env_block);
+    if(s->psp_block)w16_global_dos_free(&h->globals,s->psp_block);
+    if(s->tdb)w16_global_free(&h->globals,s->tdb);
+    h->binding.native_threads[i]=0;w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));return e;
+}
+/* The driver modules the task still uses are released (their WEP runs) before its blocks go. */
+void w16_host_service_end(struct w16_host *h,unsigned i) {
+    if(!h || i>=W16_TASKS_MAX || !(h->tasks[i].flags&W16_TASK_LIVE))return;
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
+    if(!h->dying)for(unsigned m=0;m<W16_MODULES_MAX;m++)while(s->library_uses[m]) {
+        s->library_uses[m]--;if(w16_host_release_module(h,i,m))break;
+    }
+    uint16_t stack=t->stack_ss?(uint16_t)w16_global_handle(&h->globals,t->stack_ss):0,owner=t->handle;
+    w16_thunks_destroy(&s->thunks);
+    if(stack)w16_global_free(&h->globals,stack);
+    if(s->env_block)w16_global_dos_free(&h->globals,s->env_block);
+    if(s->psp_block)w16_global_dos_free(&h->globals,s->psp_block);
+    w16_global_free_owner(&h->globals,owner);   /* what the driver allocated for this task */
+    if(s->tdb)w16_global_free(&h->globals,s->tdb);
+    if(h->binding.current==t)h->binding.current=0;
+    h->binding.native_threads[i]=0;w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));
+    w16_host_leave(h);
+}
 int w16_host_destroy(struct w16_host *h,int forced) {
     if(!h)return 1;
     (void)forced;

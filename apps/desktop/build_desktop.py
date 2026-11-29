@@ -390,6 +390,12 @@ def build():
                                        "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c",
                                        "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", *NDS_SOURCES] if f not in sources["control"]]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../libprint/netprint_netware.c", "../libprint/netprint_async.c", "../libprint/netprint_order.c", "../libprint/nwcred.c", "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c", "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", "../printers/spool_notify.c", "../printers/spool_netware.c", "protocol.c"]   # fx-notify: print notifications
+    # fx-pointprint c28: EMF jobs of printers bound to an installed Win16 driver are rendered by that driver in the Win16
+    # host (w16render.c); the generation is revalidated from the sealed store (pp_store_get) first.
+    sources["printspool"] += ["../libprint/w16render.c", "../libprint/pointprint_store.c", "../libprint/pointprint_package.c",
+                              "../libprint/pointprint.c", "../libprint/pointprint_binary.c", "../libprint/pointprint_package_stage.c",
+                              "../libprint/pointprint_stage.c", "../../sdk/pe/pe.c", "../../sdk/win16/ne/ne.c",
+                              "../../src/kernel/lib/sha256.c"]
     sources["printspool"] += NDS_SOURCES
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
     sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]

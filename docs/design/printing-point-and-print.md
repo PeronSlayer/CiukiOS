@@ -2294,3 +2294,94 @@ the same hashes) and was left alone.
 `sdk/netsurf/build.py` linked every `apps/libprint/*.c` into the browser's toolkit archive. On `main` that directory holds five files; with the Point and Print and NetWare client units the browser build
 fails (`ciuki/sha256.h`, BearSSL and mspack headers are not on its include path) and the browser never calls them. It now names the five print units it uses (`NETSURF_LIBPRINT`). This would have broken the
 NetSurf host suites at integration.
+
+## Round c28 (2026-11-29): the Win16 printer-driver host
+
+Implemented 2026-11-29 (`date -Is` 2026-11-29T07:14+01:00). It supersedes the "Depends on the Win16 plan" note of continuation 16 and
+decision 2 of continuation 19 ("bound printers stay RAW-only until a driver host exists"): a printer bound to an installed Windows 9x
+driver now prints through that driver.
+
+**Sources.** Microsoft Windows 3.1 DDK, *Device Driver Adaptation Guide* (ddag31qh.hlp, read through the mirror
+<https://dos-help.soulsphere.org/ddag31qh.hlp/>): "Enabling and Disabling Physical Devices" (Enable called twice, GDIINFO then the
+PDEVICE sized by `dpDEVICEsize`, the PDEVICE's first word nonzero), "Physical Objects" (RealizeObject twice: size, then realize), "Print
+Jobs" (SETABORTPROC, STARTDOC with the job title and the Windows 3.1 `DOCINFO`, NEWFRAME, ENDDOC, ABORTDOC "normally the driver cleans
+up and calls DeleteJob"), "Print Manager Support" and the reference topics `Control`, `Output` (styles OS_ARC 3 ... OS_ROUNDRECT 72; 1
+done, 0 error, -1 "GDI simulates"), `RealizeObject` (OBJ_PEN 1, OBJ_BRUSH 2, OBJ_FONT 3; NULL `lpOutObj` asks the size; a negative style
+deletes), `ExtTextOut` (twelve arguments; a negative count measures), `StretchDIBits` (seventeen arguments; scan lines copied, -1
+simulate), `OpenJob` (SP_ERROR -1 ... SP_OUTOFMEMORY -5), `GDIINFO`, `DRAWMODE`. Wine's 16-bit printer-driver host, removed from Wine in
+2003: `include/win16drv.h` at tag wine-20011004 (the export ordinals ORD_COLORINFO 2, ORD_CONTROL 3, ORD_DISABLE 4, ORD_ENABLE 5,
+ORD_OUTPUT 8, ORD_REALIZEOBJECT 10, ORD_EXTTEXTOUT 14, ORD_STRETCHDIBITS 28, ORD_EXTDEVICEMODE 90, ORD_DEVICECAPABILITIES 91;
+GETGDIINFO 1 and INITPDEVICE 0; DRAWMODE with the Windows 95 tail), `graphics/win16drv/prtdrv.c` (the argument order and widths of
+PRTDRV_Enable/Control/RealizeObject/ExtTextOut) and `init.c` at tag wine-20020228 (CreateDC: GETGDIINFO, a PDEVICE of `dpDEVICEsize`,
+INITPDEVICE; Copyright 1996 John Harvey, 1998 Huw Davies, LGPL). Wine 10.0 `dlls/gdi.exe16/printdrv.c` and `gdi.exe16.spec` (GDI.240-247
+OpenJob ... EndSpoolPage, their argument words). Windows 98 Resource Kit ch. 11 (build/rskt `wrkc11_1.htm`), "Enhanced Metafile
+Spooling": "all output to non-PostScript printers spools as enhanced metafiles (EMFs) ... The 32-bit printing subsystem spooler
+interprets the EMF in a background thread and sends the information to the printer driver", and "Printer Drivers" (the universal
+driver and the minidrivers installed with a local or network printer).
+
+**Architecture (as Windows 98).** A Win16 or Win32 program prints through GDI (a Win16 program's GDI calls are bridged to the Win32 GDI
+by `sdk/win16/ui`); for a bound printer the Win32 GDI always spools EMF (`sdk/win32/gdi32/printing.c`: the bound check now refuses only
+an unreadable binding, and a printer DC of a bound printer starts its document with the EMF datatype, since CiukiOS's own PCL/PostScript
+would bypass the driver). The spooler (`apps/printers/spool.c` with `apps/libprint/print.c`) gives an EMF job of a bound printer to
+`cp_bound_render` (`apps/libprint/w16render.c`) instead of the native replay:
+1. the binding's generation is read back from the sealed store `/System/PrintDrivers/store` with `pp_store_get`, which revalidates the
+   record, the exact file set, every byte against the manifest and the binary structure (the integrity of the copied files at every
+   use, not only at install); the driver file must be a Win16 NE (`PP_BINARY_NE`; a PE driver gets `ENOTSUP`: no PE DDI host exists,
+   and Windows 9x printer drivers are 16-bit);
+2. the spooler starts the driver file itself in the store (`p-<digest>/files/<driver>`), current directory its files directory: the
+   kernel starts `/System/Win16/win16host.exe` for a Windows NE image (`personality.c w32_spawn`), in the user's account and session
+   like every user process; the host's command tail is `/PRINTDRIVER "<EMF>" "<output>" "<model>" "<port>" "<title>"`;
+3. the host (`sdk/win16/host/main.c print_driver`) makes a service task, enables the driver for the model (`lpDestDevType`) and port,
+   plays the EMF through the DDI (`sdk/win16/host/prndrv.c`) and writes what the driver sends to GDI's Print Manager functions to the
+   output file; exit code 0 only when the driver closed its job;
+4. the output is the job's rendered data, delivered by the worker exactly as every rendered job (port, SMB queue, NetWare queue). A
+   failed render, a driver fault or a render longer than 10 minutes (`CP_RENDER_MS`, the process is killed) leaves no output and the job
+   in Error: no partial device data is sent ("Print path after installation").
+
+**The DDI client (`prndrv.c`).** Every call is a far call on the service task's 16-bit stack (`w16_host_far_call`, the frame discipline
+of the 32->16 thunks) with the DDK's Pascal argument order. Strings, rectangles, points, logical objects and DIB bands are copied to a
+64 KiB scratch segment the task owns; realized physical objects live in their own blocks while selected and are deleted with a negative
+style before Disable. CreateDC = `w16prn_open` (LoadLibrary of the driver on the task, LibEntry runs; the DDI entries by ordinal; Enable
+GETGDIINFO, a printer's `dpTechnology` DT_PLOTTER/DT_RASPRINTER/DT_CHARSTREAM required; Enable INITPDEVICE; a zero first PDEVICE word
+refuses); DeleteDC = `w16prn_close` (ABORTDOC of an open document, object deletion, Disable, FreeLibrary: WEP runs). Physical colours come
+from ColorInfo when the driver exports it. A rectangle or ellipse the driver declines (-1) is drawn as its outline polyline, as GDI
+simulates; bitmaps go in bottom-up bands that fit the scratch segment (a top-down EMF DIB is reordered). The EMF playback accepts the
+records the CiukiOS spool contains (header, EOF, SETBKMODE, SETTEXTCOLOR, SETBKCOLOR, MOVETOEX, LINETO, SELECTOBJECT with the stock
+objects, CREATEPEN, CREATEBRUSHINDIRECT, DELETEOBJECT, ELLIPSE, RECTANGLE, STRETCHDIBITS, EXTCREATEFONTINDIRECTW, EXTTEXTOUTA/W,
+POLYGON16, POLYLINE16) and refuses any other record, as the text replay does: a page is never printed partially. The whole spool file is
+checked before the job opens; NEWFRAME follows each page, ENDDOC the last; any failure sends ABORTDOC.
+
+**The Print Manager functions (GDI.240-247, `run.c spool`).** OpenJob opens a job in the host's spool ops (the output file in
+production) and returns a handle 1..4 (`W16_PRINT_JOBS`), WriteSpool writes, StartSpoolPage/EndSpoolPage reach the spool ops, CloseJob
+commits, DeleteJob discards (the DDK: "deletes an open job, removing it from the print queue"; Wine 10.0 closes it like CloseJob),
+WriteDialog shows the driver's text with OK/Cancel and the caption "Printing Error" as Wine, GetSpoolJob answers 0 as Wine. Without spool
+ops OpenJob answers SP_ERROR; an SP_ code of the spooler reaches the driver and through STARTDOC the caller (`last_escape`).
+
+**Runtime additions (`sdk/win16/host`).** `w16_host_service_task`/`w16_host_service_end` (a task without a program module: TDB, PSP,
+environment, a 16 KiB stack that is also its DS, run on the calling thread, holding the Win16 token), `w16_host_load_library`/
+`w16_host_free_library` (KERNEL.LoadLibrary/FreeLibrary for a task, through the loader's open callback), `w16_host_far_call`. A guest
+fault in the driver ends the host as any task fault does.
+
+**Security.** The driver runs in a separate Win16 host process of the printing user, never in the spooler, a service or the kernel; it
+reads the EMF of that user's own job and writes only the job's output file; the driver bytes are revalidated against the generation's
+manifest at every job; the store is SEALED (every subject reads, none changes it). No new privilege, syscall or ABI record.
+
+**Point and Print and drivers of Windows 98.** Installation is unchanged (the copy, verification, store, registry and binding of the
+earlier rounds); what changes is that a bound printer prints. Windows 98 checks a driver's imports only when GDI loads it: an import the
+host does not provide is bound to an undefined-dynalink stub (`W16_LDR_UNDEFINED_DYNALINK`), which faults if called, and that job ends in
+Error. The GDI exports a universal-driver minidriver set needs beyond the Print Manager functions (the brute functions `dm*`, GDI's
+raster-font realization for "print TrueType as graphics", UNIDRV.DLL's own imports) are not implemented: listed under Remaining.
+
+**Tests.** `tests/host/win16/test_prndrv.py`: the authored driver `tests/host/win16/apps/testprn.c` (Open Watcom 1.9, MIT, the DDK
+ordinals, a line-oriented page language) on the production Win16 host with the libx86emu CPU: GDIINFO/PDEVICE through Enable,
+QUERYESCSUPPORT, a two-page EMF job (text, pen, brush, rectangle, a declined ellipse drawn as its outline, a polyline, a top-down DIB band)
+compared byte for byte, page brackets, no device font, cancellation, damaged spool files, SP_OUTOFDISK, DeleteDC with an open document,
+Enable refused, a display driver, a missing file, a faulting driver; `CIUKI_W16_PRINTER_DRIVER='<path>|<device>'` probes an original
+driver the owner supplies (ignored input). `tests/host/test_print_w16render.py`: the spooler's render over a real sealed generation (the
+spawn seam checks the host's command and plays its part): delivery, a failed render, a damaged generation, a missing generation, RAW.
+The owner's driver pack (`third_party/Ultimate Windows Driver Pack`) has no printer driver (no `.DRV`/PPD files, no INF of class
+Printer among its 6599 files), so no original driver ran.
+
+**Needs a QEMU boot (for the lead).** An image with a printer bound to a Win16 driver generation: printing from WordPad (Win32) and from a
+Win16 program; serial/klog `[win32] is5 path=win16` for the driver host's start, the host record `win16-print-driver-done` (or
+`win16-print-driver-failed <error>`), the job's rendered output on the port, and no `qemu` exit of the spooler.
