@@ -1529,6 +1529,9 @@ _Static_assert(DESK_NATIVE_TOPMOST_MENU==2u,"fx-topmost menu flag");
 _Static_assert(DESK_NATIVE_FLAGS==3u,"fx-topmost valid flags");
 _Static_assert(DU_WINDOW_TOPMOST==1u,"fx-topmost toolkit band flag");
 _Static_assert(DU_WINDOW_TOPMOST_MENU==2u,"fx-topmost toolkit menu flag");
+_Static_assert(DESK_NATIVE_DETACHED==8u,"fx-extractprogress detached window flag");
+_Static_assert(DESK_NATIVE_VALID==(DESK_NATIVE_FLAGS|DESK_NATIVE_DETACHED),"fx-extractprogress valid native flags");
+_Static_assert(DU_WINDOW_DETACHED==DESK_NATIVE_DETACHED,"fx-extractprogress toolkit detached flag");
 _Static_assert(DU_THUMBS == 4,"fx-thumbnails appended view value");
 /* fx-files-nav: additive native toolkit layout, no kernel/wire record changes. */
 _Static_assert(sizeof(((struct du_widget *)0)->no_tabstop)==1,"fx-tabnav no_tabstop width");

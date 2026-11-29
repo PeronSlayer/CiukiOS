@@ -12933,6 +12933,17 @@ power transition) or -EINVAL (the result is not a valid record). 133 is fx-mail'
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
+```
+
+fx-extractprogress round 2: the Explorer model of a long file operation. The window that asked for it is no longer
+shown (no frame, no taskbar button, not in Alt+Tab) while the dialogs it owns at the first level become top-level
+windows of their own with a taskbar button each, so closing a folder window never hides or blocks an operation
+that runs in its program (the progress dialog stays, with Cancel; the program ends when the operation has ended).
+Own window only, valid with the band flags; clearing it restores the window.
+
+```c
+#define DESK_NATIVE_DETACHED 8u
+#define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -19480,6 +19491,15 @@ f2-33: any v2 request
 int du_window_move(struct du_window *, int x, int y);
 #define DU_WINDOW_TOPMOST 1u
 #define DU_WINDOW_TOPMOST_MENU 2u
+```
+
+fx-extractprogress round 2 (DESK_NATIVE_DETACHED): the window is no longer shown or listed on the taskbar while the
+dialogs it owns become top-level windows with their own taskbar buttons. A program that must outlive the closing of
+its window while an operation runs (Explorer's progress window) sets it; the program closes the window when the
+operation has ended. Clearing it (flags without the bit) restores the window.
+
+```c
+#define DU_WINDOW_DETACHED 8u
 ```
 
 Sets this window's band and optional checked Always on Top window command.

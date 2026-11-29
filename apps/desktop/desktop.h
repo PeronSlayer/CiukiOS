@@ -327,6 +327,9 @@ struct desk_client {
      * the client table for them only then, not on every flush. */
     int owned_owed;
     int owner_hidden;
+    /* fx-extractprogress round 2: a first-level dialog of a detached window (DESK_NATIVE_DETACHED) is a top-level
+     * window with a task button; owner_root stops at it. */
+    int promoted;
     int owned_at;                 /* the window asked for owned_x/y in its owner's client area */
     int32_t owned_x, owned_y;
     int32_t owned_alt_x, owned_alt_y;   /* fx-owned-dialogs-2: a pop-up's place when x/y does not fit */
@@ -487,6 +490,8 @@ static inline int desk_task_visible(const struct desk_client *c)
 {
     /* fx-owned-dialogs: the shell buttons unowned windows only (Win32, native
      * dialog windows and the shell's own message boxes owned by a program). */
+    if (c->window && c->promoted && c->owned_sub) return 1;   /* fx-extractprogress round 2 */
+    if (c->native_flags&DESK_NATIVE_DETACHED) return 0;
     return c->window && !desk_web_client(c) && !c->owner_id && !c->owned_sub && (c->version!=DESK_V3_VERSION ||
         ((c->v3_style&3)!=DESK_V3_TOOL && !(c->v3_style&DESK_V3_NOTASK) && c->minimized!=2));
 }
@@ -1921,7 +1926,7 @@ void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
 static inline int desk_scene_visible(const struct desktop *d,const struct desk_client *c)
-{ return c->window && !c->minimized && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
+{ return c->window && !c->minimized && !(c->native_flags&DESK_NATIVE_DETACHED) && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 /* fx-alttab: activation left application PID: minimise its full-screen

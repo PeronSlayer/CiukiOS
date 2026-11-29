@@ -88,3 +88,21 @@ the Explorer copy it is built on, and is listed under *Decisions needed* in the 
 See `build/codex/extractprogress-report.md` (commands and exit codes). The mutation runs recorded there show each new
 check failing when the corresponding fix is removed (clipboard poll cost, job gating, close question, dates, wake
 coalescing).
+
+## Round 2 (lead decisions of 2026-11-28 21:05)
+
+- **Close during an operation, as Explorer** (decision 2). The folder window's close request now detaches the window
+  (`DU_WINDOW_DETACHED`, `DESK_NATIVE_DETACHED`, design note `docs/design/owned-windows.md`): the Files window goes, its
+  progress dialog becomes a top-level window with a task button and Cancel (shown at once, not after the delay), and
+  the program closes when the operation ends or is cancelled. Applies to copy, move, delete, recycle and Extract All.
+  Why a desktop flag and not a second window: the desktop allows one main window per connection and drops the
+  connection when it closes (`DESK_CLOSE`), and the operation lives in the Files process; a second connection can only
+  be created by the desktop itself.
+- **Timestamp precedence** (decision 3). Checked against Info-ZIP UnZip 5.52 `win32/win32.c` `getNTfiletime`
+  (<https://pubs.usgs.gov/ds/2007/245/SOFTWARE/Zip_UnZip_Compression/unzip552_source/win32/win32.c>, lines 935-990): the
+  UT extended timestamp (0x5455, through `ef_scan_for_izux`, when its flag says a modification time is present) wins;
+  otherwise the DOS date and time of the entry (local time) are used. That release never reads the NTFS field (0x000a).
+  `ciukizip_entry_mtime` follows the same order for UT and DOS and, between them, honours the NTFS times (0x000a, the
+  field 7-Zip and Windows writers store) because a source that carries only that field has a more exact time than the
+  2-second DOS one; with both UT and NTFS present UT wins as in UnZip. No primary source describes zipfldr's field
+  order, so the order was not changed further. Decision for the lead: say if NTFS-before-DOS should go (strict UnZip 5.52).

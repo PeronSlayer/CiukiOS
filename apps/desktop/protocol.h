@@ -406,6 +406,13 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
+/* fx-extractprogress round 2: the Explorer model of a long file operation. The window that asked for it is no longer
+ * shown (no frame, no taskbar button, not in Alt+Tab) while the dialogs it owns at the first level become top-level
+ * windows of their own with a taskbar button each, so closing a folder window never hides or blocks an operation
+ * that runs in its program (the progress dialog stays, with Cancel; the program ends when the operation has ended).
+ * Own window only, valid with the band flags; clearing it restores the window. */
+#define DESK_NATIVE_DETACHED 8u
+#define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u

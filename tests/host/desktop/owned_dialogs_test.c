@@ -242,6 +242,63 @@ static void test_message_box(void)
     puts("PASS message box: owned modal window, centred, no taskbar button, owner untouched, beep/flash, Tab/Enter, Alt+mnemonic, focus restored");
 }
 
+/* fx-extractprogress round 2 (Explorer): a program that must outlive the closing of its window while an operation
+ * runs detaches it (DU_WINDOW_DETACHED): the window is neither shown nor listed, its first-level dialog (the
+ * progress window) becomes a top-level window with its own task button, a dialog opened later is one too, and
+ * clearing the flag restores the window. */
+static void test_detached(void)
+{
+    struct desk_client *owner = &d->clients[anchor];
+    static const char *const buttons[2] = {"Stop", "Close"};
+    unsigned tasks = (unsigned)desk_task_count(d);
+    du_message(&ui, 9101, "Extracting", "Extracting files...", DU_DLG_ICON_INFO, buttons, 2, 0, 1);
+    pump();
+    int i = dialog_slot(); assert(i >= 0 && !desk_task_visible(&d->clients[i]) && desk_task_visible(owner));
+    int32_t hx = owner->frame.x + 4, hy = owner->frame.y + DESK_TITLE + 8;   /* inside the owner, outside the dialog */
+    assert(desk_hit(d, hx, hy) == anchor && desk_scene_visible(d, owner));
+    assert(!du_window_set_flags(&win, DU_WINDOW_DETACHED));
+    pump();
+    struct desk_client *c = &d->clients[i];
+    assert((owner->native_flags & DESK_NATIVE_DETACHED) && !desk_scene_visible(d, owner) && !desk_task_visible(owner));
+    assert(c->promoted && desk_task_visible(c) && desk_scene_visible(d, c) && (unsigned)desk_task_count(d) == tasks);
+    assert(desk_hit(d, hx, hy) != anchor);                           /* the hidden window takes no pointer */
+    assert(d->focus == i && desk_task_active(d, i));
+    assert(desk_next_window(d, i, 0, NULL) != anchor);
+    /* Its task button brings it forward and neither minimises nor loses it. */
+    desk_minimize(d, i);
+    assert(!c->minimized && d->focus == i && desk_scene_visible(d, c));
+    /* The dialog's own buttons still reach the program (Stop = index 0). */
+    key(DU_KEY_ENTER);
+    const struct du_event *e = last_event(DU_EV_DIALOG);
+    assert(e && e->id == 9101 && e->index == 0 && dialog_slot() < 0);
+    /* A dialog opened while detached (a Confirm File Replace, an error) is a top-level window as well. */
+    du_message(&ui, 9102, "Confirm File Replace", "Replace?", DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
+    pump();
+    i = dialog_slot(); assert(i >= 0);
+    c = &d->clients[i];
+    assert(c->promoted && desk_task_visible(c) && (unsigned)desk_task_count(d) == tasks && !desk_task_visible(owner));
+    /* A dialog above it (owned by it) shares its task: no button of its own. */
+    du_dialog_nest(&ui);
+    du_message(&ui, 9103, "Error", "Nested", DU_DLG_ICON_ERROR, buttons, 2, 0, 1);
+    pump();
+    int nested = dialog_slot(); assert(nested >= 0 && nested != i);
+    assert(!d->clients[nested].promoted && !desk_task_visible(&d->clients[nested]) && (unsigned)desk_task_count(d) == tasks);
+    assert(desk_task_active(d, i));
+    key(DU_KEY_ENTER); pump();
+    assert(dialog_slot() == i && d->clients[i].promoted && desk_task_active(d, i));
+    key(DU_KEY_ENTER); pump();
+    assert(dialog_slot() < 0);
+    /* Clearing the flag restores the window and its task button. */
+    assert(!du_window_set_flags(&win, 0));
+    pump();
+    assert(!(owner->native_flags & DESK_NATIVE_DETACHED) && desk_scene_visible(d, owner) && desk_task_visible(owner));
+    assert(desk_hit(d, hx, hy) == anchor && (unsigned)desk_task_count(d) == tasks && d->focus == anchor);
+    /* A dialog cannot detach itself and unknown bits are refused by the toolkit. */
+    errno = 0; assert(du_window_set_flags(&win, 16u) < 0 && errno == EINVAL);
+    event_count = 0;   /* the 64-event spy buffer is shared; the next tests index into it from their own start */
+    puts("PASS detached window: hidden with no task button, progress dialog promoted to a task, later dialogs too, nested dialogs share it, restored");
+}
+
 /* Advanced Display Properties: a property sheet of a Control Panel applet,
  * dragged anywhere on the screen, outside its owner. */
 static void test_property_sheet(const char *dir)
@@ -1213,6 +1270,7 @@ int main(int argc, char **argv)
     if (getenv("CIUKI_MODKEYS_ONLY")) { test_modkeys(); desk_drop_client(d,anchor); goto done; }
     test_picker_context_owned();
     test_message_box();
+    test_detached();
     test_property_sheet(dir);
     test_minimize_restore();
     test_caption_buttons();
