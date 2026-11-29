@@ -1133,8 +1133,9 @@ static void scenario_bufobj(void)
     /* the extensions and the single texture unit */
     {
         const char *ext = (const char *)get_string(GL_EXTENSIONS);
-        CHECK(ext && strstr(ext, "GL_ARB_vertex_buffer_object") && !strstr(ext, "pixel_buffer_object") &&
-              strstr(ext, "GL_ARB_multitexture"));
+        /* round 28 (lead decision b): the pixel buffer objects are advertised under Mesa 7.11.2's two names */
+        CHECK(ext && strstr(ext, "GL_ARB_vertex_buffer_object") && strstr(ext, "GL_ARB_pixel_buffer_object") &&
+              strstr(ext, "GL_EXT_pixel_buffer_object") && strstr(ext, "GL_ARB_multitexture"));
         get_integerv(GL_MAX_TEXTURE_UNITS, &v);
         CHECK(v == 1);
         CHECK(bo_error() == 0);
@@ -1329,6 +1330,107 @@ static void scenario_bufobj(void)
         CHECK(screen[0] | screen[1] | screen[2]);                /* the triangle is in the rectangle read */
         CHECK(bo_error() == 0);
     }
+    /* 7b. round 28 (lead decision b): WineD3D's PBO check, call for call (third_party/wine9-d3d/dlls/wined3d/adapter_gl.c
+     * test_pbo_functionality): a 4x4 GL_RGBA8 texture specified in GL_BGRA/GL_UNSIGNED_INT_8_8_8_8_REV with no data, the
+     * pattern uploaded from a pixel unpack buffer, read back with glGetTexImage in the same packed format into client
+     * memory: no GL error and the same 16 words (WineD3D keeps ARB_pixel_buffer_object on). The packed read works without a
+     * buffer object too, into a pack buffer, and a packed type with a format of another component count is
+     * GL_INVALID_OPERATION (Mesa 3.2's readpix.c rule) with nothing written; an unknown type stays GL_INVALID_ENUM. */
+    {
+        static const unsigned pattern[16] = {
+            0x00000000, 0x000000ff, 0x0000ff00, 0x40ff0000, 0x80ffffff, 0x40ffff00, 0x00ff00ff, 0x0000ffff,
+            0x00ffff00, 0x00ff00ff, 0x0000ffff, 0x000000ff, 0x80ff00ff, 0x0000ffff, 0x00ff00ff, 0x40ff00ff};
+        unsigned check[16], texture = 0, pbo = 0;
+        void (*gen_textures)(int, unsigned *) = (void (*)(int, unsigned *))cm_get_proc("glGenTextures");
+        void (*bind_texture)(unsigned, unsigned) = (void (*)(unsigned, unsigned))cm_get_proc("glBindTexture");
+        void (*delete_textures)(int, const unsigned *) = (void (*)(int, const unsigned *))cm_get_proc("glDeleteTextures");
+        CHECK(gen_textures && bind_texture && delete_textures);
+        if (gen_textures && bind_texture && delete_textures) {
+            while (get_error()) {}
+            gen_textures(1, &texture);
+            bind_texture(GL_TEXTURE_2D, texture);
+            tex_parameteri(GL_TEXTURE_2D, 0x813Du /* GL_TEXTURE_MAX_LEVEL */, 0);
+            tex_image2d(GL_TEXTURE_2D, 0, 0x8058 /* GL_RGBA8 */, 4, 4, 0, 0x80E1u /* GL_BGRA */,
+                        0x8367u /* GL_UNSIGNED_INT_8_8_8_8_REV */, NULL);
+            CHECK(bo_error() == 0);
+            gen(1, &pbo);
+            bind(GL_PIXEL_UNPACK_BUFFER, pbo);
+            data(GL_PIXEL_UNPACK_BUFFER, (long)sizeof(pattern), pattern, GL_STREAM_DRAW);
+            CHECK(bo_error() == 0);
+            tex_sub(GL_TEXTURE_2D, 0, 0, 0, 4, 4, 0x80E1u, 0x8367u, NULL);
+            CHECK(bo_error() == 0);
+            bind(GL_PIXEL_UNPACK_BUFFER, 0);
+            finish();
+            memset(check, 0, sizeof(check));
+            get_tex(GL_TEXTURE_2D, 0, 0x80E1u, 0x8367u, check);
+            CHECK(bo_error() == 0 && !memcmp(check, pattern, sizeof(check)));
+            /* the same read into a pixel pack buffer */
+            bind(GL_PIXEL_PACK_BUFFER, pbo);
+            data(GL_PIXEL_PACK_BUFFER, (long)sizeof(pattern), NULL, GL_STREAM_DRAW);
+            get_tex(GL_TEXTURE_2D, 0, 0x80E1u, 0x8367u, (void *)0);
+            CHECK(bo_error() == 0);
+            memset(check, 0, sizeof(check));
+            getsub(GL_PIXEL_PACK_BUFFER, 0, (long)sizeof(check), check);
+            CHECK(bo_error() == 0 && !memcmp(check, pattern, sizeof(check)));
+            bind(GL_PIXEL_PACK_BUFFER, 0);
+            /* GL 1.2 rules on the format/type pair; RGBA in 8_8_8_8_REV is the BGRA words with R and B exchanged */
+            memset(check, 0x5a, sizeof(check));
+            get_tex(GL_TEXTURE_2D, 0, 0x1907u /* GL_RGB */, 0x8367u, check);
+            CHECK(bo_error() == GL_INVALID_OPERATION && check[0] == 0x5a5a5a5au && check[15] == 0x5a5a5a5au);
+            get_tex(GL_TEXTURE_2D, 0, 0x80E1u, 0x1234u, check);
+            CHECK(bo_error() == GL_INVALID_ENUM && check[0] == 0x5a5a5a5au);
+            get_tex(GL_TEXTURE_2D, 0, GL_RGBA, 0x8367u, check);
+            CHECK(bo_error() == 0);
+            for (unsigned i = 0; i < 16; ++i)
+                CHECK(check[i] == ((pattern[i] & 0xff00ff00u) | ((pattern[i] >> 16) & 0xffu) | ((pattern[i] & 0xffu) << 16)));
+            delete_textures(1, &texture);
+            del(1, &pbo);
+            CHECK(bo_error() == 0);
+        }
+    }
+    /* 7c. round 28 (the WineD3D harness's sanitized tier): WineD3D's 1x1 dummy texture, call for call
+     * (wined3d_device_gl_create_dummy_textures: GL_RGBA8, 1x1, GL_RGBA/GL_UNSIGNED_INT_8_8_8_8), bound again for a
+     * textured draw: the original RivaLoadTexels reads the second texel of an even pair, which a one-texel row does not
+     * have (ASan heap-buffer-overflow without the round 28 change); and a general modelview matrix with m[15] == 1
+     * loaded by glLoadMatrixf, whose analysis in Mesa 3.2's matrix.c shifted 1 into the sign bit (UBSan). Both draw
+     * on the chip model with no GL error. */
+    {
+        static const unsigned color = 0xff00ff80u;
+        static const float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 3, 0, 1};
+        unsigned texture = 0, before;
+        void (*gen_textures)(int, unsigned *) = (void (*)(int, unsigned *))cm_get_proc("glGenTextures");
+        void (*bind_texture)(unsigned, unsigned) = (void (*)(unsigned, unsigned))cm_get_proc("glBindTexture");
+        void (*delete_textures)(int, const unsigned *) = (void (*)(int, const unsigned *))cm_get_proc("glDeleteTextures");
+        void (*load_matrix)(const float *) = (void (*)(const float *))cm_get_proc("glLoadMatrixf");
+        CHECK(gen_textures && bind_texture && delete_textures && load_matrix);
+        if (gen_textures && bind_texture && delete_textures && load_matrix) {
+            while (get_error()) {}
+            gen_textures(1, &texture);
+            bind_texture(GL_TEXTURE_2D, texture);
+            tex_image2d(GL_TEXTURE_2D, 0, 0x8058 /* GL_RGBA8 */, 1, 1, 0, GL_RGBA, 0x8035u /* GL_UNSIGNED_INT_8_8_8_8 */,
+                        &color);
+            tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, 0x2600 /* GL_NEAREST */);
+            tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, 0x2600 /* GL_NEAREST */);
+            bind_texture(GL_TEXTURE_2D, 0);
+            bind_texture(GL_TEXTURE_2D, texture);
+            enable(GL_TEXTURE_2D);
+            matrix_mode(GL_MODELVIEW);
+            load_matrix(model);
+            before = accepted_streams;
+            begin(GL_TRIANGLES);
+            color3f(1, 1, 1);
+            tex_coord2f(0, 0); vertex3f(100, 100, 0.0f);
+            tex_coord2f(1, 0); vertex3f(200, 100, 0.0f);
+            tex_coord2f(0, 1); vertex3f(150, 200, 0.0f);
+            end();
+            finish();
+            CHECK(accepted_streams > before && rejected_streams == 0 && !ciuki_riva_capture_error());
+            load_identity();
+            disable(GL_TEXTURE_2D);
+            delete_textures(1, &texture);
+            CHECK(get_error() == 0);
+        }
+    }
     /* 8. a context of the same share group: the store another context reallocated is followed before its draw */
     c2 = cm_device_context(d, c, 1, 0, 0);
     CHECK(c2 != NULL);
@@ -1376,7 +1478,7 @@ static void scenario_bufobj(void)
     cm_device_close(d);
     CHECK(!kernel.open);
     printf("module: buffer objects (vertex, element, moved store, mapped, shared context, pixel unpack/pack) draw the "
-           "glBegin picture byte for byte; %u out-of-store draws dropped; one texture unit\n", 5u);
+           "glBegin picture byte for byte; %u out-of-store draws dropped; one texture unit; WineD3D PBO check (BGRA 8_8_8_8_REV round trip) exact, PBO extensions advertised\n", 5u);
     free(reference);
 }
 

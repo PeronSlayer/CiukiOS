@@ -147,6 +147,59 @@ ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, Textu
         raise ValueError(('CPU index patch count', n))
     glx.write_text(text)
     patch_point_clip(nv / 'riva_prim.c')
+    patch_get_tex_image(tree / 'mesa/src/teximage.c')
+    patch_matrix_mask(tree / 'mesa/src/matrix.c')
+    patch_texel_pairs(nv / 'riva_tex.c')
+
+
+def patch_texel_pairs(tex):
+    """fx-gpuhist round 28 (found by the WineD3D harness's sanitized tier; PATCHES.md round 28): RivaLoadTexels forces
+    every load to even texels ("so the inner loop can go at 2 texels per transfer") and its UV_ARGB_LOOP/UV_RGB_LOOP read
+    the second texel of each pair at column i + sinc. A level one texel wide (WineD3D's 1x1 dummy textures,
+    wined3d_device_gl_create_dummy_textures, and the last level of a mipmap chain) has no second texel: the read went past
+    Mesa's copy of the level (ASan heap-buffer-overflow in RivaTexSubImage, 2 bytes after a 4-byte GL_RGBA8 1x1 image).
+    The utah-glx levent 2003-02-20 snapshot has the same loops. The column of the second fetch is now kept inside the
+    level's power-of-two width (img->Width2): past it, the pair's second half repeats the first texel. The chip samples
+    only the texel at offset 0 of a one-texel row, so the high half is padding it never reads (the destination layout is
+    unchanged). Four counted fetches: NV3 and NV4 branches of both loops."""
+    text = tex.read_text()
+    text, nv3 = re.subn(r'ii = \(\(i \+ sinc\) >> TEX_FIX_SCALE\) \+ img->Border;',
+                        'ii = (((i + sinc) >> TEX_FIX_SCALE) < (unsigned)img->Width2 ? ((i + sinc) >> TEX_FIX_SCALE) '
+                        ': (i >> TEX_FIX_SCALE)) + img->Border;', text)
+    text, nv4 = re.subn(r'ii = \(i \+ sinc\) ?\+ img->Border;',
+                        'ii = ((i + sinc) < (unsigned)img->Width2 ? (i + sinc) : i) + img->Border;', text)
+    if (nv3, nv4) != (2, 2):
+        raise ValueError(('texel pair patch count', nv3, nv4))
+    tex.write_text(text)
+
+
+def patch_matrix_mask(matrix):
+    """fx-gpuhist round 28 (found by the WineD3D harness's sanitized tier; PATCHES.md round 28): Mesa 3.2's matrix.c
+    analyze_from_scratch builds its GLuint classification mask with `mask |= (1<<31)` when m[15] == 1.0F, an int shifted
+    into its sign bit (C11 6.5.7p4, undefined), and the MASK_* classes it compares with carry the same bit through
+    `#define ONE(x) (1<<(x+16))` (ONE(15)); UBSan's shift check stopped D3D7/8/9 at matrix.c:721. Mesa 7.11.2 and
+    21.3.9 math/m_matrix.c keep the same expressions (lines 1070-1071/1130 and 1161-1162/1221), so there is no upstream
+    fix to take; unsigned constants give the bits the GLuint mask already receives. The same change as the shared Mesa
+    6.5.3 core's m_matrix.c (sdk/mesa-historical/build.py, third_party/mesa-6.5.3-historical/PATCHES.md item 50)."""
+    replace(matrix, '   if (m[15] == 1.0F) mask |= (1<<31);', '   if (m[15] == 1.0F) mask |= (1u<<31);')
+    replace(matrix, '#define ZERO(x) (1<<x)\n#define ONE(x)  (1<<(x+16))',
+            '#define ZERO(x) (1u<<x)\n#define ONE(x)  (1u<<(x+16))')
+
+
+def patch_get_tex_image(teximage):
+    """fx-gpuhist round 28 (lead decision b; PATCHES.md round 28): gl_GetTexImage checks its type with gl_sizeof_type,
+    which knows no GL 1.2 packed type, so glGetTexImage(GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV) raised GL_INVALID_ENUM
+    although the pack path it calls (image.c gl_pack_rgba_span) packs every packed type. Later Mesa checks the type with
+    the packed-type table (Mesa 6.2.1 teximage.c _mesa_GetTexImage, Mesa 7.11.2 texgetimage.c getteximage_error_check:
+    `_mesa_sizeof_packed_type(type) <= 0` -> GL_INVALID_ENUM). A packed type with a format of another component count is
+    GL_INVALID_OPERATION, as Mesa 3.2's own pack path for glReadPixels refuses it (readpix.c read_rgba_pixels:
+    gl_is_legal_format_and_type) before gl_pixel_addr_in_image's assert(bytes_per_pixel > 0) could see it."""
+    replace(teximage, '   if (gl_sizeof_type(type) <= 0) {\n      gl_error( ctx, GL_INVALID_ENUM, "glGetTexImage(type)" );',
+            '   if (gl_sizeof_packed_type(type) <= 0) {\n      gl_error( ctx, GL_INVALID_ENUM, "glGetTexImage(type)" );')
+    replace(teximage, '      gl_error( ctx, GL_INVALID_ENUM, "glGetTexImage(format)" );\n      return;\n   }\n',
+            '      gl_error( ctx, GL_INVALID_ENUM, "glGetTexImage(format)" );\n      return;\n   }\n\n'
+            '   if (!gl_is_legal_format_and_type(format, type)) { /* CiukiOS round 28: as readpix.c */\n'
+            '      gl_error( ctx, GL_INVALID_OPERATION, "glGetTexImage(format or type)" );\n      return;\n   }\n')
 
 
 def patch_point_clip(prim):

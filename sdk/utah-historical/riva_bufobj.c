@@ -28,13 +28,14 @@
  * is an offset into the bound buffer. The access is checked first as bufferobj.c _mesa_validate_pbo_access does
  * (GL_INVALID_OPERATION, "invalid PBO access", for a read or write past the store or into a mapped buffer: teximage.c,
  * drawpix.c), with the extent computed as Mesa 3.2's own unpack and pack code walks the image (image.c
- * gl_pixel_addr_in_image, unpack_bitmap), in 64 bits. Only GL_ARB_vertex_buffer_object is advertised: Mesa 6.5.3's
- * _mesa_enable_sw_extensions also turns EXT_pixel_buffer_object on, but Mesa 3.2's own pack path cannot return the GL 1.2
- * packed pixel types (teximage.c gl_GetTexImage accepts only gl_sizeof_type types), so a client's PBO round trip in
- * GL_BGRA/GL_UNSIGNED_INT_8_8_8_8_REV (WineD3D's adapter_gl.c test_pbo_functionality, which then turns PBOs off itself)
- * fails with GL_INVALID_ENUM in the core, not in the buffer; the pixel targets work for a client that uses them.
- * CiukiOS addition: no upstream line of Utah-GLX or Mesa 3.2 is changed (third_party/utah-glx-historical/PATCHES.md,
- * round 27). */
+ * gl_pixel_addr_in_image, unpack_bitmap), in 64 bits. Round 28 (lead decision b): the pixel buffer objects are advertised
+ * too, under both names Mesa 7.11.2's _mesa_enable_sw_extensions turns on for every driver (extensions.c:
+ * GL_ARB_pixel_buffer_object and GL_EXT_pixel_buffer_object, both o(EXT_pixel_buffer_object)), now that the core's
+ * glGetTexImage returns the GL 1.2 packed pixel types (sdk/utah-historical/build.py patch_get_tex_image: Mesa 3.2's
+ * gl_GetTexImage checked its type with gl_sizeof_type and refused GL_UNSIGNED_INT_8_8_8_8_REV, so WineD3D's round trip
+ * in GL_BGRA/GL_UNSIGNED_INT_8_8_8_8_REV, adapter_gl.c test_pbo_functionality, raised GL_INVALID_ENUM in round 27).
+ * CiukiOS addition: this unit changes no upstream line of Utah-GLX or Mesa 3.2 (third_party/utah-glx-historical/
+ * PATCHES.md, rounds 27 and 28). */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -999,9 +1000,11 @@ int ciuki_bufobj_context_create(void *gl)
     c->next = states;
     states = c;
     ++stats.contexts;
-    /* the name in Mesa 6.5.3's extension table (extensions.c default_extensions); the pixel buffer objects are not
-     * advertised (see the header) */
+    /* the names in Mesa 7.11.2's extension table (extensions.c), all on for a driver without hardware buffer objects
+     * (_mesa_enable_sw_extensions); the pixel buffer objects since round 28 (see the header) */
     (void)gl_extensions_add(ctx, DEFAULT_ON, "GL_ARB_vertex_buffer_object", 0);
+    (void)gl_extensions_add(ctx, DEFAULT_ON, "GL_ARB_pixel_buffer_object", 0);
+    (void)gl_extensions_add(ctx, DEFAULT_ON, "GL_EXT_pixel_buffer_object", 0);
     return 0;
 }
 void ciuki_bufobj_context_destroy(void *gl)

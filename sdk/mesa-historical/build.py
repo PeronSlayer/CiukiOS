@@ -257,6 +257,14 @@ def patch_build_copy(mesa):
                         r'((unsigned int)col[0][\1] << 23)', data)
     if (deltas, packed, flat) != (4, 8, 4):
         raise ValueError(('s3v portable shift patch changed', deltas, packed, flat))
+    # fx-gpuhist round 28 (PATCHES.md item 51): SET_UVWD rounds the texture base down to whole texels, so basev (and
+    # baseu) can be -1 when it scales them to the 16.16 base registers with `<< (16 - WidthLog2)`; the sanitized
+    # WineD3D tier stopped there. Multiplication by the same power of two gives the two's-complement value the
+    # register receives, as for the colour deltas above.
+    data, bases = re.subn(r'(rbase[uv]) = \((base[uv])\) << \(16 - t->globj->Image\[0\]\[0\]->WidthLog2\);',
+                          r'\1 = (\2) * (1 << (16 - t->globj->Image[0][0]->WidthLog2));', data)
+    if bases != 2:
+        raise ValueError(('s3v texture base shift source changed', bases))
     path.write_text(data)
     path = mesa / 'src/mesa/drivers/dri/s3v/s3v_regs.h'
     data = path.read_text()
@@ -358,6 +366,8 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
     patch_s3v_transport(mesa)
     patch_s3v_clear(mesa)
     patch_s3v_draw_buffer(mesa)
+    patch_s3v_crossed_edges(mesa)
+    patch_s3v_texture_formats(mesa)
     patch_s3v_extensions(mesa)
     patch_s3v_vertex_stride(mesa)
     patch_failure_paths(mesa)
@@ -848,6 +858,22 @@ void _mesa_free_eval_data''')
     replace('tnl/t_draw.c', '   ptr = ADD_POINTERS(ib->obj->Pointer, ib->ptr);',
             '   ptr = ib->obj->Name ? (void *) ADD_POINTERS(ib->obj->Pointer, ib->ptr)\n'
             '                       : (void *) ib->ptr;')
+    # fx-gpuhist round 28 (PATCHES.md item 50): math/m_matrix.c analyse_from_scratch builds its GLuint classification
+    # mask with `mask |= (1<<31)` when m[15] == 1.0F: an int shifted into its sign bit (C11 6.5.7p4, undefined), which
+    # UBSan's shift check stopped in the sanitized WineD3D tier of the ViRGE (glLoadMatrixf reaches the scratch
+    # analysis; glLoadIdentity does not), and the MASK_* classes it compares with carry the same bit through
+    # `#define ONE(x) (1<<(x+16))` (ONE(15)). Mesa 7.11.2 and 21.3.9 keep the same expressions, so there is no upstream
+    # fix to take; unsigned constants give the bits the GLuint mask already receives (every MASK_* is compared as GLuint).
+    replace('math/m_matrix.c', '   if (m[15] == 1.0F) mask |= (1<<31);', '   if (m[15] == 1.0F) mask |= (1u<<31);')
+    replace('math/m_matrix.c', '#define ZERO(x) (1<<x)\n#define ONE(x)  (1<<(x+16))',
+            '#define ZERO(x) (1u<<x)\n#define ONE(x)  (1u<<(x+16))')
+    # main/imports.h DIFFERENT_SIGNS (USE_IEEE branch) masks the XOR of two float bit patterns, held in int, with
+    # `(1<<31)`: the same signed shift, reached by every triangle the tnl clipper cuts (tnl/t_vb_cliptmp.h POLY_CLIP).
+    # Later Mesa tests the sign bits themselves: Mesa 21.3.9 main/macros.h:769-781 DIFFERENT_SIGNS returns
+    # `signbit(x) != signbit(y)`, taken here as is (the same result for every pair, signed zeros included).
+    replace('main/imports.h',
+            '#define DIFFERENT_SIGNS(x,y) ((GET_FLOAT_BITS(x) ^ GET_FLOAT_BITS(y)) & (1<<31))',
+            '#define DIFFERENT_SIGNS(x,y) (signbit(x) != signbit(y))')
 
 
 def patch_s3v_extensions(mesa):
@@ -1086,6 +1112,60 @@ def patch_s3v_draw_buffer(mesa):
     data = data.replace(marker, 'extern int gpuhist_s3v_wire_windowed(void); /* s3v_session.h (CiukiOS client library) */\n' + marker)
     path.write_text(data)
 
+def patch_s3v_crossed_edges(mesa):
+    """fx-gpuhist round 28 (lead decision a, A; PATCHES.md item 49): a triangle whose setup crosses its edges is dropped
+    where the original setup drops the triangles it cannot describe (`if (dy02 == 0)`), with the same action."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_tritmp.h'
+    data = path.read_text()
+    pattern = re.compile(r'(if \(dy02 == 0\) (return|goto second);(\s*)SET_XY\(\);(\s*)SET_DIR\(\);)')
+
+    def drop(match):
+        return (match.group(1) + match.group(4) +
+                '/* CiukiOS round 28: edges crossed (gpuhist_s3v_edges_cross) */' + match.group(4) +
+                'if (gpuhist_s3v_edges_cross(start02, delt02, end01, delt01, end12, delt12, (unsigned)y01y12)) ' +
+                match.group(2) + ';')
+    data, count = pattern.subn(drop, data)
+    if count != 3 or [m.group(2) for m in pattern.finditer(path.read_text())] != ['return', 'goto second', 'return']:
+        raise ValueError(('s3v triangle setup source changed', count))
+    path.write_text(data)
+
+
+def patch_s3v_texture_formats(mesa):
+    """fx-gpuhist round 28 (PATCHES.md item 52), found by the sanitized WineD3D tier: s3vUploadTexLevel (s3v_texmem.c)
+    converts Mesa's copy of a level by its base format as arrays of GLubyte components (GL_RGB 3 bytes, GL_RGBA 4,
+    GL_LUMINANCE_ALPHA 2, GL_LUMINANCE/GL_INTENSITY/GL_ALPHA/GL_COLOR_INDEX 1), but s3vInitTextureFuncs installs the
+    core's generic _mesa_choose_tex_format, which stores sized formats packed (GL_RGB5 -> rgb565 and GL_RGB5_A1 ->
+    argb1555, 2 bytes a texel; GL_RGBA8 -> rgba8888, one 32-bit word with R in the high byte). WineD3D always asks
+    for sized formats, so the converter read past a 16-bit level (ASan: heap-buffer-overflow at s3v_texmem.c:153) and
+    swapped the channels of a 32-bit one. As Mesa 6.5.3's DRI drivers whose upload takes fixed layouts do
+    (r128_tex.c:178 r128ChooseTextureFormat, mgatex.c:165 mgaChooseTextureFormat), the driver now chooses the formats
+    its own upload reads: the GLubyte format of the base format."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_tex.c'
+    data = path.read_text()
+    old = '\tctx->Driver.ChooseTextureFormat = _mesa_choose_tex_format;'
+    marker = 'void s3vInitTextureFuncs( GLcontext *ctx )\n'
+    if data.count(old) != 1 or data.count(marker) != 1:
+        raise ValueError('s3v texture format chooser source changed')
+    chooser = (
+        '/* CiukiOS round 28: the formats s3vUploadTexLevel reads (GLubyte components of the base format). */\n'
+        'static const struct gl_texture_format *\n'
+        's3vChooseTextureFormat( GLcontext *ctx, GLint internalFormat, GLenum format, GLenum type )\n'
+        '{\n'
+        '\tswitch (_mesa_base_tex_format(ctx, internalFormat)) {\n'
+        '\tcase GL_RGB: return &_mesa_texformat_rgb;\n'
+        '\tcase GL_RGBA: return &_mesa_texformat_rgba;\n'
+        '\tcase GL_LUMINANCE: return &_mesa_texformat_luminance;\n'
+        '\tcase GL_LUMINANCE_ALPHA: return &_mesa_texformat_luminance_alpha;\n'
+        '\tcase GL_INTENSITY: return &_mesa_texformat_intensity;\n'
+        '\tcase GL_ALPHA: return &_mesa_texformat_alpha;\n'
+        '\tcase GL_COLOR_INDEX: return &_mesa_texformat_ci8;\n'
+        '\tdefault: return _mesa_choose_tex_format(ctx, internalFormat, format, type);\n'
+        '\t}\n'
+        '}\n\n')
+    data = data.replace(marker, chooser + marker)
+    path.write_text(data.replace(old, '\tctx->Driver.ChooseTextureFormat = s3vChooseTextureFormat;'))
+
+
 def patch_s3v_transport(mesa):
     """Bound the original client's protocol; keep hardware authority external."""
     directory = mesa / 'src/mesa/drivers/dri/s3v'
@@ -1104,7 +1184,9 @@ def patch_s3v_transport(mesa):
             # gpuhist_s3v_reserve): the last state block and the command record after it, the packet
             # being written, and whether the stream being filled holds a state block.
             '   unsigned replay[15], replay_words, replay_command;\n'
-            '   unsigned *packet_start, packet_kind;\n   int stream_state;')
+            '   unsigned *packet_start, packet_kind;\n   int stream_state;\n'
+            # fx-gpuhist round 28: streams the kernel refused, each dropped alone (gpuhist_s3v_flush)
+            '   unsigned refused_streams;')
     path = directory / 's3v_context.h'
     data = path.read_text()
     position = data.rfind('#endif')

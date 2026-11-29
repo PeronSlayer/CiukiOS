@@ -208,6 +208,37 @@ static void packet_done(s3vContextPtr ctx)
     ctx->packet_kind = PACKET_OTHER;
 }
 
+/* fx-gpuhist round 28 (lead decision a, A): 1 when the setup the original s3v_tritmp.h computed (SET_XY, SET_DIR) has
+ * its 02 edge on the wrong side of the 01/12 edges on some scanline for the direction bit it chose, so no left-to-right
+ * or right-to-left span describes the row. DB019-B 15.4.5.2 (p. 15-23) and 19.4 (TY01_Y12, p. 19-53) define the L/R
+ * bit only by "the location of the 02 side" and say nothing about a span whose end precedes its start, so the kernel
+ * verifier refuses such a triangle (s3v_verify.c s3v_geometry: the per-row major/minor order) and the client drops it,
+ * as the original setup already drops the triangles it cannot describe to the engine (s3v_tritmp.h: `if (dy02 == 0)
+ * return;` in s3v_triangle and `goto second` / `return` in s3v_quad, a triangle with no whole scanline; the backface
+ * `cull_zero` test). It happens when SET_DIR's integer dy01 (whole scanlines) hides the sub-scanline height between
+ * vertices 0 and 1: tmp is then 0 or of the wrong sign and the triangle is a sliver narrower than the setup's rounding
+ * on the rows where the edges cross. The test is the verifier's, on the same integers: the major X (TXS + TdXdY02 *
+ * row) against the minor X (TXEND01 + TdXdY01 * row for the 01 rows, then TXEND12 + TdXdY12 * row' for the 12 rows);
+ * each difference is linear in the row, so the first and last row of each part decide. CiukiOS addition, listed in
+ * sdk/mesa-historical PATCHES.md (round 28). */
+static int crossed(int64_t major0, int64_t dmajor, int64_t minor0, int64_t dminor, unsigned row0, unsigned rows, int ltr)
+{
+    unsigned ends[2] = {0, rows - 1u};
+    for (unsigned i = 0; i < 2; ++i) {
+        int64_t major = major0 + dmajor * (int64_t)(row0 + ends[i]);
+        int64_t minor = minor0 + dminor * (int64_t)ends[i];
+        if (ltr ? major > minor : major < minor) return 1;
+    }
+    return 0;
+}
+int gpuhist_s3v_edges_cross(int start02, int delt02, int end01, int delt01, int end12, int delt12, unsigned y01y12)
+{
+    unsigned first = (y01y12 >> 16) & 0x7ffu, second = y01y12 & 0x7ffu;
+    int ltr = (y01y12 & 0x80000000u) != 0;
+    if (first && crossed(start02, delt02, end01, delt01, 0, first, ltr)) return 1;
+    return second && crossed(start02, delt02, end12, delt12, first, second, ltr);
+}
+
 int gpuhist_s3v_dma_init(s3vContextPtr ctx)
 {
     if (ctx->transport_error) return ctx->transport_error;
@@ -283,6 +314,20 @@ void gpuhist_s3v_flush(s3vContextPtr ctx)
     request.send_sizes = &bytes;
     request.flags = S3V_DMA_SEND_FLAGS;
     int error = drmDMA(ctx->driFd, &request);
+    if (error && gpuhist_s3v_wire_take_refusal()) {
+        /* fx-gpuhist round 28 (lead decision a, C): the kernel refused this stream and wrote nothing. The refusal fails
+         * this request only, as the shared DRI1 core does on the kernel side (round 23, Linux DRM's -EINVAL to the
+         * ioctl): the stream is dropped, the same staging buffer is filled again from its start, and the next stream
+         * restates the 3D state at its head (stream_state 0: gpuhist_s3v_reserve repeats the last state block and
+         * command record, which the chip already holds from the last accepted stream or which the dropped one set).
+         * No sticky transport error and no GL error: the context keeps drawing (glGetError, glFinish and the swap
+         * answer as before); the count is in the session's statistics (refused). */
+        ++ctx->refused_streams;
+        ctx->buf = ctx->_buf[ctx->_bufNum];
+        ctx->bufCount = 0;
+        ctx->stream_state = 0;
+        return;
+    }
     if (error) { fail(ctx, error); return; }
     ctx->_bufNum = !ctx->_bufNum;
     ctx->buf = ctx->_buf[ctx->_bufNum];

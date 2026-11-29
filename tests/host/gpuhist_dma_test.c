@@ -866,7 +866,11 @@ static void state_verifier(void)
     assert(gpuhist_s3v_verify_stream(NULL, packet, 31) == -EINVAL);
     assert(gpuhist_s3v_verify_stream(&b, NULL, 31) == -EINVAL);
     assert(gpuhist_s3v_verify_stream(&b, packet, 16385) == -EINVAL);
-    for (unsigned i = 0; i < 31; ++i) assert(gpuhist_s3v_verify_stream(&b, packet, i) == -EINVAL);
+    /* round 28: the 13-word prefix is a whole state block with no primitive (upstream's state block before a triangle the
+     * setup dropped), admitted and drawing nothing; every other prefix (a partial state block or a partial triangle) is
+     * refused */
+    for (unsigned i = 0; i < 31; ++i)
+        assert(gpuhist_s3v_verify_stream(&b, packet, i) == (i == 13 ? 0 : -EINVAL));
     for (unsigned i = 0; i < 13; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
         memcpy(copy, packet, sizeof(packet)); copy[i] ^= 1u << bit;
         /* round 19: header bit 24 turns 0xb4d4 into 0xb0d4, the 3D-line alias of the very same twelve state

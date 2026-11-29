@@ -188,3 +188,30 @@ No upstream line is changed; the build-copy patch count stays eight. CiukiOS cod
 - `riva_module.c`: `cm_get_proc` asks the buffer-object layer first; `cm_device_present_plane(BACK)` is the original swap
   (RivaSwapBuffers' blit) of the device's current double-buffered context (DirectDraw's Flip; the kernel has no PRESENT for
   family 16), FRONT copies nothing.
+
+## Round 28 (2026-11-29, fx-gpuhist lead decision b; sanitized WineD3D tier)
+
+Changes to the build copy (`sdk/utah-historical/build.py`, counted anchors):
+- `mesa/src/teximage.c` `gl_GetTexImage` (`patch_get_tex_image`, lead decision b): the type is checked with
+  `gl_sizeof_packed_type` (Mesa 3.2's own packed-type table in `image.c`) instead of `gl_sizeof_type`, which knows no GL 1.2
+  packed type, so `glGetTexImage(GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV)` returns the texels instead of GL_INVALID_ENUM (the
+  pack path it calls, `image.c gl_pack_rgba_span`, already packs every packed type). Later Mesa checks the type the same way
+  (Mesa 6.2.1 `teximage.c _mesa_GetTexImage`, Mesa 7.11.2 `texgetimage.c getteximage_error_check`:
+  `_mesa_sizeof_packed_type(type) <= 0`). A packed type with a format of another component count is GL_INVALID_OPERATION
+  (`gl_is_legal_format_and_type`), as Mesa 3.2's own `readpix.c` refuses it for glReadPixels.
+- `mesa/src/matrix.c` (`patch_matrix_mask`, found by the sanitized tier: UBSan shift at `matrix.c:721` in D3D7/8/9):
+  `analyze_from_scratch`'s `mask |= (1<<31)` and the `ZERO(x)`/`ONE(x)` class macros use unsigned constants (the GLuint
+  mask receives the same bits); Mesa 7.11.2 and 21.3.9 `math/m_matrix.c` keep the signed expressions, so there is no
+  upstream fix. Same change as the shared Mesa 6.5.3 core (`third_party/mesa-6.5.3-historical/PATCHES.md` item 50).
+
+- `servGL/hwglx/nv/riva_tex.c` `RivaLoadTexels` (`patch_texel_pairs`, found by the sanitized tier: ASan heap-buffer-overflow
+  in `RivaTexSubImage` on WineD3D's 1x1 dummy texture): the loader forces every load to even texels and the four
+  `UV_ARGB_LOOP`/`UV_RGB_LOOP` fetches (NV3 and NV4 branches) read the second texel of each pair at column `i + sinc`; a
+  level one texel wide has none, so the read went past Mesa's copy of the level. The second fetch's column is kept inside
+  the level's power-of-two width (`img->Width2`): past it the pair's high half repeats the first texel, padding the chip
+  does not sample in a one-texel row; the destination layout is unchanged. The utah-glx levent 2003-02-20 snapshot has the
+  same loops (no upstream fix).
+
+CiukiOS code: `sdk/utah-historical/riva_bufobj.c` now also advertises GL_ARB_pixel_buffer_object and
+GL_EXT_pixel_buffer_object, the names Mesa 7.11.2's `_mesa_enable_sw_extensions` turns on for every driver without hardware
+buffer objects; the pixel targets themselves were already implemented in round 27.

@@ -492,3 +492,46 @@ CiukiOS code:
   drawable and its framebuffer with the context and the next context's first bind creates them with its own modes.
 - `s3v_session.c`: a failed PRESENT_PLANE or PRESENT_WINDOW fails that request only (`presented()`), as `sdk/mesa/device.c`
   does; it no longer becomes the session's sticky error, which made every later GL call raise GL_INVALID_OPERATION.
+
+## Round 28 (fx-gpuhist): near-degenerate triangles, refused streams, sanitized WineD3D tier
+
+Build copy (`sdk/mesa-historical/build.py`):
+
+49. `s3v_tritmp.h` (`patch_s3v_crossed_edges`, lead decision a of round 28, option A): after `SET_XY(); SET_DIR();` of
+    `s3v_triangle` and of both halves of `s3v_quad`, a triangle whose setup crosses its edges is dropped with the action the
+    original setup already takes for a triangle it cannot describe (`if (dy02 == 0) return;` / `goto second;`). The test is
+    `gpuhist_s3v_edges_cross` (CiukiOS glue, `s3v_transport.c`): the kernel verifier's per-row rule (`s3v_verify.c
+    s3v_geometry`: major X against minor X for the direction bit) on the same register integers, evaluated at the first and
+    last row of each part because each difference is linear in the row. It happens when SET_DIR's integer `dy01` hides the
+    sub-scanline height between vertices 0 and 1 (a sliver narrower than the setup's rounding). DB019-B 15.4.5.2 (p. 15-23)
+    defines the L/R bit only by "the location of the 02 side" and says nothing about a span whose end precedes its start,
+    so option B (admitting it in the verifier) has no databook basis.
+50. `math/m_matrix.c` and `main/imports.h` (shared core of every 6.5.3 family; found by the sanitized WineD3D tier):
+    `analyse_from_scratch`'s `mask |= (1<<31)` and the `ZERO(x)`/`ONE(x)` class macros shift an int into its sign bit
+    (C11 6.5.7p4); Mesa 7.11.2 and 21.3.9 `math/m_matrix.c` keep the same expressions, so the constants become unsigned
+    (the GLuint mask receives the same bits). `DIFFERENT_SIGNS` (USE_IEEE branch, `(bits ^ bits) & (1<<31)`, reached by every
+    triangle the tnl clipper cuts) is Mesa 21.3.9 `main/macros.h` `signbit(x) != signbit(y)`.
+51. `s3v_tritmp.h` `SET_UVWD` (in `patch_build_copy`): `rbaseu/rbasev = (base) << (16 - WidthLog2)` shifts a base that can be
+    -1 (the texture base rounded down to whole texels); multiplication by the same power of two gives the two's-complement
+    value the register receives, as round 25 did for the colour deltas.
+52. `s3v_tex.c` (`patch_s3v_texture_formats`; found by the sanitized WineD3D tier, ASan heap-buffer-overflow at
+    `s3v_texmem.c:153`): `s3vUploadTexLevel` converts a level by its `_BaseFormat` reading GLubyte components (RGB 3 bytes,
+    RGBA 4, LUMINANCE_ALPHA 2, LUMINANCE/INTENSITY/ALPHA/COLOR_INDEX 1), but `s3vInitTextureFuncs` installed the generic
+    `_mesa_choose_tex_format`, which stores sized formats packed (GL_RGB5 rgb565, GL_RGB5_A1 argb1555, GL_RGBA8 rgba8888).
+    A new `s3vChooseTextureFormat` returns the GLubyte format of the base format, as Mesa 6.5.3's drivers whose upload reads
+    fixed layouts do (`r128_tex.c` `r128ChooseTextureFormat`, `mgatex.c` `mgaChooseTextureFormat`); other base formats keep
+    the generic chooser.
+
+`s3v_context.h` (build copy): one more private field appended after round 25's (`refused_streams`).
+
+CiukiOS code:
+- `s3v_transport.c` `gpuhist_s3v_flush` (lead decision a, option C): a SUBMIT the kernel refused with -EINVAL (its verifier,
+  before any hardware write) fails that request only, as the shared DRI1 core does since round 23 (Linux DRM's -EINVAL to the
+  ioctl): the stream is dropped, the same staging buffer is refilled from its start and the next stream restates the 3D state
+  at its head (`stream_state = 0`). No sticky transport error, no GL error. A real fault (-EIO and the rest) still ends the
+  session.
+- `s3v_session.c`: `gpuhist_s3v_wire_take_refusal` and the `refused` statistic; -EINVAL on SUBMIT is not the session's sticky
+  error.
+- Kernel (`src/kernel/drivers/video/historical/s3v_verify.c`, not a Mesa file): a stream holding a whole state block and no
+  primitive is admitted (it draws nothing: the grammar requires AE in CMD_SET, DB019-B 15.4.3 and 19.4), because upstream's
+  `s3vStartPrimitive` writes the state block before the triangle function, which may drop every triangle after it.

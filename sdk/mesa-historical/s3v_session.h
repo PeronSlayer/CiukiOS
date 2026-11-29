@@ -33,6 +33,7 @@ struct gpuhist_s3v_layout {
 struct gpuhist_s3v_stats {
     unsigned submits, uploads, reads, diffs, upload_bytes, read_bytes, errors, rebinds, swaps, idles, presents,
              submit_bytes, cpu_planes;
+    unsigned refused;                    /* round 28: streams the kernel refused (-EINVAL), each failing only itself */
 };
 #define GPUHIST_S3V_PLANE_FRONT 0u
 #define GPUHIST_S3V_PLANE_BACK 1u
@@ -76,4 +77,7 @@ void gpuhist_s3v_wire_texture_touch(void);
 int gpuhist_s3v_wire_cpu_plane(unsigned plane, unsigned first, unsigned last);
 void gpuhist_s3v_wire_stats(struct gpuhist_s3v_stats *);
 int gpuhist_s3v_wire_error(void);                          /* the first transport error of the session */
+/* fx-gpuhist round 28 (lead decision a, C): 1 once after a SUBMIT the kernel refused with -EINVAL (its verifier, or a
+ * malformed request record), then 0; the transport drops that stream and continues (s3v_transport.c). */
+int gpuhist_s3v_wire_take_refusal(void);
 #endif

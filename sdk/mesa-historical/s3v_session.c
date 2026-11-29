@@ -44,7 +44,7 @@ static struct {
     void *ctx;
     struct ciuki_w32_render3d_args request;       /* token, generation, size, context */
     struct gpuhist_s3v_layout layout;
-    int open, lost, probe, windowed, error;
+    int open, lost, probe, windowed, error, refusal;
     unsigned char *shadow, *staging[GPUHIST_S3V_BUFFERS];
     unsigned shadow_bytes;
     unsigned *hash;                                /* per 4 KiB page of the texture heap: the last synced content */
@@ -57,6 +57,12 @@ static struct {
 
 void gpuhist_s3v_wire_stats(struct gpuhist_s3v_stats *out) { *out = s.st; }
 int gpuhist_s3v_wire_error(void) { return s.error; }
+int gpuhist_s3v_wire_take_refusal(void)
+{
+    int r = s.refusal;
+    s.refusal = 0;
+    return r;
+}
 int gpuhist_s3v_wire_live(void) { return s.shadow != 0; }
 int gpuhist_s3v_wire_windowed(void) { return s.shadow != 0 && s.windowed; }
 int gpuhist_s3v_wire_lost(void) { return s.open && s.lost; }
@@ -282,6 +288,17 @@ int gpuhist_s3v_wire_submit(unsigned slot, unsigned bytes, const void *sarea, un
     s.st.submit_bytes += bytes;
     /* a failed or accepted stream may have written the planes: the CPU copy is stale */
     for (p = 0; p < PLANES; ++p) s.stale[p] = 1;
+    /* fx-gpuhist round 28 (lead decision a, C): the kernel refused this stream (-EINVAL: its verifier, before any
+     * hardware write, or a malformed request record; shared DRI1 core rule of round 23, as Linux DRM returns -EINVAL to
+     * the ioctl and keeps the device). The refusal fails this request only: counted, returned to the transport, which
+     * drops the stream and goes on; it is not the session's sticky error (cm_get_cost reports that one after every GL
+     * call). A real fault (-EIO: hang, timeout, bus/DMA error) still ends the session as before. */
+    if (e == E_INVAL) {
+        ++s.st.errors;
+        ++s.st.refused;
+        s.refusal = 1;
+        return e;
+    }
     return fail(e);
 }
 int gpuhist_s3v_wire_idle(void)

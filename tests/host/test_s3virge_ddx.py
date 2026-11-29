@@ -214,7 +214,16 @@ class S3VirgeDdx(unittest.TestCase):
         driver = (VIDEO / 's3virge/driver.c').read_text()
         for register in ('0xA500', '0xa500', 'CMD_SET', 'outb(0x3d4', 'cr_write'):
             self.assertNotIn(register, driver, 'the glue programs no register')
-        self.assertNotIn('.render3d', driver.replace('/* .render3d stays NULL', ''))
+        # fx-gpuhist round 20 (round 27 addendum 2): the driver's one render3d entry is the historical Mesa 6.5.3 client's
+        # DRM frontend (s3v_3d_drm.c on the retained DRI1 owner and the D5 verifier in historical/), never a bespoke engine
+        # in the glue: exactly one .render3d, backed by s3virge_3d_backend, which s3v_3d_drm.c defines over historical/.
+        self.assertEqual(driver.count('.render3d'), 1)
+        self.assertIn('.render3d = &render_family', driver)
+        self.assertIn('.backend = s3virge_3d_backend', driver)
+        frontend = (VIDEO / 's3virge/s3v_3d_drm.c').read_text()
+        self.assertIn('const struct render3d_backend *s3virge_3d_backend(void)', frontend)
+        self.assertIn('#include "../historical/s3v_3d_owner.h"', frontend)
+        self.assertIn('#include "../historical/dri_owner.h"', frontend)
         for device in ('0x5631', '0x883d', '0x8a01', '0x8a10', '0x8c01', '0x8c03', '0x8904', '0x8a13'):
             self.assertIn(device, driver)
         # fx-kmod K2: the registry keeps the stable ID as a manifest stub; the provider is

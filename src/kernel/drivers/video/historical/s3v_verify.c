@@ -306,7 +306,16 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
     }
     /* a stream of command records only (a flush at the boundary of a software clear) draws nothing */
     if (first == words) return 0;
-    if (words - first < 29 ||      /* a state block + one 3D line (16) is the shortest stream that draws */
+    /* fx-gpuhist round 28: a state block with no primitive after it is admitted too (dead state, checked in full). Mesa
+     * 6.5.3's s3vStartPrimitive (s3v_render.c, s3v_tris.c) writes the state block before the triangle function runs, and
+     * that function drops the triangles it cannot describe after it (s3v_tritmp.h `if (dy02 == 0) return;`, the backface
+     * cull, and the client's crossed-edge drop of round 28), so a flush can end a stream with a state block and no
+     * primitive. It draws nothing: the grammar requires AE in the CMD_SET word that ends every state block, and with AE
+     * set a 3D command runs only when the highest register of its set is written, TY01_Y12 for a triangle and 3YCNT for a
+     * line (DB019-B 15.4.3 "Autoexecute" and 19.4 CMD_SET bit 0, p. 19-29/19-30); the next stream that draws begins with
+     * its own state block, as before. Round 19 refused such a stream ("a stream of state only is not a submission");
+     * the round 27 WineD3D run's dropped sliver showed the upstream case. */
+    if (words - first < 13 ||      /* a whole state block */
         (copy[first] != ((0xb4d4u << 14) | 12u) && copy[first] != HDR_LINE_STATE) ||
         s3v_state(b, copy + first, &c, &z))
         return -22;
@@ -314,7 +323,6 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
      * DB019-B 19.4: values only, the Z address comes from the pixel's X/Y and Z_BASE) whatever the Z mode, a
      * disabled one (ZBM 11) included, and the chip ignores them then. With a depth buffer or a texture heap
      * granted they are data in every mode; the colour-only grammar of round 13 keeps its zero rule. */
-    unsigned triangles = 0;
     for (unsigned at = first + 13; at < words;) {
         int z_regs = z || b->depth_bytes || b->texture_bytes;
         if (copy[at] == ((0xb500u << 14) | 1u)) {
@@ -338,24 +346,21 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
              * reads the line registers for that command (DB019-B 15.4.3), never under a triangle's. */
             if (words - at < 16 || F(c.cmd, 30, 27) != 8 || s3v_line_geometry(copy + at + 1, c.gw, c.gh))
                 return -22;
-            ++triangles;
             at += 16;
         } else if (copy[at] == ((0xb504u << 14) | 31u) && (b->texture_bytes)) {
             /* Textured packet: BASEV..USTART (14 UV/W/D registers, values only) then the colour and
              * s3v_geometry registers of the plain triangle. */
             if (words - at < 32 || F(c.cmd, 30, 27) == 8 ||
                 s3v_geometry(copy + at + 1 + 14, c.gw, c.gh, z_regs, true)) return -22;
-            ++triangles;
             at += 32;
         } else {
             if (words - at < 18 || copy[at] != ((0xb53cu << 14) | 17u) || F(c.cmd, 30, 27) == 8 ||
                 s3v_geometry(copy + at + 1, c.gw, c.gh, z_regs, true))
                 return -22;
-            ++triangles;
             at += 18;
         }
     }
-    return triangles ? 0 : -22;
+    return 0;
 }
 
 /* ---- the kernel-composed swap (round 20, decision 6) ----------------------------------------------------- */

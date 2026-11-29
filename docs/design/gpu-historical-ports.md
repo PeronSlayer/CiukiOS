@@ -4051,3 +4051,47 @@ mask 0x7FFF): `s3savage/platform.c platform_tuple` accepts the 32K-colour modes,
 at depth 15 (`ddx.c` `storage_bits`, `set_format`). Tests: `savage_ddx_test.c` (CR67 per depth, depth 15 included),
 `savage_platform_test.c` (mode 0x131). The Savage 3D families' conversion paths (round 26) now run on a real desktop mode;
 the colours and timing on a board are a ledger item.
+
+## Round 28 (2026-11-29, lead decisions of 14:32)
+
+**a. ViRGE D3D7: C, then A (B has no databook basis).** C: a SUBMIT the kernel refuses with -EINVAL (the verifier, before any
+hardware write) fails that request only on the client side too, as the shared DRI1 core does on the kernel side since round
+23 (Linux DRM's -EINVAL to the ioctl). `s3v_transport.c gpuhist_s3v_flush` drops the stream, refills the same staging buffer
+and restates the 3D state at the head of the next stream; `s3v_session.c` counts it (`refused`) without making it the
+session's sticky error, so glGetError, glFinish and the swap answer as before. A real fault (-EIO and the rest) still ends the
+session. B: DB019-B 15.4.5.2 (p. 15-23) defines the triangle's horizontal direction only by "the location of the 02 side"
+("rendering must be done from left to right ... must be specified as from right to left") and says nothing about a span whose
+end precedes its start, so the verifier keeps refusing such a row. A: the client drops a triangle whose setup crosses its
+edges (`s3v_tritmp.h` after `SET_XY(); SET_DIR();`, the same action as upstream's `if (dy02 == 0) return;` / `goto second`),
+with `gpuhist_s3v_edges_cross`, the verifier's per-row rule on the same register integers (linear in the row, so the first
+and last row of each part decide). It happens when SET_DIR's integer `dy01` hides the sub-scanline height between vertices 0
+and 1: a sliver narrower than the setup's rounding. Because upstream's `s3vStartPrimitive` writes the state block before the
+triangle function, a flush can now end a stream with a state block and no primitive: the verifier admits it (checked in full;
+it draws nothing, since every verified CMD_SET has autoexecute on, DB019-B 15.4.3). PATCHES.md item 49; ledger note (13).
+Tests: `s3v_module_test.c crossed` (the round 27 words refused by the real verifier and flagged by the client check, the same
+words with L/R flipped accepted by both; a GL sliver dropped with no refusal and no GL error; a refused stream inside a frame
+and inside a swap fails alone, the next stream draws), `gpuhist_s3v_line_test.c` (state-only streams admitted, truncated or
+autoexecute-off state blocks refused).
+
+**b. Riva 128 pixel buffer objects enabled.** Mesa 3.2's `gl_GetTexImage` checked its type with `gl_sizeof_type`, which knows
+no GL 1.2 packed type; it now uses `gl_sizeof_packed_type` as later Mesa's `_mesa_GetTexImage`/`getteximage_error_check` do,
+and refuses a packed type with a format of another component count with GL_INVALID_OPERATION as Mesa 3.2's own `readpix.c`
+does. The pack path (`gl_pack_rgba_span`) already packed every packed type. GL_ARB_pixel_buffer_object and
+GL_EXT_pixel_buffer_object are advertised (Mesa 7.11.2 `_mesa_enable_sw_extensions`). Test: `riva_module_test.c bufobj` 7b
+replays WineD3D's `test_pbo_functionality` call for call (BGRA/8_8_8_8_REV upload from an unpack buffer, read back exact into
+client memory and into a pack buffer).
+
+**Sanitized WineD3D tier.** Run for both families (`--sanitize`). What it found, all fixed:
+- Shared Mesa 6.5.3 core: `m_matrix.c` `mask |= (1<<31)` and the `ZERO`/`ONE` class macros, `imports.h` `DIFFERENT_SIGNS`
+  (signed shifts into the sign bit; unsigned constants, Mesa 21.3.9's `signbit` form). PATCHES.md item 50.
+- ViRGE: `SET_UVWD` shifting a base of -1 (item 51), and `s3vUploadTexLevel` reading Mesa's packed storage of WineD3D's sized
+  formats as GLubyte components (ASan heap-buffer-overflow; `s3vChooseTextureFormat` returns the formats the upload reads, as
+  r128 and mga do; item 52). Test `s3v_module_test.c texformats`.
+- Utah/Mesa 3.2: `matrix.c` the same mask shift; `riva_tex.c RivaLoadTexels` reading the second texel of an even pair in a
+  level one texel wide (WineD3D's 1x1 dummy texture; ASan heap-buffer-overflow). Utah PATCHES.md round 28; ledger Riva note
+  (10). Test `riva_module_test.c bufobj` 7c.
+- Harness (overlay patch `build/codex/r28/sanitized_i386_link.patch`, for after fx-i740's harness): this host's clang ships no
+  i386 `libclang_rt.asan` `.syms` list, so the driver links i386 ASan programs with `--export-dynamic`, which kept Wine's unused
+  `DllMain` entries alive; `-Wl,--no-export-dynamic` on that link. Wine's `LIST_FOR_EACH_ENTRY` forms the container of the list
+  head, misaligned on i386 under Wine's MSVC 8-byte alignment of 64-bit types: `-fno-sanitize=alignment` for the Wine objects
+  of the i386 tier only (opengl32, gdi32, the module and the kernel units keep the check).

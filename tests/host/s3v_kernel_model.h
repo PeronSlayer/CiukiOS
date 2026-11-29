@@ -33,6 +33,7 @@ static struct {
     unsigned char staging[2][65536];
     unsigned index[2];
     unsigned submits, refused, packets, swaps, presents, uploads, reads, plane_presents;
+    unsigned triangles;                    /* round 28: triangle packets (0xb53c/17, 0xb504/31) of the accepted streams */
     /* round 26: the chip's 3D command register (CMD_SET, 0xb500) as the executed streams leave it, and the value in effect
      * at the first and the last primitive of the last verified client stream (register semantics: a state block's last word
      * or a command record sets it, a primitive reads it, and it keeps its value from one DMA buffer to the next) */
@@ -43,6 +44,7 @@ static struct {
     int refuse_plain_open;
     unsigned fills, fill_pixels;           /* round 21: Rectangle Fill packets executed, pixels written */
     int fail_present;                      /* round 27: the next PRESENT_PLANE fails with -EIO (a fault of that request) */
+    int refuse_submit;                     /* round 28: the next SUBMIT is refused with -EINVAL, as by the verifier */
     unsigned family;                       /* round 21: the family a QUERY/OPEN reply names (0: the ViRGE's 20) */
     int32_t win_x, win_y;                  /* round 21: the drawable's screen position (the swap's source = box - origin) */
 } k;
@@ -98,6 +100,16 @@ static unsigned packets_of(const uint32_t *w, unsigned n)
 {
     unsigned i = 0, c = 0;
     while (i < n) { unsigned len = (w[i] & 0x3fffu) + 1u; i += len; ++c; }
+    return c;
+}
+static unsigned triangles_of(const uint32_t *w, unsigned n)
+{
+    unsigned i = 0, c = 0;
+    while (i < n) {
+        unsigned len = (w[i] & 0x3fffu) + 1u, reg = (w[i] >> 14) & 0xfffcu;
+        c += (reg == 0xb53cu && len == 18u) || (reg == 0xb504u && len == 32u);
+        i += len;
+    }
     return c;
 }
 /* The kernel-composed swap: the real composer's stream, verified, then executed as the BitBLT it names. */
@@ -253,6 +265,7 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
             /* the desktop's boxes of this moment before the request (display_drawable_drm_control, drm_window_clip) */
             e = k.window_service && k.box_count ? gpuhist_s3v_3d_set_window(&k.owner, k.boxes, k.box_count) : 0;
             if (!e) e = verified((const uint32_t *)k.staging[slot], w->bytes / 4u);
+            if (!e && k.refuse_submit) { k.refuse_submit = 0; e = E_INVAL; }
             if (getenv("S3V_TRACE")) {             /* the packet list of every stream, whatever the verdict */
                 const uint32_t *x = (const uint32_t *)k.staging[slot];
                 unsigned n = w->bytes / 4u, i = 0;
@@ -280,6 +293,7 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
             execute_fills((const uint32_t *)k.staging[slot], w->bytes / 4u);   /* the verified clears reach the planes */
             command_register((const uint32_t *)k.staging[slot], w->bytes / 4u);
             k.packets += packets_of((const uint32_t *)k.staging[slot], w->bytes / 4u);
+            k.triangles += triangles_of((const uint32_t *)k.staging[slot], w->bytes / 4u);
             return 0;
         }
         if (a->resource == 2) return a->bytes ? E_INVAL : 0;

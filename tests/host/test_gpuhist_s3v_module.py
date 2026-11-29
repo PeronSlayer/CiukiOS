@@ -172,6 +172,8 @@ class S3VModule(unittest.TestCase):
     def test_window(self): self.run_scenario('window')
     def test_rebind(self): self.run_scenario('rebind')
     def test_contexts(self): self.run_scenario('contexts')   # round 27 (round 26 addendum): one drawable per context
+    def test_crossed(self): self.run_scenario('crossed')     # round 28 (decision a): crossed setup dropped, refusal fails alone
+    def test_texformats(self): self.run_scenario('texformats')   # round 28: sized formats as the original converter reads them
 
 
 if __name__ == '__main__':

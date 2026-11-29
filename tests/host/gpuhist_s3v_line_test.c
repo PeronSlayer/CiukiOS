@@ -147,8 +147,14 @@ int main(void)
     n += line(w + n, 100, 51, 1, 10, 1 << 20, 10, 60); w[n++] = HDR_CMD; w[n++] = 0x83000007u; n += tri(w + n);
     CHECK(!gpuhist_s3v_verify_stream(&b, w, n)); effects(&b, w, n);
     w[13 + 18 + 1] = 0xc3000007u ^ 0x00000010u; CHECK(gpuhist_s3v_verify_stream(&b, w, n) == -22);   /* 8 bpp dest */
-    /* a stream of state only is not a submission */
-    n = state_full(w, &b, LINE_CMD); CHECK(gpuhist_s3v_verify_stream(&b, w, n) == -22);
+    /* round 28: a stream of state only (upstream's state block before a dropped primitive) is admitted and draws nothing;
+     * its state block is still checked in full, and a truncated one is refused */
+    n = state_full(w, &b, LINE_CMD); CHECK(gpuhist_s3v_verify_stream(&b, w, n) == 0);
+    n = state_full(w, &b, 0x83000007u); CHECK(gpuhist_s3v_verify_stream(&b, w, n) == 0);
+    w[n++] = HDR_CMD; w[n++] = LINE_CMD; CHECK(gpuhist_s3v_verify_stream(&b, w, n) == 0);
+    CHECK(gpuhist_s3v_verify_stream(&b, w, 12) == -22);
+    n = state_full(w, &b, LINE_CMD & ~1u); CHECK(gpuhist_s3v_verify_stream(&b, w, n) == -22);   /* AE off: would execute */
+    n = state_full(w, &b, LINE_CMD); w[2] = b.offset + b.bytes; CHECK(gpuhist_s3v_verify_stream(&b, w, n) == -22);
 
     /* targeted refusals of the line registers */
     struct { const char *what; unsigned word; uint32_t value; } bad[] = {

@@ -727,6 +727,141 @@ static void scenario_contexts(void)
            "GL says, its drawable collected with it\n");
 }
 
+/* Round 28 (lead decision a). A: the triangle the round 27 WineD3D D3D7 run sent (build/codex/r27/vdbg: the parked-device
+ * frame's second triangle, as the original s3v_tritmp.h SET_XY/SET_DIR computed it) has its 02 edge left of the 12 edge
+ * on all 239 rows while L/R = 0 says right to left: the real verifier refuses it, the client's check flags it, and the same
+ * words with L/R = 1 pass both. Through GL, a sliver whose vertices 0 and 1 share X and one integer scanline (SET_DIR's
+ * integer dy01 hides their 0.6 px height, tmp = 0, L/R = 0 while the 02 edge is 0.9 px left of the 12 edge) is dropped by
+ * the client as the original setup drops a triangle with no whole scanline: no refused stream, no GL error, no triangle
+ * packet, and the next triangle draws. C: a stream the kernel refuses (-EINVAL) fails that request only: glFinish answers
+ * 0, cm_get_cost reports no error, glGetError GL_NO_ERROR, the session counts it, and the next stream (with the state block
+ * restated at its head, which the real verifier requires) is accepted and draws. */
+#include "../../src/kernel/drivers/video/historical/s3v_verify.h"
+/* the client's own entries (s3v_session.h and s3v_transport.h; the session header's layout record has the owner's name) */
+int gpuhist_s3v_edges_cross(int, int, int, int, int, int, unsigned);
+int gpuhist_s3v_wire_error(void);
+int gpuhist_s3v_wire_take_refusal(void);
+static void scenario_crossed(void)
+{
+    static const uint32_t refused[18] = {0x2d4f0011u, 0, 0, 0, 0, 0x7f807f80u, 0x40007f80u, 0, 0, 0,
+        0xffea9c41u, 0x13fd08a0u, 0x00000000u, 0x14000000u, 0xffea9c41u, 0x13f52360u, 0xefu, 0xefu};
+    static const uint32_t first[18] = {0x2d4f0011u, 0, 0, 0, 0, 0x7f807f80u, 0x40007f80u, 0, 0, 0,
+        0x00000000u, 0x0007e000u, 0x00000000u, 0x14000000u, 0xffea9c41u, 0x13f52360u, 0xefu, 0xefu};
+    uint32_t flipped[18];
+    const uint32_t *r = refused + 1;
+    struct ciuki_w32_render3d_args a = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    struct cm_cost cost;
+    unsigned tris;
+    /* the recorded words (Z registers zeroed: the standalone packet check admits no Z), on a 640x480 surface */
+    CHECK(gpuhist_s3v_verify_triangle(refused, 18, SCREEN_W, SCREEN_H) == -22);
+    CHECK(gpuhist_s3v_edges_cross((int)r[14], (int)r[13], (int)r[12], (int)r[11], (int)r[10], (int)r[9], r[16]) == 1);
+    memcpy(flipped, refused, sizeof flipped);
+    flipped[17] |= 0x80000000u;
+    CHECK(gpuhist_s3v_verify_triangle(flipped, 18, SCREEN_W, SCREEN_H) == 0);
+    CHECK(gpuhist_s3v_edges_cross((int)r[14], (int)r[13], (int)r[12], (int)r[11], (int)r[10], (int)r[9], flipped[17]) == 0);
+    r = first + 1;
+    CHECK(gpuhist_s3v_verify_triangle(first, 18, SCREEN_W, SCREEN_H) == 0);
+    CHECK(gpuhist_s3v_edges_cross((int)r[14], (int)r[13], (int)r[12], (int)r[11], (int)r[10], (int)r[9], r[16]) == 0);
+
+    model_reset(0);
+    c = open_context(&a, &d, 1);
+    CHECK(d && c);
+    if (!c) return;
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    CHECK(cm_finish(c) == 0 && k.refused == 0);
+    /* engine (s3v) coordinates y = 480 - window y: v0 (600, 400.8), v1 (600, 400.2), v2 (300, 200.5) */
+    tris = k.triangles;
+    triangle(600.0f / 320.0f - 1.0f, 79.2f / 240.0f - 1.0f, 600.0f / 320.0f - 1.0f, 79.8f / 240.0f - 1.0f,
+             300.0f / 320.0f - 1.0f, 279.5f / 240.0f - 1.0f);
+    CHECK(cm_finish(c) == 0 && k.refused == 0 && k.triangles == tris);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0 && k.refused == 0 && k.triangles == tris + 1);
+    /* C: the kernel refuses the next stream */
+    k.refuse_submit = 1;
+    tris = k.triangles;
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0 && k.refused == 1 && k.triangles == tris);
+    cm_get_cost(c, &cost);
+    CHECK(cost.error == 0);
+    CHECK(GLP(fn_err, "glGetError")() == 0);
+    CHECK(gpuhist_s3v_wire_error() == 0 && gpuhist_s3v_wire_take_refusal() == 0);   /* taken by the transport */
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0 && k.refused == 1 && k.triangles == tris + 1);
+    /* a refused stream inside a swap: the swap still shows the frame, and the next frame draws */
+    k.refuse_submit = 1;
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_swap(c) == 0 && k.refused == 2 && k.swaps >= 1);
+    triangle(-0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f);
+    CHECK(cm_finish(c) == 0 && k.refused == 2 && k.triangles == tris + 2);
+    cm_get_cost(c, &cost);
+    CHECK(cost.error == 0);
+    cm_destroy(c);
+    cm_device_close(d);
+    printf("module: crossed setup dropped by the client (r27 words refused by the verifier, flagged by the check), "
+           "refused streams fail alone (%u refused, triangles %u)\n", k.refused, k.triangles);
+}
+
+/* Round 28 (found by the sanitized WineD3D tier): the original s3vUploadTexLevel reads Mesa's copy of a level as GLubyte
+ * components of its base format, so the driver's ChooseTextureFormat stores every internal format that way. WineD3D's
+ * sized formats: GL_RGBA8 (the generic chooser stored rgba8888, one word with R in the high byte, and the converter took
+ * A for R), GL_RGB5 and GL_RGB5_A1 (rgb565/argb1555, 2 bytes a texel: the converter read past the level, ASan). Each
+ * 64x64 level reaches the kernel's heap as 4096 texels of the converter's own packing (DB019-B texel formats ARGB4444
+ * for an alpha base, ARGB1555 otherwise), and no stream is refused. */
+static unsigned heap_count(unsigned short value)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i + 1 < k.owner.layout.texture_bytes; i += 2) {
+        unsigned short v;
+        memcpy(&v, k.vram + k.owner.layout.texture + i, 2);
+        n += v == value;
+    }
+    return n;
+}
+static void scenario_texformats(void)
+{
+    static const struct { int internal; unsigned format; unsigned char c[4]; unsigned short want; } cases[] = {
+        {0x8058 /* GL_RGBA8 */, 0x1908 /* GL_RGBA */, {0x10, 0x20, 0x30, 0xF0}, 0xf123},   /* 4444: A R G B */
+        {0x8050 /* GL_RGB5 */, 0x1907 /* GL_RGB */, {0xF8, 0x80, 0x08, 0}, 0xfe01},         /* 555 + the opaque bit */
+        {0x8057 /* GL_RGB5_A1 */, 0x1908, {0x40, 0x50, 0x60, 0x70}, 0x7456},
+        {0x8051 /* GL_RGB8 */, 0x1907, {0x08, 0x80, 0xF8, 0}, 0x861f},
+    };
+    static unsigned char texels[64 * 64 * 4];
+    struct ciuki_w32_render3d_args a = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    struct cm_cost cost;
+    model_reset(0);
+    c = open_context(&a, &d, 1);
+    CHECK(d && c);
+    if (!c) return;
+    for (unsigned n = 0; n < sizeof cases / sizeof cases[0]; ++n) {
+        unsigned comps = cases[n].format == 0x1907u ? 3u : 4u, name = 0;
+        for (unsigned i = 0; i < 64u * 64u; ++i) memcpy(texels + i * comps, cases[n].c, comps);
+        CHECK(heap_count(cases[n].want) == 0);
+        GLP(fn_gen, "glGenTextures")(1, &name);
+        GLP(fn_i, "glBindTexture")(GL_TEXTURE_2D, name);
+        GLP(fn_tex, "glTexImage2D")(GL_TEXTURE_2D, 0, cases[n].internal, 64, 64, 0, cases[n].format, GL_UNSIGNED_BYTE, texels);
+        GLP(fn_iii, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLP(fn_iii, "glTexParameteri")(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GLP(fn_u, "glEnable")(GL_TEXTURE_2D);
+        triangle(-0.9f, -0.9f, 0.9f, -0.9f, 0.0f, 0.9f);
+        CHECK(cm_finish(c) == 0 && k.refused == 0);
+        CHECK(GLP(fn_err, "glGetError")() == 0);
+        if (heap_count(cases[n].want) != 64u * 64u)
+            printf("case %u: %u texels %04x in the heap\n", n, heap_count(cases[n].want), cases[n].want);
+        CHECK(heap_count(cases[n].want) == 64u * 64u);
+    }
+    cm_get_cost(c, &cost);
+    CHECK(cost.error == 0);
+    cm_destroy(c);
+    cm_device_close(d);
+    printf("module: sized texture formats (RGBA8, RGB5, RGB5_A1, RGB8) stored as the original converter reads them, "
+           "each 64x64 level in the heap as 4096 texels of its packing\n");
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 ? argv[1] : "";
@@ -740,6 +875,8 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "elements")) scenario_elements();
     else if (!strcmp(name, "contexts")) scenario_contexts();
+    else if (!strcmp(name, "crossed")) scenario_crossed();
+    else if (!strcmp(name, "texformats")) scenario_texformats();
     else { printf("unknown scenario\n"); return 2; }
     cm_platform_shutdown();
     if (failures) { printf("s3v-module %s: FAIL (%d)\n", name, failures); return 1; }
