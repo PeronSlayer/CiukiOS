@@ -3327,11 +3327,36 @@ bool dosvm_irq_raise(struct dosvm_key key, unsigned irq)
     if (!v || !dosvm_valid(key) || irq >= 16) return false;
     uint32_t flags = irq_save();
     dosvm_cad_irq_request(v, irq, dosvm_perf_stamp()); /* fx-dosvideo r2: held time included */
-    if (dosvm_irq_held(v, irq)) v->irq.owed |= 1u << irq;
+    if (dosvm_irq_held(v, irq)) { v->irq.owed |= 1u << irq; v->irq.owed_pulse |= 1u << irq; }
     else v86_irq_raise(&v->monitor, irq);
     irq_restore(flags);
     dosvm_idle_wake(v);
     return true;
+}
+/* fx-dukeirq: one transition of a level device output. Only the wired-OR
+ * line's edges reach the PIC: a second source on a high line adds no edge
+ * (8259A edge mode: "the IR input can remain high without generating
+ * another interrupt"), and the request disappears only when every source
+ * has dropped (VPICD_Clear_Int_Request on a shared IRQ). */
+void dosvm_irq_line(struct dosvm *v, unsigned irq, unsigned source, bool high)
+{
+    if (irq >= 16 || !source) return;
+    uint16_t bit = (uint16_t)(1u << irq);
+    bool woke = false;
+    uint32_t flags = irq_save();
+    uint8_t was = v->irq.line[irq];
+    v->irq.line[irq] = high ? (uint8_t)(was | source) : (uint8_t)(was & ~source);
+    if (!was && v->irq.line[irq] && v->info.state < DOSVM_STOPPING) { /* as dosvm_irq_raise */
+        dosvm_cad_irq_request(v, irq, dosvm_perf_stamp());
+        if (dosvm_irq_held(v, irq)) v->irq.owed |= bit;
+        else v86_irq_request(&v->monitor, irq);
+        woke = true;
+    } else if (was && !v->irq.line[irq]) {
+        if (!(v->irq.owed_pulse & bit)) v->irq.owed &= (uint16_t)~bit;
+        v86_irq_withdraw(&v->monitor, irq);
+    }
+    irq_restore(flags);
+    if (woke) dosvm_idle_wake(v);
 }
 int dosvm_keyboard_refresh(struct dosvm *v)
 {
