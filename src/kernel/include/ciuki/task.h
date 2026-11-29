@@ -323,6 +323,34 @@ static inline unsigned task_donor_priority(const struct task *t)
         SCHED_BOOST_CAP : t->effective_priority;
 }
 void sched_snapshot(struct sched_stats *out);
+/* fx-duke3dperf round 3: Windows 98 time slicing of the focused full-screen
+ * (or exclusive-foreground) DOS VM, task.c. Its slice lasts at least
+ * SCHED_FG_MIN_SLICE ticks (1 ms each; SYSTEM.INI MinTimeSlice, default 20 ms:
+ * "the minimum amount of time ... a virtual machine is allowed to run before
+ * other virtual machines can take over", KB Q83436; Set_Time_Slice_Granularity,
+ * Windows 3.0 DDK ch. 25), during which only device service preempts it (the
+ * device band, urgent deadlines, service-level lock donation, the VM's own SB
+ * IRQ edge and presenter: the DDK's device boosts, High_Pri_Device_Boost to
+ * Time_Critical_Boost). Every other task (the System VM's share: the desktop,
+ * Win32 programs, ordinary kernel threads, their input/I/O boosts and the 100 ms
+ * starvation dispatch) runs in one background turn of at most
+ * SCHED_FG_BACKGROUND ticks at the end of each slice, or while the VM blocks. */
+#define SCHED_FG_MIN_SLICE 20u
+#define SCHED_FG_BACKGROUND 2u
+/* Why rq_pop chose the task that now runs (sched_pick_reason). */
+enum sched_pick {
+    SCHED_PICK_NONE, SCHED_PICK_SERVICE, SCHED_PICK_AUDIO_IRQ, SCHED_PICK_STARVED,
+    SCHED_PICK_DEVICE, SCHED_PICK_BOOST, SCHED_PICK_SHARE, SCHED_PICK_OVER_VM,
+    SCHED_PICK_PRESENT, SCHED_PICK_FOCUS, SCHED_PICK_FORWARD, SCHED_PICK_ORDER,
+    SCHED_PICK_IDLE, SCHED_PICKS
+};
+/* Since boot: slices granted, background turns, dispatch decisions in which
+ * the slice kept an ordinary task waiting, device-service dispatches inside a
+ * slice, the longest slice (ticks the VM kept the CPU against ordinary work). */
+struct sched_fg_stats { uint32_t slices, background_turns, deferred, device_turns, slice_max; };
+/* Weak: VM perf records read them; standalone scheduler fixtures may omit them. */
+unsigned sched_pick_reason(void) __attribute__((weak));
+void sched_fg_snapshot(struct sched_fg_stats *out) __attribute__((weak));
 /* cpustat charges actual execution at IRQ/switch boundaries. Tick accounting
  * remains a conservative fallback before a calibrated clock is available. */
 void sched_charge_runtime(struct task *t, uint64_t cycles, uint64_t cycles_per_ms);

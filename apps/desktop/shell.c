@@ -3787,7 +3787,7 @@ static int icons_snap(struct desktop *d, int marked_only, int dx, int dy)
         damage(d,desk_shell_icon_extent(d,k));
     }
     if (next && saved && !cfg_icon_grid_set_at(next,d->width,d->height,cw,ch)) saved=0;
-    if (next && saved) { d->sh.cfg=*next; d->sh.want_save=1; }
+    if (next && saved && strcmp(next->extra,d->sh.cfg.extra)) { d->sh.cfg=*next; d->sh.want_save=1; }   /* fx-duke3dperf round 3 */
     free(next); grid_free(grid); free(placed);
     d->sh.background_valid=0;
     return saved;
@@ -3945,7 +3945,10 @@ static int icons_layout(struct desktop *d)
     if (d->sh.icon_scroll>limit) d->sh.icon_scroll=limit;
     for (int k=0;k<d->sh.icon_count;k++) d->sh.icons[k].box.x-=d->sh.icon_scroll;
     free(order);
-    if (positions && saved) { d->sh.cfg=*positions; d->sh.want_save=1; }
+    /* fx-duke3dperf round 3: desktop.cfg is saved only when a position or the grid actually changed; an
+     * unchanged auto-arranged layout (each shortcut refresh) no longer rewrites it (two fsyncs, 0.4-0.85 s on
+     * the T23 during play, boot 93). */
+    if (positions && saved && strcmp(positions->extra,d->sh.cfg.extra)) { d->sh.cfg=*positions; d->sh.want_save=1; }
     free(positions);
     if (!saved) snprintf(d->notice,sizeof(d->notice),"No space remains for icon positions in desktop.cfg");
     return saved;

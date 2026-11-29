@@ -810,7 +810,19 @@ static int position_write(struct ciuki_settings *s, const char *key, int x, int 
     char line[1640];
     if (x<0 || y<0 || x>65535 || y>65535) return 0;
     int count=snprintf(line,sizeof(line),"%s%d,%d\n",key,x,y);
-    if (count<0 || (size_t)count>=sizeof(line) || strlen(s->extra)-key_bytes(s,key)+(size_t)count+1>sizeof(s->extra)) return 0;
+    if (count<0 || (size_t)count>=sizeof(line)) return 0;
+    size_t have=key_bytes(s,key);
+    /* fx-duke3dperf round 3: the same position already saved (one line, same text) is not rewritten. Removing
+     * and appending it moved the line to the end of the text, so an unchanged layout formatted a different
+     * desktop.cfg and every auto-arranged layout (after each shortcut refresh) saved the file again. */
+    if (have==(size_t)count) {
+        for (const char *p=s->extra; *p;) {
+            const char *end=strchr(p,'\n'); if (!end) break;
+            if (!strncmp(p,key,strlen(key))) { if (!memcmp(p,line,(size_t)count)) return 1; break; }
+            p=end+1;
+        }
+    }
+    if (strlen(s->extra)-have+(size_t)count+1>sizeof(s->extra)) return 0;
     icon_remove(s,key); strcat(s->extra,line); return 1;
 }
 int cfg_icon_position(const struct ciuki_settings *s, const char *name, int *x, int *y)

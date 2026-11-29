@@ -344,3 +344,174 @@ Round 1's probe rule already breaks it (a probe arms nothing and forces no
 scan). The `[desktop] links watch` record now ends `missing=` with the kinds
 of the roots watched through an ancestor (u, c, d, g, p, b; `b` = Shell
 Links), so the trial log confirms which root it is without printing a path.
+
+## Round 3 (lead decisions 2026-11-29 16:23)
+
+Host only, same boundary as section 4. Decisions: (1) the Windows 98 minimum
+time slice and foreground execution priority for the focused full-screen DOS
+VM, after recording which tasks preempt it; (2) `desktop.cfg` saved only when
+an icon position or a setting changed; (3) the one-time snapshot at the first
+full-screen entry stays (no boot-time mode switch; nothing changed).
+
+### R3.1 Who preempts the full-screen VM, and the Windows 98 slice
+
+Boot 93 evidence (s2): `vm_perf_sched ... pre=46091 wait_ms=11083/41
+hist=43159,2918,13,1,0 by=audio-re#22` (line 1878, 60 buckets of 1 s: 768
+preemptions a second, 94 % shorter than 1 ms); `[cpu] ... switches=7092-8082
+boosts=176-178` per 2 s (874, 1625, 2485); `[cpu] top=dosvm#113:757-790k,
+audio-re#22:53-57k, desktop#53:35-39k, device-w#9:30-37k` (876, 1627, 2487).
+No record named the preemptors: `by=` is only the task of the longest wait.
+
+Read in code (`task.c` `rq_pop`, `schedule`, `sched_tick`; `dosvm.c`
+`dosvm_task_quantum`). For a focused full-screen VM (base 9, foreground share
+rate 50 per mille, focus budget 10 of 10 ticks), every dispatch decision took,
+in this order: urgent deadlines and service-level donation, the VM's own SB
+IRQ edge, any **starvation-boosted** task (the 100 ms dispatch of every
+waiting P_NORMAL/user task), the device band and level 15, the desktop
+group's **share turn** while it had credit, any task at levels 10-14 with an
+input, I/O or frame boost, and only then the VM. The VM's quantum while its
+Sound Blaster plays is **2 ticks** (`dosvm_task_quantum`), so this order ran
+again every 2 ms, and every wake (sync.c `wait_wake` always asks for a
+reschedule) ran it again.
+
+Windows (primary sources):
+- SYSTEM.INI `[386Enh] MinTimeSlice`, default 20: "the minimum amount of time
+  (in milliseconds) a virtual machine is allowed to run before other virtual
+  machines can take over"; a smaller value makes multitasking smoother but
+  lowers overall performance (KB Q83436, Windows 3.1 Resource Kit,
+  https://jeffpar.github.io/kbarchive/kb/083/Q83436/). `WinTimeSlice` 100,50
+  are relative foreground/background shares, not slice lengths.
+- Windows 3.0 DDK, Virtual Device Adaptation Guide
+  (https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/):
+  ch. 16.5.1, "the Primary Scheduler maintains execution priorities, and the
+  VM with the highest priority is allowed to run"; "the Time Slicer boosts a
+  VM's execution priority for a given time slice"; "high-priority device
+  events ... will boost execution priorities of VMs that need to be serviced".
+  Ch. 25 `Set_Time_Slice_Granularity`: "change the minimum amount of time the
+  time-slice scheduler will allocate to a VM", smaller values "will increase
+  overhead due to the large number of task switches required".
+  `Set_Execution_Focus`: "The VM with the focus executes with its foreground
+  priority". Ch. 24, boost equates from lowest to highest: `Reserved_Low_Boost`,
+  `Cur_Run_VM_Boost` ("Time-slice scheduler boosts each VM in turn by this
+  value to force them to run for their alloted time-slice"),
+  `Low_Pri_Device_Boost`, `High_Pri_Device_Boost`, `Critical_Section_Boost`,
+  `Time_Critical_Boost` (used by VPICD to simulate hardware interrupts),
+  `Reserved_High_Boost`. `Release_Time_Slice`: the current VM gives up "any
+  time remaining in its current time slice".
+- The Windows 98 Resource Kit (`build/rskt/wrkc25_5.htm`, `wrkc28_4.htm`)
+  describes preemptive scheduling and MS-DOS mode but gives no slice values;
+  the Windows 95 DDK scheduling pages were not reachable online.
+- Linux, where Windows is silent on threads: a `SCHED_FIFO` thread "runs until
+  either it is blocked by an I/O request, it is preempted by a higher priority
+  thread, or it calls sched_yield(2)" (sched(7), man7.org). CFS bounds
+  over-scheduling with a granularity (`base_slice_ns`, docs.kernel.org
+  sched-design-CFS).
+
+Mapping: the full-screen VM is the focus VM; device service (the device band,
+urgent deadlines, service donation, the VM's own SB edge and presenter) is the
+DDK's device boosts; everything else (the desktop's share, Win32 programs,
+ordinary kernel threads, their input/I/O/frame boosts and the starvation
+dispatch) is background time.
+
+Implementation (`src/kernel/core/task.c`, `task.h`):
+- `SCHED_FG_MIN_SLICE` 20 ticks, `SCHED_FG_BACKGROUND` 2 ticks. While the
+  foreground VM is ready and its slice is open (`fg_protecting`), `rq_pop`
+  skips the starvation reservation, level 15, the share turn and the 10-14
+  "beats the VM" loop. A focus-preference dispatch keeps the CPU for the rest
+  of the slice (`slice_left`; the SB edge's turn stays 1 tick so ready device
+  work follows it).
+- At the slice end, one background turn of at most 2 ticks runs the existing
+  order, but the device band goes before the boosted tasks (the replay
+  showed eight boosted tasks released together holding the refill 0.8 ms
+  under the old order). Then a new slice opens. The VM ends the turn early
+  when nothing else is ready. A sleeping VM gives up its slice. When it
+  wakes, a new slice opens if it slept at least 2 ticks, otherwise the old
+  one continues. A ready VM behind ordinary work gets the CPU at the next
+  tick.
+- The foreground share bank is one slice plus its turn: 22 x 50 per mille =
+  1.1 ms. With the previous 1 ms bank the share would fall to 4.5 %.
+- `fg_slicing` turns the slice off only in the replay's negative control.
+- Records (`dosvm_perf.inc`, full screen only, in place of two of the four
+  presenter rows a full screen skips):
+  `group=vm_perf_preempt vm gen n pre svc sb starved dev boost share over present other fg=slices/turns/deferred/device_turns/slice_max`
+  (preemptions by the scheduler's pick reason, `sched_pick_reason`; slice
+  counters per window, `sched_fg_snapshot`; slice_max in ticks since boot) and
+  `group=vm_perf_preempt_by ... top=name#id:reason:count/wait_us x4 rest=`.
+
+Host evidence (production `task.c` through `tests/host/dos_foreground_share_test.c`
+`duke_slice_replay`, 10 s at 10 us resolution). The model is the boot 93 mix:
+the VM with a 0.2 ms HLT every 24 ms, the audio refill (5.33 ms / 0.28 ms),
+the device worker (3 ms / 0.1 ms, assumed), the desktop in the share group
+(5 ms / 0.15 ms, queued events), the 10 ms frame sampler and eight user
+threads at priority 7 (50 ms / 0.1 ms):
+
+| | VM preemptions/s | device | ordinary | VM wait max | desktop | refill wait max | user wait max | boosts / 2 s | share turns/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| before (control) | 710 | 485 | 225 | 1.3 ms | 30 pm | 290 us | 189 ms | 96 | 207 |
+| after | 521 | 476 | 45 | 2.2 ms | 29 pm | 100 us | 217 ms | 125 | 66 |
+
+The control reproduces the trial's 768 a second. Ordinary preemptions fall
+5x, to one per slice. Device service is as prompt as before or more. The
+desktop keeps its share, and VM CPU is unchanged: the model has no switch
+cost, so the gain is fewer hand-offs. In this model the device band makes
+most of the remaining preemptions. On the T23 the new records will show
+whether that holds (the device worker's wake rate is not in any boot 93
+record).
+
+### R3.2 desktop.cfg only when it changed
+
+Cause, in code: `settings.c` `position_write` removed and appended an icon's
+line even when the position was the same, so laying out an unchanged desktop
+in another order produced a different text; `shell.c` `icons_layout` (and
+`icons_snap`) set `want_save` after every auto-arranged layout without
+comparing. Every shortcut refresh therefore saved `desktop.cfg` (temporary
+file, rename, two fsyncs: the `desktop#59` barriers of 1536-3072 bytes,
+400-853 ms, s2 1251/1257/1266, 3555/3564/3572).
+
+Fix: `position_write` keeps an identical line in place; `icons_layout` and
+`icons_snap` ask for a save only when the position text changed;
+`settings_save` (`desktop.c`) skips a text equal to the one the file holds
+(`apps/desktop/settings_memo.h`: 64-bit FNV-1a digest and length of the last
+completed write; forgotten at each submit until it completes, on a write
+error, on a read of the file whose text differs, on a new session or
+profile). A skip is logged as `[desktop] settings unchanged skipped=N
+written=N bytes=N` at 1, 2, 4, 8 ... skips. Model: the registry's lazy flush
+(RegFlushKey, Microsoft Learn: modifications are visible without a flush, the
+lazy flush "is the most efficient way to manage registry writes", a flush "is
+an expensive operation that significantly affects system-wide performance").
+
+Host evidence: `desktop_arrange_test.h` (production shell through
+`desktop_folder_test.c`): five auto-arranged refreshes ask for 5 saves with
+HEAD's `shell.c`/`settings.c` (assertion fails) and 0 with the new ones; a new
+icon still asks for one. `settings_memo_test.c`: HEAD's `settings.c` fails the
+line-order check; the memo writes 0 of 6 unchanged refreshes and every real
+change, writes again after a failed write, and forgets another writer's text.
+
+### R3.3 First-entry snapshot
+
+Unchanged, as decided: ScreenInit runs at the first full-screen entry once per
+boot (round 2's `screen=init`), never at boot.
+
+### What the next trial-machine log must show (Round 3)
+
+Duke Nukem 3D in full screen, at least 3 minutes of play:
+1. `group=vm_perf_preempt` in every play window: `starved=0`, `boost=0`,
+   `over=0`, and `share` at most 50 per second of the window. Every
+   non-device preemption is one background turn per 20 ms slice:
+   `starved+boost+share+over` at most `fg` turns. `fg=` slices about
+   window_s x 1000/22 or fewer, when the VM sleeps. `deferred` > 0.
+   `slice_max` 20 or 21.
+2. `group=vm_perf_preempt_by`: the top tasks are device-band tasks
+   (`audio-re`, `device-w`, the VM clock) with reason `dev` or `svc`. A
+   `desktop` or user task in the top four with `starved`/`share` and a count
+   above 50 per second of the window is a defect.
+3. `group=vm_perf_sched`: `pre` per second below boot 93's 768, by at least
+   the boot 93 ordinary share (the new `vm_perf_preempt` row of the same window
+   gives the split); `wait_ms` max at most 10; hist bins 3-4 zero.
+4. `[cpu] boosts=` per 2 s may rise (boot 93: 176-178); `[sched] watchdog
+   stall` must not appear.
+5. No `[desktop] settings` save during play unless an icon moved or a setting
+   changed: no `desktop#59` barrier after a `links-watch` job; a
+   `[desktop] settings unchanged skipped=` line may appear.
+6. Rounds 1-2 thresholds still hold (`vm-audio ... underruns=0` after the
+   first window, `irq_latency_max_us<=10000`, `stretch_peak ms<=10`).

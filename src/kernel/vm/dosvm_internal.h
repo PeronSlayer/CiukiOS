@@ -362,6 +362,10 @@ struct dosvm_cad_hist {
 };
 #define DOSVM_CAD_FRAME_BINS 6u
 #define DOSVM_CAD_MOUSE_BINS 5u
+#define DOSVM_PRE_REASONS 16u
+#define DOSVM_PRE_TASKS 8u
+_Static_assert(SCHED_PICKS <= DOSVM_PRE_REASONS, "vm_perf_preempt reasons");
+struct dosvm_pre_task { uint64_t wait; uint32_t count; uint16_t id; uint8_t reason; char name[9]; };
 struct dosvm_cad_window {
     /* vm_perf_sched: on-CPU share of the closed one-second buckets (the
      * lowest, the highest, their sum; run and length in TSC/1024), the
@@ -373,6 +377,12 @@ struct dosvm_cad_window {
     struct dosvm_cad_hist ready;
     char by_name[9];
     uint16_t by_id;
+    /* fx-duke3dperf round 3 vm_perf_preempt(_by): every such preemption by
+     * the scheduler's reason for the incoming task (task.h enum sched_pick),
+     * and per incoming task (the first DOSVM_PRE_TASKS of the window) its
+     * count, last reason and summed ready wait; the rest in pre_other. */
+    uint32_t pre_reason[DOSVM_PRE_REASONS], pre_other;
+    struct dosvm_pre_task pre_task[DOSVM_PRE_TASKS];
     /* vm_perf_irqlat: request (IRQ 0: the 8254 OUT edge; other lines: the
      * device's raise) to the guest's acceptance, <0.5,0.5-2,2-5,5-20,>=20 ms;
      * [0] IRQ 0, [1] the Sound Blaster line. */
@@ -414,6 +424,7 @@ struct dosvm_cadence {
     bool running, out_ready;
     uint16_t out_by;
     char out_name[9];
+    uint8_t out_slot, out_bank;   /* fx-duke3dperf r3: pre_task slot of the last preemption */
     /* The oldest outstanding request per line; deliveries seen. */
     uint64_t irq_request[16], irq0_owed_at;
     uint32_t irq_seen[16];

@@ -123,6 +123,9 @@ static void reset(void)
     memset(device_consumers,0,sizeof(device_consumers));audio_over=0;device_seq++;device_attribution=true;
     /* f1-98 desktop share and inheritance records */
     share_ready=0;share_credit=0;share_tick=0;share_scale=1;share_turn=share_picked=false;desktop_share=true;
+    /* fx-duke3dperf round 3: the foreground VM's slice */
+    fg_task=fg_vm=0;fg_start=fg_bg_end=fg_blocked_at=0;fg_blocked=fg_protect=false;fg_slicing=true;
+    pick_reason=pick_pending=0;memset(&fg_stats,0,sizeof(fg_stats));
     memset(&share_stats,0,sizeof(share_stats));memset(&share_base,0,sizeof(share_base));
     inherit_used=inherit_lost=0;
     /* f1-101 audio producer boost and records */

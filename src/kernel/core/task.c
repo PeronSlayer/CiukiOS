@@ -98,6 +98,36 @@ static uint64_t device_cpu[FOCUS_PERIOD], device_cpu_total, device_cpu_tick, dev
 static unsigned device_cpu_slot;
 static bool device_cpu_refresh;
 static struct sched_stats scheduler_stats;
+/* fx-duke3dperf round 3 (task.h SCHED_FG_MIN_SLICE): the Windows 98 time
+ * slice of the focused full-screen VM. Trial machine, boot 93 (Duke Nukem 3D,
+ * full screen, SB 8-bit auto-init): the VM left the CPU 768 times a second
+ * while ready (vm_perf_sched pre=46091 in 60 s, 94 % for less than 1 ms), with
+ * 175 starvation boosts per 2 s, the desktop's share turns and the 2-tick
+ * quantum of a playing full-screen VM (dosvm_task_quantum) re-running the pick
+ * every 2 ms. Windows gives the focus VM at least MinTimeSlice (20 ms) and
+ * lets only device events preempt it (VPICD's Time_Critical_Boost for the VM's
+ * interrupts; the time slicer's Cur_Run_VM_Boost is below every device boost,
+ * Windows 3.0 DDK ch. 24); the other VMs and the System VM's threads share the
+ * rest by time-slice priority. Here: while the foreground VM is ready and its
+ * slice is open, rq_pop takes only device service (and the VM's own SB edge
+ * and presenter); the desktop's share, ordinary boosts and the starvation
+ * dispatch wait for the background turn that follows the slice
+ * (SCHED_FG_BACKGROUND ticks, ended early when nothing else is ready). A VM
+ * that blocks gives its slice up (Release_Time_Slice): what is ready runs; its
+ * wake opens a new slice only after the background had SCHED_FG_BACKGROUND
+ * ticks, otherwise it continues the old one. */
+static const struct task *fg_task;   /* the VM whose slice is open, or 0 */
+static uint64_t fg_start;            /* tick its slice opened */
+static uint64_t fg_bg_end;           /* end of the background turn, 0: none */
+static uint64_t fg_blocked_at;       /* tick the slice's VM blocked */
+static bool fg_blocked;
+static bool fg_protect;              /* this rq_pop kept ordinary work waiting */
+static const struct task *fg_vm;     /* the focused VM when it is the foreground one */
+static uint8_t pick_reason, pick_pending;
+static struct sched_fg_stats fg_stats;
+/* False only in the fx-duke3dperf replay's negative control (the scheduler
+ * before the slice); production never clears it. */
+static bool fg_slicing = true;
 /* f1-98 (R2): desktop minimum share. The Windows VMM time slicer gives
  * every runnable VM a share of the CPU proportional to its time-slice
  * priority, boosting each in turn (Cur_Run_VM_Boost) for its slice, and never
@@ -129,7 +159,13 @@ static bool desktop_share = true;
 static struct sched_share_stats share_stats;
 static bool share_member(const struct task *t) { return t->share_group || t->share_lent; }
 static int64_t share_cap(void)
-{ return (int64_t)(share_rate == SHARE_PERMILLE ? SHARE_BURST_US : 1000u) * (int64_t)share_scale; }
+{
+    /* fx-duke3dperf round 3: the foreground rate banks one slice and its
+     * background turn (22 ms x 5 % = 1.1 ms), which the group spends in that
+     * turn; 1 ms (the earlier cap) would cut the share to 4.5 %. */
+    return (int64_t)(share_rate == SHARE_PERMILLE ? SHARE_BURST_US :
+        (SCHED_FG_MIN_SLICE + SCHED_FG_BACKGROUND) * FOREGROUND_SHARE_PERMILLE) * (int64_t)share_scale;
+}
 static void share_advance(void)
 {
     uint64_t elapsed = g_ticks - share_tick;
@@ -1003,6 +1039,31 @@ static struct task *rq_take(unsigned p)
     rq_remove(t);
     return t;
 }
+/* fx-duke3dperf round 3: true while the ready foreground VM's slice keeps
+ * ordinary work waiting. Called by rq_pop only, with IF clear. */
+static bool fg_protecting(const struct task *focus)
+{
+    if (fg_task != focus) return true;                /* woken or new: its slice opens at dispatch */
+    /* It slept long enough for the background's turn: a new slice at once. */
+    if (fg_blocked && g_ticks - fg_blocked_at >= SCHED_FG_BACKGROUND) return true;
+    if (fg_bg_end) return tick_reached(fg_bg_end);    /* the background turn, then a new slice */
+    if (g_ticks - fg_start < SCHED_FG_MIN_SLICE) return true;
+    fg_bg_end = g_ticks + SCHED_FG_BACKGROUND;        /* the slice is over */
+    fg_stats.background_turns++;
+    if (g_ticks - fg_start > fg_stats.slice_max) fg_stats.slice_max = (uint32_t)(g_ticks - fg_start);
+    return false;
+}
+/* Ordinary work the slice is keeping waiting (for the deferred count). */
+static bool fg_waiting(void)
+{
+    for (unsigned p = SCHED_FOREGROUND + 1; p < SCHED_SERVICE_MIN; p++) if (rq_head[p]) return true;
+    return share_ready && share_credit > 0;
+}
+static struct task *rq_pick(struct task *t, unsigned reason)
+{
+    pick_pending = (uint8_t)reason;
+    return t;
+}
 static struct task *rq_pop(void)
 {
     const struct task *focus = dosvm_task_irq ? dosvm_task_irq() : 0;
@@ -1019,13 +1080,19 @@ static struct task *rq_pop(void)
         if (share_credit < -cap) share_credit = -cap;
     }
     focus_budget = rate == FOREGROUND_SHARE_PERMILLE ? FOCUS_PERIOD : FOCUS_BUDGET;
+    /* fx-duke3dperf round 3: the foreground VM's open slice. */
+    fg_vm = fg_slicing && foreground && foreground == focus ? focus : 0;
+    if (!fg_vm) { fg_task = 0; fg_bg_end = 0; fg_blocked = false; }
+    bool protect = fg_vm && focus->state == T_READY && fg_protecting(focus);
+    fg_protect = protect;
+    if (protect && fg_waiting()) fg_stats.deferred++;
     /* Starvation dispatch and native input/inheritance take precedence over
      * DOS preference. Service budget is aggregate, including voluntary yields. */
     for (int p = SCHED_LEVELS - 1; p >= 0; p--) {
         for (struct task *t = rq_head[p]; t; t = t->next) if (device_urgent(t) || t->inherited_priority >= SCHED_SERVICE_MIN) {
             rq_remove(t);
             if (device_throttled()) scheduler_stats.audio_urgent++;
-            return t;
+            return rq_pick(t, SCHED_PICK_SERVICE);
         }
     }
     /* VPICD-style execution boost, once per rising DSP IRQ edge. It never
@@ -1036,28 +1103,34 @@ static struct task *rq_pop(void)
         struct task *t = (struct task *)audio;
         audio_irq_history[audio_irq_slot]++; audio_irq_used++;
         ktimer_cancel(&t->ready_timer); rq_remove(t); audio_irq_turn = t;
-        return t;
+        return rq_pick(t, SCHED_PICK_AUDIO_IRQ);
     }
     /* Reserve a bounded overdue dispatch before nonurgent device work;
-     * actual service deadlines above retain precedence. */
-    for (struct task *t = rq_head[SCHED_BOOST_CAP]; t; t = t->next)
-        if (t->boosted) { rq_remove(t); return t; }
-    for (int p = SCHED_LEVELS - 1; p >= (int)SCHED_BOOST_CAP; p--)
-        if (rq_head[p]) return rq_take(p);
+     * actual service deadlines above retain precedence. Not inside the
+     * foreground VM's slice: the starvation dispatch is not a device event.
+     * In the background turn after it the boosted tasks that waited through
+     * the slice follow the device band (rq_take below), so a batch of them
+     * cannot hold the audio refill (replay: 8 x 0.1 ms ahead of it). */
+    if (!protect && !fg_bg_end)
+        for (struct task *t = rq_head[SCHED_BOOST_CAP]; t; t = t->next)
+            if (t->boosted) { rq_remove(t); return rq_pick(t, SCHED_PICK_STARVED); }
+    for (int p = SCHED_LEVELS - 1; p >= (int)(protect ? SCHED_SERVICE_MIN : SCHED_BOOST_CAP); p--)
+        if (rq_head[p]) return rq_pick(rq_take(p), p >= (int)SCHED_SERVICE_MIN ? SCHED_PICK_DEVICE : SCHED_PICK_BOOST);
     /* f1-98: the desktop group's minimum share precedes the focused VM's
      * preference and every other level below the device band. */
-    struct task *member = share_pick(focus);
+    struct task *member = protect ? 0 : share_pick(focus);
     if (member) {
         ktimer_cancel(&member->ready_timer); rq_remove(member);
         share_picked = true; share_stats.turns++;
         if (!member->share_group) share_stats.lent_turns++;
-        return member;
+        return rq_pick(member, SCHED_PICK_SHARE);
     }
     if (focus && focus->state == T_READY && focus_ticks < focus_budget &&
         focus->effective_priority >= CIUKI_SCHED_NORMAL) {
         /* A foreground native input boost or donated lock owner beats a VM. */
-        for (int p = SCHED_BOOST_CAP - 1; p > (int)focus->effective_priority; p--)
-            if (rq_head[p] && (p > (int)SCHED_FOREGROUND || rq_head[p]->input_priority || rq_head[p]->inherited_priority)) return rq_take(p);
+        for (int p = SCHED_BOOST_CAP - 1; !protect && p > (int)focus->effective_priority; p--)
+            if (rq_head[p] && (p > (int)SCHED_FOREGROUND || rq_head[p]->input_priority || rq_head[p]->inherited_priority))
+                return rq_pick(rq_take(p), SCHED_PICK_OVER_VM);
         /* fx-doswin3 round 3: a presenter woken for the VM's frame runs
          * first, for at most PRESENT_SLICE ticks (schedule), never ahead of
          * a pending virtual timer/SB IRQ (dosvm_task_irq above). */
@@ -1065,9 +1138,9 @@ static struct task *rq_pop(void)
         if (presenter && presenter != focus && presenter->state == T_READY) {
             struct task *t = (struct task *)presenter;
             ktimer_cancel(&t->ready_timer); rq_remove(t); present_turn = t;
-            return t;
+            return rq_pick(t, SCHED_PICK_PRESENT);
         }
-        struct task *t = (struct task *)focus; rq_remove(t); return t;
+        struct task *t = (struct task *)focus; rq_remove(t); return rq_pick(t, SCHED_PICK_FOCUS);
     }
     /* Forwarded input shares the VM's bounded preference. Repeated key
      * delivery must not promote a base-7 VM over the desktop indefinitely
@@ -1077,11 +1150,16 @@ static struct task *rq_pop(void)
         focus->input_forwarded && !focus->inherited_priority && !focus->boosted) {
         for (int p=SCHED_LEVELS-1;p>=(int)focus->base_priority;p--)
             for (struct task *t=rq_head[p];t;t=t->next) if (t!=focus) {
-                ktimer_cancel(&t->ready_timer); rq_remove(t); return t;
+                ktimer_cancel(&t->ready_timer); rq_remove(t); return rq_pick(t, SCHED_PICK_FORWARD);
             }
     }
-    for (int p = SCHED_LEVELS - 1; p >= 0; p--) if (rq_head[p]) return rq_take(p);
-    return 0;
+    for (int p = SCHED_LEVELS - 1; p >= 0; p--) if (rq_head[p]) return rq_pick(rq_take(p), SCHED_PICK_ORDER);
+    return rq_pick(0, SCHED_PICK_IDLE);
+}
+unsigned sched_pick_reason(void) { return pick_reason; }
+void sched_fg_snapshot(struct sched_fg_stats *out)
+{
+    uint32_t f = irq_save(); *out = fg_stats; irq_restore(f);
 }
 static bool rq_any(void)
 {
@@ -1293,6 +1371,7 @@ void schedule(void)
         scheduler_stats.starvation_expired++;
         priority_update(prev);
     }
+    if (prev->state == T_BLOCKED && prev == fg_task && !fg_blocked) { fg_blocked = true; fg_blocked_at = g_ticks; }
     if (prev->state == T_BLOCKED) {
         if (!prev->blocked_open) {
             prev->blocked_since=g_ticks; prev->blocked_open=true;
@@ -1333,6 +1412,28 @@ void schedule(void)
         uint32_t ticks = 1; /* credit <= SHARE_BURST_US: at most 3 ticks, no division */
         while (ticks < 8 && credit > ticks * tick) ticks++;
         if (slice_left > ticks) slice_left = ticks;
+    }
+    pick_reason = next == idle_task ? SCHED_PICK_IDLE : pick_pending;
+    /* fx-duke3dperf round 3: the foreground VM keeps the CPU for the rest of
+     * its slice (no 2-tick re-pick that lets ordinary work in); a new slice
+     * opens after a background turn, a sleep that gave the background its
+     * turn, or a first dispatch. Others: a device turn inside the slice, or
+     * a background turn bounded by its end. */
+    if (fg_vm && next == fg_vm) {
+        if (fg_task != next || fg_bg_end || (fg_blocked && g_ticks - fg_blocked_at >= SCHED_FG_BACKGROUND)) {
+            fg_task = next; fg_start = g_ticks; fg_bg_end = 0; fg_stats.slices++;
+        }
+        fg_blocked = false;
+        /* Only a focus-preference dispatch: no device task was ready (the SB
+         * edge's turn stays one tick, so ready device work runs after it). */
+        uint64_t used = g_ticks - fg_start;
+        if (pick_reason == SCHED_PICK_FOCUS && used < SCHED_FG_MIN_SLICE) slice_left = (uint32_t)(SCHED_FG_MIN_SLICE - used);
+    } else if (fg_vm && next != idle_task && fg_vm->state == T_READY) {
+        if (fg_protect) fg_stats.device_turns++;
+        else if (fg_bg_end) {
+            uint64_t left = tick_reached(fg_bg_end) ? 1 : fg_bg_end - g_ticks;
+            if (slice_left > left) slice_left = (uint32_t)left;
+        }
     }
     if (device_urgent(next)) {
         next->state = T_RUNNING; /* already removed from the ready queue */
@@ -1468,6 +1569,13 @@ void sched_tick(void)
         if (rq_any()) g_need_resched = true;
     } else if (slice_left && --slice_left == 0) g_need_resched = true;
     if (g_current == focus_task && focus_ticks >= focus_budget) g_need_resched = true;
+    /* fx-duke3dperf round 3: a ready foreground VM behind ordinary work
+     * (woken from a sleep, or at the end of the background turn) gets the
+     * CPU back at this tick; device service keeps it. */
+    if (fg_vm && fg_vm->state == T_READY && g_current != fg_vm && g_current != idle_task &&
+        g_current->prio != P_DEVICE && g_current->effective_priority < SCHED_SERVICE_MIN &&
+        (!fg_bg_end || tick_reached(fg_bg_end)))
+        g_need_resched = true;
 }
 
 struct task *sched_tasks(void) { return all_tasks; }
@@ -1653,6 +1761,8 @@ void task_reap(struct task *t)
     producer_task_gone(t); /* f1-101: defensive, already done at exit */
     g_task_count--;
     if (last_measured == t) last_measured = 0;
+    if (fg_vm == t) fg_vm = 0;   /* fx-duke3dperf round 3: sched_tick reads its state */
+    if (fg_task == t) { fg_task = 0; fg_bg_end = 0; fg_blocked = false; }
     if (cpu_reap) cpu_reap(t);
     irq_restore(f);
     t->state = T_DEAD;

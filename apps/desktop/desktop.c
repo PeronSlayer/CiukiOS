@@ -296,6 +296,7 @@ static int links_starting;   /* the shell thread's desk_launch_starting, read by
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 #include "links_watch.h"            /* fx-duke3dperf: what a folder signal re-arms */
+#include "settings_memo.h"          /* fx-duke3dperf round 3: desktop.cfg only when its text changed */
 static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
 static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
@@ -1255,6 +1256,7 @@ static void session_folders(struct user_profile *p)
 static int settings_writer_started, verbose_boot, statistics_boot;
 static int settings_reload_pending, settings_reload_request, settings_reload_wallpaper;
 static int settings_snapshot_loaded, settings_snapshot_error;
+static struct cfg_save_memo settings_memo;   /* fx-duke3dperf round 3 */
 static char settings_directory_notice[USERS_PATH];
 static int theme_read_pending;
 static struct desk_wall_worker wallpaper_worker;
@@ -1956,6 +1958,7 @@ static void settings_load(struct desktop *d)
     }
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
+    cfg_save_memo_forget(&settings_memo);   /* fx-duke3dperf round 3: a new session's file */
     d->sh.cfg=user_worker.settings;
     d->input_volatile_mask=0; /* a new session replaces the input configuration */
     desk_spi_durable_end(d);   /* fx-xprocwin round 5: a new session has no session-only SPI write */
@@ -1995,6 +1998,7 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     if (!cfg_writer_read_result(&settings_writer,text,&n,&error)) return 0;
     theme_read_pending=0;
     if (error) return 0; /* polling must never replace a durable theme with defaults */
+    cfg_save_memo_read(&settings_memo,text,n);   /* fx-duke3dperf round 3: another writer's text forgets ours */
     static struct ciuki_settings incoming;
     cfg_defaults(&incoming);
     if(!error) (void)cfg_parse(&incoming,text,n);
@@ -2039,9 +2043,16 @@ static int settings_save(struct desktop *d)
     size_t n=cfg_format(&durable,text,sizeof(text));
     if (!n) { errno=ENOSPC; return -1; }
     if (!settings_writer_started) { errno=EIO; return -1; }
+    /* fx-duke3dperf round 3: the file already holds this text (settings_memo.h); no temporary file, rename
+     * and two fsyncs for a save request that changed nothing. */
+    if (cfg_save_memo_same(&settings_memo,text,n)) {
+        if (cfg_save_memo_skip(&settings_memo))
+            fprintf(stderr,"[desktop] settings unchanged skipped=%u written=%u bytes=%zu\n",settings_memo.skipped,settings_memo.written,n);
+        return 0;
+    }
     int result=cfg_writer_try_submit(&settings_writer,text,n);
     if (result && errno==EAGAIN) { d->sh.want_save=1; return 0; }
-    if (!result) settings_snapshot_loaded=1;
+    if (!result) { settings_snapshot_loaded=1; cfg_save_memo_submitted(&settings_memo,text,n); }
     return result;
 }
 static int media_busy(void);
@@ -3811,6 +3822,7 @@ static void user_service(struct desktop *d)
     memset(&settings_writer,0,sizeof(settings_writer));
     settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx; settings_writer.run_job=run_job;
     settings_writer.run_aux=run_aux;
+    cfg_save_memo_forget(&settings_memo);   /* fx-duke3dperf round 3: another profile's file */
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
@@ -3967,6 +3979,7 @@ static void shell_service(struct desktop *d)
     int save_error;
     desktop_wait("settings-save-result");
     if (settings_writer_started && cfg_writer_result(&settings_writer,&save_error)) {
+        cfg_save_memo_completed(&settings_memo,save_error);   /* fx-duke3dperf round 3 */
         if (!save_error) settings_directory_notice[0]=0;
         else settings_save_failed(d,save_error);
         if (save_error && sh->user_gate && user_switch_saving) {
@@ -4032,6 +4045,8 @@ static void shell_service(struct desktop *d)
     if (settings_reload_pending && !settings_reload_request && settings_writer_started &&
         cfg_writer_read_result(&settings_writer,reload_text,&reload_size,&reload_error)) {
         settings_reload_pending=0;
+        if (reload_error) cfg_save_memo_forget(&settings_memo);   /* fx-duke3dperf round 3 */
+        else cfg_save_memo_read(&settings_memo,reload_text,reload_size);
         if (reload_error && (reload_error!=ENOENT || settings_snapshot_loaded)) {
             settings_snapshot_error=reload_error;
             if (reload_error==EISDIR) settings_save_failed(d,reload_error);

@@ -374,6 +374,42 @@ the worker moves from 404 ms (inherits 7) to 14 ms (inherits 9,
 `[sched] inherit ... level=9 reason=io`); a background process's thread
 still waits the 100 ms step.
 
+### fx-duke3dperf round 3 amendment — the foreground DOS VM's minimum time slice (2026-11-29)
+
+Supersedes, for a focused full-screen or exclusive-foreground DOS VM only,
+the 2-tick re-pick of a playing full-screen VM and the rule that input
+boosts, overdue normal dispatches and the desktop share take precedence over
+DOS preference at every dispatch decision.
+
+- Windows model: SYSTEM.INI `[386Enh] MinTimeSlice`, default 20, "the
+  minimum amount of time (in milliseconds) a virtual machine is allowed to run
+  before other virtual machines can take over" (KB Q83436, Windows 3.1
+  Resource Kit); `Set_Time_Slice_Granularity` sets "the minimum amount of time
+  the time-slice scheduler will allocate to a VM"; the focus VM runs with its
+  foreground priority (`Set_Execution_Focus`); the time slicer's
+  `Cur_Run_VM_Boost` is below every device boost (`Low_Pri_Device_Boost`,
+  `High_Pri_Device_Boost`, `Critical_Section_Boost`, `Time_Critical_Boost`,
+  which VPICD uses to simulate hardware interrupts) (Windows 3.0 DDK, Virtual
+  Device Adaptation Guide ch. 24-25, pcjs.org). The Windows 98 Resource Kit
+  (ch. 25, 28) gives no numeric values.
+- `task.h` `SCHED_FG_MIN_SLICE` (20 ticks of 1 ms) and `SCHED_FG_BACKGROUND`
+  (2 ticks). While the foreground VM is ready and its slice is open, `rq_pop`
+  takes only device service: urgent deadlines and service-level donation, the
+  VM's own SB IRQ edge, the device band (level 16 and above) and the VM's
+  presenter. Input/I/O/frame boosts at levels 10-15, the 100 ms starvation
+  dispatch and the desktop share wait for the background turn that follows
+  the slice. That turn lasts at most 2 ticks, and the VM ends it early when
+  nothing else is ready. Device work runs before the boosted tasks in that turn.
+- A VM that blocks gives its slice up. When it wakes, a new slice opens if it
+  slept at least 2 ticks, otherwise the old slice continues. A ready
+  foreground VM behind ordinary work gets the CPU back at the next tick.
+- The foreground share rate keeps 50 per mille. Its bank is one slice plus
+  its turn (1.1 ms instead of 1 ms), so the share stays 5 %.
+- Records: `group=vm_perf_preempt` (preemptions of the full-screen VM by the
+  scheduler's pick reason, `sched_pick_reason`; slice counters,
+  `sched_fg_snapshot`) and `group=vm_perf_preempt_by` (the four tasks that
+  preempted it most). Evidence: `docs/validation/fx-duke3dperf.md` Round 3.
+
 ### F0-46 interrupt and timer implementation
 
 Research checked 2026-10-19 before implementation: Microsoft DDK

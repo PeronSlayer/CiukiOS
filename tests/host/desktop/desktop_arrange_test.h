@@ -78,6 +78,27 @@ static void arrange_cases(void)
     assert(d.sh.cfg.icon_sort==3 && !d.sh.cfg.icon_auto_arrange);
     assert(!memcmp(&before,&d.sh.icons[named("arr-beta.bmp")].box,sizeof(before)));
     arrange_pick(SH_ACT_ICON_AUTO,0); assert(d.sh.cfg.icon_auto_arrange); arrange_grid();
+    {
+        /* fx-duke3dperf round 3: boot 93 saved desktop.cfg after every shortcut refresh with auto-arranged icons
+         * (desktop#59 barriers of 1.5-3 KB, 0.4-0.85 s each, during Duke Nukem 3D). An unchanged layout must not
+         * ask for a save: five refreshes (the links scans of s2 3492-3578), then one real change. */
+        static char first[CFG_TEXT_MAX], again[CFG_TEXT_MAX];
+        size_t first_n=cfg_format(&d.sh.cfg,first,sizeof(first)); assert(first_n);
+        unsigned saves=0;
+        for (int i=0;i<5;i++) {
+            d.sh.want_save=0; command(DF_REFRESH,-1); arrange_grid();
+            saves+=d.sh.want_save!=0;
+            size_t again_n=cfg_format(&d.sh.cfg,again,sizeof(again));
+            assert(again_n==first_n && !memcmp(first,again,first_n));   /* the same text, line order included */
+        }
+        printf("fx-duke3dperf r3 auto-arranged refreshes=5 save_requests=%u (boot 93: one per refresh)\n",saves);
+        assert(saves==0);
+        int added=fake_file(DESK_FOLDER "/arr-0new.txt",3,1); (void)added;
+        d.sh.want_save=0; command(DF_REFRESH,-1); arrange_grid();
+        assert(d.sh.want_save);   /* a new icon moves the others: saved */
+        command(DF_DELETE,named("arr-0new.txt")-3); confirm(); settle(); assert(named("arr-0new.txt")<0);
+        arrange_grid(); d.sh.want_save=0;
+    }
     desk_menu_open(&d,SH_MENU_ARRANGE,500,200);
     int checked=0; for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_ICON_AUTO) checked=!!(d.sh.menus[0].items[i].flags&SH_ITEM_CHECKED);
     assert(checked); key(DU_KEY_ESC);

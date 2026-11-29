@@ -91,6 +91,11 @@ static void device_audio_poll(void) { }
 static bool producer_over;
 static bool producer_turn(const struct task *t) { (void)t; return false; }
 static void producer_advance(void) { }
+/* fx-duke3dperf round 3 helpers of the extracted sched_tick; the foreground
+ * VM's slice is covered by dos_foreground_share_test.c. */
+static const struct task *fg_vm;
+static uint64_t fg_bg_end;
+static bool tick_reached(uint64_t deadline) { return g_ticks - deadline < (1ull << 63); }
 
 void task_start(struct task *t) { t->state=T_READY;rq_push(t); }
 #include <ciuki/work.h>
