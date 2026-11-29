@@ -232,7 +232,7 @@ class SiS315(unittest.TestCase):
             self.assertTrue(covered, hex(reg))
         for literal in ('0x168F0000', '0x36800000', '0xB68A0000', '0x968A0005', '0x62100000'):
             self.assertIn(literal, spec)
-        for item in range(1, 14):   # exact-chip items E1-E13 (Section 10)
+        for item in range(1, 15):   # exact-chip items E1-E14 (Section 10)
             self.assertRegex(spec, r'(?m)^\| E%d \|' % item)
         for section in ('### 6.2 Depth, stencil', '### 6.4 Texture registers', '### 6.5 Texture environment',
                         '### 6.6 Fog', '### 7.2 The 3D clear', '## 11. The first-use functional test'):

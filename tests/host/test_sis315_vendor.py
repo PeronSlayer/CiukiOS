@@ -17,6 +17,7 @@ from pathlib import Path
 import hashlib
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -34,7 +35,10 @@ CHIPS = {'7': 0x400, '16': 0x800}       # SIS_CHIPVER -> ICD class (spec Section
 SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'mtenv', 'multitex', 'mv',
           'narrow', 'texenv', 'wrap']
 PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6'),
-             ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6')]
+             ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6'),
+             # round 5: tests/host/sis315_vendor/zs_orders.inc
+             ('zso_ds', '6'), ('zso_sd', '6'), ('zso_mask', '6'), ('zso_nodraw', '6'), ('zso_clr', '6'),
+             ('zso_clr0', '6'), ('zso_clrmask', '6'), ('zso_trig', '6'), ('zsel', '6'), ('zstop', '6')]
 PITCH_ALIGN = ('4', '8')     # round 4: DirectDraw pitch alignments the harness hands the ICD
 ZREAD = [('2', '16'), ('6', '32'), ('10', '32')]
 TAG_MARK, TAG_CMDS = 0x4D41524B, 0x434D4453
@@ -87,6 +91,57 @@ def marks(path):
                 else:
                     i += 1
     return out
+
+
+def zs_summary(path):
+    """Round 5: mark -> (packets, state, clear, bit11), parsed exactly as sis315_mesa_test.c parses
+    the CiukiOS streams (tests/host/sis315_vendor/zs_orders.inc): packets counts the 2D and 3D
+    packets; state is the last 0x8B0C written before the mark's first 3D packet or 3D clear block
+    (0x8B00 = 0x00500000), ZS_NONE without either; clear is the 0x8B0C the first 3D clear block
+    writes itself, ZS_NONE when it writes none, ZS_NOCLEAR without a 3D clear; bit11 is 0x8B04 bit 11
+    in that block."""
+    out, current = {}, None
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = {'packets': 0, 'state': 'ZS_NONE', 'clear': 'ZS_NOCLEAR', 'bit11': 0, 'last': None,
+                            'inclear': False, 'stated': False}
+        elif tag == TAG_CMDS and current is not None:
+            m, i = out[current], 0
+            while i < len(words):
+                h = words[i]
+                if h == 0x168F0000 or i + 1 >= len(words):
+                    i += 1
+                elif (h & 0x1FF00000) == 0x16800000 and h >> 30 == 0:
+                    reg, val = h & 0xFFFF, words[i + 1]
+                    if reg == 0x8B0C:
+                        if m['inclear'] and m['clear'] == 'ZS_NONE':
+                            m['clear'] = '0x%08xu' % val
+                        elif not m['inclear']:
+                            m['last'] = val
+                    elif reg == 0x8B00 and val == 0x00500000 and m['clear'] == 'ZS_NOCLEAR':
+                        if not m['stated'] and m['last'] is not None:
+                            m['state'], m['stated'] = '0x%08xu' % m['last'], True
+                        m['inclear'], m['clear'] = True, 'ZS_NONE'
+                    elif reg == 0x8B04 and m['inclear']:
+                        m['bit11'] = val >> 11 & 1
+                    i += 2
+                elif h >> 30 == 2:
+                    m['packets'] += 1
+                    if (h & 0xFFFF0000) == 0xB68A0000 and not m['stated'] and m['last'] is not None:
+                        m['state'], m['stated'] = '0x%08xu' % m['last'], True
+                    m['inclear'] = False
+                    i += 2 + (words[i + 1] & 0xFFFFF)
+                else:
+                    i += 1
+    return {k: (v['packets'], v['state'], v['clear'], v['bit11']) for k, v in out.items()}
+
+
+def zs_table():
+    """The expectation rows of tests/host/sis315_vendor/zs_orders.inc."""
+    text = (HARNESS / 'zs_orders.inc').read_text()
+    rows = re.findall(r'\{"(\w+)", "(\w+)", (\d+), (\w+), (\w+), (\d), (\w+)\}', text)
+    return [(sc, mk, (int(p), st, cl, int(b)), fl) for sc, mk, p, st, cl, b, fl in rows]
 
 
 def last(writes, reg):
@@ -261,6 +316,45 @@ class SiS315Vendor(unittest.TestCase):
             self.assertFalse(any(r == 'packet' for r, _ in t['t_cs0']))
             self.assertEqual(last(t['t_tri0'], 0x8B08) >> 20, z32)
             self.assertEqual(last(t['t_cs5'], 0x8B08) >> 20, zs)
+
+    def test_zs_call_orders(self):
+        """Round 5, spec 6.2/7.2: the 0x8B0C word sisgl.dll sends depends on the GL call order (its
+        per-context shadow, 0x69017DC3/0x690778D0/0x69070E74). Every row of zs_orders.inc's table,
+        which sis315_mesa_test.c also checks against the CiukiOS renderer, against both classes."""
+        rows = zs_table()
+        self.assertEqual(len(rows), 64)
+        for chip in CHIPS:
+            for scene in sorted({r[0] for r in rows}):
+                got = zs_summary(RUN / f'cap.{scene}.{chip}.pf6')
+                for sc, mk, expect, _ in rows:
+                    if sc == scene:
+                        self.assertEqual(got[mk], expect, (chip, scene, mk))
+
+    def test_stencil_clear_zero_and_select_mode(self):
+        """Round 5, spec 6.2: a stencil clear before the switch emits nothing and leaves the words; the
+        switch then shifts them right by two, so bits 26-31 (zero after any 32-bit depth write or fill)
+        become the stencil, and planted non-zero top bits stay as stencil 0x3F (zstop). Calls made
+        in GL_SELECT never switch: later stencil clears emit nothing and the stencil draw goes out in
+        the 32-bit layout (zsel)."""
+        for chip, cls in CHIPS.items():
+            words = {}
+            for line in (RUN / f'log.zstop.{chip}.pf6').read_text(errors='replace').splitlines():
+                if line.startswith('ZSWORD '):
+                    _, when, i, a, b = line.split()
+                    words[(when, int(i))] = (int(a, 16), int(b, 16))
+            for i in range(4):
+                before = words[('before', i)]
+                self.assertEqual(words[('cleared', i)], before, (chip, i))
+                self.assertEqual(words[('switched', i)], (before[0] >> 2, before[1] >> 2), (chip, i))
+                self.assertEqual(words[('switched', i)][0] >> 24, 0)
+                self.assertEqual(words[('switched', i)][1] >> 24, 0x3F)
+            z32 = 0xF08 if cls == 0x400 else 0xF18
+            m = self.capture(f'zsel.{chip}.pf6')
+            for name in ('q_depth', 'q_zsclear', 'q_sdraw'):
+                self.assertEqual(last(m[name], 0x8B08) >> 20, z32, (chip, name))
+            self.assertTrue(last(m['q_sdraw'], 0x8B00) & 0x400000)
+            for name in ('q_sclear', 'q_sclear2'):
+                self.assertFalse(any(r == 'packet' for r, _ in m[name]), (chip, name))
 
     def test_texture_pitch_from_directdraw(self):
         """Round 4, spec 6.4: sisgl.dll programs log2 of the pitch DirectDraw returns, with no minimum

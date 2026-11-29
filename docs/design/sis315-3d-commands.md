@@ -4,7 +4,9 @@ Status: derived 2026-11-28 (fx-sis315 round 2) under the owner decision of 2026-
 extended 2026-11-29 (round 3) with the features the ICD drives on the chip: fog, stencil, culling, mipmaps,
 two texture units, all texture environments, the upload formats, 32-bit depth, the 3D clear and clipping;
 round 4 (2026-11-29, lead decisions 1-2) adds the ICD's 24/8 depth-layout switch and the vendor's texture
-pitch rule (Sections 6.2, 6.4, 7.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+pitch rule (Sections 6.2, 6.4, 7.2); round 5 (2026-11-29, lead decisions 1-2) the ICD's 0x8B0C shadow and its
+dependency on the GL call order, the words of its 3D clears, and what it emits around the layout switch
+(Sections 6.2, 7.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -206,7 +208,7 @@ CiukiOS leaves those three states to Mesa's software path and the verifier refus
 | 0x8B08 | [11:0] | depth pitch in 32-bit words | [C:pitch] |
 | | [18:16] | depth function, `GL_NEVER..GL_ALWAYS` minus 0x200 | [C:zfuncs] |
 | | [31:20] | layout: `0xF00` 16-bit; `0xF08` (class 0x400) / `0xF18` (class 0x800) 32-bit depth; `0xF0B` / `0xF1F` the 24/8 format with stencil | [C:depthclr/pf10 d_clear1; stencil/pf6 s_refmask] |
-| 0x8B0C | [31:24] | stencil write mask; [23:0] `0xFFFFFF` (depth bytes written) or `0` (stencil-only clear); `0xFFFFFFFF` without stencil (written twice per draw) | [C:stencil/s_wmask `0x0F000000`, s_clear_mask] |
+| 0x8B0C | [31:24], [23:0] | the context's shadow word (below, round 5): [31:24] the stencil write mask as last derived or `0xFF`, [23:0] `0xFFFFFF` or `0`; written twice in every state block; the 3D clear's own words in Section 7.2 | [C:stencil/s_wmask `0x0F000000`, s_clear_mask; zso_* scenes] |
 | 0x8B14 | | depth buffer address / 4 | [C:pitch, VM base sweep] |
 | 0x8B50 | [26:24], [15:8], [7:0] | stencil function (`GL_NEVER..` minus 0x200), reference, value mask | [C:stencil/s_refmask `0x02005A3C`] |
 | 0x8B54 | [31:24], [23:20], [19:16], [15:12] | write mask, fail, depth-fail, depth-pass operation: 0 KEEP, 1 ZERO, 2 REPLACE, 3 INCR, 4 DECR, 5 INVERT, 6 INCR_WRAP, 7 DECR_WRAP | [C:stencil/s_op_idi `0xFF345000`, s_op_wrap `0xFF670000`, s_op_z `0xFF234000`] |
@@ -249,17 +251,63 @@ layout `0xF0B`/`0xF1F` for the rest of the context:
   read back shifted right by two after it (`0x02000000` to `0x00800000`, `0x01F80000` to `0x007E0000`),
   upper bits included, and are not shifted again by a second enable [C:zslayout ZSWORD lines].
 
+Round 5 (lead decision 1, what the ICD emits around the switch). Nothing but those two calls switches:
+when they are made in `GL_SELECT` mode the surface stays in the 32-bit layout for the rest of the context, a
+later stencil clear emits nothing, a depth and stencil clear only the 2D depth fill, and a stencil draw is sent
+with the stencil-test bit in the 32-bit layout [C:zsel/q_sclear, q_zsclear, q_sdraw, q_sclear2]. A stencil
+clear before the switch emits only a state block (no packet, no clear) [C:zstrigger/t_cs0, zstop/p_cs0] and
+leaves the depth words as they are; the ICD relies on bits 26-31 of the 32-bit words being zero (every 32-bit
+depth write and 2D fill leaves them zero, Section 6.2 encoding), which the shift at the switch turns into
+stencil 0: words planted with zero top bits read stencil 0 after the switch, the same words planted with bits
+26-31 set read stencil `0x3F` [C:zstop ZSWORD lines, pinned by `test_stencil_clear_zero_and_select_mode`].
+CiukiOS emits exactly that: no switch and no command for a stencil clear before the switch, the depth fill
+alone with a depth clear, and the whole-word shift at the switch. One difference remains: CiukiOS does not
+send the vendor's stencil draw in the 32-bit layout (the verifier refuses stencil with a 32-bit layout because
+what the chip does with it is unknown, exact-chip item E14); such a draw takes Mesa's path, where the
+unswitched surface has no stencil storage.
+
+The 0x8B0C shadow (round 5, lead decision 2). The ICD never computes 0x8B0C from the current GL state alone:
+it keeps the register's value in its context (+0x157AC, emitted by the state block at [D:0x6901306D,
+0x6901317F]) and changes it at three places only:
+
+- context creation: `0xFFFFFFFF` [D:0x69017DC3];
+- the stencil derive (0x690778D0, the context's table slot +0x6FDC, called in the validation pass at
+  [D:0x69097747]): bits [31:24] = the GL stencil write mask, bits [23:0] kept [D:0x69077953-0x69077967];
+- the depth validation that follows it in the same pass (0x69070E74, the context's slot +0x396C, called at
+  [D:0x69097757] and [D:0x69073E2A]): when stencil is enabled and depth is not written (depth test off or depth
+  mask off) the word becomes `0xFF000000`, together with 0x8B00 bit 20 and 0x8B04 bit 11
+  [D:0x69070F4A-0x69070F7F]; otherwise the word is left alone.
+
+Bits [23:0] therefore never return to `0xFFFFFF` once a draw (or a clear) has run with stencil on and no depth
+writes, and bits [31:24] hold `0xFF` rather than the write mask until the next stencil call. The captures
+settle when each step runs [C:zso_ds, zso_sd, zso_mask, zso_nodraw, zso_clr, zso_clr0, zso_clrmask, zso_trig;
+both classes alike; the 64 marks are the table of `tests/host/sis315_vendor/zs_orders.inc`]: the derive runs
+after every `glStencilFunc`, `glStencilOp`, `glStencilMask`, `glClearStencil`, `glEnable`/`glDisable
+(GL_STENCIL_TEST)` and `glPopAttrib` (whatever group was pushed), redundant calls included, also with stencil
+disabled (`0x0FFFFFFF` after `glStencilMask(0x0F)` alone), and never after `glDepthMask`, `glDepthFunc`,
+`glEnable`/`glDisable(GL_DEPTH_TEST)`, `glPushAttrib` or `glClear`; the validation runs at every draw and every
+`glClear` (a colour clear with stencil on and depth off already sets `0xFF000000` [C:zso_nodraw/d_after]).
+Examples: depth then stencil enabled gives `0xFFFFFFFF` [C:zso_ds/a_ds]; stencil then depth gives
+`0xFF000000` [C:zso_sd/b_d]; with the write mask at `0x33` and depth enabled after stencil the word stays
+`0xFF000000` while 0x8B54 carries `0x33` [C:zso_mask/c_don]. Formats without stencil always send
+`0xFFFFFFFF` [C:zso_mask pf10]. CiukiOS keeps the same shadow (`sis315_zs_validate`; the Mesa glue holds it
+per context, wraps those GL entry points in the context's dispatch table because Mesa drops redundant calls
+before its driver hooks, and validates at every draw and `glClear` in `GL_RENDER`); `test_mesa_653_renderer`
+runs the same scenes through Mesa 6.5.3 and compares all 63 marks CiukiOS sends with the vendor's words.
+What the chip does with a word whose bits [23:0] are zero while 0x8B04 bit 11 is clear (depth then written
+by GL's rules, or not at all) is part of exact-chip item E10; the host model writes depth whenever bit 11 is
+clear and, when it is set, only if bits [23:0] are `0xFFFFFF`.
+
 So the 24/8 depth field in the stencil layout is the 32-bit encoding shifted right by two in bits
 [23:0] (1.0 is `0x00800000`), with the stencil in [31:24]; this is the vendor driver's own conversion.
 The ICD's CPU read-back decodes bits [25:0] for both layouts [C:zread/pf6], which is correct only for
 the 32-bit layout; what the chip itself does with bits 24-25 in the stencil layout stays exact-chip item
 E10. CiukiOS: `struct sis315_target.stencil_layout` (the encoder emits `0xF08`/`0xF18` and the 2D depth
 fill until it is set, `0xF0B`/`0xF1F` and the 3D clear afterwards, and refuses stencil draws before it);
-the Mesa glue switches on `glEnable(GL_STENCIL_TEST)` and on a non-zero `glClearStencil` (Mesa's
-`Driver.Enable` and `Driver.ClearStencil`), and also at a stencil draw or clear that finds the surface
-unswitched (a CiukiOS addition for a `glEnable` made in selection or feedback mode, where the ICD skips
-the switch); the platform shifts the depth plane through its span transfers
-(`sis315_planes_stencil_layout`, `sis315_dri.c t_stencil_layout`).
+the Mesa glue switches on `glEnable(GL_STENCIL_TEST)` and on a non-zero `glClearStencil` in `GL_RENDER` (round 5:
+at those GL entry points, redundant calls included, and nowhere else; round 4's CiukiOS addition that also
+switched at a stencil draw, swrast span or clear finding the surface unswitched is gone); the platform shifts
+the depth plane through its span transfers (`sis315_planes_stencil_layout`, `sis315_dri.c t_stencil_layout`).
 
 ### 6.3 Texture units
 
@@ -398,13 +446,23 @@ Once a 24/8 surface is in the stencil layout (Section 6.2), the ICD clears its d
 l_sclear; both classes] (before the switch its depth is cleared as the 32-bit format, with the 2D fill of
 Section 7 [C:zslayout/l_zclear0]): a complete state block, then 0x8B00 =
 `0x00500000` (depth/stencil write and stencil test only), 0x8B04 = `0x00596140` (class 0x400) or
-`0x06006040` (class 0x800) plus bit 11 when only stencil is cleared, the colour surface with 0x8B24 = `0`
-(no colour write), 0x8B08 with function ALWAYS, 0x8B0C = `stencil write mask << 24 | 0x00FFFFFF` when depth
-is cleared (`0x00000000` low bits otherwise), 0x8B50 = `0x07000000 | value << 8 | 0xFF` (ALWAYS), 0x8B54 =
+`0x06006040` (class 0x800) plus bit 11 unless both depth and stencil are cleared, the colour surface with 0x8B24 = `0`
+(no colour write), 0x8B08 with function ALWAYS, 0x8B0C (round 5, below), 0x8B50 = `0x07000000 | value << 8 | 0xFF` (ALWAYS), 0x8B54 =
 `0x00222000` (REPLACE), the clip rectangle of the cleared area, and the pre-transformed quad of Section 4
 with z the clear depth. The ICD's clip rectangle for a whole-window clear names one row past the window
 (0x8B64 maximum = height); CiukiOS names the last row, and its verifier refuses a maximum outside the
 drawable (the vendor-capture diagnostic reports this as the only refusal of those marks).
+
+The clear's 0x8B0C and bit 11 (round 5; round 3 had written bit 11 for stencil-only clears alone and a 0x8B0C
+in every clear) [C:zso_clr, zso_clr0, zso_clrmask; zslayout/l_zclear1]:
+
+| Cleared | 0x8B04 bit 11 | 0x8B0C written by the clear block |
+| --- | --- | --- |
+| stencil only | set | `GL write mask << 24` (the GL mask even when the shadow's top byte is `0xFF` [C:zso_clrmask/h_st0]) |
+| depth only | set | `0x00FFFFFF`, whatever the write mask [C:zso_clr/e_z_mask] |
+| depth and stencil | clear | none: the clear runs under the shadow word of its state block, `0xFF000000` once bits [23:0] are lost [C:zso_clr/e_zs, zso_clrmask/h_zs0] |
+
+CiukiOS: `sis315_emit_clear3d` takes the shadow word for its state block and emits these words.
 
 ## 8. Addresses and the VM base
 
@@ -431,7 +489,10 @@ scenes: clip, cull, envc, filters, fog2, formats, mip, mtenv, multitex, mv, narr
 10: the layout around the first stencil use, with depth words planted in the surface and logged before
 and after it), zstrigger (pixel format 6: `glClearStencil(0)` with a stencil clear, then
 `glClearStencil(5)` alone) and narrow again with the DirectDraw stand-in's pitch alignment at 4 and 8
-bytes (`SIS_PITCHALIGN`). Scenes: clear, tri (Gouraud triangle), depth
+bytes (`SIS_PITCHALIGN`). Round 5 scenes (`tests/host/sis315_vendor/zs_orders.inc`, shared with the Mesa test):
+zso_ds, zso_sd, zso_mask, zso_nodraw, zso_clr, zso_clr0, zso_clrmask and zso_trig (GL call orders for the 0x8B0C
+shadow), zsel (the first-stencil-use calls in `GL_SELECT`) and zstop (planted depth words around a stencil
+clear to 0 and the switch). Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,
 flat, cull), fog, tex/texmodes (A8R8G8B8 and R5G6B5, nearest/linear, repeat/clamp, four environments),
 lines, points, scissor, viewport/depth range, perspective, window sizes 256x256 and 320x200, pitch 1024
@@ -450,7 +511,8 @@ and 2048, display depth 32 and 16 bits.
 | E7 | the per-pixel rules of the round 3 features, which the host model assumes: fog evaluated per vertex from |z_eye| and interpolated; GL's level-of-detail selection and trilinear blend; mirror and border sampling with a transparent black border; the stencil and depth operation order of GL |
 | E8 | 3D idle and reset: `Q_STATUS` bits 28/25 (3D idle, 3D queue empty) as the DDX documents [X:sis310_accel.h:192-204]; reset effect on the 2D engine |
 | E9 | the texture pitch: only the base-two logarithm is carried (Section 6.4); CiukiOS uses the vendor display driver's pitch (row bytes rounded up to 16, so at least 16 bytes); that the chip samples pitches of 16 and 32 bytes as the vendor driver programs them is the board check (the harness used 64-byte pitches for every pixel comparison) |
-| E10 | the 24/8 depth field in the stencil layout: the ICD converts the depth buffer to the 32-bit encoding shifted right by two in bits [23:0] at the first stencil use and keeps the layout (Section 6.2), CiukiOS does the same; that the chip compares and writes that field and leaves bits [31:24] to the stencil (the ICD's own read-back decodes [25:0]) is the board check |
+| E10 | the 24/8 depth field in the stencil layout: the ICD converts the depth buffer to the 32-bit encoding shifted right by two in bits [23:0] at the first stencil use and keeps the layout (Section 6.2), CiukiOS does the same; that the chip compares and writes that field and leaves bits [31:24] to the stencil (the ICD's own read-back decodes [25:0]) is the board check. Round 5 adds the 0x8B0C questions: whether depth is written when 0x8B0C [23:0] is zero and 0x8B04 bit 11 is clear (the ICD's order-dependent shadow sends that after stencil-then-depth enables), and whether the stencil write mask comes from 0x8B0C [31:24] or 0x8B54 [31:24] when they differ (0xFF and 0x33 in `zso_mask/c_don`); the board run draws the zso scenes and reads depth and stencil back |
+| E14 | stencil test with the 32-bit layout (0x8B00 bit 22 with 0x8B08 `0xF08`/`0xF18`), which the ICD sends when the first stencil use happened in `GL_SELECT` [C:zsel/q_sdraw]; the verifier refuses it and CiukiOS draws such a primitive on Mesa's path |
 | E11 | that the transform engine clips primitives crossing the near and far planes (the ICD sends them unclipped, Section 5) and how it treats vertices with w <= 0 |
 | E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
 | E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |

@@ -506,7 +506,7 @@ static void test_encoder(unsigned cls)
         st.stencil = 1; /* stencil needs the Z24S8 surface */
         CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, 3) == -EINVAL);
         st.stencil = 0;
-        CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, .5f, 0, 0, 0) == -EINVAL); /* Z16: 2D fill only */
+        CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, .5f, 0, 0, 0, SIS315_ZS_INIT) == -EINVAL); /* Z16: 2D fill only */
         s.words = small;
         s.count = 0;
     }
@@ -623,7 +623,7 @@ static unsigned scene_stencil(const struct sis315_target *t, uint32_t *buf, unsi
     base_state(t, &st);
     CHECK(!sis315_emit_init(&s, t));
     CHECK(!sis315_emit_fill(&s, t, 0, 0, 0, t->width, t->height, 0xff000000u));
-    CHECK(!sis315_emit_clear3d(&s, t, 0, 0, t->width, t->height, 1, 1.0f, 1, 0, 0xff));
+    CHECK(!sis315_emit_clear3d(&s, t, 0, 0, t->width, t->height, 1, 1.0f, 1, 0, 0xff, SIS315_ZS_INIT));
     /* 1. Write stencil 1 in the left half, no colour. */
     st.stencil = 1; st.stencil_func = 7; st.stencil_ref = 1; st.stencil_mask = 0xff; st.stencil_write = 0xff;
     st.stencil_zpass = 2; st.colour_mask = 0;
@@ -632,7 +632,7 @@ static unsigned scene_stencil(const struct sis315_target *t, uint32_t *buf, unsi
     st.colour_mask = 0xffffffffu; st.stencil_func = 2; st.stencil_zpass = 3;
     CHECK(!sis315_emit_draw(&s, t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffff0000u)));
     /* 3. Stencil-only clear of the top-right quarter under write mask 0x0F, value 0x33. */
-    CHECK(!sis315_emit_clear3d(&s, t, t->width / 2, 0, t->width / 2, t->height / 2, 0, 0, 1, 0x33, 0x0f));
+    CHECK(!sis315_emit_clear3d(&s, t, t->width / 2, 0, t->width / 2, t->height / 2, 0, 0, 1, 0x33, 0x0f, SIS315_ZS_INIT));
     /* 4. Depth test LESS with depth write on the Z24S8 word: a green quad at window z 0.5 in the
      *    bottom half, stencil off. */
     st.stencil = 0; st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;
@@ -893,7 +893,7 @@ static void test_zs_layout(unsigned cls)
     CHECK(!sis315_emit_init(&s, &t));
     CHECK(!sis315_emit_fill(&s, &t, 0, 0, 0, 64, 64, 0xff000000u));
     CHECK(!sis315_emit_fill(&s, &t, 1, 0, 0, 64, 64, sis315_depth32_encode(1.0f)));
-    CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 1.0f, 1, 0, 0xff) == -EINVAL);
+    CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 1.0f, 1, 0, 0xff, SIS315_ZS_INIT) == -EINVAL);
     st.stencil = 1; st.stencil_func = 7; st.stencil_mask = 0xff; st.stencil_write = 0xff;
     CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffffffffu)) == -EINVAL);
     st.stencil = 0; st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;   /* LESS */
@@ -927,7 +927,7 @@ static void test_zs_layout(unsigned cls)
     CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, -.9f, -.9f, 0, 0xff0000ffu)));
     CHECK((last_write(words, s.count, 0x8b08) & 0xfff00000u) == zs);
     CHECK(sis315_emit_fill(&s, &t, 1, 0, 0, 64, 64, 0) == -EINVAL);   /* no 2D depth fill any more */
-    CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, 1.0f, 1, 0, 0xff));
+    CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, 1.0f, 1, 0, 0xff, SIS315_ZS_INIT));
     CHECK(!sis315_emit_pad(&s));
     execute(&b, vram, words, s.count, &m);
     CHECK(inside_binding(&b, &m));
@@ -936,6 +936,106 @@ static void test_zs_layout(unsigned cls)
     CHECK(depthword(vram, &t, 4, 4) == sis315_model_z24s8(1, 0));   /* the 3D clear in the new layout */
     printf("sis315 class 0x%x: 24/8 depth layout (32-bit until the first stencil use, the ICD's conversion, "
            "stencil layout sticky) PASS\n", cls);
+}
+
+/* The clear block's own words (round 5): 0x8B04 and 0x8B0C written after 0x8B00 = 0x00500000 and
+ * before the packet; *b0c = 0x1 when the block writes no 0x8B0C. *state is the last 0x8B0C before. */
+static void clear_words(const uint32_t *w, unsigned n, uint32_t *state, uint32_t *b04, uint32_t *b0c)
+{
+    int in = 0;
+    *state = *b04 = 0;
+    *b0c = 0x1u;
+    for (unsigned i = 0; i + 1 < n;) {
+        uint32_t h = w[i];
+        if (h == 0x168f0000u) { ++i; continue; }
+        if ((h & 0x1ff00000u) == 0x16800000u && !(h >> 30)) {
+            unsigned reg = h & 0xffffu;
+            if (reg == 0x8b00 && w[i + 1] == 0x00500000u) in = 1;
+            else if (reg == 0x8b0c) { if (in) *b0c = w[i + 1]; else *state = w[i + 1]; }
+            else if (reg == 0x8b04 && in) *b04 = w[i + 1];
+            i += 2;
+            continue;
+        }
+        if (h >> 30 == 2) { if (in) return; i += 2 + (w[i + 1] & 0xfffffu); continue; }
+        ++i;
+    }
+}
+
+/* Round 5 (lead decision 2): sisgl.dll's 0x8B0C shadow (sis315_zs_validate; its call orders are
+ * pinned against the vendor's captures by the Mesa test and test_sis315_vendor.py) and its 3D
+ * clear words: bit 11 unless both are cleared, the GL write mask alone for stencil, 0x00FFFFFF for
+ * depth, and no word of its own for both (the state block's shadow applies). The model's reading
+ * (E10): with bit 11, 0x8B0C [23:0] gates depth; without it depth is written. */
+static void test_zs_shadow(unsigned cls)
+{
+    static uint8_t vram[VRAM];
+    struct sis315_3d_layout l;
+    struct sis315_3d_binding b;
+    struct sis315_target t;
+    struct sis315_model m;
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+    uint32_t state, b04, b0c, z = SIS315_ZS_INIT;
+    /* The shadow: creation, a derive with stencil off, stencil on without depth writes, then a derive
+     * with depth writes (the low bits stay lost), no derive (unchanged). */
+    z = sis315_zs_validate(z, 1, 0x0f, 0, 0);
+    CHECK(z == 0x0fffffffu);
+    z = sis315_zs_validate(z, 0, 0x0f, 1, 0);
+    CHECK(z == 0xff000000u);
+    z = sis315_zs_validate(z, 0, 0x33, 1, 1);
+    CHECK(z == 0xff000000u);
+    z = sis315_zs_validate(z, 1, 0x33, 1, 1);
+    CHECK(z == 0x33000000u);
+    CHECK(sis315_zs_validate(SIS315_ZS_INIT, 0, 0x0f, 1, 1) == SIS315_ZS_INIT);
+    layout_z(cls, 64, 64, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z24S8, &t);
+    t.stencil_layout = 1;
+    memset(vram, 0, sizeof vram);
+    base_state(&t, &st);
+    /* Words outside the vendor's set are refused. */
+    CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, 1.0f, 1, 0, 0xff, 0x00ff0000u) == -EINVAL);
+    st.zs_tracked = 1; st.zs_word = 0x12345678u;
+    CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffffffffu)) == -EINVAL);
+    CHECK(!s.count);
+    /* A fresh context's word for a state, without tracking (sis315_emit_draw callers other than the glue). */
+    st.zs_tracked = 0; st.stencil = 1; st.stencil_func = 7; st.stencil_mask = 0xff; st.stencil_write = 0x0f;
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffffffffu)));
+    CHECK(last_write(words, s.count, 0x8b0c) == 0xff000000u);                   /* stencil, no depth writes */
+    s.count = 0; st.depth_test = 1; st.depth_write = 1; st.depth_func = 7;
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffffffffu)));
+    CHECK(last_write(words, s.count, 0x8b0c) == 0x0fffffffu);
+    /* The clears, under a shadow that lost its low bits (0xFF000000) with the GL write mask at 0x0F:
+     * depth only, stencil only (value 0x33), both (value 0x5A). */
+    s.count = 0;
+    CHECK(!sis315_emit_init(&s, &t));
+    CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 0.25f, 0, 0, 0x0f, 0xff000000u));
+    clear_words(words, s.count, &state, &b04, &b0c);
+    CHECK(state == 0xff000000u && (b04 & 0x800u) && b0c == 0x00ffffffu);
+    CHECK(!sis315_emit_pad(&s));
+    execute(&b, vram, words, s.count, &m);
+    CHECK(depthword(vram, &t, 5, 5) == sis315_model_z24s8(0.25f, 0));
+    s.count = 0;
+    CHECK(!sis315_emit_init(&s, &t));
+    CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 0, 0, 1, 0x33, 0x0f, 0xff000000u));
+    clear_words(words, s.count, &state, &b04, &b0c);
+    CHECK(state == 0xff000000u && (b04 & 0x800u) && b0c == 0x0f000000u);
+    CHECK(!sis315_emit_pad(&s));
+    execute(&b, vram, words, s.count, &m);
+    CHECK(depthword(vram, &t, 5, 5) == sis315_model_z24s8(0.25f, 0x03));       /* depth kept, mask 0x0F */
+    s.count = 0;
+    CHECK(!sis315_emit_init(&s, &t));
+    CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 0.5f, 1, 0x5a, 0x0f, 0xff000000u));
+    clear_words(words, s.count, &state, &b04, &b0c);
+    CHECK(state == 0xff000000u && !(b04 & 0x800u) && b0c == 0x1u);
+    CHECK(!sis315_emit_pad(&s));
+    execute(&b, vram, words, s.count, &m);
+    CHECK(inside_binding(&b, &m));
+    /* The model's reading of the vendor's combined clear: depth written (bit 11 clear), stencil under
+     * the shadow's top byte (0xFF), not the GL mask. */
+    CHECK(depthword(vram, &t, 5, 5) == sis315_model_z24s8(0.5f, 0x5a));
+    printf("sis315 class 0x%x: 0x8B0C shadow and the 3D clear words (round 5) PASS\n", cls);
 }
 
 /* ---- diagnostic: the vendor ICD's own streams (not a gate) ------------------------------
@@ -1156,6 +1256,7 @@ int main(void)
         test_selftest(classes[i], 16);
         test_round3(classes[i]);
         test_zs_layout(classes[i]);
+        test_zs_shadow(classes[i]);
     }
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));
     printf("sis315: all host checks PASS\n");

@@ -67,6 +67,12 @@ typedef void (WINAPI *v_subimg)(int, int, int, int, int, int, int, int, const vo
 #define glHint GLF(158, v_2i)
 #define glTexSubImage2D GLF(333, v_subimg)
 #define glPixelStorei GLF(250, v_2i)
+#define glPushAttrib GLF(219, v_ui)
+#define glPopAttrib GLF(218, v_v)
+typedef int (WINAPI *i_i)(int);
+typedef void (WINAPI *v_i_uip2)(int, unsigned *);
+#define glRenderMode GLF(196, i_i)
+#define glSelectBuffer GLF(195, v_i_uip2)
 
 #define ZS_DEPTH 0x1040000u   /* zslayout: the depth surface the ICD allocates for pixel format 6 */
 static volatile int scene_marker;
@@ -126,6 +132,11 @@ static void textri(DWORD *tbl)
     glColor4f(0, 0, 1, 0.25f); glTexCoord2f(0, 1); glVertex3f(0, 0.5f, 0);
     glEnd();
 }
+/* Round 5: the call-order scenes shared with the CiukiOS Mesa test (tests/host/sis315_mesa_test.c). */
+#define ZS_TABLE DWORD *tbl
+#define ZS_WORD(k, i) ((uint32_t *)(vram + ZS_DEPTH) + ((k) ? 256 * 200 + 200 + (i) : (i)))
+#define ZS_LOG(when, i) lg("ZSWORD " when " %d %08x %08x\n", (i), *ZS_WORD(0, (i)), *ZS_WORD(1, (i)))
+#include "zs_orders.inc"
 static uint32_t pattern(unsigned i, unsigned salt) { return 0x80000000u ^ (i * 0x01030507u) ^ (salt * 0x10204080u); }
 static int run_scene3(DWORD *tbl, const char *scene)
 {
@@ -204,6 +215,7 @@ static int run_scene3(DWORD *tbl, const char *scene)
         mark("t_cs5"); glClearStencil(5); tri(tbl, 0, 0, 0); glFinish();
         return 1;
     }
+    if (zs_orders(tbl, scene)) return 1;
     if (!strcmp(scene, "cull")) {
         glEnable(0x0B44);
         mark("c_back"); glCullFace(0x0405); tri(tbl, 0, 0, 0); glFinish();

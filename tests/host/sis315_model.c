@@ -445,12 +445,17 @@ static void pixel(struct sis315_model *m, int x, int y, double z, const float co
         }
         if (enable & 0x100000u) {
             uint8_t *wp = at(m, offset, zbytes, 1);
+            /* Round 5, the model's reading (E10): 0x8B04 bit 11 makes 0x8B0C [23:0] the depth write
+             * mask (the ICD's depth-only 3D clear sets bit 11 with 0x00FFFFFF, its stencil-only
+             * clears and stencil draws without depth writes set it with 0); without bit 11 depth is
+             * written whatever those bits hold (the ICD's draws after its shadow lost them). */
+            int zmask = !(state & 0x800u) || (R(m, 0x8b0c) & 0x00ffffffu) == 0x00ffffffu;
             if (!wp) return;
             if (zbytes == 4) {
-                uint32_t nz = (depth_ok && !(state & 0x800u)) ? (uint32_t)scaled : (uint32_t)old;
+                uint32_t nz = (depth_ok && zmask) ? (uint32_t)scaled : (uint32_t)old;
                 uint32_t nw = s24 ? (uint32_t)st << 24 | (nz & 0x00ffffffu) : (word & ~0x03ffffffu) | (nz & 0x03ffffffu);
                 memcpy(wp, &nw, 4);
-            } else if (depth_ok && !(state & 0x800u)) {
+            } else if (depth_ok && zmask) {
                 uint16_t v = (uint16_t)scaled;
                 memcpy(wp, &v, 2);
             }

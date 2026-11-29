@@ -106,6 +106,11 @@ struct sis315_state {
     unsigned textures;            /* 0, 1 or 2 units */
     struct sis315_texture tex[SIS315_UNITS];
     uint32_t env_colour[SIS315_UNITS];             /* A8R8G8B8; class 0x400 has one shared register */
+    /* 0x8B0C (spec 6.2, round 5). zs_tracked = 1: zs_word is the context's shadow of the register
+     * as sisgl.dll keeps it across draws (sis315_zs_validate; the Mesa glue tracks it); 0: the word
+     * a fresh context sends for this state. Bits [23:0] are 0 or 0xFFFFFF. */
+    unsigned zs_tracked;
+    uint32_t zs_word;
 };
 
 struct sis315_vertex {
@@ -130,10 +135,12 @@ int sis315_emit_init(struct sis315_stream *, const struct sis315_target *);
 int sis315_emit_fill(struct sis315_stream *, const struct sis315_target *, unsigned depth,
                      unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value);
 /* The 3D clear of spec Section 7.2 (SIS315_Z24S8 with stencil_layout set): depth (clear_depth != 0, value z in [0, 1])
- * and/or stencil (clear_stencil != 0, value s under write mask smask) over the rectangle. */
+ * and/or stencil (clear_stencil != 0, value s under write mask smask) over the rectangle. zs is the
+ * 0x8B0C word in force (the context's shadow, SIS315_ZS_INIT for a fresh context): the ICD's
+ * combined depth and stencil clear writes no 0x8B0C of its own and runs under it (round 5). */
 int sis315_emit_clear3d(struct sis315_stream *, const struct sis315_target *, unsigned x, unsigned y,
                         unsigned w, unsigned h, int clear_depth, float z, int clear_stencil,
-                        unsigned s, unsigned smask);
+                        unsigned s, unsigned smask, uint32_t zs);
 /* One batch: the complete state block, the flush, one vertex packet and the end sequence. count is
  * a multiple of the primitive's vertex count and at most SIS315_MAX_PACKET_WORDS / vertex words. */
 int sis315_emit_draw(struct sis315_stream *, const struct sis315_target *,
@@ -145,6 +152,16 @@ int sis315_emit_pad(struct sis315_stream *);
  * inclusive; returns 0 when it is empty. */
 int sis315_clip_rect(const struct sis315_target *, const struct sis315_state *,
                      unsigned *x0, unsigned *y0, unsigned *x1, unsigned *y1);
+
+/* The 0x8B0C shadow sisgl.dll keeps per context (spec 6.2, round 5): SIS315_ZS_INIT at context
+ * creation; at each validation (every draw and every glClear in GL_RENDER), derive != 0 when a
+ * stencil call (glStencilFunc/Op/Mask, glClearStencil, glEnable/glDisable(GL_STENCIL_TEST),
+ * glPopAttrib; redundant calls included) came since the last one: the write mask goes to bits
+ * [31:24]; then stencil enabled without depth writes (depth test off or depth mask off) sets the
+ * word to 0xFF000000. Bits [23:0] never return to 0xFFFFFF in that context. */
+#define SIS315_ZS_INIT 0xFFFFFFFFu
+uint32_t sis315_zs_validate(uint32_t shadow, int derive, unsigned stencil_write, int stencil_on,
+                            int depth_writes);
 
 /* Spec 6.4 and 6.2 helpers shared with the renderer, the spans and the host model. */
 unsigned sis315_texel_bytes(enum sis315_texfmt);

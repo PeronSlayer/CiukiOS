@@ -14,7 +14,9 @@
  * own swrast path, after the hardware stream was submitted. No GPU mapping: the platform supplies
  * submit and upload. Round 4: the 24/8 surface starts in the 32-bit layout and moves to the stencil
  * layout at its first stencil use (glEnable(GL_STENCIL_TEST), glClearStencil with a non-zero
- * value), with the depth contents converted by the platform, as the vendor ICD does.
+ * value), with the depth contents converted by the platform, as the vendor ICD does. Round 5: the
+ * 0x8B0C word follows the vendor ICD's per-context shadow (its dependency on the GL call order), and
+ * nothing but those two calls switches the layout; a stencil clear before it emits nothing.
  */
 #ifndef CIUKI_GPUHIST_SIS315_RENDER_H
 #define CIUKI_GPUHIST_SIS315_RENDER_H
@@ -63,7 +65,11 @@ struct sis315_render {
     struct sis315_render_texture cache[SIS315_RENDER_TEXTURES];
     /* Images specified as GL_RGB with a 5-6-5 packed type: the ICD keeps them 16-bit (spec 6.4). */
     const void *rgb565[SIS315_RENDER_TAGS];
-    void *saved[10];
+    /* sisgl.dll's 0x8B0C shadow (spec 6.2, round 5): the word, and a stencil call since the
+     * last validation. */
+    uint32_t zs_word;
+    int zs_derive;
+    void *saved[15];
     uint32_t words[SIS315_RENDER_WORDS];
 };
 

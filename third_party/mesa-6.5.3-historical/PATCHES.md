@@ -423,3 +423,21 @@ file; CiukiOS additions only:
     alone); `sis315_planes_stencil_layout` shifts every depth word right by two.
 46. `sdk/mesa-historical/sis315_dri.c`: `t_stencil_layout` reads the depth plane from card memory (DRM READ),
     converts it and writes it back (DRM UPLOAD).
+
+## Round 21 (fx-sis315 round 5): the vendor's 0x8B0C shadow and the words around the layout switch
+
+Lead decisions of 2026-11-29 02:33 (directive fx-sis315, Round 5). Still no edit of an upstream driver or core
+file; CiukiOS additions only (item 44's driver hooks are replaced):
+
+47. `sdk/mesa-historical/sis315_emit.c/.h`: `sis315_zs_validate` (the per-context 0x8B0C shadow of `sisgl.dll`:
+    creation `0xFFFFFFFF`, the stencil derive into bits [31:24], `0xFF000000` with stencil and no depth writes);
+    `struct sis315_state.zs_tracked/zs_word` (the state block sends the caller's shadow, or a fresh context's word);
+    `sis315_emit_clear3d` takes the shadow word and sends the vendor's clear words (0x8B04 bit 11 unless both depth
+    and stencil are cleared; 0x8B0C = write mask << 24 for stencil only, `0x00FFFFFF` for depth only, none for
+    both) (`docs/design/sis315-3d-commands.md` 6.2, 7.2).
+48. `sdk/mesa-historical/sis315_render.c/.h`: the shadow per context, validated at every draw and `glClear` in
+    `GL_RENDER`; `glStencilFunc`, `glStencilOp`, `glStencilMask`, `glClearStencil`, `glEnable`/`glDisable`
+    (`GL_STENCIL_TEST`) and `glPopAttrib` are wrapped in the context's dispatch table (`ctx->Exec`, restored at
+    uninstall), because Mesa drops redundant calls before its driver hooks and the vendor acts on every call; the
+    layout switch moves from `Driver.Enable`/`Driver.ClearStencil` to those entry points and happens nowhere else
+    (no switch at a stencil draw, swrast span or clear); a stencil clear before the switch emits nothing.

@@ -3303,3 +3303,37 @@ nothing owed, kept after a quarantine) and the module release.
 
 LANE COMPLETE on host evidence (round 4). Hardware items E1-E13 remain; E9 and E10 are narrowed to the board checks
 the specification names.
+
+## Round 21: the ICD's 0x8B0C shadow and its words around the layout switch (fx-sis315 round 5, 2026-11-29)
+
+Lead decisions of 2026-11-29 02:33 (directive fx-sis315, Round 5), under driver rule 2 (copy the vendor's working
+sequence):
+
+1. Stencil around the layout switch: exactly what `sisgl.dll` emits. A stencil clear before the switch emits no
+   command (the ICD's dispatch carries only its state block) and leaves the depth words; the ICD relies on bits 26-31
+   of the 32-bit words being zero, which the shift at the switch makes stencil 0. The new capture scene `zstop` plants
+   words with zero and with non-zero top bits: they are unchanged by the clear and read stencil 0 and `0x3F` after the
+   switch. The scene `zsel` shows that nothing but `glEnable(GL_STENCIL_TEST)` and a non-zero `glClearStencil` in
+   `GL_RENDER` switches: after those calls in `GL_SELECT` the surface stays in the 32-bit layout, stencil clears emit
+   nothing and a stencil draw goes out in the 32-bit layout. CiukiOS now does exactly that (round 4's extra 3D
+   stencil clear and its switches at a stencil draw, span or clear are gone), with one exception: the stencil draw in
+   the 32-bit layout, which the verifier refuses (exact-chip item E14), takes Mesa's path.
+2. 0x8B0C in stencil draws: the vendor's dependency on GL call order. The ICD keeps the register's value in its
+   context (+0x157AC): `0xFFFFFFFF` at creation (0x69017DC3), the write mask put into bits [31:24] by its stencil
+   derive (0x690778D0, called in the validation pass at 0x69097747), and `0xFF000000` written by the depth validation
+   that follows (0x69070E74, at 0x69097757) when stencil is on and depth is not written (0x69070F4A-0x69070F7F). Eight
+   capture scenes with different call orders (`zso_*`, 64 marks, both classes alike) settle when each step runs: the
+   derive after every stencil call, `glEnable`/`glDisable(GL_STENCIL_TEST)` and `glPopAttrib`, redundant calls
+   included, never after depth calls, `glPushAttrib` or `glClear`; the validation at every draw and `glClear`. The
+   same captures give the 3D clear's words (bit 11 unless both are cleared, the GL mask for a stencil-only clear,
+   `0x00FFFFFF` for depth only, no word for both), which round 3 had transcribed incompletely. CiukiOS keeps the same
+   shadow (`sis315_zs_validate`; the Mesa glue wraps those GL entry points in the context's dispatch table because
+   Mesa drops redundant calls). The scenes are written once (`tests/host/sis315_vendor/zs_orders.inc`) and run by
+   the vendor harness and by Mesa 6.5.3 with the CiukiOS renderer: all 63 marks CiukiOS sends carry the vendor's
+   words. The host model's reading of the word (0x8B04 bit 11 makes 0x8B0C [23:0] the depth write mask) is recorded
+   with exact-chip item E10, which now also names the two questions the order dependence raises on the chip.
+
+### Status
+
+LANE COMPLETE on host evidence (round 5). Hardware items E1-E14 remain (E14 new).
+

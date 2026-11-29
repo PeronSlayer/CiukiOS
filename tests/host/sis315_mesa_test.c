@@ -44,6 +44,7 @@ static struct sis315_3d_binding binding;
 static struct sis315_model model;
 static unsigned long submitted, refused, violations;
 static struct sis315_render render;
+static void zs_record(const uint32_t *words, unsigned count);
 
 /* ---- the platform stand-in: kernel verifier + chip model -------------------------------- */
 
@@ -71,6 +72,7 @@ static int submit(void *ctx, const uint32_t *words, unsigned count)
     violations += model.violations;
     model.violations = 0;
     ++submitted;
+    zs_record(words, count);
     return 0;
 }
 static int upload(void *ctx, unsigned offset, const void *data, unsigned bytes)
@@ -504,6 +506,132 @@ static void scene_fallback(void)
     glDeleteTextures(1, &t);
 }
 
+/* ---- round 5: the GL call orders of tests/host/sis315_vendor/zs_orders.inc --------------------- */
+
+/* The scenes run here exactly as the vendor-ICD harness runs them; each mark's 0x8B0C words are
+ * parsed as zs_summary in test_sis315_vendor.py parses the vendor's captures and compared with the
+ * table of the vendor's words. */
+#define ZS_STEPS 32
+struct zs_step { const char *mark; unsigned packets; uint32_t state, clear, last; unsigned bit11; int have_last, inclear, stated; };
+static struct zs_step zs_steps[ZS_STEPS];
+static int zs_nsteps, zs_on;
+static uint32_t zs_logged[3][4][2];
+
+static void mark(const char *what)
+{
+    CHECK(zs_nsteps < ZS_STEPS);
+    zs_steps[zs_nsteps++] = (struct zs_step){what, 0, 0x1u, 0x2u, 0, 0, 0, 0, 0};
+}
+static void zs_record(const uint32_t *w, unsigned n)
+{
+    struct zs_step *m = zs_on && zs_nsteps ? &zs_steps[zs_nsteps - 1] : 0;
+    for (unsigned i = 0; m && i < n;) {
+        uint32_t h = w[i];
+        if (h == SIS315_NIL || i + 1 >= n) {
+            ++i;
+        } else if ((h & 0x1ff00000u) == 0x16800000u && !(h >> 30)) {
+            unsigned reg = h & 0xffffu;
+            uint32_t v = w[i + 1];
+            if (reg == 0x8b0c) {
+                if (m->inclear && m->clear == 0x1u) m->clear = v;
+                else if (!m->inclear) { m->last = v; m->have_last = 1; }
+            } else if (reg == 0x8b00 && v == 0x00500000u && m->clear == 0x2u) {
+                if (!m->stated && m->have_last) { m->state = m->last; m->stated = 1; }
+                m->inclear = 1;
+                m->clear = 0x1u;
+            } else if (reg == 0x8b04 && m->inclear) {
+                m->bit11 = (v >> 11) & 1u;
+            }
+            i += 2;
+        } else if (h >> 30 == 2) {
+            ++m->packets;
+            if ((h & 0xffff0000u) == SIS315_PACKET3D && !m->stated && m->have_last) { m->state = m->last; m->stated = 1; }
+            m->inclear = 0;
+            i += 2 + (w[i + 1] & 0xfffffu);
+        } else {
+            ++i;
+        }
+    }
+}
+static void tri(void *tbl, float z0, float z1, float z2)
+{
+    (void)tbl;
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0, 0); glVertex3f(-0.5f, -0.5f, z0);
+    glColor3f(0, 1, 0); glVertex3f(0.5f, -0.5f, z1);
+    glColor3f(0, 0, 1); glVertex3f(0.0f, 0.5f, z2);
+    glEnd();
+}
+static void zs_log(const char *when, int i)
+{
+    unsigned k = !strcmp(when, "before") ? 0u : !strcmp(when, "cleared") ? 1u : 2u;
+    uint32_t a, b;
+    memcpy(&a, plane_address(0, 2, (unsigned)i, 0), 4);
+    memcpy(&b, plane_address(0, 2, 100u + (unsigned)i, 100), 4);
+    zs_logged[k][i][0] = a;
+    zs_logged[k][i][1] = b;
+}
+#define ZS_TABLE void *tbl
+#define ZS_WORD(k, i) ((uint32_t *)(void *)plane_address(0, 2, (k) ? 100u + (unsigned)(i) : (unsigned)(i), (k) ? 100u : 0u))
+#define ZS_LOG(when, i) zs_log(when, i)
+#include "sis315_vendor/zs_orders.inc"
+
+static void check_zs_orders(unsigned cls)
+{
+    unsigned compared = 0, vendor_only = 0;
+    for (unsigned sc = 0; sc < sizeof zs_scenes / sizeof zs_scenes[0]; ++sc) {
+        create(cls, 1, SIS315_Z24S8);
+        zs_nsteps = 0;
+        zs_on = 1;
+        /* The harness's preamble (sisload_scene.inc run_scene). */
+        mark("begin");
+        glMatrixMode(GL_PROJECTION); glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+        mark("clear");
+        glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+        CHECK(zs_orders(0, zs_scenes[sc]));
+        glFinish();
+        zs_on = 0;
+        CHECK(!glGetError() && !render.error && !refused && !violations);
+        for (unsigned r = 0; r < sizeof zs_expect / sizeof zs_expect[0]; ++r) {
+            const struct zs_expect *e = &zs_expect[r];
+            const struct zs_step *m = 0;
+            if (strcmp(e->scene, zs_scenes[sc])) continue;
+            if (e->flags & ZS_VENDOR_ONLY) { ++vendor_only; continue; }
+            for (int i = 0; i < zs_nsteps; ++i)
+                if (!strcmp(zs_steps[i].mark, e->mark)) m = &zs_steps[i];
+            CHECK(m);
+            if (m->packets != e->packets || m->state != e->state || m->clear != e->clear ||
+                (e->clear != ZS_NOCLEAR && m->bit11 != e->bit11)) {
+                fprintf(stderr, "class 0x%x %s/%s: packets %u state %08x clear %08x bit11 %u; vendor %u %08x %08x %u\n",
+                        cls, e->scene, e->mark, m->packets, m->state, m->clear, m->bit11, e->packets, e->state,
+                        e->clear, e->bit11);
+                exit(1);
+            }
+            ++compared;
+        }
+        if (!strcmp(zs_scenes[sc], "zstop")) {
+            /* The stencil clear to 0 before the switch left the words; the switch shifted them, so
+             * the top bits became the stencil (0 where they were zero, 0x3F where planted). */
+            for (int i = 0; i < 4; ++i)
+                for (int k = 0; k < 2; ++k) {
+                    CHECK(zs_logged[0][i][k] == (zs_planted[i] | (k ? 0xfc000000u : 0)));
+                    CHECK(zs_logged[1][i][k] == zs_logged[0][i][k]);
+                    CHECK(zs_logged[2][i][k] == zs_logged[0][i][k] >> 2);
+                    CHECK(zs_logged[2][i][k] >> 24 == (k ? 0x3fu : 0u));
+                }
+            CHECK(render.layout_switches == 1);
+        }
+        if (!strcmp(zs_scenes[sc], "zsel")) CHECK(!render.layout_switches && !planes.stencil_layout);
+        destroy();
+    }
+    CHECK(compared + vendor_only == sizeof zs_expect / sizeof zs_expect[0]);
+    printf("sis315 mesa class 0x%x zs call orders: %u marks match the vendor's 0x8B0C words, %u vendor-only\n", cls,
+           compared, vendor_only);
+}
+
 struct scene { const char *name; void (*draw)(void); int expect_hw; enum sis315_depth mode; };
 static const struct scene scenes[] = {
     {"triangle", scene_triangle, 1, SIS315_Z16}, {"depth/cull/perspective/flat", scene_depth, 1, SIS315_Z16},
@@ -550,6 +678,7 @@ int main(void)
     static const unsigned classes[2] = {0x400, 0x800};
     for (unsigned c = 0; c < 2; ++c)
         for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; ++i) run(classes[c], &scenes[i]);
+    for (unsigned c = 0; c < 2; ++c) check_zs_orders(classes[c]);
     printf("sis315 mesa: all checks PASS\n");
     return 0;
 }

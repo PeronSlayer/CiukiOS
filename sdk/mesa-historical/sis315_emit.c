@@ -308,6 +308,29 @@ static int texture_ok(const struct sis315_target *t, const struct sis315_texture
     return 1;
 }
 
+/* Spec 6.2: bits [23:0] of 0x8B0C are all set or all clear in every word the ICD sends. */
+static int zs_ok(uint32_t word) { return (word & 0x00ffffffu) == 0 || (word & 0x00ffffffu) == 0x00ffffffu; }
+
+uint32_t sis315_zs_validate(uint32_t shadow, int derive, unsigned stencil_write, int stencil_on, int depth_writes)
+{
+    /* sisgl.dll: the stencil derive (0x690778D0, writing the shadow at 0x69077953-0x69077967) keeps
+     * bits [23:0] and puts the write mask in [31:24]; the depth validation that follows it in the
+     * same pass (0x69070E74, called at 0x69097757) writes 0xFF000000 when stencil is enabled and
+     * depth is not written (0x69070F4A-0x69070F7F) and otherwise leaves the word alone. */
+    if (derive) shadow = (shadow & 0x00ffffffu) | (stencil_write & 0xffu) << 24;
+    if (stencil_on && !depth_writes) shadow = 0xff000000u;
+    return shadow;
+}
+
+/* The 0x8B0C word of a draw: the context's shadow when the caller keeps it (the Mesa glue), else
+ * what a fresh context sends for the state. */
+static uint32_t zs_word(const struct sis315_target *t, const struct sis315_state *st)
+{
+    if (st->zs_tracked) return st->zs_word;
+    if (t->depth_mode != SIS315_Z24S8 || !st->stencil) return SIS315_ZS_INIT;
+    return sis315_zs_validate(SIS315_ZS_INIT, 1, st->stencil_write, 1, st->depth_test && st->depth_write);
+}
+
 static int state_ok(const struct sis315_target *t, const struct sis315_state *st)
 {
     if (!st || !st->vp_w || !st->vp_h || st->vp_w > 4096 || st->vp_h > 4096 ||
@@ -320,7 +343,8 @@ static int state_ok(const struct sis315_target *t, const struct sis315_state *st
         (st->stencil && (t->depth_mode != SIS315_Z24S8 || !t->stencil_layout || st->stencil_func > 7 || st->stencil_ref > 255 ||
                          st->stencil_mask > 255 || st->stencil_write > 255 || st->stencil_fail > 7 ||
                          st->stencil_zfail > 7 || st->stencil_zpass > 7)) ||
-        !(st->depth_near >= 0 && st->depth_near <= 1 && st->depth_far >= 0 && st->depth_far <= 1))
+        !(st->depth_near >= 0 && st->depth_near <= 1 && st->depth_far >= 0 && st->depth_far <= 1) ||
+        (st->zs_tracked && !zs_ok(st->zs_word)))
         return 0;
     for (unsigned i = 0; i < 16; ++i)
         if (!isfinite(st->matrix[i]) || !isfinite(st->modelview[i])) return 0;
@@ -494,9 +518,9 @@ static void state_block(struct sis315_stream *s, const struct sis315_target *t, 
     w3d(s, 0x8b04, state);
     w3d(s, 0x8ae4, 0);
     w3d(s, 0x8b08, zc);
-    w3d(s, 0x8b0c, st->stencil ? st->stencil_write << 24 : 0xffffffffu);
+    w3d(s, 0x8b0c, zs_word(t, st));
     w3d(s, 0x8b14, t->depth_offset >> 2);
-    w3d(s, 0x8b0c, st->stencil ? st->stencil_write << 24 : 0xffffffffu);
+    w3d(s, 0x8b0c, zs_word(t, st));
     w3d(s, 0x8b18, st->alpha_test ? (st->alpha_func << 24) | (st->alpha_ref << 16) : 0x07000000u);
     w3d(s, 0x8b20, cc);
     w3d(s, 0x8b24, st->colour_mask);
@@ -568,20 +592,21 @@ static const struct sis315_state *identity_state(const struct sis315_target *t, 
 
 int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, unsigned x, unsigned y,
                         unsigned w, unsigned h, int clear_depth, float z, int clear_stencil, unsigned value,
-                        unsigned smask)
+                        unsigned smask, uint32_t zs)
 {
     struct sis315_state st;
     unsigned c, start, x1, y1;
     uint32_t enable, state;
     if (!target_ok(t) || t->depth_mode != SIS315_Z24S8 || !t->stencil_layout || !w || !h || x >= t->width || y >= t->height ||
         w > t->width - x || h > t->height - y || (!clear_depth && !clear_stencil) || value > 255 ||
-        smask > 255 || !(z >= 0 && z <= 1))
+        smask > 255 || !(z >= 0 && z <= 1) || !zs_ok(zs))
         return -EINVAL;
-    if (!clear_stencil) smask = 0;
     if (!room(s, 0)) return -EINVAL;
     c = t->chip_class;
     start = s->count;
     identity_state(t, &st);
+    st.zs_tracked = 1;
+    st.zs_word = zs;
     words(t, &st, &enable, &state);
     state_block(s, t, &st, enable, state, 0, 0, t->width - 1u, t->height - 1u);
     /* Spec 7.2: the clear block (pre-transformed quad, depth/stencil writes only). */
@@ -590,13 +615,17 @@ int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, 
         w3d(s, 0x8a84, 0x84060000);
     }
     w3d(s, 0x8b00, 0x00500000);
-    w3d(s, 0x8b04, (c == SIS315_CLASS_325 ? 0x00596140u : 0x06006040u) | (clear_depth ? 0u : 0x800u));
+    /* Round 5 [C:zso_clr, zso_clr0, zso_clrmask]: bit 11 unless both are cleared. */
+    w3d(s, 0x8b04, (c == SIS315_CLASS_325 ? 0x00596140u : 0x06006040u) | (clear_depth && clear_stencil ? 0u : 0x800u));
     w3d(s, 0x8b20, 0x0c000000u | (t->colour_bpp == 32 ? 0x00330000u : 0u) | (t->colour_pitch / 4u));
     w3d(s, 0x8b28, t->colour_offset >> 1);
     w3d(s, 0x8b08, zmode(t) | 0x00030000u | (t->depth_pitch / 4u));
     w3d(s, 0x8b14, t->depth_offset >> 2);
     w3d(s, 0x8b24, 0);
-    w3d(s, 0x8b0c, smask << 24 | (clear_depth ? 0x00ffffffu : 0u));
+    /* Round 5: a stencil-only clear writes the GL write mask over no depth bytes, a depth-only clear
+     * the depth bytes alone (whatever the mask); the combined clear writes no 0x8B0C and runs under
+     * the shadow word of the state block above [C:zso_clrmask/h_st0, h_zs0, h_z]. */
+    if (!(clear_depth && clear_stencil)) w3d(s, 0x8b0c, clear_stencil ? smask << 24 : 0x00ffffffu);
     w3d(s, 0x8b50, 0x07000000u | value << 8 | 0xffu);
     w3d(s, 0x8b54, 0x00222000);
     x1 = x + w - 1u;
