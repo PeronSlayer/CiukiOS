@@ -31,7 +31,7 @@ static struct sis315_render *lookup(GLcontext *ctx)
 
 /* Saved driver hooks (r->saved[]). */
 enum { SAVED_CLEAR, SAVED_FINISH, SAVED_FLUSH, SAVED_TEXIMAGE2D, SAVED_TEXSUBIMAGE2D,
-       SAVED_DELETETEXTURE, SAVED_SPANSTART, SAVED_COPYTEX };
+       SAVED_DELETETEXTURE, SAVED_SPANSTART, SAVED_COPYTEX, SAVED_ENABLE, SAVED_CLEARSTENCIL };
 
 /* ---- submission ---------------------------------------------------------------------- */
 
@@ -66,6 +66,52 @@ static int append(struct sis315_render *r, emitter fn, void *arg)
         if (e) return e;
     }
     return -ENOSPC;
+}
+
+/* ---- the 24/8 depth layout (spec 6.2, round 4) -------------------------------------------- */
+
+/* sisgl.dll keeps the 24/8 surface in the 32-bit layout (0x8B08 0xF08/0xF18, depth cleared with the
+ * 2D fill) until the context's first stencil use: glEnable(GL_STENCIL_TEST) (its glEnable at
+ * 0x69103B56) or glClearStencil with a value that is non-zero in the stencil bits (0x6910055A).
+ * Both call 0x69077BB4, which runs once per context (flag 0x10 of its context byte +0x15F85), only
+ * in GL_RENDER mode and with a stencil buffer: it shifts every word of the depth buffer right by
+ * two, shifts its depth clear value the same way and programs the stencil layout 0xF0B/0xF1F,
+ * which then stays for the context. CiukiOS does the same; it also switches when a stencil draw
+ * or clear finds the surface unswitched (a glEnable made in selection or feedback mode, where the
+ * ICD skips the switch). 1 when the surface is in the stencil layout. */
+static int stencil_layout(GLcontext *ctx, struct sis315_render *r)
+{
+    int e;
+    if (r->target.depth_mode != SIS315_Z24S8) return 0;
+    if (r->target.stencil_layout) return 1;
+    if (ctx->RenderMode != GL_RENDER || !ctx->Visual.stencilBits || !r->hooks.stencil_layout) return 0;
+    /* Draws already in the stream run on the 32-bit layout before the CPU converts the words. */
+    e = sis315_render_flush(r);
+    if (!e) e = r->hooks.stencil_layout(r->hooks.ctx);
+    if (e) {
+        if (!r->error) r->error = e;
+        return 0;
+    }
+    r->target.stencil_layout = 1;
+    r->layout_switches++;
+    return 1;
+}
+
+static void enable(GLcontext *ctx, GLenum cap, GLboolean state)
+{
+    struct sis315_render *r = lookup(ctx);
+    void (*saved)(GLcontext *, GLenum, GLboolean) =
+        r ? (void (*)(GLcontext *, GLenum, GLboolean))r->saved[SAVED_ENABLE] : 0;
+    if (r && cap == GL_STENCIL_TEST && state) (void)stencil_layout(ctx, r);
+    if (saved) saved(ctx, cap, state);
+}
+
+static void clear_stencil(GLcontext *ctx, GLint value)
+{
+    struct sis315_render *r = lookup(ctx);
+    void (*saved)(GLcontext *, GLint) = r ? (void (*)(GLcontext *, GLint))r->saved[SAVED_CLEARSTENCIL] : 0;
+    if (r && ((GLuint)value & ((1u << ctx->Visual.stencilBits) - 1u))) (void)stencil_layout(ctx, r);
+    if (saved) saved(ctx, value);
 }
 
 /* ---- texture heap ------------------------------------------------------------------------ */
@@ -434,7 +480,7 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
     }
     if (ctx->Stencil.Enabled && ctx->Visual.stencilBits) {
         GLint ref = ctx->Stencil.Ref[0];
-        if (ctx->Stencil._TestTwoSide || r->target.depth_mode != SIS315_Z24S8 ||
+        if (ctx->Stencil._TestTwoSide || r->target.depth_mode != SIS315_Z24S8 || !stencil_layout(ctx, r) ||
             !stencil_op(ctx->Stencil.FailFunc[0], &st->stencil_fail) ||
             !stencil_op(ctx->Stencil.ZFailFunc[0], &st->stencil_zfail) ||
             !stencil_op(ctx->Stencil.ZPassFunc[0], &st->stencil_zpass))
@@ -666,6 +712,9 @@ static void span_start(GLcontext *ctx)
     struct sis315_render *r = lookup(ctx);
     if (r) {
         void (*saved)(GLcontext *) = (void (*)(GLcontext *))r->saved[SAVED_SPANSTART];
+        /* swrast's stencil test writes the stencil byte: the surface goes to the stencil layout
+         * first, as for a hardware stencil draw. */
+        if (ctx->Stencil.Enabled) (void)stencil_layout(ctx, r);
         (void)sis315_render_flush(r);
         if (saved) saved(ctx);
     }
@@ -706,9 +755,10 @@ static int emit_clear3d(struct sis315_stream *s, void *arg)
 }
 
 /* Clears in hardware as the ICD does (spec 7): colour and 16/32-bit depth with the 2D fill,
- * the Z24S8 surface (depth and/or stencil) with the 3D clear of spec 7.2, inside the scissor
- * box (Mesa's _Xmin.._Ymax, GL origin bottom-left). Partial colour masks, partial depth masks
- * and other buffers go to Mesa. */
+ * the Z24S8 surface (depth and/or stencil) with the 3D clear of spec 7.2 once it is in the
+ * stencil layout, its depth with the 2D fill of the 32-bit word before, inside the scissor box
+ * (Mesa's _Xmin.._Ymax, GL origin bottom-left). Partial colour masks, partial depth masks and
+ * other buffers go to Mesa. */
 static void clear(GLcontext *ctx, GLbitfield mask)
 {
     struct sis315_render *r = lookup(ctx);
@@ -747,7 +797,21 @@ static void clear(GLcontext *ctx, GLbitfield mask)
         GLclampd d = ctx->Depth.Clear < 0 ? 0 : ctx->Depth.Clear > 1 ? 1 : ctx->Depth.Clear;
         int depth = (mask & BUFFER_BIT_DEPTH) && ctx->Depth.Mask;
         int stencil = (mask & BUFFER_BIT_STENCIL) && ctx->Visual.stencilBits && r->target.depth_mode == SIS315_Z24S8;
-        if (r->target.depth_mode == SIS315_Z24S8 && (depth || stencil)) {
+        if (stencil && !r->target.stencil_layout) {
+            /* Before the first stencil use the clear value is 0 in the stencil bits (a non-zero
+             * glClearStencil switched the layout). A depth clear of the whole word with the 2D
+             * fill leaves stencil 0 after the conversion, and the ICD emits nothing for the
+             * stencil then (zstrigger/t_cs0 and depthclr captures). A stencil clear without that
+             * depth fill switches the layout and uses the 3D clear (a CiukiOS addition: the ICD
+             * emits nothing at all for it and relies on the 32-bit layout's zero top bits). */
+            if (depth && !(ctx->Stencil.Clear & 0xffu)) {
+                stencil = 0;
+                rest &= ~BUFFER_BIT_STENCIL;
+            } else {
+                (void)stencil_layout(ctx, r);
+            }
+        }
+        if (r->target.depth_mode == SIS315_Z24S8 && r->target.stencil_layout && (depth || stencil)) {
             struct clear3d_args c = {&r->target, x, y, w, h, depth, (float)d, stencil,
                                      ctx->Stencil.Clear & 0xffu, ctx->Stencil.WriteMask[0] & 0xffu};
             if (!append(r, emit_clear3d, &c)) {
@@ -834,7 +898,9 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         &_tnl_point_attenuation_stage, &_tnl_vertex_program_stage, &sis315_stage, &_tnl_render_stage, 0};
     struct swrast_device_driver *sw;
     unsigned slot = CONTEXTS;
-    if (!ctx || !r || !r->hooks.submit || !r->hooks.upload || !r->heap_bytes) return -EINVAL;
+    if (!ctx || !r || !r->hooks.submit || !r->hooks.upload || !r->heap_bytes ||
+        (r->target.depth_mode == SIS315_Z24S8 && !r->hooks.stencil_layout))
+        return -EINVAL;
     for (unsigned i = 0; i < CONTEXTS; ++i)
         if (!contexts[i].ctx && slot == CONTEXTS) slot = i;
     if (slot == CONTEXTS) return -ENOSPC;
@@ -848,7 +914,11 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
     r->saved[SAVED_TEXSUBIMAGE2D] = (void *)ctx->Driver.TexSubImage2D;
     r->saved[SAVED_COPYTEX] = (void *)ctx->Driver.CopyTexSubImage2D;
     r->saved[SAVED_DELETETEXTURE] = (void *)ctx->Driver.DeleteTexture;
+    r->saved[SAVED_ENABLE] = (void *)ctx->Driver.Enable;
+    r->saved[SAVED_CLEARSTENCIL] = (void *)ctx->Driver.ClearStencil;
     ctx->Driver.Clear = clear;
+    ctx->Driver.Enable = enable;
+    ctx->Driver.ClearStencil = clear_stencil;
     ctx->Driver.Finish = finish;
     ctx->Driver.Flush = flush;
     ctx->Driver.TexImage2D = tex_image_2d;
@@ -886,6 +956,8 @@ void sis315_render_uninstall(GLcontext *ctx)
                                                       GLsizei, GLsizei))r->saved[SAVED_COPYTEX];
             ctx->Driver.DeleteTexture = (void (*)(GLcontext *, struct gl_texture_object *))
                                             r->saved[SAVED_DELETETEXTURE];
+            ctx->Driver.Enable = (void (*)(GLcontext *, GLenum, GLboolean))r->saved[SAVED_ENABLE];
+            ctx->Driver.ClearStencil = (void (*)(GLcontext *, GLint))r->saved[SAVED_CLEARSTENCIL];
             _swrast_GetDeviceDriverReference(ctx)->SpanRenderStart =
                 (void (*)(GLcontext *))r->saved[SAVED_SPANSTART];
             contexts[i].ctx = 0;

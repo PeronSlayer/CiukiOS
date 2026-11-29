@@ -502,8 +502,9 @@ FAMILIES = [
             "guard band and the pre-transformed clear quad (the verifier relies on it); E6 in-queue vertex packets without the "
             "AGP vertex buffer on both classes; E7 the per-pixel rules of fog, LOD selection, mirror/border sampling and the "
             "stencil/depth order (model assumptions); E8 3D idle/reset (Q_STATUS bits 28/25) and its effect on the 2D engine; "
-            "E9 texture pitches under 64 bytes; E10 the 24/8 depth field (the ICD switches 0x8B08 layouts with stencil, "
-            "CiukiOS keeps one); E11 near/far clipping by the transform engine; E12 the first-use functional test's two pixels; "
+            "E9 sampling at the vendor display driver's 16- and 32-byte texture pitches (the harness compared pixels at 64); "
+            "E10 the chip's 24/8 depth field in the stencil layout (CiukiOS converts and switches as the ICD does, the "
+            "32-bit encoding shifted right by two); E11 near/far clipping by the transform engine; E12 the first-use functional test's two pixels; "
             "E13 the unit +0x14 texture-invalidate word and the border colour register. A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",

@@ -115,6 +115,10 @@ EXACT={
         '{"sis300"}, {"sis315"}, {"neomagic"}, {"nv2d"}, {"unichrome"}, {"tdfx"}, {"riva128"},',
         '{"vmwaresvga"}, {"s3savage"}, {"s3trio64"}, {"s3virge"}, {"i740"}, {"i810"}, {"intel2d"},',
     },
+    # fx-sis315 (round 3 line, allowance added in round 4): opengl32's declarative family -> DLL table
+    'sdk/win32/opengl32/module.c': {
+        'case GL_MODULE_FAMILY_SIS315: return "ciukigl-sis315.dll";',
+    },
     # fx-integfix6: the 3D add-in boards' declarative table (ciuki/display_addin.h)
     'src/kernel/drivers/video/addin.c': {
         '{.stub_id="voodoo", .token=CIUKI_DRM_VOODOO_TOKEN, .binding=KMOD_BINDING_NONE},'

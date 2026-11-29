@@ -3258,3 +3258,48 @@ LANE COMPLETE on host evidence: renderer, verifier, owner wiring with the functi
 DRM frontend with the swap, and WGL registration. No hardware run exists: E1-E13 (specification Section 10 and
 the ledger) need a class 0x400 (315PRO/650/661/741) or class 0x800 (330/660/760) board; the canonical build and
 the module link of SIS.CKM are the lead's integration check.
+
+## Round 20: the ICD's 24/8 depth layout, the vendor texture pitch, the session unit on the host (fx-sis315 round 4, 2026-11-29)
+
+Lead decisions of 2026-11-29 01:51 (directive fx-sis315, Round 4), under driver rule 2 (copy the vendor's working
+sequences):
+
+1. 24/8 depth layout: what the vendor driver does. `sisgl.dll` keeps a 24/8 surface in the 32-bit layout
+   (`0xF08`/`0xF18`, depth cleared with the 2D fill) until the context's first stencil use, `glEnable(GL_STENCIL_TEST)`
+   or a non-zero `glClearStencil`; its routine at 0x69077BB4 then shifts every depth word right by two on the CPU,
+   shifts the depth clear value, and programs the stencil layout `0xF0B`/`0xF1F` for the rest of the context (once,
+   GL_RENDER mode, stencil buffer present). Round 4's capture scenes `zslayout` and `zstrigger` and planted depth
+   words show each step (specification Section 6.2). The conversion also settles the depth field the model already
+   used: the 32-bit encoding shifted right by two in bits [23:0] is the vendor driver's own. CiukiOS now does the
+   same: `sis315_target.stencil_layout` in the encoder, the switch in the Mesa glue's `Driver.Enable` and
+   `Driver.ClearStencil` hooks (and, a CiukiOS addition, at a stencil draw or clear that finds the surface unswitched),
+   the depth plane shifted by the platform through its span transfers (`sis315_planes_stencil_layout`, DRM READ and
+   UPLOAD of the depth plane in `ciukigl-sis315.dll`). Round 3's fixed stencil layout is gone.
+2. Minimum texture pitch: the vendor's. `sisgl.dll` enforces none: it programs the logarithm of the pitch DirectDraw
+   returns (4- and 8-byte pitches accepted in the harness). The vendor's pitch is its display driver's: `sisgrv.dll`
+   6.14.10.3652 DdCreateSurface (0x47AC2) gives a surface with an RGB pixel format `lPitch = (bits * width / 8 + 15)
+   & ~15` (0x47FF5-0x48021), so 16 bytes minimum. `sis315_texture_pitch` is that formula (unchanged results for the
+   power-of-two widths GL 1.x allows).
+3. Merge route: unchanged on this branch (`scripts/win32/sis315.py` stays until the lead moves it into
+   `scripts/win32/glmodules.py` after fx-i740 and fx-gpuhist).
+4. `test_accellost`: sis315 is the seventh worker family. The fixture's family indices are now generated
+   (`accellost_family_ids.h`, `ACCELLOST_<NAME>` from the test's family table) and each descriptor's real
+   `attempt_retire` symbol is passed in (`HEALTHY_RETIRE`), so no fixture compares a raw index; the healthy-owner
+   fixture compiles `sis315_3d_gl.c` itself for sis315 (the session's marker owed after a stop under the presenter,
+   retired by the worker; the five injected CLEAR failures block the restart until retried, as `display_driver.h`
+   requires of a retirement).
+
+Then: `tests/host/sis315_session_test.c` compiles the kernel session unit `sis315_3d_gl.c` with a fake kernel
+(registry, MMIO view, marker files, presenter section, the DDX copy) over the production DRM transport (`drm.c`,
+`render3d.c`), owner, verifier and executor, with the host chip model as the engine. Both classes: the attempt
+marker, the first-use functional test passing, failing with wrong pixels (only the 3D path lost: marker retained,
+`plan()` and the transport refuse, never retired) and hanging (provider quarantined), a retained or unwritable
+earlier marker, copied streams and refusals, the idle barrier, pitch-aware plane transfers (packed rows onto a
+2432-byte pitch for a 600-pixel mode), the swap through the DDX's copy and its CPU fallback, a copy fault
+quarantining, the provider's stop under the presenter without file I/O, `attempt_retire` (cleared, error returned,
+nothing owed, kept after a quarantine) and the module release.
+
+### Status
+
+LANE COMPLETE on host evidence (round 4). Hardware items E1-E13 remain; E9 and E10 are narrowed to the board checks
+the specification names.

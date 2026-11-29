@@ -1,4 +1,4 @@
-"""fx-sis315 rounds 2-3: SiS 315/330 3D renderer, verifier, owner and chip model (host only).
+"""fx-sis315 rounds 2-4: SiS 315/330 3D renderer, verifier, owner, session unit and chip model (host only).
 
 Grammar: docs/design/sis315-3d-commands.md. No QEMU, image, i386 execution or
 physical device. The optional vendor-capture diagnostic runs only when the ignored
@@ -48,6 +48,7 @@ class SiS315(unittest.TestCase):
             self.assertEqual(out.count('mutation sweep'), 6)
             self.assertEqual(out.count('first-use functional test'), 4)
             self.assertEqual(out.count('round 3 scenes'), 2)
+            self.assertEqual(out.count('24/8 depth layout (32-bit until the first stencil use'), 2)
 
     @classmethod
     def setUpClass(cls):
@@ -91,6 +92,26 @@ class SiS315(unittest.TestCase):
         print(result[-4000:], flush=True)
         return result
 
+    def test_kernel_session_unit(self):
+        """Round 4: sis315_3d_gl.c itself over a fake kernel (tests/host/sis315_session_test.c): the
+        production DRM transport (drm.c, render3d.c), owner, verifier and executor, the chip model as
+        the engine; marker, first-use test, losing the 3D path, swap, transfers, stop and retire."""
+        video = ROOT / 'src/kernel/drivers/video'
+        with tempfile.TemporaryDirectory(prefix='sis315-session-', dir=parent()) as temp:
+            binary = Path(temp) / 'session'
+            subprocess.run(['nice', '-n', '19', 'clang', *SANITIZE, '-D_DEFAULT_SOURCE', '-D_GNU_SOURCE',
+                            '-Wno-unused-function', '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT),
+                            '-I', str(SDK), '-I', str(ROOT / 'tests/host'), str(ROOT / 'tests/host/sis315_session_test.c'),
+                            str(video / 'drm/drm.c'), str(video / 'render3d.c'), *map(str, KERNEL_UNITS),
+                            str(ROOT / 'tests/host/sis315_model.c'), str(SDK / 'sis315_emit.c'),
+                            str(ROOT / 'src/kernel/lib/fmt.c'), str(ROOT / 'tests/host/display_driver_stubs.c'),
+                            '-lm', '-o', str(binary)], check=True, timeout=600)
+            out = subprocess.run(['nice', '-n', '19', str(binary)], check=True, timeout=600, capture_output=True,
+                                 text=True).stdout
+            print(out[-4000:], flush=True)
+            self.assertIn('sis315 session: all checks PASS', out)
+            self.assertEqual(out.count('sis315 session class'), 6)
+
     def test_mesa_653_renderer(self):
         """Real GL calls through the pinned Mesa 6.5.3 core and the CiukiOS stage."""
         strict = ['-Wall', '-Wextra', '-Werror']
@@ -98,8 +119,9 @@ class SiS315(unittest.TestCase):
                    SDK / 'sis315_emit.c', ROOT / 'tests/host/sis315_model.c', *KERNEL_UNITS]
         result = self.link_and_run('mesa', [(s, strict) for s in sources], strict)
         self.assertIn('sis315 mesa: all checks PASS', result)
-        # Eight hardware scenes per class (round 3: fog/clip, stencil/Z24S8, Z32, mipmaps/units/formats).
-        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 16)
+        # Nine hardware scenes per class (round 3: fog/clip, stencil/Z24S8, Z32, mipmaps/units/formats;
+        # round 4: the 24/8 layout switch).
+        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 18)
         self.assertEqual(len(re.findall(r'hw batches +0, sw batches +[1-9]', result)), 2)
 
     def test_wgl_module_path(self):

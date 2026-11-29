@@ -403,3 +403,23 @@ the tree; the PE module applies the same build-copy patches as the host tests (i
     (context, visual and framebuffer creation over `sdk/mesa/device.c`, the transport of streams as DRM CONTROL
     records of family 17, texel uploads from the device's RAM image, span read/write-back), the `cm_*` boundary
     of `ciukigl-sis315.dll` and its PE build (Gallium PE profile, as `ciukigl-i740.dll`).
+
+## Round 20 (fx-sis315 round 4): the vendor's 24/8 depth layout and texture pitch
+
+Lead decisions of 2026-11-29 01:51 (directive fx-sis315, Round 4). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+43. `sdk/mesa-historical/sis315_emit.c/.h`: `struct sis315_target.stencil_layout`. A 24/8 surface is programmed in
+    the 32-bit layout (and its depth cleared with the 2D fill) until the flag is set, in the stencil layout (and
+    cleared with the 3D clear) afterwards; stencil draws need the flag. `sis315_texture_pitch` is the vendor
+    display driver's rule, row bytes rounded up to 16 (`docs/design/sis315-3d-commands.md` 6.2, 6.4).
+44. `sdk/mesa-historical/sis315_render.c/.h`: the layout switch as `sisgl.dll` does it, on Mesa's `Driver.Enable`
+    (`GL_STENCIL_TEST`) and `Driver.ClearStencil` (non-zero), and at a stencil draw, swrast span or clear that finds
+    the surface unswitched; the pending stream is submitted, then the new `stencil_layout` platform hook converts
+    the depth plane. Before the switch a depth clear uses the 2D fill of the 32-bit word and a stencil clear to 0
+    together with it emits nothing (the ICD's behaviour).
+45. `sdk/mesa-historical/sis315_spans.c/.h`: the planes carry the layout; the 24/8 depth reads as the 32-bit word
+    before the switch, and the surface has no stencil storage then (stencil reads 0, writes leave the depth word
+    alone); `sis315_planes_stencil_layout` shifts every depth word right by two.
+46. `sdk/mesa-historical/sis315_dri.c`: `t_stencil_layout` reads the depth plane from card memory (DRM READ),
+    converts it and writes it back (DRM UPLOAD).

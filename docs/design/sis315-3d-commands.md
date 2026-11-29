@@ -2,8 +2,9 @@
 
 Status: derived 2026-11-28 (fx-sis315 round 2) under the owner decision of 2026-11-28 10:43 (option 1);
 extended 2026-11-29 (round 3) with the features the ICD drives on the chip: fog, stencil, culling, mipmaps,
-two texture units, all texture environments, the upload formats, 32-bit depth, the 3D clear and clipping.
-This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+two texture units, all texture environments, the upload formats, 32-bit depth, the 3D clear and clipping;
+round 4 (2026-11-29, lead decisions 1-2) adds the ICD's 24/8 depth-layout switch and the vendor's texture
+pitch rule (Sections 6.2, 6.4, 7.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -18,6 +19,8 @@ Two evidence kinds are used; every item below carries one tag.
   driver, recorded by a CiukiOS interoperability harness (Section 9) while it ran small GL programs.
 - **[D:address]** static disassembly of the same ICD (`llvm-objdump`/`objdump -d -M intel`), with the virtual
   address of the instruction that establishes the fact (image base 0x69000000).
+- **[V:address]** static disassembly of the A0400 display driver `sisgrv.dll` (6.14.10.3652, image base
+  0x00010000), round 4 only.
 - **[X:file:line]** a public open-source file in the tree (the X.Org `xf86-video-sis-0.12.0` DDX).
 
 Round 3 captures are tagged **[C:scene/mark]**: the scene of the harness and the marker the harness
@@ -34,7 +37,7 @@ redistributed): `third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me
 | A0400 | `sisgl.dll` (ICD, internal name OGLDRV.dll) | 6.14.10.3652 (INF `DriverVer=01/25/2005`) | `2480ce94628389c6a484e81dd025b5f87326e5e07ef6eb7ac0a21be55b32fe15` |
 | A1600 | `sisgl.dll` | 6.14.10.3611 (INF `DriverVer=08/05/2004`) | `d97dbe9486962a1a1ddbf35d80537e7e9bb262e800202f5dfc19e2985a2a99d4` |
 | A0400 | `sisgr.inf` | | `ea2321eca054695fc59c97985192425fd61aed3eba397461b365dc951e5fec6a` |
-| A0400 | `sisgrv.dll` (display driver) | | `a887da1d51653b79545666a64474e9076be48fa57e721a01c2aa8e5ac0186904` |
+| A0400 | `sisgrv.dll` (display driver) | 6.14.10.3652 | `a887da1d51653b79545666a64474e9076be48fa57e721a01c2aa8e5ac0186904` |
 | A0400 | `sisgrp.sys` (miniport) | | `3ddebef431c47c4d4ad66d607a93f76df0434e61b2de5609414480bc72ab3b3d` |
 
 All addresses below refer to the A0400 build unless stated. `sisgr.inf` (A0400) binds PCI 1039:0325,
@@ -223,12 +226,40 @@ shifted right by four with the exponent rebased, so that 1.0 is `0x02000000`, 0.
 [C:zread/pf10, the ICD's own CPU read-back of planted words; depthclr/pf10 for the 2D clear value]. CiukiOS
 uses this encoding for the 32-bit layout (`sis315_depth32_encode`/`_decode`).
 
-The 24/8 format: the ICD's read-back takes the stencil from bits [31:24] and decodes the depth from bits
-[25:0] with the same function [C:zread/pf6], and it programs the stencil layout `0xF0B`/`0xF1F` only while
-stencil is enabled, the plain 32-bit layout `0xF08`/`0xF18` otherwise [C:stencil/pf6 clear, depthclr/pf6].
-The two depth fields overlap in bits 24-25, so the hardware's real 24/8 depth field is not determined by
-the captures. CiukiOS keeps the stencil layout for every draw on a 24/8 surface and uses, in its model, the
-32-bit encoding shifted right by two in bits [23:0] (exact-chip item E10).
+The 24/8 format (round 4, lead decision 1: CiukiOS does what the ICD does). The ICD keeps a 24/8 surface
+in the plain 32-bit layout `0xF08`/`0xF18` until the context's first stencil use, and then in the stencil
+layout `0xF0B`/`0xF1F` for the rest of the context:
+
+- The switch is one routine, 0x69077BB4, called from `glEnable(GL_STENCIL_TEST)` [D:0x69103B56] and from
+  `glClearStencil` when the value masked to the stencil bits is not zero [D:0x6910055A]. It runs once per
+  context (flag 0x10 of the context byte +0x15F85, tested at 0x69077BB4 and set at 0x69077C5F), only in
+  `GL_RENDER` mode with a stencil buffer [D:0x69077BC1-0x69077BD8].
+- It shifts every 32-bit word of the depth buffer right by two on the CPU [D:0x69077C01] and the depth
+  clear value the same way [D:0x69077C4E], then writes 0x8B08 bits [26:20] = `0x0B` (class 0x400) or
+  `0x1F` (class 0x800) [D:0x69077C16-0x69077C86]. A global option byte (0x691DB734 bit 4) would add
+  bit 21/26; the captures never show it.
+- Captures: depth draws and depth clears before the switch use `0xF08`/`0xF18` and the 2D fill of the
+  32-bit word [C:zslayout/l_depth, l_zclear0; depthclr/pf6]; `glEnable(GL_STENCIL_TEST)` switches
+  [C:zslayout/l_sten_on], `glClearStencil(5)` alone switches [C:zstrigger/t_cs5]; disabling stencil,
+  depth clears and later draws keep the stencil layout [C:zslayout/l_sten_off, l_zclear1, l_after_z1,
+  l_nodepth; stencil/s_off]; after the switch depth clears use the 3D clear of 7.2
+  [C:zslayout/l_zclear1]; a stencil clear to 0 before the switch emits nothing [C:zstrigger/t_cs0];
+  formats without stencil never switch [C:zslayout/pf10].
+- The conversion, observed: 32-bit words planted in the depth surface before `glEnable(GL_STENCIL_TEST)`
+  read back shifted right by two after it (`0x02000000` to `0x00800000`, `0x01F80000` to `0x007E0000`),
+  upper bits included, and are not shifted again by a second enable [C:zslayout ZSWORD lines].
+
+So the 24/8 depth field in the stencil layout is the 32-bit encoding shifted right by two in bits
+[23:0] (1.0 is `0x00800000`), with the stencil in [31:24]; this is the vendor driver's own conversion.
+The ICD's CPU read-back decodes bits [25:0] for both layouts [C:zread/pf6], which is correct only for
+the 32-bit layout; what the chip itself does with bits 24-25 in the stencil layout stays exact-chip item
+E10. CiukiOS: `struct sis315_target.stencil_layout` (the encoder emits `0xF08`/`0xF18` and the 2D depth
+fill until it is set, `0xF0B`/`0xF1F` and the 3D clear afterwards, and refuses stencil draws before it);
+the Mesa glue switches on `glEnable(GL_STENCIL_TEST)` and on a non-zero `glClearStencil` (Mesa's
+`Driver.Enable` and `Driver.ClearStencil`), and also at a stencil draw or clear that finds the surface
+unswitched (a CiukiOS addition for a `glEnable` made in selection or feedback mode, where the ICD skips
+the switch); the platform shifts the depth plane through its span transfers
+(`sis315_planes_stencil_layout`, `sis315_dri.c t_stencil_layout`).
 
 ### 6.3 Texture units
 
@@ -258,10 +289,22 @@ Formats the ICD chooses for each GL internal format [C:formats, pinned by the ve
 intensity texels are replicated into R, G and B (and A for intensity) [C:formats texel dumps x_l8, x_i8].
 CiukiOS uploads in the same formats.
 
-Texture pitch. No register carries the row pitch of level 0 other than the pitch halfwords, which hold its
-base-two logarithm, so the pitch is a power of two; the harness's surfaces use 64-byte alignment, so
-narrow textures appeared with a 64-byte pitch [C:narrow]. CiukiOS stores each level at the next power of
-two of its row bytes, at least 16 bytes (exact-chip item E9), 16-byte aligned.
+Texture pitch (round 4, lead decision 2). No register carries the row pitch of level 0 other than the pitch
+halfwords, which hold its base-two logarithm, so the pitch is a power of two. The ICD does not choose
+it: each texture level is a DirectDraw surface, and the ICD programs the logarithm of the pitch that
+DirectDraw returns, with no minimum of its own. With the harness's DirectDraw stand-in returning 4-byte
+and 8-byte aligned pitches, a 1x1 A8R8G8B8 texture is programmed with `log2 = 2` (`0x0401`) and `3`
+(`0x0601`), a 2x2 with `3`, an 8x8 X1R5G5B5 with `4` [C:narrow at 4- and 8-byte alignment, pinned by
+`test_texture_pitch_from_directdraw`]. The vendor's pitch therefore comes from its display driver: in
+`sisgrv.dll`'s DdCreateSurface (DD_CALLBACKS.CreateSurface written at [V:0x2FF70], the function at
+[V:0x47AC2]) a surface with its own RGB pixel format (DDRAWISURF_HASPIXELFORMAT [V:0x47D10], DDPF_RGB
+[V:0x47FD5]) gets `lPitch = (dwRGBBitCount * wWidth / 8 + 15) & ~15` [V:0x47FF5-0x48021], and a surface
+in the primary's format the same rounding [V:0x480D7-0x480F9] (offsets of `DD_SURFACE_GLOBAL` per the
+Windows DDK `ddrawint.h`: `lPitch` +0x0C, `wHeight` +0x18, `wWidth` +0x1C, `ddpfSurface` +0x24). The
+vendor's minimum texture pitch is 16 bytes. CiukiOS stores each level at the same pitch
+(`sis315_texture_pitch`: row bytes rounded up to 16; for the power-of-two widths of GL 1.x the row
+bytes with a 16-byte minimum), 16-byte aligned. Whether the chip also samples correctly at the 4- and
+8-byte pitches the field can express is not needed and stays untested (E9).
 
 ### 6.5 Texture environment (combiners)
 
@@ -350,8 +393,10 @@ covers the scissor box when one is set [C:depthclr/d_clear_half].
 
 ### 7.2 The 3D clear of the 24/8 surface
 
-The ICD clears depth and stencil of the 24/8 format with the 3D engine, never with the 2D fill
-[C:stencil/s_clear, s_clear_zs, s_clear_mask, both classes]: a complete state block, then 0x8B00 =
+Once a 24/8 surface is in the stencil layout (Section 6.2), the ICD clears its depth and stencil with the
+3D engine, never with the 2D fill [C:stencil/s_clear, s_clear_zs, s_clear_mask; zslayout/l_zclear1,
+l_sclear; both classes] (before the switch its depth is cleared as the 32-bit format, with the 2D fill of
+Section 7 [C:zslayout/l_zclear0]): a complete state block, then 0x8B00 =
 `0x00500000` (depth/stencil write and stencil test only), 0x8B04 = `0x00596140` (class 0x400) or
 `0x06006040` (class 0x800) plus bit 11 when only stencil is cleared, the colour surface with 0x8B24 = `0`
 (no colour write), 0x8B08 with function ALWAYS, 0x8B0C = `stencil write mask << 24 | 0x00FFFFFF` when depth
@@ -382,7 +427,11 @@ the harness source, which is CiukiOS's own code, to `tests/host/sis315_vendor/`;
 the captures stay outside git: `tests/host/test_sis315_vendor.py` copies the pinned `sisgl.dll` from the
 owner's pack and regenerates every capture into the ignored `build/sis315-vendor/` on each run. Round 3
 scenes: clip, cull, envc, filters, fog2, formats, mip, mtenv, multitex, mv, narrow, texenv, wrap, depthclr
-(pixel formats 2, 6, 10), stencil (pixel format 6), zread. Scenes: clear, tri (Gouraud triangle), depth
+(pixel formats 2, 6, 10), stencil (pixel format 6), zread. Round 4 scenes: zslayout (pixel formats 6 and
+10: the layout around the first stencil use, with depth words planted in the surface and logged before
+and after it), zstrigger (pixel format 6: `glClearStencil(0)` with a stencil clear, then
+`glClearStencil(5)` alone) and narrow again with the DirectDraw stand-in's pitch alignment at 4 and 8
+bytes (`SIS_PITCHALIGN`). Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,
 flat, cull), fog, tex/texmodes (A8R8G8B8 and R5G6B5, nearest/linear, repeat/clamp, four environments),
 lines, points, scissor, viewport/depth range, perspective, window sizes 256x256 and 320x200, pitch 1024
@@ -400,8 +449,8 @@ and 2048, display depth 32 and 16 bits.
 | E6 | that the in-queue vertex packet is accepted in "packet mode" without the AGP vertex buffer on both classes |
 | E7 | the per-pixel rules of the round 3 features, which the host model assumes: fog evaluated per vertex from |z_eye| and interpolated; GL's level-of-detail selection and trilinear blend; mirror and border sampling with a transparent black border; the stencil and depth operation order of GL |
 | E8 | 3D idle and reset: `Q_STATUS` bits 28/25 (3D idle, 3D queue empty) as the DDX documents [X:sis310_accel.h:192-204]; reset effect on the 2D engine |
-| E9 | the texture pitch: only the base-two logarithm is carried (Section 6.4); CiukiOS uses the next power of two of the row bytes, at least 16 bytes; that the chip accepts pitches under 64 bytes is not established |
-| E10 | the 24/8 depth field: the ICD reads depth from bits [25:0] and stencil from [31:24], and switches 0x8B08 between the 32-bit and the stencil layout as stencil is enabled (Section 6.2); CiukiOS keeps the stencil layout and models the depth field as the 32-bit encoding shifted right by two in bits [23:0] |
+| E9 | the texture pitch: only the base-two logarithm is carried (Section 6.4); CiukiOS uses the vendor display driver's pitch (row bytes rounded up to 16, so at least 16 bytes); that the chip samples pitches of 16 and 32 bytes as the vendor driver programs them is the board check (the harness used 64-byte pitches for every pixel comparison) |
+| E10 | the 24/8 depth field in the stencil layout: the ICD converts the depth buffer to the 32-bit encoding shifted right by two in bits [23:0] at the first stencil use and keeps the layout (Section 6.2), CiukiOS does the same; that the chip compares and writes that field and leaves bits [31:24] to the stencil (the ICD's own read-back decodes [25:0]) is the board check |
 | E11 | that the transform engine clips primitives crossing the near and far planes (the ICD sends them unclipped, Section 5) and how it treats vertices with w <= 0 |
 | E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
 | E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |

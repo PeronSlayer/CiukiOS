@@ -4,7 +4,7 @@ Runs sisgl.dll (A0400, 6.14.10.3652) from the owner's driver pack inside the Ciu
 (tests/host/sis315_vendor/: CiukiOS-written i386 loader, Windows import stand-ins, a DirectDraw object
 model and a stand-in for the display driver's private escape), regenerates the command-stream
 captures into the ignored build/sis315-vendor/run, pins the facts that
-docs/design/sis315-3d-commands.md cites for round 3, then runs the host test binary's diagnostic over
+docs/design/sis315-3d-commands.md cites for rounds 3 and 4, then runs the host test binary's diagnostic over
 every capture: the CiukiOS verifier's coverage of the vendor streams and model renderings of the vendor
 and CiukiOS streams for the same state (printed, not gates; the gates are tests/host/test_sis315.py).
 
@@ -33,7 +33,9 @@ ICD = ('Driver/D/A0400/sisgl.dll', '2480ce94628389c6a484e81dd025b5f87326e5e07ef6
 CHIPS = {'7': 0x400, '16': 0x800}       # SIS_CHIPVER -> ICD class (spec Section 2)
 SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'mtenv', 'multitex', 'mv',
           'narrow', 'texenv', 'wrap']
-PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6')]
+PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6'),
+             ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6')]
+PITCH_ALIGN = ('4', '8')     # round 4: DirectDraw pitch alignments the harness hands the ICD
 ZREAD = [('2', '16'), ('6', '32'), ('10', '32')]
 TAG_MARK, TAG_CMDS = 0x4D41524B, 0x434D4453
 
@@ -125,6 +127,8 @@ class SiS315Vendor(unittest.TestCase):
                 cls.run_scene(scene, chip, f'{scene}.{chip}.pf{pf}', {'SIS_PF': pf})
         for pf, zbpp in ZREAD:
             cls.run_scene('zread', '7', f'zread.7.pf{pf}', {'SIS_PF': pf, 'SIS_ZBPP': zbpp})
+        for align in PITCH_ALIGN:
+            cls.run_scene('narrow', '7', f'narrow.7.al{align}', {'SIS_PITCHALIGN': align})
 
     @classmethod
     def run_scene(cls, scene, chip, name, extra):
@@ -225,6 +229,49 @@ class SiS315Vendor(unittest.TestCase):
             self.assertIn('(%08x)' % value, line)
             # The CiukiOS decode (sis315_depth32_decode): ((word & 0x03FFFFFF) + 0x01F80000) << 4.
             self.assertEqual(((word & 0x03FFFFFF) + 0x01F80000) << 4 & 0xFFFFFFFF, value)
+
+    def test_depth_layout_switch(self):
+        """Round 4, spec 6.2: the 24/8 surface stays in the 32-bit layout until the context's first
+        stencil use (glEnable(GL_STENCIL_TEST) or glClearStencil(non-zero)); then the ICD shifts every
+        depth word right by two (sisgl.dll 0x69077BB4) and keeps the stencil layout. A stencil clear to
+        0 before the switch emits nothing; formats without stencil never switch."""
+        for chip, cls in CHIPS.items():
+            z32, zs = (0xF08, 0xF0B) if cls == 0x400 else (0xF18, 0xF1F)
+            m = self.capture(f'zslayout.{chip}.pf6')
+            for name in ('l_depth', 'l_zclear0'):
+                self.assertEqual(last(m[name], 0x8B08) >> 20, z32, (chip, name))
+            self.assertNotIn((0x8B00, 0x00500000), m['l_zclear0'])     # the 2D fill, not the 3D clear
+            for name in ('l_sten_on', 'l_sten_off', 'l_zclear1', 'l_after_z1', 'l_sclear', 'l_after_s',
+                         'l_zclear2', 'l_after_z2', 'l_nodepth', 'l_sten_on2'):
+                self.assertEqual(last(m[name], 0x8B08) >> 20, zs, (chip, name))
+            self.assertIn((0x8B00, 0x00500000), m['l_zclear1'])         # the 3D clear after the switch
+            self.assertEqual(last(m['l_zclear1'], 0x8B0C), 0x00FFFFFF)
+            words = {}
+            for line in (RUN / f'log.zslayout.{chip}.pf6').read_text(errors='replace').splitlines():
+                if line.startswith('ZSWORD '):
+                    _, when, i, a, b = line.split()
+                    words[(when, int(i))] = (int(a, 16), int(b, 16))
+            for i in range(4):
+                before, switched, again = words[('before', i)], words[('switched', i)], words[('again', i)]
+                self.assertEqual(switched, (before[0] >> 2, before[1] >> 2), (chip, i))
+                self.assertEqual(again, switched, (chip, i))                 # once only
+            n = self.capture(f'zslayout.{chip}.pf10')
+            self.assertTrue(all(last(w, 0x8B08) is None or last(w, 0x8B08) >> 20 == z32 for w in n.values()))
+            t = self.capture(f'zstrigger.{chip}.pf6')
+            self.assertFalse(any(r == 'packet' for r, _ in t['t_cs0']))
+            self.assertEqual(last(t['t_tri0'], 0x8B08) >> 20, z32)
+            self.assertEqual(last(t['t_cs5'], 0x8B08) >> 20, zs)
+
+    def test_texture_pitch_from_directdraw(self):
+        """Round 4, spec 6.4: sisgl.dll programs log2 of the pitch DirectDraw returns, with no minimum
+        of its own (4-byte and 8-byte pitches accepted); the vendor's 16-byte minimum is the display
+        driver's (sisgrv.dll DdCreateSurface, cited in the specification)."""
+        expect = {'4': {'n_rgba_1x1': 2, 'n_rgba_2x2': 3, 'n_rgba_4x4': 4, 'n_565_8x8': 4, 'n_rgba_1x16': 2},
+                  '8': {'n_rgba_1x1': 3, 'n_rgba_2x2': 3, 'n_rgba_4x4': 4, 'n_565_8x8': 4, 'n_rgba_1x16': 3}}
+        for align, marks_ in expect.items():
+            m = self.capture(f'narrow.7.al{align}')
+            for name, log2 in marks_.items():
+                self.assertEqual(last(m[name], 0x8BE8) >> 16, log2 << 9 | 1, (align, name))
 
     def test_clip_sent_unclipped(self):
         """Spec 5 / E11: the ICD sends primitives crossing the near plane as they are (one packet)."""

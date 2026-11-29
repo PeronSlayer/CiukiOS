@@ -238,17 +238,34 @@ static void run_class(unsigned c)
     glViewport(0, 0, W, H);
     glClearColor(0, 0, 0, 1); glClearStencil(0); glClearDepth(1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    glEnable(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, 1, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    /* Round 4: depth drawn in the 32-bit layout (the right half at window z 0.25), then the
+     * first stencil use converts the depth plane through the device (read, shift, write back). */
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glBegin(GL_QUADS); glVertex2f(-1, -1); glVertex2f(0, -1); glVertex2f(0, 1); glVertex2f(-1, 1); glEnd();
+    glBegin(GL_QUADS); glVertex3f(0, -1, -.5f); glVertex3f(1, -1, -.5f); glVertex3f(1, 1, -.5f); glVertex3f(0, 1, -.5f); glEnd();
+    glDisable(GL_DEPTH_TEST);
+    {
+        unsigned r = reads, w = writes;
+        glEnable(GL_STENCIL_TEST);
+        CHECK(reads > r && writes > w);
+    }
+    glStencilFunc(GL_ALWAYS, 1, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glBegin(GL_QUADS); glVertex2f(-1, -1); glVertex2f(.5f, -1); glVertex2f(.5f, 1); glVertex2f(-1, 1); glEnd();
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glStencilFunc(GL_EQUAL, 1, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glEnable(GL_DEPTH_TEST);   /* window z 0.5 against 1.0 (left) and the converted 0.25 */
     glBegin(GL_QUADS); glColor3f(0, 1, 0); glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1); glEnd();
+    glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
     CHECK(cm_swap(gl) == 0 && cm_device_present(dev) == 0 && !refusals);
-    CHECK(front_px(10, 60) == 0xff00ff00u && front_px(150, 60) == 0xff000000u);
-    printf("sis315 wgl class 0x%x: 24/8 context (stencil through the 3D clear and the stencil test) PASS\n", cls);
+    CHECK(front_px(10, 60) == 0xff00ff00u && front_px(100, 60) == 0xff000000u && front_px(150, 60) == 0xff000000u);
+    {
+        uint32_t z;
+        memcpy(&z, vram + layout.depth + 60u * layout.depth_pitch + 100u * 4u, 4);
+        CHECK(z == sis315_model_z24s8(.25f, 1));   /* converted depth, stencil 1 */
+    }
+    printf("sis315 wgl class 0x%x: 24/8 context (depth in the 32-bit layout, the conversion through the device at the "
+           "first stencil use, stencil and depth tests) PASS\n", cls);
     cm_make_current(NULL);
     cm_destroy(gl);
     cm_device_close(dev);

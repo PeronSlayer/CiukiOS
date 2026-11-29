@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * CiukiOS addition (fx-sis315 round 3): Mesa 6.5.3 renderbuffers over the SiS 315/330 surfaces.
  * See sis315_spans.h. The depth conversions follow docs/design/sis315-3d-commands.md 6.2 (the
- * ICD's own 2D clear values and its CPU read-back decode the Z32 word); the Z24S8 depth field is
- * the CiukiOS convention of exact-chip item E10 (the ICD never writes that layout from the CPU).
+ * ICD's own 2D clear values and its CPU read-back decode the Z32 word); the 24/8 depth field in
+ * the stencil layout is the Z32 word shifted right by two, the conversion sisgl.dll applies to
+ * its depth buffer at the first stencil use (round 4; the chip's own reading is E10).
  */
 #include "sis315_spans.h"
 #include "glheader.h"
@@ -91,7 +92,12 @@ static void c_put_mono_values(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint
 
 /* ---- depth ---------------------------------------------------------------------------- */
 
-static enum sis315_depth mode(struct gl_renderbuffer *rb) { return ((struct sis315_rb *)rb)->planes->depth_mode; }
+/* The 24/8 surface reads as Z32 until its first stencil use. */
+static enum sis315_depth mode(struct gl_renderbuffer *rb)
+{
+    const struct sis315_planes *p = ((struct sis315_rb *)rb)->planes;
+    return p->depth_mode == SIS315_Z24S8 && !p->stencil_layout ? SIS315_Z32 : p->depth_mode;
+}
 
 /* Mesa's value (16-bit raw, or 24-bit linear) of a depth word. */
 static GLuint zget(struct gl_renderbuffer *rb, const unsigned char *p)
@@ -165,43 +171,51 @@ static void z_put_mono_values(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint
 
 /* ---- stencil (Z24S8 bits 31:24) -------------------------------------------------------- */
 
+/* Before the first stencil use the 24/8 surface is in the 32-bit layout and has no stencil storage
+ * (round 4: the ICD emits nothing for a stencil clear then, and the conversion leaves the stencil
+ * byte zero for 2D-filled depth): stencil reads 0 and writes leave the 32-bit depth word alone. */
+static unsigned char *sat(struct gl_renderbuffer *rb, GLint x, GLint y)
+{
+    return ((struct sis315_rb *)rb)->planes->stencil_layout ? at(rb, x, y) : 0;
+}
+
 static void s_get_row(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, void *values)
 {
     GLubyte *out = values; (void)ctx;
-    for (GLuint i = 0; i < n; ++i) { unsigned char *p = at(rb, x + (GLint)i, y); out[i] = p ? p[3] : 0; }
+    for (GLuint i = 0; i < n; ++i) { unsigned char *p = sat(rb, x + (GLint)i, y); out[i] = p ? p[3] : 0; }
 }
 static void s_get_values(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[], void *values)
 {
     GLubyte *out = values; (void)ctx;
-    for (GLuint i = 0; i < n; ++i) { unsigned char *p = at(rb, x[i], y[i]); out[i] = p ? p[3] : 0; }
+    for (GLuint i = 0; i < n; ++i) { unsigned char *p = sat(rb, x[i], y[i]); out[i] = p ? p[3] : 0; }
 }
 static void s_put_row(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *values,
                       const GLubyte *mask)
 {
     const GLubyte *in = values; (void)ctx;
     for (GLuint i = 0; i < n; ++i)
-        if (!mask || mask[i]) { unsigned char *p = at(rb, x + (GLint)i, y); if (p) p[3] = in[i]; }
+        if (!mask || mask[i]) { unsigned char *p = sat(rb, x + (GLint)i, y); if (p) p[3] = in[i]; }
 }
 static void s_put_mono_row(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y, const void *value,
                            const GLubyte *mask)
 {
     GLubyte v = *(const GLubyte *)value; (void)ctx;
     for (GLuint i = 0; i < n; ++i)
-        if (!mask || mask[i]) { unsigned char *p = at(rb, x + (GLint)i, y); if (p) p[3] = v; }
+        if (!mask || mask[i]) { unsigned char *p = sat(rb, x + (GLint)i, y); if (p) p[3] = v; }
 }
 static void s_put_values(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[],
                          const void *values, const GLubyte *mask)
 {
     const GLubyte *in = values; (void)ctx;
     for (GLuint i = 0; i < n; ++i)
-        if (!mask || mask[i]) { unsigned char *p = at(rb, x[i], y[i]); if (p) p[3] = in[i]; }
+        if (!mask || mask[i]) { unsigned char *p = sat(rb, x[i], y[i]); if (p) p[3] = in[i]; }
 }
 static void s_put_mono_values(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, const GLint x[], const GLint y[],
                               const void *value, const GLubyte *mask)
 {
     GLubyte v = *(const GLubyte *)value; (void)ctx;
     for (GLuint i = 0; i < n; ++i)
-        if (!mask || mask[i]) { unsigned char *p = at(rb, x[i], y[i]); if (p) p[3] = v; }
+        if (!mask || mask[i]) { unsigned char *p = sat(rb, x[i], y[i]); if (p) p[3] = v; }
 }
 
 /* ---- records ---------------------------------------------------------------------------- */
@@ -279,6 +293,19 @@ int sis315_rb_stencil(struct sis315_rb *r, const struct sis315_planes *p)
     rb->StencilBits = 8;
     rb->GetRow = s_get_row; rb->GetValues = s_get_values; rb->PutRow = s_put_row;
     rb->PutMonoRow = s_put_mono_row; rb->PutValues = s_put_values; rb->PutMonoValues = s_put_mono_values;
+    return 0;
+}
+
+int sis315_planes_stencil_layout(struct sis315_planes *p)
+{
+    if (!p || !p->address || p->depth_mode != SIS315_Z24S8) return -EINVAL;
+    if (p->stencil_layout) return 0;
+    for (unsigned row = 0; row < p->height; ++row)
+        for (unsigned x = 0; x < p->width; ++x) {
+            unsigned char *w = p->address(p->ctx, 2, x, row);
+            st32(w, ld32(w) >> 2);
+        }
+    p->stencil_layout = 1;
     return 0;
 }
 

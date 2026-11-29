@@ -774,6 +774,7 @@ static void test_round3(unsigned cls)
     layout_z(cls, 128, 128, 32, 32, &l);
     sis315_3d_binding_of(&l, &b);
     target_mode(&l, SIS315_Z24S8, &t);
+    t.stencil_layout = 1;   /* the stencil layout (the conversion is test_zs_layout's) */
     memset(vram, 0x5a, sizeof vram);
     n = scene_stencil(&t, words, SIS315_3D_MAX_WORDS);
     execute(&b, vram, words, n, &m);
@@ -842,6 +843,7 @@ static void test_round3(unsigned cls)
     layout_z(cls, 64, 64, 32, 32, &l);
     sis315_3d_binding_of(&l, &b);
     target_mode(&l, SIS315_Z24S8, &t);
+    t.stencil_layout = 1;
     n = scene_stencil(&t, words, SIS315_3D_MAX_WORDS);
     sweep(&b, vram, words, n, cls, "round 3 stencil/clear scene");
     layout(cls, 64, 64, 32, &l);
@@ -850,6 +852,90 @@ static void test_round3(unsigned cls)
     textures(vram, &l, &x);
     n = scene_textures(&t, &x, words, SIS315_3D_MAX_WORDS);
     sweep(&b, vram, words, n, cls, "round 3 texture scene");
+}
+
+/* The last value written to a 3D register in a stream (0xFFFFFFFF when none). */
+static uint32_t last_write(const uint32_t *w, unsigned n, unsigned reg)
+{
+    uint32_t v = 0xffffffffu;
+    for (unsigned i = 0; i + 1 < n;) {
+        uint32_t h = w[i];
+        if (h == 0x168f0000u) { ++i; continue; }
+        if ((h & 0x1ff00000u) == 0x16800000u && !(h >> 30)) { if ((h & 0xffffu) == reg) v = w[i + 1]; i += 2; continue; }
+        if (h >> 30 == 2) { i += 2 + (w[i + 1] & 0xfffffu); continue; }
+        ++i;
+    }
+    return v;
+}
+
+/* Round 4 (lead decision 1): the 24/8 surface follows sisgl.dll. Until the first stencil use it is
+ * in the 32-bit layout (0x8B08 0xF08/0xF18, the 2D fill of the 32-bit word, no 3D clear, no
+ * stencil draw); the switch shifts every depth word right by two (the CPU conversion of
+ * 0x69077BB4, sis315_planes_stencil_layout), then the stencil layout 0xF0B/0xF1F draws with the
+ * depth already there. The zslayout captures pin the vendor side (test_sis315_vendor.py). */
+static void test_zs_layout(unsigned cls)
+{
+    static uint8_t vram[VRAM];
+    struct sis315_3d_layout l;
+    struct sis315_3d_binding b;
+    struct sis315_target t;
+    struct sis315_model m;
+    struct sis315_state st;
+    struct sis315_vertex v[6];
+    struct sis315_stream s = {words, 0, SIS315_3D_MAX_WORDS};
+    uint32_t z32 = cls == 0x400 ? 0xf0800000u : 0xf1800000u, zs = cls == 0x400 ? 0xf0b00000u : 0xf1f00000u;
+    layout_z(cls, 64, 64, 32, 32, &l);
+    sis315_3d_binding_of(&l, &b);
+    target_mode(&l, SIS315_Z24S8, &t);
+    memset(vram, 0, sizeof vram);
+    base_state(&t, &st);
+    /* Before the switch. */
+    CHECK(!sis315_emit_init(&s, &t));
+    CHECK(!sis315_emit_fill(&s, &t, 0, 0, 0, 64, 64, 0xff000000u));
+    CHECK(!sis315_emit_fill(&s, &t, 1, 0, 0, 64, 64, sis315_depth32_encode(1.0f)));
+    CHECK(sis315_emit_clear3d(&s, &t, 0, 0, 64, 64, 1, 1.0f, 1, 0, 0xff) == -EINVAL);
+    st.stencil = 1; st.stencil_func = 7; st.stencil_mask = 0xff; st.stencil_write = 0xff;
+    CHECK(sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, 0, 0xffffffffu)) == -EINVAL);
+    st.stencil = 0; st.depth_test = 1; st.depth_write = 1; st.depth_func = 1;   /* LESS */
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 0, 1, 0, 0xff00ff00u)));
+    CHECK((last_write(words, s.count, 0x8b08) & 0xfff00000u) == z32);
+    CHECK(!sis315_emit_pad(&s));
+    execute(&b, vram, words, s.count, &m);
+    CHECK(inside_binding(&b, &m));
+    CHECK(depthword(vram, &t, 10, 10) == sis315_depth32_encode(.5f) && depthword(vram, &t, 50, 10) == 0x02000000u);
+    CHECK(px(vram, &t, 10, 10) == 0xff00ff00u && px(vram, &t, 50, 10) == 0xff000000u);
+    /* The switch: the platform's CPU conversion, as the ICD's. */
+    for (unsigned y = 0; y < 64; ++y)
+        for (unsigned x = 0; x < 64; ++x) {
+            uint8_t *p = vram + t.depth_offset + y * t.depth_pitch + x * 4u;
+            uint32_t w;
+            memcpy(&w, p, 4);
+            w >>= 2;
+            memcpy(p, &w, 4);
+        }
+    t.stencil_layout = 1;
+    CHECK(depthword(vram, &t, 10, 10) == sis315_model_z24s8(.5f, 0) && depthword(vram, &t, 50, 10) == sis315_model_z24s8(1, 0));
+    /* After: a stencil draw at window z 0.75 against the converted depth (LESS): it fails on the
+     * left half (z 0.5 there), passes on the right (1.0) and replaces the stencil there. */
+    s.count = 0;
+    CHECK(!sis315_emit_init(&s, &t));
+    st.stencil = 1; st.stencil_ref = 3; st.stencil_zpass = 2;   /* REPLACE on depth pass */
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, 1, 1, .5f, 0xffff0000u)));
+    CHECK((last_write(words, s.count, 0x8b08) & 0xfff00000u) == zs);
+    /* Stencil off afterwards: the layout stays (sticky, the ICD's l_sten_off/s_off). */
+    st.stencil = 0; st.depth_test = 0; st.depth_write = 0;
+    CHECK(!sis315_emit_draw(&s, &t, &st, SIS315_TRIANGLES, v, quad(v, -1, -1, -.9f, -.9f, 0, 0xff0000ffu)));
+    CHECK((last_write(words, s.count, 0x8b08) & 0xfff00000u) == zs);
+    CHECK(sis315_emit_fill(&s, &t, 1, 0, 0, 64, 64, 0) == -EINVAL);   /* no 2D depth fill any more */
+    CHECK(!sis315_emit_clear3d(&s, &t, 0, 0, 8, 8, 1, 1.0f, 1, 0, 0xff));
+    CHECK(!sis315_emit_pad(&s));
+    execute(&b, vram, words, s.count, &m);
+    CHECK(inside_binding(&b, &m));
+    CHECK(depthword(vram, &t, 10, 10) == sis315_model_z24s8(.5f, 0) && px(vram, &t, 10, 10) == 0xff00ff00u);
+    CHECK(depthword(vram, &t, 50, 10) == sis315_model_z24s8(.75f, 3) && px(vram, &t, 50, 10) == 0xffff0000u);
+    CHECK(depthword(vram, &t, 4, 4) == sis315_model_z24s8(1, 0));   /* the 3D clear in the new layout */
+    printf("sis315 class 0x%x: 24/8 depth layout (32-bit until the first stencil use, the ICD's conversion, "
+           "stencil layout sticky) PASS\n", cls);
 }
 
 /* ---- diagnostic: the vendor ICD's own streams (not a gate) ------------------------------
@@ -1069,6 +1155,7 @@ int main(void)
         test_selftest(classes[i], 32);
         test_selftest(classes[i], 16);
         test_round3(classes[i]);
+        test_zs_layout(classes[i]);
     }
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));
     printf("sis315: all host checks PASS\n");

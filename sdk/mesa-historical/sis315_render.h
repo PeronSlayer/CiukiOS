@@ -12,7 +12,9 @@
  * mipmaps, two texture units, the BLEND and ADD environments, its upload formats, 32-bit depth,
  * primitives crossing the clip volume); every state or primitive it does not handle runs on Mesa's
  * own swrast path, after the hardware stream was submitted. No GPU mapping: the platform supplies
- * submit and upload.
+ * submit and upload. Round 4: the 24/8 surface starts in the 32-bit layout and moves to the stencil
+ * layout at its first stencil use (glEnable(GL_STENCIL_TEST), glClearStencil with a non-zero
+ * value), with the depth contents converted by the platform, as the vendor ICD does.
  */
 #ifndef CIUKI_GPUHIST_SIS315_RENDER_H
 #define CIUKI_GPUHIST_SIS315_RENDER_H
@@ -31,6 +33,11 @@ struct sis315_render_hooks {
     int (*submit)(void *ctx, const uint32_t *words, unsigned count);
     /* Bytes into the session's texture heap at the given video-memory offset. */
     int (*upload)(void *ctx, unsigned offset, const void *data, unsigned bytes);
+    /* SIS315_Z24S8 targets (required for them): the surface's first stencil use. Every 32-bit word
+     * of the depth surface is shifted right by two in video memory and the platform's spans switch
+     * to the stencil layout (sis315_planes_stencil_layout), as sisgl.dll converts its depth buffer
+     * at 0x69077BB4 (spec 6.2, round 4). Called once, after the pending stream was submitted. */
+    int (*stencil_layout)(void *ctx);
 };
 
 struct sis315_render_texture {
@@ -49,13 +56,14 @@ struct sis315_render {
     int force_software;              /* diagnostic: every batch on Mesa's swrast path */
     /* Statistics. */
     unsigned long hw_batches, sw_batches, hw_vertices, submissions, uploads, clears_hw, clears_sw;
+    unsigned long layout_switches;   /* 24/8 surface moved to the stencil layout (0 or 1) */
     int error;                       /* first submit/upload error: later batches use swrast */
     /* Private. */
     unsigned count;
     struct sis315_render_texture cache[SIS315_RENDER_TEXTURES];
     /* Images specified as GL_RGB with a 5-6-5 packed type: the ICD keeps them 16-bit (spec 6.4). */
     const void *rgb565[SIS315_RENDER_TAGS];
-    void *saved[8];
+    void *saved[10];
     uint32_t words[SIS315_RENDER_WORDS];
 };
 

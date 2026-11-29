@@ -82,6 +82,18 @@ static int upload(void *ctx, unsigned offset, const void *data, unsigned bytes)
     return 0;
 }
 
+/* The 24/8 surface's first stencil use: the planes are the simulated video memory itself, so the
+ * conversion of sis315_planes_stencil_layout is the platform's whole job (sis315_dri.c adds the
+ * read and write-back of card memory). */
+static struct sis315_planes planes;
+static unsigned long layout_calls;
+static int stencil_layout_hook(void *ctx)
+{
+    (void)ctx;
+    ++layout_calls;
+    return sis315_planes_stencil_layout(&planes);
+}
+
 /* ---- renderbuffers over the simulated video memory (sdk/mesa-historical/sis315_spans.c) ---- */
 
 static unsigned char *plane_address(void *ctx, unsigned plane, unsigned x, unsigned row)
@@ -102,7 +114,6 @@ static void update_state(GLcontext *ctx, GLuint new_state)
 static GLcontext *context;
 static GLvisual *visual;
 static struct gl_framebuffer *framebuffer;
-static struct sis315_planes planes;
 static struct sis315_rb front, back, depth, stencil;
 
 static void create(unsigned cls, int hardware, enum sis315_depth mode)
@@ -127,7 +138,7 @@ static void create(unsigned cls, int hardware, enum sis315_depth mode)
     _mesa_enable_1_4_extensions(context);
     framebuffer = _mesa_create_framebuffer(visual);
     CHECK(framebuffer);
-    planes = (struct sis315_planes){0, plane_address, W, H, 32, mode};
+    planes = (struct sis315_planes){0, plane_address, W, H, 32, mode, 0};
     CHECK(!sis315_rb_colour(&front, &planes, 0) && !sis315_rb_colour(&back, &planes, 1) && !sis315_rb_depth(&depth, &planes));
     _mesa_add_renderbuffer(framebuffer, BUFFER_FRONT_LEFT, &front.base);
     _mesa_add_renderbuffer(framebuffer, BUFFER_BACK_LEFT, &back.base);
@@ -152,7 +163,8 @@ static void create(unsigned cls, int hardware, enum sis315_depth mode)
     render.back_offset = layout.back;
     render.heap_offset = layout.texture;
     render.heap_bytes = layout.texture_bytes;
-    render.hooks = (struct sis315_render_hooks){0, submit, upload};
+    render.hooks = (struct sis315_render_hooks){0, submit, upload, stencil_layout_hook};
+    layout_calls = 0;
     render.force_software = !hardware;
     CHECK(!sis315_render_install(context, &render));
     glViewport(0, 0, W, H);
@@ -304,11 +316,23 @@ static void scene_fog_clip(void)
 
 static void scene_stencil(void)
 {
-    /* Z24S8: 3D clear of depth and stencil, a stencil mask, drawing through it, depth on the word. */
+    /* Z24S8: the 2D depth clear before the first stencil use, the switch, a stencil mask, drawing
+     * through it, depth on the word, a scissored 3D stencil clear. */
     glClearColor(0, 0, 0, 1);
     glClearStencil(0); glClearDepth(1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    glEnable(GL_STENCIL_TEST);
+    glFinish();
+    {
+        /* Round 4, both passes: the clear before the first stencil use leaves the 32-bit word of 1.0
+         * (a stencil clear must not touch it: the surface has no stencil storage yet), and the
+         * switch converts it to the 24/8 field. */
+        uint32_t z;
+        memcpy(&z, plane_address(0, 2, 2, H - 3u), 4);
+        CHECK(z == 0x02000000u && !planes.stencil_layout);
+        glEnable(GL_STENCIL_TEST);
+        memcpy(&z, plane_address(0, 2, 2, H - 3u), 4);
+        CHECK(z == sis315_model_z24s8(1.0f, 0) && planes.stencil_layout);
+    }
     glStencilFunc(GL_ALWAYS, 1, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glBegin(GL_TRIANGLES);
@@ -329,6 +353,36 @@ static void scene_stencil(void)
     glEnable(GL_SCISSOR_TEST); glScissor(0, 0, 64, 64); glClearStencil(7); glClear(GL_STENCIL_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
     glFinish();
+}
+
+/* Round 4: the 24/8 surface's depth drawn in the 32-bit layout, then the first stencil use
+ * (glEnable(GL_STENCIL_TEST)) converts it and the stencil layout depth-tests against it. */
+static void scene_layout_switch(void)
+{
+    glClearColor(0, 0, 0, 1); glClearDepth(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);     /* 2D fill of the 32-bit word */
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    glBegin(GL_QUADS);                                      /* left half at window z 0.5 */
+    glColor3f(0, 1, 0); glVertex3f(-1, -1, 0); glVertex3f(0, -1, 0); glVertex3f(0, 1, 0); glVertex3f(-1, 1, 0);
+    glEnd();
+    CHECK(!render.target.stencil_layout && !planes.stencil_layout);
+    glEnable(GL_STENCIL_TEST);                              /* the switch */
+    CHECK(render.target.stencil_layout && planes.stencil_layout);
+    glStencilFunc(GL_ALWAYS, 3, 0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glBegin(GL_QUADS);                                      /* window z 0.75: passes on the right only */
+    glColor3f(1, 0, 0); glVertex3f(-1, -1, .5f); glVertex3f(1, -1, .5f); glVertex3f(1, 1, .5f); glVertex3f(-1, 1, .5f);
+    glEnd();
+    glDisable(GL_STENCIL_TEST); glDisable(GL_DEPTH_TEST);
+    glFinish();
+    {
+        uint32_t left, right;
+        memcpy(&left, plane_address(0, 2, 10, 64), 4);
+        memcpy(&right, plane_address(0, 2, 100, 64), 4);
+        CHECK(left >> 24 == 0 && right >> 24 == 3);
+        /* The hardware pass's exact words (swrast rounds depth through Mesa's 24-bit value). */
+        if (!render.force_software)
+            CHECK(left == sis315_model_z24s8(.5f, 0) && (right & 0xffffffu) == sis315_model_z24s8(.75f, 0));
+    }
 }
 
 static void scene_z32(void)
@@ -455,7 +509,7 @@ static const struct scene scenes[] = {
     {"triangle", scene_triangle, 1, SIS315_Z16}, {"depth/cull/perspective/flat", scene_depth, 1, SIS315_Z16},
     {"texture/blend/alpha", scene_texture, 1, SIS315_Z16}, {"lines/points/scissor/mask", scene_lines, 1, SIS315_Z16},
     {"fog/near-plane clip", scene_fog_clip, 1, SIS315_Z16}, {"stencil/Z24S8/3D clear", scene_stencil, 1, SIS315_Z24S8},
-    {"Z32 depth", scene_z32, 1, SIS315_Z32}, {"mipmaps/2 units/env/formats", scene_textures, 1, SIS315_Z16},
+    {"Z32 depth", scene_z32, 1, SIS315_Z32}, {"24/8 layout switch", scene_layout_switch, 1, SIS315_Z24S8}, {"mipmaps/2 units/env/formats", scene_textures, 1, SIS315_Z16},
     {"line mode+LOD bias (swrast)", scene_fallback, 0, SIS315_Z16},
 };
 
@@ -469,6 +523,9 @@ static void run(unsigned cls, const struct scene *s)
         s->draw();
         CHECK(!glGetError());
         CHECK(!render.error && !refused && !violations);
+        /* Round 4: every 24/8 scene uses stencil, so its surface switched layout exactly once. */
+        if (s->mode == SIS315_Z24S8) CHECK(render.layout_switches == 1 && layout_calls == 1 && planes.stencil_layout);
+        else CHECK(!render.layout_switches && !layout_calls);
         if (pass == 0) { hw_batches = render.hw_batches; sw_batches = render.sw_batches; }
         else CHECK(!render.hw_batches && !submitted);
         glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, image[pass]);

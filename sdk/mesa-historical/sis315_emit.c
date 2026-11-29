@@ -56,10 +56,14 @@ unsigned sis315_texel_bytes(enum sis315_texfmt f)
     return f == SIS315_TEX_ARGB8888 || f == SIS315_TEX_XRGB8888 ? 4u : 2u;
 }
 
+/* Spec 6.4 (round 4): the vendor's texture pitch is the display driver's. sisgrv.dll 6.14.10.3652
+ * DdCreateSurface (0x47AC2), the RGB pixel-format path at 0x47FF5-0x48021, sets lPitch to
+ * (bits per texel * width / 8 + 15) & ~15; sisgl.dll programs log2 of whatever pitch it is given
+ * (the harness proves it down to 4 bytes). For the power-of-two widths of GL 1.x this is the row
+ * bytes with a 16-byte minimum. */
 unsigned sis315_texture_pitch(enum sis315_texfmt f, unsigned width)
 {
-    unsigned row = width * sis315_texel_bytes(f);
-    return row < 16u ? 16u : row;
+    return (width * sis315_texel_bytes(f) + 15u) & ~15u;
 }
 
 uint32_t sis315_depth32_encode(float z)
@@ -100,6 +104,7 @@ static int target_ok(const struct sis315_target *t)
 {
     return t && class_ok(t->chip_class) && t->width && t->height && t->width <= 2048 &&
            t->height <= 2048 &&
+           t->stencil_layout <= (t->depth_mode == SIS315_Z24S8 ? 1u : 0u) &&
            (t->depth_mode == SIS315_Z16 ? t->depth_bpp == 16 :
             (t->depth_mode == SIS315_Z32 || t->depth_mode == SIS315_Z24S8) && t->depth_bpp == 32) &&
            surface_ok(t->colour_offset, t->colour_pitch, t->height, t->colour_bpp, t->width,
@@ -108,15 +113,18 @@ static int target_ok(const struct sis315_target *t)
                       t->vram_bytes);
 }
 
-/* Spec 6.2: 8B08 bits 31:20 of each depth layout. */
+/* Spec 6.2: 8B08 bits 31:20 of each depth layout. The 24/8 surface stays in the 32-bit layout
+ * until the first stencil use, then in the stencil layout (sisgl.dll 0x69077BB4). */
+static int zs32(const struct sis315_target *t)
+{
+    return t->depth_mode == SIS315_Z32 || (t->depth_mode == SIS315_Z24S8 && !t->stencil_layout);
+}
 static uint32_t zmode(const struct sis315_target *t)
 {
     int c325 = t->chip_class == SIS315_CLASS_325;
-    switch (t->depth_mode) {
-    case SIS315_Z32: return c325 ? 0xf0800000u : 0xf1800000u;
-    case SIS315_Z24S8: return c325 ? 0xf0b00000u : 0xf1f00000u;
-    default: return 0xf0000000u;
-    }
+    if (zs32(t)) return c325 ? 0xf0800000u : 0xf1800000u;
+    if (t->depth_mode == SIS315_Z24S8) return c325 ? 0xf0b00000u : 0xf1f00000u;
+    return 0xf0000000u;
 }
 
 /* Section 6: context initialisation, class 0x400 then the class 0x800 differences. */
@@ -196,7 +204,7 @@ int sis315_emit_fill(struct sis315_stream *s, const struct sis315_target *t, uns
 {
     unsigned offset, pitch, bpp, start;
     if (!target_ok(t) || depth > 1 || !w || !h || x >= t->width || y >= t->height ||
-        w > t->width - x || h > t->height - y || (depth && t->depth_mode == SIS315_Z24S8))
+        w > t->width - x || h > t->height - y || (depth && t->depth_mode == SIS315_Z24S8 && t->stencil_layout))
         return -EINVAL;
     offset = depth ? t->depth_offset : t->colour_offset;
     pitch = depth ? t->depth_pitch : t->colour_pitch;
@@ -309,7 +317,7 @@ static int state_ok(const struct sis315_target *t, const struct sis315_state *st
         (st->fog && ((unsigned)st->fog_mode > SIS315_FOG_EXP2 || !isfinite(st->fog_start) ||
                      !isfinite(st->fog_end) || !isfinite(st->fog_density) || st->fog_colour > 0xffffffu ||
                      (st->fog_mode == SIS315_FOG_LINEAR && st->fog_end == st->fog_start))) ||
-        (st->stencil && (t->depth_mode != SIS315_Z24S8 || st->stencil_func > 7 || st->stencil_ref > 255 ||
+        (st->stencil && (t->depth_mode != SIS315_Z24S8 || !t->stencil_layout || st->stencil_func > 7 || st->stencil_ref > 255 ||
                          st->stencil_mask > 255 || st->stencil_write > 255 || st->stencil_fail > 7 ||
                          st->stencil_zfail > 7 || st->stencil_zpass > 7)) ||
         !(st->depth_near >= 0 && st->depth_near <= 1 && st->depth_far >= 0 && st->depth_far <= 1))
@@ -565,7 +573,7 @@ int sis315_emit_clear3d(struct sis315_stream *s, const struct sis315_target *t, 
     struct sis315_state st;
     unsigned c, start, x1, y1;
     uint32_t enable, state;
-    if (!target_ok(t) || t->depth_mode != SIS315_Z24S8 || !w || !h || x >= t->width || y >= t->height ||
+    if (!target_ok(t) || t->depth_mode != SIS315_Z24S8 || !t->stencil_layout || !w || !h || x >= t->width || y >= t->height ||
         w > t->width - x || h > t->height - y || (!clear_depth && !clear_stencil) || value > 255 ||
         smask > 255 || !(z >= 0 && z <= 1))
         return -EINVAL;

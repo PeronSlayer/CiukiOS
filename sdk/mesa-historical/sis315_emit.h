@@ -58,6 +58,10 @@ struct sis315_target {
     unsigned colour_offset, colour_pitch;  /* bytes */
     unsigned depth_bpp;           /* 16 (SIS315_Z16) or 32 (SIS315_Z32, SIS315_Z24S8) */
     enum sis315_depth depth_mode;
+    unsigned stencil_layout;      /* SIS315_Z24S8: 0 while the surface is in the 32-bit layout (the
+                                   * ICD's state until the first stencil use: 0x8B08 0xF08/0xF18,
+                                   * depth cleared with the 2D fill); 1 once the stencil layout
+                                   * 0xF0B/0xF1F is programmed (sticky, spec 6.2) */
     unsigned depth_offset, depth_pitch;    /* bytes */
     unsigned vram_bytes;
 };
@@ -121,10 +125,11 @@ struct sis315_stream {
 int sis315_emit_init(struct sis315_stream *, const struct sis315_target *);
 /* A 2D fill of a rectangle (top-left origin) of the colour (depth = 0) or depth (depth = 1)
  * surface with value (A8R8G8B8 / R5G6B5 colour, or the raw depth word). Never for SIS315_Z24S8
- * depth (spec 7: the ICD clears that surface with the 3D engine). */
+ * depth once stencil_layout is set (spec 7.2: the ICD then clears that surface with the 3D
+ * engine); before, the 24/8 surface is filled with the 32-bit word as SIS315_Z32. */
 int sis315_emit_fill(struct sis315_stream *, const struct sis315_target *, unsigned depth,
                      unsigned x, unsigned y, unsigned w, unsigned h, uint32_t value);
-/* The 3D clear of spec Section 7.2 (SIS315_Z24S8): depth (clear_depth != 0, value z in [0, 1])
+/* The 3D clear of spec Section 7.2 (SIS315_Z24S8 with stencil_layout set): depth (clear_depth != 0, value z in [0, 1])
  * and/or stencil (clear_stencil != 0, value s under write mask smask) over the rectangle. */
 int sis315_emit_clear3d(struct sis315_stream *, const struct sis315_target *, unsigned x, unsigned y,
                         unsigned w, unsigned h, int clear_depth, float z, int clear_stencil,

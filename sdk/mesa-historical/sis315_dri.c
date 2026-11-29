@@ -11,7 +11,9 @@
  *   - the swap is the kernel's PRESENT (the back buffer onto the leased scanout);
  *   - the software fallback (swrast) draws into the device's RAM aperture through
  *     sis315_spans.c: SpanRenderStart submits the hardware stream and reads the three planes
- *     (display.span, CIUKI_DRM_READ), SpanRenderFinish writes them back (CIUKI_DRM_UPLOAD).
+ *     (display.span, CIUKI_DRM_READ), SpanRenderFinish writes them back (CIUKI_DRM_UPLOAD);
+ *   - round 4: the 24/8 surface's first stencil use converts the depth plane the same way
+ *     (t_stencil_layout), as the vendor ICD does.
  * No change to upstream Mesa: listed in PATCHES.md as a CiukiOS addition. */
 #include <errno.h>
 #include <stdint.h>
@@ -99,6 +101,27 @@ static int t_idle(struct sis315_loader *c)
     e = c->display.ioctl(c->display.opaque, CM_SIS315_CMD_IDLE, NULL, 0);
     if (e) c->cost.error = e;
     return e;
+}
+/* The 24/8 surface's first stencil use (sis315_render.h stencil_layout; spec 6.2): the depth plane
+ * comes from card memory, every word is shifted right by two on the CPU, as sisgl.dll converts its
+ * depth buffer (0x69077BB4), and it goes back; the spans read the stencil layout from then on. */
+static int t_stencil_layout(void *ctx)
+{
+    struct sis315_loader *c = ctx;
+    const struct cm_display *d = &c->display;
+    int e = 0;
+    if (!d->read_only && !d->span_planes && !d->span) return -EINVAL; /* no CPU path to card memory */
+    if (!d->read_only) {
+        e = d->span_planes ? d->span_planes(d->opaque, 0, 4u) : d->span(d->opaque, 0);
+        if (e) { c->cost.error = e; return e; }
+    }
+    e = sis315_planes_stencil_layout(&c->planes);
+    if (e) return e;
+    if (!d->read_only) {
+        e = d->span_planes ? d->span_planes(d->opaque, 1, 4u) : d->span(d->opaque, 1);
+        if (e) { c->cost.error = e; return e; }
+    }
+    return 0;
 }
 /* The family's wire encoder (sdk/mesa/driver.h wire_control): one CONTROL record per stream, the
  * stream itself as the copied payload. */
@@ -236,7 +259,7 @@ static void *create(const struct cm_display *d, void *shared)
     TNL_CONTEXT(c->gl)->Driver.RunPipeline = _tnl_run_pipeline;
     c->fb = _mesa_create_framebuffer(c->visual);
     if (!c->fb) goto fail;
-    c->planes = (struct sis315_planes){c, plane_address, d->width, d->height, d->color_bits, mode};
+    c->planes = (struct sis315_planes){c, plane_address, d->width, d->height, d->color_bits, mode, 0};
     if (sis315_rb_colour(&c->rb[0], &c->planes, 0) || sis315_rb_colour(&c->rb[1], &c->planes, 1) ||
         sis315_rb_depth(&c->rb[2], &c->planes) || (mode == SIS315_Z24S8 && sis315_rb_stencil(&c->rb[3], &c->planes)))
         goto fail;
@@ -259,7 +282,7 @@ static void *create(const struct cm_display *d, void *shared)
     c->render->back_offset = d->double_buffer ? d->back : d->front;
     c->render->heap_offset = d->texture;
     c->render->heap_bytes = d->texture_bytes;
-    c->render->hooks = (struct sis315_render_hooks){c, t_submit, t_upload};
+    c->render->hooks = (struct sis315_render_hooks){c, t_submit, t_upload, t_stencil_layout};
     c->render->force_software = d->read_only;
     if (sis315_render_install(c->gl, c->render)) { free(c->render); c->render = NULL; goto fail; }
     _mesa_resize_framebuffer(c->gl, c->fb, d->width, d->height);

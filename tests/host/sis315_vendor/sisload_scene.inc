@@ -68,6 +68,7 @@ typedef void (WINAPI *v_subimg)(int, int, int, int, int, int, int, int, const vo
 #define glTexSubImage2D GLF(333, v_subimg)
 #define glPixelStorei GLF(250, v_2i)
 
+#define ZS_DEPTH 0x1040000u   /* zslayout: the depth surface the ICD allocates for pixel format 6 */
 static volatile int scene_marker;
 static void mark(const char *what) { lg("@@ %s\n", what); capture_mark(what); }
 
@@ -166,6 +167,41 @@ static int run_scene3(DWORD *tbl, const char *scene)
         mark("s_wmask"); glStencilMask(0x0F); tri(tbl, 0, 0, 0); glFinish(); glStencilMask(0xFF);
         glDisable(0x0B71);
         mark("s_off"); glDisable(0x0B90); tri(tbl, 0, 0, 0); glFinish();
+        return 1;
+    }
+    if (!strcmp(scene, "zslayout")) {
+        /* Round 4: when the ICD moves 0x8B08 between the 32-bit and the 24/8 stencil layout. */
+        glEnable(0x0B71); glDepthFunc(0x0201);
+        mark("l_depth"); tri(tbl, 0, 0, 0); glFinish();
+        mark("l_zclear0"); glClearDepth(1.0); glClear(0x100); glFinish();
+        /* The harness executes no engine command: plant 32-bit depth words in the depth surface
+         * (offset ZS_DEPTH, the 8B14 the ICD programs here; the test checks it) and log them
+         * around the first stencil use, to see what the ICD does to the existing depth contents. */
+        static const uint32_t planted[4] = {0x02000000u, 0x01f80000u, 0x01f00000u, 0x01fc0000u};
+        uint32_t *zs = (uint32_t *)(vram + ZS_DEPTH);
+        for (int i = 0; i < 4; i++) { zs[i] = planted[i]; zs[256 * 200 + 200 + i] = planted[i] | 0xfc000000u; }
+        for (int i = 0; i < 4; i++) lg("ZSWORD before %d %08x %08x\n", i, zs[i], zs[256 * 200 + 200 + i]);
+        mark("l_sten_on"); glEnable(0x0B90); glStencilFunc(0x0207, 1, 0xFF); tri(tbl, 0, 0, 0); glFinish();
+        for (int i = 0; i < 4; i++) lg("ZSWORD switched %d %08x %08x\n", i, zs[i], zs[256 * 200 + 200 + i]);
+        mark("l_sten_off"); glDisable(0x0B90); tri(tbl, 0, 0, 0); glFinish();
+        glEnable(0x0B90); glDisable(0x0B90);
+        for (int i = 0; i < 4; i++) lg("ZSWORD again %d %08x %08x\n", i, zs[i], zs[256 * 200 + 200 + i]);
+        mark("l_zclear1"); glClear(0x100); glFinish();
+        mark("l_after_z1"); tri(tbl, 0, 0, 0); glFinish();
+        mark("l_sclear"); glClearStencil(1); glClear(0x400); glFinish();
+        mark("l_after_s"); tri(tbl, 0, 0, 0); glFinish();
+        mark("l_zclear2"); glClear(0x100); glFinish();
+        mark("l_after_z2"); tri(tbl, 0, 0, 0); glFinish();
+        mark("l_nodepth"); glDisable(0x0B71); tri(tbl, 0, 0, 0); glFinish();
+        mark("l_sten_on2"); glEnable(0x0B90); tri(tbl, 0, 0, 0); glFinish();
+        return 1;
+    }
+    if (!strcmp(scene, "zstrigger")) {
+        /* Round 4: glClearStencil(0) + a stencil clear, then glClearStencil(non-zero) alone. */
+        glEnable(0x0B71); glDepthFunc(0x0201);
+        mark("t_cs0"); glClearStencil(0); glClear(0x400); glFinish();
+        mark("t_tri0"); tri(tbl, 0, 0, 0); glFinish();
+        mark("t_cs5"); glClearStencil(5); tri(tbl, 0, 0, 0); glFinish();
         return 1;
     }
     if (!strcmp(scene, "cull")) {
