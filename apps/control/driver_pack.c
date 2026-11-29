@@ -682,7 +682,8 @@ static int declared_effect(struct parser *p,struct document *d,const char *secti
     if(p->class_key[0]) {
         /* Round 27: a class installation's change (applied once, when the
          * class is installed, and never undone by a device's removal). */
-        if(operation!=NDP_REG_SET && operation!=NDP_REG_DELETE && operation!=NDP_REG_TREE && operation!=NDP_REG_KEY)
+        if(operation!=NDP_REG_SET && operation!=NDP_REG_DELETE && operation!=NDP_REG_TREE && operation!=NDP_REG_KEY &&
+           operation!=NDP_REG_BITS)
             return fail(p,_("Unsupported registry operation in the INF's class installation."));
         flags|=NDP_REG_CLASS_INSTALL;
     }
@@ -1109,6 +1110,8 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
         if(dm->destination_names[index][0] && !equal(dm->destination_names[index],dest)) return fail(p,_("Dependency basename collision."));
         copy(dm->destination_names[index],sizeof(dm->destination_names[index]),dest);
     }
+    /* Round 28 (lead decision 2): a [ClassInstall32] CopyFiles entry. */
+    if(p->class_key[0]) copyflags|=NDP_DEST_CLASS_INSTALL;
     /* One destination per package file (setup_files.h): the first
      * declaration fixes it; another target or other flags refuse. */
     struct ndp_destination *to=&plan->manifest.destinations[index];
@@ -1171,7 +1174,7 @@ static int delfiles(struct parser *p,struct document *d,const char *section)
         if(seen) continue;
         if(m->delete_count==NDP_DELETES) return fail(p,_("Too many DelFiles entries."));
         struct ndp_delete *e=&m->deletes[m->delete_count++];
-        e->dirid=dirid;e->flags=flags;copy(e->subdir,sizeof(e->subdir),subdir);copy(e->name,sizeof(e->name),v[0]);
+        e->dirid=dirid;e->flags=flags|(p->class_key[0]?NDP_DEST_CLASS_INSTALL:0u);   /* round 28: [ClassInstall32] DelFiles */copy(e->subdir,sizeof(e->subdir),subdir);copy(e->name,sizeof(e->name),v[0]);
     }
     return 0;
 }
@@ -1189,6 +1192,14 @@ static int bitreg(struct parser *p,struct document *d,const char *section,const 
         if(copy(item.key,sizeof(item.key),v[1]) || (*v[1] && !ndp_registry_path(v[1])) ||
            copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Invalid BitReg registry path or name."));
         item.data[0]=(uint8_t)mask;item.data[1]=(uint8_t)index;
+        /* Round 28 (lead decision 2): HKR of [ClassInstall32] is the class
+         * key, as for its AddReg. */
+        if(p->class_key[0] && equal(v[0],"HKR")) {
+            if(snprintf(item.key,sizeof(item.key),"%s%s%s",p->class_key,*v[1]?"\\":"",v[1])>=(int)sizeof(item.key))
+                return fail(p,_("Invalid BitReg registry path or name."));
+            if(declared_effect(p,d,section,row,NDP_HKLM,NDP_REG_BITS,flags&NDP_REG_SETBITS,&item)) return -EINVAL;
+            continue;
+        }
         if(!equal(v[0],"HKR")) {
             if(declared_effect(p,d,section,row,global_root(v[0]),NDP_REG_BITS,flags&NDP_REG_SETBITS,&item)) return -EINVAL;
             continue;
@@ -1552,7 +1563,11 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
  * already installed": the effects are declared with NDP_REG_CLASS_INSTALL
  * and the REGISTRY participant applies them only when the class key does
  * not exist, as unowned changes (Windows keeps a class after its devices
- * are removed). Other directives of the section are refused by name. */
+ * are removed). Round 28 (lead decision 2): BitReg (after AddReg, as an
+ * install section), CopyFiles and DelFiles (NDP_DEST_CLASS_INSTALL: applied
+ * by the SYSTEM transaction under the same condition, never owned).
+ * RenFiles, UpdateInis, UpdateIniFields and Ini2Reg, which no install
+ * section of the importer applies yet, are refused by name. */
 static const char *class_install_section(const struct document *d)
 {
     static const char *const names[]={"ClassInstall32.NTx86","ClassInstall32.NT","ClassInstall32"}; /* l10n-ignore: INF keywords */
@@ -1570,20 +1585,33 @@ static int class_install(struct parser *p,struct document *d,const char *class_n
     copy(item.key,sizeof(item.key),p->class_key);copy(item.name,sizeof(item.name),"Class"); /* l10n-ignore: registry value */
     item.type=NDP_STRING;item.bytes=(uint32_t)strlen(class_name)+1;memcpy(item.data,class_name,item.bytes);
     int r=declared_effect(p,d,section,0,NDP_HKLM,NDP_REG_SET,0,&item);
-    for(unsigned phase=0;!r && phase<2;phase++)
+    /* Round 28 (lead decision 2): SetupAPI's order within the section:
+     * DelReg, AddReg, then BitReg (as walk applies an install section). */
+    for(unsigned phase=0;!r && phase<3;phase++)
     for(unsigned i=0;!r && i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) { r=-EINVAL;break; }
         char *eq=strchr(line,'='); if(!eq) { r=fail(p,_("Malformed install directive."));break; } *eq++=0;
         char *key=trim(line),**v=scratch->v;
-        const int del=equal(key,"DelReg"),add=equal(key,"AddReg"); /* l10n-ignore: INF keywords */
-        if(!del && !add) {
+        const unsigned kind=equal(key,"DelReg")?1u:equal(key,"AddReg")?2u:equal(key,"BitReg")?3u: /* l10n-ignore: INF keywords */
+                            equal(key,"CopyFiles")?4u:equal(key,"DelFiles")?5u:0u; /* l10n-ignore: INF keywords */
+        if(kind>=4) {
+            /* Round 28 (lead decision 2): the section's files (SetupAPI's
+             * SPINST_FILES, as Wine's SetupDiInstallClassW installs them),
+             * flagged NDP_DEST_CLASS_INSTALL; a CopyFiles=@file names one
+             * file for DefaultDestDir. */
+            if(phase) continue;
+            int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) { r=fail(p,_("Malformed directive list."));break; }
+            for(int j=0;!r && j<n;j++) r=kind==4?copyfiles(p,d,v[j]):delfiles(p,d,v[j]);
+            continue;
+        }
+        if(!kind) {
             if(phase) continue;
             char why[160];snprintf(why,sizeof(why),_("The INF's class installation uses %s, which CiukiOS does not apply."),key);
             r=fail(p,why);break;
         }
-        if(del!=(phase==0)) continue;
+        if(kind!=phase+1) continue;
         int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) { r=fail(p,_("Malformed directive list."));break; }
-        for(int j=0;!r && j<n;j++) r=del?delreg(p,d,v[j],""):addreg(p,d,v[j],"");
+        for(int j=0;!r && j<n;j++) r=kind==1?delreg(p,d,v[j],""):kind==2?addreg(p,d,v[j],""):bitreg(p,d,v[j],"");
     }
     p->class_key[0]=0;
     return r?-EINVAL:0;

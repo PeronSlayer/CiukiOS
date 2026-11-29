@@ -85,4 +85,10 @@ int ndis_pnp_function_lists(const uint8_t *partial,uint32_t partial_bytes,uint32
 /* The partial list (List[0].PartialResourceList) of a valid CM_RESOURCE_LIST:
  * its offset and size, for NdisMQueryAdapterResources; 0 when Count is 0. */
 int ndis_pnp_partial_of(const uint8_t *list,uint32_t bytes,uint32_t *offset,uint32_t *size);
+/* fx-ndis round 28 (lead decision 4): a valid CM_RESOURCE_LIST translated
+ * as IopTranslateDeviceResources translates the assignment (the x86 HAL:
+ * ports and memory unchanged, line L to vector 0x30+L at IRQL 27-L,
+ * affinity kept); out has room for bytes. 1, or 0 when the list is
+ * malformed or a line has no translation (IRQ above 15). */
+int ndis_pnp_translate(const uint8_t *raw,uint32_t bytes,uint8_t *out);
 #endif

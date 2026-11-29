@@ -14,6 +14,7 @@ struct vfs;
 struct security_subject;
 struct ndp_manifest;
 struct ndp_device;
+struct ndp_removal;
 struct ciuki_file;
 
 /* fx-folderids: the machine folders are named by their folder IDs
@@ -80,7 +81,7 @@ int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *ou
 struct nds_request;
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *,const struct ndp_manifest *,
-                             const struct ndp_device *,const char (*)[192],struct nds_request *);
+                             const struct ndp_removal *,const char (*)[192],struct nds_request *);
 int sysvc_pack_snapshot_read(struct security_subject *,struct security_subject *,struct nds_request *,void *);
 int sysvc_pack_snapshot_close(struct security_subject *,struct security_subject *,const struct nds_request *);
 int sysvc_pack_checkpoint(struct security_subject *,struct security_subject *,struct nds_request *,const void *);

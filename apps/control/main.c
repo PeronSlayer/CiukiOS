@@ -708,18 +708,21 @@ static int coinst_wait(void *ctx,intptr_t child,int cancellable,int *status)
     }
 }
 static void coinst_kill(void *ctx,intptr_t child) { (void)ctx;(void)kill((ciuki_pid_t)child,SIGKILL); }
-static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_device *device,const int *cancel,char reason[160])
+/* fx-ndis round 28 (lead decision 1): removal names the devnode: the
+ * function and the installed package's kind (struct ndp_removal). */
+static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_removal *removal,const int *cancel,char reason[160])
 {
     size_t root_bytes=plan && root?strlen(root)+1:0;
-    if((plan && (!root || !ndp_manifest_valid(&plan->manifest) || root_bytes>256 || root[0]!='/')) || !device) {
+    if((plan && (!root || !ndp_manifest_valid(&plan->manifest) || root_bytes>256 || root[0]!='/')) || (!plan && !removal)) {
         snprintf(reason,160,_("Invalid driver package location or selection."));return -EINVAL;
     }
-    uint32_t manifest_bytes=plan?plan->manifest.size:sizeof(*device),source_bytes=plan?plan->manifest.file_count*192:0;
+    const struct ndp_device *device=plan?&plan->manifest.device:&removal->device;
+    uint32_t manifest_bytes=plan?plan->manifest.size:sizeof(*removal),source_bytes=plan?plan->manifest.file_count*192:0;
     uint32_t total=32+manifest_bytes+source_bytes+(uint32_t)root_bytes;
     uint8_t *input=calloc(1,total),*message=malloc(RB_BODY_MAX);
     if(!input || !message) { free(input);free(message);snprintf(reason,160,_("Not enough memory to install the package."));return -ENOMEM; }
     rb_put32(input,1);rb_put32(input+4,plan?0:1);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
-    memcpy(input+32,plan?(const void *)&plan->manifest:(const void *)device,manifest_bytes);
+    memcpy(input+32,plan?(const void *)&plan->manifest:(const void *)removal,manifest_bytes);
     if(plan) { memcpy(input+32+manifest_bytes,plan->source,source_bytes);memcpy(input+32+manifest_bytes+source_bytes,root,root_bytes); }
     struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message,.cancel=cancel};
     uint8_t reply[64];int e=0;char helper_reason[160]="";
@@ -740,7 +743,7 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
      * co-installers for DIF_REMOVE first (the broker refuses the removal of
      * such a package without that run). */
     if(!plan) {
-        int read_error=0;struct ndp_manifest *installed=dp_installed_manifest(device,NDP_ROOT,&read_error);
+        int read_error=0;struct ndp_manifest *installed=dp_installed_manifest_child(device,removal->kind==NDP_KIND_CHILD,NDP_ROOT,&read_error);
         if(installed && installed->version>=7 && installed->helper_count) {
             const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill};
             e=dp_coinstall_remove(&ops,installed,helper_reason);
@@ -769,16 +772,61 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
         }
     }
     struct cp_main *m=ctx;
-    return pack_transaction(plan,root,&plan->manifest.device,m?&m->pack_cancel:NULL,reason);
+    return pack_transaction(plan,root,NULL,m?&m->pack_cancel:NULL,reason);
 }
 static void pack_cancel(void *ctx,int request)
 { struct cp_main *m=ctx;__atomic_store_n(&m->pack_cancel,request?1:0,__ATOMIC_RELEASE); }
-static int pack_remove(void *ctx,const struct ndp_device *d,char reason[160])
+/* fx-ndis round 28: the Device Manager record id of a PCI function. */
+static int device_record_id(const struct ndp_device *d,uint32_t *id)
+{
+    struct ciuki_devices_info *info=calloc(1,sizeof(*info)); if(!info) return -ENOMEM;
+    info->version=CIUKI_DEVICES_VERSION; info->size=sizeof(*info); int e=-ENODEV;
+    if(!ciuki_devices(info) && cp_snapshot_valid(info)) for(unsigned i=0;i<info->count;i++) {
+        const struct ciuki_device_record *r=&info->devices[i];
+        struct ndp_device actual={r->bus,r->slot,r->function,r->vendor,r->device,r->sub_vendor,r->sub_device,r->revision};
+        if(r->bus_type==CIUKI_BUS_PCI && !memcmp(&actual,d,sizeof(*d))) { *id=r->id;e=0;break; }
+    }
+    free(info); return e;
+}
+/* Windows uninstalls a running child devnode by removing its stack first
+ * (IRP_MN_QUERY_REMOVE_DEVICE, IRP_MN_REMOVE_DEVICE) while the bus keeps
+ * running. Here the function's host is told to stop the child's miniport
+ * (the Disable path: MiniportHalt, the bus left running) and the removal
+ * waits, bounded and cancellable, until the host reports it replaceable.
+ * After the removal the kernel restarts the bus alone (child_removed). */
+static int child_stop(const struct ndp_device *d,const int *cancel)
+{
+    struct ciuki_driver_pack_query q;
+    if(pack_query(d,NULL,&q)) return -EIO;
+    if(!q.busy) return 0;
+    uint32_t id=0;int e=device_record_id(d,&id);if(e) return e;
+    struct ciuki_driver_control c={.version=CIUKI_DRIVER_CONTROL_VERSION,.size=sizeof(c),.action=CIUKI_DRIVER_UNBIND_DEVICE,.device_id=id};
+    if(ciuki_driver_control(&c)) return -errno;
+    if(c.status==CIUKI_DRIVER_REQ_DONE && c.result) return c.result<0?c.result:-EIO;
+    for(unsigned step=0;step<200;step++) {                         /* 10 s, as the host's own stop bounds */
+        if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return -ECANCELED;
+        if(pack_query(d,NULL,&q)) return -EIO;
+        if(!q.busy) return 0;
+        struct timespec wait={.tv_sec=0,.tv_nsec=50000000L};nanosleep(&wait,NULL);
+    }
+    return -EBUSY;
+}
+static int pack_remove(void *ctx,const struct ndp_device *d,int child,char reason[160])
 {
     if(!pack_present(d)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
+    /* fx-ndis round 28: the installed package's kind names the devnode. */
+    int read_error=0;struct ndp_manifest *installed=dp_installed_manifest_child(d,child,NDP_ROOT,&read_error);
+    if(!installed && read_error==-ENOENT) { snprintf(reason,160,_("No removable package found.")); return -ENOENT; }
+    struct ndp_removal removal={*d,installed?installed->tail.kind:NDP_KIND_MINIPORT};free(installed);
     /* The service checks the host as SYSTEM: an unreadable host state counts as busy. */
     struct cp_main *m=ctx;
-    return pack_transaction(NULL,NULL,d,m?&m->pack_cancel:NULL,reason);
+    if(child) {
+        int e=child_stop(d,m?&m->pack_cancel:NULL);
+        /* The cancel is seen only after the Disable was sent: the device stays disabled. */
+        if(e==-ECANCELED) { snprintf(reason,160,_("The removal was cancelled. The device stays disabled; enable it in Device Manager.")); return e; }
+        if(e) { snprintf(reason,160,_("The device could not be stopped. Disable it in Device Manager, then remove its driver.")); return e; }
+    }
+    return pack_transaction(NULL,NULL,&removal,m?&m->pack_cancel:NULL,reason);
 }
 /* The id database is intentionally opened on first Device Manager lookup.
  * Its generator emits a flat, deterministic JSON object with no escaped

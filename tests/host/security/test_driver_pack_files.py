@@ -31,6 +31,7 @@ class DriverPackFilesTests(unittest.TestCase):
         self.assertIn('fx-ndis round 19 H16 driver pack files on another volume:', result.stdout)
         self.assertIn('fx-ndis round 21 H16 driver pack written configuration:', result.stdout)
         self.assertIn('fx-ndis round 22 H16 driver update keeps the written configuration:', result.stdout)
+        self.assertIn('fx-ndis round 28 H16 driver pack class files:', result.stdout)
         self.assertIn('H16 driver pack destination files runner: checks=', result.stdout)
 
 

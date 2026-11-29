@@ -1387,8 +1387,15 @@ static bool plan_required(const struct ndp_manifest *next, const struct ndp_mani
 /* Before BEGIN, under the store lock, after complete staging. next is NULL
  * for a removal; previous_dir is the installed directory of the package
  * being replaced or removed (NULL for a fresh install). */
+/* fx-ndis round 28 (lead decision 2): class_apply is the REGISTRY
+ * participant's decision that the INF's class is not installed yet (NDS_CLASS
+ * at SEAL); without it the next package's NDP_DEST_CLASS_INSTALL copies and
+ * deletions are skipped, as Windows ignores [ClassInstall32] for an
+ * installed class. With it they are planned as unowned steps: the target's
+ * previous bytes kept in the journal for rollback, no ownership record, so
+ * the package's removal and updates never undo them. */
 static int pack_files_prepare(struct store *st, const struct ndp_manifest *next, const char *stage,
-                              const struct ndp_manifest *previous, const char *previous_dir)
+                              const struct ndp_manifest *previous, const char *previous_dir, bool class_apply)
 {
     st->stops = 0;
     if (!plan_required(next, previous)) return 0;
@@ -1455,26 +1462,36 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
             }
         }
         const struct ndp_file *f = &next->files[i];
+        const bool class_file = (d->flags & NDP_DEST_CLASS_INSTALL) != 0;
+        const uint32_t copyflags = d->flags & ~NDP_DEST_CLASS_INSTALL;
+        /* Round 28: a class file is never owned; a target another package
+         * owns stays that package's. */
+        if (class_file && (!class_apply || w->claim[k].found)) continue;
         if (target_is(t, f->bytes, f->hash)) {
-            if (claim.found) e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, false, NULL);
+            if (claim.found && !class_file) e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, false, NULL);
             continue; /* the same bytes: nothing to write */
         }
         struct ndp_copy_target target = { .exists = t->exists, .in_use = t->in_use, .target_versioned = t->versioned,
                                           .target_ms = t->ms, .target_ls = t->ls };
-        if (t->exists && !(d->flags & NDP_COPYFLG_NOVERSIONCHECK)) {
+        if (t->exists && !(copyflags & NDP_COPYFLG_NOVERSIONCHECK)) {
             struct pack_target source;
             e = entry_path(st, stage, f->name, w->from);
             if (!e) e = file_observe(&st->t, w->from, st->buffer, &source, true);
             target.source_versioned = source.versioned; target.source_ms = source.ms; target.source_ls = source.ls;
         }
         if (e) break;
-        enum ndp_copy_result r = ndp_copy_decide(d->flags, &target);
+        enum ndp_copy_result r = ndp_copy_decide(copyflags, &target);
         if (r == NDP_COPY_REFUSE) { e = -EINVAL; break; }
         if (r == NDP_COPY_KEEP) {
-            if (claim.found) e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, t->bytes, t->hash, false, NULL);
+            if (claim.found && !class_file) e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, t->bytes, t->hash, false, NULL);
             continue;
         }
         bool restart = r == NDP_COPY_AT_RESTART; unsigned index = 0;
+        if (class_file) {
+            e = step_add(w, w->rel[k], restart ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_NEXT, f->name, f->bytes, f->hash,
+                         KEEP_JOURNAL, 0, false);
+            continue;
+        }
         e = owned_add(st, w, w->rel[k], OWN_COPY, t, &claim, f->bytes, f->hash, restart, &index);
         if (!e) e = step_add(w, w->rel[k], restart ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_NEXT, f->name, f->bytes, f->hash,
                              w->origin[index].target ? KEEP_ORIGINAL : KEEP_JOURNAL, index, true);
@@ -1487,6 +1504,16 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         if (k < 0) { if (!e) e = -EINVAL; break; }
         if ((unsigned)k < copies) continue;
         const struct pack_target *t = &current[k];
+        /* Round 28: a [ClassInstall32] DelFiles entry: unowned, under the
+         * class decision, never restored by the package's removal. */
+        if (d->flags & NDP_DEST_CLASS_INSTALL) {
+            if (!class_apply || w->claim[k].found) continue;
+            enum ndp_delete_result cr = ndp_delete_decide(d->flags & ~NDP_DEST_CLASS_INSTALL, t->exists, t->in_use);
+            if (cr == NDP_DELETE_NOW || cr == NDP_DELETE_AT_RESTART)
+                e = step_add(w, w->rel[k], cr == NDP_DELETE_AT_RESTART ? STEP_RESTART_DELETE : STEP_DELETE, t, SRC_NONE, NULL, 0, NULL,
+                             KEEP_JOURNAL, 0, false);
+            continue;
+        }
         enum ndp_delete_result r = ndp_delete_decide(d->flags, t->exists, t->in_use);
         if (r != NDP_DELETE_NOW && r != NDP_DELETE_AT_RESTART) {
             /* An update keeps the previous package's deletion and original. */
@@ -1511,11 +1538,14 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         int k = interest(w, o->path);
         if (k < 0) { e = k; break; }
         bool covered = false;
+        /* Round 28: a class file never takes over an owned target. */
         for (unsigned i = 0; next && i < next->file_count && !covered; i++) if (next->destinations[i].dirid &&
+            !(next->destinations[i].flags & NDP_DEST_CLASS_INSTALL) &&
             !dest_rel(next, next->destinations[i].dirid, next->destinations[i].subdir, ndp_destination_name(next, i), w->path))
             covered = rel_equal(w->path, o->path);
         for (unsigned i = 0; next && i < next->delete_count && !covered; i++)
-            if (!dest_rel(next, next->deletes[i].dirid, next->deletes[i].subdir, next->deletes[i].name, w->path)) covered = rel_equal(w->path, o->path);
+            if (!(next->deletes[i].flags & NDP_DEST_CLASS_INSTALL) &&
+                !dest_rel(next, next->deletes[i].dirid, next->deletes[i].subdir, next->deletes[i].name, w->path)) covered = rel_equal(w->path, o->path);
         if (covered) continue;
         const struct pack_target *t = &current[k];
         char source[16]; index_name(source, 'o', j);
@@ -2076,7 +2106,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     /* fx-ndis round 11: INF-named destination files are planned, and their
      * before-images and originals saved, before BEGIN. */
     st->subject = s;
-    e = pack_files_prepare(st, m, st->stage, replacing ? st->previous.m : NULL, replacing ? previous : NULL);
+    e = pack_files_prepare(st, m, st->stage, replacing ? st->previous.m : NULL, replacing ? previous : NULL, false);
     if (e) {
         int cleared = st->begin_prepared ? journal_clear(st) : 0;
         int cleaned = cleanup(st, st->stage, m);
@@ -2151,7 +2181,7 @@ int sysvc_pack_remove(struct security_subject *s, const struct sysvc_pack_ops *o
         if (!e) e = record_set(&st->previous, m);
         st->subject = s;
         if (!e) {
-            e = pack_files_prepare(st, NULL, NULL, st->previous.m, st->found);
+            e = pack_files_prepare(st, NULL, NULL, st->previous.m, st->found, false);
             if (e && st->begin_prepared) (void)journal_clear(st);
         }
         if (!e) e = journal_begin(st, m, true, true);
@@ -2283,12 +2313,13 @@ static int snapshot_current(const struct pack_snapshot *p)
 }
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *ops,const struct ndp_manifest *m,
-                             const struct ndp_device *device,const char (*sources)[192],struct nds_request *r)
+                             const struct ndp_removal *removal,const char (*sources)[192],struct nds_request *r)
 {
     if(!snapshot_service(service) || !sysvc_admin(initiator) ||
        security_subject_check(initiator,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0)) return -EPERM;
     if(!r || (r->flags!=0 && r->flags!=NDS_REMOVE) || !ops || !ops->present || !ops->busy || !ops->qualified ||
-       (!r->flags && (!m || !sources || !ops->open || !ndp_manifest_valid(m))) || (r->flags && !device)) return -EINVAL;
+       (!r->flags && (!m || !sources || !ops->open || !ndp_manifest_valid(m))) ||
+       (r->flags && (!removal || !ndp_removal_kind(removal->kind)))) return -EINVAL;
     sysvc_pack_snapshot_reap();
     if(snapshot_busy || snapshot) return -EBUSY;
     if(snapshot_serial==UINT64_MAX) return -EOVERFLOW;
@@ -2299,7 +2330,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     memset(p,0,sizeof(*p));
     e=security_subject_get(service);if(e) goto fail;
     p->service=service;e=security_subject_get(initiator);if(e) goto fail;p->initiator=initiator;
-    const struct ndp_device *d=m?&m->device:device;
+    const struct ndp_device *d=m?&m->device:&removal->device;
     if(ops->present(ops->ctx,d)!=1 || ops->busy(ops->ctx,d)!=0) { e=-EBUSY;goto fail; }
     if(m) {
         uint8_t zero[32]={0};
@@ -2313,8 +2344,11 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     if(!e) e=store_lock(st);
     if(!e) e=journal_recover(st);
     enum found found=FOUND_NONE;
-    if(!e) e=find_package(st,d,m && m->tail.kind==NDP_KIND_CHILD,&found);
+    /* fx-ndis round 28 (lead decision 1): a removal selects its devnode's
+     * package by kind, and the installed package must be of that kind. */
+    if(!e) e=find_package(st,d,m?m->tail.kind==NDP_KIND_CHILD:removal->kind==NDP_KIND_CHILD,&found);
     if(!e && found==FOUND_REMOVING) e=-EBUSY;
+    if(!e && !m && found==FOUND_INSTALLED && st->scratch.m->tail.kind!=removal->kind) e=-ENOENT;
     if(e) goto fail;
     if(found==FOUND_INSTALLED) {
         e=record_set(&st->previous,st->scratch.m);if(e) goto fail;
@@ -2481,7 +2515,7 @@ int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
     struct pack_snapshot *p=snapshot;struct store *st=p->store;
-    if((r->flags && r->flags!=NDS_LIVE) || p->recovery || !p->journal || !p->checkpoint_bytes ||
+    if((r->flags&~(NDS_LIVE|NDS_CLASS)) || p->recovery || !p->journal || !p->checkpoint_bytes ||
        p->checkpoint_written!=p->checkpoint_bytes) return -EINVAL;
     e=snapshot_current(p);if(e) return e;
     snapshot_busy=true;e=checkpoint_selection(p);
@@ -2515,7 +2549,7 @@ int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_
     if(!e) {
         st->subject=p->initiator;
         e=pack_files_prepare(st,(p->flags&NDS_NEXT)?p->next.m:NULL,st->stage,(p->flags&NDS_OLD)?st->previous.m:NULL,
-                             (p->flags&NDS_OLD)?st->previous.m->package:NULL);
+                             (p->flags&NDS_OLD)?st->previous.m->package:NULL,(r->flags&NDS_CLASS) && (p->flags&NDS_NEXT));
     }
     if(!e) e=write_new(st,PACK_JOURNAL,"begin.tmp",begin,sizeof(*begin));
     if(!e) e=pack_barrier(st,"checkpoint-prepared");

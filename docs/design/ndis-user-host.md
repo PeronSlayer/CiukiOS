@@ -2050,3 +2050,44 @@ each bus host's children: IDs, device texts, problem, started, PnP flags, capabi
 bound child package. Device Manager shows the function as a System device named by the bus INF, the children
 under Network adapters (a driver bound) or "Other devices" (code 28), with a General/Details dialog; Install
 from pack on a child row previews Net INFs against the child's IDs (`dp_preview_child_media`).
+
+### Round 28: queued child removal, re-enumeration, translated boot configuration, the bus driver's record
+
+Lead decisions of 2026-11-29 18:50. Sources: ReactOS 0.4.15 `ntoskrnl/io/pnpmgr/devaction.c`
+(PiUpdateDeviceState, PiDevNodeStateMachine, IopRemoveDevice, IopPrepareDeviceForRemoval,
+IopSendRemoveDevice, PiEnumerateDevice) and `drivers/network/ndis/ndis/miniport.c` (NdisIDispatchPnp);
+Microsoft "IRP_MN_QUERY_REMOVE_DEVICE"; the OSR NTDEV thread "IoGetDeviceProperty in Windows XP"
+(2010-12-14: DevicePropertyBootConfigurationTranslated returns STATUS_NOT_SUPPORTED on Windows XP and the
+translated list on Vista and 7).
+
+**Queued removal (decision 3).** A child whose post-start device state gives it a problem
+(PiUpdateDeviceState: DeviceNodeAwaitingQueuedRemoval) is removed at once (NDIS_BUS_CHILD_REMOVAL): no IRP
+when it is NOT_DISABLEABLE ("Removal not allowed"); IRP_MN_QUERY_REMOVE_DEVICE to its stack;
+IRP_MN_QUERY_DEVICE_RELATIONS(RemovalRelations) and QUERY_REMOVE to each relation; a veto sends
+IRP_MN_CANCEL_REMOVE_DEVICE to every device queried, the child's own stack included (Microsoft's wording;
+ReactOS 0.4.15 leaves the child itself uncancelled when a relation vetoes); otherwise
+IRP_MN_REMOVE_DEVICE to the relations, then to the child, each reference dropped. NDIS's FDO forwards the
+three (CANCEL_REMOVE/CANCEL_STOP with NdisIForwardIrpAndWait, the next location) and leaves the stack on
+REMOVE; the devnode keeps its problem for Device Manager and gets no IRP at the bus's removal.
+
+**Re-enumeration.** IoInvalidateDeviceRelations(BusRelations) after START (bit 0 of `services->relations`;
+any device's request re-enumerates the bus, the only enumerating devnode CiukiOS models) makes the service
+worker query BusRelations again (`ndis_bus_host_service`, PiEnumerateDevice): a known PDO's extra reference
+is released; a new PDO becomes a child with PiInitializeDevNode's queries (up to four children; more are
+released, as ReactOS skips a PDO without a devnode); a child no longer reported is gone (DNF_DEVICE_GONE):
+IRP_MN_SURPRISE_REMOVAL then REMOVE_DEVICE, no QUERY_REMOVE. The child NDIS is bound to is not sent IRPs
+while bound: the host is told (`child_gone`), the miniport is halted and the bus removed in order, where the
+gone child gets SURPRISE_REMOVAL and REMOVE; Device Manager shows `child_device_gone`. A failed query is no
+change; a hang is a fault of the host.
+
+**Translated boot configuration (decision 4).** DevicePropertyBootConfigurationTranslated is the boot list
+translated as the assignment is (`ndis_pnp_translate`: ports and memory unchanged, line L to vector 0x30+L at
+IRQL 27-L, every full descriptor, device-specific blocks skipped), as Windows Vista and later return it;
+none when the list has no translation (an IRQ above 15). Windows XP itself answers STATUS_NOT_SUPPORTED.
+
+**The bus driver's written values (decision 5).** With a child bound, its "bus/" values persist in the bus
+package's own sealed record (`config.ndp` of the bus package) as "service/<path>", the keys that record has
+when the bus runs alone, with their own sequence (`config_bus_sequence`); the child package's record keeps
+the rest. Restore reads the bus record first; a round-27 child record's "bus/" entries fill only what the bus
+record lacks and move to it at the next store. Each record is blocked on its own (unreadable, replaced). Both
+views share the service view's key bound so the re-keyed form always fits.

@@ -127,6 +127,9 @@ int dp_coinstall_remove(const struct dp_coinst_ops *,const struct ndp_manifest *
 /* The installed manifest of dev, malloc'ed at its own length (NULL and
  * *error on refusal). */
 struct ndp_manifest *dp_installed_manifest(const struct ndp_device *,const char *store,int *error);
+/* fx-ndis round 28: child non-zero selects the package installed on the
+ * function's bus child device (NDP_KIND_CHILD), zero the function's own. */
+struct ndp_manifest *dp_installed_manifest_child(const struct ndp_device *,int child,const char *store,int *error);
 /* A native VFS path as a Win32 path, ANSI, at most MAX_PATH: /mnt/<letter>/...
  * is that drive ("D:\\..."; the native namespace's drive mounts), any other
  * path is below C:. (driver_pack.c; round 17: also the media of DIRID 1.) */

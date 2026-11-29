@@ -318,8 +318,9 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
         /* Reopen once more after retirement, using real committed CRG slots. */
         ndtx_recover();ndtx_state(installed);
         if(installed) {
-            uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);
-            memcpy(removal+32,&manifest->device,32);CHECK(!rb_connect(&ndtx_broker,1,&slot));
+            /* fx-ndis round 28: the removal names the devnode (struct ndp_removal: device and kind). */
+            uint8_t removal[68]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,36);
+            memcpy(removal+32,&manifest->device,32);rb_put32(removal+64,manifest->tail.kind);CHECK(!rb_connect(&ndtx_broker,1,&slot));
             CHECK(!ndtx_execute(slot,removal,sizeof(removal)));ndtx_state(0);
         }
         ndtx_stop();CHECK(!kernel_exists("C:/System/drivers/_ndp.transaction"));
@@ -351,7 +352,8 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
         } else CHECK(!ndtx_execute(slot,input,bytes));
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",manifest->package);
         size_t got=0;memset(prior,0,NDP_MANIFEST_MAX);CHECK(!kernel_read(path,prior,NDP_MANIFEST_MAX,&got) && got==prior->size);
-        uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&manifest->device,32);
+        uint8_t removal[68]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,36);memcpy(removal+32,&manifest->device,32);
+        rb_put32(removal+64,manifest->tail.kind);   /* fx-ndis round 28: struct ndp_removal */
         pack_cut_step=replacement_cuts[cut];pack_cut_hit=false;
         int e=ndtx_execute(slot,mode==1?removal:input,mode==1?sizeof(removal):bytes);
         CHECK(e==(cut?-EIO:0));if(cut) CHECK(ndtx_broker.faulted && pack_cut_hit);

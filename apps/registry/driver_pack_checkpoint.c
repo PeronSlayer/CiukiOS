@@ -230,7 +230,9 @@ static int persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
     }
     if(!e) e=rb_ndp_validate(p);
     if(!e) {
-        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_SEAL,.flags=flags,.token_lo=lo,.token_hi=hi};
+        /* Round 28: the class decision preparation made (driver_pack.h). */
+        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_SEAL,.flags=flags|(p->class_apply && p->next_manifest?NDS_CLASS:0u),
+                              .token_lo=lo,.token_hi=hi};
         e=store->call(store->context,p->retained,&r,NULL,NULL,NULL,NULL);
     }
     if(image) memset(image,0,bytes);free(image);return e;

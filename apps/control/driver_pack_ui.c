@@ -27,7 +27,10 @@ void cp_pack_buttons(struct cp_app *a)
     const struct ciuki_device_record *d=selected(a);
     int eligible=d && d->state!=CIUKI_DEVICE_QUARANTINED && !a->pack_busy;
     if(install) install->disabled=!eligible || !a->host.pack_scan || !a->host.pack_preview || !a->host.pack_install;
-    if(remove) remove->disabled=!eligible || !a->host.pack_remove || a->selected_child;   /* round 27: not for a child row yet */
+    /* Round 28 (lead decision 1): a child row's package is removable when
+     * one is installed and bound to it (Windows' Uninstall on that devnode). */
+    const struct ciuki_bus_child *child=a->selected_child?cp_bus_child(a,(unsigned)a->selected_child-1,NULL):NULL;
+    if(remove) remove->disabled=!eligible || !a->host.pack_remove || (a->selected_child && (!child || !(child->flags&CIUKI_BUS_CHILD_DRIVER)));
     if(install && a->selected_child && !a->host.pack_preview_child) install->disabled=1;
     struct du_widget *details=du_get(a->ui,CP_PACK_DETAILS);
     if(details) details->disabled=!d || !a->host.pack_details;
@@ -153,7 +156,7 @@ static void install_work(void *arg)
     struct cp_app *a=arg;
     /* Round 14 (lead decision 5): a removal runs the installed package's
      * co-installers for DIF_REMOVE the same way. */
-    a->pack_result=a->pack_removing?a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_job_reason):
+    a->pack_result=a->pack_removing?a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_remove_child,a->pack_job_reason):
                                     a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_job_reason);
 }
 static void install_progress(struct cp_app *a)
@@ -213,20 +216,24 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
     }
     if((e->id==CP_PACK_INSTALL || e->id==CP_PACK_REMOVE) && e->type==DU_EV_ACTIVATE) {
         const struct ciuki_device_record *d=selected(a); if(!d || d->state==CIUKI_DEVICE_QUARANTINED) return 1;
-        a->pack_device=identity(d);a->pack_for_child=0;
+        a->pack_device=identity(d);a->pack_for_child=0;a->pack_remove_child=0;
         const struct ciuki_bus_child *child=a->selected_child?cp_bus_child(a,(unsigned)a->selected_child-1,NULL):NULL;
         if(child && e->id==CP_PACK_INSTALL) {
             if(!a->host.pack_preview_child) { message(a,_("Driver installation for this device is unavailable."));return 1; }
             a->pack_child=*child;a->pack_for_child=1;
         } else if(child) {
-            message(a,_("Removing the driver of a bus driver's child device is not available yet."));return 1;
+            /* Round 28: the child's own package (the bus package stays). */
+            if(!(child->flags&CIUKI_BUS_CHILD_DRIVER)) { message(a,_("No driver is installed for this device."));return 1; }
+            a->pack_remove_child=1;
         }
         if(e->id==CP_PACK_INSTALL && a->host.pack_scan && a->host.pack_preview && a->host.pack_install) {
             a->pack_show_installed=0;
             du_input_box(a->ui,CP_PACK_LOCATION,_("Install driver from pack"),_("Pack folder or mounted CD location:"),a->pack_root[0]?a->pack_root:"/media");
         } else if(e->id==CP_PACK_REMOVE && a->host.pack_remove) {
             const char *const buttons[]={_("Remove"),_("Cancel")};
-            du_message(a->ui,CP_PACK_CONFIRM_REMOVE,_("Remove driver package"),_("Remove this adapter's imported package? The native driver remains the default."),DU_DLG_ICON_WARNING,buttons,2,1,1);
+            du_message(a->ui,CP_PACK_CONFIRM_REMOVE,_("Remove driver package"),a->pack_remove_child?
+                _("Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver."):
+                _("Remove this adapter's imported package? The native driver remains the default."),DU_DLG_ICON_WARNING,buttons,2,1,1);
         }
     } else if(e->id==CP_PACK_LOCATION && e->type==DU_EV_DIALOG && !e->index && e->text) {
         if(strlen(e->text)>=sizeof(a->pack_root)) { message(a,_("The location is too long.")); return 1; }
@@ -256,7 +263,7 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
     } else if(e->id==CP_PACK_CONFIRM_REMOVE && e->type==DU_EV_DIALOG && !e->index) {
         a->pack_reason[0]=0;
         if(!install_start(a,1)) return 1;
-        (void)a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_reason); message(a,a->pack_reason);
+        (void)a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_remove_child,a->pack_reason); message(a,a->pack_reason);
     }
     return 1;
 }

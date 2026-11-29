@@ -163,12 +163,13 @@ int rb_ndp_prepare(struct rb_ndp_participant *p,const struct rb_ndp_package *nex
     /* fx-ndis round 27 (lead decision 1): the INF's class installation
      * ([ClassInstall32]) only when its class key does not exist yet, as
      * unowned changes; never the package's own. */
+    p->class_apply=0;
     if(!e && count) {
         unsigned owned=0;int installed=1;
         e=ndp_reg_class_installed(&p->io,next->manifest,&installed);
         for(unsigned i=0;!e && i<count;i++) {
             if(!(effects[i].flags&NDP_REG_CLASS_INSTALL)) effects[owned++]=effects[i];
-            else if(!installed) unowned[unowned_count++]=effects[i];
+            else if(!installed) { unowned[unowned_count++]=effects[i];p->class_apply=1; }
         }
         count=owned;
     }
@@ -282,7 +283,9 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     if(removing>1 || manifest_bytes>NDP_MANIFEST_MAX || source_bytes>NDP_FILES*192 ||
        n<32u+manifest_bytes+source_bytes) return -EINVAL;
     size_t root_bytes=n-32-manifest_bytes-source_bytes;
-    if(removing?(manifest_bytes!=sizeof(struct ndp_device) || source_bytes || root_bytes):
+    /* fx-ndis round 28: a removal names the devnode (struct ndp_removal). */
+    if(removing?(manifest_bytes!=sizeof(struct ndp_removal) || source_bytes || root_bytes ||
+                 !ndp_removal_kind(rb_get32(in+32+sizeof(struct ndp_device)))):
        (!ndp_manifest_extent(manifest_bytes) ||
         !source_bytes || source_bytes%192 || root_bytes<2 || root_bytes>256)) return -EINVAL;
     const uint8_t *image=in+32,*sources=image+manifest_bytes;const char *root=(const char *)sources+source_bytes;

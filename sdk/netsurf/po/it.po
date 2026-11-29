@@ -363,12 +363,12 @@ msgid "Download cancelled."
 msgstr "Download annullato."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Unable to reload this address."
-msgstr "Impossibile ricaricare questo indirizzo."
-
-#: sdk/netsurf/port/chrome.c
 msgid "Unable to record this page in history."
 msgstr "Impossibile registrare questa pagina nella cronologia."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to reload this address."
+msgstr "Impossibile ricaricare questo indirizzo."
 
 #: sdk/netsurf/port/chrome.c
 msgid "Open local page"

@@ -255,6 +255,63 @@ static void config_volatile_default(void)
     uint32_t sequence=0;entries_seen=0;assert(ndis_config_decode(record,bytes,seal,&sequence,count_entry,0) && sequence==3 && entries_seen==1);
     puts("PASS round 24 registry: volatile keys last the boot (outside the sealed record), the default value persists (record v2, v1 read)");
 }
+/* fx-ndis round 28 (lead decision 5): the bus driver's own values in the bus package's record. */
+static struct ndis_native bus1,bus2,bus_alone,legacy,old_host,next_host;
+static char part_keys[4][NDIS_CONFIG_KEY];static unsigned part_count;
+static int part_entry(void *ctx,const struct ndis_config_entry *e)
+{ (void)ctx;if(part_count<4) snprintf(part_keys[part_count],NDIS_CONFIG_KEY,"%s|%s",e->key,e->name);part_count++;return 1; }
+static bool has_value(struct ndis_native *h,const char *key,const char *name)
+{
+    struct ndp_value_view v;
+    for(unsigned i=0;ndis_native_config_value(h,i,&v);i++) if(!strcmp(v.key,key) && !strcmp(v.name,name)) return true;
+    return false;
+}
+static void config_bus_part(void)
+{
+    const uint8_t child_seal[32]={7},bus_seal[32]={8};uint8_t own[1024],bus[1024];size_t own_bytes=0,bus_bytes=0;
+    /* The child's and the bus driver's writes count apart. */
+    assert(!ndis_native_config_write(&bus1,"bus/Parameters","Mode",NDP_DWORD,4,copy_fill,"\1\0\0\0"));
+    assert(!ndis_native_config_write(&bus1,"adapter/","Speed",NDP_DWORD,4,copy_fill,"d\0\0\0"));
+    assert(!ndis_native_config_write(&bus1,"bus/","Start",NDP_DWORD,4,copy_fill,"\3\0\0\0"));
+    assert(bus1.config_sequence==1 && bus1.config_bus_sequence==2);
+    /* The child record holds the child's value; the bus record the bus driver's, keyed as its own service view. */
+    assert(ndis_native_config_record_part(&bus1,NDIS_CONFIG_PART_OWN,child_seal,own,sizeof(own),&own_bytes));
+    assert(ndis_native_config_record_part(&bus1,NDIS_CONFIG_PART_BUS,bus_seal,bus,sizeof(bus),&bus_bytes));
+    uint32_t sequence=0;part_count=0;
+    assert(ndis_config_decode(own,own_bytes,child_seal,&sequence,part_entry,0) && sequence==1 && part_count==1 && !strcmp(part_keys[0],"adapter/|Speed"));
+    part_count=0;
+    assert(ndis_config_decode(bus,bus_bytes,bus_seal,&sequence,part_entry,0) && sequence==2 && part_count==2 &&
+           !strcmp(part_keys[0],"service/Parameters|Mode") && !strcmp(part_keys[1],"service/|Start"));
+    assert(!ndis_native_config_record_part(&bus1,2,bus_seal,bus,sizeof(bus),&bus_bytes));
+    /* A reboot with the child bound: the bus record, then the child's. */
+    assert(ndis_native_config_restore_part(&bus2,NDIS_CONFIG_PART_BUS,bus_seal,bus,bus_bytes) &&
+           ndis_native_config_restore_part(&bus2,NDIS_CONFIG_PART_OWN,child_seal,own,own_bytes));
+    assert(has_value(&bus2,"bus/Parameters","Mode") && has_value(&bus2,"bus/","Start") && has_value(&bus2,"adapter/","Speed"));
+    assert(bus2.config_bus_sequence==2 && bus2.config_bus_persisted==2 && bus2.config_sequence==1 && bus2.config_persisted==1);
+    assert(!ndis_native_config_restore_part(&bus2,NDIS_CONFIG_PART_BUS,child_seal,bus,bus_bytes));  /* another package's seal */
+    /* The bus running alone reads the same record as its own service values. */
+    assert(ndis_native_config_restore_part(&bus_alone,NDIS_CONFIG_PART_OWN,bus_seal,bus,bus_bytes) &&
+           has_value(&bus_alone,"service/Parameters","Mode") && has_value(&bus_alone,"service/","Start") && bus_alone.config_sequence==2);
+    /* A bus record's other entries are not the bus driver's service view below a child. */
+    const struct ndis_config_entry other[2]={{"adapter/","Extra",NDP_STRING,2,(const uint8_t *)"x"}};
+    uint8_t odd[512];size_t odd_bytes=0;
+    assert(ndis_config_encode(odd,sizeof(odd),5,bus_seal,single_entry,(void *)other,&odd_bytes));
+    assert(ndis_native_config_restore_part(&legacy,NDIS_CONFIG_PART_BUS,bus_seal,odd,odd_bytes) && !legacy.config_writes &&
+           legacy.config_bus_sequence==5);
+    /* A round-27 child record carrying the bus driver's values: read as they are, moved at the next store. */
+    struct ndis_native *old=&old_host;
+    assert(!ndis_native_config_write(old,"bus/","Legacy",NDP_DWORD,4,copy_fill,"\4\0\0\0"));
+    const struct ndis_config_entry mixed[2]={{"bus/","Legacy",NDP_DWORD,4,(const uint8_t *)"\4\0\0\0"}};
+    assert(ndis_config_encode(odd,sizeof(odd),3,child_seal,single_entry,(void *)mixed,&odd_bytes));
+    struct ndis_native *next=&next_host;
+    assert(ndis_native_config_restore_part(next,NDIS_CONFIG_PART_OWN,child_seal,odd,odd_bytes) && has_value(next,"bus/","Legacy"));
+    assert(next->config_bus_sequence!=next->config_bus_persisted && next->config_sequence==3);
+    assert(ndis_native_config_record_part(next,NDIS_CONFIG_PART_BUS,bus_seal,bus,sizeof(bus),&bus_bytes));
+    part_count=0;assert(ndis_config_decode(bus,bus_bytes,bus_seal,0,part_entry,0) && part_count==1 && !strcmp(part_keys[0],"service/|Legacy"));
+    puts("PASS round 28 bus driver values: its own record (re-keyed as its service view, its own sequence), the child's "
+         "record without them, both read back after a reboot, the same record when the bus runs alone, a round-27 child "
+         "record's values moved to the bus record");
+}
 static void config_persistence(void)
 {
     const uint8_t seal[32]={1,2,3},other[32]={9};
@@ -299,6 +356,7 @@ static void config_persistence(void)
          "restore after a simulated reboot byte-identical, seal/flip/truncation/trailing refusals change nothing, this boot's value kept, "
          "registry-invalid entries refused");
     config_volatile_default();
+    config_bus_part();
 }
 /* fx-ndis round 24 (lead decision 4): the PnP tree place of the function
  * (ReactOS IopGetParentIdPrefix, pcix PciQueryId). */

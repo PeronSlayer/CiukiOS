@@ -36,6 +36,19 @@
  * (NdisIForwardIrpAndWait, NdisIPnPStartDevice). A conflict or a failed
  * START is a device problem (CM_PROB_NORMAL_CONFLICT, CM_PROB_FAILED_START),
  * not a fault.
+ * Round 28 (lead decision 3): a child whose post-start state gives it a
+ * problem (FAILED, DISABLED, REMOVED: PiUpdateDeviceState's
+ * DeviceNodeAwaitingQueuedRemoval) is removed at once, as
+ * PiDevNodeStateMachine's IopRemoveDevice does (ReactOS 0.4.15
+ * devaction.c IopPrepareDeviceForRemoval, IopSendRemoveDevice): no IRP
+ * when it is NOT_DISABLEABLE; IRP_MN_QUERY_REMOVE_DEVICE to its stack;
+ * IRP_MN_QUERY_DEVICE_RELATIONS(RemovalRelations) and QUERY_REMOVE to
+ * each; a veto sends IRP_MN_CANCEL_REMOVE_DEVICE to every device queried
+ * (Microsoft "IRP_MN_QUERY_REMOVE_DEVICE": the relations and the device's
+ * own stack); otherwise IRP_MN_REMOVE_DEVICE to the relations, then to the
+ * child, its devnode reference dropped. NDIS, the child's function driver,
+ * forwards the three IRPs down (CANCEL_REMOVE with NdisIForwardIrpAndWait)
+ * and leaves the stack on REMOVE.
  * Every IRP is IopSynchronousCall's (nt_services.h ndis_nt_pnp_begin/end).
  * Each driver routine runs in the host at PASSIVE_LEVEL; a routine that does
  * not return, or an IRP it pends and never completes, within
@@ -103,12 +116,31 @@ struct ndis_bus_child {
     uint8_t bus_guid[16];
     uint32_t address;
     bool address_ok;
+    /* Round 28 (lead decision 3): the queued removal after a post-start
+     * problem. stack_removed: IRP_MN_REMOVE_DEVICE reached the child's stack
+     * and the devnode's reference was dropped (DeviceNodeRemoved: no
+     * further IRPs, the problem kept for Device Manager); removal_vetoed:
+     * the removal was refused (NOT_DISABLEABLE, or a QUERY_REMOVE failed
+     * and CANCEL_REMOVE was sent): the stack stays with its problem. */
+    bool stack_removed,removal_vetoed;
+    unsigned removal_relations;               /* RemovalRelations the child reported */
+    /* Round 28 (lead decision 4): the boot configuration translated
+     * (ndis_pnp_translate) for DevicePropertyBootConfigurationTranslated;
+     * 0 bytes when there is none or it has no translation. */
+    uint8_t boot_translated[NDIS_PNP_LIST_BYTES];
+    uint32_t boot_translated_bytes;
+    /* Round 28: re-enumeration. gone: the bus no longer reports the child
+     * (DNF_DEVICE_GONE); its removal is a surprise removal
+     * (IRP_MN_SURPRISE_REMOVAL, then IRP_MN_REMOVE_DEVICE, no
+     * QUERY_REMOVE), at once, or at the bus's removal for the child NDIS is
+     * bound to (NDIS leaves it first). */
+    bool gone;
 };
 enum ndis_bus_phase {
     NDIS_BUS_IDLE,NDIS_BUS_ENTRY,NDIS_BUS_ADD,NDIS_BUS_START,NDIS_BUS_RELATIONS,NDIS_BUS_CHILD,
     NDIS_BUS_ENUMERATED,NDIS_BUS_QUERY_REMOVE,NDIS_BUS_CANCEL_REMOVE,NDIS_BUS_REMOVE,NDIS_BUS_REMOVED,
     NDIS_BUS_VETOED,NDIS_BUS_FAILED,NDIS_BUS_CHILD_FILTER,NDIS_BUS_CHILD_START,
-    NDIS_BUS_POST,NDIS_BUS_CHILD_POST
+    NDIS_BUS_POST,NDIS_BUS_CHILD_POST,NDIS_BUS_CHILD_REMOVAL,NDIS_BUS_REENUMERATE,NDIS_BUS_GONE
 };
 struct ndis_bus {
     struct ndis_nt_services *services;
@@ -139,6 +171,14 @@ struct ndis_bus {
      * problem a failed bring-up gives it (CM_PROB_*; 0 for FAILED_START). */
     uint32_t capabilities,device_state,problem;
     bool capabilities_ok,state_ok;
+    /* Round 28: the queued removal's RemovalRelations (referenced device
+     * objects), their count, the one being sent an IRP, how many were
+     * queried before a veto. */
+    uint32_t removal[NDIS_BUS_CHILDREN];
+    unsigned removals,removal_at,removal_queried;
+    /* Round 28: a re-enumeration's child kept from IRPs (the one NDIS is
+     * bound to; NDIS_BUS_NO_CHILD none) and its first new child. */
+    unsigned keep,first_new;
 };
 /* Begin the bring-up: driver is the bus driver's DRIVER_OBJECT
  * (ndis_nt_driver_create), path its RegistryPath UNICODE_STRING, pdo the PCI
@@ -154,6 +194,17 @@ int ndis_bus_start(struct ndis_bus *,struct ndis_nt_services *,const struct ndis
 int ndis_bus_child_start(struct ndis_bus *,unsigned index,const struct ndis_pnp_function *);
 /* Begin the orderly removal of an enumerated (or failed-to-start) bus. */
 int ndis_bus_remove(struct ndis_bus *);
+/* fx-ndis round 28: the PnP manager's re-enumeration after an
+ * IoInvalidateDeviceRelations(BusRelations) (ReactOS 0.4.15 devaction.c
+ * PiEnumerateDevice): IRP_MN_QUERY_DEVICE_RELATIONS(BusRelations) to the
+ * bus device; a known PDO's extra reference is released; a new PDO becomes
+ * a child and gets PiInitializeDevNode's queries (child_step); a child no
+ * longer reported is gone: a surprise removal (SURPRISE_REMOVAL, REMOVE,
+ * its reference dropped), except child `keep` (NDIS bound: removed with the
+ * bus) and a child whose stack is already removed (no IRP). A failed query
+ * is no change. 0 when the bus is not enumerated or a call is outstanding;
+ * ndis_bus_poll then returns 0 back in NDIS_BUS_ENUMERATED. */
+int ndis_bus_reenumerate(struct ndis_bus *,unsigned keep);
 /* Advance: -EAGAIN while a routine or IRP is outstanding; 0 when the
  * current sequence ended (NDIS_BUS_ENUMERATED, NDIS_BUS_REMOVED or
  * NDIS_BUS_VETOED); -ENODEV when the driver refused (DriverEntry, AddDevice
@@ -210,6 +261,8 @@ struct ndis_bus_host {
      * (child NDIS_BUS_NO_CHILD: no driver installed, no child matches). */
     uint32_t child_problem;
     const char *child_reason;
+    /* Round 28: a re-enumeration in progress; the bound child vanished. */
+    bool reenumerating,child_gone;
 };
 struct ndis_services;
 int ndis_bus_host_begin(struct ndis_bus_host *,struct ndis_nt_services *,struct ndis_services *,const struct ndis_bus_ops *,
@@ -235,6 +288,11 @@ int ndis_bus_host_attach(struct ndis_bus_host *);
 int ndis_bus_host_child_start(struct ndis_bus_host *);
 int ndis_bus_host_child_failed(struct ndis_bus_host *,uint32_t problem,const char *why);
 int ndis_bus_host_remove(struct ndis_bus_host *);
+/* Round 28: while the bus runs (READY, a bus without a bound child, or a
+ * child with a problem), a pending IoInvalidateDeviceRelations(BusRelations)
+ * (services->relations bit 0) re-enumerates it: -EAGAIN while it runs, 0
+ * idle or done (child_gone set when the bound child vanished), -EIO a fault. */
+int ndis_bus_host_service(struct ndis_bus_host *,uint64_t now);
 /* -EAGAIN, 0 removed (and unloaded when it could be), -EBUSY vetoed,
  * -EIO a fault. */
 int ndis_bus_host_remove_poll(struct ndis_bus_host *,uint64_t now);

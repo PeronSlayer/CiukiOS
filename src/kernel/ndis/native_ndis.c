@@ -160,7 +160,10 @@ static uint32_t config_write(void *ctx,const char *key,const char *name,uint32_t
 {
     struct ndis_native *n=ctx;
     uint32_t status=config_insert(n,key,name,type,bytes,fill,fill_context);
-    if(status==NDIS_SUCCESS && !key_transient(n,key)) n->config_sequence++; /* a volatile value needs no record */
+    if(status==NDIS_SUCCESS && !key_transient(n,key)) {                 /* a volatile value needs no record */
+        if(!strncmp(key,"bus/",4)) n->config_bus_sequence++;             /* round 28: the bus package's record */
+        else n->config_sequence++;
+    }
     return status;
 }
 static uint32_t config_insert(struct ndis_native *n,const char *key,const char *name,uint32_t type,uint32_t bytes,
@@ -193,40 +196,69 @@ static int config_value(void *ctx,unsigned index,struct ndp_value_view *out)
     if(!w) return 0;
     *out=(struct ndp_value_view){w->key,w->name,w->type,w->bytes,w->data};return 1;
 }
-/* The sealed record's entries: the durable values only. */
+/* The sealed record's entries: the durable values only. Round 28: of one
+ * part (the bus driver's "bus/" values re-keyed "service/" for its record). */
+struct config_part { struct ndis_native *n;unsigned part;char key[NDIS_CONFIG_KEY]; };
 static int config_next(void *ctx,unsigned index,struct ndis_config_entry *e)
 {
-    struct ndis_native *n=ctx;struct ndis_config_write *w=n->config_writes;
-    for(;w;w=w->next) if(!w->transient && !index--) break;
+    struct config_part *p=ctx;struct ndis_config_write *w=p->n->config_writes;
+    for(;w;w=w->next) if(!w->transient && !strncmp(w->key,"bus/",4)==(p->part==NDIS_CONFIG_PART_BUS) && !index--) break;
     if(!w) return 0;
-    *e=(struct ndis_config_entry){w->key,w->name,w->type,w->bytes,w->data};return 1;
+    const char *key=w->key;
+    if(p->part==NDIS_CONFIG_PART_BUS) {
+        size_t n=strlen(w->key+4);
+        if(8+n>=sizeof(p->key)) return 0;   /* store_key keeps both views within the service view's bound */
+        memcpy(p->key,"service/",8);memcpy(p->key+8,w->key+4,n+1);key=p->key;
+    }
+    *e=(struct ndis_config_entry){key,w->name,w->type,w->bytes,w->data};return 1;
 }
 uint32_t ndis_native_config_write(void *ctx,const char *key,const char *name,uint32_t type,uint32_t bytes,
                                   int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
 { return config_write(ctx,key,name,type,bytes,fill,fill_context); }
 int ndis_native_config_value(void *ctx,unsigned index,struct ndp_value_view *out) { return config_value(ctx,index,out); }
+int ndis_native_config_record_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
+{
+    if(!n || part>NDIS_CONFIG_PART_BUS) return 0;
+    struct config_part p={n,part,{0}};
+    return ndis_config_encode(out,cap,part==NDIS_CONFIG_PART_BUS?n->config_bus_sequence:n->config_sequence,seal,config_next,&p,bytes);
+}
 int ndis_native_config_record(struct ndis_native *n,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
-{ return n && ndis_config_encode(out,cap,n->config_sequence,seal,config_next,n,bytes); }
-struct config_restore { struct ndis_native *n;const uint8_t *data; };
+{ return ndis_native_config_record_part(n,NDIS_CONFIG_PART_OWN,seal,out,cap,bytes); }
+struct config_restore { struct ndis_native *n;const uint8_t *data;unsigned part;bool migrated; };
 static int restore_fill(void *ctx,uint8_t *out,uint32_t bytes)
 { const struct config_restore *r=ctx;memcpy(out,r->data,bytes);return 1; }
 static int restore_one(void *ctx,const struct ndis_config_entry *e)
 {
-    struct config_restore *r=ctx;struct ndis_config_write *w=r->n->config_writes;
-    while(w && !config_same(w,e->key,e->name)) w=w->next;
+    struct config_restore *r=ctx;const char *key=e->key;char bus[NDIS_CONFIG_KEY];
+    if(r->part==NDIS_CONFIG_PART_BUS) {                                /* round 28: "service/<path>" is "bus/<path>" here */
+        if(strncmp(key,"service/",8)) return 1;
+        size_t n=strlen(key+8);if(4+n>=sizeof(bus)) return 1;
+        memcpy(bus,"bus/",4);memcpy(bus+4,key+8,n+1);key=bus;
+    }
+    struct ndis_config_write *w=r->n->config_writes;
+    while(w && !config_same(w,key,e->name)) w=w->next;
     if(w) return 1; /* this boot's later write wins */
     r->data=e->data;
-    return config_insert(r->n,e->key,e->name,e->type,e->bytes,restore_fill,r)==NDIS_SUCCESS;
-}
-int ndis_native_config_restore(struct ndis_native *n,const uint8_t seal[32],const uint8_t *record,size_t bytes)
-{
-    uint32_t sequence=0;struct config_restore r={n,0};
-    if(!n || !ndis_config_decode(record,bytes,seal,&sequence,0,0)) return 0;
-    if(!ndis_config_decode(record,bytes,seal,&sequence,restore_one,&r)) return 0;
-    if(sequence>n->config_sequence) n->config_sequence=sequence;
-    if(sequence>n->config_persisted) n->config_persisted=sequence;
+    if(config_insert(r->n,key,e->name,e->type,e->bytes,restore_fill,r)!=NDIS_SUCCESS) return 0;
+    if(r->part==NDIS_CONFIG_PART_OWN && !strncmp(key,"bus/",4)) r->migrated=true;   /* a round-27 child record */
     return 1;
 }
+int ndis_native_config_restore_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes)
+{
+    uint32_t sequence=0;struct config_restore r={n,0,part,false};
+    if(!n || part>NDIS_CONFIG_PART_BUS || !ndis_config_decode(record,bytes,seal,&sequence,0,0)) return 0;
+    if(!ndis_config_decode(record,bytes,seal,&sequence,restore_one,&r)) return 0;
+    uint32_t *current=part==NDIS_CONFIG_PART_BUS?&n->config_bus_sequence:&n->config_sequence;
+    uint32_t *persisted=part==NDIS_CONFIG_PART_BUS?&n->config_bus_persisted:&n->config_persisted;
+    if(sequence>*current) *current=sequence;
+    if(sequence>*persisted) *persisted=sequence;
+    /* Round 28: "bus/" values read from a child record move to the bus
+     * package's record at the next store. */
+    if(r.migrated && n->config_bus_sequence==n->config_bus_persisted) n->config_bus_sequence++;
+    return 1;
+}
+int ndis_native_config_restore(struct ndis_native *n,const uint8_t seal[32],const uint8_t *record,size_t bytes)
+{ return ndis_native_config_restore_part(n,NDIS_CONFIG_PART_OWN,seal,record,bytes); }
 int ndis_native_miniport_init(struct ndis_native *n)
 {
     struct ndis_mp_ops ops={n,queue,result,interrupt,link,record};

@@ -46,7 +46,7 @@ struct installed {
     /* fx-ndis round 24: export-driver records (network-owned pages, reused
      * by a later start of this adapter while no image of theirs is loaded). */
     struct ndis_native_module *module[NDIS_HOST_MODULES];
-    bool prepared,claimed,control_busy,fault_marked,config_blocked;
+    bool prepared,claimed,control_busy,fault_marked,config_blocked,bus_config_blocked;
     /* fx-ndis round 26 (lead decision 3): the WDM bus package installed on
      * this function (package is then the NDIS package of its child), its
      * PnP sequence (network-owned, kept with the adapter), and the
@@ -151,35 +151,59 @@ static void workspace_release(void *ctx,void *p,uint32_t bytes) { (void)ctx;desk
  * first boot; an unreadable store (not an absent or invalid record) blocks
  * this boot's persistence, so a later write never replaces values that
  * could not be read. A restore that runs out of memory fails the start. */
+/* Round 28 (lead decision 5): with a child bound, the bus package's own
+ * record first (the bus driver's service-key values), then the child
+ * package's; a round-27 child record's "bus/" entries fill only what the
+ * bus record lacks, and the next store moves them to the bus record. */
+static int restore_part(struct installed *s,const struct ndp_manifest *m,unsigned part,void *record,bool *blocked)
+{
+    size_t bytes=0;
+    int e=sysvc_pack_config_load(m->package,m->seal,record,NDIS_CONFIG_RECORD_MAX,&bytes);
+    if(!e) return ndis_native_config_restore_part(&s->native,part,m->seal,record,bytes);
+    if(e!=-ENOENT) { *blocked=true;klog("[ndis] %s: written configuration of %s unreadable (%d); kept for this boot only",s->owner,m->package,e); }
+    return 1;
+}
 static int restore_config(struct installed *s)
 {
-    struct ndis_native *n=&s->native;
-    if(!sysvc_pack_config_load) { s->config_blocked=true;return 1; }
-    void *record=desktop_buffer_alloc(NDIS_CONFIG_RECORD_MAX,MM_NET);size_t bytes=0;
+    if(!sysvc_pack_config_load) { s->config_blocked=s->bus_config_blocked=true;return 1; }
+    void *record=desktop_buffer_alloc(NDIS_CONFIG_RECORD_MAX,MM_NET);
     if(!record) return 0;
-    int e=sysvc_pack_config_load(s->package->package,s->package->seal,record,NDIS_CONFIG_RECORD_MAX,&bytes);
-    int ok=1;
-    if(!e) ok=ndis_native_config_restore(n,s->package->seal,record,bytes);
-    else if(e!=-ENOENT) { s->config_blocked=true;klog("[ndis] %s: written configuration unreadable (%d); kept for this boot only",s->owner,e); }
+    int ok=!s->bus_package || restore_part(s,s->bus_package,NDIS_CONFIG_PART_BUS,record,&s->bus_config_blocked);
+    if(ok) ok=restore_part(s,s->package,NDIS_CONFIG_PART_OWN,record,&s->config_blocked);
     desktop_buffer_free(record,NDIS_CONFIG_RECORD_MAX,MM_NET);
     return ok;
 }
 /* The worker makes newer written values durable, at most once a second per
  * adapter; a busy store (a package transaction, an admission reader) is
  * retried, a removed or replaced package ends it. */
+static void persist_part(struct installed *s,const struct ndp_manifest *m,unsigned part,bool *blocked)
+{
+    struct ndis_native *n=&s->native;
+    uint32_t *persisted=part==NDIS_CONFIG_PART_BUS?&n->config_bus_persisted:&n->config_persisted;
+    const uint32_t sequence=part==NDIS_CONFIG_PART_BUS?n->config_bus_sequence:n->config_sequence;
+    if(*blocked || sequence==*persisted) return;
+    /* Re-keying adds at most 4 bytes per bus value; each value costs more
+     * than that in config_write_bytes, so twice the bound holds the record. */
+    size_t cap=NDIS_CONFIG_HEADER+32+(size_t)n->config_write_bytes*(part==NDIS_CONFIG_PART_BUS?2u:1u),bytes=0;
+    if(cap>NDIS_CONFIG_RECORD_MAX) cap=NDIS_CONFIG_RECORD_MAX;
+    uint8_t *record=desktop_buffer_alloc((uint32_t)cap,MM_NET);
+    if(!record) return;
+    int e=ndis_native_config_record_part(n,part,m->seal,record,cap,&bytes)?
+        sysvc_pack_config_store(m->package,m->seal,record,bytes):-EINVAL;
+    desktop_buffer_free(record,(uint32_t)cap,MM_NET);
+    if(!e) *persisted=sequence;
+    else if(e==-ESTALE || e==-EINVAL) { *blocked=true;klog("[ndis] %s: written configuration of %s not kept (%d)",s->owner,m->package,e); }
+}
 static void persist_config(struct installed *s,uint64_t now)
 {
     struct ndis_native *n=&s->native;
-    if(s->config_blocked || !sysvc_pack_config_store || n->config_sequence==n->config_persisted || now<s->config_retry) return;
+    const bool own=n->config_sequence!=n->config_persisted,bus=s->bus_package && n->config_bus_sequence!=n->config_bus_persisted;
+    if(!sysvc_pack_config_store || (!own && !bus) || now<s->config_retry) return;
     s->config_retry=now>UINT64_MAX-1000000?UINT64_MAX:now+1000000;
-    size_t cap=NDIS_CONFIG_HEADER+32+n->config_write_bytes,bytes=0;uint32_t sequence=n->config_sequence;
-    uint8_t *record=desktop_buffer_alloc((uint32_t)cap,MM_NET);
-    if(!record) return;
-    int e=ndis_native_config_record(n,s->package->seal,record,cap,&bytes)?
-        sysvc_pack_config_store(s->package->package,s->package->seal,record,bytes):-EINVAL;
-    desktop_buffer_free(record,(uint32_t)cap,MM_NET);
-    if(!e) n->config_persisted=sequence;
-    else if(e==-ESTALE || e==-EINVAL) { s->config_blocked=true;klog("[ndis] %s: written configuration not kept (%d)",s->owner,e); }
+    /* Round 28 (lead decision 5): the bus driver's values in the bus
+     * package's record, the rest in the host package's. */
+    if(bus) persist_part(s,s->bus_package,NDIS_CONFIG_PART_BUS,&s->bus_config_blocked);
+    if(own) persist_part(s,s->package,NDIS_CONFIG_PART_OWN,&s->config_blocked);
 }
 /* fx-ndis round 24: the export drivers the driver imports (NVIDIA's
  * NVNRM.SYS, NVSNPU.SYS), loaded into the same host first as Windows'
@@ -498,6 +522,25 @@ static void persist_fault(struct installed *s,uint64_t now)
     s->fault_marked=begin(s);
     s->fault_retry=now>UINT64_MAX-1000000?UINT64_MAX:now+1000000;
 }
+/* Round 28: a running bus's re-enumeration after IoInvalidateDeviceRelations
+ * (bus.h ndis_bus_host_service). A fault stops the host as every other one;
+ * the bound child vanishing (a surprise removal of the network device) halts
+ * the miniport and removes the bus in order, as NDIS halts an adapter whose
+ * device is surprise-removed, and Device Manager shows the reason. 1 when
+ * the host left its state. */
+static int bus_service(struct installed *s)
+{
+    if(!s->bus_host || s->control_busy) return 0;
+    int r=ndis_bus_host_service(s->bus_host,ndis_execution_now());
+    if(r==-EIO) { ndis_activation_fault(&s->activation,"ndis-bus-reenumeration");return 1; }
+    if(!r && s->bus_host->child_gone) {
+        s->bus_host->child_gone=false;
+        klog("[ndis] %s: the bus driver no longer reports the network device; stopping it",s->owner);
+        if(!ndis_installed_service_stop(&s->pci)) reason(s,"child_device_gone");
+        return 1;
+    }
+    return 0;
+}
 static void service(void *arg)
 {
     (void)arg;
@@ -507,7 +550,8 @@ static void service(void *arg)
             persist_fault(s,ndis_execution_now());persist_config(s,ndis_execution_now());
             if(s->activation.state==NDIS_ACT_BUS) {                     /* round 27: the bus driver's DPCs and timers */
                 ndis_native_poll(&s->native);
-                if(!ndis_host_live(&s->native.host)) ndis_activation_fault(&s->activation,"ndis-host-quarantined");
+                if(!ndis_host_live(&s->native.host)) { ndis_activation_fault(&s->activation,"ndis-host-quarantined");continue; }
+                bus_service(s);
                 continue;
             }
             if(s->activation.state==NDIS_ACT_STARTING || s->activation.state==NDIS_ACT_TESTING ||
@@ -520,6 +564,7 @@ static void service(void *arg)
                     if(!ndis_installed_service_stop(&s->pci)) reason(s,"removed_by_driver");
                     continue;
                 }
+                if(s->activation.state==NDIS_ACT_READY && bus_service(s)) continue;
                 if(s->activation.state==NDIS_ACT_TESTING) { reason(s,"waiting_for_arp_check");probe(s); }
                 ndis_activation_poll(&s->activation,ndis_execution_now());
                 if(s->activation.state==NDIS_ACT_READY && !s->native.netif) {
@@ -540,6 +585,10 @@ bool ndis_installed_replaceable(const struct pci_func *p)
         /* Round 27: a bus running alone has no network function in flight;
          * a child package installs beside it (child_installed restarts it). */
         if(s->activation.state==NDIS_ACT_BUS && s->bus_only && !s->control_busy) return true;
+        /* Round 28: a child with a problem (the bus runs, the child's
+         * miniport is not running) is removable as Windows uninstalls a
+         * problem devnode; child_removed restarts the bus alone. */
+        if(s->activation.state==NDIS_ACT_BUS && !s->bus_only && !s->control_busy) return true;
         if(s->activation.state!=NDIS_ACT_DISABLED || s->control_busy || !ndis_host_live(&n->host) ||
            n->miniport.control.live || n->host.depth || n->host.count || n->host.irq_pending) return false;
         for(unsigned j=0;j<NDIS_RING_SLOTS;j++) if(n->miniport.tx[j].live || n->miniport.returns[j].live) return false;
@@ -561,7 +610,26 @@ static void child_installed(void)
         if(ndis_installed_control(&s->pci,true)) klog("[ndis] %s: child driver installed; restart failed",s->owner);
     }
 }
-static void rescan(void *arg) { (void)arg;child_installed();ndis_installed_start(); }
+/* Round 28 (lead decision 1): a child package removed from Device Manager.
+ * Windows sends the child's stack IRP_MN_REMOVE_DEVICE and keeps the bus
+ * running with the child shown as a device without a driver (code 28).
+ * Here the host holding the bus and the removed child's miniport (disabled
+ * or with a child problem) is stopped in order and started again with the
+ * bus alone (lookup: bus_only). */
+static void child_removed_with(int (*restart)(const struct pci_func *,bool))
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        struct installed *s=installed[i];struct ndp_manifest *child=0;char path[240];
+        if(!s || s->bus_only || !s->bus_package ||
+           (s->activation.state!=NDIS_ACT_DISABLED && s->activation.state!=NDIS_ACT_BUS)) continue;
+        if(ndis_package_find_kind(&s->pci,NDP_KIND_CHILD,&child,path)) { ndis_package_release(child);continue; }
+        if(ndis_installed_service_stop(&s->pci)) continue;
+        if(restart(&s->pci,true)) klog("[ndis] %s: child driver removed; bus restart failed",s->owner);
+        else klog("[ndis] %s: child driver removed; the bus driver runs alone",s->owner);
+    }
+}
+static void child_removed(void) { child_removed_with(ndis_installed_control); }
+static void rescan(void *arg) { (void)arg;child_installed();child_removed();ndis_installed_start(); }
 void ndis_installed_schedule(void) { (void)kmod_worker_queue(rescan,0); }
 /* The installed packages of one function (round 26): a miniport package
  * on a wired Ethernet function, or a bus package (any class: it binds by

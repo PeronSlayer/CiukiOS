@@ -1511,6 +1511,7 @@ static void test_driver_pack_round22(void)
     printf("fx-ndis round 22 H16 driver update keeps the written configuration: %u cases (%u cuts x same-name/renamed with "
            "double recovery, no record, newer config.tmp, invalid record, same seal, reseal refusals) PASS\n",cases,count);
 }
+static void test_driver_pack_round28(void);   /* defined with the live-path helpers */
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1523,6 +1524,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_round19();
     test_driver_pack_round21();
     test_driver_pack_round22();
+    test_driver_pack_round28();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
@@ -1777,9 +1779,11 @@ static int live_action(struct snapshot_link *link,const struct nds_request *open
 }
 static int live_remove_begin(struct snapshot_link *link,struct nds_request *opened)
 {
+    /* fx-ndis round 28: the devnode (function and installed kind). */
+    struct ndp_removal removal={manifest->device,manifest->tail.kind};
     *opened=snapshot_request(link,NDS_OPEN);opened->flags=NDS_REMOVE;
-    opened->manifest=systemp.data;opened->manifest_bytes=sizeof(manifest->device);
-    as(&systemp);CHECK(!ua_write(systemp.p->memory,opened->manifest,&manifest->device,sizeof(manifest->device)));
+    opened->manifest=systemp.data;opened->manifest_bytes=sizeof(removal);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,opened->manifest,&removal,sizeof(removal)));
     return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,opened,sizeof(*opened));
 }
 static void live_remove(struct snapshot_link *link)
@@ -1789,6 +1793,81 @@ static void live_remove(struct snapshot_link *link)
     CHECK(!checkpoint_upload_flags(link,&opened,payload,bytes,NDS_LIVE));
     CHECK(!live_action(link,&opened,NDS_APPLY));CHECK(!live_action(link,&opened,NDS_COMMIT));
     CHECK(!live_action(link,&opened,NDS_FINISH));CHECK(!snapshot_end(link,&opened));free(payload);
+}
+/* fx-ndis round 28 (lead decision 2): [ClassInstall32] CopyFiles/DelFiles
+ * (NDP_DEST_CLASS_INSTALL) through the live REGISTRY path: applied only with
+ * the participant's NDS_CLASS decision (the class not installed), never
+ * owned (the package's removal keeps them), rolled back with an interrupted
+ * install. EL99XRUN.OUT (DIRID 12) and the DelFiles of old.hlp are the
+ * class's; netdrv.sys and Prounstl.exe stay the package's own. */
+static void r28_unlink(const char *path)
+{
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    int e=vfs_delete(t,path);CHECK(!e || e==-FS_ENOENT);CHECK(!vfs_flush_drive(t,2));vfs_table_destroy(t);free(t);
+}
+static void r28_baseline(void)
+{
+    kernel_file(DEST_HELP,"help",4);r28_unlink(DEST_RUNTIME);
+    kernel_file(DEST_HELPER,helper_old,sizeof(helper_old)-1);
+}
+static void r28_class_manifest(void)
+{
+    make_dest_manifest(0);
+    manifest->destinations[3].flags|=NDP_DEST_CLASS_INSTALL;manifest->deletes[0].flags|=NDP_DEST_CLASS_INSTALL;
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+}
+static int r28_live_install(struct snapshot_link *link,unsigned flags,const char *cut)
+{
+    struct nds_request opened;CHECK(!snapshot_begin(link,"/Program Files/pack",&opened));
+    size_t bytes=0;uint8_t *payload=live_envelope(&opened,&bytes,NULL);
+    int e=checkpoint_upload_flags(link,&opened,payload,bytes,NDS_LIVE|flags);
+    if(!e && cut) { pack_cut_step=cut;pack_cut_hit=false; }
+    if(!e) e=live_action(link,&opened,NDS_APPLY);
+    if(!e) e=live_action(link,&opened,NDS_COMMIT);
+    if(!e) e=live_action(link,&opened,NDS_FINISH);
+    (void)snapshot_end(link,&opened);free(payload);return e;
+}
+static void test_driver_pack_round28(void)
+{
+    char reason[160];
+    systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;snapshot_pci_visible=true;
+    struct snapshot_link link=snapshot_link(&admin);
+    /* The bit is valid only in v10 records and only beside the COPYFLG_/DELFLG_ sets. */
+    r28_class_manifest();manifest->destinations[3].flags|=0x40000000u;ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest));
+    /* The class not installed (NDS_CLASS): the class's copy and deletion happen. */
+    r28_baseline();r28_class_manifest();
+    CHECK(!r28_live_install(&link,NDS_CLASS,NULL));
+    CHECK(same_file(DEST_RUNTIME,typhoon,sizeof(typhoon)-1) && !kernel_exists(DEST_HELP) &&
+          same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1) && same_file(DEST_HELPER,helper_new,sizeof(helper_new)-1));
+    /* The package's removal undoes its own files only: the class's stay as Windows keeps an installed class. */
+    live_remove(&link);
+    CHECK(same_file(DEST_RUNTIME,typhoon,sizeof(typhoon)-1) && !kernel_exists(DEST_HELP) && !kernel_exists(DEST_DRIVER) &&
+          same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1) && !kernel_exists("C:/System/drivers/netpkg"));
+    /* The class installed (no NDS_CLASS): [ClassInstall32] is ignored, files included. */
+    r28_baseline();r28_class_manifest();
+    CHECK(!r28_live_install(&link,0,NULL));
+    CHECK(!kernel_exists(DEST_RUNTIME) && same_file(DEST_HELP,"help",4) && same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1));
+    live_remove(&link);CHECK(!kernel_exists(DEST_DRIVER) && same_file(DEST_HELP,"help",4));
+    /* An install interrupted after the files applied rolls the class's changes back too. */
+    r28_baseline();r28_class_manifest();
+    CHECK(r28_live_install(&link,NDS_CLASS,"files-applied")==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;
+    struct nds_request recovery=checkpoint_recovery(NDS_RECOVER_OPEN,NULL);
+    int opened=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&recovery,sizeof(recovery));
+    if(!opened) { struct nds_request finish=checkpoint_recovery(NDS_RECOVER_FINISH,&recovery);
+                  CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&finish,sizeof(finish))); }
+    CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+    CHECK(!kernel_exists(DEST_RUNTIME) && same_file(DEST_HELP,"help",4) && !kernel_exists(DEST_DRIVER) &&
+          same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1) && !kernel_exists("C:/System/drivers/netpkg") &&
+          !kernel_exists("C:/System/drivers/_ndp.transaction"));
+    /* An unknown SEAL flag is refused. */
+    r28_class_manifest();
+    { struct nds_request o;CHECK(!snapshot_begin(&link,"/Program Files/pack",&o));size_t bytes=0;uint8_t *payload=live_envelope(&o,&bytes,NULL);
+      CHECK(checkpoint_upload_flags(&link,&o,payload,bytes,NDS_LIVE|64u)==-EINVAL);CHECK(!snapshot_end(&link,&o));free(payload); }
+    snapshot_unlink(&link);r28_baseline();
+    snapshot_pci_visible=false;systemp.p->subject->role=0;
+    puts("fx-ndis round 28 H16 driver pack class files: [ClassInstall32] CopyFiles/DelFiles applied only with NDS_CLASS, "
+         "never owned (kept at removal), ignored for an installed class, rolled back with an interrupted install, unknown SEAL flags refused PASS");
 }
 static void test_live_journal(struct snapshot_link *link)
 {
@@ -1989,8 +2068,27 @@ static void test_driver_snapshots(void)
     }
     /* Removal selects the installed package in the kernel; no source/root is
      * accepted, and merely reading it never removes or modifies that package. */
+    /* fx-ndis round 28 (lead decision 1): the request names the devnode
+     * (struct ndp_removal); the round-27 32-byte form and an unknown kind are
+     * refused, and another kind than the installed package's finds nothing. */
+    struct ndp_removal removal={manifest->device,manifest->tail.kind};
     r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(manifest->device);
-    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&manifest->device,sizeof(manifest->device)));
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
+    CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+    removal.kind=3;r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
+    CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+    removal.kind=manifest->tail.kind==NDP_KIND_CHILD?NDP_KIND_MINIPORT:NDP_KIND_CHILD;
+    r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
+    CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-ENOENT);
+    removal.kind=manifest->tail.kind==NDP_KIND_BUS?NDP_KIND_MINIPORT:NDP_KIND_BUS;   /* the function's slot, another kind */
+    r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
+    CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-ENOENT && installed_valid());
+    removal.kind=manifest->tail.kind;
+    r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
     CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r)) && r.flags==NDS_OLD);
     CHECK(!snapshot_end(&link,&r) && installed_valid());CHECK(!uninstall(&admin,reason));
     snapshot_unlink(&link);snapshot_unlink(&other);snapshot_unlink(&user);

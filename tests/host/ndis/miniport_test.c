@@ -2310,7 +2310,15 @@ static struct { uint32_t driver,path,fdo,child,pended,raw,translated;unsigned st
                  * unless bus_state is set), the child's device state, its relations, a grandchild, and the
                  * location and device NDIS's forward gave the child's START. */
                 unsigned fdo_posts,child_states,child_relations;uint32_t bus_state,child_state,start_device;
-                uint8_t start_location,start_stacks;bool grandchild; } dv;
+                uint8_t start_location,start_stacks;bool grandchild;
+                /* round 28: the queued removal: the child's QUERY_REMOVE veto, a RemovalRelations device and
+                 * its veto, the IRP order (seq: 'q' query-remove, 'c' cancel, 'r' remove; upper case for the
+                 * relation), the location CANCEL_REMOVE reached the child with. */
+                bool child_veto,removal_relation,relation_veto;uint32_t relation;unsigned removal_queries;
+                char seq[16];unsigned seqn;uint8_t cancel_location;
+                /* round 28: re-enumeration: BusRelations again keeps or drops the child, may add a second. */
+                bool drop_child,add_second;uint32_t second;unsigned bus_relations; } dv;
+static void r28_seq(char c) { if(dv.seqn+1<sizeof(dv.seq)) { dv.seq[dv.seqn++]=c;dv.seq[dv.seqn]=0; } }
 static int r25_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)
 {
     (void)c;if(bq.refuse) return 0;
@@ -2373,6 +2381,15 @@ static void r25_run(void)
                     uint8_t loc;assert(rd(0,irp+0x23,&loc,1));loc++;cur+=0x24;assert(wr(0,irp+0x23,&loc,1) && wr(0,irp+0x60,&cur,4));
                     uint32_t call[4];status=(uint32_t)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call);
                 }
+            } else if(minor==0x07 && rb->phase==NDIS_BUS_REENUMERATE) { /* round 28: BusRelations again */
+                assert(p0==0 && dv.child);uint32_t body[3]={0,0,0};dv.bus_relations++;
+                if(!dv.drop_child) { assert(nt_op(45,&dv.child,1)>1);body[1+body[0]++]=dv.child; }
+                if(dv.add_second && !dv.second) {
+                    dv.second=r23_device(dv.driver,0x10,0,0x17,0);uint32_t flags;
+                    assert(rd(0,dv.second+0x1c,&flags,4));flags&=~0x80u;assert(wr(0,dv.second+0x1c,&flags,4));
+                }
+                if(dv.add_second) { assert(nt_op(45,&dv.second,1)>=1);body[1+body[0]++]=dv.second; }
+                uint32_t rel=ndis_nt_pool(&r,0,12,0x53);assert(wr(0,rel,body,12));r25_complete(irp,0,rel);status=0;
             } else if(minor==0x07) {
                 assert(p0==0);                                           /* BusRelations */
                 dv.child=r23_device(dv.driver,0x10,r23_wide("\\Device\\NVNET_DEV0000"),0x17,0);
@@ -2395,6 +2412,18 @@ static void r25_run(void)
             else if(minor==0x02) {
                 dv.removes++;assert(nt_op(R23_DETACH,&r21_pdo,1)==0);r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.fdo,1)==0);
             } else assert(0);
+        } else if(dv.relation && device==dv.relation) {                    /* round 28: a removal relation */
+            if(minor==0x01) { r28_seq('Q');status=dv.relation_veto?0xc0000001u:0;r25_complete(irp,status,0); }
+            else if(minor==0x03) { r28_seq('C');r25_complete(irp,0,0); }
+            else if(minor==0x02) { r28_seq('R');r25_complete(irp,0,0); }
+            else assert(0);
+        } else if(dv.second && device==dv.second) {                      /* round 28: a child the re-enumeration found */
+            if(minor==0x13) {
+                uint32_t id=p0==0?r25_multi(R25_GUID "\\NVNET_SECOND",0):p0==1?r25_multi(R25_GUID "\\NVNET_SECOND",0):p0==3?r25_multi("01",0):0;
+                if(id) { status=0;r25_complete(irp,0,id); } else { status=preset;r25_complete(irp,preset,0); }
+            } else if(minor==0x17) { r28_seq('S');r25_complete(irp,0,0); }
+            else if(minor==0x02) { r28_seq('X');r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.second,1)==0); }
+            else { status=preset;r25_complete(irp,preset,0); }
         } else {
             assert(device==dv.child);
             if(minor==0x13) {
@@ -2407,9 +2436,10 @@ static void r25_run(void)
                 dv.caps++;uint8_t c[0x40];assert(rd(0,p0,c,0x40) && pe_u16(c)==0x40 && pe_u16(c+2)==1 && pe_u32(c+8)==0xffffffffu &&
                                                 pe_u32(c+0xc)==0xffffffffu);
                 pe_put32(c+4,0x10u|0x40u);assert(wr(0,p0,c,0x40));r25_complete(irp,0,0);   /* Removable, SilentInstall */
-            } else if(minor==0x01) { dv.query_removes++;r25_complete(irp,0,0); }
-            else if(minor==0x03) { dv.cancels++;r25_complete(irp,0,0); }
-            else if(minor==0x02) { dv.removes++;r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.child,1)==0); }
+            } else if(minor==0x01) { dv.query_removes++;r28_seq('q');status=dv.child_veto?0xc0000001u:0;r25_complete(irp,status,0); }
+            else if(minor==0x03) { dv.cancels++;r28_seq('c');assert(rd(0,irp+0x23,&dv.cancel_location,1));r25_complete(irp,0,0); }
+            else if(minor==0x02) { dv.removes++;r28_seq('r');r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.child,1)==0); }
+            else if(minor==0x17) { r28_seq('s');r25_complete(irp,0,0); }       /* round 28: IRP_MN_SURPRISE_REMOVAL */
             else if(minor==0x0c) {                                       /* round 26: DeviceText; LocaleId 0x409 */
                 dv.texts++;assert(pe_u32(st+8)==0x409 && p0<=1);
                 if(!p0 && dv.describe) { status=0;r25_complete(irp,0,r25_multi("NVIDIA nForce Networking Controller",0)); }
@@ -2435,6 +2465,12 @@ static void r25_run(void)
             } else if(minor==0x14) {                                     /* round 27: QUERY_PNP_DEVICE_STATE */
                 dv.child_states++;
                 if(dv.child_state) { status=0;r25_complete(irp,0,dv.child_state); } else { status=preset;r25_complete(irp,preset,0); }
+            } else if(minor==0x07 && p0==3) {                            /* round 28: RemovalRelations */
+                dv.removal_queries++;
+                if(dv.removal_relation) {
+                    dv.relation=r23_device(dv.driver,0x10,0,0x17,0);assert(nt_op(45,&dv.relation,1)==1);
+                    uint32_t rel=ndis_nt_pool(&r,0,8,0x53),body[2]={1,dv.relation};assert(wr(0,rel,body,8));status=0;r25_complete(irp,0,rel);
+                } else { status=preset;r25_complete(irp,preset,0); }
             } else if(minor==0x07) {                                     /* round 27: the started child's BusRelations */
                 dv.child_relations++;
                 if(dv.grandchild) {
@@ -2827,6 +2863,122 @@ static void round27_bus(unsigned *faults)
            "REMOVED problems, child problems (conflict, failed START, DriverEntry, MiniportInitialize) keeping the bus "
            "running, IoGetDeviceProperty on the bound child (devnode and Setup values), a bus without a child package\n");
 }
+/* fx-ndis round 28 (lead decision 3): the queued removal of a child whose post-start state gave it a problem. */
+static void round28_bus(void)
+{
+    static uint8_t boot[52];memset(boot,0,sizeof(boot));
+    r26_le32(boot,1);r26_le32(boot+4,5);r26_le16(boot+12,1);r26_le16(boot+14,1);r26_le32(boot+16,2);
+    boot[20]=1;boot[21]=1;r26_le16(boot+22,1);r26_le32(boot+24,0x3000);r26_le32(boot+32,0x20);
+    boot[36]=2;boot[37]=3;r26_le32(boot+40,11);r26_le32(boot+44,11);r26_le32(boot+48,0xffffffffu);
+    const char *id="{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF";
+    const struct ndis_bus_child *c=&host.bus.child[0];
+    /* FAILED after START: QUERY_REMOVE, RemovalRelations (none), REMOVE to the child's stack through NDIS's FDO;
+     * NDIS leaves it, the lists are freed, the devnode keeps its problem (code 43) and is not sent IRPs again. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);dv.child_state=NDIS_PNP_DEVICE_FAILED;
+    unsigned allocations=r.allocation_count;
+    assert(r26_host_up(0,id)==-ENODEV && host.state==NDIS_BUS_HOST_CHILD_PROBLEM && host.child_problem==43 && ndis_host_live(&h));
+    assert(!strcmp(dv.seq,"qr") && dv.removal_queries==1 && c->stack_removed && !c->removal_vetoed && !c->started && !c->raw &&
+           !c->translated && !c->removal_relations && !r.device_child && !services.child.pdo);
+    (void)allocations;
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && dv.removes==2 && dv.query_removes==2 && !strcmp(dv.seq,"qr"));
+    /* DISABLED and REMOVED (codes 29, 24) are removed alike. */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_DISABLED;
+    assert(r26_host_up(0,id)==-ENODEV && host.child_problem==29 && c->stack_removed && !strcmp(dv.seq,"qr"));
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_REMOVED;
+    assert(r26_host_up(0,id)==-ENODEV && host.child_problem==24 && c->stack_removed);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* NOT_DISABLEABLE: "Removal not allowed": no IRP, the stack stays; the bus removal later removes it. */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED|NDIS_PNP_DEVICE_NOT_DISABLEABLE;
+    assert(r26_host_up(0,id)==-ENODEV && host.child_problem==43 && !dv.seqn && c->removal_vetoed && !c->stack_removed && !r.device_child);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && !strcmp(dv.seq,"qr"));
+    /* The child vetoes QUERY_REMOVE: CANCEL_REMOVE to it (NDIS forwards it with NdisIForwardIrpAndWait: the next
+     * location), the stack kept with its problem. */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED;dv.child_veto=true;
+    uint8_t stacks=0;
+    assert(r26_host_up(0,id)==-ENODEV && host.child_problem==43 && !strcmp(dv.seq,"qc") && c->removal_vetoed && !c->stack_removed);
+    assert(rd(0,dv.child+0x30,&stacks,1) && dv.cancel_location==stacks);   /* the child's stack plus NDIS's, minus NDIS's own */
+    dv.child_veto=false;assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* A removal relation: queried after the child, removed before it (its reference dropped). */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED;dv.removal_relation=true;
+    assert(r26_host_up(0,id)==-ENODEV && !strcmp(dv.seq,"qQRr") && c->removal_relations==1 && c->stack_removed && !host.bus.removals);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* The relation vetoes: CANCEL_REMOVE to it, then to the child; nothing removed. */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED;dv.removal_relation=true;dv.relation_veto=true;
+    assert(r26_host_up(0,id)==-ENODEV && !strcmp(dv.seq,"qQCc") && c->removal_vetoed && !c->stack_removed && !host.bus.removals);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* A REMOVE that never completes is a hang: the host stops (a contained fault). */
+    r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED;
+    assert(r26_host_drive(0,id)==0 && ndis_bus_host_attach(&host) && ndis_bus_host_child_start(&host));
+    for(unsigned i=0;i<64 && host.bus.phase!=NDIS_BUS_CHILD_REMOVAL;i++) { (void)ndis_bus_host_poll(&host,0,id);r25_run(); }
+    assert(host.bus.phase==NDIS_BUS_CHILD_REMOVAL);dv.hang=true;
+    assert(ndis_bus_host_poll(&host,0,id)==-EAGAIN && ndis_bus_host_poll(&host,NDIS_BUS_CALL_US,id)==-EIO && !ndis_host_live(&h));
+    /* Decision 4: DevicePropertyBootConfigurationTranslated: the boot list translated as the assignment is
+     * (port kept, line 11 to vector 0x3b at IRQL 16); the raw property unchanged. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0);
+    uint8_t data[1024];uint32_t result=0;
+    assert(!r21_property(dv.child,3,1024,data,&result) && result==sizeof(boot) && !memcmp(data,boot,sizeof(boot)));
+    assert(!r21_property(dv.child,4,1024,data,&result) && result==sizeof(boot) && pe_u32(data+24)==0x3000 &&
+           pe_u32(data+40)==16 && pe_u32(data+44)==0x3b && pe_u32(data+48)==0xffffffffu && !memcmp(data,boot,36));
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* A line without a translation (IRQ 16): the raw list stays, the translated one is not found. */
+    static uint8_t high[52];memcpy(high,boot,sizeof(high));r26_le32(high+40,16);r26_le32(high+44,16);
+    r26_host_setup("nvnetbus");dv.boot=high;dv.boot_bytes=sizeof(high);assert(r26_host_drive(0,id)==0 && ndis_bus_host_attach(&host));
+    assert(!r21_property(dv.child,3,1024,data,&result) && result==sizeof(high) &&
+           r21_property(dv.child,4,1024,data,&result)==0xc0000034u && ndis_host_live(&h));
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* ndis_pnp_translate over two full descriptors and a device-specific block. */
+    static uint8_t two[4+16+16+16+16+16+16+16+8];memset(two,0,sizeof(two));
+    r26_le32(two,2);
+    r26_le32(two+4,5);r26_le16(two+12,1);r26_le16(two+14,1);r26_le32(two+16,2);           /* PCI: an interrupt, device-specific 8 */
+    two[20]=2;r26_le32(two+24,5);r26_le32(two+28,5);r26_le32(two+32,1);
+    two[36]=5;r26_le32(two+40,8);
+    uint32_t second=4+16+16+16+8;
+    r26_le32(two+second,1);r26_le16(two+second+8,1);r26_le16(two+second+10,1);r26_le32(two+second+12,1);   /* Isa: line 3 */
+    two[second+16]=2;r26_le32(two+second+20,3);r26_le32(two+second+24,3);
+    uint8_t moved[sizeof(two)];uint32_t total=0;assert(ndis_pnp_cm_valid(two,second+32,&total) && total==second+32);
+    assert(ndis_pnp_translate(two,total,moved) && pe_u32(moved+28)==0x35 && pe_u32(moved+24)==22 &&
+           pe_u32(moved+second+20)==24 && pe_u32(moved+second+24)==0x33 && !memcmp(moved+52,two+52,8));
+    assert(!ndis_pnp_translate(two,total-1,moved) && !ndis_pnp_translate(0,total,moved));
+    /* Re-enumeration (IoInvalidateDeviceRelations(BusRelations) after START). Nothing pending: idle. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0);
+    assert(ndis_bus_host_service(&host,0)==0 && !dv.bus_relations);
+    /* A second child appears: its devnode queries; the bound child's extra reference released; no IRP to it. */
+    uint32_t iv[2]={r21_pdo,0};assert(nt_op(R23_INVALIDATE,iv,2)==0 && (services.relations&1u));
+    dv.add_second=true;dv.seqn=0;dv.seq[0]=0;unsigned ids=dv.ids;
+    for(unsigned i=0;i<64 && ndis_bus_host_service(&host,0)==-EAGAIN;i++) r25_run();
+    assert(!host.reenumerating && !(services.relations&1u) && dv.bus_relations==1 && host.bus.children==2 && dv.ids==ids &&
+           !strcmp((const char *)host.bus.child[1].device_id,R25_GUID "\\NVNET_SECOND") && host.bus.child[1].instance_ok &&
+           !host.bus.child[0].gone && host.state==NDIS_BUS_HOST_READY && r.device_child==dv.child && !dv.seqn);
+    /* The second child vanishes: a surprise removal (SURPRISE_REMOVAL, REMOVE), its reference dropped. */
+    dv.add_second=false;assert(nt_op(R23_INVALIDATE,iv,2)==0);
+    for(unsigned i=0;i<64 && ndis_bus_host_service(&host,0)==-EAGAIN;i++) r25_run();
+    assert(!strcmp(dv.seq,"SX") && host.bus.child[1].removed && host.bus.child[1].problem==24 && !host.child_gone && ndis_host_live(&h));
+    /* The bound child vanishes: no IRP while NDIS is bound; the host is told (child_gone); the bus removal
+     * then sends SURPRISE_REMOVAL and REMOVE to it (no QUERY_REMOVE). */
+    dv.drop_child=true;assert(nt_op(R23_INVALIDATE,iv,2)==0);
+    for(unsigned i=0;i<64 && ndis_bus_host_service(&host,0)==-EAGAIN;i++) r25_run();
+    assert(host.child_gone && host.bus.child[0].gone && !host.bus.child[0].removed && !strcmp(dv.seq,"SX"));
+    unsigned queries=dv.query_removes;
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && !strcmp(dv.seq,"SXsr") && dv.query_removes==queries+1);
+    /* A bus without a bound child re-enumerates too; a failed BusRelations query changes nothing. */
+    r26_host_setup("nvnetbus");assert(r26_host_drive(0,NULL)==0 && host.child==NDIS_BUS_NO_CHILD);
+    dv.bad_relations=false;assert(nt_op(R23_INVALIDATE,iv,2)==0);dv.drop_child=true;dv.seqn=0;dv.seq[0]=0;
+    for(unsigned i=0;i<64 && ndis_bus_host_service(&host,0)==-EAGAIN;i++) r25_run();
+    assert(!strcmp(dv.seq,"sr") && host.bus.child[0].removed && !host.child_gone);   /* no driver bound: removed at once */
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* A re-enumeration that hangs is a contained fault. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0);
+    assert(nt_op(R23_INVALIDATE,iv,2)==0);dv.hang=true;
+    assert(ndis_bus_host_service(&host,0)==-EAGAIN && ndis_bus_host_service(&host,NDIS_BUS_CALL_US)==-EIO && !ndis_host_live(&h) &&
+           host.state==NDIS_BUS_HOST_FAILED);
+    rb=&bus;
+    printf("PASS NT round 28 queued child removal: post-start FAILED/DISABLED/REMOVED removed at once (QUERY_REMOVE, "
+           "RemovalRelations, REMOVE through NDIS's FDO, the devnode's reference dropped, no IRP again at the bus removal), "
+           "NOT_DISABLEABLE kept, a child or relation veto cancelled on every device queried, a REMOVE hang contained; the translated boot configuration (HAL translation, none without one); re-enumeration after "
+           "IoInvalidateDeviceRelations (a new child initialized, a vanished one surprise-removed, the bound child's loss deferred "
+           "to the bus removal and told to the host, a hang contained)\n");
+}
 static void round23_nt_services(void)
 {
     unsigned faults=0;
@@ -2838,6 +2990,7 @@ static void round23_nt_services(void)
     round26_bus(&faults);
     round26_host(&faults);
     round27_bus(&faults);
+    round28_bus();
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
            "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "

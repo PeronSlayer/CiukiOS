@@ -54,8 +54,8 @@ static int pack_install(void *ctx,const struct dp_plan *p,const char *root,char 
     }
     strcpy(reason,NDP_DISABLED); return 0;
 }
-static int pack_remove(void *ctx,const struct ndp_device *d,char reason[160])
-{ (void)ctx; assert(d->vendor==0x10ec); pack_removes++; strcpy(reason,"Driver package removed. Native driver remains the default."); return 0; }
+static int pack_remove(void *ctx,const struct ndp_device *d,int child,char reason[160])
+{ (void)ctx; assert(d->vendor==0x10ec && !child); pack_removes++; strcpy(reason,"Driver package removed. Native driver remains the default."); return 0; }
 
 static int hwid_queries;
 static int hwid_lookup(void *ctx, unsigned vendor, unsigned device, char *out, size_t size)

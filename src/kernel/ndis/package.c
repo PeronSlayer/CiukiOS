@@ -163,8 +163,9 @@ int ndp_effect_view_valid(const struct ndp_effect_view *view,uint32_t version)
      * to it without the flag. */
     struct ndp_effect_view plain=*view;const struct ndp_effect_view *e=&plain;
     if(plain.flags&NDP_REG_CLASS_INSTALL) {
+        /* Round 28 (lead decision 2): BitReg too. */
         if(version<10 || (plain.operation!=NDP_REG_SET && plain.operation!=NDP_REG_DELETE &&
-                          plain.operation!=NDP_REG_TREE && plain.operation!=NDP_REG_KEY)) return 0;
+                          plain.operation!=NDP_REG_TREE && plain.operation!=NDP_REG_KEY && plain.operation!=NDP_REG_BITS)) return 0;
         plain.flags&=~NDP_REG_CLASS_INSTALL;
     }
     if(e->root<NDP_HKLM || e->root>NDP_HKCR ||
@@ -310,8 +311,10 @@ static int file_effects_valid(const struct ndp_manifest *m)
         if(long_name[0] && (!d->dirid || !destination_leaf(m,long_name,64) || same_id(long_name,m->files[i].name))) return 0;
         if(!d->dirid) { if(d->flags || d->subdir[0]) return 0;continue; }
         if(rules>=6 && !ndp_long_name(ndp_destination_name(m,i))) return 0; /* CON.dat: a device to Windows */
-        if(!destination_known(m,d->dirid,d->subdir) || (d->flags&~NDP_COPYFLG_KNOWN) || (d->flags&NDP_COPYFLG_NODECOMP) ||
-           ((d->flags&NDP_COPYFLG_NO_OVERWRITE) && d->flags!=NDP_COPYFLG_NO_OVERWRITE)) return 0;
+        /* Round 28: the class-installation bit (v10) beside the COPYFLG_ set. */
+        const uint32_t flags=d->flags&~(rules>=10?NDP_DEST_CLASS_INSTALL:0u);
+        if(!destination_known(m,d->dirid,d->subdir) || (flags&~NDP_COPYFLG_KNOWN) || (flags&NDP_COPYFLG_NODECOMP) ||
+           ((flags&NDP_COPYFLG_NO_OVERWRITE) && flags!=NDP_COPYFLG_NO_OVERWRITE)) return 0;
         for(unsigned j=0;j<i;j++)
             if(m->destinations[j].dirid && same_target(m,d->dirid,d->subdir,ndp_destination_name(m,i),
                     m->destinations[j].dirid,m->destinations[j].subdir,ndp_destination_name(m,j))) return 0;
@@ -321,7 +324,8 @@ static int file_effects_valid(const struct ndp_manifest *m)
     for(unsigned i=0;i<NDP_DELETES;i++) {
         const struct ndp_delete *d=&m->deletes[i];
         if(i>=m->delete_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
-        if(!destination_known(m,d->dirid,d->subdir) || (d->flags&~NDP_DELFLG_KNOWN) || !destination_dir(m,d->dirid,d->subdir,sizeof(d->subdir)) ||
+        if(!destination_known(m,d->dirid,d->subdir) || (d->flags&~(NDP_DELFLG_KNOWN|(rules>=10?NDP_DEST_CLASS_INSTALL:0u))) ||
+           !destination_dir(m,d->dirid,d->subdir,sizeof(d->subdir)) ||
            !destination_leaf(m,d->name,sizeof(d->name))) return 0;
         for(unsigned j=0;j<i;j++)
             if(same_target(m,d->dirid,d->subdir,d->name,m->deletes[j].dirid,m->deletes[j].subdir,m->deletes[j].name)) return 0;

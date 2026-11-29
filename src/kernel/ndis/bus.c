@@ -7,7 +7,7 @@
 _Static_assert(NDIS_BUS_TEXT==NDIS_NT_CHILD_TEXT,"child text bound");
 enum { MN_START=0x00,MN_QUERY_REMOVE=0x01,MN_REMOVE=0x02,MN_CANCEL_REMOVE=0x03,MN_RELATIONS=0x07,MN_CAPABILITIES=0x09,
        MN_RESOURCES=0x0a,MN_REQUIREMENTS=0x0b,MN_TEXT=0x0c,MN_FILTER=0x0d,MN_QUERY_ID=0x13,MN_DEVICE_STATE=0x14,
-       MN_BUS_INFORMATION=0x15 };
+       MN_BUS_INFORMATION=0x15,MN_SURPRISE_REMOVAL=0x17 };
 static int halt(struct ndis_bus *b,const char *why,uint32_t routine)
 {
     b->calling=b->irp_wait=false;b->reason=why;
@@ -77,17 +77,26 @@ int ndis_bus_start(struct ndis_bus *b,struct ndis_nt_services *s,const struct nd
     b->services=s;b->ops=*ops;b->driver=driver;b->registry_path=path;b->pdo=pdo;
     b->resources_raw=raw;b->resources_translated=translated;b->phase=NDIS_BUS_ENTRY;return 1;
 }
+int ndis_bus_reenumerate(struct ndis_bus *b,unsigned keep)
+{
+    if(!b || b->phase!=NDIS_BUS_ENUMERATED || b->calling || b->irp_wait) return 0;
+    b->keep=keep;b->first_new=b->children;b->at=0;b->step=0;b->phase=NDIS_BUS_REENUMERATE;return 1;
+}
 int ndis_bus_remove(struct ndis_bus *b)
 {
     if(!b || (b->phase!=NDIS_BUS_ENUMERATED && b->phase!=NDIS_BUS_FAILED && b->phase!=NDIS_BUS_VETOED) || b->calling || b->irp_wait) return 0;
     b->phase=NDIS_BUS_QUERY_REMOVE;b->at=0;b->step=0;b->queried=0;b->failure=0;b->reason=0;return 1;
 }
 /* The removal's device order: the children not removed, then the bus device (index children). */
-static bool next_device(struct ndis_bus *b,unsigned limit)
+static bool next_device_skip(struct ndis_bus *b,unsigned limit,bool skip_gone)
 {
-    while(b->at<b->children && b->at<limit && (b->child[b->at].removed || !b->child[b->at].pdo)) b->at++;
+    /* Round 28: a child whose stack a queued removal removed gets no IRP
+     * again; a gone child gets no QUERY_REMOVE or CANCEL_REMOVE (forced). */
+    while(b->at<b->children && b->at<limit && (b->child[b->at].removed || b->child[b->at].stack_removed || !b->child[b->at].pdo ||
+                                               (skip_gone && b->child[b->at].gone))) b->at++;
     return b->at<limit && b->at<=b->children;
 }
+static bool next_device(struct ndis_bus *b,unsigned limit) { return next_device_skip(b,limit,false); }
 static uint32_t device_at(const struct ndis_bus *b) { return b->at<b->children?b->child[b->at].pdo:b->pdo; }
 /* DEVICE_CAPABILITIES for IRP_MN_QUERY_CAPABILITIES as ReactOS
  * IopQueryDeviceCapabilities prepares it: Size 0x40, Version 1, Address and
@@ -171,6 +180,8 @@ static int child_step(struct ndis_bus *b,uint64_t now)
              * validated at assignment, where a malformed list is a conflict. */
             uint32_t size=0;                                            /* the list's own size, not the block's */
             if(boot) *bytes=*bytes && ndis_pnp_cm_valid(out,*bytes,&size)?size:0;
+            /* Round 28 (lead decision 4): its translated form. */
+            if(boot) c->boot_translated_bytes=*bytes && ndis_pnp_translate(out,*bytes,c->boot_translated)?*bytes:0;
             else if(*bytes>=4) { memcpy(&size,out,4);if(size>=4 && size<=*bytes) *bytes=size; }
         }
     }
@@ -197,7 +208,7 @@ int ndis_bus_child_start(struct ndis_bus *b,unsigned index,const struct ndis_pnp
 {
     if(!b || !f || b->phase!=NDIS_BUS_ENUMERATED || index>=b->children || b->calling || b->irp_wait) return 0;
     struct ndis_bus_child *c=&b->child[index];
-    if(!c->pdo || c->removed || c->started || c->raw) return 0;
+    if(!c->pdo || c->removed || c->stack_removed || c->started || c->raw) return 0;
     b->function=*f;b->starting=index;b->filter_list=0;c->problem=0;c->problem_reason=0;
     b->phase=NDIS_BUS_CHILD_FILTER;return 1;
 }
@@ -291,6 +302,72 @@ static uint32_t state_problem(uint32_t state)
     if(state&NDIS_PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED) return 0;
     return state&NDIS_PNP_DEVICE_FAILED?NDIS_PNP_PROBLEM_FAILED_POST_START:0;
 }
+/* Round 28 (lead decision 3): the queued removal of the started child
+ * b->starting after a post-start problem (bus.h). Steps: 0 QUERY_REMOVE to
+ * the child, 1 its RemovalRelations, 2 QUERY_REMOVE to each relation, 3
+ * CANCEL_REMOVE to the relations queried, 4 CANCEL_REMOVE to the child,
+ * 5 REMOVE to each relation, 6 REMOVE to the child. 1 when it ended (the
+ * child's stack removed, or kept with removal_vetoed), -EAGAIN, -EIO. */
+enum { RQ_QUERY,RQ_RELATIONS,RQ_QUERY_RELATION,RQ_CANCEL_RELATIONS,RQ_CANCEL,RQ_REMOVE_RELATIONS,RQ_REMOVE };
+static int release_relations(struct ndis_bus *b)
+{
+    for(unsigned i=0;i<b->removals;i++) if(b->removal[i] && !ndis_nt_pnp_release(b->services,b->removal[i])) return 0;
+    b->removals=0;return 1;
+}
+static int queued_removal(struct ndis_bus *b,uint64_t now)
+{
+    struct ndis_bus_child *c=&b->child[b->starting];
+    uint32_t status=0,information=0;int r;
+    for(;;) switch(b->step) {
+    case RQ_QUERY:
+        /* IopPrepareDeviceForRemoval: "Removal not allowed" for a device
+         * that is not disableable; no IRP, the stack stays. */
+        if(c->state_ok && (c->device_state&NDIS_PNP_DEVICE_NOT_DISABLEABLE)) { c->removal_vetoed=true;return 1; }
+        if((r=irp_step(b,now,c->pdo,MN_QUERY_REMOVE,0,&status,&information))!=1) return r;
+        b->step=NT_ERROR(status)?RQ_CANCEL:RQ_RELATIONS;break;
+    case RQ_RELATIONS: {
+        if((r=irp_step(b,now,c->pdo,MN_RELATIONS,3,&status,&information))!=1) return r;   /* RemovalRelations */
+        unsigned count=0;
+        if(!NT_ERROR(status) && !ndis_nt_pnp_relations(b->services,information,b->removal,NDIS_BUS_CHILDREN,&count)) return -EIO;
+        b->removals=NT_ERROR(status)?0:count;c->removal_relations=b->removals;b->removal_at=0;
+        b->step=RQ_QUERY_RELATION;break;
+    }
+    case RQ_QUERY_RELATION:
+        if(b->removal_at>=b->removals) { b->removal_at=0;b->step=RQ_REMOVE_RELATIONS;break; }
+        if((r=irp_step(b,now,b->removal[b->removal_at],MN_QUERY_REMOVE,0,&status,&information))!=1) return r;
+        if(NT_ERROR(status)) { b->removal_queried=b->removal_at+1;b->removal_at=0;b->step=RQ_CANCEL_RELATIONS;break; }
+        b->removal_at++;break;
+    case RQ_CANCEL_RELATIONS:
+        if(b->removal_at>=b->removal_queried) {
+            if(!release_relations(b)) return -EIO;
+            b->step=RQ_CANCEL;break;
+        }
+        if((r=irp_step(b,now,b->removal[b->removal_at],MN_CANCEL_REMOVE,0,&status,&information))!=1) return r;
+        b->removal_at++;break;
+    case RQ_CANCEL:
+        if((r=irp_step(b,now,c->pdo,MN_CANCEL_REMOVE,0,&status,&information))!=1) return r;
+        c->removal_vetoed=true;return 1;
+    case RQ_REMOVE_RELATIONS:
+        if(b->removal_at>=b->removals) { b->removals=0;b->step=RQ_REMOVE;break; }
+        if((r=irp_step(b,now,b->removal[b->removal_at],MN_REMOVE,0,&status,&information))!=1) return r;
+        if(!ndis_nt_pnp_release(b->services,b->removal[b->removal_at])) return -EIO;   /* IopSendRemoveDevice's dereference */
+        b->removal[b->removal_at++]=0;break;
+    case RQ_REMOVE: {
+        if((r=irp_step(b,now,c->pdo,MN_REMOVE,0,&status,&information))!=1) return r;
+        /* NDIS left the stack on REMOVE (its FDO detached); the devnode is
+         * DeviceNodeRemoved and its reference goes. */
+        struct ndis_nt_runtime *rt=b->services->runtime;
+        if(rt->device_child==c->pdo) {
+            memset(&b->services->child,0,sizeof(b->services->child));
+            if(!ndis_nt_pnp_child_bind(b->services,0)) return -EIO;
+        }
+        c->stack_removed=true;c->started=false;child_free(b,c);
+        if(!ndis_nt_pnp_release(b->services,c->pdo)) return -EIO;
+        return 1;
+    }
+    default: return -EIO;
+    }
+}
 int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
 {
     if(!b || !b->services) return -EIO;
@@ -354,24 +431,69 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
             if((r=post_step(b,now,c->pdo,c))==-EAGAIN) { if(b->calling || b->irp_wait) return r;break; }
             if(r!=1) return r;
             b->step=0;
-            if(c->state_ok && (c->problem=state_problem(c->device_state))) c->problem_reason="post-start-device-state";
+            if(c->state_ok && (c->problem=state_problem(c->device_state))) {
+                /* Round 28 (lead decision 3): DeviceNodeAwaitingQueuedRemoval. */
+                c->problem_reason="post-start-device-state";b->removals=b->removal_at=b->removal_queried=0;
+                b->phase=NDIS_BUS_CHILD_REMOVAL;break;
+            }
             b->phase=NDIS_BUS_ENUMERATED;break;
         }
+        case NDIS_BUS_CHILD_REMOVAL:
+            if((r=queued_removal(b,now))!=1) return r;
+            b->step=0;b->phase=NDIS_BUS_ENUMERATED;break;
+        case NDIS_BUS_REENUMERATE: {                                    /* round 28: PiEnumerateDevice */
+            if((r=irp_step(b,now,b->pdo,MN_RELATIONS,0,&status,&information))!=1) return r;
+            uint32_t pdos[NDIS_BUS_CHILDREN*2];unsigned count=0;
+            if(NT_ERROR(status)) { b->phase=NDIS_BUS_ENUMERATED;break; }   /* no change on a failed query */
+            if(!ndis_nt_pnp_relations(b->services,information,pdos,NDIS_BUS_CHILDREN*2,&count)) return -EIO;
+            bool reported[NDIS_BUS_CHILDREN]={false};
+            for(unsigned i=0;i<count;i++) {
+                unsigned k=0;
+                while(k<b->children && (b->child[k].removed || b->child[k].pdo!=pdos[i])) k++;
+                if(k<b->children) { reported[k]=true;if(!ndis_nt_pnp_release(b->services,pdos[i])) return -EIO;continue; }
+                if(b->children==NDIS_BUS_CHILDREN) { if(!ndis_nt_pnp_release(b->services,pdos[i])) return -EIO;continue; }   /* no devnode: ignored */
+                struct ndis_bus_child *c=&b->child[b->children];memset(c,0,sizeof(*c));c->pdo=pdos[i];
+                reported[b->children++]=true;
+            }
+            for(unsigned k=0;k<b->first_new;k++) {
+                struct ndis_bus_child *c=&b->child[k];
+                if(c->removed || reported[k] || c->gone) continue;
+                c->gone=true;
+                /* A stack the queued removal took away gets no IRP; its devnode goes. */
+                if(c->stack_removed) { c->removed=true;c->problem=NDIS_PNP_PROBLEM_DEVICE_NOT_THERE; }
+            }
+            b->at=0;b->step=0;b->phase=NDIS_BUS_GONE;break;
+        }
+        case NDIS_BUS_GONE: {                                           /* round 28: IopRemoveDevice, DNF_DEVICE_GONE */
+            while(b->at<b->first_new && (!b->child[b->at].gone || b->child[b->at].removed || b->at==b->keep)) b->at++;
+            if(b->at>=b->first_new) { b->at=b->first_new;b->step=0;b->phase=NDIS_BUS_CHILD;break; }
+            struct ndis_bus_child *c=&b->child[b->at];
+            if((r=irp_step(b,now,c->pdo,b->step?MN_REMOVE:MN_SURPRISE_REMOVAL,0,&status,&information))!=1) return r;
+            if(!b->step) { b->step=1;break; }
+            c->removed=true;c->started=false;child_free(b,c);c->problem=NDIS_PNP_PROBLEM_DEVICE_NOT_THERE;
+            if(!ndis_nt_pnp_release(b->services,c->pdo)) return -EIO;
+            b->step=0;b->at++;break;
+        }
         case NDIS_BUS_QUERY_REMOVE:
-            if(!next_device(b,b->children+1)) { b->phase=NDIS_BUS_REMOVE;b->at=0;break; }
+            /* Round 28: a gone child is removed by force (no QUERY_REMOVE). */
+            if(!next_device_skip(b,b->children+1,true)) { b->phase=NDIS_BUS_REMOVE;b->at=0;break; }
             if((r=irp_step(b,now,device_at(b),MN_QUERY_REMOVE,0,&status,&information))!=1) return r;
             if(NT_ERROR(status)) {                                       /* vetoed: cancel on every device queried, this one too */
                 b->failure=status;b->reason="query-remove-vetoed";b->queried=b->at+1;b->at=0;b->phase=NDIS_BUS_CANCEL_REMOVE;break;
             }
             b->at++;break;
         case NDIS_BUS_CANCEL_REMOVE:
-            if(!next_device(b,b->queried)) { b->phase=NDIS_BUS_VETOED;break; }
+            if(!next_device_skip(b,b->queried,true)) { b->phase=NDIS_BUS_VETOED;break; }
             if((r=irp_step(b,now,device_at(b),MN_CANCEL_REMOVE,0,&status,&information))!=1) return r;
             b->at++;break;
         case NDIS_BUS_REMOVE: {
             if(!next_device(b,b->children+1)) { b->phase=NDIS_BUS_REMOVED;break; }
             const unsigned at=b->at;
-            if((r=irp_step(b,now,device_at(b),MN_REMOVE,0,&status,&information))!=1) return r;
+            /* Round 28: a gone child gets IRP_MN_SURPRISE_REMOVAL first. */
+            const bool surprise=at<b->children && b->child[at].gone && !b->step;
+            if((r=irp_step(b,now,device_at(b),surprise?MN_SURPRISE_REMOVAL:MN_REMOVE,0,&status,&information))!=1) return r;
+            if(surprise) { b->step=1;break; }
+            b->step=0;
             if(at<b->children) {                                        /* the devnode's reference goes with it */
                 b->child[at].removed=true;b->child[at].started=false;child_free(b,&b->child[at]);
                 if(!ndis_nt_pnp_release(b->services,b->child[at].pdo)) return -EIO;
@@ -509,6 +631,7 @@ int ndis_bus_host_attach(struct ndis_bus_host *h)
     v->pdo=c->pdo;v->device_id=c->device_ok?c->device_id:0;v->hardware=c->hardware_ok?c->hardware_ids:0;
     v->compatible=c->compatible_ok?c->compatible_ids:0;v->description=c->description;v->location=c->location;
     v->boot=c->boot;v->boot_bytes=c->boot_bytes;v->bus_info=c->bus_info_ok;v->bus_guid=c->bus_guid;
+    v->boot_translated=c->boot_translated;v->boot_translated_bytes=c->boot_translated_bytes;
     v->legacy_bus=c->legacy_bus;v->bus_number=c->bus_number;v->address=c->address;v->address_ok=c->address_ok;
     v->capabilities=c->capabilities;
     h->state=NDIS_BUS_HOST_ATTACHED;return 1;
@@ -531,6 +654,25 @@ int ndis_bus_host_remove(struct ndis_bus_host *h)
     memset(&h->bus.services->child,0,sizeof(h->bus.services->child));
     if(!ndis_bus_remove(&h->bus)) return 0;
     h->state=NDIS_BUS_HOST_REMOVING;return 1;
+}
+int ndis_bus_host_service(struct ndis_bus_host *h,uint64_t now)
+{
+    if(!h) return -EIO;
+    struct ndis_bus *b=&h->bus;
+    if(!h->reenumerating) {
+        const bool running=h->state==NDIS_BUS_HOST_READY || h->state==NDIS_BUS_HOST_CHILD_PROBLEM ||
+                           (h->state==NDIS_BUS_HOST_ENUMERATED && h->child==NDIS_BUS_NO_CHILD);
+        if(!running || !b->services || !(b->services->relations&1u)) return 0;
+        b->services->relations&=~1u;                                   /* BusRelations: one query for the requests so far */
+        if(!ndis_bus_reenumerate(b,h->state==NDIS_BUS_HOST_READY?h->child:NDIS_BUS_NO_CHILD)) return 0;
+        h->reenumerating=true;
+    }
+    int r=ndis_bus_poll(b,now);
+    if(r==-EAGAIN) return r;
+    h->reenumerating=false;
+    if(r) { h->state=NDIS_BUS_HOST_FAILED;return -EIO; }
+    if(h->state==NDIS_BUS_HOST_READY && h->child<b->children && b->child[h->child].gone) h->child_gone=true;
+    return 0;
 }
 int ndis_bus_host_remove_poll(struct ndis_bus_host *h,uint64_t now)
 {

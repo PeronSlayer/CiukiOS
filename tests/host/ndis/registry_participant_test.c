@@ -213,7 +213,8 @@ static const uint8_t capture_dll[]={0x4d,0x5a,9,9};
 /* fx-ndis round 27 (lead decision 1): a bus package installing its own setup class ([ClassInstall32]). */
 static const char class_model[]=
     "[Version]\nSignature=\"$Windows NT$\"\nClass=ModelBus\nClassGuid={1a3e09be-1e45-494b-9174-d7385b45bbf5}\nProvider=Model\nDriverVer=1,1\n"
-    "[ClassInstall32]\nAddReg=ClassReg\n[ClassReg]\nHKR,,,,\"Model bus enumerators\"\nHKR,,Icon,,-19\n"
+    "[ClassInstall32]\nAddReg=ClassReg\nBitReg=ClassBits\n[ClassReg]\nHKR,,,,\"Model bus enumerators\"\nHKR,,Icon,,-19\nHKR,,Flags,1,02,00\n"
+    "[ClassBits]\nHKR,,Flags,1,0x81,0\nHKR,,Flags,0,0x02,0\nHKR,,Absent,1,0x01,0\n"
     "[Manufacturer]\nModel=Models,NTx86\n[Models.NTx86]\nBus=BusDev,PCI\\VEN_1234&DEV_5678\n"
     "[BusDev.NTx86]\nCopyFiles=@mini.sys\nAddReg=Global\n"
     "[BusDev.NTx86.Services]\nAddService=Model,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
@@ -265,12 +266,18 @@ static int staged_read(void *ctx,const char *name,uint32_t offset,void *out,size
 static struct staged_package *wire_next,*wire_old;
 static unsigned store_opens,store_closes,store_reads,store_fail_read,store_bad;
 static int store_active,store_fail_close;
+static uint32_t wire_removal_kind;
 static int wire_store(void *ctx,uintptr_t lease,struct nds_request *r,const void *manifest_,const void *sources_,const char *root,void *out)
 {
     (void)ctx;assert(lease==1 || lease==2);
     if(r->action==NDS_OPEN) {
         assert(!store_active && manifest_);store_opens++;store_reads=0;store_active=1;
-        if(r->flags==NDS_REMOVE) { assert(wire_old && !wire_next && !sources_ && !root); }
+        if(r->flags==NDS_REMOVE) {
+            /* Round 28: the devnode (struct ndp_removal) reaches the kernel as uploaded. */
+            const struct ndp_removal *removal=manifest_;
+            assert(wire_old && !wire_next && !sources_ && !root && r->manifest_bytes==sizeof(*removal));
+            assert(!memcmp(&removal->device,&wire_old->manifest.device,sizeof(removal->device)) && removal->kind==wire_removal_kind);
+        }
         else { assert(wire_next && sources_ && !strcmp(root,"/media/driver"));assert(!memcmp(manifest_,&wire_next->manifest,r->manifest_bytes)); }
         r->token_lo=31;r->token_hi=1;r->uid=peers[lease-1].uid;
         r->flags=(wire_next?NDS_NEXT:0)|(wire_old?NDS_OLD:0);
@@ -635,8 +642,22 @@ static void wire_preparation(struct staged_package *s)
     }
     wire_old=old;
     assert(!wire_prepare(slots[1],input,n,out));assert(rb_get32(out+4)==(NDS_NEXT|NDS_OLD));
-    wire_next=NULL;uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&old->manifest.device,32);
+    /* fx-ndis round 28 (lead decision 1): a removal names the devnode, the
+     * function and the installed package's kind (struct ndp_removal, 36 bytes). */
+    wire_next=NULL;uint8_t removal[68]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,36);memcpy(removal+32,&old->manifest.device,32);
+    unsigned removal_opens=store_opens;
+    {
+        uint8_t old_form[64]={0};rb_put32(old_form,1);rb_put32(old_form+4,1);rb_put32(old_form+8,32);memcpy(old_form+32,&old->manifest.device,32);
+        assert(wire_prepare(slots[1],old_form,sizeof(old_form),out)==-EINVAL);   /* the round-27 32-byte form */
+        rb_put32(removal+64,3);assert(wire_prepare(slots[1],removal,sizeof(removal),out)==-EINVAL);   /* no such kind */
+        assert(wire_prepare(slots[1],removal,sizeof(removal)-1,out)==-EINVAL);
+        assert(store_opens==removal_opens);rb_put32(removal+64,NDP_KIND_MINIPORT);
+    }
+    wire_removal_kind=NDP_KIND_MINIPORT;
     assert(!wire_prepare(slots[1],removal,sizeof(removal),out));assert(rb_get32(out+4)==NDS_OLD && !rb_get32(out+16));
+    rb_put32(removal+64,NDP_KIND_CHILD);wire_removal_kind=NDP_KIND_CHILD;   /* the child's slot: the kernel selects it */
+    assert(!wire_prepare(slots[1],removal,sizeof(removal),out));assert(rb_get32(out+4)==NDS_OLD);
+    wire_removal_kind=NDP_KIND_MINIPORT;
     free((void *)old->legacy);free(old);wire_old=NULL;wire_next=s;
     /* Upload extents, wrong operation, a second begin, and short COMMIT all
      * refuse before the kernel is called, retaining an explicit abort route. */
@@ -851,6 +872,15 @@ static void class_installation(void)
     state(&p,&klass,0,"ModelBus",NULL);state(&p,&name,0,"Model bus enumerators",NULL);state(&p,&icon,0,"-19",NULL);
     state(&p,&own,0,"declared",owner);
     assert(!ndp_reg_class_installed(&p.io,&s->manifest,&installed) && installed==1);
+    /* Round 28 (lead decision 2): BitReg after AddReg on the class key (set 0x81, clear 0x02: 0x81),
+     * unowned; an absent value is left absent. */
+    {
+        struct ndp_reg_effect flags=effect(NDP_HKLM,key,"Flags","x"),absent=effect(NDP_HKLM,key,"Absent","x");
+        struct ndp_reg_object o=object(&flags,0);struct ndp_reg_state st;uint8_t zero[32]={0};
+        assert(!p.io.read(p.io.ctx,&o,&st,scratch) && st.present && st.type==NDP_BINARY && st.bytes==2 &&
+               st.data[0]==0x81 && !st.data[1] && !memcmp(st.owner,zero,32));
+        o=object(&absent,0);assert(!p.io.read(p.io.ctx,&o,&st,scratch) && !st.present);
+    }
     /* The install's rollback removes the class key's values too. */
     assert(!rb_ndp_apply(&p,plan,0));state(&p,&klass,0,NULL,NULL);state(&p,&own,0,NULL,NULL);
     assert(!rb_ndp_apply(&p,plan,1));state(&p,&icon,0,"-19",NULL);
@@ -876,7 +906,7 @@ static void class_installation(void)
     assert(ndp_reg_prepare(&none,0,owner,NULL,&v,1,&refused)==-EINVAL && !refused);
     free(ledger);free(plan);free(parsed);free(old);free(s);staged_class=0;
     puts("PASS round 27 class installation: unowned class key created only when absent, rolled back with the install, "
-         "ignored once installed, kept at removal, never claimed");
+         "ignored once installed, kept at removal, never claimed; round 28 BitReg applied unowned after AddReg");
 }
 static void names_and_types(void)
 {
@@ -1286,7 +1316,7 @@ static void coinstaller_capture(void)
         while(s->manifest.effect_count) assert(!ndp_test_drop_effect(&s->manifest,NDP_MANIFEST_MAX));
         ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest));
         start();assert(!rb_connect(&broker,3,&helper));broker.ndp=&binding;wire_next=NULL;wire_old=s;
-        uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&s->manifest.device,32);
+        uint8_t removal[68]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,36);memcpy(removal+32,&s->manifest.device,32);
         assert(wire_op(slots[0],RB_NDP_EXECUTE,removal,sizeof(removal),out)==-EOPNOTSUPP);   /* not before DIF_REMOVE ran */
         assert(!wire_op(slots[0],RB_NDP_CAPTURE,removal,sizeof(removal),out));
         assert(rb_get32(out+4)==NDS_OLD && rb_get32(out+8)==s->manifest.helper_count && !memcmp(out+32,s->manifest.seal,32));

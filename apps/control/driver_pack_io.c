@@ -452,7 +452,7 @@ static struct ndp_manifest *load_new(const char *dir,const char *name,int *error
     return ndp_load_malloc(name,reader,&ctx,error);
 }
 /* The package of dev: its directory and its manifest (malloc'ed, *m). */
-static int device_package(const struct ndp_device *dev,const char *store,char out[DP_PATH],struct ndp_manifest **m,int removed)
+static int device_package_kind(const struct ndp_device *dev,int child,const char *store,char out[DP_PATH],struct ndp_manifest **m,int removed)
 {
     *m=NULL;
     if(root_ok(store)) return -errno;
@@ -466,8 +466,9 @@ static int device_package(const struct ndp_device *dev,const char *store,char ou
         int e;struct ndp_manifest *c=load_new(candidate,"manifest.ndp",&e);
         if(!c) { if(e==-ENOMEM) { r=e;break; } continue; }
         /* fx-ndis round 27: a device's package is its function's; a child
-         * package (a bus driver's child device) is not it. */
-        int match=!memcmp(&c->device,dev,sizeof(*dev)) && c->tail.kind!=NDP_KIND_CHILD;free(c);
+         * package (a bus driver's child device) is not it. Round 28: child
+         * selects the package installed on the function's child device. */
+        int match=!memcmp(&c->device,dev,sizeof(*dev)) && (c->tail.kind==NDP_KIND_CHILD)==!!child;free(c);
         if(!match) continue;
         if(found++) { r=-EEXIST; break; } strcpy(out,candidate);
     }
@@ -477,6 +478,8 @@ static int device_package(const struct ndp_device *dev,const char *store,char ou
     *m=load_new(out,"manifest.ndp",&r);
     return *m?0:r;
 }
+static int device_package(const struct ndp_device *dev,const char *store,char out[DP_PATH],struct ndp_manifest **m,int removed)
+{ return device_package_kind(dev,0,store,out,m,removed); }
 int dp_catalog(const char *store,struct dp_entry *out,unsigned capacity)
 {
     if(root_ok(store)) return errno==ENOENT ? 0 : -errno;
@@ -511,10 +514,12 @@ int dp_details(const struct ndp_device *dev,const char *store,struct ndp_manifes
     free(m);return r;
 }
 struct ndp_manifest *dp_installed_manifest(const struct ndp_device *dev,const char *store,int *error)
+{ return dp_installed_manifest_child(dev,0,store,error); }
+struct ndp_manifest *dp_installed_manifest_child(const struct ndp_device *dev,int child,const char *store,int *error)
 {
     int scratch;if(!error) error=&scratch;
     if(!dev) { *error=-EINVAL;return NULL; }
-    struct ndp_manifest *m;char path[DP_PATH];*error=device_package(dev,store,path,&m,0);
+    struct ndp_manifest *m;char path[DP_PATH];*error=device_package_kind(dev,child,store,path,&m,0);
     return *error?NULL:m;
 }
 int dp_installed_service(const struct ndp_device *dev,const char *store,char service[64])

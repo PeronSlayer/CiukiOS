@@ -32,6 +32,10 @@ struct rb_ndp_participant {
     const struct ndp_manifest *next_manifest,*old_manifest;
     uint8_t next_seal[32],old_seal[32];
     const struct rb_ndp_checkpoint *recovery;
+    /* fx-ndis round 28 (lead decision 2): preparation found the next
+     * package's setup class not installed; SEAL carries NDS_CLASS so the
+     * SYSTEM transaction applies its [ClassInstall32] files too. */
+    int class_apply;
 };
 /* old_uid comes from the verified installed ledger, zero when absent. Open
  * through close is one synchronous authenticated broker request. The outer

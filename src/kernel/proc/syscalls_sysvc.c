@@ -178,11 +178,13 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     if(!e && r.action==NDS_OPEN) {
         if(r.token_lo || r.token_hi || r.which || r.offset || r.buffer || r.bytes || r.name[0] ||
            (r.flags!=0 && r.flags!=NDS_REMOVE)) e=-EINVAL;
-        char root[256];struct ndp_device device;
+        char root[256];struct ndp_removal device;
         memset(root,0,sizeof(root));memset(&device,0,sizeof(device));
+        /* fx-ndis round 28: a removal names the devnode (function + kind). */
         if(!e && r.flags==NDS_REMOVE) {
             if(r.root || r.root_bytes || r.sources || r.source_bytes || r.manifest_bytes!=sizeof(device)) e=-EINVAL;
             else e=copy_from_user(&device,r.manifest,sizeof(device));
+            if(!e && !ndp_removal_kind(device.kind)) e=-EINVAL;
         } else if(!e) {
             if(!ndp_manifest_extent(r.manifest_bytes) ||
                !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
@@ -211,7 +213,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
         if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
         if(cwd) release(cwd);
     } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
-        if((r.action==NDS_SEAL?(r.flags && r.flags!=NDS_LIVE):r.flags) || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
+        if((r.action==NDS_SEAL?(r.flags&~(NDS_LIVE|NDS_CLASS)):r.flags) || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
            (r.action==NDS_SEAL && (r.manifest_bytes || r.offset || r.buffer || r.bytes))) e=-EINVAL;
         if(!e && r.action==NDS_CHECKPOINT) {
             if(!r.bytes || r.bytes>NDS_PAGE) e=-EINVAL;

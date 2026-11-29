@@ -223,6 +223,29 @@ static bool translate(const uint8_t *raw,uint32_t bytes,uint8_t *out)
     }
     return true;
 }
+int ndis_pnp_translate(const uint8_t *raw,uint32_t bytes,uint8_t *out)
+{
+    uint32_t size=0;
+    if(!raw || !out || !ndis_pnp_cm_valid(raw,bytes,&size) || size!=bytes) return 0;
+    /* Every full descriptor (a boot configuration may carry several);
+     * ndis_pnp_cm_valid proved each descriptor and device-specific block
+     * lies inside the list. */
+    memcpy(out,raw,bytes);
+    uint32_t at=4;
+    for(uint32_t full=pe_u32(out);full;full--) {
+        uint32_t count=pe_u32(out+at+12);at+=16;
+        for(uint32_t i=0;i<count;i++,at+=CM_PARTIAL) {
+            uint8_t *d=out+at;
+            if(d[0]==NDIS_PNP_DEVICE_SPECIFIC) { at+=pe_u32(d+4);continue; }
+            if(d[0]==NDIS_PNP_INTERRUPT) {
+                uint32_t line=pe_u32(d+8);
+                if(line>15) return 0;
+                pe_put32(d+4,27u-line);pe_put32(d+8,0x30u+line);
+            }
+        }
+    }
+    return 1;
+}
 int ndis_pnp_assign(const struct ndis_pnp_function *f,const uint8_t *boot,uint32_t boot_bytes,
                     const uint8_t *requirements,uint32_t requirements_bytes,
                     uint8_t *raw,uint8_t *translated,uint32_t capacity,uint32_t *bytes,

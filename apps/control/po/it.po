@@ -5508,7 +5508,7 @@ msgstr "Ripetere la pulizia della rimozione."
 msgid "Driver package removed."
 msgstr "Pacchetto di driver rimosso."
 
-#: apps/control/driver_pack_io.c
+#: apps/control/driver_pack_io.c apps/control/main.c
 msgid "No removable package found."
 msgstr "Nessun pacchetto rimovibile trovato."
 
@@ -5652,12 +5652,16 @@ msgid "Driver installation for this device is unavailable."
 msgstr "L'installazione del driver per questa periferica non è disponibile."
 
 #: apps/control/driver_pack_ui.c
-msgid "Removing the driver of a bus driver's child device is not available yet."
-msgstr "La rimozione del driver di una periferica figlia di un driver di bus non è ancora disponibile."
+msgid "No driver is installed for this device."
+msgstr "Per questa periferica non è installato alcun driver."
 
 #: apps/control/driver_pack_ui.c
 msgid "Pack folder or mounted CD location:"
 msgstr "Cartella del pacchetto o percorso del CD montato:"
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver."
+msgstr "Rimuovere il driver di questa periferica? La periferica verrà prima arrestata; il driver di bus resta in esecuzione e la periferica resta elencata senza driver."
 
 #: apps/control/driver_pack_ui.c
 msgid "Remove this adapter's imported package? The native driver remains the default."
@@ -7347,6 +7351,14 @@ msgstr "La periferica è cambiata o è in quarantena. Aggiornare l'inventario."
 #: apps/control/main.c
 msgid "Device eligibility changed or the driver host is busy. Select the package again."
 msgstr "L'idoneità della periferica è cambiata o l'host dei driver è occupato. Selezionare di nuovo il pacchetto."
+
+#: apps/control/main.c
+msgid "The removal was cancelled. The device stays disabled; enable it in Device Manager."
+msgstr "La rimozione è stata annullata. La periferica resta disattivata; attivarla in Gestione periferiche."
+
+#: apps/control/main.c
+msgid "The device could not be stopped. Disable it in Device Manager, then remove its driver."
+msgstr "Impossibile arrestare la periferica. Disattivarla in Gestione periferiche, quindi rimuoverne il driver."
 
 #: apps/control/main.c
 msgid "Multimedia Properties"

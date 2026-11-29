@@ -493,6 +493,23 @@ static int apply_unowned(const struct ndp_reg_io *io,struct work *w,const struct
         for(unsigned i=0;i<w->count;i++) if(below(&w->changes[i]->object,&o)) slot_absent(&w->changes[i]->after);
         return 0;
     }
+    if(e->operation==NDP_REG_BITS) {
+        /* fx-ndis round 28 (lead decision 2): a class installation's BitReg
+         * on an existing REG_BINARY byte; an absent value is left as it is,
+         * as the owned path leaves it. A co-installer capture never makes
+         * one (its four forms stay the only others). */
+        if(!(e->flags&NDP_REG_CLASS_INSTALL)) return -EINVAL;
+        if((r=snapshot(io,w,&o,&c))) return r;
+        if(!c->after.present) return 0;
+        if(c->after.type!=NDP_BINARY) return -EOPNOTSUPP;
+        const unsigned index=e->value.data[1];
+        if(index>=c->after.bytes) return -ERANGE;
+        struct ndp_reg_state was=view(w,&c->after);
+        const uint8_t mask=e->value.data[0];
+        memcpy(w->scratch,was.data,was.bytes);
+        w->scratch[index]=e->flags&NDP_REG_SETBITS?(uint8_t)(was.data[index]|mask):(uint8_t)(was.data[index]&~mask);
+        return put_value(w,&c->after,NDP_BINARY,w->scratch,was.bytes,NULL);
+    }
     if(e->operation!=NDP_REG_SET && e->operation!=NDP_REG_DELETE && e->operation!=NDP_REG_KEY) return -EINVAL;
     if((r=snapshot(io,w,&o,&c))) return r;
     if(e->operation==NDP_REG_DELETE) { slot_absent(&c->after);return 0; }

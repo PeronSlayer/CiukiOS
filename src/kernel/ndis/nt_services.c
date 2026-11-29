@@ -2010,7 +2010,8 @@ static int key_index(struct ndis_nt_services *s,uint32_t handle)
  * carry NDIS_NT_BUS_VIEW as their first byte ("\1" its root, "\1Parameters"
  * below it); the package's "service/" values serve it, and what the bus
  * driver writes, creates or makes volatile there lives under "bus/" in the
- * host's written-value store (persisted with the host's record). view_of
+ * host's written-value store (round 28, lead decision 5: persisted in the
+ * bus package's own record, as Windows keeps them under its service key). view_of
  * strips the marker: the view's manifest, its store prefix, the path. */
 #define NDIS_NT_BUS_VIEW '\001'
 static const struct ndp_manifest *view_of(const struct ndis_nt_services *s,const char **path,const char **prefix)
@@ -2061,7 +2062,9 @@ static bool store_key(const char *path,char key[NDIS_CONFIG_KEY])
     const char *prefix=path[0]==NDIS_NT_BUS_VIEW?"bus/":"service/";      /* round 27: the bus view's own */
     if(path[0]==NDIS_NT_BUS_VIEW) path++;
     size_t base=strlen(path),p=strlen(prefix);
-    if(base+p+1>NDIS_CONFIG_KEY) return false;
+    /* Round 28: both views have the service view's bound, as the bus
+     * driver's values are kept as "service/<path>" in its own record. */
+    if(base+8+1>NDIS_CONFIG_KEY) return false;
     memcpy(key,prefix,p);memcpy(key+p,path,base+1);return true;
 }
 static bool key_volatile(struct ndis_nt_services *s,const char *path,unsigned op)
@@ -2696,8 +2699,9 @@ static unsigned wide_ascii(uint8_t *out,unsigned at,const char *text,unsigned ca
  * LegacyBusType, BusNumber: STATUS_OBJECT_NAME_NOT_FOUND without one), the
  * enumerator (the instance path up to its first separator), the
  * capabilities' Address (none when MAXULONG), the boot configuration
- * (REG_RESOURCE_LIST; the translated form returns the same list, or success
- * with 0 bytes when there is none, as ReactOS does), the removal policy
+ * (REG_RESOURCE_LIST; round 28: the translated form is the list translated
+ * as the assignment is, as Windows Vista and later return it; success with 0
+ * bytes when there is none, as ReactOS does), the removal policy
  * from the capabilities (SurpriseRemovalOK, Removable), and the registry
  * values Setup wrote for the installed child package (DeviceDesc the INF's
  * name, else the bus driver's device text; Class and ClassGUID; Driver
@@ -2728,10 +2732,19 @@ static uint64_t child_property(struct ndis_nt_services *s,const uint32_t *a)
         if(!list || !list[0]) return 0xc0000034u;
         bytes=wide_list(out,list,sizeof(out));break;
     }
-    case 3:case 4:
-        if(!c->boot_bytes) { if(a[1]==3) return 0xc0000034u;bytes=0;break; }
+    case 3:
+        if(!c->boot_bytes) return 0xc0000034u;
         if(c->boot_bytes>sizeof(out)) return fault(s,"nt-device-property-size");
         memcpy(out,c->boot,c->boot_bytes);bytes=c->boot_bytes;break;
+    case 4:
+        /* Round 28 (lead decision 4): the translated list (bus.c translates
+         * the boot configuration as the assignment is translated). Without a
+         * boot configuration: success with 0 bytes (ReactOS 0.4.15); one
+         * without a translation: not found. */
+        if(!c->boot_bytes) { bytes=0;break; }
+        if(!c->boot_translated_bytes) return 0xc0000034u;
+        if(c->boot_translated_bytes>sizeof(out)) return fault(s,"nt-device-property-size");
+        memcpy(out,c->boot_translated,c->boot_translated_bytes);bytes=c->boot_translated_bytes;break;
     case 5:case 6:case 7:
         if(!c->class_guid || !c->class_guid[0]) return 0xc0000034u;
         if(a[1]==5) { bytes=wide_ascii(out,0,c->class_name,sizeof(out));break; }
@@ -4124,7 +4137,9 @@ int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,u
      * IoStatus.Information too (IopSynchronousCall's special case). */
     if(major==0x1b && minor==0x0d) pe_put32(head+0x1c,parameters[0]);
     if(forward && major==0x1b && minor==0x14) pe_put32(head+0x18,0);
-    const bool copy=forward && major==0x1b && minor==0x00 && stacks>1;
+    /* Round 28: CANCEL_REMOVE_DEVICE and CANCEL_STOP_DEVICE are forwarded
+     * with NdisIForwardIrpAndWait too (NdisIDispatchPnp), the rest skipped. */
+    const bool copy=forward && major==0x1b && (minor==0x00 || minor==0x03 || minor==0x06) && stacks>1;
     const uint8_t location=copy?(uint8_t)(stacks-1u):stacks;const uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
     head[0x23]=location;pe_put32(head+0x60,at);
     stack[0]=major;stack[1]=minor;

@@ -146,6 +146,14 @@ struct ndp_service_delete { uint32_t flags; char name[64], event_type[16], event
 #define NDP_COPYFLG_NOPRUNE 0x2000u
 #define NDP_COPYFLG_IN_USE_RENAME 0x4000u
 #define NDP_COPYFLG_KNOWN 0x7c7fu
+/* fx-ndis round 28 (lead decision 2), v10: a destination file or a DelFiles
+ * entry of the INF's [ClassInstall32] section. Windows processes that
+ * section only while the class is not installed and never undoes it when a
+ * device is removed: the SYSTEM transaction applies these entries only when
+ * the REGISTRY participant found the class key absent (NDS_CLASS at SEAL),
+ * rolls them back with a failed install, and records no ownership, so the
+ * package's removal keeps them. The bit is outside the COPYFLG_/DELFLG_ sets. */
+#define NDP_DEST_CLASS_INSTALL 0x80000000u
 /* INF DelFiles flags (Microsoft INF DelFiles directive). */
 #define NDP_DELFLG_IN_USE 0x00001u
 #define NDP_DELFLG_IN_USE1 0x10000u
@@ -335,6 +343,14 @@ static inline int ndp_child_id(const char *id)
 #define NDP_KIND_MINIPORT 0u
 #define NDP_KIND_BUS 1u
 #define NDP_KIND_CHILD 2u
+/* fx-ndis round 28 (lead decision 1): a removal request names the devnode
+ * whose package goes, as Windows uninstalls one devnode's driver: the PCI
+ * function and the kind of the installed package. NDP_KIND_CHILD selects
+ * the package installed on the bus driver's child device; MINIPORT or BUS
+ * the function's own. The installed package must be of that kind. */
+struct ndp_removal { struct ndp_device device; uint32_t kind; };
+_Static_assert(sizeof(struct ndp_removal)==36,"package removal request layout");
+static inline int ndp_removal_kind(uint32_t kind) { return kind<=NDP_KIND_CHILD; }
 struct ndp_value { char key[128], name[64]; uint32_t type, bytes, offset, reserved; };
 struct ndp_effect { uint32_t root, operation, flags, line; char inf[64], section[96]; struct ndp_value value; };
 _Static_assert(sizeof(struct ndp_tail)==32 && sizeof(struct ndp_value)==208 && sizeof(struct ndp_effect)==384,"v8 tail layout");

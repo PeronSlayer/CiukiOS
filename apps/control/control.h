@@ -206,7 +206,9 @@ struct cp_host {
      * and returns -ECANCELED with nothing installed. Called from the UI
      * thread while pack_install runs on the worker: must be thread-safe. */
     void (*pack_cancel)(void *, int request);
-    int (*pack_remove)(void *, const struct ndp_device *, char reason[160]);
+    /* fx-ndis round 28: child non-zero removes the package installed on the
+     * function's bus child device (a Device Manager child row). */
+    int (*pack_remove)(void *, const struct ndp_device *, int child, char reason[160]);
     /* out: a struct dp_plan manifest (DP_MANIFEST_CAPACITY bytes, NDP v8). */
     int (*pack_details)(void *,const struct ndp_device *,struct ndp_manifest *);
     /* fx-ndis round 11: 1 when another package's DelService deleted the
@@ -525,6 +527,7 @@ struct cp_app {
     int pack_busy, pack_cancelled, pack_result, pack_removing;
     char pack_job_reason[160];
     struct ndp_device pack_device;
+    int pack_remove_child;   /* fx-ndis round 28: the removal is a bus child's package */
     /* fx-ndis round 27: Install from a bus driver's child row: the child's
      * IDs (copied at the click) select its Net INF (pack_preview_child). */
     struct ciuki_bus_child pack_child;

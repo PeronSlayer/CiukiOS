@@ -158,6 +158,48 @@ static void round27(struct dp_plan *p)
     e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32.NT]\nAddReg=Nt\n[Nt]\nHKR,,Nt,,1\n"
                   "[ClassInstall32.NTx86]\nAddReg=X86\n[X86]\nHKR,,X86,,1\n",reason);
     assert(!e && class_effect(m,CLASS_KEY,"X86") && !class_effect(m,CLASS_KEY,"Nt") && class_effect_count(m)==2);
+    /* Round 28 (lead decision 2): BitReg on the class key, after the additions, with the v10 flag. */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nBitReg=Bits\nAddReg=Add\n[Add]\nHKR,,Flags,1,00,00\n"
+                  "[Bits]\nHKR,,Flags,1,0x80,1\nHKR,Sub,Other,0,0x01,0\n",reason);
+    if(e) fprintf(stderr,"bitreg parse: %d %s\n",e,reason);
+    assert(!e);
+    v=class_effect(m,CLASS_KEY,"Flags");assert(v && v->operation==NDP_REG_SET);
+    const struct ndp_effect_view *bits=0,*other=0;unsigned bits_at=0,add_at=0;
+    for(unsigned i=0;i<m->effect_count;i++) {
+        const struct ndp_effect_view *x=ndp_effect_ref(m,i);
+        if(x->operation==NDP_REG_BITS && !strcmp(x->value.name,"Flags")) { bits=x;bits_at=i; }
+        if(x->operation==NDP_REG_BITS && !strcmp(x->value.name,"Other")) other=x;
+        if(x->operation==NDP_REG_SET && !strcmp(x->value.name,"Flags")) add_at=i;
+    }
+    assert(bits && (bits->flags&NDP_REG_CLASS_INSTALL) && (bits->flags&NDP_REG_SETBITS) && bits->root==NDP_HKLM &&
+           !strcmp(bits->value.key,CLASS_KEY) && bits->value.data[0]==0x80 && bits->value.data[1]==1 && bits_at>add_at);
+    assert(other && !(other->flags&NDP_REG_SETBITS) && !strcmp(other->value.key,CLASS_KEY "\\Sub"));
+    assert(ndp_effect_view_valid(bits,10) && !ndp_effect_view_valid(bits,9));
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
+    /* Round 28: the class's files: CopyFiles and DelFiles flagged NDP_DEST_CLASS_INSTALL (the package's own not). */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddReg=R\nCopyFiles=ClassFiles\nDelFiles=ClassOld\n"
+                  "[R]\nHKR,,,,x\n[ClassFiles]\nnvclass.dll\n[ClassOld]\nold.cpl\n[DestinationDirs]\nClassFiles=11\nClassOld=11\n"
+                  "[SourceDisksFiles]\nnvclass.dll=1\n",reason);
+    if(e) fprintf(stderr,"class files parse: %d %s\n",e,reason);
+    assert(!e);
+    int class_file=-1,bus_file=-1;
+    for(unsigned i=0;i<m->file_count;i++) {
+        if(!strcmp(m->files[i].name,"nvclass.dll")) class_file=(int)i;
+        if(!strcmp(m->files[i].name,"nvnetbus.sys")) bus_file=(int)i;
+    }
+    assert(class_file>=0 && bus_file>=0 && m->destinations[class_file].dirid==11 &&
+           m->destinations[class_file].flags==NDP_DEST_CLASS_INSTALL && !(m->destinations[bus_file].flags&NDP_DEST_CLASS_INSTALL));
+    assert(m->delete_count==1 && !strcmp(m->deletes[0].name,"old.cpl") && m->deletes[0].dirid==11 &&
+           m->deletes[0].flags==NDP_DEST_CLASS_INSTALL);
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));   /* stage() seals and validates (v10) */
+    /* CopyFiles=@file: one file to DefaultDestDir (12 here). */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nCopyFiles=@nvprop.dll\n[SourceDisksFiles]\nnvprop.dll=1\n",reason);
+    assert(!e);class_file=-1;
+    for(unsigned i=0;i<m->file_count;i++) if(!strcmp(m->files[i].name,"nvprop.dll")) class_file=(int)i;
+    assert(class_file>=0 && m->destinations[class_file].dirid==12 && m->destinations[class_file].flags==NDP_DEST_CLASS_INSTALL);
+    /* RenFiles (applied by no install section of the importer yet) is refused by name. */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nRenFiles=Ren\n[Ren]\nnew.dll,old.dll\n",reason);
+    assert(e==-EINVAL && strstr(reason,"RenFiles"));
     /* A directive the class installation does not apply is refused by name. */
     e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nUpdateInis=Ini\n[Ini]\nx\n",reason);
     assert(e==-EINVAL && strstr(reason,"UpdateInis"));
@@ -178,7 +220,8 @@ static void round27(struct dp_plan *p)
     assert(dp_parse_child_media(p,"model.inf",&nforce,child_hw,NULL,2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL);
     printf("PASS fx-ndis round 27 setup class and class installation: the INF's class recorded (vendor class, System, Net), "
            "ClassInstall32 as Class plus AddReg/DelReg on the class key, decorated sections first, deletions first, "
-           "unsupported directives refused, invalid classes refused, staged reverification, v10-only effect flag\n");
+           "unsupported directives refused, invalid classes refused, staged reverification, v10-only effect flag; round 28 "
+           "BitReg on the class key after the additions, CopyFiles/DelFiles flagged as the class's, RenFiles refused\n");
 }
 int main(int argc,char **argv)
 {

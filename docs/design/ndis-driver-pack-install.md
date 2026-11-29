@@ -2974,3 +2974,39 @@ class rule stays with kernel admission.
 **Kinds (decisions 2 and 3).** NCF_VIRTUAL (0x81) and BusType 1 for child packages, accepted in round 26, are
 confirmed. Device Manager lists the bus function under System devices and each child as its own row; Install
 from pack on a child row uses `dp_parse_child_media` through `dp_preview_child_media`.
+
+## Round 28: removing a child package, the rest of ClassInstall32
+
+Lead decisions of 2026-11-29 18:50. Sources: Microsoft "INF ClassInstall32 Section" (windows-driver-docs);
+Wine 10.0 `dlls/setupapi/devinst.c` SetupDiInstallClassW (SPINST_COPYINF | SPINST_FILES | SPINST_REGISTRY);
+ReactOS 0.4.15 `ntoskrnl/io/pnpmgr/devaction.c` (copies in `build/codex/r27/`).
+
+**Removing a child package (decision 1).** A removal request names the devnode, as Windows uninstalls one
+devnode's driver: `struct ndp_removal` (package.h) is the PCI function's `struct ndp_device` followed by the
+installed package's 4-byte kind (36 bytes). The REGISTRY broker (`store_prepare`) accepts exactly that size
+and a known kind; the call-99 NDS_OPEN with NDS_REMOVE carries it; `sysvc_pack_snapshot_open` selects the
+child's slot for NDP_KIND_CHILD and the function's otherwise, and refuses (ENOENT) an installed package of
+another kind. The round-27 32-byte form is refused. Device Manager enables Remove on a child row whose package
+is bound (CIUKI_BUS_CHILD_DRIVER). Before the transaction it stops the child as Windows removes a running
+child's stack: the function's Disable (CIUKI_DRIVER_UNBIND_DEVICE: MiniportHalt, the bus left running), then
+a bounded, cancellable wait (10 s) until `/dev/net` reports the host replaceable; a child with a problem
+(NDIS_ACT_BUS) is replaceable as it is. After the commit the rescan (`child_removed`) stops that host in order
+and starts it again with the bus alone, whose child Device Manager then shows without a driver (code 28). The
+kernel's direct removal call (CIUKI_DRIVER_PACK_REMOVE, local-only packages) keeps naming the function's
+package; a child package always has registry effects, so it is removed through the broker.
+
+**[ClassInstall32] (decision 2).** Besides AddReg/DelReg:
+
+* BitReg, after the additions as in an install section, with HKR the class key: NDP_REG_BITS effects with
+  NDP_REG_CLASS_INSTALL (v10). The participant applies them under the same class condition as unowned
+  changes, to an existing REG_BINARY byte only (an absent value stays absent, as the owned path does).
+* CopyFiles (including `CopyFiles=@file` for DefaultDestDir) and DelFiles: the entries carry
+  NDP_DEST_CLASS_INSTALL (0x80000000, v10, outside the COPYFLG_/DELFLG_ sets). Preparation, which decides
+  whether the class is installed, passes that decision to the SYSTEM transaction: SEAL carries NDS_CLASS
+  (`sdk/private/ndis_store.h`, 32) when the class key is absent. `pack_files_prepare` then plans the class's
+  copies and deletions as unowned steps (KEEP_JOURNAL, no ownership record): rolled back with an interrupted
+  install, never undone by the package's removal or update, as Windows keeps an installed class. Without
+  NDS_CLASS they are skipped, as Windows ignores the section for an installed class. A target another
+  package owns is left to it; a class entry never takes over a previous package's owned target.
+* RenFiles, UpdateInis, UpdateIniFields and Ini2Reg stay refused by name: no install section of the importer
+  applies them yet (they need a rename step and INI-file effects in the transaction; "Remaining").

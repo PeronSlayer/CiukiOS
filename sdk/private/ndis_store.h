@@ -25,6 +25,10 @@
 #define NDS_FINISH 14u
 /* SEAL only: version-3 BEGIN derives final ownership from its checkpoint. */
 #define NDS_LIVE 16u
+/* SEAL only (fx-ndis round 28, lead decision 2): the REGISTRY participant
+ * found the next package's setup class not installed, so its
+ * [ClassInstall32] files (NDP_DEST_CLASS_INSTALL) are applied. */
+#define NDS_CLASS 32u
 #define NDS_RECOVER_COMMITTED 8u
 #define NDS_RECOVERY_ACTION(a) ((a)>=NDS_RECOVER_OPEN && (a)<=NDS_RECOVER_CLOSE)
 /* NDJ1's existing three 4 MiB hive images, two manifests and one plan (a

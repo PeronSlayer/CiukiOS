@@ -142,6 +142,10 @@ struct ndis_native {
      * successful writes (loaded from the record), persisted the sequence
      * last made durable; the installed worker stores newer ones. */
     uint32_t config_sequence,config_persisted;
+    /* fx-ndis round 28 (lead decision 5): the bus driver's own written
+     * values ("bus/" keys, its service-key view below a child) persist in
+     * the bus package's record, with their own sequence. */
+    uint32_t config_bus_sequence,config_bus_persisted;
 };
 /* n and its metadata have boot-pinned lifetime (never stack storage). Caller
  * reserves all image, payload, stacks, rings and metadata in F6 budget,
@@ -238,4 +242,15 @@ void ndis_native_bus_ops(struct ndis_native *,struct ndis_bus_ops *);
  * memory part-way keeps the values restored so far, each whole). */
 int ndis_native_config_record(struct ndis_native *,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes);
 int ndis_native_config_restore(struct ndis_native *,const uint8_t seal[32],const uint8_t *record,size_t bytes);
+/* fx-ndis round 28 (lead decision 5): the record of one package of the host.
+ * NDIS_CONFIG_PART_OWN: the host's package (every durable value but the bus
+ * driver's "bus/" ones, which a round-27 child record may still carry and
+ * restore reads as they are); NDIS_CONFIG_PART_BUS: the bus package's own
+ * record when a child is bound: its "bus/<path>" values stored as
+ * "service/<path>", the keys its record has when the bus runs alone, and
+ * read back the same way ("service/" entries only). */
+#define NDIS_CONFIG_PART_OWN 0u
+#define NDIS_CONFIG_PART_BUS 1u
+int ndis_native_config_record_part(struct ndis_native *,unsigned part,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes);
+int ndis_native_config_restore_part(struct ndis_native *,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes);
 #endif

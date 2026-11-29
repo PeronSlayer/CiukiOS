@@ -435,13 +435,129 @@ static void round27_children(void)
          "driver is installed, UTF-8 device texts, PnP flags, the bound child package and its problem, a bus problem, "
          "the orderly stop (Disable) of a bus running alone and its unload hang");
 }
+/* fx-ndis round 28 (lead decision 1): a child package removed from Device
+ * Manager. The host of a disabled child (or a child with a problem) is
+ * replaceable; after the removal the rescan stops it in order and starts it
+ * again with the bus alone, as Windows keeps the bus with the child shown
+ * as a device without a driver. */
+static unsigned r28_retries,r28_starts;
+/* ndis_installed_control's Enable of a stopped (skipped) host: the committed
+ * packages looked up again, the attempt retried, the activation started. */
+static int r28_restart(const struct pci_func *p,bool enabled)
+{
+    assert(p==&card.pci && enabled && card.activation.state==NDIS_ACT_SKIPPED);
+    struct ndp_manifest *old=card.package;card.package=0;
+    if(!lookup(&card,p)) { card.package=old;return -ENODEV; }
+    ndis_package_release(old);r28_retries++;r28_starts++;card.activation.state=NDIS_ACT_STARTING;return 0;
+}
+static void round28_child_removed(void)
+{
+    struct installed *saved=installed[0];installed[0]=&card;
+    struct ndp_manifest *saved_package=card.package;
+    static struct ndp_manifest bus_found,child_found;
+    strcpy(bus_found.hardware_id,"PCI\\VEN_10DE&DEV_00DF");strcpy(child_found.hardware_id,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF");
+    card.pci=(struct pci_func){.bus=0,.dev=5,.fn=0,.class_code=6,.subclass=0x80};
+    card.bus_package=r26_package(NDP_KIND_BUS,bus_found.hardware_id);card.package=r26_package(NDP_KIND_CHILD,child_found.hardware_id);
+    card.bus_only=false;card.control_busy=false;card.native.netif=NULL;
+    /* A child with a problem is replaceable (its miniport does not run); a running child is not. */
+    card.activation.state=NDIS_ACT_BUS;card.native.host.state=NDIS_HOST_LIVE;
+    assert(ndis_installed_replaceable(&card.pci));
+    card.control_busy=true;assert(!ndis_installed_replaceable(&card.pci));card.control_busy=false;
+    card.activation.state=NDIS_ACT_READY;assert(!ndis_installed_replaceable(&card.pci));
+    /* The child package still installed, or a running child: nothing happens. */
+    r26_found[0]=0;r26_found[1]=&bus_found;r26_found[2]=&child_found;unsigned stops=host_stops;
+    card.activation.state=NDIS_ACT_DISABLED;child_removed_with(r28_restart);
+    assert(host_stops==stops && !r28_starts && card.package->tail.kind==NDP_KIND_CHILD);
+    r26_found[2]=0;card.activation.state=NDIS_ACT_READY;child_removed_with(r28_restart);assert(host_stops==stops && !r28_starts);
+    /* Removed while disabled: the miniport (halted) unloads, the host stops, the bus alone starts again. */
+    card.activation.state=NDIS_ACT_DISABLED;card.native.miniport.state=NDIS_MP_STOPPED;unsigned u=unloads;
+    child_removed_with(r28_restart);
+    assert(host_stops==stops+1 && unloads==u+1 && r28_retries==1 && r28_starts==1 && card.activation.state==NDIS_ACT_STARTING);
+    assert(card.bus_only && !card.bus_package && card.package->tail.kind==NDP_KIND_BUS && !strncmp(card.path,"/System/drivers/k1/",19));
+    /* A bus running alone is not touched again. */
+    card.activation.state=NDIS_ACT_BUS;card.native.host.state=NDIS_HOST_LIVE;child_removed_with(r28_restart);assert(r28_starts==1);
+    /* Removed while the child had a problem (NDIS_ACT_BUS): the same restart. */
+    free(card.package);card.bus_only=false;card.bus_package=r26_package(NDP_KIND_BUS,bus_found.hardware_id);
+    card.package=r26_package(NDP_KIND_CHILD,child_found.hardware_id);card.native.miniport.state=NDIS_MP_STOPPED;
+    child_removed_with(r28_restart);
+    assert(host_stops==stops+2 && r28_starts==2 && card.bus_only && card.package->tail.kind==NDP_KIND_BUS);
+    /* A stop that fails (an unload hang) is a contained fault; no restart. */
+    free(card.package);card.bus_only=false;card.bus_package=r26_package(NDP_KIND_BUS,bus_found.hardware_id);
+    card.package=r26_package(NDP_KIND_CHILD,child_found.hardware_id);card.activation.state=NDIS_ACT_DISABLED;
+    card.native.host.state=NDIS_HOST_LIVE;unload_result=-5;unsigned f=faults;
+    child_removed_with(r28_restart);assert(faults==f+1 && r28_starts==2 && card.activation.state==NDIS_ACT_FAILED);unload_result=0;
+    free(card.package);free(card.bus_package);card.bus_package=0;card.bus_only=false;
+    card.activation.state=NDIS_ACT_NEW;card.native.host.state=NDIS_HOST_NEW;card.native.miniport.state=NDIS_MP_NEW;
+    r26_found[1]=0;installed[0]=saved;card.package=saved_package;
+    puts("PASS round 28 child removal: a child with a problem is replaceable, a running one is not; after its package is "
+         "removed the host stops in order and the bus starts again alone; installed child, running child and bus-only hosts untouched; "
+         "an unload hang is a contained fault");
+}
+/* fx-ndis round 28 (lead decision 5): the host's two records: the bus package's (the bus driver's own values)
+ * restored first, then the child package's; each stored when its own sequence moved, blocked on its own. */
+void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return calloc(1,bytes); }
+void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
+static char r28_log[8][80];static unsigned r28_logged;static int r28_load[2],r28_store[2];static bool r28_alone;
+static void r28_note(const char *what,const char *package,unsigned part)
+{ if(r28_logged<8) snprintf(r28_log[r28_logged],80,"%s %s %u",what,package,part);r28_logged++; }
+int ndis_native_config_record_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
+{ assert(n==&card.native && cap>=1 && seal);out[0]=(uint8_t)part;*bytes=1;return 1; }
+int ndis_native_config_restore_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes)
+{ assert(n==&card.native && bytes==1 && record[0]==seal[0]);r28_note("restore",part?"bus":"own",part);return 1; }
+int sysvc_pack_config_load(const char *package,const uint8_t seal[32],void *out,size_t cap,size_t *bytes)
+{
+    assert(cap==NDIS_CONFIG_RECORD_MAX);const bool bus=!strcmp(package,"nvnetbus-00-05-0");
+    r28_note("load",package,bus);if(r28_load[bus]) return r28_load[bus];
+    ((uint8_t *)out)[0]=seal[0];*bytes=1;return 0;
+}
+int sysvc_pack_config_store(const char *package,const uint8_t seal[32],const void *record,size_t bytes)
+{
+    const bool bus=!strcmp(package,"nvnetbus-00-05-0");(void)seal;
+    assert(bytes==1 && ((const uint8_t *)record)[0]==(bus && !r28_alone?NDIS_CONFIG_PART_BUS:NDIS_CONFIG_PART_OWN));
+    r28_note("store",package,bus);return r28_store[bus];
+}
+static void round28_config(void)
+{
+    struct ndp_manifest *saved=card.package;
+    struct ndp_manifest *bus=r26_package(NDP_KIND_BUS,"PCI\\VEN_10DE&DEV_00DF"),*child=r26_package(NDP_KIND_CHILD,"X\\Y");
+    strcpy(bus->package,"nvnetbus-00-05-0");strcpy(child->package,"nvenetfd-00-05-0");bus->seal[0]=0xb;child->seal[0]=0xc;
+    card.package=child;card.bus_package=bus;card.config_blocked=card.bus_config_blocked=false;card.config_retry=0;
+    /* Restore: the bus record, then the child's. */
+    r28_logged=0;assert(restore_config(&card) && r28_logged==4);
+    assert(!strcmp(r28_log[0],"load nvnetbus-00-05-0 1") && !strcmp(r28_log[1],"restore bus 1") &&
+           !strcmp(r28_log[2],"load nvenetfd-00-05-0 0") && !strcmp(r28_log[3],"restore own 0"));
+    /* No bus record yet (ENOENT): nothing blocked; an unreadable one blocks only the bus driver's values. */
+    r28_load[1]=-ENOENT;r28_logged=0;assert(restore_config(&card) && r28_logged==3 && !card.bus_config_blocked);
+    r28_load[1]=-EIO;r28_logged=0;assert(restore_config(&card) && card.bus_config_blocked && !card.config_blocked);
+    r28_load[1]=0;card.bus_config_blocked=false;
+    /* Persist: each record when its own sequence moved. */
+    struct ndis_native *n=&card.native;n->config_sequence=n->config_persisted=4;n->config_bus_sequence=2;n->config_bus_persisted=1;
+    r28_logged=0;persist_config(&card,10);
+    assert(r28_logged==1 && !strcmp(r28_log[0],"store nvnetbus-00-05-0 1") && n->config_bus_persisted==2);
+    n->config_sequence=5;n->config_bus_sequence=3;r28_logged=0;persist_config(&card,10);assert(!r28_logged);   /* once a second */
+    r28_logged=0;persist_config(&card,2000000);
+    assert(r28_logged==2 && !strcmp(r28_log[0],"store nvnetbus-00-05-0 1") && !strcmp(r28_log[1],"store nvenetfd-00-05-0 0") &&
+           n->config_persisted==5 && n->config_bus_persisted==3);
+    /* A replaced bus package (ESTALE) ends only the bus driver's persistence. */
+    n->config_sequence=6;n->config_bus_sequence=4;r28_store[1]=-ESTALE;r28_logged=0;persist_config(&card,4000000);
+    assert(card.bus_config_blocked && !card.config_blocked && n->config_persisted==6 && n->config_bus_persisted==3);
+    n->config_bus_sequence=5;n->config_sequence=7;r28_logged=0;persist_config(&card,6000000);
+    assert(r28_logged==1 && !strcmp(r28_log[0],"store nvenetfd-00-05-0 0"));
+    /* A bus running alone: one record, its own (the bus package as the host's package). */
+    card.bus_package=0;card.package=bus;card.config_blocked=card.bus_config_blocked=false;r28_store[1]=0;r28_alone=true;
+    r28_logged=0;assert(restore_config(&card) && r28_logged==2 && !strcmp(r28_log[0],"load nvnetbus-00-05-0 1") && !strcmp(r28_log[1],"restore own 0"));
+    n->config_sequence=8;r28_logged=0;persist_config(&card,8000000);assert(r28_logged==1 && n->config_persisted==8);
+    memset(n,0,sizeof(*n));card.config_retry=0;card.package=saved;free(bus);free(child);r28_alone=false;
+    puts("PASS round 28 written values: the bus package's record restored before the child's, each stored on its own "
+         "sequence and blocked on its own (unreadable, replaced), one record when the bus runs alone");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
      * length (with_value rebuilds it). */
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
-    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();
+    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round28_child_removed();round28_config();
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt then the round 25 unload, unload past the halt deadline, unload hang, initializing, busy, halt timeout, unproved idle)");

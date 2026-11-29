@@ -17,6 +17,10 @@ Research checked on 2026-10-12 before implementation:
   Manager lists the function as a System device named by the bus INF and each visible child under Network adapters
   (a driver bound) or "Other devices" (code 28), with a General/Details dialog ([user host](ndis-user-host.md),
   "Round 27").
+- fx-ndis round 28 (2026-11-29): Remove on a child row removes the child's package (the removal request names the
+  devnode: `struct ndp_removal`, function and kind); the child is stopped first (the function's Disable), the bus
+  keeps running and the child returns as a device without a driver ([driver pack install](ndis-driver-pack-install.md),
+  "Round 28").
 - fx-aboutui (2026-11-19): version 3 of the call 76 record also carries the CPUID signature, the Intel Brand ID, the
   extended-function limit, the cache sizes (Intel function 2 descriptors, AMD `8000_0005h`/`8000_0006h`) and the build
   number; sources, the processor-name tables and what is not decoded are in
