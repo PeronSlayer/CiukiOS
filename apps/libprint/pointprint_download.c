@@ -31,7 +31,7 @@ static int before(struct download *d, struct smb_client *c, uint64_t deadline, i
     return d->ops->arm(d->ops->ctx, c, deadline, cleanup);
 }
 static uint64_t now(void *v) { struct download *d = v; return d->ops->now(d->ops->ctx); }
-static int poll(void *v) { struct download *d = v; return d->ops->poll(d->ops->ctx); }
+static int pp_download_poll(void *v) { struct download *d = v; return d->ops->poll(d->ops->ctx); }
 static int rpc_poll(void *v)
 {
     struct download *d = v;
@@ -144,7 +144,7 @@ int pp_smb_download(const struct pp_metadata *m, const struct pp_smb_origin *ori
     if (!e) e = origin_name(origin->queue, d->queue);
     if (!e) e = smb_parse_unc(m->source, &d->root);
     if (!e) {
-        const struct pp_copy_ops copy = {d, now, poll, snapshot, open_source, read_source, inspect, close_source,
+        const struct pp_copy_ops copy = {d, now, pp_download_poll, snapshot, open_source, read_source, inspect, close_source,
             sink_begin, sink_open, sink_write, sink_finish, sink_seal, sink_abort};
         e = pp_copy_package(&d->metadata, &copy, out);
     }

@@ -41,7 +41,7 @@ static int lifetime(struct pp_connect *c)
     if (__atomic_load_n(&c->cancelled,__ATOMIC_ACQUIRE)) return -ECANCELED;
     return e;
 }
-static int poll(void *v)
+static int pp_connect_poll(void *v)
 {
     struct pp_connect *c=v; int e=lifetime(c); uint64_t current=now(c);
     if (!e && (current<c->last || current>=c->end)) e=-ETIMEDOUT;
@@ -49,7 +49,7 @@ static int poll(void *v)
 }
 static int control(void *v,unsigned op,void *q,unsigned bytes)
 {
-    struct pp_connect *c=v; int e=poll(c);
+    struct pp_connect *c=v; int e=pp_connect_poll(c);
     if (!e) e=normalized(c->source.control(c->source.ctx,op,q,bytes));
     return e;
 }
@@ -57,18 +57,18 @@ static int source_close(void *v,int fd)
 { struct pp_connect *c=v; return normalized(c->source.close(c->source.ctx,fd)); }
 static struct pp_native_ops native(struct pp_connect *c)
 {
-    return (struct pp_native_ops){c,now,poll,c->source.control ? control : NULL,
+    return (struct pp_native_ops){c,now,pp_connect_poll,c->source.control ? control : NULL,
                                           c->source.close ? source_close : NULL};
 }
 static int begin(struct pp_connect *c)
 {
     c->working=1; c->last=now(c);
     if (c->last>UINT64_MAX-PP_WORK_MS) return -ETIMEDOUT;
-    c->end=c->last+PP_WORK_MS; return poll(c);
+    c->end=c->last+PP_WORK_MS; return pp_connect_poll(c);
 }
 static int finish(struct pp_connect *c,int e,enum pp_connect_state state)
 {
-    if (!e) e=poll(c);
+    if (!e) e=pp_connect_poll(c);
     c->working=0;
     if (e) {
         pp_package_close(c->package); c->package=NULL;
@@ -99,7 +99,7 @@ static void denied(struct pp_connect *c,const char *resource,enum pp_connect_sta
     c->view.user_level=1;
     c->working=1; c->last=now(c);
     int e=c->last>UINT64_MAX-PP_OPERATION_MS ? -ETIMEDOUT : 0;
-    if (!e) { c->end=c->last+PP_OPERATION_MS; e=poll(c); }
+    if (!e) { c->end=c->last+PP_OPERATION_MS; e=pp_connect_poll(c); }
     struct pp_native_ops ops=native(c); unsigned user_level=1;
     if (!e) e=pp_native_server_security(root,&ops,c->end,&user_level);
     int live=lifetime(c); c->working=0;
@@ -160,7 +160,7 @@ int pp_connect_discover(struct pp_connect *c)
     enum pp_peer peer=c->protocol==PP_CONNECT_WIN98 ? PP_WIN98 : PP_NT;
     if (!e) e=pp_native_discover(c->view.target,peer,&ops,c->end,&c->view.metadata);
     if (c->protocol==PP_CONNECT_AUTO && (e==-ENOENT || e==-ENOSYS || e==-EOPNOTSUPP)) {
-        e=poll(c);
+        e=pp_connect_poll(c);
         if (!e) e=pp_native_discover(c->view.target,PP_WIN98,&ops,c->end,&c->view.metadata);
     }
     if (e==PP_MODEL_ONLY) { c->model_only=1; e=0; }
@@ -221,7 +221,7 @@ int pp_connect_password(struct pp_connect *c,uint64_t ticket,const char *user,co
     enum pp_connect_state resume=c->view.resume;
     c->working=1; c->last=now(c);
     e=c->last>UINT64_MAX-PP_OPERATION_MS ? -ETIMEDOUT : 0;
-    if (!e) { c->end=c->last+PP_OPERATION_MS; e=poll(c); }
+    if (!e) { c->end=c->last+PP_OPERATION_MS; e=pp_connect_poll(c); }
     struct pp_native_ops ops=native(c);
     if (!e) e=pp_native_connect_share(resource,user,password,flags,&ops,c->end);
     int live=lifetime(c); if (!e && live) e=live;

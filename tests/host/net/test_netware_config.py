@@ -13,7 +13,7 @@ class NetWareConfig(unittest.TestCase):
         binary = OUT / 'netware-config-test'
         command = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(ROOT / 'src/kernel/include'),
-                   str(ROOT / 'tests/host/net/netware_config_test.c'), *(str(ROOT / 'apps/libprint' / n) for n in ('netware_config.c', 'netprint_nds.c', 'pointprint_nds.c', 'pointprint_ncp_ipx.c', 'pointprint_ncp.c', 'pointprint_ncp_login.c', 'pointprint_ncp_sign.c')),
+                   str(ROOT / 'tests/host/net/netware_config_test.c'), *(str(ROOT / 'apps/libprint' / n) for n in ('netware_config.c', 'netprint_nds.c', 'pointprint_nds.c', 'pointprint_nds_name.c', 'pointprint_ncp_ipx.c', 'pointprint_ncp.c', 'pointprint_ncp_login.c', 'pointprint_ncp_sign.c')),
                    '-o', str(binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True, timeout=300)

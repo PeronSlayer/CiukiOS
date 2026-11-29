@@ -38,7 +38,7 @@ class ControlCompletionTests(unittest.TestCase):
         ft = module('cpc_ft', ROOT / 'sdk/freetype/build.py')
         library = ft.host()
         review = module('cpc_review', ROOT / 'tests/host/desktop/frame_review.py')
-        sources = [fixture, 'apps/control/app.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c',
+        sources = [fixture, 'apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c',
                    'apps/systools/devctl.c', 'apps/systools/profiles.c',
                    'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c',
                    'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',

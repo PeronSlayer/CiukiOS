@@ -90,7 +90,7 @@ int pp_stage_seal(struct pp_stage *s, const struct pp_manifest *m)
     if (fd < 0) return -errno;
     /* Mark ownership immediately, even if a write/fsync fails. */
     s->sealed = 1;
-    e = write_all(fd, "PPST\1\0\0\0", 8);
+    e = write_all(fd, "PPST\1\0\0\0", 8); /* l10n-ignore: file magic */
     if (!e) e = write32(fd, m->count);
     if (!e) e = write32(fd, m->bytes);
     if (!e) e = write_all(fd, m->metadata, 32);

@@ -294,8 +294,8 @@ static int (*install_commit_fn)(void *,const struct pp_install_request *,struct 
 static int install_commit(void *v,const struct pp_install_request *r,struct pp_install_result *out){return install_commit_fn(v,r,out);}
 static int install_test_page(void *v,unsigned index)
 {
-    struct printers *a=v;static const char text[]="CiukiOS test page\nIf you can read this, the printer driver and the print queue work.\n";
-    int r=cp_submit_text(a->root,index,"Test page",text,sizeof(text)-1,NULL,NULL);
+    struct printers *a=v;const char *text=_("CiukiOS test page\nIf you can read this, the printer driver and the print queue work.\n");   /* c27: user-visible, translated */
+    int r=cp_submit_text(a->root,index,_("Test page"),text,strlen(text),NULL,NULL);
     return r<0 ? -(errno?errno:EIO) : 0;
 }
 static int point_open(struct printers *a,const char *target)

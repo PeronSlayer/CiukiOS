@@ -356,7 +356,7 @@ int pp_metadata_digest(const struct pp_metadata *m, uint8_t digest[32])
     int e = pp_metadata_valid(m);
     if (e) return e;
     struct sha256_ctx h; sha256_init(&h);
-    hashtext(&h, "CiukiOS Point and Print metadata 1");
+    hashtext(&h, "CiukiOS Point and Print metadata 1"); /* l10n-ignore: digest domain tag */
     hash32(&h, m->peer); hash32(&h, m->revision);
     hashtext(&h, m->model); hashtext(&h, m->environment); hashtext(&h, m->source);
     hashtext(&h, m->driver); hashtext(&h, m->data); hashtext(&h, m->config);
@@ -372,7 +372,7 @@ int pp_metadata_bound_digest(const struct pp_metadata *m, const uint8_t binding[
     uint8_t digest[32]; int e = pp_metadata_digest(m, digest);
     if (!e && binding) {
         struct sha256_ctx h; sha256_init(&h);
-        static const char domain[] = "CiukiOS Point and Print source binding 1";
+        static const char domain[] = "CiukiOS Point and Print source binding 1"; /* l10n-ignore: digest domain tag */
         sha256_update(&h, domain, sizeof(domain) - 1);
         sha256_update(&h, digest, 32); sha256_update(&h, binding, 32);
         sha256_final(&h, digest);
@@ -395,7 +395,7 @@ int pp_manifest_digest(const struct pp_manifest *m, uint8_t out[32])
     if (!e && total != m->bytes) e = -EINVAL;
     if (!e) {
         struct sha256_ctx h; sha256_init(&h);
-        static const char domain[] = "CiukiOS Point and Print package 1";
+        static const char domain[] = "CiukiOS Point and Print package 1"; /* l10n-ignore: digest domain tag */
         sha256_update(&h, domain, sizeof(domain) - 1); sha256_update(&h, m->metadata, 32);
         hash32(&h, m->count); hash32(&h, m->bytes);
         for (unsigned i = 0; i < m->count; i++) {

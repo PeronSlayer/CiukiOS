@@ -10,7 +10,7 @@ struct work {
     const struct pp_copy_ops *ops;
     uint64_t start, last, end;
 };
-static int poll(struct work *w)
+static int pp_copy_poll(struct work *w)
 {
     uint64_t now = w->ops->now(w->ops->ctx);
     if (now < w->last || now > w->end) return -ETIMEDOUT;
@@ -19,14 +19,14 @@ static int poll(struct work *w)
 }
 static int before(struct work *w, uint64_t *deadline)
 {
-    int e = poll(w);
+    int e = pp_copy_poll(w);
     if (!e) *deadline = w->end - w->last < PP_OPERATION_MS ? w->end : w->last + PP_OPERATION_MS;
     return e;
 }
 static int after(struct work *w, uint64_t deadline, int e)
 {
     if (e) return e;
-    e = poll(w);
+    e = pp_copy_poll(w);
     return !e && w->last > deadline ? -ETIMEDOUT : e;
 }
 static int snapshot(struct work *w, struct pp_metadata *scratch, const uint8_t expected[32])
@@ -81,7 +81,7 @@ static int copy_file(struct work *w, const char *name, uint8_t *buffer, struct p
         if (got <= 0) { e = got ? got : -EIO; break; }
         sha256_update(&hash, buffer, (unsigned)got);
         e = o->sink_write(o->ctx, buffer, (unsigned)got);
-        if (!e) e = poll(w);
+        if (!e) e = pp_copy_poll(w);
         offset += (unsigned)got;
     }
     if (!e) {
@@ -107,7 +107,7 @@ static int copy_file(struct work *w, const char *name, uint8_t *buffer, struct p
     int closed = o->close(o->ctx, handle);
     if (!e) e = closed;
     if (!e) e = o->sink_finish(o->ctx);
-    if (!e) e = poll(w);
+    if (!e) e = pp_copy_poll(w);
     if (!e) {
         m->files[index].bytes = bytes;
         memcpy(m->files[index].digest, digest, 32);
@@ -151,7 +151,7 @@ int pp_copy_package_bound(const struct pp_metadata *metadata, const uint8_t bind
         if (!e) e = pp_manifest_digest(manifest, manifest->digest);
         if (!e) e = o->sink_seal(o->ctx, manifest);
     }
-    if (!e) e = poll(&w);
+    if (!e) e = pp_copy_poll(&w);
     if (e) o->sink_abort(o->ctx);
     else *out = *manifest;
 done:

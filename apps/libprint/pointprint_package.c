@@ -14,7 +14,7 @@ struct pp_package {
 };
 struct work { struct pp_package_ops ops; uint64_t last, end; };
 static int status(int e) { return e > 0 ? -EINVAL : e; }
-static int poll(struct work *w)
+static int pp_package_poll(struct work *w)
 {
     uint64_t now = w->ops.now(w->ops.ctx);
     if (now < w->last || now >= w->end) return -ETIMEDOUT;
@@ -23,14 +23,14 @@ static int poll(struct work *w)
 }
 static int before(struct work *w, uint64_t *deadline)
 {
-    int e = poll(w);
+    int e = pp_package_poll(w);
     if (!e) *deadline = w->end - w->last < PP_OPERATION_MS ? w->end : w->last + PP_OPERATION_MS;
     return e;
 }
 static int after(struct work *w, uint64_t deadline, int e)
 {
     if (e) return status(e);
-    e = poll(w);
+    e = pp_package_poll(w);
     return !e && w->last >= deadline ? -ETIMEDOUT : e;
 }
 void pp_package_close(struct pp_package *p)
@@ -74,7 +74,7 @@ static int read_file(struct pp_package *p, unsigned i, struct work *w)
     }
     int closed = status(o->close(o->ctx, handle));
     if (!e) e = closed;
-    if (!e) e = poll(w);
+    if (!e) e = pp_package_poll(w);
     if (!e) {
         struct sha256_ctx h; uint8_t digest[32]; sha256_init(&h);
         sha256_update(&h, p->bytes[i], bytes); sha256_final(&h, digest);
@@ -107,7 +107,7 @@ int pp_package_open(const struct pp_metadata *metadata, const uint8_t binding[32
     /* Parse only after the entire expected byte set has been retained. */
     uint32_t views = 0;
     for (unsigned i = 0; !e && i < p->metadata.count; i++) {
-        e = poll(&w); if (e) break;
+        e = pp_package_poll(&w); if (e) break;
         uint32_t n = p->manifest.files[i].bytes;
         if (image_required(p, i) || (n >= 2 && p->bytes[i][0] == 'M' && p->bytes[i][1] == 'Z')) {
             e = pp_binary_open_limit(p->bytes[i], n, PP_PACKAGE_BYTES - views, &p->images[i], NULL);
@@ -118,7 +118,7 @@ int pp_package_open(const struct pp_metadata *metadata, const uint8_t binding[32
             }
         }
     }
-    if (!e) e = poll(&w);
+    if (!e) e = pp_package_poll(&w);
 done:
     if (e) pp_package_close(p); else *out = p;
     return e;

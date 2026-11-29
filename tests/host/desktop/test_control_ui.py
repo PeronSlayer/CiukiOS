@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import unittest
@@ -22,6 +23,7 @@ SPEC.loader.exec_module(LANE)
 STAGE = 'after'
 RECORD = False
 DEST = ROOT / 'build/codex/fx-cpui'
+POINTPRINT = runpy.run_path(str(ROOT / 'tests/host/pointprint_sources.py'))['POINTPRINT']
 # fx-redsui (2026-11-24): control-ui-goldens.json re-pinned for 1134 frames: 1124 Windows Standard frames for fx-xprocwin
 # round 6 (caption band = border + iCaptionHeight + 1, so window content sits 1 px lower and owned dialogs 3 px; best row offset of
 # 1-3 px measured on all 1124, samples of every diff group viewed, nothing clipped; their file pickers also show C:\) and 10 Ciuki Blue sound/
@@ -72,6 +74,7 @@ class ControlUITests(unittest.TestCase):
         from PIL import Image
         ft = LANE.load('cpui_freetype', ROOT / 'sdk/freetype/build.py')
         sources = ['src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c',
+                   'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c',
                    'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c',
                    'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c',
                    *(f'apps/desktop/{n}.c' for n in ('protocol', 'settings', 'sounds', 'wallpaper', 'image', 'compositor', 'theme')),
@@ -91,7 +94,7 @@ class ControlUITests(unittest.TestCase):
                          'apps/libprint/print.c', 'apps/libprint/dialog.c', 'apps/libprint/render.c',
                          'apps/files/model.c', 'apps/accessories/acc.c', 'apps/accessories/viewer_model.c',
                          'apps/accessories/viewer_stb.c', 'apps/desktop/compositor.c', 'apps/desktop/theme.c',
-                         'apps/desktop/protocol.c']
+                         'apps/desktop/protocol.c', *POINTPRINT]   # c27: the Point and Print / NetWare units printers/main.c links (tests/host/pointprint_sources.py)
             if STAGE == 'before':
                 paths = [self.original.get(p, p) for p in paths]
                 if fixture in ('control_dialogs_l10n', 'printers_review'):
@@ -106,7 +109,11 @@ class ControlUITests(unittest.TestCase):
                                      if (target / m[1]).exists() else m[0], content)
                     copied.write_text(content)
                     paths[0] = str(copied)
-            flags = ['-include', str(ROOT / 'tests/host/desktop/replay_base.h')] if fixture == 'printers_review' else []
+            flags = ['-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                     # the Point and Print / NetWare units: BearSSL's integer core, mspack, the Win32 headers (as tests/host/test_printing.py)
+                     '-DHAVE_INTTYPES_H=1', '-I', str(ROOT / 'sdk/win32/include'), '-I', str(ROOT / 'sdk/win32/lz32/mspack'),
+                     '-I', str(ROOT / 'third_party/bearssl/inc'), '-I', str(ROOT / 'third_party/bearssl/src'),
+                     '-Wno-sign-compare', '-Wno-implicit-fallthrough'] if fixture == 'printers_review' else []
             binary = self.build(fixture, paths, [*includes, *flags, '-ffunction-sections', '-fdata-sections'],
                                 [str(ft.host()), '-Wl,--gc-sections'])
             for scheme in ('Ciuki Blue', 'Windows Standard'):

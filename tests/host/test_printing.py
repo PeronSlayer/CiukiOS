@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
+POINTPRINT, W32SRV = (runpy.run_path(str(ROOT / "tests/host/pointprint_sources.py"))[k] for k in ("POINTPRINT", "W32SRV"))
 class PrintingTests(unittest.TestCase):
     def run_case(self, ui):
         parent = ROOT / "build/host"
@@ -17,27 +18,9 @@ class PrintingTests(unittest.TestCase):
             sources = ["tests/host/desktop/printers_test.c" if ui else "tests/host/printing_test.c", "apps/libprint/print.c"]
             if ui:
                 sources += ["apps/files/model.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "apps/accessories/acc.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c"]
-                sources += ["apps/libprint/pointprint_connect.c", "apps/libprint/pointprint_native.c",
-                            "apps/libprint/pointprint.c", "apps/libprint/pointprint_package.c",
-                            "apps/libprint/pointprint_binary.c", "sdk/pe/pe.c", "sdk/win16/ne/ne.c", "src/kernel/lib/sha256.c"]
-                sources += ["apps/libprint/pointprint_" + name + ".c" for name in
-                            ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native", "store", "install", "client")]
-                sources += ["apps/logon/logon_proto.c"]   # continuation 17: the installer broker client
-                sources += ["apps/libprint/nwcred.c", "apps/libprint/netprint_netware.c", "apps/libprint/netprint_order.c",
-                            "apps/libprint/pointprint_ncp.c", "apps/libprint/pointprint_ncp_ipx.c", "apps/libprint/pointprint_ncp_login.c",
-                            "apps/libprint/pointprint_ncp_sign.c", "apps/libprint/pointprint_ipx_sock.c"]   # continuation 21: Enter Network Password for NetWare
-                sources += ["apps/libprint/netprint_nds.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds.c", "apps/libprint/pointprint_nds_conn.c", "apps/libprint/pointprint_nds_login.c",
-                            "apps/libprint/pointprint_nds_auth.c"]   # fx-pointprint c25: Service for NDS behind the NetWare provider
-                sources += ["third_party/bearssl/src/" + n for n in ("int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c",
-                    "int/i31_iszero.c", "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c",
-                    "int/i31_sub.c", "int/i31_tmont.c", "int/i32_div32.c", "int/i31_moddiv.c", "codec/dec32be.c", "codec/enc32be.c", "codec/ccopy.c")]
-                sources += ["apps/libprint/pointprint_kwaj.c"] + ["sdk/win32/lz32/mspack/" + name + ".c" for name in
-                            ("kwajd", "lzssd", "mszipd")]
-                sources += ["sdk/win32/lz32/mspack/lzxd.c"] + ["sdk/libzip/" + name + ".c" for name in
-                            ("inflate", "inftrees", "inffast", "zutil", "adler32", "crc32")]
+                sources += POINTPRINT + W32SRV   # tests/host/pointprint_sources.py: the units apps/printers/main.c links
                 sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]
                 sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/desktop/protocol.c"]
-                sources += ["apps/w32srv/"+n+".c" for n in ("registry","storage","defaults","directory","protocol","posix_io")]
             else:
                 sources += ["apps/libprint/render.c"]
             binary = Path(scratch) / "printing"

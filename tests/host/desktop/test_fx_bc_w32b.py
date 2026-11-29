@@ -54,7 +54,7 @@ class W32BShellTests(unittest.TestCase):
         sources += ['apps/libprint/nwcred.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint_order.c', 'apps/libprint/pointprint_ncp.c',
                     'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c',
                     'apps/libprint/pointprint_ipx_sock.c']   # fx-pointprint c21: Enter Network Password for NetWare (printers main.c)
-        sources += ['apps/libprint/netprint_nds.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_conn.c', 'apps/libprint/pointprint_nds_login.c',
+        sources += ['apps/libprint/netprint_nds.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_name.c', 'apps/libprint/pointprint_nds_conn.c', 'apps/libprint/pointprint_nds_login.c',
                     'apps/libprint/pointprint_nds_auth.c']   # fx-pointprint c25: Service for NDS behind the NetWare provider
         sources += ['third_party/bearssl/src/' + n for n in ('int/i31_add.c', 'int/i31_bitlen.c', 'int/i31_decmod.c', 'int/i31_decode.c', 'int/i31_decred.c', 'int/i31_encode.c', 'int/i31_fmont.c',
                     'int/i31_iszero.c', 'int/i31_modpow.c', 'int/i31_montmul.c', 'int/i31_mulacc.c', 'int/i31_muladd.c', 'int/i31_ninv31.c', 'int/i31_reduce.c', 'int/i31_rshift.c',
@@ -113,7 +113,7 @@ class W32BShellTests(unittest.TestCase):
             'package_stage','package_native','connect','local','store','install','client')]
         sources+=[ROOT/'apps/logon/logon_proto.c',ROOT/'apps/logon/client_ciuki.c',ROOT/'sdk/pe/pe.c',ROOT/'sdk/win16/ne/ne.c',ROOT/'src/kernel/lib/sha256.c']
         sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('nwcred','netprint_netware','netprint_order','pointprint_ncp','pointprint_ncp_ipx','pointprint_ncp_login','pointprint_ncp_sign','pointprint_ipx_sock')]   # fx-pointprint c21
-        sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('netprint_nds','netware_config','pointprint_nds','pointprint_nds_conn','pointprint_nds_login','pointprint_nds_auth')]   # fx-pointprint c25
+        sources+=[ROOT/('apps/libprint/'+n+'.c') for n in ('netprint_nds','netware_config','pointprint_nds','pointprint_nds_name','pointprint_nds_conn','pointprint_nds_login','pointprint_nds_auth')]   # fx-pointprint c25
         sources+=[ROOT/'third_party/bearssl/src'/n for n in ('int/i31_add.c','int/i31_bitlen.c','int/i31_decmod.c','int/i31_decode.c','int/i31_decred.c','int/i31_encode.c','int/i31_fmont.c',
             'int/i31_iszero.c','int/i31_modpow.c','int/i31_montmul.c','int/i31_mulacc.c','int/i31_muladd.c','int/i31_ninv31.c','int/i31_reduce.c','int/i31_rshift.c','int/i31_sub.c',
             'int/i31_tmont.c','int/i32_div32.c','int/i31_moddiv.c','codec/dec32be.c','codec/enc32be.c','codec/ccopy.c')]

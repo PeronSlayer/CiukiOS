@@ -92,10 +92,9 @@ static int cpn_remove(void *ctx, const char *key, const char *value)
     return e;
 }
 /* The settings as the registry holds them (invalid or absent values are Windows 98's defaults). 0 or -errno of a missing exchange. */
-static int cpn_available(void) { return cp_nw_config_read && cp_nw_config_write && cp_nw_config_validate; }   /* linked (the declarations are weak) */
 static int cpn_load(cpn_exchange_fn x, struct cp_nw_config *out)
 {
-    if (!x || !cpn_available()) { memset(out, 0, sizeof(*out)); out->first_drive = 'F'; out->login_script = 1; return -ENOSYS; }
+    if (!x) { memset(out, 0, sizeof(*out)); out->first_drive = 'F'; out->login_script = 1; return -ENOSYS; }
     struct cpn_link l = { x };
     struct cp_order_reader rd = { &l, cpn_read };
     return cp_nw_config_read(&rd, out);
@@ -103,7 +102,7 @@ static int cpn_load(cpn_exchange_fn x, struct cp_nw_config *out)
 /* Writes what differs from `old` (cp_nw_config_write): 0, -EINVAL (an invalid value: nothing written), -EACCES (not an administrator), -errno. */
 static int cpn_save(cpn_exchange_fn x, const struct cp_nw_config *now, const struct cp_nw_config *old)
 {
-    if (!x || !cpn_available()) return -ENOSYS;
+    if (!x) return -ENOSYS;
     struct cpn_link l = { x };
     struct cp_order_writer wr = { &l, cpn_write, cpn_remove };
     return cp_nw_config_write(&wr, now, old);

@@ -33,9 +33,7 @@
 #define CP_NW_SERVER_MAX 47u
 #define CP_NW_CONTEXT_MAX 250u
 
-/* The Control Panel's page (apps/control/netware_settings.inc) calls these four. Its many host test fixtures compile the page without linking this unit, so the declarations are weak:
- * a program that does link netware_config.c gets the definitions, one that does not sees a null address and the page does not offer the NetWare components (it tests before use). */
-#define CP_NW_WEAK __attribute__((weak))
+/* The Control Panel's page (apps/control/netware_settings.inc) calls these four; every program that compiles the page links this unit and pointprint_nds_name.c (the name rules it uses). */
 struct cp_nw_config {
     char preferred_server[CP_NW_SERVER_MAX + 1];
     char first_drive;                               /* 'A'..'Z' */
@@ -44,15 +42,15 @@ struct cp_nw_config {
     char context[CP_NW_CONTEXT_MAX + 1];
 };
 /* Windows 98's defaults: no server, tree or context, first network drive F:, logon script processing on. */
-CP_NW_WEAK void cp_nw_config_defaults(struct cp_nw_config *);
+void cp_nw_config_defaults(struct cp_nw_config *);
 /* Which field a refused value belongs to. */
 enum cp_nw_field { CP_NW_FIELD_NONE = 0, CP_NW_FIELD_SERVER, CP_NW_FIELD_DRIVE, CP_NW_FIELD_SCRIPT, CP_NW_FIELD_TREE, CP_NW_FIELD_CONTEXT };
 /* 0, or -EINVAL with *field naming the first refused one (a server name with characters Windows' names cannot have, a tree that is not a printable name of 32 characters, a context that is not a
  * complete NDS name or longer than 250, a drive outside A..Z, a flag other than 0/1). Surrounding blanks are not accepted: the caller trims. */
-CP_NW_WEAK int cp_nw_config_validate(const struct cp_nw_config *, enum cp_nw_field *field);
+int cp_nw_config_validate(const struct cp_nw_config *, enum cp_nw_field *field);
 /* Reads the five values through the registry reader (the registry broker for the print worker, the Control Panel's exchange for the page). A value that is absent, unreadable or invalid is the
  * default; *out always holds a valid configuration. -EINVAL for no reader or output. */
-CP_NW_WEAK int cp_nw_config_read(const struct cp_order_reader *, struct cp_nw_config *out);
+int cp_nw_config_read(const struct cp_order_reader *, struct cp_nw_config *out);
 /* The write side: one REG_SZ (kind 1) or REG_DWORD (kind 2) value of HKLM, or its removal. 0 or -errno. */
 struct cp_order_writer {
     void *ctx;
@@ -61,5 +59,5 @@ struct cp_order_writer {
 };
 /* Writes what differs from `old` (NULL: everything), after cp_nw_config_validate (-EINVAL, nothing written); an empty server, tree or context removes its value. Stops at the first failing write
  * and returns its errno (values written before it stay: each is independently valid). */
-CP_NW_WEAK int cp_nw_config_write(const struct cp_order_writer *, const struct cp_nw_config *now, const struct cp_nw_config *old);
+int cp_nw_config_write(const struct cp_order_writer *, const struct cp_nw_config *now, const struct cp_nw_config *old);
 #endif

@@ -378,7 +378,7 @@ def build():
                             "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c",
                             "../../src/kernel/lib/sha256.c"]
     # fx-pointprint c25: Microsoft Service for NetWare Directory Services (NDS login and authentication, ncpfs-derived, BearSSL's i31 arithmetic) behind the NetWare provider.
-    NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/netware_config.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
+    NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/netware_config.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_name.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
                    *["../../third_party/bearssl/src/"+n for n in (
                        "int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c", "int/i31_iszero.c",
                        "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c", "int/i31_sub.c",

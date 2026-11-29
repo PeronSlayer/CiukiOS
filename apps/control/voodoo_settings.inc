@@ -269,16 +269,16 @@ static unsigned cpv_sst1_text(const struct cp_voodoo_settings *s, char *out, uns
     for (unsigned c = 0; c < 3; c++) {
         if (!s->gamma[c]) continue;
         unsigned t = cpv_sst1_tenths(s->gamma[c]);
-        w = snprintf(out + n, cap - n, "SET %s=%u.%u\r\n", gamma[c], t / 10u, t % 10u);
+        w = snprintf(out + n, cap - n, "SET %s=%u.%u\r\n", gamma[c], t / 10u, t % 10u); /* l10n-ignore: GLIDE.BAT / AUTOEXEC SET line */
         if (w < 0 || (unsigned)w >= cap - n) return 0;
         n += (unsigned)w;
     }
     if (s->refresh[0]) {
-        w = snprintf(out + n, cap - n, "SET SST_SCREENREFRESH=%u\r\n", s->refresh[0]);
+        w = snprintf(out + n, cap - n, "SET SST_SCREENREFRESH=%u\r\n", s->refresh[0]); /* l10n-ignore: GLIDE.BAT / AUTOEXEC SET line */
         if (w < 0 || (unsigned)w >= cap - n) return 0;
         n += (unsigned)w;
     }
-    w = snprintf(out + n, cap - n, "SET FX_GLIDE_SWAPINTERVAL=%u\r\n", s->glide_vsync ? 1u : 0u);
+    w = snprintf(out + n, cap - n, "SET FX_GLIDE_SWAPINTERVAL=%u\r\n", s->glide_vsync ? 1u : 0u); /* l10n-ignore: GLIDE.BAT / AUTOEXEC SET line */
     if (w < 0 || (unsigned)w >= cap - n) return 0;
     return n + (unsigned)w;
 }

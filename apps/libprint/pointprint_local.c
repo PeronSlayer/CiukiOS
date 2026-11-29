@@ -53,7 +53,7 @@ static int check(struct local_media *c,uint64_t end)
     if (!e && (n<c->last || n>=end || n>=c->end)) e=-ETIMEDOUT;
     c->last=n; return e;
 }
-static int poll(void *v) { struct local_media *c=v; return check(c,c->end); }
+static int pp_local_poll(void *v) { struct local_media *c=v; return check(c,c->end); }
 static int flags(int directory)
 {
     int f=O_RDONLY|O_CLOEXEC|O_NONBLOCK;
@@ -83,7 +83,7 @@ static int root_open(struct local_media *c,const char *root,int *out)
     *out=open(root,flags(1)); if (*out<0) return -errno;
 #endif
     struct stat st; if (fstat(*out,&st)) return -errno;
-    return S_ISDIR(st.st_mode) ? poll(c) : -ENOTDIR;
+    return S_ISDIR(st.st_mode) ? pp_local_poll(c) : -ENOTDIR;
 }
 static unsigned fold(unsigned c) { return c>='A' && c<='Z' ? c+32 : c; }
 static int equal(const char *a,const char *b)
@@ -424,7 +424,7 @@ int pp_local_media_package_need(const char *inf_path,const char *model,
         c->disks[j-1].source=c->disks[j].source; c->disks[j].source=swap;
     }
     struct sha256_ctx hash; sha256_init(&hash);
-    const char domain[]="CiukiOS Point and Print local media roots 1";
+    const char domain[]="CiukiOS Point and Print local media roots 1"; /* l10n-ignore: digest domain tag */
     sha256_update(&hash,domain,sizeof(domain)-1); number(&hash,count);
     for (unsigned i=0;!e && i<count;i++) {
         const struct pp_local_disk *d=&c->disks[i].source;
@@ -436,7 +436,7 @@ int pp_local_media_package_need(const char *inf_path,const char *model,
     c->last=now(c);
     if (!e && c->last>UINT64_MAX-PP_WORK_MS) e=-ETIMEDOUT;
     if (!e) c->end=c->last+PP_WORK_MS;
-    if (!e) e=poll(c);
+    if (!e) e=pp_local_poll(c);
     if (!e) e=root_open(c,c->root,&c->root_fd);
     c->active_fd=c->root_fd; c->active_root=c->root;
     struct pp_inf_input inf={0},layout={0};
@@ -448,16 +448,16 @@ int pp_local_media_package_need(const char *inf_path,const char *model,
     free((void *)inf.bytes); free((void *)layout.bytes);
     for (unsigned i=0;!e && i<count;i++) e=root_open(c,c->disks[i].source.root,&c->disks[i].fd);
     if (!e) e=pp_media_describe(&c->plan,PP_LOCAL,c->root,&c->metadata,c->binding);
-    const struct pp_media_ops media={c,now,poll,snapshot,source_open,source_read,inspect,source_close,select_disk};
+    const struct pp_media_ops media={c,now,pp_local_poll,snapshot,source_open,source_read,inspect,source_close,select_disk};
     struct pp_package *package=NULL;
     c->recording=!e;
     if (!e) e=pp_media_copy(&c->plan,PP_LOCAL,c->root,&media,stage,&c->manifest);
-    if (!e) e=pp_stage_package(stage,&c->metadata,c->binding,&c->manifest,c,now,poll,&package);
+    if (!e) e=pp_stage_package(stage,&c->metadata,c->binding,&c->manifest,c,now,pp_local_poll,&package);
     if (stage->owned) { pp_stage_abort(stage); if (!e && stage->owned) e=-EIO; }
     if (c->fd>=0) { int closed=source_close(c,(unsigned)c->fd); if (!e) e=closed; }
     if (c->root_fd>=0 && close(c->root_fd) && !e) e=-errno;
     for (unsigned i=0;i<count;i++) if (c->disks[i].fd>=0 && close(c->disks[i].fd) && !e) e=-errno;
-    if (!e) e=poll(c);
+    if (!e) e=pp_local_poll(c);
     if (e) pp_package_close(package); else *out=package;
     if (need && e==-ENOENT && c->need_reason) need_fill(c,need);
     free(c->disks); free(c); return e;

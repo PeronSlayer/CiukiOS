@@ -32,7 +32,7 @@ class BrowserIntegration(unittest.TestCase):
         out=ROOT/'build/host/g26c';out.mkdir(parents=True,exist_ok=True)
         icons=load('g26c_icons',ROOT/'tests/host/desktop/icon_assets.py')
         ft=load('g26c_freetype',ROOT/'sdk/freetype/build.py');library=ft.host()
-        sources=['tests/host/desktop/control_test.c','apps/control/app.c','apps/desktop/power_policy.c',
+        sources=['tests/host/desktop/control_test.c','apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c','apps/desktop/power_policy.c',
                  'apps/systools/devctl.c','apps/systools/profiles.c','apps/control/driver_pack_ui.c',
                  'apps/control/display.c','apps/control/fonts.c','sdk/libfont/font.c','apps/libdeskui/text_ttf.c',
                  'apps/desktop/protocol.c','src/kernel/lib/sha256.c']

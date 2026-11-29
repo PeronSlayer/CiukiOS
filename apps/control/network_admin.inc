@@ -37,7 +37,7 @@ static void np_wins_open(struct cp_app *a)
 static unsigned np_provider_count(const struct cp_app *a)
 {
     if(!a->host.nw_begin || !a->host.nw_poll)return 1;
-    return a->host.w32_registry && cpn_available() && a->nw_config.tree[0] ? 3u : 2u;
+    return a->host.w32_registry && a->nw_config.tree[0] ? 3u : 2u;
 }
 static char *np_pw_field(struct cp_app *a,int id)
 {
@@ -89,7 +89,7 @@ static void np_components(struct cp_app *a)
     for(unsigned i=0;i<adapters;i++)NP_ITEM(NPK_IPX,i,_("IPX/SPX-compatible Protocol -> %s"),np_adapter_name(a,i));
     for(unsigned i=0;i<adapters;i++)NP_ITEM(NPK_TCPIP,i,_("TCP/IP -> %s"),np_adapter_name(a,i));
     if(a->host.sharing_open)NP_ITEM(NPK_SHARING,0u,"%s",_("File and printer sharing for Microsoft Networks"));
-    if(a->host.w32_registry && cpn_available()) {   /* fx-pointprint round c26: Windows 98 lists Microsoft Client for NetWare Networks and Service for NetWare Directory Services among the clients and services */
+    if(a->host.w32_registry) {   /* fx-pointprint round c26: Windows 98 lists Microsoft Client for NetWare Networks and Service for NetWare Directory Services among the clients and services */
         NP_ITEM(NPK_NWCLIENT,0u,"%s",_("Client for NetWare Networks"));
         NP_ITEM(NPK_NDS,0u,"%s",_("Service for NetWare Directory Services"));
     }
@@ -119,7 +119,7 @@ static void nw_load(struct cp_app *a)
 static int nw_dirty(const struct cp_app *a) {return a->nw_loaded && memcmp(&a->nw_config,&a->nw_saved,sizeof(a->nw_config))!=0;}
 static void np_configuration(struct cp_app *a)
 {
-    if(a->host.w32_registry && cpn_available())nw_load(a);
+    if(a->host.w32_registry)nw_load(a);
     np_components(a);
     add(a,DU_LABEL,9180,24,76,508,18,_("The following network components are installed:"));
     struct du_widget *w=add(a,DU_LISTVIEW,CP_NP_LIST,24,96,508,118,"");
@@ -308,7 +308,7 @@ static void np_build(struct cp_app *a)
     if(a->np_password) {
         /* Windows 98's "Change Other Passwords": the provider first, then its own account. Microsoft Networking is the remote account of the SMB provider; NetWare and Service for
          * NDS change the password on the server or in the tree through the NetWare client (cp_netware_change_password). */
-        if(a->host.w32_registry && cpn_available())nw_load(a);
+        if(a->host.w32_registry)nw_load(a);
         unsigned providers=np_provider_count(a);
         if(a->np_provider>=providers)a->np_provider=CP_NW_PROVIDER_MS;
         static struct du_item choices[3];
@@ -383,7 +383,7 @@ static int np_event(struct cp_app *a,const struct du_event *e)
             strcpy(a->np_record.head.server,server);strcpy(a->np_record.head.user,user);np_begin(a,CIUKI_NETWORK_ADMIN_PASSWORD);
         } else {
             /* fx-pointprint round c26: the NetWare client settings go to their registry keys first; a refusal (not an administrator) or a failed write leaves everything as it was */
-            if(a->host.w32_registry && cpn_available() && nw_dirty(a)) {
+            if(a->host.w32_registry && nw_dirty(a)) {
                 int r=cpn_save(a->host.w32_registry,&a->nw_config,&a->nw_saved);
                 if(r) {text(a,C_STATUS,r==-EACCES ? _("You must be an administrator to change these settings.") : _("The NetWare client settings could not be saved."));return 1;}
                 a->nw_saved=a->nw_config;

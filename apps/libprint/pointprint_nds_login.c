@@ -280,10 +280,10 @@ int pp_nds_read_public_key(struct pp_ncpc *c, uint32_t entry_id, uint8_t *key, s
     if (key_len) *key_len = 0;
     if (!reply) return -ENOMEM;
     size_t got = 0;
-    int n = pp_nds_read_attr_message(entry_id, "Public Key", msg, sizeof(msg));
+    int n = pp_nds_read_attr_message(entry_id, "Public Key", msg, sizeof(msg)); /* l10n-ignore: NDS attribute name */
     int e = n < 0 ? n : pp_nds_request(c, PP_NDS_VERB_READ, msg, (size_t)n, reply, PP_NDS_READ_REPLY_MAX, &got, nds_code);
     const uint8_t *value = NULL, *blob = NULL; size_t vl = 0, bl = 0;
-    if (!e) e = pp_nds_read_attr_parse_octets(reply, got, "Public Key", &value, &vl);
+    if (!e) e = pp_nds_read_attr_parse_octets(reply, got, "Public Key", &value, &vl); /* l10n-ignore: NDS attribute name */
     if (!e) e = pp_nds_public_key_find(value, vl, &blob, &bl);
     if (!e && (!key || bl > key_cap)) e = -ENOSPC;
     if (!e) { memcpy(key, blob, bl); if (key_len) *key_len = bl; }

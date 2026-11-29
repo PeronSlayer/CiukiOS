@@ -161,9 +161,9 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
     uint8_t zero[32]={0}; unsigned mapped=memcmp(p->media_digest,zero,32)!=0;
     /* Plan 5 appears only when a cabinet disk exists that no file references, so
      * every earlier plan keeps its digest. It always carries the root-map slot. */
-    const char *domain=extra ? "CiukiOS Point and Print media plan 5" :
-        mapped ? "CiukiOS Point and Print media plan 4" :
-        cabinets ? "CiukiOS Point and Print media plan 3" : "CiukiOS Point and Print media plan 2";
+    const char *domain=extra ? "CiukiOS Point and Print media plan 5" : /* l10n-ignore: digest domain tag */
+        mapped ? "CiukiOS Point and Print media plan 4" : /* l10n-ignore: digest domain tag */
+        cabinets ? "CiukiOS Point and Print media plan 3" : "CiukiOS Point and Print media plan 2"; /* l10n-ignore: digest domain tag */
     sha256_update(&h,domain,strlen(domain)); sha256_update(&h,md,32);
     if (mapped || extra) sha256_update(&h,p->media_digest,32);
     text_hash(&h,p->section); text_hash(&h,p->catalog);
@@ -242,14 +242,14 @@ struct media {
     uint8_t *kwaj, kwaj_digest[32]; /* expanded KWAJ member and the digest of the bytes it came from */
 };
 static uint64_t now(void *v) { struct media *c=v; return c->ops->now(c->ops->ctx); }
-static int poll(void *v)
+static int pp_media_poll(void *v)
 {
     struct media *c=v; uint64_t n=now(c);
     if (n<c->last) return -ETIMEDOUT;
     c->last=n; return c->ops->poll(c->ops->ctx);
 }
 static int check(struct media *c, uint64_t end)
-{ int e=poll(c); return e ? e : c->last>=end ? -ETIMEDOUT : 0; }
+{ int e=pp_media_poll(c); return e ? e : c->last>=end ? -ETIMEDOUT : 0; }
 static int raw_read(struct media *c, uint32_t off, void *p, unsigned n, uint64_t end)
 {
     int e=check(c,end); if (e) return e;
@@ -700,7 +700,7 @@ int pp_media_copy(const struct pp_inf_plan *p, enum pp_peer peer, const char *ro
     if (!e) {
         const struct pp_media_ops pinned=*o;
         c->ops=&pinned; c->stage=stage; c->last=pinned.now(pinned.ctx);
-        const struct pp_copy_ops copy={c,now,poll,snapshot,open_source,read_source,inspect,close_source,
+        const struct pp_copy_ops copy={c,now,pp_media_poll,snapshot,open_source,read_source,inspect,close_source,
             begin,sink_open,write_sink,finish,seal,abort_copy};
         e=pp_copy_package_bound(&c->metadata,c->binding,&copy,out);
         if (c->live) { int closed=close_source(c,c->handle); if (!e) e=closed; }

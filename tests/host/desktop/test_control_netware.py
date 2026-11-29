@@ -15,7 +15,7 @@ class ControlNetWare(unittest.TestCase):
         m.RECORD = os.environ.get('CIUKI_RECORD_NETWARE_GOLDENS') == '1'
         m.BASELINE = False
         m.ControlCompletionTests().harness('netware', 'tests/host/desktop/control_netware_test.c',
-                                           ['apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
+                                           ['apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_name.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
                                             'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c'])
 
 

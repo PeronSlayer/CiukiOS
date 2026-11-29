@@ -3,7 +3,15 @@
  * The session id normally comes from LOGON's kernel-generated launch labels.
  */
 #include "../desktop/replay_base.h"
+#include <errno.h>
 #include "../../../apps/desktop/logon_session.c"
+
+/* apps/desktop/desktop.c is not linked here: with no launcher started its spill refuses with EAGAIN (win32_native.c's restart path and network_logon.inc's domain logon use it). */
+int desk_worker_spill(void (*run)(void *), void *arg)
+{
+    (void)arg;
+    return run ? EAGAIN : EINVAL;
+}
 
 void cpt_desktop_bind(const struct lgn_client_sys *sys,uint32_t session)
 {

@@ -35,7 +35,9 @@
  * rules: a name with a leading period is complete; any other is relative and the context follows it; each trailing period removes one object from the left of the
  * context ("Queue.Dept." in the context ".OU=Sales.O=Acme" is ".Queue.O=Acme"). The result is a complete name without the leading period, typed or typeless as given.
  * 0 or -EINVAL (empty, over PP_NDS_NAME_MAX, characters outside printable ASCII, empty components, more trailing periods than the context has objects). */
-int pp_nds_name_complete(const char *context, const char *name, char out[PP_NDS_NAME_MAX]);
+int pp_nds_name_complete(const char *context, const char *name, char out[PP_NDS_NAME_MAX]);   /* pointprint_nds_name.c */
+/* 1 when the first n characters of s are printable ASCII (32..126), as NDS names are here. */
+int pp_nds_name_printable(const char *s, size_t n);
 /* The ping body (after the function code) and its reply: 0 and the tree name, or -ENOENT when the reply is not a directory server's (ncpfs NWIsDSServer's rules). */
 int pp_nds_ping_body(uint8_t out[4]);
 int pp_nds_parse_ping(const uint8_t *reply, size_t n, char tree[PP_NDS_TREE_MAX + 1]);

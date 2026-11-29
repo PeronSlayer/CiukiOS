@@ -52,9 +52,9 @@ int pp_reg_driver(const struct pp_metadata *m, const char *driver_name, struct p
     if (!e) e = path_join(out, PP_REG_DRIVERS, driver_name);
     if (!e) e = add_dword(out, "Version", 0);
     if (!e) e = add_sz(out, "Driver", m->driver);
-    if (!e) e = add_sz(out, "Data File", m->data);
-    if (!e) e = add_sz(out, "Configuration File", m->config);
-    if (!e) e = add_sz(out, "Help File", m->help);
+    if (!e) e = add_sz(out, "Data File", m->data); /* l10n-ignore: Windows 98 registry value name */
+    if (!e) e = add_sz(out, "Configuration File", m->config); /* l10n-ignore: Windows 98 registry value name */
+    if (!e) e = add_sz(out, "Help File", m->help); /* l10n-ignore: Windows 98 registry value name */
     if (!e) {
         /* REG_MULTI_SZ, each name NUL terminated, final extra NUL ("" is a single NUL). */
         uint8_t multi[PP_REG_VALUE_BYTES]; size_t at = 0;
@@ -65,12 +65,12 @@ int pp_reg_driver(const struct pp_metadata *m, const char *driver_name, struct p
             if (at + n + 1 > sizeof(multi)) { e = -E2BIG; break; }
             memcpy(multi + at, f, n); at += n;
         }
-        if (!e) { multi[at++] = 0; e = add(out, "Dependent Files", PP_REG_MULTI_SZ, multi, at); }
+        if (!e) { multi[at++] = 0; e = add(out, "Dependent Files", PP_REG_MULTI_SZ, multi, at); } /* l10n-ignore: Windows 98 registry value name */
     }
     if (!e) e = add_sz(out, "Monitor", m->monitor);
     if (!e) e = add_sz(out, "Datatype", m->datatype);
-    if (!e) e = add(out, "Previous Names", PP_REG_MULTI_SZ, "\0", 1);
-    if (!e) e = add_sz(out, "Print Processor", "winprint");
+    if (!e) e = add(out, "Previous Names", PP_REG_MULTI_SZ, "\0", 1); /* l10n-ignore: Windows 98 registry value name */
+    if (!e) e = add_sz(out, "Print Processor", "winprint"); /* l10n-ignore: Windows 98 registry value name */
     if (e) memset(out, 0, sizeof(*out));
     return e;
 }
@@ -97,23 +97,23 @@ int pp_reg_printer(const struct pp_reg_printer *p, struct pp_reg_key *out)
     /* The order of AddPrinterW's registry writes (alphabetical), then the default DEVMODE. */
     if (!e) e = add_dword(out, "Attributes", p->attributes ? p->attributes : 1u);
     if (!e) e = add_sz(out, "Datatype", p->datatype[0] ? p->datatype : "RAW");
-    if (!e) e = add_dword(out, "Default Priority", p->default_priority);
+    if (!e) e = add_dword(out, "Default Priority", p->default_priority); /* l10n-ignore: Windows 98 registry value name */
     if (!e) e = add_sz(out, "Description", p->comment);
     if (!e) e = add_dword(out, "dnsTimeout", 0);
     if (!e) e = add_sz(out, "Location", p->location);
     if (!e) e = add_sz(out, "Name", p->name);
     if (!e) e = add_sz(out, "Parameters", p->parameters);
     if (!e) e = add_sz(out, "Port", p->port);
-    if (!e) e = add_sz(out, "Print Processor", p->print_processor[0] ? p->print_processor : "winprint");
-    if (!e) e = add_sz(out, "Printer Driver", p->driver);
+    if (!e) e = add_sz(out, "Print Processor", p->print_processor[0] ? p->print_processor : "winprint"); /* l10n-ignore: Windows 98 registry value name */
+    if (!e) e = add_sz(out, "Printer Driver", p->driver); /* l10n-ignore: Windows 98 registry value name */
     if (!e) e = add_dword(out, "Priority", p->priority ? p->priority : 1u);
-    if (!e) e = add_sz(out, "Separator File", p->separator);
-    if (!e) e = add_sz(out, "Share Name", p->share);
+    if (!e) e = add_sz(out, "Separator File", p->separator); /* l10n-ignore: Windows 98 registry value name */
+    if (!e) e = add_sz(out, "Share Name", p->share); /* l10n-ignore: Windows 98 registry value name */
     if (!e) e = add_dword(out, "StartTime", p->start_time);
     if (!e) e = add_dword(out, "Status", p->status);
     if (!e) e = add_dword(out, "txTimeout", 0);
     if (!e) e = add_dword(out, "UntilTime", p->until_time);
-    if (!e && p->devmode_bytes) e = add(out, "Default DevMode", PP_REG_BINARY, p->devmode, p->devmode_bytes);
+    if (!e && p->devmode_bytes) e = add(out, "Default DevMode", PP_REG_BINARY, p->devmode, p->devmode_bytes); /* l10n-ignore: Windows 98 registry value name */
     if (e) memset(out, 0, sizeof(*out));
     return e;
 }
@@ -146,7 +146,7 @@ int pp_reg_digest(const struct pp_reg_key *k, uint8_t out[32])
     memset(out, 0, 32);
     if (!k || k->count > PP_REG_VALUES || !memchr(k->path, 0, sizeof(k->path))) return -EINVAL;
     struct sha256_ctx h; sha256_init(&h);
-    static const char domain[] = "CiukiOS Point and Print registry key 1";
+    static const char domain[] = "CiukiOS Point and Print registry key 1"; /* l10n-ignore: digest domain tag */
     sha256_update(&h, domain, sizeof(domain) - 1);
     number(&h, (uint32_t)strlen(k->path)); sha256_update(&h, k->path, strlen(k->path));
     number(&h, k->count);

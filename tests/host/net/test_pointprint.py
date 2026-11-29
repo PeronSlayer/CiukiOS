@@ -197,7 +197,7 @@ class PointPrintTests(unittest.TestCase):
         subprocess.run(command, check=True)
 
         cls.nds_binary = OUT / 'pointprint-nds-test'
-        sources = ['tests/host/net/pointprint_nds_test.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
+        sources = ['tests/host/net/pointprint_nds_test.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_name.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
                    'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c']
         command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.nds_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
@@ -207,7 +207,7 @@ class PointPrintTests(unittest.TestCase):
         sources = ['tests/host/net/netprint_netware_test.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint.c', 'apps/libprint/nwcred.c', 'apps/libprint/netprint_order.c',
                    'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c',
                    'apps/libprint/pointprint_ncp_sign.c', 'apps/libprint/pointprint_ipx_sock.c',
-                   'apps/libprint/netprint_nds.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_conn.c',          # c25: the provider links Service for NDS
+                   'apps/libprint/netprint_nds.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_nds_name.c', 'apps/libprint/pointprint_nds_conn.c',          # c25: the provider links Service for NDS
                    'apps/libprint/pointprint_nds_login.c', 'apps/libprint/pointprint_nds_auth.c']
         command = ['clang', *cls.flags, '-Wno-macro-redefined', '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-implicit-fallthrough', '-I', str(bear / 'inc'), '-I', str(bear / 'src'),
                    *(str(ROOT / source) for source in sources), *map(str, bear_sources), '-o', str(cls.nwprint_binary)]

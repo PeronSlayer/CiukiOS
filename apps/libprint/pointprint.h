@@ -15,7 +15,7 @@
 #define PP_WORK_MS 120000u
 #define PP_NAME 64u
 #define PP_PATH 512u
-#define PP_ENVIRONMENT "Windows 4.0"
+#define PP_ENVIRONMENT "Windows 4.0" /* l10n-ignore: Windows 9x print environment name (registry key and wire value) */
 #define PP_SIGNING_DEFAULT 0u
 /* Discovery succeeded with an exact model but no downloadable Win9x set.
  * No files/defaults are returned; source selection is still required. */

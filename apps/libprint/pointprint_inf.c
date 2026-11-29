@@ -245,7 +245,7 @@ static int relative(const char *s, char out[256])
 static int version(struct resolver *r, const struct pp_inf_input *layout)
 {
     struct csv c; int e=get(r,&r->inf,"Version","Signature",&c); if (e) return e;
-    if (c.n!=1 || (!same(c.v[0],"$Windows 95$") && !same(c.v[0],"$Chicago$"))) return -EOPNOTSUPP;
+    if (c.n!=1 || (!same(c.v[0],"$Windows 95$") && !same(c.v[0],"$Chicago$"))) return -EOPNOTSUPP; /* l10n-ignore: INF Signature value */
     e=get(r,&r->inf,"Version","Class",&c); if (e) return e;
     if (c.n!=1 || !same(c.v[0],"Printer")) return -EOPNOTSUPP;
     unsigned sec; e=section(&r->inf,"Version",&sec); if (e) return e;
@@ -636,7 +636,7 @@ int pp_inf_models(const struct pp_inf_input *inf, const struct pp_inf_input *lay
     if (!e) {
         /* the same Version checks, without a layout file (its own check needs the layout's name) */
         e=get(r,&r->inf,"Version","Signature",c);
-        if (!e && (c->n!=1 || (!same(c->v[0],"$Windows 95$") && !same(c->v[0],"$Chicago$")))) e=-EOPNOTSUPP;
+        if (!e && (c->n!=1 || (!same(c->v[0],"$Windows 95$") && !same(c->v[0],"$Chicago$")))) e=-EOPNOTSUPP; /* l10n-ignore: INF Signature value */
         if (!e) e=get(r,&r->inf,"Version","Class",c);
         if (!e && (c->n!=1 || !same(c->v[0],"Printer"))) e=-EOPNOTSUPP;
     }
@@ -747,7 +747,7 @@ int pp_inf_registry_digest(const struct pp_inf_plan *p, uint8_t out[32])
     memset(out,0,32);
     if (!p || p->registry_count>PP_INF_REGS) return -EINVAL;
     struct sha256_ctx h; sha256_init(&h);
-    static const char domain[]="CiukiOS Point and Print registry plan 1";
+    static const char domain[]="CiukiOS Point and Print registry plan 1"; /* l10n-ignore: digest domain tag */
     sha256_update(&h,domain,sizeof(domain)-1); reg_number(&h,p->registry_count);
     unsigned total=0;
     for (unsigned i=0;i<p->registry_count;i++) {

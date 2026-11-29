@@ -135,7 +135,7 @@ class NdsLogin(unittest.TestCase):
             'int/i31_add.c', 'int/i31_bitlen.c', 'int/i31_decmod.c', 'int/i31_decode.c', 'int/i31_decred.c', 'int/i31_encode.c', 'int/i31_fmont.c', 'int/i31_iszero.c',
             'int/i31_modpow.c', 'int/i31_montmul.c', 'int/i31_mulacc.c', 'int/i31_muladd.c', 'int/i31_ninv31.c', 'int/i31_reduce.c', 'int/i31_rshift.c', 'int/i31_sub.c',
             'int/i31_tmont.c', 'int/i32_div32.c', 'int/i31_moddiv.c', 'codec/dec32be.c', 'codec/enc32be.c', 'codec/ccopy.c')]
-        libs = ('pointprint_nds.c', 'pointprint_ncp_ipx.c', 'pointprint_ncp.c', 'pointprint_ncp_login.c', 'pointprint_ncp_sign.c')
+        libs = ('pointprint_nds.c', 'pointprint_nds_name.c', 'pointprint_ncp_ipx.c', 'pointprint_ncp.c', 'pointprint_ncp_login.c', 'pointprint_ncp_sign.c')
         command = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                    '-Wno-sign-compare', '-Wno-implicit-fallthrough', '-Wno-macro-redefined', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(bear / 'inc'), '-I', str(bear / 'src'),
                    '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'tests/host/net'),

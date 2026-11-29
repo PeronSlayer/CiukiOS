@@ -35,7 +35,7 @@ void pp_nw_sign_hash(const uint8_t state[16], const uint8_t block[64], uint8_t o
 static const uint8_t initial[16] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10 };
 void pp_nw_sign_root(const uint8_t stored[16], const uint8_t key[8], uint8_t root[8])
 {
-    static const char tag[] = "Authorized NetWare Client";                   /* 25 bytes, no terminator */
+    static const char tag[] = "Authorized NetWare Client";                   /* 25 bytes, no terminator; l10n-ignore: NCP packet-signature constant (ncpfs) */
     uint8_t block[64], hash[16];
     memset(block, 0, sizeof(block));
     memcpy(block, stored, 16); memcpy(block + 16, key, 8); memcpy(block + 24, tag, sizeof(tag) - 1);

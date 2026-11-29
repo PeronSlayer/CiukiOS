@@ -17,7 +17,7 @@ struct pipeline {
 };
 static uint64_t now(void *v)
 { struct pipeline *p = v; return p->source.now(p->source.ctx); }
-static int poll(void *v)
+static int pp_package_native_poll(void *v)
 {
     struct pipeline *p = v;
     uint64_t current = now(p);
@@ -31,7 +31,7 @@ static int poll(void *v)
 }
 static int control(void *v, unsigned op, void *q, unsigned bytes)
 {
-    struct pipeline *p = v; int e = poll(p);
+    struct pipeline *p = v; int e = pp_package_native_poll(p);
     if (!e) e = p->source.control(p->source.ctx, op, q, bytes);
     return e > 0 ? -EINVAL : e;
 }
@@ -57,15 +57,15 @@ int pp_native_package(const struct pp_metadata *metadata, const char *target,
         if (p->last > UINT64_MAX - PP_WORK_MS) e = -ETIMEDOUT;
         else p->end = p->last + PP_WORK_MS;
     }
-    struct pp_native_ops native = {p, now, poll, p->source.control ? control : NULL,
+    struct pp_native_ops native = {p, now, pp_package_native_poll, p->source.control ? control : NULL,
                                                p->source.close ? source_close : NULL};
-    if (!e) e = poll(p);
+    if (!e) e = pp_package_native_poll(p);
     if (!e) e = pp_native_download(&p->metadata, p->target, &native, stage, &p->manifest);
-    if (!e) e = pp_stage_package(stage, &p->metadata, NULL, &p->manifest, p, now, poll, &package);
+    if (!e) e = pp_stage_package(stage, &p->metadata, NULL, &p->manifest, p, now, pp_package_native_poll, &package);
     /* stage was unowned on entry. Both success and failure dispose only the
      * new attempt; an unexpected foreign file is left for ordinary recovery. */
     if (stage->owned) { pp_stage_abort(stage); if (!e && stage->owned) e = -EIO; }
-    if (!e) e = poll(p);
+    if (!e) e = pp_package_native_poll(p);
     if (e) pp_package_close(package); else *out = package;
     free(p); return e;
 }
@@ -101,15 +101,15 @@ int pp_native_media_package(const struct pp_inf_input *inf, const struct pp_inf_
         p->last=now(p);
         if (p->last>UINT64_MAX-PP_WORK_MS) e=-ETIMEDOUT; else p->end=p->last+PP_WORK_MS;
     }
-    const struct pp_native_ops native={p,now,poll,p->source.control ? control : NULL,
+    const struct pp_native_ops native={p,now,pp_package_native_poll,p->source.control ? control : NULL,
                                                   p->source.close ? source_close : NULL};
     struct pp_package *package=NULL;
-    if (!e) e=poll(p);
+    if (!e) e=pp_package_native_poll(p);
     if (!e) e=pp_native_media_download(&c->inf,layout ? &c->layout : NULL,c->model,peer,p->target,
                                        &native,stage,&p->manifest);
-    if (!e) e=pp_stage_package(stage,&p->metadata,c->binding,&p->manifest,p,now,poll,&package);
+    if (!e) e=pp_stage_package(stage,&p->metadata,c->binding,&p->manifest,p,now,pp_package_native_poll,&package);
     if (stage->owned) { pp_stage_abort(stage); if (!e && stage->owned) e=-EIO; }
-    if (!e) e=poll(p);
+    if (!e) e=pp_package_native_poll(p);
     if (e) pp_package_close(package); else *out=package;
     free(c); return e;
 }

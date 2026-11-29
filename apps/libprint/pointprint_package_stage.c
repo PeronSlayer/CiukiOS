@@ -18,7 +18,7 @@ struct local {
     int fd;
 };
 static uint64_t now(void *v) { struct local *l = v; return l->now(l->ctx); }
-static int poll(void *v) { struct local *l = v; return l->poll(l->ctx); }
+static int pp_package_stage_poll(void *v) { struct local *l = v; return l->poll(l->ctx); }
 static int ready(struct local *l, uint64_t end)
 {
     int e = l->poll(l->ctx);
@@ -91,7 +91,7 @@ int pp_stage_package(const struct pp_stage *stage, const struct pp_metadata *met
         l->stage.path[0] != '/')) e = -EINVAL;
     for (unsigned i = 0; !e && i < l->stage.count; i++)
         if (!memchr(l->stage.names[i], 0, PP_NAME) || strcmp(l->stage.names[i], metadata->files[i].name)) e = -ESTALE;
-    const struct pp_package_ops ops = {l, now, poll, source_open, source_read, inspect, source_close};
+    const struct pp_package_ops ops = {l, now, pp_package_stage_poll, source_open, source_read, inspect, source_close};
     if (!e) e = pp_package_open(metadata, binding, manifest, &ops, out);
     if (l->fd >= 0) (void)source_close(l, (unsigned)l->fd);
     free(l); return e;

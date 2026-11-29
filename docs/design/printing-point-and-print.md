@@ -2250,3 +2250,47 @@ server (or tree) and user fields follow the choice (NetWare: the preferred serve
 with the c25 form, referrals and the preferred server on a two-server model with dead servers, NDS change password), `test_pointprint.py` (the full resolve-reply parser with every truncation; bindery change
 password; all earlier tests), `test_pointprint_ncp_change.py` (the independent port), `test_control_netware.py` (the production Control Panel: components, both property sheets, Apply writing and removing
 the registry values, refusals, non-administrators, the provider list and the three password flows; six frames pinned in `control-completion-goldens.json`).
+
+## Round c27 (2026-11-29): the NetWare settings linked everywhere, the lint, the Printers frames, stale pins
+
+No new operation, syscall, message or ABI record: `abi.h` and the public SDK headers are untouched. The round is host-test and build hygiene around the c26 pages.
+
+### 1. The NetWare settings are linked, not weakly declared
+
+`apps/libprint/netware_config.c` needs one function of the NDS codec, `pp_nds_name_complete` (the Novell name rules). The codec file `pointprint_nds.c` also calls the NCP transport (`pp_ncpc_call`), so
+linking it into every fixture that compiles the Control Panel would have dragged the whole NetWare stack into about thirty programs. The name rules (`pp_nds_name_complete`, and `pp_nds_name_printable`,
+the printable-ASCII rule they share with the resolve message) moved, unchanged, to `apps/libprint/pointprint_nds_name.c`, which depends on libc only. Every program that compiles `apps/control/app.c`
+links `netware_config.c` and `pointprint_nds_name.c`; the `CP_NW_WEAK` declarations and `cpn_available()` of c26 are gone (the page no longer tests a symbol address). The production images link both
+(`apps/desktop/build_desktop.py`: the `NDS_SOURCES` list gained the new file for the Control Panel, the Printers application and the print worker).
+
+Fixtures updated (list of sources only): every `tests/host` program that links `app.c` (about 20 files, all in the verification table); `tests/host/security/test_control_panel_accounts.py` also links the
+NetWare client units that `apps/control/main.c` (Change Other Passwords) needs and a `desk_worker_spill` seam stub in `control_desktop_test.c` (desktop.c is not linked there; with no launcher started the
+real function refuses with `EAGAIN`, and so does the stub). `tests/host/pointprint_sources.py` is the one list of the Point and Print / NetWare units that `apps/printers/main.c` links;
+`test_printing.py` and `test_control_ui.py` take it instead of repeating it.
+
+### 2. Lint of this lane's literals
+
+`scripts/l10n.py lint --area control` reported 35 unmarked literals in files of earlier rounds. 34 are not user text and carry `/* l10n-ignore: <reason> */`: batch lines written to GLIDE.BAT, digest
+domain tags, the INF `Signature` values, the `Windows 4.0` print environment, the NCP signature constant (ncpfs), NDS attribute names, the staged-file magic and the Windows 98 registry value names. Two
+were user-visible and are now translated: the test page's text and its print job name (`apps/printers/main.c` `install_test_page`, `_()` at use; `apps/printers/po/it.po`: "Pagina di prova di CiukiOS ..." and
+"Pagina di prova"). `scripts/l10n.py check` and the lint are clean.
+
+### 3. Printers fixture of the Control Panel UI test
+
+`test_control_ui.py`'s `printers_review` fixture did not link the Point and Print units (c9-c26), nor did it pass their include paths. Besides the shared list it now takes BearSSL, mspack and the Win32
+headers (as `test_printing.py`). Linking it with the Control Panel's replay header exposed a latent clash: eight units of `apps/libprint` defined a static function called `poll`, which collides with the POSIX
+`poll()` as soon as `<poll.h>` is in scope; they are now `pp_<unit>_poll` (no behaviour change). The only frame that changed is `printers-add-local` (the Add Printer wizard's local page with the Have Disk
+button added in c21/c22); it was viewed in Ciuki Blue Italian and Windows Standard English, nothing clipped, and the four pins were re-recorded for that fixture only.
+
+### 4. Stale pins against the integration
+
+`wt/staging` re-pinned the Control Panel frames in `fx-integfix10` (704724430). This tree renders exactly those pins, so the failure was a stale pin, not a rendering change of this lane: `cp-internet-general`
+in `control-completion-goldens.json`, and in `control-ui-goldens.json` 76 changed frames (the Internet Options and Network pages) and four new `control-internet-action1845` frames; every one of the 80
+values was checked equal to staging's pin before it was written. `tests/host/test_devices.py`'s `control-internet` pin (`control-goldens.json`) is stale on staging too (the same test fails there with
+the same hashes) and was left alone.
+
+### 5. NetSurf's print units
+
+`sdk/netsurf/build.py` linked every `apps/libprint/*.c` into the browser's toolkit archive. On `main` that directory holds five files; with the Point and Print and NetWare client units the browser build
+fails (`ciuki/sha256.h`, BearSSL and mspack headers are not on its include path) and the browser never calls them. It now names the five print units it uses (`NETSURF_LIBPRINT`). This would have broken the
+NetSurf host suites at integration.

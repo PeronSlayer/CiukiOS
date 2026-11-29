@@ -197,7 +197,7 @@ class NdsAuth(unittest.TestCase):
         command = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                    '-Wno-sign-compare', '-Wno-implicit-fallthrough', '-Wno-macro-redefined', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(bear / 'inc'), '-I', str(bear / 'src'),
                    '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'tests/host/net'),
-                   str(ROOT / 'tests/host/net/pointprint_nds_auth_test.c'), *(str(ROOT / 'apps/libprint' / n) for n in ('pointprint_nds.c', 'pointprint_ncp_ipx.c', 'pointprint_ncp.c', 'pointprint_ncp_login.c', 'pointprint_ncp_sign.c')),
+                   str(ROOT / 'tests/host/net/pointprint_nds_auth_test.c'), *(str(ROOT / 'apps/libprint' / n) for n in ('pointprint_nds.c', 'pointprint_nds_name.c', 'pointprint_ncp_ipx.c', 'pointprint_ncp.c', 'pointprint_ncp_login.c', 'pointprint_ncp_sign.c')),
                    *map(str, sources), '-o', str(binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)

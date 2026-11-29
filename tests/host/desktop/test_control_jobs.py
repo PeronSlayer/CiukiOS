@@ -25,7 +25,7 @@ class ControlJobsTests(unittest.TestCase):
         icons = module("control_jobs_icons", ROOT / "tests/host/desktop/icon_assets.py")
         ft = module("control_jobs_ft", ROOT / "sdk/freetype/build.py")
         library = ft.host()
-        sources = ["tests/host/desktop/control_jobs_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
+        sources = ["tests/host/desktop/control_jobs_test.c", "apps/control/app.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds_name.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
                    # fx-uaccounts: main.c's User Accounts glue is compiled on the host too.
                    "apps/control/accounts_client.c", "apps/control/components.c", "apps/logon/logon_proto.c", "src/kernel/lib/sha256.c",

@@ -28,6 +28,14 @@ msgid "Printer \"%s\" deleted."
 msgstr "Stampante \"%s\" eliminata."
 
 #: apps/printers/main.c
+msgid "CiukiOS test page\nIf you can read this, the printer driver and the print queue work.\n"
+msgstr "Pagina di prova di CiukiOS\nSe è possibile leggere questo testo, il driver di stampante e la coda di stampa funzionano.\n"
+
+#: apps/printers/main.c
+msgid "Test page"
+msgstr "Pagina di prova"
+
+#: apps/printers/main.c
 msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
 
@@ -74,6 +82,11 @@ msgstr "Sospendi stampante"
 #: apps/printers/main.c
 msgid "No printers are installed. Choose Add Printer to install one."
 msgstr "Nessuna stampante installata. Scegliere Aggiungi stampante per installarne una."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Driver from disk: %s"
+msgstr "Driver da disco: %s"
 
 #: apps/printers/main.c
 msgid "Network path or queue name, for example \\\\server\\printer:"
@@ -125,16 +138,16 @@ msgid "The network password is not correct. Try again."
 msgstr "La password di rete non è corretta. Riprovare."
 
 #: apps/printers/main.c
+msgid "Save this password in your password list"
+msgstr "Salva questa password nell'elenco password"
+
+#: apps/printers/main.c
 msgid "The user name or password is too long."
 msgstr "Il nome utente o la password è troppo lungo."
 
 #: apps/printers/main.c
 msgid "Printer setup cancelled."
 msgstr "Installazione della stampante annullata."
-
-#: apps/printers/main.c
-msgid "Save this password in your password list"
-msgstr "Salva questa password nell'elenco password"
 
 #: apps/printers/main.c
 #, c-format
@@ -175,6 +188,64 @@ msgid "Have Disk"
 msgstr "Disco driver"
 
 #: apps/printers/main.c
+msgid "Select the manufacturer and model of your printer, and then click OK."
+msgstr "Selezionare il produttore e il modello della stampante, quindi scegliere OK."
+
+#: apps/printers/main.c
+msgid "Manufacturers"
+msgstr "Produttori"
+
+#: apps/printers/main.c
+msgid "Printers"
+msgstr "Stampanti"
+
+#: apps/printers/main.c
+msgid "Choose an installation INF on a local disk or mounted installation media."
+msgstr "Scegliere un file INF di installazione su un disco locale o un supporto di installazione montato."
+
+#: apps/printers/main.c
+msgid "No printer models were found in that folder. Choose the folder of the manufacturer's installation disk."
+msgstr "Nessun modello di stampante trovato in questa cartella. Scegliere la cartella del disco di installazione del produttore."
+
+#: apps/printers/main.c
+msgid "That folder lists too many printer models or installation files."
+msgstr "Questa cartella contiene troppi modelli di stampante o file di installazione."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot read the installation disk: %s."
+msgstr "Impossibile leggere il disco di installazione: %s."
+
+#: apps/printers/main.c
+msgid "Choose Finish to install the printer driver from the disk."
+msgstr "Scegliere Fine per installare il driver della stampante dal disco."
+
+#: apps/printers/main.c
+msgid "Only an administrator can install a printer driver from this computer's disks. Nothing was installed."
+msgstr "Solo un amministratore può installare un driver di stampante dai dischi di questo computer. Non è stato installato nulla."
+
+#: apps/printers/main.c
+msgid "Setup of this printer is already running in another window."
+msgstr "L'installazione di questa stampante è già in corso in un'altra finestra."
+
+#: apps/printers/main.c
+msgid "Cannot start the printer driver installation."
+msgstr "Impossibile avviare l'installazione del driver di stampante."
+
+#: apps/printers/main.c
+msgid "Continue"
+msgstr "Continua"
+
+#: apps/printers/main.c
+#, c-format
+msgid "Install the printer driver \"%s\" from %s for the printer \"%s\"?"
+msgstr "Installare il driver della stampante \"%s\" da %s per la stampante \"%s\"?"
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
 msgid "Cancelling printer setup..."
 msgstr "Annullamento dell’installazione della stampante..."
 
@@ -191,10 +262,6 @@ msgid "No"
 msgstr "No"
 
 #: apps/printers/main.c
-msgid "Add Printer"
-msgstr "Aggiungi stampante"
-
-#: apps/printers/main.c
 msgid "The installed driver is newer than the driver on the server. Replace it with the older driver?"
 msgstr "Il driver installato è più recente di quello presente sul server. Sostituirlo con il driver meno recente?"
 
@@ -206,10 +273,6 @@ msgstr "Il driver installato è usato da altre stampanti. Rimuoverle oppure mant
 #, c-format
 msgid "Cannot install the printer: %s. No printer was added."
 msgstr "Impossibile installare la stampante: %s. Nessuna stampante aggiunta."
-
-#: apps/printers/main.c
-msgid "Choose an installation INF on a local disk or mounted installation media."
-msgstr "Scegliere un file INF di installazione su un disco locale o un supporto di installazione montato."
 
 #: apps/printers/main.c
 msgid "No installation file in that folder describes the printer driver. Nothing was installed."
@@ -290,10 +353,6 @@ msgid "Delete Printer"
 msgstr "Elimina stampante"
 
 #: apps/printers/main.c
-msgid "Printers"
-msgstr "Stampanti"
-
-#: apps/printers/main.c
 msgid "Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu."
 msgstr "I documenti vengono stampati in background. Utilizza stampante non in linea mantiene i processi su questo computer. Per riprendere o riavviare un documento, usare il menu Documento."
 
@@ -306,20 +365,16 @@ msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
 
 #: apps/printers/main.c
-msgid "Setup of this printer is already running in another window."
-msgstr "L'installazione di questa stampante è già in corso in un'altra finestra."
+msgid "Enter a local port or an absolute output file path for this printer."
+msgstr "Immettere una porta locale o il percorso assoluto di un file di output per questa stampante."
+
+#: apps/printers/main.c
+msgid "The port is not valid for a local printer."
+msgstr "La porta non è valida per una stampante locale."
 
 #: apps/printers/main.c
 msgid "Printer driver setup cancelled."
 msgstr "Installazione del driver di stampante annullata."
-
-#: apps/printers/main.c
-msgid "Cannot start the printer driver installation."
-msgstr "Impossibile avviare l'installazione del driver di stampante."
-
-#: apps/printers/main.c
-msgid "Continue"
-msgstr "Continua"
 
 #: apps/printers/main.c
 #, c-format
@@ -380,10 +435,6 @@ msgstr "Il software del driver non è firmato digitalmente da un autore attendib
 #: apps/printers/main.c
 msgid "The installed driver is used by other printers. Remove them or keep the existing driver. No printer was added."
 msgstr "Il driver installato è utilizzato da altre stampanti. Rimuoverle oppure mantenere il driver esistente. Nessuna stampante è stata aggiunta."
-
-#: apps/printers/main.c
-msgid "Only an administrator can install a printer driver from this computer's disks. Nothing was installed."
-msgstr "Solo un amministratore può installare un driver di stampante dai dischi di questo computer. Non è stato installato nulla."
 
 #: apps/printers/main.c
 msgid "You do not have permission to install printer drivers. No printer was added."
@@ -690,6 +741,10 @@ msgstr "&Driver:"
 msgid "&Attachment:"
 msgstr "&Collegamento:"
 
+#: apps/printers/main.c
+msgid "&Have Disk..."
+msgstr "&Disco driver..."
+
 #: apps/printers/spool_notify.c
 msgid "Document"
 msgstr "Documento"
@@ -738,47 +793,3 @@ msgstr "Password richiesta"
 #: apps/printers/spool_notify.c
 msgid "Enter Password"
 msgstr "Immetti password"
-
-#: apps/printers/main.c
-msgid "Driver from disk: %s"
-msgstr "Driver da disco: %s"
-
-#: apps/printers/main.c
-msgid "Select the manufacturer and model of your printer, and then click OK."
-msgstr "Selezionare il produttore e il modello della stampante, quindi scegliere OK."
-
-#: apps/printers/main.c
-msgid "Manufacturers"
-msgstr "Produttori"
-
-#: apps/printers/main.c
-msgid "No printer models were found in that folder. Choose the folder of the manufacturer's installation disk."
-msgstr "Nessun modello di stampante trovato in questa cartella. Scegliere la cartella del disco di installazione del produttore."
-
-#: apps/printers/main.c
-msgid "That folder lists too many printer models or installation files."
-msgstr "Questa cartella contiene troppi modelli di stampante o file di installazione."
-
-#: apps/printers/main.c
-msgid "Cannot read the installation disk: %s."
-msgstr "Impossibile leggere il disco di installazione: %s."
-
-#: apps/printers/main.c
-msgid "Choose Finish to install the printer driver from the disk."
-msgstr "Scegliere Fine per installare il driver della stampante dal disco."
-
-#: apps/printers/main.c
-msgid "Install the printer driver \"%s\" from %s for the printer \"%s\"?"
-msgstr "Installare il driver della stampante \"%s\" da %s per la stampante \"%s\"?"
-
-#: apps/printers/main.c
-msgid "Enter a local port or an absolute output file path for this printer."
-msgstr "Immettere una porta locale o il percorso assoluto di un file di output per questa stampante."
-
-#: apps/printers/main.c
-msgid "The port is not valid for a local printer."
-msgstr "La porta non è valida per una stampante locale."
-
-#: apps/printers/main.c
-msgid "&Have Disk..."
-msgstr "&Disco driver..."

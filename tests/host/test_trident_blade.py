@@ -26,7 +26,7 @@ class TridentTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize='+sanitizer, '-fno-sanitize-recover=all',
                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                '-I', str(ROOT/'src/kernel/include'), '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
+                '-I', str(ROOT/'src/kernel/include'), '-I', str(ROOT/'sdk/win32/include'), '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
                 str(ROOT/'tests/host'/test),
                 str(ROOT/'src/kernel/drivers/video/swdib.c'),
                 *(str(ROOT/s) for s in sources), str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)
@@ -35,7 +35,7 @@ class TridentTests(unittest.TestCase):
     def test_device_manager_name(self):
         # app.c references the settings and sound tables; libdeskui is stubbed
         # in the test so an unexpected widget/dialog call fails.
-        self.run_host('trident_device_ui_test.c', ['apps/control/display.c',
+        self.run_host('trident_device_ui_test.c', ['apps/control/display.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c',
             'apps/desktop/settings.c', 'apps/desktop/theme.c', 'apps/desktop/power_policy.c', 'apps/desktop/sounds.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c'])
 
     def test_packaged_notices(self):

@@ -6,56 +6,6 @@
 
 static void le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
-static int name_chars_ok(const char *s, size_t n)
-{
-    for (size_t i = 0; i < n; i++) { unsigned char c = (unsigned char)s[i]; if (c < 32 || c >= 127) return 0; }
-    return 1;
-}
-/* The objects of a name, left to right, split at unescaped periods (a backslash escapes the next character, as in NDS names). */
-static int split(const char *s, size_t n, size_t starts[], size_t lens[], unsigned cap, unsigned *count)
-{
-    unsigned k = 0; size_t at = 0;
-    while (at <= n) {
-        size_t b = at;
-        while (at < n && s[at] != '.') { if (s[at] == '\\' && at + 1 < n) at++; at++; }
-        if (at == b) return -EINVAL;                                     /* an empty object */
-        if (k == cap) return -EINVAL;
-        starts[k] = b; lens[k] = at - b; k++;
-        if (at == n) break;
-        at++;                                                             /* the period */
-        if (at == n) return -EINVAL;                                      /* a trailing period is handled before the split */
-    }
-    *count = k; return 0;
-}
-int pp_nds_name_complete(const char *context, const char *name, char out[PP_NDS_NAME_MAX])
-{
-    if (out) out[0] = 0;
-    if (!out || !name || !*name) return -EINVAL;
-    size_t nl = strnlen(name, PP_NDS_NAME_MAX), cl = context ? strnlen(context, PP_NDS_NAME_MAX) : 0;
-    if (nl >= PP_NDS_NAME_MAX || cl >= PP_NDS_NAME_MAX || !name_chars_ok(name, nl) || (context && !name_chars_ok(context, cl))) return -EINVAL;
-    const char *ctx = context ? context : "";
-    if (cl && *ctx == '.') { ctx++; cl--; }                              /* the context is itself a complete name */
-    if (*name == '.') {                                                   /* complete: the leading period only says so */
-        const char *r = name + 1; size_t rl = nl - 1;
-        size_t st[64], ln[64]; unsigned n;
-        if (!rl || r[rl - 1] == '.' || split(r, rl, st, ln, 64, &n)) return -EINVAL;
-        memcpy(out, r, rl); out[rl] = 0; return 0;
-    }
-    unsigned trailing = 0;
-    while (nl && name[nl - 1] == '.' && !(nl >= 2 && name[nl - 2] == '\\')) { nl--; trailing++; }
-    if (!nl) return -EINVAL;
-    size_t st[64], ln[64]; unsigned n;
-    if (split(name, nl, st, ln, 64, &n)) return -EINVAL;
-    size_t cs[64], cn[64]; unsigned cc = 0;
-    if (cl && split(ctx, cl, cs, cn, 64, &cc)) return -EINVAL;
-    if (trailing > cc) return -EINVAL;                                    /* more periods than the context has objects */
-    size_t keep_from = trailing < cc ? cs[trailing] : cl;                 /* the context without its first `trailing` objects */
-    size_t keep = cl - keep_from;
-    if (nl + (keep ? 1 : 0) + keep >= PP_NDS_NAME_MAX) return -EINVAL;
-    memcpy(out, name, nl);
-    if (keep) { out[nl] = '.'; memcpy(out + nl + 1, ctx + keep_from, keep); nl += 1 + keep; }
-    out[nl] = 0; return 0;
-}
 int pp_nds_ping_body(uint8_t out[4]) { if (!out) return -EINVAL; out[0] = PP_NDS_PING; out[1] = out[2] = out[3] = 0; return 4; }
 int pp_nds_parse_ping(const uint8_t *reply, size_t n, char tree[PP_NDS_TREE_MAX + 1])
 {
@@ -78,7 +28,7 @@ static int put_string(uint8_t *out, size_t cap, size_t *at, const char *s)
 }
 int pp_nds_resolve_message(uint8_t *out, size_t cap, const char *name, uint32_t flags)
 {
-    if (!out || !name || !*name || strnlen(name, PP_NDS_NAME_MAX) >= PP_NDS_NAME_MAX || !name_chars_ok(name, strlen(name)) || (flags & ~0x7fffu)) return -EINVAL;
+    if (!out || !name || !*name || strnlen(name, PP_NDS_NAME_MAX) >= PP_NDS_NAME_MAX || !pp_nds_name_printable(name, strlen(name)) || (flags & ~0x7fffu)) return -EINVAL;
     size_t at = 0;
     if (cap < 12) return -ENOSPC;
     le32(out, 0); le32(out + 4, flags); le32(out + 8, 0); at = 12;                  /* DS_RESOLVE_V0, flags, DCV_LOW_CONF */

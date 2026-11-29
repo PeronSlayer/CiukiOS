@@ -247,7 +247,7 @@ int pp_install_lock(const char *lock_root, const char *target, char token[PP_PAT
     char lower[PP_PATH]; size_t k = strlen(target);
     for (size_t i = 0; i <= k; i++) { char ch = target[i]; lower[i] = ch >= 'A' && ch <= 'Z' ? (char)(ch + 32) : ch; }
     struct sha256_ctx h; sha256_init(&h);
-    static const char domain[] = "CiukiOS Point and Print attempt lock 1";
+    static const char domain[] = "CiukiOS Point and Print attempt lock 1"; /* l10n-ignore: digest domain tag */
     sha256_update(&h, domain, sizeof(domain) - 1); sha256_update(&h, lower, k);
     uint8_t digest[32]; sha256_final(&h, digest);
     char hex[17]; hex16(hex, digest);
