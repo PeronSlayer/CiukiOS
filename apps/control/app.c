@@ -2511,6 +2511,52 @@ int cp_pci_name(struct cp_app *a, unsigned vendor, unsigned device, unsigned sub
     return -1;
 }
 /* fx-ndis round 27: the bus-children snapshot of a PCI function, or NULL. */
+/* fx-ndis round 30 (lead decision 5): every devnode of host h, read with
+ * the version 2 query a page at a time (first += count until total), kept
+ * in a list grown as needed; without the page query, version 1's (at most
+ * four). 0, or -1 when memory runs out (the host is then left out). */
+static int bus_child_store(struct cp_app *a, unsigned h, unsigned n)
+{
+    if (n <= a->bus_child_capacity[h]) return 0;
+    unsigned capacity = a->bus_child_capacity[h] ? a->bus_child_capacity[h] : 4u;
+    while (capacity < n) capacity *= 2u;
+    struct ciuki_bus_child *child = realloc(a->bus_child[h], capacity * sizeof(*child));
+    if (!child) return -1;
+    a->bus_child[h] = child;
+    char (*names)[200] = realloc(a->bus_child_name[h], capacity * sizeof(*names));
+    if (!names) return -1;
+    a->bus_child_name[h] = names; a->bus_child_capacity[h] = capacity;
+    return 0;
+}
+static int bus_child_pages(struct cp_app *a, unsigned h, struct ciuki_device_children *q)
+{
+    a->bus_child_count[h] = 0;
+    if (!a->host.device_children_page) {
+        if (bus_child_store(a, h, q->count)) return -1;
+        memcpy(a->bus_child[h], q->children, q->count * sizeof(q->children[0]));
+        for (unsigned c = 0; c < q->count; c++) a->bus_child_name[h][c][0] = 0;
+        a->bus_child_count[h] = q->count;
+        return 0;
+    }
+    struct ciuki_device_children_page *page = malloc(sizeof(*page));
+    if (!page) return -1;
+    uint32_t first = 0, total = 0;
+    do {
+        memset(page, 0, sizeof(*page));
+        page->version = CIUKI_DEVICE_CHILDREN_PAGE_VERSION; page->size = sizeof(*page);
+        page->bus = q->bus; page->slot = q->slot; page->function = q->function; page->first = first;
+        if (a->host.device_children_page(a->host.ctx, page) || page->count > CIUKI_DEVICE_CHILDREN_PAGE ||
+            (first && page->total != total)) break;              /* failed, or the bus changed meanwhile: what was read */
+        total = page->total;
+        if (bus_child_store(a, h, first + page->count)) { free(page); return -1; }
+        memcpy(&a->bus_child[h][first], page->children, page->count * sizeof(page->children[0]));
+        for (unsigned c = 0; c < page->count; c++) a->bus_child_name[h][first + c][0] = 0;
+        first += page->count; a->bus_child_count[h] = first;
+        if (!page->count) break;
+    } while (first < total);
+    free(page);
+    return 0;
+}
 const struct ciuki_device_children *cp_bus_children(const struct cp_app *a, const struct ciuki_device_record *d)
 {
     for (unsigned i = 0; a->bus_children && d && d->bus_type == CIUKI_BUS_PCI && i < a->bus_children_count; i++) {
@@ -2519,13 +2565,13 @@ const struct ciuki_device_children *cp_bus_children(const struct cp_app *a, cons
     }
     return NULL;
 }
-/* A child row's snapshot entry (code = host * 4 + child), or NULL. */
+/* A child row's snapshot entry (code = child * CP_BUS_HOSTS + host), or NULL. */
 const struct ciuki_bus_child *cp_bus_child(const struct cp_app *a, unsigned code, const struct ciuki_device_children **parent)
 {
-    unsigned host = code / CIUKI_DEVICE_CHILDREN_MAX, child = code % CIUKI_DEVICE_CHILDREN_MAX;
-    if (!a->bus_children || host >= a->bus_children_count || child >= a->bus_children[host].count) return NULL;
+    unsigned host = code % CP_BUS_HOSTS, child = code / CP_BUS_HOSTS;
+    if (!a->bus_children || host >= a->bus_children_count || child >= a->bus_child_count[host] || !a->bus_child[host]) return NULL;
     if (parent) *parent = &a->bus_children[host];
-    return &a->bus_children[host].children[child];
+    return &a->bus_child[host][child];
 }
 static const char *product(struct cp_app *a, const struct ciuki_device_record *d, char *resolved, size_t size)
 {
@@ -2551,19 +2597,19 @@ static unsigned child_rows(struct cp_app *a, struct du_item *it, int driver)
 {
     unsigned count = 0;
     for (unsigned h = 0; a->bus_children && h < a->bus_children_count; h++)
-        for (unsigned c = 0; c < a->bus_children[h].count && c < CIUKI_DEVICE_CHILDREN_MAX; c++) {
-            const struct ciuki_bus_child *ch = &a->bus_children[h].children[c];
+        for (unsigned c = 0; c < a->bus_child_count[h] && a->bus_child[h]; c++) {
+            const struct ciuki_bus_child *ch = &a->bus_child[h][c];
             if ((ch->flags & (CIUKI_BUS_CHILD_HIDDEN | CIUKI_BUS_CHILD_REMOVED)) || !(ch->flags & CIUKI_BUS_CHILD_DRIVER) != !driver) continue;
             count++;
             if (!it) continue;
             it->children = 1;
             if (!it->expanded || a->tree_count >= CP_TREE_MAX) continue;
-            unsigned code = h * CIUKI_DEVICE_CHILDREN_MAX + c, n = a->tree_count++;
+            unsigned code = c * CP_BUS_HOSTS + h, n = a->tree_count++;
             const char *name = ch->driver_name[0] ? ch->driver_name : ch->description[0] ? ch->description : ch->device_id;
             char problem[48] = "";
             if (ch->problem) snprintf(problem, sizeof(problem), _(" (problem code %u)"), ch->problem);
-            snprintf(a->child_names[code], sizeof(a->child_names[code]), "%.140s%s", name, problem);
-            a->tree_items[n].text[0] = a->child_names[code]; a->tree_items[n].depth = 2;
+            snprintf(a->bus_child_name[h][c], sizeof(a->bus_child_name[h][c]), "%.140s%s", name, problem);
+            a->tree_items[n].text[0] = a->bus_child_name[h][c]; a->tree_items[n].depth = 2;
             a->tree_items[n].icon16 = du_icon_argb(du_icon_name(driver ? class_icon(CIUKI_DEVICE_NETWORK) : "settings:system"), 16);
             a->tree_device[n] = CP_TREE_CHILD - (int)code;
         }
@@ -2672,7 +2718,8 @@ static void refresh(struct cp_app *a)
             memset(q, 0, sizeof(*q)); q->version = CIUKI_DEVICE_CHILDREN_VERSION; q->size = sizeof(*q);
             q->bus = d->bus; q->slot = d->slot; q->function = d->function;
             if (!a->host.device_children(a->host.ctx, q) && (q->flags & CIUKI_DEVICE_CHILDREN_BUS) &&
-                q->count <= CIUKI_DEVICE_CHILDREN_MAX) a->bus_children_count++;
+                q->count <= CIUKI_DEVICE_CHILDREN_MAX && !bus_child_pages(a, a->bus_children_count, q))
+                a->bus_children_count++;
         }
     a->snapshot_time = a->host.monotonic ? a->host.monotonic(a->host.ctx) : a->ui->now;
     snprintf(a->status, sizeof(a->status), "%s", !a->devices_ok ? _("Device information is unavailable.") :

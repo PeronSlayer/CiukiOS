@@ -5,6 +5,8 @@
 #include "package.h"
 #include "config_store.h"
 #include "bus.h"
+#include "upper.h"
+#include <ciuki/sha256.h>
 #include <ciuki/kernel.h>
 #include <ciuki/net.h>
 #include <ciuki/desktop.h>
@@ -274,16 +276,20 @@ static bool bind_executable(void *ctx,uint32_t fn)
 }
 static void bind_fault(void *ctx,const char *why) { struct ndis_native *n=ctx;ndis_mp_fault(&n->miniport,why); }
 static void bind_record(void *ctx,const char *what) { record(ctx,what); }
-/* No adapter is registered with the engine yet, so these are unreachable;
- * they answer as an adapter that is not there. */
-static uint32_t bind_send(void *ctx,unsigned a,uint32_t p) { (void)ctx;(void)a;(void)p;return NDIS_BIND_ADAPTER_NOT_READY; }
+/* Round 30: the adapters' lower edges are the host's miniports (upper.h). */
+static uint32_t bind_send(void *ctx,unsigned a,uint32_t p) { struct ndis_native *n=ctx;return ndis_upper_send(&n->upper,a,p); }
 static uint32_t bind_request(void *ctx,unsigned a,bool set,uint32_t oid,uint32_t buffer,uint32_t bytes,uint32_t *done,uint32_t *needed)
-{ (void)ctx;(void)a;(void)set;(void)oid;(void)buffer;(void)bytes;*done=*needed=0;return NDIS_BIND_ADAPTER_NOT_READY; }
-static uint32_t bind_reset(void *ctx,unsigned a) { (void)ctx;(void)a;return NDIS_BIND_ADAPTER_NOT_READY; }
-static void bind_returned(void *ctx,unsigned a,uint32_t p) { (void)ctx;(void)a;(void)p; }
+{ struct ndis_native *n=ctx;return ndis_upper_request(&n->upper,a,set,oid,buffer,bytes,done,needed); }
+static uint32_t bind_reset(void *ctx,unsigned a) { struct ndis_native *n=ctx;return ndis_upper_reset(&n->upper,a); }
+static void bind_returned(void *ctx,unsigned a,uint32_t p) { struct ndis_native *n=ctx;ndis_upper_returned(&n->upper,a,p); }
 static int bind_instance_start(void *ctx,unsigned i,uint32_t chars,uint32_t bytes,uint32_t context)
-{ (void)ctx;(void)i;(void)chars;(void)bytes;(void)context;return 0; }
-static int bind_instance_halt(void *ctx,unsigned i) { (void)ctx;(void)i;return 0; }
+{ struct ndis_native *n=ctx;return ndis_upper_instance_start(&n->upper,i,chars,bytes,context); }
+static int bind_instance_halt(void *ctx,unsigned i) { struct ndis_native *n=ctx;return ndis_upper_instance_halt(&n->upper,i); }
+/* A virtual miniport model is kernel memory of the network owner, at most
+ * NDIS_BIND_INSTANCES per host for the boot. */
+static void *upper_alloc(void *ctx,unsigned bytes)
+{ (void)ctx;void *p=desktop_buffer_alloc(bytes,MM_NET);if(p) memset(p,0,bytes);return p; }
+static void upper_free(void *ctx,void *p,unsigned bytes) { (void)ctx;desktop_buffer_free(p,bytes,MM_NET); }
 int ndis_native_miniport_init(struct ndis_native *n)
 {
     struct ndis_mp_ops ops={n,queue,result,interrupt,link,record};
@@ -300,6 +306,16 @@ int ndis_native_miniport_init(struct ndis_native *n)
             veneers+NDIS_OP_CiukiOpenReset*32u,veneers+NDIS_OP_CiukiOpenRequest*32u};
         if(!ndis_bind_init(&n->binding,&b)) return 0;
         n->ndis.binding=&n->binding;
+        /* The physical adapter's name for protocols, "\Device\{GUID}":
+         * name-based from the function's identity until the package record
+         * carries the NetCfgInstanceId (ANS stage (b)). */
+        char identity[64],name[NDIS_BIND_NAME];uint8_t digest[32];
+        ksnprintf(identity,sizeof(identity),"ciukios-netcfg:%02x:%02x.%x:%04x:%04x:%04x:%04x",n->pci.bus,n->pci.dev,
+                  n->pci.fn,n->pci.vendor,n->pci.device,n->pci.sub_vendor,n->pci.sub_device);
+        sha256(identity,strlen(identity),digest);ndis_upper_device_name(name,digest);
+        struct ndis_upper_ops u={n,upper_alloc,upper_free};
+        if(n->upper.live) ndis_upper_release(&n->upper);
+        if(!ndis_upper_init(&n->upper,&n->binding,&n->ndis,&n->miniport,&ops,&u,name)) return 0;
     }
     /* Stable, host-owned instance name; vendor installation parameters are
      * filled only by the selected f6-07 manifest, never pack-wide defaults. */
@@ -393,4 +409,4 @@ static bool bus_live(void *c) { struct ndis_native *n=c;return ndis_host_live(&n
 static void bus_stop(void *c,const char *why,uint32_t routine)
 { struct ndis_native *n=c;ndis_host_stop(&n->host,why,0,routine,ndis_execution_now()); }
 void ndis_native_bus_ops(struct ndis_native *n,struct ndis_bus_ops *ops)
-{ if(ops) *ops=(struct ndis_bus_ops){n,bus_call,bus_result,bus_live,bus_stop}; }
+{ if(ops) *ops=(struct ndis_bus_ops){n,bus_call,bus_result,bus_live,bus_stop,upper_alloc,upper_free}; }

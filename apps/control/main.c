@@ -633,6 +633,7 @@ static int pack_preview_child(void *ctx,struct dp_plan *plan,const char *root,co
     snprintf(reason,160,"%s",m->reason); return 0;
 }
 static int device_children(void *ctx,struct ciuki_device_children *q) { (void)ctx; return ciuki_device_children(q)?-errno:0; }
+static int device_children_page(void *ctx,struct ciuki_device_children_page *q) { (void)ctx; return ciuki_device_children_page(q)?-errno:0; }
 static int pack_present(const struct ndp_device *d)
 {
     struct ciuki_devices_info *info=calloc(1,sizeof(*info)); if(!info) return 0;
@@ -2257,7 +2258,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (profile_root_path()) { h->power_machine_load=power_machine_load; h->power_machine_save=power_machine_save; } /* sec-k08 */
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
-    h->pack_scan=pack_scan; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children;
+    h->pack_scan=pack_scan; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children; h->device_children_page=device_children_page;
     h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;

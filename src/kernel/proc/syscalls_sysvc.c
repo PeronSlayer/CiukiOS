@@ -125,10 +125,20 @@ static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
     kfree(path);
     return e;
 }
-static int pack_present(void *ctx, const struct ndp_device *d) { (void)ctx; return adapter(d) ? 1 : 0; }
+/* fx-ndis round 30 (Intel ANS stage (b)): a network component installed
+ * without a device (package.h NDP_KIND_PROTOCOL/VIRTUAL) names the all-zero
+ * device: it is root-enumerated, so present; it is busy while an NDIS host
+ * has a protocol loaded (its adapters must be disabled first, as Windows
+ * unbinds a protocol before updating it); no device evidence applies. */
+static bool component_device(const struct ndp_device *d)
+{ static const struct ndp_device none; return d && !memcmp(d, &none, sizeof(none)); }
+extern bool ndis_installed_components_busy(void) __attribute__((weak));
+static int pack_present(void *ctx, const struct ndp_device *d) { (void)ctx; return component_device(d) || adapter(d) ? 1 : 0; }
 static int pack_busy(void *ctx, const struct ndp_device *d)
 {
-    (void)ctx; const struct pci_func *f = adapter(d);
+    (void)ctx;
+    if (component_device(d)) return !ndis_installed_components_busy ? 0 : ndis_installed_components_busy() ? 1 : 0;
+    const struct pci_func *f = adapter(d);
     /* Fail closed: an unobservable host counts as busy. */
     return !f || !ndis_package_busy ? 1 : ndis_package_busy(f) ? 1 : 0;
 }
@@ -141,7 +151,9 @@ static int pack_stop(void *ctx, const struct ndp_device *d)
 }
 static int pack_qualified(void *ctx, const struct ndp_device *d, const uint8_t hash[32], const uint8_t seal[32])
 {
-    (void)ctx; const struct pci_func *f = adapter(d);
+    (void)ctx;
+    if (component_device(d)) return 1;
+    const struct pci_func *f = adapter(d);
     return f && ndis_qualified_package && ndis_qualified_package(hash, f, seal) ? 1 : 0;
 }
 static int driver_snapshot(struct process *p,struct security_subject *service,struct trap_frame *tf)

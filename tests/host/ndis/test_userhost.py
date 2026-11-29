@@ -157,7 +157,7 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
                      "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
-                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
+                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c",
                      "tests/host/ndis/native_test.c"], sanitizer)
@@ -184,7 +184,7 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
                      "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
-                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
+                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c"], sanitizer)
 

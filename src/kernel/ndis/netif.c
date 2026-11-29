@@ -55,8 +55,12 @@ static int receive(struct netif *d,uint8_t *frame)
     if(result<0) { ndis_mp_fault(&n->miniport,"ndis-ring-validation");return -5; }
     return result?(int)length:0;
 }
-static enum net_link link_state(struct netif *d) { return native(d)->miniport.carrier?NET_LINK_UP:NET_LINK_DOWN; }
-static void mac(struct netif *d,uint8_t address[6]) { memcpy(address,native(d)->miniport.address,6); }
+/* fx-ndis round 30: the miniport feeding the netif: an IM instance's
+ * virtual miniport once one runs above the adapter, else the adapter. */
+static struct ndis_miniport *fed(struct netif *d)
+{ struct ndis_native *n=native(d);struct ndis_miniport *m=ndis_upper_netif(&n->upper);return m?m:&n->miniport; }
+static enum net_link link_state(struct netif *d) { return fed(d)->carrier?NET_LINK_UP:NET_LINK_DOWN; }
+static void mac(struct netif *d,uint8_t address[6]) { memcpy(address,fed(d)->address,6); }
 static bool interrupt(struct netif *d) { (void)d;return false; /* native host IRQ chain is sole owner */ }
 static void irq_enable(struct netif *d,bool enabled) { (void)d;(void)enabled; /* native dispatcher owns rearm */ }
 static int promiscuous(struct netif *d,bool enabled) { (void)d;(void)enabled;return -ENOSYS; }

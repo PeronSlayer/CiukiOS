@@ -205,6 +205,7 @@ struct ndis_bind_instance {              /* a virtual miniport the configuration
     bool started;                         /* the device was started (IRP_MN_START_DEVICE) */
     bool halt_queued;                     /* MiniportHalt queued once nothing is bound above it */
     int adapter;                          /* the adapter it publishes once running, -1 */
+    uint32_t block;                       /* round 30: its miniport block from instance_start on */
 };
 struct ndis_binding {
     struct ndis_bind_ops ops;
@@ -278,8 +279,20 @@ uint32_t ndis_bind_im_notify_pnp(struct ndis_binding *,uint32_t miniport_block,u
  * or its MiniportHalt returned. */
 int ndis_bind_instance_initialized(struct ndis_binding *,unsigned instance,uint32_t block,uint32_t status);
 int ndis_bind_instance_halted(struct ndis_binding *,unsigned instance);
+/* Round 30: the instance's miniport block as soon as instance_start made it,
+ * so NdisIMGetDeviceContext works inside MiniportInitialize (the DDK
+ * passthru sample calls it there). */
+int ndis_bind_instance_block(struct ndis_binding *,unsigned instance,uint32_t block);
 /* Lower-edge events from an adapter's miniport. */
 int ndis_bind_indicate_packets(struct ndis_binding *,unsigned adapter,const uint32_t *packets,unsigned count);
+/* Round 30: the same with packets indicated as NDIS_STATUS_RESOURCES
+ * (copy_mask bit n for packets[n], count <= 64), and the number of usable
+ * opens on an adapter (0: no protocol is bound to it). */
+int ndis_bind_indicate_packets_ex(struct ndis_binding *,unsigned adapter,const uint32_t *packets,unsigned count,uint64_t copy_mask);
+int ndis_bind_adapter_opens(const struct ndis_binding *,unsigned adapter);
+/* Nothing of the engine's refers to the adapter any more: no open (closing
+ * ones included), no bind or unbind work, no held packet, no reset. */
+bool ndis_bind_adapter_quiet(const struct ndis_binding *,unsigned adapter);
 int ndis_bind_send_complete(struct ndis_binding *,unsigned adapter,uint32_t packet,uint32_t status);
 int ndis_bind_request_complete(struct ndis_binding *,unsigned adapter,uint32_t status,uint32_t done,uint32_t needed);
 int ndis_bind_reset_complete(struct ndis_binding *,unsigned adapter,uint32_t status);

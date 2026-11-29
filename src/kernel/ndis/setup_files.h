@@ -53,4 +53,38 @@ enum ndp_delete_result {
     NDP_DELETE_NOW=1, NDP_DELETE_AT_RESTART=2, NDP_DELETE_ABSENT=3, NDP_DELETE_KEEP=4
 };
 enum ndp_delete_result ndp_delete_decide(uint32_t delflags,bool exists,bool in_use);
+/* ---- fx-ndis round 30: INI edits (UpdateInis, UpdateIniFields) ----
+ * An INI file in caller memory (data[0..bytes), room up to capacity) edited
+ * in place, as Windows 98 SetupX and SetupAPI apply an INF's UpdateInis and
+ * UpdateIniFields entries (Microsoft "INF UpdateInis Directive" flag table,
+ * "INF UpdateIniFields Directive"; Windows 98 Resource Kit appendix C):
+ * sections and keys compare case-insensitively, a key=value line is the
+ * entry, ';' starts a comment line, new lines take the file's own line
+ * ending (CR LF when it has none). Each change is appended to an optional
+ * change log, which ndp_ini_undo applies backwards at the package's
+ * removal: a line the package added goes, a line it deleted returns, a
+ * line it replaced gets its old text back while it still holds the
+ * package's text, a section it created goes once empty. Nothing else of
+ * the file is touched, so other packages' and the user's lines stay.
+ * Freestanding: no allocation, no I/O. */
+struct ndp_ini_buffer { uint8_t *data; size_t bytes, capacity; };
+/* The change-log records: u32 op, u32 section, u32 old, u32 new lengths,
+ * then those bytes (the line texts without their line ending). */
+enum ndp_ini_op { NDP_INI_ADDED=1, NDP_INI_DELETED=2, NDP_INI_REPLACED=3, NDP_INI_SECTION=4 };
+/* Room one edit may need on a file of file_bytes bytes: in the file (its
+ * growth and the scratch a rebuilt line takes at the top of the room), and
+ * in the change log. */
+size_t ndp_ini_file_room(const struct ndp_setup_view *,size_t file_bytes);
+size_t ndp_ini_log_room(const struct ndp_setup_view *,size_t file_bytes);
+/* Apply one NDP_SETUP_INI or NDP_SETUP_INI_FIELDS record (its flags
+ * without NDP_DEST_CLASS_INSTALL). log may be NULL (an unowned change).
+ * 0 (applied or nothing to do), -EINVAL, -ENOSPC (room exhausted; the
+ * buffers are then unspecified). */
+int ndp_ini_apply(struct ndp_ini_buffer *file,const struct ndp_setup_view *,struct ndp_ini_buffer *log);
+/* A well-formed change log; the room its undo may need in the file. */
+int ndp_ini_log_valid(const uint8_t *log,size_t bytes);
+size_t ndp_ini_undo_room(const uint8_t *log,size_t bytes);
+/* Undo a change log on the file as it is now (reverse order). 0, -EINVAL,
+ * -ENOSPC. */
+int ndp_ini_undo(struct ndp_ini_buffer *file,const uint8_t *log,size_t bytes);
 #endif

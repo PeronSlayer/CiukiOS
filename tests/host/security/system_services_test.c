@@ -740,6 +740,39 @@ static void test_driver_packs(void)
     CHECK(!install(&admin,"/Program Files/pack",reason));
     CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,NDP_MANIFEST_MAX,&n) && n==observed->size);
     CHECK(observed->version==NDP_VERSION && ndp_manifest_valid(observed) && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
+    /* fx-ndis round 30 (Intel ANS stage (b)): components installed without a device. A protocol and a
+     * virtual-miniport package (the all-zero device, each of its own kind and component ID) coexist with
+     * each other and with the adapter's package; installing one again replaces only it. */
+    {
+        CHECK(!install(&admin,"/Program Files/pack",reason));                         /* the adapter's package */
+        static const char *const names[2]={"ansp-iansprotocol","ansm-iansminiport"},*const ids[2]={"iANSProtocol","iANSMiniport"};
+        for(unsigned k=0;k<2;k++) {
+            make_manifest(0);memset(&manifest->device,0,sizeof(manifest->device));
+            manifest->tail.kind=k?NDP_KIND_VIRTUAL:NDP_KIND_PROTOCOL;
+            strcpy(manifest->package,names[k]);strcpy(manifest->hardware_id,ids[k]);strcpy(manifest->service,ids[k]);
+            if(!k) {
+                memset(manifest->class_name,0,sizeof(manifest->class_name));memset(manifest->class_guid,0,sizeof(manifest->class_guid));
+                strcpy(manifest->class_name,NDP_NETTRANS_CLASS);strcpy(manifest->class_guid,NDP_NETTRANS_CLASS_GUID);
+            }
+            ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+            int e=install(&admin,"/Program Files/pack",reason);
+            if(e) printf("component %s: %d %s\n",names[k],e,reason);
+            CHECK(!e);
+            char path[96];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",names[k]);CHECK(kernel_exists(path));
+        }
+        CHECK(kernel_exists("C:/System/drivers/netpkg/manifest.ndp") && kernel_exists("C:/System/drivers/ansp-iansprotocol/manifest.ndp"));
+        /* The protocol again: replaces the protocol package only. */
+        make_manifest(0);memset(&manifest->device,0,sizeof(manifest->device));manifest->tail.kind=NDP_KIND_PROTOCOL;
+        strcpy(manifest->package,"ansp-iansprotocol");strcpy(manifest->hardware_id,"iANSProtocol");strcpy(manifest->service,"iANSProtocol");
+        memset(manifest->class_name,0,sizeof(manifest->class_name));memset(manifest->class_guid,0,sizeof(manifest->class_guid));
+        strcpy(manifest->class_name,NDP_NETTRANS_CLASS);strcpy(manifest->class_guid,NDP_NETTRANS_CLASS_GUID);
+        strcpy(manifest->name,"ANS Protocol v2");ndp_seal(manifest);
+        CHECK(!install(&admin,"/Program Files/pack",reason));
+        CHECK(!kernel_read("C:/System/drivers/ansp-iansprotocol/manifest.ndp",observed,NDP_MANIFEST_MAX,&n) && !strcmp(observed->name,"ANS Protocol v2"));
+        CHECK(kernel_exists("C:/System/drivers/ansm-iansminiport/manifest.ndp") && kernel_exists("C:/System/drivers/netpkg/manifest.ndp"));
+        make_manifest(0);CHECK(!uninstall(&admin,reason));
+        puts("H16 round 30 components: protocol and virtual-miniport packages without a device beside the adapter's, replaced by kind and component ID PASS");
+    }
     /* fx-ndis round 11/12 destination files: their own runner (round 12
      * decision 4, test_driver_pack_files.py, test_driver_pack_files_suite). */
     free(observed);free(manifest); manifest=0;
@@ -1511,6 +1544,149 @@ static void test_driver_pack_round22(void)
     printf("fx-ndis round 22 H16 driver update keeps the written configuration: %u cases (%u cuts x same-name/renamed with "
            "double recovery, no record, newer config.tmp, invalid record, same seal, reseal refusals) PASS\n",cases,count);
 }
+/* fx-ndis round 30 (round 29 lead decision 2): RenFiles, UpdateInis and
+ * UpdateIniFields through the real SYSTEM transaction: the rename and the
+ * INI edits applied, recorded (the old name's bytes as the package's
+ * original, the INI change log uNN.ndp), undone exactly by removal while a
+ * user's and another package's lines stay, carried by a same-name update,
+ * rolled back at every durable cut of an install and a removal. */
+#define R30_INI "C:/Windows/SYSTEM.INI"
+#define R30_OLD "C:/Windows/SYSTEM/chipscpl.cpl"
+#define R30_NEW "C:/Windows/SYSTEM/chipscpl.cp0"
+static const char r30_base[]="[boot]\r\ndrivers=mmsystem.dll msmixmgr.dll power.drv\r\n\r\n"
+    "[386Enh]\r\ndevice=vtbd.386\r\nNetwork=*vnetsup\r\nTimerCriticalSection=5000\r\n";
+static const char r30_edited[]="[boot]\r\ndrivers=mmsystem.dll power.drv\r\n\r\n"
+    "[386Enh]\r\ndevice=vtbd.386\r\nTimerCriticalSection=10000\r\nNetHeapSize=42\r\n";
+static const char r30_cpl[]="MZ chips control panel applet";
+static bool r30_text(const char *path,const char *text)
+{
+    static char buf[4096];size_t got=0;
+    bool same=!kernel_read(path,buf,sizeof(buf),&got) && got==strlen(text) && !memcmp(buf,text,got);
+    if(!same) printf("round 30: %s is <%.*s>\n",path,(int)got,buf);
+    return same;
+}
+static void r30_manifest(const char *package,unsigned slot,bool other)
+{
+    make_manifest(0);
+    if(package) { strcpy(manifest->package,package);manifest->device.slot=slot; }
+    struct ndp_build b={0};CHECK(!ndp_build_load(&b,manifest));
+    if(!other) {
+        struct ndp_setup_view ren={.kind=NDP_SETUP_RENAME,.dirid=11,.line=1,.inf="netdrv.inf",.section="Ren",.subdir="",.name="chipscpl.cp0",
+                                   .fields=1,.field={"chipscpl.cpl"}};
+        struct ndp_setup_view add={.kind=NDP_SETUP_INI,.dirid=10,.line=2,.inf="netdrv.inf",.section="Inis",.subdir="",.name="SYSTEM.INI",
+                                   .fields=3,.field={"386Enh","","NetHeapSize=42"}};
+        struct ndp_setup_view rep=add;rep.line=3;rep.field[1]="TimerCriticalSection=";rep.field[2]="TimerCriticalSection=10000";
+        struct ndp_setup_view del=add;del.line=4;del.field[1]="Network=";del.field[2]="";
+        struct ndp_setup_view fld={.kind=NDP_SETUP_INI_FIELDS,.dirid=10,.line=5,.inf="netdrv.inf",.section="Fields",.subdir="",
+                                   .name="SYSTEM.INI",.fields=4,.field={"boot","drivers","msmixmgr.dll",""}};
+        CHECK(!ndp_build_setup(&b,&ren) && !ndp_build_setup(&b,&add) && !ndp_build_setup(&b,&rep) && !ndp_build_setup(&b,&del) &&
+              !ndp_build_setup(&b,&fld));
+    } else {
+        struct ndp_setup_view add={.kind=NDP_SETUP_INI,.dirid=10,.line=2,.inf="netdrv.inf",.section="Inis",.subdir="",.name="SYSTEM.INI",
+                                   .fields=3,.field={"386Enh","","device=other.386"}};
+        CHECK(!ndp_build_setup(&b,&add));
+    }
+    CHECK(!ndp_build_finish_into(&b,manifest,NDP_MANIFEST_MAX));ndp_build_free(&b);
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest) && ndp_manifest_file_effects(manifest) && ndp_setup_count(manifest)==(other?1u:5u));
+}
+static bool r30_original(void)
+{
+    return r30_text(R30_INI,r30_base) && same_file(R30_OLD,r30_cpl,sizeof(r30_cpl)-1) && !kernel_exists(R30_NEW) &&
+           !kernel_exists("C:/System/drivers/netpkg") && !kernel_exists("C:/System/drivers/_ndp.transaction") &&
+           !kernel_exists("C:/System/drivers/netpkg.stage");
+}
+static bool r30_installed(void)
+{
+    return r30_text(R30_INI,r30_edited) && same_file(R30_NEW,r30_cpl,sizeof(r30_cpl)-1) && !kernel_exists(R30_OLD) &&
+           kernel_exists("C:/System/drivers/netpkg/files.ndp") && installed_valid() && !kernel_exists("C:/System/drivers/_ndp.transaction");
+}
+static void test_driver_pack_round30(void)
+{
+    char reason[160];unsigned cases=0;
+    { int e=make_dir("/Windows/SYSTEM");CHECK(!e || e==-EEXIST); }
+    kernel_file(R30_INI,r30_base,sizeof(r30_base)-1);kernel_file(R30_OLD,r30_cpl,sizeof(r30_cpl)-1);
+    r30_manifest(NULL,0,false);
+    int r=install(&admin,"/Program Files/pack",reason);
+    if(r) printf("round 30 install: %d %s\n",r,reason);
+    CHECK(!r && r30_installed());
+    /* Owned in plan order: the new name (no original), the old name (its
+     * bytes, o01.ndp), then the INI file's change log (u02.ndp). */
+    CHECK(same_file("C:/System/drivers/netpkg/o01.ndp",r30_cpl,sizeof(r30_cpl)-1) && kernel_exists("C:/System/drivers/netpkg/u02.ndp") &&
+          !kernel_exists("C:/System/drivers/netpkg/o00.ndp") && !kernel_exists("C:/System/drivers/netpkg/o02.ndp"));
+    /* A same-name update keeps the rename and the edits, nothing doubled. */
+    CHECK(!install(&admin,"/Program Files/pack",reason) && r30_installed());
+    CHECK(!uninstall(&admin,reason) && r30_original());cases+=3;
+    /* A user's later line in the same section stays after removal, the
+     * package's lines go and its replaced and deleted lines come back. */
+    r30_manifest(NULL,0,false);CHECK(!install(&admin,"/Program Files/pack",reason) && r30_installed());
+    static char user[512];snprintf(user,sizeof(user),"%sdevice=user.386\r\n",r30_edited);kernel_file(R30_INI,user,strlen(user));
+    CHECK(!uninstall(&admin,reason));
+    snprintf(user,sizeof(user),"%sdevice=user.386\r\n",r30_base);CHECK(r30_text(R30_INI,user));
+    kernel_file(R30_INI,r30_base,sizeof(r30_base)-1);CHECK(r30_original());cases++;
+    /* A line the package replaced and the user changed again is the user's. */
+    r30_manifest(NULL,0,false);CHECK(!install(&admin,"/Program Files/pack",reason) && r30_installed());
+    { static char changed[512];snprintf(changed,sizeof(changed),"%s",r30_edited);char *at=strstr(changed,"=10000");CHECK(at);memcpy(at,"=20000",6);
+      kernel_file(R30_INI,changed,strlen(changed));CHECK(!uninstall(&admin,reason));
+      snprintf(changed,sizeof(changed),"%s",r30_base);at=strstr(changed,"=5000");CHECK(at);
+      memmove(at+6,at+5,strlen(at+5)+1);memcpy(at,"=20000",6);CHECK(r30_text(R30_INI,changed)); }
+    kernel_file(R30_INI,r30_base,sizeof(r30_base)-1);CHECK(r30_original());cases++;
+    /* Another package editing the same INI file: each removal undoes only
+     * its own lines, in either order. */
+    r30_manifest(NULL,0,false);CHECK(!install(&admin,"/Program Files/pack",reason));
+    r30_manifest("otherpkg",4,true);CHECK(!install(&admin,"/Program Files/pack",reason));
+    snprintf(user,sizeof(user),"%sdevice=other.386\r\n",r30_edited);CHECK(r30_text(R30_INI,user));
+    struct ndp_manifest *other=malloc(manifest->size);CHECK(other);memcpy(other,manifest,manifest->size);
+    r30_manifest(NULL,0,false);CHECK(!uninstall(&admin,reason));
+    snprintf(user,sizeof(user),"%sdevice=other.386\r\n",r30_base);CHECK(r30_text(R30_INI,user));
+    memcpy(manifest,other,other->size);CHECK(!uninstall(&admin,reason) && r30_text(R30_INI,r30_base));
+    CHECK(!kernel_exists("C:/System/drivers/otherpkg"));
+    r30_manifest(NULL,0,false);CHECK(!install(&admin,"/Program Files/pack",reason));
+    memcpy(manifest,other,other->size);CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(!uninstall(&admin,reason));r30_manifest(NULL,0,false);CHECK(r30_installed());
+    CHECK(!uninstall(&admin,reason) && r30_original());free(other);cases+=2;
+    /* A rename whose old file is absent is skipped (SetupAPI's default
+     * callback skips a failed rename); the INI edits still apply. */
+    { struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));CHECK(!vfs_delete(&t,R30_OLD));vfs_table_destroy(&t); }
+    r30_manifest(NULL,0,false);CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(r30_text(R30_INI,r30_edited) && !kernel_exists(R30_NEW) && !kernel_exists(R30_OLD));
+    CHECK(!uninstall(&admin,reason) && r30_text(R30_INI,r30_base));
+    kernel_file(R30_OLD,r30_cpl,sizeof(r30_cpl)-1);CHECK(r30_original());cases++;
+    /* A durable cut at every boundary of an install, then two recoveries. */
+    const char *steps[]={"stage-verified","files-prepared","begin-prepared","begin-durable","next-published",
+        "files-applied","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(steps)/sizeof(steps[0]);step++) {
+        r30_manifest(NULL,0,false);pack_cut_step=steps[step];pack_cut_hit=false;
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        if(step>=7) { CHECK(r30_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(r30_original());cases++;
+    }
+    /* The same for a removal. */
+    const char *remove_steps[]={"files-prepared","begin-prepared","begin-durable","previous-detached","files-applied",
+        "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(remove_steps)/sizeof(remove_steps[0]);step++) {
+        r30_manifest(NULL,0,false);CHECK(!install(&admin,"/Program Files/pack",reason) && r30_installed());
+        pack_cut_step=remove_steps[step];pack_cut_hit=false;
+        CHECK(uninstall(&admin,reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        if(step<6) { CHECK(r30_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(r30_original());cases++;
+    }
+    /* Rollback after the files were applied, interrupted itself once. */
+    r30_manifest(NULL,0,false);pack_cut_step="files-applied";pack_cut_hit=false;
+    CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+    pack_cut_step="files-restored";pack_cut_hit=false;
+    CHECK(sysvc_pack_recover(reason)==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;
+    CHECK(!sysvc_pack_recover(reason) && r30_original());cases++;
+    make_manifest(0);
+    printf("fx-ndis round 30 H16 driver pack RenFiles and INI edits: %u cases (install, same-name update, removal, a user's "
+           "line and a user-changed line kept, another package's lines kept in either removal order, skipped rename, "
+           "%u install and %u removal cuts with double recovery, interrupted rollback) PASS\n",
+           cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),(unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])));
+}
 static void test_driver_pack_round28(void);   /* defined with the live-path helpers */
 static void test_driver_pack_files_suite(void)
 {
@@ -1525,6 +1701,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_round21();
     test_driver_pack_round22();
     test_driver_pack_round28();
+    test_driver_pack_round30();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
@@ -2075,9 +2252,16 @@ static void test_driver_snapshots(void)
     r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(manifest->device);
     as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
     CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
-    removal.kind=3;r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
-    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
-    CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+    /* Round 30: kinds 3 and 4 are the device-less components; 5 is unknown, and a component's kind naming a
+     * device is refused. */
+    for(uint32_t kind=3;kind<=5;kind++) {
+        removal.kind=kind==4?NDP_KIND_PROTOCOL:kind;
+        if(kind==4) memset(&removal.device,0,sizeof(removal.device)),removal.kind=NDP_KIND_MINIPORT;   /* a device kind naming no device */
+        r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
+        as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));
+        CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+        removal.device=manifest->device;
+    }
     removal.kind=manifest->tail.kind==NDP_KIND_CHILD?NDP_KIND_MINIPORT:NDP_KIND_CHILD;
     r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(removal);
     as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&removal,sizeof(removal)));

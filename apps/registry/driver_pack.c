@@ -289,6 +289,13 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
        (!ndp_manifest_extent(manifest_bytes) ||
         !source_bytes || source_bytes%192 || root_bytes<2 || root_bytes>256)) return -EINVAL;
     const uint8_t *image=in+32,*sources=image+manifest_bytes;const char *root=(const char *)sources+source_bytes;
+    /* fx-ndis round 30: a component (protocol, virtual miniport) is named by
+     * the all-zero device, every other kind by a device (the kernel checks
+     * the same). */
+    if(removing) {
+        static const uint8_t none[sizeof(struct ndp_device)];
+        if(ndp_root_kind(rb_get32(in+32+sizeof(struct ndp_device)))!=!memcmp(image,none,sizeof(none))) return -EINVAL;
+    }
     if(!removing && (root[0]!='/' || root[root_bytes-1] || memchr(root,0,root_bytes)!=(const void *)(root+root_bytes-1))) return -EINVAL;
     /* fx-ndis round 13: a package with device co-installers is staged as the
      * INF-only manifest for its capture, and executed only as that manifest

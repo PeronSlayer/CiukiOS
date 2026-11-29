@@ -133,6 +133,7 @@ static void v9_files(const struct ndp_manifest *m)
 /* The native v9 record: compact header, values and effects counted
  * dynamically, data up to NDP_VALUE_MAX, one canonical byte image,
  * registry.ndp the value region; and the v8 file image of the same record. */
+static void v10_and_setups(const struct ndp_manifest *);
 static void native(void)
 {
     assert(sizeof(struct ndp_manifest)==NDP_V10_HEADER_BYTES && NDP_V10_HEADER_BYTES<NDP_V7_BYTES/11);
@@ -224,6 +225,7 @@ static void native(void)
     while(!(e=ndp_build_put(&again,again.count,"adapter/","Huge",NDP_BINARY,big,NDP_VALUE_MAX))) added++;
     assert(e==-E2BIG && added>40 && ndp_build_bytes(&again)<=NDP_MANIFEST_MAX);
     v9_files(m);
+    v10_and_setups(m);
     /* The v8 file of the same values and effects: the v7 layout with zero
      * arrays, then this tail verbatim; read into the same tail, origin 8. */
     size_t tail=m->size-sizeof(*m),v8_bytes=NDP_V7_BYTES+sizeof(struct ndp_tail)+tail;
@@ -244,6 +246,87 @@ static void native(void)
     L->effects[0].line=1;oracle_seal(L);assert(!load(image,v8_bytes));memset(&L->effects[0],0,sizeof(L->effects[0]));   /* v8 arrays stay zero */
     image[v8_bytes-1]^=1;oracle_seal(L);assert(!load(image,v8_bytes));
     ndp_build_free(&again);ndp_build_free(&b);free(image);free(m2);free(c);free(m);free(big);free(h);
+}
+/* fx-ndis round 30 (v11): a v10 file is the v11 record without setup
+ * records; it converts with origin 10 (its own seal checked on the file).
+ * A native v11 record carries RenFiles/UpdateInis/UpdateIniFields records
+ * in a third tail region, validated field by field. */
+static struct ndp_setup *setup_record_mut(struct ndp_manifest *m,unsigned i)
+{ struct ndp_tail_layout l;assert(ndp_tail_layout(m,&l));return (struct ndp_setup *)(uintptr_t)&l.setups[i]; }
+static uint8_t *setup_pool_mut(struct ndp_manifest *m)
+{ struct ndp_tail_layout l;assert(ndp_tail_layout(m,&l));return (uint8_t *)(uintptr_t)l.setup_pool; }
+static void v10_and_setups(const struct ndp_manifest *m)
+{
+    /* The v10 file of m: the same bytes, version 10, sealed as v10 sealed
+     * (every byte but the seal). */
+    uint8_t *image=malloc(m->size);assert(image);memcpy(image,m,m->size);
+    uint32_t ten=10;memcpy(image,&ten,4);
+    const size_t seal=offsetof(struct ndp_manifest,seal);
+    struct sha256_ctx hash;sha256_init(&hash);sha256_update(&hash,image,seal);sha256_update(&hash,image+seal+32,m->size-seal-32);
+    sha256_final(&hash,image+seal);
+    struct ndp_manifest *r=load(image,m->size);
+    assert(r && r->version==NDP_VERSION && NDP_VERSION==11 && r->origin.version==10 && ndp_rules(r)==10 &&
+           r->origin.manifest_bytes==m->size && ndp_disk_manifest_bytes(r)==m->size && !memcmp(r->origin.seal,image+seal,32) &&
+           !memcmp(NDP_TAIL(r),NDP_TAIL(m),m->size-sizeof(*m)) && !ndp_setup_count(r) && !ndp_manifest_file_effects(r));
+    uint8_t digest[32];sha256(NDP_TAIL(m),ndp_registry_bytes(m),digest);assert(!memcmp(digest,r->origin.registry,32));
+    struct ndp_manifest *again=load(image,m->size);assert(again && !memcmp(again,r,r->size));free(again);
+    /* A converted v10 record never holds setup records (v10 had none). */
+    struct ndp_manifest *c=malloc(m->size);assert(c);
+    memcpy(c,r,r->size);c->tail.setup_count=1;ndp_seal(c);assert(!ndp_manifest_valid(c));free(c);free(r);
+    /* A tampered v10 file, one carrying an origin, one with its former
+     * reserved bytes set. */
+    image[200]^=1;assert(!load(image,m->size));image[200]^=1;
+    struct ndp_manifest *v=(struct ndp_manifest *)image;
+    v->origin.version=9;assert(!load(image,m->size));v->origin.version=0;
+    v->tail.setup_pool=4;assert(!load(image,m->size));v->tail.setup_pool=0;
+    { struct ndp_manifest *back=load(image,m->size);assert(back);free(back); }
+    free(image);
+    /* A native v11 record with one record of each kind. */
+    struct ndp_build b={0};assert(!ndp_build_load(&b,m));
+    struct ndp_setup_view ren={.kind=NDP_SETUP_RENAME,.dirid=11,.line=3,.inf="big.inf",.section="Ren",.subdir="",.name="chipscpl.cp0",
+                               .fields=1,.field={"chipscpl.cpl"}};
+    struct ndp_setup_view ini={.kind=NDP_SETUP_INI,.flags=1,.dirid=10,.line=4,.inf="big.inf",.section="Inis",.subdir="",.name="SYSTEM.INI",
+                               .fields=3,.field={"386Enh","device=old.386","device=new.386"}};
+    struct ndp_setup_view fld={.kind=NDP_SETUP_INI_FIELDS,.flags=NDP_DEST_CLASS_INSTALL|2,.dirid=NDP_DIRID_ABSOLUTE,.line=5,.inf="big.inf",
+                               .section="Fields",.subdir="",.name="msdos.sys",.fields=4,.field={"Options","Network","","1"}};
+    assert(!ndp_build_setup(&b,&ren) && !ndp_build_setup(&b,&ini) && !ndp_build_setup(&b,&fld));
+    struct ndp_setup_view bad=ren;bad.kind=9;assert(ndp_build_setup(&b,&bad)==-EINVAL);
+    char *huge=malloc(NDP_SETUP_FIELD_MAX+1);assert(huge);memset(huge,'x',NDP_SETUP_FIELD_MAX);huge[NDP_SETUP_FIELD_MAX]=0;
+    bad=ini;bad.field[2]=huge;assert(ndp_build_setup(&b,&bad)==-E2BIG);free(huge);
+    struct ndp_manifest *n=NULL;assert(!ndp_build_finish(&b,m,&n));
+    n->tail.kind=m->tail.kind;ndp_seal(n);
+    assert(ndp_manifest_valid(n) && ndp_setup_count(n)==3 && ndp_manifest_file_effects(n) && n->size==ndp_build_bytes(&b));
+    struct ndp_setup_view got;
+    assert(ndp_setup_at(n,0,&got) && got.kind==NDP_SETUP_RENAME && !strcmp(got.name,"chipscpl.cp0") && !strcmp(got.field[0],"chipscpl.cpl"));
+    assert(ndp_setup_at(n,1,&got) && got.flags==1 && !strcmp(got.field[0],"386Enh") && !strcmp(got.field[2],"device=new.386") && got.line==4);
+    assert(ndp_setup_at(n,2,&got) && got.fields==4 && !got.field[2][0] && !strcmp(got.field[3],"1") && !ndp_setup_at(n,3,&got));
+    /* Exact through the builder; read back from its file. */
+    struct ndp_build b2={0};assert(!ndp_build_load(&b2,n));
+    struct ndp_manifest *n2=NULL;assert(!ndp_build_finish(&b2,n,&n2));n2->tail.kind=n->tail.kind;memcpy(n2->seal,n->seal,32);
+    assert(n2->size==n->size && !memcmp(n2,n,n->size));free(n2);ndp_build_free(&b2);
+    r=load(n,n->size);assert(r && !memcmp(r,n,n->size));free(r);
+    /* Each corruption breaks validity even after resealing. */
+    c=malloc(n->size);assert(c);
+#define TAMPER(code) do { memcpy(c,n,n->size);{code;}ndp_seal(c);assert(!ndp_manifest_valid(c)); } while(0)
+    TAMPER(setup_record_mut(c,0)->kind=9);
+    TAMPER(setup_record_mut(c,0)->flags=1);                                    /* a rename has no flags */
+    TAMPER(setup_record_mut(c,1)->flags=4);                                    /* UpdateInis flags are 0-3 */
+    TAMPER(setup_record_mut(c,1)->kind=NDP_SETUP_INI_FIELDS);                  /* three fields, not four */
+    TAMPER(setup_record_mut(c,0)->offset+=4);                                  /* not canonical */
+    TAMPER(setup_record_mut(c,2)->bytes-=1);                                   /* last field unterminated */
+    TAMPER(setup_record_mut(c,0)->dirid=2);                                    /* no CiukiOS folder */
+    TAMPER(strcpy(setup_record_mut(c,0)->name,"a*b"));                         /* not a Windows name */
+    TAMPER(setup_record_mut(c,0)->name[60]='x');                               /* not NUL padded */
+    TAMPER(memcpy(setup_pool_mut(c),"chipscpl.cp0",12));                       /* renamed onto itself */
+    TAMPER(setup_pool_mut(c)[setup_record_mut(c,1)->offset]=0);                /* an empty INI section */
+    TAMPER(setup_pool_mut(c)[setup_record_mut(c,1)->offset+8]='\r');           /* a line break in a field */
+    TAMPER(c->tail.setup_count=4);
+    TAMPER(c->tail.setup_pool-=4);
+    TAMPER(c->tail.reserved[7]=1);
+#undef TAMPER
+    free(c);free(n);ndp_build_free(&b);
+    puts("PASS v10 files and v11 setup records: v10 converted with origin 10 (seal on the file, no setup records), "
+         "RenFiles/UpdateInis/UpdateIniFields records round-trip exactly, fifteen corruptions refused");
 }
 int main(void)
 {
@@ -378,5 +461,5 @@ int main(void)
     assert(!ndp_upgrade_bytes(L,NDP_V1_BYTES,NDP_V1_BYTES));
     free(registry);free(extra);free(l);free(L);
     native();
-    puts("PASS NDP versions: historical v1-v8 seals (independent oracle) read and converted to v10 records (origin, version rules, registry.ndp hash, fixed ownership ledger, Net class), v5/v6 destination rules, 192 records, migration, bounded reads; v10 compact record (14,284-byte header, setup class) with variable tail, v9 files converted");return 0;
+    puts("PASS NDP versions: historical v1-v8 seals (independent oracle) read and converted to v11 records (origin, version rules, registry.ndp hash, fixed ownership ledger, Net class), v5/v6 destination rules, 192 records, migration, bounded reads; v10 compact record (14,284-byte header, setup class) with variable tail, v9 files converted");return 0;
 }

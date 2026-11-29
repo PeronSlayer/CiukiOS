@@ -2170,3 +2170,126 @@ instances (teams, VLANs).
 **Translated boot configuration (decision 3).** DevicePropertyBootConfigurationTranslated answers
 STATUS_NOT_SUPPORTED, as Windows XP does (OSR NTDEV, 2010-12-14); this supersedes round 28's translated
 answer. `ndis_pnp_translate` remains, unused by any property.
+
+### Round 30: the upper edge below protocols, virtual miniports, per-binding configuration, children v2
+
+Lead decisions of 2026-11-29 20:12. Sources: ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c`
+(MiniIndicateReceivePacket, NdisReturnPackets, MiniReset and MiniResetComplete: NDIS_STATUS_RESET_START before
+MiniportReset, NDIS_STATUS_RESET_END and the requester's ResetComplete after it) and `protocol.c` (ProSend,
+ProRequest, ProReset), copies in the lane's `build/codex/r29/reactos/`; Microsoft windows-driver-docs-ddi
+`ndis/nf-ndis-ndisopenprotocolconfiguration.md` ("the per-adapter parameters key in the registry protocol
+section", named by ProtocolBindAdapter's SystemSpecific1), `nc-ndis-protocol_bind_adapter_ex.md`,
+`nf-ndis-ndisimregisterlayeredminiport.md` and `nf-ndis-ndismregisterdevice.md`, copies in
+`build/codex/r30/msdocs/`; the DDK passthru IM sample's attribute flags and its use of NdisIMGetDeviceContext
+inside MiniportInitialize.
+
+**The physical adapter below protocols (decision 3, stage (a)).** `src/kernel/ndis/upper.c` publishes the
+host's miniport as the binding engine's adapter 0 once it runs, under `\Device\{GUID}` (an RFC 9562 version 8
+UUID from SHA-256 of the PCI identity, stable across boots like the NetCfgInstanceId Windows writes at install,
+until the package record carries one), and withdraws it when the miniport stops or fails. Its upper edge
+(`miniport.c`) then serves protocols as NDIS does:
+
+* **Receive.** With a protocol bound, NdisMIndicateReceivePacket's packets go to the engine. A SUCCESS packet
+  of a miniport with MiniportReturnPacket is held (up to `NDIS_MP_HELD`, the engine's own packet bound) until
+  the protocols' last NdisReturnPackets, then given back through MiniportReturnPacket at DISPATCH_LEVEL; any
+  other packet, and a lookahead or TransferData frame the host copied, is indicated as RESOURCES (the engine
+  copies it before the indication returns; ProtocolReceive sees the frame). The netif keeps its copy while
+  the physical miniport feeds it. A held packet cannot be indicated again or freed.
+* **Send.** NdisSend and NdisSendPackets reach MiniportSend/SendPackets with the protocol's own packet (its
+  OOB status set to PENDING first); a serialized result, the packet status of a serialized SendPackets, or
+  NdisMSendComplete completes it to the engine (ProtocolSendComplete) once the miniport's call returned.
+  RESOURCES back-pressure requeues it until NdisMSendResourcesAvailable, as NDIS queues sends. At most
+  `NDIS_MP_PROTOCOL_SENDS` (16) are in flight per adapter; beyond them NdisSend answers RESOURCES. A send the
+  miniport never completes within 1 s (30 s for a virtual miniport) is a contained hang.
+* **Requests.** One protocol request at a time (the engine's FIFO per adapter) uses the control slot with
+  the protocol's buffer; BytesWritten/BytesNeeded go back with ProtocolRequestComplete. While the physical
+  miniport also feeds the netif, a protocol's OID_GEN_CURRENT_PACKET_FILTER is merged with the netif's
+  directed+broadcast filter (NDIS's filter library ORs the bindings' filters).
+* **Reset and status.** NdisReset is queued until the adapter is idle; NDIS_STATUS_RESET_START, the reset,
+  NDIS_STATUS_RESET_END and the requester's ProtocolResetComplete follow MiniReset/MiniResetComplete. Every
+  NdisMIndicateStatus (with its buffer) and StatusComplete reaches the bound protocols.
+* **Halt.** MiniportHalt waits until the engine has unbound every protocol (ProtocolUnbindAdapter for each
+  open) and every send, request, reset and held packet came back, as NDIS unbinds before halting.
+
+**The virtual miniport (the second adapter model).** When PnP starts an instance the IM driver asked for
+(NdisIMInitializeDeviceInstanceEx), `upper.c` creates a second `struct ndis_miniport` (kernel memory,
+`MM_NET`, at most `NDIS_BIND_INSTANCES` per host) running the layered characteristics the engine validated:
+its block gets the same NDIS macro slots, its MiniportInitialize gets its own WrapperConfigurationContext
+(NdisOpenConfiguration on it reads the instance's "virtual/" view), NdisIMGetDeviceContext answers inside
+MiniportInitialize, NdisMSetAttributesEx accepts the IM flags (INTERMEDIATE_DRIVER, the timeout bypasses,
+NO_HALT_ON_SUSPEND, SURPRISE_REMOVE_OK, DESERIALIZE) and NdisInterfaceInternal, and the startup OIDs run as
+for a physical adapter. A failed MiniportInitialize is the instance's failure (the host keeps running). Once
+it runs, the engine publishes it (protocols other than its own IM driver may bind it) and the netif moves to
+it: the physical miniport stops taking netif frames, drains its transmits, and the ring cursors move with the
+channel (Windows' notify object moves TCP/IP's binding from the physical adapter to the virtual one). The
+NdisM* calls are routed by their adapter handle (or WrapperConfigurationContext) to the miniport they name.
+NdisIMDeInitializeDeviceInstance gives the netif back to the physical miniport before the virtual
+MiniportHalt. The netif's link and MAC follow the miniport that feeds it.
+
+**Per-binding protocol configuration (decision 1).** ProtocolBindAdapter's SystemSpecific1 is now
+`\Registry\Machine\System\CurrentControlSet\Services\<PROTOCOL>\Parameters\Adapters\<adapter>` (the adapter's
+name after `\Device\`), Windows 2000 and later's layout (Tcpip\Parameters\Adapters\{GUID} on XP); round 29
+used ReactOS's NT 4 form. NdisOpenProtocolConfiguration on it opens the "binding/<adapter>" values of the
+protocol package's record (`ndis_services.protocol_parameters`, the host's own package when it is NULL) for an
+adapter of the host, as NetCfg creates the key with the binding; its subkeys open by name or index, and
+NdisWriteConfiguration on it persists under that key in the written store (rounds 20-21). Another adapter's
+key, or a path outside the protocol's section, fails.
+
+**Children without a fixed number (decision 5).** The bus model's child table and RemovalRelations list are
+kernel memory grown as the bus driver reports devices (`ndis_bus_ops.alloc/free`, doubling; reused across
+starts of the same record); relation copies are sized by the DEVICE_RELATIONS count. The host's device-object
+index grew from 8 to 64 entries (IoCreateDevice answers STATUS_INSUFFICIENT_RESOURCES when it or the pool is
+full). User space reads any number of devnodes with `ciuki_device_children_page` (abi.h
+`struct ciuki_device_children_page`, version 2, the same size-dispatched call 76, no new call number; the
+highest call on main and on wt/beta-img53L is 106): a page of four from `first`, `total`, each devnode's
+parent (CIUKI_BUS_CHILD_ROOT for the function's bus) and the children it reported itself. Version 1 still
+answers the first four. Device Manager reads every page into a list per bus and shows up to CP_CHILD_ROWS (128)
+child rows. CiukiOS enumerates one bus level: a child that reports children (`reported`) is shown, but
+recursive enumeration (its own devnodes) is not done yet.
+
+**Intel ANS stage (b): the protocol package in its adapter's host, root-enumerated virtual miniports.** Sources:
+Microsoft "Specifying Binding Interfaces" ("a protocol with a LowerRange of ndis5 binds to all components that have
+an UpperRange of ndis5, such as physical or virtual adapters"; "noupper"), "Installing an Intermediate Driver",
+"Notify Objects for Network Components" (copies in `build/codex/r30/msdocs2/`); ReactOS 0.4.15
+`drivers/network/ndis/ndis/miniport.c` (NdisInitializeWrapper: one NDIS_M_DRIVER_BLOCK per DriverObject); the
+DDK passthru sample's PtBindAdapter, which reads `UpperBindings` from the per-binding key to name the virtual
+miniport it initializes. The installation side is in `ndis-driver-pack-install.md`, "Round 30".
+
+* **Which protocol.** `ndp_binds(adapter, protocol)` is NetCfg's rule: an interface of the adapter package's
+  `Ndi\Interfaces` UpperRange (comma-separated, case-insensitive) is in the protocol package's LowerRange;
+  "noupper"/"nolower" never bind; a bus or protocol record is no lower component. When a host starts for a
+  miniport or child package, `ndis_package_protocol_for` reads the store as `ndis_package_find_kind` does
+  (enabled, valid, service not deleted, no pending removal, every file hashed, no transaction pending) and
+  returns the first NDP_KIND_PROTOCOL package that binds, with the NDP_KIND_VIRTUAL package whose driver image
+  has the same hash (Intel's ianswxp.sys serves iANSProtocol and iANSMiniport). One protocol per host: another
+  that also binds is logged and not loaded. A bus running alone binds none.
+* **Loading.** The protocol's image is planned after every other module of the host (its own export drivers
+  before it), read from its package (`module_files.protocol`); a protocol whose image cannot be planned, or has
+  the miniport's own name, is not loaded and the adapter starts without it.
+* **DriverEntry.** Once the adapter's miniport runs and its netif is published (NetCfg binds a protocol to a
+  started adapter), the protocol's DriverEntry runs in the host at PASSIVE_LEVEL with its own DRIVER_OBJECT
+  (IopInvalidDeviceRequest dispatch, as the I/O manager) and RegistryPath `Services\<its service>`. While it
+  runs, NdisMInitializeWrapper answers a wrapper of its own (`ndis_services.component_wrapper`; the miniport's
+  wrapper is untouched) and NdisMRegisterUnloadHandler on it is recorded (not run: the component's image goes
+  with the host). Its NdisOpenProtocolConfiguration on `Services\<its service>` reads its own package's
+  "service/" values (view 4); its per-binding key (view 3) and its virtual miniport's driver key (view 2: the
+  virtual package's "adapter/" values) read their packages' records; writes on each view are tagged per view
+  in the host's written-value store. A failure status leaves the adapter running without the protocol (on
+  Windows a driver whose DriverEntry fails is not loaded); no answer within 5 s is a hang, contained by
+  stopping the host (the attempt record applies). The engine then binds it (round 29).
+* **Root-enumerated virtual miniports.** After DriverEntry, each device name the protocol's per-binding key for
+  this adapter lists as `UpperBindings` (REG_SZ or REG_MULTI_SZ under "binding/<adapter>" of the protocol
+  package's record; NetCfg or the driver's notify object writes it on Windows) is a devnode of the virtual
+  package's driver that PnP starts: `ndis_bind_instance_add` and `ndis_bind_instance_started`, so the engine
+  runs its MiniportInitialize as soon as the driver asks for it (NdisIMInitializeDeviceInstanceEx), in either
+  order. Without an installed virtual package no devnode has a driver and none starts.
+
+Tests: `bus_inf_test.c` (components by ID, refusals, the binding rule; the pack's ANSP2KXP.INF and ANSM2KXP.INF),
+`installed_test.c` round 30 (the protocol found for an adapter and not for a bus alone, DriverEntry at its
+module's entry with its own service key, UpperBindings MULTI_SZ/SZ started only with the virtual package, failure
+kept to the protocol, the 5 s hang stopping the host, a missing image), `miniport_test.c` round 30 component views
+(the protocol package's own service key beside the adapter's, the component wrapper and unload handler, a second
+unload handler a fault), the H16 program (protocol and virtual packages beside the adapter's, replaced by kind
+and component ID). Not done: teams (one host per adapter cannot hold two physical members), the notify object
+that writes UpperBindings and creates the virtual adapters (stage (c)), the component's own unload, Device
+Manager rows for virtual adapters and the Network control panel's protocol list.

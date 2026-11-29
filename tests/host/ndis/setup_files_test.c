@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* fx-ndis round 11: SetupAPI destination-file semantics (setup_files.c) on
  * a synthesized PE32 image with an RT_VERSION resource, malformed extents,
  * the DIRID map and the CopyFiles/DelFiles decision tables.
@@ -28,6 +29,108 @@ static void build(uint32_t ms,uint32_t ls)
     p16(v,0x5c);p16(v+2,52);p16(v+4,0);
     const char key[]="VS_VERSION_INFO";for(unsigned i=0;i<sizeof(key);i++) p16(v+6+i*2,(uint8_t)key[i]);
     p32(v+40,0xfeef04bdu);p32(v+44,0x10000);p32(v+48,ms);p32(v+52,ls);
+}
+
+/* ---- fx-ndis round 30: INI edits (UpdateInis/UpdateIniFields) and their
+ * undo, with the forms Windows 98 SE's own INFs use. ---- */
+static uint8_t ini_data[4096],ini_log[8192];
+static struct ndp_ini_buffer ini_file,ini_changes;
+static void ini_set(const char *text)
+{
+    memset(ini_data,0xcc,sizeof(ini_data));memcpy(ini_data,text,strlen(text));
+    ini_file=(struct ndp_ini_buffer){ini_data,strlen(text),sizeof(ini_data)};
+    ini_changes=(struct ndp_ini_buffer){ini_log,0,sizeof(ini_log)};
+}
+static int ini_edit(unsigned kind,uint32_t flags,const char *a,const char *b,const char *c,const char *d)
+{
+    struct ndp_setup_view v={.kind=kind,.flags=flags,.fields=kind==NDP_SETUP_INI?3u:4u};
+    v.field[0]=a;v.field[1]=b;v.field[2]=c;v.field[3]=d;
+    assert(ndp_ini_file_room(&v,ini_file.bytes)<=sizeof(ini_data) && ndp_ini_log_room(&v,ini_file.bytes)<=sizeof(ini_log));
+    return ndp_ini_apply(&ini_file,&v,&ini_changes);
+}
+static int ini_is(const char *text)
+{
+    int same=ini_file.bytes==strlen(text) && !memcmp(ini_data,text,ini_file.bytes);
+    if(!same) printf("INI is <%.*s>\nwanted <%s>\n",(int)ini_file.bytes,(const char *)ini_data,text);
+    return same;
+}
+static void ini_tests(void)
+{
+    const char *base="[boot]\r\ndrivers=mmsystem.dll msmixmgr.dll power.drv ; comment\r\nnetwork.drv=\r\n\r\n"
+                     "[386Enh]\r\ndevice=vtbd.386\r\ndevice=wsssb16.386\r\nNetwork=*vnetsup\r\nTimerCriticalSection=5000\r\n";
+    /* UpdateInis, flag 0: add (old omitted), replace by key, delete by key. */
+    ini_set(base);
+    assert(!ini_edit(NDP_SETUP_INI,0,"386Enh","","NetHeapSize=42",0));        /* nettrans.inf DEC40NDIS.Inis */
+    assert(!ini_edit(NDP_SETUP_INI,0,"386Enh","","NetHeapSize=42",0));        /* the same line again: no duplicate */
+    assert(!ini_edit(NDP_SETUP_INI,0,"386Enh","TimerCriticalSection=","TimerCriticalSection=10000",0));
+    assert(!ini_edit(NDP_SETUP_INI,0,"386Enh","Network=","",0));             /* net.inf NET_BASE.Inis */
+    assert(!ini_edit(NDP_SETUP_INI,0,"Options","","Network=0",0));          /* a new section (net.inf ANYNET.rmv) */
+    assert(ini_is("[boot]\r\ndrivers=mmsystem.dll msmixmgr.dll power.drv ; comment\r\nnetwork.drv=\r\n\r\n"
+                  "[386Enh]\r\ndevice=vtbd.386\r\ndevice=wsssb16.386\r\nTimerCriticalSection=10000\r\nNetHeapSize=42\r\n"
+                  "[Options]\r\nNetwork=0\r\n"));
+    /* Flag 1: key and value must match; a wild card value matches any. */
+    assert(!ini_edit(NDP_SETUP_INI,1,"386Enh","device=nothere.386","device=x.386",0));
+    assert(!ini_edit(NDP_SETUP_INI,1,"386Enh","device=wsssb16.386","device=sb16.386",0));
+    assert(!ini_edit(NDP_SETUP_INI,1,"386Enh","NetHeap*=*","",0));
+    assert(ini_is("[boot]\r\ndrivers=mmsystem.dll msmixmgr.dll power.drv ; comment\r\nnetwork.drv=\r\n\r\n"
+                  "[386Enh]\r\ndevice=vtbd.386\r\ndevice=sb16.386\r\nTimerCriticalSection=10000\r\n"
+                  "[Options]\r\nNetwork=0\r\n"));
+    /* UpdateIniFields: delete a field (sb16awe.inf Drivers.fields; the
+     * comment goes, as the Resource Kit says), add one (space; bit 1: a
+     * comma), replace one, a wild card with bit 0 only. */
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,0,"boot","drivers","msmixmgr.dll",""));
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,0,"boot","drivers","","mmmixer.dll"));
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,0,"boot","drivers","","mmmixer.dll"));   /* present: unchanged */
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,2,"boot","network.drv","","netware.drv"));
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,0,"boot","drivers","power.*","x.drv"));     /* a literal asterisk: no match */
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,1,"boot","drivers","power.*","pwr.drv"));
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,0,"boot","drivers","mmsystem.dll",""));  /* the first field */
+    assert(!ini_edit(NDP_SETUP_INI_FIELDS,0,"windows","load","","wdls"));         /* a missing line is created */
+    assert(ini_is("[boot]\r\ndrivers=pwr.drv mmmixer.dll\r\nnetwork.drv=netware.drv\r\n\r\n"
+                  "[386Enh]\r\ndevice=vtbd.386\r\ndevice=sb16.386\r\nTimerCriticalSection=10000\r\n"
+                  "[Options]\r\nNetwork=0\r\n[windows]\r\nload=wdls\r\n"));
+    /* Undo restores the original exactly, while another change stays. */
+    assert(ndp_ini_log_valid(ini_log,ini_changes.bytes) && ndp_ini_undo_room(ini_log,ini_changes.bytes)<sizeof(ini_data));
+    assert(!ndp_ini_undo(&ini_file,ini_log,ini_changes.bytes) && ini_is(base));
+    /* A line the package replaced and the user changed again stays the
+     * user's; another package's line in the same section stays. */
+    ini_set(base);
+    assert(!ini_edit(NDP_SETUP_INI,0,"386Enh","TimerCriticalSection=","TimerCriticalSection=10000",0));
+    assert(!ini_edit(NDP_SETUP_INI,0,"386Enh","","device=pkg.386",0));
+    size_t log_bytes=ini_changes.bytes;
+    { uint8_t *at=memmem(ini_data,ini_file.bytes,"=10000",6);assert(at);memcpy(at,"=20000",6); }
+    struct ndp_ini_buffer other=ini_file,other_log={ini_log+log_bytes,0,sizeof(ini_log)-log_bytes};
+    struct ndp_setup_view add={.kind=NDP_SETUP_INI,.fields=3,.field={"386Enh","","device=other.386"}};
+    assert(!ndp_ini_apply(&other,&add,&other_log));ini_file=other;
+    assert(!ndp_ini_undo(&ini_file,ini_log,log_bytes));
+    assert(ini_is("[boot]\r\ndrivers=mmsystem.dll msmixmgr.dll power.drv ; comment\r\nnetwork.drv=\r\n\r\n"
+                  "[386Enh]\r\ndevice=vtbd.386\r\ndevice=wsssb16.386\r\nNetwork=*vnetsup\r\nTimerCriticalSection=20000\r\ndevice=other.386\r\n"));
+    /* Flags 2 and 3 (Microsoft's table): the old key renamed keeping its
+     * value; with the new key present the old line becomes the new entry
+     * and the other line goes; an absent old key does nothing. */
+    ini_set("[s]\nA=1\nB=2\n");
+    assert(!ini_edit(NDP_SETUP_INI,2,"s","A=","C=9",0) && ini_is("[s]\nC=1\nB=2\n"));
+    assert(!ini_edit(NDP_SETUP_INI,2,"s","C=","B=7",0) && ini_is("[s]\nB=7\n"));
+    assert(!ini_edit(NDP_SETUP_INI,3,"s","B=8","Z=1",0) && ini_is("[s]\nB=7\n"));
+    assert(!ini_edit(NDP_SETUP_INI,3,"s","B=7","Z=1",0) && ini_is("[s]\nZ=7\n"));
+    assert(!ndp_ini_undo(&ini_file,ini_log,ini_changes.bytes) && ini_is("[s]\nA=1\nB=2\n"));
+    /* LF files keep LF; a file without a final line ending; an empty file. */
+    ini_set("[a]\nk=v");
+    assert(!ini_edit(NDP_SETUP_INI,0,"a","","n=1",0) && ini_is("[a]\nk=v\nn=1"));
+    ini_set("");
+    assert(!ini_edit(NDP_SETUP_INI,0,"Rename","","NUL=C:\\WINDOWS\\netware.drv",0) && ini_is("[Rename]\r\nNUL=C:\\WINDOWS\\netware.drv\r\n"));
+    assert(!ndp_ini_undo(&ini_file,ini_log,ini_changes.bytes) && ini_is(""));
+    /* Room exhausted; malformed records and logs. */
+    ini_set("[a]\r\n");ini_file.capacity=ini_file.bytes+3;
+    assert(ini_edit(NDP_SETUP_INI,0,"a","","long=entry",0)==-28);
+    ini_set("[a]\r\n");
+    assert(ini_edit(NDP_SETUP_INI,4,"a","","x=1",0)==-22);
+    struct ndp_setup_view bad={.kind=NDP_SETUP_RENAME,.fields=1,.field={"x"}};assert(ndp_ini_apply(&ini_file,&bad,0)==-22);
+    uint32_t forged[5]={9,1,0,0,0};assert(!ndp_ini_log_valid((const uint8_t *)forged,20));
+    uint32_t short_log[5]={NDP_INI_ADDED,1,0,50,0};assert(!ndp_ini_log_valid((const uint8_t *)short_log,20));
+    assert(ndp_ini_undo(&ini_file,(const uint8_t *)forged,20)==-22 && ndp_ini_log_valid(0,0));
+    puts("PASS round 30 INI edits: UpdateInis flags 0-3 with wild cards and omitted entries, UpdateIniFields delete/add/replace "
+         "with separators, comments and wild cards, new sections and lines, line endings, exact undo keeping foreign changes, refusals");
 }
 int main(void)
 {
@@ -96,6 +199,7 @@ int main(void)
     assert(ndp_ansi_utf8(1252,"\351",utf8,3)==0 && ndp_ansi_utf8(1252,"\351",utf8,2)==-36); /* 2 bytes and NUL */
     assert(ndp_ansi_utf8(0,"x",utf8,sizeof(utf8))==-84 && ndp_ansi_utf8(1252,0,utf8,sizeof(utf8))==-22);
     assert(!ndp_ansi_utf8(1252,"",utf8,1) && !utf8[0]);
+    ini_tests();
     puts("PASS setup files: DIRID 10/11/12/17/18/20 leaves, VS_FIXEDFILEINFO and nine malformed/absent forms, "
          "CopyFiles version/flag/in-use decisions, DelFiles in-use decisions, round 12 long-name leaves and ANSI-to-UTF-8 path text");
     return 0;

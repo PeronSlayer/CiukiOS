@@ -3009,4 +3009,79 @@ package; a child package always has registry effects, so it is removed through t
   NDS_CLASS they are skipped, as Windows ignores the section for an installed class. A target another
   package owns is left to it; a class entry never takes over a previous package's owned target.
 * RenFiles, UpdateInis, UpdateIniFields and Ini2Reg stay refused by name: no install section of the importer
-  applies them yet (they need a rename step and INI-file effects in the transaction; "Remaining").
+  applies them yet (they need a rename step and INI-file effects in the transaction; "Remaining"). Superseded by
+  round 30 below: all four are applied.
+
+## Round 30: RenFiles and the INI directives; components installed without a device
+
+Lead decisions of 2026-11-29 19:36 (round 29, decision 2) and 20:12 (round 30, decision 4). Sources: Microsoft
+"INF RenFiles Directive", "INF UpdateInis Directive", "INF UpdateIniFields Directive", "INF Ini2Reg Directive",
+"INF AddService Directive" (Description), "Specifying Binding Interfaces", "Adding Service-Related Values to the
+Ndi Key", "Installing an Intermediate Driver", "Notify Objects for Network Components" (copies in the lane's
+`build/codex/r30/msdocs/` and `msdocs2/`); Wine 10.0 `dlls/setupapi/install.c` (SetupInstallFromInfSectionW's
+order: files, INI changes, Ini2Reg before the registry) and `queue.c` (SetupCommitFileQueueW: deletions, renames,
+copies; the default queue callback skips a failed rename, SPFILENOTIFY_RENAMEERROR → FILEOP_SKIP); the Windows 98
+Resource Kit, appendix C ([Rename Files], [Update INI], [Update IniFields], [Ini2Reg]); Intel's ANSP2KXP.INF and
+ANSM2KXP.INF in the owner's pack (read only).
+
+**Setup records (manifest v11).** RenFiles, UpdateInis and UpdateIniFields entries of every install section and
+of `[ClassInstall32]` become `struct ndp_setup` records after the effect pool (`ndp_tail.setup_count`,
+`setup_pool`; zero in every earlier record, so a v10 file converts in place): the kind (RENAME, INI, INI_FIELDS),
+the directive's flags (plus NDP_DEST_CLASS_INSTALL for a class entry), the target as DelFiles resolves one
+(DIRID, subdirectory, name) and the entry's text fields (the old name; or section, old entry, new entry; or
+section, profile, old field, new field), each at most 4,096 characters (Microsoft "General Syntax Rules for INF
+Files"). The same entry reached twice is one record, as the file queue holds one operation. Ini2Reg has no record:
+the importer reads the machine's INI file (`dp_set_ini_reader`; drive C: is the VFS root) and turns each matching
+line into a REG_SZ AddReg value (flag bit 1 clear: NOCLOBBER, an existing value kept; set: replaced), and with
+flag bit 0 an INI deletion record for the moved line. An absent INI or section moves nothing.
+
+**The transaction (sysvc_drivers.c, setup_files.c).** In SetupAPI's order, after the deletions and copies are
+planned: renames, then INI files. A rename writes the new name from a journal copy of the old file's bytes and
+deletes the old name, keeping its bytes as the package's original; removal deletes the new name and restores the
+old one. A missing old file, an existing new name or an old file in use is skipped, as SetupAPI's default
+callback skips a failed rename. An INI file's new bytes are computed on the file as it is: the previous package's
+own changes undone first (update or removal), then the next package's applied, written as one journaled WRITE
+step with its before-image for rollback. The package owns its change log (`uNN.ndp`), never the whole file:
+removal undoes exactly its lines and keeps the user's and other packages' changes (another package's lines are
+kept in either removal order). UpdateInis follows Microsoft's flags 0-3 (the asterisk a wild card, omitted
+old/new entries) and the Resource Kit ("any previous comments in the line are removed"); where the text says
+"that entry", the first matching line in the section is changed. UpdateIniFields splits fields on spaces, tabs
+and commas (flag bit 0: an asterisk is a wild card; bit 1: a comma, not a space, separates an added field). A class entry applies only while the class is
+being installed (NDS_CLASS), unowned, as round 27's class copies. Tests: `inf_operations_test.c` (round 30
+RenFiles/UpdateInis/UpdateIniFields/Ini2Reg parsing), `manifest_versions_test` (v10 → v11 conversion, setup
+records round-trip exactly, fifteen corruptions refused), `bus_inf_test.c` (class entries flagged), and the H16
+runner (`test_driver_pack_files.py`): 30 cases (install, same-name update, removal, a user's line and a
+user-changed line kept, another package's lines kept in either removal order, skipped rename, 11 install and 10
+removal cuts with double recovery, interrupted rollback).
+
+**Components without a device (Intel ANS stage (b)).** Windows installs a network protocol or an intermediate
+driver's virtual miniport by its component ID (INetCfgClassSetup::Install), not on a detected device.
+`dp_parse_component_media(plan, inf, component, ...)` selects the INF model whose first ID is that component
+ID (case-insensitive), NT install only:
+
+* a NetTrans INF becomes NDP_KIND_PROTOCOL (class NetTrans, {4D36E975-E325-11CE-BFC1-08002BE10318}); its
+  AddService need not carry SPSVCINST_ASSOCSERVICE (ANSP2KXP.INF: `AddService = iANSProtocol, 0, ...`) and its
+  `Ndi\Service` must name the service its INF adds;
+* a Net INF whose install declares NCF_VIRTUAL and not NCF_PHYSICAL becomes NDP_KIND_VIRTUAL (Microsoft: the
+  virtual miniport's INF "must specify NCF_VIRTUAL"); a physical or non-virtual Net component is refused.
+
+Both must declare `Ndi\Interfaces` UpperRange and LowerRange. The record names no device (all zero) and the
+component ID as its hardware_id (`ndp_component_id`: printable, no comma, space or backslash, not PCI's); the
+package is `<INF stem>-<component ID in lower case>`. Staged verification reparses it by that ID. The AddService
+section's `Description` is metadata, as the other service values. The SYSTEM store keys packages by devnode
+group: a function's own package, a bus child's, and one group per component kind, matched by component ID
+(`find_package_group`), so a protocol and a virtual package coexist beside the adapter's and installing one again
+replaces only it; a removal request (`struct ndp_removal`, unchanged) names the component by its kind and the
+all-zero device (the registry broker and the kernel both refuse a component kind with a device, or a device
+kind without one). The
+kernel's device observation answers for the all-zero device as for a root-enumerated devnode: present, no device
+evidence, busy while an NDIS host has a protocol loaded (`ndis_installed_components_busy`).
+
+On the owner's pack, `ANSP2KXP.INF` installs as NDP_KIND_PROTOCOL (service iANSProtocol, `ianswxp.sys`,
+LowerRange "ndis5,ndisatm") and `ANSM2KXP.INF` as NDP_KIND_VIRTUAL (service iANSMiniport, the same image, the
+IntelNic.dll co-installer, UpperRange "ndis5"), read only (`bus_inf_test` with the pack folder).
+
+Not done: no user interface installs a component yet (Windows' Network control panel Add > Protocol / the
+notify object's Add of a virtual adapter: stage (c)); the direct removal call (CIUKI_DRIVER_PACK_REMOVE, by
+device) cannot name a component.
+

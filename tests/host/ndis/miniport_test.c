@@ -22,7 +22,7 @@ static struct ndp_manifest *config_record;
 #define CONFIG ((const struct ndp_manifest *)(const void *)&configuration)
 static struct ndis_channel channel;
 static struct ndis_channel_shared shared;
-static struct { uint32_t token,fn,args[6],value;bool ready,live; } cq[32];
+static struct { uint32_t token,fn,args[7],value;bool ready,live; } cq[32];   /* round 30: ProtocolReceive takes 7 */
 static struct ndis_chars32 chars;
 static unsigned chars_bytes=sizeof(struct ndis_chars32);
 static unsigned completed,returned,records,irqs,transferred;
@@ -56,7 +56,7 @@ static uint32_t svc(unsigned op,const uint32_t *a,unsigned count)
 { config_sync();memcpy(memory+0xe000,a,count*4);return ndis_service(&ns,op,0x20e000); }
 static int mp_queue(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 {
-    (void)ctx;assert(argc<=6);unsigned i=0;while(i<32 && cq[i].live) i++;assert(i<32);
+    (void)ctx;assert(argc<=7);unsigned i=0;while(i<32 && cq[i].live) i++;assert(i<32);
     if(!ndis_host_enqueue(&h,kind,fn,0,now/10,token)) return 0;
     cq[i].token=*token;cq[i].fn=fn;if(argc) memcpy(cq[i].args,args,argc*4);cq[i].ready=false;cq[i].live=true;return 1;
 }
@@ -123,6 +123,9 @@ static uint32_t query_oid(const uint32_t *a)
     if(pending_oid) { assert(ndis_mp_oid_complete(&mp,false,NDIS_SUCCESS));return NDIS_PENDING; }
     return NDIS_SUCCESS;
 }
+/* fx-ndis round 30: the model IM driver's protocol and layered-miniport
+ * handlers (r30_execute, defined with its test below). */
+static bool r30_execute(uint32_t fn,uint32_t *a,uint32_t *result);
 static bool run_callback(void)
 {
     struct ndis_host_event e;if(!ndis_host_take(&h,now/10,&e)) return false;
@@ -178,7 +181,7 @@ static bool run_callback(void)
         uint32_t pa[2];assert(rd(0,a[2],pa,8) && !pa[1]);allocated_physical=pa[0];break;
     }
     case HANG:case PNP:case SHUTDOWN:case ISR:case DPC:break;
-    default:assert(0);
+    default:assert(r30_execute(cq[i].fn,a,&result));
     }
     assert(ndis_host_complete(&h,7,e.token,now/10));cq[i].value=result;cq[i].ready=true;return true;
 }
@@ -1657,6 +1660,40 @@ static void protocol_configuration(void)
     assert(ndis_host_live(&h));
     puts("PASS NDIS round 20 NdisOpenProtocolConfiguration: the service key absolute or below HKLM, its subkeys, other keys fail");
 }
+/* fx-ndis round 30 (Intel ANS stage (b)): a protocol in its own package opens its own service key (that record's
+ * "service/" values), the adapter's service key still the adapter's; its DriverEntry's wrapper is its own. */
+static void round30_component_views(void)
+{
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=1;
+    struct ndp_parameter *own=ndp_parameter_mut(&configuration,0);strcpy(own->key,"service/");strcpy(own->name,"Mode");
+    own->type=NDP_DWORD;own->bytes=4;own->data[0]=20;strcpy(configuration.service,"E1000");ns.parameters=CONFIG;config_sync();
+    /* The protocol package's record: one "service/" DWORD in its tail (config_sync's layout). */
+    size_t total=sizeof(struct ndp_manifest)+sizeof(struct ndp_value)+4;
+    struct ndp_manifest *protocol=calloc(1,total);assert(protocol);
+    protocol->version=NDP_VERSION;protocol->size=(uint32_t)total;protocol->parameter_count=1;protocol->tail.value_pool=4;
+    protocol->tail.kind=NDP_KIND_PROTOCOL;strcpy(protocol->service,"iANSProtocol");
+    struct ndp_value *pv=(struct ndp_value *)NDP_TAIL_MUT(protocol);strcpy(pv->key,"service/");strcpy(pv->name,"Mode");
+    pv->type=NDP_DWORD;pv->bytes=4;((uint8_t *)(pv+1))[0]=7;ns.protocol_parameters=protocol;
+    uint32_t buf=ndis_nt_pool(&r,0,512,1),handle,v[3];assert(buf);
+    assert(protocol_open(buf,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\iansprotocol",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"Mode",0,v)==NDIS_SUCCESS && v[1]==7);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    assert(protocol_open(buf,"System\\CurrentControlSet\\Services\\E1000",&handle)==NDIS_SUCCESS);
+    assert(config_read_as(buf,handle,"Mode",0,v)==NDIS_SUCCESS && v[1]==20);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+    /* The component's DriverEntry: NdisMInitializeWrapper gives it a wrapper of its own (the miniport's is
+     * untouched), its unload handler is recorded once, NdisTerminateWrapper on it is accepted. */
+    ns.component_entry=true;
+    uint32_t w[4]={buf+32,0x20d000,0x20d100,0};assert(!svc(NDIS_OP_NdisInitializeWrapper,w,4));
+    uint32_t wrapper=0;assert(rd(0,buf+32,&wrapper,4));assert(wrapper && wrapper==ns.component_wrapper && wrapper!=mp.wrapper);
+    uint32_t u[2]={wrapper,0x401000};assert(!svc(NDIS_OP_NdisMRegisterUnloadHandler,u,2) && ns.component_unload==0x401000);
+    uint32_t t[2]={wrapper,0};assert(!svc(NDIS_OP_NdisTerminateWrapper,t,2) && ns.component_wrapper_closed);
+    assert(ndis_host_live(&h));
+    (void)svc(NDIS_OP_NdisMRegisterUnloadHandler,u,2);assert(!ndis_host_live(&h));            /* a second unload handler */
+    ns.component_entry=false;ns.component_wrapper=ns.component_unload=0;ns.component_wrapper_closed=false;
+    ns.protocol_parameters=NULL;free(protocol);
+    puts("PASS NDIS round 30 component views: a protocol package's own service key, the adapter's kept, the component wrapper and unload handler");
+}
 /* fx-ndis round 22: KDPC/KTIMER, the cancel lock, remove locks and the
  * IofCompleteRequest walk calling completion routines (the loop's call
  * requests and resumptions as the veneer makes them). */
@@ -2317,7 +2354,8 @@ static struct { uint32_t driver,path,fdo,child,pended,raw,translated;unsigned st
                 bool child_veto,removal_relation,relation_veto;uint32_t relation;unsigned removal_queries;
                 char seq[16];unsigned seqn;uint8_t cancel_location;
                 /* round 28: re-enumeration: BusRelations again keeps or drops the child, may add a second. */
-                bool drop_child,add_second;uint32_t second;unsigned bus_relations; } dv;
+                bool drop_child,add_second;uint32_t second;unsigned bus_relations;
+                uint32_t extras[8];unsigned extra; } dv;   /* round 30: more children than the old cap */
 static void r28_seq(char c) { if(dv.seqn+1<sizeof(dv.seq)) { dv.seq[dv.seqn++]=c;dv.seq[dv.seqn]=0; } }
 static int r25_call(void *c,uint32_t routine,unsigned argc,const uint32_t *args,uint32_t *token)
 {
@@ -2329,7 +2367,11 @@ static int r25_result(void *c,uint32_t token,uint32_t *status)
 { (void)c;if(!bq.done || token!=bq.token) return 0;bq.done=bq.queued=false;*status=bq.status;return 1; }
 static bool r25_live(void *c) { (void)c;return ndis_host_live(&h); }
 static void r25_stop(void *c,const char *why,uint32_t routine) { (void)c;ndis_host_stop(&h,why,0,routine,0); }
-static const struct ndis_bus_ops r25_ops={0,r25_call,r25_result,r25_live,r25_stop};
+/* Round 30: the bus's child table and relation lists (calloc; counted). */
+static unsigned r30_bus_blocks;
+static void *r30_bus_alloc(void *c,unsigned n) { (void)c;r30_bus_blocks++;return calloc(1,n); }
+static void r30_bus_free(void *c,void *p,unsigned n) { (void)c;(void)n;assert(p);r30_bus_blocks--;free(p); }
+static const struct ndis_bus_ops r25_ops={0,r25_call,r25_result,r25_live,r25_stop,r30_bus_alloc,r30_bus_free};
 static void r25_complete(uint32_t irp,uint32_t status,uint32_t information)
 { uint32_t io[2]={status,information},call[4];assert(wr(0,irp+0x18,io,8) && r22_loop(OP_IRP_COMPLETE,2,irp,0,call)==0); }
 static uint32_t r25_multi(const char *a,const char *b)
@@ -2382,14 +2424,21 @@ static void r25_run(void)
                     uint32_t call[4];status=(uint32_t)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call);
                 }
             } else if(minor==0x07 && rb->phase==NDIS_BUS_REENUMERATE) { /* round 28: BusRelations again */
-                assert(p0==0 && dv.child);uint32_t body[3]={0,0,0};dv.bus_relations++;
+                assert(p0==0 && dv.child);uint32_t body[12]={0};dv.bus_relations++;
                 if(!dv.drop_child) { assert(nt_op(45,&dv.child,1)>1);body[1+body[0]++]=dv.child; }
                 if(dv.add_second && !dv.second) {
                     dv.second=r23_device(dv.driver,0x10,0,0x17,0);uint32_t flags;
                     assert(rd(0,dv.second+0x1c,&flags,4));flags&=~0x80u;assert(wr(0,dv.second+0x1c,&flags,4));
                 }
                 if(dv.add_second) { assert(nt_op(45,&dv.second,1)>=1);body[1+body[0]++]=dv.second; }
-                uint32_t rel=ndis_nt_pool(&r,0,12,0x53);assert(wr(0,rel,body,12));r25_complete(irp,0,rel);status=0;
+                for(unsigned k=0;k<dv.extra;k++) {                       /* round 30 */
+                    if(!dv.extras[k]) {
+                        dv.extras[k]=r23_device(dv.driver,0x10,0,0x17,0);uint32_t flags;
+                        assert(rd(0,dv.extras[k]+0x1c,&flags,4));flags&=~0x80u;assert(wr(0,dv.extras[k]+0x1c,&flags,4));
+                    }
+                    assert(nt_op(45,&dv.extras[k],1)>=1);body[1+body[0]++]=dv.extras[k];
+                }
+                uint32_t rel=ndis_nt_pool(&r,0,4+4*body[0],0x53);assert(wr(0,rel,body,4+4*body[0]));r25_complete(irp,0,rel);status=0;
             } else if(minor==0x07) {
                 assert(p0==0);                                           /* BusRelations */
                 dv.child=r23_device(dv.driver,0x10,r23_wide("\\Device\\NVNET_DEV0000"),0x17,0);
@@ -2417,6 +2466,17 @@ static void r25_run(void)
             else if(minor==0x03) { r28_seq('C');r25_complete(irp,0,0); }
             else if(minor==0x02) { r28_seq('R');r25_complete(irp,0,0); }
             else assert(0);
+        } else if(dv.extra && (device==dv.extras[0] || device==dv.extras[1] || device==dv.extras[2] || device==dv.extras[3] ||
+                               device==dv.extras[4] || device==dv.extras[5] || device==dv.extras[6] || device==dv.extras[7])) {
+            /* round 30: the children past the old cap of four, each a devnode with its own instance id */
+            unsigned k=0;while(dv.extras[k]!=device) k++;
+            char instance[4]={'2',(char)('0'+k),0,0};
+            if(minor==0x13) {
+                uint32_t id=p0==0 || p0==1?r25_multi(R25_GUID "\\NVNET_EXTRA",0):p0==3?r25_multi(instance,0):0;
+                if(id) { status=0;r25_complete(irp,0,id); } else { status=preset;r25_complete(irp,preset,0); }
+            } else if(minor==0x17 || minor==0x01 || minor==0x03) { r25_complete(irp,0,0); }   /* SURPRISE/QUERY/CANCEL_REMOVE */
+            else if(minor==0x02) { r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&dv.extras[k],1)==0);dv.extras[k]=0; }
+            else { status=preset;r25_complete(irp,preset,0); }
         } else if(dv.second && device==dv.second) {                      /* round 28: a child the re-enumeration found */
             if(minor==0x13) {
                 uint32_t id=p0==0?r25_multi(R25_GUID "\\NVNET_SECOND",0):p0==1?r25_multi(R25_GUID "\\NVNET_SECOND",0):p0==3?r25_multi("01",0):0;
@@ -2965,6 +3025,17 @@ static void round28_bus(void)
     for(unsigned i=0;i<64 && ndis_bus_host_service(&host,0)==-EAGAIN;i++) r25_run();
     assert(!strcmp(dv.seq,"sr") && host.bus.child[0].removed && !host.child_gone);   /* no driver bound: removed at once */
     assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* Round 30 (lead decision 5): no fixed number of children per bus:
+     * seven more PDOs appear; each becomes a devnode with its own queries,
+     * the table grows with them and goes back at the next start. */
+    r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0);
+    dv.extra=7;assert(nt_op(R23_INVALIDATE,iv,2)==0);
+    for(unsigned i=0;i<256 && ndis_bus_host_service(&host,0)==-EAGAIN;i++) r25_run();
+    assert(host.bus.children==8 && host.bus.capacity>=8 && host.state==NDIS_BUS_HOST_READY && ndis_host_live(&h));
+    for(unsigned k=1;k<8;k++) assert(host.bus.child[k].instance_ok && !strcmp(host.bus.child[k].instance_id,(char[]){'2',(char)('0'+k-1),0}) &&
+                                     !host.bus.child[k].gone && !host.bus.child[k].removed);
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0 && r30_bus_blocks>=1);
+    ndis_bus_release(&host.bus);assert(host.bus.capacity==0 && !host.bus.child);
     /* A re-enumeration that hangs is a contained fault. */
     r26_host_setup("nvnetbus");dv.boot=boot;dv.boot_bytes=sizeof(boot);assert(r26_host_up(0,id)==0);
     assert(nt_op(R23_INVALIDATE,iv,2)==0);dv.hang=true;
@@ -2975,7 +3046,8 @@ static void round28_bus(void)
            "RemovalRelations, REMOVE through NDIS's FDO, the devnode's reference dropped, no IRP again at the bus removal), "
            "NOT_DISABLEABLE kept, a child or relation veto cancelled on every device queried, a REMOVE hang contained; the translated boot configuration (HAL translation, none without one); re-enumeration after "
            "IoInvalidateDeviceRelations (a new child initialized, a vanished one surprise-removed, the bound child's loss deferred "
-           "to the bus removal and told to the host, a hang contained)\n");
+           "to the bus removal and told to the host, a hang contained); round 30: eight children, past the old cap of four, "
+           "in a table that grows with the bus's report\n");
 }
 static void round23_nt_services(void)
 {
@@ -2998,10 +3070,384 @@ static void round23_nt_services(void)
            "through the callback loop), ZwCreateKey/ZwSetValueKey on the written store, RtlQueryRegistryValues (DIRECT, SUBKEY/TOPKEY, "
            "REG_MULTI_SZ, defaults, QueryRoutine calls, NOVALUE, enumeration); %u contained faults\n",faults);
 }
+/* ---- fx-ndis round 30 (lead decisions 3 and 4, ANS stage (a)): the
+ * physical miniport's upper edge feeding the binding engine, and an IM
+ * instance's virtual miniport as the second adapter model under the netif.
+ * The model driver follows the DDK passthru sample's shape: its protocol
+ * edge opens the physical adapter and asks for its instance; its virtual
+ * miniport forwards requests and sends below and indications above with its
+ * own packet descriptors chained to the same buffers. Synthetic; no vendor
+ * code. */
+#include "src/kernel/ndis/upper.h"
+static struct ndis_binding r30e;
+static struct ndis_upper r30u;
+enum { P_BIND=0x400,P_UNBIND=0x410,P_PNP=0x420,P_CLOSE_COMPLETE=0x430,P_SEND_COMPLETE=0x440,P_TRANSFER_COMPLETE=0x450,
+       P_RESET_COMPLETE=0x460,P_REQUEST_COMPLETE=0x470,P_RECEIVE=0x480,P_RECEIVE_COMPLETE=0x490,P_STATUS=0x4a0,
+       P_STATUS_COMPLETE=0x4b0,P_RECEIVE_PACKET=0x4c0,P_OPEN_COMPLETE=0x4d0,
+       V_INIT=0x500,V_HALT=0x510,V_QUERY=0x520,V_SET=0x530,V_RESET=0x540,V_SEND=0x550,V_RETURN=0x560 };
+#define R30(k) (0x100000u+(k))
+static const char r30_physical[]="\\Device\\{00000000-0000-8000-8000-000000000001}";
+static uint32_t r30_protocol,r30_im,r30_binding,r30_vname,r30_media,r30_context;
+static unsigned r30_binds,r30_unbinds,r30_receive_packets,r30_receives,r30_receive_completes,r30_send_completes,r30_request_completes;
+static unsigned r30_statuses,r30_status_completes,r30_reset_completes,r30_vinits,r30_vhalts,r30_vreturns,r30_close_completes;
+static uint32_t r30_last_status,r30_status_seen[8];static unsigned r30_status_count;
+static bool r30_forward=true,r30_fail_vinit,r30_plain;
+static unsigned r30_config_checked;
+/* The virtual request the IM forwarded below: its NDIS_REQUEST and the
+ * virtual miniport's BytesWritten/BytesNeeded pointers. */
+static uint32_t r30_request,r30_written,r30_needed;static bool r30_request_set;
+/* IM packets above/below and the packets they stand for. */
+static struct { uint32_t mine,original;bool live,up; } r30_map[16];
+static uint32_t r30_wide(const char *text)
+{
+    unsigned n=(unsigned)strlen(text);uint32_t at=ndis_nt_pool(&r,0,8+2*n+2,1);assert(at);
+    struct ndis_nt_string str={(uint16_t)(2*n),(uint16_t)(2*n+2),at+8};assert(wr(0,at,&str,8));
+    for(unsigned i=0;i<n;i++) { uint16_t c=(uint8_t)text[i];assert(wr(0,at+8+2*i,&c,2)); }
+    return at;
+}
+static bool r30_named(uint32_t string,const char *text)
+{
+    struct ndis_nt_string str;assert(rd(0,string,&str,8));
+    if(str.length!=2*strlen(text)) return false;
+    for(unsigned i=0;i<str.length/2u;i++) { uint16_t c;assert(rd(0,str.buffer+2*i,&c,2));if(c!=(uint8_t)text[i]) return false; }
+    return true;
+}
+static struct ndis_miniport *r30_virtual(void) { return r30u.instance[0]; }
+static uint32_t r30_vhandle(void) { assert(r30_virtual());return r30_virtual()->adapter; }
+static uint32_t r30_word(uint32_t at) { uint32_t v;assert(rd(0,at,&v,4));return v; }
+static void r30_put(uint32_t at,uint32_t v) { assert(wr(0,at,&v,4)); }
+/* A descriptor of the IM's own, chained to another packet's buffers. */
+static uint32_t r30_repacket(struct ndis_miniport *owner,uint32_t original,uint32_t status,bool up)
+{
+    struct ndis_packet32 o;assert(rd(0,original,&o,sizeof(o)));
+    uint32_t mine=ndis_mp_packet_alloc(owner,0,16);assert(mine);
+    struct ndis_packet32 p={.head=o.head,.tail=o.tail,.oob=72,.packet_flags=0xc0,.status=status};
+    assert(wr(0,mine,&p,sizeof(p)));
+    unsigned i=0;while(i<16 && r30_map[i].live) i++;assert(i<16);
+    r30_map[i].mine=mine;r30_map[i].original=original;r30_map[i].live=true;r30_map[i].up=up;return mine;
+}
+static uint32_t r30_unmap(uint32_t mine)
+{
+    for(unsigned i=0;i<16;i++) if(r30_map[i].live && r30_map[i].mine==mine) {
+        r30_map[i].live=false;uint32_t original=r30_map[i].original;assert(ndis_nt_free(&r,mine));return original;
+    }
+    assert(!"unknown IM packet");return 0;
+}
+static uint32_t r30_forward_request(uint32_t *a,bool set)
+{
+    /* MiniportQuery/SetInformation(Context, Oid, Buffer, Length, Written/Read, Needed) */
+    struct ndis_request32 q={.type=set?1u:0u,.oid=a[1],.buffer=a[2],.length=a[3]};
+    if(!r30_request) { r30_request=ndis_nt_pool(&r,0,sizeof(q),1);assert(r30_request); }
+    assert(wr(0,r30_request,&q,sizeof(q)));
+    r30_written=a[4];r30_needed=a[5];r30_request_set=set;
+    uint32_t status=ndis_nt_pool(&r,0,4,1),v[3]={status,r30_binding,r30_request};
+    assert(!svc(NDIS_OP_NdisRequest,v,3));
+    uint32_t result=r30_word(status);assert(ndis_nt_free(&r,status));
+    return result;
+}
+static bool r30_execute(uint32_t fn,uint32_t *a,uint32_t *result)
+{
+    switch(fn-0x100000u) {
+    case P_BIND: {
+        r30_binds++;assert(r30_named(a[2],r30_physical));
+        uint32_t out=ndis_nt_pool(&r,0,16,1);assert(out);
+        uint32_t v[11]={out,out+4,out+8,out+12,r30_media,1,r30_protocol,0xc0de,a[2],0,0};
+        assert(!svc(NDIS_OP_NdisOpenAdapter,v,11) && r30_word(out)==NDIS_SUCCESS && r30_word(out+12)==0);
+        r30_binding=r30_word(out+8);assert(ndis_nt_free(&r,out));
+        if(!r30_plain) {
+            /* Round 30 (lead decision 1): SystemSpecific1 is the per-binding
+             * key, Services\ANSP\Parameters\Adapters\<adapter>, served from
+             * the protocol package's "binding/<adapter>" values. */
+            assert(r30_named(a[3],"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\ANSP\\Parameters\\Adapters\\{00000000-0000-8000-8000-000000000001}"));
+            uint32_t buf=ndis_nt_pool(&r,0,512,1),o=ndis_nt_pool(&r,0,8,1),c[3]={o,o+4,a[3]},value[3];
+            assert(!svc(NDIS_OP_NdisOpenProtocolConfiguration,c,3) && r30_word(o)==NDIS_SUCCESS);
+            uint32_t handle=r30_word(o+4);
+            assert(config_read_as(buf,handle,"TeamMode",0,value)==NDIS_SUCCESS && value[1]==3);
+            assert(config_read_as(buf,handle,"Mode",0,value)==NDIS_FAILURE);               /* the adapter view's value */
+            uint32_t vlan=config_child(buf,handle,"VLAN",NDIS_SUCCESS);
+            assert(config_read_as(buf,vlan,"VlanId",0,value)==NDIS_SUCCESS && value[1]==12);
+            assert(!svc(NDIS_OP_NdisCloseConfiguration,&vlan,1) && !svc(NDIS_OP_NdisCloseConfiguration,&handle,1));
+            uint32_t other=r30_wide("\\Registry\\Machine\\System\\CurrentControlSet\\Services\\ANSP\\Parameters\\Adapters\\{NOT-AN-ADAPTER}");
+            c[2]=other;assert(!svc(NDIS_OP_NdisOpenProtocolConfiguration,c,3) && r30_word(o)==NDIS_FAILURE);
+            assert(ndis_nt_free(&r,buf) && ndis_nt_free(&r,o));r30_config_checked++;
+        }
+        if(!r30_plain) { uint32_t i[3]={r30_im,r30_vname,r30_context};assert(svc(NDIS_OP_NdisIMInitializeDeviceInstanceEx,i,3)==NDIS_SUCCESS); }
+        r30_put(a[0],NDIS_SUCCESS);return true;
+    }
+    case P_UNBIND: {
+        r30_unbinds++;assert(a[1]==0xc0de);
+        if(!r30_plain && r30_virtual() && r30_virtual()->state==NDIS_MP_RUNNING) {
+            uint32_t v[1]={r30_vhandle()};assert(svc(NDIS_OP_NdisIMDeInitializeDeviceInstance,v,1)==NDIS_SUCCESS);
+        }
+        uint32_t v[2]={a[0],r30_binding};assert(!svc(NDIS_OP_NdisCloseAdapter,v,2));
+        assert(r30_word(a[0])==NDIS_SUCCESS || r30_word(a[0])==NDIS_PENDING);
+        if(r30_word(a[0])==NDIS_PENDING) r30_put(a[0],NDIS_SUCCESS);   /* ProtocolCloseAdapterComplete finishes it */
+        return true;
+    }
+    case P_PNP:*result=NDIS_SUCCESS;return true;
+    case P_CLOSE_COMPLETE:r30_close_completes++;return true;
+    case P_OPEN_COMPLETE:case P_TRANSFER_COMPLETE:return true;
+    case P_RESET_COMPLETE:r30_reset_completes++;r30_last_status=a[1];return true;
+    case P_REQUEST_COMPLETE: {
+        r30_request_completes++;assert(a[1]==r30_request);
+        if(r30_plain) { r30_last_status=a[2];return true; }
+        struct ndis_request32 q;assert(rd(0,r30_request,&q,sizeof(q)));
+        r30_put(r30_written,q.done);r30_put(r30_needed,q.needed);
+        uint32_t v[2]={r30_vhandle(),a[2]};
+        assert(!svc(r30_request_set?NDIS_OP_NdisMSetInformationComplete:NDIS_OP_NdisMQueryInformationComplete,v,2));
+        return true;
+    }
+    case P_SEND_COMPLETE: {
+        r30_send_completes++;
+        if(r30_plain) return true;
+        uint32_t original=r30_unmap(a[1]),v[3]={r30_vhandle(),original,a[2]};
+        assert(!svc(NDIS_OP_NdisMSendComplete,v,3));return true;
+    }
+    case P_RECEIVE_PACKET: {
+        r30_receive_packets++;
+        if(r30_plain || !r30_forward) { *result=0;return true; }
+        uint32_t mine=r30_repacket(r30_virtual(),a[1],NDIS_SUCCESS,true),array=ndis_nt_pool(&r,0,4,1);
+        r30_put(array,mine);uint32_t v[3]={r30_vhandle(),array,1};
+        assert(!svc(NDIS_OP_NdisMIndicateReceivePacket,v,3));assert(ndis_nt_free(&r,array));
+        *result=1;return true;                                   /* one NdisReturnPackets to come */
+    }
+    case P_RECEIVE: {
+        r30_receives++;assert(a[3]==14);uint8_t hdr[14];assert(rd(0,a[2],hdr,14) && hdr[12]==8);
+        *result=NDIS_SUCCESS;return true;
+    }
+    case P_RECEIVE_COMPLETE:r30_receive_completes++;return true;
+    case P_STATUS: {
+        r30_statuses++;if(r30_status_count<8) r30_status_seen[r30_status_count++]=a[1];
+        if(!r30_plain && r30_virtual() && r30_virtual()->state==NDIS_MP_RUNNING &&
+           (a[1]==0x4001000bu || a[1]==0x4001000cu)) {
+            uint32_t v[4]={r30_vhandle(),a[1],0,0};assert(!svc(NDIS_OP_NdisMIndicateStatus,v,4));
+        }
+        return true;
+    }
+    case P_STATUS_COMPLETE: {
+        r30_status_completes++;
+        if(!r30_plain && r30_virtual() && r30_virtual()->state==NDIS_MP_RUNNING) {
+            uint32_t v[1]={r30_vhandle()};assert(!svc(NDIS_OP_NdisMIndicateStatusComplete,v,1));
+        }
+        return true;
+    }
+    case V_INIT: {
+        r30_vinits++;
+        if(r30_fail_vinit) { *result=NDIS_FAILURE;return true; }
+        uint32_t context=ndis_nt_pool(&r,0,16,1),g[1]={a[4]};
+        /* NdisIMGetDeviceContext inside MiniportInitialize, as passthru. */
+        assert(svc(NDIS_OP_NdisIMGetDeviceContext,g,1)==r30_context);
+        uint32_t v[5]={a[4],context,0,0x10u|0x20u|0x1u|0x2u|0x40u,0};
+        assert(!svc(NDIS_OP_NdisMSetAttributesEx,v,5));r30_put(a[1],0);
+        *result=NDIS_SUCCESS;return true;
+    }
+    case V_HALT:r30_vhalts++;return true;
+    case V_QUERY:*result=r30_forward_request(a,false);return true;
+    case V_SET:*result=r30_forward_request(a,true);return true;
+    case V_RESET:*result=NDIS_SUCCESS;r30_put(a[0],0);return true;
+    case V_SEND: {
+        /* MiniportSendPackets(Context, PacketArray, Count): each packet goes
+         * below as the IM's own descriptor through NdisSend. */
+        for(unsigned k=0;k<a[2];k++) {
+            uint32_t original=r30_word(a[1]+4*k),mine=r30_repacket(r30_virtual(),original,0,false);
+            uint32_t status=ndis_nt_pool(&r,0,4,1),v[3]={status,r30_binding,mine};
+            assert(!svc(NDIS_OP_NdisSend,v,3));uint32_t st=r30_word(status);assert(ndis_nt_free(&r,status));
+            if(st!=NDIS_PENDING) { (void)r30_unmap(mine);uint32_t c[3]={r30_vhandle(),original,st};assert(!svc(NDIS_OP_NdisMSendComplete,c,3)); }
+        }
+        return true;
+    }
+    case V_RETURN: {
+        r30_vreturns++;uint32_t original=r30_unmap(a[1]),array=ndis_nt_pool(&r,0,4,1);
+        r30_put(array,original);uint32_t v[2]={array,1};
+        assert(!svc(NDIS_OP_NdisReturnPackets,v,2));assert(ndis_nt_free(&r,array));return true;
+    }
+    default:return false;
+    }
+}
+/* ---- engine host operations for the model ---- */
+static uint32_t r30_alloc(void *c,uint32_t n) { (void)c;return ndis_nt_pool(&r,0,n,0x30);}
+static int r30_free(void *c,uint32_t at) { (void)c;return ndis_nt_free(&r,at); }
+static uint64_t r30_now(void *c) { (void)c;return now/10; }
+static bool r30_exec(void *c,uint32_t fn) { (void)c;return fn>=0x100000u && fn<0x101000u; }
+static void r30_fault(void *c,const char *why) { (void)c;ndis_mp_fault(&mp,why); }
+static void r30_record(void *c,const char *w) { (void)c;assert(w); }
+static uint32_t r30_send(void *c,unsigned a,uint32_t p) { (void)c;return ndis_upper_send(&r30u,a,p); }
+static uint32_t r30_req(void *c,unsigned a,bool set,uint32_t oid,uint32_t b,uint32_t n,uint32_t *d,uint32_t *x)
+{ (void)c;return ndis_upper_request(&r30u,a,set,oid,b,n,d,x); }
+static uint32_t r30_reset(void *c,unsigned a) { (void)c;return ndis_upper_reset(&r30u,a); }
+static void r30_returned(void *c,unsigned a,uint32_t p) { (void)c;ndis_upper_returned(&r30u,a,p); }
+static int r30_start(void *c,unsigned i,uint32_t ch,uint32_t n,uint32_t x) { (void)c;return ndis_upper_instance_start(&r30u,i,ch,n,x); }
+static int r30_halt(void *c,unsigned i) { (void)c;return ndis_upper_instance_halt(&r30u,i); }
+static unsigned r30_models;
+static void *r30_model_alloc(void *c,unsigned n) { (void)c;r30_models++;return calloc(1,n); }
+static void r30_model_free(void *c,void *p,unsigned n) { (void)c;(void)n;r30_models--;free(p); }
+static void r30_tick(void)
+{
+    ndis_mp_poll(&mp);ndis_upper_poll(&r30u);(void)ndis_bind_poll(&r30e);(void)run_callback();
+    ndis_mp_poll(&mp);ndis_upper_poll(&r30u);(void)ndis_bind_poll(&r30e);
+}
+static void r30_settle(void) { for(unsigned i=0;i<400 && h.state==NDIS_HOST_LIVE;i++) r30_tick(); }
+static void r30_setup(bool plain)
+{
+    mp_setup(true);
+    r30_binds=r30_unbinds=r30_receive_packets=r30_receives=r30_receive_completes=r30_send_completes=r30_request_completes=0;
+    r30_statuses=r30_status_completes=r30_reset_completes=r30_vinits=r30_vhalts=r30_vreturns=r30_close_completes=0;
+    r30_status_count=0;r30_forward=true;r30_fail_vinit=false;r30_plain=plain;r30_request=0;r30_im=0;r30_config_checked=0;
+    /* The protocol package's record: one adapter-view value and the
+     * binding's own values (decision 1's layout). */
+    memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=3;
+    const char *keys[]={"adapter/","binding/{00000000-0000-8000-8000-000000000001}","binding/{00000000-0000-8000-8000-000000000001}\\VLAN"};
+    const char *names[]={"Mode","TeamMode","VlanId"};const uint8_t values[]={7,3,12};
+    for(unsigned i=0;i<3;i++) { struct ndp_parameter *q=ndp_parameter_mut(&configuration,i);strcpy(q->key,keys[i]);strcpy(q->name,names[i]);
+                                q->type=NDP_DWORD;q->bytes=4;q->data[0]=values[i]; }
+    strcpy(configuration.service,"ANSP");ns.parameters=CONFIG;
+    memset(r30_map,0,sizeof(r30_map));
+    const uint32_t veneers=0x500000;
+    struct ndis_bind_ops b={0,rd,wr,r30_alloc,r30_free,r30_now,r30_exec,mp_queue,mp_result,r30_fault,r30_record,
+        r30_send,r30_req,r30_reset,r30_returned,r30_start,r30_halt,
+        veneers+NDIS_OP_CiukiOpenSend*32u,veneers+NDIS_OP_CiukiOpenSendPackets*32u,veneers+NDIS_OP_CiukiOpenTransferData*32u,
+        veneers+NDIS_OP_CiukiOpenReset*32u,veneers+NDIS_OP_CiukiOpenRequest*32u};
+    assert(ndis_bind_init(&r30e,&b));ns.binding=&r30e;
+    struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
+    struct ndis_upper_ops u={0,r30_model_alloc,r30_model_free};
+    assert(ndis_upper_init(&r30u,&r30e,&ns,&mp,&ops,&u,r30_physical) && ns.upper==&r30u);
+    r30_settle();
+    /* Published once running: adapter 0, an 802.3 adapter protocols can bind. */
+    assert(r30u.published && mp.engine_adapter==0 && r30e.adapter[0].running && mp.netif && ndis_upper_netif(&r30u)==&mp);
+    r30_media=ndis_nt_pool(&r,0,4,1);r30_put(r30_media,0);
+    r30_context=ndis_nt_pool(&r,0,16,1);r30_vname=r30_wide("\\Device\\{ANS-VIRTUAL-0}");
+    /* DriverEntry of the model: protocol, layered miniport, association. */
+    struct ndis_proto_chars32 pc={.major=5,.open_complete=R30(P_OPEN_COMPLETE),.close_complete=R30(P_CLOSE_COMPLETE),
+        .send_complete=R30(P_SEND_COMPLETE),.transfer_complete=R30(P_TRANSFER_COMPLETE),.reset_complete=R30(P_RESET_COMPLETE),
+        .request_complete=R30(P_REQUEST_COMPLETE),.receive=R30(P_RECEIVE),.receive_complete=R30(P_RECEIVE_COMPLETE),
+        .status=R30(P_STATUS),.status_complete=R30(P_STATUS_COMPLETE),.receive_packet=R30(P_RECEIVE_PACKET),
+        .bind=R30(P_BIND),.unbind=R30(P_UNBIND),.pnp=R30(P_PNP)};
+    uint32_t name=r30_wide(plain?"PLAIN":"ANSP");struct ndis_nt_string ns8;assert(rd(0,name,&ns8,8));
+    pc.name_length=ns8.length;pc.name_maximum=ns8.maximum;pc.name_buffer=ns8.buffer;
+    uint32_t chars=ndis_nt_pool(&r,0,108,1),out=ndis_nt_pool(&r,0,8,1);assert(chars && out && wr(0,chars,&pc,108));
+    uint32_t v[4]={out,out+4,chars,108};assert(!svc(NDIS_OP_NdisRegisterProtocol,v,4) && r30_word(out)==NDIS_SUCCESS);
+    r30_protocol=r30_word(out+4);
+    if(plain) return;
+    struct ndis_chars32 mc={.major=5,.minor=1,.initialize=R30(V_INIT),.halt=R30(V_HALT),.query=R30(V_QUERY),.set=R30(V_SET),
+        .reset=R30(V_RESET),.send_packets=R30(V_SEND),.return_packet=R30(V_RETURN)};
+    uint32_t mchars=ndis_nt_pool(&r,0,124,1);assert(mchars && wr(0,mchars,&mc,124));
+    uint32_t l[4]={mp.wrapper,mchars,124,out};assert(svc(NDIS_OP_NdisIMRegisterLayeredMiniport,l,4)==NDIS_SUCCESS);
+    r30_im=r30_word(out);uint32_t s2[2]={r30_im,r30_protocol};assert(!svc(NDIS_OP_NdisIMAssociateMiniport,s2,2));
+    /* The configuration tool created the instance and PnP started it. */
+    assert(ndis_bind_instance_add(&r30e,"\\Device\\{ANS-VIRTUAL-0}",0) &&
+           ndis_bind_instance_started(&r30e,"\\Device\\{ANS-VIRTUAL-0}",true));
+}
+static void round30_upper_edge(void)
+{
+    uint8_t digest[16];memset(digest,0x11,16);char name[NDIS_BIND_NAME];ndis_upper_device_name(name,digest);
+    assert(!strcmp(name,"\\Device\\{11111111-1111-8111-9111-111111111111}"));
+    r30_setup(false);r30_settle();
+    /* Bind, the instance's MiniportInitialize and its startup OIDs, every one
+     * forwarded below through NdisRequest to the physical miniport. */
+    struct ndis_miniport *v=r30_virtual();
+    assert(r30_binds==1 && r30_vinits==1 && v && v->virtual_adapter && v->state==NDIS_MP_RUNNING && r30_config_checked==1);
+    assert(r30_request_completes>=10 && !memcmp(v->address,mp.address,6) && v->mtu==1500);
+    assert(r30e.instance[0].state==NDIS_IM_RUNNING && r30e.instance[0].adapter==1 && r30e.adapter[1].virtual_adapter);
+    assert(v->engine_adapter==1 && ndis_bind_im_device_context(&r30e,v->adapter)==r30_context);
+    /* The netif moved to the virtual miniport with the ring cursors. */
+    assert(ndis_upper_netif(&r30u)==v && v->netif && !mp.netif && carrier);
+    /* Receive: physical packet -> ProtocolReceivePacket -> the IM's packet
+     * indicated on the virtual miniport -> netif; returns go back down to
+     * MiniportReturnPacket of the physical miniport. */
+    uint32_t data=ndis_nt_pool(&r,0,60,1),mdl=ndis_nt_mdl(&r,data,60);
+    uint8_t frame[60]={2,0,0,0,0,9};frame[12]=8;assert(wr(0,data,frame,60));
+    rx_packet=ndis_mp_packet_alloc(&mp,0,16);
+    struct ndis_packet32 p={.head=mdl,.tail=mdl,.oob=72,.packet_flags=0xc0,.status=NDIS_SUCCESS};
+    assert(wr(0,rx_packet,&p,sizeof(p)));unsigned before=returned;
+    assert(ndis_mp_receive(&mp,&rx_packet,1) && mp.held[0].live);
+    r30_settle();
+    uint8_t out[NDIS_RING_FRAME];unsigned length;
+    assert(ndis_channel_receive(&channel,out,&length)==1 && length==60 && !memcmp(out,frame,60));
+    assert(r30_receive_packets==1 && r30_vreturns==1 && returned==before+1 && !mp.held[0].live && r30_receive_completes>=1);
+    /* A packet held by protocols cannot be indicated again or freed. */
+    assert(ndis_mp_receive(&mp,&rx_packet,1));assert(!ndis_mp_receive(&mp,&rx_packet,1) && h.state==NDIS_HOST_LIVE);
+    assert(!ndis_mp_packet_free(&mp,rx_packet));r30_settle();assert(returned==before+2 && ndis_mp_packet_free(&mp,rx_packet));
+    assert(ndis_channel_receive(&channel,out,&length)==1 && length==60);   /* the second indication's frame */
+    /* A lookahead indication with the whole frame reaches the protocols as a
+     * copied RESOURCES packet (ProtocolReceive), and the netif through the
+     * virtual miniport is unaffected by the physical one. */
+    uint32_t header=ndis_nt_pool(&r,0,60,1);assert(wr(0,header,frame,60));
+    assert(ndis_mp_lookahead(&mp,77,header,14,header+14,46,46));r30_settle();
+    assert(r30_receives==1 && ndis_channel_receive(&channel,out,&length)==0);
+    /* Send: netif -> the virtual miniport's MiniportSendPackets -> NdisSend
+     * on the binding -> the physical miniport -> NdisMSendComplete ->
+     * ProtocolSendComplete -> NdisMSendComplete on the virtual -> netif. */
+    unsigned done_before=completed;uint32_t token;inline_complete=true;send_status=NDIS_PENDING;
+    assert(ndis_channel_send(&channel,frame,60,&token)==1);r30_settle();
+    assert(r30_send_completes==1 && completed==done_before+1 && !mp.ptx[0].live);
+    inline_complete=false;
+    /* Status: the physical adapter's media disconnect reaches the IM, which
+     * indicates it on its virtual adapter: the netif's link follows the
+     * virtual miniport, not the physical one directly. */
+    uint32_t s1[4]={mp.adapter,0x4001000cu,0,0},s2[1]={mp.adapter};
+    assert(!svc(NDIS_OP_NdisMIndicateStatus,s1,4));assert(!svc(NDIS_OP_NdisMIndicateStatusComplete,s2,1));
+    assert(carrier && !mp.carrier);                       /* the physical's own report does not reach the netif */
+    r30_settle();assert(!carrier && !v->carrier && r30_statuses>=1 && r30_status_completes>=1);
+    s1[1]=0x4001000bu;assert(!svc(NDIS_OP_NdisMIndicateStatus,s1,4));assert(!svc(NDIS_OP_NdisMIndicateStatusComplete,s2,1));
+    r30_settle();assert(carrier && v->carrier);
+    /* NdisReset from the protocol: RESET_START, the reset, RESET_END, then
+     * ProtocolResetComplete (ReactOS MiniReset/MiniResetComplete). */
+    r30_status_count=0;uint32_t rs=ndis_nt_pool(&r,0,4,1),rv[2]={rs,r30_binding};
+    assert(!svc(NDIS_OP_NdisReset,rv,2) && r30_word(rs)==NDIS_PENDING);
+    assert(!svc(NDIS_OP_NdisReset,rv,2) && r30_word(rs)==NDIS_BIND_RESET_IN_PROGRESS);
+    r30_settle();
+    assert(r30_reset_completes==1 && r30_last_status==NDIS_SUCCESS && mp.state==NDIS_MP_RUNNING);
+    assert(r30_status_count>=2 && r30_status_seen[0]==NDIS_STATUS_RESET_START);
+    bool end=false;for(unsigned i=0;i<r30_status_count;i++) end|=r30_status_seen[i]==NDIS_STATUS_RESET_END;assert(end);
+    /* Nothing is outstanding below; the IM's open keeps the physical
+     * adapter busy and nothing binds the virtual adapter (the netif is the
+     * host's own binding, not an engine protocol). */
+    assert(ndis_mp_protocol_idle(&mp) && !ndis_bind_adapter_quiet(&r30e,0) && ndis_bind_adapter_quiet(&r30e,1));
+    /* Stop: the physical halt first unbinds the IM (ProtocolUnbindAdapter
+     * -> NdisIMDeInitializeDeviceInstance -> the netif back to the physical
+     * miniport -> the virtual MiniportHalt -> NdisCloseAdapter), then halts. */
+    for(unsigned i=0;i<400 && mp.state==NDIS_MP_RUNNING;i++) { (void)ndis_mp_halt(&mp);r30_tick(); }
+    r30_settle();
+    assert(r30_unbinds==1 && r30_vhalts==1 && v->state==NDIS_MP_STOPPED && r30e.instance[0].state==NDIS_IM_CONFIGURED);
+    assert(ndis_upper_netif(&r30u)==&mp && mp.state==NDIS_MP_STOPPED && mp.halted && ndis_upper_idle(&r30u));
+    assert(ndis_bind_adapter_quiet(&r30e,0) && ndis_bind_idle(&r30e) && h.state==NDIS_HOST_LIVE);
+    ndis_upper_release(&r30u);assert(r30_models==0 && !ns.upper);
+    puts("PASS NDIS round 30 upper edge: physical adapter published to protocols, IM instance as a second (virtual) miniport, netif handover, receive/return, send/complete, requests, status, protocol reset, per-binding protocol configuration (Services\\<protocol>\\Parameters\\Adapters\\<adapter>), unbind-before-halt teardown");
+}
+static void round30_containment(void)
+{
+    /* A failed virtual MiniportInitialize is the instance's problem: the
+     * host keeps running and the instance is FAILED. */
+    r30_setup(false);r30_fail_vinit=true;r30_settle();
+    assert(r30_vinits==1 && r30e.instance[0].state==NDIS_IM_FAILED && h.state==NDIS_HOST_LIVE && mp.netif);
+    assert(r30_virtual() && r30_virtual()->init_failed && ndis_upper_netif(&r30u)==&mp);
+    ndis_upper_release(&r30u);assert(r30_models==0);
+    /* A plain protocol bound beside the netif: the netif keeps its frames
+     * and its directed+broadcast filter; the protocol's filter is merged. */
+    r30_setup(true);r30_settle();assert(r30_binds==1 && mp.netif);
+    uint32_t buffer=ndis_nt_pool(&r,0,4,1);r30_put(buffer,0x20);   /* NDIS_PACKET_TYPE_PROMISCUOUS */
+    uint32_t a[6]={0,0x0001010eu,buffer,4,0,0};
+    assert(r30_forward_request(a,true)==NDIS_PENDING);
+    for(unsigned i=0;i<400 && !r30_request_completes;i++) r30_tick();
+    assert(r30_request_completes==1 && r30_last_status==NDIS_SUCCESS);
+    assert(r30_word(mp.control_buffer)==0x29u && r30_word(buffer)==0x20u);   /* 0x20 | directed+broadcast (9) */
+    /* A protocol send the miniport never completes is a contained hang. */
+    send_status=NDIS_PENDING;inline_complete=false;
+    uint32_t data=ndis_nt_pool(&r,0,60,1),mdl=ndis_nt_mdl(&r,data,60),packet=ndis_mp_packet_alloc(&mp,0,16);
+    struct ndis_packet32 p={.head=mdl,.tail=mdl,.oob=72,.packet_flags=0xc0};assert(wr(0,packet,&p,sizeof(p)));
+    uint32_t st=ndis_nt_pool(&r,0,4,1),sv[3]={st,r30_binding,packet};
+    assert(!svc(NDIS_OP_NdisSend,sv,3) && r30_word(st)==NDIS_PENDING && mp.ptx[0].live && mp.ptx[0].submitted);
+    r30_tick();assert(h.state==NDIS_HOST_LIVE);
+    now+=20000000;r30_tick();
+    assert(mp.state==NDIS_MP_FAILED && h.state==NDIS_HOST_QUARANTINED);
+    ndis_upper_release(&r30u);
+    puts("PASS NDIS round 30 upper-edge containment: failed virtual MiniportInitialize kept to the instance, protocol filter merged with the netif's, unanswered protocol send quarantines the host");
+}
 int main(void)
 {
+    round30_upper_edge();round30_containment();
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

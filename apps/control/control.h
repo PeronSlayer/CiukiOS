@@ -110,10 +110,14 @@ struct cp_font_entry {
  * ciuki_device_children): at most CP_BUS_HOSTS functions with a bus driver,
  * their children as rows under Network adapters (a driver installed) or
  * "Other devices" (none: CM_PROB_FAILED_INSTALL), as Windows lists them. A
- * child row's tree_device is CP_TREE_CHILD - (host * CIUKI_DEVICE_CHILDREN_MAX
- * + child); the "Other devices" header is -(CIUKI_DEVICE_CLASSES + 2). */
+ * child row's tree_device is CP_TREE_CHILD - code, code = child * 4 + host
+ * (round 30: any number of children per bus, read a page at a time with
+ * ciuki_device_children_page); the "Other devices" header is
+ * -(CIUKI_DEVICE_CLASSES + 2). CP_CHILD_ROWS bounds the rows the tree
+ * shows, as CIUKI_DEVICES_MAX bounds the device rows; the snapshot keeps
+ * every child. */
 #define CP_BUS_HOSTS 4u
-#define CP_CHILD_ROWS (CP_BUS_HOSTS * CIUKI_DEVICE_CHILDREN_MAX)
+#define CP_CHILD_ROWS 128u
 #define CP_TREE_CHILD (-1000)
 #define CP_TREE_MAX (2 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX + CP_CHILD_ROWS)
 #define CP_BOOT_MAX 128
@@ -253,6 +257,9 @@ struct cp_host {
     int (*devices)(void *, struct ciuki_devices_info *);
     /* fx-ndis round 27: optional; ciuki_device_children (abi.h). */
     int (*device_children)(void *, struct ciuki_device_children *);
+    /* fx-ndis round 30: optional; ciuki_device_children_page (abi.h). When
+     * present the children are read a page at a time (no per-bus limit). */
+    int (*device_children_page)(void *, struct ciuki_device_children_page *);
     /* Copies the immutable report before returning; uses the native Print dialog. */
     int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
@@ -675,11 +682,16 @@ struct cp_app {
     char device_names[CIUKI_DEVICES_MAX][96];
     /* fx-ndis round 27: the bus children snapshots (bus_children_count of
      * them, CP_BUS_HOSTS allocated at the first refresh), their row names,
-     * and the child row selected (0: none; else host * 4 + child + 1). */
+     * and the child row selected (0: none; else code + 1). Round 30: each
+     * host's header (children[] unused) with all its devnodes in
+     * bus_child[host] (bus_child_count[host] of them, grown as pages
+     * arrive) and their row names. */
     struct ciuki_device_children *bus_children;
     unsigned bus_children_count;
     int selected_child;
-    char child_names[CP_CHILD_ROWS][200];
+    struct ciuki_bus_child *bus_child[CP_BUS_HOSTS];
+    char (*bus_child_name[CP_BUS_HOSTS])[200];
+    unsigned bus_child_count[CP_BUS_HOSTS],bus_child_capacity[CP_BUS_HOSTS];
     char driver_bound[CIUKI_DRIVERS_MAX][16], lease_range[CIUKI_LEASES_MAX][48], lease_gen[CIUKI_LEASES_MAX][16];
     char boot_text[CP_BOOT_MAX]; size_t boot_length;
     int boot_ok, serial_next;

@@ -72,11 +72,56 @@ static int fail(struct ndis_bus *b,const char *why,uint32_t status)
 int ndis_bus_start(struct ndis_bus *b,struct ndis_nt_services *s,const struct ndis_bus_ops *ops,
                    uint32_t driver,uint32_t path,uint32_t pdo,uint32_t raw,uint32_t translated)
 {
-    if(!b || !s || !s->runtime || !ops || !ops->call || !ops->result || !ops->live || !ops->stop || !driver || !path || !pdo) return 0;
+    if(!b || !s || !s->runtime || !ops || !ops->call || !ops->result || !ops->live || !ops->stop || !ops->alloc || !ops->free ||
+       !driver || !path || !pdo) return 0;
+    /* Round 30: a new start on the same record reuses its table (cleared),
+     * so the children's records stay where they were. */
+    struct ndis_bus_child *child=b->child;uint32_t *removal=b->removal;
+    unsigned capacity=b->capacity,removal_capacity=b->removal_capacity;
     memset(b,0,sizeof(*b));
+    if(child) memset(child,0,capacity*sizeof(*child));
+    b->child=child;b->capacity=capacity;b->removal=removal;b->removal_capacity=removal_capacity;
     b->services=s;b->ops=*ops;b->driver=driver;b->registry_path=path;b->pdo=pdo;
     b->resources_raw=raw;b->resources_translated=translated;b->phase=NDIS_BUS_ENTRY;return 1;
 }
+void ndis_bus_release(struct ndis_bus *b)
+{
+    if(!b || !b->ops.free) return;
+    if(b->child) b->ops.free(b->ops.context,b->child,b->capacity*(unsigned)sizeof(*b->child));
+    if(b->removal) b->ops.free(b->ops.context,b->removal,b->removal_capacity*4u);
+    b->child=0;b->capacity=0;b->children=0;b->removal=0;b->removal_capacity=0;b->removals=0;
+}
+/* Round 30 (lead decision 5): room for n children; the table grows by
+ * doubling, so its size follows what the bus driver reports. An allocation
+ * failure is the PnP manager's pool exhaustion: a contained bus fault. */
+static int children_reserve(struct ndis_bus *b,unsigned n)
+{
+    if(n<=b->capacity) return 1;
+    unsigned capacity=b->capacity?b->capacity:4u;
+    while(capacity<n) capacity*=2u;
+    struct ndis_bus_child *c=b->ops.alloc(b->ops.context,capacity*(unsigned)sizeof(*c));
+    if(!c) return halt(b,"bus-children-memory",0),0;
+    memset(c,0,capacity*sizeof(*c));
+    if(b->child) {
+        memcpy(c,b->child,b->children*sizeof(*c));
+        b->ops.free(b->ops.context,b->child,b->capacity*(unsigned)sizeof(*c));
+    }
+    b->child=c;b->capacity=capacity;return 1;
+}
+/* A DEVICE_RELATIONS's objects in a list sized by its own count (ops.alloc,
+ * the caller frees it with relations_free); NULL with count 0 for none. */
+static int relations_take(struct ndis_bus *b,uint32_t information,uint32_t **out,unsigned *count)
+{
+    *out=0;*count=0;unsigned n=0;
+    if(!ndis_nt_pnp_relations_count(b->services,information,&n)) return 0;
+    if(!n) return ndis_nt_pnp_relations(b->services,information,0,0,count);
+    uint32_t *list=b->ops.alloc(b->ops.context,n*4u);
+    if(!list) return halt(b,"bus-relations-memory",0),0;
+    if(!ndis_nt_pnp_relations(b->services,information,list,n,count)) { b->ops.free(b->ops.context,list,n*4u);return 0; }
+    *out=list;return 1;
+}
+static void relations_free(struct ndis_bus *b,uint32_t *list,unsigned count)
+{ if(list) b->ops.free(b->ops.context,list,count*4u); }
 int ndis_bus_reenumerate(struct ndis_bus *b,unsigned keep)
 {
     if(!b || b->phase!=NDIS_BUS_ENUMERATED || b->calling || b->irp_wait) return 0;
@@ -283,9 +328,10 @@ static int post_step(struct ndis_bus *b,uint64_t now,uint32_t device,struct ndis
     }
     if(b->step==2) {
         if((r=irp_step(b,now,device,MN_RELATIONS,0,&status,&information))!=1) return r;
-        uint32_t pdos[NDIS_BUS_CHILDREN];unsigned count=0;
-        if(!NT_ERROR(status) && !ndis_nt_pnp_relations(b->services,information,pdos,NDIS_BUS_CHILDREN,&count)) return -EIO;
-        for(unsigned i=0;i<count;i++) if(!ndis_nt_pnp_release(b->services,pdos[i])) return -EIO;
+        uint32_t *pdos=0;unsigned count=0;
+        if(!NT_ERROR(status) && !relations_take(b,information,&pdos,&count)) return -EIO;
+        for(unsigned i=0;i<count;i++) if(!ndis_nt_pnp_release(b->services,pdos[i])) { relations_free(b,pdos,count);return -EIO; }
+        relations_free(b,pdos,count);
         c->grandchildren=count;b->step=3;return 1;
     }
     return 1;
@@ -325,8 +371,17 @@ static int queued_removal(struct ndis_bus *b,uint64_t now)
         b->step=NT_ERROR(status)?RQ_CANCEL:RQ_RELATIONS;break;
     case RQ_RELATIONS: {
         if((r=irp_step(b,now,c->pdo,MN_RELATIONS,3,&status,&information))!=1) return r;   /* RemovalRelations */
-        unsigned count=0;
-        if(!NT_ERROR(status) && !ndis_nt_pnp_relations(b->services,information,b->removal,NDIS_BUS_CHILDREN,&count)) return -EIO;
+        unsigned count=0,n=0;
+        if(!NT_ERROR(status)) {
+            if(!ndis_nt_pnp_relations_count(b->services,information,&n)) return -EIO;
+            if(n>b->removal_capacity) {                                   /* round 30: sized by the report */
+                uint32_t *list=b->ops.alloc(b->ops.context,n*4u);
+                if(!list) return halt(b,"bus-relations-memory",0);
+                if(b->removal) b->ops.free(b->ops.context,b->removal,b->removal_capacity*4u);
+                b->removal=list;b->removal_capacity=n;
+            }
+            if(!ndis_nt_pnp_relations(b->services,information,b->removal,b->removal_capacity,&count)) return -EIO;
+        }
         b->removals=NT_ERROR(status)?0:count;c->removal_relations=b->removals;b->removal_at=0;
         b->step=RQ_QUERY_RELATION;break;
     }
@@ -404,9 +459,11 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
             b->phase=NDIS_BUS_RELATIONS;break;
         case NDIS_BUS_RELATIONS: {
             if((r=irp_step(b,now,b->pdo,MN_RELATIONS,0,&status,&information))!=1) return r;  /* BusRelations */
-            uint32_t pdos[NDIS_BUS_CHILDREN];unsigned count=0;
-            if(!NT_ERROR(status) && !ndis_nt_pnp_relations(b->services,information,pdos,NDIS_BUS_CHILDREN,&count)) return -EIO;
+            uint32_t *pdos=0;unsigned count=0;
+            if(!NT_ERROR(status) && !relations_take(b,information,&pdos,&count)) return -EIO;
+            if(!children_reserve(b,count)) { relations_free(b,pdos,count);return -EIO; }
             for(unsigned i=0;i<count;i++) { memset(&b->child[i],0,sizeof(b->child[i]));b->child[i].pdo=pdos[i]; }
+            relations_free(b,pdos,count);
             b->children=count;b->at=0;b->step=0;b->phase=NDIS_BUS_CHILD;break;
         }
         case NDIS_BUS_CHILD:
@@ -441,21 +498,26 @@ int ndis_bus_poll(struct ndis_bus *b,uint64_t now)
             b->step=0;b->phase=NDIS_BUS_ENUMERATED;break;
         case NDIS_BUS_REENUMERATE: {                                    /* round 28: PiEnumerateDevice */
             if((r=irp_step(b,now,b->pdo,MN_RELATIONS,0,&status,&information))!=1) return r;
-            uint32_t pdos[NDIS_BUS_CHILDREN*2];unsigned count=0;
+            uint32_t *pdos=0;unsigned count=0;
             if(NT_ERROR(status)) { b->phase=NDIS_BUS_ENUMERATED;break; }   /* no change on a failed query */
-            if(!ndis_nt_pnp_relations(b->services,information,pdos,NDIS_BUS_CHILDREN*2,&count)) return -EIO;
-            bool reported[NDIS_BUS_CHILDREN]={false};
+            if(!relations_take(b,information,&pdos,&count)) return -EIO;
+            /* Round 30: every new PDO becomes a devnode (no fixed number). */
+            if(!children_reserve(b,b->children+count)) { relations_free(b,pdos,count);return -EIO; }
+            for(unsigned k=0;k<b->children;k++) b->child[k].reported=false;
             for(unsigned i=0;i<count;i++) {
                 unsigned k=0;
                 while(k<b->children && (b->child[k].removed || b->child[k].pdo!=pdos[i])) k++;
-                if(k<b->children) { reported[k]=true;if(!ndis_nt_pnp_release(b->services,pdos[i])) return -EIO;continue; }
-                if(b->children==NDIS_BUS_CHILDREN) { if(!ndis_nt_pnp_release(b->services,pdos[i])) return -EIO;continue; }   /* no devnode: ignored */
-                struct ndis_bus_child *c=&b->child[b->children];memset(c,0,sizeof(*c));c->pdo=pdos[i];
-                reported[b->children++]=true;
+                if(k<b->children) {
+                    b->child[k].reported=true;
+                    if(!ndis_nt_pnp_release(b->services,pdos[i])) { relations_free(b,pdos,count);return -EIO; }
+                    continue;
+                }
+                struct ndis_bus_child *c=&b->child[b->children++];memset(c,0,sizeof(*c));c->pdo=pdos[i];c->reported=true;
             }
+            relations_free(b,pdos,count);
             for(unsigned k=0;k<b->first_new;k++) {
                 struct ndis_bus_child *c=&b->child[k];
-                if(c->removed || reported[k] || c->gone) continue;
+                if(c->removed || c->reported || c->gone) continue;
                 c->gone=true;
                 /* A stack the queued removal took away gets no IRP; its devnode goes. */
                 if(c->stack_removed) { c->removed=true;c->problem=NDIS_PNP_PROBLEM_DEVICE_NOT_THERE; }
@@ -555,7 +617,9 @@ int ndis_bus_host_begin(struct ndis_bus_host *h,struct ndis_nt_services *s,struc
                         const uint8_t *partial,uint32_t partial_bytes,uint32_t bus_number)
 {
     if(!h || !s || !s->runtime || !ndis || !ops || !service || !service[0] || strlen(service)>63) return 0;
+    struct ndis_bus kept=h->bus;                                   /* round 30: the table is reused */
     memset(h,0,sizeof(*h));h->ndis=ndis;
+    h->bus.child=kept.child;h->bus.capacity=kept.capacity;h->bus.removal=kept.removal;h->bus.removal_capacity=kept.removal_capacity;
     struct ndis_nt_runtime *r=s->runtime;
     struct ndis_pnp_function f;
     static uint8_t raw[NDIS_PNP_LIST_BYTES],translated[NDIS_PNP_LIST_BYTES];   /* the PnP worker: one at a time */

@@ -757,8 +757,115 @@ static void win9x(struct dp_plan *p)
     assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,1,01,02\n","",reason) && strstr(reason,"DevLoader"));
     assert(win9x_parse(p,"$Windows 3.1$",vxd,"",reason) && strstr(reason,"explicit NT installation"));
 }
+/* fx-ndis round 30 (round 29 lead decision 2): RenFiles, UpdateInis,
+ * UpdateIniFields and Ini2Reg in the device install section, in the forms
+ * Windows 98 SE's own INFs use (msdisp.inf Compaq.RenFiles, net.inf
+ * NET_BASE.Inis and ANYNET.rmv.inis, sb16awe.inf Drivers.fields, winver.inf
+ * SUIni2RegSec). */
+static const char *ini_text;static int ini_error;static unsigned ini_reads;
+static int fake_ini(void *ctx,const char *path,uint8_t **out,size_t *bytes)
+{
+    (void)ctx;ini_reads++;
+    if(ini_error) return ini_error;
+    if(strcmp(path,"C:\\WINDOWS\\win.ini") || !ini_text) return -ENOENT;
+    *bytes=strlen(ini_text);*out=malloc(*bytes+1);if(!*out) return -ENOMEM;memcpy(*out,ini_text,*bytes);return 0;
+}
+static const struct ndp_setup_view *setup_at(const struct dp_plan *p,unsigned i)
+{ static struct ndp_setup_view v;assert(ndp_setup_at(&p->manifest,i,&v));return &v; }
+static const struct ndp_effect_view *effect_named(const struct dp_plan *p,const char *key,const char *name)
+{
+    for(unsigned i=0;i<p->manifest.effect_count;i++) {
+        const struct ndp_effect_view *e=ndp_effect_ref(&p->manifest,i);
+        if(!strcmp(e->value.key,key) && !strcmp(e->value.name,name)) return e;
+    }
+    return NULL;
+}
+static void sealed_valid(struct dp_plan *p)
+{
+    for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+    ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+}
+static void setup_directives(struct dp_plan *p)
+{
+    char reason[160];const struct ndp_setup_view *v;
+    /* RenFiles: new-name,old-name under DestinationDirs. */
+    assert(!custom(p,"RenFiles=Compaq.RenFiles\n","[Compaq.RenFiles]\ncpqsetup.cp0, cpqsetup.cpl\n"
+                   "[DestinationDirs]\nCompaq.RenFiles=11\n",reason) && ndp_setup_count(&p->manifest)==1);
+    v=setup_at(p,0);
+    assert(v->kind==NDP_SETUP_RENAME && v->dirid==11 && !v->subdir[0] && !strcmp(v->name,"cpqsetup.cp0") &&
+           !strcmp(v->field[0],"cpqsetup.cpl") && !v->flags && !strcmp(v->section,"Compaq.RenFiles") && ndp_manifest_file_effects(&p->manifest));
+    sealed_valid(p);
+    assert(custom(p,"RenFiles=R\n","[R]\nonly.dll\n",reason) && !strcmp(reason,"Malformed RenFiles entry."));
+    assert(custom(p,"RenFiles=R\n","[R]\nsame.dll,SAME.DLL\n",reason) && !strcmp(reason,"Malformed RenFiles entry."));
+    assert(custom(p,"RenFiles=@x.dll\n","",reason) && !strcmp(reason,"Malformed RenFiles entry."));
+    assert(custom(p,"RenFiles=R\n","[R]\na*.dll,b.dll\n",reason));
+    /* UpdateInis: a bare name is in the Windows directory; a DIRID path is
+     * kept as the absolute path it names; omitted entries and flags. */
+    assert(!custom(p,"UpdateInis=NET_BASE.Inis,Rmv\n","[NET_BASE.Inis]\nsystem.ini,386Enh,\"Network=\"\n"
+                   "%11%\\sample.ini, Section1,, Value1=2\nsystem.ini,386Enh,device=a.386,device=b.386,1\n"
+                   "system.ini,386Enh,\"Network=\"\n"
+                   "[Rmv]\n%31%\\msdos.sys,Options,,\"Network=0\"\n",reason) && ndp_setup_count(&p->manifest)==4);
+    v=setup_at(p,0);
+    assert(v->kind==NDP_SETUP_INI && v->dirid==10 && !v->subdir[0] && !strcmp(v->name,"system.ini") && !strcmp(v->field[0],"386Enh") &&
+           !strcmp(v->field[1],"Network=") && !v->field[2][0] && !v->flags);
+    v=setup_at(p,1);
+    assert(v->dirid==NDP_DIRID_ABSOLUTE && !strcmp(v->subdir,"WINDOWS\\SYSTEM") && !strcmp(v->name,"sample.ini") && !v->field[1][0] &&
+           !strcmp(v->field[2],"Value1=2"));
+    v=setup_at(p,2);assert(v->flags==1 && !strcmp(v->field[1],"device=a.386") && !strcmp(v->field[2],"device=b.386"));
+    v=setup_at(p,3);assert(v->dirid==NDP_DIRID_ABSOLUTE && !v->subdir[0] && !strcmp(v->name,"msdos.sys") && !strcmp(v->field[0],"Options"));
+    sealed_valid(p);
+    const char *bad_inis[]={"system.ini,386Enh,a=1,b=2,4\n","system.ini,386Enh\n","system.ini,,a=1\n","system.ini,386Enh,a=1,,2\n",
+                            "system.ini\n","\\rooted.ini,s,a=1\n","bad*.ini,s,a=1\n"};
+    for(unsigned i=0;i<sizeof(bad_inis)/sizeof(bad_inis[0]);i++) {
+        char tail[160];snprintf(tail,sizeof(tail),"[I]\n%s",bad_inis[i]);
+        assert(custom(p,"UpdateInis=I\n",tail,reason));
+    }
+    /* UpdateIniFields. */
+    assert(!custom(p,"UpdateIniFields=Drivers.fields\n","[Drivers.fields]\nsystem.ini,boot,drivers,msmixmgr.dll\n"
+                   "win.ini,windows,load,,wdls,2\n",reason) && ndp_setup_count(&p->manifest)==2);
+    v=setup_at(p,0);
+    assert(v->kind==NDP_SETUP_INI_FIELDS && !strcmp(v->field[0],"boot") && !strcmp(v->field[1],"drivers") &&
+           !strcmp(v->field[2],"msmixmgr.dll") && !v->field[3][0]);
+    v=setup_at(p,1);assert(v->flags==2 && !strcmp(v->field[3],"wdls"));
+    sealed_valid(p);
+    assert(custom(p,"UpdateIniFields=F\n","[F]\nsystem.ini,boot,drivers\n",reason) && !strcmp(reason,"Malformed UpdateIniFields entry."));
+    assert(custom(p,"UpdateIniFields=F\n","[F]\nsystem.ini,boot,,x\n",reason));
+    assert(custom(p,"UpdateIniFields=F\n","[F]\nsystem.ini,boot,drivers,x,,4\n",reason));
+    /* Ini2Reg: the machine's win.ini read when the INF is read; one key
+     * (bit 1 clear: an existing value is kept), a whole section moved (bit
+     * 0: deleted from the INI; bit 1: replacing), HKR into the driver key. */
+    ini_text="[windows]\r\nCursorBlinkRate=530\r\n; comment\r\nBorderWidth=3\r\nNoEquals\r\n[other]\r\nCursorBlinkRate=1\r\n";
+    dp_set_ini_reader(fake_ini,NULL);ini_reads=0;
+    assert(!custom(p,"Ini2Reg=SUIni2RegSec\n","[SUIni2RegSec]\nwin.ini,windows,CursorBlinkRate,HKCU,\"Control Panel\\Desktop\"\n"
+                   "win.ini,windows,,HKLM,Software\\Fixture,3\nwin.ini,windows,BorderWidth,HKR,\n",reason));
+    const struct ndp_effect_view *e=effect_named(p,"Control Panel\\Desktop","CursorBlinkRate");
+    assert(ini_reads==3 && e && e->root==NDP_HKCU && e->operation==NDP_REG_SET && (e->flags&NDP_REG_NOCLOBBER) &&
+           e->value.type==NDP_STRING && !strcmp((const char *)e->value.data,"530"));
+    e=effect_named(p,"Software\\Fixture","BorderWidth");
+    assert(e && e->root==NDP_HKLM && !(e->flags&NDP_REG_NOCLOBBER) && !strcmp((const char *)e->value.data,"3"));
+    assert(effect_named(p,"Software\\Fixture","CursorBlinkRate") && effect_named(p,"Software\\Fixture","NoEquals"));
+    assert(find(p,"adapter/","BorderWidth") && !strcmp((const char *)find(p,"adapter/","BorderWidth")->data,"3"));
+    assert(ndp_setup_count(&p->manifest)==3);
+    v=setup_at(p,0);assert(v->kind==NDP_SETUP_INI && !strcmp(v->name,"win.ini") && !strcmp(v->field[1],"CursorBlinkRate=") && !v->field[2][0]);
+    v=setup_at(p,2);assert(!strcmp(v->field[1],"NoEquals="));
+    sealed_valid(p);
+    /* No such INI, or no such section: nothing moves; an unreadable INI
+     * refuses; a malformed entry refuses. */
+    ini_text=NULL;assert(!custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKLM,Software\\Fixture\n",reason) && !p->manifest.effect_count);
+    ini_text="[x]\na=1\n";assert(!custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKLM,Software\\Fixture\n",reason) && !p->manifest.effect_count);
+    ini_error=-EIO;
+    assert(custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKLM,Software\\Fixture\n",reason) &&
+           !strcmp(reason,"The INI file of an Ini2Reg entry could not be read."));
+    ini_error=0;
+    assert(custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKU,Software\n",reason) && !strcmp(reason,"Malformed Ini2Reg entry."));
+    assert(custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKLM\n",reason));
+    assert(custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKLM,S,4\n",reason));
+    dp_set_ini_reader(NULL,NULL);
+    ini_text="[windows]\nA=1\n";assert(!custom(p,"Ini2Reg=I\n","[I]\nwin.ini,windows,,HKLM,S\n",reason) && !p->manifest.effect_count);
+    checks+=4;
+}
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);installer_effects(p);dirids(p);win9x(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults), DIRID substitution and the round 17 DIRID map/media, Windows 98 install preference with NT fallback\n",checks);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);installer_effects(p);dirids(p);win9x(p);setup_directives(p);free(p);
+    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults), DIRID substitution and the round 17 DIRID map/media, Windows 98 install preference with NT fallback, round 30 RenFiles/UpdateInis/UpdateIniFields/Ini2Reg\n",checks);
 }

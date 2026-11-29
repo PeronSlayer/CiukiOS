@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../../../sdk/private/csidl_folders.h"
-#define NDP_VERSION 10u
+#define NDP_VERSION 11u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
 #define NDP_V3_BYTES 152572u
@@ -320,7 +320,10 @@ struct ndp_manifest_v7 {
  * aligned and in record order with no gap (offset = the padded sizes of the
  * records before it); padding bytes are zero. registry.ndp of a v8/v9
  * package is the value records followed by the value pool. */
-struct ndp_tail { uint32_t value_pool, effect_pool, helper_phases, kind; uint8_t reserved[16]; };
+/* v11 (fx-ndis round 30): setup_count struct ndp_setup records and their
+ * setup_pool follow the effect pool (zero in every earlier record, where
+ * they were reserved bytes). */
+struct ndp_tail { uint32_t value_pool, effect_pool, helper_phases, kind, setup_count, setup_pool; uint8_t reserved[8]; };
 /* fx-ndis round 26 (lead decision 3): the package's kind (tail.kind; zero
  * in every record written before, and in every converted v1-v8 record).
  * NDP_KIND_MINIPORT: a Net-class INF whose miniport runs on the PCI
@@ -343,6 +346,42 @@ static inline int ndp_child_id(const char *id)
 #define NDP_KIND_MINIPORT 0u
 #define NDP_KIND_BUS 1u
 #define NDP_KIND_CHILD 2u
+/* fx-ndis round 30 (Intel ANS stage (b)): network components installed
+ * without a device, as Windows' INetCfgClassSetup::Install installs one by
+ * its component ID (Microsoft "Specifying Binding Interfaces"; "Installing
+ * an Intermediate Driver"). device is all zero; hardware_id is the INF
+ * model's component ID (ndp_component_id). NDP_KIND_PROTOCOL: a NetTrans
+ * INF whose service (Ndi\Service) is a protocol or the protocol edge of an
+ * intermediate driver (ANSP2KXP.INF iANSProtocol); NetCfg binds it to every
+ * adapter whose Ndi\Interfaces UpperRange meets its LowerRange
+ * (ndp_binds). NDP_KIND_VIRTUAL: a Net INF with NCF_VIRTUAL whose devnodes
+ * are root-enumerated virtual miniports (ANSM2KXP.INF iANSMiniport); its
+ * instances are created by configuration (the notify object), never by
+ * hardware detection. */
+#define NDP_KIND_PROTOCOL 3u
+#define NDP_KIND_VIRTUAL 4u
+#define NDP_NETTRANS_CLASS "NetTrans"
+#define NDP_NETTRANS_CLASS_GUID "{4D36E975-E325-11CE-BFC1-08002BE10318}"
+/* NCF_* characteristics (ReactOS 0.4.15 sdk/include/psdk/netcfgx.h). */
+#define NDP_NCF_VIRTUAL 0x1u
+#define NDP_NCF_PHYSICAL 0x4u
+#define NDP_NCF_HIDDEN 0x8u
+#define NDP_NCF_NO_SERVICE 0x10u
+#define NDP_NCF_NOT_USER_REMOVABLE 0x20u
+#define NDP_NCF_HAS_UI 0x80u
+#define NDP_NCF_FILTER 0x400u
+#define NDP_NCF_HIDE_BINDING 0x1000u
+#define NDP_NCF_FORCE_NDIS_NOTIFY 0x8000u
+static inline int ndp_root_kind(uint32_t kind) { return kind==NDP_KIND_PROTOCOL || kind==NDP_KIND_VIRTUAL; }
+/* A network component ID (an INF model's ID that is not a bus device ID):
+ * 1-199 printable characters, no comma, space or backslash, not PCI's. */
+static inline int ndp_component_id(const char *id)
+{
+    unsigned n=0;
+    if(!id || !id[0] || ((id[0]|32)=='p' && (id[1]|32)=='c' && (id[2]|32)=='i' && id[3]=='\\')) return 0;
+    for(;id[n];n++) { unsigned char c=(unsigned char)id[n];if(c<=0x20 || c>0x7e || c==',' || c=='\\' || n>=199) return 0; }
+    return 1;
+}
 /* fx-ndis round 28 (lead decision 1): a removal request names the devnode
  * whose package goes, as Windows uninstalls one devnode's driver: the PCI
  * function and the kind of the installed package. NDP_KIND_CHILD selects
@@ -350,10 +389,33 @@ static inline int ndp_child_id(const char *id)
  * the function's own. The installed package must be of that kind. */
 struct ndp_removal { struct ndp_device device; uint32_t kind; };
 _Static_assert(sizeof(struct ndp_removal)==36,"package removal request layout");
-static inline int ndp_removal_kind(uint32_t kind) { return kind<=NDP_KIND_CHILD; }
+static inline int ndp_removal_kind(uint32_t kind) { return kind<=NDP_KIND_VIRTUAL; }
 struct ndp_value { char key[128], name[64]; uint32_t type, bytes, offset, reserved; };
 struct ndp_effect { uint32_t root, operation, flags, line; char inf[64], section[96]; struct ndp_value value; };
+/* v11 (fx-ndis round 30, round 29 lead decision 2): the INF's RenFiles,
+ * UpdateInis and UpdateIniFields entries, as SetupAPI and SetupX process
+ * them (Microsoft "INF RenFiles Directive", "INF UpdateInis Directive",
+ * "INF UpdateIniFields Directive"; Windows 98 Resource Kit appendix C;
+ * docs/design/ndis-driver-pack-install.md "Round 30"), applied by the
+ * SYSTEM transaction (sysvc_drivers.c) in INF order within each kind.
+ * dirid/subdir/name: the target file, resolved as DelFiles resolves one
+ * (the renamed-to name, or the INI file). The pool holds the entry's text
+ * fields, each NUL terminated, exactly NDP_SETUP_FIELDS(kind) of them:
+ * RENAME: the old file name; INI: ini-section, old-ini-entry,
+ * new-ini-entry; INI_FIELDS: ini-section, profile-name, old-field,
+ * new-field. An omitted field is empty. Ini2Reg has no record of its own:
+ * the importer turns it into registry effects (and, with its delete flag,
+ * INI deletions) when it reads the INF. flags: 0 for RENAME, the
+ * directive's flags (0-3) otherwise, plus NDP_DEST_CLASS_INSTALL for an
+ * entry of [ClassInstall32]. */
+enum ndp_setup_kind { NDP_SETUP_RENAME=1, NDP_SETUP_INI=2, NDP_SETUP_INI_FIELDS=3 };
+#define NDP_SETUP_FIELDS(kind) ((kind)==NDP_SETUP_RENAME?1u:(kind)==NDP_SETUP_INI?3u:(kind)==NDP_SETUP_INI_FIELDS?4u:0u)
+/* An INF field is at most 4,096 characters with its NUL (Microsoft
+ * "General Syntax Rules for INF Files"). */
+#define NDP_SETUP_FIELD_MAX 4096u
+struct ndp_setup { uint32_t kind, flags, dirid, line; char inf[64], section[96], subdir[64], name[64]; uint32_t bytes, offset; };
 _Static_assert(sizeof(struct ndp_tail)==32 && sizeof(struct ndp_value)==208 && sizeof(struct ndp_effect)==384,"v8 tail layout");
+_Static_assert(sizeof(struct ndp_setup)==312,"v11 setup record layout");
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
 _Static_assert(sizeof(struct ndp_parameter)==456,"package parameter layout");
@@ -545,13 +607,14 @@ static inline size_t ndp_file_bytes(uint32_t version,uint32_t size)
     if(version==8) return size>=NDP_V7_BYTES+sizeof(struct ndp_tail) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
     if(version==9) return size>=NDP_V9_HEADER_BYTES && size<=NDP_MANIFEST_MAX-(NDP_V10_HEADER_BYTES-NDP_V9_HEADER_BYTES) &&
                           !(size&3)?size:0;
-    return version==10 && size>=sizeof(struct ndp_manifest) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
+    /* v11 (round 30) has the v10 header: a v10 file converts in place. */
+    return (version==10 || version==11) && size>=sizeof(struct ndp_manifest) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
 }
-/* An in-memory (v10) record length; size is validated independently before
+/* An in-memory (v11) record length; size is validated independently before
  * any untrusted record is read. */
 static inline size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
 { return version==NDP_VERSION?ndp_file_bytes(version,size):0; }
-/* A v10 record length (wire, checkpoint, upload). */
+/* A v11 record length (wire, checkpoint, upload). */
 static inline int ndp_manifest_extent(size_t bytes)
 { return bytes>=sizeof(struct ndp_manifest) && bytes<=NDP_MANIFEST_MAX && !(bytes&3); }
 /* Copy an exact registry-bytes range (the value records and pool). No
@@ -564,6 +627,7 @@ struct ndp_tail_layout {
     const struct ndp_tail *head;
     const struct ndp_value *values;const uint8_t *value_pool;
     const struct ndp_effect *effects;const uint8_t *effect_pool;
+    const struct ndp_setup *setups;const uint8_t *setup_pool;   /* v11 */
 };
 static inline uint32_t ndp_pad4(uint32_t n) { return (n+3u)&~3u; }
 /* Bounds of the four tail regions after `head` in room bytes; every
@@ -578,11 +642,19 @@ static inline int ndp_tail_regions(const struct ndp_tail *t,const uint8_t *base,
     room-=t->value_pool;
     if(effects>room/sizeof(struct ndp_effect)) return 0;
     room-=(size_t)effects*sizeof(struct ndp_effect);
-    if(t->effect_pool!=room || (t->effect_pool&3)) return 0;
+    if(t->effect_pool>room || (t->effect_pool&3)) return 0;
+    room-=t->effect_pool;
+    /* v11: the setup records and their pool fill the rest exactly (both
+     * zero before v11). */
+    if(t->setup_count>room/sizeof(struct ndp_setup)) return 0;
+    room-=(size_t)t->setup_count*sizeof(struct ndp_setup);
+    if(t->setup_pool!=room || (t->setup_pool&3)) return 0;
     l->head=t;l->values=(const struct ndp_value *)base;
     l->value_pool=(const uint8_t *)(l->values+values);
     l->effects=(const struct ndp_effect *)(l->value_pool+t->value_pool);
     l->effect_pool=(const uint8_t *)(l->effects+effects);
+    l->setups=(const struct ndp_setup *)(l->effect_pool+t->effect_pool);
+    l->setup_pool=(const uint8_t *)(l->setups+t->setup_count);
     return 1;
 }
 static inline int ndp_tail_layout(const struct ndp_manifest *m,struct ndp_tail_layout *l)
@@ -609,6 +681,37 @@ static inline int ndp_effect_at(const struct ndp_manifest *m,unsigned i,struct n
     v->root=e->root;v->operation=e->operation;v->flags=e->flags;v->line=e->line;v->inf=e->inf;v->section=e->section;
     return ndp_view_of(&e->value,l.effect_pool,l.head->effect_pool,&v->value);
 }
+/* v11: a setup record with its text fields (field[0..fields)), valid
+ * while the manifest is. 0 when the record's pool range or its field
+ * terminators are not exactly as NDP_SETUP_FIELDS requires. */
+struct ndp_setup_view {
+    uint32_t kind, flags, dirid, line; const char *inf, *section, *subdir, *name;
+    const char *field[4]; unsigned fields;
+};
+static inline int ndp_setup_fields(uint32_t kind,const uint8_t *data,uint32_t bytes,struct ndp_setup_view *v)
+{
+    unsigned want=NDP_SETUP_FIELDS(kind),count=0;uint32_t start=0;
+    if(!want || !bytes || data[bytes-1]) return 0;
+    for(uint32_t i=0;i<bytes;i++) if(!data[i]) {
+        if(count==want || i-start>=NDP_SETUP_FIELD_MAX) return 0;
+        v->field[count++]=(const char *)data+start;start=i+1;
+    }
+    if(count!=want) return 0;
+    v->fields=count;
+    return 1;
+}
+static inline int ndp_setup_at(const struct ndp_manifest *m,unsigned i,struct ndp_setup_view *v)
+{
+    struct ndp_tail_layout l;
+    if(!m || !v || !ndp_tail_layout(m,&l) || i>=l.head->setup_count) return 0;
+    const struct ndp_setup *s=&l.setups[i];
+    if(s->offset>l.head->setup_pool || s->bytes>l.head->setup_pool-s->offset) return 0;
+    v->kind=s->kind;v->flags=s->flags;v->dirid=s->dirid;v->line=s->line;
+    v->inf=s->inf;v->section=s->section;v->subdir=s->subdir;v->name=s->name;
+    return ndp_setup_fields(s->kind,l.setup_pool+s->offset,s->bytes,v);
+}
+static inline uint32_t ndp_setup_count(const struct ndp_manifest *m)
+{ return m && m->version==NDP_VERSION?m->tail.setup_count:0; }
 /* The CoInstallers32 origin bits of helper i (NDP_HELPER_*); a record
  * converted from v7 has NDP_HELPER_REGISTERED. */
 static inline uint32_t ndp_helper_phases(const struct ndp_manifest *m,unsigned i)
@@ -654,8 +757,24 @@ static inline const char *ndp_destination_name(const struct ndp_manifest *m,unsi
 }
 int ndp_manifest_valid(const struct ndp_manifest *);
 int ndp_manifest_local_only(const struct ndp_manifest *);
+/* fx-ndis round 30 (stage (b)): a component's Ndi\\Interfaces UpperRange
+ * (upper true) or LowerRange as the INF wrote it under HKR (the record's
+ * "adapter/Ndi\\Interfaces" value), copied NUL terminated; 0 when absent
+ * or not a string. */
+int ndp_interface_range(const struct ndp_manifest *,int upper,char *out,size_t capacity);
+/* NetCfg's binding rule (Microsoft "Specifying Binding Interfaces": "a
+ * protocol with a LowerRange of ndis5 binds to all components that have an
+ * UpperRange of ndis5"): 1 when an interface of the lower component's
+ * UpperRange is in the upper component's LowerRange (comma-separated
+ * lists, case-insensitive, blanks around a name ignored); "noupper" and
+ * "nolower" never bind. */
+int ndp_ranges_bind(const char *lower_upper_range,const char *upper_lower_range);
+/* The two records bind: lower an adapter (miniport, child or virtual
+ * package), upper a protocol package. */
+int ndp_binds(const struct ndp_manifest *lower,const struct ndp_manifest *upper);
 /* v5: the package declares an INF-named destination file, a DelFiles entry or
- * a DelService entry: the SYSTEM transaction applies file/service effects. */
+ * a DelService entry: the SYSTEM transaction applies file/service effects.
+ * v11: also a RenFiles, UpdateInis or UpdateIniFields entry. */
 int ndp_manifest_file_effects(const struct ndp_manifest *);
 /* v7: a CoInstallers32 entry point name, as GetProcAddress takes it: 1-63
  * printable ASCII bytes without spaces, commas or quotes. */
@@ -702,9 +821,12 @@ int ndp_verify(const struct ndp_manifest *, const struct ndp_device *, ndp_reade
  * ndp_parameter so the importer's record code reads them unchanged. */
 struct ndp_entry { char key[128], name[64]; uint32_t type, bytes; uint8_t *data; };
 struct ndp_entry_effect { uint32_t root, operation, flags, line; char inf[64], section[96]; struct ndp_entry value; };
+/* v11: one setup record and its serialized fields (malloc). */
+struct ndp_entry_setup { struct ndp_setup record; uint8_t *data; };
 struct ndp_build {
     struct ndp_entry *values; unsigned count, cap;
     struct ndp_entry_effect *effects; unsigned effect_count, effect_cap;
+    struct ndp_entry_setup *setups; unsigned setup_count, setup_cap;
     uint32_t helper_phases;                 /* NDP_HELPER_* of helper i at bits 2i..2i+1 */
 };
 /* Set entry index (index==count appends) to a copy of the given value;
@@ -714,6 +836,9 @@ int ndp_build_put(struct ndp_build *, unsigned index, const char *key, const cha
                   const uint8_t *data, uint32_t bytes);
 void ndp_build_erase(struct ndp_build *, unsigned index);
 int ndp_build_effect(struct ndp_build *, const struct ndp_effect_view *);
+/* v11: append a setup record (field[0..NDP_SETUP_FIELDS(kind)), each shorter
+ * than NDP_SETUP_FIELD_MAX). 0, -EINVAL, -E2BIG, -ENOMEM. */
+int ndp_build_setup(struct ndp_build *, const struct ndp_setup_view *);
 /* Replace the builder's contents with the values, effects and helper
  * phases of a valid manifest. */
 int ndp_build_load(struct ndp_build *, const struct ndp_manifest *);
@@ -745,6 +870,13 @@ int ndis_package_find(const struct pci_func *,struct ndp_manifest **out,char pat
  * function are contradictory: none is returned. */
 int ndis_package_find_kind(const struct pci_func *,uint32_t kind,struct ndp_manifest **out,char path[240]);
 void ndis_package_release(struct ndp_manifest *);
+/* fx-ndis round 30 (Intel ANS stage (b)): the installed NDP_KIND_PROTOCOL
+ * package that binds the adapter package (ndp_binds), with path its driver
+ * image's store path, and the NDP_KIND_VIRTUAL package of the same driver
+ * image (NULL when none). 1 when a protocol was found; both records are
+ * freed with ndis_package_release. */
+int ndis_package_protocol_for(const struct ndp_manifest *adapter,struct ndp_manifest **protocol,char path[240],
+                              struct ndp_manifest **virtual_package);
 int ndis_package_read_file(const struct ndp_manifest *,unsigned,void *,uint32_t);
 /* NdisOpenFile source: a file of the installed package (single component,
  * case-insensitive), else <Windows>\\SYSTEM32\\DRIVERS\\<relative> as Windows

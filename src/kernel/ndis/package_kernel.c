@@ -171,6 +171,65 @@ int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_man
     if(!found) { ndis_package_release(*out);*out=0; }
     return found;
 }
+/* fx-ndis round 30 (Intel ANS stage (b)): the installed network
+ * components that bind an adapter's package (package.h ndp_binds), read as
+ * ndis_package_find_kind reads a device's: an enabled valid record of the
+ * kind, its service not deleted, every file verified against its hashes,
+ * no transaction pending. The first in directory order is taken; another
+ * that also binds is logged and not loaded (one protocol per host). The
+ * virtual-miniport package of an intermediate driver is the NDP_KIND_VIRTUAL
+ * record whose driver image is the protocol's (Intel's ianswxp.sys serves
+ * iANSProtocol and iANSMiniport). */
+static int component_usable(struct package_reader *r,const struct ndp_manifest *m)
+{
+    uint8_t removed;size_t removed_bytes=0;
+    if(!read_package(r,"remove.ndp",0,&removed,1,&removed_bytes)) return 0;   /* a removal is pending (ndis_package_admit) */
+    return !service_deleted(r) && ndp_verify(m,&m->device,read_package,r);
+}
+int ndis_package_protocol_for(const struct ndp_manifest *adapter,struct ndp_manifest **protocol,char path[240],
+                              struct ndp_manifest **virtual_package)
+{
+    struct storage *s=storage_get();
+    if(!adapter || !protocol || !path || !virtual_package || !s || !s->ready || s->stopped) return 0;
+    *protocol=0;*virtual_package=0;
+    struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry; };
+    struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);
+    if(!q) return 0;
+    memset(q,0,sizeof(*q));int found=0;struct ndp_manifest *m=0;
+    if(vfs_table_init(&s->vfs,&q->reader.table,2)) goto done;
+    for(unsigned pass=0;pass<2 && (!pass || found);pass++) {
+        if(!catalog_idle(&q->reader,true)) { found=0;break; }
+        char pattern[180];
+        if(!folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) { found=0;break; }
+        int e=vfs_find_first(&q->reader.table,pattern,FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&q->find,&q->entry);
+        unsigned scanned=0;
+        while(!e && scanned++<4096) {
+            const char *name=q->entry.name;size_t n=strlen(name);
+            if(m) { ndis_package_release(m);m=0; }
+            if((q->entry.attr&FAT_ATTR_DIR) && ndp_component(name) && n<64 &&
+               !(n>=6 && !strncmp(name+n-6,".stage",7)) && !(n>=7 && !strncmp(name+n-7,".remove",8)) &&
+               folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
+               (m=package_load(&q->reader)) && ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package))) {
+                if(!pass && m->tail.kind==NDP_KIND_PROTOCOL && ndp_binds(adapter,m) && component_usable(&q->reader,m)) {
+                    if(found) klog("[ndis] protocol %s also binds %s; one protocol per host: not loaded",name,adapter->package);
+                    else {
+                        ksnprintf(path,240,NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
+                        *protocol=m;m=0;found=1;
+                    }
+                } else if(pass && m->tail.kind==NDP_KIND_VIRTUAL && !*virtual_package &&
+                          !memcmp(m->files[m->binary].hash,(*protocol)->files[(*protocol)->binary].hash,32) &&
+                          component_usable(&q->reader,m)) { *virtual_package=m;m=0; }
+            }
+            e=vfs_find_next(&q->reader.table,&q->find,&q->entry);
+        }
+        if(e && e!=-FS_ENOENT && e!=-FS_ENOTDIR) found=0;
+        if(!catalog_idle(&q->reader,false)) found=0;
+    }
+    vfs_table_destroy(&q->reader.table);
+ done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);ndis_package_release(m);
+    if(!found) { ndis_package_release(*protocol);ndis_package_release(*virtual_package);*protocol=*virtual_package=0; }
+    return found;
+}
 int ndis_package_read_file(const struct ndp_manifest *m,unsigned index,void *out,uint32_t bytes)
 {
     struct storage *s=storage_get();

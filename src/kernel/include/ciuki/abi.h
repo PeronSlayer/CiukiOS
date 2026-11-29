@@ -1871,6 +1871,43 @@ struct ciuki_device_children {
 _Static_assert(sizeof(struct ciuki_bus_child) == 1912, "bus child ABI");
 _Static_assert(sizeof(struct ciuki_device_children) == 7920, "device children ABI");
 
+/* fx-ndis round 30 (lead decision 5): the children interface v2, without
+ * the four-child limit. The same size-dispatched query of call 76 (no new
+ * call number; the highest call on main and on the package line remains
+ * 106) returns the devnodes below a PCI function's bus driver a page at a
+ * time: the caller sets version CIUKI_DEVICE_CHILDREN_PAGE_VERSION, size,
+ * the function and first (the index of the first devnode wanted, in the
+ * PnP manager's enumeration order, depth first); the kernel fills the
+ * header as version 1 does, total (every devnode below the function),
+ * count (at most CIUKI_DEVICE_CHILDREN_PAGE, from first) and for each
+ * returned devnode its parent (the devnode index of the bus device that
+ * reported it, CIUKI_BUS_CHILD_ROOT for the function's own bus driver) and
+ * reported (how many children it reported itself in BusRelations: a child
+ * that is a bus). Callers page with first += count until first >= total.
+ * Version 1 stays answered (its first four devnodes). */
+#define CIUKI_DEVICE_CHILDREN_PAGE_VERSION 2u
+#define CIUKI_DEVICE_CHILDREN_PAGE 4u
+#define CIUKI_BUS_CHILD_ROOT 0xffffffffu
+struct ciuki_device_children_page {
+    uint32_t version;
+    uint32_t size;
+    uint32_t bus;
+    uint32_t slot;
+    uint32_t function;
+    uint32_t first;
+    uint32_t total;
+    uint32_t count;
+    uint32_t flags;
+    uint32_t problem;
+    char bus_name[128];
+    char bus_service[32];
+    char reason[80];
+    struct ciuki_bus_child children[4];
+    uint32_t parent[4];
+    uint32_t reported[4];
+};
+_Static_assert(sizeof(struct ciuki_device_children_page) == 7960, "device children page ABI");
+
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
  * Normal-zone watermarks and reclaim counters come from the memory ledger.
  * interactive is true only for the caller owning the visible user console. */

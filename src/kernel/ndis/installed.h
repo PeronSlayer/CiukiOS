@@ -18,4 +18,9 @@ int ndis_installed_service_stop(const struct pci_func *);
  * function (abi.h struct ciuki_device_children; version, size and the
  * function set by the caller, the rest zero). Always 0. */
 int ndis_installed_children(struct ciuki_device_children *);
+/* fx-ndis round 30 (lead decision 5): the same, a page of devnodes from
+ * out->first (abi.h struct ciuki_device_children_page), with total. */
+int ndis_installed_children_page(struct ciuki_device_children_page *);
+/* fx-ndis round 30: a protocol package is loaded in a live NDIS host. */
+bool ndis_installed_components_busy(void);
 #endif

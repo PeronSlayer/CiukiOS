@@ -389,12 +389,13 @@ static int legacy_zero(const struct ndp_manifest *m,uint32_t rules)
     if(rules<6 && !zero(m->destination_names,sizeof(m->destination_names))) return 0;
     if(rules<7 && (m->helper_count || !zero(m->helpers,sizeof(m->helpers)) || !zero(m->capture_seal,32) ||
                    m->tail.helper_phases)) return 0;
+    if(rules<11 && (m->tail.setup_count || m->tail.setup_pool)) return 0;
     return 1;
 }
 int ndp_manifest_file_effects(const struct ndp_manifest *m)
 {
     if(!m || m->version<5) return 0;
-    if(m->delete_count || m->service_delete_count) return 1;
+    if(m->delete_count || m->service_delete_count || ndp_setup_count(m)) return 1;
     for(unsigned i=0;i<m->file_count && i<NDP_FILES;i++) if(m->destinations[i].dirid) return 1;
     return 0;
 }
@@ -419,6 +420,34 @@ static void legacy_hash(const uint8_t *raw,size_t bytes,uint8_t hash[32])
 void ndp_seal(struct ndp_manifest *m) { manifest_hash(m,m->seal); }
 void ndp_legacy_seal(void *raw,size_t bytes)
 { if(raw && bytes>=NDP_V1_BYTES) legacy_hash(raw,bytes,((struct ndp_manifest_v7 *)raw)->seal); }
+/* v11 (fx-ndis round 30): one setup record. Its target resolves as a
+ * DelFiles target does; its text is canonical (NUL padded fixed fields, the
+ * exact field count); a RENAME names another file of the same folder; an
+ * INI entry changes something (an old or a new entry) and no field holds a
+ * line break or a NUL, which would split the INI line it writes. */
+static int padded(const char *s,size_t n) { size_t k=0;while(k<n && s[k]) k++;return k<n && zero(s+k,n-k); }
+static int line_text(const char *s) { for(;*s;s++) if(*s=='\r' || *s=='\n') return 0;return 1; }
+static int setup_valid(const struct ndp_manifest *m,unsigned i)
+{
+    struct ndp_tail_layout l;struct ndp_setup_view v;
+    if(!ndp_tail_layout(m,&l) || !ndp_setup_at(m,i,&v)) return 0;
+    const struct ndp_setup *r=&l.setups[i];
+    const uint32_t flags=v.flags&~NDP_DEST_CLASS_INSTALL;
+    if(!padded(r->inf,sizeof(r->inf)) || !padded(r->section,sizeof(r->section)) || !padded(r->subdir,sizeof(r->subdir)) ||
+       !padded(r->name,sizeof(r->name)) || !ndp_component(r->inf) || !r->section[0] ||
+       !destination_known(m,v.dirid,v.subdir) || !destination_dir(m,v.dirid,r->subdir,sizeof(r->subdir)) ||
+       !destination_leaf(m,r->name,sizeof(r->name))) return 0;
+    for(unsigned f=0;f<v.fields;f++) if(!line_text(v.field[f])) return 0;
+    switch(v.kind) {
+    case NDP_SETUP_RENAME:
+        return !flags && ndp_long_name(v.field[0]) && !same_id(v.field[0],v.name);
+    case NDP_SETUP_INI:
+        return flags<=3 && v.field[0][0] && (v.field[1][0] || v.field[2][0]) && (flags<2 || (v.field[1][0] && v.field[2][0]));
+    case NDP_SETUP_INI_FIELDS:
+        return flags<=3 && v.field[0][0] && v.field[1][0] && (v.field[2][0] || v.field[3][0]);
+    default:return 0;
+    }
+}
 /* The tail regions are exactly the record length, each datum sits at its
  * canonical offset and padding is zero, so one manifest has one byte image
  * (and one seal). */
@@ -426,8 +455,18 @@ static int tail_valid(const struct ndp_manifest *m)
 {
     struct ndp_tail_layout l;
     if(!ndp_tail_layout(m,&l) || !zero(l.head->reserved,sizeof(l.head->reserved))) return 0;
+    {
+        uint32_t at=0;
+        for(unsigned i=0;i<l.head->setup_count;i++) {
+            const struct ndp_setup *r=&l.setups[i];
+            if(r->offset!=at || ndp_pad4(r->bytes)>l.head->setup_pool-at || !setup_valid(m,i) ||
+               !zero(l.setup_pool+at+r->bytes,ndp_pad4(r->bytes)-r->bytes)) return 0;
+            at+=ndp_pad4(r->bytes);
+        }
+        if(at!=l.head->setup_pool) return 0;
+    }
     /* Round 26: a known kind; a converted v1-v8 record is a miniport's. */
-    if(l.head->kind>NDP_KIND_CHILD || (m->origin.version && m->origin.version<9 && l.head->kind)) return 0;
+    if(l.head->kind>NDP_KIND_VIRTUAL || (m->origin.version && m->origin.version<9 && l.head->kind)) return 0;   /* round 30: PROTOCOL, VIRTUAL */
     for(unsigned pass=0;pass<2;pass++) {
         unsigned count=pass?m->effect_count:m->parameter_count;uint32_t at=0,pool=pass?l.head->effect_pool:l.head->value_pool;
         const uint8_t *data=pass?l.effect_pool:l.value_pool;
@@ -447,7 +486,9 @@ static int origin_valid(const struct ndp_manifest *m)
 {
     const struct ndp_origin *o=&m->origin;
     if(!o->version) return zero(o,sizeof(*o));
-    if(o->version>9 || o->reserved || ndp_file_bytes(o->version,o->manifest_bytes)!=o->manifest_bytes) return 0;
+    if(o->version>10 || o->reserved || ndp_file_bytes(o->version,o->manifest_bytes)!=o->manifest_bytes) return 0;
+    /* fx-ndis round 30: v10, the v11 record itself (no setup records). */
+    if(o->version==10) return o->registry_bytes==ndp_registry_bytes(m) && o->manifest_bytes==m->size;
     if(o->version<=7) return o->registry_bytes==(size_t)m->parameter_count*sizeof(struct ndp_parameter);
     /* fx-ndis round 27: v9, the v10 header without the class fields. */
     if(o->version==9)
@@ -482,6 +523,10 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
 #undef CHECK
     /* Round 26: a child package names its child's device ID. */
     if(m->tail.kind==NDP_KIND_CHILD && !ndp_child_id(m->hardware_id)) return 0;
+    /* Round 30 (stage (b)): a component installed without a device names
+     * its component ID and no device. */
+    if(m->tail.kind>NDP_KIND_VIRTUAL) return 0;
+    if(ndp_root_kind(m->tail.kind) && (!ndp_component_id(m->hardware_id) || !zero(&m->device,sizeof(m->device)))) return 0;
     /* Round 17: DIRID 1's folder; a converted v1-v8 record has none. */
     if(!ndp_media_valid(m->media) || (m->origin.version && m->origin.version<9 && m->media[0])) return 0;
     /* Round 27 (v10): the INF's setup class. A miniport or child package
@@ -489,7 +534,9 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
      * record has none. */
     if(!ndp_class_name_valid(m->class_name) || !ndp_class_guid_valid(m->class_guid) ||
        !m->class_name[0]!=!m->class_guid[0]) return 0;
-    if(m->tail.kind!=NDP_KIND_BUS?memcmp(m->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS)) ||
+    if(m->tail.kind==NDP_KIND_PROTOCOL?memcmp(m->class_name,NDP_NETTRANS_CLASS,sizeof(NDP_NETTRANS_CLASS)) ||
+                                       memcmp(m->class_guid,NDP_NETTRANS_CLASS_GUID,sizeof(NDP_NETTRANS_CLASS_GUID)):
+       m->tail.kind!=NDP_KIND_BUS?memcmp(m->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS)) ||
                                   memcmp(m->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID)):
        !m->class_name[0] && m->origin.version!=9) return 0;
     if(!ndp_component(m->package) || !ndp_component(m->service) || !ndp_component(m->inf) ||
@@ -529,6 +576,58 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     }
     manifest_hash(m,hash);
     return !memcmp(hash,m->seal,32);
+}
+/* fx-ndis round 30 (stage (b)): NetCfg's binding interfaces (package.h). */
+static unsigned char lower_case(unsigned char c) { return c>='A' && c<='Z'?(unsigned char)(c+32):c; }
+int ndp_interface_range(const struct ndp_manifest *m,int upper,char *out,size_t capacity)
+{
+    if(!m || !out || !capacity) return 0;
+    out[0]=0;
+    const char *want=upper?"UpperRange":"LowerRange";
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(m,i,&v)) return 0;
+        if(v.type!=NDP_STRING || !ciuki_ndis_ansi_compare(v.key,"adapter/Ndi\\Interfaces",0) ||
+           !ciuki_ndis_ansi_compare(v.name,want,0)) continue;
+        if(!v.bytes || v.bytes>capacity || v.data[v.bytes-1]) return 0;
+        memcpy(out,v.data,v.bytes);return 1;
+    }
+    return 0;
+}
+/* The next comma-separated name of list from *at, blanks trimmed. */
+static int range_next(const char **at,const char **name,size_t *n)
+{
+    const char *s=*at;
+    while(*s==' ' || *s=='\t' || *s==',') s++;
+    if(!*s) return 0;
+    const char *e=s;while(*e && *e!=',') e++;
+    *at=e;
+    while(e>s && (e[-1]==' ' || e[-1]=='\t')) e--;
+    *name=s;*n=(size_t)(e-s);return 1;
+}
+static int range_same(const char *a,size_t an,const char *b,size_t bn)
+{
+    if(an!=bn) return 0;
+    for(size_t i=0;i<an;i++) if(lower_case((unsigned char)a[i])!=lower_case((unsigned char)b[i])) return 0;
+    return 1;
+}
+int ndp_ranges_bind(const char *lower_upper,const char *upper_lower)
+{
+    if(!lower_upper || !upper_lower) return 0;
+    const char *a=lower_upper,*x;size_t xn;
+    while(range_next(&a,&x,&xn)) {
+        if(range_same(x,xn,"noupper",7) || range_same(x,xn,"nolower",7)) continue;
+        const char *b=upper_lower,*y;size_t yn;
+        while(range_next(&b,&y,&yn)) if(range_same(x,xn,y,yn)) return 1;
+    }
+    return 0;
+}
+int ndp_binds(const struct ndp_manifest *lower,const struct ndp_manifest *upper)
+{
+    char up[256],low[256];
+    if(!lower || !upper || upper->tail.kind!=NDP_KIND_PROTOCOL || lower->tail.kind==NDP_KIND_PROTOCOL ||
+       lower->tail.kind==NDP_KIND_BUS) return 0;
+    return ndp_interface_range(lower,1,up,sizeof(up)) && ndp_interface_range(upper,0,low,sizeof(low)) && ndp_ranges_bind(up,low);
 }
 int ndp_manifest_local_only(const struct ndp_manifest *m)
 {
@@ -608,7 +707,7 @@ size_t ndp_upgrade_bytes(const void *raw,size_t bytes,size_t raw_capacity)
     if(!raw || bytes<8 || raw_capacity<bytes) return 0;
     uint32_t version=raw_word(raw,0),size=raw_word(raw,4);
     if(!ndp_file_bytes(version,size) || ndp_file_bytes(version,size)!=bytes) return 0;
-    if(version==NDP_VERSION) return bytes;
+    if(version==NDP_VERSION || version==10) return bytes;
     if(version==9) return bytes+(NDP_V10_HEADER_BYTES-NDP_V9_HEADER_BYTES);
     if(raw_capacity<NDP_V7_BYTES) return 0;
     const struct ndp_manifest_v7 *r=raw;
@@ -633,6 +732,26 @@ int ndp_upgrade(const void *raw,size_t bytes,size_t raw_capacity,struct ndp_mani
     if(version==NDP_VERSION) {
         memcpy(out,raw,bytes);
         return zero(&out->origin,sizeof(out->origin)) && ndp_manifest_valid(out);
+    }
+    if(version==10) {
+        /* fx-ndis round 30: a v10 file is the v11 record with no setup
+         * records (its tail's former reserved bytes are zero). Its own seal
+         * (every byte but the seal) and zero origin are checked on the
+         * file; origin then binds it. */
+        const size_t seal_at=offsetof(struct ndp_manifest,seal);
+        struct sha256_ctx ctx;uint8_t hash[32];
+        memcpy(out,raw,bytes);
+        if(!zero(&out->origin,sizeof(out->origin)) || out->tail.setup_count || out->tail.setup_pool) return 0;
+        sha256_init(&ctx);sha256_update(&ctx,in,seal_at);sha256_update(&ctx,in+seal_at+32,bytes-seal_at-32);sha256_final(&ctx,hash);
+        if(memcmp(hash,in+seal_at,32)) return 0;
+        out->version=NDP_VERSION;
+        struct ndp_origin *origin=&out->origin;
+        origin->version=10;origin->manifest_bytes=(uint32_t)bytes;memcpy(origin->seal,in+seal_at,32);
+        origin->registry_bytes=(uint32_t)ndp_registry_bytes(out);
+        if(!origin->registry_bytes && out->parameter_count) return 0;
+        sha256_init(&ctx);sha256_update(&ctx,NDP_TAIL(out),origin->registry_bytes);sha256_final(&ctx,origin->registry);
+        ndp_seal(out);
+        return ndp_manifest_valid(out);
     }
     if(version==9) {
         /* fx-ndis round 27 (lead decision 5): a v9 file is the v10 record
@@ -775,6 +894,8 @@ static size_t build_bytes(const struct ndp_build *b)
     total+=(size_t)b->count*sizeof(struct ndp_value)+(size_t)b->effect_count*sizeof(struct ndp_effect);
     for(unsigned i=0;i<b->count;i++) total+=ndp_pad4(b->values[i].bytes);
     for(unsigned i=0;i<b->effect_count;i++) total+=ndp_pad4(b->effects[i].value.bytes);
+    total+=(size_t)b->setup_count*sizeof(struct ndp_setup);
+    for(unsigned i=0;i<b->setup_count;i++) total+=ndp_pad4(b->setups[i].record.bytes);
     return total;
 }
 static int entry_set(struct ndp_entry *e,const char *key,const char *name,uint32_t type,const uint8_t *data,uint32_t bytes)
@@ -832,12 +953,41 @@ int ndp_build_effect(struct ndp_build *b,const struct ndp_effect_view *v)
     if(build_bytes(b)>NDP_MANIFEST_MAX) { b->effect_count--;free(e->value.data);memset(e,0,sizeof(*e));return -E2BIG; }
     return 0;
 }
+int ndp_build_setup(struct ndp_build *b,const struct ndp_setup_view *v)
+{
+    unsigned want=v?NDP_SETUP_FIELDS(v->kind):0;
+    if(!b || !want || !v->inf || !v->section || !v->subdir || !v->name || strlen(v->inf)>=64 || strlen(v->section)>=96 ||
+       strlen(v->subdir)>=64 || strlen(v->name)>=64) return -EINVAL;
+    size_t bytes=0;
+    for(unsigned f=0;f<want;f++) {
+        if(!v->field[f]) return -EINVAL;
+        size_t n=strlen(v->field[f]);
+        if(n>=NDP_SETUP_FIELD_MAX) return -E2BIG;
+        bytes+=n+1;
+    }
+    if(b->setup_count==b->setup_cap) {
+        unsigned cap=b->setup_cap?b->setup_cap*2:16;
+        if(cap>(1u<<20)) return -E2BIG;
+        struct ndp_entry_setup *grown=realloc(b->setups,cap*sizeof(*grown));if(!grown) return -ENOMEM;
+        b->setups=grown;b->setup_cap=cap;
+    }
+    struct ndp_entry_setup *e=&b->setups[b->setup_count];memset(e,0,sizeof(*e));
+    e->data=malloc(bytes);if(!e->data) return -ENOMEM;
+    size_t at=0;
+    for(unsigned f=0;f<want;f++) { size_t n=strlen(v->field[f])+1;memcpy(e->data+at,v->field[f],n);at+=n; }
+    e->record.kind=v->kind;e->record.flags=v->flags;e->record.dirid=v->dirid;e->record.line=v->line;e->record.bytes=(uint32_t)bytes;
+    strcpy(e->record.inf,v->inf);strcpy(e->record.section,v->section);strcpy(e->record.subdir,v->subdir);strcpy(e->record.name,v->name);
+    b->setup_count++;
+    if(build_bytes(b)>NDP_MANIFEST_MAX) { b->setup_count--;free(e->data);memset(e,0,sizeof(*e));return -E2BIG; }
+    return 0;
+}
 void ndp_build_free(struct ndp_build *b)
 {
     if(!b) return;
     for(unsigned i=0;i<b->count;i++) free(b->values[i].data);
     for(unsigned i=0;i<b->effect_count;i++) free(b->effects[i].value.data);
-    free(b->values);free(b->effects);memset(b,0,sizeof(*b));
+    for(unsigned i=0;i<b->setup_count;i++) free(b->setups[i].data);
+    free(b->values);free(b->effects);free(b->setups);memset(b,0,sizeof(*b));
 }
 int ndp_build_load(struct ndp_build *b,const struct ndp_manifest *m)
 {
@@ -852,6 +1002,11 @@ int ndp_build_load(struct ndp_build *b,const struct ndp_manifest *m)
         struct ndp_effect_view v;int e;
         if(!ndp_effect_at(m,i,&v)) { ndp_build_free(b);return -EILSEQ; }
         if((e=ndp_build_effect(b,&v))) { ndp_build_free(b);return e; }
+    }
+    for(unsigned i=0;i<ndp_setup_count(m);i++) {
+        struct ndp_setup_view v;int e;
+        if(!ndp_setup_at(m,i,&v)) { ndp_build_free(b);return -EILSEQ; }
+        if((e=ndp_build_setup(b,&v))) { ndp_build_free(b);return e; }
     }
     b->helper_phases=0;
     for(unsigned i=0;i<m->helper_count && i<NDP_HELPERS;i++) b->helper_phases|=ndp_helper_phases(m,i)<<(2*i);
@@ -887,6 +1042,13 @@ int ndp_build_finish_into(const struct ndp_build *b,struct ndp_manifest *m,size_
         put_value(&r->value,&e->value,effect_pool,&at);
     }
     t->effect_pool=at;t->helper_phases=b->helper_phases;
+    struct ndp_setup *setups=(struct ndp_setup *)(effect_pool+at);
+    uint8_t *setup_pool=(uint8_t *)(setups+b->setup_count);at=0;
+    for(unsigned i=0;i<b->setup_count;i++) {
+        setups[i]=b->setups[i].record;setups[i].offset=at;
+        memcpy(setup_pool+at,b->setups[i].data,b->setups[i].record.bytes);at+=ndp_pad4(b->setups[i].record.bytes);
+    }
+    t->setup_count=b->setup_count;t->setup_pool=at;
     return 0;
 }
 int ndp_build_finish(const struct ndp_build *b,const struct ndp_manifest *header,struct ndp_manifest **out)

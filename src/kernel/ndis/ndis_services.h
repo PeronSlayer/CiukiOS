@@ -5,6 +5,7 @@
 #include "user_memory.h"
 #include "configuration.h"
 #include "binding.h"
+struct ndis_upper;
 enum ndis_service_operation {
 #define ND(name,args,bytes,implemented) NDIS_OP_##name,
 #include "ndis_exports.def"
@@ -57,7 +58,13 @@ struct ndis_services {
      * Handles reference a bounded prefix of an adapter/ key in this snapshot.
      * A zero length is the implicit adapter root, including an empty package. */
     const struct ndp_manifest *parameters;
-    struct { uint32_t handle;uint16_t index,length;bool service; } configuration[16]; /* service: the "service/" view */
+    /* view 0: the adapter's "adapter/" keys; 1: the "service/" view
+     * (NdisOpenProtocolConfiguration); 2 (round 30): an IM virtual
+     * miniport's own driver key, "virtual/". */
+    /* 3 (round 30, lead decision 1): a protocol's per-binding key,
+     * Services\<protocol>\Parameters\Adapters\<adapter> ("binding/<adapter>"
+     * values of the protocol package's record); binding: that adapter key. */
+    struct { uint32_t handle;uint16_t index,length;uint8_t view;char binding[NDIS_BIND_NAME]; } configuration[16];
     struct { uint32_t address,handle; } config_value[32];
     uint32_t resource_list,instance_string;
     struct { uint32_t handle,buffer,bytes;bool mapped; } file[NDIS_FILES];
@@ -75,6 +82,26 @@ struct ndis_services {
      * engine (binding.h), owned by the host; NULL: the protocol and NdisIM
      * calls answer NDIS_STATUS_NOT_SUPPORTED / FAILURE. */
     struct ndis_binding *binding;
+    /* fx-ndis round 30: the host's miniports (upper.h); NdisM* calls are
+     * routed to the one their adapter handle names. NULL: only miniport. */
+    struct ndis_upper *upper;
+    /* Round 30: the protocol package's record ("binding/" values); NULL:
+     * the host's own package (a protocol and its adapter's miniport in one
+     * package, or no protocol). */
+    const struct ndp_manifest *protocol_parameters;
+    /* Round 30 (stage (b)): the virtual-miniport package's record (an IM's
+     * NDP_KIND_VIRTUAL package): view 2 reads its "adapter/" values (the
+     * virtual adapter's driver key); NULL: the host package's "virtual/"
+     * values. With protocol_parameters a separate NDP_KIND_PROTOCOL record,
+     * NdisOpenProtocolConfiguration on Services\<its service> opens view 4,
+     * that record's "service/" values. */
+    const struct ndp_manifest *virtual_parameters;
+    /* Round 30 (stage (b)): component_entry is set while a component
+     * driver's DriverEntry runs (installed.c); its NdisMInitializeWrapper
+     * then returns component_wrapper (pool), a wrapper of its own, and
+     * NdisMRegisterUnloadHandler on it records component_unload. */
+    bool component_entry,component_wrapper_closed;
+    uint32_t component_wrapper,component_unload;
 };
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);
 int ndis_services_init(struct ndis_services *,struct ndis_miniport *,const struct ndis_service_ops *,uint32_t veneer_base);
@@ -85,5 +112,9 @@ uint32_t ndis_service(struct ndis_services *,uint32_t operation,uint32_t argumen
  * drivers/network/ndis/ndis/miniport.c NdisIPnPStartDevice, hardware.c):
  * with none, the queries fail with NDIS_STATUS_FAILURE and the property's
  * lists are NULL. 0 when the lists are invalid. */
+/* Round 30: an IM virtual miniport's block gets the same NDIS macro slots
+ * (NdisMIndicateReceivePacket, NdisMSendComplete, ...) as the physical
+ * miniport's. */
+int ndis_services_attach(struct ndis_services *,struct ndis_miniport *);
 int ndis_services_child_resources(struct ndis_services *,uint32_t raw,uint32_t translated,uint32_t bytes);
 #endif

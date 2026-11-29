@@ -39,6 +39,10 @@ _Static_assert(offsetof(struct dp_plan,tail_room)==offsetof(struct dp_plan,manif
 /* Fetch relative INF bytes from the selected directory. Caller frees output. */
 typedef int (*dp_fetch)(void *,const char *,uint8_t **,size_t *);
 int dp_parse(struct dp_plan *,const char *inf,const struct ndp_device *,unsigned nt_minor,dp_fetch,void *,char reason[160]);
+/* fx-ndis round 30: the reader of the machine's INI files an Ini2Reg entry
+ * moves into the registry (a Win32 path, "C:\\WINDOWS\\WIN.INI"; -ENOENT
+ * when absent). Unset: an Ini2Reg entry finds no INI and moves nothing. */
+void dp_set_ini_reader(dp_fetch,void *);
 /* NT installation language, not the process/UI language. Supported machine
  * locales share CP1252. dp_parse supplies the default English locale. */
 int dp_parse_language(struct dp_plan *,const char *,const struct ndp_device *,unsigned nt_minor,
@@ -60,6 +64,16 @@ int dp_parse_media(struct dp_plan *,const char *,const struct ndp_device *,unsig
  * class with [ClassInstall32]) NT INF as NDP_KIND_BUS. */
 int dp_parse_child_media(struct dp_plan *,const char *inf,const struct ndp_device *,const char *hardware,const char *compatible,
                          unsigned nt_minor,uint32_t language,const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
+/* fx-ndis round 30 (Intel ANS stage (b)): a network component installed
+ * without a device by its component ID (the first ID of an INF model row,
+ * case-insensitive), as Windows' INetCfgClassSetup::Install does: a
+ * NetTrans INF becomes NDP_KIND_PROTOCOL, a Net INF whose install declares
+ * NCF_VIRTUAL NDP_KIND_VIRTUAL (package.h); NT install only; the package is
+ * named <INF stem>-<component ID in lower case>. Both must declare their
+ * Ndi\\Interfaces ranges; a protocol's Ndi\\Service must be the service
+ * its INF adds (AddService flags 0 accepted for it). */
+int dp_parse_component_media(struct dp_plan *,const char *inf,const char *component,unsigned nt_minor,uint32_t language,
+                             const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
 /* Machine settings only. Missing file uses English; other I/O errors refuse.
  * The explicit path also permits host fixtures without touching host settings. */
 int dp_machine_language(const char *path,uint32_t *language);

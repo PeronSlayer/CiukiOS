@@ -4178,6 +4178,15 @@ int ndis_nt_pnp_end(struct ndis_nt_services *s,uint32_t returned,uint32_t *statu
     if(device_reference(s,s->pnp_call.top,false,&count)!=1) { (void)fault(s,"nt-pnp-dereference");return -1; }
     return 1;
 }
+int ndis_nt_pnp_relations_count(struct ndis_nt_services *s,uint32_t information,unsigned *count)
+{
+    if(!s || !s->runtime || !count) return 0;
+    *count=0;
+    if(!information) return 1;
+    uint32_t n=0;
+    if(!rd(s,information,&n,4) || n>NDIS_NT_DEVICES) { (void)fault(s,"nt-pnp-relations");return 0; }
+    *count=n;return 1;
+}
 int ndis_nt_pnp_relations(struct ndis_nt_services *s,uint32_t information,uint32_t *out,unsigned capacity,unsigned *count)
 {
     if(!s || !s->runtime || !count || (capacity && !out)) return 0;

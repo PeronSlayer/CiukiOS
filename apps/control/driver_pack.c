@@ -73,6 +73,15 @@ struct parser {
      * the package is NDP_KIND_CHILD. bus: a bus driver's INF. */
     const char *child_hardware,*child_compatible;
     int bus;
+    /* fx-ndis round 30 (Intel ANS stage (b)): a network component
+     * installed by its component ID without a device, as
+     * INetCfgClassSetup::Install selects the INF model of that ID: a NetTrans
+     * INF becomes NDP_KIND_PROTOCOL, a Net INF with NCF_VIRTUAL
+     * NDP_KIND_VIRTUAL (package.h). characteristics: the install section's
+     * Characteristics (NCF_*). */
+    const char *component;
+    uint32_t characteristics;
+    int nettrans;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -625,7 +634,11 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
             if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) return -EINVAL;
             int n=fields(d,line,expanded,parts,16); if(n<2) return fail(p,_("Malformed model hardware IDs."));
             for(int k=1;k<n;k++) {
-                int r=(int)(p->child_hardware?child_rank(p,parts[k],(unsigned)k):ndp_id_rank(parts[k],&m->device,k>1)); if(!r) continue;
+                /* Round 30: a component's model row names its component ID
+                 * (case-insensitive, as SetupAPI compares IDs); only the
+                 * first ID field is the component's. */
+                int r=(int)(p->component?(k==1 && equal(parts[k],p->component)):
+                            p->child_hardware?child_rank(p,parts[k],(unsigned)k):ndp_id_rank(parts[k],&m->device,k>1)); if(!r) continue;
                 if(r>best_id || (r==best_id && rank>best_os)) {
                     if(copy(m->models,sizeof(m->models),section) || copy(m->install,sizeof(m->install),parts[0]) ||
                        copy(m->hardware_id,sizeof(m->hardware_id),parts[k])) return fail(p,_("Model metadata too long."));
@@ -634,7 +647,8 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
             }
         }
     }
-    if(!best_id) return fail(p,p->child_hardware?_("No model matches the child device's IDs."):_("No exact PCI hardware ID and NT 5.x x86 model match."));
+    if(!best_id) return fail(p,p->component?_("No model of the INF has that component ID."):
+                               p->child_hardware?_("No model matches the child device's IDs."):_("No exact PCI hardware ID and NT 5.x x86 model match."));
     if(ambiguous) return fail(p,_("Ambiguous model selection; select an unambiguous INF."));
     /* Other devices and lower-ranked matches do not supply the selected
      * description. Decode that one label after ranking is complete. */
@@ -892,6 +906,28 @@ static int coinstaller_value(struct parser *p,char **v,int n,uint32_t phase)
     }
     return 0;
 }
+/* One AddReg line's fields (at least four): round 30, also an Ini2Reg
+ * value, which SetupX writes as an AddReg line would. */
+static int addreg_row(struct parser *p,struct document *d,const char *section,unsigned i,const char *view,char **v,int n)
+{
+    /* Round 27: HKR of [ClassInstall32] is the class key (Microsoft
+     * "INF ClassInstall32 Section"; Wine 10.0 SetupDiInstallClassW
+     * passes the class key as the relative root). */
+    char class_path[160];
+    if(p->class_key[0] && equal(v[0],"HKR")) {
+        if((*v[1] && !ndp_registry_path(v[1])) ||
+           snprintf(class_path,sizeof(class_path),"%s%s%s",p->class_key,*v[1]?"\\":"",v[1])>=128)
+            return fail(p,_("Invalid global registry root, flags or path."));
+        v[0]="HKLM";v[1]=class_path; /* l10n-ignore: registry root */
+    }
+    /* The driver key (HKR of the install and its CoInstallers section). */
+    if((p->coinstallers || !strcmp(view,"adapter/")) && equal(v[0],"HKR") && !*v[1] && equal(v[2],"CoInstallers32")) {
+        if(coinstaller_value(p,v,n,p->coinstallers?NDP_HELPER_REGISTERED:NDP_HELPER_INSTALLED)) return -EINVAL;
+    } else if(n>0 && !equal(v[0],"HKR")) {
+        if(global_addreg(p,d,section,i,v,n)) return -EINVAL;
+    } else if(parameter(p,view,v,n)) return -EINVAL;
+    return 0;
+}
 static int addreg(struct parser *p,struct document *d,const char *section,const char *view)
 {
     struct addreg_scratch *scratch __attribute__((cleanup(addreg_scratch_free)))=addreg_scratch_new(d);
@@ -906,22 +942,7 @@ static int addreg(struct parser *p,struct document *d,const char *section,const 
         /* Missing optional subkey/name/flags fields have their empty defaults.
          * Data parsing still distinguishes omitted data from malformed data. */
         while(n<4) v[n++]="";
-        /* Round 27: HKR of [ClassInstall32] is the class key (Microsoft
-         * "INF ClassInstall32 Section"; Wine 10.0 SetupDiInstallClassW
-         * passes the class key as the relative root). */
-        char class_path[160];
-        if(p->class_key[0] && equal(v[0],"HKR")) {
-            if((*v[1] && !ndp_registry_path(v[1])) ||
-               snprintf(class_path,sizeof(class_path),"%s%s%s",p->class_key,*v[1]?"\\":"",v[1])>=128)
-                return fail(p,_("Invalid global registry root, flags or path."));
-            v[0]="HKLM";v[1]=class_path; /* l10n-ignore: registry root */
-        }
-        /* The driver key (HKR of the install and its CoInstallers section). */
-        if((p->coinstallers || !strcmp(view,"adapter/")) && equal(v[0],"HKR") && !*v[1] && equal(v[2],"CoInstallers32")) {
-            if(coinstaller_value(p,v,n,p->coinstallers?NDP_HELPER_REGISTERED:NDP_HELPER_INSTALLED)) return -EINVAL;
-        } else if(n>0 && !equal(v[0],"HKR")) {
-            if(global_addreg(p,d,section,i,v,n)) return -EINVAL;
-        } else if(parameter(p,view,v,n)) return -EINVAL;
+        if(addreg_row(p,d,section,i,view,v,n)) return -EINVAL;
     }
     return 0;
 }
@@ -1178,6 +1199,179 @@ static int delfiles(struct parser *p,struct document *d,const char *section)
     }
     return 0;
 }
+/* ---- fx-ndis round 30 (round 29 lead decision 2): RenFiles, UpdateInis,
+ * UpdateIniFields and Ini2Reg, as SetupAPI and SetupX process an install
+ * section (Microsoft "INF RenFiles Directive", "INF UpdateInis Directive",
+ * "INF UpdateIniFields Directive", "INF Ini2Reg Directive"; Windows 98
+ * Resource Kit appendix C; Wine 10.0 dlls/setupapi/install.c and queue.c).
+ * Each entry becomes a v11 setup record (package.h) that the SYSTEM
+ * transaction applies, records and rolls back; Ini2Reg becomes registry
+ * effects through the REGISTRY participant, as an AddReg line would. ---- */
+static dp_fetch ini_reader;static void *ini_reader_ctx;
+void dp_set_ini_reader(dp_fetch read,void *ctx) { ini_reader=read;ini_reader_ctx=ctx; }
+static int setup_record(struct parser *p,struct document *d,const char *section,unsigned row,uint32_t kind,uint32_t flags,
+                        uint32_t dirid,const char *subdir,const char *name,const char *const *field)
+{
+    char inf[64],sec[96];
+    if(copy(inf,sizeof(inf),d->name) || copy(sec,sizeof(sec),section)) return fail(p,_("Install section name too long."));
+    struct ndp_setup_view v={.kind=kind,.flags=flags|(p->class_key[0]?NDP_DEST_CLASS_INSTALL:0u),.dirid=dirid,.line=row+1,
+                             .inf=inf,.section=sec,.subdir=subdir,.name=name,.fields=NDP_SETUP_FIELDS(kind)};
+    size_t bytes=0;
+    for(unsigned f=0;f<v.fields;f++) { v.field[f]=field[f];bytes+=strlen(field[f])+1; }
+    /* The same entry reached twice (a section several directives or Needs
+     * name) is one change, as the file queue holds one operation. */
+    for(unsigned i=0;i<p->build.setup_count;i++) {
+        const struct ndp_entry_setup *e=&p->build.setups[i];size_t at=0;int same=e->record.kind==kind && e->record.flags==v.flags &&
+            e->record.dirid==dirid && equal(e->record.subdir,subdir) && equal(e->record.name,name) && e->record.bytes==bytes;
+        for(unsigned f=0;same && f<v.fields;f++) { same=!strcmp((const char *)e->data+at,field[f]);at+=strlen(field[f])+1; }
+        if(same) return 0;
+    }
+    int r=ndp_build_setup(&p->build,&v);
+    return r?build_failed(p,r):0;
+}
+/* An INI file as Windows opens it: a full path (a DIRID substituted into
+ * the field, "%11%\system.ini"; Microsoft: "the directory name should be
+ * given as a logical directory identifier"), or a bare name or relative
+ * path, which the profile API looks up in the Windows directory (DIRID 10).
+ * Recorded as a DelFiles target is: dirid, subdir, name. */
+static int ini_target(struct parser *p,const char *text,uint32_t *dirid,char subdir[64],char name[64])
+{
+    char path[DP_PATH];
+    if(copy(path,sizeof(path),text)) return fail(p,_("Malformed INI file name."));
+    for(char *c=path;*c;c++) if(*c=='/') *c='\\';
+    char *rest=path,drive=0;
+    if(((path[0]|32)>='a' && (path[0]|32)<='z') && path[1]==':') {
+        drive=(char)(path[0]&~32);rest=path+2;
+        if(*rest!='\\') return fail(p,_("Malformed INI file name."));
+        rest++;
+    } else if(path[0]=='\\') return fail(p,_("Malformed INI file name."));
+    char *leaf=strrchr(rest,'\\'),*dir="";
+    if(leaf) { *leaf++=0;dir=rest; } else leaf=rest;
+    if(!ndp_long_name(leaf) || copy(name,64,leaf) || (*dir && !ndp_long_relative(dir))) return fail(p,_("Malformed INI file name."));
+    if(!drive) { *dirid=10;return copy(subdir,64,dir)?fail(p,_("Malformed INI file name.")):0; }
+    *dirid=NDP_DIRID_ABSOLUTE;
+    if(drive=='C') return copy(subdir,64,dir)?fail(p,_("Malformed INI file name.")):0;
+    if(snprintf(subdir,64,"%c:%s%s",drive,*dir?"\\":"",dir)>=64) return fail(p,_("Malformed INI file name."));
+    return 0;
+}
+static int renfiles(struct parser *p,struct document *d,const char *section)
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    if(*section=='@') return fail(p,_("Malformed RenFiles entry."));
+    int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
+    uint32_t dirid;char subdir[64];
+    if(destination(p,d,section,&dirid,subdir)) return -EINVAL;
+    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
+        char *v[8];if(row_text(d,i,scratch->a)) return -EINVAL;
+        /* new-file-name,old-file-name (Microsoft INF RenFiles). */
+        int n=fields(d,scratch->a,scratch->a,v,8);
+        if(n!=2 || !ndp_long_name(v[0]) || !ndp_long_name(v[1]) || equal(v[0],v[1])) return fail(p,_("Malformed RenFiles entry."));
+        const char *field[1]={v[1]};
+        if(setup_record(p,d,section,i,NDP_SETUP_RENAME,0,dirid,subdir,v[0],field)) return -EINVAL;
+    }
+    return 0;
+}
+static int updateinis(struct parser *p,struct document *d,const char *section)
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
+    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
+        char *v[8];if(row_text(d,i,scratch->a)) return -EINVAL;
+        /* ini-file, ini-section, [old-ini-entry], [new-ini-entry], [flags] */
+        int n=fields(d,scratch->a,scratch->a,v,8);uint32_t flags=0,dirid;char subdir[64],name[64];
+        if(n<2 || n>5 || (n>4 && *v[4] && number(v[4],&flags)) || flags>3) return fail(p,_("Malformed UpdateInis entry."));
+        const char *field[3]={v[1],n>2?v[2]:"",n>3?v[3]:""};
+        if(!*v[1] || strlen(v[1])>=96 || (!*field[1] && !*field[2]) || (flags>=2 && (!*field[1] || !*field[2])))
+            return fail(p,_("Malformed UpdateInis entry."));
+        if(ini_target(p,v[0],&dirid,subdir,name) || setup_record(p,d,section,i,NDP_SETUP_INI,flags,dirid,subdir,name,field)) return -EINVAL;
+    }
+    return 0;
+}
+static int updateinifields(struct parser *p,struct document *d,const char *section)
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
+    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
+        char *v[8];if(row_text(d,i,scratch->a)) return -EINVAL;
+        /* ini-file, ini-section, profile-name, [old-field], [new-field], [flags] */
+        int n=fields(d,scratch->a,scratch->a,v,8);uint32_t flags=0,dirid;char subdir[64],name[64];
+        if(n<3 || n>6 || (n>5 && *v[5] && number(v[5],&flags)) || flags>3) return fail(p,_("Malformed UpdateIniFields entry."));
+        const char *field[4]={v[1],v[2],n>3?v[3]:"",n>4?v[4]:""};
+        if(!*v[1] || strlen(v[1])>=96 || !*v[2] || (!*field[2] && !*field[3])) return fail(p,_("Malformed UpdateIniFields entry."));
+        if(ini_target(p,v[0],&dirid,subdir,name) || setup_record(p,d,section,i,NDP_SETUP_INI_FIELDS,flags,dirid,subdir,name,field))
+            return -EINVAL;
+    }
+    return 0;
+}
+/* The entries of one INI section, as GetPrivateProfileSection lists them:
+ * key=value lines (no '=': the key alone, an empty value), comments and
+ * blank lines skipped, the first section of that name. */
+static char *ini_next_line(char *at,char *end,char **line)
+{
+    *line=at;while(at<end && *at!='\n' && *at!='\r') at++;
+    char *stop=at;
+    while(at<end && (*at=='\r' || *at=='\n')) at++;
+    *stop=0;return at;
+}
+static int ini2reg(struct parser *p,struct document *d,const char *section,const char *view)
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
+    for(unsigned row=0;row<d->count;row++) if(equal(d->rows[row].section,section)) {
+        char *v[8];if(row_text(d,row,scratch->a)) return -EINVAL;
+        /* ini-file, ini-section, [ini-key], reg-root, subkey[, flags] */
+        int n=fields(d,scratch->a,scratch->a,v,8);uint32_t flags=0,dirid;char subdir[64],name[64],path[NDP_MEDIA+8];
+        if(n<5 || n>6 || (n>5 && *v[5] && number(v[5],&flags)) || flags>3 || !*v[1] || strlen(v[1])>=96 ||
+           (!equal(v[3],"HKR") && !global_root(v[3]))) return fail(p,_("Malformed Ini2Reg entry.")); /* l10n-ignore: registry root */
+        if(ini_target(p,v[0],&dirid,subdir,name)) return -EINVAL;
+        if(ndp_destination_win32(&p->plan->manifest,dirid,subdir,name,path,sizeof(path))) return fail(p,_("Malformed INI file name."));
+        /* The INI as it is on this machine when the INF is read (Windows 98
+         * SetupX moves win.ini lines, winver.inf [SUIni2RegSec]); none, or
+         * no such section: nothing to move. */
+        uint8_t *text=NULL;size_t bytes=0;
+        int e=ini_reader?ini_reader(ini_reader_ctx,path,&text,&bytes):-ENOENT;
+        if(e==-ENOENT) continue;
+        if(e) { free(text);return fail(p,_("The INI file of an Ini2Reg entry could not be read.")); }
+        char *buffer=malloc(bytes+1);
+        if(!buffer) { free(text);p->oom=1;return -ENOMEM; }
+        memcpy(buffer,text,bytes);buffer[bytes]=0;free(text);
+        char *at=buffer,*end=buffer+bytes,*line;int in=0,r=0,moved=0;
+        while(!r && at<end) {
+            at=ini_next_line(at,end,&line);
+            char *t=trim(line);
+            if(!*t || *t==';') continue;
+            if(*t=='[') {
+                char *close=strchr(t,']');
+                if(in) break;                                    /* the first section of that name only */
+                if(close) { *close=0;in=equal(trim(t+1),v[1]); }
+                continue;
+            }
+            if(!in) continue;
+            char *eq=strchr(t,'='),*value="";
+            if(eq) { *eq=0;value=trim(eq+1); }
+            char *key=trim(t);
+            if(!*key || (*v[2] && !equal(key,v[2]))) continue;
+            /* Bit 1 clear: "If the specified subkey already exists ... do not
+             * transfer"; recorded as FLG_ADDREG_NOCLOBBER, so an existing
+             * value is kept. Bit 1 set: replaced. REG_SZ, as SetupX writes
+             * profile strings. */
+            char *values[5]={v[3],v[4],key,(flags&2)?"0":"2",value};
+            r=addreg_row(p,d,section,row,view,values,5);
+            /* Bit 0: the line leaves the INI once it is in the registry. */
+            if(!r && (flags&1)) {
+                char old[160];
+                if(snprintf(old,sizeof(old),"%s=",key)>=(int)sizeof(old)) r=fail(p,_("Malformed Ini2Reg entry."));
+                else { const char *field[3]={v[1],old,""};r=setup_record(p,d,section,row,NDP_SETUP_INI,0,dirid,subdir,name,field); }
+            }
+            moved++;
+            if(*v[2]) break;
+        }
+        free(buffer);
+        if(r) return -EINVAL;
+        (void)moved;
+    }
+    return 0;
+}
 static int bitreg(struct parser *p,struct document *d,const char *section,const char *view)
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
@@ -1254,7 +1448,11 @@ static int walk(struct parser *,struct document *,const char *,const char *,int)
 static int service(struct parser *p,struct document *d,char **v,int n)
 {
     struct ndp_manifest *m=&p->plan->manifest; uint32_t flags;
-    if((n!=3 && n!=4) || number(v[1],&flags) || flags!=2 || !ndp_component(v[0]) || m->service[0]) return fail(p,_("Exactly one associated miniport service is required."));
+    /* Round 30: a protocol's service is not a device's function driver:
+     * its AddService need not carry SPSVCINST_ASSOCSERVICE (ANSP2KXP.INF:
+     * "AddService = iANSProtocol, 0, ..."); Ndi\\Service names it. */
+    int protocol=p->nettrans;
+    if((n!=3 && n!=4) || number(v[1],&flags) || (protocol?(flags&~3u)!=0:flags!=2) || !ndp_component(v[0]) || m->service[0]) return fail(p,_("Exactly one associated miniport service is required."));
     copy(m->service,sizeof(m->service),v[0]);
     char binary[192],type[32]; uint32_t t;
     if(expanded_value(d,v[2],"ServiceType",type,sizeof(type)) || number(type,&t) || t!=1 ||
@@ -1292,14 +1490,16 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     /* SetupAPI applies dependencies, deletions, additions, then BitReg. A DelReg
      * appearing after AddReg in the INF must not erase the new defaults. A
      * Services section's DelService lines follow all of its AddService lines. */
-    for(unsigned phase=0;phase<5;phase++)
+    /* Round 30: Ini2Reg before the registry sections, as SetupAPI's
+     * SPINST_INI2REG precedes SPINST_REGISTRY (Wine 10.0 install.c). */
+    for(unsigned phase=0;phase<6;phase++)
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) return -EINVAL;
         char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
         char *key=trim(line);
         if(equal(key,"Include")) continue; /* l10n-ignore: INF keywords */
-        unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:equal(key,"BitReg")?3u: /* l10n-ignore: INF keywords */
-                           equal(key,"DelService")?4u:2u; /* l10n-ignore: INF keywords */
+        unsigned operation=equal(key,"Needs")?0u:equal(key,"Ini2Reg")?1u:equal(key,"DelReg")?2u:equal(key,"BitReg")?4u: /* l10n-ignore: INF keywords */
+                           equal(key,"DelService")?5u:3u; /* l10n-ignore: INF keywords */
         if(operation!=phase) continue;
         char **v=scratch->v; int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) return fail(p,_("Malformed directive list."));
         if(equal(key,"Needs")) { /* l10n-ignore: INF keywords */
@@ -1319,6 +1519,14 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             for(int j=0;j<n;j++) if(copyfiles(p,d,v[j])) return -EINVAL;
         } else if(equal(key,"DelFiles") && mode==0) { /* l10n-ignore: INF keywords */
             for(int j=0;j<n;j++) if(delfiles(p,d,v[j])) return -EINVAL;
+        } else if(equal(key,"RenFiles") && mode==0) { /* l10n-ignore: INF keywords */
+            for(int j=0;j<n;j++) if(renfiles(p,d,v[j])) return -EINVAL;
+        } else if(equal(key,"UpdateInis") && mode==0) { /* l10n-ignore: INF keywords */
+            for(int j=0;j<n;j++) if(updateinis(p,d,v[j])) return -EINVAL;
+        } else if(equal(key,"UpdateIniFields") && mode==0) { /* l10n-ignore: INF keywords */
+            for(int j=0;j<n;j++) if(updateinifields(p,d,v[j])) return -EINVAL;
+        } else if(equal(key,"Ini2Reg") && mode==0) { /* l10n-ignore: INF keywords */
+            for(int j=0;j<n;j++) if(ini2reg(p,d,v[j],view)) return -EINVAL;
         } else if(equal(key,"AddReg") && mode!=1) {
             for(int j=0;j<n;j++) if(addreg(p,d,v[j],view)) return -EINVAL;
         } else if(equal(key,"BitReg") && mode!=1) {
@@ -1327,14 +1535,21 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             if(service(p,d,v,n)) return -EINVAL;
         } else if(equal(key,"DelService") && mode==1) { /* l10n-ignore: INF keywords */
             if(delservice(p,v,n)) return -EINVAL;
-        } else if(mode==2 && (equal(key,"ServiceBinary") || equal(key,"ServiceType") || equal(key,"StartType") || equal(key,"ErrorControl") || equal(key,"DisplayName") || equal(key,"LoadOrderGroup"))) {
-            /* Metadata only; it never controls the host's lifecycle. */
+        } else if(mode==2 && (equal(key,"ServiceBinary") || equal(key,"ServiceType") || equal(key,"StartType") || equal(key,"ErrorControl") || equal(key,"DisplayName") || equal(key,"LoadOrderGroup") ||
+                              equal(key,"Description"))) { /* l10n-ignore: INF keywords */
+            /* Metadata only; it never controls the host's lifecycle. Round
+             * 30: Description, the service's description string (Microsoft
+             * "INF AddService Directive"; ANSP2KXP.INF). */
         } else if(mode==0 && (equal(key,"Characteristics") || equal(key,"BusType"))) { /* l10n-ignore: INF keywords */
             /* Round 26 (lead decision 3): below a bus driver the adapter is its
              * child: NVIDIA's nvenetfd.inf declares NCF_VIRTUAL|NCF_HAS_UI and
              * BusType 1, which Windows' network class installer accepts
              * (NCF_* from netcfgx.h; BusType an INTERFACE_TYPE, 0-15). */
-            uint32_t number_value; if(n!=1 || number(v[0],&number_value) ||
+            uint32_t number_value; if(n!=1 || number(v[0],&number_value)) return fail(p,_("Only physical PCI Ethernet adapters are eligible."));
+            /* Round 30: a component's own characteristics (a NetTrans or a
+             * virtual Net component; checked once its class is known). */
+            if(p->component) { if(equal(key,"Characteristics")) p->characteristics=number_value; } /* l10n-ignore: INF keywords */
+            else if(
                 (p->child_hardware?(equal(key,"Characteristics")?((number_value&~0x80u)!=1 && (number_value&~0x80u)!=4):number_value>15): /* l10n-ignore: INF keywords */
                  (equal(key,"Characteristics") ? (number_value!=4 && number_value!=0x84) : number_value!=5))) return fail(p,_("Only physical PCI Ethernet adapters are eligible.")); /* l10n-ignore: INF keywords */
         } else if(mode==0 && equal(key,"DriverVer")) { /* l10n-ignore: INF keywords */
@@ -1537,6 +1752,15 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
 {
     char guid[96];int has_guid=!expanded_value(d,"Version","ClassGUID",guid,sizeof(guid)); /* l10n-ignore: INF keywords */
     memset(m->class_name,0,sizeof(m->class_name));memset(m->class_guid,0,sizeof(m->class_guid));
+    /* Round 30 (stage (b)): the network protocol class (ANSP2KXP.INF). */
+    if(p->nettrans) {
+        if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,NDP_NETTRANS_CLASS_GUID)))
+            return fail(p,_("Invalid setup class name or GUID."));
+        memset(m->class_guid,0,sizeof(m->class_guid));
+        memcpy(m->class_name,NDP_NETTRANS_CLASS,sizeof(NDP_NETTRANS_CLASS));
+        memcpy(m->class_guid,NDP_NETTRANS_CLASS_GUID,sizeof(NDP_NETTRANS_CLASS_GUID));
+        return 0;
+    }
     if(net) {
         if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,NDP_NET_CLASS_GUID)))
             return fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));
@@ -1566,8 +1790,11 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
  * are removed). Round 28 (lead decision 2): BitReg (after AddReg, as an
  * install section), CopyFiles and DelFiles (NDP_DEST_CLASS_INSTALL: applied
  * by the SYSTEM transaction under the same condition, never owned).
- * RenFiles, UpdateInis, UpdateIniFields and Ini2Reg, which no install
- * section of the importer applies yet, are refused by name. */
+ * Round 30 (round 29 lead decision 2): RenFiles, UpdateInis and
+ * UpdateIniFields likewise (the Resource Kit's [ClassInstall] section lists
+ * them; Microsoft's ClassInstall32 section also Ini2Reg, whose HKR is the
+ * class key), Ini2Reg before the registry sections (SPINST_INI2REG before
+ * SPINST_REGISTRY). */
 static const char *class_install_section(const struct document *d)
 {
     static const char *const names[]={"ClassInstall32.NTx86","ClassInstall32.NT","ClassInstall32"}; /* l10n-ignore: INF keywords */
@@ -1586,14 +1813,16 @@ static int class_install(struct parser *p,struct document *d,const char *class_n
     item.type=NDP_STRING;item.bytes=(uint32_t)strlen(class_name)+1;memcpy(item.data,class_name,item.bytes);
     int r=declared_effect(p,d,section,0,NDP_HKLM,NDP_REG_SET,0,&item);
     /* Round 28 (lead decision 2): SetupAPI's order within the section:
-     * DelReg, AddReg, then BitReg (as walk applies an install section). */
-    for(unsigned phase=0;!r && phase<3;phase++)
+     * DelReg, AddReg, then BitReg (as walk applies an install section);
+     * round 30: files, INI changes and Ini2Reg first (phase 0). */
+    for(unsigned phase=0;!r && phase<4;phase++)
     for(unsigned i=0;!r && i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) { r=-EINVAL;break; }
         char *eq=strchr(line,'='); if(!eq) { r=fail(p,_("Malformed install directive."));break; } *eq++=0;
         char *key=trim(line),**v=scratch->v;
         const unsigned kind=equal(key,"DelReg")?1u:equal(key,"AddReg")?2u:equal(key,"BitReg")?3u: /* l10n-ignore: INF keywords */
-                            equal(key,"CopyFiles")?4u:equal(key,"DelFiles")?5u:0u; /* l10n-ignore: INF keywords */
+                            equal(key,"CopyFiles")?4u:equal(key,"DelFiles")?5u:equal(key,"RenFiles")?6u: /* l10n-ignore: INF keywords */
+                            equal(key,"UpdateInis")?7u:equal(key,"UpdateIniFields")?8u:equal(key,"Ini2Reg")?9u:0u; /* l10n-ignore: INF keywords */
         if(kind>=4) {
             /* Round 28 (lead decision 2): the section's files (SetupAPI's
              * SPINST_FILES, as Wine's SetupDiInstallClassW installs them),
@@ -1601,7 +1830,9 @@ static int class_install(struct parser *p,struct document *d,const char *class_n
              * file for DefaultDestDir. */
             if(phase) continue;
             int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) { r=fail(p,_("Malformed directive list."));break; }
-            for(int j=0;!r && j<n;j++) r=kind==4?copyfiles(p,d,v[j]):delfiles(p,d,v[j]);
+            for(int j=0;!r && j<n;j++)
+                r=kind==4?copyfiles(p,d,v[j]):kind==5?delfiles(p,d,v[j]):kind==6?renfiles(p,d,v[j]):
+                  kind==7?updateinis(p,d,v[j]):kind==8?updateinifields(p,d,v[j]):ini2reg(p,d,v[j],"");
             continue;
         }
         if(!kind) {
@@ -1609,22 +1840,47 @@ static int class_install(struct parser *p,struct document *d,const char *class_n
             char why[160];snprintf(why,sizeof(why),_("The INF's class installation uses %s, which CiukiOS does not apply."),key);
             r=fail(p,why);break;
         }
-        if(kind!=phase+1) continue;
+        if(kind!=phase) continue;
         int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) { r=fail(p,_("Malformed directive list."));break; }
         for(int j=0;!r && j<n;j++) r=kind==1?delreg(p,d,v[j],""):kind==2?addreg(p,d,v[j],""):bitreg(p,d,v[j],"");
     }
     p->class_key[0]=0;
     return r?-EINVAL:0;
 }
+/* Round 30 (stage (b)): a component's install as Windows' network class
+ * installers accept it. A virtual Net component declares NCF_VIRTUAL and no
+ * NCF_PHYSICAL (Microsoft "Installing an Intermediate Driver": the virtual
+ * miniport's INF "must specify NCF_VIRTUAL"); a protocol names its service
+ * in Ndi\\Service (Microsoft "Adding Service-Related Values to the Ndi
+ * Key") and that service is the one its Services section adds; both name
+ * their binding interfaces (Ndi\\Interfaces UpperRange and LowerRange,
+ * "Specifying Binding Interfaces"). */
+static int component_check(struct parser *p,const struct ndp_manifest *m)
+{
+    char upper[256],lower[256],service[64]="";
+    if(m->tail.kind==NDP_KIND_VIRTUAL && (!(p->characteristics&NDP_NCF_VIRTUAL) || (p->characteristics&NDP_NCF_PHYSICAL)))
+        return fail(p,_("A Net component without a device must be virtual (NCF_VIRTUAL)."));
+    if(!ndp_interface_range(m,1,upper,sizeof(upper)) || !ndp_interface_range(m,0,lower,sizeof(lower)))
+        return fail(p,_("The component does not name its binding interfaces."));
+    if(m->tail.kind==NDP_KIND_PROTOCOL) {
+        for(unsigned i=0;i<m->parameter_count;i++) {
+            struct ndp_value_view v;
+            if(ndp_value_at(m,i,&v) && v.type==NDP_STRING && equal(v.key,"adapter/Ndi") && equal(v.name,"Service") && /* l10n-ignore: INF keywords */
+               v.bytes && v.bytes<=sizeof(service) && !v.data[v.bytes-1]) memcpy(service,v.data,v.bytes);
+        }
+        if(!equal(service,m->service)) return fail(p,_("The protocol's Ndi Service is not the service its INF adds."));
+    }
+    return 0;
+}
 static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                       uint32_t language,const char *media,int force_nt,const char *child_hardware,const char *child_compatible,
-                      dp_fetch fetch,void *ctx,char reason[160])
+                      const char *component,dp_fetch fetch,void *ctx,char reason[160])
 {
     if(!plan || !device || !fetch || !reason || minor>2) return -EINVAL;
     memset(plan,0,offsetof(struct dp_plan,tail_room)); reason[0]=0; /* the tail room is written by ndp_build_finish_into */
     struct parser *p=calloc(1,sizeof(*p)); if(!p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser.")); return -ENOMEM; }
     p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;p->force_nt=force_nt;p->dirid_refused=-1;
-    p->child_hardware=child_hardware;p->child_compatible=child_compatible;
+    p->child_hardware=child_hardware;p->child_compatible=child_compatible;p->component=component;
     struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;m->language=language;
     int result=-EINVAL; struct document *d=NULL;
     /* Round 17 (lead decision 1): the media folder, recorded for DIRID 1. */
@@ -1638,6 +1894,16 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
         /* The INF basename is descriptive; BDF makes each adapter's package
          * unique. Round 16: named before any string is expanded (DIRID 1). */
         char stem[33]; size_t len=strcspn(inf,"."); if(len>24) len=24; memcpy(stem,inf,len); stem[len]=0;
+        /* Round 30: a component has no device; its component ID (lower
+         * case, at most 32 characters) names the package instead. */
+        if(component) {
+            char id[33];size_t n=strlen(component);if(n>32) n=32;
+            for(size_t i=0;i<n;i++) id[i]=(char)(component[i]>=0x41 && component[i]<=0x5a?component[i]+32:component[i]);
+            id[n]=0;
+            static const struct ndp_device none;
+            if(!ndp_component_id(component) || memcmp(device,&none,sizeof(none)) ||
+               snprintf(m->package,sizeof(m->package),"%s-%s",stem,id)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
+        } else
         if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
     }
     /* Round 16: the three signatures SetupAPI opens as a Windows 4 INF
@@ -1655,10 +1921,18 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
     net=equal(class_name,"Net"); /* l10n-ignore: INF keywords */
+    /* Round 30 (stage (b)): a component without a device is a NetTrans
+     * protocol or a virtual Net adapter, NT install only (a Windows 98
+     * protocol is a VxD). */
+    if(component) {
+        p->nettrans=equal(class_name,"NetTrans"); /* l10n-ignore: INF keywords */
+        if(!net && !p->nettrans) { fail(p,_("Only NetTrans protocols and virtual Net adapters install without a device."));goto done; }
+        p->force_nt=1;
+    } else
     if(!net && (child_hardware || (!equal(class_name,"System") && !class_install_section(d)))) { /* l10n-ignore: INF keywords */
         fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));goto done;
     }
-    if(!net) { p->bus=1;p->force_nt=1; }
+    if(!net && !component) { p->bus=1;p->force_nt=1; }
     p->win4=!equal(signature,"$Windows NT$"); /* l10n-ignore: INF keywords */
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
@@ -1680,8 +1954,9 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
         if(e) { build_failed(p,e);result=e==-ENOMEM?-ENOMEM:-EINVAL;goto done; }
     }
     /* Round 26: the package's kind (the tail header ndp_build_finish_into wrote). */
-    m->tail.kind=child_hardware?NDP_KIND_CHILD:p->bus?NDP_KIND_BUS:NDP_KIND_MINIPORT;
+    m->tail.kind=component?(p->nettrans?NDP_KIND_PROTOCOL:NDP_KIND_VIRTUAL):child_hardware?NDP_KIND_CHILD:p->bus?NDP_KIND_BUS:NDP_KIND_MINIPORT;
     if(m->tail.kind==NDP_KIND_CHILD && !ndp_child_id(m->hardware_id)) { fail(p,_("No model matches the child device's IDs."));goto done; }
+    if(component && component_check(p,m)) goto done;
     result=0;
  done:
     /* Optional INF lookups use the same missing-value return as an allocation
@@ -1704,16 +1979,35 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
  * undecorated model or install for the device, ...) the NT selection, as
  * CiukiOS loads both. The reason of a failed NT retry that has no NT
  * install at all is the Windows 98 selection's, which says more. */
+static int parse_any(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                     uint32_t language,const char *media,unsigned flags,const char *hardware,const char *compatible,
+                     const char *component,dp_fetch fetch,void *ctx,char reason[160])
+{
+    int e=parse_once(plan,inf,device,minor,language,media,(flags&DP_PARSE_NT_ONLY)!=0,hardware,compatible,component,fetch,ctx,reason);
+    if(e!=-EINVAL || !plan->win4 || (flags&DP_PARSE_NT_ONLY)) return e;
+    char first[160];snprintf(first,sizeof(first),"%s",reason);
+    e=parse_once(plan,inf,device,minor,language,media,1,hardware,compatible,component,fetch,ctx,reason);
+    if(e==-EINVAL && !plan->nt_alternative) snprintf(reason,160,"%s",first);
+    return e;
+}
 static int parse_child(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                        uint32_t language,const char *media,unsigned flags,const char *hardware,const char *compatible,
                        dp_fetch fetch,void *ctx,char reason[160])
+{ return parse_any(plan,inf,device,minor,language,media,flags,hardware,compatible,NULL,fetch,ctx,reason); }
+/* fx-ndis round 30 (Intel ANS stage (b)): driver_pack.h. */
+int dp_parse_component_media(struct dp_plan *plan,const char *inf,const char *component,unsigned minor,uint32_t language,
+                             const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
 {
-    int e=parse_once(plan,inf,device,minor,language,media,(flags&DP_PARSE_NT_ONLY)!=0,hardware,compatible,fetch,ctx,reason);
-    if(e!=-EINVAL || !plan->win4 || (flags&DP_PARSE_NT_ONLY)) return e;
-    char first[160];snprintf(first,sizeof(first),"%s",reason);
-    e=parse_once(plan,inf,device,minor,language,media,1,hardware,compatible,fetch,ctx,reason);
-    if(e==-EINVAL && !plan->nt_alternative) snprintf(reason,160,"%s",first);
-    return e;
+    static const struct ndp_device none;
+    if(!ciuki_ansi_locale_page(language)) {
+        if(reason) snprintf(reason,160,"%s",_("Unsupported system locale for INF installation."));
+        return -EINVAL;
+    }
+    if(!ndp_component_id(component)) {
+        if(reason) snprintf(reason,160,"%s",_("No model of the INF has that component ID."));
+        return -EINVAL;
+    }
+    return parse_any(plan,inf,&none,minor,language,media,flags|DP_PARSE_NT_ONLY,NULL,NULL,component,fetch,ctx,reason);
 }
 static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                           uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
@@ -1999,7 +2293,10 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
      * (its hardware_id, the MatchingDeviceId). */
     char child[sizeof(m->hardware_id)+1]={0};const char *hardware=NULL;
     if(m->tail.kind==NDP_KIND_CHILD) { memcpy(child,m->hardware_id,sizeof(m->hardware_id));hardware=child; }
-    int e=parse_child(parsed,m->inf,&m->device,2,m->language,m->media,0,hardware,NULL,fetch_staged_inf,&source,reason);
+    /* Round 30: a component package is reparsed by its component ID. */
+    char component[sizeof(m->hardware_id)+1]={0};const char *id=NULL;
+    if(ndp_root_kind(m->tail.kind)) { memcpy(component,m->hardware_id,sizeof(m->hardware_id));id=component; }
+    int e=parse_any(parsed,m->inf,&m->device,2,m->language,m->media,id?DP_PARSE_NT_ONLY:0,hardware,NULL,id,fetch_staged_inf,&source,reason);
     if(!e && parsed->win98 && !all_staged(&parsed->manifest,m))
         e=parse_child(parsed,m->inf,&m->device,2,m->language,m->media,DP_PARSE_NT_ONLY,hardware,NULL,fetch_staged_inf,&source,reason);
     if(e) goto done;

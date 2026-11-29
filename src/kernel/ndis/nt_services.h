@@ -66,7 +66,13 @@ enum ndis_nt_view_kind { NDIS_NT_VIEW_NONE=0, NDIS_NT_VIEW_FIRMWARE=1, NDIS_NT_V
 enum { NDIS_CONFIG_KEY_EXISTS=0, NDIS_CONFIG_KEY_TRANSIENT=1, NDIS_CONFIG_KEY_MARK=2 };
 /* nvnetbus.sys (round 23): driver and device objects, device interfaces. */
 #define NDIS_NT_DRIVERS 4u
-#define NDIS_NT_DEVICES 8u
+/* fx-ndis round 30 (lead decision 5): the host's device-object index. The
+ * objects are host-pool memory (IoCreateDevice answers
+ * STATUS_INSUFFICIENT_RESOURCES when the pool or this index is full); 64
+ * entries of 24 bytes index far more devices than one PCI function's host
+ * and its bus children create, so the bus's children are bounded by memory
+ * in practice. Was 8 (rounds 21-29). */
+#define NDIS_NT_DEVICES 64u
 #define NDIS_NT_INTERFACES 4u
 #define NDIS_NT_DRIVER_OBJECT 0xa8u
 #define NDIS_NT_DEVOBJ_EXTENSION 0x2cu
@@ -295,6 +301,10 @@ void ndis_nt_driver_dispatch_init(const struct ndis_nt_services *,uint8_t object
 int ndis_nt_pnp_begin(struct ndis_nt_services *,uint32_t device,uint8_t major,uint8_t minor,const uint32_t parameters[4],
                       uint32_t *routine,uint32_t args[2]);
 int ndis_nt_pnp_end(struct ndis_nt_services *,uint32_t returned,uint32_t *status,uint32_t *information);
+/* Round 30: the number of objects a DEVICE_RELATIONS reports (0 for none),
+ * read before the caller sizes its copy; 0 when unreadable or larger than
+ * the host can hold. */
+int ndis_nt_pnp_relations_count(struct ndis_nt_services *,uint32_t information,unsigned *count);
 int ndis_nt_pnp_relations(struct ndis_nt_services *,uint32_t information,uint32_t *out,unsigned capacity,unsigned *count);
 int ndis_nt_pnp_id(struct ndis_nt_services *,uint32_t information,unsigned type,char *out,unsigned capacity);
 /* Round 26: a block a driver returned in IoStatus.Information (a device

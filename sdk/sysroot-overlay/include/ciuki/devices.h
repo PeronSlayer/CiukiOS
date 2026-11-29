@@ -26,6 +26,11 @@ int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
  * size=sizeof(*children) and the function first. Returns 0 (count 0 when
  * no bus driver serves the function), or -1 with errno. */
 int ciuki_device_children(struct ciuki_device_children *children);
+/* fx-ndis round 30: the children interface v2 (abi.h struct
+ * ciuki_device_children_page): set version=CIUKI_DEVICE_CHILDREN_PAGE_VERSION,
+ * size=sizeof(*page), the function and first; page with first += count
+ * until first >= total. Same call 76; 0, or -1 with errno. */
+int ciuki_device_children_page(struct ciuki_device_children_page *page);
 /* Call 106: a driver control request (administrators and SYSTEM). Set
  * version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
  * when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the

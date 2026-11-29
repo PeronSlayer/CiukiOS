@@ -649,7 +649,11 @@ static void wire_preparation(struct staged_package *s)
     {
         uint8_t old_form[64]={0};rb_put32(old_form,1);rb_put32(old_form+4,1);rb_put32(old_form+8,32);memcpy(old_form+32,&old->manifest.device,32);
         assert(wire_prepare(slots[1],old_form,sizeof(old_form),out)==-EINVAL);   /* the round-27 32-byte form */
-        rb_put32(removal+64,3);assert(wire_prepare(slots[1],removal,sizeof(removal),out)==-EINVAL);   /* no such kind */
+        rb_put32(removal+64,5);assert(wire_prepare(slots[1],removal,sizeof(removal),out)==-EINVAL);   /* no such kind */
+        /* Round 30: a component kind names no device; a device kind names one. */
+        rb_put32(removal+64,NDP_KIND_PROTOCOL);assert(wire_prepare(slots[1],removal,sizeof(removal),out)==-EINVAL);
+        { uint8_t none[68];memcpy(none,removal,68);memset(none+32,0,32);rb_put32(none+64,NDP_KIND_MINIPORT);
+          assert(wire_prepare(slots[1],none,sizeof(none),out)==-EINVAL); }
         assert(wire_prepare(slots[1],removal,sizeof(removal)-1,out)==-EINVAL);
         assert(store_opens==removal_opens);rb_put32(removal+64,NDP_KIND_MINIPORT);
     }

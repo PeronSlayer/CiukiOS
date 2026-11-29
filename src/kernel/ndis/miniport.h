@@ -4,6 +4,7 @@
 #define CIUKI_NDIS_MINIPORT_H
 #include "nt_runtime.h"
 #include "channel.h"
+#include "binding.h"
 #define NDIS_SUCCESS 0u
 #define NDIS_PENDING 0x103u
 #define NDIS_FAILURE 0xc0000001u
@@ -17,6 +18,20 @@
  * each host packet descriptor; NdisIMGetCurrentPacketStack returns it. */
 #define NDIS_PACKET_STACK_BYTES 24u
 #define NDIS_CONTROL_BYTES 1024u
+/* fx-ndis round 30: a miniport's upper edge below protocols (upper.h).
+ * Protocol sends in flight on one adapter, and the protocol-held receive
+ * packets (NdisMIndicateReceivePacket with NDIS_STATUS_SUCCESS until the
+ * last NdisReturnPackets): beyond them a send answers NDIS_STATUS_RESOURCES
+ * and a packet is indicated as RESOURCES (copied), as NDIS does when its
+ * own resources run out. */
+#define NDIS_MP_PROTOCOL_SENDS 16u
+#define NDIS_MP_HELD NDIS_BIND_PACKETS
+#define NDIS_STATUS_RESET_START 0x40010004u
+#define NDIS_STATUS_RESET_END 0x40010005u
+/* An IM virtual miniport sends and answers requests through its lower
+ * binding (NDIS_ATTRIBUTE_IGNORE_PACKET_TIMEOUT/REQUEST_TIMEOUT): it is
+ * given the engine's pended-work bound instead of the hardware bounds. */
+#define NDIS_MP_VIRTUAL_BOUND_US 30000000u
 struct ndis_chars32 {
     uint8_t major,minor;
     uint16_t filler;
@@ -132,6 +147,29 @@ struct ndis_miniport {
     int power_error;
     struct { struct trap_frame frame;uint32_t token;uint8_t irql;bool active,parked,sync; } call[NDIS_HOST_DEPTH];
     struct { uint32_t packet,buffer,mdl,callback,context,bytes;uint8_t header[14];bool live,pending,completed;uint32_t status,transferred; } transfer;
+    /* fx-ndis round 30: the upper edge. engine/engine_adapter: the binding
+     * engine and this adapter's index there (-1 while not offered to
+     * protocols); netif: this miniport feeds the host's channel (the native
+     * netif, CiukiOS's own TCP/IP binding); virtual_adapter: the virtual
+     * miniport of an IM instance (layered characteristics, no hardware). */
+    struct ndis_binding *engine;
+    int engine_adapter;
+    bool netif,virtual_adapter;
+    bool netif_yield;                     /* stop taking netif frames: the channel moves to another miniport */
+    uint32_t instance_name;               /* virtual: the instance's UNICODE_STRING (host pool) */
+    struct ndis_mp_ptx {
+        uint32_t packet,array,callback,status;
+        uint64_t deadline;
+        bool live,submitted,completed;
+    } ptx[NDIS_MP_PROTOCOL_SENDS];
+    struct { uint32_t packet;bool live,returned; } held[NDIS_MP_HELD];
+    /* A protocol request waiting for the control slot (the engine submits
+     * one per adapter at a time), the live control request's owner and
+     * buffer, and a protocol reset waiting for the adapter to be idle. */
+    struct { uint32_t oid,buffer,bytes;bool live,set; } preq;
+    bool control_protocol;
+    uint32_t control_va;
+    bool reset_wanted,reset_protocol;
 };
 int ndis_mp_init(struct ndis_miniport *,struct ndis_nt_runtime *,struct ndis_channel *,const struct ndis_mp_ops *);
 int ndis_mp_start(struct ndis_miniport *,uint32_t driver_object,uint32_t registry_path);
@@ -170,4 +208,25 @@ int ndis_mp_packet_free(struct ndis_miniport *,uint32_t packet);
 /* The packet's stack location, 0 for a descriptor this host did not allocate
  * or that is neither the driver's live packet object nor a host-owned one. */
 uint32_t ndis_mp_packet_stack(struct ndis_miniport *,uint32_t packet,bool driver_object);
+/* fx-ndis round 30: the lower edge a protocol sees (the engine's
+ * ndis_bind_ops send/request/reset/returned for this adapter). send and
+ * request answer NDIS_PENDING and complete through ndis_bind_send_complete /
+ * ndis_bind_request_complete; reset answers PENDING (ndis_bind_reset_complete)
+ * or NDIS_BIND_RESET_IN_PROGRESS. */
+uint32_t ndis_mp_protocol_send(struct ndis_miniport *,uint32_t packet);
+uint32_t ndis_mp_protocol_request(struct ndis_miniport *,bool set,uint32_t oid,uint32_t buffer,uint32_t bytes);
+uint32_t ndis_mp_protocol_reset(struct ndis_miniport *);
+void ndis_mp_protocol_returned(struct ndis_miniport *,uint32_t packet);
+/* The virtual miniport of an IM instance: the layered characteristics the
+ * engine validated (host copy, bytes), then MiniportInitialize with the
+ * instance's configuration context. */
+int ndis_mp_layered(struct ndis_miniport *,uint32_t characteristics,uint32_t bytes);
+/* NdisMIndicateStatus with its buffer (forwarded to bound protocols). */
+void ndis_mp_status_buffer(struct ndis_miniport *,uint32_t status,uint32_t buffer,uint32_t bytes,bool complete);
+/* No protocol work is outstanding on this adapter (sends, held packets,
+ * a request or a reset). */
+bool ndis_mp_protocol_idle(const struct ndis_miniport *);
+/* Moves the host channel (netif) from one miniport to the other with its
+ * ring cursors; from must have no channel transmit in flight. */
+int ndis_mp_netif_handover(struct ndis_miniport *from,struct ndis_miniport *to);
 #endif

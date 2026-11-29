@@ -60,7 +60,6 @@
 #include <stdint.h>
 #include "nt_services.h"
 #include "pnp_resources.h"
-#define NDIS_BUS_CHILDREN 4u
 #define NDIS_BUS_ID_BYTES 256u
 #define NDIS_BUS_TEXT 128u          /* UTF-16 units kept of a device text, NUL included */
 #define NDIS_BUS_LOCALE 0x0409u     /* LCID when the caller names none */
@@ -83,6 +82,11 @@ struct ndis_bus_ops {
     bool (*live)(void *);
     /* Stop the host as a fault (hang, contained driver error). */
     void (*stop)(void *,const char *why,uint32_t routine);
+    /* fx-ndis round 30 (lead decision 5): kernel memory for the child table
+     * and the relation lists (zeroed), sized by what the bus driver
+     * reports; no fixed number of children per bus. */
+    void *(*alloc)(void *,unsigned bytes);
+    void (*free)(void *,void *,unsigned bytes);
 };
 struct ndis_bus_child {
     uint32_t pdo;
@@ -133,6 +137,7 @@ struct ndis_bus_child {
      * QUERY_REMOVE), at once, or at the bus's removal for the child NDIS is
      * bound to (NDIS leaves it first). */
     bool gone;
+    bool reported;                            /* round 30: in the re-enumeration's BusRelations */
 };
 enum ndis_bus_phase {
     NDIS_BUS_IDLE,NDIS_BUS_ENTRY,NDIS_BUS_ADD,NDIS_BUS_START,NDIS_BUS_RELATIONS,NDIS_BUS_CHILD,
@@ -144,8 +149,10 @@ struct ndis_bus {
     struct ndis_nt_services *services;
     struct ndis_bus_ops ops;
     uint32_t driver,registry_path,pdo,resources_raw,resources_translated,capabilities_block;
-    struct ndis_bus_child child[NDIS_BUS_CHILDREN];
-    unsigned children;
+    /* Round 30 (lead decision 5): grown as the bus reports devices
+     * (capacity entries; ops.alloc), released by ndis_bus_release. */
+    struct ndis_bus_child *child;
+    unsigned children,capacity;
     enum ndis_bus_phase phase;
     /* Progress: the device (child index, children for the bus device) and the
      * step within it; a routine call in flight (token, routine, deadline);
@@ -172,8 +179,8 @@ struct ndis_bus {
     /* Round 28: the queued removal's RemovalRelations (referenced device
      * objects), their count, the one being sent an IRP, how many were
      * queried before a veto. */
-    uint32_t removal[NDIS_BUS_CHILDREN];
-    unsigned removals,removal_at,removal_queried;
+    uint32_t *removal;
+    unsigned removals,removal_at,removal_queried,removal_capacity;
     /* Round 28: a re-enumeration's child kept from IRPs (the one NDIS is
      * bound to; NDIS_BUS_NO_CHILD none) and its first new child. */
     unsigned keep,first_new;
@@ -192,6 +199,10 @@ int ndis_bus_start(struct ndis_bus *,struct ndis_nt_services *,const struct ndis
 int ndis_bus_child_start(struct ndis_bus *,unsigned index,const struct ndis_pnp_function *);
 /* Begin the orderly removal of an enumerated (or failed-to-start) bus. */
 int ndis_bus_remove(struct ndis_bus *);
+/* Round 30: the child table and relation list go back to ops.free. A new
+ * start on the same record keeps them (cleared), so a child's record keeps
+ * its address unless the bus reports more children than ever before. */
+void ndis_bus_release(struct ndis_bus *);
 /* fx-ndis round 28: the PnP manager's re-enumeration after an
  * IoInvalidateDeviceRelations(BusRelations) (ReactOS 0.4.15 devaction.c
  * PiEnumerateDevice): IRP_MN_QUERY_DEVICE_RELATIONS(BusRelations) to the

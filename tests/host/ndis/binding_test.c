@@ -250,7 +250,7 @@ int main(void)
     assert(!binds);                                                                      /* the binds run after DriverEntry */
     settle();
     assert(binds==1 && !strcmp(bound_device,"\\Device\\{PHYS-0}") &&
-           !strcmp(bound_path,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\{PHYS-0}\\Parameters\\IANSPROTOCOL"));
+           !strcmp(bound_path,"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\IANSPROTOCOL\\Parameters\\Adapters\\{PHYS-0}"));
     assert(pnp_events[NDIS_NET_EVENT_BINDS_COMPLETE]==1 && open_handle && ndis_bind_open_index(&e,open_handle)>=0);
     /* The open block: macro handlers, the binding handle, the adapter's blocks. */
     struct ndis_open32 ob;assert(m_read(0,open_handle,&ob,sizeof(ob)));

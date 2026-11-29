@@ -4,6 +4,7 @@
 #include "../../sdk/private/namespace_walk.h"
 #include "driver_pack.h"
 #include "../../sdk/private/system_ansi.h"
+#include "../../sdk/private/registry_names.h"
 #include "../../sdk/private/pack_stream.h"
 #include "../../sdk/libciuki/regional_model.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
@@ -132,6 +133,33 @@ static int fetch(void *ctx,const char *name,uint8_t **out,size_t *length)
     int e=f.out?ciuki_pack_stream_copy(&m->stream,fetch_write,&f):-ENOMEM;
     e=media_close(m,e);if(e) { free(f.out);return e; }*out=f.out;*length=f.at;return 0;
 }
+/* fx-ndis round 30: the machine's INI file an Ini2Reg entry names, by its
+ * Win32 path (drive C: is the VFS root, another drive /mnt/<letter>, the
+ * inverse of dp_win32_path), read whole: bounded by memory, as SetupX's
+ * profile API reads it. -ENOENT when it is not there. */
+static int machine_ini(void *ctx,const char *win32,uint8_t **out,size_t *length)
+{
+    (void)ctx;*out=NULL;*length=0;
+    char d=(char)(win32[0]&~32),native[DP_PATH],utf8[DP_PATH];
+    if(d<'A' || d>'Z' || win32[1]!=':' || win32[2]!='\\') return -EINVAL;
+    if(!ciuki_reg_name_convert(win32+2,0,utf8,sizeof(utf8))) return -EINVAL;
+    for(char *c=utf8;*c;c++) if(*c=='\\') *c='/';
+    char mount[8]="";
+    if(d!='C') snprintf(mount,sizeof(mount),"/mnt/%c",(char)(d|32));
+    if(snprintf(native,sizeof(native),"%s%s",mount,utf8)>=(int)sizeof(native)) return -ENAMETOOLONG;
+    int fd=open(native,O_RDONLY|O_CLOEXEC);
+    if(fd<0) return errno==ENOENT || errno==ENOTDIR?-ENOENT:-errno;
+    struct stat st;
+    if(fstat(fd,&st) || !S_ISREG(st.st_mode) || (uint64_t)st.st_size>NDP_INF_LIMIT) { close(fd);return -EINVAL; }
+    size_t bytes=(size_t)st.st_size,at=0;uint8_t *data=malloc(bytes?bytes:1);
+    if(!data) { close(fd);return -ENOMEM; }
+    while(at<bytes) {
+        ssize_t n=read(fd,data+at,bytes-at);
+        if(n<=0) { free(data);close(fd);return n<0?-errno:-EIO; }
+        at+=(size_t)n;
+    }
+    close(fd);*out=data;*length=bytes;return 0;
+}
 struct hash_output { struct sha256_ctx hash;uint32_t at;int fd;uint8_t dos[64],pe[94]; };
 static int hash_write(void *ctx,const void *data,uint32_t bytes)
 {
@@ -256,6 +284,7 @@ static int preview_media(struct dp_plan *plan,const char *root,const char *inf,c
      * the missing files are read (Wine 10.0 setupapi queue.c: the NEEDMEDIA
      * path becomes the disk's root for its later files); the NT install is
      * used when the user cancels. */
+    dp_set_ini_reader(machine_ini,NULL);   /* round 30: Ini2Reg reads the machine's INI files */
     int disk_ok=disk && *disk && !root_ok(disk);
     char missing[160]="";uint8_t from_disk[NDP_FILES];
     for(unsigned flags=0;;flags=DP_PARSE_NT_ONLY) {

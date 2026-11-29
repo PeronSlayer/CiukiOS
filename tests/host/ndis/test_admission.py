@@ -20,6 +20,8 @@ class AdmissionTests(unittest.TestCase):
         result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS round 26 bus packages', result.stdout)
+        # fx-ndis round 30 (Intel ANS stage (b)): the protocol driver in its adapter's host.
+        self.assertIn('PASS round 30 protocol in the adapter', result.stdout)
 
     def model(self, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)

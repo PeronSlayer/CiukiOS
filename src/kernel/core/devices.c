@@ -823,6 +823,15 @@ _Static_assert(sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_device
                "call 76 size dispatch");
 /* fx-ndis round 27: the bus children query (installed.c), weak in harnesses. */
 extern int ndis_installed_children(struct ciuki_device_children *) __attribute__((weak));
+extern int ndis_installed_children_page(struct ciuki_device_children_page *) __attribute__((weak));
+static struct ciuki_device_children_page *children_page;
+_Static_assert(sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_devices_info) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_hardware_info) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_firmware_page) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_resource_status) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_driver_catalog) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_device_children),
+               "call 76 size dispatch (bus children page, fx-ndis round 30)");
 static struct ciuki_device_children *children_buffer;
 _Static_assert(sizeof(struct ciuki_device_children) != sizeof(struct ciuki_devices_info) &&
                sizeof(struct ciuki_device_children) != sizeof(struct ciuki_hardware_info) &&
@@ -892,6 +901,22 @@ int devices_query(uint32_t address, uint32_t bytes)
         children_buffer->bus = header[2]; children_buffer->slot = header[3]; children_buffer->function = header[4];
         if (ndis_installed_children && (error = ndis_installed_children(children_buffer))) return error;
         return copy_to_user(address, children_buffer, sizeof(*children_buffer));
+    }
+    if (bytes == sizeof(struct ciuki_device_children_page)) {   /* fx-ndis round 30: a page of a bus's devnodes */
+        struct process *p = proc_current();
+        if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+        uint32_t header[6];
+        int error = copy_from_user(header, address, sizeof(header));
+        if (error) return error;
+        if (header[0] != CIUKI_DEVICE_CHILDREN_PAGE_VERSION || header[1] != bytes || header[2] > 255 || header[3] > 31 ||
+            header[4] > 7) return -EINVAL;
+        if (!children_page && !(children_page = kpages_alloc(sizeof(*children_page)))) return -ENOMEM;
+        memset(children_page, 0, sizeof(*children_page));
+        children_page->version = CIUKI_DEVICE_CHILDREN_PAGE_VERSION; children_page->size = bytes;
+        children_page->bus = header[2]; children_page->slot = header[3]; children_page->function = header[4];
+        children_page->first = header[5];
+        if (ndis_installed_children_page && (error = ndis_installed_children_page(children_page))) return error;
+        return copy_to_user(address, children_page, sizeof(*children_page));
     }
     if (bytes == sizeof(*catalog_buffer)) {   /* fx-kmod K1: the driver catalogue (KM13) */
         struct process *p = proc_current();

@@ -6,6 +6,7 @@
 #include "channel.h"
 #include "nt_services.h"
 #include "ndis_services.h"
+#include "upper.h"
 struct ndis_native;
 /* fx-ndis round 24: an export driver loaded into the host before the driver
  * that imports it (ntimage.h module set, Windows' MiResolveImageReferences):
@@ -114,10 +115,11 @@ struct ndis_native {
     struct ndis_miniport miniport;
     struct ndis_services ndis;
     /* fx-ndis round 29: the protocol / IM binding engine of this host
-     * (binding.h). No adapter is offered to protocols yet: a protocol or IM
-     * driver registers, its binds find nothing, its virtual miniports are
-     * not started (the second adapter model is the next item). */
+     * (binding.h). Round 30: the physical miniport is its adapter 0 once it
+     * runs, and IM instances run as virtual miniports (upper.h); the netif
+     * follows the first running virtual miniport. */
     struct ndis_binding binding;
+    struct ndis_upper upper;
     struct netif *netif;
     uint32_t net_token[NDIS_RING_SLOTS];uint16_t net_length[NDIS_RING_SLOTS];
     /* fx-ndis round 20: NdisWriteConfiguration values (native_ndis.c), kept

@@ -69,6 +69,8 @@ class PackageTests(unittest.TestCase):
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
         self.assertIn('PASS fx-ndis round 26 bus packages', result.stdout)
+        # Round 30 (Intel ANS stage (b)): NetTrans and virtual components by component ID, NetCfg binding.
+        self.assertIn('PASS fx-ndis round 30 components', result.stdout)
 
     def test_pack_bus_packages(self):
         """Round 26: the owner's pack nvnetbus.inf / nvenetfd.inf (read-only, skipped without it)."""

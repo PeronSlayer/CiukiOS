@@ -94,6 +94,10 @@ void kwait_wake_irq(struct kwait *q,bool io) { (void)q;(void)io; }
 int udelay(uint32_t us) { (void)us;assert(0);return -1; }
 static char last_log[160];
 void klog(const char *fmt,...) { assert(fmt);va_list ap;va_start(ap,fmt);vsnprintf(last_log,sizeof(last_log),fmt,ap);va_end(ap); }
+/* fx-ndis round 30: the physical adapter's protocol-visible device name is
+ * formatted in ndis_native_miniport_init. */
+int ksnprintf(char *out,size_t capacity,const char *format,...)
+{ va_list ap;va_start(ap,format);int n=vsnprintf(out,capacity,format,ap);va_end(ap);return n; }
 static void worker(void *ctx) { (void)ctx;worker_wakes++; }
 static void tx(void *ctx,uint32_t token,int status) { (void)ctx;assert(token && status==-1);tx_done++; }
 #include "src/kernel/ndis/native.c"

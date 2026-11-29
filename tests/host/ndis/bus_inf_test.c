@@ -112,6 +112,18 @@ static void pack(struct dp_plan *p)
            m->service,m->hardware_id,m->install,e?"":m->files[m->binary].name);
     assert(!e && m->tail.kind==NDP_KIND_CHILD && !strcmp(m->service,"NVENETFD"));
     assert(!strcmp(m->class_name,"Net") && !strcmp(m->class_guid,NDP_NET_CLASS_GUID));
+    /* Round 30 (Intel ANS stage (b)): the ANS protocol edge and its virtual miniport, by component ID. */
+    char range[64];
+    e=dp_parse_component_media(p,"ANSP2KXP.INF","iANSProtocol",2,0x0409u,"D:\\UIU",0,fetch_pack,NULL,reason);
+    fprintf(stderr,"pack ANSP2KXP.INF: %d %s kind=%u service=%s id=%s install=%s binary=%s\n",e,e?reason:"",(unsigned)m->tail.kind,
+            m->service,m->hardware_id,m->install,e?"":m->files[m->binary].name);
+    assert(!e && m->tail.kind==NDP_KIND_PROTOCOL && !strcmp(m->service,"iANSProtocol") && !strcmp(m->files[m->binary].name,"ianswxp.sys"));
+    assert(!strcmp(m->class_name,NDP_NETTRANS_CLASS) && ndp_interface_range(m,0,range,sizeof(range)) && ndp_ranges_bind("ndis5",range));
+    e=dp_parse_component_media(p,"ANSM2KXP.INF","iANSMiniport",2,0x0409u,"D:\\UIU",0,fetch_pack,NULL,reason);
+    fprintf(stderr,"pack ANSM2KXP.INF: %d %s kind=%u service=%s id=%s install=%s binary=%s helpers=%u\n",e,e?reason:"",(unsigned)m->tail.kind,
+            m->service,m->hardware_id,m->install,e?"":m->files[m->binary].name,m->helper_count);
+    assert(!e && m->tail.kind==NDP_KIND_VIRTUAL && !strcmp(m->service,"iANSMiniport") && !strcmp(m->files[m->binary].name,"ianswxp.sys"));
+    assert(ndp_interface_range(m,1,range,sizeof(range)) && !strcmp(range,"ndis5"));
 }
 /* fx-ndis round 27 (lead decisions 1 and 5): the INF's setup class and its class installation. */
 static unsigned class_effect_count(const struct ndp_manifest *m)
@@ -127,6 +139,105 @@ static const struct ndp_effect_view *class_effect(const struct ndp_manifest *m,c
         if((v->flags&NDP_REG_CLASS_INSTALL) && !strcmp(v->value.key,key) && !strcmp(v->value.name,name)) return v;
     }
     return NULL;
+}
+/* fx-ndis round 30 (Intel ANS stage (b)): components installed without a device by their component ID.
+ * Authored INFs shaped like Intel's ANSP2KXP.INF (NetTrans, the protocol edge iANSProtocol) and
+ * ANSM2KXP.INF (Net, the virtual miniport iANSMiniport, NCF_VIRTUAL); no owner media. */
+static const char protocol_inf[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=NetTrans\nClassGUID={4d36e975-e325-11ce-bfc1-08002be10318}\n"
+    "Provider=Intel\nDriverVer=11/11/2004,8.01.05.0000\n"
+    "[Manufacturer]\nIntel=Intel,NT.5.1\n[ControlFlags]\nExcludeFromSelect=*\n"
+    "[Intel]\n\"ANS Protocol\"=P.ndi,iANSProtocol\n[Intel.NT.5.1]\n\"ANS Protocol\"=P.ndi.NT.5.1,iANSProtocol\n"
+    "[P.ndi]\nAddReg=P.reg\nCharacteristics=0x00\nCopyFiles=P.files\n"
+    "[P.ndi.NT.5.1]\nAddReg=P.reg\nCharacteristics=0x00\nCopyFiles=P.files\n[P.files]\nianswxp.sys,,,2\n"
+    "[P.reg]\nHKR,Ndi,ClsId,,{B9849E51-3495-11D3-883A-0004AC066F24}\nHKR,Ndi,ComponentDll,,\"PRONtObj.dll\"\n"
+    "HKR,Ndi,Service,,\"%s\"\nHKR,Ndi\\Interfaces,UpperRange,,\"tdi\"\nHKR,Ndi\\Interfaces,LowerRange,,\"ndis5,ndisatm\"\n"
+    "[P.ndi.NT.5.1.Services]\nAddService=iANSProtocol,%s,P.svc\n"
+    "[P.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%%12%%\\ianswxp.sys\nLoadOrderGroup=NDIS\n"
+    "[P.svc.AddReg]\n[DestinationDirs]\nDefaultDestDir=11\nP.files=12\n[SourceDisksNames]\n1=Disk,,,\n[SourceDisksFiles]\nianswxp.sys=1\n";
+static const char virtual_inf[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nClassGUID={4D36E972-E325-11CE-BFC1-08002BE10318}\n"
+    "Provider=Intel\nDriverVer=11/11/2004,8.01.05.0000\n"
+    "[Manufacturer]\nIntel=Intel,NT.5.1\n[Intel.NT.5.1]\n\"ANS Virtual Adapter\"=M.ndi.NT.5.1,iANSMiniport\n"
+    "[M.ndi.NT.5.1]\nAddReg=M.reg\nCharacteristics=%s\nCopyFiles=M.files\n[M.files]\nianswxp.sys,,,2\n"
+    "[M.reg]\nHKR,Ndi,Service,,\"iANSMiniport\"\nHKR,Ndi\\Interfaces,\"UpperRange\",0x2,\"ndis5\"\n"
+    "HKR,Ndi\\Interfaces,\"LowerRange\",0x2,\"ethernet\"\n"
+    "[M.ndi.NT.5.1.Services]\nAddService=iANSMiniport,2,M.svc\n"
+    "[M.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%%12%%\\ianswxp.sys\n"
+    "[DestinationDirs]\nDefaultDestDir=11\nM.files=12\n[SourceDisksNames]\n1=Disk,,,\n[SourceDisksFiles]\nianswxp.sys=1\n";
+static int parse_component(struct dp_plan *p,const char *component,char reason[160])
+{ checks++;return dp_parse_component_media(p,"model.inf",component,2,0x0409u,NULL,0,fetch,NULL,reason); }
+static struct ndp_manifest *adapter_record(const char *upper)
+{
+    /* A miniport record with only its Ndi\Interfaces values (the binding rule reads nothing else). */
+    struct ndp_build b={0};
+    assert(!ndp_build_put(&b,0,"adapter/Ndi\\Interfaces","UpperRange",NDP_STRING,(const uint8_t *)upper,(uint32_t)strlen(upper)+1));
+    assert(!ndp_build_put(&b,1,"adapter/Ndi\\Interfaces","LowerRange",NDP_STRING,(const uint8_t *)"ethernet",9));
+    struct ndp_manifest header={0};header.version=NDP_VERSION;header.size=sizeof(header);
+    struct ndp_manifest *m=NULL;assert(!ndp_build_finish(&b,&header,&m) && m);ndp_build_free(&b);
+    return m;
+}
+static void round30_components(struct dp_plan *p)
+{
+    char reason[160];const struct ndp_manifest *m=&p->manifest;static const struct ndp_device none;
+    /* The protocol: NetTrans, matched by component ID (case-insensitive), the NT 5.1 install, AddService flags 0. */
+    assert(snprintf(input,sizeof(input),protocol_inf,"iANSProtocol","0")<(int)sizeof(input));
+    int e=parse_component(p,"iansprotocol",reason);
+    if(e) fprintf(stderr,"protocol parse: %d %s\n",e,reason);
+    assert(!e && m->tail.kind==NDP_KIND_PROTOCOL && !strcmp(m->hardware_id,"iANSProtocol") && !strcmp(m->service,"iANSProtocol"));
+    assert(!strcmp(m->install,"P.ndi.NT.5.1") && !strcmp(m->package,"model-iansprotocol") && !memcmp(&m->device,&none,sizeof(none)));
+    assert(!strcmp(m->class_name,NDP_NETTRANS_CLASS) && !strcmp(m->class_guid,NDP_NETTRANS_CLASS_GUID));
+    assert(!strcmp(m->files[m->binary].name,"ianswxp.sys"));
+    char range[64];
+    assert(ndp_interface_range(m,1,range,sizeof(range)) && !strcmp(range,"tdi"));
+    assert(ndp_interface_range(m,0,range,sizeof(range)) && !strcmp(range,"ndis5,ndisatm"));
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
+    struct ndp_manifest *protocol=malloc(m->size);assert(protocol);memcpy(protocol,m,m->size);
+    /* A record of the kind names no device and a component ID; changing either breaks it. */
+    struct ndp_manifest *copy=malloc(m->size);assert(copy);
+    memcpy(copy,m,m->size);copy->device.vendor=0x8086;ndp_seal(copy);assert(!ndp_manifest_valid(copy));checks++;
+    memcpy(copy,m,m->size);strcpy(copy->hardware_id,"PCI\\VEN_8086&DEV_100E");ndp_seal(copy);assert(!ndp_manifest_valid(copy));checks++;
+    memcpy(copy,m,m->size);strcpy(copy->class_name,"Net");ndp_seal(copy);assert(!ndp_manifest_valid(copy));checks++;
+    memcpy(copy,m,m->size);copy->tail.kind=5;ndp_seal(copy);assert(!ndp_manifest_valid(copy));checks++;
+    /* Reparsed by its component ID: another ID is a mismatch. */
+    memcpy(copy,m,m->size);strcpy(copy->hardware_id,"iANSOther");ndp_seal(copy);
+    assert(ndp_manifest_valid(copy) && dp_verify_staged(copy,staged_read,copy,reason));checks++;
+    free(copy);
+    /* No such component; a component's Ndi Service that is not its service; an INF of another class. */
+    assert(parse_component(p,"iANSMiniport",reason)==-EINVAL && strstr(reason,"component ID"));
+    assert(snprintf(input,sizeof(input),protocol_inf,"Other","0")<(int)sizeof(input));
+    assert(parse_component(p,"iANSProtocol",reason)==-EINVAL && strstr(reason,"Ndi Service"));
+    assert(snprintf(input,sizeof(input),protocol_inf,"iANSProtocol","8")<(int)sizeof(input));
+    assert(parse_component(p,"iANSProtocol",reason)==-EINVAL);
+    assert(dp_parse_component_media(p,"model.inf","PCI\\VEN_8086",2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL);
+    assert(dp_parse_component_media(p,"model.inf","",2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL);
+    /* The virtual miniport: Net with NCF_VIRTUAL (0x80a1 as Intel's), ASSOCSERVICE. */
+    assert(snprintf(input,sizeof(input),virtual_inf,"0x80a1")<(int)sizeof(input));
+    e=parse_component(p,"iANSMiniport",reason);
+    if(e) fprintf(stderr,"virtual parse: %d %s\n",e,reason);
+    assert(!e && m->tail.kind==NDP_KIND_VIRTUAL && !strcmp(m->service,"iANSMiniport") && !strcmp(m->package,"model-iansminiport"));
+    assert(!strcmp(m->class_name,"Net") && !memcmp(&m->device,&none,sizeof(none)));
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
+    struct ndp_manifest *virtual=malloc(m->size);assert(virtual);memcpy(virtual,m,m->size);
+    /* A Net component that is physical, or not virtual, has no device to install on. */
+    assert(snprintf(input,sizeof(input),virtual_inf,"0x84")<(int)sizeof(input));
+    assert(parse_component(p,"iANSMiniport",reason)==-EINVAL && strstr(reason,"NCF_VIRTUAL"));
+    assert(snprintf(input,sizeof(input),virtual_inf,"0x5")<(int)sizeof(input));
+    assert(parse_component(p,"iANSMiniport",reason)==-EINVAL);
+    /* Through the device paths the component INFs match nothing. */
+    assert(dp_parse_media(p,"model.inf",&nforce,2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL);
+    /* NetCfg's binding rule: an adapter's UpperRange meets the protocol's LowerRange. */
+    assert(ndp_ranges_bind("ndis5","ndis5,ndisatm") && ndp_ranges_bind(" NDIS5 ","ndisatm , ndis5") && ndp_ranges_bind("ndis5_ip,ndisatm","ndis5,ndisatm"));
+    assert(!ndp_ranges_bind("ndis5_ip","ndis5,ndisatm") && !ndp_ranges_bind("noupper","noupper") && !ndp_ranges_bind("","ndis5") &&
+           !ndp_ranges_bind("ndis","ndis5") && !ndp_ranges_bind("ndis5",""));
+    checks+=10;
+    struct ndp_manifest *e1000=adapter_record("ndis5"),*atalk=adapter_record("ndis5_atalk");
+    assert(ndp_binds(e1000,protocol) && !ndp_binds(atalk,protocol) && ndp_binds(virtual,protocol));
+    assert(!ndp_binds(protocol,protocol) && !ndp_binds(protocol,e1000) && !ndp_binds(e1000,virtual));
+    checks+=6;
+    free(e1000);free(atalk);free(protocol);free(virtual);
+    printf("PASS fx-ndis round 30 components: NetTrans protocol and NCF_VIRTUAL Net components by component ID "
+           "(NDP_KIND_PROTOCOL/VIRTUAL, no device, staged reverification by ID, refusals), NetCfg UpperRange/LowerRange binding\n");
 }
 #define CLASS_KEY "System\\CurrentControlSet\\Control\\Class\\{1A3E09BE-1E45-494B-9174-D7385B45BBF5}"
 static void round27(struct dp_plan *p)
@@ -197,12 +308,19 @@ static void round27(struct dp_plan *p)
     assert(!e);class_file=-1;
     for(unsigned i=0;i<m->file_count;i++) if(!strcmp(m->files[i].name,"nvprop.dll")) class_file=(int)i;
     assert(class_file>=0 && m->destinations[class_file].dirid==12 && m->destinations[class_file].flags==NDP_DEST_CLASS_INSTALL);
-    /* RenFiles (applied by no install section of the importer yet) is refused by name. */
-    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nRenFiles=Ren\n[Ren]\nnew.dll,old.dll\n",reason);
-    assert(e==-EINVAL && strstr(reason,"RenFiles"));
-    /* A directive the class installation does not apply is refused by name. */
+    /* Round 30: RenFiles, UpdateInis and UpdateIniFields of the class
+     * installation are records flagged as the class's. */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nRenFiles=Ren\nUpdateInis=Ini\nUpdateIniFields=Fld\n"
+                  "[Ren]\nnew.dll,old.dll\n[Ini]\nsystem.ini,Bus,,Present=1\n[Fld]\nsystem.ini,boot,drivers,,nvbus.drv\n"
+                  "[DestinationDirs]\nRen=11\n",reason);
+    assert(!e && ndp_setup_count(m)==3);
+    for(unsigned i=0;i<3;i++) { struct ndp_setup_view v;assert(ndp_setup_at(m,i,&v) && (v.flags&NDP_DEST_CLASS_INSTALL)); }
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
     e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nUpdateInis=Ini\n[Ini]\nx\n",reason);
-    assert(e==-EINVAL && strstr(reason,"UpdateInis"));
+    assert(e==-EINVAL && !strcmp(reason,"Malformed UpdateInis entry."));
+    /* A directive the class installation does not apply is refused by name. */
+    e=parse_bus(p,"Class=Bus\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nUpdateCfgSys=Cfg\n[Cfg]\nx\n",reason);
+    assert(e==-EINVAL && strstr(reason,"UpdateCfgSys"));
     /* A System-class INF without ClassGuid records System's GUID; without ClassInstall32 it installs no class. */
     assert(!parse_bus(p,"Class=System\n",reason) && !strcmp(m->class_name,"System") &&
            !strcmp(m->class_guid,"{4D36E97D-E325-11CE-BFC1-08002BE10318}") && !class_effect_count(m));
@@ -221,13 +339,14 @@ static void round27(struct dp_plan *p)
     printf("PASS fx-ndis round 27 setup class and class installation: the INF's class recorded (vendor class, System, Net), "
            "ClassInstall32 as Class plus AddReg/DelReg on the class key, decorated sections first, deletions first, "
            "unsupported directives refused, invalid classes refused, staged reverification, v10-only effect flag; round 28 "
-           "BitReg on the class key after the additions, CopyFiles/DelFiles flagged as the class's, RenFiles refused\n");
+           "BitReg on the class key after the additions, CopyFiles/DelFiles flagged as the class's; round 30 RenFiles/UpdateInis/UpdateIniFields flagged as the class's\n");
 }
 int main(int argc,char **argv)
 {
     struct dp_plan *p=malloc(sizeof(*p));assert(p);char reason[160];
-    if(argc>1) { pack_folder=argv[1];pack(p);free(p);puts("PASS fx-ndis round 26 pack bus packages (nvnetbus.inf, nvenetfd.inf)");return 0; }
+    if(argc>1) { pack_folder=argv[1];pack(p);free(p);puts("PASS fx-ndis round 26 pack bus packages (nvnetbus.inf, nvenetfd.inf); round 30 ANSP2KXP.INF iANSProtocol, ANSM2KXP.INF iANSMiniport");return 0; }
     round27(p);
+    round30_components(p);
     const struct ndp_manifest *m=&p->manifest;
     /* The vendor-class bus INF (ClassInstall32) installs as a bus package on the PCI function it names. */
     int e=parse_bus(p,"Class=\"NVIDIA Network Bus Enumerator\"\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddreg=ClassReg\n[ClassReg]\nHKR,,,,\"NVIDIA Network Bus Enumerator\"\n",reason);
@@ -252,7 +371,7 @@ int main(int argc,char **argv)
     struct ndp_manifest *copy=malloc(m->size);assert(copy);memcpy(copy,m,m->size);
     strcpy(copy->hardware_id,CHILD_GUID "\\NVNET_DEV008C");ndp_seal(copy);
     assert(ndp_manifest_valid(copy) && dp_verify_staged(copy,staged_read,copy,reason));checks++;
-    /* A child package names a child ID, never a PCI one; kinds above 2 are invalid. */
+    /* A child package names a child ID, never a PCI one; a child record is not a protocol (kind 3). */
     strcpy(copy->hardware_id,"PCI\\VEN_10DE&DEV_00DF");ndp_seal(copy);assert(!ndp_manifest_valid(copy));
     memcpy(copy,m,m->size);copy->tail.kind=3;ndp_seal(copy);assert(!ndp_manifest_valid(copy));
     free(copy);

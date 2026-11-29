@@ -12,6 +12,7 @@
 #include "bus.h"
 #include "execution.h"
 #include "../../../sdk/private/system_ansi.h"
+#include "../../../sdk/private/ndis_names.h"
 #include <ciuki/kernel.h>
 #include <ciuki/kpages.h>
 #include <ciuki/kmod.h>
@@ -61,6 +62,19 @@ struct installed {
      * the host's image, and the bus runs alone (its children wait for a
      * driver, as Windows shows them). */
     bool bus_only;
+    /* fx-ndis round 30 (Intel ANS stage (b)): the installed protocol package
+     * that binds this adapter (package_kernel.c ndis_package_protocol_for)
+     * and the virtual-miniport package of the same driver image. Its image
+     * loads into this host with the export drivers; its DriverEntry runs
+     * once the adapter's miniport runs and is published (NetCfg binds a
+     * protocol to a started adapter), then the binding engine binds it.
+     * protocol_phase: 0 none, 1 loaded, 2 DriverEntry running, 3 entered,
+     * 4 failed (the adapter keeps running, as a protocol whose DriverEntry
+     * fails does not load on Windows). */
+    struct ndp_manifest *protocol_package,*virtual_package;
+    char protocol_path[240];
+    uint32_t protocol_token;uint64_t protocol_due;
+    uint8_t protocol_phase;
 };
 static struct installed *installed[NDIS_HOST_MAX];
 static struct task *worker;
@@ -212,7 +226,7 @@ static void persist_config(struct installed *s,uint64_t now)
  * <Windows>\SYSTEM32\DRIVERS (ndis_package_driver_file, where the INF's
  * CopyFiles put it), read once and kept until the host's images are loaded. */
 struct module_files {
-    const struct ndp_manifest *package,*bus;unsigned count;           /* round 26: the bus package's files too */
+    const struct ndp_manifest *package,*bus,*protocol;unsigned count; /* round 26: the bus package's files too; round 30: the protocol's */
     struct { char name[NDIS_MODULE_NAME];void *file;uint32_t bytes; } file[NDIS_HOST_MODULES*2];
 };
 static int module_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes)
@@ -227,7 +241,10 @@ static int module_fetch(void *ctx,const char *module,const void **file,uint32_t 
     if(m->count==NDIS_HOST_MODULES*2) return 0;
     if(ndis_package_driver_file(from,name,0,0,0,&size) || !size) {
         size=0;from=m->bus;
-        if(!from || ndis_package_driver_file(from,name,0,0,0,&size) || !size) return 0;
+        if(!from || ndis_package_driver_file(from,name,0,0,0,&size) || !size) {
+            size=0;from=m->protocol;
+            if(!from || ndis_package_driver_file(from,name,0,0,0,&size) || !size) return 0;
+        }
     }
     if(size>NDIS_IMAGE_LIMIT) return 0;
     void *data=desktop_buffer_alloc(size,MM_NET);
@@ -262,22 +279,54 @@ static int bus_plan(struct installed *s,const void *bus_file,uint32_t bus_bytes,
     }
     *plan=merged;return 1;
 }
+/* Round 30 (stage (b)): the protocol driver's image after every other
+ * module, its own export drivers not loaded already before it. A protocol
+ * whose image cannot be planned is not loaded; the adapter still starts. */
+static int protocol_plan(struct installed *s,const void *file,uint32_t bytes,struct module_files *files,struct ndis_module_plan *plan)
+{
+    struct ndis_module_plan own,merged=*plan;const char *why=0;char name[NDIS_MODULE_NAME],primary[NDIS_MODULE_NAME];
+    const char *protocol_name=s->protocol_package->files[s->protocol_package->binary].name;
+    if(!ndis_module_name(protocol_name,name) || !ndis_module_name(s->package->files[s->package->binary].name,primary) ||
+       !strncmp(name,primary,NDIS_MODULE_NAME)) return 0;
+    for(unsigned i=0;i<plan->count;i++) if(!strncmp(plan->name[i],name,NDIS_MODULE_NAME)) return 0;
+    if(!ndis_module_plan(protocol_name,file,bytes,module_fetch,files,&own,&why)) {
+        klog("[ndis] %s: protocol import %s not loaded (%s)",s->owner,own.failed,why?why:"module-plan");return 0;
+    }
+    for(unsigned i=0;i<own.count;i++) {
+        bool present=false;
+        for(unsigned j=0;j<merged.count;j++) if(!strncmp(merged.name[j],own.name[i],NDIS_MODULE_NAME)) present=true;
+        if(present) continue;
+        if(merged.count>=NDIS_HOST_MODULES-1u) return 0;
+        memcpy(merged.name[merged.count++],own.name[i],NDIS_MODULE_NAME);
+    }
+    if(merged.count>=NDIS_HOST_MODULES-1u) return 0;
+    memcpy(merged.name[merged.count++],name,NDIS_MODULE_NAME);
+    *plan=merged;return 1;
+}
 static int modules_plan(struct installed *s,const void *file,uint32_t bytes,struct module_files *files,
-                        struct ndis_native_module_source *sources,unsigned *count,const void *bus_file,uint32_t bus_bytes)
+                        struct ndis_native_module_source *sources,unsigned *count,const void *bus_file,uint32_t bus_bytes,
+                        const void *protocol_file,uint32_t protocol_bytes)
 {
     struct ndis_module_plan plan;const char *why=0;*count=0;
     if(!ndis_module_plan(s->package->files[s->package->binary].name,file,bytes,module_fetch,files,&plan,&why)) {
         klog("[ndis] %s: export driver %s not loaded (%s)",s->owner,plan.failed,why?why:"module-plan");return 0;
     }
     if(s->bus_package && !bus_plan(s,bus_file,bus_bytes,files,&plan)) return 0;
+    if(s->protocol_package && protocol_file) {
+        struct ndis_module_plan saved=plan;
+        if(protocol_plan(s,protocol_file,protocol_bytes,files,&plan)) s->protocol_phase=1;
+        else { plan=saved;s->protocol_phase=4;klog("[ndis] %s: protocol %s not loaded",s->owner,s->protocol_package->service); }
+    }
     for(unsigned i=0;i<plan.count;i++) {
         if(s->module[i] && s->module[i]->image.loaded) return 0;       /* still held by a retained host */
         if(!s->module[i] && !(s->module[i]=desktop_buffer_alloc(sizeof(*s->module[i]),MM_NET))) return 0;
         memset(s->module[i],0,sizeof(*s->module[i]));
         const void *data;uint32_t size;
-        char bus_name[NDIS_MODULE_NAME];
+        char bus_name[NDIS_MODULE_NAME],protocol_name[NDIS_MODULE_NAME];
         if(s->bus_package && ndis_module_name(s->bus_package->files[s->bus_package->binary].name,bus_name) &&
            !strncmp(bus_name,plan.name[i],NDIS_MODULE_NAME)) { data=bus_file;size=bus_bytes; }
+        else if(s->protocol_phase==1 && ndis_module_name(s->protocol_package->files[s->protocol_package->binary].name,protocol_name) &&
+                !strncmp(protocol_name,plan.name[i],NDIS_MODULE_NAME)) { data=protocol_file;size=protocol_bytes; }
         else if(!module_fetch(files,plan.name[i],&data,&size)) return 0;
         sources[i]=(struct ndis_native_module_source){plan.name[i],data,size,s->module[i]};
     }
@@ -345,6 +394,25 @@ static int bus_begin(struct installed *s,uint32_t driver,uint32_t path)
     n->bus_host=s->bus_host;s->mp_driver=driver;s->mp_path=path;s->bus_ready=false;
     reason(s,"starting_bus_driver");return 1;
 }
+/* DriverEntry's arguments: a DRIVER_OBJECT for the image and its
+ * RegistryPath, the driver's service key, as the NT I/O manager passes them
+ * (fx-ndis round 20; ZwOpenKey serves that view). Round 30: also for a
+ * protocol driver's image loaded as a module. */
+static int driver_arguments(struct installed *s,const struct ntimage *image,const char *service,uint32_t *driver,uint32_t *path)
+{
+    struct ndis_native *n=&s->native;
+    char key[160];uint16_t text[160];size_t units,required;
+    ksnprintf(key,sizeof(key),"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\%s",service);
+    if(!service[0] || ciuki_ansi_to_utf16(ciuki_system_ansi_page(),key,strlen(key)+1,text,sizeof(text),&units,&required)!=CIUKI_ANSI_OK)
+        return 0;
+    *driver=ndis_nt_pool(&n->nt,0,168,0x7369644e);*path=ndis_nt_pool(&n->nt,0,8+(uint32_t)units,0x7369644e);
+    struct ndis_nt_string string={(uint16_t)(units-2),(uint16_t)units,*path+8};
+    uint8_t object[168]={0};pe_put16(object,4);pe_put16(object+2,sizeof(object));
+    pe_put32(object+12,image->pe.base);pe_put32(object+16,image->pe.size);pe_put32(object+44,image->pe.base+image->pe.entry);
+    ndis_nt_driver_dispatch_init(&n->services,object);       /* round 26: IopInvalidDeviceRequest, as the I/O manager */
+    return *driver && *path && n->nt.ops.write(n,*driver,object,sizeof(object)) && n->nt.ops.write(n,*path,&string,8) &&
+           n->nt.ops.write(n,*path+8,text,(uint32_t)units);
+}
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
@@ -356,16 +424,24 @@ static int start(void *ctx)
     s->workspace.context=s;s->workspace.allocate=workspace_allocate;s->workspace.release=workspace_release;
     struct module_files *files=desktop_buffer_alloc(sizeof(*files),MM_NET);
     struct ndis_native_module_source sources[NDIS_HOST_MODULES];unsigned module_count=0;
-    if(files) { memset(files,0,sizeof(*files));files->package=s->package;files->bus=s->bus_package; }
+    if(files) { memset(files,0,sizeof(*files));files->package=s->package;files->bus=s->bus_package;files->protocol=s->protocol_package; }
+    /* Round 30: the protocol driver's image, read from its own package. */
+    s->protocol_phase=0;
+    const uint32_t protocol_bytes=s->protocol_package?s->protocol_package->files[s->protocol_package->binary].bytes:0;
+    void *protocol_file=protocol_bytes?desktop_buffer_alloc(protocol_bytes,MM_NET):0;
+    if(protocol_file && !ndis_package_read_file(s->protocol_package,s->protocol_package->binary,protocol_file,protocol_bytes)) {
+        desktop_buffer_free(protocol_file,protocol_bytes,MM_NET);protocol_file=0;
+    }
     /* Round 26: the bus driver's image, read from its own package. */
     const uint32_t bus_bytes=s->bus_package?s->bus_package->files[s->bus_package->binary].bytes:0;
     void *bus_file=bus_bytes?desktop_buffer_alloc(bus_bytes,MM_NET):0;
     int ok=files && (!s->bus_package || (bus_file && ndis_package_read_file(s->bus_package,s->bus_package->binary,bus_file,bus_bytes))) &&
         ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
-        modules_plan(s,file,bytes,files,sources,&module_count,bus_file,bus_bytes) &&
+        modules_plan(s,file,bytes,files,sources,&module_count,bus_file,bus_bytes,protocol_file,protocol_bytes) &&
         ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE,sources,module_count);
     if(files) { module_files_free(files);desktop_buffer_free(files,sizeof(*files),MM_NET); }
     if(bus_file) desktop_buffer_free(bus_file,bus_bytes,MM_NET);
+    if(protocol_file) desktop_buffer_free(protocol_file,protocol_bytes,MM_NET);
     desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
     s->prepared=true;n->worker_context=s;n->wake_worker=wake;n->complete_tx=tx_done;
     /* Claims become active before any decode/port grant. Hardware is still
@@ -394,19 +470,8 @@ static int start(void *ctx)
         n->host.dispatcher,n->host.dispatch_stack[NDIS_HOST_DEPTH-1],NDIS_DISPATCH_STACK_BYTES,shared,true) || !parameters(s) || !instance_name(s)) return 0;
     /* Round 27: a bus package alone runs only its bus driver. */
     if(s->bus_only) return restore_config(s) && modules_initialize(s) && bus_begin(s,0,0);
-    /* DriverEntry's RegistryPath names the driver's service key, as the NT
-     * I/O manager passes it (fx-ndis round 20; ZwOpenKey serves that view). */
-    char key[160];uint16_t text[160];size_t units,required;
-    ksnprintf(key,sizeof(key),"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\%s",s->package->service);
-    if(!s->package->service[0] || ciuki_ansi_to_utf16(ciuki_system_ansi_page(),key,strlen(key)+1,text,sizeof(text),&units,&required)!=CIUKI_ANSI_OK)
-        return 0;
-    uint32_t driver=ndis_nt_pool(&n->nt,0,168,0x7369644e),path=ndis_nt_pool(&n->nt,0,8+(uint32_t)units,0x7369644e);
-    struct ndis_nt_string string={(uint16_t)(units-2),(uint16_t)units,path+8};
-    uint8_t object[168]={0};pe_put16(object,4);pe_put16(object+2,sizeof(object));
-    pe_put32(object+12,s->image.pe.base);pe_put32(object+16,s->image.pe.size);pe_put32(object+44,s->image.pe.base+s->image.pe.entry);
-    ndis_nt_driver_dispatch_init(&n->services,object);       /* round 26: IopInvalidDeviceRequest, as the I/O manager */
-    if(!driver || !path || !n->nt.ops.write(n,driver,object,sizeof(object)) || !n->nt.ops.write(n,path,&string,8) ||
-       !n->nt.ops.write(n,path+8,text,(uint32_t)units)) return 0;
+    uint32_t driver,path;
+    if(!driver_arguments(s,&s->image,s->package->service,&driver,&path)) return 0;
     if(!restore_config(s)) return 0;
     if(!modules_initialize(s)) return 0;
     if(s->bus_package) return bus_begin(s,driver,path);
@@ -541,6 +606,73 @@ static int bus_service(struct installed *s)
     }
     return 0;
 }
+/* Round 30 (stage (b)): the protocol driver's DriverEntry, once the
+ * adapter runs and is published, at PASSIVE_LEVEL in the host with its own
+ * DRIVER_OBJECT and service key (Services\<its service>), its
+ * NdisMInitializeWrapper answered with a wrapper of its own; its
+ * configuration views are its package's (ndis_services.h
+ * protocol_parameters, virtual_parameters). A failure status leaves the
+ * adapter running without it; no answer within NDIS_PROTOCOL_ENTRY_US is a
+ * hang, contained as every host fault (the host stops; the attempt record
+ * applies). The binding engine then binds it (binding.c). */
+#define NDIS_PROTOCOL_ENTRY_US 5000000u
+/* The root-enumerated virtual miniports of the intermediate driver above
+ * this adapter: the device names its configuration lists as UpperBindings
+ * under the protocol's per-binding key (Services\<protocol>\Parameters\
+ * Adapters\<adapter>, the "binding/<adapter>" values of its record; the
+ * DDK passthru sample's PtBindAdapter reads this value to name the virtual
+ * miniport it initializes, and NetCfg or the driver's notify object writes
+ * it). Each one is a devnode of the virtual package's driver that PnP
+ * starts: the engine runs its MiniportInitialize once the driver asks for
+ * it (NdisIMInitializeDeviceInstanceEx). Without an installed virtual
+ * package no devnode has a driver and none starts. Returns the count. */
+static unsigned root_instances(struct installed *s)
+{
+    struct ndis_native *n=&s->native;const struct ndp_manifest *m=s->protocol_package;unsigned started=0;
+    if(!s->virtual_package || strncmp(n->upper.name,"\\Device\\",8) || !n->upper.name[8]) return 0;
+    char key[8+NDIS_BIND_NAME];ksnprintf(key,sizeof(key),"binding/%s",n->upper.name+8);
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(m,i,&v) || (v.type!=NDP_STRING && v.type!=NDP_MULTI_STRING) || !v.bytes || v.data[v.bytes-1] ||
+           !ciuki_ndis_ansi_compare(v.key,key,0) || !ciuki_ndis_ansi_compare(v.name,"UpperBindings",0)) continue;
+        for(uint32_t at=0;at<v.bytes && v.data[at];) {
+            const char *name=(const char *)v.data+at;size_t length=strlen(name);at+=(uint32_t)length+1;
+            if(length<9 || length>=NDIS_BIND_NAME || strncmp(name,"\\Device\\",8)) continue;
+            (void)ndis_bind_instance_add(&n->binding,name,0);       /* already requested by the driver: kept */
+            if(ndis_bind_instance_started(&n->binding,name,true)) started++;
+            if(v.type==NDP_STRING) break;
+        }
+    }
+    return started;
+}
+static void protocol_step(struct installed *s)
+{
+    struct ndis_native *n=&s->native;const struct ndp_manifest *m=s->protocol_package;
+    if(s->protocol_phase==1) {
+        const struct ntimage *image=0;char name[NDIS_MODULE_NAME];uint32_t driver=0,path=0,args[2];
+        if(ndis_module_name(m->files[m->binary].name,name))
+            for(unsigned i=0;i<n->module_count;i++) if(!strncmp(n->modules[i]->name,name,NDIS_MODULE_NAME)) image=&n->modules[i]->image;
+        n->ndis.protocol_parameters=m;n->ndis.virtual_parameters=s->virtual_package;
+        if(!image || !driver_arguments(s,image,m->service,&driver,&path)) { s->protocol_phase=4;klog("[ndis] %s: protocol %s not started",s->owner,m->service);return; }
+        args[0]=driver;args[1]=path;n->ndis.component_entry=true;
+        if(!ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,image->pe.base+image->pe.entry,2,args,ndis_execution_now(),&s->protocol_token)) {
+            n->ndis.component_entry=false;s->protocol_phase=4;return;
+        }
+        s->protocol_due=ndis_execution_now()+NDIS_PROTOCOL_ENTRY_US;s->protocol_phase=2;return;
+    }
+    if(s->protocol_phase!=2) return;
+    uint32_t status=0;
+    if(ndis_native_take_result(n,n->host.generation,s->protocol_token,&status)) {
+        n->ndis.component_entry=false;
+        if(status&0x80000000u) { s->protocol_phase=4;klog("[ndis] %s: protocol %s DriverEntry failed (%x)",s->owner,m->service,status);return; }
+        s->protocol_phase=3;
+        klog("[ndis] %s: protocol %s started, %u virtual miniport(s)",s->owner,m->service,root_instances(s));return;
+    }
+    if(ndis_execution_now()>=s->protocol_due && ndis_host_live(&n->host)) {
+        n->ndis.component_entry=false;s->protocol_phase=4;
+        ndis_host_stop(&n->host,"protocol-driver-entry-hang",0,0,ndis_execution_now());
+    }
+}
 static void service(void *arg)
 {
     (void)arg;
@@ -572,6 +704,7 @@ static void service(void *arg)
                     if(!ndis_netif_publish(&s->native)) ndis_activation_fault(&s->activation,"ndis-netif-publish");
                     else reason(s,"running");
                 }
+                if(s->activation.state==NDIS_ACT_READY && s->native.netif && (s->protocol_phase==1 || s->protocol_phase==2)) protocol_step(s);
                 if(s->activation.state==NDIS_ACT_DISABLED) { unsigned bytes; (void)ndis_channel_receive(&s->native.channel,s->frame,&bytes); }
             }
         }
@@ -635,6 +768,15 @@ void ndis_installed_schedule(void) { (void)kmod_worker_queue(rescan,0); }
  * on a wired Ethernet function, or a bus package (any class: it binds by
  * its INF IDs) with the NDIS package installed on its child. Both kinds
  * on one function are contradictory: neither starts. */
+/* Round 30 (stage (b)): the protocol that binds the adapter's package. */
+static void components(struct installed *s)
+{
+    ndis_package_release(s->protocol_package);ndis_package_release(s->virtual_package);
+    s->protocol_package=s->virtual_package=0;s->protocol_phase=0;
+    if(s->bus_only || !ndis_package_protocol_for(s->package,&s->protocol_package,s->protocol_path,&s->virtual_package)) return;
+    klog("[ndis] %s: protocol %s binds %s%s",s->protocol_package->package,s->protocol_package->service,s->package->package,
+         s->virtual_package?" (with its virtual miniport package)":"");
+}
 static int lookup(struct installed *s,const struct pci_func *pci)
 {
     struct ndp_manifest *bus=0;char bus_path[240];
@@ -644,7 +786,7 @@ static int lookup(struct installed *s,const struct pci_func *pci)
         klog("[ndis] %u:%u.%u: a miniport and a bus package are both installed; neither starts",pci->bus,pci->dev,pci->fn);
         ndis_package_release(s->package);ndis_package_release(bus);s->package=0;return 0;
     }
-    if(miniport) return 1;
+    if(miniport) { components(s);return 1; }
     if(!has_bus) return 0;
     if(!ndis_package_find_kind(pci,NDP_KIND_CHILD,&s->package,s->path)) {
         /* Round 27 (lead decision 3): the bus runs alone; its children are
@@ -654,7 +796,8 @@ static int lookup(struct installed *s,const struct pci_func *pci)
         s->package=bus;memcpy(s->path,bus_path,sizeof(s->path));s->bus_only=true;return 1;
     }
     s->bus_only=false;
-    ndis_package_release(s->bus_package);s->bus_package=bus;memcpy(s->bus_path,bus_path,sizeof(s->bus_path));return 1;
+    ndis_package_release(s->bus_package);s->bus_package=bus;memcpy(s->bus_path,bus_path,sizeof(s->bus_path));
+    components(s);return 1;
 }
 void ndis_installed_start(void)
 {
@@ -706,6 +849,17 @@ int ndis_installed_control(const struct pci_func *p,bool enabled)
     }
     if(enabled) { ndis_installed_start();for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) return installed[i]->activation.state==NDIS_ACT_STARTING?0:-EIO; }
     return -ENODEV;
+}
+/* fx-ndis round 30 (Intel ANS stage (b)): a protocol package is loaded in
+ * a host (its image planned, entering or entered); the SYSTEM store then
+ * refuses to update or remove a component (syscalls_sysvc.c). */
+bool ndis_installed_components_busy(void)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        const struct installed *s=installed[i];
+        if(s && s->protocol_package && s->protocol_phase>=1 && s->protocol_phase<=3 && s->native.host.state==NDIS_HOST_LIVE) return true;
+    }
+    return false;
 }
 const char *ndis_installed_name(const struct pci_func *p)
 {
@@ -766,55 +920,99 @@ static void multi_copy(const char *in,unsigned in_cap,char *out,unsigned cap)
     }
     out[at]=0;if(at+1<cap) out[at+1]=0;
 }
-int ndis_installed_children(struct ciuki_device_children *out)
+/* One devnode's record for user space (versions 1 and 2). */
+static void child_record(const struct installed *s,const struct ndis_bus_host *h,unsigned k,struct ciuki_bus_child *o)
+{
+    const struct ndis_bus_child *c=&h->bus.child[k];
+    const bool bound=!s->bus_only && k==h->child;
+    memset(o,0,sizeof(*o));
+    o->index=k;o->started=c->started;o->capabilities=c->capabilities;o->device_state=c->device_state;
+    o->flags=(bound?CIUKI_BUS_CHILD_DRIVER:0u)|(c->removed?CIUKI_BUS_CHILD_REMOVED:0u)|
+             (c->device_state&NDIS_PNP_DEVICE_DONT_DISPLAY_IN_UI?CIUKI_BUS_CHILD_HIDDEN:0u)|
+             (c->device_state&NDIS_PNP_DEVICE_NOT_DISABLEABLE?CIUKI_BUS_CHILD_NOT_DISABLEABLE:0u);
+    ksnprintf(o->device_id,sizeof(o->device_id),"%s",c->device_id);
+    ksnprintf(o->instance_id,sizeof(o->instance_id),"%s",c->instance_id);
+    if(c->hardware_ok) multi_copy(c->hardware_ids,sizeof(c->hardware_ids),o->hardware_ids,sizeof(o->hardware_ids));
+    if(c->compatible_ok) multi_copy(c->compatible_ids,sizeof(c->compatible_ids),o->compatible_ids,sizeof(o->compatible_ids));
+    text_utf8(c->description,NDIS_BUS_TEXT,o->description,sizeof(o->description));
+    text_utf8(c->location,NDIS_BUS_TEXT,o->location,sizeof(o->location));
+    if(bound) {
+        ciuki_ansi_label_utf8(s->package->name,sizeof(s->package->name),o->driver_name,sizeof(o->driver_name));
+        ksnprintf(o->service,sizeof(o->service),"%s",s->package->service);
+        o->problem=h->state==NDIS_BUS_HOST_CHILD_PROBLEM?h->child_problem:c->problem;
+        ksnprintf(o->reason,sizeof(o->reason),"%s",h->state==NDIS_BUS_HOST_CHILD_PROBLEM && h->child_reason?h->child_reason:
+                  c->problem_reason?c->problem_reason:s->reason);
+    } else {
+        /* No driver bound: Windows shows it under "Other devices" with
+         * code 28 until a driver is installed. */
+        o->problem=c->problem?c->problem:NDIS_PNP_PROBLEM_FAILED_INSTALL;
+        ksnprintf(o->reason,sizeof(o->reason),"%s",c->problem_reason?c->problem_reason:"no-driver-installed");
+    }
+}
+/* The header fields common to both versions; the bus host whose children
+ * are valid (running), or NULL. Called with interrupts saved by the caller
+ * for one consistent view of the host's records. */
+static const struct installed *children_host(uint32_t bus,uint32_t slot,uint32_t function)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
-        struct installed *s=installed[i];
-        if(!s || s->pci.bus!=out->bus || s->pci.dev!=out->slot || s->pci.fn!=out->function || (!s->bus_package && !s->bus_only)) continue;
-        const struct ndp_manifest *bus=s->bus_package?s->bus_package:s->package;
-        out->flags=CIUKI_DEVICE_CHILDREN_BUS;
-        ciuki_ansi_label_utf8(bus->name,sizeof(bus->name),out->bus_name,sizeof(out->bus_name));
-        ksnprintf(out->bus_service,sizeof(out->bus_service),"%s",bus->service);
-        ksnprintf(out->reason,sizeof(out->reason),"%s",s->reason);
-        uint32_t flags=irq_save();                                     /* one consistent view of the host's records */
-        const struct ndis_bus_host *h=s->bus_host;
-        const bool running=h && (s->activation.state==NDIS_ACT_STARTING || s->activation.state==NDIS_ACT_TESTING ||
-            s->activation.state==NDIS_ACT_READY || s->activation.state==NDIS_ACT_DISABLED || s->activation.state==NDIS_ACT_BUS) &&
-            (h->state==NDIS_BUS_HOST_ENUMERATED || h->state==NDIS_BUS_HOST_ATTACHED || h->state==NDIS_BUS_HOST_STARTING ||
-             h->state==NDIS_BUS_HOST_READY || h->state==NDIS_BUS_HOST_CHILD_PROBLEM);
-        if(h && h->state==NDIS_BUS_HOST_PROBLEM) out->problem=h->problem;
-        if(running) {
-            out->flags|=CIUKI_DEVICE_CHILDREN_RUNNING;
-            for(unsigned k=0;k<h->bus.children && k<CIUKI_DEVICE_CHILDREN_MAX;k++) {
-                const struct ndis_bus_child *c=&h->bus.child[k];struct ciuki_bus_child *o=&out->children[out->count++];
-                const bool bound=!s->bus_only && k==h->child;
-                o->index=k;o->started=c->started;o->capabilities=c->capabilities;o->device_state=c->device_state;
-                o->flags=(bound?CIUKI_BUS_CHILD_DRIVER:0u)|(c->removed?CIUKI_BUS_CHILD_REMOVED:0u)|
-                         (c->device_state&NDIS_PNP_DEVICE_DONT_DISPLAY_IN_UI?CIUKI_BUS_CHILD_HIDDEN:0u)|
-                         (c->device_state&NDIS_PNP_DEVICE_NOT_DISABLEABLE?CIUKI_BUS_CHILD_NOT_DISABLEABLE:0u);
-                ksnprintf(o->device_id,sizeof(o->device_id),"%s",c->device_id);
-                ksnprintf(o->instance_id,sizeof(o->instance_id),"%s",c->instance_id);
-                if(c->hardware_ok) multi_copy(c->hardware_ids,sizeof(c->hardware_ids),o->hardware_ids,sizeof(o->hardware_ids));
-                if(c->compatible_ok) multi_copy(c->compatible_ids,sizeof(c->compatible_ids),o->compatible_ids,sizeof(o->compatible_ids));
-                text_utf8(c->description,NDIS_BUS_TEXT,o->description,sizeof(o->description));
-                text_utf8(c->location,NDIS_BUS_TEXT,o->location,sizeof(o->location));
-                if(bound) {
-                    ciuki_ansi_label_utf8(s->package->name,sizeof(s->package->name),o->driver_name,sizeof(o->driver_name));
-                    ksnprintf(o->service,sizeof(o->service),"%s",s->package->service);
-                    o->problem=h->state==NDIS_BUS_HOST_CHILD_PROBLEM?h->child_problem:c->problem;
-                    ksnprintf(o->reason,sizeof(o->reason),"%s",h->state==NDIS_BUS_HOST_CHILD_PROBLEM && h->child_reason?h->child_reason:
-                              c->problem_reason?c->problem_reason:s->reason);
-                } else {
-                    /* No driver bound: Windows shows it under "Other devices"
-                     * with code 28 until a driver is installed. */
-                    o->problem=c->problem?c->problem:NDIS_PNP_PROBLEM_FAILED_INSTALL;
-                    ksnprintf(o->reason,sizeof(o->reason),"%s",c->problem_reason?c->problem_reason:"no-driver-installed");
-                }
-            }
-        }
-        irq_restore(flags);
-        return 0;
+        const struct installed *s=installed[i];
+        if(s && s->pci.bus==bus && s->pci.dev==slot && s->pci.fn==function && (s->bus_package || s->bus_only)) return s;
     }
+    return 0;
+}
+static bool children_running(const struct installed *s,const struct ndis_bus_host *h)
+{
+    return h && (s->activation.state==NDIS_ACT_STARTING || s->activation.state==NDIS_ACT_TESTING ||
+        s->activation.state==NDIS_ACT_READY || s->activation.state==NDIS_ACT_DISABLED || s->activation.state==NDIS_ACT_BUS) &&
+        (h->state==NDIS_BUS_HOST_ENUMERATED || h->state==NDIS_BUS_HOST_ATTACHED || h->state==NDIS_BUS_HOST_STARTING ||
+         h->state==NDIS_BUS_HOST_READY || h->state==NDIS_BUS_HOST_CHILD_PROBLEM);
+}
+static void children_header(const struct installed *s,uint32_t *flags,uint32_t *problem,char *name,unsigned name_bytes,
+                            char *service,unsigned service_bytes,char *reason,unsigned reason_bytes)
+{
+    const struct ndp_manifest *bus=s->bus_package?s->bus_package:s->package;
+    *flags=CIUKI_DEVICE_CHILDREN_BUS;
+    ciuki_ansi_label_utf8(bus->name,sizeof(bus->name),name,name_bytes);
+    ksnprintf(service,service_bytes,"%s",bus->service);
+    ksnprintf(reason,reason_bytes,"%s",s->reason);
+    if(s->bus_host && s->bus_host->state==NDIS_BUS_HOST_PROBLEM) *problem=s->bus_host->problem;
+}
+int ndis_installed_children(struct ciuki_device_children *out)
+{
+    const struct installed *s=children_host(out->bus,out->slot,out->function);
+    if(!s) return 0;
+    children_header(s,&out->flags,&out->problem,out->bus_name,sizeof(out->bus_name),out->bus_service,sizeof(out->bus_service),
+                    out->reason,sizeof(out->reason));
+    uint32_t flags=irq_save();                                         /* one consistent view of the host's records */
+    const struct ndis_bus_host *h=s->bus_host;
+    if(children_running(s,h)) {
+        out->flags|=CIUKI_DEVICE_CHILDREN_RUNNING;
+        for(unsigned k=0;k<h->bus.children && k<CIUKI_DEVICE_CHILDREN_MAX;k++) child_record(s,h,k,&out->children[out->count++]);
+    }
+    irq_restore(flags);
+    return 0;
+}
+/* Round 30 (lead decision 5): any number of devnodes, a page at a time.
+ * CiukiOS's PnP model enumerates the function's bus driver (one level):
+ * every devnode's parent is the root; reported is what a started child
+ * itself answered to BusRelations (a child that is a bus). */
+int ndis_installed_children_page(struct ciuki_device_children_page *out)
+{
+    const struct installed *s=children_host(out->bus,out->slot,out->function);
+    if(!s) return 0;
+    children_header(s,&out->flags,&out->problem,out->bus_name,sizeof(out->bus_name),out->bus_service,sizeof(out->bus_service),
+                    out->reason,sizeof(out->reason));
+    uint32_t flags=irq_save();
+    const struct ndis_bus_host *h=s->bus_host;
+    if(children_running(s,h)) {
+        out->flags|=CIUKI_DEVICE_CHILDREN_RUNNING;out->total=h->bus.children;
+        for(unsigned k=out->first;k<h->bus.children && out->count<CIUKI_DEVICE_CHILDREN_PAGE;k++) {
+            unsigned n=out->count++;
+            child_record(s,h,k,&out->children[n]);
+            out->parent[n]=CIUKI_BUS_CHILD_ROOT;out->reported[n]=h->bus.child[k].grandchildren;
+        }
+    }
+    irq_restore(flags);
     return 0;
 }
 

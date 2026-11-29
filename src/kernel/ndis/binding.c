@@ -355,11 +355,15 @@ static void work_start(struct ndis_binding *e,unsigned i)
         if(start_call(e,NDIS_BC_UNBIND,NDIS_HOST_PASSIVE,q->chars.unbind,3,a,i,0)) { w->state=NDIS_BW_CALLED;w->due=now(e)+NDIS_BIND_CALL_US; }
         return;
     }
-    /* SystemSpecific1: Services\<adapter>\Parameters\<protocol>, the name
-     * after "\Device\" (ReactOS ndisBindMiniportsToProtocol). */
+    /* SystemSpecific1, the ProtocolSection NdisOpenProtocolConfiguration
+     * opens: round 30 (lead decision 1) the per-binding key as Windows 2000
+     * and later lay it out, Services\<protocol>\Parameters\Adapters\
+     * <adapter> with the adapter's name after "\Device\" (its instance
+     * GUID; Tcpip\Parameters\Adapters\{GUID} on Windows XP). Round 29
+     * followed ReactOS's NT 4 form, Services\<adapter>\Parameters\<protocol>. */
     char path[NDIS_BIND_NAME*2+64];const char *key=d->name;
     if(!strncmp(key,"\\Device\\",8) || !strncmp(key,"\\DEVICE\\",8)) key+=8;
-    unsigned at=0;const char *parts[4]={"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\",key,"\\Parameters\\",q->name};
+    unsigned at=0;const char *parts[4]={"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\",q->name,"\\Parameters\\Adapters\\",key};
     for(unsigned k=0;k<4;k++) { unsigned n=(unsigned)strlen(parts[k]);if(at+n>=sizeof(path)) { fail(e,"ndis-bind-path");return; }
         memcpy(path+at,parts[k],n);at+=n; }
     path[at]=0;
@@ -671,6 +675,28 @@ static void packet_check(struct ndis_binding *e,unsigned i)
     if(!returned) e->ops.returned(e->ops.context,adapter,packet);
 }
 int ndis_bind_indicate_packets(struct ndis_binding *e,unsigned adapter,const uint32_t *packets,unsigned count)
+{ return ndis_bind_indicate_packets_ex(e,adapter,packets,count,0); }
+int ndis_bind_adapter_opens(const struct ndis_binding *e,unsigned adapter)
+{
+    if(!e || !e->live || adapter>=NDIS_BIND_ADAPTERS || !e->adapter[adapter].running) return 0;
+    int n=0;
+    for(unsigned o=0;o<NDIS_BIND_OPENS;o++) if(open_usable(e,o) && e->open[o].adapter==adapter) n++;
+    return n;
+}
+bool ndis_bind_adapter_quiet(const struct ndis_binding *e,unsigned adapter)
+{
+    if(!e || !e->live || adapter>=NDIS_BIND_ADAPTERS) return true;
+    if(e->reset_live[adapter]) return false;
+    for(unsigned o=0;o<NDIS_BIND_OPENS;o++) if(e->open[o].state!=NDIS_OPEN_FREE && e->open[o].adapter==adapter) return false;
+    for(unsigned w=0;w<NDIS_BIND_OPENS;w++) if(e->work[w].state!=NDIS_BW_FREE && e->work[w].adapter==adapter) return false;
+    for(unsigned k=0;k<NDIS_BIND_PACKETS;k++) if(e->packet[k].live && e->packet[k].adapter==adapter) return false;
+    return true;
+}
+/* Round 30: copy_mask bit n set: packets[n] is the miniport's again when
+ * the indication returns (a serialized miniport without MiniportReturnPacket,
+ * or a frame the host copied from a lookahead indication), so the protocols
+ * get it as an NDIS_STATUS_RESOURCES indication. */
+int ndis_bind_indicate_packets_ex(struct ndis_binding *e,unsigned adapter,const uint32_t *packets,unsigned count,uint64_t copy_mask)
 {
     if(!e || !e->live || adapter>=NDIS_BIND_ADAPTERS || !e->adapter[adapter].running || !packets || !count || count>64) return 0;
     bool opened[NDIS_BIND_OPENS]={false};unsigned opens=0;
@@ -681,6 +707,7 @@ int ndis_bind_indicate_packets(struct ndis_binding *e,unsigned adapter,const uin
         for(unsigned i=0;i<NDIS_BIND_PACKETS;i++) if(!e->packet[i].live) { slot=i;break; }
         unsigned length=0;uint32_t status=0;
         if(!packet_frame(e,packets[n],0,&length,&status)) return e->live?fail(e,"ndis-indicate-packet"):0;
+        if((copy_mask>>n)&1u) status=NDIS_BIND_RESOURCES;
         /* No room to hold it, or nobody to give it to: the miniport gets it
          * back at once (status RESOURCES descriptors always do). */
         if(slot==NDIS_BIND_PACKETS || !opens) { e->ops.returned(e->ops.context,adapter,packets[n]);continue; }
@@ -918,6 +945,8 @@ static int instance_of_block(const struct ndis_binding *e,uint32_t block)
 {
     if(!block) return -1;
     for(unsigned i=0;i<NDIS_BIND_INSTANCES;i++) if(e->instance[i].adapter>=0 && e->adapter[e->instance[i].adapter].block==block) return (int)i;
+    for(unsigned i=0;i<NDIS_BIND_INSTANCES;i++) if(e->instance[i].state>=NDIS_IM_STARTING && e->instance[i].state<=NDIS_IM_HALTING &&
+        e->instance[i].block==block) return (int)i;
     return -1;
 }
 uint32_t ndis_bind_im_deinitialize(struct ndis_binding *e,uint32_t block)
@@ -974,6 +1003,11 @@ int ndis_bind_instance_initialized(struct ndis_binding *e,unsigned i,uint32_t bl
     record(e,"im-instance-running");
     return ndis_bind_adapter_running(e,slot,true);
 }
+int ndis_bind_instance_block(struct ndis_binding *e,unsigned i,uint32_t block)
+{
+    if(!e || !e->live || i>=NDIS_BIND_INSTANCES || e->instance[i].state!=NDIS_IM_STARTING || !block) return 0;
+    e->instance[i].block=block;return 1;
+}
 int ndis_bind_instance_halted(struct ndis_binding *e,unsigned i)
 {
     if(!e || !e->live || i>=NDIS_BIND_INSTANCES || e->instance[i].state!=NDIS_IM_HALTING || !e->instance[i].halt_queued) return 0;
@@ -984,7 +1018,7 @@ int ndis_bind_instance_halted(struct ndis_binding *e,unsigned i)
             return fail(e,"ndis-im-halt-open");
         release(e,&d->name_string);*d=(struct ndis_bind_adapter){.instance=-1};
     }
-    v->adapter=-1;v->state=NDIS_IM_CONFIGURED;v->device_context=0;v->halt_queued=false;
+    v->adapter=-1;v->state=NDIS_IM_CONFIGURED;v->device_context=0;v->halt_queued=false;v->block=0;
     record(e,"im-instance-halted");return 1;
 }
 /* ---- polling ---- */

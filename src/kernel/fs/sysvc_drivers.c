@@ -750,7 +750,18 @@ enum found { FOUND_NONE, FOUND_INSTALLED, FOUND_REMOVING };
  * function itself: child selects the child's slot (one package) or the
  * function's (a miniport or bus package), as Windows keeps one driver per
  * devnode. */
+/* fx-ndis round 30 (Intel ANS stage (b)): the devnode group of a package
+ * kind: a PCI function's own package (miniport or bus), a bus child's, or
+ * a component installed without a device (protocol, virtual miniport),
+ * each component kind its own group. */
+static unsigned kind_group(uint32_t kind)
+{ return kind == NDP_KIND_CHILD ? 1u : kind == NDP_KIND_PROTOCOL ? 2u : kind == NDP_KIND_VIRTUAL ? 3u : 0u; }
+/* component: for a component group, its component ID (NULL: any one, as a
+ * removal request names only the kind). */
+static int find_package_group(struct store *st, const struct ndp_device *d, unsigned group, const char *component, enum found *found);
 static int find_package(struct store *st, const struct ndp_device *d, bool child, enum found *found)
+{ return find_package_group(st, d, child ? 1u : 0u, NULL, found); }
+static int find_package_group(struct store *st, const struct ndp_device *d, unsigned group, const char *component, enum found *found)
 {
     unsigned installed = 0;
     *found = FOUND_NONE; st->found[0] = st->removing[0] = 0;
@@ -768,7 +779,8 @@ static int find_package(struct store *st, const struct ndp_device *d, bool child
             else if (!read_record(st, name, "remove.ndp", &st->scratch)) kind = FOUND_REMOVING;
             else if (!read_record(st, name, "manifest.ndp", &st->scratch)) kind = FOUND_INSTALLED;
             if (kind != FOUND_NONE && !memcmp(&st->scratch.m->device, d, sizeof(*d)) &&
-                (st->scratch.m->tail.kind == NDP_KIND_CHILD) == child) {
+                kind_group(st->scratch.m->tail.kind) == group &&
+                (!component || !strncmp(st->scratch.m->hardware_id, component, sizeof(st->scratch.m->hardware_id)))) {
                 if (kind == FOUND_INSTALLED && !installed++) memcpy(st->found, name, n + 1);
                 if (kind == FOUND_REMOVING && !st->removing[0]) memcpy(st->removing, name, n + 1);
             }
@@ -857,10 +869,16 @@ static int verify_directory(struct store *st, const char *directory, const struc
 #define PACK_REL 260u
 #define PACK_PENDING_MAX 256u
 #define PACK_RECORD_VERSION 3u
-enum { OWN_COPY=1, OWN_DELETE=2 };
+/* Round 30: OWN_INI, the lines an UpdateInis/UpdateIniFields entry changed
+ * in an INI file: original_bytes/original_hash describe the change log
+ * <package>/uNN.ndp (setup_files.h), whose undo is the removal; original
+ * is 0 (the file itself is never restored whole). */
+enum { OWN_COPY=1, OWN_DELETE=2, OWN_INI=3 };
 enum { STEP_WRITE=1, STEP_DELETE=2, STEP_RESTART_WRITE=3, STEP_RESTART_DELETE=4,
        STEP_ADOPT=5 /* round 12: an update takes the previous package's original oNN.ndp (source) as its oII.ndp (item), by rename */ };
-enum { SRC_NONE=0, SRC_NEXT=1, SRC_OLD=2 };
+/* Round 30: SRC_JOURNAL, bytes the preparation computed or copied (an
+ * edited INI file, a renamed file's bytes) in the journal's sNN.ndp. */
+enum { SRC_NONE=0, SRC_NEXT=1, SRC_OLD=2, SRC_JOURNAL=3 };
 /* Where a step keeps the bytes its target had (round 12): nowhere (absent
  * target), the journal's bNN.ndp, or the next package's original oII.ndp
  * (item II). For a restart step: whether the restart keeps them (ORIGINAL)
@@ -941,6 +959,20 @@ struct pack_work {
     struct { bool claim, target, adopt; char dir[64]; unsigned item; } origin[PACK_OWNED_MAX];
     const char *previous_dir;       /* preparation: the package an update replaces */
     struct ndp_deleted_marker marker;
+    /* Round 30, preparation only: targets a rename or an INI change took
+     * (by interest index), and the journal sources and change logs to
+     * write once the records listing them are durable. */
+    bool taken[PACK_STEPS];
+    struct pack_source_out *out;    /* [PACK_STEPS] */
+    unsigned outs;
+};
+struct pack_source_out {
+    char rel[PACK_REL];
+    unsigned step, item;            /* step: the step whose sNN.ndp this is (UINT32_MAX none) */
+    bool copy, owned;               /* copy: sNN.ndp is rel's current bytes (a rename) */
+    uint32_t bytes; uint8_t hash[32];
+    uint8_t *data; size_t cap;      /* an edited INI file */
+    uint8_t *log; size_t log_bytes, log_cap;
 };
 static const char *last_slash(const char *s) { const char *at = 0; for (; *s; s++) if (*s == '/') at = s; return at; }
 static bool has_nul(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (!s[i]) return true; return false; }
@@ -1156,7 +1188,9 @@ static int owned_check(const struct pack_owned_file *o)
     uint8_t seal[32]; pack_files_seal(o, offsetof(struct pack_owned_file, seal), seal);
     if (memcmp(o->magic, "NDF1", 4) || o->version != PACK_RECORD_VERSION || o->size != sizeof(*o) || o->count > PACK_OWNED_MAX ||
         !terminated_name(o->package) || memcmp(seal, o->seal, 32)) return -EILSEQ;
-    for (unsigned i = 0; i < o->count; i++) if (!has_nul(o->item[i].path, PACK_REL)) return -EILSEQ;
+    for (unsigned i = 0; i < o->count; i++)
+        if (!has_nul(o->item[i].path, PACK_REL) || o->item[i].kind < OWN_COPY || o->item[i].kind > OWN_INI ||
+            (o->item[i].kind == OWN_INI && o->item[i].original)) return -EILSEQ;
     return 0;
 }
 static int owned_read(struct store *st, const char *directory, struct pack_owned_file *o)
@@ -1176,8 +1210,12 @@ static int plan_read(struct store *st, struct pack_plan *p)
     for (unsigned i = 0; i < p->count; i++) {
         const struct pack_step *s = &p->step[i];
         if (!has_nul(s->path, PACK_REL) || !has_nul(s->source, sizeof(s->source)) || s->keep > KEEP_ORIGINAL ||
-            s->action < STEP_WRITE || s->action > STEP_ADOPT ||
+            s->action < STEP_WRITE || s->action > STEP_ADOPT || s->source_kind > SRC_JOURNAL ||
             ((s->keep == KEEP_ORIGINAL || s->action == STEP_ADOPT) && s->item >= PACK_OWNED_MAX)) return -EILSEQ;
+        if (s->source_kind == SRC_JOURNAL) {
+            char name[16]; index_name(name, 's', i);
+            if (memcmp(s->source, name, 8) || (s->action != STEP_WRITE && s->action != STEP_RESTART_WRITE)) return -EILSEQ;
+        }
     }
     for (unsigned i = 0; i < p->services; i++)
         if (!terminated_name(p->service[i].package) || !ndp_component(p->service[i].package)) return -EILSEQ;
@@ -1202,6 +1240,10 @@ static int pack_files_cleanup(struct store *st, const char *directory, const cha
                                          ((struct pack_plan *)data)->step[i].keep == KEEP_JOURNAL;
             char name[16]; index_name(name, kind, i);
             if (present) e = remove_entry(st, directory, name);
+            /* Round 30: an INI change log; a journal-held step source. */
+            bool extra = kind == 'o' ? ((struct pack_owned_file *)data)->item[i].kind == OWN_INI :
+                                       ((struct pack_plan *)data)->step[i].source_kind == SRC_JOURNAL;
+            if (!e && extra) { index_name(name, kind == 'o' ? 'u' : 's', i); e = remove_entry(st, directory, name); }
         }
     }
     if (!e) e = remove_entry(st, directory, record);
@@ -1230,6 +1272,13 @@ static void pack_files_done(struct pack_work *w)
     if (w->bound_ready) vfs_table_destroy(&w->bound);
     if (w->claim) fs_contig_free(w->claim, PACK_STEPS * sizeof(*w->claim));
     if (w->rel) fs_contig_free(w->rel, PACK_STEPS * sizeof(*w->rel));
+    if (w->out) {
+        for (unsigned i = 0; i < w->outs; i++) {
+            if (w->out[i].data) fs_contig_free(w->out[i].data, w->out[i].cap);
+            if (w->out[i].log) fs_contig_free(w->out[i].log, w->out[i].log_cap);
+        }
+        fs_contig_free(w->out, PACK_STEPS * sizeof(*w->out));
+    }
     fs_contig_free(w, sizeof(*w));
 }
 static int interest(struct pack_work *w, const char *rel)
@@ -1382,6 +1431,213 @@ static int services_resolve(struct store *st, struct pack_work *w, const struct 
     }
     return e;
 }
+/* ---- fx-ndis round 30 (round 29 lead decision 2): RenFiles, UpdateInis
+ * and UpdateIniFields (package.h v11 setup records) ----
+ * Applied in SetupAPI's order (Wine 10.0 setupapi install.c
+ * SetupInstallFromInfSectionW, queue.c SetupCommitFileQueueW): files
+ * (deletions, renames, copies), then INI files. Both are planned with the
+ * existing steps, so they are journaled, kept and recovered as CopyFiles
+ * and DelFiles are:
+ *  - a rename (Microsoft "INF RenFiles Directive"; MoveFile) writes the new
+ *    name from a journal copy of the old file's bytes (sNN.ndp) and deletes
+ *    the old name keeping its bytes as the package's original; removal
+ *    deletes the new name and restores the old one. A missing old file, an
+ *    existing new one or an old file in use is skipped, as SetupAPI's
+ *    default queue callback skips a failed rename (SPFILENOTIFY_RENAMEERROR:
+ *    FILEOP_SKIP).
+ *  - an INI file's new bytes are computed here (setup_files.c) on the file
+ *    as it is: the previous package's own changes undone first (an update or
+ *    a removal), then the next package's applied; one WRITE step from a
+ *    journal source, its before-image in the journal for rollback. The
+ *    package owns the change log (uNN.ndp), never the whole file, so its
+ *    removal undoes exactly its lines and leaves other packages' and the
+ *    user's changes. */
+static int file_load(struct vfs_table *t, const char *path, uint8_t *out, uint32_t bytes, const uint8_t hash[32])
+{
+    int fd = vfs_open(t, path, VFS_READ, VFS_DENY_WRITE, 0);
+    if (fd < 0) return fd == -FS_ENOENT || fd == -FS_ENOTDIR ? -ESTALE : sysvc_error(fd);
+    struct fat_entry entry; uint64_t position; size_t done = 0, got = 0; uint8_t digest[32];
+    int e = sysvc_error(vfs_handle_stat(t, fd, &entry, &position));
+    if (!e && entry.size != bytes) e = -ESTALE;
+    while (!e && done < bytes) {
+        e = sysvc_error(vfs_read(t, fd, out + done, bytes - done, &got));
+        if (!e && !got) e = -EIO;
+        done += got;
+    }
+    int closed = sysvc_error(vfs_close(t, fd));
+    if (!e) e = closed;
+    if (!e) { sha256(out, bytes, digest); if (memcmp(digest, hash, 32)) e = -ESTALE; }
+    return e;
+}
+/* The next package copies a file to rel (CopyFiles). */
+static bool next_copies(const struct ndp_manifest *next, const char *rel, char scratch[PACK_REL])
+{
+    for (unsigned i = 0; next && i < next->file_count; i++)
+        if (next->destinations[i].dirid && !dest_rel(next, next->destinations[i].dirid, next->destinations[i].subdir,
+                                                     ndp_destination_name(next, i), scratch) && rel_equal(scratch, rel)) return true;
+    return false;
+}
+static struct pack_source_out *source_out(struct pack_work *w, const char *rel)
+{
+    for (unsigned i = 0; i < w->outs; i++) if (!w->out[i].copy && rel_equal(w->out[i].rel, rel)) return &w->out[i];
+    if (w->outs == PACK_STEPS) return 0;
+    struct pack_source_out *o = &w->out[w->outs++];
+    memset(o, 0, sizeof(*o)); memcpy(o->rel, rel, PACK_REL); o->step = UINT32_MAX;
+    return o;
+}
+static bool setup_applies(const struct ndp_setup_view *v, bool class_apply)
+{ return !(v->flags & NDP_DEST_CLASS_INSTALL) || class_apply; }
+static int renames_plan(struct store *st, struct pack_work *w, const struct ndp_manifest *next, const struct pack_target *current,
+                        bool have_old, const char *previous_dir, bool class_apply)
+{
+    int e = 0; char rel_new[PACK_REL], rel_old[PACK_REL];
+    for (unsigned i = 0; !e && next && i < ndp_setup_count(next); i++) {
+        struct ndp_setup_view v;
+        if (!ndp_setup_at(next, i, &v)) return -EILSEQ;
+        if (v.kind != NDP_SETUP_RENAME || !setup_applies(&v, class_apply)) continue;
+        const bool owned = !(v.flags & NDP_DEST_CLASS_INSTALL);
+        e = dest_rel(next, v.dirid, v.subdir, v.name, rel_new);
+        if (!e) e = dest_rel(next, v.dirid, v.subdir, v.field[0], rel_old);
+        int kn = e ? -1 : interest(w, rel_new), ko = e ? -1 : interest(w, rel_old);
+        if (kn < 0 || ko < 0) return e ? e : -EINVAL;
+        const struct pack_target *tn = &current[kn], *to = &current[ko];
+        if (w->taken[kn] || w->taken[ko] || next_copies(next, rel_new, w->path)) {
+            pack_log("[sysvc] driver pack RenFiles %s -> %s skipped: target also copied or renamed", rel_old, rel_new); continue;
+        }
+        if (to->exists && !tn->exists && !to->in_use) {
+            unsigned index = 0;
+            if (w->outs == PACK_STEPS) return -ENOSPC;
+            struct pack_source_out *o = &w->out[w->outs++];
+            memset(o, 0, sizeof(*o)); memcpy(o->rel, rel_old, PACK_REL); o->copy = true; o->step = w->plan.count;
+            o->bytes = to->bytes; memcpy(o->hash, to->hash, 32);
+            char source[16]; index_name(source, 's', w->plan.count);
+            if (owned) e = owned_add(st, w, rel_new, OWN_COPY, tn, NULL, to->bytes, to->hash, false, &index);
+            if (!e) e = step_add(w, rel_new, STEP_WRITE, tn, SRC_JOURNAL, source, to->bytes, to->hash, KEEP_JOURNAL, index, owned);
+            /* The old name goes, unless the package copies a file there
+             * (that copy keeps the old bytes as its original). */
+            if (!e && !next_copies(next, rel_old, w->path)) {
+                if (!owned) e = step_add(w, rel_old, STEP_DELETE, to, SRC_NONE, NULL, 0, NULL, KEEP_JOURNAL, 0, false);
+                else {
+                    e = owned_add(st, w, rel_old, OWN_DELETE, to, NULL, 0, NULL, false, &index);
+                    if (!e) e = step_add(w, rel_old, STEP_DELETE, to, SRC_NONE, NULL, 0, NULL, KEEP_ORIGINAL, index, true);
+                }
+            }
+            w->taken[kn] = w->taken[ko] = true;
+            continue;
+        }
+        /* An update of the package that made this rename keeps it, with the
+         * old name's original. */
+        if (owned && have_old && !to->exists && tn->exists) {
+            int jn = -1, jo = -1;
+            for (unsigned j = 0; j < w->old.count; j++) {
+                const struct pack_owned *o = &w->old.item[j];
+                if (o->kind == OWN_COPY && rel_equal(o->path, rel_new) && target_is(tn, o->installed_bytes, o->installed_hash)) jn = (int)j;
+                if (o->kind == OWN_DELETE && rel_equal(o->path, rel_old)) jo = (int)j;
+            }
+            if (jn >= 0 && jo >= 0) {
+                struct pack_claim c = { .found = true, .owned = w->old.item[jn], .item = (unsigned)jn };
+                memcpy(c.dir, previous_dir, strlen(previous_dir) + 1);
+                e = owned_add(st, w, rel_new, OWN_COPY, tn, &c, tn->bytes, tn->hash, false, NULL);
+                c.owned = w->old.item[jo]; c.item = (unsigned)jo;
+                if (!e) e = owned_add(st, w, rel_old, OWN_DELETE, to, &c, 0, NULL, false, NULL);
+                w->taken[kn] = w->taken[ko] = true;
+                continue;
+            }
+        }
+        pack_log("[sysvc] driver pack RenFiles %s -> %s skipped (old %s, new %s%s)", rel_old, rel_new,
+                 to->exists ? "present" : "absent", tn->exists ? "present" : "absent", to->in_use ? ", in use" : "");
+    }
+    return e;
+}
+/* An INI record of the next package that edits o's file. */
+static bool ini_record(const struct ndp_manifest *next, unsigned i, const char *file, bool class_apply, struct ndp_setup_view *v,
+                       char rel[PACK_REL], int *e)
+{
+    if (!ndp_setup_at(next, i, v)) { *e = -EILSEQ; return false; }
+    return v->kind != NDP_SETUP_RENAME && setup_applies(v, class_apply) && !dest_rel(next, v->dirid, v->subdir, v->name, rel) &&
+           rel_equal(rel, file);
+}
+/* One INI file: the previous package's change log undone, the next
+ * package's records applied in order, the result planned as one write. */
+static int ini_plan_one(struct store *st, struct pack_work *w, struct pack_source_out *o, const struct ndp_manifest *next,
+                        const struct pack_target *t, const struct pack_owned *prior, unsigned prior_item, const char *previous_dir,
+                        bool class_apply)
+{
+    char rel[PACK_REL]; int e = 0; struct ndp_setup_view v;
+    size_t cap = t->exists ? t->bytes : 0, log_cap = 0, prior_bytes = prior ? prior->original_bytes : 0;
+    uint8_t *prior_log = 0;
+    if (prior && prior_bytes) {
+        char name[16]; uint8_t digest[32]; index_name(name, 'u', prior_item);
+        if (!(prior_log = fs_contig_alloc(prior_bytes))) return -ENOMEM;
+        e = read_blob(st, previous_dir, name, prior_log, prior_bytes);
+        if (!e) { sha256(prior_log, prior_bytes, digest); if (memcmp(digest, prior->original_hash, 32) || !ndp_ini_log_valid(prior_log, prior_bytes)) e = -EILSEQ; }
+        if (!e) cap += ndp_ini_undo_room(prior_log, prior_bytes);
+    }
+    for (unsigned i = 0; !e && next && i < ndp_setup_count(next); i++) {
+        if (!ini_record(next, i, o->rel, class_apply, &v, rel, &e)) continue;
+        size_t room = ndp_ini_file_room(&v, cap);
+        if (!(v.flags & NDP_DEST_CLASS_INSTALL)) log_cap += ndp_ini_log_room(&v, cap);
+        if (room > UINT32_MAX - cap) { e = -E2BIG; break; }
+        cap += room;
+    }
+    if (!e && (!(o->data = fs_contig_alloc(cap ? cap : 1)) || (log_cap && !(o->log = fs_contig_alloc(log_cap))))) e = -ENOMEM;
+    if (!e) { o->cap = cap ? cap : 1; o->log_cap = log_cap; }
+    struct ndp_ini_buffer file = { o->data, 0, cap }, log = { o->log, 0, log_cap };
+    if (!e && t->exists) { e = target_path(st, o->rel, w->path); if (!e) e = file_load(&w->bound, w->path, o->data, t->bytes, t->hash); file.bytes = t->bytes; }
+    if (!e && prior_log) e = ndp_ini_undo(&file, prior_log, prior_bytes);
+    for (unsigned i = 0; !e && next && i < ndp_setup_count(next); i++)
+        if (ini_record(next, i, o->rel, class_apply, &v, rel, &e)) e = ndp_ini_apply(&file, &v, (v.flags & NDP_DEST_CLASS_INSTALL) ? NULL : &log);
+    if (prior_log) fs_contig_free(prior_log, prior_bytes);
+    if (e) return e == -ENOSPC ? -E2BIG : e;
+    o->bytes = (uint32_t)file.bytes; sha256(o->data, file.bytes, o->hash); o->log_bytes = log.bytes;
+    if (log.bytes) {
+        if (w->next.count == PACK_OWNED_MAX) return -ENOSPC;
+        unsigned at = w->next.count++;
+        struct pack_owned *own = &w->next.item[at];
+        memset(own, 0, sizeof(*own)); memcpy(own->path, o->rel, PACK_REL); own->kind = OWN_INI;
+        own->installed_bytes = o->bytes; memcpy(own->installed_hash, o->hash, 32);
+        own->original_bytes = (uint32_t)log.bytes; sha256(o->log, log.bytes, own->original_hash);
+        o->owned = true; o->item = at;
+    }
+    if (!target_is(t, o->bytes, o->hash) && (t->exists || o->bytes)) {
+        char source[16]; index_name(source, 's', w->plan.count);
+        o->step = w->plan.count;
+        e = step_add(w, o->rel, t->in_use ? STEP_RESTART_WRITE : STEP_WRITE, t, SRC_JOURNAL, source, o->bytes, o->hash,
+                     KEEP_JOURNAL, 0, false);
+    }
+    return e;
+}
+static int ini_plan(struct store *st, struct pack_work *w, const struct ndp_manifest *next, const struct pack_target *current,
+                    bool have_old, const char *previous_dir, bool class_apply)
+{
+    char rel[PACK_REL]; int e = 0;
+    /* Every INI file of the next package's records, then the previous
+     * package's, each once. */
+    for (unsigned i = 0; !e && next && i < ndp_setup_count(next); i++) {
+        struct ndp_setup_view v;
+        if (!ndp_setup_at(next, i, &v)) return -EILSEQ;
+        if (v.kind == NDP_SETUP_RENAME || !setup_applies(&v, class_apply)) continue;
+        e = dest_rel(next, v.dirid, v.subdir, v.name, rel);
+        if (!e && next_copies(next, rel, w->path)) {
+            pack_log("[sysvc] driver pack UpdateInis on %s, which the package also copies: refused", rel); e = -EINVAL;
+        }
+        if (!e && !source_out(w, rel)) e = -ENOSPC;
+    }
+    for (unsigned j = 0; !e && have_old && j < w->old.count; j++)
+        if (w->old.item[j].kind == OWN_INI && !source_out(w, w->old.item[j].path)) e = -ENOSPC;
+    for (unsigned i = 0; !e && i < w->outs; i++) {
+        struct pack_source_out *o = &w->out[i];
+        if (o->copy) continue;
+        int k = interest(w, o->rel);
+        if (k < 0) return k;
+        const struct pack_owned *prior = 0; unsigned prior_item = 0;
+        for (unsigned j = 0; have_old && j < w->old.count; j++)
+            if (w->old.item[j].kind == OWN_INI && rel_equal(w->old.item[j].path, o->rel)) { prior = &w->old.item[j]; prior_item = j; }
+        e = ini_plan_one(st, w, o, next, &current[k], prior, prior_item, previous_dir, class_apply);
+        w->taken[k] = true;
+    }
+    return e;
+}
 static bool plan_required(const struct ndp_manifest *next, const struct ndp_manifest *previous)
 { return (next && ndp_manifest_file_effects(next)) || (previous && ndp_manifest_file_effects(previous)); }
 /* Before BEGIN, under the store lock, after complete staging. next is NULL
@@ -1406,8 +1662,9 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
     if (!w) return -ENOMEM;
     w->claim = fs_contig_alloc(PACK_STEPS * sizeof(*w->claim));
     w->rel = fs_contig_alloc(PACK_STEPS * sizeof(*w->rel));
+    w->out = fs_contig_alloc(PACK_STEPS * sizeof(*w->out));
     struct pack_target *current = fs_contig_alloc(PACK_STEPS * sizeof(*current));
-    int e = current && w->claim && w->rel ? pack_files_bound(st, w) : -ENOMEM;
+    int e = current && w->claim && w->rel && w->out ? pack_files_bound(st, w) : -ENOMEM;
     if (!e) {
         memset(current, 0, PACK_STEPS * sizeof(*current));
         memset(w->claim, 0, PACK_STEPS * sizeof(*w->claim)); memset(w->rel, 0, PACK_STEPS * sizeof(*w->rel));
@@ -1437,6 +1694,14 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         int k = e ? e : interest(w, w->path); if (k < 0) e = k;
     }
     for (unsigned i = 0; !e && have_old && i < w->old.count; i++) { int k = interest(w, w->old.item[i].path); if (k < 0) e = k; }
+    /* Round 30: both names of each rename, each INI file. */
+    for (unsigned i = 0; !e && next && i < ndp_setup_count(next); i++) {
+        struct ndp_setup_view v;
+        if (!ndp_setup_at(next, i, &v)) { e = -EILSEQ; break; }
+        e = dest_rel(next, v.dirid, v.subdir, v.name, w->path);
+        int k = e ? e : interest(w, w->path); if (k < 0) { e = k; break; }
+        if (v.kind == NDP_SETUP_RENAME) { e = dest_rel(next, v.dirid, v.subdir, v.field[0], w->path); k = e ? e : interest(w, w->path); if (k < 0) e = k; }
+    }
     for (unsigned k = 0; !e && k < w->rels; k++) {
         e = target_path(st, w->rel[k], w->path);
         if (!e) e = file_observe(&w->bound, w->path, st->buffer, &current[k], true);
@@ -1531,12 +1796,16 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         if (!e) e = step_add(w, w->rel[k], restart ? STEP_RESTART_DELETE : STEP_DELETE, t, SRC_NONE, NULL, 0, NULL,
                              KEEP_ORIGINAL, index, true);
     }
+    /* Round 30: renames, then INI files (SetupAPI: files, then INIs). */
+    if (!e) e = renames_plan(st, w, next, current, have_old, previous_dir, class_apply);
+    if (!e) e = ini_plan(st, w, next, current, have_old, previous_dir, class_apply);
     /* The previous package's targets the next one does not take over. Its
      * originals move back from <previous>.remove when the step applies. */
     for (unsigned j = 0; !e && have_old && j < w->old.count; j++) {
         const struct pack_owned *o = &w->old.item[j];
         int k = interest(w, o->path);
         if (k < 0) { e = k; break; }
+        if (o->kind == OWN_INI || w->taken[k]) continue;   /* round 30: planned above */
         bool covered = false;
         /* Round 28: a class file never takes over an owned target. */
         for (unsigned i = 0; next && i < next->file_count && !covered; i++) if (next->destinations[i].dirid &&
@@ -1571,10 +1840,26 @@ static int pack_files_prepare(struct store *st, const struct ndp_manifest *next,
         pack_files_seal(&w->next, offsetof(struct pack_owned_file, seal), w->next.seal);
         e = write_new(st, stage, "files.ndp", &w->next, sizeof(w->next));
         if (!e) e = originals_copy(st, w, stage);
+        /* Round 30: the INI change logs the record lists. */
+        for (unsigned i = 0; !e && i < w->outs; i++) if (w->out[i].owned) {
+            char name[16]; index_name(name, 'u', w->out[i].item);
+            e = write_new(st, stage, name, w->out[i].log, w->out[i].log_bytes);
+        }
     }
     if (!e) {
         pack_files_seal(p, offsetof(struct pack_plan, seal), p->seal);
         e = write_new(st, PACK_JOURNAL, "files.ndp", p, sizeof(*p));
+    }
+    /* Round 30: the journal sources the plan lists (an edited INI file, a
+     * renamed file's bytes copied through the bound table). */
+    for (unsigned i = 0; !e && i < w->outs; i++) {
+        const struct pack_source_out *o = &w->out[i];
+        if (o->step == UINT32_MAX) continue;
+        char name[16]; index_name(name, 's', o->step);
+        if (!o->copy) { e = write_new(st, PACK_JOURNAL, name, o->data, o->bytes); continue; }
+        e = target_path(st, o->rel, w->path);
+        if (!e) e = entry_path(st, PACK_JOURNAL, name, w->temp);
+        if (!e) e = file_copy(&w->bound, w->path, VFS_DENY_WRITE, &st->t, w->temp, o->bytes, o->hash, st->buffer);
     }
     if (!e) e = pack_barrier(st, "files-prepared");
     if (e) { st->stops = 0; pack_log("[sysvc] driver pack destination files refused package=%s result=%d", next ? next->package : previous ? previous->package : "?", e); }
@@ -1641,8 +1926,8 @@ static int pack_files_apply(struct store *st)
         if (!e) e = beside_path(w->path, p->seal, i, ".tmp", w->temp);
         if (!e) e = beside_path(w->path, p->seal, i, ".old", w->hold);
         if (!e && write) e = make_parents(&w->bound, w->path);
-        if (!e && write && s->source_kind == SRC_NEXT) {
-            e = entry_path(st, b->next, s->source, w->from);
+        if (!e && write && (s->source_kind == SRC_NEXT || s->source_kind == SRC_JOURNAL)) {
+            e = entry_path(st, s->source_kind == SRC_JOURNAL ? PACK_JOURNAL : b->next, s->source, w->from);
             if (!e) e = file_remove(&w->bound, w->temp);
             if (!e) e = file_copy(&st->t, w->from, VFS_DENY_WRITE, &w->bound, w->temp, s->after_bytes, s->after_hash, st->buffer);
         } else if (!e && write) {
@@ -2054,7 +2339,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     if (e) { reason_set(reason, "The system driver store is unavailable."); goto done; }
     if (!(e = store_lock(st))) e = journal_recover(st);
     if (e) { reason_set(reason, "Driver package recovery must finish before another installation."); goto done; }
-    e = find_package(st, &m->device, m->tail.kind == NDP_KIND_CHILD, &found);
+    e = find_package_group(st, &m->device, kind_group(m->tail.kind), ndp_root_kind(m->tail.kind) ? m->hardware_id : NULL, &found);
     if (e) { reason_set(reason, "The installed packages could not be read."); goto done; }
     if (found == FOUND_REMOVING && cleanup(st, st->found, st->scratch.m)) {
         reason_set(reason, "An earlier removal needs to finish; remove the package again."); e = -EBUSY; goto done;
@@ -2311,6 +2596,13 @@ static int snapshot_current(const struct pack_snapshot *p)
     }
     return 0;
 }
+/* fx-ndis round 30 (stage (b)): a component's removal names the all-zero
+ * device (it has none); any other kind names a device. */
+static bool removal_device_valid(const struct ndp_removal *removal)
+{
+    static const struct ndp_device none;
+    return ndp_root_kind(removal->kind) == !memcmp(&removal->device, &none, sizeof(none));
+}
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *ops,const struct ndp_manifest *m,
                              const struct ndp_removal *removal,const char (*sources)[192],struct nds_request *r)
@@ -2319,7 +2611,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
        security_subject_check(initiator,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0)) return -EPERM;
     if(!r || (r->flags!=0 && r->flags!=NDS_REMOVE) || !ops || !ops->present || !ops->busy || !ops->qualified ||
        (!r->flags && (!m || !sources || !ops->open || !ndp_manifest_valid(m))) ||
-       (r->flags && (!removal || !ndp_removal_kind(removal->kind)))) return -EINVAL;
+       (r->flags && (!removal || !ndp_removal_kind(removal->kind) || !removal_device_valid(removal)))) return -EINVAL;
     sysvc_pack_snapshot_reap();
     if(snapshot_busy || snapshot) return -EBUSY;
     if(snapshot_serial==UINT64_MAX) return -EOVERFLOW;
@@ -2346,7 +2638,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     enum found found=FOUND_NONE;
     /* fx-ndis round 28 (lead decision 1): a removal selects its devnode's
      * package by kind, and the installed package must be of that kind. */
-    if(!e) e=find_package(st,d,m?m->tail.kind==NDP_KIND_CHILD:removal->kind==NDP_KIND_CHILD,&found);
+    if(!e) e=find_package_group(st,d,kind_group(m?m->tail.kind:removal->kind),m && ndp_root_kind(m->tail.kind)?m->hardware_id:NULL,&found);
     if(!e && found==FOUND_REMOVING) e=-EBUSY;
     if(!e && !m && found==FOUND_INSTALLED && st->scratch.m->tail.kind!=removal->kind) e=-ENOENT;
     if(e) goto fail;

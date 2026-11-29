@@ -241,7 +241,10 @@ static uint8_t path_text[256];
 uint32_t ntimage_dll_initialize(const struct ntimage *d)
 { return d==&modules_r24[0].image?0x401000u:d==&modules_r24[1].image?0x501000u:0; }
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,unsigned argc,const uint32_t *args,uint64_t now,uint32_t *token)
-{ (void)now;assert(n==&card.native && kind==NDIS_HOST_LIFECYCLE && argc==1);dll_routines[dll_calls]=address;dll_paths[dll_calls]=args[0];*token=++dll_calls;return 1; }
+{
+    (void)now;assert(n==&card.native && kind==NDIS_HOST_LIFECYCLE && (argc==1 || argc==2));   /* round 30: a protocol's DriverEntry takes two */
+    dll_routines[dll_calls]=address;dll_paths[dll_calls]=args[argc-1];*token=++dll_calls;return 1;
+}
 int ndis_native_take_result(struct ndis_native *n,uint32_t generation,uint32_t token,uint32_t *result)
 { (void)generation;assert(n==&card.native);if(polls<dll_answer_after) return 0;*result=dll_status[token-1];return 1; }
 static int write_path(void *ctx,uint32_t at,const void *data,uint32_t bytes)
@@ -285,6 +288,23 @@ int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_man
 }
 int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240]) { return ndis_package_find_kind(p,NDP_KIND_MINIPORT,out,path); }
 void ndis_package_release(struct ndp_manifest *m) { free(m); }
+/* fx-ndis round 30 (stage (b)): the protocol that binds the adapter's package, scripted. */
+static bool r30_protocol,r30_virtual;static unsigned r30_lookups;
+int ndis_package_protocol_for(const struct ndp_manifest *adapter,struct ndp_manifest **protocol,char path[240],struct ndp_manifest **virtual_package)
+{
+    assert(adapter && protocol && path && virtual_package);r30_lookups++;*protocol=*virtual_package=0;
+    if(!r30_protocol) return 0;
+    *protocol=calloc(1,sizeof(**protocol));assert(*protocol);(*protocol)->tail.kind=NDP_KIND_PROTOCOL;(*protocol)->file_count=1;
+    strcpy((*protocol)->service,"iANSProtocol");strcpy((*protocol)->package,"ansp2kxp-iansprotocol");strcpy((*protocol)->files[0].name,"ianswxp.sys");
+    if(r30_virtual) { *virtual_package=calloc(1,sizeof(**virtual_package));assert(*virtual_package);(*virtual_package)->tail.kind=NDP_KIND_VIRTUAL; }
+    snprintf(path,240,"/System/drivers/ansp2kxp-iansprotocol/ianswxp.sys");return 1;
+}
+int ndis_module_name(const char *file,char out[NDIS_MODULE_NAME])
+{
+    size_t n=strlen(file);if(!n || n>=NDIS_MODULE_NAME) return 0;
+    for(size_t i=0;i<=n;i++) out[i]=(char)(file[i]>='a' && file[i]<='z'?file[i]-32:file[i]);
+    return 1;
+}
 static int r26_poll[8];static unsigned r26_polls,r26_starts;static uint32_t r26_start_args[2];static const char *r26_id;
 /* Round 27: each scripted answer may also move the host to a state (0: unchanged). */
 static enum ndis_bus_host_state r27_state[8];
@@ -383,6 +403,7 @@ static void round27_children(void)
     card.pci=(struct pci_func){.bus=0,.dev=5,.fn=0,.class_code=6,.subclass=0x80};
     card.activation.state=NDIS_ACT_BUS;snprintf(card.reason,sizeof(card.reason),"bus_running_child_problem_28:no-driver-installed");
     host->state=NDIS_BUS_HOST_ENUMERATED;host->child=NDIS_BUS_NO_CHILD;host->bus.children=2;
+    host->bus.capacity=8;host->bus.child=calloc(host->bus.capacity,sizeof(*host->bus.child));assert(host->bus.child);   /* round 30 */
     struct ndis_bus_child *c=&host->bus.child[0];
     strcpy(c->device_id,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF");strcpy(c->instance_id,"0");
     memcpy(c->hardware_ids,"A\\B\0C\\D\0",9);c->hardware_ok=true;
@@ -406,6 +427,29 @@ static void round27_children(void)
     assert(q.children[1].flags==CIUKI_BUS_CHILD_REMOVED);
     /* Another function: nothing. */
     memset(&q,0,sizeof(q));q.slot=6;assert(!ndis_installed_children(&q) && !q.flags && !q.count);
+    /* Round 30 (lead decision 5): six devnodes, more than version 1's four:
+     * version 1 still answers the first four; version 2 pages through all,
+     * each with the root as parent and what it reported itself. */
+    host->bus.children=6;
+    for(unsigned k=2;k<6;k++) { snprintf(host->bus.child[k].device_id,NDIS_BUS_ID_BYTES,"BUS\\CHILD%u",k);host->bus.child[k].grandchildren=k==5?2:0; }
+    memset(&q,0,sizeof(q));q.slot=5;assert(!ndis_installed_children(&q) && q.count==4);
+    static struct ciuki_device_children_page pg;unsigned seen=0;
+    for(uint32_t first=0;;first+=pg.count) {
+        memset(&pg,0,sizeof(pg));pg.slot=5;pg.first=first;brackets=irq_brackets;
+        assert(!ndis_installed_children_page(&pg) && irq_brackets==brackets+1 && pg.total==6 &&
+               pg.flags==(CIUKI_DEVICE_CHILDREN_BUS|CIUKI_DEVICE_CHILDREN_RUNNING) && !strcmp(pg.bus_service,"nvnetbus"));
+        assert(pg.count==(first<4?4u:first<6?6u-first:0u));
+        for(unsigned n=0;n<pg.count;n++) {
+            assert(pg.children[n].index==first+n && pg.parent[n]==CIUKI_BUS_CHILD_ROOT && pg.reported[n]==(first+n==5?2u:0u));
+            if(first+n>=2) { char id[32];snprintf(id,sizeof(id),"BUS\\CHILD%u",first+n);assert(!strcmp(pg.children[n].device_id,id)); }
+            seen++;
+        }
+        if(first+pg.count>=pg.total) break;
+    }
+    assert(seen==6 && !strcmp(pg.children[1].device_id,"BUS\\CHILD5"));
+    memset(&pg,0,sizeof(pg));pg.slot=5;pg.first=9;assert(!ndis_installed_children_page(&pg) && pg.total==6 && !pg.count);
+    memset(&pg,0,sizeof(pg));pg.slot=6;assert(!ndis_installed_children_page(&pg) && !pg.flags && !pg.total);
+    host->bus.children=2;
     /* A child package bound to child 0 with a problem: its INF name and service, the host's problem. */
     struct ndp_manifest *net=r26_package(NDP_KIND_CHILD,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF");strcpy(net->name,"NVIDIA nForce Networking Controller");
     card.bus_only=false;card.bus_package=bus;card.package=net;host->child=0;host->state=NDIS_BUS_HOST_CHILD_PROBLEM;
@@ -430,7 +474,7 @@ static void round27_children(void)
     assert(ndis_installed_service_stop(&card.pci)==-5 && faults==f+1 && card.activation.state==NDIS_ACT_FAILED);unload_result=0;
     card.activation.state=NDIS_ACT_NEW;card.native.host.state=NDIS_HOST_NEW;
     installed[0]=saved;card.package=saved_package;card.bus_only=false;card.bus_package=0;card.bus_host=0;
-    free(host);free(bus);free(net);
+    free(host->bus.child);free(host);free(bus);free(net);
     puts("PASS round 27 bus children: the function a System device named by its bus INF, children with code 28 until a "
          "driver is installed, UTF-8 device texts, PnP flags, the bound child package and its problem, a bus problem, "
          "the orderly stop (Disable) of a bus running alone and its unload hang");
@@ -551,13 +595,86 @@ static void round28_config(void)
     puts("PASS round 28 written values: the bus package's record restored before the child's, each stored on its own "
          "sequence and blocked on its own (unreadable, replaced), one record when the bus runs alone");
 }
+/* fx-ndis round 30 (Intel ANS stage (b)): the protocol driver's DriverEntry in the adapter's host after the
+ * adapter is published, with its own DRIVER_OBJECT and service key; failure keeps the adapter, a hang stops the host. */
+static struct ndis_native_module module_r30;static unsigned r30_dispatch_inits;
+static char r30_started[4][NDIS_BIND_NAME];static unsigned r30_adds,r30_starts;
+int ndis_bind_instance_add(struct ndis_binding *e,const char *name,uint32_t medium)
+{ assert(e==&card.native.binding && !medium && strlen(name)<NDIS_BIND_NAME);r30_adds++;return 1; }
+int ndis_bind_instance_started(struct ndis_binding *e,const char *name,bool started)
+{ assert(e==&card.native.binding && started && r30_starts<4);strcpy(r30_started[r30_starts++],name);return 1; }
+/* A protocol record whose per-binding key for the adapter lists its virtual miniports. */
+static struct ndp_manifest *r30_bindings(uint32_t type,const char *data,uint32_t bytes)
+{
+    struct ndp_build b={0};
+    assert(!ndp_build_put(&b,0,"binding/{AAAA}","UpperBindings",type,(const uint8_t *)data,bytes));
+    assert(!ndp_build_put(&b,1,"binding/{OTHER}","UpperBindings",NDP_STRING,(const uint8_t *)"\\Device\\{X}",sizeof("\\Device\\{X}")));
+    struct ndp_manifest header={0};header.version=NDP_VERSION;header.size=sizeof(header);header.tail.kind=NDP_KIND_PROTOCOL;header.file_count=1;
+    strcpy(header.service,"iANSProtocol");strcpy(header.files[0].name,"ianswxp.sys");
+    struct ndp_manifest *m=NULL;assert(!ndp_build_finish(&b,&header,&m) && m);ndp_build_free(&b);return m;
+}
+void ndis_nt_driver_dispatch_init(const struct ndis_nt_services *v,uint8_t object[NDIS_NT_DRIVER_OBJECT]) { (void)object;assert(v==&card.native.services);r30_dispatch_inits++; }
+static void round30_protocol(void)
+{
+    struct ndp_manifest *own=card.package;bool own_bus_only=card.bus_only;
+    card.bus_only=false;r30_protocol=true;r30_virtual=true;
+    components(&card);
+    assert(r30_lookups==1 && card.protocol_package && card.virtual_package && card.protocol_phase==0 && !strcmp(card.protocol_path+strlen(card.protocol_path)-11,"ianswxp.sys"));
+    /* A bus running alone binds no protocol. */
+    card.bus_only=true;components(&card);assert(r30_lookups==1 && !card.protocol_package && !card.virtual_package);
+    card.bus_only=false;components(&card);assert(r30_lookups==2 && card.protocol_package);
+    card.native.host.state=NDIS_HOST_LIVE;card.native.nt.ops.write=write_path;
+    strcpy(module_r30.name,"IANSWXP.SYS");module_r30.image.pe.base=0x01800000u;module_r30.image.pe.size=0x40000;module_r30.image.pe.entry=0x1234;
+    card.native.modules[0]=&module_r30;card.native.module_count=1;
+    /* Loaded: DriverEntry(DriverObject, RegistryPath) at the module's entry, the component wrapper armed. */
+    dll_calls=0;dll_status[0]=0;polls=0;dll_answer_after=0;card.protocol_phase=1;
+    protocol_step(&card);
+    assert(card.protocol_phase==2 && dll_calls==1 && dll_routines[0]==0x01801234u && card.native.ndis.component_entry && r30_dispatch_inits==1);
+    assert(card.native.ndis.protocol_parameters==card.protocol_package && card.native.ndis.virtual_parameters==card.virtual_package);
+    static const char want[]="\\Registry\\Machine\\System\\CurrentControlSet\\Services\\iANSProtocol";
+    assert(dll_paths[0]==0x10000 && path_text[0]==(sizeof(want)-1)*2);
+    for(unsigned i=0;i<sizeof(want);i++) assert(path_text[8+2*i]==(uint8_t)want[i] && !path_text[9+2*i]);
+    protocol_step(&card);assert(card.protocol_phase==3 && !card.native.ndis.component_entry && card.native.host.state==NDIS_HOST_LIVE);
+    assert(!r30_starts);                     /* no "binding/<adapter>" UpperBindings in that record */
+    /* Its per-binding key lists two virtual miniports (MULTI_SZ, a non-device name skipped): PnP starts both. */
+    strcpy(card.native.upper.name,"\\Device\\{AAAA}");
+    static const char multi[]="\\Device\\{V1}\0junk\0\\Device\\{V2}\0";
+    struct ndp_manifest *plain=card.protocol_package;card.protocol_package=r30_bindings(NDP_MULTI_STRING,multi,sizeof(multi));
+    assert(root_instances(&card)==2 && r30_adds==2 && !strcmp(r30_started[0],"\\Device\\{V1}") && !strcmp(r30_started[1],"\\Device\\{V2}"));
+    /* Without the virtual package no devnode has a driver: none starts. */
+    struct ndp_manifest *virtual=card.virtual_package;card.virtual_package=0;r30_starts=0;
+    assert(root_instances(&card)==0 && !r30_starts);card.virtual_package=virtual;
+    /* A REG_SZ value names one. */
+    free(card.protocol_package);card.protocol_package=r30_bindings(NDP_STRING,"\\Device\\{V3}",sizeof("\\Device\\{V3}"));
+    assert(root_instances(&card)==1 && !strcmp(r30_started[0],"\\Device\\{V3}"));
+    free(card.protocol_package);card.protocol_package=plain;r30_starts=0;card.native.upper.name[0]=0;
+    /* A failure status: the protocol is not loaded, the adapter keeps running. */
+    dll_calls=0;dll_status[0]=0xc0000001u;card.protocol_phase=1;unsigned stops=host_stops;
+    protocol_step(&card);protocol_step(&card);
+    assert(card.protocol_phase==4 && host_stops==stops && card.native.host.state==NDIS_HOST_LIVE && !card.native.ndis.component_entry);
+    /* No answer within 5 s: a hang, contained by stopping the host. */
+    dll_calls=0;dll_status[0]=0;dll_answer_after=UINT32_MAX;card.protocol_phase=1;
+    protocol_step(&card);protocol_step(&card);assert(card.protocol_phase==2);
+    clock_us+=NDIS_PROTOCOL_ENTRY_US;protocol_step(&card);
+    assert(card.protocol_phase==4 && host_stops==stops+1 && card.native.host.state!=NDIS_HOST_LIVE);
+    /* The image is not among the host's modules: not started, nothing queued. */
+    card.native.host.state=NDIS_HOST_LIVE;card.native.module_count=0;dll_calls=0;card.protocol_phase=1;
+    protocol_step(&card);assert(card.protocol_phase==4 && !dll_calls);
+    card.native.modules[0]=0;card.native.nt.ops.write=0;card.native.host.state=NDIS_HOST_NEW;
+    card.native.ndis.protocol_parameters=card.native.ndis.virtual_parameters=0;
+    ndis_package_release(card.protocol_package);ndis_package_release(card.virtual_package);card.protocol_package=card.virtual_package=0;
+    r30_protocol=r30_virtual=false;card.package=own;card.bus_only=own_bus_only;card.protocol_phase=0;
+    puts("PASS round 30 protocol in the adapter's host: found for the adapter's package (not for a bus alone), DriverEntry at its module's "
+         "entry with its own service key and wrapper, its per-binding UpperBindings started as root-enumerated virtual miniports "
+         "(only with the virtual package installed), failure keeps the adapter, a 5 s hang stops the host, a missing image starts nothing");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
      * length (with_value rebuilds it). */
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
-    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round28_child_removed();round28_config();
+    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round28_child_removed();round28_config();round30_protocol();
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt then the round 25 unload, unload past the halt deadline, unload hang, initializing, busy, halt timeout, unproved idle)");

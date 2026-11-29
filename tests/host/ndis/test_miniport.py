@@ -12,7 +12,7 @@ class MiniportTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / ('model-' + sanitizers.replace(',', '-'))
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
-                   'miniport', 'ndis_services', 'binding', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources']
+                   'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources']
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
@@ -24,6 +24,11 @@ class MiniportTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS synthetic NDIS', result.stdout)
         self.assertIn('PASS NT round 26 bus-driver host', result.stdout)
+        # fx-ndis round 30 (ANS stage (a)): the upper edge and its containment.
+        self.assertIn('PASS NDIS round 30 upper edge', result.stdout)
+        self.assertIn('PASS NDIS round 30 upper-edge containment', result.stdout)
+        # Round 30 (ANS stage (b)): a protocol package's own configuration views and wrapper.
+        self.assertIn('PASS NDIS round 30 component views', result.stdout)
 
     def test_undefined(self): self.run_model('undefined')
     def test_sanitizers(self): self.run_model('address,undefined')

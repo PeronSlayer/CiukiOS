@@ -368,6 +368,7 @@ void ndis_native_poll(struct ndis_native *n)
     if(!n) return;
     if(n->host.nt && n->miniport.power_phase != 4) ndis_nt_poll(n->host.nt);
     if(n->ndis.miniport) ndis_mp_poll(&n->miniport);
+    if(n->upper.live && ndis_host_live(&n->host)) ndis_upper_poll(&n->upper);                /* round 30 */
     if(n->ndis.binding && ndis_host_live(&n->host)) (void)ndis_bind_poll(n->ndis.binding);   /* round 29 */
     if(n->miniport.power_phase==4) return;
     if(n->detach_pending) {
