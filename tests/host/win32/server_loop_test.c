@@ -42,9 +42,14 @@ static int loop_close(int);
 #define W32SRV_HOST_SECURITY 1
 int ciuki_security_self(struct ciuki_credential *);
 int ciuki_security_peer(int,struct ciuki_credential *);
+/* fx-upd12xfails round 3: mode 9 makes the SIGPIPE ignore fail. */
+static unsigned sigpipe_start_failed;
+static __sighandler_t loop_signal(int,__sighandler_t);
+#define signal loop_signal
 #define main w32srv_main
 #include "../../../apps/w32srv/main.c"
 #undef main
+#undef signal
 #undef close
 #undef clock_gettime
 #undef __CIUKIOS__
@@ -74,6 +79,11 @@ static int loop_clock(clockid_t id,struct timespec *t)
     t->tv_sec=(time_t)(clock_ms/1000);t->tv_nsec=(long)(clock_ms%1000)*1000000;
     return 0;
 }
+static __sighandler_t loop_signal(int sig,__sighandler_t handler)
+{
+    if(mode==9 && sig==SIGPIPE){errno=EINVAL;return SIG_ERR;}
+    return signal(sig,handler);
+}
 static int loop_close(int fd)
 {
     assert(fd>=123 && fd<=126);if(fd==124||fd==125)rejected_descriptors++;
@@ -92,6 +102,7 @@ static int discard_patch(void *o,const char *n,size_t at,const void *p,size_t le
 static int discard_sync(void *o,const char *n){(void)o;(void)n;return 0;}
 static void log_line(void *o,const char *line){
     (void)o;if(!strncmp(line,"[w32srv] slow-rpc ",18)){slow_records++;snprintf(slow_record,sizeof(slow_record),"%s",line);}
+    if(!strcmp(line,"[win32] w32srv start-failed stage=sigpipe"))sigpipe_start_failed++;
     if(!strncmp(line,"[win32] w32srv reply-failed ",28)){reply_failed_records++;snprintf(reply_failed_record,sizeof(reply_failed_record),"%s",line);}
     puts(line);
 }
@@ -254,7 +265,7 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<9);foreign_peer=mode==6;
+    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<10);foreign_peer=mode==6;
     /* fx-upd12xfails: the production disposition is under test, not an inherited one. */
     assert(signal(SIGPIPE,SIG_DFL)!=SIG_ERR);
     if(mode==4){
@@ -272,6 +283,11 @@ int main(int argc,char **argv)
     assert(!w32srv_main(1,args));
     assert(mode==3 || mode==8 ? waits==4 && packets==3 : mode==5 || mode==6 ? waits==6 && !packets : waits==2 && packets==1);
     assert(security_self_calls==1 && security_peer_calls==1);
+    if(mode==9){
+        /* Owner policy: a failed ignore is logged and the service still serves. */
+        assert(sigpipe_start_failed==1);
+        puts("PASS main-loop failed SIGPIPE ignore: logged once, service continues");
+    }
     puts("TRACE fx-w32idle server idle requests=0 runnable_grace_ms=0 sleep_ms=60000 wait_enrollments=1");
     return 0;
 }

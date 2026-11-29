@@ -63,18 +63,45 @@ WRAPPER = '''#include <signal.h>
 #define SIG_ERR ((__sighandler_t)-1)
 #define SIG_DFL ((__sighandler_t)0)
 #define SIG_IGN ((__sighandler_t)1)
+/* Round 3: the ignore can be made to fail (probe_fail), through signal() and sigaction(). */
+extern int probe_fail;
+__sighandler_t probe_signal(int, __sighandler_t);
+int probe_sigaction(int, const struct sigaction *, struct sigaction *);
+#define signal probe_signal
+#define sigaction(s, a, o) probe_sigaction((s), (a), (o))
 #define main service_main
 #include "%s"
 '''
-PROBE = '''#include <signal.h>
+PROBE = '''#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 int service_main(int, char **);
 /* The first external call of the service: the kernel's answer to its first
  * send on a channel whose peer has gone (channel.c: SIGPIPE, then EPIPE). */
+int probe_fail;
+static int calls;
+__sighandler_t probe_signal(int sig, __sighandler_t h)
+{
+    if (probe_fail && sig == SIGPIPE) { errno = EINVAL; return SIG_ERR; }
+    return signal(sig, h);
+}
+int probe_sigaction(int sig, const struct sigaction *a, struct sigaction *o)
+{
+    if (probe_fail && sig == SIGPIPE) { errno = EINVAL; return -1; }
+    return sigaction(sig, a, o);
+}
 static void probe(const char *name)
 {
+    if (probe_fail) {
+        /* Failed ignore: the service logs it and goes on to its real work, so a
+         * second external call (or the log line on stderr) must follow. */
+        printf("call-%%d %%s\\n", ++calls, name);
+        fflush(stdout);
+        if (calls >= 2) { printf("PASS %s continued after a failed SIGPIPE ignore\\n"); fflush(stdout); _exit(0); }
+        return;
+    }
     struct sigaction now;
     if (sigaction(SIGPIPE, NULL, &now)) _exit(3);
     printf("first-call %%s sigpipe=%%s\\n", name, now.sa_handler == SIG_IGN ? "ignored" : "default");
@@ -87,15 +114,21 @@ static void probe(const char *name)
 %s
 int main(void)
 {
+    probe_fail = %d;
     if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) return 2;   /* the default a PID 1 service starts with */
     char *argv[] = {"%s"%s, NULL};
     int argc = (int)(sizeof(argv) / sizeof(argv[0])) - 1;
     service_main(argc, argv);
+    if (probe_fail) {   /* the stubs return garbage: a service that reached its first call has continued */
+        if (!calls) { puts("FAIL the service main returned after a failed SIGPIPE ignore"); return 5; }
+        printf("PASS %s continued after a failed SIGPIPE ignore\\n"); return 0;
+    }
     puts("FAIL the service main returned before any external call");
     return 4;
 }
 '''
 # A guest-only runtime prototype the host include order hides stays an external call: a stub.
+PROBE_OWN = {'probe_fail', 'probe_signal', 'probe_sigaction'}   # defined by the probe itself
 COMPILE = ['clang', '-std=gnu17', '-D_GNU_SOURCE', '-O0', '-g', '-w', '-fno-builtin', '-Wno-implicit-function-declaration']
 
 
@@ -121,7 +154,7 @@ class ServiceSigpipeTests(unittest.TestCase):
         SCRATCH.mkdir(parents=True, exist_ok=True)
         cls.libc = libc_symbols()
 
-    def run_service(self, name):
+    def run_service(self, name, fail=0):
         source, args = SERVICES[name]
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=SCRATCH) as scratch:
             scratch = Path(scratch)
@@ -132,12 +165,12 @@ class ServiceSigpipeTests(unittest.TestCase):
                                    capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, name + ': ' + built.stderr[-3000:])
             undefined = subprocess.run(['nm', '-u', str(obj)], capture_output=True, text=True, check=True).stdout
-            stubs = sorted({m[1] for m in re.finditer(r'^\s*U (\S+)$', undefined, re.M)} - self.libc)
+            stubs = sorted({m[1] for m in re.finditer(r'^\s*U (\S+)$', undefined, re.M)} - self.libc - PROBE_OWN)
             self.assertTrue(stubs, name + ': the service calls no module of its own')
             body = ''.join('void %s(void) { probe("%s"); }\n' % (s, s) for s in stubs)
             extra = ''.join(', "%s"' % a for a in args)
             probe = scratch / 'probe.c'
-            probe.write_text(PROBE % (name, body, name, extra))
+            probe.write_text(PROBE % (name, name, body, fail, name, extra, name))
             binary = scratch / 'service'
             subprocess.run([*COMPILE, '-c', str(probe), '-o', str(scratch / 'probe.o')], check=True,
                            capture_output=True, text=True)
@@ -146,6 +179,33 @@ class ServiceSigpipeTests(unittest.TestCase):
             # Its own directory as the working directory: a service main may create paths.
             return subprocess.run([str(binary)], capture_output=True, text=True, timeout=30, cwd=scratch,
                                   env={'PATH': '/usr/bin:/bin'})
+
+    def check_failed_ignore(self, name, calls=1):
+        """Owner policy (round 3): a failed SIGPIPE ignore is logged and the service continues."""
+        result = self.run_service(name, fail=1)
+        output = result.stdout[-2000:] + result.stderr[-2000:]
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn('call-%d ' % calls, result.stdout)
+        self.assertIn('PASS %s continued after a failed SIGPIPE ignore' % name, result.stdout)
+        return result
+
+    def test_failed_ignore_logon(self):
+        self.assertIn('call-1 lgn_log_ciuki', self.check_failed_ignore('logon', calls=2).stdout)
+
+    def test_failed_ignore_logon_ui(self):
+        self.assertIn('call-1 lgn_log_ciuki', self.check_failed_ignore('logon-ui', calls=2).stdout)
+
+    def test_failed_ignore_accounts(self):
+        self.assertIn('call-1 acct_sys_log', self.check_failed_ignore('accounts', calls=2).stdout)
+
+    def test_failed_ignore_registry(self):
+        self.assertIn('call-1 acct_sys_log', self.check_failed_ignore('registry', calls=2).stdout)
+
+    def test_failed_ignore_printspool(self):
+        self.assertIn('[printspool] start-failed stage=sigpipe', self.check_failed_ignore('printspool').stderr)
+
+    def test_failed_ignore_netshare(self):
+        self.assertIn('[netshare] start-failed stage=sigpipe', self.check_failed_ignore('netshare').stderr)
 
     def check(self, name):
         result = self.run_service(name)

@@ -282,13 +282,9 @@ int main(int argc,char **argv)
      * is dropped), so the signal is ignored before the first send, as
      * wineserver does (server/main.c signal(SIGPIPE, SIG_IGN); request.c
      * treats EPIPE on a reply as the client thread's normal death). */
-    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR){
-        io.log(io.opaque,"[win32] w32srv start-failed stage=sigpipe");
-#ifdef W32SRV_GUEST
-        wf_destroy(fonts);
-#endif
-        ws_destroy(shell);wr_destroy(&s);return 1;
-    }
+    /* A failed ignore is logged and the service continues (owner policy,
+     * fx-upd12xfails round 3, one for every service). */
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)io.log(io.opaque,"[win32] w32srv start-failed stage=sigpipe");
     /* --- sec-user-03: launched by LOGON (SESSION_LAUNCH W32SRV), the hive is
      * loaded and the service registered: one 16-byte readiness message
      * {1, launch id, launch generation, 0} on the kernel's readiness

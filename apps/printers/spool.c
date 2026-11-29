@@ -15,6 +15,7 @@
 #include "../libprint/print.h"
 #include <ciuki/channel.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
@@ -51,8 +52,10 @@ int main(void)
      * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
      * action ends the process. A service treats a vanished client as an error
      * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
-     * first in main / commonsetup): ignored before anything else runs. */
-    if(handle(SIGPIPE,SIG_IGN))return 1;
+     * first in main / commonsetup): ignored before anything else runs.
+     * If the ignore itself fails (never observed), the service logs it and
+     * continues: owner policy, round 3 of fx-upd12xfails, one for every service. */
+    if(handle(SIGPIPE,SIG_IGN))fprintf(stderr,"[printspool] start-failed stage=sigpipe\n");
     /* Handlers before the lock: producers ring as soon as the owner exists. */
     if(handle(SIGTERM,stop) || handle(SIGINT,stop) || handle(SIGCHLD,wake))return 1;
     if(cp_init(NULL) || cp_service_lock(NULL))return 1;

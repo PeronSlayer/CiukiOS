@@ -69,8 +69,10 @@ int main(void)
      * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
      * action ends the process. A service treats a vanished client as an error
      * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
-     * first in main / commonsetup): ignored before anything else runs. */
-    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR){acct_sys_log("[registry] start-failed stage=sigpipe");return 1;}
+     * first in main / commonsetup): ignored before anything else runs.
+     * If the ignore itself fails (never observed), the service logs it and
+     * continues: owner policy, round 3 of fx-upd12xfails, one for every service. */
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)acct_sys_log("[registry] start-failed stage=sigpipe");
     const char *dirs[]={"/System/Security/Registry","/System/Security/Registry/Machine","/System/Security/Restart"};
     for(unsigned i=0;i<3;i++)(void)mkdir(dirs[i],0700);
     rb_checker_boot(&checker); /* sec-sysvc2 */
