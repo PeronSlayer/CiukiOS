@@ -479,7 +479,7 @@ msgstr "Trova"
 
 #: apps/mail/mail_view.c
 msgid "Find People"
-msgstr "Trova persone"
+msgstr "Trova contatti"
 
 #: apps/mail/mail_view.c
 msgid "Search the Address Book or a directory service by name or e-mail."
@@ -511,7 +511,7 @@ msgstr "&Elimina"
 
 #: apps/mail/mail_view.c
 msgid "&Find People..."
-msgstr "&Trova persone..."
+msgstr "&Trova contatti..."
 
 #: apps/mail/mail_view.c
 msgid "&Import..."
@@ -572,7 +572,7 @@ msgstr "Nessun elenco dei gruppi. Fare clic su Reimposta elenco per scaricarlo."
 
 #: apps/mail/mail_view.c
 msgid "Find People results"
-msgstr "Risultati di Trova persone"
+msgstr "Risultati di Trova contatti"
 
 #: apps/mail/mail_view.c
 msgid "Name"

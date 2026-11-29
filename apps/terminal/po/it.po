@@ -1053,7 +1053,7 @@ msgstr "Esecuzione comando riuscita.\n\n"
 
 #: apps/terminal/admin_users.c
 msgid "Enter Network Password: "
-msgstr "Immissione password di rete: "
+msgstr "Password di rete: "
 
 #: apps/terminal/admin_users.c
 #, c-format
@@ -2219,7 +2219,7 @@ msgstr "Connessione rifiutata"
 
 #: apps/terminal/commands.c
 msgid "Connection reset by peer"
-msgstr "Connessione reimpostata dal computer remoto"
+msgstr "Connessione ripristinata dal computer remoto"
 
 #: apps/terminal/commands.c
 msgid "Host is unreachable"

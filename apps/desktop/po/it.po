@@ -1604,7 +1604,7 @@ msgstr "Visualizzatore registri"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Quick View"
-msgstr "Visualizzazione rapida"
+msgstr "Anteprima"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Clipboard Viewer"
@@ -2801,7 +2801,7 @@ msgstr "&File o cartelle..."
 #: apps/desktop/shell.c
 msgctxt "menu:find"
 msgid "&Computer..."
-msgstr "&Computer..."
+msgstr "C&omputer..."
 
 #: apps/desktop/shell.c
 msgctxt "menu:find"
@@ -2811,7 +2811,7 @@ msgstr "In &Internet"
 #: apps/desktop/shell.c
 msgctxt "menu:find"
 msgid "&People..."
-msgstr "&Persone..."
+msgstr "&Contatti..."
 
 #: apps/desktop/shell.c
 msgid "(Empty)"

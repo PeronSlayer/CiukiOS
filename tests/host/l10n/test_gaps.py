@@ -117,7 +117,7 @@ class RuntimePaths(unittest.TestCase):
         self.assertIn("ENOENT=Impossibile trovare il file o la cartella", it)
         self.assertIn("EACCES=Accesso negato", it)
         self.assertIn("ENOSPC=Spazio su disco insufficiente", it)
-        self.assertIn("ETIMEDOUT=Tempo scaduto per l'operazione", it)
+        self.assertIn("ETIMEDOUT=Tempo esaurito per l'operazione", it)
         en = self.run_mode("strerror", "C")
         self.assertIn("ENOENT=No such file or directory", en)
         # fx-q3stab: EAGAIN is a busy resource, not newlib's "No more processes".

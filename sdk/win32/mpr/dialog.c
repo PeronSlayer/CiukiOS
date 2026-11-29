@@ -78,7 +78,7 @@ static void password_template(uint8_t *p)
 {
     put32(p,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER);put16(p+8,10);
     put16(p+14,330);put16(p+16,156);
-    unsigned at=text(p,22,W32_TEXT("Enter Network Password","Immissione password di rete"));
+    unsigned at=text(p,22,W32_TEXT("Enter Network Password","Password di rete"));
     at=control(p,at,201,0x82,0,10,12,65,12,W32_TEXT("Resource:","Risorsa:"));
     at=control(p,at,FOLDER,0x81,0x800000|0x80|0x800,80,10,238,14,"");
     at=control(p,at,202,0x82,0,10,36,65,12,W32_TEXT("User name:","Nome utente:"));

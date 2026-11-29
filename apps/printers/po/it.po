@@ -100,7 +100,7 @@ msgstr "Password per %s:"
 
 #: apps/printers/main.c
 msgid "Enter Network Password"
-msgstr "Immissione password di rete"
+msgstr "Password di rete"
 
 #: apps/printers/main.c
 msgid "Capture Printer Port"

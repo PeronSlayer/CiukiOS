@@ -330,7 +330,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Settings | Impostazioni |
 | Find | Trova |
 | Files or Folders... | File o cartelle... |
-| People... | Persone... |
+| People... | Contatti... |
 | On the Internet | In Internet |
 | Help (Start menu) | Guida in linea |
 | Help topics | Argomenti della Guida |
@@ -436,7 +436,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Properties | Proprietà |
 | Explore | Esplora |
 | Send To | Invia a |
-| Quick View | Visualizzazione rapida |
+| Quick View | Anteprima |
 | File (menu) | File |
 | Edit (menu) | Modifica |
 | View (menu) | Visualizza |

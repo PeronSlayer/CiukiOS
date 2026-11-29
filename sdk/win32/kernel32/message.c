@@ -165,16 +165,16 @@ static const struct {
          "(DLL) non riuscita."},
     {1223, "Operazione annullata dall'utente."},
     {1400, "Handle di finestra non valido."},
-    {1812, "Il file di immagine specificato non contiene una sezione di risorse."},
-    {1813, "Impossibile trovare il tipo di risorsa specificato nel file di immagine."},
-    {1814, "Impossibile trovare il nome di risorsa specificato nel file di immagine."},
-    {1815, "Impossibile trovare l'ID di lingua della risorsa specificato nel file di immagine."},
+    {1812, "Il file immagine specificato non contiene una sezione di risorse."},
+    {1813, "Impossibile trovare il tipo di risorsa specificato nel file immagine."},
+    {1814, "Impossibile trovare il nome di risorsa specificato nel file immagine."},
+    {1815, "Impossibile trovare l'ID di linguaggio della risorsa specificato nel file immagine."},
     {0x80004001u, "Non implementato"},
     {0x80004002u, "Interfaccia non supportata"},
     {0x80004003u, "Puntatore non valido"},
-    {0x80004004u, "Operazione interrotta"},
+    {0x80004004u, "Operazione terminata"},
     {0x80004005u, "Errore non specificato"},
-    {0x8000ffffu, "Errore irreparabile"},
+    {0x8000ffffu, "Errore inatteso"},
 };
 struct sink {
   WCHAR *p;

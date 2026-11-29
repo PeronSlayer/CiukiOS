@@ -148,6 +148,10 @@ carattere" for the *Fonts* folder and "Tipo di carattere" for a typeface; "Acces
 | 3.5-inch floppy | Floppy da 3,5 pollici | shell32.dll string 9393 (substring) | **changed** to the Windows 98 term (fx-itterms) |
 | Removable disk | Disco rimovibile | shell32.dll string 9391 | same |
 | Hard disk | Disco rigido | sysdm.cpl dialog 1741 | same |
+| Quick View (File menu command, window title) | Anteprima | Help topic `windows.chm` "Per visualizzare un file in anteprima" ("Scegliere Anteprima dal menu File", window "Anteprima"); `insoview.dll` strings 2 and 10 | **changed** to the Windows 98 term (fx-itterms round 2; was Visualizzazione rapida) |
+| Up (Explorer toolbar button, Up One Level) | Cartella superiore | `windows.chm` "fcab_look_at_files" (the button's alt text "pulsante cartella superiore"); `comdlg32.dll` string 702 | **changed** (fx-itterms round 2; was Livello superiore; the toolbar label itself stays "Su": the toolbar text of Explorer is in `browseui.dll`/`shdocvw.dll` bitmaps and strings that the media do not carry as text) |
+| Search (Explorer bar button) | Cerca | `windows.chm` ("pulsante Cerca", "barra di Explorer Cerca"); `shdoclc.dll` dialog 3211 | same |
+| Find > People | Contatti... (menu), Trova contatti (window) | `wab9x50.inf` `STR_PEOPLE` and `STR_FIND_PEOPLE`; `wab32res.dll` dialog 139; `msoeres.dll` menu 104 | **changed** (fx-itterms round 2; was Persone / Trova persone) |
 
 ### Control Panel
 
@@ -406,7 +410,7 @@ carattere" for the *Fonts* folder and "Tipo di carattere" for a typeface; "Acces
 | (no Task Manager in Windows 98) Gestione attività | Gestione attività | the Windows NT/2000 term is the established Italian name; the Windows 98 dialog "Termina operazione" is kept for the button |
 | Controllo del Registro di Windows (Registry Checker) | Controllo del Registro di configurazione | product name without "Windows"; "Registro di configurazione" is the Windows 98 term |
 | Esecuzione automatica (StartUp folder) | also used for AutoPlay | Windows 98 has no named AutoPlay feature (its check box is "Notifica inserimento automatico"); no better established term |
-| Time zone list in Setup | place names | the CiukiOS list is place-based (it includes Yangon, Kiritimati, Marquesas, absent from Windows 98); Windows 98's `timezone.inf` names zones by abbreviated region ("Fuso occ.", "Fuso cen.", "Pacifico"); the Italian place names themselves are standard |
+| Time zone list in Setup | Windows 98 region wording where the zone exists there; the CiukiOS zone set | the zone set is CiukiOS's (`ciuki/tzdata.h`, 60 zones with the IANA rules in force; it includes Marquesas, Kathmandu, Yangon, Nuku'alofa, Kiritimati, West Central Africa and a separate UTC, absent from Windows 98, which has 65 differently grouped entries); the Italian region words are Windows 98's (section 5.4); the "(GMT+hh:mm)" prefix keeps the shared English form instead of "(GMT + h.mm h)" |
 | Sospensione (hibernate) | Sospensione | same term as `powercfg.cpl` dialog 105; "Sospendi" is Windows 98's *Suspend* item, which CiukiOS does not have |
 | Original Location column "Posizioni originali" (`shell32.dll` string 8985) | Posizione originale | Windows' plural is a column group label; CiukiOS's column names one location |
 | Run dialog text (`shell32.dll` dialog 1003) | own wording of the same prompt | same concept and terms (programma, cartella, documento, risorsa Internet); CiukiOS wording kept |
@@ -415,3 +419,79 @@ Not found in the media and therefore left as the lane found it (recorded, not gu
 that Windows 98 never had (accounts UI of XP, Network and Sharing, the browser, Mail and Music apps, the Update
 program, Setup's CiukiOS-specific pages). Those keep the Microsoft Italian style of `localization.md` section 1.3 and
 the vocabulary above.
+
+## 5. Round 2 (2026-11-29, lead decisions; same media)
+
+Sources added in this round: the Windows 98 Help in the media (`*.chm`: `windows.chm`, `common.chm`, `getstart.chm`,
+`w98basic.chm`, `mstask.chm`, `access.chm`, `wordpad.chm`, `dialer.chm`, ... about 360 HTML topics, read as text), the
+message tables (`RT_MESSAGETABLE`) of `kernel32.dll` and `mswsock.dll`, `timezone.inf`, `wab9x50.inf`, `wab32res.dll`.
+Counts below are occurrences of the phrase in the extracted resources and in the Help text.
+
+### 5.1 Start button (decision 1 asked for "Avvio"; the media say "Start")
+
+The Italian media name the button **Start** (`explorer.exe` string 578; the Help says "fare clic sul pulsante Start"
+344 times) and the menu **menu Avvio** (47 times in the Help, 45 in resources; "menu Start" 4 and 2). "Pulsante Avvio"
+(4 times, all in ScanDisk/Backup) is the Avvio push button of those programs. The catalogues keep **Start**
+(button) and **menu Avvio** (menu), as after round 1; reverting to "Avvio" is the 15 `desktop`/`accessories` entries of
+the round-1 diff. This decision is reported to the lead as a disagreement with the media.
+
+### 5.2 Registry
+
+"Registro di configurazione" is the Windows 98 name (201 resource hits including `regedit.exe` menu 103, 39 in the Help);
+"registro di sistema" also occurs (50 resource hits in third-party driver DLLs and `wordpad.exe`; 2 in the Help). No
+"Registro di sistema" is left in the tree.
+
+### 5.3 Briefcase, Phone Dialer, Magnifier
+
+| English | Italian Windows 98 | Resource |
+|---|---|---|
+| Briefcase | Sincronia file | Help `windows.chm` ("utilizzare Sincronia file", 30 occurrences), `net.inf` `Briefcase_Desc`, `shell32.dll` menu 250 |
+| Phone Dialer | Connessione telefonica | Help `dialer.chm`/`windows.chm` (7 occurrences: "Utilizzo di Connessione telefonica per effettuare chiamate dal computer"), `appletpp.inf` `DIALER_DESC`, `dialer.exe` |
+| Magnifier | Magnifier | Help (42 occurrences), `enable.inf` `MAGNIFY_NAME`, `magnify.exe` dialog 100 |
+
+Paint's zoom tool has no name in the Paint resources (`mspaint.exe` has only menu "Zoom" and string 638 "Ingrandisci");
+Paint's tool name "Lente di ingrandimento" stays, as it names a tool, not the accessibility utility.
+
+### 5.4 Setup time-zone list
+
+Source: `timezone.inf` of the Italian media (65 zones, `[Strings]` `GMT_*_DESC`). CiukiOS words follow it where the zone
+exists there: Eniwetok, Kwajalein (date line); Is. Midway, Samoa; Pacifico (USA e Canada); Fuso occ./cen./or. (USA e
+Canada); Bogotà; Atlantico (Canada); Medioatlantico; Is. di Capo Verde; Ora di Greenwich; Dublino, Edimburgo,
+Lisbona, Londra; Vilna; Cairo; Mosca, S. Pietroburgo; Abu Dhabi, Muscat; Bombay, Calcutta, Madras, Delhi; Urumchi;
+Seoul; Is. Salomone, Nuova Caledonia. Zones Windows 98 does not have keep the previous standard Italian name
+(Isole Marchesi, Kathmandu, Yangon (Rangoon), Nuku'alofa, Isola Kiritimati, Africa centro-occidentale, Ora universale
+coordinata). The Control Panel Date/Time list shows the English labels of `ciuki/tzdata.h` (it does not use the
+Setup catalogue): reported as a gap, not changed here.
+
+### 5.5 Explorer words from the Help
+
+| English | Italian Windows 98 | Evidence | CiukiOS now |
+|---|---|---|---|
+| Up (button) | Cartella superiore | Help topic "Esplorare il contenuto del computer": alt text of the toolbar button "pulsante cartella superiore"; `comdlg32.dll` string 702 | menu and Organize button "Cartella superiore"; the toolbar label "Su" kept (no text for it in the media) |
+| Quick View | Anteprima | Help topic "Per visualizzare un file in anteprima"; `insoview.dll` | Anteprima (all catalogues; "Visualizzazione rapida" kept as a search keyword) |
+| Search (Explorer bar) | Cerca | Help ("barra di Explorer Cerca", "pulsante Cerca") | same |
+| Find (Start menu) | Trova | Help ("scegliere Trova, quindi File o cartelle") | same |
+| Find > People | Contatti | `wab9x50.inf` `STR_PEOPLE`, `STR_FIND_PEOPLE` | Contatti... / Trova contatti |
+
+### 5.6 Other terms found by the Win32 DLL and errno comparison
+
+| Item | Was | Now | Evidence |
+|---|---|---|---|
+| WAB "Nickname" | Soprannome | Alternativo | `wab32res.dll` (name page: Nome, Secondo nome, Cognome, Visualizzato, Alternativo) |
+| WAB "Display" | Visualizza | Visualizzato | same |
+| e-mail | e-mail | posta elettronica (341 occurrences against 12 "e-mail") | `wab32res.dll`, `acctres.dll`, Help |
+| Enter Network Password (caption) | Immissione password di rete | Password di rete | `mprserv.dll` dialog 1 |
+| Image file (resource errors 1812-1815) | file di immagine; ID di lingua | file immagine; ID di linguaggio | `kernel32.dll` message table 1812-1815 |
+| E_ABORT, E_UNEXPECTED text | Operazione interrotta; Errore irreparabile | Operazione terminata; Errore inatteso | `kernel32.dll` message table 0x80004004, 0x8000FFFF |
+| errno device (ENXIO, ENODEV, ENOTTY) | Dispositivo | Periferica | `kernel32.dll` messages 29-31, `mswsock.dll` 10053, 10065 |
+| EDEADLK | Deadlock evitato | Stallo evitato | `kernel32.dll` message 1131 |
+| ENETDOWN | Rete non attiva | Rete inattiva | `mswsock.dll` 10039 |
+| ECONNRESET | reimpostata | ripristinata | `mswsock.dll` 10037 |
+| ETIMEDOUT | Tempo scaduto | Tempo esaurito | `mswsock.dll` 10033 |
+| EDQUOT | Quota del disco superata | Limite del disco superato | `mswsock.dll` 10020 |
+
+Deliberately kept: errno "Accesso negato" (`kernel32.dll` message 5, same), "cartella" for directory in the errno table
+(Windows 98's Winsock table says "directory", its shell says "cartella"), "Computer remoto non raggiungibile" (Winsock:
+"Host non raggiungibile"), message 120 (the media text is the Win9x "valid only in Win32 mode" sentence; CiukiOS keeps a
+generic text), the sentence structure of the other 30 `FormatMessage` strings (same terms; only the word order and
+articles differ from the media text, which is not copied here).

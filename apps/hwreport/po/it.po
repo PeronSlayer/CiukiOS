@@ -83,7 +83,7 @@ msgstr "Rimossi prima del salvataggio: nomi di utenti, computer e reti, cartelle
 
 #: apps/hwreport/collect_ui.c
 msgid "personal file names, addresses, e-mail and chat names, typed text."
-msgstr "nomi di file personali, indirizzi, nomi e-mail e chat, testo digitato."
+msgstr "nomi di file personali, indirizzi postali e di posta elettronica, nomi di chat, testo digitato."
 
 #: apps/hwreport/collect_ui.c
 msgid "Program, module, symbol and shortcut names are kept, installed or portable."

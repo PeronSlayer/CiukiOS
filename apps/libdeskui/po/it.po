@@ -977,7 +977,7 @@ msgstr "Connessione di rete non riuscita. Verificare il computer e il nome della
 
 #: apps/libdeskui/network_password.inc
 msgid "Enter Network Password"
-msgstr "Immissione password di rete"
+msgstr "Password di rete"
 
 #: apps/libdeskui/network_password.inc
 msgid "User name:"

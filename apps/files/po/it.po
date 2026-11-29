@@ -292,12 +292,12 @@ msgstr "&File o cartelle..."
 #: apps/files/app.c
 msgctxt "menu:files-find"
 msgid "&Computer..."
-msgstr "&Computer..."
+msgstr "C&omputer..."
 
 #: apps/files/app.c
 msgctxt "menu:files-find"
 msgid "&People..."
-msgstr "&Persone..."
+msgstr "&Contatti..."
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
@@ -312,7 +312,7 @@ msgstr "&Avanti"
 #: apps/files/app.c
 msgctxt "menu:files-go"
 msgid "&Up One Level"
-msgstr "&Livello superiore"
+msgstr "Cartella s&uperiore"
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
@@ -1609,7 +1609,7 @@ msgstr "Apri c&on..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Quick View"
-msgstr "Visuali&zzazione rapida"
+msgstr "A&nteprima"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1831,7 +1831,7 @@ msgstr "Guida di Files"
 
 #: apps/files/app.c
 msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack and Forward\nAlt+D, F4, Ctrl+G\tAddress bar\nF6\tNext pane\nNum +, -, *\tExpand, collapse, expand all\nF2\tRename\nF5\tRefresh\nDel\tMove to the Recycle Bin\nShift+Del\tDelete permanently\nAlt+Enter\tProperties\nCtrl+C/X/V\tCopy, Cut, Paste\nCtrl+Z\tUndo (the last 10 operations)\nCtrl+A\tSelect all\n---\nType the first letters of a name to select it.\nCopies keep the modification date and the attributes."
-msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
+msgstr "Invio\tApre la selezione\nCanc. indietro\tCartella superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
 
 #: apps/files/app.c
 msgid "Browses disks and folders.\nlibdeskui and Files: MIT licence."
@@ -1875,11 +1875,11 @@ msgstr "È possibile scollegare la periferica USB."
 
 #: apps/files/app.c apps/files/files.c
 msgid "Find People"
-msgstr "Trova persone"
+msgstr "Trova contatti"
 
 #: apps/files/app.c
 msgid "Cannot open Find People:"
-msgstr "Impossibile aprire Trova persone:"
+msgstr "Impossibile aprire Trova contatti:"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Folder Options"
@@ -1895,7 +1895,7 @@ msgstr "Impossibile aggiornare la cartella:"
 
 #: apps/files/app.c
 msgid "Cannot start Quick View:"
-msgstr "Impossibile avviare Visualizzazione rapida:"
+msgstr "Impossibile avviare Anteprima:"
 
 #: apps/files/app.c
 msgid "Cannot start Music Player:"
@@ -2777,7 +2777,7 @@ msgstr "Per creare una nuova cartella, fare clic su Crea cartella. Per rinominar
 #: apps/files/explorer_bars.inc
 msgctxt "dialog:files-organize"
 msgid "&Up One Level"
-msgstr "&Livello superiore"
+msgstr "Cartella s&uperiore"
 
 #: apps/files/explorer_bars.inc
 msgctxt "dialog:files-organize"
@@ -3666,7 +3666,7 @@ msgstr "Impossibile avviare la richiesta di rete: %s"
 
 #: apps/files/network_ui.inc
 msgid "Enter Network Password"
-msgstr "Immissione password di rete"
+msgstr "Password di rete"
 
 #: apps/files/network_ui.inc
 msgid "Reconnect Network Drive"
@@ -4053,7 +4053,7 @@ msgstr "Per la Rubrica è necessario un profilo utente connesso."
 
 #: apps/files/people.c
 msgid "Contact is too long (name 95, e-mail 159, phone 63 bytes)."
-msgstr "Il contatto è troppo lungo (nome 95, e-mail 159, telefono 63 byte)."
+msgstr "Il contatto è troppo lungo (nome 95, posta elettronica 159, telefono 63 byte)."
 
 #: apps/files/people.c
 msgid "Contact changed in another window. Click Find Now and select it again."
@@ -4073,7 +4073,7 @@ msgstr "Impossibile salvare il contatto. I contatti memorizzati sono stati conse
 
 #: apps/files/people.c
 msgid "Find people in your local address book by name:"
-msgstr "Cercare le persone nella Rubrica locale per nome:"
+msgstr "Cercare i contatti nella Rubrica locale per nome:"
 
 #: apps/files/people.c
 msgid "Find Now"
