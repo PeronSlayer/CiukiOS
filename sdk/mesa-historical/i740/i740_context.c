@@ -998,6 +998,15 @@ GLcontext *i740_create_context(const GLvisual *visual, GLcontext *share,
      * i915 driver installs after the vertex transform (intel_context.c
      * intel_pipeline); i740_pipeline below does the same */
     _mesa_enable_extension(ctx, "GL_EXT_cull_vertex");
+    /* fx-i740 round 7: GL_ARB_vertex_buffer_object, Mesa 6.5.3's core buffer
+     * objects in client memory (main/bufferobj.c, the vbo module), which the
+     * release's own savage, mga and i915 drivers export (their
+     * card_extensions). WineD3D 9 binds buffer objects unconditionally
+     * (dlls/wined3d/texture.c wined3d_texture_gl_allocate_mutable_storage:
+     * glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); 75 glBindBuffer sites); Mesa
+     * 6.5.3 accepts the pixel targets without GL_EXT_pixel_buffer_object
+     * (bufferobj.c _mesa_BindBufferARB), which stays unexported. */
+    _mesa_enable_extension(ctx, "GL_ARB_vertex_buffer_object");
     ctx->Const.MaxTextureLodBias = 4.0F;
     _swrast_CreateContext(ctx);
     _vbo_CreateContext(ctx);

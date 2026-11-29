@@ -407,7 +407,8 @@ static void scene_extensions(void)
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     HW_CHECK(ext && strstr(ext, "GL_EXT_paletted_texture") && strstr(ext, "GL_EXT_secondary_color") &&
           strstr(ext, "GL_EXT_fog_coord") && strstr(ext, "GL_EXT_texture_lod_bias") && strstr(ext, "GL_EXT_cull_vertex") &&
-          !strstr(ext, "GL_EXT_shared_texture_palette"));
+          strstr(ext, "GL_ARB_vertex_buffer_object") && !strstr(ext, "GL_EXT_pixel_buffer_object") &&
+          !strstr(ext, "GL_ARB_pixel_buffer_object") && !strstr(ext, "GL_EXT_shared_texture_palette"));
     glGetFloatv(GL_MAX_TEXTURE_LOD_BIAS_EXT, &range);
     HW_CHECK(range == 4.0f);
     i740_get_stats(ctx, &s0);

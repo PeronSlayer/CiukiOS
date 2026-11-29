@@ -8,6 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 from scripts.win32 import wine9_d3d as wine_d3d
+from tests.host.win32.d3d9 import module_family
 
 ROOT = wine_d3d.ROOT
 HERE = Path(__file__).resolve().parent
@@ -130,10 +131,21 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     families={'savage':('s3savage',[]),'mga':('matrox',['-I'+str(ROOT/'third_party/linux-dri1-drm/mga')]),
         'i810':('i810',['-DCIUKI_MESA_VERIFIER_ONLY']), 'sis':('sis',[]),
         'unichrome':('unichrome',['-I'+str(ROOT/'third_party/linux-dri1-drm/via')]),'r128':('rage128',[])}
-    folder,extra=families[driver];cflags+=extra
+    module=[]
+    if driver in module_family.FAMILIES:
+        # fx-i740 round 7: a family whose GL is a module DLL (module_family.py):
+        # its host module object, its boundary and its production kernel units;
+        # the classic core stays linked as the one opengl32 always contains.
+        obj,kernel=module_family.build(driver,out,sanitize,jobs=2)
+        module=[obj]
+        units=[module_family.boundary(driver),ROOT/'src/kernel/drivers/video/drm/drm.c',*kernel]
+    else:
+        folder,extra=families[driver];cflags+=extra
+        units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
+            ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/('src/kernel/drivers/video/'+folder+'/mesa_drm.c')]
+        # fx-legacydrm round 6: Matrox's DRI1 interrupt core (as tests/host/test_mesa_mga_wgl.py links it)
+        if driver=='mga':units.append(ROOT/'src/kernel/drivers/video/drm/dri1_irq.c')
     if color:cflags.append(f'-DD3D_COLOR_BITS={color}')
-    units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
-        ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/('src/kernel/drivers/video/'+folder+'/mesa_drm.c')]
     units+=list((ROOT/'sdk/win32/opengl32').glob('*.c'))
     units+=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
     units+=[ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']
@@ -141,7 +153,7 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
     # fx-d3dsav round 14: one calloc or malloc (platform.c) and one wglMakeCurrent (mesa_common.inc) may be made
     # to fail; WineD3D's streaming-buffer uploads are counted (backport_wined3d.c).
-    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),str(library),str(lib),str(small),'-Wl,--gc-sections','-Wl,--wrap=calloc','-Wl,--wrap=malloc','-Wl,--wrap=wglMakeCurrent','-Wl,--wrap=wined3d_streaming_buffer_upload','-lm','-pthread','-o',str(binary)],check=True)
+    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),*map(str,module),str(library),str(lib),str(small),'-Wl,--gc-sections','-Wl,--wrap=calloc','-Wl,--wrap=malloc','-Wl,--wrap=wglMakeCurrent','-Wl,--wrap=wined3d_streaming_buffer_upload','-lm','-pthread','-o',str(binary)],check=True)
     return binary
 
 if __name__=='__main__':
@@ -152,7 +164,8 @@ if __name__=='__main__':
     mode.add_argument('--ubsan',action='store_true')
     family=parser.add_mutually_exclusive_group()
     family.add_argument('--mga',action='store_true',help='Alias for --driver mga')
-    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128'))
+    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128',*module_family.FAMILIES),
+        help='fx-i740 round 7: i740, riva128, sis315, s3v and trident are GL module families (module_family.py)')
     parser.add_argument('--version',type=int,choices=(5,6,7,8,9),action='append',help='Focused version; default runs 7, 8 and 9 (6: Half-Life-class DirectX 6 sequence)')
     parser.add_argument('--mode',help='Savage only: WxH display mode (default 320x240)')
     parser.add_argument('--color',type=int,choices=(16,32),help='Savage only: colour depth (default 32)')

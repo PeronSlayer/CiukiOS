@@ -3285,3 +3285,41 @@ Lead decisions of 2026-11-28 20:55 (follow Windows 98 and the vendor where they 
 
 Not run: WineD3D over the module (the WineD3D host harness needs the prepared Wine 9 tree, absent
 here, and has no module-family path).
+
+## Round 23: WineD3D over GL module families, the i740 first (fx-i740 round 7, 2026-11-29)
+
+Lead decisions of 2026-11-29 01:56:
+
+1. **The Wine 9 rebuild and the `config/wine9-d3d.json` requalification stay the lead's.** This
+   round neither rebuilt the four PEs nor touched the record. For host evidence it prepared a
+   private Wine 9 tree in the lane's ignored `build/win32/d3d9` from the pinned archive (hash
+   `7cfd090a...a6ee`, the record's) with `scripts/win32/wine9_d3d.py prepare` (the current
+   `ciuki-platform.patch` applies with `--fuzz=0`), configured it with `build()`'s flags and
+   generated only the headers and vkd3d parsers the host harness compiles.
+2. **`agp_sparse_native_test.c` in `scripts/test/host_kernel_tests.sh`**, beside `ua_device_test`.
+3. **A WineD3D harness path for families whose GL is a module DLL** (`tests/host/win32/d3d9/
+   module_family.py`, `module_loader.inc`; DRM families Riva 128 16, SiS 315 17,
+   i740 19, ViRGE 20, Trident 21). The runner links the family's own host build of its module
+   (the recipe's `build_host_module`: one relocatable object whose only globals are the cm_*
+   boundary), renamed `<family>_host_cm_*` beside the classic core that opengl32 always contains,
+   and the production opengl32 selects and loads it through its loader hooks after the QUERY names
+   the family, as on CiukiOS. A family adds its recipe, `mesa_<family>_boundary.c` and its
+   `gl_module_dll` entry; the others raise an error naming their lane until they do. The i740
+   boundary (`mesa_i740_boundary.c`) does what the kernel frontend and `owner.c` do on the
+   production session core (plan, AGP budget, verifier, batch buffers and fence) over the chip
+   model's batch and 3D engines; Wine's Direct3D 7, 8 and 9 pass the harness's whole default
+   acceptance on it: zero GL errors, fallbacks and software spans, every stream verified and
+   executed (D3D7: 29 streams, 84 triangles, 9 back-plane presents by the kernel's own copy).
+   One-unit rules (the i740, no GL_ARB_multitexture, one Direct3D stage as Intel's HAL): caps of
+   one stage and texture, the alpha frame on one stage, the multitexture frame and the
+   CURRENT-only stage before a sampled second stage refused by ValidateDevice
+   (D3DERR_TOOMANYOPERATIONS); `legacy_i740`'s blend caps (0x1B3F) and refusals checked, and
+   round 22's card entry (D3D8/9 `GetAdapterIdentifier`: 8086:7800, "Intel740 Win9x PV4.0",
+   `gfxdrv.drv`).
+   Findings: Wine 9 needs buffer objects, so the renderer exports GL_ARB_vertex_buffer_object
+   (`i740-3d-commands.md` "Buffer objects"); three pre-existing harness defects were fixed on the
+   way (the capability guard asked a GL without GL_ARB_draw_elements_base_vertex for its entry
+   point, failing SiS 300; Matrox's runner lacked fx-legacydrm's `dri1_irq.c`; `formats.inc`
+   asserted D3D8 CANRENDERWINDOWED on every family).
+4. **`test_presenter_display`'s window-family map** is fx-gpuhist round 24's; not touched.
+

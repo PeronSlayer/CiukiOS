@@ -27,7 +27,7 @@ interoperability; no vendor code or tables).
 
 ## Host probe (tests only, not shipped)
 
-`tests/host/i740_mesa_probe.c` links the whole matching core. Three upstream idioms abort a run with
+`tests/host/i740_mesa_probe.c` and the WineD3D harness's sanitized module (`build_host_module`) link the whole matching core. These upstream idioms abort a run with
 `-fno-sanitize-recover=all`; the probe build compiles only these units with a narrower sanitizer set
 (ASan stays on), and does not change them:
 
@@ -35,6 +35,7 @@ interoperability; no vendor code or tables).
 | --- | --- | --- |
 | `swrast_setup/ss_context.c:123` | `SWOffset()`: offsetof through a null `SWvertex *` | `-fno-sanitize=undefined` |
 | `swrast/*.c` (`s_blend.c:150`, `s_span.c:834`, ...) | signed left shifts in blending and stipple masks | `-fno-sanitize=shift` |
+| every upstream core unit, WineD3D harness module only (`host_unit_exceptions`, fx-i740 round 7) | sign-bit tests `bits & (1<<31)`: `main/imports.h` `IS_NEGATIVE`/`DIFFERENT_SIGNS` (tnl clipping, `t_vb_cliptmp.h:203`) and `math/m_matrix.c:1222` `analyse_from_scratch`, reached by WineD3D's vertices and matrices | `-fno-sanitize=shift-base` (the CiukiOS glue keeps every check) |
 | `main/image.c:790` | `byte << 24` in `int` while unpacking a polygon stipple whose row starts with a byte >= 0x80 | none: the probe's stipple keeps those bytes below 0x80 |
 
 ## fx-i740 round 3 additions (new files, MIT; upstream files still unchanged)
@@ -106,9 +107,24 @@ interoperability; no vendor code or tables).
     (as `profiles.link_native`); `sdk/mesa/device.c` takes its native mmap/mprotect branch. The
     shared compile step is `_module_archives` (PE unchanged; at most 2 compilers).
 
+## fx-i740 round 7 additions (CiukiOS files only; upstream files still unchanged)
+
+18. `i740_context.c`: GL_ARB_vertex_buffer_object enabled with `_mesa_enable_extension`: Mesa
+    6.5.3's core buffer objects in client memory (`main/bufferobj.c`, the vbo module), which the
+    release's own savage, mga and i915 drivers export (their `card_extensions`). WineD3D 9 binds
+    buffer objects unconditionally (`dlls/wined3d/texture.c`
+    `wined3d_texture_gl_allocate_mutable_storage`: `glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)`; 75
+    `glBindBuffer` sites) and crashed on the NULL entry point without it. Mesa 6.5.3 binds the
+    pixel targets without GL_EXT_pixel_buffer_object (`_mesa_BindBufferARB`), which stays
+    unexported (the renderer's texture paths take client pointers).
+19. `build.py`: `build_host_module` and `--host DIR`: `ciukigl-i740-host.o`, the same units for
+    the host with the WineD3D harness's sanitizer tier (none, UBSan, or ASan+UBSan with the
+    probe's `unit_exceptions`), packaged as the native module is (one relocatable object whose only
+    globals are the cm_* boundary). `_module_archives` takes an optional per-unit flag hook (host
+    profile only; PE and native unchanged).
+
 ## Not done
 
-Hardware qualification (the ledger's exact-chip items). WineD3D over this module is not run on
-the host: the WineD3D host harness (`tests/host/win32/d3d9`) needs the prepared Wine 9 tree, which
-is not present in this lane, and serves only the classic in-process families (fx-i740 report,
-round 6).
+Hardware qualification (the ledger's exact-chip items). WineD3D over this module runs on the
+host (`tests/host/win32/d3d9`, `--driver i740`, fx-i740 round 7) once a prepared Wine 9 tree is
+present; its PE32 execution under CiukiOS is the lead's QEMU/hardware gate.

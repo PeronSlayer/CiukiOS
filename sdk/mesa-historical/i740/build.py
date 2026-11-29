@@ -137,14 +137,16 @@ def pe_flags(mesa):
             '-fno-strict-aliasing', '-ffp-contract=off', *toolchain, *includes]
 
 
-def _module_archives(out, mesa, flags, quiet, platform, jobs):
+def _module_archives(out, mesa, flags, quiet, platform, jobs, per_unit=None):
     """The Mesa 6.5.3 core archive and the glue archive (renderer, DRI
     bootstrap, module boundary, sdk/mesa/device.c and the profile's platform
-    units) of one i686 profile."""
+    units) of one i686 profile. per_unit (fx-i740 round 7, host profile only):
+    extra flags for an upstream core unit (unit_exceptions)."""
     work = []
     core = HISTORICAL['core_sources'](mesa) + [mesa / 'src/mesa/drivers/common/driverfuncs.c']
     for index, source in enumerate(core):
-        work.append((out / f'core-{index}.o', source, [*flags, *quiet, '-UIN_DRI_DRIVER']))
+        extra = per_unit(source) if per_unit else []
+        work.append((out / f'core-{index}.o', source, [*flags, *quiet, '-UIN_DRI_DRIVER', *extra]))
     glue_flags = [*flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
                   '-Wno-macro-redefined', '-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'),
                   '-I', str(ROOT / 'src/kernel/include')]
@@ -233,16 +235,75 @@ def build_native(out, jobs=2):
     return module
 
 
+
+# ---- fx-i740 round 7: the module on the host, for the WineD3D harness ----
+# tests/host/win32/d3d9 (module_family.py) runs Wine's Direct3D over the
+# production opengl32, which loads this family's module through its host
+# hooks (sdk/win32/opengl32/module.c gl_test_module_*) instead of
+# LoadLibraryA. The same units and the same packaging as the native module
+# (one relocatable object whose only global definitions are the cm_*
+# boundary), built for the host with the harness's sanitizer tier: None (no
+# sanitizer), 'undefined' (UBSan) or 'address' (ASan and UBSan, with the
+# probe's exceptions for upstream units, PATCHES.md 'Host probe').
+HOST_MODULE = 'ciukigl-i740-host.o'
+
+
+def host_flags(mesa, sanitize=None):
+    flags = [f for f in HISTORICAL['flags'](mesa)
+             if f not in ('-fsanitize=address,undefined', '-fno-sanitize-recover=all')]
+    if sanitize == 'undefined':
+        flags += ['-fsanitize=undefined', '-fno-sanitize-recover=all']
+    elif sanitize:
+        # ASan's section-based globals registration (asan_globals with SHF_LINK_ORDER and
+        # __start/__stop symbols) does not survive the relocatable link and the symbol rename:
+        # the program crashed in __asan_register_elf_globals. The array registration does.
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                  '-fno-sanitize-address-globals-dead-stripping']
+    return flags
+
+
+def host_unit_exceptions(source):
+    """unit_exceptions, and the upstream core's sign-bit tests that WineD3D's
+    vertices and matrices reach and the probe does not: main/imports.h
+    IS_NEGATIVE/DIFFERENT_SIGNS (`bits & (1<<31)`, tnl clipping) and
+    math/m_matrix.c analyse_from_scratch (`1<<31`). Only UBSan's shift-base
+    check is dropped, for upstream core units only (PATCHES.md 'Host probe');
+    the CiukiOS glue keeps the whole sanitizer set."""
+    return [*unit_exceptions(source), '-fno-sanitize=shift-base']
+
+
+def build_host_module(out, sanitize=None, jobs=2):
+    """out/ciukigl-i740-host.o (and out/exports.txt); returns its path. out must not exist."""
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    mesa = HISTORICAL['extract'](out)
+    per_unit = host_unit_exceptions if sanitize else None
+    core_archive, glue_archive = _module_archives(out, mesa, host_flags(mesa, sanitize), ['-w'], (), jobs,
+                                                  per_unit)
+    names = _profiles().exports(glue_archive)
+    keep = out / 'exports.txt'
+    keep.write_text(''.join(n + '\n' for n in names))
+    module, staging = out / HOST_MODULE, out / (HOST_MODULE + '.new')
+    subprocess.run(['ld.lld', '-r', '-o', str(staging), '--whole-archive', str(glue_archive),
+                    '--no-whole-archive', str(core_archive)], check=True)
+    subprocess.run(['llvm-objcopy', '--keep-global-symbols=' + str(keep), str(staging)], check=True)
+    staging.replace(module)
+    return module
+
+
 if __name__ == '__main__':
     import argparse
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--pe', type=Path, help='new output directory for ciukigl-i740.dll')
     ap.add_argument('--native', type=Path, help='new output directory for ciuki-i740.o (fx-i740 round 6)')
+    ap.add_argument('--host', type=Path, help='new output directory for ciukigl-i740-host.o (fx-i740 round 7)')
     ap.add_argument('--jobs', type=int, default=2)
     args = ap.parse_args()
-    if not args.pe and not args.native:
-        ap.error('--pe or --native')
+    if not args.pe and not args.native and not args.host:
+        ap.error('--pe, --native or --host')
     if args.pe:
         print(build_pe(args.pe, args.jobs))
     if args.native:
         print(build_native(args.native, args.jobs))
+    if args.host:
+        print(build_host_module(args.host, jobs=args.jobs))

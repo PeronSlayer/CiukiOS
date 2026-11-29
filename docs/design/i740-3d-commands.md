@@ -429,6 +429,14 @@ renderer implements on the chip; wire the HAL's LOD bias range.
   GL_MAX_TEXTURE_LOD_BIAS_EXT is 4.0 (Mesa clamps the sum to it; the register clamps at -4/+3.94
   levels). The renderer sends the 7-bit form; the verifier admits 0x0000..0x007F and the HAL's
   sign-extended 0xFFC0..0xFFFF, of which the chip uses bits 6:0.
+- **Buffer objects (round 7).** GL_ARB_vertex_buffer_object is exported: Mesa 6.5.3's core
+  buffer objects in client memory, as the release's savage, mga and i915 drivers export them.
+  Intel's 1999 ICD has no such extension (GL 1.1); WineD3D 9, the Direct3D path the lead chose for
+  this family, binds buffer objects unconditionally (`dlls/wined3d/texture.c`
+  `wined3d_texture_gl_allocate_mutable_storage`), so without them it cannot upload a texture. No
+  command word or chip state changes: vertex arrays reach the same TNL pipeline. Pixel buffer
+  objects stay unexported. The host evidence is Wine's Direct3D 7/8/9 over the module
+  (`tests/host/win32/d3d9`, `--driver i740`, `docs/design/gpu-historical-ports.md` round 23).
 
 ## Exact-chip items
 
