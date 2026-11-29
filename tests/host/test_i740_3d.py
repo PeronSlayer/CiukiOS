@@ -90,7 +90,7 @@ class I740ThreeD(unittest.TestCase):
         recipe = runpy.run_path(str(ROOT / 'sdk/mesa-historical/i740/build.py'))
         out = self.out / 'mesa'
         out.mkdir()
-        mesa = recipe['HISTORICAL']['extract'](out)
+        mesa = recipe['extract'](out)
         core, count = recipe['build_core'](out, mesa)
         self.assertEqual(count, 187)
         driver = recipe['build_driver'](out, mesa)
@@ -101,6 +101,53 @@ class I740ThreeD(unittest.TestCase):
         for line in result.stdout.splitlines():
             if 'diagnostic' in line:
                 print(line)
+
+    def test_mesa653_bind_array_obj_bound(self):
+        """fx-i740 round 9: upstream Mesa 8da09e69 ("vbo: fix incorrect loop limit in
+        bind_array_obj()") in every Mesa 6.5.3 build copy: the i740 recipe's extract
+        (PE, native, host module, probe) and ViRGE/Trident's patch_build_copy produce
+        the same bound; a drifted source is refused, not left unbounded."""
+        recipe = runpy.run_path(str(ROOT / 'sdk/mesa-historical/i740/build.py'))
+        historical = recipe['HISTORICAL']
+        old, new = historical['VBO_BIND_LOOP']
+        unit = Path('src/mesa/vbo/vbo_exec_array.c')
+        out = self.out / 'bound'
+        (out / 'i740').mkdir(parents=True)
+        (out / 'classic').mkdir()
+        i740 = recipe['extract'](out / 'i740')
+        classic = historical['extract'](out / 'classic')
+        pristine = (classic / unit).read_text()
+        self.assertEqual(pristine.count(old), 1)
+        historical['patch_build_copy'](classic)
+        for tree in (i740, classic):
+            text = (tree / unit).read_text()
+            self.assertEqual(text.count(new), 1, tree)
+            self.assertNotIn(old, text, tree)
+            self.assertNotIn('VERT_ATTRIB_MAX', text[text.index('bind_array_obj'):
+                                                     text.index('recalculate_input_bindings')], tree)
+        # the vendored archive is never modified: only the build copy changes
+        self.assertEqual((i740 / unit).read_text(), pristine.replace(old, new))
+        with self.assertRaises(ValueError):
+            historical['patch_vbo_bind_array_obj'](i740)
+        # nonrecovering UBSan bounds checks on the patched unit: bind_array_obj with
+        # the 6.5.3 records' real sizes (generic_array[16], VertexAttrib[32])
+        probe = out / 'bind.c'
+        probe.write_text('#include "%s"\nint main(void) { GLcontext ctx; struct vbo_context vbo;\n'
+                         'struct gl_array_object obj; __builtin_memset(&ctx, 0, sizeof ctx);\n'
+                         '__builtin_memset(&vbo, 0, sizeof vbo); __builtin_memset(&obj, 0, sizeof obj);\n'
+                         'vbo.legacy_currval = &vbo.currval[VBO_ATTRIB_POS];\n'
+                         'ctx.swtnl_im = &vbo; ctx.Array.ArrayObj = &obj; bind_array_obj(&ctx);\n'
+                         'for (int i = 0; i < 16; i++) if (vbo.exec.array.generic_array[i] != &obj.VertexAttrib[i])'
+                         ' return 1;\nreturn vbo.exec.array.inputs[0] != 0;\n}\n' % (i740 / unit))
+        binary = out / 'bind'
+        run(['clang', *historical['flags'](i740), '-UNDEBUG', '-Wno-unused-function', '-w',
+             '-fsanitize=bounds', '-ffunction-sections',
+             '-I', i740 / 'src/mesa/vbo',
+             '-c', probe, '-o', out / 'bind.o'])
+        # only main and bind_array_obj are live: the unit's draw entry points stay unlinked
+        run(['clang', '-fsanitize=address,undefined', '-fuse-ld=lld', '-Wl,--gc-sections', out / 'bind.o', '-o', binary])
+        self.assertEqual(subprocess.run([str(binary)], timeout=60).returncode, 0)
+        shutil.rmtree(out)
 
     def test_wire_numbers_agree(self):
         """fx-i740 round 3: DRM family 19 and its commands, kernel / client / opengl32."""

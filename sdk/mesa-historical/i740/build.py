@@ -18,6 +18,15 @@ LOADER = [HERE / 'i740_dri.c', HERE / 'i740_module.c']
 DEVICE = ROOT / 'sdk/mesa/device.c'
 
 
+def extract(out):
+    """The pinned Mesa 6.5.3 tree under out with the listed core change every
+    Mesa 6.5.3 family builds with: upstream 8da09e69's bind_array_obj bound
+    (sdk/mesa-historical/build.py patch_vbo_bind_array_obj; PATCHES.md)."""
+    mesa = HISTORICAL['extract'](out)
+    HISTORICAL['patch_vbo_bind_array_obj'](mesa)
+    return mesa
+
+
 def unit_exceptions(source):
     """Upstream Mesa 6.5.3 units whose idioms abort a UBSan run (PATCHES.md)."""
     if source.parent.name == 'swrast':
@@ -180,7 +189,7 @@ def build_pe(out, jobs=2):
     """out/ciukigl-i740.dll; returns its path. out must not exist."""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    mesa = HISTORICAL['extract'](out)
+    mesa = extract(out)
     flags = pe_flags(mesa)
     # -w: the 2007 core's idioms under a current clang, not changed behaviour.
     # <strings.h>: glibc's <string.h> declares ffs (main/imports.c _mesa_ffs);
@@ -220,7 +229,7 @@ def build_native(out, jobs=2):
     """out/ciuki-i740.o (and out/exports.txt); returns its path. out must not exist."""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    mesa = HISTORICAL['extract'](out)
+    mesa = extract(out)
     # -w: the 2007 core's idioms under a current clang (as build_pe)
     core_archive, glue_archive = _module_archives(out, mesa, native_flags(mesa), ['-w'], (), jobs)
     profiles = _profiles()
@@ -276,7 +285,7 @@ def build_host_module(out, sanitize=None, jobs=2):
     """out/ciukigl-i740-host.o (and out/exports.txt); returns its path. out must not exist."""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    mesa = HISTORICAL['extract'](out)
+    mesa = extract(out)
     per_unit = host_unit_exceptions if sanitize else None
     core_archive, glue_archive = _module_archives(out, mesa, host_flags(mesa, sanitize), ['-w'], (), jobs,
                                                   per_unit)

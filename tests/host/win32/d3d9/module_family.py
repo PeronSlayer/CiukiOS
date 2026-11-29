@@ -34,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 FAMILIES = {
     'i740': {'family': 19, 'dll': 'ciukigl-i740.dll', 'lane': 'fx-i740',
              'recipe': 'sdk/mesa-historical/i740/build.py',
+             # the shared Mesa 6.5.3 recipe the i740 one runs (extract, flags, core changes)
+             'inputs': ['sdk/mesa-historical/build.py'],
              'kernel': ['src/kernel/drivers/video/i740/i740_3d_owner.c',
                         'src/kernel/drivers/video/i740/i740_3d_verify.c',
                         'src/kernel/drivers/video/i740/i740_3d_exec.c']},
@@ -106,11 +108,12 @@ def package(module, out, name):
 
 def build(name, out, sanitize=None, jobs=2):
     """The packaged host module of family `name` under out/, rebuilt when it is
-    older than its recipe directory, sdk/mesa/device.c or this file. Returns
-    (object, kernel unit paths)."""
+    older than its recipe directory, the entry's other recipe inputs,
+    sdk/mesa/device.c or this file. Returns (object, kernel unit paths)."""
     entry = require(name)
     recipe_path = ROOT / entry['recipe']
-    sources = [*recipe_path.parent.iterdir(), ROOT / 'sdk/mesa/device.c', Path(__file__)]
+    sources = [*recipe_path.parent.iterdir(), *(ROOT / i for i in entry.get('inputs', ())),
+               ROOT / 'sdk/mesa/device.c', Path(__file__)]
     newest = max(p.stat().st_mtime for p in sources if p.is_file())
     out = Path(out)
     renamed = out / f'{name}-host-module.o'

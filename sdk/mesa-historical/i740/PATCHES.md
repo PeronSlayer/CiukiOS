@@ -3,9 +3,9 @@
 Owner decision 2026-11-26 (dev diary 2026-11-26-01): families without a complete historical open
 renderer are completed inside Mesa 6.5.3, every CiukiOS addition listed here. Mesa 6.5.3 has no
 `drivers/dri/i740`; the pinned archive (`third_party/mesa-6.5.3-historical`, SHA-256 checked by
-`sdk/mesa-historical/build.py`) is used unchanged. The instruction grammar is
-`docs/design/i740-3d-commands.md` (derived from Intel's PV4.0 Windows 98 driver for
-interoperability; no vendor code or tables).
+`sdk/mesa-historical/build.py`) is used unchanged (one listed upstream fix in the build copy,
+item 20). The instruction grammar is `docs/design/i740-3d-commands.md` (derived from Intel's
+PV4.0 Windows 98 driver for interoperability; no vendor code or tables).
 
 ## CiukiOS additions (new files, MIT)
 
@@ -122,6 +122,20 @@ interoperability; no vendor code or tables).
     probe's `unit_exceptions`), packaged as the native module is (one relocatable object whose only
     globals are the cm_* boundary). `_module_archives` takes an optional per-unit flag hook (host
     profile only; PE and native unchanged).
+
+## fx-i740 round 9 (upstream fix backported to the core build copy)
+
+20. `build.py` `extract`: the pinned Mesa 6.5.3 tree with upstream Mesa commit
+    `8da09e6924ca22ba7951d5a7673dfab2a711a997` ("vbo: fix incorrect loop limit in
+    bind_array_obj()", Mesa 7.5 and later, 7.7 included) applied verbatim to the build copy's
+    `vbo/vbo_exec_array.c` by the shared `sdk/mesa-historical/build.py`
+    `patch_vbo_bind_array_obj` (historical record `third_party/mesa-6.5.3-historical/PATCHES.md`
+    item 28, which ViRGE and Trident already took). Upstream 6.5.3 fills the 16-entry
+    `generic_array` mirror with a `VERT_ATTRIB_MAX` (32) loop; the out-of-bounds writes stopped
+    the sanitized `--backport` D3D9 tier at `vbo_exec_array.c:115`. Used by `build_pe`,
+    `build_native`, `build_host_module` and the probe (`tests/host/test_i740_3d.py`). The archive
+    and the vendored bytes stay unchanged. The WineD3D harness rebuilds the host module when
+    the shared recipe changes (`module_family.py` entry `inputs`).
 
 ## Not done
 

@@ -475,6 +475,34 @@ def patch_drawable_lifetime(mesa):
         path.write_text(data)
 
 
+# Upstream Mesa commit 8da09e6924ca22ba7951d5a7673dfab2a711a997 (Brian Paul,
+# 2009-05-21, "vbo: fix incorrect loop limit in bind_array_obj()", in Mesa
+# 7.5 and every later release, 7.7 included): the 16-entry generic_array
+# mirror was filled by a VERT_ATTRIB_MAX (32) loop. The hunk is applied as
+# upstream wrote it; Mesa 6.5.3 defines MAX_VERTEX_ATTRIBS 16 (main/config.h)
+# and Elements (main/mtypes.h), and its VertexAttrib[VERT_ATTRIB_MAX] holds
+# the first assertion. Every Mesa 6.5.3 family (ViRGE and Trident through
+# patch_failure_paths, the Intel740 through i740/build.py extract) takes it.
+VBO_BIND_LOOP = ('''   for (i = 0; i < VERT_ATTRIB_MAX; i++)
+      exec->array.generic_array[i] = &ctx->Array.ArrayObj->VertexAttrib[i];
+''', '''   for (i = 0; i < MAX_VERTEX_ATTRIBS; i++) {
+      assert(i < Elements(ctx->Array.ArrayObj->VertexAttrib));
+      assert(i < Elements(exec->array.generic_array));
+      exec->array.generic_array[i] = &ctx->Array.ArrayObj->VertexAttrib[i];
+   }
+''')
+
+
+def patch_vbo_bind_array_obj(mesa):
+    """Backport of upstream 8da09e69 to the build copy's vbo_exec_array.c."""
+    path = mesa / 'src/mesa/vbo/vbo_exec_array.c'
+    data = path.read_text()
+    old, new = VBO_BIND_LOOP
+    if data.count(old) != 1:
+        raise ValueError('historical vbo_exec_array.c bind_array_obj source changed')
+    path.write_text(data.replace(old, new))
+
+
 def patch_failure_paths(mesa):
     """Retain original rendering; restore error/partial-lifetime boundaries."""
     def replace(relative, old, new):
@@ -532,11 +560,7 @@ def patch_failure_paths(mesa):
             '   vbo_exec_init( ctx );\n'
             '   if (!vbo->exec.vtx.buffer_map) {\n'
             '      _vbo_DestroyContext(ctx);\n      return GL_FALSE;\n   }')
-    replace('vbo/vbo_exec_array.c', '''   for (i = 0; i < VERT_ATTRIB_MAX; i++)
-      exec->array.generic_array[i] = &ctx->Array.ArrayObj->VertexAttrib[i];''',
-            '''   for (i = 0; i < sizeof(exec->array.generic_array) /
-                         sizeof(exec->array.generic_array[0]); i++)
-      exec->array.generic_array[i] = &ctx->Array.ArrayObj->VertexAttrib[i];''')
+    patch_vbo_bind_array_obj(mesa)
     # Attribute initialization has succeeded at this boundary. Its complete
     # original destructor releases both dispatches and decrements shared
     # ownership, preserving another context's group after either OOM.

@@ -3344,3 +3344,37 @@ Regression `r8_reset_surfaces` in `backport.c` (`--backport`, D3D8/D3D9, includi
 buffer held across ResetEx). Each Wine fix reverted alone brings its leak back; the Unichrome
 leak shows on the unchanged driver and is gone with the change. No module, kernel, SDK header or
 ABI change.
+
+
+## Round 25: Mesa 6.5.3's bind_array_obj bound from upstream (fx-i740 round 9, 2026-11-29)
+
+Lead decision of 2026-11-29 03:48: backport Mesa 7.7's bound for the `vbo_exec_array.c:115`
+loop to Mesa 6.5.3 as a listed change for every family on 6.5.3, then pass the sanitized
+`--backport` D3D9 tier on the i740 (round 24's remaining gap).
+
+Source: Mesa commit [`8da09e6924ca`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/8da09e6924ca22ba7951d5a7673dfab2a711a997)
+(Brian Paul, 2009-05-21, "vbo: fix incorrect loop limit in bind_array_obj()": "The
+generic_array[] is 16 elements in size, but the loop was doing 32 iterations"), found by the
+GitLab blame of `src/mesa/vbo/vbo_exec_array.c` at tag `mesa_7_7` (lines 329-332: the bound
+from `8da09e69`, the loop limit re-expressed as `Elements(arrayObj->VertexAttrib)` by
+[`8e3f6c0f96eb`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/8e3f6c0f96eb22198ec436990acc85d44aca7d8e)
+once 7.x sized `VertexAttrib` by `MAX_VERTEX_ATTRIBS`). Mesa 6.5.3 sizes `VertexAttrib` by
+`VERT_ATTRIB_MAX` (32, `main/mtypes.h`) and the mirror `generic_array[16]` (`vbo/vbo_exec.h`),
+so 7.7's literal limit would still be 32 there; the 8da09e69 hunk (`MAX_VERTEX_ATTRIBS`, 16 in
+6.5.3 `main/config.h`, plus its two asserts) applies verbatim and is the one used.
+
+Change: `sdk/mesa-historical/build.py` `patch_vbo_bind_array_obj` (build copy only; the archive
+and exposed files are unchanged), listed as item 28 of
+`third_party/mesa-6.5.3-historical/PATCHES.md` and item 20 of `sdk/mesa-historical/i740/PATCHES.md`.
+ViRGE and Trident already bounded the loop (the round 6 section's `sizeof` form in `patch_failure_paths`);
+they now take the upstream hunk through the same function. The Intel740 recipe built from the
+unpatched extract; its `extract` now applies the function for the PE, native, host/WineD3D and
+probe builds. Riva 128 is on Utah-GLX/Mesa 3.2, not 6.5.3. The harness's host-module cache also
+depends on the shared recipe (`module_family.py` `inputs`).
+
+Evidence: `tests/host/test_i740_3d.py` `test_mesa653_bind_array_obj_bound` checks both build
+paths produce the hunk, a drifted source is refused, and runs `bind_array_obj` of the patched
+unit under nonrecovering `-fsanitize=bounds` (the same fixture on the pristine unit stops with
+"index 16 out of bounds for type 'const struct gl_client_array *[16]'" at line 115).
+`tests/host/win32/d3d9/build.py --driver i740 --sanitize --backport` passes D3D7, D3D8 and D3D9
+with no sanitizer report.

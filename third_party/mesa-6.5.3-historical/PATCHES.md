@@ -125,6 +125,20 @@ build-directory copy, retaining all notices:
     entries into the 16-element mirror on an ordinary `glDrawArrays`, corrupting
     the following state. Preserve all 16 original attribute mappings and retain
     nonrecovering sanitizer checks; no new renderer or API is introduced.
+    Since fx-i740 round 9 this is the upstream fix itself, applied verbatim by
+    `patch_vbo_bind_array_obj`: Mesa commit
+    `8da09e6924ca22ba7951d5a7673dfab2a711a997` (Brian Paul, 2009-05-21, "vbo:
+    fix incorrect loop limit in bind_array_obj()",
+    https://gitlab.freedesktop.org/mesa/mesa/-/commit/8da09e6924ca22ba7951d5a7673dfab2a711a997,
+    first released in Mesa 7.5; Mesa 7.7 keeps the bound, re-expressed by
+    `8e3f6c0f96eb` as `Elements(arrayObj->VertexAttrib)` once 7.x had sized
+    that array `MAX_VERTEX_ATTRIBS`). The hunk loops to `MAX_VERTEX_ATTRIBS`
+    (16 in 6.5.3 `main/config.h`) with its two asserts; 7.7's literal
+    `Elements(arrayObj->VertexAttrib)` would be 32 here (6.5.3 sizes it
+    `VERT_ATTRIB_MAX`), so it is not used. Every Mesa 6.5.3 family takes the
+    same change: ViRGE and Trident through `patch_failure_paths` (host and
+    `target.py` builds), the Intel740 through `i740/build.py` `extract` (PE,
+    native, host/WineD3D module and probe builds).
 29. Matching core attribute initialization: propagate evaluator-map, lighting
     table and matrix-stack/vector/inverse allocation failure through checked
     private initializer results (with matching build-copy declarations).
