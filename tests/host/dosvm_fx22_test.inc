@@ -282,16 +282,21 @@ static void fx22_dirty(void)
     static struct task other; g_current=&other;
     CHECK(!dosvm_fullscreen_aperture(v,0xA4000,16,true) && !(fullscreen_dirty&(1u<<4)));
     g_current=prior;
-    /* A completed BIOS transfer resynchronises: no stale page is read back. */
+    /* fx-egavideo: a BIOS service that touches no video memory (AH=02h
+     * cursor) reads no page and keeps the record for the next one that does. */
     pt=P2V(((uint32_t *)P2V(v->as.pd_phys))[0]&~0xFFFu);
     for (unsigned i=0xA0;i<0xC0;i++) pt[i]|=0x40u;
+    fx22_bytes=0;
     g_current=v->task; int10(v,0x0200,0,0,0x0101); g_current=prior; /* AH=02h cursor */
+    CHECK(fullscreen_dirty==0xFFFFFFFFu && !fx22_bytes);
+    /* A completed memory service resynchronises: no stale page is read back. */
+    g_current=v->task; int10(v,0x0941,0x0007,1,0); g_current=prior; /* AH=09h character */
     CHECK(!fullscreen_dirty);
     for (unsigned i=0xA0;i<0xC0;i++) CHECK(!(pt[i]&0x40u));
     fx22_bytes=0; fx22_hotkey(); dosvm_fullscreen_poll();
     CHECK(strstr(last_return_log,"capture=complete capture_pages=0/0"));
     fx22_close(v);
-    puts("PASS fx-22 dirty: return reads back only guest-written pages; owner copies are recorded, a BIOS transfer resynchronises");
+    puts("PASS fx-22 dirty: return reads back only guest-written pages; owner copies are recorded, a register-only BIOS service keeps the record, a memory service resynchronises");
 }
 #endif
 

@@ -11,6 +11,7 @@
 #include "dosvm_caret.h"
 #include "dosvm_lpt.h"
 #include "virtual_vga_bios.h"
+#include "vga_hardware.h" /* fx-egavideo round 2: struct vga_written */
 #include "dosvm_audio_state.h"
 #include "dos_save_store.h"
 #include "dos_identity.h"
@@ -562,6 +563,7 @@ struct dosvm {
     bool pointer_known, mouse_captured;
     bool fullscreen, fullscreen_hold, fullscreen_parked, fullscreen_pause, fullscreen_model;
     uint16_t fullscreen_transfer_ax; /* fx-acc4: INT 10h AX of the last full-screen BIOS transfer (0: kernel copy) */
+    uint16_t fullscreen_transfer_bx, fullscreen_transfer_cx; /* fx-egavideo: its BX/CX (DAC entries read back) */
     uint64_t fullscreen_park_tick; /* frozen IRQ-guard clock while parked */
     bool fullscreen_suspended;
     bool window_marking;
@@ -751,6 +753,29 @@ struct dosvm {
     uint8_t video_hsync;
     unsigned video_blank;      /* read index in the vertical blank, 0 outside */
     uint64_t video_vblank_us;  /* host time (us) the next vertical blank is due */
+    /* fx-egavideo: the window's CRTC latch (virtual_vga.h cvga_latch). The
+     * start address and byte pan are taken when the guest's Input Status 1
+     * polls enter vertical retrace, the pel pan when they leave it;
+     * video_latch_us is the host time (us) of the last start latch (0 none).
+     * The presenter draws with it while it is recent (dosvm_vga.c
+     * video_scan_latch), otherwise with the live registers. video_shown
+     * is the latch of the last presented frame. */
+    cvga_latch video_latch, video_shown;
+    uint64_t video_latch_us;
+    /* Display changes made by the guest's own start-address and pel-pan
+     * writes (counted by dosvm_vga_port), and the count the presenter has
+     * seen: with a polled latch they show only at the next retrace. */
+    uint32_t video_latched_writes, video_latched_writes_seen;
+    /* Advanced when the window's latch changes (a new start or pan to show):
+     * a presenter wake (dosvm_client.c present_events), as a start write is. */
+    uint32_t video_latch_seq;
+    /* fx-egavideo round 2: the register bits and DAC entries the guest
+     * programmed since its last BIOS mode set (vga_hardware.h vga_written);
+     * a full-screen entry loads only these over the real BIOS's mode set.
+     * video_written_before: the registers before a synthetic BIOS service
+     * or a capture of the adapter, whose changes are marked. */
+    struct vga_written video_written;
+    struct vga_hardware_regs video_written_before;
     uint64_t video_tick;
     struct dosvm_caret_clock caret_clock;
     uint64_t video_due_us, video_period_us;
@@ -1260,6 +1285,9 @@ _Static_assert(DOSVM_CLOCK_TURNS == DOSVM_AUDIO_SLICE / DOSVM_AUDIO_TURN + 2u, "
 unsigned dosvm_vga_period_ms(struct dosvm *);
 uint64_t dosvm_vga_period_us(struct dosvm *, uint64_t tick);
 uint64_t dosvm_vga_next_due(uint64_t due_us, uint64_t period_us, uint64_t tick);
+/* fx-egavideo: the window's polled CRTC latch expired with a start or pan
+ * change not yet shown (dosvm_vga.c); a presenter wake. */
+bool dosvm_vga_latch_expired(const struct dosvm *, uint64_t tick);
 int dosvm_keyboard_refresh(struct dosvm *);
 static inline const char *dosvm_probe(const struct dosvm *v)
 { return v->probe ? v->probe : "vm-boot"; }

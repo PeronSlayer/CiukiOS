@@ -520,8 +520,10 @@ void cvga_write_vram(cvga_state *v, uint32_t address, uint8_t value)
 int cvga_get_geometry(const cvga_state *v, cvga_geometry *g)
 {
     unsigned lines, shift, compare;
+    /* fx-egavideo: CR08 bits 5-6 (byte panning) are applied by setup_row
+     * and no longer make the scanout unsupported (a black window). */
     if ((v->crtc[23] & 3) != 3 || (v->seq[1] & 0x14) ||
-        (v->crtc[23] & 8) || (v->crtc[20] & 32) || (v->crtc[8] & 0x60)) return 0;
+        (v->crtc[23] & 8) || (v->crtc[20] & 32)) return 0;
     shift = (v->gc[5] >> 5) & 3;
     if (shift == 1) return 0;
     g->text = !(v->gc[6] & 1);
@@ -596,22 +598,40 @@ typedef struct row_setup {
     unsigned shift, base, pan, subrow;
 } row_setup;
 
-static int setup_row(const cvga_state *v, unsigned y, row_setup *r)
+void cvga_scan_latch(const cvga_state *v, cvga_latch *l)
 {
-    unsigned row, physical_y, compare, subrow;
+    l->start = (uint16_t)(((unsigned)v->crtc[12] << 8) | v->crtc[13]);
+    l->pel_pan = (uint8_t)(v->attr[19] & 15);
+    l->byte_pan = (uint8_t)((v->crtc[8] >> 5) & 3);
+}
+
+/* latch == 0: the live registers. Otherwise the start address, byte pan
+ * and pel pan a CRTC latched for this frame (virtual_vga.h cvga_latch). */
+static int setup_row(const cvga_state *v, const cvga_latch *latch, unsigned y, row_setup *r)
+{
+    unsigned row, physical_y, compare, subrow, pel, byte_pan;
+    cvga_latch live;
     if (!cvga_get_geometry(v, &r->g) || y >= r->g.height) return 0;
+    if (!latch) { cvga_scan_latch(v, &live); latch = &live; }
     r->shift = (v->gc[5] >> 5) & 3;
     physical_y = y * r->g.scan_repeat;
     compare = v->crtc[24] | ((unsigned)(v->crtc[7] & 16) << 4) |
               ((unsigned)(v->crtc[9] & 64) << 3);
-    r->base = ((unsigned)v->crtc[12] << 8) | v->crtc[13];
-    r->pan = v->attr[19] & 7;
-    if (r->g.text && r->g.char_width == 9) r->pan = v->attr[19] == 8 ? 0 : r->pan + 1;
+    pel = latch->pel_pan & 15u;
+    byte_pan = latch->byte_pan & 3u;
+    /* Byte panning adds whole character clocks (address-counter units) to
+     * the start address (CR08 bits 5-6; DOSBox vga_draw.cpp bytes_skip). */
+    r->base = latch->start + byte_pan;
+    r->pan = pel & 7;
+    if (r->g.text && r->g.char_width == 9) r->pan = pel == 8 ? 0 : r->pan + 1;
     if (!r->g.text && r->shift >= 2) r->pan >>= 1;
     if (physical_y > compare) {
         physical_y -= compare + 1;
-        r->base = 0;
-        if (v->attr[16] & 32) r->pan = 0;
+        /* The split restarts at address 0; with Pixel Panning Mode (AR10
+         * bit 5) pel and byte panning stop until the next frame
+         * (DOSBox VGA_ProcessSplit). */
+        if (v->attr[16] & 32) { r->pan = 0; r->base = 0; }
+        else r->base = byte_pan;
         subrow = 0;
     } else subrow = v->crtc[8] & 31;
     row = physical_y / (1u << ((v->crtc[9] >> 7) & 1)) + subrow;
@@ -632,7 +652,7 @@ unsigned cvga_text_chunk(const cvga_state *v, unsigned row, unsigned column,
     if (rows) *rows=count;
     if (row>=count || column>=columns) return 0;
     row_setup r;
-    if (!setup_row(v,row*cell_height/g.scan_repeat,&r)) return 0;
+    if (!setup_row(v,0,row*cell_height/g.scan_repeat,&r)) return 0;
     for (unsigned i=0;i<capacity;i++) characters[i]=column+i<columns ?
         v->plane[0][scan_address(v,(r.base+column+i)&65535u)] : 0;
     return columns;
@@ -641,24 +661,51 @@ unsigned cvga_text_chunk(const cvga_state *v, unsigned row, unsigned column,
 unsigned cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
                           unsigned capacity, unsigned frame_flags)
 {
+    return cvga_render_row8_at(v, 0, y, dest, capacity, frame_flags);
+}
+
+unsigned cvga_render_row8_at(const cvga_state *v, const cvga_latch *latch, unsigned y, uint8_t *dest,
+                             unsigned capacity, unsigned frame_flags)
+{
     row_setup r;
-    unsigned x, plane, at, colour;
-    if (!setup_row(v, y, &r) || capacity < r.g.width) return 0;
+    unsigned x, plane, at, colour, out;
+    if (!setup_row(v, latch, y, &r)) return 0;
+    /* fx-egavideo round 3: with CVGA_TEXT_8DOT a 9-dot text row leaves out
+     * the ninth dot of each cell, which is the background or, for line
+     * graphics codes C0h-DFh with AR10h bit 2, a copy of the eighth (IBM
+     * VGA Technical Reference, Attribute Mode Control). The row is the
+     * same 9-dot scanout, pel pan included, minus one dot in nine: 720
+     * dots become 640, as eight-dot text of the same cells. */
+    unsigned eight = (frame_flags & CVGA_TEXT_8DOT) && r.g.text && r.g.char_width == 9;
+    out = eight ? r.g.width / 9u * 8u : r.g.width;
+    if (capacity < out) return 0;
     if (r.g.blank) {
-        for (x = 0; x < r.g.width; ++x) dest[x] = 0;
-        return r.g.width;
+        for (x = 0; x < out; ++x) dest[x] = 0;
+        return out;
     }
     if (r.g.text) {
-        for (x = 0; x < r.g.width;) {
+        unsigned cell_dots = eight ? 8u : r.g.char_width;
+        for (x = 0; x < out;) {
             unsigned dot = x + r.pan, column = dot / r.g.char_width;
-            unsigned bit = dot % r.g.char_width, n = r.g.char_width - bit;
-            if (n > r.g.width - x) n = r.g.width - x;
+            unsigned bit = dot % r.g.char_width, n;
+            if (eight) {
+                /* x counts kept dots: the panned window starts at r.pan,
+                 * and every whole cell before x's cell kept eight. */
+                unsigned first = r.pan % 9u, kept = first < 8u ? 8u - first : 0u;
+                if (x < kept) { column = r.pan / 9u; bit = first + x; }
+                else {
+                    unsigned rest = x - kept;
+                    column = r.pan / 9u + 1u + rest / 8u; bit = rest % 8u;
+                }
+            }
+            n = cell_dots - bit;
+            if (n > out - x) n = out - x;
             uint32_t cell = text_cell(v, r.base + column, r.subrow, frame_flags);
             uint8_t fg = (uint8_t)(cell >> 9), bg = (uint8_t)(cell >> 17);
             for (unsigned i = 0; i < n; i++)
                 dest[x++] = cell & (256u >> (bit + i)) ? fg : bg;
         }
-        return r.g.width;
+        return out;
     }
     /* Indexed graphics: four adjacent dots share one CRTC address. Keep
      * setup_row/scan_address authoritative for pan, split and wrap semantics. */
@@ -689,18 +736,28 @@ unsigned cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
 
 int cvga_modex_row(const cvga_state *v, unsigned y, unsigned *base, unsigned *pan)
 {
+    return cvga_modex_row_at(v, 0, y, base, pan);
+}
+
+int cvga_modex_row_at(const cvga_state *v, const cvga_latch *latch, unsigned y, unsigned *base, unsigned *pan)
+{
     row_setup r;
     if ((v->seq[4] & 0x0e) != 0x06 || (v->crtc[20] & 0x40) ||
-        !(v->crtc[23] & 0x40) || !setup_row(v, y, &r) || r.g.text || r.shift < 2) return 0;
+        !(v->crtc[23] & 0x40) || !setup_row(v, latch, y, &r) || r.g.text || r.shift < 2) return 0;
     *base = r.base & 0xffffu; *pan = r.pan;
     return 1;
 }
 
 int cvga_chain4_row(const cvga_state *v, unsigned y, unsigned *base, unsigned *pan)
 {
+    return cvga_chain4_row_at(v, 0, y, base, pan);
+}
+
+int cvga_chain4_row_at(const cvga_state *v, const cvga_latch *latch, unsigned y, unsigned *base, unsigned *pan)
+{
     row_setup r;
     if ((v->seq[4] & 0x0e) != 0x0e || !(v->crtc[20] & 0x40) ||
-        !setup_row(v, y, &r) || r.g.text || r.shift < 2) return 0;
+        !setup_row(v, latch, y, &r) || r.g.text || r.shift < 2) return 0;
     *base = scan_address(v, r.base); *pan = r.pan;
     return 1;
 }
@@ -748,9 +805,15 @@ int cvga_modex_dirty(unsigned base, unsigned pan, unsigned width,
 int cvga_row_reads_dirty(const cvga_state *v, unsigned y,
                          const uint8_t dirty[4][CVGA_DIRTY_BYTES])
 {
+    return cvga_row_reads_dirty_at(v, 0, y, dirty);
+}
+
+int cvga_row_reads_dirty_at(const cvga_state *v, const cvga_latch *latch, unsigned y,
+                            const uint8_t dirty[4][CVGA_DIRTY_BYTES])
+{
     row_setup r;
     unsigned unit, first, last, at, granule, plane;
-    if (!setup_row(v, y, &r)) return 1;
+    if (!setup_row(v, latch, y, &r)) return 1;
     if (r.g.blank) return 0;
     if (r.g.text) {
         first = r.pan / r.g.char_width;
@@ -783,7 +846,7 @@ int CVGA_CALL cvga_scanout_bytes(const cvga_state *v, uint8_t used[4][CVGA_PLANE
     if (g.blank) return 1;
     planes = g.text ? 2u : 4u;
     for (y = 0; y < g.height; ++y) {
-        if (!setup_row(v, y, &r)) return 0;
+        if (!setup_row(v, 0, y, &r)) return 0;
         /* The units cvga_render_row8 addresses (cvga_row_reads_dirty's walk). */
         if (r.g.text) {
             first = r.pan / r.g.char_width;
@@ -815,7 +878,7 @@ int cvga_row_phase_sensitive(const cvga_state *v, unsigned y)
     row_setup r;
     unsigned unit, first, last, cell, at, cursor;
     int cursor_row;
-    if (!setup_row(v, y, &r) || !r.g.text || r.g.blank) return 0;
+    if (!setup_row(v, 0, y, &r) || !r.g.text || r.g.blank) return 0;
     cursor = ((unsigned)v->crtc[14] << 8) | v->crtc[15];
     cursor_row = !(v->crtc[10] & 32) && r.subrow >= (v->crtc[10] & 31u) &&
                  r.subrow <= (v->crtc[11] & 31u);
