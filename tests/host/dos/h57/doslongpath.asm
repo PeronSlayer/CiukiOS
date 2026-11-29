@@ -34,9 +34,18 @@
 ;             JFT is error 6 and leaves an open handle working; EXEC of
 ;             D:\...\DUKE3D.EXE (76 characters), whose child also opens
 ;             DUKE3D.GRP from the inherited deep current directory.
+;   ocds      round 2: the owner's GAMES folder at the CDS boundaries, as on
+;             Windows 95/98 (KB Q154059: the 66-character limit "still
+;             applies", "by design"). "Duk e3" (DUKE3~1, 66 characters in
+;             8.3 form) becomes current by 713Bh, also relatively from GAMES:
+;             47h fills its 64 bytes, 7147h gives the long form. "Duke 3D"
+;             (DUKE3D~1, 67), its 128-character "Atomic Edition"/"Ab Cd"
+;             subfolder and a 259-character long path (8.3 175) are refused
+;             with error 3 by 713Bh and by 3Bh on their 8.3 forms, a
+;             260-character path too; the current directory is unchanged.
 ; Each passed part prints "H57 dlp-<part> PASS"; the end "H57 doslongpath PASS".
 ; A command tail " N" (SHELL=C:\DLP.COM N) starts at part N (0 owner, 1 cds,
-; 2 exec, 3 lfn260, 4 cwd255, 5 dvol), so each part is evidence on its own.
+; 2 exec, 3 lfn260, 4 cwd255, 5 dvol, 6 ocds), so each part is evidence on its own.
 ; " M" only makes the owner's tree and its DUKE3D.EXE on C: and prints
 ; "DLP TREE READY" (the production-VM shell scenario: FreeCOM's prompt, CD and
 ; EXEC; tests/host/dos/unified_file.py doslongpath_shell). There the shell
@@ -103,7 +112,11 @@ start:
     ja .p5
     call cwd255
 .p5:
+    cmp byte [first_part], '5'
+    ja .p6
     call dvol
+.p6:
+    call ocds
     mov si, passed
     call puts
     xor al, al
@@ -471,6 +484,176 @@ cwd255:
     EXPECT jnc
     mov si, cwd255_pass
     call puts
+    ret
+
+; ---- ocds: round 2, the owner's folder at the 67-byte CDS ------------------
+ocds:
+    mov bx, owner_dirs          ; the owner's tree; folders already made stay
+.tree:
+    mov dx, [bx]
+    test dx, dx
+    jz .made
+    push bx
+    call mkdir_kept
+    pop bx
+    add bx, 2
+    jmp .tree
+.made:
+    mov dx, o66_l
+    call mkdir_kept
+    mov dx, o67_l
+    call mkdir_kept
+    mov di, work                ; Duke 3D\Atomic Edition x6\Ab Cd: 8.3 128
+    mov si, o67_l
+    call append
+    mov cx, 6
+.six:
+    push cx
+    mov si, atomic
+    call append_mkdir
+    pop cx
+    loop .six
+    push di
+    mov si, abcd_leaf
+    call append_mkdir
+    mov si, work
+    mov di, o128_l
+    call equal
+    EXPECT je
+    pop di
+    mov byte [di], 0
+    mov cx, 5                   ; Atomic Edition x11\Episode Four: 259 long
+.five:
+    push cx
+    mov si, atomic
+    call append_mkdir
+    pop cx
+    loop .five
+    mov si, episode
+    call append_mkdir
+    mov si, work
+    mov di, o259_l
+    call equal
+    EXPECT je
+    ; The 8.3 forms prove each depth (7160h CL=01h).
+    mov si, o66_l
+    mov cx, 0x8001
+    mov bx, o66_s
+    call truename_is
+    mov si, o67_l
+    mov cx, 0x8001
+    mov bx, o67_s
+    call truename_is
+    mov si, o128_l
+    mov cx, 0x8001
+    mov bx, o128_s
+    call truename_is
+    mov si, o259_l
+    mov cx, 0x8001
+    mov bx, o259_s
+    call truename_is
+    mov dx, o66_l               ; 66: current by its long name
+    DOS 0x713b
+    EXPECT jnc
+    call cwd_is_66
+    mov dx, o67_l               ; 67: refused, by either name
+    call lcd_refused
+    mov dx, o67_s
+    call cd_refused
+    mov dx, o128_l              ; 128
+    call lcd_refused
+    mov dx, o128_s
+    call cd_refused
+    mov dx, o259_l              ; MAX_PATH: 259 characters (8.3 175)
+    call lcd_refused
+    mov di, work                ; 260 characters
+    mov si, o259_l
+    call append
+    mov ax, 's'
+    stosw
+    mov si, work
+    call strlen
+    cmp ax, 260
+    EXPECT je
+    mov dx, work
+    call lcd_refused
+    mov dx, up67                ; relative, from the 66-character directory
+    call lcd_refused
+    call cwd_is_66
+    mov dx, owner_d7            ; relative, from GAMES
+    DOS 0x713b
+    EXPECT jnc
+    mov dx, rel67
+    call lcd_refused
+    mov dx, rel66
+    DOS 0x713b
+    EXPECT jnc
+    call cwd_is_66
+    mov dx, root
+    DOS 0x3b00
+    EXPECT jnc
+    mov si, ocds_pass
+    call puts
+    ret
+; 7139h of DS:DX; an existing folder (error 5) is kept.
+mkdir_kept:
+    push di
+    DOS 0x7139
+    pop di
+    jnc .ok
+    cmp word [result], 5
+    EXPECT je
+.ok:
+    ret
+; Appends DS:SI to the path at work (DI on its NUL) and makes that folder.
+append_mkdir:
+    call append
+    mov dx, work
+    jmp mkdir_kept
+; 713Bh / 3Bh of DS:DX must fail with error 3.
+lcd_refused:
+    DOS 0x713b
+    EXPECT jc
+    cmp word [result], 3
+    EXPECT je
+    ret
+cd_refused:
+    DOS 0x3b00
+    EXPECT jc
+    cmp word [result], 3
+    EXPECT je
+    ret
+; The current directory is the 66-character one: 47h fills all 64 bytes
+; with its 8.3 form, 7147h returns its long form.
+cwd_is_66:
+    mov di, buffer
+    mov cx, 66
+    call guard_fill
+    xor dl, dl
+    mov si, buffer
+    DOS 0x4700
+    EXPECT jnc
+    mov si, buffer
+    mov di, o66_s+3
+    call equal
+    EXPECT je
+    cmp byte [buffer+63], 0
+    EXPECT je
+    mov di, buffer+64
+    mov cx, 2
+    call guard_check
+    EXPECT je
+    mov di, buffer
+    mov cx, 260
+    call guard_fill
+    xor dl, dl
+    mov si, buffer
+    DOS 0x7147
+    EXPECT jnc
+    mov si, buffer
+    mov di, o66_l+3
+    call equal
+    EXPECT je
     ret
 
 ; ---- dvol: Addendum 1, relative opens from a deep D: directory ------------
@@ -928,6 +1111,22 @@ exec_pass db 'H57 dlp-exec PASS',13,10,0
 lfn260_pass db 'H57 dlp-lfn260 PASS',13,10,0
 cwd255_pass db 'H57 dlp-cwd255 PASS',13,10,0
 dvol_pass db 'H57 dlp-dvol PASS',13,10,0
+; round 2 (ocds): the owner's GAMES folder (8.3: 58 characters) at the CDS.
+o66_l db 'C:\CiukiOS\Users\CiukiUser\Documents\RetroRobaCiuki\RetroRoba Ciuki\GAMES\Duk e3',0
+o66_s db 'C:\CIUKIOS\USERS\CIUKIU~1\DOCUME~1\RETROR~1\RETROR~1\GAMES\DUKE3~1',0
+o67_l db 'C:\CiukiOS\Users\CiukiUser\Documents\RetroRobaCiuki\RetroRoba Ciuki\GAMES\Duke 3D',0
+o67_s db 'C:\CIUKIOS\USERS\CIUKIU~1\DOCUME~1\RETROR~1\RETROR~1\GAMES\DUKE3D~1',0
+o128_l db 'C:\CiukiOS\Users\CiukiUser\Documents\RetroRobaCiuki\RetroRoba Ciuki\GAMES\Duke 3D\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Ab Cd',0
+o128_s db 'C:\CIUKIOS\USERS\CIUKIU~1\DOCUME~1\RETROR~1\RETROR~1\GAMES\DUKE3D~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ABCD~1',0
+o259_l db 'C:\CiukiOS\Users\CiukiUser\Documents\RetroRobaCiuki\RetroRoba Ciuki\GAMES\Duke 3D\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Atomic Edition\Episode Four',0
+o259_s db 'C:\CIUKIOS\USERS\CIUKIU~1\DOCUME~1\RETROR~1\RETROR~1\GAMES\DUKE3D~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\ATOMIC~1\EPISOD~1',0
+atomic db '\Atomic Edition',0
+abcd_leaf db '\Ab Cd',0
+episode db '\Episode Four',0
+up67 db '..\Duke 3D',0
+rel67 db 'Duke 3D',0
+rel66 db 'Duk e3',0
+ocds_pass db 'H57 dlp-ocds PASS',13,10,0
 failed db 'H57 doslongpath FAIL at=',0
 buffer_text db ' buffer=',0
 case_text db ' exec=',0

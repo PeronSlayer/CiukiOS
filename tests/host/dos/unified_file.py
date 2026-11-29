@@ -180,7 +180,8 @@ def lfn_regression(cpu, kernel, driver):
         dvol.unlink(missing_ok=True)
 
 
-DOSLONGPATH_PARTS = ("dlp-owner", "dlp-cds", "dlp-exec", "dlp-lfn260", "dlp-cwd255", "dlp-dvol", "doslongpath")
+DOSLONGPATH_PARTS = ("dlp-owner", "dlp-cds", "dlp-exec", "dlp-lfn260", "dlp-cwd255", "dlp-dvol", "dlp-ocds",
+                     "doslongpath")
 # Addendum 1: the owner's depth on the gated D: host view, in 8.3 names the
 # FAT builder accepts (CIUKIU_1 for CIUKIU~1): a 65-character directory.
 DOSLONGPATH_D = "CIUKIOS/USERS/CIUKIU_1/DOCUME_1/RETROR_1/RETROR_1/GAMES/DUKE3D"
@@ -200,6 +201,7 @@ def doslongpath_d_volume(probe):
 def doslongpath_regression(cpu, kernel, driver, first=0):
     """fx-doslongpath: the owner's deep long-name folder (Duke Nukem 3D,
     DOS/4GW error 1007) and the 64/66/67/80/81/127/128/259/260 boundaries
+    (dlp-ocds, round 2: the owner's folder names at the 66-character CDS)
     on the fork kernel and the live IFS (tests/host/dos/h57/doslongpath.asm).
     Before the fix 7160h CL=01h refused the 76-character short program path
     (dlp-owner), an 81-character program name overran its environment block
@@ -219,7 +221,8 @@ def doslongpath_regression(cpu, kernel, driver, first=0):
     check(field(run, "IO")["int13_after"] == "0", "doslongpath: no guest sectors after IFS activation")
     released(run, "doslongpath")
     print("H57 DOSLONGPATH: owner folder (65/76/77/91), CDS 66/67, EXEC 80/81/127/128, MAX_PATH 259/260, "
-          "255-character current directory, relative opens and EXEC from a 65-character D: directory", flush=True)
+          "255-character current directory, relative opens and EXEC from a 65-character D: directory, "
+          "owner's folders at the CDS 66/67/128/259/260", flush=True)
 
 
 def cp850_regression(cpu, kernel, driver):

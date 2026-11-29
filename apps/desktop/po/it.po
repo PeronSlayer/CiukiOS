@@ -1007,6 +1007,11 @@ msgid "Open With"
 msgstr "Apri con"
 
 #: apps/desktop/desktop.c
+#, c-format
+msgid "This DOS program cannot start in its folder: the folder's DOS path has %d characters, and DOS programs allow at most 66.\nMove the program to a folder with a shorter path, for example C:\\GAMES."
+msgstr "Impossibile avviare il programma DOS nella sua cartella: il percorso DOS della cartella ha %d caratteri e i programmi DOS ne ammettono al massimo 66.\nSpostare il programma in una cartella con un percorso più breve, ad esempio C:\\GAMES."
+
+#: apps/desktop/desktop.c
 msgid "Install"
 msgstr "Installa"
 

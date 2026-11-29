@@ -2580,6 +2580,13 @@ static void row_run(unsigned m)
     tap(DU_KEY_ENTER); assert(d.sh.run->busy && !strcmp(d.sh.want_run,d.sh.run_text)); step("Run dispatches command");
     desk_run_result(&d,d.sh.want_run,-ENOENT); assert(d.sh.run && !d.sh.run->busy); step("missing program error retains command");
     desk_request_close(&d,d.focus); step("error dismissed");
+    /* fx-doslongpath round 2: a command refused for its MS-DOS folder keeps
+     * Run ready with the command and shows the given reason. */
+    desk_focus(&d,run); tap(DU_KEY_ENTER); assert(d.sh.run->busy); step("Run dispatches command again");
+    desk_run_result_text(&d,d.sh.want_run,"MS-DOS folder over 66 characters");
+    assert(d.sh.run && !d.sh.run->busy && !strcmp(d.sh.run_text,d.sh.want_run) &&
+           !strcmp(d.sh.message_text,"MS-DOS folder over 66 characters")); step("folder refusal retains command and shows its reason");
+    desk_request_close(&d,d.focus); step("reason dismissed");
     desk_focus(&d,run); desk_run_result(&d,d.sh.run_text,0); assert(!d.sh.run); step("accepted command closes Run");
     wm_end();
 }
