@@ -442,7 +442,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
        m->device.device>65535 || m->device.sub_vendor>65535 || m->device.sub_device>65535 || m->device.revision>255) return 0;
     for(unsigned i=0;i<m->file_count;i++) {
         if(!terminated(m->files[i].name,64) || !ndp_component(m->files[i].name) ||
-           !m->files[i].bytes || m->files[i].bytes>4u*1024*1024) return 0;
+           !m->files[i].bytes || m->files[i].bytes>ndp_file_limit(m->files[i].name)) return 0;
         for(unsigned j=0;j<i;j++) {
             const char *a=m->files[i].name,*b=m->files[j].name;
             if(same_id(a,b)) return 0;

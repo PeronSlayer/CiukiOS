@@ -191,7 +191,7 @@ static inline int ciuki_pack_cab_init(struct ciuki_pack_stream *s,const char *me
             if(ciuki_pack_cab_read(s,pos,h,8)) return -1;
             unsigned size=ciuki_pack_u16(h+4),plain=ciuki_pack_u16(h+6);
             if(!size || size>38912 || !plain || plain>32768 || (codec==0 && size!=plain) ||
-               decoded>CIUKI_PACK_FILE_LIMIT-plain || (method==3 && block+1<blocks && plain!=32768)) return -1;
+               decoded>s->limit-plain || (method==3 && block+1<blocks && plain!=32768)) return -1;
             decoded+=plain;
             pos+=8;
             if(pos>s->source_bytes || s->cab_reserve>s->source_bytes-pos) return -1;

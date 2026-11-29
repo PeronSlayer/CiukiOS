@@ -2,10 +2,9 @@
 #ifndef CIUKI_DRIVER_PACK_H
 #define CIUKI_DRIVER_PACK_H
 #include "../../src/kernel/ndis/package.h"
-/* fx-ndis round 15: SetupAPI documents no INF size limit; Broadcom's
- * UTF-16 bcmwl5.inf is 1,208,610 bytes (22,615 entries). This bound only
- * keeps one INF's in-memory text (twice its size) within installer memory. */
-#define DP_INF_LIMIT (16u*1024u*1024u)
+/* fx-ndis round 16 (lead decision 2): an INF has no size limit (SetupAPI
+ * and SetupX bound it only by memory; ndp_file_limit). Broadcom's UTF-16
+ * bcmwl5.inf is 1,208,610 bytes (22,615 entries). */
 #define DP_PATH 256u
 struct dp_plan {
     char source[NDP_FILES][192];

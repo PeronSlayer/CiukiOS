@@ -39,6 +39,10 @@ static int fetch_input(void *ctx,const char *name,uint8_t **out,size_t *bytes)
     *bytes=strlen(text);*out=tracked_malloc(*bytes);if(!*out) return -ENOMEM;
     memcpy(*out,text,*bytes);return 0;
 }
+/* fx-ndis round 16 (lead decision 2): no INF size cap; the media adapter
+ * reports a failed INF allocation as -ENOMEM, which must refuse cleanly. */
+static int fetch_no_memory(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{ (void)ctx;(void)name;*out=NULL;*bytes=0;return -ENOMEM; }
 int main(void)
 {
     struct dp_plan *plan=malloc(sizeof(*plan));assert(plan);
@@ -51,5 +55,7 @@ int main(void)
         assert(!live);
     }
     fail_at=0;calls=0;assert(!dp_parse(plan,"synthetic.inf",&d,2,fetch_input,NULL,reason) && !live);
+    assert(dp_parse(plan,"synthetic.inf",&d,2,fetch_no_memory,NULL,reason)==-ENOMEM && !live);
+    assert(!strcmp(reason,"Not enough memory for INF parser."));
     free(plan);printf("PASS parser scoped buffers: %u allocation failure points, nested strings and Include/Needs, no retained allocations\n",total);
 }

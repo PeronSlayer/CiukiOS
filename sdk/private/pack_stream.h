@@ -11,6 +11,10 @@
 #include <string.h>
 #endif
 #define CIUKI_PACK_FILE_LIMIT (4u*1024u*1024u)
+/* fx-ndis round 16 (lead decision 2): an INF has no size limit (SetupAPI and
+ * SetupX bound it only by memory); its stream is bounded only by the 32-bit
+ * file size FAT32 allows. Other package files keep CIUKI_PACK_FILE_LIMIT. */
+#define CIUKI_PACK_INF_LIMIT 0xffffffffu
 typedef int (*ciuki_pack_read)(void *,uint32_t,void *,uint32_t);
 typedef int (*ciuki_pack_write)(void *,const void *,uint32_t);
 typedef void *(*ciuki_pack_alloc)(void *,uint32_t);
@@ -31,6 +35,8 @@ struct ciuki_pack_stream {
     ciuki_pack_alloc alloc;
     ciuki_pack_release release;
     void *allocator;
+    /* Largest source and decoded length this stream accepts (round 16). */
+    uint32_t limit;
 };
 static inline int ciuki_pack_byte(struct ciuki_pack_stream *s,uint8_t *out)
 {
@@ -86,11 +92,13 @@ static inline int ciuki_pack_header(struct ciuki_pack_stream *s,uint32_t *at,uin
 static inline int ciuki_pack_count(void *ctx,const void *data,uint32_t bytes)
 { (void)ctx;(void)data;(void)bytes;return 0; }
 #include "pack_cab.h"
-static inline int ciuki_pack_stream_init_alloc(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,
-                                              const char *member,ciuki_pack_alloc alloc,ciuki_pack_release release,void *allocator)
+/* limit: CIUKI_PACK_FILE_LIMIT, or CIUKI_PACK_INF_LIMIT for an INF. */
+static inline int ciuki_pack_stream_init_limit(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,
+                                              const char *member,ciuki_pack_alloc alloc,ciuki_pack_release release,void *allocator,
+                                              uint32_t limit)
 {
-    if(!s || !read || !bytes || bytes>CIUKI_PACK_FILE_LIMIT || !!alloc!=!!release) return -1;
-    memset(s,0,sizeof(*s));s->source_bytes=s->end=bytes;s->bytes=bytes;s->read=read;s->reader=ctx;
+    if(!s || !read || !bytes || !limit || bytes>limit || !!alloc!=!!release) return -1;
+    memset(s,0,sizeof(*s));s->source_bytes=s->end=bytes;s->bytes=bytes;s->read=read;s->reader=ctx;s->limit=limit;
     s->alloc=alloc;s->release=release;s->allocator=allocator;
     uint8_t header[14];uint32_t n=bytes<sizeof(header)?bytes:(uint32_t)sizeof(header);
     if(read(ctx,0,header,n)) return -1;
@@ -114,7 +122,7 @@ static inline int ciuki_pack_stream_init_alloc(struct ciuki_pack_stream *s,uint3
         if(flags&1) {
             if(ciuki_pack_header(s,&at,offset,value,4)) return -1;
             s->bytes=ciuki_pack_u32(value);
-            if(!s->bytes || s->bytes>CIUKI_PACK_FILE_LIMIT) return -1;
+            if(!s->bytes || s->bytes>s->limit) return -1;
         }
         if((flags&2) && ciuki_pack_header(s,&at,offset,NULL,2)) return -1;
         if(flags&4) {
@@ -140,7 +148,7 @@ static inline int ciuki_pack_stream_init_alloc(struct ciuki_pack_stream *s,uint3
         } else if(method>=3) {
             uint32_t declared=s->bytes;
             s->compressed=method==3?4:5;s->window_at=0;
-            s->bytes=declared?declared:CIUKI_PACK_FILE_LIMIT;
+            s->bytes=declared?declared:s->limit;
             if(ciuki_pack_huffman(s,ciuki_pack_count,NULL) || !s->produced ||
                (declared && s->produced!=declared)) return -1;
             s->bytes=s->produced;s->at=offset;s->end=bytes;
@@ -149,14 +157,17 @@ static inline int ciuki_pack_stream_init_alloc(struct ciuki_pack_stream *s,uint3
         } else if(!(flags&1)) {
             /* Count a lengthless LZSS stream before the caller allocates a
              * destination. Both passes retain the same bounded workspace. */
-            s->bytes=CIUKI_PACK_FILE_LIMIT;
+            s->bytes=s->limit;
             if(ciuki_pack_lzss(s,ciuki_pack_count,NULL,0)) return -1;
             s->bytes=s->produced;s->at=offset;s->produced=s->used=s->available=s->cached=0;
             s->window_at=4078;memset(s->window,' ',sizeof(s->window));
         }
     }
-    return !s->bytes || s->bytes>CIUKI_PACK_FILE_LIMIT?-1:0;
+    return !s->bytes || s->bytes>s->limit?-1:0;
 }
+static inline int ciuki_pack_stream_init_alloc(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,
+                                              const char *member,ciuki_pack_alloc alloc,ciuki_pack_release release,void *allocator)
+{ return ciuki_pack_stream_init_limit(s,bytes,read,ctx,member,alloc,release,allocator,CIUKI_PACK_FILE_LIMIT); }
 static inline int ciuki_pack_stream_init_named(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,const char *member)
 { return ciuki_pack_stream_init_alloc(s,bytes,read,ctx,member,NULL,NULL,NULL); }
 static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx)

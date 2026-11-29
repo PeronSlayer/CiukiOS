@@ -62,6 +62,8 @@ static int space_sink(void *ctx,const void *data,uint32_t bytes)
     (void)ctx;const uint8_t *p=data;for(uint32_t i=0;i<bytes;i++) assert(p[i]==' ');
     written+=bytes;return 0;
 }
+static int count_sink(void *ctx,const void *data,uint32_t bytes)
+{ (void)ctx;(void)data;written+=bytes;return 0; }
 static void kwaj_tests(struct ciuki_pack_stream *s)
 {
     /* All combinations of optional header records, including absent length.
@@ -126,6 +128,14 @@ static void kwaj_tests(struct ciuki_pack_stream *s)
     assert(!ciuki_pack_stream_copy(s,space_sink,NULL) && written==CIUKI_PACK_FILE_LIMIT);
     /* Final group has one token; set its next flag bit for an extra literal. */
     input[source_bytes-3]=2;input[source_bytes++]='x';assert(decode(s));
+    /* fx-ndis round 16: an INF stream has no 4 MiB bound; the same
+     * lengthless stream decodes its 4 MiB + 1 bytes under CIUKI_PACK_INF_LIMIT. */
+    reads=writes=written=0;
+    assert(!ciuki_pack_stream_init_limit(s,source_bytes,source,NULL,NULL,NULL,NULL,NULL,CIUKI_PACK_INF_LIMIT) &&
+           s->bytes==CIUKI_PACK_FILE_LIMIT+1u && s->limit==CIUKI_PACK_INF_LIMIT);
+    assert(!ciuki_pack_stream_copy(s,count_sink,NULL) && written==CIUKI_PACK_FILE_LIMIT+1u);
+    assert(ciuki_pack_stream_init_limit(s,source_bytes,source,NULL,NULL,NULL,NULL,NULL,CIUKI_PACK_FILE_LIMIT));
+    assert(ciuki_pack_stream_init_limit(s,source_bytes,source,NULL,NULL,NULL,NULL,NULL,0));
 }
 int main(void)
 {
@@ -159,6 +169,12 @@ int main(void)
         source_bytes=n;memset(input,'x',n);assert(!decode(s) && written==n && !memcmp(input,output,n));
     }
     assert(ciuki_pack_stream_init(s,CIUKI_PACK_FILE_LIMIT+1,source,NULL));
+    /* A declared SZDD length past 4 MiB: refused for package files, accepted
+     * for an INF (round 16, lead decision 2). */
+    header(CIUKI_PACK_FILE_LIMIT+1);input[source_bytes++]=0;
+    assert(ciuki_pack_stream_init(s,source_bytes,source,NULL));
+    assert(!ciuki_pack_stream_init_limit(s,source_bytes,source,NULL,NULL,NULL,NULL,NULL,CIUKI_PACK_INF_LIMIT) &&
+           s->bytes==CIUKI_PACK_FILE_LIMIT+1u);
     kwaj_tests(s);
-    free(s);puts("PASS package streams: raw/SZDD/all five KWAJ methods, 320 optional-header combinations, lengthless counting, overlap/wrap/chunks, read/write/truncation failures, exact 4 MiB and overflow refusal");
+    free(s);puts("PASS package streams: raw/SZDD/all five KWAJ methods, 320 optional-header combinations, lengthless counting, overlap/wrap/chunks, read/write/truncation failures, exact 4 MiB and overflow refusal, INF streams past 4 MiB");
 }

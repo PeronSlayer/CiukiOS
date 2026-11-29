@@ -145,6 +145,23 @@ static inline const char *ndp_dirid_folder(uint32_t dirid)
     return dirid==10?"":dirid==11?"SYSTEM":dirid==12?"SYSTEM32\\DRIVERS":dirid==17?"INF":dirid==18?"HELP":dirid==20?"FONTS":0;
 }
 static inline int ndp_dirid_known(uint32_t dirid) { return ndp_dirid_folder(dirid)!=0; }
+/* fx-ndis round 16 (lead decision 2): the size bound of a package file. An
+ * INF (".inf" name) has none, as SetupAPI and SetupX read an INF of any
+ * size into memory (Microsoft "General Syntax Rules for INF Files" bounds a
+ * field and a substituted string, not a file); its 32-bit size is the FAT32
+ * file limit. Every other package file keeps the 4 MiB package file bound. */
+#define NDP_FILE_LIMIT (4u*1024u*1024u)
+#define NDP_INF_LIMIT 0xffffffffu
+static inline uint32_t ndp_file_limit(const char *name)
+{
+    size_t n=0;while(name[n]) n++;
+    if(n<4 || name[n-4]!='.') return NDP_FILE_LIMIT;
+    for(unsigned i=0;i<3;i++) {
+        char c=name[n-3+i];if(c>='A' && c<='Z') c=(char)(c+32);
+        if(c!="inf"[i]) return NDP_FILE_LIMIT;
+    }
+    return NDP_INF_LIMIT;
+}
 /* <package>/deleted.ndp: written by the SYSTEM driver-pack transaction when
  * another package's INF DelService names this package's service (SetupAPI
  * deletes a service another INF installed). The package is no longer

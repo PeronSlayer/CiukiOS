@@ -768,6 +768,37 @@ int main(int argc,char **argv)
     assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
     wide[0]=254; wide[1]=255; for(size_t i=0;i<len;i++) { wide[2+i*2]=0; wide[3+i*2]=(uint8_t)inf[i]; } put(media,"synthetic.inf",wide,len*2+2);
     assert(!dp_preview(other,media,"synthetic.inf",&device,reason)); put(media,"synthetic.inf",wide+2,len*2); assert(!dp_preview(other,media,"synthetic.inf",&device,reason)); free(wide);
+    /* fx-ndis round 16 (lead decision 2): an INF has no size limit (SetupAPI
+     * and SetupX: memory only). A 17 MiB ANSI INF (past the old 16 MiB cap
+     * and the 4 MiB package file bound) and a 5 MiB UTF-16 one preview,
+     * install, verify staged and uninstall; any other package file keeps
+     * the 4 MiB bound. */
+    {
+        const size_t pad=17u*1024u*1024u;const char comment[]="; padding beyond any former INF size bound........................\n";
+        size_t n=strlen(inf),total=n+pad;char *big=malloc(total);assert(big);memcpy(big,inf,n);
+        for(size_t at=n;at<total;at++) big[at]=comment[(at-n)%(sizeof(comment)-1)];
+        big[total-1]='\n';put(media,"synthetic.inf",big,total);
+        assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+        unsigned k=0;while(strcmp(other->manifest.files[k].name,"synthetic.inf")) k++;
+        assert(other->manifest.files[k].bytes==total && ndp_manifest_valid(&other->manifest));
+        assert(!dp_install(other,media,store,reason));path(installed,store,other->manifest.package);
+        assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));
+        assert(!dp_uninstall(&device,store,reason));free(big);
+        size_t wide_pad=5u*1024u*1024u/2u,units=n+wide_pad;uint8_t *w=calloc(units*2+2,1);assert(w);w[0]=255;w[1]=254;
+        for(size_t i=0;i<units;i++) w[2+i*2]=(uint8_t)(i<n?inf[i]:comment[(i-n)%(sizeof(comment)-1)]);
+        w[2+(units-1)*2]='\n';put(media,"synthetic.inf",w,units*2+2);free(w);
+        assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+        assert(!dp_install(other,media,store,reason));path(installed,store,other->manifest.package);
+        assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));
+        assert(!dp_uninstall(&device,store,reason));
+        put(media,"synthetic.inf",inf,strlen(inf));
+        uint8_t *data=calloc(NDP_FILE_LIMIT+1u,1);assert(data);put(media,"support.dat",data,NDP_FILE_LIMIT+1u);
+        assert(dp_preview(other,media,"synthetic.inf",&device,reason));
+        put(media,"support.dat",data,NDP_FILE_LIMIT);assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+        free(data);put(media,"support.dat","support",7);
+        assert(!count(store));
+        puts("PASS INF size: 17 MiB ANSI and 5 MiB UTF-16 INFs preview/install/verify; other files keep the 4 MiB bound");
+    }
     /* Case-insensitive source lookup, with collisions rejected. */
     put(media,"synthetic.inf",inf,strlen(inf)); path(file,media,"mini.sys"); path(link,media,"MINI.SYS"); assert(!rename(file,link));
     assert(!dp_preview(other,media,"synthetic.inf",&device,reason)); put(media,"mini.sys",pe,sizeof(pe)); assert(dp_preview(other,media,"synthetic.inf",&device,reason)); assert(!unlink(link));

@@ -4827,6 +4827,10 @@ msgid "Too many included INFs."
 msgstr "Troppi file INF inclusi."
 
 #: apps/control/driver_pack.c
+msgid "Not enough memory for INF."
+msgstr "Memoria insufficiente per il file INF."
+
+#: apps/control/driver_pack.c
 msgid "Missing or oversized INF dependency."
 msgstr "Dipendenza INF mancante o troppo grande."
 
@@ -4837,10 +4841,6 @@ msgstr "I file INF UTF-8 non sono supportati; utilizzare la codifica ANSI di sis
 #: apps/control/driver_pack.c
 msgid "Truncated UTF-16 INF."
 msgstr "File INF UTF-16 troncato."
-
-#: apps/control/driver_pack.c
-msgid "Not enough memory for INF."
-msgstr "Memoria insufficiente per il file INF."
 
 #: apps/control/driver_pack.c
 msgid "NUL in INF."
@@ -5207,6 +5207,26 @@ msgid "Include without Needs is not an install permission."
 msgstr "Include senza Needs non costituisce un'autorizzazione all'installazione."
 
 #: apps/control/driver_pack.c
+msgid "No explicit NT install section, and no Windows 98 NDIS miniport (DevLoader *ndis, DeviceVxDs)."
+msgstr "Nessuna sezione di installazione NT esplicita e nessun miniport NDIS di Windows 98 (DevLoader *ndis, DeviceVxDs)."
+
+#: apps/control/driver_pack.c
+msgid "Windows 98 NDIS miniport name too long."
+msgstr "Nome del miniport NDIS di Windows 98 troppo lungo."
+
+#: apps/control/driver_pack.c
+msgid "Windows 98 NDIS install must name exactly one miniport file."
+msgstr "L'installazione NDIS di Windows 98 deve indicare un solo file miniport."
+
+#: apps/control/driver_pack.c
+msgid "Windows 98 VxD (LE) miniports are not supported yet."
+msgstr "I miniport VxD (LE) di Windows 98 non sono ancora supportati."
+
+#: apps/control/driver_pack.c
+msgid "The Windows 98 NDIS miniport is not copied by the package."
+msgstr "Il pacchetto non copia il miniport NDIS di Windows 98."
+
+#: apps/control/driver_pack.c
 msgid "Invalid Ndi parameter default."
 msgstr "Valore predefinito del parametro Ndi non valido."
 
@@ -5251,6 +5271,10 @@ msgid "A co-installer DLL is not copied to the system directory by the package."
 msgstr "Il pacchetto non copia una DLL di co-installer nella cartella di sistema."
 
 #: apps/control/driver_pack.c
+msgid "Unsafe package directory."
+msgstr "Cartella del pacchetto non sicura."
+
+#: apps/control/driver_pack.c
 msgid "Only Net-class packages with an explicit NT installation are eligible."
 msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
 
@@ -5261,10 +5285,6 @@ msgstr "DelService eliminerebbe il servizio miniport del pacchetto stesso."
 #: apps/control/driver_pack.c
 msgid "Invalid display name or provider."
 msgstr "Nome visualizzato o fornitore non validi."
-
-#: apps/control/driver_pack.c
-msgid "Unsafe package directory."
-msgstr "Cartella del pacchetto non sicura."
 
 #: apps/control/driver_pack.c
 msgid "Selected INF text is not lossless in the system ANSI code page."

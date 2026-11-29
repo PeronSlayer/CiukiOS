@@ -2342,3 +2342,151 @@ entries, the 4,095/4,096-character field edge), `parser_allocation_test.c`
 (row-table growth failures), the SYSTEM-services runner (v9 records, v3
 checkpoint plan) and `tests/host/win32/registry_test.c` (REG_LINK through
 `RegSetValueEx`/`RegQueryValueEx`/`RegGetValue`).
+
+## Round 16: code-page refusal, INFs of any size, DIRID substitution, Windows 98 selection
+
+Lead decisions of 2026-11-29 00:50 (directive `fx-ndis` "Round 16"):
+follow Windows 98 where it is unambiguous.
+
+### Decision 1: values outside the system code page are refused
+
+Windows 98 cannot store them: its INF processing and registry are ANSI.
+SetupX writes registry strings in the ANSI code page (Windows 98 Resource
+Kit, appendix C `wrkappc_6.htm`, [DestinationDirs]: "OEM/SFN LDIDs are used
+for file copying, ANSI/LFN are used for strings written to the registry");
+Microsoft's [Creating International INF
+Files](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/creating-international-inf-files)
+describes the only alternative as the NT path ("If the INF file is in
+Unicode (UTF-16) format, Windows uses the full Unicode character set";
+otherwise "Windows uses the current locale to translate characters"), and
+[RegSetValueEx](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexa)
+converts ANSI strings "to Unicode before it is stored in the registry" only
+on Windows 2000 and later (its minimum client). The importer therefore keeps
+refusing a selected UTF-16 value, name, key, label or source field that the
+system code page (CP1252 for the supported English/Italian locales) cannot
+represent: "Selected INF text is not lossless in the system ANSI code page."
+Unused non-ACP text (other locales' `[Strings]`, comments, unselected
+models) has no effect, as before. Host coverage: `inf_encoding_test.c`
+(U+0100, U+4E00, U+1F600 and unpaired surrogates in AddReg data, service
+DisplayName and SourceDisksFiles refuse; all 128 high CP1252 bytes in five
+encodings round-trip).
+
+### Decision 2: no INF size limit
+
+SetupAPI and SetupX read an INF of any size into memory; Microsoft bounds a
+field and a substituted string, not a file ([General Syntax Rules for INF
+Files](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files),
+"INF Size Limits"). The 16 MiB `DP_INF_LIMIT` is gone, and so is the 4 MiB
+bound the source stream and the record applied to every package file when
+that file is an INF:
+
+* `ndp_file_limit(name)` (`package.h`): an `.inf` package file has no bound
+  but its 32-bit size (the FAT32 file limit, `NDP_INF_LIMIT`); every other
+  package file keeps the 4 MiB bound (`NDP_FILE_LIMIT`). `ndp_manifest_valid`,
+  the importer's media reads (`media_open`, preview hashing, staging copies),
+  the trusted reparse (`fetch_staged_inf`) and the SYSTEM store's `copy_in`
+  all use it.
+* The private source stream carries its own limit
+  (`ciuki_pack_stream_init_limit`, `CIUKI_PACK_INF_LIMIT`): an ordinary,
+  SZDD, KWAJ or CAB INF source decodes past 4 MiB; the default
+  initialisation keeps 4 MiB for the other files.
+* Memory is the only bound: the importer's INF fetch reports a failed
+  allocation as `-ENOMEM` and the parser refuses cleanly ("Not enough memory
+  for INF parser."), never as a missing file or a fallback; the UTF-16
+  text buffer (twice the file) checks its size arithmetic on 32-bit hosts.
+
+Host coverage: `package_test.c` previews, installs, verifies (staged
+reparse) and removes a 17 MiB ANSI INF and a 5 MiB UTF-16 INF and keeps a
+4 MiB + 1 byte `.dat` refused; `pack_stream_test.c` decodes a lengthless
+4 MiB + 1 byte LZSS stream and a declared SZDD length past 4 MiB only under
+the INF limit; `parser_allocation_test.c` adds the out-of-memory fetch to its
+95 allocation failure points.
+
+### Decision 3: fields of 4,096 characters or more refuse
+
+Kept as Round 15 implemented it: "The maximum length, in characters, of an
+INF file field, before string substitution and including a terminating NULL
+character, is 4096" and "After string substitution, the maximum length, in
+characters, of an INF file string is 4096" ([General Syntax Rules for INF
+Files](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files)).
+A longer field or `[Strings]` value refuses the install ("Oversized or
+malformed INF line."); Wine truncates at 511 characters instead
+(`MAX_FIELD_LEN`), which is not Windows behaviour. `inf_operations_test.c`
+keeps the 4,095/4,096 edge.
+
+### DIRID substitution in string fields
+
+Microsoft [Using Dirids](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-dirids):
+"the string substitution, or %dirid% form, can be used anywhere a string is
+expected, with the exception of the INF Strings section". Windows 98 does
+the same with LDIDs (Resource Kit appendix C, [Update INI]: "Setup replaces
+an LDID with an actual name during installation. An LDID has the form
+%ldid%"). The importer's `expand` now follows SetupAPI's order (Wine 10.0
+`dlls/setupapi/parser.c` `get_string_subst`): a `[Strings]` key first, then
+a decimal number (as `wcstol`: leading blanks, a sign, every character
+consumed) as a directory ID, whose trailing backslash is dropped before a
+`\`. Substitution happens once; `%%` stays an escape; REG_EXPAND_SZ
+environment references stay unexpanded. The paths are the Win32 view CiukiOS
+gives drivers and Win32 programs (kernel32 `GetWindowsDirectory`/
+`GetSystemDirectory`, Windows 98 SE answers):
+
+| DIRID | Value |
+| --- | --- |
+| 10 | `C:\WINDOWS` |
+| 11 | `C:\WINDOWS\SYSTEM` (Windows 98's system directory) |
+| 12 | `C:\WINDOWS\SYSTEM32\DRIVERS` (Round 10 decision 2) |
+| 17, 18, 20 | `C:\WINDOWS\INF`, `\HELP`, `\FONTS` |
+| -1, 65535 | empty (absolute path) |
+| 24, 30 | `C:\` (applications, boot drive root; as SetupAPI) |
+| 1 | `C:\System\drivers\<package>` (see below) |
+
+DIRID 1 is "the directory from which the INF file was installed". CiukiOS's
+SYSTEM transaction processes the staged INF from the installed package
+directory, which keeps the INF and every file it copied, and the trusted
+reparse must produce the same values, so DIRID 1 names that directory (the
+package name is fixed before any string is expanded). Recording the
+original media folder instead would need a new manifest field (a decision
+in the report). Any other number stays literal: CiukiOS maps no folder for
+it and no pack INF uses one. `ServiceBinary` keeps its literal `%12%\` form
+for the service policy. Pack demand (read-only scan of the 89 Class=Net
+INFs): NVIDIA `nvenetxp.inf` `HKR, Uninstall, INFSrcDir, 0, %01%`, now
+`C:\System\drivers\nvenetxp-<bus>-<slot>-<function>`. Host coverage:
+`inf_operations_test.c` `dirids()`.
+
+### Windows 98 signature and model selection
+
+* **`$Windows 95$` signature.** Linksys `WMP54GSa.inf` and Broadcom
+  `bcmwl5a.inf` carry `Signature = "$Windows 95$" ; Combined Win9x/Win2k
+  inf`. SetupAPI opens it as a Windows 4 INF (Wine 10.0 `parser.c`
+  `SetupOpenInfFileW` accepts `$Chicago$`, `$Windows NT$` and `$Windows 95$`);
+  the current [INF Version
+  Section](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-version-section)
+  lists only `$Windows NT$` and `$Chicago$` (a decision in the report). Their
+  NT install sections now preview: `bcmwl5a.inf` (A0100, 14E4:4320, 164
+  values; A0200, 14E4:4301 SUBSYS 12F3103C, 98 values) and `WMP54GSa.inf`
+  (14E4:4318 SUBSYS 00421737, 149 values).
+* **Windows 98 install selection.** A Windows 4 INF (`$Chicago$`/`$Windows
+  95$`) whose matching model and install section have no NT variant is
+  installed as Windows 98 installs it: the undecorated install section
+  (Resource Kit appendix C: [Version] `Signature="$Chicago$"`,
+  [Manufacturer], [Install] without platform extensions), whose AddReg sets
+  the adapter's driver key `HKR,,DevLoader,,*ndis` and
+  `HKR,,DeviceVxDs,,<miniport>` (Realtek `Netrtlx.inf` `[rtl8139.id.reg]`).
+  The miniport named by DeviceVxDs must be a package file; a PE `.sys`
+  (Windows 98's NDIS 3.1-5 miniport format, shared with NT: Realtek
+  `Rtnic.sys` for 98/ME is a native-subsystem PE importing NDIS.SYS,
+  ntoskrnl.exe and HAL.dll) becomes the package's miniport and service name
+  and runs in the same isolated host; an LE VxD (`.vxd`/`.386`) refuses
+  ("Windows 98 VxD (LE) miniports are not supported yet."). NT selection
+  keeps priority whenever the INF has an NT install for the device;
+  `$Windows NT$` INFs never take this path. Host coverage:
+  `inf_operations_test.c` `win9x()`.
+
+Read-only census after these changes (`build/codex/ndis-r16-census.log`):
+68 of the pack's 89 Class=Net INFs preview (65 in Round 15). Every pack INF
+with `DevLoader=*ndis` and a PCI model also has an NT install for it, except
+Realtek `Netrtlx.inf` on its 98/ME-only media, whose NT install names
+`Rtnicxp.sys`, absent from that folder (Windows XP fails the same way;
+Windows 98 would use `[RTL8139.ndi]` and `Rtnic.sys`); a fallback to the
+Windows 98 install when the NT install's files are missing is a decision in
+the report.

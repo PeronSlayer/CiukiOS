@@ -476,8 +476,90 @@ static void installer_effects(struct dp_plan *p)
     char copy_tail[1024];snprintf(copy_tail,sizeof(copy_tail),"%s",input);
     assert(!custom(p,hex,copy_tail,reason) && !strcmp((char *)find(p,"adapter/","Mode")->data,"0"));
 }
+/* fx-ndis round 16: DIRID substitution in string fields (Microsoft "Using
+ * Dirids": "%dirid% ... can be used anywhere a string is expected, with the
+ * exception of the INF Strings section"; Wine get_string_subst order). */
+static const char *text_of(const struct dp_plan *p,const char *key,const char *name)
+{ const struct ndp_value_view *v=find(p,key,name);assert(v);return (const char *)v->data; }
+static void dirids(struct dp_plan *p)
+{
+    /* NVIDIA nvenetxp.inf: HKR, Uninstall, INFSrcDir, 0, %01% (the owner's pack). */
+    assert(!parse(p,"","","HKR, Uninstall, INFSrcDir, 0, %01%\n"));
+    assert(!strcmp(text_of(p,"adapter/Uninstall","INFSrcDir"),"C:\\System\\drivers\\model-00-00-0"));
+    assert(!strcmp(p->manifest.package,"model-00-00-0"));
+    assert(!parse(p,"","","HKR,,Win,0,%10%\nHKR,,Sys,0,\"%11%\\vendor.dll,Entry\"\nHKR,,Drv,0,%12%\\mini.sys\n"
+                          "HKR,,Inf,0,%17%\\oem.inf\nHKR,,Help,0,%18%\nHKR,,Fonts,0,%20%\nHKR,,Abs,0,%-1%\\x\nHKR,,Abs16,0,%65535%x\n"
+                          "HKR,,Root,0,%30%\\boot.ini\nHKR,,Apps,0,%24%\nHKR,,Blank,0,% 11%\nHKR,,Plus,0,%+011%\n"
+                          "HKR,,Unknown,0,%13%\\x\nHKR,,Huge,0,%99999999999%\nHKR,,NotNumber,0,%11x%\nHKR,,Hex,0,%0x0b%\n"
+                          "HKLM,Software\\Dirid,%11%,0,%12%\n"));
+    assert(!strcmp(text_of(p,"adapter/","Win"),"C:\\WINDOWS"));
+    assert(!strcmp(text_of(p,"adapter/","Sys"),"C:\\WINDOWS\\SYSTEM\\vendor.dll,Entry"));
+    assert(!strcmp(text_of(p,"adapter/","Drv"),"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\mini.sys"));
+    assert(!strcmp(text_of(p,"adapter/","Inf"),"C:\\WINDOWS\\INF\\oem.inf"));
+    assert(!strcmp(text_of(p,"adapter/","Help"),"C:\\WINDOWS\\HELP"));
+    assert(!strcmp(text_of(p,"adapter/","Fonts"),"C:\\WINDOWS\\FONTS"));
+    assert(!strcmp(text_of(p,"adapter/","Abs"),"\\x") && !strcmp(text_of(p,"adapter/","Abs16"),"x"));
+    /* A trailing backslash is dropped before '\' (SetupAPI no_trailing_slash). */
+    assert(!strcmp(text_of(p,"adapter/","Root"),"C:\\boot.ini") && !strcmp(text_of(p,"adapter/","Apps"),"C:\\"));
+    assert(!strcmp(text_of(p,"adapter/","Blank"),"C:\\WINDOWS\\SYSTEM") && !strcmp(text_of(p,"adapter/","Plus"),"C:\\WINDOWS\\SYSTEM"));
+    /* No CiukiOS folder for 13, numbers out of range, non-decimal keys: literal. */
+    assert(!strcmp(text_of(p,"adapter/","Unknown"),"%13%\\x") && !strcmp(text_of(p,"adapter/","Huge"),"%99999999999%"));
+    assert(!strcmp(text_of(p,"adapter/","NotNumber"),"%11x%") && !strcmp(text_of(p,"adapter/","Hex"),"%0x0b%"));
+    /* Value names and global effects too ("anywhere a string is expected"). */
+    assert(p->manifest.effect_count==1);
+    const struct ndp_effect_view *e=ndp_effect_ref(&p->manifest,0);
+    assert(!strcmp(e->value.name,"C:\\WINDOWS\\SYSTEM") && !strcmp((const char *)e->value.data,"C:\\WINDOWS\\SYSTEM32\\DRIVERS"));
+    /* [Strings] first: a defined key named 11 wins; %% stays an escape. */
+    assert(!parse(p,"","","HKR,,Mine,0,%11%\nHKR,,Escaped,0,%%11%%\n[Strings]\n11=\"own value\"\n"));
+    assert(!strcmp(text_of(p,"adapter/","Mine"),"own value") && !strcmp(text_of(p,"adapter/","Escaped"),"%11%"));
+    /* Substituted once: a [Strings] value holding %11% stays literal. */
+    assert(!parse(p,"","","HKR,,Once,0,%path%\n[Strings]\npath=\"%11%\\x\"\n"));
+    assert(!strcmp(text_of(p,"adapter/","Once"),"%11%\\x"));
+    /* REG_EXPAND_SZ environment references stay unexpanded (Windows). */
+    assert(!parse(p,"","","HKR,,Env,0x20000,%%SystemRoot%%\\%11%\n"));
+    assert(!strcmp(text_of(p,"adapter/","Env"),"%SystemRoot%\\C:\\WINDOWS\\SYSTEM"));
+    /* ServiceBinary keeps its literal %12%\ policy form (header above). */
+    assert(!strcmp(p->manifest.files[p->manifest.binary].name,"mini.sys"));
+}
+/* fx-ndis round 16: Windows 98 model/DevLoader selection. */
+static int win9x_parse(struct dp_plan *p,const char *signature,const char *vxds,const char *extra,char reason[160])
+{
+    const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+    assert(snprintf(input,sizeof(input),
+        "[Version]\nSignature=\"%s\"\nClass=Net\nProvider=Model\nDriverVer=1,1\n"
+        "[Manufacturer]\nModel=Models\n[Models]\nModel=Card.ndi,PCI\\VEN_1234&DEV_5678\n"
+        "[Card.ndi]\nAddReg=card.reg\nCopyFiles=card.files\n"
+        "[card.reg]\nHKR,,                 DevLoader,          0,    \"*ndis\"\n%s"
+        "HKR,NDIS,MajorNdisVersion,1,03\nHKR,Ndi\\params\\Speed,type,0,int\nHKR,Ndi\\params\\Speed,default,0,10\n"
+        "[card.files]\nrtnic.sys\n[DestinationDirs]\nDefaultDestDir=11\n%s",signature,vxds,extra)<(int)sizeof(input));
+    checks++;return dp_parse(p,"model.inf",&d,2,fetch,NULL,reason);
+}
+static void win9x(struct dp_plan *p)
+{
+    char reason[160];const char *vxd="HKR,,                 DeviceVxDs,         0,    \"Rtnic.sys\"\n";
+    for(unsigned i=0;i<2;i++) {
+        assert(!win9x_parse(p,i?"$Windows 95$":"$Chicago$",vxd,"",reason));
+        const struct ndp_manifest *m=&p->manifest;
+        assert(!strcmp(m->install,"Card.ndi") && !m->services[0] && !strcmp(m->service,"Rtnic"));
+        assert(!strcmp(m->files[m->binary].name,"rtnic.sys") && m->destinations[m->binary].dirid==11);
+        assert(!strcmp(text_of(p,"adapter/","DeviceVxDs"),"Rtnic.sys") && find(p,"adapter/","Speed")->data[0]==10);
+        assert(find(p,"adapter/NDIS","MajorNdisVersion")->bytes==1);
+    }
+    /* NT selection keeps priority when the INF has an NT install. */
+    assert(!win9x_parse(p,"$Chicago$",vxd,"[Card.ndi.NT]\nCopyFiles=card.files\n[Card.ndi.NT.Services]\nAddService=Model,2,Service\n"
+                        "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n",reason));
+    assert(!strcmp(p->manifest.install,"Card.ndi.nt") && !strcmp(p->manifest.service,"Model"));
+    /* An NT INF never takes the Windows 98 path. */
+    assert(win9x_parse(p,"$Windows NT$",vxd,"",reason) && strstr(reason,"No explicit NT install section"));
+    assert(win9x_parse(p,"$Chicago$","","",reason) && strstr(reason,"DevLoader"));
+    assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"rtnic.sys,other.sys\"\n","",reason) && strstr(reason,"exactly one"));
+    assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"rtnic.vxd\"\n","",reason) && strstr(reason,"LE"));
+    assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"absent.sys\"\n","",reason) && strstr(reason,"not copied"));
+    assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,1,01,02\n","",reason) && strstr(reason,"DevLoader"));
+    assert(win9x_parse(p,"$Windows 3.1$",vxd,"",reason) && strstr(reason,"explicit NT installation"));
+}
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);installer_effects(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults)\n",checks);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);installer_effects(p);dirids(p);win9x(p);free(p);
+    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults), DIRID substitution, Windows 98 DevLoader selection\n",checks);
 }

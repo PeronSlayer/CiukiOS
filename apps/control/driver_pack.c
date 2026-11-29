@@ -21,6 +21,9 @@ struct document {
     char name[64]; char *text; struct row *rows; unsigned count,row_cap;
     int wide; int *oom,*encoding,*oversized;
     uint32_t language; const char *strings; unsigned strings_rank;
+    /* fx-ndis round 16: the package directory name DIRID 1 names (the
+     * manifest's package field, set right after the main INF loads). */
+    const char *package;
     /* fx-ndis round 15: the line buffers' size for this document, its
      * longest logical line plus one and at least DP_LINE (SetupAPI has no
      * line limit; Microsoft bounds a field and a substituted string). */
@@ -48,6 +51,9 @@ struct parser {
      * one value being parsed and combined a second one (NDP_VALUE_MAX each). */
     struct ndp_build build;
     uint8_t *value,*combined;
+    /* fx-ndis round 16: win4, a Windows 4 signature ($Chicago$ or $Windows
+     * 95$); win9x, the selected install is Windows 98's (no NT install). */
+    int win4,win9x;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -271,7 +277,53 @@ static void select_strings(struct document *d,const char *section)
      * Preserve the first section, independently of tokens and row contents. */
     if(rank>d->strings_rank) { d->strings_rank=rank;d->strings=section; }
 }
-static int expand(const struct document *d,const char *in,char *out,size_t cap)
+/* fx-ndis round 16 (lead decision): DIRID substitution in string fields.
+ * Microsoft "Using Dirids": "the string substitution, or %dirid% form, can
+ * be used anywhere a string is expected, with the exception of the INF
+ * Strings section"; Windows 98 Resource Kit appendix C ([Update INI],
+ * [DestinationDirs]): "Setup replaces an LDID with an actual name during
+ * installation. An LDID has the form %ldid%", and ANSI long names "are used
+ * for strings written to the registry". Order as SetupAPI (Wine 10.0
+ * dlls/setupapi/parser.c get_string_subst): a [Strings] key first, then a
+ * decimal number (wcstol: leading blanks, sign, all characters consumed)
+ * as a directory ID, whose trailing backslash is dropped before a '\'.
+ * The paths are the Win32 view CiukiOS gives drivers and Win32 programs
+ * (kernel32 GetWindowsDirectory/GetSystemDirectory, Windows 98 SE answers):
+ * the destination DIRIDs the file policy maps (ndp_dirid_folder) below
+ * C:\WINDOWS, -1/65535 (absolute path) empty, 24 (applications) and 30
+ * (boot drive root) the drive root as SetupAPI, and 1 (the directory the
+ * INF is installed from) the installed package directory, where CiukiOS's
+ * SYSTEM transaction processes the staged INF and keeps its files. Another
+ * number stays literal (CiukiOS maps no folder for it); docs/design/
+ * ndis-driver-pack-install.md "Round 16". */
+static int dirid_number(const char *key,long *out)
+{
+    while(*key==' ' || *key=='\t') key++;
+    int negative=*key=='-';if(*key=='-' || *key=='+') key++;
+    if(*key<'0' || *key>'9') return 0;
+    long value=0;
+    for(;*key>='0' && *key<='9';key++) { if(value>100000000L) return 0;value=value*10+(*key-'0'); }
+    if(*key) return 0;
+    *out=negative?-value:value;return 1;
+}
+static int dirid_path(const struct document *d,long dirid,char *out,size_t cap)
+{
+    char native[192];
+    if(dirid==-1 || dirid==65535) return copy(out,cap,"");
+    if(dirid==24 || dirid==30) return copy(out,cap,"C:\\");
+    if(dirid==1) {
+        if(!d->package || !d->package[0] || snprintf(native,sizeof(native),"%s/%s",NDP_ROOT,d->package)>=(int)sizeof(native)) return -1;
+        if(cap<3 || !ciuki_reg_name_convert(native,1,out+2,cap-2)) return -1;
+        out[0]='C';out[1]=':';for(char *c=out+2;*c;c++) if(*c=='/') *c='\\';
+        return 0;
+    }
+    const char *folder=dirid>0 && dirid<=0xffff?ndp_dirid_folder((uint32_t)dirid):NULL;
+    if(!folder) return 1;
+    return snprintf(out,cap,"C:\\WINDOWS%s%s",*folder?"\\":"",folder)>=(int)cap?-1:0;
+}
+/* dirids: substitute directory IDs (literal only where a policy checks the
+ * literal %12%\ form, ServiceBinary). */
+static int expand_with(const struct document *d,const char *in,char *out,size_t cap,int dirids)
 {
     INF_SCRATCH();if(!scratch) return -1;
 
@@ -288,46 +340,51 @@ static int expand(const struct document *d,const char *in,char *out,size_t cap)
             }
             if((size_t)(end-in-1)>=d->line) return -1;
             memcpy(key,in+1,(size_t)(end-in-1)); key[end-in-1]=0;
-            /* Directory IDs are resolved by the restricted file policy. */
-            if(equal(key,"12") || equal(key,"11")) {
-                if(at+(size_t)(end-in+1)>=cap) return -1;
-                memcpy(out+at,in,(size_t)(end-in+1)); at+=(size_t)(end-in+1);
-            } else {
-                /* A string is at most 4,096 characters with its NUL (Microsoft
-                 * "General Syntax Rules for INF Files"), whatever the line. */
-                int result=d->language ? (!d->strings ? 1 : string_value(d,d->strings,key,raw,DP_LINE)) :
-                                          string_value(d,"Strings",key,raw,DP_LINE); /* l10n-ignore: INF keywords */
-                if(result && !d->language) {
-                    const char *best=NULL;
-                    for(unsigned i=0;i<d->count;i++) if(prefix(d->rows[i].section,"strings.") &&
-                        (!best || strcmp(d->rows[i].section,best)<0) &&
-                        !string_value(d,d->rows[i].section,key,raw,DP_LINE)) best=d->rows[i].section;
-                    result=!best ? 1 : string_value(d,best,key,raw,DP_LINE);
-                }
-                /* Round 15: a string longer than that refuses, as an oversized
-                 * line did before lines were unlimited. */
-                if(result==-2) { *d->oversized=1;return -1; }
-                if(result) {
-                    size_t n=(size_t)(end-in+1);if(n>=cap-at) return -1;
-                    memcpy(out+at,in,n);at+=n;in=end+1;continue;
-                }
-                unquote(raw);
-                /* Setup substitutes once. Replacement text, including percent
-                 * signs and quoted delimiters, is never parsed a second time. */
-                size_t n=strlen(raw);if(n>=cap-at) return -1;
-                memcpy(out+at,raw,n);at+=n;
+            long dirid=0;
+            /* A string is at most 4,096 characters with its NUL (Microsoft
+             * "General Syntax Rules for INF Files"), whatever the line. */
+            int result=d->language ? (!d->strings ? 1 : string_value(d,d->strings,key,raw,DP_LINE)) :
+                                      string_value(d,"Strings",key,raw,DP_LINE); /* l10n-ignore: INF keywords */
+            if(result && !d->language) {
+                const char *best=NULL;
+                for(unsigned i=0;i<d->count;i++) if(prefix(d->rows[i].section,"strings.") &&
+                    (!best || strcmp(d->rows[i].section,best)<0) &&
+                    !string_value(d,d->rows[i].section,key,raw,DP_LINE)) best=d->rows[i].section;
+                result=!best ? 1 : string_value(d,best,key,raw,DP_LINE);
             }
+            /* Round 15: a string longer than that refuses, as an oversized
+             * line did before lines were unlimited. */
+            if(result==-2) { *d->oversized=1;return -1; }
+            if(result==0) unquote(raw);
+            else if(dirids && dirid_number(key,&dirid)) {
+                result=dirid_path(d,dirid,raw,d->line);
+                if(result<0) { *d->encoding=1;return -1; }
+                size_t n=strlen(raw);
+                if(!result && n && raw[n-1]=='\\' && end[1]=='\\') raw[n-1]=0;
+            }
+            if(result) {
+                size_t n=(size_t)(end-in+1);if(n>=cap-at) return -1;
+                memcpy(out+at,in,n);at+=n;in=end+1;continue;
+            }
+            /* Setup substitutes once. Replacement text, including percent
+             * signs and quoted delimiters, is never parsed a second time. */
+            size_t n=strlen(raw);if(n>=cap-at) return -1;
+            memcpy(out+at,raw,n);at+=n;
             in=end+1;
         } else { if(at+1>=cap) return -1; out[at++]=*in++; }
     }
     out[at]=0; return 0;
 }
-static int expanded_value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
+static int expand(const struct document *d,const char *in,char *out,size_t cap)
+{ return expand_with(d,in,out,cap,1); }
+static int expanded_value_with(const struct document *d,const char *section,const char *key,char *out,size_t cap,int dirids)
 {
     INF_SCRATCH();if(!scratch) return -1;
     char *raw=scratch->a; if(value(d,section,key,raw,d->line)) return -1;
-    unquote(raw); return expand(d,raw,out,cap);
+    unquote(raw); return expand_with(d,raw,out,cap,dirids);
 }
+static int expanded_value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
+{ return expanded_value_with(d,section,key,out,cap,1); }
 /* out holds the expanded fields: out_cap bytes (d->line for directives;
  * AddReg lines use their larger expansion buffer, as each field may be a
  * 4,096-character string after substitution, Microsoft "General Syntax
@@ -386,10 +443,15 @@ static struct document *load(struct parser *p,const char *name)
     for(unsigned i=0;i<p->count;i++) if(equal(p->docs[i].name,name)) return &p->docs[i];
     if(p->count==DP_DOCS) { fail(p,_("Too many included INFs.")); return NULL; }
     uint8_t *bytes=NULL; size_t size=0;
-    if(p->fetch(p->ctx,name,&bytes,&size) || !bytes || !size || size>DP_INF_LIMIT) { free(bytes); fail(p,_("Missing or oversized INF dependency.")); return NULL; }
+    /* fx-ndis round 16 (lead decision 2): no INF size limit, as SetupAPI and
+     * SetupX (bounded only by memory; the 32-bit size is the FAT32 file
+     * limit). Running out of memory is a clean refusal, never a fallback. */
+    int fetched=p->fetch(p->ctx,name,&bytes,&size);
+    if(fetched==-ENOMEM) { free(bytes);p->oom=1;fail(p,_("Not enough memory for INF.")); return NULL; }
+    if(fetched || !bytes || !size || (uint64_t)size>NDP_INF_LIMIT) { free(bytes); fail(p,_("Missing or oversized INF dependency.")); return NULL; }
     uint8_t source_hash[32]; sha256(bytes,size,source_hash);
     struct document *d=&p->docs[p->count++];d->oom=&p->oom;d->encoding=&p->encoding;d->oversized=&p->oversized;
-    d->language=p->plan->manifest.language;copy(d->name,sizeof(d->name),name);
+    d->language=p->plan->manifest.language;copy(d->name,sizeof(d->name),name);d->package=p->plan->manifest.package;
     size_t n=0,start=0; int wide=0,be=0;
     if(size>=2 && ((bytes[0]==255 && bytes[1]==254)||(bytes[0]==254 && bytes[1]==255))) { wide=1; be=bytes[0]==254; start=2; }
     else {
@@ -404,8 +466,8 @@ static struct document *load(struct parser *p,const char *name)
     d->wide=wide;
     /* A UTF-16 code unit needs at most three UTF-8 bytes; twice the source
      * byte extent also accommodates every valid surrogate pair. */
-    d->text=calloc((wide?size*2:size)+2,1);
-    if(!d->text) { free(bytes); fail(p,_("Not enough memory for INF.")); return NULL; }
+    d->text=wide && size>(SIZE_MAX-2u)/2u?NULL:calloc((wide?size*2:size)+2,1);
+    if(!d->text) { free(bytes);p->oom=1;fail(p,_("Not enough memory for INF.")); return NULL; }
     for(size_t i=start;i<size;i+=(wide?2:1)) {
         unsigned c=wide ? (be ? ((unsigned)bytes[i]<<8)|bytes[i+1] : ((unsigned)bytes[i+1]<<8)|bytes[i]) : bytes[i];
         if(!c) { free(bytes); fail(p,_("NUL in INF.")); return NULL; }
@@ -513,10 +575,21 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
         if(snprintf(candidate,sizeof(candidate),"%s.%s",base,suffixes[i])>=(int)sizeof(candidate)) return fail(p,_("Install section name too long."));
         if(has_section(d,candidate)) { copy(m->install,sizeof(m->install),candidate); break; }
     }
-    /* Already decorated rows are accepted; plain Win9x installs are not. */
+    /* Already decorated rows are accepted. fx-ndis round 16 (Win9x model
+     * selection): an undecorated model and install of a Windows 4 INF
+     * ($Chicago$/$Windows 95$) with no NT install for the device is the
+     * install Windows 98 processes (Resource Kit appendix C: the [Version]
+     * Signature "$Chicago$", [Manufacturer Name] and [Install] sections, no
+     * platform extensions); its miniport is named by the driver key's
+     * DevLoader/DeviceVxDs values (win9x_miniport). NT selection keeps
+     * priority whenever the INF has an NT install for the device. */
     int nt_install=best_os>0;
     for(const char *at=m->install;*at;at++) if(*at=='.' && os_rank(at+1,minor)>=0) nt_install=1;
-    if(!has_section(d,m->install) || !nt_install) return fail(p,_("No explicit NT install section."));
+    if(!has_section(d,m->install)) return fail(p,_("No explicit NT install section."));
+    if(!nt_install) {
+        if(!p->win4) return fail(p,_("No explicit NT install section."));
+        p->win9x=1;m->services[0]=0;return 0;
+    }
     if(snprintf(m->services,sizeof(m->services),"%s.Services",m->install)>=(int)sizeof(m->services)) return fail(p,_("Services section name too long."));
     return 0;
 }
@@ -1042,7 +1115,7 @@ static int service(struct parser *p,struct document *d,char **v,int n)
     copy(m->service,sizeof(m->service),v[0]);
     char binary[192],type[32]; uint32_t t;
     if(expanded_value(d,v[2],"ServiceType",type,sizeof(type)) || number(type,&t) || t!=1 ||
-       expanded_value(d,v[2],"ServiceBinary",binary,sizeof(binary)) || !prefix(binary,"%12%\\") || !ndp_component(binary+5)) return fail(p,_("Service must be an NT kernel .sys in DIRID 12."));
+       expanded_value_with(d,v[2],"ServiceBinary",binary,sizeof(binary),0) || !prefix(binary,"%12%\\") || !ndp_component(binary+5)) return fail(p,_("Service must be an NT kernel .sys in DIRID 12."));
     const char *ext=strrchr(binary,'.'); if(!ext || !equal(ext,".sys")) return fail(p,_("Service binary is not a .sys file."));
     int index=-1;
     for(unsigned i=0;i<m->file_count;i++) if(equal(m->files[i].name,binary+5)) index=(int)i;
@@ -1142,6 +1215,40 @@ static struct ndp_entry *find_param(struct ndp_build *b,const char *key,const ch
         if(item->type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(item->key,key,0) && ciuki_ndis_ansi_compare(item->name,name,0)) return item;
     }
     return NULL;
+}
+/* fx-ndis round 16: Windows 98 NDIS loading. The Win9x install's AddReg
+ * writes the adapter's driver key HKR,,DevLoader,,*ndis and HKR,,DeviceVxDs,,
+ * <miniport> (Realtek Netrtlx.inf [rtl8139.id.reg]; Windows 98 DDK "Network
+ * Driver INF" layout); the device loader NDIS.VXD loads that file as the
+ * adapter's miniport. A PE miniport (.sys, the NDIS 3.1-5 binary format
+ * Windows 98 shares with NT) runs in the isolated host like an NT one, so
+ * the package's service is named after it (NT's AddService name: the
+ * miniport's service key). An LE VxD miniport (.vxd/.386) is refused until
+ * the LE loader exists. */
+static int win9x_miniport(struct parser *p)
+{
+    struct ndp_manifest *m=&p->plan->manifest;
+    const struct ndp_entry *loader=find_param(&p->build,"adapter/","DevLoader"); /* l10n-ignore: registry value names */
+    const struct ndp_entry *vxds=find_param(&p->build,"adapter/","DeviceVxDs"); /* l10n-ignore: registry value names */
+    if(!loader || !vxds || loader->type!=NDP_STRING || vxds->type!=NDP_STRING || !loader->bytes || !vxds->bytes ||
+       loader->data[loader->bytes-1] || vxds->data[vxds->bytes-1] || !equal((const char *)loader->data,"*ndis")) /* l10n-ignore: INF keywords */
+        return fail(p,_("No explicit NT install section, and no Windows 98 NDIS miniport (DevLoader *ndis, DeviceVxDs)."));
+    char file[64];
+    if(copy(file,sizeof(file),(const char *)vxds->data)) return fail(p,_("Windows 98 NDIS miniport name too long."));
+    char *name=trim(file);
+    if(strchr(name,',') || !ndp_component(name)) return fail(p,_("Windows 98 NDIS install must name exactly one miniport file."));
+    const char *ext=strrchr(name,'.');
+    if(ext && (equal(ext,".vxd") || equal(ext,".386"))) return fail(p,_("Windows 98 VxD (LE) miniports are not supported yet."));
+    if(!ext || !equal(ext,".sys")) return fail(p,_("Service binary is not a .sys file."));
+    int index=-1;
+    for(unsigned i=0;i<m->file_count;i++) if(equal(ndp_destination_name(m,i),name)) index=(int)i;
+    if(index<0) return fail(p,_("The Windows 98 NDIS miniport is not copied by the package."));
+    size_t stem=(size_t)(ext-name);
+    if(stem>=sizeof(m->service)) return fail(p,_("Windows 98 NDIS miniport name too long."));
+    memcpy(m->service,name,stem);m->service[stem]=0;
+    if(!ndp_component(m->service)) return fail(p,_("Windows 98 NDIS miniport name too long."));
+    m->binary=(uint32_t)index;
+    return 0;
 }
 static int valid_label(const char *s)
 {
@@ -1250,22 +1357,31 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     p->value=malloc(NDP_VALUE_MAX);p->combined=malloc(NDP_VALUE_MAX);
     if(!p->value || !p->combined) { p->oom=1;goto done; }
     d=load(p,inf); if(!d) goto done;
+    {
+        /* The INF basename is descriptive; BDF makes each adapter's package
+         * unique. Round 16: named before any string is expanded (DIRID 1). */
+        char stem[33]; size_t len=strcspn(inf,"."); if(len>24) len=24; memcpy(stem,inf,len); stem[len]=0;
+        if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
+    }
+    /* Round 16: the three signatures SetupAPI opens as a Windows 4 INF
+     * (Wine 10.0 dlls/setupapi/parser.c SetupOpenInfFileW: $Chicago$,
+     * $Windows NT$, $Windows 95$; Linksys WMP54GSa.inf and Broadcom
+     * bcmwl5a.inf: "$Windows 95$ ; Combined Win9x/Win2k inf"). The model
+     * and install selection below still requires the NT install section. */
     char class_name[64],signature[64];
     if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || !equal(class_name,"Net") || /* l10n-ignore: INF keywords */
-       expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
+       expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
+    p->win4=!equal(signature,"$Windows NT$"); /* l10n-ignore: INF keywords */
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
     if(select_model(p,d,minor) || coinstallers(p,d) || walk(p,d,m->install,"adapter/",0) ||
-       walk(p,d,m->services,"service/",1) || !m->service[0] || defaults(p) || helpers(p)) goto done;
+       (p->win9x?win9x_miniport(p):walk(p,d,m->services,"service/",1)) || !m->service[0] || defaults(p) || helpers(p)) goto done;
     for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],m->service)) {
         fail(p,_("DelService would delete the package's own miniport service."));goto done;
     }
     if(!valid_label(m->name) || !valid_label(m->provider)) { fail(p,_("Invalid display name or provider.")); goto done; }
     /* Another .sys is an ordinary destination file (round 11): only the
      * associated miniport service is ever started. */
-    /* The INF basename is descriptive; BDF makes each adapter's package unique. */
-    char stem[33]; size_t len=strcspn(inf,"."); if(len>24) len=24; memcpy(stem,inf,len); stem[len]=0;
-    if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
     copy(m->reason,sizeof(m->reason),NDP_DISABLED);
     /* NDP v8/v9: the values and effects become the record's tail. */
     {
@@ -1307,7 +1423,7 @@ static int fetch_staged_inf(void *context,const char *name,uint8_t **out,size_t 
     for(unsigned i=0;i<s->manifest->file_count;i++) {
         const struct ndp_file *f=&s->manifest->files[i];
         if(!equal(name,f->name)) continue;
-        if(!f->bytes || f->bytes>DP_INF_LIMIT) return -EFBIG;
+        if(!f->bytes || f->bytes>ndp_file_limit(f->name)) return -EFBIG;
         uint8_t *data=malloc(f->bytes);if(!data) return -ENOMEM;
         size_t at=0;
         while(at<f->bytes) {

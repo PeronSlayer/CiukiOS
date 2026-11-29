@@ -90,7 +90,8 @@ static int media_read(void *ctx,uint32_t at,void *out,uint32_t bytes)
     uint8_t *p=out;while(bytes) { ssize_t n=read(m->fd,p,bytes);if(n<=0) return -1;p+=n;bytes-=(uint32_t)n; }
     return 0;
 }
-static struct media_stream *media_open(const char *root,const char *name)
+/* limit: ndp_file_limit of the package file (round 16: an INF has none). */
+static struct media_stream *media_open(const char *root,const char *name,uint32_t limit)
 {
     char archive[192];const char *member;
     int selection=ciuki_pack_source_path(name,archive,&member);
@@ -104,8 +105,8 @@ static struct media_stream *media_open(const char *root,const char *name)
     if(fd<0) return NULL;
     struct media_stream *m=malloc(sizeof(*m));if(!m) { close(fd);errno=ENOMEM;return NULL; }
     m->fd=fd;struct stat st;
-    if(fstat(fd,&st) || st.st_size<=0 || (uint64_t)st.st_size>CIUKI_PACK_FILE_LIMIT ||
-       ciuki_pack_stream_init_alloc(&m->stream,(uint32_t)st.st_size,media_read,m,member,media_alloc,media_release,NULL)) {
+    if(fstat(fd,&st) || st.st_size<=0 || (uint64_t)st.st_size>limit ||
+       ciuki_pack_stream_init_limit(&m->stream,(uint32_t)st.st_size,media_read,m,member,media_alloc,media_release,NULL,limit)) {
         close(fd);free(m);errno=EINVAL;return NULL;
     }
     return m;
@@ -124,8 +125,9 @@ static int fetch_write(void *ctx,const void *data,uint32_t bytes)
 }
 static int fetch(void *ctx,const char *name,uint8_t **out,size_t *length)
 {
-    *out=NULL;*length=0;struct media_stream *m=media_open(ctx,name);if(!m) return -errno;
-    if(m->stream.bytes>DP_INF_LIMIT) return media_close(m,-EFBIG);
+    /* An INF the parser reads (round 16, lead decision 2): bounded only by
+     * memory; a failed allocation is a clean -ENOMEM. */
+    *out=NULL;*length=0;struct media_stream *m=media_open(ctx,name,NDP_INF_LIMIT);if(!m) return -errno;
     struct fetch_output f={.bytes=m->stream.bytes};f.out=malloc(f.bytes);
     int e=f.out?ciuki_pack_stream_copy(&m->stream,fetch_write,&f):-ENOMEM;
     e=media_close(m,e);if(e) { free(f.out);return e; }*out=f.out;*length=f.at;return 0;
@@ -151,9 +153,9 @@ static int hash_write(void *ctx,const void *data,uint32_t bytes)
     }
     sha256_update(&h->hash,data,bytes);h->at+=bytes;return 0;
 }
-static int hash_file(const char *root,const char *name,uint32_t *size,uint8_t hash[32],int binary)
+static int hash_file(const char *root,const char *name,uint32_t limit,uint32_t *size,uint8_t hash[32],int binary)
 {
-    struct media_stream *m=media_open(root,name);if(!m) return -errno;
+    struct media_stream *m=media_open(root,name,limit);if(!m) return -errno;
     struct hash_output h={.fd=-1};sha256_init(&h.hash);
     int e=ciuki_pack_stream_copy(&m->stream,hash_write,&h);
     /* Capture only DOS and PE header intersections, even for a large DOS stub. */
@@ -211,9 +213,9 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
     for(unsigned i=0;i<plan->manifest.file_count;i++) {
         struct ndp_file *file=&plan->manifest.files[i];
         uint32_t bytes; uint8_t hash[32];
-        int e=plan->cabinet_only[i]?-ENOENT:hash_file(folder,plan->source[i],&bytes,hash,i==plan->manifest.binary);
+        int e=plan->cabinet_only[i]?-ENOENT:hash_file(folder,plan->source[i],ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
         if(e==-ENOENT && plan->cabinet[i][0]) {
-            e=hash_file(folder,plan->cabinet[i],&bytes,hash,i==plan->manifest.binary);
+            e=hash_file(folder,plan->cabinet[i],ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
             if(!e) strcpy(plan->source[i],plan->cabinet[i]);
             else if(e==-ENOENT) {
                 /* The declared cabinet may be in the disk path or at the
@@ -222,7 +224,7 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
                 if(ciuki_pack_source_path(plan->cabinet[i],archive,&member)==1) {
                     const char *base=strrchr(archive,'/');
                     if(base && snprintf(candidate,sizeof(candidate),"%s/%s",base+1,member)<(int)sizeof(candidate)) {
-                        e=hash_file(folder,candidate,&bytes,hash,i==plan->manifest.binary);
+                        e=hash_file(folder,candidate,ndp_file_limit(plan->manifest.files[i].name),&bytes,hash,i==plan->manifest.binary);
                         if(!e) strcpy(plan->source[i],candidate);
                     }
                 }
@@ -291,7 +293,7 @@ static int write_file(const char *dir,const char *name,const void *bytes,size_t 
 static int copy_named(const char *source,const char *relative,const char *stage,const char *name,const struct ndp_file *file,
                       int remove_failed)
 {
-    struct media_stream *m=media_open(source,relative);if(!m) return -1;
+    struct media_stream *m=media_open(source,relative,ndp_file_limit(file->name));if(!m) return -1;
     char path[DP_PATH]; int to=-1,r=-1;
     if(join(path,stage,name) || fault("create")) goto done;
     to=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600); if(to<0) goto done;
