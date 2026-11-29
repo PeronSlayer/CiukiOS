@@ -24,6 +24,8 @@
  *            reset.
  *   firmware (round 2) the full-screen entry keeps the card BIOS's mode set
  *            and loads only the registers the guest programmed.
+ *   text9    (round 3) full-screen text keeps the card BIOS's nine-dot
+ *            clock; the window draws nine-dot text as eight-dot cells.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "ega_reference.h"
 static ega_ref evr;
@@ -545,6 +547,126 @@ static void test_egavideo_firmware(void)
     puts("PASS fx-egavideo firmware: full-screen entry keeps the card BIOS's mode 0Dh timing and clock (panel model) and loads only the guest's registers over it (CR07 bit 4 alone under the protect bit), again after Alt+Enter; a mode set starts over");
 }
 
+/* 8. Round 3 (lead decision 2026-11-29): text in full screen keeps the
+ * card BIOS's nine-dot clock (IBM VGA mode 03h/01h parameter table: SR01h
+ * 00h/08h, 720 dots for 80 columns), as the hardware and Windows 98 show
+ * DOS text; the VM BIOS's eight-dot choice is a window presenter choice,
+ * not the guest's programming. The window draws nine-dot text, which an
+ * Alt+Enter return brings back, with eight dots per cell: the same cells
+ * and pixels as eight-dot text, not a blank frame. This case is the
+ * window; the full-screen entry, return and re-entry on the adapter models
+ * are dosvm_fstext_test.inc test_fstext_nine (CIUKI_VM_FSTEXT=nine). */
+static uint8_t evt_frame8[DOSVM_VIDEO_WIDTH * DOSVM_VIDEO_HEIGHT * 4];
+static void evt_fill(struct dosvm *v, unsigned columns)
+{
+    for (unsigned n = 0; n < columns * 25; n++) {
+        /* Every code, blink off (background 0-7), line graphics C0h-DFh
+         * (whose ninth dot repeats the eighth with AR10h bit 2) on row 3. */
+        uint8_t ch = (uint8_t)(n * 7 + n / columns), attr = (uint8_t)(((n / 3) & 7) << 4 | (1 + n % 15));
+        if (n / columns == 3 && n % columns < 32) { ch = (uint8_t)(0xC0 + n % columns); attr = 0x1F; }
+        hvg_store(v, 0x18000 + 2 * n, ch); hvg_store(v, 0x18000 + 2 * n + 1, attr);
+    }
+    dosvm_vga_sync(v, true);
+}
+/* The production window frame; returns its non-black pixels. */
+static unsigned evt_present(struct dosvm *v)
+{
+    struct ciuki_rect d;
+    memset(frame_buffer, 0xEE, sizeof(frame_buffer));
+    v->video_presented = false;
+    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, g_ticks, &d) == 1);
+    unsigned lit = 0;
+    for (unsigned i = 0; i < sizeof(frame_buffer); i += 4) lit += (frame_buffer[i] | frame_buffer[i + 1] | frame_buffer[i + 2]) != 0;
+    return lit;
+}
+static unsigned evt_differs(void)
+{
+    unsigned diff = 0;
+    for (unsigned i = 0; i < sizeof(frame_buffer); i += 4)
+        diff += memcmp(frame_buffer + i, evt_frame8 + i, 3) != 0;
+    return diff;
+}
+static void evt_dots(struct dosvm *v, bool nine)
+{
+    port_out(v, 0x3C4, 2, 0x0100);                               /* synchronous reset */
+    port_out(v, 0x3C4, 2, (unsigned)((v->vga.seq[1] & ~1u) | (nine ? 0u : 1u)) << 8 | 1);
+    port_out(v, 0x3C4, 2, 0x0300);
+}
+static unsigned evt_g_sr(void)
+{
+    const char *at = strstr(last_firmware_guest_log, " g_sr=");
+    CHECK(at);
+    return (unsigned)strtoul(at + 6, 0, 16);
+}
+/* The model's eight-dot rows against its own nine-dot rows with the ninth
+ * dot of each cell (at (x + shift) % 9 == 8) taken out, for every pel pan. */
+static unsigned evt_rows(struct dosvm *v)
+{
+    static uint8_t nine[1024], eight[1024], want[1024];
+    unsigned bad = 0;
+    cvga_geometry g;
+    CHECK(cvga_get_geometry(&v->vga, &g) && g.text && g.char_width == 9);
+    for (unsigned pel = 0; pel < 9; pel++) {
+        v->vga.attr[0x13] = (uint8_t)pel;
+        unsigned shift = pel == 8 ? 0 : pel + 1;
+        for (unsigned y = 0; y < g.height; y += 7) {
+            CHECK(cvga_render_row8(&v->vga, y, nine, sizeof(nine), 0) == g.width);
+            CHECK(cvga_render_row8(&v->vga, y, eight, g.width / 9 * 8, CVGA_TEXT_8DOT) == g.width / 9 * 8);
+            CHECK(!cvga_render_row8(&v->vga, y, eight, g.width / 9 * 8 - 1, CVGA_TEXT_8DOT));
+            unsigned n = 0;
+            for (unsigned x = 0; x < g.width; x++) if ((x + shift) % 9 != 8 && n < g.width / 9 * 8) want[n++] = nine[x];
+            CHECK(n == g.width / 9 * 8);
+            bad += memcmp(eight, want, n) != 0;
+        }
+    }
+    v->vga.attr[0x13] = 8;
+    return bad;
+}
+static void test_egavideo_text9(void)
+{
+    window_fixtures();
+    memset(fs_bitmap, 0xFF, sizeof(fs_bitmap));
+    struct ciuki_dosvm_command w;
+    CHECK(!create_window(0, "EGA text clock", &w));
+    struct dosvm_key key = {w.id, w.generation};
+    struct dosvm *v = dosvm_lookup(key);
+    CHECK(v && dosvm_input_focus(key, true));
+    /* The window: mode 03h with the VM BIOS's eight-dot clock. */
+    int10(v, 0x0003, 0, 0, 0);
+    int10(v, 0x0100, 0, 0x2000, 0);                               /* cursor off */
+    evt_fill(v, 80);
+    CHECK((v->vga.seq[1] & 1) && v->vga.attr[0x10] == 0x0C && v->vga.attr[0x13] == 8);
+    unsigned lit = evt_present(v);
+    memcpy(evt_frame8, frame_buffer, sizeof(evt_frame8));
+    CHECK(lit > 100000);
+    /* Nine dots, as a full-screen return brings them back (dosvm_fstext
+     * nine) or a program selects them itself: the same picture. */
+    evt_dots(v, true);
+    cvga_geometry g;
+    CHECK(cvga_get_geometry(&v->vga, &g) && g.text && g.width == 720 && g.height == 400);
+    lit = evt_present(v);
+    unsigned diff = evt_differs();
+    printf("fx-egavideo text9: window 80 columns nine-dot lit=%u differing_pixels=%u\n", lit, diff);
+    CHECK(lit > 100000 && !diff);
+    unsigned rows = evt_rows(v);
+    printf("fx-egavideo text9: nine-dot rows drawn with eight dots, pel pan 0-8: wrong_rows=%u\n", rows);
+    CHECK(!rows);
+    /* 40 columns (mode 01h, SR01h bit 3): 360 dots, 640x400 as eight-dot. */
+    int10(v, 0x0001, 0, 0, 0);
+    int10(v, 0x0100, 0, 0x2000, 0);
+    evt_fill(v, 40);
+    CHECK((v->vga.seq[1] & 9) == 9);
+    lit = evt_present(v);
+    memcpy(evt_frame8, frame_buffer, sizeof(evt_frame8));
+    evt_dots(v, true);
+    CHECK(cvga_get_geometry(&v->vga, &g) && g.width == 360);
+    unsigned lit9 = evt_present(v); diff = evt_differs();
+    printf("fx-egavideo text9: window 40 columns lit=%u nine-dot lit=%u differing_pixels=%u\n", lit, lit9, diff);
+    CHECK(lit > 100000 && !diff);
+    ev_fullscreen_end(key);
+    puts("PASS fx-egavideo text9: the window draws nine-dot 80- and 40-column text as the eight-dot cells (720 and 360 dots, 640x400), every pel pan; full-screen round trips in fx-fstext nine");
+}
+
 static void test_egavideo(const char *only)
 {
     bool all = !only || !strcmp(only, "1") || !strcmp(only, "all");
@@ -557,4 +679,5 @@ static void test_egavideo(const char *only)
     if (all || !strcmp(only, "dac")) test_egavideo_dac();
     if (all || !strcmp(only, "clock")) test_egavideo_clock();
     if (all || !strcmp(only, "firmware")) test_egavideo_firmware();
+    if (all || !strcmp(only, "text9")) test_egavideo_text9();
 }

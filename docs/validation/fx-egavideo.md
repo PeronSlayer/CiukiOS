@@ -413,3 +413,112 @@ absent names fail with error 2. No defect found, so no code change.
 ### Decision 3
 
 640x400 for mode 0Eh, 40-column text and 320x400: accepted, unchanged.
+
+## Round 3 (2026-11-29, lead decisions)
+
+### Text-mode clock in full screen and the window after Alt+Enter
+
+Lead decision: in full screen, the text-mode character clock follows the card
+BIOS (nine dots), as the hardware and Windows 98 do. The window presenter
+draws 720-dot text rows, so Alt+Enter back to the window is not blank. This
+supersedes the round-2 exception that kept SR01h bit 0 (8/9-dot clock) from
+the model after a text mode set.
+
+Sources:
+
+- IBM VGA/XGA Technical Reference Manual (above):
+  - Clocking Mode (2-49), bit 0: 8 or 9 dots per character clock; bit 3:
+    dot clock divided by two.
+  - Attribute Mode Control, bit 2 (Enable Line Graphics Character Codes):
+    the ninth dot of codes C0h-DFh repeats the eighth; every other code
+    has a background ninth dot.
+  - Horizontal PEL Panning, nine-dot text: value 8 shifts 0 dots, values
+    0-7 shift 1-8.
+  - The BIOS parameter table for modes 01h and 03h has SR01h 08h and 00h:
+    nine dots, 360 and 720 dots per row. The model's copy of that table
+    (`virtual_vga.c` `modes[]`) is checked byte for byte against QEMU's
+    SeaVGABIOS ROM by `scripts/test_virtual_vga.py`.
+  - The manual was read for round 1. This round the FreeVGA mirror of
+    these register descriptions was unreachable (expired certificate), so
+    the line-graphics and panning rules were rechecked against DOSBox
+    (next item) and the existing model (`virtual_vga.c` `text_cell`,
+    `setup_row`), not against the manual's text again.
+- DOSBox Staging v0.82.2 `vga_draw.cpp`
+  (<https://raw.githubusercontent.com/dosbox-staging/dosbox-staging/v0.82.2/src/hardware/vga_draw.cpp>),
+  `draw_text_line_from_dac_palette`. For nine-dot text it shifts the font
+  byte left and sets the ninth dot from the eighth only for codes
+  C0h-DFh with line graphics enabled (`font <<= 1; // 9 pixels`,
+  `if ((font & 0x2) && vga.attr.mode_control.is_line_graphics_enabled &&
+  (chr >= 0xc0) && (chr <= 0xdf)) { font |= 1; }`). Panning shifts the
+  characters (`draw_idx_start = 8 + vga.draw.panning`). This is a
+  cross-check of the IBM rule above.
+- Windows 98 Resource Kit, chapter 25, "Running Games" (`wrkc25_3.htm`):
+  MS-DOS games run full screen (Screen tab, Usage, Full-screen; ALT+ENTER).
+  The VM's text then shows on the adapter as the card's BIOS mode set
+  programs it, which is the nine-dot IBM mode.
+
+Defects:
+
+1. **Full-screen text loaded the VM BIOS's eight-dot clock over the card
+   BIOS's nine-dot one.**
+   - `dosvm_vga_bios` selects eight dots after a text mode set (its ROM
+     font has 8-dot glyphs and the window is 640 wide).
+   - Round 2 marked that bit as the guest's programming
+     (`video_written.seq[1] |= 1`), so `vga_written_adopt` loaded it over
+     the firmware's mode set.
+   - The mark is removed. The eight-dot choice remains a window choice of
+     the VM BIOS, so a full-screen entry or a text mode set in full screen
+     keeps the card BIOS's nine dots.
+   - A program's own eight-dot write (a guest port write) is still the
+     guest's programming, and is loaded.
+2. **The window drew nine-dot text as a black frame.**
+   - Nine-dot 80-column text is 720 dots wide. `dosvm_vga_present` refused
+     any raster wider than the window's 640 dots (`supported`), so the
+     frame was black.
+   - Nine-dot 40-column text (360 dots, dot clock divided by two) was drawn
+     360x400 at the uniform fallback factor, not 640x400.
+   - Nine-dot text that does not fit the window is now drawn with eight
+     dots per cell:
+     - `cvga_render_row8_at` takes the new flag `CVGA_TEXT_8DOT`
+       (`virtual_vga.h`). With it, the same nine-dot scanout, pel pan
+       included, leaves out the dot at cell position 8. 720 dots become
+       640 and 360 become 320.
+     - `dosvm_vga.c` `video_drawn_width` gives the width drawn, and
+       `video_scale` and the presenter use it for scale, centring, row
+       buffers and conversion.
+   - The dot left out is the background or, for line graphics, a copy of
+     the eighth, so the window shows exactly the eight-dot picture of the
+     same cells.
+   - The `[dosvm-window] video` record and `dosvm_frame_capture`'s width
+     still state the raster (720). Frame digests of such a window equal
+     the eight-dot ones.
+
+Host evidence:
+
+- **`CIUKI_VM_EGAVIDEO=text9`** (also in the default run), the window.
+  - Mode 03h, every character code, with C0h-DFh line graphics on one row.
+  - The guest programs nine dots with a synchronous reset. The frame
+    equals the eight-dot frame: 0 differing pixels, 232721 lit.
+  - The flagged nine-dot rows equal the unflagged nine-dot rows with the
+    ninth dot of each cell removed, for pel pan values 0-8.
+  - Mode 01h with nine dots gives 640x400, equal to its eight-dot frame.
+  - On round-2 sources the nine-dot frame is black: `lit=0
+    differing_pixels=232721`, FAIL.
+- **`CIUKI_VM_FSTEXT=nine`**: full screen on the IBM VGA model and on
+  QEMU's std VGA memory model, through `fst_route`'s firmware mode set.
+  - The entry leaves SR01h 00h on the adapter and in the model, with
+    `g_sr` bit 1 clear in `fullscreen_firmware_guest`.
+  - Every text cell on the adapter equals the model.
+  - Alt+Enter brings back a 720x400 raster. The window draws it equal to
+    the eight-dot frame before the entry (0 differing pixels).
+  - Re-entry and an INT 10h AX=0003h in full screen keep nine dots.
+  - A program's own eight-dot write is loaded: SR01h 01h, `g_sr` 03.
+  - On round-2 sources the entry leaves `adapter_sr01=01 model_sr01=01
+    g_sr=02`, FAIL.
+- **Changed expectations**, each a decision of this round:
+  - `dosvm_war2ret_test.inc` `test_war2ret_text`: a text mode set in full
+    screen is a 720x400 raster (it was 640x400), and its window record
+    says `width=720`.
+  - `dosvm_video_test.inc` `compare_with_reference`: the reference
+    presenter maps 640 window dots onto the 720-dot row (`x * 720 / 640`,
+    which leaves out the ninth dot of each cell of an unpanned row).

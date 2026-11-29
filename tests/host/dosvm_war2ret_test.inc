@@ -151,8 +151,11 @@ static void test_war2ret_text(void)
     mx_full_int10(v, 0x0003, 0, 0, 0, 0);
     static const char text[] = "ERROR:";
     for (unsigned i = 0; text[i]; i++) mx_full_int10(v, 0x0E00 | (uint8_t)text[i], 0x0007, 0, 0, 0);
+    /* fx-egavideo round 3: a text mode set in full screen keeps the card
+     * BIOS's nine-dot clock (IBM mode 03h table SR01h 00h): a 720x400
+     * raster, which the window draws 640x400 with eight dots per cell. */
     cvga_geometry g;
-    CHECK(cvga_get_geometry(&v->vga, &g) && g.text && g.width == 640 && g.height == 400);
+    CHECK(cvga_get_geometry(&v->vga, &g) && g.text && g.width == 720 && g.height == 400);
     char qemu[13] = {0};
     for (unsigned n = 0; n < 12; n++) { uint8_t c = qv_vram[n * 4]; qemu[n] = c >= 32 && c < 127 ? (char)c : '.'; }
     printf("fx-war2ret text: QEMU text cells 0-11 in full screen \"%s\" (model cell n at plane offset 2n)\n", qemu);
@@ -162,10 +165,10 @@ static void test_war2ret_text(void)
     struct ciuki_rect d;
     memset(frame_buffer, 0, sizeof(frame_buffer));
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, g_ticks, &d) == 1);
-    uint64_t want = 1ull << 63 | (uint64_t)640 << 16 | (uint64_t)400 << 1 | 1u;
+    uint64_t want = 1ull << 63 | (uint64_t)720 << 16 | (uint64_t)400 << 1 | 1u;
     unsigned lit = 0;
     for (unsigned i = 0; i < sizeof(frame_buffer); i += 4) lit += (frame_buffer[i] | frame_buffer[i + 1] | frame_buffer[i + 2]) != 0;
-    printf("fx-war2ret text: window record vbe=0 640x400 text=1 %s, %u lit pixels\n",
+    printf("fx-war2ret text: window record vbe=0 720x400 text=1 %s, %u lit pixels\n",
            v->window_video_key == want ? "stated" : "missing", lit);
     CHECK(v->window_video_key == want && lit > 100);
     for (unsigned i = 0; text[i]; i++) CHECK(cvga_peek_vram(&v->vga, 0xB8000 + i * 2) == (uint8_t)text[i]);

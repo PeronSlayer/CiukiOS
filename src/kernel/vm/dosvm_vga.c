@@ -699,15 +699,15 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     f->tf.esi = r.esi; f->tf.edi = r.edi; f->tf.ebp = r.ebp; f->es = r.es; f->ds = r.ds;
     if ((ax >> 8) == 0 && (ax & 0x7F) <= 3) {
         /* The ROM font has eight-dot glyphs: select 8-dot character clocks
-         * (SR01 bit 0), giving 640-pixel text rows without a ninth column. */
+         * (SR01 bit 0), giving 640-pixel text rows without a ninth column.
+         * fx-egavideo round 3: a presenter choice of this VM BIOS, not the
+         * guest's programming (video_written keeps it unmarked), so a
+         * full-screen entry keeps the card BIOS's nine-dot clock, as the
+         * hardware and Windows 98 show DOS text (vga_written_adopt); the
+         * window draws nine-dot rows that a return brings back with eight
+         * dots per cell (video_drawn_width). */
         cvga_write_port(&v->vga, 0x3C4, 1);
         cvga_write_port(&v->vga, 0x3C5, v->vga.seq[1] | 1);
-        /* fx-egavideo round 2: this VM BIOS's own text-mode programming,
-         * kept over the card BIOS's nine-dot clock at a full-screen entry:
-         * the window (DOSVM_VIDEO_WIDTH 640, video_scale's whole factors)
-         * has no factor for the 720-pixel rows a nine-dot capture would
-         * bring back after Alt+Enter. */
-        v->video_written.seq[1] |= 1;
     }
     uint16_t pos;
     if (!dosvm_read(v, 0x450, &pos, 2)) v->cursor = (pos >> 8) * 80 + (pos & 255);
@@ -1600,16 +1600,31 @@ bool dosvm_vga_latch_expired(const struct dosvm *v, uint64_t tick)
  * 40-column text or a 320x400 raster 640x400, as a VGA monitor shows
  * them, not a half-height or half-width image. A raster wider or taller
  * than the window keeps the former uniform factor. */
+/* fx-egavideo round 3: the width of a row as the window draws it. Text
+ * with nine-dot character clocks (Clocking Mode bit 0 clear), which a card
+ * BIOS's text mode set programs (720x400 for 80 columns) and a full-screen
+ * return brings back, is drawn with eight dots per cell when its raster is
+ * wider than the window (cvga_render_row8_at CVGA_TEXT_8DOT): 80 columns
+ * become 640 dots and 40 columns 320 doubled dots, the same cells and the
+ * same 4:3 picture as eight-dot text. Any other row is drawn as it is. */
+static unsigned video_drawn_width(const cvga_state *s, const cvga_geometry *g)
+{
+    unsigned dots = (s->seq[1] & 8) ? 2u : 1u;
+    if (g->text && g->char_width == 9 && g->width * dots > DOSVM_VIDEO_WIDTH &&
+        g->width / 9u * 8u * dots <= DOSVM_VIDEO_WIDTH) return g->width / 9u * 8u;
+    return g->width;
+}
 static void video_scale(const cvga_state *s, const cvga_geometry *g, unsigned *xs, unsigned *ys)
 {
     unsigned dots = ((s->seq[1] & 8) ? 2u : 1u) * (!g->text && ((s->gc[5] >> 5) & 3) >= 2 ? 2u : 1u);
-    unsigned pw = g->width * dots, ph = g->height * g->scan_repeat, k = 0;
+    unsigned drawn = video_drawn_width(s, g);
+    unsigned pw = drawn * dots, ph = g->height * g->scan_repeat, k = 0;
     if (pw && ph && pw <= DOSVM_VIDEO_WIDTH && ph <= DOSVM_VIDEO_HEIGHT) {
         k = DOSVM_VIDEO_WIDTH / pw;
         if (DOSVM_VIDEO_HEIGHT / ph < k) k = DOSVM_VIDEO_HEIGHT / ph;
     }
     if (k) { *xs = dots * k; *ys = g->scan_repeat * k; return; }
-    k = DOSVM_VIDEO_WIDTH / g->width;
+    k = DOSVM_VIDEO_WIDTH / drawn;
     if (DOSVM_VIDEO_HEIGHT / g->height < k) k = DOSVM_VIDEO_HEIGHT / g->height;
     *xs = *ys = k;
 }
@@ -1680,11 +1695,15 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
     const cvga_state *scan = &v->vga;
     cvga_geometry g = {0};
     bool supported = cvga_get_geometry(scan, &g) && g.width && g.height &&
-                     g.width <= DOSVM_VIDEO_WIDTH && g.height <= DOSVM_VIDEO_HEIGHT;
+                     video_drawn_width(scan, &g) <= DOSVM_VIDEO_WIDTH && g.height <= DOSVM_VIDEO_HEIGHT;
+    /* fx-egavideo round 3: drawn is the row width the window converts;
+     * g keeps the raster (720 for nine-dot 80-column text). */
     unsigned xscale = 1, yscale = 1, width = 0, height = 0, left = 0, top = 0;
+    unsigned drawn = supported ? video_drawn_width(scan, &g) : 0;
+    unsigned text_flags = drawn != g.width ? CVGA_TEXT_8DOT : 0;
     if (supported) {
         video_scale(scan, &g, &xscale, &yscale);
-        width = g.width * xscale; height = g.height * yscale;
+        width = drawn * xscale; height = g.height * yscale;
         left = (DOSVM_VIDEO_WIDTH - width) / 2; top = (DOSVM_VIDEO_HEIGHT - height) / 2;
     } else memset(&g, 0, sizeof(g)); /* custom scanout: a black frame, VM keeps running */
     bool full = !v->video_presented || display_changed || !latch_same(&latch, &v->video_shown) ||
@@ -1759,12 +1778,13 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
         if (g.text) {
             if (!full && !cvga_row_reads_dirty_at(scan, &latch, y, v->video_taken) &&
                 !((phase ^ v->video_phase) && cvga_row_phase_sensitive(scan, y))) continue;
-            if (cvga_render_row8_at(scan, &latch, y, v->video_row, sizeof(v->video_row), phase) != g.width) {
+            if (cvga_render_row8_at(scan, &latch, y, v->video_row, sizeof(v->video_row),
+                                    phase | text_flags) != drawn) {
                 v->video_presented = false;
                 return 0;
             }
-            if (!text_cached || palette_changed || memcmp(v->video_indexes[y], v->video_row, g.width)) {
-                memcpy(v->video_indexes[y], v->video_row, g.width);
+            if (!text_cached || palette_changed || memcmp(v->video_indexes[y], v->video_row, drawn)) {
+                memcpy(v->video_indexes[y], v->video_row, drawn);
                 dirty_rows[y] = 1;
             }
             continue;
@@ -1814,7 +1834,7 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
                 memset(v->video_pixels + left + width, 0,
                        (DOSVM_VIDEO_WIDTH - left - width) * sizeof(uint32_t));
             if (g.text) {
-                memcpy(v->video_row, v->video_indexes[source], g.width);
+                memcpy(v->video_row, v->video_indexes[source], drawn);
             } else if (linear && !g.blank) {
                 video_linear_row32(v, source, g.width, xscale, v->video_lut, v->video_pixels + left);
                 v->perf.linear_direct++;
@@ -1829,11 +1849,11 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
                 restart = true;
                 break;
             }
-            if (!indexed || g.blank) for (unsigned x = 0, dest = left; x < g.width; x++) {
+            if (!indexed || g.blank) for (unsigned x = 0, dest = left; x < drawn; x++) {
                 uint32_t pixel = g.blank ? 0 : v->video_lut[v->video_row[x]];
                 for (unsigned copy = 0; copy < xscale; copy++) v->video_pixels[dest++] = pixel;
             }
-            v->perf.converted_bytes += g.width;
+            v->perf.converted_bytes += drawn;
             rendered = source;
         }
         /* fx-27: an exact index difference proves the row changed; the

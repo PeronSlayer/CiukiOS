@@ -257,7 +257,56 @@ static void test_fstext_unchained(void)
     printf("PASS fx-fstext unchained (%s): sequential stores under a word-mode CRTC are captured at their plane offsets\n", fst_name());
 }
 
-/* CIUKI_VM_FSTEXT=1 (all), text, war2, addressing, unchained, or qemu/ibm (every
+/* 5. fx-egavideo round 3 (lead decision 2026-11-29): text in full screen
+ *    keeps the card BIOS's nine-dot clock, as the hardware and Windows 98
+ *    show DOS text (IBM mode 03h table: SR01h 00h); a program's own
+ *    eight-dot programming is loaded over it; Alt+Enter back to the window
+ *    draws the nine-dot capture as the eight-dot picture, not a black one
+ *    (dosvm_vga.c video_drawn_width). */
+static void test_fstext_nine(void)
+{
+    struct dosvm_key key;
+    struct dosvm *v = w2r_vm(false, &key);
+    int10(v, 0x0003, 0, 0, 0);
+    int10(v, 0x0100, 0, 0x2000, 0);                   /* cursor off */
+    evt_fill(v, 80);
+    CHECK((v->vga.seq[1] & 1) && v->vga.attr[0x10] == 0x0C);
+    unsigned lit = evt_present(v);
+    memcpy(evt_frame8, frame_buffer, sizeof(evt_frame8));
+    CHECK(lit > 100000);
+    fst_enter(v);
+    unsigned g_sr = evt_g_sr(), bad = fst_wrong(v);
+    uint8_t card = fs_card.seq[1];               /* both adapters keep their registers in fs_card */
+    printf("fx-fstext %s nine: entry adapter_sr01=%02x model_sr01=%02x g_sr=%02x wrong cells %u/2000\n",
+           fst_name(), card, v->vga.seq[1], g_sr, bad);
+    CHECK(!(card & 1) && !(v->vga.seq[1] & 1) && !(g_sr & 2) && !bad);
+    /* Alt+Enter: the window draws the nine-dot capture. */
+    CHECK(!dosvm_fullscreen_leave(key, false) && !v->fullscreen);
+    cvga_geometry g;
+    CHECK(cvga_get_geometry(&v->vga, &g) && g.text && g.width == 720 && g.height == 400);
+    lit = evt_present(v);
+    unsigned diff = evt_differs();
+    printf("fx-fstext %s nine: return width=%u lit=%u differing_pixels=%u\n", fst_name(), g.width, lit, diff);
+    CHECK(lit > 100000 && !diff);
+    /* Re-entry, then a mode set in full screen: still the BIOS's nine dots. */
+    fst_enter(v);
+    card = fs_card.seq[1];
+    CHECK(!(card & 1) && !(evt_g_sr() & 2) && !fst_wrong(v));
+    mx_full_int10(v, 0x0003, 0, 0, 0, 0);
+    card = fs_card.seq[1];
+    CHECK(v->fullscreen && !(card & 1) && !(evt_g_sr() & 2));
+    CHECK(!dosvm_fullscreen_leave(key, false) && !v->fullscreen);
+    /* A program's own eight-dot clock (its programming) is loaded. */
+    evt_dots(v, false);
+    fst_enter(v);
+    card = fs_card.seq[1];
+    printf("fx-fstext %s nine: program's eight-dot adapter_sr01=%02x g_sr=%02x\n", fst_name(), card, evt_g_sr());
+    CHECK((card & 1) && (evt_g_sr() & 2));
+    w2r_close(v);
+    printf("PASS fx-fstext nine (%s): full-screen text keeps the card BIOS's nine-dot clock at entry, re-entry and a mode set, a program's own eight-dot clock is loaded; the window after Alt+Enter draws the nine-dot capture as the eight-dot picture\n", fst_name());
+}
+
+/* CIUKI_VM_FSTEXT=1 (all), text, war2, addressing, unchained, nine, or qemu/ibm (every
  * sequence on one adapter); CIUKI_VM_FSTEXT_CELLS=1 lists wrong cells. */
 static void test_fstext(const char *only)
 {
@@ -272,6 +321,7 @@ static void test_fstext(const char *only)
         if (all || !strcmp(only, "war2")) test_fstext_war2();
         if (all || !strcmp(only, "addressing")) test_fstext_addressing();
         if (all || !strcmp(only, "unchained")) test_fstext_unchained();
+        if (all || !strcmp(only, "nine")) test_fstext_nine();
     }
     fs_vbe_available = available; fs_direct_available = direct; hardware = bus;
     fs_expected_owner = 0; fs_checkpoint_hook = 0;

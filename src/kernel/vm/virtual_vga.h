@@ -36,6 +36,10 @@
 #define CVGA_STATE_BYTES 267100UL
 #define CVGA_BLINK_VISIBLE 1u
 #define CVGA_CURSOR_VISIBLE 2u
+/* fx-egavideo round 3: render flag. 9-dot text (Clocking Mode bit 0
+ * clear) is drawn with eight dots per character cell: the ninth dot of
+ * every cell is left out of the row (cvga_render_row8_at). */
+#define CVGA_TEXT_8DOT 4u
 
 #if defined(__WATCOMC__)
 #define CVGA_CALL __cdecl

@@ -668,23 +668,44 @@ unsigned cvga_render_row8_at(const cvga_state *v, const cvga_latch *latch, unsig
                              unsigned capacity, unsigned frame_flags)
 {
     row_setup r;
-    unsigned x, plane, at, colour;
-    if (!setup_row(v, latch, y, &r) || capacity < r.g.width) return 0;
+    unsigned x, plane, at, colour, out;
+    if (!setup_row(v, latch, y, &r)) return 0;
+    /* fx-egavideo round 3: with CVGA_TEXT_8DOT a 9-dot text row leaves out
+     * the ninth dot of each cell, which is the background or, for line
+     * graphics codes C0h-DFh with AR10h bit 2, a copy of the eighth (IBM
+     * VGA Technical Reference, Attribute Mode Control). The row is the
+     * same 9-dot scanout, pel pan included, minus one dot in nine: 720
+     * dots become 640, as eight-dot text of the same cells. */
+    unsigned eight = (frame_flags & CVGA_TEXT_8DOT) && r.g.text && r.g.char_width == 9;
+    out = eight ? r.g.width / 9u * 8u : r.g.width;
+    if (capacity < out) return 0;
     if (r.g.blank) {
-        for (x = 0; x < r.g.width; ++x) dest[x] = 0;
-        return r.g.width;
+        for (x = 0; x < out; ++x) dest[x] = 0;
+        return out;
     }
     if (r.g.text) {
-        for (x = 0; x < r.g.width;) {
+        unsigned cell_dots = eight ? 8u : r.g.char_width;
+        for (x = 0; x < out;) {
             unsigned dot = x + r.pan, column = dot / r.g.char_width;
-            unsigned bit = dot % r.g.char_width, n = r.g.char_width - bit;
-            if (n > r.g.width - x) n = r.g.width - x;
+            unsigned bit = dot % r.g.char_width, n;
+            if (eight) {
+                /* x counts kept dots: the panned window starts at r.pan,
+                 * and every whole cell before x's cell kept eight. */
+                unsigned first = r.pan % 9u, kept = first < 8u ? 8u - first : 0u;
+                if (x < kept) { column = r.pan / 9u; bit = first + x; }
+                else {
+                    unsigned rest = x - kept;
+                    column = r.pan / 9u + 1u + rest / 8u; bit = rest % 8u;
+                }
+            }
+            n = cell_dots - bit;
+            if (n > out - x) n = out - x;
             uint32_t cell = text_cell(v, r.base + column, r.subrow, frame_flags);
             uint8_t fg = (uint8_t)(cell >> 9), bg = (uint8_t)(cell >> 17);
             for (unsigned i = 0; i < n; i++)
                 dest[x++] = cell & (256u >> (bit + i)) ? fg : bg;
         }
-        return r.g.width;
+        return out;
     }
     /* Indexed graphics: four adjacent dots share one CRTC address. Keep
      * setup_row/scan_address authoritative for pan, split and wrap semantics. */
