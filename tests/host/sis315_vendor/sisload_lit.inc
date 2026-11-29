@@ -15,11 +15,168 @@ typedef void (WINAPI *v_4fr)(float, float, float, float);
 #define glRotatef GLF(300, v_4fr)
 #define glScalef GLF(302, v_3f)
 
+/* Round 10: the entry points of lit_calls.inc (zlitva, zlitcm2), GL 1.1 dispatch offsets. */
+typedef unsigned (WINAPI *u_i)(int);
+typedef unsigned char (WINAPI *b_i)(int);
+typedef const char *(WINAPI *s_i)(int);
+typedef void (WINAPI *v_i_ip)(int, const int *);
+typedef void (WINAPI *v_ii_ip)(int, int, const int *);
+typedef void (WINAPI *v_ii_ffp)(int, int, float *);
+typedef void (WINAPI *v_i_fp)(int, float *);
+typedef void (WINAPI *v_i_ipm)(int, int *);
+typedef void (WINAPI *v_ii_p)(int, int, const void *);
+typedef void (WINAPI *v_iii_p)(int, int, int, const void *);
+typedef void (WINAPI *v_i_p)(int, const void *);
+typedef void (WINAPI *v_p)(const void *);
+typedef void (WINAPI *v_f)(float);
+typedef void (WINAPI *v_ff)(float, float);
+typedef void (WINAPI *v_ii_d)(int, int, double);
+typedef void (WINAPI *v_dd)(double, double);
+typedef void (WINAPI *v_3d)(double, double, double);
+typedef void (WINAPI *v_4dd)(double, double, double, double);
+typedef void (WINAPI *v_8i)(int, int, int, int, int, int, int, int);
+typedef void (WINAPI *v_tex1d)(int, int, int, int, int, int, int, const void *);
+typedef void (WINAPI *v_i_up_fp)(int, const unsigned *, const float *);
+typedef void (WINAPI *v_map1)(int, float, float, int, int, const float *);
+typedef void (WINAPI *v_map2)(int, float, float, int, int, float, float, int, int, const float *);
+typedef void (WINAPI *v_i_ff)(int, float, float);
+typedef void (WINAPI *v_i_ff_i_ff)(int, float, float, int, float, float);
+#define glNewList GLF(0, v_2i)
+#define glEndList GLF(1, v_v)
+#define glCallList GLF(2, v_ui)
+#define glCallLists GLF(3, v_ii_p)
+#define glDeleteLists GLF(4, v_2i)
+#define glGenLists GLF(5, u_i)
+#define glListBase GLF(6, v_ui)
+#define glEdgeFlag GLF(41, v_i)
+#define glIndexf GLF(46, v_f)
+#define glClipPlane GLF(150, v_i_p)
+#define glFogiv GLF(156, v_i_ip)
+#define glLighti GLF(161, v_iii)
+#define glLightiv GLF(162, v_ii_ip)
+#define glLightModeliv GLF(166, v_i_ip)
+#define glLineStipple GLF(167, v_2i)
+#define glMateriali GLF(171, v_iii)
+#define glMaterialiv GLF(172, v_ii_ip)
+#define glPolygonStipple GLF(175, v_p)
+#define glTexParameterf GLF(178, v_ii_f)
+#define glTexParameterfv GLF(179, v_ii_fv)
+#define glTexParameteriv GLF(181, v_ii_ip)
+#define glTexImage1D GLF(182, v_tex1d)
+#define glTexEnvf GLF(184, v_ii_f)
+#define glTexEnviv GLF(187, v_ii_ip)
+#define glTexGend GLF(188, v_ii_d)
+#define glTexGendv GLF(189, v_ii_p)
+#define glTexGenf GLF(190, v_ii_f)
+#define glTexGenfv GLF(191, v_ii_fv)
+#define glTexGeni GLF(192, v_iii)
+#define glTexGeniv GLF(193, v_ii_ip)
+#define glInitNames GLF(197, v_v)
+#define glLoadName GLF(198, v_ui)
+#define glPassThrough GLF(199, v_f)
+#define glPopName GLF(200, v_v)
+#define glPushName GLF(201, v_ui)
+#define glClearAccum GLF(204, v_4f)
+#define glClearIndex GLF(205, v_f)
+#define glIndexMask GLF(212, v_ui)
+#define glAccum GLF(213, v_i_f)
+#define glMap1f GLF(221, v_map1)
+#define glMap2f GLF(223, v_map2)
+#define glMapGrid1f GLF(225, v_i_ff)
+#define glMapGrid2f GLF(227, v_i_ff_i_ff)
+#define glLogicOp GLF(242, v_i)
+#define glPixelZoom GLF(246, v_ff)
+#define glPixelTransferf GLF(247, v_i_f)
+#define glPixelTransferi GLF(248, v_2i)
+#define glPixelStoref GLF(249, v_i_f)
+#define glPixelMapfv GLF(251, v_ii_p)
+#define glPixelMapuiv GLF(252, v_ii_p)
+#define glPixelMapusv GLF(253, v_ii_p)
+#define glReadBuffer GLF(254, v_i)
+#define glGetFloatv GLF(262, v_i_fp)
+#define glGetIntegerv GLF(263, v_i_ipm)
+#define glGetLightfv GLF(264, v_ii_ffp)
+#define glGetMaterialfv GLF(269, v_ii_ffp)
+#define glGetString GLF(275, s_i)
+#define glIsEnabled GLF(286, b_i)
+#define glIsList GLF(287, b_i)
+#define glDepthRange GLF(288, v_dd)
+#define glLoadMatrixf GLF(291, v_p)
+#define glLoadMatrixd GLF(292, v_p)
+#define glMultMatrixf GLF(294, v_p)
+#define glMultMatrixd GLF(295, v_p)
+#define glRotated GLF(299, v_4dd)
+#define glScaled GLF(301, v_3d)
+#define glTranslated GLF(303, v_3d)
+#define glArrayElement GLF(306, v_i)
+#define glDrawElements GLF(311, v_iii_p)
+#define glEdgeFlagPointer GLF(312, v_i_p)
+#define glIndexPointer GLF(314, v_ii_p)
+#define glInterleavedArrays GLF(317, v_ii_p)
+#define glNormalPointer GLF(318, v_ii_p)
+#define glPolygonOffset GLF(319, v_ff)
+#define glTexCoordPointer GLF(320, v_ptr)
+#define glCopyTexSubImage2D GLF(326, v_8i)
+#define glDeleteTextures GLF(327, v_i_p)
+#define glPrioritizeTextures GLF(331, v_i_up_fp)
+#define glPopClientAttrib GLF(334, v_v)
+#define glPushClientAttrib GLF(335, v_ui)
+/* the extension entry points, through DrvGetProcAddress */
+#define glMultiDrawArraysEXT ((void (WINAPI *)(int, const int *, const int *, int))ext("glMultiDrawArraysEXT"))
+#define glLockArraysEXT ((void (WINAPI *)(int, int))ext("glLockArraysEXT"))
+#define glUnlockArraysEXT ((void (WINAPI *)(void))ext("glUnlockArraysEXT"))
+#define glWindowPos2iARB ((void (WINAPI *)(int, int))ext("glWindowPos2iARB"))
+#define glLoadTransposeMatrixfARB ((void (WINAPI *)(const float *))ext("glLoadTransposeMatrixfARB"))
+#define glMultTransposeMatrixfARB ((void (WINAPI *)(const float *))ext("glMultTransposeMatrixfARB"))
+#define glSecondaryColor3fEXT ((void (WINAPI *)(float, float, float))ext("glSecondaryColor3fEXT"))
+#define glFogCoordfEXT ((void (WINAPI *)(float))ext("glFogCoordfEXT"))
+#define glMultiTexCoord2fARB ((void (WINAPI *)(int, float, float))ext("glMultiTexCoord2fARB"))
+#define glClientActiveTextureARB ((void (WINAPI *)(int))ext("glClientActiveTextureARB"))
+#define glActiveTextureARB ((void (WINAPI *)(int))ext("glActiveTextureARB"))
+#define glBlendColorEXT ((void (WINAPI *)(float, float, float, float))ext("glBlendColorEXT"))
+#define glBlendEquationEXT ((void (WINAPI *)(int))ext("glBlendEquationEXT"))
+#define glPointParameterfARB ((void (WINAPI *)(int, float))ext("glPointParameterfARB"))
+#define glPointParameterfvARB ((void (WINAPI *)(int, const float *))ext("glPointParameterfvARB"))
+#define glSampleCoverageARB ((void (WINAPI *)(float, int))ext("glSampleCoverageARB"))
+
 #define LIT_TABLE DWORD *tbl
 #define LIT_MTC(u, s, t) ((void (WINAPI *)(int, float, float))ext("glMultiTexCoord2fARB"))((u), (s), (t))
 #define LIT_ACT(u) ((void (WINAPI *)(int))ext("glActiveTextureARB"))((u))
 #define LIT_EXPECT_ERROR(e) ((void)(e))
+#undef glTexEnvfv   /* the shared scenes pass the pointer (the scenes above pass it as an int) */
+#define glTexEnvfv GLF(185, v_ii_fv)
 #include "lit_scenes.inc"
+#undef glTexEnvfv
+#define glTexEnvfv GLF(185, v_iii)
+/* Round 10, zlitcap (vendor only: CiukiOS draws some of these states on Mesa's path): whether a
+ * glEnable of a capability already on, or a glDisable of one already off, makes the ICD run its
+ * lighting validation (zlitcm's method: GL_AMBIENT_AND_DIFFUSE validated, glColorMaterial(GL_DIFFUSE),
+ * the call, a draw). The clip planes keep every vertex (plane (0, 0, 0, 1)). */
+static int run_litcap(DWORD *tbl, const char *scene)
+{
+    static const unsigned on_caps[] = {0x4001, 0x3000, 0x0B24, 0x0B50, 0x0C60, 0x0D97, 0x0BF2, 0x0B90, 0x3003, 0x4007};
+    static const unsigned off_caps[] = {0x3003, 0x0DB0, 0x0C63, 0x8620, 0x4003, 0x1B57, 0x0BF1, 0x0D80};
+    double keep[4] = {0, 0, 0, 1};
+    char nm[32];
+    if (strcmp(scene, "zlitcap")) return 0;
+    glEnable(0x0B50); lit_reset(tbl); lit_light(tbl, 0, 1); glEnable(0x0B57);
+    glClipPlane(0x3000, keep); glClipPlane(0x3003, keep);
+    for (unsigned i = 0; i < sizeof on_caps / sizeof on_caps[0]; i++) {
+        glEnable(on_caps[i]); va_validate(tbl);
+        snprintf(nm, sizeof nm, "on_base%u", i); mark(nm); va_plain_tri(tbl); glFinish();
+        glColorMaterial(0x0408, 0x1201); glEnable(on_caps[i]);
+        snprintf(nm, sizeof nm, "on_probe%u", i); mark(nm); va_plain_tri(tbl); glFinish();
+        if (on_caps[i] != 0x0B50) glDisable(on_caps[i]);
+    }
+    for (unsigned i = 0; i < sizeof off_caps / sizeof off_caps[0]; i++) {
+        va_validate(tbl);
+        snprintf(nm, sizeof nm, "off_base%u", i); mark(nm); va_plain_tri(tbl); glFinish();
+        glColorMaterial(0x0408, 0x1201); glDisable(off_caps[i]);   /* 0x1B57: no capability (a control) */
+        snprintf(nm, sizeof nm, "off_probe%u", i); mark(nm); va_plain_tri(tbl); glFinish();
+    }
+    glDisable(0x0B57); glDisable(0x0B50);
+    return 1;
+}
 /* Round 9, zbig: the largest vertex packet the ICD sends (one long primitive per vertex layout). */
 static int run_big(DWORD *tbl, const char *scene)
 {

@@ -28,6 +28,15 @@
 #include "matrix.h"
 #include "vbo/vbo_context.h"
 #include "vtxfmt.h"
+#include "lines.h"
+#include "polygon.h"
+#include "texstate.h"
+#include "buffers.h"
+#include "accum.h"
+#include "depth.h"
+#include "clip.h"
+#include "feedback.h"
+#include "hint.h"
 #include <errno.h>
 #include <string.h>
 
@@ -43,15 +52,47 @@ static struct sis315_render *lookup(GLcontext *ctx)
     return 0;
 }
 
+/* Round 10 (spec 5.1): the entry points after every call of which sisgl.dll runs its lighting
+ * validation, a call that leaves the value unchanged included [C:zlitcm, zlitcm2]; glLightfv,
+ * glLightiv, glViewport, glHint, glRenderMode, glEnable/glDisable, the stencil calls, glPopAttrib
+ * and glBitmap have wrappers of their own below. */
+#define SIS315_TRIGGER_ENTRIES(X)                                                                      \
+    X(Lightf, (GLenum l, GLenum p, GLfloat v), (l, p, v))                                              \
+    X(Lighti, (GLenum l, GLenum p, GLint v), (l, p, v))                                                \
+    X(LightModelf, (GLenum p, GLfloat v), (p, v))                                                      \
+    X(LightModelfv, (GLenum p, const GLfloat *v), (p, v))                                              \
+    X(LightModeli, (GLenum p, GLint v), (p, v))                                                        \
+    X(LightModeliv, (GLenum p, const GLint *v), (p, v))                                                \
+    X(ShadeModel, (GLenum m), (m))                                                                     \
+    X(ColorMask, (GLboolean a, GLboolean b, GLboolean c, GLboolean d), (a, b, c, d))                   \
+    X(LineStipple, (GLint f, GLushort pattern), (f, pattern))                                          \
+    X(PolygonStipple, (const GLubyte *m), (m))                                                         \
+    X(TexGend, (GLenum c, GLenum p, GLdouble v), (c, p, v))                                            \
+    X(TexGendv, (GLenum c, GLenum p, const GLdouble *v), (c, p, v))                                    \
+    X(TexGenf, (GLenum c, GLenum p, GLfloat v), (c, p, v))                                             \
+    X(TexGenfv, (GLenum c, GLenum p, const GLfloat *v), (c, p, v))                                     \
+    X(TexGeni, (GLenum c, GLenum p, GLint v), (c, p, v))                                               \
+    X(TexGeniv, (GLenum c, GLenum p, const GLint *v), (c, p, v))                                       \
+    X(DrawBuffer, (GLenum b), (b))                                                                     \
+    X(ReadBuffer, (GLenum b), (b))                                                                     \
+    X(ClearAccum, (GLfloat r0, GLfloat g, GLfloat b, GLfloat a), (r0, g, b, a))                        \
+    X(ClearDepth, (GLclampd d), (d))                                                                   \
+    X(IndexMask, (GLuint m), (m))                                                                      \
+    X(LogicOp, (GLenum o), (o))                                                                        \
+    X(ClipPlane, (GLenum plane, const GLdouble *e), (plane, e))                                        \
+    X(PopClientAttrib, (void), ())
+
 /* Saved driver hooks and dispatch entries (r->saved[]). */
+#define SIS315_SAVED_SLOT(name, params, args) SAVED_T_##name,
 enum { SAVED_CLEAR, SAVED_FINISH, SAVED_FLUSH, SAVED_TEXIMAGE2D, SAVED_TEXSUBIMAGE2D,
        SAVED_DELETETEXTURE, SAVED_SPANSTART, SAVED_COPYTEX, SAVED_GL_ENABLE, SAVED_GL_DISABLE,
        SAVED_GL_CLEARSTENCIL, SAVED_GL_STENCILFUNC, SAVED_GL_STENCILOP, SAVED_GL_STENCILMASK,
        SAVED_GL_POPATTRIB, SAVED_DRAWPIXELS, SAVED_COPYPIXELS, SAVED_BITMAP,
        SAVED_GL_STENCILFUNCSEP, SAVED_GL_STENCILOPSEP, SAVED_GL_STENCILMASKSEP, SAVED_READPIXELS,
-       SAVED_GL_BITMAP, SAVED_GL_LIGHTFV, SAVED_GL_LIGHTIV, SAVED_GL_LIGHTF, SAVED_GL_LIGHTI,
-       SAVED_GL_LIGHTMODELF, SAVED_GL_LIGHTMODELFV, SAVED_GL_LIGHTMODELI, SAVED_GL_LIGHTMODELIV,
-       SAVED_GL_SHADEMODEL, SAVED_GL_COLORMASK, SAVED_GL_VIEWPORT, SAVED_GL_BEGIN, SAVED_COUNT };
+       SAVED_GL_BITMAP, SAVED_GL_LIGHTFV, SAVED_GL_LIGHTIV, SAVED_GL_VIEWPORT, SAVED_GL_BEGIN,
+       SAVED_GL_HINT, SAVED_GL_RENDERMODE, SAVED_GL_COLORMATERIAL, SIS315_TRIGGER_ENTRIES(SIS315_SAVED_SLOT)
+       SAVED_COUNT };
+#undef SIS315_SAVED_SLOT
 typedef char saved_slots_fit[SAVED_COUNT <= sizeof ((struct sis315_render *)0)->saved /
                                              sizeof ((struct sis315_render *)0)->saved[0] ? 1 : -1];
 
@@ -150,18 +191,40 @@ static struct sis315_render *wrapped(GLcontext **out)
     return ctx ? lookup(ctx) : 0;
 }
 static int outside_begin_end(GLcontext *ctx) { return ctx->Driver.CurrentExecPrimitive == PRIM_OUTSIDE_BEGIN_END; }
-/* Round 9 (spec 5.1): the capabilities whose glEnable/glDisable make sisgl.dll run its lighting
- * validation [C:zlitcm]. */
-static int light_cap(GLenum cap)
+/* Rounds 9 and 10 (spec 5.1): whether glEnable (enable 1) or glDisable of cap makes sisgl.dll run
+ * its lighting validation, decided before Mesa's call [C:zlitcm, zlitcm2, zlitcm2 c2_same*]:
+ * - every call, an unchanged state included, for the capabilities listed in the switch;
+ * - lights and clip planes: every glEnable, a glDisable only of an enabled one [D:0x69103F67,
+ *   0x69103EFA-0x6910404C];
+ * - GL_LINE_STIPPLE: a change, on class 0x400 only [D:0x69103A37-0x69103A9F, 0x6910420C-0x69104269];
+ * - the others (alpha test, blending, culling, depth test, fog, scissor, texturing, polygon offset,
+ *   multisampling, the vertex-program point-size and two-side modes): never. */
+static int light_cap(GLcontext *ctx, const struct sis315_render *r, GLenum cap, int enable)
 {
-    return cap == GL_LIGHTING || (cap >= GL_LIGHT0 && cap <= GL_LIGHT7) || cap == GL_COLOR_MATERIAL ||
-           cap == GL_NORMALIZE || cap == GL_RESCALE_NORMAL;
+    switch (cap) {
+    case GL_LIGHTING: case GL_COLOR_MATERIAL: case GL_NORMALIZE: case GL_RESCALE_NORMAL: case GL_STENCIL_TEST:
+    case GL_DITHER: case GL_LINE_SMOOTH: case GL_POINT_SMOOTH: case GL_POLYGON_SMOOTH: case GL_POLYGON_STIPPLE:
+    case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
+    case GL_AUTO_NORMAL: case GL_COLOR_LOGIC_OP: case GL_INDEX_LOGIC_OP: case GL_COLOR_SUM_EXT:
+    case GL_VERTEX_PROGRAM_ARB:
+        return 1;
+    case GL_LINE_STIPPLE:
+        return r->target.chip_class == SIS315_CLASS_325 && !enable != !ctx->Line.StippleFlag;
+    default:
+        break;
+    }
+    if ((cap >= GL_MAP1_COLOR_4 && cap <= GL_MAP1_VERTEX_4) || (cap >= GL_MAP2_COLOR_4 && cap <= GL_MAP2_VERTEX_4))
+        return 1;
+    if (cap >= GL_LIGHT0 && cap <= GL_LIGHT7) return enable || ctx->Light.Light[cap - GL_LIGHT0].Enabled;
+    if (cap >= GL_CLIP_PLANE0 && cap <= GL_CLIP_PLANE5)
+        return enable || ((ctx->Transform.ClipPlanesEnabled >> (cap - GL_CLIP_PLANE0)) & 1u);
+    return 0;
 }
 static void GLAPIENTRY gl_enable(GLenum cap)
 {
     GLcontext *ctx;
     struct sis315_render *r = wrapped(&ctx);
-    int light = r && light_cap(cap) && outside_begin_end(ctx);
+    int light = r && outside_begin_end(ctx) && light_cap(ctx, r, cap, 1);
     if (r && cap == GL_STENCIL_TEST && outside_begin_end(ctx)) {
         (void)stencil_layout(ctx, r);
         r->zs_derive = 1;
@@ -175,7 +238,7 @@ static void GLAPIENTRY gl_disable(GLenum cap)
 {
     GLcontext *ctx;
     struct sis315_render *r = wrapped(&ctx);
-    int light = r && light_cap(cap) && outside_begin_end(ctx);
+    int light = r && outside_begin_end(ctx) && light_cap(ctx, r, cap, 0);
     if (r && cap == GL_STENCIL_TEST && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_DISABLE])(cap);
     else _mesa_Disable(cap);
@@ -226,54 +289,176 @@ static void GLAPIENTRY gl_lightiv(GLenum light, GLenum pname, const GLint *param
         r->light_pending = 1;
     }
 }
-/* The other calls after which the ICD validates its lighting words [C:zlitcm]: glLightf/i,
- * glLightModel*, glShadeModel, glColorMask, glViewport (and glEnable/glDisable of light_cap,
- * glLightfv/iv, glPopAttrib above and below). glMaterial*, glColorMaterial, glFrontFace, the
- * matrices, fog, culling, blending and the depth test do not. */
-#define SIS315_LIGHT_TRIGGER(name, slot, params, args)                                               \
+/* The entry points of SIS315_TRIGGER_ENTRIES: every call validates [C:zlitcm, zlitcm2]. glMaterial*,
+ * glColorMaterial, glFrontFace, the matrices, fog, culling, blending, the depth and alpha tests,
+ * texture parameters and images, the pixel transfer and store calls, the vertex arrays, the
+ * current attributes and the list calls themselves do not (a list replays what it holds). */
+#define SIS315_TRIGGER_WRAPPER(name, params, args)                                                    \
     static void GLAPIENTRY gl_##name params                                                          \
     {                                                                                                \
         GLcontext *ctx;                                                                              \
         struct sis315_render *r = wrapped(&ctx);                                                     \
         if (!r) { _mesa_##name args; return; }                                                       \
-        ((void (GLAPIENTRY *) params)r->saved[slot]) args;                                           \
+        ((void (GLAPIENTRY *) params)r->saved[SAVED_T_##name]) args;                                 \
         if (outside_begin_end(ctx)) r->light_pending = 1;                                            \
     }
-SIS315_LIGHT_TRIGGER(Lightf, SAVED_GL_LIGHTF, (GLenum l, GLenum p, GLfloat v), (l, p, v))
-SIS315_LIGHT_TRIGGER(Lighti, SAVED_GL_LIGHTI, (GLenum l, GLenum p, GLint v), (l, p, v))
-SIS315_LIGHT_TRIGGER(LightModelf, SAVED_GL_LIGHTMODELF, (GLenum p, GLfloat v), (p, v))
-SIS315_LIGHT_TRIGGER(LightModelfv, SAVED_GL_LIGHTMODELFV, (GLenum p, const GLfloat *v), (p, v))
-SIS315_LIGHT_TRIGGER(LightModeli, SAVED_GL_LIGHTMODELI, (GLenum p, GLint v), (p, v))
-SIS315_LIGHT_TRIGGER(LightModeliv, SAVED_GL_LIGHTMODELIV, (GLenum p, const GLint *v), (p, v))
-SIS315_LIGHT_TRIGGER(ShadeModel, SAVED_GL_SHADEMODEL, (GLenum m), (m))
-SIS315_LIGHT_TRIGGER(ColorMask, SAVED_GL_COLORMASK, (GLboolean a, GLboolean b, GLboolean c, GLboolean d), (a, b, c, d))
-SIS315_LIGHT_TRIGGER(Viewport, SAVED_GL_VIEWPORT, (GLint x, GLint y, GLsizei w, GLsizei h), (x, y, w, h))
-#undef SIS315_LIGHT_TRIGGER
-/* Round 9: the colour current as each primitive begins (vbo keeps the latest glColor in its
- * current vertex until it flushes). glBegin is a vertex-format entry: it is replaced in vbo's
- * GLvertexformat, which Mesa installs into the dispatch itself. vbo's glBegin re-enters the
- * dispatch after a state update, so the colour is recorded only when no state update is pending. */
-static void (GLAPIENTRY *vbo_begin)(GLenum); /* vbo's glBegin: one function for every context */
+SIS315_TRIGGER_ENTRIES(SIS315_TRIGGER_WRAPPER)
+#undef SIS315_TRIGGER_WRAPPER
+/* glViewport validates only when the viewport changes [C:zlitcm/cm_probe35, zlitcm2/c2_same16]. */
+static void GLAPIENTRY gl_viewport(GLint x, GLint y, GLsizei w, GLsizei h)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    int changed;
+    if (!r) { _mesa_Viewport(x, y, w, h); return; }
+    changed = ctx->Viewport.X != x || ctx->Viewport.Y != y || ctx->Viewport.Width != w || ctx->Viewport.Height != h;
+    ((void (GLAPIENTRY *)(GLint, GLint, GLsizei, GLsizei))r->saved[SAVED_GL_VIEWPORT])(x, y, w, h);
+    if (changed && outside_begin_end(ctx)) r->light_pending = 1;
+}
+/* glHint validates for GL_PERSPECTIVE_CORRECTION_HINT, GL_GENERATE_MIPMAP_HINT_SGIS and
+ * GL_TEXTURE_COMPRESSION_HINT_ARB with a valid mode [D:0x69100EFC-0x69100FF4; C:zlitcm2/c2_probe40,
+ * c2_probe160-165]; the smoothing and fog hints set other state. */
+static void GLAPIENTRY gl_hint(GLenum target, GLenum mode)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r) { _mesa_Hint(target, mode); return; }
+    ((void (GLAPIENTRY *)(GLenum, GLenum))r->saved[SAVED_GL_HINT])(target, mode);
+    if (outside_begin_end(ctx) && mode >= GL_DONT_CARE && mode <= GL_NICEST &&
+        (target == GL_PERSPECTIVE_CORRECTION_HINT || target == GL_GENERATE_MIPMAP_HINT_SGIS ||
+         target == GL_TEXTURE_COMPRESSION_HINT_ARB))
+        r->light_pending = 1;
+}
+/* glRenderMode validates [D:0x69087471; C:zlitcm2/c2_probe67, c2_probe68, c2_same38]. */
+static GLint GLAPIENTRY gl_render_mode(GLenum mode)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    GLint result;
+    if (!r) return _mesa_RenderMode(mode);
+    result = ((GLint (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_RENDERMODE])(mode);
+    if (outside_begin_end(ctx)) r->light_pending = 1;
+    return result;
+}
+/* Round 10 (spec 5.1): the ICD's colour-material colour (r->cm_colour). glBegin and the colour
+ * calls are vertex-format entries: they are replaced in vbo's GLvertexformat, which Mesa installs
+ * into the dispatch itself (vbo's functions are the same for every context). vbo's glBegin
+ * re-enters the dispatch after a state update, so the batch colour is taken only when no state
+ * update is pending. */
+static void (GLAPIENTRY *vbo_begin)(GLenum);
+static void (GLAPIENTRY *vbo_color3f)(GLfloat, GLfloat, GLfloat);
+static void (GLAPIENTRY *vbo_color3fv)(const GLfloat *);
+static void (GLAPIENTRY *vbo_color4f)(GLfloat, GLfloat, GLfloat, GLfloat);
+static void (GLAPIENTRY *vbo_color4fv)(const GLfloat *);
+static void (GLAPIENTRY *vbo_attr1f)(GLuint, GLfloat);
+static void (GLAPIENTRY *vbo_attr1fv)(GLuint, const GLfloat *);
+static void (GLAPIENTRY *vbo_attr2f)(GLuint, GLfloat, GLfloat);
+static void (GLAPIENTRY *vbo_attr2fv)(GLuint, const GLfloat *);
+static void (GLAPIENTRY *vbo_attr3f)(GLuint, GLfloat, GLfloat, GLfloat);
+static void (GLAPIENTRY *vbo_attr3fv)(GLuint, const GLfloat *);
+static void (GLAPIENTRY *vbo_attr4f)(GLuint, GLfloat, GLfloat, GLfloat, GLfloat);
+static void (GLAPIENTRY *vbo_attr4fv)(GLuint, const GLfloat *);
+/* The current colour as vbo holds it (its vertex in progress, else the context's). */
+static void current_colour(GLcontext *ctx, float *d)
+{
+    struct vbo_exec_context *exec = &vbo_context(ctx)->exec;
+    unsigned size = exec->vtx.attrsz[VBO_ATTRIB_COLOR0];
+    const GLfloat *c = size ? exec->vtx.attrptr[VBO_ATTRIB_COLOR0] : ctx->Current.Attrib[VERT_ATTRIB_COLOR0];
+    d[0] = c[0];
+    d[1] = !size || size > 1 ? c[1] : 0.0f;
+    d[2] = !size || size > 2 ? c[2] : 0.0f;
+    d[3] = !size || size > 3 ? c[3] : 1.0f;
+}
+/* A batch's colour: the ICD's colour-material colour as the batch begins, which a pending
+ * validation takes from the current colour first [C:zlitva, the a_* and l_* marks]. */
+static void open_batch(GLcontext *ctx, struct sis315_render *r)
+{
+    if (r->batch_open) return;
+    if (r->light_pending) current_colour(ctx, r->cm_colour);
+    memcpy(r->batch_colour, r->cm_colour, sizeof r->batch_colour);
+    r->batch_open = 1;
+}
+/* glColorMaterial does not validate, but with GL_COLOR_MATERIAL on it takes the current colour
+ * [D:0x69100637-0x69100656; C:zlitcm/cm_probe0]. */
+static void GLAPIENTRY gl_color_material(GLenum face, GLenum mode)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r) { _mesa_ColorMaterial(face, mode); return; }
+    ((void (GLAPIENTRY *)(GLenum, GLenum))r->saved[SAVED_GL_COLORMATERIAL])(face, mode);
+    if (outside_begin_end(ctx) && ctx->Light.ColorMaterialEnabled) current_colour(ctx, r->cm_colour);
+}
 static void GLAPIENTRY gl_begin(GLenum mode)
 {
     GLcontext *ctx;
     struct sis315_render *r = wrapped(&ctx);
-    if (!r) { vbo_begin(mode); return; }
-    if (outside_begin_end(ctx) && !ctx->NewState) {
-        struct vbo_exec_context *exec = &vbo_context(ctx)->exec;
-        unsigned size = exec->vtx.attrsz[VBO_ATTRIB_COLOR0];
-        const GLfloat *c = size ? exec->vtx.attrptr[VBO_ATTRIB_COLOR0] : ctx->Current.Attrib[VERT_ATTRIB_COLOR0];
-        if (r->begins < SIS315_RENDER_BEGINS) {
-            float *d = r->begin_colour[r->begins];
-            d[0] = c[0];
-            d[1] = !size || size > 1 ? c[1] : 0;
-            d[2] = !size || size > 2 ? c[2] : 0;
-            d[3] = !size || size > 3 ? c[3] : 1;
-        }
-        if (r->begins <= SIS315_RENDER_BEGINS) r->begins++;
-    }
+    if (r && outside_begin_end(ctx) && !ctx->NewState) open_batch(ctx, r);
     vbo_begin(mode);
 }
+/* glColor* outside glBegin/glEnd sets the colour-material colour; inside, it is a vertex's colour
+ * only [C:zlitva/l_between, zlitxp exploration: i_two, i_next, i_nov, v_lo]. */
+static void cm_record(unsigned n, GLfloat x, GLfloat y, GLfloat z, GLfloat w)
+{
+    GLcontext *ctx;
+    struct sis315_render *r = wrapped(&ctx);
+    if (!r || !outside_begin_end(ctx)) return;
+    r->cm_colour[0] = x;
+    r->cm_colour[1] = n > 1 ? y : 0.0f;
+    r->cm_colour[2] = n > 2 ? z : 0.0f;
+    r->cm_colour[3] = n > 3 ? w : 1.0f;
+}
+static void GLAPIENTRY gl_color3f(GLfloat x, GLfloat y, GLfloat z) { cm_record(3, x, y, z, 1); vbo_color3f(x, y, z); }
+static void GLAPIENTRY gl_color3fv(const GLfloat *v) { cm_record(3, v[0], v[1], v[2], 1); vbo_color3fv(v); }
+static void GLAPIENTRY gl_color4f(GLfloat x, GLfloat y, GLfloat z, GLfloat w) { cm_record(4, x, y, z, w); vbo_color4f(x, y, z, w); }
+static void GLAPIENTRY gl_color4fv(const GLfloat *v) { cm_record(4, v[0], v[1], v[2], v[3]); vbo_color4fv(v); }
+/* A display list replays glColor as glVertexAttrib*NV of attribute 3 (Mesa 6.5.3 dlist.c). */
+static void GLAPIENTRY gl_attr1f(GLuint i, GLfloat x)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(1, x, 0, 0, 1);
+    vbo_attr1f(i, x);
+}
+static void GLAPIENTRY gl_attr1fv(GLuint i, const GLfloat *v)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(1, v[0], 0, 0, 1);
+    vbo_attr1fv(i, v);
+}
+static void GLAPIENTRY gl_attr2f(GLuint i, GLfloat x, GLfloat y)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(2, x, y, 0, 1);
+    vbo_attr2f(i, x, y);
+}
+static void GLAPIENTRY gl_attr2fv(GLuint i, const GLfloat *v)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(2, v[0], v[1], 0, 1);
+    vbo_attr2fv(i, v);
+}
+static void GLAPIENTRY gl_attr3f(GLuint i, GLfloat x, GLfloat y, GLfloat z)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(3, x, y, z, 1);
+    vbo_attr3f(i, x, y, z);
+}
+static void GLAPIENTRY gl_attr3fv(GLuint i, const GLfloat *v)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(3, v[0], v[1], v[2], 1);
+    vbo_attr3fv(i, v);
+}
+static void GLAPIENTRY gl_attr4f(GLuint i, GLfloat x, GLfloat y, GLfloat z, GLfloat w)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(4, x, y, z, w);
+    vbo_attr4f(i, x, y, z, w);
+}
+static void GLAPIENTRY gl_attr4fv(GLuint i, const GLfloat *v)
+{
+    if (i == VERT_ATTRIB_COLOR0) cm_record(4, v[0], v[1], v[2], v[3]);
+    vbo_attr4fv(i, v);
+}
+#define SIS315_VTXFMT_HOOKS(X)                                                                        \
+    X(Color3f, vbo_color3f, gl_color3f) X(Color3fv, vbo_color3fv, gl_color3fv)                       \
+    X(Color4f, vbo_color4f, gl_color4f) X(Color4fv, vbo_color4fv, gl_color4fv)                       \
+    X(VertexAttrib1fNV, vbo_attr1f, gl_attr1f) X(VertexAttrib1fvNV, vbo_attr1fv, gl_attr1fv)         \
+    X(VertexAttrib2fNV, vbo_attr2f, gl_attr2f) X(VertexAttrib2fvNV, vbo_attr2fv, gl_attr2fv)         \
+    X(VertexAttrib3fNV, vbo_attr3f, gl_attr3f) X(VertexAttrib3fvNV, vbo_attr3fv, gl_attr3fv)         \
+    X(VertexAttrib4fNV, vbo_attr4f, gl_attr4f) X(VertexAttrib4fvNV, vbo_attr4fv, gl_attr4fv)
 static void GLAPIENTRY gl_clear_stencil(GLint value)
 {
     GLcontext *ctx;
@@ -284,6 +469,7 @@ static void GLAPIENTRY gl_clear_stencil(GLint value)
     }
     if (r) ((void (GLAPIENTRY *)(GLint))r->saved[SAVED_GL_CLEARSTENCIL])(value);
     else _mesa_ClearStencil(value);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_func(GLenum func, GLint ref, GLuint mask)
 {
@@ -292,6 +478,7 @@ static void GLAPIENTRY gl_stencil_func(GLenum func, GLint ref, GLuint mask)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLint, GLuint))r->saved[SAVED_GL_STENCILFUNC])(func, ref, mask);
     else _mesa_StencilFunc(func, ref, mask);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_op(GLenum fail, GLenum zfail, GLenum zpass)
 {
@@ -300,6 +487,7 @@ static void GLAPIENTRY gl_stencil_op(GLenum fail, GLenum zfail, GLenum zpass)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLenum))r->saved[SAVED_GL_STENCILOP])(fail, zfail, zpass);
     else _mesa_StencilOp(fail, zfail, zpass);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_mask(GLuint mask)
 {
@@ -308,6 +496,7 @@ static void GLAPIENTRY gl_stencil_mask(GLuint mask)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLuint))r->saved[SAVED_GL_STENCILMASK])(mask);
     else _mesa_StencilMask(mask);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_pop_attrib(void)
 {
@@ -323,7 +512,8 @@ static void GLAPIENTRY gl_pop_attrib(void)
  * glStencilFuncSeparate, glStencilOpSeparate, glStencilMaskSeparate, their ATI forms and
  * glActiveStencilFaceEXT [C:zgpa]), so it has no behaviour to copy. Mesa 6.5.3 implements them and
  * CiukiOS keeps them (owner rule: no feature gated); as a CiukiOS addition they re-derive the shadow
- * as the one-face calls do, so its top byte follows the front write mask whichever entry set it. */
+ * as the one-face calls do, so its top byte follows the front write mask whichever entry set it, and
+ * (round 10) mark the lighting validation pending as the one-face calls do. */
 static void GLAPIENTRY gl_stencil_func_separate(GLenum face, GLenum func, GLint ref, GLuint mask)
 {
     GLcontext *ctx;
@@ -331,6 +521,7 @@ static void GLAPIENTRY gl_stencil_func_separate(GLenum face, GLenum func, GLint 
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLint, GLuint))r->saved[SAVED_GL_STENCILFUNCSEP])(face, func, ref, mask);
     else _mesa_StencilFuncSeparate(face, func, ref, mask);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_op_separate(GLenum face, GLenum fail, GLenum zfail, GLenum zpass)
 {
@@ -339,6 +530,7 @@ static void GLAPIENTRY gl_stencil_op_separate(GLenum face, GLenum fail, GLenum z
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLenum, GLenum, GLenum))r->saved[SAVED_GL_STENCILOPSEP])(face, fail, zfail, zpass);
     else _mesa_StencilOpSeparate(face, fail, zfail, zpass);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
 {
@@ -347,6 +539,7 @@ static void GLAPIENTRY gl_stencil_mask_separate(GLenum face, GLuint mask)
     if (r && outside_begin_end(ctx)) r->zs_derive = 1;
     if (r) ((void (GLAPIENTRY *)(GLenum, GLuint))r->saved[SAVED_GL_STENCILMASKSEP])(face, mask);
     else _mesa_StencilMaskSeparate(face, mask);
+    if (r && outside_begin_end(ctx)) r->light_pending = 1; /* [C:zlitcm2] */
 }
 
 /* Round 6, the pixel operations (vendor harness scenes zpx, zpx_copy, zpx_bitmap). sisgl.dll draws
@@ -471,6 +664,7 @@ static void GLAPIENTRY gl_bitmap(GLsizei w, GLsizei h, GLfloat xorig, GLfloat yo
     ((void (GLAPIENTRY *)(GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat, const GLubyte *))r->saved[SAVED_GL_BITMAP])(
         w, h, xorig, yorig, xmove, ymove, bits);
     r->bm_orig = 0;
+    if (outside_begin_end(ctx)) r->light_pending = 1; /* every glBitmap validates [C:zlitcm2/c2_probe121] */
 }
 
 /* ---- texture heap ------------------------------------------------------------------------ */
@@ -765,17 +959,18 @@ static void material_side(GLcontext *ctx, unsigned back, struct sis315_material 
     copy4(m->emission, a[MAT_ATTRIB_FRONT_EMISSION + back]);
     m->shininess = a[MAT_ATTRIB_FRONT_SHININESS + back][0];
 }
-/* The colour-material components of the material words: the ICD's are the current colour as the
- * primitive begins [C:zlit/l_cm_*, zlit2/m_cm_tex, m_off_after_cm]; Mesa's lighting stage has moved
- * its own material to the batch's last vertex by the time this stage runs. */
+/* The colour-material components of the material words: the ICD's are its colour-material colour
+ * as the batch begins (round 10, r->batch_colour) [C:zlit/l_cm_*, zlit2/m_cm_tex, m_off_after_cm,
+ * zlitva]; Mesa's lighting stage has moved its own material to the batch's last vertex by the time
+ * this stage runs. */
 static const GLuint cm_bit[4] = {MAT_BIT_FRONT_AMBIENT, MAT_BIT_FRONT_DIFFUSE, MAT_BIT_FRONT_SPECULAR,
                                  MAT_BIT_FRONT_EMISSION};
 static float *material_component(struct sis315_material *m, unsigned k)
 {
     return k == 0 ? m->ambient : k == 1 ? m->diffuse : k == 2 ? m->specular : m->emission;
 }
-/* c: the colour at the primitive's glBegin with GL_COLOR_MATERIAL on (0 otherwise). The components
- * the mode tracks take c; the ones it no longer tracks keep the colour of the last glBegin that did
+/* c: the batch's colour-material colour with GL_COLOR_MATERIAL on (0 otherwise). The components
+ * the mode tracks take c; the ones it no longer tracks keep the colour of the last batch that did
  * [C:zlitcm/cm_probe0, zlit2/m_tex2], unless a glMaterial call changed them since. */
 static void cm_material(GLcontext *ctx, struct sis315_render *r, struct sis315_lighting *L, const GLfloat *c)
 {
@@ -818,7 +1013,7 @@ static int lighting_state(GLcontext *ctx, struct sis315_render *r, struct sis315
     sis315_default_lighting(L);
     material_side(ctx, 0, &L->front);
     material_side(ctx, 1, &L->back);
-    cm_material(ctx, r, L, ctx->Light.ColorMaterialEnabled ? ctx->Current.Attrib[VERT_ATTRIB_COLOR0] : 0);
+    cm_material(ctx, r, L, ctx->Light.ColorMaterialEnabled ? r->batch_colour : 0);
     copy4(L->model_ambient, ctx->Light.Model.Ambient);
     L->two_side = ctx->Light.Model.TwoSide ? 1u : 0u;
     L->front_cw = ctx->Polygon.FrontFace == GL_CW;
@@ -868,7 +1063,10 @@ static int lighting_state(GLcontext *ctx, struct sis315_render *r, struct sis315
 }
 
 /* The whole state of a batch, or 0 when anything is outside the hardware path. lit: the batch is
- * lit on the chip (spec 5.1) when the GL state allows it; 0 when Mesa lights it. */
+ * lit on the chip (spec 5.1) when the GL state allows it; 0 when Mesa lights it. Round 10:
+ * GL_MULTISAMPLE is not refused: Mesa 6.5.3's visuals have no sample buffers, so it has no effect
+ * (GL 1.3 section 3.2.1; Mesa's own path never reads it), and sisgl.dll draws on the chip with it
+ * on, its initial state [C:zlitcm2/c2_probe191]. */
 static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315_state *st,
                           const struct gl_texture_object *obj[SIS315_UNITS], int lit)
 {
@@ -886,7 +1084,7 @@ static int hardware_state(GLcontext *ctx, struct sis315_render *r, struct sis315
         ctx->Polygon.OffsetFill || ctx->Polygon.SmoothFlag || ctx->Polygon.StippleFlag ||
         ctx->Line.Width != 1.0f || ctx->Line.SmoothFlag || ctx->Line.StippleFlag ||
         ctx->Point.Size != 1.0f || ctx->Point.SmoothFlag || ctx->Point._Attenuated ||
-        ctx->Point.PointSprite || ctx->Multisample.Enabled ||
+        ctx->Point.PointSprite ||
         (ctx->Visual.depthBits && (unsigned)ctx->Visual.depthBits != depth_bits) ||
         (ctx->Visual.stencilBits && r->target.depth_mode != SIS315_Z24S8))
         return 0;
@@ -1271,10 +1469,9 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     int e = 0, placed = 1, lit;
     unsigned vw;
     (void)stage;
-    unsigned begins;
     if (!r) return GL_TRUE;
-    begins = r->begins;
-    r->begins = 0;
+    open_batch(ctx, r);   /* a draw without glBegin: the colour at the draw */
+    r->batch_open = 0;
     zs_validate(ctx, r);
     lit = chip_lighting_ok(ctx, vb);
     placed = hardware_state(ctx, r, &st, obj, lit) && inputs_ok(vb, st.textures);
@@ -1299,27 +1496,11 @@ static GLboolean run(GLcontext *ctx, struct tnl_pipeline_stage *stage)
                       vw > 8u ? SIS315_MAX_PACKET_WORDS / vw / 6u * 6u : BATCH,
                       &tnl->tmp_inputs[_TNL_ATTRIB_NORMAL], &tnl->tmp_inputs[_TNL_ATTRIB_COLOR0]};
     stage_data.n = 0;
-    {
-        /* The colour-material words of each primitive: the colour current at its glBegin (the
-         * recorded ones in order; vertex arrays and display lists have none: the current colour). */
-        const GLfloat *applied = ctx->Current.Attrib[VERT_ATTRIB_COLOR0];
-        unsigned k = 0;
-        for (GLuint i = 0; i < vb->PrimitiveCount && !e; ++i) {
-            if (ctx->Light.ColorMaterialEnabled && vb->Primitive[i].begin) {
-                const GLfloat *c = begins <= SIS315_RENDER_BEGINS && k < begins ? r->begin_colour[k] : applied;
-                ++k;
-                if (memcmp(c, applied, 4 * sizeof *c)) {
-                    e = drain(r, &st);
-                    material_side(ctx, 0, &st.light.front);
-                    material_side(ctx, 1, &st.light.back);
-                    cm_material(ctx, r, &st.light, c);
-                    applied = c;
-                }
-            }
-            if (!e) e = primitive(&w, &vb->Primitive[i]);
-        }
-        if (!e) cm_after(ctx, r, &tnl->tmp_inputs[_TNL_ATTRIB_COLOR0], vb->Count);
-    }
+    /* Round 10: one colour-material colour for the whole batch (r->batch_colour, in
+     * lighting_state): the ICD neither splits a batch nor changes its material words at a later
+     * glBegin [C:zlitva]. */
+    for (GLuint i = 0; i < vb->PrimitiveCount && !e; ++i) e = primitive(&w, &vb->Primitive[i]);
+    if (!e) cm_after(ctx, r, &tnl->tmp_inputs[_TNL_ATTRIB_COLOR0], vb->Count);
     if (!e) e = drain(r, &st);
     if (!e) {
         /* The context's lighting words after this draw (spec 5.1). */
@@ -1493,6 +1674,8 @@ static int hardware_bitmap(GLcontext *ctx, struct sis315_render *r, GLsizei widt
     th = sis315_bitmap_extent((unsigned)height, 0);
     pitch = sis315_bitmap_pitch(tw);
     bytes = (pitch * th + 15u) & ~15u;
+    open_batch(ctx, r);   /* round 10: a draw without glBegin */
+    r->batch_open = 0;
     for (int attempt = 0; attempt < 2; ++attempt) {
         int placed = hardware_state(ctx, r, &st, obj, 0);
         for (unsigned u = 0; u < st.textures && placed; ++u) placed = !texture_place(r, obj[u], &st.tex[u]);
@@ -1657,25 +1840,30 @@ int sis315_render_install(GLcontext *ctx, struct sis315_render *r)
         r->saved[SAVED_GL_LIGHTIV] = (void *)GET_Lightiv(exec);
         SET_Lightfv(exec, gl_lightfv);
         SET_Lightiv(exec, gl_lightiv);
-#define SIS315_LIGHT_SET(name, slot) r->saved[slot] = (void *)GET_##name(exec); SET_##name(exec, gl_##name);
-        SIS315_LIGHT_SET(Lightf, SAVED_GL_LIGHTF)
-        SIS315_LIGHT_SET(Lighti, SAVED_GL_LIGHTI)
-        SIS315_LIGHT_SET(LightModelf, SAVED_GL_LIGHTMODELF)
-        SIS315_LIGHT_SET(LightModelfv, SAVED_GL_LIGHTMODELFV)
-        SIS315_LIGHT_SET(LightModeli, SAVED_GL_LIGHTMODELI)
-        SIS315_LIGHT_SET(LightModeliv, SAVED_GL_LIGHTMODELIV)
-        SIS315_LIGHT_SET(ShadeModel, SAVED_GL_SHADEMODEL)
-        SIS315_LIGHT_SET(ColorMask, SAVED_GL_COLORMASK)
-        SIS315_LIGHT_SET(Viewport, SAVED_GL_VIEWPORT)
-#undef SIS315_LIGHT_SET
+#define SIS315_TRIGGER_SET(name, params, args)                                                        \
+        r->saved[SAVED_T_##name] = (void *)GET_##name(exec); SET_##name(exec, gl_##name);
+        SIS315_TRIGGER_ENTRIES(SIS315_TRIGGER_SET)
+#undef SIS315_TRIGGER_SET
+        r->saved[SAVED_GL_VIEWPORT] = (void *)GET_Viewport(exec);
+        SET_Viewport(exec, gl_viewport);
+        r->saved[SAVED_GL_HINT] = (void *)GET_Hint(exec);
+        SET_Hint(exec, gl_hint);
+        r->saved[SAVED_GL_RENDERMODE] = (void *)GET_RenderMode(exec);
+        SET_RenderMode(exec, gl_render_mode);
+        r->saved[SAVED_GL_COLORMATERIAL] = (void *)GET_ColorMaterial(exec);
+        SET_ColorMaterial(exec, gl_color_material);
         {
             struct vbo_exec_context *vx = &vbo_context(ctx)->exec;
             r->saved[SAVED_GL_BEGIN] = (void *)vx->vtxfmt.Begin;
             vbo_begin = vx->vtxfmt.Begin;
             vx->vtxfmt.Begin = gl_begin;
+#define SIS315_VTXFMT_HOOK(field, saved, hook) saved = vx->vtxfmt.field; vx->vtxfmt.field = hook;
+            SIS315_VTXFMT_HOOKS(SIS315_VTXFMT_HOOK)
+#undef SIS315_VTXFMT_HOOK
             _mesa_install_exec_vtxfmt(ctx, &vx->vtxfmt);
         }
-        r->begins = 0;
+        r->cm_colour[0] = r->cm_colour[1] = r->cm_colour[2] = r->cm_colour[3] = 1.0f; /* GL's initial colour */
+        r->batch_open = 0;
         r->vmat_valid = 0;
         SET_Enable(exec, gl_enable);
         SET_Disable(exec, gl_disable);
@@ -1757,19 +1945,19 @@ void sis315_render_uninstall(GLcontext *ctx)
                                                       const GLubyte *))r->saved[SAVED_GL_BITMAP]);
             SET_Lightfv(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, const GLfloat *))r->saved[SAVED_GL_LIGHTFV]);
             SET_Lightiv(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, const GLint *))r->saved[SAVED_GL_LIGHTIV]);
-            SET_Lightf(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLfloat))r->saved[SAVED_GL_LIGHTF]);
-            SET_Lighti(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum, GLint))r->saved[SAVED_GL_LIGHTI]);
-            SET_LightModelf(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLfloat))r->saved[SAVED_GL_LIGHTMODELF]);
-            SET_LightModelfv(ctx->Exec, (void (GLAPIENTRY *)(GLenum, const GLfloat *))r->saved[SAVED_GL_LIGHTMODELFV]);
-            SET_LightModeli(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLint))r->saved[SAVED_GL_LIGHTMODELI]);
-            SET_LightModeliv(ctx->Exec, (void (GLAPIENTRY *)(GLenum, const GLint *))r->saved[SAVED_GL_LIGHTMODELIV]);
-            SET_ShadeModel(ctx->Exec, (void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_SHADEMODEL]);
-            SET_ColorMask(ctx->Exec, (void (GLAPIENTRY *)(GLboolean, GLboolean, GLboolean, GLboolean))
-                                         r->saved[SAVED_GL_COLORMASK]);
+#define SIS315_TRIGGER_RESET(name, params, args) SET_##name(ctx->Exec, (void (GLAPIENTRY *) params)r->saved[SAVED_T_##name]);
+            SIS315_TRIGGER_ENTRIES(SIS315_TRIGGER_RESET)
+#undef SIS315_TRIGGER_RESET
             SET_Viewport(ctx->Exec, (void (GLAPIENTRY *)(GLint, GLint, GLsizei, GLsizei))r->saved[SAVED_GL_VIEWPORT]);
+            SET_Hint(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum))r->saved[SAVED_GL_HINT]);
+            SET_RenderMode(ctx->Exec, (GLint (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_RENDERMODE]);
+            SET_ColorMaterial(ctx->Exec, (void (GLAPIENTRY *)(GLenum, GLenum))r->saved[SAVED_GL_COLORMATERIAL]);
             {
                 struct vbo_exec_context *vx = &vbo_context(ctx)->exec;
                 vx->vtxfmt.Begin = (void (GLAPIENTRY *)(GLenum))r->saved[SAVED_GL_BEGIN];
+#define SIS315_VTXFMT_RESET(field, saved, hook) vx->vtxfmt.field = saved;
+                SIS315_VTXFMT_HOOKS(SIS315_VTXFMT_RESET)
+#undef SIS315_VTXFMT_RESET
                 _mesa_install_exec_vtxfmt(ctx, &vx->vtxfmt);
             }
 #define SIS315_RASTER_RESET(name, params, args) SET_##name(ctx->Exec, _mesa_##name);

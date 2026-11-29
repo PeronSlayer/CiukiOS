@@ -184,9 +184,10 @@ is exact-chip items E11 and E5.
 
 Lead decision 4 of round 9 (driver rule 2): the SiS 315 lights on the chip and `sisgl.dll` uses it; CiukiOS
 programs it as the ICD does. Evidence: the shared scenes `tests/host/sis315_vendor/lit_scenes.inc` (zlit, zlit2,
-zlitv, zlitcm), run by the vendor harness and by Mesa 6.5.3 with the CiukiOS renderer; every mark's lighting words
-and lit vertices are compared by digest (the table `lit_expect`, both classes, 234 marks), and the vendor test
-pins the facts below [C:scene/mark]; the ICD's validation is 0x69023146 [D].
+zlitv, zlitcm) and, round 10, `lit_calls.inc` (zlitva, zlitcm2), run by the vendor harness and by Mesa 6.5.3 with
+the CiukiOS renderer; every mark's lighting words and lit vertices are compared by digest (the table `lit_expect`,
+both classes, 773 marks), and the vendor test pins the facts below [C:scene/mark]; the ICD's validation is
+0x69023146 [D].
 
 **Registers.**
 
@@ -217,39 +218,95 @@ CiukiOS repeats each step with `long double` and an explicit single-precision st
 
 Every value of the 64 colour marks and of the model-view marks matches [C:zlit2/m_col*, m_mv0_*, m_mv1_*, m_mv3_*].
 
-**When the ICD validates** [C:zlitcm, 36 probes, both classes]. Its lighting words (0x9400, 0x9A00, 0x9A04 and the
-separate-specular bits) are recomputed at the next draw after any of these calls:
-- `glLight*` and `glLightModel*`;
-- `glEnable`/`glDisable` of `GL_LIGHTING`, `GL_LIGHTi`, `GL_COLOR_MATERIAL`, `GL_NORMALIZE` and
-  `GL_RESCALE_NORMAL`;
-- `glShadeModel`, `glColorMask`, `glViewport` and `glPopAttrib`.
+**When the ICD validates** [C:zlitcm, 36 probes; round 10 zlitcm2, 198 probes and 50 same-value probes, and the
+vendor-only zlitcap; both classes]. Its lighting words (0x9400, 0x9A00, 0x9A04 and the separate-specular bits) are
+recomputed at the next draw after any call to these entry points, a call that leaves the value unchanged included:
+- `glLight*` and `glLightModel*` (float, integer and vector forms);
+- `glShadeModel`, `glColorMask`, `glPopAttrib` (every attribute mask), `glPopClientAttrib`;
+- `glLineStipple`, `glPolygonStipple`, `glTexGen*`, `glClipPlane`;
+- `glDrawBuffer`, `glReadBuffer`, `glClearAccum`, `glClearDepth`, `glClearStencil`, `glStencilMask`, `glIndexMask`,
+  `glLogicOp`, `glStencilFunc`, `glStencilOp`;
+- `glRenderMode`, `glBitmap` (also with a zero-size bitmap);
+- `glHint` with `GL_PERSPECTIVE_CORRECTION_HINT`, `GL_GENERATE_MIPMAP_HINT_SGIS` or `GL_TEXTURE_COMPRESSION_HINT_ARB`
+  and a valid mode [D:0x69100EFC-0x69100FF4]; the smoothing and fog hints set other state;
+- `glViewport`, only when the viewport changes [C:zlitcm2/c2_same16];
+- `glEnable`/`glDisable` of `GL_LIGHTING`, `GL_COLOR_MATERIAL`, `GL_NORMALIZE`, `GL_RESCALE_NORMAL`,
+  `GL_STENCIL_TEST`, `GL_DITHER`, `GL_LINE_SMOOTH`, `GL_POINT_SMOOTH`, `GL_POLYGON_SMOOTH`, `GL_POLYGON_STIPPLE`,
+  `GL_TEXTURE_GEN_S/T/R/Q`, `GL_AUTO_NORMAL`, every `GL_MAP1_*`/`GL_MAP2_*`, `GL_COLOR_LOGIC_OP`, `GL_INDEX_LOGIC_OP`,
+  `GL_COLOR_SUM_EXT`, `GL_VERTEX_PROGRAM_ARB`;
+- `glEnable` of `GL_LIGHTi` or `GL_CLIP_PLANEi` always, `glDisable` only of an enabled one [D:0x69103F67 (light,
+  bit 0x20), 0x69103EFA-0x6910404C (clip plane, bit 0x01); C:zlitcm2/c2_same10, c2_same20, c2_same46;
+  zlitcap/on_probe0, on_probe9, off_probe0, off_probe4];
+- `glEnable`/`glDisable` of `GL_LINE_STIPPLE` when it changes, on class 0x400 only (bits 0x802; class 0x800 takes
+  another path) [D:0x69103A37-0x69103A9F, 0x6910420C-0x69104269; C:zlitcm2/c2_probe9, c2_same44].
 
-They stay as they were after `glMaterial*`, `glColorMaterial`, `glFrontFace`, matrix calls, fog, culling, blending
-and the depth test. The dirty bits 0x01 and 0x20 of context word 0x38F4 gate the validation [D:0x690973F6], and
-`glColorMaterial` sets neither [D:0x691005DE]. Consequences:
+They stay as they were after `glMaterial*`, `glColorMaterial`, `glFrontFace`, `glCullFace`, the matrix calls (every
+mode, `glDepthRange`, the transpose forms), fog, blending (`glBlendFunc`, `glBlendColorEXT`,
+`glBlendEquationEXT`), the depth and alpha tests, `glLineWidth`, `glPointSize`, `glPolygonMode`, `glPolygonOffset`,
+`glScissor`, the texture parameter, environment, image and object calls, the pixel transfer, store, map and zoom
+calls, `glReadPixels`, `glDrawPixels`, `glCopyPixels`, `glRasterPos*`, `glWindowPos*`, the current attributes
+(`glColor`, `glNormal`, `glTexCoord`, `glIndex`, `glEdgeFlag`, `glSecondaryColorEXT`, `glFogCoordEXT`,
+`glMultiTexCoord`), the vertex-array and client-state calls, `glActiveTextureARB`, `glClientActiveTextureARB`,
+`glPointParameter*ARB`, `glSampleCoverageARB`, the evaluator map definitions, the selection-name calls in render
+mode, `glClear`, `glFlush`, `glFinish`, the queries, and `glEnable`/`glDisable` of the alpha test, blending,
+culling, the depth test, fog, the scissor test, texturing (1D, 2D, 3D, cube map), polygon offset,
+`GL_MULTISAMPLE` and its sample modes, and `GL_VERTEX_PROGRAM_POINT_SIZE/TWO_SIDE_ARB`. A display list replays
+what it holds: compiling a trigger does not validate, executing or replaying it does [C:zlitcm2/c2_probe166-168].
+The calls zlitcm2 does not cover are drawing calls (`glBegin`, vertices, `glDrawArrays`/`glDrawElements`,
+`glRect*`, `glEvalMesh*`, `glEvalCoord*`, `glEvalPoint*`, `glArrayElement`), which validate when one is pending
+anyway, `glAccum` without an accumulation buffer (an error), and the vendor extensions Mesa 6.5.3 does not provide
+(`GL_ATI_*`, `GL_NV_vertex_array_range`, `GL_KTX_buffer_region`, the ARB vertex-program entry points).
+
+The dirty bits 0x01 and 0x20 of context word 0x38F4 gate the validation [D:0x690973F6]; the triggers set them
+directly (`or [ctx+0x38F4], 1`: `glClearDepth` 0x691004B5, `glStencilMask` 0x691022FF, `glIndexMask` 0x6910104D,
+`glDrawBuffer` 0x69100885, `glLogicOp` 0x691018DA, `glStencilFunc` 0x6910238F, `glStencilOp` 0x6910247C,
+`glPopClientAttrib` 0x691050B0, `glClipPlane` 0x6908C84F, `glRenderMode` 0x69087471) or through state that
+leads to them (`glLineStipple`, `glPolygonStipple`, `glBitmap`: 0x802/0x804); `glColorMaterial` sets neither
+[D:0x691005DE], and `glLineWidth`, `glDepthMask` and `glDepthFunc` set others (0x6, 0x80). Consequences:
 - A `glColorMaterial` mode change alone keeps the sources of the earlier mode [C:zlit/l_cm_d, l_cm_a, l_cm_s,
   l_cm_e].
 - The separate-specular bits (0x8B04 bit 18, class 0x800 also 0x8B00 bit 4) are set by a lit validation with
   `GL_SEPARATE_SPECULAR_COLOR` and cleared only by an unlit one [D:0x690231D1, 0x690232D7, 0x69023414, 0x690233F9;
   C:zlit/l_cm_ad].
-- The colour-material components of the material words are the current colour at the primitive's `glBegin`, for
-  the components the mode tracks then; a component it stops tracking keeps that value [C:zlit2/m_cm_tex, m_tex2,
-  zlitcm/cm_probe0].
 - The rescale factor (1 / |third column of the inverse|) is recomputed only when a changed model-view that is not
   the identity is validated with `GL_RESCALE_NORMAL` on; it is 0 until then [D:0x6908C99E; C:zlit2/m_rescale_id,
   m_rescale_s2, zlit/l_rescale].
 - Per-point materials between `glBegin` and `glEnd` send each point as its own draw [C:zlitv/v_lit, zvc/v_lit].
 
+**The colour-material colour** (round 10) [C:zlitva, both classes; `test_sis315_vendor.py`
+`test_colour_material_colour`]. With `GL_COLOR_MATERIAL` the lit layout carries each vertex's colour (Section 4),
+and the material words carry, for the components the mode tracks, one colour per batch that the ICD keeps:
+- a lighting validation takes the current colour, including a colour set between `glBegin` and `glEnd` or by a
+  replayed display list [C:zlitva/v_im_after, v_li_after];
+- `glColor*` outside `glBegin`/`glEnd`, immediate or replayed from a list, sets it [C:zlitva/i_nov, l_outside,
+  r_c1, v_lo]; `glColorMaterial` with `GL_COLOR_MATERIAL` on takes the current colour [D:0x69100637-0x69100656;
+  C:zlitcm/cm_probe0];
+- colours between `glBegin` and `glEnd` (immediate, `glArrayElement` or a list) and colour arrays do not set it,
+  and a colour array leaves the current colour unchanged [C:zlitva/i_next, l_after, r_plain, a_after, v_ar_after];
+- a batch keeps the colour of its first `glBegin` (or of the draw, for vertex arrays): a `glColor` between two
+  primitives of one batch neither ends the batch nor changes its words [C:zlitva/i_two, l_between, a_mixed];
+  `glFlush` and `glFinish` end a batch [C:zlitva/i_flush];
+- a component the mode stops tracking keeps that colour [C:zlit2/m_cm_tex, m_tex2, zlitcm/cm_probe0].
+Vertex arrays therefore take the current colour at the draw (`glDrawArrays`, `glDrawElements`,
+`glMultiDrawArraysEXT`, `glLockArraysEXT`) [C:zlitva/a_*], and display lists the colour their own `glColor` calls
+outside `glBegin`/`glEnd` set, else the colour current when the list is called [C:zlitva/l_*].
+
 **CiukiOS** (`sis315_emit.c` `sis315_light_validate`, `sis315_render.c`):
 - the same words, derived from Mesa's GL state;
-- the validation runs only after the calls listed above: dispatch wrappers set the pending flag after Mesa's own
-  call, which draws the earlier vertices first;
-- the colour at each `glBegin` is recorded through vbo's vertex format;
+- the validation runs only after the calls listed above (`SIS315_TRIGGER_ENTRIES` and the wrappers of
+  `glEnable`/`glDisable` (`light_cap`), `glViewport`, `glHint`, `glRenderMode`, the stencil calls, `glPopAttrib`
+  and `glBitmap`): each wrapper sets the pending flag after Mesa's own call, which draws the earlier vertices first;
+  a display list executes the wrappers when it runs, not when it is compiled, as the ICD;
+- the colour-material colour is kept as the ICD keeps it: `glBegin`, `glColor*` and `glVertexAttrib*NV` (attribute
+  3, the form Mesa's display lists replay `glColor` in) are replaced in vbo's `GLvertexformat`, `glColorMaterial` in
+  the dispatch, and each batch takes one colour;
 - the ICD's rescale factor and eye-space values, and per-point material draws.
 
 A batch whose model-view is not affine or not invertible is lit by Mesa and drawn unlit. Mesa 6.5.3's
-immediate-mode per-vertex material arrays were broken upstream (all of them aliased the first material); the build
-copy carries upstream's later computation (`third_party/mesa-6.5.3-historical/PATCHES.md` item 57).
+per-vertex material arrays were broken upstream, in immediate mode (all of them aliased the first material) and in
+display lists (they were bound to arrays the lighting stage does not read); the build copy carries upstream's fixes
+(`third_party/mesa-6.5.3-historical/PATCHES.md` items 57 and 60), so a list's materials draw as in immediate mode
+[`tests/host/sis315_mesa_test.c`: the list's per-point draws equal immediate mode's; lit triangles identical].
 
 **Recorded deviations** (rows `LIT_DEVIATES`):
 - Flat shading: the ICD sends each vertex its own normal and colour; CiukiOS sends the provoking (last) vertex's for
@@ -257,6 +314,16 @@ copy carries upstream's later computation (`third_party/mesa-6.5.3-historical/PA
 - `glRotatef` about an oblique axis: its model-view words differ from Mesa's by a few ulps. Derived from the
   vendor's own model-view words, the lighting words are the vendor's (`tests/host/sis315_test.c`, round 9)
   [C:zlit2/m_mv2_*].
+- Packet boundaries (round 10): the ICD merges draws that Mesa's pipeline runs separately into one packet
+  (`glMultiDrawArraysEXT`, vertex arrays followed by immediate primitives, a `glColor` between primitives that makes
+  vbo extend its vertex, a display list split by a `glColor`); CiukiOS sends one packet per pipeline run, with the
+  same words [C:zlitva/a_multi, a_mixed, a_then_i, i_two, l_between].
+- A `GL_COMPILE_AND_EXECUTE` list's colour (round 10): the ICD validates its execution with the list's last vertex
+  colour packed to bytes (`0x42C00001` for 0.375), also when the list is replayed later; CiukiOS takes the colour GL
+  defines [C:zlitva/l_compile_execute, l_replay].
+- A display list's per-vertex materials (round 10): the ICD sends the list's points as one draw with the last
+  material; CiukiOS draws them as the ICD draws the same points in immediate mode, per point with each point's
+  material, as GL requires (the upstream fix of PATCHES.md item 60) [C:zlitva/l_materials, i_materials].
 
 Not copied, and left out of the digest: the ICD keeps the fog words 0x9A54-0x9A5C of other modes, 0x9A00's fog
 bits after `glDisable(GL_FOG)` and 0x8B00 bit 9 after texturing, also without lighting [C:fog2/f_off,
@@ -779,7 +846,12 @@ rescaling, flat shading, lines, points, fog, a texture, lighting off), zlit2 (20
 directions under four model-views, 64 colour-conversion marks, two-sided with clockwise front faces, rescaling,
 the textured and colour-material layouts, the unlit words after lighting), zlitv (per-point materials) and
 zlitcm (36 probes of the calls that make the ICD validate its lighting words); vendor only, zbig and zbig2 (long
-primitives in every layout: the largest packet). The DirectDraw stand-in returns from `Lock` the pixel
+primitives in every layout: the largest packet). Round 10 scenes (`tests/host/sis315_vendor/lit_calls.inc`, shared,
+digests in the same table): zlitva (colour material with vertex arrays, display lists, immediate batches and
+validations; per-vertex materials compiled into a list and the same points in immediate mode) and zlitcm2 (198
+probes of the GL calls zlitcm did not probe, each changed and restored before the draw, and 50 same-value probes
+of the trigger entry points); vendor only, zlitcap (`glEnable` of an enabled and `glDisable` of a disabled
+capability, in states CiukiOS draws on Mesa's path). The DirectDraw stand-in returns from `Lock` the pixel
 format the ICD requested at creation (`DDPF_ZBUFFER`, 32 bits for the depth surface), as DirectDraw does.
 Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,

@@ -555,6 +555,7 @@ static int run_scene3(DWORD *tbl, const char *scene)
     if (run_scene7(tbl, scene)) return 1;
     if (lit_scenes(tbl, scene)) return 1;
     if (run_big(tbl, scene)) return 1;
+    if (run_litcap(tbl, scene)) return 1;
     if (run_big2(tbl, scene)) return 1;
     if (!strcmp(scene, "cull")) {
         glEnable(0x0B44);

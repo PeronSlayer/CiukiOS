@@ -36,11 +36,29 @@ SCENES = ['tri', 'clip', 'cull', 'envc', 'filters', 'fog2', 'formats', 'mip', 'm
           'narrow', 'texenv', 'wrap',
           # round 9: the lighting scenes shared with the Mesa test (tests/host/sis315_vendor/lit_scenes.inc)
           # and, vendor only, the largest packets (sisload_lit.inc)
-          'zlit', 'zlit2', 'zlitv', 'zlitcm', 'zbig', 'zbig2']
-LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm')
+          'zlit', 'zlit2', 'zlitv', 'zlitcm', 'zbig', 'zbig2',
+          # round 10: the shared scenes of tests/host/sis315_vendor/lit_calls.inc and, vendor only,
+          # zlitcap (sisload_lit.inc)
+          'zlitva', 'zlitcm2', 'zlitcap']
+LIT_SCENES = ('zlit', 'zlit2', 'zlitv', 'zlitcm', 'zlitva', 'zlitcm2')
 # Round 9, spec 5.1: the zlitcm probes after which sisgl.dll runs its lighting validation (it takes
 # the new glColorMaterial mode); the others leave its words as they were.
 LIT_TRIGGERS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 21, 22, 23, 28, 30, 31, 34, 35}
+# Round 10, spec 5.1: the zlitcm2 probes (lit_calls.inc cm2_probe) after which sisgl.dll validates.
+# Capabilities 4-26 and 169-197 (stencil, dither, smoothing, stipples, clip planes, texture
+# generation, evaluator maps, logic ops, colour sum, vertex programs); 27-30 the integer and model
+# glLight* forms; 40, 164, 165 glHint of the perspective, mipmap and compression hints; 41, 45 the
+# stipples; 55-60 glTexGen*; 67, 68 glRenderMode; 70, 71 glDrawBuffer, glReadBuffer; 74-77 glClear*
+# and glStencilMask; 79 glIndexMask; 83-101 glPopAttrib and glPopClientAttrib; 106-108 glLogicOp and
+# the stencil calls; 121 glBitmap; 157 glClipPlane; 167, 168 a list executing glShadeModel. Probe 9,
+# glEnable/glDisable(GL_LINE_STIPPLE), only on class 0x400 [D:0x69103A57, 0x6910421B].
+LIT_TRIGGERS2 = ({4, 5, 6, 7, 8, 10, 14, 15, 16, 17, 18, 19, 20, 23, 24, 25, 26, 27, 28, 29, 30, 40, 41, 45} |
+                 set(range(55, 61)) | {67, 68, 70, 71, 74, 75, 76, 77, 79} | set(range(83, 102)) |
+                 {106, 107, 108, 121, 157, 164, 165, 167, 168} | set(range(169, 191)) | {195})
+LIT_TRIGGERS2_325 = LIT_TRIGGERS2 | {9}
+# The same-value probes (cm2_same) that validate: all but glDisable of a disabled light (10, 46),
+# clip plane (20) or line stipple (44), and an unchanged glViewport (16).
+LIT_SAME2 = set(range(50)) - {10, 16, 20, 44, 46}
 PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil', '6'),
              ('zslayout', '6'), ('zslayout', '10'), ('zstrigger', '6'),
              # round 5: tests/host/sis315_vendor/zs_orders.inc
@@ -819,7 +837,11 @@ class SiS315Vendor(unittest.TestCase):
         self.assertEqual(seen, set(expect))
         deviations = {k for k, v in expect.items() if v[2] == 'LIT_DEVIATES'}
         self.assertEqual(deviations, {('zlit', 'l_flat'), ('zlitcm', 'cm_probe21')} |
-                         {('zlit2', f'm_mv2_{i}') for i in range(5)})
+                         {('zlit2', f'm_mv2_{i}') for i in range(5)} |
+                         # round 10: packets merged across Mesa pipeline runs, the compile-and-execute
+                         # list colour, a list's per-vertex materials (spec 5.1)
+                         {('zlitva', m) for m in ('a_mixed', 'a_multi', 'a_then_i', 'i_two', 'l_between',
+                                                  'l_compile_execute', 'l_materials', 'l_replay')})
 
     def test_lighting_words(self):
         """Round 9, spec 5.1: the facts the specification cites from the lighting captures."""
@@ -871,6 +893,61 @@ class SiS315Vendor(unittest.TestCase):
             # per-point materials: each point its own draw
             mv = marks(RUN / f'cap.zlitv.{chip}')
             self.assertEqual(sum(1 for r, _ in mv['v_lit'] if r == 'packet'), 26)
+
+    def test_validation_triggers(self):
+        """Round 10, spec 5.1: the GL calls after which sisgl.dll validates its lighting words, for the
+        calls zlitcm did not probe [C:zlitcm2, zlitcap]. Each probe changes a state and restores it with
+        the same entry point before the draw, so only the validation (the colour-material sources of
+        0x9A00 taking GL_DIFFUSE) differs from the base mark."""
+        for chip, cls in CHIPS.items():
+            m = self.capture(f'zlitcm2.{chip}')
+            src = lambda mark: last(m[mark], 0x9A00) & ~0xE0000
+            took = {k for k in range(198) if src(f'c2_probe{k}') != src(f'c2_base{k}')}
+            self.assertEqual(took, LIT_TRIGGERS2_325 if cls == 0x400 else LIT_TRIGGERS2, chip)
+            same = {j for j in range(50) if src(f'c2_same{j}') != src(f'c2_sbase{j}')}
+            self.assertEqual(same, LIT_SAME2, chip)
+            # only the ambient source bit (25) differs: GL_DIFFUSE instead of GL_AMBIENT_AND_DIFFUSE
+            self.assertEqual({src(f'c2_probe{k}') ^ src(f'c2_base{k}') for k in took}, {1 << 25})
+            # vendor only (CiukiOS draws some of these states on Mesa's path): glEnable of an enabled
+            # light, texture generation, map, logic op, stencil test or GL_LIGHTING validates; of an
+            # enabled GL_LINE_STIPPLE it does not; glDisable of a disabled light or clip plane does
+            # not, of the other capabilities it does; 0x1B57 (no capability) does not
+            c = marks(RUN / f'cap.zlitcap.{chip}')
+            changed = lambda pre, i: last(c[f'{pre}_probe{i}'], 0x9A00) != last(c[f'{pre}_base{i}'], 0x9A00)
+            drawn = lambda pre, i: last(c[f'{pre}_base{i}'], 0x9A00) is not None
+            self.assertEqual({i for i in range(10) if drawn('on', i) and changed('on', i)}, {0, 3, 4, 5, 6, 7, 9})
+            self.assertEqual({i for i in range(10) if not drawn('on', i)}, {1, 8})   # clip planes: no lit packet
+            self.assertEqual({i for i in range(8) if changed('off', i)}, {1, 2, 3, 6, 7})
+
+    def test_colour_material_colour(self):
+        """Round 10, spec 5.1: the colour-material colour in sisgl.dll's material words (0x9A10, the
+        diffuse red scaled by 255) [C:zlitva]. A validation takes the current colour, glColor outside
+        glBegin/glEnd (immediate or replayed from a list) sets it, colours inside glBegin/glEnd and
+        colour arrays do not, and a batch keeps the value of its first glBegin."""
+        c0, c1, mid, last5, packed5 = 0x417F0000, 0x436F1000, 0x42FF0000, 0x42BF4000, 0x42C00001
+        expect = {'a_nocolour': c0, 'a_colour': c0, 'a_after': c0, 'a_two': c0, 'a_elements': c0,
+                  'a_multi': c0, 'a_strip': c0, 'a_locked': c0, 'a_element': c0, 'a_mixed': c0,
+                  'l_outside': c1, 'l_inside': c0, 'l_after': c0, 'l_two': c0, 'l_between': c1,
+                  'l_first_current': c0, 'l_array': c1, 'i_two': c0, 'i_two_in': c0, 'i_next': c0,
+                  'i_flush': c0, 'i_nov': c1, 'a_then_i': c0, 'r_inside': c0, 'r_again': c0, 'r_c1': c1,
+                  'r_plain': c1, 'ce_plain': c1, 'ce_after': c1, 'r_outside': c1, 'r_outside_after': c1,
+                  'v_im': c0, 'v_im_after': mid, 'v_ar': c0, 'v_ar_after': c0, 'v_li': c0,
+                  'v_li_after': last5, 'v_lo0': c0, 'v_lo': c1,
+                  # not copied (recorded deviations): a compile-and-execute list's colour, packed to bytes
+                  'l_compile_execute': packed5, 'l_replay': packed5}
+        for chip in CHIPS:
+            m = self.capture(f'zlitva.{chip}')
+            self.assertEqual({k: last(m[k], 0x9A10) for k in expect}, expect, chip)
+            packets = {k: sum(1 for r, _ in w if r == 'packet') for k, w in m.items()}
+            # one packet: two draws merged (glMultiDrawArrays, arrays then immediate, two primitives
+            # with a glColor between, a list split by glColor); glFlush ends a batch
+            for k in ('a_multi', 'a_mixed', 'a_then_i', 'i_two', 'l_between'):
+                self.assertEqual(packets[k], 1, (chip, k))
+            self.assertEqual(packets['i_flush'], 2)
+            # a list's per-vertex materials: one packet, the last material (not copied: CiukiOS draws
+            # them as immediate mode does, eight per-point draws; Mesa 7.0's display-list binding)
+            self.assertEqual((packets['l_materials'], packets['i_materials']), (1, 8))
+            self.assertEqual(last(m['l_materials'], 0x9A40), 0x435F2001)
 
     def test_largest_packet(self):
         """Round 9, lead decision 3: the largest vertex packet sisgl.dll sends is 32868 words (2988

@@ -134,8 +134,16 @@ class SiS315(unittest.TestCase):
         # Round 9: every mark of the shared lighting scenes (tests/host/sis315_vendor/lit_scenes.inc)
         # carries sisgl.dll's lighting words and lit vertices; the seven recorded deviations are
         # flat shading (lead decision 2) and the model-view of glRotatef about an oblique axis.
-        self.assertEqual(result.count("lighting: 227 marks match sisgl.dll's lighting words and lit vertices, "
-                                      "7 recorded deviations"), 2)
+        # Round 10: lit_calls.inc (vertex arrays, display lists, the validation triggers of the
+        # remaining GL calls); eight more deviations: packets merged across Mesa pipeline runs, the
+        # compile-and-execute list colour and a list's per-vertex materials (spec 5.1).
+        self.assertEqual(result.count("lighting: 758 marks match sisgl.dll's lighting words and lit vertices, "
+                                      "15 recorded deviations"), 2)
+        # Round 10: per-vertex materials in display lists (the vbo_save_draw.c backport) draw as in
+        # immediate mode, on the chip (per-point draws) and on Mesa's lighting path (pixels).
+        self.assertEqual(result.count("display-list materials: the list's 8 per-point draws equal immediate "
+                                      "mode's"), 2)
+        self.assertEqual(result.count('display-list materials on lit triangles: identical to immediate mode'), 2)
         self.assertEqual(len(re.findall(r'lighting \(round 9\) +hw batches +2,', result)), 2)
         self.assertEqual(len(re.findall(r'vertex colours \(round 8\) +hw batches +1,', result)), 2)
         self.assertEqual(len(re.findall(r'hw batches +0, sw batches +[1-9]', result)), 2)

@@ -3478,3 +3478,60 @@ Host evidence:
 
 LANE COMPLETE on host evidence (round 9). Hardware items: E1-E15, plus E16 (the chip's lighting) and E17 (its
 provoking vertex).
+
+## Round 26: display-list materials, the colour-material colour, the remaining validation triggers (fx-sis315 round 10, 2026-11-29)
+
+Lead decisions of 2026-11-29 11:44 (directive fx-sis315, Round 10): R9-1 Mesa's matrix arithmetic stays; R9-4
+the ICD's stale fog words and 0x8B00 bit 9 are not copied; R9-5 the shared Mesa fixes merge with this lane.
+
+1. **Display-list materials (upstream backport).** Mesa 6.5.3's `vbo_bind_vertex_list` bound a list's attributes
+   to the arrays of their source indices, so per-vertex materials never reached the lighting stage. The build
+   copy applies upstream e04c58e06842 (2007-09-14, bug 10604), 8fc1a6808d88 (2007-09-20) and the save hunk of
+   a2e6beade196 (2008-05-16) verbatim, with f0676cc4223f (2007-12-28), the display-list leak at context
+   destruction the new host checks exposed (PATCHES.md item 60; a2e6beade196 is also the upstream form of item
+   57). Two host gates fail without it: a list's per-point materials draw exactly as immediate mode, and lit
+   triangles with per-vertex list materials are pixel-identical to immediate mode.
+2. **Colour material for vertex arrays and display lists.** Probed in the vendor harness (scene zlitva, shared
+   with the Mesa test). The ICD keeps one colour-material colour per batch:
+   - a lighting validation takes the current colour;
+   - `glColor*` outside `glBegin`/`glEnd` (immediate or replayed) and `glColorMaterial` set it;
+   - colours inside `glBegin`/`glEnd` and colour arrays do not.
+   So vertex arrays take the colour current at the draw, and display lists the colour their own outside `glColor`
+   sets. The ICD neither splits a batch nor changes its words at a later `glBegin`. That contradicts round 9's
+   per-primitive split, which only single-primitive marks had tested; the split is removed. CiukiOS hooks
+   `glBegin`, `glColor*` and `glVertexAttrib*NV` (the form a Mesa display list replays `glColor` in) in vbo's
+   vertex format, and `glColorMaterial` in the dispatch (PATCHES.md item 64; spec 5.1).
+3. **The remaining validation triggers.** Scene zlitcm2: 198 probes over the GL 1.1 entry points that set state
+   outside `glBegin`/`glEnd` and the state-setting extension entry points both the ICD and Mesa 6.5.3 provide,
+   plus 50 same-value probes; vendor-only zlitcap for the states CiukiOS draws on Mesa's path. Static reads of
+   `glEnable`, `glDisable`, `glHint`, `glColorMaterial` and the direct `or [ctx+0x38F4], 1` sites back them.
+   - New triggers: about thirty capabilities and fifteen entry points. `GL_LINE_STIPPLE` triggers on class 0x400
+     only.
+   - Redundant calls count, except `glDisable` of a disabled light or clip plane and an unchanged `glViewport`.
+   - The CiukiOS wrappers copy the list (spec 5.1).
+4. **Shared-core sanitizer findings, by class** (PATCHES.md items 61-63). The new scenes reached core paths no
+   family had exercised under the nonrecovering sanitizers:
+   - `NULL + offset` for client arrays and indices (`glArrayElement`, `glDrawElements`, split and rebase);
+   - the `glArrayElement` dispatch through generic function types;
+   - signed shifts into the sign bit (polygon stipple, `glLoadMatrix`, the 8888 pack macros, the span clipper).
+   Each was fixed for its whole class in the core. `tests/host/test_gpuhist.py` passes with them.
+5. `GL_MULTISAMPLE` no longer sends a batch to Mesa's path. It has no effect without sample buffers, which Mesa
+   6.5.3's visuals do not have, and the ICD draws with it on, its initial state.
+
+Recorded deviations (`LIT_DEVIATES`, 15 of 773 marks per class):
+- the seven of round 9;
+- packets the ICD merges across Mesa pipeline runs (`glMultiDrawArraysEXT`, arrays then immediate primitives, a
+  `glColor` that makes vbo extend its vertex, a list split by `glColor`);
+- the byte-packed colour of a `GL_COMPILE_AND_EXECUTE` list (also when it is replayed later);
+- the ICD drawing a list's per-vertex materials as one draw with the last material (GL and CiukiOS: per vertex).
+
+Host evidence:
+- `tests/host/test_sis315.py`: 758 marks per class match the ICD's lighting words and lit vertices, plus 15
+  recorded deviations, and the two display-list gates.
+- `tests/host/test_sis315_vendor.py`: `test_validation_triggers` and `test_colour_material_colour` over fresh
+  captures; `test_lighting` over 773 marks.
+- `tests/host/test_gpuhist.py`: the other families with the patched core.
+
+### Status
+
+LANE COMPLETE on host evidence (round 10). No new hardware item; E1-E17 unchanged.

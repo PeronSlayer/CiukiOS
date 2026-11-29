@@ -504,7 +504,10 @@ are CiukiOS additions:
     16-27, whose `attrsz` is 0, so every material array pointed at the first material's data. Each array now
     starts at its own source's offset in the vertex, `attrptr[src] - vertex`, as upstream Mesa computes it
     (Mesa 7.11.2 `src/mesa/vbo/vbo_exec_draw.c`, `vbo_exec_bind_arrays`). The display-list path
-    (`vbo_save_draw.c`) is unchanged; see the fx-sis315 round 9 report.
+    (`vbo_save_draw.c`) is unchanged; see the fx-sis315 round 9 report. Round 10: the upstream commit that fixed
+    this pointer is a2e6beade196aef269bda6bb3efb68809f85a683 (Brian Paul, 2008-05-16, "fix an attr/src mix-up when
+    setting-up/binding vertex arrays", `data += exec->vtx.attrsz[src]`); item 57 computes the same offsets from
+    `attrptr`. The display-list half is item 60.
 58. `sdk/mesa-historical/sis315_emit.c/.h`: the transform-and-lighting engine
     (`docs/design/sis315-3d-commands.md` 5.1).
     - The words: `struct sis315_lighting`, `sis315_light_validate` (the ICD's validation, including its sticky
@@ -516,10 +519,61 @@ are CiukiOS additions:
 59. `sdk/mesa-historical/sis315_render.c/.h`: the GL lighting state mapped to the engine.
     - Dispatch wrappers mark the ICD's validation pending after each call that triggers it: `glLight*`,
       `glLightModel*`, `glEnable`/`glDisable` of the lighting capabilities, `glShadeModel`, `glColorMask`,
-      `glViewport` and `glPopAttrib`.
+      `glViewport` and `glPopAttrib` (round 10 extends the list, item 64).
     - The light positions and spot directions are computed with the ICD's arithmetic when specified.
     - The colour at each `glBegin` is recorded through vbo's `GLvertexformat`; the colour-material words use it
       and keep untracked components as the ICD does.
     - The ICD's rescale factor, and per-point material draws.
     - Colours are clamped to [0, 1] before the packer (lead decision 1).
     - A batch whose model-view the ICD would not invert is lit by Mesa and drawn unlit.
+
+## Round 26 (fx-sis315 round 10): display-list materials, colour material, the remaining triggers
+
+Lead decisions of 2026-11-29 11:44 (directive fx-sis315, Round 10). Four core build-copy changes (items 60-63,
+applied by `sdk/mesa-historical/build.py` `patch_sis315_core`; they reach every family that uses the shared core,
+and `tests/host/test_gpuhist.py` passes with them) and one CiukiOS addition (item 64). The upstream commits were
+read in a blob-less clone of `https://gitlab.freedesktop.org/mesa/mesa.git` (tags `mesa_7_0_2`, `mesa_7_2`).
+
+60. `vbo/vbo_save_draw.c` `vbo_bind_vertex_list` and `vbo/vbo_save.c`, `vbo/vbo_context.c`: the display-list
+    binding. Mesa 6.5.3 bound each saved attribute to the array of its source index, so a list's per-vertex
+    materials (sources 32-43) never reached the lighting stage's inputs 16-27 and every vertex was lit with the
+    current material. Applied verbatim from upstream:
+    - e04c58e06842e5157231f1bd4ba79ccbbaad8f1c (Haihao Xiang, 2007-09-14, "mesa: bind VBO_ATTRIB_XXX to correct
+      input array when executing a display list. fix #10604"; on the 7.0 branch as
+      18a4730f5bb7ae439632fe94e59b6bfc2822da97, Mesa 7.0.2): `src = map[attr]`, `attrsz[src]`;
+    - 8fc1a6808d88bd1dd641751f2f50c867a05dcc07 (Haihao Xiang, 2007-09-20, "fix memory access error in
+      vbo_bind_vertex_list"): the loop ends at `VERT_ATTRIB_MAX`, the size of `map[]`;
+    - the `vbo_save_draw.c` hunk of a2e6beade196aef269bda6bb3efb68809f85a683 (Brian Paul, 2008-05-16):
+      `data += node->attrsz[src]`;
+    - f0676cc4223fe05d84cee9d16f1094a7bfa181d4 (Brian Paul, 2007-12-28, "fix vbo display list memleak upon context
+      destruction"): `vbo_save_destroy` frees the stores of the list being compiled and `_vbo_DestroyContext`
+      calls it.
+    Host evidence: `tests/host/sis315_mesa_test.c` (a list's per-point materials draw exactly as immediate mode,
+    lit triangles are pixel-identical); both checks fail on the unpatched file.
+61. `main/imports.h` `ADD_POINTERS`: a NULL base (the null buffer object of client arrays and indices) returns the
+    offset itself as the pointer instead of adding it to NULL, which C leaves undefined and nonrecovering UBSan
+    stops on. Audited class: `api_arrayelt.c` (`glArrayElement`), `tnl/t_draw.c` `bind_indices` (client-side
+    `glDrawElements`), `vbo/vbo_split_copy.c`, `vbo/vbo_rebase.c`; the other uses are inside buffer-object
+    branches. Unchanged upstream up to Mesa 7.11.2.
+62. `main/api_arrayelt.c` `_ae_loopback_array_elt`: exempted from `-fsanitize=function` alone. It calls the
+    attribute entry points through the generic `array_func`/`attrib_func` types, whose pointer parameter differs
+    from each entry point's (identical on every ABI Mesa supports); a typed table would rewrite more than 200
+    upstream entries.
+63. Signed shifts into the sign bit, audited over `main/`, `swrast/`, `tnl/`, `vbo/` and `math/`: a `GLubyte`
+    promoted to `int` and shifted by 24 (`_mesa_unpack_polygon_stipple`, the RGBA8888 path of
+    `_mesa_texstore_argb8888`, the `PACK_COLOR_8888`/`_REV` macros) and the literal `1 << 31` (`ONE()` and the
+    `m[15]` test of `analyse_from_scratch` in `math/m_matrix.c`, `highBit` in `swrast/s_span.c`). Each is shifted
+    as an unsigned value; the stored bits are unchanged.
+64. `sdk/mesa-historical/sis315_render.c/.h` (CiukiOS addition): the ICD's validation triggers and colour-material
+    colour (`docs/design/sis315-3d-commands.md` 5.1).
+    - `SIS315_TRIGGER_ENTRIES` (the `glLight*` and `glLightModel*` forms, `glShadeModel`, `glColorMask`, the
+      stipples, `glTexGen*`, `glDrawBuffer`, `glReadBuffer`, `glClearAccum`, `glClearDepth`, `glIndexMask`,
+      `glLogicOp`, `glClipPlane`, `glPopClientAttrib`) and wrappers for `glHint` (three targets), `glRenderMode`,
+      `glViewport` (a change only), the stencil calls, `glBitmap` and `glEnable`/`glDisable` (`light_cap`: lights
+      and clip planes on a disable only when enabled, `GL_LINE_STIPPLE` on class 0x400 only).
+    - The colour-material colour: `glBegin`, `glColor3f/3fv/4f/4fv` and `glVertexAttrib1-4f(v)NV` (attribute 3, the
+      form a Mesa display list replays `glColor` in) replaced in vbo's `GLvertexformat`, `glColorMaterial` in the
+      dispatch; each batch takes one colour; round 9's split of a batch at a `glBegin` with another colour is
+      removed (the ICD does not split).
+    - `GL_MULTISAMPLE` no longer sends a batch to Mesa's path: Mesa 6.5.3's visuals have no sample buffers, so it
+      has no effect (GL 1.3 section 3.2.1), and the ICD draws with it on, its initial state.

@@ -30,7 +30,6 @@ struct gl_texture_image;
 #define SIS315_RENDER_WORDS 16384u /* one submission: at most the kernel's SIS315_3D_MAX_WORDS */
 #define SIS315_RENDER_TEXTURES 64u
 #define SIS315_RENDER_TAGS 64u
-#define SIS315_RENDER_BEGINS 16u
 
 struct sis315_render_hooks {
     void *ctx;
@@ -87,10 +86,13 @@ struct sis315_render {
      * it was last validated for (mv_valid). */
     int light_pending, mv_valid;
     float rescale, mv[16];
-    /* The current colour at each glBegin since the last draw (spec 5.1: the ICD's colour-material
-     * words are the material as the primitive begins); begins > SIS315_RENDER_BEGINS: overflowed. */
-    float begin_colour[SIS315_RENDER_BEGINS][4];
-    unsigned begins;
+    /* Round 10 (spec 5.1): the ICD's colour-material colour. A lighting validation takes the
+     * current colour, a glColor* call outside glBegin/glEnd (immediate or replayed from a list)
+     * sets it, colours inside glBegin/glEnd and colour arrays do not; a batch's material words carry
+     * the value at its first glBegin (batch_colour, batch_open), a draw without glBegin the value at
+     * the draw. */
+    float cm_colour[4], batch_colour[4];
+    int batch_open;
     /* The ICD's colour-material components [side][ambient, diffuse, specular, emission]: the
      * colour at the last glBegin that tracked them (vmat, valid bit 4 * side + component), and the
      * value Mesa's material had after that batch (vmat_mesa: Mesa's later value differs only after
@@ -103,7 +105,7 @@ struct sis315_render {
         int position_valid, direction_valid;
     } lights[SIS315_LIGHTS];
     unsigned long lit_hw, lit_sw;
-    void *saved[37];
+    void *saved[64];
     uint32_t words[SIS315_RENDER_WORDS];
 };
 

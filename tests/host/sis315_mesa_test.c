@@ -882,7 +882,7 @@ static void check_zs_orders(unsigned cls)
 /* The scenes run here exactly as the vendor-ICD harness runs them; each mark's digest (the comment
  * above lit_expect in lit_scenes.inc) is computed over the CiukiOS streams as lit_digest in
  * test_sis315_vendor.py computes it over the vendor's captures, and compared with the vendor's. */
-#define LIT_MARKS 160
+#define LIT_MARKS 640
 static struct {
     int on;
     unsigned cls;
@@ -963,8 +963,10 @@ static void lit_record(const uint32_t *w, unsigned n)
 
 static void check_lighting(unsigned cls)
 {
-    static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm"};
+    static const char *scenes[] = {"zlit", "zlit2", "zlitv", "zlitcm", "zlitva", "zlitcm2"};
     unsigned compared = 0, deviations = 0;
+    uint32_t list_materials = 0, immediate_materials = 1;
+    unsigned list_packets = 0, immediate_packets = 0;
     const char *dump = getenv("SIS315_LIT_DUMP");
     lit.detail = getenv("SIS315_LIT_DETAIL");
     for (unsigned sc = 0; sc < sizeof scenes / sizeof scenes[0]; ++sc) {
@@ -995,6 +997,16 @@ static void check_lighting(unsigned cls)
             for (unsigned r = 0; r < sizeof lit_expect / sizeof lit_expect[0]; ++r)
                 if (!strcmp(lit_expect[r].scene, scenes[sc]) && !strcmp(lit_expect[r].mark, lit.m[i].mark)) e = &lit_expect[r];
             if (!strcmp(lit.m[i].mark, "begin") || !strcmp(lit.m[i].mark, "clear")) continue;
+            /* Round 10: per-vertex materials in a display list draw as in immediate mode (the
+             * vbo_save_draw.c backport, PATCHES.md item 60): eight per-point draws, the same words. */
+            if (!strcmp(scenes[sc], "zlitva") && !strcmp(lit.m[i].mark, "l_materials")) {
+                list_materials = lit.m[i].h;
+                list_packets = lit.m[i].packets;
+            }
+            if (!strcmp(scenes[sc], "zlitva") && !strcmp(lit.m[i].mark, "i_materials")) {
+                immediate_materials = lit.m[i].h;
+                immediate_packets = lit.m[i].packets;
+            }
             CHECK(e || dump);
             if (!e) continue;
             if (e->flags & LIT_DEVIATES) { ++deviations; continue; }
@@ -1009,8 +1021,69 @@ static void check_lighting(unsigned cls)
         destroy();
     }
     if (!dump) CHECK(compared + deviations == sizeof lit_expect / sizeof lit_expect[0]);
+    CHECK(list_materials == immediate_materials && list_packets == 8 && immediate_packets == 8);
+    printf("sis315 mesa class 0x%x display-list materials: the list's %u per-point draws equal immediate mode's\n",
+           cls, list_packets);
     printf("sis315 mesa class 0x%x lighting: %u marks match sisgl.dll's lighting words and lit vertices, %u recorded "
            "deviations\n", cls, compared, deviations);
+}
+
+/* Round 10: lit triangles with glMaterial between glBegin and glEnd (Mesa lights them, the chip
+ * draws Mesa's colours) look the same compiled into a display list as in immediate mode. Mesa
+ * 6.5.3's vbo_bind_vertex_list bound a list's materials to the wrong arrays, so every vertex took
+ * the current material; the backport (PATCHES.md item 60) binds them as upstream does. */
+static void list_material_draw(void)
+{
+    static const float diffuse[3][4] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}};
+    static const float pos[3][2] = {{-0.75f, -0.75f}, {0.75f, -0.75f}, {0, 0.75f}};
+    glBegin(GL_TRIANGLES);
+    for (int i = 0; i < 3; ++i) {
+        glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, diffuse[i]);
+        glNormal3f(0, 0, 1);
+        glVertex2f(pos[i][0], pos[i][1]);
+    }
+    glEnd();
+}
+static void check_list_materials(unsigned cls)
+{
+    static uint8_t pixels[2][W * H * 4];
+    static const float white[4] = {1, 1, 1, 1}, black[4] = {0, 0, 0, 1}, dir[4] = {0, 0, 1, 0};
+    unsigned long batches[2];
+    for (int pass = 0; pass < 2; ++pass) {
+        create(cls, 1, SIS315_Z16);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_LIGHTING);
+        glEnable(GL_LIGHT0);
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, white);
+        glLightfv(GL_LIGHT0, GL_POSITION, dir);
+        glLightModelfv(GL_LIGHT_MODEL_AMBIENT, black);
+        if (pass) {
+            GLuint list = glGenLists(1);
+            glNewList(list, GL_COMPILE);
+            list_material_draw();
+            glEndList();
+            glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, white);   /* the current material differs */
+            glCallList(list);
+            glDeleteLists(list, 1);
+        } else {
+            list_material_draw();
+        }
+        glFinish();
+        CHECK(!glGetError() && !render.error && !refused && !violations);
+        batches[pass] = render.hw_batches;
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, pixels[pass]);
+        destroy();
+    }
+    CHECK(batches[0] > 0 && batches[1] > 0);
+    CHECK(!memcmp(pixels[0], pixels[1], sizeof pixels[0]));
+    /* the corners keep their own materials: red, green and blue dominate near each vertex */
+    {
+        const uint8_t *a = &pixels[0][4 * (W / 8 + 1 + (H / 8 + 1) * W)];
+        const uint8_t *b = &pixels[0][4 * (W - W / 8 - 2 + (H / 8 + 1) * W)];
+        CHECK(a[0] > a[1] && a[0] > a[2] && b[1] > b[0] && b[1] > b[2]);
+    }
+    printf("sis315 mesa class 0x%x display-list materials on lit triangles: identical to immediate mode\n", cls);
 }
 
 /* exact (round 7): the chip model must match Mesa's software path pixel for pixel (a gate). */
@@ -1068,6 +1141,7 @@ int main(void)
         for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; ++i) run(classes[c], &scenes[i]);
     for (unsigned c = 0; c < 2; ++c) check_zs_orders(classes[c]);
     for (unsigned c = 0; c < 2; ++c) check_lighting(classes[c]);
+    for (unsigned c = 0; c < 2; ++c) check_list_materials(classes[c]);
     printf("sis315 mesa: all checks PASS\n");
     return 0;
 }
