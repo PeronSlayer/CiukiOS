@@ -22,6 +22,7 @@
 #include <ciuki/channel.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -487,6 +488,12 @@ static unsigned pause_ms(int owed, uint64_t step_began_us)
 #endif
 int main(void)
 {
+    /* fx-upd12xfails round 2: the kernel posts SIGPIPE before EPIPE to a sender
+     * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
+     * action ends the process. A service treats a vanished client as an error
+     * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
+     * first in main / commonsetup): ignored before anything else runs. */
+    if (signal(SIGPIPE,SIG_IGN)==SIG_ERR) lgn_log_ciuki("[logon-ui] start-failed stage=sigpipe");
     memset(&N,0,sizeof(N)); N.surface=-1;
     N.display=descriptor("CIUKI_DISPLAY_FD"); N.input=descriptor("CIUKI_INPUT_FD");
     if (N.display<0 || N.input<0 || N.display==N.input) {

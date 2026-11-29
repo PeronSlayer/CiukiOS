@@ -49,7 +49,11 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
         rb_put32(p+36,(uint32_t)take);rb_put32(p+48,(uint32_t)status);rb_put32(p+52,(uint32_t)n);rb_put32(p+56,(uint32_t)at);
         if(n>=32&&c->op<RB_WIN32)rb_put64(p+40,rb_get64(body+16));
         if(take)memcpy(p+64,body+at,take);m.length=(uint32_t)(64+take);
-        int e=acct_sys_channel_send(c->fd,&m);if(e)return e;at+=take;
+        int e=acct_sys_channel_send(c->fd,&m);
+        if(e){   /* fx-upd12xfails round 2: the link failed under the send (EPIPE once the
+                  * client's end closed; SIGPIPE is ignored, main.c); the caller closes it */
+            fprintf(stderr,"[registry] reply-failed op=%u endpoint=%u pid=%u error=%d\n",c->op,c->endpoint,c->pid,-e);return e;}
+        at+=take;
     }while(at<n);return 0;
 }
 /* fx-q3ping: a request that held the service for 100 ms or more names what

@@ -448,6 +448,7 @@ static int exchange_begin(void *ctx, const struct acct_subject *p, uint64_t id)
 /* Reply frames for the original link/request only; the kernel also checks
  * the pair generation in every frame, so a reused descriptor cannot
  * receive them. */
+static void reply_failed(unsigned op, const struct acct_subject *p, int error);
 static int deliver_reply(void *ctx, const struct acct_subject *p, unsigned op, uint64_t generation, int status,
                          const void *body, size_t n)
 {
@@ -462,6 +463,7 @@ static int deliver_reply(void *ctx, const struct acct_subject *p, unsigned op, u
         if (e) break;
         memset(&m,0,sizeof(m)); m.length=(uint32_t)bytes; memcpy(m.data,frame,bytes);
         e=acct_sys_channel_send(l->fd,&m);
+        if (e) { reply_failed(op,p,e); break; }   /* the service releases the peer (service.c) */
         if (offset+CIUKI_SECURITY_SERVICE_FRAGMENT_MAX>=n) break;
     }
     acct_wipe(frame,sizeof(frame)); acct_wipe(&m,sizeof(m));
@@ -491,6 +493,17 @@ static void audit(void *ctx, unsigned operation, uint32_t caller, uint32_t targe
     char line[128];
     snprintf(line,sizeof(line),"[accounts] manage op=%s caller=%u target=%u type=%s result=%d",name,
              (unsigned)caller,(unsigned)target,type ? type : "-",status);
+    acct_sys_log(line);
+}
+/* fx-upd12xfails round 2: a reply whose send failed (the requester ended
+ * before it: ESRCH on a revoked service link, EPIPE once its end closed;
+ * SIGPIPE is ignored, main.c). One record per failed exchange. */
+static void reply_failed(unsigned op, const struct acct_subject *p, int error)
+{
+    if (!acct_sys_log) return;
+    char line[128];
+    snprintf(line,sizeof(line),"[accounts] reply-failed op=%u role=%u session=%u error=%d",
+             op,(unsigned)p->role,(unsigned)p->session_id,-error);
     acct_sys_log(line);
 }
 static void manage_note(void *ctx, unsigned operation, const char *step, int status, unsigned retries)

@@ -5738,7 +5738,8 @@ int main(int argc, char **argv)
         channel_count+demo_count+(victim != NULL) > DESK_CLIENTS) return 2;
     for (int i=0; i<channel_count; i++) if (channels[i]==display || channels[i]==input) return 2;
     /* Kernel channel_send posts SIGPIPE as well as returning EPIPE. */
-    if (desk_ignore_sigpipe()) return gate_setup_error(gate,GATE_SETUP_SIGPIPE,errno);
+    /* Failure policy (fx-upd12xfails round 3): log and continue, as every service. */
+    if (desk_ignore_sigpipe()) fprintf(stderr,"desktop: start-failed stage=sigpipe errno=%d\n",errno);
     struct ciuki_framebuffer_info info = {.size=sizeof(info)};
     if (ciuki_display_info(display,&info)) {
         fprintf(stderr,"desktop: display unavailable (errno=%d); console ready\n",errno);

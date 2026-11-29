@@ -17,6 +17,15 @@
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include <ciuki/abi.h>
 #pragma clang diagnostic pop
+/* abi.h's integer SIG_* values are the guest ABI; this host binary calls
+ * glibc's signal(), so its handler constants are glibc's (SIGPIPE is 13 in
+ * both). fx-upd12xfails: w32srv now ignores SIGPIPE. */
+#undef SIG_ERR
+#undef SIG_DFL
+#undef SIG_IGN
+#define SIG_ERR ((__sighandler_t)-1)
+#define SIG_DFL ((__sighandler_t)0)
+#define SIG_IGN ((__sighandler_t)1)
 #include "../../../sdk/sysroot-overlay/include/ciuki/display.h"
 
 /* Replace only the native syscall gateway, clock and fake descriptor close.
@@ -33,9 +42,14 @@ static int loop_close(int);
 #define W32SRV_HOST_SECURITY 1
 int ciuki_security_self(struct ciuki_credential *);
 int ciuki_security_peer(int,struct ciuki_credential *);
+/* fx-upd12xfails round 3: mode 9 makes the SIGPIPE ignore fail. */
+static unsigned sigpipe_start_failed;
+static __sighandler_t loop_signal(int,__sighandler_t);
+#define signal loop_signal
 #define main w32srv_main
 #include "../../../apps/w32srv/main.c"
 #undef main
+#undef signal
 #undef close
 #undef clock_gettime
 #undef __CIUKIOS__
@@ -54,6 +68,9 @@ static uint64_t clock_ms, request_time;
 static unsigned waits, packets, notifications, mode, connection;
 static unsigned console_notifications, rejected_descriptors;
 static unsigned slow_records;
+/* fx-upd12xfails: modes 7 and 8, a send to a peer that has gone. */
+static unsigned reply_closed, watch_closed, sigpipe_sent, reply_failed_records;
+static char reply_failed_record[160];
 static char slow_record[160];
 static struct w32r_packet request_packet;
 static int loop_clock(clockid_t id,struct timespec *t)
@@ -62,7 +79,20 @@ static int loop_clock(clockid_t id,struct timespec *t)
     t->tv_sec=(time_t)(clock_ms/1000);t->tv_nsec=(long)(clock_ms%1000)*1000000;
     return 0;
 }
-static int loop_close(int fd){assert(fd>=123 && fd<=126);if(fd==124||fd==125)rejected_descriptors++;return 0;}
+static __sighandler_t loop_signal(int sig,__sighandler_t handler)
+{
+    if(mode==9 && sig==SIGPIPE){errno=EINVAL;return SIG_ERR;}
+    return signal(sig,handler);
+}
+static int loop_close(int fd)
+{
+    assert(fd>=123 && fd<=126);if(fd==124||fd==125)rejected_descriptors++;
+    if(fd==123)reply_closed++;if(fd==126)watch_closed++;
+    return 0;
+}
+/* fx-upd12xfails: the kernel's channel send to a closed peer, as
+ * src/kernel/proc/channel.c does it: SIGPIPE to the sender, then EPIPE. */
+static int vanished_peer(void){sigpipe_sent++;raise(SIGPIPE);errno=EPIPE;return -1;}
 static int empty_read(void *o,const char *n,uint8_t **p,size_t *len)
 {(void)o;(void)n;(void)p;(void)len;return 0;}
 static int discard_write(void *o,const char *n,const void *p,size_t len)
@@ -71,7 +101,10 @@ static int discard_patch(void *o,const char *n,size_t at,const void *p,size_t le
 {(void)at;return discard_write(o,n,p,len);}
 static int discard_sync(void *o,const char *n){(void)o;(void)n;return 0;}
 static void log_line(void *o,const char *line){
-    (void)o;if(!strncmp(line,"[w32srv] slow-rpc ",18)){slow_records++;snprintf(slow_record,sizeof(slow_record),"%s",line);}puts(line);
+    (void)o;if(!strncmp(line,"[w32srv] slow-rpc ",18)){slow_records++;snprintf(slow_record,sizeof(slow_record),"%s",line);}
+    if(!strcmp(line,"[win32] w32srv start-failed stage=sigpipe"))sigpipe_start_failed++;
+    if(!strncmp(line,"[win32] w32srv reply-failed ",28)){reply_failed_records++;snprintf(reply_failed_record,sizeof(reply_failed_record),"%s",line);}
+    puts(line);
 }
 void wr_posix_io(struct wr_io *io,const char *dir)
 {
@@ -122,7 +155,7 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
     assert(fd==123 && flags==1);
     assert(mode!=6); /* a refused peer is never read */
     if(mode==5){errno=EAGAIN;return -1;}
-    if(mode==3){
+    if(mode==3 || mode==8){
         if(!waits || packets==3){errno=EAGAIN;return -1;}
         memset(m,0,sizeof(*m));m->length=8;m->fd_count=1;m->fds[0]=124+(int)packets;
         m->sender_pid=(uint32_t)getppid()+(packets==0);
@@ -137,15 +170,17 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    if(mode==3){
+    if(mode==3 || mode==8){
         assert(fd==126 && flags==DONTWAIT && m->length==4 && !m->fd_count);
         uint32_t magic;memcpy(&magic,m->data,4);assert(magic==W32C_WATCH_MAGIC);
-        console_notifications++;return 1;
+        console_notifications++;
+        return mode==8 ? vanished_peer() : 1;   /* mode 8: the desktop's watch end closed */
     }
     assert(fd==123 && flags==(DONTWAIT|CIUKI_CHANNEL_REPLY) && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error);
     /* Reading the completed transaction below must succeed too. */
     assert(p.total==sizeof(struct w32r_reply));
+    if(mode==7)return vanished_peer();   /* the caller was killed while w32srv served it */
     return 256;
 }
 static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
@@ -172,6 +207,15 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
                waits,security_self_calls,security_peer_calls,mode==6?"foreign peer refused at accept":"same peer admitted");
         stopping=1;return 0;
     }
+    if(mode==8){
+        /* fx-upd12xfails: the watch channel's peer closed; the server
+         * survives the SIGPIPE, drops the channel and keeps serving. */
+        waits++;assert(a->pid==W32_INFINITE);
+        if(packets<3)return 0;
+        assert(sigpipe_sent==1 && console_notifications==1 && console_watch==-1 && watch_closed==1 && rejected_descriptors==2);
+        puts("PASS main-loop watch channel to a closed desktop end: SIGPIPE survived, channel dropped, service continues");
+        stopping=1;return 0;
+    }
     if(mode==3){
         waits++;assert(a->pid==W32_INFINITE);
         if(packets<3)return 0;
@@ -188,6 +232,17 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
     if(!waits++){
         assert(a->pid==W32_INFINITE);
         clock_ms+=60000;return 0; /* the idle service really sleeps */
+    }
+    if(mode==7){
+        /* fx-upd12xfails: acc-installer-gentee fcac7276. The client ended
+         * between its request and the reply; the server is still running,
+         * retired that client (wr_exit) and closed its endpoint. */
+        assert(packets==1 && sigpipe_sent==1 && reply_closed==1 && reply_failed_records==1);
+        char expected[96];snprintf(expected,sizeof(expected),"[win32] w32srv reply-failed pid=%u error=%d",(uint32_t)getppid(),EPIPE);
+        assert(!strcmp(reply_failed_record,expected));
+        for(unsigned i=0;i<server->live_count;i++)assert(server->live[i]!=(uint32_t)getppid());
+        puts("PASS main-loop reply to a vanished client: SIGPIPE survived, client retired, endpoint closed, service continues");
+        stopping=1;return 0;
     }
     assert(packets==1 && server->now==request_time);
     if(mode==2){
@@ -210,7 +265,9 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<7);foreign_peer=mode==6;
+    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<10);foreign_peer=mode==6;
+    /* fx-upd12xfails: the production disposition is under test, not an inherited one. */
+    assert(signal(SIGPIPE,SIG_DFL)!=SIG_ERR);
     if(mode==4){
         struct wr_server s={.io={.log=log_line}};uint64_t last=UINT64_MAX;
         clock_ms=250;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(!slow_records);
@@ -224,8 +281,13 @@ int main(int argc,char **argv)
     clock_ms=100;prepare_request();
     char *args[]={"w32srv",NULL};
     assert(!w32srv_main(1,args));
-    assert(mode==3 ? waits==4 && packets==3 : mode>=5 ? waits==6 && !packets : waits==2 && packets==1);
+    assert(mode==3 || mode==8 ? waits==4 && packets==3 : mode==5 || mode==6 ? waits==6 && !packets : waits==2 && packets==1);
     assert(security_self_calls==1 && security_peer_calls==1);
+    if(mode==9){
+        /* Owner policy: a failed ignore is logged and the service still serves. */
+        assert(sigpipe_start_failed==1);
+        puts("PASS main-loop failed SIGPIPE ignore: logged once, service continues");
+    }
     puts("TRACE fx-w32idle server idle requests=0 runnable_grace_ms=0 sleep_ms=60000 wait_enrollments=1");
     return 0;
 }

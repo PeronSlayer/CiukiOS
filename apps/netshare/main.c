@@ -4,6 +4,7 @@
 #include "../desktop/protocol.h"
 #include <ciuki/channel.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,14 @@ static int open_computer(void *v,const char *unc)
 }
 int main(int argc,char **argv)
 {
+    /* fx-upd12xfails round 2: the kernel posts SIGPIPE before EPIPE to a sender
+     * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
+     * action ends the process. A service treats a vanished client as an error
+     * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
+     * first in main / commonsetup): ignored before anything else runs.
+     * If the ignore itself fails (never observed), the service logs it and
+     * continues: owner policy, round 3 of fx-upd12xfails, one for every service. */
+    if (signal(SIGPIPE,SIG_IGN)==SIG_ERR) fprintf(stderr,"[netshare] start-failed stage=sigpipe\n");
     if (argc==2 && !strcmp(argv[1],"--serve")) return ns_daemon(NS_CONFIG);
     int channel=3,test=0;const char *path=NULL;
     if (acc_args(argc,argv,"netshare",&channel,&test,&path)) return 2;
