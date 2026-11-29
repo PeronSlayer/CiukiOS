@@ -3075,6 +3075,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->frame = desk_frame(s.width, s.height, 0, DESK_TOPBAR);
         if ((c->v3_style&3)==DESK_V3_POPUP) c->frame=(struct desk_box){0,DESK_TOPBAR,(int32_t)s.width,(int32_t)s.height};
         if (c->owned_sub) {
+            /* fx-extractprogress round 2: a first-level dialog of a detached window is a top-level window. */
+            if (c->v3_peer>0 && c->v3_peer<=DESK_CLIENTS && d->clients[c->v3_peer-1].window_id==c->owner_id &&
+                (d->clients[c->v3_peer-1].native_flags&DESK_NATIVE_DETACHED) && !desk_noactivate(c)) c->promoted=1;
             /* fx-owned-dialogs: centred on its owner, inside the work area
              * (DS_CENTER keeps a dialog in the work area); hidden while an
              * owner in its chain is minimised. */
@@ -4222,7 +4225,7 @@ void desk_owned_show(struct desktop *d, int i, int show)
 }
 static int owner_root(const struct desktop *d, int i)
 {
-    for (unsigned n=0; i>=0 && n<DESK_CLIENTS && d->clients[i].owner_id; n++) {
+    for (unsigned n=0; i>=0 && n<DESK_CLIENTS && d->clients[i].owner_id && !d->clients[i].promoted; n++) {
         int o=window_by_id(d,d->clients[i].owner_id);
         if (o<0) break;
         i=o;
@@ -4300,6 +4303,7 @@ void desk_minimize(struct desktop *d, int i)
      * forward (its dialog takes the focus); the active one minimises with
      * every window it owns, as a taskbar click does on Windows 98. */
     if (modal!=i && !desk_task_active(d,i)) { desk_focus(d,modal); return; }
+    if (c->promoted) { desk_focus(d,i); return; }   /* fx-extractprogress round 2: its task button brings it forward */
     if (c->owner_id) return;
     if (!c->minimized && desk_dialog_window(c)) return;   /* fx-area-shell: a dialog box has no minimise (a taskbar click leaves it) */
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
@@ -6520,11 +6524,26 @@ void desk_v3_restack(struct desktop *d)
 void desk_native_flags(struct desktop *d, int i, unsigned flags)
 {
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window ||
-        d->clients[i].internal || d->clients[i].version!=DESK_SHELL_VERSION || (flags&~DESK_NATIVE_FLAGS)) return;
+        d->clients[i].internal || d->clients[i].version!=DESK_SHELL_VERSION || (flags&~DESK_NATIVE_VALID)) return;
     struct desk_client *c=&d->clients[i];
+    int was_detached=(c->native_flags&DESK_NATIVE_DETACHED)!=0, detached=(flags&DESK_NATIVE_DETACHED)!=0;
+    if (c->owned_sub) flags&=~DESK_NATIVE_DETACHED, detached=0;   /* a dialog cannot detach itself */
     c->native_flags=flags;
     c->v3_style=(c->v3_style&~DESK_V3_TOPMOST) | ((flags&DESK_NATIVE_TOPMOST) ? DESK_V3_TOPMOST : 0);
     c->order=++d->order;
+    /* fx-extractprogress round 2: the first-level dialogs follow the window's detached state. */
+    if (was_detached!=detached) {
+        int first=-1;
+        for (int k=0;k<DESK_CLIENTS;k++) {
+            struct desk_client *o=&d->clients[k];
+            if (!o->window || !o->owned_sub || o->v3_peer!=(unsigned)i+1 || o->owner_id!=c->window_id || desk_noactivate(o)) continue;
+            o->promoted=detached; desk_damage_add(&d->damage,desk_outer(o),d->width,d->height);
+            if (first<0 || o->order>d->clients[first].order) first=k;
+        }
+        if (detached && d->focus==i) desk_focus(d,first);
+        else if (!detached && d->focus<0 && !c->minimized) desk_focus(d,i);   /* shown again: it takes the activation back */
+        desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+    }
     desk_v3_restack(d);
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
 }

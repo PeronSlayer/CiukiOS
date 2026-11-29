@@ -1255,7 +1255,7 @@ int desk_parse(const struct ciuki_message *m, int client,
     case DESK_SET_WINDOW_FLAGS:
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length!=8) return 0;
         p->flags=desk_get32(m->data+4);
-        if (p->flags & ~DESK_NATIVE_FLAGS) return 0;
+        if (p->flags & ~DESK_NATIVE_VALID) return 0;
         n=8; break;
     case DESK_URL_OPEN: {                                        /* fx-mail round 3 */
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length<17 || m->length>16+DESK_ARG_MAX) return 0;

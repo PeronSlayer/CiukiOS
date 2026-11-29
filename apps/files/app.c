@@ -5004,7 +5004,7 @@ static void progress(struct files_app *a)
         if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); if (fm_retry_dialog(a->ui,D_RETRY,&w->ui_view)<0) transfer_command(a,1,-1); }
     } else {
         /* fx-extractprogress: Explorer shows its progress dialog only after the operation has run for about a second. */
-        if (a->progress_delay_ns && du_dialog_id(a->ui)!=D_PROGRESS && du_dialog_id(a->ui)!=D_CANCEL_JOB &&
+        if (a->progress_delay_ns && !a->detached && du_dialog_id(a->ui)!=D_PROGRESS && du_dialog_id(a->ui)!=D_CANCEL_JOB &&
             job_now()-w->started_at+PROGRESS_DELAY_SLACK_NS<a->progress_delay_ns) return;
         fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
     }
@@ -7026,6 +7026,16 @@ int files_close_request(struct files_app *a)
         a->navigation_closing=1; navigation_flush(a); return 0;
     }
     if (!a->job_active) return 1;
+    /* fx-extractprogress round 2 (owner 2026-11-28, Explorer): the window closes at once and the operation goes on
+     * under its progress window, which has Cancel; the program ends when the operation has. */
+    if (!a->detached && !a->close_pending && a->detach && (a->zip_job || a->job.kind!=FM_PROPERTIES) && du_dialog_id(a->ui)!=D_CANCEL_JOB) {
+        a->detached=1; a->close_pending=1;
+        if (!a->detach(a)) {
+            if (a->zip_job) zip_progress(a,1); else progress(a);
+            return 0;
+        }
+        a->detached=0; a->close_pending=0;
+    }
     if (du_dialog_id(a->ui)!=D_CANCEL_JOB && !a->close_pending)
         du_message(a->ui,D_CANCEL_JOB,_("Cancel Operation?"),_("Cancel the current operation and close Files?"),DU_DLG_ICON_QUESTION,yes_no,2,1,1);
     return 0;

@@ -1494,6 +1494,11 @@ int du_window_queue(struct du_window *, struct ciuki_message *);  /* f2-33: any 
 int du_window_move(struct du_window *, int x, int y);
 #define DU_WINDOW_TOPMOST 1u
 #define DU_WINDOW_TOPMOST_MENU 2u
+/* fx-extractprogress round 2 (DESK_NATIVE_DETACHED): the window is no longer shown or listed on the taskbar while the
+ * dialogs it owns become top-level windows with their own taskbar buttons. A program that must outlive the closing of
+ * its window while an operation runs (Explorer's progress window) sets it; the program closes the window when the
+ * operation has ended. Clearing it (flags without the bit) restores the window. */
+#define DU_WINDOW_DETACHED 8u
 /* Sets this window's band and optional checked Always on Top window command. */
 int du_window_set_flags(struct du_window *, unsigned flags);
 int du_window_set_title(struct du_window *, const char *title);

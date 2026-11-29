@@ -330,6 +330,12 @@ struct files_app {
      * desktop announces them to every program (WM_SETTINGCHANGE "ShellState"). */
     void (*shell_state)(struct files_app *);
     void (*close_declined)(struct files_app *);
+    /* fx-extractprogress round 2: a close asked for while a copy, move, delete or extraction runs detaches the window
+     * (Explorer: the folder window goes, the progress window stays): the program hides it (DU_WINDOW_DETACHED), the
+     * progress dialog becomes a top-level window with a task button and Cancel, and the program closes when the
+     * operation has ended or been cancelled (close_pending). NULL, or a nonzero result: the close question instead. */
+    int (*detach)(struct files_app *);
+    int detached;
     void (*checkpoint)(struct files_app *, int stage);
     int (*portrait)(uint32_t *pixels256);
     void (*drop)(struct files_app *, int x, int y, int copy);

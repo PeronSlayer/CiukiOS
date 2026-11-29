@@ -98,6 +98,8 @@ static int count_media(struct ciuki_media_state *state){ (void)state; __atomic_f
 static struct clip_store store;
 static void on_close(struct files_app *a){ assert(!a->zip_job && !a->job_active); closed++; }
 static void on_declined(struct files_app *a){ (void)a; declined++; }
+static unsigned detaches; static int detach_result;
+static int on_detach(struct files_app *a){ (void)a; detaches++; return detach_result; }
 static void on_wake(void *ctx){ (void)ctx; __atomic_fetch_add(&wakes,1,__ATOMIC_RELAXED); }
 static int transport(void *ctx,struct desk_clip_wire *w,const void *data,struct desk_clip_wire *r,void **out)
 { __atomic_fetch_add(&clip_requests,1,__ATOMIC_RELAXED); return clip_request(ctx,1,w,data,r,out); }
@@ -233,7 +235,8 @@ int main(int argc,char **argv)
     clip_init(&store); du_clip_bind(transport,&store);
     fake_image_tree(); assert(fake_file("/big.zip",1,0)>=0);
     assert(fake_create("/bigout",FM_DIR)>=0 && fake_create("/bigout2",FM_DIR)>=0 && fake_create("/bigout3",FM_DIR)>=0);
-    app.zip_extract=sink_extract; app.media_read=count_media; app.close=on_close; app.close_declined=on_declined;
+    app.zip_extract=sink_extract; app.media_read=count_media; app.close=on_close; app.close_declined=on_declined; app.detach=on_detach;
+    detach_result=-1;   /* sections 1-3: the program cannot detach, the question applies */
     app.progress_delay_ns=300000000ull;
     du_init(&ui,pixels,760,520); ui.wake=on_wake; assert(!files_setup(&app,&ui,&fake_vfs,"/")); assert(!files_navigate(&app,"/"));
 
@@ -308,6 +311,41 @@ int main(int argc,char **argv)
     closed=0; app.close_pending=0;
     if (!files_close_request(&app)) { assert(du_dialog_id(&ui)==0); for (unsigned i=0;!closed && i<500;i++) { struct du_event t={.type=DU_EV_TICK,.id=5}; files_event_now(&ui,&t,&app); if (ui.service) ui.service(&ui,&app); pause_ms(2); } assert(closed==1); }
     printf("4000-file run: %u media polls, %u wakes, worst UI event %llu ms\n",media_polls-polls,wakes,(unsigned long long)(worst_ns/1000000));
+
+    /* 4. Round 2, Explorer: closing the window during the operation detaches it. At once, with no question, the
+     * progress dialog is on screen (no waiting for the delay), the operation goes on, a second close request waits
+     * quietly, the dialog's Cancel stops it cleanly and the program closes once, when the worker has ended. */
+    assert(!files_navigate(&app,"/")); files_test_wait(&app); app.close_pending=0;
+    detach_result=0; detaches=0; closed=0; declined=0;
+    sink_reset(); sink_delay_us=300; start_extract("/bigout");
+    assert(du_dialog_id(&ui)==0);                                   /* inside the delay: nothing shown yet */
+    for (unsigned i=0;i<5;i++) turn();
+    assert(files_close_request(&app)==0 && detaches==1 && app.detached && app.close_pending);
+    assert(du_dialog_id(&ui)==7464 && ui.dialog.kind==DU_DLG_PROGRESS);   /* the progress window at once, no 206 question */
+    assert(app.zip_job && !closed);
+    for (unsigned i=0;i<40;i++) turn();
+    assert(files_close_request(&app)==0 && detaches==1 && du_dialog_id(&ui)==7464 && app.zip_job && !closed);
+    assert(declined==0);
+    du_dialog_close(&ui); event(DU_EV_DIALOG,7464,0,NULL);          /* Cancel in the progress window */
+    for (unsigned i=0;!closed && i<5000;i++) turn();
+    assert(closed==1 && !app.zip_job && !app.job_active);
+    assert(sink_files()<4000 && sink_opens==sink_closes);
+    for (unsigned i=0;i<sink_count;i++) if (sink_nodes[i].live && !sink_nodes[i].dir) assert(sink_nodes[i].size==48);
+    assert(!strcmp(app.model.path,"/"));                       /* no navigation after a cancelled, detached extraction */
+    /* ...and an operation left to finish completes and then closes, without opening the destination. */
+    app.detached=0; app.close_pending=0; closed=0; detaches=0;
+    sink_reset(); sink_delay_us=0; start_extract("/bigout2");
+    assert(files_close_request(&app)==0 && detaches==1);
+    for (unsigned i=0;!closed && i<20000;i++) turn();
+    assert(closed==1 && sink_files()==4000 && sink_opens==sink_closes && !app.zip_job);
+    assert(!strcmp(app.model.path,"/"));
+    /* A program that cannot detach (the toolkit refused) keeps the question. */
+    app.detached=0; app.close_pending=0; closed=0; detaches=0; detach_result=-1;
+    sink_reset(); sink_delay_us=300; start_extract("/bigout3");
+    assert(files_close_request(&app)==0 && detaches==1 && !app.detached && !app.close_pending && du_dialog_id(&ui)==206);
+    du_dialog_close(&ui); event(DU_EV_DIALOG,206,0,NULL);
+    for (unsigned i=0;!closed && i<5000;i++) turn();
+    assert(closed==1);
 
     du_clip_bind(NULL,NULL); clip_destroy(&store);
     files_destroy(&app); fake_assert_clean();
