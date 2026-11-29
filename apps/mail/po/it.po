@@ -11,7 +11,7 @@ msgstr ""
 
 #: apps/mail/mail_main.c apps/mail/mail_view.c
 msgid "Mail and News"
-msgstr "Posta e notizie"
+msgstr "Posta e news"
 
 #: apps/mail/mail_main.c
 msgid "The mail folders could not be opened."
@@ -67,7 +67,7 @@ msgstr "Il messaggio non ha destinatari."
 
 #: apps/mail/mail_view.c
 msgid "The connection was lost after the article was sent. It may have been posted; check the newsgroup before posting it again."
-msgstr "La connessione si è interrotta dopo l'invio dell'articolo. L'articolo potrebbe essere stato pubblicato: controllare il gruppo di discussione prima di pubblicarlo di nuovo."
+msgstr "La connessione si è interrotta dopo l'invio dell'articolo. L'articolo potrebbe essere stato pubblicato: controllare il newsgroup prima di pubblicarlo di nuovo."
 
 #: apps/mail/mail_view.c
 msgid "The operation was cancelled."
@@ -116,7 +116,7 @@ msgstr "(senza nome)"
 
 #: apps/mail/mail_view.c
 msgid "Newsgroups:"
-msgstr "Gruppi:"
+msgstr "Newsgroup:"
 
 #: apps/mail/mail_view.c
 msgid "To:"
@@ -137,7 +137,7 @@ msgstr "Da: nessun account. Usare prima Strumenti > Aggiungi account di posta."
 
 #: apps/mail/mail_view.c
 msgid "Add a news account first (Tools > Add News Account)."
-msgstr "Aggiungere prima un account per le notizie (Strumenti > Aggiungi account notizie)."
+msgstr "Aggiungere prima un account news (Strumenti > Aggiungi account news)."
 
 #: apps/mail/mail_view.c
 msgid "Add a mail account first (Tools > Add Mail Account)."
@@ -157,7 +157,7 @@ msgstr "Il messaggio deve avere almeno un destinatario."
 
 #: apps/mail/mail_view.c
 msgid "Type the newsgroup to post to."
-msgstr "Digitare il gruppo di discussione in cui pubblicare."
+msgstr "Digitare il newsgroup in cui pubblicare."
 
 #: apps/mail/mail_view.c
 msgid "Another transfer is still running."
@@ -169,7 +169,7 @@ msgstr "La rete non è disponibile."
 
 #: apps/mail/mail_view.c
 msgid "Add a mail or news account first (Tools menu)."
-msgstr "Aggiungere prima un account di posta o notizie (menu Strumenti)."
+msgstr "Aggiungere prima un account di posta o news (menu Strumenti)."
 
 #: apps/mail/mail_view.c
 msgid "Automatic check skipped: a password is needed (Tools > Send and Receive)."
@@ -193,7 +193,7 @@ msgstr "Aggiornamento delle cartelle sul server IMAP..."
 
 #: apps/mail/mail_view.c
 msgid "Downloading from the news server..."
-msgstr "Download dal server delle notizie in corso..."
+msgstr "Download dal server delle news in corso..."
 
 #: apps/mail/mail_view.c
 msgid "Waiting for new IMAP mail stopped: the connection to the server failed."
@@ -211,7 +211,7 @@ msgstr "Pronto"
 #: apps/mail/mail_view.c
 #, c-format
 msgid "%u sent, %u received, %u news headers."
-msgstr "%u inviati, %u ricevuti, %u intestazioni di notizie."
+msgstr "%u inviati, %u ricevuti, %u intestazioni di news."
 
 #: apps/mail/mail_view.c
 msgid "A message in the Outbox may already have been delivered: the connection was lost before the server confirmed it. It will not be sent again automatically; delete it or move it to Drafts and send it again."
@@ -221,8 +221,8 @@ msgstr "Un messaggio della Posta in uscita potrebbe essere già stato recapitato
 #, c-format
 msgid "%u newsgroup downloaded."
 msgid_plural "%u newsgroups downloaded."
-msgstr[0] "%u gruppo di discussione scaricato."
-msgstr[1] "%u gruppi di discussione scaricati."
+msgstr[0] "%u newsgroup scaricato."
+msgstr[1] "%u newsgroup scaricati."
 
 #: apps/mail/mail_view.c
 #, c-format
@@ -267,7 +267,7 @@ msgstr "Proprietà account di posta"
 
 #: apps/mail/mail_view.c
 msgid "News Account Properties"
-msgstr "Proprietà account notizie"
+msgstr "Proprietà account news"
 
 #: apps/mail/mail_view.c
 msgid "Directory Service Properties"
@@ -287,7 +287,7 @@ msgstr "Server posta in &arrivo:"
 
 #: apps/mail/mail_view.c
 msgid "&News server (NNTP):"
-msgstr "Server &notizie (NNTP):"
+msgstr "Server &news (NNTP):"
 
 #: apps/mail/mail_view.c
 msgid "&Directory server (LDAP):"
@@ -552,11 +552,11 @@ msgstr "&Vai a"
 #: apps/mail/mail_view.c
 #, c-format
 msgid "Newsgroups on %s (subscribed groups are marked)"
-msgstr "Gruppi di discussione su %s (i gruppi sottoscritti sono contrassegnati)"
+msgstr "Newsgroup su %s (i gruppi sottoscritti sono contrassegnati)"
 
 #: apps/mail/mail_view.c
 msgid "Newsgroup"
-msgstr "Gruppo di discussione"
+msgstr "Newsgroup"
 
 #: apps/mail/mail_view.c
 msgid "Subscribed"
@@ -821,7 +821,7 @@ msgstr "R&ubrica..."
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-tools"
 msgid "&Newsgroups..."
-msgstr "&Gruppi di discussione..."
+msgstr "&Newsgroup..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-tools"
@@ -831,7 +831,7 @@ msgstr "Aggiungi account di &posta..."
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-tools"
 msgid "Add N&ews Account..."
-msgstr "Aggiungi account &notizie..."
+msgstr "Aggiungi account ne&ws..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-tools"
@@ -891,7 +891,7 @@ msgstr "Testo norm&ale"
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-help"
 msgid "&About Mail and News"
-msgstr "&Informazioni su Posta e notizie"
+msgstr "&Informazioni su Posta e news"
 
 #: apps/mail/mail_view.c
 msgid "From:"
@@ -1086,7 +1086,7 @@ msgstr "Nuovo &gruppo..."
 
 #: apps/mail/mail_view.c
 msgid "A signed-in user profile is required for mail and news."
-msgstr "Per la posta e le notizie è necessario un profilo utente connesso."
+msgstr "Per la posta e le news è necessario un profilo utente connesso."
 
 #: apps/mail/secure.c
 msgid "There is not enough memory for a secure connection."

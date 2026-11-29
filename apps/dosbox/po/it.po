@@ -106,7 +106,7 @@ msgstr "File %s scritto accanto al programma."
 
 #: apps/dosbox/dosbox.c
 msgid "The TrueType font is unavailable; showing the VGA raster."
-msgstr "Il carattere TrueType non è disponibile: viene usato il raster VGA."
+msgstr "Il tipo di carattere TrueType non è disponibile: viene usato il raster VGA."
 
 #: apps/dosbox/dosbox.c
 msgid "Invalid program properties. Using defaults."
@@ -579,7 +579,7 @@ msgstr "Riga di comando"
 
 #: apps/dosbox/fields.h
 msgid "Working directory"
-msgstr "Cartella di lavoro"
+msgstr "Directory di lavoro"
 
 #: apps/dosbox/fields.h
 msgid "Batch file"
@@ -611,7 +611,7 @@ msgstr "Dimensione carattere"
 
 #: apps/dosbox/fields.h
 msgid "Font"
-msgstr "Carattere"
+msgstr "Tipo di carattere"
 
 #: apps/dosbox/fields.h
 msgid "Conventional memory (KB)"
@@ -679,7 +679,7 @@ msgstr "Modalità esclusiva (mouse)"
 
 #: apps/dosbox/fields.h
 msgid "Allow fast pasting"
-msgstr "Consenti incollamento rapido"
+msgstr "Incolla rapido"
 
 #: apps/dosbox/fields.h
 msgid "Warn if still active"
@@ -723,7 +723,7 @@ msgstr "Schermo"
 
 #: apps/dosbox/fields.h
 msgid "Misc"
-msgstr "Varie"
+msgstr "Altre"
 
 #: apps/dosbox/fields.h
 msgid "Ports"

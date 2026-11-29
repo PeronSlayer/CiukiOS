@@ -152,12 +152,12 @@ static const struct {
     {317, "Impossibile trovare il testo del messaggio numero 0x%1 nel file di messaggi per %2."},
     {998, "Accesso alla posizione di memoria non valido."},
     {1004, "Flag non validi."},
-    {1010, "La chiave del Registro di sistema non \xe8" " valida."},
-    {1011, "Impossibile aprire la chiave del Registro di sistema."},
-    {1012, "Impossibile leggere la chiave del Registro di sistema."},
-    {1013, "Impossibile scrivere la chiave del Registro di sistema."},
+    {1010, "La chiave del Registro di configurazione non \xe8" " valida."},
+    {1011, "Impossibile aprire la chiave del Registro di configurazione."},
+    {1012, "Impossibile leggere la chiave del Registro di configurazione."},
+    {1013, "Impossibile scrivere la chiave del Registro di configurazione."},
     {1018, "Tentativo di operazione non valida su una chiave del Registro di "
-         "sistema contrassegnata per l'eliminazione."},
+         "configurazione contrassegnata per l'eliminazione."},
     {1062, "Il servizio non \xe8" " stato avviato."},
     {1113, "Nessun mapping per il carattere Unicode nella tabella codici "
          "multibyte di destinazione."},

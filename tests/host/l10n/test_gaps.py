@@ -169,7 +169,7 @@ class RuntimePaths(unittest.TestCase):
         it = self.run_mode("hwreport", "it_IT.UTF-8")
         self.assertIn("Rapporto hardware di CiukiOS", it)
         self.assertIn("Sezioni: CPU e mappa della memoria", it)
-        self.assertIn("Inventario dei dispositivi non disponibile", it)
+        self.assertIn("Inventario delle periferiche non disponibile", it)
         self.assertIn("[CPU]", it)                 # section tags and record keys stay English
         self.assertIn("[SMBIOS]", it)
         en = self.run_mode("hwreport", "C")

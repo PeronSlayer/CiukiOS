@@ -11,39 +11,39 @@ msgstr ""
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Text Size"
-msgstr "Accesso facilitato guidato: dimensioni del testo"
+msgstr "Impostazione guidata Accesso facilitato: dimensioni del testo"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Display Settings"
-msgstr "Accesso facilitato guidato: impostazioni dello schermo"
+msgstr "Impostazione guidata Accesso facilitato: impostazioni dello schermo"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Set Wizard Options"
-msgstr "Accesso facilitato guidato: opzioni della procedura"
+msgstr "Impostazione guidata Accesso facilitato: opzioni della procedura"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Display Color Settings"
-msgstr "Accesso facilitato guidato: colori dello schermo"
+msgstr "Impostazione guidata Accesso facilitato: colori dello schermo"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: SoundSentry and ShowSounds"
-msgstr "Accesso facilitato guidato: Segnali visivi e Mostra suoni"
+msgstr "Impostazione guidata Accesso facilitato: Segnali visivi e Mostra suoni"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Keyboard"
-msgstr "Accesso facilitato guidato: tastiera"
+msgstr "Impostazione guidata Accesso facilitato: tastiera"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Mouse"
-msgstr "Accesso facilitato guidato: mouse"
+msgstr "Impostazione guidata Accesso facilitato: mouse"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Automatic Time-out"
-msgstr "Accesso facilitato guidato: disattivazione automatica"
+msgstr "Impostazione guidata Accesso facilitato: disattivazione automatica"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Finished"
-msgstr "Accesso facilitato guidato: completato"
+msgstr "Impostazione guidata Accesso facilitato: completato"
 
 #: apps/control/access.inc apps/control/app.c
 msgid "Keyboard"
@@ -67,7 +67,7 @@ msgstr "Generale"
 
 #: apps/control/access.inc apps/control/app.c
 msgid "Accessibility Options"
-msgstr "Opzioni Accessibilità"
+msgstr "Accesso facilitato"
 
 #: apps/control/access.inc
 msgid "Settings for StickyKeys"
@@ -95,20 +95,20 @@ msgstr "Impostazioni di Controllo puntatore"
 
 #: apps/control/access.inc
 msgid "Settings for Magnifier"
-msgstr "Impostazioni di Lente di ingrandimento"
+msgstr "Impostazioni di Magnifier"
 
 #: apps/control/access.inc
 msgid "Settings for SerialKeys"
-msgstr "Impostazioni di SerialKey"
+msgstr "Impostazioni di Periferica alternativa"
 
 #: apps/control/access.inc apps/control/app.c
 msgid "Accessibility Wizard"
-msgstr "Accesso facilitato guidato"
+msgstr "Impostazione guidata Accesso facilitato"
 
 #: apps/control/access.inc
 #, c-format
 msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
-msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
+msgstr "%s non è un file di impostazioni dell'Impostazione guidata Accesso facilitato oppure è danneggiato."
 
 #: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/midicustom.inc
 msgid "OK"
@@ -245,15 +245,15 @@ msgstr "I puntatori grandi usano disegni più ampi; quelli invertiti scambiano i
 
 #: apps/control/access.inc
 msgid "Magnifier"
-msgstr "Lente di ingrandimento"
+msgstr "Magnifier"
 
 #: apps/control/access.inc
 msgid "Use &Magnifier"
-msgstr "Usa &Lente di ingrandimento"
+msgstr "Usa &Magnifier"
 
 #: apps/control/access.inc
 msgid "Magnifier enlarges part of the screen in a panel along its top or bottom edge."
-msgstr "Lente di ingrandimento ingrandisce una parte dello schermo in un riquadro lungo il bordo superiore o inferiore."
+msgstr "Magnifier ingrandisce una parte dello schermo in un riquadro lungo il bordo superiore o inferiore."
 
 #: apps/control/access.inc
 msgid "MouseKeys"
@@ -305,15 +305,15 @@ msgstr "Grande"
 
 #: apps/control/access.inc
 msgid "SerialKey devices"
-msgstr "Dispositivi SerialKey"
+msgstr "Periferica alternativa"
 
 #: apps/control/access.inc
 msgid "Support &SerialKey devices"
-msgstr "Supporta dispositivi &SerialKey"
+msgstr "S&upporta Periferica alternativa"
 
 #: apps/control/access.inc
 msgid "SerialKey devices allow alternative access to keyboard and mouse features."
-msgstr "I dispositivi SerialKey consentono un accesso alternativo alle funzioni della tastiera e del mouse."
+msgstr "Le periferiche alternative consentono un accesso alternativo alle funzioni della tastiera e del mouse."
 
 #: apps/control/access.inc
 msgid "Accessibility &Wizard..."
@@ -438,7 +438,7 @@ msgstr "&Salva impostazioni..."
 #: apps/control/access.inc
 #, c-format
 msgid "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones."
-msgstr "La procedura Accesso facilitato guidato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."
+msgstr "La procedura Impostazione guidata Accesso facilitato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."
 
 #: apps/control/access.inc
 msgid "< &Back"
@@ -662,7 +662,7 @@ msgstr "WIN+SU e WIN+GIÙ cambiano il livello, WIN+PGSU inverte i colori, WIN+PG
 
 #: apps/control/access.inc
 msgid "Choose the serial port and the baud rate of your SerialKey device:"
-msgstr "Scegliere la porta seriale e la velocità in baud del dispositivo SerialKey:"
+msgstr "Scegliere la porta seriale e la velocità in baud della periferica alternativa:"
 
 #: apps/control/access.inc
 msgid "Serial &port:"
@@ -674,7 +674,7 @@ msgstr "&Velocità in baud:"
 
 #: apps/control/access.inc
 msgid "The device sends GIDEI commands. While SerialKeys is on, the port is not available to other programs; three NUL characters reset the device link to 300 baud."
-msgstr "Il dispositivo invia comandi GIDEI. Mentre SerialKey è attivo la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."
+msgstr "La periferica invia comandi GIDEI. Mentre Periferica alternativa è attiva la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."
 
 #: apps/control/access.inc
 #, c-format
@@ -1125,7 +1125,7 @@ msgstr "Suoni di sistema"
 
 #: apps/control/app.c
 msgid "Date and Time"
-msgstr "Data/ora"
+msgstr "Data e ora"
 
 #: apps/control/app.c apps/control/codecs_ui.inc
 msgid "System"
@@ -1149,7 +1149,7 @@ msgstr "Risparmio energia"
 
 #: apps/control/app.c apps/control/internet.inc
 msgid "Fonts"
-msgstr "Caratteri"
+msgstr "Tipi di carattere"
 
 #: apps/control/app.c
 msgid "Storage and removable devices"
@@ -1378,12 +1378,12 @@ msgstr " (predefinito)"
 
 #: apps/control/app.c
 msgid "Pointer trails: Off"
-msgstr "Traccia del puntatore: no"
+msgstr "Traccia mouse: no"
 
 #: apps/control/app.c
 #, c-format
 msgid "Pointer trails: %d"
-msgstr "Traccia del puntatore: %d"
+msgstr "Traccia mouse: %d"
 
 #: apps/control/app.c
 msgid "Scroll: one page"
@@ -1648,7 +1648,7 @@ msgstr "Salva..."
 
 #: apps/control/app.c
 msgid "Installed Fonts..."
-msgstr "Caratteri installati..."
+msgstr "Tipi di carattere installati..."
 
 #: apps/control/app.c apps/control/fonts.c apps/control/hardware.inc apps/control/midicustom.inc apps/control/users.inc
 msgid "Delete"
@@ -2756,7 +2756,7 @@ msgstr "Attiva l'elemento di avvio selezionato"
 
 #: apps/control/app.c
 msgid "Startup list unavailable. Check registry and shortcuts."
-msgstr "Elenco di avvio non disponibile. Controllare Registro di sistema e collegamenti."
+msgstr "Elenco di avvio non disponibile. Controllare Registro di configurazione e collegamenti."
 
 #: apps/control/app.c
 msgid "Changes take effect at the next desktop start."
@@ -3191,7 +3191,7 @@ msgstr "Apri Stampanti"
 
 #: apps/control/app.c
 msgid "Installed fonts and preview"
-msgstr "Caratteri installati e anteprima"
+msgstr "Tipi di carattere installati e anteprima"
 
 #: apps/control/app.c
 msgid "(scheme default)"
@@ -3224,7 +3224,7 @@ msgstr "&Accelerazione puntatore:"
 #: apps/control/app.c
 msgctxt "dialog:control mouse"
 msgid "Pointer &speed:"
-msgstr "&Velocità del puntatore:"
+msgstr "&Velocità puntatore:"
 
 #: apps/control/app.c
 msgid "Slow"
@@ -3561,7 +3561,7 @@ msgstr "Azione"
 
 #: apps/control/app.c
 msgid "The registry could not be read."
-msgstr "Impossibile leggere il Registro di sistema."
+msgstr "Impossibile leggere il Registro di configurazione."
 
 #: apps/control/app.c
 msgid "No remembered choices. AutoPlay asks every time."
@@ -3961,11 +3961,11 @@ msgstr "Il servizio che esegue i programmi Windows. Richiesto da CiukiOS; non pu
 
 #: apps/control/components.c
 msgid "System fonts"
-msgstr "Caratteri di sistema"
+msgstr "Tipi di carattere di sistema"
 
 #: apps/control/components.c
 msgid "The fonts CiukiOS and its programs use to display text. Required by CiukiOS; they cannot be removed."
-msgstr "I caratteri che CiukiOS e i suoi programmi usano per visualizzare il testo. Richiesti da CiukiOS; non possono essere rimossi."
+msgstr "I tipi di carattere che CiukiOS e i suoi programmi usano per visualizzare il testo. Richiesti da CiukiOS; non possono essere rimossi."
 
 #: apps/control/datetime.inc
 msgctxt "ordinal"
@@ -4104,7 +4104,7 @@ msgstr "Impostazioni di Ora Internet in attesa di applicazione."
 
 #: apps/control/datetime.inc
 msgid "Date & Time"
-msgstr "Data/ora"
+msgstr "Data e ora"
 
 #: apps/control/datetime.inc
 msgid "Time Zone"
@@ -5245,12 +5245,12 @@ msgstr "Periferica installata"
 #: apps/control/fonts.c
 #, c-format
 msgid "%u of %u fonts; %u unavailable or beyond the list limit."
-msgstr "%u di %u caratteri; %u non disponibili o oltre il limite dell'elenco."
+msgstr "%u di %u tipi di carattere; %u non disponibili o oltre il limite dell'elenco."
 
 #: apps/control/fonts.c
 #, c-format
 msgid "%u of %u fonts. Preview at 96 dpi."
-msgstr "%u di %u caratteri. Anteprima a 96 dpi."
+msgstr "%u di %u tipi di carattere. Anteprima a 96 dpi."
 
 #: apps/control/fonts.c
 #, c-format
@@ -5263,12 +5263,12 @@ msgstr "Nascondi varianti (Grassetto, Corsivo e così via)"
 
 #: apps/control/fonts.c
 msgid "List Fonts By Similarity"
-msgstr "Elenca caratteri per somiglianza"
+msgstr "Elenca tipi di carattere per somiglianza"
 
 #: apps/control/fonts.c
 #, c-format
 msgid "Font store unavailable: %s"
-msgstr "Archivio caratteri non disponibile: %s"
+msgstr "Archivio tipi di carattere non disponibile: %s"
 
 #: apps/control/fonts.c
 msgid "No readable TrueType fonts installed."
@@ -5277,16 +5277,16 @@ msgstr "Nessun carattere TrueType leggibile installato."
 #: apps/control/fonts.c
 #, c-format
 msgid "%u installed fonts; %u unavailable or beyond the list limit."
-msgstr "%u caratteri installati; %u non disponibili o oltre il limite dell'elenco."
+msgstr "%u tipi di carattere installati; %u non disponibili o oltre il limite dell'elenco."
 
 #: apps/control/fonts.c
 #, c-format
 msgid "Showing %u fonts; list limit reached."
-msgstr "Visualizzati %u caratteri; raggiunto il limite dell'elenco."
+msgstr "Visualizzati %u tipi di carattere; raggiunto il limite dell'elenco."
 
 #: apps/control/fonts.c
 msgid "Loading installed fonts..."
-msgstr "Caricamento dei caratteri installati in corso..."
+msgstr "Caricamento dei tipi di carattere installati in corso..."
 
 #: apps/control/fonts.c
 msgctxt "menu:fonts file"
@@ -5308,7 +5308,7 @@ msgstr "&Visualizza"
 
 #: apps/control/fonts.c
 msgid "List fonts by similarity to:"
-msgstr "Elenca caratteri simili a:"
+msgstr "Elenca tipi di carattere simili a:"
 
 #: apps/control/fonts.c
 msgid "Install New Font..."
@@ -5345,19 +5345,19 @@ msgstr "Modifica del carattere non riuscita: memoria insufficiente."
 
 #: apps/control/fonts.c
 msgid "Font worker unavailable."
-msgstr "Processo dei caratteri non disponibile."
+msgstr "Processo dei tipi di carattere non disponibile."
 
 #: apps/control/fonts.c
 msgid "Updating installed fonts..."
-msgstr "Aggiornamento dei caratteri installati in corso..."
+msgstr "Aggiornamento dei tipi di carattere installati in corso..."
 
 #: apps/control/fonts.c
 msgid "Font list unavailable: not enough memory."
-msgstr "Elenco caratteri non disponibile: memoria insufficiente."
+msgstr "Elenco dei tipi di carattere non disponibile: memoria insufficiente."
 
 #: apps/control/fonts.c
 msgid "TrueType fonts (*.ttf)"
-msgstr "Caratteri TrueType (*.ttf)"
+msgstr "Tipi di carattere TrueType (*.ttf)"
 
 #: apps/control/fonts.c
 msgid "Install New Font"
@@ -7021,7 +7021,7 @@ msgstr "Sintetizzatore FM"
 #: apps/control/midicustom.inc
 #, c-format
 msgid "Unavailable device (%u)"
-msgstr "Dispositivo non disponibile (%u)"
+msgstr "Periferica non disponibile (%u)"
 
 #: apps/control/midicustom.inc
 msgid "Single instrument"
@@ -7045,7 +7045,7 @@ msgstr "Strumento"
 
 #: apps/control/midicustom.inc
 msgid "Configure MIDI scheme"
-msgstr "Configura schema MIDI"
+msgstr "Configura combinazione MIDI"
 
 #: apps/control/midicustom.inc
 msgid "Channel"
@@ -7576,7 +7576,7 @@ msgstr "Rilascia"
 
 #: apps/control/network.inc
 msgid "Clients and bindings..."
-msgstr "Client e associazioni..."
+msgstr "Client e binding..."
 
 #: apps/control/network.inc
 msgid "Services..."
@@ -7636,7 +7636,7 @@ msgstr "Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordi
 
 #: apps/control/network_admin.inc
 msgid "Disconnect mapped and open network resources before changing bindings."
-msgstr "Disconnettere le risorse di rete connesse e aperte prima di modificare le associazioni."
+msgstr "Disconnettere le risorse di rete connesse e aperte prima di modificare i binding."
 
 #: apps/control/network_admin.inc
 msgid "The provider refused the current password or account."
@@ -7656,7 +7656,7 @@ msgstr "Risposta del provider ricevuta. Le password non vengono salvate."
 
 #: apps/control/network_admin.inc
 msgid "You must be an administrator to change clients, bindings or WINS."
-msgstr "Per modificare client, associazioni o WINS è necessario essere amministratori."
+msgstr "Per modificare client, binding o WINS è necessario essere amministratori."
 
 #: apps/control/network_admin.inc
 msgid "Provider configuration is current."
@@ -7690,7 +7690,7 @@ msgstr "Client per reti Microsoft consente di connettersi ad altri computer e se
 
 #: apps/control/network_admin.inc
 msgid "A network adapter is a hardware device that physically connects your computer to a network."
-msgstr "Una scheda di rete è un dispositivo hardware che collega fisicamente il computer a una rete."
+msgstr "Una scheda di rete è una periferica hardware che collega fisicamente il computer a una rete."
 
 #: apps/control/network_admin.inc
 msgid "IPX/SPX-compatible Protocol is used by NetWare networks and by many network games."
@@ -7776,7 +7776,7 @@ msgstr "Con l'accesso rapido le unità di rete si connettono al primo utilizzo."
 
 #: apps/control/network_admin.inc
 msgid "Bindings"
-msgstr "Associazioni"
+msgstr "Binding"
 
 #: apps/control/network_admin.inc
 #, c-format
@@ -8134,11 +8134,11 @@ msgstr "Impostazioni per la combinazione %s"
 
 #: apps/control/power.inc
 msgid "Plugged in"
-msgstr "Alimentazione da rete"
+msgstr "Alimentazione da rete elettrica"
 
 #: apps/control/power.inc
 msgid "Running on batteries"
-msgstr "Alimentazione a batteria"
+msgstr "Alimentazione a batterie"
 
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
@@ -8148,28 +8148,28 @@ msgstr "Standb&y del sistema:"
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
 msgid "Turn off &monitor:"
-msgstr "Spegni &monitor:"
+msgstr "Spegni il &monitor:"
 
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
 msgid "Turn off hard d&isks:"
-msgstr "Spegni &dischi rigidi:"
+msgstr "&Disattiva i dischi rigidi:"
 
 #: apps/control/power.inc
 msgid "Low battery alarm"
-msgstr "Allarme batteria scarica"
+msgstr "Avviso livello di carica batterie basso"
 
 #: apps/control/power.inc
 msgid "Set off &low battery alarm when power level reaches:"
-msgstr "Attiva l'allarme di &batteria scarica al raggiungimento del livello:"
+msgstr "Attiva avviso &livello carica basso quando il livello è:"
 
 #: apps/control/power.inc
 msgid "Critical battery alarm"
-msgstr "Allarme batteria in esaurimento"
+msgstr "Avviso batterie quasi scariche"
 
 #: apps/control/power.inc
 msgid "Set off &critical battery alarm when power level reaches:"
-msgstr "Attiva l'allarme di batteria in &esaurimento al raggiungimento del livello:"
+msgstr "Attiva avviso &batterie quasi scariche quando il livello è:"
 
 #: apps/control/power.inc
 msgid "Show &details for each battery"
@@ -8914,7 +8914,7 @@ msgstr "Informazioni e manutenzione."
 
 #: apps/control/taxonomy.inc
 msgid "Device status, resources and drivers."
-msgstr "Stato, risorse e driver dei dispositivi."
+msgstr "Stato, risorse e driver delle periferiche."
 
 #: apps/control/taxonomy.inc
 msgid "Installed drivers and resource use."
@@ -8930,7 +8930,7 @@ msgstr "Programmi per Web, posta e musica."
 
 #: apps/control/taxonomy.inc
 msgid "Guided accessibility setup."
-msgstr "Configurazione guidata di accessibilità."
+msgstr "Impostazione guidata Accesso facilitato."
 
 #: apps/control/taxonomy.inc
 msgid "Change the theme"

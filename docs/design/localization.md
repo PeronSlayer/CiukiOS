@@ -297,6 +297,11 @@ English layout (and its goldens) stays pixel-identical (lane desktop:
 
 ## 7. Glossary (Windows 98/XP Italian; mandatory for every lane)
 
+**Checked against the Italian Windows 98 SE media on 2026-11-29 (lane `itterms`)**: the full table of terms with the
+resource each comes from, the catalogue changes and the deliberate differences are in
+`docs/design/localization-win98it-glossary.md`; the rows below were corrected to match it (the start button is
+**Start**, the menu **menu Avvio**; the Start menu's Documents item is **Dati recenti**).
+
 Style: commands and buttons in the imperative (Apri, Salva, Chiudi);
 instructions in the infinitive ("Fare clic su Avanti"), impersonal errors
 ("Impossibile trovare il file"), no *Lei*/*tu*; sentence capitalization
@@ -309,11 +314,12 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 |---|---|
 | Desktop | Desktop |
 | My Computer / Computer | Risorse del computer |
-| My Documents / Documents | Documenti |
+| My Documents | Documenti |
+| Documents (Start menu item: recent documents) | Dati recenti |
 | Recycle Bin | Cestino |
 | Network Neighborhood | Risorse di rete |
 | Entire Network | Intera rete |
-| Start (button) | Avvio |
+| Start (button) | Start |
 | Start menu | menu Avvio |
 | Taskbar | barra delle applicazioni |
 | Taskbar & Start Menu | Barra delle applicazioni e menu Avvio |
@@ -356,11 +362,11 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Arrange Icons | Disponi icone |
 | Line Up Icons | Allinea icone |
 | Auto Arrange | Disposizione automatica |
-| Cascade Windows | Disponi finestre a cascata |
-| Tile Windows Horizontally | Affianca finestre orizzontalmente |
-| Tile Windows Vertically | Affianca finestre verticalmente |
+| Cascade Windows | Sovrapponi le finestre |
+| Tile Windows Horizontally | Affianca le finestre orizzontalmente |
+| Tile Windows Vertically | Affianca le finestre verticalmente |
 | Minimize All Windows | Riduci a icona tutte le finestre |
-| Undo Minimize All | Annulla Riduci a icona tutto |
+| Undo Minimize All | Annulla Riduci tutto a icona |
 | Wallpaper | Sfondo |
 | Screen Saver | Screen saver |
 | Task Manager | Gestione attività |
@@ -470,7 +476,8 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | path | percorso |
 | File name / File type | Nome file / Tipo file |
 | Size | Dimensione |
-| Modified | Data modifica |
+| Modified (details column) | Modificato |
+| Last modified (properties) | Ultima modifica |
 | Attributes | Attributi |
 | Read-only / Hidden / Archive / System | Sola lettura / Nascosto / Archivio / Sistema |
 | Free space / Used space / Capacity | Spazio disponibile / Spazio utilizzato / Capacità |
@@ -494,8 +501,8 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Control Panel | Pannello di controllo |
 | Add/Remove Programs | Installazione applicazioni |
 | Add New Hardware | Installazione nuovo hardware |
-| Accessibility Options | Opzioni Accessibilità |
-| Date/Time | Data/ora |
+| Accessibility Options | Accesso facilitato |
+| Date/Time | Data e ora |
 | Time zone | Fuso orario |
 | Daylight saving time | ora legale |
 | Display | Schermo |
@@ -503,7 +510,8 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Colors | Colori |
 | Refresh rate | Frequenza di aggiornamento |
 | Appearance | Aspetto |
-| Fonts | Caratteri |
+| Fonts (folder) | Tipi di carattere |
+| Font (typeface in a dialog) | Tipo di carattere |
 | Keyboard | Tastiera |
 | Keyboard layout | Layout di tastiera |
 | Mouse / pointer | Mouse / puntatore |
@@ -522,7 +530,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Users / User Accounts | Utenti / Account utente |
 | System Properties | Proprietà del sistema |
 | Device Manager | Gestione periferiche |
-| device | periferica |
+| device | periferica (never "dispositivo") |
 | driver | driver |
 | Hardware Profiles | Profili hardware |
 | Performance | Prestazioni |
@@ -536,9 +544,9 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Disk Management | Gestione disco |
 | Scheduled Tasks | Operazioni pianificate |
 | System Information | Informazioni di sistema |
-| Resource Meter | Indicatore risorse |
-| System Configuration Utility | Utilità configurazione di sistema |
-| Registry Editor | Editor del Registro di sistema |
+| Resource Meter | Misuratore risorse |
+| System Configuration Utility | Utilità di configurazione di sistema |
+| Registry / Registry Editor | Registro di configurazione / Editor del Registro di configurazione |
 | System File Checker | Controllo file di sistema |
 | Backup | Backup |
 | CiukiDOS Prompt | Prompt di CiukiDOS |
@@ -557,10 +565,10 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | CD Player | Lettore CD |
 | Sound Recorder | Registratore di suoni |
 | Image Viewer | Visualizzatore immagini |
-| Magnifier | Lente di ingrandimento |
+| Magnifier | Magnifier (Windows 98 keeps the English name; Paint's tool stays "Lente di ingrandimento") |
 | Clock | Orologio |
-| Phone Dialer | Composizione numeri |
-| Briefcase | Valigetta |
+| Phone Dialer | Connessione telefonica |
+| Briefcase | Sincronia file |
 | Help Topics | Argomenti della Guida |
 
 ### 7.6 Network
@@ -592,7 +600,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Default printer | Stampante predefinita |
 | Set as Default | Imposta come predefinita |
 | Print queue | Coda di stampa |
-| Pause Printing | Sospendi stampa |
+| Pause Printing | Interrompi stampa |
 | Purge Print Documents | Elimina documenti in stampa |
 | Paper size | Formato carta |
 | Orientation / Portrait / Landscape | Orientamento / Verticale / Orizzontale |
@@ -607,10 +615,10 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 |---|---|
 | Battery | Batteria |
 | Power Meter | Misuratore alimentazione |
-| Plugged in | Alimentazione da rete |
-| Running on batteries | Alimentazione a batteria |
-| Turn off monitor | Spegni monitor |
-| Turn off hard disks | Spegni dischi rigidi |
+| Plugged in | Alimentazione da rete elettrica |
+| Running on batteries | Alimentazione a batterie |
+| Turn off monitor | Spegni il monitor |
+| Turn off hard disks | Disattiva i dischi rigidi |
 | It's now safe to turn off your computer. | È ora possibile spegnere il computer. |
 
 ### 7.9 Accounts and security
@@ -673,7 +681,7 @@ only 85h; the pinned `CMD-IT.COM` therefore renders correctly in CP437.
 
 The desktop Start menu (top level, Find, Settings, Documents, Help,
 Programs groups), the taskbar menu, the Toolbars and toolbar menus, the
-power menu, the Start button ("Avvio") and the tray tooltips are marked
+power menu, the Start button ("Start", fx-itterms; it read "Avvio" before) and the tray tooltips are marked
 (`apps/desktop/shell.c`) and translated (`apps/desktop/po/it.po`, 71
 strings); the Control Panel's Display language strings are in
 `apps/control/po/it.po`. `tests/host/l10n/test_pilot.py` renders the

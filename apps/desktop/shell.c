@@ -5776,8 +5776,9 @@ static void draw_start(struct desktop *d, struct du_canvas *c)
     static uint32_t text[TW*TH];
     memset(text,0,sizeof(text));
     struct du_canvas tc={text,TW,TH,{0,0,TW,TH}};
-    /* fx-l10n: Windows 98 Italian names the button "Avvio"; the text mask
-     * (TW) and the 84 px tab hold either word before the curve. */
+    /* fx-itterms: the Italian Windows 98 SE button reads "Start" (explorer.exe
+     * string 578; the menu is "menu Avvio"); the text mask (TW) and the 84 px
+     * tab hold either word before the curve. */
     du_text_font(&tc,DESK_FONT_TITLE,0,0,C_("taskbar","Start"),0xffffffu);   /* fixed face: the tab is fixed (not the Appearance title font) */
     int ink_top=TH, ink_bottom=-1;
     for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) if (text[yy*TW+xx]&0xff) {

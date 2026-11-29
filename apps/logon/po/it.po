@@ -514,7 +514,7 @@ msgstr "Disconnetti..."
 
 #: apps/logon/ui.c
 msgid "Shut Down..."
-msgstr "Arresta il sistema..."
+msgstr "Chiudi sessione..."
 
 #: apps/logon/ui.c
 msgid "Task Manager"

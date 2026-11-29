@@ -130,7 +130,7 @@ msgstr "Sostituisci tutt&o"
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:find"
 msgid "Match &whole word only"
-msgstr "Solo parole i&ntere"
+msgstr "&Parola intera"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:find"
@@ -154,17 +154,17 @@ msgstr "&Giù"
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:color"
 msgid "Hu&e:"
-msgstr "&Tinta:"
+msgstr "&Tonalità:"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:color"
 msgid "&Sat:"
-msgstr "&Sat:"
+msgstr "&Saturazione:"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:color"
 msgid "&Lum:"
-msgstr "&Lum:"
+msgstr "Lu&minosità:"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:color"
@@ -232,7 +232,7 @@ msgstr "Nero"
 
 #: apps/libdeskui/commdlg.c
 msgid "Maroon"
-msgstr "Marrone"
+msgstr "Bordeaux"
 
 #: apps/libdeskui/commdlg.c
 msgid "Green"
@@ -244,7 +244,7 @@ msgstr "Verde oliva"
 
 #: apps/libdeskui/commdlg.c
 msgid "Navy"
-msgstr "Blu marino"
+msgstr "Blu scuro"
 
 #: apps/libdeskui/commdlg.c
 msgid "Purple"
@@ -260,7 +260,7 @@ msgstr "Grigio"
 
 #: apps/libdeskui/commdlg.c
 msgid "Silver"
-msgstr "Argento"
+msgstr "Grigio chiaro"
 
 #: apps/libdeskui/commdlg.c
 msgid "Red"
@@ -268,7 +268,7 @@ msgstr "Rosso"
 
 #: apps/libdeskui/commdlg.c
 msgid "Lime"
-msgstr "Verde chiaro"
+msgstr "Verde limone"
 
 #: apps/libdeskui/commdlg.c
 msgid "Yellow"
@@ -369,11 +369,11 @@ msgstr "La dimensione del carattere deve essere compresa tra %u e %u."
 
 #: apps/libdeskui/commdlg.c
 msgid "Choose a font style."
-msgstr "Scegliere uno stile del carattere."
+msgstr "Scegliere uno stile del tipo di carattere."
 
 #: apps/libdeskui/commdlg.c
 msgid "This font has no character set for the selected device."
-msgstr "Questo tipo di carattere non ha un set di caratteri per il dispositivo selezionato."
+msgstr "Questo tipo di carattere non ha un set di caratteri per la periferica selezionata."
 
 #: apps/libdeskui/commdlg.c
 msgid "Choose an installed font and style."
@@ -387,17 +387,17 @@ msgstr "Carattere"
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "&Font:"
-msgstr "&Carattere:"
+msgstr "Tipo di cara&ttere:"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "Font st&yle:"
-msgstr "St&ile:"
+msgstr "&Stile:"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "&Size:"
-msgstr "&Dimensione:"
+msgstr "P&unti:"
 
 #: apps/libdeskui/commdlg.c
 msgid "Effects"
@@ -411,12 +411,12 @@ msgstr "&Barrato"
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "&Underline"
-msgstr "&Sottolineato"
+msgstr "S&ottolineato"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "&Color:"
-msgstr "C&olore:"
+msgstr "&Colore:"
 
 #: apps/libdeskui/commdlg.c
 msgid "Sample"
@@ -425,7 +425,7 @@ msgstr "Esempio"
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "Sc&ript:"
-msgstr "Sc&ript:"
+msgstr "Sc&rittura:"
 
 #: apps/libdeskui/commdlg.c
 msgid "Character sets supported by this font"
@@ -577,7 +577,7 @@ msgstr "Download"
 #: apps/libdeskui/dialog.c
 #, c-format
 msgid "3.5 Floppy (%c:)"
-msgstr "Floppy da 3,5\" (%c:)"
+msgstr "Floppy da 3,5 pollici (%c:)"
 
 #: apps/libdeskui/dialog.c
 #, c-format
@@ -666,7 +666,7 @@ msgstr "Crea nuova cartella"
 
 #: apps/libdeskui/dialog.c
 msgid "Up One Level"
-msgstr "Livello superiore"
+msgstr "Cartella superiore"
 
 #: apps/libdeskui/dialog.c
 msgctxt "dialog:file"
@@ -897,7 +897,7 @@ msgstr "Salvataggi"
 
 #: apps/libdeskui/folder_labels.h
 msgid "Start Menu"
-msgstr "Menu Start"
+msgstr "Menu Avvio"
 
 #: apps/libdeskui/folder_labels.h
 msgid "Programs"

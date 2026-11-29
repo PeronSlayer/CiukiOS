@@ -1561,7 +1561,7 @@ msgstr "Copia di programmi e giochi"
 
 #: apps/setup/pages.c
 msgid "Writing registry, user and network settings"
-msgstr "Scrittura del Registro di sistema e delle impostazioni di utente e rete"
+msgstr "Scrittura del Registro di configurazione e delle impostazioni di utente e rete"
 
 #: apps/setup/pages.c
 msgid "Creating the pagefile and verifying the installation"

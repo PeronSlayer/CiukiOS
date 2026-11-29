@@ -52,7 +52,7 @@ static void template(uint8_t *p,BOOL disconnect,BOOL printer)
     put16(p+14,300);put16(p+16,disconnect?94:218);
     unsigned at=text(p,22,printer?(disconnect?W32_TEXT("End Capture","Termina cattura"):W32_TEXT("Capture Printer Port","Cattura porta stampante")):
         disconnect?W32_TEXT("Disconnect Network Drive","Disconnetti unit\xe0 di rete"):W32_TEXT("Map Network Drive","Connetti unit\xe0 di rete"));
-    at=control(p,at,200,0x82,0,10,14,50,12,printer?W32_TEXT("Device:","Dispositivo:"):W32_TEXT("Drive:","Unit\xe0:"));
+    at=control(p,at,200,0x82,0,10,14,50,12,printer?W32_TEXT("Device:","Periferica:"):W32_TEXT("Drive:","Unit\xe0:"));
     at=control(p,at,DRIVE,0x81,WS_TABSTOP|0x800000,65,12,48,14,"");
     if(!disconnect) {
         at=control(p,at,201,0x82,0,10,38,50,12,W32_TEXT("Folder:","Cartella:"));

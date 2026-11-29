@@ -579,7 +579,7 @@ msgstr "Marchio: "
 
 #: apps/hwreport/report.c
 msgid "Device inventory unavailable\n"
-msgstr "Inventario dei dispositivi non disponibile\n"
+msgstr "Inventario delle periferiche non disponibile\n"
 
 #: apps/hwreport/report.c
 msgid "CPUID feature flags unavailable\n"
@@ -657,7 +657,7 @@ msgstr "compatibilità"
 
 #: apps/hwreport/report.c
 msgid "No devices reported\n"
-msgstr "Nessun dispositivo segnalato\n"
+msgstr "Nessuna periferica segnalata\n"
 
 #: apps/hwreport/report.c
 #, c-format
@@ -723,7 +723,7 @@ msgstr "Interrogazione del motore 2D non disponibile; vedere le associazioni\n"
 
 #: apps/hwreport/report.c
 msgid "Device: "
-msgstr "Dispositivo: "
+msgstr "Periferica: "
 
 #: apps/hwreport/report.c
 msgid "Network interface driver/type: "

@@ -308,7 +308,7 @@ msgstr "Mostra &griglia"
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
 msgid "Show T&humbnail"
-msgstr "Mostra &miniatura"
+msgstr "Mostra P&anoramica"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
@@ -328,7 +328,7 @@ msgstr "&Capovolgi/Ruota..."
 #: apps/paint/paint.c
 msgctxt "menu:paint-image"
 msgid "&Stretch/Skew..."
-msgstr "&Estendi/Inclina..."
+msgstr "A&llunga/Inclina..."
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-image"
@@ -348,7 +348,7 @@ msgstr "Cancella im&magine"
 #: apps/paint/paint.c
 msgctxt "menu:paint-image"
 msgid "&Draw Opaque"
-msgstr "&Disegna opaco"
+msgstr "&Opaco"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-colors"
@@ -533,17 +533,17 @@ msgstr "Ruota di &270 gradi"
 
 #: apps/paint/paint.c
 msgid "Stretch and Skew"
-msgstr "Estendi e inclina"
+msgstr "Allunga e inclina"
 
 #: apps/paint/paint.c
 msgctxt "dialog:paint-stretch"
 msgid "Stretch &horizontal, 1-500 %:"
-msgstr "Estendi in &orizzontale, 1-500 %:"
+msgstr "Allunga in &orizzontale, 1-500 %:"
 
 #: apps/paint/paint.c
 msgctxt "dialog:paint-stretch"
 msgid "Stretch &vertical, 1-500 %:"
-msgstr "Estendi in &verticale, 1-500 %:"
+msgstr "Allunga in &verticale, 1-500 %:"
 
 #: apps/paint/paint.c
 msgctxt "dialog:paint-stretch"
