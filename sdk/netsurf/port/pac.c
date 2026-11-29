@@ -22,18 +22,18 @@ static JSValue dns(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv)
 /* Navigator PAC primitives, also used by IE automatic proxy configuration.
  * Date helpers use the script runtime's clock, with optional GMT. */
 static const char helpers[]=
-"function isPlainHostName(h){return h.indexOf('.')<0;}\n"
-"function dnsDomainIs(h,d){return h.slice(-d.length)===d;}\n"
-"function localHostOrDomainIs(h,d){return h===d||(isPlainHostName(h)&&d.indexOf(h+'.')===0);}\n"
-"function dnsDomainLevels(h){return h.split('.').length-1;}\n"
-"function isResolvable(h){return dnsResolve(h)!==null;}\n"
-"function myIpAddress(){return dnsResolve('')||'127.0.0.1';}\n"
-"function shExpMatch(s,p){var a=0,b=0,star=-1,save=0;while(a<s.length){if(b<p.length&&(p[b]==='?'||p[b]===s[a])){a++;b++;}else if(p[b]==='*'){star=b++;save=a;}else if(star>=0){b=star+1;a=++save;}else return false;}while(p[b]==='*')b++;return b===p.length;}\n"
-"function isInNet(h,p,m){function ip(s){var a=s.split('.');if(a.length!==4)return null;var n=0;for(var i=0;i<4;i++){if(!/^\\d+$/.test(a[i])||+a[i]>255)return null;n=(n<<8)|+a[i];}return n;}var a=ip(h);if(a===null)a=ip(dnsResolve(h)||'');var b=ip(p),c=ip(m);return a!==null&&b!==null&&c!==null&&(a&c)===(b&c);}\n"
-"function _pacRange(v,a,b){return a<=b?v>=a&&v<=b:v>=a||v<=b;}\n"
-"function weekdayRange(a,b,g){var ds=['SUN','MON','TUE','WED','THU','FRI','SAT'],d=new Date();if(b==='GMT'){g=b;b=a;}if(b===undefined)b=a;return _pacRange(g==='GMT'?d.getUTCDay():d.getDay(),ds.indexOf(a),ds.indexOf(b));}\n"
-"function timeRange(){var a=Array.prototype.slice.call(arguments),g=a[a.length-1]==='GMT';if(g)a.pop();var d=new Date(),h=g?d.getUTCHours():d.getHours(),m=g?d.getUTCMinutes():d.getMinutes(),s=g?d.getUTCSeconds():d.getSeconds();if(a.length===1)return h===a[0];if(a.length===2)return _pacRange(h,a[0],a[1]);if(a.length===4)return _pacRange(h*60+m,a[0]*60+a[1],a[2]*60+a[3]);if(a.length===6)return _pacRange(h*3600+m*60+s,a[0]*3600+a[1]*60+a[2],a[3]*3600+a[4]*60+a[5]);return false;}\n"
-"function dateRange(){var a=Array.prototype.slice.call(arguments),g=a[a.length-1]==='GMT';if(g)a.pop();var d=new Date(),day=g?d.getUTCDate():d.getDate(),mon=g?d.getUTCMonth():d.getMonth(),yr=g?d.getUTCFullYear():d.getFullYear(),ms=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];function mo(x){return ms.indexOf(x);}function stamp(y,m,n){return Date.UTC(y,m,n);}if(a.length===1){return typeof a[0]==='string'?mon===mo(a[0]):a[0]>31?yr===a[0]:day===a[0];}if(a.length===2){return typeof a[0]==='string'?_pacRange(mon,mo(a[0]),mo(a[1])):a[0]>31?_pacRange(yr,a[0],a[1]):_pacRange(day,a[0],a[1]);}if(a.length===4){return typeof a[0]==='string'?_pacRange(yr*12+mon,a[1]*12+mo(a[0]),a[3]*12+mo(a[2])):_pacRange(mon*32+day,mo(a[1])*32+a[0],mo(a[3])*32+a[2]);}if(a.length===6)return _pacRange(stamp(yr,mon,day),stamp(a[2],mo(a[1]),a[0]),stamp(a[5],mo(a[4]),a[3]));return false;}\n";
+"function isPlainHostName(h){return h.indexOf('.')<0;}\n"   /* l10n-ignore: PAC JavaScript */
+"function dnsDomainIs(h,d){return h.slice(-d.length)===d;}\n"   /* l10n-ignore: PAC JavaScript */
+"function localHostOrDomainIs(h,d){return h===d||(isPlainHostName(h)&&d.indexOf(h+'.')===0);}\n"   /* l10n-ignore: PAC JavaScript */
+"function dnsDomainLevels(h){return h.split('.').length-1;}\n"   /* l10n-ignore: PAC JavaScript */
+"function isResolvable(h){return dnsResolve(h)!==null;}\n"   /* l10n-ignore: PAC JavaScript */
+"function myIpAddress(){return dnsResolve('')||'127.0.0.1';}\n"   /* l10n-ignore: PAC JavaScript */
+"function shExpMatch(s,p){var a=0,b=0,star=-1,save=0;while(a<s.length){if(b<p.length&&(p[b]==='?'||p[b]===s[a])){a++;b++;}else if(p[b]==='*'){star=b++;save=a;}else if(star>=0){b=star+1;a=++save;}else return false;}while(p[b]==='*')b++;return b===p.length;}\n"   /* l10n-ignore: PAC JavaScript */
+"function isInNet(h,p,m){function ip(s){var a=s.split('.');if(a.length!==4)return null;var n=0;for(var i=0;i<4;i++){if(!/^\\d+$/.test(a[i])||+a[i]>255)return null;n=(n<<8)|+a[i];}return n;}var a=ip(h);if(a===null)a=ip(dnsResolve(h)||'');var b=ip(p),c=ip(m);return a!==null&&b!==null&&c!==null&&(a&c)===(b&c);}\n"   /* l10n-ignore: PAC JavaScript */
+"function _pacRange(v,a,b){return a<=b?v>=a&&v<=b:v>=a||v<=b;}\n"   /* l10n-ignore: PAC JavaScript */
+"function weekdayRange(a,b,g){var ds=['SUN','MON','TUE','WED','THU','FRI','SAT'],d=new Date();if(b==='GMT'){g=b;b=a;}if(b===undefined)b=a;return _pacRange(g==='GMT'?d.getUTCDay():d.getDay(),ds.indexOf(a),ds.indexOf(b));}\n"   /* l10n-ignore: PAC JavaScript */
+"function timeRange(){var a=Array.prototype.slice.call(arguments),g=a[a.length-1]==='GMT';if(g)a.pop();var d=new Date(),h=g?d.getUTCHours():d.getHours(),m=g?d.getUTCMinutes():d.getMinutes(),s=g?d.getUTCSeconds():d.getSeconds();if(a.length===1)return h===a[0];if(a.length===2)return _pacRange(h,a[0],a[1]);if(a.length===4)return _pacRange(h*60+m,a[0]*60+a[1],a[2]*60+a[3]);if(a.length===6)return _pacRange(h*3600+m*60+s,a[0]*3600+a[1]*60+a[2],a[3]*3600+a[4]*60+a[5]);return false;}\n"   /* l10n-ignore: PAC JavaScript */
+"function dateRange(){var a=Array.prototype.slice.call(arguments),g=a[a.length-1]==='GMT';if(g)a.pop();var d=new Date(),day=g?d.getUTCDate():d.getDate(),mon=g?d.getUTCMonth():d.getMonth(),yr=g?d.getUTCFullYear():d.getFullYear(),ms=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];function mo(x){return ms.indexOf(x);}function stamp(y,m,n){return Date.UTC(y,m,n);}if(a.length===1){return typeof a[0]==='string'?mon===mo(a[0]):a[0]>31?yr===a[0]:day===a[0];}if(a.length===2){return typeof a[0]==='string'?_pacRange(mon,mo(a[0]),mo(a[1])):a[0]>31?_pacRange(yr,a[0],a[1]):_pacRange(day,a[0],a[1]);}if(a.length===4){return typeof a[0]==='string'?_pacRange(yr*12+mon,a[1]*12+mo(a[0]),a[3]*12+mo(a[2])):_pacRange(mon*32+day,mo(a[1])*32+a[0],mo(a[3])*32+a[2]);}if(a.length===6)return _pacRange(stamp(yr,mon,day),stamp(a[2],mo(a[1]),a[0]),stamp(a[5],mo(a[4]),a[3]));return false;}\n";   /* l10n-ignore: PAC JavaScript */
 int ciuki_pac_parse(const char *text,struct ciuki_pac_routes *out)
 {
     memset(out,0,sizeof(*out));if(!text || strlen(text)>4096)return -1;

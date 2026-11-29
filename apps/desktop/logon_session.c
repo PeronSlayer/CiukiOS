@@ -16,6 +16,7 @@
  *   exits; the kernel ends the session and LOGON collects it.
  */
 #include "desktop.h"
+#include "l10n.h"   /* fx-integfix11: network_logon.inc (fx-netgaps round 2) shows translated domain-logon notices */
 #include "shell.h"
 #include "logon_session.h"
 #include "profile.h"

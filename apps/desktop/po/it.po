@@ -808,6 +808,10 @@ msgstr "Pannello di controllo"
 msgid "Start menu and taskbar changes cannot be saved"
 msgstr "Impossibile salvare le modifiche al menu Avvio e alla barra delle applicazioni"
 
+#: apps/desktop/customize_runtime.inc apps/desktop/desktop.c apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/win32_native.c
+msgid "Programs"
+msgstr "Programmi"
+
 #: apps/desktop/customize_runtime.inc
 msgid "Taskbar and Start Menu settings"
 msgstr "Impostazioni della barra delle applicazioni e del menu Avvio"
@@ -1051,10 +1055,6 @@ msgstr "Il programma di posta predefinito non ha né un comando per le bozze né
 #: apps/desktop/desktop.c
 msgid "The document could not be sent. Check the default mail program and try again."
 msgstr "Impossibile inviare il documento. Controlla il programma di posta predefinito e riprova."
-
-#: apps/desktop/desktop.c apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/win32_native.c
-msgid "Programs"
-msgstr "Programmi"
 
 #: apps/desktop/desktop.c
 msgid "This shortcut is unavailable or its target could not be started."
@@ -2117,6 +2117,30 @@ msgstr "Chiudere i file aperti sull'unità e riprovare."
 #: apps/desktop/media_notice.h
 msgid "Close these programs and try again:"
 msgstr "Chiudere questi programmi e riprovare:"
+
+#: apps/desktop/network_logon.inc
+msgid "Microsoft Networking"
+msgstr "Reti Microsoft"
+
+#: apps/desktop/network_logon.inc
+msgid "The domain did not validate your user name and password. You are logged on locally."
+msgstr "Il dominio non ha convalidato il nome utente e la password. È stato eseguito l'accesso locale."
+
+#: apps/desktop/network_logon.inc
+msgid "No domain server was available to validate your password. You are logged on locally."
+msgstr "Nessun server di dominio era disponibile per convalidare la password. È stato eseguito l'accesso locale."
+
+#: apps/desktop/network_logon.inc
+msgid "Logon script"
+msgstr "Script di accesso"
+
+#: apps/desktop/network_logon.inc
+msgid "The network logon script could not be read."
+msgstr "Impossibile leggere lo script di accesso alla rete."
+
+#: apps/desktop/network_logon.inc
+msgid "The network logon script could not be completed."
+msgstr "Impossibile completare lo script di accesso alla rete."
 
 #: apps/desktop/power_policy.c
 msgid "Home/Office Desk"

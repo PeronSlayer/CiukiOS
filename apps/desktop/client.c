@@ -1000,15 +1000,23 @@ static int32_t v3_sum(int32_t a, int32_t b)
 static int v3_configure_fold(struct desk_client *p, const struct ciuki_message *m)
 {
     if (m->data[0]!=DESK_V3_VERSION || m->data[1]!=DESK_CONFIGURE || m->length!=48 || !p->tx) return 0;
-    for (unsigned pass=0;pass<2;pass++) {
+    /* fx-integfix11: only the window's newest unsent CONFIGURE can absorb it.
+     * Folding into an older one of the same state reordered the states: a
+     * program maximised, minimised and maximised again (SW_MAXIMIZE,
+     * SW_MINIMIZE, SW_MAXIMIZE while the transport was busy) received 3 then
+     * 1 and stayed minimised while the desktop showed it maximised. */
+    struct ciuki_message *newest=NULL;
+    for (unsigned pass=0;pass<2;pass++) {   /* tx first: v3_over holds the later messages */
         unsigned count=pass ? p->v3_over_count : p->tx_count;
         for (unsigned k=0;k<count;k++) {
             struct ciuki_message *q=pass ? &p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX] : &p->tx[(p->tx_head+k)%DESK_TX_MAX];
             if (q->data[0]==DESK_V3_VERSION && q->data[1]==DESK_CONFIGURE && q->length==m->length &&
-                !memcmp(q->data+8,m->data+8,8) && !memcmp(q->data+40,m->data+40,8)) { *q=*m; return 1; }
+                !memcmp(q->data+8,m->data+8,8)) newest=q;
         }
     }
-    return 0;
+    if (!newest || memcmp(newest->data+40,m->data+40,8)) return 0;
+    *newest=*m;
+    return 1;
 }
 static struct ciuki_message *v3_trailing(struct desk_client *p)
 {
