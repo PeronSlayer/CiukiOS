@@ -707,6 +707,33 @@ uint32_t sis315_raster_colour(const float rgba[4])
            raster_channel(rgba[2]);
 }
 
+/* Round 8 (spec 7.4): the vertex colour packer of sisgl.dll, 0x6901B39C (A8R8G8B8 from four floats;
+ * its sibling 0x6901B300 packs red, green and blue the same way with alpha 0xFF). Per channel the
+ * ICD adds a constant on the x87 (fadd) and stores the sum as a float (fstp DWORD), then compares
+ * the stored word unsigned: >= 0x40000000 gives 0xFF, <= 0x3F800000 gives 0, otherwise its bits
+ * 22..15 [D:0x6901B3A0-0x6901B45B; C:zvc, every entry path, both classes]. The constants are 1.0f
+ * (0x6900583C) for red, green and blue and 0x3F7FFFEF (0x69005840) for alpha. The rounding of the
+ * sum to single precision is the only rounding, also on the x87 (the sum of two floats is exact in
+ * its 64-bit significand whenever it can matter), so a volatile float store reproduces it. */
+static unsigned vertex_channel(float v, uint32_t add)
+{
+    float a;
+    volatile float t;
+    uint32_t u;
+    memcpy(&a, &add, 4);
+    t = v + a;
+    u = fbits(t);
+    if (u >= 0x40000000u) return 0xffu;
+    if (u <= 0x3f800000u) return 0;
+    return (u >> 15) & 0xffu;
+}
+
+uint32_t sis315_vertex_colour(const float rgba[4])
+{
+    return vertex_channel(rgba[3], 0x3f7fffefu) << 24 | vertex_channel(rgba[0], 0x3f800000u) << 16 |
+           vertex_channel(rgba[1], 0x3f800000u) << 8 | vertex_channel(rgba[2], 0x3f800000u);
+}
+
 int sis315_emit_bitmap(struct sis315_stream *s, const struct sis315_target *t, const struct sis315_state *st,
                        const struct sis315_bitmap *b)
 {

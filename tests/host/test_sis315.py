@@ -122,12 +122,14 @@ class SiS315(unittest.TestCase):
         result = self.link_and_run('mesa', [(s, strict) for s in sources], strict)
         self.assertIn('sis315 mesa: all checks PASS', result)
         # Round 7: every zs mark (the hardware glBitmap included), and the 28 stored pixel values.
-        self.assertEqual(result.count('110 marks match the vendor\'s 0x8B0C words, 0 vendor-only; 28 stored pixel values match'), 2)
+        self.assertEqual(result.count('116 marks match the vendor\'s 0x8B0C words, 0 vendor-only; 28 stored pixel values match'), 2)
         # Round 7: the bitmap scenes match Mesa's own bitmap pixel for pixel (a gate in the binary).
         self.assertEqual(len(re.findall(r'bitmaps.*identical 16384, within 8/255 +0, different +0 \(gate\)', result)), 4)
         # Nine hardware scenes per class (round 3: fog/clip, stencil/Z24S8, Z32, mipmaps/units/formats;
-        # round 4: the 24/8 layout switch).
-        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 22)
+        # round 4: the 24/8 layout switch; round 7: two bitmap scenes; round 8: the vertex colours,
+        # whose colour words the binary checks against the vendor's).
+        self.assertEqual(len(re.findall(r'hw batches +[1-9]', result)), 24)
+        self.assertEqual(len(re.findall(r'vertex colours \(round 8\) +hw batches +1,', result)), 2)
         self.assertEqual(len(re.findall(r'hw batches +0, sw batches +[1-9]', result)), 2)
 
     def test_wgl_module_path(self):

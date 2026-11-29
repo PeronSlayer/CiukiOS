@@ -73,6 +73,8 @@ typedef int (WINAPI *i_i)(int);
 typedef void (WINAPI *v_i_uip2)(int, unsigned *);
 #define glRenderMode GLF(196, i_i)
 #define glSelectBuffer GLF(195, v_i_uip2)
+typedef void (WINAPI *v_ii_fp)(int, int, float *);
+#define glFeedbackBuffer GLF(194, v_ii_fp)
 /* Round 6: the pixel operations (GL 1.1 dispatch offsets). */
 typedef void (WINAPI *v_bitmap)(int, int, float, float, float, float, const unsigned char *);
 typedef void (WINAPI *v_drawpix)(int, int, int, int, const void *);
@@ -220,9 +222,128 @@ static void bm_dump(const char *name)
     memset(bm_cache->mem, 0x5a, 65536);
 }
 static void bm_pos(DWORD *tbl, float x, float y) { glRasterPos2f(2.0f * x / (float)win_w - 1.0f, 2.0f * y / (float)win_h - 1.0f); }
+/* Round 8, zvc: the vertex colours' quantisation. Every value goes to every channel (or, in
+ * v_chan, a distinct value per channel); points unless the mark says otherwise. */
+typedef void (WINAPI *v_4d)(double, double, double, double);
+typedef void (WINAPI *v_3ub)(unsigned char, unsigned char, unsigned char);
+typedef void (WINAPI *v_ptr)(int, int, int, const void *);
+typedef void (WINAPI *v_iii_draw)(int, int, int);
+typedef void (WINAPI *v_ii_fv)(int, int, const float *);
+#define glColor4d GLF(27, v_4d)
+#define glColor4ub GLF(35, v_4ub)
+#define glColor3ub GLF(19, v_3ub)
+typedef void (WINAPI *v_fv)(const float *);
+#define glColor4fv GLF(30, v_fv)
+#define glColorPointer GLF(308, v_ptr)
+#define glVertexPointer GLF(321, v_ptr)
+#define glEnableClientState GLF(313, v_i)
+#define glDisableClientState GLF(309, v_i)
+#define glDrawArrays GLF(310, v_iii_draw)
+#define glMaterialfv GLF(170, v_ii_fv)
+#define glLightModelfv GLF(164, v_i_fv)
+static const unsigned char zvc_band[] = {1, 2, 3, 5, 31, 64, 100, 127, 128, 129, 200, 254, 255};
+static float zvc_vals[1024];
+static unsigned zvc_n;
+static void zvc_set(void)
+{
+    zvc_n = 0;
+    for (int n = 0; n <= 256; n++) zvc_vals[zvc_n++] = (float)n / 256.0f;                     /* 257 exact */
+    for (int n = 1; n <= 256; n++) zvc_vals[zvc_n++] = nextafterf((float)n / 256.0f, -1.0f);  /* 256 below */
+    for (int n = 0; n <= 255; n++) zvc_vals[zvc_n++] = nextafterf((float)n / 256.0f, 2.0f);   /* 256 above */
+    for (int n = 0; n <= 255; n++) zvc_vals[zvc_n++] = (float)n / 255.0f;                     /* 256 ubyte values */
+}
+static int run_zvc(DWORD *tbl)
+{
+    static const float range[] = {-1.0f, -0.5f, -1e-30f, -0.0f, 1.0000001f, 1.5f, 2.0f, 255.0f, 1e30f, -1.5f, -3.0f};
+    static float arr[1024 * 4], pos[1024 * 3];
+    zvc_set();
+    mark("v_points"); glBegin(0);
+    for (unsigned i = 0; i < zvc_n; i++) { float v = zvc_vals[i]; glColor4f(v, v, v, v); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    /* the bands around each step: v = (n + d) / 256 for d = -2^-j and +2^-j, j = 1..24, n in zvc_band */
+    mark("v_band"); glBegin(0);
+    for (unsigned b = 0; b < sizeof zvc_band / sizeof zvc_band[0]; b++)
+        for (int j = 1; j <= 24; j++)
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                float v = (float)(((double)zvc_band[b] + sgn * ldexp(1.0, -j)) / 256.0);
+                glColor4f(v, v, v, v); glVertex3f(0, 0, 0);
+            }
+    glEnd(); glFinish();
+    mark("v_chan"); glBegin(0);
+    for (unsigned i = 0; i < zvc_n; i++) {
+        float v = zvc_vals[i], w = zvc_vals[(i + 300) % zvc_n], x = zvc_vals[(i + 600) % zvc_n], y = zvc_vals[(i + 900) % zvc_n];
+        glColor4f(v, w, x, y); glVertex3f(0, 0, 0);
+    }
+    glEnd(); glFinish();
+    mark("v_range"); glBegin(0);
+    for (unsigned i = 0; i < sizeof range / sizeof range[0]; i++) { float v = range[i]; glColor4f(v, v, v, v); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    mark("v_4d"); glBegin(0);
+    for (unsigned i = 0; i < zvc_n; i++) { double v = zvc_vals[i]; glColor4d(v, v, v, v); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    mark("v_4fv"); glBegin(0);
+    for (unsigned i = 0; i < zvc_n; i++) { float c[4] = {zvc_vals[i], zvc_vals[i], zvc_vals[i], zvc_vals[i]}; glColor4fv(c); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    mark("v_4ub"); glBegin(0);
+    for (int n = 0; n <= 255; n++) { glColor4ub((unsigned char)n, (unsigned char)n, (unsigned char)n, (unsigned char)n); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    mark("v_3f"); glBegin(0);
+    for (unsigned i = 0; i < 257; i++) { float v = zvc_vals[i]; glColor3f(v, v, v); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    mark("v_3ub"); glBegin(0);
+    for (int n = 0; n <= 255; n++) { glColor3ub((unsigned char)n, (unsigned char)n, (unsigned char)n); glVertex3f(0, 0, 0); }
+    glEnd(); glFinish();
+    mark("v_tri"); glBegin(4);
+    for (unsigned i = 0; i + 2 < zvc_n; i += 3) {
+        for (unsigned k = 0; k < 3; k++) { float v = zvc_vals[i + k]; glColor4f(v, v, v, v); glVertex3f(k == 1 ? 0.5f : -0.5f, k == 2 ? 0.5f : -0.5f, 0); }
+    }
+    glEnd(); glFinish();
+    glShadeModel(0x1D00);
+    mark("v_flat"); glBegin(4);
+    for (unsigned i = 0; i + 2 < zvc_n; i += 3) {
+        for (unsigned k = 0; k < 3; k++) { float v = zvc_vals[i + k]; glColor4f(v, v, v, v); glVertex3f(k == 1 ? 0.5f : -0.5f, k == 2 ? 0.5f : -0.5f, 0); }
+    }
+    glEnd(); glFinish();
+    glShadeModel(0x1D01);
+    mark("v_lines"); glBegin(1);
+    for (unsigned i = 0; i + 1 < zvc_n; i += 2) {
+        for (unsigned k = 0; k < 2; k++) { float v = zvc_vals[i + k]; glColor4f(v, v, v, v); glVertex3f(k ? 0.5f : -0.5f, 0, 0); }
+    }
+    glEnd(); glFinish();
+    for (unsigned i = 0; i < zvc_n; i++) {
+        for (unsigned k = 0; k < 4; k++) arr[i * 4 + k] = zvc_vals[i];
+        pos[i * 3] = pos[i * 3 + 1] = pos[i * 3 + 2] = 0;
+    }
+    glEnableClientState(0x8074); glEnableClientState(0x8076);
+    glVertexPointer(3, 0x1406, 0, pos);
+    mark("v_array"); glColorPointer(4, 0x1406, 0, arr); glDrawArrays(0, 0, (int)zvc_n); glFinish();
+    {
+        static unsigned char ub[256 * 4];
+        for (int n = 0; n < 256; n++) for (int k = 0; k < 4; k++) ub[n * 4 + k] = (unsigned char)n;
+        mark("v_array_ub"); glColorPointer(4, 0x1401, 0, ub); glDrawArrays(0, 0, 256); glFinish();
+    }
+    glDisableClientState(0x8076); glDisableClientState(0x8074);
+    {
+        /* lit: no light enabled, scene ambient zero: the colour is the emission, alpha the
+         * diffuse alpha (OpenGL 1.3, Section 2.13.1) */
+        static const float zero[4] = {0, 0, 0, 0};
+        glLightModelfv(0x0B53, zero);
+        glMaterialfv(0x0408, 0x1200, zero);
+        glEnable(0x0B50);
+        mark("v_lit"); glBegin(0);
+        for (unsigned i = 0; i < zvc_n; i++) {
+            float v = zvc_vals[i], e[4] = {v, v, v, 1}, d[4] = {0, 0, 0, v};
+            glMaterialfv(0x0408, 0x1600, e); glMaterialfv(0x0408, 0x1201, d); glVertex3f(0, 0, 0);
+        }
+        glEnd(); glFinish();
+        glDisable(0x0B50);
+    }
+    return 1;
+}
 static int run_scene7(DWORD *tbl, const char *scene)
 {
     static unsigned char bits[4096];
+    if (!strcmp(scene, "zvc")) return run_zvc(tbl);
     if (!strcmp(scene, "zclip")) {
         /* Round 7: the clip words of the 3D clear (Section 7.2) for scissored and partial clears. */
         glEnable(0x0B90); glClearStencil(3); glClearDepth(0.5);

@@ -47,6 +47,10 @@ static struct sis315_render render;
 static void zs_record(const uint32_t *words, unsigned count);
 static float bitmap_corner[16][2];
 static unsigned bitmap_quads;
+/* Round 8: the colour word of every untextured vertex (four-word vertices, spec 6.3) while set. */
+static int vc_capture;
+static uint32_t vc_words[64];
+static unsigned vc_count;
 
 /* ---- the platform stand-in: kernel verifier + chip model -------------------------------- */
 
@@ -75,6 +79,19 @@ static int submit(void *ctx, const uint32_t *words, unsigned count)
     model.violations = 0;
     ++submitted;
     zs_record(words, count);
+    /* Round 8: the colour words of untextured vertices (0x8AE0 = 4 << 20, colour the fourth word). */
+    if (vc_capture) {
+        unsigned vw = 0;
+        for (unsigned i = 0; i + 1 < count; ++i) {
+            if (words[i] == (SIS315_W3D | 0x8ae0u)) { vw = words[i + 1] >> 20 & 0x3fu; ++i; continue; }
+            if (words[i] == SIS315_PACKET3D && (words[i + 1] & 0xfff00000u) == SIS315_PACKET_LEN && vw == 4) {
+                unsigned n = words[i + 1] & 0xfffffu;
+                for (unsigned k = 0; k + 3 < n && i + 2 + k + 3 < count; k += 4)
+                    if (vc_count < 64) vc_words[vc_count++] = words[i + 2 + k + 3];
+                i += 1 + n;
+            }
+        }
+    }
     /* Round 7: the first corner of every bitmap quad (six seven-word vertices). */
     for (unsigned i = 0; i + 9 < count; ++i)
         if (words[i] == SIS315_PACKET3D && words[i + 1] == (SIS315_PACKET_LEN | 42u) && bitmap_quads < 16) {
@@ -572,6 +589,44 @@ static void scene_bitmap_stencil(void)
     CHECK(render.force_software ? !render.bitmaps_hw : render.bitmaps_hw == BITMAPS && !render.bitmaps_sw);
 }
 
+/* Round 8 (spec 7.4): the vertex colour words follow sisgl.dll's packer, through Mesa's colour
+ * path. Vertex i has the colour (v[i], v[i+1], v[i+2], v[i+3]) of the values below: the steps
+ * 0.25/0.5/0.75, one ulp below 0.25 and above 0.5, 0.75 plus 2^-13 and 2^-12 steps, 0.5 minus
+ * 2^-16 and 2^-15 steps, 0, 1, -1.5 (a negative sum: 255), 2, 1/255 and 254/255 (as single
+ * floats, by bit pattern). The expected words are the vendor's for those values
+ * (test_sis315_vendor.py vertex_colour, pinned to the zvc captures). */
+static const uint32_t vc_bits[15] = {0x3e800000u, 0x3f000000u, 0x3f400000u, 0x3e7fffffu, 0x3f000001u, 0x3f400008u,
+                                     0x3f400010u, 0x3efffffeu, 0x3efffffcu, 0x00000000u, 0x3f800000u, 0xbfc00000u,
+                                     0x40000000u, 0x3b808081u, 0x3f7efeffu};
+static const uint32_t vc_expect[15] = {0x3f4080c0u, 0x7f80c040u, 0xbfc04080u, 0xc04080c0u, 0x7f80c0c0u, 0x7fc0c080u,
+                                       0x00c0807fu, 0xff807f00u, 0xff7f00ffu, 0xff00ffffu, 0x01ffffffu, 0xfeffff01u,
+                                       0x3fff01feu, 0x7f01fe40u, 0xbffe4080u};
+static void scene_vertex_colours(void)
+{
+    float v[15];
+    for (unsigned i = 0; i < 15; ++i) memcpy(&v[i], &vc_bits[i], 4);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    vc_capture = 1;
+    vc_count = 0;
+    glBegin(GL_TRIANGLES);
+    for (unsigned i = 0; i < 15; ++i) {
+        float x = -0.9f + 0.35f * (float)(i / 3u);
+        glColor4f(v[i], v[(i + 1) % 15], v[(i + 2) % 15], v[(i + 3) % 15]);
+        glVertex2f(i % 3 == 1 ? x + 0.3f : x, i % 3 == 2 ? 0.5f : -0.5f);
+    }
+    glEnd();
+    glFinish();
+    vc_capture = 0;
+    if (!render.force_software) {
+        CHECK(vc_count == 15);
+        for (unsigned i = 0; i < 15 && i < vc_count; ++i) {
+            if (vc_words[i] != vc_expect[i]) fprintf(stderr, "vertex %u: colour %08x, expected %08x\n", i, vc_words[i], vc_expect[i]);
+            CHECK(vc_words[i] == vc_expect[i]);
+        }
+    }
+}
+
 static void scene_fallback(void)
 {
     /* Line polygon mode and a texture LOD bias: both stay on Mesa's swrast path. */
@@ -762,6 +817,7 @@ static const struct scene scenes[] = {
     {"line mode+LOD bias (swrast)", scene_fallback, 0, SIS315_Z16, 0},
     {"bitmaps (round 7)", scene_bitmap, 1, SIS315_Z16, 1},
     {"bitmaps/stencil/Z24S8 (round 7)", scene_bitmap_stencil, 1, SIS315_Z24S8, 1},
+    {"vertex colours (round 8)", scene_vertex_colours, 1, SIS315_Z16, 0},
 };
 
 static uint8_t image[2][W * H * 4];

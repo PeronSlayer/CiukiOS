@@ -173,6 +173,11 @@ void sis315_bitmap_row(const uint8_t *bits, unsigned bytes, unsigned tex_w, uint
 /* The raster colour word of a bitmap (spec 7.3): each channel of float v in [0, 1] is v * 255 in
  * single precision rounded to nearest, ties to even, 0.5 giving 0x7F as the ICD; A8R8G8B8. */
 uint32_t sis315_raster_colour(const float rgba[4]);
+/* The vertex colour word (spec 7.4, round 8): sisgl.dll's packer for every vertex colour. Each
+ * channel t = v + 1.0f (alpha: v + 0x3F7FFFEF, 1 - 17 * 2^-24) rounded to single precision; as an
+ * unsigned word t >= 0x40000000 (t >= 2, negative t and NaN included) gives 255, t <= 0x3F800000
+ * gives 0, otherwise bits 22..15 of t; A8R8G8B8. */
+uint32_t sis315_vertex_colour(const float rgba[4]);
 /* Pads the stream with NIL words to a multiple of four words (128-bit queue writes). */
 int sis315_emit_pad(struct sis315_stream *);
 /* The hardware clip rectangle of a state (viewport ∩ scissor ∩ drawable), top-left origin,

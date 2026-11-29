@@ -1580,6 +1580,39 @@ static void test_round7(unsigned cls)
            cls);
 }
 
+/* Round 8 (spec 7.4): the vertex colour packer of sisgl.dll at the 0.25/0.5/0.75 boundaries, every
+ * value pinned by the zvc captures (test_sis315_vendor.py test_vertex_colours, both classes): the
+ * single-float bit pattern and the A8R8G8B8 word with the value in every channel. */
+static void test_round8(void)
+{
+    static const uint32_t table[][2] = {
+        {0x3e800000u, 0x3f404040u}, {0x3e7fffffu, 0x3f404040u}, {0x3e800001u, 0x3f404040u}, {0x3e7ffff8u, 0x3f3f3f3fu},
+        {0x3e7ffffcu, 0x3f404040u}, {0x3e800010u, 0x3f404040u}, {0x3e800020u, 0x40404040u},
+        {0x3f000000u, 0x7f808080u}, {0x3effffffu, 0x7f808080u}, {0x3f000001u, 0x7f808080u}, {0x3efffffcu, 0x7f7f7f7fu},
+        {0x3efffffeu, 0x7f808080u}, {0x3f000008u, 0x7f808080u}, {0x3f000010u, 0x80808080u},
+        {0x3f400000u, 0xbfc0c0c0u}, {0x3f3fffffu, 0xbfc0c0c0u}, {0x3f400001u, 0xbfc0c0c0u}, {0x3f3ffffeu, 0xbfbfbfbfu},
+        {0x3f400008u, 0xbfc0c0c0u}, {0x3f400010u, 0xc0c0c0c0u},
+        /* -1 (alpha's sum negative), -1.5 (every sum negative), NaN, 1, 2, one ulp below 1, 0, -0 */
+        {0xbf800000u, 0xff000000u}, {0xbfc00000u, 0xffffffffu}, {0x7fc00000u, 0xffffffffu}, {0x3f800000u, 0xffffffffu},
+        {0x40000000u, 0xffffffffu}, {0x3f7fffffu, 0xffffffffu}, {0x00000000u, 0x00000000u}, {0x80000000u, 0x00000000u},
+    };
+    for (unsigned i = 0; i < sizeof table / sizeof table[0]; ++i) {
+        float v, c[4];
+        memcpy(&v, &table[i][0], 4);
+        c[0] = c[1] = c[2] = c[3] = v;
+        if (sis315_vertex_colour(c) != table[i][1])
+            fprintf(stderr, "vertex colour %08x: %08x, expected %08x\n", table[i][0], sis315_vertex_colour(c), table[i][1]);
+        CHECK(sis315_vertex_colour(c) == table[i][1]);
+    }
+    /* channels in place: red, green, blue, alpha = 0.25, 0.5, 0.75, 0.5 */
+    CHECK(sis315_vertex_colour((const float[4]){0.25f, 0.5f, 0.75f, 0.5f}) == 0x7f4080c0u);
+    /* and n / 255 (Mesa's float for a ubyte colour) gives n in every channel, as glColor4ub does on the ICD */
+    for (unsigned n = 0; n < 256; ++n) {
+        float v = (float)n / 255.0f;
+        CHECK(sis315_vertex_colour((const float[4]){v, v, v, v}) == n * 0x01010101u);
+    }
+}
+
 int main(void)
 {
     static const unsigned classes[2] = {0x400, 0x800};
@@ -1596,6 +1629,7 @@ int main(void)
         test_e14(classes[i]);
         test_round7(classes[i]);
     }
+    test_round8();
     if (getenv("SIS315_CAPTURE_DIR")) diagnostic(getenv("SIS315_CAPTURE_DIR"));
     printf("sis315: all host checks PASS\n");
     return 0;

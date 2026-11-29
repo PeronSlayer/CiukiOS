@@ -8,7 +8,8 @@ pitch rule (Sections 6.2, 6.4, 7.2); round 5 (2026-11-29, lead decisions 1-2) th
 dependency on the GL call order, the words of its 3D clears, and what it emits around the layout switch
 (Sections 6.2, 7.2); round 7 (2026-11-29, lead decisions) the ICD's hardware `glBitmap` (Section 7.3), the
 clip words of its 3D clear (7.2) and the other calls that validate its state (`glReadPixels`, `glRasterPos`,
-`glWindowPos`, 6.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
+`glWindowPos`, 6.2); round 8 (2026-11-29, lead decisions) the ICD's vertex colour packer (Section 7.4) and
+`glRasterPos` in `GL_FEEDBACK` (6.2). This document is the only place where the 3D command grammar of the SiS 315 family is written down in the
 CiukiOS tree. It is a specification written by CiukiOS from observation; it contains no vendor code, no
 vendor tables and no vendor strings. The renderer (`sdk/mesa-historical/sis315_emit.c`), the kernel
 verifier (`src/kernel/drivers/video/sis/sis315_3d_verify.c`) and the host chip model
@@ -315,7 +316,11 @@ outside the view volume, and so does `glWindowPos2iARB` (the ICD exports the `gl
 [C:zpx_rpos_sel]; a `glRenderMode` round trip alone does nothing. CiukiOS: `Driver.ReadPixels` validates, and every
 `glRasterPos*` and `glWindowPos*` entry of the context's dispatch table validates first (in `GL_SELECT` with the
 derive left pending; the four-component `glWindowPos4*MESA` forms, which the ICD does not export, the same, a
-CiukiOS addition); the zs tables hold 110 marks, all matched by Mesa with the CiukiOS renderer. The ICD exports no separate-stencil entry point:
+CiukiOS addition); the zs tables hold 110 marks, all matched by Mesa with the CiukiOS renderer. Round 8: a raster
+position set in `GL_FEEDBACK` acts exactly as in `GL_SELECT` (validates, derive left pending: `0x0F000000` at the
+next draw) [C:zpx_rpos_fb, both classes], and the control without the raster position (`glFeedbackBuffer` and a
+`GL_FEEDBACK` round trip) leaves the shadow unchanged (`0x0FFFFFFF`) [C:zpx_fb_none]. CiukiOS's raster-position
+wrappers do the same in `GL_FEEDBACK`; the zs tables hold 116 marks, all matched. The ICD exports no separate-stencil entry point:
 `DrvGetProcAddress` returns NULL for `glStencilFuncSeparate`, `glStencilOpSeparate`, `glStencilMaskSeparate`,
 `glStencilFuncSeparateATI`, `glStencilOpSeparateATI` and `glActiveStencilFaceEXT` (`glBlendColorEXT` resolves)
 [C:zgpa]. CiukiOS keeps Mesa's GL 2.0 entry points (no feature is gated) and, as a CiukiOS addition, has them
@@ -566,9 +571,8 @@ raster colour (A8R8G8B8, latched at `glRasterPos`), s = 0 or width / w, t = 0 at
 height / h [C:zbm/bm_basic, bm_orig, bm_int, bm_13x5, bm_z, bm_w, bm_1100x2, bm_600x40, bm_colour]. The colour
 channels are v * 255 rounded to binary32 and then to the nearest integer, ties to even, except v = 0.5, which gives
 `0x7F` and which that rule does not explain (the conversion routine was not traced) [C:zbm/bm_qc, 1021 values per
-class]. (The ICD's vertex colours follow another rule: min(255, trunc(v * 256)) for red, green and blue, and the same for
-alpha except v = 0.25, 0.5 and 0.75, which give `0x3F`, `0x7F` and `0xBF` [C:zbm/vc_points, the same 1021 values
-on points]; CiukiOS's vertex colours round v * 255 and are not changed by round 7: report item.)
+class]. (The ICD's vertex colours follow another rule, Section 7.4 [C:zbm/vc_points, the same 1021 values on
+points].)
 
 After the packet: the end sequence of the draw's words (Section 6), then 0x8B00 and 0x8B04 again with the draw's
 words, 0x8A84, and unit 0 restored: with a texture, 0x8BA0, 0x8BA4, 0x8BA8, 0x8BB4 (the value last sent), 0x8BB8 and
@@ -601,6 +605,44 @@ bit is set, programmed and inside the heap; the restore's `0xFFFFFFFF` leaves un
 written again; 0x8BAC/0x8BB0 one value each; no combiner check for the quad. With the engine's pixel centres at
 integer coordinates (the model's reading) the quad covers the pixels GL's floor() names when the raster position
 minus the origin has a fraction below one half; at one half and above it covers the next pixel (E15).
+
+### 7.4 Vertex colours (round 8)
+
+Every vertex colour word (Section 4, word 3 of the four-word layout and the colour component of the others) is
+made by one packer, 0x6901B39C, which reads four floats (red, green, blue, alpha) and returns A8R8G8B8; its
+sibling 0x6901B300 packs red, green and blue the same way and sets alpha to `0xFF` [D:0x6901B39C-0x6901B465,
+0x6901B300-0x6901B39B]. For each channel v it loads a constant c, adds v on the x87 (`fadd`) and stores the sum
+as a float (`fstp DWORD`), then compares the stored word u as an unsigned integer [D:0x6901B3A0-0x6901B45B]:
+
+| Channel | c | u >= `0x40000000` (sum >= 2, a negative sum, NaN) | u <= `0x3F800000` (sum <= 1) | otherwise |
+| --- | --- | --- | --- | --- |
+| red, green, blue | `1.0f` (`0x3F800000`, at 0x6900583C) | 255 | 0 | bits 22..15 of u |
+| alpha | `0x3F7FFFEF` (1 - 17 * 2^-24, at 0x69005840) | 255 | 0 | bits 22..15 of u |
+
+In steps of 1/256: red, green and blue are floor(v * 256) after v * 256 is rounded to a 2^-15 grid (ties to
+even), so a value up to 2^-16 of a step below n already gives n; alpha is floor of (v - 17 * 2^-24) * 256 on
+the same grid, so it is n - 1 at n / 256 and up to 2^-13 of a step above it (n at 2^-12 above). Round 7 read this as "trunc(v * 256), alpha one lower at 0.25, 0.5 and
+0.75"; its 1021 values k / 1020 meet a step n / 256 only at those three points. Out of range: v = -1 gives
+red, green and blue 0 and alpha 255 (its alpha sum is negative); v < -1 gives 255 in every channel; v >= 1
+gives 255. The single-precision rounding of the sum is the only rounding: the x87 sum of two floats is exact
+in its 64-bit significand whenever the result can depend on it.
+
+Evidence [C:zvc, both classes, every value per channel]: the steps n / 256 (n = 0..256), one ulp below and
+above each, n / 255, bands (n ± 2^-j) / 256 for j = 1..24 around 13 values of n (red, green and blue change at
+-2^-15 and not at -2^-16; alpha at +2^-13 and not at +2^-12), a different value per channel, out-of-range
+values (-3, -1.5, -1, -0.5, -1e-30, -0, 1 + 2^-23, 1.5, 2, 255, 1e30), and the entry paths `glColor4f`,
+`glColor4d`, `glColor4fv`, `glColor3f` (alpha 255), `glColor4ub`/`glColor3ub` (n gives n), points, smooth and
+flat triangles (each vertex keeps its own word), lines and vertex arrays of floats and of unsigned bytes. With
+`GL_LIGHTING` the ICD sends no colour component: it programs the chip's lighting registers (0x9400-0x9AAC,
+0x8B90) and a six-word layout `0x00543210` [C:zvc/v_lit]; CiukiOS lights in Mesa and packs the lit colour with
+the same rule (the verifier does not admit the ICD's lighting registers).
+
+CiukiOS (`sis315_vertex_colour`, used by `sis315_render.c` for every vertex): the same constants, the same
+single-precision sum (a volatile float store) and the same unsigned comparisons, on the colour Mesa hands to the
+driver (a three-component colour has alpha 1, which packs to 255). Because Mesa 6.5.3 passes the current colour
+unclamped when lighting is off, a colour below -1 gives 255 as on the ICD; GL would clamp it to 0 (copied as a
+register word value under driver rule 2 and round 6 decision 2; report item). The fog, environment and clear
+colours keep their own rules (Sections 6.5, 6.6, 7).
 
 ## 8. Addresses and the VM base
 
@@ -639,7 +681,8 @@ before the depth mask changes), and, vendor only, zbm (the hardware bitmap: size
 colours, unpack state, depth, fog, blend, scissor, colour mask, culling, front buffer, textures before and in the
 same batch, a mipmapped and a two-unit state, an invalid raster position, the 1021-value colour sweep bm_qc and the
 same values as vertex colours, vc_points;
-the bitmap cache's first 64 KiB is written after each mark) and zclip (the 3D clear's clip words). The DirectDraw stand-in returns from `Lock` the pixel
+the bitmap cache's first 64 KiB is written after each mark) and zclip (the 3D clear's clip words). Round 8 scenes: zpx_rpos_fb and its control zpx_fb_none (in
+`zs_orders.inc`), and, vendor only, zvc (the vertex colour packer, Section 7.4). The DirectDraw stand-in returns from `Lock` the pixel
 format the ICD requested at creation (`DDPF_ZBUFFER`, 32 bits for the depth surface), as DirectDraw does.
 Scenes: clear, tri (Gouraud triangle), depth
 (16/24/32-bit, eight functions, mask), blends (eight factor pairs, eight alpha functions, colour mask,

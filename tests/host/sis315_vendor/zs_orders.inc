@@ -140,11 +140,19 @@ static const struct zs_expect zs_expect[] = {
     {"zpx_rpos_sel", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
     {"zpx_rpos_sel", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
     {"zpx_rpos_sel", "w_after", 1, 0x0f000000u, ZS_NOCLEAR, 0, 0},
+    /* round 8: a raster position in GL_FEEDBACK acts as in GL_SELECT; the feedback round trip
+     * alone (zpx_fb_none) does not */
+    {"zpx_rpos_fb", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos_fb", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_rpos_fb", "w_after", 1, 0x0f000000u, ZS_NOCLEAR, 0, 0},
+    {"zpx_fb_none", "w_first", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
+    {"zpx_fb_none", "w_op", 0, ZS_NONE, ZS_NOCLEAR, 0, 0},
+    {"zpx_fb_none", "w_after", 1, 0x0fffffffu, ZS_NOCLEAR, 0, 0},
 };
 static const char *const zs_scenes[] = {"zso_ds", "zso_sd", "zso_mask", "zso_nodraw", "zso_clr", "zso_clr0",
                                         "zso_clrmask", "zso_trig", "zsel", "zstop", "zpop", "zpx", "zpx_draw",
                                         "zpx_copy", "zpx_bitmap", "zpx_none", "zpx_read", "zpx_readz", "zpx_readc",
-                                        "zpx_rpos", "zpx_wpos", "zpx_rpos_sel"};
+                                        "zpx_rpos", "zpx_wpos", "zpx_rpos_sel", "zpx_rpos_fb", "zpx_fb_none"};
 /* zstop: 32-bit depth words planted before the stencil clear to 0 (row 0), and the same words with
  * bits 26-31 set (the second row). */
 static const uint32_t zs_planted[4] = {0x02000000u, 0x01f80000u, 0x00000000u, 0x01fc0000u};
@@ -186,10 +194,12 @@ static void zs_plog(const char *scene, const char *tag, int x, int y)
  * the raster position is set before the depth mask is turned off, because glRasterPos validates as
  * well (zpx_rpos; round 6 set it after and its zpx_draw/zpx_copy rows did not isolate the
  * operation); ops 3-5 are glReadPixels, 6 nothing (the control), 7 a raster position alone, 8
- * glWindowPos2iARB alone, 9 a raster position in GL_SELECT. */
+ * glWindowPos2iARB alone, 9 a raster position in GL_SELECT; round 8: 10 a raster position in
+ * GL_FEEDBACK, 11 the feedback round trip alone (the control). */
 static void zs_pixel_shadow(ZS_TABLE, int op)
 {
     static unsigned selbuf[64];
+    static float fbbuf[64];
     static unsigned char bits[8] = {0xa0, 0x50, 0xa0, 0x50, 0xa0, 0x50, 0xa0, 0x50};
     static unsigned rb[4];
     glDepthFunc(0x0207); glEnable(0x0B71); glEnable(0x0B90); glStencilFunc(0x0207, 0x5A, 0xFF);
@@ -206,6 +216,9 @@ static void zs_pixel_shadow(ZS_TABLE, int op)
     else if (op == 7) zs_rpos(tbl, 8, 8);
     else if (op == 8) ZS_WINDOWPOS2I(8, 8);
     else if (op == 9) { glSelectBuffer(64, selbuf); glRenderMode(0x1C02); zs_rpos(tbl, 8, 8); glRenderMode(0x1C00); }
+    /* Round 8: a raster position in GL_FEEDBACK; op 11 the same round trip without it (the control). */
+    else if (op == 10) { glFeedbackBuffer(64, 0x0600, fbbuf); glRenderMode(0x1C01); zs_rpos(tbl, 8, 8); glRenderMode(0x1C00); }
+    else if (op == 11) { glFeedbackBuffer(64, 0x0600, fbbuf); glRenderMode(0x1C01); glRenderMode(0x1C00); }
     else if (op != 6) glReadPixels(0, 0, 2, 2, op == 3 ? 0x1901 : op == 4 ? 0x1902 : 0x1908, op == 4 ? 0x1405 : 0x1401, rb);
     glFinish();
     glDepthMask(1);
@@ -361,6 +374,8 @@ static int zs_orders(ZS_TABLE, const char *scene)
     if (!strcmp(scene, "zpx_rpos")) { zs_pixel_shadow(tbl, 7); return 1; }
     if (!strcmp(scene, "zpx_wpos")) { zs_pixel_shadow(tbl, 8); return 1; }
     if (!strcmp(scene, "zpx_rpos_sel")) { zs_pixel_shadow(tbl, 9); return 1; }
+    if (!strcmp(scene, "zpx_rpos_fb")) { zs_pixel_shadow(tbl, 10); return 1; }
+    if (!strcmp(scene, "zpx_fb_none")) { zs_pixel_shadow(tbl, 11); return 1; }
     if (!strcmp(scene, "zso_trig")) {
         /* Which calls re-derive the top byte (stencil write mask): the shadow is first forced to
          * 0xFF000000 (stencil on, depth mask off) with the GL write mask at 0x0F, depth writes are

@@ -262,7 +262,8 @@ static void copy_pixels(GLcontext *ctx, GLint sx, GLint sy, GLsizei w, GLsizei h
 /* Round 7 [C:zs_orders zpx_rpos, zpx_wpos, zpx_rpos_sel, zpx_none]: sisgl.dll validates its state at
  * glRasterPos and at the glWindowPos*ARB calls it exports, as at a draw; in GL_SELECT it validates
  * too and leaves the stencil derive pending (the next validation in GL_RENDER re-derives the top
- * byte). Every RasterPos and WindowPos entry of the context's dispatch table (Mesa's WindowPos*MESA
+ * byte); round 8: in GL_FEEDBACK exactly as in GL_SELECT [C:zs_orders zpx_rpos_fb against the
+ * control zpx_fb_none, a glFeedbackBuffer/glRenderMode round trip without a raster position]. Every RasterPos and WindowPos entry of the context's dispatch table (Mesa's WindowPos*MESA
  * entries are the ARB ones; the four-component MESA forms, which the ICD does not export, are kept
  * as Mesa has them and validate the same, a CiukiOS addition) goes through raster_validate. */
 static void raster_validate(void)
@@ -271,7 +272,7 @@ static void raster_validate(void)
     struct sis315_render *r = wrapped(&ctx);
     if (!r || !outside_begin_end(ctx) || r->target.depth_mode != SIS315_Z24S8) return;
     if (ctx->RenderMode == GL_RENDER) zs_update(ctx, r);
-    else if (ctx->RenderMode == GL_SELECT) {
+    else if (ctx->RenderMode == GL_SELECT || ctx->RenderMode == GL_FEEDBACK) {
         zs_update(ctx, r);
         r->zs_derive = 1;
     }
@@ -816,7 +817,12 @@ static void vertex(const struct walk *w, GLuint e, GLuint provoking, struct sis3
     out->x = p[0];
     out->y = w->vb->ObjPtr->size > 1 ? p[1] : 0;
     out->z = w->vb->ObjPtr->size > 2 ? p[2] : 0;
-    out->argb = argb(c, w->vb->ColorPtr[0]->size);
+    {
+        /* Round 8: the ICD's vertex colour packer (spec 7.4), on the colour Mesa hands over. */
+        GLuint size = w->vb->ColorPtr[0]->size;
+        GLfloat ch[4] = {c[0], size > 1 ? c[1] : 0, size > 2 ? c[2] : 0, size > 3 ? c[3] : 1};
+        out->argb = sis315_vertex_colour(ch);
+    }
     for (unsigned u = 0; u < SIS315_UNITS; ++u) {
         out->s[u] = out->t[u] = 0;
         if ((int)u < w->units) {

@@ -45,7 +45,10 @@ PF_SCENES = [('depthclr', '2'), ('depthclr', '6'), ('depthclr', '10'), ('stencil
              # round 7: zs_orders.inc (the read, raster-position and control scenes), and the vendor-only
              # zbm (the hardware glBitmap) and zclip (the 3D clear's clip words)
              ('zpx_none', '6'), ('zpx_read', '6'), ('zpx_readz', '6'), ('zpx_readc', '6'), ('zpx_rpos', '6'),
-             ('zpx_wpos', '6'), ('zpx_rpos_sel', '6'), ('zbm', '6'), ('zclip', '6')]
+             ('zpx_wpos', '6'), ('zpx_rpos_sel', '6'), ('zbm', '6'), ('zclip', '6'),
+             # round 8: zs_orders.inc (the raster position in GL_FEEDBACK and its control) and the
+             # vendor-only zvc (the vertex colour packer)
+             ('zpx_rpos_fb', '6'), ('zpx_fb_none', '6'), ('zvc', '6')]
 PITCH_ALIGN = ('4', '8')     # round 4: DirectDraw pitch alignments the harness hands the ICD
 ZREAD = [('2', '16'), ('6', '32'), ('10', '32')]
 TAG_MARK, TAG_CMDS = 0x4D41524B, 0x434D4453
@@ -228,6 +231,61 @@ def f32(x):
     return struct.unpack('<I', struct.pack('<f', x))[0]
 
 
+def vertex_channel(v, add):
+    """Round 8, spec 7.4: one channel of sisgl.dll's vertex colour packer (0x6901B39C): v + add
+    rounded to single precision, compared as an unsigned word."""
+    t = v + struct.unpack('<f', struct.pack('<I', add))[0]
+    u = 0x7FC00000 if t != t else struct.unpack('<I', struct.pack('<f', max(-3.4e38, min(3.4e38, t))))[0]
+    if u >= 0x40000000:
+        return 255
+    if u <= 0x3F800000:
+        return 0
+    return (u >> 15) & 255
+
+
+def vertex_colour(r, g, b, a):
+    return (vertex_channel(a, 0x3F7FFFEF) << 24 | vertex_channel(r, 0x3F800000) << 16 |
+            vertex_channel(g, 0x3F800000) << 8 | vertex_channel(b, 0x3F800000))
+
+
+def single(x):
+    return struct.unpack('<f', struct.pack('<f', x))[0]
+
+
+def vertex_colours(path):
+    """mark -> the colour word of every vertex of its 3D packets (the component tagged 6 in the
+    0x8AB0 layout, Section 6.3); a vertex without one is recorded as None."""
+    out, current, size, layout = {}, None, 4, 0x6210
+    for tag, words in records(path):
+        if tag == TAG_MARK:
+            current = struct.pack('<%dI' % len(words), *words).split(b'\0')[0].decode()
+            out[current] = []
+        elif tag == TAG_CMDS and current is not None:
+            i = 0
+            while i < len(words):
+                h = words[i]
+                if h == 0x168F0000 or i + 1 >= len(words):
+                    i += 1
+                elif h >> 30 == 0:
+                    if (h & 0x1FF00000) == 0x16800000 and h & 0xFFFF == 0x8AE0:
+                        size = words[i + 1] >> 20 & 0x3F
+                    elif (h & 0x1FF00000) == 0x16800000 and h & 0xFFFF == 0x8AB0:
+                        layout = words[i + 1]
+                    i += 2
+                elif h >> 30 == 1:
+                    i += 2 + (words[i + 1] & 0xFFFFF)
+                elif h >> 30 == 2:
+                    n = words[i + 1] & 0xFFFFF
+                    if (h & 0xFFFF0000) == 0xB68A0000:
+                        tags = [layout >> 4 * k & 15 for k in range(size)]
+                        at = tags.index(6) if 6 in tags else None
+                        out[current] += [None if at is None else words[i + 2 + k + at] for k in range(0, n, size)]
+                    i += 2 + n
+                else:
+                    i += 1
+    return out
+
+
 class SiS315Vendor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -401,7 +459,7 @@ class SiS315Vendor(unittest.TestCase):
         per-context shadow, 0x69017DC3/0x690778D0/0x69070E74). Every row of zs_orders.inc's table,
         which sis315_mesa_test.c also checks against the CiukiOS renderer, against both classes."""
         rows = zs_table()
-        self.assertEqual(len(rows), 110)   # round 7: + the read, raster-position and control scenes
+        self.assertEqual(len(rows), 116)   # round 7: + the read, raster-position and control scenes; round 8: + feedback
         for chip in CHIPS:
             for scene in sorted({r[0] for r in rows}):
                 got = zs_summary(RUN / f'cap.{scene}.{chip}.pf6')
@@ -549,8 +607,9 @@ class SiS315Vendor(unittest.TestCase):
                 f = math.floor(x)
                 q = 127 if x == 127.5 else f + (1 if x - f > 0.5 or (x - f == 0.5 and f % 2) else 0)
                 self.assertEqual(word, q * 0x01010101, (chip, k))
-            # the vertex colours (points, the same values) follow another rule: red, green and blue
-            # min(255, trunc(v * 256)); alpha the same except 0.25, 0.5, 0.75 (0x3F, 0x7F, 0xBF)
+            # the vertex colours (points, the same values) follow another rule: the packer of spec
+            # 7.4 (round 8; round 7 read it as min(255, trunc(v * 256)) with alpha one lower at 0.25,
+            # 0.5, 0.75, which these values cannot tell apart)
             vc, current = [], None
             for tag, words in records(RUN / f'cap.zbm.{chip}.pf6'):
                 if tag == TAG_MARK:
@@ -570,9 +629,8 @@ class SiS315Vendor(unittest.TestCase):
                             i += 2
             self.assertEqual(len(vc), 1021)
             for k, word in enumerate(vc):
-                q = min(255, int(struct.unpack('<f', struct.pack('<f', k / 1020))[0] * 256))
-                self.assertEqual(word & 0xFFFFFF, q * 0x010101, (chip, k))
-                self.assertEqual(word >> 24, q - 1 if k in (255, 510, 765) else q, (chip, k))
+                v = single(k / 1020)
+                self.assertEqual(word, vertex_colour(v, v, v, v), (chip, k))
             # culling off and unit 1 kept on the quad; unit 0 restored as the state programmed it
             self.assertFalse(draws['bm_cull'][0]['regs'][0x8B00] & 0x800)
             self.assertEqual(draws['bm_mt'][0]['regs'][0x8B00] & 0x3600, 0x3400)
@@ -622,6 +680,54 @@ class SiS315Vendor(unittest.TestCase):
                                  ('bm_align4_tri', (13, 3))):
                 rows = texels(mark, w, h)
                 self.assertEqual(rows, expect(w, h, len(rows[0]), len(rows)), (chip, mark))
+
+    def test_vertex_colours(self):
+        """Round 8, spec 7.4: sisgl.dll packs every vertex colour with one routine (0x6901B39C):
+        red, green and blue are bits 22..15 of v + 1.0f rounded to single precision, alpha the same
+        with v + 0x3F7FFFEF; >= 2.0 (and negative sums) give 255, <= 1.0 gives 0. zvc in
+        sisload_scene.inc: the exact steps n / 256, one ulp below and above, n / 255, bands of
+        +-2^-j steps around 13 values, a distinct value per channel, out-of-range values, and the
+        entry paths glColor4f/4d/4fv/3f/4ub/3ub, points, triangles (smooth and flat), lines and
+        vertex arrays (float and ubyte). Lit vertices are not packed: the ICD lights on the chip
+        (no colour component in their layout)."""
+        def nextafter(x, up):
+            if x == 0:
+                return struct.unpack('<f', struct.pack('<I', 1))[0] if up else -struct.unpack('<f', struct.pack('<I', 1))[0]
+            u = struct.unpack('<I', struct.pack('<f', x))[0]
+            return struct.unpack('<f', struct.pack('<I', u + 1 if up == (x > 0) else u - 1))[0]
+        vals = ([single(n / 256) for n in range(257)] + [nextafter(single(n / 256), False) for n in range(1, 257)] +
+                [nextafter(single(n / 256), True) for n in range(256)] + [single(n / 255) for n in range(256)])
+        band = [single((n + sgn * 2.0 ** -j) / 256) for n in (1, 2, 3, 5, 31, 64, 100, 127, 128, 129, 200, 254, 255)
+                for j in range(1, 25) for sgn in (-1, 1)]
+        rng = [single(x) for x in (-1.0, -0.5, -1e-30, -0.0, 1.0000001, 1.5, 2.0, 255.0, 1e30, -1.5, -3.0)]
+        n = len(vals)
+        for chip in CHIPS:
+            c = vertex_colours(RUN / f'cap.zvc.{chip}.pf6')
+            def check(mark, expect):
+                self.assertEqual(len(c[mark]), len(expect), (chip, mark))
+                for k, (word, e) in enumerate(zip(c[mark], expect)):
+                    self.assertEqual(word, e, (chip, mark, k))
+            same = [vertex_colour(v, v, v, v) for v in vals]
+            for mark in ('v_points', 'v_4d', 'v_4fv', 'v_array'):
+                check(mark, same)
+            check('v_tri', same[:n - n % 3])
+            check('v_lines', same[:n - n % 2])
+            check('v_flat', same[:n - n % 3])     # each vertex keeps its own colour word under GL_FLAT
+            check('v_band', [vertex_colour(v, v, v, v) for v in band])
+            check('v_chan', [vertex_colour(vals[k], vals[(k + 300) % n], vals[(k + 600) % n], vals[(k + 900) % n])
+                             for k in range(n)])
+            check('v_range', [vertex_colour(v, v, v, v) for v in rng])
+            check('v_3f', [vertex_colour(v, v, v, 1.0) for v in vals[:257]])
+            for mark in ('v_4ub', 'v_array_ub'):
+                check(mark, [k * 0x01010101 for k in range(256)])
+            check('v_3ub', [0xFF000000 | k * 0x010101 for k in range(256)])
+            # what distinguishes the packer: an exact step, and one ulp either side
+            self.assertEqual(c['v_points'][64], 0x3F404040)                   # 0.25
+            self.assertEqual(c['v_points'][257 + 63], 0x3F404040)             # one ulp below 0.25
+            self.assertEqual(c['v_points'][513 + 64], 0x3F404040)             # one ulp above 0.25
+            self.assertEqual(c['v_range'][0], 0xFF000000)                     # -1: alpha sum negative
+            self.assertEqual(c['v_range'][9], 0xFFFFFFFF)                     # -1.5: every sum negative
+            self.assertTrue(c['v_lit'] and all(word is None for word in c['v_lit']), chip)
 
     def test_clear_clip(self):
         """Round 7, spec 7.2: the clip words of sisgl.dll's 3D clear name the cleared rectangle's end,

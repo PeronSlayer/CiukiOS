@@ -480,3 +480,15 @@ file; CiukiOS additions only:
 54. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.ReadPixels` validates the 0x8B0C shadow before Mesa's own;
     every `RasterPos` and `WindowPos` entry of the dispatch table (48, restored at uninstall) validates first, in
     `GL_SELECT` leaving the stencil derive pending, as the ICD; `saved[]` grows to 23 slots.
+
+## Round 24 (fx-sis315 round 8): the vertex colour packer, `glRasterPos` in `GL_FEEDBACK`
+
+Lead decisions of 2026-11-29 04:28 (directive fx-sis315, Round 8). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+55. `sdk/mesa-historical/sis315_emit.c/.h`: `sis315_vertex_colour`, the ICD's vertex colour packer (each channel
+    v + 1.0f, alpha v + 0x3F7FFFEF, rounded to single precision, then 255 / 0 / bits 22..15 by unsigned
+    comparison; `docs/design/sis315-3d-commands.md` 7.4); `sis315_render.c` packs every vertex colour with it
+    instead of rounding v * 255 (fog, environment and clear colours unchanged).
+56. `sdk/mesa-historical/sis315_render.c`: the `RasterPos`/`WindowPos` wrappers validate in `GL_FEEDBACK` as in
+    `GL_SELECT` (derive left pending), as the ICD (6.2).

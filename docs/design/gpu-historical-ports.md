@@ -3413,3 +3413,31 @@ pixel, a gate), `tests/host/test_sis315_vendor.py` (`test_bitmap`, `test_clear_c
 ### Status
 
 LANE COMPLETE on host evidence (round 7). Hardware items E1-E15 remain.
+
+## Round 24: the ICD's vertex colour packer and `glRasterPos` in `GL_FEEDBACK` (fx-sis315 round 8, 2026-11-29)
+
+Lead decisions of 2026-11-29 04:28 (directive fx-sis315, Round 8): bitmap unpack state follows GL; the vendor's quad
+words stay (E15); the behaviours recorded as not copied stay not copied. Done, with the specification
+(`docs/design/sis315-3d-commands.md` 6.2, 7.3, 7.4, 9):
+
+1. The vertex colour rule, copied into the colour words (register words, driver rule 2). The new vendor scene zvc
+   (both classes) probes the steps n / 256, one ulp either side, n / 255, bands of 2^-j steps, out-of-range values
+   and every entry path; the static disassembly locates the single packer behind them (`sisgl.dll` 0x6901B39C, its
+   alpha-255 sibling 0x6901B300): each channel is v plus a constant (1.0 for red, green and blue, 1 - 17 * 2^-24
+   for alpha) stored as a float, then 255 / 0 / bits 22..15 by unsigned comparison. Round 7's reading
+   ("trunc(v * 256), alpha one lower at 0.25/0.5/0.75") was a sample of it. CiukiOS packs every vertex colour the
+   same way (`sis315_vertex_colour`), including the ICD's 255 for a colour below -1, which GL would clamp to 0
+   (report item). Lit vertices: the ICD lights on the chip and sends no colour; CiukiOS lights in Mesa and packs
+   the result with the same rule.
+2. `glRasterPos` in `GL_FEEDBACK`: it validates and leaves the stencil derive pending exactly as in `GL_SELECT`
+   (zpx_rpos_fb, against the control zpx_fb_none); CiukiOS's raster-position wrappers do the same. The zs tables
+   hold 116 marks, all matched by Mesa with the CiukiOS renderer.
+
+Host evidence: `tests/host/test_sis315.py` (the packer at the 0.25/0.5/0.75 boundaries and out of range; a Mesa
+scene whose 15 vertex colour words equal the vendor's; 116 zs marks), `tests/host/test_sis315_vendor.py`
+(`test_vertex_colours` over every zvc mark, both classes; the round-7 `vc_points` assertion now uses the packer).
+
+### Status
+
+LANE COMPLETE on host evidence (round 8). Hardware items E1-E15 remain; no new item (the packer is fully
+determined by the ICD; the chip only receives the words).
