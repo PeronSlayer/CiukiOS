@@ -140,6 +140,21 @@ static const struct ndis_export exports[] = {
     U("NTOSKRNL.EXE","WmiQueryTraceInformation",20,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","WmiTraceMessage",0,NDIS_ABI_CDECL),
     U("NTOSKRNL.EXE","IoReleaseCancelSpinLock",4,NDIS_ABI_STDCALL),
+    /* fx-ndis round 21 (nt_services.c operations 111-122 and the
+     * IoFileObjectType data export in the tick page). */
+    U("NTOSKRNL.EXE","KeClearEvent",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoAllocateIrp",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoFreeIrp",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoCancelIrp",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoBuildDeviceIoControlRequest",36,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoGetRelatedDeviceObject",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ObReferenceObjectByHandle",24,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoRegisterPlugPlayNotification",28,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoUnregisterPlugPlayNotification",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoGetDeviceProperty",20,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoAllocateErrorLogEntry",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","IoWriteErrorLogEntry",4,NDIS_ABI_STDCALL),
+    {"NTOSKRNL.EXE","IoFileObjectType",NDIS_NO_ORDINAL,0,NDIS_ABI_DATA,NDIS_DATA,0,true},
 };
 #undef S
 #undef F

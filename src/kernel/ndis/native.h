@@ -16,6 +16,15 @@ uint32_t ndis_net_resident_pages(void);
 /* The NT pool's expansion window, NDIS_NT_POOL_WINDOW_LIMIT bytes from here
  * (above the runtime, below BAR views at 0x80000000). */
 #define NDIS_NT_POOL_WINDOW_OFFSET 0x04000000u
+/* The runtime area's fixed part (native.c ndis_native_prepare): the
+ * dispatcher (256 bytes) and the NT then NDIS veneers to NDIS_VENEER_END,
+ * the read-only KeTickCount page, then the dispatch stacks, the shared
+ * channel and the pool. fx-ndis round 21 (lead decision 4): one more veneer
+ * page (three, from two) for the NT exports this round adds and the NDIS
+ * intermediate/protocol entry points. */
+#define NDIS_VENEER_END 12288u
+#define NDIS_TICK_PAGE NDIS_VENEER_END
+#define NDIS_RUNTIME_FIXED (NDIS_TICK_PAGE+4096u)
 /* Kernel-owned resources measured at enumeration, never binary evidence. */
 struct ndis_hardware {
     const char *name;
@@ -68,6 +77,11 @@ struct ndis_native {
      * for the adapter's boot lifetime across host restarts. */
     struct ndis_config_write *config_writes;
     uint32_t config_write_bytes;
+    /* fx-ndis round 21 (lead decision 1): the values persist in the
+     * package's sealed SYSTEM-store record (config_store.h). sequence counts
+     * successful writes (loaded from the record), persisted the sequence
+     * last made durable; the installed worker stores newer ones. */
+    uint32_t config_sequence,config_persisted;
 };
 /* n and its metadata have boot-pinned lifetime (never stack storage). Caller
  * reserves all image, payload, stacks, rings and metadata in F6 budget,
@@ -110,4 +124,11 @@ int ndis_native_prepare(struct ndis_native *,struct ntimage *,const void *file,u
 int ndis_native_discard(struct ndis_native *);
 int ndis_native_init_hold(struct ndis_native *,bool acquire);
 int ndis_native_miniport_start(struct ndis_native *,uint32_t driver,uint32_t path);
+/* fx-ndis round 21: the written values as a sealed record bound to the
+ * package seal (out[cap], *bytes), and a record read back at host start
+ * (before MiniportInitialize; a value written this boot is kept). Both 0
+ * on failure; a record that fails validation changes nothing (out of
+ * memory part-way keeps the values restored so far, each whole). */
+int ndis_native_config_record(struct ndis_native *,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes);
+int ndis_native_config_restore(struct ndis_native *,const uint8_t seal[32],const uint8_t *record,size_t bytes);
 #endif

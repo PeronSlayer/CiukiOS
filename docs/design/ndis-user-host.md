@@ -964,3 +964,191 @@ slots (110 functions and memcpy's second) and KeTickCount; with the 130
 NDIS slots the veneers end at byte 7,968 of the 8,192-byte veneer area (224
 bytes, 7 slots, remain; the IM family needs the runtime area to grow by a
 page).
+
+### Round 21: data inside code sections, persistent configuration writes, write-back DMA memory, the IRP/PnP group
+
+Lead decisions of 2026-11-29 12:03 (directive fx-ndis, "Round 21").
+
+**Data inside code sections (decision 3)** (`flags.c`, prepared before the
+linear sweep, each a rule naming exact bytes as data):
+
+* *Debug directory.* The PE/COFF debug directory entries (28 bytes each,
+  Microsoft PE format "The .debug Section") and every record they map
+  (`AddressOfRawData`, `SizeOfData`) inside an executable section are data,
+  as the import tables already are.
+* *Rule (a), strings.* A run a HIGHLOW relocation points at inside an
+  executable section is data when it is UTF-16LE (two or more printable
+  characters, each followed by 00, then 00 00) or ASCII (one or more of
+  20-7e, tab, CR, LF, then 00), at most 4,096 characters, with no
+  relocation operand inside; the zero bytes after it up to the next dword
+  boundary go with it only when every one of them is zero (code may start
+  right after the NUL: `w29n50.sys` RVA 0x4aa). The flag opcodes 9c/9d/cf
+  are not printable; the INS opcodes 6c/6d (`l`, `m`) and several prefixes
+  (`d`, `e`, `f`, `g`, `&`, `.`, `6`, `>`) are, which is why the Intel
+  PRO/Wireless trace text decoded as INS sites with prefixes and why the
+  sweep patched the `l`/`m` bytes of such strings in drivers that loaded
+  before this round (Broadcom, Intel, 3Com and Cisco images hold 2 to
+  12,720 referenced strings in `.text`): those strings are no longer
+  altered.
+* *Rule (b), the linker's merged read-only block.* With `.rdata` merged
+  into `.text` the Microsoft linker lays out the section as: the import
+  address table (the IAT directory starts the section), the debug
+  directory, the constant data (Atheros: the Blowfish P-array and S-boxes,
+  pi digits 243F6A88...), the CodeView record mapped last, then the first
+  function (`ar5211.sys`: record 0xcf70-0xcfbe, code 0xcfc0; Intersil
+  `AEIWLNDS.SYS`: RSDS record to 0x166f, code 0x1670). The block from the
+  section start to the record's end plus its zero padding to 16 is data
+  when the IAT starts the section, the debug directory and the record lie
+  in it in that order and the entry point is outside. When the record is
+  not mapped (`wl50nd4/5.sys`: `AddressOfRawData` 0) the block ends at the
+  lowest instruction of the section reached from the entry point by direct
+  CALL/JMP/Jcc/LOOP edges and fall-through, plus the code pointers reached
+  code hands on (the relocated imm32 of `PUSH imm32`, of `MOV r/m32,imm32`
+  to memory, and of `MOV r32,imm32` followed by a store or call/jump
+  through that register); relocated operands used as data (a loaded table
+  base, memory displacements, `.data` tables) are no roots (`wl50nd5.sys`:
+  block to 0x14bd0, its first function). A root that strays into data only
+  lowers the bound (a smaller block, a refusal). After the sweep, a direct
+  CALL/JMP/Jcc of the swept code that lands inside the block refuses the
+  image (`flag-data-block-branch`).
+* *Switch form.* One more scheduled instruction between CMP and JA:
+  `PUSH r32` (not ESP), which changes no flag and no register but ESP
+  (`UIU/ar5211.sys` RVA 0x51b03).
+* *Soundness.* The host runs at CPL3: POPF cannot change IF, CLI/STI and
+  unpermitted port I/O fault. A wrong classification can therefore only
+  leave real flag/INS instructions unpatched (virtual-IF/INS emulation
+  correctness, contained by the host's hang detection), never grant
+  privilege. The residual cases: code reachable only through a pointer in
+  a `.data` table or a register loaded far from its use, inside a merged
+  block without a mapped record; printable bytes ending in 00 that are a
+  relocation target and real code (a run ending at a NUL that is the last
+  byte of an instruction, such as `push 0`, keeps the sweep aligned).
+* Census (`originals_load_test.c`, every copy asserted): Atheros
+  `ar5211`/`ar52119x`, Cisco `csco21`, Intersil `AEIWLNDS`, `wl50nd4/5`,
+  Intel PRO/Wireless `w29n5x`/`w39n5x`/`w70n5x`: 25 of 25 load.
+
+**Persistent NdisWriteConfiguration values (decision 1)**
+(`config_store.c`, `native_ndis.c`, `installed.c`, `fs/sysvc_drivers.c`).
+Each successful write advances the adapter's sequence. The installed
+worker (PASSIVE, at most once a second per adapter) encodes the written
+values into one sealed record, `config.ndp` in the package's SYSTEM-store
+directory: magic, version, sequence, count, the manifest's seal, entries
+(type, data, key, name), SHA-256. The SYSTEM side writes it under the store
+lock, never during a package transaction (`-EBUSY`, retried), only into the
+installed package the seal names (`-ESTALE` otherwise): the new record goes
+to `config.tmp`, is made durable, then replaces `config.ndp`. Load takes
+the valid record with the higher sequence, so a cut after the durable
+write, after the replacement or between the delete and the rename leaves
+the newest durable values; a torn record is ignored as a whole. The host
+reads it before DriverEntry/MiniportInitialize (a value already written
+this boot is kept); an unreadable store (not a missing or invalid record)
+keeps this boot's writes in memory only, so they never replace values that
+could not be read. Removal deletes `config.ndp` and `config.tmp` with the
+package. Windows keeps the values under the adapter's instance key, which
+a driver update keeps; a package update here is a new package directory,
+so the record does not carry over (reported).
+
+**Write-back memory for uncached requests (decision 2)**
+(`ndis_services.c` `shared_allocate` and `NdisAllocateMemory`,
+`nt_services.c` `contiguous_allocate`). `NdisMAllocateSharedMemory(Async)`
+with Cached FALSE, `MmAllocateContiguousMemorySpecifyCache` with every
+MEMORY_CACHING_TYPE below MmMaximumCacheType, and `NdisAllocateMemory` with
+NDIS_MEMORY_CONTIGUOUS/NDIS_MEMORY_NONCACHED (ReactOS 0.4.15
+`drivers/network/ndis/ndis/memory.c`) are served from the write-back pool.
+x86 PCI bus-master DMA is cache-coherent; Linux's `dma_alloc_coherent`
+returns write-back memory on x86; an uncached alias of the write-back
+direct map is what the Intel SDM (Vol. 3A 11.12.4) warns against. Every
+pool allocation lies in one physically contiguous run, so
+`HighestAcceptableAddress` is checked on its physical range.
+`NdisMFreeSharedMemory`'s Cached must repeat the allocation's.
+
+**NdisReadConfiguration types (decision 5): not changed; decision needed.**
+Microsoft's current NdisReadConfiguration page says of ParameterType: "This
+parameter is ignored in Windows NT and later versions." The NDIS 5.1 page
+(the version these drivers target, archived) says of the returned
+structure's ParameterType: "Matches the value at ParameterType if the call
+is successful", and the NDIS_CONFIGURATION_PARAMETER page: "For successful
+calls to the NdisReadConfiguration function, the ParameterType value
+matches the value at the ParameterType parameter. However, when the
+ParameterType parameter is NdisParameterHexInteger, the resulting
+ParameterType member value is NdisParameterInteger." Neither says what
+decides a REG_SZ's type if the request is ignored. The round 20 behaviour
+(a numeric REG_SZ read as Integer/HexInteger is converted with base 10/16
+and returned as NdisParameterInteger, ReactOS `config.c`) is what the two
+NDIS 5.1-era pages describe, and INF `Ndi\params` values are REG_SZ: with
+the type ignored, every driver reading them as integers would get a
+string's length words. Kept pending the lead's ruling.
+
+**One more veneer page (decision 4)** (`native.h`): the runtime area's
+veneers now span 256 to 12,288 (three pages, from two), the KeTickCount
+page follows at 12,288 and the stacks at 16,384. The NT table has 123
+slots (122 functions and memcpy's second), KeTickCount and the
+`IoFileObjectType` data export (tick page +16, pointing at the zeroed
+OBJECT_TYPE at +32); the 130 NDIS slots end at byte 8,416, leaving 3,872
+bytes (121 slots) for the IM/protocol entry points.
+
+**The IRP/PnP-notification group, IoGetDeviceProperty, the error log**
+(`nt_services.c` operations 111-122; ReactOS 0.4.15 `ntoskrnl/io/iomgr/
+irp.c`, `file.c`, `device.c`, `error.c`, `ntoskrnl/io/pnpmgr/pnpnotify.c`,
+`pnpmgr.c`, `ntoskrnl/ob/obref.c`, `ntoskrnl/ke/eventobj.c`, layouts from
+`sdk/include/xdk/iotypes.h`):
+
+* `KeClearEvent`; `IoAllocateIrp` (IoInitializeIrp's record; StackSize 1-8,
+  as the devices here); an allocated IRP sent with `IofCallDriver`
+  completes with its IoStatus written and stays the driver's for
+  `IoFreeIrp`, its stack unwound; `IoCancelIrp` sets Cancel and returns
+  FALSE (every IRP completes inside IofCallDriver, none is pending; a cancel
+  routine the driver set is a contained fault, as completion routines
+  remain).
+* `IoBuildDeviceIoControlRequest`: METHOD_BUFFERED (one system buffer of
+  the larger length holding the input, IRP_BUFFERED_IO|
+  IRP_DEALLOCATE_BUFFER, IRP_INPUT_OPERATION with an output, Information
+  bytes copied back unless the status is an error), METHOD_IN/OUT_DIRECT
+  (input in a system buffer, an MDL of the output: the host's pool only,
+  other memory NULL as an MmProbeAndLockPages failure), METHOD_NEITHER
+  (Type3InputBuffer and UserBuffer), internal device control.
+* `ObReferenceObjectByHandle` on the host's `ZwOpenFile` handles: one
+  FILE_OBJECT per handle (Type 5, Size 0x70), referenced per call and freed
+  by `ObfDereferenceObject`; its `DeviceObject` and
+  `IoGetRelatedDeviceObject` are the file system's device
+  (FILE_DEVICE_DISK_FILE_SYSTEM, one stack location), which completes every
+  IRP with STATUS_INVALID_DEVICE_REQUEST. Another type is
+  STATUS_OBJECT_TYPE_MISMATCH; an unknown handle (registry keys included:
+  no key object is modelled) STATUS_INVALID_HANDLE.
+* `IoRegister/UnregisterPlugPlayNotification`: hardware-profile and
+  device-interface registrations are kept (no interface exists or arrives
+  in the isolated host, so INCLUDE_EXISTING_INTERFACES calls nothing); a
+  target-device registration on a file object gets the file system's
+  answer (STATUS_INVALID_DEVICE_REQUEST); other categories
+  STATUS_NOT_SUPPORTED, as ReactOS.
+* `IoGetDeviceProperty` of the PCI PDO: hardware and compatible IDs from
+  configuration space in Microsoft's order ("Identifiers for PCI Devices":
+  `PCI\VEN_v&DEV_d&SUBSYS_ssssvvvv&REV_r`, ..., `PCI\CC_ccss`), the INF's
+  device description, Net and its class GUID, the driver key, the PCI
+  location text, the PDO name, GUID_BUS_TYPE_PCI, PCIBus, bus number,
+  address (device<<16|function), "PCI", install state and removal policy;
+  manufacturer, friendly name and UI number are not recorded
+  (STATUS_OBJECT_NAME_NOT_FOUND); resource lists and post-XP properties
+  STATUS_INVALID_PARAMETER_2; NDIS's FDO STATUS_INVALID_DEVICE_REQUEST.
+* `IoAllocateErrorLogEntry` (0x30 to ERROR_LOG_MAXIMUM_SIZE 240 bytes, for
+  a device or driver object) and `IoWriteErrorLogEntry` (one kernel-log
+  line with the Event Viewer's fields, then freed).
+
+What these unlock and what they do not: the three Novatel Wireless 3G
+virtual NICs (`nw01ndis`, `NWU530`, `NWVNdis`) now load structurally; at
+run time they would find no Novatel USB bus driver (their `NWADI\...`
+hardware IDs come from it), so they never match a PCI device. NVIDIA
+`nvefd2k`/`nvefdxp.sys` now stop only on `NVNRM.SYS`, which the pack does
+hold (`Driver/D/nvnrm.sys`, `UIU/nvnrm.sys`, `A1`, `A2`, `A1100`; round 20
+called it absent, wrongly): it is a kernel export driver (`DllInitialize`,
+`_NRM_MCPInit@8`, `_NRM_OSApiInit@4`) that imports `NVSNPU.SYS` in turn,
+installed by `nvnetbus.inf` with the `nvnetbus.sys` PCI bus driver, and
+the nvefd miniport sits on that bus's child device. Unlocking it needs
+export-driver loading (DllInitialize, import resolution between modules in
+one host) and a WDM bus-driver host, not an export.
+
+Census after the round: **94 of the pack's 118 NDIS images load
+structurally (68 before)**. The 24 refusals: 10 NVIDIA (`NVNRM.SYS`, above),
+6 Intel ANS (the IM/protocol family), 4 not i386 (3Com EL99XN5A/I, IA-64),
+2 USB (`USBD.SYS`), 2 system DMA (`smcirda.sys`). Loader facts only; no
+original DriverEntry ran.

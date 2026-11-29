@@ -177,6 +177,12 @@ static int switch_data(struct pe_image *p,struct ndis_flag_workspace *w,
         uint32_t store=0;const char *why;
         if(!ndis_instruction_length(c+n,left-n,&store,&why) || store<2) return 0;
         n+=store;
+    } else if(left-n>=1 && c[n]>=0x50 && c[n]<=0x57 && c[n]!=0x54) {
+        /* fx-ndis round 21: PUSH r32 the optimizer scheduled there (Atheros
+         * UIU/ar5211.sys RVA 0x51b06: CMP EDX,11h; PUSH ESI; JA; MOVZX
+         * ESI,byte [EDX+lookup]): changes no flag and no register but ESP,
+         * which is never the index (refused below). PUSH ESP is excluded. */
+        n++;
     }
     if(left-n>=2 && c[n]==0x77) { branch=2;delta=(int8_t)c[n+1]; }
     else if(left-n>=6 && c[n]==0x0f && c[n+1]==0x87) { branch=6;delta=(int32_t)pe_u32(c+n+2); }
@@ -243,10 +249,249 @@ static uint32_t data_island(const struct pe_image *p,const struct ndis_flag_work
     }
     return 0;
 }
+/* fx-ndis round 21 (lead decision 3): read-only data the linker or the
+ * compiler placed inside executable sections. Each rule names exact bytes
+ * as data; the sweep resumes after them. A wrong classification can only
+ * leave flag/INS opcodes of real code unpatched (IF/INS emulation
+ * correctness, contained by the host's hang detection), never grant
+ * privilege: the host runs at CPL3, where POPF cannot change IF and CLI,
+ * STI and unpermitted port I/O fault.
+ *
+ * Shared helpers: the executable section holding an RVA, and whether a
+ * base-relocation operand lies in [start,end). The directory was validated
+ * by operands(); the walk stays bounded by its size. */
+static const struct pe_section *code_section(const struct pe_image *p,uint32_t rva)
+{
+    for(unsigned i=0;i<p->section_count;i++) {
+        const struct pe_section *s=&p->sections[i];
+        if((s->flags&0x20000000u) && s->rva<=p->size && s->span<=p->size-s->rva &&
+           rva>=s->rva && rva-s->rva<s->span) return s;
+    }
+    return 0;
+}
+static int relocation_inside(const struct pe_image *p,uint32_t start,uint32_t end)
+{
+    struct pe_directory d=p->dirs[5];
+    for(uint32_t off=0;off+8<=d.size;) {
+        const uint8_t *b=p->image+d.rva+off;uint32_t page=pe_u32(b),n=pe_u32(b+4);
+        if(n<8 || (n&1) || n>d.size-off) return 1; /* malformed: never data */
+        if(page<end && (page>=start || start-page<4096u+4u)) {
+            for(uint32_t i=8;i<n;i+=2) {
+                unsigned e=pe_u16(b+i),kind=e>>12;uint32_t rva=page+(e&4095);
+                if(!kind) continue;
+                uint32_t bytes=kind==3?4:2;
+                if(kind==4) i+=2;
+                if(rva<end && rva+bytes>start) return 1;
+            }
+        }
+        off+=n;
+    }
+    return 0;
+}
+/* All-zero alignment padding after data, up to the next `align` boundary;
+ * none when a nonzero byte precedes the boundary (code may start there). */
+static uint32_t zero_padding(const struct pe_image *p,const struct pe_section *s,uint32_t end,uint32_t align)
+{
+    uint32_t limit=s->rva+s->span,next=(end+align-1)&~(align-1);
+    if(next>limit || next<end) return end;
+    for(uint32_t y=end;y<next;y++) if(p->image[y]) return end;
+    return next;
+}
+/* Rule (a): a string a HIGHLOW relocation points at. UTF-16LE: two or more
+ * printable characters, each followed by 00, then 00 00; ASCII: one or
+ * more printable bytes (20-7e, tab, CR, LF), then 00. At most
+ * NDIS_CODE_STRING characters, inside one executable section, no
+ * relocation operand inside. The flag opcodes 9c/9d/cf are not printable;
+ * the INS opcodes 6c/6d ('l', 'm') are, which is why such strings (Intel
+ * PRO/Wireless 2100/2200/2915 trace text) must leave the sweep: decoded as
+ * code they produce INS sites whose patch would corrupt the text. */
+#define NDIS_CODE_STRING 4096u
+static int printable(uint8_t b) { return (b>=0x20 && b<0x7f) || b=='\t' || b=='\n' || b=='\r'; }
+static uint32_t code_string(const struct pe_image *p,const struct pe_section *s,uint32_t at)
+{
+    uint32_t limit=s->rva+s->span,n=0;
+    while(n<NDIS_CODE_STRING && limit-at>=2*n+4 && printable(p->image[at+2*n]) && !p->image[at+2*n+1]) n++;
+    if(n>=2 && limit-at>=2*n+2 && !p->image[at+2*n] && !p->image[at+2*n+1]) return at+2*n+2;
+    n=0;
+    while(n<NDIS_CODE_STRING && limit-at>n && printable(p->image[at+n])) n++;
+    if(n && limit-at>n && !p->image[at+n]) return at+n+1;
+    return 0;
+}
+static int code_strings(struct pe_image *p,struct ndis_flag_workspace *w)
+{
+    struct pe_directory d=p->dirs[5];
+    for(uint32_t off=0;off+8<=d.size;) {
+        const uint8_t *b=p->image+d.rva+off;uint32_t page=pe_u32(b),n=pe_u32(b+4);
+        if(n<8 || (n&1) || n>d.size-off) return 0;
+        for(uint32_t i=8;i<n;i+=2) {
+            unsigned e=pe_u16(b+i),kind=e>>12;uint32_t rva=page+(e&4095);
+            if(kind==4) { i+=2;continue; }
+            if(kind!=3) continue;
+            uint32_t va=pe_u32(p->image+rva);
+            if(va<p->base || va-p->base>=p->size) continue;
+            uint32_t at=va-p->base;const struct pe_section *s=code_section(p,at);
+            if(!s) continue;
+            uint32_t end=code_string(p,s,at);
+            if(!end || relocation_inside(p,at,end)) continue;
+            end=zero_padding(p,s,end,4);
+            if(!data_range(w,at,end-at)) { w->error_reason="flag-relocation-memory";return 0; }
+            w->strings++;
+        }
+        off+=n;
+    }
+    return 1;
+}
+/* Debug directory entries (PE/COFF "Debug Directory (Image Only)", 28
+ * bytes each) and the records they map (AddressOfRawData, SizeOfData)
+ * inside an executable section are data, exactly as the import tables. */
+#define NDIS_DEBUG_ENTRIES 64u
+static int debug_data(struct pe_image *p,struct ndis_flag_workspace *w,uint32_t *record_end)
+{
+    struct pe_directory d=p->dirs[6];*record_end=0;
+    if(!d.size) return 1;
+    if(d.rva>p->size || d.size>p->size-d.rva || d.size%28 || d.size/28>NDIS_DEBUG_ENTRIES) return 0;
+    if(code_section(p,d.rva) && !data_range(w,d.rva,d.size)) return 0;
+    for(uint32_t off=0;off<d.size;off+=28) {
+        const uint8_t *e=p->image+d.rva+off;uint32_t bytes=pe_u32(e+16),rva=pe_u32(e+20);
+        if(!rva || !bytes) continue;
+        if(rva>p->size || bytes>p->size-rva) return 0;
+        if(!code_section(p,rva)) continue;
+        if(!data_range(w,rva,bytes)) return 0;
+        w->records++;
+        if(rva+bytes>*record_end) *record_end=rva+bytes;
+    }
+    return 1;
+}
+/* Rule (b): the Microsoft linker's merged read-only block (.rdata merged
+ * into .text; Atheros ar5211.sys/ar52119x.sys, Cisco csco21.sys, Intersil
+ * AEIWLNDS.SYS): the section starts with the import address table, the
+ * debug directory follows, then the constant data (Atheros: the Blowfish
+ * P-array and S-boxes), and the debug record mapped last ends the block;
+ * the first function follows (ar5211.sys: record 0xcf70-0xcfbe, code
+ * 0xcfc0). The block is data when: the IAT directory starts the section,
+ * the debug directory and the record lie in it in that order, the entry
+ * point is outside, and (checked by the sweep, ndis_flags_patch) no direct
+ * CALL/JMP/Jcc of the swept code lands inside. */
+/* The direct branch target of a decoded instruction (E8/E9 rel32, EB and
+ * 70-7f rel8, 0f 80-8f rel32, e0-e3 rel8), or 0 when it has none. */
+static int branch_target(const uint8_t *c,uint32_t length,uint32_t at,uint32_t *target)
+{
+    int64_t t;
+    if(length==5 && (c[0]==0xe8 || c[0]==0xe9)) t=(int64_t)at+5+(int32_t)pe_u32(c+1);
+    else if(length==2 && (c[0]==0xeb || (c[0]>=0x70 && c[0]<=0x7f) || (c[0]>=0xe0 && c[0]<=0xe3))) t=(int64_t)at+2+(int8_t)c[1];
+    else if(length==6 && c[0]==0x0f && c[1]>=0x80 && c[1]<=0x8f) t=(int64_t)at+6+(int32_t)pe_u32(c+2);
+    else return 0;
+    if(t<0 || t>UINT32_MAX) return 0;
+    *target=(uint32_t)t;return 1;
+}
+/* The block's end when the debug record is not mapped (wl50nd4.sys,
+ * wl50nd5.sys: AddressOfRawData 0): the lowest instruction of the section
+ * reached from the entry point by direct CALL/JMP/Jcc/LOOP edges and
+ * fall-through, every executable section followed. Ends of paths: RET,
+ * IRET, INT3, HLT, indirect JMP, an undecodable byte. A path that strays
+ * into data only lowers the result (a smaller block, a refusal), never
+ * raises it. Memory: one bit per image byte and the pending targets, from
+ * the workspace allocator (none: no block). Steps bounded by the image. */
+static int known_data(const struct ndis_flag_workspace *w,uint32_t rva)
+{
+    unsigned lo=0,hi=w->count;
+    while(lo<hi) {
+        unsigned mid=lo+(hi-lo)/2;
+        if(w->operand[mid].rva+w->operand[mid].bytes<=rva) lo=mid+1; else hi=mid;
+    }
+    return lo<w->count && w->operand[lo].rva<=rva;
+}
+static int push_root(struct ndis_flag_workspace *w,uint32_t **stack,uint32_t *bytes,uint32_t depth)
+{
+    if((depth+1)*4u<=*bytes) return 1;
+    if(*bytes>UINT32_MAX/4) return 0;
+    uint32_t *grown=w->allocate(w->context,*bytes*2);
+    if(!grown) return 0;
+    memcpy(grown,*stack,depth*4u);w->release(w->context,*stack,*bytes);
+    *stack=grown;*bytes*=2;return 1;
+}
+static uint32_t lowest_reached(struct pe_image *p,struct ndis_flag_workspace *w,const struct pe_section *s)
+{
+    if(!w->allocate || !code_section(p,p->entry)) return 0;
+    uint32_t map_bytes=p->size/8+1,stack_bytes=4096,depth=0,lowest=UINT32_MAX;
+    uint8_t *seen=w->allocate(w->context,map_bytes);
+    uint32_t *stack=w->allocate(w->context,stack_bytes);
+    if(!seen || !stack) goto done;
+    memset(seen,0,map_bytes);stack[depth++]=p->entry;
+    while(depth) {
+        uint32_t a=stack[--depth];
+        for(;;) {
+            const struct pe_section *x=code_section(p,a);
+            if(!x || (seen[a/8]&(1u<<(a&7)))) break;
+            seen[a/8]|=(uint8_t)(1u<<(a&7));
+            if(known_data(w,a)) break;
+            if(x==s && a<lowest) lowest=a;
+            const uint8_t *c=p->image+a;uint32_t length=0,target;const char *why;
+            if(!ndis_instruction_length(c,x->rva+x->span-a,&length,&why)) break;
+            unsigned k=0;
+            while(k+1<length && (c[k]==0x66 || c[k]==0x67 || c[k]==0xf2 || c[k]==0xf3 || c[k]==0xf0 ||
+                  c[k]==0x26 || c[k]==0x2e || c[k]==0x36 || c[k]==0x3e || c[k]==0x64 || c[k]==0x65)) k++;
+            uint8_t op=c[k];
+            if(op==0xc2 || op==0xc3 || op==0xca || op==0xcb || op==0xcf || op==0xcc || op==0xf4) break;
+            if(op==0xff && k+1<length && (((c[k+1]>>3)&7)==4 || ((c[k+1]>>3)&7)==5)) break;
+            /* A code pointer the reached code hands on: the relocated
+             * imm32 of PUSH imm32 or of MOV r/m32,imm32 to memory (how a
+             * driver fills NDIS_MINIPORT_CHARACTERISTICS and timer or DPC
+             * routines), and MOV r32,imm32 when the next instruction stores
+             * that register to memory or calls/jumps through it (the
+             * optimized form of the same). Other relocated operands (memory
+             * displacements, a loaded table base, .data tables) address
+             * data and are no roots. */
+            uint32_t imm=0;
+            if(!k && c[0]==0x68 && length==5) imm=a+1;
+            else if(!k && c[0]==0xc7 && length>=6 && (c[1]&0xc0)!=0xc0 && !((c[1]>>3)&7)) imm=a+length-4;
+            else if(!k && c[0]>=0xb8 && c[0]<=0xbf && length==5 && x->rva+x->span-a>=7) {
+                const uint8_t *next=c+5;unsigned r=c[0]&7u;
+                if((next[0]==0x89 && (next[1]&0xc0)!=0xc0 && ((next[1]>>3)&7)==r) ||
+                   (next[0]==0xff && (next[1]==(0xd0|r) || next[1]==(0xe0|r)))) imm=a+1;
+            }
+            if(imm && relocation_inside(p,imm,imm+4)) {
+                uint32_t va=pe_u32(p->image+imm);
+                if(va>=p->base && va-p->base<p->size && code_section(p,va-p->base) && !known_data(w,va-p->base)) {
+                    if(!push_root(w,&stack,&stack_bytes,depth)) { lowest=0;goto done; }
+                    stack[depth++]=va-p->base;
+                }
+            }
+            if(!k && branch_target(c,length,a,&target)) {
+                if(op==0xe9 || op==0xeb) { a=target;continue; }
+                if(!push_root(w,&stack,&stack_bytes,depth)) { lowest=0;goto done; }
+                stack[depth++]=target;
+            }
+            a+=length;
+        }
+    }
+done:
+    if(seen) w->release(w->context,seen,map_bytes);
+    if(stack) w->release(w->context,stack,stack_bytes);
+    return lowest==UINT32_MAX?0:lowest;
+}
+static int leading_block(struct pe_image *p,struct ndis_flag_workspace *w,uint32_t record_end)
+{
+    struct pe_directory iat=p->dirs[12],dbg=p->dirs[6];
+    if(!iat.size || !dbg.size) return 1;
+    const struct pe_section *s=code_section(p,iat.rva);
+    if(!s || s->rva!=iat.rva || code_section(p,dbg.rva)!=s || dbg.rva<iat.rva+iat.size) return 1;
+    uint32_t end;
+    if(record_end) {
+        if(code_section(p,record_end-1)!=s || record_end<=dbg.rva+dbg.size) return 1;
+        end=zero_padding(p,s,record_end,16);
+    } else {
+        end=lowest_reached(p,w,s);
+        if(end<=dbg.rva+dbg.size) return 1;
+    }
+    if(p->entry>=s->rva && p->entry<end) return 1;
+    if(!data_range(w,s->rva,end-s->rva)) return 0;
+    w->block_start=s->rva;w->block_end=end;return 1;
+}
 int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
 {
     if(!p || !p->image || !w) return 0;
-    w->prepared_image=0;w->error_rva=0;w->error_reason=0;
+    w->prepared_image=0;w->error_rva=0;w->error_reason=0;w->block_start=w->block_end=0;w->strings=w->records=0;
     if(!operands(p,w)) {
         w->error_rva=p->dirs[5].rva;
         if(!w->error_reason) w->error_reason="flag-relocation-operands-invalid";
@@ -254,6 +499,17 @@ int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
     }
     if(!pe_import_data(p,w,data_range)) {
         w->error_rva=p->dirs[1].rva;w->error_reason="flag-import-data-invalid";ndis_flags_workspace_release(w);return 0;
+    }
+    uint32_t record_end;
+    if(!debug_data(p,w,&record_end)) {
+        w->error_rva=p->dirs[6].rva;w->error_reason="flag-debug-data-invalid";ndis_flags_workspace_release(w);return 0;
+    }
+    if(!code_strings(p,w)) {
+        w->error_rva=p->dirs[5].rva;if(!w->error_reason) w->error_reason="flag-relocation-operands-invalid";
+        ndis_flags_workspace_release(w);return 0;
+    }
+    if(!leading_block(p,w,record_end)) {
+        w->error_rva=p->dirs[6].rva;w->error_reason="flag-relocation-memory";ndis_flags_workspace_release(w);return 0;
     }
     w->prepared_image=p->image;return 1;
 }
@@ -294,6 +550,10 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
                 if(!island) return patch_fail(w,t,at,why);
                 at=island;after_int3=false;continue;
             }
+            uint32_t target;
+            if(w->block_end && branch_target(p->image+at,length,at,&target) &&
+               target>=w->block_start && target<w->block_end)
+                return patch_fail(w,t,at,"flag-data-block-branch");
             after_int3=length==1 && p->image[at]==0xcc;
             unsigned prefix=p->image[at]==0x66?1:0;
             uint8_t op=p->image[at+prefix];

@@ -2813,3 +2813,26 @@ store, update, removal, 11 install and 10 removal cuts with double recovery,
 an interrupted rollback, 16 interrupted renames across install, removal and
 rollback, restart replacement of an in-use D: target, a foreign change
 kept, DIRID 1 on C:, and no `~nd` file left beside any D: target.
+
+## Round 21: the driver's written configuration in the package directory
+
+Lead decision 1 of 2026-11-29 12:03: the values a miniport writes with
+`NdisWriteConfiguration` persist across reboots, as Windows keeps them in
+the adapter's registry key, in a sealed per-package record of the SYSTEM
+store. An installed package directory may therefore hold two more files the
+manifest does not list: `config.ndp` (the record, `src/kernel/ndis/
+config_store.h`: the written values, a sequence number, the manifest's
+seal and a SHA-256 digest) and, after an interrupted write, `config.tmp`.
+`sysvc_pack_config_store` writes them under the store lock and refuses
+during an install/update/removal transaction (`-EBUSY`, the NDIS worker
+retries) or when the seal names no installed package (`-ESTALE`);
+`sysvc_pack_config_load` returns the valid record with the higher sequence.
+Removal (`cleanup`) deletes both before the directory, so a removed
+package's values go with it as Windows deletes the instance key. An update
+installs a new package directory: the old record is removed with the old
+package and the updated driver starts from its INF's values (Windows keeps
+the instance key across a driver update; recorded as a difference in the
+lane report). Host evidence: `tests/host/security/system_services_test.c`
+`test_driver_pack_round21` (durable replacement, cuts after the write,
+after and inside the replacement, torn temporary, other seal or package,
+transaction busy, removal).

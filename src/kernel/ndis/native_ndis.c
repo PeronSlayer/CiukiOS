@@ -3,6 +3,7 @@
 #include "native.h"
 #include "execution.h"
 #include "package.h"
+#include "config_store.h"
 #include <ciuki/kernel.h>
 #include <ciuki/net.h>
 #include <ciuki/desktop.h>
@@ -97,18 +98,29 @@ static int driver_file(void *ctx,const char *name,uint32_t offset,void *out,uint
 }
 /* fx-ndis round 20: NdisWriteConfiguration's values, kernel-owned (the
  * driver cannot reach them), read before the installed package's. Each is a
- * registry value: at most NDP_VALUE_MAX bytes. The total is bounded so a
- * driver writing names in a loop cannot exhaust kernel memory; past it a
- * write returns NDIS_STATUS_RESOURCES. Persistence across reboots is the
- * SYSTEM store's (docs/design/ndis-user-host.md, round 20). */
-#define NDIS_CONFIG_WRITE_LIMIT (1024u*1024u)
-struct ndis_config_write { struct ndis_config_write *next;uint32_t size,type,bytes;char key[136],name[132];uint8_t data[]; };
+ * registry value: at most NDP_VALUE_MAX bytes. The total is bounded
+ * (config_store.h NDIS_CONFIG_WRITE_LIMIT) so a driver writing names in a
+ * loop cannot exhaust kernel memory; past it a write returns
+ * NDIS_STATUS_RESOURCES. Round 21 (lead decision 1): every successful write
+ * advances config_sequence; the installed worker makes the set durable in
+ * the package's sealed SYSTEM-store record, read back at the next host start
+ * (ndis_native_config_restore), as Windows' registry keeps the value. */
+struct ndis_config_write { struct ndis_config_write *next;uint32_t size,type,bytes;char key[NDIS_CONFIG_KEY],name[NDIS_CONFIG_NAME];uint8_t data[]; };
 static bool config_same(const struct ndis_config_write *w,const char *key,const char *name)
 { return ciuki_ndis_ansi_compare(w->key,key,0) && ciuki_ndis_ansi_compare(w->name,name,0); }
+static uint32_t config_insert(struct ndis_native *n,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                              int (*fill)(void *,uint8_t *,uint32_t),void *fill_context);
 static uint32_t config_write(void *ctx,const char *key,const char *name,uint32_t type,uint32_t bytes,
                              int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
 {
     struct ndis_native *n=ctx;
+    uint32_t status=config_insert(n,key,name,type,bytes,fill,fill_context);
+    if(status==NDIS_SUCCESS) n->config_sequence++;
+    return status;
+}
+static uint32_t config_insert(struct ndis_native *n,const char *key,const char *name,uint32_t type,uint32_t bytes,
+                              int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
+{
     if(strlen(key)>=sizeof(((struct ndis_config_write *)0)->key) ||
        strlen(name)>=sizeof(((struct ndis_config_write *)0)->name)) return NDIS_FAILURE;
     if(bytes>NDP_VALUE_MAX) return NDIS_RESOURCES;
@@ -135,6 +147,34 @@ static int config_value(void *ctx,unsigned index,struct ndp_value_view *out)
     while(w && index--) w=w->next;
     if(!w) return 0;
     *out=(struct ndp_value_view){w->key,w->name,w->type,w->bytes,w->data};return 1;
+}
+static int config_next(void *ctx,unsigned index,struct ndis_config_entry *e)
+{
+    struct ndp_value_view v;
+    if(!config_value(ctx,index,&v)) return 0;
+    *e=(struct ndis_config_entry){v.key,v.name,v.type,v.bytes,v.data};return 1;
+}
+int ndis_native_config_record(struct ndis_native *n,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes)
+{ return n && ndis_config_encode(out,cap,n->config_sequence,seal,config_next,n,bytes); }
+struct config_restore { struct ndis_native *n;const uint8_t *data; };
+static int restore_fill(void *ctx,uint8_t *out,uint32_t bytes)
+{ const struct config_restore *r=ctx;memcpy(out,r->data,bytes);return 1; }
+static int restore_one(void *ctx,const struct ndis_config_entry *e)
+{
+    struct config_restore *r=ctx;struct ndis_config_write *w=r->n->config_writes;
+    while(w && !config_same(w,e->key,e->name)) w=w->next;
+    if(w) return 1; /* this boot's later write wins */
+    r->data=e->data;
+    return config_insert(r->n,e->key,e->name,e->type,e->bytes,restore_fill,r)==NDIS_SUCCESS;
+}
+int ndis_native_config_restore(struct ndis_native *n,const uint8_t seal[32],const uint8_t *record,size_t bytes)
+{
+    uint32_t sequence=0;struct config_restore r={n,0};
+    if(!n || !ndis_config_decode(record,bytes,seal,&sequence,0,0)) return 0;
+    if(!ndis_config_decode(record,bytes,seal,&sequence,restore_one,&r)) return 0;
+    if(sequence>n->config_sequence) n->config_sequence=sequence;
+    if(sequence>n->config_persisted) n->config_persisted=sequence;
+    return 1;
 }
 int ndis_native_miniport_init(struct ndis_native *n)
 {

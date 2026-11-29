@@ -9,11 +9,12 @@
  * evidence. Usage: originals_load <pack root> <log file>. Every .sys file
  * importing NDIS.SYS is loaded, one at a time, at most NDIS_IMAGE_LIMIT
  * bytes held; the log keeps the totals, each refusal reason with its count
- * and at most three files per reason. The Marvell/SysKonnect yk51x86.sys
+ * and at most sixteen files per reason. The Marvell/SysKonnect yk51x86.sys
  * must load (Round 10: 76 imports, 0 missing). Round 19: every Realtek
  * RTL8139/810x miniport of the pack (Rtnic.sys, the Windows 98/ME driver
  * round 17 selects, and Rtlnic.sys/Rtlnicxp.sys) must load; the log lists
- * every loaded image and the RVA of each instruction refusal. */
+ * every loaded image and the RVA of each instruction refusal. Round 21: the
+ * families data inside code sections refused (round21 below). */
 #define _XOPEN_SOURCE 700
 #include <assert.h>
 #include <ftw.h>
@@ -46,13 +47,19 @@ static void record(void *ctx,const char *file,const char *module,const char *nam
     if(module && name && !refused_import[0]) snprintf(refused_import,sizeof(refused_import),"%s!%s (%s)",module,name,reason);
 }
 #define REASONS 64u
-static struct { char reason[200]; unsigned count; char files[3][160]; } reasons[REASONS];
+static struct { char reason[200]; unsigned count; char files[16][160]; } reasons[REASONS];
 static unsigned ndis_files, loaded, refused, skipped, yukon_loaded, yukon_seen, realtek_loaded, realtek_seen;
 /* Round 20: the families its exports, switch forms and relocation growth
  * unlocked; every copy must load. */
 static const char *const round20[]={"bcmwl5.sys","bcmwl5a.sys","bcm4sbe5.sys","bcm4sbxp.sys","ixgb325.sys","ixgb3251.sys",
                                     "e1e5032.sys","EL99XN51.sys","EL99XND5.sys","nvenet.sys","pcx500.sys"};
 static unsigned round20_seen,round20_loaded;
+/* Round 21: data inside code sections (strings a relocation targets, the
+ * linker's merged read-only block, one more switch form); every copy of
+ * these Atheros, Cisco, Intersil and Intel PRO/Wireless miniports must load. */
+static const char *const round21[]={"ar5211.sys","ar52119x.sys","csco21.sys","AEIWLNDS.SYS","wl50nd4.sys","wl50nd5.sys",
+                                    "w29n50.sys","w29n51.sys","w39n50.sys","w39n51.sys","w70n5.sys","w70n51.sys"};
+static unsigned round21_seen,round21_loaded;
 #define LOADED_LINES 128u
 static char loaded_names[LOADED_LINES][160];
 static FILE *log_file;
@@ -68,7 +75,7 @@ static void note(const char *reason,const char *path,uint32_t rva)
     if(i==REASONS) i=REASONS-1;
     if(!reasons[i].count) snprintf(reasons[i].reason,sizeof(reasons[i].reason),"%s",reason);
     const char *leaf=strstr(path,"third_party/");leaf=leaf?leaf:path;
-    if(reasons[i].count<3) {
+    if(reasons[i].count<16) {
         if(rva) snprintf(reasons[i].files[reasons[i].count],sizeof(reasons[i].files[0]),"%.140s RVA 0x%x",leaf,(unsigned)rva);
         else snprintf(reasons[i].files[reasons[i].count],sizeof(reasons[i].files[0]),"%.159s",leaf);
     }
@@ -91,6 +98,8 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     int realtek=!strcasecmp(leaf,"Rtnic.sys") || !strcasecmp(leaf,"Rtlnic.sys") || !strcasecmp(leaf,"Rtlnicxp.sys");realtek_seen+=realtek;
     int unlocked=0;for(unsigned i=0;i<sizeof(round20)/sizeof(round20[0]);i++) unlocked|=!strcasecmp(leaf,round20[i]);
     round20_seen+=(unsigned)unlocked;
+    int data21=0;for(unsigned i=0;i<sizeof(round21)/sizeof(round21[0]);i++) data21|=!strcasecmp(leaf,round21[i]);
+    round21_seen+=(unsigned)data21;
     struct ntimage d={0};
     struct ntimage_platform p={.memory={.allocate=allocate,.release=release},.resident=resident,.record=record,
         .image_budget=NDIS_IMAGE_LIMIT,.user_host=true,.user_import=user_import,.flag_table=&flag_table,
@@ -99,7 +108,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
     if(ntimage_load(&d,bytes,(uint32_t)n,leaf,&p)) {
         if(loaded<LOADED_LINES) { const char *rel=strstr(path,"third_party/");rel=rel?rel:path;
             const char *pack_rel=strchr(rel,')');snprintf(loaded_names[loaded],sizeof(loaded_names[0]),"%.159s",pack_rel?pack_rel+2:rel); }
-        loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;round20_loaded+=(unsigned)unlocked;
+        loaded++;yukon_loaded+=yukon;realtek_loaded+=realtek;round20_loaded+=(unsigned)unlocked;round21_loaded+=(unsigned)data21;
         assert(ntimage_unload(&d));
     } else {
         refused++;
@@ -109,6 +118,7 @@ static int visit(const char *path,const struct stat *st,int type,struct FTW *ftw
         if(realtek) fprintf(log_file,"Realtek miniport refused: %s (%s)\n",why,path);
         if(yukon) fprintf(log_file,"yk51x86.sys refused: %s at RVA 0x%x (%s)\n",why,(unsigned)d.scan_rva,path);
         if(unlocked) fprintf(log_file,"round 20 family refused: %s (%s)\n",why,path);
+        if(data21) fprintf(log_file,"round 21 family refused: %s at RVA 0x%x (%s)\n",why,(unsigned)d.scan_rva,path);
     }
     free(bytes);
     return 0;
@@ -123,7 +133,7 @@ int main(int argc,char **argv)
             ndis_files,loaded,refused,NDIS_IMAGE_LIMIT,skipped);
     for(unsigned i=0;i<REASONS && reasons[i].count;i++) {
         fprintf(log_file,"%4u  %s\n",reasons[i].count,reasons[i].reason);
-        for(unsigned k=0;k<reasons[i].count && k<3;k++) fprintf(log_file,"        %s\n",reasons[i].files[k]);
+        for(unsigned k=0;k<reasons[i].count && k<16;k++) fprintf(log_file,"        %s\n",reasons[i].files[k]);
     }
     for(unsigned i=0;i<loaded && i<LOADED_LINES;i++) fprintf(log_file,"loaded: %s\n",loaded_names[i]);
     assert(!fclose(log_file));
@@ -134,6 +144,9 @@ int main(int argc,char **argv)
     printf("round 20 families (Broadcom bcmwl5/bcm4sbe5/bcm4sbxp, Intel ixgb325/e1e5032, 3Com EL99XN51/EL99XND5, NVIDIA nvenet, Cisco pcx500): %u of %u loaded\n",
            round20_loaded,round20_seen);
     assert(round20_seen>=20 && round20_loaded==round20_seen);
+    printf("round 21 families (Atheros ar5211/ar52119x, Cisco csco21, Intersil AEIWLNDS, wl50nd4/5, Intel PRO/Wireless w29n5x/w39n5x/w70n5x): %u of %u loaded\n",
+           round21_loaded,round21_seen);
+    assert(round21_seen>=25 && round21_loaded==round21_seen);
     printf("PASS original miniports structural load\n");
     return 0;
 }

@@ -481,17 +481,21 @@ static uint32_t write_configuration(struct ndis_services *s,const uint32_t *a)
     if(!live(s)) return NDIS_FAILURE;
     return output(s,a[0],status);
 }
-/* NdisMAllocateSharedMemory's common buffer: WB aliases use a pinned pool
- * run (the initial arena or an expansion run; each is physically
- * contiguous). UC requests cannot alias its WB direct map; fail allocation
- * rather than invent UC memory. *at 0 when nothing was allocated; 0 return:
- * the host faulted. */
+/* NdisMAllocateSharedMemory's common buffer: a pinned pool run (the initial
+ * arena or an expansion run; each is physically contiguous). fx-ndis round
+ * 21 (lead decision 2): Cached FALSE is served from the same write-back
+ * memory. x86 PCI bus-master DMA is cache-coherent (the chipset snoops the
+ * processor caches), Linux's dma_alloc_coherent returns write-back memory
+ * on x86 for the same reason, and an uncached alias of the write-back
+ * direct map is what the Intel SDM (Vol. 3A 11.12.4, "Programming the PAT")
+ * warns against; so no UC mapping is created. *at 0 when nothing was
+ * allocated; 0 return: the host faulted. */
 static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cached,uint32_t *at,uint32_t physical[2])
 {
     struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;
     unsigned i=0;while(i<16 && s->shared[i].live) i++;
     *at=0;physical[0]=physical[1]=0;
-    if(m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && (cached&255)==1 && i<16 && bytes) {
+    if(m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && i<16 && bytes) {
         *at=pool_alloc(s,bytes);
         if(*at && !ndis_nt_pool_physical(r,*at,bytes,&physical[0],NULL)) { ndis_nt_free(r,*at);*at=0; }
         if(*at) {
@@ -499,7 +503,7 @@ static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cache
                 .pages=((physical[0]&4095)+bytes+4095)/4096,.direction=MM_PIN_BIDIRECTIONAL,.alignment=1,.address_mask=UINT32_MAX};
             if(!mm_pin || mm_pin(&p)) { ndis_nt_free(r,*at);*at=0;physical[0]=0; }
             else { s->shared[i].address=*at;s->shared[i].bytes=bytes;s->shared[i].physical=physical[0];
-                s->shared[i].cached=true;s->shared[i].pin=p;s->shared[i].live=true; }
+                s->shared[i].cached=(cached&255)!=0;s->shared[i].pin=p;s->shared[i].live=true; }
         }
     }
     if(*at && !dma_enable(s)) { fault(s,"ndis-bus-master-enable");return 0; }
@@ -716,11 +720,21 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     }
     case NDIS_OP_NdisAllocateMemory: {
         /* HighestAcceptableAddress is a by-value 64-bit PHYSICAL_ADDRESS.
-         * Contiguous/noncached requests must not become ordinary pool memory. */
-        if(a[2] || a[3]!=UINT32_MAX || a[4]!=UINT32_MAX) {
-            output(s,a[0],0);return NDIS_FAILURE;
-        }
+         * fx-ndis round 21 (lead decision 2), ReactOS 0.4.15 memory.c
+         * NdisAllocateMemory: NDIS_MEMORY_CONTIGUOUS (1) is physically
+         * contiguous memory below HighestAcceptableAddress, NDIS_MEMORY_
+         * NONCACHED (2) noncached memory, both served write-back (see
+         * shared_allocate). Every pool allocation lies in one physically
+         * contiguous run, so the bound is checked on its physical range
+         * (also for plain requests: no driver gets memory above the address
+         * it accepts). Other flag bits fail as unknown. */
+        uint64_t highest=(uint64_t)a[4]<<32|a[3];uint32_t physical=0;
+        if(a[2]&~3u || !a[1]) { output(s,a[0],0);return NDIS_FAILURE; }
         uint32_t p=ndis_nt_pool(r,0,a[1],0x7369644e);
+        if(!live(s)) return NDIS_FAILURE;
+        if(p && (!ndis_nt_pool_physical(r,p,a[1],&physical,NULL) || (uint64_t)physical+a[1]-1>highest)) {
+            (void)ndis_nt_free(r,p);p=0;
+        }
         if(output(s,a[0],p)) return NDIS_FAILURE;
         return p?NDIS_SUCCESS:NDIS_FAILURE;
     }
@@ -981,7 +995,9 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     }
     case NDIS_OP_NdisMFreeSharedMemory:
         for(unsigned i=0;i<16;i++) if(s->shared[i].live && s->shared[i].address==a[3]) {
-            if(a[0]!=m->adapter || a[1]!=s->shared[i].bytes || a[2]!=1 || a[4]!=s->shared[i].physical || a[5] ||
+            /* Cached must repeat the allocation's (Microsoft NdisMFreeSharedMemory); round 21 serves both. */
+            if(a[0]!=m->adapter || a[1]!=s->shared[i].bytes || ((a[2]&255)!=0)!=s->shared[i].cached ||
+               a[4]!=s->shared[i].physical || a[5] ||
                !mm_unpin || mm_unpin(&s->shared[i].pin,m->generation) || !ndis_nt_free(r,a[3])) return fault(s,"ndis-shared-free");
             s->shared[i].live=false;return 0;
         }

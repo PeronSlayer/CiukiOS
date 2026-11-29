@@ -183,7 +183,21 @@ static const struct spec specs[]={
     N("IoWMIRegistrationControl",NDIS_ABI_STDCALL,8,2),
     N("WmiQueryTraceInformation",NDIS_ABI_STDCALL,20,5),
     N("WmiTraceMessage",NDIS_ABI_CDECL,0,0),
-    N("IoReleaseCancelSpinLock",NDIS_ABI_STDCALL,4,1)
+    N("IoReleaseCancelSpinLock",NDIS_ABI_STDCALL,4,1),
+    /* fx-ndis round 21 (operations 111-122): the IRP/PnP-notification
+     * group, IoGetDeviceProperty and the error log. */
+    N("KeClearEvent",NDIS_ABI_STDCALL,4,1),
+    N("IoAllocateIrp",NDIS_ABI_STDCALL,8,2),
+    N("IoFreeIrp",NDIS_ABI_STDCALL,4,1),
+    N("IoCancelIrp",NDIS_ABI_STDCALL,4,1),
+    N("IoBuildDeviceIoControlRequest",NDIS_ABI_STDCALL,36,9),
+    N("IoGetRelatedDeviceObject",NDIS_ABI_STDCALL,4,1),
+    N("ObReferenceObjectByHandle",NDIS_ABI_STDCALL,24,6),
+    N("IoRegisterPlugPlayNotification",NDIS_ABI_STDCALL,28,7),
+    N("IoUnregisterPlugPlayNotification",NDIS_ABI_STDCALL,4,1),
+    N("IoGetDeviceProperty",NDIS_ABI_STDCALL,20,5),
+    N("IoAllocateErrorLogEntry",NDIS_ABI_STDCALL,8,2),
+    N("IoWriteErrorLogEntry",NDIS_ABI_STDCALL,4,1)
 };
 #undef N
 #undef H
@@ -201,16 +215,20 @@ enum {
     OP_WRITE_PORT_BUFFER_USHORT, OP_WRITE_PORT_BUFFER_ULONG, OP_MAP_IO_SPACE, OP_UNMAP_IO_SPACE,
     OP_IO_BUILD_SYNCHRONOUS, OP_IOF_CALL_DRIVER, OP_ZW_OPEN_KEY, OP_ZW_QUERY_VALUE_KEY,
     OP_CONTIGUOUS_ALLOCATE, OP_CONTIGUOUS_FREE, OP_PHYSICAL_ADDRESS,
-    OP_WMI_REGISTRATION, OP_WMI_QUERY_TRACE, OP_WMI_TRACE_MESSAGE, OP_RELEASE_CANCEL_LOCK, OP_COUNT
+    OP_WMI_REGISTRATION, OP_WMI_QUERY_TRACE, OP_WMI_TRACE_MESSAGE, OP_RELEASE_CANCEL_LOCK,
+    OP_KE_CLEAR_EVENT, OP_IO_ALLOCATE_IRP, OP_IO_FREE_IRP, OP_IO_CANCEL_IRP, OP_IO_BUILD_IOCTL,
+    OP_IO_RELATED_DEVICE, OP_OB_REFERENCE_BY_HANDLE, OP_IO_REGISTER_PNP, OP_IO_UNREGISTER_PNP,
+    OP_IO_DEVICE_PROPERTY, OP_IO_ALLOCATE_ERROR_LOG, OP_IO_WRITE_ERROR_LOG, OP_COUNT
 };
 _Static_assert(OP_COUNT==sizeof(specs)/sizeof(specs[0]),"round 19-20 operation numbers follow the spec table");
 _Static_assert(OP_IO_BUILD_SYNCHRONOUS==100,"round 20 operations are appended");
-_Static_assert(NDIS_NT_EXPORTS==OP_COUNT+1,"one slot per spec entry plus KeTickCount");
+_Static_assert(OP_KE_CLEAR_EVENT==111,"round 21 operations are appended");
+_Static_assert(NDIS_NT_EXPORTS==OP_COUNT+2,"one slot per spec entry plus KeTickCount and IoFileObjectType");
 int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
                      struct ndis_user_export *out,unsigned capacity,unsigned *count)
 {
     const unsigned functions=sizeof(specs)/sizeof(specs[0]);
-    if(!page || !out || !count || capacity<functions+1 || bytes<functions*32 ||
+    if(!page || !out || !count || capacity<functions+2 || bytes<functions*32 ||
        base<0x10000 || base>=0xc0000000 || bytes>0xc0000000-base || tick<0x10000 || tick>0xbffffff4) return 0;
     size_t total;const struct ndis_export *table=ndis_exports(&total);
     *count=0;
@@ -244,7 +262,13 @@ int ndis_nt_veneers(void *page,uint32_t bytes,uint32_t base,uint32_t tick,
     }
     const struct ndis_export *e=ndis_export_find(table,total,"NTOSKRNL.EXE","KeTickCount",0);
     if(!e || !e->implemented || e->kind!=NDIS_DATA) return 0;
-    out[(*count)++]=(struct ndis_user_export){e,tick,12};return 1;
+    out[(*count)++]=(struct ndis_user_export){e,tick,12};
+    /* fx-ndis round 21: IoFileObjectType (POBJECT_TYPE) at tick+16 in the
+     * same read-only page, pointing at the OBJECT_TYPE record at tick+32
+     * (ndis_nt_file_type; the runtime owner writes both). */
+    e=ndis_export_find(table,total,"NTOSKRNL.EXE","IoFileObjectType",0);
+    if(!e || !e->implemented || e->kind!=NDIS_DATA) return 0;
+    out[(*count)++]=(struct ndis_user_export){e,tick+16,4};return 1;
 }
 static uint64_t fault(struct ndis_nt_services *s,const char *why)
 {
@@ -1305,6 +1329,7 @@ void ndis_nt_device_object(uint8_t out[NDIS_NT_DEVICE_OBJECT],uint8_t stack_size
     pe_put32(out+0x10,attached);pe_put32(out+0x1c,flags);pe_put32(out+0x2c,type);
     out[0x30]=stack_size;
 }
+static int nt_error(uint32_t status) { return (status>>30)==3; }
 static int built_index(struct ndis_nt_services *s,uint32_t irp)
 { for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->built[i].live && s->built[i].address==irp) return (int)i;return -1; }
 /* IoBuildSynchronousFsdRequest(Major, DeviceObject, Buffer, Length,
@@ -1383,7 +1408,9 @@ static uint64_t iof_call_driver(struct ndis_nt_services *s,uint32_t device,uint3
     struct ndis_nt_runtime *r=s->runtime;
     int b=built_index(s,irp);
     if(b<0) return fault(s,"nt-irp-not-built");
-    if(!device || device!=r->device_pdo || r->host->irql>2) return fault(s,"nt-irp-device");
+    /* Round 21: the file system's device (file objects) takes no IRP. */
+    if(!device || (device!=r->device_pdo && (!s->fs_device || device!=s->fs_device)) || r->host->irql>2)
+        return fault(s,"nt-irp-device");
     uint8_t head[NDIS_NT_IRP];
     if(!rd(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-irp-read");
     uint8_t count=head[0x22],location=head[0x23];
@@ -1394,16 +1421,40 @@ static uint64_t iof_call_driver(struct ndis_nt_services *s,uint32_t device,uint3
     if(!rd(s,at,stack,sizeof(stack))) return fault(s,"nt-irp-read");
     pe_put32(stack+0x14,device);
     uint32_t status=pe_u32(head+0x18),information=pe_u32(head+0x1c);
-    if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
+    if(device!=r->device_pdo) { status=0xc0000010u;information=0; }
+    else if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
     /* IofCompleteRequest: a completion routine the sender set on this
      * location (SL_INVOKE_ON_SUCCESS/ERROR/CANCEL with a routine) would be
      * called back into the driver; not provided yet: a contained fault. */
     if((stack[3]&0xe0u) && pe_u32(stack+0x1c)) return fault(s,"nt-irp-completion-routine");
     uint32_t iosb[2]={status,information};
+    if(!wr(s,irp+0x18,iosb,8)) return fault(s,"nt-irp-status");
+    /* Round 21, IopCompleteRequest for IoBuildDeviceIoControlRequest:
+     * METHOD_BUFFERED output copied back (Information bytes, not on an
+     * error status), the system buffer and the output MDL released. */
+    if(s->built[b].system) {
+        uint8_t chunk[256];uint32_t copy=information<s->built[b].system_bytes?information:s->built[b].system_bytes;
+        uint32_t user=pe_u32(head+0x3c);
+        if(s->built[b].input && !nt_error(status)) for(uint32_t at=0;at<copy;) {
+            uint32_t n=copy-at>sizeof(chunk)?(uint32_t)sizeof(chunk):copy-at;
+            if(!rd(s,s->built[b].system+at,chunk,n) || !wr(s,user+at,chunk,n)) return fault(s,"nt-irp-copy-back");
+            at+=n;
+        }
+        if(!ndis_nt_free(r,s->built[b].system)) return fault(s,"nt-irp-free");
+        s->built[b].system=0;
+    }
+    if(s->built[b].mdl && !ndis_nt_free_mdl(r,s->built[b].mdl)) return fault(s,"nt-irp-free");
+    s->built[b].mdl=0;
     uint32_t user_iosb=pe_u32(head+0x28),user_event=pe_u32(head+0x2c);
     if(user_iosb && !wr(s,user_iosb,iosb,8)) return fault(s,"nt-irp-iosb");
     int32_t previous;
     if(user_event && !ndis_nt_event_set(r,user_event,1,&previous)) return fault(s,"nt-irp-event");
+    if(s->built[b].allocated) {
+        /* An IoAllocateIrp IRP stays the driver's (IoFreeIrp), its stack
+         * unwound to the top as IofCompleteRequest leaves it. */
+        head[0x23]=count+1;pe_put32(head+0x60,irp+NDIS_NT_IRP+count*NDIS_NT_STACK_LOCATION);
+        return wr(s,irp+0x23,head+0x23,1) && wr(s,irp+0x60,head+0x60,4)?status:fault(s,"nt-irp-status");
+    }
     s->built[b].live=false;
     if(!ndis_nt_free(r,irp)) return fault(s,"nt-irp-free");
     return status;
@@ -1562,11 +1613,13 @@ static uint64_t zw_query_value_key(struct ndis_nt_services *s,const uint32_t *a)
  * contiguous memory inside [Lowest, Highest] that crosses no multiple of
  * the boundary (0: none), or NULL; IRQL <= DISPATCH_LEVEL. It comes from
  * the host's pool (each run is physically contiguous) and is pinned for
- * device access. The pool is write-back: MmCached and
- * MmHardwareCoherentCached are served; a non-cached or write-combined
- * request returns NULL, as NdisMAllocateSharedMemory refuses an uncached
- * common buffer rather than alias the direct map (a decision recorded in
- * the report). MmFreeContiguousMemorySpecifyCache frees a block this host
+ * device access. The pool is write-back. fx-ndis round 21 (lead decision
+ * 2): every MEMORY_CACHING_TYPE (MmNonCached 0, MmCached 1,
+ * MmWriteCombined 2, MmHardwareCoherentCached 3, MmNonCachedUnordered 4,
+ * MmUSWCCached 5) is served write-back, as NdisMAllocateSharedMemory's
+ * Cached FALSE (ndis_services.c shared_allocate: x86 DMA is
+ * cache-coherent; no UC alias of the direct map); MmMaximumCacheType and
+ * above are invalid (NULL). MmFreeContiguousMemorySpecifyCache frees a block this host
  * allocated; MmGetPhysicalAddress translates an address of the host's pool
  * (0 for any other address, as for an unmapped one). */
 static uint64_t contiguous_allocate(struct ndis_nt_services *s,const uint32_t *a)
@@ -1576,7 +1629,7 @@ static uint64_t contiguous_allocate(struct ndis_nt_services *s,const uint32_t *a
     uint64_t low=(uint64_t)a[2]<<32|a[1],high=(uint64_t)a[4]<<32|a[3],boundary=(uint64_t)a[6]<<32|a[5];
     uint32_t bytes=a[0],cache=a[7];
     unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->contiguous[slot].live) slot++;
-    if(!bytes || bytes>0x7ffff000u || (cache!=1 && cache!=3) || slot==NDIS_NT_OBJECTS || (boundary && bytes>boundary)) return 0;
+    if(!bytes || bytes>0x7ffff000u || cache>5 || slot==NDIS_NT_OBJECTS || (boundary && bytes>boundary)) return 0;
     bytes=(bytes+4095u)&~4095u;
     uint32_t at=ndis_nt_pool_aligned(r,0,bytes,0x746e6f43,4096),physical=0; /* 'Cont' */
     if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
@@ -1600,6 +1653,339 @@ static uint64_t contiguous_free(struct ndis_nt_services *s,const uint32_t *a)
         s->contiguous[i].live=false;return 0;
     }
     return fault(s,"nt-contiguous-foreign");
+}
+/* ---- fx-ndis round 21: the IRP/PnP-notification group, IoGetDeviceProperty,
+ * the error log -----------------------------------------------------------
+ * ReactOS 0.4.15 ntoskrnl/io/iomgr/irp.c (IoAllocateIrp, IoFreeIrp,
+ * IoCancelIrp, IoBuildDeviceIoControlRequest, IopCompleteRequest),
+ * io/iomgr/file.c and device.c (IoGetRelatedDeviceObject), ob/obref.c
+ * (ObReferenceObjectByHandle), io/pnpmgr/pnpnotify.c (IoRegister/
+ * UnregisterPlugPlayNotification), io/pnpmgr/pnpmgr.c (IoGetDeviceProperty),
+ * io/iomgr/error.c (IoAllocate/WriteErrorLogEntry), ke/eventobj.c
+ * (KeClearEvent); x86 layouts from sdk/include/xdk/iotypes.h. The pack's
+ * users: Novatel Wireless nw01ndis/NWU530/NWVNdis.sys (IOCTLs to the
+ * Novatel USB bus driver they open through a device interface), NVIDIA
+ * nvefd*.sys (IoGetDeviceProperty), Intel ANS (the error log). The isolated
+ * host has no other driver: an interface never arrives, a device path never
+ * opens, and the only devices are the PCI PDO, NDIS's FDO and the file
+ * system the host's package files lie on. */
+/* Bounded text without the kernel formatter (the host model links this
+ * file alone): literal pieces, uppercase hex of a fixed width, decimal. */
+struct nt_text { char *out;unsigned cap,at; };
+static void tx_s(struct nt_text *t,const char *text) { for(;*text;text++) if(t->at+1<t->cap) t->out[t->at++]=*text;t->out[t->at]=0; }
+static void tx_x(struct nt_text *t,uint32_t value,unsigned digits)
+{ while(digits--) { unsigned d=(value>>(digits*4))&15u;char c[2]={(char)(d<10?'0'+d:'A'+d-10),0};tx_s(t,c); } }
+static void tx_u(struct nt_text *t,uint32_t value)
+{ char d[12];unsigned n=0;do { d[n++]=(char)('0'+value%10);value/=10; } while(value);while(n) { char c[2]={d[--n],0};tx_s(t,c); } }
+#define NT_STATUS_INVALID_DEVICE_REQUEST 0xc0000010u
+#define NT_STATUS_INSUFFICIENT_RESOURCES 0xc000009au
+/* IoInitializeIrp's record: Type 6, Size, StackCount, CurrentLocation one
+ * past the last, CurrentStackLocation one past the last location. */
+static uint32_t irp_new(struct ndis_nt_services *s,unsigned stacks,unsigned *index)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->built[slot].live) slot++;
+    uint32_t bytes=NDIS_NT_IRP+stacks*NDIS_NT_STACK_LOCATION;
+    uint32_t irp=slot<NDIS_NT_OBJECTS?ndis_nt_pool(r,0,bytes,0x20707249):0;  /* 'Irp ' */
+    if(!irp) return 0;
+    uint8_t head[NDIS_NT_IRP]={0},zero[NDIS_NT_STACK_LOCATION]={0};
+    pe_put16(head,6);pe_put16(head+2,(uint16_t)bytes);head[0x22]=(uint8_t)stacks;head[0x23]=(uint8_t)(stacks+1);
+    pe_put32(head+0x60,irp+bytes);
+    if(!wr(s,irp,head,NDIS_NT_IRP)) return 0;
+    for(unsigned i=0;i<stacks;i++) if(!wr(s,irp+NDIS_NT_IRP+i*NDIS_NT_STACK_LOCATION,zero,sizeof(zero))) return 0;
+    s->built[slot]=(__typeof__(s->built[0])){.address=irp,.live=true};*index=slot;return irp;
+}
+/* IoAllocateIrp(StackSize, ChargeQuota): NULL when none can be had. */
+static uint64_t io_allocate_irp(struct ndis_nt_services *s,const uint32_t *a)
+{
+    unsigned stacks=a[0]&0xffu,index;
+    if(s->runtime->host->irql>2) return fault(s,"nt-irp-allocate-irql");
+    if(!stacks || stacks>8) return 0;
+    uint32_t irp=irp_new(s,stacks,&index);
+    if(!ndis_host_live(s->runtime->host)) return NDIS_NT_CANCELLED;
+    if(irp) s->built[index].allocated=true;
+    return irp;
+}
+static uint64_t io_free_irp(struct ndis_nt_services *s,uint32_t irp)
+{
+    int b=built_index(s,irp);
+    if(b<0 || !s->built[b].allocated) return fault(s,"nt-irp-free-foreign");
+    s->built[b].live=false;return ndis_nt_free(s->runtime,irp)?0:fault(s,"nt-irp-free");
+}
+/* IoCancelIrp: Irp->Cancel set, the cancel routine taken. Every IRP this
+ * host sends completes inside IofCallDriver, so none is pending: FALSE. A
+ * cancel routine the driver set itself would be called back into the
+ * driver; not provided: a contained fault. */
+static uint64_t io_cancel_irp(struct ndis_nt_services *s,uint32_t irp)
+{
+    uint8_t cancel=1;uint32_t routine;
+    if(built_index(s,irp)<0 || s->runtime->host->irql>2) return fault(s,"nt-irp-cancel-foreign");
+    if(!rd(s,irp+0x38,&routine,4) || !wr(s,irp+0x24,&cancel,1)) return fault(s,"nt-irp-cancel");
+    return routine?fault(s,"nt-irp-cancel-routine"):0;
+}
+/* IoBuildDeviceIoControlRequest(Code, Device, In, InLength, Out, OutLength,
+ * Internal, Event, IoStatusBlock). Transfer type from the code's low bits:
+ * METHOD_BUFFERED one system buffer of the larger length holding the input
+ * (IRP_BUFFERED_IO|IRP_DEALLOCATE_BUFFER, IRP_INPUT_OPERATION with an
+ * output); METHOD_IN/OUT_DIRECT the input in a system buffer and an MDL of
+ * the output (the host's pool only: other memory cannot be described, NULL
+ * as an MmProbeAndLockPages failure gives); METHOD_NEITHER the caller's
+ * pointers. */
+static uint64_t io_build_ioctl(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    uint8_t device[NDIS_NT_DEVICE_OBJECT];unsigned index;
+    if(r->host->irql || !rd(s,a[1],device,NDIS_NT_DEVICE_OBJECT) || pe_u16(device)!=3) return fault(s,"nt-ioctl-device");
+    uint8_t stacks=device[0x30];
+    if(!stacks || stacks>8) return fault(s,"nt-ioctl-device");
+    uint32_t irp=irp_new(s,stacks,&index),method=a[0]&3u,system=0,system_bytes=0,mdl=0,flags=0;
+    if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
+    if(!irp) return 0;
+    if(method==0) system_bytes=a[3]>a[5]?a[3]:a[5];
+    else if(method!=3 && a[2]) system_bytes=a[3];
+    if(system_bytes) {
+        system=ndis_nt_pool(r,0,system_bytes,0x666f7542);  /* 'Bufo' */
+        uint8_t chunk[256];
+        for(uint32_t at=0;system && a[2] && at<a[3];) {
+            uint32_t n=a[3]-at>sizeof(chunk)?(uint32_t)sizeof(chunk):a[3]-at;
+            if(!rd(s,a[2]+at,chunk,n) || !wr(s,system+at,chunk,n)) return fault(s,"nt-ioctl-input");
+            at+=n;
+        }
+        flags=0x30u;                                                   /* IRP_BUFFERED_IO|IRP_DEALLOCATE_BUFFER */
+        if(method==0 && a[4]) flags|=0x40u;                            /* IRP_INPUT_OPERATION */
+    }
+    if((method==1 || method==2) && a[4] && a[5]) mdl=ndis_nt_mdl(r,a[4],a[5]);
+    if((system_bytes && !system) || ((method==1 || method==2) && a[4] && a[5] && !mdl)) {
+        if(system) (void)ndis_nt_free(r,system);
+        s->built[index].live=false;(void)ndis_nt_free(r,irp);return 0;
+    }
+    uint8_t head[NDIS_NT_IRP],next[NDIS_NT_STACK_LOCATION]={0};
+    if(!rd(s,irp,head,NDIS_NT_IRP)) return fault(s,"nt-ioctl-write");
+    pe_put32(head+4,mdl);pe_put32(head+8,flags);pe_put32(head+0xc,system);
+    pe_put32(head+0x28,a[8]);pe_put32(head+0x2c,a[7]);pe_put32(head+0x3c,method==1 || method==2?0:a[4]);
+    next[0]=(uint8_t)((a[6]&0xffu)?0x0f:0x0e);                          /* IRP_MJ_(INTERNAL_)DEVICE_CONTROL */
+    pe_put32(next+4,a[5]);pe_put32(next+8,a[3]);pe_put32(next+0xc,a[0]);if(method==3) pe_put32(next+0x10,a[2]);
+    if(!wr(s,irp,head,NDIS_NT_IRP) || !wr(s,irp+NDIS_NT_IRP+(stacks-1u)*NDIS_NT_STACK_LOCATION,next,sizeof(next)))
+        return fault(s,"nt-ioctl-write");
+    s->built[index].event=a[7];s->built[index].iosb=a[8];s->built[index].system=system;
+    s->built[index].system_bytes=system_bytes;s->built[index].mdl=mdl;s->built[index].input=(flags&0x40u)!=0;
+    return irp;
+}
+static int file_object_index(struct ndis_nt_services *s,uint32_t object)
+{ for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->file_object[i].live && s->file_object[i].address==object) return (int)i;return -1; }
+/* The device the host's package files lie on: FILE_DEVICE_DISK_FILE_SYSTEM,
+ * one stack location, no dispatch (IofCallDriver completes every IRP sent
+ * to it with STATUS_INVALID_DEVICE_REQUEST). */
+static uint32_t fs_device(struct ndis_nt_services *s)
+{
+    if(s->fs_device) return s->fs_device;
+    uint8_t device[NDIS_NT_DEVICE_OBJECT];ndis_nt_device_object(device,1,8,0,0);
+    uint32_t at=ndis_nt_pool(s->runtime,0,NDIS_NT_DEVICE_OBJECT,0x76654446);  /* 'FDev' */
+    if(at && !wr(s,at,device,NDIS_NT_DEVICE_OBJECT)) return 0;
+    return s->fs_device=at;
+}
+/* ObReferenceObjectByHandle(Handle, DesiredAccess, ObjectType, AccessMode,
+ * Object, HandleInformation). The handles this host issues for objects are
+ * ZwOpenFile's: the FILE_OBJECT (Type 5, Size 0x70, DeviceObject the file
+ * system's) is made at the first reference, with one reference per call;
+ * ObfDereferenceObject releases it. A type other than IoFileObjectType (or
+ * NULL) is STATUS_OBJECT_TYPE_MISMATCH, an unknown handle (registry keys
+ * included: no key object is modelled) STATUS_INVALID_HANDLE, *Object NULL. */
+static uint64_t ob_reference_by_handle(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;uint32_t none=0;
+    if(r->host->irql>1 || !a[4]) return fault(s,"nt-object-reference-arguments");
+    int h=-1;for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->handle[i].live && s->handle[i].value==a[0]) h=(int)i;
+    uint32_t status=h<0?0xc0000008u:a[2] && a[2]!=s->file_type?0xc0000024u:0;
+    if(!status && !s->file_type) status=0xc0000024u;
+    int f=-1;
+    if(!status) {
+        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->file_object[i].live && s->file_object[i].handle==a[0]) f=(int)i;
+        if(f<0) {
+            unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->file_object[slot].live) slot++;
+            uint32_t device=fs_device(s),at=slot<NDIS_NT_OBJECTS && device?ndis_nt_pool(r,0,0x70,0x656c6946):0; /* 'File' */
+            if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
+            uint8_t object[0x70]={0};pe_put16(object,5);pe_put16(object+2,0x70);pe_put32(object+4,device);
+            if(!at) status=NT_STATUS_INSUFFICIENT_RESOURCES;
+            else if(!wr(s,at,object,sizeof(object))) return fault(s,"nt-object-write");
+            else { s->file_object[slot]=(__typeof__(s->file_object[0])){at,0,a[0],true};f=(int)slot; }
+        }
+    }
+    if(status) return wr(s,a[4],&none,4)?status:fault(s,"nt-object-output");
+    if(s->file_object[f].references==UINT32_MAX) return fault(s,"nt-object-overflow");
+    s->file_object[f].references++;
+    uint32_t info[2]={0,s->handle[h].access};
+    if(!wr(s,a[4],&s->file_object[f].address,4) || (a[5] && !wr(s,a[5],info,8))) return fault(s,"nt-object-output");
+    return 0;
+}
+/* ObfDereferenceObject/ObfReferenceObject of a FILE_OBJECT this host made;
+ * 1 when handled (count in *count), 0 when the object is not one. */
+static int file_object_reference(struct ndis_nt_services *s,uint32_t object,bool add,uint32_t *count)
+{
+    int f=file_object_index(s,object);
+    if(f<0) return 0;
+    if(add) { if(s->file_object[f].references==UINT32_MAX) return -1;s->file_object[f].references++; }
+    else {
+        if(!s->file_object[f].references) return -1;
+        if(!--s->file_object[f].references) { s->file_object[f].live=false;if(!ndis_nt_free(s->runtime,object)) return -1; }
+    }
+    *count=s->file_object[f].live?s->file_object[f].references:0;return 1;
+}
+static uint64_t io_related_device(struct ndis_nt_services *s,uint32_t object)
+{
+    if(file_object_index(s,object)<0) return fault(s,"nt-file-object-foreign");
+    return s->fs_device;
+}
+/* IoRegisterPlugPlayNotification(Category, Flags, Data, DriverObject,
+ * Callback, Context, Entry). EventCategoryHardwareProfileChange (1) and
+ * EventCategoryDeviceInterfaceChange (2, Data the interface class GUID) are
+ * registered; no device interface exists or arrives in the isolated host,
+ * so PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES calls nothing.
+ * EventCategoryTargetDeviceChange (3, Data a FILE_OBJECT): the target
+ * device relation is asked of the file's device, the file system, which
+ * answers STATUS_INVALID_DEVICE_REQUEST. Other categories:
+ * STATUS_NOT_SUPPORTED, as ReactOS. */
+static uint64_t io_register_pnp(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    if(r->host->irql || !a[6] || !ntimage_executable(r->host->image,a[4])) return fault(s,"nt-pnp-register-arguments");
+    if(a[0]==3) return file_object_index(s,a[2])<0?fault(s,"nt-pnp-target-foreign"):NT_STATUS_INVALID_DEVICE_REQUEST;
+    if(a[0]!=1 && a[0]!=2) return 0xc00000bbu;
+    uint8_t guid[16];
+    if(a[0]==2 && !rd(s,a[2],guid,16)) return fault(s,"nt-pnp-guid");
+    unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->pnp[slot].live) slot++;
+    uint32_t entry=slot<NDIS_NT_OBJECTS?ndis_nt_pool(r,0,16,0x746f4e50):0;  /* 'PNot' */
+    if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
+    if(!entry) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    s->pnp[slot]=(__typeof__(s->pnp[0])){entry,a[0],a[4],a[5],true};
+    return wr(s,a[6],&entry,4)?0:fault(s,"nt-pnp-output");
+}
+static uint64_t io_unregister_pnp(struct ndis_nt_services *s,uint32_t entry)
+{
+    if(s->runtime->host->irql) return fault(s,"nt-pnp-irql");
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->pnp[i].live && s->pnp[i].entry==entry) {
+        s->pnp[i].live=false;return ndis_nt_free(s->runtime,entry)?0:fault(s,"nt-pnp-free");
+    }
+    return fault(s,"nt-pnp-foreign");
+}
+/* IoAllocateErrorLogEntry(IoObject, EntrySize): an IO_ERROR_LOG_PACKET of
+ * EntrySize bytes (0x30 to ERROR_LOG_MAXIMUM_SIZE, 240), zeroed, for a
+ * device or driver object; NULL otherwise or when none can be had.
+ * IoWriteErrorLogEntry: the packet goes to the system log (CiukiOS's kernel
+ * log, one sanitized line: the Event Viewer's fields) and is freed. */
+static uint64_t io_allocate_error_log(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;uint16_t type=0;
+    uint32_t bytes=a[1]&0xffu;
+    if(r->host->irql>2) return fault(s,"nt-error-log-irql");
+    if(!a[0]) return 0;
+    if(!rd(s,a[0],&type,2)) return fault(s,"nt-error-log-object");
+    if((type!=3 && type!=4) || bytes<0x30 || bytes>240) return 0;
+    unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->error_log[slot].live) slot++;
+    bytes=(bytes+3u)&~3u;
+    uint32_t at=slot<NDIS_NT_OBJECTS?ndis_nt_pool(r,0,bytes,0x676f4c45):0;    /* 'ELog' */
+    if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
+    if(!at) return 0;
+    uint8_t zero[240]={0};
+    if(!wr(s,at,zero,bytes)) return fault(s,"nt-error-log-write");
+    s->error_log[slot]=(__typeof__(s->error_log[0])){at,true};return at;
+}
+static uint64_t io_write_error_log(struct ndis_nt_services *s,uint32_t entry)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->error_log[i].live && s->error_log[i].address==entry) {
+        uint8_t p[0x30];
+        if(!rd(s,entry,p,sizeof(p))) return fault(s,"nt-error-log-read");
+        if(s->debug) {
+            char line[160];struct nt_text t={line,sizeof(line),0};
+            tx_s(&t,"error log: code ");tx_x(&t,pe_u32(p+0xc),8);tx_s(&t," unique ");tx_x(&t,pe_u32(p+0x10),8);
+            tx_s(&t," final status ");tx_x(&t,pe_u32(p+0x14),8);tx_s(&t," major ");tx_x(&t,p[0],2);
+            tx_s(&t," retry ");tx_u(&t,p[1]);tx_s(&t," dump ");tx_u(&t,pe_u16(p+2)/4u);tx_s(&t," words");
+            s->debug(s->context,line);
+        }
+        s->error_log[i].live=false;return ndis_nt_free(r,entry)?0:fault(s,"nt-error-log-free");
+    }
+    return fault(s,"nt-error-log-foreign");
+}
+/* IoGetDeviceProperty(Device, Property, BufferLength, Buffer, ResultLength)
+ * of the PCI PDO, from its configuration space and location (ReactOS
+ * pnpmgr.c PIP_RETURN_DATA: *ResultLength the size; a smaller buffer
+ * STATUS_BUFFER_TOO_SMALL). PCI identifiers: Microsoft "Identifiers for PCI
+ * Devices" (hardware IDs with SUBSYS_<subsystem ID><subsystem vendor>, the
+ * compatible IDs). The class is Net with its class GUID; no friendly name,
+ * manufacturer or UI number is recorded (STATUS_OBJECT_NAME_NOT_FOUND, as
+ * for an absent registry value); resource lists and properties Windows XP
+ * lacks: STATUS_INVALID_PARAMETER_2. NDIS's FDO or the file system:
+ * STATUS_INVALID_DEVICE_REQUEST (no device node). */
+static unsigned wide_ascii(uint8_t *out,unsigned at,const char *text,unsigned cap)
+{
+    for(const char *c=text;*c;c++) { if(at+2>cap) return cap+1;out[at++]=(uint8_t)*c;out[at++]=0; }
+    if(at+2>cap) return cap+1;
+    out[at++]=0;out[at++]=0;return at;
+}
+static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->runtime;
+    if(r->host->irql || !a[4]) return fault(s,"nt-device-property-arguments");
+    if(a[0]!=r->device_pdo) return a[0] && (a[0]==r->device_fdo || a[0]==s->fs_device)?NT_STATUS_INVALID_DEVICE_REQUEST:
+                                                                                            fault(s,"nt-device-property-device");
+    uint8_t config[64]={0},out[1024];unsigned bytes=0;char text[96];
+    if(!s->pci || s->pci(s->context,false,0,config,64)!=64) return fault(s,"nt-device-property-config");
+    unsigned vendor=pe_u16(config),device=pe_u16(config+2),revision=config[8],sub_vendor=pe_u16(config+0x2c),sub_id=pe_u16(config+0x2e);
+    unsigned base=config[0xb],sub=config[0xa],prog=config[9];
+    static const char net_guid[]="{4D36E972-E325-11CE-BFC1-08002BE10318}";
+    switch(a[1]) {
+    case 0: {                                                          /* DeviceDescription: the INF's name */
+        const char *name=s->parameters?s->parameters->name:"";size_t produced=0,required=0;
+        if(!name[0]) return 0xc0000034u;
+        if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),name,strlen(name)+1,out,sizeof(out),&produced,&required)!=CIUKI_ANSI_OK)
+            return 0xc0000034u;
+        bytes=(unsigned)produced;break;
+    }
+    case 1:case 2: {                                                   /* HardwareID, CompatibleIDs */
+        /* Hardware: VEN&DEV&SUBSYS&REV, VEN&DEV&SUBSYS, VEN&DEV&CC_ccsspp,
+         * VEN&DEV&CC_ccss; compatible: VEN&DEV&REV, VEN&DEV, VEN&CC_ccsspp,
+         * VEN&CC_ccss, VEN, CC_ccsspp, CC_ccss. */
+        static const uint8_t forms[2][7]={{0x1f,0x0f,0x23,0x43,0,0,0},{0x13,0x03,0x21,0x41,0x01,0x20,0x40}};
+        for(unsigned i=0;i<7 && forms[a[1]-1][i];i++) {
+            unsigned f=forms[a[1]-1][i];char id[64];struct nt_text t={id,sizeof(id),0};tx_s(&t,"PCI\\");
+            if(f&1) { tx_s(&t,"VEN_");tx_x(&t,vendor,4); }
+            if(f&2) { tx_s(&t,"&DEV_");tx_x(&t,device,4); }
+            if(f&4) { tx_s(&t,"&SUBSYS_");tx_x(&t,sub_id,4);tx_x(&t,sub_vendor,4); }
+            if(f&0x60) { tx_s(&t,f&1?"&CC_":"CC_");tx_x(&t,base,2);tx_x(&t,sub,2);if(f&0x20) tx_x(&t,prog,2); }
+            if(f&0x10) { tx_s(&t,"&REV_");tx_x(&t,revision,2); }
+            bytes=wide_ascii(out,bytes,id,sizeof(out)-2);
+        }
+        out[bytes++]=0;out[bytes++]=0;break;
+    }
+    case 5:bytes=wide_ascii(out,0,"Net",sizeof(out));break;
+    case 6:bytes=wide_ascii(out,0,net_guid,sizeof(out));break;
+    case 7:case 10:case 11: {
+        struct nt_text t={text,sizeof(text),0};
+        if(a[1]==7) { tx_s(&t,net_guid);tx_s(&t,"\\0000"); }
+        else if(a[1]==10) { tx_s(&t,"PCI bus ");tx_u(&t,s->pci_bus);tx_s(&t,", device ");tx_u(&t,s->pci_slot);
+                            tx_s(&t,", function ");tx_u(&t,s->pci_function); }
+        else { unsigned number=(unsigned)s->pci_bus*256u+s->pci_slot*8u+s->pci_function;tx_s(&t,"\\Device\\NTPNP_PCI");
+               for(unsigned d=1000;d;d/=10) { char c[2]={(char)('0'+number/d%10),0};tx_s(&t,c); } }
+        bytes=wide_ascii(out,0,text,sizeof(out));break;
+    }
+    case 12: {                                                         /* GUID_BUS_TYPE_PCI */
+        static const uint8_t pci[16]={0xb0,0xdf,0xeb,0xc8,0x10,0xb5,0xd0,0x11,0x80,0xe5,0x00,0xa0,0xc9,0x25,0x42,0xe3};
+        memcpy(out,pci,16);bytes=16;break;
+    }
+    case 13:pe_put32(out,5);bytes=4;break;                              /* PCIBus */
+    case 14:pe_put32(out,s->pci_bus);bytes=4;break;
+    case 15:bytes=wide_ascii(out,0,"PCI",sizeof(out));break;
+    case 16:pe_put32(out,(uint32_t)s->pci_slot<<16|s->pci_function);bytes=4;break;
+    case 18:pe_put32(out,0);bytes=4;break;                              /* InstallStateInstalled */
+    case 19:pe_put32(out,1);bytes=4;break;                              /* CM_REMOVAL_POLICY_EXPECT_NO_REMOVAL */
+    case 8:case 9:case 17:return 0xc0000034u;                           /* Manufacturer, FriendlyName, UINumber */
+    default:return 0xc00000f0u;                                         /* STATUS_INVALID_PARAMETER_2 */
+    }
+    if(bytes>sizeof(out)) return fault(s,"nt-device-property-size");
+    if(!wr(s,a[4],&bytes,4)) return fault(s,"nt-device-property-output");
+    if(a[2]<bytes) return 0xc0000023u;                                  /* STATUS_BUFFER_TOO_SMALL */
+    return wr(s,a[3],out,bytes)?0:fault(s,"nt-device-property-output");
 }
 uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t arguments)
 {
@@ -1675,7 +2061,7 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
             if(same && !sharing) { status=0xc0000043u;break; }
             if(same && s->next_handle<UINT32_MAX && slot<NDIS_NT_OBJECTS) {
                 handle=++s->next_handle;s->handle[slot].value=handle;s->handle[slot].file=i;s->handle[slot].live=true;
-                s->handle[slot].share=a[4];
+                s->handle[slot].share=a[4];s->handle[slot].access=a[1];
                 status=0;information=1;break;
             }
             if(same) { status=0xc000009au;break; }
@@ -1734,7 +2120,9 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     case 43:return ndis_nt_callback_unregister(r,a[0])?0:NDIS_NT_INVALID;
     case 44:return ndis_nt_callback_notify(r,a[0],a[1],a[2]);
     case 45:case 46: {
-        uint32_t count;
+        uint32_t count;int file=file_object_reference(s,a[0],op==45,&count); /* round 21: FILE_OBJECTs */
+        if(file<0) return fault(s,"nt-file-object-count");
+        if(file) return count;
         return ndis_nt_object_reference(r,a[0],op==45,&count)?count:NDIS_NT_INVALID;
     }
     case 47:return crt_strncmp(s,a[0],a[1],a[2]);
@@ -1811,6 +2199,20 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     case OP_RELEASE_CANCEL_LOCK:
         if(!s->cancel_lock) return fault(s,"nt-cancel-lock-not-held");
         s->cancel_lock=false;return ndis_nt_lower(r,(uint8_t)a[0])?0:NDIS_NT_INVALID;
+    case OP_KE_CLEAR_EVENT: {
+        int32_t previous;return ndis_nt_event_reset(r,a[0],&previous)?0:fault(s,"nt-event-clear");
+    }
+    case OP_IO_ALLOCATE_IRP:return io_allocate_irp(s,a);
+    case OP_IO_FREE_IRP:return io_free_irp(s,a[0]);
+    case OP_IO_CANCEL_IRP:return io_cancel_irp(s,a[0]);
+    case OP_IO_BUILD_IOCTL:return io_build_ioctl(s,a);
+    case OP_IO_RELATED_DEVICE:return io_related_device(s,a[0]);
+    case OP_OB_REFERENCE_BY_HANDLE:return ob_reference_by_handle(s,a);
+    case OP_IO_REGISTER_PNP:return io_register_pnp(s,a);
+    case OP_IO_UNREGISTER_PNP:return io_unregister_pnp(s,a[0]);
+    case OP_IO_DEVICE_PROPERTY:return io_device_property(s,a);
+    case OP_IO_ALLOCATE_ERROR_LOG:return io_allocate_error_log(s,a);
+    case OP_IO_WRITE_ERROR_LOG:return io_write_error_log(s,a[0]);
     case OP_CONTIGUOUS_ALLOCATE:return contiguous_allocate(s,a);
     case OP_CONTIGUOUS_FREE:return contiguous_free(s,a);
     case OP_PHYSICAL_ADDRESS: {

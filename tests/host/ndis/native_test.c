@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include "src/kernel/ndis/native.h"
@@ -193,6 +194,67 @@ static void round11_glue(void)
     puts("PASS native round-11 glue: expansion runs within the F6 promise, zeroed, writable, unwound, uncertain unpin kept, "
          "store charged; views of own BAR (uncached) and pool, firmware read-only, others refused");
 }
+/* fx-ndis round 21 (lead decision 1): NdisWriteConfiguration values persist
+ * as the package's sealed record; restored at the next host start. */
+#include "src/kernel/ndis/config_store.h"
+static struct ndis_native reboot,reboot2;
+static unsigned entries_seen;
+static int count_entry(void *ctx,const struct ndis_config_entry *e) { (void)ctx;(void)e;entries_seen++;return 1; }
+static unsigned speed_seen;
+static int check_speed(void *ctx,const struct ndis_config_entry *e)
+{
+    (void)ctx;entries_seen++;
+    if(!strcasecmp(e->name,"speed")) { assert(e->bytes==4 && e->data[0]==7);speed_seen++; }
+    return 1;
+}
+static int one_entry(void *ctx,unsigned i,struct ndis_config_entry *e)
+{ const struct ndis_config_entry *list=ctx;if(i>=2) return 0;*e=list[i];return 1; }
+static int three_entries(void *ctx,unsigned i,struct ndis_config_entry *e)
+{ const struct ndis_config_entry *list=ctx;if(i>=3) return 0;*e=list[i];return 1; }
+static void config_persistence(void)
+{
+    const uint8_t seal[32]={1,2,3},other[32]={9};
+    const struct ndis_config_entry written[3]={{"adapter/","NetworkAddress",NDP_STRING,13,(const uint8_t *)"00a0c9112233"},
+        {"adapter/","Speed",NDP_DWORD,4,(const uint8_t *)"\x64\0\0\0"},{"adapter/Sub","Blob",NDP_BINARY,5,(const uint8_t *)"\1\0\2\0\3"}};
+    uint8_t record[4096];size_t bytes=0;uint32_t before=4;
+    assert(ndis_config_encode(record,sizeof(record),before,seal,three_entries,(void *)written,&bytes) && bytes>NDIS_CONFIG_HEADER+32);
+    assert(!ndis_config_encode(record,NDIS_CONFIG_HEADER+40,before,seal,three_entries,(void *)written,&bytes));   /* too small */
+    assert(ndis_config_encode(record,sizeof(record),before,seal,three_entries,(void *)written,&bytes));
+    uint32_t sequence=0;entries_seen=0;
+    assert(ndis_config_decode(record,bytes,seal,&sequence,count_entry,0) && sequence==before && entries_seen==3);
+    /* A simulated reboot: a fresh host reads the record back, in order, with its sequence. */
+    assert(ndis_native_config_restore(&reboot,seal,record,bytes) && reboot.config_sequence==sequence && reboot.config_persisted==sequence);
+    uint8_t again[4096];size_t again_bytes=0;
+    assert(ndis_native_config_record(&reboot,seal,again,sizeof(again),&again_bytes) && again_bytes==bytes && !memcmp(again,record,bytes));
+    /* Refusals change nothing: another package's seal, any flipped byte, truncation, trailing bytes. */
+    assert(!ndis_native_config_restore(&reboot2,other,record,bytes) && !reboot2.config_writes);
+    for(size_t i=0;i<bytes;i++) { record[i]^=0x40;assert(!ndis_native_config_restore(&reboot2,seal,record,bytes));record[i]^=0x40; }
+    for(size_t cut=0;cut<bytes;cut++) assert(!ndis_native_config_restore(&reboot2,seal,record,cut));
+    assert(!ndis_native_config_restore(&reboot2,seal,record,bytes+1) && !reboot2.config_writes && !reboot2.config_sequence);
+    /* A value this boot already holds is kept: the restored record does not replace it. */
+    const struct ndis_config_entry newer[2]={{"adapter/","SPEED",NDP_DWORD,4,(const uint8_t *)"\x07\0\0\0"},
+                                             {"adapter/","Extra",NDP_STRING,2,(const uint8_t *)"x"}};
+    uint8_t first[512];size_t first_bytes;
+    assert(ndis_config_encode(first,sizeof(first),2,seal,one_entry,(void *)newer,&first_bytes));
+    assert(ndis_native_config_restore(&reboot2,seal,first,first_bytes) && reboot2.config_sequence==2);
+    assert(ndis_native_config_restore(&reboot2,seal,record,bytes) && reboot2.config_sequence==sequence);
+    assert(ndis_native_config_record(&reboot2,seal,again,sizeof(again),&again_bytes));
+    speed_seen=0;entries_seen=0;assert(ndis_config_decode(again,again_bytes,seal,0,check_speed,0));
+    assert(speed_seen==1 && entries_seen==4);                      /* SPEED 7 kept, Extra, plus the record's other two */
+    /* Encoding refuses entries Windows' registry cannot hold. */
+    const struct ndis_config_entry bad[][2]={
+        {{"adapter/","",NDP_DWORD,4,(const uint8_t *)"abcd"}},                      /* empty name */
+        {{"adapter/","S",NDP_STRING,2,(const uint8_t *)"ab"}},                      /* unterminated string */
+        {{"adapter/","S",NDP_DWORD,8,(const uint8_t *)"abcdefgh"}},                 /* DWORD of 8 bytes */
+        {{0,"S",NDP_DWORD,4,(const uint8_t *)"abcd"}}};
+    for(unsigned i=0;i<4;i++) assert(!ndis_config_encode(first,sizeof(first),1,seal,one_entry,(void *)bad[i],&first_bytes));
+    char long_name[NDIS_CONFIG_NAME+1];memset(long_name,'n',sizeof(long_name)-1);long_name[NDIS_CONFIG_NAME]=0;
+    const struct ndis_config_entry too_long[2]={{"adapter/",long_name,NDP_DWORD,4,(const uint8_t *)"abcd"}};
+    assert(!ndis_config_encode(first,sizeof(first),1,seal,one_entry,(void *)too_long,&first_bytes));
+    puts("PASS round 21 NdisWriteConfiguration persistence: sealed record of the written values with its sequence, "
+         "restore after a simulated reboot byte-identical, seal/flip/truncation/trailing refusals change nothing, this boot's value kept, "
+         "registry-invalid entries refused");
+}
 int main(void)
 {
     round10_glue();
@@ -207,6 +269,7 @@ int main(void)
     qualified=true; installed=false;
     assert(!ndis_native_bind(&n,&task,&image,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true) && !masks);
     installed=true;assert(ndis_native_bind(&n,&task,&image,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
+    config_persistence();
     assert(n.host.state==NDIS_HOST_LIVE && n.irq_attached && irq_handler && masks);
     task.state=T_READY;assert(!ndis_native_init_hold(&n,true));
     task.state=T_BLOCKED;assert(ndis_native_init_hold(&n,true) && n.host.init_retiring);

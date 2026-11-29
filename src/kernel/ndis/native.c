@@ -404,7 +404,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
     extern const uint8_t ndis_dispatch_start[],ndis_dispatch_end[];
     uint32_t dispatch_bytes=(uint32_t)(ndis_dispatch_end-ndis_dispatch_start);
     const uint32_t stacks=NDIS_HOST_DEPTH*4096;
-    const uint32_t runtime_bytes=12288+stacks+PAGE_ALIGN_UP(sizeof(struct ndis_channel_shared))+NT_POOL_BYTES;
+    const uint32_t runtime_bytes=NDIS_RUNTIME_FIXED+stacks+PAGE_ALIGN_UP(sizeof(struct ndis_channel_shared))+NT_POOL_BYTES;
     const uint32_t metadata_bytes=PAGE_ALIGN_UP(sizeof(*n)+sizeof(struct ndis_flag_table)+sizeof(struct ndis_flag_workspace));
     /* Validate the installed package before task/image allocation. Reservation
      * is supplied by the F6 owner; this function never increases it. */
@@ -415,7 +415,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
        runtime_bytes>0xc0000000-runtime_base || dispatch_bytes>256) return 0;
     uint8_t source_hash[32]; sha256(file,bytes,source_hash);
     if(!ndis_package_admit(name,source_hash,0,0)) return 0;
-    struct task *t=task_create_user(name,P_DEVICE,runtime_base,runtime_base+12288+stacks,0,0,0);
+    struct task *t=task_create_user(name,P_DEVICE,runtime_base,runtime_base+NDIS_RUNTIME_FIXED+stacks,0,0,0);
     if(!t) return 0;
     n->task=t;n->host.image=image;
     n->memory.as=&t->as;n->memory.generation=generation;n->memory.execution_base=image_base;
@@ -431,22 +431,26 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
         if(as_map_borrowed(&t->as,runtime_base+n->runtime_mapped,n->runtime_physical+n->runtime_mapped,PTE_U|PTE_W)) goto failed;
     memcpy(P2V(n->runtime_physical),ndis_dispatch_start,dispatch_bytes);
     if(!ndis_nt_veneers((uint8_t *)P2V(n->runtime_physical)+256,NDIS_NT_EXPORTS*32,runtime_base+256,
-        runtime_base+8192,n->nt_exports,NDIS_NT_EXPORTS,&n->memory.export_count)) goto failed;
+        runtime_base+NDIS_TICK_PAGE,n->nt_exports,NDIS_NT_EXPORTS,&n->memory.export_count)) goto failed;
+    /* fx-ndis round 21: IoFileObjectType's POBJECT_TYPE (tick page +16) and
+     * the OBJECT_TYPE it names (+32, zeroed), in the sealed tick page. */
+    *(uint32_t *)((uint8_t *)P2V(n->runtime_physical)+NDIS_TICK_PAGE+16)=runtime_base+NDIS_TICK_PAGE+32;
     unsigned ndis_count=0;
     if(!ndis_veneers((uint8_t *)P2V(n->runtime_physical)+256+NDIS_NT_EXPORTS*32,
-        8192-256-NDIS_NT_EXPORTS*32,runtime_base+256+NDIS_NT_EXPORTS*32,
+        NDIS_VENEER_END-256-NDIS_NT_EXPORTS*32,runtime_base+256+NDIS_NT_EXPORTS*32,
         n->nt_exports+n->memory.export_count,NDIS_SERVICE_COUNT,&ndis_count)) goto failed;
     n->memory.export_count+=ndis_count;
     n->memory.exports=n->nt_exports;
     if(as_seal_borrowed(&t->as,runtime_base,n->runtime_physical) ||
        as_seal_borrowed(&t->as,runtime_base+4096,n->runtime_physical+4096) ||
-       as_seal_borrowed(&t->as,runtime_base+8192,n->runtime_physical+8192)) goto failed;
+       as_seal_borrowed(&t->as,runtime_base+8192,n->runtime_physical+8192) ||
+       as_seal_borrowed(&t->as,runtime_base+NDIS_TICK_PAGE,n->runtime_physical+NDIS_TICK_PAGE)) goto failed;
     struct ntimage_platform platform;ntimage_user_platform(&platform,&n->memory);
     if(!ntimage_load(image,file,bytes,name,&platform)) goto failed;
     if(image_base<runtime_base+runtime_bytes && runtime_base<image_base+image->pe.size) goto failed;
     n->host.dispatcher=runtime_base;n->host.stack_bytes=4096;
-    for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) n->host.dispatch_stack[i]=runtime_base+12288+(i+1)*4096;
-    n->shared_address=runtime_base+12288+stacks;
+    for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) n->host.dispatch_stack[i]=runtime_base+NDIS_RUNTIME_FIXED+(i+1)*4096;
+    n->shared_address=runtime_base+NDIS_RUNTIME_FIXED+stacks;
     return 1;
 failed:
     (void)ndis_native_discard(n);return 0;
@@ -692,7 +696,8 @@ static int nt_start(struct ndis_native *n)
        !ndis_nt_namespace_join(&n->nt)) return 0; /* the global \\Callback namespace */
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
         .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
-        .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+8192,.debug=nt_debug,.pci=nt_pci};return 1;
+        .veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+NDIS_TICK_PAGE,
+        .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci};return 1;
 }
 /* PO_CB_AC_STATUS on a change of the provider's cached AC line state
  * (Microsoft: TRUE on A/C power, FALSE on battery). Unknown is no change. */
@@ -747,7 +752,7 @@ void ndis_native_tick(struct ndis_native *n)
 {
     if(!n || !n->runtime_physical || !ndis_host_live(&n->host)) return;
     if(n->host.nt && n->miniport.power_phase != 4) { ac_status(n);time_changed(n);ndis_nt_poll(n->host.nt); }
-    uint32_t *tick=(uint32_t *)((uint8_t *)P2V(n->runtime_physical)+8192);
+    uint32_t *tick=(uint32_t *)((uint8_t *)P2V(n->runtime_physical)+NDIS_TICK_PAGE);
     uint64_t value=g_ticks;
     __atomic_store_n(tick+2,(uint32_t)(value>>32),__ATOMIC_RELEASE);
     __atomic_store_n(tick,(uint32_t)value,__ATOMIC_RELEASE);

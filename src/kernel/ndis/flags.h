@@ -42,6 +42,11 @@ struct ndis_flag_workspace {
     uint32_t error_rva;
     const char *error_reason;
     const uint8_t *prepared_image; /* one load, consumed by patch */
+    /* fx-ndis round 21: the linker's merged read-only block at the head of
+     * an executable section (flags.c leading_block); no swept direct branch
+     * may land in [block_start, block_end). Zero when absent. */
+    uint32_t block_start, block_end;
+    unsigned strings, records; /* data recognised by round 21's rules */
 };
 /* Return a grown operand array to the allocator (idempotent). */
 void ndis_flags_workspace_release(struct ndis_flag_workspace *);

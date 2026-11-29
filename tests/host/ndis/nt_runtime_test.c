@@ -151,14 +151,15 @@ static void equality_tests(void)
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    /* Round 19: 99 functions (one native body spans two slots) and KeTickCount. */
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==111);
+    /* Round 21: 122 functions (one native body spans two slots), KeTickCount and IoFileObjectType. */
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==124);
     static const char *const natives[]={"_allshl","_allshr","_aullshr","memcpy","memset","strlen","InterlockedExchange",
         "ExInterlockedAddLargeStatistic","ExDeleteNPagedLookasideList"};
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
         bool native=false;for(unsigned k=0;k<sizeof(natives)/sizeof(natives[0]);k++) native|=!strcmp(natives[k],veneers[i].symbol->name);
-        if(veneers[i].symbol->kind==NDIS_DATA) assert(veneers[i].address==0x501000 && veneers[i].bytes==12);
+        if(veneers[i].symbol->kind==NDIS_DATA) assert((veneers[i].address==0x501000 && veneers[i].bytes==12) ||
+                                                      (veneers[i].address==0x501010 && veneers[i].bytes==4));
         else if(native) assert(veneers[i].bytes>=5 && veneers[i].bytes<=64 && (veneers[i].address-0x500000)%32==0);
         else assert(veneer_page[veneers[i].address-0x500000]==0x53);
         for(unsigned j=0;j<i;j++) assert(strcmp(veneers[i].symbol->name,veneers[j].symbol->name));

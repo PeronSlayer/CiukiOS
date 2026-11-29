@@ -37,7 +37,7 @@ def build(name, fixture, extra=()):
                'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
                'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
-               'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/setup_files.c', 'src/kernel/ndis/reg_effects.c', 'src/kernel/lib/tzrule.c', *OWNER]
+               'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/config_store.c', 'src/kernel/ndis/setup_files.c', 'src/kernel/ndis/reg_effects.c', 'src/kernel/lib/tzrule.c', *OWNER]
     sources += ['apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c', 'apps/registry/driver_pack_capture.c',
                 'apps/registry/broker.c', 'apps/control/driver_pack.c',
                 'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c',

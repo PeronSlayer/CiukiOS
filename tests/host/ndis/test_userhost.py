@@ -158,6 +158,7 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
                      "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
                      "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/netif.c",
+                     "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c",
                      "tests/host/ndis/native_test.c"], sanitizer)
 
     def test_native_undefined(self): self.native_binding("undefined")

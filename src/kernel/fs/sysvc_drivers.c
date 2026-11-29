@@ -19,6 +19,7 @@
 #include "vfs.h"
 #include "fat.h"
 #include "../ndis/package.h"
+#include "../ndis/config_store.h"
 #include "../ndis/reg_effects.h"
 #include "../ndis/setup_files.h"
 #include "../../../sdk/private/ndis_store.h"
@@ -343,6 +344,12 @@ static int cleanup(struct store *st, const char *directory, const struct ndp_man
     for (unsigned i = 0; i < m->file_count; i++) { int e = remove_entry(st, directory, m->files[i].name); if (!r) r = e; }
     int e = remove_entry(st, directory, "registry.ndp");
     if (!r) r = e;
+    /* fx-ndis round 21: the driver's NdisWriteConfiguration record goes
+     * with its package, as the adapter's key does on Windows. */
+    e = remove_entry(st, directory, "config.ndp");
+    if (!r) r = e;
+    e = remove_entry(st, directory, "config.tmp");
+    if (!r) r = e;
     uint8_t zero[32]={0};
     if (!r && memcmp(m->ownership_hash,zero,32)) r=remove_entry(st,directory,"ownership.ndp");
     /* fx-ndis round 11: the originals its owned record lists, then the
@@ -596,6 +603,96 @@ int sysvc_pack_recover(char reason[SYSVC_REASON])
         }
     }
     reason_set(reason, e ? "Driver package recovery must finish before loading adapters." : "");
+    store_close(st);
+    return e;
+}
+
+/* ---- fx-ndis round 21 (lead decision 1): NdisWriteConfiguration values ----
+ * The values a miniport writes persist across reboots in its package's
+ * directory, as Windows keeps them under the adapter's registry key: one
+ * sealed record (ndis/config_store.h) bound to the package's manifest seal.
+ * Written by the NDIS worker at PASSIVE level through the store lock, never
+ * during an install/removal transaction (its BEGIN present: -EBUSY, the
+ * worker retries), and only into the installed package the seal names
+ * (another or a replaced package: -ESTALE). Two files make the replacement
+ * atomic: the new record goes to config.tmp and is made durable, then it
+ * replaces config.ndp. Load takes the valid record with the higher sequence:
+ * a cut before the replacement keeps the last durable state, a cut inside
+ * it leaves config.tmp valid. Removal deletes both (cleanup above). */
+static int file_replace(struct vfs_table *, const char *, const char *);
+#define PACK_CONFIG "config.ndp"
+#define PACK_CONFIG_NEXT "config.tmp"
+static int config_read(struct store *st, const char *package, const char *name, void *out, size_t cap, size_t *bytes)
+{
+    int e = entry_path(st, package, name, st->path);
+    int fd = e ? e : vfs_open(&st->t, st->path, VFS_READ, VFS_DENY_WRITE, 0);
+    if (fd < 0) return fd == -FS_ENOENT || fd == -FS_ENOTDIR ? -ENOENT : sysvc_error(fd);
+    struct fat_entry entry; uint64_t position; size_t done = 0, got = 0;
+    e = sysvc_error(vfs_handle_stat(&st->t, fd, &entry, &position));
+    if (!e && entry.size > cap) e = -EFBIG;
+    while (!e && done < entry.size) {
+        e = sysvc_error(vfs_read(&st->t, fd, (uint8_t *)out + done, entry.size - done, &got));
+        if (!e && !got) e = -EIO;
+        done += got;
+    }
+    int closed = sysvc_error(vfs_close(&st->t, fd));
+    if (!e) e = closed;
+    if (!e) *bytes = done;
+    return e;
+}
+static int config_open(const char *package, struct store **out)
+{
+    *out = 0;
+    if (!package || strlen(package) >= 64 || !ndp_component(package)) return -EINVAL;
+    int e = store_open(out);
+    if (!e) e = store_lock(*out);
+    if (!e) { int pending = directory_present(*out, PACK_JOURNAL); e = pending < 0 ? pending : pending ? -EBUSY : 0; }
+    return e;
+}
+int sysvc_pack_config_store(const char *package, const uint8_t seal[32], const void *record, size_t bytes)
+{
+    if (!seal || !record || !ndis_config_decode(record, bytes, seal, 0, 0, 0)) return -EINVAL;
+    struct store *st;
+    int e = config_open(package, &st);
+    if (!e) e = record_matches(st, package, seal);
+    if (e == -ENOENT || e == -EILSEQ) e = -ESTALE;
+    if (!e) e = remove_entry(st, package, PACK_CONFIG_NEXT);
+    if (!e) e = write_new(st, package, PACK_CONFIG_NEXT, record, bytes);
+    if (!e) e = pack_barrier(st, "config-written");
+    if (!e) {
+        char target[FS_PATH_BYTES];
+        e = entry_path(st, package, PACK_CONFIG, target);
+        if (!e) e = entry_path(st, package, PACK_CONFIG_NEXT, st->path);
+        if (!e) e = file_replace(&st->t, st->path, target);
+    }
+    if (!e) e = pack_barrier(st, "config-replaced");
+    store_close(st);
+    return e;
+}
+int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *out, size_t cap, size_t *bytes)
+{
+    if (!seal || !out || !bytes) return -EINVAL;
+    *bytes = 0;
+    struct store *st;
+    int e = config_open(package, &st);
+    if (!e) e = record_matches(st, package, seal);
+    size_t a = 0, b = 0; uint32_t sa = 0, sb = 0; int va = 0, vb = 0;
+    if (!e) {
+        e = config_read(st, package, PACK_CONFIG, out, cap, &a);
+        if (!e) va = ndis_config_decode(out, a, seal, &sa, 0, 0);
+        if (e == -ENOENT || e == -EFBIG) e = 0;
+    }
+    if (!e) {
+        e = config_read(st, package, PACK_CONFIG_NEXT, out, cap, &b);
+        if (!e) vb = ndis_config_decode(out, b, seal, &sb, 0, 0);
+        if (e == -ENOENT || e == -EFBIG) e = 0;
+    }
+    if (!e) {
+        if (vb && (!va || sb > sa)) *bytes = b;
+        else if (va && !(e = config_read(st, package, PACK_CONFIG, out, cap, &a)) &&
+                 ndis_config_decode(out, a, seal, 0, 0, 0)) *bytes = a;
+        else if (!e) e = -ENOENT;
+    }
     store_close(st);
     return e;
 }

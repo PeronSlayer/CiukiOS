@@ -959,12 +959,23 @@ static void legacy_registration(void)
     assert(result[0]==address && result[1]==64);
     assert(ndis_nt_free_mdl(&r,mdl));
     uint32_t release[3]={address,64,0};assert(!svc(NDIS_OP_NdisFreeMemory,release,3));
-    for(unsigned flags=1;flags<=4;flags++) {
-        allocate[2]=flags;assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE);
-        assert(rd(0,mp.scratch,&address,4) && !address && mp.state==NDIS_MP_RUNNING);
+    /* Round 21 (decision 2, ReactOS memory.c): CONTIGUOUS (1), NONCACHED (2) and both are served write-back
+     * from physically contiguous pool runs below HighestAcceptableAddress; unknown bits fail. */
+    for(unsigned flags=1;flags<=3;flags++) {
+        allocate[2]=flags;assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_SUCCESS);
+        uint32_t physical;assert(rd(0,mp.scratch,&address,4) && address && ndis_nt_pool_physical(&r,address,64,&physical,NULL));
+        uint32_t freed[3]={address,64,flags};assert(!svc(NDIS_OP_NdisFreeMemory,freed,3));
     }
-    allocate[2]=0;allocate[3]=0xffffff;
+    allocate[2]=4;assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE);
+    assert(rd(0,mp.scratch,&address,4) && !address && mp.state==NDIS_MP_RUNNING);
+    unsigned held=live_allocations();
+    allocate[2]=1;allocate[3]=0;allocate[4]=0;                                   /* nothing at or below physical 0 */
     assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE && rd(0,mp.scratch,&address,4) && !address);
+    allocate[2]=0;assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE && live_allocations()==held);
+    allocate[3]=UINT32_MAX;allocate[4]=0;                                        /* the 4 GiB bound: served */
+    assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_SUCCESS && rd(0,mp.scratch,&address,4) && address);
+    uint32_t freed[3]={address,64,0};assert(!svc(NDIS_OP_NdisFreeMemory,freed,3) && live_allocations()==held);
+    allocate[1]=0;assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE);
     struct ndis_nt_string left={6,6,mp.scratch+32},right={6,6,mp.scratch+40};
     const uint16_t lower[3]={'a',0,0xe9},upper[3]={'A',0,0xc9};
     assert(wr(0,mp.scratch,&left,8) && wr(0,mp.scratch+8,&right,8) &&
@@ -1345,6 +1356,155 @@ static void registry_services(void)
     printf("PASS NT round 20 registry: service key by absolute and relative names, key existence from the view, "
            "Basic/Full/Partial/Align64 classes, UTF-16 strings, BUFFER_TOO_SMALL/OVERFLOW, handles and ZwClose; %u contained faults\n",faults);
 }
+/* fx-ndis round 21: the IRP/PnP-notification group (Novatel nw01ndis/NWU530/
+ * NWVNdis.sys), IoGetDeviceProperty (NVIDIA nvefd*.sys) and the error log
+ * (Intel ANS), operations 111-122. */
+enum { OP_CLEAR=111,OP_ALLOC_IRP,OP_FREE_IRP,OP_CANCEL_IRP,OP_IOCTL,OP_RELATED,OP_OB_HANDLE,OP_PNP_REGISTER,
+       OP_PNP_UNREGISTER,OP_DEVICE_PROPERTY,OP_ERRLOG_ALLOC,OP_ERRLOG_WRITE };
+static char r21_line[200];static unsigned r21_lines;
+static void r21_debug(void *ctx,const char *text) { (void)ctx;snprintf(r21_line,sizeof(r21_line),"%s",text);r21_lines++; }
+static struct ndp_manifest *r21_manifest;
+static uint32_t r21_pdo,r21_fdo;
+static void r21_setup(void)
+{
+    mp_setup(false);ns.ops.resources=irp_resources;ns.bus_number=0;
+    services=(struct ndis_nt_services){.runtime=&r,.veneer_base=0x500000,.pci=irp_pci,.debug=r21_debug,
+        .parameters=r21_manifest,.file_type=0x5ff020,.pci_bus=0,.pci_slot=3,.pci_function=1};
+    memset(pdo_config,0,sizeof(pdo_config));
+    const uint8_t header[0x30]={0xec,0x10,0x39,0x81,7,0,0x90,2,0x10,0,0,2};
+    memcpy(pdo_config,header,sizeof(header));pe_put16(pdo_config+0x2c,0x10ec);pe_put16(pdo_config+0x2e,0x8139);
+    uint32_t out=ndis_nt_pool(&r,0,64,1),a[6]={mp.adapter,out,out+4,0,0,0};
+    assert(out && !svc(NDIS_OP_NdisMGetDeviceProperty,a,6) && rd(0,out,&r21_pdo,4) && rd(0,out+4,&r21_fdo,4));
+}
+static uint32_t r21_property(uint32_t device,uint32_t property,uint32_t length,uint8_t *data,uint32_t *result)
+{
+    uint32_t buffer=ndis_nt_pool(&r,0,1024,2),size=ndis_nt_pool(&r,0,4,3);
+    uint32_t a[5]={device,property,length,buffer,size};uint32_t status=(uint32_t)nt_op(OP_DEVICE_PROPERTY,a,5);
+    if(ndis_host_live(&h)) { assert(rd(0,size,result,4));if(!status && data) assert(rd(0,buffer,data,*result)); }
+    return status;
+}
+static int r21_wide_is(const uint8_t *w,const char *text)
+{ for(unsigned i=0;;i++) { if(w[2*i]!=(uint8_t)text[i] || w[2*i+1]) return 0;if(!text[i]) return 1; } }
+static void round21_nt_services(void)
+{
+    r21_manifest=calloc(1,sizeof(*r21_manifest));assert(r21_manifest);strcpy(r21_manifest->name,"Realtek RTL8139 Family PCI Fast Ethernet NIC");
+    r21_setup();
+    /* KeClearEvent. */
+    uint32_t event=ndis_nt_pool(&r,0,16,2),iosb=ndis_nt_pool(&r,0,8,3),ev[3]={event,0,0};
+    assert(nt_op(OP_KE_INITIALIZE_EVENT,ev,3)==0);uint32_t set[3]={event,0,0};assert(nt_op(32,set,3)==0 && r.event[0].count==1);
+    assert(nt_op(OP_CLEAR,&event,1)==0 && r.event[0].count==0);
+    /* IoAllocateIrp: layout; sent to the PDO it completes and stays the driver's; cancel; IoFreeIrp. */
+    uint32_t sizes[2]={2,0},none[2]={0,0},nine[2]={9,0};
+    assert(!nt_op(OP_ALLOC_IRP,none,2) && !nt_op(OP_ALLOC_IRP,nine,2));
+    uint32_t irp=(uint32_t)nt_op(OP_ALLOC_IRP,sizes,2);uint8_t head[0x70];
+    assert(irp && rd(0,irp,head,0x70) && pe_u16(head)==6 && pe_u16(head+2)==0x70+2*0x24 && head[0x22]==2 && head[0x23]==3 &&
+           pe_u32(head+0x60)==irp+0x70+2*0x24 && !pe_u32(head+0x28));
+    uint32_t buffer=ndis_nt_pool(&r,0,64,4);irp_next(irp,0x0f,0,buffer,0,4,0,0);
+    uint32_t major=0x1b;assert(wr(0,irp+0x70+0x24,&major,1));
+    uint32_t call[2]={r21_pdo,irp},status[2],word;
+    assert(nt_op(OP_CALL_DRIVER,call,2)==0 && rd(0,buffer,&word,4) && word==0x813910ecu);
+    assert(ndis_nt_allocation_at(&r,irp) && rd(0,irp,head,0x70) && pe_u32(head+0x18)==0 && pe_u32(head+0x1c)==4 &&
+           head[0x23]==3 && pe_u32(head+0x60)==irp+0x70+2*0x24);
+    assert(nt_op(OP_CANCEL_IRP,&irp,1)==0 && rd(0,irp,head,0x70) && head[0x24]==1);
+    unsigned before=live_allocations();
+    assert(nt_op(OP_FREE_IRP,&irp,1)==0 && live_allocations()==before-1 && !ndis_nt_allocation_at(&r,irp));
+    /* IoBuildDeviceIoControlRequest, METHOD_BUFFERED: the input in a system buffer, the output as UserBuffer. */
+    uint32_t in=ndis_nt_pool(&r,0,8,5),outbuf=ndis_nt_pool(&r,0,16,6);assert(wr(0,in,"abcdefgh",8));
+    before=live_allocations();
+    uint32_t io[9]={0x222000,r21_pdo,in,8,outbuf,16,0,event,iosb};irp=(uint32_t)nt_op(OP_IOCTL,io,9);
+    uint8_t stack[0x24],copy[8];
+    assert(irp && rd(0,irp,head,0x70) && pe_u32(head+8)==0x70 && pe_u32(head+0x3c)==outbuf && pe_u32(head+0x28)==iosb &&
+           pe_u32(head+0x2c)==event && rd(0,pe_u32(head+0xc),copy,8) && !memcmp(copy,"abcdefgh",8));
+    assert(rd(0,irp+0x70,stack,0x24) && stack[0]==0x0e && pe_u32(stack+4)==16 && pe_u32(stack+8)==8 && pe_u32(stack+0xc)==0x222000);
+    assert(live_allocations()==before+2);                                  /* the IRP and the system buffer */
+    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u);        /* the PCI PDO has no device control */
+    assert(rd(0,iosb,status,8) && status[0]==0xc0000010u && !status[1] && r.event[0].count==1 && live_allocations()==before);
+    /* METHOD_NEITHER and internal device control: the caller's pointers, IRP_MJ_INTERNAL_DEVICE_CONTROL. */
+    io[0]=0x222003;io[6]=1;irp=(uint32_t)nt_op(OP_IOCTL,io,9);
+    assert(irp && rd(0,irp,head,0x70) && !pe_u32(head+0xc) && !pe_u32(head+8) && pe_u32(head+0x3c)==outbuf);
+    assert(rd(0,irp+0x70,stack,0x24) && stack[0]==0x0f && pe_u32(stack+0x10)==in);
+    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u && live_allocations()==before);
+    /* METHOD_OUT_DIRECT: an MDL of the pool output; memory the host cannot describe: NULL, nothing kept. */
+    io[0]=0x222002;io[6]=0;irp=(uint32_t)nt_op(OP_IOCTL,io,9);
+    assert(irp && rd(0,irp,head,0x70) && pe_u32(head+4) && !pe_u32(head+0x3c) && live_allocations()==before+3);
+    call[1]=irp;assert(nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u && live_allocations()==before);
+    io[4]=0x100000;assert(!nt_op(OP_IOCTL,io,9) && live_allocations()==before && ndis_host_live(&h));
+    /* ObReferenceObjectByHandle on a ZwOpenFile handle: one FILE_OBJECT per handle, on the file system's device. */
+    services.handle[0]=(__typeof__(services.handle[0])){.value=5,.access=0x120089,.live=true};
+    uint32_t object_out=ndis_nt_pool(&r,0,16,7),object=0,device;
+    uint32_t ref[6]={5,0x120089,0x5ff020,0,object_out,object_out+4},info[2];
+    assert(nt_op(OP_OB_HANDLE,ref,6)==0 && rd(0,object_out,&object,4) && object && rd(0,object_out+4,info,8) && info[1]==0x120089);
+    uint8_t file[0x70],dev[0xb8];
+    assert(rd(0,object,file,0x70) && pe_u16(file)==5 && pe_u16(file+2)==0x70);
+    device=(uint32_t)nt_op(OP_RELATED,&object,1);
+    assert(device==pe_u32(file+4) && rd(0,device,dev,0xb8) && pe_u16(dev)==3 && pe_u32(dev+0x2c)==8 && dev[0x30]==1);
+    ref[2]=0;uint32_t second=0;assert(nt_op(OP_OB_HANDLE,ref,6)==0 && rd(0,object_out,&second,4) && second==object);
+    uint32_t io2[9]={0x222000,device,0,0,0,0,0,event,iosb};irp=(uint32_t)nt_op(OP_IOCTL,io2,9);
+    call[0]=device;call[1]=irp;assert(irp && nt_op(OP_CALL_DRIVER,call,2)==0xc0000010u);
+    assert(nt_op(46,&object,1)==1 && ndis_nt_allocation_at(&r,object) && nt_op(46,&object,1)==0 && !ndis_nt_allocation_at(&r,object));
+    ref[0]=6;assert(nt_op(OP_OB_HANDLE,ref,6)==0xc0000008u && rd(0,object_out,&second,4) && !second);   /* unknown handle */
+    ref[0]=5;ref[2]=0x5ff040;assert(nt_op(OP_OB_HANDLE,ref,6)==0xc0000024u);                        /* another type */
+    /* PnP notification: interface class and hardware profile registered, target device of a file, other categories. */
+    uint32_t guid=ndis_nt_pool(&r,0,16,8),entry_out=ndis_nt_pool(&r,0,4,9),entry=0;assert(wr(0,guid,"0123456789abcdef",16));
+    uint32_t pnp[7]={2,1,guid,0x210000,0x100000+ALLOCATE,0x1234,entry_out};
+    assert(nt_op(OP_PNP_REGISTER,pnp,7)==0 && rd(0,entry_out,&entry,4) && entry && services.pnp[0].live && services.pnp[0].category==2);
+    pnp[0]=1;uint32_t entry2;assert(nt_op(OP_PNP_REGISTER,pnp,7)==0 && rd(0,entry_out,&entry2,4) && entry2!=entry);
+    assert(nt_op(OP_PNP_UNREGISTER,&entry,1)==0 && nt_op(OP_PNP_UNREGISTER,&entry2,1)==0 && !services.pnp[0].live);
+    ref[2]=0x5ff020;assert(nt_op(OP_OB_HANDLE,ref,6)==0 && rd(0,object_out,&object,4));
+    pnp[0]=3;pnp[2]=object;assert(nt_op(OP_PNP_REGISTER,pnp,7)==0xc0000010u);
+    pnp[0]=0;assert(nt_op(OP_PNP_REGISTER,pnp,7)==0xc00000bbu);pnp[0]=4;assert(nt_op(OP_PNP_REGISTER,pnp,7)==0xc00000bbu);
+    /* IoGetDeviceProperty of the PDO. */
+    uint8_t data[1024];uint32_t result=0;
+    assert(!r21_property(r21_pdo,1,1024,data,&result) && r21_wide_is(data,"PCI\\VEN_10EC&DEV_8139&SUBSYS_813910EC&REV_10"));
+    unsigned strings=0;for(uint32_t i=0;i+1<result;i+=2) if(!data[i] && !data[i+1]) strings++;
+    assert(strings==5 && !data[result-1] && !data[result-2] && !data[result-3] && !data[result-4]);  /* four IDs and the list end */
+    assert(!r21_property(r21_pdo,2,1024,data,&result) && r21_wide_is(data,"PCI\\VEN_10EC&DEV_8139&REV_10"));
+    strings=0;for(uint32_t i=0;i+1<result;i+=2) if(!data[i] && !data[i+1]) strings++;assert(strings==8);
+    assert(!r21_property(r21_pdo,0,1024,data,&result) && r21_wide_is(data,"Realtek RTL8139 Family PCI Fast Ethernet NIC"));
+    assert(!r21_property(r21_pdo,5,1024,data,&result) && r21_wide_is(data,"Net") && result==8);
+    assert(!r21_property(r21_pdo,6,1024,data,&result) && r21_wide_is(data,"{4D36E972-E325-11CE-BFC1-08002BE10318}"));
+    assert(!r21_property(r21_pdo,10,1024,data,&result) && r21_wide_is(data,"PCI bus 0, device 3, function 1"));
+    assert(!r21_property(r21_pdo,12,1024,data,&result) && result==16 && pe_u32(data)==0xc8ebdfb0u);
+    assert(!r21_property(r21_pdo,13,1024,data,&result) && result==4 && pe_u32(data)==5);
+    assert(!r21_property(r21_pdo,14,1024,data,&result) && pe_u32(data)==0);
+    assert(!r21_property(r21_pdo,15,1024,data,&result) && r21_wide_is(data,"PCI"));
+    assert(!r21_property(r21_pdo,16,1024,data,&result) && pe_u32(data)==0x30001);
+    assert(!r21_property(r21_pdo,19,1024,data,&result) && pe_u32(data)==1);
+    assert(r21_property(r21_pdo,13,3,data,&result)==0xc0000023u && result==4);          /* too small: the size */
+    assert(r21_property(r21_pdo,9,1024,data,&result)==0xc0000034u);                     /* no friendly name */
+    assert(r21_property(r21_pdo,21,1024,data,&result)==0xc00000f0u);                    /* not provided */
+    assert(r21_property(r21_fdo,1,1024,data,&result)==0xc0000010u && ndis_host_live(&h)); /* NDIS's FDO: no device node */
+    /* The error log: a packet of the requested size for a device or driver object; written to the log and freed. */
+    uint32_t log[2]={r21_pdo,0x30};uint32_t packet=(uint32_t)nt_op(OP_ERRLOG_ALLOC,log,2);
+    uint8_t p[0x30]={0};p[0]=0x0e;pe_put32(p+0xc,0xc0040001u);pe_put32(p+0x10,7);pe_put32(p+0x14,0xc0000001u);
+    assert(packet && wr(0,packet,p,0x30) && nt_op(OP_ERRLOG_WRITE,&packet,1)==0 && !ndis_nt_allocation_at(&r,packet));
+    assert(r21_lines && strstr(r21_line,"code C0040001") && strstr(r21_line,"unique 00000007"));
+    log[1]=0x2f;assert(!nt_op(OP_ERRLOG_ALLOC,log,2));log[1]=241;assert(!nt_op(OP_ERRLOG_ALLOC,log,2));
+    log[0]=0;log[1]=0x30;assert(!nt_op(OP_ERRLOG_ALLOC,log,2));log[0]=event;assert(!nt_op(OP_ERRLOG_ALLOC,log,2)); /* no I/O object */
+    log[0]=r21_pdo;log[1]=240;packet=(uint32_t)nt_op(OP_ERRLOG_ALLOC,log,2);assert(packet && ndis_host_live(&h));
+    unsigned faults=0;
+    for(unsigned bad=0;bad<11;bad++) {
+        r21_setup();uint32_t x=ndis_nt_pool(&r,0,64,1),built=irp_build(r21_pdo,0x1b,0,0);assert(built);
+        uint32_t y[9]={0};
+        if(bad==0) (void)nt_op(OP_CLEAR,&x,1);                                     /* not an event */
+        if(bad==1) (void)nt_op(OP_FREE_IRP,&built,1);                              /* the I/O manager's IRP */
+        if(bad==2) (void)nt_op(OP_FREE_IRP,&x,1);                                  /* not an IRP */
+        if(bad==3) { uint32_t a2[2]={1,0};y[0]=(uint32_t)nt_op(OP_ALLOC_IRP,a2,2);uint32_t routine=0x100000+DPC;
+                     assert(wr(0,y[0]+0x38,&routine,4));(void)nt_op(OP_CANCEL_IRP,y,1); } /* a cancel routine */
+        if(bad==4) (void)nt_op(OP_RELATED,&x,1);                                   /* not a FILE_OBJECT */
+        if(bad==5) (void)nt_op(OP_PNP_UNREGISTER,&x,1);                            /* not a registration */
+        if(bad==6) { uint32_t q[7]={2,0,x,0,0x7000,0,x+16};(void)nt_op(OP_PNP_REGISTER,q,7); } /* callback not code */
+        if(bad==7) (void)nt_op(OP_ERRLOG_WRITE,&x,1);                              /* not a packet */
+        if(bad==8) { uint32_t q[5]={x,1,64,x,x+32};(void)nt_op(OP_DEVICE_PROPERTY,q,5); } /* not a device */
+        if(bad==9) { uint32_t q[6]={5,0,0,0,0,0};(void)nt_op(OP_OB_HANDLE,q,6); }   /* no Object output */
+        if(bad==10) { uint32_t q[9]={0x222000,x,0,0,0,0,0,0,0};(void)nt_op(OP_IOCTL,q,9); } /* not a DEVICE_OBJECT */
+        assert(!ndis_host_live(&h));faults++;
+    }
+    free(r21_manifest);r21_manifest=0;
+    printf("PASS NT round 21 IRP/PnP group: KeClearEvent, IoAllocateIrp/IoFreeIrp/IoCancelIrp, IoBuildDeviceIoControlRequest "
+           "(buffered, neither, internal, out-direct, undescribable output), FILE_OBJECTs by handle on the file system device, "
+           "PnP notification categories, IoGetDeviceProperty of the PCI PDO, the error log; %u contained faults\n",faults);
+}
 /* fx-ndis round 20: NdisMAllocateSharedMemoryAsync (ReactOS memory.c). */
 static void shared_async(void)
 {
@@ -1363,14 +1523,18 @@ static void shared_async(void)
     assert(!ndis_nt_allocation_at(&r,allocated[2]) && live_allocations()==before+1); /* the PA record went back */
     uint32_t f[6]={mp.adapter,256,1,allocated[1],allocated_physical,0};assert(!svc(NDIS_OP_NdisMFreeSharedMemory,f,6));
     assert(live_allocations()==before);
-    /* An uncached request has no WB alias: the handler receives NULL. */
+    /* Round 21 (decision 2): an uncached request is served write-back (x86 DMA is cache-coherent). */
     a[2]=0;assert(svc(NDIS_OP_NdisMAllocateSharedMemoryAsync,a,4)==NDIS_PENDING);
     for(unsigned k=0;k<20 && allocate_calls<2;k++) tick();
     ndis_mp_poll(&mp);
-    assert(allocate_calls==2 && !allocated[1] && !allocated_physical && live_allocations()==before);
+    assert(allocate_calls==2 && allocated[1] && allocated_physical && live_allocations()==before+1);
+    i=-1;for(unsigned k=0;k<16;k++) if(ns.shared[k].live && ns.shared[k].address==allocated[1]) i=(int)k;
+    assert(i>=0 && !ns.shared[i].cached && ns.shared[i].physical==allocated_physical);
+    uint32_t g[6]={mp.adapter,256,0,allocated[1],allocated_physical,0};assert(!svc(NDIS_OP_NdisMFreeSharedMemory,g,6));
+    assert(live_allocations()==before);
     a[0]=mp.adapter+4;(void)svc(NDIS_OP_NdisMAllocateSharedMemoryAsync,a,4);assert(!ndis_host_live(&h)); /* foreign handle */
     puts("PASS NDIS round 20 NdisMAllocateSharedMemoryAsync: pending, completion at DISPATCH_LEVEL with VA/PA/length/context, "
-         "record reclaimed, NULL for uncached, no handler fails, foreign handle faults");
+         "record reclaimed, uncached served write-back (round 21), no handler fails, foreign handle faults");
 }
 /* fx-ndis round 20: contiguous memory (operations 104-106). */
 #define OP_CONTIGUOUS_ALLOCATE 104u
@@ -1388,13 +1552,17 @@ static void contiguous_services(void)
     assert(services.contiguous[0].live && services.contiguous[0].bytes==8192 && services.contiguous[0].pin.pages==2);
     uint32_t image_va=0x100000;assert(nt_op(OP_PHYSICAL_ADDRESS,&image_va,1)==0);              /* not pool memory */
     uint32_t f[3]={va,5000,1};assert(nt_op(OP_CONTIGUOUS_FREE,f,3)==0 && live_allocations()==before && !services.contiguous[0].live);
-    assert(!contiguous(4096,0,UINT32_MAX,0,0) && !contiguous(4096,0,UINT32_MAX,0,2));       /* non-cached, write-combined */
+    for(uint32_t cache=0;cache<=5;cache++) {                                               /* round 21: all served write-back */
+        uint32_t block=contiguous(4096,0,UINT32_MAX,0,cache);assert(block && !(block&4095));
+        uint32_t g[3]={block,4096,cache};assert(nt_op(OP_CONTIGUOUS_FREE,g,3)==0);
+    }
+    assert(!contiguous(4096,0,UINT32_MAX,0,6) && !contiguous(4096,0,UINT32_MAX,0,0x80000000u)); /* MmMaximumCacheType, invalid */
     assert(contiguous(4096,0,UINT32_MAX,0,3));                                             /* hardware-coherent cached */
     assert(!contiguous(4096,0,0xfff,0,1) && !contiguous(4096,0xf0000000u,UINT32_MAX,0,1));   /* outside the range */
     assert(!contiguous(8192,0,UINT32_MAX,4096,1) && contiguous(4096,0,UINT32_MAX,4096,1));   /* boundary */
     assert(!contiguous(0,0,UINT32_MAX,0,1) && live_allocations()==before+2 && ndis_host_live(&h));
     uint32_t bad[3]={0x123000,4096,1};(void)nt_op(OP_CONTIGUOUS_FREE,bad,3);assert(!ndis_host_live(&h)); /* foreign */
-    puts("PASS NT round 20 contiguous memory: page-aligned pinned blocks, physical translation, cache types, range and boundary, foreign free faults");
+    puts("PASS NT round 20 contiguous memory: page-aligned pinned blocks, physical translation, cache types (round 21: MmNonCached to MmUSWCCached served write-back), range and boundary, foreign free faults");
 }
 /* fx-ndis round 20: WMI registration/tracing and the cancel spin lock. */
 static void wmi_services(void)
@@ -1459,7 +1627,7 @@ static void protocol_configuration(void)
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

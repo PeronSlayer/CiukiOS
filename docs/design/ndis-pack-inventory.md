@@ -435,3 +435,22 @@ of `.text`, Intel PRO/Wireless 2100/2200/2915 trace strings), NVIDIA
 IM drivers (6), 3Com EL99XN5A/I not i386 (4), the IRP/PnP-notification
 family (3), USB (2) and system DMA (2). Loader facts only; the full list is
 `build/codex/r20/originals-census.log` in the lane report.
+
+Round 21 (same census after the data-in-code rules, the IRP/PnP group,
+IoGetDeviceProperty and the error log; the census asserts every copy of the
+families below and logs every refused file): 94 of 118 NDIS images load
+structurally (68 in round 20). Newly loaded: Atheros `ar5211.sys` (six
+copies) and `ar52119x.sys`, Cisco `csco21.sys` (two), Intersil
+`AEIWLNDS.SYS` (two) and `wl50nd4.sys`/`wl50nd5.sys` (three: the merged
+read-only block), Intel PRO/Wireless `w29n50.sys`/`w29n51.sys`/
+`w39n50.sys`/`w39n51.sys`/`w70n5.sys`/`w70n51.sys` (strings in `.text`;
+25 data-in-code copies in all), Novatel Wireless `nw01ndis.sys`/
+`NWU530.sys`/`NWVNdis.sys` (the IRP/PnP group; their `NWADI\` devices come
+from Novatel's USB bus driver, so they never match a PCI device). The 24
+refusals: NVIDIA `nvefd2k`/`nvefdxp.sys` (10: their export driver
+`NVNRM.SYS`, present in the pack and installed by `nvnetbus.inf` with the
+`nvnetbus.sys` bus driver; round 20 called it absent, wrongly), Intel ANS IM
+drivers (6: NdisRegisterProtocol, NdisOpenAdapter, NdisIMRegisterLayeredMiniport
+and the rest of the family), 3Com EL99XN5A/I not i386 (4), USB (2) and
+system DMA (2: `smcirda.sys`). Loader facts only; the full list is
+`build/codex/r21/originals-final.log` in the lane report.

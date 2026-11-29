@@ -69,6 +69,12 @@ int sysvc_pack_remove(struct security_subject *, const struct sysvc_pack_ops *, 
 /* Internal SYSTEM recovery, before installed miniports can be started. The
  * store lock serializes it with install/remove. Failure keeps admission shut. */
 int sysvc_pack_recover(char reason[SYSVC_REASON]);
+/* fx-ndis round 21: a package's sealed NdisWriteConfiguration record
+ * (ndis/config_store.h). Store: -EBUSY during a package transaction or
+ * while a reader holds the store, -ESTALE when the seal names no installed
+ * package. Load: -ENOENT when no valid record exists. */
+int sysvc_pack_config_store(const char *package, const uint8_t seal[32], const void *record, size_t bytes);
+int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *out, size_t cap, size_t *bytes);
 /* Private REGISTRY binding: caller and initiator are retained kernel subjects.
  * A token selects frozen inventories, never a path or a caller-owned plan. */
 struct nds_request;

@@ -8,6 +8,7 @@
 #include "package.h"
 #include "netif.h"
 #include "fence.h"
+#include "config_store.h"
 #include "execution.h"
 #include "../../../sdk/private/system_ansi.h"
 #include <ciuki/kernel.h>
@@ -20,6 +21,9 @@
 #include <ciuki/cpu.h>
 /* The SYSTEM store is absent from small host lifecycle fixtures. */
 extern int sysvc_pack_recover(char reason[160]) __attribute__((weak));
+/* fx-ndis round 21 (lead decision 1): NdisWriteConfiguration's record. */
+extern int sysvc_pack_config_store(const char *,const uint8_t[32],const void *,size_t) __attribute__((weak));
+extern int sysvc_pack_config_load(const char *,const uint8_t[32],void *,size_t,size_t *) __attribute__((weak));
 #define IMAGE_BASE 0x10000000u
 #define RUNTIME_BASE 0x20000000u
 struct installed {
@@ -36,9 +40,9 @@ struct installed {
     unsigned index;
     int claims[7];gen_t generations[7];unsigned claim_count;
     uint32_t probe_token;
-    uint64_t fault_retry;
+    uint64_t fault_retry,config_retry;
     uint8_t peer_mac[6],peer_ip[4],frame[NDIS_RING_FRAME];
-    bool prepared,claimed,control_busy,fault_marked;
+    bool prepared,claimed,control_busy,fault_marked,config_blocked;
 };
 static struct installed *installed[NDIS_HOST_MAX];
 static struct task *worker;
@@ -121,6 +125,42 @@ static int instance_name(struct installed *s)
  * array grows into network-owned pages for the load (flags.h). */
 static void *workspace_allocate(void *ctx,uint32_t bytes) { (void)ctx;return desktop_buffer_alloc(bytes,MM_NET); }
 static void workspace_release(void *ctx,void *p,uint32_t bytes) { (void)ctx;desktop_buffer_free(p,bytes,MM_NET); }
+/* fx-ndis round 21 (lead decision 1): the values the driver wrote in an
+ * earlier boot, read before DriverEntry/MiniportInitialize as Windows'
+ * NdisReadConfiguration finds them in the adapter's key. No record is the
+ * first boot; an unreadable store (not an absent or invalid record) blocks
+ * this boot's persistence, so a later write never replaces values that
+ * could not be read. A restore that runs out of memory fails the start. */
+static int restore_config(struct installed *s)
+{
+    struct ndis_native *n=&s->native;
+    if(!sysvc_pack_config_load) { s->config_blocked=true;return 1; }
+    void *record=desktop_buffer_alloc(NDIS_CONFIG_RECORD_MAX,MM_NET);size_t bytes=0;
+    if(!record) return 0;
+    int e=sysvc_pack_config_load(s->package->package,s->package->seal,record,NDIS_CONFIG_RECORD_MAX,&bytes);
+    int ok=1;
+    if(!e) ok=ndis_native_config_restore(n,s->package->seal,record,bytes);
+    else if(e!=-ENOENT) { s->config_blocked=true;klog("[ndis] %s: written configuration unreadable (%d); kept for this boot only",s->owner,e); }
+    desktop_buffer_free(record,NDIS_CONFIG_RECORD_MAX,MM_NET);
+    return ok;
+}
+/* The worker makes newer written values durable, at most once a second per
+ * adapter; a busy store (a package transaction, an admission reader) is
+ * retried, a removed or replaced package ends it. */
+static void persist_config(struct installed *s,uint64_t now)
+{
+    struct ndis_native *n=&s->native;
+    if(s->config_blocked || !sysvc_pack_config_store || n->config_sequence==n->config_persisted || now<s->config_retry) return;
+    s->config_retry=now>UINT64_MAX-1000000?UINT64_MAX:now+1000000;
+    size_t cap=NDIS_CONFIG_HEADER+32+n->config_write_bytes,bytes=0;uint32_t sequence=n->config_sequence;
+    uint8_t *record=desktop_buffer_alloc((uint32_t)cap,MM_NET);
+    if(!record) return;
+    int e=ndis_native_config_record(n,s->package->seal,record,cap,&bytes)?
+        sysvc_pack_config_store(s->package->package,s->package->seal,record,bytes):-EINVAL;
+    desktop_buffer_free(record,(uint32_t)cap,MM_NET);
+    if(!e) n->config_persisted=sequence;
+    else if(e==-ESTALE || e==-EINVAL) { s->config_blocked=true;klog("[ndis] %s: written configuration not kept (%d)",s->owner,e); }
+}
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
@@ -170,6 +210,7 @@ static int start(void *ctx)
     pe_put32(object+12,s->image.pe.base);pe_put32(object+16,s->image.pe.size);pe_put32(object+44,s->image.pe.base+s->image.pe.entry);
     if(!driver || !path || !n->nt.ops.write(n,driver,object,sizeof(object)) || !n->nt.ops.write(n,path,&string,8) ||
        !n->nt.ops.write(n,path+8,text,(uint32_t)units)) return 0;
+    if(!restore_config(s)) return 0;
     reason(s,"initializing");return ndis_native_miniport_start(n,driver,path);
 }
 static int initialized(void *ctx)
@@ -233,7 +274,7 @@ static void service(void *arg)
     for(;;) {
         for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
             struct installed *s=installed[i];if(!s) continue;
-            persist_fault(s,ndis_execution_now());
+            persist_fault(s,ndis_execution_now());persist_config(s,ndis_execution_now());
             if(s->activation.state==NDIS_ACT_STARTING || s->activation.state==NDIS_ACT_TESTING ||
                s->activation.state==NDIS_ACT_READY || s->activation.state==NDIS_ACT_DISABLED) {
                 ndis_native_poll(&s->native);

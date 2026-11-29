@@ -1360,6 +1360,76 @@ static void test_driver_pack_round19(void)
            "replacement, foreign change, DIRID 1 on C:) PASS\n",cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),
            (unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])),cuts);
 }
+/* fx-ndis round 21 (lead decision 1): NdisWriteConfiguration's sealed record
+ * in the installed package's directory, through the store lock: durable
+ * replacement, every cut, the newer valid record after a reboot, removal. */
+#include "src/kernel/ndis/config_store.h"
+#define R21_CONFIG "C:/System/drivers/netpkg/config.ndp"
+#define R21_NEXT "C:/System/drivers/netpkg/config.tmp"
+static int r21_entries(void *ctx,unsigned i,struct ndis_config_entry *e)
+{
+    static const struct ndis_config_entry list[2]={{"adapter/","NetworkAddress",NDP_STRING,13,(const uint8_t *)"00a0c9112233"},
+                                                   {"adapter/","Speed",NDP_DWORD,4,(const uint8_t *)"\x64\0\0\0"}};
+    (void)ctx;if(i>=2) return 0;*e=list[i];return 1;
+}
+static size_t r21_record(uint32_t sequence,uint8_t *out,size_t cap)
+{ size_t n=0;CHECK(ndis_config_encode(out,cap,sequence,manifest->seal,r21_entries,0,&n));return n; }
+static uint32_t r21_loaded(void)
+{
+    uint8_t out[1024];size_t n=0;uint32_t sequence=0;
+    int e=sysvc_pack_config_load("netpkg",manifest->seal,out,sizeof(out),&n);
+    if(e) return e==-ENOENT?0:UINT32_MAX;
+    CHECK(ndis_config_decode(out,n,manifest->seal,&sequence,0,0));return sequence;
+}
+static void test_driver_pack_round21(void)
+{
+    char reason[160];unsigned cases=0;uint8_t record[1024];size_t n;
+    make_volume_manifest();
+    int r=install(&admin,"/Program Files/pack",reason);
+    if(r) printf("round 21 install: %d %s\n",r,reason);
+    CHECK(!r && volume_installed());
+    CHECK(r21_loaded()==0);                                                          /* first boot: no record */
+    n=r21_record(1,record,sizeof(record));
+    CHECK(!sysvc_pack_config_store("netpkg",manifest->seal,record,n));
+    CHECK(kernel_exists(R21_CONFIG) && !kernel_exists(R21_NEXT) && same_file(R21_CONFIG,record,n) && r21_loaded()==1);cases++;
+    /* A cut after the new record is durable, before the replacement: the newer record is read back. */
+    n=r21_record(2,record,sizeof(record));pack_cut_step="config-written";pack_cut_hit=false;
+    CHECK(sysvc_pack_config_store("netpkg",manifest->seal,record,n)==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;
+    CHECK(kernel_exists(R21_NEXT) && r21_loaded()==2);cases++;
+    /* The next store completes over the leftover. */
+    n=r21_record(3,record,sizeof(record));
+    CHECK(!sysvc_pack_config_store("netpkg",manifest->seal,record,n) && !kernel_exists(R21_NEXT) && r21_loaded()==3);cases++;
+    /* A cut after the replacement: already the new state. */
+    n=r21_record(4,record,sizeof(record));pack_cut_step="config-replaced";pack_cut_hit=false;
+    CHECK(sysvc_pack_config_store("netpkg",manifest->seal,record,n)==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;CHECK(r21_loaded()==4);cases++;
+    /* A cut inside the replacement (config.ndp deleted, the rename not done): config.tmp alone is read. */
+    n=r21_record(5,record,sizeof(record));pack_cut_step="config-written";
+    CHECK(sysvc_pack_config_store("netpkg",manifest->seal,record,n)==-EIO);pack_cut_step=NULL;pack_cut_hit=false;
+    { struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));CHECK(!vfs_delete(&t,R21_CONFIG));vfs_table_destroy(&t); }
+    CHECK(!kernel_exists(R21_CONFIG) && r21_loaded()==5);cases++;
+    CHECK(!sysvc_pack_config_store("netpkg",manifest->seal,record,n) && r21_loaded()==5 && !kernel_exists(R21_NEXT));cases++;
+    /* A torn config.tmp (any byte) never replaces the durable record. */
+    n=r21_record(6,record,sizeof(record));record[n/2]^=1;kernel_file(R21_NEXT,record,n);
+    CHECK(r21_loaded()==5);kernel_file(R21_NEXT,record,7);CHECK(r21_loaded()==5);cases++;
+    /* Refusals: an invalid record, another package's seal, a package transaction in progress. */
+    CHECK(sysvc_pack_config_store("netpkg",manifest->seal,record,n)==-EINVAL);
+    uint8_t other[32];memcpy(other,manifest->seal,32);other[0]^=1;
+    size_t m=0;CHECK(ndis_config_encode(record,sizeof(record),7,other,r21_entries,0,&m));
+    CHECK(sysvc_pack_config_store("netpkg",other,record,m)==-ESTALE && r21_loaded()==5);
+    n=r21_record(7,record,sizeof(record));
+    CHECK(sysvc_pack_config_store("nopkg",manifest->seal,record,n)==-ESTALE);
+    CHECK(sysvc_pack_config_store("..",manifest->seal,record,n)==-EINVAL);
+    kernel_mkdir("C:/System/drivers/_ndp.transaction");
+    CHECK(sysvc_pack_config_store("netpkg",manifest->seal,record,n)==-EBUSY && r21_loaded()==UINT32_MAX);
+    { struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));CHECK(!vfs_rmdir(&t,"C:/System/drivers/_ndp.transaction"));vfs_table_destroy(&t); }
+    CHECK(r21_loaded()==5);cases+=3;
+    /* Removal takes the record (and a leftover config.tmp) with the package. */
+    CHECK(!uninstall(&admin,reason) && volume_original() && volume_clean() && !kernel_exists(R21_CONFIG));cases++;
+    printf("fx-ndis round 21 H16 driver pack written configuration: %u cases (durable replacement, cuts after the write, "
+           "after and inside the replacement, torn temporary, other seal/package, transaction busy, removal) PASS\n",cases);
+}
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1370,6 +1440,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_round12();
     test_driver_pack_round18();
     test_driver_pack_round19();
+    test_driver_pack_round21();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,

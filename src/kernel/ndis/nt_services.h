@@ -5,7 +5,7 @@
 #include <ciuki/abi.h>
 struct ndis_user_export;
 struct ndp_manifest;
-#define NDIS_NT_EXPORTS 112u /* 111 slots (110 functions and memcpy's second slot) and KeTickCount */
+#define NDIS_NT_EXPORTS 125u /* 123 slots (122 functions and memcpy's second slot), KeTickCount and IoFileObjectType */
 /* DbgPrint: one bounded log line per call, at most this many per host. */
 #define NDIS_NT_DEBUG_TEXT 160u
 #define NDIS_NT_DEBUG_LINES 64u
@@ -69,7 +69,7 @@ struct ndis_nt_services {
     struct { uint32_t value,access; bool live; } section[NDIS_NT_SECTIONS];
     struct { uint32_t va,physical,bytes,run; uint8_t kind; bool write,live; } view[NDIS_NT_VIEWS];
     struct ndis_nt_file file[NDIS_NT_OBJECTS]; /* installer-owned immutable names */
-    struct { uint32_t value,share;unsigned file;bool live; } handle[NDIS_NT_OBJECTS];
+    struct { uint32_t value,share,access;unsigned file;bool live; } handle[NDIS_NT_OBJECTS];
     struct ndis_nt_irp irp[NDIS_NT_OBJECTS];
     uint32_t next_handle;
     /* fx-ndis round 19: the user address of the NT veneer table (lookaside
@@ -83,7 +83,10 @@ struct ndis_nt_services {
      * PDO's IRP_MN_READ_CONFIG/IRP_MN_WRITE_CONFIG (bytes transferred), and
      * the IRPs IoBuildSynchronousFsdRequest built (pool records). */
     unsigned (*pci)(void *,bool write,unsigned offset,void *,unsigned bytes);
-    struct { uint32_t address,event,iosb;bool live; } built[NDIS_NT_OBJECTS];
+    /* Round 21: IoAllocateIrp IRPs (allocated: the driver frees them) and
+     * IoBuildDeviceIoControlRequest's (the system buffer and output MDL the
+     * I/O manager releases at completion). */
+    struct { uint32_t address,event,iosb,system,system_bytes,mdl;bool live,allocated,input; } built[NDIS_NT_OBJECTS];
     /* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey serve the installed
      * package's service view (HKLM\System\CurrentControlSet\Services\
      * <service>, the "service/" values; docs/design/ndis-miniport-host-
@@ -96,6 +99,15 @@ struct ndis_nt_services {
     /* The I/O manager's cancel spin lock: held only while it calls a cancel
      * routine, with the IRQL to restore (CiukiOS cancels no driver IRP yet). */
     bool cancel_lock;
+    /* fx-ndis round 21: the PCI location IoGetDeviceProperty reports; the
+     * OBJECT_TYPE IoFileObjectType points at (0: none); FILE_OBJECTs of the
+     * host's ZwOpenFile handles and the file-system device they lie on;
+     * PnP notification registrations; error-log entries not yet written. */
+    uint8_t pci_bus,pci_slot,pci_function;
+    uint32_t file_type,fs_device;
+    struct { uint32_t address,references,handle;bool live; } file_object[NDIS_NT_OBJECTS];
+    struct { uint32_t entry,category,callback,context;bool live; } pnp[NDIS_NT_OBJECTS];
+    struct { uint32_t address;bool live; } error_log[NDIS_NT_OBJECTS];
 };
 /* WDM layouts (x86) the round 20 IRP model uses. */
 #define NDIS_NT_DEVICE_OBJECT 0xb8u

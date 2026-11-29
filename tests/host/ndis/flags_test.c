@@ -198,6 +198,8 @@ static void switch_form(unsigned form,unsigned index,unsigned dest,uint8_t xor_o
     if(form==5) { c[n++]=0x89;c[n++]=0x84;c[n++]=0x24;pe_put32(c+n,0x100);n+=4; } /* MOV [ESP+100h],EAX */
     if(form==6) { c[n++]=0x88;c[n++]=0xc1; }                              /* MOV CL,AL: a register */
     if(form==7) { c[n++]=0x88;c[n++]=0x45;c[n++]=0x2c;c[n++]=0x89;c[n++]=0x45;c[n++]=0x30; } /* two stores */
+    if(form==8) c[n++]=(uint8_t)(0x50|local);                                 /* PUSH r32 (round 21, ar5211.sys) */
+    if(form==9) { c[n++]=0x56;c[n++]=0x57; }                                   /* two pushes */
     c[n++]=0x0f;c[n++]=0x87;pe_put32(c+n,(uint32_t)(16-(64+n+4)));n+=4;
     if(form==2) { c[n++]=0x8b;c[n++]=(uint8_t)(0x45|(index<<3));c[n++]=(uint8_t)local; }
     if(form==3) { c[n++]=0x8b;c[n++]=(uint8_t)(0x85|(index<<3));pe_put32(c+n,local);n+=4; }
@@ -222,6 +224,10 @@ static void switch_compiler_forms(void)
     for(unsigned form=4;form<=5;form++) for(unsigned src=0;src<8;src++) if(src!=4) {
         switch_form(form,src,src,0,64,0);switch_good(64);good++;             /* MOVZX into the index (BCMWL5 A3) */
     }
+    for(unsigned src=0;src<8;src++) if(src!=4) for(unsigned pushed=0;pushed<8;pushed++) if(pushed!=4) {
+        switch_form(8,src,src,0,64,pushed);switch_good(64);good++;            /* PUSH r32 between CMP and JA */
+    }
+    switch_form(8,2,2,0,64,4);switch_bad();switch_form(9,2,2,0,64,0);switch_bad(); /* PUSH ESP; two pushes */
     switch_form(6,2,1,0,64,0);switch_bad();switch_form(7,2,1,0,64,0);switch_bad();
     /* Forms that do not establish the zero-extended byte or the guarded value. */
     for(unsigned bad=0;bad<7;bad++) {
@@ -239,7 +245,7 @@ static void switch_compiler_forms(void)
     assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
     switch_form(2,2,1,0,64,0xa4);pe_put16(memory+12288+8,0);switch_bad();
     assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
-    printf("PASS bounded switch tables, MSVC forms: %u XOR/MOV-byte, frame-local and scheduled-store cases, nine non-forms and invalid tables refused\n",good);
+    printf("PASS bounded switch tables, MSVC forms: %u XOR/MOV-byte, frame-local, scheduled-store and scheduled-PUSH cases, eleven non-forms and invalid tables refused\n",good);
 }
 static void store_setup(const uint8_t *code,unsigned bytes)
 {
@@ -852,10 +858,130 @@ static void relocation_growth(void)
     puts("PASS flag sweep relocation operands: 20,000 HIGHLOW records grow through the allocator and are released; "
          "no allocator or no memory refuses; a relocation over a flag site still refuses");
 }
+#define NDIS_TEST_STRING_LIMIT 4096u /* flags.c NDIS_CODE_STRING */
+/* fx-ndis round 21 (lead decision 3): data inside executable sections.
+ * Image: code section [0,0x2000), data section [0x2000,0x3000), relocation
+ * blocks from 0x3000; base 0x400000; the workspace grows through malloc. */
+static uint8_t *cd;static struct ndis_flag_workspace *cw;static uint32_t cd_reloc;
+static void cd_setup(void)
+{
+    free(cd);free(cw);cd=malloc(0x40000);cw=calloc(1,sizeof(*cw));assert(cd && cw);
+    memset(cd,0x90,0x2000);memset(cd+0x2000,0,0x3e000);memset(&table,0,sizeof(table));
+    cw->allocate=grow_allocate;cw->release=grow_release;grow_refuse=false;
+    image=(struct ntimage){.loaded=true,.hash={42},.platform={.user_host=true,.flag_table=&table},
+        .pe={.image=cd,.base=0x400000,.size=0x40000,.entry=0x1f00,.section_count=2,
+        .sections={{.rva=0,.span=0x2000,.flags=0x60000000},{.rva=0x2000,.span=0x2c000,.flags=0xc0000000}}}};
+    cd[0x1f00]=0xc3;cd_reloc=0x30000;image.pe.dirs[5]=(struct pe_directory){0x30000,0};
+}
+static void cd_relocate(uint32_t rva)            /* one HIGHLOW record, own block */
+{
+    pe_put32(cd+cd_reloc,rva&~4095u);pe_put32(cd+cd_reloc+4,12);
+    pe_put16(cd+cd_reloc+8,(uint16_t)(0x3000u|(rva&4095)));pe_put16(cd+cd_reloc+10,0);
+    cd_reloc+=12;image.pe.dirs[5].size+=12;assert(cd_reloc<=0x40000);
+}
+static void cd_fill(uint32_t first_page,unsigned pages)    /* 1,024 HIGHLOW records per data page */
+{
+    for(unsigned p=0;p<pages;p++) {
+        uint32_t page=first_page+p*4096u;pe_put32(cd+cd_reloc,page);pe_put32(cd+cd_reloc+4,8+2048);
+        for(unsigned i=0;i<1024;i++) pe_put16(cd+cd_reloc+8+2*i,(uint16_t)(0x3000u|(i*4)));
+        cd_reloc+=8+2048;image.pe.dirs[5].size+=8+2048;assert(cd_reloc<=0x40000);
+    }
+}
+static void cd_pointer(uint32_t at,uint32_t target) { pe_put32(cd+at,0x400000+target);cd_relocate(at); }
+static int cd_patch(void) { return ndis_flags_patch(&image.pe,&table,cw,image.hash); }
+static int cd_site(uint32_t rva)
+{ for(unsigned i=0;i<table.count;i++) if(table.site[i].rva==rva) return 1;return 0; }
+static void code_strings_rule(void)
+{
+    static const char ascii[]="Ollm %s";           /* 4f 6c 6c 6d: DEC EDI, INSB, INSB, INSD as code */
+    /* Without a relocation the text is swept as code: its 'l' becomes an INS site (the corruption round 21 fixes). */
+    cd_setup();memcpy(cd+0x100,ascii,sizeof(ascii));
+    assert(cd_patch() && cd[0x101]==0xcc && !cw->strings);
+    /* Referenced: the run, its NUL and the zero padding are data. */
+    cd_setup();cd[0]=0x9c;memcpy(cd+0x100,ascii,sizeof(ascii));cd[0x108]=0x6c;cd_pointer(0x2000,0x100);
+    static const uint8_t wide[]={'l',0,'m',0,0,0};memcpy(cd+0x200,wide,sizeof(wide));cd[0x206]=0x9c;cd_pointer(0x2004,0x200);
+    memcpy(cd+0x300,"ab",3);cd[0x303]=0;cd[0x304]=0x9c;cd_pointer(0x2008,0x300);      /* zero padding to 0x304 */
+    memcpy(cd+0x400,"ab",3);cd[0x403]=0x9c;cd_pointer(0x200c,0x400);                  /* code right after the NUL */
+    memcpy(cd+0x500,"abcdefgh",9);cd_pointer(0x2010,0x500);cd_relocate(0x502);         /* relocation inside: not a string */
+    cd[0x600]=0x55;cd[0x601]=0x8b;cd[0x602]=0xec;cd[0x603]=0x9c;cd[0x604]=0xc3;cd_pointer(0x2014,0x600); /* code target */
+    cd[0x700]='x';cd_pointer(0x2018,0x700);                                            /* no NUL: code */
+    assert(cd_patch());
+    assert(cw->strings==4 && !memcmp(cd+0x100,ascii,sizeof(ascii)) && !memcmp(cd+0x200,wide,sizeof(wide)));
+    assert(cd_site(0) && cd_site(0x108) && cd_site(0x206) && cd_site(0x304) && cd_site(0x403) && cd_site(0x603));
+    assert(cd[0x108]==0xcc && cd[0x206]==0xcc && cd[0x304]==0xcc && cd[0x403]==0xcc && cd[0x603]==0xcc);
+    assert(!memcmp(cd+0x300,"ab",3) && !memcmp(cd+0x400,"ab",3));
+    /* Section end: an unterminated run is no string; a run longer than the bound is none either. */
+    cd_setup();memset(cd+0x800,'A',NDIS_TEST_STRING_LIMIT+1);cd[0x800+NDIS_TEST_STRING_LIMIT+1]=0;
+    cd_pointer(0x2000,0x800);assert(cd_patch() && !cw->strings);
+    cd_setup();memset(cd+0x800,'A',NDIS_TEST_STRING_LIMIT);cd[0x800+NDIS_TEST_STRING_LIMIT]=0;
+    cd_pointer(0x2000,0x800);assert(cd_patch() && cw->strings==1);
+    /* No memory for the exclusion list: a clean refusal, no byte changed. */
+    cd_setup();cd[0]=0x9c;memcpy(cd+0x100,ascii,sizeof(ascii));cd_pointer(0x2000,0x100);
+    cd_fill(0x3000,NDIS_RELOC_OPERANDS/1024);cw->allocate=NULL;  /* the initial array full */
+    assert(!cd_patch() && cd[0]==0x9c && !table.count);
+    cd_setup();cd[0]=0x9c;memcpy(cd+0x100,ascii,sizeof(ascii));cd_pointer(0x2000,0x100);
+    cd_fill(0x3000,NDIS_RELOC_OPERANDS/1024);grow_refuse=true;  /* growth refused */
+    assert(!cd_patch() && cd[0]==0x9c && !table.count);
+    printf("PASS round 21 strings in code: ASCII and UTF-16 runs a relocation targets are data (padding, adjacent code, "
+           "relocation inside, code targets, section end, length bound, memory refusal)\n");
+}
+/* Debug directory at `dir` (one entry) whose record maps [rva,rva+bytes). */
+static void cd_debug(uint32_t dir,uint32_t rva,uint32_t bytes)
+{
+    memset(cd+dir,0,28);pe_put32(cd+dir+12,2);pe_put32(cd+dir+16,bytes);pe_put32(cd+dir+20,rva);
+    image.pe.dirs[6]=(struct pe_directory){dir,28};
+}
+static void code_debug_and_block(void)
+{
+    /* Debug directory and record inside code are data (exact PE structures). */
+    cd_setup();cd_debug(0x100,0x120,0x40);memset(cd+0x120,0xff,0x40);cd[0x160]=0x9c;
+    assert(cd_patch() && cw->records==1 && cd[0x160]==0xcc && cd[0x120]==0xff && !cw->block_end);
+    cd_setup();cd_debug(0x100,0x120,0x40);image.pe.dirs[6].size=27;
+    assert(!cd_patch() && !strcmp(cw->error_reason,"flag-debug-data-invalid"));
+    /* (b) with the record: IAT at 0, directory at 0x20, constants (undecodable, a 9c byte among them), record
+     * 0x40-0x6c, zero padding to 0x70, code (ar5211.sys: record to 0xcfbe, code at 0xcfc0). */
+    for(unsigned c=0;c<5;c++) {
+        cd_setup();image.pe.dirs[12]=(struct pe_directory){0,0x20};cd_debug(0x20,0x40,0x2d);
+        memset(cd+0x3c,0xff,4);memset(cd+0x40,0xff,0x2d);cd[0x50]=0x9c;memset(cd+0x6d,0,3);cd[0x70]=0x9c;cd[0x71]=0xc3;
+        if(c==1) { cd[0x90]=0xe8;pe_put32(cd+0x91,(uint32_t)(0x50-0x95)); }           /* CALL into the block */
+        if(c==2) image.pe.entry=0x50;                                                  /* entry inside */
+        if(c==3) image.pe.dirs[12]=(struct pe_directory){0x10,0x10};                   /* IAT not at the start */
+        if(c==4) { cd[0x90]=0x0f;cd[0x91]=0x84;pe_put32(cd+0x92,(uint32_t)(0x6f-0x96)); } /* Jcc into the padding */
+        uint8_t before[0x2000];memcpy(before,cd,sizeof(before));
+        int ok=cd_patch();
+        if(!c) assert(ok && cw->block_start==0 && cw->block_end==0x70 && cd[0x50]==0x9c && cd[0x70]==0xcc && table.count==1);
+        if(c==1 || c==4) assert(!ok && !strcmp(cw->error_reason,"flag-data-block-branch") && cw->error_rva==0x90);
+        if(c==2 || c==3) assert(!ok && !strncmp(cw->error_reason,"instruction-",12));
+        if(c) assert(!memcmp(before,cd,sizeof(before)) && !table.count && !table.sealed);
+    }
+    /* (b) without a mapped record: the block ends at the lowest instruction reached from the entry point
+     * (0x200) and the code pointers reached code hands on; F at 0x180 is reached only through them. */
+    for(unsigned c=0;c<6;c++) {
+        cd_setup();image.pe.dirs[12]=(struct pe_directory){0,0x20};cd_debug(0x20,0,0x30);
+        memset(cd+0x3c,0xff,0x144);cd[0x180]=0x9c;cd[0x181]=0x9d;cd[0x182]=0xc3;image.pe.entry=0x200;
+        uint8_t *e=cd+0x200;
+        if(c==0) { e[0]=0x68;cd_pointer(0x201,0x180);e[5]=0xc3; }                      /* PUSH F */
+        if(c==1) { e[0]=0xc7;e[1]=0x06;cd_pointer(0x202,0x180);e[6]=0xc3; }             /* MOV [ESI],F */
+        if(c==2) { e[0]=0xb8;cd_pointer(0x201,0x180);e[5]=0x89;e[6]=0x06;e[7]=0xc3; }    /* MOV EAX,F; MOV [ESI],EAX */
+        if(c==3) { e[0]=0xbe;cd_pointer(0x201,0x100);e[5]=0xc3;cd[0x180]=0xff;cd[0x181]=0xff; } /* MOV ESI,table: data */
+        if(c==4) { e[0]=0x68;cd_pointer(0x201,0x100);e[5]=0xc3; }                      /* PUSH table: a smaller block */
+        if(c==5) { e[0]=0x68;cd_pointer(0x201,0x180);e[5]=0xc3;cw->allocate=NULL; }    /* no allocator: no block */
+        int ok=cd_patch();
+        if(c<=2) assert(ok && cw->block_end==0x180 && cd[0x180]==0xcc && cd[0x181]==0xcc && table.count==2);
+        if(c==3) assert(ok && cw->block_end==0x200 && !table.count);
+        if(c>=4) assert(!ok && !strncmp(cw->error_reason,"instruction-",12) && cd[0x180]!=0xcc);
+    }
+    free(cd);free(cw);cd=0;cw=0;
+    printf("PASS round 21 linker data block: debug directory and record, merged block ended by the record "
+           "(branch into it, entry inside, IAT elsewhere refused) or by reachability (PUSH/MOV-store/MOV-then-store roots, "
+           "table bases no roots, data roots shrink the block, no allocator no block)\n");
+}
 int main(void)
 {
     padding_and_rollback();
     relocation_growth();
+    code_strings_rule();
+    code_debug_and_block();
     switch_tables();
     switch_compiler_forms();
     push_all_stores();
