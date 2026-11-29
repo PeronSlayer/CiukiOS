@@ -37,7 +37,7 @@
 #include "i915_aperture_host.h"   /* round 8: the client's GTT maps (the kernel's map hooks) */
 #include <ciuki/fbdev.h>
 #include "tests/host/drm_transport_model.h"
-#include "mesa_window_refusal.h"
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 #define SW 128u   /* the leased mode and the GL drawable */

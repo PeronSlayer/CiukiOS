@@ -22,6 +22,7 @@ static struct input_event event(void)
 int main(void)
 {
     setvbuf(stdout,0,_IONBF,0);
+    assert(!i8042_buffers_reserve()); /* fx-bootmap3: kmain's reservation of the native controller */
     firmware_policy=true;
     input_serial_event(INPUT_BTN,INPUT_LEFT,1,11,10);
     struct input_event e=event(); assert(e.type==INPUT_BTN && e.value==1 && e.generation==11);

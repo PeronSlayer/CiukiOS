@@ -163,10 +163,22 @@ static __attribute__((noinline)) int fcb_service(struct dos_file *d,struct dos_f
     if (ah==0x10) {
         if (s->kind==DOS_FILE_REGULAR) {
             struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
-            e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
-            if (!e) e=((s->mode&0x4000) || dos_storage_private_close(s->table,s->handle)) ?
-                vfs_commit(s->table,s->handle) : dos_storage_close_status(s->table,s->handle);
-            if (!e) e=fcb_release(d,m);
+            bool commit=(s->mode&0x4000) || dos_storage_private_close(s->table,s->handle);
+            /* fx-dosclose: $FCB_Close copies the FCB date and time into the
+             * SFT and DOS_Close stamps the directory only for a written file
+             * ("File clean or device does not get stamped nor disk looked
+             * at", MS-DOS 4.0 FCBIO.ASM/CLOSE.ASM), so closing a clean file
+             * writes nothing and cannot fail on a failed volume. */
+            if (s->written) e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
+            if (!e) e=commit ? vfs_commit(s->table,s->handle) : dos_storage_close_status(s->table,s->handle);
+            /* As handle close: a failure the failed device can never undo
+             * still releases the FCB's SFT ($FCB_Close blasts a zero-count
+             * SFT after DOS_Close) and reports the write error once. */
+            if (e && fs_error_device(e) && dos_storage_close_final(s->table,s->handle,e)) {
+                uint8_t report=(s->mode&0x2000) ? DOS_FILE_CLOSE_NOCRIT : DOS_FILE_CLOSE_CRITICAL;
+                int released=fcb_release(d,m);
+                if (m->closed) d->close_report=report; else e=released;
+            } else if (!e) e=fcb_release(d,m);
             dos_storage_leave(&scope); if (e) goto fail; goto done;
         }
         if (!e) e=fcb_release(d,m); if (e) goto fail; goto done;
@@ -217,7 +229,9 @@ io_fail:
     if (!status) status=1;
     dos_file_error_from_fs(&p->error,e,writing); goto done;
 fail:
-    status=255; dos_file_error_from_fs(&p->error,e,false);
+    /* FCB calls report through AL=FFh and 59h here; a retired close reports
+     * its lost write as a write fault (fx-dosclose). */
+    status=255; dos_file_error_from_fs(&p->error,e,d->close_report!=0);
 done:
     if (loaded) write_guest(d,pointer,bytes,37+prefix);
     f->ax=(uint16_t)((f->ax&0xff00)|status); return 0;

@@ -530,12 +530,16 @@ static int cache_ata_faults(struct block_cache *c)
         if (ata_channel_discover(&f->channel) != 1) return -FS_EIO;
         struct ata_device *dev = &f->channel.devices[0];
         e = storage_cache_fault(c, &dev->block, storage_ata_inject, f, !!mode);
+        /* fx-ataerr: the refused WRITE (ABRT, retried by libata's EH) or
+         * FLUSH failed that request only: the delayed error reached the
+         * cache, the unit stays in service and the next read is issued. */
+        f->armed = false;
         uint64_t issued = f->channel.commands; uint8_t bytes[512];
         int next = dev->block.read(&dev->block, 0, 1, bytes);
         uint64_t later = f->channel.commands - issued;
-        rec_emit("cache", "DATA", "case=ata_quarantine owner=synthetic_ata generation=%u further_commands=%llu real_commands=%llu next=%d",
-                 dev->generation, later, ata_command_count()-real, next);
-        if (e || !dev->block.quarantined || later || next != -FS_EQUARANTINED || ata_command_count() != real) return -FS_EIO;
+        rec_emit("cache", "DATA", "case=ata_in_service owner=synthetic_ata generation=%u further_commands=%llu real_commands=%llu next=%d quarantined=%u",
+                 dev->generation, later, ata_command_count()-real, next, dev->block.quarantined);
+        if (e || dev->block.quarantined || !later || next || ata_command_count() != real) return -FS_EIO;
     }
     return 0;
 }

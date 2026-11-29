@@ -94,6 +94,16 @@ int ciukizip_comment(ciukizip *z, char *buf, size_t cap, size_t *len);
    position still advances, so callers may skip it and call ciukizip_next again. */
 int ciukizip_first(ciukizip *z, ciukizip_entry *e);
 int ciukizip_next(ciukizip *z, ciukizip_entry *e);
+/* fx-extractprogress: the modification time of the current entry from its extra fields,
+   with exactly the precedence of Info-ZIP UnZip 6.0 (process.c ef_scan_for_izux, used by
+   win32/win32.c): the extended timestamp 0x5455, else the Unix blocks 0x5855/0x000d when
+   no 0x5455/0x7855/0x7875 precedes them.  Read from the entry's LOCAL header (extra field and DOS
+   time), as UnZip's close_outfile does, never from the central record.  The NTFS field 0x000a is not read (UnZip 6.0 does not).
+   *found is 1 and *seconds the Unix UTC time (0 is a valid "found" value), or *found is 0:
+   the caller uses the DOS date and time.  *local_dos (may be NULL) is the LOCAL header's DOS
+   date/time (date<<16 | time, 0 when the local header is unreadable), the one UnZip converts
+   (dos_to_unix_time(G.lrec.last_mod_dos_datetime)) when no extra field gives a time. */
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found, uint32_t *local_dos);
 /* Locate by name (full length, any length <= CIUKIZIP_NAME_MAX); becomes current. */
 int ciukizip_locate(ciukizip *z, const char *name, int case_sensitive, ciukizip_entry *e);
 

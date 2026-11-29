@@ -84,6 +84,18 @@ int main(void)
     char tail[127];memset(tail,'x',125);tail[125]=0;startup.arguments=tail;
     assert(dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u))>0);
     startup.arguments="bad|host command";assert(dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+    /* fx-doslongpath: the owner's deep folder, typed as on the trial machine:
+     * the 65-character directory fits the 67-byte CDS; 67 characters would not. */
+    {
+        struct dosbox_startup deep={"D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D\\DUKE3D.EXE","",
+                                    "D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D",0,0};
+        events=dosbox_startup_keys(&deep,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
+        replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+        assert(!strcmp(explicit_text,"D:\nCD D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D\n"
+                                     "D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D\\DUKE3D.EXE\n"));
+        deep.directory="D:\\DLPDIR01\\DLPDIR02\\DLPDIR03\\DLPDIR04\\DLPDIR05\\DLPDIR06\\ABCDEF.GHI";   /* 67 */
+        assert(strlen(deep.directory)==67 && dosbox_startup_keys(&deep,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+    }
     /* fx-bc-dospipe (AX-17): a pipe types COMMAND.COM's own redirections to
      * the VM's pipe-bound names after the tail; FreeCOM's 256-byte line bound
      * holds. Before this lane the DOS Box had no pipe mode. */

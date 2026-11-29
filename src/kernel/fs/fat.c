@@ -71,6 +71,9 @@ struct fat_transaction {
     uint64_t open_group, last_published;
     bool undurable;
     uint16_t fill;
+    /* fx-dosclose round 3: sectors holding metadata (fat_metadata_sector):
+     * kept resident by the cache if their write is given up. */
+    uint16_t metadata;
     /* f1-89 Amendment 1 item 4: a data operation (its own chain and entry,
      * claimed clusters) gives the writer turn up while it waits for device
      * I/O and rebases on resume. free_synced: the view's free count at the
@@ -434,6 +437,20 @@ static int write_error(struct fat_volume *v, int e) {
     }
     return e;
 }
+/* fx-dosclose round 2 (Windows 98 model, docs/design/fat-metadata-write-
+ * behind.md "Write faults after round 2"): the result of a durability
+ * request whose captured frontier the cache finished with failed sectors
+ * abandoned after recording the hard error (completion.recorded). The
+ * requester gets the error; the volume stays writable, as Windows 98 keeps
+ * working after a disk write error and runs ScanDisk with Surface Scan at
+ * the next start (Resource Kit ch. 10, wrkc10_1.htm). Any other device
+ * error keeps write_error's revocation. */
+static int barrier_result(struct fat_volume *v, int e) {
+    if (!e || !fs_error_device(e) || !v->completion.recorded || v->completion.error!=e) return write_error(v,e);
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->cleanup_status && !*r->cleanup_status) *r->cleanup_status=e;
+    return e;
+}
 static int logical_admit(struct fat_volume *,unsigned);
 static int logical_hold(struct fat_volume *,unsigned *,unsigned);
 static void logical_retire(struct fat_volume *,unsigned *,unsigned);
@@ -507,6 +524,16 @@ static void census_mark(struct fat_volume *v, uint64_t s) {
     if (!(__atomic_fetch_or(&c->dirty[i/32],bit,__ATOMIC_ACQ_REL)&bit))
         __atomic_add_fetch(&c->pending,1,__ATOMIC_RELEASE);
 }
+/* fx-dosclose round 3: a sector the file system reads back as structure:
+ * the reserved area, every FAT copy and the fixed root directory (below
+ * data_sector), every write of a non-DATA publication stage (directory
+ * entries, chains, links, FSInfo, the FAT[1] flags), and the zeroed clusters
+ * of a new or grown directory (directory_fill). The cache keeps such a
+ * sector's image resident if its write is given up after a write fault
+ * (cache.h CACHE_LOST_RESIDENT); file data keeps MS-DOS's lost-buffer rule. */
+static bool fat_metadata_sector(const struct fat_volume *v, uint64_t s) {
+    return s<v->data_sector || v->publication_stage!=FAT_P_DATA || v->directory_fill;
+}
 static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     int interrupted=fs_request_check(); if (interrupted) return write_error(v,interrupted);
     if (v->transaction) {
@@ -529,11 +556,13 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
         if (i==t->count) {
             t->sectors[t->count++]=s;
             if (fill) t->fill|=(uint16_t)(1u<<i); else t->fill&=(uint16_t)~(1u<<i);
+            t->metadata&=(uint16_t)~(1u<<i);
             /* The resident bytes this image was built from: the caller read
              * them under the turn, and we have not published over them. */
             if (!cache_peek(v->cache,v->dev,v->start+s,tx_base(t,i))) t->based|=(uint16_t)(1u<<i);
             else t->based&=(uint16_t)~(1u<<i);
         } else if (!fill) t->fill&=(uint16_t)~(1u<<i);
+        if (fat_metadata_sector(v,s)) t->metadata|=(uint16_t)(1u<<i);
         memcpy(tx_image(t,i),b,512); v->publication_pending=true;
         /* The block queue applies its measured-service command cap. At most
          * 8 KiB of cached images are published in one short CPU-only turn. */
@@ -550,6 +579,7 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     v->write_credit=v->credit;
     e=v->preparing ? blkdev_request(v->dev,BLK_WRITE,v->start+s,1,(void *)b,BLK_BACKGROUND,v->publication_frontier) :
         v->dev->logical ? logical_device(v,BLK_WRITE,v->start+s,1,(void *)b) :
+        fat_metadata_sector(v,s) ? cache_write_metadata(v->cache,v->dev,v->start+s,b,v->write_behind ? (unsigned)write_stage(v) : 0u) :
         v->write_behind ? cache_write_ordered(v->cache,v->dev,v->start+s,b,write_stage(v)) :
         cache_write(v->cache,v->dev,v->start+s,b);
     if (v->dev->logical || v->preparing) blkdev_fat_changed(v->dev); /* even a failed write may have landed */
@@ -575,10 +605,11 @@ static int barrier(struct fat_volume *v) {
             .generation=v->dev->media_generation,.error=e,.incomplete=e!=0};
     }
     if (v->publication_pending) {
-        if (!e) { v->publication_durable=v->publication_count; v->publication_pending=false; }
+        /* fx-dosclose round 2: a recorded fault finished the frontier. */
+        if (!e || v->completion.recorded) { v->publication_durable=v->publication_count; v->publication_pending=false; }
         if (v->publication_observer) v->publication_observer(v->publication_ctx,v->publication_group,v->publication_stage,e ? 'E' : 'B',e);
     }
-    return write_error(v,e);
+    return barrier_result(v,e);
 }
 static void identity_changed(struct fat_volume *v, const struct fat_entry *before,
                              const struct fat_entry *after, enum fat_identity_change why) {
@@ -722,7 +753,14 @@ static int set_clean_copy_durable(struct fat_volume *v, unsigned f, bool clean) 
     uint8_t b[4]; int e=fat_bytes(v,f,offset(v,1),b,n,false);
     if (e) return write_error(v,e);
     uint32_t x=n==4 ? fs_rd32(b) : fs_rd16(b);
-    x=clean ? x|cleanbit(v)|errorbit(v) : x&~cleanbit(v);
+    /* fx-dosclose round 2: a hard error recorded in this session survives
+     * the clean shutdown: Windows 98 sets the clean bit when it exits
+     * properly and runs ScanDisk with Surface Scan for the hard-error bit
+     * (Resource Kit ch. 10, wrkc10_6.htm, "Hard Sector Error"). */
+    struct cache_fault_state faults={0};
+    bool hard=clean && !v->dev->logical && !v->preparing && !cache_fault_state(v->cache,v->dev,&faults) && faults.marked;
+    x=clean ? x|cleanbit(v)|(hard ? 0 : errorbit(v)) : x&~cleanbit(v);
+    if (hard) x&=~errorbit(v);
     if (n==4) fs_wr32(b,x); else fs_wr16(b,(uint16_t)x);
     if ((e=fat_bytes(v,f,offset(v,1),b,n,true)) || (e=barrier(v))) return e;
     return 0;
@@ -737,6 +775,19 @@ static int set_clean(struct fat_volume *v, bool clean) {
         int e=set_clean_copy(v,f,clean); if (e) return e;
     }
     return 0;
+}
+/* fx-dosclose round 2: where the cache records a write fault for ScanDisk:
+ * FAT[1] HrdErrBitMask in every FAT copy (Microsoft FAT specification;
+ * Windows 98 Resource Kit ch. 10 "Hard Sector Error"). FAT12 has no such bit,
+ * so a FAT12 volume keeps the sticky error and its revocation. Registered
+ * when a physical volume becomes writable on a cache whose owner (the
+ * storage service) asks for it; withdrawn at unmount. */
+static void fault_mark_register(struct fat_volume *v) {
+    if (!v->cache || !v->cache->write_faults || v->dev->logical || v->preparing || !errorbit(v) || !v->fats) return;
+    struct cache_fault_mark m={.copies=v->fats<CACHE_FAULT_COPIES ? v->fats : CACHE_FAULT_COPIES,
+        .offset=(uint16_t)(offset(v,1)%512),.bytes=(uint8_t)(v->type/8),.clear=errorbit(v)};
+    for (unsigned f=0;f<m.copies;f++) m.lba[f]=v->start+v->reserved+(uint64_t)f*v->fat_sectors+offset(v,1)/512;
+    (void)cache_fault_mark(v->cache,v->dev,&m);
 }
 /* fx-usbstick round 2: quick removal of removable media (storage.h
  * STORAGE_QUIET_MS). Microsoft FastFAT, Windows-driver-samples
@@ -1408,7 +1459,11 @@ static int zero_chain(struct fat_volume *v, uint32_t c) {
     int stage_error=publication_stage(v,FAT_P_DATA); if (stage_error) return stage_error;
     uint8_t b[512]; memset(b,0,sizeof(b));
     for (uint32_t i=0;i<v->clusters;i++) {
-        for (unsigned s=0;s<v->spc;s++) { int e=writesec(v,cluster_sector(v,c)+s,b); if (e) return e; }
+        /* Only directories are zeroed here (fx-dosclose round 3). */
+        for (unsigned s=0;s<v->spc;s++) {
+            v->directory_fill=true; int e=writesec(v,cluster_sector(v,c)+s,b); v->directory_fill=false;
+            if (e) return e;
+        }
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return write_error(v,e);
         if (eoc(v,n)) return barrier(v); if (!valid(v,n)) return corrupt(v,"chain_link",n); c=n;
     }
@@ -1488,8 +1543,9 @@ static int finish_directory_growth(struct fat_volume *v, uint32_t tail, uint32_t
      * a previous transaction may have lost its durability wait to a retryable
      * cancellation. This transaction must own a real barrier of its own. */
     uint8_t zero[512]={0};
-    if ((e=publication_stage(v,v->write_behind ? FAT_P_NAMES : FAT_P_DATA)) ||
-        (e=writesec(v,cluster_sector(v,next),zero))) return e;
+    if ((e=publication_stage(v,v->write_behind ? FAT_P_NAMES : FAT_P_DATA))) return e;
+    v->directory_fill=true; e=writesec(v,cluster_sector(v,next),zero); v->directory_fill=false;
+    if (e) return e;
     return barrier(v);
 }
 /* A live caller may retry after a timeout without remounting. Do not let
@@ -3039,6 +3095,44 @@ int fat_scan(struct fat_volume *v) {
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
     return e;
 }
+/* fx-inuse round 3: the restart pins (struct fat_volume pin_slots). A slot
+ * record names its object while the entry there has the recorded first
+ * cluster, creation stamp and directory bit. */
+static bool pin_names(const struct fat_pin_slot *p,const struct fat_entry *e)
+{
+    return p->parent==e->parent && p->index==e->index && p->first==e->first && p->dir==((e->attr&FAT_ATTR_DIR)!=0) &&
+           p->create_date==e->times.create_date && p->create_time==e->times.create_time &&
+           p->create_tenths==e->times.create_tenths;
+}
+/* A pinned file stays where it is: moving its chain changes the first
+ * cluster its restart identity binds. */
+static bool defrag_pinned_file(const struct fat_volume *v,const struct fat_entry *file)
+{
+    for(unsigned i=0;v->pin_slots && i<v->pin_slot_count;i++) if(pin_names(&v->pin_slots[i],file)) return true;
+    return false;
+}
+/* A directory relocation gives the directory a new first cluster: a pinned
+ * folder's identity, and the parent half of every pinned entry's slot in it. */
+static bool defrag_pinned_dir(const struct fat_volume *v,uint32_t first)
+{
+    for(unsigned i=0;v->pin_slots && i<v->pin_slot_count;i++) {
+        const struct fat_pin_slot *p=&v->pin_slots[i];
+        if(p->parent==first || (p->dir && p->first==first)) return true;
+    }
+    return false;
+}
+void fat_pin_moved(struct fat_volume *v,const struct fat_entry *before,const struct fat_entry *after)
+{
+    if(!v || !before || !after || !v->pin_slots) return;
+    for(unsigned i=0;i<v->pin_slot_count;i++) {
+        struct fat_pin_slot *p=&v->pin_slots[i];
+        if(p->moved ? p->moved_parent!=before->parent || p->moved_index!=before->index : !pin_names(p,before)) continue;
+        /* the object itself moved: first cluster, stamp and kind are unchanged */
+        if(after->first!=p->first || ((after->attr&FAT_ATTR_DIR)!=0)!=p->dir || after->times.create_date!=p->create_date ||
+           after->times.create_time!=p->create_time || after->times.create_tenths!=p->create_tenths) continue;
+        p->moved_parent=after->parent; p->moved_index=after->index; p->moved=true;
+    }
+}
 #include "fat_defrag_compact.inc"
 
 static int reject(struct fat_volume *v, const char *why) { v->diagnostic=why; v->mounted=false; return -FS_EINVAL; }
@@ -3290,6 +3384,7 @@ static int enable_write(struct fat_volume *v) {
     v->dirty_preserved=v->skip_recovery && recover;
     v->ro_reasons=0; v->readonly=false; v->writable_session=true;
     if ((e=set_clean(v,false))) return e;
+    fault_mark_register(v);
     v->diagnostic=v->dirty_preserved ? "writable; ScanDisk skipped; dirty indication kept" :
         v->dirty_recovered ? "dirty_recovered" : "read gate passed; writable";
     return 0;
@@ -3593,6 +3688,7 @@ int fat_enable_write_removable(struct fat_volume *v) {
     /* A clean medium is marked in use, so removal without Safely Remove is
      * detectable at the next insertion (FAT spec ClnShutBitMask). */
     if (!dirty && (e=set_clean(v,false))) { v->repair_ms=fs_now_ms()-began; return e; }
+    fault_mark_register(v);
     v->repair_ms=fs_now_ms()-began;
     v->diagnostic=dirty ? "removable writable; dirty indication kept" : "removable writable";
     return 0;
@@ -3601,7 +3697,7 @@ int fat_consistent(struct fat_volume *v) {
     if (!v->mounted) return -FS_EINVAL;
     int e=v->dev->logical ? 0 : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (v->readonly) return v->writable_session ? -FS_EROFS : 0;
-    return write_error(v,barrier(v));
+    return barrier_result(v,barrier(v));
 }
 int fat_commit(struct fat_volume *v) {
     int committed=fat_consistent(v);
@@ -3610,8 +3706,9 @@ int fat_commit(struct fat_volume *v) {
         committed=v->io_window && !v->preparing ?
             v->io_window(v->io_window_ctx,v,false,v->logical_commit,v->logical_commit_ctx) :
             v->logical_commit(v->logical_commit_ctx);
+        return write_error(v,committed);
     }
-    return write_error(v,committed);
+    return barrier_result(v,committed);
 }
 int fat_unmount(struct fat_volume *v) {
     if (!v->mounted) return 0;
@@ -3636,6 +3733,7 @@ int fat_unmount(struct fat_volume *v) {
             v->unmount_phase++;
         }
     }
+    if (!v->dev->logical && !v->preparing) (void)cache_fault_mark(v->cache,v->dev,0);
     defrag_redo_forget(v);v->mounted=false; return 0;
 }
 
@@ -3706,6 +3804,10 @@ static void transaction_merge(struct fat_volume *v) {
 static int transaction_durable(struct fat_volume *v) {
     struct fat_transaction *t=v->transaction;
     int e=cache_barrier_record(v->cache,v->dev,&v->completion);
+    /* fx-dosclose round 2: the frontier was finished after a recorded write
+     * fault (hard-error mark durable, failed sectors abandoned): ordering
+     * proceeds; the loss is reported to its owners at close. */
+    if (e && v->completion.recorded && v->completion.error==e) e=0;
     if (!e) {
         t->dependency=t->last_published; t->durable_group=v->publication_group;
         t->undurable=false; t->open_group=0;
@@ -3788,6 +3890,7 @@ retry:
     if (e) return e;
     if (merging) transaction_merge(v);
     reservation.group_hint=t->open_group;
+    reservation.metadata=t->metadata;   /* fx-dosclose round 3 */
     if (!v->write_behind) reservation.ordered_stage=0;
     for (;;) {
         e=transaction_enter(t);
@@ -3890,7 +3993,7 @@ retry:
     }
     cache_release(&reservation);
     if (suspended) transaction_resume(t);
-    if (!e) { t->count=0; t->fill=0; t->based=0; if (durable) v->publication_pending=false; }
+    if (!e) { t->count=0; t->fill=0; t->based=0; t->metadata=0; if (durable) v->publication_pending=false; }
     return write_error(v,e);
 }
 /* fx-q3io: a publication's reservation, merge and cache publication are
@@ -4098,7 +4201,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
         e=cache_error(v->cache,v->dev);
         if (!e) e=v->readonly ? (v->writable_session ? -FS_EROFS : 0) :
             cache_barrier_record(v->cache,v->dev,&v->completion);
-        if (e) e=write_error(v,e);
+        if (e) e=barrier_result(v,e);
         break;
     default: e=-FS_EINVAL; break;
     }
@@ -4306,6 +4409,7 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
     if (selected) file=*selected;
     else { e=defrag_walk(v,0,ordinal,&file,NULL); if (e) return e; }
     if (!file.size || !file.first) return 0;
+    if (defrag_pinned_file(v,&file)) return 0;   /* fx-inuse round 3: a pending restart job binds it */
     uint32_t count; bool fragmented;
     if ((e=defrag_chain(v,file.first,&count,&fragmented,0,0))) return e;
     if (path_equal(file.alias,START_LOG) || path_equal(file.alias,DF_LOG)) return 0;

@@ -223,6 +223,7 @@ python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
+nice -n 19 python3 -B "$root/tests/host/test_nv2d_rom.py"
 # Nouveau DDX source inventory and driver-owned EXA pixmap prerequisites.
 nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
 python3 -B "$root/tests/host/test_riva128.py"
@@ -464,6 +465,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_sync_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/kernel_sync_test"
 "$out/kernel_sync_test"
+
+# fx-irqchain round 3: the reader of `[irq] quarantined` (mode=poll = line
+# disabled, devices polled; mode=masked / no mode = devices lost) and the
+# kernel's record formats it reads.
+python3 -B "$root/tests/host/test_irq_records.py"
 python3 -B "$root/tests/host/test_registry_rollback.py"
 # fx-5 follow-up: cross-object kmutex nestings keep their explicit levels.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
@@ -544,9 +550,15 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr; do
     "$out/ata_test" "$family"
 done
+# fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
+python3 -B "$root/tests/host/ata_eh_sources_test.py"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
+    -I "$root/src/kernel/include" "$root/tests/host/ata_eh_unit_test.c" "$root/src/kernel/drivers/ata_eh.c" \
+    -o "$out/ata_eh_unit_test"
+"$out/ata_eh_unit_test"
 
 # fx-sata: real register/packet engines, native ownership and pinned donor tables.
 bash "$root/tests/host/sata_run.sh"
@@ -1445,6 +1457,10 @@ bash "$root/tests/host/usb/ehci_run.sh"
 
 # F6: production ownership/queues and three register-level NIC models.
 bash "$root/tests/host/net/run.sh"
+# fx-dukeirq r2: DOS VM side of F6 (bridge, NE2000 and its level IRQ line,
+# IPX, tap, ports, NETID, virtual IRQ, MSCDEX, lifecycle, process exit).
+# Not run here before, it went stale after fx-bootmap and fx-folderids.
+bash "$root/tests/host/vm/run.sh"
 python3 "$root/tests/host/lwip/workspace_run.py"
 python3 "$root/tests/host/lwip/run.py" --case fx-bootmap
 python3 "$root/tests/host/lwip/fd_run.py" --frame

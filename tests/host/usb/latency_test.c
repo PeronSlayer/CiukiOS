@@ -5,6 +5,7 @@
 #define main usb_model_main
 #include "usb_test.c"
 #undef main
+#include <ciuki/boot_buffers.h>   /* i8042_buffers_reserve (fx-bootmap3) */
 volatile uint64_t g_ticks;
 /* No native PS/2 device is active in this merged-queue fixture. Any attempt
  * to enter its command mutex would cross the fake hardware boundary. */
@@ -149,6 +150,9 @@ static void fixture(bool ohci,unsigned frame_ms,unsigned gap,unsigned phase,bool
 }
 int main(void)
 {
+    /* fx-bootmap3: the merged queue's controller is kmain's i8042_buffers_reserve()
+     * backing; without it every USB key and pointer event is dropped. */
+    assert(!i8042_buffers_reserve());
     for (unsigned hc=0;hc<2;hc++) {
         for (unsigned phase=0;phase<10;phase++) fixture(hc,1,0,phase,false,40);
         fixture(hc,4,0,3,false,40);fixture(hc,1,9,3,false,40);fixture(hc,4,9,3,false,40);

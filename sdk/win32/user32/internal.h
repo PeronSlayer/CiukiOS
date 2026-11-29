@@ -286,6 +286,12 @@ struct u32_thread {
   DWORD idle_examined;
   BOOL dde_active; /* synchronous DDE modal transaction on this task */
   BOOL session_active;
+  /* fx-deskfocus round 3: WM_ACTIVATEAPP is per thread (Wine 10.0
+   * win32u/input.c set_active_window: old_thread != new_thread), and a
+   * capture a background thread input asked for waits in its thread
+   * (input.c u32_capture_of). */
+  BOOL app_active;
+  HWND dormant_capture;
   BOOL session_deferred;
   DWORD id;
   HANDLE imm_default;
@@ -646,6 +652,8 @@ void u32_pointer_state_seen(DWORD wire, DWORD flags);
 /* fx-deskfocus: the desktop released or reduced a window's pointer state itself;
  * the clip, relative and exclusive records follow (input.c). */
 void u32_pointer_state_lost(struct u32_window *, DWORD flags);
+HWND u32_capture_of(struct u32_thread *);   /* fx-deskfocus round 3 */
+void u32_app_inactive(HWND);
 void u32_activate(struct u32_window *, BOOL, BOOL);
 void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);

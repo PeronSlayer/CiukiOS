@@ -24,6 +24,9 @@ struct disk {
     uint8_t *fat;
     _Atomic(bool) hold, entered;
     bool fail_write, replace_media;
+    /* fx-ataerr round 2: a bad sector (the prefix before it is reported as
+     * completed, blk_request_partial) and the failfast reads seen. */
+    bool bad_set; uint64_t bad; unsigned failfast_reads;
 };
 static uint8_t pattern(uint64_t sector) { return (uint8_t)(sector*37+19); }
 static int disk_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
@@ -40,6 +43,13 @@ static int disk_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     atomic_store(&m->entered,true);
     while (atomic_load(&m->hold)) { struct timespec t={0,100000}; nanosleep(&t,0); }
     if (m->fat && lba>=33) m->data_commands++;
+    if (blk_request_failfast && blk_request_failfast()) m->failfast_reads++;
+    if (m->bad_set && m->bad>=lba && m->bad-lba<n) {
+        uint32_t good=(uint32_t)(m->bad-lba);
+        for (unsigned i=0;i<good;i++) memset((uint8_t *)buf+i*512,pattern(lba+i),512);
+        if (blk_request_partial) blk_request_partial(good);
+        return -FS_EIO;
+    }
     for (unsigned i=0;i<n;i++) {
         if (m->fat && lba+i>=1 && lba+i<33) memcpy((uint8_t *)buf+i*512,m->fat+(lba+i-1)*512,512);
         else memset((uint8_t *)buf+i*512,pattern(lba+i),512);
@@ -535,9 +545,31 @@ static void performance_settings(void)
     g30_performance=system_perf_default();
     puts("PASS G30B file-system roles: dirty-age deadlines and None/16/32/64 KiB read-ahead on production cache");
 }
+/* fx-ataerr round 2: a speculative read is a failfast read-ahead (REQ_RAHEAD);
+ * the blocks it completed before a bad sector stay cached as read-ahead. */
+static void prefetch_partial(void) {
+    struct block_cache c; struct disk m; struct cache_stream s={0}; init_disk(&m);
+    CHECK(!cache_init(&c,8*MIB) && !cache_adaptive_enable(&c,28672));
+    /* Sequential demand reads until the stream queues a read-ahead window. */
+    uint64_t offset=0;
+    for (unsigned i=0;i<16 && !s.pending;i++,offset+=4096) stream_read(&c,&m,&s,offset,4096);
+    CHECK(s.pending>2);
+    uint64_t first=s.lba;
+    m.bad_set=true; m.bad=first+2;
+    uint64_t spec=m.speculative; unsigned ff=m.failfast_reads;
+    while (cache_prefetch_tick(&c)) { }
+    CHECK(m.speculative>spec && m.failfast_reads>ff && m.failfast_reads-ff==m.speculative-spec);
+    m.bad_set=false;
+    uint8_t buf[512]; uint64_t commands=m.commands;
+    CHECK(!cache_read(&c,&m.dev,first,buf) && !cache_read(&c,&m.dev,first+1,buf) && m.commands==commands && buf[0]==pattern(first+1));
+    CHECK(!cache_read(&c,&m.dev,first+2,buf) && m.commands==commands+1 && buf[0]==pattern(first+2));
+    unsigned demand_ff=m.failfast_reads; CHECK(!cache_read(&c,&m.dev,200000,buf) && m.failfast_reads==demand_ff);
+    cache_stream_close(&s); cache_destroy(&c); end_disk(&m);
+    puts("PASS fx-ataerr round 2 prefetch: speculative reads are failfast; the blocks before a bad sector stay cached, the bad one is read on demand");
+}
 int main(int argc,char **argv) {
     CHECK(argc==2); setvbuf(stdout,0,_IONBF,0);
-    performance_settings(); global_reclaim_hook(); profiles(); dirty_prefetch_hit(); policy_edges(); speculative_cap(); sequential(4096); sequential(16384); fat_sequential(4096); fat_sequential(16384); same_stream_join(); cancellation(); random_reads(); vfs_eof(argv[1]); vfs_close_retirement(argv[1]);
+    performance_settings(); global_reclaim_hook(); profiles(); dirty_prefetch_hit(); policy_edges(); speculative_cap(); sequential(4096); sequential(16384); fat_sequential(4096); fat_sequential(16384); same_stream_join(); cancellation(); random_reads(); prefetch_partial(); vfs_eof(argv[1]); vfs_close_retirement(argv[1]);
     puts("PASS C4 adaptive cache and stream read-ahead");
     return 0;
 }

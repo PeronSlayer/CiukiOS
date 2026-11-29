@@ -28,18 +28,31 @@ struct disk {
     uint64_t order[128]; unsigned calls, sizes[128];
     unsigned delay_ms; bool fail, cancel_issued, cleanup_issued, dma;
     uint64_t frontier; enum blk_priority priority;
+    /* fx-ataerr round 2: a bad sector; the command transfers the sectors
+     * before it and fails (partial: reports them as SCSI sd does);
+     * quarantine_on_bad: the device is disabled by that failure. failfast:
+     * what blk_request_failfast told each call. */
+    bool bad, partial, quarantine_on_bad; uint64_t bad_lba; bool failfast[128];
 };
 static int transfer(struct blkdev *d,uint64_t lba,uint32_t n,void *buf,bool write) {
     struct disk *m=d->ctx;
     if (check_request_timeout) assert(m->queue.active->timeout==30000);
     assert(n<=128 && lba*512+n*512<=sizeof(m->data));
     unsigned call=m->calls++; assert(call<128); m->order[call]=lba; m->sizes[call]=n;
-    m->frontier=m->queue.active->frontier; m->priority=m->queue.active->priority;
+    if (d->queue) { m->frontier=m->queue.active->frontier; m->priority=m->queue.active->priority; }
     if (m->cleanup_issued) assert(blk_request_pool_host_cleanup()==-FS_EBUSY);
     if (fake_clock) clock_ms+=m->delay_ms;
     else if (m->delay_ms) { struct timespec t={0,(long)m->delay_ms*1000000}; nanosleep(&t,0); }
     if (m->cancel_issued) blk_queue_cancel_device(&m->queue,d);
+    m->failfast[call]=blk_request_failfast && blk_request_failfast();
     if (m->fail) return -FS_EIO;
+    if (m->bad && m->bad_lba>=lba && m->bad_lba-lba<n) {
+        uint32_t good=(uint32_t)(m->bad_lba-lba);
+        if (write) memcpy(m->data+lba*512,buf,good*512u); else memcpy(buf,m->data+lba*512,good*512u);
+        if (m->quarantine_on_bad) d->quarantined=true;
+        if (m->partial && blk_request_partial) blk_request_partial(good);
+        return -FS_EIO;
+    }
     if (m->dma) d->stats.dma++; else d->stats.pio++;
     if (write) memcpy(m->data+lba*512,buf,n*512); else memcpy(buf,m->data+lba*512,n*512);
     return 0;
@@ -285,6 +298,90 @@ static void aged_split(void) {
     assert(!blk_queue_destroy(&m.queue));
     puts("PASS an aged bulk request earns one command; splitting still admits the next demand read");
 }
+/* fx-ataerr round 2: partial completion (Linux v6.12 drivers/scsi/sd.c
+ * sd_completed_bytes, scsi_lib.c scsi_io_completion, blk-mq.c
+ * blk_update_request) and read-ahead failfast (blk-mq.c
+ * blk_mq_bio_to_request: REQ_RAHEAD -> REQ_FAILFAST_MASK). */
+static void pattern(struct disk *m) { for (unsigned i=0;i<sizeof(m->data);i++) m->data[i]=(uint8_t)(i*7+i/512); }
+static void partial_completion(void) {
+    static uint8_t b[65536],w[65536]; uint32_t done;
+    /* A 16-sector read whose 12th sector is bad: 11 sectors complete. */
+    struct disk m; init(&m); pattern(&m); m.bad=true; m.partial=true; m.bad_lba=111;
+    memset(b,0,sizeof(b));
+    assert(blkdev_request_ex(&m.dev,BLK_READ,100,16,b,BLK_DEMAND,0,0,&done)==-FS_EIO && done==11);
+    assert(!memcmp(b,m.data+100*512,11*512) && m.calls==1);
+    /* Without a reported prefix the request completes nothing. */
+    m.partial=false;
+    assert(blkdev_request_ex(&m.dev,BLK_READ,100,16,b,BLK_DEMAND,0,0,&done)==-FS_EIO && !done);
+    /* The bad sector first: nothing completed; a success reports every sector. */
+    m.partial=true; m.bad_lba=100;
+    assert(blkdev_request_ex(&m.dev,BLK_READ,100,16,b,BLK_DEMAND,0,0,&done)==-FS_EIO && !done);
+    assert(!blkdev_request_ex(&m.dev,BLK_READ,120,16,b,BLK_DEMAND,0,0,&done) && done==16);
+    /* A write: the sectors before the bad one reached the medium. */
+    for (unsigned i=0;i<sizeof(w);i++) w[i]=(uint8_t)(0xc3^i);
+    m.bad_lba=205;
+    assert(blkdev_request_ex(&m.dev,BLK_WRITE,200,16,w,BLK_BACKGROUND,0,0,&done)==-FS_EIO && done==5);
+    assert(!memcmp(m.data+200*512,w,5*512) && m.data[205*512]!=w[5*512]);
+    /* Split commands: the first 8 sectors complete, then 3 of the second. */
+    blk_queue_set_limits(&m.queue,4096,4096); unsigned calls=m.calls; m.bad_lba=111;
+    assert(blkdev_request_ex(&m.dev,BLK_READ,100,16,b,BLK_DEMAND,0,0,&done)==-FS_EIO && done==11);
+    assert(m.calls==calls+2 && m.sizes[calls]==8 && m.sizes[calls+1]==8);
+    blk_queue_set_limits(&m.queue,65536,0); m.queue.limit_bytes=65536;
+    /* A device disabled by the failure (ata_gen_ata_sense: NOT READY, no
+     * information field) completes nothing. */
+    m.quarantine_on_bad=true;
+    assert(blkdev_request_ex(&m.dev,BLK_READ,100,16,b,BLK_DEMAND,0,0,&done)==-FS_EIO && !done);
+    m.dev.quarantined=false; m.quarantine_on_bad=false;
+    assert(!blk_queue_destroy(&m.queue));
+    /* Two merged requests (one shared pin): a bad sector in the second
+     * completes the first, as a bio inside good_bytes; a bad sector in the
+     * first fails both and keeps the first's prefix. */
+    for (unsigned where=0;where<2;where++) {
+        init(&m); pattern(&m); m.bad=true; m.partial=true; m.bad_lba=where ? 21 : 23;
+        struct mm_pin token={.generation=7,.ticket=1};
+        memset(b,0,2048);
+        struct blk_request *a=prepare(&m,BLK_READ,20,1024,b,BLK_DEMAND,1);
+        struct blk_request *r=prepare(&m,BLK_READ,22,1024,b+1024,BLK_DEMAND,1);
+        a->pin_owner=&token; r->pin_owner=&token;
+        assert(!blk_request_submit(a) && !blk_request_submit(r));
+        assert(blk_queue_run_one(&m.queue) && m.queue.stats.merged==1 && m.calls==1 && m.sizes[0]==4);
+        if (!where) {
+            assert(a->result==0 && a->bytes==1024 && r->result==-FS_EIO && r->bytes==512);
+            assert(!memcmp(b,m.data+20*512,1536));
+        } else {
+            assert(a->result==-FS_EIO && a->bytes==512 && r->result==-FS_EIO && !r->bytes);
+            assert(!memcmp(b,m.data+20*512,512));
+        }
+        drop(a,a->result); drop(r,-FS_EIO);
+        assert(!blk_queue_destroy(&m.queue));
+    }
+    /* A device without a queue executes in the caller: the same prefix. */
+    init(&m); pattern(&m); m.bad=true; m.partial=true; m.bad_lba=303; m.dev.queue=0;
+    assert(blkdev_request_ex(&m.dev,BLK_READ,300,8,b,BLK_DEMAND,0,0,&done)==-FS_EIO && done==3);
+    assert(!memcmp(b,m.data+300*512,3*512));
+    assert(!blk_queue_destroy(&m.queue));
+    puts("PASS fx-ataerr round 2 partial completion: the prefix before a bad sector completes (read data, written sectors, split commands, merged requests, no queue); nothing without a report or on a disabled device");
+}
+static int failfast_forward(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
+    return blkdev_request_ex(d->ctx,BLK_READ,lba,n,buf,BLK_DEMAND,0,0,0);
+}
+static void read_ahead_failfast(void) {
+    struct disk m; init(&m); uint8_t b[4096];
+    assert(!blkdev_request(&m.dev,BLK_READ,0,1,b,BLK_SPECULATIVE,0) && m.failfast[0]);
+    assert(!blkdev_request(&m.dev,BLK_READ,0,1,b,BLK_DEMAND,0) && !m.failfast[1]);
+    assert(!blkdev_request_ex(&m.dev,BLK_READ,0,8,b,BLK_DEMAND,0,BLKDEV_FAILFAST,0) && m.failfast[2]);
+    assert(!blkdev_request_ex(&m.dev,BLK_WRITE,0,1,b,BLK_BACKGROUND,0,BLKDEV_FAILFAST,0) && !m.failfast[3]);
+    assert(!blkdev_request(&m.dev,BLK_READ,0,1,b,BLK_BACKGROUND,0) && !m.failfast[4]);
+    /* A stacked read: the inner request of a read-ahead stays one. */
+    struct blkdev view={.read=failfast_forward,.capacity=100,.sector_size=512,.ctx=&m.dev,.media_generation=7};
+    assert(!blkdev_request(&view,BLK_READ,0,1,b,BLK_SPECULATIVE,0) && m.failfast[5]);
+    assert(!blkdev_request(&view,BLK_READ,0,1,b,BLK_DEMAND,0) && !m.failfast[6]);
+    /* Outside an executing request the seam answers false. */
+    assert(!blk_request_failfast());
+    blk_request_partial(3); /* no execution: ignored */
+    assert(!blk_queue_destroy(&m.queue));
+    puts("PASS fx-ataerr round 2 read-ahead: speculative reads and BLKDEV_FAILFAST reads are failfast (REQ_RAHEAD), demand/background reads and writes are not, a stacked read inherits it");
+}
 static void pool_cleanup(void) {
     assert(!blk_request_pool_host_cleanup());
     for (unsigned cycle=0;cycle<2;cycle++) {
@@ -406,4 +503,4 @@ int main(void) {
     queue_expiry_orderings();
     caller_deadline_isolation();
     urgent_readers();
-    background_readers(); pool_bounds(); priorities(); merging(); faults(); pinned_limits(); telemetry(); calldown(); aged_split(); service_telemetry(); idle_telemetry(); idle_feedback_hour(); pool_cleanup(); return 0; }
+    background_readers(); pool_bounds(); priorities(); merging(); faults(); pinned_limits(); telemetry(); calldown(); aged_split(); service_telemetry(); idle_telemetry(); idle_feedback_hour(); partial_completion(); read_ahead_failfast(); pool_cleanup(); return 0; }

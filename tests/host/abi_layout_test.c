@@ -1529,6 +1529,9 @@ _Static_assert(DESK_NATIVE_TOPMOST_MENU==2u,"fx-topmost menu flag");
 _Static_assert(DESK_NATIVE_FLAGS==3u,"fx-topmost valid flags");
 _Static_assert(DU_WINDOW_TOPMOST==1u,"fx-topmost toolkit band flag");
 _Static_assert(DU_WINDOW_TOPMOST_MENU==2u,"fx-topmost toolkit menu flag");
+_Static_assert(DESK_NATIVE_DETACHED==8u,"fx-extractprogress detached window flag");
+_Static_assert(DESK_NATIVE_VALID==(DESK_NATIVE_FLAGS|DESK_NATIVE_DETACHED),"fx-extractprogress valid native flags");
+_Static_assert(DU_WINDOW_DETACHED==DESK_NATIVE_DETACHED,"fx-extractprogress toolkit detached flag");
 _Static_assert(DU_THUMBS == 4,"fx-thumbnails appended view value");
 /* fx-files-nav: additive native toolkit layout, no kernel/wire record changes. */
 _Static_assert(sizeof(((struct du_widget *)0)->no_tabstop)==1,"fx-tabnav no_tabstop width");
@@ -2801,6 +2804,31 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_compression_step.total", __builtin_offsetof(struct ciuki_compression_step, total), 24u},
     {"offsetof.ciuki_compression_step.units", __builtin_offsetof(struct ciuki_compression_step, units), 32u},
     {"offsetof.ciuki_compression_step.state", __builtin_offsetof(struct ciuki_compression_step, state), 36u},
+    {"constant.CIUKI_FILE_INFO_HOLDER", CIUKI_FILE_INFO_HOLDER, 5u},
+    {"constant.CIUKI_HOLDER_NONE", CIUKI_HOLDER_NONE, 0u},
+    {"constant.CIUKI_HOLDER_OPEN", CIUKI_HOLDER_OPEN, 1u},
+    {"constant.CIUKI_HOLDER_CWD", CIUKI_HOLDER_CWD, 2u},
+    {"constant.CIUKI_HOLDER_LEGACY", CIUKI_HOLDER_LEGACY, 3u},
+    {"constant.CIUKI_HOLDER_LEGACY_CWD", CIUKI_HOLDER_LEGACY_CWD, 4u},
+    {"constant.CIUKI_HOLDER_DELETE", CIUKI_HOLDER_DELETE, 5u},
+    {"constant.CIUKI_HOLDER_REFERENCE", CIUKI_HOLDER_REFERENCE, 6u},
+    {"constant.CIUKI_HOLDER_PIN", CIUKI_HOLDER_PIN, 7u},
+    {"constant.CIUKI_HOLDER_ERROR", CIUKI_HOLDER_ERROR, 8u},
+    {"constant.CIUKI_HOLDER_OWNER_UNKNOWN", CIUKI_HOLDER_OWNER_UNKNOWN, 0u},
+    {"constant.CIUKI_HOLDER_OWNER_NATIVE", CIUKI_HOLDER_OWNER_NATIVE, 1u},
+    {"constant.CIUKI_HOLDER_OWNER_WIN32", CIUKI_HOLDER_OWNER_WIN32, 2u},
+    {"constant.CIUKI_HOLDER_OWNER_DOS", CIUKI_HOLDER_OWNER_DOS, 3u},
+    {"constant.CIUKI_HOLDER_OWNER_KERNEL", CIUKI_HOLDER_OWNER_KERNEL, 4u},
+    {"sizeof.ciuki_file_holder", sizeof(struct ciuki_file_holder), 104u},
+    {"alignof.ciuki_file_holder", _Alignof(struct ciuki_file_holder), 4u},
+    {"offsetof.ciuki_file_holder.version", __builtin_offsetof(struct ciuki_file_holder, version), 0u},
+    {"offsetof.ciuki_file_holder.size", __builtin_offsetof(struct ciuki_file_holder, size), 4u},
+    {"offsetof.ciuki_file_holder.operation", __builtin_offsetof(struct ciuki_file_holder, operation), 8u},
+    {"offsetof.ciuki_file_holder.kind", __builtin_offsetof(struct ciuki_file_holder, kind), 12u},
+    {"offsetof.ciuki_file_holder.pid", __builtin_offsetof(struct ciuki_file_holder, pid), 16u},
+    {"offsetof.ciuki_file_holder.owner", __builtin_offsetof(struct ciuki_file_holder, owner), 20u},
+    {"offsetof.ciuki_file_holder.process", __builtin_offsetof(struct ciuki_file_holder, process), 24u},
+    {"offsetof.ciuki_file_holder.object", __builtin_offsetof(struct ciuki_file_holder, object), 56u},
     {"constant.CIUKI_FILE_INFO_SETTABLE", CIUKI_FILE_INFO_SETTABLE, 15u},
     {"constant.CIUKI_FILE_INFO_READ_ONLY_MEDIUM", CIUKI_FILE_INFO_READ_ONLY_MEDIUM, 1u},
     {"constant.CIUKI_FILE_INFO_VOLUME_ROOT", CIUKI_FILE_INFO_VOLUME_ROOT, 2u},
@@ -8471,6 +8499,10 @@ _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream),
                int (*)(ciukizip *, const char *, int (*)(void *, const void *, size_t), void *, uint64_t *)),
                "ZIP streaming extraction signature");
+/* fx-extractprogress adds a function only (the extra-field modification time); no records or constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_entry_mtime),
+               int (*)(ciukizip *, int64_t *, int *)),
+               "ZIP entry modification time signature");
 _Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
 _Static_assert(CIUKIZIP_OK==0,"ZIP OK");
 _Static_assert(CIUKIZIP_E_PARAM==-1,"ZIP E_PARAM");

@@ -401,7 +401,7 @@ int du_window_move(struct du_window *w, int x, int y)
 
 int du_window_set_flags(struct du_window *w, unsigned flags)
 {
-    if (flags & ~(DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU)) { errno=EINVAL; return -1; }
+    if (flags & ~(DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU|DU_WINDOW_DETACHED)) { errno=EINVAL; return -1; }
     struct ciuki_message m; desk_message(&m,DESK_SET_WINDOW_FLAGS,8);
     desk_put32(m.data+4,flags); return queue(w,&m);
 }

@@ -3848,6 +3848,8 @@ static void user_service(struct desktop *d)
 /* Serves the requests that shell.c raised while handling input. */
 #include "input_settings.inc"
 int ciuki_win32_shell_launch(const struct desk_launch_record *);
+int desk_w32_dos_folder_over(const struct desk_launch_record *,char *,size_t);
+static void desk_dos_folder_text(char *,size_t,int);
 #include "customize_runtime.inc"
 #include "low_resources_runtime.inc"
 /* fx-reboot-busy: SIGTERM is the system ending this session (a restart or
@@ -4182,6 +4184,8 @@ __attribute__((weak)) int ciuki_win32_shell_launch(const struct desk_launch_reco
 { (void)record; return -ENOSYS; }
 __attribute__((weak)) int ciuki_win32_shell_launch_origin(const struct desk_launch_record *record, unsigned origin)
 { (void)origin; return ciuki_win32_shell_launch(record); }
+__attribute__((weak)) int desk_w32_dos_folder_over(const struct desk_launch_record *record, char *out, size_t cap)
+{ (void)record; (void)out; (void)cap; return 0; }
 __attribute__((weak)) int ciuki_win32_shell_restart(uint32_t pid, uint32_t flags)
 { (void)pid; (void)flags; return -ENOSYS; }
 /* f5-08 supplies this transaction: switch/delegate, or synchronously revoke
@@ -4416,6 +4420,11 @@ struct links_worker {
     uint32_t icons[DESK_LINKS][DESK_SHORTCUT_PIXELS], scratch_icons[DESK_LINKS][DESK_SHORTCUT_PIXELS];
     char fallbacks[DESK_LINKS][48], scratch_fallbacks[DESK_LINKS][48];   /* fx-exeicons: target's type icon */
     int run_requested, run_busy, run_done, run_result;
+    /* fx-doslongpath round 2: a launch or Run refused because the MS-DOS
+     * program's folder exceeds 66 characters (desk_w32_dos_folder_over):
+     * its MS-DOS path length, else 0; dos_folder is worker scratch. */
+    int launch_dos_folder, run_dos_folder;
+    char dos_folder[260];
     /* fx-syscolor: the scheme to reflect in the registry (scheme_registry.h), the last one written. */
     int scheme_requested, scheme_busy, scheme_done, scheme_result, scheme_written;
     uint64_t scheme_retry_ns;
@@ -4751,6 +4760,19 @@ static int shell_open_missing(const char *path)
     if (!strncmp(path,"http://",7) || !strncmp(path,"https://",8) || fm_posix_path(posix,path)) return 0;
     return stat(posix,&st) && errno==ENOENT;
 }
+/* fx-doslongpath round 2: the reason for an MS-DOS program refused because
+ * its folder's MS-DOS path exceeds the 66 characters of the CDS (win32_launch.c
+ * desk_w32_dos_folder_over; KB Q154059: Windows 95/98 keep the limit "by
+ * design"). No Microsoft source shows the text Windows 98 displays, so the
+ * notice names the limit and the remedy (lead decision 2026-11-28). The
+ * folder path itself can reach 259 characters and does not fit the
+ * 320-byte message: its length is given. */
+static void desk_dos_folder_text(char *text,size_t cap,int length)
+{
+    const char *format=_("This DOS program cannot start in its folder: the folder's DOS path has %d characters, and DOS programs allow at most 66.\nMove the program to a folder with a shorter path, for example C:\\GAMES.");
+    if (!format) format="%d";   /* never taken: the lookup is never NULL */
+    snprintf(text,cap,format,length);
+}
 static void *links_thread(void *arg)
 {
     desk_worker_role("links");
@@ -4810,9 +4832,10 @@ static void *links_thread(void *arg)
             struct desk_launch_record *r=malloc(sizeof(*r)); int result=-ENOMEM;
             if (r) result=desk_run_resolve(fm_native_vfs(),w->run_command,run_environment,NULL,r);
             if (!result) result=ciuki_win32_shell_launch(r);
+            int dos_folder=r && result==-ENAMETOOLONG ? desk_w32_dos_folder_over(r,w->dos_folder,sizeof(w->dos_folder)) : 0;
             free(r);
             pthread_mutex_lock(&w->mutex);
-            w->run_result=result; w->run_busy=0; w->run_done=1;
+            w->run_result=result; w->run_busy=0; w->run_done=1; w->run_dos_folder=dos_folder>0 ? dos_folder : 0;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (history) {
             links_history_once(w);
@@ -4859,6 +4882,7 @@ static void *links_thread(void *arg)
             /* A direct executable launch has no shortcut file to repair. */
             if(!result && link_cancelled(w))result=-ECANCELED;
             if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin|(w->completed_fg ? 0u : DESK_LAUNCH_NO_FOREGROUND));
+            int dos_folder=r && result==-ENAMETOOLONG ? desk_w32_dos_folder_over(r,w->dos_folder,sizeof(w->dos_folder)) : 0;
             free(r);
             /* fx-w32first: a launch rescans the shortcuts only when it rewrote one
              * (a repaired target). The full walk otherwise ran during every
@@ -4868,6 +4892,7 @@ static void *links_thread(void *arg)
              * loader bound its DLLs). New shortcuts of an installer are found
              * when its last window closes and on the program-change notice. */
             pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0;
+            w->launch_dos_folder=dos_folder>0 ? dos_folder : 0;
             if (resolution.result==FM_LINK_REPAIRED) w->scan_requested=1;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else links_scan_once(w,games);
@@ -5265,6 +5290,7 @@ static void links_service(struct desktop *d)
     int mail_done=w->mail_done,mail_result=w->mail_result,mail_native=w->mail_native;char mail_file[260];
     if(mail_done){snprintf(mail_file,sizeof(mail_file),"%s",w->mail_file);w->mail_done=0;}
     int completed=w->completed, result=w->result; w->completed=0;
+    int launch_dos_folder=completed ? w->launch_dos_folder : 0;
     int open_owed=completed && w->open_requested, open_missing=open_owed && w->open_missing;
     struct desk_launch_request open_request; if (open_owed) { open_request=w->open_request; w->open_requested=w->open_missing=0; }
     unsigned repair_result=w->repair_result;
@@ -5280,7 +5306,7 @@ static void links_service(struct desktop *d)
         snprintf(d->notice,sizeof(d->notice),"%s",_("Several files match. Choose the shortcut target in Properties."));
     unsigned origin=completed ? w->completed_origin : 0;
 
-    int run_done=w->run_done,run_result=w->run_result;
+    int run_done=w->run_done,run_result=w->run_result,run_dos_folder=run_done ? w->run_dos_folder : 0;
     char command[DESK_RUN_MAX]; command[0]=0;
     if (run_done) {
         strcpy(command,w->run_command); w->run_done=0;
@@ -5359,8 +5385,14 @@ static void links_service(struct desktop *d)
     if (open_owed) desk_launch_completed(d,&open_request,"shell-open",open_missing ? -ENOENT :
                                          open_request.origin==DESK_LAUNCH_BRIDGE ? result : result>0 ? result : 0);
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
+    else if (completed && result<0 && launch_dos_folder) {
+        char text[320]; desk_dos_folder_text(text,sizeof(text),launch_dos_folder); desk_shell_notice(d,_("Programs"),text,1);
+    }
     else if (completed && result<0 && result!=-ECANCELED && !open_missing) desk_shell_notice(d,_("Programs"),_("This shortcut is unavailable or its target could not be started."),1);
-    if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
+    if (run_done && run_dos_folder) {
+        char text[320]; desk_dos_folder_text(text,sizeof(text),run_dos_folder); desk_run_result_text(d,command,text);
+    }
+    else if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }
@@ -5460,6 +5492,7 @@ static void shell_setup(struct desktop *d, int gate)
     if (!gate && settings_snapshot_error==EISDIR) settings_save_failed(d,EISDIR);
     if (!gate) desk_sound_init(d);
     if (!gate) {
+        desk_folder_progress_delay_ns=1000000000ull;   /* fx-extractprogress: Explorer shows a progress window after about a second */
         int result=desk_folder_init(d,fm_native_vfs());
         if (result) desk_shell_notify_error(d,_("Desktop folder unavailable"),result);
         settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx;

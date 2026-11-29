@@ -28,6 +28,13 @@ static struct kwait flush_wait;
  * entry goes before the next latch. */
 static struct kwork_latch *latch_head, **latch_tail = &latch_head;
 static bool ring_owed;
+/* fx-irqchain round 2 (work.h): the latch whose callback the worker runs.
+ * kwork_latch_flush and kwork_latch_cancel_sync wait on flush_wait with a
+ * predicate over this and over the latch's own count of settled turns
+ * (latch->settled: turns that ran to their end or were withdrawn). Nothing
+ * here keeps a pointer to a waiter: a task destroyed while it waits leaves
+ * no record behind (its wait is unlinked by ksync_task_exit). */
+static struct kwork_latch *running_latch;
 
 unsigned kwork_notifications(void) { return notifications; }
 bool kwork_current(void) { return worker && g_current == worker; }
@@ -102,7 +109,8 @@ void kwork_latch_raise(struct kwork_latch *latch)
 {
     if (!latch->fn) panic("work: latch without a callback");
     uint32_t f = irq_save();
-    if (latch->raised) stats.latch_coalesced++;
+    if (latch->disabled) stats.latch_dropped++;    /* its owner's kwork_latch_cancel_sync is waiting */
+    else if (latch->raised) stats.latch_coalesced++;
     else {
         latch->raised = true;
         latch->next = 0;
@@ -113,6 +121,91 @@ void kwork_latch_raise(struct kwork_latch *latch)
         if (worker) kwait_wake_all(&available);
     }
     irq_restore(f);
+}
+
+/* fx-irqchain round 2 (work.h). Called with IRQs off: takes a raised latch
+ * off the list; the withdrawn turn is settled (a flush waiting for it no
+ * longer does). Returns whether it was raised. */
+static bool latch_unlink(struct kwork_latch *latch)
+{
+    if (!latch->raised) return false;
+    struct kwork_latch **link = &latch_head;
+    while (*link && *link != latch) link = &(*link)->next;
+    if (!*link) panic("work: raised latch not listed");
+    *link = latch->next;
+    if (latch_tail == &latch->next) latch_tail = link;
+    latch->next = 0;
+    latch->raised = false;
+    latch->settled++;
+    stats.latch_pending--;
+    stats.latch_cancelled++;
+    return true;
+}
+/* Linux cancel_work (kernel/workqueue.c v6.12 __cancel_work: work_grab_pending
+ * then set_work_pool_and_clear_pending): dequeues, does not wait. */
+bool kwork_latch_cancel(struct kwork_latch *latch)
+{
+    uint32_t f = irq_save();
+    bool was_raised = latch_unlink(latch);
+    bool wake = was_raised && flush_waiters;
+    irq_restore(f);
+    if (wake) kwait_wake_all(&flush_wait);
+    return was_raised;
+}
+struct latch_flush { const struct kwork_latch *latch; uint32_t target; };
+static bool latch_settled(void *arg)
+{
+    const struct latch_flush *m = arg;
+    return (int32_t)(m->latch->settled - m->target) >= 0;
+}
+/* Linux flush_work (v6.12 4224-4239): the last queueing instance, that is
+ * the raised turn and the running callback of this call's instant. */
+bool kwork_latch_flush(struct kwork_latch *latch)
+{
+    uint32_t f = irq_save();
+    unsigned turns = (latch->raised ? 1u : 0u) + (running && running_latch == latch ? 1u : 0u);
+    struct latch_flush m = { latch, latch->settled + turns };
+    if (!turns || kwork_current()) {
+        /* Idle; or the work thread, which runs every callback and so can
+         * wait neither for its own nor for a raised turn. */
+        irq_restore(f);
+        return !turns;
+    }
+    flush_waiters++;
+    irq_restore(f);
+    bool done = kwait_wait_until(&flush_wait, latch_settled, &m, deadline_after_ms(1000));
+    f = irq_save();
+    flush_waiters--;
+    irq_restore(f);
+    return done;
+}
+static bool latch_not_running(void *arg) { return !(running && running_latch == arg); }
+/* Linux cancel_work_sync (v6.12 4321-4376 __cancel_work_sync: __cancel_work
+ * with WORK_CANCEL_DISABLE, __flush_work(work, true), enable_work). While
+ * the latch is disabled no turn of it can start, so once its callback has
+ * returned the latch stays quiet until this function enables it again. */
+bool kwork_latch_cancel_sync(struct kwork_latch *latch)
+{
+    uint32_t f = irq_save();
+    if (latch->disabled != UINT8_MAX) latch->disabled++;
+    else panic("work: latch disable depth");
+    bool wake = latch_unlink(latch) && flush_waiters;
+    bool busy = running && running_latch == latch;
+    bool wait = busy && !kwork_current();
+    if (wait) flush_waiters++;
+    irq_restore(f);
+    if (wake) kwait_wake_all(&flush_wait);
+    bool quiet = !busy;
+    if (wait) {
+        quiet = kwait_wait_until(&flush_wait, latch_not_running, latch, deadline_after_ms(1000));
+        f = irq_save();
+        flush_waiters--;
+        irq_restore(f);
+    }
+    f = irq_save();
+    latch->disabled--;
+    irq_restore(f);
+    return quiet;
 }
 
 /* Linux cancel_work_sync analogue (kernel/workqueue.c v6.12 4355-4370):
@@ -173,7 +266,8 @@ unsigned kwork_references(uint32_t lo, uint32_t hi)
     for (const struct kwork_latch *l = latch_head; l; l = l->next)
         n += ksync_addr_in((uintptr_t)l, lo, hi) || ksync_addr_in((uintptr_t)l->fn, lo, hi) ||
              ksync_addr_in((uintptr_t)l->arg, lo, hi);
-    if (running && (ksync_addr_in((uintptr_t)running_fn, lo, hi) || ksync_addr_in((uintptr_t)running_arg, lo, hi)))
+    if (running && (ksync_addr_in((uintptr_t)running_fn, lo, hi) || ksync_addr_in((uintptr_t)running_arg, lo, hi) ||
+                    ksync_addr_in((uintptr_t)running_latch, lo, hi)))
         n++;
     irq_restore(f);
     return n;
@@ -187,6 +281,24 @@ static void report_loss(void)
         reported_lost = s.lost;
         klog("[work] lost=%llu pending=%u", reported_lost, s.pending);
     }
+}
+
+/* The end of a callback, IRQs off: nothing runs any more. `taken` is the
+ * latch the turn was for, NULL for a ring entry; its turn is settled here,
+ * in the section that ends "running" (the unload scan counts a running
+ * latch, so its storage is there). Returns whether flush_wait has anyone to
+ * wake. */
+static bool turn_finished(struct kwork_latch *taken)
+{
+    running = false;
+    running_fn = 0;
+    running_arg = 0;
+    running_latch = 0;
+    if (taken) {
+        stats.latch_completed++;
+        taken->settled++;
+    } else stats.completed++;
+    return flush_waiters != 0;
 }
 
 bool kwork_run_one(void)
@@ -203,6 +315,7 @@ bool kwork_run_one(void)
     }
     kwork_fn fn;
     void *arg;
+    struct kwork_latch *taken = 0;
     /* fx-w32wake round 2: a raised latch is taken at this turn; only a ring
      * entry that waited through a latch's turn goes first, so neither side
      * keeps the other off the worker (a latch may raise itself again). */
@@ -218,6 +331,7 @@ bool kwork_run_one(void)
         arg = l->arg;
         notifications = 1;
         ring_owed = stats.pending != 0;
+        taken = l;
     } else {
         fn = ring[head].fn;
         arg = ring[head].arg;
@@ -231,6 +345,7 @@ bool kwork_run_one(void)
     running = true;
     running_fn = fn;
     running_arg = arg;
+    running_latch = taken;
     g_current->device_worker_site=(uint32_t)(uintptr_t)fn;
     fn(arg);
     if (!(read_eflags() & 0x200))
@@ -240,12 +355,7 @@ bool kwork_run_one(void)
     f = irq_save();
     slice_charge();
     g_current->device_worker_site=0;
-    running = false;
-    running_fn = 0;
-    running_arg = 0;
-    bool flush = flush_waiters != 0;
-    if (latch) stats.latch_completed++;
-    else stats.completed++;
+    bool flush = turn_finished(taken);
     if (service_us > stats.max_service_us) stats.max_service_us = service_us;
     if (service_us > 2000) stats.service_violations++;
     unsigned pending = stats.pending, violations = stats.budget_violations;

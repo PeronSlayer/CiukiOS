@@ -444,6 +444,12 @@ struct dosvm {
         struct { uint64_t tick; uint16_t ss, sp; bool active; } rm[16];
         uint16_t rm_active; /* constant-time foreground/ISR accounting */
         uint16_t owed; /* non-PIT requests retain one latched request/line */
+        /* fx-dukeirq: owed bits a pulse source deferred (dosvm_irq_raise);
+         * a level withdrawal keeps them, as v86_pic.pulse does in IRR. */
+        uint16_t owed_pulse;
+        /* fx-dukeirq: wired-OR device lines, one DOSVM_IRQ_* bit per
+         * level source holding the IR input high (dosvm_irq_line). */
+        uint8_t line[16];
     } irq;
     /* fx-claude-vme: observed real-mode frames. A reflected INT 21h/2Fh/
      * 23h/24h (file observers, EXEC/launch, termination and abort returns)
@@ -1079,6 +1085,20 @@ void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
+/* fx-dukeirq: level device outputs on the virtual ISA IRQ lines. A line is
+ * the OR of its sources. Its rising edge requests the IRQ (deferred like
+ * dosvm_irq_raise while that IRQ's handler is held); its fall before INTA
+ * withdraws the request, IRR and deferred alike (8259A request latch,
+ * VPICD_Clear_Int_Request). Pulse sources keep using dosvm_irq_raise.
+ * Research: docs/validation/fx-dukeirq.md. */
+enum {
+    DOSVM_IRQ_SB = 1u << 0,      /* SB16 DSP 8/16-bit causes, mixer 82h */
+    DOSVM_IRQ_UART = 1u << 1,    /* 16550 INTR gated by OUT2 */
+    DOSVM_IRQ_NE2000 = 1u << 2,  /* DP8390 INT: ISR & IMR */
+    DOSVM_IRQ_KBD = 1u << 3,     /* 8042 OBF with the command byte's INT */
+    DOSVM_IRQ_FDC = 1u << 4,     /* 82077AA INT gated by DOR DMAGATE */
+};
+void dosvm_irq_line(struct dosvm *, unsigned irq, unsigned source, bool high);
 void dosvm_perf_report(struct dosvm *);
 void dosvm_fullscreen_io_progress(struct dosvm *);
 void dosvm_fullscreen_video(struct dosvm *);

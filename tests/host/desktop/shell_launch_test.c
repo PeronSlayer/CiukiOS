@@ -2060,6 +2060,21 @@ static void test_custom_launch_result(void)
     assert(!strcmp(customize_launched.arguments,"+set r_mode 3"));
     customize_launch_result=0;assert(!custom_open_path(path));
     customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
+#ifndef DESK_BROWSER_BROKER_TEST   /* the broker build links the real win32_launch.c */
+    {   /* fx-doslongpath round 2: a Start menu shortcut to an MS-DOS program
+         * whose folder's MS-DOS path exceeds 66 characters reports that cause
+         * (the worker keeps the length), and only for that refusal. */
+        extern int customize_dos_folder;
+        customize_dos_folder=67;custom_dos_folder=0;
+        customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT && !custom_dos_folder);
+        customize_launch_result=-ENAMETOOLONG;assert(custom_open_path(path)==-ENAMETOOLONG && custom_dos_folder==67);
+        customize_dos_folder=0;custom_dos_folder=0;
+        assert(custom_open_path(path)==-ENAMETOOLONG && !custom_dos_folder);   /* not an MS-DOS folder refusal */
+        char text[320];desk_dos_folder_text(text,sizeof(text),67);
+        assert(strstr(text," 67 ") && strstr(text," 66.") && strstr(text,"C:\\GAMES"));
+        customize_launch_result=-ENOENT;
+    }
+#endif
     assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
     assert(!customize_stream);shortcut_edit_fs=NULL;
     {   /* fx-deskurgent: the Start menu lists a shortcut without ".lnk" (and not a plain file), as Windows 98 does. */

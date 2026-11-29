@@ -71,13 +71,21 @@ int main(int argc,char **argv)
     struct display_kms_provider provider={provider_query,provider_refresh,provider_set,provider_blank,
         provider_begin,provider_end,provider_poll,0x118,0xe0000000};
     if (argc>1 && !strcmp(argv[1],"worker-failure")) {
+        /* fx-nvvieux round 11 merge: one native scanout owner. An adopted
+         * v3.3 render console refuses the KMS registration (no worker), a
+         * registered KMS provider refuses the adoption. */
+        static const struct display_mode_provider console_owner;
+        render_console_provider=&console_owner;
+        assert(display_kms_register(&provider)==-EBUSY && !kms_provider && !watchdog && !workers_started);
+        render_console_provider=NULL;
         worker_create_failure=true;
         assert(display_kms_register(&provider)==-ENOMEM && !kms_provider && !watchdog && !workers_started);
         worker_create_failure=false;
         assert(!display_kms_register(&provider) && kms_provider==&provider && watchdog && workers_started==1);
+        assert(fbdev_get()->present && display_render3d_adopt(fbdev_get()->generation)==-EBUSY && !render_console_provider);
         display_kms_unregister(&provider);
         free(kms_pixels);free(aperture);free(window);free(firmware_window);
-        puts("PASS KMS worker allocation: registration refuses failure, retry starts service");return 0;
+        puts("PASS KMS worker allocation: registration refuses failure, retry starts service; one scanout owner with the v3.3 render console");return 0;
     }
     assert(!display_kms_register(&provider));
     if (argc>1 && !strcmp(argv[1],"worker")) {

@@ -653,6 +653,7 @@ int main(int argc,char **argv)
      * BSS); control_display_wait_test.c's setup() clears its queue. */
     CHECK(!i8042_buffers_reserve());
     CHECK(!proc_signal_init()); /* fx-bootmap: proc_init's signal table */
+    CHECK(!i8042_buffers_reserve()); /* fx-bootmap3: kmain's native controller storage */
     if(argc==2 && !strcmp(argv[1],"--notify")) { compositor_notifications(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--coexist")) { polling_and_owned_wait(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--poll")) { send_then_poll(); return 0; }

@@ -318,6 +318,8 @@ int linuxdrm_kernel_firmware(void *ctx, const char *name, const void **data, siz
 void linuxdrm_kernel_firmware_release(void *ctx, void *cookie) { (void)ctx; (void)cookie; }
 /* fx-r300 round 8: the AGP seam (agp_kernel.c, its own test), by identity. */
 const struct linuxdrm_agp linuxdrm_kernel_agp = {0};
+static uint32_t agp_holder;
+unsigned linuxdrm_kernel_agp_references(uint32_t lo,uint32_t hi) { return agp_holder && agp_holder>=lo && agp_holder<hi; }
 
 /* Round 6: irq_kernel.c's default route (the active device's owner
  * function through the DRI1 core), faked: NULL unless a test installs one. */
@@ -547,6 +549,11 @@ int main(void)
     {
         uint32_t lo = (uint32_t)(uintptr_t)&route, hi = lo + (uint32_t)sizeof(route);
         CHECK(!linuxdrm_kernel_references(lo, hi));
+        agp_holder = lo;
+        CHECK(linuxdrm_kernel_references(lo, hi) == 1 && !linuxdrm_kernel_references(hi, hi+1));
+        linuxdrm_kernel_unbind_clear();
+        CHECK(linuxdrm_kernel_references(lo, hi) == 1); /* class clear never erases a live AGP acquisition */
+        agp_holder = 0;
         CHECK(!linuxdrm_kernel_irq_route(&route) && linuxdrm_kernel_references(lo, hi) == 1);
         CHECK(!p->irq_attach(p->ctx, 7) && rt.line == 7 && linuxdrm_kernel_references(lo, hi) == 2);
         CHECK(!linuxdrm_kernel_references(hi, hi + 64));          /* only the module's range counts */

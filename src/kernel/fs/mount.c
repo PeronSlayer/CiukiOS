@@ -302,6 +302,9 @@ int storage_setup(struct storage *s, size_t bytes)
     if (e) return e;
     s->cache.refresh = refresh_cache; s->cache.refresh_ctx = s;
     s->cache.lookup_current = lookup_cache_current;
+    /* fx-dosclose round 2: FAT16/FAT32 volumes record write faults in FAT[1]
+     * and stay writable (Windows 98 VFAT/VCACHE model). */
+    s->cache.write_faults = true;
     vfs_init(&s->vfs);
     s->next_drive = 3; s->ready = true;
     if (s == system_storage) {
@@ -3376,6 +3379,22 @@ int storage_writeback(struct storage *s, uint32_t now)
         struct storage_volume *v = &s->volumes[d];
         if (!v->present) { vfs_unlock(&s->vfs); continue; }
         int error = cache_error(&s->cache, &v->io);
+        /* fx-dosclose round 2: a recorded write fault leaves the volume
+         * writable; name it once on the serial wire (the QEMU failure case
+         * waits for these lines), with the hard-error state for ScanDisk. */
+        struct cache_fault_state faults;
+        bool fault_state=!error && !cache_fault_state(&s->cache,&v->io,&faults);
+        if (fault_state && (faults.faults<v->faults_logged || faults.lost<v->lost_logged)) {
+            /* A new medium or device epoch restarted the counters. */
+            v->faults_logged=faults.faults; v->lost_logged=faults.lost;
+        } else if (fault_state && (faults.faults!=v->faults_logged || faults.lost!=v->lost_logged)) {
+            /* fx-dosclose round 3: resident = given-up metadata sectors the
+             * cache keeps until unmount (cache.h CACHE_LOST_RESIDENT). */
+            klog("[storage] write fault drive=%c disk=%u faults=%u lost=%u hard_error=%s scope=sector fallback=%s resident=%u",
+                 'A'+d,v->disk,faults.faults,faults.lost,faults.marked ? "recorded" : "pending",
+                 faults.lost!=v->lost_logged ? "lost" : "retry",faults.resident);
+            v->faults_logged=faults.faults; v->lost_logged=faults.lost;
+        }
         /* Healthy volume reservations may be held by a throttled writer
          * waiting for this service. Reserve only to publish an actual error. */
         if (!fs_error_device(error)) { vfs_unlock(&s->vfs); continue; }
@@ -4195,6 +4214,8 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) e=-FS_EBUSY;
         if (!e && v->fat.readonly) e=-FS_EROFS;
         bool moved=false;
+        /* fx-inuse round 3: the step leaves restart-pinned objects in place */
+        if (!e && !vfs_relocation_locked(&s->vfs,&v->fat,true)) e=-FS_ENOMEM;
         if (!e) {
             if (r->flags&CIUKI_DEFRAG_STARTUP) {
                 uint32_t previous=r->placement;
@@ -4206,6 +4227,8 @@ int storage_defrag(struct storage *s, struct ciuki_media_defrag *r, bool step)
             /* fx-chainwalk: a moved chain records no location change and no
              * closed node's entry follows it (round 3). */
             if (moved) vfs_chains_moved_locked(&s->vfs,&v->fat);
+            /* fx-inuse round 3: the record goes after every step */
+            vfs_relocation_locked(&s->vfs,&v->fat,false);
             if (!e && !r->finished) r->ordinal++;
         }
     } else if (!e) {

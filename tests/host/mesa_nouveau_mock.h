@@ -24,15 +24,16 @@
 /* Every refusal names its line on stderr (the kernel would log it). */
 #define NVM_FAIL(e) (fprintf(stderr,"nouveau stand-in: %s refused at line %d\n",#e,__LINE__),(e))
 #define NVM_OBJECTS 64
+#include "nouveau_raster_types.h"
 struct nvm_bo { uint32_t handle,size,domain,offset,name; int live; unsigned char *data; };
-struct nvm_object { uint32_t handle,grclass; int live; };
+struct nvm_object { uint32_t handle,grclass; int live; struct nvgm_object raster; };
 /* Linux v3.3: one RAMHT (object namespace), ring and subchannel state per
  * channel; NV04 has 16 FIFO channels, NV10-NV2x 32 (nouveau_state.c). */
 #define NVM_CHANNELS 4
 struct nvm_channel {
     int live;
     struct nvm_object objects[NVM_OBJECTS];
-    uint32_t notifier_next,suffix0,suffix1,ring_cur,subc_class[8];
+    uint32_t notifier_next,suffix0,suffix1,ring_cur,subc_class[8],subc_handle[8],fb_dma,gart_dma;
 };
 struct nouveau_mock {
     uint32_t chipset,device;
@@ -46,6 +47,9 @@ struct nouveau_mock {
     unsigned class_methods[0x600];
     uint64_t write_bytes,read_bytes;
     int sw_methods; /* NV04 methods the Linux PGRAPH IRQ handler emulates (NVOBJ_MTHD) */
+    struct nvm_channel *raster_channel;
+    int raster_enabled,drop_triangles,smear_triangles;
+    unsigned raster_errors,triangles,fragments;
 };
 static const uint16_t nvm_nv04_classes[]={0x0012,0x0017,0x0018,0x0019,0x001c,0x001d,0x001e,0x001f,0x0021,0x0030,
     0x0036,0x0037,0x0038,0x0039,0x0042,0x0043,0x0044,0x0048,0x004a,0x004b,0x0052,0x0053,0x0054,0x0055,0x0057,
@@ -100,7 +104,9 @@ static struct nvm_object *nvm_object(struct nvm_channel *ch,uint32_t handle) {
 static int nvm_add_object(struct nvm_channel *ch,uint32_t handle,uint32_t grclass) {
     if(handle==~0u) return NVM_FAIL(-EINVAL);
     if(nvm_object(ch,handle)) return NVM_FAIL(-EEXIST);
-    for(unsigned i=0;i<NVM_OBJECTS;i++) if(!ch->objects[i].live) { ch->objects[i]=(struct nvm_object){handle,grclass,1};return 0; }
+    for(unsigned i=0;i<NVM_OBJECTS;i++) if(!ch->objects[i].live) {
+        ch->objects[i]=(struct nvm_object){.handle=handle,.grclass=grclass,.live=1,.raster={.grclass=grclass}};return 0;
+    }
     return NVM_FAIL(-ENOMEM);
 }
 static void nvm_init(struct nouveau_mock *m,uint32_t chipset,uint32_t device,uint32_t width,uint32_t height,unsigned cpp,unsigned zcpp) {
@@ -112,6 +118,28 @@ static void nvm_init(struct nouveau_mock *m,uint32_t chipset,uint32_t device,uin
     f->name=CM_NOUVEAU_NAME_FRONT;b->name=CM_NOUVEAU_NAME_BACK;z->name=CM_NOUVEAU_NAME_DEPTH;
 }
 static void nvm_free(struct nouveau_mock *m) { for(unsigned i=0;i<NVM_BOS;i++) if(m->bos[i].live) free(m->bos[i].data); }
+static struct nvgm_object *nvm_raster_object(struct nouveau_mock *m,uint32_t handle) {
+    struct nvm_object *o=nvm_object(m->raster_channel,handle);
+    assert(o);return &o->raster;
+}
+static uint8_t *nvm_raster_dma(struct nouveau_mock *m,uint32_t handle,uint32_t at,uint32_t bytes) {
+    struct nvm_channel *ch=m->raster_channel;
+    uint32_t domain=handle==ch->fb_dma ? NOUVEAU_GEM_DOMAIN_VRAM :
+                    handle==ch->gart_dma ? NOUVEAU_GEM_DOMAIN_GART : 0;
+    for(unsigned i=0;i<NVM_BOS;i++) {
+        struct nvm_bo *b=&m->bos[i];
+        if(b->live && b->domain==domain && at>=b->offset && bytes<=b->size && at-b->offset<=b->size-bytes)
+            return b->data+at-b->offset;
+    }
+    return NULL;
+}
+#define NV_RASTER_GPU struct nouveau_mock
+#define NV_RASTER_OBJECT nvm_raster_object
+#define NV_RASTER_DMA nvm_raster_dma
+#include "nouveau_raster_model.h"
+#undef NV_RASTER_GPU
+#undef NV_RASTER_OBJECT
+#undef NV_RASTER_DMA
 /* Linux v3.3 nouveau_gem_pushbuf_reloc_apply. */
 static int nvm_reloc(struct nouveau_mock *m,const struct drm_nouveau_gem_pushbuf_reloc *r,
                      const struct drm_nouveau_gem_pushbuf_bo *list,uint32_t n) {
@@ -144,7 +172,7 @@ static int nvm_decode(struct nouveau_mock *m,struct nvm_channel *ch,const struct
             if(mt==0) {
                 struct nvm_object *o=nvm_object(ch,data);
                 if(!o) return NVM_FAIL(-ENOENT);
-                ch->subc_class[subc]=o->grclass;m->binds++;continue;
+                ch->subc_class[subc]=o->grclass;ch->subc_handle[subc]=data;m->binds++;continue;
             }
             uint32_t c=ch->subc_class[subc];
             if(!c) return NVM_FAIL(-EPROTO); /* method on an unbound subchannel */
@@ -156,6 +184,13 @@ static int nvm_decode(struct nouveau_mock *m,struct nvm_channel *ch,const struct
             if((c==0x97 || c==0x597) && mt==0x17fc && data) m->draws++;
             if((m->chipset&0xf0)==0 && (c==0x4a || c==0x5f || c==0x60 || c==0x61 || c==0x1f || c==0x21 || c==0x4b) &&
                ((mt>=0x184 && mt<=0x1a0) || mt==0x2fc || mt==0x3e4)) m->sw_methods++;
+            if(m->raster_enabled) {
+                m->raster_channel=ch;
+                struct nvgm_object *o=nvm_raster_object(m,ch->subc_handle[subc]);
+                if(mt<0x2000) o->graph[mt/4]=data;
+                if(mt>=0x180 && mt<0x1a0) o->dma[(mt-0x180)/4]=data;
+                nvgm_raster_method(m,o,mt,data);
+            }
         }
     }
     return 0;
@@ -215,6 +250,8 @@ static int nouveau_mock_ioctl(void *opaque,unsigned command,void *data,size_t by
     if(w->version!=CM_NOUVEAU_WIRE_VERSION || w->command!=command || w->bytes!=bytes-sizeof(*w)) return NVM_FAIL(-EINVAL);
     void *p=w+1;uint32_t n=w->bytes;
     switch(command) {
+    case CM_NOUVEAU_ADMISSION:
+        return n==sizeof(int32_t) ? 0 : -EINVAL;
     case DRM_NOUVEAU_GETPARAM: {
         if(n!=sizeof(struct drm_nouveau_getparam)) return NVM_FAIL(-EINVAL);
         struct drm_nouveau_getparam *g=p;
@@ -237,6 +274,7 @@ static int nouveau_mock_ioctl(void *opaque,unsigned command,void *data,size_t by
         if(id==NVM_CHANNELS) return NVM_FAIL(-ENOSPC);
         struct nvm_channel *ch=&m->channels[id];
         memset(ch,0,sizeof(*ch));ch->live=1;
+        ch->fb_dma=a->fb_ctxdma_handle;ch->gart_dma=a->tt_ctxdma_handle;
         if(nvm_add_object(ch,a->fb_ctxdma_handle,0x3d) || nvm_add_object(ch,a->tt_ctxdma_handle,0x3d) ||
            nvm_add_object(ch,0x80000001u,0x39) || nvm_add_object(ch,0x8000000eu,0x506e)) { ch->live=0;return NVM_FAIL(-EINVAL); }
         struct nvm_bo *notifier=nvm_new(m,4096,NOUVEAU_GEM_DOMAIN_GART);
@@ -246,7 +284,8 @@ static int nouveau_mock_ioctl(void *opaque,unsigned command,void *data,size_t by
         a->subchan[0].handle=0x80000001u;a->subchan[0].grclass=0x0039; /* NvM2MF */
         a->subchan[1].handle=0x8000000eu;a->subchan[1].grclass=0x506e; /* NvSw */
         a->nr_subchan=2;a->notifier_handle=notifier->handle;
-        ch->subc_class[0]=0x39;ch->subc_class[1]=0x506e;return 0;
+        ch->subc_class[0]=0x39;ch->subc_class[1]=0x506e;
+        ch->subc_handle[0]=0x80000001u;ch->subc_handle[1]=0x8000000eu;return 0;
     }
     case DRM_NOUVEAU_CHANNEL_FREE: {
         struct nvm_channel *ch=n==sizeof(struct drm_nouveau_channel_free)?nvm_channel(m,((struct drm_nouveau_channel_free *)p)->channel):NULL;

@@ -226,6 +226,11 @@ void kwork_yield(void) { CHECK(false); }
 bool kwork_queue(void (*fn)(void *), void *arg) { (void)fn; (void)arg; CHECK(false); return false; }
 struct kwork_latch;
 void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; CHECK(false); }   /* fx-irqchain: registry.c's chain latches, unused here */
+/* fx-irqchain round 2: registry.c's poll timer of a disabled line, unused here. */
+struct ktimer;
+void ktimer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner, const uint32_t *generation,
+                void (*fn)(void *, uint32_t, unsigned))
+{ (void)t; (void)deadline; (void)kind; (void)owner; (void)generation; (void)fn; CHECK(false); }
 
 void tss_set_kernel_stack(uint32_t x) { esp0 = x; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
@@ -314,6 +319,8 @@ static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 void *(kmalloc)(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
 uint32_t pmm_alloc_contig(uint32_t pages) { uint32_t p=alloc_page; alloc_page+=pages*PAGE_SIZE; CHECK(alloc_page<sizeof(ram)); return p; }
+/* fx-i915 round 12: biosvm_video_rom keeps its option-ROM copy in a NORMAL run. */
+uint32_t pmm_alloc_normal_run(uint32_t pages) { return pmm_alloc_contig(pages); }
 int kvsnprintf(char *buf,size_t size,const char *fmt,va_list ap) { return vsnprintf(buf,size,fmt,ap); }
 static bool fake_accel_live;
 bool fbdev_firmware_ready(void) { return !fake_accel_live; }

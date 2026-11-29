@@ -7,6 +7,7 @@
 #define main storage_fixture_main
 #include "storage_test.c"
 #undef main
+#include <ciuki/system_settings.h>   /* struct system_perf, the removable write-behind option (fx-vcache) */
 
 /* The queue's adaptive split measures the same model clock as the HC. */
 uint32_t fs_host_clock_ms(void) { return (uint32_t)m.now; }
@@ -259,8 +260,14 @@ static void copy(const char *path,unsigned latency,bool old_policy,uint64_t *rea
  * application chunks and in 1 MiB chunks. Each write() is one FAT growth
  * group: data, detached chain, link and directory entry, each closed by a
  * SYNCHRONIZE CACHE barrier, so larger chunks issue far fewer barriers. */
-static void write_chunks(const char *path)
+/* fx-vcache: fat.c reads the removable write-behind option through this weak
+ * hook (no settings service here: NULL is the installed default, off). */
+static const struct system_perf *perf_policy;
+const struct system_perf *system_performance(void) { return perf_policy; }
+static void write_chunks_policy(const char *path, bool removable_write_behind)
 {
+    struct system_perf policy=system_perf_default(); policy.removable_write_behind=1;
+    perf_policy=removable_write_behind ? &policy : 0;
     uint64_t ms[2]; unsigned flushes[2], commands[2];
     for(unsigned big=0;big<2;big++) {
         begin(path,1);
@@ -277,19 +284,31 @@ static void write_chunks(const char *path)
         }
         assert(!vfs_commit(t,h) && !vfs_close(t,h));
         ms[big]=m.now-start;flushes[big]=m.flushes-f0;commands[big]=m.writes-w0;
-        printf("fx-17 write chunk=%u KiB: 5 MB to stick ms=%llu KB/s=%llu WRITE(10)=%u SYNCHRONIZE_CACHE=%u\n",chunk/1024,
-               (unsigned long long)ms[big],(unsigned long long)(COPY_BYTES*1000ull/1024/ms[big]),commands[big],flushes[big]);
+        printf("fx-17 write chunk=%u KiB removable_write_behind=%u: 5 MB to stick ms=%llu KB/s=%llu WRITE(10)=%u SYNCHRONIZE_CACHE=%u\n",
+               chunk/1024,removable_write_behind,(unsigned long long)ms[big],(unsigned long long)(COPY_BYTES*1000ull/1024/ms[big]),
+               commands[big],flushes[big]);
         vfs_table_destroy(t);free(t);free(pattern);end();
     }
-    /* fx-acc26 round 3: ordinary writes complete into the write-behind
-     * cache and C2 barriers close whole batches (Windows 98 VCACHE lazy
-     * writer), so the application chunk no longer sets the barrier count.
-     * Before it, 64 KiB chunks cost 336 SYNCHRONIZE CACHE and 1 MiB chunks
-     * 84 (16 per MiB); both must now stay within 4 per MiB, identical. */
+    perf_policy=0;
+    if (!removable_write_behind) {
+        /* fx-vcache (owner decision 2026-11-27, docs/design/fat-metadata-write-
+         * behind.md): removable write-behind is off by default, as Windows 98's
+         * "Enable write-behind caching on all removable disk drives"; each
+         * write() completes through the full durable drain (64 KiB chunks:
+         * 336 SYNCHRONIZE CACHE, 1 MiB chunks: 84), fx-17's original rule. */
+        assert(flushes[1]*4<=flushes[0] && ms[1]<ms[0]);
+        puts("PASS fx-17 removable write-behind off (default): 1 MiB application writes cut the stick barrier count fourfold on 512-byte clusters and finish sooner than 64 KiB writes");
+        return;
+    }
+    /* fx-acc26 round 3, with the removable option on: ordinary writes
+     * complete into the write-behind cache and C2 barriers close whole
+     * batches (Windows 98 VCACHE lazy writer), so the application chunk no
+     * longer sets the barrier count: within 4 per MiB, identical. */
     assert(flushes[0]==flushes[1] && commands[0]==commands[1] && ms[0]==ms[1]);
     assert((uint64_t)flushes[0]*1024u*1024u<=4ull*COPY_BYTES);
-    puts("PASS fx-17 5 MB to the stick: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per MiB");
+    puts("PASS fx-17 removable write-behind on: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per MiB");
 }
+static void write_chunks(const char *path) { write_chunks_policy(path,false); write_chunks_policy(path,true); }
 /* fx-17: T23 e831e685 read 7 MB from the stick at 192 KB/s overall with
  * 64 KiB READ(10)s (about 5 packets per frame). A stick that NAKs while it
  * fetches the next flash page ends the bulk QH's single per-frame visit;

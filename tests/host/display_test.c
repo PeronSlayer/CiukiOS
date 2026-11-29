@@ -137,10 +137,10 @@ static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 };
 /* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
 static bool indexed_fixture;
@@ -173,10 +173,12 @@ static int indexed_vblank(void)
 { assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
-    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank};
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL};
+static const struct display_mode_provider *provider_override;
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
-{ (void)fb; return is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
-const struct display_driver *display_driver_bound(void) { return 0; } /* fx-t30-dosvga: no bound driver here */
+{ (void)fb; return provider_override ? provider_override : is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
+static const struct display_driver *fixture_bound_driver;
+const struct display_driver *display_driver_bound(void) { return fixture_bound_driver; }
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
 { *out=display_driver_modes(fb); return 0; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -381,8 +383,9 @@ void *vmm_replace_framebuffer(void *p, uint32_t cap, uint32_t phys, uint32_t byt
     if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==g_boot.display.vram_bytes && phys==0xE0000000); event(7); return p; }
     assert(p == window && cap == window_size && (uint64_t)bytes + (phys & 4095) <= cap); event(7); return window + (phys & 4095);
 }
+static bool (*cache_alias_hook)(uint32_t,uint32_t,uint32_t);
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
-{ assert(phys==0xE0000000 && bytes==g_boot.display.vram_bytes); return flags==(PTE_PCD|PTE_PWT); }
+{ if(cache_alias_hook)return cache_alias_hook(phys,bytes,flags);assert(phys==0xE0000000 && bytes==g_boot.display.vram_bytes); return flags==(PTE_PCD|PTE_PWT); }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
@@ -519,6 +522,7 @@ bool security_roles_active(void) { return false; }
 struct process *security_session_desktop(uint32_t session) { return session == 1 ? &desktop : 0; }
 bool grants_display_owner(const struct process *p) { return owner && p == &desktop; }
 bool grants_display_busy(void) { return busy; }
+bool grants_display_presentable(const struct process *p) { return p && owner && !suspended; }
 uint32_t grants_display_pid(void) { return check_boot ? 0 : desktop.pid; }
 static const struct pci_func gpu = {.vendor = 0x5333, .device = 0x8C2E, .class_code = 3};
 static const struct pci_func standard_gpu = {.vendor=0x1234,.device=0x1111,.class_code=3};
@@ -578,10 +582,13 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    render_console_provider=NULL;
+    provider_override=NULL;cache_alias_hook=NULL;
+    fixture_bound_driver = NULL;
     kms_provider=0; kms_fullscreen=false;
     power_kms=false;
     kms_changing=kms_locked=kms_drawing=kms_view=kms_blocked=kms_firmware=false;
-    monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
+    monitor_acpi_blocks=monitor_acpi_panel_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(bank_aperture);bank_aperture=NULL;
     free(firmware_window); firmware_window=0; fullscreen_window=0;
@@ -1633,6 +1640,27 @@ static void detected_inventory_tests(void)
     assert(display_monitor_acpi(e,256,0)==1);
     assert(!display_monitor_query(&m) && (m.flags&CIUKI_MONITOR_ACPI) && !(m.flags&CIUKI_MONITOR_DDC));
     assert(m.timing_count==1 && m.timings[0].width==1920 && m.timings[0].height==1080);
+    /* fx-nvvieux: the LCD output's own _DDC copy (nouveau_acpi_edid), which
+     * the ACPI inventory selects as Linux acpi_video_get_edid does. The
+     * monitor description never fills it; it is kept behind a boot EDID that
+     * wins the description, changes nothing visible and is returned in whole
+     * blocks. */
+    uint8_t panel[CBI_EDID_BLOCKS*128];
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==-ENODEV);
+    assert(display_monitor_acpi_panel_edid(panel,127)==-EINVAL && display_monitor_acpi_panel_edid(NULL,128)==-EINVAL);
+    unsigned before_changes=display_change_counter();
+    g_boot.flags|=CBI_F_EDID_VALID;memcpy(g_boot.edid,e,128);
+    assert(display_monitor_acpi(e,256,CIUKI_MONITOR_PANEL)==0 && display_change_counter()==before_changes);
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==-ENODEV);
+    assert(display_monitor_acpi_panel(NULL,128)==-EINVAL && display_monitor_acpi_panel(e,127)==-EINVAL &&
+           display_monitor_acpi_panel(e,sizeof(panel)+128)==-EINVAL);
+    e[127]^=1;assert(display_monitor_acpi_panel(e,128)==-EINVAL);e[127]^=1;
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==-ENODEV);
+    assert(display_monitor_acpi_panel(e,256)==0 && display_change_counter()==before_changes);
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==256 && !memcmp(panel,e,256));
+    memset(panel,0,sizeof(panel));
+    assert(display_monitor_acpi_panel_edid(panel,200)==128 && !memcmp(panel,e,128) && !panel[128]);
+    g_boot.flags&=~CBI_F_EDID_VALID;memset(g_boot.edid,0,sizeof(g_boot.edid));
     e[127]^=1;assert(display_monitor_acpi(e,256,0)==-EINVAL);
     monitor_acpi_blocks=0;
     fixture();g_boot.display.mode_count=3;
@@ -1642,7 +1670,7 @@ static void detected_inventory_tests(void)
     assert(f->present && f->bpp==8 && f->red_size==3 && f->red_pos==5 && f->green_size==3 && f->blue_size==2);
     struct fb_rect pixel={0,0,1,1};
     swdib_fill(f,&pixel,swdib_pack(f,0xff0000));assert(f->mapped[0]==0xe0);
-    puts("PASS fx-edid inventory: no-EDID native panel, common desktop/DOS tuples, active-panel limits, current retention, inactive VBE panel and copied ACPI/CTA data");
+    puts("PASS fx-edid inventory: no-EDID native panel, common desktop/DOS tuples, active-panel limits, current retention, inactive VBE panel and copied ACPI/CTA data, retained LCD _DDC copy");
 }
 static void fullscreen_mode_tests(void)
 {

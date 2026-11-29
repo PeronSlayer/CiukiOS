@@ -133,6 +133,11 @@ same time.
    to `readonly reason=device_quarantined`. A stuck master, DF, BSY or DRQ
    still quarantines the channel without a repeat.
 
+   Note 2026-11-28: fx-ataerr supersedes this repeat with Linux libata's
+   error handling ([ata-error-handling.md](../design/ata-error-handling.md)):
+   the failed DMA command is retried after EH in its mode, and the mode
+   changes only by libata's speed-down rules.
+
    **Root-cause fix.** `expired()`, `irq_ready()` and the IRQ wait use only
    the device deadline (plus the explicit hardware-check cut-off). Request
    interruption is checked in `ata_transfer` before each command. It returns

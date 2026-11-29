@@ -97,6 +97,112 @@ static void delayed_retirement(void)
     CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.error==-FS_EIO && state.incomplete);
     puts("PASS VCACHE native/Win32 delayed close errors: no flush, consumed handles, sticky debt");
 }
+/* fx-dosclose: on a write-behind volume whose lazy write failed, the device's
+ * error reaches only the close of a description whose own change was not
+ * durable when it failed, and only once (vfs_description_delayed_locked);
+ * unrelated closes on the same volume succeed, the owner's handle is retired,
+ * nothing keeps the file in use, and the device keeps its error (ScanDisk). */
+static uint32_t dosclose_w32_open(const char *path)
+{
+    int fd=file_open(client,path,O_CREAT|O_TRUNC|O_RDWR,0666); CHECK(fd>=0);
+    struct file_description *d=file_fd(client,fd);
+    struct w32_object *o=w32_object_new(W32_OBJ_FILE); CHECK(o);
+    d->object.retain(&d->object); o->u.file.description=d;
+    CHECK(!file_close(client,fd));
+    uint32_t h=0; CHECK(!w32_handle_install(client,o,~0u,false,&h)); w32_release(o);
+    return h;
+}
+static struct file_description *dosclose_w32_description(uint32_t h)
+{
+    struct w32_object *o=w32_lookup(client_thread,h,W32_OBJ_FILE); CHECK(o);
+    return o->u.file.description;
+}
+static void dosclose_w32_write(uint32_t h,const char *text)
+{
+    size_t done=0; vfs_lock(&vfs,0);
+    int e=file_io_locked(dosclose_w32_description(h),(void *)text,strlen(text),true,false,0,&done);
+    vfs_unlock(&vfs); CHECK(!e && done==strlen(text));
+}
+static void delayed_owner(void)
+{
+    /* Before the failure: note.txt created (native, read/write, never
+     * written) and keep.txt written by Win32 and flushed (FlushFileBuffers):
+     * both durable. After it: lost.txt written by Win32, bytes in VCACHE. */
+    int note=file_open(client,"/note.txt",O_CREAT|O_RDWR,0666); CHECK(note>=0);
+    uint32_t keep=dosclose_w32_open("/keep.txt"); dosclose_w32_write(keep,"durable before the failure");
+    vfs_lock(&vfs,0); CHECK(!file_sync_locked(dosclose_w32_description(keep))); vfs_unlock(&vfs);
+    uint32_t lost=dosclose_w32_open("/lost.txt"); dosclose_w32_write(lost,"accepted, then lost by the lazy writer");
+    struct cache_completion state;
+    CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.incomplete && !state.error);
+    disk[0].fail_flush=true;
+    CHECK(cache_writeback_tick(&cache,fs_now_ms()+600000)==-FS_EIO);
+    CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.error==-FS_EIO);
+    /* Unrelated closes on the failed volume succeed. */
+    int e=w32_handle_close(client,keep);
+    if (e) fprintf(stderr,"fx-dosclose: CloseHandle of the flushed (unrelated) file: %d\n",e);
+    CHECK(!e && !w32_lookup(client_thread,keep,W32_OBJ_FILE));
+    e=file_close(client,note);
+    if (e) fprintf(stderr,"fx-dosclose: close of the unwritten read/write (unrelated) file: %d\n",e);
+    CHECK(!e && !file_fd(client,note));
+    /* The owner's CloseHandle reports ERROR_IO_DEVICE and retires the handle. */
+    CHECK(w32_handle_close(client,lost)==1117 && !w32_lookup(client_thread,lost,W32_OBJ_FILE));
+    /* DeleteFile/MoveFile: lost.txt is in use by nobody (the share check of
+     * files.c W32_F_DELETE passes); the volume's recorded error refuses the
+     * change itself, never a sharing violation. */
+    struct px_path r; vfs_lock(&vfs,0);
+    CHECK(!px_resolve_locked(space,space->root,"/lost.txt",false,&r) && !px_share_locked(r.node,4,0));
+    vfs_unlock(&vfs);
+    e=remove_path_native("/lost.txt",false); CHECK(e && e!=-EACCES && e!=-EBUSY);
+    e=rename_path("/keep.txt","/kept.txt"); CHECK(e && e!=-EACCES && e!=-EBUSY);
+    CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.error==-FS_EIO && state.incomplete);
+    puts("PASS fx-dosclose Win32/native: after a failed lazy write only the owner's CloseHandle reports (1117) "
+         "and retires; flushed and unwritten closes succeed; nothing in use; device error kept");
+}
+/* fx-dosclose round 2 (Windows 98 model): with the storage service's write-
+ * fault policy the volume survives a lazy-write failure. One data sector of
+ * lost.txt never takes a write; the cache records the hard error in FAT[1]
+ * (Windows 98 Resource Kit ch. 10, wrkc10_1.htm: the error flag runs ScanDisk
+ * with a surface scan at the next start), retries, abandons the sector,
+ * and keeps the volume writable. Only the owner's CloseHandle reports 1117;
+ * DeleteFile/MoveFile (the native remove/rename they call) succeed for the
+ * owner's and unrelated files. On round 1 sources the volume is revoked and
+ * the remove/rename checks fail. */
+static void delayed_owner_survives(void)
+{
+    int note=file_open(client,"/note.txt",O_CREAT|O_RDWR,0666); CHECK(note>=0);
+    uint32_t keep=dosclose_w32_open("/keep.txt"); dosclose_w32_write(keep,"durable before the failure");
+    vfs_lock(&vfs,0); CHECK(!file_sync_locked(dosclose_w32_description(keep))); vfs_unlock(&vfs);
+    uint32_t lost=dosclose_w32_open("/lost.txt"); dosclose_w32_write(lost,"accepted, then lost by the lazy writer");
+    struct fat_entry entry=dosclose_w32_description(lost)->node->entry; CHECK(entry.first>=2);
+    struct cache_completion state;
+    CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.incomplete && !state.error);
+    disk[0].fail_write=volumes[0].data_sector+(uint64_t)(entry.first-2)*volumes[0].spc;
+    CHECK(cache_writeback_tick(&cache,fs_now_ms()+600000)==-FS_EIO);
+    for (unsigned i=2;i<=4;i++) (void)cache_writeback_tick(&cache,fs_now_ms()+600000u*i);
+    bool revoked=volumes[0].readonly;
+    if (revoked) fprintf(stderr,"fx-dosclose round 2: volume revoked after the lazy-write failure (ro_reasons=%#x)\n",volumes[0].ro_reasons);
+    int e=w32_handle_close(client,keep);
+    if (e) fprintf(stderr,"fx-dosclose round 2: CloseHandle of the flushed (unrelated) file: %d\n",e);
+    CHECK(!e && !w32_lookup(client_thread,keep,W32_OBJ_FILE));
+    CHECK(!file_close(client,note) && !file_fd(client,note));
+    CHECK(w32_handle_close(client,lost)==1117 && !w32_lookup(client_thread,lost,W32_OBJ_FILE));
+    e=remove_path_native("/lost.txt",false);
+    if (e) fprintf(stderr,"fx-dosclose round 2: DeleteFile of the owner's file: %d\n",e);
+    CHECK(!e);
+    e=rename_path("/keep.txt","/kept.txt");
+    if (e) fprintf(stderr,"fx-dosclose round 2: MoveFile of the unrelated file: %d\n",e);
+    CHECK(!e);
+    e=remove_path_native("/note.txt",false); CHECK(!e);
+    struct px_path r; CHECK(resolve_path("/lost.txt",&r)==-ENOENT && !resolve_path("/kept.txt",&r));
+    CHECK(!volumes[0].readonly && !(volumes[0].ro_reasons&FAT_RO_WRITE_ERROR));
+#ifdef CACHE_WRITE_ATTEMPTS
+    struct cache_fault_state faults; CHECK(!cache_fault_state(&cache,&disk[0].dev,&faults));
+    CHECK(faults.marked && faults.lost==1 && !cache_error(&cache,&disk[0].dev));
+#endif
+    disk[0].fail_write=UINT64_MAX;
+    puts("PASS fx-dosclose round 2 Win32/native: volume writable after the lazy-write failure (hard error in FAT[1]); "
+         "owner's CloseHandle 1117 once, unrelated closes clean; DeleteFile/MoveFile of owner and unrelated files succeed");
+}
 /* fx-vcachefix (B6 image 2bcc4822, acc-installer-cab-sfx/iexpress): an
  * installer starts its child in a temporary folder, waits for the process
  * handle, then deletes the marker, the program and the folder at once.
@@ -169,11 +275,14 @@ int main(int argc,char **argv)
 {
     CHECK(argc==2); ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
-    for (unsigned which=0;which<5;which++) {
+    for (unsigned which=0;which<7;which++) {
         close_policy=system_perf_default();
         close_policy.disable_write_behind=which<3; /* retain write-through final-publication fault cases */
         CHECK(!fake_open(&disk[0],argv[1]));disk[0].undo_enabled=true;
         CHECK(!cache_init(&cache,0));vfs_init(&vfs);
+#ifdef CACHE_WRITE_ATTEMPTS
+        cache.write_faults=which==6; /* fx-dosclose round 2: the storage service's policy */
+#endif
         CHECK(!fat_mount(&volumes[0],&cache,&disk[0].dev,0,disk[0].dev.capacity,true));
         CHECK(!vfs_attach(&vfs,2,&volumes[0]) && !files_attach(&vfs,&space));
         client_thread=make_process(proc_supervisor(),&client);g_current=client_thread->task;g_current->state=T_RUNNING;
@@ -184,7 +293,9 @@ int main(int argc,char **argv)
         if (which<2) close_save_shell(inject_close?1117:0);
         else if (which==2) duplicate_retirement();
         else if (which==3) delayed_retirement();
-        else exit_release_folder();
+        else if (which==4) exit_release_folder();
+        else if (which==5) delayed_owner();
+        else delayed_owner_survives();
         CHECK(!w32_lookup(client_thread,saved_handle,W32_OBJ_FILE));
         CHECK(w32_handle_close(client,saved_handle)==6);
         CHECK(file_description_count()==descriptions && !client->w32->handles);

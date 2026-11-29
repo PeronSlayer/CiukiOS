@@ -39,7 +39,9 @@
 #define FM_DOS_ROOT "/dos-c"
 enum fm_type { FM_FILE, FM_DIR, FM_OTHER };
 enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND_AUDIO, FM_KIND_SCRIPT, FM_KIND_FILE };
-enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u };
+/* FM_TIME_ONLY_MODIFIED: a setter request (fm_vfs.metadata) that changes the
+ * last-write time of a file or folder and nothing else (ZIP extraction). */
+enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u, FM_TIME_ONLY_MODIFIED = 4u };
 #define FM_ATTR_VIEW 0x80000000u /* enumeration/GET metadata, never set on FAT */
 struct fm_meta {
     enum fm_type type;
@@ -80,6 +82,7 @@ typedef int (*fm_emit)(const char *, const struct fm_meta *, void *);
  * Browser listings use NAMES_ONLY; transfer/counting passes use METADATA. */
 enum { FM_LIST_NAMES_ONLY = 0, FM_LIST_SNIFF = 1u, FM_LIST_METADATA = 2u };
 /* Every error is -errno; reads/writes return a positive short count or zero. */
+#define FM_HOLDER_TEXT 128
 struct fm_vfs {
     void *ctx;
     int (*list)(void *, const char *, unsigned flags, fm_emit, void *);
@@ -101,6 +104,10 @@ struct fm_vfs {
     /* Optional atomic snapshot comparison and unopened-file removal. */
     int (*remove_if)(void *, const char *, const struct fm_meta *);
     int (*internet_cache)(void *, char out[FM_PATH]); /* current user only, no creation */
+    /* fx-inuse, optional: what keeps path "in use", as log text
+     * "<pid>/<program>/<kind> owner=<class> object=<name>" ("none/-/none"
+     * when nothing holds it); 0 or -errno. */
+    int (*holder)(void *, const char *, char out[FM_HOLDER_TEXT]);
 };
 /* fx-explorer: the shell namespace folders Windows 98 Explorer shows beside
  * the file system (shell32 junction CLSIDs, like FM_RECYCLE): Control Panel,
@@ -393,6 +400,8 @@ void fm_job_answer(struct fm_job *, enum fm_replace);
 void fm_job_cancel(struct fm_job *);
 void fm_job_destroy(struct fm_job *);
 const struct fm_vfs *fm_native_vfs(void);
+/* fx-inuse: the native holder query as job-log text (see struct fm_vfs holder). */
+int fm_holder_text(const char *path, char out[FM_HOLDER_TEXT]);
 int fm_native_version(const char *, char *, size_t);
 /* fx-19 drag and drop: the one shared effect rule (Windows 95/98 Explorer,
  * DROPEFFECT values). Drag sources and drop targets, in Files and in the

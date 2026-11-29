@@ -161,10 +161,13 @@ static int bridge_send(void *arg,const uint8_t *p,unsigned n)
 { return bridge_send_format(arg,p,n,false); }
 static int bridge_send_api(void *arg,const uint8_t *p,unsigned n)
 { return bridge_send_format(arg,p,n,true); }
+/* fx-dukeirq: the DP8390 INT output (ISR & IMR) is a level line. The
+ * driver clearing ISR before INTA withdraws the request. */
 static void virtual_irq(void *arg, bool level)
 {
     struct dosvm_network *n = arg;
-    if (level && live(n)) (void)dosvm_irq_raise(n->key, DOSVM_NE2000_IRQ);
+    struct dosvm *v = dosvm_lookup(n->key);
+    if (v && (!level || live(n))) dosvm_irq_line(v, DOSVM_NE2000_IRQ, DOSVM_IRQ_NE2000, level);
 }
 static int virtual_port(struct dosvm *v, uint16_t port, unsigned width, bool write, uint32_t *value, void *arg)
 {
@@ -173,10 +176,8 @@ static int virtual_port(struct dosvm *v, uint16_t port, unsigned width, bool wri
     if (write) dosvm_ne2000_write(&n->ne, port, width, *value);
     else {
         *value = dosvm_ne2000_read(&n->ne, port, width);
-        if (port == DOSVM_NE2000_LAST && width == 1) {
-            v->monitor.pic[0].irr &= ~(1u << DOSVM_NE2000_IRQ);
-            v->irq.owed &= ~(1u << DOSVM_NE2000_IRQ);
-        }
+        if (port == DOSVM_NE2000_LAST && width == 1)
+            dosvm_irq_line(v, DOSVM_NE2000_IRQ, DOSVM_IRQ_NE2000, false); /* reset port */
     }
     return 0;
 }
@@ -285,8 +286,7 @@ int dosvm_network_detach(struct dosvm *v)
     net_bridge_disable(&n->port->bridge, (struct bridge_key){n->key.id,n->key.generation});
     bool pending = !n->port->bridge.count && n->port->bridge.promiscuous;
     net_bridge_port_release(n->port);
-    v->monitor.pic[0].irr &= ~(1u << DOSVM_NE2000_IRQ);
-    v->irq.owed &= ~(1u << DOSVM_NE2000_IRQ);
+    dosvm_irq_line(v, DOSVM_NE2000_IRQ, DOSVM_IRQ_NE2000, false);
     if (pending) return -16; /* Retain owner until receive-mode cleanup succeeds. */
     memset(n, 0, sizeof(*n)); v->network_attached = false; return 0;
 }

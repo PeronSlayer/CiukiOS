@@ -226,10 +226,11 @@ static void run_browser_input(struct desktop *d,const struct ciuki_input_event *
     du_input(r->browser,&event); run_browse_finish(d);
     int i=internal_find(d,DESK_INTERNAL_RUN_BROWSE); if (i>=0) damage(d,desk_outer(&d->clients[i]));
 }
-void desk_run_result(struct desktop *d,const char *command,int error)
+/* The Run dialog after a failed command: ready again with the command
+ * selected, and the reason in a message (text). */
+void desk_run_result_text(struct desktop *d,const char *command,const char *text)
 {
     int i=internal_find(d,DESK_INTERNAL_RUN);
-    if (!error) { if (i>=0 && !strcmp(d->sh.run_text,command)) desk_request_close(d,i); return; }
     if (i<0) i=desk_internal_notice(d,DESK_INTERNAL_RUN);
     if (i>=0 && d->sh.run && (!d->sh.run_length || !strcmp(d->sh.run_text,command))) {
         d->sh.run->busy=0; d->sh.run->select_all=1;
@@ -238,11 +239,17 @@ void desk_run_result(struct desktop *d,const char *command,int error)
         run_text_record(d,"result");
         damage(d,desk_outer(&d->clients[i]));
     }
+    if (i>=0 && d->focus==i) desk_shell_message(d,C_("dialog title","Run"),text,1);
+    else desk_shell_notice(d,C_("dialog title","Run"),text,1);
+}
+void desk_run_result(struct desktop *d,const char *command,int error)
+{
+    int i=internal_find(d,DESK_INTERNAL_RUN);
+    if (!error) { if (i>=0 && !strcmp(d->sh.run_text,command)) desk_request_close(d,i); return; }
     /* fx-l10n: through a variable, as GCC's format-truncation pass took the
      * catalog lookup for a possibly null format here. */
     const char *format=_("'%.120s' could not be started.\n%s (%d). Check the name and try again.");
     if (!format) format="%s%s%d";   /* never taken: the lookup is never NULL */
     char text[240]; snprintf(text,sizeof(text),format,command,ciuki_strerror(-error),-error);
-    if (i>=0 && d->focus==i) desk_shell_message(d,C_("dialog title","Run"),text,1);
-    else desk_shell_notice(d,C_("dialog title","Run"),text,1);
+    desk_run_result_text(d,command,text);
 }

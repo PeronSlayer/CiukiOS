@@ -259,6 +259,47 @@ static void scripting(void)
     /* Interrupting a long redirection and the capture limits stay clean. */
     fake_assert_clean();
 }
+/* fx-inuse round 2: REN as MS-DOS 7 and cmd.exe. The template rules per
+ * base/extension field (Microsoft "ren": characters represented by wildcards
+ * in filename2 are the corresponding characters of filename1; RBIL INT 21h
+ * AH=56h/AH=17h), several files with a wildcard source (files only), the
+ * documented duplicate message with ERRORLEVEL 1 when a target exists, and
+ * a case-only rename of the same entry. */
+static void ren_name(const char *source,const char *mask,int expected,const char *want)
+{
+    char out[64]; int r=term_ren_name(source,mask,out,sizeof(out));
+    if(r!=expected || (!r && strcmp(out,want))) { fprintf(stderr,"ren_name(%s,%s)=%d [%s] want %d [%s]\n",source,mask,r,out,expected,want); abort(); }
+}
+static void ren_rules(void)
+{
+    ren_name("a.txt","*.bak",0,"a.bak"); ren_name("report.txt","*.bak",0,"report.bak");
+    ren_name("abc.txt","x?y.*",0,"xby.txt"); ren_name("abc.txt","??.*",0,"ab.txt");
+    ren_name("abc.txt","ab*.doc",0,"abc.doc"); ren_name("abc.txt","q*",0,"qbc");         /* no extension in the template: none */
+    ren_name("abc.txt","*.",0,"abc"); ren_name("abc","*.?x",0,"abc.x");                  /* '?' past the source field: nothing */
+    ren_name("archive.tar.gz","*.old",0,"archive.tar.old");                              /* fields split at the last dot */
+    ren_name(".profile","*.bak",0,".profile.bak"); ren_name("abc.txt","?",0,"a");
+    ren_name("abc.txt",".*",-EINVAL,""); { char tiny[4]; assert(term_ren_name("abcdef","*",tiny,sizeof(tiny))==-ENAMETOOLONG); }
+    command("MD renwild",0,NULL); command("CD renwild",0,NULL);
+    file("/Documents/renwild/a.txt","a"); file("/Documents/renwild/b.txt","b"); file("/Documents/renwild/c.doc","c");
+    command("MD dir.txt",0,NULL);
+    command("REN *.txt *.bak",0,NULL);
+    assert(fake_lookup("/Documents/renwild/a.bak")>=0 && fake_lookup("/Documents/renwild/b.bak")>=0 && fake_lookup("/Documents/renwild/a.txt")<0);
+    assert(fake_lookup("/Documents/renwild/c.doc")>=0 && fake_lookup("/Documents/renwild/dir.txt")>=0);   /* a directory: not renamed */
+    command("REN ?.bak ?x.txt",0,NULL); assert(fake_lookup("/Documents/renwild/ax.txt")>=0 && fake_lookup("/Documents/renwild/bx.txt")>=0);
+    command("REN *.zip *.bak",-ENOENT,NULL);                                       /* nothing matches */
+    file("/Documents/renwild/ax.bak","x");
+    command("REN *.txt *.bak",1,"Duplicate file name or file not found");         /* ax.bak exists: skipped, bx renamed, ERRORLEVEL 1 */
+    assert(fake_lookup("/Documents/renwild/ax.txt")>=0 && fake_lookup("/Documents/renwild/bx.bak")>=0 && fake_lookup("/Documents/renwild/bx.txt")<0);
+    {   /* a case-only rename changes the case of the same entry */
+        command("REN ax.txt AX.TXT",0,NULL); int n=fake_lookup("/Documents/renwild/ax.txt"); assert(n>=0 && !strcmp(fake_nodes[n].path,"/Documents/renwild/AX.TXT"));
+        command("REN c.doc C.Doc",0,NULL); n=fake_lookup("/Documents/renwild/c.doc"); assert(n>=0 && !strcmp(fake_nodes[n].path,"/Documents/renwild/C.Doc"));
+        command("REN dir.txt DIR.TXT",0,NULL); n=fake_lookup("/Documents/renwild/dir.txt"); assert(n>=0 && !strcmp(fake_nodes[n].path,"/Documents/renwild/DIR.TXT"));
+        command("REN AX.TXT AX.TXT",0,NULL);                                        /* nothing changes */
+        command("REN AX.TXT bx.bak",-EEXIST,NULL);                                  /* another entry: refused */
+    }
+    command("CD ..",0,NULL);
+    command("RD renwild\\DIR.TXT",0,NULL); command("DEL renwild\\*.*",0,NULL); command("RD renwild",0,NULL);
+}
 static void builtins(void)
 {
     assert(!term_execute(&app,"EXIT") && exits==1); app.quit=0;
@@ -276,6 +317,20 @@ static void builtins(void)
     command("COPY one.txt renamed.txt",-EEXIST,NULL); command("COPY one.txt newdir",-EEXIST,NULL);
     command("MOVE renamed.txt other",0,NULL); command("mv other/renamed.txt moved.txt",0,NULL);
     command("REN moved.txt final.txt",0,NULL); command("REN final.txt one.txt",-EEXIST,NULL);
+    /* fx-inuse addendum 1: REN renames in the source's own folder, never into
+     * the current directory; a path or drive in the new name is a syntax
+     * error (cmd.exe text, ERRORLEVEL 1) and changes nothing. */
+    command("MD rendir",0,NULL); command("COPY one.txt rendir\\b.txt",0,NULL); command("MD rendir\\b",0,NULL);
+    command("REN C:\\Documents\\rendir\\b c",0,NULL);
+    assert(fake_lookup("/Documents/rendir/c")>=0 && fake_lookup("/Documents/rendir/b")<0 && fake_lookup("/Documents/c")<0);
+    command("REN rendir\\b.txt c.txt",0,NULL);
+    assert(fake_lookup("/Documents/rendir/c.txt")>=0 && fake_lookup("/Documents/c.txt")<0);
+    command("REN rendir\\c.txt other\\d.txt",1,"The syntax of the command is incorrect.");
+    command("REN rendir\\c.txt C:d.txt",1,"The syntax of the command is incorrect.");
+    command("REN rendir\\c.txt ..\\d.txt",1,"The syntax of the command is incorrect.");
+    assert(fake_lookup("/Documents/rendir/c.txt")>=0 && fake_lookup("/Documents/d.txt")<0);
+    command("DEL rendir\\c.txt",0,NULL); command("RD rendir\\c",0,NULL); command("RD rendir",0,NULL);
+    ren_rules();
     command("MOVE final.txt D:\\other-name.txt",0,NULL); assert(fake_lookup("/mnt/d/other-name.txt")>=0 && fake_lookup("/Documents/final.txt")<0);
     command("rm newdir/*.txt",0,NULL); command("RD newdir",0,NULL); command("rmdir other",0,NULL);
     command("DEL plain",0,NULL); command("RD sub",-ENOTEMPTY,NULL); command("DEL sub",-EISDIR,NULL);

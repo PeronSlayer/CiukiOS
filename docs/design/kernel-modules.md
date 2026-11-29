@@ -1875,6 +1875,7 @@ these rules replace a list that could again miss a slot:
   | `ktimer_arm` | the node, callback and owner | `ktimer_shutdown_sync` (10.4) |
   | `task_create_kernel` | entry and argument (`task.c:1170-1171`) | exit and join |
   | `kwork_queue` | the ring's `fn` and `arg` (`work.c:75-76`) | the new `kwork_cancel_matching` and `kwork_flush_matching` (below) |
+  | `kwork_latch_raise` (fx-irqchain round 2, 2026-11-28) | the latch node, its `fn` and its `arg`, while raised or running; table `kwork` (`kwork_references` counts both) | `kwork_latch_cancel_sync` (withdraws the raised latch, waits for a running callback, drops raises meanwhile); also `kwork_latch_cancel` and `kwork_latch_flush` (`ciuki/work.h`, `irq-continuations.md` section 9) |
   | `hangdiag_display_reporter` | the reporter | the same call with `NULL` |
   | `gameport_admit_borrowed` | the `io` callbacks and context (`gameport.c:220`) | `gameport_withdraw` (`gameport.c:246-248`) |
   | `dri1_kernel_bind` | `slots[].dev` (`dri1_irq_kernel.c:193`) | `dri1_kernel_bind(NULL)` |
@@ -1974,7 +1975,7 @@ re-read the cited lines.
 | `es137x_ops` and `trident_ops` (`drivers/es137x.c:20`, `drivers/trident.c:10`) | built-in tables made of audiotrident code (`AT_NATIVE_OPS`, `audiotrident/api.h:22`) | Moves: both shims move into the audiotrident module |
 | Direct calls from built-in code into family functions: `backend.c` (`*_match`, `*_resources`, `audioroute_native_release`, `audiomore_isapnp_init`, `audiomore_sb16_configure`, `audiomore_power_save`, `audiomore_awe_ready`, the `emu10k1_*` publish, prefetch, DMA mask, suspend and restore calls), `audio/lines.c:39`, 242, 373, 427, `audio_dev.c:883`, 885, `drivers/sb16.c` (`audiomore_awe_ready`) | link-time references | Convert: operations of `audio_backend_driver`, reached through the bound provider |
 | registry claim owners `"audiomore"`, `"isapnp"` (`audiomore/native.c:67`, `awe_native.c:83`, `pnp_port.c:49`) | module literals | Copy (shared row below) |
-| `kwork` ring (`work.c:75-76`), from `emu10k1/port.c:348` | module `fn` and module `arg` | `RETAINS` `kwork_queue`, with the new cancel and flush. Since fx-irqchain (2026-11-27, `irq-continuations.md` IC-7 and decision 2) the EMU10K1 hand-off is a work latch per context (`port.c` `work_latch[3]`), not a ring entry: a latch is static kernel storage with no cancel and `kwork_latch_raise` is not exported, so the step that builds `EMU10K1.CKM` needs a latch a module may own (exported raise, cancel and flush) or keeps the three latches built in |
+| `kwork` ring (`work.c:75-76`), from `emu10k1/port.c:348` | module `fn` and module `arg` | `RETAINS` `kwork_queue`, with the new cancel and flush. Since fx-irqchain (2026-11-27, `irq-continuations.md` IC-7 and decision 2) the EMU10K1 hand-off is a work latch per context (`port.c` `work_latch[3]`), not a ring entry: a latch is static kernel storage with no cancel and `kwork_latch_raise` is not exported, so the step that builds `EMU10K1.CKM` needs a latch a module may own (exported raise, cancel and flush) or keeps the three latches built in. Round 2 (2026-11-28, lead decision 2) provides it: `kwork_latch_raise` is a `RETAINS` export of table `kwork` released by `kwork_latch_cancel_sync`, with `kwork_latch_cancel` and `kwork_latch_flush`; `port.c` `emu_linux_work_cancel` withdraws the raised latch and the release (`native.c` `emu10k1_restore` -> `emu_linux_work_shutdown`) leaves it neither raised nor running, so the three latches, `work_run` and the contexts can move into the module unchanged |
 | `gameport` `ports[].io` (`gameport.c:220`), from `audiomore/alsa.c:39` | module callbacks and context | `RETAINS`; `gameport_withdraw` (`alsa.c:47`) |
 
 **Network** (K4):
@@ -3563,3 +3564,31 @@ are reviewed by name as upstream server globals: the former holds the
 DDX flush registration until NVCloseScreen/generation cleanup removes it;
 the latter is the server-owned DRI2 client identity. The callback manager
 and per-run registrations are reset before the root disappears.
+
+## 15. NV04-NV2x sub-owner stop proof (fx-nvvieux Round 9)
+
+NVIDIA.CKM includes nv2d's ROM borrower, v3.3 owner/platform and the
+55-unit nouveau/TTM/DRM combined object. The optional 6.1.100 port still
+uses its existing operations table; NOUVEAU61_LINK is unchanged.
+The provider declares its `accel-3d-nvvieux-10de-%04x.cfg` 3D attempt.
+
+The kernel-private display schema gains `unbind_ready`, an
+optional operation in worker context outside the presenter. It may retire
+bounded deferred session persistence after proved teardown; it starts no
+hardware work. KM10.4 calls it after task joining and
+render3d/X client teardown, before clearing provider slots. The bound
+provider supplies the operation even when 2D acceleration was withdrawn;
+task joining and X teardown use that same descriptor. A nonzero
+result follows the existing failed-stop quarantine path. A void exit
+cannot express this refusal. The NV04-NV2x sub-owner refuses pending,
+failed and retained ROM/AGP/backing/session state, even if every external
+client has closed. The generated layout/version changes with the schema.
+Clean exit alone unbinds AGP and releases the MMIO cookie and 2D windows.
+
+`linuxdrm_kernel_agp_bind` is a RETAINS export paired with
+`linuxdrm_kernel_agp_unbind`. The retained holder is scanned by
+`linuxdrm_kernel_agp_references` through `linuxdrm_kernel_references`.
+Failed/live acquisitions cannot be unbound or reset. `pci_bar_flags` is
+an exported read-only resource query used by the family ROM borrower.
+These are kernel-private interfaces; no public SDK or syscall ABI changes.
+The source rationale and evidence are in `../validation/fx-nvvieux.md`.

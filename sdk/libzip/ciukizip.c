@@ -402,6 +402,115 @@ static int describe(ciukizip *z, ciukizip_entry *e)
     return CIUKIZIP_OK;
 }
 
+/* ---- exact modification time from the extra fields ------------------------ */
+
+/* APPNOTE.TXT 4.5.2 (header id, data size, data) and 4.5.5 (NTFS 0x000a);
+ * Info-ZIP's proginfo/extrafld.txt (extended timestamp 0x5455: flags byte,
+ * bit 0 = modification time follows as a 32-bit UTC count). A field whose
+ * size runs past the block, or a known field too short for its content, makes
+ * the whole block untrusted: the caller then keeps the DOS time. */
+static uint32_t ef16(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
+static uint32_t ef32(const unsigned char *p) { return ef16(p) | ef16(p + 2) << 16; }
+/* Info-ZIP UnZip 6.0 ef_scan_for_izux() (process.c), as WIN32 close_outfile()/getNTfiletime()
+ * (win32/win32.c) use it: only the Unix-time blocks give the time, scanned block by block.
+ * 0x5455 (UT) wins; 0x5855 (UX) and 0x000d (PKWARE Unix, same layout) count only when no
+ * UT/Ux/ux block came before them; a later UT block discards an earlier UX time (even when
+ * it carries no mtime); the last block of a kind wins; a block running past the field ends
+ * the scan but keeps what was found; a time with bit 31 set is trusted only when the DOS
+ * time is 2038-01-18 or later (DOSTIME_2038_01_18, 64-bit time_t: read as unsigned) and
+ * otherwise the block is ignored.  The NTFS field 0x000a (EF_PKW32) is never read by UnZip
+ * 6.0 (extract.c/zipinfo.c/win32.c only name it), so the DOS time applies to it. */
+#define EF_DOSTIME_2038_01_18 UINT32_C(0x74320000)
+/* Where UnZip reads it: extract.c (extract_or_test_entrylist) frees the central extra field it
+ * kept for the listing and reads the LOCAL header's extra field again (do_string EXTRA_FIELD,
+ * fileio.c) before extraction; win32.c getNTfiletime()/close_outfile() scan that local field
+ * with G.lrec.extra_field_length and the LOCAL header's DOS date/time (G.lrec.last_mod_dos_datetime).
+ * UnZip never falls back to the central field; when the local header cannot be read it does not
+ * extract the entry at all.  Same here: the local header is read through minizip's own opened
+ * entry (unzOpenCurrentFile checks its signature, method, CRC and sizes against the central
+ * record); if that fails nothing is found and the caller uses the DOS time. */
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found, uint32_t *local_dos)
+{
+    unsigned char *extra = NULL, hdr[4];
+    size_t n, at = 0;
+    int have = 0, have_new = 0, rc, opened = 0, err = CIUKIZIP_OK;
+    int64_t mtime = 0;
+    uint32_t dos;
+    unz_file_info64 fi;
+    uint64_t data_pos, hdr_pos;
+    int sz;
+
+    if (!z || !seconds || !found)
+        return CIUKIZIP_E_PARAM;
+    *found = 0;
+    *seconds = 0;
+    if (local_dos)
+        *local_dos = 0;
+    if (!z->have_cur)
+        return CIUKIZIP_E_END;
+    rc = unzGetCurrentFileInfo64(z->uf, &fi, NULL, 0, NULL, 0, NULL, 0);
+    if (rc != UNZ_OK)
+        return map_unz(z, rc);
+    if (unzOpenCurrentFile(z->uf) != UNZ_OK)
+        return CIUKIZIP_OK;                              /* local header unreadable: DOS time */
+    opened = 1;
+    sz = unzGetLocalExtrafield(z->uf, NULL, 0);
+    data_pos = (uint64_t)unzGetCurrentFileZStreamPos64(z->uf);
+    if (sz < 0 || data_pos < 30u + fi.size_filename + (uint64_t)sz)
+        goto done;
+    n = (size_t)sz;
+    hdr_pos = data_pos - 30u - fi.size_filename - n;     /* start of the local header (logical) */
+    if (z->src.read(z->src.ctx, z->base + hdr_pos + 10, hdr, 4) != 0)
+        { z->io_err = 1; goto done; }
+    dos = ef32(hdr);
+    if (local_dos)
+        *local_dos = dos;
+    if (n < 4)
+        goto done;
+    extra = (unsigned char *)malloc(n);
+    if (!extra) { err = CIUKIZIP_E_NOMEM; goto done; }
+    if (unzGetLocalExtrafield(z->uf, extra, (unsigned)n) != (int)n)
+        goto done;
+    while (n - at >= 4) {
+        uint32_t id = ef16(extra + at), size = ef16(extra + at + 2), t;
+        const unsigned char *d = extra + at + 4;
+        if (size > n - at - 4)
+            break;                                       /* inconsistent block: keep what was found */
+        switch (id) {
+        case 0x5455:                                     /* EF_TIME, local form: flags, mtime, atime, ctime */
+            have = 0; have_new = 1;
+            if (size >= 1 && (d[0] & 1)) {
+                if (size >= 5) {
+                    t = ef32(d + 1);
+                    if (!((t & UINT32_C(0x80000000)) && dos < EF_DOSTIME_2038_01_18)) { mtime = (int64_t)t; have = 1; }
+                }                                        /* else truncated: no mtime */
+            }
+            break;
+        case 0x5855: case 0x000d:                        /* EF_IZUNIX, EF_PKUNIX: atime, mtime, ... */
+            if (size >= 8 && have_new <= 0) {
+                t = ef32(d + 4);
+                have = !((t & UINT32_C(0x80000000)) && dos < EF_DOSTIME_2038_01_18);
+                if (have) mtime = (int64_t)t;
+            }
+            break;
+        case 0x7855:                                     /* EF_IZUNIX2 */
+            if (have_new == 0) have_new = 1;
+            break;
+        case 0x7875:                                     /* EF_IZUNIX3 */
+            have_new = 2;
+            break;
+        default:
+            break;
+        }
+        at += 4 + size;
+    }
+    if (have) { *seconds = mtime; *found = 1; }
+done:
+    free(extra);
+    if (opened) unzCloseCurrentFile(z->uf);
+    return err;
+}
+
 int ciukizip_first(ciukizip *z, ciukizip_entry *e)
 {
     unz_global_info64 gi;

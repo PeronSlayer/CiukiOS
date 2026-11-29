@@ -230,9 +230,16 @@ void px_volume_detached(struct vfs *, unsigned drive);
  * its next lookup. */
 bool px_volume_pinned(struct vfs *, struct fat_volume *);
 void px_volume_changed(struct vfs *, struct fat_volume *);
+/* fx-inuse round 3: around one defragmentation step or migration turn
+ * (vfs_relocation_locked): begin records the objects the volume's restart
+ * pins hold (fat_volume pin_slots); end carries the pins of the objects a
+ * relocation moved (fat_pin_moved) and frees the record. false: no memory
+ * for the record. */
+bool px_volume_relocating(struct vfs *, struct fat_volume *, bool begin);
 bool px_ro_busy(struct vfs *, struct fs_ro_volume *);
 int px_ro_check_locked(struct px_node *);
 int vfs_directory_pinned(struct vfs *, struct fat_volume *, uint32_t directory);
+int vfs_directory_contains(struct vfs *, struct fat_volume *, uint32_t ancestor, uint32_t directory);
 
 /* ---- sec-k03: subject-attributed file, handle and mapping entry points ----
  * Every user frontend (native syscalls, Win32 file/section/view/loader, the
@@ -269,6 +276,10 @@ int px_file_info_set_as_locked(struct px_namespace *, struct px_node *cwd, const
  * CIUKI_FILE_INFO_COMPRESSION_STEP); updates position, total and state. */
 int px_compression_step_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
                                   struct ciuki_compression_step *, const struct security_subject *);
+/* fx-inuse: what keeps the object at path "in use" (call 98,
+ * CIUKI_FILE_INFO_HOLDER); fills kind, owner, pid, process and object. */
+int px_file_holder_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
+                             struct ciuki_file_holder *, const struct security_subject *);
 /* The same on an already resolved node (the Win32 FSCTL relay). */
 int px_compression_step_node_locked(struct px_node *, struct ciuki_compression_step *);
 

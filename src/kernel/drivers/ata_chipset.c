@@ -188,8 +188,14 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
         !c->ops || !c->ops->in8 || !c->dma.ops || !c->dma.ops->in8 ||
         c->mutex.owner != g_current || !g_current ||
         c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
-        (restore ? !c->sleeping || c->sleep_owner != g_current : c->modes_published))
+        (restore ? !c->sleeping || c->sleep_owner != g_current : c->modes_published && !c->eh_mode))
         return -FS_EBUSY;
+    /* fx-ataerr: after publication only libata's EH (c->eh_mode, channel
+     * mutex held, its own engine stopped) reprograms a unit, for a speed-down
+     * (libata-core.c ata_do_set_mode -> ->set_dmamode). Linux serializes the
+     * shared PIIX fields with a lock (ata_piix.c piix_lock), not by idling
+     * the other channel: only the unit's own fields change (masked writes). */
+    bool eh = !restore && c->modes_published;
     /* Promise MMIO timing is repaired after hardware SET FEATURES autotiming.
      * Even an empty plan must respect the same sleep/owner/publication fence. */
     if (c->chipset.family == ATA_CHIP_PDC_NEW && !p->count)
@@ -208,16 +214,22 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
     uint16_t base = (uint16_t)(c->dma.base - s->channel * 8);
     unsigned engines=ata_addin_match(s->pci) ? ata_addin_channels(s->pci) : 2;
     for (unsigned i = 0; i < engines; i++) {
+        if (eh && i != s->channel) continue;
         unsigned port = base + i * 8;
         if ((c->dma.ops->in8(c->dma.ctx, (uint16_t)port) & 1) ||
             (c->dma.ops->in8(c->dma.ctx, (uint16_t)(port + 2)) & ATA_BM_ACTIVE)) return -FS_EBUSY;
     }
+    /* An EH reprogram may meet the other channel's EH on a shared field:
+     * each read-modify-write is atomic on this uniprocessor kernel. */
     for (unsigned i = 0; i < p->count; i++) {
         const struct ata_timing_write *w = &p->writes[i];
+        uint32_t f = eh ? irq_save() : 0;
         uint8_t before = s->ops->read(s->ctx, s->pci, w->reg);
         uint8_t v = (uint8_t)((before & ~w->mask) | w->value);
         s->ops->write(s->ctx, s->pci, w->reg, v);
-        if (s->ops->read(s->ctx, s->pci, w->reg) != v) return -FS_EIO;
+        bool ok = s->ops->read(s->ctx, s->pci, w->reg) == v;
+        if (eh) irq_restore(f);
+        if (!ok) return -FS_EIO;
     }
     return 0;
 }

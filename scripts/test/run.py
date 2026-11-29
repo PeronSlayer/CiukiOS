@@ -40,6 +40,7 @@ import acceptance
 import acceptance_selftest
 import dos_games
 import quiesce
+import fault_arm
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -702,6 +703,9 @@ def patch_overlay(host,image,overlay,directory,patches):
 def blkdebug_config(case,directory):
     fault=case.get('fault')
     if not fault:return None
+    # fx-dosclose round 2: a fault armed after a serial marker is inserted by
+    # QMP at that moment (fault_arm.py); no blkdebug rule exists at open.
+    if fault_arm.armed(case):fault_arm.validate(case);return None
     if fault.get('layer')!='host-block-backend':raise res.Refusal('blkdebug fault layer must be host-block-backend')
     event=fault.get('event')
     if event not in ('read_aio','write_aio','flush_to_os','flush_to_disk') or type(fault.get('errno')) is not int or not 1<=fault['errno']<=4095:
@@ -1941,19 +1945,27 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
     cache=case.get('disk_cache','writeback')
     if cache not in ('writeback','writethrough','none','directsync'):raise res.Refusal('unsafe/unknown disk cache mode forbidden')
     disk={'driver':'qcow2','file':{'driver':'file','filename':str(overlay)}}
-    read_fault=case.get('fault',{}).get('event')=='read_aio'
-    if read_fault:
+    # fx-dosclose round 2: armed later by QMP (fault_arm.py), never at open.
+    arm=fault_arm.validate(case) if fault_arm.armed(case) else None
+    if arm and arm['target']=='usb' and not fixture_usb_disks(case):raise res.Refusal('armed USB fault needs a USB fixture')
+    arm_boot=bool(arm) and arm['target']=='boot'
+    read_fault=not arm and case.get('fault',{}).get('event')=='read_aio'
+    if arm_boot:
+        boot_fmt,boot_lower,_=fault_arm.NODES['boot']
+        disk={'driver':'raw','node-name':boot_fmt,'file':{'driver':'qcow2','node-name':boot_lower,'file':disk['file']}}
+    elif read_fault:
         disk={'driver':'raw','file':{'driver':'blkdebug','config':str(overlay.parent/'blkdebug.conf'),'image':disk}}
-    elif case.get('fault'):
+    elif case.get('fault') and not arm:
         disk['file']={'driver':'blkdebug','config':str(overlay.parent/'blkdebug.conf'),
                       'image':{'driver':'file','filename':str(overlay)}}
-    disk_format='raw' if read_fault else 'qcow2'
+    disk_format='raw' if read_fault or arm_boot else 'qcow2'
     if case.get('crash_cut'):
         if cache!='writethrough' or case.get('fault'):raise res.Refusal('gated cut requires writethrough and no injected I/O error')
         disk={'driver':'blkdebug','node-name':'ciuki-cut','image':disk}
         disk_format='blkdebug'
-    drive='file='+('json:'+json.dumps(disk,separators=(',',':')) if case.get('fault') or case.get('crash_cut') else str(overlay))
-    drive_id=',id=ciuki-cut-drive' if case.get('crash_cut') else ''
+    json_drive=(case.get('fault') and (not arm or arm_boot)) or case.get('crash_cut')
+    drive='file='+('json:'+json.dumps(disk,separators=(',',':')) if json_drive else str(overlay))
+    drive_id=',id=ciuki-cut-drive' if case.get('crash_cut') else ',id='+fault_arm.NODES['boot'][2] if arm_boot else ''
     if not normal:selector(request,source,True)
     devices=case.get('device_exceptions',{})
     nic = case.get('devices',{}).get('network') if 'browser_download' in case else devices.get('network')
@@ -2030,8 +2042,10 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
         iops=case['fixtures'][index].get('throttle_iops')
         if iops is not None and (type(iops) is not int or iops<1 or iops>100000):raise res.Refusal('throttle_iops must be an integer 1..100000')
         throttle=f',throttling.iops-total={iops}' if iops else ''
+        usb_drive=f'file=fixture-{index}.img,format=raw,if=none,id=ciuki-usb,cache='+cache
+        if arm and arm['target']=='usb':usb_drive=fault_arm.drive_graph('usb',f'fixture-{index}.img',cache)
         args+=['-device','piix3-usb-uhci,id=ciuki-storage-usb',
-               '-drive',f'file=fixture-{index}.img,format=raw,if=none,id=ciuki-usb,cache='+cache+throttle,
+               '-drive',usb_drive+throttle,
                '-device','usb-storage,id=ciuki-usb-storage,bus=ciuki-storage-usb.0,drive=ciuki-usb']
     for index,fixture in enumerate(case.get('fixtures',[])):
         if optical_fixture(fixture):
@@ -2147,6 +2161,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     if case.get('sweep'):result['sweep_boot']=case.get('_sweep_boot',1)
     actions=Actions(case.get('actions',[]),input_devices(profile,case))
     write_gate=WriteGate(case['crash_cut']['index']) if case.get('crash_cut') else None
+    fault_watch=None   # fx-dosclose round 2: fault armed after a serial marker (fault_arm.py)
     result.update(stimulus={'sha256':digest_json(case.get('actions',[])),'declared':case.get('actions',[]),'observed':[]},
                   fixtures={'sha256':digest_json(case.get('fixtures',[])),'declared':case.get('fixtures',[])},
                   fault=case.get('fault'),cut_point=None,disk_cache_mode=case.get('disk_cache','writeback'),
@@ -2259,6 +2274,13 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             import disk_resize
             result['disk_resize_fixture']=disk_resize.stage(host,case,image,overlay,directory,root,cancel_event)
         result['fixtures']=prepare_fixtures(host,case,directory,image,result['image']['sha256'])
+        if fault_arm.armed(case):
+            spec=fault_arm.validate(case);sector=None
+            if spec['file']:
+                usb=fixture_usb_disks(case)
+                sector=fault_arm.fat_file_sector(fault_arm.image_reader(directory/f'fixture-{usb[0]}.img'),spec['file'])
+            fault_watch=fault_arm.FaultArm(spec,sector)
+            result['fault_arm']=fault_watch.evidence()
         if 'browser_download' in case:
             import browser_download
             result['download_fixture']=browser_download.stage(host,case,image,overlay,directory)
@@ -2327,6 +2349,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         serial.write(line[:max(0,serial_cap-serial.tell())]);serial.flush()
                         raise
                     actions.observe(line,record)
+                    if fault_watch:fault_watch.observe(line.decode('ascii','backslashreplace'),time.monotonic()-launched)
                     if session:session.observe(line,record,host_ms())
                     # Application frames are hashed/scanned in full and
                     # retained as bounded head/tail in result.json. The
@@ -2400,6 +2423,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 # Catch ARM received in the same batch before QMP connected.
                 if any(r['event']=='ARM' for r in parser.records) and armed_stats is None:
                     armed_stats=writes(qmp.command('query-blockstats'));result['observed_blockstats_armed']=armed_stats
+            if fault_watch and qmp and fault_watch.step(qmp):result['fault_arm']=fault_watch.evidence()
             # During timeout diagnostics only collect serial; a query-status
             # reply can itself wait ten seconds and overrun the dump window.
             if qmp and not (accept and getattr(accept_session, 'timeout_dump', None) is not None) and not (case.get('sweep') and process.poll() is not None):
@@ -2597,6 +2621,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             host_resets=sum(1 for e in qmp.events if e.get('event')=='RESET' and e.get('data',{}).get('reason')=='host-qmp-system-reset') if qmp else 0
             if host_resets!=expected_resets:
                 raise EvidenceError(f'host reset count {host_resets} differs from expected {expected_resets}')
+        if fault_watch:
+            result['fault_arm']=fault_watch.evidence();fault_watch.finish()
         if result['outcome']!='not_run':
             if case['expected'].get('serial_patterns'):
                 result['serial_matches']=check_serial_patterns(directory/'serial.log',case['expected'])

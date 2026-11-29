@@ -46,6 +46,7 @@ static uint32_t next_handle, next_stamp;
 /* Lock order: drawable -> framebuffer presenter (render3d enter). Never
  * nested with the lease lock. */
 static struct kmutex lock = KMUTEX_CLASS("display.drawable", KMUTEX_LEVEL_OUTER);
+extern int render3d_native_prepare(void) __attribute__((weak));
 
 static struct drawable *find(uint32_t handle)
 {
@@ -97,6 +98,14 @@ int display_drawable_call(struct process *desktop, struct ciuki_w32_display_args
     const struct fb_device *fb=fbdev_get();
     if (!fb->present || a->generation!=fb->generation) return -ENODEV;
     if ((e=ciuki_present_drawable_valid(&r,fb->width,fb->height))) return e;
+    /* A first native render owner may need exclusive POST before it can
+     * publish this drawable's authority. No token is created or retagged
+     * across that generation change; the desktop refreshes its grant. */
+    if (!a->token && render3d_native_prepare) {
+        e=render3d_native_prepare();
+        if (e==-EBUSY || e==-ETIMEDOUT) return e;
+        if (a->generation!=fbdev_get()->generation) return -ENODEV;
+    }
     kmutex_lock(&lock);
     struct drawable *d=0;
     bool created=false;

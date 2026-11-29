@@ -12,9 +12,11 @@
  * service reservation (the display worker's poll, or since fx-q3cpu round 4
  * a CONTROL in the calling thread; or a host test), so spinlocks, mutexes
  * and RCU are bookkeeping only.
- * Interrupts are not wired: the port reads NV03_PMC_INTR_0 and calls the
- * original nouveau_irq_handler at every wait point (schedule, delays, wait
- * queues, timer polls) and after every ioctl. Register, VRAM and page access
+ * Routed interrupts mask the device in the hard half and defer the original
+ * nouveau_irq_handler to that same reservation. The port also services
+ * NV03_PMC_INTR_0 at wait points (schedule, delays, timer polls) and after
+ * ioctls, so waits progress while they hold the reservation. An absent route
+ * selects master-masked polling. Register, VRAM and page access
  * goes through the owner's callbacks in struct nv_mesa_io (nv_mesa.h).
  * Freestanding: only compiler headers, never the host or kernel libc. */
 #ifndef CIUKI_NOUVEAU_LINUX_H
@@ -31,7 +33,9 @@
 /* ---- configuration: what Linux v3.3 would see on an i686 PCI box ---------- */
 #define CONFIG_X86 1
 #define CONFIG_X86_32 1
-#define __OS_HAS_AGP 0          /* PCI GART (nouveau_sgdma.c) only; AGP is a later stage */
+#define CONFIG_HWMON 1
+#define CONFIG_AGP 1
+#define __OS_HAS_AGP 1          /* optional requester-bound shared AGP; PCI fallback */
 #define __OS_HAS_MTRR 0
 #define BITS_PER_LONG (__SIZEOF_LONG__ * 8)
 #define PAGE_SIZE 4096UL
@@ -56,7 +60,7 @@ typedef unsigned int uid_t;
 typedef unsigned int mode_t;
 typedef unsigned int umode_t;
 typedef long ssize_t;
-typedef unsigned long pgoff_t;
+typedef unsigned long pglong;
 typedef s64 ktime_t_value;
 typedef unsigned long cycles_t;
 #define __iomem
@@ -93,6 +97,8 @@ typedef unsigned long cycles_t;
 #define offsetofend(T, m) (offsetof(T, m) + sizeof(((T *)0)->m))
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 #define typeof __typeof__
+#define uninitialized_var(x) x = x
+#define KHZ2PICOS(a) (1000000000UL / (a))
 
 /* ---- errno --------------------------------------------------------------- */
 #define EPERM 1
@@ -123,6 +129,7 @@ typedef unsigned long cycles_t;
 #define EOVERFLOW 75
 #define EOPNOTSUPP 95
 #define ETIMEDOUT 110
+#define EREMOTEIO 121
 #define ERESTARTSYS 512
 #define MAX_ERRNO 4095
 #define IS_ERR_VALUE(x) unlikely((unsigned long)(x) >= (unsigned long)-MAX_ERRNO)
@@ -139,7 +146,8 @@ int memcmp(const void *, const void *, size_t);
 size_t strlen(const char *);
 int strcmp(const char *, const char *);
 int strncmp(const char *, const char *, size_t);
-char *strncpy(char *, const char *, size_t);
+char *ciuki_nv_strncpy(char *, const char *, size_t);
+#define strncpy ciuki_nv_strncpy
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define min(a, b) ({ __typeof__(a) _a = (a); __typeof__(b) _b = (b); _a < _b ? _a : _b; })
 #define max(a, b) ({ __typeof__(a) _a = (a); __typeof__(b) _b = (b); _a > _b ? _a : _b; })
@@ -165,6 +173,8 @@ static inline unsigned long __ffs(unsigned long x) { return (unsigned long)__bui
 static inline int fls(int x) { return x ? 32 - __builtin_clz((unsigned)x) : 0; }
 static inline int ilog2_u32(u32 n) { return 31 - __builtin_clz(n); }
 #define ilog2(n) ilog2_u32((u32)(n))
+#define abs(x) ({ typeof(x) _v = (x); _v < 0 ? -_v : _v; })
+static inline unsigned long rounddown_pow_of_two(unsigned long n) { unsigned long r = 1; while (n >>= 1) r <<= 1; return r; }
 static inline bool is_power_of_2(unsigned long n) { return n && !(n & (n - 1)); }
 static inline unsigned long roundup_pow_of_two(unsigned long n) { unsigned long r = 1; while (r < n) r <<= 1; return r; }
 static inline unsigned long order_base_2(unsigned long n) { unsigned long b = 0; while ((1UL << b) < n) b++; return b; }
@@ -172,6 +182,17 @@ static inline unsigned long order_base_2(unsigned long n) { unsigned long b = 0;
 u64 ciuki_nv_div64(u64 n, u32 d, u32 *rem);
 #define do_div(n, base) ({ u32 _rem; (n) = ciuki_nv_div64((n), (base), &_rem); _rem; })
 static inline u64 div_u64(u64 n, u32 d) { u32 r; return ciuki_nv_div64(n, d, &r); }
+static inline u64 div64_u64(u64 n, u64 d)
+{
+    u64 q = 0, r = 0;
+    if (!d) return 0;
+    for (int i = 63; i >= 0; i--) {
+        bool carry = (r >> 63) != 0;
+        r = (r << 1) | ((n >> i) & 1);
+        if (carry || r >= d) { r -= d; q |= (u64)1 << i; }
+    }
+    return q;
+}
 static inline u64 div_u64_rem(u64 n, u32 d, u32 *r) { return ciuki_nv_div64(n, d, r); }
 static inline u16 swab16(u16 v) { return (u16)(v << 8 | v >> 8); }
 static inline u32 swab32(u32 v) { return __builtin_bswap32(v); }
@@ -201,6 +222,7 @@ static inline u32 swab32(u32 v) { return __builtin_bswap32(v); }
 #define MODULE_DEVICE_TABLE(t, n)
 #define MODULE_FIRMWARE(n)
 #define module_param_named(n, v, t, p)
+#define module_param_array(name, type, count, perm)
 #define module_param(v, t, p)
 /* The port calls the module's own init/exit (nouveau_init/nouveau_exit),
  * which register and remove the PCI driver as on Linux. */
@@ -208,7 +230,11 @@ static inline u32 swab32(u32 v) { return __builtin_bswap32(v); }
 #define CIUKI_NV_CAT(a, b) CIUKI_NV_CAT2(a, b)
 #define module_init(fn) int CIUKI_NV_CAT(ciuki_nv_init_, CIUKI_NV_MODULE)(void) { return fn(); }
 #define module_exit(fn) void CIUKI_NV_CAT(ciuki_nv_exit_, CIUKI_NV_MODULE)(void) { fn(); }
-struct module;
+/* All v3.3 units are one K2 module. Non-NULL private modules keep their
+ * logical references; the outer bound-device lifetime pins NVIDIA.CKM. */
+struct module { unsigned int refs; };
+static inline int try_module_get(struct module *m) { if (m) m->refs++; return 1; }
+static inline void module_put(struct module *m) { if (m && m->refs) m->refs--; }
 /* printk: forwarded to the owner's log callback (nv_mesa_io.log). */
 __printf(1, 2) int printk(const char *, ...);
 #define KERN_EMERG "<0>"
@@ -221,10 +247,24 @@ __printf(1, 2) int printk(const char *, ...);
 #define pr_warn(...) printk(KERN_WARNING __VA_ARGS__)
 #define pr_info(...) printk(KERN_INFO __VA_ARGS__)
 #define pr_debug(...) ((void)0)
+#define DUMP_PREFIX_NONE 0
+static inline void print_hex_dump(const char *level, const char *prefix, int type,
+                                  int rows, int groups, const void *buf, size_t len, bool ascii)
+{
+    const u8 *p = buf;
+    (void)level; (void)type; (void)rows; (void)groups; (void)ascii;
+    printk("%s", prefix);
+    for (size_t i = 0; i < len; i++) printk("%02x%s", p[i], (i % 16 == 15) ? "\n" : " ");
+    printk("\n");
+}
 #define printk_ratelimit() 1
+#define printk_once(...) do { static bool printed; if (!printed) { printed = true; printk(__VA_ARGS__); } } while (0)
+int ciuki_nv_vsnprintf(char *, size_t, const char *, va_list);
 int ciuki_nv_snprintf(char *, size_t, const char *, ...) __printf(3, 4);
 /* sysfs store handlers (never called: no sysfs) parse nothing. */
 int ciuki_nv_sscanf(const char *, const char *, ...);
+long simple_strtol(const char *, char **, unsigned int);
+unsigned long simple_strtoul(const char *, char **, unsigned int);
 #define sscanf ciuki_nv_sscanf
 #define snprintf ciuki_nv_snprintf
 #define sprintf(buf, ...) ciuki_nv_snprintf((buf), 64, __VA_ARGS__)
@@ -272,6 +312,8 @@ static inline ktime_t ktime_set(long s, unsigned long ns) { ktime_t t = { (s64)s
 static inline s64 ktime_to_ns(ktime_t t) { return t.tv64; }
 struct timespec { long tv_sec; long tv_nsec; };
 struct timeval { long tv_sec; long tv_usec; };
+static inline void do_gettimeofday(struct timeval *t)
+{ u64 ns = ciuki_nv_now_ns(); t->tv_sec = ns / 1000000000u; t->tv_usec = (ns % 1000000000u) / 1000u; }
 enum hrtimer_mode { HRTIMER_MODE_ABS, HRTIMER_MODE_REL };
 /* nouveau_fence_wait's lazy sleep: schedule_hrtimeout returns at once after
  * one wait step (the fence is then polled again). */
@@ -476,13 +518,27 @@ void ciuki_nv_kobject_put(struct kobject *);
 #define kobject_get(k) (kref_get(&(k)->kref), (k))
 #define kobject_create_and_add(n, p) ciuki_nv_kobject_create(n)
 struct kobject *ciuki_nv_kobject_create(const char *);
-#define sysfs_create_file(k, a) ((void)(k), (void)(a), 0)
-#define sysfs_remove_file(k, a) ((void)(k), (void)(a))
+struct attribute_group { const char *name; struct attribute **attrs; };
+int sysfs_create_file(struct kobject *, const struct attribute *);
+void sysfs_remove_file(struct kobject *, const struct attribute *);
+int sysfs_create_group(struct kobject *, const struct attribute_group *);
+void sysfs_remove_group(struct kobject *, const struct attribute_group *);
+int sysfs_chmod_file(struct kobject *, const struct attribute *, umode_t);
 struct device_type;
-struct device { struct kobject kobj; void *driver_data; const struct device_type *type; void (*release)(struct device *); };
+struct device { struct device *parent; struct kobject kobj; void *driver_data, *platform_data; const struct device_type *type; void (*release)(struct device *); };
 struct device_attribute { struct attribute attr;
     ssize_t (*show)(struct device *, struct device_attribute *, char *);
     ssize_t (*store)(struct device *, struct device_attribute *, const char *, size_t); };
+/* Private device-bound attribute registry, not a Linux filesystem. */
+#define __ATTR(n, m, r, w) { {#n, (m)}, (r), (w) }
+#define DEVICE_ATTR(n, m, r, w) struct device_attribute dev_attr_##n = { {#n, (m)}, (r), (w) }
+int device_create_file(struct device *, const struct device_attribute *);
+void device_remove_file(struct device *, const struct device_attribute *);
+struct device *hwmon_device_register(struct device *);
+void hwmon_device_unregister(struct device *);
+#define dev_get_drvdata(d) ((d)->driver_data)
+#define dev_set_drvdata(d, p) ((d)->driver_data = (p))
+#define sysfs_attr_init(a) ((void)(a))
 #define dev_name(d) "nouveau"
 struct device_type { const char *name; void (*release)(struct device *); };
 #define dev_set_name(d, ...) ((void)(d), 0)
@@ -520,7 +576,7 @@ void ciuki_nv_kfree(const void *);
 #define kmalloc(n, f) ciuki_nv_kmalloc((n), (f))
 #define kzalloc(n, f) ciuki_nv_kmalloc((n), (f) | __GFP_ZERO)
 #define kcalloc(n, s, f) ciuki_nv_kmalloc((size_t)(n) * (s), (f) | __GFP_ZERO)
-#define kfree(p) ciuki_nv_kfree(p)
+#define kfree ciuki_nv_kfree
 #define vmalloc(n) ciuki_nv_kmalloc((n), GFP_KERNEL)
 #define vzalloc(n) ciuki_nv_kmalloc((n), GFP_KERNEL | __GFP_ZERO)
 #define __vmalloc(n, f, p) ciuki_nv_kmalloc((n), (f))
@@ -601,10 +657,11 @@ extern struct cpuinfo_x86 boot_cpu_data;
 struct sysinfo { unsigned long totalram, totalhigh, freeram, mem_unit; };
 void ciuki_nv_si_meminfo(struct sysinfo *);
 #define si_meminfo(si) ciuki_nv_si_meminfo(si)
-/* x86 caches are coherent for snooped PCI DMA. */
-#define drm_clflush_pages(p, n) ((void)(p), (void)(n))
-#define flush_agp_cache() ((void)0)
-#define wbinvd() ((void)0)
+/* Snooped PCI DMA needs no flush. Acquired AGP uses the OS cache service. */
+void ciuki_nv_agp_flush(void);
+#define drm_clflush_pages(p, n) ((void)(p), (void)(n), ciuki_nv_agp_flush())
+#define flush_agp_cache() ciuki_nv_agp_flush()
+#define wbinvd() ciuki_nv_agp_flush()
 /* shrinkers are registered but memory pressure never calls them. */
 struct shrink_control { gfp_t gfp_mask; unsigned long nr_to_scan; };
 struct shrinker { int (*shrink)(struct shrinker *, struct shrink_control *); int seeks; long batch; struct list_head list; };
@@ -647,7 +704,6 @@ void ciuki_nv_memset_io(void __iomem *, int, size_t);
 #define memcpy_fromio(d, s, n) ciuki_nv_memcpy_fromio((d), (s), (n))
 #define memcpy_toio(d, s, n) ciuki_nv_memcpy_toio((d), (s), (n))
 #define memset_io(d, v, n) ciuki_nv_memset_io((d), (v), (n))
-#define io_mapping_create_wc(b, n) NULL
 #define mmiowb() wmb()
 
 /* ---- user copies: every "user" pointer is a copied wire record ------------ */
@@ -661,6 +717,7 @@ unsigned long ciuki_nv_copy_to_user(void __user *, const void *, unsigned long);
 #define VERIFY_READ 0
 #define VERIFY_WRITE 1
 #define put_user(v, p) (copy_to_user((p), &(__typeof__(*(p))){ (v) }, sizeof(*(p))) ? -EFAULT : 0)
+#define get_user(v, p) (copy_from_user(&(v), (p), sizeof(*(p))) ? -EFAULT : 0)
 
 /* ---- wait queues and scheduling -------------------------------------------- */
 typedef struct { int unused; } wait_queue_head_t;
@@ -769,7 +826,7 @@ struct path { struct dentry *dentry; };
 struct file { void *private_data; struct address_space *f_mapping; struct path f_path; };
 struct poll_table_struct;
 struct vm_area_struct;
-struct vm_fault { unsigned int flags; pgoff_t pgoff; void __user *virtual_address; struct page *page; };
+struct vm_fault { unsigned int flags; pglong pgoff; void __user *virtual_address; struct page *page; };
 struct vm_operations_struct {
     void (*open)(struct vm_area_struct *);
     void (*close)(struct vm_area_struct *);
@@ -829,6 +886,7 @@ void ciuki_nv_fput(struct file *);
 #define PCI_DMA_FROMDEVICE 2
 #define PCI_D0 0
 #define PCI_D3hot 3
+bool ciuki_nv_io_blocked(void);
 struct pci_device_id { u32 vendor, device, subvendor, subdevice, class, class_mask; unsigned long driver_data; };
 struct resource { resource_size_t start, end; unsigned long flags; };
 /* resource[] is filled from the owner's BARs; nothing is discovered here. */
@@ -838,9 +896,14 @@ struct pci_dev {
     int irq;
     struct resource resource[7];
     struct device dev;
-    void *drvdata;
     bool msi_enabled;
+    u16 bdf;
+    u32 saved_config[16];
+    bool state_saved;
+    struct { u16 offset, control; } saved_caps[16];
+    unsigned saved_cap_count;
 };
+#define to_pci_dev(d) container_of(d, struct pci_dev, dev)
 struct pci_driver;
 typedef struct pm_message { int event; } pm_message_t;
 #define PM_EVENT_SUSPEND 2
@@ -855,23 +918,25 @@ struct pci_driver {
 };
 #define pci_resource_start(p, b) ((p)->resource[(b)].start)
 #define pci_resource_len(p, b) ((p)->resource[(b)].end ? (p)->resource[(b)].end - (p)->resource[(b)].start + 1 : 0)
-#define pci_get_drvdata(p) ((p)->drvdata)
-#define pci_set_drvdata(p, d) ((p)->drvdata = (d))
+#define pci_get_drvdata(p) dev_get_drvdata(&(p)->dev)
+#define pci_set_drvdata(p, d) dev_set_drvdata(&(p)->dev, d)
 #define pci_set_dma_mask(p, m) ((m) < DMA_BIT_MASK(32) ? -EIO : 0)
 #define pci_set_consistent_dma_mask(p, m) ((m) < DMA_BIT_MASK(32) ? -EIO : 0)
 #define pci_dma_supported(p, m) ((m) <= DMA_BIT_MASK(32))
-#define pci_is_pcie(p) ((void)(p), 0)
-#define pci_find_capability(p, c) 0
+int pci_find_capability(struct pci_dev *, int);
+#define pci_is_pcie(p) (pci_find_capability((p), 0x10) != 0)
 #define pci_map_page(p, page, off, n, dir) ((page)->bus + (off))
 #define pci_unmap_page(p, a, n, dir) ((void)(a))
 #define pci_dma_mapping_error(p, a) (!(a))
 #define dma_map_page(d, page, off, n, dir) ((page)->bus + (off))
 #define dma_unmap_page(d, a, n, dir) ((void)(a))
-#define pci_save_state(p) ((void)(p))
-#define pci_restore_state(p) ((void)(p))
-#define pci_disable_device(p) ((void)(p))
-#define pci_enable_device(p) 0
-#define pci_set_power_state(p, s) ((void)(p))
+int pci_save_state(struct pci_dev *);
+void pci_restore_state(struct pci_dev *);
+void pci_disable_device(struct pci_dev *);
+int pci_enable_device(struct pci_dev *);
+int pci_set_power_state(struct pci_dev *, int);
+int pci_read_config_word(struct pci_dev *, int, u16 *);
+int pci_write_config_word(struct pci_dev *, int, u16);
 /* PCI bus mastering (Linux pci_set_master) is the owner's, enabled while a
  * client is open (the NV04 push buffer and every GART object need it). */
 void ciuki_nv_pci_set_master(struct pci_dev *);
@@ -882,9 +947,8 @@ int ciuki_nv_pci_write_config_dword(struct pci_dev *, int, u32);
 #define pci_write_config_dword(p, o, v) ciuki_nv_pci_write_config_dword((p), (o), (v))
 #define swiotlb_nr_tbl() 0
 #define PCI_DEVFN(slot, func) ((((slot) & 0x1f) << 3) | ((func) & 0x07))
-/* nForce IGP memory sizing (nouveau_mem_detect_nforce): not admitted. */
-#define pci_get_bus_and_slot(b, d) ((struct pci_dev *)NULL)
-#define pci_dev_put(p) ((void)(p))
+struct pci_dev *pci_get_bus_and_slot(unsigned, unsigned);
+void pci_dev_put(struct pci_dev *);
 #define pci_enable_msi(p) (-EINVAL)
 #define pci_disable_msi(p) ((void)(p))
 #define vga_client_register(p, c, a, d) ((void)(p), 0)
@@ -916,15 +980,31 @@ struct tasklet_struct { void (*func)(unsigned long); unsigned long data; };
 #define tasklet_schedule(t) ((t)->func((t)->data))
 #define tasklet_kill(t) ((void)(t))
 
-/* ---- AGP (not used: __OS_HAS_AGP is 0; declarations for headers) ------------ */
-struct agp_memory;
-struct agp_bridge_data;
+/* ---- Linux v3.3 AGP personality over the requester-bound shared seam ------- */
+#define AGP_USER_MEMORY (1u << 16)
+#define AGP_USER_CACHED_MEMORY ((1u << 16) + 1)
+#define PCI_AGP_COMMAND_FW 0x10
+struct agp_bridge_data { struct ciuki_nv_port *port; };
+struct agp_memory {
+    struct list_head link;
+    struct agp_bridge_data *bridge;
+    struct page **pages;
+    u32 *bus;
+    unsigned long page_count, capacity;
+    u32 handle;
+    long start;
+    bool pm_bound;
+    int type, is_bound, is_flushed, allocated;
+};
+struct agp_memory *agp_allocate_memory(struct agp_bridge_data *, size_t, u32);
+int agp_bind_memory(struct agp_memory *, long);
+int agp_unbind_memory(struct agp_memory *);
+void agp_free_memory(struct agp_memory *);
 struct agp_kern_info { unsigned long aper_base; size_t aper_size; int cant_use_aperture; unsigned long mode; };
-/* drm_agp_head: dev->agp stays NULL (no AGP); the record lists the memory
- * the AGP paths of nouveau_mem.c name. */
+/* Private v3.3 head; never cast records from another Linux personality. */
 struct ciuki_nv_agp_head { struct agp_kern_info agp_info; struct list_head memory; struct agp_bridge_data *bridge;
     int acquired, enabled; unsigned long mode, base; int agp_mtrr, cant_use_aperture; unsigned long page_mask; };
-#define drm_pci_device_is_agp(dev) 0
+#define drm_pci_device_is_agp(dev) ((dev)->agp != NULL)
 
 /* ---- consoles, misc headers ------------------------------------------------- */
 #define console_lock() do { } while (0)
@@ -934,16 +1014,26 @@ struct seq_file;
 #define seq_printf(m, ...) ((void)(m), 0)
 #define seq_puts(m, s) ((void)(m), 0)
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
+struct acpi_bus_event { char device_class[20]; char bus_id[15]; u32 type; u32 data; };
+#ifndef ENODATA
+#define ENODATA 61
+#endif
+#define NOTIFY_OK 1
+int register_acpi_notifier(struct notifier_block *);
+int unregister_acpi_notifier(struct notifier_block *);
+int power_supply_is_system_supplied(void);
 struct kthread;
 struct fb_info;
 struct backlight_device;
 struct acpi_device;
 struct i2c_client;
-/* linux/i2c.h records embedded by nouveau_i2c.h and drm_encoder_slave.h
- * (the I2C code itself is display code, outside the port). */
-struct i2c_algorithm;
+/* linux/i2c.h records used by the original nouveau I2C/VBIOS/PM code. */
+struct i2c_adapter;
+struct i2c_msg;
+struct i2c_algorithm { int (*master_xfer)(struct i2c_adapter *, struct i2c_msg *, int); u32 (*functionality)(struct i2c_adapter *); };
 struct i2c_adapter { struct module *owner; unsigned int class; const struct i2c_algorithm *algo; void *algo_data;
-    int timeout, retries; struct device dev; char name[48]; };
+    int timeout, retries, nr; struct device dev; char name[48];
+    struct list_head registry_link, clients; bool registered; };
 struct i2c_algo_bit_data { void *data; void (*setsda)(void *, int); void (*setscl)(void *, int);
     int (*getsda)(void *); int (*getscl)(void *); int (*pre_xfer)(struct i2c_adapter *);
     void (*post_xfer)(struct i2c_adapter *); int udelay, timeout; };
@@ -951,9 +1041,88 @@ struct i2c_msg { u16 addr, flags, len; u8 *buf; };
 struct i2c_board_info { char type[20]; unsigned short flags, addr; void *platform_data; };
 struct i2c_device_id { char name[20]; unsigned long driver_data; };
 struct i2c_driver { unsigned int class; int (*probe)(struct i2c_client *, const struct i2c_device_id *);
-    int (*remove)(struct i2c_client *); const struct i2c_device_id *id_table; };
-struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; };
+    int (*remove)(struct i2c_client *); int (*detect)(struct i2c_client *, struct i2c_board_info *);
+    int (*suspend)(struct i2c_client *, pm_message_t); int (*resume)(struct i2c_client *);
+    struct list_head registry_link; bool registered;
+    const unsigned short *address_list;
+    void (*alert)(struct i2c_client *, unsigned int);
+    const struct i2c_device_id *id_table; struct { struct module *owner; const char *name; } driver; };
+struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; struct i2c_driver *driver; struct list_head registry_link; };
+#define i2c_adapter_id(a) ((a)->nr)
 #define I2C_NAME_SIZE 20
+#define I2C_M_RD 0x0001
+#define I2C_FUNC_I2C 0x00000001
+#define I2C_FUNC_10BIT_ADDR 0x00000002
+#define I2C_FUNC_SMBUS_BLOCK_PROC_CALL 0x00008000
+#define I2C_FUNC_SMBUS_READ_BLOCK_DATA 0x01000000
+#define I2C_FUNC_SMBUS_EMUL 0x0eff0008
+#define I2C_SMBUS_READ 1
+#define I2C_SMBUS_WRITE 0
+#define I2C_SMBUS_BYTE_DATA 2
+#define I2C_SMBUS_BYTE 1
+#define I2C_SMBUS_WORD_DATA 3
+#define I2C_FUNC_SMBUS_BYTE 0x00060000u
+#define I2C_FUNC_SMBUS_BYTE_DATA 0x00180000u
+#define I2C_FUNC_SMBUS_WORD_DATA 0x00600000u
+#define I2C_CLASS_HWMON 1u
+#define I2C_CLIENT_END 0xfffeu
+#define I2C_CLIENT_PEC 4u
+#define I2C_PROTOCOL_SMBUS_ALERT 0u
+#ifndef EBADMSG
+#define EBADMSG 74
+#endif
+union i2c_smbus_data { u8 byte; u16 word; u8 block[34]; };
+static inline void i2c_set_adapdata(struct i2c_adapter *a, void *d) { a->dev.driver_data = d; }
+int i2c_add_adapter(struct i2c_adapter *);
+void i2c_del_adapter(struct i2c_adapter *);
+int i2c_transfer(struct i2c_adapter *, struct i2c_msg *, int);
+s32 i2c_smbus_xfer(struct i2c_adapter *, u16, unsigned short, char, u8, int, union i2c_smbus_data *);
+int i2c_register_driver(struct module *, struct i2c_driver *);
+#define i2c_add_driver(d) i2c_register_driver(THIS_MODULE, d)
+#define to_i2c_adapter(d) container_of(d, struct i2c_adapter, dev)
+#define to_i2c_client(d) container_of(d, struct i2c_client, dev)
+#define i2c_get_clientdata(c) ((c)->dev.driver_data)
+#define i2c_set_clientdata(c, p) ((c)->dev.driver_data = (p))
+static inline int i2c_check_functionality(struct i2c_adapter *a, u32 mask)
+{ return a && a->algo && a->algo->functionality && (a->algo->functionality(a) & mask) == mask; }
+struct i2c_client *i2c_new_dummy(struct i2c_adapter *, u16);
+s32 i2c_smbus_read_byte(const struct i2c_client *);
+s32 i2c_smbus_write_byte(const struct i2c_client *, u8);
+s32 i2c_smbus_read_byte_data(const struct i2c_client *, u8);
+s32 i2c_smbus_write_byte_data(const struct i2c_client *, u8, u8);
+s32 i2c_smbus_read_word_data(const struct i2c_client *, u8);
+s32 i2c_smbus_write_word_data(const struct i2c_client *, u8, u16);
+static inline s32 i2c_smbus_read_word_swapped(const struct i2c_client *c, u8 reg)
+{ s32 v = i2c_smbus_read_word_data(c, reg); return v < 0 ? v : swab16(v); }
+static inline s32 i2c_smbus_write_word_swapped(const struct i2c_client *c, u8 reg, u16 v)
+{ return i2c_smbus_write_word_data(c, reg, swab16(v)); }
+int kstrtol(const char *, unsigned int, long *);
+int kstrtoul(const char *, unsigned int, unsigned long *);
+#define strict_strtol kstrtol
+#define strict_strtoul kstrtoul
+size_t strlcpy(char *, const char *, size_t);
+#define DIV_ROUND_CLOSEST(x, d) ({ __typeof__(x) _x = (x); __typeof__(d) _d = (d); (_x >= 0 ? _x + _d / 2 : _x - _d / 2) / _d; })
+#define SENSORS_LIMIT(v, low, high) min(max((v), (low)), (high))
+void i2c_del_driver(struct i2c_driver *);
+#define I2C_MODULE_PREFIX "i2c:"
+#define I2C_BOARD_INFO(n, a) .type = n, .addr = a
+int request_module(const char *, ...);
+struct i2c_client *i2c_new_device(struct i2c_adapter *, const struct i2c_board_info *);
+void i2c_unregister_device(struct i2c_client *);
+int i2c_master_send(const struct i2c_client *, const char *, int);
+int i2c_master_recv(const struct i2c_client *, char *, int);
+/* Original PCI-ROM API over an owner-owned bounded snapshot. */
+int pci_enable_rom(struct pci_dev *);
+void pci_disable_rom(struct pci_dev *);
+void *pci_map_rom(struct pci_dev *, size_t *);
+void pci_unmap_rom(struct pci_dev *, void *);
+struct io_mapping { resource_size_t base; unsigned long size; void *mapping; };
+struct io_mapping *io_mapping_create_wc(resource_size_t, unsigned long);
+void io_mapping_free(struct io_mapping *);
+void *io_mapping_map_atomic_wc(struct io_mapping *, unsigned long);
+void io_mapping_unmap_atomic(void *);
+int strcasecmp(const char *, const char *);
+
 /* linux/fb.h records named by drm_fb_helper.h. */
 struct fb_var_screeninfo { u32 xres, yres, xres_virtual, yres_virtual, xoffset, yoffset, bits_per_pixel; };
 struct fb_fix_screeninfo { unsigned long smem_start; u32 smem_len, line_length; };

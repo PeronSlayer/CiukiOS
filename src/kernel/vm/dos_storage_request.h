@@ -22,11 +22,31 @@ static inline bool dos_storage_private_close(struct vfs_table *t, int fd)
     return !n || !n->volume || n->volume->dev->logical;
 }
 /* Observe known delayed errors without turning ordinary close into a flush.
- * DOS keeps its description for INT 24h Retry before native close retires it. */
+ * fx-dosclose: only this description's own change that was not durable when
+ * the lazy write failed learns the error, once (vfs_delayed_error); a close
+ * of an unrelated file on the failed volume succeeds. */
 static inline int dos_storage_close_status(struct vfs_table *t,int fd)
 {
+    return vfs_delayed_error(t,fd);
+}
+/* fx-dosclose: MS-DOS frees the JFN before DOS_Close and DOS_Close frees the
+ * SFT even when its directory update or buffer flush fails (MS-DOS 4.0
+ * HANDLE.ASM $CLOSE "the JFN stays closed because DOS_Close always frees the
+ * SFT", CLOSE.ASM Free_SFT/CloseFinish; FreeDOS dosfns.c DosClose). Retry is
+ * kept only for a condition that a later attempt can still change; a
+ * device-class failure on a shared physical volume whose device holds a
+ * sticky error (a failure with no hard-error record, kept until the volume is
+ * remounted) or has abandoned a sector after its write fault cannot, so that
+ * close retires its handle and reports the error. */
+static inline bool dos_storage_close_final(struct vfs_table *t,int fd,int e)
+{
+    if (!fs_error_device(e) || dos_storage_private_close(t,fd)) return false;
     struct cache_completion state;
-    int e=vfs_completion(t,fd,&state); return e ? e : state.error;
+    int q=vfs_completion(t,fd,&state);
+    /* fx-dosclose round 2: a device that survived its write fault has
+     * abandoned the sector after its last attempt (state.fault): Retry
+     * cannot bring it back either. */
+    return q==-FS_EIO || (!q && (state.error || state.fault));
 }
 static inline uint64_t dos_storage_now(void *arg) {
     struct dos_storage_scope *s=arg;

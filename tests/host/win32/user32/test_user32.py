@@ -160,6 +160,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
         self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
         self.assertIn('PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input',output)   # fx-deskfocus round 2
+        self.assertIn('PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant',output)   # fx-deskfocus round 3
         # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
         # backend) stays within the process: the production record's value.
         runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()

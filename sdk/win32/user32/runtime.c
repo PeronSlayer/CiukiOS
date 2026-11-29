@@ -251,13 +251,14 @@ static BOOL shared_input_request(struct u32_thread *t,UINT action,DWORD from,DWO
   if(!t || t->input_busy || u32_exiting)return 0;
   t->input_busy=1;
   t->input_target=from;
+  HWND own_capture=u32_capture_of(t);   /* fx-deskfocus round 3: this thread input's capture */
   struct ciuki_user_input q={.version=CIUKI_USER_INPUT_VERSION,.size=sizeof(q),
       .action=action,.tid=from,.peer_tid=peer,.mask=mask,
       .focus=U32_PTR(t->input->focus),.active=U32_PTR(t->input->active),
-      .background=U32_PTR(t->input->active_background),.capture=U32_PTR(u32_capture)};
+      .background=U32_PTR(t->input->active_background),.capture=U32_PTR(own_capture)};
   q.focus_tid=GetWindowThreadProcessId(t->input->focus,0);
   q.active_tid=GetWindowThreadProcessId(t->input->active,0);
-  q.capture_tid=GetWindowThreadProcessId(u32_capture,0);
+  q.capture_tid=GetWindowThreadProcessId(own_capture,0);
   for(UINT k=0;k<256;k++)q.keys[k/4]|=((t->input->keys[k]&1) | (t->input->keys[k]&128 ? 2 : 0))<<((k%4)*2);
   t->input_reply.action=0;
   t->input_token=0;

@@ -57,6 +57,10 @@ struct custom_worker {
     struct ciuki_settings cfg;
     struct sh_edit_request edit;
     char open[CFG_PATH_MAX];
+    /* fx-doslongpath round 2: the open request failed because the MS-DOS
+     * program's folder exceeds 66 characters: its MS-DOS path length, else 0
+     * (custom_launch_record, worker thread; read under the lock). */
+    int dos_folder;
     char user_programs[CFG_PATH_MAX];   /* fx-acc4: the session's own Start Menu\Programs */
     struct sh_folder_snapshot *result;
     struct desktop *desktop;
@@ -106,8 +110,19 @@ static int custom_seed(struct custom_worker *w)
     if (!error) error=sh_write_atomic(marker,"1\n",2);
     return error;
 }
+/* fx-doslongpath round 2: a Start menu item that is an MS-DOS program in a
+ * folder over 66 characters (desk_w32_dos_folder_over) reports that cause,
+ * as Files and Run do; the worker thread alone writes it. */
+static int custom_dos_folder;
 static int custom_launch_record(const struct desk_launch_record *record)
-{ return ciuki_win32_shell_launch(record); }
+{
+    int result=ciuki_win32_shell_launch(record);
+    if (result==-ENAMETOOLONG) {
+        char folder[260]; int length=desk_w32_dos_folder_over(record,folder,sizeof(folder));
+        custom_dos_folder=length>0 ? length : 0;
+    }
+    return result;
+}
 static int custom_open_path(const char *path)
 {
     return sh_open_path(fm_native_vfs(),path,custom_launch_record);
@@ -295,7 +310,9 @@ static void *custom_thread(void *arg)
         if (!error && w->edit.sources_count<=SH_FOLDER_ITEMS) error=desk_folder_validate_items(w->desktop,w->edit.source_items,w->edit.sources_count);
         if (!error) error=sh_edit_apply(&w->edit);
         if (!error && seed_error) error=seed_error;
+        custom_dos_folder=0;
         if (!error && w->open[0]) error=custom_open_path(w->open);
+        int dos_folder=error ? custom_dos_folder : 0;
         struct sh_folder_snapshot *s=calloc(1,sizeof(*s));
         if (!s && !error) error=-ENOMEM;
         /* fx-animfluid round 3: the watches are armed after this request's
@@ -307,7 +324,7 @@ static void *custom_thread(void *arg)
         if (!error && w->edit.operation==SH_EDIT_CLEAR) { w->cfg.recent_count=0;memset(w->cfg.recent,0,sizeof(w->cfg.recent)); }
         else { char recent[CFG_PATH_MAX]; sh_recent_merge(&w->cfg,sh_recent_path(recent,sizeof(recent))); }
         pthread_mutex_lock(&w->lock);
-        w->result=s;w->error=error;w->operation=w->edit.operation;w->ready=1;w->busy=0;
+        w->result=s;w->error=error;w->dos_folder=dos_folder;w->operation=w->edit.operation;w->ready=1;w->busy=0;
         w->result_gen=gen;w->result_start=started;w->result_end=monotonic();w->result_entries=s ? s->count : 0;
         w->scan_walk_ms=(unsigned)((walk_end-walk_start)/1000000ull);w->scan_icons_ms=(unsigned)((icons_end-walk_end)/1000000ull);
         desk_wake(w->desktop);pthread_mutex_unlock(&w->lock);
@@ -416,7 +433,10 @@ static void custom_service(struct desktop *d)
             return;
         }
         desk_shell_custom_updated(d);
-        if (w->error) desk_shell_notify_error(d,_("Taskbar and Start Menu settings"),w->error);   /* fx-l10n: no "&" (accelerator rule) */
+        if (w->error && w->dos_folder) {
+            char text[320]; desk_dos_folder_text(text,sizeof(text),w->dos_folder); desk_shell_notice(d,_("Programs"),text,1);
+        }
+        else if (w->error) desk_shell_notify_error(d,_("Taskbar and Start Menu settings"),w->error);   /* fx-l10n: no "&" (accelerator rule) */
         else {
             if (w->operation==SH_EDIT_TOOLBAR) {
                 unsigned k=0;for (;k<CFG_TOOLBARS;k++) if (!s->cfg.toolbar_folder[k][0]) break;

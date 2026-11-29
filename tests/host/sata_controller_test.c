@@ -8,9 +8,19 @@
 #include "../../src/kernel/drivers/sata_controller.h"
 
 static unsigned failures;
+/* fx-ataerr round 2: against round-1 sources (no reset outcomes, no result
+ * LBA in struct sata_port) the round-2 checks fail instead of compiling out. */
+#ifndef SATA_CHANGED
+#define SATA_RESET_FAILED (-1000)
+#define SATA_CHANGED (-1001)
+#define SATA_ROUND1_SOURCES 1
+#endif
 void sata_pdc_oracle(const uint8_t[8],const uint8_t[8],unsigned,int,int,int,unsigned,uint8_t[128]);
 #define CHECK(c) do {if(!(c)){fprintf(stderr,"FAIL %s:%u: %s\n",__FILE__,__LINE__,#c);failures++;}}while(0)
-enum fault { GOOD, TIMEOUT, DEVICE_ERROR, DMA_ERROR };
+/* fx-ataerr round 2: BAD_SECTOR, an unreadable/unwritable sector at bad:
+ * the sectors before it cross the link, the command ends with ERR and UNC
+ * and the result taskfile (AHCI: the D2H Register FIS) names it. */
+enum fault { GOOD, TIMEOUT, DEVICE_ERROR, DMA_ERROR, BAD_SECTOR };
 struct model {
     struct pci_func pci;
     struct sata_host host;
@@ -21,8 +31,8 @@ struct model {
     unsigned words,offset,bytes,command,selected,commands,starts,writes,seq;
     unsigned command_order,start_order,order,acks,prd_entries;
     uint8_t low[8],high[8],status;
-    uint64_t us,lba,ready_at;
-    bool absent[2],write,dma,bm_running,stuck,reset_stuck,packet,ready_stuck;
+    uint64_t us,lba,ready_at,bad,result;
+    bool absent[2],write,dma,bm_running,stuck,reset_stuck,packet,ready_stuck,result_set;
     enum fault fault;
 };
 static uint32_t raw(struct model *m,unsigned b,unsigned r,unsigned w)
@@ -56,6 +66,24 @@ static void transfer(struct model *m)
         if(m->write)m->media[at]=m->bounce[i];else m->bounce[i]=m->media[at];
     }
 }
+static bool bad_in(const struct model *m)
+{
+    bool data=m->command==0x20 || m->command==0x24 || m->command==0xc8 || m->command==0x25 ||
+        m->command==0x30 || m->command==0x34 || m->command==0xca || m->command==0x35;
+    return m->fault==BAD_SECTOR && data && m->bad>=m->lba && m->bad-m->lba<m->bytes/512;
+}
+/* The command ends at the bad sector: Status 51h, Error UNC, the LBA in the
+ * result taskfile; AHCI also posts the D2H Register FIS (RX_FIS_D2H_REG). */
+static void bad_end(struct model *m)
+{
+    m->status=0x51;m->result=m->bad;m->result_set=true;
+    if(m->host.id->kind==SATA_AHCI) {
+        uint8_t *fis=m->table+1024+0x40;memset(fis,0,20);
+        fis[0]=0x34;fis[2]=0x51;fis[3]=0x40;
+        for(unsigned i=0;i<3;i++) {fis[4+i]=(uint8_t)(m->bad>>(8*i));fis[8+i]=(uint8_t)(m->bad>>(24+8*i));}
+        fis[7]=(uint8_t)(0x40|((m->bad>>24)&15));
+    }
+}
 static void prds(struct model *m)
 {
     unsigned left=m->bytes,at=0;
@@ -74,14 +102,20 @@ static void prds(struct model *m)
 static void complete(struct model *m,bool hba)
 {
     if(m->fault==TIMEOUT) {m->status=0x80;return;}
-    if(m->bytes) {if(!hba)prds(m);if(m->fault==GOOD)transfer(m);}
+    bool bad=bad_in(m);
+    if(m->bytes) {
+        if(!hba)prds(m);
+        if(bad) {unsigned bytes=m->bytes;m->bytes=(unsigned)(m->bad-m->lba)*512;transfer(m);m->bytes=bytes;}
+        else if(m->fault==GOOD || m->fault==BAD_SECTOR)transfer(m);
+    }
     m->status=m->fault==DEVICE_ERROR ? 0x51 : 0x50;
+    if(bad)bad_end(m);
     m->bm_running=false;
     enum sata_kind k=m->host.id->kind;
     if(k==SATA_AHCI) {
         unsigned b=0x100+0x80*m->number;
-        store(m,5,b+0x38,4,0);store(m,5,b+0x20,4,m->status|(m->fault==DEVICE_ERROR ? 0x400 : 0));
-        store(m,5,b+0x10,4,m->fault==GOOD ? 1 : 1u<<30);store(m,5,8,4,1u<<m->number);
+        store(m,5,b+0x38,4,0);store(m,5,b+0x20,4,m->status|(m->fault==DEVICE_ERROR ? 0x400 : bad ? 0x4000 : 0));
+        store(m,5,b+0x10,4,m->fault==GOOD || (m->fault==BAD_SECTOR && !bad) ? 1 : 1u<<30);store(m,5,8,4,1u<<m->number);
     } else if(k==SATA_PDC) {store(m,3,0x40,4,1u<<m->seq);store(m,3,m->base+0x48,4,m->fault==DMA_ERROR ? 0x100 : 0);}
     else if(k==SATA_SIL)store(m,5,m->bm2,4,(1u<<18)|(m->fault==DMA_ERROR ? 1u<<17 : 0));
     else store(m,k==SATA_SVW ? 5 : 4,m->bm+2,1,4|(m->fault==DMA_ERROR ? 2 : 0));
@@ -89,7 +123,7 @@ static void complete(struct model *m,bool hba)
 }
 static void decode(struct model *m,unsigned command)
 {
-    m->command=command;m->commands++;m->command_order=++m->order;m->offset=0;
+    m->command=command;m->commands++;m->command_order=++m->order;m->offset=0;m->result_set=false;
     bool ext=command==0x24 || command==0x25 || command==0x34 || command==0x35;
     m->lba=m->low[3]|(uint64_t)m->low[4]<<8|(uint64_t)m->low[5]<<16;
     if(ext)m->lba|=(uint64_t)m->high[3]<<24|(uint64_t)m->high[4]<<32|(uint64_t)m->high[5]<<40;
@@ -102,6 +136,7 @@ static void decode(struct model *m,unsigned command)
         fs_wr16(m->id+176,(uint16_t)((fs_rd16(m->id+176)&255)|(1u<<(8+(m->low[2]&7)))));
     m->status=m->fault==TIMEOUT ? 0x80 : m->dma || !m->bytes ? 0x50 : 0x58;
     if(m->fault==DEVICE_ERROR)m->status=0x51;
+    if(!m->dma && m->bytes && bad_in(m) && m->bad==m->lba && m->host.id->kind!=SATA_AHCI)bad_end(m);
     if(m->packet && command==0xec)m->status=0x51;
     if(m->dma && m->bm_running)complete(m,false);
 }
@@ -124,12 +159,23 @@ static uint32_t model_read(void *ctx,unsigned b,unsigned r,unsigned w)
         return m->absent[m->selected] ? 0xff : m->status;
     }
     if(b==m->tfbar && r==m->base && w==2) {
-        CHECK(m->offset+2<=m->bytes && !m->write);
+        CHECK(m->offset+2<=m->bytes && !m->write && !(m->status&1));
         uint16_t v=m->command==0xec ? fs_rd16(m->id+m->offset) :
             fs_rd16(m->media+(m->lba*512+m->offset)%sizeof(m->media));
-        m->offset+=2;if(m->offset==m->bytes)m->status=0x50;return v;
+        m->offset+=2;if(m->offset==m->bytes)m->status=0x50;
+        else if(bad_in(m) && m->offset==(m->bad-m->lba)*512)bad_end(m);
+        return v;
     }
-    if(b==m->tfbar && r==m->base+m->stride)return m->fault==DEVICE_ERROR ? 4 : 0;
+    if(b==m->tfbar && r==m->base+m->stride)return m->fault==DEVICE_ERROR ? 4 : m->result_set ? 0x40 : 0;
+    if(m->result_set && b==m->tfbar && r>=m->base+3*m->stride && r<=m->base+6*m->stride && !((r-m->base)%m->stride)) {
+        /* The result taskfile: HOB in Device Control selects the high bytes
+         * (ATA/ATAPI-6 7.9); ServerWorks reads both halves in one 16-bit access. */
+        unsigned n=(r-m->base)/m->stride;
+        if(n==6)return (unsigned)(0xe0|((m->result>>24)&15));
+        uint8_t lo=(uint8_t)(m->result>>(8*(n-3))),hi=(uint8_t)(m->result>>(24+8*(n-3)));
+        if(k==SATA_SVW && w==2)return lo|(unsigned)hi<<8;
+        return (raw(m,m->ctlbar,m->ctl,1)&0x80) ? hi : lo;
+    }
     if(k==SATA_PDC && b==3 && r==0x40) {
         unsigned v=raw(m,b,r,w);store(m,b,r,w,0);return v;
     }
@@ -195,14 +241,17 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
         decode(m,command);complete(m,false);return;
     }
     if(k!=SATA_AHCI && b==m->ctlbar && r==m->ctl) {
-            if(!(v&4) && !m->stuck)m->status=0x50;
+            if(!(v&4) && !(v&0x80) && !m->stuck && !m->result_set)m->status=0x50;
             store(m,b,r,w,v);return;
     }
     if(k!=SATA_AHCI && b==m->tfbar) {
         if(r==m->base && w==2) {
             CHECK(m->write && m->offset+2<=m->bytes);
+            CHECK(!(m->status&1));
             fs_wr16(m->media+(m->lba*512+m->offset)%sizeof(m->media),(uint16_t)v);
-            m->offset+=2;if(m->offset==m->bytes)m->status=0x50;return;
+            m->offset+=2;if(m->offset==m->bytes)m->status=0x50;
+            else if(bad_in(m) && m->offset==(m->bad-m->lba)*512)bad_end(m);
+            return;
         }
         if(r>=m->base && r<=m->base+7*m->stride && !((r-m->base)%m->stride)) {
             unsigned n=(r-m->base)/m->stride;
@@ -349,8 +398,43 @@ static void exercise(unsigned vendor,unsigned device,bool ahci,unsigned number,u
     m->fault=DEVICE_ERROR;
     CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==-FS_EIO);
     m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+    /* fx-ataerr round 2: a bad sector inside a READ/WRITE (PIO and DMA,
+     * LBA28 and LBA48): the result taskfile's LBA is reported, the sectors
+     * before it crossed the link (a failed DMA read's are copied out of the
+     * bounce), moved counts whole PIO blocks or the whole DMA command. */
+    for(unsigned ext=0;ext<2;ext++)for(unsigned dma=0;dma<2;dma++)for(unsigned write=0;write<2;write++) {
+        uint64_t lba=ext ? 0x123456789ull : 7;
+        m->fault=BAD_SECTOR;m->bad=lba+5;
+        uint8_t before_bad[512];memcpy(before_bad,m->media+((lba+5)*512)%65536,512);
+        memcpy(expected,m->media+(lba*512)%65536,sizeof(expected));
+        if(write)for(unsigned i=0;i<sizeof(data);i++)data[i]=(uint8_t)(i^0xc3^ext^dma);
+        else memset(data,0,sizeof(data));
+        int e=sata_rw(&m->port,0,ext,lba,8,data,write,dma);
+#ifndef SATA_ROUND1_SOURCES
+        CHECK(e==-FS_EIO && m->port.lba_valid && m->port.lba==lba+5 && m->port.error==0x40);
+        CHECK(m->port.moved==(dma || ahci ? 8u : 5u));
+#else
+        CHECK(e==-FS_EIO && !"round-1 transport: no result taskfile LBA");
+#endif
+        if(write)CHECK(!memcmp(m->media+(lba*512)%65536,data,5*512) && !memcmp(m->media+((lba+5)*512)%65536,before_bad,512));
+        else CHECK(!memcmp(data,expected,5*512));
+        m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+        CHECK(!sata_rw(&m->port,0,ext,lba,8,data,false,dma));
+#ifndef SATA_ROUND1_SOURCES
+        CHECK(!m->port.lba_valid);
+#endif
+    }
+    /* A good reset that finds another disk is SATA_CHANGED (-ENODEV); a
+     * reset that fails is SATA_RESET_FAILED ("reset failed, giving up"). */
     m->id[20]^=1;m->port.frozen=true;
-    CHECK(sata_recover(&m->port,0,id)==-FS_EIO && m->port.frozen);
+    CHECK(sata_recover(&m->port,0,id)==SATA_CHANGED && m->port.frozen);
+    m->id[20]^=1;
+    if(!ahci && !m->port.pata) {
+        m->absent[0]=true;
+        CHECK(sata_recover(&m->port,0,id)==SATA_RESET_FAILED && m->port.frozen);
+        m->absent[0]=false;m->status=0x50;
+    }
+    CHECK(!sata_recover(&m->port,0,id) && !m->port.frozen);
     hotplug(m);
     fprintf(stderr,"%s %04x:%04x port %u: identify, PIO/DMA LBA28/48 R/W/flush, range, recovery, identity/hotplug\n",
         m->host.id->name,vendor,device,number);

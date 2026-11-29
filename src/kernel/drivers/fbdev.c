@@ -4287,6 +4287,10 @@ static const char *handback_state_name(unsigned state)
 static int display_ops_stop(struct kmod_binding b, const char **reason)
 {
     if (!unbind_live) return 0;
+    /* Binding lifetime is independent of whether 2D acceleration remains
+     * published. Keep the real provider through the hand-back and stop. */
+    const struct display_driver *provider = display_driver_bound();
+    if (!provider) provider = adapter;
     if (kmod_unbind_commit_point) kmod_unbind_commit_point(b);
     struct display_handback r = {.state = CIUKI_DISPLAY_RECOVERY_BLOCKED, .result = -ENOSYS};
     if (display_handback_run) display_handback_run(&r);
@@ -4311,14 +4315,16 @@ static int display_ops_stop(struct kmod_binding b, const char **reason)
          * QUARANTINED, the module loaded, 2D blocked, and every slot keeps
          * pointing at code that is still there (KM10.8 "Stop not proven
          * idle"). */
-        (void)unbind_tasks_join(adapter);
+        (void)unbind_tasks_join(provider);
         int closed = w32_render3d_unbind ? w32_render3d_unbind() : 0;
         /* The shared X server's run of the module's DDX port (a port's stop
          * only leaves the VT): destroyed now, while the module is loaded,
          * so the unload's dry-run scan finds nothing (xddx/xserver.c). */
         struct kmod_record rec = {0};
-        if (!closed && xddx_unbind && unbind_module(adapter, &rec))
+        if (!closed && xddx_unbind && unbind_module(provider, &rec))
             closed = xddx_unbind(rec.ro_base, rec.ro_base + rec.ro_bytes);
+        if (!closed && provider && provider->unbind_ready)
+            closed = provider->unbind_ready();
         if (closed) {
             e = closed;
             kmutex_lock(&presenter);

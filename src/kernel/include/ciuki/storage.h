@@ -73,6 +73,9 @@ struct storage_volume {
     _Alignas(8) uint64_t format_total;
     uint32_t format_error;
     bool write_requested; /* explicit activation authorizes deferred fixed-volume repair */
+    /* fx-dosclose round 2: write faults/lost sectors of this volume's device
+     * already logged by the storage writer (cache_fault_state counters). */
+    uint32_t faults_logged, lost_logged;
     uint32_t write_generation; /* medium on which that authorization was granted */
     bool optical; /* f9-01: Setup C: over the boot CD's image view; disk = ATA slot */
     uint32_t read_sequence, write_sequence;

@@ -51,6 +51,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-q3tab activation class', result.stdout)
         self.assertIn('PASS fx-deskfocus desktop: capture, clip, relative and hidden pointer kept across windows of the same program', result.stdout)   # fx-deskfocus
         self.assertIn('PASS fx-deskfocus round 2 desktop: the pointer state follows the thread input', result.stdout)   # fx-deskfocus round 2
+        self.assertIn('PASS fx-deskfocus round 3 desktop: a capture asked by a background thread input is accepted and dormant', result.stdout)   # fx-deskfocus round 3
         self.assertIn('PASS fx-sshchk round 5 SETTING_CHANGED', result.stdout)
         self.assertIn('PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast', result.stdout)
         self.assertIn('PASS fx-sshchk round 7 SETTING_CHANGED topics', result.stdout)

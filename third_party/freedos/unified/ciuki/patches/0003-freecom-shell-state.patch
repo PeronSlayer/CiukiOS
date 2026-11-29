@@ -1,3 +1,41 @@
+--- a/cmd/dir.c
++++ b/cmd/dir.c
+@@ -148,6 +148,10 @@
+  *
+  * 2001/02/16 ska
+  * chg: using STRINGS resource
++ *
++ * 2026/11/28 CiukiOS contributors (CiukiDOS patch 0003, fx-doslongpath (2026-11-28))
++ * fix: printLFNname(): bounded reconstruction of the short path (the
++ *	128-byte buffer overflowed in a deep folder)
+  */
+ 
+ #include "../config.h"
+@@ -270,15 +274,22 @@
+ }
+ 
+ #ifdef FEATURE_LONG_FILENAMES
++/* CiukiDOS (CiukiDOS patch 0003, fx-doslongpath (2026-11-28)): the reconstructed short path
++   is checked against its buffer before sprintf(); a name that cannot fit a
++   MAX_PATH (260-byte) path has no long form to show. The 128-byte buffer
++   overflowed in a deep folder. */
+ static void printLFNname(char *shortName, char *ext)
+ {
+     IREGS r;
+-    char pathbuffer[128];
+-	char longname[270];
++    static char pathbuffer[260];
++	static char longname[270];
+ 	int pathlen;
+ 
+ 	/* reconstruct the path+filename */
+ 	pathlen = strrchr(path,'\\') - path;
++	if (pathlen < 0 || (unsigned)pathlen + 1 + strlen(shortName) + 1 + strlen(ext) + 1
++	     > sizeof(pathbuffer))
++		return;
+ 
+ 	sprintf(pathbuffer,"%*.*s\\%s%c%s"
+ 	 , pathlen
 --- a/include/batch.h
 +++ b/include/batch.h
 @@ -54,5 +54,12 @@
@@ -13,6 +51,134 @@
 +
  #define	find_arg(num)	find_arg_bc(activeBatchContext(), (num))
  #define getArgCur(num)	find_arg_bc(bc, (num))
+--- a/lib/exec.c
++++ b/lib/exec.c
+@@ -7,6 +7,11 @@
+ 	Returns: DOS error code of DOS-4B
+ 
+ 	$Log$
++	2026/11/28 CiukiOS contributors (CiukiDOS patch 0003, fx-doslongpath (2026-11-28))
++	fix: XMS swap: a program name that does not fit the 128-byte
++	dosCMDNAME (an assert, compiled out of the release) is executed
++	without swapping, so the kernel answers it; no overflow
++
+ 	Revision 1.7  2006/09/05 01:44:33  blairdude
+ 	Massive patches from Arkady that I'm way too lazy to sort through.  If anything happens, Arkady can answer for it.
+ 
+@@ -162,11 +167,12 @@
+   saveSession();
+ 
+ #ifdef FEATURE_XMS_SWAP
+-	if(XMSisactive() && swapOnExec == TRUE) {
++	/* CiukiDOS (fx-doslongpath): dosCMDNAME (cswap.asm) holds 128 bytes;
++	   the kernel itself refuses a longer path (truename, DOS error 3). */
++	if(XMSisactive() && swapOnExec == TRUE && strlen(cmd) < 128) {
+ 		/* Copy the prepared values into the buffers in CSWAP.ASM module */
+ 		_fmemcpy(dosFCB1, &fcb1, sizeof(fcb1));
+ 		_fmemcpy(dosFCB2, &fcb2, sizeof(fcb1));
+-		assert(strlen(cmd) < 128);
+ 		_fstrcpy((char far *)dosCMDNAME, cmd);
+ 		dosParamDosExec.envSeg = segOfEnv; 
+ 
+--- a/lib/filecomp.c
++++ b/lib/filecomp.c
+@@ -5,6 +5,12 @@
+ 	This file bases on FILECOMP.C of FreeCOM v0.81 beta 1.
+ 
+ 	$Log$
++	2026/11/28 CiukiOS contributors (CiukiDOS patch 0003, fx-doslongpath (2026-11-28))
++	fix: the word to complete is as long as the command line
++	(MAX_INTERNAL_COMMAND_SIZE) and a long name (LFNFOR COMPLETE ON) up to
++	255 characters: no fixed 128/14/13-byte buffer overflows, and a
++	completion that would not fit the command line is refused (beep)
++
+ 	Revision 1.4  2006/09/04 21:22:32  blairdude
+ 	Got rid of all '//' comments
+ 
+@@ -67,12 +73,17 @@
+   int count;
+   int perfectmatch = 1;
+   int makelower;
+-  char path[128];
+-  char fname[14];
+-  char maxmatch[13] = "";
+-  char directory[128];
++  /* CiukiDOS (fx-doslongpath): the word comes from a command line of up to
++     MAX_INTERNAL_COMMAND_SIZE bytes ("*.*" is appended); a found name is a
++     long name of up to 255 characters with LFNFOR COMPLETE ON ("[...]" or a
++     trailing separator is added). Static: no stack growth. */
++  static char path[MAX_INTERNAL_COMMAND_SIZE + 4];
++  static char fname[260];
++  static char maxmatch[260];
++  static char directory[MAX_INTERNAL_COMMAND_SIZE];
+ 
+   assert(str);
++  maxmatch[0] = '\0';
+ 
+   /* expand current file name */
+   count = charcount - 1;
+@@ -201,6 +212,11 @@
+   }
+   else
+   {
++    /* CiukiDOS (fx-doslongpath): the completed line keeps the command
++       line's own bound (readcommand: MAX_INTERNAL_COMMAND_SIZE, the last
++       two bytes reserved). */
++    if (start + strlen(directory) + strlen(maxmatch) > MAX_INTERNAL_COMMAND_SIZE - 2)
++      return 0;
+     strcpy(&str[start], directory);
+     strcat(&str[start], maxmatch);
+   }
+--- a/lib/lfnfuncs.c
++++ b/lib/lfnfuncs.c
+@@ -1,5 +1,9 @@
+ /* 
+  * Gets the short filename equivalent 
++ *
++ * 2026/11/28 CiukiOS contributors (CiukiDOS patch 0003, fx-doslongpath (2026-11-28))
++ * fix: getshortfilename(): the AX=7160h CL=01h result fills a MAX_PATH
++ *	(260-byte) buffer; the 128-byte buffer overflowed for a deep path
+  */
+ 
+ #include "../config.h"
+@@ -42,7 +46,10 @@
+  */
+ const char * getshortfilename( const char *longfilename )
+ {
+-    static char shortfilename[ 128 ];
++    /* CiukiDOS (fx-doslongpath): Windows 98 returns the short form of any
++       path up to MAX_PATH, 260 bytes with the NUL (7160h CL=00h/02h buffer
++       size in the Win95 reference; RBIL 217160cl01 "possibly 128-byte"). */
++    static char shortfilename[ 260 ];
+     IREGS r;
+ 
+     if (!__supportlfns) return( longfilename );
+--- a/lib/prprompt.c
++++ b/lib/prprompt.c
+@@ -5,6 +5,10 @@
+ 	This file bases on OPENF.C of FreeCOM v0.81 beta 1.
+ 
+ 	$Log$
++	2026/11/28 CiukiOS contributors (CiukiDOS patch 0003, fx-doslongpath (2026-11-28))
++	fix: $P: the AX=7147h buffer holds the whole long current directory
++	(MAX_PATH, 260 bytes); MAXDIR (66) overflowed in a deep folder
++
+ 	Revision 1.8  2006/09/04 19:35:42  blairdude
+ 	Print long filename current directory
+ 
+@@ -134,7 +138,11 @@
+         case 'P':
+           {
+ #ifdef FEATURE_LONG_FILENAMES
+-            char pathname[MAXDIR];
++            /* CiukiDOS (fx-doslongpath): AX=7147h writes the current
++               directory without "d:\", as long as AX=71A0h's maximum path
++               (260 bytes on Windows 98, RBIL 217147); MAXDIR is the
++               66-byte short-path size of SUPPL. Static: no stack growth. */
++            static char pathname[260];
+             IREGS r;
+             int d;
+ 
 --- a/shell/batch.c
 +++ b/shell/batch.c
 @@ -74,11 +74,16 @@
@@ -136,8 +302,7 @@
   */
  
  #include "../config.h"
-@@ -54,8 +58,8 @@
- #ifdef FEATURE_XMS_SWAP
+@@ -55,7 +59,7 @@
  	" - XMS_Swap"
  #endif
  ;

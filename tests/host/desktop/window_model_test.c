@@ -354,7 +354,7 @@ static int vfs_write(void *ctx, int fd, const void *in, unsigned n) { (void)ctx;
 static int vfs_fd(void *ctx, int fd) { (void)ctx; (void)fd; return 0; }
 static int vfs_metadata(void *ctx, const char *path, const struct fm_meta *meta) { (void)ctx; (void)path; (void)meta; return -EROFS; }
 static const struct fm_vfs wm_vfs={NULL,vfs_list,vfs_stat,vfs_refuse_path,vfs_refuse_rename,vfs_refuse_path,vfs_refuse_path,
-    vfs_open,vfs_read,vfs_write,vfs_fd,vfs_fd,vfs_metadata,NULL,NULL,NULL};
+    vfs_open,vfs_read,vfs_write,vfs_fd,vfs_fd,vfs_metadata,NULL,NULL,NULL,NULL};
 /* ---- input as the hardware delivers it (desk_input) ---- */
 static void pointer_to(int x, int y)
 {
@@ -362,7 +362,11 @@ static void pointer_to(int x, int y)
     if (y<0) y=0;
     if (x>=(int)d.width) x=(int)d.width-1;
     if (y>=(int)d.height) y=(int)d.height-1;
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    /* fx-inuse round 2: screen-pixel destinations with the unscaled MouseKeys
+     * motion (desktop_test.c pointer()); since fx-mouseaccel a relative
+     * hardware count gets Windows 98 acceleration (speed 1: doubled past 6
+     * mickeys), so a one-event move overshot and the click missed its target. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
     desk_input(&d,&e);
 }
 static void press(int code, int down)
@@ -2580,6 +2584,13 @@ static void row_run(unsigned m)
     tap(DU_KEY_ENTER); assert(d.sh.run->busy && !strcmp(d.sh.want_run,d.sh.run_text)); step("Run dispatches command");
     desk_run_result(&d,d.sh.want_run,-ENOENT); assert(d.sh.run && !d.sh.run->busy); step("missing program error retains command");
     desk_request_close(&d,d.focus); step("error dismissed");
+    /* fx-doslongpath round 2: a command refused for its MS-DOS folder keeps
+     * Run ready with the command and shows the given reason. */
+    desk_focus(&d,run); tap(DU_KEY_ENTER); assert(d.sh.run->busy); step("Run dispatches command again");
+    desk_run_result_text(&d,d.sh.want_run,"MS-DOS folder over 66 characters");
+    assert(d.sh.run && !d.sh.run->busy && !strcmp(d.sh.run_text,d.sh.want_run) &&
+           !strcmp(d.sh.message_text,"MS-DOS folder over 66 characters")); step("folder refusal retains command and shows its reason");
+    desk_request_close(&d,d.focus); step("reason dismissed");
     desk_focus(&d,run); desk_run_result(&d,d.sh.run_text,0); assert(!d.sh.run); step("accepted command closes Run");
     wm_end();
 }

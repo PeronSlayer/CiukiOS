@@ -8,6 +8,7 @@
 #include "backup.h"
 #include "navigation.h"
 #include "network.h"
+#include "zip.h"
 #include <ciuki/abi.h>
 #include "../libdeskui/deskui.h"
 
@@ -130,7 +131,10 @@ struct files_cached_folder {
 struct files_app {
     /* XF-6: native ZIP provider. Host-only shell replays may omit the consumer. */
     int (*zip_list)(const char *, fm_shell_emit, void *);
-    int (*zip_extract)(const struct fm_vfs *, const char *, const char *);
+    int (*zip_extract)(const struct fm_vfs *, const char *, const char *, const struct files_zip_progress *);
+    /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
+     * 0 shows it at once. files.c sets one second for the program. */
+    uint64_t progress_delay_ns;
     struct files_zip_job *zip_job;
     char zip_source[FM_PATH];
     char infotip[256],summary_path[FM_PATH],summary_text[256];
@@ -326,6 +330,12 @@ struct files_app {
      * desktop announces them to every program (WM_SETTINGCHANGE "ShellState"). */
     void (*shell_state)(struct files_app *);
     void (*close_declined)(struct files_app *);
+    /* fx-extractprogress round 2: a close asked for while a copy, move, delete or extraction runs detaches the window
+     * (Explorer: the folder window goes, the progress window stays): the program hides it (DU_WINDOW_DETACHED), the
+     * progress dialog becomes a top-level window with a task button and Cancel, and the program closes when the
+     * operation has ended or been cancelled (close_pending). NULL, or a nonzero result: the close question instead. */
+    int (*detach)(struct files_app *);
+    int detached;
     void (*checkpoint)(struct files_app *, int stage);
     int (*portrait)(uint32_t *pixels256);
     void (*drop)(struct files_app *, int x, int y, int copy);

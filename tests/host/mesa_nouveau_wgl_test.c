@@ -60,7 +60,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .texture=0x800000,.texture_bytes=0x800000,.aperture_pitch=a->width*4};
     if(a->kind==CIUKI_DRM_QUERY) { model.queries++;*out=NULL;return 0; }
     assert(!model.gpu_live);
-    nvm_init(&model.gpu,0x11,0x0110,a->width,a->height,cpp,zcpp);model.gpu_live=1;
+    nvm_init(&model.gpu,0x11,0x0110,a->width,a->height,cpp,zcpp);model.gpu_live=1;model.gpu.raster_enabled=1;
     model.opens++;*out=&model.gpu;return 0;
 }
 static int close_device(void *ctx) {
@@ -111,6 +111,8 @@ int main(void) {
     window_model_case("nouveau", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1 && model.gpu.channels_live==1);
+    assert(model.gpu.triangles>=2 && model.gpu.fragments && !model.gpu.raster_errors);
+    model.gpu.raster_enabled=0;
     GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);
     GLint stencil=-1;w32_glGetIntegerv(GL_STENCIL_BITS,&stencil);assert(stencil==8);
     printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
@@ -164,6 +166,8 @@ int main(void) {
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     if(!gl_current()->mesa_private || model.opens!=2) fprintf(stderr,"single buffer: mesa=%p opens=%u closes=%u depth=%u stencil=%u alpha=%u double=%d\n",gl_current()->mesa_private,model.opens,model.closes,gl_current()->depth_bits,gl_current()->stencil_bits,gl_current()->alpha_bits,gl_current()->doublebuffer);
     assert(gl_current()->mesa_private && model.opens==2);
+    assert(model.gpu.triangles>=2 && !model.gpu.raster_errors);
+    model.gpu.raster_enabled=0;
     GLboolean double_buffer=1;w32_glGetBooleanv(GL_DOUBLEBUFFER,&double_buffer);assert(!double_buffer);
     unsigned presents=model.presents+model.plane_presents,swaps=model.gpu.swaps;
     w32_glViewport(0,0,640,480);triangle();w32_glFlush();assert(w32_glGetError()==GL_NO_ERROR);

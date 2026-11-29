@@ -69,6 +69,39 @@ static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind
         du_progress(ui,id,title,text,value,total);
     }
 }
+/* fx-extractprogress: the Extract All progress, in the copy dialog's layout. Windows XP's Extraction
+ * Wizard and SHFileOperation show a file name, a bar, the time remaining and Cancel
+ * (learn.microsoft.com IProgressDialog; SetLine line 3 is the time remaining). */
+static inline void fm_extract_progress_dialog(struct du_ui *ui,int id,const char *archive,const char *destination,
+    const char *file,unsigned files,unsigned total_files,uint64_t bytes,uint64_t total,uint64_t elapsed)
+{
+    const char *title=D_("files", N_("Extracting..."));
+    /* Static: UI-thread only, and on the stack they pushed the callers past the 4 KiB frame limit of the i686 build. */
+    static char text[DU_DIALOG_TEXT], animated[DU_DIALOG_TEXT], from[FM_PATH], to[FM_PATH];
+    char left[64];
+    if (!total_files && !file[0]) {
+        du_progress(ui,id,title,D_("files", N_("\n\nPreparing the selected items...")),0,100);
+    } else {
+        snprintf(from,sizeof(from),"%s",archive); fm_display_path(from,from);
+        snprintf(to,sizeof(to),"%s",destination); fm_display_path(to,to);
+        unsigned percent=total ? (unsigned)((bytes>total ? total : bytes)*100/total) : 0;
+        if (percent==100) percent=99;   /* 100 % only when the worker has ended */
+        uint64_t seconds=elapsed/1000000000ull, rate=seconds&&bytes ? bytes/seconds : 0;
+        if (!rate || elapsed<2000000000ull) snprintf(left,sizeof(left),"%s",D_("files", N_("Time remaining: calculating...")));
+        else {
+            uint64_t remaining=(total>bytes ? total-bytes : 0)/rate;
+            if (remaining>=60) snprintf(left,sizeof(left),D_("files", N_("Time remaining: about %llu min %02llu s")),(unsigned long long)(remaining/60),(unsigned long long)(remaining%60));
+            else snprintf(left,sizeof(left),D_("files", N_("Time remaining: about %llu s")),(unsigned long long)remaining);
+        }
+        snprintf(text,sizeof(text),D_("files", N_("Extracting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFiles: %u of %u   Elapsed: %llu s\n%s")),
+            file,from,to,(unsigned long long)bytes,(unsigned long long)total,percent,files,total_files,(unsigned long long)seconds,left);
+        snprintf(animated,sizeof(animated),"\n\n%.*s",(int)sizeof(animated)-3,text);
+        du_progress(ui,id,title,animated,percent,100);
+    }
+    if (du_dialog_id(ui)!=id) return;
+    ui->dialog.on_draw=fm_progress_animation;
+    du_invalidate(ui,ui->dialog.box);
+}
 /* Explorer wording for errno values (Files and the desktop folder share it). */
 static inline const char *fm_error_reason(int error)
 {

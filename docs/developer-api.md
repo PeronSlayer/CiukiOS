@@ -1827,10 +1827,18 @@ the path the kernel walked from the volume root, verified to resolve to
 the same object as the account and as the caller (else ESTALE). PIN /
 PIN_PARENT (D2): a granted object (its parent directory) is pinned: no
 caller but the REGISTRY service may then remove, rename or replace that
-namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
-unmarked or REGISTRY itself removes or renames it; state tells whether the
-slot was pinned before the call and whether it was removed or renamed
-since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
+object (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
+unmarked or REGISTRY itself removes or renames it. fx-inuse round 2: the
+pin is keyed on the object: its namespace slot while that slot still
+names the object the pin recorded (first cluster, creation stamp and
+directory bit, as folded into the identity); a slot that now holds
+another entry is not fenced, and any allowed change of it drops the stale
+pin. fx-inuse round 3: defragmentation leaves a pinned object, and every
+directory tree holding it or its folder, in place; the native layout
+migration carries the pin to the slot it relocates the object to.
+state tells whether the object was pinned before the call (OBJECT_PINNED:
+that object, not just its slot) and whether its slot was removed or
+renamed since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
 an absent object has nothing to pin (PIN pins nothing, PIN_PARENT still
 pins its directory); the pins of one check are installed together or not
 at all (result ENOSPC or EINVAL leaves every pin and marking as it was).
@@ -6411,6 +6419,89 @@ uint32_t state;
 ```
 
 36: out, CIUKI_COMPRESSION_STEP_DONE
+
+```c
+};
+```
+
+fx-inuse: what keeps a file or folder "in use", call 98 with struct
+ciuki_file_holder (operation HOLDER), so a refused move or delete can name
+it (Windows 98 Explorer: "Cannot move: the folder is in use"). The kernel
+reports the first live reference at or below the object that a policy-
+boundary rename refuses with EBUSY: an open description that is not only a
+change notification (OPEN), a process's current directory (CWD), an open
+DOS/Win32/kernel legacy-table file (LEGACY) or a legacy table's current
+directory (LEGACY_CWD), a delete-pending object (DELETE), a reference of an
+operation in flight (REFERENCE), a restart pin (PIN), or ERROR when the
+on-disk walk failed (the rename then refuses too). NONE: nothing holds it.
+owner is the opener class; pid and process name the holder only for the
+same user, an administrator or SYSTEM (0 and empty otherwise, and for
+kernel and DOS VM holders); object is the held entry's name. Read-only:
+READ through the subject's resolver; ENOENT/ENOTDIR/EACCES as stat.
+
+```c
+#define CIUKI_FILE_INFO_HOLDER 5u
+#define CIUKI_HOLDER_NONE 0u
+#define CIUKI_HOLDER_OPEN 1u
+#define CIUKI_HOLDER_CWD 2u
+#define CIUKI_HOLDER_LEGACY 3u
+#define CIUKI_HOLDER_LEGACY_CWD 4u
+#define CIUKI_HOLDER_DELETE 5u
+#define CIUKI_HOLDER_REFERENCE 6u
+#define CIUKI_HOLDER_PIN 7u
+#define CIUKI_HOLDER_ERROR 8u
+#define CIUKI_HOLDER_OWNER_UNKNOWN 0u
+#define CIUKI_HOLDER_OWNER_NATIVE 1u
+#define CIUKI_HOLDER_OWNER_WIN32 2u
+#define CIUKI_HOLDER_OWNER_DOS 3u
+#define CIUKI_HOLDER_OWNER_KERNEL 4u
+struct ciuki_file_holder {
+    uint32_t version;
+```
+
+0: CIUKI_FILE_INFO_VERSION
+
+```c
+uint32_t size;
+```
+
+4: sizeof(struct ciuki_file_holder)
+
+```c
+uint32_t operation;
+```
+
+8: CIUKI_FILE_INFO_HOLDER
+
+```c
+uint32_t kind;
+```
+
+12: out, CIUKI_HOLDER_*
+
+```c
+uint32_t pid;
+```
+
+16: out, 0 when not reported
+
+```c
+uint32_t owner;
+```
+
+20: out, CIUKI_HOLDER_OWNER_*
+
+```c
+char process[32];
+```
+
+24: out, NUL terminated
+
+```c
+char object[48];
+```
+
+56: out, NUL terminated
 
 ```c
 };
@@ -12850,6 +12941,17 @@ power transition) or -EINVAL (the result is not a valid record). 133 is fx-mail'
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
+```
+
+fx-extractprogress round 2: the Explorer model of a long file operation. The window that asked for it is no longer
+shown (no frame, no taskbar button, not in Alt+Tab) while the dialogs it owns at the first level become top-level
+windows of their own with a taskbar button each, so closing a folder window never hides or blocks an operation
+that runs in its program (the progress dialog stays, with Cancel; the program ends when the operation has ended).
+Own window only, valid with the band flags; clearing it restores the window.
+
+```c
+#define DESK_NATIVE_DETACHED 8u
+#define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
 #define DESK_CONFIGURE_COMMITTED 1u
 #define DESK_CURSOR_API 1u
@@ -14327,6 +14429,15 @@ steps to the end. 0, or -1 with errno as ciuki_set_compression.
 
 ```c
 int ciuki_compression_step(const char *path, struct ciuki_compression_step *step);
+```
+
+fx-inuse: what keeps path "in use" (system call 98, CIUKI_FILE_INFO_HOLDER,
+record in ciuki/abi.h): kind CIUKI_HOLDER_NONE when nothing holds it, else
+the first open file, current directory or DOS/legacy handle at or below it
+that a folder move would be refused for. 0, or -1 with errno as stat.
+
+```c
+int ciuki_file_holder(const char *path, struct ciuki_file_holder *out);
 #endif
 ```
 
@@ -16685,6 +16796,20 @@ Enumeration: make an entry current and describe it.  CIUKIZIP_E_END after the la
 ```c
 int ciukizip_first(ciukizip *z, ciukizip_entry *e);
 int ciukizip_next(ciukizip *z, ciukizip_entry *e);
+```
+
+fx-extractprogress: the modification time of the current entry from its extra fields,
+   with exactly the precedence of Info-ZIP UnZip 6.0 (process.c ef_scan_for_izux, used by
+   win32/win32.c): the extended timestamp 0x5455, else the Unix blocks 0x5855/0x000d when
+   no 0x5455/0x7855/0x7875 precedes them.  Read from the entry's LOCAL header (extra field and DOS
+   time), as UnZip's close_outfile does, never from the central record.  The NTFS field 0x000a is not read (UnZip 6.0 does not).
+found is 1 and *seconds the Unix UTC time (0 is a valid "found" value), or *found is 0:
+   the caller uses the DOS date and time.  *local_dos (may be NULL) is the LOCAL header's DOS
+   date/time (date<<16 | time, 0 when the local header is unreadable), the one UnZip converts
+   (dos_to_unix_time(G.lrec.last_mod_dos_datetime)) when no extra field gives a time.
+
+```c
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found, uint32_t *local_dos);
 ```
 
 Locate by name (full length, any length <= CIUKIZIP_NAME_MAX); becomes current.
@@ -19378,6 +19503,15 @@ f2-33: any v2 request
 int du_window_move(struct du_window *, int x, int y);
 #define DU_WINDOW_TOPMOST 1u
 #define DU_WINDOW_TOPMOST_MENU 2u
+```
+
+fx-extractprogress round 2 (DESK_NATIVE_DETACHED): the window is no longer shown or listed on the taskbar while the
+dialogs it owns become top-level windows with their own taskbar buttons. A program that must outlive the closing of
+its window while an operation runs (Explorer's progress window) sets it; the program closes the window when the
+operation has ended. Clearing it (flags without the bit) restores the window.
+
+```c
+#define DU_WINDOW_DETACHED 8u
 ```
 
 Sets this window's band and optional checked Always on Top window command.

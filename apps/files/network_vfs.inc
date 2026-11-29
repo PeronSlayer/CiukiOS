@@ -299,8 +299,9 @@ static int net_metadata(const char *path,const struct fm_meta *m,int *handled)
 {
     pthread_mutex_lock(&net_mutex);net_load();struct net_connection *c;char remote[SMB_PATH];int r=net_lookup(path,&c,remote);*handled=r!=0;
     if(r>0) {
-        struct smb_info i={.modified=m->type==FM_FILE?m->modified:0,.attributes=m->attributes&(m->type==FM_DIR?0x17u:0x27u)};
-        r=net_ready(c);if(!r)r=smb_set_basic(&c->client,remote,-1,&i,SMB_SET_ATTRIBUTES|(m->type==FM_FILE?SMB_SET_MODIFIED:0u));
+        int only_time=!!(m->time_mask&FM_TIME_ONLY_MODIFIED);
+        struct smb_info i={.modified=(m->type==FM_FILE||only_time)?m->modified:0,.attributes=only_time?0u:m->attributes&(m->type==FM_DIR?0x17u:0x27u)};
+        r=net_ready(c);if(!r)r=smb_set_basic(&c->client,remote,-1,&i,only_time?SMB_SET_MODIFIED:SMB_SET_ATTRIBUTES|(m->type==FM_FILE?SMB_SET_MODIFIED:0u));
     }
     pthread_mutex_unlock(&net_mutex);return r;
 }

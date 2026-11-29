@@ -180,6 +180,51 @@ def lfn_regression(cpu, kernel, driver):
         dvol.unlink(missing_ok=True)
 
 
+DOSLONGPATH_PARTS = ("dlp-owner", "dlp-cds", "dlp-exec", "dlp-lfn260", "dlp-cwd255", "dlp-dvol", "dlp-ocds",
+                     "doslongpath")
+# Addendum 1: the owner's depth on the gated D: host view, in 8.3 names the
+# FAT builder accepts (CIUKIU_1 for CIUKIU~1): a 65-character directory.
+DOSLONGPATH_D = "CIUKIOS/USERS/CIUKIU_1/DOCUME_1/RETROR_1/RETROR_1/GAMES/DUKE3D"
+
+
+def doslongpath_d_volume(probe):
+    boot, _ = conformance.installed_boot(h56.release_folder())
+    path = OUT / "doslongpath-d.vol"
+    parts = DOSLONGPATH_D.split("/")
+    dos.write_fat16(path, bytes(boot), b"", {f"/{DOSLONGPATH_D}/DUKE3D.GRP": b"KenSilverman\r\nH57",
+                                              f"/{DOSLONGPATH_D}/DUKE3D.EXE": probe},
+                    label="CIUKIRO", sectors=65536,
+                    directories=tuple("/".join(parts[:i]) for i in range(1, len(parts) + 1)))
+    return path
+
+
+def doslongpath_regression(cpu, kernel, driver, first=0):
+    """fx-doslongpath: the owner's deep long-name folder (Duke Nukem 3D,
+    DOS/4GW error 1007) and the 64/66/67/80/81/127/128/259/260 boundaries
+    (dlp-ocds, round 2: the owner's folder names at the 66-character CDS)
+    on the fork kernel and the live IFS (tests/host/dos/h57/doslongpath.asm).
+    Before the fix 7160h CL=01h refused the 76-character short program path
+    (dlp-owner), an 81-character program name overran its environment block
+    (dlp-exec) and 71xxh capped short results at 67 bytes (dlp-lfn260).
+    first > 0 starts at that part (the probe's command tail), so each part is
+    evidence on its own (--doslongpath-part=N)."""
+    probe = h56.assemble(ROOT / "tests/host/dos/h57/doslongpath.asm", OUT / "programs/DLP.COM")
+    dvol = doslongpath_d_volume(probe.read_bytes() if isinstance(probe, Path) else probe)
+    try:
+        run = boot(cpu, "doslongpath", kernel, "DLP.COM" + (f" {first}" if first else ""),
+                   {"/CIUKIDF.SYS": driver, "/DLP.COM": probe}, args=("--d=" + str(dvol), "--trace-ints"))
+    finally:
+        dvol.unlink(missing_ok=True)
+    for part in DOSLONGPATH_PARTS[first:-1] + DOSLONGPATH_PARTS[-1:]:
+        check(passed(run, part), f"doslongpath: {part}: " + run.e9[-600:])
+    check(run.field("CPU")["stop"] == "0", "doslongpath: guest verdict")
+    check(field(run, "IO")["int13_after"] == "0", "doslongpath: no guest sectors after IFS activation")
+    released(run, "doslongpath")
+    print("H57 DOSLONGPATH: owner folder (65/76/77/91), CDS 66/67, EXEC 80/81/127/128, MAX_PATH 259/260, "
+          "255-character current directory, relative opens and EXEC from a 65-character D: directory, "
+          "owner's folders at the CDS 66/67/128/259/260", flush=True)
+
+
 def cp850_regression(cpu, kernel, driver):
     probe = h56.assemble(ROOT / "tests/host/dos/h57/cp850.asm", OUT / "programs/CP850.COM")
     run = boot(cpu, "cp850", kernel, "CP850.COM", {"/CIUKIDF.SYS": driver, "/CP850.COM": probe},
@@ -343,6 +388,73 @@ def cdslash(installed, identity):
     image.with_suffix(".SHA").unlink(missing_ok=True)
 
 
+DLP_LONG = r"C:\CiukiOS\Users\CiukiUser\Documents\RetroRobaCiuki\RetroRoba Ciuki\GAMES\DUKE3D"
+DLP_SHORT = r"C:\CIUKIOS\USERS\CIUKIU~1\DOCUME~1\RETROR~1\RETROR~1\GAMES\DUKE3D"
+
+
+def doslongpath_shell(installed, identity, label="doslongpath-shell"):
+    """fx-doslongpath on the production VM path with the CiukiDOS shell
+    (FreeCOM 0.85a fork): the owner's sequence. DLP.COM M makes the deep
+    long-name tree and DUKE3D.EXE (tests/host/dos/h57/doslongpath.asm); the
+    shell changes to the 65-character 8.3 directory as /Programs/dosbox types
+    it, its prompt ($P$G) shows the whole 77-character long directory, the
+    76-character 8.3 program path runs (its child checks the environment's
+    program name, 7160h and the MCB chain: exit 25h), CD prints the 8.3
+    directory and CD by the quoted long path works. Before the fix the prompt
+    printed 66 characters and garbage (the 7147h result overflowed FreeCOM's
+    66-byte buffer) and the child's 7160h CL=01h failed."""
+    cpu = OUT / "dosvm_vm_cpu"
+    probe = h56.assemble(ROOT / "tests/host/dos/h57/doslongpath.asm", OUT / "programs/DLP.COM")
+    ready = dos.assemble("src/probes/doscompat/dosready.asm", OUT / "programs/DOSREADY.COM")
+    folder = h56.release_folder()
+    ref = unified.reference_module()
+    image = OUT / label / "DLPSHELL.IMG"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    ref.build_reference(image, {"/DOSREADY.COM": ready, "/DLP.COM": probe}, ("D48",), None, folder,
+                        guest=(installed, identity))
+    env = dict(os.environ, GUEST_KERNEL="unified", ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
+               UBSAN_OPTIONS="halt_on_error=1")
+    steps = ("DLP.COM M", "CD " + DLP_SHORT, DLP_SHORT + "\\DUKE3D.EXE @dlp 0",
+             "IF ERRORLEVEL 37 IF NOT ERRORLEVEL 38 ECHO DLP CHILD PASS", "CD", "CD \\", f'CD "{DLP_LONG}"', "CD")
+    argv = [str(cpu), str(image)]
+    for step in steps:
+        argv += ["shell:" + step, "-"]
+    try:
+        run = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
+    finally:
+        image.unlink(missing_ok=True)
+        image.with_suffix(".SHA").unlink(missing_ok=True)
+    log = run.stdout + run.stderr
+    (OUT / f"{label}.log").write_text(log[-400000:])
+    def rows(text):
+        """Screen rows of one dump; an 80-column row continues on the next
+        (the 80-character long directory wraps the prompt)."""
+        lines, joined = [line[4:].rstrip() for line in text.splitlines() if line.startswith("  | ")], []
+        for line in lines:
+            if joined and len(joined[-1][1]) == 80:
+                joined[-1] = (joined[-1][0] + line, line)
+            else:
+                joined.append((line, line))
+        return [whole for whole, _ in joined]
+    screen = rows(log)
+    final = rows(log.rsplit("H61 SHELL after " + steps[-2], 1)[-1])   # the dump after the last CD
+    prompt = DLP_LONG + ">"
+    damaged = [line for line in screen if line.startswith(DLP_LONG[:60]) and not line.startswith(prompt) and line != DLP_LONG]
+    check(run.returncode == 0 and "guest runner: PASS" in log, f"{label}: production VM run")
+    check("DLP TREE READY" in screen, f"{label}: the owner's tree and DUKE3D.EXE were made")
+    check(any(line.startswith(prompt + DLP_SHORT[:2]) for line in screen) and not damaged,
+          f"{label}: the prompt shows the whole long directory, nothing damaged: {damaged[:2]}")
+    check("DLP CHILD PASS" in screen,
+          f"{label}: the 76-character program found its name, 7160h CL=01h/02h and the MCB chain (exit 25h)")
+    # FreeCOM 0.85a's CD prints the 8.3 directory (cwd() -> dfnpath()), its
+    # $P the long one (7147h): upstream behaviour, unchanged.
+    check(final.count(DLP_SHORT) >= 2, f"{label}: CD prints the 8.3 directory, also after CD by the quoted long path")
+    check(all(f"H61 SHELL after {step} exec_pending=0 overflow=0 shell_idle=1" in log for step in steps),
+          f"{label}: the shell is ready and idle after every command")
+    print(f"H57 {label}: prompt {'whole' if not damaged else 'damaged'}; child "
+          f"{'25h' if 'DLP CHILD PASS' in screen else 'failed'}; CD lines {final.count(DLP_SHORT)}", flush=True)
+
+
 def released(run, name):
     destroy = field(run, "DESTROY")
     check(destroy["held"] == "0" and destroy["mounted"] == "0" and destroy["active"] == "0",
@@ -488,6 +600,14 @@ def main():
         OUT.mkdir(parents=True, exist_ok=True)
         lfn_regression(compile_ifs(), kernel, driver)
         return 1 if failures else 0
+    if "--doslongpath-fork-build" in sys.argv[1:]:
+        # fx-doslongpath: the same cached-fork validation as --lfn-fork-build.
+        replay = module("doslongpath_cached_fork", ROOT / "tests/host/dos/deice.py")
+        kernel, driver = replay.cached_fork(Path(sys.argv[sys.argv.index("--doslongpath-fork-build") + 1]))
+        OUT.mkdir(parents=True, exist_ok=True)
+        first = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--doslongpath-part=")), 0)
+        doslongpath_regression(compile_ifs(), kernel, driver, first)
+        return 1 if failures else 0
     if "--dosperf-only" in sys.argv[1:]:
         artifact_arg = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--fork-artifacts=")), None)
         artifacts = Path(artifact_arg) if artifact_arg else OUT / "fork-a"
@@ -528,6 +648,7 @@ def main():
 
     independent_group("lfn", lambda: lfn_regression(cpu, kernel, driver))
     independent_group("cp850", lambda: cp850_regression(cpu, kernel, driver))
+    independent_group("doslongpath", lambda: doslongpath_regression(cpu, kernel, driver))
 
     def group_ifs():
         nonlocal boots
@@ -753,6 +874,7 @@ def main():
     check(passed(run, "temporary"), "temporary: FDAUTO/FreeCOM/EXEC TEMP/TMP and private file lifecycle")
     production_vm(installed, identity)
     cdslash(installed, identity)
+    doslongpath_shell(installed, identity)
     if failures:
         QUALIFIED.unlink(missing_ok=True)
         print(f"H57 FAIL: {len(failures)} checks failed")

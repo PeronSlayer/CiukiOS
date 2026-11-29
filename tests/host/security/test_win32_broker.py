@@ -26,8 +26,14 @@ def run_restart_work(case,mode,marker,test='tests/host/security/restart_work_tes
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
                     str(ROOT/test),*[str(ROOT/s) for s in RESTART_WORK_SOURCES[1:]],'-o',str(program)],check=True,env=env)
-    with tempfile.TemporaryDirectory(dir=out) as directory:
-        result=subprocess.run([str(program),*([mode] if mode else []),directory],capture_output=True,text=True,env=env,timeout=300)
+    # The fixtures prefix the engine's absolute paths with this directory; the engine
+    # keeps machine_dir/journal_root in 128 bytes (production: "/System/Security/
+    # Restart"). A worktree's longer root pushed <dir>/<case>/System/Security/Restart
+    # past it and rw_init refused every case, so the program sees a short symlink
+    # (/tmp/crw*/d, no data) to the temporary directory, which stays under build/.
+    with tempfile.TemporaryDirectory(dir=out) as directory, tempfile.TemporaryDirectory(prefix='crw',dir='/tmp') as link:
+        short=os.path.join(link,'d');os.symlink(directory,short)
+        result=subprocess.run([str(program),*([mode] if mode else []),short],capture_output=True,text=True,env=env,timeout=300)
     (out/((mode or Path(test).stem.replace('restart_','').replace('_test',''))+'.log')).write_text(result.stdout+result.stderr)
     case.assertEqual(result.returncode,0,result.stdout[-4000:]+result.stderr[-4000:])
     case.assertIn(marker,result.stdout)
@@ -132,6 +138,17 @@ class Win32BrokerTests(unittest.TestCase):
         out=run_restart_work(self,None,'fx-instacc fourth review defects: 5/5 PASS',
                              test='tests/host/security/restart_review7_test.c')
         for case in ('R7-1a','R7-1b','R7-1c','R7-2','R7-3'):
+            self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
+
+    def test_restart_object_pins(self):
+        """fx-inuse round 2: the kernel keys a restart pin on the object (the slot while it still names the object the
+        pin recorded). A bound object replaced in place outside the namespace is not fenced and the broker cancels its
+        job as unpinned in the same boot; objects in place stay pinned and are applied. The kernel half (a reused slot,
+        defragmentation leaving pinned objects in place, the migration carrying a relocated object's pin) is H04
+        test_pin_identity."""
+        out=run_restart_work(self,None,'fx-inuse restart pins keyed on the object: 2/2 PASS',
+                             test='tests/host/security/restart_inuse_test.c')
+        for case in ('INUSE-P1','INUSE-P2'):
             self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
 
     def test_kernel_isolation(self):

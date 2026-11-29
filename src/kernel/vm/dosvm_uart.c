@@ -20,13 +20,16 @@ static bool peer_irq(const struct dosvm *v, unsigned irq)
         if (v->ports[i].handler && v->ports[i].first==0x300) return true; /* virtual NE2000 */
     return false;
 }
+/* fx-dukeirq: INTR (through OUT2) is a level output. Its rising edge
+ * requests the IRQ; clearing the last cause (IIR/LSR/RBR/MSR reads, IER
+ * or OUT2 changes) before INTA withdraws the request (dosvm_irq_line). */
 static void update_irq(struct dosvm *v)
 {
     for (unsigned line=0;line<2;line++) {
         unsigned irq=line+3; bool high=false;
         for (unsigned i=0;i<4;i++) if (uart_irq(i)==irq && v->uart[i].bound &&
             uart16550_irq(&v->uart[i].model)) high=true;
-        if (high && !v->uart_irq[line]) (void)dosvm_irq_raise(v->info.key,irq);
+        if (high!=v->uart_irq[line]) dosvm_irq_line(v,irq,DOSVM_IRQ_UART,high);
         v->uart_irq[line]=high;
     }
 }
@@ -207,6 +210,8 @@ void dosvm_uart_close(struct dosvm *v)
         if (s->bound && s->native>=0) com_close((unsigned)s->native,s->generation);
         memset(s,0,sizeof(*s)); s->native=-1;
     }
+    for (unsigned line=0;line<2;line++)
+        if (v->uart_irq[line]) dosvm_irq_line(v,line+3,DOSVM_IRQ_UART,false);
     v->uart_irq[0]=v->uart_irq[1]=false;
 }
 int dosvm_uart_bios(struct dosvm *v, struct v86_frame *f)

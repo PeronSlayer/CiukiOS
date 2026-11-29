@@ -1,16 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-mesanv stage 2: the Linux v3.3 nouveau units outside the port, by the
- * owner's exception to driver rule 3 (2026-11-20 01:32): modesetting and
- * display (nouveau_display.c, nv04_display.c, nouveau_fbcon.c, nv04_crtc.c
- * and the other output units), the VBIOS interpreter (nouveau_bios.c,
- * nouveau_hw.c PLL code), GPIO, power management, and every NV30+/NV40/
- * NV50/NVC0/NVD0 engine the shared engine table of nouveau_state.c names.
- * The port admits only NV04-NV2x, so the NV30+ entries are never reached;
- * they fail like an absent engine. The entries the NV04-NV2x path does
- * reach return what lets the original code continue without that unit, as
- * stated next to each. Prototypes are the original declarations of the
- * vendored headers. docs/design/nouveau-complete-module-plan.md lists what
- * porting each excluded unit needs. */
+ * Linux v3.3 units outside this NV04-NV2x port: Linux fbcon and later
+ * engines. The native CiukiOS console supplies its own framebuffer and
+ * retained PM lifetime, without a Linux fbcon instance. fx-nvvieux builds nouveau_bios.c,
+ * nouveau_hw.c, nouveau_calc.c, nouveau_gpio.c, nv10_gpio.c and
+ * nouveau_i2c.c, the five NV04-NV2x PM units, KMS core/helpers and the
+ * original NV04-NV2x display/output units, plus external sensors. Derived
+ * source patches are inventoried separately. The native provider owns
+ * scanout, console handoff and retained PCI PM; see docs/validation/fx-nvvieux.md. */
 #include "drmP.h"
 #include "nouveau_drv.h"
 #include "nouveau_fbcon.h"
@@ -21,46 +17,6 @@
 #include "nouveau_mm.h"
 #include "nv50_display.h"
 
-/* VBIOS (nouveau_bios.c): the VBE BIOS POSTed the adapter; no table is parsed or script run. */
-int nouveau_bios_init(struct drm_device * a0)
-{
-    return 0;
-}
-/* VBIOS. */
-void nouveau_bios_takedown(struct drm_device *dev)
-{
-    return;
-}
-/* modesetting (nouveau_display.c): no CRTC is created, mode_config.num_crtc stays 0. */
-int nouveau_display_create(struct drm_device *dev)
-{
-    return 0;
-}
-/* modesetting. */
-void nouveau_display_destroy(struct drm_device *dev)
-{
-    return;
-}
-int nouveau_display_dumb_create(struct drm_file * a0, struct drm_device * a1, struct drm_mode_create_dumb *args)
-{
-    return -ENODEV;
-}
-int nouveau_display_dumb_destroy(struct drm_file * a0, struct drm_device * a1, uint32_t handle)
-{
-    return -ENODEV;
-}
-int nouveau_display_dumb_map_offset(struct drm_file * a0, struct drm_device * a1, uint32_t handle, uint64_t *offset)
-{
-    return -ENODEV;
-}
-void nouveau_display_fini(struct drm_device *dev)
-{
-    return;
-}
-int nouveau_display_init(struct drm_device *dev)
-{
-    return -ENODEV;
-}
 void nouveau_fbcon_fini(struct drm_device *dev)
 {
     return;
@@ -76,52 +32,6 @@ void nouveau_fbcon_set_suspend(struct drm_device *dev, int state)
 void nouveau_fbcon_zfill_all(struct drm_device *dev)
 {
     return;
-}
-/* modesetting: no page flip is queued (NvSw method 0x0500). */
-int nouveau_finish_page_flip(struct nouveau_channel * a0, struct nouveau_page_flip_state * a1)
-{
-    return -EINVAL;
-}
-/* GPIO (nouveau_gpio.c): no GPIO table without the VBIOS. */
-int nouveau_gpio_create(struct drm_device * a0)
-{
-    return 0;
-}
-/* GPIO. */
-void nouveau_gpio_destroy(struct drm_device * a0)
-{
-    return;
-}
-/* VBIOS PLL limits (nouveau_hw.c): unknown, so nv04_timer_init keeps the firmware PTIMER ratio as Linux does for an unknown input clock. */
-int nouveau_hw_get_clock(struct drm_device * a0, enum pll_types plltype)
-{
-    return 0;
-}
-/* power management. */
-void nouveau_pm_fini(struct drm_device *dev)
-{
-    return;
-}
-/* power management (nouveau_pm.c). */
-int nouveau_pm_init(struct drm_device *dev)
-{
-    return 0;
-}
-void nouveau_pm_resume(struct drm_device *dev)
-{
-    return;
-}
-int nouveau_run_vbios_init(struct drm_device * a0)
-{
-    return -ENODEV;
-}
-void nouveau_vblank_disable(struct drm_device *dev, int crtc)
-{
-    return;
-}
-int nouveau_vblank_enable(struct drm_device *dev, int crtc)
-{
-    return -ENODEV;
 }
 int nouveau_vm_get(struct nouveau_vm * a0, u64 size, u32 page_shift, u32 access, struct nouveau_vma * a4)
 {
@@ -150,72 +60,6 @@ int nouveau_vm_ref(struct nouveau_vm * a0, struct nouveau_vm ** a1, struct nouve
 void nouveau_vm_unmap(struct nouveau_vma * a0)
 {
     return;
-}
-int nouveau_voltage_gpio_get(struct drm_device * a0)
-{
-    return -ENODEV;
-}
-int nouveau_voltage_gpio_set(struct drm_device * a0, int voltage)
-{
-    return -ENODEV;
-}
-int nv04_display_create(struct drm_device * a0)
-{
-    return -ENODEV;
-}
-void nv04_display_destroy(struct drm_device * a0)
-{
-    return;
-}
-/* modesetting (nv04_display.c): the CRTCs stay with the VBE/nv2d owner. */
-int nv04_display_early_init(struct drm_device * a0)
-{
-    return 0;
-}
-void nv04_display_fini(struct drm_device * a0)
-{
-    return;
-}
-int nv04_display_init(struct drm_device * a0)
-{
-    return -ENODEV;
-}
-/* modesetting. */
-void nv04_display_late_takedown(struct drm_device * a0)
-{
-    return;
-}
-int nv04_pm_clocks_get(struct drm_device * a0, struct nouveau_pm_level * a1)
-{
-    return -ENODEV;
-}
-void * nv04_pm_clocks_pre(struct drm_device * a0, struct nouveau_pm_level * a1)
-{
-    return NULL;
-}
-int nv04_pm_clocks_set(struct drm_device * a0, void * a1)
-{
-    return -ENODEV;
-}
-int nv10_gpio_drive(struct drm_device *dev, int line, int dir, int out)
-{
-    return -ENODEV;
-}
-void nv10_gpio_fini(struct drm_device *dev)
-{
-    return;
-}
-int nv10_gpio_init(struct drm_device *dev)
-{
-    return -ENODEV;
-}
-void nv10_gpio_irq_enable(struct drm_device * a0, int line, bool on)
-{
-    return;
-}
-int nv10_gpio_sense(struct drm_device *dev, int line)
-{
-    return -ENODEV;
 }
 void nv30_fb_free_tile_region(struct drm_device *dev, int i)
 {
@@ -294,10 +138,6 @@ int nv40_pm_pwm_get(struct drm_device * a0, int a1, u32 * a2, u32 * a3)
     return -ENODEV;
 }
 int nv40_pm_pwm_set(struct drm_device * a0, int a1, u32 a2, u32 a3)
-{
-    return -ENODEV;
-}
-int nv40_temp_get(struct drm_device *dev)
 {
     return -ENODEV;
 }
@@ -493,10 +333,6 @@ void nv84_instmem_flush(struct drm_device * a0)
 {
     return;
 }
-int nv84_temp_get(struct drm_device *dev)
-{
-    return -ENODEV;
-}
 int nv84_vp_create(struct drm_device *dev)
 {
     return -ENODEV;
@@ -649,8 +485,8 @@ int nvd0_gpio_sense(struct drm_device *dev, int line)
 {
     return -ENODEV;
 }
-/* VBIOS BIT tables (memory timings, power management). */
-int bit_table(struct drm_device * a0, u8 id, struct bit_entry * a2)
-{
-    return -ENOENT;
-}
+
+int nv50_display_flip_next(struct drm_crtc *crtc, struct drm_framebuffer *fb,
+                          struct nouveau_channel *chan) { return -ENODEV; }
+int nvd0_display_flip_next(struct drm_crtc *crtc, struct drm_framebuffer *fb,
+                          struct nouveau_channel *chan, u32 interval) { return -ENODEV; }

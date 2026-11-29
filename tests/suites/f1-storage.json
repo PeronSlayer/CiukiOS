@@ -843,16 +843,13 @@
                 "eq": 1
               },
               "subsequent_commands": {
-                "eq": 0
+                "ge": 1
               },
               "bios_calls": {
                 "eq": 0
               },
               "survivor_ticks": {
                 "ge": 100
-              },
-              "quarantine_retained": {
-                "eq": 1
               },
               "lba": {
                 "eq": 1048575
@@ -862,11 +859,11 @@
                 "eq": -5
               },
               "issued": {
-                "ge": 1
+                "ge": 6
               },
               "next_result": {
                 "encoding": "signed",
-                "eq": -200
+                "eq": 0
               },
               "survivor_progress": {
                 "ge": 1
@@ -875,7 +872,10 @@
                 "eq": 1
               },
               "deadline_ms": {
-                "eq": 30000
+                "eq": 180000
+              },
+              "channel_kept": {
+                "eq": 1
               }
             },
             "relations": [
@@ -898,7 +898,7 @@
             "where": {
               "event": "DATA",
               "owner": "ata0",
-              "case": "retained"
+              "case": "kept"
             },
             "exact_count": 1,
             "fields": {

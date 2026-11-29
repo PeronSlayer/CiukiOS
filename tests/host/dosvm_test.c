@@ -1553,6 +1553,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_modex_test.inc"     /* fx-modex: Mode X scrolling, QEMU transfers, PM INT 10h pointers */
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
+#include "dosvm_dukeirq_test.inc"   /* fx-dukeirq: device lines withdraw requests; DOS/4GW passup replay */
 #include "dosvm_keyhold_test.inc"
 #include "dosvm_dukekeys_test.inc"
 #include "dosvm_livekey_test.inc"
@@ -1686,6 +1687,7 @@ int main(void)
     if (getenv("CIUKI_VM_DPMI10")) { test_dpmi_msdos(); test_dpmi_page_probes(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DUKEIRQ")) { test_dukeirq(getenv("CIUKI_VM_DUKEIRQ")); printf("fx-dukeirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP850")) { test_italian_keyboard(); test_cp850(); free(ram); fflush(stdout); return 0; }
@@ -1810,6 +1812,7 @@ int main(void)
     test_fx16();
     test_dospic();
     test_rottirq();
+    test_dukeirq("all");
     test_menu();
     test_irq_stall();
     test_isr_recovery_boundary(); test_isr_nested_hardware();

@@ -64,16 +64,19 @@ static void option_tests(void)
     const struct xddx_option options[]={{"MigrationHeuristic","smart"}};port.options=options;port.option_count=1;
     xf86ProcessOptions(0,scrn.options,table);assert(!strcmp(xf86GetOptValString(table,1),"smart"));
     port.options=NULL;port.option_count=0;port.screens[0].scrn=NULL;
-    assert(xddx_mmap(NULL,4096,3,1,0,0)==(void *)-1 && *xddx_errno_location()==38);
-    assert(xddx_munmap((void *)1,4096)==-1 && *xddx_errno_location()==38);
+    /* fx-ddxnouveau: mmap/munmap are the native DRM mappings (drm.c). Without
+     * an open DRM file and without a recorded mapping both refuse with EINVAL
+     * in this instance's errno slot. */
+    assert(xddx_mmap(NULL,4096,3,1,0,0)==(void *)-1 && *xddx_errno_location()==22);
+    assert(xddx_munmap((void *)1,4096)==-1 && *xddx_errno_location()==22);
     /* This incomplete Screen refuses setup; the unified server does provide
      * the checked packed updater for fully registered screens. */
     assert(!shadowSetup(&port.screens[0].screen) && shadowUpdatePackedWeak()==shadowUpdatePacked);
     struct xddx other={0};xddx_current=&other;
     assert(*xddx_errno_location()==0);
-    assert(xddx_mmap(NULL,1,3,1,0,0)==(void *)-1 && *xddx_errno_location()==38);
+    assert(xddx_mmap(NULL,1,3,1,0,0)==(void *)-1 && *xddx_errno_location()==22);
     *xddx_errno_location()=5;xddx_current=&port;
-    assert(*xddx_errno_location()==38);
+    assert(*xddx_errno_location()==22);
 }
 int main(void)
 {

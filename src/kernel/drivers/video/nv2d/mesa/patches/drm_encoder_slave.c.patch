@@ -1,0 +1,12 @@
+--- a/drivers/gpu/drm/drm_encoder_slave.c
++++ b/drivers/gpu/drm/drm_encoder_slave.c
+@@ -97,6 +97,9 @@
+ 	return 0;
+ 
+ fail_unregister:
++	encoder->bus_priv = NULL;
++	encoder->slave_priv = NULL;
++	encoder->slave_funcs = NULL;
+ 	i2c_unregister_device(client);
+ 	module_put(module);
+ fail:

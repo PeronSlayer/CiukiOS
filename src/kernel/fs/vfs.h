@@ -198,7 +198,18 @@ struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs
     uint32_t startup_order[VFS_STARTUP_READS],startup_begin;
     unsigned startup_count;
     bool startup_started,startup_written;
-    unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */ };
+    unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */
+    /* fx-dosclose: the device's accepted publication count after this
+     * description's own last change of a shared physical FAT file, while that
+     * change is not yet covered by a durable frontier; 0 when nothing of it
+     * is at risk or its loss was already reported, UINT64_MAX when unknown.
+     * A recorded lazy-write error reaches this description's close only when
+     * this count is newer than the device's last durable frontier.
+     * fx-dosclose round 2: lazy_first is the count of the oldest change not
+     * yet settled (durable outside every recorded loss, or reported); a later
+     * change extends lazy_version but never hides an earlier change that a
+     * recorded loss window (cache_completion fault_low/fault_high) covers. */
+    uint64_t lazy_version, lazy_first; };
 /* fx-chainwalk round 2: a legacy open (DOS 3Fh, unified IFS) matches a
  * vfs_node only while it is open, so an open, read, close per access learned
  * the chain from its first cluster every time. Recently read files keep their
@@ -680,6 +691,19 @@ int vfs_dos_resize(struct vfs_table *, int, uint64_t size);
 CKM_EXPORT int vfs_commit(struct vfs_table *, int);
 int vfs_flush_volume_until(struct vfs *, unsigned, const struct vfs_request *);
 int vfs_completion(struct vfs_table *, int, struct cache_completion *);
+/* fx-dosclose: write-behind error ownership (Windows 98 VCACHE model, see
+ * docs/design/fat-metadata-write-behind.md "Delayed write errors at close").
+ * changed records a description's own change (namespace lock held; the
+ * caller's volume reservation, when any, spans the cache query). delayed
+ * returns the device's recorded lazy-write error once, and only to a
+ * description whose change was not durable when it was recorded; a
+ * description with no such change gets 0 even on a failed device. */
+void vfs_description_changed_locked(struct vfs *, struct vfs_description *, struct fat_volume *);
+int vfs_description_delayed_locked(struct vfs *, struct vfs_description *, struct fat_volume *);
+/* fx-dosclose round 2: an explicit commit's result settles the description
+ * (durable, or its abandoned write already reported to the committer). */
+void vfs_description_committed_locked(struct vfs *, struct vfs_description *, struct fat_volume *, int);
+int vfs_delayed_error(struct vfs_table *, int);
 /* Identity calls serialize internally and retain no data pages. A mapping must
  * own a file/page reference independently of its descriptor. */
 int vfs_identity_get(struct vfs *, struct fat_volume *, struct fat_entry *, struct vfs_file_identity **);
@@ -705,6 +729,12 @@ void vfs_lookup_changed_locked(struct vfs *);
  * at its next lookup, dropping all shared runs and checkpoints. */
 bool vfs_chains_pinned_locked(struct vfs *, struct fat_volume *);
 void vfs_chains_moved_locked(struct vfs *, struct fat_volume *);
+/* fx-inuse round 3, namespace lock held, around one defragmentation step or
+ * native layout migration turn: begin (true) records the objects the
+ * restart pins hold in vol->pin_slots (false: no memory for the record);
+ * end (false) carries the pins of relocated objects to their new slots
+ * and frees the record. */
+bool vfs_relocation_locked(struct vfs *, struct fat_volume *, bool begin);
 int vfs_flush_drive(struct vfs_table *,unsigned drive);
 /* Internal, exclusive boot-log sink. Reserve once; write aligned data in
  * place; publish logical EOF periodically; finish releases unused clusters. */

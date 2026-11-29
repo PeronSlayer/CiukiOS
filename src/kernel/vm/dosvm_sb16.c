@@ -114,7 +114,16 @@ void dosvm_sb_record_state(struct dosvm *v, unsigned reason, uint16_t port)
     irq_restore(f);
 }
 
-/* ---- interrupt line: 82h causes ORed onto the selected IRQ ---- */
+/* ---- interrupt line: 82h causes ORed onto the selected IRQ ----
+ * fx-dukeirq: the line is a level output. It rises with the first cause
+ * and falls when the last cause is acknowledged (2xEh/2xFh), on a DSP
+ * reset, or moves when mixer 80h selects another IRQ. A fall before INTA
+ * withdraws the request (dosvm_irq_line): an ISR must never be entered
+ * for a cause mixer 82h no longer reports, or a chaining ISR (Creative
+ * guide 2-5; Apogee BLASTER.C) hands the interrupt to its predecessor.
+ * Research: docs/validation/fx-dukeirq.md. */
+static void sb_line(struct dosvm *v, bool high)
+{ dosvm_irq_line(v, v->audio.sb.irq, DOSVM_IRQ_SB, high); }
 static void sb_cause(struct dosvm *v, uint8_t cause, uint64_t at)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
@@ -128,7 +137,7 @@ static void sb_cause(struct dosvm *v, uint8_t cause, uint64_t at)
         s->irq_backlog_us = (v->audio.clock - at) * 1000000u / DOSVM_AUDIO_HZ;
         s->irq_entry_pending = true; s->irq_entry_ready = false;
         v->sb_irq_dispatch_pending = true;
-        s->irq_edges++; dosvm_irq_raise(v->info.key, s->irq);
+        s->irq_edges++; sb_line(v, true);
         audio_lifetime_record(v,DOSVM_AUDIO_FIRST_IRQ);
         g_need_resched = true; /* wake-to-dispatch includes a running clock task */
     }
@@ -171,6 +180,7 @@ static void sb_ack(struct dosvm *v, uint8_t bit)
     if (!(s->causes & 3)) {
         s->irq_entry_pending = s->irq_entry_ready = false;
         v->sb_irq_dispatch_pending = false;
+        sb_line(v, false);
     }
     /* Status acknowledges the line only. It cannot clock DMA or PCM. */
     if (s->x.waiting && bit == (SB_IS16(&s->x) ? 2 : 1)) {
@@ -643,6 +653,7 @@ static void sb_reset_port(struct dosvm *v, uint8_t value)
     s->uart = false;
     s->causes = 0; s->unserviced = 0; s->irq_entry_pending = s->irq_entry_ready = false;
     v->sb_irq_dispatch_pending = false;
+    sb_line(v, false); /* the reset returns the DSP to its default state */
     s->in_need = s->in_count = 0; s->out_count = 0;
     s->adpcm_sample = 128; s->adpcm_step = 1;
     if (!restore) { s->rate = 22050; s->rate_from_tc = false; s->speaker = false; }
@@ -657,7 +668,14 @@ static uint8_t sb_io(struct dosvm *v, unsigned offset, bool write, uint8_t value
     if (offset == 8 || offset == 9) return dosvm_opl_io(v, offset - 8, write, value);
     if (write) {
         if (offset == 4) s->mixer_index = value;
-        else if (offset == 5) sb_mixer_write(s, value);
+        else if (offset == 5) {
+            unsigned irq = s->irq;
+            sb_mixer_write(s, value);
+            if (s->irq != irq && (s->causes & 3)) { /* 80h moves a high line */
+                dosvm_irq_line(v, irq, DOSVM_IRQ_SB, false);
+                sb_line(v, true);
+            }
+        }
         else if (offset == 6) sb_reset_port(v, value);
         else if (offset == 0xC) sb_dsp_write(v, value);
         return 0xFF;
@@ -915,10 +933,7 @@ void dosvm_audio_reset(struct dosvm *v)
     audio_lifetime_record(v,DOSVM_AUDIO_RETIRE);
     /* Withdraw the device's pending edge, never invent an EOI for an ISR
      * still owned by the guest. Other virtual IRQs keep their state. */
-    if (irq < 16) {
-        v->monitor.pic[irq / 8].irr &= (uint8_t)~(1u << (irq % 8));
-        v->irq.owed &= (uint16_t)~(1u << irq);
-    }
+    if (irq < 16) dosvm_irq_line(v, irq, DOSVM_IRQ_SB, false);
     audio_device_init(v);
     v->audio.reset_pending = false;
     v->audio.abnormal_term = v->audio.abnormal_irq = 0;

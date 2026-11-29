@@ -421,6 +421,14 @@ static void scenario_t23(void)
     struct ciuki_agp_stats s; ciuki_agp_stats_get(&s);
     CHECK(s.allocs == 2 && s.frees == 2 && s.binds == 2 && s.unbinds == 2 && s.bound_pages == 0);
     CHECK(stale_gatt_writes == 0);
+    /* Repeat bring-up may only reuse this exact requester's singleton. */
+    CHECK(!ciuki_agp_bringup(&req, NULL));
+    struct ciuki_agp_pci other = req; other.fn ^= 1;
+    CHECK(ciuki_agp_bringup(&other, &st) == -16 && !st.up && !strcmp(st.reason, "requester_mismatch"));
+    other = req; other.device ^= 1;
+    CHECK(ciuki_agp_bringup(&other, NULL) == -16);
+    CHECK(ciuki_agp_bringup(NULL, NULL) == -16);
+    CHECK(!ciuki_agp_bringup(&req, NULL));
     gatt_watch_entries = 0;
     teardown_and_check_leaks();
     /* intel_8xx_cleanup: NBXCFG bit 9 off, previous aperture size. */
@@ -940,15 +948,16 @@ static void scenario_linuxdrm_user(void)
          "pinned while bound, scratch at unbind, caller's pages kept, acquire required, freed at shutdown PASS");
 }
 
-/* display3d.cfg (system_settings.h): both switches default off; an unknown
- * key or a value other than 0/1 invalidates the whole file. */
+/* display3d.cfg (system_settings.h): AGP defaults to auto, overlap off; an unknown
+ * key or unsupported value invalidates the whole file. */
 static void scenario_switches(void)
 {
-    static const struct { const char *text; bool ok, agp, overlap; } cases[] = {
-        {"", true, false, false},
-        {"# fx-agpport switches\r\n", true, false, false},
+    static const struct { const char *text; bool ok; unsigned agp; bool overlap; } cases[] = {
+        {"", true, SYSTEM_AGP_AUTO, false},
+        {"# fx-agpport switches\r\n", true, SYSTEM_AGP_AUTO, false},
+        {"agp=auto\n", true, SYSTEM_AGP_AUTO, false},
         {"agp=1\n", true, true, false},
-        {"present_overlap=1\n", true, false, true},
+        {"present_overlap=1\n", true, SYSTEM_AGP_AUTO, true},
         {"agp=1\r\npresent_overlap=1\r\n", true, true, true},
         {"  agp=1  \n; comment\npresent_overlap=0\n", true, true, false},
         {"agp=1\npresent_overlap=0\nagp=0", true, false, false},

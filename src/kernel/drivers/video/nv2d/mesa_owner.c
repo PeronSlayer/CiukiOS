@@ -13,12 +13,15 @@
 #include "../render3d.h"
 #include "../drm/drm.h"
 #include "mesa_owner.h"
+#include "../../../../../sdk/mesa/drivers/nouveau/protocol.h"
 
 struct client {
     struct render3d_service *service;
     struct nv_mesa_owner *owner;
     struct nv_mesa *nv;
     struct nv_mesa_config config;
+    bool checked, admitted;
+    bool borrowed;
 };
 
 static void quarantine(struct client *c)
@@ -26,6 +29,7 @@ static void quarantine(struct client *c)
     c->owner->ready = 0;
     c->service->admission = false;
     c->service->quarantined = true;
+    c->service->faulted = true;
     if (c->service->backend->quarantine) c->service->backend->quarantine(c->service->device);
 }
 
@@ -61,14 +65,31 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     c->owner = o;
     c->config = (struct nv_mesa_config){.pci_device = o->pci_device, .width = a->width, .height = a->height,
                                         .cpp = cpp, .zcpp = zcpp};
+    int armed = o->session_begin ? o->session_begin(o->ctx) : 0;
+    if (armed) { s->host.free(s->host.ctx, c); return armed; }
     int e = section(o);
-    if (e) { s->host.free(s->host.ctx, c); return e; }
-    e = o->begin(o->ctx, &c->config);
-    if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
-    e = nv_mesa_create(o->io, &c->config, &c->nv);
+    if (e) {
+        /* No hardware access; cancel this fresh BEGIN without blaming it. */
+        int cancel = o->session_end ? o->session_end(o->ctx, 1) : 0;
+        s->host.free(s->host.ctx, c);
+        return cancel ? cancel : e;
+    }
+    if (o->borrow) {
+        e = o->return_device ? o->borrow(o->ctx, &c->config, &c->nv) : -EOPNOTSUPP;
+        if (!e) c->borrowed = true;
+    } else e = o->begin(o->ctx, &c->config);
+    if (e) {
+        unsection(o);
+        if (e == -EIO) quarantine(c);
+        if (o->session_end) (void)o->session_end(o->ctx, 0);
+        s->host.free(s->host.ctx, c); return e;
+    }
+    if (!c->borrowed) e = nv_mesa_create(o->io, &c->config, &c->nv);
     unsection(o);
     if (e) {
-        if (o->end(o->ctx, 0)) quarantine(c);
+        int cleanup = o->end(o->ctx, e == -EIO);
+        if (cleanup || e == -EIO) { quarantine(c); e = -EIO; }
+        if (o->session_end) (void)o->session_end(o->ctx, 0);
         s->host.free(s->host.ctx, c);
         return e;
     }
@@ -83,22 +104,50 @@ static int close_device(void *ctx)
     if (c->service->busy || c->service->queued) return -EBUSY;
     int e = section(c->owner);
     if (e) return e; /* refused: the port stays loaded, untouched */
+    if (c->borrowed) {
+        e = c->owner->return_device(c->owner->ctx, c->nv);
+        unsection(c->owner);
+        if (e) { if (e == -EIO) quarantine(c); return e; }
+        e = c->owner->session_end ? c->owner->session_end(c->owner->ctx, c->admitted) : 0;
+        if (e) { quarantine(c); return e; }
+        c->service->host.free(c->service->host.ctx, c);
+        return 0;
+    }
     int lost = nv_mesa_destroy(c->nv) != 0;
     unsection(c->owner);
     c->nv = NULL;
     if (c->owner->end(c->owner->ctx, lost) || lost) { quarantine(c); return -EIO; } /* client retained */
+    int marker = c->owner->session_end ? c->owner->session_end(c->owner->ctx, c->admitted) : 0;
+    if (marker) { quarantine(c); return marker; }
     c->service->host.free(c->service->host.ctx, c);
     return 0;
+}
+
+/* Only the transport-validated client may finish its provisional check.
+ * The port validates the copied record and kernel-observed evidence first.
+ * No disk I/O is allowed in this notification (CONTROL can run under stop). */
+static void checked(struct client *c, uint32_t command, const void *data, uint32_t bytes, int error)
+{
+    if (command != CM_NOUVEAU_ADMISSION || error || bytes != sizeof(struct cm_nouveau_wire) + sizeof(int32_t)) return;
+    int32_t result;
+    memcpy(&result, (const uint8_t *)data + sizeof(struct cm_nouveau_wire), sizeof(result));
+    c->checked = true;
+    c->admitted = !result;
+    if (c->owner->checked) c->owner->checked(c->owner->ctx, result);
 }
 
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
 {
     struct client *c = ctx;
     if (a->format) return -EINVAL;
+    if (a->resource == CM_NOUVEAU_ADMISSION && c->checked) return -EINVAL;
+    if (c->checked && !c->admitted) return -EACCES;
     int e = section(c->owner);
     if (e) return e;
     e = nv_mesa_wire(c->nv, a->resource, data, bytes);
+    checked(c, a->resource, data, bytes, e);
     unsection(c->owner);
+    if (e == -EIO) quarantine(c);
     return e;
 }
 
@@ -109,12 +158,16 @@ static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struc
 {
     struct client *c = ctx;
     if (a->format || a->bytes != sizeof(r->ioctl)) return -EINVAL;
+    if (a->resource == CM_NOUVEAU_ADMISSION && c->checked) return -EINVAL;
+    if (c->checked && !c->admitted) return -EACCES;
     struct nv_mesa_user user = {r->user->ctx, r->user->read, r->user->write};
     int e = section(c->owner);
     if (e) return e;
     e = nv_mesa_control_ref(c->nv, a->resource, r->argument, r->argument_bytes, r->ioctl.data_address,
                             r->ioctl.data_bytes, &user);
+    checked(c, a->resource, r->argument, r->argument_bytes, e);
     unsection(c->owner);
+    if (e == -EIO) quarantine(c);
     return e;
 }
 
@@ -128,6 +181,7 @@ static int present(void *ctx, const struct fb_device *fb)
 {
     struct client *c = ctx;
     const struct nv_mesa_config *k = &c->config;
+    if (!c->admitted) return -EACCES;
     /* The leased scanout is the owner's (offset and pitch from begin). */
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->width < k->width ||
         fb->height < k->height || fb->pitch != k->scanout_pitch) return -EACCES;
@@ -135,6 +189,7 @@ static int present(void *ctx, const struct fb_device *fb)
     if (e) return e;
     e = nv_mesa_present(c->nv);
     unsection(c->owner);
+    if (e == -EIO) quarantine(c);
     return e;
 }
 

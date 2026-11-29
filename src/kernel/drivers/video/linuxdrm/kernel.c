@@ -460,7 +460,8 @@ int linuxdrm_kernel_irq_route(const struct linuxdrm_platform *route)
 unsigned linuxdrm_kernel_references(uint32_t lo, uint32_t hi)
 {
     uint32_t route = (uint32_t)(uintptr_t)ldk.irq_route, attached = (uint32_t)(uintptr_t)ldk.irq_attached;
-    return (unsigned)(route && route >= lo && route < hi) + (unsigned)(attached && attached >= lo && attached < hi);
+    return (unsigned)(route && route >= lo && route < hi) + (unsigned)(attached && attached >= lo && attached < hi) +
+           linuxdrm_kernel_agp_references(lo, hi);
 }
 void linuxdrm_kernel_unbind_clear(void)
 {

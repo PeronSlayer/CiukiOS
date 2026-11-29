@@ -30,6 +30,14 @@ static void timer_fixture_reset(void)
 #include "../../../src/kernel/fs/blkreq.c"
 bool g_cpu_tsc;
 uint32_t ticks_lo(void) { return (uint32_t)g_ticks; }
+/* fx-vcache: cache.c's write-behind scans (write_batch, barrier, unhash) now
+ * call fs_service; run the production policy over the production scheduler,
+ * as fs/cached_read_latency_test.c does (fs_service_policy.inc). */
+void kwork_yield(void) { task_yield(); }
+#include "fs_service_policy.inc"
+/* blkreq.c's request pool is reachable from the write-behind batch, but this
+ * replay publishes one resident block and never submits device I/O. */
+uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; CHECK(false); return 0; }
 void klog(const char *fmt,...) { (void)fmt; }
 void klog_diag(const char *fmt,...) { (void)fmt; }
 static struct vfs space;

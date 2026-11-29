@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "ckm_export.h"
 #include <ciuki/abi.h>
 
 #define BACKLIGHT_MAX 32u           /* supported steps kept (CIUKI_BACKLIGHT levels <= 32) */
@@ -89,7 +90,7 @@ void backlight_unregister(uint32_t method);
  * SET request (clears PENDING, error is the result), false when the
  * firmware or its keys changed the level (counted in `changes`). */
 void backlight_report(uint32_t method, uint32_t value, bool requested, int error);
-void backlight_snapshot(struct ciuki_backlight *out);
+CKM_EXPORT void backlight_snapshot(struct ciuki_backlight *out);
 /* Call 73 BRIGHTNESS / BRIGHTNESS_SET. */
 int32_t backlight_record_call(uint32_t action, uint32_t address, uint32_t bytes);
 /* Host seam: the SET path without a user copy. */

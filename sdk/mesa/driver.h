@@ -52,6 +52,14 @@ struct cm_driver {
      * swap then shows its frame itself and the kernel refuses PRESENT. */
     int (*flipped)(void *);
 
+    /* Private native/PE device bootstrap. Called once before the first
+     * application context on a newly opened device, never on QUERY. Render
+     * only to hidden BOs through a fresh nonshared context and destroy it
+     * before returning. A failure makes this device unusable; the caller
+     * closes it and selects its software provider. No admission is published
+     * by this callback: the kernel still owns the generation and attempt. */
+    int (*bootstrap)(const struct cm_display *);
+
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

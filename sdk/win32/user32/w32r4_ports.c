@@ -80,7 +80,7 @@ BOOL W32API GetGUIThreadInfo(DWORD id, U32GUITHREADINFO *info) {
   struct u32_window *a = u32_window(t->input->active), *f = u32_window(t->input->focus);
   info->hwndActive = a ? t->input->active : 0;
   info->hwndFocus = f ? t->input->focus : 0;
-  struct u32_window *c = u32_window(u32_capture);
+  struct u32_window *c = u32_window(u32_capture_of(t));   /* fx-deskfocus round 3: the thread input's own capture */
   if (c && u32_input_attached(c->tid, id))
     info->hwndCapture = c->handle;
   struct u32_window *menu = u32_window(u32_menu_owner_tracking());

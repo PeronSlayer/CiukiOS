@@ -8,7 +8,8 @@ retained firmware view. DOS/mode transactions stop that owner and use the
 existing firmware provider; the next desktop activation binds fresh objects.
 See [the production contract](../../../../../docs/design/nouveau-ddx-port.md#round-4-production-integration).
 
-VBE owns NV4–NV2x modes. NV4–NV2x PIO activation is enabled under f2-104 amendment 1;
+NV04-NV2x also has the native v3.3 KMS present-lease provider described
+below; other modes retain VBE. NV4–NV2x PIO activation is enabled under f2-104 amendment 1;
 DM9 must pass before operations are published. NV30/FX and NV40/GeForce6
 use the separate local-VRAM pushbuffer in `engine.c` and `dma_hw.c`.
 f2-105 amendment 1 approves this transport: `ring_transport_reviewed=true`
@@ -19,8 +20,23 @@ See the [transport contracts](../../../../../docs/design/video-driver-families.m
 
 FILL, overlapping COPY, SYNC, 8x8 PATTERN, scratch-row WRITE and the legacy
 32x32 cursor are provided through part A. Part C commands have no hook/ABI allocation on this branch. The semantic
-contract in the lead checkout remains input to that later integration. No native modes, offscreen row lease, host
-DMA, GART, PCI command write, interrupt or public packet interface is added.
+contract in the lead checkout remains input to that later integration. These 2D transport units add no public packet interface. The NV04-NV2x
+nouveau platform separately supplies native modes, DMA, AGP and routed IRQs.
+Its private PCI backend now supplies bound configuration, bounded capability
+traversal, header/control save and verified restore, decode/master management
+and D0/D3hot services. Peer reads support original nForce detection; peer
+writes refuse. Failed configuration and D3 prohibit subsequent MMIO/VRAM
+access and work dispatch. Retained-device nouveau suspend/resume now
+coordinates BO/scanout preservation, CPU-map retirement, requester AGP,
+drained IRQ and exclusive resume POST before fresh framebuffer publication.
+The complete original external monitoring
+drivers now have device-bound I2C/sysfs/hwmon lifetimes and a private bounded
+read-only attribute seam. Power-source and backlight snapshots reuse the
+kernel's existing cached services through versioned exports, with original
+v3.3 PM notifications serialized under the retained device's reservation.
+Unknown/error states are preserved; no native NV40/NV50 backlight is used.
+The original LVDS detection reads the kernel's cached ACPI LCD `_DDC` copy
+and lid fact (`mesa/acpi.c`); the original MXM unit is built whole.
 
 Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.
@@ -55,7 +71,8 @@ at their exact extents after stop. Durable attempt markers remain PCI-keyed.
 ## 3D admission (f7-26, fx-mesanv stage 2)
 
 NV04-NV2x hardware 3D is the complete Linux v3.3 nouveau DRM port in
-`mesa/` (unchanged upstream units, `docs/validation/fx-mesanv.md`), DRM
+`mesa/` (pinned release units with documented derived-copy patches,
+`docs/validation/fx-nvvieux.md`), DRM
 driver 10 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
 client is open this owner is stopped and nouveau owns PFIFO, PGRAPH and
 instance memory; afterwards setup and DM9 run again. A mode change while a
@@ -64,9 +81,30 @@ client is open (DOS full screen, a Win32 lease) runs the port's owner stop
 is closed, the port unloaded, the engines given back and proven stopped;
 3D needs a fresh qualification in the new mode. The port's VRAM heap claim
 lives from its load to its unload (18.2). The descriptor's
-backend is DRM-only and attaches only after the hardware probe of the
-self-test check `display.3d_qualification` passed in this boot; without it
-(and on NV3x+) the paragraph below holds.
+backend is DRM-only: OPEN is provisional until its original channel/fence
+bring-up and disposable Mesa triangle pass. A self-test probe is diagnostic
+and is never an admission prerequisite.
+
+`mesa_native.h` exposes the native present-lease provider in `nv2d_driver`.
+It performs POST after revoking the previous framebuffer and before heap/TTM
+ownership. One KMS device/server survives borrowed GL clients, each with
+fresh DRI2 buffers/client file and rendered admission evidence. The pinned
+front is named only by the server; release drains before dropping handles.
+Synchronous presenter sync/stop covers native CPU drawing, routed IRQs and
+console return, including identical-layout leases. Native creation defers
+unused GL drawable allocations. Ordinary rendering adopts a native console
+before OPEN, outside the presenter: any old metadata service drains after
+framebuffer revocation, and the new framebuffer generation requires fresh
+grants. An unsupported adoption cannot load under live BAR1 claims. Packed
+DOS tuples use the original KMS timing/mode/write/LFB/restore path. Console
+sleep closes GL borrowers and retains the original device and BOs through
+the original PCI PM callbacks. All BAR1 aliases/claims retire before POST;
+fresh heap authority, restored backing/IRQ and verified mode precede a fresh
+framebuffer generation. Early refusal republishes with fresh grants; late
+failure disables DMA and retains backing. Sensor/backlight/power-source
+publication is bound to this same device and refuses access while asleep.
+A boot that required POST uses mediated firmware restoration on return,
+because upstream saved its display graph after POST. See docs/validation/fx-nvvieux.md.
 
 NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
 `nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by
@@ -92,12 +130,11 @@ given to the module for the GPU only (design 22.2); nv2d's window is
 unchanged.
 
 
-This family explicitly selects software 3D. The inspected nouveau_vieux and
-Linux sources require channel/PGRAPH context machinery beyond this 2D PIO
-owner; a complete PIO 3D lifecycle and restoration recipe is not established.
-There is no 3D provider or boot probe, including with `3d=probe`; native/GL
-hardware caps remain zero. Existing 2D qualification is independent. See the
-[source evidence and remaining gates](../../../../../docs/design/f7-family-nvidia-nv04-nv20.md).
+The historical software-only policy is superseded. The NV04-NV2x provider
+uses original nouveau channels/PGRAPH contexts and automatic functional
+admission; a board or tester is not an approval prerequisite. Existing 2D
+qualification stays independent. See the
+[current implementation and remaining work](../../../../../docs/design/f7-family-nvidia-nv04-nv20.md).
 
 ## Provenance and credits
 

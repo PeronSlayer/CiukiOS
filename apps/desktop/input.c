@@ -182,7 +182,7 @@ int desk_next_window(const struct desktop *d, int excluded, uint32_t pid, const 
     int next=-1;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
-        if (i==excluded || !c->window || c->minimized) continue;
+        if (i==excluded || !c->window || c->minimized || (c->native_flags&DESK_NATIVE_DETACHED)) continue;
         if (d->end_task_ending && c->pid==d->end_task_ending && !c->internal) continue;   /* fx-t23logs */
         int same=(pid && c->pid==pid) || (application && application[0] && !strcmp(application,c->application));
         int previous_same=next>=0 && ((pid && d->clients[next].pid==pid) ||
@@ -298,6 +298,84 @@ int desk_pointer_shared_with_focus(const struct desktop *d)
 void desk_pointer_sharing_changed(struct desktop *d, int was_shared)
 {
     if (was_shared && !desk_pointer_shared_with_focus(d)) desk_v3_pointer_release(d);
+    desk_pointer_wake(d);   /* an ATTACH can join a dormant state to the foreground input */
+}
+/* fx-deskfocus round 3: the pointer state is kept per thread input, as
+ * Win32k/Wine keep the capture in the thread input of the window that set it
+ * (Wine 10.0 server/queue.c set_capture_window stores shared->capture in the
+ * calling thread's input, check_queue_input_window refuses only a window of
+ * another thread input, never a background input). A request from a window
+ * whose thread input is not the foreground one is accepted and stays dormant
+ * in its client record (v3_pointer, v3_clip): it takes effect when that input
+ * becomes the foreground one (desk_pointer_wake, called by desk_focus and by
+ * an ATTACH) and, as Wine's find_hardware_message_window uses the input of
+ * the window under the cursor for a hardware message, while a button is down
+ * over one of its windows: the press activates that window (desk_focus), which
+ * wakes the state. Microsoft SetCapture: "Only the foreground window can
+ * capture the mouse. When a background window attempts to do so, the window
+ * receives messages only for mouse events that occur when the cursor hot spot
+ * is within the visible portion of the window." The active state
+ * (d->v3_pointer_window) always belongs to the foreground input. */
+int desk_pointer_input_foreground(const struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS || d->focus<0 || d->focus>=DESK_CLIENTS) return 0;
+    const struct desk_client *f=&d->clients[d->focus], *c=&d->clients[i];
+    return f->window && !f->internal && c->window && !c->internal && same_thread_input(d,f,c);
+}
+int desk_pointer_same_input(const struct desktop *d, int a, int b)
+{
+    if (a<0 || a>=DESK_CLIENTS || b<0 || b>=DESK_CLIENTS) return 0;
+    const struct desk_client *ca=&d->clients[a], *cb=&d->clients[b];
+    return ca->window && cb->window && !ca->internal && !cb->internal && same_thread_input(d,ca,cb);
+}
+void desk_pointer_wake(struct desktop *d)
+{
+    if (d->v3_pointer_window>0 || d->focus<0 || d->focus>=DESK_CLIENTS) return;
+    if (d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher) return;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if (!c->window || c->closing || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
+        if (!desk_pointer_input_foreground(d,k) || desk_modal_target(d,k)!=k) continue;
+        d->v3_pointer_window=k+1;
+        if (c->v3_pointer&DESK_V3_CLIP) {
+            struct desk_box b=c->v3_clip;
+            if (d->mouse_x<b.x) d->mouse_x=b.x;
+            if (d->mouse_x>=b.x+b.w) d->mouse_x=b.x+b.w-1;
+            if (d->mouse_y<b.y) d->mouse_y=b.y;
+            if (d->mouse_y>=b.y+b.h) d->mouse_y=b.y+b.h-1;
+            desk_cursor_motion(d);
+        }
+        d->cursor_dirty=1; desk_cursor_update(d);
+        return;
+    }
+}
+/* fx-deskfocus round 3: Wine 10.0 dlls/win32u/input.c set_active_window sends
+ * WM_ACTIVATEAPP when the previous and the new active window belong to
+ * different threads (old_thread != new_thread, the window's thread id, not its
+ * thread input), to every top-level window of the old thread (FALSE) and of
+ * the new one (TRUE). Two windows are the same application for that message
+ * and for DirectDraw's exclusive mode (wined3d device_process_message takes
+ * WM_ACTIVATEAPP on the device's focus window) when they have the same
+ * thread; a window whose thread id has not been reported yet (its
+ * DESK_V3_WIN32_HWND has not arrived) falls back to the process. */
+int desk_same_app_thread(const struct desktop *d, int a, int b)
+{
+    if (a<0 || a>=DESK_CLIENTS || b<0 || b>=DESK_CLIENTS) return 0;
+    const struct desk_client *ca=&d->clients[a], *cb=&d->clients[b];
+    if (!ca->window || !cb->window || ca->internal || cb->internal || !ca->pid || ca->pid!=cb->pid) return 0;
+    if (!ca->v3_win32_tid || !cb->v3_win32_tid) return 1;
+    return ca->v3_win32_tid==cb->v3_win32_tid;
+}
+/* fx-deskfocus round 3: the lease's holder is the window that asked for the
+ * mode; activation keeps the exclusive mode when it stays in that window's
+ * thread (no WM_ACTIVATEAPP), and revokes it when it crosses to another
+ * thread, as Wine's DirectDraw does when the device's focus window gets
+ * WM_ACTIVATEAPP FALSE. A holder that is gone falls back to the process. */
+static int lease_keeps_activation(const struct desktop *d, int i)
+{
+    int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
+    if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
+    return desk_same_app_thread(d,i,holder);
 }
 void desk_focus(struct desktop *d, int i)
 {
@@ -366,14 +444,14 @@ void desk_focus(struct desktop *d, int i)
                 (uint32_t)b.h/c->v3_scale==d->v3_lease_h;
         }
         if (handoff) d->v3_lease_carrier=0;
-        else if (d->v3_lease_state!=1 || !desk_lease_same_app(d,i,d->v3_lease_pid)) revoke=1;
+        else if (d->v3_lease_state!=1 || !lease_keeps_activation(d,i)) revoke=1;
     }
     /* fx-alttab: activation leaves the old focus's application (WM_ACTIVATEAPP
      * FALSE): a full-screen program among them gets DirectDraw's window
      * policy after its deactivation and revoke (client.c desk_v3_lease_minimize). */
     uint32_t left_pid=0;
     if (d->focus>=0 && d->focus<DESK_CLIENTS && d->clients[d->focus].window && !d->clients[d->focus].internal &&
-        !desk_lease_same_app(d,i,d->clients[d->focus].pid)) left_pid=d->clients[d->focus].pid;
+        !desk_same_app_thread(d,i,d->focus)) left_pid=d->clients[d->focus].pid;
     /* fx-deskfocus: an activation inside the holder's application keeps its
      * pointer state (capture, clip, relative, hidden); any other releases it. */
     if (pointer_survives(d,i)) d->cursor_dirty=1;
@@ -403,7 +481,7 @@ void desk_focus(struct desktop *d, int i)
             struct desk_client *old=&d->clients[d->focus]; struct ciuki_message active;
             desk_v3_message(&active,DESK_V3_ACTIVATE,old->v3_win32_tid ? 12 : 8,0,old->v3_id,old->v3_generation);
             if (old->v3_win32_tid) desk_put32(active.data+24,new_tid);
-            desk_put32(active.data+20,i>=0 && d->clients[i].pid==old->pid);
+            desk_put32(active.data+20,desk_same_app_thread(d,i,d->focus));
             desk_queue(d,d->focus,&active);
         } else desk_queue(d, d->focus, &m);
         focus_damage(d,d->focus);
@@ -446,6 +524,7 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,i);
     }
     desk_v3_restack(d);
+    desk_pointer_wake(d);   /* fx-deskfocus round 3: a dormant state of the new foreground input */
     desk_dos_pointer(d);   /* fx-pif: an exclusive-mouse DOS window takes the pointer */
     /* fx-anim3d round 4: the resident strips of a maximised window that lost
      * the focus give their video memory back now (anim3d.c). */

@@ -112,13 +112,14 @@ static void domain_poll(struct desktop *d)
         atomic_store(&domain_job.work,0);
         if(domain_job.operation==CIUKI_NETWORK_LOGON_QUERY) {
             if(domain_job.state==CIUKI_NETWORK_LOGON_PASSWORD || domain_job.state==CIUKI_NETWORK_LOGON_UNAVAILABLE)
-                desk_shell_notice(d,"Microsoft Networking",domain_job.state==CIUKI_NETWORK_LOGON_PASSWORD ?
-                    "The domain did not validate your user name and password. You are logged on locally." :
-                    "No domain server was available to validate your password. You are logged on locally.",1);
+                desk_shell_notice(d,_("Microsoft Networking"),domain_job.state==CIUKI_NETWORK_LOGON_PASSWORD ?
+                    _("The domain did not validate your user name and password. You are logged on locally.") :
+                    _("No domain server was available to validate your password. You are logged on locally."),1);
             else if(domain_job.notice || domain_job.result)
-                desk_shell_notice(d,"Logon script","The network logon script could not be read.",1);
+                desk_shell_notice(d,_("Logon script"),_("The network logon script could not be read."),1);
             if(!domain_job.finished) {
-                const char *args[]={"--name=Logon script","--waited","--executable",domain_job.executable,
+                char name[96];snprintf(name,sizeof(name),"--name=%s",_("Logon script"));   /* the CiukiDOS window title */
+                const char *args[]={name,"--waited","--executable",domain_job.executable,
                     "--arguments",domain_job.arguments,"--directory","C:\\","--profile-key","@PROMPT","--shell"};
                 desk_launch_origin(d,DESK_LAUNCH_LOGON,NULL);domain_job.launching=1;
                 int e=desk_task_launch_args(d,"dosbox",args,(unsigned)(sizeof(args)/sizeof(*args))-(domain_job.batch ? 0u : 1u));
@@ -130,7 +131,7 @@ static void domain_poll(struct desktop *d)
             char argument[300];snprintf(argument,sizeof(argument),"--network-password=%s",domain_job.prompt);
             (void)desk_task_launch(d,"files",argument);domain_job.prompt[0]=0;
         } else if(domain_job.operation==CIUKI_NETWORK_LOGON_FINISH) {
-            if(domain_job.notice)desk_shell_notice(d,"Logon script","The network logon script could not be completed.",1);
+            if(domain_job.notice)desk_shell_notice(d,_("Logon script"),_("The network logon script could not be completed."),1);
             domain_job.finished=2;
         }
     }
