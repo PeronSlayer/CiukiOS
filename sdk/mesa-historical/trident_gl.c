@@ -310,6 +310,13 @@ struct gpuhist_trident_ctx *gpuhist_trident_gl_create(int double_buffer, unsigne
     struct gpuhist_trident_ctx *c;
     __GLcontextModes *m;
     void *shared = NULL;
+    /* fx-tridentxp round 11 (lead decision 2): a 32 bpp request with a 16-bit depth buffer (gdi32's format 1 and its
+     * single-buffered 32-bit format, sdk/win32/gdi32/pixelformat.c) is served with the 24-bit buffer the 32 bpp
+     * layout has (the kernel's depth format follows the colour depth, trident_3d_drm.c), in the Trident module only.
+     * The visual says 24: at least the precision asked, as GLX treats a depth size as a minimum (GLX 1.3 sec. 3.3.3,
+     * Table 3.4, GLX_DEPTH_SIZE "Minimum") and gdi32's ChoosePixelFormat ranks sufficient precision first. The
+     * vendor's own 32 bpp Blade formats name Z16 (trid3d.dll DrvDescribePixelFormat, trident-blade-3d-commands.md). */
+    if (depth_bits == 16 && l && l->cpp == 4 && l->depth_bits == 24) depth_bits = 24;
     if (!g || !l || g->context || stencil_bits || (depth_bits && depth_bits != l->depth_bits) ||
         (alpha_bits && (l->cpp != 4 || alpha_bits != 8)))
         return NULL;

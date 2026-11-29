@@ -1151,6 +1151,98 @@ static void scenario_contexts(unsigned chip, unsigned bpp, int x555, int window)
     CHECK(k.closes == 1 && !k.open);
 }
 
+/* fx-tridentxp round 11 (lead decision 2): a 32 bpp request with a 16-bit depth buffer (gdi32's formats 1 and 3,
+ * sdk/win32/gdi32/pixelformat.c) is served with the 24-bit buffer the 32 bpp layout has: on the device's own request
+ * (cm_device_context, opengl32's hardware path) and on a display naming Z16 (cm_create), single and double buffered,
+ * lease and window. GL_DEPTH_BITS answers 24; the Z test runs on the engine (the nearer triangle wins whichever is
+ * drawn first). A 16 bpp layout still refuses a 24-bit request and a 32 bpp layout a 32-bit one. */
+#define GL_DEPTH_BITS 0x0D56u
+#define TRIDENT_FAMILY 21u          /* the DRM id and opengl32 family (trident_wire.h GPUHIST_TRIDENT_DRIVER_ID) */
+static int z16_context_draws(struct cm_device *d, struct cm_context *c, int double_buffer, int window, unsigned cx,
+                             unsigned cy)
+{
+    unsigned out[4] = {0};
+    int depth = 0, ok = 1;
+    const unsigned submits = k.submits;
+    if (!c || !cm_make_current(c)) return 0;
+    GLP(fn_uip, "glGetIntegerv")(GL_DEPTH_BITS, &depth);
+    if (depth != 24) { printf("GL_DEPTH_BITS %d, want 24\n", depth); ok = 0; }
+    GLP(fn_u, "glEnable")(GL_DEPTH_TEST);
+    GLP(fn_u, "glDepthFunc")(GL_LESS);
+    for (unsigned order = 0; order < 2; ++order) {
+        GLP(fn_ffff, "glClearColor")(0, 0, 1, 1);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if (!order) { triangle(-0.5f, 0, 1, 0); triangle(0.5f, 1, 0, 0); }   /* the farther red one loses */
+        else { triangle(0.5f, 1, 0, 0); triangle(-0.5f, 0, 1, 0); }         /* the nearer green one wins */
+        if (double_buffer) ok &= !cm_swap(c) && (!window || !cm_device_present_window(d, CIUKI_DRM_BACK, out));
+        else ok &= !front_present(d, c, window);
+        ok &= colour_is(front_pixel(cx, cy), 0, 1, 0) && colour_is(front_pixel(cx - 60, cy - 50), 0, 0, 1);
+    }
+    GLP(fn_u, "glDisable")(GL_DEPTH_TEST);
+    ok &= GLP(fn_err, "glGetError")() == 0 && !k.refused && k.submits > submits;
+    return ok;
+}
+static void scenario_z16at32(unsigned chip, int window)
+{
+    const unsigned w = window ? 160 : 320, h = window ? 120 : 240;
+    setup(chip, 32, 320, 240);
+    if (window) {
+        k.window_service = 1; k.token = WINDOW_TOKEN;
+        k.boxes[0][0] = 41; k.boxes[0][1] = 30; k.boxes[0][2] = 201; k.boxes[0][3] = 150;
+        k.box_count = 1; k.win_x = 41; k.win_y = 30;
+    }
+    const unsigned cx = (window ? 41 : 0) + w / 2, cy = (window ? 30 : 0) + h / 2;
+    struct ciuki_w32_render3d_args r = request(w, h);
+    r.levels = 16;
+    struct cm_device *d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    /* the device's own request (Z16): double, then single buffered */
+    for (int db = 1; db >= 0; --db) {
+        struct cm_context *c = cm_device_context(d, NULL, db, 0, 0);
+        CHECK(c != NULL);
+        CHECK(z16_context_draws(d, c, db, window, cx, cy));
+        if (c) cm_destroy(c);
+    }
+    /* a display naming Z16 (opengl32's cm_create door): single, then double buffered; alpha 8 as gdi32 may ask */
+    for (int db = 0; db <= 1; ++db) {
+        struct cm_display display = {.driver = TRIDENT_FAMILY, .chipset = chip, .width = w, .height = h,
+                                     .color_bits = 32, .depth_bits = 16, .alpha_bits = db ? 8u : 0u,
+                                     .double_buffer = db, .opaque = d};
+        struct cm_context *c = cm_create(&display, NULL);
+        CHECK(c != NULL);
+        CHECK(z16_context_draws(d, c, db, window, cx, cy));
+        if (c) cm_destroy(c);
+    }
+    {   /* a 32-bit depth buffer is not the layout's: refused, nothing created */
+        struct cm_display display = {.driver = TRIDENT_FAMILY, .chipset = chip, .width = w, .height = h,
+                                     .color_bits = 32, .depth_bits = 32, .double_buffer = 1, .opaque = d};
+        CHECK(cm_create(&display, NULL) == NULL);
+    }
+    printf("module: %04x/32 %s: Z16 requests on the 24-bit buffer (double, single, single, double): %u streams, "
+           "%u swaps, %u presents\n", chip, window ? "window" : "lease", k.submits, k.swaps, k.presents);
+    cm_device_close(d);
+    CHECK(k.closes == 1 && !k.open);
+
+    /* a 16 bpp layout keeps its 16-bit buffer only: a 24-bit request is refused */
+    setup(chip == 0x9880 ? 0x8500 : 0x8820, 16, 320, 240);
+    r = request(320, 240);
+    d = cm_device_open(exchange, NULL, &r);
+    CHECK(d != NULL);
+    if (!d) return;
+    {
+        struct cm_display display = {.driver = TRIDENT_FAMILY, .chipset = k.chip, .width = 320,
+                                     .height = 240, .color_bits = 16, .depth_bits = 24, .double_buffer = 1,
+                                     .opaque = d};
+        CHECK(cm_create(&display, NULL) == NULL);
+        display.depth_bits = 16;
+        struct cm_context *c = cm_create(&display, NULL);
+        CHECK(c != NULL);
+        if (c) cm_destroy(c);
+    }
+    cm_device_close(d);
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 ? argv[1] : "";
@@ -1193,6 +1285,10 @@ int main(int argc, char **argv)
         }
         if (!found) { printf("unknown scenario\n"); return 2; }
     }
+    else if (!strcmp(name, "z16-blade32")) scenario_z16at32(0x9880, 0);   /* round 11 */
+    else if (!strcmp(name, "z16-xp32")) scenario_z16at32(0x9910, 0);
+    else if (!strcmp(name, "z16w-blade32")) scenario_z16at32(0x9880, 1);
+    else if (!strcmp(name, "z16w-xp32")) scenario_z16at32(0x9910, 1);
     else if (!strcmp(name, "refuse")) scenario_refuse();
     else if (!strcmp(name, "probe")) scenario_probe();
     else { printf("unknown scenario\n"); return 2; }

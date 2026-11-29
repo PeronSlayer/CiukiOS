@@ -9,8 +9,11 @@
  * again) and loaded through module.c's host loader hooks. One scenario per process, argv[1]:
  *   window-blade16   a 16-bit window drawable of a 5:6:5 desktop on a CyberBlade i1 (8500)
  *   window-xp15      the same on a 5:5:5 desktop on a CyberBlade XP (8820): the kernel converts the presented boxes
- *   window-xp32      a 32-bit window drawable of a 32 bpp desktop on a Blade XP (9910); no single-buffered step (gdi32
- *                    offers single buffering with a 16-bit Z only, which the 32 bpp layout's 24-bit Z does not serve)
+ *   window-xp32      a 32-bit window drawable of a 32 bpp desktop on a Blade XP (9910)
+ *   window-blade32   the same on a Blade3D (9880)
+ * Round 11: at 32 bpp a double-buffered context of gdi32's format 1 (XRGB8888, Z16) is served by the hardware with
+ * the layout's 24-bit depth buffer (GL_DEPTH_BITS 24, the Z test on the engine), and the single-buffered step below
+ * (gdi32 offers single buffering with Z16 only) runs at 32 bpp too; before round 11 both went to the software provider.
  * Each: a double-buffered context's frame is PRESENT_WINDOW of the back plane (no kernel SWAP); then
  * glDrawBuffer(GL_FRONT) and glFlush: the front-buffer picture is visible in the window's boxes after the flush, as GL
  * requires (opengl32 presents a front-buffer flush, mesa.c gl_mesa_dispatch); then a single-buffered window context is
@@ -210,18 +213,32 @@ int cm_device_can_follow(const struct cm_device *d) { (void)d; return 0; }
 
 /* ---- scenes ------------------------------------------------------------- */
 static uint32_t window_pixels[WIN_W * WIN_H];
-static HDC window_surface(int double_buffer, unsigned bits)
+static HDC window_surface_z(int double_buffer, unsigned bits, unsigned depth)
 {
     struct w32_dib dib = test_dib(window_pixels, WIN_W, WIN_H, (int)bits, 0, 1);
     HDC dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
     PIXELFORMATDESCRIPTOR pfd = {.nSize = 40, .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL |
         (double_buffer ? PFD_DOUBLEBUFFER : 0), .iPixelType = PFD_TYPE_RGBA, .cColorBits = (unsigned char)bits,
-        .cDepthBits = (unsigned char)(bits == 32 ? 24 : 16)};
+        .cDepthBits = (unsigned char)depth};
     assert(dc);
     int format = ChoosePixelFormat(dc, &pfd);
     assert(format && SetPixelFormat(dc, format, &pfd));
     t.dc = dc;
     return dc;
+}
+static HDC window_surface(int double_buffer, unsigned bits) { return window_surface_z(double_buffer, bits, bits == 32 ? 24 : 16); }
+/* The pixel format's own depth (DescribePixelFormat of the DC's format) and the context's GL_DEPTH_BITS. */
+static unsigned format_depth(HDC dc)
+{
+    PIXELFORMATDESCRIPTOR pfd;
+    assert(DescribePixelFormat(dc, GetPixelFormat(dc), sizeof pfd, &pfd));
+    return pfd.cDepthBits;
+}
+static int gl_depth_bits(void)
+{
+    int depth = 0;
+    w32_glGetIntegerv(GL_DEPTH_BITS, &depth);
+    return depth;
 }
 /* A clear and a solid triangle over the window's centre, in window coordinates. */
 static void scene(float cr, float cg, float cb, float tr, float tg, float tb)
@@ -240,6 +257,31 @@ static void scene(float cr, float cg, float cb, float tr, float tg, float tb)
     w32_glVertex3f(WIN_W * 0.9f, WIN_H * 0.1f, 0);
     w32_glVertex3f(WIN_W * 0.5f, WIN_H * 0.9f, 0);
     w32_glEnd();
+}
+/* Two overlapping triangles under GL_LESS, the farther (red, z 0.5) drawn last: the nearer green one stays. */
+static void depth_scene(void)
+{
+    w32_glViewport(0, 0, WIN_W, WIN_H);
+    w32_glClearColor(0, 0, 1, 0);
+    w32_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    w32_glMatrixMode(GL_PROJECTION);
+    w32_glLoadIdentity();
+    w32_glOrtho(0.0, WIN_W, 0.0, WIN_H, -1.0, 1.0);
+    w32_glMatrixMode(GL_MODELVIEW);
+    w32_glLoadIdentity();
+    w32_glEnable(GL_DEPTH_TEST);
+    w32_glDepthFunc(GL_LESS);
+    w32_glBegin(GL_TRIANGLES);
+    w32_glColor3f(0, 1, 0);
+    w32_glVertex3f(WIN_W * 0.1f, WIN_H * 0.1f, 0.5f);
+    w32_glVertex3f(WIN_W * 0.9f, WIN_H * 0.1f, 0.5f);
+    w32_glVertex3f(WIN_W * 0.5f, WIN_H * 0.9f, 0.5f);
+    w32_glColor3f(1, 0, 0);
+    w32_glVertex3f(WIN_W * 0.1f, WIN_H * 0.1f, -0.5f);
+    w32_glVertex3f(WIN_W * 0.9f, WIN_H * 0.1f, -0.5f);
+    w32_glVertex3f(WIN_W * 0.5f, WIN_H * 0.9f, -0.5f);
+    w32_glEnd();
+    w32_glDisable(GL_DEPTH_TEST);
 }
 static uint32_t screen_pixel(unsigned x, unsigned y)
 {
@@ -323,16 +365,35 @@ static void scenario_window(unsigned chip, unsigned bits, int x555)
            x555 ? " 5:5:5" : "", k.presents, k.submits);
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !k.open && DeleteDC(dc));
 
+    if (bits == 32) {
+        /* round 11: gdi32's format 1, XRGB8888 with Z16, double buffered: the hardware with the 24-bit buffer */
+        const unsigned calls = t.window_calls, refusals = t.refusals;
+        dc = window_surface_z(1, 32, 16);
+        assert(format_depth(dc) == 16);
+        rc = wglCreateContext(dc);
+        assert(rc && wglMakeCurrent(dc, rc));
+        assert(gl_current()->mesa_private && gl_current()->mesa_window && gl_current()->doublebuffer);
+        assert(gl_depth_bits() == 24 && t.refusals == refusals && k.open);
+        const unsigned submits = k.submits;
+        depth_scene();
+        assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(dc));
+        assert(!k.refused && k.submits > submits && t.window_calls == calls + 1 && !k.swaps);
+        assert(screen_is(CENTRE_X, CENTRE_Y, 0, 1, 0) && screen_is(EDGE_X, EDGE_Y, 0, 0, 1) && outside_untouched());
+        printf("wgl: %04x/32 Z16 double-buffered window context on the hardware, GL_DEPTH_BITS 24\n", chip);
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !k.open && DeleteDC(dc));
+    }
+
     /* a single-buffered window context: served by the hardware (round 9 and earlier: the software provider). gdi32's
-     * system formats offer single buffering with a 16-bit Z only (pixelformat.c), which the 32 bpp layout (24-bit Z)
-     * does not serve (report, round 10): the 32-bit single-buffered window is trident_module_test.c ctxw-*32 */
-    if (bits == 32) return;
+     * system formats offer single buffering with a 16-bit Z only (pixelformat.c); at 32 bpp the Trident module serves
+     * it with the layout's 24-bit buffer (round 11) */
     const unsigned releases = t.window_releases, calls = t.window_calls;
     dc = window_surface(0, bits);
+    assert(format_depth(dc) == 16);
     rc = wglCreateContext(dc);
     assert(rc && wglMakeCurrent(dc, rc));
     assert(gl_current()->mesa_private && gl_current()->mesa_window && !gl_current()->doublebuffer);
     assert(t.window_releases == releases && k.open);
+    assert(gl_depth_bits() == (bits == 32 ? 24 : 16));
     scene(1, 1, 0, 1, 0, 1);
     assert(screen_is(CENTRE_X, CENTRE_Y, 0, 1, 0));                 /* nothing shown before the flush */
     w32_glFlush();
@@ -343,6 +404,13 @@ static void scenario_window(unsigned chip, unsigned bits, int x555)
     assert(w32_gl_swap(dc));                                         /* a single-buffered SwapBuffers shows it too */
     assert(w32_glGetError() == GL_NO_ERROR && !k.refused && t.window_calls == calls + 2 && !k.swaps);
     assert(screen_is(CENTRE_X, CENTRE_Y, 1, 1, 1) && screen_is(EDGE_X, EDGE_Y, 0, 1, 1) && outside_untouched());
+    {   /* the Z test of the single-buffered context, on its front buffer */
+        const unsigned submits = k.submits;
+        depth_scene();
+        w32_glFlush();
+        assert(w32_glGetError() == GL_NO_ERROR && !k.refused && k.submits > submits);
+        assert(screen_is(CENTRE_X, CENTRE_Y, 0, 1, 0) && screen_is(EDGE_X, EDGE_Y, 0, 0, 1) && outside_untouched());
+    }
     printf("wgl: %04x/%u%s single-buffered window context on the hardware: %u presents, %u streams, %u refused\n",
            chip, bits, x555 ? " 5:5:5" : "", k.presents, k.submits, k.refused);
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !k.open && DeleteDC(dc));
@@ -356,6 +424,7 @@ int main(int argc, char **argv)
     if (!strcmp(s, "window-blade16")) scenario_window(0x8500, 16, 0);
     else if (!strcmp(s, "window-xp15")) scenario_window(0x8820, 16, 1);
     else if (!strcmp(s, "window-xp32")) scenario_window(0x9910, 32, 0);
+    else if (!strcmp(s, "window-blade32")) scenario_window(0x9880, 32, 0);
     else {
         fprintf(stderr, "unknown scenario %s\n", s);
         return 2;

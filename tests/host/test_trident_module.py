@@ -175,6 +175,11 @@ class TridentModule(unittest.TestCase):
     def test_contexts_window_xp_15(self): self.run_scenario('ctxw-xp15')
     def test_contexts_window_xp_16(self): self.run_scenario('ctxw-xp16')
     def test_contexts_window_xp_32(self): self.run_scenario('ctxw-xp32')
+    # fx-tridentxp round 11: 32 bpp requests with a 16-bit depth buffer served with the 24-bit buffer (lease, window)
+    def test_z16_at_32_blade(self): self.run_scenario('z16-blade32')
+    def test_z16_at_32_xp(self): self.run_scenario('z16-xp32')
+    def test_z16_at_32_window_blade(self): self.run_scenario('z16w-blade32')
+    def test_z16_at_32_window_xp(self): self.run_scenario('z16w-xp32')
     def test_production_wgl(self):
         """Round 10: opengl32's own sources (the window branch of gl_mesa_lease, mesa.c's front-buffer flush present,
         module.c, present.c, the generated dispatch) on the real Trident module over the kernel model of
@@ -209,7 +214,7 @@ class TridentModule(unittest.TestCase):
         subprocess.run(['clang', *flags, *map(str, units), *self.kernel, str(renamed), str(self.whole), str(small),
                         '-lm', '-lexpat', '-pthread', '-o', str(binary)], check=True)
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', UBSAN_OPTIONS='print_stacktrace=1')
-        for scenario in ('window-blade16', 'window-xp15', 'window-xp32'):
+        for scenario in ('window-blade16', 'window-xp15', 'window-xp32', 'window-blade32'):
             done = subprocess.run([str(binary), scenario], cwd=out, env=env, text=True, capture_output=True,
                                   timeout=600)
             sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('wgl:')))

@@ -4305,3 +4305,29 @@ Directive `docs/directives/fx-tridentxp.md` "Round 10". Decision 1 (conversion t
   32 bpp), so a 32-bit single-buffered WGL context (and a 32-bit format 1, Z16) stays on the software provider; the
   module-level 32-bit cases pass the layout's depth. The ViRGE loader (`s3v_gl.c`, fx-gpuhist) has the same one
   drawable per device as the Trident's had before this round.
+
+## Round 17k: 32 bpp WGL requests with a 16-bit depth buffer (fx-tridentxp round 11, 2026-11-29)
+
+Directive `docs/directives/fx-tridentxp.md` "Round 11". Decision 1 (the ViRGE loader's one-drawable pattern) goes to
+fx-gpuhist; `s3v_gl.c` is untouched. Mesa changes: `PATCHES.md` "Round 17k" (CiukiOS loader code only).
+
+- **Decision 2.** gdi32's system pixel formats (`sdk/win32/gdi32/pixelformat.c`) pair XRGB8888 with Z16 in format 1
+  (double buffered) and format 3 (single buffered, the only 32-bit single-buffered format); the Trident 32 bpp layout
+  has a 24-bit depth buffer (`trident_3d_drm.c`: depth bits follow the colour depth), and `gpuhist_trident_gl_create`
+  refused any other depth, so such contexts went to the software provider (round 17j, "Found while testing"). In the
+  Trident module only, a 16-bit depth request on a 32 bpp layout now gets the 24-bit buffer: the Mesa visual says 24
+  (`GL_DEPTH_BITS` 24, the driver's 24-bit path), at least the precision asked. GLX treats a depth size as a minimum
+  (GLX 1.3 specification, sec. 3.3.3, Table 3.4, `GLX_DEPTH_SIZE` "Minimum"), and gdi32's `ChoosePixelFormat` already
+  ranks sufficient precision first. The pixel format still describes Z16 (`DescribePixelFormat`), and opengl32's
+  shared code is unchanged: `w32_gl_caps_format` (Wine's capability query) still compares the format's depth with the
+  kernel's and so does not report format 1/3 as accelerated at 32 bpp (a shared opengl32 decision, not taken here).
+  For reference, the vendor's own Blade formats at 32 bpp name Z16 (`trid3d.dll DrvDescribePixelFormat`, the "Round 7
+  admissions" table in `trident-blade-3d-commands.md`); CiukiOS's layout has no 16-bit Z plane at 32 bpp, so the 24-bit path is the
+  one the hardware session offers. A 24-bit request on a 16 bpp layout and a 32-bit request on a 32 bpp layout stay
+  refused. Host evidence: `trident_module_test.c` `z16-{blade,xp}32` (lease) and `z16w-{blade,xp}32` (window): on the
+  device's own Z16 request (`cm_device_context`) double then single buffered, and on a display naming Z16
+  (`cm_create`) single then double buffered, each with `GL_DEPTH_BITS` 24 and a Z test whose nearer triangle wins in
+  both drawing orders, on the engine; `trident_wgl_test.c` `window-xp32` and the new `window-blade32`: through
+  opengl32's own sources a double-buffered format-1 window context and the single-buffered format-3 one are served by
+  the hardware (no software provider, no module refusal), with `GL_DEPTH_BITS` 24 and the Z test shown in the window's
+  box. Two mutants of the change (mapping removed; Z16 accepted with a 16-bit visual) are killed by these scenarios.

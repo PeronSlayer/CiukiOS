@@ -710,3 +710,12 @@ The archive, every exposed upstream file and the build copy's edits are unchange
 - `trident_gl.c`: a windowed session's `TRIDENTDRIRec.frontOffset` is the back plane's offset (the window's one
   picture, which PRESENT_WINDOW shows), as the Riva 128's `riva_wire.c layout_of` does since gpuhist round 22; the
   single-buffered window refusal is removed; the X1R5G5B5 front rule of round 9 is set for a lease only.
+
+## Round 17k: 32 bpp requests with a 16-bit depth buffer (fx-tridentxp round 11)
+
+The archive, every exposed upstream file and the build copy's edits are unchanged. CiukiOS code only:
+- `trident_gl.c` (the X-less loader), `gpuhist_trident_gl_create`: a request for a 16-bit depth buffer on a 32 bpp
+  layout (whose depth buffer is 24-bit, `trident_3d_drm.c`) is served with that 24-bit buffer, and the context's
+  `__GLcontextModes.depthBits` is 24, so the upstream driver (`trident_context.c tridentCreateBuffer`,
+  `trident_state.c`) and the CiukiOS renderer program the 24-bit path the layout has. Any other mismatch is still
+  refused. The ViRGE loader (`s3v_gl.c`) is unchanged.
