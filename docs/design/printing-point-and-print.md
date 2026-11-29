@@ -3217,14 +3217,15 @@ players of the recorder's output take every index it can now emit:
   fonts stay its own approximation (every stock font 16 pixels, regular; also the default font of a fresh DC), so a stock
   reference to SYSTEM_FONT now previews regular where the creation record it replaces previewed bold. Giving the preview Windows
   98's stock heights and weights (SYSTEM_FONT 16 bold) changes the default font of every preview and two preview pins (USER32
-  `metaview_test.h` "metafile 3 -> 14 pixel 19,3", `test_native_metafile test_pixels_and_bounds`): not done, a lead decision.
+  `metaview_test.h` "metafile 3 -> 14 pixel 19,3", `test_native_metafile test_pixels_and_bounds`): not done in c35; adopted in c36
+  (section "Round c36" below).
 Spool pins: none of the job spools the host suites pin is produced by this recorder — gdi32's printer DC spools its raster
 pages (`printing.c print_emf_page`/`print_text_emf`), the native writers (`apps/libprint/render.c`) already wrote stock
 references; the recorder's output reaches the clipboard/OLE conversions (SetWinMetaFileBits, GetWinMetaFileBits, WordPad's OLE
 presentation) and EnumEnhMetaFile. Re-pinned: none (no host suite pins the recorder's bytes after a stock selection; the
 gdi32, USER32 and native-metafile suites pass unchanged).
-Not recorded (as before): SetDCBrushColor/SetDCPenColor while DC_BRUSH/DC_PEN is selected (Wine's EMFDC_SetDCBrushColor creates
-a solid brush/pen record); DC_BRUSH and DC_PEN are Windows 2000 objects, absent from Windows 98.
+Not recorded in c35: SetDCBrushColor/SetDCPenColor while DC_BRUSH/DC_PEN is selected (Wine's EMFDC_SetDCBrushColor creates
+a solid brush/pen record); DC_BRUSH and DC_PEN are Windows 2000 objects, absent from Windows 98. Recorded since c36.
 
 ### 3. The builtin DIB engine's GDIINFO (decision 3)
 
@@ -3261,3 +3262,65 @@ own minidriver's values, so no Unidrv job changes: the qualification still spool
 - `tests/host/win16/prndrv_host_test.c`: the authored banding job's second page selects LTGRAY, GRAY, DKGRAY, DC_BRUSH and DC_PEN
   by stock reference before its rectangle (refused as W16PRN_E_FORMAT before c35); the builtin DIB_Enable GDIINFO is pinned to
   DIBENG.DLL's 55 words; with the owner's media (ignored input), `--dibcompare` prints `DIBCMP Enable GDIINFO equal`.
+
+## Round c36: the preview's Windows 98 stock fonts, SetDCBrushColor/SetDCPenColor in an EMF
+
+Lead decisions (2026-11-29 20:39): (1) the desktop preview draws Windows 98's stock fonts (SYSTEM_FONT bold) and its two pins are
+re-pinned and listed; (2) SetDCBrushColor/SetDCPenColor are recorded in EMFs as Wine and Windows 2000+ do (CiukiOS runs programs
+written for those systems).
+
+### 1. The preview's stock fonts
+
+`apps/libdeskui/metafile.c` (the object table of a fresh player): slots 10-17 take the LOGFONT heights and weights of gdi32's
+stock table (`sdk/win32/gdi32/font.c stock_specs`, which c34 aligned with Windows 98 SE's GDI.EXE): OEM_FIXED (10), ANSI_FIXED
+(11), ANSI_VAR (12) 12 high, regular; SYSTEM_FONT (13) 16 high, bold; DEVICE_DEFAULT (14) lfHeight 0, which the preview's font
+creation already takes as 16, regular; slot 15 (DEFAULT_PALETTE, never a font) 16 regular; SYSTEM_FIXED (16) 15 regular;
+DEFAULT_GUI (17) -11 regular (a negative lfHeight is the character height; `text()` already takes |size|). A fresh DC's font is
+SYSTEM_FONT (slot 13, unchanged), so default text previews bold, as Windows 98 draws it; the bundled face is scaled to the height
+by the existing glyph scaler. No change to the WMF/EMF parsing or to the unsupported-record list.
+
+Pins re-pinned (both come from the one oracle `tests/host/desktop/metafile_fixture.h mf_expected`, the glyph rows of the fixture's
+'A'): the USER32 production fixtures' `metaview_test.h` "metafile 3 -> 14" frame (the WMF converted to an EMF by gdi32 and
+previewed; pixel 19,3 is the bold 'A''s second row) and `test_native_metafile test_pixels_and_bounds` (the WMF and EMF fixtures'
+preview). The 'A' rows changed from the regular glyph `0800 1400 1400 1600 2200 2200 7f00 4100 4100 8080` to the bold glyph
+`1c00 1c00 1400 3600 3600 2200 7f00 6300 6300 c180` (rows 3-12 of the 16-row cell, 9 pixels wide); the other pixels of both frames
+are unchanged. New unit `stock_font_glyphs` pins every stock font (default, 10-14, 16, 17) pixel by pixel against the bundled
+rows scaled to each height. The other suites that link the preview (thumbnails, WordPad, clipboard viewer, print previews) passed
+without a re-pin (listed in the report).
+
+### 2. SetDCBrushColor/SetDCPenColor in an enhanced metafile
+
+Sources: Wine 10.0 `dlls/gdi32/emfdc.c` `EMFDC_SetDCBrushColor`/`EMFDC_SetDCPenColor`/`EMFDC_CloseEnhMetaFile`/`emfdc_delete_object`,
+and `dlls/gdi32/tests/metafile.c test_emf_DCBrush` / `test_mf_DCBrush` with `EMF_DCBRUSH_BITS` (the record bytes a Windows GDI
+writes for the test's call sequence); Microsoft, SetDCBrushColor / SetDCPenColor (Windows 2000 and later: the colour of the DC_BRUSH
+and DC_PEN stock objects; both default to white/black). The Windows 98 recorder has no such calls.
+
+Behaviour (`sdk/win32/gdi32/metafile.c gdi_record_dc_color`, called by `SetDCBrushColor`/`SetDCPenColor` in `objects.c`):
+- Enhanced metafile DC, current brush (pen) is the stock DC_BRUSH (DC_PEN): the previous colour object, if any, is deleted
+  (EMR_DELETEOBJECT; it is still selected, as in Windows' bytes), then a solid brush (style 0, hatch 0) or a PS_SOLID pen of width 0
+  in the new colour is created at the lowest free handle index (EMR_CREATEBRUSHINDIRECT / EMR_CREATEPEN) and selected
+  (EMR_SELECTOBJECT). The test sequence gives exactly the bytes of EMF_DCBRUSH_BITS: select 80000012h, select 80000013h, create
+  brush 1, select 1, create pen 2, select 2, rectangle, delete 1, create brush 1 again, select 1, and at close delete 1, delete 2,
+  EMR_EOF.
+- Any other current brush or pen: nothing is recorded (Wine's GetCurrentObject test); the colour stays on the DC. Like Wine, a colour
+  set before DC_BRUSH is selected is therefore not in the stream (the player's DC_BRUSH is white): this is Wine's and Windows'
+  recording, kept as is.
+- `CloseEnhMetaFile` deletes the pen/brush colour objects before EMR_EOF (brush first).
+- The call returns the DC's previous colour as before. On a Windows metafile (WMF) DC it fails with CLR_INVALID (Windows; Wine's
+  `test_mf_DCBrush` expects CLR_INVALID from both calls); nothing is recorded there.
+- The recorder's 64-handle table: a colour object takes a table slot and releases it at its delete; a creation record's index is
+  now the table slot + 1 (it was a separate counter, equal to it while no slot was ever freed). When the table is full the colour
+  stays on the DC without a record.
+Players of the new stream: gdi32's EMF player already deletes a selected object after selecting the default one; the native preview
+now does the same for EMR_DELETEOBJECT (`delete_object(..., deselect)`; a META_DELETEOBJECT and a state saved with the object still
+fail) and the Win16 printer-driver host's playback already clears the table entry and takes the re-created index.
+
+### 3. Tests
+
+- `tests/host/win32/gdi32/w32r4_test.c emf_dc_colours` (`test_gdi32.py`): the exact record sequence above, the playback colours,
+  no record while another brush is selected, index reuse (a created pen after a deleted colour brush gets index 2), WMF
+  CLR_INVALID with no colour object recorded, an ordinary DC keeping its colours.
+- `tests/host/desktop/native_metafile_test.c dc_colour_stream` / `stock_font_glyphs`: Windows' stream plays (fill, pen frame, the
+  re-created brush, the delete while selected), a handle created twice, a WMF delete of a selected object and a delete while a
+  saved state holds the object are still refused; every stock font's pixels.
+- `tests/host/win16/prndrv_host_test.c`: the banding job's second page plays the DC colour records before its stock selections.

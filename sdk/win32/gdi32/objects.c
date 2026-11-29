@@ -1136,8 +1136,24 @@ void gdi_repaint(struct dc *d, RECT r) {
   }
 COLOR_ACCESS(BkColor, bk, 0x0201u)
 COLOR_ACCESS(TextColor, text, 0x0209u)
-COLOR_ACCESS(DCBrushColor, dcbrush, 0)
-COLOR_ACCESS(DCPenColor, dcpen, 0)
+/* fx-pointprint c36: on a metafile DC the call records (enhanced) or fails with CLR_INVALID (Windows metafile), metafile.c */
+#define DC_COLOR_ACCESS(Name, field, pen)                                    \
+  COLORREF W32API Set##Name(HDC h, COLORREF c) {                               \
+    GDI_GUARD;                                                                 \
+    struct dc *d = gdi_dc(h);                                                  \
+    if (!d || gdi_record_dc_color(d, pen, c) < 0)                              \
+      return CLR_INVALID;                                                      \
+    COLORREF old = d->s.field;                                                 \
+    d->s.field = c;                                                            \
+    return old;                                                                \
+  }                                                                            \
+  COLORREF W32API Get##Name(HDC h) {                                           \
+    GDI_GUARD;                                                                 \
+    struct dc *d = gdi_dc(h);                                                  \
+    return d ? d->s.field : CLR_INVALID;                                       \
+  }
+DC_COLOR_ACCESS(DCBrushColor, dcbrush, 0)
+DC_COLOR_ACCESS(DCPenColor, dcpen, 1)
 #define INT_ACCESS(Name, field, lo, hi, meta)                                \
   int W32API Set##Name(HDC h, int value) {                                     \
     GDI_GUARD;                                                                 \

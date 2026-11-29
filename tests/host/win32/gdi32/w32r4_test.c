@@ -823,9 +823,154 @@ static void emf_stock_objects(void) {
   puts("PASS c35 EMF stock-object references");
 }
 
+/* fx-pointprint c36: SetDCBrushColor/SetDCPenColor in an enhanced metafile. The expected records are those of Wine's
+ * EMF_DCBRUSH_BITS (dlls/gdi32/tests/metafile.c test_emf_DCBrush, the bytes a Windows GDI writes for this call sequence);
+ * the sequence below is the test's own. */
+static void emf_dc_colours(void) {
+  RECT frame = {0, 0, 1693, 846};
+  HDC dc = CreateEnhMetaFileA(0, 0, &frame, 0);
+  assert(dc);
+  assert(SelectObject(dc, GetStockObject(18)) && SelectObject(dc, GetStockObject(19)));
+  assert(SetDCBrushColor(dc, RGB(0x55, 0x55, 0x55)) == RGB(255, 255, 255)); /* the DC's own colours: white, black */
+  assert(SetDCPenColor(dc, RGB(0x33, 0x44, 0x55)) == 0);
+  assert(Rectangle(dc, 10, 10, 20, 20));
+  assert(SetDCBrushColor(dc, RGB(0x12, 0x34, 0x56)) == RGB(0x55, 0x55, 0x55));
+  assert(GetDCBrushColor(dc) == RGB(0x12, 0x34, 0x56) && GetDCPenColor(dc) == RGB(0x33, 0x44, 0x55));
+  HGDIOBJ emf = CloseEnhMetaFile(dc);
+  assert(emf);
+  DWORD n = GetEnhMetaFileBits(emf, 0, 0);
+  uint8_t *bits = malloc(n);
+  assert(bits && GetEnhMetaFileBits(emf, n, bits) == n);
+  /* type, then the record's DWORD parameters */
+  static const DWORD want[][6] = {
+      {37, 0x80000012u},                    /* SELECTOBJECT DC_BRUSH */
+      {37, 0x80000013u},                    /* SELECTOBJECT DC_PEN */
+      {39, 1, 0, 0x555555u, 0},             /* CREATEBRUSHINDIRECT 1: BS_SOLID */
+      {37, 1},                              /* SELECTOBJECT 1 */
+      {38, 2, 0, 0, 0, 0x554433u},          /* CREATEPEN 2: PS_SOLID, width 0 */
+      {37, 2},
+      {43, 10, 10, 20, 20},                 /* RECTANGLE */
+      {40, 1},                              /* DELETEOBJECT 1: the old brush, still selected */
+      {39, 1, 0, 0x563412u, 0},             /* index 1 reused */
+      {37, 1},
+      {40, 1},                              /* CloseEnhMetaFile: the colour objects, brush first */
+      {40, 2},
+  };
+  unsigned seen = 0;
+  for (DWORD at = 0; at + 8 <= n;) {
+    DWORD type, size;
+    memcpy(&type, bits + at, 4), memcpy(&size, bits + at + 4, 4);
+    assert(size >= 8 && size % 4 == 0 && size <= n - at);
+    if (type == 14) { /* EMR_EOF */
+      assert(seen == sizeof(want) / sizeof(want[0]));
+      break;
+    }
+    if (type != 1 && type != 17 && type != 9 && type != 11 && type != 27 && type != 33 && type != 18) {
+      assert(seen < sizeof(want) / sizeof(want[0]) && type == want[seen][0]);
+      unsigned params = (size - 8) / 4;
+      for (unsigned k = 0; k < params && k < 5; k++) {
+        DWORD value;
+        memcpy(&value, bits + at + 8 + 4 * k, 4);
+        if (type == 43 && k >= 4)
+          break;
+        /* the rectangle's corner values are the recorder's own conversion: only the type is pinned for it */
+        if (type != 43)
+          assert(value == want[seen][1 + k]);
+      }
+      seen++;
+    }
+    at += size;
+  }
+  assert(seen == sizeof(want) / sizeof(want[0]));
+  /* Played back: the first brush colour fills, the first pen colour outlines, the final selection leaves the second
+   * brush's colour (never drawn with). */
+  uint32_t px[64 * 32];
+  struct w32_dib dib;
+  HDC target = surface(px, 64, 32, &dib);
+  memset(px, 0, sizeof(px));
+  RECT all = {0, 0, 64, 32};
+  assert(PlayEnhMetaFile(target, emf, &all));
+  unsigned fill = 0, line = 0;
+  for (unsigned k = 0; k < 64 * 32; k++) {
+    fill += (px[k] & 0xffffffu) == 0x555555u;
+    line += (px[k] & 0xffffffu) == 0x554433u || (px[k] & 0xffffffu) == 0x334455u;
+  }
+  assert(fill > 20 && line > 20);
+  DeleteDC(target);
+  free(bits);
+  DeleteEnhMetaFile(emf);
+
+  /* Nothing is recorded while another brush or pen is selected (Wine's GetCurrentObject test), and a created object
+   * takes a free handle index after the colour objects are gone: a colour object, a deleted one, then a created pen. */
+  dc = CreateEnhMetaFileA(0, 0, &frame, 0);
+  assert(dc);
+  assert(SetDCBrushColor(dc, RGB(1, 2, 3)) == RGB(255, 255, 255)); /* brush is WHITE_BRUSH: not recorded */
+  SelectObject(dc, GetStockObject(18));
+  SetDCBrushColor(dc, RGB(9, 9, 9));  /* creation 1 */
+  SetDCBrushColor(dc, RGB(8, 8, 8));  /* delete 1, creation 1 again */
+  HPEN red = CreatePen(0, 1, RGB(255, 0, 0));
+  SelectObject(dc, red);              /* the first free index after the brush's: creation 2 */
+  emf = CloseEnhMetaFile(dc);
+  DeleteObject(red);
+  assert(emf);
+  n = GetEnhMetaFileBits(emf, 0, 0);
+  bits = malloc(n);
+  assert(bits && GetEnhMetaFileBits(emf, n, bits) == n);
+  DWORD brushes = 0, pens = 0, deletes = 0, pen_index = 0;
+  for (DWORD at = 0; at + 8 <= n;) {
+    DWORD type, size;
+    memcpy(&type, bits + at, 4), memcpy(&size, bits + at + 4, 4);
+    brushes += type == 39;
+    deletes += type == 40;
+    if (type == 38) {
+      pens++;
+      memcpy(&pen_index, bits + at + 8, 4);
+    }
+    if (type == 14)
+      break;
+    at += size;
+  }
+  assert(brushes == 2 && deletes == 2 && pens == 1 && pen_index == 2);
+  free(bits);
+  DeleteEnhMetaFile(emf);
+
+  /* A Windows metafile fails the calls (Wine's test_mf_DCBrush); the recorded stream stays free of colour objects. */
+  HDC rec = CreateMetaFileA(0);
+  assert(rec);
+  SelectObject(rec, GetStockObject(18));
+  assert(SetDCBrushColor(rec, RGB(0x55, 0x55, 0x55)) == CLR_INVALID);
+  assert(SetDCPenColor(rec, RGB(0x33, 0x44, 0x55)) == CLR_INVALID);
+  HGDIOBJ wmf = CloseMetaFile(rec);
+  assert(wmf);
+  n = GetMetaFileBitsEx(wmf, 0, 0);
+  bits = malloc(n);
+  assert(bits && GetMetaFileBitsEx(wmf, n, bits) == n);
+  unsigned created = 0;
+  for (DWORD at = 18; at + 6 <= n;) {
+    DWORD words;
+    uint16_t function;
+    memcpy(&words, bits + at, 4), memcpy(&function, bits + at + 4, 2);
+    if (!function)
+      break;
+    created += function == 0x02fc || function == 0x02fa;
+    at += words * 2;
+  }
+  assert(created == 1); /* only the DC_BRUSH selection's own creation */
+  free(bits);
+  DeleteMetaFile(wmf);
+  /* An ordinary DC keeps its DC colours. */
+  uint32_t one[4];
+  struct w32_dib odib;
+  HDC plain = surface(one, 2, 2, &odib);
+  assert(SetDCBrushColor(plain, RGB(4, 5, 6)) == RGB(255, 255, 255) && GetDCBrushColor(plain) == RGB(4, 5, 6));
+  DeleteDC(plain);
+  puts("PASS c36 SetDCBrushColor/SetDCPenColor in enhanced and Windows metafiles");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 3);
   emf_stock_objects();
+  emf_dc_colours();
   combine_transform();
   colour();
   meta_region();

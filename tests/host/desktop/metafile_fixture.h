@@ -64,7 +64,9 @@ static inline unsigned mf_clip_wmf(uint8_t *out,const struct mf_fixture *f,int m
 }
 static inline uint32_t mf_expected(unsigned x,unsigned y)
 {
-    static const unsigned a[16]={0,0,0x0800,0x1400,0x1400,0x1600,0x2200,0x2200,0x7f00,0x4100,0x4100,0x8080,0,0,0,0};
+    /* fx-pointprint c36: a fresh DC's font is SYSTEM_FONT, Windows 98's 16-pixel bold "System" (it was a regular face before):
+     * the bold 'A' of the bundled face, 9 pixels wide, one row word per scan line (bit 15 is the left column). */
+    static const unsigned a[16]={0,0,0x1c00,0x1c00,0x1400,0x3600,0x3600,0x2200,0x7f00,0x6300,0x6300,0xc180,0,0,0,0};
     if (y==23 && x<31) return 0;
     if (x>=4 && x<13 && y>=3 && y<11) return 0xff0000;
     if (x>=16 && x<25 && y>=1 && y<17 && (a[y-1]&(0x8000u>>(x-16)))) return 0;

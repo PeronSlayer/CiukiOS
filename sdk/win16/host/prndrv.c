@@ -832,7 +832,8 @@ static uint32_t select_object(struct w16prn *p, struct emf_state *s, uint32_t in
         /* fx-pointprint c35: every stock object the recorder references (sdk/win32/gdi32/metafile.c gdi_record_select, as
          * Windows and Wine 10.0 emfdc.c): the grey brushes with their Windows colours (LTGRAY C0C0C0h, GRAY 808080h,
          * DKGRAY 404040h), and DC_BRUSH/DC_PEN with the colours a fresh playback DC has (Microsoft, SetDCBrushColor /
-         * SetDCPenColor: white and black by default); an EMF carries no DC brush or pen colour record. */
+         * SetDCPenColor: white and black by default); c36: a changed DC colour arrives as a created solid brush/pen and its
+         * selection (EMR_CREATEBRUSHINDIRECT/EMR_CREATEPEN + EMR_SELECTOBJECT), which the creation cases below play. */
         case 0: case 18: return w16prn_set_brush(p, 0, 0xffffffu);   /* WHITE_BRUSH, DC_BRUSH */
         case 1: return w16prn_set_brush(p, 0, 0xc0c0c0u);   /* LTGRAY_BRUSH */
         case 2: return w16prn_set_brush(p, 0, 0x808080u);   /* GRAY_BRUSH */

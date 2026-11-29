@@ -922,6 +922,13 @@ static void build_band_job(struct emf *e, int with_text)
         /* fx-pointprint c35: every stock brush/pen GDI's EMF recorder now references (LTGRAY, GRAY, DKGRAY, DC_BRUSH, DC_PEN)
          * is accepted; DC_BRUSH and DC_PEN play as a fresh DC's white brush and black pen, the page's own defaults */
         static const uint32_t stock[] = {0x80000001u, 0x80000002u, 0x80000003u, 0x80000012u, 0x80000013u};
+        /* fx-pointprint c36: the records of SetDCBrushColor/SetDCPenColor (Wine 10.0 emfdc.c, bytes of its EMF_DCBRUSH_BITS):
+         * a created solid brush and a width-0 pen are selected, the old colour object is deleted while still selected and its
+         * index is created again; the stock selections that follow leave the page as before */
+        record(e, 37, (uint32_t[]){0x80000012u}, 1); record(e, 37, (uint32_t[]){0x80000013u}, 1);
+        record(e, 39, (uint32_t[]){5, 0, 0x808080u, 0}, 4); record(e, 37, (uint32_t[]){5}, 1);
+        record(e, 38, (uint32_t[]){6, 0, 0, 0, 0x00ff00u}, 5); record(e, 37, (uint32_t[]){6}, 1);
+        record(e, 40, (uint32_t[]){5}, 1); record(e, 39, (uint32_t[]){5, 0, 0x0000ffu, 0}, 4); record(e, 37, (uint32_t[]){5}, 1);
         for (unsigned k = 0; k < 5; k++) record(e, 37, &stock[k], 1);
         record(e, 43, (uint32_t[]){0, 0, 4, 4}, 4);
     }

@@ -333,6 +333,7 @@ class Gdi32Tests(unittest.TestCase):
                      'GDI32'):
             self.assertIn('PASS w32r4 '+line, p.stdout)
         self.assertIn('PASS c35 EMF stock-object references', p.stdout)   # fx-pointprint c35
+        self.assertIn('PASS c36 SetDCBrushColor/SetDCPenColor in enhanced and Windows metafiles', p.stdout)   # fx-pointprint c36
         print('\n'.join(l for l in p.stdout.splitlines() if not l.startswith('XF ')))
 
     def test_legacy_dib(self): self.execute("legacy-dib")

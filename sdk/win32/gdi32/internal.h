@@ -235,6 +235,9 @@ struct gdi_recorder;
 int gdi_record(struct dc *, unsigned function, const int16_t *params,
                unsigned count);
 int gdi_record_select(HDC, struct dc *, HGDIOBJ);
+/* fx-pointprint c36: SetDCBrushColor/SetDCPenColor on a metafile DC (metafile.c): -1 when the DC records a Windows metafile
+ * (the call fails with CLR_INVALID, as Windows), else 0 after recording what an enhanced metafile records. */
+int gdi_record_dc_color(struct dc *, int pen, COLORREF);
 int gdi_stock_index(HGDIOBJ);   /* fx-pointprint c35: GetStockObject index of a stock object, else -1 (objects.c) */
 int gdi_record_text(struct dc *, int, int, unsigned, const RECT *,
                     const void *, unsigned, const int *, int);

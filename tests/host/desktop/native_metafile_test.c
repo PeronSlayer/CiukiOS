@@ -103,6 +103,70 @@ static void final_clip_bounds(void)
         failure(0,f.b,f.n,-EFBIG);assert(!live);
     }
 }
+/* fx-pointprint c36: the record sequence Windows' GDI writes for SetDCBrushColor/SetDCPenColor in an enhanced metafile (the
+ * records of Wine's EMF_DCBRUSH_BITS in dlls/gdi32/tests/metafile.c, byte values from Windows): stock DC_BRUSH/DC_PEN
+ * references, a created colour object each, and the previous colour object deleted while still selected. */
+static void dc_colour_stream(void)
+{
+    struct mf_fixture f=mf_emf();f.n=88;f.records=1;
+    MF_E(&f,17,8);MF_E(&f,9,32,24);MF_E(&f,11,32,24);
+    MF_E(&f,37,0x80000012);MF_E(&f,37,0x80000013);        /* DC_BRUSH, DC_PEN */
+    MF_E(&f,39,1,0,0x555555,0);MF_E(&f,37,1);              /* SetDCBrushColor(555555h) */
+    MF_E(&f,38,2,0,0,0,0x554433);MF_E(&f,37,2);            /* SetDCPenColor(554433h): COLORREF 00BBGGRR */
+    MF_E(&f,43,4,4,20,16);                                 /* Rectangle */
+    MF_E(&f,40,1);MF_E(&f,39,1,0,0x0000ff,0);MF_E(&f,37,1); /* a second brush colour: the old object is deleted, index 1 reused */
+    MF_E(&f,43,6,18,10,22);
+    MF_E(&f,40,1);MF_E(&f,40,2);                            /* CloseEnhMetaFile deletes the colour objects */
+    MF_E(&f,14,0,0,20);mf32(f.b+48,f.n);mf32(f.b+52,f.records);
+    uint32_t *px;unsigned w,h;assert(!du_metafile_render(14,f.b,f.n,0,0,0,&px,&w,&h) && w==32 && h==24);
+    assert(px[10*w+10]==0x555555);                          /* the first brush colour fills */
+    assert(px[4*w+10]==0x334455 && px[10*w+4]==0x334455 && px[3*w+10]==0xffffff && px[10*w+3]==0xffffff);/* the pen's frame: COLORREF 554433h is R=33h G=44h B=55h */
+    assert(px[20*w+8]==0xff0000);                           /* COLORREF 0000FFh is red: the new brush after the delete */
+    assert(px[0]==0xffffff && px[23*w+31]==0xffffff);free(px);
+    /* The same stream without the delete between the two creations (index 1 twice) is rejected: a handle is created once. */
+    f=mf_emf();f.n=88;f.records=1;
+    MF_E(&f,17,8);MF_E(&f,9,32,24);MF_E(&f,11,32,24);
+    MF_E(&f,39,1,0,0x555555,0);MF_E(&f,39,1,0,0x0000ff,0);
+    MF_E(&f,14,0,0,20);mf32(f.b+48,f.n);mf32(f.b+52,f.records);failure(14,f.b,f.n,-EINVAL);
+    /* A Windows metafile still refuses to delete a selected object. */
+    f=mf_wmf();f.n=18;MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);MF_W(&f,0x02fc,0,255,0,0);MF_W(&f,0x012d,0);MF_W(&f,0x01f0,0);
+    mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);failure(0,f.b,f.n,-EINVAL);
+    /* ... and so does an enhanced metafile whose saved state still holds the deleted object. */
+    f=mf_emf();f.n=88;f.records=1;
+    MF_E(&f,17,8);MF_E(&f,9,32,24);MF_E(&f,11,32,24);
+    MF_E(&f,39,1,0,0x555555,0);MF_E(&f,37,1);mf_e(&f,33,NULL,0);MF_E(&f,37,0x80000000);MF_E(&f,40,1);
+    MF_E(&f,14,0,0,20);mf32(f.b+48,f.n);mf32(f.b+52,f.records);failure(14,f.b,f.n,-EINVAL);
+    assert(!live);
+}
+/* fx-pointprint c36: the preview's stock fonts are Windows 98's (SYSTEM_FONT 16 bold, ANSI_VAR_FONT 12, DEFAULT_GUI_FONT -11,
+ * SYSTEM_FIXED_FONT 15; gdi32 font.c stock_specs): one 'A' at (4,2) in an otherwise empty 32 x 24 EMF, compared with the
+ * bundled face's rows (regular rows below, bold rows in mf_expected) scaled to the font's height. */
+static void stock_font_glyphs(void)
+{
+    static const unsigned regular[16]={0,0,0x0800,0x1400,0x1400,0x1600,0x2200,0x2200,0x7f00,0x4100,0x4100,0x8080,0,0,0,0};
+    static const unsigned bold[16]={0,0,0x1c00,0x1c00,0x1400,0x3600,0x3600,0x2200,0x7f00,0x6300,0x6300,0xc180,0,0,0,0};
+    static const struct { int font; unsigned height; const unsigned *rows; } cases[]={
+        {-1,16,bold},{13,16,bold},{12,12,regular},{11,12,regular},{10,12,regular},{16,15,regular},{17,11,regular},{14,16,regular}};
+    for (unsigned k=0;k<sizeof(cases)/sizeof(*cases);k++) {
+        struct mf_fixture f=mf_emf();f.n=88;f.records=1;
+        MF_E(&f,17,8);MF_E(&f,9,32,24);MF_E(&f,11,32,24);MF_E(&f,18,1);
+        if (cases[k].font>=0) MF_E(&f,37,0x80000000u|(unsigned)cases[k].font);
+        uint8_t *r=f.b+f.n;memset(r,0,80);mf32(r,84);mf32(r+4,80);mf32(r+24,1);mf32(r+28,0x3f800000);mf32(r+32,0x3f800000);
+        mf32(r+36,4);mf32(r+40,2);mf32(r+44,1);mf32(r+48,76);mf16(r+76,'A');f.n+=80;f.records++;
+        MF_E(&f,14,0,0,20);mf32(f.b+48,f.n);mf32(f.b+52,f.records);
+        uint32_t *px;unsigned w,h;assert(!du_metafile_render(14,f.b,f.n,0,0,0,&px,&w,&h) && w==32 && h==24);
+        /* the glyph is 9 units wide: gw=round(9*height/16) pixels, row=(y*16)/height, col=x*9/gw. */
+        unsigned height=cases[k].height,gw=(9*height*2+16)/32;if (!gw) gw=1;
+        for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+            unsigned ink=0;
+            if (x>=4 && x<4+gw && y>=2 && y<2+height) ink=cases[k].rows[(y-2)*16/height]&(0x8000u>>((x-4)*9/gw));
+            if (px[y*w+x]!=(ink?0u:0xffffffu)) fprintf(stderr,"stock font %d pixel %u,%u: %06x expected %06x\n",cases[k].font,x,y,px[y*w+x],ink?0u:0xffffffu);
+            assert(px[y*w+x]==(ink?0u:0xffffffu));
+        }
+        free(px);
+    }
+    assert(!live);
+}
 int main(int argc,char **argv)
 {
     if (argc==2) {
@@ -110,7 +174,7 @@ int main(int argc,char **argv)
         else { assert(!strcmp(argv[1],"final-clip"));final_clip_bounds(); }
         puts("PASS native metafile review regression");return 0;
     }
-    raster_ops();smalltextout();final_clip_bounds();
+    raster_ops();smalltextout();final_clip_bounds();dc_colour_stream();stock_font_glyphs();
     struct mf_fixture wmf=mf_wmf(),emf=mf_emf();uint32_t *px;unsigned w,h;
     assert(!du_metafile_render(0,wmf.b,wmf.n,8,0,0,&px,&w,&h));mf_check(px,w,h);free(px);
     assert(!du_metafile_render(14,emf.b,emf.n,0,0,0,&px,&w,&h));mf_check(px,w,h);free(px);

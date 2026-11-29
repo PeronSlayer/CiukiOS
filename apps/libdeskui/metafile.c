@@ -260,7 +260,8 @@ static int select_object(struct player *p,unsigned slot,int stock)
     if (stock) {
         /* fx-pointprint c35: GDI's EMF recorder references stock objects (ENHMETA_STOCK_OBJECT | index, as Windows);
          * DC_BRUSH (18) and DC_PEN (19) take a fresh DC's colours, white and black (Microsoft, SetDCBrushColor and
-         * SetDCPenColor), as the stock white brush and black pen. */
+         * SetDCPenColor), as the stock white brush and black pen; fx-pointprint c36: a changed DC colour is recorded as a created
+         * solid brush/pen that is then selected (Wine 10.0 emfdc.c), which the creation records below play. */
         if (slot==18) slot=0;
         else if (slot==19) slot=7;
         if (slot<=5) p->s.brush=slot;
@@ -280,9 +281,17 @@ static int new_object(struct player *p,unsigned slot,unsigned type,unsigned styl
     if(type==1 && style && style!=5 && size>1)return -ENOTSUP;
     p->objects[slot]=(struct object){type,style,color,bounded(p,size),bold}; return p->error;
 }
-static int delete_object(struct player *p,unsigned slot)
+static int delete_object(struct player *p,unsigned slot,int deselect)
 {
     if (slot<18 || slot>=OBJECTS || !p->objects[slot].type) return -EINVAL;
+    /* fx-pointprint c36: an EMF written by Windows' GDI deletes the DC brush/pen colour object while it is still selected
+     * (SetDCBrushColor in an enhanced metafile; Wine 10.0 emfdc.c EMFDC_SetDCBrushColor). The enhanced player then selects
+     * the default object, as gdi32's own player does; a Windows metafile still refuses to delete a selected object. */
+    if (deselect) {
+        if (p->s.pen==slot) p->s.pen=7;
+        if (p->s.brush==slot) p->s.brush=0;
+        if (p->s.font==slot) p->s.font=13;
+    }
     if (p->s.pen==slot || p->s.brush==slot || p->s.font==slot) return -EINVAL;
     for (unsigned k=0;k<p->depth;k++) if (p->saved[k].pen==slot || p->saved[k].brush==slot || p->saved[k].font==slot) return -EINVAL;
     p->objects[slot].type=0; return 0;
@@ -443,7 +452,7 @@ static int wmf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
         return new_object(p,slot,3,0,0,S(0)?S(0):16,S(4)>=700);
     }
     case M_SELECTOBJECT:NEED(2);return select_object(p,u16(r)&0x8000?u16(r)&0x7fff:u16(r)+18,!!(u16(r)&0x8000));
-    case M_DELETEOBJECT:NEED(2);return delete_object(p,u16(r)+18);
+    case M_DELETEOBJECT:NEED(2);return delete_object(p,u16(r)+18,0);
     case M_STRETCHDIB:NEED(22);return dib(p,r+22,n-22,NULL,0,S(10),S(9),S(8),S(7),S(6),S(5),S(4),S(3),u16(r+4),u32(r));
     case M_DIBSTRETCHBLT:NEED(20);return dib(p,r+20,n-20,NULL,0,S(9),S(8),S(7),S(6),S(5),S(4),S(3),S(2),0,u32(r));
     case M_DIBBITBLT:NEED(16);return dib(p,r+16,n-16,NULL,0,S(7),S(6),S(5),S(4),S(3),S(2),S(5),S(4),0,u32(r));
@@ -504,7 +513,7 @@ static int emf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
         NEED(104);if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;if (L(20) || L(24) || r[32] || r[33] || r[34] || r[35]>1) return -ENOTSUP;
         return new_object(p,u32(r+8)+17,3,0,0,L(12)?L(12):16,L(28)>=700);
     case E_SELECTOBJECT:NEED(12);if (!(u32(r+8)&0x80000000u) && (!u32(r+8) || u32(r+8)>OBJECTS-18)) return -EINVAL;return select_object(p,u32(r+8)&0x80000000u?u32(r+8)&0x7fffffffu:u32(r+8)+17,!!(u32(r+8)&0x80000000u));
-    case E_DELETEOBJECT:NEED(12);if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;return delete_object(p,u32(r+8)+17);
+    case E_DELETEOBJECT:NEED(12);if (!u32(r+8) || u32(r+8)>OBJECTS-18) return -EINVAL;return delete_object(p,u32(r+8)+17,1);
     case E_EXTTEXTOUTA:case E_EXTTEXTOUTW: {
         NEED(76);unsigned k=u32(r+44),offset=u32(r+48),flags=u32(r+52),dx=u32(r+72),wide=f==E_EXTTEXTOUTW;
         /* GM_COMPATIBLE text scaling must be unity; transforms need a later backend. */
@@ -588,7 +597,11 @@ int du_metafile_render(unsigned format,const void *bytes,size_t n,int mode,int x
     p->emf=emf;p->work=WORK;
     for (unsigned k=0;k<=5;k++) p->objects[k]=(struct object){2,k==5?1:0,k==0?0xffffff:k==1?0xc0c0c0:k==2?0x808080:k==3?0x404040:0,0,0};
     for (unsigned k=6;k<=8;k++) p->objects[k]=(struct object){1,k==8?5:0,k==6?0xffffff:0,0,0};
-    for (unsigned k=10;k<=17;k++) p->objects[k]=(struct object){3,0,0,16,0};
+    /* fx-pointprint c36: Windows 98's stock fonts, as gdi32's table (font.c stock_specs, GDI.EXE of Windows 98 SE): the
+     * LOGFONT height (0 takes the preview's 16) and weight; SYSTEM_FONT (the font of a fresh DC) is 16 high and bold. Slot
+     * 15 is DEFAULT_PALETTE, never selected as a font. */
+    static const struct { int size,bold; } stock_font[8]={{12,0},{12,0},{12,0},{16,1},{16,0},{16,0},{15,0},{-11,0}};
+    for (unsigned k=10;k<=17;k++) p->objects[k]=(struct object){3,0,0,stock_font[k-10].size,stock_font[k-10].bold};
     p->s=(struct state){.mode=emf?1:mode,.ww=1,.wh=1,.vw=1,.vh=1,.pen=7,.brush=0,.font=13,.bk=0xffffff,.bkmode=2,.fill=1};
     p->dpmx=p->dpmy=377953; /* 96 dpi, pixels per 100 m */
     int64_t natural_w=0,natural_h=0;
