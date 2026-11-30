@@ -66,6 +66,7 @@ static int rpc(void *ctx,struct desk_clip_wire *w,const void *data,struct desk_c
         int valid=m.sender_pid && (!state.server || state.server==m.sender_pid) && desk_parse(&m,0,NULL,&p);
         if (!valid) { for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]); return -EIO; }
         if (p.opcode==DESK_CLIPBOARD_EVENT) {
+            if (p.clip.kind==DESK_CLIP_WAIT && p.clip.serial==w->serial) deadline=UINT64_MAX;   /* fx-explorerperf round 4: an asynchronous render */
             if (p.clip.kind==DESK_CLIP_REPLY && p.clip.serial==w->serial) {
                 *r=p.clip; *out=NULL;
                 if (m.fd_count) {

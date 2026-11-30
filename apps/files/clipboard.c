@@ -28,9 +28,8 @@ static int native_path(char *s, char *out)
     for (s+=2;*s;s++) { if (n+1>=FM_PATH || *s=='\r' || *s=='\n') return -EINVAL; out[n++]=*s=='\\' ? '/' : *s; }
     out[n]=0; return 0;
 }
-/* token: 0 writes unconditionally; otherwise the clipboard sequence this model's promise left, and the write happens
- * only while the clipboard still holds it (DESK_CLIP_EMPTY with a token is atomic: -EAGAIN once anything changed). */
-static int clipboard_write(struct fm_model *m, uint32_t token)
+/* The DROPFILES block (CF_HDROP) of m->clipboard: *out (owned by the caller) and its *bytes. */
+static int hdrop_build(const struct fm_model *m, unsigned char **out, unsigned *bytes)
 {
     /* fx-bigfolders: CF_HDROP has no item count (DROPFILES: a double-null-terminated list); the buffer doubles, so
      * Select All of a 50,000-item folder is not 50,000 reallocations of a growing block. */
@@ -48,6 +47,16 @@ static int clipboard_write(struct fm_model *m, uint32_t token)
         }
         memcpy(data+n,wide,bytes); n+=bytes; free(wide);
     }
+    if (e) { free(data); return e; }
+    desk_put32(data,20); desk_put32(data+16,1); data[n]=data[n+1]=0;
+    *out=data; *bytes=n+2; return 0;
+}
+/* token: 0 writes unconditionally; otherwise the clipboard sequence this model's promise left, and the write happens
+ * only while the clipboard still holds it (DESK_CLIP_EMPTY with a token is atomic: -EAGAIN once anything changed). */
+static int clipboard_write(struct fm_model *m, uint32_t token)
+{
+    unsigned char *data=NULL; unsigned n=0; int e=hdrop_build(m,&data,&n);
+    if (e) return e;
     int format=0;
     if (!e) { format=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (format<0) e=format; }
     if (!e) e=du_clip_open();
@@ -55,8 +64,7 @@ static int clipboard_write(struct fm_model *m, uint32_t token)
         if (token) { e=du_clip_empty_if(token); if (e==-EAGAIN) e=-ESTALE; }
         else e=du_clip_empty();
         if (!e && m->clipboard_count) {
-            desk_put32(data,20); desk_put32(data+16,1); data[n]=data[n+1]=0;
-            e=du_clip_put(DESK_CF_HDROP,data,n+2);
+            e=du_clip_put(DESK_CF_HDROP,data,n);
             unsigned char effect[4]; desk_put32(effect,m->cut ? 2 : 5);
             if (!e) e=du_clip_put(format,effect,4);
         }
@@ -67,16 +75,30 @@ static int clipboard_write(struct fm_model *m, uint32_t token)
     }
     free(data); return e;
 }
-int fm_system_clipboard_save(struct fm_model *m) { m->clipboard_pending=0; m->clipboard_promise=0; return clipboard_write(m,0); }
-/* fx-explorerperf round 3: delayed rendering (model.h fm_clipboard_promise). du_clip_delay needs a producer: the files
- * are published by the copy itself when it ends (fm_clipboard_publish), so a render request finds nothing to do;
- * a reader that asks for CF_HDROP anyway waits up to the desktop's render limit, as a WM_RENDERFORMAT request. */
-static void promise_producer(void *ctx, unsigned event, unsigned format) { (void)ctx; (void)event; (void)format; }
+int fm_system_clipboard_save(struct fm_model *m)
+{
+    m->clipboard_pending=0; m->clipboard_promise=0; m->clipboard_render_asked=0; m->clipboard_finish=0;   /* a newer copy */
+    return clipboard_write(m,0);
+}
+/* fx-explorerperf round 3: delayed rendering (model.h fm_clipboard_promise); the files are published by the copy
+ * itself when it ends (fm_clipboard_publish).
+ * Round 4 (lead decision 2: follow Windows): a program that asks for the promised CF_HDROP itself (GetClipboardData
+ * with WM_RENDERFORMAT, or IDataObject::GetData of the data object OleGetClipboard returns: Microsoft Learn,
+ * WM_RENDERFORMAT, IDataObject::GetData, OleGetClipboard) gets the files when they are ready. Its render request is
+ * answered DESK_CLIP_RENDERING (du_clip_render_later): the desktop and the reader's runtime then wait without a
+ * limit of their own; the promise's owner ending withdraws it (the desktop drops a gone owner's delayed formats). */
+static void promise_producer(void *ctx, unsigned event, unsigned format)
+{
+    struct fm_model *m=ctx;
+    if (!m || event!=DESK_CLIP_RENDER || format!=DESK_CF_HDROP || !m->clipboard_promise) return;
+    if (!du_clip_render_later(DESK_CF_HDROP)) m->clipboard_render_asked=1;
+}
 int fm_system_clipboard_promise(struct fm_model *m, uint32_t token)
 {
     int marker=du_clip_register(FM_CLIP_PENDING); if (marker<0) return marker;
     int effect=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (effect<0) return effect;
-    du_clip_producer_bind(promise_producer,NULL);
+    du_clip_producer_bind(promise_producer,m);
+    m->clipboard_render_asked=0; m->clipboard_finish=0;
     int e=du_clip_open(); if (e) return e;
     e=du_clip_empty();
     if (!e) e=du_clip_delay(DESK_CF_HDROP);
@@ -89,19 +111,50 @@ int fm_system_clipboard_promise(struct fm_model *m, uint32_t token)
     if (!e) { fm_clipboard_clear(m); m->clipboard_pending=1; m->clipboard_promise=m->clipboard_sequence=reply.sequence; }
     return e;
 }
+/* round 4: the clipboard is held open (by the reader waiting for these files, as during WM_RENDERFORMAT, or by another
+ * program for a moment): the files (or, for a withdrawal, the decline) are rendered into the promise without opening
+ * it, and the marker goes later (fm_system_clipboard_finish). -ESTALE: the promise is no longer on the clipboard. */
+static int render_held(struct fm_model *m, uint32_t token, int withdraw)
+{
+    uint32_t sequence=token; int e=0;
+    if (!withdraw) {
+        unsigned char *data=NULL; unsigned n=0; e=hdrop_build(m,&data,&n);
+        if (!e) e=du_clip_render_put(DESK_CF_HDROP,data,n,&sequence);
+        free(data);
+    } else if (m->clipboard_render_asked) e=du_clip_render_put(DESK_CF_HDROP,NULL,0,&sequence);   /* the reader gets no files */
+    if (e==-EPERM || e==-EINVAL) return -ESTALE;   /* another owner, or no promised format any more */
+    if (e) return e;
+    m->clipboard_finish=sequence; m->clipboard_finish_withdraw=withdraw; m->clipboard_render_asked=0;
+    return 0;
+}
 int fm_system_clipboard_publish(struct fm_model *m)
 {
     uint32_t token=m->clipboard_promise; m->clipboard_promise=0;
     if (!token) return -ESTALE;
     int e=clipboard_write(m,token);
-    if (!e) m->clipboard_pending=0;
+    if (e==-EBUSY) e=render_held(m,token,0);
+    if (!e) { m->clipboard_pending=0; if (!m->clipboard_finish) m->clipboard_render_asked=0; }
     return e;
 }
 int fm_system_clipboard_withdraw(struct fm_model *m)
 {
     uint32_t token=m->clipboard_promise; m->clipboard_promise=0; m->clipboard_pending=0;
     fm_clipboard_clear(m);
-    return token ? clipboard_write(m,token) : -ESTALE;   /* no item: the clipboard is emptied */
+    if (!token) return -ESTALE;
+    int e=clipboard_write(m,token);   /* no item: the clipboard is emptied */
+    if (e==-EBUSY) e=render_held(m,token,1);
+    if (!m->clipboard_finish) m->clipboard_render_asked=0;
+    return e;
+}
+int fm_system_clipboard_finish(struct fm_model *m)
+{
+    uint32_t token=m->clipboard_finish; if (!token) return 0;
+    if (m->clipboard_finish_withdraw) fm_clipboard_clear(m);
+    int e=clipboard_write(m,token);
+    if (e==-EBUSY) return e;
+    m->clipboard_finish=0; m->clipboard_finish_withdraw=0;
+    if (e==-EAGAIN || e==-ESTALE) e=0;   /* another copy replaced it meanwhile: nothing of ours is left */
+    return e;
 }
 int fm_system_clipboard_load(struct fm_model *m)
 {

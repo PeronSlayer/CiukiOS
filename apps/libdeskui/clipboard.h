@@ -13,6 +13,11 @@ int du_clip_empty(void);
  * another owner wrote since; nonzero sequence), as the store's DESK_CLIP_EMPTY token check does it atomically. */
 int du_clip_empty_if(uint32_t sequence);
 int du_clip_put(unsigned format, const void *, uint32_t);
+/* fx-explorerperf round 4: an asynchronous render (DESK_CLIP_RENDERING): du_clip_render_later answers a RENDER (the
+ * readers wait); du_clip_render_put gives the data later without opening the clipboard (zero bytes declines; the
+ * clipboard sequence after it in *sequence). */
+int du_clip_render_later(unsigned format);
+int du_clip_render_put(unsigned format, const void *, uint32_t, uint32_t *sequence);
 int du_clip_get(unsigned format, void **, uint32_t *);
 /* Producer callback: DESK_CLIP_RENDER (one format), DESTROY, or RELEASE
  * (render all before window destruction). RENDER calls du_clip_put without

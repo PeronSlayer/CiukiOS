@@ -410,3 +410,140 @@ worker so the list is painted once; where a cold 4,000-row folder's 258-301 ms g
 
 The 4,000-row revisit's floor is the frame itself: the whole list's render (about 7 ms of the T23's CPU) and its upload
 (239 kpx, 7.1 ms at 7.46 ns/B), toolkit and deskaccel work; the click is 1.5-4.4 ms.
+
+## Round 4 (2026-11-30, lead decisions after round 3)
+
+Lead decisions on round 3 (rule: follow Windows, no limits of our own): (1) Cancel removes what that request created in
+Temp and the destination follows the ordinary copy engine's cancel rule (accepted: a cancelled extraction never reaches
+the destination; the copy job that pastes or drops the copies is the ordinary engine with its own Cancel); (2) a reader
+of a delayed clipboard format waits for its owner, with no 2 s limit of ours, the owner's end withdrawing the promise;
+(3) a drag out of a compressed folder shows its image at once, can be dropped on any target, and extracts when the
+target asks for the data, with the copy dialog; check whether XP offers only Copy; (4) the 100 ms partial-listing
+threshold and (5) the twin's CPU correction are accepted (earlier figures restated below). Remaining items: the
+4,000-row revisit at the frame bound (repaint and upload only what changed) and My Computer's 84-115 ms swing.
+
+### Sources (round 4)
+
+* Microsoft Learn, [WM_RENDERFORMAT](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderformat): "Sent to
+  the clipboard owner if it has delayed rendering a specific clipboard format"; "The clipboard owner must render data in
+  the specified format"; "the clipboard owner must not open the clipboard before calling SetClipboardData" (the reader
+  holds it open while it waits).
+* Raymond Chen, [How can I wait more than 30 seconds for a delay-rendered clipboard format to become rendered?](https://devblogs.microsoft.com/oldnewthing/20220609-00/?p=106731)
+  (The Old New Thing, 2022-06-09): "Thirty seconds is the longest the clipboard manager will wait for the clipboard data
+  to be rendered"; "The timeout itself is embedded in the clipboard manager and is not configurable." That limit is for
+  an owner that does not return from WM_RENDERFORMAT; an owner that answers is not waited for beyond its answer.
+* Microsoft Learn, [IDataObject::GetData](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nf-objidl-idataobject-getdata):
+  "Called by a data consumer to obtain data from a source data object"; "The GetData method renders the data described
+  in the specified FORMATETC structure and transfers it through the specified STGMEDIUM structure." and
+  [OleGetClipboard](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-olegetclipboard): the data object it
+  returns "may forward calls as necessary to the original data object placed on the clipboard". A shell data object
+  (XP's compressed folders) renders its files inside that call, for as long as the extraction takes.
+* Microsoft KB 306531, How to manage compressed (zipped) folders in Windows XP
+  ([mirror](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/306/531.HTM)): "Moving files and folders
+  to or from compressed folders works the same as with normal uncompressed folders." and "A file that is moved from a
+  compressed folder is automatically uncompressed." XP therefore does not limit a drag out of an archive to Copy: a Move
+  takes the item out of the archive. No source found states the default effect of such a drag.
+* Raymond Chen, [Why can't you drop directly onto a taskbar button?](https://devblogs.microsoft.com/oldnewthing/20041124-00/?p=37213)
+  (2004-11-24): "You cannot drop an item onto a button on the taskbar"; "if you drag the item over a button without
+  releasing the mouse button, the window will open after a moment, allowing you to drop the item inside the window."
+* Microsoft Learn, LVM_REDRAWITEMS ("Forces a list-view control to redraw a range of items"): the ListView repaints
+  the items that changed; SFVM_BACKGROUNDENUM (round 3): a local folder's view is shown when its enumeration ends.
+
+### Decisions and what changed (round 4)
+
+1. **A reader of a delayed format waits for its owner** (decision 2). Protocol (`apps/desktop/protocol.h`, `.c`; the
+   store `apps/libdeskui/clipstore.c`; the desktop `apps/desktop/clipboard.c`):
+   * `DESK_CLIP_RENDERING` (PUT flag 4): the owner's answer to RENDER that it renders the format asynchronously (no
+     bytes, owner only, no OPEN, as RENDERED). The store marks the format; it stays delayed.
+   * A GET of a format marked so has no deadline in the desktop (`clip_tick_locked`; the desktop's own local GET too)
+     and the reader is told once with the new event `DESK_CLIP_WAIT` (kind 6: serial = its GET's, op GET, format). The
+     reader's runtime then lifts its own 3 s reply limit: libdeskui `native_clip`, Win32 `u32_clip_rpc`
+     (`sdk/win32/user32/system_clipboard.c`), the DOS window (`apps/dosbox/clipboard.c`) and NetSurf
+     (`sdk/netsurf/port/nsfb_surface.c`).
+   * The wait ends with the RENDERED data, a zero-byte RENDERED answer to a RENDERING format (a decline: the format is
+     removed and the GET answers -ENOENT, as GetClipboardData returns NULL when the owner renders nothing), or the
+     owner's end (`clip_disconnect` drops its delayed formats: -ENOENT). That is the only containment of an owner that
+     has answered; an owner that sends no answer at all still meets `DESK_CLIP_RENDER_NS` (decision needed below).
+   * Files (`apps/files/clipboard.c`): the promise's producer answers a RENDER of CF_HDROP with RENDERING
+     (`du_clip_render_later`). When the copies are ready and the clipboard is held open (the waiting reader, as during
+     WM_RENDERFORMAT), the files are rendered into it without opening it (`du_clip_render_put`); a cancel declines;
+     the promise's marker (and, after a decline, the rest) is removed once the clipboard can be opened again
+     (`fm_clipboard_finish`, retried every 100 ms by `zip_stage_tick`; it writes only while the sequence is still the
+     one its own render left). Files windows and the desktop keep reading the marker and wait without a GET (round 3).
+2. **A drag out of a compressed folder as XP's** (decision 3; `apps/files/zip_stage.inc`, `transfer.c`, `app.c`;
+   `apps/desktop/shell.c`, `shell.h`, `folder.c`, `folder_async.inc`). The data object is a promise that names its
+   items (`fm_drag_save_promise`: "P <token>", then "<D|F><archive path>/<member>"), written at the drag's start with
+   nothing extracted. The desktop reads it (`fm_drag_load_promise`, `DESK_DRAG_PROMISED`), so the drag starts at once
+   with its image and every target evaluates it as usual (copy only, below); hovering a taskbar button brings its
+   window forward and a drop on the button shows Windows' message (unchanged). A drop on the desktop, a desktop folder
+   or program icon, a Files window or a program window (WM_DROPFILES) asks the source for the data: `dnd_defer` sends
+   DRAG_END with the effect (the source's `zip_drag_end` starts the extraction with the copy dialog, as XP's data object
+   extracts in GetData); the drag ends on the screen and the desktop stays usable (`d->sh.dnd_render`: the object is
+   read again every 100 ms in a short loading phase); when the copies replace the promise they are dropped at the
+   release point on the target found there (a Files window gets DRAG_DROP with Copy, a program window DROP_FILES, the
+   desktop and icons the copy job). A drag that ends without a drop removes the object and extracts nothing; Cancel in
+   the copy dialog withdraws it and the desktop drops nothing; the source's end, or a new drag from the same source,
+   ends the pending drop. Files targets evaluate a promise's items (`drag_data`) and read the copies again for the drop.
+   The drag still offers only Copy: XP's Move out of an archive (KB 306531) deletes the item from the archive, and
+   CiukiOS's compressed folders are read-only (decision needed below).
+3. **The revisit repaints and uploads only what changed** (`apps/libdeskui/client.c` `split_region`). The 4,000-row
+   revisit's list region was damaged as its bounding box, 239 kpx, of which 47 kpx changed (glyphs and icons; column
+   gaps and the leading between text rows keep their pixels). A rendered region of 32 kpx or more is now damaged as
+   the boxes around its changed columns and lines: column gaps of 3 px or more found in up to 8 sampled lines and then
+   compared equal on every changed line (a line that changes inside a candidate refines it), each column's changed
+   lines merged across up to 20 unchanged ones, at most as many boxes as the transmit ring holds beside the frame's
+   other regions (12), else one box per column with the narrowest gaps merged; nothing is left out that was not
+   compared equal, and the spans are copied after the analysis. The revisit's damage falls from 239 to 141 kpx, a
+   type-ahead step in the same list from 217 to 0-33 kpx when few rows change. Smaller regions keep their exact single box. Host test:
+   `update_regions_test.c` `damage_split` (every changed pixel inside a box, surface equal to the back buffer, at most
+   14 boxes).
+4. **My Computer's first paint waits for its rows** (`apps/files/app.c` `files_setup`, `files_service`; libdeskui
+   `du_ui.paint_hold`, appended last). The 84-115 ms swing was a race on the window's first frame: when it came before
+   the worker's first listing (most runs), the window was painted with no rows (395 kpx), then the publication (13-17
+   ms) repainted 346 kpx; when the listing came first, one frame (83 ms). Explorer shows a local folder when its
+   enumeration ends and the desktop keeps a launched window off the screen until its first frame
+   (`desk_client_pending`), so the first paint now waits for the first listing (or a message box), at most the Loading
+   grace (100 ms, after which the Loading state is painted as before); `du_window_wait` wakes at the hold's end.
+5. **Records**: `[desktop] drag-render state=request kind=<k> effect=<e> items=<n>`, `state=drop kind=<k> performed=<e>`,
+   `state=withdrawn error=<e>`; the Files `zip-stage purpose=drag` record now comes at the drop (none for a drag that
+   was not dropped).
+
+### Earlier figures with the corrected twin CPU model (decision 5)
+
+Round 3 took the host's own file-call time out of the twin's T23 CPU (`io_count.host_ns`). The rounds 1 and 2 figures
+above were measured without that correction. Restated by subtracting the same operation's correction (the twin's
+`raw_ms - first_ms` for that operation, median of the round-4 runs below) from the figure reported then:
+
+| operation | as reported (uncorrected) | correction (host file calls x32) | restated |
+|---|---|---|---|
+| My Computer, window start (round 1 / round 2) | 90 / 87.8-113.9 ms | 4.1 ms | 85.9 / 83.7-109.8 ms (the upper half is the first-paint race of round 4, item 4) |
+| My Computer again (round 1) | 18 ms | 0.9 ms | 17.1 ms |
+| cold C:\ (round 2) | 24 ms | 1.3 ms | 22.7 ms |
+| cold folder, 18 rows (round 1 / round 2) | 41 / 31-38 ms | 3.5 ms | 37.5 / 27.5-34.5 ms |
+| cold folder, 200 rows (round 1 / round 2) | 47 / 50 ms | 13.1 ms | 33.9 / 36.9 ms |
+| cold folder, 4,000 entries (round 2) | 258-301 ms | 187.2 ms | 70.8-113.8 ms (round 3 then removed the partial listing: 60.5-62.0) |
+| first open of the owner's archive (round 1 / round 2) | 156 / 161-165 ms | 0.5 ms | 155.5 / 160.5-164.5 ms |
+| Zip64 archive, first open (round 1 / round 2) | 89 / 89-95 ms | 0.7 ms | 88.3 / 88.3-94.3 ms |
+| flat 4,000-member archive, first open (round 1 / round 2) | 381 / 207-269 ms | 0.6 ms | 380.4 / 206.4-268.4 ms |
+| revisits, moves inside archives, keys, wheel, sorts (rounds 1-2) | as above | 0 (no file call on the UI path) | unchanged |
+
+### T23 model, round 4 (twin `tests/host/desktop/files_explorerperf_test.c`, final runs)
+
+Three final runs (`build/codex/runs/r4-final/twin1-3.out`), plus the A/B runs of the same session for the split (split
+off: the round-3 code path) and the first-paint hold (before: the round-3 code). The host ran other lanes' suites
+(load 2-3): every CPU millisecond is a host microsecond x32, so single turns swing by several milliseconds.
+
+| operation | round 3 | round 4 | target | status |
+|---|---|---|---|---|
+| My Computer, window start | 99.3 / 115.3 ms (84-115 over the round) | 87.2-88.7 ms (83.3-92.4 over 15 runs this round); before the change, same session: 102.3-112.4 (the race lost) and 83.0 (won) | <= 100 ms | met |
+| 4,000-row revisit, T23 order (click and its frame) | 15.6-17.0 ms | 12.7-14.4 ms (same session without the split: 15.2-17.0) | one frame | met |
+| its frame's damage | 239 kpx (7.1 ms upload) | 141 kpx (4.2 ms); render 5.1-5.4 ms, present 3.0-3.3 ms (+1.3 for the analysis) | changed parts only | met |
+| 4,000-row revisit, round-2 measurement (the click's own turn as the twin counts it) | 17.4-22.0 ms | 16.9-22.9 ms (frame CPU 8.2-14.0 across runs: host noise) | one frame | GAP at the bound (noise) |
+| type-ahead step in the 4,000-row list, damage | 217 kpx | 0-33 kpx when few rows change, 197-200 kpx when every visible row does | changed parts only | met |
+| 4,000 rows: worst key, wheel, sort turn, type-ahead | 16.0 ms | 13.2 ms (two runs); 79.9 ms once for "redraw the window" (one turn preempted on the host: the same step is 5.5-6.5 ms in every other run) | one frame | met (one host outlier) |
+| revisits of C:\Games / DUKE3D | 13.4 / 15.6 ms (this session) | 10.8-11.6 / 11.9-12.2 ms (smaller damage) | one frame | met |
+| cold C:\ / 18 rows / 200 rows / 4,000 entries | 17.4 / 28.0 / 35.5 / 60.5-62.0 ms | 17.3-18.2 / 26.7-28.9 / 34.2-36.3 / 53.7-58.2 ms | <= 100 ms | met |
+| owner's archive: first open / every move | 162.3 / 6.9-9.7 ms | 160.2-162.9 / at most 9.4 ms | <= 500 ms / one frame | met |
+| flat 4,000-member / Zip64 archive, first open | 219.1 / 92.0 ms | 205.8-214.3 / 88.8-90.1 ms | <= 500 ms | met |
+| drag out of an archive | begins at once, extraction at the drag's start, image when ready | image at once, nothing extracted until the drop, the drop's copy dialog, copies at the release point (desktop, Files, WM_DROPFILES) | as XP | met |
+| a program reading the promised CF_HDROP | 2 s, then nothing | waits for the files (RENDERING/WAIT), declined on Cancel, -ENOENT if the owner ends | as Windows | met |

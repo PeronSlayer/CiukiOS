@@ -852,6 +852,57 @@ static void deferred_drag_cases(void)
         }
         stall_destroy();
     }
+    /* fx-explorerperf round 4 (Windows XP): the drag's object names its items (fm_drag_save_promise), so the drag starts
+     * at once with them (image, targets, copy only); its drop asks the source for the data (DRAG_END with the effect)
+     * and the desktop stays usable while the source extracts; the copies are dropped at the release point when they
+     * arrive; a withdrawn object (the copy cancelled) ends it without a drop. */
+    for (unsigned cancelled=0;cancelled<2;cancelled++) {
+        stall_init(1024,768);
+        char *named_items[]={"/Documents/zip.zip/zipped.txt"}; char named_types[]={'F'};
+        assert(!fm_drag_save_promise(&fake_vfs,4343,named_items,named_types,1));
+        fake_channel(58); int client=desk_add_client(&d,58); assert(client>=0);
+        d.clients[client].window=1; d.clients[client].minimized=2;
+        d.clients[client].pid=503; d.clients[client].window_id=126;
+        d.clients[client].version=DESK_SHELL_VERSION; d.clients[client].program=DESK_APP_FILES;
+        d.buttons=1; d.mouse_x=50; d.mouse_y=70; d.now_ns=folder_clock(CLOCK_MONOTONIC);
+        assert(!desk_shell_drag_begin(&d,client,1,1)); stall_settle();
+        assert(d.sh.dnd.active && !d.sh.dnd.loading && d.sh.dnd.promised && d.sh.dnd.virtual_items && d.sh.dnd.count==1 &&
+               d.sh.dnd.items && d.sh.dnd.source_allowed==FM_EFFECT_COPY);
+        dnd_move(640,420);
+        assert(d.sh.dnd.kind==SH_DROP_DESKTOP && d.sh.dnd.effect==FM_EFFECT_COPY && d.sh.dnd.image.w);   /* the drag image, a copy */
+        unsigned sent=fake_sent;
+        d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0); desk_flush(&d,client);
+        int asked=0;
+        for (unsigned i=sent;i<fake_sent;i++) if (fake_destinations[i]==58 && fake_messages[i].data[1]==DESK_DRAG_END && desk_get32(fake_messages[i].data+4)==FM_EFFECT_COPY) asked++;
+        assert(asked==1 && !d.sh.dnd.active && !d.sh.dnd.loading && d.sh.dnd_render.pending);
+        dnd_move(900,120);
+        for (unsigned k=0;k<3;k++) {   /* still extracting: read again, the desktop free between the reads */
+            d.now_ns=d.sh.dnd_render.at+1; desk_shell_tick(&d); stall_settle();
+            assert(d.sh.dnd_render.pending && !d.sh.dnd.active && !d.sh.dnd.loading);
+        }
+        if (cancelled) {
+            assert(!fm_drag_withdraw(&fake_vfs,4343));
+            d.now_ns=d.sh.dnd_render.at+1; desk_shell_tick(&d); stall_settle();
+            assert(!d.sh.dnd_render.pending && !d.sh.dnd.loading && !d.sh.dnd.active && named("zipped.txt")<0);
+            puts("PASS fx-explorerperf round 4 a dropped compressed-folder item whose copy is cancelled ends without a drop");
+        } else {
+            stall_guard=0; fake_create("/tmp/Temporary Directory 2 for zip.zip",FM_DIR); fake_file("/tmp/Temporary Directory 2 for zip.zip/zipped.txt",5,1); stall_guard=1;
+            char *paths[]={"/tmp/Temporary Directory 2 for zip.zip/zipped.txt"}; char types[]={'F'};
+            assert(!fm_drag_publish(&fake_vfs,4343,paths,types,1));
+            sent=fake_sent;
+            d.now_ns=d.sh.dnd_render.at+1; desk_shell_tick(&d); stall_settle();
+            for (unsigned i=0;i<200 && named("zipped.txt")<0;i++) { d.now_ns+=20000000ull; desk_folder_service(&d); stall_settle(); }
+            desk_flush(&d,client);
+            assert(!d.sh.dnd_render.pending && !d.sh.dnd.active && !d.sh.dnd.loading && d.mouse_x==900 && d.mouse_y==120);
+            assert(fake_lookup(DESK_FOLDER "/zipped.txt")>=0 && fake_lookup("/tmp/Temporary Directory 2 for zip.zip/zipped.txt")>=0);   /* copied */
+            int k=named("zipped.txt"),gx,gy; assert(k>=3); dnd_cell(640-48,420-24,&gx,&gy);
+            assert(d.sh.icons[k].box.x==gx && d.sh.icons[k].box.y==gy);
+            asked=0; for (unsigned i=sent;i<fake_sent;i++) if (fake_destinations[i]==58 && fake_messages[i].data[1]==DESK_DRAG_END) asked++;
+            assert(asked==1);   /* the drop's ordinary DRAG_END (performed), which starts nothing more at the source */
+            puts("PASS fx-explorerperf round 4 a compressed-folder drag starts at once with its items, its drop asks for the data and the copies land at the release point");
+        }
+        stall_destroy();
+    }
 }
 static void deskstall_cases(void)
 {

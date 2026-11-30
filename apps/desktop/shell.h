@@ -181,6 +181,13 @@ struct sh_dnd {
      * drops there too). */
     uint64_t retry_ns; unsigned expected; int promised;
 #define DESK_DRAG_RETRY_NS 100000000ull
+    /* fx-explorerperf round 4: a promise that names its items (fm_drag_save_promise) is dragged at once with them
+     * (desk_folder_drag_load / FA_DRAG_LOAD answer DESK_DRAG_PROMISED). Its drop asks the source for the data
+     * (DRAG_END with the effect, at the release); rendering: the drag then waits, loading and released, for the
+     * copies and drops them at the release point (dnd_defer); virtual_items: the items are the promise's names, not
+     * files yet (only they ask for the data). */
+    int rendering, virtual_items;
+#define DESK_DRAG_PROMISED 1
     int source;                       /* Files client index, or -1 for desktop icons */
     uint32_t source_pid, source_window_id, serial;
     unsigned button;                  /* CIUKI_BUTTON_LEFT or CIUKI_BUTTON_RIGHT */
@@ -262,6 +269,11 @@ struct desk_shell {
     int icon_scroll; uint64_t band_scroll_ns;
     uint8_t *band_original; int band_capacity;
     struct sh_dnd dnd;
+    /* fx-explorerperf round 4: a drop made on a promise (a drag out of a compressed folder) whose source is extracting
+     * the copies it asked for (dnd_defer). The desktop stays usable meanwhile: the data object is read again at `at`
+     * (a short loading phase of dnd each time) and the drop is made at x, y when the copies are there; the source
+     * ending, or withdrawing the object (its copy cancelled), ends it. */
+    struct sh_dnd_render { int pending, source; uint32_t source_pid, source_window_id; unsigned expected, button, effect; int32_t x, y; uint64_t at; } dnd_render;
     int grid_w, grid_h; unsigned grid_res_w, grid_res_h;   /* fx-deskicons: the icon cell and screen of the last layout */
     uint64_t click_ns; int click_icon;
     /* fx-deskbasics: Windows 98 "slow double click": a second single click on

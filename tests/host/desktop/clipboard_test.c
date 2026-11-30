@@ -15,6 +15,7 @@ int fm_system_clipboard_consume(struct fm_model *);
 int fm_system_clipboard_promise(struct fm_model *, uint32_t);
 int fm_system_clipboard_publish(struct fm_model *);
 int fm_system_clipboard_withdraw(struct fm_model *);
+int fm_system_clipboard_finish(struct fm_model *);
 static struct clip_store store;
 static uint32_t client=1;
 static unsigned queries;
@@ -300,6 +301,53 @@ static void test_files_promise(void)
     fm_clipboard_clear(&a); fm_clipboard_clear(&b); fm_clipboard_clear(&c); client=1;
     puts("PASS fx-explorerperf round 3 delayed CF_HDROP promise: readers wait, publish, newer copy kept, withdraw, owner end");
 }
+/* fx-explorerperf round 4 (lead decision 2, follow Windows): a program that asks for the promised CF_HDROP itself
+ * (GetClipboardData, the Clipboard Viewer) is answered RENDERING and gets the files when they are ready, rendered into
+ * the clipboard it holds open (WM_RENDERFORMAT's SetClipboardData); the promise's marker goes once the clipboard can
+ * be opened again; a cancelled copy declines (the waiting GET answers -ENOENT); the owner's end withdraws it. */
+static int hdrop_has(const void *data,uint32_t n,const char *wanted)
+{
+    char *text=NULL; const unsigned char *b=data; if (n<22 || desk_get32(b)!=20) return 0;
+    if (clip_text_decode(b+20,(n-20)&~1u,&text)) return 0;
+    int found=strstr(text,wanted)!=NULL; free(text); return found;
+}
+static void test_files_render(void)
+{
+    static struct fm_model a,c;
+    struct desk_clip_wire w={.op=DESK_CLIP_GET,.format=DESK_CF_HDROP},r; void *out=NULL;
+    struct desk_clip_wire render={.kind=DESK_CLIP_RENDER,.format=DESK_CF_HDROP};
+    client=2; assert(!fm_system_clipboard_promise(&a,81));
+    assert(!raw(5,DESK_CLIP_OPEN,0,0,NULL,0));
+    assert(clip_request(&store,5,&w,NULL,&r,&out)==-EAGAIN && r.format==DESK_CF_HDROP && !(r.flags&DESK_CLIP_RENDERING));
+    du_clip_event(&render); assert(a.clipboard_render_asked);   /* the owner's answer: it renders asynchronously */
+    assert(clip_request(&store,5,&w,NULL,&r,&out)==-EAGAIN && (r.flags&DESK_CLIP_RENDERING));
+    assert(raw(5,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_RENDERING,NULL,0)==-EPERM);   /* the owner's answer only */
+    a.clipboard=paths_of("/tmp/Temporary Directory 1 for x.zip/A.TXT","/tmp/Temporary Directory 1 for x.zip/B"); a.clipboard_count=2;
+    assert(!fm_system_clipboard_publish(&a) && a.clipboard_finish && !a.clipboard_promise);   /* into the held clipboard */
+    assert(!clip_request(&store,5,&w,NULL,&r,&out) && hdrop_has(out,r.bytes,"C:\\tmp\\Temporary Directory 1 for x.zip\\A.TXT")); free(out); out=NULL;
+    client=4; assert(fm_system_clipboard_load(&c)==-EINPROGRESS);   /* Files readers until the marker goes */
+    client=2; assert(fm_system_clipboard_finish(&a)==-EBUSY && a.clipboard_finish);   /* still held open */
+    assert(!raw(5,DESK_CLIP_CLOSE,0,0,NULL,0));
+    client=2; assert(!fm_system_clipboard_finish(&a) && !a.clipboard_finish);
+    client=4; assert(!fm_system_clipboard_load(&c) && !c.clipboard_pending && c.clipboard_count==2);
+    struct desk_clip_wire q; assert(!du_clip_query(&q)); int marker=du_clip_register(FM_CLIP_PENDING);
+    for (unsigned i=0;i<q.count;i++) assert(q.formats[i]!=(unsigned)marker);
+    /* a cancel while a reader waits: declined (the format goes, the GET answers -ENOENT), the marker after */
+    client=2; fm_clipboard_clear(&a); assert(!fm_system_clipboard_promise(&a,82));
+    assert(!raw(5,DESK_CLIP_OPEN,0,0,NULL,0) && clip_request(&store,5,&w,NULL,&r,&out)==-EAGAIN);
+    du_clip_event(&render); assert(a.clipboard_render_asked);
+    assert(!fm_system_clipboard_withdraw(&a) && a.clipboard_finish && a.clipboard_finish_withdraw);
+    assert(clip_request(&store,5,&w,NULL,&r,&out)==-ENOENT && !raw(5,DESK_CLIP_CLOSE,0,0,NULL,0));
+    client=2; assert(!fm_system_clipboard_finish(&a) && !a.clipboard_finish);
+    client=4; assert(!fm_system_clipboard_load(&c) && !c.clipboard_count && !c.clipboard_pending);
+    /* the owner ends while a reader waits: the desktop drops its promise, the GET answers -ENOENT */
+    client=2; assert(!fm_system_clipboard_promise(&a,83));
+    assert(!raw(5,DESK_CLIP_OPEN,0,0,NULL,0) && clip_request(&store,5,&w,NULL,&r,&out)==-EAGAIN);
+    du_clip_event(&render); clip_disconnect(&store,2);
+    assert(clip_request(&store,5,&w,NULL,&r,&out)==-ENOENT && !raw(5,DESK_CLIP_CLOSE,0,0,NULL,0));
+    a.clipboard_promise=0; fm_clipboard_clear(&a); fm_clipboard_clear(&c); client=1;
+    puts("PASS fx-explorerperf round 4 a program reading the promised CF_HDROP: RENDERING, files rendered into its open clipboard, marker after, decline, owner end");
+}
 static unsigned native_render,native_destroy,native_all,native_locale;
 static void native_producer(void *ctx,unsigned event,unsigned format)
 {
@@ -351,7 +399,7 @@ int main(void)
 
     client=1; clip_init(&store); du_clip_bind(transport,&store);
     test_protocol(); test_text(); test_international_text(); test_text_conversion_bounds(); test_delayed_and_limits(); test_menu_cache(); test_dib(); test_legacy_dib(); test_files_and_clp();
-    test_files_promise();
+    test_files_promise(); test_files_render();
     du_clip_bind(NULL,NULL); clip_destroy(&store);
     puts("PASS G5 protocol IDs, descriptors, cross-client native/ANSI/Unicode/OEM+locale, exclusive access, owner death, delayed rendering, quotas, DIB, CF_HDROP move sequence, CLP round-trip and malformed files"); fflush(stdout);
     return 0;

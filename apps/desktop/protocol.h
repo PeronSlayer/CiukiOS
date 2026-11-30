@@ -526,8 +526,9 @@ enum desk_opcode {
      *   owner token, name byte count, name (REGISTER only, 1..127 UTF-8).
      *   A PUT with bytes and without DELAYED carries one surface holding the
      *   bytes from offset 0 (desk_clip_dims); other requests carry none.
-     * CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited), kind
-     *   (DESK_CLIP_REPLY..DESTROY), op answered (REPLY) or 0, signed
+     * CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited; WAIT:
+     *   the waiting GET's), kind (DESK_CLIP_REPLY..WAIT), op answered
+     *   (REPLY; WAIT: GET) or 0, signed
      *   result, format, byte count, sequence, owner token, item count,
      *   items: count u32 formats, or count name bytes for a NAME reply.
      *   A successful GET reply with bytes carries one read-only surface. */
@@ -1000,9 +1001,16 @@ _Static_assert((DESK_OWNED_STYLES&(DESK_V3_POPUP_BITS|DESK_V3_DESKTOP|DESK_V3_TO
 #define DESK_DOS_MODE_GUEST 2u /* fx-gap61 DOS-9: DOS-window paths */
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
-enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
+/* fx-explorerperf round 4: WAIT (desktop to the requester of a GET that waits for an asynchronous render, below):
+ * serial = that GET's, op GET, format; no reply limit of the requester's own from then on. */
+enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT, DESK_CLIP_WAIT };
 #define DESK_CLIP_DELAYED 1u   /* PUT: SetClipboardData(format, NULL); owner only, no bytes */
 #define DESK_CLIP_RENDERED 2u  /* PUT: the owner's answer to RENDER; zero bytes declines */
+/* PUT, fx-explorerperf round 4: the owner's answer to RENDER that it renders this delayed format asynchronously (a
+ * shell data object extracting files when asked, IDataObject::GetData). No bytes; owner only, no OPEN needed (as
+ * RENDERED). A GET of the format then waits without DESK_CLIP_RENDER_NS until a RENDERED PUT gives the data, a
+ * zero-byte RENDERED PUT declines it (the format is removed: the GET answers -ENOENT) or the owner goes. */
+#define DESK_CLIP_RENDERING 4u
 #define DESK_CLIP_OWNER 1u     /* QUERY reply flags in byte count: the clipboard has an owner */
 #define DESK_CLIP_MINE 2u      /* ... and it is the caller */
 #define DESK_CLIP_NAME_MAX 127u
@@ -1011,7 +1019,7 @@ enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, 
 #define DESK_CLIP_NAMES_MAX 256u               /* registered formats */
 #define DESK_CLIP_ITEM_MAX 16777216u           /* one format: the surface limit */
 #define DESK_CLIP_BYTES_MAX 16777216u          /* all stored formats */
-#define DESK_CLIP_RENDER_NS 2000000000ull      /* WM_RENDERFORMAT answer */
+#define DESK_CLIP_RENDER_NS 2000000000ull      /* WM_RENDERFORMAT answer (no limit once the owner answers RENDERING) */
 /* Windows clipboard format ids (Winuser.h). */
 #define DESK_CF_TEXT 1u
 #define DESK_CF_BITMAP 2u

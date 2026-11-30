@@ -184,6 +184,8 @@ class FilesExplorerPerfTests(unittest.TestCase):
                             r"promise=([01]) shown=([01])", special)
         # round 3: every Copy and drag took the clipboard / began at once with a promise (Copy To hands its paths to the
         # folder dialog); the held copies showed the copy dialog; the two cancels ended with ECANCELED (125)
+        # round 4: a drag's extraction runs when its drop asks for the data (the drag that ended without a drop made
+        # none); the held drag copies showed the copy dialog
         self.assertEqual([(p, e, pr, sh) for p, _, e, _, pr, sh in stages],
                          [("copy", "0", "1", "0"), ("copy", "0", "1", "0"), ("copy-to", "0", "0", "0"), ("drag", "0", "1", "0"),
                           ("copy", "0", "1", "1"), ("copy", "125", "1", "1"), ("drag", "0", "1", "1"), ("drag", "125", "1", "1")], special)

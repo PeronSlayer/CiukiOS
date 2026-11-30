@@ -6118,7 +6118,9 @@ static void files_service(struct du_ui *u,void *ctx)
     (void)u; struct files_app *a=ctx;
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
-    scan_poll(a); loading_grace(a); job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
+    scan_poll(a); loading_grace(a);
+    if (u->paint_hold && (a->listed || !a->loading || du_dialog_id(u))) u->paint_hold=0;   /* fx-explorerperf round 4: the first rows (or a message) are there */
+    job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
     removal_service(a);   /* fx-ejectui */
     zip_stage_tick(a);   /* fx-explorerperf round 2 */
     widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a); fit_service(a);   /* fx-bigfolders rounds 3-4 */
@@ -7552,8 +7554,8 @@ static int drag_source_paths(struct files_app *a, const struct du_event *e, char
 static void drag_start(struct files_app *a, const struct du_event *e)
 {
     if ((e->id != W_LIST && e->id != W_TREE) || !a->drag_begin || a->loading || a->rename_index >= 0) return;
-    if (e->id == W_LIST && zip_view(a)) {   /* fx-explorerperf round 2: the copies are made first (zip_stage.inc) */
-        int r = zip_stage_start(a, ZIP_STAGE_DRAG, e->key == 2 ? 2 : 1);
+    if (e->id == W_LIST && zip_view(a)) {   /* fx-explorerperf round 4: the items at once, the copies when dropped (zip_stage.inc) */
+        int r = zip_drag_begin(a, e->key == 2 ? 2 : 1);
         if (r && r != -ENOENT && r != -EBUSY) zip_error_box(a, r);
         return;
     }
@@ -7586,7 +7588,12 @@ static int drag_data(struct files_app *a, uint32_t serial)
     a->drag_paths = NULL; a->drag_types = NULL; a->drag_count = 0; a->drag_serial = serial;
     a->drag_hover_ns = 0;
     a->drag_hover_widget = 0; a->drag_hover_path[0] = 0; a->drag_hover_opened = 0;
-    return fm_drag_load(&a->model.fs, &a->drag_paths, &a->drag_types, &a->drag_count);
+    a->drag_promised = 0;
+    int r = fm_drag_load(&a->model.fs, &a->drag_paths, &a->drag_types, &a->drag_count);
+    /* fx-explorerperf round 4: a drag out of a compressed folder names its items before they are extracted: they are
+     * evaluated as they are (the desktop offers only Copy for them) and read again for the drop */
+    if (r == -EINPROGRESS && !fm_drag_load_promise(&a->model.fs, &a->drag_paths, &a->drag_types, &a->drag_count)) { a->drag_promised = 1; r = 0; }
+    return r;
 }
 static int read_only_volume(const struct files_app *a, int volume)
 { return volume >= 'D' && volume <= 'Z' && a->media.type[volume - 'A'] == CIUKI_MEDIA_OPTICAL; }
@@ -7638,7 +7645,7 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
     int source = fm_volume(a->drag_paths[0]), target = fm_volume(destination);
     if (fm_is_recycle(destination)) {
         /* G2: the Recycle Bin window takes a move, never a copy; a CD cannot be deleted from; the bin's own items are in it already. */
-        *allowed = read_only_volume(a, source) ? 0 : FM_EFFECT_MOVE;
+        *allowed = read_only_volume(a, source) || a->drag_promised ? 0 : FM_EFFECT_MOVE;   /* round 4: an archive's items are not deleted */
         for (unsigned i = 0; i < a->drag_count && *allowed; i++) {
             char dir[FM_PATH];
             if (a->drag_types[i]=='S') *allowed=0;
@@ -7653,6 +7660,9 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
     for (unsigned i=0;i<a->drag_count;i++) if (rb_stored_path(a->drag_paths[i])) *allowed &= FM_EFFECT_MOVE;
     for (unsigned i=0;i<a->drag_count;i++) if (a->drag_types[i]=='S') *allowed &= FM_EFFECT_LINK;
     for (unsigned i = 0; i < a->drag_count && *allowed; i++) if (a->drag_types[i] == 'D' && fm_beneath(destination, a->drag_paths[i])) *allowed = 0;
+    /* fx-explorerperf round 4: a compressed folder's items (a promise) are offered as copies: the plain drag copies, Shift
+     * (a move) is refused, as the desktop masks it with the source's effects */
+    if (a->drag_promised) *allowed &= FM_EFFECT_COPY;
     unsigned effect = fm_drop_paths_effect(a->drag_paths,a->drag_types,a->drag_count,destination,keys,*allowed);
     if (effect && fm_drop_check(a->drag_paths, a->drag_count, destination, effect)) {
         int reposition=effect==FM_EFFECT_MOVE && widget==W_LIST && index<0 &&
@@ -7739,7 +7749,11 @@ void files_drag_over(struct files_app *a, uint32_t serial, int phase, int x, int
 void files_drag_drop(struct files_app *a, uint32_t serial, int x, int y, unsigned effect)
 {
     char destination[FM_PATH]; unsigned allowed = 0;
+    if (a->drag_promised) {   /* round 4: the copies have replaced the promise's items by now */
+        fm_drag_free(a->drag_paths, a->drag_types, a->drag_count); a->drag_paths = NULL; a->drag_types = NULL; a->drag_count = 0;
+    }
     int r = drag_data(a, serial);
+    if (!r && a->drag_promised) r = -EINPROGRESS;
     unsigned keys = effect == FM_EFFECT_MOVE ? FM_KEY_SHIFT : effect == FM_EFFECT_COPY ? FM_KEY_CTRL : FM_KEY_ALT;
     unsigned chosen = r ? FM_EFFECT_NONE : drag_evaluate(a, x, y, keys, destination, &allowed);
     drag_highlight(a, 0, -1);
@@ -7799,6 +7813,7 @@ static void drag_refresh(struct files_app *a)
 }
 void files_drag_end(struct files_app *a, unsigned effect)
 {
+    if (zip_drag_end(a, effect)) return;   /* fx-explorerperf round 4: the drop asks for a compressed folder's copies */
     /* A move performed by another window empties this folder later: watch
      * it briefly, as Explorer's change notification would refresh it. */
     if (effect == FM_EFFECT_MOVE) {
@@ -8141,6 +8156,13 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         du_dialog_close(u);
         if (files_navigate(a, FM_COMPUTER)) return -EIO;
     }
+    /* fx-explorerperf round 4: the window's first paint waits for its first listing, at most the Loading grace (a
+     * slower read paints the window with its Loading state then). My Computer's start swung 84-115 ms (T23 twin)
+     * with a race: when the first paint came before the worker's rows the whole window was painted twice (an empty
+     * frame, then 346 kpx more and the publication); Explorer shows a local folder when its enumeration ends
+     * (SFVM_BACKGROUNDENUM is a folder's opt-in) and the desktop keeps a launched window off the screen until its
+     * first frame (desk_client_pending). files_service lifts the hold. */
+    if (a->loading) u->paint_hold = mono_ns() + FILES_LOADING_GRACE_NS;
     if (!a->test) du_timer_start(u,T_MEDIA,1000000000u,1);
     uint64_t end=setup_clock();
     struct du_icon_stats icons; du_icon_snapshot(&icons);

@@ -213,7 +213,8 @@ static int twin_zip_stage(const struct fm_vfs *fs, const char *location, char *c
     struct gate_progress g = {progress, 0}; const struct files_zip_progress wrapped = {&g, gate_update, gate_cancelled, gate_member};
     return files_zip_stage(fs, mapped, names, count, temp, &wrapped, paths, types);
 }
-static unsigned drags, drag_button, drag_count;
+static unsigned drags, drag_button, drag_count, status_effect, status_allowed;
+static void twin_drag_status(struct files_app *a, uint32_t serial, unsigned effect, unsigned allowed) { (void)a; (void)serial; status_effect = effect; status_allowed = allowed; }
 static int twin_drag_begin(struct files_app *a, int button, unsigned count) { (void)a; drags++; drag_button = (unsigned)button; drag_count = count; return 0; }
 /* round 2: the registry service (apps/w32srv) answers HKCR, so every listing reads the file types as on the guest */
 static struct wr_server registry;
@@ -292,6 +293,8 @@ static struct frame turn(void)
     struct frame f = {.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu, .renders = rt_renders - renders};
     while (rt_pop(&m)) {
         if (m.data[1] == DESK_DAMAGE) f.damage_px += desk_get32(m.data + 12) * desk_get32(m.data + 16);
+        if (m.data[1] == DESK_DAMAGE && getenv("DAMAGE_PROFILE"))   /* investigation aid: every damaged rectangle */
+            printf("DAMAGE x=%u y=%u w=%u h=%u\n", desk_get32(m.data + 4), desk_get32(m.data + 8), desk_get32(m.data + 12), desk_get32(m.data + 16));
         for (unsigned k = 0; k < m.fd_count; k++) rt_close(m.fds[k]);
     }
     return f;
@@ -552,16 +555,41 @@ static void zip_out_checks(void)
         wait_jobs();
     }
     check(file_is("/Documents/CopyTo/FILE04.TXT", "Ciuki Amiga 09 345 04\r\n"), "Copy To Folder copies a member out of the archive");
-    /* 4. a drag: the copies are saved for the drop target and the drag begins with the button held */
+    /* 4. a drag: round 4, the items at once (a promise that names them), the copies when the drop asks for them (the
+     * desktop's DRAG_END with the effect), then the data object is the copies */
     select_names("FILE05.TXT", "FILE06.TXT");
     unsigned before = drags;
     struct du_event drag = {.type = DU_EV_DRAG, .id = W_LIST, .key = 1}; drag_start(&app, &drag); wait_jobs();
     char **paths = NULL; char *types = NULL; unsigned count = 0;
+    int named = !fm_drag_load_promise(&app.model.fs, &paths, &types, &count);
+    check(drags == before + 1 && drag_count == 2 && drag_button == 1 && named && count == 2 && types[0] == 'F' && !app.zip_stage_job &&
+          !strcmp(paths[0], "/Documents/RetroRobaCiuki.zip/Amiga/Collection 09/Game 345/FILE05.TXT") &&
+          fm_drag_load(&app.model.fs, &paths, &types, &count) == -EINPROGRESS,
+          "round 4: a drag out of the archive begins at once with its items named, nothing extracted while it moves");
+    if (named) fm_drag_free(paths, types, count);
+    {   /* another Files window under the drag (here the same window on a disk folder): the promise's items are a copy */
+        assert(!files_navigate(&app, "/Documents/CopyTo")); settle();
+        struct du_widget *list = W(&app, W_LIST); int x = list->box.x + list->box.w / 2, y = list->box.y + list->box.h - 8;
+        app.drag_status = twin_drag_status;
+        files_drag_over(&app, 9001, 0, x, y, 0); unsigned plain = status_effect, plain_allowed = status_allowed;
+        files_drag_over(&app, 9001, 0, x, y, FM_KEY_SHIFT); unsigned shifted = status_effect;
+        files_drag_over(&app, 9001, 1, x, y, 0); app.drag_status = NULL;
+        check(plain == FM_EFFECT_COPY && plain_allowed == FM_EFFECT_COPY && shifted == FM_EFFECT_NONE && app.drag_promised,
+              "a Files window evaluates the promised items as a copy (Shift, a move, is refused)");
+        assert(!files_navigate(&app, game)); settle();
+    }
+    files_drag_end(&app, FM_EFFECT_COPY); wait_jobs();
     int loaded = !fm_drag_load(&app.model.fs, &paths, &types, &count);
-    check(drags == before + 1 && drag_count == 2 && drag_button == 1 && loaded && count == 2 && types[0] == 'F' &&
+    check(loaded && count == 2 && types[0] == 'F' &&
           file_is(paths[0], "Ciuki Amiga 09 345 05\r\n") && file_is(paths[1], "Ciuki Amiga 09 345 06\r\n"),
-          "a drag out of the archive offers the extracted copies to the drop target");
+          "its drop asks for the data: the copies are extracted and offered to the drop target");
     if (loaded) fm_drag_free(paths, types, count);
+    files_drag_end(&app, FM_EFFECT_COPY);   /* the desktop's DRAG_END after the drop: nothing more */
+    check(!app.zip_stage_job, "the drag's second DRAG_END (after the drop) starts nothing");
+    select_names("FILE03.TXT", NULL); drag_start(&app, &drag);
+    files_drag_end(&app, FM_EFFECT_NONE); wait_jobs();
+    check(fm_drag_load(&app.model.fs, &paths, &types, &count) == -ENOENT && !app.zip_stage_job,
+          "a drag out of the archive that ends without a drop extracts nothing and removes its data object");
     printf("PERF zip-out clipboard=%u copied_folder=%d copy_to=%d drags=%u\n", app.model.clipboard_count,
            file_is("/Documents/Copied/Game 345/FILE05.TXT", "Ciuki Amiga 09 345 05\r\n"), file_is("/Documents/CopyTo/FILE04.TXT", "Ciuki Amiga 09 345 04\r\n"), drags);
 }
@@ -637,22 +665,27 @@ static void zip_round3_checks(void)
           "Cancel removes the partial copy (every file and folder that copy created)");
     check(file_is("/tmp/Temporary Directory 1 for RetroRobaCiuki.zip/Amiga/Collection 09/KEEP.TXT", "kept"), "Cancel removes nothing else in the Temp folder");
     check(!fm_clipboard_load(other) && !other->clipboard_count && !other->clipboard_pending, "a cancelled copy leaves an empty clipboard, not a promise");
-    /* 4. a drag begins at once (the desktop reads its data object again until the items arrive); a cancelled one ends */
+    /* 4. a drag begins at once with its items; its drop asks for the data: the extraction runs then, with the copy
+     * dialog; the data object stays a promise until the copies are there; a cancelled one is removed */
     assert(!files_navigate(&app, game)); settle();
     select_names("FILE09.TXT", NULL);
-    unsigned before = drags; gate_arm(0);
-    struct du_event drag = {.type = DU_EV_DRAG, .id = W_LIST, .key = 1}; drag_start(&app, &drag); wait_gate();
+    unsigned before = drags;
+    struct du_event drag = {.type = DU_EV_DRAG, .id = W_LIST, .key = 1}; drag_start(&app, &drag);
     char **paths = NULL; char *types = NULL; unsigned count = 0;
-    check(drags == before + 1 && drag_count == 1 && fm_drag_load(&app.model.fs, &paths, &types, &count) == -EINPROGRESS,
-          "a drag out of the archive begins at once with a pending data object");
+    check(drags == before + 1 && drag_count == 1 && !app.zip_stage_job && fm_drag_load(&app.model.fs, &paths, &types, &count) == -EINPROGRESS,
+          "a drag out of the archive begins at once with a pending data object (nothing extracted yet)");
+    gate_arm(0); files_drag_end(&app, FM_EFFECT_COPY); wait_gate(); (void)turn();
+    check(app.zip_stage_job && du_dialog_id(&ui) == D_ZIP_STAGE && fm_drag_load(&app.model.fs, &paths, &types, &count) == -EINPROGRESS,
+          "the drop asks for the data: the copy dialog shows the extraction, the object is still a promise");
     gate_release(); wait_jobs();
     int got = !fm_drag_load(&app.model.fs, &paths, &types, &count);
     check(got && count == 1 && file_is(paths[0], "Ciuki Amiga 09 345 09\r\n"), "the data object becomes the extracted copy when it is ready");
     if (got) fm_drag_free(paths, types, count);
     select_names("FILE10.TXT", NULL);
-    gate_arm(0); drag_start(&app, &drag); wait_gate(); (void)turn();
+    drag_start(&app, &drag);
+    gate_arm(0); files_drag_end(&app, FM_EFFECT_COPY); wait_gate(); (void)turn();
     cancel_dialog(); gate_release(); wait_jobs();
-    check(fm_drag_load(&app.model.fs, &paths, &types, &count) == -ENOENT, "a cancelled drag's data object is removed (the desktop ends the drag)");
+    check(fm_drag_load(&app.model.fs, &paths, &types, &count) == -ENOENT, "a cancelled drag's data object is removed (the desktop ends the drop)");
     app.progress_delay_ns = delay;
     fm_destroy(other); fm_destroy(owner); free(other); free(owner);
 }
@@ -686,12 +719,21 @@ int main(int argc, char **argv)
         uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
         assert(!files_setup(&app, &ui, &vfs, FM_COMPUTER));
         window.configured = 1;
+        if (getenv("TRIP_PROFILE")) printf("PROFILE start setup cpu_ms=%.1f\n", (clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6 * factor);
         clockid_t wclock; assert(!pthread_getcpuclockid(app.worker->thread, &wclock));
         struct frame start = {.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu};
         int shown = 0;
         for (unsigned i = 0; i < 20000 && !shown; i++) {
             if (app.reading || worker_busy()) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); }
+            if (getenv("TRIP_PROFILE")) {   /* investigation aid: the publication alone */
+                struct files_worker *w = app.worker; pthread_mutex_lock(&w->lock); int ready = w->result != NULL; pthread_mutex_unlock(&w->lock);
+                if (ready) { uint64_t c0 = clock_ns(CLOCK_THREAD_CPUTIME_ID); scan_poll(&app); uint64_t c1 = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+                    start.cpu_ns += c1 - c0; printf("PROFILE start scan_poll_ms=%.1f\n", (c1 - c0) / 1e6 * factor); }
+            }
             struct frame f = turn(); start.cpu_ns += f.cpu_ns; start.damage_px += f.damage_px;
+            if (getenv("TRIP_PROFILE") && (f.cpu_ns || f.damage_px))   /* investigation aid: the window start's turns */
+                printf("PROFILE start turn %u ui_ms=%.1f cpu_ms=%.1f kpx=%u renders=%u loading=%d listed=%d count=%u\n", i, ui_us(&f) / 1000.0, f.cpu_ns / 1e6 * factor,
+                       f.damage_px / 1000, f.renders, app.loading, app.listed, app.model.count);
             if (!app.loading && !app.model.path[0] && app.model.count && app.listed) shown = 1;
         }
         assert(shown);

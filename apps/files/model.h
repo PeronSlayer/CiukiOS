@@ -201,6 +201,12 @@ struct fm_model {
      * clipboard holds such a promise (fm_clipboard_load answers -EINPROGRESS, the list is empty); promise: this
      * model's own promise (the clipboard sequence it left, or the host file's token), 0 when none. */
     int clipboard_pending; uint32_t clipboard_promise;
+    /* fx-explorerperf round 4: render_asked: a program asked for the promised CF_HDROP itself (GetClipboardData, the
+     * Clipboard Viewer) and was answered DESK_CLIP_RENDERING: it waits for the files. finish: the files (or the
+     * decline) were rendered into a clipboard that reader held open; the promise's marker is removed when the
+     * clipboard can be opened again (fm_clipboard_finish), with this sequence as the token (0: nothing left);
+     * finish_withdraw: what is left is a withdrawal (empty), not the files. */
+    int clipboard_render_asked, clipboard_finish_withdraw; uint32_t clipboard_finish;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
     /* fx-explorer: installed namespace providers (none in other programs
      * sharing this model) and the items behind the current listing. */
@@ -419,6 +425,9 @@ int fm_clipboard_load(struct fm_model *);
 int fm_clipboard_promise(struct fm_model *, uint32_t token);
 int fm_clipboard_publish(struct fm_model *);
 int fm_clipboard_withdraw(struct fm_model *);
+/* fx-explorerperf round 4: what publish or withdraw left for later (m->clipboard_finish): 0 done or nothing to do,
+ * -EBUSY the clipboard is still held open (call again). */
+int fm_clipboard_finish(struct fm_model *);
 int fm_view_load(struct fm_model *, int *attributes);
 /* fx-sshchk round 5: fm_view_load that also says where the values came from:
  * *registry 1 when the user's registry answered (it held them, or files.view
@@ -477,6 +486,14 @@ int fm_drag_load(const struct fm_vfs *, char ***paths, char **types, unsigned *c
  * desktop keeps the drag loading and reads it again; a drop made meanwhile is made when the items arrive).
  * withdraw removes it when it is still that promise (a cancelled or failed copy: the drag ends). */
 int fm_drag_save_pending(const struct fm_vfs *, uint32_t token);
+/* fx-explorerperf round 4: a drag out of a compressed folder as Windows XP's: the data object is a promise that names
+ * its items ("P <token>", then "<D|F><path>" lines: the archive path and the member, as the drag shows them), so the
+ * desktop draws the drag at once and every target evaluates the drop; the extraction runs when the drop asks for the
+ * data (DRAG_END with an effect), then fm_drag_publish replaces the object with the copies. fm_drag_load still answers
+ * -EINPROGRESS for any promise; fm_drag_load_promise gives its items (-EINPROGRESS: a promise without items, -EALREADY:
+ * the object is already the copies). */
+int fm_drag_save_promise(const struct fm_vfs *, uint32_t token, char *const *paths, const char *types, unsigned count);
+int fm_drag_load_promise(const struct fm_vfs *, char ***paths, char **types, unsigned *count);
 int fm_drag_publish(const struct fm_vfs *, uint32_t token, char *const *paths, const char *types, unsigned count);   /* -ESTALE: no longer that promise */
 int fm_drag_withdraw(const struct fm_vfs *, uint32_t token);
 void fm_drag_free(char **paths, char *types, unsigned count);

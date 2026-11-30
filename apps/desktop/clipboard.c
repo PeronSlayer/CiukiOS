@@ -32,6 +32,7 @@ struct clip_pending {
     uint32_t display_token, display_serial;
     uint64_t deadline;
     int ready, watch;
+    int waiting, wait_sent;   /* fx-explorerperf round 4: the GET waits for an asynchronous render (no deadline); WAIT sent */
     unsigned events, render, get_render;
     uint32_t destroy_token;
 };
@@ -214,6 +215,7 @@ static void clip_tick_locked(struct desktop *d)
         else {
             struct desk_clip_wire r;void *data=NULL;
             int e=request(d,DESK_CLIENTS+1,&s->local.get,NULL,&r,&data);free(data);
+            if(e==-EAGAIN && (r.flags&DESK_CLIP_RENDERING)) s->local.deadline=UINT64_MAX;   /* fx-explorerperf round 4: the owner renders: wait for it */
             if(e==-EAGAIN) {
                 if(r.format!=s->local.get_render) {
                     s->local.get_render=r.format;s->clients[s->local_owner-1].render=r.format;
@@ -243,7 +245,20 @@ static void clip_tick_locked(struct desktop *d)
             if (e==-EAGAIN && p->reply.format!=p->get_render && s->store.owner && s->store.owner<=DESK_CLIENTS) {
                 p->get_render=p->reply.format; s->clients[s->store.owner-1].render=p->reply.format;
             }
-            if (e!=-EAGAIN || d->now_ns>=p->deadline) { if (e==-EAGAIN) p->reply.result=-ETIMEDOUT; p->deadline=0; p->ready=1; }
+            /* fx-explorerperf round 4: the owner answered RENDERING (a shell data object extracting files): the GET waits
+             * for its data with no limit of ours, as GetClipboardData and IDataObject::GetData wait for the owner; a
+             * decline or the owner's end (clip_disconnect drops its promises) answers it. The requester is told once
+             * (WAIT), so it lifts its own reply limit. */
+            if (e==-EAGAIN && (p->reply.flags&DESK_CLIP_RENDERING) && !p->waiting) { p->waiting=1; p->wait_sent=0; }
+            if (e!=-EAGAIN || (d->now_ns>=p->deadline && !p->waiting)) {
+                if (e==-EAGAIN) p->reply.result=-ETIMEDOUT;
+                p->deadline=0; p->ready=1; p->waiting=0;
+            }
+        }
+        if (p->waiting && !p->wait_sent && p->deadline) {
+            struct desk_clip_wire event={.kind=DESK_CLIP_WAIT,.op=DESK_CLIP_GET,.serial=p->get.serial,.format=p->get.format,
+                                         .token=s->store.token,.sequence=s->store.sequence};
+            if (send_event(d,i,&event,NULL)) p->wait_sent=1;
         }
         if (p->events&(1u<<DESK_CLIP_DESTROY)) {
             struct desk_clip_wire event={.kind=DESK_CLIP_DESTROY,.token=p->destroy_token,.sequence=s->store.sequence};

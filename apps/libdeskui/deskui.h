@@ -867,6 +867,11 @@ struct du_ui {
      * built in its place (du_dialog_nest's DU_DIALOG_REFUSED); NULL
      * otherwise. The toolkit puts it back before it handles anything else. */
     struct du_dialog_level *dialog_parked;
+    /* fx-explorerperf round 4 (appended last): no paint of the main window before this CLOCK_MONOTONIC time (0: none).
+     * A window whose first contents are milliseconds away (Files' first folder listing) is shown once, with them,
+     * instead of a frame without them repainted at once (Explorer shows a local folder when its enumeration ends,
+     * SFVM_BACKGROUNDENUM); the owner clears it when the contents are there; du_window_wait wakes at it. */
+    uint64_t paint_hold;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }

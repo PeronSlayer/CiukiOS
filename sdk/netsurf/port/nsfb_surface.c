@@ -115,6 +115,8 @@ static int clipboard_rpc(void *ctx,struct desk_clip_wire *w,const void *data,
         if(got!=1) { ciuki_browser_mark_closed(s,"clipboard-channel",got?errno:0);error=-EIO;break; }
         if(p.opcode==DESK_V3_CLIPBOARD_EVENT) {
             du_clip_observe(p.clip.sequence);
+            /* fx-explorerperf round 4: the owner renders asynchronously: wait for it without the 3 s limit */
+            if(p.clip.kind==DESK_CLIP_WAIT && p.clip.serial==w->serial)deadline=UINT64_MAX;
             if(p.clip.kind==DESK_CLIP_REPLY && p.clip.serial==w->serial) {
                 *reply=p.clip;done=1;error=reply->result;
                 if(reply->op!=w->op)error=-EIO;
