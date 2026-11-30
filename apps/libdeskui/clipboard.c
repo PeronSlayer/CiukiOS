@@ -29,7 +29,7 @@ void du_clip_event(const struct desk_clip_wire *w)
          * the clipboard (nothing to decline then). */
         if (!answered && w->format) {
             struct desk_clip_wire decline={.op=DESK_CLIP_PUT,.format=w->format,.flags=DESK_CLIP_RENDERED},r; void *out=NULL;
-            if (!du_clip_call(&decline,NULL,&r,&out)) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==w->format) promises[i]=0;
+            (void)du_clip_call(&decline,NULL,&r,&out);   /* round 6 (lead decision 3): the promise stays listed, as on Windows */
             free(out);
         }
         answering=outer_format; answered=outer_answered;
@@ -113,14 +113,14 @@ int du_clip_render_later(unsigned f)
     int e=du_clip_call(&w,NULL,&r,&out); free(out); return e;
 }
 /* fx-explorerperf round 4: the asynchronous render's result, without opening the clipboard (a reader may hold it
- * open while it waits, as WM_RENDERFORMAT's SetClipboardData); zero bytes declines (the format goes). The clipboard
+ * open while it waits, as WM_RENDERFORMAT's SetClipboardData); zero bytes declines (round 6: the format stays listed). The clipboard
  * sequence after it, or 0 on an error. */
 int du_clip_render_put(unsigned f, const void *data, uint32_t n, uint32_t *sequence)
 {
     struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=f,.bytes=n,.flags=DESK_CLIP_RENDERED},r; void *out=NULL;
     answer_note(f);
     int e=du_clip_call(&w,data,&r,&out); free(out);
-    if (!e) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==f) promises[i]=0;
+    if (!e && n) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==f) promises[i]=0;   /* round 6: a decline keeps it */
     if (sequence) *sequence=e ? 0 : r.sequence;
     return e;
 }

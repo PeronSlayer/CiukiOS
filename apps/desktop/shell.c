@@ -150,6 +150,8 @@ static int drop_lit(const struct desktop *d, int k);
 static void dnd_commit(struct desktop *d, unsigned effect);
 static void dnd_finish(struct desktop *d, unsigned performed);   /* fx-explorerperf round 3 */
 static void dnd_defer(struct desktop *d, unsigned effect);        /* fx-explorerperf round 4 */
+/* fx-explorerperf round 6: a compressed (zipped) folder, by its name as Windows XP's shell registers it (.zip) */
+static int zip_icon_path(const char *path) { const char *dot = strrchr(path, '.'); return dot && !strcasecmp(dot, ".zip"); }
 static void draw_band(struct desktop *d, struct desk_box clip);
 static void draw_drag_image(struct desktop *d, struct desk_box clip);
 static int selection_sync(struct desktop *d);
@@ -4894,6 +4896,14 @@ static void dnd_evaluate(struct desktop *d)
             } else if (g->count && (k == 1 || entry_dir || (ic->action == SH_ACT_LAUNCH && !strcmp(ic->program, "files") && ic->argument[0] == '/'))) {
                 kind = SH_DROP_ICON; target = k; allowed = g->source_allowed;
                 snprintf(destination, sizeof(destination), "%s", ic->argument);
+            } else if (g->count && icon_is_entry(d,k) && d->sh.folder->model.entries[k-3].meta.type==FM_FILE && zip_icon_path(ic->argument)) {
+                /* fx-explorerperf round 6: a compressed (zipped) folder's icon takes dropped items as a folder does
+                 * (Windows XP, KB 306531): a copy, or a move on its volume or with Shift; never a compressed folder's own
+                 * items, the archive itself or a shell object */
+                kind = SH_DROP_ZIP; target = k; snprintf(destination, sizeof(destination), "%s", ic->argument);
+                allowed = g->promised || volume_optical(d, fm_volume(ic->argument)) ? 0 : g->source_allowed & (FM_EFFECT_COPY | FM_EFFECT_MOVE);
+                for (unsigned i = 0; i < g->count && allowed; i++)
+                    if (g->types[i] == 'S' || fm_same_path(g->paths[i], ic->argument) || fm_beneath(ic->argument, g->paths[i])) allowed = 0;
             } else if (g->count && (icon_is_entry(d,k) || ic->action==SH_ACT_WIN32_LINK)) {
                 if (g->resolved_icon==k) {
                     kind=g->resolved_kind; target=k;
@@ -4944,13 +4954,18 @@ static void dnd_evaluate(struct desktop *d)
             if (effect && fm_drop_check(g->paths, g->count, destination, effect)) effect = FM_EFFECT_NONE;
         }
         if (kind==SH_DROP_PROGRAM) effect=FM_EFFECT_COPY;
-        if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
+        if (kind==SH_DROP_ZIP) {   /* fx-explorerperf round 6: as into a folder; a compressed folder takes no shortcut */
+            effect = fm_drop_paths_effect(g->paths, g->types, g->count, destination, g->keys, allowed);
+            if (effect == FM_EFFECT_LINK) effect = FM_EFFECT_NONE;
+        }
+        if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM || kind==SH_DROP_ZIP) && effect) drop_index = target;
     }
     allowed &= g->source_allowed; effect &= allowed;
     /* fx-explorerperf round 5: a plain drag out of a compressed folder copies (an extraction); Shift moves; the Recycle Bin
      * takes none of its items (an archive's members are deleted in its own window, permanently) */
     if (g->promised && kind == SH_DROP_TRASH) effect = FM_EFFECT_NONE, allowed = 0;
-    else if (g->promised && effect == FM_EFFECT_MOVE && !(g->keys & FM_KEY_SHIFT) && (allowed & FM_EFFECT_COPY)) effect = FM_EFFECT_COPY;
+    else if (g->promised && !(kind == SH_DROP_FILES && target == g->source) &&   /* round 6: the source window's own answer stands */
+             effect == FM_EFFECT_MOVE && !(g->keys & FM_KEY_SHIFT) && (allowed & FM_EFFECT_COPY)) effect = FM_EFFECT_COPY;
     if (kind != g->kind || target != g->target) {
         g->folder_hover_ns = d->now_ns;
         g->folder_opened = 0;
@@ -5239,6 +5254,17 @@ static void dnd_commit(struct desktop *d, unsigned effect)
 {
     struct sh_dnd *g = &d->sh.dnd;
     if (!g->active) return;
+    if (g->virtual_items && !g->rendering && effect && (effect & g->allowed) == effect && g->kind == SH_DROP_FILES &&
+        g->target >= 0 && g->target == g->source && files_target(d, g->target)) {
+        /* fx-explorerperf round 6: a compressed folder's items dropped in its own window (another folder of the same
+         * archive): the window moves or copies the members inside the archive, so the drop needs no data (Windows XP's
+         * compressed folder takes its own data object as it is); the promise is withdrawn by the window */
+        int x = g->menu ? g->menu_x : d->mouse_x, y = g->menu ? g->menu_y : d->mouse_y;
+        struct desk_box b = desk_content(&d->clients[g->target]);
+        uint32_t w[4] = {g->serial, (uint32_t)(x - b.x), (uint32_t)(y - b.y), effect};
+        dnd_send(d, g->target, DESK_DRAG_DROP, 20, w, 4);
+        dnd_finish(d, effect); return;
+    }
     if (g->virtual_items && !g->rendering && effect && (effect & g->allowed) == effect &&
         (g->kind == SH_DROP_DESKTOP || g->kind == SH_DROP_ICON || g->kind == SH_DROP_FILES || g->kind == SH_DROP_APP || g->kind == SH_DROP_PROGRAM)) {
         dnd_defer(d, effect); return;   /* fx-explorerperf round 4: the drop asks for the promised data */
@@ -5295,6 +5321,16 @@ static void dnd_commit(struct desktop *d, unsigned effect)
             free(record);
         }
         if (r<0) desk_shell_notify_error(d,_("Cannot open dropped items"),r); else performed=FM_EFFECT_COPY;
+        break;
+    }
+    case SH_DROP_ZIP: {
+        /* fx-explorerperf round 6: Files compresses the items into the archive, with the copy progress dialog and
+         * Explorer's replace question (a Files window opens on the archive's folder, as Copy To and Send To do) */
+        int r = g->items && g->target >= 0 && g->target < d->sh.icon_count ?
+                desk_folder_zip_handoff(d, g->items, g->count, d->sh.icons[g->target].argument, effect == FM_EFFECT_MOVE) : -ESTALE;
+        if (r == -EBUSY) desk_shell_message(d, _("Desktop"), _("Another file operation is in progress.\nTry again when it has finished."), 1);
+        else if (r) desk_shell_notify_error(d, _("Desktop"), r);
+        else performed = effect;
         break;
     }
     case SH_DROP_APP:

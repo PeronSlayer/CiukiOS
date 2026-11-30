@@ -13,9 +13,7 @@
  * Folder (the registry's ShellNew Data, apps/w32srv/defaults.c). Every change runs files_zip_update (zip_write.inc) on
  * a thread of its own with the standard progress dialog (after the delay every copy waits) and Cancel; the archive is
  * rewritten to a temporary file beside it and replaced only when complete, so a Cancel, a full disk or a power cut
- * leaves it as it was. One change at a time per window. A name already in the archive asks Explorer's question
- * ("This folder already contains a file named ...: Would you like to replace the existing file?"); Yes replaces every
- * clashing file of the request.
+ * leaves it as it was. One change at a time per window.
  *
  * Delete-on-paste (Microsoft Learn, Handling Shell Data Transfer Scenarios, "Delete-on-paste" and "Optimized and
  * unoptimized move": the target copies the data and the source deletes the originals once told the move was made):
@@ -23,13 +21,26 @@
  * away. Their disappearance is the notification here: the window that made them watches them every
  * ZIP_WATCH_NS and removes the members whose copies the target took (one rewrite once nothing changed for one
  * period). A target that only copies leaves the copies, and the members stay, as Windows leaves them.
+ *
+ * Round 6 (lead decisions, 2026-11-30): the replace question is Explorer's, for each item that clashes, asked during
+ * the change (Yes, Yes to All, No, Cancel; zip_ui.inc's worker question); the delete question uses Windows' terms
+ * (Confirm File Delete, Confirm Folder Delete, Confirm Multiple File Delete) in our own words; a drag between folders
+ * of the same archive moves the items inside it (Ctrl copies), one rewrite with the compressed bytes as they are
+ * (ZIP_EDIT_RELOCATE); File > Add a Password and Remove Password (KB 306531: "On the File menu, click Add a Password",
+ * a Password box and a Confirm Password box; the traditional PKWARE encryption, APPNOTE 6.1; files added later are not
+ * protected) are ZIP_EDIT_ENCRYPT and ZIP_EDIT_DECRYPT; Password Needed (zip_ui.inc) when a protected member is opened,
+ * copied, moved or extracted. Archive changes record no Undo: Explorer's Undo is SHFileOperation's FOF_ALLOWUNDO record
+ * of file system operations ("If the source file parameter does not contain fully qualified path and file names, this
+ * flag is ignored", SHFILEOPSTRUCT), which a compressed folder's own namespace does not use; Files' Undo keeps the last
+ * file system operation, as Explorer's does.
  * Record, one stderr line per change:
- *   [files] zip-edit pid=<pid> kind=<delete|rename|mkdir|add|move-in|create|move-out> items=<n> error=<e>
- *           worker_us=<us> removed=<n> added=<n> written=<0|1> shown=<0|1> */
-enum { ZIP_EDIT_DELETE = 1, ZIP_EDIT_RENAME, ZIP_EDIT_MKDIR, ZIP_EDIT_ADD, ZIP_EDIT_CREATE, ZIP_EDIT_MOVE_OUT };
+ *   [files] zip-edit pid=<pid> kind=<delete|rename|mkdir|add|move-in|create|move-out|move|copy|add-password|
+ *           remove-password> items=<n> error=<e> worker_us=<us> removed=<n> added=<n> written=<0|1> shown=<0|1>
+ *           appended=<0|1> skipped=<n> questions=<n> reads=<n> read_bytes=<n> writes=<n> write_bytes=<n> */
+enum { ZIP_EDIT_DELETE = 1, ZIP_EDIT_RENAME, ZIP_EDIT_MKDIR, ZIP_EDIT_ADD, ZIP_EDIT_CREATE, ZIP_EDIT_MOVE_OUT,
+       ZIP_EDIT_RELOCATE, ZIP_EDIT_ENCRYPT, ZIP_EDIT_DECRYPT };   /* RELOCATE, ENCRYPT, DECRYPT: round 6 */
 #define D_ZIP_EDIT 7467
 #define D_ZIP_DELETE 7468
-#define D_ZIP_REPLACE 7469
 #define ZIP_WATCH_NS 500000000ull
 #define ZIP_WATCH_STATS 32u   /* stats of the watched copies per period: a large Cut never costs the UI thread more */
 struct files_zip_edit_job {
@@ -42,9 +53,11 @@ struct files_zip_edit_job {
     struct fm_vfs fs;
     int (*update)(const struct fm_vfs *, const char *, struct files_zip_edit *, const struct files_zip_progress *);
     char archive[FM_PATH], folder[FM_PATH], rename_from[FM_PATH], rename_to[FM_NAME], mkdir[FM_NAME];
-    char **remove, **add; unsigned remove_count, add_count;
-    unsigned flags; int kind, consume;
+    char **remove, **add, **relocate; unsigned remove_count, add_count, relocate_count;   /* relocate: round 6 */
+    char password[FM_NAME];              /* round 6: ENCRYPT / DECRYPT (cleared when the job goes) */
+    unsigned flags, questions; int kind, consume;
     struct files_zip_edit edit;          /* the worker's result */
+    struct files_zip_question q;         /* round 6: the replace question per item (zip_ui.inc) */
     struct du_ui *ui;
     uint64_t started_ns, worker_us, drawn_ns;   /* UI-owned from here */
     int shown;
@@ -55,7 +68,8 @@ static void zip_strings_free(char **v, unsigned n) { for (unsigned i = 0; i < n;
 static void zip_edit_free(struct files_zip_edit_job *j)
 {
     if (!j) return;
-    zip_strings_free(j->remove, j->remove_count); zip_strings_free(j->add, j->add_count); free(j);
+    zip_strings_free(j->remove, j->remove_count); zip_strings_free(j->add, j->add_count); zip_strings_free(j->relocate, j->relocate_count);
+    zip_secret_clear(j->password, sizeof(j->password)); free(j);
 }
 static char **zip_strings_copy(char *const *v, unsigned n)
 {
@@ -97,17 +111,27 @@ static int zip_edit_cancelled(void *ctx)
 {
     struct files_zip_edit_job *j = ctx; pthread_mutex_lock(&j->lock); int c = j->cancel; pthread_mutex_unlock(&j->lock); return c;
 }
+/* round 6: Explorer's question for an item that clashes, asked of the window while the worker waits */
+static int zip_edit_replace(void *ctx, const char *name, int folder, const struct fm_meta *existing, const struct fm_meta *incoming)
+{
+    struct files_zip_edit_job *j = ctx;
+    pthread_mutex_lock(&j->lock); j->questions++; pthread_mutex_unlock(&j->lock);
+    return zip_question_ask(&j->q, ZIP_ASK_REPLACE, name, folder, existing, incoming);
+}
 static void *zip_edit_thread(void *ctx)
 {
     struct files_zip_edit_job *j = ctx;
-    const struct files_zip_progress progress = {j, zip_edit_update, zip_edit_cancelled, zip_edit_member};
+    const struct files_zip_progress progress = {j, zip_edit_update, zip_edit_cancelled, zip_edit_member, zip_edit_replace, NULL};
     struct files_zip_edit e = {.folder = j->folder, .remove = j->remove, .remove_count = j->remove_count,
                                .rename_from = j->rename_from[0] ? j->rename_from : NULL, .rename_to = j->rename_to,
-                               .mkdir = j->mkdir[0] ? j->mkdir : NULL, .add = j->add, .add_count = j->add_count, .flags = j->flags};
+                               .mkdir = j->mkdir[0] ? j->mkdir : NULL, .add = j->add, .add_count = j->add_count,
+                               .relocate = j->relocate, .relocate_count = j->relocate_count,
+                               .password = j->password[0] ? j->password : NULL, .flags = j->flags};
     uint64_t t0 = mono_ns();
     int error = j->update(&j->fs, j->archive, &e, &progress);
     pthread_mutex_lock(&j->lock);
-    j->edit = e; j->edit.folder = NULL; j->edit.remove = j->edit.add = NULL; j->edit.rename_from = j->edit.rename_to = j->edit.mkdir = NULL;
+    j->edit = e; j->edit.folder = NULL; j->edit.remove = j->edit.add = j->edit.relocate = NULL; j->edit.password = NULL;
+    j->edit.rename_from = j->edit.rename_to = j->edit.mkdir = NULL;
     j->error = error; j->worker_us = (mono_ns() - t0) / 1000u; j->done = 1;
     pthread_mutex_unlock(&j->lock);
     du_wake(j->ui);
@@ -115,7 +139,8 @@ static void *zip_edit_thread(void *ctx)
 }
 static enum fm_job_kind zip_edit_dialog_kind(const struct files_zip_edit_job *j)
 {
-    return j->kind == ZIP_EDIT_DELETE || j->kind == ZIP_EDIT_MOVE_OUT ? FM_DELETE : (j->flags & FILES_ZIP_MOVE) ? FM_MOVE : FM_COPY;
+    return j->kind == ZIP_EDIT_DELETE || j->kind == ZIP_EDIT_MOVE_OUT ? FM_DELETE :
+           (j->flags & FILES_ZIP_MOVE) || (j->kind == ZIP_EDIT_RELOCATE && !(j->flags & FILES_ZIP_COPY)) ? FM_MOVE : FM_COPY;
 }
 /* The progress dialog, after the delay every copy waits and no more often than ZIP_REDRAW_NS. */
 static void zip_edit_progress(struct files_app *a, int force)
@@ -149,8 +174,9 @@ static int zip_edit_launch(struct files_app *a, struct files_zip_edit_job *j)
     j->fs = a->model.fs; j->update = a->zip_update; j->ui = a->ui; j->started_ns = job_now();
     int rc = pthread_mutex_init(&j->lock, NULL);
     if (rc) { zip_edit_free(j); return -rc; }
+    if ((rc = -zip_question_init(&j->q, &j->lock, &j->cancel, a->ui, j->archive))) { pthread_mutex_destroy(&j->lock); zip_edit_free(j); return -rc; }
     rc = pthread_create(&j->thread, NULL, zip_edit_thread, j);
-    if (rc) { pthread_mutex_destroy(&j->lock); zip_edit_free(j); return -rc; }
+    if (rc) { zip_question_destroy(&j->q); pthread_mutex_destroy(&j->lock); zip_edit_free(j); return -rc; }
     a->zip_edit_job = j;
     zip_edit_progress(a, 0);
     return 0;
@@ -162,10 +188,13 @@ static struct files_zip_edit_job *zip_edit_new(int kind, const char *archive, co
     snprintf(j->archive, sizeof(j->archive), "%s", archive); snprintf(j->folder, sizeof(j->folder), "%s", folder ? folder : "");
     return j;
 }
-static const char *zip_edit_name(int kind)
+static const char *zip_edit_name(const struct files_zip_edit_job *j)
 {
+    int kind = j->kind;
     return kind == ZIP_EDIT_DELETE ? "delete" : kind == ZIP_EDIT_RENAME ? "rename" : kind == ZIP_EDIT_MKDIR ? "mkdir" :
-           kind == ZIP_EDIT_ADD ? "add" : kind == ZIP_EDIT_CREATE ? "create" : "move-out";
+           kind == ZIP_EDIT_ADD ? ((j->flags & FILES_ZIP_MOVE) ? "move-in" : "add") : kind == ZIP_EDIT_CREATE ? "create" :
+           kind == ZIP_EDIT_RELOCATE ? ((j->flags & FILES_ZIP_COPY) ? "copy" : "move") : kind == ZIP_EDIT_ENCRYPT ? "add-password" :
+           kind == ZIP_EDIT_DECRYPT ? "remove-password" : "move-out";
 }
 static void zip_edit_error(struct files_app *a, const struct files_zip_edit_job *j, int error)
 {
@@ -185,6 +214,13 @@ static void zip_edit_error(struct files_app *a, const struct files_zip_edit_job 
     } else if (error == -EINVAL && j->add_count) {
         snprintf(what, sizeof(what), _("Cannot copy %s: The compressed folder cannot contain itself."), item);
         du_message(a->ui, D_ERROR, _("Error Copying File or Folder"), what, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+    } else if (error == -EINVAL && j->kind == ZIP_EDIT_RELOCATE) {   /* round 6: a folder into itself, as Explorer refuses it */
+        snprintf(what, sizeof(what), _("Cannot move %s: The destination folder is a subfolder of the source folder."), item);
+        du_message(a->ui, D_ERROR, _("Error Moving File or Folder"), what, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+    } else if (j->kind == ZIP_EDIT_DECRYPT && error == -EACCES) {   /* round 6: Remove Password with a wrong password */
+        du_message(a->ui, D_ERROR, _("Remove Password"), _("The password is not correct. The files are still protected."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+    } else if (j->kind == ZIP_EDIT_ENCRYPT && error == -EEXIST) {
+        du_message(a->ui, D_ERROR, _("Add Password"), _("Files of this compressed (zipped) folder are protected by a password already. Remove the password first."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
     } else zip_error_box(a, error);
 }
 /* files_service: the change ended, or its dialog is due. */
@@ -195,23 +231,22 @@ static void zip_edit_tick(struct files_app *a)
     struct files_zip_edit_job *j = a->zip_edit_job;
     if (!j) return;
     pthread_mutex_lock(&j->lock); int done = j->done; pthread_mutex_unlock(&j->lock);
-    if (!done) { zip_edit_progress(a, 0); return; }
-    pthread_join(j->thread, NULL); pthread_mutex_destroy(&j->lock);
+    if (!done) {
+        zip_question_show(a, &j->q, D_ZIP_EDIT);   /* round 6: Explorer's replace question, item by item */
+        if (a->zip_question != &j->q) zip_edit_progress(a, 0);
+        return;
+    }
+    pthread_join(j->thread, NULL);
+    if (a->zip_question == &j->q) { du_dialog_close(a->ui); a->zip_question = NULL; }
+    zip_question_destroy(&j->q); pthread_mutex_destroy(&j->lock);
     a->zip_edit_job = NULL;
     if (du_dialog_id(a->ui) == D_ZIP_EDIT) du_dialog_close(a->ui);
     int error = j->error;
-    fprintf(stderr, "[files] zip-edit pid=%u kind=%s items=%u error=%d worker_us=%llu removed=%u added=%u written=%d shown=%d\n",
-            (unsigned)getpid(), j->kind == ZIP_EDIT_ADD && (j->flags & FILES_ZIP_MOVE) ? "move-in" : zip_edit_name(j->kind),
-            j->remove_count + j->add_count + (j->rename_from[0] || j->mkdir[0]), -error, (unsigned long long)j->worker_us,
-            j->edit.removed, j->edit.added, j->edit.written, j->shown);
-    if (error == -EEXIST && (j->kind == ZIP_EDIT_ADD) && j->edit.conflict[0] && !(j->flags & FILES_ZIP_REPLACE)) {
-        /* Explorer's question; Yes runs the request again, replacing (zip_edit_dialog_result) */
-        char text[DU_DIALOG_TEXT];
-        snprintf(text, sizeof(text), _("This folder already contains a file named '%.120s'.\n\nWould you like to replace the existing file?"), j->edit.conflict);
-        a->zip_edit_retry = j;
-        du_message(a->ui, D_ZIP_REPLACE, _("Confirm File Replace"), text, DU_DLG_ICON_QUESTION, yes_no, 2, 0, 1);
-        return;
-    }
+    fprintf(stderr, "[files] zip-edit pid=%u kind=%s items=%u error=%d worker_us=%llu removed=%u added=%u written=%d shown=%d appended=%d "
+            "skipped=%u questions=%u reads=%u read_bytes=%llu writes=%u write_bytes=%llu\n",
+            (unsigned)getpid(), zip_edit_name(j), j->remove_count + j->add_count + j->relocate_count + (j->rename_from[0] || j->mkdir[0]),
+            -error, (unsigned long long)j->worker_us, j->edit.removed, j->edit.added, j->edit.written, j->shown, j->edit.appended,
+            j->edit.skipped, j->questions, j->edit.reads, (unsigned long long)j->edit.read_bytes, j->edit.writes, (unsigned long long)j->edit.write_bytes);
     folder_cache_clear(a);
     if (error && error != -ECANCELED) zip_edit_error(a, j, error);
     if (!error && j->edit.move_error) { char what[FM_NAME + 80]; snprintf(what, sizeof(what), _("Cannot delete %s:"), fm_basename(j->add[0])); error_box(a, _("Error Moving File or Folder"), what, j->edit.move_error); }
@@ -234,21 +269,31 @@ static int zip_edit_dialog_result(struct files_app *a, const struct du_event *e)
 {
     if (e->id == D_ZIP_EDIT) {   /* Cancel: the dialog stays until the worker has ended; the archive is as it was */
         struct files_zip_edit_job *j = a->zip_edit_job;
-        if (j) { pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock); zip_edit_progress(a, 1); }
+        if (j) { pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock); zip_question_wake(a, &j->q); zip_edit_progress(a, 1); }
         return 1;
     }
-    if (e->id == D_ZIP_REPLACE) {
-        struct files_zip_edit_job *j = a->zip_edit_retry; a->zip_edit_retry = NULL;
-        if (!j) return 1;
-        if (e->index) { zip_edit_free(j); scan_submit(a, SCAN_REFRESH, NULL, 0); return 1; }
-        struct files_zip_edit_job *again = zip_edit_new(j->kind, j->archive, j->folder);
-        int r = -ENOMEM;
-        if (again && (again->add = zip_strings_copy(j->add, j->add_count))) {
-            again->add_count = j->add_count; again->flags = j->flags | FILES_ZIP_REPLACE; again->consume = j->consume;
-            r = zip_edit_launch(a, again);
-        } else zip_edit_free(again);
-        if (r) zip_edit_error(a, j, r);
-        zip_edit_free(j);
+    if (zip_question_result(a, e)) return 1;   /* round 6: the replace question or Password Needed of a worker */
+    if (e->id == D_ZIP_ADD_PASSWORD || e->id == D_ZIP_REMOVE_PASSWORD || e->id == D_ZIP_OPEN_PASSWORD) {
+        /* round 6: File > Add a Password / Remove Password, and Password Needed for a member being opened */
+        int purpose = a->zip_password_for; a->zip_password_for = 0;
+        char target[FM_PATH]; snprintf(target, sizeof(target), "%s", a->zip_password_target); a->zip_password_target[0] = 0;
+        int ok = e->index == 0 && a->zip_secret[0];
+        if (ok && purpose == ZIP_PASSWORD_OPEN && e->id == D_ZIP_OPEN_PASSWORD) {
+            char archive[FM_PATH]; int r = zip_archive_of(target, archive);
+            if (!r && a->zip_password) r = a->zip_password(archive, a->zip_secret);
+            if (!r) r = scan_submit(a, SCAN_ZIP_OPEN, target, 0);   /* the member opens again with the password */
+            if (r) zip_error_box(a, r);
+        } else if (ok && (purpose == ZIP_PASSWORD_ADD || purpose == ZIP_PASSWORD_REMOVE)) {
+            struct files_zip_edit_job *j = zip_edit_new(purpose == ZIP_PASSWORD_ADD ? ZIP_EDIT_ENCRYPT : ZIP_EDIT_DECRYPT, target, "");
+            int r = -ENOMEM;
+            if (j) {
+                snprintf(j->password, sizeof(j->password), "%s", a->zip_secret);
+                j->flags = purpose == ZIP_PASSWORD_ADD ? FILES_ZIP_ENCRYPT : FILES_ZIP_DECRYPT;
+                r = zip_edit_launch(a, j);
+            }
+            if (r && r != -EBUSY) zip_error_box(a, r);
+        }
+        zip_secret_clear(a->zip_secret, sizeof(a->zip_secret));
         return 1;
     }
     if (e->id == D_ZIP_DELETE) {
@@ -274,7 +319,23 @@ static int zip_edit_dialog_result(struct files_app *a, const struct du_event *e)
     }
     return 0;
 }
-/* Delete: the permanent delete's confirmation (an archive has no Recycle Bin), then the members go. */
+/* round 6 (lead decision 5): the delete question in Windows' terms (Confirm File Delete, Confirm Folder Delete, Confirm
+ * Multiple File Delete; a compressed (zipped) folder; the Recycle Bin), our own sentences: an archive has no Recycle
+ * Bin, so the members go for good. */
+static void zip_delete_prompt(unsigned count, int folder, const char *name, char *title, size_t title_size, char *text, size_t text_size)
+{
+    if (count > 1) {
+        snprintf(title, title_size, "%s", _("Confirm Multiple File Delete"));
+        snprintf(text, text_size, _("Delete these %u items from this compressed (zipped) folder?\n\nThey are removed for good: items of a compressed folder do not go to the Recycle Bin."), count);
+    } else if (folder) {
+        snprintf(title, title_size, "%s", _("Confirm Folder Delete"));
+        snprintf(text, text_size, _("Delete the folder '%.120s' and everything in it from this compressed (zipped) folder?\n\nIt is removed for good: items of a compressed folder do not go to the Recycle Bin."), name);
+    } else {
+        snprintf(title, title_size, "%s", _("Confirm File Delete"));
+        snprintf(text, text_size, _("Delete '%.120s' from this compressed (zipped) folder?\n\nIt is removed for good: items of a compressed folder do not go to the Recycle Bin."), name);
+    }
+}
+/* Delete: the confirmation, then the members go. */
 static int zip_edit_delete(struct files_app *a)
 {
     char **names = NULL, *types = NULL; unsigned n = 0;
@@ -283,8 +344,8 @@ static int zip_edit_delete(struct files_app *a)
     zip_strings_free(a->zip_delete_names, a->zip_delete_count);
     a->zip_delete_names = names; a->zip_delete_count = n;
     snprintf(a->zip_delete_location, sizeof(a->zip_delete_location), "%s", a->model.path);
-    char title[64], text[FM_NAME + 200];
-    rb_delete_prompt(n, n == 1 && types[0] == 'D', names[0], 0, title, sizeof(title), text, sizeof(text));
+    char title[64], text[FM_NAME + 300];
+    zip_delete_prompt(n, n == 1 && types[0] == 'D', names[0], title, sizeof(title), text, sizeof(text));
     free(types);
     du_message(a->ui, D_ZIP_DELETE, title, text, DU_DLG_ICON_WARNING, yes_no, 2, 0, 1);
     return 0;
@@ -355,9 +416,53 @@ static int zip_edit_sendto(struct files_app *a, char *const *paths, unsigned n)
     j->add_count = n; j->flags = FILES_ZIP_CREATE;
     return zip_edit_launch(a, j);
 }
+/* round 6: a drag between folders of the same archive (files_drag_drop): members (paths inside the archive) move into
+ * the folder `destination` (a location), or are copied there (Ctrl), in one rewrite. */
+static int zip_edit_relocate(struct files_app *a, char *const *members, unsigned n, const char *destination, int copy)
+{
+    if (!n) return 0;
+    char archive[FM_PATH], folder[FM_PATH]; int e = zip_edit_split(destination, archive, folder);
+    if (e) { zip_error_box(a, e); return e; }
+    struct files_zip_edit_job *j = zip_edit_new(ZIP_EDIT_RELOCATE, archive, folder);
+    if (!j || !(j->relocate = zip_strings_copy(members, n))) { zip_edit_free(j); zip_error_box(a, -ENOMEM); return -ENOMEM; }
+    j->relocate_count = n; j->flags = copy ? FILES_ZIP_COPY : 0;
+    job_record("[files] zip-relocate items=%u copy=%d", n, copy);
+    e = zip_edit_launch(a, j);
+    if (e) zip_error_box(a, e);
+    return e;
+}
+/* round 6: File > Add a Password and Remove Password (KB 306531). Remove Password asks for the password unless one is
+ * kept for the archive (Explorer keeps a ZIP's password for the session: Raymond Chen, 2025-09-02). */
+static int zip_password_command(struct files_app *a, int id)
+{
+    char archive[FM_PATH], folder[FM_PATH]; int e = zip_edit_split(a->model.path, archive, folder);
+    if (e) return e;
+    int state = a->zip_protected ? a->zip_protected(a->model.path) : -ENOSYS;
+    if (state < 0) return state;
+    a->zip_password_for = id == C_ZIP_ADD_PASSWORD ? ZIP_PASSWORD_ADD : ZIP_PASSWORD_REMOVE;
+    snprintf(a->zip_password_target, sizeof(a->zip_password_target), "%s", archive);
+    if (id == C_ZIP_ADD_PASSWORD)
+        return zip_password_dialog(a, D_ZIP_ADD_PASSWORD, _("Add Password"),
+            _("Type a password for the files of this compressed (zipped) folder, then type it again to confirm it.\nFiles added to the folder later are not protected."), 1);
+    if (a->zip_password && a->zip_password(archive, NULL) == 1) {   /* kept: no question */
+        a->zip_password_for = 0; a->zip_password_target[0] = 0;
+        struct files_zip_edit_job *j = zip_edit_new(ZIP_EDIT_DECRYPT, archive, "");
+        if (!j) return -ENOMEM;
+        j->flags = FILES_ZIP_DECRYPT;
+        return zip_edit_launch(a, j);
+    }
+    return zip_password_dialog(a, D_ZIP_REMOVE_PASSWORD, _("Remove Password"),
+        _("Type the password of this compressed (zipped) folder. Its files will then no longer be protected."), 0);
+}
 /* command(): the writing commands of a compressed folder's window (1: handled). */
 static int zip_edit_command(struct files_app *a, int id)
 {
+    if ((id == C_ZIP_ADD_PASSWORD || id == C_ZIP_REMOVE_PASSWORD) && zip_writable(a)) {
+        if (a->loading || a->job_active || du_dialog_id(a->ui) || a->zip_edit_job || a->zip_stage_job) return 1;
+        int e = zip_password_command(a, id);
+        if (e && e != -EWOULDBLOCK && e != -EBUSY) zip_error_box(a, e);
+        return 1;
+    }
     if (!zip_writable(a) || (id != C_DELETE && id != C_DELETE_NOW && id != C_RENAME && id != C_NEW_FOLDER && id != C_PASTE && id != C_CUT)) return 0;
     struct fm_model *m = &a->model;
     if (a->loading || a->job_active || du_dialog_id(a->ui) || m->searching) return 1;
@@ -457,10 +562,11 @@ static void zip_edit_stop(struct files_app *a)
     struct files_zip_edit_job *j = a->zip_edit_job;
     if (j) {
         pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock);
-        pthread_join(j->thread, NULL); pthread_mutex_destroy(&j->lock);
+        zip_question_wake(a, &j->q);   /* round 6: a question in wait answers Cancel */
+        pthread_join(j->thread, NULL); zip_question_destroy(&j->q); pthread_mutex_destroy(&j->lock);
         a->zip_edit_job = NULL; zip_edit_free(j);
     }
-    zip_edit_free(a->zip_edit_retry); a->zip_edit_retry = NULL;
+    zip_secret_clear(a->zip_secret, sizeof(a->zip_secret));
     zip_strings_free(a->zip_delete_names, a->zip_delete_count); a->zip_delete_names = NULL; a->zip_delete_count = 0;
     zip_watch_free(a);
 }

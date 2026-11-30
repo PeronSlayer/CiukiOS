@@ -192,14 +192,18 @@ class FilesExplorerPerfTests(unittest.TestCase):
                           ("copy", "0", "1", "1"), ("copy", "125", "1", "1"), ("drag", "0", "1", "1"), ("drag", "125", "1", "1"),
                           ("cut", "0", "1", "0"), ("drag", "0", "1", "0"), ("move-to", "0", "0", "0")], special)
         # round 5: writable compressed folders. Every change of an archive is one record: Send To (create), New Folder
-        # (mkdir) and its name typed in place (rename), a Paste (add), the same Paste again (EEXIST, 17), then replaced,
+        # (mkdir) and its name typed in place (rename), a Paste (add), the same Paste again (round 6: Explorer's question
+        # asked inside the change, Yes replaces: one record),
         # Delete, the members a pasted Cut and a Shift-drag moved out (move-out, after the watch saw the copies taken),
-        # a drop on the .zip icon (add), a cancelled Delete (ECANCELED, 125), Move To Folder (move-out)
+        # a drop on the .zip icon (add), round 6's drag between its folders (move) and the desktop's drop on its icon
+        # (add), a cancelled Delete (ECANCELED, 125), Move To Folder (move-out)
         edits = re.findall(r"\[files\] zip-edit pid=\d+ kind=([\w-]+) items=(\d+) error=(\d+) worker_us=\d+ removed=(\d+) added=(\d+) "
                            r"written=([01]) shown=([01])", special)
         self.assertEqual([(k, e, w) for k, _, e, _, _, w, _ in edits],
-                         [("create", "0", "1"), ("mkdir", "0", "1"), ("rename", "0", "1"), ("add", "0", "1"), ("add", "17", "0"), ("add", "0", "1"),
-                          ("delete", "0", "1"), ("move-out", "0", "1"), ("move-out", "0", "1"), ("add", "0", "1"), ("delete", "125", "0"),
+                         [("create", "0", "1"), ("mkdir", "0", "1"), ("rename", "0", "1"), ("add", "0", "1"), ("add", "0", "1"),
+                          ("delete", "0", "1"), ("move-out", "0", "1"), ("move-out", "0", "1"), ("add", "0", "1"),
+                          ("move", "0", "1"), ("add", "0", "1"),   # round 6: a drag inside the archive, files --zip-drop
+                          ("delete", "125", "0"),
                           ("move-out", "0", "1")], special)
         self.assertEqual([s for _, _, _, _, _, _, s in edits][-2], "1", "the cancelled change showed its progress dialog")
         watches = re.findall(r"\[files\] zip-watch pid=\d+ state=(\w+)", special)

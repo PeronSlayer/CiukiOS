@@ -51,6 +51,15 @@ def fixtures(folder):
     (folder / "big.zip").write_bytes(zf.build([Entry("big.bin", big, method=0), Entry("small.txt", b"small")]))
     (folder / "stub.zip").write_bytes(zf.build([Entry("inner.txt", b"inner")], stub=b"MZ" + bytes(510)))
     (folder / "encrypted.zip").write_bytes(zf.build([Entry("secret", b"x", password=b"pw")]))
+    # round 6: names in the OEM code page (IBM 437, no bit 11, as Windows XP wrote them) beside a UTF-8 one (bit 11)
+    (folder / "oem.zip").write_bytes(zf.build([Entry("Caffè.txt".encode("cp437"), b"oem file", utf8=False),
+                                               Entry("Città/".encode("cp437"), b"", is_dir=True, utf8=False),
+                                               Entry("Città/più.txt".encode("cp437"), b"oem member", utf8=False),
+                                               Entry("日本.txt", b"utf-8 member", utf8=True)]))
+    # round 6: traditional PKWARE encryption (APPNOTE 6.1), one member with a data descriptor (its check byte is its time's)
+    (folder / "protected.zip").write_bytes(zf.build([Entry("secret.txt", b"secret text " * 20, password=b"pw"),
+                                                     Entry("streamed.txt", b"streamed secret " * 30, password=b"pw", descriptor=True),
+                                                     Entry("plain.txt", b"plain"), Entry("Dir/", b"", is_dir=True)]))
 
 
 def records(path):
@@ -132,7 +141,7 @@ class ZipWriteTests(unittest.TestCase):
             self.assertEqual((out / "ren_same.zip").read_bytes(), (data / "nested.zip").read_bytes())
             self.check_archive(out / "ren_unicode.zip", {"nuovo è.txt"})
             lflags, lextra, cflags, cextra = records(out / "ren_unicode.zip")["nuovo è.txt"]
-            self.assertTrue(lflags & 0x800 and cflags & 0x800, "the EFS bit marks the UTF-8 name (APPNOTE 4.4.4 bit 11)")
+            self.assertFalse(lflags & 0x800 or cflags & 0x800, "round 6: a name code page 437 holds is written in it, without bit 11")
             self.assertNotIn(0x7075, ids(lextra) + ids(cextra), "the old Unicode Path field (APPNOTE 4.6.9) is dropped")
             self.check_archive(out / "descriptor.zip", {"kept.txt", "plain.txt"})
             self.assertEqual(self.read(out / "descriptor.zip", "kept.txt"), b"streamed " * 50)
@@ -153,7 +162,8 @@ class ZipWriteTests(unittest.TestCase):
                 self.assertEqual(notes.compress_type, zipfile.ZIP_DEFLATED)
                 self.assertEqual(notes.external_attr, 0x20); self.assertEqual(notes.create_version, 20)
                 self.assertEqual(z.getinfo("Tree/").external_attr, 0x10)
-                self.assertTrue(z.getinfo("Caffè.txt").flag_bits & 0x800)
+                # round 6 (lead decision 4): the OEM code page (437 here) when the name is representable, no bit 11
+                self.assertFalse(z.getinfo("Caffè.txt").flag_bits & 0x800)
             rec = records(out / "add_root.zip")["notes.txt"]
             self.assertIn(0x5455, ids(rec[1])); self.assertIn(0x5455, ids(rec[3]))
             for extra in (rec[1], rec[3]):
@@ -184,8 +194,84 @@ class ZipWriteTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", raw, eocd - 20)[0], 0x07064B50, "the Zip64 locator precedes it (APPNOTE 4.3.15)")
             self.check_archive(out / "flat.zip", {"FILE%04d.TXT" % i for i in range(4000)} - {"FILE2000.TXT"})
             self.check_archive(out / "index.zip", nested | {"Fresh/"})
+            self.round6(data, out)
             leftovers = [p.name for p in out.iterdir() if p.name.startswith("~ZW")]
             self.assertEqual(leftovers, [], "no temporary archive is left")
+
+    def raw_names(self, path):
+        """name bytes and flags of every central record (the bytes the writer wrote, before any decoding)"""
+        data = Path(path).read_bytes(); out = {}
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                at = info.header_offset
+                nl = struct.unpack_from("<H", data, at + 26)[0]
+                out[info.filename] = (data[at + 30:at + 30 + nl], info.flag_bits)
+        return out
+
+    def round6(self, data, out):
+        nested = set(NESTED)
+        # names (lead decision 4): code page 437 or 850 without bit 11 when representable, UTF-8 with bit 11 otherwise
+        names = self.raw_names(out / "names437.zip")
+        self.assertEqual(names["Più è.txt"], ("Più è.txt".encode("cp437"), names["Più è.txt"][1]))
+        self.assertFalse(names["Più è.txt"][1] & 0x800, "IBM 437 name, no bit 11")
+        self.assertEqual(names["Prezzo €.txt"][0], "Prezzo €.txt".encode("utf-8"))
+        self.assertTrue(names["Prezzo €.txt"][1] & 0x800, "the euro sign is not in 437: UTF-8 with bit 11 (APPNOTE 4.4.4)")
+        with zipfile.ZipFile(out / "names850.zip") as z:
+            info = [i for i in z.infolist() if i.filename not in nested][0]
+            self.assertFalse(info.flag_bits & 0x800)
+            raw = self.raw_names(out / "names850.zip")[info.filename][0]
+            self.assertEqual(raw.decode("cp850"), "Søren.txt", "an Italian system writes code page 850")
+        self.check_archive(out / "oem_read.zip")
+        raw = {n.decode("cp437") if not f & 0x800 else n.decode("utf-8"): f for n, f in self.raw_names(out / "oem_read.zip").values()}
+        self.assertIn("Tè.txt", raw); self.assertIn("日本.txt", raw); self.assertTrue(raw["日本.txt"] & 0x800)
+        # the replace question (lead decision 5)
+        self.check_archive(out / "ask_no_yes.zip", nested)
+        self.assertEqual(self.read(out / "ask_no_yes.zip", "g.txt"), b"g" * 200, "No kept g.txt")
+        self.assertEqual(self.read(out / "ask_no_yes.zip", "A/d.txt"), b"new d\n", "Yes replaced A/d.txt")
+        self.check_archive(out / "ask_all.zip", nested)
+        self.assertEqual(self.read(out / "ask_all.zip", "g.txt"), b"new g\n")
+        self.assertEqual((out / "ask_cancel.zip").read_bytes(), (data / "nested.zip").read_bytes())
+        self.assertEqual((out / "ask_folder_no.zip").read_bytes(), (data / "nested.zip").read_bytes())
+        # moves and copies inside the archive
+        self.check_archive(out / "rel_file.zip", (nested - {"g.txt"}) | {"A/g.txt"})
+        self.assertEqual(self.read(out / "rel_file.zip", "A/g.txt"), b"g" * 200)
+        self.check_archive(out / "rel_folder.zip", (nested - {"E/f.txt"}) | {"H/E/f.txt"})
+        self.check_archive(out / "rel_out.zip", (nested - {"E/f.txt", "A/B/", "A/B/c.txt"}) | {"f.txt", "B/", "B/c.txt", "E/"})
+        self.check_archive(out / "rel_copy.zip", nested | {"H/B/", "H/B/c.txt"})
+        self.assertEqual(self.read(out / "rel_copy.zip", "H/B/c.txt"), b"deep c\n")
+        self.check_archive(out / "rel_clash.zip", (nested - {"A/d.txt"}) | {"d.txt"})
+        self.assertEqual(self.read(out / "rel_clash.zip", "d.txt"), b"d")
+        # Add a Password: every file protected (APPNOTE 6.1), readable with it by an independent reader
+        with zipfile.ZipFile(out / "encrypt.zip") as z:
+            for info in z.infolist():
+                if info.is_dir():
+                    self.assertFalse(info.flag_bits & 1); continue
+                self.assertTrue(info.flag_bits & 1, info.filename)
+                self.assertFalse(info.flag_bits & 8, info.filename)
+                with self.assertRaises(RuntimeError):
+                    z.read(info.filename)
+                self.assertEqual(z.read(info.filename, pwd=b"Ciuki"), NESTED[info.filename], info.filename)
+        self.assertEqual((out / "decrypt_wrong.zip").read_bytes(), (out / "encrypt.zip").read_bytes())
+        z = self.check_archive(out / "decrypt.zip", nested)
+        with zipfile.ZipFile(out / "decrypt.zip") as z:
+            for info in z.infolist():
+                self.assertFalse(info.flag_bits & 1); self.assertEqual(z.read(info.filename), NESTED[info.filename])
+        with zipfile.ZipFile(out / "protected_delete.zip") as z:
+            self.assertEqual(set(z.namelist()), {"secret.txt", "streamed.txt", "Dir/"})
+            self.assertEqual(z.read("secret.txt", pwd=b"pw"), b"secret text " * 20)
+            self.assertEqual(z.read("streamed.txt", pwd=b"pw"), b"streamed secret " * 30)
+            self.assertTrue(z.getinfo("streamed.txt").flag_bits & 8, "a kept protected member keeps its data descriptor")
+        with zipfile.ZipFile(out / "protected_decrypt.zip") as z:
+            self.assertIsNone(z.testzip())
+            self.assertEqual(z.read("streamed.txt"), b"streamed secret " * 30)
+        # the append: the old archive is a prefix of the new one, which an independent reader takes whole
+        old = (data / "flat.zip").read_bytes(); new = (out / "append.zip").read_bytes()
+        self.assertEqual(new[:len(old)], old, "the old archive's bytes never change")
+        self.check_archive(out / "append.zip", {"FILE%04d.TXT" % i for i in range(4000)} | {"notes.txt"})
+        self.assertEqual(self.read(out / "append.zip", "notes.txt"), b"notes from disk\n")
+        self.check_archive(out / "append_rewrite.zip", {"FILE%04d.TXT" % i for i in range(4000)} | {"notes.txt"})
+        self.assertEqual((out / "append_cancel.zip").read_bytes(), old)
+        self.check_archive(out / "append_large.zip", nested | {"large.bin"})
 
 
 if __name__ == "__main__":

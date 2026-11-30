@@ -169,7 +169,7 @@ void sh_icon_text(char **slot, const char *text);
 void sh_icons_free(struct desktop *);
 /* fx-19 shell drag session (DoDragDrop): the desktop owns the pointer from
  * the drag threshold until the drop, Esc or a right-drag menu choice. */
-enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */ };
+enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */, SH_DROP_ZIP /* fx-explorerperf round 6: a .zip icon */ };
 #define SH_DRAG_IMAGE_ITEMS 8
 struct sh_dnd {
     int active, menu, loading;        /* loading: manifest worker, pointer stays with the source */

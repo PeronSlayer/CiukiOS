@@ -416,7 +416,7 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
-#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h apps/files/zip_ui.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -937,7 +937,7 @@ msgstr "Impossibile avviare l'operazione sui file:"
 msgid "Cannot copy %s: The destination folder is a subfolder of the source folder."
 msgstr "Impossibile copiare %s: la cartella di destinazione è una sottocartella della cartella di origine."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 #, c-format
 msgid "Cannot move %s: The destination folder is a subfolder of the source folder."
 msgstr "Impossibile spostare %s: la cartella di destinazione è una sottocartella della cartella di origine."
@@ -1483,8 +1483,23 @@ msgstr "Estrai tutto..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgctxt "files popup item"
 msgid "&Copy"
 msgstr "&Copia"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Rena&me"
+msgstr "Rino&mina"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1628,11 +1643,6 @@ msgstr "Bac&kup / Ripristino..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Cu&t"
-msgstr "&Taglia"
-
-#: apps/files/app.c
-msgctxt "files popup item"
 msgid "Create &Shortcut"
 msgstr "Crea co&llegamento"
 
@@ -1655,16 +1665,6 @@ msgstr "Sposta in cartella..."
 msgctxt "files popup item"
 msgid "&Paste"
 msgstr "I&ncolla"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "&Delete"
-msgstr "&Elimina"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "Rena&me"
-msgstr "Rino&mina"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
@@ -1940,6 +1940,21 @@ msgstr "Impossibile avviare il trascinamento della selezione:"
 #: apps/files/app.c
 msgid "Cannot read the dragged items:"
 msgstr "Impossibile leggere gli elementi trascinati:"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "E&xtract All..."
+msgstr "Es&trai tutto..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Add a &Password..."
+msgstr "A&ggiungi password..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Remo&ve Password..."
+msgstr "Rim&uovi password..."
 
 #: apps/files/app.c
 msgctxt "menu:files-bar"
@@ -3407,7 +3422,7 @@ msgstr "&Nome utente:"
 msgid "&Domain:"
 msgstr "&Dominio:"
 
-#: apps/files/network_objects.inc
+#: apps/files/network_objects.inc apps/files/zip_ui.inc
 msgid "&Password:"
 msgstr "&Password:"
 
@@ -4016,7 +4031,7 @@ msgstr "Nuova immagine bitmap"
 msgid "Copy To Folder"
 msgstr "Copia in cartella"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Move To Folder"
 msgstr "Sposta in cartella"
 
@@ -4117,7 +4132,7 @@ msgstr "Nome file originale"
 msgid "\nLanguage:\t0x%04X"
 msgstr "\nLingua:\t0x%04X"
 
-#: apps/files/recycle.inc
+#: apps/files/recycle.inc apps/files/zip_edit.inc
 msgid "Confirm Multiple File Delete"
 msgstr "Conferma eliminazione di più file"
 
@@ -4135,7 +4150,7 @@ msgstr "Spostare questi %u elementi nel Cestino?"
 msgid "Are you sure you want to delete these %u items?"
 msgstr "Eliminare questi %u elementi?"
 
-#: apps/files/recycle.inc
+#: apps/files/recycle.inc apps/files/zip_edit.inc
 msgid "Confirm Folder Delete"
 msgstr "Conferma eliminazione cartella"
 
@@ -4149,7 +4164,7 @@ msgstr "Rimuovere la cartella '%.120s' e spostare tutto il suo contenuto nel Ces
 msgid "Are you sure you want to remove the folder '%.120s' and all its contents?"
 msgstr "Rimuovere la cartella '%.120s' e tutto il suo contenuto?"
 
-#: apps/files/recycle.inc
+#: apps/files/recycle.inc apps/files/zip_edit.inc
 msgid "Confirm File Delete"
 msgstr "Conferma eliminazione file"
 
@@ -4843,7 +4858,7 @@ msgstr "Questa cartella contiene già un file denominato '%.120s'.\n\nSostituire
 msgid "Confirm Folder Replace"
 msgstr "Conferma sostituzione cartella"
 
-#: apps/files/transfer_ui.h apps/files/zip_edit.inc
+#: apps/files/transfer_ui.h
 msgid "Confirm File Replace"
 msgstr "Conferma sostituzione file"
 
@@ -4893,13 +4908,68 @@ msgid "Cannot copy %s: The compressed folder cannot contain itself."
 msgstr "Impossibile copiare %s: la cartella compressa non può contenere se stessa."
 
 #: apps/files/zip_edit.inc
+msgid "Remove Password"
+msgstr "Rimuovi password"
+
+#: apps/files/zip_edit.inc
+msgid "The password is not correct. The files are still protected."
+msgstr "La password non è corretta. I file sono ancora protetti."
+
+#: apps/files/zip_edit.inc
+msgid "Add Password"
+msgstr "Aggiungi password"
+
+#: apps/files/zip_edit.inc
+msgid "Files of this compressed (zipped) folder are protected by a password already. Remove the password first."
+msgstr "I file di questa cartella compressa sono già protetti da una password. Rimuovere prima la password."
+
+#: apps/files/zip_edit.inc
 #, c-format
-msgid "This folder already contains a file named '%.120s'.\n\nWould you like to replace the existing file?"
-msgstr "Questa cartella contiene già un file denominato '%.120s'.\n\nSostituire il file esistente?"
+msgid "Delete these %u items from this compressed (zipped) folder?\n\nThey are removed for good: items of a compressed folder do not go to the Recycle Bin."
+msgstr "Eliminare questi %u elementi dalla cartella compressa?\n\nVerranno eliminati definitivamente: gli elementi di una cartella compressa non vengono spostati nel Cestino."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Delete the folder '%.120s' and everything in it from this compressed (zipped) folder?\n\nIt is removed for good: items of a compressed folder do not go to the Recycle Bin."
+msgstr "Eliminare la cartella '%.120s' e tutto il suo contenuto dalla cartella compressa?\n\nVerrà eliminata definitivamente: gli elementi di una cartella compressa non vengono spostati nel Cestino."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Delete '%.120s' from this compressed (zipped) folder?\n\nIt is removed for good: items of a compressed folder do not go to the Recycle Bin."
+msgstr "Eliminare '%.120s' dalla cartella compressa?\n\nVerrà eliminato definitivamente: gli elementi di una cartella compressa non vengono spostati nel Cestino."
+
+#: apps/files/zip_edit.inc
+msgid "Type a password for the files of this compressed (zipped) folder, then type it again to confirm it.\nFiles added to the folder later are not protected."
+msgstr "Digitare una password per i file di questa cartella compressa, quindi digitarla di nuovo per confermarla.\nI file aggiunti in seguito alla cartella non saranno protetti."
+
+#: apps/files/zip_edit.inc
+msgid "Type the password of this compressed (zipped) folder. Its files will then no longer be protected."
+msgstr "Digitare la password di questa cartella compressa. I suoi file non saranno più protetti."
 
 #: apps/files/zip_ui.inc
-msgid "Encrypted ZIP files cannot be opened or extracted."
-msgstr "I file ZIP crittografati non possono essere aperti o estratti."
+msgid "&Confirm Password:"
+msgstr "&Conferma password:"
+
+#: apps/files/zip_ui.inc
+msgid "Type a password."
+msgstr "Digitare una password."
+
+#: apps/files/zip_ui.inc
+msgid "The passwords you typed do not match. Type the same password in both boxes."
+msgstr "Le password digitate non corrispondono. Digitare la stessa password in entrambe le caselle."
+
+#: apps/files/zip_ui.inc
+#, c-format
+msgid "'%.100s' is protected by a password.\nType the password to go on."
+msgstr "'%.100s' è protetto da una password.\nDigitare la password per continuare."
+
+#: apps/files/zip_ui.inc
+msgid "Password Needed"
+msgstr "Password necessaria"
+
+#: apps/files/zip_ui.inc
+msgid "The password is not correct, or the compressed (zipped) folder uses an encryption method that is not supported."
+msgstr "La password non è corretta oppure la cartella compressa usa un metodo di crittografia non supportato."
 
 #: apps/files/zip_ui.inc
 msgid "The ZIP contains an unsafe filename, a link, or conflicting entries."

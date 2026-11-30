@@ -13,7 +13,11 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef __i386__
+#include <sys/random.h>   /* getentropy on the host; CiukiOS declares it in <unistd.h> (round 6 encryption headers) */
+#endif
 #include "l10n.h"
+#include "zip_names.inc"   /* fx-explorerperf round 6: OEM code page names */
 
 /* fx-explorerperf: the archive is read through a buffered positional input. The first
  * request reads the tail (APPNOTE.TXT 4.3.16: the end of central directory record,
@@ -103,7 +107,7 @@ static int input_open(struct zip_input *s,const char *path,struct stat *st)
     input_prefetch(s);
     return 0;
 }
-struct zip_member { char *name; uint64_t size; int64_t mtime; int directory; };
+struct zip_member { char *name; uint64_t size; int64_t mtime; int directory, encrypted; };
 struct zip_archive {
     struct zip_input input;
     ciukizip *zip;
@@ -129,6 +133,87 @@ static int zip_error(int code)
  * 0x5455, else 0x5855/0x000d; a found time is used even when it is 0, as UnZip does);
  * otherwise the DOS date and time of the LOCAL header are the zipper's local time (APPNOTE.TXT 4.4.6),
  * converted in the system zone as UnZip does (dos_to_unix_time). */
+/* ---- fx-explorerperf round 6: the passwords of protected archives ----
+ * Windows XP's Compressed Folders protect members with the traditional PKWARE encryption (APPNOTE 6.1, "ZipCrypto") and
+ * ask for the password when a protected member is opened, copied or extracted; the password given is kept for that
+ * archive while the program runs, so the next member of the same archive does not ask again. Kept here per archive
+ * path, in memory only (cleared before it is freed); files_zip_password(archive, NULL) says whether one is kept. The
+ * password's bytes are the name rule's (zip_names.inc): the OEM code page when every character is in it, else UTF-8. */
+#define ZIP_PASSWORDS 8
+static struct { char path[FM_PATH]; char *password; uint64_t used; } zip_passwords[ZIP_PASSWORDS];
+static pthread_mutex_t zip_password_lock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t zip_password_clock;
+static void zip_secret_free(char *s) { if (s) { volatile char *v=s; while (*v) *v++=0; free(s); } }
+int files_zip_password(const char *archive,const char *password)
+{
+    if (!archive || strlen(archive)>=FM_PATH) return -EINVAL;
+    char *copy=NULL;
+    if (password && password[0]) {
+        size_t n=strlen(password); copy=malloc(n+1); if (!copy) return -ENOMEM;
+        size_t length=0; if (zip_utf8_to_oem(password,copy,n+1,&length)) memcpy(copy,password,n+1);
+    }
+    pthread_mutex_lock(&zip_password_lock);
+    int found=-1, slot=0;
+    for (int i=0;i<ZIP_PASSWORDS;i++) {
+        if (zip_passwords[i].password && !strcmp(zip_passwords[i].path,archive)) found=i;
+        if (!zip_passwords[i].password || (zip_passwords[slot].password && zip_passwords[i].used<zip_passwords[slot].used)) slot=i;
+    }
+    int known=found>=0;
+    if (password) {
+        int at=found>=0 ? found : slot;
+        zip_secret_free(zip_passwords[at].password); zip_passwords[at].password=NULL;
+        if (copy) { snprintf(zip_passwords[at].path,FM_PATH,"%s",archive); zip_passwords[at].password=copy; zip_passwords[at].used=++zip_password_clock; }
+    }
+    pthread_mutex_unlock(&zip_password_lock);
+    return password ? 0 : known;
+}
+/* The kept password of archive (a copy for zip_secret_free), or NULL. */
+static char *zip_password_get(const char *archive)
+{
+    char *copy=NULL;
+    pthread_mutex_lock(&zip_password_lock);
+    for (int i=0;i<ZIP_PASSWORDS;i++) if (zip_passwords[i].password && !strcmp(zip_passwords[i].path,archive)) {
+        copy=strdup(zip_passwords[i].password); zip_passwords[i].used=++zip_password_clock; break;
+    }
+    pthread_mutex_unlock(&zip_password_lock);
+    return copy;
+}
+/* round 6: the password of a protected member: the kept one; none (or, retry, a kept one that did not open it, forgotten
+ * first) asks "Password Needed" through progress->password on the calling thread (KB 306531; Raymond Chen, The Old New
+ * Thing, 2025-09-02: Explorer keeps the password of a ZIP for the session, per path, and asks again when it is wrong).
+ * 0 and *out (zip_secret_free), -ECANCELED, or -EACCES without a callback. */
+static int zip_password_need(const char *archive,const char *member,const struct files_zip_progress *p,int retry,char **out)
+{
+    *out=NULL;
+    if (retry) (void)files_zip_password(archive,"");
+    if ((*out=zip_password_get(archive))) return 0;
+    if (!p || !p->password) return -EACCES;
+    int r=p->password(p->ctx,member);
+    if (r) return r<0 ? r : -ECANCELED;
+    return (*out=zip_password_get(archive)) ? 0 : -EACCES;
+}
+/* Traditional encryption only (APPNOTE 4.4.4 bit 0; bits 6 and 13, strong encryption and a masked central directory,
+ * are not read: -EACCES as before). */
+static int zip_crypt_supported(const ciukizip_entry *e) { return !(e->flags&0x2040u); }
+/* The zipper's local time (APPNOTE 4.4.6) as a Unix time, 0 when invalid. */
+static int64_t zip_civil_time(int year,int mon,int mday,int hour,int min,int sec)
+{
+    if (year<1980 || mon<1 || mon>12 || mday<1 || mday>31 || hour<0 || hour>23 ||
+        min<0 || min>59 || sec<0 || sec>59) return 0;
+#if defined(__i386__)
+    struct tm t; memset(&t,0,sizeof(t));
+    t.tm_year=year-1900; t.tm_mon=mon-1; t.tm_mday=mday; t.tm_hour=hour; t.tm_min=min; t.tm_sec=sec; t.tm_isdst=-1;
+    time_t when=mktime(&t);
+    return when>0 ? (int64_t)when : 0;
+#else
+    /* Host harnesses run in UTC (apps/desktop/tz_env.h): days from the civil date (H. Hinnant's algorithm). */
+    int64_t y=year-(mon<=2), era=y/400, yoe=y-era*400;
+    int64_t doy=(153*(mon+(mon>2 ? -3 : 9))+2)/5+mday-1, doe=yoe*365+yoe/4-yoe/100+doy;
+    int64_t days=era*146097+doe-719468;
+    int64_t when=days*86400+hour*3600+min*60+sec;
+    return when>0 ? when : 0;
+#endif
+}
 static int64_t zip_member_time(ciukizip *zip,const ciukizip_entry *e)
 {
     int64_t seconds=0; int found=0; uint32_t ldos=0;
@@ -139,21 +224,12 @@ static int64_t zip_member_time(ciukizip *zip,const ciukizip_entry *e)
         ent.year=1980+(int)(ldos>>25); ent.mon=(int)((ldos>>21)&15); ent.mday=(int)((ldos>>16)&31);
         ent.hour=(int)((ldos>>11)&31); ent.min=(int)((ldos>>5)&63); ent.sec=(int)(ldos&31)*2;
     }
-    if (e->year<1980 || e->mon<1 || e->mon>12 || e->mday<1 || e->mday>31 || e->hour<0 || e->hour>23 ||
-        e->min<0 || e->min>59 || e->sec<0 || e->sec>59) return 0;
-#if defined(__i386__)
-    struct tm t; memset(&t,0,sizeof(t));
-    t.tm_year=e->year-1900; t.tm_mon=e->mon-1; t.tm_mday=e->mday; t.tm_hour=e->hour; t.tm_min=e->min; t.tm_sec=e->sec; t.tm_isdst=-1;
-    time_t when=mktime(&t);
-    return when>0 ? (int64_t)when : 0;
-#else
-    /* Host harnesses run in UTC (apps/desktop/tz_env.h): days from the civil date (H. Hinnant's algorithm). */
-    int64_t y=e->year-(e->mon<=2), era=y/400, yoe=y-era*400;
-    int64_t doy=(153*(e->mon+(e->mon>2 ? -3 : 9))+2)/5+e->mday-1, doe=yoe*365+yoe/4-yoe/100+doy;
-    int64_t days=era*146097+doe-719468;
-    int64_t when=days*86400+e->hour*3600+e->min*60+e->sec;
-    return when>0 ? when : 0;
-#endif
+    return zip_civil_time(e->year,e->mon,e->mday,e->hour,e->min,e->sec);
+}
+/* fx-explorerperf round 6: an MS-DOS date and time (date<<16 | time, APPNOTE 4.4.6) as a Unix time, 0 when invalid. */
+static int64_t zip_dos_time(uint32_t dos)
+{
+    return zip_civil_time(1980+(int)(dos>>25),(int)((dos>>21)&15),(int)((dos>>16)&31),(int)((dos>>11)&31),(int)((dos>>5)&63),(int)(dos&31)*2);
 }
 int files_zip_location(char out[FM_PATH],const char *archive)
 {
@@ -197,12 +273,14 @@ static int zip_open(struct zip_archive *a,const char *path)
         /* Attributes' high word holds Unix mode; never follow archive links or special nodes. */
         unsigned type=(e.external_attr>>16)&0170000u;
         if (type && type!=0100000u && type!=0040000u) { error=-EPERM; break; }
-        if (e.encrypted || (e.flags&0x2040u)) { error=-EACCES; break; }
+        if (!zip_crypt_supported(&e)) { error=-EACCES; break; }
         if (e.method!=0 && e.method!=8) { error=-ENOTSUP; break; }
         if (a->count>=count) { error=-EILSEQ; break; }
+        if ((error=zip_entry_name(&e))) break;   /* round 6: OEM code page names as UTF-8 */
         struct zip_member *m=&a->members[a->count];
         m->name=malloc(strlen(e.name)+1); if (!m->name) { error=-ENOMEM; break; }
         strcpy(m->name,e.name); m->directory=e.is_dir || type==0040000u; m->size=e.uncompressed_size; m->mtime=zip_member_time(a->zip,&e);
+        m->encrypted=e.encrypted;
         for (char *p=m->name;*p;p++) if (*p=='\\') *p='/';
         size_t n=strlen(m->name); if (n && m->name[n-1]=='/') m->name[n-1]=0;
         if (!m->name[0] || strstr(m->name,"//")) error=-EPERM;
@@ -255,7 +333,7 @@ struct zip_node {
     uint32_t member;                      /* central directory ordinal + 1; 0: a folder implied by deeper names */
     uint32_t dos_date;
     uint64_t size;
-    uint8_t directory;
+    uint8_t directory, encrypted;         /* round 6: traditional PKWARE encryption (APPNOTE 6.1) */
 };
 struct zip_index {
     char path[FM_PATH]; uint64_t size, ino; int64_t mtime, ctime;
@@ -263,7 +341,7 @@ struct zip_index {
     struct zip_node *nodes; unsigned count, capacity;
     uint32_t *kids;
     char *pool; size_t pool_used, pool_capacity;
-    unsigned members, reads; uint64_t read_bytes, build_us;
+    unsigned members, reads, encrypted; uint64_t read_bytes, build_us;   /* round 6: encrypted members */
 };
 #define ZIP_CACHE_SLOTS 8
 #define ZIP_CACHE_BYTES (32u << 20)
@@ -339,7 +417,7 @@ static int build_child(struct zip_build *b,uint32_t parent,const char *s,size_t 
 /* One member's normalised name (separators '/', no trailing '/'). The checks are those
  * of the whole-archive reader below: two names equal but for ASCII case, and a file
  * named as another member's folder, refuse the archive (EPERM). */
-static int build_member(struct zip_build *b,const char *name,int directory,uint64_t size,uint32_t dos,uint32_t ordinal)
+static int build_member(struct zip_build *b,const char *name,int directory,int encrypted,uint64_t size,uint32_t dos,uint32_t ordinal)
 {
     uint32_t node=0;
     for (const char *p=name;;) {
@@ -351,7 +429,7 @@ static int build_member(struct zip_build *b,const char *name,int directory,uint6
             node=child; p=slash+1; continue;
         }
         if (c->member || (!directory && c->count)) b->conflict=-EPERM;
-        else { c->member=ordinal+1; c->directory=(uint8_t)!!directory; c->size=size; c->dos_date=dos; }
+        else { c->member=ordinal+1; c->directory=(uint8_t)!!directory; c->encrypted=(uint8_t)!!encrypted; c->size=size; c->dos_date=dos; }
         return 0;
     }
 }
@@ -421,16 +499,18 @@ static int index_build(struct zip_index *x,const char *path)
     while (!error && rc==CIUKIZIP_OK) {
         unsigned type=(e->external_attr>>16)&0170000u;
         if (type && type!=0100000u && type!=0040000u) { error=-EPERM; break; }
-        if (e->encrypted || (e->flags&0x2040u)) { error=-EACCES; break; }
+        if (!zip_crypt_supported(e)) { error=-EACCES; break; }   /* round 6: traditional encryption is listed */
         if (e->method!=0 && e->method!=8) { error=-ENOTSUP; break; }
         if (seen>=count) { error=-EILSEQ; break; }
+        if ((error=zip_entry_name(e))) break;   /* round 6: OEM code page names as UTF-8 */
         char *name=e->name;
         for (char *p=name;*p;p++) if (*p=='\\') *p='/';
         size_t n=strlen(name); if (n && name[n-1]=='/') name[--n]=0;
         if (!name[0] || strstr(name,"//")) { error=-EPERM; break; }
         for (const char *p=name;*p;p++) if ((*p=='.' || *p==' ') && (!p[1] || p[1]=='/')) error=-EPERM;
         if (error) break;
-        error=build_member(&b,name,e->is_dir || type==0040000u,e->uncompressed_size,e->dos_date,seen);
+        error=build_member(&b,name,e->is_dir || type==0040000u,e->encrypted,e->uncompressed_size,e->dos_date,seen);
+        x->encrypted+=e->encrypted && !e->is_dir;
         seen++;
         if (!error) rc=ciukizip_next(zip,e);
     }
@@ -565,6 +645,19 @@ int files_zip_known(const char *location)
     int known=!x->error && !index_lookup(x,prefix,&folder) && x->nodes[folder].directory;
     index_release(x); return known;
 }
+/* fx-explorerperf round 6: what the kept index (memory only, for the UI thread's menus) says of the archive of a
+ * location: FILES_ZIP_HAS_FILES when it holds a file, FILES_ZIP_HAS_PASSWORD when a file of it is protected. */
+int files_zip_protected(const char *location)
+{
+    char path[FM_PATH]; const char *prefix; struct zip_index *x;
+    if (files_zip_parts(location,path,&prefix) || index_get(path,FILES_ZIP_MEMORY,NULL,&x)) return -EWOULDBLOCK;
+    int state=-EWOULDBLOCK;
+    if (!x->error) {
+        state=x->encrypted ? FILES_ZIP_HAS_PASSWORD : 0;
+        for (unsigned i=0;i<x->count && !(state&FILES_ZIP_HAS_FILES);i++) if (x->nodes[i].member && !x->nodes[i].directory) state|=FILES_ZIP_HAS_FILES;
+    }
+    index_release(x); return state;
+}
 
 struct zip_created { char *path; int directory; int64_t mtime; };
 static int zip_record(struct zip_created **created,unsigned *count,const char *path,int directory)
@@ -627,6 +720,9 @@ int files_zip_extract_progress(const struct fm_vfs *fs,const char *archive,const
     if (!fs || !destination || destination[0]!='/' || strlen(destination)>=FM_PATH ||
         !strcmp(destination,"/") || destination[strlen(destination)-1]=='/') return -EINVAL;
     struct zip_archive a; int error=zip_open(&a,archive); if (error) return error;
+    /* round 6: protected members are extracted with the archive's kept password (files_zip_password), asked for
+     * ("Password Needed") when the first one comes; Cancel goes on without them (skip) */
+    char *password=NULL; int skip=0;
     struct zip_created *created=NULL; unsigned count=0;
     struct zip_created *stamps=NULL; unsigned stamp_count=0;   /* folders stamped last: a child changes its parent's time */
     struct files_zip_run run={.progress=progress};
@@ -655,26 +751,47 @@ int files_zip_extract_progress(const struct fm_vfs *fs,const char *archive,const
             if (!error && m->mtime>0 && !zip_record(&stamps,&stamp_count,path,1)) stamps[stamp_count-1].mtime=m->mtime;
             continue;
         }
+        if (m->encrypted && skip) continue;   /* round 6: Password Needed was cancelled: the protected files stay out */
+        if (m->encrypted && !password) {
+            error=zip_password_need(archive,m->name,progress,0,&password);
+            if (error==-ECANCELED && !(progress && progress->cancelled && progress->cancelled(progress->ctx))) { error=0; skip=1; continue; }
+            if (error) break;
+        }
+        for (int attempt=0;;attempt++) {
         int fd=-1;
         /* Allocate the cleanup record before creating a file: an allocation
          * failure must not require unlinking an open file on a DOS volume. */
         if (!error) error=zip_record(&created,&count,path,0);
         if (!error) {
             fd=fs->open(fs->ctx,path,1);
+            if (fd==-EEXIST && attempt) { fs->unlink(fs->ctx,path); fd=fs->open(fs->ctx,path,1); }   /* the copy of a wrong password */
             if (fd<0) { error=fd; free(created[--count].path); }
         }
         if (!error) {
             struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=total_files,.name=m->name}; uint64_t got=0;
             zip_report(&run,total_files,m->name);
-            error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
+            uint64_t before=run.bytes;
+            error=zip_error(ciukizip_extract_stream(a.zip,m->encrypted ? password : NULL,zip_write,&output,&got));
             if (output.error) error=output.error;
             if (!error && got!=m->size) error=-EILSEQ;
             if (!error) { run.files++; zip_report(&run,total_files,m->name); }
+            if (error==-EACCES && m->encrypted) run.bytes=before;   /* round 6: written again with the right password */
         }
         if (fd>=0) {
             if (!error && fs->sync) error=fs->sync(fs->ctx,fd);
             int close_error=fs->close(fs->ctx,fd); if (!error) error=close_error;
             if (!error) zip_stamp(fs,path,0,m->mtime);
+        }
+        /* round 6: the kept password does not open it: forgotten, Password Needed again (Cancel: the protected files stay
+         * out); the partial copy goes */
+        if (error==-EACCES && m->encrypted && fd>=0) {
+            struct zip_created *c=&created[--count]; fs->unlink(fs->ctx,c->path); free(c->path);
+            zip_secret_free(password); password=NULL;
+            error=zip_password_need(archive,m->name,progress,1,&password);
+            if (error==-ECANCELED && !(progress && progress->cancelled && progress->cancelled(progress->ctx))) { error=0; skip=1; break; }
+            if (!error) continue;
+        }
+        break;
         }
         if (error==-ECANCELED && count && !created[count-1].directory) {
             /* The unfinished member is not left behind; completed ones stay. */
@@ -694,7 +811,7 @@ int files_zip_extract_progress(const struct fm_vfs *fs,const char *archive,const
         if (error && !cancelled) { if (c->directory) fs->rmdir(fs->ctx,c->path); else fs->unlink(fs->ctx,c->path); }
         free(c->path);
     }
-    free(created); zip_close(&a); return error;
+    free(created); zip_close(&a); zip_secret_free(password); return error;
 }
 
 /* ---- fx-explorerperf: opening a member ----
@@ -775,12 +892,17 @@ int files_zip_open_member(const struct fm_vfs *fs,const char *location,const cha
     int rc=error ? CIUKIZIP_E_END : ciukizip_first(a.zip,e);
     for (uint32_t i=0;!error && i<ordinal;i++) { rc=ciukizip_next(a.zip,e); if (rc) error=rc==CIUKIZIP_E_END ? -EILSEQ : zip_error(rc); }
     if (!error && rc) error=zip_error(rc);
+    if (!error) error=zip_entry_name(e);   /* round 6: OEM code page names as UTF-8 */
     if (!error) {   /* the archive changed since its index was kept: never extract another member */
         for (char *p=e->name;*p;p++) if (*p=='\\') *p='/';
         if (fold_cmp_n(e->name,member,length)) error=-ESTALE;
     }
-    if (!error && (e->encrypted || (e->flags&0x2040u))) error=-EACCES;
+    if (!error && !zip_crypt_supported(e)) error=-EACCES;
     if (!error && e->method!=0 && e->method!=8) error=-ENOTSUP;
+    /* round 6: a protected member opens with the archive's kept password (files_zip_password); none: -EACCES, the
+     * window asks for it ("Password Needed") and opens it again */
+    char *password=NULL;
+    if (!error && e->encrypted && !(password=zip_password_get(archive))) error=-EACCES;
     char path[FM_PATH]; int fd=-1;
     for (unsigned n=1;!error && n<=9;n++) {
         error=member_path(path,sizeof(path),temp,n,archive,member);
@@ -795,7 +917,7 @@ int files_zip_open_member(const struct fm_vfs *fs,const char *location,const cha
     if (!error) {
         struct files_zip_run run={0}; uint64_t got=0;
         struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=1,.name=member};
-        error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
+        error=zip_error(ciukizip_extract_stream(a.zip,password,zip_write,&output,&got));
         if (output.error) error=output.error;
         if (!error && got!=e->uncompressed_size) error=-EILSEQ;
         int64_t when=error ? 0 : zip_member_time(a.zip,e);
@@ -803,7 +925,7 @@ int files_zip_open_member(const struct fm_vfs *fs,const char *location,const cha
         if (error) fs->unlink(fs->ctx,path);
         else { copy_finish(fs,path,when,1); snprintf(out,FM_PATH,"%s",path); }
     }
-    free(e); zip_close(&a); return error;
+    zip_secret_free(password); free(e); zip_close(&a); return error;
 }
 
 /* ---- fx-explorerperf round 2: copy and drag out of a compressed folder ----
@@ -950,8 +1072,10 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
     if (!error && !made) error=-ENOMEM;
     if (made) made[0]=0;
     int rc=error ? CIUKIZIP_E_END : ciukizip_first(a.zip,e);
+    char *password=NULL;   /* round 6: the archive's kept password, fetched (or asked for) at the first protected member */
     for (;!error && !rc;rc=ciukizip_next(a.zip,e)) {
         if (stage_cancelled(progress)) { error=-ECANCELED; break; }
+        if ((error=zip_entry_name(e))) break;   /* round 6: OEM code page names as UTF-8 */
         for (char *p=e->name;*p;p++) if (*p=='\\') *p='/';
         unsigned which=count; int how=0;
         for (unsigned i=0;i<count && !how;i++) if ((how=stage_match(e->name,prefix,prefix_length,names[i]))) which=i;
@@ -979,22 +1103,33 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
             continue;
         }
         if ((types[which]=='D') != (how==2)) { error=-EILSEQ; break; }   /* a file where the index had a folder, or the reverse */
-        if (e->encrypted || (e->flags&0x2040u)) { error=-EACCES; break; }
+        if (!zip_crypt_supported(e)) { error=-EACCES; break; }
         if (e->method!=0 && e->method!=8) { error=-ENOTSUP; break; }
-        /* the record first: an allocation failure must not leave an open file to remove */
-        error=zip_record(&created,&created_count,target,0); if (error) break;
-        int fd=fs->open(fs->ctx,target,1);
-        if (fd==-EEXIST && !copy_replace(fs,target)) fd=fs->open(fs->ctx,target,1);
-        if (fd<0) { error=fd; free(created[--created_count].path); break; }
-        uint64_t got=0;
-        struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=total_files,.name=e->name};
-        if (progress && progress->member) progress->member(progress->ctx,e->name,e->uncompressed_size);
-        zip_report(&run,total_files,e->name);
-        error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
-        if (output.error) error=output.error;
-        if (!error && got!=e->uncompressed_size) error=-EILSEQ;
-        int64_t when=error ? 0 : zip_member_time(a.zip,e);
-        int closed=fs->close(fs->ctx,fd); if (!error) error=closed;
+        /* round 6: a protected member asks Password Needed when no password is kept (or the kept one is wrong) */
+        if (e->encrypted && !password && (error=zip_password_need(archive,e->name,progress,0,&password))) break;
+        int64_t when=0;
+        for (;;) {
+            /* the record first: an allocation failure must not leave an open file to remove */
+            error=zip_record(&created,&created_count,target,0); if (error) break;
+            int fd=fs->open(fs->ctx,target,1);
+            if (fd==-EEXIST && !copy_replace(fs,target)) fd=fs->open(fs->ctx,target,1);
+            if (fd<0) { error=fd; free(created[--created_count].path); break; }
+            uint64_t got=0, before=run.bytes;
+            struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=total_files,.name=e->name};
+            if (progress && progress->member) progress->member(progress->ctx,e->name,e->uncompressed_size);
+            zip_report(&run,total_files,e->name);
+            error=zip_error(ciukizip_extract_stream(a.zip,e->encrypted ? password : NULL,zip_write,&output,&got));
+            if (output.error) error=output.error;
+            if (!error && got!=e->uncompressed_size) error=-EILSEQ;
+            when=error ? 0 : zip_member_time(a.zip,e);
+            int closed=fs->close(fs->ctx,fd); if (!error) error=closed;
+            if (error==-EACCES && e->encrypted) {   /* a wrong password: its partial copy goes, Password Needed again */
+                struct zip_created *c=&created[--created_count]; fs->unlink(fs->ctx,c->path); free(c->path);
+                run.bytes=before; zip_secret_free(password); password=NULL;
+                if (!(error=zip_password_need(archive,e->name,progress,1,&password))) continue;
+            }
+            break;
+        }
         if (error) break;   /* the unfinished copy goes with the rest of this request's below */
         copy_finish(fs,target,when,0);
         run.files++; zip_report(&run,total_files,e->name);
@@ -1011,7 +1146,7 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
         }
         else error=-ESTALE;
     }
-    free(e); free(target); free(made); zip_close(&a); free(found); free(item);
+    zip_secret_free(password); free(e); free(target); free(made); zip_close(&a); free(found); free(item);
     /* newest first: every file before the folder that holds it */
     while (created_count) {
         struct zip_created *c=&created[--created_count];

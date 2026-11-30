@@ -117,7 +117,10 @@ int main(int argc, char **argv)
     assert(list("conflict.zip", "", 0, &r, &st) == -EPERM && !st.cached);
     assert(list("conflict.zip", "", 0, &r, &st) == -EPERM && st.cached && !st.reads);
     assert(list("filedir.zip", "", 0, &r, &st) == -EPERM && list("unsafe.zip", "", 0, &r, &st) == -EPERM);
-    assert(list("encrypted.zip", "", 0, &r, &st) == -EACCES && list("method.zip", "", 0, &r, &st) == -ENOTSUP);
+    /* fx-explorerperf round 6: an archive protected with the traditional PKWARE encryption is listed (Windows XP shows
+     * its files and asks for the password when one is opened or extracted); an unknown method is still refused */
+    assert(!list("encrypted.zip", "", 0, &r, &st) && r.count == 1 && has(&r, "secret", 0));
+    assert(list("method.zip", "", 0, &r, &st) == -ENOTSUP);
     assert(list("truncated.zip", "", 0, &r, &st) == -EILSEQ);
     location(where, "conflict.zip", ""); assert(!files_zip_known(where));
     /* Zip64 end records and extra fields */
@@ -219,7 +222,7 @@ int main(int argc, char **argv)
          * while the third member is being written that removes only what that copy created (the unfinished file too) */
         location(where, "zip64.zip", "D2/");
         char *s2[] = {"S0", "S1"};
-        struct stage_watch w = {0}; const struct files_zip_progress watch = {&w, watch_update, watch_cancelled, watch_member};
+        struct stage_watch w = {0}; const struct files_zip_progress watch = {&w, watch_update, watch_cancelled, watch_member, NULL, NULL};
         assert(!files_zip_stage(&fat, where, s2, 2, scratch, &watch, &paths, &types));
         if (!(w.total_files == 4 && w.files == 4 && w.members == 4 && w.bytes == w.total_bytes && w.total_bytes == w.member_bytes && w.total_bytes == 40))
             printf("stage totals files=%u/%u members=%u bytes=%llu/%llu member_bytes=%llu\n", w.files, w.total_files, w.members,
