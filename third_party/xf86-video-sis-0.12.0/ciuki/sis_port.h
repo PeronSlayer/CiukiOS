@@ -25,6 +25,9 @@ int sis_port_leave(struct xddx *);
 int sis_port_close(struct xddx *);
 void sis_port_destroy(struct xddx *);
 int sis_port_lend(struct xddx *, bool take);
+/* fx-sis315: appends whole 128-bit groups of a verified 3D stream to the shared
+ * VRAM command queue (315/330 family only). 0, -22, -16 (busy/lent), -95, -5. */
+int sis_port_queue3d(struct xddx *, const uint32_t *words, unsigned count);
 int sis_port_wait_vblank(struct xddx *);
 int sis_port_sync(struct xddx *);
 int sis_port_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);

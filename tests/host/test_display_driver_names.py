@@ -70,6 +70,18 @@ FAMILY_FILES=(
     'sdk/mesa-historical/trident_wire.h',
     'sdk/mesa-historical/trident_span.c',
     'sdk/mesa-historical/trident_span.h',
+    # fx-sis315 round 2: the SiS 315/330 encoder and its Mesa 6.5.3 render stage.
+    'sdk/mesa-historical/sis315_emit.c',
+    'sdk/mesa-historical/sis315_emit.h',
+    'sdk/mesa-historical/sis315_render.c',
+    'sdk/mesa-historical/sis315_render.h',
+    # fx-sis315 round 3: spans, the DRI bootstrap, the module boundary and wire of ciukigl-sis315.dll.
+    'sdk/mesa-historical/sis315_spans.c',
+    'sdk/mesa-historical/sis315_spans.h',
+    'sdk/mesa-historical/sis315_dri.c',
+    'sdk/mesa-historical/sis315_module.c',
+    'sdk/mesa-historical/sis315_module.py',
+    'sdk/mesa-historical/sis315_wire.h',
     'sdk/mesa-historical/s3v_loader.c',
     'sdk/mesa-historical/s3v_probe.c',
     'sdk/mesa-historical/s3v_records.c',
@@ -153,6 +165,8 @@ EXACT={
         'case GL_MODULE_FAMILY_TRIDENT: return "ciukigl-trident.dll";',
         # fx-i740 round 3 (fx-gpumerge round 4): the Intel740's module, declarative
         'case GL_MODULE_FAMILY_I740: return "ciukigl-i740.dll";',
+        # fx-sis315 round 3 (fx-gpumerge round 5): the SiS 315/330 module, declarative
+        'case GL_MODULE_FAMILY_SIS315: return "ciukigl-sis315.dll";',
     },
     # fx-integfix6: the 3D add-in boards' declarative table (ciuki/display_addin.h)
     'src/kernel/drivers/video/addin.c': {

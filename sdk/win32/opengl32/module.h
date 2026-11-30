@@ -128,6 +128,14 @@ int gl_module_software_softpipe(void);
  * longer opens and closes the family; reselect() remains for a refused
  * QUERY). */
 #define GL_MODULE_FAMILY_I740 19u
+/* fx-sis315 round 3: the SiS 315PRO/325, 650-family, 330 (Xabre) and 660/760 3D engine, DRM family
+ * 17 (the kernel's sis315_3d_gl.h SIS315_DRM_DRIVER_ID; 16 Riva 128, 19 Intel740 belong to the
+ * other historical ports). Its module is ciukigl-sis315.dll: the Mesa 6.5.3 core with the CiukiOS
+ * SiS 315/330 renderer and the shared copied device (sdk/mesa-historical/sis315_*.c,
+ * staged by scripts/win32/glmodules.py since fx-gpumerge round 5), selected like a Gallium family
+ * (fx-i740 round 6: preselect() asks the family with one QUERY before the first OPEN; reselect()
+ * remains for a refused QUERY). */
+#define GL_MODULE_FAMILY_SIS315 17u
 const char *gl_module_voodoo_dll(uint32_t device);
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
  * the board as a secondary adapter"): one module per adapter. The board's

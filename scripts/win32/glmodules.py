@@ -25,6 +25,10 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
                          rule 3: one staging implementation for every family's ICD).
   CIUKIGL-R300.DLL       softpipe + Mesa r300 + libdrm_radeon (family 11, ATI R300-R500; fx-r300 continuation 16),
                          staged by fx-gpumerge round 4 (lead decision 2: family 11 gets hardware 3D).
+  CIUKIGL-SIS315.DLL     the Mesa 6.5.3 core with the CiukiOS SiS 315/330 renderer (the command grammar of SiS's own
+                         Windows ICD, owner decision 2026-11-28), its DRI bootstrap and the shared copied device
+                         (sdk/mesa-historical/sis315_module.py build_pe), family 17 (fx-sis315 round 3; its own
+                         recipe scripts/win32/sis315.py was folded into this one by fx-gpumerge round 5, as the i740's).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
@@ -58,6 +62,7 @@ GALLIUM_RECIPE = ROOT / 'sdk/gallium/build.py'
 RIVA_RECIPE = ROOT / 'sdk/utah-historical/target.py'
 S3V_RECIPE = ROOT / 'sdk/mesa-historical/target.py'
 I740_RECIPE = ROOT / 'sdk/mesa-historical/i740/build.py'
+SIS315_RECIPE = ROOT / 'sdk/mesa-historical/sis315_module.py'
 SYSTEM = '/WINDOWS/SYSTEM/'
 CRT = {'msvcrt.dll', 'kernel32.dll'}
 # image name -> (family key, opengl32 family number, DLL name the recipe produces)
@@ -71,6 +76,7 @@ MODULES = {
     'CIUKIGL-TRIDENT.DLL': ('trident', 21, 'ciukigl-trident.dll'),
     'CIUKIGL-I740.DLL': ('i740', 19, 'ciukigl-i740.dll'),        # fx-i740 round 3; here since fx-gpumerge round 4
     'CIUKIGL-R300.DLL': ('r300', 11, 'ciukigl-r300.dll'),        # fx-gpumerge round 4, lead decision 2
+    'CIUKIGL-SIS315.DLL': ('sis315', 17, 'ciukigl-sis315.dll'),  # fx-sis315 round 3; here since fx-gpumerge round 5
 }
 # opengl32 families whose module is not staged, with the reason (the software provider serves them).
 # fx-gpumerge round 4 (lead decision 2): empty; family 11 (ATI R300) left it when its module was staged.
@@ -114,7 +120,7 @@ def _files(folder, suffixes=None):
 
 
 def inputs():
-    """The files the nine DLLs are built from, relative to ROOT."""
+    """The files the ten DLLs are built from, relative to ROOT."""
     files = [Path(__file__).resolve()]
     for folder in ('sdk/gallium', 'sdk/utah-historical', 'sdk/mesa-historical'):
         files += _files(ROOT / folder)
@@ -172,7 +178,7 @@ def manifest_ok(out=OUT, key=None):
 
 
 def build(out=OUT, jobs=4, log=print):
-    """Build the nine DLLs (or accept the cached build of the same inputs); returns the manifest."""
+    """Build the ten DLLs (or accept the cached build of the same inputs); returns the manifest."""
     out = Path(out)
     key = inputs_key()
     if manifest_ok(out, key):
@@ -194,6 +200,8 @@ def build(out=OUT, jobs=4, log=print):
             built[source] = work / family / result['module']['file']
         elif family == 'i740':
             built[source] = Path(_load('ciuki_glmodules_i740', I740_RECIPE).build_pe(work / 'i740', jobs))
+        elif family == 'sis315':
+            built[source] = Path(_load('ciuki_glmodules_sis315', SIS315_RECIPE).build_pe(work / 'sis315', min(jobs, 2)))
         else:
             built[source] = Path(gallium.build_profile(work / family, 'pe', jobs, family))
         log(f'[glmodules] {name}: {built[source].stat().st_size} bytes')
@@ -222,7 +230,7 @@ def build(out=OUT, jobs=4, log=print):
 
 
 def stage(out=OUT):
-    """The image paths of the nine DLLs, verified against the manifest (build_image.py
+    """The image paths of the ten DLLs, verified against the manifest (build_image.py
     win32_payloads); never builds."""
     out = Path(out)
     if not manifest_ok(out):

@@ -96,6 +96,7 @@ const char *gl_module_dll(uint32_t family) {
     case GL_MODULE_FAMILY_S3V: return "ciukigl-s3v.dll";
     case GL_MODULE_FAMILY_TRIDENT: return "ciukigl-trident.dll";
     case GL_MODULE_FAMILY_I740: return "ciukigl-i740.dll";
+    case GL_MODULE_FAMILY_SIS315: return "ciukigl-sis315.dll";
     default: return 0;
     }
 }

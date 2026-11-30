@@ -184,11 +184,14 @@ static void scenario_gallium(void) {
     assert(!strcmp(gl_module_dll(11), "ciukigl-r300.dll") && !strcmp(gl_module_dll(12), "ciukigl-nv30.dll") &&
            !strcmp(gl_module_dll(13), "ciukigl-svga.dll") && !strcmp(gl_module_dll(14), "ciukigl-i915.dll") &&
            !strcmp(gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "ciukigl-softpipe.dll") && !gl_module_dll(10) &&
-           !gl_module_dll(15) && !strcmp(gl_module_dll(16), "ciukigl-riva128.dll") && !gl_module_dll(17) &&
+           !gl_module_dll(15) && !strcmp(gl_module_dll(16), "ciukigl-riva128.dll") &&
            !gl_module_dll(18) && !strcmp(gl_module_dll(20), "ciukigl-s3v.dll") &&
            !strcmp(gl_module_dll(21), "ciukigl-trident.dll") && !gl_module_dll(22));   /* fx-tridentxp round 3: 21 Trident */
-    /* fx-i740 round 3: the Intel740's Mesa 6.5.3 module (DRM family 19); 17 (SiS 315) and 18 have none on this line */
+    /* fx-i740 round 3: the Intel740's Mesa 6.5.3 module (DRM family 19) */
     assert(!strcmp(gl_module_dll(GL_MODULE_FAMILY_I740), "ciukigl-i740.dll") && GL_MODULE_FAMILY_I740 == 19u);
+    /* fx-sis315 round 3 (fx-gpumerge round 5): the SiS 315/330 Mesa 6.5.3 module (DRM family 17); 18 has none */
+    assert(!strcmp(gl_module_dll(GL_MODULE_FAMILY_SIS315), "ciukigl-sis315.dll") && GL_MODULE_FAMILY_SIS315 == 17u &&
+           !gl_module_dll(18));
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;

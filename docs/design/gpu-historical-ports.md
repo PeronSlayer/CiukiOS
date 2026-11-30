@@ -535,7 +535,13 @@ not a 315/330 renderer. No separately licensed vendor GL source payload was
 located. This is **partial infrastructure, no open renderer located**; SiS300,
 fbdev, DirectFB 2D and XGI branding cannot fill the missing client. Keep the
 315/330 software descriptor. A verifier requires the missing exact command
-definitions, not the SiS300 grammar.
+definitions, not the SiS300 grammar. Round 18 derived those definitions from
+SiS's own Windows ICD under the owner's interoperability decision
+(`docs/design/sis315-3d-commands.md`) and added the renderer, verifier and
+owner; see "Round 18". Round 19 admitted the 315/330 descriptor
+(`R3D_UNQUALIFIED`, first-use functional test, fault containment), completed the
+renderer with every feature the ICD drives on the chip and registered
+`ciukigl-sis315.dll` with opengl32 (DRM family 17); see "Round 19".
 
 ## Completion ledger
 
@@ -546,7 +552,7 @@ definitions, not the SiS300 grammar.
 | NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | image packaging of `ciukigl-riva128.dll` (built and host-verified in round 17, not staged), exact-chip evidence (Round 16 records the frontend, Round 17 the opengl32 registration) |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
-| SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
+| SiS 315/330 | Round 17 widened source search; Round 18: grammar derived from the vendor ICD (captures and disassembly, both chip classes) and written as `docs/design/sis315-3d-commands.md`; CiukiOS encoder and Mesa 6.5.3 render stage with swrast fallback; kernel verifier, executor and retained owner in SIS.CKM sources and the DDX queue writer; host chip model, triangle and feature scenes, owner lifetime, mutation sweep, vendor-vs-CiukiOS and Mesa-swrast diagnostics | Round 19: admission as `R3D_UNQUALIFIED` with the first-use functional test, the ICD's fog/stencil/culling/mipmap/two-unit/environment/format/32-bit depth/clipping sequences, `ciukigl-sis315.dll` (WGL, family 17) and the kernel-side swap done; hardware runs (exact-chip items E1-E13) remain |
 
 Source recovery, compilation, verified model rendering, kernel-owner wiring,
 target-module/ABI checks and real-board qualification are separate gates.
@@ -4884,3 +4890,668 @@ unit under nonrecovering `-fsanitize=bounds` (the same fixture on the pristine u
 "index 16 out of bounds for type 'const struct gl_client_array *[16]'" at line 115).
 `tests/host/win32/d3d9/build.py --driver i740 --sanitize --backport` passes D3D7, D3D8 and D3D9
 with no sanitizer report.
+
+<!-- fx-gpumerge round 5 (2026-11-30): the sections below, from "Round 17: SiS 315/330 re-search" to "Round 29",
+are the fx-sis315 lane's (rounds 1-13), appended after the gpuhist, Trident and i740 sections; their round numbers
+are the SiS lane's own sequence and do not refer to the gpuhist or i740 rounds of the same number above. The
+merge's integration is the section "fx-gpumerge round 5: the SiS 315/330 lane on the merged line" after them. -->
+
+## Round 17: SiS 315/330 re-search (fx-sis315, 2026-11-28)
+
+The owner decision of 2026-11-26 allows completing a renderer inside Mesa 6.5.3 where no complete historical
+source exists, but only "from the documented command grammar". This round re-searched wider for such a grammar.
+Result: **none is public**. No renderer, verifier or owner was written, because every one of them would have
+to invent the hardware's command words, and a verifier of invented words would certify nothing. The lane is not
+complete; the missing inputs are listed under "Exact-chip items" (and in `config/hardware-support.json`,
+`display.sis.315` notes, generated from `scripts/hwledger.py`).
+
+### Sources inspected (all fetched 2026-11-28)
+
+| Source | What it contains for 315/330 | 3D grammar? |
+| --- | --- | --- |
+| Retained `xf86-video-sis-0.12.0` `src/sis.h:195` | `#undef SIS315DRI /* define this if dri is adapted for 315/330 series */`: the DDX's own switch for 315 DRI is off | no |
+| Same, `src/sis_dri.c:88-104,335-340,439-446,520-530,609-620,699-745` and `src/sis_dri.h:54-110` | Client name `sis315`, idle poll of `Q_STATUS` (0x85CC) bit 15, default AGP 1X, a 2 MB AGP vertex buffer (`AGPVtxBufOffset/Size`), shared queue write pointer and queue offset in the SAREA; the 315 swap-context hook is a literal `/* ? */` | no (plumbing sizes only) |
+| Same, `src/sis310_accel.h` | 2D queue framing, `A3D_FUNCTION` 0x08 as "3D command ?", `A_3DFULLSCENE` 0x00180000 blend flag, queue status bits ("3D engine idle", "3D queue empty") | no |
+| Mesa 6.5.3 archive (`MesaLib-6.5.3.tar.gz`, hash pinned by the host suite) `src/mesa/drivers/dri/sis/` | SiS 6326 and 300-series client (`sis_reg.h`, `sis6326_reg.h`); `sis_screen.c` reads `deviceID` and has no 315 branch | no |
+| Mesa git history, `gitlab.freedesktop.org/mesa/mesa`, commit list for `src/mesa/drivers/dri/{xgi,sis315,xgixp,sis/sis315}` over all refs | empty for the first three names; the `sis` directory ends with e4344161 "dri: Remove all DRI1 drivers" (2011-08-26) | no |
+| Eric Anholt's SiS Mesa DRI rewrite, `people.freebsd.org/~anholt/dri/files/sis-9.diff` (SHA-256 `c6d9ae4b614a0d4d1d00f3b20f2ce113ac5eb71cbea5b018f78d50cd8b4c6323`, 474524 bytes) | 300-series; no 315/0x6325/Xabre device handling (the single textual `315` is a diff hunk header) | no |
+| Linux DRM `sis` ([commit 7981bf7d494a](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=7981bf7d494a6c4d45e22c54b0da887e5a67e705), Hellstrom/Airlie 2006, "SiS 315 Awareness") and retained v6.1.100 `sis_drv.c/sis_mm.c` | PCI id table entry, `SIS_CHIP_315` memory-manager awareness (framebuffer/AGP allocation); no command submission | no |
+| Linux fbdev `sisfb` v6.12 (already in `import.json`) | modes, 2D accel, queue setup | no |
+| DirectFB `gfxdrivers/sis315` at `cd30bf919f1f3823fe97c85c238f9bbace7ef8e2` (`sis315_regs.h` SHA-256 `9633cbb7fa5bfe8e96ef375c0ae8a42b3df417a492a4a5e33fc7d02ad834b3d6`, `sis315.c` `774e056e...`, `sis315_accel.c` `b3983cc4...`) | 2D only: fill/draw rectangle, draw line, blit, stretch blit, colour keys; the `3D_FUNCTION` and `CLEAR_Z_BUFFER` command numbers appear only as enum names; `DFXL_FILLTRIANGLE` is explicitly not accelerated | no |
+| X.Org [`xf86-video-xgi`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-xgi) and [`xf86-video-xgixp`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-xgixp) trees (`src/xgi_dri.h`) | Volari V3/V5/V8 (XG40, derived from the 315 engine) DRI record: SAREA with AGP command and vertex buffer offsets, client name `xgi`; no Mesa client in the trees | no |
+| libdrm `linux-core/xgi_*.c` (2007 history of `mesa/drm`; XP10/XG47 "Volari 8300" only) | Different chip family; the DRM forwards a user-built command list | no, other chip |
+| [freedesktop bug 2761](https://bugs.freedesktop.org/show_bug.cgi?id=2761) (XGI source release) | attachments: Z7 DDX source and patches only | no |
+| Ian Romanick, xorg list 2008-04-11 | confirms `xf86-video-xgi` is a hacked `xf86-video-sis`; the XG40 has no open 3D client | no |
+| [DRI SiS wiki](https://wiki.freedesktop.org/dri/SiS/), DDX author's [document](https://www.x.org/releases/current/doc/SiS.txt) | 300 series only; 315/Xabre/Volari unsupported | no |
+| Launchpad linuxmint #301958 comment 19 (2009-04-01), Debian bug 347448 | a SiS-written closed 3D driver that does not use `__driDriverExtensions`; no source released | binary only, not available |
+| Utah-GLX FAQ/inventory (round 14 snapshot), Debian cvs-20010702 `servGL/hwglx` | `sis6326` only | no |
+
+Other searched, found empty: manufacturer register references (SiS posted chipset datasheets for the 530/620/630
+and the 300 series at vgamuseum/dosdays; none for the 315/330 3D engine), archive.org copies of vendor SDKs, BSD
+drivers (they ship the 300-series DRM and the same DDX), DirectFB 3D, Haiku.
+
+### Findings
+
+1. The 315/330/340 and Volari XG40 3D engine shares the 2D command queue with the 2D engine
+   (`sis310_accel.h`, `sis_dri.c`), has a separate 3D idle/queue status, and takes vertices from an AGP buffer. That is
+   the extent of the public record.
+2. Every open source touching the engine is 2D or plumbing. The renderer, if one was ever written, is the
+   closed SiS client; the DDX keeps its DRI switch off.
+3. The SiS 300 grammar (Mesa `sis_reg.h`, already used by `sis3d.c` through registers 0x8A20 and up) is a
+   different engine. The existing design rule (a verifier needs the missing exact command definitions, not the
+   SiS300 grammar) stands. Substituting it would, on a 315, send undefined words to a shared queue that also
+   drives the 2D engine and the framebuffer scan-out.
+4. No change to the kernel module, Mesa or WGL is therefore made. The 315/330 descriptor stays software GL;
+   `attempt_3d_mask` stays 0.
+
+### Exact-chip items (hardware-support ledger, `display.sis.315`)
+
+(1) the 3D command words and their framing in the queue; (2) the vertex layout and AGP vertex-buffer protocol;
+(3) the 3D state, texture and Z register map; (4) the 3D idle/reset sequence and its effects on the 2D engine
+and the shared write pointer; (5) whether Xabre shares the 315 grammar; (6) 3D pixel formats. Documents only the
+owner could provide: a SiS 315/330 3D programming guide, the SiS-written `sis315` client with its DRM, XGI Volari
+XG40 documentation, or a 315/330 board for hardware probing (a probing campaign is a separate directive).
+
+### Evidence
+
+`tests/host/test_gpuhist.py::test_sis315_no_public_3d_grammar` pins the offline-checkable facts (the DDX switch is
+off, the retained queue/3D flags, the Mesa 6.5.3 archive has no 315/XGI directory and no 315 branch in its SiS
+client, the SiS descriptor stays software). The online findings above are dated and hashed where a file was
+saved; they are not re-run by the suite.
+
+## Round 18: SiS 315/330 grammar from the vendor ICD and the CiukiOS renderer (fx-sis315, 2026-11-28)
+
+### Legal basis and method
+
+Owner decision 2026-11-28 10:43 (option 1): derive the SiS 315/330 3D command grammar from SiS's own Windows
+OpenGL driver for interoperability, then write the Mesa 6.5.3 renderer from that grammar. Legal basis: Directive
+2009/24/EC of the European Parliament and of the Council on the legal protection of computer programs, article 6
+(decompilation; <https://eur-lex.europa.eu/eli/dir/2009/24/oj>), as implemented in Italy by article 64-quater of
+Law 22 April 1941 no. 633 (<https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1941-04-22;633>). Its
+conditions as applied here: the analysis ran on copies the owner is entitled to use (the owner-supplied driver
+pack, ignored by git and never committed or redistributed); the information was not otherwise readily available
+(Round 17); the analysis was confined to the command interface needed for a CiukiOS renderer to drive the chip;
+the result is used only for that interoperability and is not given to third parties beyond that use; and no
+vendor code, table or string enters the tree: CiukiOS keeps only its own specification and its own
+implementation. (The two legal texts are cited by their official addresses; they were not re-fetched in this
+round.)
+
+Inputs: `Driver/D/A0400` (`sisgl.dll` 6.14.10.3652, SHA-256 `2480ce94...fe15`, INF for PCI 0325/0330/6325) and
+`A1600` (`sisgl.dll` 6.14.10.3611, `d97dbe94...99d4`); full hashes in the specification. Method: dynamic
+analysis first, as the directive prefers. A CiukiOS-written i386 host harness (kept in the ignored
+`build/sis315re/`) maps the ICD at its preferred base, implements its 111 imports, a minimal DirectDraw 7 object
+model over a simulated video memory and the display driver's private escape 0x1100, calls the exported
+`Drv*` entry points and draws through the returned dispatch table. The ICD builds its command buffer in user
+memory and hands it to the display driver (escape sub-command 0x0C); the harness records those buffers. Static
+disassembly (`objdump`) settled what the captures could not: the framing (the ICD's own queue-dump routine), the
+chip-type table and the escape layouts. Scenes covered: clear, Gouraud triangle, depth (16/24/32-bit, all
+functions, mask), all blend-factor pairs used, alpha functions, colour mask, flat, cull, fog, textures (A8R8G8B8,
+R5G6B5, nearest/linear, repeat/clamp, four environments), lines, points, scissor, viewport and depth range,
+perspective, two window sizes, two pitches, 32- and 16-bit display depth, chip classes 0x400 and 0x800.
+
+### Results
+
+1. The grammar (`docs/design/sis315-3d-commands.md`): queue framing shared with the public 2D DDX constants
+   plus the 3D variants (bit 29 single writes, the `0xB68A0000` vertex packet); vertex layouts; primitive words;
+   the chip-side transform (matrix 0x95A0, viewport 0x9408, clip 0x8B64/0x8B68) with its per-class formulas; the
+   state registers and fields; the per-batch flush and end sequences; the 2D fill packet used for clears; the
+   addressing (`VM base + offset`); the closed list of fixed words. Every item carries its evidence.
+2. Chip classes: the ICD has 3D builders for class 0x400 (315PRO/325, 650/651/661/741) and 0x800 (330/660/760)
+   only; the original 315/315H (class 0x200) has none (E1).
+3. Renderer: `sdk/mesa-historical/sis315_emit.c` (encoder) and `sis315_render.c`, a TNL stage inside the
+   matching Mesa 6.5.3 core (PATCHES.md Round 18, items 36-38). Because the chip transforms vertices, the stage
+   sends object coordinates and `_ModelProjectMatrix` instead of window coordinates (the reason it is a pipeline
+   stage and not tnl render functions as in `sis_tris.c`); lighting, texgen and the texture matrix stay in the
+   core; unsupported state, clipped vertices and unplaceable textures take the core's swrast path after the
+   pending stream is submitted.
+4. Kernel (SIS.CKM sources, `scripts/build_kernel.py`): `sis315_3d_verify.c` (closed register list, value rules,
+   owned colour/depth surfaces and texture heap, clip inside the drawable, complete draw state, finite floats,
+   packet sizes), `sis315_3d_exec.c` (NIL-padded 128-bit groups to the queue writer, idle proof),
+   `sis315_3d_owner.c` (layout planner, open/submit/revoke/hand-back/close with the class initialisation stream
+   as the 2D hand-back, quarantine). The queue writer is `sis_port_queue3d` in the DDX port glue: the upstream
+   SISVRAMQ macros, so the shared write pointer remains the DDX's (`ddx.c` binds it as `ddx_queue3d`).
+5. Evidence (host): `tests/host/test_sis315.py`. The encoder's triangle stream and the vendor ICD's captured
+   stream render pixel-identical images in the host model for both classes (65536 of 65536 pixels); real GL
+   programs through Mesa 6.5.3 render on the hardware path in eight of ten scenes and match Mesa's own swrast
+   images (pixel-identical triangle; edge, blend-rounding and line-rasterisation differences elsewhere, all
+   printed as diagnostics); the two fallback scenes stay on swrast; about 14000 single-word mutants of the
+   feature stream per class are refused or, when accepted, write only inside the binding.
+
+### Status
+
+6. Provider wiring (`sis315_3d_gl.c`, SIS.CKM): the session around the owner (planner from the scanout and the
+   region below the DDX's queue/cursor reservation, the `sis315-3d-vram` registry claim and the kernel-only view
+   used for texture/back/depth transfers, the durable attempt marker `accel-3d-sis315-1039-%04x.cfg` declared as
+   the provider's third attempt file, the presenter section), the DRM frontend (private driver id 17, CONTROL
+   SUBMIT/IDLE, transfers) and its render3d backend, and the provider's stop calling the session's stop first.
+   Classes from the PCI device: 0325/6325 class 0x400, 0330/6330 class 0x800, 0310/0315/5315 refused (E1).
+
+### Status
+
+Not complete. The sis315 descriptor keeps `R3D_SOFTWARE_ONLY` (and `attempt_3d_mask` 0), so render3d never
+attaches the backend and no client reaches the session: admission waits for a first hardware run on a class
+0x400 or 0x800 board. WGL registration is not written: opengl32 has no module for the Mesa 6.5.3 build (a
+`cm_*` boundary module, as the Gallium families have, whose context is this renderer and whose transport is
+DRM driver 17). The provider does not yet hook `attempt_retire` for the 3D marker. No hardware run exists
+(E1-E10 in the specification and the ledger).
+
+## Round 19: SiS 315/330 admission, the ICD's remaining features, ciukigl-sis315.dll (fx-sis315 round 3, 2026-11-29)
+
+Lead decisions of 2026-11-28 20:40 (directive fx-sis315, Round 3), under driver rule 1 (a device is enabled when
+functional tests pass and real faults are detected and contained) and the owner's rule that no feature is gated
+without his permission:
+
+1. Admission. The sis315 descriptor is `R3D_UNQUALIFIED` with `sis315_3d_backend` (`register.c`), the provider's
+   third attempt file guards 3D only (`attempt_3d_mask` bit 2) and the session's marker is retired outside the
+   presenter (`attempt_retire = sis315_3d_attempt_retire`). Fault containment: every session runs a first-use
+   functional test before the client's first stream (`sis315_3d_owner_selftest`, specification Section 11): a
+   kernel-built stream (initialisation, a 2D fill, one flat triangle) through the same verifier and executor, the
+   idle proof, two pixels read back through the kernel's view. A queue or idle failure quarantines the provider
+   (the shared queue is in an unknown state); wrong pixels from an idle engine lose only the 3D path for the boot
+   (`lost3d`: the session is handed back to 2D, the marker is kept as a retained attempt, `available()` and
+   `plan()` refuse). A retained marker of an earlier boot or a marker that cannot be written also loses only the
+   3D path. The stream's words are constants (no floating point in the kernel); the host test compares them with
+   the encoder's for the same state, word for word, for both classes and both colour depths. Hardware evidence
+   E1-E13 stays the ledger's qualification, not a gate.
+2. WGL. `ciukigl-sis315.dll` is a per-family PE DLL behind the `cm_*` boundary over DRM driver 17, as fx-i740 round
+   3 did for `ciukigl-i740.dll`: the Mesa 6.5.3 core, the renderer (`sis315_emit.c`, `sis315_render.c`,
+   `sis315_spans.c`), the DRI bootstrap (`sis315_dri.c`), the boundary (`sis315_module.c`) and `sdk/mesa/device.c`
+   unchanged (`sdk/mesa-historical/sis315_module.py`, built with the Gallium PE profile). opengl32 registers family
+   17 (`GL_MODULE_FAMILY_SIS315`, `gl_module_dll`); `scripts/win32/sis315.py` builds and caches it from
+   `apps/build_apps.py` and `scripts/build_image.py` stages it in `C:\WINDOWS\SYSTEM` (on a tree with
+   `scripts/win32/glmodules.py`, fx-gpuhist round 18, it becomes that recipe's `CIUKIGL-SIS315.DLL` entry). DRM
+   family numbers: 16 Riva 128, 17 SiS 315/330, 19 Intel740, 20 S3 ViRGE (fx-gpuhist round 20); 17 is unique.
+   The swap is the kernel's PRESENT: after the idle proof the back buffer goes onto the leased scanout with the
+   DDX's own screen-to-screen copy (`sis_port_copy`: xf86-video-sis's SiS310 2D path), the back buffer being
+   planned a whole number of scanout rows below the front buffer; a CPU copy through the kernel's view is the
+   fallback when the DDX refuses the rectangle. Transfers of the planes now honour the surface pitch (the device
+   sends packed rows).
+3. Capture tree. `build/sis315re` was deleted at the end of the round. The harness source (CiukiOS's own code,
+   no vendor code, tables or strings) is `tests/host/sis315_vendor/`; `tests/host/test_sis315_vendor.py` copies the
+   pinned `sisgl.dll` from the owner's pack and regenerates every capture into the ignored `build/sis315-vendor/`,
+   as fx-tridentxp's vendor test does, then pins the facts the specification cites and prints the diagnostic.
+
+### The ICD's remaining features, each from its own command sequences
+
+Round 3 scenes of the harness (specification Sections 1 and 9) gave: the culled-orientation bit and the absence
+of any packet for `GL_FRONT_AND_BACK`; fog modes, parameters and colour; the stencil function, operations and
+write mask, and the 3D clear of the 24/8 surface with its pre-transformed quad; the 32-bit depth layouts and the
+26-bit floating depth word (from the ICD's own CPU read-back); two texture units, their vertex format, the
+combiner words of every GL 1.3 environment for both units and classes and the environment colours; the format
+chosen for every GL internal format, wrap fields, filter bits, mipmap level addresses and pitch halfwords; the
+per-unit texture-invalidate word written in the first draw after an upload; primitives crossing the near plane
+sent unclipped. The renderer drives all of them (fog, stencil, culling on the chip, mipmaps, two units, MODULATE /
+REPLACE / DECAL / BLEND / ADD, the ICD's upload formats A8R8G8B8 / X8R8G8B8 / A4R4G4B4 / X1R5G5B5, narrow rows,
+Z16 / Z32 / Z24S8, scissored hardware clears, clipped primitives); the states the ICD encodes but CiukiOS leaves to
+Mesa are the per-pixel fog hint, polygon line/point modes, texturing on unit 1 alone, LOD bias, DECAL on
+non-RGB formats and class 0x800's alpha BLEND of intensity textures.
+
+### Evidence (host)
+
+- `tests/host/test_sis315.py` (7 tests): both classes; the round 2 scenes; the first-use functional test (pass,
+  wrong pixels, hang; the stream equals the encoder's); round 3 scenes on the chip model (Z24S8 stencil and 3D
+  clear, Z32, two units, A4R4G4B4/X1R5G5B5, BLEND, narrow rows, mipmaps, mirror/border, fog linear/EXP/EXP2,
+  culling, near-plane clipping); three mutation sweeps per class (about 15000 mutants each; accepted mutants write
+  only inside the binding); Mesa 6.5.3 with real GL calls in eight hardware scenes per class through the CiukiOS
+  spans; the WGL module path (`sis315_wgl_test.c`: cm_* boundary, DRI bootstrap and `device.c` over a fake kernel
+  made of the real owner, verifier, executor and the chip model: triangle, texture upload, software spans,
+  24/8 stencil, present); the wire numbers; the PE build of `CIUKIGL-SIS315.DLL` (imports msvcrt and kernel32
+  only, exports exactly the 26 `cm_*` functions opengl32 resolves) and its staging.
+- `tests/host/test_sis315_vendor.py` (8 tests, skipped without the owner's pack): regenerated captures, pinned
+  facts, and the diagnostic: the CiukiOS verifier accepts the vendor ICD's own streams for every state CiukiOS
+  drives (the refused marks are exactly the states left to Mesa, and the ICD's whole-window clear whose clip names
+  one row past the window); the vendor and CiukiOS streams for the same triangle, culling and model-view states
+  render pixel-identical in the model and the fog states within 2/255 (the fog colour's rounding).
+
+### Status
+
+LANE COMPLETE on host evidence: renderer, verifier, owner wiring with the functional test and fault containment,
+DRM frontend with the swap, and WGL registration. No hardware run exists: E1-E13 (specification Section 10 and
+the ledger) need a class 0x400 (315PRO/650/661/741) or class 0x800 (330/660/760) board; the canonical build and
+the module link of SIS.CKM are the lead's integration check.
+
+## Round 20: the ICD's 24/8 depth layout, the vendor texture pitch, the session unit on the host (fx-sis315 round 4, 2026-11-29)
+
+Lead decisions of 2026-11-29 01:51 (directive fx-sis315, Round 4), under driver rule 2 (copy the vendor's working
+sequences):
+
+1. 24/8 depth layout: what the vendor driver does. `sisgl.dll` keeps a 24/8 surface in the 32-bit layout
+   (`0xF08`/`0xF18`, depth cleared with the 2D fill) until the context's first stencil use, `glEnable(GL_STENCIL_TEST)`
+   or a non-zero `glClearStencil`; its routine at 0x69077BB4 then shifts every depth word right by two on the CPU,
+   shifts the depth clear value, and programs the stencil layout `0xF0B`/`0xF1F` for the rest of the context (once,
+   GL_RENDER mode, stencil buffer present). Round 4's capture scenes `zslayout` and `zstrigger` and planted depth
+   words show each step (specification Section 6.2). The conversion also settles the depth field the model already
+   used: the 32-bit encoding shifted right by two in bits [23:0] is the vendor driver's own. CiukiOS now does the
+   same: `sis315_target.stencil_layout` in the encoder, the switch in the Mesa glue's `Driver.Enable` and
+   `Driver.ClearStencil` hooks (and, a CiukiOS addition, at a stencil draw or clear that finds the surface unswitched),
+   the depth plane shifted by the platform through its span transfers (`sis315_planes_stencil_layout`, DRM READ and
+   UPLOAD of the depth plane in `ciukigl-sis315.dll`). Round 3's fixed stencil layout is gone.
+2. Minimum texture pitch: the vendor's. `sisgl.dll` enforces none: it programs the logarithm of the pitch DirectDraw
+   returns (4- and 8-byte pitches accepted in the harness). The vendor's pitch is its display driver's: `sisgrv.dll`
+   6.14.10.3652 DdCreateSurface (0x47AC2) gives a surface with an RGB pixel format `lPitch = (bits * width / 8 + 15)
+   & ~15` (0x47FF5-0x48021), so 16 bytes minimum. `sis315_texture_pitch` is that formula (unchanged results for the
+   power-of-two widths GL 1.x allows).
+3. Merge route: unchanged on this branch (`scripts/win32/sis315.py` stays until the lead moves it into
+   `scripts/win32/glmodules.py` after fx-i740 and fx-gpuhist).
+4. `test_accellost`: sis315 is the seventh worker family. The fixture's family indices are now generated
+   (`accellost_family_ids.h`, `ACCELLOST_<NAME>` from the test's family table) and each descriptor's real
+   `attempt_retire` symbol is passed in (`HEALTHY_RETIRE`), so no fixture compares a raw index; the healthy-owner
+   fixture compiles `sis315_3d_gl.c` itself for sis315 (the session's marker owed after a stop under the presenter,
+   retired by the worker; the five injected CLEAR failures block the restart until retried, as `display_driver.h`
+   requires of a retirement).
+
+Then: `tests/host/sis315_session_test.c` compiles the kernel session unit `sis315_3d_gl.c` with a fake kernel
+(registry, MMIO view, marker files, presenter section, the DDX copy) over the production DRM transport (`drm.c`,
+`render3d.c`), owner, verifier and executor, with the host chip model as the engine. Both classes: the attempt
+marker, the first-use functional test passing, failing with wrong pixels (only the 3D path lost: marker retained,
+`plan()` and the transport refuse, never retired) and hanging (provider quarantined), a retained or unwritable
+earlier marker, copied streams and refusals, the idle barrier, pitch-aware plane transfers (packed rows onto a
+2432-byte pitch for a 600-pixel mode), the swap through the DDX's copy and its CPU fallback, a copy fault
+quarantining, the provider's stop under the presenter without file I/O, `attempt_retire` (cleared, error returned,
+nothing owed, kept after a quarantine) and the module release.
+
+### Status
+
+LANE COMPLETE on host evidence (round 4). Hardware items E1-E13 remain; E9 and E10 are narrowed to the board checks
+the specification names.
+
+## Round 21: the ICD's 0x8B0C shadow and its words around the layout switch (fx-sis315 round 5, 2026-11-29)
+
+Lead decisions of 2026-11-29 02:33 (directive fx-sis315, Round 5), under driver rule 2 (copy the vendor's working
+sequence):
+
+1. Stencil around the layout switch: exactly what `sisgl.dll` emits. A stencil clear before the switch emits no
+   command (the ICD's dispatch carries only its state block) and leaves the depth words; the ICD relies on bits 26-31
+   of the 32-bit words being zero, which the shift at the switch makes stencil 0. The new capture scene `zstop` plants
+   words with zero and with non-zero top bits: they are unchanged by the clear and read stencil 0 and `0x3F` after the
+   switch. The scene `zsel` shows that nothing but `glEnable(GL_STENCIL_TEST)` and a non-zero `glClearStencil` in
+   `GL_RENDER` switches: after those calls in `GL_SELECT` the surface stays in the 32-bit layout, stencil clears emit
+   nothing and a stencil draw goes out in the 32-bit layout. CiukiOS now does exactly that (round 4's extra 3D
+   stencil clear and its switches at a stencil draw, span or clear are gone), with one exception: the stencil draw in
+   the 32-bit layout, which the verifier refuses (exact-chip item E14), takes Mesa's path.
+2. 0x8B0C in stencil draws: the vendor's dependency on GL call order. The ICD keeps the register's value in its
+   context (+0x157AC): `0xFFFFFFFF` at creation (0x69017DC3), the write mask put into bits [31:24] by its stencil
+   derive (0x690778D0, called in the validation pass at 0x69097747), and `0xFF000000` written by the depth validation
+   that follows (0x69070E74, at 0x69097757) when stencil is on and depth is not written (0x69070F4A-0x69070F7F). Eight
+   capture scenes with different call orders (`zso_*`, 64 marks, both classes alike) settle when each step runs: the
+   derive after every stencil call, `glEnable`/`glDisable(GL_STENCIL_TEST)` and `glPopAttrib`, redundant calls
+   included, never after depth calls, `glPushAttrib` or `glClear`; the validation at every draw and `glClear`. The
+   same captures give the 3D clear's words (bit 11 unless both are cleared, the GL mask for a stencil-only clear,
+   `0x00FFFFFF` for depth only, no word for both), which round 3 had transcribed incompletely. CiukiOS keeps the same
+   shadow (`sis315_zs_validate`; the Mesa glue wraps those GL entry points in the context's dispatch table because
+   Mesa drops redundant calls). The scenes are written once (`tests/host/sis315_vendor/zs_orders.inc`) and run by
+   the vendor harness and by Mesa 6.5.3 with the CiukiOS renderer: all 63 marks CiukiOS sends carry the vendor's
+   words. The host model's reading of the word (0x8B04 bit 11 makes 0x8B0C [23:0] the depth write mask) is recorded
+   with exact-chip item E10, which now also names the two questions the order dependence raises on the chip.
+
+### Status
+
+LANE COMPLETE on host evidence (round 5). Hardware items E1-E14 remain (E14 new).
+
+## Round 22: the select-mode stencil draw and the ICD's pixel operations (fx-sis315 round 6, 2026-11-29)
+
+Lead decisions of 2026-11-29 03:07 (directive fx-sis315, Round 6), under driver rules 1 and 2:
+
+1. Select-mode corner: the vendor sends the stencil draw that follows a first stencil use in `GL_SELECT` in the
+   32-bit layout. CiukiOS now sends the same words; the verifier admits the stencil-test bit on the binding's 32-bit
+   depth surface in either layout (bounds, ownership and the depth control word unchanged; a 16-bit depth surface
+   still refuses it). E14 records the first board check; the host model reads the stencil in bits [31:24] over the
+   26-bit depth field, where the ICD's own CPU pixel path stores it in that layout.
+2. Copying the vendor's word values, including those that look like vendor bugs: confirmed (the round 5 shadow).
+3. The model's reading of 0x8B0C (bit 11 makes bits [23:0] the depth write mask) stands as the documented
+   assumption under E10.
+
+The probes the round asked for, in the vendor harness (`zs_orders.inc` scenes zpop, zpx, zpx_draw, zpx_copy,
+zpx_bitmap; vendor-only zgpa and zpxdepth; both chip classes alike; `docs/design/sis315-3d-commands.md` 6.2):
+
+- `glDrawPixels` and `glCopyPixels` run on the CPU (no command) and validate the ICD's state first, so they move
+  the 0x8B0C shadow as a draw does. Stencil-index draws and copies replace bits [31:24] under the write mask and
+  keep bits [23:0] in both layouts, without the stencil test; `glReadPixels` returns bits [31:24] in both
+  layouts; a colour draw with the stencil test applies the stencil operation to bits [31:24]. Mesa 6.5.3 with the
+  CiukiOS renderer stores the same 28 values (`zs_pix_expect`), after two CiukiOS changes: the stencil spans reach
+  bits [31:24] before the switch too, and the depth spans no longer rewrite a word swrast writes back unchanged.
+- `glBitmap` is a 3D draw in the ICD (a pre-transformed quad with an alpha texture); it validates and leaves the
+  stencil derive pending. CiukiOS draws bitmaps on Mesa's path with the same shadow effect; the hardware bitmap is
+  not implemented.
+- `glStencilFuncSeparate`, `glStencilOpSeparate`, `glStencilMaskSeparate`, their ATI forms and
+  `glActiveStencilFaceEXT` are not exported (`DrvGetProcAddress` returns NULL); there is nothing to copy. CiukiOS
+  keeps Mesa's entry points (no feature gated) and has them re-derive the shadow.
+- `glPopAttrib` restoring a stencil test first enabled in `GL_SELECT` does not switch the layout; Mesa's
+  `glPopAttrib` does not either.
+- Not copied, a decision for the lead: when the ICD's CPU pixel path writes depth, it writes the whole word as a
+  32-bit unsigned depth (stencil byte included) in both layouts, and writes no depth at all in the 32-bit layout
+  with the default unpack alignment; CiukiOS writes depth in the 3D engine's encodings.
+
+### Status
+
+LANE COMPLETE on host evidence (round 6). Hardware items E1-E14 remain.
+
+## Round 23: the ICD's hardware glBitmap, the 3D clear's clip words, the other validation points (fx-sis315 round 7, 2026-11-29)
+
+Lead decisions of 2026-11-29 03:37 (directive fx-sis315, Round 7): (1) the vendor's CPU pixel-path depth values are
+not copied (driver rule 2 covers the hardware programming sequence, not software pixel data that contradicts GL);
+(2) `glStencil*Separate` stay exported as Mesa has them. Done, with the specification
+(`docs/design/sis315-3d-commands.md` 6.2, 7.2, 7.3, 9, 10):
+
+1. Hardware `glBitmap` as `sisgl.dll` draws it. New vendor scene zbm (both classes): the ICD draws every bitmap with
+   the 3D engine, a pre-transformed quad of seven-word vertices (window x, y, depth, 1/w, colour, s, t) with a
+   16-bit texture of format `0x62` (`0xFFFF` per set bit) in a bitmap cache, the enable word with `0x1400` and bits 9
+   and 11 clear, 0x8B04 bit 28, 0x8BAC/0x8BB0, then the end sequence and unit 0 restored (or `0xFFFFFFFF`).
+   CiukiOS emits the same words (`sis315_emit_bitmap`), places the texels in the session's texture heap, and the
+   verifier admits the block with the usual bounds and ownership checks (texels in the heap at the programmed
+   pitch, the format only on unit 0 and only for the quad, the quad only with its enable word and bit 28, unit 1
+   programmed when enabled, the invalidated unit unusable until written again). Not copied (decision 1's reasoning):
+   the ICD ignores GL's unpack state for the texels; CiukiOS follows GL. Recorded and not copied: the ICD draws at an
+   invalid raster position, and in class 0x400 sends a triangle after a bitmap in the same batch under the bitmap's
+   vertex size. The raster colour's quantisation is the ICD's (pinned over 1021 values); its vertex colours use
+   another rule, which CiukiOS does not copy yet (report decision item).
+2. The whole-window 3D clear: round 3 refused it because the ICD names the clear's end, one column and one row past
+   its last pixel, in the clip registers, and the verifier refused any clip maximum outside the drawable. The new
+   zclip scene shows the rule for every clear (scissored ones too). CiukiOS now emits the vendor's words, and the
+   verifier admits a maximum equal to the drawable's size on the clear quad only, when the at most one pitch and one
+   word such a pixel could reach past the depth surface are the session's own texture heap (the planner puts it
+   there); E5 records the board check.
+3. `glReadPixels` validates the ICD's state (scenes zpx_read, zpx_readz, zpx_readc against the control zpx_none;
+   its entry makes the same five calls as `glDrawPixels`). The probe also showed that `glRasterPos` and
+   `glWindowPos*ARB` validate, and in `GL_SELECT` leave the stencil derive pending, which round 6's scenes had
+   mixed into the pixel operations' rows: the shared scenes now set the raster position first, and CiukiOS
+   validates at those entry points too (110 marks, all matched by Mesa with the CiukiOS renderer).
+
+Host evidence: `tests/host/test_sis315.py` (the encoder's words against the vendor's, verifier refusals, model
+pixels, three new mutation sweeps per class; the bitmap scenes of the Mesa test match Mesa's own bitmap pixel for
+pixel, a gate), `tests/host/test_sis315_vendor.py` (`test_bitmap`, `test_clear_clip`, 110 zs rows).
+
+### Status
+
+LANE COMPLETE on host evidence (round 7). Hardware items E1-E15 remain.
+
+## Round 24: the ICD's vertex colour packer and `glRasterPos` in `GL_FEEDBACK` (fx-sis315 round 8, 2026-11-29)
+
+Lead decisions of 2026-11-29 04:28 (directive fx-sis315, Round 8): bitmap unpack state follows GL; the vendor's quad
+words stay (E15); the behaviours recorded as not copied stay not copied. Done, with the specification
+(`docs/design/sis315-3d-commands.md` 6.2, 7.3, 7.4, 9):
+
+1. The vertex colour rule, copied into the colour words (register words, driver rule 2). The new vendor scene zvc
+   (both classes) probes the steps n / 256, one ulp either side, n / 255, bands of 2^-j steps, out-of-range values
+   and every entry path; the static disassembly locates the single packer behind them (`sisgl.dll` 0x6901B39C, its
+   alpha-255 sibling 0x6901B300): each channel is v plus a constant (1.0 for red, green and blue, 1 - 17 * 2^-24
+   for alpha) stored as a float, then 255 / 0 / bits 22..15 by unsigned comparison. Round 7's reading
+   ("trunc(v * 256), alpha one lower at 0.25/0.5/0.75") was a sample of it. CiukiOS packs every vertex colour the
+   same way (`sis315_vertex_colour`), including the ICD's 255 for a colour below -1, which GL would clamp to 0
+   (report item). Lit vertices: the ICD lights on the chip and sends no colour; CiukiOS lights in Mesa and packs
+   the result with the same rule.
+2. `glRasterPos` in `GL_FEEDBACK`: it validates and leaves the stencil derive pending exactly as in `GL_SELECT`
+   (zpx_rpos_fb, against the control zpx_fb_none); CiukiOS's raster-position wrappers do the same. The zs tables
+   hold 116 marks, all matched by Mesa with the CiukiOS renderer.
+
+Host evidence: `tests/host/test_sis315.py` (the packer at the 0.25/0.5/0.75 boundaries and out of range; a Mesa
+scene whose 15 vertex colour words equal the vendor's; 116 zs marks), `tests/host/test_sis315_vendor.py`
+(`test_vertex_colours` over every zvc mark, both classes; the round-7 `vc_points` assertion now uses the packer).
+
+### Status
+
+LANE COMPLETE on host evidence (round 8). Hardware items E1-E15 remain; no new item (the packer is fully
+determined by the ICD; the chip only receives the words).
+
+## Round 25: on-chip transform and lighting, the largest packet, clamped colours (fx-sis315 round 9, 2026-11-29)
+
+Lead decisions of 2026-11-29 04:57 (directive fx-sis315, Round 9). Done, with the specification
+(`docs/design/sis315-3d-commands.md` 4, 5, 5.1, 6.7, 7.4, 9, 10):
+
+1. Colours are clamped to [0, 1] before the ICD's packer (decision 1); the packer is unchanged.
+2. Flat shading keeps the GL provoking (last) vertex; for lit primitives that includes the normal (decision 2).
+   The chip's provoking vertex is ledger item E17.
+3. The verifier admits the largest packet the ICD sends, 32868 words (decision 3; measured on the vendor scenes
+   zbig and zbig2, every layout and primitive, both classes). One copied stream now holds 34816 words (136 KiB,
+   the owner record's staging copy, in pages allocated per 3D attempt). Bounds and ownership checks are unchanged.
+4. On-chip lighting as `sisgl.dll` programs it (decision 4).
+   - The verifier admits the transform-and-lighting words in the forms the ICD sends: 0x9400, 0x9A00, 0x9A04,
+     the material blocks, the light-model ambient, and the slots (class 0x400: only the words the ICD writes).
+     It also admits the lit layouts with 0x8AB4 and 0x8ADC = 1. A lit draw must match its words; the
+     separate-specular bit only appears on lit draws.
+   - The Mesa glue drives the engine from GL state with the ICD's arithmetic and its validation rule (Section 5.1).
+   - Evidence: the shared lighting scenes give 234 marks per class. 227 match the ICD's lighting words and lit
+     vertices by digest; 7 are recorded deviations (flat shading, and the model-view of an oblique-axis
+     `glRotatef`).
+   - The host model evaluates the lighting (E16). It matches Mesa's own lighting within 8/255 except at 19 of
+     16384 pixels (a diagnostic, not a gate).
+   - Found on the way: Mesa 6.5.3's immediate-mode per-vertex material arrays were broken upstream. The build copy
+     takes upstream's later computation (PATCHES.md item 57); this affects every family that uses the core.
+
+Host evidence:
+- `tests/host/test_sis315.py`: the encoder and verifier lit layouts; the ICD's arithmetic against its own words;
+  the refusal probes; the 32868-word packet accepted and one triangle more refused; a lit mutation sweep; the Mesa
+  lighting digests and the lit pixel scene.
+- `tests/host/test_sis315_vendor.py`: `test_lighting`, `test_lighting_words` and `test_largest_packet` over fresh
+  captures; the coverage diagnostic now verifies the big marks one submission at a time.
+
+### Status
+
+LANE COMPLETE on host evidence (round 9). Hardware items: E1-E15, plus E16 (the chip's lighting) and E17 (its
+provoking vertex).
+
+## Round 26: display-list materials, the colour-material colour, the remaining validation triggers (fx-sis315 round 10, 2026-11-29)
+
+Lead decisions of 2026-11-29 11:44 (directive fx-sis315, Round 10): R9-1 Mesa's matrix arithmetic stays; R9-4
+the ICD's stale fog words and 0x8B00 bit 9 are not copied; R9-5 the shared Mesa fixes merge with this lane.
+
+1. **Display-list materials (upstream backport).** Mesa 6.5.3's `vbo_bind_vertex_list` bound a list's attributes
+   to the arrays of their source indices, so per-vertex materials never reached the lighting stage. The build
+   copy applies upstream e04c58e06842 (2007-09-14, bug 10604), 8fc1a6808d88 (2007-09-20) and the save hunk of
+   a2e6beade196 (2008-05-16) verbatim, with f0676cc4223f (2007-12-28), the display-list leak at context
+   destruction the new host checks exposed (PATCHES.md item 60; a2e6beade196 is also the upstream form of item
+   57). Two host gates fail without it: a list's per-point materials draw exactly as immediate mode, and lit
+   triangles with per-vertex list materials are pixel-identical to immediate mode.
+2. **Colour material for vertex arrays and display lists.** Probed in the vendor harness (scene zlitva, shared
+   with the Mesa test). The ICD keeps one colour-material colour per batch:
+   - a lighting validation takes the current colour;
+   - `glColor*` outside `glBegin`/`glEnd` (immediate or replayed) and `glColorMaterial` set it;
+   - colours inside `glBegin`/`glEnd` and colour arrays do not.
+   So vertex arrays take the colour current at the draw, and display lists the colour their own outside `glColor`
+   sets. The ICD neither splits a batch nor changes its words at a later `glBegin`. That contradicts round 9's
+   per-primitive split, which only single-primitive marks had tested; the split is removed. CiukiOS hooks
+   `glBegin`, `glColor*` and `glVertexAttrib*NV` (the form a Mesa display list replays `glColor` in) in vbo's
+   vertex format, and `glColorMaterial` in the dispatch (PATCHES.md item 64; spec 5.1).
+3. **The remaining validation triggers.** Scene zlitcm2: 198 probes over the GL 1.1 entry points that set state
+   outside `glBegin`/`glEnd` and the state-setting extension entry points both the ICD and Mesa 6.5.3 provide,
+   plus 50 same-value probes; vendor-only zlitcap for the states CiukiOS draws on Mesa's path. Static reads of
+   `glEnable`, `glDisable`, `glHint`, `glColorMaterial` and the direct `or [ctx+0x38F4], 1` sites back them.
+   - New triggers: about thirty capabilities and fifteen entry points. `GL_LINE_STIPPLE` triggers on class 0x400
+     only.
+   - Redundant calls count, except `glDisable` of a disabled light or clip plane and an unchanged `glViewport`.
+   - The CiukiOS wrappers copy the list (spec 5.1).
+4. **Shared-core sanitizer findings, by class** (PATCHES.md items 61-63). The new scenes reached core paths no
+   family had exercised under the nonrecovering sanitizers:
+   - `NULL + offset` for client arrays and indices (`glArrayElement`, `glDrawElements`, split and rebase);
+   - the `glArrayElement` dispatch through generic function types;
+   - signed shifts into the sign bit (polygon stipple, `glLoadMatrix`, the 8888 pack macros, the span clipper).
+   Each was fixed for its whole class in the core. `tests/host/test_gpuhist.py` passes with them.
+5. `GL_MULTISAMPLE` no longer sends a batch to Mesa's path. It has no effect without sample buffers, which Mesa
+   6.5.3's visuals do not have, and the ICD draws with it on, its initial state.
+
+Recorded deviations (`LIT_DEVIATES`, 15 of 773 marks per class):
+- the seven of round 9;
+- packets the ICD merges across Mesa pipeline runs (`glMultiDrawArraysEXT`, arrays then immediate primitives, a
+  `glColor` that makes vbo extend its vertex, a list split by `glColor`);
+- the byte-packed colour of a `GL_COMPILE_AND_EXECUTE` list (also when it is replayed later);
+- the ICD drawing a list's per-vertex materials as one draw with the last material (GL and CiukiOS: per vertex).
+
+Host evidence:
+- `tests/host/test_sis315.py`: 758 marks per class match the ICD's lighting words and lit vertices, plus 15
+  recorded deviations, and the two display-list gates.
+- `tests/host/test_sis315_vendor.py`: `test_validation_triggers` and `test_colour_material_colour` over fresh
+  captures; `test_lighting` over 773 marks.
+- `tests/host/test_gpuhist.py`: the other families with the patched core.
+
+### Status
+
+LANE COMPLETE on host evidence (round 10). No new hardware item; E1-E17 unchanged.
+
+## Round 27: packet boundaries, glAccum with an accumulation buffer (fx-sis315 round 11, 2026-11-29)
+
+Lead decisions of 2026-11-29 12:38 (directive fx-sis315, Round 11): R10-1 the per-batch colour-material rule and
+R10-3, R10-4 confirmed; R10-5 the shared-core fixes merge with this lane; R10-2 copy the vendor's merging of separate
+draws into one packet.
+
+1. **Packet boundaries.** Measured in the vendor harness with new shared scenes (`pkt_calls.inc`): zpkt and zpku
+   put every probe of zlitcm and zlitcm2, 36 same-value or single-call probes and 31 drawing structures between
+   two triangles; zpkc measures the colour-material colour after each kind of close. The ICD keeps one packet open
+   across draws and calls; it closes it when the records before the next packet differ, at a fixed set of calls on
+   both classes (matrices of the model-view and projection stacks, `glDepthRange`, `glPolygonStipple`, changed
+   `glViewport`/`glPolygonOffset`/materials, every `glMateriali`, some `glEnable`/`glDisable` and `glPopAttrib`
+   groups, the clears, pixel paths, `glAccum`, `glFlush`, `glFinish`) and, on class 0x800, also at every lighting
+   validation and a few point-state calls. The colour-material batch spans packets and ends only at `glFlush`,
+   `glFinish`, the CPU pixel paths, `glAccum`, a material change, `glPopAttrib` of the lighting group and
+   `glEnable(GL_COLOR_MATERIAL)`. CiukiOS keeps the packet open across Mesa pipeline runs and copies those rules
+   (PATCHES.md item 67; spec Section 4). The five round-10 deviations of merged packets now match.
+2. **glAccum with an accumulation buffer.** Every pixel format of `sisgl.dll` has a 64-bit accumulation buffer, so
+   round 10's vendor probe already had one; the Mesa test now runs zpka with one too. No operation validates the
+   lighting words; each closes the packet and ends the batch, an accumulation clear only splits it.
+3. **Entry points.** The `GL_ARB_vertex_program` entry points both drivers implement neither validate nor close
+   the packet (zpkv). The state-setting entry points the ICD implements and Mesa 6.5.3 lacks
+   (`GL_SGIS_multitexture`, `GL_KTX_buffer_region`, `GL_WIN_swap_hint`, `GL_ATI_vertex_array_object`,
+   `GL_ATI_element_array`, `GL_NV_vertex_array_range`) do neither either (vendor-only zpkx); nothing to copy.
+4. **Shared-core sanitizer findings, by class** (PATCHES.md items 65-66): the accumulation buffer's float-to-short
+   conversions, and the zero-length `memcpy`/`memset`/`memcmp` wrappers (the ARB program grammar's empty array).
+5. **Not copied:** the ICD dispatches a packet interrupted by `glBitmap` with its length word still 0 (zpkb); that
+   stream is outside the grammar the verifier enforces. CiukiOS closes the packet with its length.
+
+Recorded deviations (`LIT_DEVIATES`, 10 of 1555 marks per class): the seven of round 9 and three of round 10 (the
+`GL_COMPILE_AND_EXECUTE` colour, its replay, a list's per-vertex materials).
+
+Host evidence:
+- `tests/host/test_sis315.py`: 1545 marks per class match the ICD's words and packets, plus 10 recorded
+  deviations; the bitmap structure check; the display-list gates.
+- `tests/host/test_sis315_vendor.py`: `test_packet_boundaries` (the close sets per class, the batch colours, zpka,
+  zpkv, zpkx, zpkb) over fresh captures; `test_lighting` over 1555 marks.
+- Mutations of the glue fail 661 (no joining), 570 (no closing call), 294 (no class 0x800 validation close) and
+  30 (no batch end) marks.
+- `tests/host/test_gpuhist.py`: the other families with the patched core.
+
+### Status
+
+LANE COMPLETE on host evidence (round 11). No new hardware item; E1-E17 unchanged. The packet capacity
+(CiukiOS 3072 words, the ICD's vertex block about 32,700) is report item R11-3.
+
+## Round 28: packet capacity, the vendor's extensions, copy-texture and pixel calls (fx-sis315 round 12, 2026-11-29)
+
+Lead decisions of 2026-11-29 13:21 (directive fx-sis315, Round 12): R11-1 add the extension entry points
+`sisgl.dll` advertises and Mesa 6.5.3 lacks (its extension list is the scope; software where the chip has no
+path); R11-2 close an interrupted packet with its correct length (confirmed, unchanged); R11-3 fill packets to the
+vendor's size with its per-layout capacity rule, accepting the larger render record and staging; probe and copy
+`glCopyTexImage*`, the pixel calls in error cases and at an invalid raster position, and the colour matrix mode.
+
+1. **Packet capacity** (spec Section 4, "Packet capacity"). The ICD's command buffer limit is its start plus
+   `0x20000` bytes [D:0x69019CEC]; after each chunk of a draw and at the end of each draw it closes the packet and
+   submits once the write position is past that limit [D:0x6901AEC6]. The chunk sizes were measured per primitive
+   and path (36 input vertices for glBegin/glEnd and display lists [D:0x6901F824], 144/72/36 for vertex arrays
+   [D:0x690201FB, 0x690202A3]) by varying the draws and the vertices already in the packet; the registry value
+   `GL_Vertex_Block_Size` does not take part in this mode. CiukiOS copies the rule (PATCHES.md item 71): its
+   position is its stream since the initialisation block plus the open packet, less the records it adds to the
+   state block the ICD sends; the verifier admits packets up to the rule's bound (`SIS315_3D_MAX_PACKET` 37520, one
+   copied stream 40960 words; E18 is the board check of packets longer than the captures show).
+2. **The vendor's extensions** (spec 9.1; PATCHES.md item 72): `GL_SGIS_multitexture` (the ICD's earlier revision:
+   0x835E/0x835F, measured behaviour and errors), `GL_KTX_buffer_region` (CPU copies through Mesa's renderbuffers
+   after the pending stream) and `GL_WIN_swap_hint` (accepted). The stage now provides Mesa 6.5.3's required
+   `Driver.GetString`, adding the three names; the WGL front-end resolves them for `wglGetProcAddress` when the
+   module does and its string lists them. `GL_EXT_swap_control` is not added (no swap interval on this family).
+3. **Copy-texture, pixel and colour-matrix calls** (zpkm): the four other copy-texture calls close the packet and
+   end the batch at every call, failing ones included (item 73); the pixel calls in error cases and
+   `glDrawPixels`/`glCopyPixels` at an invalid raster position do neither (CiukiOS already, Mesa returns before the
+   driver hooks); the ICD has no `GL_ARB_imaging` (`glMatrixMode(GL_COLOR)` is `GL_INVALID_ENUM`), CiukiOS keeps
+   Mesa's colour matrix (report item R12-7).
+4. **Shared-core fixes found by the new scenes** (PATCHES.md items 68-70): the begin/end flags of a primitive
+   continued after a vbo wrap (upstream commit d79595bf0230), a display list's wrapped triangle strip drawing a
+   triangle twice (as current Mesa's shared `vbo_copy_vertices`), `glCopyPixels` with an invalid type (as Mesa
+   7.11.2).
+5. **Quad strips** are split as the ICD splits them (item 74).
+6. **Not copied**: the ICD pads an incomplete primitive at `glEnd` with vertices from its buffer (R12-4); its fans and
+   polygons from vertex arrays carry extra triangles, different from run to run in the four-word layout (R12-3);
+   its KTX region reads ignore the unsent packet (R12-5).
+
+Recorded deviations (`LIT_DEVIATES`, 20 of 1677 marks per class): the ten of rounds 9-10, four fan/polygon array
+marks (R12-3), a draw after a `glClear` (R12-1: the ICD's clear opens its buffer with an 87-register state block),
+a `glBitmap` at an invalid raster position (round 8, two marks) and three colour-matrix marks (R12-7).
+
+Host evidence:
+- `tests/host/test_sis315.py`: 1657 marks per class match the ICD's words and packets, plus 20 recorded deviations;
+  108 packets per class closed at the full block; the vendor's extension list, KTX save and restore; the verifier
+  admits the rule's largest packet and refuses one triangle more; the WGL module, session and PE module tests.
+- `tests/host/test_sis315_vendor.py`: `test_packet_capacity` (every full packet past the block, one chunk earlier
+  not), `test_extensions`, `test_copy_and_pixel_probes`, `test_lighting` over the new scenes.
+- `tests/host/mesa_wgl_lookup_test.c`: the family entry points resolve by their extension only.
+- Seven mutations of the capacity rule fail 104, 8, 8, 6, 6, 2 and 1 marks.
+- `tests/host/test_gpuhist.py`: the other families with items 68-70.
+
+### Status
+
+LANE COMPLETE on host evidence (round 12). New exact-chip item E18.
+
+## Round 29: the clear state block and light slots in unlit blocks (fx-sis315 round 13, 2026-11-29)
+
+Lead decisions of 2026-11-29 14:43 (directive fx-sis315, Round 13): R12-1 copy the ICD's clear state block (the
+87-register block) and so its per-record lengths (register programming, driver rule 2); R12-2 copy the light-slot
+words the ICD sends in unlit blocks after lighting; R12-3 and R12-4 not copied; R12-5 confirmed; R12-6 a shared WGL
+item after the GPU merge; R12-7 keep Mesa's `GL_ARB_imaging`.
+
+1. **Evidence.** A new shared scene, zclb (`tests/host/sis315_vendor/cap_calls.inc`, 25 marks, both classes),
+   ends every case with a long draw, so the digest of each mark (the length and words of every packet) shows the
+   ICD's buffer position. A survey of all 438 vendor captures checked the rules below with no counterexample.
+2. **R12-1** (spec Section 7.1). The ICD sends its state block before a `glClear`'s first fill while no draw has
+   sent one since the buffer began, also at a second clear, once for colour and depth together, never after a
+   draw (the changed registers then follow the fill). The block is exactly the one the next draw sends again. The
+   fill's end sequence carries the validated enable and state words. CiukiOS copies all of it (PATCHES.md items 75,
+   76). The new probes also showed that the ICD's block carries the alpha word with the alpha test and the blend
+   words with blending, so the capacity position (round 12) now leaves those words in.
+3. **R12-2** (spec Section 5.1). Unlit blocks after a lit draw carry the slots of that draw with the same words.
+   Later `glLight*` and light enables made while unlit change nothing. CiukiOS keeps the last lit draw's slots
+   (item 77).
+4. **Found, not copied (report item R13-1).** The ICD sends only the changed registers before a packet it opens in
+   the middle of a buffer (after a closing call, a bitmap or a clear after a draw); CiukiOS sends its complete block.
+   This changes the position of a long draw that follows such a close (zclb b_mid, b_mid2, b_midst: recorded
+   deviations).
+
+### Host evidence
+
+- `tests/host/test_sis315.py`: 1680 marks per class carry the ICD's words and packets (1657 in round 12), plus 22
+  recorded deviations; zcap's c0_clr now matches; 18 clears per class sent the block in zclb; the light-slot and
+  fill end words of the 25 zclb marks equal the ICD's.
+- `tests/host/test_sis315_vendor.py` `test_clear_block_and_unlit_slots`: the rules above on the fresh captures.
+- Mutations of the new rules (build/codex/sis315-report.md, Round 13).
+
+### Status
+
+LANE COMPLETE on host evidence (round 13). No new exact-chip item: the clear block and the slot words are register
+writes the chip already takes in every draw block.
+
+## fx-gpumerge round 5: the SiS 315/330 lane on the merged line (2026-11-30)
+
+The fx-sis315 lane (rounds 1-13, a853ae0b4) branched from gpuhist round 16, as fx-i740 did, so it met the later gpuhist,
+Trident, R300 and i740 work only at this merge. The SiS 315 command grammar derived from the vendor ICD stays unchanged
+(owner decision 2026-11-28). Integration:
+
+1. One staging recipe for every family's GL module (driver rule 3). The lane's `scripts/win32/sis315.py` duplicated
+   `scripts/win32/glmodules.py` (cache key, manifest, import audit, `stage()`), as `scripts/win32/i740.py` did before
+   fx-gpumerge round 4. `glmodules.py MODULES` gains `'CIUKIGL-SIS315.DLL': ('sis315', 17, 'ciukigl-sis315.dll')`, built
+   by the lane's own `sdk/mesa-historical/sis315_module.py build_pe`; the lane recipe and its `build_image.py`/
+   `build_apps.py` hooks are gone. Every input of the old recipe is already in `glmodules.inputs()` (`sdk/mesa-historical`,
+   `sdk/gallium`, `sdk/mesa`, the kernel's `ciuki/*.h`, the Mesa 6.5.3 tree). The Setup CD component lists
+   `/WINDOWS/SYSTEM/CIUKIGL-SIS315.DLL`; the release inventory names the module under `mesa-6.5.3-historical` with the
+   other Mesa 6.5.3 modules' "host-model evidence only, no silicon run" claim.
+2. Selection. Family 17 joins opengl32's table beside 19 (i740) and 22 (Voodoo, gpuhist round 25's number; the lane's 15
+   was the pre-round-25 value and is dropped). The kernel's `sis315_3d_gl.c` answers QUERY/OPEN with
+   `ciuki_drm_info.driver = SIS315_DRM_DRIVER_ID` (17), so the merged line's `preselect` (fx-i740 round 6) selects
+   `ciukigl-sis315.dll` from the first QUERY; `reselect` remains for a refused QUERY. `test_glmodules_image` checks the
+   kernel number against the staged module.
+3. One fix per Mesa 6.5.3 core defect. Both lanes patch the shared build copy (`sdk/mesa-historical/build.py
+   patch_build_copy`, used by every 6.5.3 family's module). gpuhist round 28 (PATCHES.md item 50) and fx-sis315 (items 38
+   and 63) fixed the same signed shifts into the sign bit: `DIFFERENT_SIGNS` and `math/m_matrix.c`'s `mask |= (1<<31)` and
+   `ONE(x)`. Both applied, the second fix's anchor no longer matched and the build copy failed
+   (`ValueError: Mesa DIFFERENT_SIGNS source changed`). Item 50's form stays (Mesa 21.3.9 `main/macros.h`
+   `signbit(x) != signbit(y)`, unsigned matrix constants); `patch_sis315_core` now checks that it ran first instead of
+   applying a second form. The lane's other core fixes (items 57, 60-62, the rest of 63, 65, 66, 68-70) touch other lines
+   and apply on top of gpuhist's. Item 61's NULL-guarded `ADD_POINTERS` and item 43(b)'s `bind_indices` change both stay:
+   43(b) is upstream's form for that call, and item 61 covers the macro's other null-base callers.
+4. Open: the SiS 315/330 kernel DRM table has no `present_window`, like the i740's (gpuhist round 24 made window presents
+   a requirement of every family; the lane predates it), so `test_presenter_display test_window_present_families` stays
+   strict and red for both families until the window-present lanes land.

@@ -373,6 +373,236 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
     patch_failure_paths(mesa)
     patch_drawable_lifetime(mesa)
     patch_trident_renderer(mesa)
+    patch_sis315_core(mesa)
+
+
+def patch_sis315_core(mesa):
+    """fx-sis315: the SiS 315/330 renderer's software fallback clips through the
+    matching core. DIFFERENT_SIGNS shifts a signed 1 into the sign bit (C undefined
+    behaviour that nonrecovering UBSan stops on): PATCHES.md item 38 (Round 18), fixed
+    once with item 50 since fx-gpumerge round 5. Round 9: the immediate-mode
+    per-vertex material arrays (item 57). Round 12: the begin/end flags of a wrapped
+    primitive (item 68), a display list's wrapped triangle strip (item 69), glCopyPixels' type
+    error (item 70)."""
+    # fx-gpumerge round 5: item 38's DIFFERENT_SIGNS and item 63's two m_matrix.c shifts are one defect class with
+    # gpuhist round 28's item 50 (patch_failure_paths, which runs first on the same shared core): one fix each, the
+    # upstream form item 50 took (Mesa 21.3.9 main/macros.h signbit(x) != signbit(y); unsigned m_matrix.c constants).
+    # Checked here so that this function fails if that fix ever stops preceding it.
+    for name, fixed in (('src/mesa/main/imports.h', '#define DIFFERENT_SIGNS(x,y) (signbit(x) != signbit(y))'),
+                        ('src/mesa/math/m_matrix.c', '   if (m[15] == 1.0F) mask |= (1u<<31);'),
+                        ('src/mesa/math/m_matrix.c', '#define ZERO(x) (1u<<x)\n#define ONE(x)  (1u<<(x+16))')):
+        if (mesa / name).read_text().count(fixed) != 1:
+            raise ValueError(('Mesa shared-core sign-bit fix (PATCHES.md item 50) missing', name))
+    # fx-sis315 round 9, PATCHES.md item 57: vbo_exec_bind_arrays advanced its data pointer by
+    # the size of the *destination* slot (attrsz[attr]); per-vertex materials (glMaterial between
+    # glBegin and glEnd: source slots 32-43 mapped to arrays 16-27, whose attrsz is 0) therefore
+    # all pointed at the first material's data. Each array now starts at its own source's offset
+    # in the vertex, as upstream Mesa computes it (Mesa 7.11.2 src/mesa/vbo/vbo_exec_draw.c,
+    # vbo_exec_bind_arrays: offset = attrptr[src] - vertex).
+    path = mesa / 'src/mesa/vbo/vbo_exec_draw.c'
+    data = path.read_text()
+    old_ptr = '\t arrays[attr].Ptr = (void *)data;\n'
+    old_inc = '\n\t data += exec->vtx.attrsz[attr] * sizeof(GLfloat);\n'
+    if data.count(old_ptr) != 1 or data.count(old_inc) != 1:
+        raise ValueError('Mesa vbo_exec_bind_arrays source changed')
+    data = data.replace(old_ptr, '\t arrays[attr].Ptr = (void *)(data + ((GLubyte *)exec->vtx.attrptr[src] -\n'
+                                 '\t                                     (GLubyte *)exec->vtx.vertex));\n')
+    path.write_text(data.replace(old_inc, '\n'))
+    # fx-sis315 round 10, PATCHES.md item 60: the display-list half. Mesa 6.5.3's
+    # vbo_bind_vertex_list bound each saved attribute to the array of its *source* index, so
+    # per-vertex materials (sources 32-43) never reached the lighting inputs 16-27 and every
+    # vertex of a compiled list was lit with the current material. Three upstream commits,
+    # applied verbatim: e04c58e06842e5157231f1bd4ba79ccbbaad8f1c (Haihao Xiang, 2007-09-14, "bind
+    # VBO_ATTRIB_XXX to correct input array when executing a display list", bug 10604; on the
+    # 7.0 branch as 18a4730f5bb7ae439632fe94e59b6bfc2822da97), 8fc1a6808d88bd1dd641751f2f50c867a05dcc07
+    # (Haihao Xiang, 2007-09-20, "fix memory access error in vbo_bind_vertex_list": the loop
+    # stops at VERT_ATTRIB_MAX, the size of map[]) and the save hunk of
+    # a2e6beade196aef269bda6bb3efb68809f85a683 (Brian Paul, 2008-05-16, "fix an attr/src mix-up
+    # when setting-up/binding vertex arrays": the pointer advances by the source's size).
+    path = mesa / 'src/mesa/vbo/vbo_save_draw.c'
+    data = path.read_text()
+    edits = [('   for (attr = 0; attr < VBO_ATTRIB_MAX; attr++) {\n      if (node->attrsz[attr]) {\n'
+              '\t arrays[attr].Ptr = (const GLubyte *)data;\n\t arrays[attr].Size = node->attrsz[attr];\n',
+              '   for (attr = 0; attr < VERT_ATTRIB_MAX; attr++) {\n      GLuint src = map[attr];\n\n'
+              '      if (node->attrsz[src]) {\n'
+              '\t arrays[attr].Ptr = (const GLubyte *)data;\n\t arrays[attr].Size = node->attrsz[src];\n'),
+             ('\t data += node->attrsz[attr] * sizeof(GLfloat);\n',
+              '\t data += node->attrsz[src] * sizeof(GLfloat);\n')]
+    for old, new in edits:
+        if data.count(old) != 1:
+            raise ValueError('Mesa vbo_bind_vertex_list source changed')
+        data = data.replace(old, new)
+    path.write_text(data)
+    # fx-sis315 round 10, PATCHES.md item 60 (continued): the display-list stores of the list being
+    # compiled were never freed with the context; upstream f0676cc4223fe05d84cee9d16f1094a7bfa181d4
+    # (Brian Paul, 2007-12-28, "fix vbo display list memleak upon context destruction"), applied
+    # verbatim (vbo_save_destroy body, its call from _vbo_DestroyContext).
+    path = mesa / 'src/mesa/vbo/vbo_save.c'
+    data = path.read_text()
+    old = 'void vbo_save_destroy( GLcontext *ctx )\n{\n}\n'
+    if data.count(old) != 1:
+        raise ValueError('Mesa vbo_save_destroy source changed')
+    path.write_text(data.replace(old, 'void vbo_save_destroy( GLcontext *ctx )\n{\n'
+        '   struct vbo_context *vbo = vbo_context(ctx);\n'
+        '   struct vbo_save_context *save = &vbo->save;\n'
+        '   if (save->prim_store) {\n'
+        '      if ( --save->prim_store->refcount == 0 ) {\n'
+        '         FREE( save->prim_store );\n'
+        '         save->prim_store = NULL;\n'
+        '      }\n'
+        '      if ( --save->vertex_store->refcount == 0 ) {\n'
+        '         if (save->vertex_store->bufferobj)\n'
+        '            ctx->Driver.DeleteBuffer( ctx, save->vertex_store->bufferobj );\n'
+        '\n'
+        '         FREE( save->vertex_store );\n'
+        '         save->vertex_store = NULL;\n'
+        '      }\n'
+        '   }\n}\n'))
+    path = mesa / 'src/mesa/vbo/vbo_context.c'
+    data = path.read_text()
+    old = '   vbo_exec_destroy(ctx);\n   FREE(vbo_context(ctx));\n'
+    if data.count(old) != 1:
+        raise ValueError('Mesa _vbo_DestroyContext source changed')
+    path.write_text(data.replace(old, '   vbo_exec_destroy(ctx);\n   vbo_save_destroy(ctx);\n   FREE(vbo_context(ctx));\n'))
+    # fx-sis315 round 10, PATCHES.md item 61: ADD_POINTERS adds an offset to a buffer object's
+    # mapping, which is NULL for the null buffer object of client-side arrays and indices; NULL plus
+    # an offset is C undefined behaviour that nonrecovering UBSan stops on (glArrayElement in
+    # api_arrayelt.c, client-side glDrawElements in tnl/t_draw.c bind_indices, vbo_split_copy.c,
+    # vbo_rebase.c; unchanged upstream to Mesa 7.11.2). With a NULL base the result is the offset
+    # itself as a pointer, the address the original arithmetic means.
+    path = mesa / 'src/mesa/main/imports.h'
+    data = path.read_text()
+    old = '#define ADD_POINTERS(A, B)  ( (GLubyte *) (A) + (uintptr_t) (B) )'
+    if data.count(old) != 1:
+        raise ValueError('Mesa ADD_POINTERS source changed')
+    path.write_text(data.replace(old, '#define ADD_POINTERS(A, B)  ( (A) ? (GLubyte *) (A) + (uintptr_t) (B) : '
+                                      '(GLubyte *) (uintptr_t) (B) )'))
+    # fx-sis315 round 10, PATCHES.md item 62: _ae_loopback_array_elt (glArrayElement) calls the
+    # dispatch's attribute entry points (Color3bv, Normal3fv, VertexAttrib4fvNV, ...) through the
+    # generic types array_func and attrib_func, whose pointer parameter differs from each entry
+    # point's: identical on every ABI Mesa supports, but a function-type mismatch that clang's
+    # nonrecovering -fsanitize=function stops on. Only this one function is exempted from that
+    # check; a typed table would rewrite more than 200 entries of upstream's design.
+    path = mesa / 'src/mesa/main/api_arrayelt.c'
+    data = path.read_text()
+    old = 'void GLAPIENTRY _ae_loopback_array_elt( GLint elt )\n{'
+    if data.count(old) != 1:
+        raise ValueError('Mesa _ae_loopback_array_elt source changed')
+    path.write_text(data.replace(old, '__attribute__((no_sanitize("function")))\n' + old))
+    # fx-sis315 round 10, PATCHES.md item 63: a signed int shifted into its sign bit (C undefined
+    # behaviour that nonrecovering UBSan stops on; glPolygonStipple with a pattern byte 0xAA and
+    # glLoadMatrixf showed it). The class, audited over main/, swrast/, tnl/, vbo/ and math/: a
+    # GLubyte promoted to int and shifted by 24 (_mesa_unpack_polygon_stipple, the RGBA8888 path
+    # of _mesa_texstore_argb8888, the PACK_COLOR_8888/_REV macros) and the literal 1 << 31
+    # (analyse_from_scratch and its ONE() mask macro in m_matrix.c, the span clipper's highBit in s_span.c). Each is
+    # shifted as an unsigned value; the bits stored are unchanged. The two m_matrix.c sites are item 50's fix
+    # (patch_failure_paths, fx-gpuhist round 28), checked above since fx-gpumerge round 5.
+    for name, old, new in (
+            ('src/mesa/main/image.c', '         dest[i] = (p[0] << 24)\n',
+             '         dest[i] = ((GLuint) p[0] << 24)\n'),
+            ('src/mesa/main/texstore.c', '\t\t\t\t\t\t srcRow[col * 4 + ACOMP] << 24);',
+             '\t\t\t\t\t\t (GLuint) srcRow[col * 4 + ACOMP] << 24);'),
+            ('src/mesa/main/colormac.h', '   (((R) << 24) | ((G) << 16) | ((B) << 8) | (A))',
+             '   (((GLuint) (R) << 24) | ((G) << 16) | ((B) << 8) | (A))'),
+            ('src/mesa/main/colormac.h', '   (((A) << 24) | ((B) << 16) | ((G) << 8) | (R))',
+             '   (((GLuint) (A) << 24) | ((B) << 16) | ((G) << 8) | (R))'),
+            ('src/mesa/swrast/s_span.c', '      const GLuint highBit = 1 << 31;',
+             '      const GLuint highBit = 1u << 31;')):
+        path = mesa / name
+        data = path.read_text()
+        if data.count(old) != 1:
+            raise ValueError(('Mesa 8-bit shift source changed', name))
+        path.write_text(data.replace(old, new))
+    # fx-sis315 round 11, PATCHES.md item 65: swrast's accumulation buffer converts floats to
+    # GLshort with plain casts; a value outside the short range (GL leaves accumulation values
+    # outside [-1, 1] undefined, and glAccum's value is not clamped) makes the conversion C
+    # undefined behaviour, which nonrecovering UBSan stops on (glAccum(GL_ACCUM) after
+    # glAccum(GL_LOAD, 0.5) in the rescale of the integer accumulation mode showed it). The class:
+    # every float-to-GLshort cast in s_accum.c (rescale_accum, the clear value, accum_add,
+    # accum_mult, accum_accum, accum_load) saturates to [-32768, 32767] (NaN gives 0); values in
+    # range convert as before. Unchanged upstream up to Mesa 7.11.2.
+    path = mesa / 'src/mesa/swrast/s_accum.c'
+    data = path.read_text()
+    anchor = '#define ACCUM_SCALE16 32767.0\n'
+    if data.count(anchor) != 1 or data.count('(GLshort) (') != 17:
+        raise ValueError('Mesa s_accum.c source changed')
+    data = data.replace(anchor, anchor + '\n/* CiukiOS (PATCHES.md item 65): a saturating float-to-GLshort conversion. */\n'
+                        'static INLINE GLshort accum_short(GLfloat f)\n{\n'
+                        '   return f >= 32767.0F ? 32767 : f <= -32768.0F ? -32768 : f == f ? (GLshort) f : 0;\n}\n')
+    path.write_text(data.replace('(GLshort) (', 'accum_short('))
+    # fx-sis315 round 11, PATCHES.md item 66: Mesa's memory wrappers pass a zero length with a NULL
+    # pointer to the C library (the ARB program grammar appends an empty byte array whose data is
+    # NULL: glProgramStringARB showed it); C17 7.24.1 requires valid pointers even for a zero
+    # length, so nonrecovering UBSan stops. The class: _mesa_memcpy, _mesa_memset, _mesa_bzero and
+    # _mesa_memcmp return without calling the library for a zero length (memcpy returns dest,
+    # memcmp 0); every other call is unchanged. Mesa 7.11.2 has the same wrappers (the grammar
+    # module itself was removed upstream).
+    path = mesa / 'src/mesa/main/imports.c'
+    data = path.read_text()
+    for old, new in (
+            ('   return memcpy(dest, src, n);\n#endif', '   if (!n) return dest;\n   return memcpy(dest, src, n);\n#endif'),
+            ('   memset(dst, val, n);\n#endif', '   if (!n) return;\n   memset(dst, val, n);\n#endif'),
+            ('#else\n   memset( dst, 0, n );\n#endif', '#else\n   if (!n) return;\n   memset( dst, 0, n );\n#endif'),
+            ('   return memcmp( (char *) s1, (char *) s2, (int) n );\n#else\n   return memcmp(s1, s2, n);',
+             '   return memcmp( (char *) s1, (char *) s2, (int) n );\n#else\n   if (!n) return 0;\n   return memcmp(s1, s2, n);')):
+        if data.count(old) != 1:
+            raise ValueError(('Mesa imports.c source changed', old))
+        data = data.replace(old, new)
+    path.write_text(data)
+    # fx-sis315 round 12, PATCHES.md item 68: vbo_exec_wrap_buffers starts the continuation of a
+    # primitive that filled the vertex buffer in prim[0] without resetting its begin and end flags,
+    # so the continuation keeps the flags of whatever primitive used prim[0] last (for one long
+    # glBegin/glEnd that is the primitive's own begin): drivers then see every piece as a new GL
+    # primitive (Mesa's render_line_loop draws a stray segment from the loop's first vertex to the
+    # previous piece's last one, a stipple restarts; the SiS 315 stage restarted its packet chunks).
+    # Upstream sets both to 0 there before taking last_begin (Mesa commit d79595bf0230, "vbo: fix
+    # GL_LINE_LOOP stray line bug", 2015; still so in vbo_exec_api.c of 2020, mesa3d 2fe771f4e96);
+    # Mesa 7.11.2 has the 6.5.3 code. Backported as upstream has it.
+    path = mesa / 'src/mesa/vbo/vbo_exec_api.c'
+    data = path.read_text()
+    old = '\t exec->vtx.prim[0].start = 0;\n\t exec->vtx.prim[0].count = 0;\n'
+    if data.count(old) != 1:
+        raise ValueError('Mesa vbo_exec_wrap_buffers source changed')
+    path.write_text(data.replace(old, '\t exec->vtx.prim[0].begin = 0;\n\t exec->vtx.prim[0].end = 0;\n' + old))
+    # fx-sis315 round 12, PATCHES.md item 69: a display list's triangle strip that fills the save
+    # buffer continues in the next buffer from its last three vertices when its vertex count is odd,
+    # but _save_copy_vertices left the full count in the finished piece, so the piece's last
+    # triangle is drawn twice (once at its end, once at the start of the continuation): visible
+    # with blending and stencil, and one more triangle per wrap than the GL draw has. Immediate mode
+    # drops it (vbo_exec_draw.c vbo_copy_vertices: "make sure the tri is not drawn twice"); current
+    # Mesa shares that function between immediate mode and display lists (vbo_exec.c
+    # vbo_copy_vertices, in_dlist, "*pcount -= count % 2" for GL_TRIANGLE_STRIP; mesa3d main
+    # 224e91e39836, 2025). Mesa 7.11.2 has the 6.5.3 code. Backported for the save path.
+    path = mesa / 'src/mesa/vbo/vbo_save_api.c'
+    data = path.read_text()
+    old = '   case GL_TRIANGLE_STRIP:\n   case GL_QUAD_STRIP:\n'
+    if data.count(old) != 1:
+        raise ValueError('Mesa _save_copy_vertices source changed')
+    path.write_text(data.replace(old, '   case GL_TRIANGLE_STRIP:\n'
+                                 '      /* CiukiOS (PATCHES.md item 69): an even number of triangles stays here. */\n'
+                                 '      if (nr & 1) ((struct _mesa_prim *) prim)->count--;\n'
+                                 '      /* fallthrough */\n'
+                                 '   case GL_QUAD_STRIP:\n'))
+    # fx-sis315 round 12, PATCHES.md item 70: glCopyPixels with a type outside GL_COLOR, GL_DEPTH,
+    # GL_STENCIL (and GL_DEPTH_STENCIL_EXT) reached _mesa_source_buffer_exists, which reports a Mesa
+    # "implementation error" and makes it GL_INVALID_OPERATION; OpenGL 1.3 section 4.3.3 and the
+    # glCopyPixels reference make it GL_INVALID_ENUM. Mesa 7.11.2 drawpix.c checks the type first
+    # ("Note: more detailed 'type' checking is done by the _mesa_source/dest_buffer_exists() calls
+    # below"); backported as upstream has it.
+    path = mesa / 'src/mesa/main/drawpix.c'
+    data = path.read_text()
+    old = ('   if (!_mesa_source_buffer_exists(ctx, type) ||\n'
+           '       !_mesa_dest_buffer_exists(ctx, type)) {\n'
+           '      _mesa_error(ctx, GL_INVALID_OPERATION,\n'
+           '                  "glCopyPixels(missing source or dest buffer)");\n')
+    if data.count(old) != 1:
+        raise ValueError('Mesa _mesa_CopyPixels source changed')
+    path.write_text(data.replace(old, '   /* CiukiOS (PATCHES.md item 70): the type first, as Mesa 7.11.2. */\n'
+                                 '   if (type != GL_COLOR && type != GL_DEPTH && type != GL_STENCIL &&\n'
+                                 '       type != GL_DEPTH_STENCIL_EXT) {\n'
+                                 '      _mesa_error(ctx, GL_INVALID_ENUM, "glCopyPixels(type)");\n'
+                                 '      return;\n'
+                                 '   }\n' + old))
 
 
 def patch_trident_renderer(mesa):

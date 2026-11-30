@@ -5,8 +5,8 @@
    family of sdk/gallium/ciuki_gallium.h and the kernel's Riva 128 DRM driver id either has its module
    staged or is a recorded software fallback (FALLBACK; round 20 adds the ViRGE's id 20); no staged name is unknown to the loader, and the
    Gallium recipe's MODULE_FAMILIES are exactly the staged Gallium families (fx-gpumerge round 4, lead decision 2:
-   ciukigl-r300.dll included; no fallback is left); the kernel drivers that name families 11 (radeon_kms) and 19
-   (i740_3d_drm) select the staged DLLs;
+   ciukigl-r300.dll included; no fallback is left); the kernel drivers that name families 11 (radeon_kms), 17
+   (sis315_3d_gl, fx-gpumerge round 5) and 19 (i740_3d_drm) select the staged DLLs;
 2. wiring: `make apps` builds it, build_image.py stages it from the manifest and installs the notices, the
    System File Checker baseline covers /windows/system/, the release inventories classify the sources it
    compiles (mesa-21.3.9, utah-glx-historical, xorg-client-headers) as shipped, the Setup CD component
@@ -41,7 +41,7 @@ def load(name, path):
 
 glm = load('ciuki_glmodules_image', ROOT / 'scripts/win32/glmodules.py')
 # The modules that are not Gallium profile builds (Utah-GLX Riva 128, the Mesa 6.5.3 clients).
-HISTORICAL = ('riva128', 's3v', 'trident', 'i740')
+HISTORICAL = ('riva128', 's3v', 'trident', 'i740', 'sis315')
 GALLIUM = load('ciuki_glmodules_profiles', ROOT / 'sdk/gallium/profiles.py')
 MODULE_C = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
 MODULE_H = (ROOT / 'sdk/win32/opengl32/module.h').read_text()
@@ -59,7 +59,7 @@ def opengl32_families():
 class Coverage(unittest.TestCase):
     def test_every_family_has_a_module_or_a_recorded_fallback(self):
         families = opengl32_families()
-        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 19, 20, 21, 0x8001])
+        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 17, 19, 20, 21, 0x8001])
         staged = {number: source for _, (_f, number, source) in glm.MODULES.items()}
         for number, dll in families.items():
             with self.subTest(family=number, dll=dll):
@@ -112,7 +112,8 @@ class Coverage(unittest.TestCase):
     def test_kernel_families_select_the_staged_modules(self):
         """fx-gpumerge round 4 (lead decision 2): the family number the kernel's DRM QUERY/OPEN reply names
         (ciuki_drm_info.driver) for an R300-R500 board (radeon_kms's linuxdrm module, the Radeon KMS owner) and for
-        the Intel740 (i740_3d_drm.c) is the opengl32 family whose module the image stages."""
+        the Intel740 (i740_3d_drm.c) is the opengl32 family whose module the image stages. fx-gpumerge round 5: so is
+        the SiS 315/330's (sis315_3d_gl.h SIS315_DRM_DRIVER_ID, the DRM frontend's ciuki_drm_info.driver)."""
         families = opengl32_families()
         staged = {number: name for name, (_f, number, _s) in glm.MODULES.items()}
         radeon = (ROOT / 'src/kernel/drivers/video/radeon_kms/device.c').read_text()
@@ -127,9 +128,18 @@ class Coverage(unittest.TestCase):
         self.assertEqual(i740, 19)
         self.assertEqual(families[i740], 'ciukigl-i740.dll')
         self.assertEqual(staged[i740], 'CIUKIGL-I740.DLL')
-        # one staging recipe for every family's module (driver rule 3): the i740's own recipe is gone
-        self.assertFalse((ROOT / 'scripts/win32/i740.py').exists())
-        self.assertNotIn('i740_recipe', (ROOT / 'scripts/build_image.py').read_text())
+        sis = (ROOT / 'src/kernel/drivers/video/sis/sis315_3d_gl.h').read_text()
+        sis = int(re.search(r'#define SIS315_DRM_DRIVER_ID (\d+)u', sis).group(1))
+        self.assertEqual(sis, 17)
+        self.assertEqual(families[sis], 'ciukigl-sis315.dll')
+        self.assertEqual(staged[sis], 'CIUKIGL-SIS315.DLL')
+        # one staging recipe for every family's module (driver rule 3): the i740's and the SiS 315's own recipes are gone
+        image = (ROOT / 'scripts/build_image.py').read_text()
+        apps = (ROOT / 'apps/build_apps.py').read_text()
+        for lane in ('i740', 'sis315'):
+            self.assertFalse((ROOT / 'scripts/win32' / (lane + '.py')).exists(), lane)
+            self.assertNotIn(lane + '_recipe', image)
+            self.assertNotIn('win32_' + lane, apps)
 
 
 class Wiring(unittest.TestCase):
@@ -239,15 +249,15 @@ class Recipe(unittest.TestCase):
                 # Gallium modules: msvcrt + kernel32 (threads, TLS, VirtualAlloc); the Utah module is
                 # single-threaded and imports msvcrt only.
                 self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v', 'trident')
-                                 else ['kernel32.dll', 'msvcrt.dll'])   # the i740 module: the Gallium PE profile
+                                 else ['kernel32.dll', 'msvcrt.dll'])   # the i740/SiS 315 modules: the Gallium PE profile
                 functions = glm.imported_functions(self.out / 'pe' / name)
                 self.assertEqual([n for n in functions['msvcrt.dll'] if n not in crt], [])
                 self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
                 if family not in HISTORICAL:         # the reviewed list of the Gallium PE profile
                     self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
                     self.assertEqual(set(entry['exports']), boundary)
-                elif family == 'i740':
-                    # fx-gpumerge round 4: the i740 module links the Gallium PE profile's platform units
+                elif family in ('i740', 'sis315'):
+                    # fx-gpumerge round 4 (round 5: also the SiS 315/330 module, sis315_module.py PE_PLATFORM): the i740 module links the Gallium PE profile's platform units
                     # (sdk/mesa-historical/i740/build.py PE_PLATFORM) and the shared device, so its kernel32
                     # names are the reviewed list's and its exports the Gallium boundary plus cm_flipped
                     self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])

@@ -34,6 +34,8 @@ struct sis_engine {
     struct accel_ops ddx_ops;
     int (*ddx_start)(struct sis_engine *);
     int (*ddx_lend)(struct sis_engine *, bool);
+    /* fx-sis315: the 3D owner's queue writer (sis_port_queue3d), 315/330 only. */
+    int (*ddx_queue3d)(struct sis_engine *, const uint32_t *, unsigned);
     struct fb_device fb;
     enum sis_generation generation;
     bool active, quarantined, cpu_safe, touched, cursor_loaded, cursor_enabled;

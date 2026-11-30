@@ -398,7 +398,9 @@ class RepositoryInventoryTests(unittest.TestCase):
         self.assertIn("ciukigl-trident.dll", reason)
         # fx-gpumerge round 4: the i740 module (fx-i740 round 3) is the third, under the same claim
         self.assertIn("ciukigl-i740.dll", reason)
-        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 3)
+        # fx-gpumerge round 5: the SiS 315/330 module (fx-sis315 round 3) is the fourth, under the same claim
+        self.assertIn("ciukigl-sis315.dll", reason)
+        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 4)
 
     def test_intel_sources_and_installed_notices(self):
         import build_image

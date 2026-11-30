@@ -804,3 +804,342 @@ The archive, every exposed upstream file and the build copy's edits are unchange
   `__GLcontextModes.depthBits` is 24, so the upstream driver (`trident_context.c tridentCreateBuffer`,
   `trident_state.c`) and the CiukiOS renderer program the 24-bit path the layout has. Any other mismatch is still
   refused. The ViRGE loader (`s3v_gl.c`) is unchanged.
+
+Note (fx-gpumerge round 5): the sections below come from the fx-sis315 lane, merged after the gpuhist, Trident and
+i740 work above. Their round numbers (18-29) are the SiS lane's own and their item numbers (36-77) continue the
+lane's own list, so both collide with the gpuhist rounds 20-28 and items 36-52 above: cite a SiS item as
+"fx-sis315 item N". Items 38 (`DIFFERENT_SIGNS`) and the two `math/m_matrix.c` sites of item 63 are one defect
+class with gpuhist item 50: since this merge the shared core carries item 50's single fix (Mesa 21.3.9
+`signbit` form, unsigned matrix constants) and `patch_sis315_core` only checks that it precedes it. Item 61's
+NULL-guarded `ADD_POINTERS` and item 43(b)'s `bind_indices` coexist: item 43(b) is upstream's form for that call,
+item 61 covers the macro's other null-base callers.
+
+## Round 18 (fx-sis315): owner-authorized SiS 315/330 renderer additions
+
+Owner decisions 2026-11-26 (renderer completed inside Mesa 6.5.3 where no
+complete historical source exists) and 2026-11-28 (grammar derived from SiS's
+own Windows OpenGL ICD for interoperability). No SiS 315 client existed in
+Mesa 6.5.3; nothing below edits an upstream driver. CiukiOS additions:
+
+36. `sdk/mesa-historical/sis315_emit.c/.h`: the command encoder of
+    `docs/design/sis315-3d-commands.md` (context initialisation block, the
+    2D fill packet used for clears, one state block per batch with its flush
+    and end sequences, the vertex packet), for chip classes 0x400 and 0x800.
+37. `sdk/mesa-historical/sis315_render.c/.h`: a TNL pipeline stage inserted
+    between the matching core's `_tnl_vertex_program_stage` and
+    `_tnl_render_stage` (the default pipeline otherwise unchanged). It sends
+    object coordinates, the core's lit colours, transformed texture
+    coordinates and `_ModelProjectMatrix` to the encoder, because the chip
+    transforms vertices itself; any state outside the specification's subset,
+    any vertex outside the view volume (`ClipOrMask`) and any texture it
+    cannot place run on the unchanged core render stage and swrast, after the
+    pending stream was submitted. It wraps `Driver.Clear` (2D fill of whole
+    colour/depth surfaces, the rest to the saved swrast clear), `Finish`,
+    `Flush`, the swrast `SpanRenderStart` (submit before any span access),
+    and `TexImage2D`, `TexSubImage2D`, `CopyTexSubImage2D`, `DeleteTexture`
+    (texture-heap invalidation); uninstall restores every saved hook.
+38. Matching core build copy, `main/imports.h`: `DIFFERENT_SIGNS` tests the
+    sign bit with unsigned operands (`1u<<31`) instead of shifting a signed 1
+    into the sign bit. Same bit test; the clipping fallback of item 37 reaches
+    it and nonrecovering UBSan stopped on the original form
+    (`build.py` `patch_sis315_core`).
+
+## Round 19 (fx-sis315 round 3): the remaining ICD features and ciukigl-sis315.dll
+
+Lead decisions of 2026-11-28 (directive fx-sis315, Round 3). Still no edit of an upstream driver or core file in
+the tree; the PE module applies the same build-copy patches as the host tests (item 38). CiukiOS additions:
+
+39. `sdk/mesa-historical/sis315_emit.c/.h` extended: fog (linear, EXP, EXP2), stencil and the 3D clear of the
+    24/8 surface (pre-transformed quad), culling on the chip, two texture units with every GL 1.3 environment
+    (MODULATE, REPLACE, DECAL, BLEND, ADD), mipmap chains, the ICD's upload formats (A8R8G8B8, X8R8G8B8,
+    A4R4G4B4, X1R5G5B5), narrow rows, mirror/border wrapping, Z16/Z32/Z24S8 depth, the per-unit invalidate word
+    after an upload; every sequence as `docs/design/sis315-3d-commands.md` Sections 4-7 specify.
+40. `sdk/mesa-historical/sis315_render.c/.h` extended: the stage maps those GL states (Mesa's fog, stencil,
+    cull, texture unit 0/1, environment, filter, LOD and wrap state) to the encoder, chooses the upload format
+    from the image's internal format as the ICD does (the TexImage2D hook records `GL_RGB` images given as
+    5-6-5), places every mipmap level in the texture heap, clears inside the scissor box in hardware (2D fill;
+    the 3D clear for depth/stencil of the 24/8 surface), and no longer falls back for primitives crossing the
+    clip volume (the engine clips, as the ICD relies on). Fallbacks to the unchanged core remain for the
+    states the ICD encodes but CiukiOS does not drive (Round 19 of `docs/design/gpu-historical-ports.md`).
+41. `sdk/mesa-historical/sis315_spans.c/.h`: Mesa renderbuffers over the planes of the copied device's RAM
+    aperture (A8R8G8B8 / R5G6B5 colour, 16-bit, Z32 and Z24S8 depth, stencil), for swrast and glReadPixels.
+42. `sdk/mesa-historical/sis315_dri.c`, `sis315_module.c`, `sis315_wire.h`, `sis315_module.py`: the DRI bootstrap
+    (context, visual and framebuffer creation over `sdk/mesa/device.c`, the transport of streams as DRM CONTROL
+    records of family 17, texel uploads from the device's RAM image, span read/write-back), the `cm_*` boundary
+    of `ciukigl-sis315.dll` and its PE build (Gallium PE profile, as `ciukigl-i740.dll`).
+
+## Round 20 (fx-sis315 round 4): the vendor's 24/8 depth layout and texture pitch
+
+Lead decisions of 2026-11-29 01:51 (directive fx-sis315, Round 4). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+43. `sdk/mesa-historical/sis315_emit.c/.h`: `struct sis315_target.stencil_layout`. A 24/8 surface is programmed in
+    the 32-bit layout (and its depth cleared with the 2D fill) until the flag is set, in the stencil layout (and
+    cleared with the 3D clear) afterwards; stencil draws need the flag. `sis315_texture_pitch` is the vendor
+    display driver's rule, row bytes rounded up to 16 (`docs/design/sis315-3d-commands.md` 6.2, 6.4).
+44. `sdk/mesa-historical/sis315_render.c/.h`: the layout switch as `sisgl.dll` does it, on Mesa's `Driver.Enable`
+    (`GL_STENCIL_TEST`) and `Driver.ClearStencil` (non-zero), and at a stencil draw, swrast span or clear that finds
+    the surface unswitched; the pending stream is submitted, then the new `stencil_layout` platform hook converts
+    the depth plane. Before the switch a depth clear uses the 2D fill of the 32-bit word and a stencil clear to 0
+    together with it emits nothing (the ICD's behaviour).
+45. `sdk/mesa-historical/sis315_spans.c/.h`: the planes carry the layout; the 24/8 depth reads as the 32-bit word
+    before the switch, and the surface has no stencil storage then (stencil reads 0, writes leave the depth word
+    alone); `sis315_planes_stencil_layout` shifts every depth word right by two.
+46. `sdk/mesa-historical/sis315_dri.c`: `t_stencil_layout` reads the depth plane from card memory (DRM READ),
+    converts it and writes it back (DRM UPLOAD).
+
+## Round 21 (fx-sis315 round 5): the vendor's 0x8B0C shadow and the words around the layout switch
+
+Lead decisions of 2026-11-29 02:33 (directive fx-sis315, Round 5). Still no edit of an upstream driver or core
+file; CiukiOS additions only (item 44's driver hooks are replaced):
+
+47. `sdk/mesa-historical/sis315_emit.c/.h`: `sis315_zs_validate` (the per-context 0x8B0C shadow of `sisgl.dll`:
+    creation `0xFFFFFFFF`, the stencil derive into bits [31:24], `0xFF000000` with stencil and no depth writes);
+    `struct sis315_state.zs_tracked/zs_word` (the state block sends the caller's shadow, or a fresh context's word);
+    `sis315_emit_clear3d` takes the shadow word and sends the vendor's clear words (0x8B04 bit 11 unless both depth
+    and stencil are cleared; 0x8B0C = write mask << 24 for stencil only, `0x00FFFFFF` for depth only, none for
+    both) (`docs/design/sis315-3d-commands.md` 6.2, 7.2).
+48. `sdk/mesa-historical/sis315_render.c/.h`: the shadow per context, validated at every draw and `glClear` in
+    `GL_RENDER`; `glStencilFunc`, `glStencilOp`, `glStencilMask`, `glClearStencil`, `glEnable`/`glDisable`
+    (`GL_STENCIL_TEST`) and `glPopAttrib` are wrapped in the context's dispatch table (`ctx->Exec`, restored at
+    uninstall), because Mesa drops redundant calls before its driver hooks and the vendor acts on every call; the
+    layout switch moves from `Driver.Enable`/`Driver.ClearStencil` to those entry points and happens nowhere else
+    (no switch at a stencil draw, swrast span or clear); a stencil clear before the switch emits nothing.
+
+## Round 22 (fx-sis315 round 6): the select-mode stencil draw, the pixel operations
+
+Lead decisions of 2026-11-29 03:07 (directive fx-sis315, Round 6). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+49. `sdk/mesa-historical/sis315_emit.c` and `sis315_render.c`: a stencil draw is emitted in the 32-bit layout too
+    (before the first stencil use, the case `sisgl.dll` sends after a first stencil use in `GL_SELECT`); the state
+    check and the Mesa glue no longer send it to swrast (`src/kernel/drivers/video/sis/sis315_3d_verify.c` admits
+    the stencil-test bit on the binding's 32-bit depth surface in either layout).
+50. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.DrawPixels`, `Driver.CopyPixels` and `Driver.Bitmap` are
+    wrapped to validate the 0x8B0C shadow before Mesa's own (the ICD validates at those calls); `Bitmap` also
+    leaves the stencil derive pending, as the ICD does after its hardware bitmap; `glStencilFuncSeparate`,
+    `glStencilOpSeparate` and `glStencilMaskSeparate` are wrapped in the dispatch table to re-derive the shadow like
+    the one-face calls (the ICD does not export them); `saved[]` grows to 21 slots; the stencil clear before the
+    switch is withheld from Mesa on every path (also when the clear goes to Mesa as a whole).
+51. `sdk/mesa-historical/sis315_spans.c`: the stencil spans reach bits [31:24] in both layouts (before the switch
+    too, where the ICD's CPU pixel path stores stencil); the depth spans leave a word that reads back as the value
+    written (swrast writes back whole rows it read, also with the depth mask off).
+
+## Round 23 (fx-sis315 round 7): the hardware glBitmap, the clear's clip words, the other validation points
+
+Lead decisions of 2026-11-29 03:37 (directive fx-sis315, Round 7). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+52. `sdk/mesa-historical/sis315_emit.c/.h`: `sis315_emit_bitmap` (the ICD's hardware bitmap: the state block and
+    flush of the draw, the bitmap block, the quad of seven-word vertices, the end sequence, unit 0 restored or
+    invalidated), `sis315_bitmap_extent`, `sis315_bitmap_pitch`, `sis315_bitmap_row` (the texels, `0xFFFF` per set
+    bit) and `sis315_raster_colour` (the ICD's raster colour quantisation); `sis315_emit_clear3d` names the clear's
+    end in the clip words, one column and one row past it, as the ICD (`docs/design/sis315-3d-commands.md` 7.2,
+    7.3).
+53. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.Bitmap` draws on the chip (`hardware_bitmap`: the texels,
+    unpacked with Mesa's `_mesa_unpack_bitmap`, in the texture heap after the state's textures; Mesa's path for
+    bitmaps over 2048, from a pixel buffer object, or under a state the hardware path does not take);
+    `glBitmap` is wrapped in the dispatch table to keep the exact origin (the driver hook gets only the floored
+    position); statistics `bitmaps_hw`/`bitmaps_sw`.
+54. `sdk/mesa-historical/sis315_render.c/.h`: `Driver.ReadPixels` validates the 0x8B0C shadow before Mesa's own;
+    every `RasterPos` and `WindowPos` entry of the dispatch table (48, restored at uninstall) validates first, in
+    `GL_SELECT` leaving the stencil derive pending, as the ICD; `saved[]` grows to 23 slots.
+
+## Round 24 (fx-sis315 round 8): the vertex colour packer, `glRasterPos` in `GL_FEEDBACK`
+
+Lead decisions of 2026-11-29 04:28 (directive fx-sis315, Round 8). Still no edit of an upstream driver or core
+file; CiukiOS additions only:
+
+55. `sdk/mesa-historical/sis315_emit.c/.h`: `sis315_vertex_colour`, the ICD's vertex colour packer (each channel
+    v + 1.0f, alpha v + 0x3F7FFFEF, rounded to single precision, then 255 / 0 / bits 22..15 by unsigned
+    comparison; `docs/design/sis315-3d-commands.md` 7.4); `sis315_render.c` packs every vertex colour with it
+    instead of rounding v * 255 (fog, environment and clear colours unchanged).
+56. `sdk/mesa-historical/sis315_render.c`: the `RasterPos`/`WindowPos` wrappers validate in `GL_FEEDBACK` as in
+    `GL_SELECT` (derive left pending), as the ICD (6.2).
+
+## Round 25 (fx-sis315 round 9): on-chip transform and lighting
+
+Lead decisions of 2026-11-29 04:57 (directive fx-sis315, Round 9). One core build-copy fix (item 57); the rest
+are CiukiOS additions:
+
+57. Core build copy, `vbo/vbo_exec_draw.c` `vbo_exec_bind_arrays` (applied by `sdk/mesa-historical/build.py`
+    `patch_sis315_core`). The data pointer was advanced by the destination slot's size, `attrsz[attr]`. The
+    per-vertex material arrays (`glMaterial` between `glBegin` and `glEnd`) map source slots 32-43 to arrays
+    16-27, whose `attrsz` is 0, so every material array pointed at the first material's data. Each array now
+    starts at its own source's offset in the vertex, `attrptr[src] - vertex`, as upstream Mesa computes it
+    (Mesa 7.11.2 `src/mesa/vbo/vbo_exec_draw.c`, `vbo_exec_bind_arrays`). The display-list path
+    (`vbo_save_draw.c`) is unchanged; see the fx-sis315 round 9 report. Round 10: the upstream commit that fixed
+    this pointer is a2e6beade196aef269bda6bb3efb68809f85a683 (Brian Paul, 2008-05-16, "fix an attr/src mix-up when
+    setting-up/binding vertex arrays", `data += exec->vtx.attrsz[src]`); item 57 computes the same offsets from
+    `attrptr`. The display-list half is item 60.
+58. `sdk/mesa-historical/sis315_emit.c/.h`: the transform-and-lighting engine
+    (`docs/design/sis315-3d-commands.md` 5.1).
+    - The words: `struct sis315_lighting`, `sis315_light_validate` (the ICD's validation, including its sticky
+      separate-specular bits and 0x9400), the material and light-model blocks, and the slots of both classes.
+    - The ICD's arithmetic: `sis315_icd_inverse`, `sis315_normal_words` with `sis315_rescale_factor`,
+      `sis315_light_eye_position` and `sis315_light_eye_direction`, the cutoff cosine and the colour scalings.
+    - The lit layouts: `sis315_vertex_words`, the 0x8ADC/0x8AB4 words and normals in the vertex packet.
+    - The class 0x800 two-unit lit layout's tag order is c then d, as the ICD's.
+59. `sdk/mesa-historical/sis315_render.c/.h`: the GL lighting state mapped to the engine.
+    - Dispatch wrappers mark the ICD's validation pending after each call that triggers it: `glLight*`,
+      `glLightModel*`, `glEnable`/`glDisable` of the lighting capabilities, `glShadeModel`, `glColorMask`,
+      `glViewport` and `glPopAttrib` (round 10 extends the list, item 64).
+    - The light positions and spot directions are computed with the ICD's arithmetic when specified.
+    - The colour at each `glBegin` is recorded through vbo's `GLvertexformat`; the colour-material words use it
+      and keep untracked components as the ICD does.
+    - The ICD's rescale factor, and per-point material draws.
+    - Colours are clamped to [0, 1] before the packer (lead decision 1).
+    - A batch whose model-view the ICD would not invert is lit by Mesa and drawn unlit.
+
+## Round 26 (fx-sis315 round 10): display-list materials, colour material, the remaining triggers
+
+Lead decisions of 2026-11-29 11:44 (directive fx-sis315, Round 10). Four core build-copy changes (items 60-63,
+applied by `sdk/mesa-historical/build.py` `patch_sis315_core`; they reach every family that uses the shared core,
+and `tests/host/test_gpuhist.py` passes with them) and one CiukiOS addition (item 64). The upstream commits were
+read in a blob-less clone of `https://gitlab.freedesktop.org/mesa/mesa.git` (tags `mesa_7_0_2`, `mesa_7_2`).
+
+60. `vbo/vbo_save_draw.c` `vbo_bind_vertex_list` and `vbo/vbo_save.c`, `vbo/vbo_context.c`: the display-list
+    binding. Mesa 6.5.3 bound each saved attribute to the array of its source index, so a list's per-vertex
+    materials (sources 32-43) never reached the lighting stage's inputs 16-27 and every vertex was lit with the
+    current material. Applied verbatim from upstream:
+    - e04c58e06842e5157231f1bd4ba79ccbbaad8f1c (Haihao Xiang, 2007-09-14, "mesa: bind VBO_ATTRIB_XXX to correct
+      input array when executing a display list. fix #10604"; on the 7.0 branch as
+      18a4730f5bb7ae439632fe94e59b6bfc2822da97, Mesa 7.0.2): `src = map[attr]`, `attrsz[src]`;
+    - 8fc1a6808d88bd1dd641751f2f50c867a05dcc07 (Haihao Xiang, 2007-09-20, "fix memory access error in
+      vbo_bind_vertex_list"): the loop ends at `VERT_ATTRIB_MAX`, the size of `map[]`;
+    - the `vbo_save_draw.c` hunk of a2e6beade196aef269bda6bb3efb68809f85a683 (Brian Paul, 2008-05-16):
+      `data += node->attrsz[src]`;
+    - f0676cc4223fe05d84cee9d16f1094a7bfa181d4 (Brian Paul, 2007-12-28, "fix vbo display list memleak upon context
+      destruction"): `vbo_save_destroy` frees the stores of the list being compiled and `_vbo_DestroyContext`
+      calls it.
+    Host evidence: `tests/host/sis315_mesa_test.c` (a list's per-point materials draw exactly as immediate mode,
+    lit triangles are pixel-identical); both checks fail on the unpatched file.
+61. `main/imports.h` `ADD_POINTERS`: a NULL base (the null buffer object of client arrays and indices) returns the
+    offset itself as the pointer instead of adding it to NULL, which C leaves undefined and nonrecovering UBSan
+    stops on. Audited class: `api_arrayelt.c` (`glArrayElement`), `tnl/t_draw.c` `bind_indices` (client-side
+    `glDrawElements`), `vbo/vbo_split_copy.c`, `vbo/vbo_rebase.c`; the other uses are inside buffer-object
+    branches. Unchanged upstream up to Mesa 7.11.2.
+62. `main/api_arrayelt.c` `_ae_loopback_array_elt`: exempted from `-fsanitize=function` alone. It calls the
+    attribute entry points through the generic `array_func`/`attrib_func` types, whose pointer parameter differs
+    from each entry point's (identical on every ABI Mesa supports); a typed table would rewrite more than 200
+    upstream entries.
+63. Signed shifts into the sign bit, audited over `main/`, `swrast/`, `tnl/`, `vbo/` and `math/`: a `GLubyte`
+    promoted to `int` and shifted by 24 (`_mesa_unpack_polygon_stipple`, the RGBA8888 path of
+    `_mesa_texstore_argb8888`, the `PACK_COLOR_8888`/`_REV` macros) and the literal `1 << 31` (`ONE()` and the
+    `m[15]` test of `analyse_from_scratch` in `math/m_matrix.c`, `highBit` in `swrast/s_span.c`). Each is shifted
+    as an unsigned value; the stored bits are unchanged.
+64. `sdk/mesa-historical/sis315_render.c/.h` (CiukiOS addition): the ICD's validation triggers and colour-material
+    colour (`docs/design/sis315-3d-commands.md` 5.1).
+    - `SIS315_TRIGGER_ENTRIES` (the `glLight*` and `glLightModel*` forms, `glShadeModel`, `glColorMask`, the
+      stipples, `glTexGen*`, `glDrawBuffer`, `glReadBuffer`, `glClearAccum`, `glClearDepth`, `glIndexMask`,
+      `glLogicOp`, `glClipPlane`, `glPopClientAttrib`) and wrappers for `glHint` (three targets), `glRenderMode`,
+      `glViewport` (a change only), the stencil calls, `glBitmap` and `glEnable`/`glDisable` (`light_cap`: lights
+      and clip planes on a disable only when enabled, `GL_LINE_STIPPLE` on class 0x400 only).
+    - The colour-material colour: `glBegin`, `glColor3f/3fv/4f/4fv` and `glVertexAttrib1-4f(v)NV` (attribute 3, the
+      form a Mesa display list replays `glColor` in) replaced in vbo's `GLvertexformat`, `glColorMaterial` in the
+      dispatch; each batch takes one colour; round 9's split of a batch at a `glBegin` with another colour is
+      removed (the ICD does not split).
+    - `GL_MULTISAMPLE` no longer sends a batch to Mesa's path: Mesa 6.5.3's visuals have no sample buffers, so it
+      has no effect (GL 1.3 section 3.2.1), and the ICD draws with it on, its initial state.
+
+## Round 27 (fx-sis315 round 11): packet boundaries, glAccum with an accumulation buffer
+
+Lead decisions of 2026-11-29 12:38 (directive fx-sis315, Round 11): R10-2 copy the vendor's merging of separate
+draws into one packet. Two core build-copy changes (items 65-66, applied by `sdk/mesa-historical/build.py`
+`patch_sis315_core`; they reach every family that uses the shared core, and `tests/host/test_gpuhist.py` passes with
+them) and one CiukiOS addition (item 67).
+
+65. `swrast/s_accum.c`: every float-to-`GLshort` conversion (17 casts: `rescale_accum`, the clear value,
+    `accum_add`, `accum_mult`, `accum_accum`, `accum_load`) goes through `accum_short`, which saturates to
+    [-32768, 32767] (NaN gives 0). A value outside the `short` range made the plain cast C undefined behaviour
+    (GL leaves accumulation values outside [-1, 1] undefined and does not clamp `glAccum`'s value);
+    nonrecovering UBSan stopped on `glAccum(GL_ACCUM)` after `glAccum(GL_LOAD, 0.5)` in the rescale of the integer
+    accumulation mode. Values in range convert as before. Unchanged upstream up to Mesa 7.11.2.
+66. `main/imports.c`: `_mesa_memcpy`, `_mesa_memset`, `_mesa_bzero` and `_mesa_memcmp` return without calling the C
+    library for a zero length (`memcpy` returns `dest`, `memcmp` 0). The ARB program grammar appends an empty byte
+    array whose data pointer is NULL (`glProgramStringARB` showed it), and C17 7.24.1 requires valid pointers even
+    for a zero length. Every other call is unchanged; Mesa 7.11.2 has the same wrappers (its grammar module is
+    gone).
+67. `sdk/mesa-historical/sis315_render.c/.h`, `sis315_emit.c/.h` (CiukiOS addition): the ICD's packet boundaries
+    (`docs/design/sis315-3d-commands.md` Section 4, "Packet boundaries").
+    - `sis315_emit_draw_state`: the records `sis315_emit_draw` sends before its vertex packet (refactored out of
+      it, words unchanged).
+    - The open packet: a context's staged vertices stay open across Mesa pipeline runs with their state, target and
+      records; a run whose records are equal joins it (`joins`, `open_packet`, `close_packet`), every other record
+      (`append`) and `sis315_render_flush` close it first.
+    - The closing calls: dispatch wrappers for the matrix entry points, `glDepthRange`, `glPolygonOffset(EXT)`,
+      `glPolygonStipple` (moved out of `SIS315_TRIGGER_ENTRIES`), `glAccum`, `glCopyTexSubImage2D`,
+      `glMateriali/iv` and the point parameters; `glMaterialfv` in vbo's `GLvertexformat`; the rules of
+      `glViewport`, `glEnable`/`glDisable` (`cap_close`), `glHint` and `glPopAttrib`; on class 0x800 every lighting
+      validation trigger (`light_trigger`).
+    - The colour-material batch spans packets (`batch_open` cleared only by the calls that end it, `run_open` for
+      the once-per-run colour of a pending validation).
+
+## Round 28 (fx-sis315 round 12): packet capacity, the vendor's extensions, copy-texture calls
+
+Lead decisions of 2026-11-29 13:21 (directive fx-sis315, Round 12): R11-1 add the extension entry points the vendor
+ICD advertises and Mesa 6.5.3 lacks; R11-3 fill packets to the vendor's size with its per-layout capacity rule;
+probe and copy the copy-texture calls, the pixel calls in error cases and at an invalid raster position and the
+colour matrix mode. Three core build-copy changes (items 68-70, applied by `sdk/mesa-historical/build.py`
+`patch_sis315_core`; they reach every family that uses the shared core, and `tests/host/test_gpuhist.py` passes with
+them) and CiukiOS additions (items 71-74).
+
+68. `vbo/vbo_exec_api.c` `vbo_exec_wrap_buffers`: the continuation of a primitive that filled the vertex buffer
+    starts in `prim[0]` with `begin` and `end` reset to 0 before `last_begin` is taken, as upstream (Mesa commit
+    d79595bf0230, "vbo: fix GL_LINE_LOOP stray line bug", 2015; still so in mesa3d's `vbo_exec_api.c` of 2020,
+    2fe771f4e96, lines 114-115). Mesa 6.5.3 (and 7.11.2) left the flags of whatever primitive used `prim[0]`
+    before, so every piece of one long `glBegin`/`glEnd` primitive looked like a new GL primitive: Mesa's own
+    `render_line_loop` drew a stray segment from the loop's first vertex to the previous piece's last one at each
+    wrap, a line stipple restarted, and the SiS 315 stage restarted its packet chunks.
+69. `vbo/vbo_save_api.c` `_save_copy_vertices`: a display list's triangle strip that fills the save buffer with an
+    odd vertex count keeps an even number of triangles in the finished piece (the count is decremented), so the
+    piece's last triangle is not drawn twice (once at its end, once at the start of the continuation, which
+    starts from the last three vertices). Immediate mode already drops it (`vbo_exec_draw.c` "make sure the tri is
+    not drawn twice"); current Mesa shares one `vbo_copy_vertices` between immediate mode and display lists
+    (`vbo_exec.c`, `in_dlist`, `*pcount -= count % 2`; mesa3d main 224e91e39836, 2025). Mesa 7.11.2 has the
+    6.5.3 code. The SiS 315 zcap mark c0_list showed it: 17 triangles more than the GL draw.
+70. `main/drawpix.c` `_mesa_CopyPixels`: a type other than `GL_COLOR`, `GL_DEPTH`, `GL_STENCIL` or
+    `GL_DEPTH_STENCIL_EXT` is `GL_INVALID_ENUM` before the buffer checks (Mesa 6.5.3 reported a Mesa
+    "implementation error" from `_mesa_source_buffer_exists` and raised `GL_INVALID_OPERATION`; OpenGL 1.3 section
+    4.3.3). As Mesa 7.11.2's `drawpix.c`.
+71. `sdk/mesa-historical/sis315_render.c/.h`, `sis315_emit.h`, `sis315_wire.h` (CiukiOS addition): the ICD's packet
+    capacity (`docs/design/sis315-3d-commands.md` Section 4, "Packet capacity"): `block_position` (the stream since
+    CiukiOS's initialisation block plus the open packet, less the records the ICD's re-sent state block does not
+    carry, `block_extra`), `block_check` (past 32768 words after a chunk or at the end of a draw: drain, submit),
+    `chunk_size`/`chunk_step` (36-vertex chunks for glBegin/glEnd and lists, 144/72/36 for vertex arrays, a line
+    loop's closing segment in its last chunk, `chunk_defer`), wrappers of vbo's `DrawArrays`, `DrawElements` and
+    `DrawRangeElements` (`r->arrays`), staging for `SIS315_MAX_PACKET_WORDS / 4` vertices, `SIS315_RENDER_WORDS`
+    and `CM_SIS315_MAX_WORDS` 40960 (the kernel's `SIS315_3D_MAX_WORDS`; `SIS315_3D_MAX_PACKET` 37520). A line loop
+    Mesa continues after a wrap no longer draws the pair (first vertex, previous last vertex) as a segment.
+72. `sis315_render.c/.h`, `sis315_module.c` (CiukiOS addition): `GL_SGIS_multitexture`, `GL_KTX_buffer_region` and
+    `GL_WIN_swap_hint` as the ICD implements them (Section 9.1; `sis315_render_proc`, used by `cm_get_proc`), and
+    the stage's `Driver.GetString` (Mesa 6.5.3 asserts it; `_mesa_init_driver_functions` leaves it NULL), which
+    adds the three names to Mesa's `GL_EXTENSIONS`. The WGL front-end's generator lists their shapes
+    (`sdk/mesa/generate_wgl_extensions.py` `FAMILY`).
+73. `sis315_render.c` (CiukiOS addition): `glCopyTexImage1D`, `glCopyTexImage2D`, `glCopyTexSubImage1D` and
+    `glCopyTexSubImage3D` close the packet and end the colour-material batch at every call, as the ICD's
+    [C:zpkm/m_pk0-m_pk5].
+74. `sis315_render.c` (CiukiOS addition): a quad strip's quad as the ICD splits it, (v0, v1, v2) and (v2, v1, v3)
+    [C:zcap/c0_m8, c8_m8].
+
+## Round 29 (fx-sis315 round 13): the clear state block, light slots in unlit blocks
+
+Lead decisions of 2026-11-29 14:43 (directive fx-sis315, Round 13): R12-1 copy the ICD's clear state block and so
+its per-record lengths; R12-2 copy the light-slot words the ICD sends in unlit blocks after lighting. CiukiOS
+additions only (items 75-77); no core build-copy change.
+
+75. `sdk/mesa-historical/sis315_render.c/.h`, `sis315_emit.c/.h` (CiukiOS addition): the state block the ICD sends
+    before a `glClear`'s first fill while no draw has sent its block in the submission
+    (`docs/design/sis315-3d-commands.md` Section 7.1): `clear_state` (the state a draw would have; no block when it
+    is outside the hardware path or a unit's texture is not resident), `emit_fill`/`append_fill` (the block before
+    the first fill of the call, `r->drawn` cleared at each submission and set by each appended draw,
+    `r->clear_blocks`), `sis315_emit_clear_state` (the draw's state block, the records before 0x8AE8) and
+    `sis315_emit_fill_words` (the fill whose end sequence carries the state's enable and state words;
+    `sis315_emit_fill` keeps zeros), `sis315_state_words`.
+76. `sis315_render.c` (CiukiOS addition): the capacity position counts the clear blocks as the ICD's
+    (`r->block_extra_words`), and `block_extra` leaves 0x8B18 in the block with the alpha test and 0x8B5C/0x8B60
+    with blending, where the ICD's block carries them [C:zclb/b_alpha, b_blend].
+77. `sis315_emit.c/.h`, `sis315_render.c/.h` (CiukiOS addition): unlit draw and clear blocks after a lit draw carry
+    that draw's light slots (`sis315_lighting.unlit_slots`; `r->slot_light`, `r->slot_lights`, `r->slots_valid`
+    saved by `run` after each lit draw); the hardware `glBitmap` block keeps none (spec Section 5.1, "Slots in
+    unlit blocks").
