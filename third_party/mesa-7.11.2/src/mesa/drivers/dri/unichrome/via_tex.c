@@ -37,6 +37,7 @@
 #include "main/pbo.h"
 #include "main/simple_list.h"
 #include "main/texobj.h"
+#include "main/teximage.h"
 #include "main/texstore.h"
 
 #include "via_context.h"
@@ -905,7 +906,15 @@ static void viaFreeTextureImageData( struct gl_context *ctx,
       via_free_texture(vmesa, image->texMem);
       image->texMem = NULL;
    }
-   
+   else {
+      /* CiukiOS (fx-i740 round 8): an image without driver texture memory
+       * was stored by the core (glTexImage3D and the other paths this driver
+       * does not hook: _mesa_store_teximage3d allocates Data with
+       * _mesa_alloc_texmemory); free it as the core's default hook does.
+       */
+      _mesa_free_texture_image_data(ctx, texImage);
+   }
+
    texImage->Data = NULL;
 }
 

@@ -316,7 +316,8 @@ static size_t agp_off_apply(void *ctx, const char *current, size_t length, bool 
     (void)ctx;
     struct system_display3d d;
     if (!readable || !system_display3d_parse(current, length, &d))
-        d = (struct system_display3d){system_agp_mode(), system_present_overlap_switch(), system_shadow_switch()};
+        d = (struct system_display3d){system_agp_mode(), system_present_overlap_switch(), system_shadow_switch(),
+            system_agp_force_1x() ? SYSTEM_AGP_RATE_1X : SYSTEM_AGP_RATE_AUTO};   /* fx-i740 round 5: agp_rate kept */
     d.agp = SYSTEM_AGP_OFF;
     return system_display3d_format(&d, "AGP bring-up failed; retry: ciuki-update display3d agp=auto",
                                     true, out, size);

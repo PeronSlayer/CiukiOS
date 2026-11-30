@@ -5273,3 +5273,20 @@ report (`build/codex/gpumerge-report.md`, round 3):
 - EXA storage: `exa_pixmaps.c` is the one storage; it now also refuses to destroy a driver BO's last
   reference while a fault is latched (the installed line's retention rule).
 - `ciukigl-r300.dll` stays unstaged in the image (family 11 on the software fallback) until the lead admits it.
+
+## fx-gpumerge round 4: the R300 GL module in the image; DRI2 retains on fault (2026-11-30)
+
+Lead decisions 2 and 5 on the round-3 questions:
+- **Decision 2.** `ciukigl-r300.dll` is staged as every other family's module: `scripts/win32/glmodules.py`
+  `MODULES['CIUKIGL-R300.DLL'] = ('r300', 11, 'ciukigl-r300.dll')` (exactly the change of 21.24), `FALLBACK`
+  becomes `{}`, the Setup CD component lists `/WINDOWS/SYSTEM/CIUKIGL-R300.DLL`, and the release inventory names
+  the module under Mesa 21.3.9 and libdrm 2.4.110 (`libdrm_radeon`). The selection is the existing one: the
+  radeon_kms linuxdrm module reports family 11 (`radeon_kms/device.c`, `RADEON_KMS_GALLIUM_FAMILY`), opengl32's
+  first-device QUERY names it and `gl_module_dll(11)` loads `ciukigl-r300.dll` (`gallium_module_select_test.c`).
+  `tests/host/test_glmodules_image.py` checks the staging, the absence of fallbacks and that the kernel's family
+  number selects the staged DLL (`test_kernel_families_select_the_staged_modules`). Host evidence only: the module
+  has run only under the PE audit of `test_gallium_profiles.py` (Wine, softpipe frame) and the host models.
+- **Decision 5.** `DRI2CloseScreen` returns without releasing anything while the owner's fault is latched, as
+  EXA keeps a faulted driver's BOs (`exa_pixmaps.c destroy_pixmap`, `exa.c exaDriverFini`); the server's own screen
+  teardown (`objects.c xddx_objects_screen_fini`) closes it after the owner's recovery and never destroys the
+  generation's pixmaps while DRI2 records still name them. `xddx_dri2_storage_test.c` checks both halves.

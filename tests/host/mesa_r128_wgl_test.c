@@ -40,6 +40,7 @@ BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
@@ -81,6 +82,7 @@ static int model_vblank(void *ctx,struct dri1_wait_vblank *w) {
  * flip_layout) is the production test's; here every plan is showable. */
 static int model_flip_layout(void *ctx,const struct r128_mesa_config *c) { (void)ctx;return c->color_pitch==2560u?0:-22; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    open_sequence_note(a); /* fx-i740 round 6 */
     /* fx-legacydrm round 5: the leased mode as fbdev reports it (a flip
      * lease needs its format and pitch; owners without flip_layout ignore). */
     struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
@@ -126,6 +128,7 @@ int main(int argc,char **argv) {
     assert(model.gpu.window_blits==4 && model.opens==1 && !model.presents && model.gpu.draws==2);
     owner.scanout=NULL;model.gpu.windowing=0;model.opens=0;model.gpu.draws=model.gpu.depth_clears=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("Rage 128", "QQOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
     /* fx-cxwglswap, fx-legacydrm round 5: the device has the kernel's wait
      * hook, but this owner installed no interrupt (IRQ_NR 0): procedure

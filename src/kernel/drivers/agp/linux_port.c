@@ -795,6 +795,9 @@ int ciuki_agp_drm_info(struct ciuki_agp_info *out)
         .aperture_bytes = (uint32_t)i.aperture_size, .memory_allowed = (uint32_t)i.memory_allowed,
         .memory_used = (uint32_t)i.memory_used, .bridge_vendor = i.id_vendor, .bridge_device = i.id_device,
         .version_major = (unsigned)i.agp_version_major, .version_minor = (unsigned)i.agp_version_minor };
+    /* fx-i740 round 4: the requester's status, read as agp_collect_device_status does. */
+    u8 cap = requester_dev ? pci_find_capability(requester_dev, PCI_CAP_ID_AGP) : 0;
+    if (cap) { u32 device = 0; pci_read_config_dword(requester_dev, cap + PCI_AGP_STATUS, &device); out->device_mode = device; }
     return 0;
 }
 int ciuki_agp_drm_enable(uint32_t mode)

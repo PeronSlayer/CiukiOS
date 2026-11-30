@@ -472,6 +472,47 @@ static void scenario_440bx(void)
     CHECK((b->cfg[0x51] & 2) == 0);
     puts("AGP 440BX: probe, intel_configure, tlbflush, bind/free, cleanup PASS");
 }
+/* fx-i740 round 4: an AGP Intel740 (8086:7800) on a 440BX. drm_agp_info carries
+ * the requester's own status (device_mode, the CiukiOS addition), and the
+ * command Intel's VGARTD.VXD programs (i740_agp_mode: 2x where both report it,
+ * SBA where both report it, the smaller RQ, no FW; tests/host/i740_3d_test.c)
+ * goes through upstream agp_generic_enable unchanged onto both functions. The
+ * owner commits its texture range in 1 MiB pieces bound at their place in the
+ * window (owner.c gl3d_agp_commit). The card's status is a model value. */
+static void scenario_440bx_i740(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x7190, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe4000000u, 64u << 20);
+    add_agp_cap(b, 0xa0, 0x00100002u, 0x1f000203u);
+    b->cfg[0xb4] = 48;
+    add_fn(0, 1, 0, 0x8086, 0x7191, 0x06, 0x04, 0x01);
+    add_fn(0, 7, 0, 0x8086, 0x7110, 0x06, 0x01, 0x80);
+    struct fn *card = add_fn(1, 0, 0, 0x8086, 0x7800, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x44, 0x00100002u, 0x07000203u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st) && st.aperture_bytes == 64u << 20);
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info));
+    CHECK(info.mode == 0x1f000203u && info.device_mode == 0x07000203u && info.aperture_base == 0xe4000000u);
+    CHECK(!ciuki_agp_drm_enable(0x07000202u));          /* i740_agp_mode(info.mode, info.device_mode, false) */
+    CHECK(get32(b, 0xa8) == 0x07000302u && get32(card, 0x4c) == 0x07000302u);   /* 2x, SBA, enable, RQ 8 */
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    uint32_t h1, h3, bus1, bus3;
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h1) && !ciuki_agp_drm_bind(h1, 1u << 20, &bus1) && bus1 == 0xe4100000u);
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h3) && !ciuki_agp_drm_bind(h3, 3u << 20, &bus3) && bus3 == 0xe4300000u);
+    CHECK(!ciuki_agp_ready(h1) && !ciuki_agp_ready(h3));
+    static unsigned char piece[4096], back[4096];
+    for (unsigned i = 0; i < sizeof piece; i++) piece[i] = (unsigned char)(i * 7u + 3u);
+    CHECK(!ciuki_agp_write(h3, (1u << 20) - sizeof piece, piece, sizeof piece) &&
+          !ciuki_agp_read(h3, (1u << 20) - sizeof piece, back, sizeof back) && !memcmp(piece, back, sizeof back));
+    CHECK(!ciuki_agp_drm_free(h1) && !ciuki_agp_drm_free(h3) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0);
+    gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    puts("AGP 440BX + i740: device status in drm_agp_info, VGARTD 2x/SBA command, 1 MiB pieces in place PASS");
+}
 static void scenario_i815(void)
 {
     setup();
@@ -970,11 +1011,11 @@ static void scenario_switches(void)
         {"AGP=1\n", false, false, false},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        struct system_display3d d = {true, true, 7};
+        struct system_display3d d = {true, true, 7, 9};
         bool ok = system_display3d_parse(cases[i].text, strlen(cases[i].text), &d);
         CHECK(ok == cases[i].ok);
         if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap && d.shadow == SYSTEM_SHADOW_AUTO);
-        else CHECK(d.agp && d.present_overlap && d.shadow == 7);  /* untouched: the caller keeps its defaults */
+        else CHECK(d.agp && d.present_overlap && d.shadow == 7 && d.agp_rate == 9);  /* untouched: the caller keeps its defaults */
     }
     /* fx-q3cpu round 6: shadow=auto|0|1 (X.Org Option "ShadowStatus"), auto by
      * default; any other value invalidates the file like the other keys. */
@@ -991,24 +1032,42 @@ static void scenario_switches(void)
         CHECK(ok == shadow_cases[i].ok);
         if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
     }
-    /* The writers' text: shadow only when not auto, parsed back unchanged. */
+    /* fx-i740 round 5: agp_rate=auto|1x (Intel's Force1XRate, vgartd.vxd),
+     * auto by default; any other value invalidates the file. */
+    static const struct { const char *text; bool ok; unsigned rate; } rate_cases[] = {
+        {"agp_rate=auto\n", true, SYSTEM_AGP_RATE_AUTO}, {"agp_rate=1x\r\n", true, SYSTEM_AGP_RATE_1X},
+        {"agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\n", true, SYSTEM_AGP_RATE_1X},
+        {"agp_rate=1x\nagp_rate=auto\n", true, SYSTEM_AGP_RATE_AUTO}, {"agp=1\n", true, SYSTEM_AGP_RATE_AUTO},
+        {"agp_rate=2x\n", false, 0}, {"agp_rate=1X\n", false, 0}, {"agp_rate=1\n", false, 0},
+        {"agp_rate=\n", false, 0}, {"agp_rate\n", false, 0}, {"AGP_RATE=1x\n", false, 0}, {"agp_rate=4x\n", false, 0},
+    };
+    for (unsigned i = 0; i < sizeof(rate_cases) / sizeof(rate_cases[0]); i++) {
+        struct system_display3d d = system_display3d_default();
+        bool ok = system_display3d_parse(rate_cases[i].text, strlen(rate_cases[i].text), &d);
+        CHECK(ok == rate_cases[i].ok);
+        if (ok) CHECK(d.agp_rate == rate_cases[i].rate);
+    }
+    CHECK(system_display3d_default().agp_rate == SYSTEM_AGP_RATE_AUTO);
+    /* The writers' text: shadow and agp_rate only when not auto, parsed back unchanged. */
     for (unsigned agp = 0; agp <= SYSTEM_AGP_AUTO; agp++)
-    for (unsigned bits = 0; bits < 6; bits++)
+    for (unsigned bits = 0; bits < 12; bits++)
     for (unsigned style = 0; style < 4; style++) {
-        struct system_display3d d = {agp, (bits & 1) != 0, bits >> 1}, back = {true, true, 7};
+        struct system_display3d d = {agp, (bits & 1) != 0, (bits >> 1) % 3, bits / 6}, back = {true, true, 7, 9};
         char text[160];
         size_t n = system_display3d_format(&d, style & 1 ? "written by a test" : NULL, style & 2, text, sizeof(text));
         CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
-        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow);
+        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow && back.agp_rate == d.agp_rate);
         CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
+        CHECK((strstr(text, "agp_rate=") != NULL) == (d.agp_rate != SYSTEM_AGP_RATE_AUTO));
     }
-    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF};
+    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF, SYSTEM_AGP_RATE_AUTO};
     char text[128];
     CHECK(system_display3d_format(&off, "x", true, text, sizeof(text)) && !strcmp(text, "# x\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n"));
     CHECK(!system_display3d_format(&off, NULL, false, text, 20) && !text[0]);   /* too small: empty */
     /* Without the kernel's settings (weak, absent): agp/present_overlap off, shadow auto. */
     CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
-    puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
+    CHECK(!system_agp_force_1x());   /* agp_rate auto without the kernel's settings */
+    puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, agp_rate auto|1x, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
 }
 /* --------------------------------- fx-legacydrm round 6: i810 GTT --- */
 #define I810_PGETBL 0x2020u
@@ -1125,7 +1184,7 @@ static void scenario_i810_gtt_off(void)
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
-        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"i815", scenario_i815}, {"i845", scenario_i845},
+        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"440bx-i740", scenario_440bx_i740}, {"i815", scenario_i815}, {"i845", scenario_i845},
         {"via", scenario_via}, {"nforce2", scenario_nforce2}, {"nforce2-stuck", scenario_nforce2_stuck},
         {"unknown", scenario_unknown_bridge}, {"bad-apsize", scenario_bad_apsize},
         {"no-gatt", scenario_no_gatt_memory}, {"no-scratch", scenario_no_scratch},

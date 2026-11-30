@@ -1385,3 +1385,13 @@ CPU fallback (fx-ddxnouveau: upstream `exaCopyNtoN` falls back to software;
 fx-r300: refuses for driver-backed objects) and in completion (per-box
 synchronous fence vs one `PrepareCopy` for the region); unifying them changes
 one port's tested contract and is left to the lead (round-3 report).
+
+fx-gpumerge round 4 (lead decision 5): the fault policy is one for both
+services. `DRI2CloseScreen` retains every DRI2 record and buffer while the
+owner's fault is latched, as EXA retains a faulted driver's BOs and headers
+(`exa_pixmaps.c destroy_pixmap`, `exa.c exaDriverFini`): the buffers are
+driver objects of an engine nothing has proved idle. The close after the
+owner's recovery (the server's `xddx_objects_screen_fini`) releases them;
+that teardown stops, latching `xddx_cleanup_with_dri2_retained` if nothing
+was latched, while DRI2 records still name the generation's pixmaps (as it
+stops during a CPU access). Before, DRI2 closed a screen after a loss.

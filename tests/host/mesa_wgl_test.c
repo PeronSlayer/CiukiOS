@@ -15,6 +15,7 @@
 #include <ciuki/fbdev.h>
 #include <time.h>
 #include <math.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 static uint64_t control_cpu_ns;
 static uint64_t mesa_clock_ms;
 static unsigned mesa_second_records;
@@ -185,6 +186,7 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
 }
 void gl_test_pause_ms(unsigned ms) { model.pauses++; mesa_clock_ms+=ms; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
      * 2D activation answered EBUSY (w32_render3d_call native prepare). */
@@ -525,6 +527,7 @@ int main(int argc,char **argv) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("Savage", "QO"); /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
     /* fx-cxwglswap: this integration head has no kernel vblank callback.
      * Procedure lookup and both WGL strings must reflect that absence. */

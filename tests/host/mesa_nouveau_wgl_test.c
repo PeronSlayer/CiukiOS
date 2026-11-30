@@ -42,6 +42,7 @@ BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u};return 0;
 }
@@ -92,6 +93,7 @@ static const struct drm_driver nouveau_test_driver={.id = CM_NOUVEAU_DRIVER_ID, 
     .close = close_device, .control = control, .transfer = transfer, .present = present,
     .present_plane = present_plane, .present_window = present_window};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
     if (window_model_request(a, &fb, &window_result)) return window_result;
@@ -126,6 +128,7 @@ int main(void) {
     assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents && !model.plane_presents && !model.gpu_live);
     model.opens=model.closes=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("nouveau", "QOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1 && model.gpu.channels_live==1);
     assert(model.gpu.triangles>=2 && model.gpu.fragments && !model.gpu.raster_errors);
     model.gpu.raster_enabled=0;

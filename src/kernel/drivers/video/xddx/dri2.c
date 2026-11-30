@@ -205,8 +205,15 @@ void DRI2CloseScreen(ScreenPtr screen)
     if (!s || !s->dri2) return;
     /* A CPU access borrowing the records, or a swap the DDX still holds
      * (fx-ddxnouveau: ScheduleSwap retained the buffers), keeps everything
-     * until it ends; otherwise the screen closes, after a loss too. */
-    if (xddx_exa_access_active(screen) || xddx_dri2_busy(screen)) return;
+     * until it ends.
+     * fx-gpumerge round 4 (lead decision 5): a latched fault keeps
+     * everything too, exactly as EXA does (exa_pixmaps.c destroy_pixmap
+     * keeps a driver BO and its header, exa.c exaDriverFini stops): the
+     * buffers are driver objects of an engine nothing has proved idle, so
+     * DestroyBuffer is not called until the owner's recovery clears the
+     * fault; the server's own teardown (objects.c xddx_objects_screen_fini)
+     * then closes the screen. Before, the screen closed after a loss. */
+    if (xddx_exa_access_active(screen) || xddx_dri2_busy(screen) || (xddx_current && xddx_current->fault)) return;
     xddx_dri2_invalidate(screen);
     while (s->dri2->windows) (void)xddx_dri2_window_release(screen, s->dri2->windows->image.token);
     while (s->dri2->drawables) destroy_drawable(s, s->dri2->drawables);

@@ -2610,7 +2610,8 @@ static struct system_display3d savage_display3d_now(void)
     unsigned shadow=system_shadow_switch();
     if (savage_shadow_fallen) shadow=SYSTEM_SHADOW_OFF;
     else if (savage_area_fallen) shadow=savage_area_notch(shadow);
-    struct system_display3d d={system_agp_switch() && !savage_agp_fallen,system_present_overlap_switch(),shadow};
+    struct system_display3d d={system_agp_switch() && !savage_agp_fallen,system_present_overlap_switch(),shadow,
+        system_agp_force_1x() ? SYSTEM_AGP_RATE_1X : SYSTEM_AGP_RATE_AUTO};   /* fx-i740 round 5: agp_rate kept */
     return d;
 }
 /* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): a fallback
@@ -2640,7 +2641,7 @@ static size_t savage_display3d_apply(void *ctx,const char *current,size_t length
     if (e->area_off) d.shadow=savage_area_notch(d.shadow);
     size_t n=system_display3d_format(&d,e->comment,true,out,size);
     if (!n || n>127 || !system_display3d_parse(out,n,&check) || check.agp!=d.agp ||
-        check.present_overlap!=d.present_overlap || check.shadow!=d.shadow) { e->source="format"; return 0; }
+        check.present_overlap!=d.present_overlap || check.shadow!=d.shadow || check.agp_rate!=d.agp_rate) { e->source="format"; return 0; }
     e->next=d;
     return n;
 }

@@ -4538,3 +4538,349 @@ fx-gpuhist; `s3v_gl.c` is untouched. Mesa changes: `PATCHES.md` "Round 17k" (Ciu
   opengl32's own sources a double-buffered format-1 window context and the single-buffered format-3 one are served by
   the hardware (no software provider, no module refusal), with `GL_DEPTH_BITS` 24 and the Z test shown in the window's
   box. Two mutants of the change (mapping removed; Z16 accepted with a 16-bit visual) are killed by these scenarios.
+
+<!-- fx-gpumerge round 4 (2026-11-30): the sections below, from "Round 17: Intel i740" to "Round 25", are the
+fx-i740 lane's (rounds 1-9), appended after the gpuhist and Trident sections; their round numbers are the i740
+lane's own sequence and do not refer to the gpuhist rounds of the same number above. -->
+
+## Round 17: Intel i740 (2026-11-28)
+
+Directive `fx-i740`: research the i740 again, wider; port a complete renderer if one exists, otherwise complete it in
+Mesa 6.5.3 from the documented command grammar. Result: **no public source or document defines the i740 3D
+instruction encoding, so no renderer, verifier or owner was written.** The renderer is not substituted by the i810's
+(the encodings are shown to differ below) and no command word is invented; a guessed word on a bus-mastering chip
+with a DMA instruction FIFO is not an "exact-chip item", it is an unverifiable write to hardware.
+
+### Sources read (new in this round are marked *)
+
+| Source | Identity | What it defines |
+| --- | --- | --- |
+| *Intel740 Software Developer's Manual, order 290617-001, February 1998 ([pldworld copy](http://www.pldworld.com/_hdl/1/erc.msstate.edu/www/~reese/EE4993/data_sheets/intel740_pgmrman.pdf)) | 124 pages, SHA-256 `215d67c86850af74d1b1ab7f3ee3cd1be73969d6c11dd489c9c3e0235e1382d9` | Readable now (the earlier rounds could not fetch -003). It is an API/performance manual: chapter 2 hardware capabilities, chapter 3 OpenGL MCD/Direct3D/DirectDraw capability tables and the `ExtEscape` interface, chapter 4 performance. No register, instruction or vertex word appears (searched for opcode/dword/instruction/MMIO/ring/batch). Encoding-adjacent facts: textures only from AGP memory, 16-bit Z or 5-bit destination alpha in the Z buffer, 15/16-bit render buffer, "24 DWords/triangle (96 bytes)" as a planning figure |
+| Intel740 Datasheet 290618-002, April 1998 ([vgamuseum](https://www.vgamuseum.info/images/doc/intel/i740.pdf)) | 94 pages, `27320ef5...4c7c` | Section 3: "the register/instruction interface is transparent at the API level and thus, beyond the scope of this document". Section 4.1: 3D/2D instruction processing, HP/LP/DMA instruction FIFOs, batch buffers in AGP memory chained by a batch-buffer instruction, 3D state and 3D draw instructions - names, not words |
+| *Hardware Specification Update 290622-002, July 1998 ([mirror](https://shot.org/mirrors/misc/mindcandydvd.com/pub/drivers/Intel/i740/29062202.pdf)) | 20 pages, `4f2784ab...ad1a` | Errata (video capture, flip completion polled through a "Front Buffer Info Packet command", monochrome BLT lock-up); no encodings |
+| *Software Specification Update, September 1998 ([mirror](https://shot.org/mirrors/misc/mindcandydvd.com/pub/drivers/Intel/i740/swsu.pdf)) | 26 pages, `26104735...4a543a` | Driver-level errata; no encodings |
+| xf86-video-i740 1.3.6, vendored (`third_party/xf86-video-i740-1.3.6`) and [X.Org 7.5 manual](https://xorg.freedesktop.org/archive/X11R7.5/doc/i740.html) | tag 1.3.6, commit `4ec050e2...` | `i740_reg.h` defines `LP_FIFO 0x1000`, `HP_FIFO 0x2000`, `COMPARS 0x3038` (3D/2D/state/palette-stipple disable bits), the interrupt bits (`INST_PARSER_ERROR`, `THREE_D_PIPE_FLUSHED`), the 2D BLT registers, and exactly one instruction client: `CLIENT_2D 0x60000000` with a 12-dword packet (`0x6000000A` header, `i740_accel.c`). No DRI module, no 3D symbol. The man page documents 2D acceleration only |
+| *[Linux v6.12 `drivers/video/fbdev/i740fb.c`](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/video/fbdev/i740fb.c) | 33839 bytes | Mode setting only; no instruction FIFO use |
+| *[DRI Intel status](https://dri.freedesktop.org/wiki/Intel/) and the [xorg list thread of 2004-07-13](https://lists.freedesktop.org/archives/xorg/2004-July/001636.html) | read in full | "i740 ... Software Developer's Manual (290617) ... is not posted anywhere"; the 740 "appears to be the i810 minus multitexturing"; "the register locations aren't the same ... I strongly suspect a 740 DRI driver could be done from the public 810 docs" - speculation, with no source behind it |
+| Mesa 6.5.3 original archive (vendored) and Mesa 7.11.2 (vendored) | archive identity checked by `test_gpuhist` | No `drivers/dri/i740`; `i810_reg.h` line 32 credits only "the i740 driver", i.e. the 2D DDX |
+| Utah-GLX Debian 2001 snapshot (vendored) | | `servGL/hwglx` has common, i810, mach64, mga, nv, s3savage, s3virge, sis6326; no i740 |
+| [86Box `src/video`](https://api.github.com/repos/86Box/86Box/contents/src/video) listing | read | No i740 3D model; emulators were also searched for a 3D path |
+| [vgamuseum](https://www.vgamuseum.info/), [datasheetarchive](https://www.datasheetarchive.com/Intel740-datasheet.html), [archive.org search](https://archive.org/advancedsearch.php?q=i740+OR+intel740&rows=50&output=json), [bitsavers `Intel740/`](https://bitsavers.org/components/intel/Intel740/) (HTTP 403), [x.org/docs/intel](https://www.x.org/docs/intel/) | read or probed | Only the four Intel documents above and driver CD images; no programmer's reference. The Intel BYT/gen volumes on x.org are later generations |
+
+### Why the i810 grammar is not the i740 grammar
+
+`i740_accel.c` programs the 2D engine with a 12-dword packet whose header is `0x6000000A` (client 3 in bits
+31:29, count 10). The i810 (Mesa `i810_reg.h`, Linux `i810_accel.c`) uses client 2 packets of 4-7 dwords for
+2D (`COLOR_BLT_CMD = (2<<29)|(0x40<<22)|3`) and client 3 for 3D state (`STATE3D_*`). The i740's client 3 is
+its 2D client, so the two instruction sets use different client numbers and different packet layouts, which is
+what the cited posts mean by "register locations aren't the same". Whether the i740's 3D client is client 2,
+whether its state/vertex words resemble the i810's, how the batch chain terminates and how the front/back
+buffer is declared are all unknown. `tests/host/test_i740_3d_sources.py` pins these observations on the
+vendored bytes and fails if a vendored source ever defines an i740 3D instruction, which would reopen the lane.
+
+### Decisions and status
+
+1. The i740 stays on its native 2D path (`i740/driver.c`, LP_FIFO) and on the software GL; `R3D_NOT_IMPLEMENTED`
+   remains the truthful descriptor. No Mesa driver, kernel grammar, owner, WGL registration or chip model was
+   added: each would be fiction without the encoding.
+2. The hardware-support ledger entry `display.intel.i740` now records the gap and the documents the owner would
+   have to supply (below).
+3. Options that need the owner (this is why the lane is **not** `LANE COMPLETE`):
+   (a) a copy of an Intel740 programmer's/instruction-set reference (not the 290617 API manual; Intel never
+   posted it, order number unknown); (b) authorisation to derive the grammar from Intel's publicly distributed
+   i740 Windows drivers (the `pv3_2w.exe` family on the mirror above) by disassembly - a reverse-engineering
+   decision with a large effort, after which the work becomes the Mesa 6.5.3 renderer described in the
+   directive; (c) a physical i740 board and permission for probing under a unique-owner session (risky: an
+   unverified instruction can hang the chip, and the bus-mastering DMA FIFO is a system-memory hazard).
+4. If a grammar arrives, the shape to follow is the Riva 128 one (Round 14-16): verifier of the owned ranges
+   and complete records, executor with the idle proof, retained session with revoke and 2D hand-back through the
+   existing `i740` 2D owner (the LP_FIFO owner already proves idle with the indexed PIO status), a DRM-style
+   frontend for private driver id 17 (next free), and the chip model beside the existing
+   `tests/host/i740_ddx_model.h`. The manual's capability tables (chapter 3) already fix the state set the Mesa
+   driver must expose: single texture unit, perspective-correct bilinear/mipmapped textures from AGP memory,
+   fog, specular, alpha blend/test, stipple, Z buffer, back-face culling.
+
+Full SHA-256 of the four retrieved Intel documents (not vendored: Intel copyright, retrieval pins only):
+
+```
+215d67c86850af74d1b1ab7f3ee3cd1be73969d6c11dd489c9c3e0235e1382d9  290617-001 Software Developer's Manual (124 p.)
+27320ef524ec02c874a782c60d6eaf8f5cf048021427d3b6ba0e06c784144c7c  290618-002 Datasheet (94 p.)
+4f2784abf3ebe44e31b6ce0595fe8179b2ba54a43ccd34d9f65e8f432100ad1a  290622-002 Hardware Specification Update (20 p.)
+26104735bf897d6b1cea1c295ad889b492811582bf6f40d7de7771f094aa543a  Software Specification Update, September 1998 (26 p.)
+```
+
+## Round 18: Intel i740 grammar from the vendor driver (fx-i740 round 2, 2026-11-28)
+
+Owner decision 2026-11-28 (lead option (b)): derive the Intel740 3D grammar from Intel's public Windows
+98 driver for interoperability (EU Directive 2009/24/EC art. 6; Italian Law 633/1941 art. 64-quater).
+The specification, its evidence and the exact-chip items are in `docs/design/i740-3d-commands.md`;
+this section records the decisions.
+
+1. **Input.** Intel740 PV4.0 for Windows 95/98 (`PV40_9x.exe`, 1999-06-14, SHA-256
+   `e11e14f7...a3b22`) from the shot.org mirror of Intel's driver archive, kept only in the ignored
+   `build/downloads/i740-vendor/`; PV3.2 and PV2.1 were retrieved for cross-checks. The owner's driver
+   pack has no i740 driver. The OpenGL ICD (`gfxglicd.dll`) delegates every instruction to the raster
+   layer `gfxgldev.dll`, which receives DMA buffers from the DirectDraw HAL (`gfxdd32.dll`) through
+   eight `__glDrv*` exports.
+2. **Method.** A host i386 PE loader (`tests/host/i740_vendor/`) runs the ICD and raster layer with
+   Windows 98 shims and a recorder in place of `gfxdd32.dll`, then drives GL scenes through the ICD
+   dispatch table; static disassembly of all three DLLs confirms the transport (batch chaining, LP FIFO
+   kick, fence store) and the field encodings. Notable shim facts: the raster layer takes the Win16 lock
+   through KERNEL32 ordinals 93/97/98, the ICD reads CR0/CR4 for MMX/SSE detection, generates vertex
+   code into heap memory, sizes its drawable only after its window hook sees `WM_WINDOWPOSCHANGED`, and
+   needs working DIB sections for the first resize.
+3. **Result.** Instruction clients 0 (triangle/line lists of D3DTLVERTEX vertices), 1 (39 state
+   registers with D3D-numbered values, records 80 texture, 81 colour buffer, 83 Z buffer, 84 fog
+   colour), 2 (stipple, palette), 3 (the XFree86 2D packet, used for clears), 4 (flush, store, batch)
+   and 5 (no-op). Textures are tiled in 8-byte column strips with a 32-row minimum and tall images
+   transposed. **Every buffer the vendor driver produced for 26 scenes passes the CiukiOS verifier**
+   (`tests/host/test_i740_3d.py`, skipped when the archive is absent).
+4. **Kernel side** (`src/kernel/drivers/video/i740/`): `i740_3d_verify` (owned surfaces only, the
+   colour/Z records must equal the owner's, texture levels inside the granted AGP range, register
+   values limited to the observed sets, no client parser instructions except the flush, 2D packets
+   limited to surface fills and the back-to-front copy), `i740_3d_exec` (LP_FIFO with the XFree86
+   `WAIT_LP_FIFO` rule, deadline, idle proof), `i740_3d_owner` (plan, generation, default-state
+   prologue before the first stream, revoke, 2D hand-back, close). Not yet registered in the Intel
+   module nor wired into `owner.c`.
+5. **Host evidence.** Chip model `tests/host/i740_3d_model.h` renders the first triangle and a feature
+   scene (clear, Z, blend, ARGB4444 texture, fog, stipple, line, swap); a 5959-mutant sweep finds no
+   accepted mutant that touches memory outside the owned surfaces or the texture range.
+6. **Not done in this round:** the Mesa 6.5.3 renderer (only its encoder, `sdk/mesa-historical/i740/
+   i740_hw.h`), the owner wiring and DRM frontend (private driver id 19), the WGL registration. The
+   ledger keeps OpenGL `absent`.
+
+## Round 19: Intel i740 execution, owner wiring, DRM id 19 and WGL (fx-i740 round 3, 2026-11-28)
+
+Lead decisions of round 3 (driver rule 2: copy the working sequence): (1) 3D commands reach the chip
+from kernel-built batch buffers as Intel's driver sends them; (2) textures in AGP memory taken from
+agpgart, and on PCI boards whatever Intel's driver does; (3) the probe-only sanitizer exceptions for
+three unmodified Mesa 6.5.3 units are accepted; (4) the vendor archives stay ignored.
+
+1. **Where Intel's driver puts its batch buffers.** `gfxdd32.dll` takes 128 KiB blocks from GFX.vxd
+   (`DeviceIoControl` 0x0A) and carves 8 KiB buffers from them; GFX.vxd's only contiguous allocation
+   is `_PageAllocate(PG_SYS, PAGEZEROINIT|PAGEUSEALIGN|PAGECONTIG|PAGEFIXED, maxPhys 4 GiB)`: fixed
+   contiguous system pages fetched by physical address, not AGP memory. CiukiOS does the same:
+   one 128 KiB run of pinned contiguous pages plus a fence page (evidence and addresses:
+   `docs/design/i740-3d-commands.md`, "Transport").
+2. **PCI boards.** Every Intel package (PV1.5 to PV4.0, NT 4.0, Windows 2000) binds only 8086:7800;
+   the 00d1 boards relied on their vendor's PCI-to-AGP bridge with on-card texture memory (MPR
+   1998-02-16; vintage3d). agpgart has no driver for that bridge and no public document describes it:
+   a 00d1 session gets no texture range and textured state falls back to software (decision listed
+   in the report; ledger exact-chip item 2).
+3. **Kernel** (`INTEL.CKM`): `i740_3d_exec` builds the vendor's chain (tail: NOP to an odd count, NOP,
+   `0x80020000|(q-1)`, next address; last buffer: flush, store-dword fence, pad), publishes it with
+   `wbinvd`, kicks it through `LP_FIFO`, waits for the fence and the DDX idle proof; the verifier caps
+   one instruction at 2044 dwords. `owner.c` wires the session as Riva 128's `driver.c`: durable
+   marker `i740-3d` (`display_attempt_marker`), presenter section, planes above
+   `i740_port_offscreen_end` (new shared `xddx_fbman_end`), batch pages, AGP range (bring-up with the
+   i740 as requester, AGP 1x, `display3d.cfg` agp switch), MMIO through the platform's lease-checked
+   register transport, 2D yield in fill/copy/pattern/sync, stop, `attempt_retire`, module release
+   guard, `render3d_family` `R3D_UNQUALIFIED` with its backend. `i740_3d_drm.c` is the DRM frontend
+   (private driver id 19): QUERY/OPEN, CONTROL SUBMIT/IDLE, UPLOAD/READ of the planes (packed rows)
+   and of `CIUKI_DRM_AGP_TEXTURE`, PRESENT and PRESENT_PLANE, CLOSE, stop.
+4. **Renderer binding** (`sdk/mesa-historical/i740`): `i740_dri.c` (cm_driver 19 on
+   `sdk/mesa/device.c`, transport, CPU spans over the device's RAM aperture), `i740_module.c` (the
+   `cm_*` boundary over Mesa 6.5.3), `build_pe` producing `ciukigl-i740.dll` with the Gallium PE
+   profile (imports msvcrt/kernel32 only, exports the 26 boundary functions).
+5. **WGL and image.** `sdk/win32/opengl32/module.{h,c}`: `GL_MODULE_FAMILY_I740` 19 names
+   `ciukigl-i740.dll` (selected like a Gallium family through `reselect()`); `scripts/win32/i740.py`
+   builds it in `make apps` and `scripts/build_image.py` stages `C:\WINDOWS\SYSTEM\CIUKIGL-I740.DLL`;
+   the release inventory lists the DLL under Mesa 6.5.3 (its notices were already staged).
+   (fx-gpumerge round 4: `scripts/win32/glmodules.py` builds and stages it with every other family's GL module;
+   `scripts/win32/i740.py` was folded into it.)
+6. **Host evidence.** `tests/host/i740_3d_test.c` (batch chains checked by a fake chip: lengths,
+   alignment, tails, fence; worst-case packing; the 5959-mutant sweep); `test_i740_ddx.py`
+   `test_owner_3d` (the production owner on the real XFree86 DDX register model with the real
+   drm.c/render3d.c: QUERY/OPEN, AGP upload, a stream through prologue, batch chain and the 3D chip
+   model with the expected pixels, refusal, IDLE, packed-row transfers, PRESENT_PLANE, the 2D yield,
+   CLOSE, stop, a hung fence quarantining the device); `i740_mesa_probe` loader phase (GL through
+   cm_* -> cm_driver 19 -> device.c -> the DRM wire, textures through the AGP region, CPU spans through
+   READ/UPLOAD); `test_i740_3d.py` (wire numbers of kernel/client/opengl32, the PE module and its
+   staging). No QEMU, no hardware.
+
+## Round 20: Intel i740 AGP choices copied from Intel's driver (fx-i740 round 4, 2026-11-28)
+
+Lead decisions of 2026-11-28 19:35 (driver rule 2): batch memory in contiguous fixed system pages and
+textureless PCI i740 boards are accepted; `display3d.cfg` `agp=auto|0|1` gets a per-family default as
+the R300 design's D27 proposes; the AGP mode and texture range follow Intel's AGP helper.
+
+1. **Switch.** `system_agp_family(family_default)` (`system_settings.h`): `1` on and `0` off for
+   every family, `auto` (the default) the family's own default. The i740 passes `true` (Intel's driver
+   textures only from AGP memory); the Savage keeps `system_agp_switch()` (default off); the R300/R4xx
+   module already treats `auto` as on (`kms_host.c`).
+2. **AGP command.** Intel's `vgartd.vxd` (PV4.0, SHA-256 `a6d8293d...7d57`) programs the highest rate
+   both functions report among 1x/2x (`Force1XRate` registry override, default 0), SBA where both
+   report it, the smaller `RQ`, no fast writes; it never writes `APSIZE`. `i740_agp_mode` computes the
+   same command from the bridge status and the i740's status, which the agp seam now reports
+   (`ciuki_agp_info.device_mode`, read as `agp_collect_device_status` does; CiukiOS addition to the
+   `drm_agp_info` translation in `linux_port.c`), and upstream `agp_generic_enable` programs it.
+3. **Texture range.** `gfxdd32.dll` admits AGP texture allocations up to `dwTotalPhys` rounded up to
+   a MiB less 12 MiB, at most the aperture size GFX.vxd reads from `APSIZE`, at least 2 MiB, with pages
+   committed per allocation. `i740_agp_texture_budget` gives the session's range that size (also within
+   agpgart's `memory_allowed`, the aperture and 256 MiB, rounded down to 1 MiB); the owner reserves the
+   window at open and binds 1 MiB pieces at their place on the first write into each, freeing them
+   after the idle proof. Evidence with addresses: `docs/design/i740-3d-commands.md` "AGP mode and
+   texture budget".
+4. **Host evidence.** `i740_3d_test.c` (mode and budget cases, the family switch), `agp_test.c`
+   scenario `440bx-i740` (device status in `drm_agp_info`, the 2x/SBA command programmed by upstream
+   `agp_generic_enable` onto both functions, pieces bound in place), `test_i740_ddx.py`
+   `test_owner_3d` (no pages at open, one piece per first write, a write across a piece boundary,
+   zero reads of untouched pieces, the end of the range, everything freed by the 2D yield and stop).
+
+## Round 21: Intel i740 rate override, texture memory, LOD and specular from Intel's driver (fx-i740 round 5, 2026-11-28)
+
+Lead decisions of 2026-11-28 20:10: `memory_allowed` stays upstream agpgart's; Intel's
+`Force1XRate` becomes a setting; the client's AGP image becomes sparse; a texture that cannot be
+committed is handled as Intel's driver handles it; the remaining gaps are closed from the vendor
+driver where it defines them.
+
+1. **`agp_rate=auto|1x`** in `display3d.cfg` (`system_settings.h` grammar and accessor
+   `system_agp_force_1x`, `system_settings.c`, `ciuki-update display3d`, the terminal `DISPLAY3D`,
+   which also keeps `agp=auto` now instead of rewriting it as `agp=0`); the Savage and R300/R4xx
+   fallbacks that rewrite the file keep the key. `owner.c` passes it to `i740_agp_mode`.
+2. **Sparse AGP image** (`sdk/mesa/device.c`, opt-in `cm_driver.agp_sparse`): the heap's address
+   space reserved at open, a 64 KiB granule backed at its first upload (PE modules: `VirtualAlloc`
+   reserve/commit; native: a geometrically grown `mprotect` prefix, because native extents never
+   merge and a process has at most 256), the family's bytes copied in for the replay. Families
+   without the flag (Savage and every other) keep the whole `calloc` image; `test_mesa_savage.py`
+   passes unchanged.
+3. **Texture memory** as `gfxdd32.dll`/`gfxgldev.dll` manage it (`docs/design/i740-3d-commands.md`
+   "Texture memory management"): one manager per device, page-rounded first fit, eviction by GL
+   priority then creation order (Intel's list is not LRU), a victim still referenced by an
+   unsubmitted stream flushed first, one flush/idle and retry, then software; agpgart's -ENOMEM
+   retried inside pages already written.
+4. **Rasterisation, LOD, specular** from the HAL's D3DPRIMCAPS and render-state handlers
+   (`docs/design/i740-3d-commands.md` "Rasterisation and texture LOD"): Direct3D pixel centres and
+   top-left rule in the host model; register 13 is a signed 7-bit LOD bias in 1/16 level; register
+   08 is specular enable, now used for OpenGL's colour sum on the chip (the verifier admits 0/1).
+5. **Not changed**: opengl32's classic-then-module double open (shared front-end code of every
+   module family; options for the lead in the fx-i740 report).
+
+
+## Round 22: Intel i740 extensions, LOD bias range, Windows-like module selection, native module (fx-i740 round 6, 2026-11-29)
+
+Lead decisions of 2026-11-28 20:55 (follow Windows 98 and the vendor where they are unambiguous):
+
+1. **Module selection as Windows 98's opengl32** (fx-gpuplat D1 amended, `docs/design/
+   gpu-platform-complete.md` 13.3.5): `sdk/win32/opengl32/mesa.c` `preselect` sends one read-only
+   DRM `QUERY` for the process's first device, selects the module of the family its reply names
+   and then sends the one `OPEN`; the classic module no longer opens and closes a module family.
+   Every family's WGL test checks the exact wire up to the first current context
+   (`tests/host/mesa_open_sequence.h`); `tests/host/test_wgl_module_open.py` checks the production
+   opengl32 with fake modules (module family, capability context, classic family, refused QUERY).
+   The MGA, SiS and Unichrome WGL mocks now answer a `QUERY` as their kernel owners do (no private
+   device: `matrox/sis/unichrome mesa_owner.c`); before, `drm.c` turned their planning open into
+   -EIO, which no test exercised.
+2. **Extensions** (`docs/design/i740-3d-commands.md` "Extensions, paletted textures and the LOD
+   bias range"): GL_EXT_paletted_texture as Intel's ICD sends it (captured: 5-6-5 / 4-4-4-4
+   entries, formats 028B/0293, CI4 stored as 8-bit indices, the palette before every texture
+   record), GL_EXT_cull_vertex (in Intel's string; Mesa 6.5.3's own stage, as its i915 driver),
+   and the implemented GL_EXT_secondary_color, GL_EXT_fog_coord, GL_EXT_texture_lod_bias.
+3. **WineD3D identity and blend caps** (`third_party/wine9-d3d/ciuki-platform.patch`): the
+   renderer "Intel740" is card 8086:7800 "Intel740 Win9x PV4.0" (gfx.inf's device description),
+   driver `gfxdrv.drv` 4.11.01.2719 (its VERSIONINFO), 8 MiB; `legacy_i740` clears DESTALPHA,
+   INVDESTALPHA and SRCALPHASAT from the blend caps and ValidateDevice, as Intel's HAL reports
+   (SrcBlendCaps = DestBlendCaps = 0x1B3F).
+4. **Register 13**: the HAL's whole -64..63 range from OpenGL's unit and object LOD bias; the
+   verifier admits the 7-bit and the HAL's sign-extended forms.
+5. **Native module** `ciuki-i740.o` (`sdk/mesa-historical/i740/build.py --native`): links into a
+   native program with the SDK's ciuki-cc; `device.c`'s native sparse AGP path is tested against
+   the production `proc/uaddr.c` (`tests/host/proc/agp_sparse_native_test.c`: a 32 MiB heap is
+   one PROT_NONE extent without commit, 8 doubling growths and 8 extents when full, a refused
+   commit or extent record gives -12 with nothing committed).
+
+Not run: WineD3D over the module (the WineD3D host harness needs the prepared Wine 9 tree, absent
+here, and has no module-family path).
+
+## Round 23: WineD3D over GL module families, the i740 first (fx-i740 round 7, 2026-11-29)
+
+Lead decisions of 2026-11-29 01:56:
+
+1. **The Wine 9 rebuild and the `config/wine9-d3d.json` requalification stay the lead's.** This
+   round neither rebuilt the four PEs nor touched the record. For host evidence it prepared a
+   private Wine 9 tree in the lane's ignored `build/win32/d3d9` from the pinned archive (hash
+   `7cfd090a...a6ee`, the record's) with `scripts/win32/wine9_d3d.py prepare` (the current
+   `ciuki-platform.patch` applies with `--fuzz=0`), configured it with `build()`'s flags and
+   generated only the headers and vkd3d parsers the host harness compiles.
+2. **`agp_sparse_native_test.c` in `scripts/test/host_kernel_tests.sh`**, beside `ua_device_test`.
+3. **A WineD3D harness path for families whose GL is a module DLL** (`tests/host/win32/d3d9/
+   module_family.py`, `module_loader.inc`; DRM families Riva 128 16, SiS 315 17,
+   i740 19, ViRGE 20, Trident 21). The runner links the family's own host build of its module
+   (the recipe's `build_host_module`: one relocatable object whose only globals are the cm_*
+   boundary), renamed `<family>_host_cm_*` beside the classic core that opengl32 always contains,
+   and the production opengl32 selects and loads it through its loader hooks after the QUERY names
+   the family, as on CiukiOS. A family adds its recipe, `mesa_<family>_boundary.c` and its
+   `gl_module_dll` entry; the others raise an error naming their lane until they do. The i740
+   boundary (`mesa_i740_boundary.c`) does what the kernel frontend and `owner.c` do on the
+   production session core (plan, AGP budget, verifier, batch buffers and fence) over the chip
+   model's batch and 3D engines; Wine's Direct3D 7, 8 and 9 pass the harness's whole default
+   acceptance on it: zero GL errors, fallbacks and software spans, every stream verified and
+   executed (D3D7: 29 streams, 84 triangles, 9 back-plane presents by the kernel's own copy).
+   One-unit rules (the i740, no GL_ARB_multitexture, one Direct3D stage as Intel's HAL): caps of
+   one stage and texture, the alpha frame on one stage, the multitexture frame and the
+   CURRENT-only stage before a sampled second stage refused by ValidateDevice
+   (D3DERR_TOOMANYOPERATIONS); `legacy_i740`'s blend caps (0x1B3F) and refusals checked, and
+   round 22's card entry (D3D8/9 `GetAdapterIdentifier`: 8086:7800, "Intel740 Win9x PV4.0",
+   `gfxdrv.drv`).
+   Findings: Wine 9 needs buffer objects, so the renderer exports GL_ARB_vertex_buffer_object
+   (`i740-3d-commands.md` "Buffer objects"); three pre-existing harness defects were fixed on the
+   way (the capability guard asked a GL without GL_ARB_draw_elements_base_vertex for its entry
+   point, failing SiS 300; Matrox's runner lacked fx-legacydrm's `dri1_irq.c`; `formats.inc`
+   asserted D3D8 CANRENDERWINDOWED on every family).
+4. **`test_presenter_display`'s window-family map** is fx-gpuhist round 24's; not touched.
+
+
+## Round 24: the shared leaks of the sanitized Direct3D tier (fx-i740 round 8, 2026-11-29)
+
+Lead decision of 2026-11-29 02:59: fix the leaks the `--sanitize` tier of
+`tests/host/win32/d3d9/build.py` reported identically for the i740 and SiS 300 (round 23), so
+that tier passes with LeakSanitizer on for every family. The three shared leaks were in upstream
+Wine 9.0 and are still in Wine master (`6a4bd25bb98d`, Release 11.23), so they are fixed in the
+zero-fuzz `third_party/wine9-d3d/ciuki-platform.patch` (README section "fx-i740 round 8"). With
+them gone, a fourth, Unichrome-only leak showed (last row):
+
+| Leak (per run: D3D7 / D3D8 / D3D9) | Cause | Fix |
+| --- | --- | --- |
+| `wined3d_depth_stencil_state_create`, `wined3d_rasterizer_state_create` (14 / 6 / 8 objects) | `state_unbind_resources` drops the context's blend-state reference but never the rasterizer and depth/stencil ones; the device caches drop only their own | released there as the blend state |
+| `d3d9_device_get_swapchains` (D3D9: 4 arrays) | `d3d9_device_reset` fetches the swapchain array before and after `wined3d_device_reset`, overwriting the first without freeing it | the helper replaces and frees the previous array |
+| `d3d8/d3d9_surface_create` (D3D8: 2, D3D9: 3 surfaces) | Reset wraps each back buffer (and the auto depth/stencil) in a new surface; with an unchanged mode wined3d keeps the texture, so the old surface is no longer its parent and nothing frees it | `surface_create` frees an unreferenced previous parent; `surface_Release` frees a referenced one (D3D9Ex ResetEx) at its last reference |
+| Unichrome only: `_mesa_store_teximage3d` (7 / 3 / 4 images, 4 B each) | Mesa 7.11.2 `unichrome/via_tex.c` `viaFreeTextureImageData` frees only the driver's `texMem` and nulls `Data`, so an image the core stored (WineD3D's 1x1x1 dummy 3D texture) leaks | an image without `texMem` is freed by the core's `_mesa_free_texture_image_data` (in place, listed in `docs/validation/fx-mesaunichrome.md`; the driver has no later upstream release) |
+
+Regression `r8_reset_surfaces` in `backport.c` (`--backport`, D3D8/D3D9, including a back
+buffer held across ResetEx). Each Wine fix reverted alone brings its leak back; the Unichrome
+leak shows on the unchanged driver and is gone with the change. No module, kernel, SDK header or
+ABI change.
+
+
+## Round 25: Mesa 6.5.3's bind_array_obj bound from upstream (fx-i740 round 9, 2026-11-29)
+
+Lead decision of 2026-11-29 03:48: backport Mesa 7.7's bound for the `vbo_exec_array.c:115`
+loop to Mesa 6.5.3 as a listed change for every family on 6.5.3, then pass the sanitized
+`--backport` D3D9 tier on the i740 (round 24's remaining gap).
+
+Source: Mesa commit [`8da09e6924ca`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/8da09e6924ca22ba7951d5a7673dfab2a711a997)
+(Brian Paul, 2009-05-21, "vbo: fix incorrect loop limit in bind_array_obj()": "The
+generic_array[] is 16 elements in size, but the loop was doing 32 iterations"), found by the
+GitLab blame of `src/mesa/vbo/vbo_exec_array.c` at tag `mesa_7_7` (lines 329-332: the bound
+from `8da09e69`, the loop limit re-expressed as `Elements(arrayObj->VertexAttrib)` by
+[`8e3f6c0f96eb`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/8e3f6c0f96eb22198ec436990acc85d44aca7d8e)
+once 7.x sized `VertexAttrib` by `MAX_VERTEX_ATTRIBS`). Mesa 6.5.3 sizes `VertexAttrib` by
+`VERT_ATTRIB_MAX` (32, `main/mtypes.h`) and the mirror `generic_array[16]` (`vbo/vbo_exec.h`),
+so 7.7's literal limit would still be 32 there; the 8da09e69 hunk (`MAX_VERTEX_ATTRIBS`, 16 in
+6.5.3 `main/config.h`, plus its two asserts) applies verbatim and is the one used.
+
+Change: `sdk/mesa-historical/build.py` `patch_vbo_bind_array_obj` (build copy only; the archive
+and exposed files are unchanged), listed as item 28 of
+`third_party/mesa-6.5.3-historical/PATCHES.md` and item 20 of `sdk/mesa-historical/i740/PATCHES.md`.
+ViRGE and Trident already bounded the loop (the round 6 section's `sizeof` form in `patch_failure_paths`);
+they now take the upstream hunk through the same function. The Intel740 recipe built from the
+unpatched extract; its `extract` now applies the function for the PE, native, host/WineD3D and
+probe builds. Riva 128 is on Utah-GLX/Mesa 3.2, not 6.5.3. The harness's host-module cache also
+depends on the shared recipe (`module_family.py` `inputs`).
+
+Evidence: `tests/host/test_i740_3d.py` `test_mesa653_bind_array_obj_bound` checks both build
+paths produce the hunk, a drifted source is refused, and runs `bind_array_obj` of the patched
+unit under nonrecovering `-fsanitize=bounds` (the same fixture on the pristine unit stops with
+"index 16 out of bounds for type 'const struct gl_client_array *[16]'" at line 115).
+`tests/host/win32/d3d9/build.py --driver i740 --sanitize --backport` passes D3D7, D3D8 and D3D9
+with no sanitizer report.

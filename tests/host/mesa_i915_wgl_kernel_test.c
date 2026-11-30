@@ -80,6 +80,7 @@ BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = SW; v[1] = SH; v[2] = 32; return 1; }
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7);
@@ -159,6 +160,7 @@ static void deallocate(void *ctx, void *p) { (void)ctx; free(p); }
 static unsigned presents_seen;
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    open_sequence_note(a); /* fx-i740 round 6 */
     ap_sync();                    /* round 8: the client's stores through its GTT maps reach the aperture first */
     /* fx-gpuhist round 24: the window drawable's side first (its refusals
      * and PRESENT_WINDOW through the real kernel table); the drawable
@@ -234,6 +236,7 @@ int main(void)
     assert(format && SetPixelFormat(model.dc, format, &pfd));
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
+    open_sequence_first("i915 (Linux module)", "QO"); /* fx-i740 round 6; fx-gpumerge round 4: on this line the window case (round 24 acceptance) runs after the first context, so the wire is the QUERY and the OPEN */
     if (!gl_current()->mesa_private) { fprintf(stderr, "no hardware context: %s / %s\n", own.lastklog, M.lastlog); return 1; }
     assert(own.engine.handed);                           /* the reserve handed the engine over and bound the module */
     GLint viewport[4] = {0};

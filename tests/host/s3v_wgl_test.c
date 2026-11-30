@@ -7,8 +7,9 @@
  * classic module's own cm_* names: here a fake classic adapter that, like sdk/mesa/device.c, opens the DRM device, finds
  * no cm_driver for family 20 and closes it again) and loaded through module.c's host loader hooks. One scenario per
  * process (module selection is per process), argv[1]:
- *   fullscreen     a 16-bit lease on a 5:5:5 mode: the QUERY names family 20, the classic OPEN is refused and closed, the OPEN
- *                  is repeated through ciukigl-s3v.dll; a clear and a Gouraud triangle (the real verifier accepts the
+ *   fullscreen     a 16-bit lease on a 5:5:5 mode: the QUERY names family 20 (fx-gpumerge round 4: it selects the module before
+ *                  the one OPEN; before, the classic OPEN was refused and closed), the OPEN
+ *                  goes through ciukigl-s3v.dll; a clear and a Gouraud triangle (the real verifier accepts the
  *                  stream), the kernel's SWAP (cm_flipped: nothing presented), the screen plane checked
  *   other-family   the same lease with a QUERY that names another family: round 25, the lease is admitted (no 5:5:5 refusal;
  *                  the kernel converts) and that family's own adapter is asked, the software provider draws here
@@ -269,8 +270,10 @@ int main(int argc, char **argv)
         assert(rc && wglMakeCurrent(dc, rc));
         assert(gl_current()->mesa_private);                       /* a hardware context, not the software provider */
         expect_module_session();
-        /* the classic OPEN was refused (it names family 20) and closed; the module's OPEN is the open session (round 25: no 5:5:5 admission QUERY) */
-        assert(t.classic_opens == 1 && k.open && k.closed_count == 1);
+        /* fx-gpumerge round 4 (fx-i740 round 6's selection): the first device's read-only QUERY names family 20 and
+         * ciukigl-s3v.dll is selected before its one OPEN, the open session (no classic OPEN refused and closed any more;
+         * round 25: no 5:5:5 admission QUERY) */
+        assert(t.classic_opens == 0 && k.open && k.closed_count == 0);
         scene(SCREEN_W, SCREEN_H, 1.0f, 0.0f, 0.0f);
         {
             unsigned error = w32_glGetError();
@@ -308,7 +311,7 @@ int main(int argc, char **argv)
             assert(k.swaps == before);
         }
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
-        assert(!k.open && k.closed_count == 2);                   /* the last context closed the session */
+        assert(!k.open && k.closed_count == 1);                   /* the last context closed the session */
         assert(DeleteDC(dc));
     } else if (!strcmp(s, "other-family")) {
         model_reset(0);
@@ -336,7 +339,8 @@ int main(int argc, char **argv)
             /* WineD3D's capability context selects the module for the process (the QUERY names family 20), then ends */
             HDC dc = surface(1);
             HGLRC rc = w32_gl_caps_context(dc);
-            assert(rc && wglMakeCurrent(dc, rc) && t.classic_probes == 1 && t.loads == 1 && gl_module_selected());
+            /* fx-gpumerge round 4: the selecting QUERY loads the module before any probe of the classic adapter */
+            assert(rc && wglMakeCurrent(dc, rc) && t.classic_probes == 0 && t.loads == 1 && gl_module_selected());
             assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !k.open && DeleteDC(dc));
         }
         t.window_bits = 16;
@@ -414,7 +418,7 @@ int main(int argc, char **argv)
         HDC dc = surface(1);
         HGLRC rc = w32_gl_caps_context(dc);
         assert(rc && wglMakeCurrent(dc, rc));
-        assert(t.classic_probes == 1 && t.loads == 1 && !k.open);   /* QUERY only */
+        assert(t.classic_probes == 0 && t.loads == 1 && !k.open);   /* QUERY only (fx-gpumerge round 4: the selecting QUERY, then the module's probe) */
         assert(gl_current()->mesa_private);
         {
             const char *version = (const char *)w32_glGetString(GL_VERSION);

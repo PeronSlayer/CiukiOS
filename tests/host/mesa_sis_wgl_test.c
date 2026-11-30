@@ -37,6 +37,7 @@ BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=model.bpp;return 1
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
@@ -50,7 +51,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     /* fx-gpuhist round 25: the kernel owner's 16-bit layout (sis/mesa_owner.c: ALIGNMENT(640 * 2, 4)). */
     if(model.bpp==16) { c.color_bits=16;c.color_pitch=1280; }
     if(a->kind==CIUKI_DRM_QUERY) {
-        /* The capability QUERY (opengl32's 16-bit window branch names the family by it): no device, as sis/mesa_owner.c. */
+        /* The capability QUERY (opengl32's 16-bit window branch names the family by it): no device, as sis/mesa_owner.c;
+         * fx-i740 round 6: also opengl32's first-device preselect QUERY, which plans the layout only). */
         *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=3,.chipset=0x0300,.generation=model.generation,
             .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.color_pitch=c.color_pitch,
             .depth_pitch=c.depth_pitch,.aperture_pitch=2560};
@@ -98,6 +100,7 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
     window_copies+=w->count;return 0;
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb={.width=640,.height=480,.bpp=model.bpp,.pitch=640*(model.bpp/8),.generation=model.generation};
     if(model.bpp==16) { fb.red_size=5;fb.red_pos=11;fb.green_size=6;fb.green_pos=5;fb.blue_size=5; }
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
@@ -182,6 +185,7 @@ int main(int argc,char **argv) {
     assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents);
     model.opens=model.closes=0;model.gpu.triangles=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("SiS", "QOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];
     w32_gdi_gamma_presenter(TRUE); /* Another software presenter cannot claim gamma for this GPU route. */

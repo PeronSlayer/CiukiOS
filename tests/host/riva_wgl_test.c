@@ -8,8 +8,9 @@
  * a fake classic adapter that, like sdk/mesa/device.c, opens the DRM device, finds no cm_driver for
  * family 16 and closes it again), and loaded through module.c's host loader hooks.
  * One scenario per process (module selection is per process), argv[1]:
- *   fullscreen   a 16-bit lease on a 5:5:5 mode: QUERY names family 16, the classic OPEN is refused
- *                and closed, the OPEN is repeated through ciukigl-riva128.dll; a triangle and a swap
+ *   fullscreen   a 16-bit lease on a 5:5:5 mode: QUERY names family 16 and opengl32 selects ciukigl-riva128.dll
+ *                before its one OPEN (fx-gpumerge round 4: fx-i740 round 6's selection; before, the classic OPEN was
+ *                refused and closed and the OPEN repeated through the module); a triangle and a swap
  *                (the original blit, nothing presented: cm_flipped), the front plane checked, a
  *                single-buffer context, a shared second context, destroy and close
  *   other-family the same lease, the kernel naming another family: round 25, no 5:5:5 refusal (the kernel converts),
@@ -331,9 +332,10 @@ int main(int argc, char **argv)
         assert(rc && wglMakeCurrent(dc, rc));
         assert(gl_current()->mesa_private);                       /* a hardware context, not the software provider */
         expect_module_session();
-        /* the classic OPEN (refused, closed: it names family 16), the module's OPEN; round 25: no QUERY of the 5:5:5
-         * admission any more (opengl32 refuses no 5:5:5 lease, the kernel converts layouts) */
-        assert(!kernel.queries && t.classic_opens == 1 && kernel.opens == 2 && kernel.closes == 1 && kernel.open);
+        /* fx-gpumerge round 4 (fx-i740 round 6's selection, lead decision option (a)): the process's first device asks the
+         * kernel with one read-only QUERY, which names family 16, and opens through ciukigl-riva128.dll: no classic OPEN
+         * refused and closed any more. Round 25: no QUERY of the 5:5:5 admission (the kernel converts layouts). */
+        assert(kernel.queries == 1 && t.classic_opens == 0 && kernel.opens == 1 && kernel.closes == 0 && kernel.open);
         assert(kernel.token == 0x77 && kernel.generation == 22);
         triangle();
         assert(w32_glGetError() == GL_NO_ERROR);
@@ -378,7 +380,7 @@ int main(int argc, char **argv)
             assert(blits == before);
         }
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
-        assert(!kernel.open && kernel.closes == 2);               /* the last context closed the session */
+        assert(!kernel.open && kernel.closes == 1);               /* the last context closed the session */
         assert(DeleteDC(dc));
         /* a single-buffered context on a new session */
         dc = surface(0);
@@ -398,7 +400,7 @@ int main(int argc, char **argv)
             printf("wgl: single buffer front coverage %u\n", covered);
             assert(covered > 41000u - 800u && covered < 41000u + 800u);
         }
-        assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.open && kernel.closes == 3 && kernel.opens == 3);   /* the selected module opens directly now */
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.open && kernel.closes == 2 && kernel.opens == 2);   /* the selected module opens directly now */
         assert(DeleteDC(dc));
     } else if (!strcmp(s, "other-family")) {
         kernel.family = 1;                                         /* a classic family answers the QUERY */
@@ -409,7 +411,8 @@ int main(int argc, char **argv)
          * the frame's layout after the family's present, drm.c drm_present_convert): the lease is admitted, the family's own
          * adapter asks the kernel (one classic OPEN, which this model refuses for family 1), the software provider draws */
         assert(!gl_current()->mesa_private);
-        assert(!kernel.queries && kernel.opens == 1 && !t.loads && t.classic_opens == 1);
+        /* fx-gpumerge round 4: the first QUERY names family 1, which selects the classic module (no DLL loaded) */
+        assert(kernel.queries == 1 && kernel.opens == 1 && !t.loads && t.classic_opens == 1);
         assert(!gl_mesa_lease_refusal);
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
     } else if (!strcmp(s, "window") || !strcmp(s, "window-first") || !strcmp(s, "window32") || !strcmp(s, "window-other-family") ||
@@ -427,7 +430,8 @@ int main(int argc, char **argv)
             /* WineD3D's capability context selects the module for the process (the QUERY names family 16), then ends */
             HDC dc = surface(1);
             HGLRC rc = w32_gl_caps_context(dc);
-            assert(rc && wglMakeCurrent(dc, rc) && t.classic_probes == 1 && t.loads == 1 && gl_module_selected());
+            /* fx-gpumerge round 4: the selecting QUERY loads the module before any probe of the classic adapter */
+            assert(rc && wglMakeCurrent(dc, rc) && t.classic_probes == 0 && t.loads == 1 && gl_module_selected());
             assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.opens && DeleteDC(dc));
         }
         t.window_bits = !strcmp(s, "window32") ? 32 : 16;
@@ -462,7 +466,9 @@ int main(int argc, char **argv)
             assert(kernel.window_refusals == (t.window_bits == 16 ? 1u : 0u) + (first ? 1u : 0u));
             assert(t.classic_opens == (first ? 1u : 0u) && t.loads == 1);
             assert(gl_current()->sw.rgb565 == (t.window_bits == 16));
-            assert(kernel.queries == (first ? 2u : t.window_bits == 16 ? 3u : 2u));   /* [the capability context's two probes,] the desktop-depth test, [window-first: the family] */
+            /* [the capability context's selecting QUERY and its probe,] the desktop-depth test, [window-first: the first device's
+             * selecting QUERY (refused: a plain QUERY of a window-sized request, fx-gpumerge round 4), then the family] */
+            assert(kernel.queries == (first ? 3u : t.window_bits == 16 ? 3u : 2u));
             window_picture();
             assert(w32_glGetError() == GL_NO_ERROR);
             assert(w32_gl_swap(dc));
@@ -552,7 +558,7 @@ int main(int argc, char **argv)
         HDC dc = surface(1);
         HGLRC rc = w32_gl_caps_context(dc);
         assert(rc && wglMakeCurrent(dc, rc));
-        assert(t.classic_probes == 1 && t.loads == 1 && !kernel.opens && !kernel.open);   /* QUERY only */
+        assert(t.classic_probes == 0 && t.loads == 1 && !kernel.opens && !kernel.open);   /* QUERY only (fx-gpumerge round 4: the selecting QUERY, then the module's probe) */
         assert(gl_current()->mesa_private);
         {
             const char *version = (const char *)w32_glGetString(GL_VERSION);

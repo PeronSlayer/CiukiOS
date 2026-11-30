@@ -117,6 +117,17 @@ int gl_module_software_softpipe(void);
  * family, so gl_module_dll(22) stays NULL and reselect() never picks it). The board's PCI device names the module:
  * ciukigl-voodoo1.dll (Glide3x sst1), ciukigl-voodoo2.dll (Glide3x cvg). */
 #define GL_MODULE_FAMILY_VOODOO 22u
+/* fx-i740 round 3: the Intel740 (8086:7800), DRM family 19 (the kernel's
+ * i740_3d_drm.c I740_DRM_DRIVER_ID; 16-18 belong to the other historical
+ * ports). Its module is ciukigl-i740.dll: the Mesa 6.5.3 core with the
+ * CiukiOS i740 renderer and the shared copied device
+ * (sdk/mesa-historical/i740; staged by scripts/win32/glmodules.py since
+ * fx-gpumerge round 4), selected like a Gallium family. fx-i740 round 6:
+ * mesa.c's preselect() asks the family with one read-only QUERY before the
+ * process's first OPEN and selects the DLL first (the classic module no
+ * longer opens and closes the family; reselect() remains for a refused
+ * QUERY). */
+#define GL_MODULE_FAMILY_I740 19u
 const char *gl_module_voodoo_dll(uint32_t device);
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
  * the board as a secondary adapter"): one module per adapter. The board's

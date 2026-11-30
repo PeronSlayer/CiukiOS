@@ -42,6 +42,7 @@ BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = 32; return 1; }
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7);
@@ -86,6 +87,7 @@ static int model_vblank(void *ctx, struct dri1_wait_vblank *w)
 
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 32, .pitch = 2560, .generation = model.generation};
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
     if (window_model_request(a, &fb, &window_result)) return window_result;
@@ -117,6 +119,8 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     assert(model.gpu.vram && model.gpu.gart);
     model.token = 11; model.generation = 12; model.qualified = 1; model.no_lease = 0;
     model.opens = model.releases = 0;
+    static unsigned sessions; /* fx-i740 round 6: the module is selected once per process */
+    open_sequence_reset();
     struct radeon_mesa_owner owner = {.transport = {.ctx = &model.gpu, .submit = submit, .idle = idle,
         .gart_write = gart_write, .memory = memory_transfer, .gart_write_user = gart_write_user},
         .chip = {.pci_id = pci, .family = family, .r200 = (uint32_t)r200, .mc_fb_location = TEST_MC_FB_LOCATION,
@@ -152,6 +156,9 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     model.gpu.windowing = 0; model.opens = model.releases = 0; model.gpu.swaps = 0;
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
+    /* fx-i740 round 6: the first session's QUERY selects the classic module;
+     * later sessions of the process add no QUERY */
+    open_sequence_first("Radeon", sessions++ ? "OCO" : "QOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */
     assert(gl_current()->mesa_private && model.opens == 1);
     /* fx-cxwglswap, fx-legacydrm round 5: the device has the kernel's wait
      * hook, but this owner installed no interrupt (IRQ_NR 0): procedure

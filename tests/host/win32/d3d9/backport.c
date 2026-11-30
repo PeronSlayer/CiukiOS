@@ -856,6 +856,64 @@ static void b8_fullscreen_present_size(IDirect3D9 *d3d) {
     puts("PASS B8 3c99dab7: full-screen presents use the back buffer size");
 }
 #endif
+#if D3D_VERSION != 7
+/* fx-i740 round 8 (CiukiOS platform patch; upstream Wine 9.0 and master
+ * leak here): a Reset in the unchanged mode keeps wined3d's back buffer and
+ * auto depth/stencil textures (wined3d_swapchain_resize_buffers) and wraps
+ * them in new surfaces; the previous, unreferenced surfaces are freed, and
+ * Direct3D 9's swapchain array is replaced, not leaked. Direct3D 9Ex: a back
+ * buffer the program holds across ResetEx stays usable (its container is the
+ * device) and is freed at its last Release. The --sanitize tier checks the
+ * frees with LeakSanitizer and every later use with AddressSanitizer. */
+typedef TYPE(IDirect3DSurface) Surface;
+static Surface *r8_back_buffer(Device *device) {
+    Surface *surface=NULL;
+#if D3D_VERSION == 8
+    CHECK(IDirect3DDevice8_GetBackBuffer(device,0,D3DBACKBUFFER_TYPE_MONO,&surface));
+#else
+    CHECK(IDirect3DDevice9_GetBackBuffer(device,0,0,D3DBACKBUFFER_TYPE_MONO,&surface));
+#endif
+    return surface;
+}
+static void r8_reset_surfaces(TYPE(IDirect3D) *d3d) {
+    D3DPRESENT_PARAMETERS pp;Device *device=device_n(d3d,&pp);
+    for(unsigned i=0;i<4;i++) {
+        Surface *back=r8_back_buffer(device),*depth=NULL;
+        CHECK(DX(Device,GetDepthStencilSurface)(device,&depth));
+        D3DSURFACE_DESC desc;CHECK(DX(Surface,GetDesc)(back,&desc));
+        assert(desc.Width==320 && desc.Height==240);
+        assert(!DX(Surface,Release)(back));assert(!DX(Surface,Release)(depth));
+        if(i<3) CHECK(DX(Device,Reset)(device,&pp));
+    }
+    CHECK(DX(Device,TestCooperativeLevel)(device));
+    assert(!DX(Device,Release)(device));
+#if D3D_VERSION == 9
+    extern HRESULT WINAPI d3d9_native_Direct3DCreate9Ex(UINT,IDirect3D9Ex **);
+    IDirect3D9Ex *ex=NULL;IDirect3DDevice9Ex *exdevice=NULL;IDirect3DSurface9 *held=NULL,*now=NULL;
+    d3d_native_lease(0);
+    CHECK(d3d9_native_Direct3DCreate9Ex(D3D_SDK_VERSION,&ex));
+    d3d_native_lease(1);
+    D3DDISPLAYMODEEX mode={.Size=sizeof(mode),.Width=320,.Height=240,.Format=pp.BackBufferFormat};
+    CHECK(IDirect3D9Ex_CreateDeviceEx(ex,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,
+        &pp,&mode,&exdevice));
+    CHECK(IDirect3DDevice9Ex_GetBackBuffer(exdevice,0,0,D3DBACKBUFFER_TYPE_MONO,&held));
+    CHECK(IDirect3DDevice9Ex_ResetEx(exdevice,&pp,&mode));
+    CHECK(IDirect3DDevice9Ex_GetBackBuffer(exdevice,0,0,D3DBACKBUFFER_TYPE_MONO,&now));
+    assert(now!=held);
+    D3DSURFACE_DESC desc;CHECK(IDirect3DSurface9_GetDesc(held,&desc));
+    assert(desc.Width==320 && desc.Height==240);
+    IDirect3DDevice9 *container=NULL;
+    CHECK(IDirect3DSurface9_GetContainer(held,&IID_IDirect3DDevice9,(void **)&container));
+    assert((void *)container==(void *)exdevice);IDirect3DDevice9_Release(container);
+    assert(!IDirect3DSurface9_Release(held));
+    assert(!IDirect3DSurface9_Release(now));
+    CHECK(IDirect3DDevice9Ex_ResetEx(exdevice,&pp,&mode));
+    assert(!IDirect3DDevice9Ex_Release(exdevice));assert(!IDirect3D9Ex_Release(ex));
+#endif
+    printf("PASS fx-i740 round 8: D3D%d same-mode Reset frees the replaced back buffer and depth surfaces%s\n",
+        D3D_VERSION,D3D_VERSION==9?", a back buffer held across ResetEx is freed at its last Release":"");
+}
+#endif
 
 void backport(void) {
 #if D3D_VERSION == 7
@@ -877,6 +935,7 @@ void backport(void) {
     b2_managed_levels(d3d);
     b2_managed_initial(d3d);
     b5_ffp_matrices(d3d);
+    r8_reset_surfaces(d3d);
     assert(!IDirect3D8_Release(d3d));
 #elif D3D_VERSION == 9
     d3d_native_lease(1);
@@ -895,6 +954,7 @@ void backport(void) {
     b6_format_conversion(d3d);
     b6_noninstanced_draws(d3d);
     b8_fullscreen_present_size(d3d);
+    r8_reset_surfaces(d3d);
     assert(!IDirect3D9_Release(d3d));
 #endif
     printf("PASS fx-d3dsav round 14 D3D%d upstream backport regressions\n",D3D_VERSION);

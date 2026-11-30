@@ -169,14 +169,20 @@ class I740Ddx(unittest.TestCase):
                 objects.append(obj)
             extra = ['-Wno-unused-function']  # the shared register model has independent DDX helpers
         if owner:
+            # fx-i740 round 3: the 3D session (owner.c with its host seams for the
+            # direct map and the cache write-back), its units, the DRM frontend,
+            # the real shared transport and the 3D chip model behind the batch engine.
             for source in (VIDEO / 'i740/owner.c', VIDEO / 'native.c', VIDEO / 'registry.c',
-                           ROOT / 'tests/host/display_driver_stubs.c'):
+                           ROOT / 'tests/host/display_driver_stubs.c',
+                           *(VIDEO / f'i740/{n}.c' for n in ('i740_3d_verify', 'i740_3d_exec', 'i740_3d_owner',
+                                                              'i740_3d_drm')),
+                           VIDEO / 'drm/drm.c', VIDEO / 'render3d.c', ROOT / 'tests/host/i740_3d_chip.c'):
                 obj = out / f'owner-{len(objects)}.o'
-                run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
-                     '-ffunction-sections', '-fdata-sections', '-I', ROOT / 'src/kernel/include',
-                     '-c', source, '-o', obj])
+                run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
+                     '-ffunction-sections', '-fdata-sections', '-DI740_OWNER_3D_HOST_TEST', '-I', ROOT / 'src/kernel/include',
+                     '-I', ROOT, '-c', source, '-o', obj])
                 objects.append(obj)
-            extra += ['-DI740_OWNER_HOST_TEST', '-Wl,--gc-sections']
+            extra += ['-DI740_OWNER_HOST_TEST', '-Wl,--gc-sections', '-I', ROOT, '-lm']
         run(['clang', *(['-m32'] if bits == 32 else SAN), '-std=c17', '-O1', '-g',
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', *extra,
              *XDDX['SERVER_DEFINES'], *RECIPE['includes'](False),
@@ -194,6 +200,16 @@ class I740Ddx(unittest.TestCase):
         binary = self.model_build(platform=True, owner=True)
         run([binary, '--owner-marker'], timeout=60)
         run([binary, '--owner'], timeout=60)
+
+    def test_owner_3d(self):
+        """fx-i740 round 3: the DRM id 19 frontend on the production owner (adapter test)."""
+        binary = self.model_build(platform=True, owner=True)
+        result = run([binary, '--owner-3d'], timeout=120, capture_output=True, text=True)
+        self.assertIn('i740 3D owner:', result.stdout)
+        self.assertIn('agp 2x PASS', result.stdout)
+        # fx-i740 round 5: display3d.cfg agp_rate=1x, Intel's Force1XRate.
+        result = run([binary, '--owner-3d', '1x'], timeout=120, capture_output=True, text=True)
+        self.assertIn('agp 1x PASS', result.stdout)
 
     def test_publication(self):
         binary = self.model_build(platform=True, owner=True)
@@ -224,7 +240,8 @@ class I740Ddx(unittest.TestCase):
         objects, exports, native = build['ddx_port_objects']('drivers/video/i740/build.py', out, quiet)
         self.assertTrue(native)
         glue = []
-        for name in ('platform', 'ddx', 'owner'):
+        # fx-i740 round 3: the owner's 3D session units are in the same INTEL.CKM link.
+        for name in ('platform', 'ddx', 'owner', 'i740_3d_verify', 'i740_3d_exec', 'i740_3d_owner', 'i740_3d_drm'):
             obj = out / f'{name}.o'
             run(['clang', *build['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c', VIDEO / f'i740/{name}.c', '-o', obj])
             audit = quiet(['llvm-objdump', '-d', '--no-show-raw-insn', obj]).stdout

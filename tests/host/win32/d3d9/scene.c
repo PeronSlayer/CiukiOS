@@ -963,6 +963,15 @@ void scene(void) {
     }
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
     TYPE(D3DCAPS) caps;CHECK(CALL(GetDeviceCaps,&caps));
+    if(legacy_i740()) {
+        /* fx-i740 round 7: the Intel740's own identity in WineD3D (fx-i740 round 6,
+         * ciuki-platform.patch CARD_INTEL_I740: gfx.inf's device description) */
+        TYPE(D3DADAPTER_IDENTIFIER) id;memset(&id,0,sizeof(id));
+        CHECK(DX(,GetAdapterIdentifier)(d3d,0,0,&id));
+        printf("D3D%d adapter vendor=%04lx device=%04lx description=\"%s\" driver=\"%s\"\n",D3D_VERSION,
+            (unsigned long)id.VendorId,(unsigned long)id.DeviceId,id.Description,id.Driver);
+        assert(id.VendorId==0x8086 && id.DeviceId==0x7800 && !strcmp(id.Description,"Intel740 Win9x PV4.0"));
+    }
     check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
         caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);
     printf("D3D%d caps stages=%u textures=%u VS=%x PS=%x\n",D3D_VERSION,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,caps.VertexShaderVersion,caps.PixelShaderVersion);
@@ -976,7 +985,7 @@ void scene(void) {
     assert(!!(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
 #endif
     assert(!!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA)==(d3d_native_driver()==1));
-    assert(caps.MaxSimultaneousTextures>=2 && !(caps.PixelShaderVersion&0xffff));
+    assert(caps.MaxSimultaneousTextures>=d3d_native_texture_units() && !(caps.PixelShaderVersion&0xffff));
 #if D3D_VERSION == 8
     CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture));
 #else
@@ -1015,10 +1024,29 @@ void scene(void) {
     unsigned flip_count=0;
     for(unsigned frame=0;frame<(limited_texenv()?8u:3u);frame++) {
         if(d3d_selected_scene>=0 && frame!=(unsigned)d3d_selected_scene)continue;
-        if(frame==4 && d3d_native_driver()==3)continue; /* Mesa SiS has no ADD. */
+        if(frame==4 && !d3d_native_texenv_add())continue; /* Mesa SiS and the i740 have no ADD. */
+        if(single_unit() && (frame==1 || frame==6)) {
+            /* fx-i740 round 7: one texture unit (the Intel740, as Intel's HAL:
+             * one stage). The multitexture frame and the CURRENT-only stage
+             * before a sampled second stage are refused by ValidateDevice, as
+             * an application probing for a second stage sees it; nothing is
+             * drawn for them. */
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,frame==6?D3DTOP_SELECTARG2:D3DTOP_MODULATE));
+            CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_MODULATE));
+            expect_validation(device,D3DERR_TOOMANYOPERATIONS);
+            CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));
+            printf("PASS D3D%d single texture unit: frame %u (a second stage) refused by ValidateDevice\n",D3D_VERSION,frame);
+            if(d3d_selected_scene==(int)frame) {
+                /* --scene=1/6 isolated a refused frame: the rest of the run
+                 * (Reset, lease loss, recovery) draws the single-texture frame */
+                d3d_selected_scene=0;frame=~0u;
+            }
+            continue;
+        }
         unsigned presented=d3d_native_presents();
         CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
-        CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,frame && frame<3?D3DTOP_MODULATE:D3DTOP_DISABLE));
+        /* fx-i740 round 7: on one unit the alpha frame (2) blends one stage */
+        CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,frame && frame<3 && !single_unit()?D3DTOP_MODULATE:D3DTOP_DISABLE));
         CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
         CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
         if(frame==3) {

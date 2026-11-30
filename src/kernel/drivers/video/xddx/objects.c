@@ -96,6 +96,13 @@ void xddx_objects_screen_fini(ScreenPtr screen)
         return;
     }
     DRI2CloseScreen(screen);
+    /* fx-gpumerge round 4 (lead decision 5): DRI2 records DRI2CloseScreen
+     * retained (a latched fault, a swap still held) name pixmaps of this
+     * screen; the generation's pixmaps stay until it can close, as above. */
+    if (s->dri2) {
+        if (!xddx_current->fault) xddx_current->fault = "xddx_cleanup_with_dri2_retained";
+        return;
+    }
     xddx_gc_screen_fini(screen);
     /* End of the stopped generation invalidates all client references. */
     screen->pScratchPixmap = NULL;

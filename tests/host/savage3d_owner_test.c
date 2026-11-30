@@ -1969,7 +1969,7 @@ static void mesa_mode73(struct render3d_service *client)
         assert(!info.agp_texture && !agp_trace74[0] && !engine3.agp_heap && !engine3.shadow_on && !shadow_enables3);
         assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
         assert(display3d_writes76==2 && !strcmp(display3d_path76,"/System/Settings/display3d.cfg"));
-        struct system_display3d parsed={true,!changed,SYSTEM_SHADOW_AUTO};
+        struct system_display3d parsed={true,!changed,SYSTEM_SHADOW_AUTO,SYSTEM_AGP_RATE_AUTO};
         assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && parsed.present_overlap==changed &&
             parsed.shadow==SYSTEM_SHADOW_OFF);
         assert(!strcmp(display3d76,changed ?
@@ -1994,7 +1994,7 @@ static void mesa_mode73(struct render3d_service *client)
         assert(!info.agp_texture && !info.agp_texture_bytes && !agp_trace74[0] && !engine3.agp_heap);
         assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
         assert(display3d_writes76==1 && !strcmp(display3d_path76,"/CiukiOS/System/Settings/display3d.cfg"));
-        struct system_display3d parsed={true,true,SYSTEM_SHADOW_ON};
+        struct system_display3d parsed={true,true,SYSTEM_SHADOW_ON,SYSTEM_AGP_RATE_AUTO};
         assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && !parsed.present_overlap);
         assert(display3d76[0]=='#' && strstr(display3d76,"\r\nagp=0\r\npresent_overlap=0\r\n"));
         assert(strstr(agp_fallback76,"[agp] fallback agp=0 reason=previous_attempt display3d=agp=0 error=0 marker_cleared=1 present_overlap=0"));

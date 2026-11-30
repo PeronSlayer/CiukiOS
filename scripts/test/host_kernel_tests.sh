@@ -212,6 +212,11 @@ nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
 # fx-ddxi740: all seven release units on the unified server, source inventory,
 # checked register/pixel/lifecycle model and target symbol/size audit.
 nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
+# fx-i740: i740 3D source census (no public 3D instruction encoding), ledger gap record.
+nice -n 19 python3 -B "$root/tests/host/test_i740_3d_sources.py"
+# fx-i740 round 2: grammar from the vendor driver (docs/design/i740-3d-commands.md): kernel verifier,
+# LP_FIFO executor, 3D owner, chip model, mutation sweep; vendor streams cross-checked when the ignored archive exists.
+nice -n 19 python3 -B "$root/tests/host/test_i740_3d.py"
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
@@ -1266,6 +1271,21 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/proc/ua_user_pin_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_user_pin_test"
 "$out/ua_user_pin_test"
+# fx-i740 rounds 6-7: sdk/mesa/device.c's sparse AGP image (PROT_NONE
+# reservation, mprotect-grown prefix) answered by the production uaddr.c and
+# the commit ledger; device.c unchanged, its mmap/mprotect/munmap renamed.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-macro-redefined -D_DEFAULT_SOURCE \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/sdk/mesa" -I "$root/src/kernel/include" \
+    -Dmmap=agp_test_mmap -Dmprotect=agp_test_mprotect -Dmunmap=agp_test_munmap \
+    -c "$root/sdk/mesa/device.c" -o "$out/agp_sparse_device.o"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -c "$root/tests/host/proc/agp_sparse_host.c" -o "$out/agp_sparse_host.o"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/agp_sparse_native_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" \
+    "$out/agp_sparse_device.o" "$out/agp_sparse_host.o" -o "$out/agp_sparse_native_test"
+"$out/agp_sparse_native_test"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

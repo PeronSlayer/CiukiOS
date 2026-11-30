@@ -19,13 +19,18 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
   CIUKIGL-TRIDENT.DLL    the Mesa 6.5.3 trident DRI client with the CiukiOS renderer (every Trident 3D chip: Blade
                          engine and XP engine), its X-less loader and client library, family 21 (fx-tridentxp round 3;
                          no Expat code is linked, round 7).
+  CIUKIGL-I740.DLL       the Mesa 6.5.3 core with the CiukiOS Intel740 renderer, its DRI bootstrap and the shared
+                         copied device (sdk/mesa-historical/i740/build.py build_pe), family 19 (fx-i740 round 3; its
+                         own recipe scripts/win32/i740.py was folded into this one by fx-gpumerge round 4, driver
+                         rule 3: one staging implementation for every family's ICD).
+  CIUKIGL-R300.DLL       softpipe + Mesa r300 + libdrm_radeon (family 11, ATI R300-R500; fx-r300 continuation 16),
+                         staged by fx-gpumerge round 4 (lead decision 2: family 11 gets hardware 3D).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
 
-Family 11 (ATI R300) is not staged: sdk/gallium/profiles.py MODULE_FAMILIES builds ciukigl-r300.dll (fx-r300
-continuation 16), but the lead has not admitted it into the image, so opengl32 keeps the software provider
-there; FALLBACK records it and the
+Every family in opengl32's table has its module staged (fx-gpumerge round 4, lead decision 2, admitted the last one,
+family 11 ATI R300); FALLBACK records a family whose module is deliberately left out (none today), and the
 host check (tests/host/test_glmodules_image.py) fails when a family appears in opengl32's table
 without either a staged module or a recorded fallback.
 
@@ -52,6 +57,7 @@ OUT = ROOT / 'build/apps/win32/glmodules'
 GALLIUM_RECIPE = ROOT / 'sdk/gallium/build.py'
 RIVA_RECIPE = ROOT / 'sdk/utah-historical/target.py'
 S3V_RECIPE = ROOT / 'sdk/mesa-historical/target.py'
+I740_RECIPE = ROOT / 'sdk/mesa-historical/i740/build.py'
 SYSTEM = '/WINDOWS/SYSTEM/'
 CRT = {'msvcrt.dll', 'kernel32.dll'}
 # image name -> (family key, opengl32 family number, DLL name the recipe produces)
@@ -63,13 +69,12 @@ MODULES = {
     'CIUKIGL-RIVA128.DLL': ('riva128', 16, 'ciukigl-riva128.dll'),
     'CIUKIGL-S3V.DLL': ('s3v', 20, 'ciukigl-s3v.dll'),
     'CIUKIGL-TRIDENT.DLL': ('trident', 21, 'ciukigl-trident.dll'),
+    'CIUKIGL-I740.DLL': ('i740', 19, 'ciukigl-i740.dll'),        # fx-i740 round 3; here since fx-gpumerge round 4
+    'CIUKIGL-R300.DLL': ('r300', 11, 'ciukigl-r300.dll'),        # fx-gpumerge round 4, lead decision 2
 }
 # opengl32 families whose module is not staged, with the reason (the software provider serves them).
-FALLBACK = {
-    11: 'ATI R300: sdk/gallium/profiles.py MODULE_FAMILIES builds ciukigl-r300.dll (fx-r300 continuation 16), '
-        'but it is not staged until the lead admits it (fx-gpumerge round 3: neither line staged it); '
-        'opengl32 keeps the software provider',
-}
+# fx-gpumerge round 4 (lead decision 2): empty; family 11 (ATI R300) left it when its module was staged.
+FALLBACK = {}
 NOTICES = {
     '/system/licenses/Mesa-21.3.9-NOTICE.txt': ROOT / 'third_party/mesa-21.3.9/NOTICE.txt',
     '/system/licenses/Mesa-21.3.9-UPSTREAM.json': ROOT / 'third_party/mesa-21.3.9/UPSTREAM.json',
@@ -109,7 +114,7 @@ def _files(folder, suffixes=None):
 
 
 def inputs():
-    """The files the seven DLLs are built from, relative to ROOT."""
+    """The files the nine DLLs are built from, relative to ROOT."""
     files = [Path(__file__).resolve()]
     for folder in ('sdk/gallium', 'sdk/utah-historical', 'sdk/mesa-historical'):
         files += _files(ROOT / folder)
@@ -167,7 +172,7 @@ def manifest_ok(out=OUT, key=None):
 
 
 def build(out=OUT, jobs=4, log=print):
-    """Build the seven DLLs (or accept the cached build of the same inputs); returns the manifest."""
+    """Build the nine DLLs (or accept the cached build of the same inputs); returns the manifest."""
     out = Path(out)
     key = inputs_key()
     if manifest_ok(out, key):
@@ -187,6 +192,8 @@ def build(out=OUT, jobs=4, log=print):
         elif family in ('s3v', 'trident'):
             result = s3v.build_module(work / family, family)
             built[source] = work / family / result['module']['file']
+        elif family == 'i740':
+            built[source] = Path(_load('ciuki_glmodules_i740', I740_RECIPE).build_pe(work / 'i740', jobs))
         else:
             built[source] = Path(gallium.build_profile(work / family, 'pe', jobs, family))
         log(f'[glmodules] {name}: {built[source].stat().st_size} bytes')
@@ -215,7 +222,7 @@ def build(out=OUT, jobs=4, log=print):
 
 
 def stage(out=OUT):
-    """The image paths of the seven DLLs, verified against the manifest (build_image.py
+    """The image paths of the nine DLLs, verified against the manifest (build_image.py
     win32_payloads); never builds."""
     out = Path(out)
     if not manifest_ok(out):

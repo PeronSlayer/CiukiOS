@@ -166,14 +166,20 @@ int main(void)
     instance.state = XDDX_AWAY; assert(!DRI2GetBuffers(draw, &w, &h, a, 1, &count)); instance.state = XDDX_ACTIVE;
     assert(!xddx_dri2_present_acquire(draw, 24, &image) && image.token > token);
     token = image.token;
-    instance.fault = "lost"; DRI2CloseScreen(screen); assert(!s->dri2 && created == destroyed);
-    assert(screen->pixmap.refcnt == 1); instance.fault = NULL;
+    /* fx-gpumerge round 4 (lead decision 5): a latched fault retains the screen's DRI2 records and buffers, as EXA
+     * retains a faulted driver's objects; the close after the owner's recovery releases them. */
+    { struct xddx_dri2 *kept = s->dri2; unsigned c0 = created, d0 = destroyed, refs = screen->pixmap.refcnt;
+      instance.fault = "lost"; DRI2CloseScreen(screen);
+      assert(s->dri2 == kept && created == c0 && destroyed == d0 && screen->pixmap.refcnt == refs && refs > 1);
+      instance.fault = NULL; }
+    DRI2CloseScreen(screen); assert(!s->dri2 && created == destroyed);
+    assert(screen->pixmap.refcnt == 1);
     assert(DRI2ScreenInit(screen, &info));
     assert(!xddx_dri2_present_acquire(draw, 24, &image) && image.token > token);
     assert(xddx_dri2_present_copy(draw, token) == BadValue);
     DRI2CloseScreen(screen); assert(created == destroyed && screen->pixmap.refcnt == 1);
     REGION_UNINIT(screen, &region);
     xddx_objects_screen_fini(screen); xddx_objects_reset(); xddx_free_all(); assert(!live);
-    puts("DRI2 native storage: metadata, references, OOM/reuse, retained attachments, stale tokens, master/VT/loss and teardown PASS");
+    puts("DRI2 native storage: metadata, references, OOM/reuse, retained attachments, stale tokens, master/VT/loss, fault retention and teardown PASS");
     return 0;
 }

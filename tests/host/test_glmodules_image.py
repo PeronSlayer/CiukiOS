@@ -4,7 +4,9 @@
 1. coverage: every module family opengl32 knows (sdk/win32/opengl32/module.c gl_module_dll), every Gallium
    family of sdk/gallium/ciuki_gallium.h and the kernel's Riva 128 DRM driver id either has its module
    staged or is a recorded software fallback (FALLBACK; round 20 adds the ViRGE's id 20); no staged name is unknown to the loader, and the
-   Gallium recipe's MODULE_FAMILIES are exactly the staged Gallium families;
+   Gallium recipe's MODULE_FAMILIES are exactly the staged Gallium families (fx-gpumerge round 4, lead decision 2:
+   ciukigl-r300.dll included; no fallback is left); the kernel drivers that name families 11 (radeon_kms) and 19
+   (i740_3d_drm) select the staged DLLs;
 2. wiring: `make apps` builds it, build_image.py stages it from the manifest and installs the notices, the
    System File Checker baseline covers /windows/system/, the release inventories classify the sources it
    compiles (mesa-21.3.9, utah-glx-historical, xorg-client-headers) as shipped, the Setup CD component
@@ -38,6 +40,8 @@ def load(name, path):
 
 
 glm = load('ciuki_glmodules_image', ROOT / 'scripts/win32/glmodules.py')
+# The modules that are not Gallium profile builds (Utah-GLX Riva 128, the Mesa 6.5.3 clients).
+HISTORICAL = ('riva128', 's3v', 'trident', 'i740')
 GALLIUM = load('ciuki_glmodules_profiles', ROOT / 'sdk/gallium/profiles.py')
 MODULE_C = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
 MODULE_H = (ROOT / 'sdk/win32/opengl32/module.h').read_text()
@@ -55,7 +59,7 @@ def opengl32_families():
 class Coverage(unittest.TestCase):
     def test_every_family_has_a_module_or_a_recorded_fallback(self):
         families = opengl32_families()
-        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 20, 21, 0x8001])
+        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 19, 20, 21, 0x8001])
         staged = {number: source for _, (_f, number, source) in glm.MODULES.items()}
         for number, dll in families.items():
             with self.subTest(family=number, dll=dll):
@@ -95,17 +99,37 @@ class Coverage(unittest.TestCase):
         self.assertIn(tri, {n for _f, n, _s in glm.MODULES.values()})
         # The recipe's Gallium families are the staged Gallium modules (one module per family, decision D1).
         staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items()
-                          if family not in ('riva128', 's3v', 'trident')}
-        # fx-gpumerge round 3: the r300 module is built by its recipe (fx-r300 continuation 16) but stays
-        # unstaged on the recorded fallback (family 11) until the lead admits it.
-        self.assertIn(11, glm.FALLBACK)
-        self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES) - {'r300'})
+                          if family not in HISTORICAL}
+        # fx-gpumerge round 4 (lead decision 2): the r300 module is staged like every other family's; no
+        # family is left on a recorded fallback.
+        self.assertEqual(glm.FALLBACK, {})
+        self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES))
         for name, (family, number, source) in glm.MODULES.items():
             self.assertEqual(name.lower(), source)
             self.assertEqual(source, 'ciukigl-' + family + '.dll')
-        # fx-r300 continuation 16 added the r300 module family; its absence from the image is the
-        # recorded fallback above, not a missing recipe.
         self.assertIn('r300', GALLIUM.MODULE_FAMILIES)
+
+    def test_kernel_families_select_the_staged_modules(self):
+        """fx-gpumerge round 4 (lead decision 2): the family number the kernel's DRM QUERY/OPEN reply names
+        (ciuki_drm_info.driver) for an R300-R500 board (radeon_kms's linuxdrm module, the Radeon KMS owner) and for
+        the Intel740 (i740_3d_drm.c) is the opengl32 family whose module the image stages."""
+        families = opengl32_families()
+        staged = {number: name for name, (_f, number, _s) in glm.MODULES.items()}
+        radeon = (ROOT / 'src/kernel/drivers/video/radeon_kms/device.c').read_text()
+        r300 = int(re.search(r'\.name = "radeon", \.family = (\d+)u', radeon).group(1))
+        owner = (ROOT / 'src/kernel/drivers/video/radeon2d/kms_owner.h').read_text()
+        self.assertEqual(int(re.search(r'#define RADEON_KMS_GALLIUM_FAMILY (\d+)u', owner).group(1)), r300)
+        self.assertEqual(r300, 11)
+        self.assertEqual(families[r300], 'ciukigl-r300.dll')
+        self.assertEqual(staged[r300], 'CIUKIGL-R300.DLL')
+        i740 = (ROOT / 'src/kernel/drivers/video/i740/i740_3d_drm.h').read_text()
+        i740 = int(re.search(r'#define I740_DRM_DRIVER_ID (\d+)u', i740).group(1))
+        self.assertEqual(i740, 19)
+        self.assertEqual(families[i740], 'ciukigl-i740.dll')
+        self.assertEqual(staged[i740], 'CIUKIGL-I740.DLL')
+        # one staging recipe for every family's module (driver rule 3): the i740's own recipe is gone
+        self.assertFalse((ROOT / 'scripts/win32/i740.py').exists())
+        self.assertNotIn('i740_recipe', (ROOT / 'scripts/build_image.py').read_text())
 
 
 class Wiring(unittest.TestCase):
@@ -215,13 +239,19 @@ class Recipe(unittest.TestCase):
                 # Gallium modules: msvcrt + kernel32 (threads, TLS, VirtualAlloc); the Utah module is
                 # single-threaded and imports msvcrt only.
                 self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v', 'trident')
-                                 else ['kernel32.dll', 'msvcrt.dll'])
+                                 else ['kernel32.dll', 'msvcrt.dll'])   # the i740 module: the Gallium PE profile
                 functions = glm.imported_functions(self.out / 'pe' / name)
                 self.assertEqual([n for n in functions['msvcrt.dll'] if n not in crt], [])
                 self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
-                if family not in ('riva128', 's3v', 'trident'):         # the reviewed list of the Gallium PE profile
+                if family not in HISTORICAL:         # the reviewed list of the Gallium PE profile
                     self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
                     self.assertEqual(set(entry['exports']), boundary)
+                elif family == 'i740':
+                    # fx-gpumerge round 4: the i740 module links the Gallium PE profile's platform units
+                    # (sdk/mesa-historical/i740/build.py PE_PLATFORM) and the shared device, so its kernel32
+                    # names are the reviewed list's and its exports the Gallium boundary plus cm_flipped
+                    self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
+                    self.assertEqual(set(entry['exports']), boundary | {'cm_flipped'})
                 else:
                     # opengl32's own list (module.c exports[]) plus the optional cm_flipped (the Utah and the
                     # Mesa 6.5.3 modules)

@@ -32,6 +32,12 @@ struct cm_device {
      * mapping sizes, and whether the aperture became accessible. */
     int lazy,aperture_ready;
     size_t framebuffer_map,aperture_map;
+    /* fx-i740 round 5: the sparse AGP image (cm_driver.agp_sparse): which
+     * granules are backed, how many bytes, and (native) the backed prefix. */
+    int agp_sparse;
+    unsigned char *agp_backed;
+    uint64_t agp_backed_bytes;
+    size_t agp_prefix;
 };
 /* fx-anim3d: the RAM images of a lazy device. Native: one anonymous mapping,
  * inaccessible (no backing reserved, CiukiOS execution ABI: PROT_NONE may
@@ -57,6 +63,89 @@ static void image_unmap(void *p,size_t bytes)
     (void)bytes; free(p);
 #endif
 }
+#define CM_GRANULE 65536u
+/* fx-i740 round 5 (lead decision 2026-11-28 round 5 item 3): the AGP heap's
+ * RAM image of a family that writes it only through display.upload
+ * (cm_driver.agp_sparse) is sparse, so a heap as large as Intel's budget
+ * (RAM less 12 MiB, i740_agp_texture_budget) costs nothing until textures
+ * use it. The address space of the whole heap is reserved at open; a 64 KiB
+ * granule (the replay bitmap's) is backed before its first upload:
+ *  - PE modules (the Gallium PE profile, ciukigl-*.dll): VirtualAlloc
+ *    MEM_RESERVE for the heap, MEM_COMMIT per granule; the kernel coalesces
+ *    adjacent committed extents of one allocation (proc/uaddr.c
+ *    w32_coalesce) and Win32 extents are outside the native mapping cap;
+ *  - native processes: an anonymous PROT_NONE mapping (execution-abi.md F2:
+ *    PROT_NONE may omit backing until mprotect), whose backed part is a
+ *    prefix grown geometrically (at least doubling, granule-rounded): native
+ *    extents are never merged and a process has at most CIUKI_MAPPING_MAX
+ *    (256) of them, so per-granule protections would exhaust them; the
+ *    doubling keeps a heap to about a dozen extents at less than twice the
+ *    highest granule written (the textures' first-fit allocator keeps the
+ *    used part low);
+ *  - the classic WGL PE build (CIUKI_MESA_PE, no sparse family): calloc. */
+#if defined(CIUKI_GALLIUM_PE)
+typedef unsigned long cm_dword;
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *,size_t,cm_dword,cm_dword);
+__declspec(dllimport) int __stdcall VirtualFree(void *,size_t,cm_dword);
+#endif
+static unsigned char *agp_sparse_reserve(size_t bytes)
+{
+#if defined(CIUKI_GALLIUM_PE)
+    return VirtualAlloc(NULL,bytes,0x2000u /* MEM_RESERVE */,0x01u /* PAGE_NOACCESS */);
+#elif !defined(CIUKI_MESA_PE)
+    void *p=mmap(NULL,bytes,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    return p==MAP_FAILED?NULL:p;
+#else
+    return calloc(1,bytes);
+#endif
+}
+static void agp_sparse_release(unsigned char *p,size_t bytes)
+{
+    if(!p) return;
+#if defined(CIUKI_GALLIUM_PE)
+    (void)bytes; VirtualFree(p,0,0x8000u /* MEM_RELEASE */);
+#elif !defined(CIUKI_MESA_PE)
+    munmap(p,bytes);
+#else
+    (void)bytes; free(p);
+#endif
+}
+/* Backs every granule of [offset, offset+bytes) of the heap; -12 (the
+ * kernel's ENOMEM, as every device error) when the process has no memory
+ * left for it, nothing marked then. */
+static int agp_sparse_back(struct cm_device *d,uint32_t offset,uint32_t bytes)
+{
+    uint32_t size=d->info.agp_texture_bytes;
+    if(!bytes) return 0;
+    uint32_t first=offset/CM_GRANULE,last=(offset+bytes-1)/CM_GRANULE;
+#if !defined(CIUKI_GALLIUM_PE) && !defined(CIUKI_MESA_PE)
+    size_t want=(size_t)(last+1)*CM_GRANULE;
+    if(want>size) want=size;
+    if(want>d->agp_prefix) {
+        size_t grow=d->agp_prefix*2;
+        if(grow<want) grow=want;
+        grow=(grow+CM_GRANULE-1)&~(size_t)(CM_GRANULE-1);
+        if(grow>size) grow=size;
+        if(mprotect(d->display.agp+d->agp_prefix,grow-d->agp_prefix,PROT_READ|PROT_WRITE)) return -12;
+        d->agp_prefix=grow;
+    }
+#endif
+    for(uint32_t g=first;g<=last;g++) {
+        if(d->agp_backed[g/8]&(1u<<(g%8))) continue;
+        uint32_t at=g*CM_GRANULE,n=size-at<CM_GRANULE?size-at:CM_GRANULE;
+#if defined(CIUKI_GALLIUM_PE)
+        if(!VirtualAlloc(d->display.agp+at,n,0x1000u /* MEM_COMMIT */,0x04u /* PAGE_READWRITE */)) return -12;
+#endif
+        d->agp_backed[g/8]|=(unsigned char)(1u<<(g%8));
+        d->agp_backed_bytes+=n;
+    }
+    return 0;
+}
+uint64_t cm_device_agp_backed(const struct cm_device *d)
+{
+    if(!d) return 0;
+    return d->agp_sparse?d->agp_backed_bytes:(d->display.agp?d->info.agp_texture_bytes:0);
+}
 static int aperture_access(struct cm_device *d)
 {
     if(!d->lazy || d->aperture_ready) return 0;
@@ -65,7 +154,6 @@ static int aperture_access(struct cm_device *d)
 #endif
     d->aperture_ready=1; return 0;
 }
-#define CM_GRANULE 65536u
 /* q3vid: a DRM operation on a lease that is no longer the display's (the
  * kernel's EACCES: w32_render3d_call display_present_drm_live, drm_dispatch
  * token/generation) is lock contention, not a device failure. On Linux a DRI1
@@ -127,6 +215,14 @@ static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) 
     /* fx-agpport: a texture Mesa placed in its AGP heap (SAVAGE_AGP_HEAP). */
     if(i->agp_texture_bytes && offset>=i->agp_texture && bytes<=i->agp_texture_bytes &&
        offset-i->agp_texture<=i->agp_texture_bytes-bytes) {
+        /* fx-i740 round 5: a sparse image is backed here and keeps the
+         * family's bytes for the replay. */
+        if(d->agp_sparse) {
+            uint32_t at=offset-i->agp_texture;
+            int e=agp_sparse_back(d,at,bytes); if(e) return e;
+            if(data!=d->display.agp+at) memmove(d->display.agp+at,data,bytes);
+            data=d->display.agp+at;
+        }
         touch(d,1,offset-i->agp_texture,bytes);
         return transfer(d,CIUKI_DRM_AGP_TEXTURE,offset-i->agp_texture,(void *)data,bytes,1);
     }
@@ -281,8 +377,14 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         if(!d->touched[0] || !d->touched[1]) { cm_device_close(d); return NULL; }
     }
     /* The RAM image of the AGP heap Mesa writes textures into; only
-     * dirty texture objects are copied to the kernel (cm_texture_update). */
-    if(i->agp_texture_bytes) d->display.agp=calloc(1,i->agp_texture_bytes);
+     * dirty texture objects are copied to the kernel (cm_texture_update).
+     * fx-i740 round 5: sparse for a cm_driver.agp_sparse family. */
+    d->agp_sparse=d->driver->agp_sparse!=0;
+    if(i->agp_texture_bytes && d->agp_sparse) {
+        d->display.agp=agp_sparse_reserve(i->agp_texture_bytes);
+        d->agp_backed=calloc(1,i->agp_texture_bytes/CM_GRANULE/8+1);
+        if(!d->agp_backed) { cm_device_close(d); return NULL; }
+    } else if(i->agp_texture_bytes) d->display.agp=calloc(1,i->agp_texture_bytes);
     if(!d->display.framebuffer || !d->display.aperture || !d->scratch ||
        (i->agp_texture_bytes && !d->display.agp)) { cm_device_close(d); return NULL; }
     return d;
@@ -300,7 +402,9 @@ void cm_device_close(struct cm_device *d) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
     if(!d->probe) (void)exchange(d,&a,NULL);
     free(d->touched[0]); free(d->touched[1]);
-    free(d->staging); free(d->scratch); free(d->display.agp);
+    free(d->staging); free(d->scratch);
+    if(d->agp_sparse) agp_sparse_release(d->display.agp,d->info.agp_texture_bytes); else free(d->display.agp);
+    free(d->agp_backed);
     if(d->lazy) { image_unmap(d->display.aperture,d->aperture_map); image_unmap(d->display.framebuffer,d->framebuffer_map); }
     else { free(d->display.aperture); free(d->display.framebuffer); }
     free(d);

@@ -396,7 +396,9 @@ class RepositoryInventoryTests(unittest.TestCase):
         # before); both remain host-model evidence, no silicon claim.
         reason = vendored["mesa-6.5.3-historical"]["reason"]
         self.assertIn("ciukigl-trident.dll", reason)
-        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 2)
+        # fx-gpumerge round 4: the i740 module (fx-i740 round 3) is the third, under the same claim
+        self.assertIn("ciukigl-i740.dll", reason)
+        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 3)
 
     def test_intel_sources_and_installed_notices(self):
         import build_image

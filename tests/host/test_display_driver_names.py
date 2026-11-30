@@ -38,6 +38,10 @@ PRIVATE_DRIVERS=(
     # and Mesa client SDK.
     'src/kernel/drivers/video/voodoo/',
     'sdk/voodoo/',
+    # fx-i740 round 3 (registered by fx-gpumerge round 4): the Intel740 GL module's renderer, DRI bootstrap and
+    # cm_* boundary over the Mesa 6.5.3 core (ciukigl-i740.dll); opengl32 reaches it only by family number and
+    # DLL name (module.c gl_module_dll).
+    'sdk/mesa-historical/i740/',
 )
 PRIVATE_DRIVER='src/kernel/drivers/video/s3savage/'
 FAMILY_FILES=(
@@ -147,6 +151,8 @@ EXACT={
         'case GL_MODULE_FAMILY_RIVA128: return "ciukigl-riva128.dll";',
         # fx-tridentxp round 3: the Trident family's module, declarative (family number -> DLL name)
         'case GL_MODULE_FAMILY_TRIDENT: return "ciukigl-trident.dll";',
+        # fx-i740 round 3 (fx-gpumerge round 4): the Intel740's module, declarative
+        'case GL_MODULE_FAMILY_I740: return "ciukigl-i740.dll";',
     },
     # fx-integfix6: the 3D add-in boards' declarative table (ciuki/display_addin.h)
     'src/kernel/drivers/video/addin.c': {
