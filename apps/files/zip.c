@@ -533,18 +533,24 @@ int files_zip_list_ex(const char *location,fm_shell_emit emit,void *ctx,unsigned
     /* translated once per listing, not per member (a folder of 4,000 members asked for 12,000 translations) */
     const char *folder_type=_("File Folder"), *file_type=_("Compressed File");
     const char *comment=_("Read-only ZIP folder. Use Extract All... before opening files.");
+    /* fx-explorerperf round 2: the item is filled field by field (its other bytes are never read): clearing all
+     * 5,192 bytes per member was a measurable part of a 4,000-member folder's listing on the UI thread */
+    size_t location_length=strlen(location);
     for (unsigned i=0;!error && i<f->count;i++) {
         uint32_t k=x->kids[f->kids+i]; const struct zip_node *c=&x->nodes[k];
         const char *name=node_name(x,k); size_t n=strlen(name);
         if (n>=FM_NAME) { error=-ENAMETOOLONG; break; }
-        memset(item,0,sizeof(*item)); memcpy(item->name,name,n);
-        item->folder=c->directory;
+        memcpy(item->name,name,n+1);
+        item->folder=c->directory; item->rank=0; item->program[0]=0;
+        for (unsigned a=0;a<FM_SHELL_ARGS;a++) item->argument[a][0]=0;
         snprintf(item->type,sizeof(item->type),"%s",item->folder ? folder_type : file_type);
         snprintf(item->comment,sizeof(item->comment),"%s",comment);
         snprintf(item->icon,sizeof(item->icon),"%s",item->folder ? "type:folder" : "type:file");
+        item->target[0]=0;
         if (item->folder) {
-            int len=snprintf(item->target,sizeof(item->target),"%s%s/",location,name);
-            if (len<0 || (size_t)len>=sizeof(item->target)) { error=-ENAMETOOLONG; break; }
+            if (location_length+n+2>sizeof(item->target)) { error=-ENAMETOOLONG; break; }
+            memcpy(item->target,location,location_length); memcpy(item->target+location_length,name,n);
+            item->target[location_length+n]='/'; item->target[location_length+n+1]=0;
         }
         error=emit(ctx,item);
         if (stats && !error) stats->rows++;
@@ -699,7 +705,38 @@ int files_zip_extract_progress(const struct fm_vfs *fs,const char *archive,const
  * the first of 1..9 whose copy can be replaced (an older copy still open elsewhere keeps
  * its folder), so repeated opens reuse one folder and nothing accumulates. The copy is
  * written behind (no sync) and gets the member's date; edits never go back into the
- * archive, as on Windows. */
+ * archive, as on Windows. Round 2 (lead decision 2): the opened copy is read-only, as
+ * users report of XP's compressed folders (the program opens it read-only and the user
+ * saves elsewhere); the next open clears the attribute before it replaces the copy. */
+#define ZIP_ATTR_READONLY 0x01u   /* CIUKI_ATTR_READONLY (abi.h), the FAT read-only bit */
+/* Removes an earlier copy at path (a read-only one too: its attribute is cleared first); 0 when gone. */
+static int copy_replace(const struct fm_vfs *fs,const char *path)
+{
+    struct fm_meta m; int error=fs->stat_path(fs->ctx,path,&m);
+    if (error==-ENOENT) return 0;
+    if (error) return error;
+    if (m.type==FM_DIR) return -EISDIR;
+    error=fs->unlink(fs->ctx,path);
+    if ((error==-EACCES || error==-EPERM) && (m.attributes&ZIP_ATTR_READONLY) && fs->metadata) {
+        struct fm_meta writable; memset(&writable,0,sizeof(writable));
+        writable.type=FM_FILE; writable.modified=m.modified; writable.attributes=m.attributes&~ZIP_ATTR_READONLY;
+        if (!fs->metadata(fs->ctx,path,&writable)) {
+            error=fs->unlink(fs->ctx,path);
+            if (error) { writable.attributes=m.attributes; (void)fs->metadata(fs->ctx,path,&writable); }   /* in use: as it was */
+        }
+    }
+    return error;
+}
+/* The copy's date and, for an opened member, the read-only attribute (one metadata call). */
+static void copy_finish(const struct fm_vfs *fs,const char *path,int64_t when,int read_only)
+{
+    if (!read_only) { zip_stamp(fs,path,0,when); return; }
+    if (!fs->metadata) return;
+    struct fm_meta m; memset(&m,0,sizeof(m));
+    m.type=FM_FILE; m.modified=when; m.attributes=ZIP_ATTR_READONLY;
+    if (when<=0) { struct fm_meta now; if (!fs->stat_path(fs->ctx,path,&now)) m.modified=now.modified; }
+    (void)fs->metadata(fs->ctx,path,&m);
+}
 static int member_path(char *out,size_t cap,const char *temp,unsigned n,const char *archive,const char *member)
 {
     int len=snprintf(out,cap,"%s/Temporary Directory %u for %s/%s",temp,n,fm_basename(archive),member);
@@ -750,7 +787,7 @@ int files_zip_open_member(const struct fm_vfs *fs,const char *location,const cha
         if (!error) error=member_folders(fs,path,strlen(temp)+1);
         if (error) break;
         fd=fs->open(fs->ctx,path,1);
-        if (fd==-EEXIST && !fs->unlink(fs->ctx,path)) fd=fs->open(fs->ctx,path,1);
+        if (fd==-EEXIST && !copy_replace(fs,path)) fd=fs->open(fs->ctx,path,1);
         if (fd>=0) break;
         if (fd!=-EEXIST && fd!=-EACCES && fd!=-EBUSY && fd!=-EPERM) error=fd;
         else if (n==9) error=fd;
@@ -764,7 +801,175 @@ int files_zip_open_member(const struct fm_vfs *fs,const char *location,const cha
         int64_t when=error ? 0 : zip_member_time(a.zip,e);
         int closed=fs->close(fs->ctx,fd); if (!error) error=closed;
         if (error) fs->unlink(fs->ctx,path);
-        else { zip_stamp(fs,path,0,when); snprintf(out,FM_PATH,"%s",path); }
+        else { copy_finish(fs,path,when,1); snprintf(out,FM_PATH,"%s",path); }
     }
     free(e); zip_close(&a); return error;
+}
+
+/* ---- fx-explorerperf round 2: copy and drag out of a compressed folder ----
+ * Windows XP: "A file that is moved from a compressed folder is automatically uncompressed" (Microsoft
+ * KB 306531). Lead decision 3: the selection is extracted on Files' worker to the same Temp folder as an
+ * opened member (<temp>/Temporary Directory N for <archive>/<folder>/<item>), as ordinary writable files and
+ * folders with the members' dates, and those paths go to the ordinary clipboard, Copy To and drag-and-drop
+ * paths (a copy job then copies them like any file). Each item's earlier copy is removed first (a folder
+ * with everything below it, only inside that Temp folder); N is the first of 1..9 where that succeeds. One
+ * pass over the central directory extracts every selected member (a folder: every member below it). */
+struct stage_names { char **v; unsigned count, capacity; };
+static int stage_collect(const char *name,const struct fm_meta *meta,void *ctx)
+{
+    (void)meta; struct stage_names *n=ctx;
+    if (!strcmp(name,".") || !strcmp(name,"..")) return 0;
+    if (n->count==n->capacity) {
+        unsigned cap=n->capacity ? n->capacity*2 : 16; if (cap>1u<<20) return -E2BIG;
+        char **v=realloc(n->v,(size_t)cap*sizeof(*v)); if (!v) return -ENOMEM;
+        n->v=v; n->capacity=cap;
+    }
+    if (!(n->v[n->count]=strdup(name))) return -ENOMEM;
+    n->count++; return 0;
+}
+/* path (FM_PATH bytes, used = its length) and everything below it go; the buffer is restored. */
+static int stage_remove(const struct fm_vfs *fs,char *path,size_t used,unsigned depth)
+{
+    struct fm_meta m; int error=fs->stat_path(fs->ctx,path,&m);
+    if (error==-ENOENT) return 0;
+    if (error) return error;
+    if (m.type!=FM_DIR) return copy_replace(fs,path);
+    if (depth>=64) return -ENAMETOOLONG;
+    struct stage_names names={0};
+    error=fs->list(fs->ctx,path,FM_LIST_NAMES_ONLY,stage_collect,&names);
+    for (unsigned i=0;!error && i<names.count;i++) {
+        size_t n=strlen(names.v[i]);
+        if (used+1+n>=FM_PATH) { error=-ENAMETOOLONG; break; }
+        path[used]='/'; memcpy(path+used+1,names.v[i],n+1);
+        error=stage_remove(fs,path,used+1+n,depth+1);
+        path[used]=0;
+    }
+    for (unsigned i=0;i<names.count;i++) free(names.v[i]);
+    free(names.v);
+    return error ? error : fs->rmdir(fs->ctx,path);
+}
+/* Member name (with '/') against item <prefix><name>: 1 the item itself, 2 below it (a folder's member), 0 neither. */
+static int fold_starts(const char *a,const char *b,size_t n)   /* a begins with b[0..n), ASCII case folded */
+{
+    for (size_t i=0;i<n;i++) if (!a[i] || fold((unsigned char)a[i])!=fold((unsigned char)b[i])) return 0;
+    return 1;
+}
+static int stage_match(const char *member,const char *prefix,size_t prefix_length,const char *name)
+{
+    if (!fold_starts(member,prefix,prefix_length)) return 0;
+    member+=prefix_length; size_t n=strlen(name);
+    if (!fold_starts(member,name,n)) return 0;
+    if (!member[n] || (member[n]=='/' && !member[n+1])) return 1;
+    return member[n]=='/' ? 2 : 0;
+}
+int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *names,unsigned count,const char *temp,char ***out_paths,char **out_types)
+{
+    *out_paths=NULL; *out_types=NULL;
+    if (!fs || !location || !names || !count || !temp || temp[0]!='/' || strncmp(location,"zip:/",5)) return -EINVAL;
+    char archive[FM_PATH]; const char *prefix; int error=files_zip_parts(location,archive,&prefix);
+    if (error) return error;
+    size_t prefix_length=strlen(prefix);
+    if (prefix_length && prefix[prefix_length-1]!='/') return -EINVAL;
+    for (unsigned i=0;i<count;i++) if (!names[i][0] || strchr(names[i],'/') || strchr(names[i],'|') || !strcmp(names[i],".") || !strcmp(names[i],"..")) return -EINVAL;
+    /* the kept index says what each item is (a member or a folder) and refuses what the reader refuses */
+    struct zip_index *x; error=index_get(archive,0,NULL,&x); if (error) return error;
+    char *types=calloc(count,1); char **paths=calloc(count,sizeof(*paths));
+    unsigned char *found=calloc(count,1);
+    char *item=malloc(FM_PATH);
+    if (!types || !paths || !found || !item) error=-ENOMEM;
+    if (!error) error=x->error;
+    for (unsigned i=0;!error && i<count;i++) {
+        int n=snprintf(item,FM_PATH,"%s%s",prefix,names[i]);
+        uint32_t node=0;
+        if (n<0 || n>=FM_PATH) error=-ENAMETOOLONG;
+        else error=index_lookup(x,item,&node);
+        if (!error) types[i]=x->nodes[node].directory ? 'D' : 'F';
+    }
+    index_release(x);
+    /* the Temp folder: the first N where every item's earlier copy could be removed */
+    for (unsigned n=1;!error && n<=9;n++) {
+        int busy=0;
+        for (unsigned i=0;!error && !busy && i<count;i++) {
+            if (!paths[i] && !(paths[i]=malloc(FM_PATH))) { error=-ENOMEM; break; }
+            char member[FM_PATH]; int len=snprintf(member,sizeof(member),"%s%s",prefix,names[i]);
+            if (len<0 || (size_t)len>=sizeof(member)) { error=-ENAMETOOLONG; break; }
+            error=member_path(paths[i],FM_PATH,temp,n,archive,member);
+            if (!error) error=member_folders(fs,paths[i],strlen(temp)+1);
+            if (!error) {
+                int removed=stage_remove(fs,paths[i],strlen(paths[i]),0);
+                if (removed==-EACCES || removed==-EBUSY || removed==-EPERM || removed==-ENOTEMPTY) busy=1;
+                else error=removed;
+            }
+        }
+        if (!error && !busy) break;
+        if (!error && n==9) error=-EBUSY;
+    }
+    /* one pass over the central directory */
+    struct zip_archive a; memset(&a,0,sizeof(a)); a.input.fd=-1;
+    ciukizip_entry *e=error ? NULL : malloc(sizeof(*e));
+    char *target=error ? NULL : malloc(FM_PATH);
+    if (!error && (!e || !target)) error=-ENOMEM;
+    struct stat st;
+    if (!error) error=input_open(&a.input,archive,&st);
+    if (!error) { ciukizip_source source={zip_read,&a.input,a.input.size}; error=zip_error(ciukizip_open(&a.zip,&source,NULL)); }
+    char *made=error ? NULL : malloc(FM_PATH);   /* the last folder whose path exists (member_folders is called once per folder) */
+    if (!error && !made) error=-ENOMEM;
+    if (made) made[0]=0;
+    int rc=error ? CIUKIZIP_E_END : ciukizip_first(a.zip,e);
+    for (;!error && !rc;rc=ciukizip_next(a.zip,e)) {
+        for (char *p=e->name;*p;p++) if (*p=='\\') *p='/';
+        unsigned which=count; int how=0;
+        for (unsigned i=0;i<count && !how;i++) if ((how=stage_match(e->name,prefix,prefix_length,names[i]))) which=i;
+        if (!how) continue;
+        if (!ciukizip_safe_name(e->name)) { error=-EPERM; break; }
+        found[which]=1;
+        /* <copy of the item><the member's path below it> */
+        const char *below=e->name+prefix_length+strlen(names[which]);
+        int len=snprintf(target,FM_PATH,"%s%s",paths[which],below);
+        if (len<0 || len>=FM_PATH) { error=-ENAMETOOLONG; break; }
+        size_t tl=strlen(target); if (tl && target[tl-1]=='/') target[--tl]=0;
+        /* the folders above the target, from where they differ from the last ones made */
+        const char *slash=strrchr(target,'/'); size_t dir=slash ? (size_t)(slash-target) : 0, from=strlen(temp)+1, ml=strlen(made);
+        if (ml && ml<=dir && !strncmp(target,made,ml) && (target[ml]=='/' || ml==dir)) from=ml+1;
+        if (from<=dir) {
+            error=member_folders(fs,target,from); if (error) break;
+            memcpy(made,target,dir); made[dir]=0;
+        }
+        if (e->is_dir) {
+            if (types[which]=='F') { error=-EILSEQ; break; }   /* the index had a file there: the archive changed */
+            error=fs->mkdir(fs->ctx,target);
+            if (error==-EEXIST) { struct fm_meta m; error=fs->stat_path(fs->ctx,target,&m); if (!error && m.type!=FM_DIR) error=-ENOTDIR; }
+            if (error) break;
+            continue;
+        }
+        if ((types[which]=='D') != (how==2)) { error=-EILSEQ; break; }   /* a file where the index had a folder, or the reverse */
+        if (e->encrypted || (e->flags&0x2040u)) { error=-EACCES; break; }
+        if (e->method!=0 && e->method!=8) { error=-ENOTSUP; break; }
+        int fd=fs->open(fs->ctx,target,1);
+        if (fd==-EEXIST && !copy_replace(fs,target)) fd=fs->open(fs->ctx,target,1);
+        if (fd<0) { error=fd; break; }
+        struct files_zip_run run={0}; uint64_t got=0;
+        struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=1,.name=e->name};
+        error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
+        if (output.error) error=output.error;
+        if (!error && got!=e->uncompressed_size) error=-EILSEQ;
+        int64_t when=error ? 0 : zip_member_time(a.zip,e);
+        int closed=fs->close(fs->ctx,fd); if (!error) error=closed;
+        if (error) { fs->unlink(fs->ctx,target); break; }
+        copy_finish(fs,target,when,0);
+    }
+    if (!error && rc!=CIUKIZIP_E_END) error=zip_error(rc);
+    /* a folder kept only as implied (no entry of its own, nothing below it: impossible) or an item the archive no
+     * longer has: the index was older than the file */
+    for (unsigned i=0;!error && i<count;i++) {
+        if (found[i]) continue;
+        if (types[i]=='D') { error=fs->mkdir(fs->ctx,paths[i]); if (error==-EEXIST) error=0; }
+        else error=-ESTALE;
+    }
+    free(e); free(target); free(made); zip_close(&a); free(found); free(item);
+    if (error) {
+        for (unsigned i=0;paths && i<count;i++) free(paths[i]);
+        free(paths); free(types); return error;
+    }
+    *out_paths=paths; *out_types=types; return 0;
 }

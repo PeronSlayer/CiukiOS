@@ -77,7 +77,7 @@ struct files_row { char *label;
                    uint64_t label_key; uint16_t label_width; uint8_t label_ok; };
 struct files_place { char name[64], path[FM_PATH]; };
 /* fx-bigfolders round 3: one files_update's decisions for its rows (row_refresh) */
-struct files_rows_pass { int computer, bin, cacheable, show_attributes, identity, labels_changed; uint64_t epoch; unsigned icon_generation, near_from, near_to; };
+struct files_rows_pass { int computer, bin, cacheable, show_attributes, identity, labels_changed; uint64_t epoch; unsigned icon_generation, near_from, near_to; int archive; };
 enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
                        FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
 struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint32_t attributes; uint8_t expanded, children, branch; };
@@ -119,9 +119,13 @@ struct files_type_icon {
  * re-reads it in the background (stale-while-revalidate: a change is merged by name,
  * an unchanged folder repaints nothing). */
 #define FILES_FOLDER_CACHE 6
-#define FILES_FOLDER_CACHE_ENTRIES 2400
+/* fx-explorerperf round 2: entries of all kept folders together (a folder of up to this many is kept: about 400 bytes
+ * an entry with its kept rows, so at most some 3.3 MB); 2,400 before, so a 4,000-row folder was read again on every
+ * revisit. */
+#define FILES_FOLDER_CACHE_ENTRIES 8192
 struct files_cached_folder {
     char path[FM_PATH]; struct fm_entry *entries; unsigned count, sort; int descending, show_hidden, hide_system; uint64_t used;
+    struct fm_shells shells;   /* fx-explorerperf round 2: a compressed folder's items (empty for a plain folder) */
     /* filesperf2: the folder's formatted rows (struct files_row, aligned with `entries`), kept with it so a
      * revisit formats nothing; `text_capacity` rows are allocated. NULL when the window had none to keep. */
     struct files_row *texts; unsigned text_capacity;
@@ -139,6 +143,11 @@ struct files_app {
     int (*zip_list_ex)(const char *, fm_shell_emit, void *, unsigned, struct files_zip_stats *);
     int (*zip_known)(const char *);
     int (*zip_open_member)(const struct fm_vfs *, const char *, const char *, char *);
+    /* fx-explorerperf round 2: Copy, Copy To and drag out of a compressed folder (files_zip_stage, zip_ui.inc): the
+     * selection is extracted on a thread of its own to the Temp folder (a navigation never cancels it), then its
+     * paths go to the clipboard, Copy To or the drag; zip_stage_job is the request in flight (one at a time). */
+    int (*zip_stage)(const struct fm_vfs *, const char *, char *const *, unsigned, const char *, char ***, char **);
+    struct files_zip_stage_job *zip_stage_job;
     struct files_zip_stats zip_stats; int zip_memory;
     /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
      * 0 shows it at once. files.c sets one second for the program. */

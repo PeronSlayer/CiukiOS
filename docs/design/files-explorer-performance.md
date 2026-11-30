@@ -181,3 +181,115 @@ archive is reproduced with its size (797 MB, sparse), member count (3,997) and f
 The flat 4,000-row folder misses the one-frame goal: on its reopen the listing from the kept index costs 47 ms and
 the first formatting of the 4,000 rows 48 ms (PHASE line; 5,192-byte namespace items, folders over 2,400 entries are
 not kept by the folder cache). The owner's archive (folders of at most 13 rows) is within one frame.
+
+## Round 2 (2026-11-30, lead decisions of 13:40)
+
+Lead decisions on round 1: history, typed addresses and views written when the window ends (accepted); members
+opened from a compressed folder extracted read-only (decision 2); copy and drag out of a ZIP implemented now on the
+extract-to-Temp path, handed to the ordinary clipboard, Copy To and drag-and-drop paths (decision 3); settings
+written behind without a sync (accepted). Round 2 items: a 4,000-row folder (archive or disk) redraws and revisits
+in one frame (virtual list, incremental sort, no relayout per scroll); the file-icon cache is no longer emptied by
+every listing; scrolling and keyboard movement in large folders at the frame rate.
+
+### Sources (round 2)
+
+* Microsoft Learn, [List-View Controls Overview, "Virtual List-View Style"](https://learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview):
+  a list view in owner-data mode (LVS_OWNERDATA) keeps no item data; it asks its owner for the items it displays
+  (LVN_GETDISPINFO) and leaves the order to it (LVM_SORTITEMS is not supported in that mode).
+* Microsoft Learn, [SHChangeNotify](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify):
+  SHCNE_ASSOCCHANGED ("A file type association has changed") is how the shell learns that its cached type icons are
+  stale; SHCNE_UPDATEITEM / SHCNE_UPDATEIMAGE name one changed item or image. The shell refreshes its icon cache on
+  those notifications, not per folder shown. Windows 98 Resource Kit (`build/rskt`, `wrkc26_4.htm`): the icon cache
+  holds the types' icons.
+* Microsoft KB 306531 ([mirror](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/306/531.HTM)):
+  "A file that is moved from a compressed folder is automatically uncompressed" (copy and drag out of a compressed
+  folder give ordinary files).
+* Read-only opened copies (decision 2): no Microsoft page documents it. Secondary sources: a CodeProject forum
+  report of the folders XP creates ("Temporary Directory # for blah.zip" below `Local Settings\Temp`,
+  [forum.codeproject.com/post/425025](https://forum.codeproject.com/post/425025)); Tom's Hardware (2005, round 1:
+  the copy is read-only); current user guides describing the same behaviour (the program opens the temporary copy,
+  a save does not go back into the archive: [WPS](https://www.wps.com/office-quick-solution/document-file-issues/how-to-recover-a-word-document-saved-inside-a-zip-file/),
+  [Dropbox forum](https://www.dropboxforum.com/discussions/101001013/i-only-seem-to-have-read-only-rights-to-my-files-on-the-win11-dropbox-app/764926/replies/765213)).
+  They are secondary and recorded as such.
+* Windows `DeleteFile` fails on a read-only file ("If the file is a read-only file, the function fails",
+  [Microsoft Learn, DeleteFileA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilea));
+  FAT keeps that attribute, so an opened copy is made writable again before the next open replaces it.
+
+### Decisions and what changed (round 2)
+
+1. **Compact namespace items** (`apps/files/model.h`, `model.c`). A `struct fm_shell_item` is 5,192 bytes; a
+   4,000-member archive folder held 20 MB of them, copied them for each media scan and compared them at each
+   revalidation. A listing now stores one record per item (`struct fm_shell_record`: text offsets into one pool, a
+   text equal to one of the last two items' shared) and `fm_entry_shell` composes the item into a ring of four views
+   (`struct fm_shell_views`); `fm_entry_shell_text` reads one text without composing. The ZIP provider fills its
+   item field by field instead of clearing 5 KB per member. Callers that pass an item's field to a navigation copy
+   it first (the navigation formats rows and composes other views).
+2. **The folder cache keeps compressed folders and 4,000-row folders** (`app.c`, `app.h`): an archive folder is kept
+   with its compact items (`files_cached_folder.shells`; `fm_navigate_adopt_shells`, `fm_history_adopt_shells`), and
+   tried before rebuilding a folder from the kept member index; `FILES_FOLDER_CACHE_ENTRIES` 8,192 (2,400 before;
+   about 400 bytes an entry with its kept rows, at most some 3.3 MB).
+3. **Virtual list above 2,048 rows, archive folders included** (`app.c`). `FILES_LAZY_ROWS` 2,048 (4,096 before):
+   the row pass of `files_update` cost about 2 us of T23 time per row at every click and key (6-8 ms of each key's
+   frame in a 4,000-row folder); above the bound only the rows the list draws are formatted (LVN_GETDISPINFO
+   model). A compressed folder's rows are keyed (`row_pass_key`: the row key and the item's type text) and kept like a
+   folder's, with the item's icon. Folders of up to 2,048 rows keep the pass (at most about 4 ms; the 1,100-row
+   `C:\WINDOWS\SYSTEM` contracts of the filesperf twin are unchanged). The other large-listing paths (fingerprinted
+   relist, multi-turn merge, presorted refresh) keep the fx-bigfolders bound (`FILES_BIG_LISTING` 4,096).
+4. **Incremental sort above 2,048 rows, archive folders included** (`FILES_SORT_ASYNC_ROWS`): a 4,000-row sort by
+   Type was one step of 23-26 ms; it now runs in the existing sort task over several turns (8-16 ms each).
+5. **Keyboard: the accelerator probe does no I/O** (`files_submenu`). Every key press runs
+   `du_menu_accelerator`, which probes submenus with `DU_SUBMENU_PROBE` ("must not do I/O", deskui.h); Files built
+   File > New and Send To for it, enumerating every HKCR extension: about 540 registry round trips per key, 60 ms of
+   T23 time per arrow key in the twin with the registry service. The probe now gets no items for those two dynamic
+   submenus (their items have no accelerators). This touches the menu provider of the fx-explorerkeys lane (one
+   condition); the lead merges both.
+6. **File-icon cache: scoped refreshes** (`apps/libdeskui/fileicon.c`, `deskui.h`, `operations.inc`,
+   `folder_custom.inc`). `fm_registered_types` no longer calls `du_file_icons_invalidate` on every listing. It
+   remembers each extension's registration (class and type name, read for the listing anyway) and, when one changed
+   since a listing last saw it (an edit by another program), refreshes that type alone
+   (`du_file_icons_invalidate_type`: the type's registered icon and the cached icons of files with that extension).
+   A shortcut edited through Properties and a folder customised through Customize this Folder refresh that item only
+   (`du_file_icons_invalidate_path`). Registrations Files itself changes (Open With, File Types) still refresh
+   everything, as SHCNE_ASSOCCHANGED does. `struct du_file_icon_stats` gains `invalidations`, `scoped` and
+   `scoped_entries`; `fm_association_changes()` counts registrations seen to change. Not observed: a DefaultIcon value
+   edited by another program without a change of class or type name is seen at the next session (Windows needs
+   SHCNE_ASSOCCHANGED for it too).
+7. **Opened members read-only** (`zip.c`): the copy gets the read-only attribute with the member's date in one
+   metadata call; the next open clears it (FAT refuses to delete a read-only file) and replaces the copy, or moves to
+   the next Temp folder when the copy is in use.
+8. **Copy, Copy To and drag out of a compressed folder** (`zip.c` `files_zip_stage`, new `zip_stage.inc`). The selected
+   items (a folder with everything below it) are extracted in one pass over the central directory to
+   `<Temp>/Temporary Directory N for <archive>/<folder>/<item>` as ordinary writable files with the members' dates
+   (an earlier copy there is removed first, only inside that Temp folder; N is the first of 1..9 where that
+   succeeds), on a thread of its own: a navigation (Ctrl+C, then a click on the destination) never cancels it. The
+   paths then go to the file clipboard (Ctrl+C, Edit > Copy, the item's new Copy entry; a Paste in this window while
+   the copy is being prepared waits for it), to Copy To Folder (the folder dialog, starting at the folder that holds
+   the archive, then an ordinary copy job) or to the drag (`fm_drag_save`, then DESK_DRAG_BEGIN; the desktop starts it
+   only while the button is held). The Copy toolbar button is enabled for a selection in a compressed folder; Cut,
+   Delete and Paste stay disabled (the folder is read-only). Command-model changes: one line in `command()`, one in
+   `drag_start()`, the toolbar flag, `popup_add` and the item popup (fx-explorerkeys lane: the lead merges both).
+9. **Records**: `[files] zip-stage pid=<pid> purpose=<copy|copy-to|drag> items=<n> error=<e> worker_us=<us>` per
+   request; the `[files] folder` / `folder-io` records are unchanged.
+
+### T23 model, round 2 (twin `tests/host/desktop/files_explorerperf_test.c`, the registry service now answers HKCR)
+
+| operation | round 1 | round 2 (six twin runs) | target |
+|---|---|---|---|
+| 4,000-member archive folder, revisit | 194-242 ms | 14.4-21.4 ms (cached=1; click 1.6-3.2, frame CPU 5.9-9.0, upload 7.0-7.2) | one frame (GAP in most runs) |
+| 4,000-row disk folder, revisit | not kept (> 2,400 entries) | 15.6-20.0 ms (cached=1; same composition) | one frame (GAP in most runs) |
+| 4,000 rows: Down / Up / Page Down / End / Home | 8-16 ms (eager pass) | 4.3-14.2 ms | one frame |
+| 4,000 rows: wheel 3 rows / scroll to the end / redraw | 3-11 ms | 3.5-12.7 ms | one frame |
+| 4,000 rows: Select All / a click | - | 6.6-8.2 / 4.4-8.8 ms | one frame |
+| 4,000 rows: sort (Name either way, Type) | 14-26 ms in one step | 7.0-16.4 ms per turn, 9-16 turns | one frame per turn |
+| 4,000 rows: type-ahead, per key | - | 4.6-15.8 ms | one frame |
+| an arrow key with the registry service | 60 ms (HKCR enumerated per key) | 4.3-5.7 ms | one frame |
+| first open of the 4,000-member flat archive | 381-469 ms | 207-269 ms | <= 500 ms |
+| My Computer, window start | 84.7-90 ms (twin without a registry service) | 87.8-113.9 ms (registry service answering) | <= 100 ms (GAP in some runs) |
+| icon cache refreshes in a whole run | every listing | 0 whole; 1 scoped (the one association edit) | changed entries only |
+
+The revisits of 4,000-row folders sit at the one-frame bound: the click step is 1.6-3.2 ms, the rest is the frame
+that repaints the whole list (render of about 4.3-5.4 ms of T23 CPU, the surface upload of about 239 kpx, 7.0-7.2
+ms at 7.46 ns/B) and, in the twin, often the worker's revalidation result as well: the host worker answers within
+the first turn and `same_listing` compares the 4,000 entries on the UI thread (some 5 ms of T23 time); on the T23
+that answer comes after the directory read of 4,000 entries (8 ms or more), in a later frame. An 8-row folder after
+a 4,000-row one pays the same repaint (13.9-17.2 ms). Runs vary by a few milliseconds (host CPU x 32).

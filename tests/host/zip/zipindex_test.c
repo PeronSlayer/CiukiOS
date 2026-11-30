@@ -56,6 +56,14 @@ static int busy_unlink(void *ctx, const char *path)
     if (refuse_first && strstr(path, "/Temporary Directory 1 for ")) return -EACCES;
     return fm_native_vfs()->unlink(ctx, path);
 }
+/* round 2: a volume that refuses to delete a read-only file, as FAT and Windows DeleteFile do */
+static int fat_unlink(void *ctx, const char *path)
+{
+    struct stat st; if (!lstat(path, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0200)) return -EACCES;
+    return fm_native_vfs()->unlink(ctx, path);
+}
+static int writable(const char *path) { struct stat st; return !stat(path, &st) && (st.st_mode & 0200); }
+static int read_only(const char *path) { struct stat st; return !stat(path, &st) && !(st.st_mode & 0222); }
 /* collect_shell (model.c) drops a repeated name of a namespace listing through a hash of its folded characters
  * once a listing has 32 items: names equal for compare() (ASCII case, Unicode case folding) are one item. */
 static int dup_claims(void *ctx, const char *path, int *augment) { (void)ctx; *augment = 0; return !strncmp(path, "zip:/dup|", 9); }
@@ -139,8 +147,14 @@ int main(int argc, char **argv)
     snprintf(expect, sizeof(expect), "%s/Temporary Directory 1 for nested.zip/A/B/c.txt", scratch);
     assert(!strcmp(out, expect) && file_is(out, "deep c\n"));
     { struct stat s; assert(!stat(out, &s) && s.st_mtime == 1103980454); }   /* the member's date (UTC extra field) */
+    assert(read_only(out));   /* round 2 (lead decision 2): an opened member's copy is read-only, as XP's */
+    assert(!chmod(out, 0644));   /* the user made it writable and edited it */
     FILE *f = fopen(out, "w"); assert(f); fputs("edited", f); fclose(f);
-    assert(!files_zip_open_member(fm_native_vfs(), member, scratch, out) && !strcmp(out, expect) && file_is(out, "deep c\n"));
+    assert(!files_zip_open_member(fm_native_vfs(), member, scratch, out) && !strcmp(out, expect) && file_is(out, "deep c\n") && read_only(out));
+    {   /* a read-only copy on a volume that refuses to delete it: its attribute is cleared, then it is replaced in place */
+        struct fm_vfs fat = *fm_native_vfs(); fat.unlink = fat_unlink;
+        assert(!files_zip_open_member(&fat, member, scratch, out) && !strcmp(out, expect) && file_is(out, "deep c\n") && read_only(out));
+    }
     /* a copy still in use (EACCES) moves the open to Temporary Directory 2 */
     struct fm_vfs busy = *fm_native_vfs(); busy.open = busy_open; busy.unlink = busy_unlink; refuse_first = 1;
     assert(!files_zip_open_member(&busy, member, scratch, out));
@@ -154,6 +168,48 @@ int main(int argc, char **argv)
     assert(!files_zip_open_member(fm_native_vfs(), member, scratch, out) && file_is(out, "zip64 F11\n"));
     snprintf(member, sizeof(member), "zip:%s/flat.zip|FILE3999.TXT", fixtures);
     assert(!files_zip_open_member(fm_native_vfs(), member, scratch, out) && file_is(out, "flat 3999\n"));
+    {   /* round 2 (lead decision 3): copy and drag out of a compressed folder, files_zip_stage */
+        struct fm_vfs fat = *fm_native_vfs(); fat.unlink = fat_unlink;
+        char where[FM_PATH], **paths = NULL, *types = NULL, path[FM_PATH + 64];
+        location(where, "nested.zip", "A/");
+        char *both[] = {"B", "d.txt"};
+        /* the read-only copy opened above (Temporary Directory 1 .../A/B/c.txt) is replaced by a writable one */
+        assert(!files_zip_stage(&fat, where, both, 2, scratch, &paths, &types));
+        snprintf(expect, sizeof(expect), "%s/Temporary Directory 1 for nested.zip/A/B", scratch);
+        assert(!strcmp(paths[0], expect) && types[0] == 'D' && types[1] == 'F');
+        snprintf(path, sizeof(path), "%s/c.txt", paths[0]); assert(file_is(path, "deep c\n") && writable(path));
+        { struct stat s; assert(!stat(path, &s) && s.st_mtime == 1103980454); }
+        assert(file_is(paths[1], "d") && writable(paths[1]));
+        for (unsigned i = 0; i < 2; i++) free(paths[i]);
+        free(paths); free(types);
+        /* the root: an implied folder (no entry of its own) and a deflated member */
+        location(where, "nested.zip", "");
+        char *root[] = {"E", "g.txt", "H"};
+        assert(!files_zip_stage(&fat, where, root, 3, scratch, &paths, &types));
+        snprintf(path, sizeof(path), "%s/f.txt", paths[0]); assert(types[0] == 'D' && file_is(path, "implied folder"));
+        { char g[201]; memset(g, 'g', 200); g[200] = 0; assert(types[1] == 'F' && file_is(paths[1], g)); }
+        { struct stat s; assert(types[2] == 'D' && !stat(paths[2], &s) && S_ISDIR(s.st_mode)); }   /* an empty folder */
+        for (unsigned i = 0; i < 3; i++) free(paths[i]);
+        free(paths); free(types);
+        /* staged again: the same Temp folder, the copies replaced */
+        assert(!files_zip_stage(&fat, where, root, 1, scratch, &paths, &types) && strstr(paths[0], "/Temporary Directory 1 for nested.zip/E"));
+        free(paths[0]); free(paths); free(types);
+        /* Zip64: a whole folder */
+        location(where, "zip64.zip", "D1/");
+        char *s1[] = {"S1"};
+        assert(!files_zip_stage(&fat, where, s1, 1, scratch, &paths, &types));
+        snprintf(path, sizeof(path), "%s/F11.TXT", paths[0]); assert(types[0] == 'D' && file_is(path, "zip64 F11\n"));
+        free(paths[0]); free(paths); free(types);
+        /* refusals: an item the folder does not have, a name that is not one item, an encrypted member */
+        location(where, "nested.zip", "A/");
+        char *missing[] = {"nothing.txt"}, *slash[] = {"B/c.txt"}, *dots[] = {".."};
+        assert(files_zip_stage(&fat, where, missing, 1, scratch, &paths, &types) == -ENOENT && !paths && !types);
+        assert(files_zip_stage(&fat, where, slash, 1, scratch, &paths, &types) == -EINVAL);
+        assert(files_zip_stage(&fat, where, dots, 1, scratch, &paths, &types) == -EINVAL);
+        location(where, "encrypted.zip", "");
+        char *secret[] = {"secret"};
+        assert(files_zip_stage(&fat, where, secret, 1, scratch, &paths, &types) == -EACCES && !paths);
+    }
     files_zip_cache_clear();
     assert(list("nested.zip", "", FILES_ZIP_MEMORY, &r, &st) == -EWOULDBLOCK);
     {
@@ -163,6 +219,6 @@ int main(int argc, char **argv)
         assert(m->count == 43 && m->shell_count == 43);   /* 40 + CAFÉ/café/Café + À la carte/à LA CARTE + a/b, A/B */
         fm_destroy(m); free(m);
     }
-    puts("PASS zip index: tree, any-case lookup, memory-only answers, rebuild on change, kept refusals, Zip64, 4,000 members, LRU, concurrent readers, member open");
+    puts("PASS zip index: tree, any-case lookup, memory-only answers, rebuild on change, kept refusals, Zip64, 4,000 members, LRU, concurrent readers, member open (read-only), copy out (files_zip_stage)");
     return 0;
 }

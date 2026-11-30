@@ -653,6 +653,7 @@ int main(int argc, char **argv)
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->zip_list=files_zip_list; a->zip_extract=files_zip_extract_progress;
     a->zip_list_ex=files_zip_list_ex; a->zip_known=files_zip_known; a->zip_open_member=files_zip_open_member;   /* fx-explorerperf */
+    a->zip_stage=files_zip_stage;   /* fx-explorerperf round 2: Copy, Copy To and drag out of a compressed folder */
     a->progress_delay_ns=1000000000ull;   /* fx-extractprogress: Explorer shows a progress dialog after about a second */
     a->file_info=native_info; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;

@@ -14,6 +14,7 @@
 #include "replay_base.h"
 #include "resize_transport.h"
 #include "../../../apps/files/app.c"
+#include "../../../apps/w32srv/registry.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -80,8 +81,15 @@ static int v_rename(void *ctx, const char *a, const char *b)
     char p[FM_PATH + 64], q[FM_PATH + 64]; int r = host(a, p); if (!r) r = host(b, q); if (r) return r;
     COUNT(renames, 1); return fm_native_vfs()->rename(ctx, p, q);
 }
+/* round 2: as FAT (and Windows DeleteFile), a read-only file is not deleted (the guest's volumes refuse it) */
 static int v_unlink(void *ctx, const char *path)
-{ char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(unlinks, 1); return fm_native_vfs()->unlink(ctx, p); }
+{
+    char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(unlinks, 1);
+    struct stat st; if (!lstat(p, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0200)) return -EACCES;
+    return fm_native_vfs()->unlink(ctx, p);
+}
+static int v_metadata(void *ctx, const char *path, const struct fm_meta *m)
+{ char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; return fm_native_vfs()->metadata(ctx, p, m); }
 static int v_rmdir(void *ctx, const char *path)
 { char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; return fm_native_vfs()->rmdir(ctx, p); }
 static int v_open(void *ctx, const char *path, int create)
@@ -93,7 +101,7 @@ static int v_write(void *ctx, int fd, const void *b, unsigned n)
 static int v_sync(void *ctx, int fd) { COUNT(syncs, 1); (void)ctx; (void)fd; return 0; }
 static int v_close(void *ctx, int fd) { return fm_native_vfs()->close(ctx, fd); }
 static const struct fm_vfs vfs = {NULL, v_list, v_stat, v_mkdir, v_rename, v_unlink, v_rmdir, v_open, v_read, v_write, v_sync, v_close,
-                                  NULL, NULL, NULL, NULL, NULL};
+                                  v_metadata, NULL, NULL, NULL, NULL};
 static double io_t23_us(const struct io_count *c)
 {
     return (c->lists + c->stats + c->opens + c->mkdirs + c->unlinks) * T23_LOOKUP_US + c->entries * T23_ENTRY_US +
@@ -134,6 +142,19 @@ static int twin_zip_known(const char *location)
 { char mapped[FM_PATH]; return !map_location(location, mapped, sizeof(mapped)) && files_zip_known(mapped); }
 static int twin_zip_open(const struct fm_vfs *fs, const char *location, const char *temp, char *out)
 { char mapped[FM_PATH]; int error = map_location(location, mapped, sizeof(mapped)); return error ? error : files_zip_open_member(fs, mapped, temp, out); }
+static int twin_zip_stage(const struct fm_vfs *fs, const char *location, char *const *names, unsigned count, const char *temp, char ***paths, char **types)
+{ char mapped[FM_PATH]; int error = map_location(location, mapped, sizeof(mapped)); return error ? error : files_zip_stage(fs, mapped, names, count, temp, paths, types); }
+static unsigned drags, drag_button, drag_count;
+static int twin_drag_begin(struct files_app *a, int button, unsigned count) { (void)a; drags++; drag_button = (unsigned)button; drag_count = count; return 0; }
+/* round 2: the registry service (apps/w32srv) answers HKCR, so every listing reads the file types as on the guest */
+static struct wr_server registry;
+static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;   /* the service answers one request at a time */
+static uint32_t registry_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
+{
+    size_t count = 0; pthread_mutex_lock(&registry_lock);
+    uint32_t e = wr_dispatch(&registry, 42, in, n, out, cap, &count); pthread_mutex_unlock(&registry_lock);
+    *used = (uint32_t)count; return e;
+}
 static char opened[FM_PATH]; static unsigned opens;
 static int twin_shell_open(struct files_app *a, const char *path) { (void)a; snprintf(opened, sizeof(opened), "%s", path); opens++; return 0; }
 
@@ -181,6 +202,12 @@ static void fixtures(void)
     make_file("/mnt/e/notes.txt", "usb");
     for (unsigned i = 0; i < 18; i++) { char p[64]; snprintf(p, sizeof(p), "/Games/DUKE3D/DUKE%02u.%s", i, i % 3 ? "DAT" : "EXE"); make_file(p, "MZ duke"); }
     for (unsigned i = 0; i < 200; i++) { char p[64]; snprintf(p, sizeof(p), "/Documents/Photos/IMG_%04u.JPG", i); make_file(p, "\xff\xd8\xff photo"); }
+    /* round 2: a 4,000-entry disk folder (a camera card's DCIM folder) */
+    make_dir("/Documents/Movies"); make_file("/Documents/Movies/HOLIDAY.AVI", "RIFF movie"); make_file("/Documents/Movies/PARTY.AVI", "RIFF movie");
+    make_dir("/Documents/Copied"); make_dir("/Documents/CopyTo"); make_dir("/registry");
+    make_dir("/system");   /* round 2: the session folder's parent (the file clipboard and the drag live there) */
+    make_dir("/Documents/Card");
+    for (unsigned i = 0; i < 4000; i++) { char p[64]; snprintf(p, sizeof(p), "/Documents/Card/DSC%05u.%s", i, i % 8 ? "JPG" : "AVI"); make_file(p, "\xff\xd8\xff card"); }
 }
 
 /* ---- measured turns (as files_perf_test.c) ---- */
@@ -209,7 +236,7 @@ static int icons_busy(void)
 { struct du_file_icon_stats s; du_file_icons_snapshot(&s); return s.queued > s.extracted + s.defaults + s.refused + s.stale; }
 static double factor = T23_CPU_SCALE;
 static double ui_us(const struct frame *f) { return f->cpu_ns / 1000.0 * factor + f->damage_px * 4.0 * T23_UPLOAD_NS_B / 1000.0; }
-struct result { const char *name; double first_us; int at_click, cached; struct io_count first_io; double worker_cpu_us; unsigned rows; };
+struct result { const char *name; double first_us; int at_click, cached; struct io_count first_io; double worker_cpu_us; unsigned rows; double click_us, frame_us, frame_cpu_us; unsigned turns, frame_kpx; };
 static void settle(void)
 {
     for (unsigned i = 0, quiet = 0; i < 20000 && quiet < 3; i++) {
@@ -228,11 +255,13 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, co
     uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
     op(arg);
     struct frame start = {.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu};
+    r.click_us = start.cpu_ns / 1000.0 * factor;   /* round 2: the click's own step (adoption, update) */
     r.at_click = !app.loading && fm_same_path(app.model.path, expect);
     int shown = 0;
     for (unsigned i = 0; i < 20000 && !shown; i++) {
         if (worker_busy() || app.reading) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); }
         struct frame f = turn(); start.cpu_ns += f.cpu_ns; start.damage_px += f.damage_px; start.renders += f.renders;
+        if (!r.turns++) { r.frame_us = ui_us(&f); r.frame_cpu_us = f.cpu_ns / 1000.0 * factor; r.frame_kpx = f.damage_px / 1000; }   /* the first frame after the click (render and upload) */
         if (!app.loading && fm_same_path(app.model.path, expect) && (r.at_click || !app.reading)) shown = 1;
     }
     assert(shown);
@@ -241,9 +270,9 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, co
     r.cached = app.folder_cached; r.rows = app.model.count;
     r.first_us = ui_us(&start) + io_t23_us(&io_ui) + (r.at_click ? 0 : io_t23_us(&r.first_io) + r.worker_cpu_us);
     settle();
-    printf("PERF %s first_ms=%.1f at_click=%d cached=%d rows=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu "
+    printf("PERF %s first_ms=%.1f at_click=%d cached=%d rows=%u click_ms=%.1f frame_ms=%.1f frame_cpu_ms=%.1f frame_kpx=%u turns=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu "
            "writes=%u syncs=%u renames=%u mkdirs=%u zip_reads=%u zip_kib=%llu ioctls=%u autorun=%u\n",
-           name, r.first_us / 1000.0, r.at_click, r.cached, r.rows, io_t23_us(&r.first_io) / 1000.0, r.worker_cpu_us / 1000.0,
+           name, r.first_us / 1000.0, r.at_click, r.cached, r.rows, r.click_us / 1000.0, r.frame_us / 1000.0, r.frame_cpu_us / 1000.0, r.frame_kpx, r.turns, io_t23_us(&r.first_io) / 1000.0, r.worker_cpu_us / 1000.0,
            r.first_io.lists, r.first_io.entries, r.first_io.stats, r.first_io.opens, (unsigned long long)(r.first_io.read_bytes / 1024),
            r.first_io.writes, r.first_io.syncs, r.first_io.renames, r.first_io.mkdirs, r.first_io.zip_reads, (unsigned long long)(r.first_io.zip_bytes / 1024),
            r.first_io.ioctls, r.first_io.autorun);
@@ -261,6 +290,87 @@ static void no_writes(const struct result *r)
 static void op_navigate(void *path) { assert(!files_navigate(&app, path)); }
 static void op_command(void *id) { command(&app, (int)(intptr_t)id); }
 static int find(const char *name) { for (unsigned i = 0; i < app.model.count; i++) if (!strcmp(app.model.entries[i].name, name)) return (int)i; return -1; }
+/* ---- round 2: one UI step of a large folder (a key, the wheel, a click, a redraw): the input and the frame it
+ * causes, on the UI thread, at the T23 rates (CPU x factor, surface upload) ---- */
+static uint64_t input_clock = 1000000000ull;
+static void input(unsigned type, unsigned code, int value, int value2)
+{
+    input_clock += 300000000ull;   /* never a double click */
+    struct ciuki_input_event e = {.type = type, .code = code, .value = value, .value2 = value2, .monotonic_ns = input_clock};
+    du_input(&ui, &e);
+}
+static void op_key(void *code) { input(CIUKI_INPUT_KEY, (unsigned)(intptr_t)code, 1, 0); input(CIUKI_INPUT_KEY, (unsigned)(intptr_t)code, 0, 0); }
+static void op_wheel(void *rows)
+{
+    struct du_widget *list = W(&app, W_LIST);
+    input(CIUKI_INPUT_MOTION, 0, list->box.x + list->box.w / 2, list->box.y + list->box.h / 2);
+    struct ciuki_input_event wheel = {.type = CIUKI_INPUT_WHEEL, .value = (int)(intptr_t)rows}; du_input(&ui, &wheel);
+}
+static void op_scroll_end(void *unused)
+{ (void)unused; struct du_widget *list = W(&app, W_LIST); int v = list->scroll, h = list->hscroll; du_list_ensure(list, list->count - 1); du_list_scrolled(&ui, list, v, h); }
+static void op_click_row(void *index)
+{
+    struct du_widget *list = W(&app, W_LIST); struct du_rect at = du_list_label(list, (unsigned)(intptr_t)index);
+    input(CIUKI_INPUT_MOTION, 0, at.x + at.w / 2, at.y + at.h / 2); input(CIUKI_INPUT_BUTTON, 1, 1, 0); input(CIUKI_INPUT_BUTTON, 1, 0, 0);
+}
+static void op_redraw(void *unused) { (void)unused; du_invalidate(&ui, (struct du_rect){0, 0, 760, 520}); }
+/* a click on a Details column header (sort by it; again: the other direction) */
+static void op_header(void *column)
+{
+    struct du_widget *list = W(&app, W_LIST); assert(list->view == DU_DETAILS);
+    int x = list->box.x + 2 + 12; for (unsigned c = 0; c < (unsigned)(intptr_t)column; c++) x += list->columns[c].width;
+    input(CIUKI_INPUT_MOTION, 0, x, list->box.y + 10); input(CIUKI_INPUT_BUTTON, 1, 1, 0); input(CIUKI_INPUT_BUTTON, 1, 0, 0);
+}
+static void op_select_all(void *unused) { (void)unused; command(&app, C_SELECT_ALL); }
+static void op_type(void *ch)   /* type-ahead: one key of a name typed in the list */
+{ struct du_event e = {.type = DU_EV_KEY, .ch = (unsigned)(uintptr_t)ch}; key(&app, &e); }
+static double step_worst;
+static double ui_step(const char *name, void (*op)(void *), void *arg)
+{
+    uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+    op(arg);
+    struct frame f = {.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu};
+    struct frame t = turn(); f.cpu_ns += t.cpu_ns; f.damage_px += t.damage_px; f.renders += t.renders;
+    double us = ui_us(&f);
+    /* a sort of a large list continues over the next turns (files_sort_async): each turn is a step of its own */
+    unsigned turns = 1;
+    for (unsigned i = 0; i < 2000 && app.sort_task.active; i++) {
+        struct timespec pause = {0, 1100000}; nanosleep(&pause, NULL); ui.now += 1100000;   /* the task's 1 ms wake */
+        struct frame g = turn(); double g_us = ui_us(&g); turns++; if (g_us > us) us = g_us;
+    }
+    if (us > step_worst) step_worst = us;
+    printf("PERF step %s ui_ms=%.1f damage_kpx=%u renders=%u turns=%u lazy=%d active=%u scroll=%d\n", name, us / 1000.0, f.damage_px / 1000, f.renders,
+           turns, app.rows_lazy, app.model.active, W(&app, W_LIST)->scroll);
+    settle();
+    return us;
+}
+static void large_folder_steps(const char *label)
+{
+    char name[160];
+    du_focus(&ui, W_LIST);
+    static const struct { const char *what; void (*op)(void *); intptr_t arg; } steps[] = {
+        {"click a row", op_click_row, 2}, {"Down", op_key, DU_KEY_DOWN}, {"Page Down", op_key, DU_KEY_PGDN}, {"End", op_key, DU_KEY_END},
+        {"Up", op_key, DU_KEY_UP}, {"Home", op_key, DU_KEY_HOME}, {"wheel 3 rows", op_wheel, -3}, {"scroll to the end", op_scroll_end, 0},
+        {"redraw the window", op_redraw, 0}, {"Select All", op_select_all, 0}, {"Home", op_key, DU_KEY_HOME}, {"click a row", op_click_row, 5},
+        {"sort by Name, descending", op_header, 0}, {"sort by Name, ascending", op_header, 0}, {"sort by Type", op_header, 2}, {"sort by Name", op_header, 0},
+        {"type-ahead", op_type, 0},
+    };
+    for (unsigned k = 0; k < sizeof(steps) / sizeof(*steps); k++) {
+        snprintf(name, sizeof(name), "%s (%s)", steps[k].what, label);
+        if (steps[k].op == op_header && W(&app, W_LIST)->view != DU_DETAILS) continue;
+        double us = 0;
+        if (steps[k].op == op_type) {   /* each key of the typed name is one step; the slowest counts */
+            const char *typed = strstr(label, "Card") ? "DSC0399" : "FILE399";
+            for (const char *p = typed; *p; p++) { char one[160]; snprintf(one, sizeof(one), "%s '%c'", name, *p);
+                double k_us = ui_step(one, op_type, (void *)(uintptr_t)(unsigned char)*p); if (k_us > us) us = k_us; }
+        } else us = ui_step(name, steps[k].op, (void *)steps[k].arg);
+        printf("%s target step %s first_ms=%.1f limit_ms=%.1f (scrolling and keyboard movement at the frame rate)\n", us <= T23_FRAME_US ? "PASS" : "GAP",
+               name, us / 1000.0, T23_FRAME_US / 1000.0);
+    }
+    const char *typed = strstr(label, "Card") ? "DSC03990.AVI" : "FILE3990.TXT";
+    check(app.model.active < app.model.count && !strncmp(app.model.entries[app.model.active].name, typed, 7) && W(&app, W_LIST)->count == app.model.count,
+          "the large folder's keys, sorts and type-ahead keep the list complete and reach the typed name");
+}
 static void op_open(void *name)
 { int i = find(name); assert(i >= 0); fm_select(&app.model, (unsigned)i, 0); open_item(&app, (unsigned)i, 0); }
 static void wait_open(unsigned before)
@@ -273,6 +383,72 @@ static int file_is(const char *guest, const char *text)
     int fd = open(p, O_RDONLY); if (fd < 0) return 0;
     ssize_t n = read(fd, got, sizeof(got) - 1); close(fd); if (n < 0) return 0; got[n] = 0;
     return !strcmp(got, text);
+}
+static int file_writable(const char *guest) { char p[FM_PATH + 64]; struct stat st; return !host(guest, p) && !stat(p, &st) && (st.st_mode & 0200); }
+static void select_names(const char *a, const char *b)
+{
+    for (unsigned i = 0; i < app.model.count; i++) app.model.entries[i].selected = 0;
+    int i = find(a); assert(i >= 0); fm_select(&app.model, (unsigned)i, 0);
+    if (b) { int j = find(b); assert(j >= 0); app.model.entries[j].selected = 1; }
+    files_update(&app);
+}
+static void wait_jobs(void)
+{
+    for (unsigned i = 0; i < 20000 && (app.zip_stage_job || app.job_active || app.loading || app.reading); i++) {
+        struct timespec t = {0, 200000}; nanosleep(&t, NULL); (void)turn();
+        if (app.job.state == FM_REPLACE) { printf("FAIL a copy out of the archive asked to replace a file\n"); failures++; break; }
+    }
+    settle();
+}
+/* round 2, lead decision 3: Ctrl+C, Copy To and drag out of a compressed folder (the copies are made in the Temp folder
+ * and handed to the ordinary clipboard, Copy To and drag paths). The window shows Amiga\Collection 09\Game 345. */
+static void zip_out_checks(void)
+{
+    const char *game = "zip:/Documents/RetroRobaCiuki.zip|Amiga/Collection 09/Game 345/";
+    check(!strcmp(app.model.path, game), "the archive's game folder is shown");
+    /* 1. Ctrl+C of two members: the clipboard names their writable copies */
+    select_names("FILE02.TXT", "FILE03.TXT");
+    check(!W(&app, C_COPY)->disabled, "Copy is enabled for a selection in a compressed folder");
+    command(&app, C_COPY); wait_jobs();
+    int ok = app.model.clipboard_count == 2 && !app.model.cut;
+    for (unsigned i = 0; ok && i < 2; i++) {
+        char want[64]; snprintf(want, sizeof(want), "Ciuki Amiga 09 345 %02u\r\n", i + 2);
+        ok = strstr(app.model.clipboard[i], "/Temporary Directory ") && file_is(app.model.clipboard[i], want) && file_writable(app.model.clipboard[i]);
+    }
+    check(ok, "Ctrl+C in a compressed folder puts writable extracted copies on the clipboard");
+    /* 2. Ctrl+C of a folder, then at once a click on the destination and Paste (the copy is still being prepared):
+     * the navigation does not cancel it and the Paste waits for it */
+    command(&app, C_UP); settle();
+    select_names("Game 345", NULL);
+    command(&app, C_COPY);
+    assert(!files_navigate(&app, "/Documents/Copied"));
+    command(&app, C_PASTE); wait_jobs();
+    check(file_is("/Documents/Copied/Game 345/FILE01.TXT", "Ciuki Amiga 09 345 01\r\n") && file_is("/Documents/Copied/Game 345/FILE10.TXT", "Ciuki Amiga 09 345 10\r\n"),
+          "a folder copied out of the archive and pasted at once (after a navigation) arrives with its members");
+    check(file_writable("/Documents/Copied/Game 345/FILE01.TXT"), "the pasted copy is an ordinary writable file");
+    /* 3. Copy To Folder */
+    assert(!files_navigate(&app, game)); settle();
+    select_names("FILE04.TXT", NULL);
+    command(&app, FILES_COPY_TO); wait_jobs();
+    check(du_dialog_id(&ui) == D_OP_DEST, "Copy To in a compressed folder opens the folder dialog with the extracted copies");
+    if (du_dialog_id(&ui) == D_OP_DEST) {
+        du_dialog_close(&ui);
+        struct du_event e = {.type = DU_EV_DIALOG, .id = D_OP_DEST, .index = 0, .text = "/Documents/CopyTo"}; files_event(&ui, &e, &app);
+        wait_jobs();
+    }
+    check(file_is("/Documents/CopyTo/FILE04.TXT", "Ciuki Amiga 09 345 04\r\n"), "Copy To Folder copies a member out of the archive");
+    /* 4. a drag: the copies are saved for the drop target and the drag begins with the button held */
+    select_names("FILE05.TXT", "FILE06.TXT");
+    unsigned before = drags;
+    struct du_event drag = {.type = DU_EV_DRAG, .id = W_LIST, .key = 1}; drag_start(&app, &drag); wait_jobs();
+    char **paths = NULL; char *types = NULL; unsigned count = 0;
+    int loaded = !fm_drag_load(&app.model.fs, &paths, &types, &count);
+    check(drags == before + 1 && drag_count == 2 && drag_button == 1 && loaded && count == 2 && types[0] == 'F' &&
+          file_is(paths[0], "Ciuki Amiga 09 345 05\r\n") && file_is(paths[1], "Ciuki Amiga 09 345 06\r\n"),
+          "a drag out of the archive offers the extracted copies to the drop target");
+    if (loaded) fm_drag_free(paths, types, count);
+    printf("PERF zip-out clipboard=%u copied_folder=%d copy_to=%d drags=%u\n", app.model.clipboard_count,
+           file_is("/Documents/Copied/Game 345/FILE05.TXT", "Ciuki Amiga 09 345 05\r\n"), file_is("/Documents/CopyTo/FILE04.TXT", "Ciuki Amiga 09 345 04\r\n"), drags);
 }
 
 int main(int argc, char **argv)
@@ -290,6 +466,9 @@ int main(int argc, char **argv)
     assert(!du_file_icons_start(ui.wake, ui.wake_ctx));
     app.zip_list = files_zip_list; app.zip_list_ex = twin_zip_list; app.zip_known = twin_zip_known; app.zip_open_member = twin_zip_open;
     app.zip_extract = files_zip_extract_progress; app.shell_open = twin_shell_open;
+    app.zip_stage = twin_zip_stage; app.drag_begin = twin_drag_begin;
+    { static char dir[FM_PATH + 64]; assert(!host("/registry", dir));   /* the store keeps the pointer */ struct wr_io io; wr_posix_io(&io, dir); assert(wr_init(&registry, &io, 0)); fm_registry_exchange = registry_exchange; }
+    struct du_file_icon_stats icons_before; du_file_icons_snapshot(&icons_before);
     app.media_read = twin_media_read; app.media_space = twin_media_space; app.volume_label = twin_volume_label;
     app.media_label_key = twin_label_key; app.media_autoplay = twin_autoplay;
 
@@ -324,6 +503,25 @@ int main(int argc, char **argv)
         target(&r, 100000.0, "My Computer <= 100 ms");
         settle();
         check(app.volume_spaces[2].known && app.volume_spaces[4].known, "the media scan after the rows filled the free space of C: and E:");
+    }
+    /* 1b. round 2: the file-icon cache. A listing reads the types' registrations (HKCR) and refreshes the icons of a
+     * type whose registration changed since, alone; nothing else (it emptied the whole cache before, so every program
+     * icon of a visited folder was extracted again after each visit). */
+    {
+        struct du_file_icon_stats a0; du_file_icons_snapshot(&a0);
+        (void)measure("navigate My Documents\\Movies (types read)", op_navigate, "/Documents/Movies", "/Documents/Movies");
+        (void)measure("navigate My Computer (types)", op_navigate, FM_COMPUTER, "");
+        (void)measure("navigate My Documents\\Movies again (types unchanged)", op_navigate, "/Documents/Movies", "/Documents/Movies");
+        struct du_file_icon_stats a1; du_file_icons_snapshot(&a1);
+        check(a1.invalidations == a0.invalidations && a1.scoped == a0.scoped && !fm_association_changes(), "listings of unchanged types refresh no icon");
+        int set1 = fm_registry_set(".avi", "", "CiukiOS.avi"), set2 = fm_registry_set("CiukiOS.avi", "", "Card Movie");   /* another program's edit */
+        check(!set1 && !set2, "another program registers .avi anew");
+        (void)measure("navigate My Computer (types 2)", op_navigate, FM_COMPUTER, "");
+        (void)measure("navigate My Documents\\Movies after an association edit", op_navigate, "/Documents/Movies", "/Documents/Movies");
+        struct du_file_icon_stats a2; du_file_icons_snapshot(&a2);
+        check(a2.invalidations == a1.invalidations && a2.scoped == a1.scoped + 1 && fm_association_changes() == 1,
+              "the type whose registration changed is refreshed alone (one scoped refresh, no whole-cache refresh)");
+        printf("PERF icon-types scoped=%u scoped_entries=%u invalidations=%u\n", a2.scoped - a0.scoped, a2.scoped_entries - a0.scoped_entries, a2.invalidations - a0.invalidations);
     }
     /* 2. Cold folders and their revisits while the free space of C: changes at every media scan. */
     struct result cold_c = measure("navigate C: (cold)", op_navigate, "/", "/"); no_writes(&cold_c); target(&cold_c, 100000.0, "cold folder <= 100 ms");
@@ -374,8 +572,18 @@ int main(int argc, char **argv)
     check(opens == before + 1 && !strcmp(opened, "/tmp/Temporary Directory 1 for RetroRobaCiuki.zip/Amiga/Collection 09/Game 345/FILE01.TXT"),
           "a member opens from its copy in \"Temporary Directory 1 for RetroRobaCiuki.zip\" below the Temp folder");
     check(file_is(opened, "Ciuki Amiga 09 345 01\r\n"), "the opened copy holds the member's bytes");
+    {   /* round 2, lead decision 2: the opened copy is read-only (XP); the next open clears it and replaces the copy */
+        char p[FM_PATH + 64]; struct stat st;
+        check(!host(opened, p) && !stat(p, &st) && !(st.st_mode & 0222), "the opened member's copy is read-only");
+    }
     before = opens; op_open("FILE01.TXT"); wait_open(before); settle();
     check(opens == before + 1 && file_is(opened, "Ciuki Amiga 09 345 01\r\n"), "opening the member again replaces its copy");
+    {
+        char p[FM_PATH + 64]; struct stat st;
+        check(!host(opened, p) && !stat(p, &st) && !(st.st_mode & 0222) && !strstr(opened, "Temporary Directory 2"),
+              "the read-only copy was replaced in the same Temp folder (its attribute cleared first, as FAT refuses to delete it)");
+    }
+    zip_out_checks();
     /* leaving the archive and coming back: the kept index serves the root too */
     (void)measure("leave the archive (My Documents)", op_navigate, "/Documents", "/Documents");
     struct result zip_again = measure("open RetroRobaCiuki.zip again", op_navigate, "zip:/Documents/RetroRobaCiuki.zip|", "zip:/Documents/RetroRobaCiuki.zip|");
@@ -416,6 +624,31 @@ int main(int argc, char **argv)
         settle();
     }
 
+    /* 5b. round 2: 4,000-row folders (an archive and a disk folder) redraw and revisit in one frame; the list draws only
+     * the visible rows (virtual, as the Windows ListView in owner-data mode) and every key or wheel step is one frame. */
+    check(app.rows_lazy, "a 4,000-row archive folder is a virtual list (only the shown rows are formatted)");
+    large_folder_steps("flat4000.zip, 4,000 rows");
+    struct result card = measure("navigate My Documents\\Card (cold, 4,000 rows)", op_navigate, "/Documents/Card", "/Documents/Card"); no_writes(&card);
+    target(&card, 100000.0, "cold folder of 4,000 rows (reported against the 100 ms cold goal)");
+    check(app.model.count == 4000 && app.rows_lazy, "the 4,000-entry disk folder is listed completely as a virtual list");
+    large_folder_steps("Card, 4,000 rows");
+    (void)measure("leave Card (My Documents)", op_navigate, "/Documents", "/Documents");
+    struct result card_again = measure("Back to My Documents\\Card (revisit, 4,000 rows)", op_command, (void *)(intptr_t)C_BACK, "/Documents/Card"); no_writes(&card_again);
+    check(card_again.at_click && card_again.cached, "a 4,000-row disk folder's revisit is served from the folder cache (cached=1)");
+    target(&card_again, T23_FRAME_US, "a 4,000-row folder revisits in one frame");
+    (void)measure("leave Card again (My Documents)", op_navigate, "/Documents", "/Documents");
+    struct result flat_back = measure("open flat4000.zip a third time (4,000 rows)", op_navigate, "zip:/Documents/flat4000.zip|", "zip:/Documents/flat4000.zip|");
+    check(flat_back.at_click && flat_back.cached, "the 4,000-member archive folder's revisit is served at the click");
+    target(&flat_back, T23_FRAME_US, "a 4,000-row archive folder revisits in one frame");
+    printf("SUMMARY large_step_worst_ms=%.1f\n", step_worst / 1000.0);
+    {   /* round 2: no listing empties the file-icon cache; an association changed elsewhere refreshes that type only */
+        struct du_file_icon_stats now; du_file_icons_snapshot(&now);
+        printf("PERF icon-cache invalidations=%u scoped=%u scoped_entries=%u association_changes=%llu\n", now.invalidations - icons_before.invalidations,
+               now.scoped - icons_before.scoped, now.scoped_entries - icons_before.scoped_entries, (unsigned long long)fm_association_changes());
+        check(now.invalidations == icons_before.invalidations && now.scoped == icons_before.scoped + 1 && fm_association_changes() == 1,
+              "no folder visit, revisit or archive move refreshed the file-icon cache (whole or scoped) but for the one association edit");
+    }
+
     /* 6. The settings record: no visit wrote it; the close does not wait for it; it is written once, behind, after
      * the window has gone (files_destroy, as files.c calls it when du_run returns). */
     char record[FM_PATH + 64]; assert(!host("/system/settings/files.navigation", record));
@@ -437,6 +670,7 @@ int main(int argc, char **argv)
         printf("PERF close settings-save writes=%u write_kib=%llu syncs=%u renames=%u\n", io_ui.writes, (unsigned long long)(io_ui.write_bytes / 1024), io_ui.syncs, io_ui.renames);
     }
     files_zip_cache_clear();
+    fm_registry_exchange = NULL; wr_destroy(&registry);
     printf("%s explorerperf twin (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return argc > 2 && !strcmp(argv[2], "--strict") ? !!failures : 0;
 }

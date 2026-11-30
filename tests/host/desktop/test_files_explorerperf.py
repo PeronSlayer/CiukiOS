@@ -29,6 +29,8 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 SOURCES = ["tests/host/desktop/files_explorerperf_test.c", "apps/files/model.c", "apps/files/transfer.c", "apps/files/vfs.c",
            "apps/files/smb_client.c", *TOOLKIT, "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c",
            "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"]
+# round 2: the registry service answers HKCR (file types), built as its own host tests build it (no replay header)
+REGISTRY = ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
 OWNER_SIZE = 797 * 1000 * 1000   # the owner's RetroRobaCiuki.zip: 797 MB, 3,997 members
 
 
@@ -136,25 +138,27 @@ def build_and_run(*args):
         env.pop("USERPROFILE", None)
         # The ZIP reader and minizip/zlib build as the consumer tests build them (no replay header), one at a time.
         objects = []
-        for source in [ROOT / "apps/files/zip.c", *sorted((ROOT / "sdk/libzip").glob("*.c"))]:
+        for source in [ROOT / "apps/files/zip.c", *sorted((ROOT / "sdk/libzip").glob("*.c")), *(ROOT / r for r in REGISTRY)]:
             obj = folder / (source.stem + ".zo"); objects.append(str(obj))
             subprocess.run(["nice", "-n", "19", "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L", "-DUSE_FILE32API",
-                            "-I", str(ROOT / "src/kernel/include"), "-c", str(source), "-o", str(obj)], check=True, env=env)
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/win32/include"), "-c", str(source), "-o", str(obj)], check=True, env=env)
         subprocess.run(["nice", "-n", "19", "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                         "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/files"), "-I", str(folder / "include"),
-                        "-I", str(ROOT / "src/kernel/include"), *ICONS.defines(), *(str(ROOT / s) for s in SOURCES), *objects,
+                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/win32/include"), *ICONS.defines(), *(str(ROOT / s) for s in SOURCES), *objects,
                         "-lpthread", "-o", str(binary)], check=True, env=env)
         log = folder / "stderr.log"
         with open(log, "w") as err:
             result = subprocess.run(["nice", "-n", "19", str(binary), temp, *args], env=env, stdout=subprocess.PIPE, stderr=err, text=True, timeout=600)
         records = log.read_text(errors="replace")[-400000:]   # bounded: the [files] records of one window
-        return result, records
+        with open(log, errors="replace") as lines:   # round 2: the few icon-types / zip-stage records, from the whole log
+            special = [l for l in lines if "] icon-types " in l or "] zip-stage " in l][:64]
+        return result, records, "".join(special)
 
 
 class FilesExplorerPerfTests(unittest.TestCase):
     def test_t23_twin(self):
-        result, records = build_and_run("--strict")
+        result, records, special = build_and_run("--strict")
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout[-6000:] + records[-3000:])
         self.assertIn("PASS explorerperf twin (0 failures)", result.stdout)
@@ -170,7 +174,14 @@ class FilesExplorerPerfTests(unittest.TestCase):
         self.assertGreater(sum(c == "1" for _, c, _, _ in folder), 8, records[-3000:])
         saves = re.findall(r"\[files\] settings-save pid=\d+ reason=(\w+) bytes=(\d+) writes=(\d+) syncs=(\d+)", records)
         self.assertEqual([(r, s) for r, _, _, s in saves], [("close", "0")], records[-3000:])
-        print("FOLDER-IO RECORDS", len(io), "FOLDER RECORDS", len(folder), "cached", sum(c == "1" for _, c, _, _ in folder))
+        # round 2: one scoped icon refresh (the .avi registration another program changed), never a whole-cache one;
+        # every copy out of the archive (two Ctrl+C, Copy To, a drag) recorded without an error
+        icons = re.findall(r"\[files\] icon-types pid=\d+ ext=\.?(\w+) scope=(\w+)", special)
+        self.assertEqual(icons, [("avi", "type")], records[-3000:])
+        stages = re.findall(r"\[files\] zip-stage pid=\d+ purpose=([\w-]+) items=(\d+) error=(\d+) worker_us=\d+", special)
+        self.assertEqual([(p, e) for p, _, e in stages], [("copy", "0"), ("copy", "0"), ("copy-to", "0"), ("drag", "0")], records[-3000:])
+        print("FOLDER-IO RECORDS", len(io), "FOLDER RECORDS", len(folder), "cached", sum(c == "1" for _, c, _, _ in folder),
+              "ICON-TYPES", icons, "ZIP-STAGE", stages)
 
 
 if __name__ == "__main__":

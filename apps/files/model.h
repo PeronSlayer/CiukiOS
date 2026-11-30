@@ -134,6 +134,21 @@ struct fm_shell_item {
     unsigned folder;             /* target expands in the folder tree */
 };
 typedef int (*fm_shell_emit)(void *, const struct fm_shell_item *);
+/* fx-explorerperf round 2: the items behind a listing, kept compact. A struct fm_shell_item is 5,192 bytes; a
+ * compressed folder of 4,000 members kept 20 MB of them, copied them for every media scan and compared them at every
+ * revalidation. A listing stores one record per item (its texts as offsets into one pool; a text equal to the
+ * previous item's is shared, offset 0 is ""), and fm_entry_shell composes the item in a small ring of views. */
+enum { FM_SHELL_NAME, FM_SHELL_TARGET, FM_SHELL_PROGRAM, FM_SHELL_ARGUMENT, FM_SHELL_ICON = FM_SHELL_ARGUMENT + FM_SHELL_ARGS,
+       FM_SHELL_TYPE, FM_SHELL_COMMENT, FM_SHELL_TEXTS };
+struct fm_shell_record { uint32_t text[FM_SHELL_TEXTS]; unsigned rank, folder; };
+struct fm_shells { struct fm_shell_record *record; char *pool; unsigned count, capacity; uint32_t used, size, recent[FM_SHELL_TEXTS][2]; };
+#define FM_SHELL_VIEWS 4u
+struct fm_shell_views { unsigned next; struct fm_shell_item item[FM_SHELL_VIEWS]; };
+void fm_shells_free(struct fm_shells *);
+int fm_shells_add(struct fm_shells *, const struct fm_shell_item *);   /* 0 or -errno; the record is the last one */
+int fm_shells_dup(struct fm_shells *to, const struct fm_shells *from);
+int fm_shells_same(const struct fm_shells *, const struct fm_shells *);
+size_t fm_shells_bytes(const struct fm_shells *);
 /* One provider per virtual folder family. claims: 1 when list answers for
  * this location; augment: list adds items before the file system listing of
  * a real folder (the Desktop's My Computer, Network Neighborhood...). list
@@ -149,6 +164,8 @@ struct fm_model;
 int fm_is_namespace(const char *path); /* one of the junctions above, beneath one, or a "//NAME" server */
 int fm_namespace_claim(const struct fm_model *, const char *path, int *augment);
 const struct fm_shell_item *fm_entry_shell(const struct fm_model *, unsigned index);
+/* fx-explorerperf round 2: one text (FM_SHELL_NAME...) of an entry's item without composing it; NULL: not an item */
+const char *fm_entry_shell_text(const struct fm_model *, unsigned index, unsigned field);
 /* G7: private Files search criteria, never a public ABI record. */
 struct fm_search_query {
     char named[FM_NAME], containing[256], look_in[FM_PATH], type[80];
@@ -184,7 +201,8 @@ struct fm_model {
     /* fx-explorer: installed namespace providers (none in other programs
      * sharing this model) and the items behind the current listing. */
     struct fm_namespace namespaces[FM_NAMESPACES]; unsigned namespace_count;
-    struct fm_shell_item *shell; unsigned shell_count;
+    struct fm_shells shells; unsigned shell_count;   /* fx-explorerperf round 2: compact; shell_count == shells.count */
+    struct fm_shell_views *shell_views;              /* fm_entry_shell's answers; allocated with the first items */
     /* fx-bigfolders: optional progress of a plain folder's listing (fm_navigate, fm_history, fm_refresh): called
      * once FM_PROGRESS_FIRST entries are read and again each time the count has grown FM_PROGRESS_GROWTH times,
      * with the entries read so far (directory order, hidden items included, valid during the call only). Files'
@@ -327,6 +345,10 @@ int fm_navigate(struct fm_model *, const char *);
 /* filesperf, the folder cache: the model adopts a kept listing (see model.c). */
 int fm_navigate_adopt(struct fm_model *, const char *canonical, struct fm_entry *entries, unsigned count, int sorted);
 int fm_history_adopt(struct fm_model *, int delta, struct fm_entry *entries, unsigned count, int sorted);
+/* fx-explorerperf round 2: the same for a kept compressed folder (zip:...): its items are taken too (shells is
+ * emptied; on failure the caller still owns entries and shells). */
+int fm_navigate_adopt_shells(struct fm_model *, const char *canonical, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted);
+int fm_history_adopt_shells(struct fm_model *, int delta, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted);
 /* fx-bigfolders round 3: the Recycle Bin's first records while the rest is read (Files' partial listing): the model
  * shows FM_RECYCLE with these entries and records (both taken: freed by the model), sorted by the model's column. */
 int fm_navigate_adopt_bin(struct fm_model *, struct fm_entry *entries, unsigned count, struct rb_item *bin, unsigned bin_count);

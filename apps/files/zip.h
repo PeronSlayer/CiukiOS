@@ -23,6 +23,12 @@ void files_zip_cache_clear(void);
  * Folders do: it is extracted into "<temp>/Temporary Directory N for <archive name>/<member
  * path>" and out names that file, for the caller to open with its associated program. */
 int files_zip_open_member(const struct fm_vfs *, const char *member, const char *temp, char out[FM_PATH]);
+/* fx-explorerperf round 2: copy, Copy To and drag out of a compressed folder. names are items of the folder
+ * location (zip:<archive>|<folder>/); each is extracted with everything below it to
+ * "<temp>/Temporary Directory N for <archive name>/<folder>/<name>" (writable, the members' dates; an earlier
+ * copy there is replaced). paths (count strings, each FM_PATH bytes) and types ('F' or 'D' each) are the
+ * caller's to free. 0 or -errno; on failure nothing is returned. */
+int files_zip_stage(const struct fm_vfs *, const char *location, char *const *names, unsigned count, const char *temp, char ***paths, char **types);
 /* Destination must not exist. On failure remove only objects created here.
  * Success leaves an ordinary directory from which an installer can be run. */
 int files_zip_extract(const struct fm_vfs *, const char *, const char *);

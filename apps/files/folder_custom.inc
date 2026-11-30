@@ -228,7 +228,7 @@ static int customize_write(struct files_app *a, const char *folder, const char *
         uint32_t keep=meta.attributes&(CIUKI_ATTR_HIDDEN|CIUKI_ATTR_ARCHIVE);
         e=a->set_attributes(folder,keep|(empty ? 0u : CIUKI_ATTR_READONLY));
     }
-    if (!e) du_file_icons_invalidate();
+    if (!e) du_file_icons_invalidate_path(folder);   /* fx-explorerperf round 2: this folder's icon only (SHCNE_UPDATEITEM) */
     return e;
 }
 static int customize_accept(struct du_ui *u, int button, void *ctx)

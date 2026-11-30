@@ -4,6 +4,8 @@
 
 uint32_t (*fm_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
 extern void du_file_icons_invalidate(void) __attribute__((weak));
+extern void du_file_icons_invalidate_type(const char *) __attribute__((weak));   /* fx-explorerperf round 2 */
+extern void du_file_icons_invalidate_path(const char *) __attribute__((weak));
 
 static int op_read(const struct fm_vfs *fs, const char *path, uint8_t **out, unsigned limit, unsigned *used)
 {
@@ -1021,7 +1023,9 @@ int fm_link_update(const struct fm_vfs *fs,const char *path,const struct desk_la
         fm_link_identity(fs,after);
         unsigned n=desk_link_encode(after,bytes,DESK_LINK_BYTES);
         e=n ? op_publish(fs,path,bytes,n) : -EINVAL;
-        if (!e && du_file_icons_invalidate) du_file_icons_invalidate();
+        /* fx-explorerperf round 2: the edited shortcut only (SHCNE_UPDATEITEM), not every cached icon */
+        if (!e && du_file_icons_invalidate_path) du_file_icons_invalidate_path(path);
+        else if (!e && du_file_icons_invalidate) du_file_icons_invalidate();
     }
     free(current); free(bytes); return e;
 }
@@ -1317,12 +1321,44 @@ static int op_extension(const char *path,char out[64])
     for (unsigned i=0;p[i];i++) out[i]=(char)fold((uint8_t)p[i]);
     out[strlen(p)]=0; return 0;
 }
+/* fx-explorerperf round 2: the registration each extension had when a listing last read it (its class and type name,
+ * read below anyway). A listing used to empty the whole file-icon cache to notice association edits made elsewhere,
+ * so every program and shortcut icon of a folder was extracted again after each visit; now a type whose registration
+ * changed is refreshed, alone (SHCNE_ASSOCCHANGED scoped to that type), and an unchanged one keeps its icons. A
+ * registration Files itself changes still refreshes everything (fm_associate, fm_filetype_*). */
+#define FM_ASSOC_SEEN 256u
+static struct { pthread_mutex_t lock; struct { char ext[24]; uint64_t print; } seen[FM_ASSOC_SEEN]; unsigned next; uint64_t changes; }
+    fm_assoc = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static uint64_t assoc_print(const char *cls,const char *label,int known)
+{
+    uint64_t h=1469598103934665603ull;
+    for (const char *p=cls;*p;p++) h=(h^(uint8_t)*p)*1099511628211ull;
+    h=(h^0xffu)*1099511628211ull;
+    for (const char *p=label;*p;p++) h=(h^(uint8_t)*p)*1099511628211ull;
+    return h^(uint64_t)known;
+}
+/* 1 when ext was seen before with another registration (it is remembered with this one either way). */
+static int assoc_changed(const char *ext,uint64_t print)
+{
+    if (strlen(ext)>=sizeof(fm_assoc.seen[0].ext)) return 0;
+    pthread_mutex_lock(&fm_assoc.lock);
+    int changed=0; unsigned k=0;
+    for (;k<FM_ASSOC_SEEN && fm_assoc.seen[k].ext[0];k++) if (!strcmp(fm_assoc.seen[k].ext,ext)) break;
+    if (k<FM_ASSOC_SEEN && fm_assoc.seen[k].ext[0]) { changed=fm_assoc.seen[k].print!=print; fm_assoc.seen[k].print=print; }
+    else {
+        if (k==FM_ASSOC_SEEN) k=fm_assoc.next++%FM_ASSOC_SEEN;   /* full: the oldest slot in turn */
+        strcpy(fm_assoc.seen[k].ext,ext); fm_assoc.seen[k].print=print;
+    }
+    if (changed) fm_assoc.changes++;
+    pthread_mutex_unlock(&fm_assoc.lock);
+    return changed;
+}
+uint64_t fm_association_changes(void)
+{ pthread_mutex_lock(&fm_assoc.lock); uint64_t n=fm_assoc.changes; pthread_mutex_unlock(&fm_assoc.lock); return n; }
 /* One query per distinct extension per explicit scan, never per repaint. */
 void fm_registered_types(struct fm_entry *entries,unsigned count)
 {
     if (!fm_registry_exchange) return;
-    /* An explicit folder scan/Refresh observes external association edits. */
-    if(du_file_icons_invalidate)du_file_icons_invalidate();
     struct type_name { char extension[64],label[260]; int known; const char *interned; };
     unsigned capacity=count<128?count:128;
     if (!capacity) return;
@@ -1338,9 +1374,16 @@ void fm_registered_types(struct fm_entry *entries,unsigned count)
                 k=replace; replace=(replace+1)%capacity; memset(&cache[k],0,sizeof(cache[k]));
             } else used++;
             strcpy(cache[k].extension,ext);
-            char cls[260];
+            char cls[260]; cls[0]=0;
             if (!fm_registry_get(ext,"",cls,sizeof(cls)) && cls[0] && !strchr(cls,'\\') && !strchr(cls,'/')) {
                 cache[k].known=1; (void)fm_registry_get(cls,"",cache[k].label,sizeof(cache[k].label));
+            } else cls[0]=0;
+            /* fx-explorerperf round 2: an association edited elsewhere refreshes that type's icons only */
+            if (assoc_changed(ext,assoc_print(cls,cache[k].label,cache[k].known))) {
+                if (du_file_icons_invalidate_type) du_file_icons_invalidate_type(ext);
+                else if (du_file_icons_invalidate) du_file_icons_invalidate();
+                /* the trial log shows each refresh (one per changed type, never per listing) */
+                fprintf(stderr,"[files] icon-types pid=%u ext=%s scope=%s\n",(unsigned)getpid(),ext,du_file_icons_invalidate_type ? "type" : "all");
             }
         }
         if (!cache[k].interned) cache[k].interned=fm_type_intern(cache[k].label);   /* filesperf3: shared by every entry */
