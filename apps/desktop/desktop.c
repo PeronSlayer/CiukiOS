@@ -347,6 +347,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
+    /* fx-explorerperf round 3: a Files drag whose copies are still being extracted is read again (shell.c dnd_retry) */
+    if (d->shell && !d->power.state) { uint64_t retry=desk_shell_drag_retry_deadline(d); if (retry) loop_deadline(now,retry,&wait); }
     loop_deadline(now,mouse_registry_deadline(d),&wait);
     loop_deadline(now,endtask_registry_deadline(d),&wait);
     loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */

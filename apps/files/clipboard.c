@@ -28,7 +28,9 @@ static int native_path(char *s, char *out)
     for (s+=2;*s;s++) { if (n+1>=FM_PATH || *s=='\r' || *s=='\n') return -EINVAL; out[n++]=*s=='\\' ? '/' : *s; }
     out[n]=0; return 0;
 }
-int fm_system_clipboard_save(struct fm_model *m)
+/* token: 0 writes unconditionally; otherwise the clipboard sequence this model's promise left, and the write happens
+ * only while the clipboard still holds it (DESK_CLIP_EMPTY with a token is atomic: -EAGAIN once anything changed). */
+static int clipboard_write(struct fm_model *m, uint32_t token)
 {
     /* fx-bigfolders: CF_HDROP has no item count (DROPFILES: a double-null-terminated list); the buffer doubles, so
      * Select All of a 50,000-item folder is not 50,000 reallocations of a growing block. */
@@ -50,7 +52,8 @@ int fm_system_clipboard_save(struct fm_model *m)
     if (!e) { format=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (format<0) e=format; }
     if (!e) e=du_clip_open();
     if (!e) {
-        e=du_clip_empty();
+        if (token) { e=du_clip_empty_if(token); if (e==-EAGAIN) e=-ESTALE; }
+        else e=du_clip_empty();
         if (!e && m->clipboard_count) {
             desk_put32(data,20); desk_put32(data+16,1); data[n]=data[n+1]=0;
             e=du_clip_put(DESK_CF_HDROP,data,n+2);
@@ -64,15 +67,60 @@ int fm_system_clipboard_save(struct fm_model *m)
     }
     free(data); return e;
 }
+int fm_system_clipboard_save(struct fm_model *m) { m->clipboard_pending=0; m->clipboard_promise=0; return clipboard_write(m,0); }
+/* fx-explorerperf round 3: delayed rendering (model.h fm_clipboard_promise). du_clip_delay needs a producer: the files
+ * are published by the copy itself when it ends (fm_clipboard_publish), so a render request finds nothing to do;
+ * a reader that asks for CF_HDROP anyway waits up to the desktop's render limit, as a WM_RENDERFORMAT request. */
+static void promise_producer(void *ctx, unsigned event, unsigned format) { (void)ctx; (void)event; (void)format; }
+int fm_system_clipboard_promise(struct fm_model *m, uint32_t token)
+{
+    int marker=du_clip_register(FM_CLIP_PENDING); if (marker<0) return marker;
+    int effect=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (effect<0) return effect;
+    du_clip_producer_bind(promise_producer,NULL);
+    int e=du_clip_open(); if (e) return e;
+    e=du_clip_empty();
+    if (!e) e=du_clip_delay(DESK_CF_HDROP);
+    unsigned char b[4];
+    if (!e) { desk_put32(b,5); e=du_clip_put(effect,b,4); }   /* DROPEFFECT_COPY | DROPEFFECT_LINK, as a Copy's */
+    if (!e) { desk_put32(b,token); e=du_clip_put(marker,b,4); }
+    struct desk_clip_wire close_request={.op=DESK_CLIP_CLOSE},reply; void *unused=NULL;
+    int closed=du_clip_call(&close_request,NULL,&reply,&unused); free(unused);
+    if (!e) e=closed;
+    if (!e) { fm_clipboard_clear(m); m->clipboard_pending=1; m->clipboard_promise=m->clipboard_sequence=reply.sequence; }
+    return e;
+}
+int fm_system_clipboard_publish(struct fm_model *m)
+{
+    uint32_t token=m->clipboard_promise; m->clipboard_promise=0;
+    if (!token) return -ESTALE;
+    int e=clipboard_write(m,token);
+    if (!e) m->clipboard_pending=0;
+    return e;
+}
+int fm_system_clipboard_withdraw(struct fm_model *m)
+{
+    uint32_t token=m->clipboard_promise; m->clipboard_promise=0; m->clipboard_pending=0;
+    fm_clipboard_clear(m);
+    return token ? clipboard_write(m,token) : -ESTALE;   /* no item: the clipboard is emptied */
+}
 int fm_system_clipboard_load(struct fm_model *m)
 {
     struct desk_clip_wire query; int e=du_clip_query(&query); if (e) return e;
     /* fx-extractprogress: the periodic poll costs this one query while nothing changed. The desktop's
      * clipboard sequence is never 0 once used (clipstore.c), so an equal sequence is the content this model
      * already holds; a full load is about seven round trips to the desktop (register, open, get x2, query, close). */
-    if (query.sequence==m->clipboard_sequence) return 0;
+    if (query.sequence==m->clipboard_sequence) return m->clipboard_pending ? -EINPROGRESS : 0;
+    if (m->clipboard_promise && query.sequence!=m->clipboard_promise) m->clipboard_promise=0;   /* another copy replaced it */
     int present=0; for (unsigned i=0;i<query.count;i++) if (query.formats[i]==DESK_CF_HDROP) present=1;
-    if (!present) { fm_clipboard_clear(m); m->clipboard_sequence=query.sequence; return 0; }
+    if (!present) { fm_clipboard_clear(m); m->clipboard_pending=0; m->clipboard_sequence=query.sequence; return 0; }
+    /* fx-explorerperf round 3: a promise of an owner still connected (the desktop drops a disconnected owner's
+     * delayed formats): the files are still being extracted; no GET, which would wait for a render. */
+    if (query.bytes&DESK_CLIP_OWNER) {
+        int marker=du_clip_register(FM_CLIP_PENDING); if (marker<0) return marker;
+        for (unsigned i=0;i<query.count;i++) if (query.formats[i]==(unsigned)marker) {
+            fm_clipboard_clear(m); m->clipboard_pending=1; m->clipboard_sequence=query.sequence; return -EINPROGRESS;
+        }
+    }
     int effect=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (effect<0) return effect;
     e=du_clip_open(); if (e) return e;
     struct fm_model *next=calloc(1,sizeof(*next));
@@ -113,7 +161,7 @@ int fm_system_clipboard_load(struct fm_model *m)
     if (!e && !du_clip_get(effect,&move,&moves) && moves==4) next->cut=!!(desk_get32(move)&2);
     struct desk_clip_wire r; if (!e && !(e=du_clip_query(&r))) next->clipboard_sequence=r.sequence;
     int closed=du_clip_close(); if (!e) e=closed;
-    if (!e) { fm_clipboard_clear(m); m->clipboard=next->clipboard; m->clipboard_count=next->clipboard_count; m->cut=next->cut; m->clipboard_sequence=next->clipboard_sequence; next->clipboard=NULL; next->clipboard_count=0; }
+    if (!e) { fm_clipboard_clear(m); m->clipboard=next->clipboard; m->clipboard_count=next->clipboard_count; m->cut=next->cut; m->clipboard_sequence=next->clipboard_sequence; m->clipboard_pending=0; next->clipboard=NULL; next->clipboard_count=0; }
     if (next) { fm_clipboard_clear(next); free(next); }
     free(data); free(move); return e;
 }

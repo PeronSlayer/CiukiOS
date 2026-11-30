@@ -200,7 +200,8 @@ done:
     a->error=r;
     clock_gettime(CLOCK_MONOTONIC,&end);
     uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000ull+end.tv_nsec-begin.tv_nsec;
-    fprintf(stderr,"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\n",command,(unsigned long long)(ns/1000000),r);
+    if (command!=FA_DRAG_LOAD || r!=-EINPROGRESS)   /* fx-explorerperf round 3: a promise read again each 100 ms is not logged each time */
+        fprintf(stderr,"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\n",command,(unsigned long long)(ns/1000000),r);
 }
 static struct folder_action *action_new(struct desktop *d,int command)
 {

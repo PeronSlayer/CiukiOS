@@ -197,6 +197,10 @@ struct fm_model {
      * result_count slots, each NULL or owned; fm_result_paths_free releases them. */
     char **result_paths; unsigned result_count;
     uint32_t clipboard_sequence;
+    /* fx-explorerperf round 3: delayed rendering (a copy out of a compressed folder being extracted). pending: the
+     * clipboard holds such a promise (fm_clipboard_load answers -EINPROGRESS, the list is empty); promise: this
+     * model's own promise (the clipboard sequence it left, or the host file's token), 0 when none. */
+    int clipboard_pending; uint32_t clipboard_promise;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
     /* fx-explorer: installed namespace providers (none in other programs
      * sharing this model) and the items behind the current listing. */
@@ -206,9 +210,10 @@ struct fm_model {
     /* fx-bigfolders: optional progress of a plain folder's listing (fm_navigate, fm_history, fm_refresh): called
      * once FM_PROGRESS_FIRST entries are read and again each time the count has grown FM_PROGRESS_GROWTH times,
      * with the entries read so far (directory order, hidden items included, valid during the call only). Files'
-     * worker shows a large folder's first rows from it while the rest is read (fill progressively); nonzero
+     * worker shows a large folder's first rows from it while the rest is read (fill progressively); negative
      * stops the listing with that error. NULL: none (fm_init). Round 3: the Recycle Bin's listing too; bin is then its
-     * records (entries[i].bin - 1 indexes it; NULL for a folder). */
+     * records (entries[i].bin - 1 indexes it; NULL for a folder). fx-explorerperf round 3: for a folder, a positive
+     * answer means "not yet": the callback is called again when the listing has that many entries. */
     int (*progress)(void *ctx, const char *path, const struct fm_entry *entries, unsigned count, const struct rb_item *bin);
     void *progress_ctx;
 };
@@ -403,6 +408,17 @@ void fm_clipboard_clear(struct fm_model *);
 int fm_clipboard_consume(struct fm_model *);
 int fm_clipboard_save(struct fm_model *);
 int fm_clipboard_load(struct fm_model *);
+/* fx-explorerperf round 3: delayed rendering, as the Windows clipboard's (SetClipboardData with no data, rendered on
+ * request: WM_RENDERFORMAT) and the XP shell data object's. A Copy out of a compressed folder takes the clipboard at
+ * once with a promise: CF_HDROP delayed, Preferred DropEffect copy and FM_CLIP_PENDING (the host file: "P <token>").
+ * Every reader (fm_clipboard_load) then answers -EINPROGRESS without asking for the data, with m->clipboard_pending
+ * set and the list empty: a Paste waits for the files instead of pasting the previous clipboard. publish writes the
+ * files (m->clipboard) in place of the promise, -ESTALE when the clipboard changed meanwhile (nothing written);
+ * withdraw empties the clipboard when the promise is still there (a cancelled or failed copy). token: nonzero. */
+#define FM_CLIP_PENDING "CiukiOS Delayed File Copy"
+int fm_clipboard_promise(struct fm_model *, uint32_t token);
+int fm_clipboard_publish(struct fm_model *);
+int fm_clipboard_withdraw(struct fm_model *);
 int fm_view_load(struct fm_model *, int *attributes);
 /* fx-sshchk round 5: fm_view_load that also says where the values came from:
  * *registry 1 when the user's registry answered (it held them, or files.view
@@ -456,6 +472,13 @@ int fm_drop_check(char *const *sources, unsigned count, const char *destination,
  * file, never the shared clipboard. types[i] is 'D' folder or 'F' other. */
 int fm_drag_save(const struct fm_vfs *, char *const *paths, const char *types, unsigned count);
 int fm_drag_load(const struct fm_vfs *, char ***paths, char **types, unsigned *count);
+/* fx-explorerperf round 3: the data object of a drag out of a compressed folder whose copies are still being
+ * extracted: "P <token>" until fm_drag_save replaces it with the items. fm_drag_load answers -EINPROGRESS for it (the
+ * desktop keeps the drag loading and reads it again; a drop made meanwhile is made when the items arrive).
+ * withdraw removes it when it is still that promise (a cancelled or failed copy: the drag ends). */
+int fm_drag_save_pending(const struct fm_vfs *, uint32_t token);
+int fm_drag_publish(const struct fm_vfs *, uint32_t token, char *const *paths, const char *types, unsigned count);   /* -ESTALE: no longer that promise */
+int fm_drag_withdraw(const struct fm_vfs *, uint32_t token);
 void fm_drag_free(char **paths, char *types, unsigned count);
 
 /* ---- G2: the Windows 98 Recycle Bin (recycle.inc, compiled into model.c) ----

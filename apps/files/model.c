@@ -541,7 +541,10 @@ static int collect(const char *name, const struct fm_meta *meta, void *ctx)
     if (!(e->name = fm_entries_name(l->entries, name))) { l->count--; return -ENOMEM; }
     if (l->progress && l->count >= l->next_progress) {
         l->next_progress = l->count > FM_LISTING_MAX / FM_PROGRESS_GROWTH ? FM_LISTING_MAX : l->count * FM_PROGRESS_GROWTH;
-        return l->progress(l->progress_ctx, l->path, l->entries, l->count, NULL);
+        int r = l->progress(l->progress_ctx, l->path, l->entries, l->count, NULL);
+        /* fx-explorerperf round 3: a positive answer is "not yet: again at that count" (model.h) */
+        if (r > 0) { l->next_progress = (unsigned)r > l->count ? (unsigned)r : l->count + 1; return 0; }
+        return r;
     }
     return 0;
 }

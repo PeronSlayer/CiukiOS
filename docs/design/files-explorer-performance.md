@@ -293,3 +293,120 @@ ms at 7.46 ns/B) and, in the twin, often the worker's revalidation result as wel
 the first turn and `same_listing` compares the 4,000 entries on the UI thread (some 5 ms of T23 time); on the T23
 that answer comes after the directory read of 4,000 entries (8 ms or more), in a later frame. An 8-row folder after
 a 4,000-row one pays the same repaint (13.9-17.2 ms). Runs vary by a few milliseconds (host CPU x 32).
+
+## Round 3 (2026-11-30, lead decisions of 15:10)
+
+Lead decisions on round 2: the 2,048-row virtual-list bound, the extracted copies left in Temp (as XP), the 3.3 MB
+folder cache and the icon refresh scope (change notification or the next session) are accepted; the lead merges the
+overlap with fx-explorerkeys. Round 3 items: a copy or drag out of a compressed folder as Windows XP does it (the
+standard copy dialog with Cancel; a Paste or drop made before the extraction ends waits for it, delayed rendering,
+instead of using the old clipboard; Cancel removes only the partial copies); the 4,000-row return trip compared on the
+worker so the list is painted once; where a cold 4,000-row folder's 258-301 ms go, and what Explorer would not do.
+
+### Sources (round 3)
+
+* Microsoft Learn, [Clipboard Operations, "Delayed Rendering"](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations):
+  a window places a format with a NULL handle (SetClipboardData) and renders it only when a program asks for it; the
+  system then sends the owner [WM_RENDERFORMAT](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderformat)
+  (the owner must not open the clipboard: the requester holds it); before the owner goes it gets
+  [WM_RENDERALLFORMATS](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats) and must open the
+  clipboard and check that it is still the owner before it writes.
+* Microsoft Learn, [OleSetClipboard](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-olesetclipboard):
+  the formats of a data object put on the clipboard are offered with delayed rendering (the shell's data objects,
+  XP's compressed folders included, render their files when asked).
+* Microsoft Learn, [IDataObjectAsyncCapability](https://learn.microsoft.com/en-us/windows/win32/api/shldisp/nn-shldisp-idataobjectasynccapability)
+  (formerly IAsyncOperation) and [Handling Shell Data Transfer Scenarios](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios):
+  a drop target extracts a data object's data after IDropTarget::Drop, on its primary thread by default; a source that
+  supports it lets the target extract on a background thread instead (a long extraction must not hold the target's UI).
+* Microsoft Learn, [IProgressDialog](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nn-shlobj_core-iprogressdialog)
+  (fx-extractprogress's source): the shell's copy progress dialog with Cancel (HasUserCancelled).
+* Microsoft Learn, [SFVM_BACKGROUNDENUM](https://learn.microsoft.com/en-us/windows/win32/shell/sfvm-backgroundenum)
+  (Windows 2000 and later): enumeration on a background thread is something a folder asks its view for; otherwise the
+  view is filled when the folder's enumeration ends. Windows 98's view had no such message.
+* Microsoft KB 306531 (round 1): a file taken out of a compressed folder is an uncompressed copy.
+
+### Decisions and what changed (round 3)
+
+1. **The copy dialog with Cancel** (`apps/files/zip_stage.inc`, `zip.c`). The extraction of a Copy, Copy To or drag
+   reports the whole selection's files and bytes (the kept member index sums the sizes below each item) and each
+   member's size (new optional `member` callback of `struct files_zip_progress`); the window shows the standard copy
+   dialog (`fm_progress_dialog`, "Copying...", From: the folder inside the archive, To: the Temp folder) after the
+   delay every copy waits (`progress_delay_ns`, one second), redrawn at most every 250 ms, with Cancel
+   (`D_ZIP_STAGE` 7466). Cancel is polled before every member and every written chunk; `files_zip_stage` then removes
+   only what that request created (every file it wrote, the unfinished one included, and every folder it made, newest
+   first); earlier copies in other Temp folders, opened members and anything else in the Temp folder stay. A failure
+   removes the same. Closing the window cancels a request in flight the same way.
+2. **Delayed rendering of the clipboard** (`apps/files/clipboard.c`, `transfer.c`, `model.h`; libdeskui
+   `du_clip_empty_if`). Ctrl+C in a compressed folder takes the clipboard at once (`fm_clipboard_promise`): CF_HDROP
+   delayed (`du_clip_delay`), Preferred DropEffect copy and a registered marker, `FM_CLIP_PENDING` ("CiukiOS Delayed
+   File Copy", the promise's token). Every reader (`fm_clipboard_load`) of a promise whose owner is still connected
+   answers -EINPROGRESS without asking for the data and empties its list, so nothing pastes the previous clipboard:
+   * another Files window's Paste (or clipboard drop) waits (`paste_wait_*`: the status bar says "Extracting...", the
+     clipboard is asked again every 100 ms with one query) and pastes the files when they arrive; a later Paste
+     replaces the wait; a withdrawn promise ends it with nothing pasted and no error;
+   * the desktop's Paste waits in its copy job's "Preparing" phase (Cancel works; at most an hour; `folder.c`
+     `transfer_prepare`); a Cancel there ends the job as cancelled (`transfer.c`: FM_CANCELLED, not an error);
+   * the copy publishes its files in place of the promise (`fm_clipboard_publish`) only while the clipboard still
+     holds it: DESK_CLIP_EMPTY carries the promise's sequence (`du_clip_empty_if`), atomic in the store, so a newer
+     copy made meanwhile (here or elsewhere) is never overwritten (WM_RENDERALLFORMATS's "still the owner" check);
+   * a cancelled or failed copy empties the clipboard it promised (`fm_clipboard_withdraw`); an owner that ends loses
+     its delayed CF_HDROP in the desktop (clip_disconnect), which readers then see as an empty clipboard;
+   * the Paste toolbar button and menus are enabled for a promise.
+   Limitation: a program that asks for CF_HDROP itself during the extraction (a Win32 program, the clipboard viewer)
+   gets the desktop's render request answered only when the files arrive; it waits up to the desktop's render limit
+   (`DESK_CLIP_RENDER_NS`, 2 s) and then gets nothing, where Windows' WM_RENDERFORMAT waits for the owner.
+3. **A drag begins at once and a drop made meanwhile waits** (`zip_stage.inc`, `transfer.c`, desktop `shell.c`,
+   `shell.h`, `desktop.c`, `folder_async.inc`). The drag's data object is written as a promise ("P <token>",
+   `fm_drag_save_pending`) and DESK_DRAG_BEGIN is sent with the button still held. The desktop's existing loading phase
+   (fx-deskicons) reads the object again every 100 ms (`DESK_DRAG_RETRY_NS`; `fm_drag_load` answers -EINPROGRESS; a
+   loop deadline wakes it; the per-read storage record is not logged for a promise). When the items arrive
+   (`fm_drag_publish`) the drag starts with them; a release made meanwhile over the desktop is the drop, made at the
+   release point (as fx-deskicons' early release), and over another Files window it is a DRAG_DROP with the copy effect
+   (the target checks the point itself). A drag whose data object was a promise copies (source effects COPY): what
+   comes out of a compressed folder is a copy (KB 306531). A cancelled or failed copy removes the object
+   (`fm_drag_withdraw`) and the drag ends. The drag image appears when the items are ready.
+4. **The return trip is compared on the worker** (`app.c`). The worker computes an identity print of every listing of
+   256 rows or more (`listing_identity`: names, metadata, file types (interned pointers), namespace items and a
+   compressed folder's item bytes, order-independent; about 6 ms of the T23's worker for 4,000 rows, never on the UI
+   path). The print is kept with the shown listing and moves with it into and out of the folder cache. A revalidation
+   compares the folder it read with it on the worker (`s->unchanged`); the UI thread then neither runs `same_listing`
+   nor repaints: the publication marks the update `list_kept`, so `shadow_damage` does not force the list; the places
+   panel is repainted only when its items change (`places_signature`); `background_publish` repaints the list only
+   when the folder's background changed and otherwise keeps the picture shown (it repainted at every publication, also
+   with no background at all). An unchanged
+   4,000-row revalidation now leaves nothing to repaint (dirty 0, no update region).
+5. **The cold 4,000-row folder** (`app.c` `scan_progress`, `model.c` `collect`; the twin). Measured: of the 258-301 ms
+   the round-2 twin reported, some 200 ms were the twin itself: the host lists a directory with one `lstat` per entry
+   (kernel time, multiplied by the CPU factor as T23 CPU) where the guest's FAT directory read returns each entry's
+   metadata (`CIUKI_DIRENT_METADATA`, `vfs.c`) and the twin already charges every entry at the T23's directory rate.
+   The twin now takes the host's own file-call time out of the CPU (its directory read is timed as a whole, then the
+   entries are handed to the listing untimed) and prints the raw figure beside it. Of the rest, what Explorer would not
+   do: a partial listing of the first 2,048 entries (copied, typed and sorted on the worker), painted, and the complete
+   listing merged into it on the UI thread (14.6 ms and 11.8 ms of the T23's UI). Explorer shows a local folder when its
+   enumeration ends (background enumeration is a folder's opt-in, SFVM_BACKGROUNDENUM). A partial listing is now
+   published only once the read has taken longer than the Loading grace (`FILES_LOADING_GRACE_NS`, 100 ms; the clock is
+   looked at every 512 entries: a positive answer of the progress callback means "not yet"); a slower read (CD, network,
+   50,000 entries) still fills progressively, the Recycle Bin's partial listings are unchanged.
+6. **Records**: `[files] zip-stage ... files=<n> bytes=<n> promise=<0|1> shown=<0|1>` (round-2 fields first);
+   `[files] paste-wait pid=<pid> state=start` and `state=end error=<e> items=<n>`; `[files] folder-io ...` gains, at
+   its end, `unchanged=<0|1>` (the worker found a revalidated listing unchanged: no comparison, no repaint on the UI)
+   and `partials=<n>` (partial listings shown before the folder's rows; 0 for a folder read within the grace).
+
+### T23 model, round 3 (twin `tests/host/desktop/files_explorerperf_test.c`, the corrected CPU model; the two final runs)
+
+| operation | round 2 | round 3 | target |
+|---|---|---|---|
+| cold folder of 4,000 entries (disk) | 258-301 ms | 60.5-62.0 ms (raw 244-248: the host's per-entry stat); I/O 20.1, worker CPU 13.8, UI 26.6; no partial listing | <= 100 ms (reported) |
+| 4,000-row revisit, T23 order (click and its frame; the worker's answer later) | 14.4-21.4 ms (answer often in the frame) | 15.6-16.0 ms disk, 16.2-17.0 ms archive | one frame (at the bound) |
+| its revalidation's publication | some 5 ms compare + a second whole-list repaint | 1.2-2.8 ms, 0 px repainted, worker-compared (unchanged=1) | no second repaint |
+| 4,000-row revisit, round-2 measurement (answer may share the click's frame) | 14.4-21.4 ms | 17.4-22.0 ms (host noise x32 around the bound) | one frame (GAP at the bound) |
+| 4,000 rows: worst key, wheel, sort turn, type-ahead | 4.3-16.4 ms | 16.0 ms worst | one frame |
+| My Computer, window start | 87.8-113.9 ms | 99.3 and 115.3 ms (84-115 over the round's runs) | <= 100 ms (GAP in some runs) |
+| cold C:\ / 18 rows / 200 rows | 24 / 31-38 / 50 ms | 17.4 / 28.0 / 35.5 ms | <= 100 ms |
+| owner's archive: first open / every move | 161-165 / 7.4-10.4 ms | 162.3 / 6.9-9.7 ms | <= 500 ms / one frame |
+| flat 4,000-member archive / Zip64, first open | 207-269 / 89-95 ms | 219.1 / 92.0 ms | <= 500 ms |
+| copy out of an archive (Ctrl+C, folder Copy + Paste, Copy To, drag) | delivered | delivered, all with the clipboard or drag promise | works as a folder |
+| copy held mid-way: a reader / the dialog / a Paste elsewhere / Cancel / a drag | not possible | -EINPROGRESS / shown / waits, then pastes / partial copy removed, clipboard empty / begins at once | as XP |
+
+The 4,000-row revisit's floor is the frame itself: the whole list's render (about 7 ms of the T23's CPU) and its upload
+(239 kpx, 7.1 ms at 7.46 ns/B), toolkit and deskaccel work; the click is 1.5-4.4 ms.

@@ -54,6 +54,13 @@ static int simple(unsigned op)
 int du_clip_open(void) { return simple(DESK_CLIP_OPEN); }
 int du_clip_close(void) { return simple(DESK_CLIP_CLOSE); }
 int du_clip_empty(void) { int e=simple(DESK_CLIP_EMPTY); if (!e) memset(promises,0,sizeof(promises)); return e; }
+int du_clip_empty_if(uint32_t sequence)
+{
+    struct desk_clip_wire w={.op=DESK_CLIP_EMPTY,.token=sequence},r; void *out=NULL;
+    int e=du_clip_call(&w,NULL,&r,&out); free(out);
+    if (!e) memset(promises,0,sizeof(promises));
+    return e;
+}
 int du_clip_delay(unsigned f)
 {
     if (!producer) return -EINVAL;

@@ -27,8 +27,13 @@ int files_zip_open_member(const struct fm_vfs *, const char *member, const char 
  * location (zip:<archive>|<folder>/); each is extracted with everything below it to
  * "<temp>/Temporary Directory N for <archive name>/<folder>/<name>" (writable, the members' dates; an earlier
  * copy there is replaced). paths (count strings, each FM_PATH bytes) and types ('F' or 'D' each) are the
- * caller's to free. 0 or -errno; on failure nothing is returned. */
-int files_zip_stage(const struct fm_vfs *, const char *location, char *const *names, unsigned count, const char *temp, char ***paths, char **types);
+ * caller's to free. 0 or -errno; on failure nothing is returned.
+ * Round 3: progress (may be NULL; struct files_zip_progress below) reports the files and bytes of the whole
+ * selection as the copy dialog shows them; a cancel (-ECANCELED) or any failure removes only what this call
+ * created (the selection's partial copy: its files and the folders it made), nothing else. */
+struct files_zip_progress;
+int files_zip_stage(const struct fm_vfs *, const char *location, char *const *names, unsigned count, const char *temp,
+                    const struct files_zip_progress *progress, char ***paths, char **types);
 /* Destination must not exist. On failure remove only objects created here.
  * Success leaves an ordinary directory from which an installer can be run. */
 int files_zip_extract(const struct fm_vfs *, const char *, const char *);
@@ -42,6 +47,9 @@ struct files_zip_progress {
     void *ctx;
     void (*update)(void *ctx, unsigned files, unsigned total_files, uint64_t bytes, uint64_t total_bytes, const char *name);
     int (*cancelled)(void *ctx);
+    /* fx-explorerperf round 3, optional (files_zip_stage only): a member begins, with its uncompressed size (the copy
+     * dialog's "File: n of m bytes"). */
+    void (*member)(void *ctx, const char *name, uint64_t size);
 };
 int files_zip_extract_progress(const struct fm_vfs *, const char *, const char *, const struct files_zip_progress *);
 #endif

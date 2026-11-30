@@ -9,6 +9,9 @@ int du_clip_call(struct desk_clip_wire *, const void *, struct desk_clip_wire *,
 int du_clip_open(void);
 int du_clip_close(void);
 int du_clip_empty(void);
+/* fx-explorerperf round 3: EmptyClipboard only while the clipboard sequence is still `sequence` (-EAGAIN otherwise:
+ * another owner wrote since; nonzero sequence), as the store's DESK_CLIP_EMPTY token check does it atomically. */
+int du_clip_empty_if(uint32_t sequence);
 int du_clip_put(unsigned format, const void *, uint32_t);
 int du_clip_get(unsigned format, void **, uint32_t *);
 /* Producer callback: DESK_CLIP_RENDER (one format), DESTROY, or RELEASE

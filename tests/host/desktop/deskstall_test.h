@@ -446,6 +446,24 @@ static void captured_producer_case(const char *kind)
         stall_release(); stall_settle();
         assert(fake_lookup("/Documents/PersonalDesktop/Target/source.txt")<0);
         assert((fake_lookup(DESK_FOLDER "/Target/source.txt")>=0)==(strstr(kind,"stale")==NULL));
+    } else if (!strcmp(kind,"paste-promise")) {
+        /* fx-explorerperf round 3: another window's Copy out of a compressed folder is still being extracted (the
+         * clipboard holds its promise): the desktop's Paste waits for those files, in its job's Preparing phase, instead
+         * of pasting the previous clipboard; they are pasted when the copy publishes them. */
+        struct fm_model *other=calloc(1,sizeof(*other)); assert(other); fm_init(other,&fake_vfs);
+        other->clipboard=calloc(1,sizeof(char *)); other->clipboard[0]=strdup(DESK_FOLDER "/z.txt"); other->clipboard_count=1;
+        assert(!fm_clipboard_save(other)); assert(!fm_clipboard_promise(other,99));
+        d.sh.menu_owner=target; desk_menu_open(&d,SH_MENU_ICON,500,200); capture_menu_choose("Paste");
+        for (unsigned k=0;k<15;k++) { struct timespec pause={0,20000000}; nanosleep(&pause,NULL); d.now_ns=folder_clock(CLOCK_MONOTONIC); desk_folder_service(&d); }
+        assert(desk_folder_busy(&d) && fake_lookup(DESK_FOLDER "/Target/z.txt")<0);   /* waiting; the previous clipboard is not pasted */
+        stall_arm(); stall_wait_entered();   /* the job's next look at the clipboard holds while the files are published */
+        fake_create("/tmp/Temporary Directory 1 for a.zip",FM_DIR); fake_file("/tmp/Temporary Directory 1 for a.zip/zipped.txt",5,1);
+        fm_clipboard_clear(other); other->clipboard=calloc(1,sizeof(char *)); other->clipboard[0]=strdup("/tmp/Temporary Directory 1 for a.zip/zipped.txt"); other->clipboard_count=1;
+        assert(!fm_clipboard_publish(other));
+        stall_release(); stall_settle();
+        assert(fake_lookup(DESK_FOLDER "/Target/zipped.txt")>=0 && fake_lookup(DESK_FOLDER "/Target/z.txt")<0);
+        fm_destroy(other); free(other);
+        puts("PASS fx-explorerperf round 3 the desktop's Paste waits for a promised copy and pastes its files");
     } else if (!strncmp(kind,"paste-",6)) {
         command(DF_COPY,source-3); stall_settle();
         stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
@@ -792,6 +810,46 @@ static void deferred_drag_cases(void)
         int k=named("flick.txt"),gx,gy; assert(k>=3); dnd_cell(600-48,400-24,&gx,&gy);
         assert(d.sh.icons[k].box.x==gx && d.sh.icons[k].box.y==gy);
         puts("PASS fx-deskicons deferred Files drag: a release before the manifest is read drops at the release point");
+        stall_destroy();
+    }
+    /* fx-explorerperf round 3: a drag out of a compressed folder begins at once with a pending data object (its copies
+     * are still being extracted, fm_drag_save_pending): the drag stays loading and the object is read again every
+     * 100 ms; a release over the desktop meanwhile is the drop, made at its point when the items arrive, as a copy. */
+    for (unsigned cancelled=0;cancelled<2;cancelled++) {
+        stall_init(1024,768);
+        assert(!fm_drag_save_pending(&fake_vfs,4242));
+        fake_channel(57); int client=desk_add_client(&d,57); assert(client>=0);
+        d.clients[client].window=1; d.clients[client].minimized=2;
+        d.clients[client].pid=502; d.clients[client].window_id=125;
+        d.clients[client].version=DESK_SHELL_VERSION; d.clients[client].program=DESK_APP_FILES;
+        d.buttons=1; d.mouse_x=50; d.mouse_y=70; d.now_ns=folder_clock(CLOCK_MONOTONIC);
+        assert(!desk_shell_drag_begin(&d,client,1,1)); stall_settle();
+        assert(d.sh.dnd.loading && d.sh.dnd.promised && d.sh.dnd.retry_ns && !d.sh.dnd.active);
+        dnd_move(640,420);
+        d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+        assert(d.sh.dnd.loading && d.sh.dnd.released);
+        dnd_move(900,120);
+        for (unsigned k=0;k<3;k++) {   /* still extracting: read again, still loading */
+            d.now_ns=d.sh.dnd.retry_ns+1; desk_shell_tick(&d); stall_settle();
+            assert(d.sh.dnd.loading && d.sh.dnd.retry_ns);
+        }
+        if (cancelled) {   /* the copy is cancelled: the object goes and the drag ends, nothing is dropped */
+            assert(!fm_drag_withdraw(&fake_vfs,4242));
+            d.now_ns=d.sh.dnd.retry_ns+1; desk_shell_tick(&d); stall_settle();
+            assert(!d.sh.dnd.loading && !d.sh.dnd.active && named("zipped.txt")<0);
+            puts("PASS fx-explorerperf round 3 a pending Files drag whose copy is cancelled ends without a drop");
+        } else {
+            stall_guard=0; fake_create("/tmp/Temporary Directory 1 for zip.zip",FM_DIR); fake_file("/tmp/Temporary Directory 1 for zip.zip/zipped.txt",5,1); stall_guard=1;
+            char *paths[]={"/tmp/Temporary Directory 1 for zip.zip/zipped.txt"}; char types[]={'F'};
+            assert(!fm_drag_publish(&fake_vfs,4242,paths,types,1));
+            d.now_ns=d.sh.dnd.retry_ns+1; desk_shell_tick(&d); stall_settle();
+            for (unsigned i=0;i<200 && named("zipped.txt")<0;i++) { d.now_ns+=20000000ull; desk_folder_service(&d); stall_settle(); }
+            assert(!d.sh.dnd.active && !d.sh.dnd.loading && d.mouse_x==900 && d.mouse_y==120);
+            assert(fake_lookup(DESK_FOLDER "/zipped.txt")>=0 && fake_lookup("/tmp/Temporary Directory 1 for zip.zip/zipped.txt")>=0);   /* copied */
+            int k=named("zipped.txt"),gx,gy; assert(k>=3); dnd_cell(640-48,420-24,&gx,&gy);
+            assert(d.sh.icons[k].box.x==gx && d.sh.icons[k].box.y==gy);
+            puts("PASS fx-explorerperf round 3 a pending Files drag released on the desktop is copied there, at the release point, when its items arrive");
+        }
         stall_destroy();
     }
 }

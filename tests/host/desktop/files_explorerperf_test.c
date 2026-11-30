@@ -7,7 +7,8 @@
  *
  * The production Files controller, worker, ZIP reader and toolkit run natively over the fixtures the Python
  * runner wrote (test_files_explorerperf.py). Every VFS call, archive read and drive call is counted by thread;
- * host CPU converts to the T23 by the project's factor (32, files_perf_test.c), I/O at the T23 rates below.
+ * host CPU converts to the T23 by the project's factor (32, files_perf_test.c), I/O at the T23 rates below; round 3:
+ * the host's own file-call time is not CPU (io_count.host_ns), the raw figure is printed beside.
  *
  *   files_explorerperf_test <scratch> [--strict]
  * prints PERF, TARGET (the directive's goals: GAP when missed) and PASS/FAIL lines; --strict fails on a FAIL. */
@@ -46,7 +47,12 @@ static int failures;
 
 /* ---- counting VFS over the fixture root ---- */
 struct io_count { unsigned lists, entries, stats, opens, reads, writes, syncs, mkdirs, renames, unlinks, zip_reads, ioctls, autorun, space;
-                  uint64_t read_bytes, write_bytes, zip_bytes; };
+                  uint64_t read_bytes, write_bytes, zip_bytes, host_ns; };
+/* round 3: host_ns is the thread CPU the host spent inside the file calls themselves (system calls; for a directory
+ * listing, without the entries' callbacks). The T23 rates above already charge those calls as I/O, and the guest's
+ * FAT directory read returns each entry's metadata (CIUKI_DIRENT_METADATA, apps/files/vfs.c) where the host stats
+ * every entry: counted again as CPU x32 it charged a 4,000-entry listing some 100 ms twice. It is taken out of the
+ * CPU (raw figures are printed beside it). */
 static struct io_count io_ui, io_worker;
 /* The window's first listing: what the worker did before the window listed anything (app.listed), and its CPU at
  * its last call then; its later work (the details it fills after the rows) is not on the first rows' path. */
@@ -63,17 +69,52 @@ static int host(const char *path, char *out)
     int n = snprintf(out, FM_PATH + 64, "%s%s", root, path);
     return n < 0 || n >= FM_PATH + 64 ? -ENAMETOOLONG : 0;
 }
-struct emit_count { fm_emit emit; void *arg; };
-static int emit_counted(const char *name, const struct fm_meta *meta, void *arg)
-{ struct emit_count *e = arg; COUNT(entries, 1); return e->emit(name, meta, e->arg); }
+/* round 3: the worker's listing held at its start (the T23 order: the click's frame is drawn while the worker still
+ * reads the folder), so the twin measures the revalidation's publication as a turn of its own */
+static pthread_mutex_t list_gate_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t list_gate_cond = PTHREAD_COND_INITIALIZER;
+static int list_gate_armed, list_gate_held;
+static void list_gate_pass(void)
+{
+    if (pthread_equal(pthread_self(), ui_thread)) return;
+    pthread_mutex_lock(&list_gate_lock);
+    if (list_gate_armed) {
+        list_gate_held = 1; pthread_cond_broadcast(&list_gate_cond);
+        struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 30;
+        while (list_gate_armed && pthread_cond_timedwait(&list_gate_cond, &list_gate_lock, &until) != ETIMEDOUT) {}
+    }
+    pthread_mutex_unlock(&list_gate_lock);
+}
+#define HOST_IO(call) ({ uint64_t host_t0 = thread_cpu_ns(); __typeof__(call) host_r = (call); COUNT(host_ns, thread_cpu_ns() - host_t0); host_r; })
+/* The directory is read first (host I/O: the reads and the host's stat of every entry, timed as a whole) and its
+ * entries are then handed to the caller in the same order (its own work, not timed): no clock call per entry. */
+struct read_entry { char *name; struct fm_meta meta; };
+struct read_buffer { struct read_entry *v; unsigned count, capacity; int error; };
+static int read_one(const char *name, const struct fm_meta *meta, void *arg)
+{
+    struct read_buffer *b = arg;
+    if (b->count == b->capacity) {
+        unsigned cap = b->capacity ? b->capacity * 2 : 256; struct read_entry *v = realloc(b->v, cap * sizeof(*v));
+        if (!v) return -ENOMEM;
+        b->v = v; b->capacity = cap;
+    }
+    if (!(b->v[b->count].name = strdup(name))) return -ENOMEM;
+    b->v[b->count++].meta = *meta; return 0;
+}
 static int v_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
     char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(lists, 1);
-    struct emit_count e = {emit, arg};
-    return fm_native_vfs()->list(ctx, p, flags | FM_LIST_METADATA, emit_counted, &e);
+    list_gate_pass();
+    struct read_buffer b = {0};
+    r = HOST_IO(fm_native_vfs()->list(ctx, p, flags | FM_LIST_METADATA, read_one, &b));
+    COUNT(entries, b.count);
+    for (unsigned i = 0; !r && i < b.count; i++) r = emit(b.v[i].name, &b.v[i].meta, arg);
+    uint64_t t0 = thread_cpu_ns();
+    for (unsigned i = 0; i < b.count; i++) free(b.v[i].name);
+    free(b.v); COUNT(host_ns, thread_cpu_ns() - t0);
+    return r;
 }
 static int v_stat(void *ctx, const char *path, struct fm_meta *m)
-{ char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(stats, 1); return fm_native_vfs()->stat_path(ctx, p, m); }
+{ char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(stats, 1); return HOST_IO(fm_native_vfs()->stat_path(ctx, p, m)); }
 static int v_mkdir(void *ctx, const char *path)
 { char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(mkdirs, 1); return fm_native_vfs()->mkdir(ctx, p); }
 static int v_rename(void *ctx, const char *a, const char *b)
@@ -93,11 +134,11 @@ static int v_metadata(void *ctx, const char *path, const struct fm_meta *m)
 static int v_rmdir(void *ctx, const char *path)
 { char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; return fm_native_vfs()->rmdir(ctx, p); }
 static int v_open(void *ctx, const char *path, int create)
-{ char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(opens, 1); return fm_native_vfs()->open(ctx, p, create); }
+{ char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(opens, 1); return HOST_IO(fm_native_vfs()->open(ctx, p, create)); }
 static int v_read(void *ctx, int fd, void *b, unsigned n)
-{ int r = fm_native_vfs()->read(ctx, fd, b, n); COUNT(reads, 1); if (r > 0) COUNT(read_bytes, (unsigned)r); return r; }
+{ int r = HOST_IO(fm_native_vfs()->read(ctx, fd, b, n)); COUNT(reads, 1); if (r > 0) COUNT(read_bytes, (unsigned)r); return r; }
 static int v_write(void *ctx, int fd, const void *b, unsigned n)
-{ int r = fm_native_vfs()->write(ctx, fd, b, n); COUNT(writes, 1); if (r > 0) COUNT(write_bytes, (unsigned)r); return r; }
+{ int r = HOST_IO(fm_native_vfs()->write(ctx, fd, b, n)); COUNT(writes, 1); if (r > 0) COUNT(write_bytes, (unsigned)r); return r; }
 static int v_sync(void *ctx, int fd) { COUNT(syncs, 1); (void)ctx; (void)fd; return 0; }
 static int v_close(void *ctx, int fd) { return fm_native_vfs()->close(ctx, fd); }
 static const struct fm_vfs vfs = {NULL, v_list, v_stat, v_mkdir, v_rename, v_unlink, v_rmdir, v_open, v_read, v_write, v_sync, v_close,
@@ -128,6 +169,7 @@ static int remap_emit(void *ctx, const struct fm_shell_item *item)
 static int twin_zip_list(const char *location, fm_shell_emit emit, void *ctx, unsigned flags, struct files_zip_stats *stats)
 {
     char mapped[FM_PATH]; int error = map_location(location, mapped, sizeof(mapped)); if (error) return error;
+    list_gate_pass();
     struct remap r = {emit, ctx}; struct files_zip_stats local = {0};
     error = files_zip_list_ex(mapped, remap_emit, &r, flags, &local);
     if (pthread_equal(pthread_self(), ui_thread) && local.reads) { printf("FAIL the UI thread read an archive (%u reads)\n", local.reads); failures++; }
@@ -142,8 +184,35 @@ static int twin_zip_known(const char *location)
 { char mapped[FM_PATH]; return !map_location(location, mapped, sizeof(mapped)) && files_zip_known(mapped); }
 static int twin_zip_open(const struct fm_vfs *fs, const char *location, const char *temp, char *out)
 { char mapped[FM_PATH]; int error = map_location(location, mapped, sizeof(mapped)); return error ? error : files_zip_open_member(fs, mapped, temp, out); }
-static int twin_zip_stage(const struct fm_vfs *fs, const char *location, char *const *names, unsigned count, const char *temp, char ***paths, char **types)
-{ char mapped[FM_PATH]; int error = map_location(location, mapped, sizeof(mapped)); return error ? error : files_zip_stage(fs, mapped, names, count, temp, paths, types); }
+/* round 3: a gate inside the extraction holds it once `gate_after` members have been written, so the twin sees the
+ * state a long extraction is in (the clipboard's promise, the copy dialog, a Cancel, a drag begun at once). */
+static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t gate_cond = PTHREAD_COND_INITIALIZER;
+static int gate_armed, gate_open, gate_reached; static unsigned gate_after;
+struct gate_progress { const struct files_zip_progress *real; unsigned members; };
+static void gate_update(void *ctx, unsigned f, unsigned t, uint64_t b, uint64_t tb, const char *n)
+{ struct gate_progress *g = ctx; if (g->real && g->real->update) g->real->update(g->real->ctx, f, t, b, tb, n); }
+static int gate_cancelled(void *ctx) { struct gate_progress *g = ctx; return g->real && g->real->cancelled && g->real->cancelled(g->real->ctx); }
+static void gate_member(void *ctx, const char *name, uint64_t size)
+{
+    struct gate_progress *g = ctx;
+    if (g->real && g->real->member) g->real->member(g->real->ctx, name, size);
+    pthread_mutex_lock(&gate_lock);
+    if (gate_armed && g->members++ == gate_after) {
+        gate_reached = 1; pthread_cond_broadcast(&gate_cond);
+        struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 30;   /* bounded: a broken test never hangs */
+        while (!gate_open && pthread_cond_timedwait(&gate_cond, &gate_lock, &until) != ETIMEDOUT) {}
+    }
+    pthread_mutex_unlock(&gate_lock);
+}
+static void gate_arm(unsigned after) { pthread_mutex_lock(&gate_lock); gate_armed = 1; gate_open = gate_reached = 0; gate_after = after; pthread_mutex_unlock(&gate_lock); }
+static void gate_release(void) { pthread_mutex_lock(&gate_lock); gate_open = 1; gate_armed = 0; pthread_cond_broadcast(&gate_cond); pthread_mutex_unlock(&gate_lock); }
+static int twin_zip_stage(const struct fm_vfs *fs, const char *location, char *const *names, unsigned count, const char *temp,
+                          const struct files_zip_progress *progress, char ***paths, char **types)
+{
+    char mapped[FM_PATH]; int error = map_location(location, mapped, sizeof(mapped)); if (error) return error;
+    struct gate_progress g = {progress, 0}; const struct files_zip_progress wrapped = {&g, gate_update, gate_cancelled, gate_member};
+    return files_zip_stage(fs, mapped, names, count, temp, &wrapped, paths, types);
+}
 static unsigned drags, drag_button, drag_count;
 static int twin_drag_begin(struct files_app *a, int button, unsigned count) { (void)a; drags++; drag_button = (unsigned)button; drag_count = count; return 0; }
 /* round 2: the registry service (apps/w32srv) answers HKCR, so every listing reads the file types as on the guest */
@@ -236,7 +305,8 @@ static int icons_busy(void)
 { struct du_file_icon_stats s; du_file_icons_snapshot(&s); return s.queued > s.extracted + s.defaults + s.refused + s.stale; }
 static double factor = T23_CPU_SCALE;
 static double ui_us(const struct frame *f) { return f->cpu_ns / 1000.0 * factor + f->damage_px * 4.0 * T23_UPLOAD_NS_B / 1000.0; }
-struct result { const char *name; double first_us; int at_click, cached; struct io_count first_io; double worker_cpu_us; unsigned rows; double click_us, frame_us, frame_cpu_us; unsigned turns, frame_kpx; };
+struct result { const char *name; double first_us; int at_click, cached; struct io_count first_io; double worker_cpu_us; unsigned rows; double click_us, frame_us, frame_cpu_us; unsigned turns, frame_kpx;
+                double ui_cpu_us, raw_first_us; };
 static void settle(void)
 {
     for (unsigned i = 0, quiet = 0; i < 20000 && quiet < 3; i++) {
@@ -260,19 +330,28 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, co
     int shown = 0;
     for (unsigned i = 0; i < 20000 && !shown; i++) {
         if (worker_busy() || app.reading) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); }
+        unsigned partials_before = app.partial_revision; int filling_before = app.filling, reading_before = app.reading;
         struct frame f = turn(); start.cpu_ns += f.cpu_ns; start.damage_px += f.damage_px; start.renders += f.renders;
+        if (getenv("TRIP_PROFILE") && f.cpu_ns / 1000.0 * factor > 1000.0)   /* investigation aid: the turns over 1 ms of the T23 model */
+            printf("PROFILE turn %s #%u ui_ms=%.1f kpx=%u partial=%u->%u filling=%d->%d reading=%d->%d\n", name, r.turns, ui_us(&f) / 1000.0, f.damage_px / 1000,
+                   partials_before, app.partial_revision, filling_before, app.filling, reading_before, app.reading);
         if (!r.turns++) { r.frame_us = ui_us(&f); r.frame_cpu_us = f.cpu_ns / 1000.0 * factor; r.frame_kpx = f.damage_px / 1000; }   /* the first frame after the click (render and upload) */
         if (!app.loading && fm_same_path(app.model.path, expect) && (r.at_click || !app.reading)) shown = 1;
     }
     assert(shown);
-    pthread_mutex_lock(&io_lock); r.first_io = io_worker; pthread_mutex_unlock(&io_lock);
-    r.worker_cpu_us = (clock_ns(wclock) - w0) / 1000.0 * factor;
+    pthread_mutex_lock(&io_lock); r.first_io = io_worker; uint64_t ui_host_ns = io_ui.host_ns; pthread_mutex_unlock(&io_lock);
+    uint64_t worker_ns = clock_ns(wclock) - w0;
+    double raw_worker_us = worker_ns / 1000.0 * factor;
+    r.worker_cpu_us = (worker_ns > r.first_io.host_ns ? worker_ns - r.first_io.host_ns : 0) / 1000.0 * factor;   /* round 3: host file calls out */
+    double ui_host_us = ui_host_ns / 1000.0 * factor; if (ui_host_us > ui_us(&start)) ui_host_us = ui_us(&start);
     r.cached = app.folder_cached; r.rows = app.model.count;
-    r.first_us = ui_us(&start) + io_t23_us(&io_ui) + (r.at_click ? 0 : io_t23_us(&r.first_io) + r.worker_cpu_us);
+    r.first_us = ui_us(&start) - ui_host_us + io_t23_us(&io_ui) + (r.at_click ? 0 : io_t23_us(&r.first_io) + r.worker_cpu_us);
+    r.ui_cpu_us = ui_us(&start) - ui_host_us; r.raw_first_us = ui_us(&start) + io_t23_us(&io_ui) + (r.at_click ? 0 : io_t23_us(&r.first_io) + raw_worker_us);
     settle();
-    printf("PERF %s first_ms=%.1f at_click=%d cached=%d rows=%u click_ms=%.1f frame_ms=%.1f frame_cpu_ms=%.1f frame_kpx=%u turns=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu "
+    printf("PERF %s first_ms=%.1f raw_ms=%.1f ui_ms=%.1f at_click=%d cached=%d rows=%u click_ms=%.1f frame_ms=%.1f frame_cpu_ms=%.1f frame_kpx=%u turns=%u worker_io_ms=%.1f worker_cpu_ms=%.1f host_io_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu "
            "writes=%u syncs=%u renames=%u mkdirs=%u zip_reads=%u zip_kib=%llu ioctls=%u autorun=%u\n",
-           name, r.first_us / 1000.0, r.at_click, r.cached, r.rows, r.click_us / 1000.0, r.frame_us / 1000.0, r.frame_cpu_us / 1000.0, r.frame_kpx, r.turns, io_t23_us(&r.first_io) / 1000.0, r.worker_cpu_us / 1000.0,
+           name, r.first_us / 1000.0, r.raw_first_us / 1000.0, r.ui_cpu_us / 1000.0, r.at_click, r.cached, r.rows, r.click_us / 1000.0, r.frame_us / 1000.0, r.frame_cpu_us / 1000.0, r.frame_kpx, r.turns,
+           io_t23_us(&r.first_io) / 1000.0, r.worker_cpu_us / 1000.0, r.first_io.host_ns / 1000.0 * factor / 1000.0,
            r.first_io.lists, r.first_io.entries, r.first_io.stats, r.first_io.opens, (unsigned long long)(r.first_io.read_bytes / 1024),
            r.first_io.writes, r.first_io.syncs, r.first_io.renames, r.first_io.mkdirs, r.first_io.zip_reads, (unsigned long long)(r.first_io.zip_bytes / 1024),
            r.first_io.ioctls, r.first_io.autorun);
@@ -281,6 +360,42 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, co
 static void target(const struct result *r, double limit_us, const char *what)
 { printf("%s target %s first_ms=%.1f limit_ms=%.1f (%s)\n", r->first_us <= limit_us ? "PASS" : "GAP", r->name, r->first_us / 1000.0, limit_us / 1000.0, what); }
 static void check(int ok, const char *what) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); if (!ok) failures++; }
+/* round 3: a revisit as the T23 runs it. The click and its frame come first (the worker is held at its listing); then
+ * the worker's revalidation is published in a turn of its own: an unchanged listing must cost no repaint there. */
+struct trip { double click_frame_us, publish_us; unsigned publish_kpx, publish_renders; int cached, unchanged; };
+static struct trip measure_trip(const char *name, void (*op)(void *), void *arg, const char *expect)
+{
+    struct trip t = {0};
+    pthread_mutex_lock(&list_gate_lock); list_gate_armed = 1; list_gate_held = 0; pthread_mutex_unlock(&list_gate_lock);
+    uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+    op(arg);
+    struct frame f = {.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu};
+    struct frame g = turn(); f.cpu_ns += g.cpu_ns; f.damage_px += g.damage_px;
+    t.click_frame_us = ui_us(&f); t.cached = app.folder_cached && fm_same_path(app.model.path, expect) && !app.loading;
+    for (unsigned i = 0; i < 20000; i++) {   /* the worker reached its listing: let it go and wait for its answer */
+        pthread_mutex_lock(&list_gate_lock); int held = list_gate_held; pthread_mutex_unlock(&list_gate_lock);
+        if (held) break;
+        struct timespec pause = {0, 100000}; nanosleep(&pause, NULL);
+    }
+    pthread_mutex_lock(&list_gate_lock); list_gate_armed = 0; pthread_cond_broadcast(&list_gate_cond); pthread_mutex_unlock(&list_gate_lock);
+    for (unsigned i = 0; i < 20000; i++) {
+        struct files_worker *w = app.worker; pthread_mutex_lock(&w->lock); int ready = w->result != NULL; pthread_mutex_unlock(&w->lock);
+        if (ready) break;
+        struct timespec pause = {0, 100000}; nanosleep(&pause, NULL);
+    }
+    unsigned revalidated = app.revalidated_unchanged;
+    if (getenv("TRIP_PROFILE")) {   /* investigation aid: the publication run alone, and what it left to repaint */
+        uint64_t c0 = clock_ns(CLOCK_THREAD_CPUTIME_ID); scan_poll(&app); uint64_t c1 = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+        printf("PROFILE trip %s scan_poll_ms=%.2f dirty=%d update_regions=%u\n", name, (c1 - c0) / 1e6 * factor, ui.dirty, ui.update_count);
+    }
+    struct frame h = turn();
+    t.publish_us = ui_us(&h); t.publish_kpx = h.damage_px / 1000; t.publish_renders = h.renders;
+    t.unchanged = app.revalidated_unchanged != revalidated;
+    printf("PERF trip %s click_frame_ms=%.1f publish_ms=%.1f publish_kpx=%u publish_renders=%u cached=%d unchanged_on_worker=%d\n", name,
+           t.click_frame_us / 1000.0, t.publish_us / 1000.0, t.publish_kpx, t.publish_renders, t.cached, t.unchanged);
+    settle();
+    return t;
+}
 static void no_writes(const struct result *r)
 {
     char text[256]; snprintf(text, sizeof(text), "no write, sync or rename between the click and the rows: %s", r->name);
@@ -451,6 +566,97 @@ static void zip_out_checks(void)
            file_is("/Documents/Copied/Game 345/FILE05.TXT", "Ciuki Amiga 09 345 05\r\n"), file_is("/Documents/CopyTo/FILE04.TXT", "Ciuki Amiga 09 345 04\r\n"), drags);
 }
 
+/* round 3 (lead, 15:10): as Windows XP. (1) Ctrl+C takes the clipboard at once with a promise (delayed rendering):
+ * a reader during the extraction gets the promise, never the previous clipboard, and the files when they are ready;
+ * the standard copy dialog shows meanwhile. (2) A Paste in another window waits for that promise. (3) Cancel stops
+ * the copy and removes only what it created. (4) A drag begins at once; its data object becomes the items when ready. */
+static void wait_gate(void)
+{
+    for (unsigned i = 0; i < 20000; i++) {
+        pthread_mutex_lock(&gate_lock); int reached = gate_reached; pthread_mutex_unlock(&gate_lock);
+        if (reached) return;
+        struct timespec t = {0, 200000}; nanosleep(&t, NULL); (void)turn();
+    }
+    printf("FAIL the extraction never reached the gate\n"); failures++;
+}
+static void turns_for(unsigned ms) { for (unsigned i = 0; i < ms; i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); (void)turn(); } }
+static void cancel_dialog(void)
+{ du_dialog_close(&ui); struct du_event e = {.type = DU_EV_DIALOG, .id = D_ZIP_STAGE, .index = 0}; files_event(&ui, &e, &app); }
+static void zip_round3_checks(void)
+{
+    const char *game = "zip:/Documents/RetroRobaCiuki.zip|Amiga/Collection 09/Game 345/";
+    struct fm_model *other = calloc(1, sizeof(*other)), *owner = calloc(1, sizeof(*other)); assert(other && owner);
+    fm_init(other, &vfs); fm_init(owner, &vfs);
+    /* 1. the previous clipboard, then Ctrl+C held after one of two members */
+    owner->clipboard = calloc(1, sizeof(char *)); owner->clipboard[0] = strdup("/Documents/Movies/HOLIDAY.AVI"); owner->clipboard_count = 1;
+    assert(!fm_clipboard_save(owner)); fm_clipboard_clear(owner);
+    assert(!files_navigate(&app, game)); settle();
+    select_names("FILE07.TXT", "FILE08.TXT");
+    uint64_t delay = app.progress_delay_ns; app.progress_delay_ns = 0;   /* the copy dialog at once (a long copy's, after a second) */
+    gate_arm(1); command(&app, C_COPY); wait_gate(); (void)turn();
+    int pending = fm_clipboard_load(other);
+    check(pending == -EINPROGRESS && other->clipboard_pending && !other->clipboard_count,
+          "during the extraction the clipboard holds the copy's promise: a reader waits, the previous clipboard is gone");
+    check(du_dialog_id(&ui) == D_ZIP_STAGE, "the copy out of the archive shows the standard copy dialog with Cancel");
+    gate_release(); wait_jobs();
+    int loaded = fm_clipboard_load(other);
+    check(!loaded && !other->clipboard_pending && other->clipboard_count == 2 && strstr(other->clipboard[0], "/Temporary Directory ") &&
+          file_is(other->clipboard[0], "Ciuki Amiga 09 345 07\r\n") && file_is(other->clipboard[1], "Ciuki Amiga 09 345 08\r\n"),
+          "when the extraction ends the promise becomes the copies (delayed rendering)");
+    check(du_dialog_id(&ui) != D_ZIP_STAGE && !app.zip_stage_job, "the copy dialog closes when the copy ends");
+    /* 2. another window's promise: a Paste here waits for it, then pastes its files; a withdrawn promise pastes nothing */
+    assert(!files_navigate(&app, "/Documents/Copied")); settle();
+    assert(!fm_clipboard_promise(owner, 4242));
+    command(&app, C_PASTE); turns_for(150);
+    check(app.paste_wait[0] && !app.job_active && !file_is("/Documents/Copied/PARTY.AVI", "RIFF movie"),
+          "a Paste made while another window's copy is extracted waits for it (no previous clipboard pasted)");
+    owner->clipboard = calloc(1, sizeof(char *)); owner->clipboard[0] = strdup("/Documents/Movies/PARTY.AVI"); owner->clipboard_count = 1;
+    check(!fm_clipboard_publish(owner), "the other window publishes its files in place of the promise");
+    for (unsigned i = 0; i < 2000 && app.paste_wait[0]; i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); (void)turn(); }
+    wait_jobs();
+    check(!app.paste_wait[0] && file_is("/Documents/Copied/PARTY.AVI", "RIFF movie"), "the waiting Paste pastes the promised files when they arrive");
+    fm_clipboard_clear(owner);
+    assert(!fm_clipboard_promise(owner, 4343));
+    command(&app, C_PASTE); turns_for(50);
+    check(app.paste_wait[0], "a second Paste waits for a new promise");
+    check(fm_clipboard_withdraw(owner) == 0, "the other window's copy is cancelled: its promise is withdrawn");
+    for (unsigned i = 0; i < 2000 && app.paste_wait[0]; i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); (void)turn(); }
+    check(!app.paste_wait[0] && !app.job_active && !du_dialog_id(&ui) && !app.model.clipboard_count,
+          "a Paste waiting for a withdrawn promise ends with nothing pasted and no error");
+    /* 3. Cancel: a folder copy held after three of its ten members; only what this copy created goes */
+    assert(!files_navigate(&app, "zip:/Documents/RetroRobaCiuki.zip|Amiga/Collection 09/")); settle();
+    make_file("/tmp/Temporary Directory 1 for RetroRobaCiuki.zip/Amiga/Collection 09/KEEP.TXT", "kept");
+    select_names("Game 345", NULL);
+    gate_arm(3); command(&app, C_COPY); wait_gate(); (void)turn();
+    const char *partial = "/tmp/Temporary Directory 1 for RetroRobaCiuki.zip/Amiga/Collection 09/Game 345/FILE03.TXT";
+    check(file_is(partial, "Ciuki Amiga 09 345 03\r\n") && du_dialog_id(&ui) == D_ZIP_STAGE, "the folder's copy is under way with its dialog");
+    cancel_dialog(); gate_release(); wait_jobs();
+    struct stat st; char p[FM_PATH + 64];
+    check(!app.zip_stage_job && du_dialog_id(&ui) != D_ZIP_STAGE, "Cancel ends the copy and its dialog");
+    check(!host("/tmp/Temporary Directory 1 for RetroRobaCiuki.zip/Amiga/Collection 09/Game 345", p) && stat(p, &st) != 0,
+          "Cancel removes the partial copy (every file and folder that copy created)");
+    check(file_is("/tmp/Temporary Directory 1 for RetroRobaCiuki.zip/Amiga/Collection 09/KEEP.TXT", "kept"), "Cancel removes nothing else in the Temp folder");
+    check(!fm_clipboard_load(other) && !other->clipboard_count && !other->clipboard_pending, "a cancelled copy leaves an empty clipboard, not a promise");
+    /* 4. a drag begins at once (the desktop reads its data object again until the items arrive); a cancelled one ends */
+    assert(!files_navigate(&app, game)); settle();
+    select_names("FILE09.TXT", NULL);
+    unsigned before = drags; gate_arm(0);
+    struct du_event drag = {.type = DU_EV_DRAG, .id = W_LIST, .key = 1}; drag_start(&app, &drag); wait_gate();
+    char **paths = NULL; char *types = NULL; unsigned count = 0;
+    check(drags == before + 1 && drag_count == 1 && fm_drag_load(&app.model.fs, &paths, &types, &count) == -EINPROGRESS,
+          "a drag out of the archive begins at once with a pending data object");
+    gate_release(); wait_jobs();
+    int got = !fm_drag_load(&app.model.fs, &paths, &types, &count);
+    check(got && count == 1 && file_is(paths[0], "Ciuki Amiga 09 345 09\r\n"), "the data object becomes the extracted copy when it is ready");
+    if (got) fm_drag_free(paths, types, count);
+    select_names("FILE10.TXT", NULL);
+    gate_arm(0); drag_start(&app, &drag); wait_gate(); (void)turn();
+    cancel_dialog(); gate_release(); wait_jobs();
+    check(fm_drag_load(&app.model.fs, &paths, &types, &count) == -ENOENT, "a cancelled drag's data object is removed (the desktop ends the drag)");
+    app.progress_delay_ns = delay;
+    fm_destroy(other); fm_destroy(owner); free(other); free(owner);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
@@ -467,6 +673,7 @@ int main(int argc, char **argv)
     app.zip_list = files_zip_list; app.zip_list_ex = twin_zip_list; app.zip_known = twin_zip_known; app.zip_open_member = twin_zip_open;
     app.zip_extract = files_zip_extract_progress; app.shell_open = twin_shell_open;
     app.zip_stage = twin_zip_stage; app.drag_begin = twin_drag_begin;
+    app.progress_delay_ns = 1000000000ull;   /* as files.c: a copy's dialog after a second */
     { static char dir[FM_PATH + 64]; assert(!host("/registry", dir));   /* the store keeps the pointer */ struct wr_io io; wr_posix_io(&io, dir); assert(wr_init(&registry, &io, 0)); fm_registry_exchange = registry_exchange; }
     struct du_file_icon_stats icons_before; du_file_icons_snapshot(&icons_before);
     app.media_read = twin_media_read; app.media_space = twin_media_space; app.volume_label = twin_volume_label;
@@ -492,10 +699,12 @@ int main(int argc, char **argv)
         struct io_count io; uint64_t worker_ns; pthread_mutex_lock(&io_lock); io = io_before; worker_ns = worker_cpu_before; pthread_mutex_unlock(&io_lock);
         unsigned space_first = io.space;
         struct result r = {.name = "My Computer (window start)", .rows = app.model.count, .first_io = io};
-        r.worker_cpu_us = worker_ns / 1000.0 * factor;
-        r.first_us = ui_us(&start) + io_t23_us(&io) + r.worker_cpu_us;
-        printf("PERF %s first_ms=%.1f rows=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu writes=%u syncs=%u ioctls=%u autorun=%u space_calls=%u\n",
-               r.name, r.first_us / 1000.0, r.rows, io_t23_us(&io) / 1000.0, r.worker_cpu_us / 1000.0, io.lists, io.entries, io.stats, io.opens,
+        r.worker_cpu_us = (worker_ns > io.host_ns ? worker_ns - io.host_ns : 0) / 1000.0 * factor;   /* round 3: host file calls out (io_count) */
+        uint64_t ui_host; pthread_mutex_lock(&io_lock); ui_host = io_ui.host_ns; pthread_mutex_unlock(&io_lock);
+        double ui_cpu = ui_us(&start) - ui_host / 1000.0 * factor; if (ui_cpu < 0) ui_cpu = 0;
+        r.first_us = ui_cpu + io_t23_us(&io_ui) + io_t23_us(&io) + r.worker_cpu_us;
+        printf("PERF %s first_ms=%.1f raw_ms=%.1f rows=%u worker_io_ms=%.1f worker_cpu_ms=%.1f lists=%u entries=%u stats=%u opens=%u read_kib=%llu writes=%u syncs=%u ioctls=%u autorun=%u space_calls=%u\n",
+               r.name, r.first_us / 1000.0, (ui_us(&start) + io_t23_us(&io) + worker_ns / 1000.0 * factor) / 1000.0, r.rows, io_t23_us(&io) / 1000.0, r.worker_cpu_us / 1000.0, io.lists, io.entries, io.stats, io.opens,
                (unsigned long long)(io.read_bytes / 1024), io.writes, io.syncs, io.ioctls, io.autorun, space_first);
         check(find("C:") >= 0 && find("D:") >= 0 && find("E:") >= 0 && find("A:") >= 0, "My Computer lists the fixed, CD-ROM, USB and floppy drives");
         check(space_first == 0, "My Computer's first rows wait for no free-space query (SHCOLSTATE_SLOW: filled in the background)");
@@ -584,6 +793,7 @@ int main(int argc, char **argv)
               "the read-only copy was replaced in the same Temp folder (its attribute cleared first, as FAT refuses to delete it)");
     }
     zip_out_checks();
+    zip_round3_checks();
     /* leaving the archive and coming back: the kept index serves the root too */
     (void)measure("leave the archive (My Documents)", op_navigate, "/Documents", "/Documents");
     struct result zip_again = measure("open RetroRobaCiuki.zip again", op_navigate, "zip:/Documents/RetroRobaCiuki.zip|", "zip:/Documents/RetroRobaCiuki.zip|");
@@ -628,7 +838,11 @@ int main(int argc, char **argv)
      * the visible rows (virtual, as the Windows ListView in owner-data mode) and every key or wheel step is one frame. */
     check(app.rows_lazy, "a 4,000-row archive folder is a virtual list (only the shown rows are formatted)");
     large_folder_steps("flat4000.zip, 4,000 rows");
+    unsigned partials_before_card = app.partials_shown;
     struct result card = measure("navigate My Documents\\Card (cold, 4,000 rows)", op_navigate, "/Documents/Card", "/Documents/Card"); no_writes(&card);
+    /* round 3: read within the Loading grace, the folder is shown once, complete, as Explorer shows a local folder when
+     * its enumeration ends (no partial listing of the first 2,048 entries, no merge of the rest into it) */
+    check(app.partials_shown == partials_before_card, "a 4,000-entry local folder read within the Loading grace is shown once, complete");
     target(&card, 100000.0, "cold folder of 4,000 rows (reported against the 100 ms cold goal)");
     check(app.model.count == 4000 && app.rows_lazy, "the 4,000-entry disk folder is listed completely as a virtual list");
     large_folder_steps("Card, 4,000 rows");
@@ -640,6 +854,19 @@ int main(int argc, char **argv)
     struct result flat_back = measure("open flat4000.zip a third time (4,000 rows)", op_navigate, "zip:/Documents/flat4000.zip|", "zip:/Documents/flat4000.zip|");
     check(flat_back.at_click && flat_back.cached, "the 4,000-member archive folder's revisit is served at the click");
     target(&flat_back, T23_FRAME_US, "a 4,000-row archive folder revisits in one frame");
+    {   /* round 3: the return trip of the 4,000-row revisits (disk and archive): the worker compares, one repaint */
+        (void)measure("leave flat4000.zip (My Documents)", op_navigate, "/Documents", "/Documents");
+        struct trip card_trip = measure_trip("Back... to My Documents\\Card (4,000 rows)", op_navigate, "/Documents/Card", "/Documents/Card");
+        (void)measure("leave Card a third time (My Documents)", op_navigate, "/Documents", "/Documents");
+        struct trip flat_trip = measure_trip("open flat4000.zip a fourth time (4,000 rows)", op_navigate, "zip:/Documents/flat4000.zip|", "zip:/Documents/flat4000.zip|");
+        check(card_trip.cached && flat_trip.cached, "both 4,000-row revisits show their kept rows at the click");
+        check(card_trip.unchanged && flat_trip.unchanged, "the worker compares the revalidated 4,000-row listing (the UI thread does not)");
+        check(!card_trip.publish_kpx && !flat_trip.publish_kpx, "an unchanged revalidation repaints nothing (the rows are painted once)");
+        double worst = card_trip.publish_us > flat_trip.publish_us ? card_trip.publish_us : flat_trip.publish_us;
+        double frame = card_trip.click_frame_us > flat_trip.click_frame_us ? card_trip.click_frame_us : flat_trip.click_frame_us;
+        printf("%s target 4,000-row revisit click and frame first_ms=%.1f limit_ms=%.1f (revisit one frame)\n", frame <= T23_FRAME_US ? "PASS" : "GAP", frame / 1000.0, T23_FRAME_US / 1000.0);
+        printf("%s target 4,000-row revalidation publication first_ms=%.1f limit_ms=%.1f (no second repaint)\n", worst <= T23_FRAME_US / 4 ? "PASS" : "GAP", worst / 1000.0, T23_FRAME_US / 4000.0);
+    }
     printf("SUMMARY large_step_worst_ms=%.1f\n", step_worst / 1000.0);
     {   /* round 2: no listing empties the file-icon cache; an association changed elsewhere refreshes that type only */
         struct du_file_icon_stats now; du_file_icons_snapshot(&now);

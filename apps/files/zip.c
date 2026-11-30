@@ -862,7 +862,35 @@ static int stage_match(const char *member,const char *prefix,size_t prefix_lengt
     if (!member[n] || (member[n]=='/' && !member[n+1])) return 1;
     return member[n]=='/' ? 2 : 0;
 }
-int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *names,unsigned count,const char *temp,char ***out_paths,char **out_types)
+/* fx-explorerperf round 3: the folders above path from `from` on, each one this request creates recorded (a cancelled
+ * request removes only what it created). */
+static int stage_folders(const struct fm_vfs *fs,char *path,size_t from,struct zip_created **created,unsigned *count)
+{
+    for (char *p=path+from;*p;p++) if (*p=='/') {
+        *p=0; int error=fs->mkdir(fs->ctx,path);
+        if (!error) { error=zip_record(created,count,path,1); if (error) fs->rmdir(fs->ctx,path); }
+        else if (error==-EEXIST) { struct fm_meta m; error=fs->stat_path(fs->ctx,path,&m); if (!error && m.type!=FM_DIR) error=-ENOTDIR; }
+        *p='/'; if (error) return error;
+    }
+    return 0;
+}
+/* Files and bytes below node (the node itself when it is a member), for the progress totals. */
+static void stage_totals(const struct zip_index *x,uint32_t node,unsigned *files,uint64_t *bytes)
+{
+    uint32_t stack[64]; unsigned depth=0; stack[depth++]=node;
+    while (depth) {
+        const struct zip_node *n=&x->nodes[stack[--depth]];
+        if (!n->directory) { if (*files<UINT_MAX) (*files)++; *bytes+=n->size; continue; }
+        for (uint32_t k=0;k<n->count;k++) {
+            uint32_t kid=x->kids[n->kids+k];
+            if (!x->nodes[kid].directory) { if (*files<UINT_MAX) (*files)++; *bytes+=x->nodes[kid].size; }
+            else if (depth<64) stack[depth++]=kid;
+        }
+    }
+}
+static int stage_cancelled(const struct files_zip_progress *p) { return p && p->cancelled && p->cancelled(p->ctx); }
+int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *names,unsigned count,const char *temp,
+                    const struct files_zip_progress *progress,char ***out_paths,char **out_types)
 {
     *out_paths=NULL; *out_types=NULL;
     if (!fs || !location || !names || !count || !temp || temp[0]!='/' || strncmp(location,"zip:/",5)) return -EINVAL;
@@ -871,11 +899,12 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
     size_t prefix_length=strlen(prefix);
     if (prefix_length && prefix[prefix_length-1]!='/') return -EINVAL;
     for (unsigned i=0;i<count;i++) if (!names[i][0] || strchr(names[i],'/') || strchr(names[i],'|') || !strcmp(names[i],".") || !strcmp(names[i],"..")) return -EINVAL;
-    /* the kept index says what each item is (a member or a folder) and refuses what the reader refuses */
+    /* the kept index says what each item is (a member or a folder), how much it holds, and refuses what the reader refuses */
     struct zip_index *x; error=index_get(archive,0,NULL,&x); if (error) return error;
     char *types=calloc(count,1); char **paths=calloc(count,sizeof(*paths));
     unsigned char *found=calloc(count,1);
     char *item=malloc(FM_PATH);
+    struct files_zip_run run={.progress=progress}; unsigned total_files=0;
     if (!types || !paths || !found || !item) error=-ENOMEM;
     if (!error) error=x->error;
     for (unsigned i=0;!error && i<count;i++) {
@@ -883,18 +912,23 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
         uint32_t node=0;
         if (n<0 || n>=FM_PATH) error=-ENAMETOOLONG;
         else error=index_lookup(x,item,&node);
-        if (!error) types[i]=x->nodes[node].directory ? 'D' : 'F';
+        if (!error) { types[i]=x->nodes[node].directory ? 'D' : 'F'; stage_totals(x,node,&total_files,&run.total); }
     }
     index_release(x);
+    /* round 3: what this request creates, removed again if it is cancelled or fails (the selection's partial copy);
+     * earlier copies elsewhere, opened members and the archive are never touched */
+    struct zip_created *created=NULL; unsigned created_count=0;
+    if (!error) zip_report(&run,total_files,"");
     /* the Temp folder: the first N where every item's earlier copy could be removed */
     for (unsigned n=1;!error && n<=9;n++) {
         int busy=0;
         for (unsigned i=0;!error && !busy && i<count;i++) {
+            if (stage_cancelled(progress)) { error=-ECANCELED; break; }   /* removing a large earlier copy takes a while */
             if (!paths[i] && !(paths[i]=malloc(FM_PATH))) { error=-ENOMEM; break; }
             char member[FM_PATH]; int len=snprintf(member,sizeof(member),"%s%s",prefix,names[i]);
             if (len<0 || (size_t)len>=sizeof(member)) { error=-ENAMETOOLONG; break; }
             error=member_path(paths[i],FM_PATH,temp,n,archive,member);
-            if (!error) error=member_folders(fs,paths[i],strlen(temp)+1);
+            if (!error) error=stage_folders(fs,paths[i],strlen(temp)+1,&created,&created_count);
             if (!error) {
                 int removed=stage_remove(fs,paths[i],strlen(paths[i]),0);
                 if (removed==-EACCES || removed==-EBUSY || removed==-EPERM || removed==-ENOTEMPTY) busy=1;
@@ -912,11 +946,12 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
     struct stat st;
     if (!error) error=input_open(&a.input,archive,&st);
     if (!error) { ciukizip_source source={zip_read,&a.input,a.input.size}; error=zip_error(ciukizip_open(&a.zip,&source,NULL)); }
-    char *made=error ? NULL : malloc(FM_PATH);   /* the last folder whose path exists (member_folders is called once per folder) */
+    char *made=error ? NULL : malloc(FM_PATH);   /* the last folder whose path exists (stage_folders is called once per folder) */
     if (!error && !made) error=-ENOMEM;
     if (made) made[0]=0;
     int rc=error ? CIUKIZIP_E_END : ciukizip_first(a.zip,e);
     for (;!error && !rc;rc=ciukizip_next(a.zip,e)) {
+        if (stage_cancelled(progress)) { error=-ECANCELED; break; }
         for (char *p=e->name;*p;p++) if (*p=='\\') *p='/';
         unsigned which=count; int how=0;
         for (unsigned i=0;i<count && !how;i++) if ((how=stage_match(e->name,prefix,prefix_length,names[i]))) which=i;
@@ -932,41 +967,58 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
         const char *slash=strrchr(target,'/'); size_t dir=slash ? (size_t)(slash-target) : 0, from=strlen(temp)+1, ml=strlen(made);
         if (ml && ml<=dir && !strncmp(target,made,ml) && (target[ml]=='/' || ml==dir)) from=ml+1;
         if (from<=dir) {
-            error=member_folders(fs,target,from); if (error) break;
+            error=stage_folders(fs,target,from,&created,&created_count); if (error) break;
             memcpy(made,target,dir); made[dir]=0;
         }
         if (e->is_dir) {
             if (types[which]=='F') { error=-EILSEQ; break; }   /* the index had a file there: the archive changed */
             error=fs->mkdir(fs->ctx,target);
-            if (error==-EEXIST) { struct fm_meta m; error=fs->stat_path(fs->ctx,target,&m); if (!error && m.type!=FM_DIR) error=-ENOTDIR; }
+            if (!error) { error=zip_record(&created,&created_count,target,1); if (error) fs->rmdir(fs->ctx,target); }
+            else if (error==-EEXIST) { struct fm_meta m; error=fs->stat_path(fs->ctx,target,&m); if (!error && m.type!=FM_DIR) error=-ENOTDIR; }
             if (error) break;
             continue;
         }
         if ((types[which]=='D') != (how==2)) { error=-EILSEQ; break; }   /* a file where the index had a folder, or the reverse */
         if (e->encrypted || (e->flags&0x2040u)) { error=-EACCES; break; }
         if (e->method!=0 && e->method!=8) { error=-ENOTSUP; break; }
+        /* the record first: an allocation failure must not leave an open file to remove */
+        error=zip_record(&created,&created_count,target,0); if (error) break;
         int fd=fs->open(fs->ctx,target,1);
         if (fd==-EEXIST && !copy_replace(fs,target)) fd=fs->open(fs->ctx,target,1);
-        if (fd<0) { error=fd; break; }
-        struct files_zip_run run={0}; uint64_t got=0;
-        struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=1,.name=e->name};
+        if (fd<0) { error=fd; free(created[--created_count].path); break; }
+        uint64_t got=0;
+        struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=total_files,.name=e->name};
+        if (progress && progress->member) progress->member(progress->ctx,e->name,e->uncompressed_size);
+        zip_report(&run,total_files,e->name);
         error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
         if (output.error) error=output.error;
         if (!error && got!=e->uncompressed_size) error=-EILSEQ;
         int64_t when=error ? 0 : zip_member_time(a.zip,e);
         int closed=fs->close(fs->ctx,fd); if (!error) error=closed;
-        if (error) { fs->unlink(fs->ctx,target); break; }
+        if (error) break;   /* the unfinished copy goes with the rest of this request's below */
         copy_finish(fs,target,when,0);
+        run.files++; zip_report(&run,total_files,e->name);
     }
     if (!error && rc!=CIUKIZIP_E_END) error=zip_error(rc);
     /* a folder kept only as implied (no entry of its own, nothing below it: impossible) or an item the archive no
      * longer has: the index was older than the file */
     for (unsigned i=0;!error && i<count;i++) {
         if (found[i]) continue;
-        if (types[i]=='D') { error=fs->mkdir(fs->ctx,paths[i]); if (error==-EEXIST) error=0; }
+        if (types[i]=='D') {
+            error=fs->mkdir(fs->ctx,paths[i]);
+            if (!error) error=zip_record(&created,&created_count,paths[i],1);
+            else if (error==-EEXIST) error=0;
+        }
         else error=-ESTALE;
     }
     free(e); free(target); free(made); zip_close(&a); free(found); free(item);
+    /* newest first: every file before the folder that holds it */
+    while (created_count) {
+        struct zip_created *c=&created[--created_count];
+        if (error) { if (c->directory) fs->rmdir(fs->ctx,c->path); else fs->unlink(fs->ctx,c->path); }
+        free(c->path);
+    }
+    free(created);
     if (error) {
         for (unsigned i=0;paths && i<count;i++) free(paths[i]);
         free(paths); free(types); return error;

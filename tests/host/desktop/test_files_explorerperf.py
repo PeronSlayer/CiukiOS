@@ -1,7 +1,9 @@
 """fx-explorerperf: T23 twin of the owner's Files trial (boot 96): My Computer with fixed, CD-ROM, USB and
 floppy drives; cold folders and cached revisits under a changing free space; the owner's 797 MB / 3,997-member
 compressed folder (a sparse fixture with the same layout and size), a Zip64 archive and a flat 4,000-member
-archive; no settings write for a visit and one, behind, at the close (files_explorerperf_test.c).
+archive; no settings write for a visit and one, behind, at the close (files_explorerperf_test.c). Round 3: a copy or drag
+out of a compressed folder held mid-way (the clipboard's promise, the copy dialog, a Paste waiting elsewhere, Cancel, a
+drag begun at once) and the 4,000-row revisits' return trip (compared on the worker, no second repaint).
 Built at -O2 without sanitizers, as the guest is; run with nice -n 19. "GAP target" lines are the directive's
 goals not met (reported); a "FAIL" line fails the test.
 """
@@ -152,7 +154,7 @@ def build_and_run(*args):
             result = subprocess.run(["nice", "-n", "19", str(binary), temp, *args], env=env, stdout=subprocess.PIPE, stderr=err, text=True, timeout=600)
         records = log.read_text(errors="replace")[-400000:]   # bounded: the [files] records of one window
         with open(log, errors="replace") as lines:   # round 2: the few icon-types / zip-stage records, from the whole log
-            special = [l for l in lines if "] icon-types " in l or "] zip-stage " in l][:64]
+            special = [l for l in lines if "] icon-types " in l or "] zip-stage " in l or "] paste-wait " in l][:64]
         return result, records, "".join(special)
 
 
@@ -178,8 +180,22 @@ class FilesExplorerPerfTests(unittest.TestCase):
         # every copy out of the archive (two Ctrl+C, Copy To, a drag) recorded without an error
         icons = re.findall(r"\[files\] icon-types pid=\d+ ext=\.?(\w+) scope=(\w+)", special)
         self.assertEqual(icons, [("avi", "type")], records[-3000:])
-        stages = re.findall(r"\[files\] zip-stage pid=\d+ purpose=([\w-]+) items=(\d+) error=(\d+) worker_us=\d+", special)
-        self.assertEqual([(p, e) for p, _, e in stages], [("copy", "0"), ("copy", "0"), ("copy-to", "0"), ("drag", "0")], records[-3000:])
+        stages = re.findall(r"\[files\] zip-stage pid=\d+ purpose=([\w-]+) items=(\d+) error=(\d+) worker_us=\d+ files=(\d+) bytes=\d+ "
+                            r"promise=([01]) shown=([01])", special)
+        # round 3: every Copy and drag took the clipboard / began at once with a promise (Copy To hands its paths to the
+        # folder dialog); the held copies showed the copy dialog; the two cancels ended with ECANCELED (125)
+        self.assertEqual([(p, e, pr, sh) for p, _, e, _, pr, sh in stages],
+                         [("copy", "0", "1", "0"), ("copy", "0", "1", "0"), ("copy-to", "0", "0", "0"), ("drag", "0", "1", "0"),
+                          ("copy", "0", "1", "1"), ("copy", "125", "1", "1"), ("drag", "0", "1", "1"), ("drag", "125", "1", "1")], special)
+        waits = re.findall(r"\[files\] paste-wait pid=\d+ state=(\w+)(?: error=(\d+) items=(\d+))?", special)
+        self.assertEqual(waits, [("start", "", ""), ("end", "0", "1"), ("start", "", ""), ("end", "0", "0")], special)
+        # round 3: the 4,000-row revisits were compared on the worker (unchanged=1); the cold 4,000-entry folder (read within
+        # the Loading grace) showed no partial listing first
+        trip = re.findall(r"\[files\] folder-io pid=\d+ rows=(\d+) revalidate=([01]) .*? zip_members=(\d+) .*? unchanged=([01]) partials=(\d+)", records)
+        self.assertEqual(len(trip), len(io), records[-3000:])
+        self.assertTrue(any(r == "4000" and v == "1" and u == "1" and m == "0" for r, v, m, u, _ in trip), records[-3000:])
+        self.assertTrue(any(r == "4000" and v == "1" and u == "1" and m == "4000" for r, v, m, u, _ in trip), records[-3000:])
+        self.assertTrue(all(pa == "0" for r, v, m, u, pa in trip if r == "4000"), records[-3000:])
         print("FOLDER-IO RECORDS", len(io), "FOLDER RECORDS", len(folder), "cached", sum(c == "1" for _, c, _, _ in folder),
               "ICON-TYPES", icons, "ZIP-STAGE", stages)
 

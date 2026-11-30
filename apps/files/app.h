@@ -131,6 +131,7 @@ struct files_cached_folder {
     struct files_row *texts; unsigned text_capacity;
     struct files_row_text *ring; unsigned ring_capacity, ring_next;   /* fx-bigfolders round 2: the shown rows' texts */
     uint64_t label_key;   /* filesperf5: the metrics key of the rows' label widths (files_app.label_key) */
+    uint64_t identity;    /* fx-explorerperf round 3: the worker's identity print of these entries (0: unknown) */
 };
 struct files_app {
     /* XF-6: native ZIP provider. Host-only shell replays may omit the consumer. */
@@ -146,8 +147,12 @@ struct files_app {
     /* fx-explorerperf round 2: Copy, Copy To and drag out of a compressed folder (files_zip_stage, zip_ui.inc): the
      * selection is extracted on a thread of its own to the Temp folder (a navigation never cancels it), then its
      * paths go to the clipboard, Copy To or the drag; zip_stage_job is the request in flight (one at a time). */
-    int (*zip_stage)(const struct fm_vfs *, const char *, char *const *, unsigned, const char *, char ***, char **);
+    int (*zip_stage)(const struct fm_vfs *, const char *, char *const *, unsigned, const char *, const struct files_zip_progress *, char ***, char **);
     struct files_zip_stage_job *zip_stage_job;
+    /* fx-explorerperf round 3: a Paste (or a clipboard drop) made while the clipboard holds another window's promise
+     * (fm_clipboard_promise: a copy out of a compressed folder still being extracted) waits for its files; the
+     * destination and what to do (zip_stage.inc PASTE_WAIT_*), polled each 100 ms. */
+    char paste_wait[FM_PATH]; int paste_wait_kind;
     struct files_zip_stats zip_stats; int zip_memory;
     /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
      * 0 shows it at once. files.c sets one second for the program. */
@@ -221,11 +226,14 @@ struct files_app {
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     int navigation_now;   /* fx-explorerperf: Folder Options changed: write the record now (behind), not at the close */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
+    /* fx-explorerperf round 3: the places panel is repainted when its items change (places_sig), the list not at all by
+     * the update that publishes an unchanged revalidation (list_kept: its rows are those already painted) */
+    uint64_t places_sig; int list_kept;
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
     /* fx-bigfolders: a large folder's first rows are shown from the worker's partial listings (files_partial) while
      * the rest is read. filling: the shown listing is partial (partial_revision is the scan that will complete it);
      * fill_resume: another request cancelled that scan, so the folder is read again when the worker is idle. */
-    int filling, fill_resume; unsigned partial_revision, partials_shown;
+    int filling, fill_resume; unsigned partial_revision, partials_shown, partials_at_click;   /* partials_at_click: fx-explorerperf round 3 (folder-io) */
     uint64_t icon_refresh_ns;                                    /* filesperf: when the icon pointers were last refreshed */
     uint64_t navigation_dirty_ns;                            /* filesperf: when the unsaved history/view record first changed */
     char open_path[FM_PATH];                                  /* filesperf2: the list item last launched (missing_item on ENOENT) */
@@ -298,6 +306,11 @@ struct files_app {
      * several turns (scan_poll, struct files_merge_task in app.c); NULL when none is in progress */
     struct files_merge_task *merge;
     uint64_t listing_fingerprint; const struct fm_entry *listing_fingerprint_entries; unsigned listing_fingerprint_count;   /* scan_listing */
+    /* fx-explorerperf round 3: the worker's identity print of the shown listing (listing_identity in app.c: names,
+     * metadata, file types, namespace items; order-independent), valid while the model still has these entries;
+     * a revalidation compares the folder read again with it on the worker. revalidated_unchanged counts the
+     * revalidations the worker found unchanged (the UI compared nothing and repainted nothing). */
+    uint64_t listing_identity; const struct fm_entry *listing_identity_entries; unsigned listing_identity_count, revalidated_unchanged;
     struct files_strings *type_texts;   /* fx-bigfolders: the rows' type names, one copy each (row_type_set) */
     uint8_t *cut_rows; unsigned cut_count, cut_capacity;   /* fx-bigfolders: rows of a Cut selection, marked per update (cut_marks) */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */

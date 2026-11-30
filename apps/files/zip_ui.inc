@@ -120,7 +120,7 @@ static int zip_cancelled(void *ctx)
 }
 static void *zip_extract_thread(void *ctx)
 {
-    struct files_zip_job *j=ctx; const struct files_zip_progress progress={j,zip_update,zip_cancelled};
+    struct files_zip_job *j=ctx; const struct files_zip_progress progress={j,zip_update,zip_cancelled,NULL};
     uint64_t started=job_now();
     int error=j->extract(&j->fs,j->source,j->destination,&progress);
     uint64_t ms=(job_now()-started)/1000000ull;

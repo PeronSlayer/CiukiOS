@@ -175,6 +175,12 @@ struct sh_dnd {
     int active, menu, loading;        /* loading: manifest worker, pointer stays with the source */
     int saving;                       /* fx-deskicons, desktop source: 1 manifest being written, 2 not written (no window target) */
     int released; int32_t release_x, release_y;   /* fx-deskicons, Files source: the button went up while loading; drop there when loaded */
+    /* fx-explorerperf round 3: the Files source's data object is a promise (a copy out of a compressed folder being
+     * extracted, fm_drag_save_pending): the drag stays loading and the object is read again at retry_ns; expected is
+     * the DRAG_BEGIN item count; promised: such a promise was seen (the drag copies, a release over a Files window
+     * drops there too). */
+    uint64_t retry_ns; unsigned expected; int promised;
+#define DESK_DRAG_RETRY_NS 100000000ull
     int source;                       /* Files client index, or -1 for desktop icons */
     uint32_t source_pid, source_window_id, serial;
     unsigned button;                  /* CIUKI_BUTTON_LEFT or CIUKI_BUTTON_RIGHT */
@@ -199,6 +205,7 @@ struct sh_dnd {
     struct desk_box image;            /* drag image bounds as last painted */
 };
 void desk_shell_drag_ready(struct desktop *,int error,char **,char *,struct desk_file_item *,unsigned);
+uint64_t desk_shell_drag_retry_deadline(const struct desktop *);   /* fx-explorerperf round 3: 0, or when a promised drag is read again */
 #define SH_NOTICE_QUEUE 16u
 struct sh_service_notice {
     char title[48], text[320], details[640];
