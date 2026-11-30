@@ -1271,6 +1271,7 @@ static int minmax_set;
 static int keep_on_close; /* G3: WM_CLOSE answered by a cancelled "Save changes?" */
 static int ignore_sc_close; /* T23 c42f556e: the Quake III installer background ignores SC_CLOSE */
 static unsigned g5_render_count,g5_all_count;
+static UINT g5_silent_format, g5_silent_renders;   /* fx-explorerperf round 5 */
 static HWND g5_all_window;
 static HANDLE g5b_bitmap;
 static HANDLE g5b_metafile;
@@ -1311,6 +1312,7 @@ static LRESULT W32API procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     HANDLE text=GlobalAlloc(2,5); CHECK(text); memcpy(GlobalLock(text),"all!",5);
     CHECK(SetClipboardData(CF_TEXT,text)==text); CHECK(CloseClipboard()); g5_all_count++; return 0;
   }
+  if (m==0x305 && g5_silent_format && wp==g5_silent_format) { g5_silent_renders++; return 0; }   /* round 5: renders nothing */
   if (m==0x305) {
     HANDLE text=GlobalAlloc(2,6); CHECK(text); memcpy(GlobalLock(text),"later",6);
     CHECK(SetClipboardData((UINT)wp,text)==text); g5_render_count++; return 0;
@@ -2930,6 +2932,75 @@ static void test_paint(void) {
         0xaabbcc);
   CHECK(w32_u32(w->surface.pixels) == untouched);
   printf("TRACE paint damage: (1,2,3,4) (10,10,2,2), outside pixel preserved=%08x\n",untouched);
+}
+/* fx-explorerperf round 5 (lead: follow Windows). GetClipboardData waits for the owner's render: (1) a native owner that
+ * answers RENDERING (a shell data object extracting files) is waited for without a limit once the desktop says WAIT,
+ * here 40 s of the harness clock, past Windows' 30 s and every reply limit; (2) an owner that never answers is waited
+ * for as long as Windows waits (DESK_CLIP_RENDER_NS, 30 s) and the call then gives up; (3) a WM_RENDERFORMAT handler
+ * that returns without SetClipboardData declines the format at once (the reader does not wait 30 s), as Windows'
+ * GetClipboardData returns NULL then. */
+static unsigned r5_polls; static int r5_answered, r5_rendered, r5_silent;
+static void r5_native_owner(void) {
+  if (!delayed_client || r5_silent) return;
+  if (!r5_answered) {
+    struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=delayed_get.format,.flags=DESK_CLIP_RENDERING},r; void *out=NULL;
+    CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out)); free(out);
+    struct desk_clip_wire wait={.kind=DESK_CLIP_WAIT,.op=DESK_CLIP_GET,.serial=delayed_get.serial,.format=delayed_get.format};
+    fixture_clip_reply(&wait,NULL); r5_answered=1; return;
+  }
+  if (++r5_polls<40000 || r5_rendered) return;
+  struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=delayed_get.format,.flags=DESK_CLIP_RENDERED,.bytes=6},r; void *out=NULL;
+  CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,"files",&r,&out)); free(out); out=NULL;
+  CHECK(!clip_request(&fixture_clip_store,delayed_client,&delayed_get,NULL,&r,&out));
+  fixture_clip_reply(&r,out); free(out); delayed_client=0; r5_rendered=1;
+}
+static void r5_native_promise(UINT format) {
+  struct desk_clip_wire w={.op=DESK_CLIP_OPEN},r; void *out=NULL;
+  CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+  w.op=DESK_CLIP_EMPTY; CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+  w=(struct desk_clip_wire){.op=DESK_CLIP_PUT,.format=format,.flags=DESK_CLIP_DELAYED};
+  CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+  w=(struct desk_clip_wire){.op=DESK_CLIP_CLOSE}; CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+}
+static void test_clip_render_waits(void) {
+  UINT hdrop=15;   /* CF_HDROP: what Files promises while it extracts */
+  /* 1. WAIT: no limit while the owner renders */
+  r5_native_promise(hdrop); r5_polls=0; r5_answered=r5_rendered=r5_silent=0;
+  ui_kernel_schedule(r5_native_owner);
+  CHECK(OpenClipboard(windows[0]));
+  DWORD start=u32_ticks();
+  HANDLE files=GetClipboardData(hdrop);
+  DWORD waited=u32_ticks()-start;
+  CHECK(files && !memcmp(GlobalLock(files),"files",6) && r5_answered && r5_rendered);
+  CHECK(waited>=40000);   /* past DESK_CLIP_GET_REPLY_NS: the WAIT lifted the reply limit */
+  CHECK(CloseClipboard());
+  printf("PASS fx-explorerperf round 5 USER: GetClipboardData waits for an owner that renders (WAIT) %u ms of the clock, then gets the files\n",(unsigned)waited);
+  /* 2. an owner that never answers: waited for as long as Windows (30 s), then given up */
+  r5_native_promise(hdrop); r5_silent=1;
+  CHECK(OpenClipboard(windows[0]));
+  start=u32_ticks();
+  SetLastError(0); HANDLE none=GetClipboardData(hdrop);
+  waited=u32_ticks()-start;
+  CHECK(!none && waited>=(DWORD)(DESK_CLIP_RENDER_NS/1000000u) && waited<=(DWORD)(DESK_CLIP_GET_REPLY_NS/1000000u)+2);
+  CHECK(CloseClipboard());
+  ui_kernel_schedule(0); delayed_client=0; r5_silent=0;
+  printf("PASS fx-explorerperf round 5 USER: an owner that never renders is waited for %u ms (Windows' 30 s), then GetClipboardData fails\n",(unsigned)waited);
+  /* 3. WM_RENDERFORMAT returns without SetClipboardData: declined at once */
+  CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
+  g5_silent_format=RegisterClipboardFormatA("Round 5 silent"); CHECK(g5_silent_format>=0xc000);
+  SetLastError(0); CHECK(!SetClipboardData(g5_silent_format,0) && !GetLastError()); CHECK(CloseClipboard());
+  CHECK(IsClipboardFormatAvailable(g5_silent_format));
+  peer=1; ui_kernel_schedule(schedule_peer); ui_kernel_switch(1);
+  CHECK(OpenClipboard(windows[1]));
+  start=u32_ticks(); unsigned renders=g5_silent_renders;
+  HANDLE silent=GetClipboardData(g5_silent_format);
+  waited=u32_ticks()-start;
+  CHECK(!silent && g5_silent_renders==renders+1 && waited<(DWORD)(DESK_CLIP_REPLY_NS/1000000u));
+  CHECK(!IsClipboardFormatAvailable(g5_silent_format) && CloseClipboard());
+  ui_kernel_switch(0); ui_kernel_schedule(0); peer=1;
+  CHECK(OpenClipboard(windows[0]) && EmptyClipboard() && CloseClipboard());
+  g5_silent_format=0;
+  printf("PASS fx-explorerperf round 5 USER: a WM_RENDERFORMAT that renders nothing declines the format at once (%u ms)\n",(unsigned)waited);
 }
 static void test_clipboard(void) {
   CHECK(OpenClipboard(windows[0]));
@@ -8791,6 +8862,7 @@ static void run(void) {
   test_record_collision();
   puts("STEP clipboard");
   test_clipboard();
+  test_clip_render_waits();   /* fx-explorerperf round 5 */
   test_extras();
   test_cbt();
   test_child_paint_validates_parent();

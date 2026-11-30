@@ -866,8 +866,12 @@ static void deferred_drag_cases(void)
         d.clients[client].version=DESK_SHELL_VERSION; d.clients[client].program=DESK_APP_FILES;
         d.buttons=1; d.mouse_x=50; d.mouse_y=70; d.now_ns=folder_clock(CLOCK_MONOTONIC);
         assert(!desk_shell_drag_begin(&d,client,1,1)); stall_settle();
+        /* round 5 (writable compressed folders): the source offers Copy and Move; a plain drag still copies, Shift moves */
         assert(d.sh.dnd.active && !d.sh.dnd.loading && d.sh.dnd.promised && d.sh.dnd.virtual_items && d.sh.dnd.count==1 &&
-               d.sh.dnd.items && d.sh.dnd.source_allowed==FM_EFFECT_COPY);
+               d.sh.dnd.items && d.sh.dnd.source_allowed==(FM_EFFECT_COPY|FM_EFFECT_MOVE));
+        d.sh.modifiers=DU_SHIFT; dnd_move(641,421);
+        assert(d.sh.dnd.kind==SH_DROP_DESKTOP && d.sh.dnd.effect==FM_EFFECT_MOVE);   /* round 5: Shift moves it out of the archive */
+        d.sh.modifiers=0;
         dnd_move(640,420);
         assert(d.sh.dnd.kind==SH_DROP_DESKTOP && d.sh.dnd.effect==FM_EFFECT_COPY && d.sh.dnd.image.w);   /* the drag image, a copy */
         unsigned sent=fake_sent;

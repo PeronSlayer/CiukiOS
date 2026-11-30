@@ -10,6 +10,8 @@ unsigned rt_mappings(void);
 unsigned rt_handles(void);
 int rt_pop(struct ciuki_message *);
 void rt_push(const struct ciuki_message *);
+/* fx-explorerperf round 5: called when the client's receive finds nothing (a test feeds a waiting call). */
+extern void (*rt_on_empty)(void);
 int rt_close(int);
 int rt_fcntl(int, int, ...);
 int rt_unmap(void *, size_t);

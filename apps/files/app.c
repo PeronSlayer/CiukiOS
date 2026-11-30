@@ -158,6 +158,12 @@ static void zip_stage_stop(struct files_app *); static int zip_view(const struct
 /* fx-explorerperf round 3: a Paste waiting for another window's clipboard promise (zip_stage.inc) */
 enum { PASTE_WAIT_CLIPBOARD = 0, PASTE_WAIT_COPY, PASTE_WAIT_MOVE };
 static void paste_wait_start(struct files_app *, const char *, int); static int zip_stage_dialog_result(struct files_app *, const struct du_event *);
+/* fx-explorerperf round 5: writable compressed folders (zip_edit.inc) */
+static void zip_edit_tick(struct files_app *); static int zip_edit_dialog_result(struct files_app *, const struct du_event *);
+static int zip_edit_command(struct files_app *, int); static int zip_edit_rename(struct files_app *, const char *, const char *);
+static int zip_edit_add(struct files_app *, char *const *, unsigned, const char *, int); static void zip_edit_stop(struct files_app *);
+static int zip_writable(const struct files_app *); static int zip_edit_sendto(struct files_app *, char *const *, unsigned);
+static void zip_watch_abandon(struct files_app *, char *const *, unsigned);
 static void missing_item(struct files_app *, const char *);
 static int listed_here(const struct files_app *, const char *);
 static void scan_stop(struct files_app *);
@@ -2932,8 +2938,13 @@ void files_update(struct files_app *a)
     W(a, C_UP)->disabled = (uint8_t)root;
     W(a, C_CUT)->disabled = W(a, C_COPY)->disabled = tree_focus ? !tree_file : shell || bin || !selected || shell_selected;
     if (!tree_focus && zip_view(a) && selected && a->zip_stage) W(a, C_COPY)->disabled = 0;   /* fx-explorerperf round 2: copied out (zip_stage.inc) */
+    if (!tree_focus && zip_writable(a) && !a->loading) W(a, C_CUT)->disabled = !selected;   /* fx-explorerperf round 5: moved out (zip_edit.inc) */
     W(a, C_DELETE)->disabled = tree_focus ? !tree_file : shell || !selected || shell_selected;
     W(a, C_PASTE)->disabled = shell || bin || m->searching || (!m->clipboard_count && !m->clipboard_pending);   /* round 3: a promise pastes once ready */
+    if (!tree_focus && zip_writable(a) && !a->loading) {   /* fx-explorerperf round 5: a compressed folder takes Delete and Paste */
+        W(a, C_DELETE)->disabled = !selected;
+        W(a, C_PASTE)->disabled = m->searching || (!m->clipboard_count && !m->clipboard_pending);
+    }
     W(a, C_PROPERTIES)->disabled = (uint8_t)(a->loading || (!tree_focus && (shell || m->searching) && !selected));
     /* G2: the File menu is the Recycle Bin's while it is shown. */
     if (bin != a->bin_menu) {
@@ -2968,7 +2979,7 @@ void files_update(struct files_app *a)
     for (unsigned i=0;i<2;i++) set_flag(a->file_items,file_count,selection_actions[i],DU_ITEM_DISABLED,computer || bin || !selected);
     set_flag(a->file_items,file_count,C_NEW_MENU,DU_ITEM_DISABLED,a->loading || computer || bin || m->searching);
     const int new_actions[]={FILES_NEW_SHORTCUT,FILES_NEW_BITMAP,FILES_NEW_REGISTERED};
-    for (unsigned i=0;i<3;i++) set_flag(a->file_items,file_count,new_actions[i],DU_ITEM_DISABLED,a->loading || computer || bin || m->searching);
+    for (unsigned i=0;i<3;i++) set_flag(a->file_items,file_count,new_actions[i],DU_ITEM_DISABLED,a->loading || computer || bin || m->searching || zip_view(a));   /* round 5: an archive takes New > Folder only */
     set_flag(a->edit_items,edit_count,FILES_COPY_TO,DU_ITEM_DISABLED,computer || bin || !selected);
     set_flag(a->edit_items,edit_count,FILES_MOVE_TO,DU_ITEM_DISABLED,computer || bin || !selected);
     set_flag(a->edit_items,edit_count,FILES_PASTE_SHORTCUT,DU_ITEM_DISABLED,a->loading || computer || bin || m->searching || !m->clipboard_count);
@@ -3173,7 +3184,8 @@ static void rename_commit(struct files_app *a)
         if (validation) {
             char path[FM_PATH]; if (fm_entry_path(&a->model,index,path)) strcpy(path,a->model.path);
             r=fm_operation_result("rename",path,validation);
-        } else r=fm_rename_undo(&a->model,index,name);
+        } else if (zip_writable(a)) r=zip_edit_rename(a,original,name);   /* fx-explorerperf round 5: the archive is rewritten */
+        else r=fm_rename_undo(&a->model,index,name);
         if (r && !validation && operation_retry(a,C_RENAME,W(a,W_RENAME)->text,index,r)) return;
         if (r) {
             char what[FM_NAME + 40]; snprintf(what, sizeof(what), _("Cannot rename %s:"), original);
@@ -5312,6 +5324,8 @@ static void job_launch(struct files_app *a)
 }
 static int start_job(struct files_app *a, enum fm_job_kind kind, char *const *paths, unsigned n, const char *destination)
 {
+    /* fx-explorerperf round 5: a Paste or a drop into a compressed folder compresses the items into it */
+    if ((kind==FM_COPY || kind==FM_MOVE) && destination && !strncmp(destination,"zip:/",5)) return zip_edit_add(a,paths,n,destination,kind==FM_MOVE);
     int r=job_begin(a);
     if (r) return r;
     r=fm_job_start(&a->job,&a->model.fs,kind,paths,n,destination);
@@ -6123,6 +6137,7 @@ static void files_service(struct du_ui *u,void *ctx)
     job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
     removal_service(a);   /* fx-ejectui */
     zip_stage_tick(a);   /* fx-explorerperf round 2 */
+    zip_edit_tick(a);    /* fx-explorerperf round 5 */
     widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a); fit_service(a);   /* fx-bigfolders rounds 3-4 */
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
@@ -6479,7 +6494,11 @@ static void create(struct files_app *a,int folder)
 
 static void popup_add(struct files_app *a, const char *label, int id, unsigned flags)
 {
-    if (shell_view(a->model.path) && (id == C_OPEN_NOTE || id == C_CUT || (id == C_COPY && !(zip_view(a) && a->zip_stage)) || id == C_PASTE ||
+    /* fx-explorerperf round 5: a writable compressed folder takes Cut, Paste, Delete, Rename and New Folder */
+    int zip_write = zip_writable(a) && (id == C_CUT || id == C_PASTE || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER);
+    if (zip_view(a) && (id == FILES_NEW_SHORTCUT || id == FILES_NEW_BITMAP || id == FILES_NEW_REGISTERED || id == FILES_PASTE_SHORTCUT))
+        flags |= DU_ITEM_DISABLED;   /* an archive takes New Folder only (no shortcut, no other new file in place) */
+    if (shell_view(a->model.path) && !zip_write && (id == C_OPEN_NOTE || id == C_CUT || (id == C_COPY && !(zip_view(a) && a->zip_stage)) || id == C_PASTE ||
         id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT))
         flags |= DU_ITEM_DISABLED;
     if (a->popup_count < sizeof(a->popup) / sizeof(a->popup[0]))
@@ -6537,6 +6556,7 @@ static void arrange_popup(struct files_app *a)
 #include "operations_ui.inc"
 #include "folder_custom.inc"
 #include "zip_stage.inc"   /* fx-explorerperf round 2 */
+#include "zip_edit.inc"   /* fx-explorerperf round 5 */
 #include "explorer_bars.inc"
 
 static void context(struct files_app *a, const struct du_event *e)
@@ -6554,7 +6574,16 @@ static void context(struct files_app *a, const struct du_event *e)
         if (shell) {   /* fx-explorer: a namespace item: Open, Explore for a folder */
             popup_add(a,C_("files popup program", "&Open"),C_OPEN,DU_ITEM_DEFAULT);
             if (!strncmp(m->path,"zip:/",5) && a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
-            if (zip_view(a) && a->zip_stage) { popup_add(a,NULL,0,DU_ITEM_SEPARATOR); popup_add(a,C_("files popup item", "&Copy"),C_COPY,0); }   /* fx-explorerperf round 2 */
+            if (zip_view(a) && a->zip_stage) {   /* fx-explorerperf round 2: Copy; round 5: Cut, Delete, Rename (writable) */
+                popup_add(a,NULL,0,DU_ITEM_SEPARATOR);
+                if (zip_writable(a)) popup_add(a,C_("files popup item", "Cu&t"),C_CUT,0);
+                popup_add(a,C_("files popup item", "&Copy"),C_COPY,0);
+                if (zip_writable(a)) {
+                    popup_add(a,NULL,0,DU_ITEM_SEPARATOR);
+                    popup_add(a,C_("files popup item", "&Delete"),C_DELETE,0);
+                    popup_add(a,C_("files popup item", "Rena&me"),C_RENAME,fm_selected(m,NULL)==1 ? 0 : DU_ITEM_DISABLED);
+                }
+            }
             if (shell->target[0] || shell->folder) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
             if (fm_is_recycle(shell->target)) {   /* fx-w98audit: Windows 98: Open, Explore, Empty Recycle Bin, Properties */
                 popup_add(a,C_("menu:files-popup-bin", "Empty Recycle &Bin"),C_EMPTY_BIN,0);
@@ -6917,6 +6946,7 @@ static void command(struct files_app *a, int id)
     if (a->loading && (id == C_OPEN || id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
         id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_SAFE_REMOVE || id == C_MUSIC || id == C_QUICKVIEW)) return;
     if (zip_stage_command(a, id)) return;   /* fx-explorerperf round 2: Copy and Copy To out of a compressed folder */
+    if (zip_edit_command(a, id)) return;    /* fx-explorerperf round 5: Delete, Rename, New Folder, Cut and Paste in one */
     if (shell_view(m->path) && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
         id == C_PASTE_INTO || id == C_DELETE || id == C_DELETE_NOW || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT ||
         id == C_RESTORE || (id == C_EMPTY_BIN && !bin_icon_selected(a)) || id == C_BIN_PROPS)) return;
@@ -7207,6 +7237,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 {
     if (zip_dialog_result(a,e)) return;
     if (zip_stage_dialog_result(a,e)) return;   /* fx-explorerperf round 3: Cancel of a copy out of a compressed folder */
+    if (zip_edit_dialog_result(a,e)) return;    /* fx-explorerperf round 5: a change of a compressed folder */
     if (operations_result(a,e)) return;
     if (disk_dialog_result(a,e)) return;
     if (favorites_dialog_result(a,e)) return;
@@ -7607,12 +7638,26 @@ static int drag_destination(struct files_app *a, int x, int y, char destination[
     if (du_contains(du_list_body(list), x, y)) {
         int i = du_list_hit(list, x, y);
         if (fm_is_recycle(a->model.path)) { *widget = W_LIST; snprintf(destination, FM_PATH, "%s", FM_RECYCLE); return 0; }   /* G2: dropping on the bin deletes */
+        if (zip_writable(a) && !a->model.searching) {
+            /* fx-explorerperf round 5: a compressed folder takes drops (zip_edit.inc): on one of its folders into that folder,
+             * anywhere else into the shown one */
+            const struct fm_shell_item *item = i >= 0 && (unsigned)i < a->model.count ? fm_entry_shell(&a->model, (unsigned)i) : NULL;
+            *widget = W_LIST;
+            if (item && item->folder && !strncmp(item->target, "zip:/", 5)) { *index = i; snprintf(destination, FM_PATH, "%s", item->target); return 0; }
+            snprintf(destination, FM_PATH, "%s", a->model.path); return 0;
+        }
         if (fm_is_namespace(a->model.path)) return -EPERM;
         if (i >= 0 && (unsigned)i < a->model.count && a->model.entries[i].shell) {
             /* fx-explorer: the Desktop's My Documents and Recycle Bin accept drops. */
             const struct fm_shell_item *item=fm_entry_shell(&a->model,(unsigned)i);
             if (!item || item->target[0]!='/' || fm_is_namespace(item->target)) return -EPERM;
             *widget = W_LIST; *index = i; snprintf(destination, FM_PATH, "%s", item->target); return 0;
+        }
+        /* fx-explorerperf round 5: a .zip file's icon takes drops, into the archive's root, as Windows XP's compressed folders */
+        if (i >= 0 && (unsigned)i < a->model.count && a->zip_update && a->model.path[0] && !a->model.entries[i].shell &&
+            a->model.entries[i].meta.type == FM_FILE && zip_file(a->model.entries[i].name)) {
+            char archive[FM_PATH];
+            if (!fm_entry_path(&a->model, (unsigned)i, archive) && !zip_location(destination, archive)) { *widget = W_LIST; *index = i; return 0; }
         }
         if (i >= 0 && (unsigned)i < a->model.count && (a->model.entries[i].meta.type == FM_DIR || !a->model.path[0]) &&
             !((list->view==DU_ICONS || list->view==DU_SMALL) && !folder_view(a)->auto_arrange && a->model.entries[i].selected)) {
@@ -7643,6 +7688,19 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
     int widget, index; *allowed = 0;
     if (!a->drag_count || drag_destination(a, x, y, destination, &widget, &index)) { drag_highlight(a, 0, -1); return FM_EFFECT_NONE; }
     int source = fm_volume(a->drag_paths[0]), target = fm_volume(destination);
+    if (!strncmp(destination, "zip:/", 5)) {
+        /* fx-explorerperf round 5: into a compressed folder (zip_edit.inc): a copy, or a move on the archive's volume or with
+         * Shift, as into any folder (KB 306531); no shortcut; never an archive's own items, nor the archive into itself */
+        char archive[FM_PATH], folder[FM_PATH];
+        if (a->drag_promised || zip_edit_split(destination, archive, folder) || read_only_volume(a, fm_volume(archive))) { drag_highlight(a, 0, -1); return FM_EFFECT_NONE; }
+        *allowed = read_only_volume(a, source) ? FM_EFFECT_COPY : FM_EFFECT_COPY | FM_EFFECT_MOVE;
+        for (unsigned i = 0; i < a->drag_count && *allowed; i++)
+            if (a->drag_types[i] == 'S' || rb_stored_path(a->drag_paths[i]) || fm_same_path(a->drag_paths[i], archive) || fm_beneath(archive, a->drag_paths[i])) *allowed = 0;
+        unsigned effect = fm_drop_paths_effect(a->drag_paths, a->drag_types, a->drag_count, archive, keys, *allowed);
+        if (effect == FM_EFFECT_LINK) effect = FM_EFFECT_NONE;
+        drag_highlight(a, effect ? widget : 0, effect ? index : -1);
+        return effect;
+    }
     if (fm_is_recycle(destination)) {
         /* G2: the Recycle Bin window takes a move, never a copy; a CD cannot be deleted from; the bin's own items are in it already. */
         *allowed = read_only_volume(a, source) || a->drag_promised ? 0 : FM_EFFECT_MOVE;   /* round 4: an archive's items are not deleted */
@@ -7660,10 +7718,12 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
     for (unsigned i=0;i<a->drag_count;i++) if (rb_stored_path(a->drag_paths[i])) *allowed &= FM_EFFECT_MOVE;
     for (unsigned i=0;i<a->drag_count;i++) if (a->drag_types[i]=='S') *allowed &= FM_EFFECT_LINK;
     for (unsigned i = 0; i < a->drag_count && *allowed; i++) if (a->drag_types[i] == 'D' && fm_beneath(destination, a->drag_paths[i])) *allowed = 0;
-    /* fx-explorerperf round 4: a compressed folder's items (a promise) are offered as copies: the plain drag copies, Shift
-     * (a move) is refused, as the desktop masks it with the source's effects */
-    if (a->drag_promised) *allowed &= FM_EFFECT_COPY;
+    /* fx-explorerperf round 4: a compressed folder's items (a promise) are offered as copies. Round 5 (writable compressed
+     * folders): Shift moves them out (the source removes the members once the copies are taken, zip_edit.inc); a plain
+     * drag still copies, as an extraction does; the desktop masks the effects with the source's the same way */
+    if (a->drag_promised) *allowed &= a->zip_update ? FM_EFFECT_COPY | FM_EFFECT_MOVE : FM_EFFECT_COPY;
     unsigned effect = fm_drop_paths_effect(a->drag_paths,a->drag_types,a->drag_count,destination,keys,*allowed);
+    if (a->drag_promised && effect == FM_EFFECT_MOVE && !(keys & FM_KEY_SHIFT) && (*allowed & FM_EFFECT_COPY)) effect = FM_EFFECT_COPY;
     if (effect && fm_drop_check(a->drag_paths, a->drag_count, destination, effect)) {
         int reposition=effect==FM_EFFECT_MOVE && widget==W_LIST && index<0 &&
             positioned_view(a) && !folder_view(a)->auto_arrange;
@@ -8185,6 +8245,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 void files_destroy(struct files_app *a)
 {
     zip_stage_stop(a);   /* fx-explorerperf round 2 */
+    zip_edit_stop(a);    /* fx-explorerperf round 5 */
     if (a->zip_job) {
         zip_cancel(a);   /* a closing window never waits for the rest of a long extraction */
         pthread_join(a->zip_job->thread,NULL);

@@ -547,3 +547,109 @@ off: the round-3 code path) and the first-paint hold (before: the round-3 code).
 | flat 4,000-member / Zip64 archive, first open | 219.1 / 92.0 ms | 205.8-214.3 / 88.8-90.1 ms | <= 500 ms | met |
 | drag out of an archive | begins at once, extraction at the drag's start, image when ready | image at once, nothing extracted until the drop, the drop's copy dialog, copies at the release point (desktop, Files, WM_DROPFILES) | as XP | met |
 | a program reading the promised CF_HDROP | 2 s, then nothing | waits for the files (RENDERING/WAIT), declined on Cancel, -ENOENT if the owner ends | as Windows | met |
+
+## Round 5 (2026-11-30, lead decisions after round 4)
+
+Lead decisions on round 4 (rule: follow Windows, no limits of our own): (1) compressed folders become writable as
+Windows XP's are (move out, delete, rename, drag or paste into an archive, New > and Send To > Compressed (zipped)
+Folder, with the copy progress dialog and Cancel; reuse what exists; writes to a temporary file beside the archive,
+replaced only when complete; every structure from PKWARE's APPNOTE); (2) an owner that never answers a render request
+is waited for as long as Windows waits, the requesters' limits raised accordingly, the runtimes declining explicitly;
+(3) the 100 ms first-paint hold is accepted. Remaining items: a native reader that waits must not fail with -ENOMEM
+after 1,024 queued messages (follow Windows); a Win32 unit test for the WAIT event; `tests.host.desktop.test_desktop`.
+
+### Sources (round 5)
+
+* Microsoft KB 306531, How to manage compressed (zipped) folders in Windows XP (rounds 1 and 4,
+  [mirror](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/306/531.HTM); the mirror refused
+  connections on 2026-11-30, the quotes are those recorded in rounds 1 and 4): "Moving files and folders to or from
+  compressed folders works the same as with normal uncompressed folders."; "A file that is moved from a compressed
+  folder is automatically uncompressed."
+* PCstats, [Windows XP tips, tip 23](https://www.pcstats.com/articles/1494/10.html): "right click on the item you wish to
+  compress and choose 'send to\compressed (zipped) folder.'"; "This will create a new compressed folder in the same
+  location as the original file or folder."
+* Microsoft Platform SDK, "Extending the New Submenu", as quoted on microsoft.public.win98.shell (2000,
+  [thread](https://groups.google.com/g/microsoft.public.win98.shell/c/-Y3H8BZBiic)): "Include a ShellNew subkey under the
+  file extension key."; Data: "Creates a file containing specified data. Data is a REG_BINARY value with the file's
+  data." WinHelpOnline ([zipfldr fix](https://www.winhelponline.com/xp/zipfldr.htm), read through a search summary: the
+  page refuses automated fetches) lists a missing "Compressed (zipped) Folder" New-menu entry as a symptom of a broken ZIP
+  association, so XP's New menu has it.
+* PKWARE [APPNOTE.TXT](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) 6.3.10, for every record written:
+  4.3.7 local file header, 4.3.12 central directory header, 4.3.14 Zip64 end of central directory record, 4.3.15 its
+  locator, 4.3.16 end of central directory record; 4.4.1.4 (0xFFFF/0xFFFFFFFF stand for a Zip64 value); 4.4.2/4.4.3
+  version made by / needed (1.0, 2.0 folder or deflate, 4.5 Zip64); 4.4.4 general purpose flags (bit 3 data descriptor,
+  bit 11 UTF-8 names); 4.4.5 method 8; 4.4.6 MS-DOS date and time; 4.4.7 CRC-32; 4.4.15 external attributes; 4.4.17
+  forward slashes, a folder's name ending in '/'; 4.5.3 Zip64 extended information (local header: both sizes; central:
+  only the fields that overflow, in order); 4.6.9 Info-ZIP Unicode Path (dropped on a rename). The Info-ZIP extended
+  timestamp 0x5455 (Info-ZIP extrafld.txt, listed among APPNOTE 4.6's third-party fields) holds an added file's UTC time.
+* zlib 1.3.1 deflate (RFC 1951), the pinned tarball's `deflate.c`/`trees.c` (`sdk/libzip/UPSTREAM.md`).
+* Microsoft Learn, [Handling Shell Data Transfer Scenarios](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios)
+  (round 3): a target that copies the data of a move tells the source, which then deletes the originals
+  (delete-on-paste; unoptimized move).
+* Raymond Chen, [How can I wait more than 30 seconds for a delay-rendered clipboard format to become rendered?](https://devblogs.microsoft.com/oldnewthing/20220609-00/?p=106731)
+  (2022-06-09): "Thirty seconds is the longest the clipboard manager will wait for the clipboard data to be rendered."
+* Microsoft Learn, [PostMessageA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagea):
+  "A message queue can contain at most 10,000 messages."; the limit is the registry value USERPostMessageLimit ("The
+  minimum acceptable value is 4000."); "GetLastError returns ERROR_NOT_ENOUGH_QUOTA when the limit is hit."
+* Microsoft Learn, [SendMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessage):
+  "the sending thread will process incoming nonqueued messages while waiting for its message to be processed."
+* Microsoft Learn, [WM_RENDERFORMAT](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderformat): the owner
+  "must render data in the specified format and place it on the clipboard by calling the SetClipboardData function."
+* Raymond Chen, The Old New Thing, [2011-12-19](https://devblogs.microsoft.com/oldnewthing/20111219-00/?p=8863) and
+  [2013-05-23](https://devblogs.microsoft.com/oldnewthing/20130523-00/?p=4273): WM_MOUSEMOVE, WM_TIMER and WM_PAINT are
+  generated on demand when the queue is asked for a message; their coalescing is part of that generation.
+
+### Decisions and what changed (round 5)
+
+1. **The ZIP writer** (`apps/files/zip_write.inc`, included by `zip.c`; `files_zip_update` in `zip.h`). One edit of an
+   archive: members removed with everything below them, one member or folder renamed, a new folder, files and folders
+   added from disk (deflated), optionally moving the sources (they go once the archive holding them is on the disk) or
+   creating the archive. Only an archive the reader accepts is rewritten (the kept index's refusals). The writer reads
+   the end records and the central directory itself (APPNOTE above); a kept member's compressed bytes are copied as
+   they are (no recompression) under a new local header (its descriptor bit cleared, its local extra field kept minus
+   0x0001, minus 0x7075 when renamed) and a central record from the original one. The archive is written to
+   `<folder>/~ZWnnnnn.TMP` (exclusive create), synced, then replaces the archive in one rename (POSIX rename replaces
+   atomically; CiukiOS does it in one FAT transaction, FAT_TX_RENAME_REPLACE, `apps/registry/restart_work.c`); any
+   failure or Cancel removes the temporary file and leaves the archive byte for byte as it was. A folder that held only
+   removed members stays as its own record (Explorer does not take the folder away). Name clashes: a file is -EEXIST
+   with the name (the window asks Explorer's replace question; Yes runs it again replacing every clashing file of the
+   request), a folder merges, a file over a folder -EISDIR, a folder over a file -ENOTDIR; the archive into itself
+   -EINVAL. Zip64 records are written only when a count, size or offset needs them.
+2. **Files' window** (`apps/files/zip_edit.inc`; hooks in `app.c`): Delete (the permanent delete's confirmation: an
+   archive has no Recycle Bin), Rename in place, New Folder (named in place), Paste and drops into the shown folder of
+   the archive or onto one of its folders, drops onto a `.zip` icon (its root), Send To > Compressed (zipped) Folder
+   (built-in target 6; a new archive beside the selection named after its first item, a file without its extension,
+   "(2)" when taken; selected afterwards), Cut and Shift-drag out. Each change runs on its own thread with the standard
+   progress dialog after the copy's delay, and Cancel. A plain drag out of an archive still copies (no source states
+   XP's default; decision below); Shift moves.
+3. **Moving out: delete-on-paste.** A Cut (Preferred DropEffect Move on the clipboard promise) or a Shift-drag out hands
+   the target extracted copies in Temp, as round 2's Copy. The target's move takes them; their disappearance is the
+   paste-succeeded notification: the window that made them watches them (every 500 ms, at most 32 stats a period on its
+   UI thread) and removes the members whose copies were taken, in one rewrite once nothing changed for a period. A target that only copies leaves the copies and the
+   members stay. The window must stay open until then (decision below).
+4. **New > Compressed (zipped) Folder**: `apps/w32srv/defaults.c` seeds `HKCR\.zip\ShellNew` `Data` (REG_BINARY) with the
+   22-byte end of central directory record (an empty archive), once per hive (its own component marker); Files' New menu
+   already reads ShellNew Data (`fm_shellnew_ex`), so it creates "New Compressed (zipped) Folder.zip", named in place.
+5. **Clipboard: 30 s, as Windows** (`apps/desktop/protocol.h`): `DESK_CLIP_RENDER_NS` 2 s to 30 s; requesters keep 3 s
+   (`DESK_CLIP_REPLY_NS`) for what the desktop answers at once and wait `DESK_CLIP_GET_REPLY_NS` (33 s) for a GET or an
+   owner-display request (libdeskui, Win32 USER, the DOS window, NetSurf). The runtimes that own delayed formats decline
+   explicitly: libdeskui's `du_clip_event` declines (zero-byte RENDERED PUT) when the producer returns without data or
+   RENDERING, and Win32 USER when WM_RENDERFORMAT returns without SetClipboardData of the format (or the owner window
+   is gone). The DOS window and NetSurf never delay a format, so no RENDER reaches them.
+6. **A native reader that waits** (`apps/libdeskui/client.c` `native_clip`): it answers the messages sent to it during
+   the wait (RENDER through the producer, one nested call; PING; DESTROY), queues the posted ones up to Windows' 10,000
+   (`CLIP_SAVED_MAX`), drops (and counts, `du_clip_dropped`) any beyond it as PostMessage refuses them, never failing the
+   call (the 1,024 limit and its -ENOMEM are gone), and keeps a window's consecutive pointer motions as the latest one.
+7. **Tests.** `tests/host/zip/test_zipwrite.py` (the engine with Python's zipfile as an independent reader), the twin's
+   round-5 scenarios (`files_explorerperf_test.c` `zip_round5_checks`), `tests/host/desktop/clipwait_test.c`
+   (`test_deskui.test_clipboard_wait`), the USER test `test_clip_render_waits` (WAIT, a silent owner's 30 s, a
+   WM_RENDERFORMAT that renders nothing), the desktop's 29 s/30 s check (`clipboard_desktop_test.c`).
+
+### Costs (round 5)
+
+A change rewrites the whole archive, as the directive's safety rule requires (the original is never modified in
+place). On the host the engine's CPU for deleting one member is 13 ms for 4,000 members and 228 ms for 70,000
+(`test_zipwrite`); the rest is I/O. With the twin's disk model (93.4 us/KB, 19 ms per request) a change to the owner's
+797 MB archive reads and writes it once: about 2 x 797,000 KB x 93.4 us, some 150 s on the T23, under the progress
+dialog with Cancel (the archive unchanged when cancelled). A change to an archive of a few megabytes takes well under
+a second. Adding files costs zlib's deflate (level 6) on top.

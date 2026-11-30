@@ -545,10 +545,11 @@ static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
     if (meta->type==FM_FILE) {
         if (!strcasecmp(name,"Mail Recipient.lnk")) i=3;
         else if (!strcasecmp(name,"Briefcase.lnk")) i=4;
+        else if (!strcasecmp(name,"Compressed (zipped) Folder.ZFSendToTarget")) i=5;   /* Windows XP's SendTo entry */
     }
     if (i>=32) return 0;
     if (fm_join(o->targets[i],o->sendto,name)) return 0;
-    if (i<5) return 0;
+    if (i<6) return 0;
     snprintf(o->labels[i],sizeof(o->labels[i]),"%.95s",name);
     char *ext=strrchr(o->labels[i],'.'); if (ext && !strcasecmp(ext,".lnk")) *ext=0;
     o->target_count++; return 0;
@@ -557,9 +558,10 @@ static void sendto_menu_build(struct files_app *a,int show)
 {
     struct files_operations *o=operations(a); if (!o) return;
     o->target_count=0; a->popup_count=0;
-    static const char *const names[]={N_("Desktop (create shortcut)"),N_("My Documents"),N_("Floppy (A:)"),N_("Mail Recipient"),N_("Briefcase")};
-    for (unsigned i=0;i<5;i++) { snprintf(o->labels[i],sizeof(o->labels[i]),"%s",_(names[i])); o->targets[i][0]=0; }
-    o->target_count=5;
+    /* fx-explorerperf round 5: Windows XP's Send To > Compressed (zipped) Folder (zip_edit.inc zip_edit_sendto) */
+    static const char *const names[]={N_("Desktop (create shortcut)"),N_("My Documents"),N_("Floppy (A:)"),N_("Mail Recipient"),N_("Briefcase"),N_("Compressed (zipped) Folder")};
+    for (unsigned i=0;i<6;i++) { snprintf(o->labels[i],sizeof(o->labels[i]),"%s",_(names[i])); o->targets[i][0]=0; }
+    o->target_count=6;
     const char *root=profile_root_path();
     if (root) snprintf(o->sendto,sizeof(o->sendto),"%s/SendTo",root);
     else snprintf(o->sendto,sizeof(o->sendto),"%s",FM_SENDTO);
@@ -567,7 +569,7 @@ static void sendto_menu_build(struct files_app *a,int show)
      * create a folder and reorder a listing during an unrelated action. */
     if (show) (void)a->model.fs.mkdir(a->model.fs.ctx,o->sendto);
     (void)a->model.fs.list(a->model.fs.ctx,o->sendto,FM_LIST_NAMES_ONLY,sendto_emit,a);
-    for (unsigned i=0;i<o->target_count;i++) popup_add(a,o->labels[i],OP_SEND_BASE+(int)i,0);
+    for (unsigned i=0;i<o->target_count;i++) popup_add(a,o->labels[i],OP_SEND_BASE+(int)i,i==5 && !a->zip_update ? DU_ITEM_DISABLED : 0);
     if (show) du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
 }
 static int operations_send(struct files_app *a,unsigned index)
@@ -581,6 +583,7 @@ static int operations_send(struct files_app *a,unsigned index)
         char documents[161];
         e=start_job(a,FM_COPY,o->paths,o->count,index==1?profile_documents(documents):"/mnt/a");
     }
+    else if (index==5) { e=zip_edit_sendto(a,o->paths,o->count); operations_paths_free(o); return e; }
     else if ((index==3 || index==4) && !o->targets[index][0]) {
         if(index==3)snprintf(o->service_root,sizeof(o->service_root),"%s/Mail Drafts",profile_home());
         else { o->service_root[0]=0;briefcase_default(o); }
@@ -596,7 +599,7 @@ static int operations_send(struct files_app *a,unsigned index)
                 e=fm_launch_resolve(&a->model.fs,o->targets[index],NULL,r);
                 if (e==1) {
                     char *args[1]; int n=fm_launch_arguments(r->arguments,args,1);
-                    e=index<5 ? -ENOEXEC : n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
+                    e=index<6 ? -ENOEXEC : n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
                 } else if (!e) {
                     /* fx-openwith: each dropped file in the spelling the program takes. */
                     int kind=lp_target_kind(r->target);
@@ -733,6 +736,7 @@ static int operations_result(struct files_app *a,const struct du_event *event)
             if (!e) e=start_job(a,o->action==FILES_MOVE_TO?FM_MOVE:FM_COPY,o->paths,o->count,destination);
             free(destination);
         }
+        if (event->index!=0 || e) zip_watch_abandon(a,o->paths,o->count);   /* fx-explorerperf round 5: no move out of an archive after all */
         operations_paths_free(o);
     } else if (event->id==D_OP_LINK && event->index==0) {
         operations_refreshed(a,0); return 1;

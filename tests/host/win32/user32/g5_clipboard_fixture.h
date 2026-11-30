@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT. Transport adapter, clipboard policy is production. */
 #include "../../../../apps/libdeskui/clipstore.h"
 static struct clip_store fixture_clip_store;
+#define FIXTURE_NATIVE_OWNER 999u   /* the native producer the tests run through clip_request */
 /* fx-cxstackrec: keep an RPC unanswered until the caller is terminated. */
 static int clip_wait_hold;
 static DWORD clip_wait_serial;
@@ -40,8 +41,12 @@ static void fixture_clipboard(struct ciuki_message *sent)
     }
     if (e==-11 && p.clip.op==DESK_CLIP_GET) {
         delayed_get=p.clip; delayed_client=ui_kernel_pid();
-        struct desk_clip_wire event={.kind=DESK_CLIP_RENDER,.format=r.format,.token=fixture_clip_store.token};
-        fixture_clip_reply(&event,NULL); free(out); return;
+        /* fx-explorerperf round 5: a native owner (999, modelled by the test) gets no RENDER on the Win32 channel */
+        if (fixture_clip_store.owner!=FIXTURE_NATIVE_OWNER) {
+            struct desk_clip_wire event={.kind=DESK_CLIP_RENDER,.format=r.format,.token=fixture_clip_store.token};
+            fixture_clip_reply(&event,NULL);
+        }
+        free(out); return;
     }
     fixture_clip_reply(&r,out); free(out);
     if (delayed_client && p.clip.op==DESK_CLIP_PUT && (p.clip.flags&DESK_CLIP_RENDERED)) {

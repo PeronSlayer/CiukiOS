@@ -29,9 +29,9 @@
  * is shown at once and nothing is extracted until a drop asks for the data (zip_drag_begin, zip_drag_end); a program
  * that asks for the promised CF_HDROP itself waits for it (clipboard.c, DESK_CLIP_RENDERING).
  * Record, one stderr line per request:
- *   [files] zip-stage pid=<pid> purpose=<copy|copy-to|drag> items=<n> error=<e> worker_us=<us> files=<n> bytes=<n>
+ *   [files] zip-stage pid=<pid> purpose=<copy|copy-to|drag|cut|move-to> items=<n> error=<e> worker_us=<us> files=<n> bytes=<n>
  *           promise=<0|1> shown=<0|1> */
-enum { ZIP_STAGE_COPY = 1, ZIP_STAGE_COPY_TO, ZIP_STAGE_DRAG };
+enum { ZIP_STAGE_COPY = 1, ZIP_STAGE_COPY_TO, ZIP_STAGE_DRAG, ZIP_STAGE_CUT, ZIP_STAGE_MOVE_TO };   /* CUT, MOVE_TO: fx-explorerperf round 5 (zip_edit.inc) */
 #define D_ZIP_STAGE 7466
 #define ZIP_STAGE_WAIT_NS 100000000ull   /* a Paste waiting for another window's promise asks again every 100 ms */
 struct files_zip_stage_job {
@@ -49,6 +49,7 @@ struct files_zip_stage_job {
     struct du_ui *ui;
     uint64_t started_ns, worker_us, drawn_ns;   /* UI-owned from here */
     int purpose, button, shown;
+    unsigned effect;                     /* round 5: a drag's drop effect (a move takes the members out, zip_edit.inc) */
     uint32_t token, promise;             /* the clipboard promise (copy) or the drag's pending data object, 0: none */
     int paste_pending; char paste[FM_PATH];
     struct transfer_view view;           /* fm_progress_dialog scratch */
@@ -148,7 +149,7 @@ static int zip_stage_start(struct files_app *a, int purpose, int button)
 {
     if (!zip_view(a) || a->loading) return -ENOENT;
     if (!a->zip_stage) return -ENOSYS;
-    if (a->zip_stage_job) return -EBUSY;
+    if (a->zip_stage_job || a->zip_edit_job) return -EBUSY;   /* round 5: not while the archive is being rewritten */
     char **names = NULL; unsigned n = 0;
     int e = zip_stage_selection(a, &names, NULL, &n);
     if (e) return e;
@@ -173,12 +174,15 @@ static int zip_stage_launch(struct files_app *a, int purpose, int button, const 
     if (rc) { zip_stage_free(j); return -rc; }
     /* round 3: the clipboard or the drag says "these files" at once (delayed rendering); without it (the clipboard is
      * open elsewhere, the session folder refuses the object) the files go there when ready, as in round 2 */
-    if (purpose == ZIP_STAGE_COPY) {
+    if (purpose == ZIP_STAGE_COPY || purpose == ZIP_STAGE_CUT) {
+        m->clipboard_promise_move = purpose == ZIP_STAGE_CUT;   /* round 5: a Cut's promise says Move (Preferred DropEffect 2) */
         int e = fm_clipboard_promise(m, j->token);
+        m->clipboard_promise_move = 0;
         if (!e) { j->promise = m->clipboard_promise; files_update(a); }
         else fm_operation_result("copy-clipboard-promise", j->location, e);
     } else if (purpose == ZIP_STAGE_DRAG && drag_token) {
         j->promise = drag_token;   /* round 4: the drop asked for the data the drag's object promised */
+        j->effect = a->zip_drag_effect;
     } else if (purpose == ZIP_STAGE_DRAG && a->drag_begin) {
         int e = fm_drag_save_pending(&m->fs, j->token);
         if (!e && !(e = a->drag_begin(a, button == 2 ? 2 : 1, j->count))) j->promise = j->token;
@@ -186,7 +190,7 @@ static int zip_stage_launch(struct files_app *a, int purpose, int button, const 
     }
     rc = pthread_create(&j->thread, NULL, zip_stage_thread, j);
     if (rc) {
-        if (j->promise && purpose == ZIP_STAGE_COPY) (void)fm_clipboard_withdraw(m);
+        if (j->promise && (purpose == ZIP_STAGE_COPY || purpose == ZIP_STAGE_CUT)) (void)fm_clipboard_withdraw(m);
         if (j->promise && purpose == ZIP_STAGE_DRAG) (void)fm_drag_withdraw(&m->fs, j->token);
         pthread_mutex_destroy(&j->lock); zip_stage_free(j); return -rc;
     }
@@ -255,38 +259,45 @@ static int zip_drag_end(struct files_app *a, unsigned effect)
 {
     if (!a->zip_drag_token) return 0;
     if (!(effect & FM_EFFECTS)) { zip_drag_clear(a, 1); return 1; }
-    a->zip_drag_render = 1;
+    a->zip_drag_render = 1; a->zip_drag_effect = effect;   /* round 5: a move takes the members out once dropped */
     if (zip_drag_render(a) == -EBUSY) wake_after(a, ZIP_STAGE_WAIT_NS);   /* after the request in flight (zip_stage_tick) */
     return 1;
 }
 static const char *zip_stage_purpose(int purpose)
-{ return purpose == ZIP_STAGE_COPY ? "copy" : purpose == ZIP_STAGE_COPY_TO ? "copy-to" : "drag"; }
+{ return purpose == ZIP_STAGE_COPY ? "copy" : purpose == ZIP_STAGE_COPY_TO ? "copy-to" : purpose == ZIP_STAGE_CUT ? "cut" : purpose == ZIP_STAGE_MOVE_TO ? "move-to" : "drag"; }
+static void zip_watch_start(struct files_app *, const char *, char *const *, char *const *, unsigned, uint32_t);
 /* The copies are ready: they go to the clipboard, Copy To or the drag, as a plain folder's selection does. */
 static void zip_stage_deliver(struct files_app *a, struct files_zip_stage_job *j)
 {
     int e = 0;
-    if (j->purpose == ZIP_STAGE_COPY) {
+    if (j->purpose == ZIP_STAGE_COPY || j->purpose == ZIP_STAGE_CUT) {
         struct fm_model *m = &a->model;
         if (j->promise && m->clipboard_promise != j->promise) {
             /* a newer copy (here or in another program) replaced the promise: the clipboard is not ours to write */
         } else {
+            int cut = j->purpose == ZIP_STAGE_CUT;
             fm_clipboard_clear(m);
-            m->clipboard = j->paths; m->clipboard_count = j->count; m->cut = 0; j->paths = NULL;
+            m->clipboard = j->paths; m->clipboard_count = j->count; m->cut = cut; j->paths = NULL;
             e = j->promise ? fm_clipboard_publish(m) : fm_clipboard_save(m);
-            if (e == -ESTALE) { fm_clipboard_clear(m); m->clipboard_sequence = 0; e = 0; }   /* replaced meanwhile: read it again */
+            if (e == -ESTALE) { fm_clipboard_clear(m); m->clipboard_sequence = 0; e = 0; cut = 0; }   /* replaced meanwhile: read it again */
             if (e) { fm_operation_result("copy-clipboard", j->location, e); error_box(a, _("Clipboard"), _("The selected files could not be copied to the clipboard."), e); return; }
+            /* round 5: a Cut's members go once a paste took their copies (delete-on-paste, zip_edit.inc) */
+            if (cut && m->clipboard_count == j->count) zip_watch_start(a, j->location, j->names, m->clipboard, j->count, m->clipboard_sequence);
         }
         files_update(a);
         if (j->paste_pending) paste(a, j->paste);
-    } else if (j->purpose == ZIP_STAGE_COPY_TO) {
+    } else if (j->purpose == ZIP_STAGE_COPY_TO || j->purpose == ZIP_STAGE_MOVE_TO) {
         struct files_operations *o = operations(a);
         if (!o) { error_box(a, _("Files"), _("Cannot open the file operation:"), -ENOMEM); return; }
+        int move = j->purpose == ZIP_STAGE_MOVE_TO;
+        /* round 5: Move To Folder moves the copies (the ordinary move job); the members go once it took them */
+        if (move) zip_watch_start(a, j->location, j->names, j->paths, j->count, 0);
         operations_paths_free(o);
-        o->paths = j->paths; o->count = j->count; j->paths = NULL; o->action = FILES_COPY_TO;
-        /* the folder dialog starts at the folder that holds the archive (a compressed folder takes no files) */
+        o->paths = j->paths; o->count = j->count; j->paths = NULL; o->action = move ? FILES_MOVE_TO : FILES_COPY_TO;
+        /* the folder dialog starts at the folder that holds the archive */
         char initial[FM_PATH] = "/";
         if (fm_parent(initial, j->archive)) snprintf(initial, sizeof(initial), "/");
-        struct du_folder_options options = {.title = _("Copy To Folder"), .prompt = _("Select a destination folder:"), .root = "/", .initial = initial,
+        struct du_folder_options options = {.title = move ? _("Move To Folder") : _("Copy To Folder"), .prompt = _("Select a destination folder:"), .root = "/", .initial = initial,
                                              .lister = operation_list, .lister_ctx = a};
         e = du_folder_dialog(a->ui, D_OP_DEST, &options);
         if (e) { operations_paths_free(o); error_box(a, _("Files"), _("Cannot complete the file operation:"), e); }
@@ -295,6 +306,7 @@ static void zip_stage_deliver(struct files_app *a, struct files_zip_stage_job *j
          * meanwhile left no object of ours: nothing to do) */
         e = fm_drag_publish(&a->model.fs, j->token, j->paths, j->types, j->count);
         if (e && e != -ESTALE) { fm_operation_result("drag", j->location, e); error_box(a, _("Files"), _("Cannot start dragging the selection:"), e); }
+        else if (!e && j->effect == FM_EFFECT_MOVE) zip_watch_start(a, j->location, j->names, j->paths, j->count, 0);   /* round 5: a move out */
     } else if (a->drag_begin) {
         e = fm_drag_save(&a->model.fs, j->paths, j->types, j->count);
         if (e) { fm_operation_result("drag", j->location, e); error_box(a, _("Files"), _("Cannot start dragging the selection:"), e); return; }
@@ -305,7 +317,7 @@ static void zip_stage_deliver(struct files_app *a, struct files_zip_stage_job *j
 static void zip_stage_withdraw(struct files_app *a, struct files_zip_stage_job *j)
 {
     if (!j->promise) return;
-    if (j->purpose == ZIP_STAGE_COPY && a->model.clipboard_promise == j->promise) { (void)fm_clipboard_withdraw(&a->model); files_update(a); }
+    if ((j->purpose == ZIP_STAGE_COPY || j->purpose == ZIP_STAGE_CUT) && a->model.clipboard_promise == j->promise) { (void)fm_clipboard_withdraw(&a->model); files_update(a); }
     else if (j->purpose == ZIP_STAGE_DRAG) (void)fm_drag_withdraw(&a->model.fs, j->token);
 }
 static void paste_wait_tick(struct files_app *a);
@@ -355,9 +367,9 @@ static void zip_stage_stop(struct files_app *a)
 /* command(): Copy and Copy To in a compressed folder (1: handled). */
 static int zip_stage_command(struct files_app *a, int id)
 {
-    if ((id != C_COPY && id != FILES_COPY_TO) || !zip_view(a)) return 0;
+    if ((id != C_COPY && id != FILES_COPY_TO && !(id == FILES_MOVE_TO && zip_writable(a))) || !zip_view(a)) return 0;
     if (a->loading || a->job_active || du_dialog_id(a->ui)) return 1;
-    int e = zip_stage_start(a, id == C_COPY ? ZIP_STAGE_COPY : ZIP_STAGE_COPY_TO, 0);
+    int e = zip_stage_start(a, id == C_COPY ? ZIP_STAGE_COPY : id == FILES_MOVE_TO ? ZIP_STAGE_MOVE_TO : ZIP_STAGE_COPY_TO, 0);
     if (e && e != -ENOENT && e != -EBUSY) zip_error_box(a, e);
     return 1;
 }
@@ -365,7 +377,7 @@ static int zip_stage_command(struct files_app *a, int id)
 static int zip_stage_paste(struct files_app *a, const char *destination)
 {
     struct files_zip_stage_job *j = a->zip_stage_job;
-    if (!j || j->purpose != ZIP_STAGE_COPY || !destination) return 0;
+    if (!j || (j->purpose != ZIP_STAGE_COPY && j->purpose != ZIP_STAGE_CUT) || !destination) return 0;
     j->paste_pending = 1; snprintf(j->paste, sizeof(j->paste), "%s", destination);
     return 1;
 }

@@ -1817,7 +1817,9 @@ _Static_assert(DESK_CLIP_FORMATS_MAX==32u,"G5 DESK_CLIP_FORMATS_MAX");
 _Static_assert(DESK_CLIP_NAMES_MAX==256u,"G5 DESK_CLIP_NAMES_MAX");
 _Static_assert(DESK_CLIP_ITEM_MAX==16777216u,"G5 DESK_CLIP_ITEM_MAX");
 _Static_assert(DESK_CLIP_BYTES_MAX==16777216u,"G5 DESK_CLIP_BYTES_MAX");
-_Static_assert(DESK_CLIP_RENDER_NS==2000000000u,"G5 DESK_CLIP_RENDER_NS");
+_Static_assert(DESK_CLIP_RENDER_NS==30000000000ull,"fx-explorerperf round 5 DESK_CLIP_RENDER_NS (Windows' 30 s)");
+_Static_assert(DESK_CLIP_REPLY_NS==3000000000ull,"fx-explorerperf round 5 DESK_CLIP_REPLY_NS");
+_Static_assert(DESK_CLIP_GET_REPLY_NS==33000000000ull,"fx-explorerperf round 5 DESK_CLIP_GET_REPLY_NS");
 _Static_assert(DESK_CF_TEXT==1u,"G5 DESK_CF_TEXT");
 _Static_assert(DESK_CF_BITMAP==2u,"G5 DESK_CF_BITMAP");
 _Static_assert(DESK_CF_METAFILEPICT==3u,"G5 DESK_CF_METAFILEPICT");
@@ -8502,9 +8504,10 @@ _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream),
                int (*)(ciukizip *, const char *, int (*)(void *, const void *, size_t), void *, uint64_t *)),
                "ZIP streaming extraction signature");
-/* fx-extractprogress adds a function only (the extra-field modification time); no records or constants. */
+/* fx-extractprogress adds a function only (the extra-field modification time); no records or constants. Its round 4
+ * added the local header's DOS time (uint32_t *local_dos, ciukizip.h); fx-explorerperf round 5 brings this check to it. */
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_entry_mtime),
-               int (*)(ciukizip *, int64_t *, int *)),
+               int (*)(ciukizip *, int64_t *, int *, uint32_t *)),
                "ZIP entry modification time signature");
 _Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
 _Static_assert(CIUKIZIP_OK==0,"ZIP OK");

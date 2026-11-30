@@ -68,7 +68,10 @@ static int put(struct clip_store *s, const struct desk_clip_wire *w, const void 
         if (!p || !p->delayed) return -EINVAL;
         p->rendering=1; return 0;
     }
-    if (w->flags==DESK_CLIP_RENDERED && !w->bytes && p && p->delayed && p->rendering) {
+    /* fx-explorerperf round 5: a zero-byte RENDERED answer declines any delayed format (protocol.h: "zero bytes
+     * declines"; the runtimes send it when the owner returns without rendering), not only one marked RENDERING: its
+     * waiting GET answers -ENOENT at once instead of meeting DESK_CLIP_RENDER_NS */
+    if (w->flags==DESK_CLIP_RENDERED && !w->bytes && p && p->delayed) {
         unsigned i=(unsigned)(p-s->items); memmove(s->items+i,s->items+i+1,(s->count-i-1)*sizeof(*s->items)); s->count--;
         changed(s); return 0;
     }

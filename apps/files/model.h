@@ -201,6 +201,7 @@ struct fm_model {
      * clipboard holds such a promise (fm_clipboard_load answers -EINPROGRESS, the list is empty); promise: this
      * model's own promise (the clipboard sequence it left, or the host file's token), 0 when none. */
     int clipboard_pending; uint32_t clipboard_promise;
+    int clipboard_promise_move;   /* fx-explorerperf round 5: the promise is a Cut's (Preferred DropEffect: Move) */
     /* fx-explorerperf round 4: render_asked: a program asked for the promised CF_HDROP itself (GetClipboardData, the
      * Clipboard Viewer) and was answered DESK_CLIP_RENDERING: it waits for the files. finish: the files (or the
      * decline) were rendered into a clipboard that reader held open; the promise's marker is removed when the

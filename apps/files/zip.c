@@ -1025,3 +1025,4 @@ int files_zip_stage(const struct fm_vfs *fs,const char *location,char *const *na
     }
     *out_paths=paths; *out_types=types; return 0;
 }
+#include "zip_write.inc"   /* fx-explorerperf round 5: writable compressed folders */

@@ -137,10 +137,16 @@ static void test_async_render(struct desktop *d)
     assert(!submit(d,0,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_DELAYED,NULL,0).result && !submit(d,0,DESK_CLIP_CLOSE,0,0,NULL,0).result);
     assert(!submit(d,1,DESK_CLIP_OPEN,0,0,NULL,0).result);
     struct desk_clip_wire g=submit(d,1,DESK_CLIP_GET,DESK_CF_HDROP,0,NULL,0); (void)g;
-    from=count; d->now_ns+=DESK_CLIP_RENDER_NS; desk_clip_tick(d);
-    int timed=0; for (unsigned i=from;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); if (p.clip.kind==DESK_CLIP_REPLY && p.clip.result==-ETIMEDOUT) timed=1; }
+    /* fx-explorerperf round 5 (lead decision 2): as long as Windows waits (30 s, Raymond Chen 2022-06-09), not 2 s */
+    assert(DESK_CLIP_RENDER_NS==30000000000ull);
+    from=count; d->now_ns+=DESK_CLIP_RENDER_NS-1000000000ull; desk_clip_tick(d);
+    int timed=0; for (unsigned i=from;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); if (p.clip.kind==DESK_CLIP_REPLY) timed=1; }
+    assert(!timed);   /* 29 s: still waiting */
+    from=count; d->now_ns+=1000000000ull; desk_clip_tick(d);
+    for (unsigned i=from;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); if (p.clip.kind==DESK_CLIP_REPLY && p.clip.result==-ETIMEDOUT) timed=1; }
     assert(timed && !submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
     puts("PASS fx-explorerperf round 4 asynchronous render: WAIT to the reader, no limit while the owner renders, data, decline, owner end; a silent owner still times out");
+    puts("PASS fx-explorerperf round 5 a silent owner is waited for 30 s (Windows' clipboard manager), not 2 s, then the reader gets -ETIMEDOUT");
 }
 static void test_owner_display(struct desktop *d)
 {
