@@ -7462,7 +7462,13 @@ static int key_waits_for_rows(const struct files_app *a, unsigned code, unsigned
 }
 static void key_hold(struct files_app *a, const struct du_ui *u, unsigned code, unsigned mods)
 {
-    if (a->held_count >= FILES_HELD_KEYS) { a->held_dropped++; return; }
+    if (a->held_count >= a->held_cap) {
+        unsigned cap = a->held_cap ? a->held_cap * 2 : 64;
+        if (cap > FILES_HELD_KEYS) cap = FILES_HELD_KEYS;
+        struct files_held_key *grown = a->held_count < cap ? realloc(a->held, cap * sizeof(*grown)) : NULL;
+        if (!grown) { a->held_dropped++; return; }   /* Windows' queue limit reached, or no memory */
+        a->held = grown; a->held_cap = cap;
+    }
     struct files_held_key *k = &a->held[a->held_count++];
     k->code = (uint16_t)code; k->modifiers = (uint8_t)mods; k->altgr = u->keys[DU_KEY_RALT] ? 1 : 0; k->count = 0;
     if (u->input_text_ready) {
@@ -8012,16 +8018,14 @@ static void tree_nav_flush(struct files_app *a)
     files_update(a);
 }
 /* Enter on several selected items opens each, as Explorer's default command on a multiple selection: folders in
- * their own windows (the window keeps its folder), files and objects with their programs. At most
- * FILES_OPEN_MANY items, so a selection of a whole folder does not start hundreds of programs at once. */
-#define FILES_OPEN_MANY 16u
+ * their own windows (the window keeps its folder), files and objects with their programs. Every selected item, with
+ * no limit of our own (lead decision D2, fx-explorerkeys round 2: Windows 98 has neither a cap nor a prompt); only
+ * an error or a question stops the rest. */
 static void open_selection(struct files_app *a)
 {
-    unsigned opened = 0;
-    for (unsigned i = 0; i < a->model.count && opened < FILES_OPEN_MANY && !a->loading; i++) {
+    for (unsigned i = 0; i < a->model.count && !a->loading; i++) {
         const struct fm_entry *e = &a->model.entries[i];
         if (!e->selected) continue;
-        opened++;
         if (e->meta.type == FM_DIR && !e->shell && !e->bin) {
             char path[FM_PATH];
             int r = fm_entry_path(&a->model, i, path);
@@ -8425,7 +8429,7 @@ void files_destroy(struct files_app *a)
     zip_stage_stop(a);   /* fx-explorerperf round 2 */
     zip_edit_stop(a);    /* fx-explorerperf round 5 */
     if (a->ui && a->ui->key_filter_ctx==a) { a->ui->key_filter=NULL; a->ui->key_filter_ctx=NULL; }
-    a->held_count=0;
+    free(a->held); a->held=NULL; a->held_count=a->held_cap=0;
     if (a->zip_job) {
         zip_cancel(a);   /* a closing window never waits for the rest of a long extraction */
         pthread_join(a->zip_job->thread,NULL);

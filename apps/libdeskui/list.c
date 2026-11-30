@@ -817,7 +817,11 @@ void du_list_ensure(struct du_widget *w, unsigned index)
  *   no move past the first or last row); freely positioned icons move to the nearest item in that direction
  *   (LVFI_NEARESTXY from the point one cell away). Page keys move by visible rows in the same column.
  * - Home/End: the first/last item. A list whose owner says no item has the focus (DU_LIST_NO_FOCUS) goes to the first
- *   item (End: the last). A key that cannot move returns -1 (*nav set): the selection is left alone, as GetNextItem -1. */
+ *   item (End: the last). A key that cannot move returns -1 (*nav set): the selection is left alone, as GetNextItem -1.
+ * - A key the list has no use for is not a navigation key (*nav clear) and reaches the application as DU_EV_KEY, as
+ *   before fx-explorerkeys: any key on an empty list, and Left/Right in Details and trees (a tree's own Left/Right run
+ *   before this; Files scrolls Details with DU_LIST_SCROLL_COLUMNS). Round 2: the audio player seeks 5 seconds with
+ *   Left/Right while its playlist has the focus. */
 static int nav_key(unsigned code)
 {
     return code == DU_KEY_UP || code == DU_KEY_DOWN || code == DU_KEY_LEFT || code == DU_KEY_RIGHT ||
@@ -858,8 +862,9 @@ static int band_pick(const struct du_widget *w, unsigned from, long lo, long hi,
 }
 static int list_navigate(const struct du_widget *w, unsigned code, int *nav)
 {
-    *nav = nav_key(code);
-    if (!*nav || !w->count) return -1;
+    *nav = nav_key(code) && w->count &&
+           !((w->kind == DU_TREE || w->view == DU_DETAILS) && (code == DU_KEY_LEFT || code == DU_KEY_RIGHT));
+    if (!*nav) return -1;
     struct layout l = compute(w);
     int a = (int)w->active, last = (int)w->count - 1;
     if (a > last) a = last;
@@ -879,7 +884,6 @@ static int list_navigate(const struct du_widget *w, unsigned code, int *nav)
     }
     int down = code == DU_KEY_DOWN || code == DU_KEY_PGDN;
     if (w->kind == DU_TREE || w->view == DU_DETAILS) {
-        if (code == DU_KEY_LEFT || code == DU_KEY_RIGHT) return -1;
         int page = l.visible > 1 ? l.visible - 1 : 1, top = w->scroll < 0 ? 0 : w->scroll;
         int bottom = top + l.visible - 1; if (bottom > last) bottom = last;
         int n = code == DU_KEY_UP ? a - 1 : code == DU_KEY_DOWN ? a + 1 :
@@ -926,7 +930,7 @@ static int list_navigate(const struct du_widget *w, unsigned code, int *nav)
 int du_list_target(const struct du_widget *w, unsigned code)
 {
     int nav, n = list_navigate(w, code, &nav);
-    return n >= 0 ? n : nav && w->count ? (int)(w->active < w->count ? w->active : w->count - 1) : -1;
+    return n >= 0 ? n : nav ? (int)(w->active < w->count ? w->active : w->count - 1) : -1;
 }
 
 /* ---- drawing ---- */
@@ -1293,7 +1297,7 @@ int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
         select_event(u, w, target, 1, code);
         return 1;
     }
-    if (nav) { if (w->count) du_list_ensure(w, w->active); return 1; }   /* fx-explorerkeys: no move, the selection is kept */
+    if (nav) { du_list_ensure(w, w->active); return 1; }   /* fx-explorerkeys: no move, the selection is kept */
     if (!w->count) return 0;
     if (!w->own_find && !(u->modifiers & (DU_CTRL | DU_ALT))) {
         unsigned ch = u->input_text_ready && u->input_text_count ? u->input_text[0] : du_key_char(u, code);

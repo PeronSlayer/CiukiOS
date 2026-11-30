@@ -325,6 +325,18 @@ static void commands_tests(void)
     chord(DU_KEY_LALT, DU_KEY_RIGHT); assert(!strcmp(app.model.path, "/Documents"));
     visit("/Documents/Tre"); press(DU_KEY_DOWN); press(DU_KEY_ENTER); assert(open_count == 1 && !strcmp(opened[0], "/Documents/Tre/Alfa.txt"));
     chord(DU_KEY_LCTRL, KEY_A); press(DU_KEY_ENTER); assert(open_count == 4 && !strcmp(opened[3], "/Documents/Tre/Gamma.txt"));
+    /* Lead decision D2 (round 2): Enter opens every selected item, with no cap of our own (Windows 98 has none):
+     * Ctrl+A in the 2,000-entry folder opens its 120 folders in their own windows and its 1,880 files, and the
+     * window keeps its folder and its selection. */
+    visit("/Documents/Duemila"); open_count = folder_count = 0;
+    chord(DU_KEY_LCTRL, KEY_A); assert(selected() == BIG); press(DU_KEY_ENTER);
+    assert(folder_count == 120 && open_count == BIG - 120 && !strcmp(app.model.path, "/Documents/Duemila") && selected() == BIG);
+    assert(!strcmp(folders[0], "/Documents/Duemila/Cartella 000") && strstr(opened[0], "/Documents/Duemila/Fattura n. 0120 "));
+    /* Shift+Up from the last item: exactly the two selected files open, nothing else. */
+    visit("/Documents/Duemila"); open_count = folder_count = 0;
+    press(DU_KEY_END); chord(DU_KEY_LSHIFT, DU_KEY_UP); assert(selected() == 2); press(DU_KEY_ENTER);
+    assert(folder_count == 0 && open_count == 2);
+    visit("/Documents/Tre"); open_count = 0;
     /* F2 renames in place; Esc cancels, Enter commits; Alt+Backspace undoes it (Keyboard Guide 1.1). */
     press(DU_KEY_HOME); press(DU_KEY_F2); assert(app.rename_index == 0 && du_focused(&ui) == W_RENAME);
     press(DU_KEY_ESC); assert(app.rename_index < 0 && fake_lookup("/Documents/Tre/Alfa.txt") >= 0 && du_focused(&ui) == W_LIST);
@@ -371,7 +383,7 @@ static void commands_tests(void)
     assert(fm_drop_effect('C', 'C', 0, FM_EFFECTS) == FM_EFFECT_MOVE && fm_drop_effect('C', 'D', 0, FM_EFFECTS) == FM_EFFECT_COPY);
     assert(fm_drop_effect('C', 'C', FM_KEY_CTRL, FM_EFFECTS) == FM_EFFECT_COPY && fm_drop_effect('C', 'D', FM_KEY_SHIFT, FM_EFFECTS) == FM_EFFECT_MOVE);
     assert(fm_drop_effect('C', 'C', FM_KEY_CTRL | FM_KEY_SHIFT, FM_EFFECTS) == FM_EFFECT_LINK);
-    puts("PASS fx-explorerkeys commands: Enter (none, one, several), Backspace selects the folder left, Alt+Left/Right, F2 with Esc and Enter, Alt+Backspace and Ctrl+Z undo, F5, Ctrl+C/X/V, Delete and Shift+Delete, Alt+Enter, Shift+F10, Application key, F3, Ctrl+F, F4 twice, Tab/Shift+Tab/F6 over the panes, Ctrl/Shift drag effects");
+    puts("PASS fx-explorerkeys commands: Enter (none, one, several, all 2,000 with no cap), Backspace selects the folder left, Alt+Left/Right, F2 with Esc and Enter, Alt+Backspace and Ctrl+Z undo, F5, Ctrl+C/X/V, Delete and Shift+Delete, Alt+Enter, Shift+F10, Application key, F3, Ctrl+F, F4 twice, Tab/Shift+Tab/F6 over the panes, Ctrl/Shift drag effects");
 }
 
 /* ---- 5. the folder tree ---- */
@@ -580,6 +592,17 @@ static void loading_tests(void)
     raw_key(DU_KEY_ENTER); gate_wait_reached(); raw_chord(DU_KEY_LALT, DU_KEY_LEFT); assert(app.held_count == 1);
     gate_open(); files_test_wait(&app);
     assert(!strcmp(app.model.path, "/Documents") && app.model.history_count >= 2 && !strcmp(app.model.history[app.model.history_at + 1], "/Documents/Albero"));
+    /* Lead decision 2026-11-30: no cap of ours below Windows' queue bound. 300 Down keys typed while the 2,000-entry
+     * folder loads are all held (the buffer grows past its first 64) and replayed: the first selects the first row (no
+     * focused item yet), the other 299 move down. */
+    gate_close("/Documents/Duemila"); assert(!files_navigate(&app, "/Documents")); du_focus(&ui, W_LIST);
+    int duemila = row("Duemila"); fm_select(&app.model, (unsigned)duemila, 0); files_update(&app);
+    raw_key(DU_KEY_ENTER); gate_wait_reached();
+    for (int i = 0; i < 300; i++) raw_key(DU_KEY_DOWN);
+    assert(app.held_count == 300 && app.held_cap >= 300 && !app.held_dropped);
+    gate_open(); files_test_wait(&app); du_render(&ui);
+    assert(!strcmp(app.model.path, "/Documents/Duemila") && !app.held_count && only(299u));
+    assert(!files_navigate(&app, "/Documents")); du_focus(&ui, W_LIST);
     /* A folder that fails to load drops the keys held for it. */
     gate_close("/Documents/Tre"); albero = row("Tre"); fm_select(&app.model, (unsigned)albero, 0); files_update(&app);
     raw_key(DU_KEY_ENTER); gate_wait_reached(); raw_key(DU_KEY_DOWN); raw_key(DU_KEY_ENTER); assert(app.held_count == 2);
